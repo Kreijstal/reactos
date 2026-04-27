@@ -8,11 +8,18 @@ spec2def(kernel32_vista.dll kernel32_vista.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     firmware.c
+    GetCurrentProcessorNumberEx.c
+    GetLogicalProcessorInformationEx.c
     GetFileInformationByHandleEx.c
     GetFinalPathNameByHandle.c
     GetNamedPipeClientProcessId.c
+    GetProcessGroupAffinity.c
+    GetThreadGroupAffinity.c
     GetTickCount64.c
     InitOnce.c
+    PrefetchVirtualMemory.c
+    QueryUnbiasedInterruptTime.c
+    SetThreadGroupAffinity.c
     sync.c
     ThreadDescription.c
     threadpool.c
