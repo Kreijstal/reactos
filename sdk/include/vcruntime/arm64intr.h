@@ -32,12 +32,18 @@ void __dsb(unsigned int _Type);
 void __isb(unsigned int _Type);
 void __cdecl __prefetch(const void *_Address);
 void __cdecl __prefetch2(const void *_Address, unsigned char _PrfOp);
+__int64 _ReadStatusReg(int _Register);
+void __break(int _Code);
+void __yield(void);
 
 #pragma intrinsic(__dmb)
 #pragma intrinsic(__dsb)
 #pragma intrinsic(__isb)
 #pragma intrinsic(__prefetch)
 #pragma intrinsic(__prefetch2)
+#pragma intrinsic(_ReadStatusReg)
+#pragma intrinsic(__break)
+#pragma intrinsic(__yield)
 
 #if defined(_MSC_VER)
 
