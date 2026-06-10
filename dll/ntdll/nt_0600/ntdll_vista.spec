@@ -45,7 +45,7 @@
 @ stdcall RtlIdnToUnicode(long long long long long)
 @ stdcall RtlIdnToAscii(long long long long long)
 @ stdcall RtlIdnToNameprepUnicode(long long long long long)
-@ stdcall -arch=i386 RtlInterlockedPushListSListEx(ptr ptr ptr long)
+@ stdcall -arch=i386 RtlInterlockedPushListSListEx(ptr ptr ptr long) ntdll.RtlInterlockedPushListSList
 @ stdcall -arch=!i386 RtlInterlockedPushListSListEx(ptr ptr ptr long) ntdll.RtlInterlockedPushListSList
 @ stdcall RtlIsProcessorFeaturePresent(long)
 
