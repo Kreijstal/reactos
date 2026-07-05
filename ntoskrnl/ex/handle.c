@@ -650,7 +650,7 @@ ULONG
 NTAPI
 ExpMoveFreeHandles(IN PHANDLE_TABLE HandleTable)
 {
-    ULONG FirstFree, LastFree, i;
+    ULONG FirstFree, LastFree, i, OldValue, NewValue, NextFree;
     PHANDLE_TABLE_ENTRY Entry;
     EXHANDLE Handle;
 
@@ -702,9 +702,46 @@ ExpMoveFreeHandles(IN PHANDLE_TABLE HandleTable)
         return LastFree;
     }
 
-    /* We are strict FIFO, we need to reverse the entries */
-    ASSERT(FALSE);
-    return LastFree;
+    /*
+     * We are strict FIFO: the captured (LIFO) free list must be reversed so
+     * that handles are handed back out in the order they were freed.  Walk
+     * the captured LastFree list and push each entry onto FirstFree using the
+     * same lock-free primitive as ExpFreeHandleTableEntry.  Pushing the
+     * captured list head-to-tail both reverses it and correctly merges it
+     * with whatever has since appeared on FirstFree.
+     */
+    NewValue = 0;
+    while (LastFree != 0)
+    {
+        /* Look up the captured entry and remember the next one before we
+         * overwrite its link below. */
+        Handle.Value = LastFree & FREE_HANDLE_MASK;
+        Entry = ExpLookupHandleTableEntry(HandleTable, Handle);
+        NextFree = Entry->NextFreeTableEntry;
+
+        /* Push this entry onto the front of the FirstFree list */
+        for (;;)
+        {
+            OldValue = HandleTable->FirstFree;
+            Entry->NextFreeTableEntry = OldValue;
+            if (InterlockedCompareExchange((PLONG) &HandleTable->FirstFree,
+                                           LastFree,
+                                           OldValue) == OldValue)
+            {
+                break;
+            }
+        }
+
+        /* This entry is now (was, momentarily) the FirstFree head; report it
+         * to the caller and advance to the next captured entry. */
+        NewValue = LastFree;
+        LastFree = NextFree;
+    }
+
+    /* Return the resulting head for the caller to allocate from.  It always
+     * revalidates FirstFree under a lock before using this, so a value that
+     * has since been taken by another thread simply makes it retry. */
+    return NewValue;
 }
 
 PHANDLE_TABLE_ENTRY
