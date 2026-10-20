@@ -291,6 +291,13 @@ IntSetTimer( PWND Window,
 
   if (!pTmr)
   {
+     /* A thread that is going away has already had its timers destroyed */
+     if (Window && (Type & TMRF_TIFROMWND) && (pti->TIF_flags & TIF_INCLEANUP))
+     {
+        TimerLeave();
+        return 0;
+     }
+
      pTmr = CreateTimer(pti, Window, IDEvent, Elapse, TimerFunc, Type);
      if (!pTmr)
      {
@@ -684,7 +691,23 @@ NtUserSetTimer
 
    TRACE("Enter NtUserSetTimer\n");
    UserEnterExclusive();
-   if (hWnd) Window = UserGetWindowObject(hWnd);
+   if (hWnd)
+   {
+      Window = UserGetWindowObject(hWnd);
+      if (!Window)
+      {
+         UserLeave();
+         return 0;
+      }
+
+      /* Only windows of the calling process take timers */
+      if (Window->head.pti->ppi != PsGetCurrentProcessWin32Process())
+      {
+         EngSetLastError(ERROR_ACCESS_DENIED);
+         UserLeave();
+         return 0;
+      }
+   }
 
    ret = IntSetTimer(Window, nIDEvent, uElapse, lpTimerFunc, TMRF_TIFROMWND);
 
