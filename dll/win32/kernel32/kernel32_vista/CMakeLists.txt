@@ -21,6 +21,7 @@ list(APPEND SOURCE
     InitOnce.c
     PrefetchVirtualMemory.c
     QueryUnbiasedInterruptTime.c
+    SetFileInformationByHandle.c
     SetThreadGroupAffinity.c
     sync.c
     ThreadDescription.c
