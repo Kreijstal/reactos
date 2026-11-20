@@ -131,6 +131,7 @@ KMT_TESTFUNC Test_ObTypeClean;
 KMT_TESTFUNC Test_ObTypeNoClean;
 KMT_TESTFUNC Test_ObTypes;
 KMT_TESTFUNC Test_PoFx;
+KMT_TESTFUNC Test_PoFxCallbacks;
 KMT_TESTFUNC Test_PoPowerSettingCallback;
 KMT_TESTFUNC Test_PsNotify;
 KMT_TESTFUNC Test_PsProcessQuantum;
@@ -284,6 +285,7 @@ const KMT_TEST TestList[] =
     { "-ObTypeNoClean",                     Test_ObTypeNoClean },
     { "ObTypes",                            Test_ObTypes },
     { "PoFx",                               Test_PoFx },
+    { "PoFxCallbacks",                      Test_PoFxCallbacks },
     { "PoPowerSettingCallback",             Test_PoPowerSettingCallback },
     { "PsNotify",                           Test_PsNotify },
     { "PsProcessQuantum",                   Test_PsProcessQuantum },
