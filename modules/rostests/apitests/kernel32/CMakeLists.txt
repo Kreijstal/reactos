@@ -12,6 +12,7 @@ list(APPEND SOURCE
     CdRomMedia.c
     DefaultActCtx.c
     DeviceIoControl.c
+    DiskLargeTransfer.c
     DnsHostnameToComputerName.c
     dosdev.c
     EnumSystemCodePages.c
