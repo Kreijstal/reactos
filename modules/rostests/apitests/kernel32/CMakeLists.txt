@@ -13,6 +13,7 @@ list(APPEND SOURCE
     DnsHostnameToComputerName.c
     dosdev.c
     EnumSystemCodePages.c
+    ExceptionFpuState.c
     FindActCtxSectionStringW.c
     DeleteWhileEnum.c
     FindFiles.c
