@@ -201,6 +201,9 @@ UserProcessDestroy(PEPROCESS Process)
     if (ppiScrnSaver == ppiCurrent)
         ppiScrnSaver = NULL;
 
+    /* Its windows are no longer told about power setting changes */
+    IntCleanupPowerSettingNotifications(ppiCurrent);
+
     if (gpwlCache)
     {
         ExFreePoolWithTag(gpwlCache, USERTAG_WINDOWLIST);
