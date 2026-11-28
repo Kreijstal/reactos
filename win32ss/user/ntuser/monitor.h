@@ -33,5 +33,6 @@ PMONITOR NTAPI UserMonitorFromRect(PRECTL,DWORD);
 PMONITOR FASTCALL UserMonitorFromPoint(POINT,DWORD);
 ULONG NTAPI UserGetVirtualScreen(OUT PRECTL prcl, OUT PBOOL pbSameFormat);
 VOID NTAPI UserClipPointToMonitors(IN OUT PLONG px, IN OUT PLONG py);
+HMONITOR FASTCALL IntGetMonitorFromRect(_In_ LPCRECTL pRect, _In_ DWORD dwFlags);
 
 /* EOF */
