@@ -14,6 +14,10 @@
 
 typedef struct tcp_pcb* PTCP_PCB;
 
+/* A pcb whose segments may not be fragmented (IP_DONTFRAGMENT): an option
+ * bit lwIP does not use, which TCPSendDataCallback reads */
+#define SOF_DONTFRAG 0x40U
+
 typedef struct _QUEUE_ENTRY
 {
     struct pbuf *p;
@@ -124,6 +128,7 @@ void        LibTCPAccept(PTCP_PCB pcb, struct tcp_pcb *listen_pcb, void *arg);
 void        LibTCPHoldPendingAccept(PTCP_PCB pcb, PPENDING_ACCEPT_PCB PendingEntry);
 void        LibTCPDispatchPendingAccept(PCONNECTION_ENDPOINT Connection);
 void        LibTCPSetNoDelay(PTCP_PCB pcb, BOOLEAN Set);
+void        LibTCPSetAddressOptions(PTCP_PCB pcb, u8_t Ttl, BOOLEAN DontFragment);
 void        LibTCPSetKeepAlive(PTCP_PCB pcb, BOOLEAN Set);
 void        LibTcpSetKeepAliveValues(PTCP_PCB pcb, u32_t KeepAliveTime, u32_t KeepAliveInterval);
 void        LibTCPGetSocketStatus(PTCP_PCB pcb, PULONG State);

@@ -23,6 +23,10 @@
 
 #define IP_DEFAULT_TTL                  128
 
+/* lwIP points the netif's hints at those of the pcb whose segment it
+ * outputs: TCPSendDataCallback reads the pcb's options there */
+#define LWIP_NETIF_HWADDRHINT           1
+
 #define IP_SOF_BROADCAST                1
 
 #define IP_SOF_BROADCAST_RECV           1

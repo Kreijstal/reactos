@@ -149,8 +149,9 @@ PCONNECTION_ENDPOINT TCPAllocateConnectionEndpoint( PVOID ClientContext )
         return NULL;
     }
 
-    /* Until they are set on it, a connection's address object options
-     * are those of a new address file */
+    /* Until it is associated with an address file, whose options it then
+     * starts with, a connection's address object options are those of a
+     * new address file */
     InitializeAddressOptions(&Connection->AddressOptions);
 
     /* Save client context pointer */
@@ -180,7 +181,10 @@ NTSTATUS TCPSocket( PCONNECTION_ENDPOINT Connection,
 
     Connection->SocketContext = LibTCPSocket(Connection);
     if (Connection->SocketContext)
+    {
+        TCPApplyAddressOptions(Connection);
         Status = STATUS_SUCCESS;
+    }
     else
         Status = STATUS_INSUFFICIENT_RESOURCES;
 
@@ -785,6 +789,20 @@ TCPSetNoDelay(
 
     LibTCPSetNoDelay(Connection->SocketContext, Set);
     return STATUS_SUCCESS;
+}
+
+/* The segments of Connection go out with its address object options.  The
+ * caller has locked Connection. */
+VOID
+TCPApplyAddressOptions(
+    PCONNECTION_ENDPOINT Connection)
+{
+    if (Connection->SocketContext)
+    {
+        LibTCPSetAddressOptions(Connection->SocketContext,
+                                Connection->AddressOptions.TTL,
+                                Connection->AddressOptions.DF != 0);
+    }
 }
 
 NTSTATUS
