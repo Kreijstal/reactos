@@ -266,8 +266,9 @@ stime_arg2(char *arg, int year, time_t *tvp)
 	t->tm_mday = ATOI2(arg);
 	t->tm_hour = ATOI2(arg);
 	t->tm_min = ATOI2(arg);
-	if (year)
+	if (year) {
 		t->tm_year = ATOI2(arg);
+	}
 
 	t->tm_isdst = -1;		/* Figure out DST. */
 	tvp[0] = tvp[1] = mktime(t);
