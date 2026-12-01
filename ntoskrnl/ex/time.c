@@ -27,6 +27,13 @@ ULONG ExpTickCountMultiplier;
 ERESOURCE ExpTimeRefreshLock;
 ULONG ExpKernelResolutionCount = 0;
 ULONG ExpTimerResolutionCount = 0;
+/* What the clock was last set to for the requests (before HAL rounding) */
+static ULONG ExpTimerResolutionRequested = MAXULONG;
+/* The finest resolution asked for by the kernel requests held now */
+static ULONG ExpKernelRequestedResolution = MAXULONG;
+/* The processes holding a request (EPROCESS TimerResolutionLink) */
+static LIST_ENTRY ExpTimerResolutionListHead =
+    { &ExpTimerResolutionListHead, &ExpTimerResolutionListHead };
 
 /* FUNCTIONS ****************************************************************/
 
@@ -242,32 +249,80 @@ ExpChangeTimeIncrement(
     return NewIncrement;
 }
 
-/* Called with the time refresh lock held, for a new or repeated request */
+/*
+ * Called with the time refresh lock held after a request was made, changed or
+ * released: the clock runs at the finest resolution any requester asks for
+ * now, the kernel requests together and each process with its latest request.
+ * With no requester left it gets its default (largest) increment back.
+ */
 static
 VOID
-ExpRequestTimerResolution(
-    _In_ ULONG DesiredTime)
+ExpUpdateTimerResolution(VOID)
 {
-    /* Obey remark 3 */
-    if (DesiredTime < KeMinimumIncrement) DesiredTime = KeMinimumIncrement;
+    PLIST_ENTRY Entry;
+    PEPROCESS Process;
+    ULONG Desired = KeMaximumIncrement;
 
-    /* Obey remark 1 */
-    if (DesiredTime < KeTimeIncrement) ExpChangeTimeIncrement(DesiredTime);
+    if (ExpKernelResolutionCount && ExpKernelRequestedResolution < Desired)
+        Desired = ExpKernelRequestedResolution;
+
+    for (Entry = ExpTimerResolutionListHead.Flink;
+         Entry != &ExpTimerResolutionListHead;
+         Entry = Entry->Flink)
+    {
+        Process = CONTAINING_RECORD(Entry, EPROCESS, TimerResolutionLink);
+        ASSERT(Process->SetTimerResolution);
+        if (Process->RequestedTimerResolution < Desired)
+            Desired = Process->RequestedTimerResolution;
+    }
+
+    ASSERT((ExpTimerResolutionCount != 0) || (Desired == KeMaximumIncrement));
+
+    /* Obey remark 3 */
+    if (Desired < KeMinimumIncrement) Desired = KeMinimumIncrement;
+
+    /* The HAL may round a request, so compare with what it gives for it */
+    if (Desired == KeMaximumIncrement)
+    {
+        if (KeTimeIncrement != KeMaximumIncrement)
+            ExpChangeTimeIncrement(KeMaximumIncrement);
+    }
+    else if (Desired != ExpTimerResolutionRequested ||
+             KeTimeIncrement == KeMaximumIncrement)
+    {
+        ExpChangeTimeIncrement(Desired);
+    }
+    ExpTimerResolutionRequested = Desired;
 }
 
-/* Called with the time refresh lock held, when one requester goes away */
+/* Drops the request of the process; called with the time refresh lock held */
 static
 VOID
-ExpReleaseTimerResolution(VOID)
+ExpRemoveProcessTimerResolution(
+    _Inout_ PEPROCESS Process)
 {
+    ASSERT(Process->SetTimerResolution);
     ASSERT(ExpTimerResolutionCount != 0);
 
-    /*
-     * The default frequency comes back only once nobody, neither a kernel
-     * driver nor a user process, holds a request any more.
-     */
-    if (!--ExpTimerResolutionCount && KeTimeIncrement != KeMaximumIncrement)
-        ExpChangeTimeIncrement(KeMaximumIncrement);
+    RemoveEntryList(&Process->TimerResolutionLink);
+    Process->RequestedTimerResolution = 0;
+    PspClearProcessFlag(Process, PSF_SET_TIMER_RESOLUTION_BIT);
+    ExpTimerResolutionCount--;
+    ExpUpdateTimerResolution();
+}
+
+/* The process goes away: its request, if it still holds one, goes with it */
+VOID
+NTAPI
+ExpReleaseProcessTimerResolution(
+    _Inout_ PEPROCESS Process)
+{
+    PAGED_CODE();
+
+    ExAcquireTimeRefreshLock(TRUE);
+    if (Process->SetTimerResolution)
+        ExpRemoveProcessTimerResolution(Process);
+    ExReleaseTimeRefreshLock();
 }
 
 ULONG
@@ -295,7 +350,13 @@ ExSetTimerResolution(IN ULONG DesiredTime,
          */
         if (!ExpKernelResolutionCount++) ExpTimerResolutionCount++;
 
-        ExpRequestTimerResolution(DesiredTime);
+        /*
+         * Obey remark 1: the kernel requests are not told apart, so they
+         * together ask for the finest resolution any of them asked for.
+         */
+        if (DesiredTime < ExpKernelRequestedResolution)
+            ExpKernelRequestedResolution = DesiredTime;
+        ExpUpdateTimerResolution();
     }
     else
     {
@@ -304,7 +365,12 @@ ExSetTimerResolution(IN ULONG DesiredTime,
          * count only when the last kernel request is released.
          */
         if (ExpKernelResolutionCount && !--ExpKernelResolutionCount)
-            ExpReleaseTimerResolution();
+        {
+            ASSERT(ExpTimerResolutionCount != 0);
+            ExpTimerResolutionCount--;
+            ExpKernelRequestedResolution = MAXULONG;
+            ExpUpdateTimerResolution();
+        }
     }
 
     /* Obey remark 2: return the current value, which could be the new one */
@@ -718,17 +784,19 @@ NtSetTimerResolution(IN ULONG DesiredResolution,
         if (!Process->SetTimerResolution)
         {
             PspSetProcessFlag(Process, PSF_SET_TIMER_RESOLUTION_BIT);
+            InsertTailList(&ExpTimerResolutionListHead, &Process->TimerResolutionLink);
             ExpTimerResolutionCount++;
         }
 
-        ExpRequestTimerResolution(DesiredResolution);
+        /* and its latest request replaces the one it made before */
+        Process->RequestedTimerResolution = DesiredResolution;
+        ExpUpdateTimerResolution();
         Status = STATUS_SUCCESS;
     }
     else if (Process->SetTimerResolution)
     {
         /* Drop the request of this process */
-        PspClearProcessFlag(Process, PSF_SET_TIMER_RESOLUTION_BIT);
-        ExpReleaseTimerResolution();
+        ExpRemoveProcessTimerResolution(Process);
         Status = STATUS_SUCCESS;
     }
     else
