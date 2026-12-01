@@ -220,19 +220,65 @@ ExReleaseTimeRefreshLock(VOID)
  *              TimeRefreshLock.
  *
  *--*/
+static
+ULONG
+ExpChangeTimeIncrement(
+    _In_ ULONG Increment)
+{
+    KAFFINITY PreviousAffinity;
+    ULONG NewIncrement;
+
+    /* Force this thread on CPU zero, since we don't want it to drift */
+    PreviousAffinity = KiSetSystemAffinityThreadSave(1);
+
+    /* Now call the platform driver (HAL) to make the change */
+    NewIncrement = HalSetTimeIncrement(Increment);
+
+    /* Put the thread back to its original affinity */
+    KiRestoreSystemAffinityThread(PreviousAffinity);
+
+    /* Finally, keep track of the new value in the kernel */
+    KeTimeIncrement = NewIncrement;
+    return NewIncrement;
+}
+
+/* Called with the time refresh lock held, for a new or repeated request */
+static
+VOID
+ExpRequestTimerResolution(
+    _In_ ULONG DesiredTime)
+{
+    /* Obey remark 3 */
+    if (DesiredTime < KeMinimumIncrement) DesiredTime = KeMinimumIncrement;
+
+    /* Obey remark 1 */
+    if (DesiredTime < KeTimeIncrement) ExpChangeTimeIncrement(DesiredTime);
+}
+
+/* Called with the time refresh lock held, when one requester goes away */
+static
+VOID
+ExpReleaseTimerResolution(VOID)
+{
+    ASSERT(ExpTimerResolutionCount != 0);
+
+    /*
+     * The default frequency comes back only once nobody, neither a kernel
+     * driver nor a user process, holds a request any more.
+     */
+    if (!--ExpTimerResolutionCount && KeTimeIncrement != KeMaximumIncrement)
+        ExpChangeTimeIncrement(KeMaximumIncrement);
+}
+
 ULONG
 NTAPI
 ExSetTimerResolution(IN ULONG DesiredTime,
                      IN BOOLEAN SetResolution)
 {
     ULONG CurrentIncrement;
-    KAFFINITY PreviousAffinity;
 
     /* Wait for clock interrupt frequency and power requests to synchronize */
     ExAcquireTimeRefreshLock(TRUE);
-
-    /* Obey remark 2*/
-    CurrentIncrement = KeTimeIncrement;
 
     /* Check the type of operation this is */
     if (SetResolution)
@@ -244,66 +290,29 @@ ExSetTimerResolution(IN ULONG DesiredTime,
          * These two variables are tracked differently since user-mode processes
          * can also change the timer resolution through the NtSetTimerResolution
          * system call. A per-process flag in the EPROCESS then stores the per-
-         * process change state.
-         *
+         * process change state: each process holding a request counts once in
+         * ExpTimerResolutionCount, and so do all kernel requests together.
          */
         if (!ExpKernelResolutionCount++) ExpTimerResolutionCount++;
 
-        /* Obey remark 3 */
-        if (DesiredTime < KeMinimumIncrement) DesiredTime = KeMinimumIncrement;
-
-        /* Obey remark 1 */
-        if (DesiredTime < KeTimeIncrement)
-        {
-            /* Force this thread on CPU zero, since we don't want it to drift */
-            PreviousAffinity = KiSetSystemAffinityThreadSave(1);
-
-            /* Now call the platform driver (HAL) to make the change */
-            CurrentIncrement = HalSetTimeIncrement(DesiredTime);
-
-            /* Put the thread back to its original affinity */
-            KiRestoreSystemAffinityThread(PreviousAffinity);
-
-            /* Finally, keep track of the new value in the kernel */
-            KeTimeIncrement = CurrentIncrement;
-        }
+        ExpRequestTimerResolution(DesiredTime);
     }
     else
     {
-        /* First, make sure that a driver has actually changed the resolution */
-        if (ExpKernelResolutionCount)
-        {
-            /* Obey remark 4 */
-            if (--ExpKernelResolutionCount)
-            {
-                /*
-                 * All kernel drivers have requested the original frequency to
-                 * be restored, but there might still be user processes with an
-                 * ongoing clock interrupt frequency change, so make sure that
-                 * this isn't the case.
-                 */
-                if (--ExpTimerResolutionCount)
-                {
-                    /* Force this thread on one CPU so that it doesn't drift */
-                    PreviousAffinity = KiSetSystemAffinityThreadSave(1);
-
-                    /* Call the HAL to restore the frequency to its default */
-                    CurrentIncrement = HalSetTimeIncrement(KeMaximumIncrement);
-
-                    /* Put the thread back to its original affinity */
-                    KiRestoreSystemAffinityThread(PreviousAffinity);
-
-                    /* Finally, keep track of the new value in the kernel */
-                    KeTimeIncrement = CurrentIncrement;
-                }
-            }
-        }
+        /*
+         * Obey remark 4: the kernel gives up its share of the timer resolution
+         * count only when the last kernel request is released.
+         */
+        if (ExpKernelResolutionCount && !--ExpKernelResolutionCount)
+            ExpReleaseTimerResolution();
     }
+
+    /* Obey remark 2: return the current value, which could be the new one */
+    CurrentIncrement = KeTimeIncrement;
 
     /* Release the clock interrupt frequency lock since changes are done */
     ExReleaseTimeRefreshLock();
 
-    /* And return the current value -- which could reflect the new frequency */
     return CurrentIncrement;
 }
 
@@ -701,8 +710,35 @@ NtSetTimerResolution(IN ULONG DesiredResolution,
         _SEH2_END;
     }
 
-    /* Set and return the new resolution */
-    NewResolution = ExSetTimerResolution(DesiredResolution, SetResolution);
+    ExAcquireTimeRefreshLock(TRUE);
+
+    if (SetResolution)
+    {
+        /* The process counts once, however many requests it makes */
+        if (!Process->SetTimerResolution)
+        {
+            PspSetProcessFlag(Process, PSF_SET_TIMER_RESOLUTION_BIT);
+            ExpTimerResolutionCount++;
+        }
+
+        ExpRequestTimerResolution(DesiredResolution);
+        Status = STATUS_SUCCESS;
+    }
+    else if (Process->SetTimerResolution)
+    {
+        /* Drop the request of this process */
+        PspClearProcessFlag(Process, PSF_SET_TIMER_RESOLUTION_BIT);
+        ExpReleaseTimerResolution();
+        Status = STATUS_SUCCESS;
+    }
+    else
+    {
+        /* This process has no request to release */
+        Status = STATUS_TIMER_RESOLUTION_NOT_SET;
+    }
+
+    NewResolution = KeTimeIncrement;
+    ExReleaseTimeRefreshLock();
 
     if (PreviousMode != KernelMode)
     {
@@ -721,20 +757,6 @@ NtSetTimerResolution(IN ULONG DesiredResolution,
     {
         *CurrentResolution = NewResolution;
     }
-
-    if (SetResolution || Process->SetTimerResolution)
-    {
-        /* The resolution has been changed now or in an earlier call */
-        Status = STATUS_SUCCESS;
-    }
-    else
-    {
-        /* The resolution hasn't been changed */
-        Status = STATUS_TIMER_RESOLUTION_NOT_SET;
-    }
-
-    /* Update the flag */
-    Process->SetTimerResolution = SetResolution;
 
     return Status;
 }
