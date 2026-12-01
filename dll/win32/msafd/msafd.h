@@ -30,6 +30,7 @@
 #include <mswsock.h>
 
 #include <wine/debug.h>
+#include <pseh/pseh2.h>
 WINE_DEFAULT_DEBUG_CHANNEL(msafd);
 
 #include "include/helpers.h"
