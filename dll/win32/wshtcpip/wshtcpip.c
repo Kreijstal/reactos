@@ -54,6 +54,77 @@ static const struct
     { INFO_TYPE_CONNECTION,     TCP_SOCKET_NODELAY },        /* OptionNoDelay */
 };
 
+/* The value an integer option is set to: a DWORD of 4 bytes or more, the
+ * first byte of anything shorter (Wine's test_optsize() on Windows) */
+static
+DWORD
+ReadIntOption(
+    _In_reads_bytes_(OptionLength) const CHAR *OptionValue,
+    _In_ INT OptionLength)
+{
+    if (OptionLength >= (INT)sizeof(DWORD))
+        return *(const DWORD UNALIGNED *)OptionValue;
+
+    return *(const UCHAR *)OptionValue;
+}
+
+/* Answers an integer option: as a DWORD into 4 bytes or more, as a byte
+ * into less (Wine's test_optsize() on Windows) */
+static
+INT
+WriteIntOption(
+    _In_ DWORD Value,
+    _Out_writes_bytes_(*OptionLength) PCHAR OptionValue,
+    _Inout_ LPINT OptionLength)
+{
+    if (*OptionLength >= (INT)sizeof(DWORD))
+    {
+        *(DWORD UNALIGNED *)OptionValue = Value;
+        *OptionLength = sizeof(DWORD);
+        return NO_ERROR;
+    }
+    if (*OptionLength < (INT)sizeof(UCHAR))
+        return WSAEFAULT;
+
+    *(PUCHAR)OptionValue = (UCHAR)Value;
+    *OptionLength = sizeof(UCHAR);
+    return NO_ERROR;
+}
+
+/* Answers a BOOLEAN option, which is one byte into a buffer of any length
+ * but 0 (Wine's test_optsize() on Windows) */
+static
+INT
+WriteBooleanOption(
+    _In_ BOOLEAN Value,
+    _Out_writes_bytes_(*OptionLength) PCHAR OptionValue,
+    _Inout_ LPINT OptionLength)
+{
+    if (*OptionLength < (INT)sizeof(BOOLEAN))
+        return WSAEFAULT;
+
+    *(PBOOLEAN)OptionValue = Value;
+    *OptionLength = sizeof(BOOLEAN);
+    return NO_ERROR;
+}
+
+/* What the option of Slot was last set to on TCP/IP, a ULONG; Default if
+ * it has not been */
+static
+DWORD
+GetUlongOption(
+    _In_ PSOCKET_CONTEXT Context,
+    _In_ SOCKET_OPTION_SLOT Slot,
+    _In_ DWORD Default)
+{
+    PSOCKET_OPTION Option = &Context->Options[Slot];
+
+    if (Option->Length < sizeof(ULONG))
+        return Default;
+
+    return *(PULONG)Option->Value;
+}
+
 BOOL
 EXPORT
 DllMain(HANDLE hInstDll,
@@ -239,26 +310,10 @@ WSHGetSocketInformation(
             switch (OptionName)
             {
                 case SO_DONTROUTE:
-                    if (*OptionLength < sizeof(BOOL))
-                    {
-                        *OptionLength = sizeof(BOOL);
-                        return WSAEFAULT;
-                    }
-
-                    *(BOOL*)OptionValue = Context->DontRoute;
-                    *OptionLength = sizeof(BOOL);
-                    return NO_ERROR;
+                    return WriteBooleanOption(Context->DontRoute, OptionValue, OptionLength);
 
                 case SO_KEEPALIVE:
-                    if (*OptionLength < sizeof(BOOL))
-                    {
-                        *OptionLength = sizeof(BOOL);
-                        return WSAEFAULT;
-                    }
-
-                    *(BOOL*)OptionValue = Context->KeepAlive;
-                    *OptionLength = sizeof(BOOL);
-                    return NO_ERROR;
+                    return WriteBooleanOption(Context->KeepAlive, OptionValue, OptionLength);
             }
             break;
 
@@ -276,6 +331,25 @@ WSHGetSocketInformation(
                     *(DWORD*)OptionValue = Context->UnicastIf;
                     *OptionLength = sizeof(DWORD);
                     return NO_ERROR;
+
+                /* What the helper last set them to on TCP/IP, which the
+                 * socket's objects have; a new socket has those of a new
+                 * address object */
+                case IP_TTL:
+                    return WriteIntOption(GetUlongOption(Context, OptionTtl, DEFAULT_TTL),
+                                          OptionValue, OptionLength);
+
+                case IP_DONTFRAGMENT:
+                    return WriteIntOption(GetUlongOption(Context, OptionDontFragment, FALSE),
+                                          OptionValue, OptionLength);
+
+                case IP_HDRINCL:
+                    /* A raw socket's only */
+                    if (Context->SocketType != SOCK_RAW)
+                        return WSAEINVAL;
+
+                    return WriteIntOption(GetUlongOption(Context, OptionHeaderInclude, FALSE),
+                                          OptionValue, OptionLength);
             }
             break;
 
@@ -287,12 +361,7 @@ WSHGetSocketInformation(
                         return WSAENOPROTOOPT;
 
                     /* A BOOLEAN, whatever length it was set with */
-                    if (*OptionLength < (INT)sizeof(BOOLEAN))
-                        return WSAEFAULT;
-
-                    *(BOOLEAN*)OptionValue = Context->NoDelay;
-                    *OptionLength = sizeof(BOOLEAN);
-                    return NO_ERROR;
+                    return WriteBooleanOption(Context->NoDelay, OptionValue, OptionLength);
             }
             break;
 
@@ -304,7 +373,7 @@ WSHGetSocketInformation(
             return WSAEINVAL;
     }
 
-    /* The TCP/IP stack does not expose a generic TDI query path here yet. */
+    /* Not an option of this helper */
     return WSAENOPROTOOPT;
 }
 
@@ -470,22 +539,24 @@ WSHJoinLeaf(
     return NO_ERROR;
 }
 
-/* The handle Info goes on: a request for a connection goes on the socket's
- * TDI connection object, any other on its address object.  An accepted
- * socket has no address object of its own (its connection's is the
- * listener's): its address object options go on its connection, which
- * keeps them for itself.  Either is NULL until the socket has that object. */
+/* The handle a request of the kind Type goes on: a request for a connection
+ * goes on the socket's TDI connection object.  So does one for the address
+ * object of a socket that has a connection: the connection sends with its
+ * own address object options, which it starts with those of its address
+ * object (an accepted socket's is the listener's) and keeps for itself.  A
+ * socket without a connection has them on its address object.  Either
+ * handle is NULL until the socket has that object. */
 static
 HANDLE
 GetRequestHandle(
-    _In_ PTCP_REQUEST_SET_INFORMATION_EX Info,
+    _In_ ULONG Type,
     _In_opt_ HANDLE TdiAddressObjectHandle,
     _In_opt_ HANDLE TdiConnectionObjectHandle)
 {
-    if (Info->ID.toi_type == INFO_TYPE_CONNECTION)
+    if (Type == INFO_TYPE_CONNECTION || TdiConnectionObjectHandle)
         return TdiConnectionObjectHandle;
 
-    return TdiAddressObjectHandle ? TdiAddressObjectHandle : TdiConnectionObjectHandle;
+    return TdiAddressObjectHandle;
 }
 
 /* Sets an option of the socket's TDI object Handle: the object the request is
@@ -542,27 +613,15 @@ AllocateRequest(
     return Info;
 }
 
-/* Sends Info, which it frees, or keeps it until the socket has the object
- * it is for: an option set before bind, connect or accept is set then */
+/* Keeps Info, which it frees if it cannot, until the socket has the object
+ * it is for */
 static
 INT
-SendOrQueueRequest(
+QueueRequest(
     _In_ PSOCKET_CONTEXT Context,
-    _In_ PTCP_REQUEST_SET_INFORMATION_EX Info,
-    _In_opt_ HANDLE TdiAddressObjectHandle,
-    _In_opt_ HANDLE TdiConnectionObjectHandle)
+    _In_ PTCP_REQUEST_SET_INFORMATION_EX Info)
 {
-    HANDLE Handle;
     PQUEUED_REQUEST Queued, *Link;
-    INT Status;
-
-    Handle = GetRequestHandle(Info, TdiAddressObjectHandle, TdiConnectionObjectHandle);
-    if (Handle)
-    {
-        Status = SendRequest(Handle, Info);
-        HeapFree(GetProcessHeap(), 0, Info);
-        return Status;
-    }
 
     Queued = HeapAlloc(GetProcessHeap(), 0, sizeof(*Queued));
     if (!Queued)
@@ -581,6 +640,30 @@ SendOrQueueRequest(
     return NO_ERROR;
 }
 
+/* Sends Info, which it frees, or keeps it until the socket has the object
+ * it is for: an option set before bind, connect or accept is set then */
+static
+INT
+SendOrQueueRequest(
+    _In_ PSOCKET_CONTEXT Context,
+    _In_ PTCP_REQUEST_SET_INFORMATION_EX Info,
+    _In_opt_ HANDLE TdiAddressObjectHandle,
+    _In_opt_ HANDLE TdiConnectionObjectHandle)
+{
+    HANDLE Handle;
+    INT Status;
+
+    Handle = GetRequestHandle(Info->ID.toi_type, TdiAddressObjectHandle, TdiConnectionObjectHandle);
+    if (Handle)
+    {
+        Status = SendRequest(Handle, Info);
+        HeapFree(GetProcessHeap(), 0, Info);
+        return Status;
+    }
+
+    return QueueRequest(Context, Info);
+}
+
 /* Sends the kept requests for the objects the socket now has */
 static
 VOID
@@ -595,7 +678,7 @@ SendQueuedRequests(
     Link = &Context->RequestQueue;
     while ((Queued = *Link))
     {
-        Handle = GetRequestHandle(Queued->Info, TdiAddressObjectHandle, TdiConnectionObjectHandle);
+        Handle = GetRequestHandle(Queued->Info->ID.toi_type, TdiAddressObjectHandle, TdiConnectionObjectHandle);
         if (!Handle)
         {
             Link = &Queued->Next;
@@ -681,6 +764,59 @@ InheritOptions(
                   TdiConnectionObjectHandle);
     }
 
+    return NO_ERROR;
+}
+
+/* A socket WSADuplicateSocket() made is the socket whose context Original
+ * is a copy of: its context is a copy too, made here.  Its TDI objects are
+ * that socket's: the options the original set on the ones it had are on
+ * them, and those it kept for the ones it did not have yet are set once the
+ * duplicate has them. */
+static
+INT
+ImportContext(
+    _In_reads_bytes_(OriginalLength) const SOCKET_CONTEXT *Original,
+    _In_ INT OriginalLength,
+    _In_opt_ HANDLE TdiAddressObjectHandle,
+    _In_opt_ HANDLE TdiConnectionObjectHandle,
+    _Out_ PSOCKET_CONTEXT *NewContext)
+{
+    PSOCKET_CONTEXT Context;
+    PTCP_REQUEST_SET_INFORMATION_EX Info;
+    ULONG Slot;
+    INT Status;
+
+    if (!Original || OriginalLength < (INT)sizeof(*Original))
+        return WSAEINVAL;
+
+    Context = HeapAlloc(GetProcessHeap(), 0, sizeof(*Context));
+    if (!Context)
+        return WSAENOBUFS;
+    RtlCopyMemory(Context, Original, sizeof(*Context));
+    Context->RequestQueue = NULL;
+
+    for (Slot = 0; Slot < OptionSlotCount; Slot++)
+    {
+        if (!Context->Options[Slot].Length ||
+            GetRequestHandle(OptionIds[Slot].Type, TdiAddressObjectHandle, TdiConnectionObjectHandle))
+        {
+            continue;
+        }
+
+        Info = AllocateRequest(Context,
+                               OptionIds[Slot].Type,
+                               OptionIds[Slot].Id,
+                               Context->Options[Slot].Value,
+                               Context->Options[Slot].Length);
+        Status = Info ? QueueRequest(Context, Info) : WSAENOBUFS;
+        if (Status != NO_ERROR)
+        {
+            WSHNotify(Context, INVALID_SOCKET, NULL, NULL, WSH_NOTIFY_CLOSE);
+            return Status;
+        }
+    }
+
+    *NewContext = Context;
     return NO_ERROR;
 }
 
@@ -913,16 +1049,31 @@ WSHSetSocketInformation(
 {
     PSOCKET_CONTEXT Context = HelperDllSocketContext;
     SOCKET_OPTION_SLOT Slot;
-    ULONG IfIndex;
+    ULONG IfIndex, Value;
     BOOLEAN NoDelay;
     INT Status;
 
     DPRINT("WSHSetSocketInformation\n");
 
-    /* A socket the listening socket accepted: OptionValue is the listening
-     * socket's context, whose options it has too */
     if (Level == SOL_INTERNAL && OptionName == SO_CONTEXT)
     {
+        /* A socket WSADuplicateSocket() made, which has no context yet:
+         * OptionValue is the context of the socket it is, and takes back a
+         * pointer to the duplicate's own */
+        if (!Context)
+        {
+            Status = ImportContext((const SOCKET_CONTEXT *)OptionValue,
+                                   OptionLength,
+                                   TdiAddressObjectHandle,
+                                   TdiConnectionObjectHandle,
+                                   &Context);
+            if (Status == NO_ERROR)
+                *(PSOCKET_CONTEXT UNALIGNED *)OptionValue = Context;
+            return Status;
+        }
+
+        /* A socket the listening socket accepted: OptionValue is the
+         * listening socket's context, whose options it has too */
         return InheritOptions(Context,
                               (const SOCKET_CONTEXT *)OptionValue,
                               OptionLength,
@@ -935,25 +1086,30 @@ WSHSetSocketInformation(
         case SOL_SOCKET:
             switch (OptionName)
             {
+                /* BOOLEANs: the first byte of any length but 0 (Wine's
+                 * test_optsize() on Windows) */
                 case SO_DONTROUTE:
-                    if (OptionLength < sizeof(BOOL))
+                    if (OptionLength < (INT)sizeof(BOOLEAN))
                     {
                         return WSAEFAULT;
                     }
-                    Context->DontRoute = *(BOOL*)OptionValue;
+                    Context->DontRoute = (*OptionValue != 0);
                     /* This is silently ignored on Windows */
                     return 0;
 
                 case SO_KEEPALIVE:
-                    if (OptionLength < sizeof(DWORD))
+                    if (OptionLength < (INT)sizeof(BOOLEAN))
                     {
                         return WSAEFAULT;
                     }
-                    /* Remember it for WSHGetSocketInformation, then let the
-                     * option travel down to TCPIP as TCP_SOCKET_KEEPALIVE */
-                    Context->KeepAlive = (*(DWORD*)OptionValue != 0);
-                    Slot = OptionKeepAlive;
-                    break;
+                    /* TCP/IP takes TCP_SOCKET_KEEPALIVE as a DWORD */
+                    Value = (*OptionValue != 0);
+                    Status = SetOption(Context, OptionKeepAlive, &Value, sizeof(Value),
+                                       TdiAddressObjectHandle, TdiConnectionObjectHandle);
+                    /* Remember it for WSHGetSocketInformation */
+                    if (Status == NO_ERROR)
+                        Context->KeepAlive = (BOOLEAN)Value;
+                    return Status;
 
                 default:
                     /* Invalid option */
@@ -965,17 +1121,35 @@ WSHSetSocketInformation(
         case IPPROTO_IP:
             switch (OptionName)
             {
-                /* Send these to TCPIP */
+                /* Send these to TCPIP, which takes them as a ULONG */
                 case IP_TTL:
+                    if (OptionLength < (INT)sizeof(UCHAR))
+                    {
+                        return WSAEFAULT;
+                    }
+                    /* A time to live is a byte */
+                    Value = ReadIntOption(OptionValue, OptionLength);
+                    if (Value > MAXUCHAR)
+                    {
+                        return WSAEINVAL;
+                    }
                     Slot = OptionTtl;
                     break;
 
-                case IP_DONTFRAGMENT:
-                    Slot = OptionDontFragment;
-                    break;
-
                 case IP_HDRINCL:
-                    Slot = OptionHeaderInclude;
+                    /* A raw socket's only */
+                    if (Context->SocketType != SOCK_RAW)
+                    {
+                        return WSAEINVAL;
+                    }
+                    /* Fall through */
+                case IP_DONTFRAGMENT:
+                    if (OptionLength < (INT)sizeof(UCHAR))
+                    {
+                        return WSAEFAULT;
+                    }
+                    Value = (ReadIntOption(OptionValue, OptionLength) != 0);
+                    Slot = (OptionName == IP_HDRINCL) ? OptionHeaderInclude : OptionDontFragment;
                     break;
 
                 case IP_UNICAST_IF:
@@ -1030,7 +1204,7 @@ WSHSetSocketInformation(
             return 0;
     }
 
-    return SetOption(Context, Slot, OptionValue, OptionLength,
+    return SetOption(Context, Slot, &Value, sizeof(Value),
                      TdiAddressObjectHandle, TdiConnectionObjectHandle);
 }
 
