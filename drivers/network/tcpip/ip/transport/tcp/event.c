@@ -286,6 +286,9 @@ TCPAcceptEventHandler(void *arg, PTCP_PCB newpcb)
             /* free previously created socket context (we don't use it, we use newpcb) */
             Bucket->AssociatedEndpoint->SocketContext = newpcb;
 
+            /* Its segments go out with its address object options */
+            TCPApplyAddressOptions(Bucket->AssociatedEndpoint);
+
             UnlockObject(Bucket->AssociatedEndpoint);
 
             LibTCPAccept(newpcb, (PTCP_PCB)Connection->SocketContext, Bucket->AssociatedEndpoint);
