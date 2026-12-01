@@ -14,10 +14,6 @@
 
 typedef struct tcp_pcb* PTCP_PCB;
 
-/* A pcb whose segments may not be fragmented (IP_DONTFRAGMENT): an option
- * bit lwIP does not use, which TCPSendDataCallback reads */
-#define SOF_DONTFRAG 0x40U
-
 typedef struct _QUEUE_ENTRY
 {
     struct pbuf *p;

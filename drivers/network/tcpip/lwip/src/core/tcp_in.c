@@ -696,6 +696,12 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
     /* inherit socket options */
     npcb->so_options = pcb->so_options & SOF_INHERITED;
     npcb->netif_idx = pcb->netif_idx;
+#ifdef __REACTOS__
+    /* The SYN-ACK already has the listener's time to live and type of
+     * service, before the connection gets its options */
+    npcb->ttl = pcb->ttl;
+    npcb->tos = pcb->tos;
+#endif
     /* Register the new PCB so that we can begin receiving segments
        for it. */
     TCP_REG_ACTIVE(npcb);
