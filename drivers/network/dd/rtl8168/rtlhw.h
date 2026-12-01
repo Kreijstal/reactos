@@ -120,9 +120,45 @@
 /* MII basic mode control register bits (PHY register 0) */
 #define MII_BMCR            0x00
 #define BMCR_RESET          0x8000
+#define BMCR_LOOPBACK       0x4000
 #define BMCR_ANENABLE       0x1000
 #define BMCR_PDOWN          0x0800
+#define BMCR_ISOLATE        0x0400
 #define BMCR_ANRESTART      0x0200
+
+/* MII basic mode status register (PHY register 1) */
+#define MII_BMSR            0x01
+
+/* MII auto-negotiation advertisement register (PHY register 4) */
+#define MII_ADVERTISE       0x04
+#define ADVERTISE_SLCT      0x001F  /* selector field */
+#define ADVERTISE_CSMA      0x0001  /* selector: IEEE 802.3 */
+#define ADVERTISE_10HALF    0x0020
+#define ADVERTISE_10FULL    0x0040
+#define ADVERTISE_100HALF   0x0080
+#define ADVERTISE_100FULL   0x0100
+#define ADVERTISE_100BASE4  0x0200
+#define ADVERTISE_ALL       (ADVERTISE_10HALF | ADVERTISE_10FULL | \
+                             ADVERTISE_100HALF | ADVERTISE_100FULL)
+
+/* MII 1000BASE-T control register (PHY register 9) */
+#define MII_CTRL1000        0x09
+#define ADVERTISE_1000HALF  0x0100
+#define ADVERTISE_1000FULL  0x0200
+
+/* Bound on the PHY's BMCR_RESET self-clear (Linux phy_poll_reset: 600 ms) */
+#define PHY_RESET_TIMEOUT_US 600000
+
+/* PHY state as the previous owner of the chip left it, recorded before the
+ * driver changes any of it (RtlPllPowerUp). */
+typedef struct _RTL_PHY_SNAPSHOT
+{
+    UCHAR Pmch;
+    USHORT Bmcr;
+    USHORT Bmsr;
+    USHORT Advertise;
+    USHORT Ctrl1000;
+} RTL_PHY_SNAPSHOT, *PRTL_PHY_SNAPSHOT;
 
 /* MII MMD indirect access (clause 22 registers 13/14, IEEE 802.3 annex 22D) */
 #define MII_MMD_CTRL        0x0D    /* MMD Access Control Register */

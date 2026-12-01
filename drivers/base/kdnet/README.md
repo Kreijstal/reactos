@@ -107,6 +107,14 @@ tcpdump -ni <interface> -A 'udp port 50001'
 tcpdump -ni <interface> -w kdnet.pcap 'udp port 50000 or udp port 50001 or arp'
 ```
 
+A warm restart from another operating system does not reset the RTL8168's
+PHY, so whatever its driver left there (power-down, a wake-on-LAN
+advertisement, auto-negotiation disabled) is still in effect when KDNET
+starts. The RTL8168 backend therefore records the PHY registers as it found
+them (`RTL8168 PHY as found: ...` in the trace, `NIC rtl phy-found` in the NIC
+harvest), resets the PHY, restarts auto-negotiation advertising every mode, and
+waits up to six seconds for the link before the transport starts.
+
 ## Early-boot harvesting
 
 Add `/KDNET-HARVEST=ALL` to a NET-debug boot entry to enable bounded,
