@@ -2,8 +2,9 @@
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test the TDI objects of a socket: the handles
- *              IOCTL_AFD_GET_TDI_HANDLES gives, and which address object the
- *              TCP/IP helper sets an option of
+ *              IOCTL_AFD_GET_TDI_HANDLES gives, which address object the
+ *              TCP/IP helper sets an option of, and that a connection has
+ *              the address object options of the socket that connects
  */
 
 #include "precomp.h"
@@ -19,6 +20,8 @@
 #define TTL_BY_SOCKET 44
 #define TTL_BY_HELPER 77
 #define TTL_BY_ACCEPTED 99
+#define TTL_BEFORE_CONNECT 33
+#define TTL_AFTER_CONNECT 34
 
 /* A control channel of \Device\Tcp */
 static
@@ -317,6 +320,62 @@ TestTdiHandles(
     closesocket(Listener);
 }
 
+/* What a connected socket's segments go out with is its connection's: the
+ * address object options it had when it connected, and those set on it
+ * since */
+static
+VOID
+TestConnectionOptions(
+    _In_ HANDLE ControlChannel)
+{
+    NTSTATUS Status;
+    AFD_TDI_HANDLE_DATA Handles;
+    SOCKET Listener, Client, Accepted;
+    struct sockaddr_in Address, ClientAddress;
+    TDIEntityID Entity, ClientEntity, Other = { CO_TL_ENTITY, 0x7FFF };
+    INT Ttl;
+    int Result;
+
+    Listener = BoundSocket(ControlChannel, SOCK_STREAM, &Address, &Entity);
+    if (Listener == INVALID_SOCKET)
+        return;
+    Result = listen(Listener, 1);
+    ok(Result == 0, "listen failed with %d\n", WSAGetLastError());
+
+    Client = BoundSocket(ControlChannel, SOCK_STREAM, &ClientAddress, &ClientEntity);
+    if (Client == INVALID_SOCKET)
+    {
+        closesocket(Listener);
+        return;
+    }
+    Ttl = TTL_BEFORE_CONNECT;
+    Result = setsockopt(Client, IPPROTO_IP, IP_TTL, (const char *)&Ttl, sizeof(Ttl));
+    ok(Result == 0, "setsockopt(IP_TTL) failed with %d\n", WSAGetLastError());
+    Result = connect(Client, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 0, "connect failed with %d\n", WSAGetLastError());
+    Accepted = accept(Listener, NULL, NULL);
+    ok(Accepted != INVALID_SOCKET, "accept failed with %d\n", WSAGetLastError());
+
+    Status = GetTdiHandles(Client, AFD_CONNECTION_HANDLE, &Handles);
+    ok(Status == STATUS_SUCCESS, "IOCTL_AFD_GET_TDI_HANDLES returned %lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        ok_eq_ulong(QueryTtl(Handles.TdiConnectionHandle, Other), (ULONG)TTL_BEFORE_CONNECT);
+
+        Ttl = TTL_AFTER_CONNECT;
+        Result = setsockopt(Client, IPPROTO_IP, IP_TTL, (const char *)&Ttl, sizeof(Ttl));
+        ok(Result == 0, "setsockopt(IP_TTL) failed with %d\n", WSAGetLastError());
+        ok_eq_ulong(QueryTtl(Handles.TdiConnectionHandle, Other), (ULONG)TTL_AFTER_CONNECT);
+
+        ok(CloseHandle(Handles.TdiConnectionHandle), "CloseHandle failed with %lu\n", GetLastError());
+    }
+
+    if (Accepted != INVALID_SOCKET)
+        closesocket(Accepted);
+    closesocket(Client);
+    closesocket(Listener);
+}
+
 /* WSH_NOTIFY_BIND tells the TCP/IP helper the socket's address object: an
  * option set after it is for that address object, though another socket
  * has bound since */
@@ -410,6 +469,7 @@ START_TEST(tdihandles)
     {
         TestQueryByEntity(ControlChannel);
         TestTdiHandles(ControlChannel);
+        TestConnectionOptions(ControlChannel);
         TestHelperBind(ControlChannel);
         CloseHandle(ControlChannel);
     }
