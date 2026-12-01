@@ -9,7 +9,8 @@
  * A process holds at most one timer resolution request, however many times
  * it calls NtSetTimerResolution(TRUE), and kernel-mode requests count apart
  * from it. The clock gets its default increment back only once neither holds
- * a request.
+ * a request. A later request of the process replaces its earlier one, and the
+ * clock runs at the finest of the requests held now.
  */
 
 #include <kmt_test.h>
@@ -104,4 +105,30 @@ START_TEST(ExTimerResolution)
 
     KmtRunKernelTest("ExTimerResolutionRelease");
     ok(QueryIncrement() == Default, "Kernel released: increment %lu, expected the default %lu\n", QueryIncrement(), Default);
+
+    /* A later request of the process replaces its earlier one */
+    Status = SetResolution(Finest, TRUE, &Current);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Current, Fine);
+    Status = SetResolution(Default, TRUE, &Current);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Current == Default, "Coarser request replaced the finer one: increment %lu, expected the default %lu\n", Current, Default);
+    ok_eq_ulong(QueryIncrement(), Default);
+    Status = SetResolution(Finest, TRUE, &Current);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Current == Fine, "Finer request again: increment %lu, expected %lu\n", Current, Fine);
+
+    /* The clock runs at the finest of the requests held now */
+    KmtRunKernelTest("ExTimerResolutionRequest");
+    Status = SetResolution(Default + 1, TRUE, &Current);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Current == Fine, "Process coarse, kernel fine: increment %lu, expected %lu\n", Current, Fine);
+    KmtRunKernelTest("ExTimerResolutionRelease");
+    ok(QueryIncrement() == Default, "Kernel released, process coarse: increment %lu, expected the default %lu\n", QueryIncrement(), Default);
+
+    Status = SetResolution(0, FALSE, &Current);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Current, Default);
+    Status = SetResolution(0, FALSE, &Current);
+    ok_eq_hex(Status, STATUS_TIMER_RESOLUTION_NOT_SET);
 }
