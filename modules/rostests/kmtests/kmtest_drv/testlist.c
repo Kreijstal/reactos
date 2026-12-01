@@ -162,6 +162,8 @@ KMT_TESTFUNC Test_PoFxCallbacks;
 KMT_TESTFUNC Test_PoPowerSettingCallback;
 KMT_TESTFUNC Test_PoShutdownReset;
 KMT_TESTFUNC Test_PoShutdownResetUsb;
+KMT_TESTFUNC Test_PoLidDisplayState;
+KMT_TESTFUNC Test_PoSleepButtonDevice;
 KMT_TESTFUNC Test_PoSysButtonEvent;
 KMT_TESTFUNC Test_PsNotify;
 KMT_TESTFUNC Test_PsQuota;
@@ -346,6 +348,8 @@ const KMT_TEST TestList[] =
     { "PoPowerSettingCallback",             Test_PoPowerSettingCallback },
     { "PoShutdownReset",                    Test_PoShutdownReset },
     { "PoShutdownResetUsb",                 Test_PoShutdownResetUsb },
+    { "PoLidDisplayState",                  Test_PoLidDisplayState },
+    { "PoSleepButtonDevice",                Test_PoSleepButtonDevice },
     { "PoSysButtonEvent",                   Test_PoSysButtonEvent },
     { "PsNotify",                           Test_PsNotify },
     { "PsQuota",                            Test_PsQuota },
