@@ -38,6 +38,7 @@ KeSetSystemTime(IN PLARGE_INTEGER NewTime,
     PKSPIN_LOCK_QUEUE LockQueue;
     LIST_ENTRY TempList, TempList2;
     ULONG Hand, i;
+    KAFFINITY PreviousAffinity;
 
     /* Sanity checks */
     ASSERT((NewTime->HighPart & 0xF0000000) == 0);
@@ -46,8 +47,8 @@ KeSetSystemTime(IN PLARGE_INTEGER NewTime,
     /* Check if this is for the HAL */
     if (HalTime) RtlTimeToTimeFields(HalTime, &TimeFields);
 
-    /* Set affinity to this CPU, lock the dispatcher, and raise IRQL */
-    KeSetSystemAffinityThread(1);
+    /* Run on the boot CPU, lock the dispatcher, and raise IRQL */
+    PreviousAffinity = KiSetSystemAffinityThreadSave(1);
     OldIrql = KiAcquireDispatcherLock();
     KeRaiseIrql(HIGH_LEVEL, &OldIrql2);
 
@@ -137,8 +138,8 @@ KeSetSystemTime(IN PLARGE_INTEGER NewTime,
     /* Process expired timers. This releases the dispatcher lock. */
     KiTimerListExpire(&TempList2, OldIrql);
 
-    /* Revert affinity */
-    KeRevertToUserAffinityThread();
+    /* Give the caller back the affinity it had */
+    KiRestoreSystemAffinityThread(PreviousAffinity);
 }
 
 /* PUBLIC FUNCTIONS **********************************************************/
