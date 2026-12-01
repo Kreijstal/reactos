@@ -293,6 +293,10 @@ PspDeleteProcess(IN PVOID ObjectBody)
         KeLeaveCriticalRegion();
     }
 
+    /* A process that never ran a thread may still hold a timer resolution request */
+    if (Process->SetTimerResolution)
+        ExpReleaseProcessTimerResolution(Process);
+
     /* Check for Auditing information */
     if (Process->SeAuditProcessCreationInfo.ImageFileName)
     {
@@ -1149,7 +1153,6 @@ NTAPI
 PspExitProcess(IN BOOLEAN LastThread,
                IN PEPROCESS Process)
 {
-    ULONG Actual;
     PAGED_CODE();
     PSTRACE(PS_KILL_DEBUG,
             "LastThread: %u Process: %p\n", LastThread, Process);
@@ -1187,12 +1190,9 @@ PspExitProcess(IN BOOLEAN LastThread,
     /* Check if we are the last thread */
     if (LastThread)
     {
-        /* Check if we have to set the Timer Resolution */
+        /* The timer resolution request of the process goes with it */
         if (Process->SetTimerResolution)
-        {
-            /* Set it to default */
-            ZwSetTimerResolution(KeMaximumIncrement, 0, &Actual);
-        }
+            ExpReleaseProcessTimerResolution(Process);
 
         if (Process->Job)
         {

@@ -1567,6 +1567,12 @@ ExReleaseTimeRefreshLock(
 
 VOID
 NTAPI
+ExpReleaseProcessTimerResolution(
+    _Inout_ PEPROCESS Process
+);
+
+VOID
+NTAPI
 ExUpdateSystemTimeFromCmos(
     IN BOOLEAN UpdateInterruptTime,
     IN ULONG MaxSepInSeconds
