@@ -210,9 +210,11 @@ GreenAddDevice(
 		else if (Pdo == GreenDeviceExtension->ScreenPdo)
 			return ScreenAddDevice(DriverObject, Pdo);
 		else
+		{
 			/* Strange PDO. We don't know it */
 			ASSERT(FALSE);
 			return STATUS_UNSUCCESSFUL;
+		}
 	}
 }
 
