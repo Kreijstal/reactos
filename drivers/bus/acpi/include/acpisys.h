@@ -369,6 +369,11 @@ ACPIFilterDispatchPassThrough(
 #define IS_ACPI_FILTER(DeviceObject) \
     (((PCOMMON_DEVICE_DATA)(DeviceObject)->DeviceExtension)->IsFilter)
 
+/* main.c */
+VOID
+ACPIButtonRaiseEvent(
+    _In_ ULONG SysButton);
+
 /* fwtable.c */
 NTSTATUS
 AcpiInitializeKernelTableHandler(

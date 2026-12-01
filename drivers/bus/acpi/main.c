@@ -13,6 +13,7 @@ DRIVER_ADD_DEVICE Bus_AddDevice;
 
 extern struct acpi_device *sleep_button;
 extern struct acpi_device *power_button;
+extern struct acpi_device *lid_button;
 
 UNICODE_STRING ProcessorHardwareIds = {0, 0, NULL};
 LPWSTR ProcessorIdString = NULL;
@@ -191,48 +192,195 @@ ACPIDispatchCreateClose(
    return STATUS_SUCCESS;
 }
 
-VOID
-NTAPI
-ButtonWaitThread(PVOID Context)
+/*
+ * System buttons (power, sleep, lid)
+ *
+ * Each button device completes its own IOCTL_GET_SYS_BUTTON_EVENT requests,
+ * with the events of the buttons it is the device of. An event that finds no
+ * request of its device waiting is kept for the next one.
+ */
+
+static KSPIN_LOCK ACPIButtonLock;
+static LIST_ENTRY ACPIButtonIrpList;
+/* Events no request has been completed with yet */
+static ULONG ACPIButtonPendingEvents;
+/* Events raised by the button driver, not yet handed to the requests */
+static LONG ACPIButtonRaisedEvents;
+static KDPC ACPIButtonDpc;
+
+/* The SYS_BUTTON_* events of the buttons this PDO is the device of */
+static
+ULONG
+ACPIButtonEventsOfDevice(
+    _In_ PPDO_DEVICE_DATA PdoData)
 {
-    PIRP Irp = Context;
-    int result;
-    struct acpi_bus_event event;
-    ULONG ButtonEvent;
+    ULONG Events = 0;
 
-    while (ACPI_SUCCESS(result = acpi_bus_receive_event(&event)) &&
-           event.type != ACPI_BUTTON_NOTIFY_STATUS);
+    /* The fixed feature buttons share the PDO without a namespace object */
+    if (PdoData->AcpiHandle == NULL && PdoData->CompositeBattery)
+        return 0;
 
-    if (!ACPI_SUCCESS(result))
-    {
-       Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
-    }
-    else
-    {
-       if (strstr(event.bus_id, "PWRF"))
-           ButtonEvent = SYS_BUTTON_POWER;
-       else if (strstr(event.bus_id, "SLPF"))
-           ButtonEvent = SYS_BUTTON_SLEEP;
-       else if (strstr(event.device_class, "button/power"))
-           ButtonEvent = SYS_BUTTON_POWER;
-       else if (strstr(event.device_class, "button/sleep"))
-           ButtonEvent = SYS_BUTTON_SLEEP;
-       else if (strstr(event.device_class, "button/lid"))
-       {
-           DPRINT1("Lid switch state change notification\n");
-           ButtonEvent = SYS_BUTTON_LID;
-       }
-       else
-           ButtonEvent = 0;
+    if (power_button && power_button->handle == PdoData->AcpiHandle)
+        Events |= SYS_BUTTON_POWER;
+    if (sleep_button && sleep_button->handle == PdoData->AcpiHandle)
+        Events |= SYS_BUTTON_SLEEP;
+    if (lid_button && lid_button->handle == PdoData->AcpiHandle)
+        Events |= SYS_BUTTON_LID;
 
-       RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, &ButtonEvent, sizeof(ButtonEvent));
-       Irp->IoStatus.Status = STATUS_SUCCESS;
-       Irp->IoStatus.Information = sizeof(ULONG);
-    }
+    return Events;
+}
 
+static
+VOID
+ACPIButtonCompleteIrp(
+    _Inout_ PIRP Irp,
+    _In_ ULONG Events)
+{
+    *(PULONG)Irp->AssociatedIrp.SystemBuffer = Events;
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = sizeof(ULONG);
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 }
 
+static DRIVER_CANCEL ACPIButtonCancelIrp;
+
+static
+VOID
+NTAPI
+ACPIButtonCancelIrp(
+    _Inout_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ _IRQL_uses_cancel_ PIRP Irp)
+{
+    KIRQL OldIrql;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+
+    KeAcquireSpinLock(&ACPIButtonLock, &OldIrql);
+    RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
+    KeReleaseSpinLock(&ACPIButtonLock, OldIrql);
+
+    Irp->IoStatus.Status = STATUS_CANCELLED;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
+static KDEFERRED_ROUTINE ACPIButtonDpcRoutine;
+
+static
+VOID
+NTAPI
+ACPIButtonDpcRoutine(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    LIST_ENTRY CompletedList;
+    PLIST_ENTRY Entry, NextEntry;
+    ULONG Events, Delivered = 0, IrpEvents;
+    PIRP Irp;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(DeferredContext);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    InitializeListHead(&CompletedList);
+
+    KeAcquireSpinLockAtDpcLevel(&ACPIButtonLock);
+
+    Events = (ULONG)InterlockedExchange(&ACPIButtonRaisedEvents, 0);
+    Events |= ACPIButtonPendingEvents;
+
+    /* Every request of the device a button belongs to gets its event */
+    for (Entry = ACPIButtonIrpList.Flink; Entry != &ACPIButtonIrpList; Entry = NextEntry)
+    {
+        NextEntry = Entry->Flink;
+        Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+
+        IrpEvents = Events & (ULONG)(ULONG_PTR)Irp->Tail.Overlay.DriverContext[0];
+        if (!IrpEvents)
+            continue;
+
+        /* The cancel routine owns a request it already started on */
+        if (!IoSetCancelRoutine(Irp, NULL))
+            continue;
+
+        RemoveEntryList(Entry);
+        Irp->Tail.Overlay.DriverContext[0] = (PVOID)(ULONG_PTR)IrpEvents;
+        InsertTailList(&CompletedList, Entry);
+        Delivered |= IrpEvents;
+    }
+
+    /* The rest waits for the next request of its device */
+    ACPIButtonPendingEvents = Events & ~Delivered;
+
+    KeReleaseSpinLockFromDpcLevel(&ACPIButtonLock);
+
+    while (!IsListEmpty(&CompletedList))
+    {
+        Entry = RemoveHeadList(&CompletedList);
+        Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        ACPIButtonCompleteIrp(Irp, (ULONG)(ULONG_PTR)Irp->Tail.Overlay.DriverContext[0]);
+    }
+}
+
+/* Called by the button driver, up to the IRQL of the SCI for a fixed event */
+VOID
+ACPIButtonRaiseEvent(
+    _In_ ULONG SysButton)
+{
+    InterlockedOr(&ACPIButtonRaisedEvents, (LONG)SysButton);
+    KeInsertQueueDpc(&ACPIButtonDpc, NULL, NULL);
+}
+
+static
+NTSTATUS
+ACPIButtonGetEvent(
+    _In_ PPDO_DEVICE_DATA PdoData,
+    _Inout_ PIRP Irp)
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG DeviceEvents, Events;
+    KIRQL OldIrql;
+
+    if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(ULONG))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    DeviceEvents = ACPIButtonEventsOfDevice(PdoData);
+    if (!DeviceEvents)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    KeAcquireSpinLock(&ACPIButtonLock, &OldIrql);
+
+    /* An event of this device that came while none of its requests waited */
+    Events = ACPIButtonPendingEvents & DeviceEvents;
+    if (Events)
+    {
+        ACPIButtonPendingEvents &= ~Events;
+        KeReleaseSpinLock(&ACPIButtonLock, OldIrql);
+
+        *(PULONG)Irp->AssociatedIrp.SystemBuffer = Events;
+        Irp->IoStatus.Information = sizeof(ULONG);
+        return STATUS_SUCCESS;
+    }
+
+    Irp->Tail.Overlay.DriverContext[0] = (PVOID)(ULONG_PTR)DeviceEvents;
+    IoSetCancelRoutine(Irp, ACPIButtonCancelIrp);
+    if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
+    {
+        KeReleaseSpinLock(&ACPIButtonLock, OldIrql);
+        return STATUS_CANCELLED;
+    }
+
+    IoMarkIrpPending(Irp);
+    InsertTailList(&ACPIButtonIrpList, &Irp->Tail.Overlay.ListEntry);
+    KeReleaseSpinLock(&ACPIButtonLock, OldIrql);
+
+    return STATUS_PENDING;
+}
 
 NTSTATUS
 NTAPI
@@ -244,7 +392,6 @@ ACPIDispatchDeviceControl(
     NTSTATUS                status = STATUS_NOT_SUPPORTED;
     PCOMMON_DEVICE_DATA     commonData;
     ULONG Caps = 0;
-    HANDLE ThreadHandle;
 
     irpStack = IoGetCurrentIrpStackLocation (Irp);
     ASSERT (IRP_MJ_DEVICE_CONTROL == irpStack->MajorFunction);
@@ -283,39 +430,9 @@ ACPIDispatchDeviceControl(
                   break;
               }
 
-              if (wcsstr(((PPDO_DEVICE_DATA)commonData)->HardwareIDs, L"PNP0C0D"))
-              {
-                  DPRINT1("Lid button reported to power manager\n");
-                  Caps |= SYS_BUTTON_LID;
-              }
-              else if (((PPDO_DEVICE_DATA)commonData)->AcpiHandle == NULL)
-              {
-                  /* We have to return both at the same time because since we
-                   * have a NULL handle we are the fixed feature DO and we will
-                   * only be called once (not once per device)
-                   */
-                  if (power_button)
-                  {
-                      DPRINT("Fixed power button reported to power manager\n");
-                      Caps |= SYS_BUTTON_POWER;
-                  }
-                  if (sleep_button)
-                  {
-                      DPRINT("Fixed sleep button reported to power manager\n");
-                      Caps |= SYS_BUTTON_SLEEP;
-                  }
-              }
-              else if (wcsstr(((PPDO_DEVICE_DATA)commonData)->HardwareIDs, L"PNP0C0C"))
-              {
-                  DPRINT("Control method power button reported to power manager\n");
-                  Caps |= SYS_BUTTON_POWER;
-              }
-              else if (wcsstr(((PPDO_DEVICE_DATA)commonData)->HardwareIDs, L"PNP0C0E"))
-              {
-                  DPRINT("Control method sleep reported to power manager\n");
-                  Caps |= SYS_BUTTON_SLEEP;
-              }
-              else
+              /* The buttons whose events this device reports */
+              Caps = ACPIButtonEventsOfDevice((PPDO_DEVICE_DATA)commonData);
+              if (Caps == 0)
               {
                   DPRINT1("IOCTL_GET_SYS_BUTTON_CAPS sent to a non-button device\n");
                   status = STATUS_INVALID_PARAMETER;
@@ -366,10 +483,7 @@ ACPIDispatchDeviceControl(
            }
 
            case IOCTL_GET_SYS_BUTTON_EVENT:
-              PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, 0, 0, 0, ButtonWaitThread, Irp);
-              ZwClose(ThreadHandle);
-
-              status = STATUS_PENDING;
+              status = ACPIButtonGetEvent((PPDO_DEVICE_DATA)commonData, Irp);
               break;
 
            case IOCTL_BATTERY_QUERY_TAG:
@@ -389,8 +503,6 @@ ACPIDispatchDeviceControl(
        Irp->IoStatus.Status = status;
        IoCompleteRequest(Irp, IO_NO_INCREMENT);
     }
-    else
-       IoMarkIrpPending(Irp);
 
     return status;
 }
@@ -797,6 +909,10 @@ DriverEntry (
     DriverObject->MajorFunction [IRP_MJ_CLOSE] = ACPIDispatchCreateClose;
 
     DriverObject->DriverExtension->AddDevice = Bus_AddDevice;
+
+    KeInitializeSpinLock(&ACPIButtonLock);
+    InitializeListHead(&ACPIButtonIrpList);
+    KeInitializeDpc(&ACPIButtonDpc, ACPIButtonDpcRoutine, NULL);
 
     return STATUS_SUCCESS;
 }
