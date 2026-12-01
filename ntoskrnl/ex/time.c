@@ -226,6 +226,7 @@ ExSetTimerResolution(IN ULONG DesiredTime,
                      IN BOOLEAN SetResolution)
 {
     ULONG CurrentIncrement;
+    KAFFINITY PreviousAffinity;
 
     /* Wait for clock interrupt frequency and power requests to synchronize */
     ExAcquireTimeRefreshLock(TRUE);
@@ -255,13 +256,13 @@ ExSetTimerResolution(IN ULONG DesiredTime,
         if (DesiredTime < KeTimeIncrement)
         {
             /* Force this thread on CPU zero, since we don't want it to drift */
-            KeSetSystemAffinityThread(1);
+            PreviousAffinity = KiSetSystemAffinityThreadSave(1);
 
             /* Now call the platform driver (HAL) to make the change */
             CurrentIncrement = HalSetTimeIncrement(DesiredTime);
 
             /* Put the thread back to its original affinity */
-            KeRevertToUserAffinityThread();
+            KiRestoreSystemAffinityThread(PreviousAffinity);
 
             /* Finally, keep track of the new value in the kernel */
             KeTimeIncrement = CurrentIncrement;
@@ -284,13 +285,13 @@ ExSetTimerResolution(IN ULONG DesiredTime,
                 if (--ExpTimerResolutionCount)
                 {
                     /* Force this thread on one CPU so that it doesn't drift */
-                    KeSetSystemAffinityThread(1);
+                    PreviousAffinity = KiSetSystemAffinityThreadSave(1);
 
                     /* Call the HAL to restore the frequency to its default */
                     CurrentIncrement = HalSetTimeIncrement(KeMaximumIncrement);
 
                     /* Put the thread back to its original affinity */
-                    KeRevertToUserAffinityThread();
+                    KiRestoreSystemAffinityThread(PreviousAffinity);
 
                     /* Finally, keep track of the new value in the kernel */
                     KeTimeIncrement = CurrentIncrement;
