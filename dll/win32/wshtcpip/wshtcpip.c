@@ -51,6 +51,8 @@ static const struct
     { INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_IP_DONTFRAGMENT }, /* OptionDontFragment */
     { INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_IP_HDRINCL },      /* OptionHeaderInclude */
     { INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_IP_UCASTIF },      /* OptionUnicastIf */
+    { INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_MCASTTTL },        /* OptionMulticastTtl */
+    { INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_MCASTLOOP },       /* OptionMulticastLoop */
     { INFO_TYPE_CONNECTION,     TCP_SOCKET_NODELAY },        /* OptionNoDelay */
 };
 
@@ -349,6 +351,14 @@ WSHGetSocketInformation(
                         return WSAEINVAL;
 
                     return WriteIntOption(GetUlongOption(Context, OptionHeaderInclude, FALSE),
+                                          OptionValue, OptionLength);
+
+                case IP_MULTICAST_TTL:
+                    return WriteIntOption(GetUlongOption(Context, OptionMulticastTtl, DEFAULT_MULTICAST_TTL),
+                                          OptionValue, OptionLength);
+
+                case IP_MULTICAST_LOOP:
+                    return WriteIntOption(GetUlongOption(Context, OptionMulticastLoop, TRUE),
                                           OptionValue, OptionLength);
             }
             break;
@@ -1123,6 +1133,7 @@ WSHSetSocketInformation(
             {
                 /* Send these to TCPIP, which takes them as a ULONG */
                 case IP_TTL:
+                case IP_MULTICAST_TTL:
                     if (OptionLength < (INT)sizeof(UCHAR))
                     {
                         return WSAEFAULT;
@@ -1133,7 +1144,16 @@ WSHSetSocketInformation(
                     {
                         return WSAEINVAL;
                     }
-                    Slot = OptionTtl;
+                    Slot = (OptionName == IP_TTL) ? OptionTtl : OptionMulticastTtl;
+                    break;
+
+                case IP_MULTICAST_LOOP:
+                    if (OptionLength < (INT)sizeof(UCHAR))
+                    {
+                        return WSAEFAULT;
+                    }
+                    Value = (ReadIntOption(OptionValue, OptionLength) != 0);
+                    Slot = OptionMulticastLoop;
                     break;
 
                 case IP_HDRINCL:
@@ -1168,10 +1188,36 @@ WSHSetSocketInformation(
                         Context->UnicastIf = *(DWORD*)OptionValue;
                     return Status;
 
+                /* Options of Windows that are not implemented */
+                case IP_OPTIONS:
+                case IP_TOS:
+                case IP_MULTICAST_IF:
+                case IP_ADD_MEMBERSHIP:
+                case IP_DROP_MEMBERSHIP:
+                case IP_ADD_SOURCE_MEMBERSHIP:
+                case IP_DROP_SOURCE_MEMBERSHIP:
+                case IP_BLOCK_SOURCE:
+                case IP_UNBLOCK_SOURCE:
+                case IP_PKTINFO:
+                case IP_HOPLIMIT:
+                case IP_RECEIVE_BROADCAST:
+                case IP_RECVIF:
+                case IP_RECVDSTADDR:
+                case IP_IFLIST:
+                case IP_ADD_IFLIST:
+                case IP_DEL_IFLIST:
+                case IP_RTHDR:
+                case IP_RECVRTHDR:
+                case IP_TCLASS:
+                case IP_RECVTCLASS:
+                case IP_ORIGINAL_ARRIVAL_IF:
+                    DPRINT1("Set: Unimplemented IPPROTO_IP option %d\n", OptionName);
+                    return NO_ERROR;
+
                 default:
-                    /* Invalid option -- FIXME */
-                    DPRINT1("Set: Received unsupported IPPROTO_IP option %d\n", OptionName);
-                    return 0;
+                    /* Not an option of this level */
+                    DPRINT1("Set: Received unknown IPPROTO_IP option %d\n", OptionName);
+                    return WSAENOPROTOOPT;
             }
             break;
 
@@ -1192,16 +1238,56 @@ WSHSetSocketInformation(
                         Context->NoDelay = NoDelay;
                     return Status;
 
+                /* Options of Windows that are not implemented */
+                case TCP_EXPEDITED_1122:
+                case TCP_KEEPALIVE:
+                case TCP_MAXSEG:
+                case TCP_MAXRT:
+                case TCP_STDURG:
+                case TCP_NOURG:
+                case TCP_ATMARK:
+                case TCP_NOSYNRETRIES:
+                case TCP_TIMESTAMPS:
+                case TCP_OFFLOAD_PREFERENCE:
+                case TCP_CONGESTION_ALGORITHM:
+                case TCP_DELAY_FIN_ACK:
+                case TCP_MAXRTMS:
+                case TCP_FASTOPEN:
+                case TCP_KEEPCNT:
+                case TCP_KEEPINTVL:
+                case TCP_FAIL_CONNECT_ON_ICMP_ERROR:
+                case TCP_ICMP_ERROR_INFO:
+                case TCP_BSDURGENT:
+                    DPRINT1("Set: Unimplemented IPPROTO_TCP option %d\n", OptionName);
+                    return NO_ERROR;
+
                 default:
-                    /* Invalid option */
-                    DPRINT1("Set: Received unexpected IPPROTO_TCP option %d\n", OptionName);
-                    return 0;
+                    /* Not an option of this level */
+                    DPRINT1("Set: Received unknown IPPROTO_TCP option %d\n", OptionName);
+                    return WSAENOPROTOOPT;
+            }
+            break;
+
+        case IPPROTO_UDP:
+            switch (OptionName)
+            {
+                /* Options of Windows that are not implemented */
+                case UDP_NOCHECKSUM:
+                case UDP_CHECKSUM_COVERAGE:
+                    DPRINT1("Set: Unimplemented IPPROTO_UDP option %d\n", OptionName);
+                    return NO_ERROR;
+
+                default:
+                    /* Not an option of this level */
+                    DPRINT1("Set: Received unknown IPPROTO_UDP option %d\n", OptionName);
+                    return WSAENOPROTOOPT;
             }
             break;
 
         default:
-            DPRINT1("Set: Received unexpected %d option %d\n", Level, OptionName);
-            return 0;
+            /* Not a level of this helper */
+            DPRINT1("Set: Received unknown level %d, option %d\n", Level, OptionName);
+            return WSAEINVAL;
     }
 
     return SetOption(Context, Slot, &Value, sizeof(Value),
