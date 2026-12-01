@@ -30,8 +30,15 @@
 #define DD_UDP_DEVICE_NAME      L"\\Device\\Udp"
 #define DD_RAW_IP_DEVICE_NAME   L"\\Device\\RawIp"
 
-/* The time to live of a new address object */
+/* The time to live of a new address object, and of its multicast
+ * datagrams */
 #define DEFAULT_TTL             128
+#define DEFAULT_MULTICAST_TTL   1
+
+/* Of mswsock.h, which the helper does not include */
+#ifndef TCP_BSDURGENT
+#define TCP_BSDURGENT           0x7000
+#endif
 
 typedef enum _SOCKET_STATE {
     SocketStateCreated,
@@ -55,6 +62,8 @@ typedef enum _SOCKET_OPTION_SLOT {
     OptionDontFragment,     /* IP_DONTFRAGMENT */
     OptionHeaderInclude,    /* IP_HDRINCL */
     OptionUnicastIf,        /* IP_UNICAST_IF */
+    OptionMulticastTtl,     /* IP_MULTICAST_TTL */
+    OptionMulticastLoop,    /* IP_MULTICAST_LOOP */
     OptionNoDelay,          /* TCP_NODELAY */
     OptionSlotCount
 } SOCKET_OPTION_SLOT;
