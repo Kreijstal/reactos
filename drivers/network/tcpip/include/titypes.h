@@ -271,9 +271,11 @@ typedef struct _CONNECTION_ENDPOINT {
     PVOID ClientContext;        /* Pointer to client context information */
     PADDRESS_FILE AddressFile;  /* Associated address file object (NULL if none) */
 
-    /* The address object options set on the connection itself.  An accepted
-     * connection's address file is the listener's: what is set for the one
-     * connection is kept here. */
+    /* The address object options of the connection, which its segments go
+     * out with: its address file's when it was associated with it, and those
+     * set on the connection itself since.  An accepted connection's address
+     * file is the listener's: what is set for the one connection is kept
+     * here. */
     ADDRESS_OPTIONS AddressOptions;
 
     /* Requests */

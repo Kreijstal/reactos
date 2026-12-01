@@ -72,8 +72,9 @@ NTSTATUS AddGenericHeaderIPv4(
      * the receiver reassembles fragments of different datagrams into one
      * (RFC 791). Random() only alternates between two values */
     IPHeader->Id = WH2N((USHORT)InterlockedIncrement(&IPv4NextId));
-    /* One fragment at offset 0 */
-    IPHeader->FlagsFragOfs = 0;
+    /* One fragment at offset 0, which may not be fragmented if the address
+     * object says so (IP_DONTFRAGMENT) */
+    IPHeader->FlagsFragOfs = AddrFile->Options.DF ? WH2N(IPv4_DF_MASK) : 0;
     /* Time-to-Live */
     IPHeader->Ttl = AddrFile->Options.TTL;
     /* Protocol */

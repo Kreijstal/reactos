@@ -1307,6 +1307,21 @@ LibTCPSetNoDelay(
         pcb->flags &= ~TF_NODELAY;
 }
 
+/* The segments pcb sends go out with time to live Ttl, and may not be
+ * fragmented if DontFragment */
+void
+LibTCPSetAddressOptions(
+    PTCP_PCB pcb,
+    u8_t Ttl,
+    BOOLEAN DontFragment)
+{
+    pcb->ttl = Ttl;
+    if (DontFragment)
+        pcb->so_options |= SOF_DONTFRAG;
+    else
+        pcb->so_options &= ~SOF_DONTFRAG;
+}
+
 void
 LibTCPSetKeepAlive(
     PTCP_PCB pcb,

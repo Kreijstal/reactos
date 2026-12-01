@@ -366,6 +366,11 @@ NTSTATUS DispTdiAssociateAddress(
   ReferenceObject(AddrFile);
   Connection->AddressFile = AddrFile;
 
+  /* The connection starts with the address object options of its address
+   * file: those a socket has when it connects are its connection's */
+  Connection->AddressOptions = AddrFile->Options;
+  TCPApplyAddressOptions(Connection);
+
   /* Add connection endpoint to the address file */
   ReferenceObject(Connection);
   if (AddrFile->Connection == NULL)

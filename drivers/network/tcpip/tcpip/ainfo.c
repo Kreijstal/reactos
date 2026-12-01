@@ -176,6 +176,8 @@ TDI_STATUS SetConnectionAddressInfo(TDIObjectID *ID,
 
     LockObject(Connection);
     Status = SetAddressOption(ID, &Connection->AddressOptions, Buffer, BufferSize);
+    if (Status == TDI_SUCCESS)
+        TCPApplyAddressOptions(Connection);
     UnlockObject(Connection);
 
     return Status;
