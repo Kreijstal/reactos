@@ -3,7 +3,8 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test that TCP_NODELAY reaches the connection of the socket it is
  *              set on: an accepted one, one set before connect, after connect,
- *              and one an accepted socket has from its listener
+ *              one an accepted socket has from its listener, and one of a
+ *              socket WSADuplicateSocket() made
  */
 
 #include "ws2_32.h"
@@ -248,6 +249,103 @@ TestListener(void)
     closesocket(Accepted);
 }
 
+/* A socket WSADuplicateSocket() makes of Socket, in this process */
+static
+SOCKET
+Duplicate(
+    _In_ SOCKET Socket)
+{
+    WSAPROTOCOL_INFOW Info;
+    SOCKET Duplicated;
+    int Result;
+
+    Result = WSADuplicateSocketW(Socket, GetCurrentProcessId(), &Info);
+    ok(Result == 0, "WSADuplicateSocketW failed with %d\n", WSAGetLastError());
+    if (Result)
+        return INVALID_SOCKET;
+    Duplicated = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &Info, 0, 0);
+    ok(Duplicated != INVALID_SOCKET, "WSASocketW failed with %d\n", WSAGetLastError());
+    return Duplicated;
+}
+
+/* A duplicated socket is the same socket: TCP_NODELAY set on the duplicate
+ * of a connected socket is for the connection, and one set on a socket
+ * before it is duplicated is for the connection the duplicate makes */
+static
+VOID
+TestDuplicate(void)
+{
+    SOCKET Listener, Client, Accepted, Duplicated;
+    struct sockaddr_in Address;
+    int Length = sizeof(Address);
+    DWORD Timeout = 10 * 1000;
+    DWORD Elapsed;
+    int Result;
+
+    if (Connect(&Client, &Accepted, NoDelayNever))
+    {
+        Duplicated = Duplicate(Client);
+        if (Duplicated != INVALID_SOCKET)
+        {
+            if (SetNoDelay(Duplicated))
+            {
+                Elapsed = RoundTrips(Duplicated, Accepted);
+                ok(Elapsed < SLOW_MS, "%d rounds with TCP_NODELAY on the duplicate took %lu ms\n",
+                   ROUNDS, Elapsed);
+                Elapsed = RoundTrips(Client, Accepted);
+                ok(Elapsed < SLOW_MS, "%d rounds from the socket the duplicate is of took %lu ms\n",
+                   ROUNDS, Elapsed);
+            }
+            closesocket(Duplicated);
+        }
+        closesocket(Client);
+        closesocket(Accepted);
+    }
+
+    Listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    ok(Listener != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    if (Listener == INVALID_SOCKET)
+        return;
+    ZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Result = bind(Listener, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 0, "bind failed with %d\n", WSAGetLastError());
+    Result = getsockname(Listener, (struct sockaddr *)&Address, &Length);
+    ok(Result == 0, "getsockname failed with %d\n", WSAGetLastError());
+    Result = listen(Listener, 1);
+    ok(Result == 0, "listen failed with %d\n", WSAGetLastError());
+
+    Client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    ok(Client != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    if (Client != INVALID_SOCKET && SetNoDelay(Client))
+    {
+        Duplicated = Duplicate(Client);
+        if (Duplicated != INVALID_SOCKET)
+        {
+            Result = connect(Duplicated, (struct sockaddr *)&Address, sizeof(Address));
+            ok(Result == 0, "connect failed with %d\n", WSAGetLastError());
+            Accepted = accept(Listener, NULL, NULL);
+            ok(Accepted != INVALID_SOCKET, "accept failed with %d\n", WSAGetLastError());
+            if (Result == 0 && Accepted != INVALID_SOCKET)
+            {
+                setsockopt(Duplicated, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
+                setsockopt(Accepted, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
+                Elapsed = RoundTrips(Duplicated, Accepted);
+                ok(Elapsed < SLOW_MS,
+                   "%d rounds with TCP_NODELAY set before the socket was duplicated took %lu ms\n",
+                   ROUNDS, Elapsed);
+            }
+            if (Accepted != INVALID_SOCKET)
+                closesocket(Accepted);
+            closesocket(Duplicated);
+        }
+    }
+    if (Client != INVALID_SOCKET)
+        closesocket(Client);
+    closesocket(Listener);
+}
+
 START_TEST(nodelay)
 {
     WSADATA WsaData;
@@ -263,6 +361,7 @@ START_TEST(nodelay)
     TestClient(NoDelayBeforeConnect);
     TestClient(NoDelayAfterConnect);
     TestListener();
+    TestDuplicate();
 
     WSACleanup();
 }
