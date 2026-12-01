@@ -272,10 +272,10 @@ IopCreateArcNamesCd(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                                               FILE_READ_ATTRIBUTES,
                                               &FileObject,
                                               &DeviceObject);
-            /* Failure? Good bye! */
+            /* A Cd we cannot open is not the boot Cd, try the next one */
             if (!NT_SUCCESS(Status))
             {
-                goto Cleanup;
+                continue;
             }
 
             /* Now, we'll ask the device its device number */
@@ -307,8 +307,9 @@ IopCreateArcNamesCd(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
             }
             if (!NT_SUCCESS(Status))
             {
+                /* No device number, so no name to give it: try the next Cd */
                 ObDereferenceObject(FileObject);
-                goto Cleanup;
+                continue;
             }
 
             /* Finally, build proper device name */
@@ -339,8 +340,9 @@ IopCreateArcNamesCd(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                                               &DeviceObject);
             if (!NT_SUCCESS(Status))
             {
+                /* No such Cd, or we cannot open it: try the next one */
                 RtlFreeUnicodeString(&DeviceStringW);
-                goto Cleanup;
+                continue;
             }
         }
 
@@ -401,6 +403,13 @@ IopCreateArcNamesCd(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
         /* Free string before trying another disk */
         RtlFreeUnicodeString(&DeviceStringW);
     }
+
+    /* No Cd holds the boot device. A Cd that could not be read (an empty
+     * drive answers STATUS_NO_MEDIA_IN_DEVICE) is no reason to fail: the
+     * boot device may be a ramdisk, which IopStartRamdisk() already named,
+     * or a device that has not arrived yet, which IopMarkBootPartition()
+     * waits for. */
+    Status = STATUS_SUCCESS;
 
 Cleanup:
     if (PartitionBuffer)
