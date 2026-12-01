@@ -25,6 +25,8 @@
 
 #include <precomp.h>
 
+#include <poclass.h>
+
 #define NDEBUG
 #include <debug.h>
 
@@ -77,7 +79,20 @@ acpi_button_notify (
 	case ACPI_BUTTON_NOTIFY_STATUS:
 		DPRINT("Button [%s] status notification\n",
 			acpi_device_bid(button->device));
-		acpi_bus_generate_event(button->device, event, ++button->pushed);
+		++button->pushed;
+		switch (button->type) {
+		case ACPI_BUTTON_TYPE_POWER:
+		case ACPI_BUTTON_TYPE_POWERF:
+			ACPIButtonRaiseEvent(SYS_BUTTON_POWER);
+			break;
+		case ACPI_BUTTON_TYPE_SLEEP:
+		case ACPI_BUTTON_TYPE_SLEEPF:
+			ACPIButtonRaiseEvent(SYS_BUTTON_SLEEP);
+			break;
+		case ACPI_BUTTON_TYPE_LID:
+			ACPIButtonRaiseEvent(SYS_BUTTON_LID);
+			break;
+		}
 		break;
 	default:
 		ACPI_DEBUG_PRINT((ACPI_DB_INFO,
