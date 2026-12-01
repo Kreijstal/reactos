@@ -121,6 +121,20 @@ acpi_button_notify_fixed (
 }
 
 
+/* The button driver no longer serves the device: free its type's slot */
+static void
+acpi_button_release (
+	struct acpi_device	*device)
+{
+	if (power_button == device)
+		power_button = NULL;
+	if (sleep_button == device)
+		sleep_button = NULL;
+	if (lid_button == device)
+		lid_button = NULL;
+}
+
+
 static int
 acpi_button_add (
 	struct acpi_device	*device)
@@ -198,8 +212,8 @@ acpi_button_add (
 		if (!power_button)
 			power_button = device;
 		else {
-			ExFreePoolWithTag(button, 'IPCA');
-			return_VALUE(-15);
+			result = -15;
+			goto end;
 		}
 		break;
 	case ACPI_BUTTON_TYPE_SLEEP:
@@ -207,16 +221,16 @@ acpi_button_add (
 		if (!sleep_button)
 			sleep_button = device;
 		else {
-			ExFreePoolWithTag(button, 'IPCA');
-			return_VALUE(-15);
+			result = -15;
+			goto end;
 		}
 		break;
 	case ACPI_BUTTON_TYPE_LID:
 		if (!lid_button)
 			lid_button = device;
 		else {
-			ExFreePoolWithTag(button, 'IPCA');
-			return_VALUE(-15);
+			result = -15;
+			goto end;
 		}
 		break;
 	}
@@ -258,6 +272,8 @@ acpi_button_add (
 
 end:
 	if (result) {
+		acpi_button_release(device);
+		acpi_driver_data(device) = NULL;
 		ExFreePoolWithTag(button, 'IPCA');
 	}
 
@@ -298,6 +314,8 @@ acpi_button_remove (struct acpi_device *device, int type)
 		ACPI_DEBUG_PRINT((ACPI_DB_ERROR,
 			"Error removing notify handler\n"));
 
+	acpi_button_release(device);
+	acpi_driver_data(device) = NULL;
 	ExFreePoolWithTag(button, 'IPCA');
 
 	return_VALUE(0);

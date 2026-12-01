@@ -1652,14 +1652,13 @@ acpi_bus_scan_fixed (
 	if (!root)
 		return_VALUE(AE_NOT_FOUND);
 
-	/* If ACPI_FADT_POWER_BUTTON is set, then a control
-	 * method power button is present. Otherwise, a fixed
-	 * power button is present.
+	/*
+	 * A fixed feature button exists only when its FADT flag is clear. A set
+	 * flag means the button, if there is one, is a control-method device
+	 * (PNP0C0C / PNP0C0E) the namespace scan finds; there is nothing to add
+	 * for it here.
 	 */
-	if (AcpiGbl_FADT.Flags & ACPI_FADT_POWER_BUTTON)
-		result = acpi_bus_add(&device, acpi_root,
-			NULL, ACPI_BUS_TYPE_POWER_BUTTON);
-	else
+	if (!(AcpiGbl_FADT.Flags & ACPI_FADT_POWER_BUTTON))
 	{
 		/* Enable the fixed power button so we get notified if it is pressed */
 		AcpiWriteBitRegister(ACPI_BITREG_POWER_BUTTON_ENABLE, 1);
@@ -1668,17 +1667,7 @@ acpi_bus_scan_fixed (
 			NULL, ACPI_BUS_TYPE_POWER_BUTTONF);
 	}
 
-	/* This one is a bit more complicated and we do it wrong
-	 * right now. If ACPI_FADT_SLEEP_BUTTON is set but no
-	 * device object is present then no sleep button is present, but
-	 * if the flags is clear and there is no device object then it is
-	 * a fixed sleep button. If the flag is set and there is a device object
-	 * the we have a control method button just like above.
-	 */
-	if (AcpiGbl_FADT.Flags & ACPI_FADT_SLEEP_BUTTON)
-		result = acpi_bus_add(&device, acpi_root,
-			NULL, ACPI_BUS_TYPE_SLEEP_BUTTON);
-	else
+	if (!(AcpiGbl_FADT.Flags & ACPI_FADT_SLEEP_BUTTON))
 	{
 		/* Enable the fixed sleep button so we get notified if it is pressed */
 		AcpiWriteBitRegister(ACPI_BITREG_SLEEP_BUTTON_ENABLE, 1);
