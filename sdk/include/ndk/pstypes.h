@@ -1939,6 +1939,11 @@ typedef struct _EPROCESS
     ULONGLONG CycleTime;
 #endif // ]
     PVOID InstrumentationCallback;
+#if defined(__REACTOS__)
+    /* As in Windows 8.1+, at the end so the offsets above do not move */
+    LIST_ENTRY TimerResolutionLink;
+    ULONG RequestedTimerResolution;
+#endif
 } EPROCESS;
 
 //
