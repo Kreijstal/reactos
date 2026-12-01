@@ -459,6 +459,43 @@ TestUnknown(void)
     }
 }
 
+/* The IPPROTO_TCP level is a TCP socket's: on a socket of another type
+ * setsockopt() and getsockopt() answer WSAENOPROTOOPT */
+static
+VOID
+TestTcpLevel(
+    _In_ int Type,
+    _In_ int Protocol)
+{
+    static const int Options[] = { TCP_NODELAY, TCP_MAXSEG, TCP_KEEPALIVE, 0x6FFF };
+    SOCKET Socket;
+    DWORD Value;
+    int Length, Result;
+    ULONG i;
+
+    Socket = socket(AF_INET, Type, Protocol);
+    if (Socket == INVALID_SOCKET)
+    {
+        skip("socket(%d, %d) failed with %d\n", Type, Protocol, WSAGetLastError());
+        return;
+    }
+
+    for (i = 0; i < _countof(Options); i++)
+    {
+        Result = SetOption(Socket, IPPROTO_TCP, Options[i], 1, sizeof(DWORD));
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+           "Type %d: setsockopt of IPPROTO_TCP option %#x returned %d, error %d\n",
+           Type, Options[i], Result, WSAGetLastError());
+    }
+
+    Length = sizeof(Value);
+    Result = GetOption(Socket, IPPROTO_TCP, TCP_NODELAY, &Value, &Length);
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+       "Type %d: getsockopt(TCP_NODELAY) returned %d, error %d\n", Type, Result, WSAGetLastError());
+
+    closesocket(Socket);
+}
+
 /* IP_MULTICAST_TTL and IP_MULTICAST_LOOP take a byte as IP_TTL does (Wine's
  * test_set_getsockopt() and test_optsize()); a new socket sends multicast
  * with a time to live of 1, and loops it back */
@@ -779,6 +816,8 @@ START_TEST(sockopt)
     TestHeaderInclude();
     TestHeaderIncludeData();
     TestUnknown();
+    TestTcpLevel(SOCK_DGRAM, IPPROTO_UDP);
+    TestTcpLevel(SOCK_RAW, IPPROTO_RAW);
     TestMulticast();
     TestDontFragmentSize();
     TestDuplicateUnbound(FALSE);
