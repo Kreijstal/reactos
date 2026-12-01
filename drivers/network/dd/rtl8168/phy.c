@@ -16,12 +16,14 @@
  *   rtl8168g_config_eee_phy  (:79)
  *
  * PLL power: rtl_set_d3_pll_down (r8169_main.c:1452).
+ * PHY start: the tail of rtl8169_init_phy and phy_start (phy_speed_up,
+ *   genphy_soft_reset, genphy_config_aneg) -- RtlPhyStart.
  *
  * Notes vs. Linux:
  *   - We skip r8169_apply_firmware(): Linux's chip-specific PHY firmware
  *     patches are loaded from /lib/firmware/rtl_nic and applied via the
- *     OCP MCU patch RAM mechanism.  Auto-neg comes up without them (BIOS has
- *     already brought the PHY up); they only fix marginal-corner gigabit
+ *     OCP MCU patch RAM mechanism.  Auto-neg comes up without them
+ *     (RtlPhyStart restarts it); they only fix marginal-corner gigabit
  *     issues.  Adding firmware loading needs the rtl_fw_loader module from
  *     r8169_firmware.c and a way to publish .fw blobs through ROS's setup.
  *   - We skip the efuse-conditional branches in 8168d_1/d_2 -- those parts
@@ -499,33 +501,110 @@ RtlChipNeedsPllControl(IN PRTL_ADAPTER A)
     return FALSE;
 }
 
+/*
+ * The PHY keeps its register state across a warm restart: neither the PCIe
+ * reset nor the MAC soft reset reaches it.  Whatever the previous owner of
+ * the chip -- firmware, another OS's driver, our own MiniportHalt -- did to
+ * it is still there when we start: BMCR power-down, isolate or loopback, a
+ * non-zero page selected on the direct-MDIO chips, an advertisement trimmed
+ * for wake-on-LAN or cleared outright, auto-negotiation disabled.  Nothing
+ * here may assume a cold PHY.
+ */
+static VOID
+RtlPhyCapture(IN PRTL_ADAPTER A, OUT PRTL_PHY_SNAPSHOT S)
+{
+    RtlMdioWrite(A, 0x1F, 0);
+    S->Bmcr = RtlMdioRead(A, MII_BMCR);
+    S->Bmsr = RtlMdioRead(A, MII_BMSR);
+    S->Advertise = RtlMdioRead(A, MII_ADVERTISE);
+    S->Ctrl1000 = RtlMdioRead(A, MII_CTRL1000);
+}
+
 VOID
 NTAPI
 RtlPllPowerUp (
     IN PRTL_ADAPTER A
     )
 {
-    UCHAR pmch;
-
-    if (!RtlChipNeedsPllControl(A))
-        return;
+    USHORT bmcr;
 
     /* "PLL up while in D3" -- set the D3_NO_PLL_DOWN bits. */
-    pmch = RtlReadReg8(A, R_PMCH);
-    RtlWriteReg8(A, R_PMCH, pmch | D3_NO_PLL_DOWN);
+    A->PhyFound.Pmch = RtlReadReg8(A, R_PMCH);
+    if (RtlChipNeedsPllControl(A))
+        RtlWriteReg8(A, R_PMCH, A->PhyFound.Pmch | D3_NO_PLL_DOWN);
 
-    /* Take the PHY out of BMCR power-down if BIOS / wake left it asleep. */
+    RtlPhyCapture(A, &A->PhyFound);
+
+    /* phy_resume, on every chip: the PHY power-down bit is not tied to the
+     * PMCH gate above, and RtlPllPowerDown is not the only thing that sets
+     * it.  RtlPhyCapture left page 0 selected. */
+    bmcr = RtlMdioRead(A, MII_BMCR);
+    if (bmcr & (BMCR_PDOWN | BMCR_ISOLATE))
     {
-        USHORT bmcr = RtlMdioRead(A, MII_BMCR);
-        if (bmcr & BMCR_PDOWN)
+        RtlMdioWrite(A, MII_BMCR,
+                     (USHORT)(bmcr & ~(BMCR_PDOWN | BMCR_ISOLATE)));
+        /* rtlgen_resume: internal PHYs may not be instantly ready. */
+        NdisStallExecution(20000);
+    }
+}
+
+/*
+ * Put the PHY into a state that links, from whatever state it was left in.
+ * Linux does this on every open (rtl8169_up -> rtl8169_init_phy ->
+ * phy_speed_up + genphy_soft_reset, then phy_start -> genphy_config_aneg),
+ * after the per-chip PHY tuning, which the reset does not undo.
+ * Returns FALSE if the PHY never completed its reset.
+ */
+BOOLEAN
+NTAPI
+RtlPhyStart (
+    IN PRTL_ADAPTER A
+    )
+{
+    ULONG waited;
+    USHORT val;
+    BOOLEAN resetDone = FALSE;
+
+    RtlMdioWrite(A, 0x1F, 0);
+
+    /* genphy_soft_reset: the write also drops power-down, isolate and
+     * loopback; BMCR_RESET self-clears when the PHY is done. */
+    RtlMdioWrite(A, MII_BMCR, BMCR_RESET | BMCR_ANENABLE | BMCR_ANRESTART);
+    for (waited = 0; waited < PHY_RESET_TIMEOUT_US; waited += 1000)
+    {
+        NdisStallExecution(1000);
+        if (!(RtlMdioRead(A, MII_BMCR) & BMCR_RESET))
         {
-            RtlMdioWrite(A, MII_BMCR, (USHORT)(bmcr & ~BMCR_PDOWN));
-            NdisStallExecution(100);
-            /* Kick auto-neg restart so the link re-trains. */
-            RtlMdioWrite(A, MII_BMCR,
-                         (USHORT)((bmcr & ~BMCR_PDOWN) | BMCR_ANENABLE | BMCR_ANRESTART));
+            resetDone = TRUE;
+            break;
         }
     }
+
+    /* phy_speed_up / genphy_config_advert: advertise every mode the MAC
+     * supports.  A wake-on-LAN shutdown leaves only the slowest one, and a
+     * PHY left advertising nothing never completes auto-negotiation.  Pause
+     * and next-page bits are left as they are. */
+    val = RtlMdioRead(A, MII_ADVERTISE);
+    val &= ~(ADVERTISE_SLCT | ADVERTISE_ALL | ADVERTISE_100BASE4);
+    val |= ADVERTISE_CSMA | ADVERTISE_ALL;
+    RtlMdioWrite(A, MII_ADVERTISE, val);
+
+    if (A->PhyIsGigabit)
+    {
+        /* r8169 removes 1000BASE-T half duplex from the supported modes. */
+        val = RtlMdioRead(A, MII_CTRL1000);
+        val &= ~ADVERTISE_1000HALF;
+        val |= ADVERTISE_1000FULL;
+        RtlMdioWrite(A, MII_CTRL1000, val);
+    }
+
+    /* genphy_restart_aneg */
+    val = RtlMdioRead(A, MII_BMCR);
+    val &= ~(BMCR_PDOWN | BMCR_ISOLATE | BMCR_LOOPBACK);
+    val |= BMCR_ANENABLE | BMCR_ANRESTART;
+    RtlMdioWrite(A, MII_BMCR, val);
+
+    return resetDone;
 }
 
 VOID
