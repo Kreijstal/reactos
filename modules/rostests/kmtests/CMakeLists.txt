@@ -79,6 +79,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ex/ExSingleList.c
     ntos_ex/ExSpinLockRw.c
     ntos_ex/ExTimer.c
+    ntos_ex/ExTimerResolution.c
     ntos_ex/ExUuid.c
     ntos_fsrtl/FsRtlDissect.c
     ntos_fsrtl/FsRtlExpression.c
@@ -274,6 +275,7 @@ list(APPEND KMTEST_SOURCE
     kmdf/KmdfRemove_user.c
     kmdf/KmdfUcx_user.c
     netio/NetioWsk_user.c
+    ntos_ex/ExTimerResolution_user.c
     ntos_cc/CcCopyRead_user.c
     ntos_cc/CcCopyWrite_user.c
     ntos_cc/CcLazyWriteRace_user.c
