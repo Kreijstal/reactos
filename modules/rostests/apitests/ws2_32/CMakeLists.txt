@@ -27,6 +27,7 @@ list(APPEND SOURCE
     send.c
     sendbound.c
     sendflood.c
+    sockopt.c
     streamclose.c
     WSAAsync.c
     WSAIoctl.c
