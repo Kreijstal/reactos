@@ -23,6 +23,8 @@ typedef struct _SYS_BUTTON_CONTEXT
     ULONG SysButton;
     /* The lid switched: query its state before waiting for the next event */
     BOOLEAN LidChanged;
+    /* The power button was pressed: act on it before waiting again */
+    BOOLEAN PowerPressed;
 } SYS_BUTTON_CONTEXT, *PSYS_BUTTON_CONTEXT;
 
 /* The lid device, and the last state it reported: -1 unknown, 0 closed, 1 open */
@@ -159,7 +161,19 @@ PopGetSysButtonCompletion(
     /* The DeviceObject can be NULL, so use the one we stored */
     DeviceObject = SysButtonContext->DeviceObject;
 
-    /* FIXME: What do do with the sys button event? */
+    /* A failed request has no event; the device is not asked again */
+    if (!NT_SUCCESS(Irp->IoStatus.Status))
+    {
+        DPRINT1("IOCTL_GET_SYS_BUTTON_EVENT failed with status 0x%08lx\n",
+                Irp->IoStatus.Status);
+        ExFreePoolWithTag(SysButtonContext, 'IWOP');
+        return STATUS_SUCCESS;
+    }
+
+    /*
+     * This may run at DISPATCH_LEVEL: the actions are taken at PASSIVE_LEVEL
+     * by the work item that sends the next request.
+     */
     SysButton = *(PULONG)Irp->AssociatedIrp.SystemBuffer;
     {
         DPRINT1("A device reported the event 0x%x (", SysButton);
@@ -174,12 +188,7 @@ PopGetSysButtonCompletion(
             SysButtonContext->LidChanged = TRUE;
 
         if (SysButton & SYS_BUTTON_POWER)
-        {
-            /* FIXME: Read registry for the action we should perform here */
-            DPRINT1("Initiating shutdown after power button event\n");
-
-            ZwShutdownSystem(ShutdownNoReboot);
-        }
+            SysButtonContext->PowerPressed = TRUE;
     }
 
     /* Allocate a new workitem to send the next IOCTL_GET_SYS_BUTTON_EVENT */
@@ -212,6 +221,15 @@ PopGetSysButton(
     {
         SysButtonContext->LidChanged = FALSE;
         PopReportLidState();
+    }
+
+    if (SysButtonContext->PowerPressed)
+    {
+        SysButtonContext->PowerPressed = FALSE;
+
+        /* FIXME: Read registry for the action we should perform here */
+        DPRINT1("Initiating shutdown after power button event\n");
+        ZwShutdownSystem(ShutdownNoReboot);
     }
 
     /* Get button pressed (IOCTL_GET_SYS_BUTTON_EVENT) */
@@ -399,6 +417,7 @@ PopAddRemoveSysCapsCallback(IN PVOID NotificationStructure,
         SysButtonContext->WorkItem = IoAllocateWorkItem(DeviceObject);
         SysButtonContext->DeviceObject = DeviceObject;
         SysButtonContext->LidChanged = FALSE;
+        SysButtonContext->PowerPressed = FALSE;
         if (!SysButtonContext->WorkItem)
         {
             DPRINT1("IoAllocateWorkItem() failed\n");
