@@ -74,6 +74,7 @@ typedef struct _RTL_ADAPTER
     ULONG MediaState;
     BOOLEAN LinkChange;
     UCHAR LastPhyStatus;
+    RTL_PHY_SNAPSHOT PhyFound;
 
     ULONG PacketFilter;
 
@@ -182,6 +183,7 @@ VOID NTAPI RtlEnableExitL1(PRTL_ADAPTER Adapter);
 VOID NTAPI RtlHwPhyConfig(PRTL_ADAPTER Adapter);
 VOID NTAPI RtlPllPowerUp(PRTL_ADAPTER Adapter);
 VOID NTAPI RtlPllPowerDown(PRTL_ADAPTER Adapter);
+BOOLEAN NTAPI RtlPhyStart(PRTL_ADAPTER Adapter);
 NDIS_STATUS NTAPI NICSoftReset(PRTL_ADAPTER Adapter);
 VOID NTAPI NICInitializeHw(PRTL_ADAPTER Adapter);
 VOID NTAPI Rtl8168EpStopCmac(PRTL_ADAPTER Adapter);
