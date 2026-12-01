@@ -635,6 +635,10 @@ NTSTATUS DispTdiListen(
           ReferenceObject(Connection->AddressFile);
 	  Connection->AddressFile->Listener->AddressFile =
 	      Connection->AddressFile;
+	  /* It answers with the address object options of its address file
+	   * (TCPSocket applies them) */
+	  Connection->AddressFile->Listener->AddressOptions =
+	      Connection->AddressFile->Options;
 
 	  Status = TCPSocket( Connection->AddressFile->Listener,
 			      Connection->AddressFile->Family,

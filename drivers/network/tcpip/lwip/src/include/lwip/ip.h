@@ -111,8 +111,18 @@ struct ip_pcb {
 #define SOF_KEEPALIVE     0x08U  /* keep connections alive */
 #define SOF_BROADCAST     0x20U  /* permit to send and to receive broadcast messages (see IP_SOF_BROADCAST option) */
 
+#ifdef __REACTOS__
+/* The segments of the pcb may not be fragmented (IP_DONTFRAGMENT): the
+ * output function of the netif sets DF */
+#define SOF_DONTFRAG      0x40U
+#endif
+
 /* These flags are inherited (e.g. from a listen-pcb to a connection-pcb): */
+#ifdef __REACTOS__
+#define SOF_INHERITED   (SOF_REUSEADDR|SOF_KEEPALIVE|SOF_DONTFRAG)
+#else
 #define SOF_INHERITED   (SOF_REUSEADDR|SOF_KEEPALIVE)
+#endif
 
 /** Global variables of this module, kept in a struct for efficient access using base+index. */
 struct ip_globals

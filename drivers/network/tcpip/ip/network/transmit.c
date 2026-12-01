@@ -251,6 +251,16 @@ NTSTATUS IPSendDatagram(PIP_PACKET IPPacket, PNEIGHBOR_CACHE_ENTRY NCE)
     /* Fetch path MTU now, because it may change */
     TI_DbgPrint(MID_TRACE,("PathMTU: %d\n", NCE->Interface->MTU));
 
+    /* A datagram that may not be fragmented and does not fit is not sent:
+     * the sender is told its message is too long (WSAEMSGSIZE) */
+    if (IPPacket->Type == IP_ADDRESS_V4 &&
+        IPPacket->TotalSize > NCE->Interface->MTU &&
+        (WN2H(((PIPv4_HEADER)IPPacket->Header)->FlagsFragOfs) & IPv4_DF_MASK))
+    {
+        IPPacket->Free(IPPacket);
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
     return SendFragments(IPPacket, NCE, NCE->Interface->MTU);
 }
 
