@@ -147,6 +147,13 @@ extern "C" {
 #define TCP_OFFLOAD_PREFERENCE   11
 #define TCP_CONGESTION_ALGORITHM 12
 #define TCP_DELAY_FIN_ACK        13
+#define TCP_MAXRTMS              14
+#define TCP_FASTOPEN             15
+#define TCP_KEEPCNT              16
+#define TCP_KEEPIDLE             TCP_KEEPALIVE
+#define TCP_KEEPINTVL            17
+#define TCP_FAIL_CONNECT_ON_ICMP_ERROR 18
+#define TCP_ICMP_ERROR_INFO      19
 
 struct sockaddr_in6_old {
   SHORT sin6_family;
