@@ -16,7 +16,7 @@
  * never lost and an unchanged value is never reported twice.
  *
  * Values come from two producers:
- *  - the kernel itself for system state (power source, console display
+ *  - the kernel itself for system state (power source, lid, console display
  *    state, monitor, away mode);
  *  - the power scheme store in the registry (Control\Power): the active
  *    scheme's override under User\PowerSchemes\<scheme>\<subgroup>\<setting>,
@@ -801,50 +801,80 @@ PopSetPowerSource(
 }
 
 /*
+ * Gives a setting the kernel produces one ULONG value on every power source;
+ * the registrations are called if it changed.  Called with the lock held.
+ */
+static
+VOID
+PopSetKernelSettingLocked(
+    _In_ LPCGUID Guid,
+    _In_ ULONG Data)
+{
+    PPOP_POWER_SETTING Setting;
+    PPOP_SETTING_VALUE Value;
+    ULONG Condition;
+
+    Setting = PopFindPowerSetting(Guid);
+    if (!Setting)
+        Setting = PopCreatePowerSetting(Guid);
+    if (!Setting)
+    {
+        DPRINT1("No memory for power setting %08lx\n", Guid->Data1);
+        return;
+    }
+
+    /* Produced by the kernel, never read from the scheme store */
+    Setting->Builtin = TRUE;
+    Setting->SchemeRead = TRUE;
+
+    for (Condition = PoAc; Condition < PoConditionMaximum; Condition++)
+    {
+        if (!PopSettingValuesEqual(Setting->Value[Condition], &Data, sizeof(Data)))
+            break;
+    }
+    if (Condition == PoConditionMaximum)
+        return;
+
+    Value = PopAllocateSettingValue(&Data, sizeof(Data));
+    if (!Value)
+    {
+        DPRINT1("No memory for power setting %08lx\n", Guid->Data1);
+        return;
+    }
+
+    /* The same value on every power source */
+    for (Condition = PoAc; Condition < PoConditionMaximum; Condition++)
+    {
+        PopReferenceSettingValue(Value);
+        PopStoreSettingValue(Setting, (SYSTEM_POWER_CONDITION)Condition, Value);
+    }
+    PopDereferenceSettingValue(Value);
+
+    KeSetEvent(&PopSettingWorkEvent, IO_NO_INCREMENT, FALSE);
+}
+
+/*
  * The lid device reported the lid state (GUID_LIDSWITCH_STATE_CHANGE: 0 closed,
  * 1 open).  The setting has no value, and its registrations get no call, until
  * the first report.
+ *
+ * The console display follows the lid, as on Windows when the panel of the lid
+ * is the only display: closing the lid turns the display off
+ * (GUID_CONSOLE_DISPLAY_STATE PowerMonitorOff, GUID_MONITOR_POWER_ON 0) and
+ * opening it turns it on again.
  */
 VOID
 NTAPI
 PopSetLidSwitchState(
     _In_ BOOLEAN Open)
 {
-    ULONG State = Open ? 1 : 0;
-    PPOP_POWER_SETTING Setting;
-    PPOP_SETTING_VALUE Value;
-    ULONG Condition;
-
     PAGED_CODE();
 
-    Value = PopAllocateSettingValue(&State, sizeof(State));
-    if (!Value)
-    {
-        DPRINT1("No memory for the lid state\n");
-        return;
-    }
-
     KeAcquireGuardedMutex(&PopSettingLock);
-    Setting = PopFindPowerSetting(&GUID_LIDSWITCH_STATE_CHANGE);
-    if (!Setting)
-        Setting = PopCreatePowerSetting(&GUID_LIDSWITCH_STATE_CHANGE);
-    if (Setting)
-    {
-        /* Produced by the kernel, never read from the scheme store */
-        Setting->Builtin = TRUE;
-        Setting->SchemeRead = TRUE;
-
-        /* The same value on every power source */
-        for (Condition = PoAc; Condition < PoConditionMaximum; Condition++)
-        {
-            PopReferenceSettingValue(Value);
-            PopStoreSettingValue(Setting, (SYSTEM_POWER_CONDITION)Condition, Value);
-        }
-        KeSetEvent(&PopSettingWorkEvent, IO_NO_INCREMENT, FALSE);
-    }
+    PopSetKernelSettingLocked(&GUID_LIDSWITCH_STATE_CHANGE, Open ? 1 : 0);
+    PopSetKernelSettingLocked(&GUID_CONSOLE_DISPLAY_STATE, Open ? PowerMonitorOn : PowerMonitorOff);
+    PopSetKernelSettingLocked(&GUID_MONITOR_POWER_ON, Open ? 1 : 0);
     KeReleaseGuardedMutex(&PopSettingLock);
-
-    PopDereferenceSettingValue(Value);
 }
 
 /* A battery arrived: query the source again (on the worker, never in the PnP notification) */
