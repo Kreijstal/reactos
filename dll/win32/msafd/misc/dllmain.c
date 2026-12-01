@@ -38,6 +38,17 @@ BOOLEAN SockAsyncSelectCalled;
 #define SIO_BASE_HANDLE         _WSAIOR(IOC_WS2, 34)
 #endif
 
+static
+NTSTATUS
+MsafdGetTdiHandles(
+    _In_ PSOCKET_INFORMATION Socket,
+    _In_ ULONG Flags);
+
+static
+VOID
+MsafdImportHelperContext(
+    _In_ PSOCKET_INFORMATION Socket);
+
 /*
  * FUNCTION: Creates a new socket
  * ARGUMENTS:
@@ -259,7 +270,13 @@ WSPSocket(int AddressFamily,
     Socket->ProtocolInfo.dwServiceFlags3 = 0;
     Socket->ProtocolInfo.dwServiceFlags4 = 0;
     if (SharedData)
+    {
+        /* A duplicate is the socket it is of: it has that socket's TDI
+         * objects and helper context */
+        MsafdGetTdiHandles(Socket, AFD_ADDRESS_HANDLE | AFD_CONNECTION_HANDLE);
+        MsafdImportHelperContext(Socket);
         goto ok;
+    }
 
     /* Packet Size */
     SizeOfPacket = TransportName.Length + sizeof(AFD_CREATE_PACKET) + sizeof(WCHAR);
@@ -556,6 +573,10 @@ MsafdDuplicateSocket(
     hSharedData = Socket->SharedDataHandle;
     LeaveCriticalSection(&Socket->Lock);
 
+    /* The duplicate takes its helper context from AFD: give AFD the one the
+     * socket has now */
+    CreateContext(Socket);
+
     /* Duplicate the handles for the new process */
     bDuplicated = DuplicateHandle(GetCurrentProcess(),
                                   hSharedData,
@@ -777,6 +798,111 @@ MsafdGetTdiHandles(
         Socket->TdiConnectionHandle = HandleData.TdiConnectionHandle;
 
     return STATUS_SUCCESS;
+}
+
+/*
+ * Gives Socket, a socket WSADuplicateSocket() made, the helper context of
+ * the socket it is, which CreateContext() gave AFD.  The helper makes a
+ * copy of its own (SOL_INTERNAL/SO_CONTEXT with no context), for the TDI
+ * objects Socket has now, and the one WSPSocket() opened is not used.
+ */
+static
+VOID
+MsafdImportHelperContext(
+    _In_ PSOCKET_INFORMATION Socket)
+{
+    IO_STATUS_BLOCK IOSB;
+    PSOCKET_CONTEXT Context = NULL;
+    PVOID HelperData = NULL;
+    ULONG Size = 0;
+    HANDLE SockEvent;
+    NTSTATUS Status;
+    INT Errno;
+
+    Status = NtCreateEvent(&SockEvent,
+                           EVENT_ALL_ACCESS,
+                           NULL,
+                           SynchronizationEvent,
+                           FALSE);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    Status = NtDeviceIoControlFile((HANDLE)Socket->Handle,
+                                   SockEvent,
+                                   NULL,
+                                   NULL,
+                                   &IOSB,
+                                   IOCTL_AFD_GET_CONTEXT_SIZE,
+                                   NULL,
+                                   0,
+                                   &Size,
+                                   sizeof(Size));
+    if (Status == STATUS_PENDING)
+    {
+        MsafdWaitForAlert(SockEvent);
+        Status = IOSB.Status;
+    }
+    if (!NT_SUCCESS(Status) || Size <= sizeof(*Context))
+        goto Quit;
+
+    Context = HeapAlloc(GlobalHeap, 0, Size);
+    if (!Context)
+        goto Quit;
+    Status = NtDeviceIoControlFile((HANDLE)Socket->Handle,
+                                   SockEvent,
+                                   NULL,
+                                   NULL,
+                                   &IOSB,
+                                   IOCTL_AFD_GET_CONTEXT,
+                                   NULL,
+                                   0,
+                                   Context,
+                                   Size);
+    if (Status == STATUS_PENDING)
+    {
+        MsafdWaitForAlert(SockEvent);
+        Status = IOSB.Status;
+    }
+    if (!NT_SUCCESS(Status) ||
+        !Context->SizeOfHelperData ||
+        Context->SizeOfHelperData > Size - sizeof(*Context))
+    {
+        goto Quit;
+    }
+
+    /* The helper gives back the duplicate's context in it */
+    HelperData = HeapAlloc(GlobalHeap, 0, max(Context->SizeOfHelperData, sizeof(PVOID)));
+    if (!HelperData)
+        goto Quit;
+    RtlCopyMemory(HelperData, Context + 1, Context->SizeOfHelperData);
+
+    Errno = Socket->HelperData->WSHSetSocketInformation(NULL,
+                                                        Socket->Handle,
+                                                        Socket->TdiAddressHandle,
+                                                        Socket->TdiConnectionHandle,
+                                                        SOL_INTERNAL,
+                                                        SO_CONTEXT,
+                                                        HelperData,
+                                                        Context->SizeOfHelperData);
+    if (Errno == NO_ERROR)
+    {
+        if (Socket->HelperEvents & WSH_NOTIFY_CLOSE)
+        {
+            Socket->HelperData->WSHNotify(Socket->HelperContext,
+                                          Socket->Handle,
+                                          NULL,
+                                          NULL,
+                                          WSH_NOTIFY_CLOSE);
+        }
+        Socket->HelperContext = *(PVOID UNALIGNED *)HelperData;
+    }
+
+Quit:
+    if (HelperData)
+        HeapFree(GlobalHeap, 0, HelperData);
+    if (Context)
+        HeapFree(GlobalHeap, 0, Context);
+    NtClose(SockEvent);
 }
 
 /*
@@ -3796,14 +3922,24 @@ MsafdGetSockOpt(
     }
 
 SendToHelper:
-    Errno = Socket->HelperData->WSHGetSocketInformation(Socket->HelperContext,
-                                                        Handle,
-                                                        Socket->TdiAddressHandle,
-                                                        Socket->TdiConnectionHandle,
-                                                        Level,
-                                                        OptionName,
-                                                        OptionValue,
-                                                        (LPINT)OptionLength);
+    /* The helper reads and writes the caller's buffers: a bad one is
+     * WSAEFAULT */
+    _SEH2_TRY
+    {
+        Errno = Socket->HelperData->WSHGetSocketInformation(Socket->HelperContext,
+                                                            Handle,
+                                                            Socket->TdiAddressHandle,
+                                                            Socket->TdiConnectionHandle,
+                                                            Level,
+                                                            OptionName,
+                                                            OptionValue,
+                                                            (LPINT)OptionLength);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Errno = WSAEFAULT;
+    }
+    _SEH2_END;
     if (lpErrno) *lpErrno = Errno;
     return (Errno == NO_ERROR) ? NO_ERROR : SOCKET_ERROR;
 }
@@ -4191,14 +4327,23 @@ MsafdSetSockOpt(
     }
 
 SendToHelper:
-    Errno = Socket->HelperData->WSHSetSocketInformation(Socket->HelperContext,
-                                                        s,
-                                                        Socket->TdiAddressHandle,
-                                                        Socket->TdiConnectionHandle,
-                                                        level,
-                                                        optname,
-                                                        (PCHAR)optval,
-                                                        optlen);
+    /* The helper reads the caller's buffer: a bad one is WSAEFAULT */
+    _SEH2_TRY
+    {
+        Errno = Socket->HelperData->WSHSetSocketInformation(Socket->HelperContext,
+                                                            s,
+                                                            Socket->TdiAddressHandle,
+                                                            Socket->TdiConnectionHandle,
+                                                            level,
+                                                            optname,
+                                                            (PCHAR)optval,
+                                                            optlen);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Errno = WSAEFAULT;
+    }
+    _SEH2_END;
     if (lpErrno) *lpErrno = Errno;
     return (Errno == NO_ERROR) ? NO_ERROR : SOCKET_ERROR;
 }
@@ -4847,12 +4992,32 @@ SockAbandonClose(PSOCKET_INFORMATION Socket)
     DereferenceSocket(Socket);
 }
 
+/* Gives AFD the socket's context: its shared data, addresses, and the
+ * helper's context, which follows them */
 int CreateContext(PSOCKET_INFORMATION Socket)
 {
     IO_STATUS_BLOCK     IOSB;
-    SOCKET_CONTEXT      ContextData;
+    PSOCKET_CONTEXT     ContextData;
     NTSTATUS            Status;
     HANDLE              SockEvent;
+    INT                 HelperLength = 0;
+    INT                 Errno;
+
+    /* How large the helper's context is, if it hands it out */
+    Errno = Socket->HelperData->WSHGetSocketInformation(Socket->HelperContext,
+                                                        Socket->Handle,
+                                                        Socket->TdiAddressHandle,
+                                                        Socket->TdiConnectionHandle,
+                                                        SOL_INTERNAL,
+                                                        SO_CONTEXT,
+                                                        NULL,
+                                                        &HelperLength);
+    if (Errno != NO_ERROR || HelperLength < 0)
+        HelperLength = 0;
+
+    ContextData = HeapAlloc(GlobalHeap, HEAP_ZERO_MEMORY, sizeof(*ContextData) + HelperLength);
+    if (!ContextData)
+        return SOCKET_ERROR;
 
     Status = NtCreateEvent(&SockEvent,
                            EVENT_ALL_ACCESS,
@@ -4861,17 +5026,31 @@ int CreateContext(PSOCKET_INFORMATION Socket)
                            FALSE);
 
     if( !NT_SUCCESS(Status) )
+    {
+        HeapFree(GlobalHeap, 0, ContextData);
         return SOCKET_ERROR;
+    }
 
     /* Create Context */
-    ContextData.SharedData = *Socket->SharedData;
-    ContextData.SizeOfHelperData = 0;
-    RtlCopyMemory (&ContextData.LocalAddress,
+    ContextData->SharedData = *Socket->SharedData;
+    RtlCopyMemory (&ContextData->LocalAddress,
                    Socket->LocalAddress,
                    Socket->SharedData->SizeOfLocalAddress);
-    RtlCopyMemory (&ContextData.RemoteAddress,
+    RtlCopyMemory (&ContextData->RemoteAddress,
                    Socket->RemoteAddress,
                    Socket->SharedData->SizeOfRemoteAddress);
+    if (HelperLength &&
+        Socket->HelperData->WSHGetSocketInformation(Socket->HelperContext,
+                                                    Socket->Handle,
+                                                    Socket->TdiAddressHandle,
+                                                    Socket->TdiConnectionHandle,
+                                                    SOL_INTERNAL,
+                                                    SO_CONTEXT,
+                                                    (PCHAR)(ContextData + 1),
+                                                    &HelperLength) == NO_ERROR)
+    {
+        ContextData->SizeOfHelperData = HelperLength;
+    }
 
     /* Send IOCTL */
     Status = NtDeviceIoControlFile((HANDLE)Socket->Handle,
@@ -4880,8 +5059,8 @@ int CreateContext(PSOCKET_INFORMATION Socket)
                                    NULL,
                                    &IOSB,
                                    IOCTL_AFD_SET_CONTEXT,
-                                   &ContextData,
-                                   sizeof(ContextData),
+                                   ContextData,
+                                   sizeof(*ContextData) + ContextData->SizeOfHelperData,
                                    NULL,
                                    0);
 
@@ -4893,6 +5072,7 @@ int CreateContext(PSOCKET_INFORMATION Socket)
     }
 
     NtClose( SockEvent );
+    HeapFree(GlobalHeap, 0, ContextData);
 
     return Status == STATUS_SUCCESS ? NO_ERROR : SOCKET_ERROR;
 }
