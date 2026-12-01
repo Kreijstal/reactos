@@ -236,7 +236,8 @@ SeSetWorldSecurityDescriptor(
 
         SdRel->Control |= SE_DACL_PRESENT;
         SdRel->Dacl = Current;
-        Current += SidSize;
+        /* Past the whole ACL, or the SACL is written over its ACE */
+        Current += Dacl->AclSize;
     }
 
     if (SecurityInformation & SACL_SECURITY_INFORMATION)
@@ -260,7 +261,7 @@ SeSetWorldSecurityDescriptor(
 
         SdRel->Control |= SE_SACL_PRESENT;
         SdRel->Sacl = Current;
-        Current += SidSize;
+        Current += Sacl->AclSize;
     }
 
     return STATUS_SUCCESS;
