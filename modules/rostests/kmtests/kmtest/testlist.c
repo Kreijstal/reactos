@@ -16,6 +16,7 @@ KMT_TESTFUNC Test_CcPinRead;
 KMT_TESTFUNC Test_CcSetFileSizes;
 KMT_TESTFUNC Test_Cng;
 KMT_TESTFUNC Test_Example;
+KMT_TESTFUNC Test_ExTimerResolution;
 KMT_TESTFUNC Test_FileAttributes;
 KMT_TESTFUNC Test_FindFile;
 KMT_TESTFUNC Test_FltMgrLoad;
@@ -93,6 +94,7 @@ const KMT_TEST TestList[] =
     { "-CcSetFileSizes",               Test_CcSetFileSizes },
     { "Cng",                          Test_Cng },
     { "-Example",                     Test_Example },
+    { "ExTimerResolution",            Test_ExTimerResolution },
     { "FileAttributes",               Test_FileAttributes },
     { "FindFile",                     Test_FindFile },
     { "-FltMgrLoad",                  Test_FltMgrLoad }, // TODO: WIP/untested/crashes.
