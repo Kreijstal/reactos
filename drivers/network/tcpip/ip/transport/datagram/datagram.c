@@ -99,19 +99,12 @@ DGDeliverData(
                      AddrFile->RegisteredReceiveDatagramHandler);
     }
 
+    /* A raw socket receives the IP header with the data, whatever
+     * IP_HDRINCL says: that option is about what it sends */
     if (AddrFile->Protocol == IPPROTO_UDP)
-    {
         DataBuffer = IPPacket->Data;
-    }
-    else if (AddrFile->Options.HeaderIncl)
-    {
-        DataBuffer = IPPacket->Header;
-    }
     else
-    {
-        DataBuffer = IPPacket->Data;
-        DataSize -= IPPacket->HeaderSize;
-    }
+        DataBuffer = IPPacket->Header;
 
     if (!IsListEmpty(&AddrFile->ReceiveQueue))
     {
