@@ -75,8 +75,12 @@ NTSTATUS AddGenericHeaderIPv4(
     /* One fragment at offset 0, which may not be fragmented if the address
      * object says so (IP_DONTFRAGMENT) */
     IPHeader->FlagsFragOfs = AddrFile->Options.DF ? WH2N(IPv4_DF_MASK) : 0;
-    /* Time-to-Live */
-    IPHeader->Ttl = AddrFile->Options.TTL;
+    /* Time-to-Live: a multicast datagram has the multicast one
+     * (IP_MULTICAST_TTL) */
+    if ((DN2H(RemoteAddress->Address.IPv4Address) & 0xF0000000) == 0xE0000000)
+        IPHeader->Ttl = AddrFile->Options.MulticastTTL;
+    else
+        IPHeader->Ttl = AddrFile->Options.TTL;
     /* Protocol */
     IPHeader->Protocol = Protocol;
     /* Checksum is 0 (for later calculation of this) */
@@ -93,6 +97,54 @@ NTSTATUS AddGenericHeaderIPv4(
     return STATUS_SUCCESS;
 }
 
+
+/* A datagram whose IPv4 header the caller gives (IP_HDRINCL): it is sent as
+ * it is, but for what the stack always fills in (its total length and
+ * checksum, and the flags and offset of each fragment) and what it fills in
+ * when the caller left it zero (identification and source address) */
+static
+NTSTATUS BuildHeaderIncludedPacket(
+    PIP_PACKET Packet,
+    PIP_ADDRESS LocalAddress,
+    PCHAR DataBuffer,
+    UINT DataLen)
+{
+    PIPv4_HEADER IPHeader = (PIPv4_HEADER)DataBuffer;
+    UINT HeaderSize;
+    NTSTATUS Status;
+
+    if (DataLen < sizeof(IPv4_HEADER) || (IPHeader->VerIHL >> 4) != 4)
+        return STATUS_INVALID_PARAMETER;
+
+    HeaderSize = (IPHeader->VerIHL & 0x0F) * 4;
+    if (HeaderSize < sizeof(IPv4_HEADER) || HeaderSize > DataLen)
+        return STATUS_INVALID_PARAMETER;
+
+    IPInitializePacket(Packet, IP_ADDRESS_V4);
+    Packet->TotalSize = DataLen;
+
+    Status = AllocatePacketWithBuffer(&Packet->NdisPacket, NULL, Packet->TotalSize);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    GetDataPtr(Packet->NdisPacket, 0, (PCHAR *)&Packet->Header, &Packet->TotalSize);
+    Packet->MappedHeader = TRUE;
+    Packet->HeaderSize = HeaderSize;
+    Packet->Data = (PCHAR)Packet->Header + HeaderSize;
+
+    RtlCopyMemory(Packet->Header, DataBuffer, DataLen);
+
+    IPHeader = Packet->Header;
+    IPHeader->TotalLength = WH2N((USHORT)DataLen);
+    if (IPHeader->Id == 0)
+        IPHeader->Id = WH2N((USHORT)InterlockedIncrement(&IPv4NextId));
+    if (IPHeader->SrcAddr == 0)
+        IPHeader->SrcAddr = LocalAddress->Address.IPv4Address;
+
+    Packet->Flags |= IP_PACKET_FLAG_RAW;
+
+    return STATUS_SUCCESS;
+}
 
 NTSTATUS BuildRawIpPacket(
     PADDRESS_FILE AddrFile,
@@ -118,6 +170,10 @@ NTSTATUS BuildRawIpPacket(
     PCHAR Payload;
 
     TI_DbgPrint(MAX_TRACE, ("Called.\n"));
+
+    /* The caller gives the IP header (IP_HDRINCL) */
+    if (AddrFile->Options.HeaderIncl && RemoteAddress->Type == IP_ADDRESS_V4)
+        return BuildHeaderIncludedPacket(Packet, LocalAddress, DataBuffer, DataLen);
 
     /* FIXME: Assumes IPv4 */
     IPInitializePacket(Packet, IP_ADDRESS_V4);

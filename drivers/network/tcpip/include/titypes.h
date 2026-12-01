@@ -113,7 +113,11 @@ typedef struct _ADDRESS_OPTIONS {
     UCHAR TTL;                            /* Time to live stored in packets sent */
     UINT DF;                              /* Don't fragment */
     UINT BCast;                           /* Receive broadcast packets */
-    UINT HeaderIncl;                      /* Include header in RawIP packets */
+    UINT HeaderIncl;                      /* Raw sends take the caller's IP header
+                                             (IP_HDRINCL) */
+    UCHAR MulticastTTL;                   /* Time to live of multicast datagrams */
+    UINT MulticastLoop;                   /* Loop multicast datagrams back
+                                             (IP_MULTICAST_LOOP) */
     UINT UnicastIfIndex;                  /* Interface index to send from (IP_UNICAST_IF),
                                              host byte order, 0 means unset */
 } ADDRESS_OPTIONS, *PADDRESS_OPTIONS;
