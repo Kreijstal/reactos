@@ -112,7 +112,9 @@ BOOLEAN PrepareNextFragment(
         else
             FragOfs &= ~IPv4_MF_MASK;
 
+        /* Every fragment has the datagram's Don't Fragment flag */
         Header = IFC->Header;
+        FragOfs |= WN2H(Header->FlagsFragOfs) & IPv4_DF_MASK;
         Header->FlagsFragOfs = WH2N(FragOfs);
         Header->TotalLength = WH2N((USHORT)(DataSize + IFC->HeaderSize));
 

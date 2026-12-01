@@ -6,6 +6,7 @@
 #include "lwip/ip.h"
 #include "lwip/api.h"
 #include "lwip/tcpip.h"
+#include <lwip_glue/lwip_glue.h>
 #include <ipifcons.h>
 
 err_t
@@ -65,6 +66,16 @@ TCPSendDataCallback(struct netif *netif, struct pbuf *p, const ip4_addr_t *dest)
         p = p->next;
     }
     ASSERT(Length == TotalLength);
+
+    /* lwIP has no option for the Don't Fragment flag: the pcb the segment
+     * is from says it (SOF_DONTFRAG), which the netif's hints are those of
+     * while lwIP outputs it.  IPSendDatagram computes the checksum. */
+    if (netif->hints &&
+        (CONTAINING_RECORD(netif->hints, struct ip_pcb, netif_hints)->so_options & SOF_DONTFRAG))
+    {
+        Header = Packet.Header;
+        Header->FlagsFragOfs |= WH2N(IPv4_DF_MASK);
+    }
 
     Packet.HeaderSize = sizeof(IPv4_HEADER);
     Packet.TotalSize = TotalLength;
