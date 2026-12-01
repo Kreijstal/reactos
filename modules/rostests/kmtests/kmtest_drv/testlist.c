@@ -90,6 +90,7 @@ KMT_TESTFUNC Test_KeProcessor;
 KMT_TESTFUNC Test_KeProcessorGroup;
 KMT_TESTFUNC Test_KeRunTime;
 KMT_TESTFUNC Test_KeSpinLock;
+KMT_TESTFUNC Test_KeSystemAffinityCallers;
 KMT_TESTFUNC Test_KeTimer;
 KMT_TESTFUNC Test_KeTimerTableStress;
 KMT_TESTFUNC Test_KernelType;
@@ -269,6 +270,7 @@ const KMT_TEST TestList[] =
     { "KeProcessorGroup",                   Test_KeProcessorGroup },
     { "KeRunTime",                          Test_KeRunTime },
     { "KeSpinLock",                         Test_KeSpinLock },
+    { "KeSystemAffinityCallers",            Test_KeSystemAffinityCallers },
     { "KeTimer",                            Test_KeTimer },
     { "KeTimerTableStress",                 Test_KeTimerTableStress },
     { "-KernelType",                        Test_KernelType },
