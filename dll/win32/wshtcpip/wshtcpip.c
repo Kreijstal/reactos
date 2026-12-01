@@ -1222,6 +1222,13 @@ WSHSetSocketInformation(
             break;
 
         case IPPROTO_TCP:
+            /* A level of TCP sockets only: a socket of any other type gets
+             * no connection to set it on */
+            if (Context->SocketType != SOCK_STREAM)
+            {
+                return WSAENOPROTOOPT;
+            }
+
             switch (OptionName)
             {
                 case TCP_NODELAY:
