@@ -34,6 +34,9 @@ KMT_TESTFUNC Test_ExSequencedList;
 KMT_TESTFUNC Test_ExSingleList;
 KMT_TESTFUNC Test_ExSpinLockRw;
 KMT_TESTFUNC Test_ExTimer;
+KMT_TESTFUNC Test_ExTimerResolution;
+KMT_TESTFUNC Test_ExTimerResolutionRelease;
+KMT_TESTFUNC Test_ExTimerResolutionRequest;
 KMT_TESTFUNC Test_ExUuid;
 KMT_TESTFUNC Test_FsRtlDissect;
 KMT_TESTFUNC Test_FsRtlExpression;
@@ -209,6 +212,9 @@ const KMT_TEST TestList[] =
     { "ExSingleList",                       Test_ExSingleList },
     { "ExSpinLockRw",                       Test_ExSpinLockRw },
     { "-ExTimer",                           Test_ExTimer },
+    { "-ExTimerResolution",                 Test_ExTimerResolution },
+    { "-ExTimerResolutionRelease",          Test_ExTimerResolutionRelease },
+    { "-ExTimerResolutionRequest",          Test_ExTimerResolutionRequest },
     { "ExUuid",                             Test_ExUuid },
 #if defined(_M_IX86)
     { "EngFloatObj",                        Test_EngFloatObj },
