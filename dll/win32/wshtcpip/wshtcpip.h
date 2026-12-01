@@ -30,6 +30,9 @@
 #define DD_UDP_DEVICE_NAME      L"\\Device\\Udp"
 #define DD_RAW_IP_DEVICE_NAME   L"\\Device\\RawIp"
 
+/* The time to live of a new address object */
+#define DEFAULT_TTL             128
+
 typedef enum _SOCKET_STATE {
     SocketStateCreated,
     SocketStateBound,
@@ -56,14 +59,16 @@ typedef enum _SOCKET_OPTION_SLOT {
     OptionSlotCount
 } SOCKET_OPTION_SLOT;
 
-/* The value an option was last set to, as it went to TCP/IP */
+/* The value an option was last set to, as it went to TCP/IP: what
+ * getsockopt() answers */
 typedef struct _SOCKET_OPTION {
     ULONG Length;           /* 0 while the option has not been set */
     UCHAR Value[sizeof(struct tcp_keepalive)];
 } SOCKET_OPTION, *PSOCKET_OPTION;
 
 /* A socket's context.  SOL_INTERNAL/SO_CONTEXT hands a copy of it out, and
- * takes one of the listening socket's for a socket it accepted. */
+ * takes one: the listening socket's for a socket it accepted, or, with no
+ * context yet, that of the socket a duplicated one is. */
 typedef struct _SOCKET_CONTEXT {
     INT AddressFamily;
     INT SocketType;
@@ -71,8 +76,8 @@ typedef struct _SOCKET_CONTEXT {
     DWORD Flags;
     SOCKET_STATE SocketState;
     PQUEUED_REQUEST RequestQueue;   /* Not valid in a copy */
-    BOOL DontRoute;
-    BOOL KeepAlive;
+    BOOLEAN DontRoute;
+    BOOLEAN KeepAlive;
     BOOLEAN NoDelay;
     DWORD UnicastIf;   /* IP_UNICAST_IF value as given by the caller (network byte order) */
     SOCKET_OPTION Options[OptionSlotCount];
