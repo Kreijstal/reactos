@@ -24,6 +24,7 @@ NTSTATUS PortsStartup( PPORT_SET PortSet,
 			 PortSet->ProtoBitBuffer,
 			 PortSet->PortsToOversee );
     RtlClearAllBits( &PortSet->ProtoBitmap );
+    PortSet->NextPort = 0;
     KeInitializeSpinLock( &PortSet->Lock );
     return STATUS_SUCCESS;
 }
@@ -83,12 +84,17 @@ ULONG AllocateAnyPort( PPORT_SET PortSet ) {
     return -1;
 }
 
+/* A port of Lowest..Highest no one has.  The search starts after the port
+ * it gave last, and wraps: a port a connection has just closed on is the
+ * last one it gives again, so a new connection does not have the address
+ * pair of one that is still in TIME_WAIT */
 ULONG AllocatePortFromRange( PPORT_SET PortSet, ULONG Lowest, ULONG Highest ) {
-    ULONG AllocatedPort;
+    ULONG AllocatedPort, Start;
     KIRQL OldIrql;
 
     if ((Lowest < PortSet->StartingPort) ||
-        (Highest >= PortSet->StartingPort + PortSet->PortsToOversee))
+        (Highest >= PortSet->StartingPort + PortSet->PortsToOversee) ||
+        (Lowest > Highest))
     {
         return -1;
     }
@@ -97,14 +103,27 @@ ULONG AllocatePortFromRange( PPORT_SET PortSet, ULONG Lowest, ULONG Highest ) {
     Highest -= PortSet->StartingPort;
 
     KeAcquireSpinLock( &PortSet->Lock, &OldIrql );
-    AllocatedPort = RtlFindClearBits( &PortSet->ProtoBitmap, 1, Lowest );
-    if( AllocatedPort != (ULONG)-1 && AllocatedPort <= Highest) {
+
+    Start = PortSet->NextPort;
+    if (Start < Lowest || Start > Highest)
+        Start = Lowest;
+
+    /* From Start to Highest, then from Lowest */
+    AllocatedPort = RtlFindClearBits( &PortSet->ProtoBitmap, 1, Start );
+    if (AllocatedPort == (ULONG)-1 || AllocatedPort < Start || AllocatedPort > Highest)
+    {
+        AllocatedPort = RtlFindClearBits( &PortSet->ProtoBitmap, 1, Lowest );
+        if (AllocatedPort != (ULONG)-1 && (AllocatedPort < Lowest || AllocatedPort > Highest))
+            AllocatedPort = (ULONG)-1;
+    }
+
+    if( AllocatedPort != (ULONG)-1 ) {
 	RtlSetBit( &PortSet->ProtoBitmap, AllocatedPort );
+	PortSet->NextPort = AllocatedPort + 1;
 	AllocatedPort += PortSet->StartingPort;
 	KeReleaseSpinLock( &PortSet->Lock, OldIrql );
 	return htons(AllocatedPort);
     }
     KeReleaseSpinLock( &PortSet->Lock, OldIrql );
-
     return -1;
 }
