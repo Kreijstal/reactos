@@ -14,7 +14,9 @@ VOID InitializeAddressOptions(PADDRESS_OPTIONS Options)
     Options->TTL = 128;
     Options->DF = 0;
     Options->BCast = 1;
-    Options->HeaderIncl = 1;
+    Options->HeaderIncl = 0;
+    Options->MulticastTTL = 1;
+    Options->MulticastLoop = 1;
     Options->UnicastIfIndex = 0;
 }
 
@@ -39,6 +41,20 @@ TDI_STATUS SetAddressOption(TDIObjectID *ID,
              return TDI_INVALID_PARAMETER;
 
          Options->DF = *((PUINT)Buffer);
+         return TDI_SUCCESS;
+
+      case AO_OPTION_MCASTTTL:
+         if (BufferSize < sizeof(UINT))
+             return TDI_INVALID_PARAMETER;
+
+         Options->MulticastTTL = *((PUCHAR)Buffer);
+         return TDI_SUCCESS;
+
+      case AO_OPTION_MCASTLOOP:
+         if (BufferSize < sizeof(UINT))
+             return TDI_INVALID_PARAMETER;
+
+         Options->MulticastLoop = *((PUINT)Buffer);
          return TDI_SUCCESS;
 
       case AO_OPTION_BROADCAST:
@@ -99,6 +115,14 @@ TDI_STATUS GetAddressOption(TDIObjectID *ID,
          *Value = Options->DF;
          return TDI_SUCCESS;
 
+      case AO_OPTION_MCASTTTL:
+         *Value = Options->MulticastTTL;
+         return TDI_SUCCESS;
+
+      case AO_OPTION_MCASTLOOP:
+         *Value = Options->MulticastLoop;
+         return TDI_SUCCESS;
+
       case AO_OPTION_BROADCAST:
          *Value = Options->BCast;
          return TDI_SUCCESS;
@@ -142,6 +166,14 @@ TDI_STATUS SetAddressFileInfo(TDIObjectID *ID,
 
     LockObject(AddrFile);
     Status = SetAddressOption(ID, &AddrFile->Options, Buffer, BufferSize);
+    /* The listener of the address file answers connections with them */
+    if (Status == TDI_SUCCESS && AddrFile->Listener)
+    {
+        LockObject(AddrFile->Listener);
+        SetAddressOption(ID, &AddrFile->Listener->AddressOptions, Buffer, BufferSize);
+        TCPApplyAddressOptions(AddrFile->Listener);
+        UnlockObject(AddrFile->Listener);
+    }
     UnlockObject(AddrFile);
 
     return Status;
