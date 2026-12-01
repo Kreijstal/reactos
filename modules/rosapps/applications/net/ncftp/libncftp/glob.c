@@ -665,7 +665,7 @@ UnLslR(FileInfoListPtr filp, LineListPtr llp, int serverType)
 						maxPlugLen = (size_t) plugend;
 				}
 			} else {
-				fi.plug = (char *) malloc(32);
+				fi.plug = (char *) malloc(sizeof("----------   1 ftpuser  ftpusers"));
 				if (fi.plug != NULL) {
 					strcpy(fi.plug, "----------   1 ftpuser  ftpusers");
 					fi.plug[0] = (char) ftype;
