@@ -151,6 +151,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeProcessorGroup.c
     ntos_ke/KeRunTime.c
     ntos_ke/KeSpinLock.c
+    ntos_ke/KeSystemAffinityCallers.c
     ntos_ke/KeTimer.c
     ntos_ke/KeTimerTableStress.c
     ntos_mm/MmForceSectionClosed.c
