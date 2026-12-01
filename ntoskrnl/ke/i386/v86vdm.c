@@ -635,10 +635,11 @@ Ke386CallBios(IN ULONG Int,
     PVDM_TIB VdmTib = (PVDM_TIB)TRAMPOLINE_TIB;
     ULONG ContextSize = FIELD_OFFSET(CONTEXT, ExtendedRegisters);
     PKTHREAD Thread = KeGetCurrentThread();
-    PKTSS Tss = KeGetPcr()->TSS;
+    PKTSS Tss;
     PKPROCESS Process = Thread->ApcState.Process;
     PVDM_PROCESS_OBJECTS VdmProcessObjects;
     USHORT OldOffset, OldBase;
+    KAFFINITY PreviousAffinity;
 
     /* Start with a clean TEB */
     RtlZeroMemory(VdmTeb, sizeof(TEB));
@@ -679,8 +680,9 @@ Ke386CallBios(IN ULONG Int,
     VdmProcessObjects->VdmTib = VdmTib;
     PsGetCurrentProcess()->VdmObjects = VdmProcessObjects;
 
-    /* Set the system affinity for the current thread */
-    KeSetSystemAffinityThread(1);
+    /* Run on the boot CPU, whose TSS gets the IOPM */
+    PreviousAffinity = KiSetSystemAffinityThreadSave(1);
+    Tss = KeGetPcr()->TSS;
 
     /* Make sure there's space for two IOPMs, then copy & clear the current */
     ASSERT(((PKIPCR)KeGetPcr())->GDT[KGDT_TSS / 8].LimitLow >=
@@ -702,8 +704,8 @@ Ke386CallBios(IN ULONG Int,
     Process->IopmOffset = OldOffset;
     Tss->IoMapBase = OldBase;
 
-    /* Restore affinity */
-    KeRevertToUserAffinityThread();
+    /* Give the caller back the affinity it had */
+    KiRestoreSystemAffinityThread(PreviousAffinity);
 
     /* Restore context */
     RtlCopyMemory(Context, &VdmTib->VdmContext, ContextSize);
