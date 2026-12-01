@@ -801,6 +801,58 @@ MsafdGetTdiHandles(
 }
 
 /*
+ * A socket that is shared with its duplicates may have been bound or
+ * connected through another of them: it gets from AFD the handles of the
+ * TDI objects it does not know of yet, and the helper is told of them as it
+ * is of a bind or a connect, which sends the options it kept for them.  The
+ * caller is about to hand the helper the socket's handles.
+ */
+static
+VOID
+MsafdUpdateSharedTdiHandles(
+    _In_ PSOCKET_INFORMATION Socket)
+{
+    ULONG Flags = 0;
+    BOOLEAN NewAddress, NewConnection;
+
+    EnterCriticalSection(&Socket->Lock);
+    if (Socket->SharedDataHandle == INVALID_HANDLE_VALUE)
+    {
+        /* Not shared: its own bind and connect gave it its handles */
+        LeaveCriticalSection(&Socket->Lock);
+        return;
+    }
+
+    if (!Socket->TdiAddressHandle)
+        Flags |= AFD_ADDRESS_HANDLE;
+    if (!Socket->TdiConnectionHandle && Socket->SharedData->SocketType == SOCK_STREAM)
+        Flags |= AFD_CONNECTION_HANDLE;
+    if (Flags)
+        MsafdGetTdiHandles(Socket, Flags);
+
+    NewAddress = (Flags & AFD_ADDRESS_HANDLE) && Socket->TdiAddressHandle;
+    NewConnection = (Flags & AFD_CONNECTION_HANDLE) && Socket->TdiConnectionHandle;
+    LeaveCriticalSection(&Socket->Lock);
+
+    if (NewAddress && (Socket->HelperEvents & WSH_NOTIFY_BIND))
+    {
+        Socket->HelperData->WSHNotify(Socket->HelperContext,
+                                      Socket->Handle,
+                                      Socket->TdiAddressHandle,
+                                      Socket->TdiConnectionHandle,
+                                      WSH_NOTIFY_BIND);
+    }
+    if (NewConnection && (Socket->HelperEvents & WSH_NOTIFY_CONNECT))
+    {
+        Socket->HelperData->WSHNotify(Socket->HelperContext,
+                                      Socket->Handle,
+                                      Socket->TdiAddressHandle,
+                                      Socket->TdiConnectionHandle,
+                                      WSH_NOTIFY_CONNECT);
+    }
+}
+
+/*
  * Gives Socket, a socket WSADuplicateSocket() made, the helper context of
  * the socket it is, which CreateContext() gave AFD.  The helper makes a
  * copy of its own (SOL_INTERNAL/SO_CONTEXT with no context), for the TDI
@@ -3623,6 +3675,7 @@ MsafdIoctl(
             Ret = NO_ERROR;
             break;
         default:
+            MsafdUpdateSharedTdiHandles(Socket);
             Errno = Socket->HelperData->WSHIoctl(Socket->HelperContext,
                                                  Handle,
                                                  Socket->TdiAddressHandle,
@@ -3922,6 +3975,8 @@ MsafdGetSockOpt(
     }
 
 SendToHelper:
+    MsafdUpdateSharedTdiHandles(Socket);
+
     /* The helper reads and writes the caller's buffers: a bad one is
      * WSAEFAULT */
     _SEH2_TRY
@@ -4327,6 +4382,8 @@ MsafdSetSockOpt(
     }
 
 SendToHelper:
+    MsafdUpdateSharedTdiHandles(Socket);
+
     /* The helper reads the caller's buffer: a bad one is WSAEFAULT */
     _SEH2_TRY
     {
