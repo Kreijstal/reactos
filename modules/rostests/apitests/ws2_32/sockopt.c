@@ -3,7 +3,9 @@
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test the options the TCP/IP helper keeps: how large they are,
  *              that getsockopt() answers the IPPROTO_IP ones, and that a
- *              socket WSADuplicateSocket() makes has them
+ *              socket WSADuplicateSocket() makes has them; the options and
+ *              levels it does not have; and what IP_HDRINCL and
+ *              IP_DONTFRAGMENT do to what is sent and received
  */
 
 #include "ws2_32.h"
@@ -408,6 +410,357 @@ Close:
     }
 }
 
+/* An option of a level the helper does not have is WSAEINVAL (Wine's
+ * test_set_getsockopt()), an option it does not have of one of its levels
+ * WSAENOPROTOOPT */
+static
+VOID
+TestUnknown(void)
+{
+    SOCKET Socket;
+    DWORD Value;
+    int Length, Result;
+
+    Socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    ok(Socket != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    if (Socket != INVALID_SOCKET)
+    {
+        Result = SetOption(Socket, 0x8000, IP_TTL, 1, sizeof(DWORD));
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
+           "setsockopt of level 0x8000 returned %d, error %d\n", Result, WSAGetLastError());
+        Length = sizeof(Value);
+        Result = GetOption(Socket, 0x8000, IP_TTL, &Value, &Length);
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
+           "getsockopt of level 0x8000 returned %d, error %d\n", Result, WSAGetLastError());
+
+        Result = SetOption(Socket, IPPROTO_IP, 0x6FFF, 1, sizeof(DWORD));
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+           "setsockopt of IPPROTO_IP option 0x6fff returned %d, error %d\n", Result, WSAGetLastError());
+        Result = SetOption(Socket, IPPROTO_TCP, 0x6FFF, 1, sizeof(DWORD));
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+           "setsockopt of IPPROTO_TCP option 0x6fff returned %d, error %d\n", Result, WSAGetLastError());
+
+        /* The TTL is what it was */
+        CheckDword("unknown options", Socket, IP_TTL, 128);
+        closesocket(Socket);
+    }
+
+    Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(Socket != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    if (Socket != INVALID_SOCKET)
+    {
+        Result = SetOption(Socket, 0xFFFFFFFF, IP_TTL, 1, sizeof(DWORD));
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
+           "setsockopt of level 0xffffffff returned %d, error %d\n", Result, WSAGetLastError());
+        Result = SetOption(Socket, IPPROTO_UDP, 0x6FFF, 1, sizeof(DWORD));
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+           "setsockopt of IPPROTO_UDP option 0x6fff returned %d, error %d\n", Result, WSAGetLastError());
+        closesocket(Socket);
+    }
+}
+
+/* IP_MULTICAST_TTL and IP_MULTICAST_LOOP take a byte as IP_TTL does (Wine's
+ * test_set_getsockopt() and test_optsize()); a new socket sends multicast
+ * with a time to live of 1, and loops it back */
+static
+VOID
+TestMulticast(void)
+{
+    SOCKET Socket;
+    DWORD Value;
+    int Length, Result;
+
+    Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(Socket != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    if (Socket == INVALID_SOCKET)
+        return;
+
+    CheckDword("new", Socket, IP_MULTICAST_TTL, 1);
+    CheckDword("new", Socket, IP_MULTICAST_LOOP, 1);
+
+    Result = SetOption(Socket, IPPROTO_IP, IP_MULTICAST_TTL, 5, sizeof(DWORD));
+    ok(Result == 0, "setsockopt(IP_MULTICAST_TTL) failed with %d\n", WSAGetLastError());
+    CheckDword("set", Socket, IP_MULTICAST_TTL, 5);
+    Result = SetOption(Socket, IPPROTO_IP, IP_MULTICAST_TTL, 0xFFFFFF07, 1);
+    ok(Result == 0, "setsockopt(IP_MULTICAST_TTL) of 1 byte failed with %d\n", WSAGetLastError());
+    CheckDword("1 byte", Socket, IP_MULTICAST_TTL, 7);
+    Length = 1;
+    Result = GetOption(Socket, IPPROTO_IP, IP_MULTICAST_TTL, &Value, &Length);
+    ok(Result == 0, "getsockopt(IP_MULTICAST_TTL) into 1 byte failed with %d\n", WSAGetLastError());
+    ok(Length == 1, "The option is %d bytes\n", Length);
+    ok(Value == 0xDEADBE07, "Got %#lx\n", Value);
+
+    /* The unicast one is its own */
+    CheckDword("multicast set", Socket, IP_TTL, 128);
+
+    Result = SetOption(Socket, IPPROTO_IP, IP_MULTICAST_LOOP, 0, sizeof(DWORD));
+    ok(Result == 0, "setsockopt(IP_MULTICAST_LOOP) failed with %d\n", WSAGetLastError());
+    CheckDword("cleared", Socket, IP_MULTICAST_LOOP, 0);
+    Result = SetOption(Socket, IPPROTO_IP, IP_MULTICAST_LOOP, 1, 1);
+    ok(Result == 0, "setsockopt(IP_MULTICAST_LOOP) of 1 byte failed with %d\n", WSAGetLastError());
+    CheckDword("set", Socket, IP_MULTICAST_LOOP, 1);
+
+    closesocket(Socket);
+}
+
+/* The Internet checksum of Length bytes of Data */
+static
+USHORT
+Checksum(
+    _In_reads_bytes_(Length) const void *Data,
+    _In_ int Length)
+{
+    const UCHAR *Bytes = Data;
+    ULONG Sum = 0;
+    int i;
+
+    for (i = 0; i + 1 < Length; i += 2)
+        Sum += (Bytes[i] << 8) | Bytes[i + 1];
+    if (i < Length)
+        Sum += Bytes[i] << 8;
+    while (Sum >> 16)
+        Sum = (Sum & 0xFFFF) + (Sum >> 16);
+
+    return htons((USHORT)~Sum);
+}
+
+#define ECHO_DATA "IP_HDRINCL"
+
+/* An ICMP echo reply of Sequence, which nothing on the loopback answers */
+static
+int
+MakeIcmp(
+    _Out_writes_bytes_(32) UCHAR *Icmp,
+    _In_ USHORT Sequence)
+{
+    int Length = 8 + sizeof(ECHO_DATA);
+
+    ZeroMemory(Icmp, Length);
+    *(USHORT *)&Icmp[4] = htons((USHORT)GetCurrentProcessId());
+    *(USHORT *)&Icmp[6] = htons(Sequence);
+    memcpy(&Icmp[8], ECHO_DATA, sizeof(ECHO_DATA));
+    *(USHORT *)&Icmp[2] = Checksum(Icmp, Length);
+
+    return Length;
+}
+
+/* How much Receiver got of the datagram with the ICMP message of Sequence,
+ * 0 if it got none */
+static
+int
+ReceiveIcmp(
+    _In_ SOCKET Receiver,
+    _In_ USHORT Sequence,
+    _Out_writes_bytes_(BufferLength) UCHAR *Buffer,
+    _In_ int BufferLength)
+{
+    int Length, HeaderLength;
+
+    for (;;)
+    {
+        Length = recv(Receiver, (char *)Buffer, BufferLength, 0);
+        if (Length == SOCKET_ERROR)
+        {
+            ok(WSAGetLastError() == WSAETIMEDOUT, "recv failed with %d\n", WSAGetLastError());
+            return 0;
+        }
+
+        /* The ICMP message, past the IP header if there is one */
+        HeaderLength = ((Buffer[0] >> 4) == 4) ? (Buffer[0] & 0x0F) * 4 : 0;
+        if (Length >= HeaderLength + 8 + (int)sizeof(ECHO_DATA) &&
+            Buffer[HeaderLength] == 0 &&
+            *(USHORT *)&Buffer[HeaderLength + 4] == htons((USHORT)GetCurrentProcessId()) &&
+            *(USHORT *)&Buffer[HeaderLength + 6] == htons(Sequence))
+        {
+            return Length;
+        }
+    }
+}
+
+/* A raw socket receives the IP header with the data, whatever IP_HDRINCL
+ * says.  With IP_HDRINCL what it sends is the IP header the caller gives
+ * and the data; the stack fills in the total length and the checksum, and
+ * the identification and source address the caller left zero. */
+static
+VOID
+TestHeaderIncludeData(void)
+{
+    SOCKET Sender, Receiver;
+    struct sockaddr_in Address;
+    UCHAR Datagram[64], Buffer[256];
+    DWORD Timeout = 3000;
+    int IcmpLength, Length, Result;
+
+    Receiver = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+    if (Receiver == INVALID_SOCKET)
+    {
+        skip("No raw socket: %d\n", WSAGetLastError());
+        return;
+    }
+    Sender = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+    ok(Sender != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+
+    ZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Result = bind(Receiver, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 0, "bind failed with %d\n", WSAGetLastError());
+    Result = setsockopt(Receiver, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
+    ok(Result == 0, "setsockopt(SO_RCVTIMEO) failed with %d\n", WSAGetLastError());
+
+    /* The header comes with the data */
+    IcmpLength = MakeIcmp(Datagram, 1);
+    Result = sendto(Sender, (const char *)Datagram, IcmpLength, 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == IcmpLength, "sendto returned %d, error %d\n", Result, WSAGetLastError());
+    Length = ReceiveIcmp(Receiver, 1, Buffer, sizeof(Buffer));
+    ok(Length == 20 + IcmpLength, "Received %d bytes, expected %d\n", Length, 20 + IcmpLength);
+    ok(Buffer[0] == 0x45 && Buffer[9] == IPPROTO_ICMP, "No IP header: %02x %02x\n", Buffer[0], Buffer[9]);
+    ok(Buffer[8] == 128, "Sent with a TTL of %u\n", Buffer[8]);
+
+    /* IP_HDRINCL off: it still does */
+    Result = SetOption(Receiver, IPPROTO_IP, IP_HDRINCL, 0, sizeof(DWORD));
+    ok(Result == 0, "setsockopt(IP_HDRINCL) failed with %d\n", WSAGetLastError());
+    IcmpLength = MakeIcmp(Datagram, 2);
+    Result = sendto(Sender, (const char *)Datagram, IcmpLength, 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == IcmpLength, "sendto returned %d, error %d\n", Result, WSAGetLastError());
+    Length = ReceiveIcmp(Receiver, 2, Buffer, sizeof(Buffer));
+    ok(Length == 20 + IcmpLength, "IP_HDRINCL off: received %d bytes, expected %d\n", Length, 20 + IcmpLength);
+    ok(Buffer[0] == 0x45 && Buffer[9] == IPPROTO_ICMP, "IP_HDRINCL off: no IP header: %02x %02x\n", Buffer[0], Buffer[9]);
+
+    /* The sender gives the header */
+    Result = SetOption(Sender, IPPROTO_IP, IP_HDRINCL, 1, sizeof(DWORD));
+    ok(Result == 0, "setsockopt(IP_HDRINCL) failed with %d\n", WSAGetLastError());
+    ZeroMemory(Datagram, 20);
+    Datagram[0] = 0x45;
+    Datagram[8] = 77;
+    Datagram[9] = IPPROTO_ICMP;
+    memcpy(&Datagram[16], &Address.sin_addr, 4);
+    IcmpLength = MakeIcmp(&Datagram[20], 3);
+    Result = sendto(Sender, (const char *)Datagram, 20 + IcmpLength, 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 20 + IcmpLength, "sendto returned %d, error %d\n", Result, WSAGetLastError());
+    Length = ReceiveIcmp(Receiver, 3, Buffer, sizeof(Buffer));
+    ok(Length == 20 + IcmpLength, "IP_HDRINCL: received %d bytes, expected %d\n", Length, 20 + IcmpLength);
+    ok(Buffer[8] == 77, "IP_HDRINCL: sent with a TTL of %u\n", Buffer[8]);
+    ok(ntohs(*(USHORT *)&Buffer[2]) == 20 + IcmpLength, "IP_HDRINCL: total length %u\n", ntohs(*(USHORT *)&Buffer[2]));
+    ok(*(ULONG *)&Buffer[12] == htonl(INADDR_LOOPBACK), "IP_HDRINCL: from %#lx\n", ntohl(*(ULONG *)&Buffer[12]));
+
+    closesocket(Sender);
+    closesocket(Receiver);
+}
+
+/* A datagram that may not be fragmented and does not fit the MTU of the
+ * interface it goes out of is not sent: WSAEMSGSIZE.  No Ethernet MTU is as
+ * large as Data. */
+static
+VOID
+TestDontFragmentSize(void)
+{
+    static char Data[12000];
+    SOCKET Socket;
+    struct sockaddr_in Address;
+    int Result;
+
+    Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(Socket != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    if (Socket == INVALID_SOCKET)
+        return;
+
+    /* Off the host (TEST-NET-1): out of a network interface */
+    ZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = inet_addr("192.0.2.1");
+    Address.sin_port = htons(9);
+
+    Result = sendto(Socket, Data, 1000, 0, (struct sockaddr *)&Address, sizeof(Address));
+    if (Result == SOCKET_ERROR && WSAGetLastError() == WSAENETUNREACH)
+    {
+        skip("No route off the host\n");
+        closesocket(Socket);
+        return;
+    }
+    ok(Result == 1000, "sendto returned %d, error %d\n", Result, WSAGetLastError());
+
+    Result = SetOption(Socket, IPPROTO_IP, IP_DONTFRAGMENT, 1, sizeof(DWORD));
+    ok(Result == 0, "setsockopt(IP_DONTFRAGMENT) failed with %d\n", WSAGetLastError());
+    Result = sendto(Socket, Data, 1000, 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 1000, "DF: sendto of 1000 bytes returned %d, error %d\n", Result, WSAGetLastError());
+    Result = sendto(Socket, Data, sizeof(Data), 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE,
+       "DF: sendto of %u bytes returned %d, error %d\n", (UINT)sizeof(Data), Result, WSAGetLastError());
+
+    Result = SetOption(Socket, IPPROTO_IP, IP_DONTFRAGMENT, 0, sizeof(DWORD));
+    ok(Result == 0, "setsockopt(IP_DONTFRAGMENT) failed with %d\n", WSAGetLastError());
+    Result = sendto(Socket, Data, sizeof(Data), 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == sizeof(Data), "sendto of %u bytes returned %d, error %d\n", (UINT)sizeof(Data), Result, WSAGetLastError());
+
+    closesocket(Socket);
+}
+
+/* A socket WSADuplicateSocket() made before the socket it is of was bound
+ * has the address object that socket gets: an option set on it, before or
+ * after, is on that address object.  IP_DONTFRAGMENT shows: a datagram
+ * larger than any MTU is then not sent. */
+static
+VOID
+TestDuplicateUnbound(
+    _In_ BOOL SetBeforeBind)
+{
+    static char Data[12000];
+    SOCKET Socket, Duplicate;
+    struct sockaddr_in Address;
+    WSAPROTOCOL_INFOW Info;
+    int Result;
+
+    Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(Socket != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    if (Socket == INVALID_SOCKET)
+        return;
+    Result = WSADuplicateSocketW(Socket, GetCurrentProcessId(), &Info);
+    ok(Result == 0, "WSADuplicateSocketW failed with %d\n", WSAGetLastError());
+    Duplicate = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &Info, 0, 0);
+    ok(Duplicate != INVALID_SOCKET, "WSASocketW failed with %d\n", WSAGetLastError());
+    if (Duplicate == INVALID_SOCKET)
+    {
+        closesocket(Socket);
+        return;
+    }
+
+    if (SetBeforeBind)
+    {
+        Result = SetOption(Duplicate, IPPROTO_IP, IP_DONTFRAGMENT, 1, sizeof(DWORD));
+        ok(Result == 0, "setsockopt(IP_DONTFRAGMENT) failed with %d\n", WSAGetLastError());
+    }
+
+    /* The socket, not the duplicate, gets bound, by sending off the host */
+    ZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = inet_addr("192.0.2.1");
+    Address.sin_port = htons(9);
+    Result = sendto(Socket, Data, 100, 0, (struct sockaddr *)&Address, sizeof(Address));
+    if (Result == SOCKET_ERROR && WSAGetLastError() == WSAENETUNREACH)
+    {
+        skip("No route off the host\n");
+        goto Close;
+    }
+    ok(Result == 100, "sendto returned %d, error %d\n", Result, WSAGetLastError());
+
+    /* Any option set on the duplicate now; the one set before is on the
+     * address object too */
+    Result = SetOption(Duplicate, IPPROTO_IP, SetBeforeBind ? IP_TTL : IP_DONTFRAGMENT, 1, sizeof(DWORD));
+    ok(Result == 0, "setsockopt failed with %d\n", WSAGetLastError());
+
+    Result = sendto(Duplicate, Data, sizeof(Data), 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE,
+       "Before bind %d: sendto on the duplicate returned %d, error %d\n", SetBeforeBind, Result, WSAGetLastError());
+    Result = sendto(Socket, Data, sizeof(Data), 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE,
+       "Before bind %d: sendto on the socket returned %d, error %d\n", SetBeforeBind, Result, WSAGetLastError());
+
+Close:
+    closesocket(Duplicate);
+    closesocket(Socket);
+}
+
 START_TEST(sockopt)
 {
     WSADATA WsaData;
@@ -424,6 +777,12 @@ START_TEST(sockopt)
     TestDontFragment(SOCK_DGRAM);
     TestDontFragment(SOCK_STREAM);
     TestHeaderInclude();
+    TestHeaderIncludeData();
+    TestUnknown();
+    TestMulticast();
+    TestDontFragmentSize();
+    TestDuplicateUnbound(FALSE);
+    TestDuplicateUnbound(TRUE);
     TestStreamTtl();
     TestDuplicate(FALSE);
     TestDuplicate(TRUE);
