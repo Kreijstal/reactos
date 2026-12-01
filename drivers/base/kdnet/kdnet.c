@@ -63,6 +63,10 @@
 #define KDNET_HARVEST_COMMAND_SIZE 128
 #define KDNET_HARVEST_PREFIX       "KDNET-HARVEST/1 "
 
+/* Bound on waiting for RTL8168 auto-negotiation at initialization.  1000BASE-T
+ * negotiation normally completes in about three seconds. */
+#define KDNET_RTL8168_LINK_WAIT_MS 6000
+
 #define KDNET_HARVEST_STATUS       0x00000001
 #define KDNET_HARVEST_NIC          0x00000002
 #define KDNET_HARVEST_PCI          0x00000004
@@ -1307,6 +1311,12 @@ KdNetHarvestNic(VOID)
                            KdNet.Rtl8168IntrLatch,
                            KdNet.Rtl8168RxOverflows,
                            KdNet.Rtl8168RxReenables);
+        KdNetHarvestPrintf("NIC rtl phy-found pmch=%02x bmcr=%04x bmsr=%04x adv=%04x ctrl1000=%04x",
+                           KdNet.Rtl8168.PhyFound.Pmch,
+                           KdNet.Rtl8168.PhyFound.Bmcr,
+                           KdNet.Rtl8168.PhyFound.Bmsr,
+                           KdNet.Rtl8168.PhyFound.Advertise,
+                           KdNet.Rtl8168.PhyFound.Ctrl1000);
         KdNetHarvestPrintf("NIC rtl cmd=%02x im=%04x is=%04x txcfg=%08lx rxcfg=%08lx cplus=%04x phy=%02x macver=%u",
                            RtlReadReg8(&KdNet.Rtl8168, R_CMD),
                            RtlReadReg16(&KdNet.Rtl8168, R_IM),
@@ -2806,8 +2816,29 @@ KdNetInitializeRtl8168(VOID)
                   KdNet.Rtl8168.CurrentMacAddress,
                   IEEE_802_ADDR_LENGTH);
     KdNetTraceMac("target MAC", KdNet.TargetMac);
+    {
+        CHAR Buffer[128];
+        PRTL_PHY_SNAPSHOT Found = &KdNet.Rtl8168.PhyFound;
+
+        if (NT_SUCCESS(RtlStringCbPrintfA(
+                Buffer,
+                sizeof(Buffer),
+                "RTL8168 PHY as found: pmch=%02x bmcr=%04x bmsr=%04x adv=%04x ctrl1000=%04x",
+                Found->Pmch,
+                Found->Bmcr,
+                Found->Bmsr,
+                Found->Advertise,
+                Found->Ctrl1000)))
+        {
+            KdNetTrace(Buffer);
+        }
+    }
     KdNetTrace("RTL8168 configuring PHY");
     RtlHwPhyConfig(&KdNet.Rtl8168);
+    /* The previous OS can leave the PHY powered down, isolated or advertising
+     * nothing; a warm restart does not reset it.  Start it from scratch. */
+    if (!RtlPhyStart(&KdNet.Rtl8168))
+        KdNetTrace("RTL8168 PHY reset did not complete");
     KdNet.Rtl8168.PacketFilter = NDIS_PACKET_TYPE_DIRECTED |
                                  NDIS_PACKET_TYPE_BROADCAST;
     KdNetTrace("RTL8168 programming DMA rings");
@@ -2826,15 +2857,25 @@ KdNetInitializeRtl8168(VOID)
         KdNetTraceStatus("RTL8168 TX/RX enable failed", Status);
         return Status;
     }
-    NICUpdateLinkStatus(&KdNet.Rtl8168);
+    /* Auto-negotiation was restarted by RtlPhyStart and takes a few seconds.
+     * Wait for it, bounded, so the first debugger packets are not sent into
+     * a dead link; without a link the transport still starts. */
+    for (Index = 0; Index < KDNET_RTL8168_LINK_WAIT_MS; Index += 10)
+    {
+        NICUpdateLinkStatus(&KdNet.Rtl8168);
+        if (KdNet.Rtl8168.MediaState == NdisMediaStateConnected)
+            break;
+        KeStallExecutionProcessor(10000);
+    }
     {
         CHAR Buffer[128];
         if (NT_SUCCESS(RtlStringCbPrintfA(
                 Buffer,
                 sizeof(Buffer),
-                "RTL8168 link: %s, speed %lu Mbps, PHY status 0x%02x",
+                "RTL8168 link: %s after %lu ms, speed %lu Mbps, PHY status 0x%02x",
                 KdNet.Rtl8168.MediaState == NdisMediaStateConnected
                     ? "up" : "down",
+                Index,
                 KdNet.Rtl8168.LinkSpeedMbps,
                 KdNet.Rtl8168.LastPhyStatus)))
         {

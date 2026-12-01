@@ -458,6 +458,12 @@ MiniportInitialize (
     /* PHY tuning passes -- Linux runs rtl8169_init_phy before rtl_hw_start. */
     RtlHwPhyConfig(adapter);
 
+    /* rtl8169_init_phy tail + phy_start: reset the PHY and restart
+     * auto-negotiation with the full advertisement, whatever the previous
+     * owner left in it. */
+    if (!RtlPhyStart(adapter))
+        NDIS_DbgPrint(MIN_TRACE, ("RTL8168: PHY reset did not complete\n"));
+
     status = NICProgramRings(adapter);
     if (status != NDIS_STATUS_SUCCESS) goto Cleanup;
 
