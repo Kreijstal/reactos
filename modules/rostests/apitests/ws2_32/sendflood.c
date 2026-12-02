@@ -11,6 +11,7 @@
 #define FLOOD_THREADS 4
 #define FLOOD_PACKETS 5000
 #define FLOOD_SIZE 1400
+#define FLOOD_ROUNDS 4
 
 static struct sockaddr_in DnsServer;
 static volatile LONG FloodSent;
@@ -94,7 +95,8 @@ START_TEST(sendflood)
     ULONG size = 0;
     HANDLE threads[FLOOD_THREADS];
     WSADATA wsa_data;
-    ULONG i;
+    ULONG i, round;
+    BOOL answered = TRUE;
 
     if (GetNetworkParams(NULL, &size) != ERROR_BUFFER_OVERFLOW)
     {
@@ -127,24 +129,31 @@ START_TEST(sendflood)
         return;
     }
 
-    /* Send faster than the NIC can, from several processors: its transmit
-     * ring fills up and it refuses sends with NDIS_STATUS_RESOURCES */
-    for (i = 0; i < FLOOD_THREADS; i++)
+    /* Each round gives a transmit completion that races with the next
+     * interrupt more chances to get lost (a lost one stops the NIC for good) */
+    for (round = 0; round < FLOOD_ROUNDS && answered; round++)
     {
-        threads[i] = CreateThread(NULL, 0, flood_thread, NULL, 0, NULL);
-        ok(threads[i] != NULL, "CreateThread failed: %lu\n", GetLastError());
-    }
-    for (i = 0; i < FLOOD_THREADS; i++)
-    {
-        if (!threads[i])
-            continue;
-        ok(WaitForSingleObject(threads[i], 120000) == WAIT_OBJECT_0, "Flood thread %lu did not finish\n", i);
-        CloseHandle(threads[i]);
-    }
-    trace("%ld of %d datagrams sent\n", FloodSent, FLOOD_THREADS * FLOOD_PACKETS);
+        /* Send faster than the NIC can, from several processors: its transmit
+         * ring fills up and it refuses sends with NDIS_STATUS_RESOURCES */
+        FloodSent = 0;
+        for (i = 0; i < FLOOD_THREADS; i++)
+        {
+            threads[i] = CreateThread(NULL, 0, flood_thread, NULL, 0, NULL);
+            ok(threads[i] != NULL, "CreateThread failed: %lu\n", GetLastError());
+        }
+        for (i = 0; i < FLOOD_THREADS; i++)
+        {
+            if (!threads[i])
+                continue;
+            ok(WaitForSingleObject(threads[i], 120000) == WAIT_OBJECT_0, "Flood thread %lu did not finish\n", i);
+            CloseHandle(threads[i]);
+        }
+        trace("Round %lu: %ld of %d datagrams sent\n", round, FloodSent, FLOOD_THREADS * FLOOD_PACKETS);
 
-    /* Once the NIC caught up, sending must work again */
-    ok(dns_roundtrip(0x5202), "No DNS answer after the send flood: the network stopped sending\n");
+        /* Once the NIC caught up, sending must work again */
+        answered = dns_roundtrip((USHORT)(0x5202 + round));
+        ok(answered, "Round %lu: no DNS answer after the send flood: the network stopped sending\n", round);
+    }
 
     WSACleanup();
 }
