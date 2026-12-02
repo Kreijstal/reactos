@@ -2247,18 +2247,8 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
     // advance NextAttribute pointer to the next attribute
     NextAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)NextAttribute + (ULONG_PTR)NextAttribute->Length);
 
-    // a directory gets an empty index, a file an empty $DATA attribute
-    if (IsDirectory)
-        Status = NtfsAddEmptyIndex(DeviceExt, FileRecord, NextAttribute);
-    else
-        Status = AddData(FileRecord, NextAttribute);
-
-    if (!NT_SUCCESS(Status))
-    {
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-        return Status;
-    }
-
+    /* An 8.3 alias is a second $FILE_NAME. It goes in before the index or
+     * $DATA, as the attributes of a file record are sorted by type. */
     if (FilenameAttribute->NameType == NTFS_FILE_NAME_WIN32)
     {
         ULONG FirstEntry, AttributeLength;
@@ -2286,7 +2276,6 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
         if (Status != STATUS_OBJECT_NAME_NOT_FOUND && Status != STATUS_OBJECT_PATH_NOT_FOUND)
             goto FreeRecord;
 
-        NextAttribute = (PNTFS_ATTR_RECORD)((PUCHAR)NextAttribute + NextAttribute->Length);
         AttributeLength = ALIGN_UP_BY(FIELD_OFFSET(NTFS_ATTR_RECORD, Resident.Reserved) + sizeof(UCHAR) +
                                       FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + DosName.Length,
                                       ATTR_RECORD_ALIGNMENT);
@@ -2304,6 +2293,63 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
         /* AddFileName counted the alias: it has its own index entry, so the
          * header's link count is 2, as Windows writes it. */
         DosAttribute->NameType = NTFS_FILE_NAME_DOS;
+
+        /* Attributes of one type sort by their values: put the $FILE_NAME
+         * whose value collates first in front. The values differ from
+         * NameLength on, so this is the binary order of the two names. */
+        {
+            PNTFS_ATTR_RECORD LongRecord = (PNTFS_ATTR_RECORD)((PUCHAR)FilenameAttribute -
+                (FIELD_OFFSET(NTFS_ATTR_RECORD, Resident.Reserved) + sizeof(UCHAR)));
+            PNTFS_ATTR_RECORD DosRecord = NextAttribute;
+            PNTFS_ATTR_RECORD NamesEnd = (PNTFS_ATTR_RECORD)((PUCHAR)DosRecord + DosRecord->Length);
+            ULONG LongValueLength = LongRecord->Resident.ValueLength;
+            ULONG DosValueLength = DosRecord->Resident.ValueLength;
+            SIZE_T Same = RtlCompareMemory(FilenameAttribute, DosAttribute,
+                                           min(LongValueLength, DosValueLength));
+            BOOLEAN DosFirst;
+
+            ASSERT((PUCHAR)LongRecord + LongRecord->Length == (PUCHAR)DosRecord);
+            if (Same < min(LongValueLength, DosValueLength))
+                DosFirst = ((PUCHAR)DosAttribute)[Same] < ((PUCHAR)FilenameAttribute)[Same];
+            else
+                DosFirst = DosValueLength < LongValueLength;
+
+            if (DosFirst)
+            {
+                ULONG LongLength = LongRecord->Length, DosLength = DosRecord->Length;
+                PUCHAR Swap = ExAllocatePoolWithTag(NonPagedPool, LongLength + DosLength, TAG_NTFS);
+
+                if (Swap == NULL)
+                {
+                    Status = STATUS_INSUFFICIENT_RESOURCES;
+                    goto FreeRecord;
+                }
+                RtlCopyMemory(Swap, DosRecord, DosLength);
+                RtlCopyMemory(Swap + DosLength, LongRecord, LongLength);
+                RtlCopyMemory(LongRecord, Swap, LongLength + DosLength);
+                ExFreePoolWithTag(Swap, TAG_NTFS);
+
+                DosRecord = LongRecord;
+                LongRecord = (PNTFS_ATTR_RECORD)((PUCHAR)DosRecord + DosLength);
+                DosAttribute = (PFILENAME_ATTRIBUTE)((PUCHAR)DosRecord + DosRecord->Resident.ValueOffset);
+                FilenameAttribute = (PFILENAME_ATTRIBUTE)((PUCHAR)LongRecord + LongRecord->Resident.ValueOffset);
+            }
+
+            // the index or $DATA goes after both names
+            NextAttribute = NamesEnd;
+        }
+    }
+
+    // a directory gets an empty index, a file an empty $DATA attribute
+    if (IsDirectory)
+        Status = NtfsAddEmptyIndex(DeviceExt, FileRecord, NextAttribute);
+    else
+        Status = AddData(FileRecord, NextAttribute);
+
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+        return Status;
     }
 
 #ifndef NDEBUG
