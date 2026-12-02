@@ -41,8 +41,37 @@ __asm__(
     "\t.seh_pushreg %r14\n"
     "\tpush %r15\n"
     "\t.seh_pushreg %r15\n"
-    "\tsub $40, %rsp\n"
-    "\t.seh_stackalloc 40\n"
+    /*
+     * The funclet is code of the parent function: it stores the outgoing
+     * arguments of its calls rsp-relative, at the offsets the parent uses
+     * (a call with 7 arguments writes up to [rsp + 0x30]). Reserve room for
+     * 33 argument slots below the save area, so they don't overwrite it.
+     * The funclet may also use any nonvolatile xmm register the parent
+     * saved in its prologue, so save them as well (unaligned, the funclet
+     * may be called from a function GCC considers a leaf).
+     */
+    "\tsub $440, %rsp\n"
+    "\t.seh_stackalloc 440\n"
+    "\tmovups %xmm6, 272(%rsp)\n"
+    "\t.seh_savexmm %xmm6, 272\n"
+    "\tmovups %xmm7, 288(%rsp)\n"
+    "\t.seh_savexmm %xmm7, 288\n"
+    "\tmovups %xmm8, 304(%rsp)\n"
+    "\t.seh_savexmm %xmm8, 304\n"
+    "\tmovups %xmm9, 320(%rsp)\n"
+    "\t.seh_savexmm %xmm9, 320\n"
+    "\tmovups %xmm10, 336(%rsp)\n"
+    "\t.seh_savexmm %xmm10, 336\n"
+    "\tmovups %xmm11, 352(%rsp)\n"
+    "\t.seh_savexmm %xmm11, 352\n"
+    "\tmovups %xmm12, 368(%rsp)\n"
+    "\t.seh_savexmm %xmm12, 368\n"
+    "\tmovups %xmm13, 384(%rsp)\n"
+    "\t.seh_savexmm %xmm13, 384\n"
+    "\tmovups %xmm14, 400(%rsp)\n"
+    "\t.seh_savexmm %xmm14, 400\n"
+    "\tmovups %xmm15, 416(%rsp)\n"
+    "\t.seh_savexmm %xmm15, 416\n"
     "\t.seh_endprologue\n"
     /* rdx is the original stack pointer, fix it up to be the frame pointer */
     "\tsub %rax, %rdx\n"
@@ -52,7 +81,17 @@ __asm__(
     "\tjmp *%r8\n"
     "__seh2_global_filter_func_exit:\n"
     "\t.p2align 4\n"
-    "\tadd $40, %rsp\n"
+    "\tmovups 272(%rsp), %xmm6\n"
+    "\tmovups 288(%rsp), %xmm7\n"
+    "\tmovups 304(%rsp), %xmm8\n"
+    "\tmovups 320(%rsp), %xmm9\n"
+    "\tmovups 336(%rsp), %xmm10\n"
+    "\tmovups 352(%rsp), %xmm11\n"
+    "\tmovups 368(%rsp), %xmm12\n"
+    "\tmovups 384(%rsp), %xmm13\n"
+    "\tmovups 400(%rsp), %xmm14\n"
+    "\tmovups 416(%rsp), %xmm15\n"
+    "\tadd $440, %rsp\n"
     "\tpop %r15\n"
     "\tpop %r14\n"
     "\tpop %r13\n"
