@@ -1611,11 +1611,14 @@ typedef union _DXGK_ESCAPEFLAGS
 
 typedef struct _DXGKARG_ESCAPE
 {
-    HANDLE                          hDevice;
-    D3DDDI_VIDEO_PRESENT_SOURCE_ID  VidPnSourceId;
-    PVOID                           pPrivateDriverData;
-    UINT                            PrivateDriverDataSize;
-    DXGK_ESCAPEFLAGS                Flags;
+    HANDLE                          hDevice;                /* in: driver device handle (may be NULL) */
+    DXGK_ESCAPEFLAGS                Flags;                  /* in: D3DDDI_ESCAPEFLAGS */
+    PVOID                           pPrivateDriverData;     /* in/out: escape data */
+    UINT                            PrivateDriverDataSize;  /* in: size of escape data */
+    HANDLE                          hContext;               /* in: driver context handle (may be NULL) */
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_2)
+    HANDLE                          hKmdProcessHandle;      /* in: driver process handle (may be NULL) */
+#endif
 } DXGKARG_ESCAPE, *PDXGKARG_ESCAPE;
 
 
