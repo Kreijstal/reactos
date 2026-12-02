@@ -218,6 +218,54 @@ DriverEntry(
 }
 
 
+/*
+ * SoftGpuRegisterHardwareInformation
+ *
+ * Record the adapter's hardware information in its software (driver) key,
+ * as every display miniport must ("Registering Hardware Information").
+ */
+static VOID
+SoftGpuRegisterHardwareInformation(
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _In_ ULONG MemorySizeMb)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        PCWSTR Value;
+    } Strings[] =
+    {
+        { L"HardwareInformation.ChipType",      L"ReactOS Software GPU" },
+        { L"HardwareInformation.DacType",       L"Integrated RAMDAC" },
+        { L"HardwareInformation.AdapterString", L"ReactOS WDDM Software GPU" },
+        { L"HardwareInformation.BiosString",    L"Firmware framebuffer" },
+    };
+    UNICODE_STRING Name;
+    HANDLE Key;
+    ULONG i;
+
+    if (!NT_SUCCESS(IoOpenDeviceRegistryKey(PhysicalDeviceObject,
+                                            PLUGPLAY_REGKEY_DRIVER,
+                                            KEY_SET_VALUE,
+                                            &Key)))
+    {
+        DPRINT1("SOFTGPU: no software key for the hardware information\n");
+        return;
+    }
+
+    for (i = 0; i < RTL_NUMBER_OF(Strings); i++)
+    {
+        RtlInitUnicodeString(&Name, Strings[i].Name);
+        ZwSetValueKey(Key, &Name, 0, REG_SZ, (PVOID)Strings[i].Value,
+                      (ULONG)((wcslen(Strings[i].Value) + 1) * sizeof(WCHAR)));
+    }
+    RtlInitUnicodeString(&Name, L"HardwareInformation.MemorySize");
+    ZwSetValueKey(Key, &Name, 0, REG_DWORD, &MemorySizeMb, sizeof(MemorySizeMb));
+
+    ZwClose(Key);
+}
+
+
 /* =========================================================================
  * DxgkDdiAddDevice
  * =========================================================================
@@ -396,6 +444,9 @@ SoftGpuDdiAddDevice(
 
     /* Clear the framebuffer to black. */
     RtlZeroMemory(Device->FrameBuffer, Device->FrameBufferSize);
+
+    SoftGpuRegisterHardwareInformation(PhysicalDeviceObject,
+                                       (ULONG)(Device->FrameBufferSize >> 20));
 
     *MiniportDeviceContext = Device;
     DPRINT("SOFTGPU: AddDevice success Device=%p\n", Device);
