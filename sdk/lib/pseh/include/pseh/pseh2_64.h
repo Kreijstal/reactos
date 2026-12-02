@@ -103,6 +103,39 @@ __asm__(
     "\tret\n"
     "\t.seh_endproc");
 
+/*
+ * Cleanup of the try body: it runs when control leaves the try body by a jump
+ * (return, goto, break or continue, with or without _SEH2_YIELD) and calls
+ * the __finally, with _SEH2_AbnormalTermination() true, as MSVC does. Leaving
+ * it normally or with _SEH2_LEAVE clears the handler first, and an __except
+ * scope has no handler to call. It calls the handler like __C_specific_handler
+ * does: rcx is the abnormal termination flag, rdx the establisher frame (rbp).
+ * GCC runs it after evaluating a return value, and runs the cleanups of nested
+ * try bodies from the innermost one out.
+ */
+#ifdef __SSE__
+#define _SEH2$_XMM_CLOBBERS , "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5"
+#else
+#define _SEH2$_XMM_CLOBBERS
+#endif
+static __inline__ __attribute__((__always_inline__))
+void
+__seh2_leave_try_body(void **__seh2$$handler_slot__)
+{
+    void *__seh2$$handler__ = *__seh2$$handler_slot__;
+    if (__seh2$$handler__)
+    {
+        __asm__ __volatile__(
+            "\tmov %%rbp, %%rdx\n"
+            "\tmov $1, %%ecx\n"
+            "\tcall *%0\n"
+            : "+a" (__seh2$$handler__)
+            : /* No input */
+            : "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc"
+              _SEH2$_XMM_CLOBBERS);
+    }
+}
+
 #define STRINGIFY(a) #a
 #define EMIT_PRAGMA_(params) \
     _Pragma( STRINGIFY(params) )
@@ -135,13 +168,18 @@ __asm__(
     __label__ __seh2$$begin_except__;                                               \
     __label__ __seh2$$begin_try__;                                                  \
     __label__ __seh2$$end_try__;                                                    \
+    __label__ __seh2$$set_handler__;                                                \
     /*                                                                              \
      * rsp of the function body. Filters and __finally blocks run on the stack     \
      * of the dispatcher, so an exception they raise that an __except of this      \
      * function handles lands there with their rsp: the __except restores it.      \
      */                                                                             \
     void * volatile __seh2$$frame_rsp__;                                            \
+    /* The __finally to call when the try body is left by a jump (or NULL) */      \
+    void *__seh2$$handler__;                                                        \
     __asm__ __volatile__ ("mov %%rsp, %0" : "=m" (__seh2$$frame_rsp__));            \
+    /* Whether this is an __except or a __finally is only known after the body */  \
+    goto __seh2$$set_handler__;                                                     \
     /*                                                                              \
      * We close the current SEH block for this function and install our own.        \
      * At this point GCC emitted its prologue, and if it saves more                 \
@@ -152,12 +190,22 @@ __asm__(
 __seh2$$begin_try__:                                                                \
     {                                                                               \
         __label__ __seh2$$leave_scope__;                                            \
+        void *__seh2$$leave_handler__                                               \
+            __attribute__((__cleanup__(__seh2_leave_try_body))) = __seh2$$handler__; \
         __asm__ __volatile__ goto ("" : : : : __seh2$$leave_scope__);
 
 #define _SEH2_EXCEPT(...)                                                                       \
 __seh2$$leave_scope__: __MINGW_ATTRIB_UNUSED;                                                   \
+        __seh2$$leave_handler__ = (void*)0;                                                     \
     }                                                                                           \
 __seh2$$end_try__:(void)0;                                                                      \
+    if (0)                                                                                      \
+    {                                                                                           \
+        /* Leaving the try body of an __except by a jump has nothing to run */                  \
+        __seh2$$set_handler__:                                                                  \
+        __seh2$$handler__ = (void*)0;                                                           \
+        goto __seh2$$begin_try__;                                                               \
+    }                                                                                           \
     /* Call our home-made pragma */                                                             \
     _SEH3$_EMIT_DEFS_AND_PRAGMA(__seh$$except);                                                 \
     if (0)                                                                                      \
@@ -206,9 +254,17 @@ __seh2$$end_try__:(void)0;                                                      
 
 #define _SEH2_FINALLY                                                                       \
 __seh2$$leave_scope__: __MINGW_ATTRIB_UNUSED;                                               \
+        __seh2$$leave_handler__ = (void*)0;                                                 \
     }                                                                                       \
 __seh2$$end_try__:                                                                          \
 __seh2$$begin_except__: __MINGW_ATTRIB_UNUSED;                                              \
+    if (0)                                                                                  \
+    {                                                                                       \
+        /* Leaving the try body by a jump calls the __finally through its entry point */   \
+        __seh2$$set_handler__:                                                              \
+        __seh2$$handler__ = &&__seh2$$filter__;                                             \
+        goto __seh2$$begin_try__;                                                           \
+    }                                                                                       \
     /* Call our home-made pragma */                                                         \
     _SEH3$_EMIT_DEFS_AND_PRAGMA(__seh$$finally);                                            \
     if (1)                                                                                  \
