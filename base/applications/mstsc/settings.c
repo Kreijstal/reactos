@@ -10,6 +10,7 @@ LPWSTR lpSettings[NUM_SETTINGS] =
     L"full address",
     L"username",
     L"screen mode id",
+    L"enablecredsspsupport",
 };
 
 VOID
@@ -492,6 +493,9 @@ InitRdpSettings(PRDPSETTINGS pRdpSettings)
         }
 
         pRdpSettings->NumSettings = NUM_SETTINGS;
+
+        /* Network Level Authentication is on unless the file says otherwise */
+        SetIntegerToSettings(pRdpSettings, L"enablecredsspsupport", 1);
 
         bRet = TRUE;
     }

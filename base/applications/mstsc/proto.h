@@ -221,6 +221,9 @@ char *tcp_get_address(void);
 RD_BOOL tcp_is_connected(void);
 void tcp_reset_state(void);
 RD_BOOL tcp_tls_connect(void);
+RD_BOOL tcp_cssp_connect(char *server, char *username, char *domain, char *password);
+long tcp_ssl_status(void);
+RD_BOOL tcp_tls_pending(void);
 RD_BOOL tcp_tls_get_server_pubkey(STREAM s);
 void tcp_run_ui(RD_BOOL run);
 
@@ -259,6 +262,8 @@ void rdp_send_scancode(uint32 time, uint16 flags, uint8 scancode);
 /* xwin.c */
 RD_BOOL get_key_state(unsigned int state, uint32 keysym);
 RD_BOOL ui_init(void);
+RD_BOOL ui_get_credentials(char *server, char *domain, char *username, char *password);
+void ui_logon_failed(long status);
 void ui_init_connection(void);
 void ui_deinit(void);
 RD_BOOL ui_create_window(void);
