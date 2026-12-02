@@ -8,6 +8,7 @@
 #include "opengl32.h"
 
 #include <winreg.h>
+#include <d3dkmthk.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(opengl32);
 
@@ -53,6 +54,185 @@ static DHGLRC APIENTRY wglGetDHGLRC(struct wgl_context* context)
     return context->dhglrc;
 }
 
+/*
+ * WDDM ICDs are found through the display adapter (D3DKMT) instead of the
+ * OPENGL_GETINFO escape of XDDM display drivers. The D3DKMT thunks are
+ * resolved at runtime, because gdi32 only exports them for NT6+ targets.
+ */
+typedef NTSTATUS (APIENTRY *PFN_D3DKMT_OPENADAPTERFROMHDC)(D3DKMT_OPENADAPTERFROMHDC *);
+typedef NTSTATUS (APIENTRY *PFN_D3DKMT_QUERYADAPTERINFO)(const D3DKMT_QUERYADAPTERINFO *);
+typedef NTSTATUS (APIENTRY *PFN_D3DKMT_CLOSEADAPTER)(const D3DKMT_CLOSEADAPTER *);
+
+static PFN_D3DKMT_OPENADAPTERFROMHDC pD3DKMTOpenAdapterFromHdc;
+static PFN_D3DKMT_QUERYADAPTERINFO pD3DKMTQueryAdapterInfo;
+static PFN_D3DKMT_CLOSEADAPTER pD3DKMTCloseAdapter;
+
+static BOOL
+IntResolveD3dkmt(void)
+{
+    HMODULE hGdi32;
+
+    if (pD3DKMTOpenAdapterFromHdc)
+        return TRUE;
+
+    hGdi32 = GetModuleHandleW(L"gdi32.dll");
+    if (!hGdi32)
+        return FALSE;
+
+    /* Racing threads store the same values; the open routine is stored
+     * last because it says the other two are there. */
+    pD3DKMTQueryAdapterInfo = (PFN_D3DKMT_QUERYADAPTERINFO)GetProcAddress(hGdi32, "D3DKMTQueryAdapterInfo");
+    pD3DKMTCloseAdapter = (PFN_D3DKMT_CLOSEADAPTER)GetProcAddress(hGdi32, "D3DKMTCloseAdapter");
+    if (!pD3DKMTQueryAdapterInfo || !pD3DKMTCloseAdapter)
+        return FALSE;
+    InterlockedExchangePointer((PVOID*)&pD3DKMTOpenAdapterFromHdc,
+                               (PVOID)GetProcAddress(hGdi32, "D3DKMTOpenAdapterFromHdc"));
+    return pD3DKMTOpenAdapterFromHdc != NULL;
+}
+
+/* Opens the WDDM adapter that drives the display of a DC */
+static BOOL
+IntOpenWddmAdapter(HDC hdc, D3DKMT_OPENADAPTERFROMHDC *OpenAdapter)
+{
+    NTSTATUS Status;
+
+    if (!IntResolveD3dkmt())
+        return FALSE;
+
+    ZeroMemory(OpenAdapter, sizeof(*OpenAdapter));
+    OpenAdapter->hDc = hdc;
+    Status = pD3DKMTOpenAdapterFromHdc(OpenAdapter);
+    if (!NT_SUCCESS(Status))
+    {
+        TRACE("D3DKMTOpenAdapterFromHdc(%p) failed: 0x%lx\n", hdc, Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+static VOID
+IntCloseWddmAdapter(D3DKMT_HANDLE hAdapter)
+{
+    D3DKMT_CLOSEADAPTER CloseAdapter;
+
+    CloseAdapter.hAdapter = hAdapter;
+    pD3DKMTCloseAdapter(&CloseAdapter);
+}
+
+/*
+ * Asks the WDDM display adapter of the DC for its OpenGL ICD
+ * (the OpenGLDriverName/OpenGLVersion/OpenGLFlags values of the display driver).
+ */
+static BOOL
+IntGetWddmIcdInfo(HDC hdc, pDrv_Opengl_Info pDrvInfo, DWORD *pFlags)
+{
+    D3DKMT_OPENADAPTERFROMHDC OpenAdapter;
+    D3DKMT_QUERYADAPTERINFO QueryInfo;
+    D3DKMT_OPENGLINFO OpenGlInfo;
+    NTSTATUS Status;
+
+    if (!IntOpenWddmAdapter(hdc, &OpenAdapter))
+        return FALSE;
+
+    ZeroMemory(&OpenGlInfo, sizeof(OpenGlInfo));
+    QueryInfo.hAdapter = OpenAdapter.hAdapter;
+    QueryInfo.Type = KMTQAITYPE_UMOPENGLINFO;
+    QueryInfo.pPrivateDriverData = &OpenGlInfo;
+    QueryInfo.PrivateDriverDataSize = sizeof(OpenGlInfo);
+    Status = pD3DKMTQueryAdapterInfo(&QueryInfo);
+    IntCloseWddmAdapter(OpenAdapter.hAdapter);
+
+    if (!NT_SUCCESS(Status))
+    {
+        TRACE("No OpenGL ICD for the WDDM adapter of %p: 0x%lx\n", hdc, Status);
+        return FALSE;
+    }
+
+    OpenGlInfo.UmdOpenGlIcdFileName[ARRAYSIZE(OpenGlInfo.UmdOpenGlIcdFileName) - 1] = UNICODE_NULL;
+    if (OpenGlInfo.UmdOpenGlIcdFileName[0] == UNICODE_NULL ||
+        wcslen(OpenGlInfo.UmdOpenGlIcdFileName) >= ARRAYSIZE(pDrvInfo->DriverName))
+    {
+        ERR("Invalid OpenGL ICD name from the WDDM adapter\n");
+        return FALSE;
+    }
+
+    if (OpenGlInfo.UmdOpenGlIcdFileName[0] == D3DKMT_COMPONENTIZED_INDICATOR)
+    {
+        FIXME("Componentized OpenGL ICD %S is not supported\n", OpenGlInfo.UmdOpenGlIcdFileName);
+        return FALSE;
+    }
+
+    ZeroMemory(pDrvInfo, sizeof(*pDrvInfo));
+    pDrvInfo->Version = OpenGlInfo.Version;
+    pDrvInfo->DriverVersion = OpenGlInfo.Version;
+    wcscpy(pDrvInfo->DriverName, OpenGlInfo.UmdOpenGlIcdFileName);
+    *pFlags = OpenGlInfo.Flags;
+
+    TRACE("WDDM OpenGL ICD %S, Version %lu, Flags 0x%lx\n",
+          pDrvInfo->DriverName, OpenGlInfo.Version, OpenGlInfo.Flags);
+    return TRUE;
+}
+
+/*
+ * Callbacks the system passes to WDDM ICDs after the three classic ones
+ * (see the WGLCALLBACKS order documented in Mesa's gldrv.h).
+ */
+typedef struct _PRESENTBUFFERSCB
+{
+    UINT nVersion;
+    UINT syncType;
+    LUID luidAdapter;
+    LPVOID pPrivData;
+    RECT updateRect;
+} PRESENTBUFFERSCB, *LPPRESENTBUFFERSCB;
+
+static BOOL APIENTRY
+wglPresentBuffersCallback(HDC hdc, LPPRESENTBUFFERSCB pData)
+{
+    /* There is no redirection (composition) surface to present into:
+     * the ICD has to present to the window itself. */
+    FIXME("(%p, %p) unsupported\n", hdc, pData);
+    return FALSE;
+}
+
+static VOID APIENTRY
+wglGetAdapterLuidCallback(HDC hdc, LUID *pLuid)
+{
+    D3DKMT_OPENADAPTERFROMHDC OpenAdapter;
+
+    if (!pLuid)
+        return;
+
+    ZeroMemory(pLuid, sizeof(*pLuid));
+    if (!IntOpenWddmAdapter(hdc, &OpenAdapter))
+        return;
+
+    *pLuid = OpenAdapter.AdapterLuid;
+    IntCloseWddmAdapter(OpenAdapter.hAdapter);
+}
+
+static BOOL APIENTRY
+wglCheckFullscreenSupportCallback(HDC hdc, PVOID pArgs)
+{
+    TRACE("(%p, %p)\n", hdc, pArgs);
+    return FALSE;
+}
+
+static BOOL APIENTRY
+wglPresentToRedirectionSurfaceCallback(HDC hdc, PVOID pArgs)
+{
+    FIXME("(%p, %p) unsupported\n", hdc, pArgs);
+    return FALSE;
+}
+
+static BOOL APIENTRY
+wglSubmitPresentToRedirectionSurfaceCallback(HDC hdc, PVOID pArgs)
+{
+    FIXME("(%p, %p) unsupported\n", hdc, pArgs);
+    return FALSE;
+}
+
 /* GDI entry points (win32k) */
 extern INT APIENTRY GdiDescribePixelFormat(HDC hdc, INT ipfd, UINT cjpfd, PPIXELFORMATDESCRIPTOR ppfd);
 extern BOOL APIENTRY GdiSetPixelFormat(HDC hdc, INT ipfd);
@@ -71,6 +251,7 @@ struct ICD_Data* IntGetIcdData(HDC hdc)
     WCHAR DllName[MAX_PATH];
     BOOL (WINAPI *DrvValidateVersion)(DWORD);
     void (WINAPI *DrvSetCallbackProcs)(int nProcs, PROC* pProcs);
+    BOOL IsWddmIcd = FALSE;
 
     /* The following code is ReactOS specific and allows us to easily load an arbitrary ICD:
      * It checks HKCU\Software\ReactOS\OpenGL for a custom ICD and will always load it
@@ -136,6 +317,12 @@ custom_end:
     {
         return NULL;
     }
+    else if(IntGetWddmIcdInfo(hdc, &DrvInfo, &Flags))
+    {
+        /* The WDDM display adapter names the ICD DLL itself */
+        IsWddmIcd = TRUE;
+        pDrvInfo = &DrvInfo;
+    }
     else
     {
         /* First, see if the driver supports this */
@@ -174,6 +361,15 @@ custom_end:
             return data;
         }
         data = data->next;
+    }
+
+    if(IsWddmIcd)
+    {
+        wcscpy(DllName, pDrvInfo->DriverName);
+        Version = pDrvInfo->Version;
+        DriverVersion = pDrvInfo->DriverVersion;
+        TRACE("DLL name is %S, Version %lx, Flags %lx.\n", DllName, Version, Flags);
+        goto load;
     }
 
     /* It was still not loaded, look for it in the registry */
@@ -256,6 +452,7 @@ custom_end:
     /* No need for this anymore */
     RegCloseKey(OglKey);
 
+load:
     /* So far so good, allocate data */
     data = HeapAlloc(GetProcessHeap(), 0, sizeof(*data));
     if(!data)
@@ -295,8 +492,15 @@ custom_end:
         PROC callbacks[] = {
             (PROC)wglSetCurrentValue,
             (PROC)wglGetCurrentValue,
-            (PROC)wglGetDHGLRC};
-        DrvSetCallbackProcs(ARRAYSIZE(callbacks), callbacks);
+            (PROC)wglGetDHGLRC,
+            NULL,
+            (PROC)wglPresentBuffersCallback,
+            (PROC)wglGetAdapterLuidCallback,
+            (PROC)wglCheckFullscreenSupportCallback,
+            (PROC)wglPresentToRedirectionSurfaceCallback,
+            (PROC)wglSubmitPresentToRedirectionSurfaceCallback};
+        /* WDDM ICDs get the WDDM callbacks, XDDM ICDs the classic three */
+        DrvSetCallbackProcs(IsWddmIcd ? ARRAYSIZE(callbacks) : 3, callbacks);
     }
 
     /* Get the DLL exports */
