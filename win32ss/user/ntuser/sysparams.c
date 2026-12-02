@@ -985,7 +985,19 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
         case SPI_GETNONCLIENTMETRICS:
         {
-            return SpiGet(pvParam, &gspv.ncm, sizeof(NONCLIENTMETRICSW), fl);
+            NONCLIENTMETRICSW ncm;
+            ULONG cbSize;
+
+            /* A caller built before Vista has no iPaddedBorderWidth: do not
+             * write past its structure */
+            if (!SpiMemCopy(&cbSize, pvParam, sizeof(ULONG), fl & SPIF_PROTECT))
+                return 0;
+            if (cbSize != FIELD_OFFSET(NONCLIENTMETRICSW, iPaddedBorderWidth))
+                cbSize = sizeof(NONCLIENTMETRICSW);
+
+            ncm = gspv.ncm;
+            ncm.cbSize = cbSize;
+            return SpiGet(pvParam, &ncm, cbSize, fl);
         }
 
         case SPI_SETNONCLIENTMETRICS:
