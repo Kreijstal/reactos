@@ -75,8 +75,15 @@ TestRealAdapter(GUID *Guid, WCHAR *Name, DWORD NameChars)
         ok(Error == ERROR_SUCCESS, "Name: error %lu\n", Error);
         ok(Out == (wcslen(Name) + 1) * sizeof(WCHAR), "Name \"%ls\": %lu bytes\n", Name, Out);
 
-        /* The name is the interface alias */
-        if (pConvertInterfaceAliasToLuid)
+        /* The name is the interface alias, unless something wrote the name
+         * alone: on Windows 8.1 TeamViewer's VPN adapter is named
+         * "TeamViewer VPN" there and keeps the alias "Local Area Connection",
+         * which ConvertInterfaceAliasToLuid then does not know the name by */
+        if (wcscmp(Name, Adapter->FriendlyName) != 0)
+        {
+            trace("Connection name \"%ls\", interface alias \"%ls\"\n", Name, Adapter->FriendlyName);
+        }
+        else if (pConvertInterfaceAliasToLuid)
         {
             Luid.Value = 0;
             Error = pConvertInterfaceAliasToLuid(Name, &Luid);

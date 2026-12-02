@@ -21,6 +21,7 @@ typedef BOOL (WINAPI *FN_UnregisterPowerSettingNotification)(PVOID);
 typedef DWORD (WINAPI *FN_PowerGetActiveScheme)(HKEY, GUID **);
 typedef DWORD (WINAPI *FN_PowerReadValueIndex)(HKEY, const GUID *, const GUID *, const GUID *, LPDWORD);
 typedef DWORD (WINAPI *FN_PowerWriteValueIndex)(HKEY, const GUID *, const GUID *, const GUID *, DWORD);
+typedef DWORD (WINAPI *FN_PowerSetActiveScheme)(HKEY, const GUID *);
 
 static FN_RegisterPowerSettingNotification pRegisterPowerSettingNotification;
 static FN_UnregisterPowerSettingNotification pUnregisterPowerSettingNotification;
@@ -130,6 +131,7 @@ TestSchemeChange(HWND hWnd)
     FN_PowerGetActiveScheme pPowerGetActiveScheme;
     FN_PowerReadValueIndex pPowerReadACValueIndex, pPowerReadDCValueIndex;
     FN_PowerWriteValueIndex pPowerWriteACValueIndex, pPowerWriteDCValueIndex;
+    FN_PowerSetActiveScheme pPowerSetActiveScheme;
     HMODULE hPowrprof;
     GUID *Scheme = NULL;
     DWORD Ac = 0, Dc = 0, NewValue, Error;
@@ -148,8 +150,9 @@ TestSchemeChange(HWND hWnd)
     pPowerReadDCValueIndex = (FN_PowerReadValueIndex)GetProcAddress(hPowrprof, "PowerReadDCValueIndex");
     pPowerWriteACValueIndex = (FN_PowerWriteValueIndex)GetProcAddress(hPowrprof, "PowerWriteACValueIndex");
     pPowerWriteDCValueIndex = (FN_PowerWriteValueIndex)GetProcAddress(hPowrprof, "PowerWriteDCValueIndex");
+    pPowerSetActiveScheme = (FN_PowerSetActiveScheme)GetProcAddress(hPowrprof, "PowerSetActiveScheme");
     if (!pPowerGetActiveScheme || !pPowerReadACValueIndex || !pPowerReadDCValueIndex ||
-        !pPowerWriteACValueIndex || !pPowerWriteDCValueIndex)
+        !pPowerWriteACValueIndex || !pPowerWriteDCValueIndex || !pPowerSetActiveScheme)
     {
         skip("No power scheme API\n");
         FreeLibrary(hPowrprof);
@@ -185,6 +188,10 @@ TestSchemeChange(HWND hWnd)
     ok(Error == ERROR_SUCCESS, "PowerWriteACValueIndex returned %lu\n", Error);
     Error = pPowerWriteDCValueIndex(NULL, Scheme, &TestGuidDiskSubgroup, &TestGuidDiskPowerdownTimeout, NewValue);
     ok(Error == ERROR_SUCCESS, "PowerWriteDCValueIndex returned %lu\n", Error);
+    /* What is written to the active scheme takes effect when the scheme is
+     * made active again: Windows (8.1, verified) notifies nothing before */
+    Error = pPowerSetActiveScheme(NULL, Scheme);
+    ok(Error == ERROR_SUCCESS, "PowerSetActiveScheme returned %lu\n", Error);
 
     /* AC and DC may come as one change or two */
     while (WaitForNotification(Count, 5000) && NotifyValue != NewValue)
@@ -198,6 +205,7 @@ TestSchemeChange(HWND hWnd)
     WaitForNotification(NotifyCount, 1000);
     Count = NotifyCount;
     pPowerWriteACValueIndex(NULL, Scheme, &TestGuidDiskSubgroup, &TestGuidDiskPowerdownTimeout, NewValue + 1);
+    pPowerSetActiveScheme(NULL, Scheme);
     ok(!WaitForNotification(Count, 2000), "Notified after unregistering (value %lu)\n", NotifyValue);
 
 Cleanup:
@@ -205,6 +213,8 @@ Cleanup:
     ok(Error == ERROR_SUCCESS, "Restoring the AC disk time-out returned %lu\n", Error);
     Error = pPowerWriteDCValueIndex(NULL, Scheme, &TestGuidDiskSubgroup, &TestGuidDiskPowerdownTimeout, Dc);
     ok(Error == ERROR_SUCCESS, "Restoring the DC disk time-out returned %lu\n", Error);
+    Error = pPowerSetActiveScheme(NULL, Scheme);
+    ok(Error == ERROR_SUCCESS, "PowerSetActiveScheme returned %lu\n", Error);
     LocalFree(Scheme);
     FreeLibrary(hPowrprof);
 }
@@ -238,9 +248,9 @@ START_TEST(RegisterPowerSettingNotification)
 
     /* SYSTEM_POWER_CONDITION: PoAc, PoDc or PoHot */
     TestInitialValue(hWnd, &TestGuidAcDcPowerSource, 2, "ACDC_POWER_SOURCE");
-    /* The display is on while the test runs */
+    /* On or off: off on Windows 8.1 with nobody logged on and the display
+     * asleep */
     TestInitialValue(hWnd, &TestGuidMonitorPowerOn, 1, "MONITOR_POWER_ON");
-    ok(NotifyValue == 1, "MONITOR_POWER_ON: value %lu\n", NotifyValue);
 
     TestSchemeChange(hWnd);
 

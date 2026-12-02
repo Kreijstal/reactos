@@ -51,8 +51,11 @@ static void test_first_call(CredHandle *cred, ULONG req, ULONG expected)
     DeleteSecurityContext(&context);
 }
 
-/* A server flight that stops after the ServerHello (TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256),
- * as when its Certificate record has not arrived yet. */
+/* A server flight that stops after the ServerHello, as when its Certificate
+ * record has not arrived yet.  The suite is TLS_RSA_WITH_AES_128_CBC_SHA,
+ * which TLS 1.2 makes every client offer: Windows 8.1 as installed does not
+ * offer TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 and fails a ServerHello
+ * choosing it with SEC_E_ALGORITHM_MISMATCH. */
 static const BYTE server_hello_only[] =
 {
     0x16, 0x03, 0x03, 0x00, 0x2a,           /* handshake record, 42 bytes */
@@ -61,7 +64,7 @@ static const BYTE server_hello_only[] =
     0x5c, 0x1e, 0x8a, 0x47, 0x02, 0xd3, 0x6b, 0x91, 0x3f, 0xa0, 0x74, 0xe8, 0x15, 0xc9, 0x2d, 0x60,
     0xb7, 0x48, 0x0e, 0xf3, 0x9a, 0x21, 0x56, 0xcd, 0x83, 0x6f, 0x12, 0xe4, 0x3b, 0xa9, 0x70, 0x05,
     0x00,                                   /* no session ID */
-    0xc0, 0x2f,                             /* cipher suite */
+    0x00, 0x2f,                             /* cipher suite */
     0x00,                                   /* no compression */
 };
 
