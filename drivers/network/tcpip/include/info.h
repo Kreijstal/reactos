@@ -165,7 +165,7 @@ TDI_STATUS GetConnectionAddressInfo(TDIObjectID *ID,
                                     PNDIS_BUFFER Buffer,
                                     PUINT BufferSize);
 
-VOID InitializeAddressOptions(PADDRESS_OPTIONS Options);
+VOID InitializeAddressOptions(PADDRESS_OPTIONS Options, USHORT Protocol);
 
 TDI_STATUS SetConnectionInfo(TDIObjectID *ID,
                              PCONNECTION_ENDPOINT Connection,

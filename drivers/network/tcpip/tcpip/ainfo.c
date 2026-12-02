@@ -8,11 +8,13 @@
 
 #include "precomp.h"
 
-/* The options of a new address object */
-VOID InitializeAddressOptions(PADDRESS_OPTIONS Options)
+/* The options of a new address object of Protocol.  TCP's segments go out
+ * with DF set, for path MTU discovery: Windows reports IP_DONTFRAGMENT set on
+ * a new stream socket (verified on Windows 8.1) and clear on any other. */
+VOID InitializeAddressOptions(PADDRESS_OPTIONS Options, USHORT Protocol)
 {
     Options->TTL = 128;
-    Options->DF = 0;
+    Options->DF = (Protocol == IPPROTO_TCP);
     Options->BCast = 1;
     Options->HeaderIncl = 0;
     Options->MulticastTTL = 1;
