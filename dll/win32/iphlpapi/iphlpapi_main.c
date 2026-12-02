@@ -3863,6 +3863,45 @@ DWORD GetInterfaceNameInternal(_In_ const GUID * pInterfaceGUID,
     return ERROR_SUCCESS;
 }
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+/*
+ * Since Vista both functions behave the same way: a NULL GUID or name, or an
+ * unknown interface, is ERROR_INVALID_PARAMETER; the buffer size is read
+ * before anything else (a NULL pointer faults), the last error is then set
+ * to ERROR_SUCCESS, and a buffer too small is ERROR_NOT_ENOUGH_MEMORY with
+ * the size of a maximal name and its terminator.
+ */
+static DWORD
+GetInterfaceNameVista(_In_ const GUID *pInterfaceGUID,
+                      _Out_writes_bytes_to_(*pOutBufLen, *pOutBufLen) PWCHAR pInterfaceName,
+                      _Inout_ PULONG pOutBufLen)
+{
+    ULONG BufferLength;
+    DWORD result;
+
+    if (!pInterfaceGUID)
+        return ERROR_INVALID_PARAMETER;
+
+    BufferLength = *pOutBufLen;
+    SetLastError(ERROR_SUCCESS);
+
+    if (!pInterfaceName)
+        return ERROR_INVALID_PARAMETER;
+
+    result = GetInterfaceNameInternal(pInterfaceGUID, pInterfaceName, &BufferLength);
+    if (result == ERROR_INSUFFICIENT_BUFFER)
+    {
+        *pOutBufLen = (MAX_INTERFACE_NAME_LEN + 1) * sizeof(WCHAR);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (result != ERROR_SUCCESS)
+        return ERROR_INVALID_PARAMETER;
+
+    *pOutBufLen = BufferLength;
+    return ERROR_SUCCESS;
+}
+#endif
+
 DWORD WINAPI
 NhGetInterfaceNameFromDeviceGuid(_In_ const GUID * pInterfaceGUID,
                                  _Out_writes_bytes_to_(*pOutBufLen, *pOutBufLen) PWCHAR pInterfaceName,
@@ -3870,12 +3909,16 @@ NhGetInterfaceNameFromDeviceGuid(_In_ const GUID * pInterfaceGUID,
                                  DWORD dwUnknown4,
                                  DWORD dwUnknown5)
 {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+    return GetInterfaceNameVista(pInterfaceGUID, pInterfaceName, pOutBufLen);
+#else
     SetLastError(ERROR_SUCCESS);
 
     if (pInterfaceName == NULL)
         return ERROR_INVALID_PARAMETER;
 
     return GetInterfaceNameInternal(pInterfaceGUID, pInterfaceName, pOutBufLen);
+#endif
 }
 
 DWORD WINAPI
@@ -3885,6 +3928,9 @@ NhGetInterfaceNameFromGuid(_In_ const GUID * pInterfaceGUID,
                            DWORD dwUnknown4,
                            DWORD dwUnknown5)
 {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+    return GetInterfaceNameVista(pInterfaceGUID, pInterfaceName, pOutBufLen);
+#else
     DWORD result;
 
     result = GetInterfaceNameInternal(pInterfaceGUID, pInterfaceName, pOutBufLen);
@@ -3893,6 +3939,7 @@ NhGetInterfaceNameFromGuid(_In_ const GUID * pInterfaceGUID,
         SetLastError(ERROR_PATH_NOT_FOUND);
 
     return result;
+#endif
 }
 
 DWORD WINAPI
