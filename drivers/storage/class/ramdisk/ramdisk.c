@@ -1526,14 +1526,14 @@ RamdiskQueryDeviceRelations(IN DEVICE_RELATION_TYPE Type,
     /* Save the count */
     OurDeviceRelations->Count = FinalCount;
 
+    /* Our drives go after the relations we got */
+    DriveDeviceObject = &OurDeviceRelations->Objects[Count];
+
     /* Now loop our drives again */
     ListHead = &DeviceExtension->DiskList;
     NextEntry = ListHead->Flink;
     while (NextEntry != ListHead)
     {
-        /* Go to the end of the list */
-        DriveDeviceObject = &OurDeviceRelations->Objects[Count];
-
         /* Get the drive state */
         DriveExtension = CONTAINING_RECORD(NextEntry,
                                            RAMDISK_DRIVE_EXTENSION,
@@ -1552,10 +1552,8 @@ RamdiskQueryDeviceRelations(IN DEVICE_RELATION_TYPE Type,
         }
         else
         {
-            /* First time it's enumerated, reference the device object */
-            ObReferenceObject(DriveExtension->DeviceObject);
-
-            /* Save the object pointer and move on */
+            /* Report the drive's PDO, with the reference the PnP manager releases */
+            ObReferenceObject(DriveExtension->PhysicalDeviceObject);
             *DriveDeviceObject++ = DriveExtension->PhysicalDeviceObject;
         }
 
@@ -1564,6 +1562,9 @@ RamdiskQueryDeviceRelations(IN DEVICE_RELATION_TYPE Type,
         /* Move to the next one */
         NextEntry = NextEntry->Flink;
     }
+
+    /* Every slot we counted is filled */
+    ASSERT(DriveDeviceObject == &OurDeviceRelations->Objects[FinalCount]);
 
     /* Release the lock */
     ExReleaseFastMutex(&DeviceExtension->DiskListLock);
