@@ -208,7 +208,9 @@ TestTtl(void)
     closesocket(Socket);
 }
 
-/* IP_DONTFRAGMENT is a BOOL (Wine's test_set_getsockopt()) */
+/* IP_DONTFRAGMENT is a BOOL (Wine's test_set_getsockopt()).  A new stream
+ * socket has it set, TCP doing path MTU discovery, any other not (verified
+ * on Windows 8.1). */
 static
 VOID
 TestDontFragment(
@@ -222,7 +224,8 @@ TestDontFragment(
     if (Socket == INVALID_SOCKET)
         return;
 
-    CheckDword("new", Socket, IP_DONTFRAGMENT, 0);
+    CheckDword(Type == SOCK_STREAM ? "new stream" : "new", Socket, IP_DONTFRAGMENT,
+               Type == SOCK_STREAM);
     Result = SetOption(Socket, IPPROTO_IP, IP_DONTFRAGMENT, 1, sizeof(DWORD));
     ok(Result == 0, "setsockopt(IP_DONTFRAGMENT) failed with %d\n", WSAGetLastError());
     CheckDword("set", Socket, IP_DONTFRAGMENT, 1);
@@ -388,13 +391,14 @@ TestDuplicate(
         ok((Value & 0xFF) == 1, "Connected %d: SO_KEEPALIVE is %#lx\n", Connected, Value);
         CheckDword(Connected ? "duplicate, connected" : "duplicate", Duplicate, IP_TTL, 77);
 
-        /* What is set on it is its own */
+        /* What is set on it is the socket's: Windows 8.1 then answers the
+         * new value on the original too, connected or not */
         Result = SetOption(Duplicate, IPPROTO_TCP, TCP_NODELAY, 0, sizeof(DWORD));
         ok(Result == 0, "setsockopt(TCP_NODELAY) failed with %d\n", WSAGetLastError());
         Length = sizeof(Value);
         Result = GetOption(Socket, IPPROTO_TCP, TCP_NODELAY, &Value, &Length);
         ok(Result == 0, "getsockopt(TCP_NODELAY) failed with %d\n", WSAGetLastError());
-        ok((Value & 0xFF) == 1, "Connected %d: the original's TCP_NODELAY is %#lx\n", Connected, Value);
+        todo_ros ok((Value & 0xFF) == 0, "Connected %d: the original's TCP_NODELAY is %#lx\n", Connected, Value);
 
         closesocket(Duplicate);
     }
@@ -455,15 +459,16 @@ TestUnknown(void)
         Result = SetOption(Socket, 0xFFFFFFFF, IP_TTL, 1, sizeof(DWORD));
         ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
            "setsockopt of level 0xffffffff returned %d, error %d\n", Result, WSAGetLastError());
+        /* Unlike the other levels' (verified on Windows 8.1) */
         Result = SetOption(Socket, IPPROTO_UDP, 0x6FFF, 1, sizeof(DWORD));
-        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
            "setsockopt of IPPROTO_UDP option 0x6fff returned %d, error %d\n", Result, WSAGetLastError());
         closesocket(Socket);
     }
 }
 
 /* The IPPROTO_TCP level is a TCP socket's: on a socket of another type
- * setsockopt() and getsockopt() answer WSAENOPROTOOPT */
+ * setsockopt() and getsockopt() answer WSAEINVAL (verified on Windows 8.1) */
 static
 VOID
 TestTcpLevel(
@@ -486,14 +491,14 @@ TestTcpLevel(
     for (i = 0; i < _countof(Options); i++)
     {
         Result = SetOption(Socket, IPPROTO_TCP, Options[i], 1, sizeof(DWORD));
-        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+        ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
            "Type %d: setsockopt of IPPROTO_TCP option %#x returned %d, error %d\n",
            Type, Options[i], Result, WSAGetLastError());
     }
 
     Length = sizeof(Value);
     Result = GetOption(Socket, IPPROTO_TCP, TCP_NODELAY, &Value, &Length);
-    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
        "Type %d: getsockopt(TCP_NODELAY) returned %d, error %d\n", Type, Result, WSAGetLastError());
 
     closesocket(Socket);
@@ -679,10 +684,19 @@ TestHeaderIncludeData(void)
     Result = sendto(Sender, (const char *)Datagram, 20 + IcmpLength, 0, (struct sockaddr *)&Address, sizeof(Address));
     ok(Result == 20 + IcmpLength, "sendto returned %d, error %d\n", Result, WSAGetLastError());
     Length = ReceiveIcmp(Receiver, 3, Buffer, sizeof(Buffer));
-    ok(Length == 20 + IcmpLength, "IP_HDRINCL: received %d bytes, expected %d\n", Length, 20 + IcmpLength);
-    ok(Buffer[8] == 77, "IP_HDRINCL: sent with a TTL of %u\n", Buffer[8]);
-    ok(ntohs(*(USHORT *)&Buffer[2]) == 20 + IcmpLength, "IP_HDRINCL: total length %u\n", ntohs(*(USHORT *)&Buffer[2]));
-    ok(*(ULONG *)&Buffer[12] == htonl(INADDR_LOOPBACK), "IP_HDRINCL: from %#lx\n", ntohl(*(ULONG *)&Buffer[12]));
+    /* Windows 8.1 sends it (sendto succeeds) but no raw socket on the
+     * loopback sees it, whether the header has the source address or not */
+    if (Length == 0)
+    {
+        skip("The datagram with the caller's header did not come back on the loopback\n");
+    }
+    else
+    {
+        ok(Length == 20 + IcmpLength, "IP_HDRINCL: received %d bytes, expected %d\n", Length, 20 + IcmpLength);
+        ok(Buffer[8] == 77, "IP_HDRINCL: sent with a TTL of %u\n", Buffer[8]);
+        ok(ntohs(*(USHORT *)&Buffer[2]) == 20 + IcmpLength, "IP_HDRINCL: total length %u\n", ntohs(*(USHORT *)&Buffer[2]));
+        ok(*(ULONG *)&Buffer[12] == htonl(INADDR_LOOPBACK), "IP_HDRINCL: from %#lx\n", ntohl(*(ULONG *)&Buffer[12]));
+    }
 
     closesocket(Sender);
     closesocket(Receiver);
@@ -793,8 +807,9 @@ TestKeepAliveType(
        "Type %d protocol %d: getsockopt(SO_KEEPALIVE) returned %d, error %d\n",
        Type, Protocol, Result, WSAGetLastError());
 
+    /* Not WSAENOPROTOOPT like the option (verified on Windows 8.1) */
     Result = WSAIoctl(Socket, SIO_KEEPALIVE_VALS, &KeepAlive, sizeof(KeepAlive), NULL, 0, &Bytes, NULL, NULL);
-    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEOPNOTSUPP,
        "Type %d protocol %d: SIO_KEEPALIVE_VALS returned %d, error %d\n",
        Type, Protocol, Result, WSAGetLastError());
 
@@ -852,7 +867,9 @@ TestDontFragmentSize(void)
 /* A socket WSADuplicateSocket() made before the socket it is of was bound
  * has the address object that socket gets: an option set on it, before or
  * after, is on that address object.  IP_DONTFRAGMENT shows: a datagram
- * larger than any MTU is then not sent. */
+ * larger than any MTU is then not sent.  The duplicate itself cannot send
+ * though: on Windows 8.1 it still takes itself for unbound, and its implicit
+ * bind fails with WSAEINVAL. */
 static
 VOID
 TestDuplicateUnbound(
@@ -903,7 +920,7 @@ TestDuplicateUnbound(
     ok(Result == 0, "setsockopt failed with %d\n", WSAGetLastError());
 
     Result = sendto(Duplicate, Data, sizeof(Data), 0, (struct sockaddr *)&Address, sizeof(Address));
-    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE,
+    todo_ros ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL,
        "Before bind %d: sendto on the duplicate returned %d, error %d\n", SetBeforeBind, Result, WSAGetLastError());
     Result = sendto(Socket, Data, sizeof(Data), 0, (struct sockaddr *)&Address, sizeof(Address));
     ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE,

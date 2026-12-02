@@ -152,7 +152,7 @@ PCONNECTION_ENDPOINT TCPAllocateConnectionEndpoint( PVOID ClientContext )
     /* Until it is associated with an address file, whose options it then
      * starts with, a connection's address object options are those of a
      * new address file */
-    InitializeAddressOptions(&Connection->AddressOptions);
+    InitializeAddressOptions(&Connection->AddressOptions, IPPROTO_TCP);
 
     /* Save client context pointer */
     Connection->ClientContext = ClientContext;

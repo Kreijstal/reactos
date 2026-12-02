@@ -347,7 +347,9 @@ WSHGetSocketInformation(
                                           OptionValue, OptionLength);
 
                 case IP_DONTFRAGMENT:
-                    return WriteIntOption(GetUlongOption(Context, OptionDontFragment, FALSE),
+                    /* A new stream socket's segments go out with DF set */
+                    return WriteIntOption(GetUlongOption(Context, OptionDontFragment,
+                                                         Context->SocketType == SOCK_STREAM),
                                           OptionValue, OptionLength);
 
                 case IP_HDRINCL:
@@ -369,12 +371,14 @@ WSHGetSocketInformation(
             break;
 
         case IPPROTO_TCP:
+            /* A level of TCP sockets only: Windows (8.1) answers WSAEINVAL
+             * on a socket of any other type */
+            if (Context->SocketType != SOCK_STREAM)
+                return WSAEINVAL;
+
             switch (OptionName)
             {
                 case TCP_NODELAY:
-                    if (Context->SocketType != SOCK_STREAM)
-                        return WSAENOPROTOOPT;
-
                     /* A BOOLEAN, whatever length it was set with */
                     return WriteBooleanOption(Context->NoDelay, OptionValue, OptionLength);
             }
@@ -519,9 +523,10 @@ WSHIoctl(
         }
 
         /* A TCP connection's: a raw socket of protocol IPPROTO_TCP gets no
-         * connection to set them on either */
+         * connection to set them on either.  Windows (8.1) answers
+         * WSAEOPNOTSUPP, where SO_KEEPALIVE answers WSAENOPROTOOPT. */
         if (Context->SocketType != SOCK_STREAM)
-            return WSAENOPROTOOPT;
+            return WSAEOPNOTSUPP;
 
         /* Track the on/off state so WSHGetSocketInformation can report it */
         Context->KeepAlive = (((struct tcp_keepalive*)InputBuffer)->onoff != 0);
@@ -1236,10 +1241,11 @@ WSHSetSocketInformation(
 
         case IPPROTO_TCP:
             /* A level of TCP sockets only: a socket of any other type gets
-             * no connection to set it on */
+             * no connection to set it on, and Windows (8.1) answers
+             * WSAEINVAL */
             if (Context->SocketType != SOCK_STREAM)
             {
-                return WSAENOPROTOOPT;
+                return WSAEINVAL;
             }
 
             switch (OptionName)
@@ -1298,9 +1304,10 @@ WSHSetSocketInformation(
                     return NO_ERROR;
 
                 default:
-                    /* Not an option of this level */
+                    /* Not an option of this level: unlike the other levels,
+                     * Windows (8.1) answers WSAEINVAL */
                     DPRINT1("Set: Received unknown IPPROTO_UDP option %d\n", OptionName);
-                    return WSAENOPROTOOPT;
+                    return WSAEINVAL;
             }
             break;
 
