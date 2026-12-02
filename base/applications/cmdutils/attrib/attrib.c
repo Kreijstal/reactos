@@ -157,6 +157,33 @@ typedef struct _ATTRIBS_MASKS
 } ATTRIBS_MASKS, *PATTRIBS_MASKS;
 
 /**
+ * @brief   Whether the attributes of a hidden or system file may be changed:
+ *          only by a command that sets or clears that attribute (H or S) as
+ *          well. Otherwise the file is left as it is, as on Windows.
+ **/
+static BOOL
+CanChangeAttributes(
+    _In_ DWORD dwAttributes,
+    _In_ PATTRIBS_MASKS AttribsMasks,
+    _In_ PCWSTR pszFullName)
+{
+    if (AttribsMasks->dwMask & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))
+        return TRUE;
+
+    if (dwAttributes & FILE_ATTRIBUTE_SYSTEM)
+    {
+        ConResPrintf(StdOut, STRING_NOT_RESETTING_SYSTEM, pszFullName);
+        return FALSE;
+    }
+    if (dwAttributes & FILE_ATTRIBUTE_HIDDEN)
+    {
+        ConResPrintf(StdOut, STRING_NOT_RESETTING_HIDDEN, pszFullName);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/**
  * @brief   Changes attributes for the given file.
  * @return  TRUE if anything changed, FALSE otherwise.
  **/
@@ -176,6 +203,10 @@ ChangeAttributes(
 
     if (!IsLinkToFollow(pFindData))
     {
+        /* Found, though left as it is: no "File not found" */
+        if (!CanChangeAttributes(pFindData->dwFileAttributes, AttribsMasks, pszFullName))
+            return TRUE;
+
         /* SetFileAttributesW() opens a reparse point itself, not its target */
         dwAttributes = ((pFindData->dwFileAttributes & ~AttribsMasks->dwMask) | AttribsMasks->dwAttrib);
         return SetFileAttributesW(pszFullName, dwAttributes);
@@ -193,6 +224,12 @@ ChangeAttributes(
         ErrorMessage(GetLastError(), pszFullName);
         CloseHandle(hFile);
         return FALSE;
+    }
+
+    if (!CanChangeAttributes(Info.dwFileAttributes, AttribsMasks, pszFullName))
+    {
+        CloseHandle(hFile);
+        return TRUE;
     }
 
     /* Zero times are left unchanged; FILE_ATTRIBUTE_NORMAL stands for "none" */
