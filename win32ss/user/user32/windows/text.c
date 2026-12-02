@@ -95,6 +95,17 @@ CharLowerW(LPWSTR x)
     else return (LPWSTR)((UINT_PTR)tolowerW(LOWORD(x)));
 }
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+/* Since Vista, a nonspacing mark belongs to the character it follows */
+static BOOL
+IsNonSpacingMark(WCHAR ch)
+{
+    WORD Type;
+
+    return GetStringTypeW(CT_CTYPE3, &ch, 1, &Type) && (Type & C3_NONSPACING);
+}
+#endif
+
 /*
  * @implemented
  */
@@ -102,8 +113,15 @@ LPWSTR
 WINAPI
 CharPrevW(LPCWSTR start, LPCWSTR x)
 {
-    if (x > start) return (LPWSTR)(x - 1);
-    else return (LPWSTR)x;
+    if (x > start)
+    {
+        x--;
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+        while (x > start && IsNonSpacingMark(*x))
+            x--;
+#endif
+    }
+    return (LPWSTR)x;
 }
 
 /*
@@ -137,7 +155,14 @@ LPWSTR
 WINAPI
 CharNextW(LPCWSTR x)
 {
-    if (*x) x++;
+    if (*x)
+    {
+        x++;
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+        while (*x && IsNonSpacingMark(*x))
+            x++;
+#endif
+    }
     return (LPWSTR)x;
 }
 
