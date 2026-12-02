@@ -39,10 +39,17 @@
 
 /* GLOBALS *******************************************************************/
 
-LIST_ENTRY DirtyVacbListHead;
+/*
+ * The balancer thread trims the cache (CcRosTrimCache, which also flushes
+ * through CcRosFlushDirtyPages) from MmInitSystem(1) on, every 2 s, before
+ * CcInitializeCacheManager has run. The two lists those walk are therefore
+ * valid empty lists from the start, not set up by CcInitView: an empty
+ * cache has nothing to trim or flush.
+ */
+LIST_ENTRY DirtyVacbListHead = { &DirtyVacbListHead, &DirtyVacbListHead };
 /* Pass counter for CcRosFlushDirtyPages; VACBs are stamped with it (see ROS_VACB::FlushPass). */
 static ULONGLONG CcRosFlushPassSequence = 0;
-static LIST_ENTRY VacbLruListHead;
+static LIST_ENTRY VacbLruListHead = { &VacbLruListHead, &VacbLruListHead };
 
 NPAGED_LOOKASIDE_LIST iBcbLookasideList;
 static NPAGED_LOOKASIDE_LIST SharedCacheMapLookasideList;
@@ -1781,8 +1788,7 @@ CcInitView (
 {
     DPRINT("CcInitView()\n");
 
-    InitializeListHead(&DirtyVacbListHead);
-    InitializeListHead(&VacbLruListHead);
+    /* DirtyVacbListHead and VacbLruListHead are initialized statically */
     InitializeListHead(&CcDeferredWrites);
     InitializeListHead(&CcCleanSharedCacheMapList);
     KeInitializeSpinLock(&CcDeferredWriteSpinLock);
