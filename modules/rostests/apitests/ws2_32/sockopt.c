@@ -778,6 +778,62 @@ TestRawProtocol(
     closesocket(Receiver);
 }
 
+/* A raw socket of IPPROTO_UDP is a raw socket like any other (TCP/IP raw
+ * sockets in the Windows docs): without IP_HDRINCL the stack builds the IP
+ * header, and the caller gives the UDP header with the data */
+#define RAW_UDP_DATA "raw udp"
+static
+VOID
+TestRawUdp(void)
+{
+    SOCKET Sender, Receiver;
+    struct sockaddr_in Address, From;
+    UCHAR Datagram[8 + sizeof(RAW_UDP_DATA)];
+    char Buffer[256];
+    DWORD Timeout = 3000;
+    int Length, Result;
+
+    Sender = socket(AF_INET, SOCK_RAW, IPPROTO_UDP);
+    if (Sender == INVALID_SOCKET)
+    {
+        skip("No raw socket: %d\n", WSAGetLastError());
+        return;
+    }
+    Receiver = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(Receiver != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+
+    ZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Result = bind(Receiver, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 0, "bind failed with %d\n", WSAGetLastError());
+    Length = sizeof(Address);
+    Result = getsockname(Receiver, (struct sockaddr *)&Address, &Length);
+    ok(Result == 0, "getsockname failed with %d\n", WSAGetLastError());
+    Result = setsockopt(Receiver, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
+    ok(Result == 0, "setsockopt(SO_RCVTIMEO) failed with %d\n", WSAGetLastError());
+
+    /* Source port 1042, the receiver's port, no checksum */
+    *(USHORT *)&Datagram[0] = htons(1042);
+    *(USHORT *)&Datagram[2] = Address.sin_port;
+    *(USHORT *)&Datagram[4] = htons(sizeof(Datagram));
+    *(USHORT *)&Datagram[6] = 0;
+    memcpy(&Datagram[8], RAW_UDP_DATA, sizeof(RAW_UDP_DATA));
+    Result = sendto(Sender, (const char *)Datagram, sizeof(Datagram), 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == sizeof(Datagram), "sendto returned %d, error %d\n", Result, WSAGetLastError());
+
+    Length = sizeof(From);
+    ZeroMemory(&From, sizeof(From));
+    Result = recvfrom(Receiver, Buffer, sizeof(Buffer), 0, (struct sockaddr *)&From, &Length);
+    ok(Result == sizeof(RAW_UDP_DATA), "recvfrom returned %d, error %d\n", Result, WSAGetLastError());
+    if (Result == sizeof(RAW_UDP_DATA))
+        ok(!memcmp(Buffer, RAW_UDP_DATA, sizeof(RAW_UDP_DATA)), "Wrong data\n");
+    ok(From.sin_port == htons(1042), "From port %u\n", ntohs(From.sin_port));
+
+    closesocket(Receiver);
+    closesocket(Sender);
+}
+
 /* Keep-alive is a connection's (SO_KEEPALIVE and SIO_KEEPALIVE_VALS in the
  * Windows docs): a socket of another type than a stream socket answers
  * WSAENOPROTOOPT, a raw socket of protocol IPPROTO_TCP too */
@@ -956,6 +1012,7 @@ START_TEST(sockopt)
     TestTcpLevel(SOCK_RAW, IPPROTO_RAW);
     TestMulticast();
     TestRawProtocol(253);
+    TestRawUdp();
     TestKeepAliveType(SOCK_DGRAM, IPPROTO_UDP);
     TestKeepAliveType(SOCK_RAW, IPPROTO_TCP);
     TestKeepAliveType(SOCK_RAW, IPPROTO_ICMP);
