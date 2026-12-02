@@ -3488,7 +3488,7 @@ NtSetInformationThread(
             if (!NT_SUCCESS(Status))
                 break;
 
-            Process = Thread->ThreadsProcess;
+            Process = (PEPROCESS)Thread->ThreadsProcess;
             if (ExAcquireRundownProtection(&Process->RundownProtect))
             {
                 KeEnterCriticalRegion();
