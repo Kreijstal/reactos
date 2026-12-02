@@ -480,7 +480,8 @@ WINAPI
 OemToCharBuffW(LPCSTR s, LPWSTR d, DWORD len)
 {
     if ( !s || !d ) return FALSE;
-    MultiByteToWideChar(CP_OEMCP, 0, s, len, d, len);
+    /* Like Windows, the control codes come back as their glyphs (0x1A is U+2192) */
+    MultiByteToWideChar(CP_OEMCP, MB_PRECOMPOSED | MB_USEGLYPHCHARS, s, len, d, len);
     return TRUE;
 }
 
