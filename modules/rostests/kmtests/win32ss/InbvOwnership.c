@@ -21,10 +21,9 @@
 static const GUID GUID_DISPLAY_DEVICE_ARRIVAL_TEST =
     {0x1ca05180, 0xa699, 0x450a, {0x9a, 0x0c, 0xde, 0x4f, 0xbe, 0x3d, 0xdd, 0x89}};
 
-BOOLEAN
-NTAPI
-InbvGetGopFrameBufferInfo(
-    _Out_ PLOADER_PARAMETER_FRAMEBUFFER FrameBuffer);
+/* A ReactOS export, absent on Windows: resolve it at run time, so that
+ * kmtest_drv still loads there */
+typedef BOOLEAN (NTAPI *PFN_INBV_GET_GOP_FRAME_BUFFER_INFO)(PLOADER_PARAMETER_FRAMEBUFFER);
 
 static
 ULONG
@@ -54,8 +53,14 @@ START_TEST(InbvOwnership)
     LOADER_PARAMETER_FRAMEBUFFER Fb;
     ULONG Adapters;
     BOOLEAN Owned, Drawn;
+    PFN_INBV_GET_GOP_FRAME_BUFFER_INFO pInbvGetGopFrameBufferInfo;
 
-    if (!InbvGetGopFrameBufferInfo(&Fb))
+    pInbvGetGopFrameBufferInfo =
+        (PFN_INBV_GET_GOP_FRAME_BUFFER_INFO)KmtGetSystemRoutineAddress(L"InbvGetGopFrameBufferInfo");
+    if (skip(pInbvGetGopFrameBufferInfo != NULL, "InbvGetGopFrameBufferInfo is not exported\n"))
+        return;
+
+    if (!pInbvGetGopFrameBufferInfo(&Fb))
     {
         skip(FALSE, "No firmware (GOP) framebuffer, no POST display to hand over\n");
         return;
