@@ -985,6 +985,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
         case SPI_GETNONCLIENTMETRICS:
         {
+#if (WINVER >= 0x0600)
             NONCLIENTMETRICSW ncm;
             ULONG cbSize;
 
@@ -998,6 +999,9 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             ncm = gspv.ncm;
             ncm.cbSize = cbSize;
             return SpiGet(pvParam, &ncm, cbSize, fl);
+#else
+            return SpiGet(pvParam, &gspv.ncm, sizeof(NONCLIENTMETRICSW), fl);
+#endif
         }
 
         case SPI_SETNONCLIENTMETRICS:

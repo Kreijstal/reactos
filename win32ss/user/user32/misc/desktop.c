@@ -180,6 +180,13 @@ BOOL WINAPI SetDeskWallpaper(LPCSTR filename)
 	return SystemParametersInfoA(SPI_SETDESKWALLPAPER,0,(PVOID)filename,TRUE);
 }
 
+/* Vista added iPaddedBorderWidth to NONCLIENTMETRICS; the older size is still accepted */
+#if (WINVER >= 0x0600)
+#define NCM_A_PRE_VISTA_SIZE FIELD_OFFSET(NONCLIENTMETRICSA, iPaddedBorderWidth)
+#else
+#define NCM_A_PRE_VISTA_SIZE sizeof(NONCLIENTMETRICSA)
+#endif
+
 BOOL WINAPI
 RealSystemParametersInfoA(UINT uiAction,
 		      UINT uiParam,
@@ -195,7 +202,7 @@ RealSystemParametersInfoA(UINT uiAction,
            NONCLIENTMETRICSW nclmw;
            /* Vista added iPaddedBorderWidth; the older size is still accepted */
            if (pnclma->cbSize != sizeof(NONCLIENTMETRICSA) &&
-               pnclma->cbSize != FIELD_OFFSET(NONCLIENTMETRICSA, iPaddedBorderWidth))
+               pnclma->cbSize != NCM_A_PRE_VISTA_SIZE)
            {
                SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
@@ -220,8 +227,10 @@ RealSystemParametersInfoA(UINT uiAction,
            LogFontW2A(&(pnclma->lfMenuFont), &(nclmw.lfMenuFont));
            LogFontW2A(&(pnclma->lfStatusFont), &(nclmw.lfStatusFont));
            LogFontW2A(&(pnclma->lfMessageFont), &(nclmw.lfMessageFont));
+#if (WINVER >= 0x0600)
            if (pnclma->cbSize == sizeof(NONCLIENTMETRICSA))
                pnclma->iPaddedBorderWidth = nclmw.iPaddedBorderWidth;
+#endif
            return TRUE;
         }
       case SPI_SETNONCLIENTMETRICS:
@@ -229,12 +238,13 @@ RealSystemParametersInfoA(UINT uiAction,
            LPNONCLIENTMETRICSA pnclma = (LPNONCLIENTMETRICSA)pvParam;
            NONCLIENTMETRICSW nclmw;
            if (pnclma->cbSize != sizeof(NONCLIENTMETRICSA) &&
-               pnclma->cbSize != FIELD_OFFSET(NONCLIENTMETRICSA, iPaddedBorderWidth))
+               pnclma->cbSize != NCM_A_PRE_VISTA_SIZE)
            {
                SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
            }
            nclmw.cbSize = sizeof(NONCLIENTMETRICSW);
+#if (WINVER >= 0x0600)
            if (pnclma->cbSize == sizeof(NONCLIENTMETRICSA))
            {
                nclmw.iPaddedBorderWidth = pnclma->iPaddedBorderWidth;
@@ -249,6 +259,7 @@ RealSystemParametersInfoA(UINT uiAction,
                    return FALSE;
                nclmw.iPaddedBorderWidth = Current.iPaddedBorderWidth;
            }
+#endif
            nclmw.iBorderWidth = pnclma->iBorderWidth;
            nclmw.iScrollWidth = pnclma->iScrollWidth;
            nclmw.iScrollHeight = pnclma->iScrollHeight;
