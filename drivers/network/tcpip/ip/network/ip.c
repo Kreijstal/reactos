@@ -387,10 +387,16 @@ VOID DefaultProtocolHandler(
 /*
  * FUNCTION: Default handler for Internet protocols
  * ARGUMENTS:
- *     NTE      = Pointer to net table entry which the packet was received on
- *     IPPacket = Pointer to an IP packet that was received
+ *     Interface = Pointer to the interface the packet was received on
+ *     IPPacket  = Pointer to an IP packet that was received
+ * NOTES:
+ *     A protocol without a handler of its own is the raw sockets' of that
+ *     protocol; with none open for it the datagram is discarded
  */
 {
+    if (RawIpDeliver(Interface, IPPacket))
+        return;
+
     TI_DbgPrint(MID_TRACE, ("[IF %x] Packet of unknown Internet protocol "
 			    "discarded.\n", Interface));
 
