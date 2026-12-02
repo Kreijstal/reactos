@@ -174,8 +174,9 @@ D3dkmtValidateAllocationListChoice(
  * Every D3DKMT system call takes its arguments in one structure in the
  * caller's memory.  Probe and capture it before anything reads it, run the
  * call on the captured copy, and write the copy back when the call changed
- * it (its out fields).  A bad pointer from user mode then fails the call
- * with the access violation instead of faulting in the kernel.  Pointers
+ * it (its out fields).  A structure user mode cannot read fails the call
+ * with STATUS_INVALID_PARAMETER, as on Windows (8.1 answers so for a kernel
+ * and for an unmapped pointer alike), instead of faulting in the kernel.  Pointers
  * nested in the structure stay user pointers; the code that reads them
  * probes them.
  */
@@ -222,7 +223,7 @@ D3dkmtCallCaptured(
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        Status = _SEH2_GetExceptionCode();
+        Status = STATUS_INVALID_PARAMETER;
         _SEH2_YIELD(goto Cleanup);
     }
     _SEH2_END;
