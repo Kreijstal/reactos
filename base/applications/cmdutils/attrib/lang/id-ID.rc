@@ -25,5 +25,7 @@ ATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] file ...\n\
 Ketik ATTRIB tanpa parameter untuk menampilkan atribut dari semua file.\n"
     STRING_CONSOLE_ERROR "Kesalahan tidak dikenal: %d\n"
     STRING_FILE_NOT_FOUND "Berkas tidak ditemukan - '%s'\n"
+    STRING_NOT_RESETTING_HIDDEN "Not resetting hidden file - %s\n"
+    STRING_NOT_RESETTING_SYSTEM "Not resetting system file - %s\n"
     STRING_ERROR_INVALID_PARAM_FORMAT "Format parameter tidak benar - %s\n"
 END

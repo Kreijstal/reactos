@@ -25,5 +25,7 @@ ATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] 檔案 ...\n\
 執行不帶參數的 ATTRIB 將會顯示所有檔案的屬性。\n"
     STRING_CONSOLE_ERROR "未知的錯誤：%d\n"
     STRING_FILE_NOT_FOUND "找不到檔案 - '%s'\n"
+    STRING_NOT_RESETTING_HIDDEN "Not resetting hidden file - %s\n"
+    STRING_NOT_RESETTING_SYSTEM "Not resetting system file - %s\n"
     STRING_ERROR_INVALID_PARAM_FORMAT "無效的參數格式 - %s\n"
 END
