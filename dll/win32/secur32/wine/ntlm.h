@@ -35,6 +35,19 @@ typedef struct _NegoHelper {
     int com_buf_offset;
     BYTE *session_key;
     ULONG neg_flags;
+#ifdef __REACTOS__
+    /* Native NTLMv2 client state between the two ISC calls */
+    BYTE *nego_msg;
+    ULONG nego_len;
+    ULONG client_flags;
+    WCHAR *target_name;
+    WCHAR *user;
+    WCHAR *domain;
+    WCHAR *password;
+    ULONG user_len;
+    ULONG domain_len;
+    ULONG password_len;
+#endif
     struct {
         struct {
             ULONG seq_num;
@@ -63,6 +76,15 @@ typedef struct _NtlmCredentials
     char *password; /* not nul-terminated */
     int pwlen;
     int no_cached_credentials; /* don't try to use cached Samba credentials */
+#ifdef __REACTOS__
+    /* The explicit credentials, as given, for the native NTLMv2 client */
+    WCHAR *userW;
+    WCHAR *domainW;
+    WCHAR *passwordW;
+    ULONG userW_len;
+    ULONG domainW_len;
+    ULONG passwordW_len;
+#endif
 } NtlmCredentials, *PNtlmCredentials;
 
 typedef enum _sign_direction {

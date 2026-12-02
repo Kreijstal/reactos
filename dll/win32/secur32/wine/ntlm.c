@@ -85,6 +85,32 @@ static SECURITY_STATUS SEC_ENTRY ntlm_QueryCredentialsAttributesW(
     return ret;
 }
 
+#ifdef __REACTOS__
+static WCHAR *ntlm_DupStringW(const WCHAR *str, ULONG len)
+{
+    WCHAR *ret;
+
+    ret = HeapAlloc(GetProcessHeap(), 0, (len + 1) * sizeof(WCHAR));
+    if (ret)
+    {
+        if (len)
+            memcpy(ret, str, len * sizeof(WCHAR));
+        ret[len] = 0;
+    }
+    return ret;
+}
+
+static void ntlm_FreeSecretW(WCHAR *str, ULONG len)
+{
+    if (str)
+    {
+        SecureZeroMemory(str, len * sizeof(WCHAR));
+        HeapFree(GetProcessHeap(), 0, str);
+    }
+}
+
+#endif
+
 static char *ntlm_GetUsernameArg(LPCWSTR userW, INT userW_length)
 {
     static const char username_arg[] = "--username=";
@@ -152,6 +178,14 @@ SECURITY_STATUS SEC_ENTRY ntlm_AcquireCredentialsHandleW(
                 ntlm_cred->password = NULL;
                 ntlm_cred->pwlen = 0;
                 ntlm_cred->no_cached_credentials = 0;
+#ifdef __REACTOS__
+                ntlm_cred->userW = NULL;
+                ntlm_cred->domainW = NULL;
+                ntlm_cred->passwordW = NULL;
+                ntlm_cred->userW_len = 0;
+                ntlm_cred->domainW_len = 0;
+                ntlm_cred->passwordW_len = 0;
+#endif
 
                 phCredential->dwUpper = fCredentialUse;
                 phCredential->dwLower = (ULONG_PTR)ntlm_cred;
@@ -173,6 +207,14 @@ SECURITY_STATUS SEC_ENTRY ntlm_AcquireCredentialsHandleW(
                 ntlm_cred->password = NULL;
                 ntlm_cred->pwlen = 0;
                 ntlm_cred->no_cached_credentials = 0;
+#ifdef __REACTOS__
+                ntlm_cred->userW = NULL;
+                ntlm_cred->domainW = NULL;
+                ntlm_cred->passwordW = NULL;
+                ntlm_cred->userW_len = 0;
+                ntlm_cred->domainW_len = 0;
+                ntlm_cred->passwordW_len = 0;
+#endif
 
                 if(pAuthData != NULL)
                 {
@@ -239,6 +281,19 @@ SECURITY_STATUS SEC_ENTRY ntlm_AcquireCredentialsHandleW(
 
                     ntlm_cred->username_arg = ntlm_GetUsernameArg(user, user_len);
                     ntlm_cred->domain_arg = ntlm_GetDomainArg(domain, domain_len);
+#ifdef __REACTOS__
+                    ntlm_cred->userW = ntlm_DupStringW(user, user_len);
+                    ntlm_cred->domainW = ntlm_DupStringW(domain, domain_len);
+                    ntlm_cred->passwordW = ntlm_DupStringW(password, password_len);
+                    ntlm_cred->userW_len = user_len;
+                    ntlm_cred->domainW_len = domain_len;
+                    ntlm_cred->passwordW_len = password_len;
+                    if (!ntlm_cred->userW || !ntlm_cred->domainW || !ntlm_cred->passwordW)
+                    {
+                        ret = SEC_E_INSUFFICIENT_MEMORY;
+                        break;
+                    }
+#endif
 
                     if(password_len != 0)
                     {
@@ -478,6 +533,288 @@ static BOOL ntlm_GetCachedCredential(const SEC_WCHAR *pszTargetName, PCREDENTIAL
     return ret;
 }
 
+#ifdef __REACTOS__
+#include "../ntlmcli.h"
+
+#define NTLM_NATIVE_MAX_TOKEN 2888
+
+/* Takes the explicit credentials of the handle, else a stored one for the target */
+static SECURITY_STATUS ntlm_NativeResolveCredentials(PNtlmCredentials ntlm_cred,
+    const SEC_WCHAR *pszTargetName, PNegoHelper helper)
+{
+    PCREDENTIALW cred;
+    LPWSTR p, user;
+
+    if (ntlm_cred->userW || ntlm_cred->domainW || ntlm_cred->passwordW)
+    {
+        helper->user = ntlm_DupStringW(ntlm_cred->userW, ntlm_cred->userW_len);
+        helper->domain = ntlm_DupStringW(ntlm_cred->domainW, ntlm_cred->domainW_len);
+        helper->password = ntlm_DupStringW(ntlm_cred->passwordW, ntlm_cred->passwordW_len);
+        helper->user_len = ntlm_cred->userW_len;
+        helper->domain_len = ntlm_cred->domainW_len;
+        helper->password_len = ntlm_cred->passwordW_len;
+    }
+    else if (ntlm_GetCachedCredential(pszTargetName, &cred))
+    {
+        p = strchrW(cred->UserName, '\\');
+        if (p)
+        {
+            helper->domain_len = p - cred->UserName;
+            helper->domain = ntlm_DupStringW(cred->UserName, helper->domain_len);
+            user = p + 1;
+        }
+        else
+        {
+            helper->domain_len = 0;
+            helper->domain = ntlm_DupStringW(NULL, 0);
+            user = cred->UserName;
+        }
+        helper->user_len = strlenW(user);
+        helper->user = ntlm_DupStringW(user, helper->user_len);
+        helper->password_len = cred->CredentialBlobSize / sizeof(WCHAR);
+        helper->password = ntlm_DupStringW((WCHAR *)cred->CredentialBlob, helper->password_len);
+        CredFree(cred);
+    }
+    else
+    {
+        /* The logon session's own credentials live in the LSA, which has no NTLM package */
+        FIXME("default logon credentials are not supported\n");
+        return SEC_E_NO_CREDENTIALS;
+    }
+
+    if (!helper->user || !helper->domain || !helper->password)
+        return SEC_E_INSUFFICIENT_MEMORY;
+
+    return SEC_E_OK;
+}
+
+static void ntlm_NativeFreeHandshake(PNegoHelper helper)
+{
+    HeapFree(GetProcessHeap(), 0, helper->nego_msg);
+    helper->nego_msg = NULL;
+    helper->nego_len = 0;
+    HeapFree(GetProcessHeap(), 0, helper->target_name);
+    helper->target_name = NULL;
+    HeapFree(GetProcessHeap(), 0, helper->user);
+    helper->user = NULL;
+    HeapFree(GetProcessHeap(), 0, helper->domain);
+    helper->domain = NULL;
+    ntlm_FreeSecretW(helper->password, helper->password_len);
+    helper->password = NULL;
+}
+
+static void ntlm_NativeFreeHelper(PNegoHelper helper)
+{
+    ntlm_NativeFreeHandshake(helper);
+    cleanup_helper(helper);
+}
+
+static ULONG ntlm_NativeContextAttributes(ULONG fContextReq, ULONG neg_flags)
+{
+    ULONG attr = 0;
+
+    if (fContextReq & ISC_REQ_CONNECTION)
+        attr |= ISC_RET_CONNECTION;
+    if (fContextReq & ISC_REQ_EXTENDED_ERROR)
+        attr |= ISC_RET_EXTENDED_ERROR;
+    if (fContextReq & ISC_REQ_USE_DCE_STYLE)
+        attr |= ISC_RET_USED_DCE_STYLE;
+    if (fContextReq & ISC_REQ_DATAGRAM)
+        attr |= ISC_RET_DATAGRAM;
+    if (neg_flags & NTLMSSP_NEGOTIATE_SIGN)
+    {
+        attr |= ISC_RET_INTEGRITY;
+        attr |= fContextReq & (ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT);
+    }
+    if (neg_flags & NTLMSSP_NEGOTIATE_SEAL)
+        attr |= ISC_RET_CONFIDENTIALITY;
+    if (fContextReq & ISC_REQ_ALLOCATE_MEMORY)
+        attr |= ISC_RET_ALLOCATED_MEMORY;
+
+    return attr;
+}
+
+static SECURITY_STATUS ntlm_NativeInitializeSecurityContextW(
+ PCredHandle phCredential, PCtxtHandle phContext, SEC_WCHAR *pszTargetName,
+ ULONG fContextReq, PSecBufferDesc pInput, PCtxtHandle phNewContext,
+ PSecBufferDesc pOutput, ULONG *pfContextAttr)
+{
+    SECURITY_STATUS ret;
+    PNtlmCredentials ntlm_cred;
+    PNegoHelper helper;
+    PBYTE token = NULL;
+    ULONG token_len = 0;
+    int token_idx, input_idx;
+    BOOL first = (phContext == NULL);
+
+    if (!pOutput || (token_idx = ntlm_GetTokenBufferIndex(pOutput)) == -1)
+        return SEC_E_BUFFER_TOO_SMALL;
+
+    token = HeapAlloc(GetProcessHeap(), 0, NTLM_NATIVE_MAX_TOKEN);
+    if (!token)
+        return SEC_E_INSUFFICIENT_MEMORY;
+
+    if (first)
+    {
+        if (!phCredential)
+        {
+            ret = SEC_E_INVALID_HANDLE;
+            goto end;
+        }
+        ntlm_cred = (PNtlmCredentials)phCredential->dwLower;
+        if (!ntlm_cred || ntlm_cred->mode != NTLM_CLIENT)
+        {
+            ret = SEC_E_INVALID_HANDLE;
+            goto end;
+        }
+
+        helper = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*helper));
+        if (!helper)
+        {
+            ret = SEC_E_INSUFFICIENT_MEMORY;
+            goto end;
+        }
+        helper->mode = NTLM_CLIENT;
+        helper->pipe_in = -1;
+        helper->pipe_out = -1;
+
+        ret = ntlm_NativeResolveCredentials(ntlm_cred, pszTargetName, helper);
+        if (ret != SEC_E_OK)
+        {
+            ntlm_NativeFreeHelper(helper);
+            goto end;
+        }
+
+        if (pszTargetName)
+        {
+            helper->target_name = ntlm_DupStringW(pszTargetName, strlenW(pszTargetName));
+            if (!helper->target_name)
+            {
+                ntlm_NativeFreeHelper(helper);
+                ret = SEC_E_INSUFFICIENT_MEMORY;
+                goto end;
+            }
+        }
+
+        helper->client_flags = NtlmCliNegotiateFlags(fContextReq);
+        token_len = NTLM_NATIVE_MAX_TOKEN;
+        ret = NtlmCliBuildNegotiate(helper->client_flags, token, &token_len);
+        if (ret != SEC_I_CONTINUE_NEEDED)
+        {
+            ntlm_NativeFreeHelper(helper);
+            goto end;
+        }
+
+        /* The MIC covers the NEGOTIATE_MESSAGE as sent */
+        helper->nego_msg = HeapAlloc(GetProcessHeap(), 0, token_len);
+        if (!helper->nego_msg)
+        {
+            ntlm_NativeFreeHelper(helper);
+            ret = SEC_E_INSUFFICIENT_MEMORY;
+            goto end;
+        }
+        memcpy(helper->nego_msg, token, token_len);
+        helper->nego_len = token_len;
+    }
+    else
+    {
+        NTLMCLI_CREDS creds;
+
+        helper = (PNegoHelper)phContext->dwLower;
+        if (!helper || helper->mode != NTLM_CLIENT || !helper->nego_msg)
+        {
+            ret = SEC_E_INVALID_HANDLE;
+            goto end;
+        }
+
+        if (!pInput || (input_idx = ntlm_GetTokenBufferIndex(pInput)) == -1 ||
+            !pInput->pBuffers[input_idx].pvBuffer)
+        {
+            ret = SEC_E_INVALID_TOKEN;
+            goto end;
+        }
+
+        if (pszTargetName)
+        {
+            HeapFree(GetProcessHeap(), 0, helper->target_name);
+            helper->target_name = ntlm_DupStringW(pszTargetName, strlenW(pszTargetName));
+        }
+
+        helper->session_key = HeapAlloc(GetProcessHeap(), 0, 16);
+        if (!helper->session_key)
+        {
+            ret = SEC_E_INSUFFICIENT_MEMORY;
+            goto end;
+        }
+
+        creds.User = helper->user;
+        creds.UserLength = helper->user_len;
+        creds.Domain = helper->domain;
+        creds.DomainLength = helper->domain_len;
+        creds.Password = helper->password;
+        creds.PasswordLength = helper->password_len;
+
+        token_len = NTLM_NATIVE_MAX_TOKEN;
+        ret = NtlmCliBuildAuthenticate(&creds, helper->target_name, helper->client_flags,
+                                       helper->nego_msg, helper->nego_len,
+                                       pInput->pBuffers[input_idx].pvBuffer,
+                                       pInput->pBuffers[input_idx].cbBuffer,
+                                       token, &token_len, &helper->neg_flags,
+                                       helper->session_key);
+        if (ret != SEC_E_OK)
+            goto end;
+
+        /* The keys of the session security (MS-NLMP 3.4) */
+        helper->crypt.ntlm.a4i = SECUR32_arc4Alloc();
+        SECUR32_arc4Init(helper->crypt.ntlm.a4i, helper->session_key, 16);
+        helper->crypt.ntlm.seq_num = 0;
+        SECUR32_CreateNTLM2SubKeys(helper);
+        helper->crypt.ntlm2.send_a4i = SECUR32_arc4Alloc();
+        helper->crypt.ntlm2.recv_a4i = SECUR32_arc4Alloc();
+        SECUR32_arc4Init(helper->crypt.ntlm2.send_a4i, helper->crypt.ntlm2.send_seal_key, 16);
+        SECUR32_arc4Init(helper->crypt.ntlm2.recv_a4i, helper->crypt.ntlm2.recv_seal_key, 16);
+        helper->crypt.ntlm2.send_seq_no = 0;
+        helper->crypt.ntlm2.recv_seq_no = 0;
+
+        ntlm_NativeFreeHandshake(helper);
+    }
+
+    /* Hand out the token */
+    if (fContextReq & ISC_REQ_ALLOCATE_MEMORY)
+    {
+        pOutput->pBuffers[token_idx].pvBuffer = HeapAlloc(GetProcessHeap(), 0, token_len);
+        if (!pOutput->pBuffers[token_idx].pvBuffer)
+            ret = SEC_E_INSUFFICIENT_MEMORY;
+    }
+    else if (!pOutput->pBuffers[token_idx].pvBuffer ||
+             pOutput->pBuffers[token_idx].cbBuffer < token_len)
+    {
+        ret = SEC_E_BUFFER_TOO_SMALL;
+    }
+
+    if (ret != SEC_E_OK && ret != SEC_I_CONTINUE_NEEDED)
+    {
+        if (first)
+            ntlm_NativeFreeHelper(helper);
+        goto end;
+    }
+
+    memcpy(pOutput->pBuffers[token_idx].pvBuffer, token, token_len);
+    pOutput->pBuffers[token_idx].cbBuffer = token_len;
+
+    phNewContext->dwUpper = ntlm_NativeContextAttributes(fContextReq,
+        first ? helper->client_flags : helper->neg_flags);
+    phNewContext->dwLower = (ULONG_PTR)helper;
+    if (pfContextAttr)
+        *pfContextAttr = phNewContext->dwUpper;
+
+end:
+    SecureZeroMemory(token, NTLM_NATIVE_MAX_TOKEN);
+    HeapFree(GetProcessHeap(), 0, token);
+    return ret;
+}
+#endif /* __REACTOS__ */
+
 /***********************************************************************
  *              InitializeSecurityContextW
  */
@@ -502,6 +839,13 @@ SECURITY_STATUS SEC_ENTRY ntlm_InitializeSecurityContextW(
     TRACE("%p %p %s 0x%08x %d %d %p %d %p %p %p %p\n", phCredential, phContext,
      debugstr_w(pszTargetName), fContextReq, Reserved1, TargetDataRep, pInput,
      Reserved1, phNewContext, pOutput, pfContextAttr, ptsExpiry);
+
+#ifdef __REACTOS__
+    /* ReactOS has no ntlm_auth: build the NTLMv2 messages here */
+    return ntlm_NativeInitializeSecurityContextW(phCredential, phContext, pszTargetName,
+                                                 fContextReq, pInput, phNewContext,
+                                                 pOutput, pfContextAttr);
+#endif
 
     /****************************************
      * When communicating with the client, there can be the
@@ -1416,7 +1760,11 @@ SECURITY_STATUS SEC_ENTRY ntlm_DeleteSecurityContext(PCtxtHandle phContext)
     HeapFree(GetProcessHeap(), 0, helper->crypt.ntlm2.recv_sign_key);
     HeapFree(GetProcessHeap(), 0, helper->crypt.ntlm2.recv_seal_key);
 
+#ifdef __REACTOS__
+    ntlm_NativeFreeHelper(helper);
+#else
     cleanup_helper(helper);
+#endif
 
     return SEC_E_OK;
 }
@@ -1777,6 +2125,11 @@ SECURITY_STATUS SEC_ENTRY ntlm_FreeCredentialsHandle(PCredHandle phCredential)
         HeapFree(GetProcessHeap(), 0, ntlm_cred->password);
         HeapFree(GetProcessHeap(), 0, ntlm_cred->username_arg);
         HeapFree(GetProcessHeap(), 0, ntlm_cred->domain_arg);
+#ifdef __REACTOS__
+        HeapFree(GetProcessHeap(), 0, ntlm_cred->userW);
+        HeapFree(GetProcessHeap(), 0, ntlm_cred->domainW);
+        ntlm_FreeSecretW(ntlm_cred->passwordW, ntlm_cred->passwordW_len);
+#endif
         HeapFree(GetProcessHeap(), 0, ntlm_cred);
         ret = SEC_E_OK;
     }
@@ -2032,6 +2385,15 @@ void SECUR32_initNTLMSP(void)
         ntlm_auth,
         version,
         NULL };
+
+#ifdef __REACTOS__
+    {
+        /* The client side builds its messages itself: the package is always there */
+        SecureProvider *provider = SECUR32_addProvider(&ntlmTableA, &ntlmTableW, NULL);
+        SECUR32_addPackages(provider, 1L, ntlm_package_infoA, ntlm_package_infoW);
+        return;
+    }
+#endif
 
     if(fork_helper(&helper, ntlm_auth, args) != SEC_E_OK)
         helper = NULL;
