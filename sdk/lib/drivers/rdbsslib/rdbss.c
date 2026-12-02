@@ -2086,17 +2086,19 @@ RxCommonCleanup(
             else
             {
                 RxReleaseFcb(Context, Fcb);
+                FcbAcquired = FALSE;
 
                 RxAcquireFcbTableLockExclusive(&NetRoot->FcbTable, TRUE);
+                FcbTableAcquired = TRUE;
 
+                /* On failure, the finally releases the table lock */
                 Status = RxAcquireExclusiveFcb(Context, Fcb);
                 if (Status != STATUS_SUCCESS)
                 {
-                    RxReleaseFcbTableLock(&NetRoot->FcbTable);
-                    return Status;
+                    _SEH2_LEAVE;
                 }
 
-                FcbTableAcquired = TRUE;
+                FcbAcquired = TRUE;
             }
 
             /* That means we'll perform the delete on close! */
