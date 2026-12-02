@@ -2874,6 +2874,8 @@ BOOL WINAPI SetDllDirectoryW(_In_opt_ LPCWSTR);
 BOOL WINAPI SetEndOfFile(HANDLE);
 BOOL WINAPI SetEnvironmentVariableA(LPCSTR,LPCSTR);
 BOOL WINAPI SetEnvironmentVariableW(LPCWSTR,LPCWSTR);
+BOOL WINAPI SetEnvironmentStringsA(LPCH);
+BOOL WINAPI SetEnvironmentStringsW(LPWCH);
 UINT WINAPI SetErrorMode(UINT);
 BOOL WINAPI SetEvent(HANDLE);
 VOID WINAPI SetFileApisToANSI(void);
