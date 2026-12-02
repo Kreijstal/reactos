@@ -421,7 +421,7 @@ DispEchoRequest(
      * so it leaves through the interface that owns it */
     LocalAddressTa.Address[0].Address[0].in_addr = Request->SourceAddress;
 
-    Status = FileOpenAddress(&SendContext->TdiRequest, &LocalAddressTa, IPPROTO_ICMP, FALSE, NULL);
+    Status = FileOpenAddress(&SendContext->TdiRequest, &LocalAddressTa, IPPROTO_ICMP, FALSE, FALSE, NULL);
     if (!NT_SUCCESS(Status))
     {
         TI_DbgPrint(DEBUG_ICMP, ("Failed to open address file status: 0x%x\n", Status));

@@ -364,8 +364,8 @@ VOID AddrFileFree(
   }
 #endif
 
-  /* Protocol specific handling */
-  switch (AddrFile->Protocol) {
+  /* Protocol specific handling: a raw address holds no port */
+  switch (AddrFile->Raw ? IPPROTO_RAW : AddrFile->Protocol) {
   case IPPROTO_TCP:
     if (AddrFile->Port)
     {
@@ -404,6 +404,9 @@ VOID ControlChannelFree(
  *     Request  = Pointer to TDI request structure for this request
  *     Address  = Pointer to address to be opened
  *     Protocol = Protocol on which to open the address
+ *     Raw      = TRUE for a raw socket's address: the caller gives the
+ *                transport header of the protocol (TCP and UDP too), so
+ *                the protocol's transport takes no part, nor a port of it
  *     Shared   = Specifies if the address is opened for shared access
  *     Options  = Pointer to option buffer
  * RETURNS:
@@ -413,6 +416,7 @@ NTSTATUS FileOpenAddress(
   PTDI_REQUEST Request,
   PTA_IP_ADDRESS Address,
   USHORT Protocol,
+  BOOLEAN Raw,
   BOOLEAN Shared,
   PVOID Options)
 {
@@ -422,7 +426,7 @@ NTSTATUS FileOpenAddress(
   TI_DbgPrint(MID_TRACE, ("Called (Proto %d).\n", Protocol));
 
   /* If it's shared and has a port specified, look for a match */
-  if ((Shared != FALSE) && (Address->Address[0].Address[0].sin_port != 0))
+  if (!Raw && (Shared != FALSE) && (Address->Address[0].Address[0].sin_port != 0))
   {
     AddrFile = AddrFindShared(NULL, Address->Address[0].Address[0].sin_port, Protocol);
     if (AddrFile != NULL)
@@ -446,7 +450,8 @@ NTSTATUS FileOpenAddress(
   AddrFile->Sharers = 1;
 
   /* Set our default options */
-  InitializeAddressOptions(&AddrFile->Options, Protocol);
+  /* A raw socket is not a stream socket, whichever its protocol */
+  InitializeAddressOptions(&AddrFile->Options, Raw ? IPPROTO_RAW : Protocol);
   AddrFile->ProcessId = PsGetCurrentProcessId();
 
   _SEH2_TRY {
@@ -477,8 +482,8 @@ NTSTATUS FileOpenAddress(
   TI_DbgPrint(MID_TRACE, ("Opening address %s for communication (P=%d U=%d).\n",
     A2S(&AddrFile->Address), Protocol, IPPROTO_UDP));
 
-  /* Protocol specific handling */
-  switch (Protocol) {
+  /* Protocol specific handling. ICMP sends are raw ones (ICMPSendDatagram) */
+  switch ((Raw && Protocol != IPPROTO_ICMP) ? IPPROTO_RAW : Protocol) {
   case IPPROTO_TCP:
       if (Address->Address[0].Address[0].sin_port)
       {
@@ -568,6 +573,7 @@ NTSTATUS FileOpenAddress(
 
   /* Set protocol */
   AddrFile->Protocol = Protocol;
+  AddrFile->Raw = Raw;
 
   /* Initialize receive and transmit queues */
   InitializeListHead(&AddrFile->ReceiveQueue);

@@ -132,6 +132,7 @@ typedef struct _ADDRESS_FILE {
     IP_ADDRESS Address;                   /* Address of this address file */
     USHORT Family;                        /* Address family */
     USHORT Protocol;                      /* Protocol number */
+    BOOLEAN Raw;                          /* A raw socket's (FileOpenAddress) */
     USHORT Port;                          /* Network port (network byte order) */
     LONG Sharers;                         /* Number of file objects with this addr file */
     ADDRESS_OPTIONS Options;              /* Its INFO_TYPE_ADDRESS_OBJECT options */
