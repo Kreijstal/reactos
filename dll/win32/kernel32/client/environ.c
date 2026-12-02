@@ -522,8 +522,26 @@ BOOL
 WINAPI
 SetEnvironmentStringsA(IN LPCH NewEnvironment)
 {
-    STUB;
-    return FALSE;
+    LPCH p;
+    LPWCH EnvironmentW;
+    INT Length;
+    BOOL Ret;
+
+    /* The block ends with an empty string */
+    for (p = NewEnvironment; *p; p += strlen(p) + 1);
+    Length = MultiByteToWideChar(CP_ACP, 0, NewEnvironment, (INT)(p - NewEnvironment + 1), NULL, 0);
+
+    EnvironmentW = RtlAllocateHeap(RtlGetProcessHeap(), 0, Length * sizeof(WCHAR));
+    if (!EnvironmentW)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    MultiByteToWideChar(CP_ACP, 0, NewEnvironment, (INT)(p - NewEnvironment + 1), EnvironmentW, Length);
+
+    Ret = SetEnvironmentStringsW(EnvironmentW);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, EnvironmentW);
+    return Ret;
 }
 
 /*
@@ -533,8 +551,49 @@ BOOL
 WINAPI
 SetEnvironmentStringsW(IN LPWCH NewEnvironment)
 {
-    STUB;
-    return FALSE;
+    LPWCH p, Equal;
+    PWSTR Environment, OldEnvironment;
+    UNICODE_STRING Name, Value;
+    NTSTATUS Status;
+
+    /* Every string must be "name=value" with a non-empty name */
+    for (p = NewEnvironment; *p; p += wcslen(p) + 1)
+    {
+        Equal = wcschr(p, L'=');
+        if (!Equal || Equal == p)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+    }
+
+    /* Build a new environment from the block, then make it the current one */
+    Status = RtlCreateEnvironment(FALSE, &Environment);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    for (p = NewEnvironment; *p; p += wcslen(p) + 1)
+    {
+        Equal = wcschr(p, L'=');
+        Name.Buffer = p;
+        Name.Length = Name.MaximumLength = (USHORT)((Equal - p) * sizeof(WCHAR));
+        RtlInitUnicodeString(&Value, Equal + 1);
+
+        Status = RtlSetEnvironmentVariable(&Environment, &Name, &Value);
+        if (!NT_SUCCESS(Status))
+        {
+            RtlDestroyEnvironment(Environment);
+            BaseSetLastNTError(Status);
+            return FALSE;
+        }
+    }
+
+    RtlSetCurrentEnvironment(Environment, &OldEnvironment);
+    RtlDestroyEnvironment(OldEnvironment);
+    return TRUE;
 }
 
 /* EOF */
