@@ -25,5 +25,7 @@ ATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] файл ...\n\
 Введiть ATTRIB без параметра, щоб вивести атрибути всiх файлiв.\n"
     STRING_CONSOLE_ERROR "Невiдома помилка: %d\n"
     STRING_FILE_NOT_FOUND "File not found - '%s'\n"
+    STRING_NOT_RESETTING_HIDDEN "Not resetting hidden file - %s\n"
+    STRING_NOT_RESETTING_SYSTEM "Not resetting system file - %s\n"
     STRING_ERROR_INVALID_PARAM_FORMAT "Невiрний формат параметра - %s\n"
 END
