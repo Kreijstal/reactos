@@ -125,3 +125,36 @@ typedef struct _SOFTGPU_ESCAPE_LID_STATE_DATA
     unsigned long       PanelPowerState; /* out: DEVICE_POWER_STATE             */
     unsigned long       PanelBlanked;   /* out: blanked since the lid closed    */
 } SOFTGPU_ESCAPE_LID_STATE_DATA;
+
+/*
+ * D3DKMTQueryAdapterInfo(KMTQAITYPE_UMDRIVERPRIVATE) reaches the miniport
+ * as DxgkDdiQueryAdapterInfo(DXGKQAITYPE_UMDRIVERPRIVATE), with the
+ * caller's buffer as input and output.  A query whose buffer starts with
+ * SOFTGPU_UMDPRIVATE_MAGIC gets back what softgpu got; any other is zeroed.
+ */
+#define SOFTGPU_UMDPRIVATE_MAGIC            0x50555347UL    /* 'GSUP' */
+
+typedef struct _SOFTGPU_UMDPRIVATE_DATA
+{
+    unsigned long       Magic;          /* in/out: SOFTGPU_UMDPRIVATE_MAGIC     */
+    unsigned long       Cookie;         /* in: any value; out: Cookie + 1       */
+    unsigned long       InputDataSize;  /* out: InputDataSize softgpu got       */
+    unsigned long       OutputDataSize; /* out: OutputDataSize softgpu got      */
+} SOFTGPU_UMDPRIVATE_DATA;
+
+/*
+ * SOFTGPU_ESCAPE_ECHO returns what DxgkDdiEscape got besides the data, so a
+ * test can check how dxgkrnl passes a D3DKMTEscape on.  It also works
+ * without a device (an adapter escape).
+ */
+#define SOFTGPU_ESCAPE_ECHO                 0x43454753UL    /* 'SGEC' */
+
+typedef struct _SOFTGPU_ESCAPE_ECHO_DATA
+{
+    unsigned long       Code;           /* in: SOFTGPU_ESCAPE_ECHO              */
+    unsigned long       Flags;          /* out: DXGKARG_ESCAPE Flags.Value      */
+    unsigned long       HasDevice;      /* out: hDevice != NULL                 */
+    unsigned long       HasContext;     /* out: hContext != NULL                */
+    unsigned long       DataSize;       /* out: PrivateDriverDataSize           */
+    unsigned long       Reserved;
+} SOFTGPU_ESCAPE_ECHO_DATA;

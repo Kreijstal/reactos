@@ -1091,6 +1091,109 @@ DxgkCloseAdapter(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Largest private driver data (KMTQAITYPE_UMDRIVERPRIVATE, driver-private
+ * escapes) copied for the miniport.  User-mode drivers pass a few KiB
+ * (AMD's OpenGL ICD: 2400 bytes).
+ */
+#define DXGKP_MAX_PRIVATE_DRIVER_DATA_SIZE (1024 * 1024)
+
+/*
+ * KMTQAITYPE_UMDRIVERPRIVATE: the user-mode driver's private adapter
+ * information comes from the miniport (DxgkDdiQueryAdapterInfo with
+ * DXGKQAITYPE_UMDRIVERPRIVATE). The caller's buffer is both the input
+ * and the output of the query, like on Windows.
+ */
+static NTSTATUS
+DxgkpQueryUmDriverPrivate(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ CONST D3DKMT_QUERYADAPTERINFO *pQueryAdapterInfo)
+{
+    PDXGKDDI_QUERY_ADAPTER_INFO PfnQueryAdapterInfo;
+    DXGKARG_QUERYADAPTERINFO QueryArgs;
+    PVOID UserBuffer;
+    UINT Size;
+    PVOID InputData = NULL;
+    PVOID OutputData = NULL;
+    NTSTATUS Status;
+
+    PfnQueryAdapterInfo = DXGK_CB(Adapter, DxgkDdiQueryAdapterInfo);
+    if (PfnQueryAdapterInfo == NULL)
+        return STATUS_NOT_SUPPORTED;
+
+    _SEH2_TRY
+    {
+        UserBuffer = pQueryAdapterInfo->pPrivateDriverData;
+        Size = pQueryAdapterInfo->PrivateDriverDataSize;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (UserBuffer == NULL || Size == 0 || Size > DXGKP_MAX_PRIVATE_DRIVER_DATA_SIZE)
+        return STATUS_INVALID_PARAMETER;
+
+    InputData = ExAllocatePoolWithTag(PagedPool, Size, TAG_DXGK_ADAPTER);
+    OutputData = ExAllocatePoolWithTag(PagedPool, Size, TAG_DXGK_ADAPTER);
+    if (InputData == NULL || OutputData == NULL)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Cleanup;
+    }
+
+    _SEH2_TRY
+    {
+        if (ExGetPreviousMode() != KernelMode)
+            ProbeForWrite(UserBuffer, Size, 1);
+        RtlCopyMemory(InputData, UserBuffer, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        _SEH2_YIELD(goto Cleanup);
+    }
+    _SEH2_END;
+
+    RtlCopyMemory(OutputData, InputData, Size);
+
+    RtlZeroMemory(&QueryArgs, sizeof(QueryArgs));
+    QueryArgs.Type = DXGKQAITYPE_UMDRIVERPRIVATE;
+    QueryArgs.pInputData = InputData;
+    QueryArgs.InputDataSize = Size;
+    QueryArgs.pOutputData = OutputData;
+    QueryArgs.OutputDataSize = Size;
+
+    Status = PfnQueryAdapterInfo(Adapter->MiniportDeviceContext, &QueryArgs);
+    if (!NT_SUCCESS(Status))
+    {
+        DXGKRNL_WARN("DxgkQueryAdapterInfo: UMDRIVERPRIVATE(%u) failed 0x%08lx\n",
+                     Size, Status);
+        goto Cleanup;
+    }
+
+    _SEH2_TRY
+    {
+        RtlCopyMemory(UserBuffer, OutputData, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    DXGKRNL_TRACE("DxgkQueryAdapterInfo: UMDRIVERPRIVATE(%u) -> 0x%08lx\n",
+                  Size, Status);
+
+Cleanup:
+    if (OutputData != NULL)
+        ExFreePoolWithTag(OutputData, TAG_DXGK_ADAPTER);
+    if (InputData != NULL)
+        ExFreePoolWithTag(InputData, TAG_DXGK_ADAPTER);
+    return Status;
+}
+
 /* ========================================================================
  * DxgkQueryAdapterInfo — D3DKMTQueryAdapterInfo
  *
@@ -1369,9 +1472,7 @@ DxgkQueryAdapterInfo(
         }
 
         case KMTQAITYPE_UMDRIVERPRIVATE:
-        {
-            return STATUS_NOT_SUPPORTED;
-        }
+            return DxgkpQueryUmDriverPrivate(Adapter, pQueryAdapterInfo);
 
         default:
             DXGKRNL_WARN("DxgkQueryAdapterInfo: unsupported Type=%d\n",
@@ -1943,6 +2044,10 @@ DxgkEscape(
     UINT             CommandBytes;
     CONST D3DKMT_HANDLE *ResourceHandles;
     UINT             ResourceHandleCount;
+    PDXGKRNL_CONTEXT EscContext = NULL;
+    PVOID            UserData;
+    PVOID            KernelData;
+    UINT             DataSize;
     NTSTATUS         Status;
 
     if (pEscape == NULL)
@@ -1986,7 +2091,8 @@ DxgkEscape(
                                                ResourceHandleCount);
     }
 
-    if (pEscape->hDevice == 0)
+    /* Only driver-private escapes go to the miniport */
+    if (pEscape->Type != D3DKMT_ESCAPE_DRIVERPRIVATE)
         return STATUS_NOT_SUPPORTED;
 
     if (DXGK_CB_FULL(Adapter, DxgkDdiEscape) == NULL)
@@ -1995,30 +2101,67 @@ DxgkEscape(
         return STATUS_NOT_SUPPORTED;
     }
 
-    RtlZeroMemory(&EscapeArgs, sizeof(EscapeArgs));
-    EscapeArgs.hDevice = EscDevice ? EscDevice->hMiniportDevice : NULL;
-    EscapeArgs.pPrivateDriverData  = pEscape->pPrivateDriverData;
-    EscapeArgs.PrivateDriverDataSize = pEscape->PrivateDriverDataSize;
-    EscapeArgs.Flags.Value         = pEscape->Flags.Value;
+    /* The device and the context are optional: an escape may be for the adapter */
+    if (pEscape->hDevice != 0 && EscDevice == NULL)
+        return STATUS_INVALID_HANDLE;
+    if (pEscape->hContext != 0)
+    {
+        EscContext = DxgkLookupContextByHandle(pEscape->hContext, NULL, NULL);
+        if (EscContext == NULL)
+            return STATUS_INVALID_HANDLE;
+    }
 
-    DXGKRNL_VERBOSE("DxgkEscape: adapter=0x%X size=%u flags=0x%X\n",
-                    pEscape->hAdapter,
-                    pEscape->PrivateDriverDataSize,
-                    pEscape->Flags.Value);
+    if (pEscape->PrivateDriverDataSize > DXGKP_MAX_PRIVATE_DRIVER_DATA_SIZE)
+        return STATUS_INVALID_PARAMETER;
+
+    /* The miniport works on a kernel copy of the caller's data */
+    UserData = pEscape->pPrivateDriverData;
+    DataSize = pEscape->PrivateDriverDataSize;
+    KernelData = ExAllocatePoolWithTag(PagedPool, DataSize, TAG_DXGK_ADAPTER);
+    if (KernelData == NULL)
+        return STATUS_NO_MEMORY;
 
     _SEH2_TRY
     {
-        Status = DXGK_CB_FULL(Adapter, DxgkDdiEscape)(
-                     Adapter->MiniportDeviceContext,
-                     &EscapeArgs);
+        if (ExGetPreviousMode() != KernelMode)
+            ProbeForWrite(UserData, DataSize, 1);
+        RtlCopyMemory(KernelData, UserData, DataSize);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        Status = _SEH2_GetExceptionCode();
-        DXGKRNL_ERR("DxgkEscape: miniport faulted 0x%08lX\n", Status);
+        ExFreePoolWithTag(KernelData, TAG_DXGK_ADAPTER);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
     }
     _SEH2_END;
 
+    RtlZeroMemory(&EscapeArgs, sizeof(EscapeArgs));
+    EscapeArgs.hDevice = EscDevice ? EscDevice->hMiniportDevice : NULL;
+    EscapeArgs.Flags.Value = pEscape->Flags.Value;
+    EscapeArgs.pPrivateDriverData = KernelData;
+    EscapeArgs.PrivateDriverDataSize = DataSize;
+    EscapeArgs.hContext = EscContext ? EscContext->hMiniportContext : NULL;
+
+    DXGKRNL_VERBOSE("DxgkEscape: adapter=0x%X device=0x%X size=%u flags=0x%X\n",
+                    pEscape->hAdapter,
+                    pEscape->hDevice,
+                    DataSize,
+                    pEscape->Flags.Value);
+
+    Status = DXGK_CB_FULL(Adapter, DxgkDdiEscape)(Adapter->MiniportDeviceContext,
+                                                  &EscapeArgs);
+
+    _SEH2_TRY
+    {
+        RtlCopyMemory(UserData, KernelData, DataSize);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (NT_SUCCESS(Status))
+            Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    ExFreePoolWithTag(KernelData, TAG_DXGK_ADAPTER);
     return Status;
 }
 

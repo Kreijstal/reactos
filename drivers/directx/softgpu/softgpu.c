@@ -22,6 +22,7 @@
 /* INCLUDES ******************************************************************/
 
 #include "softgpu.h"
+#include "softgpu_escape.h"
 
 /* CONSTANTS *****************************************************************/
 
@@ -661,18 +662,36 @@ SoftGpuDdiQueryAdapterInfo(
     switch (pQueryAdapterInfo->Type)
     {
     case DXGKQAITYPE_UMDRIVERPRIVATE:
+    {
         /*
-         * User-mode driver private data.  softgpu has no UMD, so we return
-         * a zero buffer.  The output size is determined by the UMD; since we
-         * have none, just zero whatever dxgkrnl provided.
+         * User-mode driver private data.  softgpu has no UMD: it zeroes the
+         * output, except that a query in the test protocol of
+         * softgpu_escape.h gets back what softgpu got.
          */
-        if (pQueryAdapterInfo->pOutputData != NULL &&
-            pQueryAdapterInfo->OutputDataSize > 0)
+        const SOFTGPU_UMDPRIVATE_DATA *In = pQueryAdapterInfo->pInputData;
+        SOFTGPU_UMDPRIVATE_DATA *Out = pQueryAdapterInfo->pOutputData;
+        ULONG Cookie;
+
+        if (Out == NULL || pQueryAdapterInfo->OutputDataSize == 0)
+            return STATUS_INVALID_PARAMETER;
+
+        if (In != NULL &&
+            pQueryAdapterInfo->InputDataSize >= sizeof(*In) &&
+            pQueryAdapterInfo->OutputDataSize >= sizeof(*Out) &&
+            In->Magic == SOFTGPU_UMDPRIVATE_MAGIC)
         {
-            RtlZeroMemory(pQueryAdapterInfo->pOutputData,
-                          pQueryAdapterInfo->OutputDataSize);
+            Cookie = In->Cookie;
+            RtlZeroMemory(Out, pQueryAdapterInfo->OutputDataSize);
+            Out->Magic = SOFTGPU_UMDPRIVATE_MAGIC;
+            Out->Cookie = Cookie + 1;
+            Out->InputDataSize = pQueryAdapterInfo->InputDataSize;
+            Out->OutputDataSize = pQueryAdapterInfo->OutputDataSize;
+            return STATUS_SUCCESS;
         }
+
+        RtlZeroMemory(Out, pQueryAdapterInfo->OutputDataSize);
         return STATUS_SUCCESS;
+    }
 
     case DXGKQAITYPE_DRIVERCAPS:
         /*
