@@ -34,14 +34,11 @@ MiniportISR (
 {
     PRTL_ADAPTER adapter = (PRTL_ADAPTER)MiniportAdapterContext;
     ULONG csConfig;
+    USHORT status;
 
-    //
-    // FIXME: We need to synchronize with this ISR for changes to InterruptPending,
-    // LinkChange, MediaState, and LinkSpeedMbps. We can get away with IRQL
-    // synchronization on non-SMP machines because we run a DIRQL here.
-    //
-
-    adapter->InterruptPending |= NICInterruptRecognized(adapter, InterruptRecognized);
+    /* MiniportHandleInterrupt takes InterruptPending and LinkChange
+     * synchronized with us (RtlConsumePendingInterrupts) */
+    status = NICInterruptRecognized(adapter, InterruptRecognized);
     if (!(*InterruptRecognized))
     {
         //
@@ -54,7 +51,7 @@ MiniportISR (
     //
     // We have to check for a special link change interrupt before acknowledging
     //
-    if (adapter->InterruptPending & R_I_RXUNDRUN)
+    if (status & R_I_RXUNDRUN)
     {
         NdisRawReadPortUlong(adapter->IoBase + R_CSCFG, &csConfig);
         if (csConfig & R_CSCR_LINKCHNG)
@@ -67,8 +64,38 @@ MiniportISR (
     //
     // Acknowledge the interrupt and mark the events pending service
     //
-    NICAcknowledgeInterrupts(adapter);
+    adapter->InterruptPending |= status;
+    NICAcknowledgeInterrupts(adapter, status);
     *QueueMiniportHandleInterrupt = TRUE;
+}
+
+/* NdisMSynchronizeWithInterrupt callback context */
+typedef struct _RTL_ISR_SYNC_CONTEXT {
+    PRTL_ADAPTER Adapter;
+    USHORT Pending;
+    BOOLEAN LinkChange;
+} RTL_ISR_SYNC_CONTEXT, *PRTL_ISR_SYNC_CONTEXT;
+
+/* Takes the events the ISR noted, at its IRQL: the ISR runs on any
+ * processor, also while MiniportHandleInterrupt runs, and an event it
+ * notes between a read and a write of InterruptPending would be lost.
+ * A lost TXOK leaves the transmit ring full for good: the NIC has nothing
+ * left to send, so no further transmit interrupt comes to free it. */
+static
+BOOLEAN
+NTAPI
+RtlConsumePendingInterrupts (
+    IN PVOID SynchronizeContext
+    )
+{
+    PRTL_ISR_SYNC_CONTEXT ctx = (PRTL_ISR_SYNC_CONTEXT)SynchronizeContext;
+    PRTL_ADAPTER adapter = ctx->Adapter;
+
+    ctx->Pending = adapter->InterruptPending;
+    ctx->LinkChange = adapter->LinkChange;
+    adapter->InterruptPending = 0;
+    adapter->LinkChange = FALSE;
+    return TRUE;
 }
 
 VOID
@@ -83,15 +110,25 @@ MiniportHandleInterrupt (
     PPACKET_HEADER nicHeader;
     PETH_HEADER ethHeader;
     BOOLEAN sendResourcesFreed = FALSE;
+    RTL_ISR_SYNC_CONTEXT sync;
 
     NdisDprAcquireSpinLock(&adapter->Lock);
 
-    NDIS_DbgPrint(MAX_TRACE, ("Interrupts pending: 0x%x\n", adapter->InterruptPending));
+    /* Every event is taken once; one the ISR notes from now on queues
+     * another run of this handler */
+    sync.Adapter = adapter;
+    sync.Pending = 0;
+    sync.LinkChange = FALSE;
+    NdisMSynchronizeWithInterrupt(&adapter->Interrupt,
+                                  RtlConsumePendingInterrupts,
+                                  &sync);
+
+    NDIS_DbgPrint(MAX_TRACE, ("Interrupts pending: 0x%x\n", sync.Pending));
 
     //
     // Handle a link change
     //
-    if (adapter->LinkChange)
+    if (sync.LinkChange)
     {
         NdisDprReleaseSpinLock(&adapter->Lock);
         NdisMIndicateStatus(adapter->MiniportAdapterHandle,
@@ -101,13 +138,12 @@ MiniportHandleInterrupt (
                             0);
         NdisMIndicateStatusComplete(adapter->MiniportAdapterHandle);
         NdisDprAcquireSpinLock(&adapter->Lock);
-        adapter->LinkChange = FALSE;
     }
 
     //
     // Handle a TX interrupt
     //
-    if (adapter->InterruptPending & (R_I_TXOK | R_I_TXERR))
+    if (sync.Pending & (R_I_TXOK | R_I_TXERR))
     {
         while (adapter->TxFull || adapter->DirtyTxDesc != adapter->CurrentTxDesc)
         {
@@ -136,7 +172,6 @@ MiniportHandleInterrupt (
 
             adapter->DirtyTxDesc++;
             adapter->DirtyTxDesc %= TX_DESC_COUNT;
-            adapter->InterruptPending &= ~(R_I_TXOK | R_I_TXERR);
             if (adapter->TxFull)
             {
                 /* MiniportSend refused a packet with NDIS_STATUS_RESOURCES */
@@ -149,7 +184,7 @@ MiniportHandleInterrupt (
     //
     // Handle a good RX interrupt
     //
-    if (adapter->InterruptPending & (R_I_RXOK | R_I_RXERR))
+    if (sync.Pending & (R_I_RXOK | R_I_RXERR | R_I_RXOVRFLW | R_I_FIFOOVR))
     {
         for (;;)
         {
@@ -159,7 +194,6 @@ MiniportHandleInterrupt (
                 //
                 // The buffer is empty
                 //
-                adapter->InterruptPending &= ~(R_I_RXOK | R_I_RXERR);
                 break;
             }
 
@@ -205,15 +239,14 @@ MiniportHandleInterrupt (
             adapter->ReceiveOffset += nicHeader->PacketLength + sizeof(PACKET_HEADER);
             adapter->ReceiveOffset = (adapter->ReceiveOffset + 3) & ~3;
             NdisRawWritePortUshort(adapter->IoBase + R_CAPR, adapter->ReceiveOffset - 0x10);
+        }
 
-            if (adapter->InterruptPending & (R_I_RXOVRFLW | R_I_FIFOOVR))
-            {
-                //
-                // We can only clear these interrupts once CAPR has been reset
-                //
-                NdisRawWritePortUshort(adapter->IoBase + R_IS, R_I_RXOVRFLW | R_I_FIFOOVR);
-                adapter->InterruptPending &= ~(R_I_RXOVRFLW | R_I_FIFOOVR);
-            }
+        if (sync.Pending & (R_I_RXOVRFLW | R_I_FIFOOVR))
+        {
+            //
+            // We can only clear these interrupts once CAPR has been reset
+            //
+            NdisRawWritePortUshort(adapter->IoBase + R_IS, R_I_RXOVRFLW | R_I_FIFOOVR);
         }
 
         NdisMEthIndicateReceiveComplete(adapter->MiniportAdapterHandle);
