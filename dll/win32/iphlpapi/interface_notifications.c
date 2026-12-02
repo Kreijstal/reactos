@@ -141,7 +141,7 @@ DWORD WINAPI GetIpInterfaceTable(ADDRESS_FAMILY Family, PMIB_IPINTERFACE_TABLE *
         Row->InterfaceIndex = Snapshot->Rows[i].Index;
         Error = GetIpInterfaceEntry(Row);
         if (Error == NO_ERROR) Result->NumEntries++;
-        else if (Error != ERROR_NOT_FOUND)
+        else if (Error != ERROR_NOT_FOUND && Error != ERROR_FILE_NOT_FOUND)
         {
             HeapFree(GetProcessHeap(), 0, Result);
             HeapFree(GetProcessHeap(), 0, Snapshot);

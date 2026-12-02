@@ -55,7 +55,8 @@ TestIpInterfaceEntry(VOID)
     InitializeIpInterfaceEntry(&Row);
     Row.Family = AF_INET;
     Row.InterfaceIndex = 0x7FFF0000;
-    ok_long(GetIpInterfaceEntry(&Row), ERROR_NOT_FOUND);
+    /* Not ERROR_NOT_FOUND (verified on Windows 8.1) */
+    ok_long(GetIpInterfaceEntry(&Row), ERROR_FILE_NOT_FOUND);
 
     Table = GetAddrTable();
     ok(Table != NULL, "No address table\n");
@@ -78,7 +79,14 @@ TestIpInterfaceEntry(VOID)
 
         ok_int(Row.Family, AF_INET);
         ok_long(Row.InterfaceIndex, Table->table[i].dwIndex);
-        ok_long(Row.NlMtu, IfRow.dwMtu);
+        /* The loopback interface has no MTU (Wine's tests find so on Windows
+         * 10 and 11, verified on Windows 8.1) */
+        if (IfRow.dwType == MIB_IF_TYPE_LOOPBACK)
+            ok_long(Row.NlMtu, (ULONG)-1);
+        else
+            ok_long(Row.NlMtu, IfRow.dwMtu);
+        /* Reported 64 for IPv4 too (Wine's tests) */
+        ok_long(Row.SitePrefixLength, 64);
         ok(ConvertInterfaceIndexToLuid(Row.InterfaceIndex, &Luid) == NO_ERROR &&
            Luid.Value == Row.InterfaceLuid.Value,
            "Luid %I64x, expected %I64x\n", Row.InterfaceLuid.Value, Luid.Value);
@@ -90,7 +98,11 @@ TestIpInterfaceEntry(VOID)
         ok_long(GetIpInterfaceEntry(&Row2), NO_ERROR);
         ok_long(Row2.InterfaceIndex, Row.InterfaceIndex);
 
-        /* Writing back what was read changes nothing and works */
+        /* Writing back what was read changes nothing and works, once the
+         * site prefix length, which IPv4 has none of, is 0: as read it is
+         * refused (verified on Windows 8.1) */
+        ok_long(SetIpInterfaceEntry(&Row), ERROR_INVALID_PARAMETER);
+        Row.SitePrefixLength = 0;
         ok_long(SetIpInterfaceEntry(&Row), NO_ERROR);
         ok_long(GetIpInterfaceEntry(&Row2), NO_ERROR);
         ok_long(Row2.NlMtu, Row.NlMtu);
