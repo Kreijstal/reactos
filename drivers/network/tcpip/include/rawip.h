@@ -14,6 +14,10 @@ NTSTATUS RawIPSendDatagram(
     ULONG DataSize,
     PULONG DataUsed);
 
+BOOLEAN RawIpDeliver(
+    PIP_INTERFACE Interface,
+    PIP_PACKET IPPacket);
+
 VOID RawIpReceive(
     PIP_INTERFACE Interface,
     PIP_PACKET IPPacket);
