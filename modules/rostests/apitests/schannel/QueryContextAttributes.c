@@ -41,15 +41,13 @@ static const struct
     { 0x0035, L"TLS_RSA_WITH_AES_256_CBC_SHA", L"AES", 256, L"SHA1", 160, L"RSA", L"RSA" },
 };
 
-/* Before Windows 10 an ECDHE suite and its exchange are named with the curve
- * (TLS_..._P384, ECDH_P384), and both exchange lengths are the curve's size
- * (verified on Windows 8.1) */
-static BOOL NamesHaveCurve(const SecPkgContext_CipherInfo *info)
+/* Before Windows 10 the suite and the exchange of an ECDHE connection are
+ * named with the curve (TLS_..._P384, ECDH_P384), and both exchange lengths
+ * are the curve's size (verified on Windows 8.1). Windows 10: the plain names
+ * and lengths 0/65536, as this test assumed before (unverified here). */
+static BOOL NamesHaveCurve(void)
 {
-    return GetNTVersion() < _WIN32_WINNT_WIN10 &&
-           info->dwMinExchangeLen != 0 &&
-           info->dwMinExchangeLen == info->dwMaxExchangeLen &&
-           (info->dwMinExchangeLen == 256 || info->dwMinExchangeLen == 384 || info->dwMinExchangeLen == 521);
+    return GetNTVersion() < _WIN32_WINNT_WIN10;
 }
 
 static void test_cipher_info(CtxtHandle *context)
@@ -82,8 +80,14 @@ static void test_cipher_info(CtxtHandle *context)
     ok(info.dwCipherLen == conn_info.dwCipherStrength, "got cipher length %lu, connection info says %lu\n",
        info.dwCipherLen, conn_info.dwCipherStrength);
     ok(info.dwCipherBlockLen == 16, "got cipher block length %lu\n", info.dwCipherBlockLen);
-    Curve = NamesHaveCurve(&info);
-    if (!Curve)
+    Curve = NamesHaveCurve();
+    if (Curve)
+    {
+        ok(info.dwMinExchangeLen == 256 || info.dwMinExchangeLen == 384 || info.dwMinExchangeLen == 521,
+           "got min exchange length %lu\n", info.dwMinExchangeLen);
+        ok(info.dwMaxExchangeLen == info.dwMinExchangeLen, "got max exchange length %lu\n", info.dwMaxExchangeLen);
+    }
+    else
     {
         ok(info.dwMinExchangeLen == 0, "got min exchange length %lu\n", info.dwMinExchangeLen);
         ok(info.dwMaxExchangeLen == 65536, "got max exchange length %lu\n", info.dwMaxExchangeLen);
