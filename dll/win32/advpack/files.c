@@ -308,6 +308,102 @@ done:
     return HRESULT_FROM_WIN32(dwLastError);
 }
 
+#ifdef __REACTOS__
+/*
+ * fname is a MAX_PATH buffer holding the file or directory to delete.
+ *
+ * A file is deleted whatever the flags. A directory:
+ * - ADN_DEL_IF_EMPTY: removed only if it is empty, E_FAIL otherwise (this
+ *   takes precedence over ADN_DONT_DEL_DIR);
+ * - otherwise its files are deleted and its subdirectories deleted with
+ *   everything in them unless ADN_DONT_DEL_SUBDIRS, then it is removed unless
+ *   ADN_DONT_DEL_DIR. With ADN_DONT_DEL_SUBDIRS a directory still holding
+ *   subdirectories is left in place without failing.
+ */
+static HRESULT DELNODE_delete(LPWSTR fname, DWORD flags)
+{
+    DWORD fattrs = GetFileAttributesW(fname);
+    HANDLE hFindFile;
+    WIN32_FIND_DATAW w32fd;
+    int fname_len, dir_len;
+    BOOL empty = TRUE;
+    HRESULT ret = S_OK;
+
+    if (fattrs == INVALID_FILE_ATTRIBUTES)
+        return E_FAIL;
+
+    if (!(fattrs & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        TRACE("%s: file\n", debugstr_w(fname));
+        SetFileAttributesW(fname, FILE_ATTRIBUTE_NORMAL);
+        return DeleteFileW(fname) ? S_OK : E_FAIL;
+    }
+
+    fname_len = dir_len = lstrlenW(fname);
+    if (fname_len + 3 > MAX_PATH)
+        return E_FAIL;
+    if (fname_len && fname[fname_len - 1] != '\\') fname[fname_len++] = '\\';
+    lstrcpyW(fname + fname_len, L"*");
+
+    hFindFile = FindFirstFileW(fname, &w32fd);
+    if (hFindFile != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (!lstrcmpW(L".", w32fd.cFileName) || !lstrcmpW(L"..", w32fd.cFileName))
+                continue;
+
+            empty = FALSE;
+            if (flags & ADN_DEL_IF_EMPTY)
+                break;
+            if ((w32fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (flags & ADN_DONT_DEL_SUBDIRS))
+                continue;
+
+            if (fname_len + lstrlenW(w32fd.cFileName) >= MAX_PATH)
+            {
+                ret = E_FAIL;
+                break;
+            }
+            lstrcpyW(fname + fname_len, w32fd.cFileName);
+            /* A subdirectory goes with everything in it */
+            if (DELNODE_delete(fname, 0) != S_OK)
+            {
+                ret = E_FAIL;
+                break;
+            }
+        }
+        while (FindNextFileW(hFindFile, &w32fd));
+        FindClose(hFindFile);
+    }
+
+    /* Restore the directory name */
+    fname[dir_len] = 0;
+
+    if (ret != S_OK)
+        return ret;
+
+    if (flags & ADN_DEL_IF_EMPTY)
+    {
+        if (!empty)
+            return E_FAIL;
+    }
+    else if (flags & ADN_DONT_DEL_DIR)
+    {
+        return S_OK;
+    }
+
+    TRACE("%s: directory\n", debugstr_w(fname));
+    SetFileAttributesW(fname, FILE_ATTRIBUTE_NORMAL);
+    if (RemoveDirectoryW(fname))
+        return S_OK;
+
+    /* The subdirectories we were asked to keep are still in it */
+    if (!(flags & ADN_DEL_IF_EMPTY) && (flags & ADN_DONT_DEL_SUBDIRS))
+        return S_OK;
+    return E_FAIL;
+}
+#else
+
 static HRESULT DELNODE_recurse_dirtree(LPWSTR fname, DWORD flags)
 {
     DWORD fattrs = GetFileAttributesW(fname);
@@ -379,9 +475,10 @@ deleteinitialdirectory:
             ret = S_OK;
         }
     }
-    
+
     return ret;
 }
+#endif /* __REACTOS__ */
 
 /***********************************************************************
  *              DelNodeA   (ADVPACK.@)
@@ -429,21 +526,26 @@ HRESULT WINAPI DelNodeW(LPCWSTR pszFileOrDirName, DWORD dwFlags)
     
     TRACE("(%s, %ld)\n", debugstr_w(pszFileOrDirName), dwFlags);
     
-#ifdef __REACTOS__
-    if (dwFlags & ~ADN_DEL_IF_EMPTY)
-        FIXME("Flags %#x ignored!\n", dwFlags & ~ADN_DEL_IF_EMPTY);
-#else
+#ifndef __REACTOS__
     if (dwFlags)
         FIXME("Flags ignored!\n");
 #endif
 
     if (pszFileOrDirName && *pszFileOrDirName)
     {
+#ifdef __REACTOS__
+        if (lstrlenW(pszFileOrDirName) >= MAX_PATH)
+            return E_FAIL;
+#endif
         lstrcpyW(fname, pszFileOrDirName);
 
         /* TODO: Should check for system directory deletion etc. here */
 
+#ifdef __REACTOS__
+        ret = DELNODE_delete(fname, dwFlags);
+#else
         ret = DELNODE_recurse_dirtree(fname, dwFlags);
+#endif
     }
 
     return ret;
