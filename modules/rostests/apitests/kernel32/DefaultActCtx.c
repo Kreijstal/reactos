@@ -80,8 +80,9 @@ START_TEST(DefaultActCtx)
                        &buffer,
                        sizeof(buffer),
                        NULL);
-    /* The default context has no assembly 1 since Windows 10 */
-    if (GetNTVersion() >= _WIN32_WINNT_WIN10)
+    /* The default context has no assembly 1 on Windows 8.1 (verified) and
+     * Windows 10; Server 2003's has */
+    if (GetNTVersion() >= _WIN32_WINNT_WINBLUE)
         ok(res == FALSE, "Expected failure\n");
     else
         ok(res == TRUE, "Expected success\n");

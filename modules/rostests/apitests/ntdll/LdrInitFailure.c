@@ -153,6 +153,12 @@ START_TEST(LdrInitFailure)
 
     Status = NtCreateThread(&Thread, THREAD_ALL_ACCESS, NULL, Process, &ClientId,
                             &Context, &InitialTeb, FALSE);
+    if (Status == STATUS_INVALID_PARAMETER && !is_reactos())
+    {
+        /* Windows (8.1, verified) refuses a stack limit in kernel space */
+        skip("NtCreateThread refuses the initial TEB\n");
+        goto Cleanup;
+    }
     ok_hex(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
