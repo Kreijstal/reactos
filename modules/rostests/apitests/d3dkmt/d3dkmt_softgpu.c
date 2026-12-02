@@ -442,6 +442,148 @@ Test_Lid(void)
     ok(!State.PanelBlanked, "the panel stays blanked after the lid opened\n");
 }
 
+/*
+ * KMTQAITYPE_UMDRIVERPRIVATE is answered by the miniport: the caller's
+ * buffer goes to DxgkDdiQueryAdapterInfo(DXGKQAITYPE_UMDRIVERPRIVATE) as
+ * input and comes back as its output.  User-mode drivers (AMD's OpenGL ICD)
+ * stop when the query fails.
+ */
+static void
+Test_UmDriverPrivate(void)
+{
+    PFND3DKMT_QUERYADAPTERINFO pfn =
+        (PFND3DKMT_QUERYADAPTERINFO)LoadD3DKMTProc("D3DKMTQueryAdapterInfo");
+    D3DKMT_QUERYADAPTERINFO Query;
+    union
+    {
+        SOFTGPU_UMDPRIVATE_DATA Data;
+        UCHAR Bytes[600];
+    } Buffer;
+    NTSTATUS Status;
+
+    if (!pfn)
+    {
+        skip("no D3DKMTQueryAdapterInfo\n");
+        return;
+    }
+
+    memset(&Buffer, 0xCC, sizeof(Buffer));
+    Buffer.Data.Magic = SOFTGPU_UMDPRIVATE_MAGIC;
+    Buffer.Data.Cookie = 0x1234;
+    memset(&Query, 0, sizeof(Query));
+    Query.hAdapter = g_hAdapter;
+    Query.Type = KMTQAITYPE_UMDRIVERPRIVATE;
+    Query.pPrivateDriverData = &Buffer;
+    Query.PrivateDriverDataSize = sizeof(Buffer);
+    Status = pfn(&Query);
+    ok(Status == STATUS_SUCCESS, "UMDRIVERPRIVATE returned 0x%08lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        ok(Buffer.Data.Magic == SOFTGPU_UMDPRIVATE_MAGIC && Buffer.Data.Cookie == 0x1235,
+           "the miniport did not get the caller's input (magic 0x%08lx cookie 0x%lx)\n",
+           Buffer.Data.Magic, Buffer.Data.Cookie);
+        ok(Buffer.Data.InputDataSize == sizeof(Buffer),
+           "the miniport got %lu input bytes, expected %u\n",
+           Buffer.Data.InputDataSize, (unsigned)sizeof(Buffer));
+        ok(Buffer.Data.OutputDataSize == sizeof(Buffer),
+           "the miniport got %lu output bytes, expected %u\n",
+           Buffer.Data.OutputDataSize, (unsigned)sizeof(Buffer));
+        ok(Buffer.Bytes[sizeof(Buffer) - 1] == 0,
+           "the miniport's output did not come back whole\n");
+    }
+
+    /* No buffer: refused before the miniport is asked. */
+    Query.pPrivateDriverData = NULL;
+    Query.PrivateDriverDataSize = 0;
+    Status = pfn(&Query);
+    ok(!NT_SUCCESS(Status), "UMDRIVERPRIVATE without a buffer returned 0x%08lx\n", Status);
+}
+
+static NTSTATUS
+EchoEscape(D3DKMT_HANDLE hDevice, D3DKMT_HANDLE hContext, UINT Flags,
+           SOFTGPU_ESCAPE_ECHO_DATA *Echo)
+{
+    PFN_D3DKMTEscape pfnEscape = (PFN_D3DKMTEscape)LoadD3DKMTProc("D3DKMTEscape");
+    D3DKMT_ESCAPE Escape;
+
+    if (!pfnEscape)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    memset(Echo, 0xCC, sizeof(*Echo));
+    Echo->Code = SOFTGPU_ESCAPE_ECHO;
+    memset(&Escape, 0, sizeof(Escape));
+    Escape.hAdapter = g_hAdapter;
+    Escape.hDevice = hDevice;
+    Escape.hContext = hContext;
+    Escape.Type = D3DKMT_ESCAPE_DRIVERPRIVATE;
+    Escape.Flags.Value = Flags;
+    Escape.pPrivateDriverData = Echo;
+    Escape.PrivateDriverDataSize = sizeof(*Echo);
+    return pfnEscape(&Escape);
+}
+
+/*
+ * A driver-private D3DKMTEscape reaches DxgkDdiEscape with the WDK
+ * DXGKARG_ESCAPE: the flags, the miniport's device and context handles when
+ * the caller named a device and a context, and none for an adapter escape
+ * (hDevice 0), which user-mode drivers (AMD's ADL) send.
+ */
+static void
+Test_Escape(void)
+{
+    PFN_D3DKMTCreateContext pfnCreateContext =
+        (PFN_D3DKMTCreateContext)LoadD3DKMTProc("D3DKMTCreateContext");
+    PFN_D3DKMTDestroyContext pfnDestroyContext =
+        (PFN_D3DKMTDestroyContext)LoadD3DKMTProc("D3DKMTDestroyContext");
+    SOFTGPU_ESCAPE_ECHO_DATA Echo;
+    D3DKMT_CREATECONTEXT Create;
+    D3DKMT_DESTROYCONTEXT Destroy;
+    NTSTATUS Status;
+
+    /* An adapter escape */
+    Status = EchoEscape(0, 0, 1 /* HardwareAccess */, &Echo);
+    ok(Status == STATUS_SUCCESS, "adapter escape returned 0x%08lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        ok(Echo.Flags == 1, "the miniport got flags 0x%lx, expected 0x1\n", Echo.Flags);
+        ok(!Echo.HasDevice, "the miniport got a device for an adapter escape\n");
+        ok(!Echo.HasContext, "the miniport got a context for an adapter escape\n");
+        ok(Echo.DataSize == sizeof(Echo), "the miniport got %lu bytes, expected %u\n",
+           Echo.DataSize, (unsigned)sizeof(Echo));
+    }
+
+    /* A device escape */
+    Status = EchoEscape(g_hDevice, 0, 0, &Echo);
+    ok(Status == STATUS_SUCCESS, "device escape returned 0x%08lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        ok(Echo.Flags == 0, "the miniport got flags 0x%lx, expected 0\n", Echo.Flags);
+        ok(Echo.HasDevice, "the miniport got no device for a device escape\n");
+        ok(!Echo.HasContext, "the miniport got a context without one\n");
+    }
+
+    /* A context escape */
+    if (!pfnCreateContext || !pfnDestroyContext)
+        return;
+    memset(&Create, 0, sizeof(Create));
+    Create.hDevice = g_hDevice;
+    Create.EngineAffinity = 1;
+    Status = pfnCreateContext(&Create);
+    ok(Status == STATUS_SUCCESS && Create.hContext, "CreateContext returned 0x%08lx\n", Status);
+    if (!NT_SUCCESS(Status) || !Create.hContext)
+        return;
+    Status = EchoEscape(g_hDevice, Create.hContext, 0, &Echo);
+    ok(Status == STATUS_SUCCESS, "context escape returned 0x%08lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        ok(Echo.HasDevice, "the miniport got no device for a context escape\n");
+        ok(Echo.HasContext, "the miniport got no context for a context escape\n");
+    }
+    memset(&Destroy, 0, sizeof(Destroy));
+    Destroy.hContext = Create.hContext;
+    pfnDestroyContext(&Destroy);
+}
+
 /* The kernel adapter behind the primary display (D3DKMTOpenAdapterFromHdc
  * reaches dxgkrnl; the GDI display name may be opened in user mode only). */
 static D3DKMT_HANDLE
@@ -481,6 +623,8 @@ START_TEST(softgpu)
     }
     else
     {
+        Test_UmDriverPrivate();
+        Test_Escape();
         Test_LateMonitor();
         Test_Lid();
         Test_SegmentSize();

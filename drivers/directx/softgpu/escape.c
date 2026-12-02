@@ -147,6 +147,18 @@ SoftGpuDdiEscape(
     }
 
     Data = Escape->pPrivateDriverData;
+    if (Data->Code == SOFTGPU_ESCAPE_ECHO)
+    {
+        SOFTGPU_ESCAPE_ECHO_DATA *Echo = Escape->pPrivateDriverData;
+
+        if (Escape->PrivateDriverDataSize < sizeof(*Echo))
+            return STATUS_BUFFER_TOO_SMALL;
+        Echo->Flags = Escape->Flags.Value;
+        Echo->HasDevice = (Escape->hDevice != NULL);
+        Echo->HasContext = (Escape->hContext != NULL);
+        Echo->DataSize = Escape->PrivateDriverDataSize;
+        return STATUS_SUCCESS;
+    }
     if (Data->Code == SOFTGPU_ESCAPE_TIMEDOP)
     {
         if (Escape->PrivateDriverDataSize < sizeof(*Data))
