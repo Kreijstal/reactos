@@ -1770,44 +1770,14 @@ DxgkCbGetDeviceInformation(
 
     RtlZeroMemory(DeviceInformation, sizeof(*DeviceInformation));
 
-    /* The driver key path: \Registry\Machine\...\Control\Class\{GUID}\NNNN */
-    if (Adapter->DeviceRegistryPath.Buffer == NULL)
+    /* The adapter's display settings key: Control\Video\{VideoID}\0000 */
+    PropertyStart100ns = DxgkpTraceNow100ns();
+    Status = DxgkCreateDisplaySettingsKey(Adapter);
+    PropertyUs = DxgkpTraceElapsedUs(PropertyStart100ns);
+    if (!NT_SUCCESS(Status))
     {
-        static const WCHAR ClassPrefix[] =
-            L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\";
-        WCHAR DriverKeyName[96];
-        ULONG ResultLength = 0;
-        USHORT Size;
-        PWCHAR Buffer;
-
-        PropertyStart100ns = DxgkpTraceNow100ns();
-        Status = IoGetDeviceProperty(Adapter->PhysicalDeviceObject,
-                                     DevicePropertyDriverKeyName,
-                                     sizeof(DriverKeyName),
-                                     DriverKeyName,
-                                     &ResultLength);
-        PropertyUs = DxgkpTraceElapsedUs(PropertyStart100ns);
-        if (!NT_SUCCESS(Status))
-        {
-            DXGKRNL_ERR("DxgkCbGetDeviceInformation: no driver key name 0x%08lX\n", Status);
-            return Status;
-        }
-
-        Size = (USHORT)(sizeof(ClassPrefix) + ResultLength);
-        Buffer = ExAllocatePoolZero(PagedPool, Size, TAG_DXGK_REGISTRY);
-        if (Buffer == NULL)
-            return STATUS_INSUFFICIENT_RESOURCES;
-
-        Adapter->DeviceRegistryPath.Buffer = Buffer;
-        Adapter->DeviceRegistryPath.Length = 0;
-        Adapter->DeviceRegistryPath.MaximumLength = Size;
-        RtlAppendUnicodeToString(&Adapter->DeviceRegistryPath, ClassPrefix);
-        RtlAppendUnicodeToString(&Adapter->DeviceRegistryPath, DriverKeyName);
-    }
-    else
-    {
-        PropertyStart100ns = DxgkpTraceNow100ns();
-        PropertyUs = 0;
+        DXGKRNL_ERR("DxgkCbGetDeviceInformation: no display settings key 0x%08lX\n", Status);
+        return Status;
     }
 
     DeviceInformation->MiniportDeviceContext = Adapter->MiniportDeviceContext;
