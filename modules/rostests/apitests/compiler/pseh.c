@@ -1107,6 +1107,103 @@ DEFINE_TEST(test_yield_6)
 {
 	return test_yield_6_helper() == return_positive() && test_yield_6_ret == return_positive() + return_one();
 }
+
+static int test_yield_7_ret;
+
+static
+int test_yield_7_helper(void)
+{
+	test_yield_7_ret = return_zero();
+
+	_SEH2_TRY
+	{
+		_SEH2_TRY
+		{
+			_SEH2_YIELD(goto next);
+		}
+		_SEH2_FINALLY
+		{
+			test_yield_7_ret += return_one();
+		}
+		_SEH2_END;
+
+		test_yield_7_ret += 10;
+next:
+		/* Only the inner __finally has run */
+		test_yield_7_ret += 100 * test_yield_7_ret;
+	}
+	_SEH2_FINALLY
+	{
+		test_yield_7_ret += 1000;
+	}
+	_SEH2_END;
+
+	return test_yield_7_ret;
+}
+
+DEFINE_TEST(test_yield_7)
+{
+	return test_yield_7_helper() == 1101;
+}
+
+static
+int test_yield_8_helper(void)
+{
+	int i;
+	static int count;
+
+	count = return_zero();
+
+	for (i = 0; i < 4; ++i)
+	{
+		_SEH2_TRY
+		{
+			if (i == 1)
+				_SEH2_YIELD(continue);
+			if (i == 2)
+				_SEH2_YIELD(break);
+			count += 10;
+		}
+		_SEH2_FINALLY
+		{
+			count += return_one();
+		}
+		_SEH2_END;
+	}
+
+	return count;
+}
+
+DEFINE_TEST(test_yield_8)
+{
+	return test_yield_8_helper() == 13;
+}
+
+static
+int test_yield_9_helper(void)
+{
+	static int ret;
+
+	ret = return_positive();
+
+	_SEH2_TRY
+	{
+		/* The returned value is the one before the __finally ran */
+		_SEH2_YIELD(return ret);
+	}
+	_SEH2_FINALLY
+	{
+		ret = return_zero();
+	}
+	_SEH2_END;
+
+	return return_negative();
+}
+
+DEFINE_TEST(test_yield_9)
+{
+	return test_yield_9_helper() == return_positive();
+}
 //}}}
 
 /* Termination blocks *///{{{
@@ -3095,6 +3192,9 @@ START_TEST(pseh)
 		USE_TEST(test_yield_4),
 		USE_TEST(test_yield_5),
 		USE_TEST(test_yield_6),
+		USE_TEST(test_yield_7),
+		USE_TEST(test_yield_8),
+		USE_TEST(test_yield_9),
 
 		USE_TEST(test_finally_1),
 		USE_TEST(test_finally_2),
