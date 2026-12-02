@@ -466,6 +466,18 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
             if (BaseVa) return BaseVa;
         }
 
+        /* Paged pool is backed by the page file, so like any other pageable
+         * memory it is charged against the commit limit, whole, when it is
+         * allocated: its pages only appear when touched, and the commit limit
+         * is what guarantees that RAM or the page file can then hold them.
+         * A page on the S-LIST stays charged, it is still allocated. */
+        if (!MiChargeCommitment(SizeInPages, FALSE))
+        {
+            DPRINT1("Paged pool allocation of %lu pages exceeds the commit limit\n", SizeInPages);
+            return NULL;
+        }
+        InterlockedExchangeAddSizeT(&MmPagedPoolCommit, SizeInPages);
+
         //
         // Lock the paged pool mutex
         //
@@ -496,6 +508,8 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
                 //
                 DPRINT1("FAILED to allocate %Iu bytes from paged pool\n", SizeInBytes);
                 KeReleaseGuardedMutex(&MmPagedPoolMutex);
+                InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)SizeInPages);
+                MiReleaseCommitment(SizeInPages);
                 return NULL;
             }
 
@@ -617,6 +631,8 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
                 //
                 DPRINT1("FAILED to allocate %Iu bytes from paged pool\n", SizeInBytes);
                 KeReleaseGuardedMutex(&MmPagedPoolMutex);
+                InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)SizeInPages);
+                MiReleaseCommitment(SizeInPages);
                 return NULL;
             }
         }
@@ -982,6 +998,10 @@ MiFreePoolPages(IN PVOID StartingVa)
         // Release the lock protecting the bitmaps
         //
         KeReleaseGuardedMutex(&MmPagedPoolMutex);
+
+        /* And the commitment the allocation was charged */
+        InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)NumberOfPages);
+        MiReleaseCommitment(NumberOfPages);
 
         //
         // And finally return the number of pages freed
