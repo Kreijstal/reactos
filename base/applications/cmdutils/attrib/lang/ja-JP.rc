@@ -25,5 +25,7 @@ ATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] [ファイル] ...\n\
 パラメータを指定しないで ATTRIB と入力すると、すべてのファイルの属性を表示します。\n"
     STRING_CONSOLE_ERROR "不明なエラー: %d\n"
     STRING_FILE_NOT_FOUND "File not found - '%s'\n"
+    STRING_NOT_RESETTING_HIDDEN "Not resetting hidden file - %s\n"
+    STRING_NOT_RESETTING_SYSTEM "Not resetting system file - %s\n"
     STRING_ERROR_INVALID_PARAM_FORMAT "無効なパラメータの書式です。 - %s\n"
 END

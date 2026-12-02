@@ -23,5 +23,7 @@ ATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] 文件 ...\n\
 执行不带参数的 ATTRIB 将会显示所有文件的属性。\n"
     STRING_CONSOLE_ERROR "未知错误：%d\n"
     STRING_FILE_NOT_FOUND "找不到文件 - “%s”\n"
+    STRING_NOT_RESETTING_HIDDEN "Not resetting hidden file - %s\n"
+    STRING_NOT_RESETTING_SYSTEM "Not resetting system file - %s\n"
     STRING_ERROR_INVALID_PARAM_FORMAT "无效的参数格式 - %s\n"
 END

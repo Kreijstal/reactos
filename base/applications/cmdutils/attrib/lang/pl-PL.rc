@@ -26,5 +26,7 @@ ATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] nazwa_pliku ...\n\
 Wpisz ATTRIB bez żadnego parametru, by wyświetlić atrybuty wszystkich plików.\n"
     STRING_CONSOLE_ERROR "Nieznany błąd: %d\n"
     STRING_FILE_NOT_FOUND "Nie można odnaleźć pliku - '%s'\n"
+    STRING_NOT_RESETTING_HIDDEN "Not resetting hidden file - %s\n"
+    STRING_NOT_RESETTING_SYSTEM "Not resetting system file - %s\n"
     STRING_ERROR_INVALID_PARAM_FORMAT "Niewłaściwy format parametru - %s\n"
 END
