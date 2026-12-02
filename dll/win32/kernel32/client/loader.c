@@ -11,6 +11,12 @@
 #define NDEBUG
 #include <debug.h>
 
+#define LOAD_LIBRARY_SEARCH_FLAGS (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | \
+                                   LOAD_LIBRARY_SEARCH_APPLICATION_DIR | \
+                                   LOAD_LIBRARY_SEARCH_USER_DIRS | \
+                                   LOAD_LIBRARY_SEARCH_SYSTEM32 | \
+                                   LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+
 /* FUNCTIONS ****************************************************************/
 
 NTSTATUS
@@ -294,6 +300,7 @@ LoadLibraryExW(LPCWSTR lpLibFileName,
     NTSTATUS Status;
     PWSTR SearchPath;
     ULONG DllCharacteristics = 0;
+    DWORD SearchFlags;
     BOOL FreeString = FALSE;
 
     /* Check for any flags LdrLoadDll might be interested in */
@@ -335,10 +342,38 @@ LoadLibraryExW(LPCWSTR lpLibFileName,
         FreeString = TRUE;
     }
 
-    /* Compute the load path */
-    SearchPath = BaseComputeProcessDllPath((dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH) ?
-                                           DllName.Buffer : NULL,
-                                           NULL);
+    /* Compute the load path: the LOAD_LIBRARY_SEARCH_* flags, or the default
+     * ones SetDefaultDllDirectories set, replace the standard search order */
+    SearchFlags = dwFlags & LOAD_LIBRARY_SEARCH_FLAGS;
+    if (SearchFlags && (dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        if (FreeString) RtlFreeUnicodeString(&DllName);
+        return NULL;
+    }
+    if (!SearchFlags && BaseGetDefaultDllDirectories())
+    {
+        SearchFlags = BaseGetDefaultDllDirectories();
+        if (dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH)
+            SearchFlags |= LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
+    }
+
+    if (SearchFlags)
+    {
+        Status = BaseComputeSearchFlagsDllPath(DllName.Buffer, SearchFlags, &SearchPath);
+        if (!NT_SUCCESS(Status))
+        {
+            BaseSetLastNTError(Status);
+            if (FreeString) RtlFreeUnicodeString(&DllName);
+            return NULL;
+        }
+    }
+    else
+    {
+        SearchPath = BaseComputeProcessDllPath((dwFlags & LOAD_WITH_ALTERED_SEARCH_PATH) ?
+                                               DllName.Buffer : NULL,
+                                               NULL);
+    }
     if (!SearchPath)
     {
         /* Getting DLL path failed, so set last error, free mem and return */
