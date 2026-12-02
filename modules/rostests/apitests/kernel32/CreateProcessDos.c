@@ -31,7 +31,8 @@ START_TEST(CreateProcessDos)
 
     /*
      * 64-bit Windows has no NTVDM and refuses DOS programs, from 32-bit
-     * callers as well; 32-bit Windows runs them in NTVDM.
+     * callers as well, as programs for another machine (verified on Windows
+     * 8.1 x64); 32-bit Windows runs them in NTVDM.
      */
     StringCchPrintfW(Command, _countof(Command), L"\"%ls\"", ComPath);
     SetLastError(0xDEADBEEF);
@@ -52,7 +53,7 @@ START_TEST(CreateProcessDos)
     }
     else
     {
-        ok(Error == ERROR_BAD_EXE_FORMAT, "CreateProcessW failed with %lu\n", Error);
+        ok(Error == ERROR_EXE_MACHINE_TYPE_MISMATCH, "CreateProcessW failed with %lu\n", Error);
     }
 
     DeleteFileW(ComPath);
