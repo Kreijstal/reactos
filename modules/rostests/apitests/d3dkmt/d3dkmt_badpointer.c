@@ -12,17 +12,19 @@
  * one works.
  *
  * Verified against Windows 8.1: every call answers STATUS_INVALID_PARAMETER,
- * except D3DKMTWaitForSynchronizationObject, which gdi32 turns into another
- * call in user mode and so faults reading the structure there, before any
- * system call.
+ * except D3DKMTWaitForSynchronizationObject (see CheckBadPointer).
  */
 
 #include "precomp.h"
 
 typedef NTSTATUS (APIENTRY *PFN_ANY)(PVOID);
 
-/* A bad structure fails the call; a thunk that reads it in user mode
- * faults there instead (Windows 8.1 gdi32's D3DKMTWaitForSynchronizationObject) */
+/* A bad structure fails the call with STATUS_INVALID_PARAMETER (Windows 8.1
+ * verified; Wine's tests find the same for NULL on Windows 10 and 11).
+ * Before Windows 10, gdi32's D3DKMTWaitForSynchronizationObject turns the
+ * call into another one in user mode and faults there reading the structure
+ * (Windows 8.1 verified); Windows 10: unverified, taken to fail the call like
+ * the others, as ReactOS does. */
 static
 VOID
 CheckBadPointer(
@@ -31,10 +33,16 @@ CheckBadPointer(
     _In_ NTSTATUS Status,
     _In_ BOOLEAN Raised)
 {
-    if (Raised)
-        ok(Status == STATUS_ACCESS_VIOLATION, "%s(%s pointer) raised 0x%08lx\n", Call, Kind, Status);
+    if (GetNTVersion() < _WIN32_WINNT_WIN10 && !strcmp(Call, "D3DKMTWaitForSynchronizationObject"))
+    {
+        ok(Raised && Status == STATUS_ACCESS_VIOLATION, "%s(%s pointer) %s 0x%08lx\n",
+           Call, Kind, Raised ? "raised" : "returned", Status);
+    }
     else
-        ok(Status == STATUS_INVALID_PARAMETER, "%s(%s pointer) returned 0x%08lx\n", Call, Kind, Status);
+    {
+        ok(!Raised && Status == STATUS_INVALID_PARAMETER, "%s(%s pointer) %s 0x%08lx\n",
+           Call, Kind, Raised ? "raised" : "returned", Status);
+    }
 }
 
 static
