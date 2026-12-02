@@ -513,6 +513,17 @@ SockIsTripleInMapping(
             TRACE("Found\n");
             return TRUE;
         }
+
+        /* A raw socket is opened for the protocol its datagrams carry, any
+         * of them: a helper that maps raw sockets of protocol 0 takes it,
+         * and its WSHOpenSocket checks the protocol */
+        if (SocketType == SOCK_RAW &&
+            ((INT)Mapping->Mapping[Row].AddressFamily == AddressFamily) &&
+            ((INT)Mapping->Mapping[Row].SocketType == SOCK_RAW) &&
+            (Mapping->Mapping[Row].Protocol == 0)) {
+            TRACE("Found raw\n");
+            return TRUE;
+        }
     }
     WARN("Not found\n");
     return FALSE;
