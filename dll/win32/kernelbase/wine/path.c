@@ -990,6 +990,11 @@ BOOL WINAPI PathIsUNCW(const WCHAR *path)
 {
     TRACE("%s\n", wine_dbgstr_w(path));
 
+#if defined(__REACTOS__) && (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+    /* Since Vista a \\?\ path is UNC only in its \\?\UNC\ form */
+    if (path && path[0] == '\\' && path[1] == '\\' && path[2] == '?')
+        return path[3] == '\\' && !wcsnicmp(path + 4, L"UNC\\", 4);
+#endif
     return path && (path[0] == '\\') && (path[1] == '\\');
 }
 
@@ -1856,6 +1861,11 @@ BOOL WINAPI PathIsUNCServerW(const WCHAR *path)
     if (!(path && path[0] == '\\' && path[1] == '\\'))
         return FALSE;
 
+#if defined(__REACTOS__) && (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+    /* Since Vista a \\? prefix is not a server name */
+    if (path[2] == '?')
+        return FALSE;
+#endif
     return !wcschr(path + 2, '\\');
 }
 
