@@ -27,6 +27,8 @@ extern RDP_VERSION g_rdp_version;
 extern RD_BOOL g_use_password_as_pin;
 
 static RD_BOOL g_negotiate_rdp_protocol = True;
+/* "enablecredsspsupport" of the .rdp file: offer Network Level Authentication */
+RD_BOOL g_enable_credssp = True;
 
 extern char *g_sc_csp_name;
 extern char *g_sc_reader_name;
@@ -209,16 +211,10 @@ iso_connect(char *server, char *username, char *domain, char *password,
 
 	g_negotiate_rdp_protocol = True;
 
+	/* Like Windows: offer TLS and Network Level Authentication (CredSSP) */
 	neg_proto = PROTOCOL_SSL;
-
-#ifdef WITH_CREDSSP
-	if (!g_use_password_as_pin)
+	if (g_enable_credssp)
 		neg_proto |= PROTOCOL_HYBRID;
-	else if (g_sc_csp_name || g_sc_reader_name || g_sc_card_name || g_sc_container_name)
-		neg_proto |= PROTOCOL_HYBRID;
-	else
-		warning("Disables CredSSP due to missing smartcard information for SSO.\n");
-#endif
 
       retry:
 	*selected_protocol = PROTOCOL_RDP;
@@ -294,7 +290,7 @@ iso_connect(char *server, char *username, char *domain, char *password,
 				goto retry;
 			}
 
-			fprintf(stderr, "Failed to connect, %s.\n", reason);
+			error("Failed to connect, %s.\n", reason);
 			return False;
 		}
 
@@ -323,22 +319,26 @@ iso_connect(char *server, char *username, char *domain, char *password,
 			fprintf(stderr, "SSL not compiled in.\n");
 #endif /* WITH_SSL */
 		}
-#ifdef WITH_CREDSSP
 		else if (data == PROTOCOL_HYBRID)
 		{
-			if (!cssp_connect(server, username, domain, password, s))
+			/* The server authenticates the user before the session starts */
+			if (!password[0] && !ui_get_credentials(server, domain, username, password))
 			{
-				/* failed to connect using cssp, let retry with plain TLS */
 				tcp_disconnect();
-				neg_proto = PROTOCOL_SSL;
-				goto retry;
+				return False;
+			}
+
+			if (!tcp_cssp_connect(server, username, domain, password))
+			{
+				tcp_disconnect();
+				ui_logon_failed(tcp_ssl_status());
+				return False;
 			}
 
 			/* do not use encryption when using TLS */
 			fprintf(stderr, "Connection established using CredSSP.\n");
 			g_encryption = False;
 		}
-#endif
 		else if (data == PROTOCOL_RDP)
 		{
 			fprintf(stderr, "Connection established using plain RDP.\n");
