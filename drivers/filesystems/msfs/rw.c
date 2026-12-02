@@ -47,12 +47,12 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
     /* reading is not permitted on client side */
     if (Fcb->ServerCcb != Ccb)
     {
-        Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
         Irp->IoStatus.Information = 0;
 
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
-        return STATUS_ACCESS_DENIED;
+        return STATUS_INVALID_PARAMETER;
     }
 
     Length = IoStack->Parameters.Read.Length;
@@ -65,13 +65,26 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
     KeAcquireSpinLock(&Fcb->MessageListLock, &oldIrql);
     if (Fcb->MessageCount > 0)
     {
+        /* A message is read whole: a smaller buffer fails and leaves it queued */
+        Message = CONTAINING_RECORD(Fcb->MessageListHead.Flink, MSFS_MESSAGE, MessageListEntry);
+        if (Message->Size > Length)
+        {
+            KeReleaseSpinLock(&Fcb->MessageListLock, oldIrql);
+
+            Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+
         Entry = RemoveHeadList(&Fcb->MessageListHead);
         Fcb->MessageCount--;
         KeReleaseSpinLock(&Fcb->MessageListLock, oldIrql);
 
         /* copy current message into buffer */
         Message = CONTAINING_RECORD(Entry, MSFS_MESSAGE, MessageListEntry);
-        memcpy(Buffer, &Message->Buffer, min(Message->Size,Length));
+        memcpy(Buffer, &Message->Buffer, Message->Size);
         LengthRead = Message->Size;
 
         ExFreePoolWithTag(Message, 'rFsM');
@@ -155,12 +168,12 @@ MsfsWrite(PDEVICE_OBJECT DeviceObject,
     /* writing is not permitted on server side */
     if (Fcb->ServerCcb == Ccb)
     {
-        Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
         Irp->IoStatus.Information = 0;
 
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
-        return STATUS_ACCESS_DENIED;
+        return STATUS_INVALID_PARAMETER;
     }
 
     Length = IoStack->Parameters.Write.Length;
