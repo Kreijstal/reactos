@@ -588,6 +588,10 @@ BOOL WINAPI AdjustWindowRectExForDpi(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, D
 #define MAKE_DPI_CONTEXT(awareness, version, dpi, flags) \
     ((awareness) | ((version) << 4) | ((dpi) << 8) | (flags))
 
+#if (_WIN32_WINNT < 0x0605)
+UINT WINAPI GetDpiForSystem(VOID); /* user32_vista/dpi.c */
+#endif
+
 static ULONG
 DpipContextValue(DPI_AWARENESS_CONTEXT Context)
 {
@@ -715,8 +719,10 @@ BOOL WINAPI SystemParametersInfoForDpi(UINT uiAction, UINT uiParam, PVOID pvPara
             DpipScaleFont(&Ncm->lfMenuFont, dpi, SystemDpi);
             DpipScaleFont(&Ncm->lfStatusFont, dpi, SystemDpi);
             DpipScaleFont(&Ncm->lfMessageFont, dpi, SystemDpi);
+#if (WINVER >= 0x0600)
             if (Ncm->cbSize >= sizeof(*Ncm))
                 Ncm->iPaddedBorderWidth = MulDiv(Ncm->iPaddedBorderWidth, dpi, SystemDpi);
+#endif
             return TRUE;
         }
 
@@ -797,8 +803,10 @@ int WINAPI GetSystemMetricsForDpi(int nIndex, UINT dpi)
                 return 0;
             return GetSystemMetrics(SM_CXDLGFRAME) + Ncm.iBorderWidth;
 
+#if (WINVER >= 0x0600)
         case SM_CXPADDEDBORDER:
             return MulDiv(GetSystemMetrics(nIndex), dpi, GetDpiForSystem());
+#endif
 
         case SM_CYMENU:
             if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(Ncm), &Ncm, 0, dpi))
