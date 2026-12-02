@@ -3417,12 +3417,83 @@ NtSetInformationThread(
             break;
         }
 
+        case ThreadGroupInformation:
+        {
+            GROUP_AFFINITY GroupAffinity;
+
+            if (ThreadInformationLength != sizeof(GROUP_AFFINITY))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                GroupAffinity = *(PGROUP_AFFINITY)ThreadInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            /* There is a single processor group. Unlike ThreadAffinityMask,
+             * a mask with every bit set does not mean "all processors" here. */
+            if (GroupAffinity.Group != 0 ||
+                GroupAffinity.Reserved[0] != 0 ||
+                GroupAffinity.Reserved[1] != 0 ||
+                GroupAffinity.Reserved[2] != 0 ||
+                GroupAffinity.Mask == 0)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ThreadHandle,
+                                               THREAD_SET_INFORMATION,
+                                               PsThreadType,
+                                               PreviousMode,
+                                               (PVOID*)&Thread,
+                                               NULL);
+            if (!NT_SUCCESS(Status))
+                break;
+
+            Process = Thread->ThreadsProcess;
+            if (ExAcquireRundownProtection(&Process->RundownProtect))
+            {
+                KeEnterCriticalRegion();
+                ExAcquirePushLockShared(&Process->ProcessLock);
+
+                if ((GroupAffinity.Mask & Process->Pcb.Affinity) != GroupAffinity.Mask)
+                {
+                    Status = STATUS_INVALID_PARAMETER;
+                }
+                else
+                {
+                    KeSetAffinityThread(&Thread->Tcb, GroupAffinity.Mask);
+                    Status = STATUS_SUCCESS;
+                }
+
+                ExReleasePushLockShared(&Process->ProcessLock);
+                KeLeaveCriticalRegion();
+                ExReleaseRundownProtection(&Process->RundownProtect);
+            }
+            else
+            {
+                Status = STATUS_PROCESS_IS_TERMINATING;
+            }
+
+            ObDereferenceObject(Thread);
+            break;
+        }
+
         case ThreadPriorityBoost:
         {
-            ULONG_PTR DisableBoost;
+            ULONG DisableBoost;
 
-            /* Check buffer length */
-            if (ThreadInformationLength != sizeof(ULONG_PTR))
+            /* Check buffer length: a ULONG, like the query, on every architecture */
+            if (ThreadInformationLength != sizeof(ULONG))
             {
                 Status = STATUS_INFO_LENGTH_MISMATCH;
                 break;
@@ -3432,7 +3503,7 @@ NtSetInformationThread(
             _SEH2_TRY
             {
                 /* Get the priority */
-                DisableBoost = *(PULONG_PTR)ThreadInformation;
+                DisableBoost = *(PULONG)ThreadInformation;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
