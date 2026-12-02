@@ -136,6 +136,13 @@ __asm__(
     __label__ __seh2$$begin_try__;                                                  \
     __label__ __seh2$$end_try__;                                                    \
     /*                                                                              \
+     * rsp of the function body. Filters and __finally blocks run on the stack     \
+     * of the dispatcher, so an exception they raise that an __except of this      \
+     * function handles lands there with their rsp: the __except restores it.      \
+     */                                                                             \
+    void * volatile __seh2$$frame_rsp__;                                            \
+    __asm__ __volatile__ ("mov %%rsp, %0" : "=m" (__seh2$$frame_rsp__));            \
+    /*                                                                              \
      * We close the current SEH block for this function and install our own.        \
      * At this point GCC emitted its prologue, and if it saves more                 \
      * registers, the relevant instruction will be valid for our scope as well.     \
@@ -194,7 +201,8 @@ __seh2$$end_try__:(void)0;                                                      
         {                                                                                       \
             __seh2$$abnormal_termination__ = 0                                                  \
         };                                                                                      \
-        __seh2$$begin_except__:
+        __seh2$$begin_except__:                                                                 \
+        __asm__ __volatile__ ("mov %0, %%rsp" : : "m" (__seh2$$frame_rsp__) : "memory");
 
 #define _SEH2_FINALLY                                                                       \
 __seh2$$leave_scope__: __MINGW_ATTRIB_UNUSED;                                               \
