@@ -140,7 +140,8 @@ NtGetCurrentProcessorNumberEx(
 {
     _SEH2_TRY
     {
-        ProbeForWrite(ProcessorNumber, sizeof(PROCESSOR_NUMBER), __alignof(PROCESSOR_NUMBER));
+        /* Like Windows, no alignment requirement: a bad pointer is an access violation */
+        ProbeForWrite(ProcessorNumber, sizeof(PROCESSOR_NUMBER), sizeof(UCHAR));
         ProcessorNumber->Group = 0; // TODO: Support processor groups
         ProcessorNumber->Number = (UCHAR)KeGetCurrentProcessorNumber();
         ProcessorNumber->Reserved = 0;
