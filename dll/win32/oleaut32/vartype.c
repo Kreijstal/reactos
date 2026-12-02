@@ -6572,6 +6572,20 @@ static HRESULT VARIANT_BstrFromReal(DOUBLE dblIn, LCID lcid, ULONG dwFlags,
 #endif
           while (len > 0 && (buff[len-1] == '0')) len--;
       }
+#ifdef __REACTOS__
+      else
+      {
+          /* msvcrt writes at least three exponent digits, Windows' oleaut32
+           * (like the UCRT Wine uses) two: 1E+08, not 1E+008 */
+          WCHAR *digits = e + 2;
+
+          if (wcslen(digits) == 3 && digits[0] == '0')
+          {
+              memmove(digits, digits + 1, 3 * sizeof(WCHAR));
+              len--;
+          }
+      }
+#endif
   }
   buff[len] = 0;
 #ifndef __REACTOS__
