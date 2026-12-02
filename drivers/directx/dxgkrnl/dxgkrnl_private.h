@@ -505,9 +505,10 @@ struct _DXGKRNL_ADAPTER
     PCM_RESOURCE_LIST           TranslatedResources;    /* translated (system) */
 
     /*
-     * DXGK_DEVICE_INFO.DeviceRegistryPath: the adapter's driver key,
-     * NUL-terminated (miniports copy it as a C string).  Built on the first
-     * DxgkCbGetDeviceInformation, freed in DxgkAdapterRemove.
+     * DXGK_DEVICE_INFO.DeviceRegistryPath: the adapter's display settings
+     * key Control\Video\{VideoID}\0000, NUL-terminated (miniports copy it
+     * as a C string).  Built by DxgkCreateDisplaySettingsKey, freed in
+     * DxgkAdapterRemove.
      */
     UNICODE_STRING              DeviceRegistryPath;
 
@@ -1793,6 +1794,10 @@ DxgkCheckVidPnExclusiveOwnership(
 /* ========================================================================
  * Function prototypes — display.c  (WDDM ↔ win32ss display bridge)
  * ====================================================================== */
+
+NTSTATUS
+DxgkCreateDisplaySettingsKey(
+    _In_ PDXGKRNL_ADAPTER Adapter);
 
 /*
  * DxgkDisplayRegister
