@@ -719,8 +719,6 @@ SetThreadAffinityMask(IN HANDLE hThread,
     return ThreadBasic.AffinityMask;
 }
 
-#define THEONLYGROUP 0 // Fake support for a single group
-
 /*
  * @implemented
  */
@@ -730,22 +728,23 @@ GetThreadGroupAffinity(IN HANDLE hThread,
                        OUT PGROUP_AFFINITY GroupAffinity)
 {
     NTSTATUS Status;
-    THREAD_BASIC_INFORMATION ThreadBasic;
 
-    STUB; // FIXME: Real group support
+    if (!GroupAffinity)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     Status = NtQueryInformationThread(hThread,
-                                      ThreadBasicInformation,
-                                      &ThreadBasic,
-                                      sizeof(ThreadBasic),
+                                      ThreadGroupInformation,
+                                      GroupAffinity,
+                                      sizeof(*GroupAffinity),
                                       NULL);
     if (!NT_SUCCESS(Status))
     {
         BaseSetLastNTError(Status);
         return FALSE;
     }
-    ZeroMemory(GroupAffinity, sizeof(*GroupAffinity)); // For Reserved
-    GroupAffinity->Mask = ThreadBasic.AffinityMask;
-    GroupAffinity->Group = THEONLYGROUP;
     return TRUE;
 }
 
@@ -758,23 +757,37 @@ SetThreadGroupAffinity(IN HANDLE hThread,
                        IN const GROUP_AFFINITY *GroupAffinity,
                        OUT OPTIONAL PGROUP_AFFINITY PreviousGroupAffinity)
 {
-    DWORD_PTR OldMask;
+    NTSTATUS Status;
+    GROUP_AFFINITY Previous;
 
-    STUB; // FIXME: Real group support
-    if (!GroupAffinity || GroupAffinity->Group != THEONLYGROUP)
+    if (PreviousGroupAffinity)
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
+        Status = NtQueryInformationThread(hThread,
+                                          ThreadGroupInformation,
+                                          &Previous,
+                                          sizeof(Previous),
+                                          NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            BaseSetLastNTError(Status);
+            return FALSE;
+        }
+    }
+
+    /* The kernel validates and captures the structure (NULL -> ERROR_NOACCESS) */
+    Status = NtSetInformationThread(hThread,
+                                    ThreadGroupInformation,
+                                    (PVOID)GroupAffinity,
+                                    sizeof(*GroupAffinity));
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
         return FALSE;
     }
 
-    OldMask = SetThreadAffinityMask(hThread, GroupAffinity->Mask);
-    if (OldMask && PreviousGroupAffinity)
-    {
-        ZeroMemory(PreviousGroupAffinity, sizeof(*PreviousGroupAffinity)); // For Reserved
-        PreviousGroupAffinity->Mask = OldMask;
-        PreviousGroupAffinity->Group = THEONLYGROUP;
-    }
-    return OldMask != 0;
+    if (PreviousGroupAffinity)
+        *PreviousGroupAffinity = Previous;
+    return TRUE;
 }
 
 /*
