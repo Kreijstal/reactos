@@ -4,11 +4,14 @@
  * PURPOSE:     Test the options the TCP/IP helper keeps: how large they are,
  *              that getsockopt() answers the IPPROTO_IP ones, and that a
  *              socket WSADuplicateSocket() makes has them; the options and
- *              levels it does not have; and what IP_HDRINCL and
- *              IP_DONTFRAGMENT do to what is sent and received
+ *              levels it does not have, keep-alive among them on a socket
+ *              that is not a stream socket; what IP_HDRINCL and
+ *              IP_DONTFRAGMENT do to what is sent and received; and what a
+ *              raw socket of a protocol without a transport receives
  */
 
 #include "ws2_32.h"
+#include <mstcpip.h>
 
 /* A listener on the loopback, and the address it listens on */
 static
@@ -685,6 +688,119 @@ TestHeaderIncludeData(void)
     closesocket(Receiver);
 }
 
+/* A raw socket receives the datagrams of the protocol it was opened for,
+ * whichever that is (TCP/IP raw sockets in the Windows docs): one the stack
+ * has no transport of its own for goes to it, and not to a raw socket of
+ * another protocol */
+#define RAW_DATA "raw protocol"
+static
+VOID
+TestRawProtocol(
+    _In_ int Protocol)
+{
+    SOCKET Sender, Receiver, Other;
+    struct sockaddr_in Address;
+    UCHAR Buffer[256];
+    DWORD Timeout = 3000;
+    int Length, Result;
+
+    Receiver = socket(AF_INET, SOCK_RAW, Protocol);
+    if (Receiver == INVALID_SOCKET)
+    {
+        /* Whoever may open a raw socket may open one of any protocol */
+        Result = WSAGetLastError();
+        Other = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+        if (Other == INVALID_SOCKET)
+        {
+            skip("No raw socket: %d\n", WSAGetLastError());
+            return;
+        }
+        ok(FALSE, "socket of protocol %d failed with %d\n", Protocol, Result);
+        closesocket(Other);
+        return;
+    }
+    Other = socket(AF_INET, SOCK_RAW, Protocol - 1);
+    ok(Other != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+    Sender = socket(AF_INET, SOCK_RAW, Protocol);
+    ok(Sender != INVALID_SOCKET, "socket failed with %d\n", WSAGetLastError());
+
+    ZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Result = bind(Receiver, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 0, "bind failed with %d\n", WSAGetLastError());
+    Result = bind(Other, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 0, "bind failed with %d\n", WSAGetLastError());
+    Result = setsockopt(Receiver, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
+    ok(Result == 0, "setsockopt(SO_RCVTIMEO) failed with %d\n", WSAGetLastError());
+    Timeout = 500;
+    Result = setsockopt(Other, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
+    ok(Result == 0, "setsockopt(SO_RCVTIMEO) failed with %d\n", WSAGetLastError());
+
+    Result = sendto(Sender, RAW_DATA, sizeof(RAW_DATA), 0, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == sizeof(RAW_DATA), "Protocol %d: sendto returned %d, error %d\n", Protocol, Result, WSAGetLastError());
+
+    /* With the IP header */
+    Length = recv(Receiver, (char *)Buffer, sizeof(Buffer), 0);
+    ok(Length == 20 + (int)sizeof(RAW_DATA), "Protocol %d: recv returned %d, error %d\n",
+       Protocol, Length, WSAGetLastError());
+    if (Length == 20 + (int)sizeof(RAW_DATA))
+    {
+        ok(Buffer[0] == 0x45 && Buffer[9] == Protocol, "Protocol %d: IP header %02x, protocol %u\n",
+           Protocol, Buffer[0], Buffer[9]);
+        ok(!memcmp(&Buffer[20], RAW_DATA, sizeof(RAW_DATA)), "Protocol %d: wrong data\n", Protocol);
+    }
+
+    Length = recv(Other, (char *)Buffer, sizeof(Buffer), 0);
+    ok(Length == SOCKET_ERROR && WSAGetLastError() == WSAETIMEDOUT,
+       "Protocol %d: the socket of protocol %d received %d, error %d\n",
+       Protocol, Protocol - 1, Length, WSAGetLastError());
+
+    closesocket(Sender);
+    closesocket(Other);
+    closesocket(Receiver);
+}
+
+/* Keep-alive is a connection's (SO_KEEPALIVE and SIO_KEEPALIVE_VALS in the
+ * Windows docs): a socket of another type than a stream socket answers
+ * WSAENOPROTOOPT, a raw socket of protocol IPPROTO_TCP too */
+static
+VOID
+TestKeepAliveType(
+    _In_ int Type,
+    _In_ int Protocol)
+{
+    struct tcp_keepalive KeepAlive = { 1, 60000, 1000 };
+    SOCKET Socket;
+    DWORD Value, Bytes;
+    int Length, Result;
+
+    Socket = socket(AF_INET, Type, Protocol);
+    if (Socket == INVALID_SOCKET)
+    {
+        skip("socket(%d, %d) failed with %d\n", Type, Protocol, WSAGetLastError());
+        return;
+    }
+
+    Result = SetOption(Socket, SOL_SOCKET, SO_KEEPALIVE, 1, sizeof(DWORD));
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+       "Type %d protocol %d: setsockopt(SO_KEEPALIVE) returned %d, error %d\n",
+       Type, Protocol, Result, WSAGetLastError());
+
+    Length = sizeof(Value);
+    Result = GetOption(Socket, SOL_SOCKET, SO_KEEPALIVE, &Value, &Length);
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+       "Type %d protocol %d: getsockopt(SO_KEEPALIVE) returned %d, error %d\n",
+       Type, Protocol, Result, WSAGetLastError());
+
+    Result = WSAIoctl(Socket, SIO_KEEPALIVE_VALS, &KeepAlive, sizeof(KeepAlive), NULL, 0, &Bytes, NULL, NULL);
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT,
+       "Type %d protocol %d: SIO_KEEPALIVE_VALS returned %d, error %d\n",
+       Type, Protocol, Result, WSAGetLastError());
+
+    closesocket(Socket);
+}
+
 /* A datagram that may not be fragmented and does not fit the MTU of the
  * interface it goes out of is not sent: WSAEMSGSIZE.  No Ethernet MTU is as
  * large as Data. */
@@ -819,6 +935,10 @@ START_TEST(sockopt)
     TestTcpLevel(SOCK_DGRAM, IPPROTO_UDP);
     TestTcpLevel(SOCK_RAW, IPPROTO_RAW);
     TestMulticast();
+    TestRawProtocol(253);
+    TestKeepAliveType(SOCK_DGRAM, IPPROTO_UDP);
+    TestKeepAliveType(SOCK_RAW, IPPROTO_TCP);
+    TestKeepAliveType(SOCK_RAW, IPPROTO_ICMP);
     TestDontFragmentSize();
     TestDuplicateUnbound(FALSE);
     TestDuplicateUnbound(TRUE);
