@@ -152,7 +152,8 @@ NICInterruptRecognized (
 VOID
 NTAPI
 NICAcknowledgeInterrupts (
-    IN PRTL_ADAPTER Adapter
+    IN PRTL_ADAPTER Adapter,
+    IN USHORT Status
     );
 
 VOID

@@ -165,10 +165,11 @@ NICInterruptRecognized (
 VOID
 NTAPI
 NICAcknowledgeInterrupts (
-    IN PRTL_ADAPTER Adapter
+    IN PRTL_ADAPTER Adapter,
+    IN USHORT Status
     )
 {
-    NdisRawWritePortUshort(Adapter->IoBase + R_IS, Adapter->InterruptPending);
+    NdisRawWritePortUshort(Adapter->IoBase + R_IS, Status);
 }
 
 VOID
