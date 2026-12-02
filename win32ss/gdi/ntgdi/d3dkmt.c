@@ -1913,3 +1913,17 @@ NtGdiDdDDIShareObjects(_In_ UINT cObjects,
 
     return STATUS_NOT_IMPLEMENTED;
 }
+
+static NTSTATUS
+D3dkmtDdiWaitForSynchronizationObjectFromGpu(_In_ const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU* unnamedParam1)
+{
+    RETURN_STATUS_IF_NULL(unnamedParam1);
+    D3DKMT_REQUIRE_HANDLE(unnamedParam1->hContext);
+    D3DKMT_REQUIRE_SYNC_COUNT(unnamedParam1->ObjectCount,
+                              D3DDDI_MAX_OBJECT_WAITED_ON);
+    if (unnamedParam1->ObjectHandleArray == NULL)
+        return STATUS_INVALID_PARAMETER;
+    D3DKMT_CALL_CALLBACK(RxgkIntPfnWaitForSynchronizationObjectFromGpu, unnamedParam1);
+}
+
+D3DKMT_CAPTURED_ENTRY(WaitForSynchronizationObjectFromGpu, const struct _D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU)
