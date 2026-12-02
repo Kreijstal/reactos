@@ -961,6 +961,9 @@ NSP_LookupServiceNextW(_In_ PWSHANDLEINTERN data,
         }
     }
 
+    /* The blob is the whole hostent / servent, aliases included, as
+     * gethostbyname and getservbyname return it: LUP_RETURN_ALIASES only
+     * concerns the alias query sets, not the blob */
     if ((LUP_RETURN_BLOB & data->dwControlFlags) != 0)
     {
         if (data->CallID == NSP_CALLID_HOSTBYNAME)
@@ -968,7 +971,7 @@ NSP_LookupServiceNextW(_In_ PWSHANDLEINTERN data,
             /* Write data for PBLOB (hostent) */
             if (!mswBufferAppendBlob_Hostent(&buf,
                                              lpRes,
-                                             (LUP_RETURN_ALIASES & data->dwControlFlags) != 0 ? hostinfo.servaliasesA : NULL,
+                                             hostinfo.servaliasesA,
                                              ServiceInstanceNameA,
                                              hostinfo.addr4))
             {
@@ -983,7 +986,7 @@ NSP_LookupServiceNextW(_In_ PWSHANDLEINTERN data,
             if (!mswBufferAppendBlob_Servent(&buf,
                                              lpRes,
                                              ServiceInstanceNameA,/* ServiceName */
-                                             (LUP_RETURN_ALIASES & data->dwControlFlags) != 0 ? hostinfo.servaliasesA : NULL,
+                                             hostinfo.servaliasesA,
                                              ServiceProtocolNameA,
                                              hostinfo.servport))
             {
