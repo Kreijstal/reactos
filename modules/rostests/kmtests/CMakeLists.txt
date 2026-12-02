@@ -160,6 +160,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_mm/MmFaultHighIrql.c
     ntos_mm/MmFaultPreempt.c
     ntos_mm/MmMdl.c
+    ntos_mm/MmPagedPool.c
     ntos_mm/MmReservedMapping.c
     ntos_mm/MmSection.c
     ntos_mm/MmSystemViewUnmap.c
