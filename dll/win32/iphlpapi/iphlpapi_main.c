@@ -4029,14 +4029,16 @@ DWORD WINAPI GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
     if (Row->Family == AF_INET6)
         return ERROR_NOT_FOUND;
 
+    /* An unknown LUID is ERROR_NOT_FOUND (Wine's tests), an unknown index
+     * ERROR_FILE_NOT_FOUND (Windows 8.1) */
     ret = resolveInterfaceIndex(&Row->InterfaceLuid, Row->InterfaceIndex, &Index);
     if (ret != NO_ERROR)
-        return ERROR_NOT_FOUND;
+        return Row->InterfaceLuid.Value ? ERROR_NOT_FOUND : ERROR_FILE_NOT_FOUND;
 
     IfRow.dwIndex = Index;
     ret = GetIfEntry(&IfRow);
     if (ret != NO_ERROR)
-        return ERROR_NOT_FOUND;
+        return Row->InterfaceLuid.Value ? ERROR_NOT_FOUND : ERROR_FILE_NOT_FOUND;
 
     ZeroMemory(Row, sizeof(*Row));
     Row->Family = AF_INET;
@@ -4054,7 +4056,12 @@ DWORD WINAPI GetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
     Row->ZoneIndices[ScopeLevelInterface] = Index;
     Row->ZoneIndices[ScopeLevelLink] = Index;
     Row->Metric = 0;
-    Row->NlMtu = IfRow.dwMtu;
+    /* As Windows reports them (Wine's tests, Windows 8.1): a site prefix
+     * length of 64 for IPv4 too, and no MTU for the loopback interface */
+    Row->SitePrefixLength = 64;
+    Row->MinRouterAdvertisementInterval = 200;
+    Row->MaxRouterAdvertisementInterval = 600;
+    Row->NlMtu = (IfRow.dwType == MIB_IF_TYPE_LOOPBACK) ? (ULONG)-1 : IfRow.dwMtu;
     Row->Connected = (IfRow.dwOperStatus >= MIB_IF_OPER_STATUS_CONNECTED);
     Row->SupportsNeighborDiscovery = (IfRow.dwPhysAddrLen != 0);
     return NO_ERROR;
@@ -4075,6 +4082,11 @@ DWORD WINAPI SetIpInterfaceEntry(PMIB_IPINTERFACE_ROW Row)
     TRACE("Row %p\n", Row);
 
     if (!Row)
+        return ERROR_INVALID_PARAMETER;
+
+    /* IPv4 has no site prefix: the 64 GetIpInterfaceEntry reports must be
+     * cleared to write the row back (Windows 8.1) */
+    if (Row->Family == AF_INET && Row->SitePrefixLength != 0)
         return ERROR_INVALID_PARAMETER;
 
     Current.Family = Row->Family;
