@@ -248,10 +248,16 @@ Test_Tree(void)
     ok(HAS(Attr(L"tree\\sub\\b.txt"), FILE_ATTRIBUTE_HIDDEN), "/S: b.txt 0x%lx\n", Attr(L"tree\\sub\\b.txt"));
     ok(LACKS(Attr(L"tree\\sub"), FILE_ATTRIBUTE_HIDDEN), "/S without /D changed sub: 0x%lx\n", Attr(L"tree\\sub"));
 
-    /* /S /D: the directories as well */
+    /* /S /D: the directories as well.  The files are hidden now, and a
+     * hidden file is left as it is by a command that does not set or clear
+     * H (verified on Windows 8.1: "Not resetting hidden file - ...") */
     ok_attrib(L"+R /S /D tree\\*");
     ok(HAS(Attr(L"tree\\sub"), FILE_ATTRIBUTE_READONLY), "/S /D: sub 0x%lx\n", Attr(L"tree\\sub"));
-    ok(HAS(Attr(L"tree\\sub\\b.txt"), FILE_ATTRIBUTE_READONLY), "/S /D: b.txt 0x%lx\n", Attr(L"tree\\sub\\b.txt"));
+    ok(LACKS(Attr(L"tree\\sub\\b.txt"), FILE_ATTRIBUTE_READONLY), "/S /D: b.txt 0x%lx\n", Attr(L"tree\\sub\\b.txt"));
+    ok(strstr(s_Output, "Not resetting hidden file") != NULL, "/S /D: %s\n", s_Output);
+
+    ok_attrib(L"+R +H /S /D tree\\*");
+    ok(HAS(Attr(L"tree\\sub\\b.txt"), FILE_ATTRIBUTE_READONLY), "+R +H /S /D: b.txt 0x%lx\n", Attr(L"tree\\sub\\b.txt"));
 
     ok_attrib(L"-R -H /S /D tree\\*");
     ok(LACKS(Attr(L"tree\\sub"), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN), "sub 0x%lx\n", Attr(L"tree\\sub"));

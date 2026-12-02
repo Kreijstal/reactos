@@ -24,5 +24,7 @@ ATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] file ...\n\
 Πληκτρολογήστε ATTRIB χωρίς παράμετρο, για να εμφανιστούν τα χαρακτηριστικά όλων των αρχείων.\n"
     STRING_CONSOLE_ERROR "Άγνωστο σφάλμα: %d\n"
     STRING_FILE_NOT_FOUND "File not found - '%s'\n"
+    STRING_NOT_RESETTING_HIDDEN "Not resetting hidden file - %s\n"
+    STRING_NOT_RESETTING_SYSTEM "Not resetting system file - %s\n"
     STRING_ERROR_INVALID_PARAM_FORMAT "Μη έγκυρο φορμά παραμέτρου - %s\n"
 END
