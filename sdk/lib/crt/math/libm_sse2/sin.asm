@@ -324,6 +324,11 @@ ALIGN 16
 Lsin_sse2_absx_lt_piby4:
 ;          sin = sin_piby4(x, 0.0);
 
+; sin x ~= x for |x| < 2^-27, as on the FMA3 path: this also keeps the sign
+; of -0.0, which the polynomial below would lose
+    cmp     r10, L_two_to_neg_27
+    jb      Lsin_sse2_cleanup
+
 ;  x2 = r * r;
     movapd  xmm2, xmm0
     mulsd   xmm2, xmm0                                ; x2
@@ -357,7 +362,7 @@ ALIGN 16
 Lsin_reduce_precise:
 ;   Reduce x into range [-pi/4, pih/4]
     cmp     r10,L__inf_mask_64
-    jae     Lsin_x_naninf
+    jae     Lsin_sse2_x_naninf
     mov     QWORD PTR p_temp[rsp], r11
     call    __remainder_piby2_forAsm
     mov     r11, QWORD PTR p_temp[rsp]
@@ -371,6 +376,10 @@ Lsin_reduce_precise:
 
 
 ALIGN 16
+Lsin_sse2_x_naninf:
+; xmm0 holds |x| here: pass x itself, so a NaN keeps its sign
+    movd    xmm0, rdx
+
 Lsin_x_naninf:
     call    fname_special
     StackDeallocate stack_size
