@@ -19,8 +19,10 @@
 */
 
 #include "precomp.h"
+#include <winnls.h>
 
 #include "uimain.h"
+#include <wincred.h>
 
 extern char g_username[];
 extern char g_hostname[];
@@ -35,6 +37,7 @@ extern int g_tcp_sck;
 extern int g_server_depth;
 extern int g_tcp_port_rdp; /* in tcp.c */
 extern int pal_entries[];
+extern RD_BOOL g_enable_credssp; /* in iso.c */
 
 static HWND g_Wnd = 0;
 static HINSTANCE g_Instance = 0;
@@ -110,11 +113,14 @@ check_sck(void)
     FD_SET((unsigned int)g_tcp_sck, &rfds);
     ZeroMemory(&tm, sizeof(tm));
     count = select(g_tcp_sck + 1, &rfds, 0, 0, &tm);
-    if (count > 0)
+    /* TLS records already taken off the socket do not make it readable */
+    if (count > 0 || tcp_tls_pending())
     {
       if (ui_read_wire())
       {
         rv = 1;
+        if (tcp_tls_pending())
+          PostMessage(g_Wnd, WM_APP + 1, 0, 0);
       }
       else
       {
@@ -140,6 +146,64 @@ mi_error(char * msg)
   str_to_uni(ltitle, "Error");
   MessageBox(g_Wnd, lmsg, ltitle, MB_OK);
 #endif /* WITH_DEBUG */
+}
+
+/*****************************************************************************/
+/* Network Level Authentication needs the password before the session exists:
+   ask for it the way Windows does, through CredUI */
+RD_BOOL
+ui_get_credentials(char *server, char *domain, char *username, char *password)
+{
+  CREDUI_INFOW info;
+  WCHAR target[300];
+  WCHAR user[CREDUI_MAX_USERNAME_LENGTH + 1];
+  WCHAR pass[CREDUI_MAX_PASSWORD_LENGTH + 1];
+  WCHAR name[CREDUI_MAX_USERNAME_LENGTH + 1];
+  WCHAR dom[CREDUI_MAX_DOMAIN_TARGET_LENGTH + 1];
+  BOOL save = FALSE;
+  DWORD err;
+
+  _snwprintf(target, ARRAYSIZE(target), L"TERMSRV/%hs", server);
+  target[ARRAYSIZE(target) - 1] = 0;
+  if (domain[0])
+    _snwprintf(user, ARRAYSIZE(user), L"%hs\\%hs", domain, username);
+  else
+    _snwprintf(user, ARRAYSIZE(user), L"%hs", username);
+  user[ARRAYSIZE(user) - 1] = 0;
+  pass[0] = 0;
+
+  ZeroMemory(&info, sizeof(info));
+  info.cbSize = sizeof(info);
+  info.hwndParent = g_Wnd;
+
+  err = CredUIPromptForCredentialsW(&info, target, NULL, 0,
+                                    user, ARRAYSIZE(user), pass, ARRAYSIZE(pass), &save,
+                                    CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_DO_NOT_PERSIST |
+                                    CREDUI_FLAGS_ALWAYS_SHOW_UI);
+  if (err != NO_ERROR)
+  {
+    SecureZeroMemory(pass, sizeof(pass));
+    return False;
+  }
+
+  if (CredUIParseUserNameW(user, name, ARRAYSIZE(name), dom, ARRAYSIZE(dom)) != NO_ERROR)
+  {
+    wcscpy(name, user);
+    dom[0] = 0;
+  }
+
+  WideCharToMultiByte(CP_ACP, 0, name, -1, username, 256, NULL, NULL);
+  WideCharToMultiByte(CP_ACP, 0, dom, -1, domain, 256, NULL, NULL);
+  WideCharToMultiByte(CP_ACP, 0, pass, -1, password, 256, NULL, NULL);
+  SecureZeroMemory(pass, sizeof(pass));
+  return True;
+}
+
+/*****************************************************************************/
+void
+ui_logon_failed(long status)
+{
+  error("The logon attempt failed (0x%08lx).\n", status);
 }
 
 /*****************************************************************************/
@@ -1140,6 +1204,7 @@ wWinMain(HINSTANCE hInstance,
                     else
                         strcpy(g_hostname, tcp_get_address());
                     g_server_depth = GetIntegerFromSettings(pRdpSettings, L"session bpp");
+                    g_enable_credssp = (GetIntegerFromSettings(pRdpSettings, L"enablecredsspsupport") != 0);
                     g_screen_width = GetSystemMetrics(SM_CXSCREEN);
                     g_screen_height = GetSystemMetrics(SM_CYSCREEN);
                     g_width = GetIntegerFromSettings(pRdpSettings, L"desktopwidth");

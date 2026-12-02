@@ -27,7 +27,7 @@
 
 #define MAXKEY 256
 #define MAXVALUE 256
-#define NUM_SETTINGS 6
+#define NUM_SETTINGS 7
 extern LPWSTR lpSettings[];
 
 typedef struct _SETTINGS

@@ -20,9 +20,12 @@
 */
 
 #include "precomp.h"
+#include <winnls.h>
 #ifdef WITH_SSL
-#include <sspi.h>
+#define SECURITY_WIN32
+#include <security.h>
 #include <schannel.h>
+#include <credssp.h>
 #endif
 
 #ifdef _WIN32
@@ -68,6 +71,7 @@ static RD_BOOL have_compat_cred_handle = False;
 static SecHandle cred_handle, compat_cred_handle;
 static netconn_t g_ssl1;
 static netconn_t *g_ssl = NULL;
+static SECURITY_STATUS g_ssl_status = SEC_E_OK;
 #endif /* WITH_SSL */
 static int g_sock;
 static struct stream g_in;
@@ -149,17 +153,18 @@ DWORD read_ssl_chunk(void *buf, SIZE_T buf_size, BOOL blocking, SIZE_T *ret_size
 
 	if (g_ssl->extra_len)
 	{
+		/* Records already received come first: the socket may have nothing more
+		   to give until we answer them */
 		memcpy(g_ssl->ssl_buf, g_ssl->extra_buf, g_ssl->extra_len);
 		buf_len = g_ssl->extra_len;
 		g_ssl->extra_len = 0;
 		xfree(g_ssl->extra_buf);
 		g_ssl->extra_buf = NULL;
 	}
-
-	size = recv(g_sock, g_ssl->ssl_buf+buf_len, ssl_buf_size-buf_len, 0);
-	if (size < 0)
+	else
 	{
-		if (!buf_len)
+		size = recv(g_sock, g_ssl->ssl_buf, ssl_buf_size, 0);
+		if (size < 0)
 		{
 			if (size == -1 && TCP_BLOCKS)
 			{
@@ -168,10 +173,7 @@ DWORD read_ssl_chunk(void *buf, SIZE_T buf_size, BOOL blocking, SIZE_T *ret_size
 			error("recv failed: %d (%s)\n", size, TCP_STRERROR);
 			return -1;//ERROR_INTERNET_CONNECTION_ABORTED;
 		}
-	}
-	else
-	{
-		buf_len += size;
+		buf_len = size;
 	}
 
 	if (!buf_len)
@@ -402,7 +404,6 @@ tcp_recv(STREAM s, uint32 length)
 				memcpy(s->end, g_ssl->peek_msg, size);
 				g_ssl->peek_len -= size;
 				g_ssl->peek_msg += size;
-				s->end += size;
 
 				if (!g_ssl->peek_len)
 				{
@@ -410,7 +411,10 @@ tcp_recv(STREAM s, uint32 length)
 					g_ssl->peek_msg_mem = g_ssl->peek_msg = NULL;
 				}
 
-				return s;
+				/* The rest of the request may be in the next record */
+				s->end += size;
+				length -= size;
+				continue;
 			}
 
 			do
@@ -435,6 +439,11 @@ tcp_recv(STREAM s, uint32 length)
 				}
 			}
 			while (!size && !eof);
+			if (!size && eof)
+			{
+				error("Connection closed\n");
+				return NULL;
+			}
 			rcvd = size;
 		}
 		else
@@ -508,12 +517,15 @@ ensure_cred_handle(void)
 	return True;
 }
 
-DWORD
-ssl_handshake(RD_BOOL compat_mode)
+/*
+ * Runs InitializeSecurityContext against the server until the context is
+ * complete. Schannel and CredSSP both put their records straight on the wire.
+ */
+static DWORD
+sspi_handshake(SecHandle *cred, WCHAR *target)
 {
 	SecBuffer out_buf = {0, SECBUFFER_TOKEN, NULL}, in_bufs[2] = {{0, SECBUFFER_TOKEN}, {0, SECBUFFER_EMPTY}};
 	SecBufferDesc out_desc = {SECBUFFER_VERSION, 1, &out_buf}, in_desc = {SECBUFFER_VERSION, 2, in_bufs};
-	SecHandle *cred = &cred_handle;
 	BYTE *read_buf;
 	SIZE_T read_buf_size = 2048;
 	ULONG attrs = 0;
@@ -525,51 +537,42 @@ ssl_handshake(RD_BOOL compat_mode)
 	const DWORD isc_req_flags = ISC_REQ_ALLOCATE_MEMORY|ISC_REQ_USE_SESSION_KEY|ISC_REQ_CONFIDENTIALITY
 		|ISC_REQ_SEQUENCE_DETECT|ISC_REQ_REPLAY_DETECT|ISC_REQ_MANUAL_CRED_VALIDATION;
 
-	if (!ensure_cred_handle())
-		return -1;
-
-	if (compat_mode) {
-		if (!have_compat_cred_handle)
-			return -1;
-		cred = &compat_cred_handle;
-	}
-
 	read_buf = xmalloc(read_buf_size);
 	if (!read_buf)
 		return ERROR_OUTOFMEMORY;
 
-	if (!g_ssl_server)
-		return -1;
-
-	status = InitializeSecurityContextA(cred, NULL, g_ssl_server, isc_req_flags, 0, 0, NULL, 0,
+	SecInvalidateHandle(&ctx);
+	status = InitializeSecurityContextW(cred, NULL, target, isc_req_flags, 0, 0, NULL, 0,
 			&ctx, &out_desc, &attrs, NULL);
 
-	//assert(status != SEC_E_OK);
-
-	while (status == SEC_I_CONTINUE_NEEDED || status == SEC_E_INCOMPLETE_MESSAGE)
+	for (;;)
 	{
 		if (out_buf.cbBuffer)
 		{
-			//assert(status == SEC_I_CONTINUE_NEEDED);
-
 			size = send(g_sock, out_buf.pvBuffer, out_buf.cbBuffer, 0);
 			if (size != out_buf.cbBuffer)
 			{
 				error("send failed: %d (%s)\n", size, TCP_STRERROR);
-				status = -1;
-				break;
+				res = -1;
 			}
 
 			FreeContextBuffer(out_buf.pvBuffer);
 			out_buf.pvBuffer = NULL;
 			out_buf.cbBuffer = 0;
+			if (res != ERROR_SUCCESS)
+				break;
 		}
+
+		if (status != SEC_I_CONTINUE_NEEDED && status != SEC_E_INCOMPLETE_MESSAGE)
+			break;
 
 		if (status == SEC_I_CONTINUE_NEEDED)
 		{
-			//assert(in_bufs[1].cbBuffer < read_buf_size);
-
-			memmove(read_buf, (BYTE*)in_bufs[0].pvBuffer+in_bufs[0].cbBuffer-in_bufs[1].cbBuffer, in_bufs[1].cbBuffer);
+			/* Keep what belongs to the next record */
+			if (in_bufs[1].BufferType == SECBUFFER_EXTRA)
+				memmove(read_buf, read_buf + in_bufs[0].cbBuffer - in_bufs[1].cbBuffer, in_bufs[1].cbBuffer);
+			else
+				in_bufs[1].cbBuffer = 0;
 			in_bufs[0].cbBuffer = in_bufs[1].cbBuffer;
 
 			in_bufs[1].BufferType = SECBUFFER_EMPTY;
@@ -577,19 +580,16 @@ ssl_handshake(RD_BOOL compat_mode)
 			in_bufs[1].pvBuffer = NULL;
 		}
 
-		//assert(in_bufs[0].BufferType == SECBUFFER_TOKEN);
-		//assert(in_bufs[1].BufferType == SECBUFFER_EMPTY);
-
 		if (in_bufs[0].cbBuffer + 1024 > read_buf_size)
 		{
 			BYTE *new_read_buf = xrealloc(read_buf, read_buf_size + 1024);
 			if (!new_read_buf)
 			{
-				status = E_OUTOFMEMORY;
+				status = SEC_E_INSUFFICIENT_MEMORY;
 				break;
 			}
 
-			in_bufs[0].pvBuffer = read_buf = new_read_buf;
+			read_buf = new_read_buf;
 			read_buf_size += 1024;
 		}
 
@@ -603,47 +603,150 @@ ssl_handshake(RD_BOOL compat_mode)
 
 		in_bufs[0].cbBuffer += size;
 		in_bufs[0].pvBuffer = read_buf;
-		status = InitializeSecurityContextA(cred, &ctx, g_ssl_server,  isc_req_flags, 0, 0, &in_desc,
+		in_bufs[0].BufferType = SECBUFFER_TOKEN;
+		status = InitializeSecurityContextW(cred, &ctx, target, isc_req_flags, 0, 0, &in_desc,
 				0, NULL, &out_desc, &attrs, NULL);
-
-		if (status == SEC_E_OK) {
-			if (SecIsValidHandle(&g_ssl->ssl_ctx))
-				DeleteSecurityContext(&g_ssl->ssl_ctx);
-			g_ssl->ssl_ctx = ctx;
-
-			if (in_bufs[1].BufferType == SECBUFFER_EXTRA)
-			{
-				//FIXME("SECBUFFER_EXTRA not supported\n");
-			}
-
-			status = QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &g_ssl->ssl_sizes);
-			if (status != SEC_E_OK)
-			{
-				//error("Can't determine ssl buffer sizes: %ld\n", status);
-				break;
-			}
-
-			g_ssl->ssl_buf = xmalloc(g_ssl->ssl_sizes.cbHeader + g_ssl->ssl_sizes.cbMaximumMessage
-					+ g_ssl->ssl_sizes.cbTrailer);
-			if (!g_ssl->ssl_buf)
-			{
-				res = GetLastError();
-				break;
-			}
-		}
 	}
 
 	xfree(read_buf);
 
+	if (status == SEC_E_OK && res == ERROR_SUCCESS)
+	{
+		if (SecIsValidHandle(&g_ssl->ssl_ctx))
+			DeleteSecurityContext(&g_ssl->ssl_ctx);
+		g_ssl->ssl_ctx = ctx;
+
+		status = QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &g_ssl->ssl_sizes);
+		if (status == SEC_E_OK)
+		{
+			g_ssl->ssl_buf = xmalloc(g_ssl->ssl_sizes.cbHeader + g_ssl->ssl_sizes.cbMaximumMessage
+					+ g_ssl->ssl_sizes.cbTrailer);
+			if (!g_ssl->ssl_buf)
+				res = ERROR_OUTOFMEMORY;
+		}
+	}
+	else if (SecIsValidHandle(&ctx))
+	{
+		DeleteSecurityContext(&ctx);
+	}
+
 	if (status != SEC_E_OK || res != ERROR_SUCCESS)
 	{
-		error("Failed to establish SSL connection: %08x (%u)\n", status, res);
+		g_ssl_status = status;
 		xfree(g_ssl->ssl_buf);
 		g_ssl->ssl_buf = NULL;
 		return res ? res : -1;
 	}
 
 	return ERROR_SUCCESS;
+}
+
+DWORD
+ssl_handshake(RD_BOOL compat_mode)
+{
+	SecHandle *cred = &cred_handle;
+	WCHAR target[256];
+	DWORD res;
+
+	if (!ensure_cred_handle())
+		return -1;
+
+	if (compat_mode) {
+		if (!have_compat_cred_handle)
+			return -1;
+		cred = &compat_cred_handle;
+	}
+
+	if (!g_ssl_server)
+		return -1;
+	MultiByteToWideChar(CP_ACP, 0, g_ssl_server, -1, target, ARRAYSIZE(target));
+
+	res = sspi_handshake(cred, target);
+	if (res != ERROR_SUCCESS)
+		error("Failed to establish SSL connection: %08x (%u)\n", g_ssl_status, res);
+	return res;
+}
+
+static void
+tcp_ssl_init(void)
+{
+	if (!g_ssl_initialized)
+	{
+		g_ssl = &g_ssl1;
+		SecInvalidateHandle(&g_ssl->ssl_ctx);
+
+		g_ssl_initialized = True;
+	}
+}
+
+/*
+ * Network Level Authentication: the CredSSP package does the TLS handshake,
+ * authenticates with the given credentials and delegates them to the server.
+ * The context it returns then carries the RDP traffic like a TLS one.
+ */
+RD_BOOL
+tcp_cssp_connect(char *server, char *username, char *domain, char *password)
+{
+	SEC_WINNT_AUTH_IDENTITY_W identity;
+	CREDSSP_CRED cssp_cred;
+	SecHandle cred;
+	WCHAR user[256], dom[256], pass[256], target[300];
+	SECURITY_STATUS status;
+	DWORD res;
+
+	tcp_ssl_init();
+
+	MultiByteToWideChar(CP_ACP, 0, username, -1, user, ARRAYSIZE(user));
+	MultiByteToWideChar(CP_ACP, 0, domain, -1, dom, ARRAYSIZE(dom));
+	MultiByteToWideChar(CP_ACP, 0, password, -1, pass, ARRAYSIZE(pass));
+	_snwprintf(target, ARRAYSIZE(target), L"TERMSRV/%hs", server);
+	target[ARRAYSIZE(target) - 1] = 0;
+
+	identity.User = (unsigned short *)user;
+	identity.UserLength = wcslen(user);
+	identity.Domain = (unsigned short *)dom;
+	identity.DomainLength = wcslen(dom);
+	identity.Password = (unsigned short *)pass;
+	identity.PasswordLength = wcslen(pass);
+	identity.Flags = SEC_WINNT_AUTH_IDENTITY_UNICODE;
+
+	cssp_cred.Type = CredsspSubmitBufferBoth;
+	cssp_cred.pSchannelCred = NULL;
+	cssp_cred.pSpnegoCred = &identity;
+
+	status = AcquireCredentialsHandleW(NULL, (SEC_WCHAR *)CREDSSP_NAME, SECPKG_CRED_OUTBOUND, NULL,
+			&cssp_cred, NULL, NULL, &cred, NULL);
+	SecureZeroMemory(pass, sizeof(pass));
+	if (status != SEC_E_OK)
+	{
+		g_ssl_status = status;
+		g_ssl = NULL;
+		return False;
+	}
+
+	res = sspi_handshake(&cred, target);
+	FreeCredentialsHandle(&cred);
+	if (res != ERROR_SUCCESS)
+	{
+		g_ssl = NULL;
+		return False;
+	}
+
+	g_ssl_status = SEC_E_OK;
+	return True;
+}
+
+/* Received data that is waiting in the TLS buffers, not on the socket */
+RD_BOOL
+tcp_tls_pending(void)
+{
+	return g_ssl && (g_ssl->peek_len || g_ssl->extra_len);
+}
+
+SECURITY_STATUS
+tcp_ssl_status(void)
+{
+	return g_ssl_status;
 }
 
 /* Establish a SSL/TLS 1.0 connection */
@@ -653,13 +756,7 @@ tcp_tls_connect(void)
 	int err;
 	char tcp_port_rdp_s[10];
 
-	if (!g_ssl_initialized)
-	{
-		g_ssl = &g_ssl1;
-		SecInvalidateHandle(&g_ssl->ssl_ctx);
-
-		g_ssl_initialized = True;
-	}
+	tcp_ssl_init();
 
 	snprintf(tcp_port_rdp_s, 10, "%d", g_tcp_port_rdp);
 	if ((err = ssl_handshake(FALSE)) != 0)
@@ -701,7 +798,7 @@ tcp_tls_get_server_pubkey(STREAM s)
 	}
 
 	s->data = s->p = (unsigned char *)xmalloc(s->size);
-	memcpy(cert->pbCertEncoded, &s->p, s->size);
+	memcpy(s->p, cert->pbCertEncoded, s->size);
 	s->p = s->data;
 	s->end = s->p + s->size;
 
@@ -822,6 +919,8 @@ tcp_connect(char *server)
 
 #ifdef WITH_SSL
 	g_ssl_server = xmalloc(strlen(server)+1);
+	if (g_ssl_server)
+		strcpy(g_ssl_server, server);
 #endif /* WITH_SSL */
 
 	return True;

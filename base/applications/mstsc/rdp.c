@@ -1748,6 +1748,10 @@ rdp_connect(char *server, uint32 flags, char *domain, char *password,
 	if (!sec_connect(server, g_username, domain, password, reconnect))
 		return False;
 
+	/* Network Level Authentication may have asked for the password */
+	if (password[0])
+		flags |= RDP_INFO_AUTOLOGON;
+
 	rdp_send_logon_info(flags, domain, g_username, password, command, directory);
 
 	/* run RDP loop until first licence demand active PDU */
