@@ -24,6 +24,11 @@
 
 typedef KAFFINITY (NTAPI *PFN_SET_SYSTEM_AFFINITY_EX)(KAFFINITY);
 
+/* Not exported by Windows: resolve it at run time, so that kmtest_drv still
+ * loads there */
+typedef BOOLEAN (NTAPI *PFN_KE_DISCONNECT_INTERRUPT)(PKINTERRUPT);
+static PFN_KE_DISCONNECT_INTERRUPT pKeDisconnectInterrupt;
+
 static KSERVICE_ROUTINE DummyIsr;
 
 static
@@ -78,7 +83,7 @@ TestDisconnectOn(
                           FALSE);
     ok_eq_bool(Interrupt.Connected, FALSE);
 
-    (VOID)KeDisconnectInterrupt(&Interrupt);
+    (VOID)pKeDisconnectInterrupt(&Interrupt);
     ok_eq_bool(Interrupt.Connected, FALSE);
 
     /* The system affinity must still be the caller's */
@@ -104,6 +109,10 @@ START_TEST(KeInterruptAffinity)
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"KeSetSystemAffinityThreadEx");
     PFN_SET_SYSTEM_AFFINITY_EX pSetSystemAffinityEx;
     CCHAR Processor;
+
+    pKeDisconnectInterrupt = (PFN_KE_DISCONNECT_INTERRUPT)KmtGetSystemRoutineAddress(L"KeDisconnectInterrupt");
+    if (skip(pKeDisconnectInterrupt != NULL, "KeDisconnectInterrupt is not exported\n"))
+        return;
 
     pSetSystemAffinityEx = (PFN_SET_SYSTEM_AFFINITY_EX)MmGetSystemRoutineAddress(&Name);
     if (!pSetSystemAffinityEx)
