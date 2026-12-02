@@ -286,6 +286,321 @@ DxgkpRegWriteDisplayDrivers(
     return Status;
 }
 
+/* ========================================================================
+ * Registry helper -- create (or open) a non-volatile key by absolute path
+ * ====================================================================== */
+static NTSTATUS
+DxgkpRegCreateKey(
+    _In_  PCWSTR  Path,
+    _Out_ PHANDLE KeyHandle)
+{
+    UNICODE_STRING    KeyName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+
+    RtlInitUnicodeString(&KeyName, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL, NULL);
+    return ZwCreateKey(KeyHandle, KEY_ALL_ACCESS, &ObjectAttributes,
+                       0, NULL, REG_OPTION_NON_VOLATILE, NULL);
+}
+
+/* ========================================================================
+ * DxgkpGetVideoId
+ *
+ * The adapter's VideoID: a GUID kept in the device's hardware key
+ * (Enum\...\Device Parameters\VideoID) that names its display settings
+ * key Control\Video\{VideoID}.  Created on the first start so the key
+ * stays the same across boots.
+ * ====================================================================== */
+static NTSTATUS
+DxgkpGetVideoId(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _Out_writes_(BufferCount) PWSTR Buffer,
+    _In_ ULONG BufferCount)
+{
+    static UNICODE_STRING VideoIdName = RTL_CONSTANT_STRING(L"VideoID");
+    UCHAR ValueBuffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 40 * sizeof(WCHAR)];
+    PKEY_VALUE_PARTIAL_INFORMATION ValueInfo = (PKEY_VALUE_PARTIAL_INFORMATION)ValueBuffer;
+    UNICODE_STRING GuidString;
+    HANDLE DeviceKey;
+    ULONG ResultLength;
+    GUID VideoId;
+    NTSTATUS Status;
+
+    Status = IoOpenDeviceRegistryKey(Adapter->PhysicalDeviceObject,
+                                     PLUGPLAY_REGKEY_DEVICE,
+                                     KEY_ALL_ACCESS,
+                                     &DeviceKey);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ZwQueryValueKey(DeviceKey, &VideoIdName, KeyValuePartialInformation,
+                             ValueInfo, sizeof(ValueBuffer), &ResultLength);
+    if (NT_SUCCESS(Status) &&
+        ValueInfo->Type == REG_SZ &&
+        ValueInfo->DataLength >= 38 * sizeof(WCHAR))
+    {
+        RtlInitEmptyUnicodeString(&GuidString, (PWCHAR)ValueInfo->Data, 38 * sizeof(WCHAR));
+        GuidString.Length = 38 * sizeof(WCHAR);
+        if (NT_SUCCESS(RtlGUIDFromString(&GuidString, &VideoId)))
+        {
+            Status = RtlStringCchCopyNW(Buffer, BufferCount, GuidString.Buffer, 38);
+            ZwClose(DeviceKey);
+            return Status;
+        }
+    }
+
+    Status = ExUuidCreate(&VideoId);
+    if (NT_SUCCESS(Status))
+        Status = RtlStringFromGUID(&VideoId, &GuidString);
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(DeviceKey);
+        return Status;
+    }
+
+    Status = RtlStringCchCopyNW(Buffer, BufferCount, GuidString.Buffer,
+                                GuidString.Length / sizeof(WCHAR));
+    RtlFreeUnicodeString(&GuidString);
+    if (NT_SUCCESS(Status))
+        Status = DxgkpRegWriteString(DeviceKey, VideoIdName.Buffer, Buffer);
+
+    ZwClose(DeviceKey);
+    return Status;
+}
+
+/* ========================================================================
+ * DxgkpCopyRegistryTree
+ *
+ * Copy the values and, recursively, the subkeys of SourceKey into DestKey.
+ * Returns the number of values copied.
+ * ====================================================================== */
+#define DXGKP_REGISTRY_COPY_MAX_DEPTH 8
+
+static ULONG
+DxgkpCopyRegistryTree(
+    _In_ HANDLE SourceKey,
+    _In_ HANDLE DestKey,
+    _In_ ULONG Depth)
+{
+    PVOID Info;
+    ULONG InfoSize = 512;
+    ULONG ResultLength;
+    ULONG Index;
+    ULONG Copied = 0;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    NTSTATUS Status;
+
+    Info = ExAllocatePoolWithTag(PagedPool, InfoSize, TAG_DXGK_REGISTRY);
+
+    /* Values */
+    for (Index = 0; Info != NULL; )
+    {
+        PKEY_VALUE_FULL_INFORMATION Value = Info;
+
+        Status = ZwEnumerateValueKey(SourceKey, Index, KeyValueFullInformation,
+                                     Info, InfoSize, &ResultLength);
+        if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL)
+        {
+            ExFreePoolWithTag(Info, TAG_DXGK_REGISTRY);
+            InfoSize = ResultLength;
+            Info = ExAllocatePoolWithTag(PagedPool, InfoSize, TAG_DXGK_REGISTRY);
+            continue;
+        }
+        if (!NT_SUCCESS(Status))
+            break;
+
+        Name.Buffer = Value->Name;
+        Name.Length = Name.MaximumLength = (USHORT)Value->NameLength;
+        if (NT_SUCCESS(ZwSetValueKey(DestKey, &Name, 0, Value->Type,
+                                     (PUCHAR)Value + Value->DataOffset,
+                                     Value->DataLength)))
+        {
+            Copied++;
+        }
+        Index++;
+    }
+
+    /* Subkeys */
+    for (Index = 0; Info != NULL && Depth < DXGKP_REGISTRY_COPY_MAX_DEPTH; )
+    {
+        PKEY_BASIC_INFORMATION Basic = Info;
+        HANDLE SourceSubKey, DestSubKey;
+
+        Status = ZwEnumerateKey(SourceKey, Index, KeyBasicInformation,
+                                Info, InfoSize, &ResultLength);
+        if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL)
+        {
+            ExFreePoolWithTag(Info, TAG_DXGK_REGISTRY);
+            InfoSize = ResultLength;
+            Info = ExAllocatePoolWithTag(PagedPool, InfoSize, TAG_DXGK_REGISTRY);
+            continue;
+        }
+        if (!NT_SUCCESS(Status))
+            break;
+        Index++;
+
+        Name.Buffer = Basic->Name;
+        Name.Length = Name.MaximumLength = (USHORT)Basic->NameLength;
+
+        InitializeObjectAttributes(&ObjectAttributes, &Name,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                   SourceKey, NULL);
+        if (!NT_SUCCESS(ZwOpenKey(&SourceSubKey, KEY_READ, &ObjectAttributes)))
+            continue;
+
+        InitializeObjectAttributes(&ObjectAttributes, &Name,
+                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                   DestKey, NULL);
+        if (NT_SUCCESS(ZwCreateKey(&DestSubKey, KEY_ALL_ACCESS, &ObjectAttributes,
+                                   0, NULL, REG_OPTION_NON_VOLATILE, NULL)))
+        {
+            Copied += DxgkpCopyRegistryTree(SourceSubKey, DestSubKey, Depth + 1);
+            ZwClose(DestSubKey);
+        }
+        ZwClose(SourceSubKey);
+    }
+
+    if (Info != NULL)
+        ExFreePoolWithTag(Info, TAG_DXGK_REGISTRY);
+    return Copied;
+}
+
+/* ========================================================================
+ * DxgkpCopyDriverKey
+ *
+ * Copy the adapter's driver (software) key -- the INF's AddReg settings
+ * and what the miniport wrote there, e.g. HardwareInformation.* or
+ * OpenGLDriverName, with its subkeys -- into its display settings key,
+ * where user mode finds them through DISPLAY_DEVICE.DeviceKey.
+ * ====================================================================== */
+static VOID
+DxgkpCopyDriverKey(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ HANDLE DestKey)
+{
+    HANDLE DriverKey;
+    ULONG Copied;
+    NTSTATUS Status;
+
+    Status = IoOpenDeviceRegistryKey(Adapter->PhysicalDeviceObject,
+                                     PLUGPLAY_REGKEY_DRIVER,
+                                     KEY_READ,
+                                     &DriverKey);
+    if (!NT_SUCCESS(Status))
+    {
+        DXGKRNL_ERR("DxgkpCopyDriverKey: no driver key 0x%08lX\n", Status);
+        return;
+    }
+
+    Copied = DxgkpCopyRegistryTree(DriverKey, DestKey, 0);
+    ZwClose(DriverKey);
+
+    DXGKRNL_TRACE("DxgkpCopyDriverKey: %lu value(s) copied\n", Copied);
+}
+
+/* ========================================================================
+ * DxgkCreateDisplaySettingsKey
+ *
+ * Lay out the adapter's display settings the way Windows does:
+ *
+ *   Control\Video\{VideoID}\Video  Service = the miniport's service
+ *   Control\Video\{VideoID}\0000   a copy of the driver key + the display
+ *                                  settings dxgkrnl writes
+ *
+ * The 0000 key is the adapter's registry path everywhere: the miniport's
+ * DXGK_DEVICE_INFO.DeviceRegistryPath, DEVICEMAP\VIDEO\Device\VideoN and
+ * so DISPLAY_DEVICE.DeviceKey.  User-mode drivers match the two to find
+ * their adapter's display device.  Built once, on the first
+ * DxgkCbGetDeviceInformation (the miniport has registered its hardware
+ * information in its AddDevice by then) or at display registration;
+ * Adapter->DeviceRegistryPath holds the path.
+ *
+ * IRQL: PASSIVE_LEVEL
+ * ====================================================================== */
+NTSTATUS
+DxgkCreateDisplaySettingsKey(
+    _In_ PDXGKRNL_ADAPTER Adapter)
+{
+    static const WCHAR VideoRoot[] =
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Video";
+    WCHAR VideoId[40];
+    WCHAR Path[160];
+    HANDLE Key;
+    USHORT Size;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (Adapter->DeviceRegistryPath.Buffer != NULL)
+        return STATUS_SUCCESS;
+
+    Status = DxgkpGetVideoId(Adapter, VideoId, RTL_NUMBER_OF(VideoId));
+    if (!NT_SUCCESS(Status))
+    {
+        DXGKRNL_ERR("DxgkCreateDisplaySettingsKey: no VideoID 0x%08lX\n", Status);
+        return Status;
+    }
+
+    /* Control\Video and Control\Video\{VideoID} */
+    Status = DxgkpRegCreateKey(VideoRoot, &Key);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    ZwClose(Key);
+
+    RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%s\\%s", VideoRoot, VideoId);
+    Status = DxgkpRegCreateKey(Path, &Key);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    ZwClose(Key);
+
+    /* Control\Video\{VideoID}\Video: the service behind the device */
+    RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%s\\%s\\Video", VideoRoot, VideoId);
+    Status = DxgkpRegCreateKey(Path, &Key);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    {
+        PCUNICODE_STRING ServicePath = (Adapter->MiniportContext != NULL)
+                                       ? &Adapter->MiniportContext->RegistryPath : NULL;
+        WCHAR Service[64] = L"dxgkrnl";
+
+        if (ServicePath != NULL && ServicePath->Buffer != NULL && ServicePath->Length != 0)
+        {
+            PCWSTR Last = ServicePath->Buffer + ServicePath->Length / sizeof(WCHAR);
+            PCWSTR First = Last;
+
+            while (First > ServicePath->Buffer && First[-1] != L'\\')
+                First--;
+            if (Last > First)
+                RtlStringCchCopyNW(Service, RTL_NUMBER_OF(Service), First, Last - First);
+        }
+        DxgkpRegWriteString(Key, L"Service", Service);
+    }
+    ZwClose(Key);
+
+    /* Control\Video\{VideoID}\0000: the driver key's copy */
+    RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%s\\%s\\0000", VideoRoot, VideoId);
+    Status = DxgkpRegCreateKey(Path, &Key);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    DxgkpCopyDriverKey(Adapter, Key);
+    ZwClose(Key);
+
+    /* NUL-terminated: miniports copy it as a C string */
+    Size = (USHORT)((wcslen(Path) + 1) * sizeof(WCHAR));
+    Adapter->DeviceRegistryPath.Buffer = ExAllocatePoolZero(PagedPool, Size, TAG_DXGK_REGISTRY);
+    if (Adapter->DeviceRegistryPath.Buffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Adapter->DeviceRegistryPath.MaximumLength = Size;
+    Adapter->DeviceRegistryPath.Length = 0;
+    RtlAppendUnicodeToString(&Adapter->DeviceRegistryPath, Path);
+
+    DXGKRNL_TRACE("DxgkCreateDisplaySettingsKey: %wZ\n", &Adapter->DeviceRegistryPath);
+    return STATUS_SUCCESS;
+}
+
 static VOID
 DxgkpGetTargetModeDimensions(
     _In_  CONST D3DKMDT_VIDPN_TARGET_MODE *Mode,
@@ -2882,7 +3197,7 @@ DxgkpReadMaxObjectNumber(VOID)
  * When another driver (typically videoprt for the VGA/BIOS framebuffer)
  * already owns \Device\Video0, we:
  *   1. Accept the next available device number.
- *   2. Write DEVICEMAP\VIDEO\Device\VideoN pointing to our driver key.
+ *   2. Write DEVICEMAP\VIDEO\Device\VideoN pointing to our settings key.
  *   3. Update MaxObjectNumber to cover all registered devices.
  *
  * This avoids bugcheck 0xB4 (VIDEO_DRIVER_INIT_FAILURE) that previously
@@ -2904,7 +3219,7 @@ DxgkDisplayRegister(
     ULONG           ExistingMax;
     WCHAR           DeviceBuffer[24];     /* L"\\Device\\Video%lu" */
     WCHAR           DeviceValueName[24];  /* L"\\Device\\Video%lu" */
-    WCHAR           DriverKeyBuf[128];    /* dxgkrnl\DeviceN key path */
+    WCHAR           DriverKeyBuf[160];    /* Control\Video\{VideoID}\0000 */
 
     PAGED_CODE();
 
@@ -3016,13 +3331,28 @@ DxgkDisplayRegister(
         static const WCHAR DeviceMapPath[] =
             L"\\Registry\\Machine\\HARDWARE\\DEVICEMAP\\VIDEO";
 
-        /* Build the driver settings key path for our device number:
-         * \Registry\Machine\SYSTEM\CurrentControlSet\Services\dxgkrnl\DeviceN */
-        RtlStringCchPrintfW(DriverKeyBuf,
-                            RTL_NUMBER_OF(DriverKeyBuf),
-                            L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet"
-                            L"\\Services\\dxgkrnl\\Device%lu",
-                            DeviceNumber);
+        /* The display settings key: Control\Video\{VideoID}\0000 */
+        Status = DxgkCreateDisplaySettingsKey(Adapter);
+        if (NT_SUCCESS(Status))
+        {
+            Status = RtlStringCchCopyNW(DriverKeyBuf, RTL_NUMBER_OF(DriverKeyBuf),
+                                        Adapter->DeviceRegistryPath.Buffer,
+                                        Adapter->DeviceRegistryPath.Length / sizeof(WCHAR));
+        }
+        if (NT_SUCCESS(Status))
+        {
+            RtlInitUnicodeString(&KeyName, DriverKeyBuf);
+            InitializeObjectAttributes(&ObjectAttributes, &KeyName,
+                                       OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                       NULL, NULL);
+            Status = ZwOpenKey(&hDriverKey, KEY_ALL_ACCESS, &ObjectAttributes);
+        }
+        if (!NT_SUCCESS(Status))
+        {
+            DXGKRNL_ERR("DxgkDisplayRegister: display settings key failed 0x%08lX\n",
+                        Status);
+            goto Cleanup;
+        }
 
         /* Build the DEVICEMAP value name: "\Device\VideoN" */
         RtlStringCchPrintfW(DeviceValueName,
@@ -3063,21 +3393,6 @@ DxgkDisplayRegister(
         DXGKRNL_TRACE("DxgkDisplayRegister: DEVICEMAP\\VIDEO\\%ls -> %ls\n",
                       DeviceValueName, DriverKeyBuf);
 
-        /* Create/open the driver settings key */
-        RtlInitUnicodeString(&KeyName, DriverKeyBuf);
-        InitializeObjectAttributes(&ObjectAttributes, &KeyName,
-                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                                   NULL, NULL);
-
-        Status = ZwCreateKey(&hDriverKey, KEY_ALL_ACCESS, &ObjectAttributes,
-                             0, NULL, REG_OPTION_VOLATILE, NULL);
-        if (!NT_SUCCESS(Status))
-        {
-            DXGKRNL_ERR("DxgkDisplayRegister: ZwCreateKey(%ls) "
-                         "failed 0x%08lX\n", DriverKeyBuf, Status);
-            goto Cleanup;
-        }
-
         PCWSTR DisplayDriverName;
 
         DisplayDriverName = DxgkpSelectDisplayDriver(Adapter);
@@ -3115,35 +3430,6 @@ DxgkDisplayRegister(
                        "(Device%lu, display=%ls)\n",
                        DeviceNumber,
                        DisplayDriverName);
-
-        /*
-         * Win32k's EngpHasVgaDriver replaces the last path component of
-         * the DEVICEMAP value (e.g. "dxgkrnl\Device0") with "Video" and
-         * opens ...\Services\dxgkrnl\Video to read the Service value.
-         * videoprt creates this key; dxgkrnl must too.
-         */
-        {
-            HANDLE hVideoKey = NULL;
-            WCHAR  VideoKeyBuf[128];
-
-            RtlStringCchPrintfW(VideoKeyBuf,
-                                RTL_NUMBER_OF(VideoKeyBuf),
-                                L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet"
-                                L"\\Services\\dxgkrnl\\Video");
-            RtlInitUnicodeString(&KeyName, VideoKeyBuf);
-            InitializeObjectAttributes(&ObjectAttributes, &KeyName,
-                                       OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                                       NULL, NULL);
-
-            if (NT_SUCCESS(ZwCreateKey(&hVideoKey, KEY_ALL_ACCESS,
-                                       &ObjectAttributes, 0, NULL,
-                                       REG_OPTION_VOLATILE, NULL)))
-            {
-                DxgkpRegWriteString(hVideoKey, L"Service", L"dxgkrnl");
-                ZwClose(hVideoKey);
-                DXGKRNL_TRACE("DxgkDisplayRegister: created dxgkrnl\\Video key\n");
-            }
-        }
 
         /*
          * Full WDDM adapters do not rely on IOCTL_VIDEO_SET_CURRENT_MODE.
