@@ -365,6 +365,26 @@ BaseComputeProcessDllPath(
     IN PVOID Environment
 );
 
+/* A directory AddDllDirectory added; the cookie is the entry */
+typedef struct _BASE_USER_DLL_DIRECTORY
+{
+    LIST_ENTRY ListEntry;
+    SIZE_T Length;
+    WCHAR Directory[ANYSIZE_ARRAY];
+} BASE_USER_DLL_DIRECTORY, *PBASE_USER_DLL_DIRECTORY;
+
+NTSTATUS
+WINAPI
+BaseComputeSearchFlagsDllPath(
+    IN PCWSTR DllName,
+    IN DWORD Flags,
+    OUT LPWSTR *DllPath
+);
+
+DWORD
+WINAPI
+BaseGetDefaultDllDirectories(VOID);
+
 LPWSTR
 WINAPI
 BaseComputeProcessExePath(
