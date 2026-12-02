@@ -153,12 +153,15 @@ START_TEST(LdrInitFailure)
 
     Status = NtCreateThread(&Thread, THREAD_ALL_ACCESS, NULL, Process, &ClientId,
                             &Context, &InitialTeb, FALSE);
-    if (Status == STATUS_INVALID_PARAMETER && !is_reactos())
+    if (GetNTVersion() < _WIN32_WINNT_WIN10)
     {
-        /* Windows (8.1, verified) refuses a stack limit in kernel space */
-        skip("NtCreateThread refuses the initial TEB\n");
+        /* Windows 8.1 (verified) refuses a stack limit in kernel space, so
+         * the loader failure cannot be provoked this way there */
+        ok_hex(Status, STATUS_INVALID_PARAMETER);
         goto Cleanup;
     }
+    /* Windows 10: unverified, it may refuse it as well; this is what
+     * ReactOS does */
     ok_hex(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
         goto Cleanup;

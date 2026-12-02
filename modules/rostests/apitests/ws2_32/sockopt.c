@@ -684,14 +684,17 @@ TestHeaderIncludeData(void)
     Result = sendto(Sender, (const char *)Datagram, 20 + IcmpLength, 0, (struct sockaddr *)&Address, sizeof(Address));
     ok(Result == 20 + IcmpLength, "sendto returned %d, error %d\n", Result, WSAGetLastError());
     Length = ReceiveIcmp(Receiver, 3, Buffer, sizeof(Buffer));
-    /* Windows 8.1 sends it (sendto succeeds) but no raw socket on the
-     * loopback sees it, whether the header has the source address or not */
-    if (Length == 0)
+    if (GetNTVersion() < _WIN32_WINNT_WIN10)
     {
-        skip("The datagram with the caller's header did not come back on the loopback\n");
+        /* Windows 8.1 (verified) sends it (sendto succeeds), but no raw
+         * socket on the loopback sees it, whether the header has the source
+         * address or not */
+        ok(Length == 0, "IP_HDRINCL: received %d bytes\n", Length);
     }
     else
     {
+        /* Windows 10: unverified, it may not deliver it either; this is
+         * what ReactOS does */
         ok(Length == 20 + IcmpLength, "IP_HDRINCL: received %d bytes, expected %d\n", Length, 20 + IcmpLength);
         ok(Buffer[8] == 77, "IP_HDRINCL: sent with a TTL of %u\n", Buffer[8]);
         ok(ntohs(*(USHORT *)&Buffer[2]) == 20 + IcmpLength, "IP_HDRINCL: total length %u\n", ntohs(*(USHORT *)&Buffer[2]));
