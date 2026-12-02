@@ -101,7 +101,7 @@ DGDeliverData(
 
     /* A raw socket receives the IP header with the data, whatever
      * IP_HDRINCL says: that option is about what it sends */
-    if (AddrFile->Protocol == IPPROTO_UDP)
+    if (AddrFile->Protocol == IPPROTO_UDP && !AddrFile->Raw)
         DataBuffer = IPPacket->Data;
     else
         DataBuffer = IPPacket->Header;
