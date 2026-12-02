@@ -261,9 +261,10 @@ MiniSendComplete(
     IN  NDIS_STATUS     Status);
 
 BOOLEAN
-MiniIsBusy(
+MiniQueueSendIfBusy(
     PLOGICAL_ADAPTER Adapter,
-    NDIS_WORK_ITEM_TYPE Type);
+    PNDIS_PACKET     Packet,
+    PNDIS_STATUS     Status);
 
 NDIS_STATUS
 MiniReset(

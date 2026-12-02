@@ -398,12 +398,11 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
        return Ndis6TxSendPacket(Adapter, Packet);
    }
 
-   if(MiniIsBusy(Adapter, NdisWorkItemSend)) {
+   /* Behind the sends that wait already. If it cannot be queued, the send
+    * fails (the caller completes it) */
+   if (MiniQueueSendIfBusy(Adapter, Packet, &NdisStatus)) {
       NDIS_DbgPrint(MID_TRACE, ("Busy: NdisWorkItemSend.\n"));
-
-      /* If it cannot be queued, the send fails (the caller completes it) */
-      NdisStatus = MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, FALSE);
-      return (NdisStatus == NDIS_STATUS_SUCCESS) ? NDIS_STATUS_PENDING : NdisStatus;
+      return NdisStatus;
    }
 
 #if DBG
