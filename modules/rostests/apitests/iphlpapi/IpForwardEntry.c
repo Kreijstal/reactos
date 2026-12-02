@@ -42,6 +42,11 @@ FindRoute(DWORD Dest, DWORD Mask, DWORD NextHop, DWORD IfIndex)
     return Found;
 }
 
+/* Since Vista a route's metric may not be below its interface's metric:
+ * CreateIpForwardEntry fails ERROR_BAD_ARGUMENTS (verified on Windows 8.1).
+ * The default route's metric is at least its interface's. */
+static DWORD RouteMetric = 1;
+
 static
 void
 InitRoute(PMIB_IPFORWARDROW Route, DWORD Dest, DWORD Mask, DWORD NextHop, DWORD IfIndex)
@@ -53,7 +58,7 @@ InitRoute(PMIB_IPFORWARDROW Route, DWORD Dest, DWORD Mask, DWORD NextHop, DWORD 
     Route->dwForwardIfIndex = IfIndex;
     Route->dwForwardType = MIB_IPROUTE_TYPE_INDIRECT;
     Route->dwForwardProto = MIB_IPPROTO_NETMGMT;
-    Route->dwForwardMetric1 = 1;
+    Route->dwForwardMetric1 = RouteMetric;
     Route->dwForwardMetric2 = Route->dwForwardMetric3 = (DWORD)-1;
     Route->dwForwardMetric4 = Route->dwForwardMetric5 = (DWORD)-1;
 }
@@ -103,6 +108,7 @@ START_TEST(IpForwardEntry)
     }
     Gateway = Default.dwForwardNextHop;
     IfIndex = Default.dwForwardIfIndex;
+    RouteMetric = max(Default.dwForwardMetric1, 1);
 
     /* Two routes to one network through one gateway, told apart by the mask:
      * deleting the /25 must keep the /24 */
