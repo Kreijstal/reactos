@@ -1,4 +1,5 @@
 list(APPEND SOURCE
+    CredSsp.c
     NtlmClient.c
     testlist.c)
 
