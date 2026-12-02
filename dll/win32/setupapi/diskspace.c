@@ -20,27 +20,60 @@
 
 #include "setupapi_private.h"
 
-typedef struct {
-    WCHAR   lpzName[20];
-    LONGLONG dwFreeSpace;
-    LONGLONG dwWantedSpace;
-} DRIVE_ENTRY, *LPDRIVE_ENTRY;
+/*
+ * A disk space list is the list of files an installation would copy or
+ * delete, each with the space it needs (the copied size minus the size of
+ * the file it replaces, unless SPDSL_IGNORE_DISK). The space required on a
+ * drive is the sum over the files on that drive.
+ */
+struct file
+{
+    WCHAR *path;
+    LONGLONG size;
+    UINT op;
+};
 
-typedef struct {
-    DWORD   dwDriveCount;
-    DRIVE_ENTRY Drives[26];
-} DISKSPACELIST, *LPDISKSPACELIST;
+struct disk_space_list
+{
+    UINT flags;
+    struct file *files;
+    SIZE_T count, capacity;
+};
 
+static BOOL ascii_isalpha(WCHAR c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static WCHAR ascii_tolower(WCHAR c)
+{
+    return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
+}
+
+/* Space is allocated by 4 KB clusters */
+static LONGLONG get_aligned_size(LONGLONG size)
+{
+    return (size + 4095) & ~(LONGLONG)4095;
+}
+
+static WCHAR *strdupAtoW_diskspace(const char *str)
+{
+    WCHAR *ret;
+    DWORD len;
+
+    if (!str) return NULL;
+    len = MultiByteToWideChar(CP_ACP, 0, str, -1, NULL, 0);
+    if ((ret = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR))))
+        MultiByteToWideChar(CP_ACP, 0, str, -1, ret, len);
+    return ret;
+}
 
 /***********************************************************************
  *      SetupCreateDiskSpaceListW  (SETUPAPI.@)
  */
 HDSKSPC WINAPI SetupCreateDiskSpaceListW(PVOID Reserved1, DWORD Reserved2, UINT Flags)
 {
-    WCHAR drives[255];
-    DWORD rc;
-    WCHAR *ptr;
-    LPDISKSPACELIST list=NULL;
+    struct disk_space_list *list;
 
     TRACE("(%p, %u, 0x%08x)\n", Reserved1, Reserved2, Flags);
 
@@ -50,35 +83,12 @@ HDSKSPC WINAPI SetupCreateDiskSpaceListW(PVOID Reserved1, DWORD Reserved2, UINT 
         return NULL;
     }
 
-    rc = GetLogicalDriveStringsW(255,drives);
-
-    if (rc == 0)
-        return NULL;
-
-    list = HeapAlloc(GetProcessHeap(),0,sizeof(DISKSPACELIST));
-
-    list->dwDriveCount = 0;
-
-    ptr = drives;
-
-    while (*ptr)
+    if (!(list = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*list))))
     {
-        DWORD type = GetDriveTypeW(ptr);
-        if (type == DRIVE_FIXED)
-        {
-            DWORD clusters;
-            DWORD sectors;
-            DWORD bytes;
-            DWORD total;
-            lstrcpyW(list->Drives[list->dwDriveCount].lpzName,ptr);
-            GetDiskFreeSpaceW(ptr,&sectors,&bytes,&clusters,&total);
-            list->Drives[list->dwDriveCount].dwFreeSpace = clusters * sectors *
-                                                           bytes;
-            list->Drives[list->dwDriveCount].dwWantedSpace = 0;
-            list->dwDriveCount++;
-        }
-       ptr += lstrlenW(ptr) + 1;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
     }
+    list->flags = Flags;
     return list;
 }
 
@@ -96,7 +106,8 @@ HDSKSPC WINAPI SetupCreateDiskSpaceListA(PVOID Reserved1, DWORD Reserved2, UINT 
  */
 HDSKSPC WINAPI SetupDuplicateDiskSpaceListW(HDSKSPC DiskSpace, PVOID Reserved1, DWORD Reserved2, UINT Flags)
 {
-    DISKSPACELIST *list_copy, *list_original = DiskSpace;
+    struct disk_space_list *copy, *list = DiskSpace;
+    SIZE_T i;
 
     if (Reserved1 || Reserved2 || Flags)
     {
@@ -110,16 +121,40 @@ HDSKSPC WINAPI SetupDuplicateDiskSpaceListW(HDSKSPC DiskSpace, PVOID Reserved1, 
         return NULL;
     }
 
-    list_copy = HeapAlloc(GetProcessHeap(), 0, sizeof(DISKSPACELIST));
-    if (!list_copy)
+    if (!(copy = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*copy))))
     {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
     }
+    copy->flags = list->flags;
 
-    *list_copy = *list_original;
+    if (list->count)
+    {
+        if (!(copy->files = HeapAlloc(GetProcessHeap(), 0, list->count * sizeof(*copy->files))))
+        {
+            HeapFree(GetProcessHeap(), 0, copy);
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return NULL;
+        }
+        copy->capacity = list->count;
+        for (i = 0; i < list->count; ++i)
+        {
+            SIZE_T len = (lstrlenW(list->files[i].path) + 1) * sizeof(WCHAR);
 
-    return list_copy;
+            if (!(copy->files[i].path = HeapAlloc(GetProcessHeap(), 0, len)))
+            {
+                SetupDestroyDiskSpaceList(copy);
+                SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                return NULL;
+            }
+            memcpy(copy->files[i].path, list->files[i].path, len);
+            copy->files[i].op = list->files[i].op;
+            copy->files[i].size = list->files[i].size;
+            copy->count++;
+        }
+    }
+
+    return copy;
 }
 
 /***********************************************************************
@@ -131,28 +166,18 @@ HDSKSPC WINAPI SetupDuplicateDiskSpaceListA(HDSKSPC DiskSpace, PVOID Reserved1, 
 }
 
 /***********************************************************************
- *		SetupAddInstallSectionToDiskSpaceListA  (SETUPAPI.@)
- */
-BOOL WINAPI SetupAddInstallSectionToDiskSpaceListA(HDSKSPC DiskSpace,
-                        HINF InfHandle, HINF LayoutInfHandle,
-                        LPCSTR SectionName, PVOID Reserved1, UINT Reserved2)
-{
-    FIXME ("Stub\n");
-    return TRUE;
-}
-
-/***********************************************************************
 *		SetupQuerySpaceRequiredOnDriveW  (SETUPAPI.@)
 */
 BOOL WINAPI SetupQuerySpaceRequiredOnDriveW(HDSKSPC DiskSpace,
                         LPCWSTR DriveSpec, LONGLONG *SpaceRequired,
                         PVOID Reserved1, UINT Reserved2)
 {
-    WCHAR *driveW;
-    unsigned int i;
-    LPDISKSPACELIST list = DiskSpace;
-    BOOL rc = FALSE;
-    static const WCHAR bkslsh[]= {'\\',0};
+    struct disk_space_list *list = DiskSpace;
+    BOOL has_files = FALSE;
+    LONGLONG size = 0;
+    SIZE_T i;
+
+    TRACE("(%p, %s, %p, %p, %u)\n", DiskSpace, debugstr_w(DriveSpec), SpaceRequired, Reserved1, Reserved2);
 
     if (!DiskSpace)
     {
@@ -166,33 +191,30 @@ BOOL WINAPI SetupQuerySpaceRequiredOnDriveW(HDSKSPC DiskSpace,
         return FALSE;
     }
 
-    driveW = HeapAlloc(GetProcessHeap(), 0, (lstrlenW(DriveSpec) + 2) * sizeof(WCHAR));
-    if (!driveW)
+    if (!ascii_isalpha(DriveSpec[0]) || DriveSpec[1] != ':' || DriveSpec[2])
     {
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        SetLastError(ERROR_INVALID_DRIVE);
         return FALSE;
     }
 
-    lstrcpyW(driveW,DriveSpec);
-    lstrcatW(driveW,bkslsh);
-
-    TRACE("Looking for drive %s\n",debugstr_w(driveW));
- 
-    for (i = 0; i < list->dwDriveCount; i++)
+    for (i = 0; i < list->count; ++i)
     {
-        TRACE("checking drive %s\n",debugstr_w(list->Drives[i].lpzName));
-        if (lstrcmpW(driveW,list->Drives[i].lpzName)==0)
+        if (ascii_tolower(DriveSpec[0]) == ascii_tolower(list->files[i].path[0]))
         {
-            rc = TRUE;
-            *SpaceRequired = list->Drives[i].dwWantedSpace;
-            break;
+            has_files = TRUE;
+            size += list->files[i].size;
         }
     }
 
-    HeapFree(GetProcessHeap(), 0, driveW);
+    if (!has_files)
+    {
+        SetLastError(ERROR_INVALID_DRIVE);
+        return FALSE;
+    }
 
-    if (!rc) SetLastError(ERROR_INVALID_DRIVE);
-    return rc;
+    *SpaceRequired = size;
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
 }
 
 /***********************************************************************
@@ -202,7 +224,6 @@ BOOL WINAPI SetupQuerySpaceRequiredOnDriveA(HDSKSPC DiskSpace,
                         LPCSTR DriveSpec, LONGLONG *SpaceRequired,
                         PVOID Reserved1, UINT Reserved2)
 {
-    DWORD len;
     LPWSTR DriveSpecW;
     BOOL ret;
 
@@ -220,16 +241,11 @@ BOOL WINAPI SetupQuerySpaceRequiredOnDriveA(HDSKSPC DiskSpace,
         return FALSE;
     }
 
-    len = MultiByteToWideChar(CP_ACP, 0, DriveSpec, -1, NULL, 0);
-
-    DriveSpecW = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR));
-    if (!DriveSpecW)
+    if (!(DriveSpecW = strdupAtoW_diskspace(DriveSpec)))
     {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return FALSE;
     }
-
-    MultiByteToWideChar(CP_ACP, 0, DriveSpec, -1, DriveSpecW, len);
 
     ret = SetupQuerySpaceRequiredOnDriveW(DiskSpace, DriveSpecW, SpaceRequired,
                                           Reserved1, Reserved2);
@@ -244,8 +260,119 @@ BOOL WINAPI SetupQuerySpaceRequiredOnDriveA(HDSKSPC DiskSpace,
 */
 BOOL WINAPI SetupDestroyDiskSpaceList(HDSKSPC DiskSpace)
 {
-    LPDISKSPACELIST list = (LPDISKSPACELIST)DiskSpace;
-    HeapFree(GetProcessHeap(),0,list);
+    struct disk_space_list *list = DiskSpace;
+    SIZE_T i;
+
+    if (!list)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    for (i = 0; i < list->count; ++i)
+        HeapFree(GetProcessHeap(), 0, list->files[i].path);
+    HeapFree(GetProcessHeap(), 0, list->files);
+    HeapFree(GetProcessHeap(), 0, list);
+    return TRUE;
+}
+
+/***********************************************************************
+*		SetupAddToDiskSpaceListW  (SETUPAPI.@)
+*/
+BOOL WINAPI SetupAddToDiskSpaceListW(HDSKSPC diskspace, PCWSTR targetfile,
+                                    LONGLONG filesize, UINT operation,
+                                    PVOID reserved1, UINT reserved2)
+{
+    struct disk_space_list *list = diskspace;
+    WIN32_FILE_ATTRIBUTE_DATA attr;
+    WCHAR *full_path;
+    LONGLONG size;
+    DWORD len;
+    SIZE_T i;
+
+    TRACE("(%p, %s, %I64d, %u, %p, %u)\n", diskspace, debugstr_w(targetfile),
+          filesize, operation, reserved1, reserved2);
+
+    if (!list)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (operation != FILEOP_COPY && operation != FILEOP_DELETE)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!targetfile || !(len = GetFullPathNameW(targetfile, 0, NULL, NULL)))
+    {
+        SetLastError(ERROR_INVALID_NAME);
+        return FALSE;
+    }
+    if (!(full_path = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR))))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    GetFullPathNameW(targetfile, len, full_path, NULL);
+
+    if (!ascii_isalpha(full_path[0]) || full_path[1] != ':' || full_path[lstrlenW(full_path) - 1] == '\\')
+    {
+        HeapFree(GetProcessHeap(), 0, full_path);
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* A deleted file frees space, a copied one replaces the existing file */
+    size = (operation == FILEOP_DELETE) ? 0 : get_aligned_size(filesize);
+    if (!(list->flags & SPDSL_IGNORE_DISK) &&
+        GetFileAttributesExW(full_path, GetFileExInfoStandard, &attr) &&
+        !(attr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        size -= get_aligned_size(((LONGLONG)attr.nFileSizeHigh << 32) | attr.nFileSizeLow);
+    }
+
+    for (i = 0; i < list->count; ++i)
+    {
+        if (!lstrcmpiW(full_path, list->files[i].path))
+        {
+            /* Deleting a file the list copies does not cancel the copy */
+            if (!(operation == FILEOP_DELETE && list->files[i].op == FILEOP_COPY))
+            {
+                list->files[i].op = operation;
+                list->files[i].size = size;
+            }
+            HeapFree(GetProcessHeap(), 0, full_path);
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+    }
+
+    if (list->count == list->capacity)
+    {
+        SIZE_T capacity = max(list->capacity * 2, 16);
+        struct file *files;
+
+        if (list->files)
+            files = HeapReAlloc(GetProcessHeap(), 0, list->files, capacity * sizeof(*files));
+        else
+            files = HeapAlloc(GetProcessHeap(), 0, capacity * sizeof(*files));
+        if (!files)
+        {
+            HeapFree(GetProcessHeap(), 0, full_path);
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        list->files = files;
+        list->capacity = capacity;
+    }
+
+    list->files[list->count].path = full_path;
+    list->files[list->count].op = operation;
+    list->files[list->count].size = size;
+    ++list->count;
+    SetLastError(ERROR_SUCCESS);
     return TRUE;
 }
 
@@ -256,19 +383,305 @@ BOOL WINAPI SetupAddToDiskSpaceListA(HDSKSPC diskspace, PCSTR targetfile,
                                     LONGLONG filesize, UINT operation,
                                     PVOID reserved1, UINT reserved2)
 {
-    FIXME(": stub\n");
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    WCHAR *targetfileW = NULL;
+    BOOL ret;
+
+    if (targetfile && !(targetfileW = strdupAtoW_diskspace(targetfile)))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    ret = SetupAddToDiskSpaceListW(diskspace, targetfileW, filesize, operation, reserved1, reserved2);
+    HeapFree(GetProcessHeap(), 0, targetfileW);
+    return ret;
 }
 
 /***********************************************************************
-*		SetupAddToDiskSpaceListW  (SETUPAPI.@)
+*		SetupQueryDrivesInDiskSpaceListW  (SETUPAPI.@)
+*
+* The drives are returned as a list of lower case "x:" strings, ended by an
+* empty string. When the buffer is too small, the size reported is the one
+* needed up to the first drive that did not fit.
 */
-BOOL WINAPI SetupAddToDiskSpaceListW(HDSKSPC diskspace, PCWSTR targetfile,
-                                    LONGLONG filesize, UINT operation,
-                                    PVOID reserved1, UINT reserved2)
+BOOL WINAPI SetupQueryDrivesInDiskSpaceListW(HDSKSPC diskspace, PWSTR buffer,
+                                             DWORD buffer_size, PDWORD required_size)
 {
-    FIXME(": stub\n");
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    struct disk_space_list *list = diskspace;
+    BOOL drives[26] = { FALSE };
+    DWORD size = 0;
+    SIZE_T i;
+    int drive;
+
+    TRACE("(%p, %p, %u, %p)\n", diskspace, buffer, buffer_size, required_size);
+
+    if (!list)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    for (i = 0; i < list->count; ++i)
+        drives[ascii_tolower(list->files[i].path[0]) - 'a'] = TRUE;
+
+    for (drive = 0; drive < 26; ++drive)
+    {
+        if (!drives[drive])
+            continue;
+
+        size += 3;
+        if (buffer)
+        {
+            if (size + 1 > buffer_size)
+            {
+                if (required_size) *required_size = size + 1;
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                return FALSE;
+            }
+            buffer[size - 3] = 'a' + drive;
+            buffer[size - 2] = ':';
+            buffer[size - 1] = 0;
+        }
+    }
+
+    if (buffer)
+    {
+        if (size + 1 > buffer_size)
+        {
+            if (required_size) *required_size = size + 1;
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return FALSE;
+        }
+        buffer[size] = 0;
+    }
+
+    if (required_size) *required_size = size + 1;
+    return TRUE;
+}
+
+/***********************************************************************
+*		SetupQueryDrivesInDiskSpaceListA  (SETUPAPI.@)
+*/
+BOOL WINAPI SetupQueryDrivesInDiskSpaceListA(HDSKSPC diskspace, PSTR buffer,
+                                             DWORD buffer_size, PDWORD required_size)
+{
+    WCHAR *bufferW = NULL;
+    DWORD size;
+    BOOL ret;
+
+    if (buffer)
+    {
+        if (!(bufferW = HeapAlloc(GetProcessHeap(), 0, max(buffer_size, 1) * sizeof(WCHAR))))
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+    }
+
+    /* The drive list is plain ASCII: one character per character */
+    ret = SetupQueryDrivesInDiskSpaceListW(diskspace, bufferW, buffer_size, &size);
+    if (ret && buffer)
+    {
+        DWORD i;
+
+        for (i = 0; i < size; ++i)
+            buffer[i] = (char)bufferW[i];
+    }
+    if (required_size) *required_size = size;
+
+    HeapFree(GetProcessHeap(), 0, bufferW);
+    return ret;
+}
+
+/* Add the files of a CopyFiles or DelFiles section */
+static BOOL add_section_to_list(struct disk_space_list *list, HINF inf, HINF layout,
+                                const WCHAR *section, UINT operation)
+{
+    INFCONTEXT line, source;
+    WCHAR dest_dir[MAX_PATH], dest_name[MAX_PATH], src_name[MAX_PATH], *path;
+    UINT source_id;
+    INT size;
+    BOOL ret;
+
+    if (!SetupFindFirstLineW(inf, section, NULL, &line))
+    {
+        SetLastError(ERROR_SECTION_NOT_FOUND);
+        return FALSE;
+    }
+
+    if (!SetupGetTargetPathW(inf, NULL, section, dest_dir, ARRAYSIZE(dest_dir), NULL))
+        return FALSE;
+
+    do
+    {
+        if (!SetupGetStringFieldW(&line, 1, dest_name, ARRAYSIZE(dest_name), NULL))
+            return FALSE;
+        if (!SetupGetStringFieldW(&line, 2, src_name, ARRAYSIZE(src_name), NULL) || !src_name[0])
+            lstrcpyW(src_name, dest_name);
+
+        /* The size comes from the SourceDisksFiles line of the source file */
+        if (!SetupGetSourceFileLocationW(layout ? layout : inf, &source, src_name, &source_id, NULL, 0, NULL))
+        {
+            SetLastError(ERROR_LINE_NOT_FOUND);
+            return FALSE;
+        }
+        if (!SetupGetIntField(&source, 3, &size))
+            size = 0;
+
+        path = HeapAlloc(GetProcessHeap(), 0, (lstrlenW(dest_dir) + lstrlenW(dest_name) + 2) * sizeof(WCHAR));
+        if (!path)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        lstrcpyW(path, dest_dir);
+        if (path[0] && path[lstrlenW(path) - 1] != '\\')
+            lstrcatW(path, L"\\");
+        lstrcatW(path, dest_name);
+
+        ret = SetupAddToDiskSpaceListW(list, path, size, operation, NULL, 0);
+        HeapFree(GetProcessHeap(), 0, path);
+        if (!ret)
+            return FALSE;
+    }
+    while (SetupFindNextLine(&line, &line));
+
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
+/***********************************************************************
+*		SetupAddSectionToDiskSpaceListW  (SETUPAPI.@)
+*/
+BOOL WINAPI SetupAddSectionToDiskSpaceListW(HDSKSPC diskspace, HINF hinf, HINF hlist,
+                                            PCWSTR section, UINT operation,
+                                            PVOID reserved1, UINT reserved2)
+{
+    TRACE("(%p, %p, %p, %s, %u, %p, %u)\n", diskspace, hinf, hlist, debugstr_w(section),
+          operation, reserved1, reserved2);
+
+    if (!diskspace)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!hinf || !section)
+    {
+        SetLastError(ERROR_SECTION_NOT_FOUND);
+        return FALSE;
+    }
+
+    if (operation != FILEOP_COPY && operation != FILEOP_DELETE)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    return add_section_to_list(diskspace, hinf, hlist, section, operation);
+}
+
+/***********************************************************************
+*		SetupAddSectionToDiskSpaceListA  (SETUPAPI.@)
+*/
+BOOL WINAPI SetupAddSectionToDiskSpaceListA(HDSKSPC diskspace, HINF hinf, HINF hlist,
+                                            PCSTR section, UINT operation,
+                                            PVOID reserved1, UINT reserved2)
+{
+    WCHAR *sectionW = NULL;
+    BOOL ret;
+
+    if (section && !(sectionW = strdupAtoW_diskspace(section)))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    ret = SetupAddSectionToDiskSpaceListW(diskspace, hinf, hlist, sectionW, operation, reserved1, reserved2);
+    HeapFree(GetProcessHeap(), 0, sectionW);
+    return ret;
+}
+
+/* Add every section a CopyFiles= or DelFiles= directive of the install section names */
+static BOOL add_install_directive(struct disk_space_list *list, HINF inf, HINF layout,
+                                  const WCHAR *install, const WCHAR *directive, UINT operation)
+{
+    INFCONTEXT line;
+    WCHAR section[MAX_INF_STRING_LENGTH];
+    DWORD field, count;
+
+    if (!SetupFindFirstLineW(inf, install, directive, &line))
+        return TRUE;
+
+    do
+    {
+        count = SetupGetFieldCount(&line);
+        for (field = 1; field <= count; ++field)
+        {
+            if (!SetupGetStringFieldW(&line, field, section, ARRAYSIZE(section), NULL) || !section[0])
+                continue;
+            /* "@file" is a single file, not a section */
+            if (section[0] == '@')
+                continue;
+            /* A directive naming a section the INF does not have is ignored */
+            if (!add_section_to_list(list, inf, layout, section, operation) &&
+                GetLastError() != ERROR_SECTION_NOT_FOUND)
+                return FALSE;
+        }
+    }
+    while (SetupFindNextMatchLineW(&line, directive, &line));
+
+    return TRUE;
+}
+
+/***********************************************************************
+*		SetupAddInstallSectionToDiskSpaceListW  (SETUPAPI.@)
+*/
+BOOL WINAPI SetupAddInstallSectionToDiskSpaceListW(HDSKSPC diskspace, HINF hinf, HINF hlist,
+                                                   PCWSTR section, PVOID reserved1, UINT reserved2)
+{
+    TRACE("(%p, %p, %p, %s, %p, %u)\n", diskspace, hinf, hlist, debugstr_w(section),
+          reserved1, reserved2);
+
+    if (!diskspace)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (!hinf)
+        return TRUE;
+
+    if (!section)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!add_install_directive(diskspace, hinf, hlist, section, L"CopyFiles", FILEOP_COPY) ||
+        !add_install_directive(diskspace, hinf, hlist, section, L"DelFiles", FILEOP_DELETE))
+        return FALSE;
+
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
+/***********************************************************************
+*		SetupAddInstallSectionToDiskSpaceListA  (SETUPAPI.@)
+*/
+BOOL WINAPI SetupAddInstallSectionToDiskSpaceListA(HDSKSPC diskspace, HINF hinf, HINF hlist,
+                                                   PCSTR section, PVOID reserved1, UINT reserved2)
+{
+    WCHAR *sectionW = NULL;
+    BOOL ret;
+
+    if (section && !(sectionW = strdupAtoW_diskspace(section)))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
+    ret = SetupAddInstallSectionToDiskSpaceListW(diskspace, hinf, hlist, sectionW, reserved1, reserved2);
+    HeapFree(GetProcessHeap(), 0, sectionW);
+    return ret;
 }
