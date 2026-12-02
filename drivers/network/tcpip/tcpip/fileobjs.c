@@ -446,7 +446,7 @@ NTSTATUS FileOpenAddress(
   AddrFile->Sharers = 1;
 
   /* Set our default options */
-  InitializeAddressOptions(&AddrFile->Options);
+  InitializeAddressOptions(&AddrFile->Options, Protocol);
   AddrFile->ProcessId = PsGetCurrentProcessId();
 
   _SEH2_TRY {
