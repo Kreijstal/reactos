@@ -3159,6 +3159,53 @@ DxgkWaitForSynchronizationObjectFromCpu(
     return STATUS_SUCCESS;
 }
 
+/*
+ * D3DKMTWaitForSynchronizationObjectFromGpu: queue a wait for the objects on
+ * a context.  The objects are the classic (non-monitored-fence) kind on this
+ * dxgkrnl, so the wait is the one D3DKMTWaitForSynchronizationObject queues.
+ */
+static NTSTATUS
+NTAPI
+DxgkWaitForSynchronizationObjectFromGpu(
+    _In_ CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *pData)
+{
+    D3DKMT_WAITFORSYNCHRONIZATIONOBJECT Wait1;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (pData == NULL)
+        return STATUS_INVALID_PARAMETER;
+    if (pData->ObjectCount == 0 ||
+        pData->ObjectCount > D3DDDI_MAX_OBJECT_WAITED_ON ||
+        pData->ObjectHandleArray == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlZeroMemory(&Wait1, sizeof(Wait1));
+    Wait1.hContext = pData->hContext;
+    Wait1.ObjectCount = pData->ObjectCount;
+    _SEH2_TRY
+    {
+        if (ExGetPreviousMode() != KernelMode)
+        {
+            ProbeForRead((PVOID)pData->ObjectHandleArray,
+                         sizeof(D3DKMT_HANDLE) * pData->ObjectCount,
+                         sizeof(D3DKMT_HANDLE));
+        }
+        RtlCopyMemory(Wait1.ObjectHandleArray, pData->ObjectHandleArray,
+                      sizeof(D3DKMT_HANDLE) * pData->ObjectCount);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    return DxgkWaitForSynchronizationObject(&Wait1);
+}
+
 /* ========================================================================
  * DxgkpDispatchBufferedIoctl
  *
@@ -4490,6 +4537,15 @@ DxgkpDispatchBufferedIoctl(
                        (CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU *)SystemBuffer);
         }
 
+        case IOCTL_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU:
+        {
+            if (InputLength < sizeof(D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU) || SystemBuffer == NULL)
+                return STATUS_BUFFER_TOO_SMALL;
+
+            return DxgkWaitForSynchronizationObjectFromGpu(
+                       (CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *)SystemBuffer);
+        }
+
         case IOCTL_DXGKRNL_EXCHANGE_INTERFACE:
         {
             /*
@@ -4786,6 +4842,7 @@ DxgkDispatchDeviceControl(
         case IOCTL_D3DKMT_QUERYVIDEOMEMORYINFO:
         case IOCTL_D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU:
         case IOCTL_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU:
+        case IOCTL_D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU:
         case IOCTL_DXGKRNL_EXCHANGE_INTERFACE:
         {
             Status = DxgkpDispatchBufferedIoctl(Irp, Stack);

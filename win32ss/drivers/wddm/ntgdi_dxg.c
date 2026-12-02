@@ -164,6 +164,7 @@ NTSTATUS APIENTRY D3DKMTFreeGpuVirtualAddress(CONST D3DKMT_FREEGPUVIRTUALADDRESS
 NTSTATUS APIENTRY D3DKMTUpdateGpuVirtualAddress(CONST D3DKMT_UPDATEGPUVIRTUALADDRESS *pData);
 NTSTATUS APIENTRY D3DKMTWaitForSynchronizationObjectFromCpu(CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU *pData);
 NTSTATUS APIENTRY D3DKMTSignalSynchronizationObjectFromCpu(CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU *pData);
+NTSTATUS APIENTRY D3DKMTWaitForSynchronizationObjectFromGpu(CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *pData);
 
 /*
  * ==========================================================================
@@ -633,6 +634,11 @@ DEFINE_DXG_BRIDGE_FORWARDER(DxgBridgeSignalSynchronizationObjectFromCpu,
                             _In_,
                             CONST D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU)
 
+DEFINE_DXG_BRIDGE_FORWARDER(DxgBridgeWaitForSynchronizationObjectFromGpu,
+                            D3DKMTWaitForSynchronizationObjectFromGpu,
+                            _In_,
+                            CONST D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU)
+
 /*
  * DxgBridgeReleaseProcessVidPnSourceOwners
  *
@@ -762,4 +768,5 @@ WddmBridgeInitCallbacks(
     Interface->RxgkIntPfnUpdateGpuVirtualAddress = DxgBridgeUpdateGpuVirtualAddress;
     Interface->RxgkIntPfnWaitForSynchronizationObjectFromCpu = DxgBridgeWaitForSynchronizationObjectFromCpu;
     Interface->RxgkIntPfnSignalSynchronizationObjectFromCpu = DxgBridgeSignalSynchronizationObjectFromCpu;
+    Interface->RxgkIntPfnWaitForSynchronizationObjectFromGpu = DxgBridgeWaitForSynchronizationObjectFromGpu;
 }
