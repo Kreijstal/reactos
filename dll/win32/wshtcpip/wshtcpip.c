@@ -315,6 +315,11 @@ WSHGetSocketInformation(
                     return WriteBooleanOption(Context->DontRoute, OptionValue, OptionLength);
 
                 case SO_KEEPALIVE:
+                    /* A connection's option: a socket of any other type
+                     * than a stream socket has none */
+                    if (Context->SocketType != SOCK_STREAM)
+                        return WSAENOPROTOOPT;
+
                     return WriteBooleanOption(Context->KeepAlive, OptionValue, OptionLength);
             }
             break;
@@ -513,7 +518,9 @@ WSHIoctl(
             return WSAEINVAL;
         }
 
-        if (Context->SocketType != SOCK_STREAM && Context->Protocol != IPPROTO_TCP)
+        /* A TCP connection's: a raw socket of protocol IPPROTO_TCP gets no
+         * connection to set them on either */
+        if (Context->SocketType != SOCK_STREAM)
             return WSAENOPROTOOPT;
 
         /* Track the on/off state so WSHGetSocketInformation can report it */
@@ -1108,6 +1115,12 @@ WSHSetSocketInformation(
                     return 0;
 
                 case SO_KEEPALIVE:
+                    /* A connection's option: a socket of any other type
+                     * gets no connection to set it on */
+                    if (Context->SocketType != SOCK_STREAM)
+                    {
+                        return WSAENOPROTOOPT;
+                    }
                     if (OptionLength < (INT)sizeof(BOOLEAN))
                     {
                         return WSAEFAULT;
