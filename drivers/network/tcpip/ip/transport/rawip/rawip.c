@@ -376,17 +376,20 @@ NTSTATUS RawIPSendDatagram(
 }
 
 
-VOID RawIpReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
+BOOLEAN RawIpDeliver(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
 /*
- * FUNCTION: Receives and queues a RawIp datagram
+ * FUNCTION: Delivers a received datagram to the raw sockets of its protocol
  * ARGUMENTS:
- *     NTE      = Pointer to net table entry which the packet was received on
-*     IPPacket = Pointer to an IP packet that was received
-* NOTES:
-*     This is the low level interface for receiving RawIp datagrams. It strips
-*     the RawIp header from a packet and delivers the data to anyone that wants it
-*/
+ *     Interface = Pointer to the interface the packet was received on
+ *     IPPacket  = Pointer to an IP packet that was received
+ * RETURNS:
+ *     TRUE if a raw socket of the datagram's protocol took it
+ * NOTES:
+ *     Every raw socket opened for the protocol in the IP header gets a copy,
+ *     IP header included
+ */
 {
+  BOOLEAN Delivered = FALSE;
   AF_SEARCH SearchContext;
   PIPv4_HEADER IPv4Header;
   PADDRESS_FILE AddrFile;
@@ -409,10 +412,10 @@ VOID RawIpReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
     TI_DbgPrint(MIN_TRACE, ("Discarded IPv6 datagram (%i bytes).\n", IPPacket->TotalSize));
 
     /* FIXME: IPv6 is not supported */
-    return;
+    return FALSE;
 
   default:
-    return;
+    return FALSE;
   }
 
   /* Locate a receive request on destination address file object
@@ -425,6 +428,7 @@ VOID RawIpReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
                              IPv4Header->Protocol,
                              &SearchContext);
   if (AddrFile) {
+    Delivered = TRUE;
     do {
       DGDeliverData(AddrFile,
 		    SrcAddress,
@@ -444,6 +448,21 @@ VOID RawIpReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
     /* FIXME: Send ICMP reply */
   }
   TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
+
+  return Delivered;
+}
+
+
+VOID RawIpReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
+/*
+ * FUNCTION: Gives a datagram of a protocol with a handler of its own (ICMP)
+ *           to the raw sockets of that protocol too
+ * ARGUMENTS:
+ *     Interface = Pointer to the interface the packet was received on
+ *     IPPacket  = Pointer to an IP packet that was received
+ */
+{
+  RawIpDeliver(Interface, IPPacket);
 }
 
 
@@ -456,8 +475,8 @@ NTSTATUS RawIPStartup(VOID)
 {
   RtlZeroMemory(&UDPStats, sizeof(UDP_STATISTICS));
 
-  /* Register this protocol with IP layer */
-  IPRegisterProtocol(IPPROTO_RAW, RawIpReceive);
+  /* A protocol without a handler of its own, IPPROTO_RAW among them, goes
+   * to the raw sockets from the IP layer's default handler */
 
   return STATUS_SUCCESS;
 }
@@ -470,9 +489,6 @@ NTSTATUS RawIPShutdown(VOID)
  *     Status of operation
  */
 {
-  /* Deregister this protocol with IP layer */
-  IPRegisterProtocol(IPPROTO_RAW, NULL);
-
   return STATUS_SUCCESS;
 }
 
