@@ -17,6 +17,14 @@
 /* 2 seconds in 100ns units */
 #define WAITER_TIMEOUT          (2LL * 1000 * 1000 * 10)
 
+/* The try-acquire routines are not exported before Windows 10: resolve them
+ * at run time, so that kmtest_drv still loads on older Windows */
+typedef LOGICAL (NTAPI *PFN_EX_TRY_ACQUIRE_SPIN_LOCK)(PEX_SPIN_LOCK);
+static PFN_EX_TRY_ACQUIRE_SPIN_LOCK pExTryAcquireSpinLockSharedAtDpcLevel;
+static PFN_EX_TRY_ACQUIRE_SPIN_LOCK pExTryAcquireSpinLockExclusiveAtDpcLevel;
+#define ExTryAcquireSpinLockSharedAtDpcLevel pExTryAcquireSpinLockSharedAtDpcLevel
+#define ExTryAcquireSpinLockExclusiveAtDpcLevel pExTryAcquireSpinLockExclusiveAtDpcLevel
+
 static
 VOID
 TestSharedAndExclusive(VOID)
@@ -24,6 +32,10 @@ TestSharedAndExclusive(VOID)
     EX_SPIN_LOCK Lock = 0;
     KIRQL OldIrql, OldIrql2, ApcIrql;
     LOGICAL Result;
+
+    if (skip(pExTryAcquireSpinLockSharedAtDpcLevel && pExTryAcquireSpinLockExclusiveAtDpcLevel,
+             "ExTryAcquireSpinLock*AtDpcLevel are not exported\n"))
+        return;
 
     /* Shared acquire raises to DISPATCH_LEVEL and returns the old IRQL */
     ok_irql(PASSIVE_LEVEL);
@@ -367,8 +379,11 @@ TestExclusiveWaiter(VOID)
         /* We still own it shared; the waiter must not have it, and must
          * keep new shared owners out */
         ok_eq_hex((ULONG)State->Lock, EX_SPIN_LOCK_EXCLUSIVE | 1);
-        Result = ExTryAcquireSpinLockSharedAtDpcLevel(&State->Lock);
-        ok_eq_ulong(Result, FALSE);
+        if (pExTryAcquireSpinLockSharedAtDpcLevel)
+        {
+            Result = ExTryAcquireSpinLockSharedAtDpcLevel(&State->Lock);
+            ok_eq_ulong(Result, FALSE);
+        }
         ok_eq_long(State->Acquired, 0L);
         /* And we can no longer convert, the waiter goes first */
         ok_eq_ulong(ExTryConvertSharedSpinLockExclusive(&State->Lock), FALSE);
@@ -389,6 +404,11 @@ TestExclusiveWaiter(VOID)
 
 START_TEST(ExSpinLockRw)
 {
+    pExTryAcquireSpinLockSharedAtDpcLevel =
+        (PFN_EX_TRY_ACQUIRE_SPIN_LOCK)KmtGetSystemRoutineAddress(L"ExTryAcquireSpinLockSharedAtDpcLevel");
+    pExTryAcquireSpinLockExclusiveAtDpcLevel =
+        (PFN_EX_TRY_ACQUIRE_SPIN_LOCK)KmtGetSystemRoutineAddress(L"ExTryAcquireSpinLockExclusiveAtDpcLevel");
+
     TestSharedAndExclusive();
     TestContention();
     TestExclusiveWaiter();

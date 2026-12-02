@@ -11,6 +11,12 @@
 
 #define TAG_POOL2 '2lPK'
 
+/* Not exported before Windows 10 version 2004: resolve it at run time, so
+ * that kmtest_drv still loads on older Windows */
+typedef PVOID (NTAPI *PFN_EX_ALLOCATE_POOL2)(POOL_FLAGS, SIZE_T, ULONG);
+static PFN_EX_ALLOCATE_POOL2 pExAllocatePool2;
+#define ExAllocatePool2 pExAllocatePool2
+
 static
 BOOLEAN
 IsZeroed(
@@ -81,6 +87,10 @@ START_TEST(ExAllocatePool2)
 {
     PVOID Buffer;
     KIRQL OldIrql;
+
+    pExAllocatePool2 = (PFN_EX_ALLOCATE_POOL2)KmtGetSystemRoutineAddress(L"ExAllocatePool2");
+    if (skip(pExAllocatePool2 != NULL, "ExAllocatePool2 is not exported\n"))
+        return;
 
     TestZeroing(POOL_FLAG_NON_PAGED, 24);
     TestZeroing(POOL_FLAG_NON_PAGED, 1000);
