@@ -3269,9 +3269,10 @@ StartScan:
         case STATUS_INVALID_IMAGE_WIN_16:
         {
 #if defined(_WIN64) || defined(BUILD_WOW6432)
-            /* 64-bit Windows has no VDM, for 32-bit callers neither */
+            /* 64-bit Windows has no VDM, for 32-bit callers neither; the
+             * program is for another machine (Windows 8.1 x64) */
             DPRINT1("No VDM for 16-bit application %wZ\n", &PathName);
-            SetLastError(ERROR_BAD_EXE_FORMAT);
+            SetLastError(ERROR_EXE_MACHINE_TYPE_MISMATCH);
             Result = FALSE;
             goto Quickie;
 #endif
@@ -3425,9 +3426,10 @@ StartScan:
                 (BinarySubType = BaseIsDosApplication(&PathName, Status)))
             {
 #if defined(_WIN64) || defined(BUILD_WOW6432)
-                /* 64-bit Windows has no VDM, for 32-bit callers neither */
+                /* 64-bit Windows has no VDM, for 32-bit callers neither; the
+                 * program is for another machine (Windows 8.1 x64) */
                 DPRINT1("No VDM for DOS application %wZ\n", &PathName);
-                SetLastError(ERROR_BAD_EXE_FORMAT);
+                SetLastError(ERROR_EXE_MACHINE_TYPE_MISMATCH);
                 Result = FALSE;
                 goto Quickie;
 #endif
