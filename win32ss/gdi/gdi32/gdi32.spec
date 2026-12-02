@@ -687,6 +687,7 @@
 @ stdcall -version=0x600+ D3DKMTFreeGpuVirtualAddress(ptr) NtGdiDdDDIFreeGpuVirtualAddress
 @ stdcall -version=0x600+ D3DKMTUpdateGpuVirtualAddress(ptr) NtGdiDdDDIUpdateGpuVirtualAddress
 @ stdcall -version=0x600+ D3DKMTWaitForSynchronizationObjectFromCpu(ptr) NtGdiDdDDIWaitForSynchronizationObjectFromCpu
+@ stdcall -version=0x600+ D3DKMTWaitForSynchronizationObjectFromGpu(ptr) NtGdiDdDDIWaitForSynchronizationObjectFromGpu
 @ stdcall -version=0x600+ D3DKMTSignalSynchronizationObjectFromCpu(ptr) NtGdiDdDDISignalSynchronizationObjectFromCpu
 @ stdcall -version=0x600+ D3DKMTSetVidPnSourceOwner1(ptr) NtGdiDdDDISetVidPnSourceOwner1
 @ stdcall -version=0x600+ D3DKMTWaitForVerticalBlankEvent2(ptr) NtGdiDdDDIWaitForVerticalBlankEvent2
