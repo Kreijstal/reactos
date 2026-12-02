@@ -199,7 +199,9 @@ RealSystemParametersInfoA(UINT uiAction,
         {
            LPNONCLIENTMETRICSA pnclma = (LPNONCLIENTMETRICSA)pvParam;
            NONCLIENTMETRICSW nclmw;
-           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA))
+           /* Vista added iPaddedBorderWidth; the older size is still accepted */
+           if (pnclma->cbSize != sizeof(NONCLIENTMETRICSA) &&
+               pnclma->cbSize != FIELD_OFFSET(NONCLIENTMETRICSA, iPaddedBorderWidth))
            {
                SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
@@ -224,18 +226,35 @@ RealSystemParametersInfoA(UINT uiAction,
            LogFontW2A(&(pnclma->lfMenuFont), &(nclmw.lfMenuFont));
            LogFontW2A(&(pnclma->lfStatusFont), &(nclmw.lfStatusFont));
            LogFontW2A(&(pnclma->lfMessageFont), &(nclmw.lfMessageFont));
+           if (pnclma->cbSize == sizeof(NONCLIENTMETRICSA))
+               pnclma->iPaddedBorderWidth = nclmw.iPaddedBorderWidth;
            return TRUE;
         }
       case SPI_SETNONCLIENTMETRICS:
         {
            LPNONCLIENTMETRICSA pnclma = (LPNONCLIENTMETRICSA)pvParam;
            NONCLIENTMETRICSW nclmw;
-           if(pnclma->cbSize != sizeof(NONCLIENTMETRICSA))
+           if (pnclma->cbSize != sizeof(NONCLIENTMETRICSA) &&
+               pnclma->cbSize != FIELD_OFFSET(NONCLIENTMETRICSA, iPaddedBorderWidth))
            {
                SetLastError(ERROR_INVALID_PARAMETER);
                return FALSE;
            }
            nclmw.cbSize = sizeof(NONCLIENTMETRICSW);
+           if (pnclma->cbSize == sizeof(NONCLIENTMETRICSA))
+           {
+               nclmw.iPaddedBorderWidth = pnclma->iPaddedBorderWidth;
+           }
+           else
+           {
+               /* The caller has no padded border width: keep the current one */
+               NONCLIENTMETRICSW Current;
+
+               Current.cbSize = sizeof(Current);
+               if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(Current), &Current, 0))
+                   return FALSE;
+               nclmw.iPaddedBorderWidth = Current.iPaddedBorderWidth;
+           }
            nclmw.iBorderWidth = pnclma->iBorderWidth;
            nclmw.iScrollWidth = pnclma->iScrollWidth;
            nclmw.iScrollHeight = pnclma->iScrollHeight;
