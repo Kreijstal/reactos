@@ -139,31 +139,60 @@ MiniGetFirstWorkItem(
 }
 
 BOOLEAN
-MiniIsBusy(
+MiniQueueSendIfBusy(
     PLOGICAL_ADAPTER Adapter,
-    NDIS_WORK_ITEM_TYPE Type)
+    PNDIS_PACKET     Packet,
+    PNDIS_STATUS     Status)
+/*
+ * FUNCTION: Queues a send behind the sends that wait already, if any do
+ * ARGUMENTS:
+ *     Adapter = Adapter to send on
+ *     Packet  = Packet to send
+ *     Status  = NDIS_STATUS_PENDING if the packet was queued, or the status
+ *               to fail it with
+ * RETURNS:
+ *     FALSE if no send waits: the caller sends the packet itself
+ * NOTES:
+ *     Whatever ends the wait of the queued sends (a send completion, the
+ *     serialization owner's release, the running worker) runs this one too.
+ *     That holds only while they wait, so the check and the queueing are
+ *     one hold of the lock: checked apart, the worker can drain the queue
+ *     and stop in between, and nothing would ever send the packet.
+ */
 {
-    BOOLEAN Busy = FALSE;
+    PNDIS_MINIPORT_WORK_ITEM WorkItem;
     KIRQL OldIrql;
 
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
 
-    if (MiniGetFirstWorkItem(Adapter, Type))
+    if (!MiniGetFirstWorkItem(Adapter, NdisWorkItemSend) &&
+        !Adapter->NdisMiniportBlock.FirstPendingPacket)
     {
-        Busy = TRUE;
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        return FALSE;
     }
-    else if (Type == NdisWorkItemRequest && Adapter->NdisMiniportBlock.PendingRequest)
+
+    WorkItem = ExAllocatePool(NonPagedPool, sizeof(NDIS_MINIPORT_WORK_ITEM));
+    if (!WorkItem)
     {
-       Busy = TRUE;
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        *Status = NDIS_STATUS_RESOURCES;
+        return TRUE;
     }
-    else if (Type == NdisWorkItemSend && Adapter->NdisMiniportBlock.FirstPendingPacket)
-    {
-       Busy = TRUE;
-    }
+
+    WorkItem->WorkItemType = NdisWorkItemSend;
+    WorkItem->WorkItemContext = Packet;
+    WorkItem->Link.Next = NULL;
+    if (!Adapter->WorkQueueHead)
+        Adapter->WorkQueueHead = WorkItem;
+    else
+        Adapter->WorkQueueTail->Link.Next = (PSINGLE_LIST_ENTRY)WorkItem;
+    Adapter->WorkQueueTail = WorkItem;
 
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
-    return Busy;
+    *Status = NDIS_STATUS_PENDING;
+    return TRUE;
 }
 
 VOID
