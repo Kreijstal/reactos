@@ -215,7 +215,10 @@ NTSTATUS TiCreateFileObject(
 
         Shared = (IrpSp->Parameters.Create.ShareAccess != 0);
 
-        Status = FileOpenAddress(&Request, Address, Protocol, Shared, NULL);
+        /* \Device\RawIp\<n> and \Device\Ip are raw, whatever the protocol */
+        Status = FileOpenAddress(&Request, Address, Protocol,
+                                 (DeviceObject == RawIPDeviceObject || DeviceObject == IPDeviceObject),
+                                 Shared, NULL);
         if (NT_SUCCESS(Status))
         {
             IrpSp->FileObject->FsContext2 = (PVOID)TDI_TRANSPORT_ADDRESS_FILE;
