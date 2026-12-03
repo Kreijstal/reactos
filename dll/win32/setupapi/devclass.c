@@ -805,10 +805,13 @@ SetupDiInstallClassExW(
         }
         else
         {
-            /* Create or open the class registry key 'HKLM\CurrentControlSet\Class\{GUID}' */
-            hRootKey = SETUP_CreateClassKey(hInf);
-            if (hRootKey == INVALID_HANDLE_VALUE)
+            /* The class is named by the Class and ClassGUID lines of [Version] */
+            if (!SetupGetLineTextW(NULL, hInf, L"Version", REGSTR_VAL_CLASSGUID, NULL, 0, NULL) ||
+                !SetupGetLineTextW(NULL, hInf, L"Version", REGSTR_VAL_CLASS, NULL, 0, NULL))
+            {
+                SetLastError(ERROR_INVALID_CLASS);
                 goto cleanup;
+            }
 
             /* Retrieve the actual section name */
             ret = SetupDiGetActualSectionToInstallW(
@@ -820,6 +823,22 @@ SetupDiInstallClassExW(
                 NULL);
             if (!ret)
                 goto cleanup;
+
+            /* The section has to be there, even if empty */
+            if (SetupGetLineCountW(hInf, SectionName) < 0)
+            {
+                SetLastError(ERROR_SECTION_NOT_FOUND);
+                ret = FALSE;
+                goto cleanup;
+            }
+
+            /* Create or open the class registry key 'HKLM\CurrentControlSet\Class\{GUID}' */
+            hRootKey = SETUP_CreateClassKey(hInf);
+            if (hRootKey == INVALID_HANDLE_VALUE)
+            {
+                ret = FALSE;
+                goto cleanup;
+            }
 
             callback_context = SetupInitDefaultQueueCallback(hwndParent);
             if (!callback_context)
@@ -840,16 +859,21 @@ SetupDiInstallClassExW(
             if (!ret)
                 goto cleanup;
 
-            /* OPTIONAL: Install .Services section */
+            /* OPTIONAL: Install a non-empty .Services section, which then has to succeed */
             lstrcatW(SectionName, DotServices);
-            SetupInstallServicesFromInfSectionExW(
-                hInf,
-                SectionName,
-                0,
-                hDeviceInfo,
-                NULL,
-                NULL,
-                NULL);
+            if (SetupGetLineCountW(hInf, SectionName) > 0)
+            {
+                ret = SetupInstallServicesFromInfSectionExW(
+                    hInf,
+                    SectionName,
+                    0,
+                    hDeviceInfo,
+                    NULL,
+                    NULL,
+                    NULL);
+                if (!ret)
+                    goto cleanup;
+            }
             ret = TRUE;
         }
 
@@ -862,6 +886,10 @@ cleanup:
             RegCloseKey(hRootKey);
         SetupTermDefaultQueueCallback(callback_context);
     }
+
+    /* Like Windows, a success clears the error left by the steps */
+    if (ret)
+        SetLastError(ERROR_SUCCESS);
 
     TRACE("Returning %d\n", ret);
     return ret;
