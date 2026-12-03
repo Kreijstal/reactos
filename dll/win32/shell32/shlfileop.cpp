@@ -2189,6 +2189,8 @@ cleanup:
 
     CoUninitialize();
 
+    /* Like Windows, the result is only in the return value */
+    SetLastError(ERROR_SUCCESS);
     return ret;
 }
 
