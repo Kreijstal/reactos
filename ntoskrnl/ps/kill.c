@@ -1292,6 +1292,11 @@ NtTerminateProcess(IN HANDLE ProcessHandle OPTIONAL,
 
     /* Set the delete flag, unless the process is comitting suicide */
     if (KillByHandle) PspSetProcessFlag(Process, PSF_PROCESS_DELETE_BIT);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /* A process that kills its other threads before it shuts down (ExitProcess)
+       takes no new threads from here on */
+    else InterlockedOr((PLONG)&Process->Flags2, PSF2_PROCESS_DELETE_SELF_BIT);
+#endif
 
     /* Get the first thread */
     Status = STATUS_NOTHING_TO_TERMINATE;
