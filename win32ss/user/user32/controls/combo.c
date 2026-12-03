@@ -1860,7 +1860,7 @@ LRESULT WINAPI ComboWndProc_common( HWND hwnd, UINT message, WPARAM wParam, LPAR
             /* The first time focus is received, select all the text */
             if (!(lphc->wState & CBF_BEENFOCUSED))
             {
-                SendMessageW(WOW64_CAST_TO_HANDLE(lphc->hWndEdit), EM_SETSEL, 0, -1);
+                SendMessageW(WOW64_CAST_TO_HANDLE(lphc->hWndEdit), EM_SETSEL, 0, MAXLONG);
                 lphc->wState |= CBF_BEENFOCUSED;
             }
         }
