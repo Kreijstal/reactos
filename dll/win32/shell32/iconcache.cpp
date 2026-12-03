@@ -1221,13 +1221,19 @@ HICON WINAPI ExtractAssociatedIconW(HINSTANCE hInst, LPWSTR lpIconPath, LPWORD l
         }
       }
 
-      if( hIcon == (HICON)1 )
-        *lpiIcon = 2;   /* MSDOS icon - we found .exe but no icons in it */
-      else
-        *lpiIcon = 6;   /* generic icon - found nothing */
+      /* Fall back to an icon of our own: the program icon when we found an
+         executable without icons, the generic file icon when we found nothing.
+         The icon comes from shell32, not from the caller's module. An empty
+         path stays empty. */
+      WORD wIconId = (hIcon == (HICON)1) ? IDI_SHELL_EXE : IDI_SHELL_FILE;
 
-      if (GetModuleFileNameW(hInst, lpIconPath, MAX_PATH))
-        hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(*lpiIcon));
+      if (*lpIconPath)
+      {
+        if (!GetModuleFileNameW(shell32_hInstance, lpIconPath, MAX_PATH))
+          return NULL;
+        *lpiIcon = wIconId;
+      }
+      hIcon = LoadIconW(shell32_hInstance, MAKEINTRESOURCEW(wIconId));
     }
     return hIcon;
 }
