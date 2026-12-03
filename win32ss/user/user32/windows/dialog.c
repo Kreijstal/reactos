@@ -337,9 +337,11 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
             }
             else if (caption)
             {
-                /* FIXME: Windows passes 0xFF and the ordinal, but the ANSI name
-                 * does not reach the control unconverted, so name it "#n" */
-                sprintf(caption_buf, "#%u", PtrToUlong(caption));
+                /* A resource id: 0xFF followed by the WORD */
+                caption_buf[0] = (char)0xFF;
+                caption_buf[1] = LOBYTE(PtrToUlong(caption));
+                caption_buf[2] = HIBYTE(PtrToUlong(caption));
+                caption_buf[3] = 0;
             }
 
             if (class != NULL && (caption != NULL || info.windowName == NULL))

@@ -630,7 +630,22 @@ MsgiAnsiToUnicodeMessage(HWND hwnd, LPMSG UnicodeMsg, LPMSG AnsiMsg)
             return FALSE;
           }
         xs->cs = *(CREATESTRUCTW *)AnsiMsg->lParam;
-        if (!IS_INTRESOURCE(xs->cs.lpszName))
+        if (!IS_INTRESOURCE(xs->cs.lpszName) && *(PUCHAR)xs->cs.lpszName == 0xFF)
+          {
+            /* A resource id: 0xFF and the WORD become 0xFFFF and the WORD */
+            PCSTR NameA = (PCSTR)xs->cs.lpszName;
+            PWSTR NameW = RtlAllocateHeap(GetProcessHeap(), 0, 3 * sizeof(WCHAR));
+            if (!NameW)
+              {
+                HeapFree(GetProcessHeap(), 0, xs);
+                return FALSE;
+              }
+            NameW[0] = 0xFFFF;
+            NameW[1] = MAKEWORD(NameA[1], NameA[2]);
+            NameW[2] = UNICODE_NULL;
+            xs->lpszName = xs->cs.lpszName = NameW;
+          }
+        else if (!IS_INTRESOURCE(xs->cs.lpszName))
           {
             RtlCreateUnicodeStringFromAsciiz(&UnicodeString, (LPSTR)xs->cs.lpszName);
             xs->lpszName = xs->cs.lpszName = UnicodeString.Buffer;
@@ -867,6 +882,13 @@ MsgiAnsiToUnicodeReply(LPMSG UnicodeMsg, LPMSG AnsiMsg, LRESULT *Result)
   return TRUE;
 }
 
+/* A window name of 0xFFFF and a WORD names a resource (e.g. a static icon) */
+static BOOL
+IsResourceName(LPCWSTR Name)
+{
+    return Name != NULL && !IS_INTRESOURCE(Name) && Name[0] == 0xFFFF;
+}
+
 //
 //  Unicode to Ansi callout ->
 //
@@ -896,6 +918,8 @@ MsgiUnicodeToAnsiMessage(HWND hwnd, LPMSG AnsiMsg, LPMSG UnicodeMsg)
             {
               return FALSE;
             }
+          if (IsResourceName(CsW->lpszName))
+            NameSize = max(NameSize, 4);
           ClassSize = 0;
           if (!IS_ATOM(CsW->lpszClass))
             {
@@ -919,11 +943,22 @@ MsgiUnicodeToAnsiMessage(HWND hwnd, LPMSG AnsiMsg, LPMSG UnicodeMsg)
 
           RtlInitUnicodeString(&UnicodeString, CsW->lpszName);
           RtlInitEmptyAnsiString(&AnsiString, (PCHAR)(pmdi_cs + 1), NameSize);
-          Status = RtlUnicodeStringToAnsiString(&AnsiString, &UnicodeString, FALSE);
-          if (! NT_SUCCESS(Status))
+          if (IsResourceName(CsW->lpszName))
             {
-              RtlFreeHeap(GetProcessHeap(), 0, CsA);
-              return FALSE;
+              /* A resource id reaches an ANSI window as 0xFF and the WORD */
+              AnsiString.Buffer[0] = (CHAR)0xFF;
+              AnsiString.Buffer[1] = LOBYTE(CsW->lpszName[1]);
+              AnsiString.Buffer[2] = HIBYTE(CsW->lpszName[1]);
+              AnsiString.Buffer[3] = ANSI_NULL;
+            }
+          else
+            {
+              Status = RtlUnicodeStringToAnsiString(&AnsiString, &UnicodeString, FALSE);
+              if (! NT_SUCCESS(Status))
+                {
+                  RtlFreeHeap(GetProcessHeap(), 0, CsA);
+                  return FALSE;
+                }
             }
           CsA->lpszName = AnsiString.Buffer;
           if (!IS_ATOM(CsW->lpszClass))
