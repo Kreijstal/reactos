@@ -281,6 +281,11 @@ CmpDeleteKeyObject(PVOID DeletedObject)
         return;
     }
 
+    /* A key watched as a subordinate key has no handle that would have
+     * flushed its notify block on close */
+    if ((KeyBody->Type == CM_KEY_BODY_TYPE) && KeyBody->NotifyBlock)
+        CmpFlushNotify(KeyBody, FALSE);
+
     /* Acquire hive lock */
     CmpLockRegistry();
 
