@@ -86,8 +86,8 @@ typedef ULONG_PTR SWAPENTRY;
 //
 #define MMDBG_COPY_MAX_SIZE         0x8
 
-#if defined(_X86_) || defined(_M_ARM64) // internal for marea.c
-#define MI_STATIC_MEMORY_AREAS              (14)
+#if defined(_X86_) || defined(_M_ARM64) || defined(_M_AMD64) // internal for marea.c
+#define MI_STATIC_MEMORY_AREAS              (14) /* amd64: + the system working set list */
 #else
 #define MI_STATIC_MEMORY_AREAS              (13)
 #endif
@@ -2013,6 +2013,13 @@ _Requires_exclusive_lock_held_(WorkingSet->WorkingSetMutex)
 VOID
 NTAPI
 MiInitializeWorkingSetList(_Inout_ PMMSUPPORT WorkingSet);
+
+/* Sets up the working set list of MmSystemCacheWs, which makes paged pool
+ * pageable. Only where the architecture supports it (amd64): elsewhere the
+ * system working set keeps no list and paged pool stays resident. */
+VOID
+NTAPI
+MiInitializeSystemWorkingSet(VOID);
 
 /* Gives back the pages the WSLE array grew into. The working set must be
  * empty, and the caller must hold its lock exclusively. */
