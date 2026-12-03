@@ -1596,6 +1596,40 @@ NtLockRegistryKey(IN HANDLE KeyHandle)
     return STATUS_NOT_IMPLEMENTED;
 }
 
+/* Puts a watch on a key body, giving it a notify block on its first watch */
+static
+NTSTATUS
+CmpInsertPostBlock(IN PCM_KEY_BODY KeyBody,
+                   IN PCM_POST_BLOCK PostBlock,
+                   IN ULONG CompletionFilter,
+                   IN BOOLEAN WatchTree,
+                   IN OUT PCM_NOTIFY_BLOCK *NewNotifyBlock)
+{
+    PCM_NOTIFY_BLOCK NotifyBlock;
+    PCMHIVE CmHive;
+
+    NotifyBlock = KeyBody->NotifyBlock;
+    if (!NotifyBlock)
+    {
+        NotifyBlock = *NewNotifyBlock;
+        *NewNotifyBlock = NULL;
+        ASSERT(NotifyBlock);
+        RtlZeroMemory(NotifyBlock, sizeof(*NotifyBlock));
+        NotifyBlock->KeyControlBlock = KeyBody->KeyControlBlock;
+        NotifyBlock->KeyBody = KeyBody;
+        /* Like NT, the first watch on a handle sets what the handle watches;
+         * later calls on it only queue another completion */
+        NotifyBlock->Filter = CompletionFilter;
+        NotifyBlock->WatchTree = WatchTree;
+        InitializeListHead(&NotifyBlock->PostList);
+        CmHive = CONTAINING_RECORD(KeyBody->KeyControlBlock->KeyHive, CMHIVE, Hive);
+        InsertTailList(&CmHive->NotifyList, &NotifyBlock->HiveList);
+        KeyBody->NotifyBlock = NotifyBlock;
+    }
+    InsertTailList(&NotifyBlock->PostList, &PostBlock->PostList);
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
@@ -1613,21 +1647,25 @@ NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
 {
     KPROCESSOR_MODE PreviousMode;
     PCM_KEY_BODY KeyBody;
-    PCM_NOTIFY_BLOCK NotifyBlock;
-    PCM_NOTIFY_BLOCK NewNotifyBlock;
-    PCM_POST_BLOCK PostBlock;
+    PCM_KEY_BODY SlaveKeyBody = NULL;
+    PCM_NOTIFY_BLOCK NewNotifyBlock = NULL, NewSlaveNotifyBlock = NULL;
+    PCM_POST_BLOCK PostBlock, SlavePostBlock = NULL;
     PKEVENT EventObject = NULL;
-    PCMHIVE CmHive;
+    HANDLE SlaveHandle;
     NTSTATUS Status;
 
     PAGED_CODE();
 
+    UNREFERENCED_PARAMETER(Buffer);
+    UNREFERENCED_PARAMETER(Length);
+
     PreviousMode = ExGetPreviousMode();
 
-    if (Count || SlaveObjects || ApcRoutine || !Asynchronous)
-        return STATUS_NOT_IMPLEMENTED;
+    /* One subordinate key at most, as in NT */
+    if (Count > 1 || (Count && !SlaveObjects))
+        return STATUS_INVALID_PARAMETER;
 
-    if (!IoStatusBlock || !Event ||
+    if (!IoStatusBlock ||
         (CompletionFilter & ~REG_LEGAL_CHANGE_FILTER))
     {
         return STATUS_INVALID_PARAMETER;
@@ -1657,72 +1695,181 @@ NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Status = ObReferenceObjectByHandle(Event,
-                                       EVENT_MODIFY_STATE,
-                                       ExEventObjectType,
-                                       PreviousMode,
-                                       (PVOID*)&EventObject,
-                                       NULL);
-    if (!NT_SUCCESS(Status))
+    if (Count)
     {
-        ObDereferenceObject(KeyBody);
-        return Status;
+        /* The subordinate key is kept by reference only: with no handle
+         * left, nothing flushes its watch but the end of the master watch */
+        Status = ObOpenObjectByName(SlaveObjects,
+                                    CmpKeyObjectType,
+                                    PreviousMode,
+                                    NULL,
+                                    KEY_NOTIFY,
+                                    NULL,
+                                    &SlaveHandle);
+        if (NT_SUCCESS(Status))
+        {
+            Status = ObReferenceObjectByHandle(SlaveHandle,
+                                               KEY_NOTIFY,
+                                               CmpKeyObjectType,
+                                               PreviousMode,
+                                               (PVOID*)&SlaveKeyBody,
+                                               NULL);
+            ObCloseHandle(SlaveHandle, PreviousMode);
+        }
+        if (!NT_SUCCESS(Status))
+        {
+            ObDereferenceObject(KeyBody);
+            return Status;
+        }
+
+        /* It has to be in another hive than the master key */
+        if (SlaveKeyBody->KeyControlBlock->KeyHive == KeyBody->KeyControlBlock->KeyHive)
+        {
+            ObDereferenceObject(SlaveKeyBody);
+            ObDereferenceObject(KeyBody);
+            return STATUS_INVALID_PARAMETER;
+        }
     }
 
-    NewNotifyBlock = ExAllocatePoolWithTag(PagedPool,
-                                           sizeof(*NewNotifyBlock),
-                                           TAG_CM);
-    PostBlock = ExAllocatePoolWithTag(PagedPool,
-                                      sizeof(*PostBlock),
-                                      TAG_CM);
-    if (!NewNotifyBlock || !PostBlock)
+    if (Asynchronous && Event)
     {
-        if (NewNotifyBlock)
-            ExFreePoolWithTag(NewNotifyBlock, TAG_CM);
+        Status = ObReferenceObjectByHandle(Event,
+                                           EVENT_MODIFY_STATE,
+                                           ExEventObjectType,
+                                           PreviousMode,
+                                           (PVOID*)&EventObject,
+                                           NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            if (SlaveKeyBody)
+                ObDereferenceObject(SlaveKeyBody);
+            ObDereferenceObject(KeyBody);
+            return Status;
+        }
+    }
+
+    PostBlock = ExAllocatePoolZero(NonPagedPool, sizeof(*PostBlock), TAG_CM);
+    NewNotifyBlock = ExAllocatePoolWithTag(PagedPool, sizeof(*NewNotifyBlock), TAG_CM);
+    if (SlaveKeyBody)
+    {
+        SlavePostBlock = ExAllocatePoolZero(NonPagedPool, sizeof(*SlavePostBlock), TAG_CM);
+        NewSlaveNotifyBlock = ExAllocatePoolWithTag(PagedPool, sizeof(*NewSlaveNotifyBlock), TAG_CM);
+    }
+    if (!PostBlock || !NewNotifyBlock ||
+        (SlaveKeyBody && (!SlavePostBlock || !NewSlaveNotifyBlock)))
+    {
         if (PostBlock)
             ExFreePoolWithTag(PostBlock, TAG_CM);
-        ObDereferenceObject(EventObject);
+        if (NewNotifyBlock)
+            ExFreePoolWithTag(NewNotifyBlock, TAG_CM);
+        if (SlavePostBlock)
+            ExFreePoolWithTag(SlavePostBlock, TAG_CM);
+        if (NewSlaveNotifyBlock)
+            ExFreePoolWithTag(NewSlaveNotifyBlock, TAG_CM);
+        if (EventObject)
+            ObDereferenceObject(EventObject);
+        if (SlaveKeyBody)
+            ObDereferenceObject(SlaveKeyBody);
         ObDereferenceObject(KeyBody);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    RtlZeroMemory(NewNotifyBlock, sizeof(*NewNotifyBlock));
-    NewNotifyBlock->KeyControlBlock = KeyBody->KeyControlBlock;
-    NewNotifyBlock->KeyBody = KeyBody;
-    /* Like NT, the first watch on a handle sets what the handle watches;
-     * later calls on it only queue another completion */
-    NewNotifyBlock->Filter = CompletionFilter;
-    NewNotifyBlock->WatchTree = WatchTree;
-    InitializeListHead(&NewNotifyBlock->PostList);
-
-    RtlZeroMemory(PostBlock, sizeof(*PostBlock));
     PostBlock->Event = EventObject;
     PostBlock->IoStatusBlock = IoStatusBlock;
     PostBlock->Filter = CompletionFilter;
     PostBlock->WatchTree = WatchTree;
-    KeClearEvent(EventObject);
+    PostBlock->Synchronous = !Asynchronous;
+    PostBlock->SlaveKeyBody = SlaveKeyBody;
+    PostBlock->Thread = PsGetCurrentThread();
+    ObReferenceObject(PostBlock->Thread);
+    if (PostBlock->Synchronous)
+    {
+        KeInitializeEvent(&PostBlock->SyncEvent, NotificationEvent, FALSE);
+    }
+    else
+    {
+        /* The completion writes the status block in the requester's
+         * context, then runs its APC routine if it gave one */
+        KeInitializeApc(&PostBlock->Apc,
+                        &PostBlock->Thread->Tcb,
+                        OriginalApcEnvironment,
+                        CmpPostApcKernelRoutine,
+                        CmpPostApcRundownRoutine,
+                        ApcRoutine ? (PKNORMAL_ROUTINE)ApcRoutine : NULL,
+                        ApcRoutine ? PreviousMode : KernelMode,
+                        ApcRoutine ? ApcContext : NULL);
+    }
+    if (SlavePostBlock)
+    {
+        SlavePostBlock->Master = PostBlock;
+        SlavePostBlock->Filter = CompletionFilter;
+        SlavePostBlock->WatchTree = WatchTree;
+        PostBlock->Slave = SlavePostBlock;
+    }
+
+    if (EventObject)
+        KeClearEvent(EventObject);
+
+    if (Asynchronous)
+    {
+        _SEH2_TRY
+        {
+            IoStatusBlock->Status = STATUS_PENDING;
+            IoStatusBlock->Information = 0;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        _SEH2_END;
+    }
 
     CmpLockRegistryExclusive();
     KeAcquireGuardedMutex(&CmpPostLock);
-    NotifyBlock = KeyBody->NotifyBlock;
-    if (!NotifyBlock)
+    /* Like NT, the watch ends with the thread that asked for it */
+    InsertTailList(&PostBlock->Thread->PostBlockList, &PostBlock->ThreadList);
+    CmpInsertPostBlock(KeyBody, PostBlock, CompletionFilter, WatchTree, &NewNotifyBlock);
+    if (SlavePostBlock)
     {
-        NotifyBlock = NewNotifyBlock;
-        NewNotifyBlock = NULL;
-        CmHive = CONTAINING_RECORD(KeyBody->KeyControlBlock->KeyHive, CMHIVE, Hive);
-        InsertTailList(&CmHive->NotifyList, &NotifyBlock->HiveList);
-        KeyBody->NotifyBlock = NotifyBlock;
+        CmpInsertPostBlock(SlaveKeyBody, SlavePostBlock, CompletionFilter, WatchTree,
+                           &NewSlaveNotifyBlock);
     }
-    InsertTailList(&NotifyBlock->PostList, &PostBlock->PostList);
     KeReleaseGuardedMutex(&CmpPostLock);
     CmpUnlockRegistry();
 
     if (NewNotifyBlock)
         ExFreePoolWithTag(NewNotifyBlock, TAG_CM);
+    if (NewSlaveNotifyBlock)
+        ExFreePoolWithTag(NewSlaveNotifyBlock, TAG_CM);
+
+    if (Asynchronous)
+    {
+        ObDereferenceObject(KeyBody);
+        return STATUS_PENDING;
+    }
+
+    /* Synchronous: wait for a change or for the handle to be closed, the
+     * way NT does, alertable in the caller's mode */
+    Status = KeWaitForSingleObject(&PostBlock->SyncEvent,
+                                   UserRequest,
+                                   PreviousMode,
+                                   TRUE,
+                                   NULL);
+
+    KeAcquireGuardedMutex(&CmpPostLock);
+    if (PostBlock->Completed)
+    {
+        Status = PostBlock->Status;
+    }
+    else
+    {
+        /* Interrupted by an APC or an alert: give the watch up */
+        CmpCancelPostBlock(PostBlock);
+    }
+    KeReleaseGuardedMutex(&CmpPostLock);
 
     _SEH2_TRY
     {
-        IoStatusBlock->Status = STATUS_PENDING;
+        IoStatusBlock->Status = Status;
         IoStatusBlock->Information = 0;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -1730,8 +1877,9 @@ NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
     }
     _SEH2_END;
 
+    CmpFreePostBlock(PostBlock);
     ObDereferenceObject(KeyBody);
-    return STATUS_PENDING;
+    return Status;
 }
 
 NTSTATUS
