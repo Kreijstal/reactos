@@ -135,6 +135,30 @@ static SECURITY_STATUS set_object_property(struct object *object, const WCHAR *n
     return ERROR_SUCCESS;
 }
 
+#define SECURITY_INFO_FLAGS (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | \
+                             DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION | \
+                             LABEL_SECURITY_INFORMATION)
+
+/* Properties the software provider knows but that have no value until they are set */
+static BOOL is_unset_property(const struct object *object, const WCHAR *name)
+{
+    static const WCHAR * const key_properties[] =
+    {
+        NCRYPT_UI_POLICY_PROPERTY,
+        NCRYPT_WINDOW_HANDLE_PROPERTY,
+        NCRYPT_USE_CONTEXT_PROPERTY,
+        NCRYPT_LAST_MODIFIED_PROPERTY,
+        NCRYPT_CERTIFICATE_PROPERTY,
+    };
+    unsigned int i;
+
+    if (object->type != KEY) return !wcscmp(name, NCRYPT_USE_CONTEXT_PROPERTY);
+
+    for (i = 0; i < ARRAYSIZE(key_properties); i++)
+        if (!wcscmp(name, key_properties[i])) return TRUE;
+    return FALSE;
+}
+
 static struct object *create_key_object(enum algid algid, NCRYPT_PROV_HANDLE provider)
 {
     NCRYPT_SUPPORTED_LENGTHS supported_lengths = {512, 16384, 8, 1024};
@@ -272,16 +296,17 @@ SECURITY_STATUS WINAPI NCryptEncrypt(NCRYPT_KEY_HANDLE key, BYTE *input, DWORD i
         return NTE_BAD_FLAGS;
     }
 
-    if (flags & NCRYPT_NO_PADDING_FLAG || flags & NCRYPT_PAD_OAEP_FLAG)
+    if (flags & NCRYPT_PAD_OAEP_FLAG)
     {
-        FIXME("No padding and oaep padding not supported\n");
+        FIXME("OAEP padding not supported\n");
         return NTE_NOT_SUPPORTED;
     }
 
     if (key_object->type != KEY) return NTE_INVALID_HANDLE;
+    if (!key_object->key.finalized) return NTE_BAD_KEY_STATE;
 
     return map_ntstatus(BCryptEncrypt(key_object->key.bcrypt_key, input, insize, padding,
-                                      NULL, 0, output, outsize, result, flags));
+                                      NULL, 0, output, outsize, result, flags & ~NCRYPT_SILENT_FLAG));
 }
 
 SECURITY_STATUS WINAPI NCryptEnumAlgorithms(NCRYPT_PROV_HANDLE provider, DWORD alg_ops,
@@ -307,7 +332,7 @@ SECURITY_STATUS WINAPI NCryptFinalizeKey(NCRYPT_KEY_HANDLE handle, DWORD flags)
 
     TRACE("(%#Ix, %#lx)\n", handle, flags);
 
-    if (!object || object->type != KEY) return NTE_INVALID_HANDLE;
+    if (!object || object->type != KEY || object->key.finalized) return NTE_INVALID_HANDLE;
 
     if (!(prop = get_object_property(object, NCRYPT_LENGTH_PROPERTY))) return NTE_INVALID_HANDLE;
     key_length = *(DWORD *)prop->value;
@@ -325,6 +350,7 @@ SECURITY_STATUS WINAPI NCryptFinalizeKey(NCRYPT_KEY_HANDLE handle, DWORD flags)
         return map_ntstatus(status);
     }
 
+    object->key.finalized = TRUE;
     return ERROR_SUCCESS;
 }
 
@@ -390,10 +416,18 @@ SECURITY_STATUS WINAPI NCryptGetProperty(NCRYPT_HANDLE handle, const WCHAR *name
     const struct object_property *property;
 
     TRACE("(%#Ix, %s, %p, %lu, %p, %#lx)\n", handle, wine_dbgstr_w(name), output, outsize, result, flags);
-    if (flags) FIXME("flags %#lx not supported\n", flags);
 
     if (!object) return NTE_INVALID_HANDLE;
-    if (!(property = get_object_property(object, name))) return NTE_INVALID_PARAMETER;
+    if (!wcscmp(name, NCRYPT_SECURITY_DESCR_PROPERTY))
+    {
+        if (!(flags & SECURITY_INFO_FLAGS)) return NTE_BAD_FLAGS;
+        FIXME("Security descriptors not supported\n");
+        /* An ephemeral key has no key file to carry one */
+        return object->type == KEY ? NTE_BAD_KEY_STATE : NTE_NOT_SUPPORTED;
+    }
+    if (flags & ~NCRYPT_SILENT_FLAG) return NTE_BAD_FLAGS;
+    if (!(property = get_object_property(object, name)))
+        return is_unset_property(object, name) ? NTE_NOT_FOUND : NTE_NOT_SUPPORTED;
 
     *result = property->value_size;
     if (!output) return ERROR_SUCCESS;
@@ -461,6 +495,7 @@ SECURITY_STATUS WINAPI NCryptImportKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_H
 
         set_object_property(object, NCRYPT_LENGTH_PROPERTY, (BYTE *)&rsablob->BitLength, sizeof(rsablob->BitLength));
         set_object_property(object, BCRYPT_PUBLIC_KEY_LENGTH, (BYTE *)&rsablob->BitLength, sizeof(rsablob->BitLength));
+        object->key.finalized = TRUE;
         break;
     }
     default:
@@ -495,6 +530,9 @@ SECURITY_STATUS WINAPI NCryptExportKey(NCRYPT_KEY_HANDLE key, NCRYPT_KEY_HANDLE 
     {
         FIXME("Silent flag not implemented\n");
     }
+
+    if (!object || object->type != KEY) return NTE_INVALID_HANDLE;
+    if (!object->key.finalized) return NTE_BAD_KEY_STATE;
 
     return map_ntstatus(BCryptExportKey(object->key.bcrypt_key, NULL, type, output, output_len, ret_len, 0));
 }
@@ -561,6 +599,7 @@ SECURITY_STATUS WINAPI NCryptOpenKey(NCRYPT_PROV_HANDLE provider, NCRYPT_KEY_HAN
 SECURITY_STATUS WINAPI NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE *provider, const WCHAR *name, DWORD flags)
 {
     struct object *object;
+    DWORD dw_value;
 
     FIXME("(%p, %s, %#lx): stub\n", provider, wine_dbgstr_w(name), flags);
 
@@ -569,6 +608,17 @@ SECURITY_STATUS WINAPI NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE *provider, c
         ERR("Error allocating memory.\n");
         return NTE_NO_MEMORY;
     }
+
+    set_object_property(object, NCRYPT_NAME_PROPERTY, (BYTE *)MS_KEY_STORAGE_PROVIDER, sizeof(MS_KEY_STORAGE_PROVIDER));
+    dw_value = NCRYPT_IMPL_SOFTWARE_FLAG;
+    set_object_property(object, NCRYPT_IMPL_TYPE_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
+    dw_value = 0x10000;
+    set_object_property(object, NCRYPT_VERSION_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
+    dw_value = 1;
+    set_object_property(object, NCRYPT_SECURITY_DESCR_SUPPORT_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
+    dw_value = MAX_PATH;
+    set_object_property(object, NCRYPT_MAX_NAME_LENGTH_PROPERTY, (BYTE *)&dw_value, sizeof(dw_value));
+
     *provider = (NCRYPT_PROV_HANDLE)object;
     return ERROR_SUCCESS;
 }
@@ -578,11 +628,33 @@ SECURITY_STATUS WINAPI NCryptSetProperty(NCRYPT_HANDLE handle, const WCHAR *name
     struct object *object = (struct object *)handle;
 
     TRACE("(%#Ix, %s, %p, %lu, %#lx)\n", handle, wine_dbgstr_w(name), input, insize, flags);
-    if (flags) FIXME("flags %#lx not supported\n", flags);
 
     if (!object) return NTE_INVALID_HANDLE;
-    if (!wcscmp(name, NCRYPT_PROVIDER_HANDLE_PROPERTY)) return NTE_NOT_SUPPORTED;
-    return set_object_property(object, name, input, insize);
+    if (!wcscmp(name, NCRYPT_SECURITY_DESCR_PROPERTY))
+    {
+        if (!input || insize < SECURITY_DESCRIPTOR_MIN_LENGTH || !IsValidSecurityDescriptor(input))
+            return NTE_BAD_DATA;
+        FIXME("Security descriptors not supported\n");
+        return NTE_NOT_SUPPORTED;
+    }
+    if (flags & ~(NCRYPT_SILENT_FLAG | NCRYPT_PERSIST_FLAG | NCRYPT_PERSIST_ONLY_FLAG)) return NTE_BAD_FLAGS;
+
+    /* Only a few properties are writable, the rest belong to the provider */
+    if (!wcscmp(name, NCRYPT_USE_CONTEXT_PROPERTY))
+        return set_object_property(object, name, input, insize);
+    if (object->type != KEY) return NTE_NOT_SUPPORTED;
+
+    if (!wcscmp(name, NCRYPT_WINDOW_HANDLE_PROPERTY))
+        return set_object_property(object, name, input, insize);
+    if (!wcscmp(name, NCRYPT_LENGTH_PROPERTY) || !wcscmp(name, NCRYPT_EXPORT_POLICY_PROPERTY) ||
+        !wcscmp(name, NCRYPT_KEY_USAGE_PROPERTY))
+    {
+        if (insize != sizeof(DWORD)) return NTE_BAD_DATA;
+        return set_object_property(object, name, input, insize);
+    }
+
+    FIXME("property %s not supported\n", wine_dbgstr_w(name));
+    return NTE_NOT_SUPPORTED;
 }
 
 SECURITY_STATUS WINAPI NCryptSignHash(NCRYPT_KEY_HANDLE handle, void *padding, BYTE *value, DWORD value_len,
@@ -593,7 +665,7 @@ SECURITY_STATUS WINAPI NCryptSignHash(NCRYPT_KEY_HANDLE handle, void *padding, B
     TRACE("(%#Ix, %p, %p, %lu, %p, %lu, %#lx)\n", handle, padding, value, value_len, sig, sig_len, flags);
     if (flags & NCRYPT_SILENT_FLAG) FIXME("Silent flag not implemented\n");
 
-    if (!object || object->type != KEY) return NTE_INVALID_HANDLE;
+    if (!object || object->type != KEY || !object->key.finalized) return NTE_INVALID_HANDLE;
 
     return map_ntstatus(BCryptSignHash(object->key.bcrypt_key, padding, value, value_len, sig, sig_len,
                                        ret_len, flags & ~NCRYPT_SILENT_FLAG));
@@ -609,7 +681,7 @@ SECURITY_STATUS WINAPI NCryptVerifySignature(NCRYPT_KEY_HANDLE handle, void *pad
 
     if (!hash_size || !signature_size) return NTE_INVALID_PARAMETER;
     if (!hash || !signature) return HRESULT_FROM_WIN32(RPC_X_NULL_REF_POINTER);
-    if (!handle || key_object->type != KEY) return NTE_INVALID_HANDLE;
+    if (!handle || key_object->type != KEY || !key_object->key.finalized) return NTE_INVALID_HANDLE;
 
     if (key_object->key.algid < RSA)
     {
