@@ -993,16 +993,38 @@ static void test_pe_os_version_child(unsigned int test)
 {
     OSVERSIONINFOEXA info;
     BOOL ret;
+#ifdef __REACTOS__
+    unsigned int expected_major = test_pe_os_version_tests[test].expected_major;
+    unsigned int expected_minor = test_pe_os_version_tests[test].expected_minor;
+
+    /* Windows 8.1 ignores the PE header and only knows the Windows 8.1 GUID */
+    if (GetNTVersion() == _WIN32_WINNT_WINBLUE)
+    {
+        expected_major = 6;
+        expected_minor = (test_pe_os_version_tests[test].manifest_versions & TEST_VERSION_WIN8_1) ? 3 : 2;
+    }
+#endif
 
     info.dwOSVersionInfoSize = sizeof(info);
     ret = GetVersionExA((OSVERSIONINFOA *)&info);
     ok(ret, "Got unexpected ret %#x, GetLastError() %lu.\n", ret, GetLastError());
+#ifdef __REACTOS__
+    ok(info.dwMajorVersion == expected_major,
+            "Test %u, expected major version %u, got %lu.\n", test, expected_major, info.dwMajorVersion);
+    ok(info.dwMinorVersion == expected_minor,
+            "Test %u, expected minor version %u, got %lu.\n", test, expected_minor, info.dwMinorVersion);
+    ok(info.dwBuildNumber == (expected_minor == 2 ? 9200 : expected_minor == 3 ? 9600 : info.dwBuildNumber),
+            "Test %u, got build number %lu.\n", test, info.dwBuildNumber);
+    ok(LOWORD(GetVersion()) == MAKEWORD(expected_major, expected_minor),
+            "Test %u, GetVersion() returned %#lx.\n", test, GetVersion());
+#else
     ok(info.dwMajorVersion == test_pe_os_version_tests[test].expected_major,
             "Test %u, expected major version %u, got %lu.\n", test, test_pe_os_version_tests[test].expected_major,
             info.dwMajorVersion);
     ok(info.dwMinorVersion == test_pe_os_version_tests[test].expected_minor,
             "Test %u, expected minor version %u, got %lu.\n", test, test_pe_os_version_tests[test].expected_minor,
             info.dwMinorVersion);
+#endif
 }
 
 static void test_pe_os_version(void)
@@ -1046,7 +1068,11 @@ static void test_pe_os_version(void)
 
     rtlinfo.dwOSVersionInfoSize = sizeof(RTL_OSVERSIONINFOEXW);
     ok(!pRtlGetVersion(&rtlinfo), "RtlGetVersion failed.\n");
+#ifdef __REACTOS__
+    if (GetNTVersion() < _WIN32_WINNT_WINBLUE)
+#else
     if (rtlinfo.dwMajorVersion < 10)
+#endif
     {
         skip("Too old Windows version %lu.%lu, skipping tests.\n", rtlinfo.dwMajorVersion, rtlinfo.dwMinorVersion);
         return;
