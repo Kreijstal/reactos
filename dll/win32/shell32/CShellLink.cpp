@@ -2049,6 +2049,14 @@ HRESULT STDMETHODCALLTYPE CShellLink::SetIconLocation(LPCWSTR pszIconPath, INT i
 
         m_Header.dwFlags |= SLDF_HAS_ICONLOCATION;
     }
+    else
+    {
+        /* No path: the link has no icon location any more, only an index */
+        m_Header.dwFlags &= ~(SLDF_HAS_ICONLOCATION | SLDF_HAS_EXP_ICON_SZ);
+        RemoveDataBlock(EXP_SZ_ICON_SIG);
+        HeapFree(GetProcessHeap(), 0, m_sIcoPath);
+        m_sIcoPath = NULL;
+    }
 
     hr = S_OK;
 
