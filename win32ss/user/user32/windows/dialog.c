@@ -1014,14 +1014,8 @@ static HWND DIALOG_CreateIndirect( HINSTANCE hInst, LPCVOID dlgTemplate,
 
            if (IsWindowEnabled( owner ))
            {
-               HWND captured = NULL;
                disabled_owner = owner;
                EnableWindow( disabled_owner, FALSE );
-
-               captured = GetCapture();
-
-               if (captured)
-                   SendMessageW(captured, WM_CANCELMODE, 0, 0);
            }
         }
         *modal_owner = owner;
@@ -1141,6 +1135,17 @@ static HWND DIALOG_CreateIndirect( HINSTANCE hInst, LPCVOID dlgTemplate,
         /* Don't continue if the dialog has been destroyed in WM_INITDIALOG */
         if (!IsWindow(hwnd))
             return NULL;
+#endif
+
+        /* A modal dialog takes the mouse from whoever holds it */
+        if (modal_owner)
+        {
+            HWND captured = GetCapture();
+            if (captured)
+                SendMessageW(captured, WM_CANCELMODE, 0, 0);
+        }
+
+#ifdef __REACTOS__
 
 //// ReactOS Rev 30613 & 30644
         if (!(GetWindowLongPtrW( hwnd, GWL_STYLE ) & WS_CHILD))
