@@ -76,7 +76,7 @@ BasepMapModuleHandle(HMODULE hModule, BOOLEAN AsDataFile)
     if (!hModule) return NtCurrentPeb()->ImageBaseAddress;
 
     /* Check if it's a normal or a datafile one */
-    if (LDR_IS_DATAFILE(hModule) && !AsDataFile)
+    if (LDR_IS_RESOURCE(hModule) && !AsDataFile)
         return NULL;
 
     /* It's a normal DLL, just return its handle */
@@ -191,7 +191,7 @@ LoadLibraryW(LPCWSTR lpLibFileName)
 
 static
 NTSTATUS
-BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
+BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, DWORD dwFlags, HMODULE *hModule)
 {
     WCHAR FilenameW[MAX_PATH];
     HANDLE hFile = INVALID_HANDLE_VALUE;
@@ -241,8 +241,15 @@ BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
     /* If opening failed - return last status value */
     if (hFile == INVALID_HANDLE_VALUE) return NtCurrentTeb()->LastStatusValue;
 
-    /* Create file mapping */
-    hMapping = CreateFileMappingW(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
+    /* Create file mapping. LOAD_LIBRARY_AS_IMAGE_RESOURCE maps the file as
+       an image, without loading it as a module. */
+    hMapping = CreateFileMappingW(hFile,
+                                  NULL,
+                                  (dwFlags & LOAD_LIBRARY_AS_IMAGE_RESOURCE) ?
+                                  (PAGE_READONLY | SEC_IMAGE) : PAGE_READONLY,
+                                  0,
+                                  0,
+                                  NULL);
 
     /* Close the file handle */
     CloseHandle(hFile);
@@ -276,8 +283,10 @@ BasepLoadLibraryAsDatafile(PWSTR Path, LPCWSTR Name, HMODULE *hModule)
         return STATUS_INVALID_IMAGE_FORMAT;
     }
 
-    /* Set low bit of handle to indicate datafile module */
-    *hModule = (HMODULE)((ULONG_PTR)lpBaseAddress | 1);
+    /* Set a low bit of the handle to tell a resource module from a loaded
+       one: 2 for an image mapping, 1 for a datafile */
+    *hModule = (HMODULE)((ULONG_PTR)lpBaseAddress |
+                         ((dwFlags & LOAD_LIBRARY_AS_IMAGE_RESOURCE) ? 2 : 1));
 
     /* Load alternate resource module */
     //LdrLoadAlternateResourceModule(*hModule, FilenameW);
@@ -384,14 +393,14 @@ LoadLibraryExW(LPCWSTR lpLibFileName,
 
     _SEH2_TRY
     {
-        if (dwFlags & LOAD_LIBRARY_AS_DATAFILE)
+        if (dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))
         {
             /* If the image is loaded as a datafile, try to get its handle */
             Status = LdrGetDllHandleEx(0, SearchPath, NULL, &DllName, (PVOID*)&hInst);
             if (!NT_SUCCESS(Status))
             {
                 /* It's not loaded yet - so load it up */
-                Status = BasepLoadLibraryAsDatafile(SearchPath, DllName.Buffer, &hInst);
+                Status = BasepLoadLibraryAsDatafile(SearchPath, DllName.Buffer, dwFlags, &hInst);
             }
             _SEH2_YIELD(goto done;)
         }
@@ -497,15 +506,16 @@ FreeLibrary(HINSTANCE hLibModule)
     NTSTATUS Status;
     PIMAGE_NT_HEADERS NtHeaders;
 
-    if (LDR_IS_DATAFILE(hLibModule))
+    if (LDR_IS_RESOURCE(hLibModule))
     {
-        /* This is a LOAD_LIBRARY_AS_DATAFILE module, check if it's a valid one */
-        NtHeaders = RtlImageNtHeader((PVOID)((ULONG_PTR)hLibModule & ~1));
+        /* This is a LOAD_LIBRARY_AS_DATAFILE or LOAD_LIBRARY_AS_IMAGE_RESOURCE
+           module, check if it's a valid one */
+        NtHeaders = RtlImageNtHeader((PVOID)((ULONG_PTR)hLibModule & ~3));
 
         if (NtHeaders)
         {
             /* Unmap view */
-            Status = NtUnmapViewOfSection(NtCurrentProcess(), (PVOID)((ULONG_PTR)hLibModule & ~1));
+            Status = NtUnmapViewOfSection(NtCurrentProcess(), (PVOID)((ULONG_PTR)hLibModule & ~3));
 
             /* Unload alternate resource module */
             LdrUnloadAlternateResourceModule(hLibModule);
@@ -543,13 +553,13 @@ FreeLibraryAndExitThread(HMODULE hLibModule,
                          DWORD dwExitCode)
 {
 
-    if (LDR_IS_DATAFILE(hLibModule))
+    if (LDR_IS_RESOURCE(hLibModule))
     {
-        /* This is a LOAD_LIBRARY_AS_DATAFILE module */
-        if (RtlImageNtHeader((PVOID)((ULONG_PTR)hLibModule & ~1)))
+        /* This is a LOAD_LIBRARY_AS_DATAFILE or LOAD_LIBRARY_AS_IMAGE_RESOURCE module */
+        if (RtlImageNtHeader((PVOID)((ULONG_PTR)hLibModule & ~3)))
         {
             /* Unmap view */
-            NtUnmapViewOfSection(NtCurrentProcess(), (PVOID)((ULONG_PTR)hLibModule & ~1));
+            NtUnmapViewOfSection(NtCurrentProcess(), (PVOID)((ULONG_PTR)hLibModule & ~3));
 
             /* Unload alternate resource module */
             LdrUnloadAlternateResourceModule(hLibModule);
