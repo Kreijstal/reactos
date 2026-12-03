@@ -3173,6 +3173,30 @@ static NTSTATUS search_manifest_in_module( struct actctx_loader* acl, struct ass
 }
 #endif // __REACTOS__
 
+static BOOL is_pe_file( HANDLE file )
+{
+    HANDLE mapping;
+    LARGE_INTEGER size, offset;
+    SIZE_T count = 0;
+    void *base = NULL;
+    BOOL ret;
+
+    size.QuadPart = 0;
+    if (NtCreateSection( &mapping, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ,
+                         NULL, &size, PAGE_READONLY, SEC_COMMIT, file ) != STATUS_SUCCESS)
+        return FALSE;
+
+    offset.QuadPart = 0;
+    ret = NtMapViewOfSection( mapping, GetCurrentProcess(), &base, 0, 0, &offset,
+                              &count, ViewShare, 0, PAGE_READONLY ) == STATUS_SUCCESS;
+    NtClose( mapping );
+    if (!ret) return FALSE;
+
+    ret = RtlImageNtHeader( base ) != NULL;
+    NtUnmapViewOfSection( GetCurrentProcess(), base );
+    return ret;
+}
+
 static NTSTATUS get_manifest_in_pe_file( struct actctx_loader* acl, struct assembly_identity* ai,
                                          LPCWSTR filename, LPCWSTR directory, BOOL shared,
                                          HANDLE file, LPCWSTR resname, ULONG lang )
@@ -5978,6 +6002,12 @@ RtlCreateActivationContext(IN ULONG Flags,
                                                               NULL, pActCtx->lpResourceName );
         }
         else status = STATUS_INVALID_PARAMETER;
+    }
+    else if (((pActCtx->dwFlags & ACTCTX_FLAG_HMODULE_VALID) && !pActCtx->lpSource) ||
+             is_pe_file( file ))
+    {
+        /* Like Windows, a module or a PE file needs the name of its manifest resource */
+        status = STATUS_RESOURCE_TYPE_NOT_FOUND;
     }
     else
     {
