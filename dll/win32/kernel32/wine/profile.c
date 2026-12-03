@@ -2336,20 +2336,31 @@ BOOL WINAPI GetPrivateProfileStructW (LPCWSTR section, LPCWSTR key,
     int val;
     WCHAR *p, *buffer;
 
-    if (!(buffer = HeapAlloc( GetProcessHeap(), 0, (2 * len + 3) * sizeof(WCHAR) ))) return FALSE;
+    /* One more character than the data takes, to tell a longer value from one
+       that fits exactly */
+    if (!(buffer = HeapAlloc( GetProcessHeap(), 0, (2 * len + 4) * sizeof(WCHAR) ))) return FALSE;
 
-    if (GetPrivateProfileStringW( section, key, NULL, buffer, 2 * len + 3, filename ) != 2 * len + 2)
+    if (GetPrivateProfileStringW( section, key, NULL, buffer, 2 * len + 4, filename ) != 2 * len + 2)
+    {
+        /* Missing, or not as long as the data and its checksum */
+        SetLastError( ERROR_BAD_LENGTH );
         goto done;
+    }
 
     for (p = buffer; len; p += 2, len--)
     {
-        if ((val = get_hex_byte( p )) == -1) goto done;
+        if ((val = get_hex_byte( p )) == -1)
+        {
+            SetLastError( ERROR_INVALID_DATA );
+            goto done;
+        }
         *data++ = val;
         chksum += val;
     }
     /* retrieve stored checksum value */
-    if ((val = get_hex_byte( p )) == -1) goto done;
-    ret = ((BYTE)val == chksum);
+    val = get_hex_byte( p );
+    ret = (val != -1 && (BYTE)val == chksum);
+    if (!ret) SetLastError( ERROR_INVALID_DATA );
 
 done:
     HeapFree( GetProcessHeap(), 0, buffer );
