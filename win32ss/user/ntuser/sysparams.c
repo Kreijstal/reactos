@@ -198,6 +198,9 @@ SpiLoadFont(PLOGFONTW plfOut, LPWSTR pwszValueName, PLOGFONTW plfDefault)
                                  sizeof(LOGFONTW));
     if (!bResult)
         *plfOut = *plfDefault;
+
+    /* Like Windows, the system fonts follow the character set of the locale */
+    plfOut->lfCharSet = DEFAULT_CHARSET;
 }
 
 /* Text metrics of a font, and the average width of its letters as
