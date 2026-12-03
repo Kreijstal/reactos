@@ -1807,6 +1807,11 @@ ScmWaitForServiceConnect(PSERVICE Service)
         DPRINT1("Log EVENT_SERVICE_DIFFERENT_PID_CONNECTED by %S\n", Service->lpDisplayName);
     }
 
+    /* The security services run in LSASS, which we did not start: the
+     * process id it sent is the only one we know */
+    if (ScmIsSecurityService(Service->lpImage))
+        Service->lpImage->dwProcessId = dwProcessId;
+
     DPRINT("ScmWaitForServiceConnect() done\n");
 
     return ERROR_SUCCESS;
