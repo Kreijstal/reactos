@@ -25,34 +25,164 @@ KGUARDED_MUTEX CmpPostLock;
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * Frees a watch that is on no list any more. The references may be the last
+ * ones and callers hold the registry and post locks, so their release is
+ * deferred.
+ */
+VOID
+NTAPI
+CmpFreePostBlock(IN PCM_POST_BLOCK PostBlock)
+{
+    ASSERT(PostBlock->Master == NULL);
+    ASSERT(PostBlock->Slave == NULL);
+
+    if (PostBlock->Event)
+        ObDereferenceObjectDeferDelete(PostBlock->Event);
+    if (PostBlock->SlaveKeyBody)
+        ObDereferenceObjectDeferDelete(PostBlock->SlaveKeyBody);
+    if (PostBlock->Thread)
+        ObDereferenceObjectDeferDelete(PostBlock->Thread);
+
+    ExFreePoolWithTag(PostBlock, TAG_CM);
+}
+
+/* Takes a master watch and its subordinate watch off their notify blocks */
+static
+VOID
+CmpUnlinkPost(IN PCM_POST_BLOCK PostBlock)
+{
+    ASSERT(PostBlock->Master == NULL);
+    RemoveEntryList(&PostBlock->PostList);
+    RemoveEntryList(&PostBlock->ThreadList);
+    if (PostBlock->Slave)
+    {
+        RemoveEntryList(&PostBlock->Slave->PostList);
+        ExFreePoolWithTag(PostBlock->Slave, TAG_CM);
+        PostBlock->Slave = NULL;
+    }
+}
+
+/* Called with the post lock held by a synchronous waiter that gives up */
+VOID
+NTAPI
+CmpCancelPostBlock(IN PCM_POST_BLOCK PostBlock)
+{
+    ASSERT(PostBlock->Synchronous);
+    if (!PostBlock->Completed)
+    {
+        CmpUnlinkPost(PostBlock);
+        PostBlock->Completed = TRUE;
+    }
+}
+
+/*
+ * Runs in the context of the thread that asked for the watch: only there
+ * can its I/O status block be written.
+ */
+VOID
+NTAPI
+CmpPostApcKernelRoutine(IN PKAPC Apc,
+                        IN OUT PKNORMAL_ROUTINE *NormalRoutine,
+                        IN OUT PVOID *NormalContext,
+                        IN OUT PVOID *SystemArgument1,
+                        IN OUT PVOID *SystemArgument2)
+{
+    PCM_POST_BLOCK PostBlock = CONTAINING_RECORD(Apc, CM_POST_BLOCK, Apc);
+
+    UNREFERENCED_PARAMETER(NormalRoutine);
+    UNREFERENCED_PARAMETER(NormalContext);
+
+    _SEH2_TRY
+    {
+        PostBlock->IoStatusBlock->Status = PostBlock->Status;
+        PostBlock->IoStatusBlock->Information = 0;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    _SEH2_END;
+
+    if (PostBlock->Event)
+        KeSetEvent(PostBlock->Event, IO_NO_INCREMENT, FALSE);
+
+    /* The user routine is a PIO_APC_ROUTINE */
+    *SystemArgument1 = PostBlock->IoStatusBlock;
+    *SystemArgument2 = NULL;
+
+    CmpFreePostBlock(PostBlock);
+}
+
+VOID
+NTAPI
+CmpPostApcRundownRoutine(IN PKAPC Apc)
+{
+    CmpFreePostBlock(CONTAINING_RECORD(Apc, CM_POST_BLOCK, Apc));
+}
+
+/*
+ * A thread that exits ends its watches, as in NT: their events are
+ * signaled, so that whoever waits on them looks at the key again.
+ */
+VOID
+NTAPI
+CmNotifyRunDown(IN PETHREAD Thread)
+{
+    PCM_POST_BLOCK PostBlock;
+
+    ASSERT(Thread == PsGetCurrentThread());
+
+    /* Only this thread adds to its list */
+    if (IsListEmpty(&Thread->PostBlockList))
+        return;
+
+    KeAcquireGuardedMutex(&CmpPostLock);
+    while (!IsListEmpty(&Thread->PostBlockList))
+    {
+        PostBlock = CONTAINING_RECORD(Thread->PostBlockList.Flink,
+                                      CM_POST_BLOCK,
+                                      ThreadList);
+        CmpUnlinkPost(PostBlock);
+        PostBlock->Completed = TRUE;
+        if (PostBlock->Event)
+            KeSetEvent(PostBlock->Event, IO_NO_INCREMENT, FALSE);
+        CmpFreePostBlock(PostBlock);
+    }
+    KeReleaseGuardedMutex(&CmpPostLock);
+}
+
 static
 VOID
 CmpCompletePost(IN PCM_POST_BLOCK PostBlock,
                 IN NTSTATUS Status)
 {
     ASSERT(KeAreAllApcsDisabled());
-    RemoveEntryList(&PostBlock->PostList);
 
-    if (PostBlock->IoStatusBlock)
+    /* A change to a subordinate key completes the watch it belongs to */
+    if (PostBlock->Master)
     {
-        _SEH2_TRY
-        {
-            PostBlock->IoStatusBlock->Status = Status;
-            PostBlock->IoStatusBlock->Information = 0;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
-        _SEH2_END;
+        PostBlock = PostBlock->Master;
+        ASSERT(PostBlock->Slave);
+        PostBlock->Slave->Master = NULL;
     }
 
-    if (PostBlock->Event)
+    CmpUnlinkPost(PostBlock);
+    PostBlock->Status = Status;
+    PostBlock->Completed = TRUE;
+
+    if (PostBlock->Synchronous)
     {
-        KeSetEvent(PostBlock->Event, IO_NO_INCREMENT, FALSE);
-        ObDereferenceObject(PostBlock->Event);
+        /* The waiter writes the status and frees the watch */
+        KeSetEvent(&PostBlock->SyncEvent, IO_NO_INCREMENT, FALSE);
+        return;
     }
 
-    ExFreePoolWithTag(PostBlock, TAG_CM);
+    /* Otherwise complete it in the context of the thread that asked for it */
+    if (!KeInsertQueueApc(&PostBlock->Apc, NULL, NULL, IO_NO_INCREMENT))
+    {
+        /* That thread is gone */
+        CmpFreePostBlock(PostBlock);
+    }
 }
 
 VOID
@@ -102,7 +232,9 @@ CmpReportNotify(IN PCM_KEY_CONTROL_BLOCK Kcb,
                         PostBlock = CONTAINING_RECORD(PostEntry,
                                                       CM_POST_BLOCK,
                                                       PostList);
-                        CmpCompletePost(PostBlock, STATUS_SUCCESS);
+                        /* The registry fills no buffer: the caller has to
+                         * look at the key, like NT tells it */
+                        CmpCompletePost(PostBlock, STATUS_NOTIFY_ENUM_DIR);
                         PostEntry = NextPostEntry;
                     }
                 }
