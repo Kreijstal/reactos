@@ -435,7 +435,8 @@ NtGdiPolyPolyDraw( IN HDC hDC,
         /* Count points and validate polygons */
         for (i = 0; i < Count; i++)
         {
-            if (UnsafeCounts[i] < 2)
+            /* The "To" functions start at the current position */
+            if (UnsafeCounts[i] < (((iFunc == GdiPolyLineTo) || (iFunc == GdiPolyBezierTo)) ? 1 : 2))
             {
                 nInvalid++;
             }
@@ -544,11 +545,9 @@ NtGdiPolyPolyDraw( IN HDC hDC,
             Ret = IntGdiPolylineTo(dc, SafePoints, *SafeCounts);
             break;
         case GdiPolyBezierTo:
-            /* From Wine 10.0 dlls/win32u/painting.c NtGdiPolyPolyDraw
-             * UnsafeCounts[0] must be 3 * n + 1 (where n >= 1) */
-            if (Count == 1 && UnsafeCounts[0] != 1 && UnsafeCounts[0] % 3 == 1)
+            /* Each Bezier curve takes three points after the current position */
+            if (Count == 1 && SafeCounts[0] % 3 == 0)
             {
-                SafeCounts[0]--;
                 Ret = IntGdiPolyBezierTo(dc, SafePoints, *SafeCounts);
             }
             else
