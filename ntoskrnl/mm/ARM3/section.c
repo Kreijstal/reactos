@@ -824,15 +824,15 @@ MiSegmentDelete(IN PSEGMENT Segment)
             PteForProto = MiAddressToPte(PointerPte);
             if (!PteForProto->u.Hard.Valid)
             {
-                /* A page of prototype PTEs nobody ever wrote holds nothing to clean up */
-                if (MiIsPrototypePtePageDemandZero(PointerPte))
-                {
-                    PointerPte = (PMMPTE)PAGE_ALIGN((PUCHAR)PointerPte + PAGE_SIZE);
-                    continue;
-                }
-
-                /* Fault it in */
-                MiMakeSystemAddressValidPfn(PointerPte, OldIrql);
+                /* A page of prototype PTEs that is not resident holds nothing
+                 * to clean up: either nobody ever wrote it, or it was paged
+                 * out, which it only can be while none of its prototype PTEs
+                 * is valid or in transition (the page each of those maps
+                 * keeps a share on it, see MiInitializePfn, and the trimmer
+                 * only takes unshared pages). Freeing the segment releases
+                 * whatever the page file holds of it. */
+                PointerPte = (PMMPTE)PAGE_ALIGN((PUCHAR)PointerPte + PAGE_SIZE);
+                continue;
             }
         }
 
@@ -2437,10 +2437,13 @@ MiRemoveMappedPtes(IN PVOID BaseAddress,
         PMMPTE LastProto = Proto + Sub->PtesInSubsection;
         for (; Proto < LastProto; Proto++)
         {
-            /* Skip pages of prototype PTEs nobody ever wrote (reserved, never
-               committed): reading them would fault in paged pool at DISPATCH_LEVEL */
+            /* Skip pages of prototype PTEs that are not resident: reading them
+               would fault in paged pool at DISPATCH_LEVEL, and they have no
+               valid prototype PTE to find anyway. A page holding one cannot
+               leave memory, the page it maps keeps a share on it (see
+               MiInitializePfn), and the trimmer only takes unshared pages. */
             if ((MiIsPteOnPdeBoundary(Proto) || (Proto == Sub->SubsectionBase)) &&
-                MiIsPrototypePtePageDemandZero(Proto))
+                (MiAddressToPte(Proto)->u.Hard.Valid == 0))
             {
                 Proto = (PMMPTE)PAGE_ALIGN((PUCHAR)Proto + PAGE_SIZE) - 1;
                 continue;
