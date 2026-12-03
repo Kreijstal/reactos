@@ -2089,6 +2089,17 @@ MiBuildPagedPool(VOID)
     //
     RtlClearAllBits(MmPagedPoolInfo.EndOfPagedPoolBitmap);
 
+    /* And a third one, which tells the allocations whose owner accounts for
+     * their commitment (MI_POOL_UNCHARGED) by their first page */
+    MiUnchargedPagedPoolBitmap = ExAllocatePoolWithTag(NonPagedPool,
+                                                       Size,
+                                                       TAG_MM);
+    ASSERT(MiUnchargedPagedPoolBitmap);
+    RtlInitializeBitMap(MiUnchargedPagedPoolBitmap,
+                        (PULONG)(MiUnchargedPagedPoolBitmap + 1),
+                        BitMapSize);
+    RtlClearAllBits(MiUnchargedPagedPoolBitmap);
+
     //
     // Initialize paged pool.
     //

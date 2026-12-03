@@ -692,15 +692,9 @@ MiAllocatePoolPages(
 
 /* Mm-internal paged pool type flag: an allocation of more than a page that
  * is not charged against the commit limit, because its owner accounts for it.
- * The owner calls MiChargeUnchargedPagedPool right before it frees it, as
- * freeing paged pool releases its charge. */
+ * Freeing it releases no charge either: the owner releases whatever it
+ * charged for it itself (and its share of MmPagedPoolCommit). */
 #define MI_POOL_UNCHARGED 0x80000000
-
-VOID
-NTAPI
-MiChargeUnchargedPagedPool(
-    _In_ SIZE_T SizeInBytes
-);
 
 POOL_TYPE
 NTAPI
