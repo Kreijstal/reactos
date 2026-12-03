@@ -1353,27 +1353,147 @@ EXTERN_C INT WINAPI SHGetIconOverlayIndexW(LPCWSTR pszIconPath, INT iIconIndex)
  *  Failure: A HRESULT failure code
  *
  */
+/* Stock icons past the first ones, which share the order of the shell32 icons */
+static const struct
+{
+    SHSTOCKICONID id;
+    WORD resource;
+} stock_icon_resources[] =
+{
+    { SIID_PRINTERNET,           IDI_SHELL_NET_PRINTER },
+    { SIID_SERVERSHARE,          IDI_SHELL_SHARED_FOLDER },
+    { SIID_PRINTERFAX,           IDI_SHELL_FAX },
+    { SIID_PRINTERFAXNET,        IDI_SHELL_NET_FAX },
+    { SIID_PRINTERFILE,          IDI_SHELL_FILE_PRINTER },
+    { SIID_STACK,                IDI_SHELL_FILES },
+    { SIID_MEDIASVCD,            IDI_SHELL_CD },
+    { SIID_STUFFEDFOLDER,        IDI_SHELL_FOLDER },
+    { SIID_DRIVEUNKNOWN,         IDI_SHELL_NO_DRIVE },
+    { SIID_DRIVEDVD,             IDI_SHELL_DVD_DRIVE },
+    { SIID_MEDIADVD,             IDI_SHELL_DVD_ROM },
+    { SIID_MEDIADVDRAM,          IDI_SHELL_DVD_RAM },
+    { SIID_MEDIADVDRW,           IDI_SHELL_DVDRW_ROM },
+    { SIID_MEDIADVDR,            IDI_SHELL_DVDR_ROM },
+    { SIID_MEDIADVDROM,          IDI_SHELL_DVD_ROM1 },
+    { SIID_MEDIACDAUDIOPLUS,     IDI_SHELL_CD_MUSIC2 },
+    { SIID_MEDIACDRW,            IDI_SHELL_CDRW },
+    { SIID_MEDIACDR,             IDI_SHELL_CDR },
+    { SIID_MEDIACDBURN,          IDI_SHELL_CD_EDIT },
+    { SIID_MEDIABLANKCD,         IDI_SHELL_CD },
+    { SIID_MEDIACDROM,           IDI_SHELL_CD_ROM },
+    { SIID_AUDIOFILES,           IDI_SHELL_MUSIC_FILE },
+    { SIID_IMAGEFILES,           IDI_SHELL_PICTURE_FILE },
+    { SIID_VIDEOFILES,           IDI_SHELL_MOVIE_FILE },
+    { SIID_MIXEDFILES,           IDI_SHELL_MULTIMEDIA_FILE },
+    { SIID_FOLDERBACK,           IDI_SHELL_FOLDER },
+    { SIID_FOLDERFRONT,          IDI_SHELL_FOLDER_OPEN },
+    { SIID_SHIELD,               IDI_SHELL_SECURITY },
+    { SIID_WARNING,              IDI_SHELL_CONFIRM_DELETE },
+    { SIID_INFO,                 IDI_SHELL_IDEA },
+    { SIID_ERROR,                IDI_SHELL_NO },
+    { SIID_KEY,                  IDI_SHELL_LOCKED },
+    { SIID_SOFTWARE,             IDI_SHELL_ADD_REM_PROGRAMS },
+    { SIID_RENAME,               IDI_SHELL_RENAME },
+    { SIID_DELETE,               IDI_SHELL_DELETE_PERMANENTLY },
+    { SIID_MEDIAAUDIODVD,        IDI_SHELL_DVD_ROM },
+    { SIID_MEDIAMOVIEDVD,        IDI_SHELL_DVD_ROM },
+    { SIID_MEDIAENHANCEDCD,      IDI_SHELL_CD_MUSIC2 },
+    { SIID_MEDIAENHANCEDDVD,     IDI_SHELL_DVD_ROM },
+    { SIID_MEDIAHDDVD,           IDI_SHELL_DVD_ROM },
+    { SIID_MEDIABLUERAY,         IDI_SHELL_DVD_ROM },
+    { SIID_MEDIAVCD,             IDI_SHELL_CD },
+    { SIID_MEDIADVDPLUSR,        IDI_SHELL_DVDR_ROM },
+    { SIID_MEDIADVDPLUSRW,       IDI_SHELL_DVDRW_ROM },
+    { SIID_DESKTOPPC,            IDI_SHELL_COMPUTER_DESKTOP },
+    { SIID_MOBILEPC,             IDI_SHELL_MY_COMPUTER },
+    { SIID_USERS,                IDI_SHELL_USERS },
+    { SIID_MEDIASMARTMEDIA,      IDI_SHELL_SMART_MEDIA },
+    { SIID_MEDIACOMPACTFLASH,    IDI_SHELL_COMPACT_FLASH },
+    { SIID_DEVICECELLPHONE,      IDI_SHELL_PHONE },
+    { SIID_DEVICECAMERA,         IDI_SHELL_CAMERA1 },
+    { SIID_DEVICEVIDEOCAMERA,    IDI_SHELL_CAMCORDER },
+    { SIID_DEVICEAUDIOPLAYER,    IDI_SHELL_MP3_PLAYER },
+    { SIID_NETWORKCONNECT,       IDI_SHELL_NETWORK_CONNECTIONS },
+    { SIID_INTERNET,             IDI_SHELL_WEB_BROWSER },
+    { SIID_SETTINGS,             IDI_SHELL_SYSTEM_GEAR },
+    { SIID_DRIVEHDDVD,           IDI_SHELL_DVD_DRIVE },
+    { SIID_DRIVEBD,              IDI_SHELL_DVD_DRIVE },
+    { SIID_MEDIAHDDVDROM,        IDI_SHELL_DVD_ROM },
+    { SIID_MEDIAHDDVDR,          IDI_SHELL_DVDR_ROM },
+    { SIID_MEDIAHDDVDRAM,        IDI_SHELL_DVD_RAM },
+    { SIID_MEDIABDROM,           IDI_SHELL_DVD_ROM },
+    { SIID_MEDIABDR,             IDI_SHELL_DVDR_ROM },
+    { SIID_MEDIABDRE,            IDI_SHELL_DVDRW_ROM },
+    { SIID_CLUSTEREDDRIVE,       IDI_SHELL_DRIVE },
+};
+
+static WORD SIC_StockIconResource(SHSTOCKICONID id)
+{
+    UINT i;
+
+    for (i = 0; i < _countof(stock_icon_resources); i++)
+    {
+        if (stock_icon_resources[i].id == id)
+            return stock_icon_resources[i].resource;
+    }
+
+    /* The first stock icons are the shell32 icons in their order */
+    if (id < SIID_PRINTERNET)
+        return (WORD)(id + IDI_SHELL_FILE);
+
+    return IDI_SHELL_FILE;
+}
+
 EXTERN_C HRESULT WINAPI SHGetStockIconInfo(SHSTOCKICONID id, UINT flags, SHSTOCKICONINFO *sii)
 {
-    FIXME("(%d, 0x%x, %p) semi-stub\n", id, flags, sii);
-    if ((id < 0) || (id >= SIID_MAX_ICONS) || !sii || (sii->cbSize != sizeof(SHSTOCKICONINFO))) {
+    HMODULE hShell32;
+    WORD resource;
+    INT cx, cy;
+
+    TRACE("(%d, 0x%x, %p)\n", id, flags, sii);
+
+    if (!sii || sii->cbSize != sizeof(SHSTOCKICONINFO))
+        return E_INVALIDARG;
+
+    if (id < 0 || id >= SIID_MAX_ICONS)
+    {
+        sii->hIcon = NULL;
+        sii->iSysImageIndex = -1;
+        sii->iIcon = -1;
         return E_INVALIDARG;
     }
 
+    if (flags & (SHGFI_LINKOVERLAY | SHGFI_SELECTED))
+        FIXME("flags 0x%x not implemented\n", flags & (SHGFI_LINKOVERLAY | SHGFI_SELECTED));
+
+    resource = SIC_StockIconResource(id);
     GetSystemDirectoryW(sii->szPath, MAX_PATH);
+    PathAppendW(sii->szPath, L"shell32.dll");
+    sii->iIcon = -(INT)resource;
 
-    /* no icons defined: use default */
-    sii->iIcon = -IDI_SHELL_FILE;
-    lstrcatW(sii->szPath, L"\\shell32.dll");
-
-    const UINT implementedflags = SHGSI_ICON;
-    if (flags & ~implementedflags)
-        FIXME("flags 0x%x not implemented\n", flags);
+    sii->iSysImageIndex = -1;
+    if (flags & SHGFI_SYSICONINDEX)
+        sii->iSysImageIndex = SIC_GetIconIndex(sii->szPath, sii->iIcon, 0);
 
     sii->hIcon = NULL;
     if (flags & SHGSI_ICON)
-        sii->hIcon = LoadIconW(GetModuleHandleW(sii->szPath), MAKEINTRESOURCEW(sii->iIcon));
-    sii->iSysImageIndex = -1;
+    {
+        if (flags & SHGSI_SMALLICON)
+        {
+            cx = GetSystemMetrics(SM_CXSMICON);
+            cy = GetSystemMetrics(SM_CYSMICON);
+        }
+        else
+        {
+            cx = GetSystemMetrics(SM_CXICON);
+            cy = GetSystemMetrics(SM_CYICON);
+        }
+
+        hShell32 = GetModuleHandleW(L"shell32.dll");
+        sii->hIcon = (HICON)LoadImageW(hShell32, MAKEINTRESOURCEW(resource), IMAGE_ICON, cx, cy, 0);
+        if (!sii->hIcon)
+            return HRESULT_FROM_WIN32(GetLastError());
+    }
 
     TRACE("%3d: returning %s (%d)\n", id, debugstr_w(sii->szPath), sii->iIcon);
 
