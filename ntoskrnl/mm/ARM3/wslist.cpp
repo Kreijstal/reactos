@@ -134,7 +134,9 @@ static void FreeWsleIndex(PMMWSL WsList, ULONG Index, BOOLEAN CanShrink)
             PointerPte->u.Long = 0;
 #endif
 
-            KeInvalidateTlbEntry(Wsle + LastInitializedWsle - 1);
+            /* Any processor may have walked the list: the system one is
+             * global, and the threads of a process run everywhere */
+            MiInvalidateTlbEntryAllProcessors(Wsle + LastInitializedWsle - 1);
             LastInitializedWsle -= PAGE_SIZE / sizeof(MMWSLE);
         }
         return;
@@ -211,7 +213,13 @@ static ULONG MaxWsleForWsList(PMMWSL WsList)
     ULONG_PTR PdRegion = (ULONG_PTR)PTE_PER_PAGE * PTE_PER_PAGE * PAGE_SIZE;
 
     End = ((ULONG_PTR)WsList & ~(PdRegion - 1)) + PdRegion;
-    if (End > (ULONG_PTR)HYPER_SPACE_END + 1)
+
+    /* The system working set list lies above hyperspace, in the page
+     * directory it shares with KUSER_SHARED_DATA. The kernel address space
+     * reserves it for as many entries as there are pages of RAM, which is
+     * where the limit below stops it (MiInitSystemMemoryAreas). */
+    if ((WsList != MmSystemCacheWorkingSetList) &&
+        (End > (ULONG_PTR)HYPER_SPACE_END + 1))
         End = (ULONG_PTR)HYPER_SPACE_END + 1;
 #else
     /* Elsewhere the array stays in the page table it started in. */
@@ -502,8 +510,8 @@ TrimWsList(PMMWSL WsList, PFN_NUMBER *Victims, ULONG MaxVictims, BOOLEAN Aggress
              * page file before it can be reused. We keep the single
              * reference the mapping held, mark the write as pending and take
              * the page off the address space. A fault on the transition PTE
-             * now blocks in MiResolveTransitionFault until the write-out
-             * publishes the page-file PTE. */
+             * takes the page straight back meanwhile (MiResolveTransitionFault),
+             * and MiReleaseTrimmedPage then drops the stale copy. */
             Pfn->u2.ShareCount = 0;
             Pfn->u3.e1.PageLocation = TransitionPage;
             Pfn->u3.e1.Modified = 1;
@@ -543,17 +551,31 @@ MiReleaseTrimmedPage(PFN_NUMBER Page, SWAPENTRY SwapEntry, BOOLEAN WrittenOut)
     PMMPFN Pfn = MiGetPfnEntry(Page);
 
     ASSERT(Pfn->u3.e1.WriteInProgress == 1);
-    ASSERT(Pfn->u2.ShareCount == 0);
-    ASSERT(Pfn->u3.e2.ReferenceCount == 1);
+    ASSERT(Pfn->u3.e2.ReferenceCount >= 1);
 
     Pfn->u3.e1.WriteInProgress = 0;
 
-    /* Wake whoever faulted on the transition PTE while we were writing */
-    if (Pfn->u1.Event != NULL)
+    if (Pfn->u2.ShareCount != 0)
     {
-        KeSetEvent(Pfn->u1.Event, IO_NO_INCREMENT, FALSE);
-        Pfn->u1.Event = NULL;
+        /* A fault took the page back while we were writing it, which it may:
+         * the page never left memory (see MiResolveTransitionFault). It is
+         * mapped and in a working set again, and whatever we wrote is stale
+         * or soon will be. Give up the slot and the reference the write
+         * held. */
+        ASSERT(Pfn->u3.e1.PageLocation == ActiveAndValid);
+        ASSERT(Pfn->u3.e2.ReferenceCount >= 2);
+        ASSERT(!MI_IS_PFN_DELETED(Pfn));
+        if (SwapEntry != 0)
+            MmFreeSwapPage(SwapEntry);
+        MiDecrementReferenceCount(Pfn, Page);
+        return;
     }
+
+    ASSERT(Pfn->u3.e2.ReferenceCount == 1);
+
+    /* Nobody waits for a write: a fault takes the page back instead. And the
+     * WsIndex this union held was cleared when the page was trimmed. */
+    ASSERT(Pfn->u1.Event == NULL);
 
     if (MI_IS_PFN_DELETED(Pfn))
     {
@@ -885,6 +907,76 @@ MiInitializeWorkingSetList(_Inout_ PMMSUPPORT WorkingSet)
     ExInterlockedInsertTailList(&MmWorkingSetExpansionHead, &WorkingSet->WorkingSetExpansionLinks, &MmExpansionLock);
 }
 
+/*
+ * Gives the system working set a working set list, so that the pages of paged
+ * pool can be trimmed and written to the page file like those of any process,
+ * as Windows does. Paged pool pages enter it when a fault makes them resident
+ * (MiInsertPagedPoolPageInWorkingSet) and leave it when they are trimmed or
+ * freed (MiDeleteSystemPageableVm).
+ *
+ * The list lives at MmSystemCacheWorkingSetList, in the page table that also
+ * maps KUSER_SHARED_DATA: that page directory exists from boot on and is part
+ * of every address space, so the list and the page tables it grows into are
+ * seen by all processes.
+ */
+VOID
+NTAPI
+MiInitializeSystemWorkingSet(VOID)
+{
+#if defined(_M_AMD64)
+    PMMWSL WsList = MmSystemCacheWorkingSetList;
+    PMMPTE PointerPte = MiAddressToPte(WsList);
+    MMPTE TempPte = ValidKernelPte;
+
+    ASSERT(MmSystemCacheWs.VmWorkingSetList == NULL);
+    ASSERT(MiAddressToPxe(WsList)->u.Hard.Valid == 1);
+    ASSERT(MiAddressToPpe(WsList)->u.Hard.Valid == 1);
+
+    /* Map the page that holds the MMWSL and the first entries */
+    if (!GrowWslePageTable(WsList, WsList))
+        KeBugCheckEx(INSTALL_MORE_MEMORY, MmNumberOfPhysicalPages, 0, 0, 1);
+    ASSERT(PointerPte->u.Hard.Valid == 0);
+    {
+        ntoskrnl::MiPfnLockGuard PfnLock;
+
+        PFN_NUMBER Page = MiRemoveZeroPage(MI_GET_NEXT_COLOR());
+        if (Page == 0)
+            KeBugCheckEx(INSTALL_MORE_MEMORY, MmNumberOfPhysicalPages, 0, 0, 2);
+        TempPte.u.Hard.PageFrameNumber = Page;
+        MiInitializePfnAndMakePteValid(Page, PointerPte, TempPte);
+    }
+
+    WsList->FirstFree = ULONG_MAX;
+    WsList->FirstDynamic = 0;
+    WsList->LastEntry = 0;
+    WsList->NextSlot = 0;
+    WsList->Wsle = reinterpret_cast<PMMWSLE>(WsList + 1);
+    WsList->LastInitializedWsle = (PAGE_SIZE - sizeof(*WsList)) / sizeof(MMWSLE);
+
+    MmSystemCacheWs.MinimumWorkingSetSize = (ULONG)MmSystemCacheWsMinimum;
+    MmSystemCacheWs.MaximumWorkingSetSize = (ULONG)MmSystemCacheWsMaximum;
+    MmSystemCacheWs.WorkingSetSize = 0;
+    MmSystemCacheWs.VmWorkingSetList = WsList;
+
+    /* Its own page is its first entry, like in a process, and stays for good:
+     * the list is never empty, which is what FreeWsleIndex relies upon when it
+     * looks for the new last entry. */
+    {
+        PETHREAD Thread = PsGetCurrentThread();
+
+        MiLockWorkingSet(Thread, &MmSystemCacheWs);
+        MiInsertInWorkingSetList(&MmSystemCacheWs, WsList, 0UL);
+        WsList->FirstDynamic = WsList->LastEntry;
+        MiUnlockWorkingSet(Thread, &MmSystemCacheWs);
+    }
+
+    /* And let the working set manager find it */
+    ExInterlockedInsertTailList(&MmWorkingSetExpansionHead,
+                                &MmSystemCacheWs.WorkingSetExpansionLinks,
+                                &MmExpansionLock);
+#endif
+}
+
 static
 ULONG
 MiTrimWorkingSetsPass(PULONG ScannedOut)
@@ -924,11 +1016,15 @@ MiTrimWorkingSetsPass(PULONG ScannedOut)
             ASSERT(!KeIsAttachedProcess());
             KeAttachProcess(&Process->Pcb);
         }
-        else
+        else if (Vm != &MmSystemCacheWs)
         {
-            /* FIXME: Session & system space unsupported */
+            /* FIXME: Session space unsupported */
             continue;
         }
+
+        /* The system working set (paged pool) needs no attach: its pages are
+         * mapped by global PTEs, which Pfn->PteAddress reaches from any
+         * address space. */
 
         MiReleaseExpansionLock(OldIrql);
 
@@ -986,7 +1082,10 @@ MiTrimWorkingSetsPass(PULONG ScannedOut)
 
         /* The page file write is synchronous, so it has to happen with the
          * working set lock dropped -- but still attached to the process,
-         * because Pfn->PteAddress only means anything in its address space. */
+         * because Pfn->PteAddress only means anything in its address space.
+         * Writing system pages out may fault on other paged pool pages, which
+         * takes the system working set lock again: one more reason to have
+         * dropped it. */
         if (Trimmed != 0)
             TotalWritten += WriteTrimmedPages(Victims, Trimmed);
 

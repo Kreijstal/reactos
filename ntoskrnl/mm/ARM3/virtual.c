@@ -269,6 +269,13 @@ MiMakeSystemAddressValidPfn(IN PVOID VirtualAddress,
     return LockChange;
 }
 
+static
+VOID
+MiDeleteTransitionPte(
+    _In_ PMMPTE PointerPte,
+    _In_ MMPTE TempPte,
+    _In_ MMPTE NewPte);
+
 PFN_COUNT
 NTAPI
 MiDeleteSystemPageableVm(IN PMMPTE PointerPte,
@@ -299,8 +306,13 @@ MiDeleteSystemPageableVm(IN PMMPTE PointerPte,
                 PageFrameIndex = PFN_FROM_PTE(PointerPte);
                 Pfn1 = MiGetPfnEntry(PageFrameIndex);
 
-                /* Should not have any working set data yet */
-                ASSERT(Pfn1->u1.WsIndex == 0);
+                /* A resident paged pool page is in the system working set:
+                 * take it out before the mapping goes away */
+                if (Pfn1->u1.WsIndex != 0)
+                {
+                    ASSERT(MI_IS_PAGED_POOL_ADDRESS(MiPteToAddress(PointerPte)));
+                    MiRemoveFromWorkingSetList(&MmSystemCacheWs, MiPteToAddress(PointerPte));
+                }
 
                 /* Actual valid, legitimate, pages */
                 if (ValidPages) (*ValidPages)++;
@@ -327,21 +339,49 @@ MiDeleteSystemPageableVm(IN PMMPTE PointerPte,
             }
             else
             {
+                MMPTE TempPte;
+
                 /* As always, only handle current ARM3 scenarios */
                 ASSERT(PointerPte->u.Soft.Prototype == 0);
-                ASSERT(PointerPte->u.Soft.Transition == 0);
 
-                /*
-                 * The only other ARM3 possibility is a demand zero page, which would
-                 * mean freeing some of the paged pool pages that haven't even been
-                 * touched yet, as part of a larger allocation.
-                 *
-                 * Right now, we shouldn't expect any page file information in the PTE
-                 */
-                ASSERT(PointerPte->u.Soft.PageFileHigh == 0);
+                /* Paged pool gets paged out: its PTE can be in transition (a
+                 * trimmed page still in memory, maybe being written to the
+                 * page file right now) or name a page file slot. We hold the
+                 * system working set lock, so nothing makes it valid or
+                 * trims it meanwhile, but the end of a page file write turns
+                 * a transition PTE into a page file PTE under the PFN lock
+                 * alone: re-read it under that lock. */
+                TempPte = *PointerPte;
+                if (TempPte.u.Soft.Transition)
+                {
+                    ASSERT(MI_IS_PAGED_POOL_ADDRESS(MiPteToAddress(PointerPte)));
+                    OldIrql = MiAcquirePfnLock();
+                    TempPte = *PointerPte;
+                    if (TempPte.u.Soft.Transition)
+                    {
+                        MMPTE ZeroPte;
 
-                /* Destroy the PTE */
-                MI_ERASE_PTE(PointerPte);
+                        ZeroPte.u.Long = 0;
+                        MiDeleteTransitionPte(PointerPte, TempPte, ZeroPte);
+                    }
+                    MiReleasePfnLock(OldIrql);
+                }
+
+                if (!TempPte.u.Soft.Transition)
+                {
+                    /* Otherwise a demand zero page, one of the paged pool
+                     * pages of a larger allocation that were never touched,
+                     * or one whose only copy is in the page file */
+                    if (TempPte.u.Soft.PageFileHigh != 0)
+                    {
+                        ASSERT(MI_IS_PAGED_POOL_ADDRESS(MiPteToAddress(PointerPte)));
+                        MmFreeSwapPage(ENTRY_FROM_FILE_OFFSET(TempPte.u.Soft.PageFileLow,
+                                                              TempPte.u.Soft.PageFileHigh));
+                    }
+
+                    /* Destroy the PTE */
+                    MI_ERASE_PTE(PointerPte);
+                }
             }
 
             /* Actual legitimate pages */
@@ -1698,15 +1738,17 @@ MiQueryAddressState(IN PVOID Va,
                 else
                     ProtoPte = MiProtoPteToPte(&TempPte);
 
-                /* The working set lock is held: paged pool cannot be faulted
-                   in, and it is never paged out once written */
+                /* A page of prototype PTEs nobody wrote has nothing committed
+                   in it, don't make it resident. Any other one may have been
+                   paged out: reading it faults it back in, with the working
+                   set lock dropped around the fault (MmAccessFaultEx), as
+                   MiGetPageProtection does explicitly. */
                 if (MiIsPrototypePtePageDemandZero(ProtoPte))
                 {
                     TempProtoPte.u.Long = 0;
                 }
                 else
                 {
-                    ASSERT(MiAddressToPte(ProtoPte)->u.Hard.Valid == 1);
                     TempProtoPte = *ProtoPte;
                 }
 
@@ -1771,8 +1813,7 @@ MiQueryAddressState(IN PVOID Va,
             if (ProtoPte)
             {
                 /* A page of prototype PTEs nobody wrote has nothing committed in
-                   it. Don't touch it: the working set lock is held, so paged
-                   pool cannot be faulted in here */
+                   it. Don't make it resident just to find that out. */
                 if (MiIsPrototypePtePageDemandZero(ProtoPte))
                     TempProtoPte.u.Long = 0;
                 else
