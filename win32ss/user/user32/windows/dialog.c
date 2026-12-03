@@ -35,6 +35,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(user32);
 /* MACROS/DEFINITIONS ********************************************************/
 
 #define DF_END  0x0001
+#define DF_ANSIDLGPROC  0x0002 // ReactOS: DWLP_DLGPROC holds an ANSI procedure
 #define DF_DIALOGACTIVE 0x4000 // ReactOS
 #define GETDLGINFO(hwnd) DIALOG_get_info(hwnd, FALSE)
 #define GET_WORD(ptr)  (*(WORD *)(ptr))
@@ -694,6 +695,92 @@ static LPCSTR DIALOG_ParseTemplate32( LPCSTR template, DLG_TEMPLATE * result )
 
     /* First control is on dword boundary */
     return (LPCSTR)((((UINT_PTR)p) + 3) & ~3);
+}
+
+/***********************************************************************
+ *           DWLP_DLGPROC
+ *
+ * DWLP_DLGPROC holds the procedure itself; the dialog remembers whether it
+ * was set as an ANSI or a Unicode one. A caller of the other character set
+ * gets a call procedure handle instead, as for GWLP_WNDPROC. DefDlgProc
+ * calls the procedure as it is, with the parameters it was given.
+ */
+static DIALOGINFO *DIALOG_GetOwnInfo(PWND pWnd)
+{
+    /* The dialog information is a pointer into the owner process */
+    if (!pWnd || !TestWindowProcess(pWnd))
+        return NULL;
+    return WOW64_CAST_TO_PTR(pWnd->DialogPointer);
+}
+
+LONG_PTR DIALOG_GetDlgProc(PWND pWnd, LONG_PTR Proc, BOOL Unicode)
+{
+    DIALOGINFO *dlgInfo = DIALOG_GetOwnInfo(pWnd);
+    BOOL Ansi;
+
+    if (!dlgInfo || !Proc)
+        return Proc;
+
+    Ansi = !!(dlgInfo->flags & DF_ANSIDLGPROC);
+    if (Ansi == !Unicode)
+        return Proc;
+
+    return NtUserGetCPD(UserHMGetHandle(pWnd),
+                        UserGetCPDDialog | (Ansi ? UserGetCPDU2A : UserGetCPDA2U),
+                        Proc);
+}
+
+LONG_PTR DIALOG_SetDlgProc(HWND hWnd, LONG_PTR Proc, BOOL Unicode, BOOL Ptr)
+{
+    PWND pWnd = ValidateHwnd(hWnd);
+    DIALOGINFO *dlgInfo = DIALOG_GetOwnInfo(pWnd);
+    PCALLPROCDATA CallProc;
+    LONG_PTR OldProc;
+    BOOL OldAnsi, CallerUnicode = Unicode;
+
+    if (!dlgInfo)
+    {
+        if (Ptr)
+            return NtUserSetWindowLongPtr(hWnd, DWLP_DLGPROC, Proc, !Unicode);
+        return NtUserSetWindowLong(hWnd, DWLP_DLGPROC, (LONG)Proc, !Unicode);
+    }
+
+    /* A call procedure handle stands for the procedure it wraps */
+    if (Proc && IsCallProcHandle((WNDPROC)Proc) &&
+        (CallProc = ValidateCallProc((HANDLE)Proc)))
+    {
+        Proc = (LONG_PTR)CallProc->pfnClientPrevious;
+        Unicode = !!(CallProc->wType & UserGetCPDA2U);
+    }
+
+    OldAnsi = !!(dlgInfo->flags & DF_ANSIDLGPROC);
+    if (Ptr)
+        OldProc = NtUserSetWindowLongPtr(hWnd, DWLP_DLGPROC, Proc, !Unicode);
+    else
+        OldProc = NtUserSetWindowLong(hWnd, DWLP_DLGPROC, (LONG)Proc, !Unicode);
+
+    if (Unicode)
+        dlgInfo->flags &= ~DF_ANSIDLGPROC;
+    else
+        dlgInfo->flags |= DF_ANSIDLGPROC;
+
+    /* Return the previous procedure as the caller would read it */
+    if (OldProc && OldAnsi == CallerUnicode)
+    {
+        OldProc = NtUserGetCPD(hWnd,
+                               UserGetCPDDialog | (OldAnsi ? UserGetCPDU2A : UserGetCPDA2U),
+                               OldProc);
+    }
+    return OldProc;
+}
+
+static WNDPROC DIALOG_GetRawDlgProc(HWND hDlg)
+{
+    PWND pWnd = ValidateHwnd(hDlg);
+
+    if (!pWnd || pWnd->cbwndExtra < DWLP_DLGPROC + sizeof(LONG_PTR))
+        return NULL;
+    return (WNDPROC)*(LONG_PTR *)((PCHAR)(pWnd + 1) + DWLP_DLGPROC);
 }
 
 /***********************************************************************
@@ -1743,7 +1830,7 @@ DefDlgProcA(
 
     SetWindowLongPtrW( hDlg, DWLP_MSGRESULT, 0 );
 
-    if ((dlgproc = (WNDPROC)GetWindowLongPtrW( hDlg, DWLP_DLGPROC )))
+    if ((dlgproc = DIALOG_GetRawDlgProc( hDlg )))
     {
         /* Call dialog procedure */
         result = CallWindowProcA( dlgproc, hDlg, Msg, wParam, lParam );
@@ -1806,7 +1893,7 @@ DefDlgProcW(
 
     SetWindowLongPtrW( hDlg, DWLP_MSGRESULT, 0 );
 
-    if ((dlgproc = (WNDPROC)GetWindowLongPtrW( hDlg, DWLP_DLGPROC )))
+    if ((dlgproc = DIALOG_GetRawDlgProc( hDlg )))
     {
         /* Call dialog procedure */
         result = CallWindowProcW( dlgproc, hDlg, Msg, wParam, lParam );
