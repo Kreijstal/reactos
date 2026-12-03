@@ -595,7 +595,13 @@ ImmRequestMessageAW(
     HWND hWnd;
     PWND pWnd = NULL;
 
-    if (IS_NULL_UNEXPECTEDLY(hIMC) || IS_CROSS_THREAD_HIMC(hIMC))
+    if (IS_NULL_UNEXPECTEDLY(hIMC))
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (IS_CROSS_THREAD_HIMC(hIMC))
         return FALSE;
 
     pIC = ImmLockIMC(hIMC);
