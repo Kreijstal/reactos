@@ -872,9 +872,9 @@ DceResetActiveDCEs(PWND Window)
                dc->ptlDCOrig.y = CurrentWindow->rcClient.top;
             }
 
+            /* The clipping region is relative to the DC origin and moves with it */
             if (NULL != dc->dclevel.prgnClip)
             {
-               REGION_bOffsetRgn(dc->dclevel.prgnClip, DeltaX, DeltaY);
                dc->fs |= DC_DIRTY_RAO;
             }
             if (NULL != pDCE->hrgnClip)
