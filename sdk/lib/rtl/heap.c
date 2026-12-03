@@ -2162,6 +2162,9 @@ RtlAllocateHeap(IN PVOID HeapPtr,
         PVOID Result = RtlpLowFragHeapAllocate(Heap, AllocationSize);
         if (Result != NULL)
         {
+            /* Remember the size that was asked for */
+            RtlpLowFragHeapSetEntrySize((PHEAP_ENTRY)Result - 1, Size);
+
             /* Release the lock */
             if (HeapLocked) RtlLeaveHeapLock(Heap->LockVariable);
 
@@ -3307,7 +3310,11 @@ RtlSizeHeap(
     }
 
     /* Get size of this block depending if it's a usual or a big one */
-    if (HeapEntry->Flags & HEAP_ENTRY_VIRTUAL_ALLOC)
+    if (RtlpHeapIsLFHEntry(HeapEntry))
+    {
+        EntrySize = RtlpLowFragHeapGetEntrySize(HeapEntry);
+    }
+    else if (HeapEntry->Flags & HEAP_ENTRY_VIRTUAL_ALLOC)
     {
         EntrySize = RtlpGetSizeOfBigBlock(HeapEntry);
     }
