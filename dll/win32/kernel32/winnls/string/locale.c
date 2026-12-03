@@ -3211,6 +3211,56 @@ DWORD WINAPI VerLanguageNameW( DWORD wLang, LPWSTR szLang, DWORD nSize )
 }
 
 
+/* The C3_NONSPACING and C3_DIACRITIC bits of a character (Unicode category Mn
+ * and property Diacritic), which the generic character table does not carry */
+static WORD get_ctype3_marks(WCHAR ch)
+{
+    static const struct { WCHAR first, last; WORD type; } marks[] =
+    {
+        { 0x0300, 0x034e, C3_NONSPACING | C3_DIACRITIC },
+        { 0x034f, 0x034f, C3_NONSPACING },
+        { 0x0350, 0x0357, C3_NONSPACING | C3_DIACRITIC },
+        { 0x0358, 0x035c, C3_NONSPACING },
+        { 0x035d, 0x0362, C3_NONSPACING | C3_DIACRITIC },
+        { 0x0363, 0x036f, C3_NONSPACING },
+        { 0x0483, 0x0487, C3_NONSPACING | C3_DIACRITIC },
+        { 0x0591, 0x05bd, C3_NONSPACING | C3_DIACRITIC },
+        { 0x05bf, 0x05bf, C3_NONSPACING | C3_DIACRITIC },
+        { 0x05c1, 0x05c2, C3_NONSPACING | C3_DIACRITIC },
+        { 0x05c4, 0x05c5, C3_NONSPACING | C3_DIACRITIC },
+        { 0x05c7, 0x05c7, C3_NONSPACING },
+        { 0x0610, 0x061a, C3_NONSPACING },
+        { 0x064b, 0x0652, C3_NONSPACING | C3_DIACRITIC },
+        { 0x0653, 0x065f, C3_NONSPACING },
+        { 0x0670, 0x0670, C3_NONSPACING },
+        { 0x06d6, 0x06dc, C3_NONSPACING },
+        { 0x06df, 0x06e4, C3_NONSPACING },
+        { 0x06e7, 0x06e8, C3_NONSPACING },
+        { 0x06ea, 0x06ed, C3_NONSPACING },
+        { 0x0e31, 0x0e31, C3_NONSPACING },
+        { 0x0e34, 0x0e3a, C3_NONSPACING },
+        { 0x0e47, 0x0e4e, C3_NONSPACING | C3_DIACRITIC },
+        { 0x1ab0, 0x1abd, C3_NONSPACING | C3_DIACRITIC },
+        { 0x1abf, 0x1aff, C3_NONSPACING },
+        { 0x1dc0, 0x1dff, C3_NONSPACING | C3_DIACRITIC },
+        { 0x20d0, 0x20dc, C3_NONSPACING },
+        { 0x20e1, 0x20e1, C3_NONSPACING },
+        { 0x20e5, 0x20f0, C3_NONSPACING },
+        { 0x302a, 0x302d, C3_NONSPACING },
+        { 0x3099, 0x309a, C3_NONSPACING | C3_DIACRITIC },
+        { 0xfe20, 0xfe2f, C3_NONSPACING | C3_DIACRITIC },
+    };
+    UINT i;
+
+    if (ch < 0x0300) return 0;
+    for (i = 0; i < ARRAYSIZE(marks); i++)
+    {
+        if (ch < marks[i].first) break;
+        if (ch <= marks[i].last) return marks[i].type;
+    }
+    return 0;
+}
+
 /******************************************************************************
  *           GetStringTypeW    (KERNEL32.@)
  *
@@ -3278,6 +3328,7 @@ BOOL WINAPI GetStringTypeW( DWORD type, LPCWSTR src, INT count, LPWORD chartype 
             /* try to construct type3 from type1 */
             if(type1 & C1_SPACE) type3 |= C3_SYMBOL;
             if(type1 & C1_ALPHA) type3 |= C3_ALPHA;
+            type3 |= get_ctype3_marks(c);
             if ((c>=0x30A0)&&(c<=0x30FF)) type3 |= C3_KATAKANA;
             if ((c>=0x3040)&&(c<=0x309F)) type3 |= C3_HIRAGANA;
             if ((c>=0x4E00)&&(c<=0x9FAF)) type3 |= C3_IDEOGRAPH;
@@ -3745,15 +3796,6 @@ static int map_to_traditional_chinese(DWORD flags, const WCHAR *src, int srclen,
     return pos;
 }
 
-static BOOL is_combining_mark(WCHAR ch)
-{
-    return (ch >= 0x0300 && ch <= 0x036f) ||
-           (ch >= 0x1ab0 && ch <= 0x1aff) ||
-           (ch >= 0x1dc0 && ch <= 0x1dff) ||
-           (ch >= 0x20d0 && ch <= 0x20ff) ||
-           (ch >= 0xfe20 && ch <= 0xfe2f);
-}
-
 static int map_remove_ignored(DWORD flags, const WCHAR *src, int srclen, WCHAR *dst, int dstlen)
 {
     int pos;
@@ -3813,7 +3855,7 @@ static int map_remove_ignored(DWORD flags, const WCHAR *src, int srclen, WCHAR *
         }
         if (flags & NORM_IGNORENONSPACE)
         {
-            if ((wC3 & (C3_NONSPACING | C3_DIACRITIC)) || is_combining_mark(wch))
+            if (wC3 & (C3_NONSPACING | C3_DIACRITIC))
                 continue;
         }
         if (pos < dstlen)
