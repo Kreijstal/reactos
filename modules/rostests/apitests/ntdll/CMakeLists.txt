@@ -160,6 +160,7 @@ list(APPEND SOURCE
     StackOverflow.c
     SystemInfo.c
     UserModeException.c
+    UserStackGuardPage.c
     Timer.c
     precomp.h)
 
