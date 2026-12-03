@@ -556,11 +556,12 @@ SetEnvironmentStringsW(IN LPWCH NewEnvironment)
     UNICODE_STRING Name, Value;
     NTSTATUS Status;
 
-    /* Every string must be "name=value" with a non-empty name */
+    /* Every string must be "name=value" with a non-empty name. A name may
+       start with '=', like the "=C:" current directory variables */
     for (p = NewEnvironment; *p; p += wcslen(p) + 1)
     {
-        Equal = wcschr(p, L'=');
-        if (!Equal || Equal == p)
+        Equal = wcschr(p + 1, L'=');
+        if (!Equal)
         {
             SetLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
@@ -577,7 +578,7 @@ SetEnvironmentStringsW(IN LPWCH NewEnvironment)
 
     for (p = NewEnvironment; *p; p += wcslen(p) + 1)
     {
-        Equal = wcschr(p, L'=');
+        Equal = wcschr(p + 1, L'=');
         Name.Buffer = p;
         Name.Length = Name.MaximumLength = (USHORT)((Equal - p) * sizeof(WCHAR));
         RtlInitUnicodeString(&Value, Equal + 1);
