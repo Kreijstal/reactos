@@ -670,7 +670,14 @@ BaseInitializeContext(IN PCONTEXT Context,
     }
     else if (ContextType == 2) /* For Fibers */
     {
+        /* SwitchToFiber enters BaseFiberStartup like a call: the stack
+           holds a zero return address, which ends stack walks */
+        Context->Rsp -= sizeof(PVOID);
+        *((PVOID*)Context->Rsp) = NULL;
         Context->Rip = (ULONG_PTR)BaseFiberStartup;
+
+        /* SwitchToFiber loads the x87 control word of the new fiber */
+        Context->FltSave.ControlWord = INITIAL_FPCSR;
     }
     else                       /* For first thread in a Process */
     {
