@@ -3759,10 +3759,15 @@ grab_image_section_object:
     }
 
     /* Like Windows, an image section is as large as the caller says, or
-     * else as the image it maps */
+     * else as the image it maps, but never larger than the image */
     if (Section->SizeOfSection.QuadPart == 0)
     {
         Section->SizeOfSection.QuadPart = PAGE_ROUND_UP(ImageSectionObject->ImageSize);
+    }
+    else if ((ULONGLONG)Section->SizeOfSection.QuadPart > PAGE_ROUND_UP(ImageSectionObject->ImageSize))
+    {
+        ObDereferenceObject(Section);
+        return STATUS_SECTION_TOO_BIG;
     }
 
     //KeSetEvent((PVOID)&FileObject->Lock, IO_NO_INCREMENT, FALSE);
