@@ -873,10 +873,16 @@ AddDllDirectory(IN PCWSTR NewDirectory)
         return NULL;
     }
 
-    if (RtlDetermineDosPathNameType_U(NewDirectory) == RtlPathTypeRelative)
+    /* Relative paths, including "C:dir", are refused */
+    switch (RtlDetermineDosPathNameType_U(NewDirectory))
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return NULL;
+        case RtlPathTypeRelative:
+        case RtlPathTypeDriveRelative:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+
+        default:
+            break;
     }
 
     /* The directory must exist */
