@@ -100,6 +100,7 @@ list(APPEND SOURCE
     NtUnloadDriver.c
     NtWow64VirtualMemory64.c
     NtWriteFile.c
+    RegistryLazyFlush.c
     probelib.c
     RtlAllocateHeap.c
     RtlBitmap.c
