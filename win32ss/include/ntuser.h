@@ -1023,11 +1023,11 @@ typedef struct _PFNCLIENT
 #define PADDER ULONG C(Padding, __LINE__)
 #define WNDPROC PADDER; WNDPROC
 #endif
-    WNDPROC pfnTitleWndProc;
+    WNDPROC pfnMessageWindowProc;
     WNDPROC pfnMenuWndProc;
     WNDPROC pfnDesktopWndProc;
     WNDPROC pfnDefWindowProc;
-    WNDPROC pfnMessageWindowProc;
+    WNDPROC pfnTitleWndProc;
     WNDPROC pfnSwitchWindowProc;
     WNDPROC pfnButtonWndProc;
     WNDPROC pfnComboBoxWndProc;
@@ -1110,11 +1110,11 @@ typedef LONG_PTR
 /* FNID's for NtUserSetWindowFNID, NtUserMessageCall */
 #define FNID_FIRST                  0x029A
 #define FNID_SCROLLBAR              0x029A
-#define FNID_ICONTITLE              0x029B
+#define FNID_MESSAGEWND             0x029B
 #define FNID_MENU                   0x029C
 #define FNID_DESKTOP                0x029D
 #define FNID_DEFWINDOWPROC          0x029E
-#define FNID_MESSAGEWND             0x029F
+#define FNID_ICONTITLE              0x029F
 #define FNID_SWITCH                 0x02A0
 #define FNID_BUTTON                 0x02A1
 #define FNID_COMBOBOX               0x02A2
