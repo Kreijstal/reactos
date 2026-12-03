@@ -5100,6 +5100,22 @@ static void DP_ReadConnections( const char *searchSubKey, DWORD dwFlags,
       continue;
     }
 
+#ifdef __REACTOS__
+    /* Native hands out an 80 byte address: the total size, the service
+     * provider and an empty GUID_NULL element filling the rest */
+    if( connection->addressSize < 80 )
+    {
+      void *address = realloc( connection->address, 80 );
+      if( address )
+      {
+        memset( (BYTE *)address + connection->addressSize, 0, 80 - connection->addressSize );
+        *(DWORD *)((BYTE *)address + sizeof( DPADDRESS )) = 80;
+        connection->address = address;
+        connection->addressSize = 80;
+      }
+    }
+#endif
+
     list_add_tail( connections, &connection->entry );
   }
 }
