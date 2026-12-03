@@ -1160,9 +1160,9 @@ LONG_PTR IntGetWindowLong( HWND hwnd, INT offset, UINT size, BOOL unicode )
         }
         retvalue = *((LONG_PTR *)((PCHAR)(wndPtr + 1) + offset));
 
-        /* WINE: special case for dialog window procedure */
-        //if ((offset == DWLP_DLGPROC) && (size == sizeof(LONG_PTR)) && (wndPtr->flags & WIN_ISDIALOG))
-        //    retvalue = (LONG_PTR)IntGetWndProc( (WNDPROC)retvalue, unicode );
+        /* Special case for the dialog procedure */
+        if ((offset == DWLP_DLGPROC) && (size == sizeof(LONG_PTR)))
+            retvalue = DIALOG_GetDlgProc(wndPtr, retvalue, unicode);
         return retvalue;
     }
 
@@ -1739,6 +1739,10 @@ SetWindowLongA(
   int nIndex,
   LONG dwNewLong)
 {
+#ifndef _WIN64
+    if (nIndex == DWLP_DLGPROC)
+        return DIALOG_SetDlgProc(hWnd, dwNewLong, FALSE, FALSE);
+#endif
     /* DO NOT USE NtUserSetWindowLongPtr! */
     return NtUserSetWindowLong(hWnd, nIndex, dwNewLong, TRUE);
 }
@@ -1753,6 +1757,10 @@ SetWindowLongW(
   int nIndex,
   LONG dwNewLong)
 {
+#ifndef _WIN64
+    if (nIndex == DWLP_DLGPROC)
+        return DIALOG_SetDlgProc(hWnd, dwNewLong, TRUE, FALSE);
+#endif
     /* DO NOT USE NtUserSetWindowLongPtr! */
     return NtUserSetWindowLong(hWnd, nIndex, dwNewLong, FALSE);
 }
@@ -1767,6 +1775,8 @@ SetWindowLongPtrA(HWND hWnd,
                   INT nIndex,
                   LONG_PTR dwNewLong)
 {
+    if (nIndex == DWLP_DLGPROC)
+        return DIALOG_SetDlgProc(hWnd, dwNewLong, FALSE, TRUE);
     return NtUserSetWindowLongPtr(hWnd, nIndex, dwNewLong, TRUE);
 }
 
@@ -1779,6 +1789,8 @@ SetWindowLongPtrW(HWND hWnd,
                   INT nIndex,
                   LONG_PTR dwNewLong)
 {
+    if (nIndex == DWLP_DLGPROC)
+        return DIALOG_SetDlgProc(hWnd, dwNewLong, TRUE, TRUE);
     return NtUserSetWindowLongPtr(hWnd, nIndex, dwNewLong, FALSE);
 }
 #endif
