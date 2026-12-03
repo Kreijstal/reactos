@@ -209,6 +209,29 @@ UserDetachMonitor(IN HDEV hDev)
     return STATUS_SUCCESS;
 }
 
+/* UserGetMonitorOrigin
+ *
+ * Returns the position on the desktop of the monitor attached to a device
+ */
+BOOL
+NTAPI
+UserGetMonitorOrigin(IN HDEV hDev, OUT PPOINTL pptlOrigin)
+{
+    PMONITOR pMonitor;
+
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+    {
+        if (pMonitor->hDev == hDev)
+        {
+            pptlOrigin->x = pMonitor->rcMonitor.left;
+            pptlOrigin->y = pMonitor->rcMonitor.top;
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 /* UserUpdateMonitorSize
  *
  * Reset size of the monitor using atached device
