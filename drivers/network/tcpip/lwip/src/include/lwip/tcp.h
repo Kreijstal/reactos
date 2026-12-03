@@ -295,6 +295,11 @@ struct tcp_pcb {
   s16_t rtime;
 
   u16_t mss;   /* maximum segment size */
+#ifdef __REACTOS__
+  /* The MSS the peer and the interface allow: mss is less when the path
+     MTU is (RFC 1191) */
+  u16_t mss_link;
+#endif
 
   /* RTT (round trip time) estimation variables */
   u32_t rttest; /* RTT estimate in 500ms ticks */

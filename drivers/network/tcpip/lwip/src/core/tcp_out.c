@@ -993,6 +993,61 @@ memerr:
   return ERR_MEM;
 }
 
+#ifdef __REACTOS__
+/**
+ * Path MTU discovery (RFC 1191): the path to the peer of pcb takes segments
+ * of mss bytes at most.  The segments sent are queued to be sent again, as
+ * those that were larger were dropped on the way, and the queued segments
+ * larger than mss are split.  This is not congestion: the window stays.
+ *
+ * @param pcb the tcp_pcb whose MSS goes down
+ * @param mss the new MSS, less than pcb->mss
+ */
+void
+tcp_shrink_mss(struct tcp_pcb *pcb, u16_t mss)
+{
+  struct tcp_seg *seg, *head;
+  u16_t max_len;
+
+  LWIP_ASSERT("tcp_shrink_mss: invalid pcb", pcb != NULL);
+  LWIP_ASSERT("tcp_shrink_mss: MSS does not go down", mss < pcb->mss);
+
+  pcb->mss = mss;
+
+  if (pcb->unacked != NULL) {
+    tcp_rexmit_rto_prepare(pcb);
+  }
+
+  /* tcp_split_unsent_seg splits the head of the unsent queue */
+  head = pcb->unsent;
+  for (seg = head; seg != NULL; seg = seg->next) {
+    max_len = (u16_t)(mss - (LWIP_TCP_OPT_LENGTH_SEGMENT(seg->flags, pcb)));
+    if (seg->len > max_len) {
+      err_t err;
+
+      pcb->unsent = seg;
+      err = tcp_split_unsent_seg(pcb, max_len);
+      pcb->unsent = head;
+      if (err != ERR_OK) {
+        break;
+      }
+    }
+  }
+
+#if TCP_OVERSIZE
+  /* The room left in the last segment was room up to the old MSS */
+  pcb->unsent_oversize = 0;
+#if TCP_OVERSIZE_DBGCHECK
+  for (seg = pcb->unsent; seg != NULL; seg = seg->next) {
+    seg->oversize_left = 0;
+  }
+#endif /* TCP_OVERSIZE_DBGCHECK */
+#endif /* TCP_OVERSIZE */
+
+  tcp_output(pcb);
+}
+#endif /* __REACTOS__ */
+
 /**
  * Called by tcp_close() to send a segment including FIN flag but not data.
  * This FIN may be added to an existing segment or a new, otherwise empty
