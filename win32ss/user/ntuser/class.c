@@ -1273,8 +1273,10 @@ IntFindClass(IN RTL_ATOM Atom,
     Class = *PrevLink;
     while (Class != NULL)
     {
+        /* A module is identified by its base: the low 16 bits of an instance handle do not count */
         if (Class->atomClassName == Atom &&
-            (hInstance == NULL || Class->hModule == hInstance) &&
+            (hInstance == NULL ||
+             ((ULONG_PTR)Class->hModule & ~0xFFFF) == ((ULONG_PTR)hInstance & ~0xFFFF)) &&
             !(Class->CSF_flags & CSF_WOWDEFERDESTROY))
         {
             ASSERT(Class->pclsBase == Class);
