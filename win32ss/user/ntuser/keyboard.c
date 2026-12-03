@@ -1721,7 +1721,11 @@ IntMapVirtualKeyEx(UINT uCode, UINT Type, PKBDTABLES pKbdTbl)
             break;
 
         case MAPVK_VK_TO_CHAR:
-            uRet = (UINT)IntVkToChar(uCode, pKbdTbl);
+            /* Letter keys give their capital letter whatever the layout */
+            if (uCode >= 'A' && uCode <= 'Z')
+                uRet = uCode;
+            else
+                uRet = (UINT)IntVkToChar(uCode, pKbdTbl);
         break;
 
         case MAPVK_VSC_TO_VK_EX:
