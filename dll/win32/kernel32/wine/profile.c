@@ -1769,6 +1769,12 @@ INT WINAPI GetPrivateProfileStringA( LPCSTR section, LPCSTR entry,
                 ret = len - 1;
         }
         buffer[ret] = 0;
+#ifdef __REACTOS__
+        /* A truncated list of section or key names still ends with a
+         * double null */
+        if ((!section || !entry) && ret + 2 == len)
+            buffer[ret + 1] = 0;
+#endif
     }
 
     RtlFreeUnicodeString(&sectionW);
@@ -2285,6 +2291,11 @@ DWORD WINAPI GetPrivateProfileSectionNamesA( LPSTR buffer, DWORD size,
         }
         else
           ret = ret-1;
+#ifdef __REACTOS__
+        /* A truncated list still ends with a double null */
+        if (ret + 2 == size)
+            buffer[ret + 1] = 0;
+#endif
     }
     else if(size)
         buffer[0] = '\0';
