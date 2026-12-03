@@ -226,9 +226,13 @@ EnumDisplaySettingsExA(
     {
         /* Store old structure size */
         WORD OldSize = lpDevMode->dmSize;
+        DEVMODEA dmA;
+        LPDEVMODEA lpDevModeA = &dmA;
 
-#define COPYS(f,len) WideCharToMultiByte(CP_THREAD_ACP, 0, lpExtendedDevMode->f, len, (LPSTR)lpDevMode->f, len, NULL, NULL)
-#define COPYN(f) lpDevMode->f = lpExtendedDevMode->f
+        RtlZeroMemory(&dmA, sizeof(dmA));
+
+#define COPYS(f,len) WideCharToMultiByte(CP_THREAD_ACP, 0, lpExtendedDevMode->f, len, (LPSTR)lpDevModeA->f, len, NULL, NULL)
+#define COPYN(f) lpDevModeA->f = lpExtendedDevMode->f
 
         COPYS(dmDeviceName, CCHDEVICENAME);
         COPYN(dmSpecVersion);
@@ -252,27 +256,29 @@ EnumDisplaySettingsExA(
         COPYN(dmPelsHeight);
         COPYN(dmDisplayFlags); // aka dmNup
         COPYN(dmDisplayFrequency);
+        COPYN(dmICMMethod);
+        COPYN(dmICMIntent);
+        COPYN(dmMediaType);
+        COPYN(dmDitherType);
+        COPYN(dmReserved1);
+        COPYN(dmReserved2);
+        COPYN(dmPanningWidth);
+        COPYN(dmPanningHeight);
 
-        /* we're done with 0x300 fields */
-        if (OldSize > SIZEOF_DEVMODEA_300)
-        {
-            COPYN(dmICMMethod);
-            COPYN(dmICMIntent);
-            COPYN(dmMediaType);
-            COPYN(dmDitherType);
-            COPYN(dmReserved1);
-            COPYN(dmReserved2);
+#undef COPYS
+#undef COPYN
 
-            /* we're done with 0x400 fields */
-            if (OldSize > SIZEOF_DEVMODEA_400)
-            {
-                COPYN(dmPanningWidth);
-                COPYN(dmPanningHeight);
-            }
-        }
+        /* If the size of source structure is less, than used, we clean unsupported flags */
+        if (OldSize < FIELD_OFFSET(DEVMODEA, dmPanningHeight))
+            dmA.dmFields &= ~DM_PANNINGHEIGHT;
 
-        /* Restore old size */
-        lpDevMode->dmSize = OldSize;
+        if (OldSize < FIELD_OFFSET(DEVMODEA, dmPanningWidth))
+            dmA.dmFields &= ~DM_PANNINGWIDTH;
+
+        /* Fields past the caller's structure size are not written */
+        dmA.dmSize = OldSize;
+        dmA.dmDriverExtra = lpDevMode->dmDriverExtra;
+        RtlCopyMemory(lpDevMode, &dmA, min(OldSize, sizeof(dmA)));
 
         /* Extra data presented? */
         if (lpDevMode->dmDriverExtra && lpExtendedDevMode->dmDriverExtra)
@@ -286,13 +292,6 @@ EnumDisplaySettingsExA(
                           lpExtendedDevMode + 1,
                           lpDevMode->dmDriverExtra);
         }
-
-        /* If the size of source structure is less, than used, we clean unsupported flags */
-        if (OldSize < FIELD_OFFSET(DEVMODEA, dmPanningHeight))
-            lpDevMode->dmFields &= ~DM_PANNINGHEIGHT;
-
-        if (OldSize < FIELD_OFFSET(DEVMODEA, dmPanningWidth))
-            lpDevMode->dmFields &= ~DM_PANNINGWIDTH;
 
         Result = TRUE;
     }
@@ -362,33 +361,32 @@ EnumDisplaySettingsExW(
         /* Store old structure sizes */
         WORD OldSize = lpDevMode->dmSize;
         WORD OldDriverExtra = lpDevMode->dmDriverExtra;
+        WORD ExtraSize = lpExtendedDevMode->dmDriverExtra;
 
-        /* Copy general data */
-        RtlCopyMemory(lpDevMode, lpExtendedDevMode, OldSize);
+        /* If the size of source structure is less, than used, we clean unsupported flags */
+        if (OldSize < FIELD_OFFSET(DEVMODEW, dmPanningHeight))
+            lpExtendedDevMode->dmFields &= ~DM_PANNINGHEIGHT;
 
-        /* Restore old sizes */
-        lpDevMode->dmSize = OldSize;
-        lpDevMode->dmDriverExtra = OldDriverExtra;
+        if (OldSize < FIELD_OFFSET(DEVMODEW, dmPanningWidth))
+            lpExtendedDevMode->dmFields &= ~DM_PANNINGWIDTH;
+
+        /* Copy general data; fields past the caller's structure size are not written */
+        lpExtendedDevMode->dmSize = OldSize;
+        lpExtendedDevMode->dmDriverExtra = OldDriverExtra;
+        RtlCopyMemory(lpDevMode, lpExtendedDevMode, min(OldSize, sizeof(DEVMODEW)));
 
         /* Extra data presented? */
-        if (lpDevMode->dmDriverExtra && lpExtendedDevMode->dmDriverExtra)
+        if (OldDriverExtra && ExtraSize)
         {
             /* We choose the smallest size */
-            if (lpDevMode->dmDriverExtra > lpExtendedDevMode->dmDriverExtra)
-                lpDevMode->dmDriverExtra = lpExtendedDevMode->dmDriverExtra;
+            if (lpDevMode->dmDriverExtra > ExtraSize)
+                lpDevMode->dmDriverExtra = ExtraSize;
 
             /* Copy extra data */
             RtlCopyMemory((PUCHAR)lpDevMode + OldSize,
                           lpExtendedDevMode + 1,
                           lpDevMode->dmDriverExtra);
         }
-
-        /* If the size of source structure is less, than used, we clean unsupported flags */
-        if (OldSize < FIELD_OFFSET(DEVMODEW, dmPanningHeight))
-            lpDevMode->dmFields &= ~DM_PANNINGHEIGHT;
-
-        if (OldSize < FIELD_OFFSET(DEVMODEW, dmPanningWidth))
-            lpDevMode->dmFields &= ~DM_PANNINGWIDTH;
 
         Result = TRUE;
     }
