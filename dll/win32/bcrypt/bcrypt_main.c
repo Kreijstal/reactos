@@ -3776,6 +3776,15 @@ static NTSTATUS get_hash_oid( const WCHAR *str, const SYMCRYPT_OID **oid, UINT32
     return STATUS_NOT_SUPPORTED;
 }
 
+/* A named hash algorithm fixes the length of the hash it signs */
+static BOOL is_valid_hash_len( const WCHAR *alg, ULONG hash_len )
+{
+    const SYMCRYPT_HASH *hash_desc;
+
+    if (!alg || !(hash_desc = get_hash_from_str( alg ))) return TRUE;
+    return hash_len == SymCryptHashResultSize( hash_desc );
+}
+
 static NTSTATUS sign_hash_rsa( const struct key *key, const void *padding, const UCHAR *hash, ULONG hash_len,
                                UCHAR *signature, ULONG signature_len, ULONG *ret_len, ULONG flags )
 {
@@ -3799,6 +3808,7 @@ static NTSTATUS sign_hash_rsa( const struct key *key, const void *padding, const
         SIZE_T size;
 
         if ((status = get_hash_oid( pad->pszAlgId, &hash_oid, &hash_oid_count ))) return status;
+        if (!is_valid_hash_len( pad->pszAlgId, hash_len )) return STATUS_INVALID_PARAMETER;
         if (!hash_oid) flags = SYMCRYPT_FLAG_RSA_PKCS1_NO_ASN1;
 
         if (SymCryptRsaPkcs1Sign( key->a.rsa.handle, hash, hash_len, hash_oid, hash_oid_count, flags,
@@ -3917,6 +3927,7 @@ static NTSTATUS verify_signature_rsa( const struct key *key, const void *padding
 
         if (!pad) return STATUS_INVALID_PARAMETER;
         if ((status = get_hash_oid( pad->pszAlgId, &hash_oid, &hash_oid_count ))) return status;
+        if (!is_valid_hash_len( pad->pszAlgId, hash_len )) return STATUS_INVALID_PARAMETER;
         if (!hash_oid) flags = SYMCRYPT_FLAG_RSA_PKCS1_OPTIONAL_HASH_OID;
 
         error = SymCryptRsaPkcs1Verify( key->a.rsa.handle, hash, hash_len, signature, signature_len,
@@ -3927,6 +3938,7 @@ static NTSTATUS verify_signature_rsa( const struct key *key, const void *padding
         const BCRYPT_PSS_PADDING_INFO *pad = padding;
         const SYMCRYPT_HASH *hash_desc = get_hash_from_str( pad->pszAlgId );
 
+        if (!is_valid_hash_len( pad->pszAlgId, hash_len )) return STATUS_INVALID_PARAMETER;
         error = SymCryptRsaPssVerify( key->a.rsa.handle, hash, hash_len, signature, signature_len,
                                       SYMCRYPT_NUMBER_FORMAT_MSB_FIRST, hash_desc, pad->cbSalt, 0 );
     }
