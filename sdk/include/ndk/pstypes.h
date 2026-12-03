@@ -537,6 +537,7 @@ typedef struct _PS_CREATE_INFO
 // Vista Process Flags
 //
 #define PSF2_PROTECTED_BIT                      0x800
+#define PSF2_PROCESS_DELETE_SELF_BIT            0x8000
 #endif
 
 //
