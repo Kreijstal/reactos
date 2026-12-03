@@ -1689,6 +1689,10 @@ NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
     RtlZeroMemory(NewNotifyBlock, sizeof(*NewNotifyBlock));
     NewNotifyBlock->KeyControlBlock = KeyBody->KeyControlBlock;
     NewNotifyBlock->KeyBody = KeyBody;
+    /* Like NT, the first watch on a handle sets what the handle watches;
+     * later calls on it only queue another completion */
+    NewNotifyBlock->Filter = CompletionFilter;
+    NewNotifyBlock->WatchTree = WatchTree;
     InitializeListHead(&NewNotifyBlock->PostList);
 
     RtlZeroMemory(PostBlock, sizeof(*PostBlock));
