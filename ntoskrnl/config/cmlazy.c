@@ -197,9 +197,13 @@ CmpLazyFlushWorker(IN PVOID Parameter)
     else
     {
         DPRINT("Not forcing flush.\n");
-        /* Starve writers before locking */
+        /* Lock the registry shared ahead of any exclusive waiter, then
+         * starve writers for as long as we hold it. Raising the count
+         * before the lock is held would let a thread that owns the lock
+         * exclusively, or gets it before us, see it non-zero. */
+        KeEnterCriticalRegion();
+        ExAcquireSharedStarveExclusive(&CmpRegistryLock, TRUE);
         InterlockedIncrement(&CmpFlushStarveWriters);
-        CmpLockRegistry();
     }
 
     /* Flush the next hive */
