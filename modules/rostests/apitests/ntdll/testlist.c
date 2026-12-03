@@ -87,6 +87,7 @@ extern void func_NtSystemInformation(void);
 extern void func_NtUnloadDriver(void);
 extern void func_NtWow64VirtualMemory64(void);
 extern void func_NtWriteFile(void);
+extern void func_RegistryLazyFlush(void);
 extern void func_RtlAllocateHeap(void);
 extern void func_RtlBitmapApi(void);
 extern void func_RtlCaptureContext(void);
@@ -236,6 +237,7 @@ const struct test winetest_testlist[] =
     { "NtUnloadDriver",                 func_NtUnloadDriver },
     { "NtWow64VirtualMemory64",         func_NtWow64VirtualMemory64 },
     { "NtWriteFile",                    func_NtWriteFile },
+    { "RegistryLazyFlush",              func_RegistryLazyFlush },
     { "RtlAllocateHeap",                func_RtlAllocateHeap },
     { "RtlBitmapApi",                   func_RtlBitmapApi },
     { "RtlComputePrivatizedDllName_U",  func_RtlComputePrivatizedDllName_U },
