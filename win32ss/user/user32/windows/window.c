@@ -230,6 +230,10 @@ User32CreateWindowEx(DWORD dwExStyle,
         PSTR AnsiBuffer = WindowName.Buffer;
         ULONG AnsiLength = WindowName.Length;
 
+        /* 0xFF and a WORD name a resource; it becomes 0xFFFF and the WORD */
+        if (AnsiBuffer && (UCHAR)AnsiBuffer[0] == 0xFF)
+            AnsiLength = 3;
+
         WindowName.Length = 0;
         WindowName.MaximumLength = AnsiLength * sizeof(WCHAR);
         WindowName.Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
@@ -241,14 +245,26 @@ User32CreateWindowEx(DWORD dwExStyle,
             goto cleanup;
         }
 
-        Status = RtlMultiByteToUnicodeN(WindowName.Buffer,
-                                        WindowName.MaximumLength,
-                                        &WindowName.Length,
-                                        AnsiBuffer,
-                                        AnsiLength);
-        if (!NT_SUCCESS(Status))
+        if (AnsiBuffer && (UCHAR)AnsiBuffer[0] == 0xFF)
         {
-            goto cleanup;
+            PWSTR Name = WindowName.Buffer;
+
+            Name[0] = 0xFFFF;
+            Name[1] = MAKEWORD(AnsiBuffer[1], AnsiBuffer[2]);
+            Name[2] = UNICODE_NULL;
+            WindowName.Length = 2 * sizeof(WCHAR);
+        }
+        else
+        {
+            Status = RtlMultiByteToUnicodeN(WindowName.Buffer,
+                                            WindowName.MaximumLength,
+                                            &WindowName.Length,
+                                            AnsiBuffer,
+                                            AnsiLength);
+            if (!NT_SUCCESS(Status))
+            {
+                goto cleanup;
+            }
         }
     }
 
