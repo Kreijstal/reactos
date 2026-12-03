@@ -908,20 +908,9 @@ l_ReadHeaderFromFile:
 
         ASSERT(Intsafe_CanAddLong64(pssSegments[i].Image.FileOffset, pssSegments[i].RawLength.QuadPart));
 
+        /* Like Windows, the protection comes from the IMAGE_SCN_MEM_* flags
+           only: a section without any is not accessible, whatever it contains */
         nCharacteristics = pishSectionHeaders[i].Characteristics;
-
-        /* no explicit protection */
-        if((nCharacteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE)) == 0)
-        {
-            if(nCharacteristics & IMAGE_SCN_CNT_CODE)
-                nCharacteristics |= IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ;
-
-            if(nCharacteristics & IMAGE_SCN_CNT_INITIALIZED_DATA)
-                nCharacteristics |= IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
-
-            if(nCharacteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA)
-                nCharacteristics |= IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
-        }
 
         /* see table above */
         pssSegments[i].Protection = SectionCharacteristicsToProtect[nCharacteristics >> 28];
