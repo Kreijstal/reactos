@@ -88,21 +88,23 @@ CmpReportNotify(IN PCM_KEY_CONTROL_BLOCK Kcb,
             {
                 PLIST_ENTRY PostEntry, NextPostEntry;
 
-                PostEntry = NotifyBlock->PostList.Flink;
-                while (PostEntry != &NotifyBlock->PostList)
+                /* The filter and the tree flag are the handle's, set by its
+                 * first watch: a match completes every watch queued on it */
+                if ((NotifyBlock->Filter & Filter) &&
+                    ((CurrentKcb == Kcb) ||
+                     (Filter & REG_NOTIFY_CHANGE_NAME) ||
+                     NotifyBlock->WatchTree))
                 {
-                    NextPostEntry = PostEntry->Flink;
-                    PostBlock = CONTAINING_RECORD(PostEntry,
-                                                  CM_POST_BLOCK,
-                                                  PostList);
-                    if ((!PostBlock->Filter || (PostBlock->Filter & Filter)) &&
-                        ((CurrentKcb == Kcb) ||
-                         (Filter & REG_NOTIFY_CHANGE_NAME) ||
-                         PostBlock->WatchTree))
+                    PostEntry = NotifyBlock->PostList.Flink;
+                    while (PostEntry != &NotifyBlock->PostList)
                     {
+                        NextPostEntry = PostEntry->Flink;
+                        PostBlock = CONTAINING_RECORD(PostEntry,
+                                                      CM_POST_BLOCK,
+                                                      PostList);
                         CmpCompletePost(PostBlock, STATUS_SUCCESS);
+                        PostEntry = NextPostEntry;
                     }
-                    PostEntry = NextPostEntry;
                 }
 
                 /* Other notify blocks may watch this key or another ancestor of it */
