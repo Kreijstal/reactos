@@ -2418,8 +2418,10 @@ RCreateServiceW(
         return ERROR_SERVICE_EXISTS;
     }
 
+    /* The display name must not name another service, by display or key name */
     if (lpDisplayName != NULL &&
-        ScmGetServiceEntryByDisplayName(lpDisplayName) != NULL)
+        (ScmGetServiceEntryByDisplayName(lpDisplayName) != NULL ||
+         ScmGetServiceEntryByName(lpDisplayName) != NULL))
     {
         /* Unlock the service database */
         ScmUnlockDatabase();
