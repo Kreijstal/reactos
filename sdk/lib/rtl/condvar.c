@@ -31,6 +31,8 @@ typedef struct _COND_VAR_WAIT_ENTRY
        want COND_VAR_ADDRESS_MASK to cover all of the address. */
     LIST_ENTRY ListEntry;
     PVOID WaitKey;
+    /* The next entry the same wake releases, once off the list */
+    struct _COND_VAR_WAIT_ENTRY *NextToWake;
     BOOLEAN ListRemovalHandled;
 } COND_VAR_WAIT_ENTRY, * PCOND_VAR_WAIT_ENTRY;
 
@@ -257,12 +259,22 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
 {
     /* If ReleaseAll is zero on entry, one thread at most will be woken.
        Otherwise all waiting threads are woken. Wakeups happen in FIFO
-       order. */
+       order.
+
+       A woken entry is taken off the list and marked as handled under
+       the lock, then released with a keyed event rendezvous once the
+       lock is dropped. The rendezvous waits for the sleeper to reach
+       NtWaitForKeyedEvent: a sleeper that has left the caller's lock but
+       not yet started waiting, or whose wait just timed out, still gets
+       the wakeup, as InternalSleep consumes it when it finds its entry
+       handled. Releasing with a zero timeout instead lost the wakeup in
+       that window, and the sleeper slept until its own timeout. */
     PCOND_VAR_WAIT_ENTRY CONST HeadEntry = InternalLockCondVar(ConditionVariable, NULL, NULL);
     PCOND_VAR_WAIT_ENTRY Entry;
     PCOND_VAR_WAIT_ENTRY NextEntry;
-    LARGE_INTEGER Timeout;
     PCOND_VAR_WAIT_ENTRY RemoveOnUnlockEntry;
+    PCOND_VAR_WAIT_ENTRY WakeList = NULL;
+    PCOND_VAR_WAIT_ENTRY *WakeTail = &WakeList;
 
     if (HeadEntry == NULL)
     {
@@ -271,76 +283,55 @@ InternalWake(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
         return;
     }
 
-    Timeout.QuadPart = 0;
     RemoveOnUnlockEntry = NULL;
 
-    /* Release sleeping threads. We will iterate from the last entry on
-       the list to the first. Note that the loop condition is always
-       true for the initial test. */
+    /* Take the sleeping threads off the list. We will iterate from the
+       last entry on the list to the first. Note that the loop condition
+       is always true for the initial test. */
     for (Entry = CONTAINING_COND_VAR_WAIT_ENTRY(HeadEntry->ListEntry.Blink, ListEntry);
          Entry != NULL;
          Entry = NextEntry)
     {
-        NTSTATUS Status;
-
         if (HeadEntry == Entry)
         {
             /* After the current entry we've iterated through the
-               entire list in backward direction. Then exit.*/
+               entire list in backward direction. Then exit. */
             NextEntry = NULL;
-        }
-        else
-        {
-            /* Store away the next reference right now, since we may
-               not touch Entry anymore at the end of the block. */
-            NextEntry = CONTAINING_COND_VAR_WAIT_ENTRY(Entry->ListEntry.Blink, ListEntry);
-        }
 
-        /* Wake the thread associated with this event. We will
-           immediately return if we failed (zero timeout). */
-        Status = NtReleaseKeyedEvent(NULL,
-                                     &Entry->WaitKey,
-                                     FALSE,
-                                     &Timeout);
-
-        if (!NT_SUCCESS(Status))
-        {
-            /* We failed to wake a thread. We'll keep trying. */
-            ASSERT(STATUS_INVALID_HANDLE != Status);
-            continue;
-        }
-
-        /* We've woken a thread and will make sure this thread
-           is removed from the list. */
-        if (HeadEntry == Entry)
-        {
             /* This is the list head. We can't remove it as easily as
-               other entries and will pass it to the unlock routine
-               later (we will exit the loop after this round anyway). */
+               other entries and will pass it to the unlock routine,
+               which marks it as handled. */
             RemoveOnUnlockEntry = HeadEntry;
         }
         else
         {
-            /* We can remove the entry right away. */
+            NextEntry = CONTAINING_COND_VAR_WAIT_ENTRY(Entry->ListEntry.Blink, ListEntry);
             RemoveEntryList(&Entry->ListEntry);
-
-            /* Now tell the woken thread that removal from the list was
-               already taken care of here so that this thread can resume
-               its normal operation more quickly. We may not touch
-               Entry after signaling this, since it may lie in invalid
-               memory from there on. */
-            *InternalGetListRemovalHandledFlag(Entry) = TRUE;
+            Entry->ListRemovalHandled = TRUE;
         }
+
+        Entry->NextToWake = NULL;
+        *WakeTail = Entry;
+        WakeTail = &Entry->NextToWake;
 
         if (!ReleaseAll)
         {
-            /* We've successfully woken one thread as the caller
-               demanded. */
+            /* One thread is all the caller asked for. */
             break;
         }
     }
 
     InternalUnlockCondVar(ConditionVariable, RemoveOnUnlockEntry);
+
+    /* The entries stay valid until their owner is released */
+    for (Entry = WakeList; Entry != NULL; Entry = NextEntry)
+    {
+        NTSTATUS Status;
+
+        NextEntry = Entry->NextToWake;
+        Status = NtReleaseKeyedEvent(NULL, &Entry->WaitKey, FALSE, NULL);
+        ASSERT(NT_SUCCESS(Status));
+    }
 }
 
 VOID
@@ -411,20 +402,28 @@ InternalSleep(IN OUT PRTL_CONDITION_VARIABLE ConditionVariable,
 
     ASSERT(STATUS_INVALID_HANDLE != Status);
 
-    if (!*InternalGetListRemovalHandledFlag(OwnEntry))
+    if (Status != STATUS_SUCCESS)
     {
-        /* Remove OwnEntry from the list again, since it still seems to
-           be on the list. We will know for sure once we've acquired
-           the lock. */
-        if (InternalLockCondVar(ConditionVariable,
+        /* The wait ended without a wakeup (a timeout, an alert or a user
+           APC). Take OwnEntry off the list, unless a waker already did:
+           that waker is then committed to releasing us, and we have to
+           take its release so that it is not left waiting for us. */
+        BOOLEAN Woken = TRUE;
+
+        if (!*InternalGetListRemovalHandledFlag(OwnEntry) &&
+            InternalLockCondVar(ConditionVariable,
                                 NULL,
                                 InternalGetListRemovalHandledFlag(OwnEntry)))
         {
-            /* Unlock and potentially remove OwnEntry. Self-removal is
-               usually only necessary when a timeout occurred. */
-            InternalUnlockCondVar(ConditionVariable,
-                                  !OwnEntry->ListRemovalHandled ?
-                                  OwnEntry : NULL);
+            Woken = OwnEntry->ListRemovalHandled;
+            InternalUnlockCondVar(ConditionVariable, Woken ? NULL : OwnEntry);
+        }
+
+        if (Woken)
+        {
+            Status = NtWaitForKeyedEvent(NULL, &OwnEntry->WaitKey, FALSE, NULL);
+            ASSERT(NT_SUCCESS(Status));
+            Status = STATUS_SUCCESS;
         }
     }
 
