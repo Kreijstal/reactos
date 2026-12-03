@@ -57,6 +57,7 @@
 #define NPFS_FCB_TAG            'fFpN'
 #define NPFS_GLOBAL_TAG         'gFpN'
 #define NPFS_CLIENT_INFO_TAG    'iFpN'
+#define NPFS_ATTRIBUTE_TAG      'aFpN'
 #define NPFS_NAME_BLOCK_TAG     'nFpN'
 #define NPFS_QUERY_TEMPLATE_TAG 'qFpN'
 #define NPFS_DATA_ENTRY_TAG     'rFpN'
@@ -272,7 +273,18 @@ typedef struct _NP_CCB
     NP_DATA_QUEUE DataQueue[2];
     PSECURITY_CLIENT_CONTEXT ClientContext;
     LIST_ENTRY IrpList;
+    LIST_ENTRY ConnectionAttributes;
+    LONG64 ListenSequence;
 } NP_CCB, *PNP_CCB;
+
+/* A connection attribute: NUL-terminated name followed by the value */
+typedef struct _NP_ATTRIBUTE
+{
+    LIST_ENTRY AttributeEntry;
+    ULONG NameLength;
+    ULONG ValueLength;
+    CHAR Data[ANYSIZE_ARRAY];
+} NP_ATTRIBUTE, *PNP_ATTRIBUTE;
 
 /* A Volume Control Block (VCB) */
 typedef struct _NP_VCB
@@ -464,6 +476,14 @@ VOID
 NTAPI
 NpDeleteCcb(IN PNP_CCB Ccb,
             IN PLIST_ENTRY ListEntry);
+
+VOID
+NTAPI
+NpDeleteConnectionAttributes(IN PNP_CCB Ccb);
+
+VOID
+NTAPI
+NpStampListeningPipe(IN PNP_CCB Ccb);
 
 VOID
 NTAPI

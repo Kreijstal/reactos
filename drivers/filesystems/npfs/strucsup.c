@@ -89,6 +89,22 @@ NpDeleteFcb(IN PNP_FCB Fcb,
 
 VOID
 NTAPI
+NpDeleteConnectionAttributes(IN PNP_CCB Ccb)
+{
+    PNP_ATTRIBUTE Attribute;
+    PAGED_CODE();
+
+    while (!IsListEmpty(&Ccb->ConnectionAttributes))
+    {
+        Attribute = CONTAINING_RECORD(RemoveHeadList(&Ccb->ConnectionAttributes),
+                                      NP_ATTRIBUTE,
+                                      AttributeEntry);
+        ExFreePoolWithTag(Attribute, NPFS_ATTRIBUTE_TAG);
+    }
+}
+
+VOID
+NTAPI
 NpDeleteCcb(IN PNP_CCB Ccb,
             IN PLIST_ENTRY ListEntry)
 {
@@ -115,6 +131,7 @@ NpDeleteCcb(IN PNP_CCB Ccb,
             ExFreePool(Ccb->ClientSession);
             Ccb->ClientSession = NULL;
         }
+        NpDeleteConnectionAttributes(Ccb);
         ExFreePool(Ccb->NonPagedCcb);
     }
     else if (RootDcbCcb->NodeType == NPFS_NTC_ROOT_DCB_CCB && RootDcbCcb->Unknown)
@@ -359,6 +376,8 @@ NpCreateCcb(IN PNP_FCB Fcb,
     Fcb->CurrentInstances++;
     Fcb->ServerOpenCount++;
     InitializeListHead(&Ccb->IrpList);
+    InitializeListHead(&Ccb->ConnectionAttributes);
+    if (State == FILE_PIPE_LISTENING_STATE) NpStampListeningPipe(Ccb);
     ExInitializeResourceLite(&Ccb->NonPagedCcb->Lock);
     *NewCcb = Ccb;
     return STATUS_SUCCESS;
