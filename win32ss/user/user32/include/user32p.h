@@ -106,6 +106,10 @@ PWND FASTCALL ValidateHwndNoErr(HWND hwnd);
 BOOL FASTCALL TestWindowProcess(PWND);
 PVOID FASTCALL ValidateHandle(HANDLE, UINT);
 
+/* definitions for dialog.c */
+LONG_PTR DIALOG_GetDlgProc(PWND pWnd, LONG_PTR Proc, BOOL Unicode);
+LONG_PTR DIALOG_SetDlgProc(HWND hWnd, LONG_PTR Proc, BOOL Unicode, BOOL Ptr);
+
 /* definitions for menu.c */
 BOOL MenuInit(VOID);
 VOID MenuCleanup(VOID);
