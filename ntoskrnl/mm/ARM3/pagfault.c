@@ -225,9 +225,28 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         return STATUS_PAGE_FAULT_GUARD_PAGE;
     }
 
-    /* Fail, we couldn't move the guard page */
-    DPRINT1("Guard page failure: %lx\n", Status);
-    ASSERT(FALSE);
+    /*
+     * The guard page cannot move down: the page below is not reserved, or the
+     * commit limit is reached. Both are legal runtime states, and the stack
+     * cannot grow any more: this is a stack overflow. Like Windows, point the
+     * stack limit at the guarantee region below the faulting page (never below
+     * the hard guard page at the bottom of the stack) and raise the overflow.
+     */
+    DPRINT1("Guard page failure for %.16s at %p: %lx\n",
+            PsGetCurrentProcess()->ImageFileName, Address, Status);
+    if ((ULONG_PTR)PAGE_ALIGN(Address) - (ULONG_PTR)DeallocationStack >= GuaranteedSize + PAGE_SIZE)
+        Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - GuaranteedSize);
+    else
+        Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)PAGE_ALIGN(DeallocationStack) + PAGE_SIZE);
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    /* Update WOW64 32-bit TEB stack limit */
+    if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
+    {
+        PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
+    }
+#endif
+
     return STATUS_STACK_OVERFLOW;
 }
 
