@@ -326,8 +326,20 @@ typedef struct _CM_KEY_CONTROL_BLOCK
 typedef struct _CM_POST_BLOCK
 {
     LIST_ENTRY PostList;
+    /* A watch on a subordinate key completes its master watch, which owns it */
+    struct _CM_POST_BLOCK *Master;
+    struct _CM_POST_BLOCK *Slave;
+    PCM_KEY_BODY SlaveKeyBody;
+    /* The requesting thread: an asynchronous watch completes in its context */
+    PETHREAD Thread;
+    LIST_ENTRY ThreadList;
     PKEVENT Event;
     PIO_STATUS_BLOCK IoStatusBlock;
+    KAPC Apc;
+    KEVENT SyncEvent;
+    NTSTATUS Status;
+    BOOLEAN Synchronous;
+    BOOLEAN Completed;
     ULONG Filter;
     BOOLEAN WatchTree;
 } CM_POST_BLOCK, *PCM_POST_BLOCK;
@@ -646,6 +658,40 @@ NTAPI
 CmpFlushNotify(
     IN PCM_KEY_BODY KeyBody,
     IN BOOLEAN LockHeld
+);
+
+VOID
+NTAPI
+CmpFreePostBlock(
+    IN PCM_POST_BLOCK PostBlock
+);
+
+VOID
+NTAPI
+CmNotifyRunDown(
+    IN PETHREAD Thread
+);
+
+VOID
+NTAPI
+CmpCancelPostBlock(
+    IN PCM_POST_BLOCK PostBlock
+);
+
+VOID
+NTAPI
+CmpPostApcKernelRoutine(
+    IN PKAPC Apc,
+    IN OUT PKNORMAL_ROUTINE *NormalRoutine,
+    IN OUT PVOID *NormalContext,
+    IN OUT PVOID *SystemArgument1,
+    IN OUT PVOID *SystemArgument2
+);
+
+VOID
+NTAPI
+CmpPostApcRundownRoutine(
+    IN PKAPC Apc
 );
 
 CODE_SEG("INIT")
