@@ -5506,50 +5506,105 @@ RegUnLoadKeyW(HKEY hKey,
 #endif // _ADVAPI32_VISTA_
 
 /******************************************************************************
- * load_string [Internal]
+ * find_string [Internal]
  *
- * This is basically a copy of user32/resource.c's LoadStringW. Necessary to
- * avoid importing user32, which is higher level than advapi32. Helper for
- * RegLoadMUIString.
+ * Finds a string resource without importing user32, which is higher level
+ * than advapi32. Helper for RegLoadMUIString.
  */
-static int load_string(HINSTANCE hModule, UINT resId, LPWSTR pwszBuffer, INT cMaxChars)
+static LONG find_string(HMODULE hModule, UINT resId, const WCHAR **ppString, INT *pcch)
 {
     HGLOBAL hMemory;
     HRSRC hResource;
-    WCHAR* pString;
+    const WCHAR *pString;
     int idxString;
-
-    /* Negative values have to be inverted. */
-    if (HIWORD(resId) == 0xffff)
-        resId = (UINT)(-((INT)resId));
 
     /* Load the resource into memory and get a pointer to it. */
     hResource = FindResourceW(hModule, MAKEINTRESOURCEW(LOWORD(resId >> 4) + 1), (LPWSTR)RT_STRING);
-    if (!hResource) return 0;
+    if (!hResource) return GetLastError();
     hMemory = LoadResource(hModule, hResource);
-    if (!hMemory) return 0;
+    if (!hMemory) return GetLastError();
     pString = LockResource(hMemory);
+    if (!pString) return ERROR_NOT_FOUND;
 
     /* Strings are length-prefixed. Lowest nibble of resId is an index. */
     idxString = resId & 0xf;
     while (idxString--) pString += *pString + 1;
 
-    /* If no buffer is given, return length of the string. */
-    if (!pwszBuffer) return *pString;
+    /* The block exists, but this string in it is empty */
+    if (!*pString) return ERROR_NOT_FOUND;
 
-    /* Else copy over the string, respecting the buffer size. */
-    cMaxChars = (*pString < cMaxChars) ? *pString : (cMaxChars - 1);
-    if (cMaxChars >= 0)
+    *ppString = pString + 1;
+    *pcch = *pString;
+    return ERROR_SUCCESS;
+}
+
+static LONG load_mui_string(LPCWSTR pwszFileName, UINT uiStringId, LPWSTR pwszBuffer,
+                            INT cchBuffer, INT *pcchRequired, DWORD dwFlags)
+{
+    HMODULE hModule;
+    const WCHAR *pString;
+    WCHAR *pwszFullName;
+    DWORD cchFullName;
+    INT cch;
+    LONG result;
+
+    /* The file is found relative to the current directory, never through the search path */
+    if (GetFileAttributesW(pwszFileName) == INVALID_FILE_ATTRIBUTES)
+        return ERROR_FILE_NOT_FOUND;
+
+    cchFullName = GetFullPathNameW(pwszFileName, 0, NULL, NULL);
+    if (!cchFullName)
+        return GetLastError();
+    pwszFullName = HeapAlloc(GetProcessHeap(), 0, cchFullName * sizeof(WCHAR));
+    if (!pwszFullName)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    GetFullPathNameW(pwszFileName, cchFullName, pwszFullName, NULL);
+
+    hModule = LoadLibraryExW(pwszFullName, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    HeapFree(GetProcessHeap(), 0, pwszFullName);
+    if (!hModule)
+        return GetLastError();
+
+    result = find_string(hModule, uiStringId, &pString, &cch);
+    if (result != ERROR_SUCCESS)
+        goto cleanup;
+
+    *pcchRequired = cch + 1;
+
+    /* If no buffer is given, only report the size */
+    if (!pwszBuffer)
     {
-        memcpy(pwszBuffer, pString + 1, cMaxChars * sizeof(WCHAR));
-        pwszBuffer[cMaxChars] = L'\0';
+        result = ERROR_MORE_DATA;
+        goto cleanup;
     }
 
-    return cMaxChars;
+    if (cch >= cchBuffer)
+    {
+        if (!(dwFlags & REG_MUI_STRING_TRUNCATE))
+        {
+            result = ERROR_MORE_DATA;
+            goto cleanup;
+        }
+        cch = cchBuffer - 1;
+    }
+    if (cch >= 0)
+    {
+        memcpy(pwszBuffer, pString, cch * sizeof(WCHAR));
+        pwszBuffer[cch] = UNICODE_NULL;
+    }
+    result = ERROR_SUCCESS;
+
+cleanup:
+    FreeLibrary(hModule);
+    return result;
 }
 
 /************************************************************************
  *  RegLoadMUIStringW
+ *
+ * Loads the string resource a registry value of the form
+ * "@[path\]file,-id" names. The file is taken relative to pszDirectory,
+ * or to the current directory if none is given.
  *
  * @implemented
  */
@@ -5563,21 +5618,22 @@ RegLoadMUIStringW(
     IN DWORD Flags,
     IN LPCWSTR pszDirectory  OPTIONAL)
 {
-    DWORD dwValueType, cbData;
-    LPWSTR pwszTempBuffer = NULL, pwszExpandedBuffer = NULL;
+    DWORD dwValueType, cbData, cchDir;
+    LPWSTR pwszTempBuffer = NULL, pwszExpandedBuffer = NULL, pwszFileName = NULL;
+    WCHAR *pComma;
+    UINT uiStringId;
+    INT cchRequired;
     LONG result;
 
     /* Parameter sanity checks. */
-    if (!hKey || !pszOutBuf)
-        return ERROR_INVALID_PARAMETER;
-
-    if (pszDirectory && *pszDirectory)
+    if (!hKey || (!pszOutBuf && cbOutBuf) || (cbOutBuf % sizeof(WCHAR)) ||
+        ((Flags & REG_MUI_STRING_TRUNCATE) && pcbData) ||
+        (Flags & ~REG_MUI_STRING_TRUNCATE))
     {
-        FIXME("BaseDir parameter not yet supported!\n");
         return ERROR_INVALID_PARAMETER;
     }
 
-    /* Check for value existence and correctness of it's type, allocate a buffer and load it. */
+    /* Check for value existence and correctness of its type, allocate a buffer and load it. */
     result = RegQueryValueExW(hKey, pszValue, NULL, &dwValueType, NULL, &cbData);
     if (result != ERROR_SUCCESS) goto cleanup;
     if (!(dwValueType == REG_SZ || dwValueType == REG_EXPAND_SZ) || !cbData)
@@ -5585,7 +5641,7 @@ RegLoadMUIStringW(
         result = ERROR_FILE_NOT_FOUND;
         goto cleanup;
     }
-    pwszTempBuffer = HeapAlloc(GetProcessHeap(), 0, cbData);
+    pwszTempBuffer = HeapAlloc(GetProcessHeap(), 0, cbData + sizeof(WCHAR));
     if (!pwszTempBuffer)
     {
         result = ERROR_NOT_ENOUGH_MEMORY;
@@ -5593,56 +5649,66 @@ RegLoadMUIStringW(
     }
     result = RegQueryValueExW(hKey, pszValue, NULL, &dwValueType, (LPBYTE)pwszTempBuffer, &cbData);
     if (result != ERROR_SUCCESS) goto cleanup;
+    pwszTempBuffer[cbData / sizeof(WCHAR)] = UNICODE_NULL;
 
-    /* Expand environment variables, if appropriate, or copy the original string over. */
-    if (dwValueType == REG_EXPAND_SZ)
+    /* '@' is the prefix for resource based string entries. */
+    if (*pwszTempBuffer != L'@')
     {
-        cbData = ExpandEnvironmentStringsW(pwszTempBuffer, NULL, 0) * sizeof(WCHAR);
-        if (!cbData) goto cleanup;
-        pwszExpandedBuffer = HeapAlloc(GetProcessHeap(), 0, cbData);
-        if (!pwszExpandedBuffer)
-        {
-            result = ERROR_NOT_ENOUGH_MEMORY;
-            goto cleanup;
-        }
-        ExpandEnvironmentStringsW(pwszTempBuffer, pwszExpandedBuffer, cbData);
-    }
-    else
-    {
-        pwszExpandedBuffer = HeapAlloc(GetProcessHeap(), 0, cbData);
-        memcpy(pwszExpandedBuffer, pwszTempBuffer, cbData);
+        result = ERROR_INVALID_DATA;
+        goto cleanup;
     }
 
-    /* If the value references a resource based string, parse the value and load the string.
-     * Else just copy over the original value. */
-    result = ERROR_SUCCESS;
-    if (*pwszExpandedBuffer != L'@') /* '@' is the prefix for resource based string entries. */
+    /* Environment variables are expanded whatever the value type is. */
+    cbData = ExpandEnvironmentStringsW(pwszTempBuffer, NULL, 0) * sizeof(WCHAR);
+    if (!cbData)
     {
-        lstrcpynW(pszOutBuf, pwszExpandedBuffer, cbOutBuf / sizeof(WCHAR));
+        result = GetLastError();
+        goto cleanup;
     }
-    else
+    pwszExpandedBuffer = HeapAlloc(GetProcessHeap(), 0, cbData);
+    if (!pwszExpandedBuffer)
     {
-        WCHAR* pComma = wcsrchr(pwszExpandedBuffer, L',');
-        UINT uiStringId;
-        HMODULE hModule;
-
-        /* Format of the expanded value is 'path_to_dll,-resId' */
-        if (!pComma || pComma[1] != L'-')
-        {
-            result = ERROR_BADKEY;
-            goto cleanup;
-        }
-
-        uiStringId = _wtoi(pComma + 2);
-        *pComma = L'\0';
-
-        hModule = LoadLibraryExW(pwszExpandedBuffer + 1, NULL, LOAD_LIBRARY_AS_DATAFILE);
-        if (!hModule || !load_string(hModule, uiStringId, pszOutBuf, cbOutBuf / sizeof(WCHAR)))
-            result = ERROR_BADKEY;
-        FreeLibrary(hModule);
+        result = ERROR_NOT_ENOUGH_MEMORY;
+        goto cleanup;
     }
+    ExpandEnvironmentStringsW(pwszTempBuffer, pwszExpandedBuffer, cbData / sizeof(WCHAR));
+
+    /* Format of the expanded value is '@path_to_dll,-resId' */
+    pComma = wcsrchr(pwszExpandedBuffer, L',');
+    if (!pComma || pComma[1] != L'-')
+    {
+        result = ERROR_INVALID_DATA;
+        goto cleanup;
+    }
+    uiStringId = wcstoul(pComma + 2, NULL, 10);
+    *pComma = UNICODE_NULL;
+
+    /* Build the path of the resource file */
+    cchDir = pszDirectory ? wcslen(pszDirectory) : 0;
+    cbData = (cchDir + 1 + wcslen(pwszExpandedBuffer + 1) + 1) * sizeof(WCHAR);
+    pwszFileName = HeapAlloc(GetProcessHeap(), 0, cbData);
+    if (!pwszFileName)
+    {
+        result = ERROR_NOT_ENOUGH_MEMORY;
+        goto cleanup;
+    }
+    pwszFileName[0] = UNICODE_NULL;
+    if (cchDir)
+    {
+        wcscpy(pwszFileName, pszDirectory);
+        if (pszDirectory[cchDir - 1] != L'\\')
+            wcscat(pwszFileName, L"\\");
+    }
+    wcscat(pwszFileName, pwszExpandedBuffer + 1);
+
+    cchRequired = 0;
+    result = load_mui_string(pwszFileName, uiStringId, pszOutBuf, cbOutBuf / sizeof(WCHAR),
+                             &cchRequired, Flags);
+    if (pcbData && (result == ERROR_SUCCESS || result == ERROR_MORE_DATA))
+        *pcbData = cchRequired * sizeof(WCHAR);
 
 cleanup:
+    HeapFree(GetProcessHeap(), 0, pwszFileName);
     HeapFree(GetProcessHeap(), 0, pwszTempBuffer);
     HeapFree(GetProcessHeap(), 0, pwszExpandedBuffer);
     return result;
@@ -5650,6 +5716,8 @@ cleanup:
 
 /************************************************************************
  *  RegLoadMUIStringA
+ *
+ * Windows does not implement the ANSI version.
  *
  * @implemented
  */
@@ -5663,36 +5731,7 @@ RegLoadMUIStringA(
     IN DWORD Flags,
     IN LPCSTR pszDirectory  OPTIONAL)
 {
-    UNICODE_STRING valueW, baseDirW;
-    WCHAR* pwszBuffer;
-    DWORD cbData = cbOutBuf * sizeof(WCHAR);
-    LONG result;
-
-    valueW.Buffer = baseDirW.Buffer = pwszBuffer = NULL;
-    if (!RtlCreateUnicodeStringFromAsciiz(&valueW, pszValue) ||
-        !RtlCreateUnicodeStringFromAsciiz(&baseDirW, pszDirectory) ||
-        !(pwszBuffer = HeapAlloc(GetProcessHeap(), 0, cbData)))
-    {
-        result = ERROR_NOT_ENOUGH_MEMORY;
-        goto cleanup;
-    }
-
-    result = RegLoadMUIStringW(hKey, valueW.Buffer, pwszBuffer, cbData, NULL, Flags,
-        baseDirW.Buffer);
-
-    if (result == ERROR_SUCCESS)
-    {
-        cbData = WideCharToMultiByte(CP_ACP, 0, pwszBuffer, -1, pszOutBuf, cbOutBuf, NULL, NULL);
-        if (pcbData)
-            *pcbData = cbData;
-    }
-
-cleanup:
-    HeapFree(GetProcessHeap(), 0, pwszBuffer);
-    RtlFreeUnicodeString(&baseDirW);
-    RtlFreeUnicodeString(&valueW);
-
-    return result;
+    return ERROR_CALL_NOT_IMPLEMENTED;
 }
 
 /* EOF */
