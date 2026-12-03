@@ -200,6 +200,38 @@ SpiLoadFont(PLOGFONTW plfOut, LPWSTR pwszValueName, PLOGFONTW plfDefault)
         *plfOut = *plfDefault;
 }
 
+/* Text metrics of a font, and the average width of its letters as
+ * GdiGetCharDimensions computes it */
+static
+BOOL
+SpiGetFontMetrics(const LOGFONTW *plf, TEXTMETRICW *ptm, LONG *pAveCharWidth)
+{
+    HFONT hFont, hOldFont;
+    TEXTMETRICW tm;
+    DWORD AveCharWidth;
+
+    /* Not before the system font DC exists */
+    if (!hSystemBM)
+        return FALSE;
+
+    hFont = GreCreateFontIndirectW((LOGFONTW *)plf);
+    if (!hFont)
+        return FALSE;
+
+    hOldFont = NtGdiSelectFont(hSystemBM, hFont);
+    AveCharWidth = IntGetCharDimensions(hSystemBM, &tm, NULL);
+    NtGdiSelectFont(hSystemBM, hOldFont);
+    GreDeleteObject(hFont);
+
+    if (!AveCharWidth)
+        return FALSE;
+
+    *ptm = tm;
+    if (pAveCharWidth)
+        *pAveCharWidth = AveCharWidth;
+    return TRUE;
+}
+
 static
 VOID
 SpiFixupValues(VOID)
@@ -215,13 +247,19 @@ SpiFixupValues(VOID)
 //                               gspv.tmMenuFont.tmExternalLeading);
     if (gspv.iDblClickTime == 0) gspv.iDblClickTime = 500;
 
-    // FIXME: Hack!!!
-    gspv.tmMenuFont.tmHeight = 11;
-    gspv.tmMenuFont.tmExternalLeading = 2;
-
-    gspv.tmCaptionFont.tmHeight = 11;
-    gspv.tmCaptionFont.tmExternalLeading = 2;
-
+    /* The menu and caption metrics come from the fonts themselves */
+    if (!SpiGetFontMetrics(&gspv.ncm.lfMenuFont, &gspv.tmMenuFont, NULL))
+    {
+        gspv.tmMenuFont.tmHeight = 11;
+        gspv.tmMenuFont.tmExternalLeading = 2;
+    }
+    if (!SpiGetFontMetrics(&gspv.ncm.lfCaptionFont, &gspv.tmCaptionFont,
+                           &gspv.tmCaptionFont.tmAveCharWidth))
+    {
+        gspv.tmCaptionFont.tmHeight = 11;
+        gspv.tmCaptionFont.tmExternalLeading = 2;
+        gspv.tmCaptionFont.tmAveCharWidth = 6;
+    }
 }
 
 static
