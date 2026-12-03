@@ -1013,8 +1013,9 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
     ULONG_PTR PageFileOffset = TempPte.u.Soft.PageFileHigh;
     ULONG Protection = TempPte.u.Soft.Protection;
 
-    /* Things we don't support yet */
-    ASSERT(CurrentProcess > HYDRA_PROCESS);
+    /* Process pages, or system ones (paged pool) for a NULL process. Session
+     * space is never paged out. */
+    ASSERT((CurrentProcess > HYDRA_PROCESS) || (CurrentProcess == NULL));
     ASSERT(*OldIrql != MM_NOIRQL);
 
     MI_SET_USAGE(MI_USAGE_PAGE_FILE);
@@ -1029,7 +1030,7 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
     ASSERT(TempPte.u.Soft.PageFileHigh != MI_PTE_LOOKUP_NEEDED);
 
     /* Get any page, it will be overwritten */
-    Color = MI_GET_NEXT_PROCESS_COLOR(CurrentProcess);
+    Color = CurrentProcess ? MI_GET_NEXT_PROCESS_COLOR(CurrentProcess) : MI_GET_NEXT_COLOR();
     Page = MiRemoveAnyPage(Color);
     if (Page == 0)
     {
@@ -1070,13 +1071,26 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
      * address lands in MiResolveTransitionFault and queues on Pfn1->u1.Event
      * instead of allocating a second page for the same data.
      */
-    ASSERT(CurrentThread->OwnsProcessWorkingSetExclusive);
-    MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
+    if (CurrentProcess)
+    {
+        ASSERT(CurrentThread->OwnsProcessWorkingSetExclusive);
+        MiUnlockProcessWorkingSet(CurrentProcess, CurrentThread);
+    }
+    else
+    {
+        /* A paged pool page. Reading it back runs the same file system code,
+         * which may itself fault on paged pool. */
+        ASSERT(CurrentThread->OwnsSystemWorkingSetExclusive);
+        MiUnlockWorkingSet(CurrentThread, &MmSystemCacheWs);
+    }
 
     /* Do the paging IO */
     Status = MiReadPageFile(Page, PageFileIndex, PageFileOffset);
 
-    MiLockProcessWorkingSet(CurrentProcess, CurrentThread);
+    if (CurrentProcess)
+        MiLockProcessWorkingSet(CurrentProcess, CurrentThread);
+    else
+        MiLockWorkingSet(CurrentThread, &MmSystemCacheWs);
 
     /* Lock the PFN database again */
     *OldIrql = MiAcquirePfnLock();
@@ -1217,15 +1231,16 @@ MiResolveTransitionFault(IN BOOLEAN StoreInstruction,
     /* This is from ARM3 -- Windows normally handles this here */
     ASSERT(Pfn1->u4.InPageError == 0);
 
-    /* See if we should wait before terminating the fault.
+    /* See if we should wait before terminating the fault: the page is being
+     * read in, by the thread that took the first fault on it.
      *
-     * A write that is still in flight has to be waited out whatever the fault
-     * was: the working set trimmer owns the page for the duration, it is on
-     * no page list, and when it finishes it replaces this transition PTE with
-     * a page file PTE and frees the page. Resolving the fault against it now
-     * would resurrect a page that is about to disappear. */
-    if ((Pfn1->u3.e1.ReadInProgress == 1)
-            || (Pfn1->u3.e1.WriteInProgress == 1))
+     * A page that is being written out is not waited for. It is still in
+     * memory, so the fault simply takes it back, as on Windows, and the
+     * working set trimmer finds it mapped again once the write is done
+     * (MiReleaseTrimmedPage). Waiting would deadlock the trimmer whenever
+     * the write itself faults on the page: the file system that writes paged
+     * pool to the page file keeps its own data in paged pool. */
+    if (Pfn1->u3.e1.ReadInProgress == 1)
     {
         DPRINT("The page is currently in a page transition !\n");
         *InPageBlock = &Pfn1->u1.Event;
@@ -1237,12 +1252,10 @@ MiResolveTransitionFault(IN BOOLEAN StoreInstruction,
         }
     }
 
-    /* Windows checks there's some free pages and this isn't an in-page error */
-    ASSERT(MmAvailablePages > 0);
+    /* This isn't an in-page error. Resolving it takes no new page, so the
+     * number of available ones does not matter: it is the very fault that
+     * lets the pager make progress when there are none. */
     ASSERT(Pfn1->u4.InPageError == 0);
-
-    /* ReactOS checks for this */
-    ASSERT(MmAvailablePages > 32);
 
     /* Was this a transition page in the valid list, or free/zero list? */
     if (Pfn1->u3.e1.PageLocation == ActiveAndValid)
@@ -1253,6 +1266,15 @@ MiResolveTransitionFault(IN BOOLEAN StoreInstruction,
                (Pfn1->PteAddress <= MiAddressToPte(MmPagedPoolEnd)));
         ASSERT(Pfn1->u2.ShareCount != 0);
         ASSERT(Pfn1->u3.e2.ReferenceCount != 0);
+    }
+    else if (Pfn1->u3.e1.WriteInProgress == 1)
+    {
+        /* The working set trimmer is writing it to the page file: the page is
+         * on no list, and the write holds a reference on it that it drops
+         * when it is done */
+        DPRINT("Transition page being written out\n");
+        ASSERT(Pfn1->u3.e1.PageLocation == TransitionPage);
+        MiReferenceUnusedPageAndBumpLockCount(Pfn1);
     }
     else
     {
@@ -1601,14 +1623,16 @@ MiDispatchFault(IN ULONG FaultCode,
             /* Lock the PFN database */
             LockIrql = MiAcquirePfnLock();
 
-            /* Has the PTE been made valid yet? */
-            if (!SuperProtoPte->u.Hard.Valid)
+            /* The prototype PTE lives in paged pool, and the page holding it
+             * may have been trimmed since MmArmAccessFault made it resident:
+             * it is read under the PFN lock, so it has to be resident now.
+             * Have the access fault again, which brings it back in. And if
+             * another thread already resolved this fault, there is nothing
+             * left to do either. */
+            if (!SuperProtoPte->u.Hard.Valid || (PointerPte->u.Hard.Valid == 1))
             {
-                ASSERT(FALSE);
-            }
-            else if (PointerPte->u.Hard.Valid == 1)
-            {
-                ASSERT(FALSE);
+                MiReleasePfnLock(LockIrql);
+                return STATUS_SUCCESS;
             }
 
             /* Resolve the fault -- this will release the PFN lock */
@@ -1652,8 +1676,15 @@ MiDispatchFault(IN ULONG FaultCode,
             /* Lock the PFN database */
             LockIrql = MiAcquirePfnLock();
 
-            /* We only handle the valid path */
-            ASSERT(SuperProtoPte->u.Hard.Valid == 1);
+            /* The paged pool page holding the prototype PTE was made resident
+             * before the fault got here, but it can have been trimmed since:
+             * reading the PTE under the PFN lock must not fault. Have the
+             * access fault again, which brings the page back in. */
+            if (SuperProtoPte->u.Hard.Valid == 0)
+            {
+                MiReleasePfnLock(LockIrql);
+                return STATUS_SUCCESS;
+            }
 
             /* Capture the PTE */
             TempPte = *PointerProtoPte;
@@ -1856,18 +1887,25 @@ MiDispatchFault(IN ULONG FaultCode,
             PETHREAD CurrentThread = PsGetCurrentThread();
             BOOLEAN DropWorkingSet = (Process > HYDRA_PROCESS) &&
                                      (CurrentThread->OwnsProcessWorkingSetExclusive);
+            BOOLEAN DropSystemWorkingSet = (Process == NULL) &&
+                                           (CurrentThread->OwnsSystemWorkingSetExclusive);
 
             /* Wait outside the working set lock. The thread we are queued
              * behind released that lock to issue its page file read and has to
              * take it again before it can signal us, so sleeping on the event
-             * while holding it would deadlock the pair of us. */
+             * while holding it would deadlock the pair of us. The same goes
+             * for a paged pool page and the system working set. */
             if (DropWorkingSet)
                 MiUnlockProcessWorkingSet(Process, CurrentThread);
+            else if (DropSystemWorkingSet)
+                MiUnlockWorkingSet(CurrentThread, &MmSystemCacheWs);
 
             KeWaitForSingleObject(&CurrentPageEvent, WrPageIn, KernelMode, FALSE, NULL);
 
             if (DropWorkingSet)
                 MiLockProcessWorkingSet(Process, CurrentThread);
+            else if (DropSystemWorkingSet)
+                MiLockWorkingSet(CurrentThread, &MmSystemCacheWs);
 
             /* Let's the chain go on */
             if (PreviousPageEvent)
@@ -1983,6 +2021,41 @@ MiAddPrivatePageToWorkingSet(
     /* The trimmer rebuilds the invalid PTE from what we store here, so it has
      * to be the protection the page really has, not the one asked for. */
     MiInsertInWorkingSetList(&Process->Vm,
+                             PAGE_ALIGN(Address),
+                             Pfn1->OriginalPte.u.Soft.Protection);
+}
+
+/*
+ * Records a paged pool page that a fault just made resident in the system
+ * working set, so that the working set manager can trim it and write it to
+ * the page file, as it does with the private pages of a process.
+ *
+ * Only paged pool takes part: the rest of system space (driver images, system
+ * views, the system cache) is not pageable through this list. The caller holds
+ * the system working set lock exclusively.
+ */
+static
+VOID
+MiInsertPagedPoolPageInWorkingSet(
+    _In_ PVOID Address)
+{
+    PMMPTE PointerPte;
+    PMMPFN Pfn1;
+
+    if (MmSystemCacheWs.VmWorkingSetList == NULL) return;
+    if (!MI_IS_PAGED_POOL_ADDRESS(Address)) return;
+
+    PointerPte = MiAddressToPte(Address);
+    if (PointerPte->u.Hard.Valid == 0) return;
+
+    Pfn1 = MI_PFN_ELEMENT(PFN_FROM_PTE(PointerPte));
+    ASSERT(Pfn1->u3.e1.PrototypePte == 0);
+    ASSERT(!MI_IS_ROS_PFN(Pfn1));
+
+    /* Already in it: another thread resolved the same fault first */
+    if (Pfn1->u1.WsIndex != 0) return;
+
+    MiInsertInWorkingSetList(&MmSystemCacheWs,
                              PAGE_ALIGN(Address),
                              Pfn1->OriginalPte.u.Soft.Protection);
 }
@@ -2258,6 +2331,11 @@ _WARN("Session space stuff is not implemented yet!")
                 return STATUS_IN_PAGE_ERROR | 0x10000000;
             }
         }
+        /* About to consume a page for paged pool, which is as pageable as
+         * process memory now: like the user fault path, leave the pager the
+         * reserve it needs to write pages out, before taking any lock. */
+        if (MI_IS_PAGED_POOL_ADDRESS(Address)) MmThrottleForPager();
+
 RetryKernel:
         /* Acquire the working set lock */
         KeRaiseIrql(APC_LEVEL, &LockIrql);
@@ -2365,8 +2443,9 @@ RetryKernel:
         }
         else
         {
-            /* We don't implement transition PTEs */
-            ASSERT(TempPte.u.Soft.Transition == 0);
+            /* Only paged pool is paged out, which leaves its PTEs in
+             * transition and then in the page file */
+            ASSERT((TempPte.u.Soft.Transition == 0) || MI_IS_PAGED_POOL_ADDRESS(Address));
 
             /* Check for no-access PTE */
             if (TempPte.u.Soft.Protection == MM_NOACCESS)
@@ -2448,8 +2527,8 @@ RetryKernel:
             !(IsSessionAddress) &&
             !(TempPte.u.Hard.Valid))
         {
-            /* Get the protection code */
-            ASSERT(TempPte.u.Soft.Transition == 0);
+            /* Get the protection code. A transition PTE keeps it in the
+             * same bits. */
             if (!(TempPte.u.Soft.Protection & MM_READWRITE))
             {
                 /* Bugcheck the system! */
@@ -2461,6 +2540,29 @@ RetryKernel:
             }
         }
 
+        /*
+         * The prototype PTE of a system or session view lives in paged pool,
+         * which can be paged out, and MiDispatchFault reads it under the PFN
+         * lock. Bring its page in first, with the working set lock dropped,
+         * and let the access fault again.
+         */
+        if ((ProtoPte) && !(MiAddressToPte(ProtoPte)->u.Hard.Valid))
+        {
+            MiUnlockWorkingSet(CurrentThread, WorkingSet);
+            KeLowerIrql(LockIrql);
+
+            Status = MmAccessFault(FALSE, ProtoPte, KernelMode, NULL);
+            if (!NT_SUCCESS(Status))
+            {
+                KeBugCheckEx(KERNEL_DATA_INPAGE_ERROR,
+                             4,
+                             Status,
+                             0,
+                             (ULONG_PTR)ProtoPte);
+            }
+            return STATUS_SUCCESS;
+        }
+
         /* Now do the real fault handling */
         Status = MiDispatchFault(FaultCode,
                                  Address,
@@ -2470,6 +2572,11 @@ RetryKernel:
                                  CurrentProcess,
                                  TrapInformation,
                                  NULL);
+
+        /* A paged pool page that just became resident joins the system
+         * working set, from which it can be trimmed again */
+        if (NT_SUCCESS(Status) && (WorkingSet == &MmSystemCacheWs))
+            MiInsertPagedPoolPageInWorkingSet(Address);
 
         /* Release the working set */
         ASSERT(KeAreAllApcsDisabled() == TRUE);

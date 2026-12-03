@@ -653,6 +653,8 @@ extern PMMPDE MmSystemPagePtes;
 extern PVOID MmSystemCacheStart;
 extern PVOID MmSystemCacheEnd;
 extern MMSUPPORT MmSystemCacheWs;
+extern PFN_NUMBER MmSystemCacheWsMinimum;
+extern PFN_NUMBER MmSystemCacheWsMaximum;
 extern SIZE_T MmAllocatedNonPagedPool;
 extern ULONG MmSpecialPoolTag;
 extern PVOID MmHyperSpaceEnd;
@@ -1024,6 +1026,16 @@ MI_IS_MAPPED_PTE(PMMPTE PointerPte)
 }
 
 #endif
+
+//
+// Paged pool is the part of system space the system working set pages out
+//
+FORCEINLINE
+BOOLEAN
+MI_IS_PAGED_POOL_ADDRESS(IN PVOID Address)
+{
+    return ((Address >= MmPagedPoolStart) && (Address <= MmPagedPoolEnd));
+}
 
 //
 // The prototype PTEs of a pagefile-backed section live in paged pool, whose
