@@ -146,6 +146,7 @@ extern void func_RtlxUnicodeStringToOemSize(void);
 extern void func_StackOverflow(void);
 extern void func_TimerResolution(void);
 extern void func_UserModeException(void);
+extern void func_UserStackGuardPage(void);
 
 const struct test winetest_testlist[] =
 {
@@ -291,6 +292,7 @@ const struct test winetest_testlist[] =
     { "StackOverflow",                  func_StackOverflow },
     { "TimerResolution",                func_TimerResolution },
     { "UserModeException",              func_UserModeException },
+    { "UserStackGuardPage",             func_UserStackGuardPage },
 #ifdef _M_IX86
     { "RtlUnwind",                      func_RtlUnwind },
 #endif
