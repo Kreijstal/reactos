@@ -622,6 +622,117 @@ TestCommitChargeReturned(VOID)
        CHARGE_ROUNDS, 2 * CHARGE_COMMIT_PAGES, (LONG)(After.CommittedPages - Before.CommittedPages));
 }
 
+#ifdef _WIN64
+/* A view of a reserved section charges the prototype PTEs it maps, in chunks
+ * of 512 MB of the section (256 pages of prototype PTEs), each the first time
+ * a view maps a part of it; the chunks stay charged until the section goes
+ * away. Measured on Windows 8.1 x64: a 1 MB view of a 1 GB section charges
+ * 256 pages, one 600 MB in another 256, a 4 MB one at 1020 MB nothing more,
+ * unmapping nothing, closing the section all of it; any view of a 64 MB
+ * section 32 pages. Other activity commits a little meanwhile. */
+#define CHUNK_CHARGE_PAGES 256
+#define CHARGE_NOISE       24
+static
+LONG
+CommitDelta(PSYSTEM_PERFORMANCE_INFORMATION Before)
+{
+    SYSTEM_PERFORMANCE_INFORMATION After;
+    LONG Delta;
+
+    if (!QueryPerformance(&After))
+        return MAXLONG;
+    Delta = (LONG)(After.CommittedPages - Before->CommittedPages);
+    *Before = After;
+    return Delta;
+}
+
+static
+PVOID
+MapReserveView(HANDLE Section, ULONG OffsetMb, ULONG SizeMb)
+{
+    NTSTATUS Status;
+    PVOID Base = NULL;
+    SIZE_T ViewSize = (SIZE_T)SizeMb * 0x100000;
+    LARGE_INTEGER SectionOffset;
+
+    SectionOffset.QuadPart = (ULONGLONG)OffsetMb * 0x100000;
+    Status = NtMapViewOfSection(Section, NtCurrentProcess(), &Base, 0, 0, &SectionOffset,
+                                &ViewSize, ViewUnmap, 0, PAGE_READWRITE);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    return NT_SUCCESS(Status) ? Base : NULL;
+}
+
+#define ok_charge(Delta, Expected, Text) \
+    ok(((Delta) >= (LONG)(Expected) - CHARGE_NOISE / 3) && ((Delta) <= (LONG)(Expected) + CHARGE_NOISE), \
+       "%s charged %ld pages, expected %ld\n", Text, (Delta), (LONG)(Expected))
+
+static
+VOID
+TestViewChargesPrototypePtes(VOID)
+{
+    static const struct { ULONG OffsetMb, SizeMb; LONG Charge; } Views[] =
+    {
+        { 0,    1, CHUNK_CHARGE_PAGES },    /* first chunk */
+        { 0,    1, 0 },                     /* same view again */
+        { 1,    1, 0 },                     /* same chunk */
+        { 600,  1, CHUNK_CHARGE_PAGES },    /* second chunk */
+        { 1020, 4, 0 },                     /* still the second chunk */
+        { 3000, 1, CHUNK_CHARGE_PAGES },    /* sixth chunk */
+    };
+    SYSTEM_PERFORMANCE_INFORMATION Perf;
+    PVOID Bases[_countof(Views)];
+    HANDLE Section;
+    NTSTATUS Status;
+    LONG Delta;
+    ULONG i;
+    char Text[64];
+
+    if (!QueryPerformance(&Perf))
+        return;
+    Status = CreateReserveSection(&Section, 4ULL * 0x40000000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    Delta = CommitDelta(&Perf);
+    ok_charge(Delta, 0, "Creating a 4 GB SEC_RESERVE section");
+
+    for (i = 0; i < _countof(Views); i++)
+    {
+        Bases[i] = MapReserveView(Section, Views[i].OffsetMb, Views[i].SizeMb);
+        Delta = CommitDelta(&Perf);
+        sprintf(Text, "Mapping %lu MB at %lu MB", Views[i].SizeMb, Views[i].OffsetMb);
+        ok_charge(Delta, Views[i].Charge, Text);
+    }
+
+    for (i = 0; i < _countof(Views); i++)
+    {
+        if (Bases[i])
+            NtUnmapViewOfSection(NtCurrentProcess(), Bases[i]);
+    }
+    Delta = CommitDelta(&Perf);
+    ok_charge(Delta, 0, "Unmapping the views");
+
+    NtClose(Section);
+    Delta = CommitDelta(&Perf);
+    ok_charge(-Delta, 3 * CHUNK_CHARGE_PAGES, "Closing the section gave back what the views");
+
+    /* A section smaller than a chunk charges all of its prototype PTEs */
+    Status = CreateReserveSection(&Section, 64 * 0x100000);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    CommitDelta(&Perf);
+    Bases[0] = MapReserveView(Section, 3, 1);
+    Delta = CommitDelta(&Perf);
+    ok_charge(Delta, 32, "Mapping 1 MB of a 64 MB section");
+    if (Bases[0])
+        NtUnmapViewOfSection(NtCurrentProcess(), Bases[0]);
+    NtClose(Section);
+    Delta = CommitDelta(&Perf);
+    ok_charge(-Delta, 32, "Closing the 64 MB section gave back what the view");
+}
+#endif
+
 /* Every .NET process keeps a 2 TB section: several of them at once must fit,
  * not only the first one on a machine with plenty of RAM */
 #define MANY_SECTIONS 8
@@ -672,6 +783,9 @@ START_TEST(NtCreateSectionHuge)
     TestReserveConsumesNothing();
     TestFreshPrototypePtePages();
     TestCommitChargeReturned();
+#ifdef _WIN64
+    TestViewChargesPrototypePtes();
+#endif
     TestDoubleMapping(0x40000000ULL);      /* 1 GB */
     TestDoubleMapping(0x1000000000ULL);    /* 64 GB */
     TestDoubleMapping(0x10000000000ULL);   /* 1 TB */
