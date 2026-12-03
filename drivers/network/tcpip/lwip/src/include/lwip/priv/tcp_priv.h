@@ -492,6 +492,16 @@ u16_t tcp_eff_send_mss_netif(u16_t sendmss, struct netif *outif,
     tcp_eff_send_mss_netif(sendmss, ip_route(src, dest), dest)
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
 
+#ifdef __REACTOS__
+/* Path MTU discovery (RFC 1191): the MSS the MTU of the path to the peer of
+   pcb allows, at most pcb->mss_link (implemented by TCP/IP) */
+u16_t tcp_path_mss(struct tcp_pcb *pcb);
+/* Sets the MSS of pcb to mss and splits and sends again what no longer fits */
+void  tcp_shrink_mss(struct tcp_pcb *pcb, u16_t mss);
+/* pcb->mss becomes what the path allows, at most mss_link */
+#define TCP_SET_PATH_MSS(pcb) do { (pcb)->mss_link = (pcb)->mss; (pcb)->mss = tcp_path_mss(pcb); } while (0)
+#endif
+
 #if LWIP_CALLBACK_API
 err_t tcp_recv_null(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err);
 #endif /* LWIP_CALLBACK_API */

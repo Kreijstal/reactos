@@ -142,6 +142,9 @@ VOID NTAPI IPTimeoutDpcFn(PKDPC Dpc,
 
     /* Clean possible outdated cached neighbor addresses */
     NBTimeout();
+
+    /* Forget the path MTUs that aged out */
+    PathMtuTimeout();
 }
 
 
@@ -471,6 +474,9 @@ NTSTATUS IPStartup(PUNICODE_STRING RegistryPath)
 
     /* Start neighbor cache subsystem */
     NBStartup();
+
+    /* Path MTU discovery */
+    PathMtuStartup();
 
     /* Fill the protocol dispatch table with pointers
        to the default protocol handler */
