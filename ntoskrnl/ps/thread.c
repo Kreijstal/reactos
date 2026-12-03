@@ -433,6 +433,10 @@ PspCreateThread(OUT PHANDLE ThreadHandle,
 
     /* Make sure the process didn't just die on us */
     if (Process->ProcessDelete) goto Quickie;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    /* or is not shutting itself down */
+    if (Process->ProcessDeleteSelf) goto Quickie;
+#endif
 
     /* Check if the thread was ours, terminated and it was user mode */
     if ((Thread->Terminated) &&
