@@ -472,6 +472,14 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
                               &Fcb->PagingIoResource : &Fcb->MainResource;
         IO_STATUS_BLOCK IoStatus;
 
+        /* Like Windows, reading nothing succeeds, even at or past the end
+         * of the file, and has no buffer to lock */
+        if (ReadLength == 0)
+        {
+            Irp->IoStatus.Information = 0;
+            return STATUS_SUCCESS;
+        }
+
         /* Metadata reads may block even for an asynchronous data read.
          * Pin the destination in the caller before posting to a worker. */
         if (!(IrpContext->Flags & IRPCONTEXT_CANWAIT) &&
