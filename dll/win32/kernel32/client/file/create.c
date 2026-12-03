@@ -22,6 +22,18 @@
 DEBUG_CHANNEL(kernel32file);
 #endif
 
+#define CREATEFILE2_ATTRIBUTES_MASK (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | \
+                                     FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE | \
+                                     FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_TEMPORARY | \
+                                     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_ENCRYPTED | \
+                                     0x00008000 /* FILE_ATTRIBUTE_INTEGRITY_STREAM */)
+#define CREATEFILE2_FLAGS_MASK (FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE | \
+                                FILE_FLAG_NO_BUFFERING | FILE_FLAG_OPEN_NO_RECALL | \
+                                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED | \
+                                FILE_FLAG_POSIX_SEMANTICS | FILE_FLAG_RANDOM_ACCESS | \
+                                FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_WRITE_THROUGH)
+#define CREATEFILE2_SQOS_MASK (SECURITY_SQOS_PRESENT | SECURITY_VALID_SQOS_FLAGS)
+
 /* FUNCTIONS ****************************************************************/
 
 HANDLE
@@ -44,7 +56,11 @@ CreateFile2(
             SetLastError(ERROR_INVALID_PARAMETER);
             return INVALID_HANDLE_VALUE;
         }
-        Flags = Parameters->dwFileAttributes | Parameters->dwFileFlags | Parameters->dwSecurityQosFlags;
+        /* Each field only contributes its own kind of bits: a flag passed
+         * in dwFileAttributes (or an attribute in dwFileFlags) is ignored */
+        Flags = (Parameters->dwFileAttributes & CREATEFILE2_ATTRIBUTES_MASK) |
+                (Parameters->dwFileFlags & CREATEFILE2_FLAGS_MASK) |
+                (Parameters->dwSecurityQosFlags & CREATEFILE2_SQOS_MASK);
         Security = Parameters->lpSecurityAttributes;
         Template = Parameters->hTemplateFile;
     }
