@@ -871,16 +871,103 @@ int WINAPI GetSystemMetricsForDpi(int nIndex, UINT dpi)
     return GetSystemMetrics(nIndex);
 }
 
+/* The DPI awareness context of the process. ReactOS does not scale for DPI,
+ * so it is only recorded; like on Windows it can be set once. 0: not set. */
+static LONG DpipProcessContext = 0;
+
+static ULONG
+DpipGetProcessContext(VOID)
+{
+    ULONG Context = (ULONG)DpipProcessContext;
+
+    if (!Context)
+        Context = MAKE_DPI_CONTEXT(DPI_AWARENESS_UNAWARE, 1, USER_DEFAULT_SCREEN_DPI, 0);
+    return Context;
+}
+
+static BOOL
+DpipSetProcessContext(ULONG Context)
+{
+    if (InterlockedCompareExchange(&DpipProcessContext, (LONG)Context, 0) != 0)
+    {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL WINAPI SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT context)
+{
+    ULONG Context = DpipContextValue(context);
+
+    if (!DpipIsValidContext(Context, GetDpiForSystem()))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return DpipSetProcessContext(Context);
+}
+
+BOOL WINAPI IsProcessDPIAware(VOID)
+{
+    return DPI_CONTEXT_AWARENESS(DpipGetProcessContext()) != DPI_AWARENESS_UNAWARE;
+}
+
+BOOL WINAPI SetProcessDPIAware(VOID)
+{
+    /* Succeeds even when the awareness was already set */
+    DpipSetProcessContext(DpipContextValue(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE));
+    return TRUE;
+}
+
+BOOL WINAPI GetProcessDpiAwarenessInternal(HANDLE process, DPI_AWARENESS *awareness)
+{
+    if (process && process != GetCurrentProcess())
+    {
+        FIXME("Awareness of process %p is not known\n", process);
+        *awareness = DPI_AWARENESS_UNAWARE;
+        return TRUE;
+    }
+
+    *awareness = DPI_CONTEXT_AWARENESS(DpipGetProcessContext());
+    return TRUE;
+}
+
+BOOL WINAPI SetProcessDpiAwarenessInternal(DPI_AWARENESS awareness)
+{
+    static const DPI_AWARENESS_CONTEXT Contexts[] =
+    {
+        DPI_AWARENESS_CONTEXT_UNAWARE,
+        DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
+    };
+
+    if (awareness < DPI_AWARENESS_UNAWARE || awareness > DPI_AWARENESS_PER_MONITOR_AWARE)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return SetProcessDpiAwarenessContext(Contexts[awareness]);
+}
+
 HANDLE WINAPI GetThreadDpiAwarenessContext(VOID)
 {
-    /* DPI_AWARENESS_CONTEXT_UNAWARE is documented as the literal -1. */
-    return (HANDLE)(LONG_PTR)-1;
+    /* No thread context can be set, so this is the process context */
+    return ULongToHandle(DpipGetProcessContext());
 }
 
 HANDLE WINAPI GetWindowDpiAwarenessContext(HWND hwnd)
 {
-    UNREFERENCED_PARAMETER(hwnd);
-    return (HANDLE)(LONG_PTR)-1;
+    DWORD Pid;
+
+    if (!GetWindowThreadProcessId(hwnd, &Pid))
+        return NULL;
+
+    /* FIXME: the context of a window of another process is not known */
+    if (Pid != GetCurrentProcessId())
+        return ULongToHandle(MAKE_DPI_CONTEXT(DPI_AWARENESS_UNAWARE, 1, USER_DEFAULT_SCREEN_DPI, 0));
+
+    return ULongToHandle(DpipGetProcessContext() & ~DPI_CONTEXT_FLAG_PROCESS);
 }
 
 UINT_PTR WINAPI SetCoalescableTimer(HWND hwnd, UINT_PTR id, UINT msec, TIMERPROC proc, ULONG tolerance)
