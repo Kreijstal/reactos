@@ -1681,7 +1681,9 @@ NtUserBuildHwndList(
    Status = STATUS_SUCCESS;
 
 Quit:
-   SetLastNtError(Status);
+   /* Like Windows, a successful call leaves the last error alone */
+   if (!NT_SUCCESS(Status))
+      SetLastNtError(Status);
    UserLeave();
    return Status;
 }
