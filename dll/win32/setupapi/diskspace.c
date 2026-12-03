@@ -494,12 +494,23 @@ BOOL WINAPI SetupQueryDrivesInDiskSpaceListA(HDSKSPC diskspace, PSTR buffer,
 }
 
 /* Add the files of a CopyFiles or DelFiles section */
+/* The SourceDisksFiles line of a file, from the platform section first */
+static BOOL find_source_file(HINF inf, const WCHAR *name, INFCONTEXT *context)
+{
+    WCHAR section[MAX_INF_STRING_LENGTH];
+
+    if (SetupDiGetActualSectionToInstallW(inf, L"SourceDisksFiles", section, ARRAYSIZE(section), NULL, NULL) &&
+        SetupFindFirstLineW(inf, section, name, context))
+        return TRUE;
+
+    return SetupFindFirstLineW(inf, L"SourceDisksFiles", name, context);
+}
+
 static BOOL add_section_to_list(struct disk_space_list *list, HINF inf, HINF layout,
                                 const WCHAR *section, UINT operation)
 {
     INFCONTEXT line, source;
     WCHAR dest_dir[MAX_PATH], dest_name[MAX_PATH], src_name[MAX_PATH], *path;
-    UINT source_id;
     INT size;
     BOOL ret;
 
@@ -520,7 +531,7 @@ static BOOL add_section_to_list(struct disk_space_list *list, HINF inf, HINF lay
             lstrcpyW(src_name, dest_name);
 
         /* The size comes from the SourceDisksFiles line of the source file */
-        if (!SetupGetSourceFileLocationW(layout ? layout : inf, &source, src_name, &source_id, NULL, 0, NULL))
+        if (!find_source_file(layout ? layout : inf, src_name, &source))
         {
             SetLastError(ERROR_LINE_NOT_FOUND);
             return FALSE;
