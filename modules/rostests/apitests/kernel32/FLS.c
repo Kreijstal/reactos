@@ -234,7 +234,12 @@ START_TEST(FLS)
 
     ok_fls(dwIndex1, g_FlsData1, NULL);
     ok_fls(dwIndex2, g_FlsData2, &FlsCallback2);
-    ok_fls(dwIndex3, g_FlsData3, &FlsCallback3);
+    /* Windows 10 still frees the index and clears its values when the callback throws,
+       older versions leave it allocated */
+    if (g_WinVersion >= _WIN32_WINNT_WIN10)
+        ok_fls(dwIndex3, NULL, NULL);
+    else
+        ok_fls(dwIndex3, g_FlsData3, &FlsCallback3);
 
     ok_int(g_FlsCalled1, 1);
     ok_int(g_FlsCalled2, 0);
