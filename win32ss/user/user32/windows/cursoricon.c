@@ -1673,6 +1673,9 @@ CURSORICON_LoadFromFileW(
         cursorData.yHotspot = entry->yHotspot;
     }
     cursorData.rt = LOWORD(bIcon ? RT_ICON : RT_CURSOR);
+    /* The image is stretched to the size asked for */
+    cursorData.cx = cxDesired;
+    cursorData.cy = cyDesired;
 
     /* Try to load BMP icon */
     if (!CURSORICON_GetCursorDataFromBMI(&cursorData, (PBITMAPINFO)(&bits[entry->dwDIBOffset])))
@@ -1690,6 +1693,8 @@ CURSORICON_LoadFromFileW(
         /* A bit of preparation */
         ZeroMemory(&cursorData, sizeof(cursorData));
         cursorData.rt = LOWORD(bIcon ? RT_ICON : RT_CURSOR);
+        cursorData.cx = cxDesired;
+        cursorData.cy = cyDesired;
 
         /* Can we load this BMP icon? */
         if (!CURSORICON_GetCursorDataFromBMI(&cursorData, (PBITMAPINFO)(&pbBmpIcon[entry->dwDIBOffset])))
