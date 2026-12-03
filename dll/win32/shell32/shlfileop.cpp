@@ -49,6 +49,9 @@ typedef struct
     void *CallerCallbackData;
     HWND hWndOwner;
     BOOL bHasDisplayedError;
+    /* The top-level items run in order and stop before the first invalid one */
+    const void *pTopFrom;
+    DWORD dwTopStop;
 } FILE_OPERATION;
 
 #define ERROR_SHELL_INTERNAL_FILE_NOT_FOUND 1026
@@ -1606,6 +1609,9 @@ static HRESULT copy_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *f
 
     for (i = 0; i < flFrom->dwNumFiles; i++)
     {
+        if (flFrom == op->pTopFrom && i == op->dwTopStop)
+            break;
+
         entryToCopy = &flFrom->feFiles[i];
 
         if ((multiDest) &&
@@ -1900,6 +1906,9 @@ static DWORD move_files(FILE_OPERATION *op, BOOL multiDest, const FILE_LIST *flF
     fileDest = &flTo->feFiles[0];
     for (i = 0; i < flFrom->dwNumFiles; i++)
     {
+        if (flFrom == op->pTopFrom && i == op->dwTopStop)
+            break;
+
         entryToMove = &flFrom->feFiles[i];
 
         if (!PathFileExistsW(fileDest->szDirectory))
@@ -1995,94 +2004,111 @@ static void check_flags(FILEOP_FLAGS fFlags)
 #define GET_FILENAME(fe) ((fe)->szFilename[0] ? (fe)->szFilename : (fe)->szFullPath)
 
 static DWORD
-validate_operation(FILE_OPERATION &op, FILE_LIST *flFrom, FILE_LIST *flTo)
+validate_item(FILE_OPERATION &op, const FILE_ENTRY *feFrom, const FILE_ENTRY *feTo)
 {
-    DWORD i, k, dwNumDest;
     WCHAR szFrom[MAX_PATH], szTo[MAX_PATH];
     CStringW strTitle, strText;
-    const FILE_ENTRY *feFrom;
-    const FILE_ENTRY *feTo;
     const SHFILEOPSTRUCTW *lpFileOp = op.req;
     UINT wFunc = lpFileOp->wFunc;
 
-    dwNumDest = flTo->dwNumFiles;
-
-    if (wFunc != FO_COPY && wFunc != FO_MOVE)
-        return ERROR_SUCCESS;
-
-    for (k = 0; k < dwNumDest; ++k)
+    StringCbCopyW(szFrom, sizeof(szFrom), feFrom->szFullPath);
+    StringCbCopyW(szTo, sizeof(szTo), feTo->szFullPath);
+    if (IsAttribDir(feTo->attributes))
     {
-        feTo = &flTo->feFiles[k];
-        for (i = 0; i < flFrom->dwNumFiles; ++i)
-        {
-            feFrom = &flFrom->feFiles[i];
-            StringCbCopyW(szFrom, sizeof(szFrom), feFrom->szFullPath);
-            StringCbCopyW(szTo, sizeof(szTo), feTo->szFullPath);
-            if (IsAttribDir(feTo->attributes))
-            {
-                PathAppendW(szTo, feFrom->szFilename);
-            }
+        PathAppendW(szTo, feFrom->szFilename);
+    }
 
-            // same path?
-            if (lstrcmpiW(szFrom, szTo) == 0 &&
-                (wFunc == FO_MOVE || !(lpFileOp->fFlags & FOF_RENAMEONCOLLISION)))
+    // same path? A copy onto itself fails when that item is reached (DE_SAMEFILE).
+    if (wFunc == FO_MOVE && lstrcmpiW(szFrom, szTo) == 0)
+    {
+        if (CanShowFileOpErrorUI(*lpFileOp))
+        {
+            strTitle.LoadStringW(IDS_MOVEERRORTITLE);
+            if (IsAttribDir(feFrom->attributes))
+                strText.Format(IDS_MOVEERRORSAMEFOLDER, GET_FILENAME(feFrom));
+            else
+                strText.Format(IDS_MOVEERRORSAME, GET_FILENAME(feFrom));
+            MessageBoxW(op.hWndOwner, strText, strTitle, MB_ICONERROR);
+            op.bHasDisplayedError++;
+        }
+        return DE_SAMEFILE;
+    }
+
+    // subfolder?
+    if (IsAttribDir(feFrom->attributes))
+    {
+        size_t cchFrom = PathAddBackslashW(szFrom) - szFrom;
+        size_t cchTo = PathAddBackslashW(szTo) - szTo;
+        if (cchFrom < cchTo)
+        {
+            WCHAR ch = szTo[cchFrom];
+            szTo[cchFrom] = 0;
+            int compare = lstrcmpiW(szFrom, szTo);
+            szTo[cchFrom] = ch;
+
+            if (compare == 0)
             {
                 if (CanShowFileOpErrorUI(*lpFileOp))
                 {
                     if (wFunc == FO_MOVE)
                     {
                         strTitle.LoadStringW(IDS_MOVEERRORTITLE);
-                        if (IsAttribDir(feFrom->attributes))
-                            strText.Format(IDS_MOVEERRORSAMEFOLDER, GET_FILENAME(feFrom));
-                        else
-                            strText.Format(IDS_MOVEERRORSAME, GET_FILENAME(feFrom));
+                        strText.Format(IDS_MOVEERRORSUBFOLDER, GET_FILENAME(feFrom));
                     }
                     else
                     {
                         strTitle.LoadStringW(IDS_COPYERRORTITLE);
-                        strText.Format(IDS_COPYERRORSAME, GET_FILENAME(feFrom));
-                        return ERROR_SUCCESS;
+                        strText.Format(IDS_COPYERRORSUBFOLDER, GET_FILENAME(feFrom));
                     }
                     MessageBoxW(op.hWndOwner, strText, strTitle, MB_ICONERROR);
                     op.bHasDisplayedError++;
-                    return DE_SAMEFILE;
                 }
-                return DE_OPCANCELLED;
+                return DE_DESTSUBTREE;
+            }
+        }
+    }
+
+    return ERROR_SUCCESS;
+}
+
+/*
+ * Like Windows, the items are processed in order: the ones before the first
+ * item that would be copied or moved onto itself or into its own subtree are
+ * carried out, then the operation stops with that item's error, whether or
+ * not the error can be shown.
+ */
+static DWORD
+validate_operation(FILE_OPERATION &op, FILE_LIST *flFrom, FILE_LIST *flTo)
+{
+    DWORD i, k, ret;
+    UINT wFunc = op.req->wFunc;
+    BOOL bPaired = (op.req->fFlags & FOF_MULTIDESTFILES) && flTo->dwNumFiles == flFrom->dwNumFiles;
+
+    op.pTopFrom = flFrom;
+    op.dwTopStop = MAXDWORD;
+
+    if (wFunc != FO_COPY && wFunc != FO_MOVE)
+        return ERROR_SUCCESS;
+
+    for (i = 0; i < flFrom->dwNumFiles; ++i)
+    {
+        for (k = 0; k < flTo->dwNumFiles; ++k)
+        {
+            if (bPaired && k != i)
+                continue;
+
+            /* A copy paired with its own name is left to copy_files */
+            if (bPaired && wFunc == FO_COPY &&
+                !lstrcmpiW(flFrom->feFiles[i].szFullPath, flTo->feFiles[k].szFullPath))
+            {
+                continue;
             }
 
-            // subfolder?
-            if (IsAttribDir(feFrom->attributes))
+            ret = validate_item(op, &flFrom->feFiles[i], &flTo->feFiles[k]);
+            if (ret != ERROR_SUCCESS)
             {
-                size_t cchFrom = PathAddBackslashW(szFrom) - szFrom;
-                size_t cchTo = PathAddBackslashW(szTo) - szTo;
-                if (cchFrom < cchTo)
-                {
-                    WCHAR ch = szTo[cchFrom];
-                    szTo[cchFrom] = 0;
-                    int compare = lstrcmpiW(szFrom, szTo);
-                    szTo[cchFrom] = ch;
-
-                    if (compare == 0)
-                    {
-                        if (CanShowFileOpErrorUI(*lpFileOp))
-                        {
-                            if (wFunc == FO_MOVE)
-                            {
-                                strTitle.LoadStringW(IDS_MOVEERRORTITLE);
-                                strText.Format(IDS_MOVEERRORSUBFOLDER, GET_FILENAME(feFrom));
-                            }
-                            else
-                            {
-                                strTitle.LoadStringW(IDS_COPYERRORTITLE);
-                                strText.Format(IDS_COPYERRORSUBFOLDER, GET_FILENAME(feFrom));
-                            }
-                            MessageBoxW(op.hWndOwner, strText, strTitle, MB_ICONERROR);
-                            op.bHasDisplayedError++;
-                            return DE_DESTSUBTREE;
-                        }
-                        return DE_OPCANCELLED;
-                    }
-                }
+                op.dwTopStop = i;
+                return ret;
             }
         }
     }
@@ -2095,6 +2121,7 @@ int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, v
     FILE_OPERATION op;
     FILE_LIST flFrom, flTo;
     int ret = 0;
+    DWORD stopError;
 
     if (!lpFileOp)
         return ERROR_INVALID_PARAMETER;
@@ -2124,9 +2151,13 @@ int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, v
     op.CallerCallbackData = CallerData;
     op.hWndOwner = GetAncestor(lpFileOp->hwnd, GA_ROOT);
 
-    ret = validate_operation(op, &flFrom, &flTo);
-    if (ret)
+    /* An invalid item stops the operation once the items before it are done */
+    stopError = validate_operation(op, &flFrom, &flTo);
+    if (stopError && op.dwTopStop == 0)
+    {
+        ret = stopError;
         goto cleanup;
+    }
 
     if (lpFileOp->wFunc != FO_RENAME && !(lpFileOp->fFlags & FOF_SILENT)) {
         ret = CoCreateInstance(CLSID_ProgressDialog,
@@ -2161,6 +2192,9 @@ int SHELL32_FileOperation(LPSHFILEOPSTRUCTW lpFileOp, FILEOPCALLBACK Callback, v
             ret = ERROR_INVALID_PARAMETER;
             break;
     }
+
+    if (stopError && ret == ERROR_SUCCESS)
+        ret = stopError;
 
     if (op.progress) {
         op.progress->StopProgressDialog();
