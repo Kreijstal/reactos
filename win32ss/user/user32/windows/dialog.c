@@ -233,17 +233,8 @@ static const WORD *DIALOG_GetControl32( const WORD *p, DLG_CONTROL_INFO *info,
 
     if (GET_WORD(p) == 0xffff)  /* Is it an integer id? */
     {
-//// ReactOS Rev 6478
-        info->windowName = HeapAlloc( GetProcessHeap(), 0, sizeof(L"#65535") );
-        if (info->windowName != NULL)
-        {
-            wsprintf((LPWSTR)info->windowName, L"#%u", GET_WORD(p + 1));
-            info->windowNameFree = TRUE;
-        }
-        else
-        {
-            info->windowNameFree = FALSE;
-        }
+        info->windowName = MAKEINTRESOURCEW(GET_WORD(p + 1));
+        info->windowNameFree = FALSE;
         p += 2;
     }
     else
@@ -302,8 +293,20 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
 
         if (unicode)
         {
+            const WCHAR *caption = info.windowName;
+            WCHAR caption_buf[3];
+
+            /* An ordinal name reaches the control as 0xFFFF followed by the ordinal */
+            if (IS_INTRESOURCE(caption) && caption)
+            {
+                caption_buf[0] = 0xffff;
+                caption_buf[1] = PtrToUlong(caption);
+                caption_buf[2] = 0;
+                caption = caption_buf;
+            }
+
             hwndCtrl = CreateWindowExW( info.exStyle | WS_EX_NOPARENTNOTIFY,
-                                        info.className, info.windowName,
+                                        info.className, caption,
                                         info.style | WS_CHILD,
                                         MulDiv(info.x, dlgInfo->xBaseUnit, 4),
                                         MulDiv(info.y, dlgInfo->yBaseUnit, 8),
@@ -316,6 +319,7 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
         {
             LPSTR class = (LPSTR)info.className;
             LPSTR caption = (LPSTR)info.windowName;
+            char caption_buf[sizeof("#65535")];
 
             if (!IS_INTRESOURCE(class))
             {
@@ -331,11 +335,18 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
                 if (caption != NULL)
                     WideCharToMultiByte( CP_ACP, 0, info.windowName, -1, caption, len, NULL, NULL );
             }
+            else if (caption)
+            {
+                /* FIXME: Windows passes 0xFF and the ordinal, but the ANSI name
+                 * does not reach the control unconverted, so name it "#n" */
+                sprintf(caption_buf, "#%u", PtrToUlong(caption));
+            }
 
-            if (class != NULL && caption != NULL)
+            if (class != NULL && (caption != NULL || info.windowName == NULL))
             {
                 hwndCtrl = CreateWindowExA( info.exStyle | WS_EX_NOPARENTNOTIFY,
-                                            class, caption, info.style | WS_CHILD,
+                                            class, IS_INTRESOURCE(caption) && caption ? caption_buf : caption,
+                                            info.style | WS_CHILD,
                                             MulDiv(info.x, dlgInfo->xBaseUnit, 4),
                                             MulDiv(info.y, dlgInfo->yBaseUnit, 8),
                                             MulDiv(info.cx, dlgInfo->xBaseUnit, 4),
