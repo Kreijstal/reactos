@@ -13,7 +13,19 @@
 // File ID number for NPFS bugchecking support
 #define NPFS_BUGCHECK_FILE_ID   (NPFS_BUGCHECK_STATESUP)
 
+/* GLOBALS ********************************************************************/
+
+static DECLSPEC_ALIGN(8) LONG64 NpListenSequence;
+
 /* FUNCTIONS ******************************************************************/
+
+/* Clients connect to the instance that has been listening the longest */
+VOID
+NTAPI
+NpStampListeningPipe(IN PNP_CCB Ccb)
+{
+    Ccb->ListenSequence = InterlockedIncrement64(&NpListenSequence);
+}
 
 VOID
 NTAPI
@@ -171,6 +183,9 @@ NpSetDisconnectedPipeState(IN PNP_CCB Ccb,
                 Ccb->ClientSession = NULL;
             }
 
+            /* The attributes belong to the connection that just ended */
+            NpDeleteConnectionAttributes(Ccb);
+
             Status = STATUS_SUCCESS;
             break;
 
@@ -200,6 +215,8 @@ NpSetListeningPipeState(IN PNP_CCB Ccb,
                                     STATUS_SUCCESS,
                                     List);
             if (!NT_SUCCESS(Status)) return Status;
+
+            NpStampListeningPipe(Ccb);
 
         //
         // Drop down on purpose

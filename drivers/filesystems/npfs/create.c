@@ -179,17 +179,21 @@ NpCreateClientEnd(IN PNP_FCB Fcb,
 
     if (!(GrantedAccess & (FILE_READ_DATA | FILE_WRITE_DATA))) SecurityQos = NULL;
 
+    /* Connect to the instance that started listening first */
+    Ccb = NULL;
     ListHead = &Fcb->CcbList;
-    NextEntry = ListHead->Flink;
-    while (NextEntry != ListHead)
+    for (NextEntry = ListHead->Flink; NextEntry != ListHead; NextEntry = NextEntry->Flink)
     {
-        Ccb = CONTAINING_RECORD(NextEntry, NP_CCB, CcbEntry);
-        if (Ccb->NamedPipeState == FILE_PIPE_LISTENING_STATE) break;
+        PNP_CCB ListenCcb = CONTAINING_RECORD(NextEntry, NP_CCB, CcbEntry);
 
-        NextEntry = NextEntry->Flink;
+        if (ListenCcb->NamedPipeState == FILE_PIPE_LISTENING_STATE &&
+            (Ccb == NULL || ListenCcb->ListenSequence < Ccb->ListenSequence))
+        {
+            Ccb = ListenCcb;
+        }
     }
 
-    if (NextEntry == ListHead)
+    if (Ccb == NULL)
     {
         IoStatus.Status = STATUS_PIPE_NOT_AVAILABLE;
         TRACE("Leaving, IoStatus.Status = %lx\n", IoStatus.Status);
