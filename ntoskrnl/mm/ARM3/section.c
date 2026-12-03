@@ -595,10 +595,37 @@ MiLocateSubsection(IN PMMVAD Vad,
     return Subsection;
 }
 
+/* Size of the paged pool block of a pagefile-backed segment, which holds
+ * all of its prototype PTEs */
+static
+SIZE_T
+MiPagingFileSegmentSize(
+    _In_ PFN_COUNT PteCount)
+{
+    return sizeof(SEGMENT) + sizeof(MMPTE) * (PteCount - 1);
+}
+
+/* Windows charges nothing for the prototype PTEs of a reserved pagefile-backed
+ * section when it creates it (8.1: 79 pages for 2 TB, which has 4 GB of them);
+ * it builds them only when a view maps them. CoreCLR creates a 2 TB one for its
+ * W^X double mapping on any machine. ReactOS builds them all up front, so it
+ * leaves them uncharged: charging them would turn such a section down on any
+ * machine with less than 4 GB of commit. A committed section charges them like
+ * Windows does. */
+static
+BOOLEAN
+MiIsSegmentUncharged(
+    _In_ SIZE_T SegmentSize,
+    _In_ ULONG Committed)
+{
+    return !Committed && (SegmentSize > PAGE_SIZE);
+}
+
 static
 VOID
 MiSegmentDelete(IN PSEGMENT Segment)
 {
+    SIZE_T SegmentSize;
     PCONTROL_AREA ControlArea;
     SEGMENT_FLAGS SegmentFlags;
     PSUBSECTION Subsection;
@@ -729,6 +756,9 @@ MiSegmentDelete(IN PSEGMENT Segment)
     }
 
     /* Free the structures */
+    SegmentSize = MiPagingFileSegmentSize(Segment->TotalNumberOfPtes);
+    if (MiIsSegmentUncharged(SegmentSize, ControlArea->u.Flags.Commit))
+        MiChargeUnchargedPagedPool(SegmentSize);
     ExFreePool(ControlArea);
     ExFreePool(Segment);
 }
@@ -1467,6 +1497,7 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
 {
     ULONGLONG SizeLimit;
     PFN_COUNT PteCount;
+    SIZE_T SegmentSize;
     PMMPTE PointerPte, LastPte;
     MMPTE TempPte;
     PCONTROL_AREA ControlArea;
@@ -1508,9 +1539,10 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
     }
 
     /* The segment contains all the Prototype PTEs, allocate it in paged pool */
-    NewSegment = ExAllocatePoolWithTag(PagedPool,
-                                       sizeof(SEGMENT) +
-                                       sizeof(MMPTE) * (PteCount - 1),
+    SegmentSize = MiPagingFileSegmentSize(PteCount);
+    NewSegment = ExAllocatePoolWithTag(MiIsSegmentUncharged(SegmentSize, AllocationAttributes & SEC_COMMIT) ?
+                                       (POOL_TYPE)(PagedPool | MI_POOL_UNCHARGED) : PagedPool,
+                                       SegmentSize,
                                        'tSmM');
     if (!NewSegment)
     {
@@ -1525,6 +1557,8 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
                                         'tCmM');
     if (!ControlArea)
     {
+        if (MiIsSegmentUncharged(SegmentSize, AllocationAttributes & SEC_COMMIT))
+            MiChargeUnchargedPagedPool(SegmentSize);
         ExFreePoolWithTag(NewSegment, 'tSmM');
         if (AllocationAttributes & SEC_COMMIT) MiReleaseCommitment(PteCount);
         return STATUS_INSUFFICIENT_RESOURCES;
