@@ -32,15 +32,20 @@ HANDLE WINAPI CreateActCtxA(PCACTCTXA pActCtx)
 
     TRACE("%p %08x\n", pActCtx, pActCtx ? pActCtx->dwFlags : 0);
 
-    if (!pActCtx || pActCtx->cbSize != sizeof(*pActCtx))
+    if (!pActCtx || pActCtx->cbSize < RTL_SIZEOF_THROUGH_FIELD(ACTCTXA, dwFlags))
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return INVALID_HANDLE_VALUE;
     }
 
-    actw.cbSize = sizeof(actw);
+/* The ANSI and Unicode structures have the same layout: convert the fields
+   the caller passed and let CreateActCtxW check them against cbSize */
+#define ACTCTXA_HAS(Field) (pActCtx->cbSize >= RTL_SIZEOF_THROUGH_FIELD(ACTCTXA, Field))
+
+    RtlZeroMemory(&actw, sizeof(actw));
+    actw.cbSize = min(pActCtx->cbSize, sizeof(actw));
     actw.dwFlags = pActCtx->dwFlags;
-    if (pActCtx->lpSource)
+    if (ACTCTXA_HAS(lpSource) && pActCtx->lpSource)
     {
         len = MultiByteToWideChar(CP_ACP, 0, pActCtx->lpSource, -1, NULL, 0);
         src = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR));
@@ -49,11 +54,12 @@ HANDLE WINAPI CreateActCtxA(PCACTCTXA pActCtx)
     }
     actw.lpSource = src;
 
-    if (actw.dwFlags & ACTCTX_FLAG_PROCESSOR_ARCHITECTURE_VALID)
+    if (ACTCTXA_HAS(wProcessorArchitecture) && (actw.dwFlags & ACTCTX_FLAG_PROCESSOR_ARCHITECTURE_VALID))
         actw.wProcessorArchitecture = pActCtx->wProcessorArchitecture;
-    if (actw.dwFlags & ACTCTX_FLAG_LANGID_VALID)
+    if (ACTCTXA_HAS(wLangId) && (actw.dwFlags & ACTCTX_FLAG_LANGID_VALID))
         actw.wLangId = pActCtx->wLangId;
-    if (actw.dwFlags & ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID)
+    if (ACTCTXA_HAS(lpAssemblyDirectory) && (actw.dwFlags & ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID) &&
+        pActCtx->lpAssemblyDirectory)
     {
         len = MultiByteToWideChar(CP_ACP, 0, pActCtx->lpAssemblyDirectory, -1, NULL, 0);
         assdir = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR));
@@ -61,7 +67,7 @@ HANDLE WINAPI CreateActCtxA(PCACTCTXA pActCtx)
         MultiByteToWideChar(CP_ACP, 0, pActCtx->lpAssemblyDirectory, -1, assdir, len);
         actw.lpAssemblyDirectory = assdir;
     }
-    if (actw.dwFlags & ACTCTX_FLAG_RESOURCE_NAME_VALID)
+    if (ACTCTXA_HAS(lpResourceName) && (actw.dwFlags & ACTCTX_FLAG_RESOURCE_NAME_VALID))
     {
         if ((ULONG_PTR)pActCtx->lpResourceName >> 16)
         {
@@ -73,7 +79,8 @@ HANDLE WINAPI CreateActCtxA(PCACTCTXA pActCtx)
         }
         else actw.lpResourceName = (LPCWSTR)pActCtx->lpResourceName;
     }
-    if (actw.dwFlags & ACTCTX_FLAG_APPLICATION_NAME_VALID)
+    if (ACTCTXA_HAS(lpApplicationName) && (actw.dwFlags & ACTCTX_FLAG_APPLICATION_NAME_VALID) &&
+        pActCtx->lpApplicationName)
     {
         len = MultiByteToWideChar(CP_ACP, 0, pActCtx->lpApplicationName, -1, NULL, 0);
         appname = HeapAlloc(GetProcessHeap(), 0, len * sizeof(WCHAR));
@@ -81,8 +88,10 @@ HANDLE WINAPI CreateActCtxA(PCACTCTXA pActCtx)
         MultiByteToWideChar(CP_ACP, 0, pActCtx->lpApplicationName, -1, appname, len);
         actw.lpApplicationName = appname;
     }
-    if (actw.dwFlags & ACTCTX_FLAG_HMODULE_VALID)
+    if (ACTCTXA_HAS(hModule) && (actw.dwFlags & ACTCTX_FLAG_HMODULE_VALID))
         actw.hModule = pActCtx->hModule;
+
+#undef ACTCTXA_HAS
 
     ret = CreateActCtxW(&actw);
 
