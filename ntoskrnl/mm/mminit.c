@@ -119,6 +119,15 @@ MiInitSystemMemoryAreas(VOID)
 
     // KUSER_SHARED_DATA
     MiCreateArm3StaticMemoryArea((PVOID)KI_USER_SHARED_DATA, PAGE_SIZE, FALSE);
+
+#if defined(_M_AMD64)
+    // System working set list, right above it: it grows with paged pool, up
+    // to an entry for every page of RAM (see MiInitializeSystemWorkingSet)
+    MiCreateArm3StaticMemoryArea(MmSystemCacheWorkingSetList,
+                                 ROUND_TO_PAGES(sizeof(MMWSL) +
+                                                MmNumberOfPhysicalPages * sizeof(MMWSLE)),
+                                 FALSE);
+#endif
 #endif /* _X86_ */
 
     MmUnlockAddressSpace(MmGetKernelAddressSpace());
@@ -280,6 +289,9 @@ MmInitSystem(IN ULONG Phase,
 
     /* Initialize session working set support */
     MiInitializeSessionWsSupport();
+
+    /* And the system working set list, which makes paged pool pageable */
+    MiInitializeSystemWorkingSet();
 
     /* Setup session IDs */
     MiInitializeSessionIds();
