@@ -13,5 +13,12 @@
  */
 double _scalb(double x, long exp)
 {
-	return ldexp(x, exp);
+    /* Any NaN is a domain error; x + x quiets a signaling one */
+    if (_isnan(x))
+    {
+        errno = EDOM;
+        return x + x;
+    }
+
+    return ldexp(x, exp);
 }
