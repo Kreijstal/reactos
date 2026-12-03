@@ -4882,6 +4882,8 @@ REnumServiceGroupW(
     DPRINT("dwRequiredSize: %lu\n", dwRequiredSize);
     DPRINT("dwServiceCount: %lu\n", dwServiceCount);
 
+    /* The size needed is what the services that do not fit take */
+    dwRequiredSize = 0;
     for (;
          ServiceEntry != &ServiceListHead;
          ServiceEntry = ServiceEntry->Flink)
@@ -6371,6 +6373,8 @@ REnumServicesStatusExW(
     DPRINT("dwRequiredSize: %lu\n", dwRequiredSize);
     DPRINT("dwServiceCount: %lu\n", dwServiceCount);
 
+    /* The size needed is what the services that do not fit take */
+    dwRequiredSize = 0;
     for (;
          ServiceEntry != &ServiceListHead;
          ServiceEntry = ServiceEntry->Flink)
