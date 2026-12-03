@@ -20,6 +20,7 @@
 #include <interface.h>
 #include <ports.h>
 #include <chew.h>
+#include <pathmtu.h>
 #include "lwip_glue/lwip_glue.h"
 
 #endif /* _IP_PCH_ */
