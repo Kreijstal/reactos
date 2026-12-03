@@ -650,17 +650,20 @@ IntGetWndProc(PWND pWnd, BOOL Ansi)
 }
 
 static ULONG_PTR FASTCALL
-IntGetClassLongA(PWND Wnd, PCLS Class, int nIndex)
+IntGetClassLongA(PWND Wnd, PCLS Class, int nIndex, ULONG Size)
 {
     ULONG_PTR Ret = 0;
 
     if (nIndex >= 0)
     {
-        if (nIndex + sizeof(ULONG_PTR) < nIndex ||
-            nIndex + sizeof(ULONG_PTR) > Class->cbclsExtra)
+        /* GetClassLong reads a LONG of the extra bytes, GetClassLongPtr a LONG_PTR */
+        if ((ULONG)nIndex + Size < (ULONG)nIndex ||
+            (ULONG)nIndex + Size > (ULONG)Class->cbclsExtra)
         {
             SetLastError(ERROR_INVALID_PARAMETER);
         }
+        else if (Size == sizeof(LONG))
+            Ret = *(PULONG)((ULONG_PTR)(Class + 1) + nIndex);
         else
             Ret = *(PULONG_PTR)((ULONG_PTR)(Class + 1) + nIndex);
     }
@@ -739,17 +742,20 @@ IntGetClassLongA(PWND Wnd, PCLS Class, int nIndex)
 }
 
 static ULONG_PTR FASTCALL
-IntGetClassLongW(PWND Wnd, PCLS Class, int nIndex)
+IntGetClassLongW(PWND Wnd, PCLS Class, int nIndex, ULONG Size)
 {
     ULONG_PTR Ret = 0;
 
     if (nIndex >= 0)
     {
-        if (nIndex + sizeof(ULONG_PTR) < nIndex ||
-            nIndex + sizeof(ULONG_PTR) > Class->cbclsExtra)
+        /* GetClassLong reads a LONG of the extra bytes, GetClassLongPtr a LONG_PTR */
+        if ((ULONG)nIndex + Size < (ULONG)nIndex ||
+            (ULONG)nIndex + Size > (ULONG)Class->cbclsExtra)
         {
             SetLastError(ERROR_INVALID_PARAMETER);
         }
+        else if (Size == sizeof(LONG))
+            Ret = *(PULONG)((ULONG_PTR)(Class + 1) + nIndex);
         else
             Ret = *(PULONG_PTR)((ULONG_PTR)(Class + 1) + nIndex);
     }
@@ -851,11 +857,11 @@ GetClassLongA(HWND hWnd, int nIndex)
                     break;
 
                 default:
-                    Ret = IntGetClassLongA(Wnd, Class, nIndex);
+                    Ret = IntGetClassLongA(Wnd, Class, nIndex, sizeof(LONG));
                     break;
             }
 #else
-            Ret = IntGetClassLongA(Wnd, Class, nIndex);
+            Ret = IntGetClassLongA(Wnd, Class, nIndex, sizeof(LONG));
 #endif
         }
         else
@@ -907,11 +913,11 @@ GetClassLongW(HWND hWnd, int nIndex)
                     break;
 
                 default:
-                    Ret = IntGetClassLongW(Wnd, Class, nIndex);
+                    Ret = IntGetClassLongW(Wnd, Class, nIndex, sizeof(LONG));
                     break;
             }
 #else
-            Ret = IntGetClassLongW(Wnd, Class, nIndex);
+            Ret = IntGetClassLongW(Wnd, Class, nIndex, sizeof(LONG));
 #endif
         }
         else
@@ -952,7 +958,7 @@ GetClassLongPtrA(HWND hWnd,
         Class = DesktopPtrToUser(Wnd->pcls);
         if (Class != NULL)
         {
-            Ret = IntGetClassLongA(Wnd, Class, nIndex);
+            Ret = IntGetClassLongA(Wnd, Class, nIndex, sizeof(ULONG_PTR));
         }
         else
         {
@@ -991,7 +997,7 @@ GetClassLongPtrW(HWND hWnd,
         Class = DesktopPtrToUser(Wnd->pcls);
         if (Class != NULL)
         {
-            Ret = IntGetClassLongW(Wnd, Class, nIndex);
+            Ret = IntGetClassLongW(Wnd, Class, nIndex, sizeof(ULONG_PTR));
         }
         else
         {
