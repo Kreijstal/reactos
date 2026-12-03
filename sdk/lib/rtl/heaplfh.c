@@ -38,8 +38,8 @@
  *   - PreviousSize: byte offset (in HEAP_ENTRY units) back to the subsegment
  *     header, so a block can find its owning subsegment.
  *   - When busy: Flags has HEAP_ENTRY_BUSY, Size is the stride in HEAP_ENTRY
- *     units and UnusedBytes is HEAP_ENTRY_SIZE, so RtlSizeHeap reports the block
- *     capacity, exactly like a back-end block.
+ *     units and SmallTagIndex:UnusedBytes hold the bytes of the block beyond the
+ *     size asked for, so RtlSizeHeap reports that size like for a back-end block.
  *   - When free: Flags has HEAP_ENTRY_BUSY cleared and Size holds the index of
  *     the next free block in the subsegment (RTL_LFH_NO_BLOCK terminates it).
  *
@@ -314,8 +314,7 @@ RtlpLowFragHeapAllocate(PHEAP Heap,
        to the subsegment) were set when the subsegment was carved. */
     HeapEntry->Size = (USHORT)(SubSegment->BlockStride >> HEAP_ENTRY_SHIFT);
     HeapEntry->Flags = HEAP_ENTRY_BUSY;
-    HeapEntry->SmallTagIndex = 0;
-    HeapEntry->UnusedBytes = (UCHAR)HEAP_ENTRY_SIZE;
+    RtlpLowFragHeapSetEntrySize(HeapEntry, RtlpLowFragHeapEntryCapacity(HeapEntry));
 
     /* If it just became full, move it to the tail so future searches skip it */
     if (SubSegment->FreeCount == 0)
@@ -411,6 +410,13 @@ RtlpLowFragHeapReAllocate(PHEAP Heap,
         (RtlpLowFragHeapBucketIndex(AllocationSize, &NewStride) < RTL_LFH_BUCKET_COUNT) &&
         (NewStride <= OldStride))
     {
+        OldSize = RtlpLowFragHeapGetEntrySize(HeapEntry);
+
+        /* The grown part of a zeroing reallocation reads as zeros */
+        if ((Flags & HEAP_ZERO_MEMORY) && (Size > OldSize))
+            RtlZeroMemory((PUCHAR)Ptr + OldSize, Size - OldSize);
+
+        RtlpLowFragHeapSetEntrySize(HeapEntry, Size);
         return Ptr;
     }
 
@@ -431,7 +437,7 @@ RtlpLowFragHeapReAllocate(PHEAP Heap,
         return NULL;
     }
 
-    OldSize = (SIZE_T)OldStride - HEAP_ENTRY_SIZE;
+    OldSize = RtlpLowFragHeapGetEntrySize(HeapEntry);
     CopySize = (OldSize < Size) ? OldSize : Size;
     RtlCopyMemory(NewPtr, Ptr, CopySize);
 
