@@ -309,7 +309,7 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
                                         MulDiv(info.y, dlgInfo->yBaseUnit, 8),
                                         MulDiv(info.cx, dlgInfo->xBaseUnit, 4),
                                         MulDiv(info.cy, dlgInfo->yBaseUnit, 8),
-                                        hwnd, (HMENU)(ULONG_PTR)info.id,
+                                        hwnd, (HMENU)(LONG_PTR)(INT)info.id,
                                         hInst, (LPVOID)info.data );
         }
         else
@@ -340,7 +340,7 @@ static BOOL DIALOG_CreateControls32( HWND hwnd, LPCSTR template, const DLG_TEMPL
                                             MulDiv(info.y, dlgInfo->yBaseUnit, 8),
                                             MulDiv(info.cx, dlgInfo->xBaseUnit, 4),
                                             MulDiv(info.cy, dlgInfo->yBaseUnit, 8),
-                                            hwnd, (HMENU)(ULONG_PTR)info.id,
+                                            hwnd, (HMENU)(LONG_PTR)(INT)info.id,
                                             hInst, (LPVOID)info.data );
             }
             else
