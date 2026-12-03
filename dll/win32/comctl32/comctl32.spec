@@ -22,6 +22,7 @@
 23 stdcall DestroyPropertySheetPage(long)
 @ stdcall -private DllGetVersion(ptr)
 @ stdcall -private DllInstall(long wstr)
+@ stdcall HIMAGELIST_QueryInterface(ptr ptr ptr)
 26 stdcall DrawStatusText(long ptr ptr long) DrawStatusTextA
 27 stdcall DrawStatusTextW(long ptr wstr long)
 28 stdcall FlatSB_EnableScrollBar(long long long)
@@ -126,6 +127,8 @@
 340 stdcall -noname DPA_CreateEx(long long)
 341 stdcall -noname SendNotify(long long long ptr)
 342 stdcall -noname SendNotifyEx(long long long ptr long)
+344 stdcall -version=0x600+ -ordinal TaskDialog(long long wstr wstr wstr long wstr ptr)
+345 stdcall -version=0x600+ -ordinal TaskDialogIndirect(ptr ptr ptr ptr)
 350 stdcall -noname -private StrChrA(str long)
 351 stdcall -noname -private StrRChrA(str str long)
 352 stdcall -noname -private StrCmpNA(str str long)
@@ -183,3 +186,4 @@
 
 ; Exported in v6 but not v5
 @ stdcall DrawShadowText(long wstr long ptr long long long long long)
+@ stdcall -version=0x600+ ImageList_CoCreateInstance(ptr ptr ptr ptr)
