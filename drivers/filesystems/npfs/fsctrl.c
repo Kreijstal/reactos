@@ -750,6 +750,46 @@ Quickie:
     return Status;
 }
 
+/* Attributes NPFS computes from the client end; callers cannot set them */
+static
+BOOLEAN
+NpIsClientAttribute(
+    _In_ PCSTR Name,
+    _In_ ULONG NameLength)
+{
+    return (NameLength == sizeof("ClientProcessId") - 1 &&
+            RtlEqualMemory(Name, "ClientProcessId", NameLength)) ||
+           (NameLength == sizeof("ClientSessionId") - 1 &&
+            RtlEqualMemory(Name, "ClientSessionId", NameLength));
+}
+
+static
+PNP_ATTRIBUTE
+NpFindConnectionAttribute(
+    _In_ PNP_CCB Ccb,
+    _In_ PCSTR Name,
+    _In_ ULONG NameLength)
+{
+    PLIST_ENTRY NextEntry;
+    PNP_ATTRIBUTE Attribute;
+
+    for (NextEntry = Ccb->ConnectionAttributes.Flink;
+         NextEntry != &Ccb->ConnectionAttributes;
+         NextEntry = NextEntry->Flink)
+    {
+        Attribute = CONTAINING_RECORD(NextEntry, NP_ATTRIBUTE, AttributeEntry);
+
+        /* Attribute names are case sensitive */
+        if (Attribute->NameLength == NameLength &&
+            RtlEqualMemory(Attribute->Data, Name, NameLength))
+        {
+            return Attribute;
+        }
+    }
+
+    return NULL;
+}
+
 NTSTATUS
 NTAPI
 NpGetConnectionAttribute(
@@ -760,8 +800,9 @@ NpGetConnectionAttribute(
     PIO_STACK_LOCATION IoStackLocation;
     NODE_TYPE_CODE NodeTypeCode;
     PNP_CCB Ccb;
-    PCSTR SystemBuffer;
-    ULONG InputBufferLength, OutputBufferLength;
+    PCHAR SystemBuffer;
+    ULONG InputBufferLength, OutputBufferLength, NameLength, Value;
+    PNP_ATTRIBUTE Attribute;
     PAGED_CODE();
 
     IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
@@ -775,52 +816,142 @@ NpGetConnectionAttribute(
     SystemBuffer = Irp->AssociatedIrp.SystemBuffer;
     InputBufferLength = IoStackLocation->Parameters.FileSystemControl.InputBufferLength;
     OutputBufferLength = IoStackLocation->Parameters.FileSystemControl.OutputBufferLength;
-    if (InputBufferLength == 0 || OutputBufferLength == 0 || SystemBuffer == NULL)
+
+    /* The name is a NUL-terminated string filling the input buffer */
+    if (InputBufferLength == 0 || SystemBuffer == NULL || SystemBuffer[InputBufferLength - 1] != ANSI_NULL)
     {
         return STATUS_INVALID_PARAMETER;
     }
+    NameLength = (ULONG)strlen(SystemBuffer);
 
-    ExAcquireResourceExclusiveLite(&Ccb->NonPagedCcb->Lock, TRUE);
+    ExAcquireResourceSharedLite(&Ccb->NonPagedCcb->Lock, TRUE);
 
-    /* TODO: implement "extended attributes" support */
-
-    /* HACK: This should be set as an extended attribute by NpCreateClientEnd,
-     * and we should query the EA instead of returning PID directly. */
-
-    if (Ccb->Process == NULL ||
-        Ccb->NamedPipeState == FILE_PIPE_DISCONNECTED_STATE ||
-        Ccb->NamedPipeState == FILE_PIPE_LISTENING_STATE)
+    if (NpIsClientAttribute(SystemBuffer, NameLength))
     {
-        /* ClientProcessId and ClientSessionId are not defined when the process is not set yet */
+        /* Not defined until a client has connected */
+        if (Ccb->Process == NULL ||
+            Ccb->NamedPipeState == FILE_PIPE_DISCONNECTED_STATE ||
+            Ccb->NamedPipeState == FILE_PIPE_LISTENING_STATE)
+        {
+            Status = STATUS_NOT_FOUND;
+        }
+        else if (OutputBufferLength < sizeof(ULONG))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
+        else
+        {
+            if (RtlEqualMemory(SystemBuffer, "ClientProcessId", sizeof("ClientProcessId")))
+                Value = (ULONG)(ULONG_PTR)PsGetProcessId(Ccb->Process);
+            else
+                Value = PsGetProcessSessionId(Ccb->Process);
+
+            *(PULONG)SystemBuffer = Value;
+            Irp->IoStatus.Information = sizeof(ULONG);
+        }
+        goto Cleanup;
+    }
+
+    Attribute = NpFindConnectionAttribute(Ccb, SystemBuffer, NameLength);
+    if (Attribute == NULL)
+    {
         Status = STATUS_NOT_FOUND;
-        goto Cleanup;
     }
-    else if (OutputBufferLength < sizeof(ULONG))
+    else if (OutputBufferLength < Attribute->ValueLength)
     {
-        /* Both ClientProcessId and ClientSessionId are as long as a ULONG.
-         * Other attributes may be different but we don't support anything else. */
         Status = STATUS_BUFFER_TOO_SMALL;
-        goto Cleanup;
-    }
-
-    if (strncmp(SystemBuffer, "ClientProcessId", InputBufferLength) == 0)
-    {
-        *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)PsGetProcessId(Ccb->Process);
-        Irp->IoStatus.Information = sizeof(ULONG);
-    }
-    else if (strncmp(SystemBuffer, "ClientSessionId", InputBufferLength) == 0)
-    {
-        *(PULONG)SystemBuffer = (ULONG)(ULONG_PTR)PsGetProcessSessionId(Ccb->Process);
-        Irp->IoStatus.Information = sizeof(ULONG);
     }
     else
     {
-        Status = STATUS_NOT_FOUND;
+        RtlCopyMemory(SystemBuffer,
+                      &Attribute->Data[Attribute->NameLength + 1],
+                      Attribute->ValueLength);
+        Irp->IoStatus.Information = Attribute->ValueLength;
     }
 
 Cleanup:
     ExReleaseResourceLite(&Ccb->NonPagedCcb->Lock);
     return Status;
+}
+
+NTSTATUS
+NTAPI
+NpSetConnectionAttribute(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PIO_STACK_LOCATION IoStackLocation;
+    NODE_TYPE_CODE NodeTypeCode;
+    PNP_CCB Ccb;
+    PCHAR SystemBuffer;
+    ULONG InputBufferLength, NameLength, ValueLength;
+    PNP_ATTRIBUTE Attribute, NewAttribute = NULL;
+    PAGED_CODE();
+
+    IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
+
+    NodeTypeCode = NpDecodeFileObject(IoStackLocation->FileObject, 0, &Ccb, 0);
+    if (NodeTypeCode != NPFS_NTC_CCB)
+    {
+        return STATUS_PIPE_DISCONNECTED;
+    }
+
+    SystemBuffer = Irp->AssociatedIrp.SystemBuffer;
+    InputBufferLength = IoStackLocation->Parameters.FileSystemControl.InputBufferLength;
+    if (InputBufferLength == 0 || SystemBuffer == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* A non-empty NUL-terminated name, then the value; an empty value deletes */
+    for (NameLength = 0; NameLength < InputBufferLength; NameLength++)
+    {
+        if (SystemBuffer[NameLength] == ANSI_NULL) break;
+    }
+    if (NameLength == 0 || NameLength == InputBufferLength)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (NpIsClientAttribute(SystemBuffer, NameLength))
+    {
+        return STATUS_ACCESS_DENIED;
+    }
+    ValueLength = InputBufferLength - NameLength - 1;
+
+    if (ValueLength != 0)
+    {
+        NewAttribute = ExAllocatePoolWithQuotaTag(PagedPool | POOL_QUOTA_FAIL_INSTEAD_OF_RAISE,
+                                                  FIELD_OFFSET(NP_ATTRIBUTE, Data) + InputBufferLength,
+                                                  NPFS_ATTRIBUTE_TAG);
+        if (NewAttribute == NULL)
+        {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        NewAttribute->NameLength = NameLength;
+        NewAttribute->ValueLength = ValueLength;
+        RtlCopyMemory(NewAttribute->Data, SystemBuffer, InputBufferLength);
+    }
+
+    ExAcquireResourceExclusiveLite(&Ccb->NonPagedCcb->Lock, TRUE);
+
+    Attribute = NpFindConnectionAttribute(Ccb, SystemBuffer, NameLength);
+    if (Attribute != NULL)
+    {
+        RemoveEntryList(&Attribute->AttributeEntry);
+    }
+    if (NewAttribute != NULL)
+    {
+        InsertTailList(&Ccb->ConnectionAttributes, &NewAttribute->AttributeEntry);
+    }
+
+    ExReleaseResourceLite(&Ccb->NonPagedCcb->Lock);
+
+    if (Attribute != NULL)
+    {
+        ExFreePoolWithTag(Attribute, NPFS_ATTRIBUTE_TAG);
+    }
+
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -938,6 +1069,14 @@ NpCommonFileSystemControl(IN PDEVICE_OBJECT DeviceObject,
                 Status = STATUS_INVALID_PARAMETER;
             else
                 Status = NpGetConnectionAttribute(DeviceObject, Irp);
+            break;
+
+        case FSCTL_PIPE_SET_CONNECTION_ATTRIBUTE:
+            NpAcquireSharedVcb();
+            if (FileType == NPFS_NTC_VCB || FileType == NPFS_NTC_ROOT_DCB)
+                Status = STATUS_INVALID_PARAMETER;
+            else
+                Status = NpSetConnectionAttribute(DeviceObject, Irp);
             break;
 
         default:
