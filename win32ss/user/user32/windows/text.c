@@ -117,7 +117,8 @@ CharPrevW(LPCWSTR start, LPCWSTR x)
     {
         x--;
 #if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
-        while (x > start && IsNonSpacingMark(*x))
+        /* Like Windows, look at the character before checking the start */
+        while (IsNonSpacingMark(*x) && x > start)
             x--;
 #endif
     }
