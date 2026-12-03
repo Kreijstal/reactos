@@ -16,6 +16,7 @@ list(APPEND SOURCE
     network/ip.c
     network/loopback.c
     network/neighbor.c
+    network/pathmtu.c
     network/ports.c
     network/receive.c
     network/router.c

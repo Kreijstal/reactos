@@ -1162,6 +1162,9 @@ tcp_connect(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port,
 #if TCP_CALCULATE_EFF_SEND_MSS
   pcb->mss = tcp_eff_send_mss_netif(pcb->mss, netif, &pcb->remote_ip);
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
+#ifdef __REACTOS__
+  TCP_SET_PATH_MSS(pcb);
+#endif
   pcb->cwnd = 1;
 #if LWIP_CALLBACK_API
   pcb->connected = connected;
