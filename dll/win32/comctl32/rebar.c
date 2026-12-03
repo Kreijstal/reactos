@@ -2301,6 +2301,11 @@ REBAR_GetBandInfoT(const REBAR_INFO *infoPtr, UINT uIndex, LPREBARBANDINFOW lprb
     if (lprbbi->fMask & RBBIM_COLORS) {
 	lprbbi->clrFore = lpBand->clrFore;
 	lprbbi->clrBack = lpBand->clrBack;
+#ifdef __REACTOS__
+	/* The band follows the system colors, but reports the current ones */
+	if (lprbbi->clrFore == CLR_DEFAULT)
+	    lprbbi->clrFore = infoPtr->clrBtnText;
+#endif
 	if (lprbbi->clrBack == CLR_DEFAULT)
 	    lprbbi->clrBack = infoPtr->clrBtnFace;
     }
