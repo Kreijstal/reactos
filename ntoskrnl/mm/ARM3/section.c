@@ -595,11 +595,10 @@ MiLocateSubsection(IN PMMVAD Vad,
     return Subsection;
 }
 
-/* Size of the paged pool block of a pagefile-backed segment, which holds
- * all of its prototype PTEs */
+/* Size of the prototype PTEs of a pagefile-backed segment, with its header */
 static
 SIZE_T
-MiPagingFileSegmentSize(
+MiPagingFileSegmentPtesSize(
     _In_ PFN_COUNT PteCount)
 {
     return sizeof(SEGMENT) + sizeof(MMPTE) * (PteCount - 1);
@@ -609,23 +608,180 @@ MiPagingFileSegmentSize(
  * section when it creates it (8.1: 79 pages for 2 TB, which has 4 GB of them);
  * it builds them only when a view maps them. CoreCLR creates a 2 TB one for its
  * W^X double mapping on any machine. ReactOS builds them all up front, so it
- * leaves them uncharged: charging them would turn such a section down on any
- * machine with less than 4 GB of commit. A committed section charges them like
- * Windows does. */
+ * leaves them uncharged and charges them when a view maps them, the way Windows
+ * does (MiChargeSegmentForView): charging them all at creation would turn such a
+ * section down on any machine with less than 4 GB of commit. A committed section
+ * charges them at creation, like Windows does. */
 static
 BOOLEAN
 MiIsSegmentUncharged(
-    _In_ SIZE_T SegmentSize,
+    _In_ PFN_COUNT PteCount,
     _In_ ULONG Committed)
 {
-    return !Committed && (SegmentSize > PAGE_SIZE);
+    return !Committed && (MiPagingFileSegmentPtesSize(PteCount) > PAGE_SIZE);
+}
+
+/*
+ * Windows 8.1 builds the prototype PTEs of a reserved section in chunks that
+ * describe 512 MB of the section each (256 pages of them), when a view first
+ * maps a part of the chunk, and charges them then: a 1 MB view of a 1 GB
+ * section charges 256 pages, a later view 600 MB in another 256, one in the
+ * first 512 MB again nothing. A chunk stays charged until the section goes
+ * away. ReactOS allocates all of them with the segment, uncharged, and keeps
+ * one bit per chunk after the prototype PTEs to remember which chunks a view
+ * has charged.
+ */
+#define MI_PROTOTYPE_PTE_CHUNK_PTES ((512 * _1MB) >> PAGE_SHIFT)
+
+static
+ULONG
+MiSegmentChunkCount(
+    _In_ PFN_COUNT PteCount)
+{
+    return (PteCount + MI_PROTOTYPE_PTE_CHUNK_PTES - 1) / MI_PROTOTYPE_PTE_CHUNK_PTES;
+}
+
+/* Pages of paged pool the prototype PTEs of a chunk take */
+static
+PFN_COUNT
+MiSegmentChunkPages(
+    _In_ PFN_COUNT PteCount,
+    _In_ ULONG Chunk)
+{
+    PFN_COUNT Ptes = min(PteCount - Chunk * MI_PROTOTYPE_PTE_CHUNK_PTES,
+                         MI_PROTOTYPE_PTE_CHUNK_PTES);
+
+    return (PFN_COUNT)BYTES_TO_PAGES(Ptes * sizeof(MMPTE));
+}
+
+/* Size of the paged pool block of a pagefile-backed segment, which holds
+ * all of its prototype PTEs, and for an uncharged one the chunk bitmap */
+static
+SIZE_T
+MiPagingFileSegmentSize(
+    _In_ PFN_COUNT PteCount,
+    _In_ ULONG Committed)
+{
+    SIZE_T Size = MiPagingFileSegmentPtesSize(PteCount);
+
+    if (MiIsSegmentUncharged(PteCount, Committed))
+        Size += ALIGN_UP_BY(MiSegmentChunkCount(PteCount), 32) / 8;
+    return Size;
+}
+
+static
+VOID
+MiInitializeSegmentChunkBitmap(
+    _In_ PSEGMENT Segment,
+    _Out_ PRTL_BITMAP Bitmap)
+{
+    RtlInitializeBitMap(Bitmap,
+                        (PULONG)&Segment->ThePtes[Segment->TotalNumberOfPtes],
+                        MiSegmentChunkCount(Segment->TotalNumberOfPtes));
+}
+
+/*
+ * Charges the prototype PTEs of an uncharged (reserved) segment that a view of
+ * PteCount pages at PteOffset maps, for every chunk of them no view has
+ * charged yet. Fails the mapping with STATUS_COMMITMENT_LIMIT if the commit
+ * limit cannot cover them, as Windows does.
+ */
+static
+NTSTATUS
+MiChargeSegmentForView(
+    _In_ PCONTROL_AREA ControlArea,
+    _In_ ULONGLONG PteOffset,
+    _In_ ULONGLONG PteCount)
+{
+    PSEGMENT Segment = ControlArea->Segment;
+    RTL_BITMAP Bitmap;
+    ULONG Chunk, LastChunk;
+    PFN_COUNT Pages;
+    BOOLEAN Charged;
+    PAGED_CODE();
+
+    /* Only pagefile-backed segments come from MiCreatePagingFileMap */
+    ASSERT(ControlArea->FilePointer == NULL);
+    ASSERT(ControlArea->u.Flags.PhysicalMemory == 0);
+    if (!MiIsSegmentUncharged(Segment->TotalNumberOfPtes, ControlArea->u.Flags.Commit))
+        return STATUS_SUCCESS;
+
+    /* The view ends in the last page of the section at the most */
+    ASSERT(PteCount != 0);
+    ASSERT(PteOffset < Segment->TotalNumberOfPtes);
+    PteCount = min(PteCount, Segment->TotalNumberOfPtes - PteOffset);
+    MiInitializeSegmentChunkBitmap(Segment, &Bitmap);
+
+    LastChunk = (ULONG)((PteOffset + PteCount - 1) / MI_PROTOTYPE_PTE_CHUNK_PTES);
+    for (Chunk = (ULONG)(PteOffset / MI_PROTOTYPE_PTE_CHUNK_PTES); Chunk <= LastChunk; Chunk++)
+    {
+        /* Charge first, without the lock: the commit limit may have to grow */
+        KeAcquireGuardedMutex(&MmSectionCommitMutex);
+        Charged = RtlCheckBit(&Bitmap, Chunk);
+        KeReleaseGuardedMutex(&MmSectionCommitMutex);
+        if (Charged)
+            continue;
+
+        Pages = MiSegmentChunkPages(Segment->TotalNumberOfPtes, Chunk);
+        if (!MiChargeCommitment(Pages, FALSE))
+        {
+            DPRINT1("Prototype PTEs of %lu pages for a view exceed the commit limit\n", Pages);
+            return STATUS_COMMITMENT_LIMIT;
+        }
+
+        KeAcquireGuardedMutex(&MmSectionCommitMutex);
+        Charged = RtlCheckBit(&Bitmap, Chunk);
+        if (!Charged)
+        {
+            RtlSetBit(&Bitmap, Chunk);
+            InterlockedExchangeAddSizeT(&MmPagedPoolCommit, Pages);
+        }
+        KeReleaseGuardedMutex(&MmSectionCommitMutex);
+
+        /* Another view charged it meanwhile */
+        if (Charged)
+            MiReleaseCommitment(Pages);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/* Frees the paged pool block of a pagefile-backed segment. An uncharged one
+ * gives back what views charged for it: freeing it releases nothing itself. */
+static
+VOID
+MiFreeSegmentPrototypePtes(
+    _In_ PSEGMENT Segment,
+    _In_ ULONG Committed)
+{
+    RTL_BITMAP Bitmap;
+    PFN_COUNT Charged = 0;
+    ULONG Chunk;
+
+    if (MiIsSegmentUncharged(Segment->TotalNumberOfPtes, Committed))
+    {
+        MiInitializeSegmentChunkBitmap(Segment, &Bitmap);
+        for (Chunk = 0; Chunk < Bitmap.SizeOfBitMap; Chunk++)
+        {
+            if (RtlCheckBit(&Bitmap, Chunk))
+                Charged += MiSegmentChunkPages(Segment->TotalNumberOfPtes, Chunk);
+        }
+    }
+
+    ExFreePoolWithTag(Segment, 'tSmM');
+
+    if (Charged)
+    {
+        InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)Charged);
+        MiReleaseCommitment(Charged);
+    }
 }
 
 static
 VOID
 MiSegmentDelete(IN PSEGMENT Segment)
 {
-    SIZE_T SegmentSize;
+    ULONG Committed;
     PCONTROL_AREA ControlArea;
     SEGMENT_FLAGS SegmentFlags;
     PSUBSECTION Subsection;
@@ -756,11 +912,9 @@ MiSegmentDelete(IN PSEGMENT Segment)
     }
 
     /* Free the structures */
-    SegmentSize = MiPagingFileSegmentSize(Segment->TotalNumberOfPtes);
-    if (MiIsSegmentUncharged(SegmentSize, ControlArea->u.Flags.Commit))
-        MiChargeUnchargedPagedPool(SegmentSize);
+    Committed = ControlArea->u.Flags.Commit;
     ExFreePool(ControlArea);
-    ExFreePool(Segment);
+    MiFreeSegmentPrototypePtes(Segment, Committed);
 }
 
 static
@@ -1149,6 +1303,17 @@ MiMapViewInSystemSpace(
         return STATUS_INVALID_VIEW_SIZE;
     }
 
+    /* Charge the prototype PTEs of a reserved section the view maps */
+    Status = MiChargeSegmentForView(ControlArea,
+                                    (ULONGLONG)SectionOffset->QuadPart >> PAGE_SHIFT,
+                                    (((ULONGLONG)SectionOffset->QuadPart + *ViewSize - 1) >> PAGE_SHIFT) -
+                                    ((ULONGLONG)SectionOffset->QuadPart >> PAGE_SHIFT) + 1);
+    if (!NT_SUCCESS(Status))
+    {
+        MiDereferenceControlArea(ControlArea);
+        return Status;
+    }
+
     /* Get the number of 64K buckets required for this mapping */
     Buckets = (ULONG)(*ViewSize / MI_SYSTEM_VIEW_BUCKET_SIZE);
     if (*ViewSize & (MI_SYSTEM_VIEW_BUCKET_SIZE - 1)) Buckets++;
@@ -1326,6 +1491,14 @@ MiMapViewOfDataSection(
     /* Calculate how many pages the region spans */
     ViewSizeInPages = BYTES_TO_PAGES(*ViewSize);
 
+    /* Charge the prototype PTEs of a reserved section the view maps */
+    Status = MiChargeSegmentForView(ControlArea, PteOffset, ViewSizeInPages);
+    if (!NT_SUCCESS(Status))
+    {
+        MiDereferenceControlArea(ControlArea);
+        return Status;
+    }
+
     /* A VAD can now be allocated. Do so and zero it out */
     /* FIXME: we are allocating a LONG VAD for ReactOS compatibility only */
     ASSERT((AllocationType & MEM_RESERVE) == 0); /* ARM3 does not support this */
@@ -1498,6 +1671,7 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
     ULONGLONG SizeLimit;
     PFN_COUNT PteCount;
     SIZE_T SegmentSize;
+    BOOLEAN Uncharged;
     PMMPTE PointerPte, LastPte;
     MMPTE TempPte;
     PCONTROL_AREA ControlArea;
@@ -1539,8 +1713,9 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
     }
 
     /* The segment contains all the Prototype PTEs, allocate it in paged pool */
-    SegmentSize = MiPagingFileSegmentSize(PteCount);
-    NewSegment = ExAllocatePoolWithTag(MiIsSegmentUncharged(SegmentSize, AllocationAttributes & SEC_COMMIT) ?
+    Uncharged = MiIsSegmentUncharged(PteCount, AllocationAttributes & SEC_COMMIT);
+    SegmentSize = MiPagingFileSegmentSize(PteCount, AllocationAttributes & SEC_COMMIT);
+    NewSegment = ExAllocatePoolWithTag(Uncharged ?
                                        (POOL_TYPE)(PagedPool | MI_POOL_UNCHARGED) : PagedPool,
                                        SegmentSize,
                                        'tSmM');
@@ -1557,8 +1732,6 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
                                         'tCmM');
     if (!ControlArea)
     {
-        if (MiIsSegmentUncharged(SegmentSize, AllocationAttributes & SEC_COMMIT))
-            MiChargeUnchargedPagedPool(SegmentSize);
         ExFreePoolWithTag(NewSegment, 'tSmM');
         if (AllocationAttributes & SEC_COMMIT) MiReleaseCommitment(PteCount);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -1595,6 +1768,11 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
     NewSegment->SizeOfSegment = ((ULONGLONG)PteCount) * PAGE_SIZE;
     NewSegment->TotalNumberOfPtes = PteCount;
     NewSegment->NonExtendedPtes = PteCount;
+
+    /* An uncharged segment spans whole paged pool pages that are still
+     * demand-zero (see below): its chunk bitmap after the prototype PTEs
+     * already reads clear, no view has charged any chunk yet. */
+    ASSERT(!Uncharged || (BYTE_OFFSET(NewSegment) == 0));
 
     /* The subsection's base address is the first Prototype PTE in the segment */
     Subsection->SubsectionBase = PointerPte;

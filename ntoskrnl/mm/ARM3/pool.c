@@ -23,6 +23,9 @@ PVOID MmNonPagedPoolEnd0;
 PFN_NUMBER MiStartOfInitialPoolFrame, MiEndOfInitialPoolFrame;
 KGUARDED_MUTEX MmPagedPoolMutex;
 MM_PAGED_POOL_INFO MmPagedPoolInfo;
+/* One bit per page of paged pool, set on the first page of each
+ * MI_POOL_UNCHARGED allocation. Protected by MmPagedPoolMutex. */
+PRTL_BITMAP MiUnchargedPagedPoolBitmap;
 SIZE_T MmAllocatedNonPagedPool;
 SIZE_T MmTotalNonPagedPoolQuota;
 SIZE_T MmTotalPagedPoolQuota;
@@ -665,6 +668,9 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
         EndAllocation = i + SizeInPages - 1;
         RtlSetBit(MmPagedPoolInfo.EndOfPagedPoolBitmap, EndAllocation);
 
+        /* And whether freeing it gives back a charge */
+        if (!Charged) RtlSetBit(MiUnchargedPagedPoolBitmap, i);
+
         //
         // Now we can release the lock (it mainly protects the bitmap)
         //
@@ -946,20 +952,6 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
     return MiPteToAddress(StartPte);
 }
 
-/* Charges an MI_POOL_UNCHARGED allocation right before it is freed, as
- * MiFreePoolPages releases the charge of every paged pool allocation */
-VOID
-NTAPI
-MiChargeUnchargedPagedPool(
-    _In_ SIZE_T SizeInBytes)
-{
-    PFN_COUNT SizeInPages = (PFN_COUNT)BYTES_TO_PAGES(SizeInBytes);
-
-    ASSERT(SizeInPages > 1);
-    MiChargeCommitment(SizeInPages, TRUE);
-    InterlockedExchangeAddSizeT(&MmPagedPoolCommit, SizeInPages);
-}
-
 ULONG
 NTAPI
 MiFreePoolPages(IN PVOID StartingVa)
@@ -971,6 +963,7 @@ MiFreePoolPages(IN PVOID StartingVa)
     PMMFREE_POOL_ENTRY FreeEntry, NextEntry, LastEntry;
     ULONG i, End;
     ULONG_PTR Offset;
+    BOOLEAN Charged;
 
     //
     // Handle paged pool
@@ -1018,6 +1011,8 @@ MiFreePoolPages(IN PVOID StartingVa)
         //
         RtlClearBit(MmPagedPoolInfo.EndOfPagedPoolBitmap, End);
         RtlClearBits(MmPagedPoolInfo.PagedPoolAllocationMap, i, NumberOfPages);
+        Charged = !RtlTestBit(MiUnchargedPagedPoolBitmap, i);
+        RtlClearBit(MiUnchargedPagedPoolBitmap, i);
 
         //
         // Update the hint if we need to
@@ -1029,9 +1024,13 @@ MiFreePoolPages(IN PVOID StartingVa)
         //
         KeReleaseGuardedMutex(&MmPagedPoolMutex);
 
-        /* And the commitment the allocation was charged */
-        InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)NumberOfPages);
-        MiReleaseCommitment(NumberOfPages);
+        /* And the commitment the allocation was charged, unless its owner
+         * accounted for it (MI_POOL_UNCHARGED) */
+        if (Charged)
+        {
+            InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)NumberOfPages);
+            MiReleaseCommitment(NumberOfPages);
+        }
 
         //
         // And finally return the number of pages freed
