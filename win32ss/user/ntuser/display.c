@@ -603,7 +603,7 @@ NtUserEnumDisplaySettings(
     WCHAR awcDevice[CCHDEVICENAME];
     NTSTATUS Status;
     ULONG cbSize, cbExtra;
-    DEVMODEW dmReg, *pdm;
+    DEVMODEW dmReg, dmOut, *pdm;
 
     TRACE("Enter NtUserEnumDisplaySettings(%wZ, %lu, %p, 0x%lx)\n",
           pustrDevice, iModeNum, lpDevMode, dwFlags);
@@ -678,6 +678,42 @@ NtUserEnumDisplaySettings(
         Status = UserEnumDisplaySettings(pustrDevice, iModeNum, &pdm, dwFlags);
     }
 
+    if (NT_SUCCESS(Status))
+    {
+        /* Every display mode has an orientation; the current one also
+         * has the position of its monitor on the desktop */
+        RtlZeroMemory(&dmOut, sizeof(dmOut));
+        RtlCopyMemory(&dmOut, pdm, min(pdm->dmSize, sizeof(dmOut)));
+        if (!(dmOut.dmFields & DM_DISPLAYORIENTATION))
+        {
+            dmOut.dmFields |= DM_DISPLAYORIENTATION;
+            dmOut.dmDisplayOrientation = DMDO_DEFAULT;
+        }
+        if (iModeNum == ENUM_CURRENT_SETTINGS)
+        {
+            PPDEVOBJ ppdev = EngpGetPDEV(pustrDevice);
+
+            if (ppdev)
+            {
+                PMONITOR pMonitor;
+
+                /* The monitor is attached to the global PDEV of the
+                 * devices it shows */
+                if (UserGetMonitorOrigin((HDEV)ppdev, &dmOut.dmPosition))
+                {
+                    dmOut.dmFields |= DM_POSITION;
+                }
+                else if ((pMonitor = UserGetPrimaryMonitor()))
+                {
+                    dmOut.dmPosition.x = pMonitor->rcMonitor.left;
+                    dmOut.dmPosition.y = pMonitor->rcMonitor.top;
+                    dmOut.dmFields |= DM_POSITION;
+                }
+                PDEVOBJ_vRelease(ppdev);
+            }
+        }
+    }
+
     /* Release lock */
     UserLeave();
 
@@ -688,7 +724,7 @@ NtUserEnumDisplaySettings(
         _SEH2_TRY
         {
             /* Output what we got */
-            RtlCopyMemory(lpDevMode, pdm, min(cbSize, pdm->dmSize));
+            RtlCopyMemory(lpDevMode, &dmOut, min(cbSize, pdm->dmSize));
 
             /* Output private/extra driver data */
             if (cbExtra > 0 && pdm->dmDriverExtra > 0)
