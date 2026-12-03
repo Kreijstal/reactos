@@ -284,6 +284,11 @@ RtlImageDirectoryEntryToData(
         BaseAddress = (PVOID)((ULONG_PTR)BaseAddress & ~1);
         MappedAsImage = FALSE;
     }
+    /* Magic flag for images mapped as a resource (LOAD_LIBRARY_AS_IMAGE_RESOURCE) */
+    else if ((ULONG_PTR)BaseAddress & 2)
+    {
+        BaseAddress = (PVOID)((ULONG_PTR)BaseAddress & ~2);
+    }
 
     NtHeader = RtlImageNtHeader(BaseAddress);
     if (NtHeader == NULL)
