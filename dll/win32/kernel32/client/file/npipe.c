@@ -190,9 +190,10 @@ CreatePipe(PHANDLE hReadPipe,
         return FALSE;
     }
 
-    /* Now try opening it for write access */
+    /* Now try opening it for write access. Like Windows, the write end can
+       also read the attributes, which GetNamedPipeInfo needs */
     Status = NtOpenFile(&WritePipeHandle,
-                        FILE_GENERIC_WRITE,
+                        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES,
                         &ObjectAttributes,
                         &StatusBlock,
                         FILE_SHARE_READ,
