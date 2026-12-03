@@ -612,6 +612,67 @@ LdrpInitSecurityCookie(PLDR_DATA_TABLE_ENTRY LdrEntry)
     return Cookie;
 }
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+/* Gives the current thread its FLS data, as Windows does before the
+   DLL_THREAD_ATTACH notifications */
+static
+VOID
+LdrpAllocateThreadFls(VOID)
+{
+    PPEB Peb = NtCurrentPeb();
+    PTEB Teb = NtCurrentTeb();
+    PRTL_FLS_DATA pFlsData;
+
+    if (Teb->FlsData)
+        return;
+
+    pFlsData = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*pFlsData));
+    if (!pFlsData)
+        return;
+
+    RtlAcquirePebLock();
+    InsertTailList(&Peb->FlsListHead, &pFlsData->ListEntry);
+    RtlReleasePebLock();
+
+    Teb->FlsData = pFlsData;
+}
+#endif
+
+/* Runs the FLS callbacks of the current thread and clears its values. The
+   FLS data stays allocated, so FlsGetValue still works in the DLL detach
+   notifications, but it leaves the list so FlsFree no longer visits it. */
+static
+VOID
+LdrpRundownThreadFls(VOID)
+{
+    PPEB Peb = NtCurrentPeb();
+    PRTL_FLS_DATA pFlsData = NtCurrentTeb()->FlsData;
+    PFLS_CALLBACK_FUNCTION lpCallback;
+    ULONG n, FlsHighIndex;
+    PVOID Data;
+
+    if (!pFlsData || IsListEmpty(&pFlsData->ListEntry))
+        return;
+
+    RtlAcquirePebLock();
+    FlsHighIndex = Peb->FlsHighIndex;
+    RemoveEntryList(&pFlsData->ListEntry);
+    InitializeListHead(&pFlsData->ListEntry);
+    RtlReleasePebLock();
+
+    for (n = 1; n <= FlsHighIndex; ++n)
+    {
+        Data = pFlsData->Data[n];
+        if (!Data)
+            continue;
+
+        pFlsData->Data[n] = NULL;
+        lpCallback = FLS_GET_CALLBACK(Peb, n);
+        if (lpCallback)
+            lpCallback(Data);
+    }
+}
+
 VOID
 NTAPI
 LdrpInitializeThread(IN PCONTEXT Context)
@@ -659,6 +720,11 @@ LdrpInitializeThread(IN PCONTEXT Context)
         LdrpWow64LdrpInitialize(Context);
         goto Exit;
     }
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    /* Allocate FLS */
+    LdrpAllocateThreadFls();
 #endif
 
     /* Make sure we are not shutting down */
@@ -1126,6 +1192,9 @@ LdrShutdownProcess(VOID)
         DPRINT1("\n");
     }
 
+    /* Run the FLS callbacks of this thread before the DLLs are told */
+    LdrpRundownThreadFls();
+
     /* Set the shutdown variables */
     LdrpShutdownThreadId = NtCurrentTeb()->RealClientId.UniqueThread;
     LdrpShutdownInProgress = TRUE;
@@ -1271,6 +1340,9 @@ LdrShutdownThread(VOID)
     }
 #endif
 
+    /* Run the FLS callbacks before the DLLs are told */
+    LdrpRundownThreadFls();
+
     /* Get the Ldr Lock */
     RtlEnterCriticalSection(&LdrpLoaderLock);
 
@@ -1383,31 +1455,11 @@ LdrShutdownThread(VOID)
         RtlFreeHeap(RtlGetProcessHeap(), 0, Teb->TlsExpansionSlots);
     }
 
-    /* Check for FLS Data */
+    /* Free the FLS data, whose callbacks already ran */
     if (Teb->FlsData)
     {
-        /* Mimic BaseRundownFls */
-        ULONG n, FlsHighIndex;
-        PRTL_FLS_DATA pFlsData;
-        PFLS_CALLBACK_FUNCTION lpCallback;
-
-        pFlsData = Teb->FlsData;
-
-        RtlAcquirePebLock();
-        FlsHighIndex = NtCurrentPeb()->FlsHighIndex;
-        RemoveEntryList(&pFlsData->ListEntry);
-        RtlReleasePebLock();
-
-        for (n = 1; n <= FlsHighIndex; ++n)
-        {
-            lpCallback = FLS_GET_CALLBACK(NtCurrentPeb(), n);
-            if (lpCallback && pFlsData->Data[n])
-            {
-                lpCallback(pFlsData->Data[n]);
-            }
-        }
-
-        RtlFreeHeap(RtlGetProcessHeap(), 0, pFlsData);
+        LdrpRundownThreadFls();
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Teb->FlsData);
         Teb->FlsData = NULL;
     }
 
