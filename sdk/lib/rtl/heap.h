@@ -337,6 +337,35 @@ RtlpHeapIsLFHEntry(PHEAP_ENTRY HeapEntry)
     return HeapEntry->SegmentOffset == RTL_LFH_ENTRY_MARKER;
 }
 
+/* A busy LFH block keeps the bytes of its block that the caller did not ask
+   for in SmallTagIndex (high byte) and UnusedBytes (low byte), so that
+   RtlSizeHeap returns the size that was asked for, like for back-end blocks. */
+FORCEINLINE
+SIZE_T
+RtlpLowFragHeapEntryCapacity(PHEAP_ENTRY HeapEntry)
+{
+    return ((SIZE_T)HeapEntry->Size << HEAP_ENTRY_SHIFT) - sizeof(HEAP_ENTRY);
+}
+
+FORCEINLINE
+VOID
+RtlpLowFragHeapSetEntrySize(PHEAP_ENTRY HeapEntry, SIZE_T Size)
+{
+    SIZE_T Slack = RtlpLowFragHeapEntryCapacity(HeapEntry) - Size;
+
+    HeapEntry->SmallTagIndex = (UCHAR)(Slack >> 8);
+    HeapEntry->UnusedBytes = (UCHAR)Slack;
+}
+
+FORCEINLINE
+SIZE_T
+RtlpLowFragHeapGetEntrySize(PHEAP_ENTRY HeapEntry)
+{
+    SIZE_T Slack = ((SIZE_T)HeapEntry->SmallTagIndex << 8) | HeapEntry->UnusedBytes;
+
+    return RtlpLowFragHeapEntryCapacity(HeapEntry) - Slack;
+}
+
 typedef struct _HEAP_VIRTUAL_ALLOC_ENTRY
 {
     LIST_ENTRY Entry;
