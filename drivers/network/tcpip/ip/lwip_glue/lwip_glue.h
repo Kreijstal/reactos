@@ -129,6 +129,10 @@ void        LibTCPSetKeepAlive(PTCP_PCB pcb, BOOLEAN Set);
 void        LibTcpSetKeepAliveValues(PTCP_PCB pcb, u32_t KeepAliveTime, u32_t KeepAliveInterval);
 void        LibTCPGetSocketStatus(PTCP_PCB pcb, PULONG State);
 
+/* Path MTU discovery */
+VOID        LibTCPFragmentationNeeded(IPv4_RAW_ADDRESS Local, USHORT LocalPort, IPv4_RAW_ADDRESS Remote, USHORT RemotePort, ULONG Seq, ULONG Mtu);
+VOID        LibTCPPathMtuChanged(IPv4_RAW_ADDRESS Remote);
+
 /* IP functions */
 void LibIPInsertPacket(void *ifarg, const void *const data, const u32_t size);
 void LibIPInitialize(void);

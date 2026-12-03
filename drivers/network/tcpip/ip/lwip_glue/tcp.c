@@ -1,7 +1,9 @@
 #include <debug.h>
 #include <lwip/tcpip.h>
+#include <lwip/priv/tcp_priv.h>
 
 #include "lwip_glue.h"
+#include <pathmtu.h>
 
 static const char * const tcp_state_str[] = {
   "CLOSED",
@@ -1352,4 +1354,158 @@ LibTCPGetSocketStatus(
 {
     /* Translate state from enum tcp_state -> MIB_TCP_STATE */
     *State = pcb->state + 1;
+}
+
+/* Path MTU discovery (RFC 1191) */
+
+u16_t
+tcp_path_mss(struct tcp_pcb *pcb)
+{
+    struct netif *netif;
+    u16_t mss = pcb->mss_link;
+    ULONG Mtu;
+
+    if (!IPPathMtuDiscovery)
+    {
+        /* Segments to a destination off the subnets of the interface are
+         * of 536 bytes at most then, as on Windows */
+        netif = ip_route(&pcb->local_ip, &pcb->remote_ip);
+        if (netif && !ip4_addr_net_eq(ip_2_ip4(&pcb->remote_ip), netif_ip4_addr(netif), netif_ip4_netmask(netif)))
+            mss = LWIP_MIN(mss, 536);
+        return mss;
+    }
+
+    Mtu = PathMtuGet(ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip)), MAXULONG);
+    if (Mtu != MAXULONG && Mtu - IP_HLEN - TCP_HLEN < mss)
+        mss = (u16_t)(Mtu - IP_HLEN - TCP_HLEN);
+
+    return mss;
+}
+
+/* The connections to Remote take the path MTU there as it is now: segments
+ * that no longer fit are split and sent again, and a path MTU that aged out
+ * lets them grow again up to what the peer and the interface allow */
+static
+void
+LibTCPApplyPathMtu(IPv4_RAW_ADDRESS Remote)
+{
+    struct tcp_pcb *pcb;
+    u16_t mss;
+
+    for (pcb = tcp_active_pcbs; pcb != NULL; pcb = pcb->next)
+    {
+        if (ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip)) != Remote || pcb->mss_link == 0)
+            continue;
+
+        mss = tcp_path_mss(pcb);
+        if (mss < pcb->mss)
+        {
+            if (pcb->state >= ESTABLISHED)
+                tcp_shrink_mss(pcb, mss);
+            else
+                pcb->mss = mss;
+        }
+        else if (mss > pcb->mss)
+        {
+            pcb->mss = mss;
+        }
+    }
+}
+
+typedef struct _PATH_MTU_MESSAGE
+{
+    IPv4_RAW_ADDRESS Local;
+    IPv4_RAW_ADDRESS Remote;
+    u16_t LocalPort;
+    u16_t RemotePort;
+    u32_t Seq;
+    ULONG Mtu;
+    BOOLEAN Icmp;
+} PATH_MTU_MESSAGE, *PPATH_MTU_MESSAGE;
+
+static
+void
+LibTCPPathMtuCallback(void *arg)
+{
+    PPATH_MTU_MESSAGE Msg = arg;
+    struct tcp_pcb *pcb;
+
+    if (Msg->Icmp)
+    {
+        /* A frag-needed is believed when it is about a segment of a
+         * connection that is in flight (RFC 5927 section 4.1) */
+        for (pcb = tcp_active_pcbs; pcb != NULL; pcb = pcb->next)
+        {
+            if (pcb->local_port == Msg->LocalPort &&
+                pcb->remote_port == Msg->RemotePort &&
+                ip4_addr_get_u32(ip_2_ip4(&pcb->local_ip)) == Msg->Local &&
+                ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip)) == Msg->Remote)
+            {
+                break;
+            }
+        }
+
+        if (pcb == NULL ||
+            !TCP_SEQ_GEQ(Msg->Seq, pcb->lastack) ||
+            !TCP_SEQ_LT(Msg->Seq, pcb->snd_nxt) ||
+            !PathMtuLower(Msg->Remote, Msg->Mtu))
+        {
+            ExFreePoolWithTag(Msg, LWIP_MESSAGE_TAG);
+            return;
+        }
+    }
+
+    LibTCPApplyPathMtu(Msg->Remote);
+
+    ExFreePoolWithTag(Msg, LWIP_MESSAGE_TAG);
+}
+
+static
+void
+LibTCPQueuePathMtu(PPATH_MTU_MESSAGE Msg)
+{
+    PPATH_MTU_MESSAGE Copy;
+
+    Copy = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Copy), LWIP_MESSAGE_TAG);
+    if (!Copy)
+        return;
+
+    *Copy = *Msg;
+    if (tcpip_try_callback(LibTCPPathMtuCallback, Copy) != ERR_OK)
+        ExFreePoolWithTag(Copy, LWIP_MESSAGE_TAG);
+}
+
+/* A router could not forward the segment with sequence number Seq of the
+ * connection from Local:LocalPort to Remote:RemotePort (network order)
+ * without fragmenting it: its next hop takes Mtu bytes */
+VOID
+LibTCPFragmentationNeeded(
+    IPv4_RAW_ADDRESS Local,
+    USHORT LocalPort,
+    IPv4_RAW_ADDRESS Remote,
+    USHORT RemotePort,
+    ULONG Seq,
+    ULONG Mtu)
+{
+    PATH_MTU_MESSAGE Msg;
+
+    Msg.Local = Local;
+    Msg.Remote = Remote;
+    Msg.LocalPort = lwip_ntohs(LocalPort);
+    Msg.RemotePort = lwip_ntohs(RemotePort);
+    Msg.Seq = lwip_ntohl(Seq);
+    Msg.Mtu = Mtu;
+    Msg.Icmp = TRUE;
+    LibTCPQueuePathMtu(&Msg);
+}
+
+/* The path MTU to Remote changed */
+VOID
+LibTCPPathMtuChanged(IPv4_RAW_ADDRESS Remote)
+{
+    PATH_MTU_MESSAGE Msg;
+
+    RtlZeroMemory(&Msg, sizeof(Msg));
+    Msg.Remote = Remote;
+    LibTCPQueuePathMtu(&Msg);
 }

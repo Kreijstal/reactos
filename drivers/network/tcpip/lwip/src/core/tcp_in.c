@@ -714,6 +714,9 @@ tcp_listen_input(struct tcp_pcb_listen *pcb)
 #if TCP_CALCULATE_EFF_SEND_MSS
     npcb->mss = tcp_eff_send_mss(npcb->mss, &npcb->local_ip, &npcb->remote_ip);
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
+#ifdef __REACTOS__
+    TCP_SET_PATH_MSS(npcb);
+#endif
 
     MIB2_STATS_INC(mib2.tcppassiveopens);
 
@@ -885,6 +888,9 @@ tcp_process(struct tcp_pcb *pcb)
 #if TCP_CALCULATE_EFF_SEND_MSS
         pcb->mss = tcp_eff_send_mss(pcb->mss, &pcb->local_ip, &pcb->remote_ip);
 #endif /* TCP_CALCULATE_EFF_SEND_MSS */
+#ifdef __REACTOS__
+        TCP_SET_PATH_MSS(pcb);
+#endif
 
         pcb->cwnd = LWIP_TCP_CALC_INITIAL_CWND(pcb->mss);
         LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_process (SENT): cwnd %"TCPWNDSIZE_F

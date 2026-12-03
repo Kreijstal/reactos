@@ -69,8 +69,9 @@ TCPSendDataCallback(struct netif *netif, struct pbuf *p, const ip4_addr_t *dest)
 
     /* lwIP has no option for the Don't Fragment flag: the pcb the segment
      * is from says it (SOF_DONTFRAG), which the netif's hints are those of
-     * while lwIP outputs it.  IPSendDatagram computes the checksum. */
-    if (netif->hints &&
+     * while lwIP outputs it, unless path MTU discovery is off.
+     * IPSendDatagram computes the checksum. */
+    if (IPPathMtuDiscovery && netif->hints &&
         (CONTAINING_RECORD(netif->hints, struct ip_pcb, netif_hints)->so_options & SOF_DONTFRAG))
     {
         Header = Packet.Header;

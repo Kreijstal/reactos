@@ -50,6 +50,79 @@ NTSTATUS ICMPSendDatagram(
 }
 
 
+/* The plateaus of RFC 1191 section 7, for a router that does not say the MTU
+ * of its next hop */
+static const USHORT PathMtuPlateaus[] = { 32000, 17914, 8166, 4352, 2002, 1492, 1006, 508, 296, 68 };
+
+static
+VOID
+ICMPFragmentationNeeded(
+    PIP_PACKET IPPacket,
+    UINT32 DataSize)
+/*
+ * FUNCTION: A router could not forward a datagram this host sent, as it
+ *           was larger than the MTU of the next hop and had DF (RFC 1191):
+ *           the path MTU to its destination goes down
+ */
+{
+    PICMP_HEADER ICMPHeader = (PICMP_HEADER)IPPacket->Data;
+    PIPv4_HEADER Original = (PIPv4_HEADER)(ICMPHeader + 1);
+    PUSHORT Ports;
+    IP_ADDRESS Source;
+    ULONG HeaderSize, Mtu, i;
+
+    if (!IPPathMtuDiscovery)
+        return;
+
+    /* The IP header and the first 8 bytes of the datagram */
+    if (DataSize < sizeof(ICMP_HEADER) + sizeof(IPv4_HEADER))
+        return;
+    HeaderSize = (Original->VerIHL & 0x0F) * 4;
+    if ((Original->VerIHL >> 4) != 4 || HeaderSize < sizeof(IPv4_HEADER) ||
+        DataSize < sizeof(ICMP_HEADER) + HeaderSize + 8)
+    {
+        return;
+    }
+
+    /* Sent from one of our addresses */
+    Source.Type = IP_ADDRESS_V4;
+    Source.Address.IPv4Address = Original->SrcAddr;
+    if (!AddrLocateInterface(&Source))
+        return;
+
+    /* The MTU of the next hop is the low 16 bits of the second word */
+    Mtu = WN2H(ICMPHeader->Seq);
+    if (Mtu == 0)
+    {
+        /* Then the largest plateau below the length of the datagram */
+        Mtu = 68;
+        for (i = 0; i < RTL_NUMBER_OF(PathMtuPlateaus); i++)
+        {
+            if (PathMtuPlateaus[i] < WN2H(Original->TotalLength))
+            {
+                Mtu = PathMtuPlateaus[i];
+                break;
+            }
+        }
+    }
+
+    TI_DbgPrint(MID_TRACE, ("Fragmentation needed to %lx, next hop MTU %lu\n", Original->DstAddr, Mtu));
+
+    if (Original->Protocol == IPPROTO_TCP)
+    {
+        /* TCP checks the segment is one in flight first */
+        Ports = (PUSHORT)((PCHAR)Original + HeaderSize);
+        LibTCPFragmentationNeeded(Original->SrcAddr, Ports[0],
+                                  Original->DstAddr, Ports[1],
+                                  *(UNALIGNED ULONG *)(Ports + 2), Mtu);
+    }
+    else if (PathMtuLower(Original->DstAddr, Mtu))
+    {
+        /* The connections to there too */
+        LibTCPPathMtuChanged(Original->DstAddr);
+    }
+}
+
 VOID ICMPReceive(
     PIP_INTERFACE Interface,
     PIP_PACKET IPPacket)
@@ -79,6 +152,9 @@ VOID ICMPReceive(
         TI_DbgPrint(DEBUG_ICMP, ("Bad ICMP checksum. Packet discarded\n"));
         return;
     }
+
+    if (ICMPHeader->Type == ICMP_TYPE_DEST_UNREACH && ICMPHeader->Code == ICMP_CODE_DU_FRAG_DF_SET)
+        ICMPFragmentationNeeded(IPPacket, DataSize);
 
     RawIpReceive(Interface, IPPacket);
 
