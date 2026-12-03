@@ -33,6 +33,7 @@ struct key
 {
     enum algid algid;
     BCRYPT_KEY_HANDLE bcrypt_key;
+    BOOL finalized;
 };
 
 struct storage_provider
