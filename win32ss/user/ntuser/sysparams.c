@@ -236,15 +236,13 @@ static
 VOID
 SpiFixupValues(VOID)
 {
+    TEXTMETRICW tmSmCaption;
+
     /* Fixup values */
     gspv.ncm.iCaptionWidth = max(gspv.ncm.iCaptionWidth, 8);
     gspv.ncm.iBorderWidth = max(gspv.ncm.iBorderWidth, 1);
     gspv.ncm.iScrollWidth = max(gspv.ncm.iScrollWidth, 8);
     gspv.ncm.iScrollHeight = max(gspv.ncm.iScrollHeight, 8);
-//    gspv.ncm.iMenuHeight = max(gspv.ncm.iMenuHeight, gspv.tmMenuFont.tmHeight);
-//    gspv.ncm.iMenuHeight = max(gspv.ncm.iMenuHeight,
-//                               2 + gspv.tmMenuFont.tmHeight +
-//                               gspv.tmMenuFont.tmExternalLeading);
     if (gspv.iDblClickTime == 0) gspv.iDblClickTime = 500;
 
     /* The menu and caption metrics come from the fonts themselves */
@@ -260,6 +258,13 @@ SpiFixupValues(VOID)
         gspv.tmCaptionFont.tmExternalLeading = 2;
         gspv.tmCaptionFont.tmAveCharWidth = 6;
     }
+
+    /* The menu and caption bars are at least as high as their text */
+    gspv.ncm.iMenuHeight = max(gspv.ncm.iMenuHeight,
+                               2 + gspv.tmMenuFont.tmHeight + gspv.tmMenuFont.tmExternalLeading);
+    gspv.ncm.iCaptionHeight = max(gspv.ncm.iCaptionHeight, 2 + gspv.tmCaptionFont.tmHeight);
+    if (SpiGetFontMetrics(&gspv.ncm.lfSmCaptionFont, &tmSmCaption, NULL))
+        gspv.ncm.iSmCaptionHeight = max(gspv.ncm.iSmCaptionHeight, 2 + tmSmCaption.tmHeight);
 }
 
 static
