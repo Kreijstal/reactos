@@ -620,6 +620,7 @@ DWORD WINAPI SizeofResource( HINSTANCE hModule, HRSRC hRsrc )
 
 typedef struct
 {
+    void *unknown[6]; /* the file name is where Windows keeps it */
     LPWSTR pFileName;
     BOOL bDeleteExistingResources;
     struct list root;
