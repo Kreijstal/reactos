@@ -165,7 +165,8 @@ NtfsLockUserBuffer(IN PIRP Irp,
 {
     ASSERT(Irp);
 
-    if (Irp->MdlAddress)
+    /* There is nothing to lock for a request without data */
+    if (Irp->MdlAddress || Length == 0)
     {
         return STATUS_SUCCESS;
     }
