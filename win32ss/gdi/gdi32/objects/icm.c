@@ -3,6 +3,10 @@
 #define NDEBUG
 #include <debug.h>
 
+/* ICM mode bits of DC_ATTR::lIcmMode */
+#define DC_ICM_ON          0x00000001
+#define DC_ICM_OUTSIDEDC   0x00000004
+
 
 HCOLORSPACE
 FASTCALL
@@ -170,7 +174,7 @@ GetICMProfileA(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
@@ -180,10 +184,29 @@ GetICMProfileW(
     LPWSTR		filename
 )
 {
-    if (!hdc || !size || !filename) return FALSE;
+    static const WCHAR ColorDir[] = L"\\spool\\drivers\\color\\";
+    static const WCHAR DefaultProfile[] = L"sRGB Color Space Profile.icm";
+    WCHAR FullName[MAX_PATH + _countof(ColorDir) + _countof(DefaultProfile)];
+    DWORD Required;
 
-    UNIMPLEMENTED;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    if (!size || !GdiGetDcAttr(hdc)) return FALSE;
+
+    /* FIXME: Use the profile associated with the device instead of the default one */
+    Required = GetSystemDirectoryW(FullName, MAX_PATH);
+    if (!Required || Required >= MAX_PATH) return FALSE;
+    wcscat(FullName, ColorDir);
+    wcscat(FullName, DefaultProfile);
+    Required = (DWORD)wcslen(FullName) + 1;
+
+    if (filename && *size >= Required)
+    {
+        wcscpy(filename, FullName);
+        *size = Required;
+        return TRUE;
+    }
+
+    SetLastError(ERROR_INSUFFICIENT_BUFFER);
+    *size = Required;
     return FALSE;
 }
 
@@ -309,7 +332,7 @@ UpdateICMRegKeyW(
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 int
 WINAPI
@@ -318,13 +341,36 @@ SetICMMode(
     int	iEnableICM
 )
 {
-    /*FIXME:  Assume that ICM is always off, and cannot be turned on */
-    if (iEnableICM == ICM_OFF) return ICM_OFF;
-    if (iEnableICM == ICM_ON) return 0;
-    if (iEnableICM == ICM_QUERY) return ICM_OFF;
+    PDC_ATTR pdcattr;
 
-    UNIMPLEMENTED;
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+    pdcattr = GdiGetDcAttr(hdc);
+    if (!pdcattr)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+
+    /* FIXME: Only the mode is kept, colors are never matched */
+    switch (iEnableICM)
+    {
+        case ICM_QUERY:
+            if (pdcattr->lIcmMode & DC_ICM_OUTSIDEDC) return ICM_DONE_OUTSIDEDC;
+            return (pdcattr->lIcmMode & DC_ICM_ON) ? ICM_ON : ICM_OFF;
+
+        case ICM_ON:
+            pdcattr->lIcmMode = (pdcattr->lIcmMode & ~DC_ICM_OUTSIDEDC) | DC_ICM_ON;
+            return TRUE;
+
+        case ICM_OFF:
+            pdcattr->lIcmMode &= ~(DC_ICM_ON | DC_ICM_OUTSIDEDC);
+            return TRUE;
+
+        case ICM_DONE_OUTSIDEDC:
+            pdcattr->lIcmMode = (pdcattr->lIcmMode & ~DC_ICM_ON) | DC_ICM_OUTSIDEDC;
+            return TRUE;
+    }
+
+    SetLastError(ERROR_INVALID_PARAMETER);
     return 0;
 }
 
