@@ -435,6 +435,7 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
     PMMPFN Pfn1;
     PVOID BaseVa, BaseVaStart;
     PMMFREE_POOL_ENTRY FreeEntry;
+    BOOLEAN Charged;
 
     //
     // Figure out how big the allocation is in pages
@@ -457,6 +458,10 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
     //
     if ((PoolType & BASE_POOL_TYPE_MASK) == PagedPool)
     {
+        /* An uncharged allocation never comes from or goes to the S-LIST,
+         * whose pages are charged */
+        ASSERT(!(PoolType & MI_POOL_UNCHARGED) || (SizeInPages > 1));
+
         //
         // If only one page is being requested, try to grab it from the S-LIST
         //
@@ -470,13 +475,18 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
          * memory it is charged against the commit limit, whole, when it is
          * allocated: its pages only appear when touched, and the commit limit
          * is what guarantees that RAM or the page file can then hold them.
-         * A page on the S-LIST stays charged, it is still allocated. */
-        if (!MiChargeCommitment(SizeInPages, FALSE))
+         * A page on the S-LIST stays charged, it is still allocated. Mm
+         * accounts itself for the MI_POOL_UNCHARGED allocations. */
+        Charged = !(PoolType & MI_POOL_UNCHARGED);
+        if (Charged)
         {
-            DPRINT1("Paged pool allocation of %lu pages exceeds the commit limit\n", SizeInPages);
-            return NULL;
+            if (!MiChargeCommitment(SizeInPages, FALSE))
+            {
+                DPRINT1("Paged pool allocation of %lu pages exceeds the commit limit\n", SizeInPages);
+                return NULL;
+            }
+            InterlockedExchangeAddSizeT(&MmPagedPoolCommit, SizeInPages);
         }
-        InterlockedExchangeAddSizeT(&MmPagedPoolCommit, SizeInPages);
 
         //
         // Lock the paged pool mutex
@@ -508,8 +518,11 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
                 //
                 DPRINT1("FAILED to allocate %Iu bytes from paged pool\n", SizeInBytes);
                 KeReleaseGuardedMutex(&MmPagedPoolMutex);
-                InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)SizeInPages);
-                MiReleaseCommitment(SizeInPages);
+                if (Charged)
+                {
+                    InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)SizeInPages);
+                    MiReleaseCommitment(SizeInPages);
+                }
                 return NULL;
             }
 
@@ -631,8 +644,11 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
                 //
                 DPRINT1("FAILED to allocate %Iu bytes from paged pool\n", SizeInBytes);
                 KeReleaseGuardedMutex(&MmPagedPoolMutex);
-                InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)SizeInPages);
-                MiReleaseCommitment(SizeInPages);
+                if (Charged)
+                {
+                    InterlockedExchangeAddSizeT(&MmPagedPoolCommit, -(SSIZE_T)SizeInPages);
+                    MiReleaseCommitment(SizeInPages);
+                }
                 return NULL;
             }
         }
@@ -928,6 +944,20 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
     // Return the address
     //
     return MiPteToAddress(StartPte);
+}
+
+/* Charges an MI_POOL_UNCHARGED allocation right before it is freed, as
+ * MiFreePoolPages releases the charge of every paged pool allocation */
+VOID
+NTAPI
+MiChargeUnchargedPagedPool(
+    _In_ SIZE_T SizeInBytes)
+{
+    PFN_COUNT SizeInPages = (PFN_COUNT)BYTES_TO_PAGES(SizeInBytes);
+
+    ASSERT(SizeInPages > 1);
+    MiChargeCommitment(SizeInPages, TRUE);
+    InterlockedExchangeAddSizeT(&MmPagedPoolCommit, SizeInPages);
 }
 
 ULONG
