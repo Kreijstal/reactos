@@ -301,6 +301,20 @@ ConnectConsole(IN PWSTR SessionDir,
                                       ConnectInfo,
                                       &ConnectInfoSize,
                                       InServerProcess);
+    if (Status == STATUS_INVALID_PARAMETER)
+    {
+        /*
+         * CSRSS has no Console Server: its command line does not name the
+         * server DLL that holds it (an image without the Windows GUI
+         * subsystem, like Nano Server).  Run without a console, like a
+         * detached process; the console functions then fail.
+         */
+        DPRINT("No Console Server in CSRSS, running without a console\n");
+        NtCurrentPeb()->ProcessParameters->ConsoleHandle = NULL;
+        ConnectInfo->IsConsoleApp = FALSE;
+        *InServerProcess = FALSE;
+        return TRUE;
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to connect to the Console Server (Status %lx)\n", Status);
