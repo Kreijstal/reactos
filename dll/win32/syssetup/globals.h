@@ -77,6 +77,14 @@ HRESULT
 RunCommandAndWait(
     _In_ PWCHAR Command);
 
+/* answerfile.c */
+VOID
+ProcessUnattendXml(
+    _Inout_ PSETUPDATA pSetupData);
+
+VOID
+FinishUnattendXml(VOID);
+
 /* install */
 
 BOOL
@@ -115,6 +123,13 @@ SetAutoAdminLogon(VOID);
 /* wizard.c */
 VOID
 InstallWizard(VOID);
+
+VOID
+ApplyUnattendDisplaySettings(
+    _In_ DWORD BitsPerPel,
+    _In_ DWORD XResolution,
+    _In_ DWORD YResolution,
+    _In_ DWORD VRefresh);
 
 VOID
 GetSetupInfPath(PWSTR szPath, UINT cchMax);
