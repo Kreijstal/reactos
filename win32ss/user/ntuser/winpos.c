@@ -1943,6 +1943,22 @@ co_WinPosSetWindowPos(
    dump_winpos_flags(flags);
 #endif
 
+   /* Like Windows, making a message-only window (or a descendant of one)
+    * topmost or not topmost does nothing at all, and succeeds */
+   if (!(flags & SWP_NOZORDER) &&
+       (WndInsertAfter == HWND_TOPMOST || WndInsertAfter == HWND_NOTOPMOST ||
+        WndInsertAfter == (HWND)0xffff || WndInsertAfter == (HWND)0xfffe))
+   {
+      PWND pwndMessage = Window->head.rpdesk ? Window->head.rpdesk->spwndMessage : NULL;
+      PWND Parent;
+
+      for (Parent = Window->spwndParent; pwndMessage && Parent; Parent = Parent->spwndParent)
+      {
+         if (Parent == pwndMessage)
+            return TRUE;
+      }
+   }
+
    /* FIXME: Get current active window from active queue. Why? since r2915. */
 
    bPointerInWindow = IntPtInWindow(Window, gpsi->ptCursor.x, gpsi->ptCursor.y);
