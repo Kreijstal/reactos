@@ -1137,13 +1137,17 @@ HDDEDATA WINAPI DdeClientTransaction(LPBYTE pData, DWORD cbData, HCONV hConv, HS
     if (hConv == 0)
     {
 	WARN("Invalid conversation handle NULL\n");
+        WDML_SetAllLastError(DMLERR_INVALIDPARAMETER);
 	return 0;
     }
 
     pConv = WDML_GetConv(hConv, TRUE);
     if (pConv == NULL)
     {
-	/* cannot set error... cannot get back to DDE instance */
+        /* Not a conversation, so no instance to report to:
+         * like Windows, tell every instance of this thread */
+        if (((WDML_CONV*)hConv)->magic != WDML_CONV_MAGIC)
+            WDML_SetAllLastError(DMLERR_INVALIDPARAMETER);
         return 0;
     }
 
