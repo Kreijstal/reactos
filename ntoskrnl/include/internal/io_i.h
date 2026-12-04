@@ -45,6 +45,7 @@ UCHAR IopQueryOperationLength[FileMaximumInformation] =
 #if (NTDDI_VERSION >= NTDDI_VISTA)
     /* Vista+ query classes. */
     [FileHardLinkInformation] = sizeof(FILE_LINKS_INFORMATION),
+    [FileNormalizedNameInformation] = sizeof(FILE_NAME_INFORMATION),
     [FileIoCompletionNotificationInformation] = sizeof(FILE_IO_COMPLETION_NOTIFICATION_INFORMATION),
 #endif
 };

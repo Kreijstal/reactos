@@ -173,6 +173,7 @@ NtfsReplaceFCBPath(
         Fcb->PathNameHash = NtfsComputePathNameHash(Path);
     }
     Fcb->PathName = Path;
+    Fcb->PathGeneration++;
     RtlInitUnicodeString(&Fcb->NotifyName, Path);
     Fcb->ObjectName = wcsrchr(Path, L'\\');
     if (Fcb->ObjectName == NULL)
@@ -846,9 +847,14 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
             BaseName.Length = (Colon - Name->Buffer) * sizeof(WCHAR);
         LongName = GetFileNameFromRecord(Vcb, Record, NTFS_FILE_NAME_WIN32);
         DosName = LongName ? NtfsGetDosNameFromRecord(Vcb, Record, LongName) : NULL;
-        if (DosName && (DosName->DirectoryFileReferenceNumber & NTFS_MFT_MASK) == DirectoryFCB->MFTIndex &&
-            BaseName.Length == DosName->NameLength * sizeof(WCHAR) &&
-            NtfsAttributeNamesEqual(Vcb, BaseName.Buffer, DosName->Name, DosName->NameLength))
+        /* The FCB is named by the long name as it is on the disk, whichever case
+         * the name was given in, and also when it was opened by its DOS name */
+        if ((DosName && (DosName->DirectoryFileReferenceNumber & NTFS_MFT_MASK) == DirectoryFCB->MFTIndex &&
+             BaseName.Length == DosName->NameLength * sizeof(WCHAR) &&
+             NtfsAttributeNamesEqual(Vcb, BaseName.Buffer, DosName->Name, DosName->NameLength)) ||
+            (LongName && (LongName->DirectoryFileReferenceNumber & NTFS_MFT_MASK) == DirectoryFCB->MFTIndex &&
+             BaseName.Length == LongName->NameLength * sizeof(WCHAR) &&
+             NtfsAttributeNamesEqual(Vcb, BaseName.Buffer, LongName->Name, LongName->NameLength)))
         {
             SIZE_T SuffixLength = wcslen(Name->Buffer + BaseName.Length / sizeof(WCHAR));
             PWSTR Component = ExAllocatePoolWithTag(NonPagedPool,
@@ -946,6 +952,99 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
     return STATUS_SUCCESS;
 }
 
+
+/**
+* @name NtfsSetOpenedName
+*
+* Names an open the way Windows does: by the names of the links the open went
+* through, as they are on the disk. That is the long name for a component given by
+* its long name, in whatever case, and the DOS name for one given by its DOS name.
+* Fcb->PathName has the long names; an open that used no DOS name keeps using it,
+* so it follows renames.
+*
+* @param Path
+* The absolute path the open was given, without a stream name.
+*/
+VOID
+NtfsSetOpenedName(
+    _In_ PNTFS_FCB Fcb,
+    _Inout_ PNTFS_CCB Ccb,
+    _In_ PCUNICODE_STRING Path)
+{
+    PCWSTR Long = Fcb->PathName;
+    PCWSTR Given = Path->Buffer;
+    PCWSTR GivenEnd = Path->Buffer + Path->Length / sizeof(WCHAR);
+    BOOLEAN UsedDosName = FALSE;
+    PWCHAR Name, Out;
+
+    ASSERT(Ccb->OpenedName == NULL);
+
+    /* The root and streams have no DOS name in their path */
+    if (Long[0] != L'\\' || Long[1] == UNICODE_NULL || wcschr(Long, L':') != NULL)
+        return;
+
+    Name = ExAllocatePoolWithTag(NonPagedPool, (wcslen(Long) + Path->Length / sizeof(WCHAR) + 1) * sizeof(WCHAR),
+                                 TAG_NTFS);
+    if (Name == NULL)
+        return;
+
+    Out = Name;
+    while (*Long == L'\\')
+    {
+        PCWSTR LongPart = ++Long;
+        PCWSTR GivenPart;
+
+        while (*Long != UNICODE_NULL && *Long != L'\\')
+            Long++;
+
+        while (Given < GivenEnd && *Given == L'\\')
+            Given++;
+        GivenPart = Given;
+        while (Given < GivenEnd && *Given != L'\\')
+            Given++;
+
+        /* Components that don't pair up: keep the FCB's name */
+        if (GivenPart == Given)
+        {
+            ExFreePoolWithTag(Name, TAG_NTFS);
+            return;
+        }
+
+        *Out++ = L'\\';
+        if (Given - GivenPart == Long - LongPart &&
+            NtfsAttributeNamesEqual(Fcb->Vcb, GivenPart, LongPart, (ULONG)(Long - LongPart)))
+        {
+            RtlCopyMemory(Out, LongPart, (Long - LongPart) * sizeof(WCHAR));
+            Out += Long - LongPart;
+        }
+        else if (Given - GivenPart > 12)
+        {
+            /* Not a DOS name either: keep the FCB's name */
+            ExFreePoolWithTag(Name, TAG_NTFS);
+            return;
+        }
+        else
+        {
+            /* Given by its DOS name, which the disk keeps in upper case */
+            while (GivenPart < Given)
+                *Out++ = NtfsUpcaseChar(Fcb->Vcb, *GivenPart++);
+            UsedDosName = TRUE;
+        }
+    }
+    *Out = UNICODE_NULL;
+
+    while (Given < GivenEnd && *Given == L'\\')
+        Given++;
+
+    if (!UsedDosName || Given != GivenEnd)
+    {
+        ExFreePoolWithTag(Name, TAG_NTFS);
+        return;
+    }
+
+    Ccb->OpenedName = Name;
+    Ccb->OpenedNameGeneration = Fcb->PathGeneration;
+}
 
 /**
 * @name NtfsSetLinkCount
