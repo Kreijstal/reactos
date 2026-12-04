@@ -290,6 +290,33 @@ ShutdownHandlerRoutine(DWORD dwCtrlType)
 }
 
 
+/*
+ * Without the Windows GUI subsystem nobody sends us CTRL_SHUTDOWN_EVENT:
+ * Winlogon signals the shutdown event instead (see services/services.h).
+ */
+static DWORD WINAPI
+ScmHeadlessShutdownThread(LPVOID lpParameter)
+{
+    HANDLE hShutdownDoneEvent = (HANDLE)lpParameter;
+    HANDLE hShutdownRequestEvent;
+
+    hShutdownRequestEvent = OpenEventW(SYNCHRONIZE, FALSE, SCM_SHUTDOWN_EVENT);
+    if (hShutdownRequestEvent == NULL)
+    {
+        DPRINT1("SERVICES: Failed to open the shutdown event (Error %lu)\n", GetLastError());
+        return GetLastError();
+    }
+
+    WaitForSingleObject(hShutdownRequestEvent, INFINITE);
+    CloseHandle(hShutdownRequestEvent);
+
+    ShutdownHandlerRoutine(CTRL_SHUTDOWN_EVENT);
+
+    SetEvent(hShutdownDoneEvent);
+    return ERROR_SUCCESS;
+}
+
+
 int WINAPI
 wWinMain(HINSTANCE hInstance,
          HINSTANCE hPrevInstance,
@@ -298,6 +325,9 @@ wWinMain(HINSTANCE hInstance,
 {
     HANDLE hScmStartEvent = NULL;
     HANDLE hScmAutoStartCompleteEvent = NULL;
+    HANDLE hScmShutdownRequestEvent = NULL;
+    HANDLE hScmShutdownDoneEvent = NULL;
+    HANDLE hThread;
     SC_RPC_LOCK Lock = NULL;
     BOOL bCanDeleteNamedPipeCriticalSection = FALSE;
     DWORD dwError;
@@ -401,6 +431,26 @@ wWinMain(HINSTANCE hInstance,
 
     /* Register event handler (used for system shutdown) */
     SetConsoleCtrlHandler(ShutdownHandlerRoutine, TRUE);
+
+    /* Without the USER server, Winlogon tells us about the shutdown */
+    if (!IsWindowsGuiSubsystemPresent())
+    {
+        hScmShutdownRequestEvent = CreateEventW(NULL, TRUE, FALSE, SCM_SHUTDOWN_EVENT);
+        hScmShutdownDoneEvent = CreateEventW(NULL, TRUE, FALSE, SCM_SHUTDOWN_DONE_EVENT);
+        if (hScmShutdownRequestEvent == NULL || hScmShutdownDoneEvent == NULL)
+        {
+            DPRINT1("SERVICES: Failed to create the shutdown events (Error %lu)\n", GetLastError());
+            goto done;
+        }
+
+        hThread = CreateThread(NULL, 0, ScmHeadlessShutdownThread, hScmShutdownDoneEvent, 0, NULL);
+        if (hThread == NULL)
+        {
+            DPRINT1("SERVICES: Failed to create the shutdown thread (Error %lu)\n", GetLastError());
+            goto done;
+        }
+        CloseHandle(hThread);
+    }
 
     /*
      * Set our shutdown parameters: we want to shutdown after the maintained
