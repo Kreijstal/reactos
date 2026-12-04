@@ -2317,3 +2317,46 @@ HRESULT WINAPI UiaDisconnectProvider(IRawElementProviderSimple *elprov)
 
     return S_OK;
 }
+
+/***********************************************************************
+ *          UiaDisconnectAllProviders (uiautomationcore.@)
+ *
+ * Disconnects every node the provider thread serves, as UiaDisconnectProvider
+ * does for the nodes of one provider.
+ */
+HRESULT WINAPI UiaDisconnectAllProviders(void)
+{
+    struct uia_node *node_data, *next;
+
+    TRACE("()\n");
+
+    EnterCriticalSection(&provider_thread_cs);
+
+    /* Provider thread hasn't been started, no nodes to disconnect. */
+    if (provider_thread.ref)
+    {
+        LIST_FOR_EACH_ENTRY_SAFE(node_data, next, &provider_thread.nodes_list, struct uia_node, prov_thread_list_entry)
+        {
+            list_remove(&node_data->prov_thread_list_entry);
+            list_init(&node_data->prov_thread_list_entry);
+            if (!list_empty(&node_data->node_map_list_entry))
+            {
+                list_remove(&node_data->node_map_list_entry);
+                list_init(&node_data->node_map_list_entry);
+                if (list_empty(&node_data->map->nodes_list))
+                {
+                    rb_remove(&provider_thread.node_map, &node_data->map->entry);
+                    SafeArrayDestroy(node_data->map->runtime_id);
+                    free(node_data->map);
+                }
+                node_data->map = NULL;
+            }
+
+            IWineUiaNode_disconnect(&node_data->IWineUiaNode_iface);
+        }
+    }
+
+    LeaveCriticalSection(&provider_thread_cs);
+
+    return S_OK;
+}
