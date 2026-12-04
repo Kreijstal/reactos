@@ -16,6 +16,9 @@
 
 #include <rpc.h>
 #include <winreg_s.h>
+#include <winsvc.h>
+#include <services/services.h>
+#include <stdlib.h>
 
 /* DEFINES *******************************************************************/
 
@@ -46,6 +49,57 @@ SYS_SHUTDOWN_PARAMS g_ShutdownParams;
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * Without the Windows GUI subsystem, there is no USER server to send the
+ * services process its CTRL_SHUTDOWN_EVENT.  Signal the SCM's shutdown
+ * event, which sends the services SERVICE_CONTROL_SHUTDOWN, and give it the
+ * time the USER server would give it (WaitToKillServiceTimeout).
+ */
+static
+VOID
+NotifyServicesOfShutdown(VOID)
+{
+    HANDLE hShutdownEvent, hShutdownDoneEvent;
+    WCHAR szTimeout[16];
+    DWORD dwSize = sizeof(szTimeout);
+    DWORD dwTimeout = 20000;
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Control",
+                      0,
+                      KEY_QUERY_VALUE,
+                      &hKey) == ERROR_SUCCESS)
+    {
+        if (RegQueryValueExW(hKey, L"WaitToKillServiceTimeout", NULL, NULL,
+                             (PBYTE)szTimeout, &dwSize) == ERROR_SUCCESS)
+        {
+            szTimeout[ARRAYSIZE(szTimeout) - 1] = UNICODE_NULL;
+            dwTimeout = wcstoul(szTimeout, NULL, 10);
+        }
+        RegCloseKey(hKey);
+    }
+
+    hShutdownDoneEvent = OpenEventW(SYNCHRONIZE, FALSE, SCM_SHUTDOWN_DONE_EVENT);
+    hShutdownEvent = OpenEventW(EVENT_MODIFY_STATE, FALSE, SCM_SHUTDOWN_EVENT);
+    if (hShutdownEvent == NULL || hShutdownDoneEvent == NULL)
+    {
+        ERR("WL: Cannot tell the services about the shutdown (error %lu)\n", GetLastError());
+    }
+    else
+    {
+        TRACE("WL: Shutting down the services\n");
+        SetEvent(hShutdownEvent);
+        if (WaitForSingleObject(hShutdownDoneEvent, dwTimeout) != WAIT_OBJECT_0)
+            ERR("WL: The services did not shut down within %lu ms\n", dwTimeout);
+    }
+
+    if (hShutdownEvent != NULL)
+        CloseHandle(hShutdownEvent);
+    if (hShutdownDoneEvent != NULL)
+        CloseHandle(hShutdownDoneEvent);
+}
+
 static
 BOOL
 DoSystemShutdown(
@@ -62,7 +116,9 @@ DoSystemShutdown(
         BOOLEAN Old;
         NTSTATUS Status;
 
-        /* No USER server to end the processes: shut NT down directly */
+        /* No USER server to end the processes: tell the services ourselves,
+         * then shut NT down directly */
+        NotifyServicesOfShutdown();
         ERR("Shutting down NT...\n");
         RtlAdjustPrivilege(SE_SHUTDOWN_PRIVILEGE, TRUE, FALSE, &Old);
         Status = NtShutdownSystem(pShutdownParams->bRebootAfterShutdown ?
