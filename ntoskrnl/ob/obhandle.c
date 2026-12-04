@@ -123,6 +123,73 @@ typedef struct _OBP_PROCESS_HANDLE_SNAPSHOT_CONTEXT
     ULONG_PTR Count;
 } OBP_PROCESS_HANDLE_SNAPSHOT_CONTEXT, *POBP_PROCESS_HANDLE_SNAPSHOT_CONTEXT;
 
+typedef struct _OBP_PROCESS_HANDLE_TABLE_CONTEXT
+{
+    PULONG Handles;
+    ULONG Capacity;
+    ULONG Count;
+} OBP_PROCESS_HANDLE_TABLE_CONTEXT, *POBP_PROCESS_HANDLE_TABLE_CONTEXT;
+
+static
+BOOLEAN
+NTAPI
+ObpProcessHandleTableCallback(
+    _In_ PHANDLE_TABLE_ENTRY HandleTableEntry,
+    _In_ HANDLE Handle,
+    _Inout_ PVOID Context)
+{
+    POBP_PROCESS_HANDLE_TABLE_CONTEXT TableContext = Context;
+
+    UNREFERENCED_PARAMETER(HandleTableEntry);
+
+    if (TableContext->Count >= TableContext->Capacity)
+        return TRUE;
+
+    TableContext->Handles[TableContext->Count++] = HandleToUlong(Handle);
+    return FALSE;
+}
+
+/*
+ * The values of the handles of a process (ProcessHandleTable), as an array
+ * of ULONGs. The caller probed the buffer and handles exceptions.
+ */
+NTSTATUS
+NTAPI
+ObQueryProcessHandleTable(
+    _In_ PEPROCESS Process,
+    _Out_writes_bytes_(BufferLength) PULONG Buffer,
+    _In_ ULONG BufferLength,
+    _Out_ PULONG ReturnLength)
+{
+    PHANDLE_TABLE HandleTable;
+    OBP_PROCESS_HANDLE_TABLE_CONTEXT Context;
+    ULONG RequiredLength;
+
+    HandleTable = ObReferenceProcessHandleTable(Process);
+    if (HandleTable == NULL)
+    {
+        *ReturnLength = 0;
+        return STATUS_SUCCESS;
+    }
+
+    RequiredLength = (ULONG)HandleTable->HandleCount * sizeof(ULONG);
+    if (BufferLength < RequiredLength)
+    {
+        *ReturnLength = RequiredLength;
+        ObDereferenceProcessHandleTable(Process);
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    Context.Handles = Buffer;
+    Context.Capacity = BufferLength / sizeof(ULONG);
+    Context.Count = 0;
+    ExEnumHandleTable(HandleTable, ObpProcessHandleTableCallback, &Context, NULL);
+
+    *ReturnLength = Context.Count * sizeof(ULONG);
+    ObDereferenceProcessHandleTable(Process);
+    return STATUS_SUCCESS;
+}
+
 static
 BOOLEAN
 NTAPI

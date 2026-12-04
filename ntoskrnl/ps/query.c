@@ -14,6 +14,10 @@
 #define NDEBUG
 #include <debug.h>
 
+/* PROCESS_MITIGATION_POLICY values with their own interfaces */
+#define PS_MITIGATION_DEP_POLICY    0   /* ProcessDEPPolicy */
+#define PS_MITIGATION_OPTIONS_MASK  5   /* ProcessMitigationOptionsMask */
+
 /* Debugging Level */
 ULONG PspTraceLevel = 0;
 
@@ -111,6 +115,13 @@ PspDumpProcessInfoClassName(
         DBG_PROCESS_INFO_CLASS(ProcessConsoleHostProcess),
         DBG_PROCESS_INFO_CLASS(ProcessWindowInformation),
         DBG_PROCESS_INFO_CLASS(ProcessHandleInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessMitigationPolicy),
+        DBG_PROCESS_INFO_CLASS(ProcessDynamicFunctionTableInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessHandleCheckingMode),
+        DBG_PROCESS_INFO_CLASS(ProcessKeepAliveCount),
+        DBG_PROCESS_INFO_CLASS(ProcessRevokeFileHandles),
+        DBG_PROCESS_INFO_CLASS(ProcessWorkingSetControl),
+        DBG_PROCESS_INFO_CLASS(ProcessHandleTable),
     };
 #undef DBG_PROCESS_INFO_CLASS
 
@@ -615,6 +626,34 @@ NtQueryInformationProcess(
             break;
         }
 
+        /* The handle values of the process, as ULONGs */
+        case ProcessHandleTable:
+        {
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            _SEH2_TRY
+            {
+                Status = ObQueryProcessHandleTable(Process,
+                                                   ProcessInformation,
+                                                   ProcessInformationLength,
+                                                   &Length);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            ObDereferenceObject(Process);
+            break;
+        }
+
         /* Session ID for the process */
         case ProcessSessionInformation:
         {
@@ -1056,6 +1095,61 @@ NtQueryInformationProcess(
             break;
         }
 #endif /* (NTDDI_VERSION >= NTDDI_VISTA) || (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA) */
+
+        case ProcessMitigationPolicy:
+        {
+            PROCESS_MITIGATION_POLICY_INFORMATION MitigationInfo;
+
+            if (ProcessInformationLength != sizeof(MitigationInfo))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Length = sizeof(MitigationInfo);
+
+            _SEH2_TRY
+            {
+                MitigationInfo = *(PPROCESS_MITIGATION_POLICY_INFORMATION)ProcessInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            /* DEP and the options mask have their own interfaces */
+            if (MitigationInfo.Policy >= PS_MITIGATION_POLICY_COUNT ||
+                MitigationInfo.Policy == PS_MITIGATION_DEP_POLICY ||
+                MitigationInfo.Policy == PS_MITIGATION_OPTIONS_MASK)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            MitigationInfo.Flags = Process->MitigationPolicies[MitigationInfo.Policy];
+            ObDereferenceObject(Process);
+
+            _SEH2_TRY
+            {
+                *(PPROCESS_MITIGATION_POLICY_INFORMATION)ProcessInformation = MitigationInfo;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            break;
+        }
 
         case ProcessDebugFlags:
 
@@ -2211,6 +2305,64 @@ NtSetInformationProcess(
                 Status = STATUS_PROCESS_IS_TERMINATING;
             }
             break;
+
+        case ProcessMitigationPolicy:
+        {
+            PROCESS_MITIGATION_POLICY_INFORMATION MitigationInfo;
+            ULONG Current;
+
+            if (ProcessInformationLength != sizeof(MitigationInfo))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                MitigationInfo = *(PPROCESS_MITIGATION_POLICY_INFORMATION)ProcessInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            /*
+             * A process sets its own policies, and only turns them on. DEP
+             * and the options mask have their own interfaces.
+             */
+            if (Process != PsGetCurrentProcess() ||
+                MitigationInfo.Policy >= PS_MITIGATION_POLICY_COUNT ||
+                MitigationInfo.Policy == PS_MITIGATION_DEP_POLICY ||
+                MitigationInfo.Policy == PS_MITIGATION_OPTIONS_MASK)
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            Current = Process->MitigationPolicies[MitigationInfo.Policy];
+            if (Current & ~MitigationInfo.Flags)
+            {
+                Status = STATUS_ACCESS_DENIED;
+                break;
+            }
+
+            /*
+             * The policies are recorded and reported, but not enforced yet:
+             * GetProcessMitigationPolicy(ProcessMitigationOptionsMask) only
+             * advertises DEP. Software like the Chromium sandbox sets them
+             * on every Windows 10, and treats a failure as fatal.
+             */
+            if (MitigationInfo.Flags & ~Current)
+            {
+                DPRINT1("%.16s: mitigation policy %lu flags 0x%lx recorded, not enforced\n",
+                        Process->ImageFileName, MitigationInfo.Policy, MitigationInfo.Flags);
+                InterlockedOr((PLONG)&Process->MitigationPolicies[MitigationInfo.Policy],
+                              MitigationInfo.Flags);
+            }
+            break;
+        }
 
         case ProcessDebugFlags:
 
