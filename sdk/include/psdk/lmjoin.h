@@ -55,6 +55,47 @@ NetGetJoinInformation(
     _Out_opt_ LPWSTR *lpNameBuffer,
     _Out_ PNETSETUP_JOIN_STATUS BufferType);
 
+typedef enum _DSREG_JOIN_TYPE
+{
+    DSREG_UNKNOWN_JOIN = 0,
+    DSREG_DEVICE_JOIN = 1,
+    DSREG_WORKPLACE_JOIN = 2
+} DSREG_JOIN_TYPE, *PDSREG_JOIN_TYPE;
+
+typedef struct _DSREG_USER_INFO
+{
+    LPWSTR pszUserEmail;
+    LPWSTR pszUserKeyId;
+    LPWSTR pszUserKeyName;
+} DSREG_USER_INFO, *PDSREG_USER_INFO;
+
+typedef struct _DSREG_JOIN_INFO
+{
+    DSREG_JOIN_TYPE joinType;
+    const struct _CERT_CONTEXT *pJoinCertificate;
+    LPWSTR pszDeviceId;
+    LPWSTR pszIdpDomain;
+    LPWSTR pszTenantId;
+    LPWSTR pszJoinUserEmail;
+    LPWSTR pszTenantDisplayName;
+    LPWSTR pszMdmEnrollmentUrl;
+    LPWSTR pszMdmTermsOfUseUrl;
+    LPWSTR pszMdmComplianceUrl;
+    LPWSTR pszUserSettingSyncUrl;
+    DSREG_USER_INFO *pUserInfo;
+} DSREG_JOIN_INFO, *PDSREG_JOIN_INFO;
+
+HRESULT
+NET_API_FUNCTION
+NetGetAadJoinInformation(
+    _In_opt_ LPCWSTR pcszTenantId,
+    _Outptr_result_maybenull_ PDSREG_JOIN_INFO *ppJoinInfo);
+
+VOID
+NET_API_FUNCTION
+NetFreeAadJoinInformation(
+    _In_opt_ PDSREG_JOIN_INFO pJoinInfo);
+
 #ifdef __cplusplus
 }
 #endif
