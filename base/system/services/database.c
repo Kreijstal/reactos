@@ -2338,14 +2338,40 @@ ScmAutoShutdownServices(VOID)
 {
     PLIST_ENTRY ServiceEntry;
     PSERVICE CurrentService;
+    PSERVICE *Services;
+    HANDLE *ControlPipes;
+    DWORD dwCount = 0, dwMaxCount = 0, i;
 
     DPRINT("ScmAutoShutdownServices() called\n");
 
     /* Lock the service database exclusively */
     ScmLockDatabaseExclusive();
 
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    for (ServiceEntry = ServiceListHead.Flink;
+         ServiceEntry != &ServiceListHead;
+         ServiceEntry = ServiceEntry->Flink)
+    {
+        dwMaxCount++;
+    }
+
+    Services = HeapAlloc(GetProcessHeap(), 0, dwMaxCount * sizeof(PSERVICE));
+    ControlPipes = HeapAlloc(GetProcessHeap(), 0, dwMaxCount * sizeof(HANDLE));
+    if (Services == NULL || ControlPipes == NULL)
+    {
+        DPRINT1("Not enough memory to shut the services down\n");
+        ScmUnlockDatabase();
+        goto done;
+    }
+
+    /*
+     * A service reports its status from its control handler, and the SCM
+     * needs the database lock for that: send the controls without holding
+     * the lock (see ScmSendControlPacket). The references keep the services,
+     * and the copies of the pipe handles stay valid when an image goes away.
+     */
+    for (ServiceEntry = ServiceListHead.Flink;
+         ServiceEntry != &ServiceListHead;
+         ServiceEntry = ServiceEntry->Flink)
     {
         CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
 
@@ -2353,19 +2379,49 @@ ScmAutoShutdownServices(VOID)
             (CurrentService->Status.dwCurrentState == SERVICE_RUNNING ||
              CurrentService->Status.dwCurrentState == SERVICE_START_PENDING))
         {
-            /* Send the shutdown notification */
-            DPRINT("Shutdown service: %S\n", CurrentService->lpServiceName);
-            ScmControlService(CurrentService->lpImage->hControlPipe,
-                              CurrentService->lpServiceName,
-                              SERVICE_CONTROL_SHUTDOWN,
-                              (SERVICE_STATUS_HANDLE)CurrentService);
-        }
+            ASSERT(CurrentService->lpImage != NULL);
+            if (!DuplicateHandle(GetCurrentProcess(),
+                                 CurrentService->lpImage->hControlPipe,
+                                 GetCurrentProcess(),
+                                 &ControlPipes[dwCount],
+                                 0,
+                                 FALSE,
+                                 DUPLICATE_SAME_ACCESS))
+            {
+                DPRINT1("Cannot shut down %S (Error %lu)\n",
+                        CurrentService->lpServiceName, GetLastError());
+                continue;
+            }
 
-        ServiceEntry = ServiceEntry->Flink;
+            ScmReferenceService(CurrentService);
+            Services[dwCount++] = CurrentService;
+        }
     }
 
     /* Unlock the service database */
     ScmUnlockDatabase();
+
+    for (i = 0; i < dwCount; i++)
+    {
+        /* Send the shutdown notification */
+        DPRINT("Shutdown service: %S\n", Services[i]->lpServiceName);
+        ScmControlService(ControlPipes[i],
+                          Services[i]->lpServiceName,
+                          SERVICE_CONTROL_SHUTDOWN,
+                          (SERVICE_STATUS_HANDLE)Services[i]);
+        CloseHandle(ControlPipes[i]);
+    }
+
+    ScmLockDatabaseExclusive();
+    for (i = 0; i < dwCount; i++)
+        ScmDereferenceService(Services[i]);
+    ScmUnlockDatabase();
+
+done:
+    if (Services != NULL)
+        HeapFree(GetProcessHeap(), 0, Services);
+    if (ControlPipes != NULL)
+        HeapFree(GetProcessHeap(), 0, ControlPipes);
 
     DPRINT("ScmAutoShutdownServices() done\n");
 }
