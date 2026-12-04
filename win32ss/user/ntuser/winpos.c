@@ -759,55 +759,128 @@ IntSetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *wpl, UINT Flags)
    return TRUE;
 }
 
+static POINT
+WinPosFirstMinimizedPos(const RECTL *Parent, const MINIMIZEDMETRICS *mm, INT Width, INT Height)
+{
+   POINT Pos;
+
+   if (mm->iArrange & ARW_STARTRIGHT)
+      Pos.x = Parent->right - mm->iHorzGap - Width;
+   else
+      Pos.x = Parent->left + mm->iHorzGap;
+   if (mm->iArrange & ARW_STARTTOP)
+      Pos.y = Parent->top + mm->iVertGap;
+   else
+      Pos.y = Parent->bottom - mm->iVertGap - Height;
+
+   return Pos;
+}
+
+static VOID
+WinPosNextMinimizedPos(const RECTL *Parent, const MINIMIZEDMETRICS *mm, INT Width, INT Height, POINT *Pos)
+{
+   BOOL Next;
+
+   if (mm->iArrange & ARW_UP) /* == ARW_DOWN */
+   {
+      if (mm->iArrange & ARW_STARTTOP)
+      {
+         Pos->y += Height + mm->iVertGap;
+         if ((Next = (Pos->y + Height > Parent->bottom)))
+            Pos->y = Parent->top + mm->iVertGap;
+      }
+      else
+      {
+         Pos->y -= Height + mm->iVertGap;
+         if ((Next = (Pos->y < Parent->top)))
+            Pos->y = Parent->bottom - mm->iVertGap - Height;
+      }
+
+      if (Next)
+      {
+         if (mm->iArrange & ARW_STARTRIGHT)
+            Pos->x -= Width + mm->iHorzGap;
+         else
+            Pos->x += Width + mm->iHorzGap;
+      }
+   }
+   else
+   {
+      if (mm->iArrange & ARW_STARTRIGHT)
+      {
+         Pos->x -= Width + mm->iHorzGap;
+         if ((Next = (Pos->x < Parent->left)))
+            Pos->x = Parent->right - mm->iHorzGap - Width;
+      }
+      else
+      {
+         Pos->x += Width + mm->iHorzGap;
+         if ((Next = (Pos->x + Width > Parent->right)))
+            Pos->x = Parent->left + mm->iHorzGap;
+      }
+
+      if (Next)
+      {
+         if (mm->iArrange & ARW_STARTTOP)
+            Pos->y += Height + mm->iVertGap;
+         else
+            Pos->y -= Height + mm->iVertGap;
+      }
+   }
+}
+
+/* Like Windows: lay the minimized children out following the
+ * SPI_GETMINIMIZEDMETRICS arrangement and return how many were moved */
 UINT
 FASTCALL
 co_WinPosArrangeIconicWindows(PWND parent)
 {
    RECTL rectParent;
    PWND Child;
-   INT x, y, xspacing, yspacing, sx, sy;
+   POINT Pos;
+   INT Width, Height;
+   UINT Count = 0;
 
    ASSERT_REFS_CO(parent);
 
-   IntGetClientRect( parent, &rectParent );
-   // FIXME: Support Minimize Metrics gspv.mm.iArrange.
-   // Default: ARW_BOTTOMLEFT
-   x = rectParent.left;
-   y = rectParent.bottom;
+   if (UserIsDesktopWindow(parent))
+   {
+      PMONITOR pMonitor = UserGetPrimaryMonitor();
+      if (!pMonitor)
+         return 0;
+      rectParent = pMonitor->rcWork;
+   }
+   else
+   {
+      IntGetClientRect(parent, &rectParent);
+   }
 
-   xspacing = UserGetSystemMetrics(SM_CXMINIMIZED);
-   yspacing = UserGetSystemMetrics(SM_CYMINIMIZED);
+   Width = UserGetSystemMetrics(SM_CXMINIMIZED);
+   Height = UserGetSystemMetrics(SM_CYMINIMIZED);
+   Pos = WinPosFirstMinimizedPos(&rectParent, &gspv.mm, Width, Height);
 
    Child = parent->spwndChild;
-   while(Child)
+   while (Child)
    {
-      if((Child->style & WS_MINIMIZE) != 0 )
+      PWND Next;
+      USER_REFERENCE_ENTRY Ref;
+
+      UserRefObjectCo(Child, &Ref);
+      if (Child->style & WS_MINIMIZE)
       {
-         USER_REFERENCE_ENTRY Ref;
-         UserRefObjectCo(Child, &Ref);
-
-         sx = x + UserGetSystemMetrics(SM_CXBORDER);
-         sy = y - yspacing - UserGetSystemMetrics(SM_CYBORDER);
-
-         Child->InternalPos.IconPos.x = sx;
-         Child->InternalPos.IconPos.y = sy;
+         Child->InternalPos.IconPos = Pos;
          Child->InternalPos.flags |= WPF_MININIT;
 
-         co_WinPosSetWindowPos( Child, 0, sx, sy, xspacing, yspacing, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS);
-
-         UserDerefObjectCo(Child);
-
-         if (x <= rectParent.right - xspacing)
-            x += xspacing;
-         else
-         {
-            x = rectParent.left;
-            y -= yspacing;
-         }
+         co_WinPosSetWindowPos(Child, 0, Pos.x, Pos.y, 0, 0,
+                               SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+         WinPosNextMinimizedPos(&rectParent, &gspv.mm, Width, Height, &Pos);
+         Count++;
       }
-      Child = Child->spwndNext;
+      Next = Child->spwndNext;
+      UserDerefObjectCo(Child);
+      Child = Next;
    }
-   return yspacing;
+   return Count;
 }
 
 static VOID FASTCALL
