@@ -649,8 +649,9 @@ ReadRecord(IN  PEVTLOGFILE LogFile,
         DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringW.MaximumLength / sizeof(WCHAR));
     }
 
-    /* Add the padding and the User SID */
-    dwPadding = sizeof(ULONG) - (((ULONG_PTR)DstPtr - (ULONG_PTR)Dst) % sizeof(ULONG));
+    /* Add the padding and the User SID: like Windows, the SID starts on a QWORD boundary */
+    dwRecordLength = (DWORD)((ULONG_PTR)DstPtr - (ULONG_PTR)Dst);
+    dwPadding = ROUND_UP(dwRecordLength, sizeof(ULONGLONG)) - dwRecordLength;
     RtlZeroMemory(DstPtr, dwPadding);
 
     SrcPtr = (PVOID)((ULONG_PTR)Src + Src->UserSidOffset);
@@ -794,7 +795,8 @@ LogfReadEvents(PLOGFILE LogFile,
         {
             if (BufferUsage == 0)
             {
-                Status = STATUS_END_OF_FILE;
+                /* Like Windows, seeking to a record that doesn't exist is invalid */
+                Status = (Flags & EVENTLOG_SEEK_READ) ? STATUS_INVALID_PARAMETER : STATUS_END_OF_FILE;
                 goto Quit;
             }
             else
@@ -920,8 +922,8 @@ LogfAllocAndBuildNewRecord(PSIZE_T pRecSize,
     RecSize = sizeof(EVENTLOGRECORD) + /* Add the sizes of the strings, NULL-terminated */
         SourceNameSize + ComputerNameSize + 2*sizeof(UNICODE_NULL);
 
-    /* Align on DWORD boundary for the SID */
-    RecSize = ROUND_UP(RecSize, sizeof(ULONG));
+    /* Like Windows, the SID starts on a QWORD boundary */
+    RecSize = ROUND_UP(RecSize, sizeof(ULONGLONG));
 
     RecSize += dwSidLength;
 
@@ -990,11 +992,12 @@ LogfAllocAndBuildNewRecord(PSIZE_T pRecSize,
     }
     pos += ComputerNameSize + sizeof(UNICODE_NULL);
 
-    /* Align on DWORD boundary for the SID */
-    pos = ROUND_UP(pos, sizeof(ULONG));
+    /* Like Windows, the SID starts on a QWORD boundary */
+    pos = ROUND_UP(pos, sizeof(ULONGLONG));
 
+    /* Windows sets the offsets of the SID and the data even when they are empty */
     pRec->UserSidLength = 0;
-    pRec->UserSidOffset = 0;
+    pRec->UserSidOffset = pos;
     if (dwSidLength)
     {
         RtlCopyMemory(Buffer + pos, pUserSid, dwSidLength);
@@ -1014,7 +1017,7 @@ LogfAllocAndBuildNewRecord(PSIZE_T pRecSize,
     pRec->NumStrings = wNumStrings;
 
     pRec->DataLength = 0;
-    pRec->DataOffset = 0;
+    pRec->DataOffset = pos;
     if (dwDataSize)
     {
         RtlCopyMemory(Buffer + pos, pRawData, dwDataSize);
