@@ -1,0 +1,876 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     APIs Chromium needs: process information, discarded memory,
+ *              packages, asynchronous name resolution, and the security
+ *              descriptor of the crash handler's pipe
+ */
+#include <apitest.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <appmodel.h>
+
+static void test_process_information(void)
+{
+    MEMORY_PRIORITY_INFORMATION Memory;
+    PROCESS_POWER_THROTTLING_STATE Throttling;
+
+    /* Memory priority: normal by default, the application picks up to normal */
+    Memory.MemoryPriority = 0xdeadbeef;
+    ok(GetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &Memory, sizeof(Memory)),
+       "Get memory priority failed: %lu\n", GetLastError());
+    ok_long(Memory.MemoryPriority, MEMORY_PRIORITY_NORMAL);
+
+    Memory.MemoryPriority = MEMORY_PRIORITY_LOW;
+    ok(SetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &Memory, sizeof(Memory)),
+       "Set memory priority failed: %lu\n", GetLastError());
+    Memory.MemoryPriority = 0xdeadbeef;
+    ok(GetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &Memory, sizeof(Memory)),
+       "Get memory priority failed: %lu\n", GetLastError());
+    ok_long(Memory.MemoryPriority, MEMORY_PRIORITY_LOW);
+
+    Memory.MemoryPriority = MEMORY_PRIORITY_NORMAL + 1;
+    SetLastError(0xdeadbeef);
+    ok(!SetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &Memory, sizeof(Memory)),
+       "Above normal accepted\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+
+    Memory.MemoryPriority = MEMORY_PRIORITY_NORMAL;
+    ok(SetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &Memory, sizeof(Memory)),
+       "Restoring memory priority failed: %lu\n", GetLastError());
+
+    /* Power throttling: what the process asks for, among what it controls */
+    Throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    Throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    Throttling.StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    ok(SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &Throttling, sizeof(Throttling)),
+       "Set throttling failed: %lu\n", GetLastError());
+    ZeroMemory(&Throttling, sizeof(Throttling));
+    ok(GetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &Throttling, sizeof(Throttling)),
+       "Get throttling failed: %lu\n", GetLastError());
+    ok_long(Throttling.Version, PROCESS_POWER_THROTTLING_CURRENT_VERSION);
+    ok_long(Throttling.ControlMask, PROCESS_POWER_THROTTLING_EXECUTION_SPEED);
+    ok_long(Throttling.StateMask, PROCESS_POWER_THROTTLING_EXECUTION_SPEED);
+
+    /* Asking for throttling it does not control */
+    Throttling.ControlMask = 0;
+    ok(!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &Throttling, sizeof(Throttling)),
+       "StateMask outside ControlMask accepted\n");
+    Throttling.ControlMask = Throttling.StateMask;
+    Throttling.Version = 2;
+    ok(!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &Throttling, sizeof(Throttling)),
+       "Unknown version accepted\n");
+
+    /* Back to the system's choice */
+    Throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    Throttling.ControlMask = Throttling.StateMask = 0;
+    ok(SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &Throttling, sizeof(Throttling)),
+       "Resetting throttling failed: %lu\n", GetLastError());
+
+    SetLastError(0xdeadbeef);
+    ok(!GetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, &Memory, sizeof(Memory) + 1),
+       "Wrong size accepted\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+}
+
+static void test_discard_memory(void)
+{
+    SIZE_T Size = 0x10000;
+    PUCHAR Memory;
+
+    Memory = VirtualAlloc(NULL, Size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    ok(Memory != NULL, "VirtualAlloc failed: %lu\n", GetLastError());
+    if (!Memory)
+        return;
+
+    Memory[0] = 1;
+    ok_long(DiscardVirtualMemory(Memory, Size), ERROR_SUCCESS);
+
+    /* Still committed and writable */
+    Memory[Size - 1] = 2;
+    ok(VirtualFree(Memory, 0, MEM_RELEASE), "VirtualFree failed: %lu\n", GetLastError());
+
+    /* Nothing to discard where nothing is allocated */
+    ok(DiscardVirtualMemory(Memory, Size) != ERROR_SUCCESS, "Discarding free memory succeeded\n");
+}
+
+static void test_packages(void)
+{
+    UINT32 Count = 0xdeadbeef, Length = 0xdeadbeef;
+
+    /* No package is installed */
+    ok_long(GetPackagesByPackageFamily(L"ReactOS.Test_8wekyb3d8bbwe", &Count, NULL, &Length, NULL),
+            ERROR_SUCCESS);
+    ok_long(Count, 0);
+    ok_long(Length, 0);
+
+    Length = 0;
+    ok_long(GetPackagePathByFullName(L"ReactOS.Test_1.0.0.0_x64__8wekyb3d8bbwe", &Length, NULL),
+            ERROR_NOT_FOUND);
+
+    ok_long(GetPackagesByPackageFamily(NULL, &Count, NULL, &Length, NULL), ERROR_INVALID_PARAMETER);
+    ok_long(GetPackagePathByFullName(NULL, &Length, NULL), ERROR_INVALID_PARAMETER);
+}
+
+static LONG CompletionCalls;
+static INT CompletionError;
+
+static VOID CALLBACK LookupCompleted(DWORD Error, DWORD Bytes, LPWSAOVERLAPPED Overlapped)
+{
+    CompletionError = Error;
+    InterlockedIncrement(&CompletionCalls);
+}
+
+static BOOL ResultHasLoopback(PADDRINFOEXW Result)
+{
+    for (; Result; Result = Result->ai_next)
+    {
+        if (Result->ai_family == AF_INET &&
+            ((PSOCKADDR_IN)Result->ai_addr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+            ((PSOCKADDR_IN)Result->ai_addr)->sin_port == htons(443))
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void test_getaddrinfoex(void)
+{
+    ADDRINFOEXW Hints = { 0 };
+    PADDRINFOEXW Result;
+    OVERLAPPED Overlapped = { 0 };
+    HANDLE Handle, Bogus = (HANDLE)0x1234;
+    WSADATA Data;
+    INT Error, Cancel;
+    unsigned i;
+
+    ok_long(WSAStartup(MAKEWORD(2, 2), &Data), 0);
+    Hints.ai_family = AF_INET;
+    Hints.ai_flags = AI_NUMERICHOST;
+
+    /* Synchronous */
+    Result = (PADDRINFOEXW)0xdeadbeef;
+    ok_long(GetAddrInfoExW(L"127.0.0.1", L"443", NS_DNS, NULL, &Hints, &Result, NULL, NULL, NULL, NULL), 0);
+    ok(ResultHasLoopback(Result), "No 127.0.0.1:443 in the result\n");
+    FreeAddrInfoExW(Result);
+
+    /* Completion through the event */
+    Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Result = NULL;
+    Handle = NULL;
+    Error = GetAddrInfoExW(L"127.0.0.1", L"443", NS_ALL, NULL, &Hints, &Result, NULL, &Overlapped, NULL, &Handle);
+    ok_long(Error, WSA_IO_PENDING);
+    ok(Handle != NULL, "No cancel handle\n");
+    ok_long(WaitForSingleObject(Overlapped.hEvent, 10000), WAIT_OBJECT_0);
+    ok_long(GetAddrInfoExOverlappedResult(&Overlapped), 0);
+    ok(ResultHasLoopback(Result), "No 127.0.0.1:443 in the result\n");
+    FreeAddrInfoExW(Result);
+
+    /* A completed query can no longer be cancelled */
+    ok_long(GetAddrInfoExCancel(&Handle), WSA_INVALID_HANDLE);
+    ok_long(GetAddrInfoExCancel(&Bogus), WSA_INVALID_HANDLE);
+
+    /* Cancelled while pending, it completes as cancelled */
+    ResetEvent(Overlapped.hEvent);
+    Result = NULL;
+    Error = GetAddrInfoExW(L"127.0.0.1", L"443", NS_DNS, NULL, &Hints, &Result, NULL, &Overlapped, NULL, &Handle);
+    ok_long(Error, WSA_IO_PENDING);
+    Cancel = GetAddrInfoExCancel(&Handle);
+    ok(Cancel == NO_ERROR || Cancel == WSA_INVALID_HANDLE, "Cancel returned %d\n", Cancel);
+    ok_long(WaitForSingleObject(Overlapped.hEvent, 10000), WAIT_OBJECT_0);
+    if (Cancel == NO_ERROR)
+    {
+        ok_long(GetAddrInfoExOverlappedResult(&Overlapped), WSA_E_CANCELLED);
+        ok(Result == NULL, "Cancelled query has a result\n");
+    }
+    else
+    {
+        ok_long(GetAddrInfoExOverlappedResult(&Overlapped), 0);
+    }
+    FreeAddrInfoExW(Result);
+    CloseHandle(Overlapped.hEvent);
+
+    /* Completion through the routine, which rules out an event */
+    Overlapped.hEvent = NULL;
+    Result = NULL;
+    Error = GetAddrInfoExW(L"127.0.0.1", L"443", NS_DNS, NULL, &Hints, &Result, NULL, &Overlapped, LookupCompleted, NULL);
+    ok_long(Error, WSA_IO_PENDING);
+    for (i = 0; i < 100 && !CompletionCalls; i++)
+        Sleep(100);
+    ok_long(CompletionCalls, 1);
+    ok_long(CompletionError, 0);
+    ok(ResultHasLoopback(Result), "No 127.0.0.1:443 in the result\n");
+    FreeAddrInfoExW(Result);
+
+    Overlapped.hEvent = (HANDLE)1;
+    ok_long(GetAddrInfoExW(L"127.0.0.1", NULL, NS_DNS, NULL, NULL, &Result, NULL, &Overlapped, LookupCompleted, NULL),
+            WSAEINVAL);
+
+    WSACleanup();
+}
+
+/*
+ * Chromium's crash handler builds its pipe's descriptor this way: an SDDL
+ * base with SYSTEM, AppContainers and an untrusted label, plus full access
+ * for CURRENT_USER. The browser creates the first instance with it; the
+ * handler (the same user) then creates more instances and the browser
+ * connects to them.
+ */
+static void test_build_security_descriptor(void)
+{
+    static const WCHAR PipeName[] = L"\\\\.\\pipe\\reactos_chromeapi_test";
+    PSECURITY_DESCRIPTOR Base, Built;
+    EXPLICIT_ACCESSW Access;
+    SECURITY_ATTRIBUTES Attributes;
+    WCHAR User[] = L"CURRENT_USER";
+    BYTE UserBuffer[128];
+    PTOKEN_USER UserInfo = (PTOKEN_USER)UserBuffer;
+    BOOL Present, Defaulted, UserFound = FALSE;
+    PACL Dacl, Sacl;
+    ACCESS_ALLOWED_ACE *Ace;
+    HANDLE Token, First, Second, Client;
+    TRUSTEEW Owner;
+    PSID OwnerSid;
+    ULONG Size;
+    DWORD Length, i;
+
+    ok(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token), "OpenProcessToken failed\n");
+    ok(GetTokenInformation(Token, TokenUser, UserInfo, sizeof(UserBuffer), &Length), "TokenUser failed\n");
+    CloseHandle(Token);
+
+    ok(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+           L"D:(A;;GA;;;SY)(A;;GWGR;;;S-1-15-2-1)S:(ML;;;;;S-1-16-0)", SDDL_REVISION_1, &Base, NULL),
+       "SDDL conversion failed: %lu\n", GetLastError());
+
+    BuildExplicitAccessWithNameW(&Access, User, GENERIC_ALL, GRANT_ACCESS, NO_INHERITANCE);
+    Built = NULL;
+    ok_long(BuildSecurityDescriptorW(NULL, NULL, 1, &Access, 0, NULL, Base, &Size, &Built), ERROR_SUCCESS);
+    ok(Built != NULL && Size == GetSecurityDescriptorLength(Built), "Wrong size %lu\n", Size);
+    if (!Built)
+        return;
+
+    /* The user's entry joins the two of the base */
+    ok(GetSecurityDescriptorDacl(Built, &Present, &Dacl, &Defaulted) && Present && Dacl,
+       "No DACL\n");
+    ok_long(Dacl->AceCount, 3);
+    for (i = 0; i < Dacl->AceCount; i++)
+    {
+        if (GetAce(Dacl, i, (PVOID *)&Ace) && Ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+            EqualSid(&Ace->SidStart, UserInfo->User.Sid))
+        {
+            UserFound = TRUE;
+        }
+    }
+    ok(UserFound, "No entry for the current user\n");
+
+    /* The label of the base stays */
+    ok(GetSecurityDescriptorSacl(Built, &Present, &Sacl, &Defaulted) && Present && Sacl &&
+       Sacl->AceCount == 1, "Label lost\n");
+
+    Attributes.nLength = sizeof(Attributes);
+    Attributes.lpSecurityDescriptor = Built;
+    Attributes.bInheritHandle = FALSE;
+    First = CreateNamedPipeW(PipeName, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 2, 512, 512, 0, &Attributes);
+    ok(First != INVALID_HANDLE_VALUE, "First instance: %lu\n", GetLastError());
+    Second = CreateNamedPipeW(PipeName, PIPE_ACCESS_DUPLEX,
+                              PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 2, 512, 512, 0, NULL);
+    ok(Second != INVALID_HANDLE_VALUE, "Second instance: %lu\n", GetLastError());
+    Client = CreateFileW(PipeName, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                         SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+    ok(Client != INVALID_HANDLE_VALUE, "Client: %lu\n", GetLastError());
+    if (Client != INVALID_HANDLE_VALUE) CloseHandle(Client);
+    if (Second != INVALID_HANDLE_VALUE) CloseHandle(Second);
+    if (First != INVALID_HANDLE_VALUE) CloseHandle(First);
+    LocalFree(Built);
+
+    /* An owner by SID, on an empty descriptor */
+    BuildTrusteeWithSidW(&Owner, UserInfo->User.Sid);
+    Built = NULL;
+    ok_long(BuildSecurityDescriptorW(&Owner, NULL, 0, NULL, 0, NULL, NULL, &Size, &Built), ERROR_SUCCESS);
+    if (Built)
+    {
+        ok(GetSecurityDescriptorOwner(Built, &OwnerSid, &Defaulted) && OwnerSid &&
+           EqualSid(OwnerSid, UserInfo->User.Sid), "Wrong owner\n");
+        ok(GetSecurityDescriptorDacl(Built, &Present, &Dacl, &Defaulted) && !Present, "Unexpected DACL\n");
+        LocalFree(Built);
+    }
+
+    LocalFree(Base);
+}
+
+static void test_compare_and_time(void)
+{
+    HANDLE Event, Copy, Other;
+    ULONGLONG Before, Precise, After;
+
+    Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Other = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(DuplicateHandle(GetCurrentProcess(), Event, GetCurrentProcess(), &Copy, 0, FALSE, DUPLICATE_SAME_ACCESS),
+       "DuplicateHandle failed\n");
+    ok(CompareObjectHandles(Event, Copy), "Duplicates differ\n");
+    SetLastError(0xdeadbeef);
+    ok(!CompareObjectHandles(Event, Other), "Different events compare equal\n");
+    ok_long(GetLastError(), ERROR_NOT_SAME_OBJECT);
+    ok(!CompareObjectHandles(Event, NULL), "NULL handle compares equal\n");
+    ok(CompareObjectHandles(GetCurrentProcess(), GetCurrentProcess()), "Process differs from itself\n");
+    CloseHandle(Copy);
+    CloseHandle(Other);
+    CloseHandle(Event);
+
+    QueryInterruptTime(&Before);
+    QueryInterruptTimePrecise(&Precise);
+    Sleep(50);
+    QueryInterruptTime(&After);
+    ok(Before && Precise >= Before && After > Precise, "Not monotonic: %I64u %I64u %I64u\n", Before, Precise, After);
+    ok(After - Before >= 400000 && After - Before < 50000000, "50 ms took %I64u\n", After - Before);
+}
+
+static void test_shell_integration(void)
+{
+    HRESULT (WINAPI *pNetGetAadJoinInformation)(LPCWSTR, PVOID *);
+    VOID (WINAPI *pNetFreeAadJoinInformation)(PVOID);
+    HRESULT (WINAPI *pUiaDisconnectAllProviders)(void);
+    PVOID (WINAPI *pRegisterSuspendResumeNotification)(HANDLE, DWORD);
+    BOOL (WINAPI *pUnregisterSuspendResumeNotification)(PVOID);
+    BOOL (WINAPI *pIsWindowArranged)(HWND);
+    BOOL (WINAPI *pGetPointerDevice)(HANDLE, PVOID);
+    HMODULE Netapi = LoadLibraryW(L"netapi32.dll"), Uia = LoadLibraryW(L"uiautomationcore.dll");
+    HMODULE User = GetModuleHandleW(L"user32.dll");
+    PVOID Info = (PVOID)0xdeadbeef, Registration;
+    BYTE Device[1024];
+    HWND Window;
+
+    pNetGetAadJoinInformation = (PVOID)GetProcAddress(Netapi, "NetGetAadJoinInformation");
+    pNetFreeAadJoinInformation = (PVOID)GetProcAddress(Netapi, "NetFreeAadJoinInformation");
+    ok(pNetGetAadJoinInformation && pNetFreeAadJoinInformation, "No AAD join functions\n");
+    if (pNetGetAadJoinInformation && pNetFreeAadJoinInformation)
+    {
+        /* Not joined */
+        ok_hex(pNetGetAadJoinInformation(NULL, &Info), S_OK);
+        ok(Info == NULL, "Join information %p\n", Info);
+        pNetFreeAadJoinInformation(Info);
+    }
+
+    pUiaDisconnectAllProviders = (PVOID)GetProcAddress(Uia, "UiaDisconnectAllProviders");
+    ok(pUiaDisconnectAllProviders != NULL, "No UiaDisconnectAllProviders\n");
+    if (pUiaDisconnectAllProviders)
+        ok_hex(pUiaDisconnectAllProviders(), S_OK);
+
+    pRegisterSuspendResumeNotification = (PVOID)GetProcAddress(User, "RegisterSuspendResumeNotification");
+    pUnregisterSuspendResumeNotification = (PVOID)GetProcAddress(User, "UnregisterSuspendResumeNotification");
+    pIsWindowArranged = (PVOID)GetProcAddress(User, "IsWindowArranged");
+    pGetPointerDevice = (PVOID)GetProcAddress(User, "GetPointerDevice");
+    ok(pRegisterSuspendResumeNotification && pUnregisterSuspendResumeNotification && pIsWindowArranged && pGetPointerDevice,
+       "Missing user32 functions\n");
+    if (!pRegisterSuspendResumeNotification || !pUnregisterSuspendResumeNotification || !pIsWindowArranged || !pGetPointerDevice)
+        return;
+
+    Window = CreateWindowExW(0, L"STATIC", L"chromeapi", WS_OVERLAPPEDWINDOW, 10, 10, 200, 100, NULL, NULL, NULL, NULL);
+    ok(Window != NULL, "CreateWindowEx failed\n");
+
+    /* Chromium's power monitor registers its message window */
+    Registration = pRegisterSuspendResumeNotification(Window, DEVICE_NOTIFY_WINDOW_HANDLE);
+    ok(Registration != NULL, "Registration failed: %lu\n", GetLastError());
+    ok(pUnregisterSuspendResumeNotification(Registration), "Unregistration failed\n");
+    SetLastError(0xdeadbeef);
+    ok(!pUnregisterSuspendResumeNotification(Registration), "Unregistered twice\n");
+    ok_long(GetLastError(), ERROR_INVALID_HANDLE);
+    ok(pRegisterSuspendResumeNotification((HANDLE)0x1234, DEVICE_NOTIFY_WINDOW_HANDLE) == NULL,
+       "Registered a bogus window\n");
+
+    ok(!pIsWindowArranged(Window), "A new window is arranged\n");
+    ok(!pIsWindowArranged(NULL), "NULL is arranged\n");
+
+    ok(!pGetPointerDevice((HANDLE)0x1234, Device), "A pointer device without devices\n");
+
+    DestroyWindow(Window);
+    FreeLibrary(Uia);
+    FreeLibrary(Netapi);
+}
+
+/*
+ * Chromium hands shared memory to its child processes as section handles
+ * and checks them before mapping: the object type must be "Section" (asked
+ * with a buffer for a short name), NtQuerySection must work, and a handle
+ * meant to be read-only must not be duplicable with write access.
+ */
+typedef struct
+{
+    USHORT Length, MaximumLength;
+    PWSTR Buffer;
+    ULONG Reserved[22];
+} TEST_PUBLIC_OBJECT_TYPE_INFORMATION;
+
+typedef struct
+{
+    PVOID BaseAddress;
+    ULONG Attributes;
+    LARGE_INTEGER Size;
+} TEST_SECTION_BASIC_INFORMATION;
+
+static void test_section_handles(void)
+{
+    LONG (NTAPI *pNtQueryObject)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    LONG (NTAPI *pNtQuerySection)(HANDLE, ULONG, PVOID, SIZE_T, PSIZE_T);
+    HMODULE Ntdll = GetModuleHandleW(L"ntdll.dll");
+    BYTE Buffer[sizeof(TEST_PUBLIC_OBJECT_TYPE_INFORMATION) + 32 * sizeof(WCHAR)];
+    TEST_PUBLIC_OBJECT_TYPE_INFORMATION *TypeInfo = (PVOID)Buffer;
+    TEST_SECTION_BASIC_INFORMATION Basic = { 0 };
+    HANDLE Mapping, Writable, ReadOnly, Duplicate;
+    ULONG Length = 0;
+    LONG Status;
+    ACL Dacl;
+    SECURITY_DESCRIPTOR Sd;
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), &Sd, FALSE };
+
+    pNtQueryObject = (PVOID)GetProcAddress(Ntdll, "NtQueryObject");
+    pNtQuerySection = (PVOID)GetProcAddress(Ntdll, "NtQuerySection");
+
+    /* As Chromium creates it: an empty DACL, so no access beyond the handle's */
+    ok(InitializeAcl(&Dacl, sizeof(Dacl), ACL_REVISION), "InitializeAcl failed\n");
+    ok(InitializeSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION), "InitializeSecurityDescriptor failed\n");
+    ok(SetSecurityDescriptorDacl(&Sd, TRUE, &Dacl, FALSE), "SetSecurityDescriptorDacl failed\n");
+    Mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &Sa, PAGE_READWRITE, 0, 0x10000, NULL);
+    ok(Mapping != NULL, "CreateFileMapping failed: %lu\n", GetLastError());
+    ok(DuplicateHandle(GetCurrentProcess(), Mapping, GetCurrentProcess(), &Writable,
+                       FILE_MAP_READ | FILE_MAP_WRITE | SECTION_QUERY | READ_CONTROL, FALSE, 0),
+       "Writable duplicate failed: %lu\n", GetLastError());
+    CloseHandle(Mapping);
+    ok(DuplicateHandle(GetCurrentProcess(), Writable, GetCurrentProcess(), &ReadOnly,
+                       FILE_MAP_READ | SECTION_QUERY, TRUE, 0),
+       "Read-only duplicate failed: %lu\n", GetLastError());
+
+    memset(Buffer, 0xcc, sizeof(Buffer));
+    Status = pNtQueryObject(ReadOnly, 2 /* ObjectTypeInformation */, TypeInfo, sizeof(Buffer), &Length);
+    ok_hex(Status, 0);
+    if (!Status)
+    {
+        ok(TypeInfo->Length == 7 * sizeof(WCHAR) && !memcmp(TypeInfo->Buffer, L"Section", TypeInfo->Length),
+           "Type %.*ls\n", TypeInfo->Length / 2, TypeInfo->Buffer);
+    }
+    else
+    {
+        trace("NtQueryObject wants %lu bytes, given %u\n", Length, (unsigned)sizeof(Buffer));
+    }
+
+    ok_hex(pNtQuerySection(ReadOnly, 0 /* SectionBasicInformation */, &Basic, sizeof(Basic), NULL), 0);
+    ok(!(Basic.Attributes & SEC_IMAGE), "Attributes 0x%lx\n", Basic.Attributes);
+    ok(Basic.Size.QuadPart == 0x10000, "Size 0x%I64x\n", Basic.Size.QuadPart);
+
+    /* Write access cannot be gained through a read-only handle */
+    SetLastError(0xdeadbeef);
+    ok(!DuplicateHandle(GetCurrentProcess(), ReadOnly, GetCurrentProcess(), &Duplicate, FILE_MAP_WRITE, FALSE, 0),
+       "Write access through a read-only handle\n");
+    ok_long(GetLastError(), ERROR_ACCESS_DENIED);
+    ok(DuplicateHandle(GetCurrentProcess(), Writable, GetCurrentProcess(), &Duplicate, FILE_MAP_WRITE, FALSE, 0),
+       "No write access through the writable handle: %lu\n", GetLastError());
+    CloseHandle(Duplicate);
+
+    CloseHandle(ReadOnly);
+    CloseHandle(Writable);
+}
+
+/*
+ * Mojo, Chromium's IPC, connects processes with a byte-mode named pipe pair
+ * opened for overlapped I/O, both ends bound to an I/O completion port. A
+ * read or write that completes at once still queues a completion packet.
+ */
+static BOOL GetPacket(HANDLE Port, ULONG_PTR *Key, LPOVERLAPPED *Overlapped, DWORD *Bytes)
+{
+    *Key = 0;
+    *Overlapped = NULL;
+    *Bytes = 0;
+    return GetQueuedCompletionStatus(Port, Bytes, Key, Overlapped, 3000) || *Overlapped;
+}
+
+static void test_mojo_pipe(void)
+{
+    static const WCHAR Name[] = L"\\\\.\\pipe\\mojo.reactos.chromeapi";
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, TRUE };
+    OVERLAPPED ReadOv = { 0 }, WriteOv = { 0 };
+    HANDLE Server, Client, Port;
+    LPOVERLAPPED Overlapped;
+    ULONG_PTR Key;
+    DWORD Bytes, i;
+    char Buffer[64];
+    BOOL Ok, GotRead = FALSE, GotWrite = FALSE;
+
+    Server = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                              PIPE_TYPE_BYTE | PIPE_READMODE_BYTE, 1, 4096, 4096, 5000, NULL);
+    ok(Server != INVALID_HANDLE_VALUE, "CreateNamedPipe failed: %lu\n", GetLastError());
+    Client = CreateFileW(Name, (FILE_GENERIC_READ | FILE_GENERIC_WRITE) & ~FILE_APPEND_DATA, 0, &Sa, OPEN_EXISTING,
+                         SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS | FILE_FLAG_OVERLAPPED, NULL);
+    ok(Client != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    if (Server == INVALID_HANDLE_VALUE || Client == INVALID_HANDLE_VALUE)
+        return;
+    SetLastError(0xdeadbeef);
+    ok(!ConnectNamedPipe(Server, NULL), "ConnectNamedPipe succeeded\n");
+    ok_long(GetLastError(), ERROR_PIPE_CONNECTED);
+
+    Port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+    ok(CreateIoCompletionPort(Server, Port, 1, 0) == Port, "Binding the server failed\n");
+    ok(CreateIoCompletionPort(Client, Port, 2, 0) == Port, "Binding the client failed\n");
+
+    /* A read waiting for data, then a write that satisfies it */
+    Ok = ReadFile(Server, Buffer, sizeof(Buffer), NULL, &ReadOv);
+    ok(!Ok && GetLastError() == ERROR_IO_PENDING, "Read: %d %lu\n", Ok, GetLastError());
+    Ok = WriteFile(Client, "hello", 5, NULL, &WriteOv);
+    ok(Ok || GetLastError() == ERROR_IO_PENDING, "Write: %d %lu\n", Ok, GetLastError());
+    for (i = 0; i < 2; i++)
+    {
+        if (!GetPacket(Port, &Key, &Overlapped, &Bytes))
+            break;
+        if (Overlapped == &ReadOv) { GotRead = (Key == 1 && Bytes == 5); }
+        if (Overlapped == &WriteOv) { GotWrite = (Key == 2 && Bytes == 5); }
+    }
+    ok(GotRead, "No completion for the pending read\n");
+    ok(GotWrite, "No completion for the write\n");
+    ok(!memcmp(Buffer, "hello", 5), "Wrong data\n");
+
+    /* Data already there: the read completes at once, and still queues a packet */
+    Ok = WriteFile(Client, "again", 5, NULL, &WriteOv);
+    ok(GetPacket(Port, &Key, &Overlapped, &Bytes) && Overlapped == &WriteOv, "No packet for the second write\n");
+    memset(&ReadOv, 0, sizeof(ReadOv));
+    Ok = ReadFile(Server, Buffer, sizeof(Buffer), NULL, &ReadOv);
+    ok(Ok || GetLastError() == ERROR_IO_PENDING, "Second read: %d %lu\n", Ok, GetLastError());
+    ok(GetPacket(Port, &Key, &Overlapped, &Bytes) && Overlapped == &ReadOv && Key == 1 && Bytes == 5,
+       "No packet for the immediate read (%p %Iu %lu)\n", Overlapped, Key, Bytes);
+
+    /* The other end going away completes a pending read as a broken pipe */
+    memset(&ReadOv, 0, sizeof(ReadOv));
+    Ok = ReadFile(Server, Buffer, sizeof(Buffer), NULL, &ReadOv);
+    ok(!Ok && GetLastError() == ERROR_IO_PENDING, "Third read: %d %lu\n", Ok, GetLastError());
+    CloseHandle(Client);
+    SetLastError(0xdeadbeef);
+    Ok = GetQueuedCompletionStatus(Port, &Bytes, &Key, &Overlapped, 3000);
+    ok(!Ok && Overlapped == &ReadOv && GetLastError() == ERROR_BROKEN_PIPE,
+       "Pending read on close: %d %p %lu\n", Ok, Overlapped, GetLastError());
+
+    CloseHandle(Server);
+    CloseHandle(Port);
+}
+
+/*
+ * Crashpad lists a crashed process's unloaded modules by reading, in that
+ * process, what RtlGetUnloadEventTraceEx points to in its own ntdll.
+ */
+typedef struct
+{
+    PVOID BaseAddress;
+    SIZE_T SizeOfImage;
+    ULONG Sequence;
+    ULONG TimeDateStamp;
+    ULONG CheckSum;
+    WCHAR ImageName[32];
+    ULONG Version[2];
+} TEST_UNLOAD_EVENT;
+
+static void test_unload_event_trace(void)
+{
+    VOID (NTAPI *pRtlGetUnloadEventTraceEx)(PULONG *, PULONG *, PVOID *);
+    PULONG Size = NULL, Count = NULL;
+    PVOID Trace = NULL;
+    TEST_UNLOAD_EVENT *Events;
+    HMODULE Module;
+    ULONG i;
+    BOOL Found = FALSE;
+
+    pRtlGetUnloadEventTraceEx = (PVOID)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetUnloadEventTraceEx");
+    ok(pRtlGetUnloadEventTraceEx != NULL, "No RtlGetUnloadEventTraceEx\n");
+    if (!pRtlGetUnloadEventTraceEx)
+        return;
+
+    Module = LoadLibraryW(L"cards.dll");
+    ok(Module != NULL, "LoadLibrary failed\n");
+    FreeLibrary(Module);
+
+    pRtlGetUnloadEventTraceEx(&Size, &Count, &Trace);
+    ok(Size && Count && Trace, "Missing pointers\n");
+    if (!Size || !Count || !Trace)
+        return;
+    ok_long(*Size, sizeof(TEST_UNLOAD_EVENT));
+    ok(*Count >= 16, "Count %lu\n", *Count);
+    Events = *(TEST_UNLOAD_EVENT **)Trace;
+    ok(Events != NULL, "No events\n");
+    for (i = 0; Events && i < *Count; i++)
+    {
+        if (!_wcsicmp(Events[i].ImageName, L"cards.dll"))
+        {
+            Found = TRUE;
+            ok(Events[i].BaseAddress == (PVOID)Module, "Base %p, not %p\n", Events[i].BaseAddress, Module);
+            ok(Events[i].SizeOfImage != 0 && Events[i].TimeDateStamp != 0, "Missing image data\n");
+            ok(Events[i].Version[0] != 0, "No file version\n");
+        }
+    }
+    ok(Found, "cards.dll not recorded\n");
+}
+
+/* Chromium (and Python's platform module) read the OS version from kernel32 */
+static void test_kernel32_version(void)
+{
+    LONG (NTAPI *pRtlGetVersion)(PRTL_OSVERSIONINFOW);
+    RTL_OSVERSIONINFOW Os = { sizeof(Os) };
+    VS_FIXEDFILEINFO *Fixed;
+    DWORD Size, Dummy;
+    UINT Length;
+    PVOID Data;
+
+    pRtlGetVersion = (PVOID)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    ok_long(pRtlGetVersion(&Os), 0);
+
+    Size = GetFileVersionInfoSizeW(L"kernel32.dll", &Dummy);
+    ok(Size != 0, "No version information\n");
+    Data = HeapAlloc(GetProcessHeap(), 0, Size);
+    ok(GetFileVersionInfoW(L"kernel32.dll", 0, Size, Data), "GetFileVersionInfo failed\n");
+    ok(VerQueryValueW(Data, L"\\", (PVOID *)&Fixed, &Length) && Length >= sizeof(*Fixed), "No fixed info\n");
+    ok_long(HIWORD(Fixed->dwFileVersionMS), Os.dwMajorVersion);
+    ok_long(LOWORD(Fixed->dwFileVersionMS), Os.dwMinorVersion);
+    ok_long(HIWORD(Fixed->dwFileVersionLS), Os.dwBuildNumber & 0xFFFF);
+    HeapFree(GetProcessHeap(), 0, Data);
+}
+
+/*
+ * Chromium's ObjectWatcher stops a wait with UnregisterWaitEx and an event,
+ * then waits for that event: it is signaled once no callback runs, at once
+ * if none does.
+ */
+static LONG WaitCallbacks;
+
+static VOID CALLBACK WaitFired(PVOID Context, BOOLEAN TimedOut)
+{
+    InterlockedIncrement(&WaitCallbacks);
+}
+
+static void test_unregister_wait(void)
+{
+    HANDLE Object, Done, Wait;
+    unsigned i;
+
+    Object = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Done = CreateEventW(NULL, TRUE, FALSE, NULL);
+
+    /* No callback running */
+    ok(RegisterWaitForSingleObject(&Wait, Object, WaitFired, NULL, INFINITE, WT_EXECUTEONLYONCE),
+       "RegisterWaitForSingleObject failed\n");
+    ok(UnregisterWaitEx(Wait, Done), "UnregisterWaitEx failed: %lu\n", GetLastError());
+    ok_long(WaitForSingleObject(Done, 5000), WAIT_OBJECT_0);
+
+    /* The callback already ran and the wait is over */
+    ResetEvent(Done);
+    WaitCallbacks = 0;
+    ok(RegisterWaitForSingleObject(&Wait, Object, WaitFired, NULL, INFINITE, WT_EXECUTEONLYONCE),
+       "RegisterWaitForSingleObject failed\n");
+    SetEvent(Object);
+    for (i = 0; i < 50 && !WaitCallbacks; i++)
+        Sleep(100);
+    ok_long(WaitCallbacks, 1);
+    Sleep(200);
+    ok(UnregisterWaitEx(Wait, Done), "UnregisterWaitEx failed: %lu\n", GetLastError());
+    ok_long(WaitForSingleObject(Done, 5000), WAIT_OBJECT_0);
+
+    /* Blocking until callbacks are done */
+    ResetEvent(Object);
+    ok(RegisterWaitForSingleObject(&Wait, Object, WaitFired, NULL, INFINITE, 0),
+       "RegisterWaitForSingleObject failed\n");
+    ok(UnregisterWaitEx(Wait, INVALID_HANDLE_VALUE), "Blocking UnregisterWaitEx failed: %lu\n", GetLastError());
+
+    CloseHandle(Done);
+    CloseHandle(Object);
+}
+
+/*
+ * The same across processes, as Mojo connects a child: the child inherits
+ * the client end through a handle list and both sides do overlapped I/O
+ * through their completion ports, each way.
+ */
+static BOOL PipeTransfer(HANDLE Pipe, HANDLE Port, BOOL Write, char *Buffer, DWORD Length, DWORD *Done)
+{
+    OVERLAPPED Ov = { 0 };
+    LPOVERLAPPED Overlapped;
+    ULONG_PTR Key;
+    BOOL Ok;
+
+    if (Write)
+        Ok = WriteFile(Pipe, Buffer, Length, NULL, &Ov);
+    else
+        Ok = ReadFile(Pipe, Buffer, Length, NULL, &Ov);
+    if (!Ok && GetLastError() != ERROR_IO_PENDING)
+        return FALSE;
+    Ok = GetQueuedCompletionStatus(Port, Done, &Key, &Overlapped, 10000);
+    return Ok && Overlapped == &Ov;
+}
+
+START_TEST(chromepipechild)
+{
+    WCHAR Value[32];
+    HANDLE Pipe, Port;
+    char Buffer[16];
+    DWORD Done;
+
+    if (!GetEnvironmentVariableW(L"CHROMEAPI_PIPE", Value, ARRAYSIZE(Value)) ||
+        !(Pipe = (HANDLE)(ULONG_PTR)wcstoul(Value, NULL, 16)))
+    {
+        skip("Run by chromeapi\n");
+        return;
+    }
+    Port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+    if (CreateIoCompletionPort(Pipe, Port, 7, 0) != Port)
+        ExitProcess(10);
+    if (!PipeTransfer(Pipe, Port, FALSE, Buffer, sizeof(Buffer), &Done) || Done != 4 || memcmp(Buffer, "ping", 4))
+        ExitProcess(11);
+    if (!PipeTransfer(Pipe, Port, TRUE, "pong", 4, &Done) || Done != 4)
+        ExitProcess(12);
+    ExitProcess(42);
+}
+
+static void test_mojo_pipe_child(void)
+{
+    static const WCHAR Name[] = L"\\\\.\\pipe\\mojo.reactos.chromeapi.child";
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, TRUE };
+    STARTUPINFOEXW Si = { { sizeof(Si) } };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 64], Value[32];
+    HANDLE Server, Client, Port;
+    SIZE_T Size = 0;
+    char Buffer[16];
+    DWORD Done, Code = 0;
+    OVERLAPPED Ov = { 0 };
+    LPOVERLAPPED Overlapped;
+    ULONG_PTR Key;
+    BOOL Ok;
+
+    Server = CreateNamedPipeW(Name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                              PIPE_TYPE_BYTE | PIPE_READMODE_BYTE, 1, 4096, 4096, 5000, NULL);
+    Client = CreateFileW(Name, (FILE_GENERIC_READ | FILE_GENERIC_WRITE) & ~FILE_APPEND_DATA, 0, &Sa, OPEN_EXISTING,
+                         SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS | FILE_FLAG_OVERLAPPED, NULL);
+    ok(Server != INVALID_HANDLE_VALUE && Client != INVALID_HANDLE_VALUE, "Pipe pair failed: %lu\n", GetLastError());
+    if (Server == INVALID_HANDLE_VALUE || Client == INVALID_HANDLE_VALUE)
+        return;
+    Port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+    CreateIoCompletionPort(Server, Port, 1, 0);
+
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    Si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    ok(InitializeProcThreadAttributeList(Si.lpAttributeList, 1, 0, &Size), "Attribute list failed\n");
+    ok(UpdateProcThreadAttribute(Si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &Client, sizeof(Client), NULL, NULL),
+       "Handle list failed: %lu\n", GetLastError());
+    GetModuleFileNameW(NULL, Path, MAX_PATH);
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    _snwprintf(Value, ARRAYSIZE(Value), L"%Ix", (ULONG_PTR)Client);
+    SetEnvironmentVariableW(L"CHROMEAPI_PIPE", Value);
+    Ok = CreateProcessW(Path, CommandLine, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &Si.StartupInfo, &Pi);
+    SetEnvironmentVariableW(L"CHROMEAPI_PIPE", NULL);
+    ok(Ok, "CreateProcess failed: %lu\n", GetLastError());
+    DeleteProcThreadAttributeList(Si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, Si.lpAttributeList);
+    CloseHandle(Client);
+    if (!Ok)
+        return;
+
+    ok(PipeTransfer(Server, Port, TRUE, "ping", 4, &Done) && Done == 4, "Writing to the child failed\n");
+    ok(PipeTransfer(Server, Port, FALSE, Buffer, sizeof(Buffer), &Done) && Done == 4 && !memcmp(Buffer, "pong", 4),
+       "No reply from the child\n");
+
+    /* Its exit closes its end: a pending read completes as a broken pipe */
+    Ok = ReadFile(Server, Buffer, sizeof(Buffer), NULL, &Ov);
+    ok(Ok || GetLastError() == ERROR_IO_PENDING || GetLastError() == ERROR_BROKEN_PIPE, "Read: %lu\n", GetLastError());
+    if (!Ok && GetLastError() == ERROR_IO_PENDING)
+    {
+        SetLastError(0xdeadbeef);
+        Ok = GetQueuedCompletionStatus(Port, &Done, &Key, &Overlapped, 10000);
+        ok(!Ok && Overlapped == &Ov && GetLastError() == ERROR_BROKEN_PIPE,
+           "Read after the child's exit: %d %p %lu\n", Ok, Overlapped, GetLastError());
+    }
+    ok_long(WaitForSingleObject(Pi.hProcess, 10000), WAIT_OBJECT_0);
+    GetExitCodeProcess(Pi.hProcess, &Code);
+    ok_long(Code, 42);
+    CloseHandle(Pi.hProcess);
+    CloseHandle(Pi.hThread);
+    CloseHandle(Server);
+    CloseHandle(Port);
+}
+
+/*
+ * Chromium's software compositor draws into a DIB section created on a
+ * shared memory section, then BitBlts it to the window.
+ */
+static void test_dib_on_section(void)
+{
+    BITMAPINFO Bmi = { { sizeof(BITMAPINFOHEADER), 64, -32, 1, 32, BI_RGB } };
+    ACL Dacl;
+    SECURITY_DESCRIPTOR Sd;
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), &Sd, FALSE };
+    HANDLE Section;
+    PULONG Bits = NULL, View;
+    HBITMAP Dib, Target;
+    HDC DibDc, TargetDc, ScreenDc;
+    PVOID TargetBits;
+    ULONG i;
+
+    InitializeAcl(&Dacl, sizeof(Dacl), ACL_REVISION);
+    InitializeSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION);
+    SetSecurityDescriptorDacl(&Sd, TRUE, &Dacl, FALSE);
+    Section = CreateFileMappingW(INVALID_HANDLE_VALUE, &Sa, PAGE_READWRITE, 0, 64 * 32 * 4, NULL);
+    ok(Section != NULL, "CreateFileMapping failed: %lu\n", GetLastError());
+    View = MapViewOfFile(Section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
+    ok(View != NULL, "MapViewOfFile failed: %lu\n", GetLastError());
+
+    ScreenDc = GetDC(NULL);
+    Dib = CreateDIBSection(ScreenDc, &Bmi, DIB_RGB_COLORS, (PVOID *)&Bits, Section, 0);
+    ok(Dib != NULL && Bits != NULL, "CreateDIBSection on a section failed: %lu\n", GetLastError());
+    if (!Dib || !Bits || !View)
+        goto Cleanup;
+
+    /* The bitmap's bits are the section's memory */
+    for (i = 0; i < 64 * 32; i++)
+        Bits[i] = 0x00336699;
+    ok(View[100] == 0x00336699, "Bits do not alias the section: %08lx\n", View[100]);
+    View[0] = 0x00ff0000;
+
+    /* GDI sees what was written through the pointer */
+    DibDc = CreateCompatibleDC(ScreenDc);
+    SelectObject(DibDc, Dib);
+    GdiFlush();
+    ok(GetPixel(DibDc, 10, 10) == RGB(0x33, 0x66, 0x99), "GetPixel 0x%08lx\n", GetPixel(DibDc, 10, 10));
+    ok(GetPixel(DibDc, 0, 0) == RGB(0xff, 0, 0), "GetPixel (0,0) 0x%08lx\n", GetPixel(DibDc, 0, 0));
+
+    /* And BitBlts it */
+    Target = CreateDIBSection(ScreenDc, &Bmi, DIB_RGB_COLORS, &TargetBits, NULL, 0);
+    TargetDc = CreateCompatibleDC(ScreenDc);
+    SelectObject(TargetDc, Target);
+    ok(BitBlt(TargetDc, 0, 0, 64, 32, DibDc, 0, 0, SRCCOPY), "BitBlt failed\n");
+    GdiFlush();
+    ok(((PULONG)TargetBits)[200] == 0x00336699, "Blitted 0x%08lx\n", ((PULONG)TargetBits)[200]);
+    ok(((PULONG)TargetBits)[0] == 0x00ff0000, "Blitted (0,0) 0x%08lx\n", ((PULONG)TargetBits)[0]);
+
+    DeleteDC(TargetDc);
+    DeleteObject(Target);
+    DeleteDC(DibDc);
+    DeleteObject(Dib);
+Cleanup:
+    ReleaseDC(NULL, ScreenDc);
+    if (View) UnmapViewOfFile(View);
+    CloseHandle(Section);
+}
+
+START_TEST(chromeapi)
+{
+    test_dib_on_section();
+    test_mojo_pipe_child();
+    test_unregister_wait();
+    test_kernel32_version();
+    test_unload_event_trace();
+    test_mojo_pipe();
+    test_section_handles();
+    test_compare_and_time();
+    test_shell_integration();
+    test_process_information();
+    test_discard_memory();
+    test_packages();
+    test_getaddrinfoex();
+    test_build_security_descriptor();
+}
