@@ -147,7 +147,7 @@ OutputThread(LPVOID Param)
 }
 
 static BOOL
-RunShell(HANDLE Token)
+RunShell(HANDLE Token, LPWSTR UserName)
 {
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
     HANDLE InRead, OutWrite, Thread;
@@ -181,8 +181,9 @@ RunShell(HANDLE Token)
     ZeroMemory(&Profile, sizeof(Profile));
     Profile.dwSize = sizeof(Profile);
     Profile.dwFlags = PI_NOUI;
-    Profile.lpUserName = L"sercon";
-    LoadUserProfileW(Token, &Profile);
+    Profile.lpUserName = UserName;
+    if (!LoadUserProfileW(Token, &Profile))
+        Profile.hProfile = NULL;
     if (!GetUserProfileDirectoryW(Token, ProfileDir, &ProfileDirLen))
         GetSystemDirectoryW(ProfileDir, ARRAYSIZE(ProfileDir));
     CreateEnvironmentBlock(&Environment, Token, FALSE);
@@ -235,6 +236,8 @@ RunShell(HANDLE Token)
     }
     CloseHandle(s.StdoutRead);
     CloseHandle(s.Process);
+    if (Profile.hProfile)
+        UnloadUserProfile(Token, Profile.hProfile);
     return TRUE;
 }
 
@@ -264,7 +267,10 @@ OpenPort(void)
                        FILE_FLAG_OVERLAPPED, NULL);
     if (Port == INVALID_HANDLE_VALUE)
     {
-        Log("sercon: cannot open %S (%lu)\n", Name, GetLastError());
+        static BOOL Logged = FALSE;
+        if (!Logged)
+            Log("sercon: cannot open %S (%lu), waiting for it\n", Name, GetLastError());
+        Logged = TRUE;
         return FALSE;
     }
     Log("sercon: serial console on %S\n", Name);
@@ -336,7 +342,7 @@ ConsoleThread(LPVOID Param)
         }
         SecureZeroMemory(WPassword, sizeof(WPassword));
 
-        if (!RunShell(Token))
+        if (!RunShell(Token, WUser))
             PortPrint("Could not start cmd.exe.\r\n");
         CloseHandle(Token);
     }
@@ -380,26 +386,28 @@ ServiceMain(DWORD Argc, LPWSTR *Argv)
         return;
 
     ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
-    if (!OpenPort())
-    {
-        ServiceStatus.dwCurrentState = SERVICE_STOPPED;
-        ServiceStatus.dwWin32ExitCode = GetLastError();
-        SetServiceStatus(ServiceHandle, &ServiceStatus);
-        return;
-    }
-
     ServiceStatus.dwCurrentState = SERVICE_RUNNING;
     ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
     SetServiceStatus(ServiceHandle, &ServiceStatus);
 
-    Thread = CreateThread(NULL, 0, ConsoleThread, NULL, 0, NULL);
-    WaitForSingleObject(StopEvent, INFINITE);
-    if (Thread)
+    /* The port may be installed by Plug and Play after the service starts */
+    while (!OpenPort())
     {
-        WaitForSingleObject(Thread, 5000);
-        CloseHandle(Thread);
+        if (WaitForSingleObject(StopEvent, 5000) != WAIT_TIMEOUT)
+            break;
     }
-    CloseHandle(Port);
+
+    if (Port != INVALID_HANDLE_VALUE)
+    {
+        Thread = CreateThread(NULL, 0, ConsoleThread, NULL, 0, NULL);
+        WaitForSingleObject(StopEvent, INFINITE);
+        if (Thread)
+        {
+            WaitForSingleObject(Thread, 5000);
+            CloseHandle(Thread);
+        }
+        CloseHandle(Port);
+    }
 
     ServiceStatus.dwCurrentState = SERVICE_STOPPED;
     ServiceStatus.dwControlsAccepted = 0;
