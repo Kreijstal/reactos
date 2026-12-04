@@ -30,6 +30,10 @@ typedef struct _RTLP_WAIT
     HANDLE CallbackThread;
 } RTLP_WAIT, *PRTLP_WAIT;
 
+/* Stored in CompletionEvent once the wait thread is done with the wait:
+   the wait's own address, which no handle value can equal */
+#define RTLP_WAIT_DONE(Wait) ((HANDLE)(Wait))
+
 /* PRIVATE FUNCTIONS *******************************************************/
 
 static inline PLARGE_INTEGER get_nt_timeout( PLARGE_INTEGER pTime, ULONG timeout )
@@ -90,7 +94,9 @@ Wait_thread_proc(LPVOID Arg)
             break;
     }
 
-    completion_event = Wait->CompletionEvent;
+    /* No callback runs any more: signal whoever deregistered with an event,
+       or leave the mark for a later deregistration to signal it itself */
+    completion_event = InterlockedExchangePointer( &Wait->CompletionEvent, RTLP_WAIT_DONE(Wait) );
     if (completion_event) NtSetEvent( completion_event, NULL );
 
     if (InterlockedIncrement( &Wait->DeleteCount ) == 2 )
@@ -208,6 +214,8 @@ RtlDeregisterWaitEx(HANDLE WaitHandle,
     PRTLP_WAIT Wait = (PRTLP_WAIT) WaitHandle;
     NTSTATUS Status = STATUS_SUCCESS;
     BOOLEAN CalledFromCallback;
+    HANDLE Event = NULL, Previous;
+    BOOLEAN WaitForCallbacks = FALSE;
 
     //TRACE( "(%p)\n", WaitHandle );
 
@@ -219,44 +227,53 @@ RtlDeregisterWaitEx(HANDLE WaitHandle,
     CalledFromCallback = (Wait->CallbackInProgress &&
                           Wait->CallbackThread == NtCurrentTeb()->ClientId.UniqueThread);
 
-    NtSetEvent( Wait->CancelEvent, NULL );
-    if (Wait->CallbackInProgress && !CalledFromCallback)
+    /*
+     * NULL: return at once, STATUS_PENDING if a callback still runs.
+     * INVALID_HANDLE_VALUE: return once no callback runs.
+     * An event: return at once, and signal the event once no callback runs,
+     * right away if none does.
+     */
+    if (CompletionEvent == INVALID_HANDLE_VALUE)
     {
-        if (CompletionEvent != NULL)
+        if (!CalledFromCallback)
         {
-            if (CompletionEvent == INVALID_HANDLE_VALUE)
-            {
-                Status = NtCreateEvent( &CompletionEvent,
-                                         EVENT_ALL_ACCESS,
-                                         NULL,
-                                         NotificationEvent,
-                                         FALSE );
-
-                if (Status != STATUS_SUCCESS)
-                    return Status;
-
-                (void)InterlockedExchangePointer( &Wait->CompletionEvent, CompletionEvent );
-
-                if (Wait->CallbackInProgress)
-                    NtWaitForSingleObject( CompletionEvent, FALSE, NULL );
-
-                NtClose( CompletionEvent );
-            }
-            else
-            {
-                (void)InterlockedExchangePointer( &Wait->CompletionEvent, CompletionEvent );
-
-                if (Wait->CallbackInProgress)
-                    Status = STATUS_PENDING;
-            }
+            Status = NtCreateEvent( &Event,
+                                     EVENT_ALL_ACCESS,
+                                     NULL,
+                                     NotificationEvent,
+                                     FALSE );
+            if (!NT_SUCCESS(Status))
+                return Status;
+            WaitForCallbacks = TRUE;
         }
-        else
-            Status = STATUS_PENDING;
+    }
+    else if (CompletionEvent != NULL)
+    {
+        Event = CompletionEvent;
+    }
+
+    if (Event)
+    {
+        /* The wait thread signals it when done, unless it is already done */
+        Previous = InterlockedCompareExchangePointer( &Wait->CompletionEvent, Event, NULL );
+        if (Previous == RTLP_WAIT_DONE(Wait))
+            NtSetEvent( Event, NULL );
+    }
+
+    NtSetEvent( Wait->CancelEvent, NULL );
+
+    if (WaitForCallbacks)
+    {
+        NtWaitForSingleObject( Event, FALSE, NULL );
+        NtClose( Event );
+    }
+    else if (!CompletionEvent && Wait->CallbackInProgress && !CalledFromCallback)
+    {
+        Status = STATUS_PENDING;
     }
 
     if (InterlockedIncrement( &Wait->DeleteCount ) == 2 )
     {
-        Status = STATUS_SUCCESS;
         NtClose( Wait->CancelEvent );
         RtlFreeHeap( RtlGetProcessHeap(), 0, Wait );
     }
