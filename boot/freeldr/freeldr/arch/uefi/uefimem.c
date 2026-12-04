@@ -37,6 +37,11 @@ extern EFI_HANDLE GlobalImageHandle;
 
 EFI_MEMORY_DESCRIPTOR* EfiMemoryMap = NULL;
 UINT32 FreeldrDescCount;
+
+/* The memory map ExitBootServices() accepted, kept in EfiMemoryMap */
+UINTN EfiFinalMemoryMapSize;
+UINTN EfiFinalDescriptorSize;
+UINT32 EfiFinalDescriptorVersion;
 PVOID OsLoaderBase;
 
 /*
@@ -389,6 +394,9 @@ UefiExitBootServices(VOID)
     else
     {
         BootServicesExitedFlag = TRUE;
+        EfiFinalMemoryMapSize = MapSize;
+        EfiFinalDescriptorSize = DescriptorSize;
+        EfiFinalDescriptorVersion = DescriptorVersion;
         UefiVideoExitBootServices();
         TRACE("Exited bootservices\n");
     }
