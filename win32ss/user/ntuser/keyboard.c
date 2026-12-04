@@ -1326,18 +1326,18 @@ ProcessKeyEvent(WORD wVk, WORD wScanCode, DWORD dwFlags, BOOL bInjected, DWORD d
         if (!bPacket)
         {
             if (bExt)
-                Msg.lParam |= KF_EXTENDED << 16;
+                Msg.lParam |= (ULONG)KF_EXTENDED << 16;
             if (IS_KEY_DOWN(gafAsyncKeyState, VK_MENU))
-                Msg.lParam |= KF_ALTDOWN << 16;
+                Msg.lParam |= (ULONG)KF_ALTDOWN << 16;
             if (bWasSimpleDown)
-                Msg.lParam |= KF_REPEAT << 16;
+                Msg.lParam |= (ULONG)KF_REPEAT << 16;
             if (!bIsDown)
-                Msg.lParam |= KF_UP << 16;
+                Msg.lParam |= (ULONG)KF_UP << 16;
             /* FIXME: Set KF_DLGMODE and KF_MENUMODE when needed */
             if (pFocusQueue->QF_flags & QF_DIALOGACTIVE)
-                Msg.lParam |= KF_DLGMODE << 16;
+                Msg.lParam |= (ULONG)KF_DLGMODE << 16;
             if (pFocusQueue->MenuOwner) // pti->pMenuState->fMenuStarted
-                Msg.lParam |= KF_MENUMODE << 16;
+                Msg.lParam |= (ULONG)KF_MENUMODE << 16;
         }
 
         // Post mouse move before posting key buttons, to keep it syned.
