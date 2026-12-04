@@ -396,6 +396,175 @@ done:
 }
 
 
+/*
+ * The user rights that the security template of the setup (defltwk.inf on
+ * workstations, defltsv.inf on servers) gives to the well-known accounts.
+ * A new policy database gets them, so that a system installed without the
+ * second stage of the setup (a live image) has them too: an administrator's
+ * token has its privileges (SeShutdownPrivilege, disabled) like on Windows.
+ * Rights of the localized Guest account name are left to the template.
+ */
+typedef struct _LSAP_DEFAULT_RIGHT
+{
+    PCWSTR Right;
+    PCWSTR Sids;    /* comma separated */
+} LSAP_DEFAULT_RIGHT;
+typedef const LSAP_DEFAULT_RIGHT *PCLSAP_DEFAULT_RIGHT;
+
+static const LSAP_DEFAULT_RIGHT LsapDefaultRightsWorkstation[] =
+{
+    { L"SeAssignPrimaryTokenPrivilege", L"S-1-5-19,S-1-5-20" },
+    { L"SeAuditPrivilege", L"S-1-5-19,S-1-5-20" },
+    { L"SeBackupPrivilege", L"S-1-5-32-544,S-1-5-32-551" },
+    { L"SeChangeNotifyPrivilege", L"S-1-1-0,S-1-5-32-544,S-1-5-32-545,S-1-5-32-551" },
+    { L"SeCreateGlobalPrivilege", L"S-1-5-4,S-1-5-6,S-1-5-32-544" },
+    { L"SeCreatePagefilePrivilege", L"S-1-5-32-544" },
+    { L"SeDebugPrivilege", L"S-1-5-32-544" },
+    { L"SeImpersonatePrivilege", L"S-1-5-6,S-1-5-32-544" },
+    { L"SeIncreaseBasePriorityPrivilege", L"S-1-5-32-544" },
+    { L"SeIncreaseQuotaPrivilege", L"S-1-5-19,S-1-5-20,S-1-5-32-544" },
+    { L"SeInteractiveLogonRight", L"S-1-5-32-544,S-1-5-32-545,S-1-5-32-547,S-1-5-32-551" },
+    { L"SeLoadDriverPrivilege", L"S-1-5-32-544" },
+    { L"SeManageVolumePrivilege", L"S-1-5-32-544" },
+    { L"SeNetworkLogonRight", L"S-1-1-0,S-1-5-32-544,S-1-5-32-545,S-1-5-32-547,S-1-5-32-551" },
+    { L"SeProfileSingleProcessPrivilege", L"S-1-5-32-544" },
+    { L"SeRemoteInteractiveLogonRight", L"S-1-5-32-544,S-1-5-32-555" },
+    { L"SeRemoteShutdownPrivilege", L"S-1-5-32-544" },
+    { L"SeRestorePrivilege", L"S-1-5-32-544,S-1-5-32-551" },
+    { L"SeSecurityPrivilege", L"S-1-5-32-544" },
+    { L"SeShutdownPrivilege", L"S-1-5-32-544,S-1-5-32-545,S-1-5-32-551" },
+    { L"SeSystemEnvironmentPrivilege", L"S-1-5-32-544" },
+    { L"SeSystemProfilePrivilege", L"S-1-5-32-544" },
+    { L"SeSystemTimePrivilege", L"S-1-5-32-544" },
+    { L"SeTakeOwnershipPrivilege", L"S-1-5-32-544" },
+    { L"SeUndockPrivilege", L"S-1-5-32-544,S-1-5-32-545" },
+};
+
+static const LSAP_DEFAULT_RIGHT LsapDefaultRightsServer[] =
+{
+    { L"SeAssignPrimaryTokenPrivilege", L"S-1-5-19,S-1-5-20" },
+    { L"SeAuditPrivilege", L"S-1-5-19,S-1-5-20" },
+    { L"SeBackupPrivilege", L"S-1-5-32-544,S-1-5-32-551" },
+    { L"SeChangeNotifyPrivilege", L"S-1-1-0,S-1-5-32-544,S-1-5-32-545,S-1-5-32-547,S-1-5-32-551" },
+    { L"SeCreateGlobalPrivilege", L"S-1-5-6,S-1-5-32-544" },
+    { L"SeCreatePagefilePrivilege", L"S-1-5-32-544" },
+    { L"SeDebugPrivilege", L"S-1-5-32-544" },
+    { L"SeImpersonatePrivilege", L"S-1-5-6,S-1-5-32-544" },
+    { L"SeIncreaseBasePriorityPrivilege", L"S-1-5-32-544" },
+    { L"SeIncreaseQuotaPrivilege", L"S-1-5-19,S-1-5-20,S-1-5-32-544" },
+    { L"SeInteractiveLogonRight", L"S-1-5-32-544,S-1-5-32-545,S-1-5-32-547,S-1-5-32-551" },
+    { L"SeLoadDriverPrivilege", L"S-1-5-32-544" },
+    { L"SeManageVolumePrivilege", L"S-1-5-32-544" },
+    { L"SeNetworkLogonRight", L"S-1-1-0,S-1-5-32-544,S-1-5-32-545,S-1-5-32-547,S-1-5-32-551" },
+    { L"SeProfileSingleProcessPrivilege", L"S-1-5-32-544,S-1-5-32-547" },
+    { L"SeRemoteInteractiveLogonRight", L"S-1-5-32-544,S-1-5-32-555" },
+    { L"SeRemoteShutdownPrivilege", L"S-1-5-32-544" },
+    { L"SeRestorePrivilege", L"S-1-5-32-544,S-1-5-32-551" },
+    { L"SeSecurityPrivilege", L"S-1-5-32-544" },
+    { L"SeShutdownPrivilege", L"S-1-5-32-544,S-1-5-32-547,S-1-5-32-551" },
+    { L"SeSystemEnvironmentPrivilege", L"S-1-5-32-544" },
+    { L"SeSystemProfilePrivilege", L"S-1-5-32-544" },
+    { L"SeSystemTimePrivilege", L"S-1-5-19,S-1-5-32-544,S-1-5-32-547" },
+    { L"SeTakeOwnershipPrivilege", L"S-1-5-32-544" },
+    { L"SeUndockPrivilege", L"S-1-5-32-544,S-1-5-32-547" },
+};
+
+
+static NTSTATUS
+LsapAddDefaultRight(
+    _In_ LSAPR_HANDLE PolicyHandle,
+    _In_ PCWSTR SidString,
+    _In_ PCWSTR Right)
+{
+    RPC_UNICODE_STRING RightString;
+    LSAPR_USER_RIGHT_SET UserRights;
+    PSID Sid;
+    NTSTATUS Status;
+
+    if (!ConvertStringSidToSidW(SidString, &Sid))
+    {
+        ERR("Invalid SID %S\n", SidString);
+        return STATUS_INVALID_SID;
+    }
+
+    RightString.Buffer = (PWSTR)Right;
+    RightString.Length = (USHORT)(wcslen(Right) * sizeof(WCHAR));
+    RightString.MaximumLength = RightString.Length;
+    UserRights.Entries = 1;
+    UserRights.UserRights = &RightString;
+
+    Status = LsarAddAccountRights(PolicyHandle, (PRPC_SID)Sid, &UserRights);
+    LocalFree(Sid);
+
+    return Status;
+}
+
+
+static NTSTATUS
+LsapCreateDefaultAccountRights(VOID)
+{
+    PCLSAP_DEFAULT_RIGHT Rights;
+    ULONG Count, i;
+    PLSA_DB_OBJECT PolicyObject;
+    LSAPR_HANDLE PolicyHandle;
+    NT_PRODUCT_TYPE ProductType = NtProductWinNt;
+    WCHAR SidString[64];
+    PCWSTR Sids, End;
+    SIZE_T Length;
+    NTSTATUS Status;
+
+    RtlGetNtProductType(&ProductType);
+    if (ProductType == NtProductWinNt)
+    {
+        Rights = LsapDefaultRightsWorkstation;
+        Count = ARRAYSIZE(LsapDefaultRightsWorkstation);
+    }
+    else
+    {
+        Rights = LsapDefaultRightsServer;
+        Count = ARRAYSIZE(LsapDefaultRightsServer);
+    }
+
+    /* The RPC server, with its handle table, is not running yet */
+    Status = LsapOpenDbObject(NULL,
+                              NULL,
+                              L"Policy",
+                              LsaDbPolicyObject,
+                              POLICY_LOOKUP_NAMES | POLICY_CREATE_ACCOUNT,
+                              TRUE,
+                              &PolicyObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    PolicyHandle = (LSAPR_HANDLE)PolicyObject;
+
+    for (i = 0; i < Count && NT_SUCCESS(Status); i++)
+    {
+        for (Sids = Rights[i].Sids; *Sids != UNICODE_NULL && NT_SUCCESS(Status); Sids = End)
+        {
+            End = wcschr(Sids, L',');
+            if (End == NULL)
+                End = Sids + wcslen(Sids);
+
+            Length = End - Sids;
+            ASSERT(Length < ARRAYSIZE(SidString));
+            RtlCopyMemory(SidString, Sids, Length * sizeof(WCHAR));
+            SidString[Length] = UNICODE_NULL;
+
+            Status = LsapAddDefaultRight(PolicyHandle, SidString, Rights[i].Right);
+            if (!NT_SUCCESS(Status))
+                ERR("Failed to give %S to %S (Status 0x%08lx)\n", Rights[i].Right, SidString, Status);
+
+            if (*End == L',')
+                End++;
+        }
+    }
+
+    LsapCloseDbObject(PolicyObject);
+
+    return Status;
+}
+
+
 static NTSTATUS
 LsapUpdateDatabase(VOID)
 {
@@ -562,6 +731,13 @@ LsapInitDatabase(VOID)
         if (!NT_SUCCESS(Status))
         {
             ERR("Failed to create the LSA database objects (Status: 0x%08lx)\n", Status);
+            return Status;
+        }
+
+        Status = LsapCreateDefaultAccountRights();
+        if (!NT_SUCCESS(Status))
+        {
+            ERR("Failed to create the default account rights (Status: 0x%08lx)\n", Status);
             return Status;
         }
     }
