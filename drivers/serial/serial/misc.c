@@ -185,7 +185,7 @@ SerialInterruptService(
 	{
 		case SR_IIR_MSR_CHANGE:
 		{
-			UCHAR MSR, IER;
+			UCHAR MSR;
 			TRACE_(SERIAL, "SR_IIR_MSR_CHANGE\n");
 
 			MSR = READ_PORT_UCHAR(SER_MSR(ComPortBase));

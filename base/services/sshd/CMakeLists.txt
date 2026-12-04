@@ -19,6 +19,7 @@ list(APPEND MBEDTLS_SOURCE
     ${MBEDTLS_DIR}/md4.c
     ${MBEDTLS_DIR}/md5.c
     ${MBEDTLS_DIR}/md_wrap.c
+    ${MBEDTLS_DIR}/padlock.c
     ${MBEDTLS_DIR}/platform.c
     ${MBEDTLS_DIR}/platform_util.c
     ${MBEDTLS_DIR}/ripemd160.c
