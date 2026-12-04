@@ -366,6 +366,52 @@ SerialPnpStartDevice(
 	return STATUS_SUCCESS;
 }
 
+/*
+ * Undoes what SerialPnpStartDevice did, once: on surprise removal, or on
+ * removal of a port that is still started.
+ */
+static
+VOID
+SerialReleasePort(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension)
+{
+	WCHAR LinkNameBuffer[32];
+	WCHAR DeviceNameBuffer[32];
+	UNICODE_STRING LinkName;
+	UNICODE_STRING DeviceName;
+	UNICODE_STRING KeyName;
+	OBJECT_ATTRIBUTES ObjectAttributes;
+	HANDLE hKey;
+
+	if (DeviceExtension->PnpState != dsStarted)
+		return;
+
+	IoSetDeviceInterfaceState(&DeviceExtension->SerialInterfaceName, FALSE);
+
+	if (DeviceExtension->Interrupt)
+	{
+		IoDisconnectInterrupt(DeviceExtension->Interrupt);
+		DeviceExtension->Interrupt = NULL;
+	}
+
+	_swprintf(LinkNameBuffer, L"\\DosDevices\\COM%lu", DeviceExtension->ComPort);
+	RtlInitUnicodeString(&LinkName, LinkNameBuffer);
+	IoDeleteSymbolicLink(&LinkName);
+
+	_swprintf(DeviceNameBuffer, L"\\Device\\Serial%lu", DeviceExtension->SerialPortNumber);
+	RtlInitUnicodeString(&DeviceName, DeviceNameBuffer);
+	RtlInitUnicodeString(&KeyName, L"\\Registry\\Machine\\HARDWARE\\DeviceMap\\SERIALCOMM");
+	InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+
+	if (NT_SUCCESS(ZwOpenKey(&hKey, KEY_SET_VALUE, &ObjectAttributes)))
+	{
+		ZwDeleteValueKey(hKey, &DeviceName);
+		ZwClose(hKey);
+	}
+
+	DeviceExtension->PnpState = dsStopped;
+}
+
 NTSTATUS NTAPI
 SerialPnp(
 	IN PDEVICE_OBJECT DeviceObject,
@@ -384,16 +430,6 @@ SerialPnp(
 	{
 		/* FIXME: do all these minor functions
 		IRP_MN_QUERY_REMOVE_DEVICE 0x1
-		IRP_MN_REMOVE_DEVICE 0x2
-		{
-			TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_REMOVE_DEVICE\n");
-			IoAcquireRemoveLock
-			IoReleaseRemoveLockAndWait
-			pass request to DeviceExtension-LowerDriver
-			disable interface
-			IoDeleteDevice(Fdo) and/or IoDetachDevice
-			break;
-		}
 		IRP_MN_CANCEL_REMOVE_DEVICE 0x3
 		IRP_MN_STOP_DEVICE 0x4
 		IRP_MN_QUERY_STOP_DEVICE 0x5
@@ -508,43 +544,47 @@ SerialPnp(
 		}
 		case IRP_MN_SURPRISE_REMOVAL: /* 0x17 */
 		{
-			WCHAR LinkNameBuffer[32];
-			WCHAR DeviceNameBuffer[32];
-			UNICODE_STRING LinkName;
-			UNICODE_STRING DeviceName;
-            UNICODE_STRING KeyName;
-			OBJECT_ATTRIBUTES ObjectAttributes;
-			HANDLE hKey;
-
 			TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_SURPRISE_REMOVAL\n");
 
 			DeviceExtension = DeviceObject->DeviceExtension;
+			SerialReleasePort(DeviceExtension);
 			DeviceExtension->PnpState = dsSurpriseRemoved;
 
-			IoSetDeviceInterfaceState(&DeviceExtension->SerialInterfaceName, FALSE);
-
-			if (DeviceExtension->Interrupt)
-			{
-				IoDisconnectInterrupt(DeviceExtension->Interrupt);
-				DeviceExtension->Interrupt = NULL;
-			}
-
-			_swprintf(LinkNameBuffer, L"\\DosDevices\\COM%lu", DeviceExtension->ComPort);
-			RtlInitUnicodeString(&LinkName, LinkNameBuffer);
-			IoDeleteSymbolicLink(&LinkName);
-
-			_swprintf(DeviceNameBuffer, L"\\Device\\Serial%lu", DeviceExtension->SerialPortNumber);
-			RtlInitUnicodeString(&DeviceName, DeviceNameBuffer);
-			RtlInitUnicodeString(&KeyName, L"\\Registry\\Machine\\HARDWARE\\DeviceMap\\SERIALCOMM");
-			InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-
-			if (NT_SUCCESS(ZwOpenKey(&hKey, KEY_SET_VALUE, &ObjectAttributes)))
-			{
-				ZwDeleteValueKey(hKey, &DeviceName);
-				ZwClose(hKey);
-			}
-
+			Irp->IoStatus.Status = STATUS_SUCCESS;
 			return ForwardIrpAndForget(DeviceObject, Irp);
+		}
+		case IRP_MN_REMOVE_DEVICE: /* 0x2 */
+		{
+			PDEVICE_OBJECT LowerDevice;
+
+			TRACE_(SERIAL, "IRP_MJ_PNP / IRP_MN_REMOVE_DEVICE\n");
+
+			/*
+			 * Also sent to a port that never started (the PnP manager
+			 * removes a device whose start failed, like the port of the
+			 * kernel debugger): the device object goes in any case.
+			 */
+			DeviceExtension = DeviceObject->DeviceExtension;
+			LowerDevice = DeviceExtension->LowerDevice;
+
+			Status = IoAcquireRemoveLock(&DeviceExtension->RemoveLock, Irp);
+			ASSERT(NT_SUCCESS(Status));
+
+			SerialReleasePort(DeviceExtension);
+			DeviceExtension->PnpState = dsRemoved;
+
+			Irp->IoStatus.Status = STATUS_SUCCESS;
+			IoSkipCurrentIrpStackLocation(Irp);
+			Status = IoCallDriver(LowerDevice, Irp);
+
+			IoReleaseRemoveLockAndWait(&DeviceExtension->RemoveLock, Irp);
+
+			IoDetachDevice(LowerDevice);
+			FreeCircularBuffer(&DeviceExtension->InputBuffer);
+			FreeCircularBuffer(&DeviceExtension->OutputBuffer);
+			RtlFreeUnicodeString(&DeviceExtension->SerialInterfaceName);
+			IoDeleteDevice(DeviceObject);
+			return Status;
 		}
 		default:
 		{
