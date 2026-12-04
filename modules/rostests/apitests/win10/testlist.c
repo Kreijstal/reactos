@@ -9,6 +9,8 @@ extern void func_restart(void);
 extern void func_patchimage(void);
 extern void func_loopwake(void);
 extern void func_c99math(void);
+extern void func_chromeapi(void);
+extern void func_chromepipechild(void);
 
 const struct test winetest_testlist[] =
 {
@@ -20,5 +22,7 @@ const struct test winetest_testlist[] =
     { "patchimage", func_patchimage },
     { "loopwake", func_loopwake },
     { "c99math", func_c99math },
+    { "chromeapi", func_chromeapi },
+    { "chromepipechild", func_chromepipechild },
     { 0, 0 }
 };
