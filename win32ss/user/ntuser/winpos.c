@@ -2760,9 +2760,6 @@ void IntForceMinimizeWindow(PWND pWnd)
         co_WinPosActivateOtherWindow(pWnd);
 }
 
-/*
-   ShowWindow does not set SWP_FRAMECHANGED!!! Fix wine msg test_SetParent:WmSetParentSeq_2:23 wParam bits!
- */
 BOOLEAN FASTCALL
 co_WinPosShowWindow(PWND Wnd, INT Cmd)
 {
@@ -2839,13 +2836,14 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
          return WasVisible;
 
       case SW_SHOWMINNOACTIVE:
+      case SW_MINIMIZE: /* CORE-15669: SW_MINIMIZE also shows */
          Swp |= SWP_NOACTIVATE | SWP_NOZORDER;
          /* Fall through. */
       case SW_SHOWMINIMIZED:
-      case SW_MINIMIZE: /* CORE-15669: SW_MINIMIZE also shows */
-         Swp |= SWP_SHOWWINDOW;
+         /* Like Windows, a state change redraws the frame, and only
+          * SW_SHOWMINIMIZED activates the window */
+         Swp |= SWP_SHOWWINDOW | SWP_FRAMECHANGED;
          {
-            Swp |= SWP_NOACTIVATE;
             if (!(style & WS_MINIMIZE))
             {
                IntShowOwnedPopups(Wnd, FALSE );
@@ -2877,7 +2875,8 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
 
       case SW_SHOWMAXIMIZED:
          {
-            Swp |= SWP_SHOWWINDOW;
+            if (!WasVisible) Swp |= SWP_SHOWWINDOW;
+            Swp |= SWP_FRAMECHANGED;
             if (!(style & WS_MAXIMIZE))
             {
                ShowOwned = TRUE;
@@ -2900,13 +2899,13 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
 
       case SW_SHOWNA:
          Swp |= SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE;
-         if (style & WS_CHILD && !(Wnd->ExStyle & WS_EX_MDICHILD)) Swp |= SWP_NOZORDER;
+         if (style & WS_CHILD) Swp |= SWP_NOZORDER;
          break;
       case SW_SHOW:
          if (WasVisible) return(TRUE); // Nothing to do!
          Swp |= SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE;
-         /* Don't activate the topmost window. */
-         if (style & WS_CHILD && !(Wnd->ExStyle & WS_EX_MDICHILD)) Swp |= SWP_NOACTIVATE | SWP_NOZORDER;
+         /* ShowWindow never activates a child, not even an MDI child */
+         if (style & WS_CHILD) Swp |= SWP_NOACTIVATE | SWP_NOZORDER;
          break;
 
       case SW_SHOWNOACTIVATE:
@@ -2918,6 +2917,7 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
          if (!WasVisible) Swp |= SWP_SHOWWINDOW;
          if (style & (WS_MINIMIZE | WS_MAXIMIZE))
          {
+            Swp |= SWP_FRAMECHANGED;
             Swp |= co_WinPosMinMaximize(Wnd, Cmd, &NewPos);
             if (style & WS_MINIMIZE) EventMsg = EVENT_SYSTEM_MINIMIZEEND;
          }
@@ -2931,7 +2931,6 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
             Swp |= SWP_NOSIZE | SWP_NOMOVE;
          }
          if ( style & WS_CHILD &&
-             !(Wnd->ExStyle & WS_EX_MDICHILD) &&
              !(Swp & SWP_STATECHANGED))
             Swp |= SWP_NOACTIVATE | SWP_NOZORDER;
          break;
@@ -2951,15 +2950,6 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
          co_IntSendMessageNoWait(UserHMGetHandle(Wnd), WM_SETVISIBLE, ShowFlag, 0);
 #endif
       if (!VerifyWnd(Wnd)) return WasVisible;
-   }
-
-   /* We can't activate a child window */
-   if ((Wnd->style & WS_CHILD) &&
-       !(Wnd->ExStyle & WS_EX_MDICHILD) &&
-       Cmd != SW_SHOWNA)
-   {
-      //ERR("SWP Child No active and ZOrder\n");
-      Swp |= SWP_NOACTIVATE | SWP_NOZORDER;
    }
 
 #if 0 // Explorer issues with common controls? Someone does not know how CS_SAVEBITS works.
