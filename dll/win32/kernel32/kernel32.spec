@@ -955,6 +955,9 @@
 @ stdcall -version=0x600+ QueryThreadCycleTime(long ptr)
 @ stdcall -version=0x601+ QueryUnbiasedInterruptTime(ptr)
 @ stdcall -version=0xA00+ QueryUnbiasedInterruptTimePrecise(ptr)
+@ stdcall -version=0xA00+ QueryInterruptTime(ptr)
+@ stdcall -version=0xA00+ QueryInterruptTimePrecise(ptr)
+@ stdcall -version=0xA00+ CompareObjectHandles(ptr ptr)
 @ stdcall QueueUserAPC(ptr long long)
 @ stdcall QueueUserWorkItem(ptr ptr long)
 @ stdcall -norelay RaiseException(long long long ptr)
@@ -1263,6 +1266,9 @@
 
 @ stdcall -version=0x602+ GetProcessMitigationPolicy(ptr long ptr long)
 @ stdcall -version=0x602+ SetProcessMitigationPolicy(long ptr long)
+@ stdcall -version=0x602+ GetProcessInformation(ptr long ptr long)
+@ stdcall -version=0x602+ SetProcessInformation(ptr long ptr long)
+@ stdcall -version=0x603+ DiscardVirtualMemory(ptr long)
 @ stdcall -version=0xA00+ GetSystemCpuSetInformation(ptr long ptr ptr long)
 @ stdcall -version=0x602+ GetCurrentApplicationUserModelId(ptr ptr)
 @ stdcall -version=0x602+ GetApplicationUserModelId(ptr ptr ptr)
@@ -1289,6 +1295,8 @@
 @ stdcall -version=0x602+ GetCurrentPackageId(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackageFamilyName(ptr ptr)
 @ stdcall -version=0x602+ GetCurrentPackagePath(ptr ptr)
+@ stdcall -version=0x602+ GetPackagePathByFullName(wstr ptr ptr)
+@ stdcall -version=0x602+ GetPackagesByPackageFamily(wstr ptr ptr ptr ptr)
 @ stdcall -version=0x600+ WakeAllConditionVariable(ptr) ntdll.RtlWakeAllConditionVariable
 @ stdcall -version=0x600+ WakeConditionVariable(ptr) ntdll.RtlWakeConditionVariable
 @ stub -version=0x600+ WerGetFlags

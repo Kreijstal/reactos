@@ -113,6 +113,24 @@ AppPolicyGetMediaFoundationCodecLoading(
     _In_ HANDLE processToken,
     _Out_ AppPolicyMediaFoundationCodecLoading* policy);
 
+WINBASEAPI
+LONG
+WINAPI
+GetPackagePathByFullName(
+    _In_ PCWSTR packageFullName,
+    _Inout_ UINT32* pathLength,
+    _Out_writes_opt_(*pathLength) PWSTR path);
+
+WINBASEAPI
+LONG
+WINAPI
+GetPackagesByPackageFamily(
+    _In_ PCWSTR packageFamilyName,
+    _Inout_ UINT32* count,
+    _Out_writes_opt_(*count) PWSTR* packageFullNames,
+    _Inout_ UINT32* bufferLength,
+    _Out_writes_opt_(*bufferLength) WCHAR* buffer);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

@@ -742,3 +742,38 @@ GetCurrentPackagePath(UINT32 *PathLength,
     STUB;
     return APPMODEL_ERROR_NO_PACKAGE;
 }
+
+/*
+ * Package deployment is not supported, so no package is installed: no
+ * package has a path, and every family has no packages.
+ */
+LONG
+WINAPI
+GetPackagePathByFullName(PCWSTR PackageFullName,
+                         UINT32 *PathLength,
+                         PWSTR Path)
+{
+    UNREFERENCED_PARAMETER(Path);
+
+    if (!PackageFullName || !PathLength)
+        return ERROR_INVALID_PARAMETER;
+    return ERROR_NOT_FOUND;
+}
+
+LONG
+WINAPI
+GetPackagesByPackageFamily(PCWSTR PackageFamilyName,
+                           UINT32 *Count,
+                           PWSTR *PackageFullNames,
+                           UINT32 *BufferLength,
+                           WCHAR *Buffer)
+{
+    UNREFERENCED_PARAMETER(PackageFullNames);
+    UNREFERENCED_PARAMETER(Buffer);
+
+    if (!PackageFamilyName || !Count || !BufferLength)
+        return ERROR_INVALID_PARAMETER;
+    *Count = 0;
+    *BufferLength = 0;
+    return ERROR_SUCCESS;
+}
