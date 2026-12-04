@@ -419,3 +419,25 @@ MapUserPhysicalPagesScatter(IN PVOID *VirtualAddresses,
 }
 
 /* EOF */
+
+/*
+ * @implemented
+ *
+ * The contents of the pages become undefined and the memory manager may
+ * reuse them without writing them out; the pages stay committed.
+ */
+DWORD
+WINAPI
+DiscardVirtualMemory(IN PVOID VirtualAddress,
+                     IN SIZE_T Size)
+{
+    NTSTATUS Status;
+
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(),
+                                     &VirtualAddress,
+                                     0,
+                                     &Size,
+                                     MEM_RESET,
+                                     PAGE_NOACCESS);
+    return RtlNtStatusToDosError(Status);
+}
