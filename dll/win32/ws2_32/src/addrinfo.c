@@ -812,6 +812,350 @@ freeaddrinfo(PADDRINFOA AddrInfo)
     }
 }
 
+/* ADDRINFOEX ****************************************************************/
+
+/*
+ * GetAddrInfoExW resolves through GetAddrInfoW. Asynchronous queries run on
+ * a worker thread; they stay on a list until they complete so that a cancel
+ * handle can be checked and marked. A cancelled query completes, once the
+ * lookup returns, with WSA_E_CANCELLED and no result.
+ */
+typedef struct _WS_ADDRINFOEX_QUERY
+{
+    LIST_ENTRY ListEntry;
+    PWSTR NodeName;
+    PWSTR ServiceName;
+    ADDRINFOW Hints;
+    BOOL HasHints;
+    BOOL Cancelled;
+    PADDRINFOEXW *Result;
+    LPOVERLAPPED Overlapped;
+    LPLOOKUPSERVICE_COMPLETION_ROUTINE CompletionRoutine;
+} WS_ADDRINFOEX_QUERY, *PWS_ADDRINFOEX_QUERY;
+
+static CRITICAL_SECTION WsAddrInfoExLock;
+static LIST_ENTRY WsAddrInfoExQueries;
+
+VOID
+WSAAPI
+WsAddrInfoExInitialize(VOID)
+{
+    InitializeCriticalSection(&WsAddrInfoExLock);
+    InitializeListHead(&WsAddrInfoExQueries);
+}
+
+VOID
+WSAAPI
+WsAddrInfoExTerminate(VOID)
+{
+    DeleteCriticalSection(&WsAddrInfoExLock);
+}
+
+/*
+ * @implemented
+ */
+VOID
+WSAAPI
+FreeAddrInfoExW(IN PADDRINFOEXW pAddrInfoEx)
+{
+    PADDRINFOEXW Next;
+
+    while (pAddrInfoEx)
+    {
+        Next = pAddrInfoEx->ai_next;
+        if (pAddrInfoEx->ai_canonname)
+            HeapFree(WsSockHeap, 0, pAddrInfoEx->ai_canonname);
+        if (pAddrInfoEx->ai_addr)
+            HeapFree(WsSockHeap, 0, pAddrInfoEx->ai_addr);
+        HeapFree(WsSockHeap, 0, pAddrInfoEx);
+        pAddrInfoEx = Next;
+    }
+}
+
+/* The ADDRINFOEXW copy of an ADDRINFOW list */
+static
+INT
+WsAddrInfoToAddrInfoEx(IN PADDRINFOW AddrInfo,
+                       OUT PADDRINFOEXW *AddrInfoEx)
+{
+    PADDRINFOEXW Head = NULL, *Link = &Head, Node;
+    SIZE_T Length;
+
+    for (; AddrInfo; AddrInfo = AddrInfo->ai_next)
+    {
+        Node = HeapAlloc(WsSockHeap, HEAP_ZERO_MEMORY, sizeof(*Node));
+        if (!Node)
+            goto NoMemory;
+        *Link = Node;
+        Link = &Node->ai_next;
+
+        Node->ai_flags = AddrInfo->ai_flags;
+        Node->ai_family = AddrInfo->ai_family;
+        Node->ai_socktype = AddrInfo->ai_socktype;
+        Node->ai_protocol = AddrInfo->ai_protocol;
+        if (AddrInfo->ai_addr)
+        {
+            Node->ai_addr = HeapAlloc(WsSockHeap, 0, AddrInfo->ai_addrlen);
+            if (!Node->ai_addr)
+                goto NoMemory;
+            RtlCopyMemory(Node->ai_addr, AddrInfo->ai_addr, AddrInfo->ai_addrlen);
+            Node->ai_addrlen = AddrInfo->ai_addrlen;
+        }
+        if (AddrInfo->ai_canonname)
+        {
+            Length = (wcslen(AddrInfo->ai_canonname) + 1) * sizeof(WCHAR);
+            Node->ai_canonname = HeapAlloc(WsSockHeap, 0, Length);
+            if (!Node->ai_canonname)
+                goto NoMemory;
+            RtlCopyMemory(Node->ai_canonname, AddrInfo->ai_canonname, Length);
+        }
+    }
+
+    *AddrInfoEx = Head;
+    return NO_ERROR;
+
+NoMemory:
+    FreeAddrInfoExW(Head);
+    return WSA_NOT_ENOUGH_MEMORY;
+}
+
+/* GetAddrInfoW, with the result as ADDRINFOEXW */
+static
+INT
+WsGetAddrInfoEx(IN PCWSTR NodeName,
+                IN PCWSTR ServiceName,
+                IN CONST ADDRINFOW *Hints,
+                OUT PADDRINFOEXW *Result)
+{
+    PADDRINFOW AddrInfo = NULL;
+    INT ErrorCode;
+
+    ErrorCode = GetAddrInfoW(NodeName, ServiceName, Hints, &AddrInfo);
+    if (ErrorCode == NO_ERROR)
+    {
+        ErrorCode = WsAddrInfoToAddrInfoEx(AddrInfo, Result);
+        FreeAddrInfoW(AddrInfo);
+    }
+    return ErrorCode;
+}
+
+static
+DWORD
+WINAPI
+WsAddrInfoExWorker(IN PVOID Context)
+{
+    PWS_ADDRINFOEX_QUERY Query = Context;
+    LPOVERLAPPED Overlapped = Query->Overlapped;
+    LPLOOKUPSERVICE_COMPLETION_ROUTINE CompletionRoutine = Query->CompletionRoutine;
+    PADDRINFOEXW Result = NULL;
+    BOOL Cancelled;
+    INT ErrorCode;
+
+    ErrorCode = WsGetAddrInfoEx(Query->NodeName,
+                                Query->ServiceName,
+                                Query->HasHints ? &Query->Hints : NULL,
+                                &Result);
+
+    /* From here on the cancel handle is no longer valid */
+    EnterCriticalSection(&WsAddrInfoExLock);
+    RemoveEntryList(&Query->ListEntry);
+    Cancelled = Query->Cancelled;
+    LeaveCriticalSection(&WsAddrInfoExLock);
+
+    if (Cancelled)
+    {
+        FreeAddrInfoExW(Result);
+        Result = NULL;
+        ErrorCode = WSA_E_CANCELLED;
+    }
+    *Query->Result = Result;
+
+    if (Query->NodeName) HeapFree(WsSockHeap, 0, Query->NodeName);
+    if (Query->ServiceName) HeapFree(WsSockHeap, 0, Query->ServiceName);
+    HeapFree(WsSockHeap, 0, Query);
+
+    Overlapped->InternalHigh = 0;
+    Overlapped->Internal = ErrorCode;
+    if (CompletionRoutine)
+        CompletionRoutine(ErrorCode, 0, Overlapped);
+    else if (Overlapped->hEvent)
+        SetEvent(Overlapped->hEvent);
+    return 0;
+}
+
+static
+PWSTR
+WsDuplicateString(IN PCWSTR String,
+                  OUT PBOOL Failed)
+{
+    SIZE_T Length;
+    PWSTR Copy;
+
+    if (!String)
+        return NULL;
+    Length = (wcslen(String) + 1) * sizeof(WCHAR);
+    Copy = HeapAlloc(WsSockHeap, 0, Length);
+    if (Copy)
+        RtlCopyMemory(Copy, String, Length);
+    else
+        *Failed = TRUE;
+    return Copy;
+}
+
+/*
+ * @implemented
+ */
+INT
+WSAAPI
+GetAddrInfoExW(IN PCWSTR pName OPTIONAL,
+               IN PCWSTR pServiceName OPTIONAL,
+               IN DWORD dwNameSpace,
+               IN LPGUID lpNspId OPTIONAL,
+               IN CONST ADDRINFOEXW *hints OPTIONAL,
+               OUT PADDRINFOEXW *ppResult,
+               IN struct timeval *timeout OPTIONAL,
+               IN LPOVERLAPPED lpOverlapped OPTIONAL,
+               IN LPLOOKUPSERVICE_COMPLETION_ROUTINE lpCompletionRoutine OPTIONAL,
+               OUT LPHANDLE lpNameHandle OPTIONAL)
+{
+    PWS_ADDRINFOEX_QUERY Query;
+    ADDRINFOW Hints;
+    BOOL Failed = FALSE;
+    INT ErrorCode;
+
+    UNREFERENCED_PARAMETER(lpNspId);
+    UNREFERENCED_PARAMETER(timeout);
+
+    if (lpNameHandle)
+        *lpNameHandle = NULL;
+    if (!ppResult)
+    {
+        WSASetLastError(WSAEINVAL);
+        return WSAEINVAL;
+    }
+    *ppResult = NULL;
+
+    /* Names resolve the way GetAddrInfoW resolves them */
+    if (dwNameSpace != NS_ALL && dwNameSpace != NS_DNS)
+    {
+        WSASetLastError(WSAEINVAL);
+        return WSAEINVAL;
+    }
+
+    /* Completion is signalled one way: event or routine, which needs an OVERLAPPED */
+    if ((lpCompletionRoutine && !lpOverlapped) ||
+        (lpCompletionRoutine && lpOverlapped->hEvent))
+    {
+        WSASetLastError(WSAEINVAL);
+        return WSAEINVAL;
+    }
+
+    RtlZeroMemory(&Hints, sizeof(Hints));
+    if (hints)
+    {
+        Hints.ai_flags = hints->ai_flags;
+        Hints.ai_family = hints->ai_family;
+        Hints.ai_socktype = hints->ai_socktype;
+        Hints.ai_protocol = hints->ai_protocol;
+    }
+
+    if (!lpOverlapped)
+    {
+        ErrorCode = WsGetAddrInfoEx(pName, pServiceName, hints ? &Hints : NULL, ppResult);
+        WSASetLastError(ErrorCode);
+        return ErrorCode;
+    }
+
+    Query = HeapAlloc(WsSockHeap, HEAP_ZERO_MEMORY, sizeof(*Query));
+    if (!Query)
+    {
+        WSASetLastError(WSA_NOT_ENOUGH_MEMORY);
+        return WSA_NOT_ENOUGH_MEMORY;
+    }
+    Query->NodeName = WsDuplicateString(pName, &Failed);
+    Query->ServiceName = WsDuplicateString(pServiceName, &Failed);
+    if (Failed)
+    {
+        if (Query->NodeName) HeapFree(WsSockHeap, 0, Query->NodeName);
+        if (Query->ServiceName) HeapFree(WsSockHeap, 0, Query->ServiceName);
+        HeapFree(WsSockHeap, 0, Query);
+        WSASetLastError(WSA_NOT_ENOUGH_MEMORY);
+        return WSA_NOT_ENOUGH_MEMORY;
+    }
+    Query->Hints = Hints;
+    Query->HasHints = (hints != NULL);
+    Query->Result = ppResult;
+    Query->Overlapped = lpOverlapped;
+    Query->CompletionRoutine = lpCompletionRoutine;
+
+    lpOverlapped->Internal = WSAEINPROGRESS;
+    lpOverlapped->InternalHigh = 0;
+
+    /* The handle is valid until the query completes */
+    EnterCriticalSection(&WsAddrInfoExLock);
+    InsertTailList(&WsAddrInfoExQueries, &Query->ListEntry);
+    if (lpNameHandle)
+        *lpNameHandle = (HANDLE)Query;
+    LeaveCriticalSection(&WsAddrInfoExLock);
+
+    if (!QueueUserWorkItem(WsAddrInfoExWorker, Query, WT_EXECUTELONGFUNCTION))
+    {
+        ErrorCode = GetLastError();
+        EnterCriticalSection(&WsAddrInfoExLock);
+        RemoveEntryList(&Query->ListEntry);
+        LeaveCriticalSection(&WsAddrInfoExLock);
+        if (lpNameHandle)
+            *lpNameHandle = NULL;
+        if (Query->NodeName) HeapFree(WsSockHeap, 0, Query->NodeName);
+        if (Query->ServiceName) HeapFree(WsSockHeap, 0, Query->ServiceName);
+        HeapFree(WsSockHeap, 0, Query);
+        WSASetLastError(ErrorCode);
+        return ErrorCode;
+    }
+
+    WSASetLastError(WSA_IO_PENDING);
+    return WSA_IO_PENDING;
+}
+
+/*
+ * @implemented
+ */
+INT
+WSAAPI
+GetAddrInfoExOverlappedResult(IN LPOVERLAPPED lpOverlapped)
+{
+    if (!lpOverlapped)
+        return WSAEINVAL;
+    return (INT)lpOverlapped->Internal;
+}
+
+/*
+ * @implemented
+ */
+INT
+WSAAPI
+GetAddrInfoExCancel(IN LPHANDLE lpHandle)
+{
+    PLIST_ENTRY Entry;
+    INT ErrorCode = WSA_INVALID_HANDLE;
+
+    if (!lpHandle)
+        return WSA_INVALID_HANDLE;
+
+    EnterCriticalSection(&WsAddrInfoExLock);
+    for (Entry = WsAddrInfoExQueries.Flink; Entry != &WsAddrInfoExQueries; Entry = Entry->Flink)
+    {
+        if ((HANDLE)CONTAINING_RECORD(Entry, WS_ADDRINFOEX_QUERY, ListEntry) == *lpHandle)
+        {
+            CONTAINING_RECORD(Entry, WS_ADDRINFOEX_QUERY, ListEntry)->Cancelled = TRUE;
+            ErrorCode = NO_ERROR;
+            break;
+        }
+    }
+    LeaveCriticalSection(&WsAddrInfoExLock);
+    return ErrorCode;
+}
+
 #undef getaddrinfo
 /*
  * @implemented
