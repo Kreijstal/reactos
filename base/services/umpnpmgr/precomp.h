@@ -36,6 +36,11 @@
 #include <winsvc_undoc.h>
 #include <pnp_s.h>
 
+/* From advapi32_vista on the NT 5.2 builds */
+#if (_WIN32_WINNT < 0x0600)
+LSTATUS WINAPI RegDeleteTreeW(_In_ HKEY, _In_opt_ LPCWSTR);
+#endif
+
 
 #define LOGCONF_NAME_BUFFER_SIZE 32
 
