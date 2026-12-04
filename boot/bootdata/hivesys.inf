@@ -2596,6 +2596,26 @@ HKLM,"SYSTEM\CurrentControlSet\Services\telnetd","ObjectName",0x00000000,"LocalS
 HKLM,"SYSTEM\CurrentControlSet\Services\telnetd","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\telnetd","Type",0x00010001,0x00000020
 
+; ReactOS SSH Server
+HKLM,"SYSTEM\CurrentControlSet\Services\sshd","Description",0x00000000,%SSHD_SERVICE_DESCRIPTION%
+HKLM,"SYSTEM\CurrentControlSet\Services\sshd","DisplayName",0x00000000,%SSHD_SERVICE%
+HKLM,"SYSTEM\CurrentControlSet\Services\sshd","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\sshd","Group",0x00000000,"Network"
+HKLM,"SYSTEM\CurrentControlSet\Services\sshd","ImagePath",0x00020000,"%SystemRoot%\system32\sshd.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\sshd","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\sshd","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\sshd","Type",0x00010001,0x00000010
+
+; ReactOS Serial Console Service
+HKLM,"SYSTEM\CurrentControlSet\Services\sercon","Description",0x00000000,%SERCON_SERVICE_DESCRIPTION%
+HKLM,"SYSTEM\CurrentControlSet\Services\sercon","DisplayName",0x00000000,%SERCON_SERVICE%
+HKLM,"SYSTEM\CurrentControlSet\Services\sercon","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\sercon","ImagePath",0x00020000,"%SystemRoot%\system32\sercon.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\sercon","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\sercon","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\sercon","Type",0x00010001,0x00000010
+HKLM,"SYSTEM\CurrentControlSet\Services\sercon\Parameters","Port",0x00000000,"COM2"
+
 ; Themes service
 HKLM,"SYSTEM\CurrentControlSet\Services\Themes","DisplayName",0x00000000,%THEMES_SERVICE%
 HKLM,"SYSTEM\CurrentControlSet\Services\Themes","Description",0x00000000,%THEMES_SERVICE_DESCRIPTION%
@@ -2764,6 +2784,10 @@ SPOOLER_SERVICE_DESCRIPTION="Loads files to memory for later printing."
 TCPSVCS_SERVICE="Simple TCP/IP Services"
 TCPSVCS_SERVICE_DECRIPTION="Supports the following TCP/IP services: Chargen, Daytime, Discard, Echo, QOTD."
 
+SSHD_SERVICE="ReactOS SSH Server"
+SSHD_SERVICE_DESCRIPTION="Lets you log on and run commands remotely over SSH."
+SERCON_SERVICE="ReactOS Serial Console"
+SERCON_SERVICE_DESCRIPTION="A command prompt on a serial port, for systems without a screen."
 TELNETD_SERVICE="ReactOS Telnet Service"
 TELNETD_SERVICE_DESCRIPTION="ReactOS Telnet Service"
 
