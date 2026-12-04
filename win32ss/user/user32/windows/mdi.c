@@ -1075,6 +1075,26 @@ static void MDI_UpdateFrameText( HWND frame, HWND hClient, BOOL repaint, LPCWSTR
 }
 
 
+/**********************************************************************
+ *				MDI_CompleteChildCreation
+ *
+ * Called by CreateWindowEx once a MDI child exists. Like Windows, a visible
+ * child that was created maximized gets its system menu added to the frame
+ * menu, and the frame is redrawn after the child has been activated.
+ */
+void MDI_CompleteChildCreation( HWND hwndChild, HWND hwndClient, DWORD dwStyle )
+{
+    HWND frame;
+
+    if (!(dwStyle & WS_VISIBLE) || !IsZoomed( hwndChild ))
+        return;
+
+    frame = GetParent( hwndClient );
+    MDI_AugmentFrameMenu( frame, hwndChild );
+    NtUserxMDIRedrawFrame( frame );
+}
+
+
 /* ----------------------------- Interface ---------------------------- */
 
 

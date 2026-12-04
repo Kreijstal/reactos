@@ -2415,7 +2415,7 @@ co_WinPosGetNonClientSize(PWND Window, RECT* WindowRect, RECT* ClientRect)
 }
 
 void FASTCALL
-co_WinPosSendSizeMove(PWND Wnd)
+co_WinPosSendSizeMove(PWND Wnd, BOOL bCreate)
 {
     RECTL Rect;
     LPARAM lParam;
@@ -2426,11 +2426,13 @@ co_WinPosSendSizeMove(PWND Wnd)
 
     Wnd->state &= ~WNDS_SENDSIZEMOVEMSGS;
 
-    if (Wnd->style & WS_MAXIMIZE)
+    /* CreateWindowEx reports SIZE_RESTORED: a WS_MAXIMIZE or WS_MINIMIZE style
+     * is applied afterwards by the min/max SetWindowPos, which sends its own WM_SIZE. */
+    if (!bCreate && (Wnd->style & WS_MAXIMIZE))
     {
         wParam = SIZE_MAXIMIZED;
     }
-    else if (Wnd->style & WS_MINIMIZE)
+    else if (!bCreate && (Wnd->style & WS_MINIMIZE))
     {
         wParam = SIZE_MINIMIZED;
         lParam = 0;
@@ -2904,7 +2906,7 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
    if ((Wnd->state & WNDS_SENDSIZEMOVEMSGS) &&
        !(Wnd->state2 & WNDS2_INDESTROY))
    {
-        co_WinPosSendSizeMove(Wnd);
+        co_WinPosSendSizeMove(Wnd, FALSE);
    }
 
    /* if previous state was minimized Windows sets focus to the window */
