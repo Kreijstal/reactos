@@ -305,10 +305,25 @@ STUBCODE_U MACRO Name, SyscallId, ArgCount
 MACRO(STUBCODE_U, Name, SyscallId, ArgCount)
 #endif
     .ENDPROLOG
-    mov eax, SyscallId
-    mov r10, rcx
-    syscall
-    ret
+    /* The Windows 10 stub, byte for byte, 32 bytes long: sandboxes and
+       hooking libraries (such as the Chromium sandbox in Firefox and
+       Chrome) recognize system call stubs by it and patch them in place.
+           mov r10, rcx
+           mov eax, SyscallId
+           test byte ptr [7FFE0308h], 1    ; SharedUserData->SystemCall
+           jnz Int2E
+           syscall
+           ret
+       Int2E:
+           int 2Eh
+           ret
+           nop dword ptr [rax + rax]
+       Bytes, since assemblers pick other encodings for some of these. */
+    .byte HEX(4c), HEX(8b), HEX(d1), HEX(b8)
+    .long SyscallId
+    .byte HEX(f6), HEX(04), HEX(25), HEX(08), HEX(03), HEX(fe), HEX(7f), HEX(01)
+    .byte HEX(75), HEX(03), HEX(0f), HEX(05), HEX(c3), HEX(cd), HEX(2e), HEX(c3)
+    .byte HEX(0f), HEX(1f), HEX(84), HEX(00), HEX(00), HEX(00), HEX(00), HEX(00)
 ENDM
 #ifdef _USE_ML
 STUBCODE_K MACRO Name, SyscallId, ArgCount
