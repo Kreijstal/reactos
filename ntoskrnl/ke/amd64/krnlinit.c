@@ -139,7 +139,12 @@ KiInitializeHandBuiltThread(
 
 }
 
-CODE_SEG("INIT")
+/*
+ * Not in the INIT section: this function becomes the idle loop of the
+ * processor and stays the bottom frame of its idle thread forever. Unwinding
+ * that thread (the kernel debugger's backtrace after a break-in on an idle
+ * processor) reads its code, which must not have been discarded.
+ */
 DECLSPEC_NORETURN
 VOID
 NTAPI
