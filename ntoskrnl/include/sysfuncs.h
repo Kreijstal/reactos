@@ -328,4 +328,8 @@
     SVC_(DeletePrivateNamespace, 1)
     SVC_(FlushProcessWriteBuffers, 0)
 #endif
+/* NTDDI_WIN10, as a literal for the assembler preprocessor */
+#if (NTDDI_VERSION >= 0x0A000000)
+    SVC_(CompareObjects, 2)
+#endif
 #endif

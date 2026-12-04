@@ -641,4 +641,7 @@ SVC_(WaitLowEventPair, 1)
 #if (NTDDI_VERSION >= NTDDI_VISTA)
 SVC_(WorkerFactoryWorkerReady, 1)
 #endif
-
+/* NTDDI_WIN10, as a literal for the assembler preprocessor */
+#if (NTDDI_VERSION >= 0x0A000000)
+SVC_(CompareObjects, 2)
+#endif

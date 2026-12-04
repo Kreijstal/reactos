@@ -12,8 +12,14 @@ NTAPI
 RtlGetUnloadEventTrace(VOID);
 
 #ifndef _WIN64
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+C_ASSERT(sizeof(RTL_UNLOAD_EVENT_TRACE) == 92);
+#else
 C_ASSERT(sizeof(RTL_UNLOAD_EVENT_TRACE) == 84);
 C_ASSERT(sizeof(RTL_UNLOAD_EVENT_TRACE) * RTL_UNLOAD_EVENT_TRACE_NUMBER == 0x540);
+#endif
+#else
+C_ASSERT(sizeof(RTL_UNLOAD_EVENT_TRACE) == 104);
 #endif
 
 static void Test_Dump()
