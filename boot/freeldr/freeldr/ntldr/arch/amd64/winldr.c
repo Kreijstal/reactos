@@ -108,6 +108,10 @@ MempMapSinglePage(ULONG64 VirtualAddress, ULONG64 PhysicalAddress)
     Index = VAtoPTI(VirtualAddress);
     if (PteBase[Index].Valid)
     {
+        /* Mapping a page again where it already is changes nothing */
+        if (PteBase[Index].PageFrameNumber == PhysicalAddress / PAGE_SIZE)
+            return TRUE;
+
         ERR("!!!Already mapped %ld\n", Index);
         return FALSE;
     }
@@ -200,6 +204,41 @@ MempSetupPaging(IN PFN_NUMBER StartPage,
 
     return TRUE;
 }
+
+#if defined(UEFIBOOT) && (NTDDI_VERSION >= NTDDI_WINBLUE)
+VOID UefiPrepareRuntimeServices(_Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock);
+VOID UefiSetVirtualAddressMap(VOID);
+
+/* Map an EFI runtime range for the kernel; see uefirt.c */
+BOOLEAN
+MempMapEfiRuntimeRange(
+    _In_ ULONG64 VirtualAddress,
+    _In_ ULONG64 PhysicalAddress,
+    _In_ PFN_NUMBER PageCount,
+    _In_ BOOLEAN CacheDisable)
+{
+    PHARDWARE_PTE PpeBase, PdeBase, PteBase;
+    PFN_NUMBER i;
+
+    if (MempMapRangeOfPages(VirtualAddress, PhysicalAddress, PageCount) != PageCount)
+        return FALSE;
+
+    if (!CacheDisable)
+        return TRUE;
+
+    /* Memory-mapped I/O: no caching */
+    for (i = 0; i < PageCount; i++, VirtualAddress += PAGE_SIZE)
+    {
+        PpeBase = MempGetOrCreatePageDir(PxeBase, VAtoPXI(VirtualAddress));
+        PdeBase = MempGetOrCreatePageDir(PpeBase, VAtoPPI(VirtualAddress));
+        PteBase = MempGetOrCreatePageDir(PdeBase, VAtoPDI(VirtualAddress));
+        PteBase[VAtoPTI(VirtualAddress)].CacheDisable = 1;
+        PteBase[VAtoPTI(VirtualAddress)].WriteThrough = 1;
+    }
+
+    return TRUE;
+}
+#endif
 
 VOID
 MempUnmapPage(PFN_NUMBER Page)
@@ -350,6 +389,12 @@ WinLdrSetProcessorContext(
     /* Re-initialize EFLAGS */
     __writeeflags(0);
 
+#if defined(UEFIBOOT) && (NTDDI_VERSION >= NTDDI_WINBLUE)
+    /* Last moment in physical mode: hand the runtime services their
+     * virtual addresses, which the page tables below provide */
+    UefiSetVirtualAddressMap();
+#endif
+
     /* Set the new PML4 */
     __writecr3((ULONG64)PxeBase);
 
@@ -417,6 +462,11 @@ void WinLdrSetupMachineDependent(PLOADER_PARAMETER_BLOCK LoaderBlock)
 
     /* Map KI_USER_SHARED_DATA, Apic and HAL space */
     WinLdrMapSpecialPages();
+
+#if defined(UEFIBOOT) && (NTDDI_VERSION >= NTDDI_WINBLUE)
+    /* Map the EFI runtime ranges before the memory layout is reported */
+    UefiPrepareRuntimeServices(LoaderBlock);
+#endif
 }
 
 

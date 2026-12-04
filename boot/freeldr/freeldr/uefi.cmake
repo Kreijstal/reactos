@@ -100,6 +100,7 @@ if(ARCH STREQUAL "i386")
         ntldr/arch/i386/winldr.c)
 elseif(ARCH STREQUAL "amd64")
     list(APPEND FREELDR_NTLDR_SOURCE
+        arch/uefi/uefirt.c
         ntldr/arch/amd64/winldr.c)
 elseif(ARCH STREQUAL "arm")
     list(APPEND FREELDR_NTLDR_SOURCE
