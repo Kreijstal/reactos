@@ -90,6 +90,46 @@ cleanup:
     return rc;
 }
 
+/*
+ * LoadStringW(..., 0) without user32: the class installer also runs on
+ * systems without the Windows GUI subsystem (drvinst.exe on Nano Server).
+ * Returns the length of the string resource and a read-only pointer to it.
+ */
+static
+INT
+LoadStringResource(
+    _In_ UINT uID,
+    _Out_ PCWSTR *ppszString)
+{
+    HRSRC hResource;
+    HGLOBAL hData;
+    PCWSTR pString;
+    UINT i;
+
+    *ppszString = NULL;
+
+    /* String tables are blocks of 16 strings, each one prefixed by its length */
+    hResource = FindResourceW(netcfgx_hInstance,
+                              MAKEINTRESOURCEW((LOWORD(uID) >> 4) + 1),
+                              (LPCWSTR)RT_STRING);
+    if (hResource == NULL)
+        return 0;
+
+    hData = LoadResource(netcfgx_hInstance, hResource);
+    if (hData == NULL)
+        return 0;
+
+    pString = LockResource(hData);
+    if (pString == NULL)
+        return 0;
+
+    for (i = 0; i < (uID & 0xF); i++)
+        pString += *pString + 1;
+
+    *ppszString = pString + 1;
+    return *pString;
+}
+
 static
 DWORD
 GetUniqueConnectionName(
@@ -97,14 +137,14 @@ GetUniqueConnectionName(
     _Out_ PWSTR *ppszNameBuffer)
 {
     int Length = 0;
-    PWSTR pszDefaultName = NULL;
+    PCWSTR pszDefaultName = NULL;
     PWSTR pszNameBuffer = NULL;
     DWORD dwSubKeys = 0;
     DWORD dwError;
 
     TRACE("GetNewConnectionName()\n");
 
-    Length = LoadStringW(netcfgx_hInstance, IDS_NET_CONNECT, (LPWSTR)&pszDefaultName, 0);
+    Length = LoadStringResource(IDS_NET_CONNECT, &pszDefaultName);
     if (Length == 0)
     {
         pszDefaultName = L"Network Connection";

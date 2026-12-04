@@ -314,7 +314,7 @@ GetDeviceInstanceKeyPath(
         {
             if (ulHardwareProfile == 0)
             {
-                wsprintfW(pszKeyPath,
+                _swprintf(pszKeyPath,
                           L"%s\\%s\\%s\\%s",
                           L"System\\CurrentControlSet\\Hardware Profiles",
                           L"Current",
@@ -323,7 +323,7 @@ GetDeviceInstanceKeyPath(
             }
             else
             {
-                wsprintfW(pszKeyPath,
+                _swprintf(pszKeyPath,
                           L"%s\\%04lu\\%s\\%s",
                           L"System\\CurrentControlSet\\Hardware Profiles",
                           ulHardwareProfile,
@@ -333,7 +333,7 @@ GetDeviceInstanceKeyPath(
         }
         else
         {
-            wsprintfW(pszKeyPath,
+            _swprintf(pszKeyPath,
                       L"%s\\%s",
                       L"System\\CurrentControlSet\\Control\\Class",
                       pszBuffer);
@@ -351,7 +351,7 @@ GetDeviceInstanceKeyPath(
 
             if (ulHardwareProfile == 0)
             {
-                wsprintfW(pszKeyPath,
+                _swprintf(pszKeyPath,
                           L"%s\\%s\\%s\\%s",
                           L"System\\CurrentControlSet\\Hardware Profiles",
                           L"Current",
@@ -360,7 +360,7 @@ GetDeviceInstanceKeyPath(
             }
             else
             {
-                wsprintfW(pszKeyPath,
+                _swprintf(pszKeyPath,
                           L"%s\\%04lu\\%s\\%s",
                           L"System\\CurrentControlSet\\Hardware Profiles",
                           ulHardwareProfile,
@@ -370,7 +370,7 @@ GetDeviceInstanceKeyPath(
         }
         else if (ulFlags & CM_REGISTRY_USER)
         {
-            wsprintfW(pszKeyPath,
+            _swprintf(pszKeyPath,
                       L"%s\\%s",
                       L"System\\CurrentControlSet\\Enum",
                       pszDeviceInst);
@@ -384,7 +384,7 @@ GetDeviceInstanceKeyPath(
                                   pszBuffer,
                                   pszInstancePath);
 
-            wsprintfW(pszKeyPath,
+            _swprintf(pszKeyPath,
                       L"%s\\%s",
                       L"System\\CurrentControlSet\\Enum",
                       pszBuffer);

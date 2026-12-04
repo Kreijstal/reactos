@@ -546,7 +546,13 @@ PrepareFoldersToScan(
     DWORD CustomTextLength = 0;
     DWORD LengthNeeded = 0;
     LPWSTR Buffer;
-    INT idx = (INT)SendMessageW(hwndCombo, CB_GETCURSEL, 0, 0);
+    INT idx = CB_ERR;
+
+    /* The combo box is there only for the custom path: an install without
+     * UI (DevInstallW with SW_HIDE, from drvinst.exe) has no window and may
+     * run on a system without the Windows GUI subsystem */
+    if (IncludeCustomPath)
+        idx = (INT)SendMessageW(hwndCombo, CB_GETCURSEL, 0, 0);
 
     /* Calculate length needed to store the search paths */
     if (IncludeRemovableDevices)
@@ -1168,13 +1174,9 @@ DllMain(
 {
     if (dwReason == DLL_PROCESS_ATTACH)
     {
-        INITCOMMONCONTROLSEX InitControls;
-
+        /* The common controls are initialized by DisplayWizard: an install
+         * without UI must not load comctl32 and user32 */
         DisableThreadLibraryCalls(hInstance);
-
-        InitControls.dwSize = sizeof(INITCOMMONCONTROLSEX);
-        InitControls.dwICC = ICC_PROGRESS_CLASS;
-        InitCommonControlsEx(&InitControls);
         hDllInstance = hInstance;
     }
 
