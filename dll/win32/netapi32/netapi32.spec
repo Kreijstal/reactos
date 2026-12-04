@@ -151,6 +151,8 @@
 @ stdcall NetGetDCName(wstr wstr ptr)
 @ stdcall NetGetDisplayInformationIndex(wstr long wstr ptr)
 @ stdcall NetGetJoinInformation(wstr ptr ptr)
+@ stdcall -version=0xA00+ NetGetAadJoinInformation(wstr ptr)
+@ stdcall -version=0xA00+ NetFreeAadJoinInformation(ptr)
 @ stdcall NetGetJoinableOUs(wstr wstr wstr wstr ptr ptr)
 @ stdcall NetGroupAdd(wstr long ptr ptr)
 @ stdcall NetGroupAddUser(wstr wstr wstr)
