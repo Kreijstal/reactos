@@ -94,6 +94,9 @@ RealAdjustWindowRectEx(LPRECT lpRect,
 {
    SIZE BorderSize;
 
+   /* Like Windows, the frame does not depend on the minimized state */
+   dwStyle &= ~WS_MINIMIZE;
+
    if (bMenu)
    {
       lpRect->top -= GetSystemMetrics(SM_CYMENU);
