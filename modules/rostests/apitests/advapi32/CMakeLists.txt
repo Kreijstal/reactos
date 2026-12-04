@@ -8,6 +8,7 @@ list(APPEND SOURCE
     HKEY_CLASSES_ROOT.c
     IsTextUnicode.c
     LockServiceDatabase.c
+    LsaDefaultRights.c
     QueryServiceConfig2.c
     RegCreateKeyEx.c
     RegEnumKey.c
