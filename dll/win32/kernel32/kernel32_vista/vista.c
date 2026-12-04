@@ -130,7 +130,131 @@ QueryFullProcessImageNameA(
 
 
 /*
- * @unimplemented
+ * Application restart and recovery registration.
+ *
+ * Windows keeps a process' registration behind PEB->WerRegistrationData, so
+ * that Windows Error Reporting and GetApplicationRestartSettings or
+ * GetApplicationRecoveryCallback can read it from another process. We do the
+ * same; the layout of the block is our own.
+ */
+
+typedef struct _K32_WER_REGISTRATION
+{
+    ULONG Size;
+    BOOLEAN RestartRegistered;
+    BOOLEAN RecoveryRegistered;
+    DWORD RestartFlags;
+    APPLICATION_RECOVERY_CALLBACK RecoveryCallback;
+    PVOID RecoveryParameter;
+    DWORD PingInterval;
+    DWORD RecoveryFlags;
+    WCHAR CommandLine[RESTART_MAX_CMD_LINE];
+} K32_WER_REGISTRATION, *PK32_WER_REGISTRATION;
+
+#define K32_RESTART_VALID_FLAGS \
+    (RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_PATCH | RESTART_NO_REBOOT)
+
+/* Returns the registration block of the current process, creating it when
+ * Create is TRUE. The caller holds the PEB lock. */
+static
+PK32_WER_REGISTRATION
+K32GetWerRegistration(
+    _In_ BOOLEAN Create)
+{
+    PPEB Peb = NtCurrentPeb();
+    PK32_WER_REGISTRATION Registration = Peb->WerRegistrationData;
+
+    if (!Registration && Create)
+    {
+        Registration = RtlAllocateHeap(RtlGetProcessHeap(),
+                                       HEAP_ZERO_MEMORY,
+                                       sizeof(*Registration));
+        if (Registration)
+        {
+            Registration->Size = sizeof(*Registration);
+            Peb->WerRegistrationData = Registration;
+        }
+    }
+
+    return Registration;
+}
+
+/* Copies the registration block of hProcess into Registration. Returns
+ * HRESULT_FROM_WIN32(ERROR_NOT_FOUND) if the process has none. */
+static
+HRESULT
+K32ReadWerRegistration(
+    _In_ HANDLE hProcess,
+    _Out_ PK32_WER_REGISTRATION Registration)
+{
+    PROCESS_BASIC_INFORMATION BasicInfo;
+    ULONG_PTR Wow64Peb;
+    PVOID RemoteRegistration;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationProcess(hProcess,
+                                       ProcessBasicInformation,
+                                       &BasicInfo,
+                                       sizeof(BasicInfo),
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_NT(Status);
+
+    if (BasicInfo.UniqueProcessId == (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess)
+    {
+        PK32_WER_REGISTRATION Local;
+        HRESULT hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+
+        RtlAcquirePebLock();
+        Local = K32GetWerRegistration(FALSE);
+        if (Local)
+        {
+            *Registration = *Local;
+            hr = S_OK;
+        }
+        RtlReleasePebLock();
+        return hr;
+    }
+
+#ifdef _WIN64
+    /* A WOW64 process keeps its registration in its 32-bit PEB */
+    Status = NtQueryInformationProcess(hProcess,
+                                       ProcessWow64Information,
+                                       &Wow64Peb,
+                                       sizeof(Wow64Peb),
+                                       NULL);
+    if (NT_SUCCESS(Status) && Wow64Peb)
+        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+#else
+    (void)Wow64Peb;
+#endif
+
+    Status = NtReadVirtualMemory(hProcess,
+                                 &BasicInfo.PebBaseAddress->WerRegistrationData,
+                                 &RemoteRegistration,
+                                 sizeof(RemoteRegistration),
+                                 NULL);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_NT(Status);
+    if (!RemoteRegistration)
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+
+    Status = NtReadVirtualMemory(hProcess,
+                                 RemoteRegistration,
+                                 Registration,
+                                 sizeof(*Registration),
+                                 NULL);
+    if (!NT_SUCCESS(Status))
+        return HRESULT_FROM_NT(Status);
+    if (Registration->Size != sizeof(*Registration))
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+
+    Registration->CommandLine[RESTART_MAX_CMD_LINE - 1] = UNICODE_NULL;
+    return S_OK;
+}
+
+/*
+ * @implemented
  */
 HRESULT
 WINAPI
@@ -140,23 +264,76 @@ GetApplicationRecoveryCallback(IN HANDLE hProcess,
                                PDWORD dwPingInterval,
                                PDWORD dwFlags)
 {
-    UNIMPLEMENTED;
-    return E_FAIL;
+    K32_WER_REGISTRATION Registration;
+    HRESULT hr;
+
+    if (!pRecoveryCallback)
+        return E_INVALIDARG;
+
+    hr = K32ReadWerRegistration(hProcess, &Registration);
+    if (FAILED(hr))
+        return hr;
+    if (!Registration.RecoveryRegistered)
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+
+    *pRecoveryCallback = Registration.RecoveryCallback;
+    if (ppvParameter)
+        *ppvParameter = Registration.RecoveryParameter;
+    if (dwPingInterval)
+        *dwPingInterval = Registration.PingInterval;
+    if (dwFlags)
+        *dwFlags = Registration.RecoveryFlags;
+
+    return S_OK;
 }
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 HRESULT
 WINAPI
-GetApplicationRestart(IN HANDLE hProcess,
-                      OUT PWSTR pwzCommandline  OPTIONAL,
-                      IN OUT PDWORD pcchSize,
-                      OUT PDWORD pdwFlags  OPTIONAL)
+GetApplicationRestartSettings(IN HANDLE hProcess,
+                              OUT PWSTR pwzCommandline  OPTIONAL,
+                              IN OUT PDWORD pcchSize,
+                              OUT PDWORD pdwFlags  OPTIONAL)
 {
-    UNIMPLEMENTED;
-    return E_FAIL;
+    K32_WER_REGISTRATION Registration;
+    DWORD Required;
+    HRESULT hr;
+
+    if (!pcchSize)
+        return E_INVALIDARG;
+
+    hr = K32ReadWerRegistration(hProcess, &Registration);
+    if (FAILED(hr))
+        return hr;
+    if (!Registration.RestartRegistered)
+        return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+
+    Required = (DWORD)wcslen(Registration.CommandLine) + 1;
+
+    if (!pwzCommandline)
+    {
+        /* Size query */
+        *pcchSize = Required;
+        if (pdwFlags)
+            *pdwFlags = Registration.RestartFlags;
+        return S_OK;
+    }
+
+    if (*pcchSize < Required)
+    {
+        *pcchSize = Required;
+        return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    }
+
+    RtlCopyMemory(pwzCommandline, Registration.CommandLine, Required * sizeof(WCHAR));
+    *pcchSize = Required;
+    if (pdwFlags)
+        *pdwFlags = Registration.RestartFlags;
+
+    return S_OK;
 }
 
 
@@ -184,7 +361,7 @@ ApplicationRecoveryInProgress(OUT PBOOL pbCancelled)
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 HRESULT
 WINAPI
@@ -193,21 +370,102 @@ RegisterApplicationRecoveryCallback(IN APPLICATION_RECOVERY_CALLBACK pRecoveryCa
                                     DWORD dwPingInterval,
                                     DWORD dwFlags)
 {
-    UNIMPLEMENTED;
-    return E_FAIL;
+    PK32_WER_REGISTRATION Registration;
+
+    if (!pRecoveryCallback || dwPingInterval > RECOVERY_MAX_PING_INTERVAL)
+        return E_INVALIDARG;
+
+    if (!dwPingInterval)
+        dwPingInterval = RECOVERY_DEFAULT_PING_INTERVAL;
+
+    RtlAcquirePebLock();
+    Registration = K32GetWerRegistration(TRUE);
+    if (Registration)
+    {
+        Registration->RecoveryCallback = pRecoveryCallback;
+        Registration->RecoveryParameter = pvParameter;
+        Registration->PingInterval = dwPingInterval;
+        Registration->RecoveryFlags = dwFlags;
+        Registration->RecoveryRegistered = TRUE;
+    }
+    RtlReleasePebLock();
+
+    return Registration ? S_OK : E_OUTOFMEMORY;
 }
 
 
 /*
- * @unimplemented
+ * @implemented
+ */
+HRESULT
+WINAPI
+UnregisterApplicationRecoveryCallback(VOID)
+{
+    PK32_WER_REGISTRATION Registration;
+
+    RtlAcquirePebLock();
+    Registration = K32GetWerRegistration(FALSE);
+    if (Registration)
+        Registration->RecoveryRegistered = FALSE;
+    RtlReleasePebLock();
+
+    return S_OK;
+}
+
+
+/*
+ * @implemented
  */
 HRESULT
 WINAPI
 RegisterApplicationRestart(IN PCWSTR pwzCommandline  OPTIONAL,
                            IN DWORD dwFlags)
 {
-    UNIMPLEMENTED;
-    return E_FAIL;
+    PK32_WER_REGISTRATION Registration;
+    SIZE_T Length = 0;
+
+    if (dwFlags & ~K32_RESTART_VALID_FLAGS)
+        return E_INVALIDARG;
+
+    if (pwzCommandline)
+    {
+        Length = wcslen(pwzCommandline);
+        if (Length >= RESTART_MAX_CMD_LINE)
+            return E_INVALIDARG;
+    }
+
+    RtlAcquirePebLock();
+    Registration = K32GetWerRegistration(TRUE);
+    if (Registration)
+    {
+        if (Length)
+            RtlCopyMemory(Registration->CommandLine, pwzCommandline, Length * sizeof(WCHAR));
+        Registration->CommandLine[Length] = UNICODE_NULL;
+        Registration->RestartFlags = dwFlags;
+        Registration->RestartRegistered = TRUE;
+    }
+    RtlReleasePebLock();
+
+    return Registration ? S_OK : E_OUTOFMEMORY;
+}
+
+
+/*
+ * @implemented
+ */
+HRESULT
+WINAPI
+UnregisterApplicationRestart(VOID)
+{
+    PK32_WER_REGISTRATION Registration;
+
+    RtlAcquirePebLock();
+    Registration = K32GetWerRegistration(FALSE);
+    if (Registration)
+        Registration->RestartRegistered = FALSE;
+    RtlReleasePebLock();
+
+    return S_OK;
 }
 
 
