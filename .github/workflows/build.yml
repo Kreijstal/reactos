@@ -87,6 +87,17 @@ jobs:
       run: set -o pipefail && echo 'cmake --build ${{github.workspace}}/build -- -k0' | ${{github.workspace}}/RosBE-CI/RosBE.sh . 0 ${{matrix.arch}} 2>&1 | sed 's|^\.\./src/|${{github.workspace}}/src/|'
     - name: Generate ISOs
       run: echo 'cmake --build ${{github.workspace}}/build --target bootcd' | ${{github.workspace}}/RosBE-CI/RosBE.sh . 0 ${{matrix.arch}}
+    # The core image (boot/bootdata/images/core.ini) only changes what goes onto
+    # the media, so on top of the full build it costs a reconfigure, the cabinet
+    # and the ISO.
+    - name: Generate the core image ISO
+      if: ${{ matrix.compiler == 'gcc' && matrix.arch == 'amd64' && matrix.config == 'Debug' && matrix.dllver == '0x502' }}
+      run: |
+        mv build/bootcd.iso build/bootcd-full.iso
+        echo 'cmake -B ${{github.workspace}}/build -DREACTOS_IMAGE_CONFIG=boot/bootdata/images/core.ini && cmake --build ${{github.workspace}}/build --target bootcd' | ${{github.workspace}}/RosBE-CI/RosBE.sh . 0 ${{matrix.arch}}
+        mv build/bootcd.iso build/bootcd-core.iso
+        mv build/bootcd-full.iso build/bootcd.iso
+        ls -l build/bootcd.iso build/bootcd-core.iso
     - name: Print ccache statistics
       run: ccache -s
     - name: Upload ISOs
@@ -95,6 +106,7 @@ jobs:
         name: reactos-${{matrix.compiler}}-${{matrix.arch}}-${{matrix.config}}-${{matrix.dllver}}-${{github.sha}}
         path: |
           build/bootcd.iso
+          build/bootcd-core.iso
 
   build-msvc:
     strategy:
