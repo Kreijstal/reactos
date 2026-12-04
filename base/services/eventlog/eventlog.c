@@ -264,13 +264,22 @@ ServiceMain(DWORD argc,
 
         ReportProductInfoEvent();
 
+        /* Like Windows, the data of the "started" event is the UTC time it
+         * started, followed by 8 bytes that are zero on Windows 8.1 */
+        struct
+        {
+            SYSTEMTIME StartTime;
+            ULONGLONG Reserved;
+        } StartedData = { 0 };
+        GetSystemTime(&StartedData.StartTime);
+
         LogfReportEvent(EVENTLOG_INFORMATION_TYPE,
                         0,
                         EVENT_EventlogStarted,
                         0,
                         NULL,
-                        0,
-                        NULL);
+                        sizeof(StartedData),
+                        &StartedData);
     }
 
     DPRINT("ServiceMain() done\n");
