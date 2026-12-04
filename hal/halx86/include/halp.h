@@ -643,4 +643,16 @@ extern KAFFINITY HalpDefaultInterruptAffinity;
 extern IDTUsageFlags HalpIDTUsageFlags[MAXIMUM_IDTVECTOR+1];
 
 extern BOOLEAN HalBootViaEfi;
+
+/* EFI runtime ResetSystem(), callable when the loader virtualized the
+ * runtime services (UEFI 2.x, EFI_RESET_SYSTEM; EFIAPI is cdecl on x86) */
+#define HALP_EFI_RESET_COLD 0
+#define HALP_EFI_RESET_WARM 1
+typedef VOID
+(__cdecl *PHALP_EFI_RESET_SYSTEM)(
+    _In_ ULONG ResetType,
+    _In_ ULONG_PTR ResetStatus,
+    _In_ ULONG_PTR DataSize,
+    _In_opt_ PVOID ResetData);
+extern PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
 extern const USHORT HalpBuildType;
