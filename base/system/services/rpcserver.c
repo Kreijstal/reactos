@@ -1218,7 +1218,7 @@ RControlService(
                     uID = IDS_SERVICE_RESUME;
                     break;
             }
-            LoadStringW(GetModuleHandle(NULL), uID, szLogBuffer, ARRAYSIZE(szLogBuffer));
+            ScmLoadString(uID, szLogBuffer, ARRAYSIZE(szLogBuffer));
 
             lpLogStrings[0] = lpService->lpDisplayName;
             lpLogStrings[1] = szLogBuffer;
@@ -1664,7 +1664,7 @@ ScmStopThread(PVOID pParam)
     else
     {
         /* Log a successful service status change */
-        LoadStringW(GetModuleHandle(NULL), IDS_SERVICE_STOPPED, szLogBuffer, ARRAYSIZE(szLogBuffer));
+        ScmLoadString(IDS_SERVICE_STOPPED, szLogBuffer, ARRAYSIZE(szLogBuffer));
         lpLogStrings[0] = lpService->lpDisplayName;
         lpLogStrings[1] = szLogBuffer;
 
@@ -1830,7 +1830,7 @@ RSetServiceStatus(
                 break;
         }
 
-        LoadStringW(GetModuleHandle(NULL), uID, szLogBuffer, ARRAYSIZE(szLogBuffer));
+        ScmLoadString(uID, szLogBuffer, ARRAYSIZE(szLogBuffer));
         lpLogStrings[0] = lpService->lpDisplayName;
         lpLogStrings[1] = szLogBuffer;
 
