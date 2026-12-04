@@ -995,13 +995,8 @@ GetClientRect(HWND hWnd, LPRECT lpRect)
     PWND Wnd = ValidateHwnd(hWnd);
 
     if (!Wnd) return FALSE;
-    if (Wnd->style & WS_MINIMIZED)
-    {
-       lpRect->left = lpRect->top = 0;
-       lpRect->right = GetSystemMetrics(SM_CXMINIMIZED);
-       lpRect->bottom = GetSystemMetrics(SM_CYMINIMIZED);
-       return TRUE;
-    }
+    /* Like Windows, a minimized window reports the client area that
+     * WM_NCCALCSIZE gave it (empty with DefWindowProc) */
     if ( hWnd != GetDesktopWindow()) // Wnd->fnid != FNID_DESKTOP )
     {
 /*        lpRect->left = lpRect->top = 0;

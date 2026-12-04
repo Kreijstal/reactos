@@ -93,13 +93,8 @@ IntGetClientRect(PWND Wnd, RECTL *Rect)
 {
    ASSERT( Wnd );
    ASSERT( Rect );
-   if (Wnd->style & WS_MINIMIZED)
-   {
-      Rect->left = Rect->top = 0;
-      Rect->right = UserGetSystemMetrics(SM_CXMINIMIZED);
-      Rect->bottom = UserGetSystemMetrics(SM_CYMINIMIZED);
-      return;
-   }
+   /* Like Windows, a minimized window reports the client area that
+    * WM_NCCALCSIZE gave it (empty with DefWindowProc) */
    if (!UserIsDesktopWindow(Wnd))
    {
       *Rect = Wnd->rcClient;
@@ -1392,7 +1387,7 @@ co_WinPosDoWinPosChanging(PWND Window,
    /* Calculate new position and size */
 
    *WindowRect = Window->rcWindow;
-   *ClientRect = (Window->style & WS_MINIMIZE) ? Window->rcWindow : Window->rcClient;
+   *ClientRect = Window->rcClient;
 
    if (!(WinPos->flags & SWP_NOSIZE))
    {
