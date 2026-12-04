@@ -21,6 +21,10 @@ if(ARCH STREQUAL "amd64" AND _WINKD_)
     add_subdirectory(kdnet)
 endif()
 
+if(_WINKD_ AND (ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64"))
+    add_subdirectory(kdusb)
+endif()
+
 if(NOT ARCH STREQUAL "arm")
 add_subdirectory(nmidebug)
 endif()
