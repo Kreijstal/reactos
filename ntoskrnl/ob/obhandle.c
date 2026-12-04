@@ -2611,14 +2611,12 @@ ObDuplicateObject(IN PEPROCESS SourceProcess,
                                         ACCESS_SYSTEM_SECURITY);
         TargetAccess = ObpAddImpliedAccessRights(ObjectType, TargetAccess);
 
-        /* Reject invalid access bits instead of silently dropping them. */
-        if (DesiredAccess & ~(ObjectType->TypeInfo.ValidAccessMask |
-                              ACCESS_SYSTEM_SECURITY))
-        {
-            Status = STATUS_ACCESS_DENIED;
-        }
+        /* Bits outside the type's valid access mask are dropped, as on
+           Windows: callers rely on it, such as the Chromium sandbox asking
+           for SYNCHRONIZE | EVENT_MODIFY_STATE on a mutant. */
+
         /* Check if we're asking for new access. */
-        else if (TargetAccess & ~SourceAccess)
+        if (TargetAccess & ~SourceAccess)
         {
             if (ObjectType->TypeInfo.SecurityProcedure == SeDefaultObjectMethod)
             {
