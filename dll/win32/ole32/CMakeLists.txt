@@ -84,8 +84,11 @@ endif()
 set_module_type(ole32 win32dll)
 add_idl_reg_scripts(ole32 registry dcom.idl ole32_objidl.idl ole32_oleidl.idl ole32_unknwn.idl)
 target_link_libraries(ole32 wine uuid pathcch_static ${PSEH_LIB} oldnames)
-add_delay_importlibs(ole32 oleaut32)
-add_importlibs(ole32 combase coml2 kernel32_vista advapi32 user32 gdi32 rpcrt4 msvcrt kernel32 ntdll)
+# COM works without the Windows GUI subsystem (Nano Server): the clipboard,
+# the apartment windows and the presentation caches load USER and GDI
+# when they are used
+add_delay_importlibs(ole32 oleaut32 user32 gdi32)
+add_importlibs(ole32 combase coml2 kernel32_vista advapi32 rpcrt4 msvcrt kernel32 ntdll)
 add_dependencies(ole32 ole32idl)
 add_pch(ole32 precomp.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET ole32 DESTINATION reactos/system32 FOR all)

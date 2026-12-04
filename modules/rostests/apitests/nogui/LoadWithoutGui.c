@@ -1,0 +1,131 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     DLLs that load and work without the Windows GUI subsystem
+ * COPYRIGHT:   Copyright 2026 ReactOS Team
+ *
+ * On a system without win32k (Nano Server) user32.dll and gdi32.dll cannot
+ * be initialized, so COM and device installation must not load them unless
+ * a window or a dialog is actually used.  This test executable imports
+ * neither of them.
+ */
+
+#include <apitest.h>
+#include <winreg.h>
+#include <winuser.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#include <objbase.h>
+#include <oleauto.h>
+
+static
+VOID
+CheckNoGuiLoaded(
+    _In_ PCSTR Context)
+{
+    ok(GetModuleHandleW(L"user32.dll") == NULL, "%s: user32.dll is loaded\n", Context);
+    ok(GetModuleHandleW(L"gdi32.dll") == NULL, "%s: gdi32.dll is loaded\n", Context);
+    ok(GetModuleHandleW(L"comctl32.dll") == NULL, "%s: comctl32.dll is loaded\n", Context);
+}
+
+static
+VOID
+TestCom(VOID)
+{
+    typedef HRESULT (WINAPI *PFN_COINITIALIZEEX)(LPVOID, DWORD);
+    typedef VOID (WINAPI *PFN_COUNINITIALIZE)(VOID);
+    typedef HRESULT (WINAPI *PFN_COCREATEGUID)(GUID *);
+    typedef INT (WINAPI *PFN_STRINGFROMGUID2)(REFGUID, LPOLESTR, INT);
+    typedef BSTR (WINAPI *PFN_SYSALLOCSTRING)(const OLECHAR *);
+    typedef VOID (WINAPI *PFN_SYSFREESTRING)(BSTR);
+    HMODULE hOle32, hCombase, hOleAut32;
+    PFN_COINITIALIZEEX pCoInitializeEx;
+    PFN_COUNINITIALIZE pCoUninitialize;
+    PFN_COCREATEGUID pCoCreateGuid;
+    PFN_STRINGFROMGUID2 pStringFromGUID2;
+    PFN_SYSALLOCSTRING pSysAllocString;
+    PFN_SYSFREESTRING pSysFreeString;
+    WCHAR GuidString[40];
+    GUID Guid;
+    BSTR String;
+    HRESULT hr;
+
+    hCombase = LoadLibraryW(L"combase.dll");
+    ok(hCombase != NULL, "combase.dll: error %lu\n", GetLastError());
+    hOle32 = LoadLibraryW(L"ole32.dll");
+    ok(hOle32 != NULL, "ole32.dll: error %lu\n", GetLastError());
+    hOleAut32 = LoadLibraryW(L"oleaut32.dll");
+    ok(hOleAut32 != NULL, "oleaut32.dll: error %lu\n", GetLastError());
+    if (!hOle32 || !hOleAut32)
+        return;
+    CheckNoGuiLoaded("COM loaded");
+
+    pCoInitializeEx = (PFN_COINITIALIZEEX)GetProcAddress(hOle32, "CoInitializeEx");
+    pCoUninitialize = (PFN_COUNINITIALIZE)GetProcAddress(hOle32, "CoUninitialize");
+    pCoCreateGuid = (PFN_COCREATEGUID)GetProcAddress(hOle32, "CoCreateGuid");
+    pStringFromGUID2 = (PFN_STRINGFROMGUID2)GetProcAddress(hOle32, "StringFromGUID2");
+    pSysAllocString = (PFN_SYSALLOCSTRING)GetProcAddress(hOleAut32, "SysAllocString");
+    pSysFreeString = (PFN_SYSFREESTRING)GetProcAddress(hOleAut32, "SysFreeString");
+    ok(pCoInitializeEx && pCoUninitialize && pCoCreateGuid && pStringFromGUID2 &&
+       pSysAllocString && pSysFreeString, "missing COM exports\n");
+    if (!pCoInitializeEx || !pCoUninitialize || !pCoCreateGuid || !pStringFromGUID2 ||
+        !pSysAllocString || !pSysFreeString)
+    {
+        return;
+    }
+
+    /* A multithreaded apartment has no windows */
+    hr = pCoInitializeEx(NULL, COINIT_MULTITHREADED);
+    ok(hr == S_OK, "CoInitializeEx returned 0x%lx\n", hr);
+    hr = pCoCreateGuid(&Guid);
+    ok(hr == S_OK, "CoCreateGuid returned 0x%lx\n", hr);
+    ok(pStringFromGUID2(&Guid, GuidString, ARRAYSIZE(GuidString)) == 39,
+       "StringFromGUID2 failed\n");
+    String = pSysAllocString(L"nogui");
+    ok(String != NULL, "SysAllocString failed\n");
+    pSysFreeString(String);
+    if (SUCCEEDED(hr))
+        pCoUninitialize();
+    CheckNoGuiLoaded("COM used");
+}
+
+static
+VOID
+TestSetupApi(VOID)
+{
+    HDEVINFO DeviceInfoSet;
+    SP_DEVINFO_DATA DeviceInfoData;
+    DEVINST RootDevInst;
+    HKEY hKey;
+    CONFIGRET cr;
+
+    /* What drvinst.exe does to find a device and its keys */
+    DeviceInfoSet = SetupDiCreateDeviceInfoList(NULL, NULL);
+    ok(DeviceInfoSet != INVALID_HANDLE_VALUE, "SetupDiCreateDeviceInfoList: error %lu\n", GetLastError());
+    if (DeviceInfoSet == INVALID_HANDLE_VALUE)
+        return;
+
+    DeviceInfoData.cbSize = sizeof(DeviceInfoData);
+    ok(SetupDiOpenDeviceInfoW(DeviceInfoSet, L"HTREE\\ROOT\\0", NULL, 0, &DeviceInfoData),
+       "SetupDiOpenDeviceInfoW: error %lu\n", GetLastError());
+
+    cr = CM_Locate_DevNodeW(&RootDevInst, NULL, CM_LOCATE_DEVNODE_NORMAL);
+    ok(cr == CR_SUCCESS, "CM_Locate_DevNodeW returned 0x%lx\n", cr);
+    cr = CM_Open_DevNode_Key(RootDevInst, KEY_QUERY_VALUE, 0,
+                             RegDisposition_OpenExisting, &hKey, CM_REGISTRY_HARDWARE);
+    ok(cr == CR_SUCCESS || cr == CR_NO_SUCH_REGISTRY_KEY,
+       "CM_Open_DevNode_Key returned 0x%lx\n", cr);
+    if (cr == CR_SUCCESS)
+        RegCloseKey(hKey);
+
+    SetupDiDestroyDeviceInfoList(DeviceInfoSet);
+    CheckNoGuiLoaded("SetupAPI used");
+}
+
+START_TEST(LoadWithoutGui)
+{
+    /* setupapi.dll is imported by this test */
+    CheckNoGuiLoaded("Start");
+    TestCom();
+    TestSetupApi();
+}
