@@ -333,6 +333,51 @@ DefWndGetIcon(PWND pWnd, WPARAM wParam, LPARAM lParam)
     return (LRESULT)hIconRet;
 }
 
+/*
+ * @implemented
+ *
+ * A copy of the icon the window shows: its own, else its class's, else the
+ * default application icon. The caller destroys it.
+ */
+HICON
+WINAPI
+InternalGetWindowIcon(HWND hWnd, UINT IconType)
+{
+    PWND pWnd;
+    HICON hIcon;
+
+    pWnd = ValidateHwnd(hWnd);
+    if (!pWnd)
+        return NULL;
+
+    switch (IconType)
+    {
+        case ICON_BIG:
+            hIcon = (HICON)DefWndGetIcon(pWnd, ICON_BIG, 0);
+            if (!hIcon)
+                hIcon = (HICON)GetClassLongPtrW(hWnd, GCLP_HICON);
+            break;
+
+        case ICON_SMALL:
+        case ICON_SMALL2:
+            hIcon = (HICON)DefWndGetIcon(pWnd, ICON_SMALL, 0);
+            if (!hIcon)
+                hIcon = (HICON)GetClassLongPtrW(hWnd, GCLP_HICONSM);
+            if (!hIcon)
+                hIcon = (HICON)GetClassLongPtrW(hWnd, GCLP_HICON);
+            break;
+
+        default:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+    }
+
+    if (!hIcon)
+        hIcon = LoadImageW(NULL, (LPCWSTR)IDI_APPLICATION, IMAGE_ICON, 0, 0, LR_SHARED | LR_DEFAULTSIZE);
+
+    return CopyImage(hIcon, IMAGE_ICON, 0, 0, 0);
+}
+
 
 LRESULT WINAPI
 User32DefWindowProc(HWND hWnd,
