@@ -560,6 +560,13 @@ extern "C" {
 #define RESTART_CYCLICAL 0x1
 #define RESTART_NOTIFY_SOLUTION 0x2
 #define RESTART_NOTIFY_FAULT 0x4
+#define RESTART_MAX_CMD_LINE 1024
+#define RESTART_NO_CRASH 0x1
+#define RESTART_NO_HANG 0x2
+#define RESTART_NO_PATCH 0x4
+#define RESTART_NO_REBOOT 0x8
+#define RECOVERY_DEFAULT_PING_INTERVAL 5000
+#define RECOVERY_MAX_PING_INTERVAL (5 * 60 * 1000)
 #define VOLUME_NAME_DOS 0x0
 #define VOLUME_NAME_GUID 0x1
 #define VOLUME_NAME_NT 0x2
@@ -1779,7 +1786,7 @@ BOOL WINAPI GetAce(PACL,DWORD,LPVOID*);
 BOOL WINAPI GetAclInformation(PACL,PVOID,DWORD,ACL_INFORMATION_CLASS);
 #if (_WIN32_WINNT >= 0x0600)
 HRESULT WINAPI GetApplicationRecoveryCallback(_In_ HANDLE, _Out_ APPLICATION_RECOVERY_CALLBACK*, _Outptr_opt_result_maybenull_ PVOID*, _Out_opt_ DWORD*, _Out_opt_ DWORD*);
-HRESULT WINAPI GetApplicationRestart(HANDLE,PWSTR,PDWORD,PDWORD);
+HRESULT WINAPI GetApplicationRestartSettings(_In_ HANDLE, _Out_writes_opt_(*pcchSize) PWSTR, _Inout_ PDWORD pcchSize, _Out_opt_ PDWORD);
 #endif
 
 UINT
@@ -2747,10 +2754,12 @@ BOOL WINAPI ReadFileEx(HANDLE,PVOID,DWORD,LPOVERLAPPED,LPOVERLAPPED_COMPLETION_R
 BOOL WINAPI ReadFileScatter(HANDLE,FILE_SEGMENT_ELEMENT*,DWORD,LPDWORD,LPOVERLAPPED);
 BOOL WINAPI ReadProcessMemory(HANDLE,LPCVOID,LPVOID,SIZE_T,PSIZE_T);
 #if (_WIN32_WINNT >= 0x0600)
-VOID WINAPI RecoveryFinished(BOOL);
-HRESULT WINAPI RecoveryInProgress(OUT PBOOL);
+VOID WINAPI ApplicationRecoveryFinished(_In_ BOOL);
+HRESULT WINAPI ApplicationRecoveryInProgress(_Out_ PBOOL);
 HRESULT WINAPI RegisterApplicationRecoveryCallback(_In_ APPLICATION_RECOVERY_CALLBACK, _In_opt_ PVOID, _In_ DWORD, _In_ DWORD);
 HRESULT WINAPI RegisterApplicationRestart(_In_opt_ PCWSTR, _In_ DWORD);
+HRESULT WINAPI UnregisterApplicationRecoveryCallback(VOID);
+HRESULT WINAPI UnregisterApplicationRestart(VOID);
 #endif
 HANDLE WINAPI RegisterEventSourceA(_In_opt_ LPCSTR, _In_ LPCSTR);
 HANDLE WINAPI RegisterEventSourceW(_In_opt_ LPCWSTR, _In_ LPCWSTR);
