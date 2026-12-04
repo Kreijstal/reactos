@@ -258,6 +258,71 @@ MiIsBootLoaderMappedMemoryType(IN TYPE_OF_MEMORY MemoryType)
 }
 #endif
 
+#if defined(_M_AMD64) && (NTDDI_VERSION >= NTDDI_WINBLUE)
+/* EFI_MEMORY_DESCRIPTOR of the UEFI specification */
+typedef struct _MI_EFI_MEMORY_DESCRIPTOR
+{
+    ULONG Type;
+    ULONG Padding;
+    ULONGLONG PhysicalStart;
+    ULONGLONG VirtualStart;
+    ULONGLONG NumberOfPages;
+    ULONGLONG Attribute;
+} MI_EFI_MEMORY_DESCRIPTOR, *PMI_EFI_MEMORY_DESCRIPTOR;
+
+#define MI_EFI_MEMORY_RUNTIME 0x8000000000000000ULL
+#define MI_EFI_PAGE_SIZE 0x1000
+#define MI_LOADER_MAPPINGS_SIZE (512ULL * 1024 * 1024 * 1024)
+
+/*
+ * The UEFI loader maps the EFI runtime ranges in the loader mappings, at
+ * KSEG0_BASE + their physical address, and the firmware has been told to use
+ * those addresses for good. Return how far into KSEG0 they reach, so the
+ * range stays reserved.
+ */
+static
+SIZE_T
+MiGetEfiRuntimeMappingsSize(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
+{
+    PEFI_FIRMWARE_INFORMATION EfiInformation;
+    PMI_EFI_MEMORY_DESCRIPTOR Descriptor;
+    ULONG Offset;
+    ULONGLONG End;
+    SIZE_T Size = 0;
+
+    if (!LoaderBlock->FirmwareInformation.FirmwareTypeEfi)
+        return 0;
+
+    EfiInformation = &LoaderBlock->FirmwareInformation.u.EfiInformation;
+    if (!EfiInformation->EfiMemoryMap ||
+        (EfiInformation->EfiMemoryMapDescriptorSize < sizeof(MI_EFI_MEMORY_DESCRIPTOR)))
+    {
+        return 0;
+    }
+
+    for (Offset = 0;
+         Offset + EfiInformation->EfiMemoryMapDescriptorSize <= EfiInformation->EfiMemoryMapSize;
+         Offset += EfiInformation->EfiMemoryMapDescriptorSize)
+    {
+        Descriptor = (PMI_EFI_MEMORY_DESCRIPTOR)((ULONG_PTR)EfiInformation->EfiMemoryMap + Offset);
+        if (!(Descriptor->Attribute & MI_EFI_MEMORY_RUNTIME) ||
+            (Descriptor->VirtualStart < KSEG0_BASE) ||
+            (Descriptor->VirtualStart >= KSEG0_BASE + MI_LOADER_MAPPINGS_SIZE))
+        {
+            continue;
+        }
+
+        End = Descriptor->VirtualStart - KSEG0_BASE +
+              Descriptor->NumberOfPages * MI_EFI_PAGE_SIZE;
+        ASSERT(End <= MI_LOADER_MAPPINGS_SIZE);
+        if (End > Size)
+            Size = (SIZE_T)End;
+    }
+
+    return Size;
+}
+#endif
+
 static
 SIZE_T
 MiGetBootImageSize(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
@@ -284,7 +349,11 @@ MiGetBootImageSize(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
         }
     }
 
+#if defined(_M_AMD64) && (NTDDI_VERSION >= NTDDI_WINBLUE)
+    return max(LastLoaderPage * PAGE_SIZE, MiGetEfiRuntimeMappingsSize(LoaderBlock));
+#else
     return LastLoaderPage * PAGE_SIZE;
+#endif
 #endif
 }
 
