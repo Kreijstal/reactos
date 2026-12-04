@@ -561,10 +561,49 @@ Win32PoolAllocationStats(DWORD dw1, DWORD dw2, DWORD dw3, DWORD dw4, DWORD dw5)
  * Real per-thread/window DPI is in win32k; these forward to the
  * non-DPI primitives so callers operate as if at the default 96-DPI. */
 
+BOOL WINAPI SystemParametersInfoForDpi(UINT uiAction, UINT uiParam, PVOID pvParam, UINT fWinIni, UINT dpi);
+
+/* The frame, caption and menu sizes are the non-client metrics at that DPI */
 BOOL WINAPI AdjustWindowRectExForDpi(LPRECT lpRect, DWORD dwStyle, BOOL bMenu, DWORD dwExStyle, UINT dpi)
 {
-    UNREFERENCED_PARAMETER(dpi);
-    return AdjustWindowRectEx(lpRect, dwStyle, bMenu, dwExStyle);
+    NONCLIENTMETRICSW Ncm;
+    int Adjust = 0;
+
+    Ncm.cbSize = sizeof(Ncm);
+    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(Ncm), &Ncm, 0, dpi))
+        return FALSE;
+
+    if ((dwExStyle & (WS_EX_STATICEDGE | WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE)
+        Adjust = 1; /* the outer frame is always there */
+    else if ((dwExStyle & WS_EX_DLGMODALFRAME) || (dwStyle & (WS_THICKFRAME | WS_DLGFRAME)))
+        Adjust = 2; /* outer frame */
+
+    if (dwStyle & WS_THICKFRAME)
+    {
+        Adjust += Ncm.iBorderWidth; /* the resize border */
+#if (WINVER >= 0x0600)
+        Adjust += Ncm.iPaddedBorderWidth;
+#endif
+    }
+    if ((dwStyle & (WS_BORDER | WS_DLGFRAME)) || (dwExStyle & WS_EX_DLGMODALFRAME))
+        Adjust++; /* the other border */
+
+    InflateRect(lpRect, Adjust, Adjust);
+
+    if ((dwStyle & WS_CAPTION) == WS_CAPTION)
+    {
+        if (dwExStyle & WS_EX_TOOLWINDOW)
+            lpRect->top -= Ncm.iSmCaptionHeight + 1;
+        else
+            lpRect->top -= Ncm.iCaptionHeight + 1;
+    }
+    if (bMenu)
+        lpRect->top -= Ncm.iMenuHeight + 1;
+
+    if (dwExStyle & WS_EX_CLIENTEDGE)
+        InflateRect(lpRect, GetSystemMetrics(SM_CXEDGE), GetSystemMetrics(SM_CYEDGE));
+
+    return TRUE;
 }
 
 /* DPI awareness contexts.
