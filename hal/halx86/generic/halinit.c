@@ -20,6 +20,7 @@ BOOLEAN HalpOnlyBootProcessor;
 BOOLEAN HalpPciLockSettings;
 BOOLEAN HalBootViaEfi;
 ULONG HalpInterruptControllerType;
+PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
@@ -248,6 +249,26 @@ HalInitSystem(
 
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
         HalBootViaEfi = LoaderBlock->FirmwareInformation.FirmwareTypeEfi;
+        if (HalBootViaEfi)
+        {
+            PEFI_FIRMWARE_INFORMATION EfiInformation =
+                &LoaderBlock->FirmwareInformation.u.EfiInformation;
+
+            /* The runtime services are usable only at the virtual
+             * addresses the loader gave them */
+            if ((EfiInformation->SetVirtualAddressMapStatus == 0) &&
+                EfiInformation->VirtualEfiRuntimeServices)
+            {
+                HalpEfiResetSystem = (PHALP_EFI_RESET_SYSTEM)
+                    EfiInformation->VirtualEfiRuntimeServices->ResetSystem;
+            }
+            DPRINT1("EFI runtime services: revision 0x%lx, SetVirtualAddressMap 0x%lx, "
+                    "missed %lu, ResetSystem %p\n",
+                    EfiInformation->FirmwareVersion,
+                    EfiInformation->SetVirtualAddressMapStatus,
+                    EfiInformation->MissedMappingsCount,
+                    HalpEfiResetSystem);
+        }
 #else
         HalBootViaEfi = FALSE;
 #ifdef __REACTOS__

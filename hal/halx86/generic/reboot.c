@@ -67,6 +67,15 @@ HalpReboot(VOID)
     UCHAR Data;
     PVOID ZeroPageMapping;
 
+    /* On a UEFI boot the firmware resets the platform first, as Windows
+     * does: ResetSystem() knows what this board needs, where the legacy
+     * levers below may power it off instead (ASUS X550DP, bug #1401) */
+    if (HalpEfiResetSystem)
+    {
+        _disable();
+        HalpEfiResetSystem(HALP_EFI_RESET_COLD, 0, 0, NULL);
+    }
+
     /* Map the first physical page */
     PhysicalAddress.QuadPart = 0;
     ZeroPageMapping = HalpMapPhysicalMemory64(PhysicalAddress, 1);
