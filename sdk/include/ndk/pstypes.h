@@ -545,6 +545,18 @@ typedef struct _PS_CREATE_INFO
 //
 #define TLS_EXPANSION_SLOTS                     1024
 
+//
+// ProcessMitigationPolicy: a PROCESS_MITIGATION_POLICY and the flags of its
+// policy structure (each of them is a ULONG of flags)
+//
+#define PS_MITIGATION_POLICY_COUNT 19
+
+typedef struct _PROCESS_MITIGATION_POLICY_INFORMATION
+{
+    ULONG Policy;
+    ULONG Flags;
+} PROCESS_MITIGATION_POLICY_INFORMATION, *PPROCESS_MITIGATION_POLICY_INFORMATION;
+
 #ifdef NTOS_MODE_USER
 //
 // Thread Native Base Priorities
@@ -619,6 +631,13 @@ typedef enum _PROCESSINFOCLASS
     ProcessConsoleHostProcess,
     ProcessWindowInformation,
     ProcessHandleInformation = 51,
+    ProcessMitigationPolicy = 52,
+    ProcessDynamicFunctionTableInformation,
+    ProcessHandleCheckingMode,
+    ProcessKeepAliveCount,
+    ProcessRevokeFileHandles,
+    ProcessWorkingSetControl,
+    ProcessHandleTable,
     MaxProcessInfoClass
 } PROCESSINFOCLASS;
 
@@ -1945,6 +1964,7 @@ typedef struct _EPROCESS
     LIST_ENTRY TimerResolutionLink;
     ULONG RequestedTimerResolution;
 #endif
+    ULONG MitigationPolicies[PS_MITIGATION_POLICY_COUNT];
 } EPROCESS;
 
 //
