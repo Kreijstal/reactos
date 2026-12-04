@@ -148,6 +148,49 @@ GetLsaDefaultPassword(_Inout_ PGINA_CONTEXT pgContext)
     return Status == STATUS_SUCCESS;
 }
 
+/*
+ * AutoLogonCount limits the number of automatic logons. Each automatic
+ * logon decrements it; once it is zero, automatic logon is turned off and
+ * the stored password is removed.
+ */
+static
+BOOL
+ConsumeAutoLogonCount(
+    _In_ DWORD dwCount)
+{
+    HKEY hKey;
+    LONG rc;
+
+    rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                       L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+                       0,
+                       KEY_SET_VALUE,
+                       &hKey);
+    if (rc != ERROR_SUCCESS)
+    {
+        WARN("RegOpenKeyExW() failed with error %lu\n", rc);
+        return (dwCount != 0);
+    }
+
+    if (dwCount == 0)
+    {
+        RegSetValueExW(hKey, L"AutoAdminLogon", 0, REG_SZ,
+                       (const BYTE*)L"0", sizeof(L"0"));
+        RegDeleteValueW(hKey, L"DefaultPassword");
+        RegDeleteValueW(hKey, L"AutoLogonCount");
+    }
+    else
+    {
+        dwCount--;
+        RegSetValueExW(hKey, L"AutoLogonCount", 0, REG_DWORD,
+                       (const BYTE*)&dwCount, sizeof(dwCount));
+        dwCount++;
+    }
+
+    RegCloseKey(hKey);
+    return (dwCount != 0);
+}
+
 static
 BOOL
 GetRegistrySettings(PGINA_CONTEXT pgContext)
@@ -171,6 +214,11 @@ GetRegistrySettings(PGINA_CONTEXT pgContext)
     rc = ReadRegDwordValue(hKey, L"AutoAdminLogon", &dwValue);
     if (rc == ERROR_SUCCESS)
         pgContext->bAutoAdminLogon = !!dwValue;
+    if (pgContext->bAutoAdminLogon &&
+        ReadRegDwordValue(hKey, L"AutoLogonCount", &dwValue) == ERROR_SUCCESS)
+    {
+        pgContext->bAutoAdminLogon = ConsumeAutoLogonCount(dwValue);
+    }
     TRACE("bAutoAdminLogon: %s\n", pgContext->bAutoAdminLogon ? "TRUE" : "FALSE");
 
     // TODO: What to do also depends whether we are on Terminal Services.
