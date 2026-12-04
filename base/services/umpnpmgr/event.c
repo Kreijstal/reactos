@@ -35,6 +35,20 @@
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * Tells the top-level windows that the device tree changed.  Without the
+ * Windows GUI subsystem there are no windows, and user32.dll (delay-loaded)
+ * cannot be initialized.
+ */
+static
+VOID
+BroadcastDevNodesChanged(VOID)
+{
+    if (IsWindowsGuiSubsystemPresent())
+        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+}
+
+
 static
 VOID
 ProcessTargetDeviceEvent(
@@ -56,7 +70,7 @@ ProcessTargetDeviceEvent(
 //                               WM_DEVICECHANGE,
 //                               DBT_DEVNODES_CHANGED,
 //                               0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        BroadcastDevNodesChanged();
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_EJECT_VETOED, &RpcStatus))
     {
@@ -78,7 +92,7 @@ ProcessTargetDeviceEvent(
 //                                WM_DEVICECHANGE,
 //                                DBT_DEVNODES_CHANGED,
 //                                0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        BroadcastDevNodesChanged();
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_SURPRISE_REMOVAL, &RpcStatus))
     {
@@ -92,7 +106,7 @@ ProcessTargetDeviceEvent(
 //                                WM_DEVICECHANGE,
 //                                DBT_DEVNODES_CHANGED,
 //                                0);
-        SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+        BroadcastDevNodesChanged();
     }
     else if (UuidEqual(&PnpEvent->EventGuid, (UUID*)&GUID_DEVICE_REMOVAL_VETOED, &RpcStatus))
     {
@@ -227,7 +241,7 @@ ProcessDeviceInstallEvent(
 //                                    WM_DEVICECHANGE,
 //                                    DBT_DEVNODES_CHANGED,
 //                                    0);
-            SendMessageW(HWND_BROADCAST, WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, 0);
+            BroadcastDevNodesChanged();
         }
     }
 }
