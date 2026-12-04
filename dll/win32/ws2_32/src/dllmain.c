@@ -79,6 +79,7 @@ DllMain(HANDLE hModule,
             /* Initialize some critical sections */
             WsCreateStartupSynchronization();
             WsAsyncGlobalInitialize();
+            WsAddrInfoExInitialize();
             WsRasInitializeAutodial();
             break;
 
@@ -111,6 +112,7 @@ DllMain(HANDLE hModule,
                 /* Cleanup critical sections */
                 WsDestroyStartupSynchronization();
                 WsAsyncGlobalTerminate();
+                WsAddrInfoExTerminate();
 
                 /* Free the TLS Index */
                 TlsFree(GlobalTlsIndex);

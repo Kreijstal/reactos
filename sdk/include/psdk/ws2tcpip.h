@@ -335,6 +335,20 @@ WSAAPI
 FreeAddrInfoExW(
   _In_opt_ PADDRINFOEXW pAddrInfoEx);
 
+#if (_WIN32_WINNT >= 0x0602) || defined(__REACTOS__)
+WINSOCK_API_LINKAGE
+INT
+WSAAPI
+GetAddrInfoExCancel(
+  _In_ LPHANDLE lpHandle);
+
+WINSOCK_API_LINKAGE
+INT
+WSAAPI
+GetAddrInfoExOverlappedResult(
+  _In_ LPOVERLAPPED lpOverlapped);
+#endif
+
 #define FreeAddrInfoExA FreeAddrInfoEx
 
 #ifdef UNICODE
