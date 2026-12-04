@@ -203,7 +203,14 @@ NTSTATUS WINAPI wow64_NtCompareObjects( UINT *args )
     HANDLE first = get_handle( &args );
     HANDLE second = get_handle( &args );
 
+#if defined(__REACTOS__) && (DLL_EXPORT_VERSION < 0xA00)
+    /* ntdll exports NtCompareObjects from NT 10 on only; no 32-bit caller can reach this */
+    (void)first;
+    (void)second;
+    return STATUS_NOT_IMPLEMENTED;
+#else
     return NtCompareObjects( first, second );
+#endif
 }
 
 
