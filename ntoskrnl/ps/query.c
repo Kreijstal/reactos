@@ -122,6 +122,25 @@ PspDumpProcessInfoClassName(
         DBG_PROCESS_INFO_CLASS(ProcessRevokeFileHandles),
         DBG_PROCESS_INFO_CLASS(ProcessWorkingSetControl),
         DBG_PROCESS_INFO_CLASS(ProcessHandleTable),
+        DBG_PROCESS_INFO_CLASS(ProcessCheckStackExtentsMode),
+        DBG_PROCESS_INFO_CLASS(ProcessCommandLineInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessProtectionInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessMemoryExhaustion),
+        DBG_PROCESS_INFO_CLASS(ProcessFaultInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessTelemetryIdInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessCommitReleaseInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessDefaultCpuSetsInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessAllowedCpuSetsInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessSubsystemProcess),
+        DBG_PROCESS_INFO_CLASS(ProcessJobMemoryInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessInPrivate),
+        DBG_PROCESS_INFO_CLASS(ProcessRaiseUMExceptionOnInvalidHandleClose),
+        DBG_PROCESS_INFO_CLASS(ProcessIumChallengeResponse),
+        DBG_PROCESS_INFO_CLASS(ProcessChildProcessInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessHighGraphicsPriorityInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessSubsystemInformation),
+        DBG_PROCESS_INFO_CLASS(ProcessEnergyValues),
+        DBG_PROCESS_INFO_CLASS(ProcessPowerThrottlingState),
     };
 #undef DBG_PROCESS_INFO_CLASS
 
@@ -1571,10 +1590,87 @@ NtQueryInformationProcess(
             Status = STATUS_NOT_IMPLEMENTED;
             break;
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+        /* The memory priority new threads of the process start with */
+        case ProcessPagePriority:
+        {
+            PS_PAGE_PRIORITY_INFORMATION PageInfo;
+
+            if (ProcessInformationLength != sizeof(PageInfo))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Length = sizeof(PageInfo);
+
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            PageInfo.PagePriority = Process->DefaultPagePriority;
+            ObDereferenceObject(Process);
+
+            _SEH2_TRY
+            {
+                *(PPS_PAGE_PRIORITY_INFORMATION)ProcessInformation = PageInfo;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            break;
+        }
+#endif
+
+        case ProcessPowerThrottlingState:
+        {
+            POWER_THROTTLING_PROCESS_STATE Throttling;
+
+            if (ProcessInformationLength != sizeof(Throttling))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Length = sizeof(Throttling);
+
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            Throttling.Version = POWER_THROTTLING_PROCESS_CURRENT_VERSION;
+            Throttling.ControlMask = Process->PowerThrottling & 0xFFFF;
+            Throttling.StateMask = Process->PowerThrottling >> 16;
+            ObDereferenceObject(Process);
+
+            _SEH2_TRY
+            {
+                *(PPOWER_THROTTLING_PROCESS_STATE)ProcessInformation = Throttling;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            break;
+        }
+
         case ProcessIoPriority:
         case ProcessTlsInformation:
         case ProcessCycleTime:
+#if (NTDDI_VERSION < NTDDI_VISTA)
         case ProcessPagePriority:
+#endif
         case ProcessThreadStackAllocation:
         case ProcessWorkingSetWatchEx:
         case ProcessImageFileMapping:
@@ -2560,10 +2656,102 @@ NtSetInformationProcess(
             Status = STATUS_NOT_IMPLEMENTED;
             break;
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+        /*
+         * The memory priority new threads of the process start with. The
+         * memory manager does not prioritize pages yet, so it is recorded.
+         * Priorities above normal are for the system.
+         */
+        case ProcessPagePriority:
+        {
+            PS_PAGE_PRIORITY_INFORMATION PageInfo;
+            LONG OldFlags, NewFlags;
+
+            if (ProcessInformationLength != sizeof(PageInfo))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                PageInfo = *(PPS_PAGE_PRIORITY_INFORMATION)ProcessInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            if (PageInfo.PagePriority > (PSF2_DEFAULT_PAGE_PRIORITY_MASK >> PSF2_DEFAULT_PAGE_PRIORITY_SHIFT))
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            if (PageInfo.PagePriority > 5 /* MEMORY_PRIORITY_NORMAL */ &&
+                !SeSinglePrivilegeCheck(SeIncreaseBasePriorityPrivilege, PreviousMode))
+            {
+                Status = STATUS_PRIVILEGE_NOT_HELD;
+                break;
+            }
+
+            /* The other Flags2 bits change concurrently */
+            do
+            {
+                OldFlags = *(volatile LONG *)&Process->Flags2;
+                NewFlags = (OldFlags & ~PSF2_DEFAULT_PAGE_PRIORITY_MASK) |
+                           (PageInfo.PagePriority << PSF2_DEFAULT_PAGE_PRIORITY_SHIFT);
+            } while (InterlockedCompareExchange((PLONG)&Process->Flags2, NewFlags, OldFlags) != OldFlags);
+            break;
+        }
+#endif
+
+        /*
+         * Throttling the process asks for (StateMask) of the kinds it
+         * controls itself (ControlMask); the others follow the system. It
+         * is recorded: there is no power-aware scheduling to apply it to.
+         */
+        case ProcessPowerThrottlingState:
+        {
+            POWER_THROTTLING_PROCESS_STATE Throttling;
+
+            if (ProcessInformationLength != sizeof(Throttling))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            _SEH2_TRY
+            {
+                Throttling = *(PPOWER_THROTTLING_PROCESS_STATE)ProcessInformation;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+                _SEH2_YIELD(break);
+            }
+            _SEH2_END;
+
+            if (Throttling.Version != POWER_THROTTLING_PROCESS_CURRENT_VERSION ||
+                (Throttling.ControlMask & ~POWER_THROTTLING_PROCESS_VALID_FLAGS) ||
+                (Throttling.StateMask & ~Throttling.ControlMask))
+            {
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            InterlockedExchange((PLONG)&Process->PowerThrottling,
+                                Throttling.ControlMask | (Throttling.StateMask << 16));
+            break;
+        }
+
         case ProcessIoPriority:
         case ProcessTlsInformation:
         case ProcessCycleTime:
+#if (NTDDI_VERSION < NTDDI_VISTA)
         case ProcessPagePriority:
+#endif
         case ProcessWorkingSetWatchEx:
         case ProcessImageFileMapping:
         case ProcessAffinityUpdateMode:
