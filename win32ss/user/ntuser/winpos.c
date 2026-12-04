@@ -2484,10 +2484,20 @@ co_WinPosSetWindowPos(
       /* WM_WINDOWPOSCHANGED is sent even if SWP_NOSENDCHANGING is set
          and always contains final window position.
        */
+      PWND Parent = Window->spwndParent;
+
       WinPos.x = NewWindowRect.left;
       WinPos.y = NewWindowRect.top;
       WinPos.cx = NewWindowRect.right - NewWindowRect.left;
       WinPos.cy = NewWindowRect.bottom - NewWindowRect.top;
+
+      /* Like the WM_WINDOWPOSCHANGING request, the position is relative
+       * to the parent's client area */
+      if (Parent && !UserIsDesktopWindow(Parent))
+      {
+         WinPos.x -= Parent->rcClient.left;
+         WinPos.y -= Parent->rcClient.top;
+      }
       TRACE("WM_WINDOWPOSCHANGED hwnd %p Flags %04x\n",WinPos.hwnd,WinPos.flags);
       co_IntSendMessageNoWait(WinPos.hwnd, WM_WINDOWPOSCHANGED, 0, (LPARAM) &WinPos);
    }
