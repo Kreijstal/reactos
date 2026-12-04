@@ -338,6 +338,8 @@ typedef struct _CONN
     HANDLE StdoutRead;
     HANDLE OutputThread;
     HANDLE Token;
+    HANDLE Profile;
+    WCHAR UserName[256];
 } CONN;
 
 static BOOL
@@ -804,6 +806,7 @@ OutputThread(LPVOID Param)
 
     WaitForSingleObject(c->Process, 5000);
     GetExitCodeProcess(c->Process, &ExitCode);
+    Log("sshd: process exited with %lu\n", ExitCode);
 
     BufInit(&b);
     BufByte(&b, MSG_CHANNEL_REQUEST);
@@ -872,8 +875,9 @@ StartShell(CONN *c, const BYTE *Command, DWORD CommandLen)
     ZeroMemory(&Profile, sizeof(Profile));
     Profile.dwSize = sizeof(Profile);
     Profile.dwFlags = PI_NOUI;
-    Profile.lpUserName = L"sshd";
-    LoadUserProfileW(c->Token, &Profile);
+    Profile.lpUserName = c->UserName;
+    if (LoadUserProfileW(c->Token, &Profile))
+        c->Profile = Profile.hProfile;
     if (!GetUserProfileDirectoryW(c->Token, ProfileDir, &ProfileDirLen))
         GetSystemDirectoryW(ProfileDir, ARRAYSIZE(ProfileDir));
     CreateEnvironmentBlock(&Environment, c->Token, FALSE);
@@ -900,6 +904,7 @@ StartShell(CONN *c, const BYTE *Command, DWORD CommandLen)
 
     CloseHandle(pi.hThread);
     c->Process = pi.hProcess;
+    Log("sshd: started %S (pid %lu)\n", CmdLine, pi.dwProcessId);
     c->OutputThread = CreateThread(NULL, 0, OutputThread, c, 0, NULL);
     return c->OutputThread != NULL;
 }
@@ -992,6 +997,7 @@ HandleUserAuth(CONN *c, BOOL *Authenticated)
                        LOGON32_PROVIDER_DEFAULT, &c->Token))
         {
             Log("sshd: user %S logged on\n", Name);
+            StringCchCopyW(c->UserName, ARRAYSIZE(c->UserName), Name);
             SecureZeroMemory(WPassword, sizeof(WPassword));
             BufInit(&r);
             BufByte(&r, MSG_USERAUTH_SUCCESS);
@@ -1259,9 +1265,12 @@ Done:
         CloseHandle(c->StdoutRead);
     if (c->Process)
         CloseHandle(c->Process);
+    if (c->Profile)
+        UnloadUserProfile(c->Token, c->Profile);
     if (c->Token)
         CloseHandle(c->Token);
     closesocket(c->Socket);
+    Log("sshd: connection closed\n");
     CloseHandle(c->WindowEvent);
     BufFree(&r);
     BufFree(&c->Packet);
