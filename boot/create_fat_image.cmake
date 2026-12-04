@@ -91,6 +91,10 @@ endif()
 if(DEFINED FREELDR_INI)
     run_fatten(-add "${FREELDR_INI}" "freeldr.ini")
 endif()
+# FreeLoader loads its second stage from the directory it was loaded from
+if(DEFINED ROSLOAD_EXE)
+    run_fatten(-add "${ROSLOAD_EXE}" "rosload.exe")
+endif()
 
 # Empty directories to create that aren't implied by any file in the list
 # (e.g. profile roots a test expects to exist on the volume).
