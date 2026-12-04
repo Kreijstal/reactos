@@ -2576,7 +2576,7 @@ IntCreateDesktop(
     Cs.y = UserGetSystemMetrics(SM_YVIRTUALSCREEN),
     Cs.cx = UserGetSystemMetrics(SM_CXVIRTUALSCREEN),
     Cs.cy = UserGetSystemMetrics(SM_CYVIRTUALSCREEN),
-    Cs.style = WS_POPUP|WS_CLIPCHILDREN;
+    Cs.style = WS_POPUP|WS_CLIPSIBLINGS|WS_CLIPCHILDREN;
     Cs.hInstance = hModClient; // hModuleWin; // Server side winproc!
     Cs.lpszName = (LPCWSTR) &WindowName;
     Cs.lpszClass = (LPCWSTR) &ClassName;
@@ -2608,7 +2608,7 @@ IntCreateDesktop(
     RtlZeroMemory(&WindowName, sizeof(WindowName));
     RtlZeroMemory(&Cs, sizeof(Cs));
     Cs.cx = Cs.cy = 100;
-    Cs.style = WS_POPUP|WS_CLIPCHILDREN;
+    Cs.style = WS_POPUP|WS_CLIPSIBLINGS|WS_CLIPCHILDREN;
     Cs.hInstance = hModClient; // hModuleWin; // Server side winproc!
     Cs.lpszName = (LPCWSTR)&WindowName;
     Cs.lpszClass = (LPCWSTR)&ClassName;
