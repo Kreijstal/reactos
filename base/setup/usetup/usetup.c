@@ -76,6 +76,9 @@ static PPARTLIST PartitionList = NULL;
 
 /* Currently selected partition entry in the list */
 static PPARTENTRY CurrentPartition = NULL;
+
+/* Volume label from the answer file, for the volume being formatted */
+static PCWSTR UnattendFormatLabel = NULL;
 static enum {
     PartTypeData,    // On MBR-disks, primary or logical partition
     PartTypeExtended // MBR-disk container
@@ -647,6 +650,21 @@ SetupStartPage(PINPUT_RECORD Ir)
                 DPRINT("found %S in LayoutList\n", LocaleId);
                 SetCurrentListEntry(USetupData.LayoutList, ListEntry);
                 break;
+            }
+        }
+
+        /* The answer file InputLocale selects the keyboard layout */
+        if (*USetupData.UnattendKeyboardLayout)
+        {
+            for (ListEntry = GetFirstListEntry(USetupData.LayoutList); ListEntry;
+                 ListEntry = GetNextListEntry(ListEntry))
+            {
+                LocaleId = ((PGENENTRY)GetListEntryData(ListEntry))->Id;
+                if (!_wcsicmp(USetupData.UnattendKeyboardLayout, LocaleId))
+                {
+                    SetCurrentListEntry(USetupData.LayoutList, ListEntry);
+                    break;
+                }
             }
         }
 
@@ -1650,6 +1668,20 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         return START_PARTITION_OPERATIONS_PAGE;
     }
 
+    /* An answer file selects the partition by its own numbering, after
+     * having applied its disk configuration (only once) */
+    if (IsUnattendedSetup && USetupData.UnattendXml &&
+        !USetupData.UnattendXmlDiskConfigApplied)
+    {
+        CurrentPartition = UnattendXmlSelectInstallPartition(PartitionList, &USetupData);
+        if (CurrentPartition)
+            goto CreateInstallPartition;
+
+        /* The disk configuration may have deleted the current partition;
+         * let the user choose from the partitions as they are now. */
+        DPRINT1("The answer file does not select a usable partition\n");
+    }
+
     MUIDisplayPage(SELECT_PARTITION_PAGE);
 
     InitPartitionListUi(&ListUi, PartitionList,
@@ -2434,6 +2466,7 @@ SelectFileSystemPage(
     PPARTENTRY PartEntry = Volume->PartEntry;
     PDISKENTRY DiskEntry = PartEntry->DiskEntry;
     PCWSTR DefaultFs;
+    PCWSTR XmlFs = NULL;
     BOOLEAN ForceFormat;
     CHAR LineBuffer[100];
 
@@ -2506,6 +2539,12 @@ Restart:
                 DefaultFs = L"FAT";
                 break;
         }
+
+        /* The answer file may specify how to format each partition */
+        UnattendFormatLabel = NULL;
+        UnattendXmlGetVolumeFormat(&USetupData, PartEntry, &XmlFs, &UnattendFormatLabel);
+        if (XmlFs)
+            DefaultFs = XmlFs;
     }
     else
     {
@@ -2520,7 +2559,7 @@ Restart:
      * format when the volume is new, unformatted or damaged, holds an
      * unrecognized file system, or one that differs from the requested type.
      */
-    if (IsUnattendedSetup && !ForceFormat &&
+    if (IsUnattendedSetup && !ForceFormat && !XmlFs &&
         (Volume->FormatState == Formatted) &&
         IsFormatted(&Volume->Info) &&
         (_wcsicmp(Volume->Info.FileSystem, DefaultFs) == 0))
@@ -2544,6 +2583,21 @@ Restart:
         /* FIXME: show an error dialog */
         FsVolContext->NextPageOnAbort = QUIT_PAGE;
         return FSVOL_ABORT;
+    }
+
+    if (IsUnattendedSetup && USetupData.UnattendXml)
+    {
+        /* Format the partitions the answer file says to format. The other
+         * ones are kept as they are, like Windows Setup does, except the
+         * system and installation volumes if they are not formatted yet. */
+        if (XmlFs)
+            return FSVOL_DOIT;
+        if (!ForceFormat)
+            return FSVOL_SKIP;
+        if ((Volume == SystemVolume) || (Volume == InstallVolume))
+            return FSVOL_DOIT;
+        DPRINT1("Leaving new partition %lu unformatted\n", UnattendGetPartitionID(PartEntry));
+        return FSVOL_SKIP;
     }
 
     if (IsUnattendedSetup)
@@ -2922,6 +2976,8 @@ FsVolCallback(
             return Result;
 
         StartFormat(FmtInfo, FileSystemList->Selected);
+        if (IsUnattendedSetup && UnattendFormatLabel)
+            FmtInfo->Label = UnattendFormatLabel;
         return FSVOL_DOIT;
     }
 
