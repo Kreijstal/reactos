@@ -402,6 +402,171 @@ GetDynamicTimeZoneInformation(PDYNAMIC_TIME_ZONE_INFORMATION pTimeZoneInformatio
 
     return TimeZoneId;
 }
+
+/* The TZI value of a time zone key, and the per-year values of its
+ * "Dynamic DST" subkey */
+typedef struct _REG_TZI_FORMAT
+{
+    LONG Bias;
+    LONG StandardBias;
+    LONG DaylightBias;
+    SYSTEMTIME StandardDate;
+    SYSTEMTIME DaylightDate;
+} REG_TZI_FORMAT, *PREG_TZI_FORMAT;
+
+static NTSTATUS
+TIME_QueryValue(HANDLE KeyHandle, PCWSTR Name, ULONG Type, PVOID Data, ULONG DataSize, PULONG Returned)
+{
+    UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + 64 * sizeof(WCHAR)];
+    KEY_VALUE_PARTIAL_INFORMATION *ValueInfo = (KEY_VALUE_PARTIAL_INFORMATION *)Buffer;
+    UNICODE_STRING ValueName;
+    ULONG ResultLength;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&ValueName, Name);
+    Status = NtQueryValueKey(KeyHandle, &ValueName, KeyValuePartialInformation,
+                             ValueInfo, sizeof(Buffer), &ResultLength);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (ValueInfo->Type != Type || ValueInfo->DataLength > DataSize)
+        return STATUS_OBJECT_TYPE_MISMATCH;
+
+    RtlCopyMemory(Data, ValueInfo->Data, ValueInfo->DataLength);
+    if (Returned)
+        *Returned = ValueInfo->DataLength;
+    return STATUS_SUCCESS;
+}
+
+static VOID
+TIME_CopyName(PWCHAR Destination, PCWSTR Source, ULONG SourceBytes)
+{
+    ULONG Length = min(SourceBytes / sizeof(WCHAR), 31);
+
+    RtlCopyMemory(Destination, Source, Length * sizeof(WCHAR));
+    Destination[Length] = UNICODE_NULL;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+GetTimeZoneInformationForYear(USHORT wYear,
+                              PDYNAMIC_TIME_ZONE_INFORMATION pdtzi,
+                              LPTIME_ZONE_INFORMATION ptzi)
+{
+    static const WCHAR TimeZonesKeyName[] =
+        L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\";
+    DYNAMIC_TIME_ZONE_INFORMATION Current;
+    WCHAR KeyPath[ARRAYSIZE(TimeZonesKeyName) + ARRAYSIZE(Current.TimeZoneKeyName)];
+    WCHAR Name[32];
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName, YearName;
+    HANDLE KeyHandle, DstKeyHandle;
+    REG_TZI_FORMAT Tzi;
+    BOOLEAN UseCurrent = FALSE;
+    ULONG Length, FirstEntry, LastEntry, Year;
+    NTSTATUS Status;
+
+    if (!ptzi)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!pdtzi)
+    {
+        if (GetDynamicTimeZoneInformation(&Current) == TIME_ZONE_ID_INVALID)
+            return FALSE;
+        pdtzi = &Current;
+        UseCurrent = TRUE;
+    }
+
+    wcscpy(KeyPath, TimeZonesKeyName);
+    Length = wcslen(KeyPath);
+    wcsncpy(KeyPath + Length, pdtzi->TimeZoneKeyName, ARRAYSIZE(Current.TimeZoneKeyName));
+    KeyPath[Length + ARRAYSIZE(Current.TimeZoneKeyName) - 1] = UNICODE_NULL;
+
+    RtlInitUnicodeString(&KeyName, KeyPath);
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenKey(&KeyHandle, KEY_READ, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+    {
+        if (UseCurrent)
+        {
+            /* The current zone has no database entry: its rules are the
+               ones the system is running with */
+            ptzi->Bias = Current.Bias;
+            RtlCopyMemory(ptzi->StandardName, Current.StandardName, sizeof(ptzi->StandardName));
+            ptzi->StandardDate = Current.StandardDate;
+            ptzi->StandardBias = Current.StandardBias;
+            RtlCopyMemory(ptzi->DaylightName, Current.DaylightName, sizeof(ptzi->DaylightName));
+            ptzi->DaylightDate = Current.DaylightDate;
+            ptzi->DaylightBias = Current.DaylightBias;
+            return TRUE;
+        }
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    if (!pdtzi->DynamicDaylightTimeDisabled)
+    {
+        RtlInitUnicodeString(&KeyName, L"Dynamic DST");
+        InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, KeyHandle, NULL);
+        if (NT_SUCCESS(NtOpenKey(&DstKeyHandle, KEY_READ, &ObjectAttributes)))
+        {
+            /* Years outside the table use its first or last entry */
+            Year = wYear;
+            if (NT_SUCCESS(TIME_QueryValue(DstKeyHandle, L"FirstEntry", REG_DWORD, &FirstEntry, sizeof(FirstEntry), NULL)) &&
+                NT_SUCCESS(TIME_QueryValue(DstKeyHandle, L"LastEntry", REG_DWORD, &LastEntry, sizeof(LastEntry), NULL)))
+            {
+                if (Year < FirstEntry) Year = FirstEntry;
+                if (Year > LastEntry) Year = LastEntry;
+            }
+            RtlInitEmptyUnicodeString(&YearName, Name, sizeof(Name));
+            Status = RtlIntegerToUnicodeString(Year, 10, &YearName);
+            if (NT_SUCCESS(Status))
+                Status = TIME_QueryValue(DstKeyHandle, Name, REG_BINARY, &Tzi, sizeof(Tzi), &Length);
+            if (NT_SUCCESS(Status) && Length != sizeof(Tzi))
+                Status = STATUS_OBJECT_TYPE_MISMATCH;
+            NtClose(DstKeyHandle);
+        }
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        Status = TIME_QueryValue(KeyHandle, L"TZI", REG_BINARY, &Tzi, sizeof(Tzi), &Length);
+        if (NT_SUCCESS(Status) && Length != sizeof(Tzi))
+            Status = STATUS_OBJECT_TYPE_MISMATCH;
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(KeyHandle);
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    ptzi->Bias = Tzi.Bias;
+    ptzi->StandardBias = Tzi.StandardBias;
+    ptzi->DaylightBias = Tzi.DaylightBias;
+    ptzi->StandardDate = Tzi.StandardDate;
+    ptzi->DaylightDate = Tzi.DaylightDate;
+
+    if (NT_SUCCESS(TIME_QueryValue(KeyHandle, L"Std", REG_SZ, Name, sizeof(Name), &Length)))
+        TIME_CopyName(ptzi->StandardName, Name, Length);
+    else
+        RtlCopyMemory(ptzi->StandardName, pdtzi->StandardName, sizeof(ptzi->StandardName));
+
+    if (NT_SUCCESS(TIME_QueryValue(KeyHandle, L"Dlt", REG_SZ, Name, sizeof(Name), &Length)))
+        TIME_CopyName(ptzi->DaylightName, Name, Length);
+    else
+        RtlCopyMemory(ptzi->DaylightName, pdtzi->DaylightName, sizeof(ptzi->DaylightName));
+
+    NtClose(KeyHandle);
+    return TRUE;
+}
 #endif /* _WIN32_WINNT >= _WIN32_WINNT_VISTA */
 
 
