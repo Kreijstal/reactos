@@ -15,5 +15,7 @@ add_library(umpnpmgr MODULE
 
 target_link_libraries(umpnpmgr wdmguid ${PSEH_LIB})
 set_module_type(umpnpmgr win32dll UNICODE)
-add_importlibs(umpnpmgr advapi32 rpcrt4 userenv shlwapi msvcrt user32 kernel32 ntdll)
+# user32 only for WM_DEVICECHANGE, when there is a Windows GUI subsystem
+add_delay_importlibs(umpnpmgr user32)
+add_importlibs(umpnpmgr advapi32 advapi32_vista rpcrt4 userenv msvcrt kernel32 ntdll)
 add_cd_file(TARGET umpnpmgr DESTINATION reactos/system32 FOR all)

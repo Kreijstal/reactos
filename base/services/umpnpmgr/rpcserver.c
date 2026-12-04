@@ -1204,7 +1204,7 @@ GetServiceInstanceList(
 
     for (dwIndex = 0; dwIndex < dwValues; dwIndex++)
     {
-        wsprintf(szName, L"%lu", dwIndex);
+        _swprintf(szName, L"%lu", dwIndex);
 
         dwSize = sizeof(szPathBuffer);
         dwError = RegQueryValueExW(hEnumKey,
@@ -1295,7 +1295,7 @@ GetDeviceInstanceList(
         if (dwError != ERROR_SUCCESS)
             break;
 
-        wsprintf(szPathBuffer, L"%s\\%s", pszDevice, szInstanceBuffer);
+        _swprintf(szPathBuffer, L"%s\\%s", pszDevice, szInstanceBuffer);
         DPRINT("Path: %S\n", szPathBuffer);
 
         dwPathLength = wcslen(szPathBuffer) + 1;
@@ -1367,7 +1367,7 @@ GetEnumeratorInstanceList(
         if (dwError != ERROR_SUCCESS)
             break;
 
-        wsprintf(szPathBuffer, L"%s\\%s", pszEnumerator, szDeviceBuffer);
+        _swprintf(szPathBuffer, L"%s\\%s", pszEnumerator, szDeviceBuffer);
         DPRINT("Path: %S\n", szPathBuffer);
 
         dwPathLength = dwRemainingLength;
@@ -1758,7 +1758,7 @@ GetEnumeratorInstanceListSize(
         if (dwError != ERROR_SUCCESS)
             break;
 
-        wsprintf(szPathBuffer, L"%s\\%s", pszEnumerator, szDeviceBuffer);
+        _swprintf(szPathBuffer, L"%s\\%s", pszEnumerator, szDeviceBuffer);
         DPRINT("Path: %S\n", szPathBuffer);
 
         ret = GetDeviceInstanceListSize(szPathBuffer, &dwBufferLength);
@@ -2423,7 +2423,7 @@ PNP_GetClassInstance(
 
     for (i = 0; i < 10000; i++)
     {
-        wsprintf(szClassInstance, L"%04lu", i);
+        _swprintf(szClassInstance, L"%04lu", i);
 
         dwError = RegCreateKeyExW(hDeviceClassKey,
                                   szClassInstance,
@@ -2440,7 +2440,7 @@ PNP_GetClassInstance(
 
             if (dwDisposition == REG_CREATED_NEW_KEY)
             {
-                wsprintf(pszClassInstance,
+                _swprintf(pszClassInstance,
                          L"%s\\%s",
                          szClassGuid,
                          szClassInstance);
@@ -2678,7 +2678,7 @@ PNP_DeleteClassKey(
 
     if (ulFlags & CM_DELETE_CLASS_SUBKEYS)
     {
-        if (SHDeleteKeyW(hClassKey, pszClassGuid) != ERROR_SUCCESS)
+        if (RegDeleteTreeW(hClassKey, pszClassGuid) != ERROR_SUCCESS)
             ret = CR_REGISTRY_ERROR;
     }
     else
@@ -3896,14 +3896,14 @@ PNP_UninstallDevInst(
     RegCloseKey(hDeviceKey);
 
     /* The hardware key of the device */
-    if (SHDeleteKeyW(hEnumKey, pDeviceID) != ERROR_SUCCESS)
+    if (RegDeleteTreeW(hEnumKey, pDeviceID) != ERROR_SUCCESS)
     {
         ret = CR_REGISTRY_ERROR;
         goto done;
     }
 
     if (szDriver[0] != UNICODE_NULL)
-        SHDeleteKeyW(hClassKey, szDriver);
+        RegDeleteTreeW(hClassKey, szDriver);
 
 done:
     UnlockPnpMutation();
