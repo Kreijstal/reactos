@@ -22,6 +22,7 @@
 #include <winuser.h>
 #include <dbt.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <cmfuncs.h>
 #include <rtlfuncs.h>
 #include <setypes.h>
@@ -30,7 +31,8 @@
 #include <cfgmgr32.h>
 #include <regstr.h>
 #include <userenv.h>
-#include <shlwapi.h>
+#include <obfuncs.h>
+#include <subsys/win/wingui.h>
 #include <winsvc_undoc.h>
 #include <pnp_s.h>
 
