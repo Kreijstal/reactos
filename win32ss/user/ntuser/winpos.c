@@ -592,14 +592,41 @@ IntGetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *lpwndpl)
    else
       lpwndpl->ptMinPosition.x = lpwndpl->ptMinPosition.y = -1;
 
+   lpwndpl->ptMaxPosition.x = lpwndpl->ptMaxPosition.y = -1;
    if ( Wnd->InternalPos.flags & WPF_MAXINIT && // Return if set and not maximized to monitor!
         !(Wnd->state & WNDS_MAXIMIZESTOMONITOR))
    {
-      lpwndpl->ptMaxPosition.x = Wnd->InternalPos.MaxPos.x;
-      lpwndpl->ptMaxPosition.y = Wnd->InternalPos.MaxPos.y;
+      BOOL Report = TRUE;
+
+      /* Like Windows, a top-level window reports its maximized position only
+       * while it is maximized, and not when it covers the work area */
+      if (Wnd->spwndParent == Wnd->head.rpdesk->pDeskInfo->spwnd)
+      {
+         if ((Wnd->style & (WS_MAXIMIZE | WS_MINIMIZE)) != WS_MAXIMIZE)
+         {
+            Report = FALSE;
+         }
+         else
+         {
+            PMONITOR pmonitor = UserMonitorFromRect(&Wnd->rcWindow, MONITOR_DEFAULTTOPRIMARY);
+
+            if (pmonitor &&
+                Wnd->rcWindow.left <= pmonitor->rcWork.left &&
+                Wnd->rcWindow.top <= pmonitor->rcWork.top &&
+                Wnd->rcWindow.right >= pmonitor->rcWork.right &&
+                Wnd->rcWindow.bottom >= pmonitor->rcWork.bottom)
+            {
+               Report = FALSE;
+            }
+         }
+      }
+
+      if (Report)
+      {
+         lpwndpl->ptMaxPosition.x = Wnd->InternalPos.MaxPos.x;
+         lpwndpl->ptMaxPosition.y = Wnd->InternalPos.MaxPos.y;
+      }
    }
-   else
-      lpwndpl->ptMaxPosition.x = lpwndpl->ptMaxPosition.y = -1;
 
    if ( Wnd->spwndParent == Wnd->head.rpdesk->pDeskInfo->spwnd &&
        !(Wnd->ExStyle & WS_EX_TOOLWINDOW))
