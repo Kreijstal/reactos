@@ -117,6 +117,69 @@ CreatePnpInstallEventSecurity(
 
 /* FUNCTIONS *****************************************************************/
 
+/*
+ * Installs a device without UI in our LocalSystem context, like the
+ * server-side installation of Windows: drvinst.exe selects the best driver
+ * in the INF directory and installs it, or marks the device as failed when
+ * there is none.  It needs no window station, so it also works on systems
+ * without the Windows GUI subsystem.
+ */
+static BOOL
+InstallDeviceServerSide(
+    _In_ PCWSTR DeviceInstance)
+{
+    WCHAR ApplicationName[MAX_PATH];
+    PWSTR CommandLine;
+    SIZE_T cchCommandLine;
+    STARTUPINFOW StartupInfo;
+    PROCESS_INFORMATION ProcessInfo;
+    DWORD ExitCode = ERROR_GEN_FAILURE;
+    UINT cchSystemDirectory;
+
+    cchSystemDirectory = GetSystemDirectoryW(ApplicationName, ARRAYSIZE(ApplicationName));
+    if (cchSystemDirectory == 0 ||
+        cchSystemDirectory + wcslen(L"\\drvinst.exe") >= ARRAYSIZE(ApplicationName))
+    {
+        DPRINT1("GetSystemDirectoryW failed with error %lu\n", GetLastError());
+        return FALSE;
+    }
+    wcscat(ApplicationName, L"\\drvinst.exe");
+
+    /* drvinst.exe "<device instance>" */
+    cchCommandLine = wcslen(L"drvinst.exe \"\"") + wcslen(DeviceInstance) + 1;
+    CommandLine = HeapAlloc(GetProcessHeap(), 0, cchCommandLine * sizeof(WCHAR));
+    if (CommandLine == NULL)
+        return FALSE;
+    _swprintf(CommandLine, L"drvinst.exe \"%s\"", DeviceInstance);
+
+    ZeroMemory(&StartupInfo, sizeof(StartupInfo));
+    StartupInfo.cb = sizeof(StartupInfo);
+    ZeroMemory(&ProcessInfo, sizeof(ProcessInfo));
+    if (!CreateProcessW(ApplicationName, CommandLine, NULL, NULL, FALSE,
+                        CREATE_NO_WINDOW, NULL, NULL, &StartupInfo, &ProcessInfo))
+    {
+        DPRINT1("CreateProcessW(%S) failed with error %lu\n", ApplicationName, GetLastError());
+        HeapFree(GetProcessHeap(), 0, CommandLine);
+        return FALSE;
+    }
+    HeapFree(GetProcessHeap(), 0, CommandLine);
+
+    WaitForSingleObject(ProcessInfo.hProcess, INFINITE);
+    if (!GetExitCodeProcess(ProcessInfo.hProcess, &ExitCode))
+        ExitCode = GetLastError();
+
+    CloseHandle(ProcessInfo.hThread);
+    CloseHandle(ProcessInfo.hProcess);
+
+    if (ExitCode != ERROR_SUCCESS)
+    {
+        DPRINT1("drvinst.exe failed to install '%S' with error %lu\n", DeviceInstance, ExitCode);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
 static BOOL
 InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
 {
@@ -188,6 +251,12 @@ InstallDevice(PCWSTR DeviceInstance, BOOL ShowWizard)
     }
 
     DPRINT1("Installing: %S\n", DeviceInstance);
+
+    /* Without the wizard there is nobody to ask: install server-side. The
+     * client side (newdev's wizard, in the user's session) is only for the
+     * devices that the user is to be asked about. */
+    if (!ShowWizard)
+        return InstallDeviceServerSide(DeviceInstance);
 
     /* Create a random UUID for the named pipe & event*/
     UuidCreate(&RandomUuid);
@@ -868,7 +937,10 @@ Step2:
 
     WaitForSingleObject(hInstallEvent, INFINITE);
 
-    BOOL showWizard = !SetupIsActive() && !IsConsoleBoot();
+    /* Without the Windows GUI subsystem there is no desktop to show the
+     * wizard on: every installation is server-side */
+    BOOL showWizard = !SetupIsActive() && !IsConsoleBoot() &&
+                      IsWindowsGuiSubsystemPresent();
 
     while (TRUE)
     {
