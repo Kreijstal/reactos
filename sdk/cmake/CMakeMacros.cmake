@@ -269,7 +269,9 @@ macro(dir_to_num dir var)
 endmacro()
 
 function(add_cd_file)
-    cmake_parse_arguments(_CD "NO_CAB" "DESTINATION;NAME_ON_CD;TARGET" "FILE;FOR" ${ARGN})
+    # GROUP: the component group (see boot/bootdata/images/groups.ini).
+    # Without it, the group of the calling directory applies.
+    cmake_parse_arguments(_CD "NO_CAB" "DESTINATION;NAME_ON_CD;TARGET;GROUP" "FILE;FOR" ${ARGN})
     if(NOT (_CD_TARGET OR _CD_FILE))
         message(FATAL_ERROR "You must provide a target or a file to install!")
     endif()
@@ -290,6 +292,12 @@ function(add_cd_file)
         if(NOT _CD_NAME_ON_CD)
             set(_CD_NAME_ON_CD "$<TARGET_FILE_NAME:${_CD_TARGET}>")
         endif()
+    endif()
+
+    # Is it part of this image at all? (see sdk/cmake/image_config.cmake)
+    reactos_image_wants(_in_image "${_CD_GROUP}" "${_CD_TARGET}" "${_CD_NAME_ON_CD}" "${_CD_DESTINATION}" ${_CD_FILE})
+    if(NOT _in_image)
+        return()
     endif()
 
     # do we add it to all CDs?
@@ -940,6 +948,13 @@ function(create_registry_hives)
 
     # Get the list of inf files
     get_property(_inf_files GLOBAL PROPERTY REGISTRY_INF_LIST)
+
+    # The registry settings of the image configuration come last, so they
+    # override the stock values (see sdk/cmake/image_config.cmake)
+    reactos_image_registry_inf(_image_inf)
+    if(_image_inf)
+        list(APPEND _inf_files ${_image_inf})
+    endif()
 
     # Convert files to utf16le
     foreach(_file ${_inf_files})
