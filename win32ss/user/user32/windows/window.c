@@ -1667,6 +1667,36 @@ LockSetForegroundWindow(UINT uLockCode)
 
 /*
  * @implemented
+ *
+ * A window is arranged while it is snapped to the left or right half of
+ * the screen; minimized or maximized it is not.
+ */
+BOOL WINAPI
+IsWindowArranged(HWND hWnd)
+{
+    BOOL Ret = FALSE;
+    PWND Wnd = ValidateHwnd(hWnd);
+
+    if (Wnd != NULL)
+    {
+        _SEH2_TRY
+        {
+            Ret = (Wnd->ExStyle2 & (WS_EX2_VERTICALLYMAXIMIZEDLEFT | WS_EX2_VERTICALLYMAXIMIZEDRIGHT)) &&
+                  !(Wnd->style & (WS_MINIMIZE | WS_MAXIMIZE));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Ret = FALSE;
+        }
+        _SEH2_END;
+    }
+
+    return Ret;
+}
+
+
+/*
+ * @implemented
  */
 BOOL WINAPI
 AnimateWindow(HWND hwnd,
