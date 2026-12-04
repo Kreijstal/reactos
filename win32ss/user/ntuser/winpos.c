@@ -1656,7 +1656,10 @@ WinPosFixupFlags(WINDOWPOS *WinPos, PWND Wnd)
          if ((Wnd->ExStyle & WS_EX_TOPMOST) != 0)
             WinPos->hwndInsertAfter = HWND_TOPMOST;
 
-         if (IntGetWindow(WinPos->hwnd, GW_HWNDFIRST) == WinPos->hwnd)
+         /* HWND_TOP puts a window that is not topmost right below the
+          * topmost ones: nothing changes when only those precede it */
+         if (!Wnd->spwndPrev ||
+             (!(Wnd->ExStyle & WS_EX_TOPMOST) && (Wnd->spwndPrev->ExStyle & WS_EX_TOPMOST)))
          {
             WinPos->flags |= SWP_NOZORDER;
          }
