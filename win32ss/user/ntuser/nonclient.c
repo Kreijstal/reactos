@@ -1326,18 +1326,8 @@ LRESULT NC_HandleNCCalcSize( PWND Wnd, WPARAM wparam, RECTL *Rect, BOOL Suspende
 
    Wnd->state &= ~WNDS_HASCAPTION;
 
-   if (wparam)
-   {
-      if (Wnd->pcls->style & CS_VREDRAW)
-      {
-         Result |= WVR_VREDRAW;
-      }
-      if (Wnd->pcls->style & CS_HREDRAW)
-      {
-         Result |= WVR_HREDRAW;
-      }
-      Result |= WVR_VALIDRECTS;
-   }
+   /* Like Windows, DefWindowProc returns 0: the old client area is kept,
+    * aligned top-left. SetWindowPos itself applies CS_HREDRAW/CS_VREDRAW. */
 
    if (!(Wnd->style & WS_MINIMIZE))
    {
