@@ -19,7 +19,11 @@ C_ASSERT(sizeof(RTL_UNLOAD_EVENT_TRACE) == 84);
 C_ASSERT(sizeof(RTL_UNLOAD_EVENT_TRACE) * RTL_UNLOAD_EVENT_TRACE_NUMBER == 0x540);
 #endif
 #else
+#if (NTDDI_VERSION >= NTDDI_VISTA)
 C_ASSERT(sizeof(RTL_UNLOAD_EVENT_TRACE) == 104);
+#else
+C_ASSERT(sizeof(RTL_UNLOAD_EVENT_TRACE) == 96);
+#endif
 #endif
 
 static void Test_Dump()
