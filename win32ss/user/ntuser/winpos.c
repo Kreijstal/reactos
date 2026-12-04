@@ -2588,6 +2588,8 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
    WINDOWPLACEMENT wpl;
    LONG old_style;
    UINT SwpFlags = 0;
+   PTHREADINFO pti;
+   PWND pwndFocus;
 
    ASSERT_REFS_CO(Wnd);
 
@@ -2630,6 +2632,19 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                else
                {
                   Wnd->InternalPos.flags &= ~WPF_RESTORETOMAXIMIZED;
+               }
+
+               /* Like Windows, minimizing takes the focus away from the
+                * window and its children, whatever the command, after
+                * HCBT_MINMAX and before the window changes */
+               pti = PsGetCurrentThreadWin32Thread();
+               pwndFocus = pti->MessageQueue->spwndFocus;
+               if (pwndFocus && (pwndFocus == Wnd || IntIsChildWindow(Wnd, pwndFocus)))
+               {
+                  if ((Wnd->style & (WS_CHILD | WS_POPUP)) == WS_CHILD)
+                     co_UserSetFocus(Wnd->spwndParent);
+                  else
+                     co_UserSetFocus(NULL);
                }
 
                old_style = IntSetStyle( Wnd, WS_MINIMIZE, WS_MAXIMIZE );
@@ -2851,15 +2866,6 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
             if (!(style & WS_MINIMIZE))
             {
                IntShowOwnedPopups(Wnd, FALSE );
-               // Fix wine Win test_SetFocus todo #1 & #2,
-               if (Cmd == SW_SHOWMINIMIZED)
-               {
-                  //ERR("co_WinPosShowWindow Set focus 1\n");
-                  if ((style & (WS_CHILD | WS_POPUP)) == WS_CHILD)
-                     co_UserSetFocus(Wnd->spwndParent);
-                  else
-                     co_UserSetFocus(0);
-               }
 
                Swp |= co_WinPosMinMaximize(Wnd, Cmd, &NewPos);
 
