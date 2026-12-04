@@ -136,6 +136,14 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
             }
         }
 
+        /* Not a log: like Windows, open the log of the event source of that name */
+        if (pLogHandle->LogFile == NULL)
+        {
+            pEventSource = GetEventSourceByName(LogName->Buffer);
+            if (pEventSource)
+                pLogHandle->LogFile = pEventSource->LogFile;
+        }
+
         /* Use the application log if the desired log does not exist */
         if (pLogHandle->LogFile == NULL)
         {
