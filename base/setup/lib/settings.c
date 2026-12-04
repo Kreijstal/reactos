@@ -1297,6 +1297,25 @@ ProcessKeyboardLayoutRegistry(
         NewLayoutsList[uIndex].LayoutID = LayoutsList[uIndex].LayoutID;
     }
 
+    if (uOldPos == 0)
+    {
+        /*
+         * The keyboard layout is not one of the layouts of the language:
+         * insert it at the top of the list, for the language it is made for.
+         */
+        NewLayoutsList[0].LangID   = LOWORD(LayoutId);
+        NewLayoutsList[0].LayoutID = LayoutId;
+        for (uIndex = 0;
+             (LayoutsList[uIndex].LangID != 0) && (uIndex + 1 < ARRAYSIZE(NewLayoutsList) - 1);
+             ++uIndex)
+        {
+            NewLayoutsList[uIndex + 1] = LayoutsList[uIndex];
+        }
+        NewLayoutsList[uIndex + 1].LangID   = 0;
+        NewLayoutsList[uIndex + 1].LayoutID = 0;
+        return AddKbLayoutsToRegistry(NewLayoutsList);
+    }
+
     NewLayoutsList[uIndex].LangID    = 0;
     NewLayoutsList[uIndex].LayoutID  = 0;
     NewLayoutsList[uOldPos].LangID   = LayoutsList[0].LangID;
