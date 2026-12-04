@@ -2029,7 +2029,7 @@ ScmLoadService(PSERVICE Service,
         }
 
         /* Log a successful service start */
-        LoadStringW(GetModuleHandle(NULL), IDS_SERVICE_START, szLogBuffer, 80);
+        ScmLoadString(IDS_SERVICE_START, szLogBuffer, 80);
         lpLogStrings[0] = Service->lpDisplayName;
         lpLogStrings[1] = szLogBuffer;
 

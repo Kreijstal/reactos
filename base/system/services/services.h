@@ -289,6 +289,7 @@ ScmCreateDefaultServiceSD(
 /* services.c */
 
 VOID PrintString(LPCSTR fmt, ...);
+INT ScmLoadString(UINT uID, LPWSTR lpBuffer, INT cchBufferMax);
 DWORD SetSecurityServicesEvent(VOID);
 VOID ScmLogEvent(DWORD dwEventId,
                  WORD wType,
