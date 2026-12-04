@@ -499,13 +499,84 @@ BOOL WINAPI UserHandleGrantAccess(HANDLE handle, HANDLE job, BOOL grant)
 }
 #endif
 
+#ifndef DEVICE_NOTIFY_CALLBACK
+#define DEVICE_NOTIFY_CALLBACK 2
+#endif
+
+/* The recipient of a suspend/resume notification registration */
+typedef struct _SUSPEND_RESUME_REGISTRATION
+{
+    struct _SUSPEND_RESUME_REGISTRATION *Next;
+    DWORD Flags;
+    HANDLE Recipient;
+} SUSPEND_RESUME_REGISTRATION, *PSUSPEND_RESUME_REGISTRATION;
+
+typedef struct
+{
+    PVOID Callback;
+    PVOID Context;
+} SUSPEND_RESUME_SUBSCRIBE_PARAMETERS;
+
+static PSUSPEND_RESUME_REGISTRATION suspend_resume_registrations;
+static CRITICAL_SECTION suspend_resume_cs;
+static CRITICAL_SECTION_DEBUG suspend_resume_cs_debug =
+{
+    0, 0, &suspend_resume_cs,
+    { &suspend_resume_cs_debug.ProcessLocksList, &suspend_resume_cs_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": suspend_resume_cs") }
+};
+static CRITICAL_SECTION suspend_resume_cs = { &suspend_resume_cs_debug, -1, 0, 0, 0, 0 };
+
 /**********************************************************************
  * RegisterSuspendResumeNotification (USER32.@)
+ *
+ * Registers a window, or a DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS callback, for
+ * the PBT_APMSUSPEND / PBT_APMRESUMEAUTOMATIC notifications. Windows get
+ * them as WM_POWERBROADCAST; ReactOS does not send suspend and resume
+ * notifications yet, so registered recipients are not called.
  */
 HPOWERNOTIFY WINAPI RegisterSuspendResumeNotification(HANDLE recipient, DWORD flags)
 {
-    FIXME("%p, %#lx: stub.\n", recipient, flags);
-    return (HPOWERNOTIFY)0xdeadbeef;
+    PSUSPEND_RESUME_REGISTRATION registration;
+
+    switch (flags)
+    {
+        case DEVICE_NOTIFY_WINDOW_HANDLE:
+            if (!IsWindow(recipient))
+            {
+                SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+                return NULL;
+            }
+            break;
+
+        case DEVICE_NOTIFY_CALLBACK:
+            if (!recipient || !((SUSPEND_RESUME_SUBSCRIBE_PARAMETERS *)recipient)->Callback)
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return NULL;
+            }
+            break;
+
+        default:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+    }
+
+    registration = HeapAlloc(GetProcessHeap(), 0, sizeof(*registration));
+    if (!registration)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    registration->Flags = flags;
+    registration->Recipient = recipient;
+
+    EnterCriticalSection(&suspend_resume_cs);
+    registration->Next = suspend_resume_registrations;
+    suspend_resume_registrations = registration;
+    LeaveCriticalSection(&suspend_resume_cs);
+
+    return (HPOWERNOTIFY)registration;
 }
 
 /**********************************************************************
@@ -513,7 +584,27 @@ HPOWERNOTIFY WINAPI RegisterSuspendResumeNotification(HANDLE recipient, DWORD fl
  */
 BOOL WINAPI UnregisterSuspendResumeNotification(HPOWERNOTIFY handle)
 {
-    FIXME("%p: stub.\n", handle);
+    PSUSPEND_RESUME_REGISTRATION *link, registration = NULL;
+
+    EnterCriticalSection(&suspend_resume_cs);
+    for (link = &suspend_resume_registrations; *link; link = &(*link)->Next)
+    {
+        if (*link == (PSUSPEND_RESUME_REGISTRATION)handle)
+        {
+            registration = *link;
+            *link = registration->Next;
+            break;
+        }
+    }
+    LeaveCriticalSection(&suspend_resume_cs);
+
+    if (!registration)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    HeapFree(GetProcessHeap(), 0, registration);
     return TRUE;
 }
 
@@ -550,6 +641,19 @@ BOOL WINAPI GetPointerDevices(UINT32 *device_count, POINTER_DEVICE_INFO *devices
 
     *device_count = 0;
     return TRUE;
+}
+
+/**********************************************************************
+ * GetPointerDevice [USER32.@]
+ *
+ * GetPointerDevices reports no pointer devices, so no handle names one.
+ */
+BOOL WINAPI GetPointerDevice(HANDLE device, POINTER_DEVICE_INFO *info)
+{
+    TRACE("(%p %p)\n", device, info);
+
+    SetLastError(info ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER);
+    return FALSE;
 }
 
 /**********************************************************************
