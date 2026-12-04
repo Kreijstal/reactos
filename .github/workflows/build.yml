@@ -94,7 +94,7 @@ jobs:
       if: ${{ matrix.compiler == 'gcc' && matrix.arch == 'amd64' && matrix.config == 'Debug' && matrix.dllver == '0x502' }}
       run: |
         mv build/bootcd.iso build/bootcd-full.iso
-        echo 'cmake -B ${{github.workspace}}/build -DREACTOS_IMAGE_CONFIG=boot/bootdata/images/core.ini && cmake --build ${{github.workspace}}/build --target bootcd' | ${{github.workspace}}/RosBE-CI/RosBE.sh . 0 ${{matrix.arch}}
+        echo 'cmake -S ${{github.workspace}}/src -B ${{github.workspace}}/build -DREACTOS_IMAGE_CONFIG=boot/bootdata/images/core.ini && cmake --build ${{github.workspace}}/build --target bootcd' | ${{github.workspace}}/RosBE-CI/RosBE.sh . 0 ${{matrix.arch}}
         mv build/bootcd.iso build/bootcd-core.iso
         mv build/bootcd-full.iso build/bootcd.iso
         ls -l build/bootcd.iso build/bootcd-core.iso
