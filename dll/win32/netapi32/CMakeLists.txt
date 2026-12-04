@@ -15,6 +15,7 @@ add_rpc_files(client
 add_definitions(-DWIN32_LEAN_AND_MEAN=)
 
 list(APPEND SOURCE
+    aadjoin.c
     apibuf.c
     browser.c
     dfs.c
