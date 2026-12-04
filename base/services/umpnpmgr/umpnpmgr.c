@@ -293,7 +293,12 @@ InitializePnPManager(VOID)
     /* We need this privilege for using CreateProcessAsUserW */
     RtlAdjustPrivilege(SE_ASSIGNPRIMARYTOKEN_PRIVILEGE, TRUE, FALSE, &OldValue);
 
-    hInstallEvent = CreateEventW(NULL, TRUE, SetupIsActive()/*FALSE*/, NULL);
+    /* The installations wait for the first logon, which brings the wizard
+     * its desktop.  Without the Windows GUI subsystem nobody logs on to a
+     * desktop and every installation is server-side: do not wait. */
+    hInstallEvent = CreateEventW(NULL, TRUE,
+                                 SetupIsActive() || !IsWindowsGuiSubsystemPresent(),
+                                 NULL);
     if (hInstallEvent == NULL)
     {
         dwError = GetLastError();
