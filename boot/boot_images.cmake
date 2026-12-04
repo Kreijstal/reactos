@@ -229,6 +229,16 @@ add_custom_target(kmtestcd
     DEPENDS ${ISOHYBRID_DEPENDS} native-mkisofs bootcd
     VERBATIM)
 
+# FreeLoader loads its second stage (rosload.exe, BIOS builds only) from its
+# own directory, so the FAT disk images carry it next to freeldr.sys
+if(FREELDR_HAS_BIOS_BOOT)
+    set(_fat_image_rosload -D ROSLOAD_EXE=$<TARGET_FILE:rosload>)
+    set(_fat_image_rosload_target rosload)
+else()
+    set(_fat_image_rosload)
+    set(_fat_image_rosload_target)
+endif()
+
 ## KmtestIMG -- writable FAT disk image variant of KmtestCD.
 set(KMTEST_IMAGE_SIZE_MB 1536 CACHE STRING "Kmtest disk image size in MB")
 math(EXPR _kmtestimg_partition_sectors "${KMTEST_IMAGE_SIZE_MB} * 2048")
@@ -247,11 +257,11 @@ add_custom_target(kmtestimg_partition
         -D BOOTSECTOR=${_fat32_file}
         -D FILELIST=${CMAKE_CURRENT_BINARY_DIR}/kmtestcd.$<CONFIG>.lst
         -D FREELDR_SYS=${_freeldr_file}
-        -D ROSLOAD_EXE=$<TARGET_FILE:rosload>
+        ${_fat_image_rosload}
         -D FREELDR_INI=${_kmtestimg_ini}
         -D "EXTRADIRS=Documents and Settings"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/create_fat_image.cmake
-    DEPENDS native-fatten fat32 freeldr rosload kmtestcd
+    DEPENDS native-fatten fat32 freeldr ${_fat_image_rosload_target} kmtestcd
     VERBATIM)
 
 add_custom_target(kmtestimg
@@ -282,11 +292,11 @@ add_custom_target(liveimg_partition
         -D BOOTSECTOR=${_fat32_file}
         -D FILELIST=${CMAKE_CURRENT_BINARY_DIR}/livecd.$<CONFIG>.lst
         -D FREELDR_SYS=${_freeldr_file}
-        -D ROSLOAD_EXE=$<TARGET_FILE:rosload>
+        ${_fat_image_rosload}
         -D FREELDR_INI=${_liveimg_ini}
         -D "EXTRADIRS=Documents and Settings"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/create_fat_image.cmake
-    DEPENDS native-fatten fat32 freeldr rosload livecd
+    DEPENDS native-fatten fat32 freeldr ${_fat_image_rosload_target} livecd
     VERBATIM)
 
 add_custom_target(liveimg
