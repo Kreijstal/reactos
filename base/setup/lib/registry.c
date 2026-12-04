@@ -230,16 +230,12 @@ do_reg_operation(HANDLE KeyHandle,
 
   if (Flags & FLG_ADDREG_DELVAL)  /* deletion */
     {
-#if 0
-      if (ValueName)
-        {
-          RegDeleteValueW( KeyHandle, ValueName );
-        }
+      /* Like SetupInstallFromInfSection: delete the value, or the key
+       * itself when no value is named; one that is not there is no error. */
+      if (ValueName && ValueName->Length)
+        NtDeleteValueKey(KeyHandle, ValueName);
       else
-        {
-          RegDeleteKeyW( KeyHandle, NULL );
-        }
-#endif
+        NtDeleteKey(KeyHandle);
       return TRUE;
     }
 
@@ -456,7 +452,7 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
                                    RootKeyHandle,
                                    NULL);
 
-        if (Delete || (Flags & FLG_ADDREG_OVERWRITEONLY))
+        if (Delete || (Flags & (FLG_ADDREG_OVERWRITEONLY | FLG_ADDREG_DELVAL)))
         {
             Status = NtOpenKey(&KeyHandle,
                                KEY_ALL_ACCESS,
