@@ -39,6 +39,51 @@ PFromRva(RVA rva)
 }
 
 
+/*
+ * Loads a delay-loaded DLL like the loader loads the static imports: a DLL
+ * with an ISOLATIONAWARE_MANIFEST_RESOURCE_ID manifest gets its imports
+ * (comctl32 version 6, for instance) from its own activation context and
+ * not from the one that happens to be active in the calling thread.
+ */
+static
+HMODULE
+LoadDelayedLibrary(LPCSTR szDll)
+{
+    ACTCTXW ActCtx = { sizeof(ActCtx) };
+    HANDLE hActCtx;
+    ULONG_PTR Cookie;
+    HMODULE hModule;
+    DWORD dwError;
+
+    if (FindResourceW((HMODULE)&__ImageBase,
+                      (LPCWSTR)(ULONG_PTR)2 /* ISOLATIONAWARE_MANIFEST_RESOURCE_ID */,
+                      (LPCWSTR)(ULONG_PTR)24 /* RT_MANIFEST */) == NULL)
+    {
+        return LoadLibraryA(szDll);
+    }
+
+    ActCtx.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
+    ActCtx.hModule = (HMODULE)&__ImageBase;
+    ActCtx.lpResourceName = (LPCWSTR)(ULONG_PTR)2;
+    hActCtx = CreateActCtxW(&ActCtx);
+    if (hActCtx == INVALID_HANDLE_VALUE)
+        return LoadLibraryA(szDll);
+
+    if (!ActivateActCtx(hActCtx, &Cookie))
+    {
+        ReleaseActCtx(hActCtx);
+        return LoadLibraryA(szDll);
+    }
+
+    hModule = LoadLibraryA(szDll);
+    dwError = GetLastError();
+    DeactivateActCtx(0, Cookie);
+    ReleaseActCtx(hActCtx);
+    SetLastError(dwError);
+
+    return hModule;
+}
+
 /**** load helper ****/
 
 FARPROC WINAPI
@@ -92,7 +137,7 @@ __delayLoadHelper2(PCImgDelayDescr pidd, PImgThunkData pIATEntry)
             dli.hmodCur = (HMODULE)__pfnDliNotifyHook2(dliNotePreLoadLibrary, &dli);
         if (dli.hmodCur == NULL)
         {
-            dli.hmodCur = LoadLibraryA(dli.szDll);
+            dli.hmodCur = LoadDelayedLibrary(dli.szDll);
             if (dli.hmodCur == NULL)
             {
                 dli.dwLastError = GetLastError();
