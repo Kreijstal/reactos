@@ -13,11 +13,14 @@
 #include "winlogon.h"
 
 #include <ndk/cmfuncs.h>
+#include <ndk/obfuncs.h>
+#include <subsys/win/wingui.h>
 
 /* GLOBALS ******************************************************************/
 
 HINSTANCE hAppInstance;
 PWLSESSION WLSession = NULL;
+BOOLEAN WlHeadless = FALSE;
 
 /* FUNCTIONS *****************************************************************/
 
@@ -428,6 +431,64 @@ GinaLoadFailedWindowProc(
 }
 
 
+/*
+ * Winlogon without the Windows GUI: the system has no win32k and CSRSS has
+ * no USER server (an image like Nano Server), so there is no window station
+ * to create and nobody can log on interactively.  Do what Wininit does for
+ * session 0 on such a system: start the Service Control Manager and the
+ * Local Security Authority, accept the boot, then stay around for the
+ * InitiateSystemShutdown requests of the winreg interface.
+ * Nothing here may call user32.dll: it is delay-loaded, and loading it
+ * without win32k fails.
+ */
+static
+int
+HeadlessWinlogonMain(VOID)
+{
+    ULONG HardErrorResponse;
+
+    TRACE("WL: No Windows GUI subsystem, running headless\n");
+    WlHeadless = TRUE;
+
+    if (!StartRpcServer())
+    {
+        ERR("WL: Could not start the RPC server\n");
+        NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
+        ExitProcess(1);
+    }
+
+    if (!StartServicesManager())
+    {
+        ERR("WL: Could not start services.exe\n");
+        NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
+        ExitProcess(1);
+    }
+
+    if (!StartLsass())
+    {
+        ERR("WL: Failed to start lsass.exe service (error %lu)\n", GetLastError());
+        NtRaiseHardError(STATUS_SYSTEM_PROCESS_TERMINATED, 0, 0, NULL, OptionOk, &HardErrorResponse);
+        ExitProcess(1);
+    }
+
+    /* Wait for the LSA server */
+    WaitForLsass();
+
+    if (GetSetupType() != 0)
+        ERR("WL: Setup is pending, but the setup programs need the Windows GUI\n");
+
+    /* Tell kernel that CurrentControlSet is good (needed
+     * to support Last good known configuration boot) */
+    NtInitializeRegistry(CM_BOOT_FLAG_ACCEPTED | 1);
+
+    DbgPrint("WINLOGON: Headless system started (no Windows GUI subsystem)\n");
+
+    /* The RPC server threads do the rest */
+    SleepEx(INFINITE, FALSE);
+    return 0;
+}
+
+
 int
 WINAPI
 WinMain(
@@ -459,6 +520,9 @@ WinMain(
 
     /* Update the cached TCP/IP Information in the registry */
     UpdateTcpIpInformation();
+
+    if (!IsWindowsGuiSubsystemPresent())
+        return HeadlessWinlogonMain();
 
     if (!RegisterLogonProcess(GetCurrentProcessId(), TRUE))
     {

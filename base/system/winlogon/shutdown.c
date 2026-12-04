@@ -12,6 +12,8 @@
 
 #include "winlogon.h"
 
+#include <ndk/setypes.h>
+
 #include <rpc.h>
 #include <winreg_s.h>
 
@@ -54,6 +56,24 @@ DoSystemShutdown(
     /* If shutdown has been cancelled, bail out now */
     if (!pShutdownParams->bShuttingDown)
         return TRUE;
+
+    if (WlHeadless)
+    {
+        BOOLEAN Old;
+        NTSTATUS Status;
+
+        /* No USER server to end the processes: shut NT down directly */
+        ERR("Shutting down NT...\n");
+        RtlAdjustPrivilege(SE_SHUTDOWN_PRIVILEGE, TRUE, FALSE, &Old);
+        Status = NtShutdownSystem(pShutdownParams->bRebootAfterShutdown ?
+                                  ShutdownReboot : ShutdownPowerOff);
+        RtlAdjustPrivilege(SE_SHUTDOWN_PRIVILEGE, Old, FALSE, &Old);
+
+        /* NtShutdownSystem only returns if it failed */
+        pShutdownParams->bShuttingDown = FALSE;
+        SetLastError(RtlNtStatusToDosError(Status));
+        return FALSE;
+    }
 
     Success = ExitWindowsEx((pShutdownParams->bRebootAfterShutdown ? EWX_REBOOT : EWX_SHUTDOWN) |
                             (pShutdownParams->bForceAppsClosed ? EWX_FORCE : 0),
@@ -241,6 +261,15 @@ InitiateSystemShutdownThread(
     /* Default to initial dialog position */
     pShutdownParams->wpPos.length = 0;
 
+    if (WlHeadless)
+    {
+        /* No desktop to show the countdown on: wait it out, unless aborted */
+        ULONG i;
+        for (i = 0; i < pShutdownParams->dwTimeout && pShutdownParams->bShuttingDown; i++)
+            Sleep(1000);
+        goto Shutdown;
+    }
+
     /* Continuously display the shutdown dialog on the current input desktop */
     while (TRUE)
     {
@@ -301,6 +330,7 @@ InitiateSystemShutdownThread(
 
     /* Reset dialog information */
     pShutdownParams->hShutdownDesk = NULL;
+Shutdown:
     ZeroMemory(&pShutdownParams->DesktopName, sizeof(pShutdownParams->DesktopName));
     ZeroMemory(&pShutdownParams->wpPos, sizeof(pShutdownParams->wpPos));
 
