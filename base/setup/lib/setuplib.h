@@ -156,6 +156,12 @@ typedef struct _USETUP_DATA
 
     ULONG RequiredPartitionDiskSpace;
     WCHAR InstallationDirectory[MAX_PATH];
+
+/* Answer file (unattend.xml) *****/
+    struct _UNATTEND_WINPE_SETTINGS* UnattendXml; ///< windowsPE settings, or NULL
+    WCHAR UnattendXmlPath[MAX_PATH];              ///< NT path of the answer file
+    BOOLEAN UnattendXmlDiskConfigApplied;
+    WCHAR UnattendKeyboardLayout[9];              ///< KLID from InputLocale, or empty
 } USETUP_DATA, *PUSETUP_DATA;
 
 
@@ -175,6 +181,49 @@ VOID
 NTAPI
 InstallSetupInfFile(
     IN OUT PUSETUP_DATA pSetupData);
+
+/* Answer file (unattend.xml) support, see unattsetup.c */
+BOOLEAN
+CheckXmlUnattendedSetup(
+    _Inout_ PUSETUP_DATA pSetupData);
+
+VOID
+UnattendXmlCacheAnswerFile(
+    _In_ PUSETUP_DATA pSetupData);
+
+VOID
+UnattendXmlWriteWinntInf(
+    _In_ PUSETUP_DATA pSetupData,
+    _In_ PINICACHE IniCache);
+
+VOID
+UnattendXmlFreeSettings(
+    _Inout_ PUSETUP_DATA pSetupData);
+
+PPARTENTRY
+NTAPI
+UnattendGetPartitionByID(
+    _In_ PDISKENTRY DiskEntry,
+    _In_ ULONG PartitionID);
+
+ULONG
+NTAPI
+UnattendGetPartitionID(
+    _In_ PPARTENTRY PartEntry);
+
+PPARTENTRY
+NTAPI
+UnattendXmlSelectInstallPartition(
+    _In_ PPARTLIST List,
+    _Inout_ PUSETUP_DATA pSetupData);
+
+BOOLEAN
+NTAPI
+UnattendXmlGetVolumeFormat(
+    _In_ PUSETUP_DATA pSetupData,
+    _In_ PPARTENTRY PartEntry,
+    _Out_ PCWSTR* FileSystem,
+    _Out_ PCWSTR* Label);
 
 NTSTATUS
 GetSourcePaths(
