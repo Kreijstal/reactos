@@ -653,7 +653,7 @@ NtUserCallHwndLock(
     switch (Routine)
     {
         case HWNDLOCK_ROUTINE_ARRANGEICONICWINDOWS:
-            co_WinPosArrangeIconicWindows(Window);
+            Ret = co_WinPosArrangeIconicWindows(Window);
             break;
 
         case HWNDLOCK_ROUTINE_DRAWMENUBAR:
