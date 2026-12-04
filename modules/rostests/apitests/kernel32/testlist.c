@@ -19,6 +19,7 @@ extern void func_EnumSystemCodePages(void);
 extern void func_ExceptionFpuState(void);
 extern void func_FindActCtxSectionStringW(void);
 extern void func_DeleteWhileEnum(void);
+extern void func_FileNameInfo(void);
 extern void func_FindFiles(void);
 extern void func_FLS(void);
 extern void func_FormatMessage(void);
@@ -92,6 +93,7 @@ const struct test winetest_testlist[] =
     { "ExceptionFpuState",           func_ExceptionFpuState },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },
     { "DeleteWhileEnum",             func_DeleteWhileEnum },
+    { "FileNameInfo",                func_FileNameInfo },
     { "FindFiles",                   func_FindFiles },
     { "FLS",                         func_FLS },
     { "FormatMessage",               func_FormatMessage },

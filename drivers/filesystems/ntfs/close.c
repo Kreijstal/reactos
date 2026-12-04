@@ -105,6 +105,11 @@ NtfsCloseFile(PDEVICE_EXTENSION DeviceExt,
         ExFreePoolWithTag(Ccb->ResumeName, TAG_NTFS);
     }
 
+    if (Ccb->OpenedName)
+    {
+        ExFreePoolWithTag(Ccb->OpenedName, TAG_NTFS);
+    }
+
     ExFreePool(Ccb);
 
     return STATUS_SUCCESS;

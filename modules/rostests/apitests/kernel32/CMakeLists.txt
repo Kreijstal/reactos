@@ -20,6 +20,7 @@ list(APPEND SOURCE
     ExceptionFpuState.c
     FindActCtxSectionStringW.c
     DeleteWhileEnum.c
+    FileNameInfo.c
     FindFiles.c
     FLS.c
     FormatMessage.c
