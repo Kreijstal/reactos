@@ -600,6 +600,19 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
                               &Fcb->PagingIoResource : &Fcb->MainResource;
         IO_STATUS_BLOCK IoStatus;
 
+        /* Mm reads the paging file to resolve faults, the pager's own among
+         * them, and only Mm does I/O to it. Like Windows, take no file
+         * resource for it: a paging-file write holding one while it waits for
+         * memory would keep every page-in waiting on it, and the pager with
+         * them. */
+        if ((Irp->Flags & IRP_PAGING_IO) && (Fcb->Flags & FCB_IS_PAGING_FILE))
+        {
+            Status = NtfsReadFile(DeviceExt, FileObject, Buffer, ReadLength,
+                                  ReadOffset.QuadPart, Irp->Flags, Irp, &ReturnedReadLength);
+            Irp->IoStatus.Information = NT_SUCCESS(Status) ? ReturnedReadLength : 0;
+            return Status;
+        }
+
         /* Like Windows, reading nothing succeeds, even at or past the end
          * of the file, and has no buffer to lock */
         if (ReadLength == 0)
@@ -890,8 +903,10 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
 
     /* Everything that changes the file record holds the paging resource
      * exclusive. Only the modified page writer may hold it shared, for a
-     * write that doesn't (see NtfsAcquireForModWrite). */
+     * write that doesn't (see NtfsAcquireForModWrite), and Mm holds none
+     * for the paging file, whose allocation it fixes (see NtfsWrite). */
     ASSERT(ExIsResourceAcquiredExclusiveLite(&Fcb->PagingIoResource) ||
+           ((IrpFlags & IRP_PAGING_IO) && (Fcb->Flags & FCB_IS_PAGING_FILE)) ||
            ((IrpFlags & IRP_PAGING_IO) &&
             DataContext->pRecord->IsNonResident &&
             !(DataContext->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE)) &&
@@ -1327,6 +1342,20 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
     else
     {
         Resource = &Fcb->MainResource;
+    }
+
+    /* Mm writes the paging file from the pager and the modified page writer,
+     * within its allocation. Like Windows, take no file resource: see
+     * NtfsRead(). */
+    if ((Irp->Flags & IRP_PAGING_IO) && (Fcb->Flags & FCB_IS_PAGING_FILE))
+    {
+        Buffer = NtfsGetUserBuffer(Irp, TRUE);
+        Status = NtfsWriteFile(DeviceExt, FileObject, Buffer, Length,
+                               ByteOffset.QuadPart, Irp->Flags,
+                               BooleanFlagOn(IrpContext->Stack->Flags, SL_CASE_SENSITIVE),
+                               Irp, &ReturnedWriteLength);
+        Irp->IoStatus.Information = NT_SUCCESS(Status) ? ReturnedWriteLength : 0;
+        return Status;
     }
 
     /* A paging write issued by the modified page writer, the lazy writer or
