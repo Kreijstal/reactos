@@ -358,6 +358,11 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     # Generic macros
     include(sdk/cmake/CMakeMacros.cmake)
 
+    # Image composition: which component groups go onto the media
+    # (REACTOS_IMAGE_CONFIG, boot/bootdata/images/*.ini)
+    include(sdk/cmake/image_config.cmake)
+    reactos_load_image_config()
+
     # IDL macros for widl/midl
     # We're using widl now for both MSVC and GCC builds
     include(sdk/cmake/widl-support.cmake)
@@ -591,6 +596,9 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         enable_testing()
         add_subdirectory(sdk/tools/rostest)
     endif()
+
+    # Write the per-image INF copies, now that every file of the image is known
+    reactos_image_finalize()
 
     # Create the registry hives
     create_registry_hives()
