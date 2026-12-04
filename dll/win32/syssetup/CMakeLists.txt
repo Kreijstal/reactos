@@ -3,6 +3,7 @@ spec2def(syssetup.dll syssetup.spec)
 
 list(APPEND SOURCE
     addons.c
+    answerfile.c
     classinst.c
     dllmain.c
     install.c
@@ -21,6 +22,6 @@ add_library(syssetup MODULE
 add_pch(syssetup precomp.h SOURCE)
 
 set_module_type(syssetup win32dll UNICODE)
-target_link_libraries(syssetup uuid wine tzlib ${PSEH_LIB})
-add_importlibs(syssetup advapi32 gdi32 user32 samlib userenv comctl32 setupapi rpcrt4 ole32 shell32 shlwapi fmifs msvcrt kernel32 ntdll)
+target_link_libraries(syssetup uuid wine tzlib unattxml ${PSEH_LIB})
+add_importlibs(syssetup advapi32 gdi32 user32 samlib userenv comctl32 setupapi rpcrt4 ole32 shell32 shlwapi fmifs netapi32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET syssetup DESTINATION reactos/system32 FOR all)

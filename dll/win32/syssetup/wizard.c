@@ -3124,6 +3124,60 @@ ApplyDisplaySettingsToInactiveAdapters(
     SetupDiDestroyDeviceInfoList(hDevInfo);
 }
 
+/*
+ * Apply the display settings of an answer file. A zero value keeps the
+ * current setting.
+ */
+VOID
+ApplyUnattendDisplaySettings(
+    _In_ DWORD BitsPerPel,
+    _In_ DWORD XResolution,
+    _In_ DWORD YResolution,
+    _In_ DWORD VRefresh)
+{
+    DEVMODEW dm = { { 0 } };
+    DEVMODEW dmUnattend = { { 0 } };
+
+    dm.dmSize = sizeof(dm);
+    dmUnattend.dmSize = sizeof(dmUnattend);
+    if (!EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm))
+        return;
+
+    if (BitsPerPel)
+    {
+        dmUnattend.dmFields |= DM_BITSPERPEL;
+        dmUnattend.dmBitsPerPel = BitsPerPel;
+    }
+    if (XResolution)
+    {
+        dmUnattend.dmFields |= DM_PELSWIDTH;
+        dmUnattend.dmPelsWidth = XResolution;
+    }
+    if (YResolution)
+    {
+        dmUnattend.dmFields |= DM_PELSHEIGHT;
+        dmUnattend.dmPelsHeight = YResolution;
+    }
+    if (VRefresh)
+    {
+        dmUnattend.dmFields |= DM_DISPLAYFREQUENCY;
+        dmUnattend.dmDisplayFrequency = VRefresh;
+    }
+
+    dm.dmFields |= dmUnattend.dmFields;
+    if (dmUnattend.dmFields & DM_BITSPERPEL)
+        dm.dmBitsPerPel = dmUnattend.dmBitsPerPel;
+    if (dmUnattend.dmFields & DM_PELSWIDTH)
+        dm.dmPelsWidth = dmUnattend.dmPelsWidth;
+    if (dmUnattend.dmFields & DM_PELSHEIGHT)
+        dm.dmPelsHeight = dmUnattend.dmPelsHeight;
+    if (dmUnattend.dmFields & DM_DISPLAYFREQUENCY)
+        dm.dmDisplayFrequency = dmUnattend.dmDisplayFrequency;
+
+    ChangeDisplaySettingsW(&dm, CDS_UPDATEREGISTRY);
+    ApplyDisplaySettingsToInactiveAdapters(&dmUnattend);
+}
+
 VOID
 ProcessUnattendSection(
     IN OUT PSETUPDATA pSetupData)
@@ -3246,75 +3300,47 @@ ProcessUnattendSection(
                             NULL,
                             &InfContext))
     {
-        DEVMODEW dm = { { 0 } };
-        DEVMODEW dmUnattend = { { 0 } };
-        dm.dmSize = sizeof(dm);
-        dmUnattend.dmSize = sizeof(dmUnattend);
-        if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm))
+        DWORD BitsPerPel = 0, XResolution = 0, YResolution = 0, VRefresh = 0;
+
+        do
         {
-            do
+            int iValue;
+            if (!SetupGetStringFieldW(&InfContext,
+                                      0,
+                                      szName,
+                                      ARRAYSIZE(szName),
+                                      &LineLength))
             {
-                int iValue;
-                if (!SetupGetStringFieldW(&InfContext,
-                                          0,
-                                          szName,
-                                          ARRAYSIZE(szName),
-                                          &LineLength))
-                {
-                    DPRINT1("Error: SetupGetStringField failed with %d\n", GetLastError());
-                    return;
-                }
+                DPRINT1("Error: SetupGetStringField failed with %d\n", GetLastError());
+                return;
+            }
 
-                if (!SetupGetStringFieldW(&InfContext,
-                                          1,
-                                          szValue,
-                                          ARRAYSIZE(szValue),
-                                          &LineLength))
-                {
-                    DPRINT1("Error: SetupGetStringField failed with %d\n", GetLastError());
-                    return;
-                }
-                iValue = _wtoi(szValue);
-                DPRINT1("Name %S Value %i\n", szName, iValue);
+            if (!SetupGetStringFieldW(&InfContext,
+                                      1,
+                                      szValue,
+                                      ARRAYSIZE(szValue),
+                                      &LineLength))
+            {
+                DPRINT1("Error: SetupGetStringField failed with %d\n", GetLastError());
+                return;
+            }
+            iValue = _wtoi(szValue);
+            DPRINT1("Name %S Value %i\n", szName, iValue);
 
-                if (!iValue)
-                    continue;
+            if (!iValue)
+                continue;
 
-                if (!_wcsicmp(szName, L"BitsPerPel"))
-                {
-                    dmUnattend.dmFields |= DM_BITSPERPEL;
-                    dmUnattend.dmBitsPerPel = iValue;
-                }
-                else if (!_wcsicmp(szName, L"XResolution"))
-                {
-                    dmUnattend.dmFields |= DM_PELSWIDTH;
-                    dmUnattend.dmPelsWidth = iValue;
-                }
-                else if (!_wcsicmp(szName, L"YResolution"))
-                {
-                    dmUnattend.dmFields |= DM_PELSHEIGHT;
-                    dmUnattend.dmPelsHeight = iValue;
-                }
-                else if (!_wcsicmp(szName, L"VRefresh"))
-                {
-                    dmUnattend.dmFields |= DM_DISPLAYFREQUENCY;
-                    dmUnattend.dmDisplayFrequency = iValue;
-                }
-            } while (SetupFindNextLine(&InfContext, &InfContext));
+            if (!_wcsicmp(szName, L"BitsPerPel"))
+                BitsPerPel = iValue;
+            else if (!_wcsicmp(szName, L"XResolution"))
+                XResolution = iValue;
+            else if (!_wcsicmp(szName, L"YResolution"))
+                YResolution = iValue;
+            else if (!_wcsicmp(szName, L"VRefresh"))
+                VRefresh = iValue;
+        } while (SetupFindNextLine(&InfContext, &InfContext));
 
-            dm.dmFields |= dmUnattend.dmFields;
-            if (dmUnattend.dmFields & DM_BITSPERPEL)
-                dm.dmBitsPerPel = dmUnattend.dmBitsPerPel;
-            if (dmUnattend.dmFields & DM_PELSWIDTH)
-                dm.dmPelsWidth = dmUnattend.dmPelsWidth;
-            if (dmUnattend.dmFields & DM_PELSHEIGHT)
-                dm.dmPelsHeight = dmUnattend.dmPelsHeight;
-            if (dmUnattend.dmFields & DM_DISPLAYFREQUENCY)
-                dm.dmDisplayFrequency = dmUnattend.dmDisplayFrequency;
-
-            ChangeDisplaySettingsW(&dm, CDS_UPDATEREGISTRY);
-            ApplyDisplaySettingsToInactiveAdapters(&dmUnattend);
-        }
+        ApplyUnattendDisplaySettings(BitsPerPel, XResolution, YResolution, VRefresh);
     }
 
     if (SetupFindFirstLineW(pSetupData->hSetupInf,
@@ -3663,6 +3689,11 @@ ProcessSetupInf(
 
     /* Process the unattended section of the setup file */
     ProcessUnattendSection(pSetupData);
+
+    /* Without an unattended setup from unattend.inf, look for a Windows
+     * answer file (unattend.xml) with specialize or oobeSystem settings */
+    if (!pSetupData->UnattendSetup)
+        ProcessUnattendXml(pSetupData);
 }
 
 typedef DWORD(WINAPI *PFNREQUESTWIZARDPAGES)(PDWORD, HPROPSHEETPAGE *, PSETUPDATA);
