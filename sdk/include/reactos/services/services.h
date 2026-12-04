@@ -25,6 +25,15 @@
  */
 #define SCM_START_EVENT L"SvcctrlStartEvent_A3752DX"
 
+/*
+ * Without the Windows GUI subsystem there is no USER server to send the
+ * services process its CTRL_SHUTDOWN_EVENT: Winlogon signals the shutdown
+ * event instead, and the SCM signals the shutdown done event once it has
+ * sent the services SERVICE_CONTROL_SHUTDOWN.
+ */
+#define SCM_SHUTDOWN_EVENT      L"SvcctrlShutdownEvent"
+#define SCM_SHUTDOWN_DONE_EVENT L"SvcctrlShutdownDoneEvent"
+
 typedef struct _SCM_CONTROL_PACKET
 {
     DWORD dwSize;
