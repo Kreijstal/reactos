@@ -248,10 +248,11 @@ EtwEventWriteString(
 {
     UNREFERENCED_PARAMETER(Level);
     UNREFERENCED_PARAMETER(Keyword);
-    UNREFERENCED_PARAMETER(String);
-
     if (!EtwpIsValidRegistration(RegHandle))
         return ERROR_INVALID_HANDLE;
+
+    if (!String)
+        return ERROR_INVALID_PARAMETER;
 
     /* The provider is not enabled by any session: nothing to log */
     return ERROR_SUCCESS;
