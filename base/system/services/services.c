@@ -13,6 +13,7 @@
 #include "services.h"
 
 #include <wincon.h>
+#include <subsys/win/wingui.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -34,6 +35,51 @@ static HANDLE hScmSecurityServicesEvent = NULL;
 
 
 /* FUNCTIONS *****************************************************************/
+
+/*
+ * LoadStringW for the resources of services.exe, without user32.dll.
+ * Returns the number of characters copied, excluding the terminator.
+ */
+INT
+ScmLoadString(
+    _In_ UINT uID,
+    _Out_writes_(cchBufferMax) LPWSTR lpBuffer,
+    _In_ INT cchBufferMax)
+{
+    HRSRC hResource;
+    HGLOBAL hData;
+    PCWSTR pString;
+    UINT i;
+    INT cchString;
+
+    if (lpBuffer == NULL || cchBufferMax <= 0)
+        return 0;
+
+    lpBuffer[0] = UNICODE_NULL;
+
+    /* String tables are blocks of 16 strings, each one prefixed by its length */
+    hResource = FindResourceW(GetModuleHandleW(NULL),
+                              MAKEINTRESOURCEW((LOWORD(uID) >> 4) + 1),
+                              (LPCWSTR)RT_STRING);
+    if (hResource == NULL)
+        return 0;
+
+    hData = LoadResource(GetModuleHandleW(NULL), hResource);
+    if (hData == NULL)
+        return 0;
+
+    pString = LockResource(hData);
+    if (pString == NULL)
+        return 0;
+
+    for (i = 0; i < (uID & 0x0F); i++)
+        pString += *pString + 1;
+
+    cchString = min(*pString, cchBufferMax - 1);
+    RtlCopyMemory(lpBuffer, pString + 1, cchString * sizeof(WCHAR));
+    lpBuffer[cchString] = UNICODE_NULL;
+    return cchString;
+}
 
 VOID
 PrintString(LPCSTR fmt, ...)
@@ -327,7 +373,8 @@ wWinMain(HINSTANCE hInstance,
     ScmGetBootAndSystemDriverState();
 
     /* Register the Service Control Manager process with the ReactOS Subsystem */
-    if (!RegisterServicesProcess(GetCurrentProcessId()))
+    if (IsWindowsGuiSubsystemPresent() &&
+        !RegisterServicesProcess(GetCurrentProcessId()))
     {
         DPRINT1("SERVICES: Could not register SCM process\n");
         goto done;
