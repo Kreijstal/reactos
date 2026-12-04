@@ -2647,6 +2647,13 @@ MmInitSectionImplementation(VOID)
     ObjectTypeInitializer.CloseProcedure = MmpCloseSection;
     ObjectTypeInitializer.ValidAccessMask = SECTION_ALL_ACCESS;
     ObjectTypeInitializer.InvalidAttributes = OBJ_OPENLINK;
+    /*
+     * Unnamed sections keep their security descriptor too, as on Windows:
+     * duplicating a handle with more access than it has is checked against
+     * it. Software shares read-only memory by creating the section with an
+     * empty DACL and handing out a read-only handle (Chromium does).
+     */
+    ObjectTypeInitializer.SecurityRequired = TRUE;
     ObCreateObjectType(&Name, &ObjectTypeInitializer, NULL, &MmSectionObjectType);
 
     MmCreatePhysicalMemorySection();
