@@ -6,6 +6,8 @@
 #include <apitest.h>
 #include <winreg.h>
 
+#if (DLL_EXPORT_VERSION >= 0x600)
+
 static DWORD WINAPI RecoveryCallback(PVOID Parameter)
 {
     return 0;
@@ -152,6 +154,9 @@ static void test_timezone_for_year(void)
     ok_long(GetLastError(), ERROR_FILE_NOT_FOUND);
 }
 
+#endif /* DLL_EXPORT_VERSION >= 0x600 */
+
+#if (DLL_EXPORT_VERSION >= 0x602)
 /* Mitigation policies a process sets on itself: on, never off again */
 static void test_mitigation_policies(void)
 {
@@ -187,10 +192,19 @@ static void test_mitigation_policies(void)
     ok(GetProcessMitigationPolicy(GetCurrentProcess(), ProcessMitigationOptionsMask, Mask, sizeof(Mask[0])),
        "Options mask failed: %lu\n", GetLastError());
 }
+#endif /* DLL_EXPORT_VERSION >= 0x602 */
 
 START_TEST(restart)
 {
+#if (DLL_EXPORT_VERSION >= 0x600)
     test_restart();
     test_timezone_for_year();
+#else
+    skip("Restart, recovery and yearly time zone APIs require NT 6.0 or later\n");
+#endif
+#if (DLL_EXPORT_VERSION >= 0x602)
     test_mitigation_policies();
+#else
+    skip("Mitigation policies require NT 6.2 or later\n");
+#endif
 }
