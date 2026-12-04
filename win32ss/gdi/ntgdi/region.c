@@ -3185,7 +3185,7 @@ REGION_PtsToRegion(
  *
  */
 static
-VOID
+BOOL
 FASTCALL
 REGION_CreateETandAET(
     const ULONG *Count,
@@ -3201,6 +3201,7 @@ REGION_CreateETandAET(
     INT poly, count;
     INT iSLLBlock = 0;
     INT dy;
+    ULONG total = 0;
 
     /* Initialize the Active Edge Table */
     AET->next = (EDGE_TABLE_ENTRY *)NULL;
@@ -3246,6 +3247,16 @@ REGION_CreateETandAET(
             /* Don't add horizontal edges to the Edge table. */
             if (bottom->y != top->y)
             {
+                /* The scan conversion walks every scanline of every edge: an
+                 * edge, or all of them together, spanning more scanlines than
+                 * an INT holds (e.g. from 0 to 0x80000000) makes no region. */
+                if (((ULONG)bottom->y - (ULONG)top->y > (ULONG)INT_MAX) ||
+                    (total + ((ULONG)bottom->y - (ULONG)top->y) > (ULONG)INT_MAX))
+                {
+                    return FALSE;
+                }
+                total += (ULONG)bottom->y - (ULONG)top->y;
+
                 /* -1 so we don't get last scanline */
                 pETEs->ymax = bottom->y - 1;
 
@@ -3269,6 +3280,8 @@ REGION_CreateETandAET(
             PrevPt = CurrPt;
         }
     }
+
+    return TRUE;
 }
 
 BOOL
@@ -3338,9 +3351,15 @@ REGION_SetPolyPolygonRgn(
     }
 
     pts = FirstPtBlock.pts;
-    REGION_CreateETandAET(pcPoints, cPolygons, ppt, &ET, &AET, pETEs, &SLLBlock);
-    pSLL = ET.scanlines.next;
     curPtBlock = &FirstPtBlock;
+    if (!REGION_CreateETandAET(pcPoints, cPolygons, ppt, &ET, &AET, pETEs, &SLLBlock))
+    {
+        /* Too many scanlines: an empty region, like Windows */
+        REGION_PtsToRegion(0, 0, &FirstPtBlock, prgn);
+        bResult = TRUE;
+        goto Cleanup;
+    }
+    pSLL = ET.scanlines.next;
 
     if (iMode != WINDING)
     {
