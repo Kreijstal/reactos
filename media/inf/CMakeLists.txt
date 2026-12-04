@@ -44,4 +44,7 @@ foreach(item ${UTF8_INF_FILES})
     add_cd_file(FILE "${CMAKE_CURRENT_SOURCE_DIR}/${item}" DESTINATION reactos/inf FOR all)
 endforeach(item)
 
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/syssetup.inf DESTINATION reactos/inf FOR all)
+# syssetup.inf registers DLLs of many component groups; an image that leaves
+# some of them out gets a copy without them (see sdk/cmake/image_config.cmake)
+reactos_image_filter_inf(${CMAKE_CURRENT_SOURCE_DIR}/syssetup.inf _syssetup_inf)
+add_cd_file(FILE ${_syssetup_inf} DESTINATION reactos/inf FOR all)

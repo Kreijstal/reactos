@@ -49,7 +49,7 @@ if(DOWNLOAD_WINE_GECKO)
         get_filename_component(_wine_gecko_relative_dir "${_wine_gecko_relative}" DIRECTORY)
         add_cd_file(FILE "${_wine_gecko_file}"
                     DESTINATION "reactos/${_wine_gecko_relative_dir}"
-                    NO_CAB FOR livecd)
+                    NO_CAB FOR livecd GROUP mshtml)
     endforeach()
 endif()
 
@@ -147,6 +147,15 @@ if(DOWNLOAD_IWLWIFI_UCODE)
             "DOWNLOAD_IWLWIFI_UCODE is on but ENABLE_IWLWIFI is off: "
             "the firmware will be packaged with no driver to consume it.")
     endif()
+endif()
+
+# Wine Gecko belongs to the mshtml group: an image without MSHTML does not
+# get its installer either.
+get_property(_wine_gecko_wanted GLOBAL PROPERTY REACTOS_IMAGE_GROUP_ON_mshtml)
+if(_wine_gecko_wanted)
+    set(WINE_GECKO_DFF_ENTRY "\"${WINE_GECKO_CAB_SOURCE}\"                            1  optional")
+else()
+    set(WINE_GECKO_DFF_ENTRY "; Wine Gecko: left out with the mshtml group by the image configuration")
 endif()
 
 configure_file(reactos.dff.in reactos.dff.static @ONLY)
