@@ -1772,10 +1772,10 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
 
     if (Region->Protect & PAGE_GUARD)
     {
-        /* Remove it */
+        /* Remove it, from the faulting page: regions are page granular */
         Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
-                Address, PAGE_SIZE, Region->Type, Region->Protect & ~PAGE_GUARD,
+                PAGE_ALIGN(Address), PAGE_SIZE, Region->Type, Region->Protect & ~PAGE_GUARD,
                 MmAlterViewAttributes);
 
         if (!NT_SUCCESS(Status))
@@ -2204,9 +2204,15 @@ MmAccessFaultSectionView(PMMSUPPORT AddressSpace,
             NewProtect |= PAGE_EXECUTE_READWRITE;
         else
             NewProtect |= PAGE_READWRITE;
+        /*
+         * The written page, not PAGE_SIZE bytes from the faulting address:
+         * regions are page granular. From an unaligned address the region
+         * split would end inside the next page, leaving a piece of it with
+         * the new protection, which then applies to the whole next page.
+         */
         MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
                 &MemoryArea->SectionData.RegionListHead,
-                Address, PAGE_SIZE, Region->Type, NewProtect,
+                PAGE_ALIGN(Address), PAGE_SIZE, Region->Type, NewProtect,
                 MmAlterViewAttributes);
     }
 
