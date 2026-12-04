@@ -2060,28 +2060,6 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
       pWnd->strName.MaximumLength = WindowName->Length + sizeof(UNICODE_NULL);
    }
 
-   /* Correct the window style. */
-   if ((pWnd->style & (WS_CHILD | WS_POPUP)) != WS_CHILD)
-   {
-      pWnd->style |= WS_CLIPSIBLINGS;
-      if (!(pWnd->style & WS_POPUP))
-      {
-         pWnd->style |= WS_CAPTION;
-      }
-   }
-
-   /* WS_EX_WINDOWEDGE depends on some other styles */
-   if (pWnd->ExStyle & WS_EX_DLGMODALFRAME)
-       pWnd->ExStyle |= WS_EX_WINDOWEDGE;
-   else if (pWnd->style & (WS_DLGFRAME | WS_THICKFRAME))
-   {
-       if (!((pWnd->ExStyle & WS_EX_STATICEDGE) &&
-            (pWnd->style & (WS_CHILD | WS_POPUP))))
-           pWnd->ExStyle |= WS_EX_WINDOWEDGE;
-   }
-    else
-        pWnd->ExStyle &= ~WS_EX_WINDOWEDGE;
-
    if (!(pWnd->style & (WS_CHILD | WS_POPUP)))
       pWnd->state |= WNDS_SENDSIZEMOVEMSGS;
 
@@ -2343,6 +2321,29 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       Cs->y = pCsw->y;
       hwndInsertAfter = pCbtCreate->hwndInsertAfter;
    }
+
+   /* Like Windows, correct the window style only after HCBT_CREATEWND:
+    * the hook sees the styles the window was created with. */
+   if ((Window->style & (WS_CHILD | WS_POPUP)) != WS_CHILD)
+   {
+      Window->style |= WS_CLIPSIBLINGS;
+      if (!(Window->style & WS_POPUP))
+      {
+         Window->style |= WS_CAPTION;
+      }
+   }
+
+   /* WS_EX_WINDOWEDGE depends on some other styles */
+   if (Window->ExStyle & WS_EX_DLGMODALFRAME)
+       Window->ExStyle |= WS_EX_WINDOWEDGE;
+   else if (Window->style & (WS_DLGFRAME | WS_THICKFRAME))
+   {
+       if (!((Window->ExStyle & WS_EX_STATICEDGE) &&
+            (Window->style & (WS_CHILD | WS_POPUP))))
+           Window->ExStyle |= WS_EX_WINDOWEDGE;
+   }
+   else
+       Window->ExStyle &= ~WS_EX_WINDOWEDGE;
 
    if ((Cs->style & (WS_CHILD|WS_POPUP)) == WS_CHILD)
    {
