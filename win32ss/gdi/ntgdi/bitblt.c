@@ -1588,7 +1588,7 @@ NtGdiGetPixel(
 {
     PDC pdc;
     ULONG ulRGBColor = CLR_INVALID;
-    POINTL ptlSrc;
+    POINTL ptlSrc, ptlDev;
     RECT rcDest;
     PSURFACE psurfSrc, psurfDest;
 
@@ -1613,6 +1613,8 @@ NtGdiGetPixel(
 
     /* Translate coordinates to device coordinates */
     IntLPtoDP(pdc, &ptlSrc, 1);
+
+    ptlDev = ptlSrc;
     ptlSrc.x += pdc->ptlDCOrig.x;
     ptlSrc.y += pdc->ptlDCOrig.y;
 
@@ -1623,6 +1625,15 @@ NtGdiGetPixel(
 
     /* Prepare DC for blit */
     DC_vPrepareDCsForBlit(pdc, &rcDest, NULL, NULL);
+
+    /* Like Windows, a pixel outside of the clipping region is invalid */
+    if (pdc->fs & DC_DIRTY_RAO)
+        CLIPPING_UpdateGCRegion(pdc);
+    if (pdc->prgnRao ? !REGION_PtInRegion(pdc->prgnRao, ptlDev.x, ptlDev.y) :
+        (pdc->prgnVis && !REGION_PtInRegion(pdc->prgnVis, ptlDev.x, ptlDev.y)))
+    {
+        goto leave;
+    }
 
     /* Check if the pixel is outside the surface */
     psurfSrc = pdc->dclevel.pSurface;
