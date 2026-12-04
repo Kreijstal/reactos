@@ -345,7 +345,8 @@ do_reg_operation(
                                0,
                                Type,
                                (PVOID)Str,
-                               (ULONG)(Size * sizeof(WCHAR)));
+                               /* A link target is a counted name, without the terminator */
+                               (ULONG)((Type == REG_LINK ? Size - 1 : Size) * sizeof(WCHAR)));
             }
             else
             {
