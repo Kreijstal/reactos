@@ -147,6 +147,8 @@ GetFinalPathNameByHandleW(
     PFILE_NAME_INFORMATION FileNameInfo = &NameInfoBuffer.File;
     PUNICODE_STRING ObjectName = &NameInfoBuffer.Object.Name;
     WCHAR VolumeBuffer[sizeof("\\Device\\Volume{01234567-89ab-cdef-0123-456789abcdef}")];
+    WCHAR FileNameBuffer[MAX_PATH];
+    UNICODE_STRING FileName;
     IO_STATUS_BLOCK IoStatusBlock;
     PWSTR PathSplit;
     UNICODE_STRING DeviceName, RelativePath, VolumeName;
@@ -168,12 +170,30 @@ GetFinalPathNameByHandleW(
     }
 
     /* Query the file name. This returns the relative path without volume.
-       This also validates that the handle refers to a file. */
-    Status = NtQueryInformationFile(hFile,
-                                    &IoStatusBlock,
-                                    &NameInfoBuffer,
-                                    sizeof(NameInfoBuffer),
-                                    FileNameInformation);
+       This also validates that the handle refers to a file. Like Windows, the
+       normalized name (the long names, whatever names the file was opened by)
+       unless the name it was opened by is asked for. */
+    Status = STATUS_INVALID_INFO_CLASS;
+    if (!(dwFlags & FILE_NAME_OPENED))
+    {
+        Status = NtQueryInformationFile(hFile,
+                                        &IoStatusBlock,
+                                        &NameInfoBuffer,
+                                        sizeof(NameInfoBuffer),
+                                        FileNormalizedNameInformation);
+    }
+    /* A file system that has no normalized names gives the opened name */
+    if (Status == STATUS_INVALID_INFO_CLASS ||
+        Status == STATUS_INVALID_PARAMETER ||
+        Status == STATUS_NOT_IMPLEMENTED ||
+        Status == STATUS_INVALID_DEVICE_REQUEST)
+    {
+        Status = NtQueryInformationFile(hFile,
+                                        &IoStatusBlock,
+                                        &NameInfoBuffer,
+                                        sizeof(NameInfoBuffer),
+                                        FileNameInformation);
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtQueryInformationFile failed: %lx\n", Status);
@@ -199,7 +219,14 @@ GetFinalPathNameByHandleW(
         return FinalLength;
     }
 
-    /* Query the NT object name */
+    /* Keep the file name: the object name below is the name the file was
+       opened by, the file name the one asked for */
+    RtlCopyMemory(FileNameBuffer, FileNameInfo->FileName, FileNameInfo->FileNameLength);
+    FileName.Buffer = FileNameBuffer;
+    FileName.Length = (USHORT)FileNameInfo->FileNameLength;
+    FileName.MaximumLength = sizeof(FileNameBuffer);
+
+    /* Query the NT object name, for the device */
     Status = NtQueryObject(hFile,
                            ObjectNameInformation,
                            &NameInfoBuffer,
@@ -212,28 +239,9 @@ GetFinalPathNameByHandleW(
         return 0;
     }
 
-    /* If the NT path was requested, we return the name as it is */
-    if (VolumeType == VOLUME_NAME_NT)
-    {
-        /* Calculate the final length and validate the buffer size */
-        FinalLength = ObjectName->Length / sizeof(WCHAR);
-        if (cchFilePath < FinalLength + 1)
-        {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return FinalLength + 1;
-        }
-
-        /* Copy the name to the caller's buffer */
-        RtlCopyMemory(lpszFilePath, ObjectName->Buffer, ObjectName->Length);
-        lpszFilePath[ObjectName->Length / sizeof(WCHAR)] = UNICODE_NULL;
-
-        /* Return the length of the name */
-        return FinalLength;
-    }
-
-    /* For everything else we need to split the path */
+    /* Split off the device */
     PathSplit = wcschr(&ObjectName->Buffer[sizeof("\\Device\\") - 1], L'\\');
-    if (PathSplit == NULL)
+    if (PathSplit == NULL || FileName.Length < sizeof(WCHAR) || FileName.Buffer[0] != L'\\')
     {
         DPRINT1("Invalid object name: %wZ\n", ObjectName);
         SetLastError(ERROR_INVALID_HANDLE);
@@ -244,9 +252,29 @@ GetFinalPathNameByHandleW(
     DeviceName.Length = (USHORT)(PathSplit - ObjectName->Buffer) * sizeof(WCHAR);
     DeviceName.MaximumLength = DeviceName.Length;
 
-    RelativePath.Buffer = PathSplit + 1;
-    RelativePath.Length = ObjectName->Length - DeviceName.Length - sizeof(WCHAR);
+    RelativePath.Buffer = FileName.Buffer + 1;
+    RelativePath.Length = FileName.Length - sizeof(WCHAR);
     RelativePath.MaximumLength = RelativePath.Length;
+
+    /* The NT path is the device followed by the file name */
+    if (VolumeType == VOLUME_NAME_NT)
+    {
+        /* Calculate the final length and validate the buffer size */
+        FinalLength = (DeviceName.Length + FileName.Length) / sizeof(WCHAR);
+        if (cchFilePath < FinalLength + 1)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FinalLength + 1;
+        }
+
+        /* Copy the name to the caller's buffer */
+        RtlCopyMemory(lpszFilePath, DeviceName.Buffer, DeviceName.Length);
+        RtlCopyMemory(lpszFilePath + DeviceName.Length / sizeof(WCHAR), FileName.Buffer, FileName.Length);
+        lpszFilePath[FinalLength] = UNICODE_NULL;
+
+        /* Return the length of the name */
+        return FinalLength;
+    }
 
     /* Query the DOS volume name */
     RtlInitEmptyUnicodeString(&VolumeName, VolumeBuffer, sizeof(VolumeBuffer));

@@ -286,12 +286,19 @@ NtfsGetNameInformation(PFILE_OBJECT FileObject,
                        PNTFS_FCB Fcb,
                        PDEVICE_OBJECT DeviceObject,
                        PFILE_NAME_INFORMATION NameInfo,
-                       PULONG BufferLength)
+                       PULONG BufferLength,
+                       BOOLEAN Normalized)
 {
     ULONG BytesToCopy;
+    PNTFS_CCB Ccb = FileObject->FsContext2;
+    PCWSTR Name = Fcb->PathName;
 
-    UNREFERENCED_PARAMETER(FileObject);
     UNREFERENCED_PARAMETER(DeviceObject);
+
+    /* The name the handle was opened by, unless the file was renamed since;
+     * the normalized name is always the long one */
+    if (!Normalized && Ccb != NULL && Ccb->OpenedName != NULL && Ccb->OpenedNameGeneration == Fcb->PathGeneration)
+        Name = Ccb->OpenedName;
 
     DPRINT("NtfsGetNameInformation(%p, %p, %p, %p, %p)\n", FileObject, Fcb, DeviceObject, NameInfo, BufferLength);
 
@@ -303,7 +310,7 @@ NtfsGetNameInformation(PFILE_OBJECT FileObject,
         return STATUS_BUFFER_TOO_SMALL;
 
     /* Save file name length, and as much file len, as buffer length allows */
-    NameInfo->FileNameLength = wcslen(Fcb->PathName) * sizeof(WCHAR);
+    NameInfo->FileNameLength = wcslen(Name) * sizeof(WCHAR);
 
     /* Calculate amount of bytes to copy not to overflow the buffer */
     BytesToCopy = min(NameInfo->FileNameLength,
@@ -311,7 +318,7 @@ NtfsGetNameInformation(PFILE_OBJECT FileObject,
     BytesToCopy &= ~(sizeof(WCHAR) - 1);
 
     /* Fill in the bytes */
-    RtlCopyMemory(NameInfo->FileName, Fcb->PathName, BytesToCopy);
+    RtlCopyMemory(NameInfo->FileName, Name, BytesToCopy);
 
     /* Check if we could write more but are not able to */
     if (*BufferLength < NameInfo->FileNameLength + (ULONG)FIELD_OFFSET(FILE_NAME_INFORMATION, FileName[0]))
@@ -609,7 +616,7 @@ NtfsGetAllInformation(PFILE_OBJECT FileObject,
      * manager reports those */
 
     Length = *BufferLength - NameOffset;
-    Status = NtfsGetNameInformation(FileObject, Fcb, DeviceObject, &AllInfo->NameInformation, &Length);
+    Status = NtfsGetNameInformation(FileObject, Fcb, DeviceObject, &AllInfo->NameInformation, &Length, FALSE);
 
     *BufferLength = Length;
 
@@ -903,11 +910,13 @@ NtfsQueryInformation(PNTFS_IRP_CONTEXT IrpContext)
             break;
 
         case FileNameInformation:
+        case FileNormalizedNameInformation:
             Status = NtfsGetNameInformation(FileObject,
                                             Fcb,
                                             DeviceObject,
                                             SystemBuffer,
-                                            &BufferLength);
+                                            &BufferLength,
+                                            FileInformationClass == FileNormalizedNameInformation);
             break;
 
         case FileInternalInformation:
@@ -2006,6 +2015,44 @@ NtfsRelinkFileNames(
 
         Offset += Attribute->Length;
     }
+}
+
+/**
+* @name NtfsRenameOpenedName
+*
+* Renames the open a rename went through. Like Windows, an open that went through
+* DOS names keeps the name of its directory when the file stays in it, and takes
+* the new name of the file; moved elsewhere, it is named by its new path.
+*/
+static
+VOID
+NtfsRenameOpenedName(
+    _In_ PNTFS_FCB Fcb,
+    _Inout_ PNTFS_CCB Ccb,
+    _In_ BOOLEAN SameDirectory)
+{
+    PWCHAR OldName = Ccb->OpenedName;
+    PWCHAR NewName = NULL;
+
+    if (OldName == NULL)
+        return;
+
+    if (SameDirectory && Ccb->OpenedNameGeneration + 1 == Fcb->PathGeneration)
+    {
+        SIZE_T DirLength = wcsrchr(OldName, L'\\') - OldName;
+        SIZE_T NameLength = wcslen(Fcb->ObjectName);
+
+        NewName = ExAllocatePoolWithTag(NonPagedPool, (DirLength + NameLength + 1) * sizeof(WCHAR), TAG_NTFS);
+        if (NewName != NULL)
+        {
+            RtlCopyMemory(NewName, OldName, DirLength * sizeof(WCHAR));
+            RtlCopyMemory(NewName + DirLength, Fcb->ObjectName, (NameLength + 1) * sizeof(WCHAR));
+        }
+    }
+
+    Ccb->OpenedName = NewName;
+    Ccb->OpenedNameGeneration = Fcb->PathGeneration;
+    ExFreePoolWithTag(OldName, TAG_NTFS);
 }
 
 /**
@@ -3202,6 +3249,7 @@ NtfsSetRenameInformation(
     NtfsRenameFcbs(DeviceExt, RenamedFcbs, Fcb->MFTIndex, TargetDirMft);
     RenamedFcbs = NULL;
     Fcb->ParentMFTIndex = TargetDirMft;
+    NtfsRenameOpenedName(Fcb, Ccb, OldParentMft == TargetDirMft);
 
     RtlCopyMemory(&Fcb->Entry, NewValue, FIELD_OFFSET(FILENAME_ATTRIBUTE, NameLength));
     Fcb->Entry.NameType = NewValue->NameType;
