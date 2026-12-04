@@ -7,5 +7,6 @@
 #include <winreg.h>
 #include <winuser.h>
 #include <tchar.h>
+#include <strsafe.h>
 
 #include "resource.h"

@@ -108,6 +108,164 @@ RunOnceDlgProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)
     return 0;
 }
 
+/*
+ * runonce.exe /AlternateShellStartup
+ *
+ * With Explorer as the shell, Explorer runs the RunOnceEx, RunOnce and Run
+ * keys after logon.  A system whose shell is something else (Server Core's
+ * command prompt) has its shell start "runonce.exe /AlternateShellStartup"
+ * to have them run all the same, in the order Explorer uses:
+ *   HKLM\...\RunOnceEx  synchronous, through iernonce.dll
+ *   HKLM\...\RunOnce    synchronous, each value deleted before it runs
+ *   HKLM\...\Run        asynchronous
+ *   HKCU\...\Run        asynchronous
+ *   HKCU\...\RunOnce    asynchronous, each value deleted before it runs
+ * In Safe Mode only the values whose name starts with '*' run, and
+ * RunOnceEx not at all.
+ */
+static
+BOOL
+RunCommand(LPTSTR lpCommand, BOOL bWait)
+{
+    PROCESS_INFORMATION pi;
+    STARTUPINFO si;
+
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+
+    if (!CreateProcess(NULL, lpCommand, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+        return FALSE;
+
+    if (bWait)
+        WaitForSingleObject(pi.hProcess, INFINITE);
+
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return TRUE;
+}
+
+static
+VOID
+ProcessRunKey(HKEY hRoot, LPCTSTR lpKeyName, BOOL bDelete, BOOL bWait)
+{
+    TCHAR szKey[MAX_PATH], szName[MAX_PATH], szData[MAX_PATH * 4], szExpanded[MAX_PATH * 4];
+    DWORD dwIndex, dwType, cchName, cbData, cValues;
+    BOOL bSafeMode = (GetSystemMetrics(SM_CLEANBOOT) != 0);
+    HKEY hKey;
+
+    StringCchPrintf(szKey, ARRAYSIZE(szKey),
+                    _T("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\%s"), lpKeyName);
+    if (RegOpenKeyEx(hRoot, szKey, 0,
+                     bDelete ? (KEY_QUERY_VALUE | KEY_SET_VALUE) : KEY_QUERY_VALUE,
+                     &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    if (RegQueryInfoKey(hKey, NULL, NULL, NULL, NULL, NULL, NULL, &cValues,
+                        NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+    {
+        cValues = 0;
+    }
+
+    /* In value order; a deleted value moves the next one down to dwIndex */
+    for (dwIndex = 0; cValues > 0; cValues--)
+    {
+        cchName = ARRAYSIZE(szName);
+        cbData = sizeof(szData) - sizeof(TCHAR);
+        if (RegEnumValue(hKey, dwIndex, szName, &cchName, NULL, &dwType,
+                         (LPBYTE)szData, &cbData) != ERROR_SUCCESS)
+        {
+            dwIndex++;
+            continue;
+        }
+        szData[cbData / sizeof(TCHAR)] = 0;
+
+        if (bSafeMode && szName[0] != _T('*'))
+        {
+            dwIndex++;
+            continue;
+        }
+
+        if (!bDelete || RegDeleteValue(hKey, szName) != ERROR_SUCCESS)
+            dwIndex++;
+
+        if (dwType == REG_EXPAND_SZ)
+        {
+            if (!ExpandEnvironmentStrings(szData, szExpanded, ARRAYSIZE(szExpanded)))
+                continue;
+            StringCchCopy(szData, ARRAYSIZE(szData), szExpanded);
+        }
+        else if (dwType != REG_SZ)
+        {
+            continue;
+        }
+
+        RunCommand(szData, bWait);
+    }
+
+    RegCloseKey(hKey);
+}
+
+static
+VOID
+ProcessRunOnceEx(VOID)
+{
+    TCHAR szCommand[] = _T("rundll32.exe iernonce.dll,RunOnceExProcess");
+    DWORD cSubKeys = 0;
+    HKEY hKey;
+
+    if (GetSystemMetrics(SM_CLEANBOOT) != 0)
+        return;
+
+    if (RegOpenKeyEx(HKEY_LOCAL_MACHINE,
+                     _T("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnceEx"),
+                     0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+
+    if (RegQueryInfoKey(hKey, NULL, NULL, NULL, &cSubKeys, NULL, NULL, NULL,
+                        NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+    {
+        cSubKeys = 0;
+    }
+    RegCloseKey(hKey);
+
+    if (cSubKeys != 0)
+        RunCommand(szCommand, TRUE);
+}
+
+static
+VOID
+AlternateShellStartup(VOID)
+{
+    ProcessRunOnceEx();
+    ProcessRunKey(HKEY_LOCAL_MACHINE, _T("RunOnce"), TRUE, TRUE);
+    ProcessRunKey(HKEY_LOCAL_MACHINE, _T("Run"), FALSE, FALSE);
+    ProcessRunKey(HKEY_CURRENT_USER, _T("Run"), FALSE, FALSE);
+    ProcessRunKey(HKEY_CURRENT_USER, _T("RunOnce"), TRUE, FALSE);
+}
+
+static
+BOOL
+HasSwitch(LPCTSTR lpCmdLine, LPCTSTR lpSwitch)
+{
+    SIZE_T cchSwitch = _tcslen(lpSwitch);
+
+    while (*lpCmdLine)
+    {
+        if ((*lpCmdLine == _T('/') || *lpCmdLine == _T('-')) &&
+            _tcsnicmp(lpCmdLine + 1, lpSwitch, cchSwitch) == 0 &&
+            (lpCmdLine[cchSwitch + 1] == 0 || _istspace(lpCmdLine[cchSwitch + 1])))
+        {
+            return TRUE;
+        }
+        lpCmdLine++;
+    }
+    return FALSE;
+}
+
 INT
 WINAPI
 _tWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPTSTR lpCmdLine, INT nCmdShow)
@@ -119,6 +277,12 @@ _tWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPTSTR lpCmdLine, INT nCmdShow)
     STARTUPINFOW si;
     BOOL bRunApps = FALSE;
     HKEY hKey;
+
+    if (HasSwitch(lpCmdLine, _T("AlternateShellStartup")))
+    {
+        AlternateShellStartup();
+        return 0;
+    }
 
     while (*lpCmd)
     {
