@@ -195,7 +195,6 @@ NTSTATUS WINAPI wow64_NtClearEvent( UINT *args )
 }
 
 
-#ifndef __REACTOS__
 /**********************************************************************
  *           wow64_NtCompareObjects
  */
@@ -206,7 +205,6 @@ NTSTATUS WINAPI wow64_NtCompareObjects( UINT *args )
 
     return NtCompareObjects( first, second );
 }
-#endif
 
 
 /**********************************************************************

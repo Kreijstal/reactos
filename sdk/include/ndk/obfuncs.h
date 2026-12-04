@@ -190,6 +190,22 @@ ObGetObjectType(
 NTSYSCALLAPI
 NTSTATUS
 NTAPI
+NtCompareObjects(
+    _In_ HANDLE FirstObjectHandle,
+    _In_ HANDLE SecondObjectHandle
+);
+
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwCompareObjects(
+    _In_ HANDLE FirstObjectHandle,
+    _In_ HANDLE SecondObjectHandle
+);
+
+NTSYSCALLAPI
+NTSTATUS
+NTAPI
 NtClose(
     _In_ HANDLE Handle
 );

@@ -1276,6 +1276,9 @@ typedef struct _RTL_UNLOAD_EVENT_TRACE
     ULONG TimeDateStamp;
     ULONG CheckSum;
     WCHAR ImageName[32];
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    ULONG Version[2];
+#endif
 } RTL_UNLOAD_EVENT_TRACE, *PRTL_UNLOAD_EVENT_TRACE;
 
 //

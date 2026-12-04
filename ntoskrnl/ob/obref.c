@@ -712,3 +712,51 @@ ObReferenceObjectByHandle(IN HANDLE Handle,
 }
 
 /* EOF */
+
+/*++
+* @name NtCompareObjects
+* @implemented NT10
+*
+*     Tells whether two handles refer to the same object.
+*
+* @return STATUS_SUCCESS if they do, STATUS_NOT_SAME_OBJECT if they do
+*         not, or the error of referencing either handle.
+*
+*--*/
+NTSTATUS
+NTAPI
+NtCompareObjects(IN HANDLE FirstObjectHandle,
+                 IN HANDLE SecondObjectHandle)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    PVOID FirstObject, SecondObject;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    Status = ObReferenceObjectByHandle(FirstObjectHandle,
+                                       0,
+                                       NULL,
+                                       PreviousMode,
+                                       &FirstObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ObReferenceObjectByHandle(SecondObjectHandle,
+                                       0,
+                                       NULL,
+                                       PreviousMode,
+                                       &SecondObject,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ObDereferenceObject(FirstObject);
+        return Status;
+    }
+
+    Status = (FirstObject == SecondObject) ? STATUS_SUCCESS : STATUS_NOT_SAME_OBJECT;
+
+    ObDereferenceObject(SecondObject);
+    ObDereferenceObject(FirstObject);
+    return Status;
+}

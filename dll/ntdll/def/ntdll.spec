@@ -264,6 +264,7 @@
 @ stdcall -stub -version=0x600+ NtCommitEnlistment(ptr ptr)
 @ stdcall -stub -version=0x600+ NtCommitTransaction(ptr long)
 @ stdcall NtCompactKeys(long ptr)
+@ stdcall -version=0xA00+ NtCompareObjects(ptr ptr)
 @ stdcall NtCompareTokens(ptr ptr ptr)
 @ stdcall NtCompleteConnectPort(ptr)
 @ stdcall NtCompressKey(ptr)
@@ -1477,6 +1478,7 @@
 @ stdcall -stub -version=0x600+ ZwCommitEnlistment(ptr ptr)
 @ stdcall -stub -version=0x600+ ZwCommitTransaction(ptr long)
 @ stdcall ZwCompactKeys(long ptr)
+@ stdcall -version=0xA00+ ZwCompareObjects(ptr ptr) NtCompareObjects
 @ stdcall ZwCompareTokens(ptr ptr ptr)
 @ stdcall ZwCompleteConnectPort(ptr)
 @ stdcall ZwCompressKey(ptr)
