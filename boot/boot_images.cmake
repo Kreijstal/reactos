@@ -247,10 +247,11 @@ add_custom_target(kmtestimg_partition
         -D BOOTSECTOR=${_fat32_file}
         -D FILELIST=${CMAKE_CURRENT_BINARY_DIR}/kmtestcd.$<CONFIG>.lst
         -D FREELDR_SYS=${_freeldr_file}
+        -D ROSLOAD_EXE=$<TARGET_FILE:rosload>
         -D FREELDR_INI=${_kmtestimg_ini}
         -D "EXTRADIRS=Documents and Settings"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/create_fat_image.cmake
-    DEPENDS native-fatten fat32 freeldr kmtestcd
+    DEPENDS native-fatten fat32 freeldr rosload kmtestcd
     VERBATIM)
 
 add_custom_target(kmtestimg
@@ -263,6 +264,40 @@ add_custom_target(kmtestimg
     DEPENDS native-mkdiskimg dosmbr kmtestimg_partition
     VERBATIM)
 
+
+## LiveIMG -- writable FAT disk image of the live file set: the installed
+## system with its hives made by mkhive at build time, so there is no second
+## stage of setup to run.  This is how an image configuration without the
+## Windows GUI (nano) is installed: boot it, or copy it to a disk.
+set(LIVE_IMAGE_SIZE_MB 2048 CACHE STRING "Live disk image size in MB")
+math(EXPR _liveimg_partition_sectors "${LIVE_IMAGE_SIZE_MB} * 2048")
+set(_liveimg_partition_file ${CMAKE_CURRENT_BINARY_DIR}/live.partition.fat32)
+set(_liveimg_ini ${CMAKE_SOURCE_DIR}/boot/bootdata/liveimg.ini)
+
+add_custom_target(liveimg_partition
+    COMMAND ${CMAKE_COMMAND}
+        -D FATTEN=$<TARGET_FILE:native-fatten>
+        -D IMAGE=${_liveimg_partition_file}
+        -D SECTORS=${_liveimg_partition_sectors}
+        -D BOOTSECTOR=${_fat32_file}
+        -D FILELIST=${CMAKE_CURRENT_BINARY_DIR}/livecd.$<CONFIG>.lst
+        -D FREELDR_SYS=${_freeldr_file}
+        -D ROSLOAD_EXE=$<TARGET_FILE:rosload>
+        -D FREELDR_INI=${_liveimg_ini}
+        -D "EXTRADIRS=Documents and Settings"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/create_fat_image.cmake
+    DEPENDS native-fatten fat32 freeldr rosload livecd
+    VERBATIM)
+
+add_custom_target(liveimg
+    COMMAND native-mkdiskimg
+        -o ${REACTOS_BINARY_DIR}/liveimg.img
+        -mbr ${_dosmbr_file}
+        -partition ${_liveimg_partition_file}
+        -start 2048
+        -type 0c
+    DEPENDS native-mkdiskimg dosmbr liveimg_partition
+    VERBATIM)
 
 if(DEFINED EFI_PLATFORM_ID)
     # For devices such as USB drives, add also the EFI boot image into efi/boot.
