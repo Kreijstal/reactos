@@ -57,7 +57,7 @@ TestXmlParser(VOID)
 
     for (i = 0; i < _countof(Malformed); i++)
     {
-        Root = (PXML_NODE)0xdeadbeef;
+        Root = (PXML_NODE)(ULONG_PTR)0xdeadbeef;
         ok(!NT_SUCCESS(XmlParseDocument(Malformed[i], strlen(Malformed[i]), &Root)),
            "'%s' should not parse\n", Malformed[i]);
         ok(Root == NULL, "Root should be NULL for '%s'\n", Malformed[i]);
