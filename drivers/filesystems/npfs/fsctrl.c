@@ -758,9 +758,9 @@ NpIsClientAttribute(
     _In_ ULONG NameLength)
 {
     return (NameLength == sizeof("ClientProcessId") - 1 &&
-            RtlEqualMemory(Name, "ClientProcessId", NameLength)) ||
+            RtlCompareMemory(Name, "ClientProcessId", NameLength) == NameLength) ||
            (NameLength == sizeof("ClientSessionId") - 1 &&
-            RtlEqualMemory(Name, "ClientSessionId", NameLength));
+            RtlCompareMemory(Name, "ClientSessionId", NameLength) == NameLength);
 }
 
 static
@@ -781,7 +781,7 @@ NpFindConnectionAttribute(
 
         /* Attribute names are case sensitive */
         if (Attribute->NameLength == NameLength &&
-            RtlEqualMemory(Attribute->Data, Name, NameLength))
+            RtlCompareMemory(Attribute->Data, Name, NameLength) == NameLength)
         {
             return Attribute;
         }
@@ -841,7 +841,7 @@ NpGetConnectionAttribute(
         }
         else
         {
-            if (RtlEqualMemory(SystemBuffer, "ClientProcessId", sizeof("ClientProcessId")))
+            if (RtlCompareMemory(SystemBuffer, "ClientProcessId", sizeof("ClientProcessId")) == sizeof("ClientProcessId"))
                 Value = (ULONG)(ULONG_PTR)PsGetProcessId(Ccb->Process);
             else
                 Value = PsGetProcessSessionId(Ccb->Process);
