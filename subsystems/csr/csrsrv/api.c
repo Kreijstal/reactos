@@ -1057,16 +1057,29 @@ CsrConnectToUser(VOID)
         }
     }
 
-    /* Connect to user32 */
-    _SEH2_TRY
+    if (!CsrClientThreadSetup)
     {
-        Connected = CsrClientThreadSetup();
+        /*
+         * No server DLL of ours brought in user32: CSRSS runs without the
+         * USER server (no "winsrv" ServerDll, no win32k), as on a system
+         * without the Windows GUI.  There is no USER to connect the thread
+         * to, which is no failure.
+         */
+        Connected = TRUE;
     }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    else
     {
-        Connected = FALSE;
+        /* Connect to user32 */
+        _SEH2_TRY
+        {
+            Connected = CsrClientThreadSetup();
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Connected = FALSE;
+        }
+        _SEH2_END;
     }
-    _SEH2_END;
 
     if (!Connected)
     {
