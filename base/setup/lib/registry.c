@@ -354,12 +354,13 @@ do_reg_operation(HANDLE KeyHandle,
 
           if (Str)
             {
+              /* A link target is a counted name, without the terminator */
               NtSetValueKey (KeyHandle,
                              ValueName,
                              0,
                              Type,
                              (PVOID)Str,
-                             Size * sizeof(WCHAR));
+                             (Type == REG_LINK ? wcslen(Str) : Size) * sizeof(WCHAR));
             }
           else
             {
@@ -464,6 +465,36 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
             {
                 DPRINT1("NtOpenKey(%wZ) failed (Status %lx)\n", &Name, Status);
                 continue;  /* ignore if it doesn't exist */
+            }
+        }
+        else if (!(Flags & FLG_ADDREG_BINVALUETYPE) &&
+                 ((Flags & FLG_ADDREG_TYPE_MASK) >> 16) == REG_LINK)
+        {
+            /* A REG_LINK value makes its key a symbolic link to the target.
+             * Replace the key (a plain one the INF created first, or the link
+             * itself on a repair) by a new link key: OBJ_OPENLINK so that we
+             * never act on the target. */
+            ObjectAttributes.Attributes |= OBJ_OPENLINK;
+            Status = NtOpenKey(&KeyHandle, DELETE, &ObjectAttributes);
+            if (NT_SUCCESS(Status))
+            {
+                Status = NtDeleteKey(KeyHandle);
+                NtClose(KeyHandle);
+                if (!NT_SUCCESS(Status))
+                {
+                    DPRINT1("NtDeleteKey(%wZ) failed (Status %lx)\n", &Name, Status);
+                    continue;
+                }
+            }
+
+            Status = CreateNestedKey(&KeyHandle,
+                                     KEY_ALL_ACCESS,
+                                     &ObjectAttributes,
+                                     REG_OPTION_NON_VOLATILE | REG_OPTION_CREATE_LINK);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("CreateNestedKey(%wZ) failed (Status %lx)\n", &Name, Status);
+                continue;
             }
         }
         else
