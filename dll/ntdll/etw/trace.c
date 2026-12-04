@@ -126,17 +126,92 @@ EtwRegisterTraceGuidsW(
     return ERROR_SUCCESS;
 }
 
+/* {9e814aad-3204-11d2-9a82-006008a86939} */
+static const GUID EtwpSystemTraceControlGuid =
+    { 0x9e814aad, 0x3204, 0x11d2, { 0x9a, 0x82, 0x00, 0x60, 0x08, 0xa8, 0x69, 0x39 } };
+
+/*
+ * The checks StartTrace makes on its parameters before it starts a session.
+ * NameSize is the size of the session name with its terminator, in bytes of
+ * the A or W variant; the name goes in the properties at LoggerNameOffset.
+ */
+static
+ULONG
+EtwpCheckStartTrace(
+    _In_ PTRACEHANDLE SessionHandle,
+    _In_ SIZE_T NameSize,
+    _In_ BOOLEAN IsKernelLogger,
+    _In_ PEVENT_TRACE_PROPERTIES Properties)
+{
+    ULONG BufferSize;
+
+    if (!SessionHandle || !Properties)
+        return ERROR_INVALID_PARAMETER;
+
+    BufferSize = Properties->Wnode.BufferSize;
+    if (BufferSize < sizeof(*Properties))
+        return ERROR_BAD_LENGTH;
+
+    /* The names, when there are any, follow the structure */
+    if ((Properties->LoggerNameOffset != 0 && Properties->LoggerNameOffset < sizeof(*Properties)) ||
+        (Properties->LogFileNameOffset != 0 && Properties->LogFileNameOffset < sizeof(*Properties)) ||
+        Properties->LoggerNameOffset > BufferSize || Properties->LogFileNameOffset > BufferSize)
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    if (Properties->LoggerNameOffset != 0 && NameSize > BufferSize - Properties->LoggerNameOffset)
+        return ERROR_BAD_LENGTH;
+
+    /* A log file is either sequential or circular */
+    if ((Properties->LogFileMode & EVENT_TRACE_FILE_MODE_SEQUENTIAL) &&
+        (Properties->LogFileMode & EVENT_TRACE_FILE_MODE_CIRCULAR))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    /* Only the kernel logger traces the system */
+    if (!IsKernelLogger && IsEqualGUID(&Properties->Wnode.Guid, &EtwpSystemTraceControlGuid))
+        return ERROR_INVALID_PARAMETER;
+
+    /* A session that isn't real-time logs to a file */
+    if (Properties->LogFileNameOffset == 0 && !(Properties->LogFileMode & EVENT_TRACE_REAL_TIME_MODE))
+        return ERROR_BAD_PATHNAME;
+
+    return ERROR_SUCCESS;
+}
+
 ULONG WINAPI EtwStartTraceW( PTRACEHANDLE pSessionHandle, LPCWSTR SessionName, PEVENT_TRACE_PROPERTIES Properties )
 {
-    FIXME("(%p, %s, %p) stub\n", pSessionHandle, SessionName, Properties);
-    if (pSessionHandle) *pSessionHandle = 0xcafe4242;
+    ULONG Error;
+
+    if (!SessionName)
+        return ERROR_INVALID_PARAMETER;
+
+    Error = EtwpCheckStartTrace(pSessionHandle, (wcslen(SessionName) + 1) * sizeof(WCHAR),
+                                !_wcsicmp(SessionName, KERNEL_LOGGER_NAMEW), Properties);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+
+    FIXME("(%p, %S, %p) stub\n", pSessionHandle, SessionName, Properties);
+    *pSessionHandle = 0xcafe4242;
     return ERROR_SUCCESS;
 }
 
 ULONG WINAPI EtwStartTraceA( PTRACEHANDLE pSessionHandle, LPCSTR SessionName, PEVENT_TRACE_PROPERTIES Properties )
 {
+    ULONG Error;
+
+    if (!SessionName)
+        return ERROR_INVALID_PARAMETER;
+
+    Error = EtwpCheckStartTrace(pSessionHandle, strlen(SessionName) + 1,
+                                !_stricmp(SessionName, KERNEL_LOGGER_NAMEA), Properties);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+
     FIXME("(%p, %s, %p) stub\n", pSessionHandle, SessionName, Properties);
-    if (pSessionHandle) *pSessionHandle = 0xcafe4242;
+    *pSessionHandle = 0xcafe4242;
     return ERROR_SUCCESS;
 }
 
