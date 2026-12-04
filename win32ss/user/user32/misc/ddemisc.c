@@ -280,7 +280,7 @@ UINT WINAPI DdeGetLastError(DWORD idInst)
  *
  *
  */
-static void	WDML_SetAllLastError(DWORD lastError)
+void	WDML_SetAllLastError(DWORD lastError)
 {
     DWORD		threadID;
     WDML_INSTANCE*	pInstance;
@@ -2442,7 +2442,7 @@ UINT WINAPI DdeQueryConvInfo(HCONV hConv, DWORD id, PCONVINFO lpConvInfo)
 
     if (!hConv)
     {
-        FIXME("hConv is NULL\n");
+        WDML_SetAllLastError(DMLERR_INVALIDPARAMETER);
         return 0;
     }
 
@@ -2460,6 +2460,9 @@ UINT WINAPI DdeQueryConvInfo(HCONV hConv, DWORD id, PCONVINFO lpConvInfo)
             if (pConv != NULL)
                 FIXME("Request on remote conversation information is not implemented yet\n");
         }
+        /* The conversation is gone: the error goes to the instances of this thread */
+        if (pConv == NULL && ((WDML_CONV*)hConv)->magic != WDML_CONV_MAGIC)
+            WDML_SetAllLastError(DMLERR_INVALIDPARAMETER);
         ret = 0;
     }
 
