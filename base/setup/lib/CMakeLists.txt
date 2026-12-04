@@ -33,13 +33,21 @@ list(APPEND SOURCE
     registry.c
     settings.c
     setuplib.c
+    unattsetup.c
     precomp.h)
+
+# Answer file (unattend.xml) support. It only depends on NTDLL, and is
+# shared by the text-mode setup (windowsPE pass) and syssetup (later passes).
+add_library(unattxml STATIC utils/xmlparse.c unattxml.c)
+add_dependencies(unattxml xdk)
+target_include_directories(unattxml INTERFACE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/utils)
 
 # Static library used for the dll and for setuplib_unittest.
 add_library(setuplib_static STATIC ${SOURCE})
 add_pch(setuplib_static precomp.h SOURCE)
 add_dependencies(setuplib_static xdk) # psdk
 target_include_directories(setuplib_static INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(setuplib_static unattxml)
 
 add_library(setuplib MODULE
     main.c

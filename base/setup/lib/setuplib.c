@@ -160,9 +160,8 @@ Quit:
     return FALSE;
 }
 
-BOOLEAN
-NTAPI
-CheckUnattendedSetup(
+static BOOLEAN
+CheckInfUnattendedSetup(
     IN OUT PUSETUP_DATA pSetupData)
 {
     INFCONTEXT Context;
@@ -347,6 +346,20 @@ Quit:
     return IsUnattendedSetup;
 }
 
+BOOLEAN
+NTAPI
+CheckUnattendedSetup(
+    IN OUT PUSETUP_DATA pSetupData)
+{
+    /* An unattend.inf that enables unattended setup takes precedence */
+    if (CheckInfUnattendedSetup(pSetupData))
+        return TRUE;
+
+    /* Otherwise look for a Windows answer file (autounattend.xml) */
+    IsUnattendedSetup = CheckXmlUnattendedSetup(pSetupData);
+    return IsUnattendedSetup;
+}
+
 VOID
 NTAPI
 InstallSetupInfFile(
@@ -373,6 +386,9 @@ InstallSetupInfFile(
     PINI_SECTION IniSection;
     WCHAR PathBuffer[MAX_PATH];
     WCHAR UnattendInfPath[MAX_PATH];
+
+    /* Cache the answer file for the passes that run after the reboot */
+    UnattendXmlCacheAnswerFile(pSetupData);
 
     /* Create a $winnt$.inf file with default entries */
     IniCache = IniCacheCreate();
@@ -409,6 +425,9 @@ InstallSetupInfFile(
 
         // "floppyless" ("0")
     }
+
+    /* Settings of an answer file (unattend.xml) */
+    UnattendXmlWriteWinntInf(pSetupData, IniCache);
 
 #if 0
 
@@ -1288,6 +1307,8 @@ NTAPI
 FinishSetup(
     IN OUT PUSETUP_DATA pSetupData)
 {
+    UnattendXmlFreeSettings(pSetupData);
+
     /* Destroy the computer settings list */
     if (pSetupData->ComputerList != NULL)
     {
