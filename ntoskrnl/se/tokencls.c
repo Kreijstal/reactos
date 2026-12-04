@@ -55,7 +55,147 @@ static const INFORMATION_CLASS_INFO SeTokenInformationClass[] = {
     IQS_SAME(TOKEN_AUDIT_POLICY_INFORMATION, ULONG, ICIF_SET | ICIF_SET_SIZE_VARIABLE),
     /* TokenOrigin */
     IQS_SAME(TOKEN_ORIGIN, ULONG, ICIF_QUERY | ICIF_SET),
+    /* TokenElevationType */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenLinkedToken */
+    IQS_NONE,
+    /* TokenElevation */
+    IQS_SAME(TOKEN_ELEVATION, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenHasRestrictions */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenAccessInformation */
+    IQS_NONE,
+    /* TokenVirtualizationAllowed */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenVirtualizationEnabled */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenIntegrityLevel */
+    IQS_SAME(TOKEN_MANDATORY_LABEL, ULONG, ICIF_QUERY | ICIF_SET | ICIF_SIZE_VARIABLE),
+    /* TokenUIAccess */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenMandatoryPolicy */
+    IQS_SAME(TOKEN_MANDATORY_POLICY, ULONG, ICIF_QUERY | ICIF_SET | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenLogonSid */
+    IQS_SAME(TOKEN_GROUPS, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenIsAppContainer */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenCapabilities */
+    IQS_SAME(TOKEN_GROUPS, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenAppContainerSid */
+    IQS_SAME(TOKEN_APPCONTAINER_INFORMATION, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenAppContainerNumber */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
+    /* TokenUserClaimAttributes */
+    IQS_NONE,
+    /* TokenDeviceClaimAttributes */
+    IQS_NONE,
+    /* TokenRestrictedUserClaimAttributes */
+    IQS_NONE,
+    /* TokenRestrictedDeviceClaimAttributes */
+    IQS_NONE,
+    /* TokenDeviceGroups */
+    IQS_NONE,
+    /* TokenRestrictedDeviceGroups */
+    IQS_NONE,
+    /* TokenSecurityAttributes */
+    IQS_NONE,
+    /* TokenIsRestricted */
+    IQS_SAME(ULONG, ULONG, ICIF_QUERY | ICIF_QUERY_SIZE_VARIABLE),
 };
+
+/* PRIVATE FUNCTIONS **********************************************************/
+
+/**
+ * @brief
+ * Returns a fixed size token information value to the caller, or the size
+ * it needs. Called with the user buffer already probed.
+ */
+static
+NTSTATUS
+SepReturnFixedTokenInformation(
+    _In_reads_bytes_(Length) const VOID *Value,
+    _In_ ULONG Length,
+    _Out_writes_bytes_opt_(TokenInformationLength) PVOID TokenInformation,
+    _In_ ULONG TokenInformationLength,
+    _Out_ PULONG ReturnLength)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    _SEH2_TRY
+    {
+        if (TokenInformationLength >= Length)
+            RtlCopyMemory(TokenInformation, Value, Length);
+        else
+            Status = STATUS_BUFFER_TOO_SMALL;
+
+        *ReturnLength = Length;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+/**
+ * @brief
+ * Returns a TOKEN_GROUPS with the given SIDs to the caller, or the size it
+ * needs. Called with the user buffer already probed.
+ */
+static
+NTSTATUS
+SepReturnTokenGroups(
+    _In_ ULONG Count,
+    _In_reads_opt_(Count) PSID_AND_ATTRIBUTES Groups,
+    _Out_writes_bytes_opt_(TokenInformationLength) PVOID TokenInformation,
+    _In_ ULONG TokenInformationLength,
+    _Out_ PULONG ReturnLength)
+{
+    PTOKEN_GROUPS tg = (PTOKEN_GROUPS)TokenInformation;
+    ULONG RequiredLength, HeaderLength;
+    NTSTATUS Status = STATUS_SUCCESS;
+    PSID Unused;
+    ULONG UnusedLength, i;
+
+    /* The array, aligned after GroupCount, then the SIDs */
+    HeaderLength = FIELD_OFFSET(TOKEN_GROUPS, Groups[Count]);
+    RequiredLength = HeaderLength;
+    for (i = 0; i < Count; i++)
+        RequiredLength += RtlLengthSid(Groups[i].Sid);
+
+    _SEH2_TRY
+    {
+        if (TokenInformationLength >= RequiredLength)
+        {
+            tg->GroupCount = Count;
+            if (Count)
+            {
+                Status = RtlCopySidAndAttributesArray(Count,
+                                                      Groups,
+                                                      RequiredLength - HeaderLength,
+                                                      &tg->Groups[0],
+                                                      (PSID)((ULONG_PTR)tg + HeaderLength),
+                                                      &Unused,
+                                                      &UnusedLength);
+            }
+        }
+        else
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
+
+        *ReturnLength = RequiredLength;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
 
 /* PUBLIC FUNCTIONS *****************************************************************/
 
@@ -1072,6 +1212,167 @@ NtQueryInformationToken(
                 break;
             }
 
+            case TokenElevationType:
+            {
+                /* Tokens are never split into a filtered and a linked one:
+                   TOKEN_ELEVATION_TYPE TokenElevationTypeDefault */
+                ULONG ElevationType = 1;
+
+                Status = SepReturnFixedTokenInformation(&ElevationType,
+                                                        sizeof(ElevationType),
+                                                        TokenInformation,
+                                                        TokenInformationLength,
+                                                        ReturnLength);
+                break;
+            }
+
+            case TokenElevation:
+            {
+                TOKEN_ELEVATION Elevation;
+
+                Elevation.TokenIsElevated = (Token->IntegrityLevel >= SECURITY_MANDATORY_HIGH_RID);
+                Status = SepReturnFixedTokenInformation(&Elevation,
+                                                        sizeof(Elevation),
+                                                        TokenInformation,
+                                                        TokenInformationLength,
+                                                        ReturnLength);
+                break;
+            }
+
+            case TokenHasRestrictions:
+            {
+                ULONG HasRestrictions = (Token->TokenFlags & (TOKEN_IS_RESTRICTED | TOKEN_IS_FILTERED)) != 0;
+
+                Status = SepReturnFixedTokenInformation(&HasRestrictions,
+                                                        sizeof(HasRestrictions),
+                                                        TokenInformation,
+                                                        TokenInformationLength,
+                                                        ReturnLength);
+                break;
+            }
+
+            case TokenIsRestricted:
+            {
+                ULONG IsRestricted = (Token->TokenFlags & TOKEN_IS_RESTRICTED) != 0;
+
+                Status = SepReturnFixedTokenInformation(&IsRestricted,
+                                                        sizeof(IsRestricted),
+                                                        TokenInformation,
+                                                        TokenInformationLength,
+                                                        ReturnLength);
+                break;
+            }
+
+            /* No UAC file and registry virtualization, no UI access, no AppContainers */
+            case TokenVirtualizationAllowed:
+            case TokenVirtualizationEnabled:
+            case TokenUIAccess:
+            case TokenIsAppContainer:
+            case TokenAppContainerNumber:
+            {
+                ULONG Zero = 0;
+
+                Status = SepReturnFixedTokenInformation(&Zero,
+                                                        sizeof(Zero),
+                                                        TokenInformation,
+                                                        TokenInformationLength,
+                                                        ReturnLength);
+                break;
+            }
+
+            case TokenAppContainerSid:
+            {
+                TOKEN_APPCONTAINER_INFORMATION AppContainer;
+
+                AppContainer.TokenAppContainer = NULL;
+                Status = SepReturnFixedTokenInformation(&AppContainer,
+                                                        sizeof(AppContainer),
+                                                        TokenInformation,
+                                                        TokenInformationLength,
+                                                        ReturnLength);
+                break;
+            }
+
+            case TokenCapabilities:
+            {
+                Status = SepReturnTokenGroups(0,
+                                              NULL,
+                                              TokenInformation,
+                                              TokenInformationLength,
+                                              ReturnLength);
+                break;
+            }
+
+            case TokenIntegrityLevel:
+            {
+                static SID_IDENTIFIER_AUTHORITY MandatoryLabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+                PTOKEN_MANDATORY_LABEL Label = (PTOKEN_MANDATORY_LABEL)TokenInformation;
+                ULONG SidBuffer[4]; /* a SID with one sub-authority */
+                PSID Sid = (PSID)SidBuffer;
+
+                RtlInitializeSid(Sid, &MandatoryLabelAuthority, 1);
+                *RtlSubAuthoritySid(Sid, 0) = Token->IntegrityLevel;
+                RequiredLength = sizeof(TOKEN_MANDATORY_LABEL) + RtlLengthSid(Sid);
+
+                _SEH2_TRY
+                {
+                    if (TokenInformationLength >= RequiredLength)
+                    {
+                        Label->Label.Sid = (PSID)(Label + 1);
+                        Label->Label.Attributes = SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED;
+                        RtlCopyMemory(Label + 1, Sid, RtlLengthSid(Sid));
+                    }
+                    else
+                    {
+                        Status = STATUS_BUFFER_TOO_SMALL;
+                    }
+
+                    *ReturnLength = RequiredLength;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                }
+                _SEH2_END;
+
+                break;
+            }
+
+            case TokenMandatoryPolicy:
+            {
+                TOKEN_MANDATORY_POLICY Policy;
+
+                Policy.Policy = Token->MandatoryPolicy;
+                Status = SepReturnFixedTokenInformation(&Policy,
+                                                        sizeof(Policy),
+                                                        TokenInformation,
+                                                        TokenInformationLength,
+                                                        ReturnLength);
+                break;
+            }
+
+            case TokenLogonSid:
+            {
+                ULONG i;
+
+                /* The logon SID is the group marked SE_GROUP_LOGON_ID */
+                Status = STATUS_NOT_FOUND;
+                for (i = 1; i < Token->UserAndGroupCount; i++)
+                {
+                    if ((Token->UserAndGroups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID)
+                    {
+                        Status = SepReturnTokenGroups(1,
+                                                      &Token->UserAndGroups[i],
+                                                      TokenInformation,
+                                                      TokenInformationLength,
+                                                      ReturnLength);
+                        break;
+                    }
+                }
+
+                break;
+            }
+
             default:
                 DPRINT1("NtQueryInformationToken(%d) invalid information class\n", TokenInformationClass);
                 Status = STATUS_INVALID_INFO_CLASS;
@@ -1694,6 +1995,101 @@ NtSetInformationToken(
                 break;
             }
 
+            case TokenIntegrityLevel:
+            {
+                static SID_IDENTIFIER_AUTHORITY MandatoryLabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+                PSID InputSid = NULL, CapturedSid;
+                PISID Sid;
+                ULONG IntegrityLevel;
+
+                if (TokenInformationLength < sizeof(TOKEN_MANDATORY_LABEL))
+                {
+                    Status = STATUS_INFO_LENGTH_MISMATCH;
+                    break;
+                }
+
+                _SEH2_TRY
+                {
+                    InputSid = ((PTOKEN_MANDATORY_LABEL)TokenInformation)->Label.Sid;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                Status = SepCaptureSid(InputSid, PreviousMode, PagedPool, FALSE, &CapturedSid);
+                if (!NT_SUCCESS(Status))
+                    break;
+
+                /* It must be a mandatory label, S-1-16-x */
+                Sid = CapturedSid;
+                if (Sid->SubAuthorityCount != 1 ||
+                    !RtlEqualMemory(&Sid->IdentifierAuthority,
+                                    &MandatoryLabelAuthority,
+                                    sizeof(MandatoryLabelAuthority)))
+                {
+                    SepReleaseSid(CapturedSid, PreviousMode, FALSE);
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+                IntegrityLevel = Sid->SubAuthority[0];
+                SepReleaseSid(CapturedSid, PreviousMode, FALSE);
+
+                SepAcquireTokenLockExclusive(Token);
+
+                /* Anyone may lower the level; raising it takes the TCB privilege */
+                if (IntegrityLevel > Token->IntegrityLevel &&
+                    !SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                }
+                else
+                {
+                    Token->IntegrityLevel = IntegrityLevel;
+                    ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                }
+
+                SepReleaseTokenLock(Token);
+                break;
+            }
+
+            case TokenMandatoryPolicy:
+            {
+                ULONG Policy;
+
+                _SEH2_TRY
+                {
+                    /* Buffer size was already verified, no need to check here again */
+                    Policy = ((PTOKEN_MANDATORY_POLICY)TokenInformation)->Policy;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    Status = _SEH2_GetExceptionCode();
+                    _SEH2_YIELD(goto Cleanup);
+                }
+                _SEH2_END;
+
+                if (Policy & ~TOKEN_MANDATORY_POLICY_VALID_MASK)
+                {
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+                }
+
+                if (!SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))
+                {
+                    Status = STATUS_PRIVILEGE_NOT_HELD;
+                    break;
+                }
+
+                SepAcquireTokenLockExclusive(Token);
+                Token->MandatoryPolicy = Policy;
+                ExAllocateLocallyUniqueId(&Token->ModifiedId);
+                SepReleaseTokenLock(Token);
+                break;
+            }
+
             default:
             {
                 DPRINT1("Invalid TokenInformationClass: 0x%lx\n",
@@ -1708,7 +2104,7 @@ Cleanup:
 
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("NtSetInformationToken failed with Status 0x%lx\n", Status);
+        DPRINT1("NtSetInformationToken(%d) failed with Status 0x%lx\n", TokenInformationClass, Status);
     }
 
     return Status;
