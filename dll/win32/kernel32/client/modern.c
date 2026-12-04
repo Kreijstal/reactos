@@ -211,6 +211,7 @@ QueryInterruptTimePrecise(PULONGLONG Time)
     QueryInterruptTime(Time);
 }
 
+#if (DLL_EXPORT_VERSION >= 0xA00)
 BOOL
 WINAPI
 CompareObjectHandles(HANDLE FirstObjectHandle,
@@ -226,6 +227,7 @@ CompareObjectHandles(HANDLE FirstObjectHandle,
     }
     return TRUE;
 }
+#endif
 
 HANDLE
 WINAPI
