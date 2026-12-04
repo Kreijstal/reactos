@@ -26,6 +26,9 @@ add_library(netcfgx MODULE
 
 set_module_type(netcfgx win32dll UNICODE)
 target_link_libraries(netcfgx uuid wine)
-add_importlibs(netcfgx rpcrt4 setupapi advapi32 iphlpapi dhcpcsvc ole32 user32 comctl32 ws2_32 msvcrt kernel32 ntdll)
+# The property pages need the Windows GUI, the class installer does not: it
+# also runs on systems without win32k (drvinst.exe)
+add_delay_importlibs(netcfgx user32 comctl32)
+add_importlibs(netcfgx rpcrt4 setupapi advapi32 iphlpapi dhcpcsvc ole32 ws2_32 msvcrt kernel32 ntdll)
 add_pch(netcfgx precomp.h SOURCE)
 add_cd_file(TARGET netcfgx DESTINATION reactos/system32 FOR all)
