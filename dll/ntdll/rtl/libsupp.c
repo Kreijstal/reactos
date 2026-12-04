@@ -692,6 +692,30 @@ RtlPcToFileHeader(IN PVOID PcValue,
     PLDR_DATA_TABLE_ENTRY Module;
     PVOID ImageBase = NULL;
 
+    /*
+     * Early in process initialization there is no module list yet, but code
+     * already runs and may raise exceptions (for instance the system call
+     * interceptions of a sandbox). Find the image from the mapping then.
+     */
+    if (!NtCurrentPeb()->Ldr)
+    {
+        MEMORY_BASIC_INFORMATION MemoryInfo;
+
+        if (NT_SUCCESS(NtQueryVirtualMemory(NtCurrentProcess(),
+                                            PcValue,
+                                            MemoryBasicInformation,
+                                            &MemoryInfo,
+                                            sizeof(MemoryInfo),
+                                            NULL)) &&
+            MemoryInfo.Type == MEM_IMAGE)
+        {
+            ImageBase = MemoryInfo.AllocationBase;
+        }
+
+        *BaseOfImage = ImageBase;
+        return ImageBase;
+    }
+
     RtlEnterCriticalSection (NtCurrentPeb()->LoaderLock);
     ModuleListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
     Entry = ModuleListHead->Flink;
