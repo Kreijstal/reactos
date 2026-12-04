@@ -5018,9 +5018,24 @@ static void wined3d_warn_no_3d(void)
 {
     static LONG warned;
     HANDLE thread;
+    HKEY key;
+    DWORD disposition;
 
     /* Only warn once per process */
     if (InterlockedCompareExchange(&warned, 1, 0))
+        return;
+
+    /*
+     * And once per logon session: programs such as Firefox probe Direct3D
+     * in several processes. A volatile key marks the warning as shown until
+     * the user logs off. A process that cannot create it (a sandboxed one)
+     * does not show the warning either.
+     */
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\ReactOS\\Direct3D\\No3DWarningShown",
+                        0, NULL, REG_OPTION_VOLATILE, KEY_READ, NULL, &key, &disposition))
+        return;
+    RegCloseKey(key);
+    if (disposition != REG_CREATED_NEW_KEY)
         return;
 
     if ((thread = CreateThread(NULL, 0, wined3d_no_3d_warning_proc, NULL, 0, NULL)))
