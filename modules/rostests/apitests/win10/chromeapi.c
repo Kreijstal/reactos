@@ -12,6 +12,8 @@
 #include <sddl.h>
 #include <appmodel.h>
 
+#if (DLL_EXPORT_VERSION >= 0xA00)
+
 static void test_process_information(void)
 {
     MEMORY_PRIORITY_INFORMATION Memory;
@@ -152,7 +154,7 @@ static void test_getaddrinfoex(void)
     Hints.ai_flags = AI_NUMERICHOST;
 
     /* Synchronous */
-    Result = (PADDRINFOEXW)0xdeadbeef;
+    Result = (PADDRINFOEXW)(ULONG_PTR)0xdeadbeef;
     ok_long(GetAddrInfoExW(L"127.0.0.1", L"443", NS_DNS, NULL, &Hints, &Result, NULL, NULL, NULL, NULL), 0);
     ok(ResultHasLoopback(Result), "No 127.0.0.1:443 in the result\n");
     FreeAddrInfoExW(Result);
@@ -874,3 +876,16 @@ START_TEST(chromeapi)
     test_getaddrinfoex();
     test_build_security_descriptor();
 }
+
+#else /* DLL_EXPORT_VERSION < 0xA00 */
+
+START_TEST(chromepipechild)
+{
+}
+
+START_TEST(chromeapi)
+{
+    skip("The APIs Chromium relies on require the NT 10 exports\n");
+}
+
+#endif /* DLL_EXPORT_VERSION >= 0xA00 */

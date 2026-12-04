@@ -820,6 +820,7 @@ freeaddrinfo(PADDRINFOA AddrInfo)
  * handle can be checked and marked. A cancelled query completes, once the
  * lookup returns, with WSA_E_CANCELLED and no result.
  */
+#if (_WIN32_WINNT >= 0x0600)
 typedef struct _WS_ADDRINFOEX_QUERY
 {
     LIST_ENTRY ListEntry;
@@ -832,6 +833,7 @@ typedef struct _WS_ADDRINFOEX_QUERY
     LPOVERLAPPED Overlapped;
     LPLOOKUPSERVICE_COMPLETION_ROUTINE CompletionRoutine;
 } WS_ADDRINFOEX_QUERY, *PWS_ADDRINFOEX_QUERY;
+#endif
 
 static CRITICAL_SECTION WsAddrInfoExLock;
 static LIST_ENTRY WsAddrInfoExQueries;
@@ -850,6 +852,8 @@ WsAddrInfoExTerminate(VOID)
 {
     DeleteCriticalSection(&WsAddrInfoExLock);
 }
+
+#if (_WIN32_WINNT >= 0x0600)
 
 /*
  * @implemented
@@ -1155,6 +1159,7 @@ GetAddrInfoExCancel(IN LPHANDLE lpHandle)
     LeaveCriticalSection(&WsAddrInfoExLock);
     return ErrorCode;
 }
+#endif /* _WIN32_WINNT >= 0x0600 */
 
 #undef getaddrinfo
 /*
