@@ -910,14 +910,24 @@ NtfsQueryInformation(PNTFS_IRP_CONTEXT IrpContext)
             break;
 
         case FileNameInformation:
+            Status = NtfsGetNameInformation(FileObject,
+                                            Fcb,
+                                            DeviceObject,
+                                            SystemBuffer,
+                                            &BufferLength,
+                                            FALSE);
+            break;
+
+#if (NTDDI_VERSION >= NTDDI_VISTA)
         case FileNormalizedNameInformation:
             Status = NtfsGetNameInformation(FileObject,
                                             Fcb,
                                             DeviceObject,
                                             SystemBuffer,
                                             &BufferLength,
-                                            FileInformationClass == FileNormalizedNameInformation);
+                                            TRUE);
             break;
+#endif
 
         case FileInternalInformation:
             Status = NtfsGetInternalInformation(Fcb,
