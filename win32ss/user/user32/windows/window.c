@@ -117,7 +117,10 @@ CloseWindow(HWND hWnd)
 {
     /* NOTE: CloseWindow does minimizes, and doesn't close. */
     SetActiveWindow(hWnd);
-    return ShowWindow(hWnd, SW_SHOWMINIMIZED);
+    /* Like Windows, the window stays active and in the foreground, but
+     * loses the focus (SW_SHOWMINIMIZED would activate it, SW_MINIMIZE
+     * would activate another window) */
+    return ShowWindow(hWnd, SW_SHOWMINNOACTIVE);
 }
 
 FORCEINLINE
