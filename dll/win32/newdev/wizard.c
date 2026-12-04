@@ -1317,6 +1317,12 @@ DisplayWizard(
     HPROPSHEETPAGE ahpsp[IDD_MAXIMUMPAGE + 1];
     PROPSHEETPAGE psp = {0};
     HRESULT hr = CoInitialize(NULL); /* for SHAutoComplete */
+    INITCOMMONCONTROLSEX InitControls;
+
+    /* For the progress bar of the install page */
+    InitControls.dwSize = sizeof(INITCOMMONCONTROLSEX);
+    InitControls.dwICC = ICC_PROGRESS_CLASS;
+    InitCommonControlsEx(&InitControls);
 
     /* zero based index */
     startPage -= IDD_FIRSTPAGE;
