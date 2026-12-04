@@ -125,6 +125,7 @@ typedef struct _WORKITEM_DATA
 #define   SER_IIR(x)   ((PUCHAR)(x)+2) /* Interrupt Identification Register */
 #define     SR_IIR_SELF           0x00
 #define     SR_IIR_ID_MASK        0x07
+#define     SR_IIR_NOT_PENDING    0x01
 #define     SR_IIR_MSR_CHANGE     SR_IIR_SELF
 #define     SR_IIR_THR_EMPTY     (SR_IIR_SELF | 2)
 #define     SR_IIR_DATA_RECEIVED (SR_IIR_SELF | 4)
