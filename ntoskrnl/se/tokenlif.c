@@ -20,6 +20,55 @@
 
 /**
  * @brief
+ * Computes the integrity level of a new token. A mandatory label passed
+ * among the groups (SE_GROUP_INTEGRITY, S-1-16-x) is taken as is; otherwise
+ * the level follows the user, as Windows assigns it: system for the service
+ * accounts, high for administrators, untrusted for anonymous and medium for
+ * everyone else.
+ */
+static
+ULONG
+SepGetInitialIntegrityLevel(
+    _In_ PSID User,
+    _In_ ULONG GroupCount,
+    _In_ PSID_AND_ATTRIBUTES Groups,
+    _In_ ULONG TokenFlags)
+{
+    static SID_IDENTIFIER_AUTHORITY MandatoryLabelAuthority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+    ULONG i;
+
+    for (i = 0; i < GroupCount; i++)
+    {
+        PISID Sid = Groups[i].Sid;
+
+        if ((Groups[i].Attributes & SE_GROUP_INTEGRITY) &&
+            Sid->SubAuthorityCount == 1 &&
+            RtlEqualMemory(&Sid->IdentifierAuthority,
+                           &MandatoryLabelAuthority,
+                           sizeof(MandatoryLabelAuthority)))
+        {
+            return Sid->SubAuthority[0];
+        }
+    }
+
+    if (RtlEqualSid(User, SeLocalSystemSid) ||
+        RtlEqualSid(User, SeLocalServiceSid) ||
+        RtlEqualSid(User, SeNetworkServiceSid))
+    {
+        return SECURITY_MANDATORY_SYSTEM_RID;
+    }
+
+    if (RtlEqualSid(User, SeAnonymousLogonSid))
+        return SECURITY_MANDATORY_UNTRUSTED_RID;
+
+    if (TokenFlags & TOKEN_HAS_ADMIN_GROUP)
+        return SECURITY_MANDATORY_HIGH_RID;
+
+    return SECURITY_MANDATORY_MEDIUM_RID;
+}
+
+/**
+ * @brief
  * Internal function responsible for access token object creation in the kernel.
  * A fully created token objected is inserted into the token handle, thus the handle
  * becoming a valid handle to an access token object and ready for use.
@@ -232,6 +281,14 @@ SepCreateToken(
     AccessToken->DynamicCharged = TokenPagedCharges - TotalSize;
 
     AccessToken->TokenFlags = TokenFlags & ~TOKEN_SESSION_NOT_REFERENCED;
+
+    /* The mandatory label */
+    AccessToken->IntegrityLevel = SepGetInitialIntegrityLevel(User->Sid,
+                                                              GroupCount,
+                                                              Groups,
+                                                              TokenFlags);
+    AccessToken->MandatoryPolicy = TOKEN_MANDATORY_POLICY_NO_WRITE_UP |
+                                   TOKEN_MANDATORY_POLICY_NEW_PROCESS_MIN;
 
     /* Copy and reference the logon session */
     AccessToken->AuthenticationId = *AuthenticationId;
@@ -549,6 +606,8 @@ SepDuplicateToken(
 
     AccessToken->SessionId = Token->SessionId;
     AccessToken->ModifiedId = Token->ModifiedId;
+    AccessToken->IntegrityLevel = Token->IntegrityLevel;
+    AccessToken->MandatoryPolicy = Token->MandatoryPolicy;
 
     AccessToken->TokenFlags = Token->TokenFlags & ~TOKEN_SESSION_NOT_REFERENCED;
 
@@ -879,6 +938,9 @@ SepPerformTokenFiltering(
     ULONG PrimaryGroupIndex;
     ULONG RestrictedSidsInList;
     ULONG RestrictedSidsInToken;
+    PSID_AND_ATTRIBUTES NewRestrictedSids;
+    ULONG NewRestrictedSidCount;
+    PVOID Alignment;
     ULONG VariableLength, TotalSize;
     ULONG PrivsInToken, PrivsInList;
     ULONG GroupsInToken, GroupsInList;
@@ -915,9 +977,9 @@ SepPerformTokenFiltering(
          * of the current token and the length of the restricted
          * SIDs for the filtered token.
          */
-        RestrictedSidsLength = RestrictedSidsCount * sizeof(SID_AND_ATTRIBUTES);
-        RestrictedSidsLength += RtlLengthSidAndAttributes(RestrictedSidsCount, RestrictedSidsIntoToken);
-        RestrictedSidsLength = ALIGN_UP_BY(RestrictedSidsLength, sizeof(PVOID));
+        /* The array and the SIDs, plus room to align the array */
+        RestrictedSidsLength = RtlLengthSidAndAttributes(RestrictedSidsCount, RestrictedSidsIntoToken);
+        RestrictedSidsLength = ALIGN_UP_BY(RestrictedSidsLength, sizeof(PVOID)) + sizeof(PVOID);
 
         /*
          * The variable length of the token is not just
@@ -925,7 +987,7 @@ SepPerformTokenFiltering(
          * but also the sum of the restricted SIDs length.
          */
         VariableLength += RestrictedSidsLength;
-        TotalSize = FIELD_OFFSET(TOKEN, VariablePart) + VariableLength + RestrictedSidsLength;
+        TotalSize = FIELD_OFFSET(TOKEN, VariablePart) + VariableLength;
     }
     else
     {
@@ -991,6 +1053,8 @@ SepPerformTokenFiltering(
 
     /* Copy the mutable fields */
     AccessToken->SessionId = Token->SessionId;
+    AccessToken->IntegrityLevel = Token->IntegrityLevel;
+    AccessToken->MandatoryPolicy = Token->MandatoryPolicy;
     AccessToken->TokenFlags = Token->TokenFlags & ~TOKEN_SESSION_NOT_REFERENCED;
 
     /* Reference the logon session */
@@ -1127,30 +1191,65 @@ SepPerformTokenFiltering(
         ASSERT(VariableLength >= RestrictedSidsLength);
 
         /*
-         * Now let's begin inserting the restricted SIDs into the filtered
-         * access token from the list the caller gave us.
+         * The array goes first, pointer aligned, then the SIDs themselves:
+         * the caller's SIDs are captured copies that go away after this call.
          */
-        AccessToken->RestrictedSidCount = RestrictedSidsCount;
-        AccessToken->RestrictedSids = EndMem;
-        EndMem = (PVOID)((ULONG_PTR)EndMem + RestrictedSidsLength);
-        VariableLength -= RestrictedSidsLength;
+        Alignment = ALIGN_UP_POINTER_BY(EndMem, sizeof(PVOID));
+        VariableLength -= (ULONG)((ULONG_PTR)Alignment - (ULONG_PTR)EndMem);
+        NewRestrictedSids = Alignment;
+        EndMem = &NewRestrictedSids[RestrictedSidsCount];
+        VariableLength -= RestrictedSidsCount * sizeof(SID_AND_ATTRIBUTES);
+        NewRestrictedSidCount = 0;
 
-        RtlCopyMemory(AccessToken->RestrictedSids,
-                      RestrictedSidsIntoToken,
-                      AccessToken->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES));
-
-        /*
-         * As we've copied the restricted SIDs into
-         * the token, we must assign them the following
-         * combination of attributes SE_GROUP_ENABLED,
-         * SE_GROUP_ENABLED_BY_DEFAULT and SE_GROUP_MANDATORY.
-         * With such attributes we estabilish that restricting
-         * SIDs into the token are enabled for access checks.
-         */
-        for (RestrictedSidsInToken = 0; RestrictedSidsInToken < AccessToken->RestrictedSidCount; RestrictedSidsInToken++)
+        for (RestrictedSidsInList = 0; RestrictedSidsInList < RestrictedSidsCount; RestrictedSidsInList++)
         {
-            AccessToken->RestrictedSids[RestrictedSidsInToken].Attributes |= (SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY);
+            /*
+             * A restricted token can only be restricted further: its
+             * restricting SIDs become the intersection of the ones it has
+             * and the ones given.
+             */
+            if (Token->RestrictedSidCount > 0)
+            {
+                BOOLEAN Found = FALSE;
+
+                for (RestrictedSidsInToken = 0; RestrictedSidsInToken < Token->RestrictedSidCount; RestrictedSidsInToken++)
+                {
+                    if (RtlEqualSid(Token->RestrictedSids[RestrictedSidsInToken].Sid,
+                                    RestrictedSidsIntoToken[RestrictedSidsInList].Sid))
+                    {
+                        Found = TRUE;
+                        break;
+                    }
+                }
+
+                if (!Found)
+                    continue;
+            }
+
+            Status = RtlCopySidAndAttributesArray(1,
+                                                  &RestrictedSidsIntoToken[RestrictedSidsInList],
+                                                  VariableLength,
+                                                  &NewRestrictedSids[NewRestrictedSidCount],
+                                                  EndMem,
+                                                  &EndMem,
+                                                  &VariableLength);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("SepPerformTokenFiltering(): Failed to copy the restricted SIDs (Status 0x%lx)\n", Status);
+                goto Quit;
+            }
+
+            /*
+             * Restricting SIDs are enabled for access checks: give them
+             * SE_GROUP_ENABLED, SE_GROUP_ENABLED_BY_DEFAULT and SE_GROUP_MANDATORY.
+             */
+            NewRestrictedSids[NewRestrictedSidCount].Attributes =
+                SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY;
+            NewRestrictedSidCount++;
         }
+
+        AccessToken->RestrictedSids = NewRestrictedSids;
+        AccessToken->RestrictedSidCount = NewRestrictedSidCount;
 
         /*
          * As we added restricted SIDs into the token, mark
