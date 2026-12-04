@@ -14,6 +14,7 @@ add_compile_definitions(
 )
 
 add_library(ucrtbase SHARED
+    c99math.c
     cxxguard.cpp
     printf.c
     stubs.c
