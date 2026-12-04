@@ -333,7 +333,7 @@ double __cdecl remquo(double x, double y, int *quo)
     }
     else
     {
-        uxi &= -1ULL >> 12;
+        uxi &= ~0ULL >> 12;
         uxi |= 1ULL << 52;
     }
     if (!ey)
@@ -343,7 +343,7 @@ double __cdecl remquo(double x, double y, int *quo)
     }
     else
     {
-        uy.i &= -1ULL >> 12;
+        uy.i &= ~0ULL >> 12;
         uy.i |= 1ULL << 52;
     }
 
