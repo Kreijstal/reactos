@@ -538,6 +538,8 @@ typedef struct _PS_CREATE_INFO
 //
 #define PSF2_PROTECTED_BIT                      0x800
 #define PSF2_PROCESS_DELETE_SELF_BIT            0x8000
+#define PSF2_DEFAULT_PAGE_PRIORITY_SHIFT        12
+#define PSF2_DEFAULT_PAGE_PRIORITY_MASK         0x7000
 #endif
 
 //
@@ -638,6 +640,25 @@ typedef enum _PROCESSINFOCLASS
     ProcessRevokeFileHandles,
     ProcessWorkingSetControl,
     ProcessHandleTable,
+    ProcessCheckStackExtentsMode,
+    ProcessCommandLineInformation,
+    ProcessProtectionInformation,
+    ProcessMemoryExhaustion,
+    ProcessFaultInformation,
+    ProcessTelemetryIdInformation,
+    ProcessCommitReleaseInformation,
+    ProcessDefaultCpuSetsInformation,
+    ProcessAllowedCpuSetsInformation,
+    ProcessSubsystemProcess,
+    ProcessJobMemoryInformation,
+    ProcessInPrivate,
+    ProcessRaiseUMExceptionOnInvalidHandleClose,
+    ProcessIumChallengeResponse,
+    ProcessChildProcessInformation,
+    ProcessHighGraphicsPriorityInformation,
+    ProcessSubsystemInformation,
+    ProcessEnergyValues,
+    ProcessPowerThrottlingState = 77,
     MaxProcessInfoClass
 } PROCESSINFOCLASS;
 
@@ -1451,6 +1472,23 @@ typedef struct _POWER_THROTTLING_THREAD_STATE
     ULONG StateMask;
 } POWER_THROTTLING_THREAD_STATE, *PPOWER_THROTTLING_THREAD_STATE;
 
+//
+// ProcessPowerThrottlingState: which throttling the process controls itself
+// (ControlMask) and which of those it wants on (StateMask)
+//
+#define POWER_THROTTLING_PROCESS_CURRENT_VERSION            1
+#define POWER_THROTTLING_PROCESS_EXECUTION_SPEED            0x1
+#define POWER_THROTTLING_PROCESS_DELAYTIMERS                0x2
+#define POWER_THROTTLING_PROCESS_IGNORE_TIMER_RESOLUTION    0x4
+#define POWER_THROTTLING_PROCESS_VALID_FLAGS                0x7
+
+typedef struct _POWER_THROTTLING_PROCESS_STATE
+{
+    ULONG Version;
+    ULONG ControlMask;
+    ULONG StateMask;
+} POWER_THROTTLING_PROCESS_STATE, *PPOWER_THROTTLING_PROCESS_STATE;
+
 #ifndef NTOS_MODE_USER
 
 //
@@ -1965,6 +2003,7 @@ typedef struct _EPROCESS
     ULONG RequestedTimerResolution;
 #endif
     ULONG MitigationPolicies[PS_MITIGATION_POLICY_COUNT];
+    ULONG PowerThrottling; /* ControlMask, StateMask << 16 */
 } EPROCESS;
 
 //
