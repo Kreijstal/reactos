@@ -362,17 +362,24 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
 
 static
 BOOLEAN
-NtfsUseDataCache(PNTFS_FCB Fcb, PFILE_OBJECT FileObject, PIRP Irp)
+NtfsStreamUsesDataCache(PNTFS_FCB Fcb, PFILE_OBJECT FileObject)
 {
     /* Separate path FCBs of hard links do not own a shared stream cache.
      * Their I/O stays coherent through the common volume cache instead,
      * including after an unlink leaves one name but several live path FCBs. */
     ASSERT(Fcb->FileLock != NULL);
-    return !(Irp->Flags & (IRP_PAGING_IO | IRP_NOCACHE)) &&
-           !(FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) &&
+    return !(FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) &&
            !NtfsFCBIsCompressed(Fcb) && !NtfsFCBIsEncrypted(Fcb) &&
            !(Fcb->Entry.FileAttributes & NTFS_FILE_TYPE_SPARSE) &&
            Fcb->LinkCount == 1 && !Fcb->FileLock->MultipleFcbs;
+}
+
+static
+BOOLEAN
+NtfsUseDataCache(PNTFS_FCB Fcb, PFILE_OBJECT FileObject, PIRP Irp)
+{
+    return !(Irp->Flags & (IRP_PAGING_IO | IRP_NOCACHE)) &&
+           NtfsStreamUsesDataCache(Fcb, FileObject);
 }
 
 static
@@ -411,6 +418,127 @@ NtfsCachedReadFile(PFILE_OBJECT FileObject,
     }
     _SEH2_END;
     return Status;
+}
+
+/* Serve a cached read in the caller: from fast I/O, or for an asynchronous
+ * request that must not block. Returns FALSE when the read has to go through
+ * the IRP path instead: a resource or pages it may not wait for, a stale or
+ * absent stream cache, or an exception (the IRP path reports it). Like
+ * Windows, a read at or past the end of the file fails with
+ * STATUS_END_OF_FILE here. */
+static
+BOOLEAN
+NtfsTryCachedRead(PNTFS_FCB Fcb,
+                  PFILE_OBJECT FileObject,
+                  PLARGE_INTEGER Offset,
+                  ULONG Length,
+                  BOOLEAN Wait,
+                  ULONG Key,
+                  PVOID Buffer,
+                  PIO_STATUS_BLOCK IoStatus)
+{
+    BOOLEAN Done = FALSE;
+
+    IoStatus->Status = STATUS_SUCCESS;
+    IoStatus->Information = 0;
+
+    if (FileObject->PrivateCacheMap == NULL ||
+        !NtfsStreamUsesDataCache(Fcb, FileObject))
+    {
+        return FALSE;
+    }
+
+    if (!ExAcquireResourceSharedLite(&Fcb->MainResource, Wait))
+        return FALSE;
+
+    if (!ExAcquireResourceSharedLite(&Fcb->PagingIoResource, Wait))
+    {
+        ExReleaseResourceLite(&Fcb->MainResource);
+        return FALSE;
+    }
+
+    if (Length == 0)
+    {
+        Done = TRUE;
+    }
+    else if (Offset->QuadPart >= Fcb->RFCB.FileSize.QuadPart)
+    {
+        IoStatus->Status = STATUS_END_OF_FILE;
+        Done = TRUE;
+    }
+    else if (Fcb->DataCacheGeneration == Fcb->CacheGeneration)
+    {
+        if (!NtfsFastCheckFileLockForRead(Fcb, FileObject, Offset, Length, Key))
+        {
+            IoStatus->Status = STATUS_FILE_LOCK_CONFLICT;
+            Done = TRUE;
+        }
+        else
+        {
+            Length = (ULONG)min((LONGLONG)Length, Fcb->RFCB.FileSize.QuadPart - Offset->QuadPart);
+            _SEH2_TRY
+            {
+                Done = CcCopyRead(FileObject, Offset, Length, Wait, Buffer, IoStatus);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                IoStatus->Status = STATUS_SUCCESS;
+                IoStatus->Information = 0;
+                Done = FALSE;
+            }
+            _SEH2_END;
+        }
+    }
+
+    ExReleaseResourceLite(&Fcb->PagingIoResource);
+    ExReleaseResourceLite(&Fcb->MainResource);
+    return Done;
+}
+
+BOOLEAN
+NTAPI
+NtfsFastIoRead(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ ULONG Length,
+    _In_ BOOLEAN Wait,
+    _In_ ULONG LockKey,
+    _Out_ PVOID Buffer,
+    _Out_ PIO_STATUS_BLOCK IoStatus,
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PNTFS_FCB Fcb = FileObject->FsContext;
+    BOOLEAN TopLevel, Done;
+
+    /* Only user opens of data streams on a mounted volume; everything else
+     * takes the IRP path */
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    if (Fcb == NULL || FileObject->FsContext2 == NULL ||
+        (Fcb->Vcb->Flags & VCB_VOLUME_DISMOUNTED) ||
+        (Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM | FCB_IS_PAGING_FILE)) ||
+        NtfsFCBIsDirectory(Fcb))
+    {
+        return FALSE;
+    }
+
+    FsRtlEnterFileSystem();
+    TopLevel = (IoGetTopLevelIrp() == NULL);
+    if (TopLevel)
+        IoSetTopLevelIrp((PIRP)FSRTL_FAST_IO_TOP_LEVEL_IRP);
+
+    Done = NtfsTryCachedRead(Fcb, FileObject, FileOffset, Length, Wait, LockKey, Buffer, IoStatus);
+
+    if (TopLevel)
+        IoSetTopLevelIrp(NULL);
+    FsRtlExitFileSystem();
+
+    if (Done && NT_SUCCESS(IoStatus->Status))
+    {
+        FileObject->Flags |= FO_FILE_FAST_IO_READ;
+        FileObject->CurrentByteOffset.QuadPart = FileOffset->QuadPart + IoStatus->Information;
+    }
+    return Done;
 }
 
 NTSTATUS
@@ -485,6 +613,20 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
         if (!(IrpContext->Flags & IRPCONTEXT_CANWAIT) &&
             !(Irp->Flags & IRP_PAGING_IO) && !(Fcb->Flags & FCB_IS_VOLUME))
         {
+            /* Like Windows, serve an asynchronous read from the cache in the
+             * caller when nothing has to wait: the request completes before
+             * NtReadFile returns STATUS_PENDING, so the caller's IOSB and
+             * buffer are already filled. Posting it would complete it later,
+             * racing with whatever else the caller does on the handle. */
+            if (!(Irp->Flags & IRP_NOCACHE) &&
+                NtfsTryCachedRead(Fcb, FileObject, &ReadOffset, ReadLength, FALSE,
+                                  IrpContext->Stack->Parameters.Read.Key, Buffer, &IoStatus))
+            {
+                IrpContext->Flags |= IRPCONTEXT_RETURN_PENDING;
+                Irp->IoStatus.Information = NT_SUCCESS(IoStatus.Status) ? IoStatus.Information : 0;
+                return IoStatus.Status;
+            }
+
             Status = NtfsLockUserBuffer(Irp, ReadLength, IoWriteAccess);
             if (!NT_SUCCESS(Status))
                 return Status;

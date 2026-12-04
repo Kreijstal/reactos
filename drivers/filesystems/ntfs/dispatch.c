@@ -379,6 +379,12 @@ Complete:
     if (IrpContext->Flags & IRPCONTEXT_COMPLETE)
     {
         Irp->IoStatus.Status = Status;
+        if (IrpContext->Flags & IRPCONTEXT_RETURN_PENDING)
+        {
+            ASSERT(Status != STATUS_PENDING);
+            IoMarkIrpPending(Irp);
+            Status = STATUS_PENDING;
+        }
         IoCompleteRequest(Irp, IrpContext->PriorityBoost);
     }
 
