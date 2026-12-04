@@ -39,6 +39,12 @@
 @ cdecl IsPartitionActive(ptr)          ## -private
 @ cdecl SelectPartition(ptr long long)
 
+;; unattsetup
+@ stdcall UnattendGetPartitionByID(ptr long)
+@ stdcall UnattendGetPartitionID(ptr)
+@ stdcall UnattendXmlSelectInstallPartition(ptr ptr)
+@ stdcall UnattendXmlGetVolumeFormat(ptr ptr ptr ptr)
+
 ;; partinfo
 @ stdcall LookupPartitionTypeString(long ptr)
 
