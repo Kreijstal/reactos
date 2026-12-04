@@ -26,6 +26,44 @@ ForwardIrpAndForget(
 	return IoCallDriver(LowerDevice, Irp);
 }
 
+typedef struct _SERIAL_IER_CONTEXT
+{
+	PSERIAL_DEVICE_EXTENSION DeviceExtension;
+	UCHAR Bits;
+} SERIAL_IER_CONTEXT, *PSERIAL_IER_CONTEXT;
+
+static BOOLEAN NTAPI
+SerialEnableIerSynchronized(
+	IN PVOID SynchronizeContext)
+{
+	PSERIAL_IER_CONTEXT Context = SynchronizeContext;
+	PUCHAR ComPortBase = ULongToPtr(Context->DeviceExtension->BaseAddress);
+
+	WRITE_PORT_UCHAR(SER_IER(ComPortBase),
+		READ_PORT_UCHAR(SER_IER(ComPortBase)) | Context->Bits);
+	return TRUE;
+}
+
+/*
+ * The interrupt service routine masks the sources it hands to the DPCs;
+ * IER is read-modify-written by the ISR and by the DPCs (and SerialWrite)
+ * on other processors, so do it under the interrupt spin lock.
+ */
+static VOID
+SerialEnableIer(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension,
+	IN UCHAR Bits)
+{
+	SERIAL_IER_CONTEXT Context;
+
+	Context.DeviceExtension = DeviceExtension;
+	Context.Bits = Bits;
+	if (DeviceExtension->Interrupt)
+		KeSynchronizeExecution(DeviceExtension->Interrupt, SerialEnableIerSynchronized, &Context);
+	else
+		SerialEnableIerSynchronized(&Context);
+}
+
 VOID NTAPI
 SerialReceiveByte(
 	IN PKDPC Dpc,
@@ -37,7 +75,6 @@ SerialReceiveByte(
 	PUCHAR ComPortBase;
 	UCHAR Byte;
 	KIRQL Irql;
-	UCHAR IER;
 	NTSTATUS Status;
 
 	DeviceExtension = (PSERIAL_DEVICE_EXTENSION)pDeviceExtension;
@@ -59,8 +96,7 @@ SerialReceiveByte(
 	KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
 
 	/* allow new interrupts */
-	IER = READ_PORT_UCHAR(SER_IER(ComPortBase));
-	WRITE_PORT_UCHAR(SER_IER(ComPortBase), IER | SR_IER_DATA_RECEIVED);
+	SerialEnableIer(DeviceExtension, SR_IER_DATA_RECEIVED);
 }
 
 VOID NTAPI
@@ -74,7 +110,6 @@ SerialSendByte(
 	PUCHAR ComPortBase;
 	UCHAR Byte;
 	KIRQL Irql;
-	UCHAR IER;
 	NTSTATUS Status;
 
 	DeviceExtension = (PSERIAL_DEVICE_EXTENSION)pDeviceExtension;
@@ -95,8 +130,7 @@ SerialSendByte(
 	if (!IsCircularBufferEmpty(&DeviceExtension->OutputBuffer))
 	{
 		/* allow new interrupts */
-		IER = READ_PORT_UCHAR(SER_IER(ComPortBase));
-		WRITE_PORT_UCHAR(SER_IER(ComPortBase), IER | SR_IER_THR_EMPTY);
+		SerialEnableIer(DeviceExtension, SR_IER_THR_EMPTY);
 	}
 	KeReleaseSpinLock(&DeviceExtension->OutputBufferLock, Irql);
 }
@@ -121,6 +155,7 @@ SerialInterruptService(
 	PUCHAR ComPortBase;
 	UCHAR Iir;
 	ULONG Events = 0;
+	ULONG Loops;
 	BOOLEAN ret = FALSE;
 
 	/* FIXME: sometimes, produce SERIAL_EV_RXFLAG event */
@@ -129,11 +164,22 @@ SerialInterruptService(
 	DeviceExtension = (PSERIAL_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 	ComPortBase = ULongToPtr(DeviceExtension->BaseAddress);
 
+	/*
+	 * The UART reports one source at a time, and its interrupt line stays
+	 * asserted while any source is pending.  ISA serial interrupts are
+	 * edge triggered: returning with a source still pending (say, the
+	 * transmitter while the receiver was handled) leaves the line high and
+	 * no interrupt ever comes again.  So service sources until none is
+	 * pending (IIR bit 0 set).
+	 */
+	for (Loops = 0; Loops < 16; Loops++)
+	{
 	Iir = READ_PORT_UCHAR(SER_IIR(ComPortBase));
 	if (Iir == 0xff)
 		return TRUE;
+	if (Iir & SR_IIR_NOT_PENDING)
+		break;
 	Iir &= SR_IIR_ID_MASK;
-	if ((Iir & SR_IIR_SELF) != 0) { return FALSE; }
 
 	switch (Iir)
 	{
@@ -173,27 +219,29 @@ SerialInterruptService(
 				INFO_(SERIAL, "SR_MSR_DCD_CHANGED changed: now %d\n", MSR & SR_MSR_DCD);
 				Events |= SERIAL_EV_RLSD;
 			}
-			IER = READ_PORT_UCHAR(SER_IER(ComPortBase));
-			WRITE_PORT_UCHAR(SER_IER(ComPortBase), IER | SR_IER_MSR_CHANGE);
-
 			ret = TRUE;
-			goto done;
+			break;
 		}
 		case SR_IIR_THR_EMPTY:
 		{
 			TRACE_(SERIAL, "SR_IIR_THR_EMPTY\n");
 
+			/* Reading IIR cleared this source */
 			KeInsertQueueDpc(&DeviceExtension->SendByteDpc, NULL, NULL);
 			Events |= SERIAL_EV_TXEMPTY;
 
 			ret = TRUE;
-			goto done;
+			break;
 		}
 		case SR_IIR_DATA_RECEIVED:
 		{
 			ULONG AlreadyReceivedBytes, Limit;
 			TRACE_(SERIAL, "SR_IIR_DATA_RECEIVED\n");
 
+			/* The source lasts until the DPC reads the receiver: mask it,
+			 * the DPC unmasks it */
+			WRITE_PORT_UCHAR(SER_IER(ComPortBase),
+				READ_PORT_UCHAR(SER_IER(ComPortBase)) & ~SR_IER_DATA_RECEIVED);
 			KeInsertQueueDpc(&DeviceExtension->ReceivedByteDpc, NULL, NULL);
 			Events |= SERIAL_EV_RXCHAR;
 
@@ -208,7 +256,7 @@ SerialInterruptService(
 			}
 
 			ret = TRUE;
-			goto done;
+			break;
 		}
 		case SR_IIR_ERROR:
 		{
@@ -238,11 +286,11 @@ SerialInterruptService(
 			}
 
 			ret = TRUE;
-			goto done;
+			break;
 		}
 	}
+	}
 
-done:
 	if (!ret)
 		return FALSE;
 	if (DeviceExtension->WaitOnMaskIrp && (Events & DeviceExtension->WaitMask))
