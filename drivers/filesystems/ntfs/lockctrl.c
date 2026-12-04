@@ -106,6 +106,31 @@ NtfsCheckFileLock(PNTFS_FCB Fcb,
     return Allowed;
 }
 
+/* Fast I/O has no IRP: check the read against the byte-range locks with
+ * the caller's key, file object and process. */
+BOOLEAN
+NtfsFastCheckFileLockForRead(PNTFS_FCB Fcb,
+                             PFILE_OBJECT FileObject,
+                             PLARGE_INTEGER Offset,
+                             ULONG Length,
+                             ULONG Key)
+{
+    PNTFS_FILE_LOCK FileLock = Fcb->FileLock;
+    LARGE_INTEGER LockLength;
+    BOOLEAN Allowed;
+
+    if (Length == 0)
+        return TRUE;
+    ASSERT(FileLock != NULL);
+    LockLength.QuadPart = Length;
+
+    ExAcquireResourceExclusiveLite(&FileLock->Resource, TRUE);
+    Allowed = FsRtlFastCheckLockForRead(&FileLock->Lock, Offset, &LockLength, Key,
+                                        FileObject, PsGetCurrentProcess());
+    ExReleaseResourceLite(&FileLock->Resource);
+    return Allowed;
+}
+
 /* FileLock->Resource serializes this list, including across hard-link FCBs. */
 static
 NTSTATUS

@@ -683,6 +683,8 @@ typedef struct {
 #define IRPCONTEXT_CANWAIT 0x1
 #define IRPCONTEXT_COMPLETE 0x2
 #define IRPCONTEXT_QUEUE 0x4
+/* Completed in the dispatch, but STATUS_PENDING is returned, as Windows does for asynchronous I/O */
+#define IRPCONTEXT_RETURN_PENDING 0x8
 
 /* A run with no backing storage: zeroed on read, rejected on write */
 #define NTFS_SPARSE_LBO ((LONGLONG)-1)
@@ -1762,6 +1764,9 @@ NtfsReleaseFileLock(PNTFS_FILE_LOCK FileLock);
 
 BOOLEAN
 NtfsCheckFileLock(PNTFS_FCB Fcb, PIRP Irp, PLARGE_INTEGER Offset, ULONG Length, BOOLEAN Write);
+
+BOOLEAN
+NtfsFastCheckFileLockForRead(PNTFS_FCB Fcb, PFILE_OBJECT FileObject, PLARGE_INTEGER Offset, ULONG Length, ULONG Key);
 
 
 /* mft.c */
