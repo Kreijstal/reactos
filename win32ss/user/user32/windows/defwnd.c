@@ -927,6 +927,13 @@ RealDefWindowProcA(HWND hWnd,
 
         case WM_SETTEXT:
         {
+            /* Like Windows, a text pointer with a zero high word is refused */
+            if (lParam && IS_INTRESOURCE(lParam))
+            {
+                Result = 0;
+                break;
+            }
+
             DefSetText(hWnd, (PCWSTR)lParam, TRUE);
 
             if ((GetWindowLongPtrW(hWnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
@@ -1147,6 +1154,13 @@ RealDefWindowProcW(HWND hWnd,
 
         case WM_SETTEXT:
         {
+            /* Like Windows, a text pointer with a zero high word is refused */
+            if (lParam && IS_INTRESOURCE(lParam))
+            {
+                Result = 0;
+                break;
+            }
+
             DefSetText(hWnd, (PCWSTR)lParam, FALSE);
 
             if ((GetWindowLongPtrW(hWnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
