@@ -1993,6 +1993,9 @@ NtfsCreateFile(PDEVICE_OBJECT DeviceObject,
         NtfsReleaseFCB(DeviceExt, ParentFcb);
     }
 
+    if (Status == STATUS_SUCCESS && FileObject->FsContext != NULL && FileObject->FsContext2 != NULL)
+        NtfsSetOpenedName(FileObject->FsContext, FileObject->FsContext2, &Path);
+
     ExFreePoolWithTag(Path.Buffer, TAG_NTFS);
 
     /* Mm opens its paging files this way, and only Mm does I/O to them */

@@ -288,6 +288,10 @@ typedef struct
     ULONG EaIndex;
     /* IRP_MJ_QUERY_QUOTA: the owner ID an enumeration goes on from */
     ULONG QuotaOwnerId;
+    /* The name of this open when it went through a DOS name, from pool (TAG_NTFS);
+     * it stands while the FCB's PathGeneration is OpenedNameGeneration */
+    PWCHAR OpenedName;
+    ULONG OpenedNameGeneration;
 } NTFS_CCB, *PNTFS_CCB;
 
 /* NTFS has no "." or ".." in its indices, so directory enumeration makes them
@@ -815,6 +819,7 @@ typedef struct _FCB
     LIST_ENTRY FcbListEntry;
     LIST_ENTRY FcbHashEntry;
     ULONG PathNameHash;
+    ULONG PathGeneration;      /* bumped whenever PathName changes */
     struct _FCB* ParentFcb;
 
     ULONG DirIndex;
@@ -1578,6 +1583,12 @@ VOID
 NtfsReplaceFCBPath(
     _Inout_ PNTFS_FCB Fcb,
     _In_ PWCHAR Path);
+
+VOID
+NtfsSetOpenedName(
+    _In_ PNTFS_FCB Fcb,
+    _Inout_ PNTFS_CCB Ccb,
+    _In_ PCUNICODE_STRING Path);
 
 PWCHAR
 NtfsBuildChildPath(
