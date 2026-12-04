@@ -881,6 +881,14 @@ VOID
 WSAAPI
 WsAsyncGlobalInitialize(VOID);
 
+VOID
+WSAAPI
+WsAddrInfoExInitialize(VOID);
+
+VOID
+WSAAPI
+WsAddrInfoExTerminate(VOID);
+
 FORCEINLINE
 PWSPROCESS
 WsGetProcess(VOID)
