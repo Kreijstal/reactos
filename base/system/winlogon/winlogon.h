@@ -278,6 +278,7 @@ typedef enum _NOTIFICATION_TYPE
 
 extern HINSTANCE hAppInstance;
 extern PWLSESSION WLSession;
+extern BOOLEAN WlHeadless;
 
 #define WLX_LOGGINGOFF(wlxAction) \
   (((wlxAction) == WLX_SAS_ACTION_LOGOFF) || \
