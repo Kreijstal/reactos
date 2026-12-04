@@ -17,6 +17,9 @@ DBG_DEFAULT_CHANNEL(UserDce);
 static LIST_ENTRY LEDce;
 static INT DCECount = 0; // Count of DCE in system.
 
+/* The window LockWindowUpdate locked, if any */
+PWND gpwndLockUpdate = NULL;
+
 #define DCX_CACHECOMPAREMASK (DCX_CLIPSIBLINGS | DCX_CLIPCHILDREN | \
                               DCX_NORESETATTRS | DCX_LOCKWINDOWUPDATE | \
                               DCX_LAYEREDWIN | DCX_CACHE | DCX_WINDOW | \
@@ -261,6 +264,16 @@ noparent:
        PREGION RgnClip = REGION_LockRgn(Dce->hrgnClip);
        IntGdiCombineRgn(RgnVisible, RgnVisible, RgnClip, RGN_DIFF);
        REGION_UnlockRgn(RgnClip);
+   }
+
+   /* Like Windows, the DCs of a window locked by LockWindowUpdate and of its
+    * children draw nothing, unless they were asked for DCX_LOCKWINDOWUPDATE */
+   if (gpwndLockUpdate && Window && !(Flags & DCX_LOCKWINDOWUPDATE) &&
+       (Window == gpwndLockUpdate || IntIsChildWindow(gpwndLockUpdate, Window)))
+   {
+      if (RgnVisible != NULL)
+         REGION_Delete(RgnVisible);
+      RgnVisible = IntSysCreateRectpRgn(0, 0, 0, 0);
    }
 
    Dce->DCXFlags &= ~DCX_DCEDIRTY;
@@ -968,6 +981,50 @@ UserGethWnd( HDC hdc, PWNDOBJ *pwndo)
      }
   }
   return hWnd;
+}
+
+/*
+ * @implemented
+ *
+ * One window at a time can be locked: it and its children then draw nothing
+ * outside of DCX_LOCKWINDOWUPDATE DCs. Unlocking it invalidates it.
+ */
+BOOL APIENTRY
+NtUserLockWindowUpdate(HWND hWnd)
+{
+    PWND Window = NULL, OldWindow;
+    USER_REFERENCE_ENTRY Ref;
+    BOOL Ret = FALSE;
+
+    UserEnterExclusive();
+
+    if (hWnd && !(Window = UserGetWindowObject(hWnd)))
+        goto Exit;
+
+    /* Another window, or this one, is already locked */
+    if (Window && gpwndLockUpdate)
+        goto Exit;
+
+    OldWindow = gpwndLockUpdate;
+    gpwndLockUpdate = Window;
+
+    if (Window)
+        DceResetActiveDCEs(Window);
+
+    if (OldWindow)
+    {
+        UserRefObjectCo(OldWindow, &Ref);
+        DceResetActiveDCEs(OldWindow);
+        co_UserRedrawWindow(OldWindow, NULL, NULL,
+                            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        UserDerefObjectCo(OldWindow);
+    }
+
+    Ret = TRUE;
+
+Exit:
+    UserLeave();
+    return Ret;
 }
 
 HDC APIENTRY

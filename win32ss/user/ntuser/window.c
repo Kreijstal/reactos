@@ -725,6 +725,9 @@ LRESULT co_UserFreeWindow(PWND Window,
 
    DceFreeWindowDCE(Window);    /* Always do this to catch orphaned DCs */
 
+   if (gpwndLockUpdate == Window)
+      gpwndLockUpdate = NULL;
+
    IntUnlinkWindow(Window);
 
    if (Window->PropListItems)
