@@ -15,6 +15,7 @@
 WINE_DEFAULT_DEBUG_CHANNEL(user32);
 
 void MDI_CalcDefaultChildPos( HWND hwndClient, INT total, LPPOINT lpPos, INT delta, UINT *id );
+void MDI_CompleteChildCreation( HWND hwndChild, HWND hwndClient, DWORD dwStyle );
 extern LPCWSTR FASTCALL ClassNameToVersion(const void *lpszClass, LPCWSTR lpszMenuName, LPCWSTR *plpLibFileName, HANDLE *pContext, BOOL bAnsi);
 
 /* FUNCTIONS *****************************************************************/
@@ -381,6 +382,7 @@ CreateWindowExA(DWORD dwExStyle,
 {
     MDICREATESTRUCTA mdi;
     HWND hwnd;
+    BOOL bMdiChild = FALSE;
 
     if (!RegisterDefaultClasses)
     {
@@ -404,6 +406,8 @@ CreateWindowExA(DWORD dwExStyle,
            WARN("WS_EX_MDICHILD, but parent %p is not MDIClient\n", hWndParent);
            goto skip_mdi;
         }
+
+        bMdiChild = TRUE;
 
         /* lpParams of WM_[NC]CREATE is different for MDI children.
         * MDICREATESTRUCT members have the originally passed values.
@@ -482,6 +486,8 @@ skip_mdi:
                                 hInstance,
                                 lpParam,
                                 NUCWE_ANSI);
+    if (hwnd && bMdiChild)
+        MDI_CompleteChildCreation(hwnd, hWndParent, dwStyle);
     return hwnd;
 }
 
@@ -507,6 +513,7 @@ CreateWindowExW(DWORD dwExStyle,
 {
     MDICREATESTRUCTW mdi;
     HWND hwnd;
+    BOOL bMdiChild = FALSE;
 
     if (!RegisterDefaultClasses)
     {
@@ -530,6 +537,8 @@ CreateWindowExW(DWORD dwExStyle,
            WARN("WS_EX_MDICHILD, but parent %p is not MDIClient\n", hWndParent);
            goto skip_mdi;
         }
+
+        bMdiChild = TRUE;
 
         /* lpParams of WM_[NC]CREATE is different for MDI children.
         * MDICREATESTRUCT members have the originally passed values.
@@ -608,6 +617,8 @@ skip_mdi:
                                 hInstance,
                                 lpParam,
                                 0);
+    if (hwnd && bMdiChild)
+        MDI_CompleteChildCreation(hwnd, hWndParent, dwStyle);
     return hwnd;
 }
 

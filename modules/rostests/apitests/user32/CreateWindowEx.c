@@ -949,6 +949,70 @@ static MSG_ENTRY child_create_chain_MDI[] =
     { 0, 0 },
 };
 
+/* Windows 8.1 sends no WM_NCCALCSIZE to the child after the maximizing SetWindowPos */
+static MSG_ENTRY child_create_chain_MDI_win81[] =
+{
+    { 1, WM_GETMINMAXINFO, SENT },
+    { 1, WM_GETMINMAXINFO, SENT_RET },
+    { 1, WM_NCCREATE, SENT },
+    { 1, WM_NCCREATE, SENT_RET },
+    { 1, WM_NCCALCSIZE, SENT },
+    { 1, WM_NCCALCSIZE, SENT_RET },
+    { 1, WM_CREATE, SENT },
+        { 1, WM_PARENTNOTIFY, SENT },
+        { 1, WM_PARENTNOTIFY, SENT_RET },
+        { 2, WM_GETMINMAXINFO, SENT },
+        { 2, WM_GETMINMAXINFO, SENT_RET },
+        { 2, WM_NCCREATE, SENT },
+        { 2, WM_NCCREATE, SENT_RET },
+        { 2, WM_NCCALCSIZE, SENT },
+        { 2, WM_NCCALCSIZE, SENT_RET },
+        { 2, WM_CREATE, SENT },
+        { 2, WM_CREATE, SENT_RET },
+        { 2, WM_SIZE, SENT },
+        { 2, WM_SIZE, SENT_RET },
+        { 2, WM_MOVE, SENT },
+        { 2, WM_MOVE, SENT_RET },
+        { 2, WM_GETMINMAXINFO, SENT },
+        { 2, WM_GETMINMAXINFO, SENT_RET },
+        { 2, WM_WINDOWPOSCHANGING, SENT, SWP_FRAMECHANGED | SWP_NOACTIVATE | 0x8000 },
+        { 2, WM_GETMINMAXINFO, SENT },
+        { 2, WM_GETMINMAXINFO, SENT_RET },
+        { 2, WM_WINDOWPOSCHANGING, SENT_RET },
+        { 2, WM_NCCALCSIZE, SENT, 1 },
+        { 2, WM_NCCALCSIZE, SENT_RET },
+        { 2, WM_WINDOWPOSCHANGED, SENT, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW | 0x8800 },
+            { 2, WM_MOVE, SENT },
+            { 2, WM_MOVE, SENT_RET },
+            { 2, WM_SIZE, SENT, SIZE_MAXIMIZED },
+                { 1, WM_WINDOWPOSCHANGING, SENT, SWP_NOSIZE | SWP_NOZORDER | SWP_NOMOVE | SWP_FRAMECHANGED | SWP_NOACTIVATE },
+                { 1, WM_WINDOWPOSCHANGING, SENT_RET },
+                { 1, WM_NCCALCSIZE, SENT, TRUE },
+                { 1, WM_NCCALCSIZE, SENT_RET },
+                { 1, WM_WINDOWPOSCHANGED, SENT, SWP_NOSIZE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOREDRAW | SWP_FRAMECHANGED | SWP_NOACTIVATE | 0x1800 },
+                { 1, WM_WINDOWPOSCHANGED, SENT_RET },
+            { 2, WM_SIZE, SENT_RET },
+        { 2, WM_WINDOWPOSCHANGED, SENT_RET },
+        { 2, WM_SHOWWINDOW, SENT },
+        { 2, WM_SHOWWINDOW, SENT_RET },
+        { 2, WM_WINDOWPOSCHANGING, SENT, SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE },
+        { 2, WM_WINDOWPOSCHANGING, SENT_RET },
+        { 2, WM_CHILDACTIVATE, SENT },
+        { 2, WM_WINDOWPOSCHANGING, SENT, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE },
+        { 2, WM_WINDOWPOSCHANGING, SENT_RET },
+        { 2, WM_MDIACTIVATE, SENT },
+        { 2, WM_MDIACTIVATE, SENT_RET },
+        { 2, WM_CHILDACTIVATE, SENT_RET },
+        { 1, WM_WINDOWPOSCHANGING, SENT, SWP_NOSIZE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED },
+        { 1, WM_WINDOWPOSCHANGING, SENT_RET },
+        { 1, WM_NCCALCSIZE, SENT, TRUE },
+        { 1, WM_NCCALCSIZE, SENT_RET },
+        { 1, WM_WINDOWPOSCHANGED, SENT, SWP_NOSIZE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOREDRAW | SWP_FRAMECHANGED | SWP_NOACTIVATE | 0x1800 },
+        { 1, WM_WINDOWPOSCHANGED, SENT_RET },
+    { 1, WM_CREATE, SENT_RET },
+    { 0, 0 },
+};
+
 static MSG_ENTRY child_create_chain_MDI_below8[] =
 {
     { 1, WM_GETMINMAXINFO, SENT },
@@ -1089,6 +1153,7 @@ static void Test_Messages_MDI_Child(void)
 
     BOOL Below8 = !IsWindows8OrGreater();
     BOOL Below8NonServer = !IsWindows8OrGreater() && !IsWindowsServer();
+    BOOL Win81 = GetNTVersion() >= _WIN32_WINNT_WINBLUE;
 
     RegisterSimpleClass(MSGTestProcMDI2, L"Test_Message_MDI_Window_X2");
     RegisterSimpleClass(MSGChildProcMDI2, L"Test_Message_MDI_Window_Child2");
@@ -1102,7 +1167,8 @@ static void Test_Messages_MDI_Child(void)
                            200, 210, NULL, NULL, 0, NULL);
 
     ok(hWnd == g_TestWindow, "We are testing with %p instead of %p\n", g_TestWindow, hWnd);
-    COMPARE_CACHE(Below8NonServer ? (child_create_chain_MDI_below8_nonsrv) : (Below8 ? child_create_chain_MDI_below8 : child_create_chain_MDI));
+    COMPARE_CACHE(Below8NonServer ? (child_create_chain_MDI_below8_nonsrv) : (Below8 ? child_create_chain_MDI_below8 :
+                  (Win81 ? child_create_chain_MDI_win81 : child_create_chain_MDI)));
     DestroyWindow(hWnd);
     g_TestWindow = g_ChildWindow = NULL;
     EMPTY_CACHE();
@@ -1116,7 +1182,8 @@ static void Test_Messages_MDI_Child(void)
                            200, 210, NULL, NULL, 0, NULL);
 
     ok(hWnd == g_TestWindow, "We are testing with %p instead of %p\n", g_TestWindow, hWnd);
-    COMPARE_CACHE(Below8NonServer ? (child_create_chain_MDI_below8_nonsrv) : (Below8 ? child_create_chain_MDI_below8 : child_create_chain_MDI));
+    COMPARE_CACHE(Below8NonServer ? (child_create_chain_MDI_below8_nonsrv) : (Below8 ? child_create_chain_MDI_below8 :
+                  (Win81 ? child_create_chain_MDI_win81 : child_create_chain_MDI)));
     DestroyWindow(hWnd);
     g_TestWindow = g_ChildWindow = NULL;
     EMPTY_CACHE();
