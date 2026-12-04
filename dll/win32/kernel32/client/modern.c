@@ -185,6 +185,48 @@ QueryUnbiasedInterruptTimePrecise(PULONGLONG Time)
     QueryUnbiasedInterruptTime(Time);
 }
 
+/* The time since boot, in 100 ns units, including time spent asleep */
+VOID
+WINAPI
+QueryInterruptTime(PULONGLONG Time)
+{
+    ULONG High;
+    ULONG Low;
+
+    /* The shared page updates High2Time, LowPart, High1Time in that order */
+    do
+    {
+        High = SharedUserData->InterruptTime.High1Time;
+        Low = SharedUserData->InterruptTime.LowPart;
+    } while (High != SharedUserData->InterruptTime.High2Time);
+
+    *Time = ((ULONGLONG)High << 32) | Low;
+}
+
+VOID
+WINAPI
+QueryInterruptTimePrecise(PULONGLONG Time)
+{
+    /* The interrupt clock is the precise source the kernel keeps */
+    QueryInterruptTime(Time);
+}
+
+BOOL
+WINAPI
+CompareObjectHandles(HANDLE FirstObjectHandle,
+                     HANDLE SecondObjectHandle)
+{
+    NTSTATUS Status;
+
+    Status = NtCompareObjects(FirstObjectHandle, SecondObjectHandle);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 HANDLE
 WINAPI
 PowerCreateRequest(PREASON_CONTEXT Context)
@@ -240,3 +282,89 @@ OpenProcessToken(IN HANDLE ProcessHandle,
     return TRUE;
 }
 #endif
+
+/* The kernel class of a process information class, and its size */
+static
+BOOL
+BasepProcessInformationClass(PROCESS_INFORMATION_CLASS Class,
+                             PROCESSINFOCLASS *NtClass,
+                             DWORD *Size)
+{
+    switch (Class)
+    {
+        case ProcessMemoryPriority:
+            *NtClass = ProcessPagePriority;
+            *Size = sizeof(MEMORY_PRIORITY_INFORMATION);
+            return TRUE;
+
+        case ProcessPowerThrottling:
+            *NtClass = ProcessPowerThrottlingState;
+            *Size = sizeof(PROCESS_POWER_THROTTLING_STATE);
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+
+BOOL
+WINAPI
+GetProcessInformation(HANDLE Process,
+                      PROCESS_INFORMATION_CLASS ProcessInformationClass,
+                      LPVOID ProcessInformation,
+                      DWORD ProcessInformationSize)
+{
+    PROCESSINFOCLASS NtClass;
+    NTSTATUS Status;
+    DWORD Size;
+
+    if (!BasepProcessInformationClass(ProcessInformationClass, &NtClass, &Size) ||
+        ProcessInformationSize != Size)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    Status = NtQueryInformationProcess(Process, NtClass, ProcessInformation, Size, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL
+WINAPI
+SetProcessInformation(HANDLE Process,
+                      PROCESS_INFORMATION_CLASS ProcessInformationClass,
+                      LPVOID ProcessInformation,
+                      DWORD ProcessInformationSize)
+{
+    PROCESSINFOCLASS NtClass;
+    NTSTATUS Status;
+    DWORD Size;
+
+    if (!BasepProcessInformationClass(ProcessInformationClass, &NtClass, &Size) ||
+        ProcessInformationSize != Size || !ProcessInformation)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* Applications choose among the priorities up to normal */
+    if (ProcessInformationClass == ProcessMemoryPriority &&
+        ((PMEMORY_PRIORITY_INFORMATION)ProcessInformation)->MemoryPriority > MEMORY_PRIORITY_NORMAL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    Status = NtSetInformationProcess(Process, NtClass, ProcessInformation, Size);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+    return TRUE;
+}

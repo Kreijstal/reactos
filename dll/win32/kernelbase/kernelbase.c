@@ -34,36 +34,36 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved)
  * Returns the system interrupt time in 100-ns units.  ReactOS does not yet
  * track suspend time, so the biased and unbiased values are identical;
  * "Precise" means "do not snap to the most recent timer tick".  Both
- * variants read the shared KSYSTEM_TIME atomically.
+ * variants read the shared KSYSTEM_TIME atomically. As on Windows, the
+ * interrupt time functions return nothing and the unbiased ones a BOOL.
  */
-BOOL WINAPI QueryInterruptTime(PULONGLONG InterruptTime)
+VOID WINAPI QueryInterruptTime(PULONGLONG InterruptTime)
 {
     LARGE_INTEGER Time;
 
-    if (InterruptTime == NULL)
-    {
-        SetLastError(ERROR_NOACCESS);
-        return FALSE;
-    }
-
     Time = KiReadSystemTime(&SharedUserData->InterruptTime);
     *InterruptTime = (ULONGLONG)Time.QuadPart;
-    return TRUE;
 }
 
-BOOL WINAPI QueryInterruptTimePrecise(PULONGLONG InterruptTime)
+VOID WINAPI QueryInterruptTimePrecise(PULONGLONG InterruptTime)
 {
-    return QueryInterruptTime(InterruptTime);
+    QueryInterruptTime(InterruptTime);
 }
 
 BOOL WINAPI QueryUnbiasedInterruptTime(PULONGLONG UnbiasedTime)
 {
-    return QueryInterruptTime(UnbiasedTime);
+    if (UnbiasedTime == NULL)
+    {
+        SetLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    QueryInterruptTime(UnbiasedTime);
+    return TRUE;
 }
 
 BOOL WINAPI QueryUnbiasedInterruptTimePrecise(PULONGLONG UnbiasedTime)
 {
-    return QueryInterruptTime(UnbiasedTime);
+    return QueryUnbiasedInterruptTime(UnbiasedTime);
 }
 
 /*
