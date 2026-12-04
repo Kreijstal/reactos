@@ -26,7 +26,10 @@ add_library(userenv MODULE
 set_module_type(userenv win32dll)
 target_link_libraries(userenv uuid pathcch_static)
 target_compile_definitions(userenv PRIVATE STATIC_PATHCCH)
-add_importlibs(userenv advapi32 advapi32_vista user32 msvcrt kernel32 ntdll)
+add_importlibs(userenv advapi32 advapi32_vista msvcrt kernel32 ntdll)
+# user32 is only needed for the profile error dialog; services.exe and the
+# other system processes load userenv.dll also when there is no Windows GUI.
+add_delay_importlibs(userenv user32)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x602)
     add_delay_importlibs(userenv bcrypt)
 endif()
