@@ -50,8 +50,30 @@ GetProcessMitigationPolicy(HANDLE Process, PROCESS_MITIGATION_POLICY Policy,
         *(PULONGLONG)Buffer = 3;
         return TRUE;
     }
-    SetLastError(ERROR_NOT_SUPPORTED);
-    return FALSE;
+
+    /* The other policies are one ULONG of flags each, kept by the kernel */
+    if (Length != sizeof(ULONG))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    else
+    {
+        PROCESS_MITIGATION_POLICY_INFORMATION Info;
+        NTSTATUS Status;
+
+        Info.Policy = Policy;
+        Info.Flags = 0;
+        Status = NtQueryInformationProcess(Process, ProcessMitigationPolicy,
+                                           &Info, sizeof(Info), NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            BaseSetLastNTError(Status);
+            return FALSE;
+        }
+        *(PULONG)Buffer = Info.Flags;
+        return TRUE;
+    }
 }
 
 BOOL
@@ -66,11 +88,37 @@ SetProcessMitigationPolicy(PROCESS_MITIGATION_POLICY Policy, PVOID Buffer, SIZE_
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    if (Policy == ProcessMitigationOptionsMask)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
     if (Policy != ProcessDEPPolicy)
     {
-        /* Do not claim to enable a protection the kernel cannot enforce. */
-        SetLastError(ERROR_NOT_SUPPORTED);
-        return FALSE;
+        PROCESS_MITIGATION_POLICY_INFORMATION Info;
+        NTSTATUS Status;
+
+        /*
+         * The other policies are one ULONG of flags each. The kernel records
+         * them for the process (they can only be turned on) and reports them,
+         * but only DEP is enforced: the options mask says so.
+         */
+        if (Length != sizeof(ULONG))
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+
+        Info.Policy = Policy;
+        Info.Flags = *(PULONG)Buffer;
+        Status = NtSetInformationProcess(NtCurrentProcess(), ProcessMitigationPolicy,
+                                         &Info, sizeof(Info));
+        if (!NT_SUCCESS(Status))
+        {
+            BaseSetLastNTError(Status);
+            return FALSE;
+        }
+        return TRUE;
     }
     if (Length != sizeof(*Dep) || (Dep->Flags & ~3u))
     {
