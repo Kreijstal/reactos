@@ -1057,18 +1057,22 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
     else
         adjustedStyle = style;
 
+    /* Like Windows, the maximized size is the frame of the restored window,
+     * also when it is asked for while the window is minimized */
+    adjustedStyle &= ~WS_MINIMIZE;
+
     if (Window->spwndParent)
         IntGetClientRect(Window->spwndParent, &rc);
 
     adjust = IntGetWindowBorders(adjustedStyle, exstyle);
 
     // Handle special case while maximized. CORE-15893
-    if ((adjustedStyle & WS_THICKFRAME) && !(adjustedStyle & WS_CHILD) && !(adjustedStyle & WS_MINIMIZE))
+    if ((adjustedStyle & WS_THICKFRAME) && !(adjustedStyle & WS_CHILD))
          adjust += 1;
 
     xinc = yinc = adjust;
 
-    if ((adjustedStyle & WS_THICKFRAME) && (adjustedStyle & WS_CHILD) && !(adjustedStyle & WS_MINIMIZE))
+    if ((adjustedStyle & WS_THICKFRAME) && (adjustedStyle & WS_CHILD))
     {
         xinc += UserGetSystemMetrics(SM_CXFRAME) - UserGetSystemMetrics(SM_CXDLGFRAME);
         yinc += UserGetSystemMetrics(SM_CYFRAME) - UserGetSystemMetrics(SM_CYDLGFRAME);
