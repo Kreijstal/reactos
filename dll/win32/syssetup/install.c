@@ -1864,6 +1864,9 @@ InstallReactOS(VOID)
 
     SetAutoAdminLogon();
 
+    /* Apply the answer file settings of the end of setup, if any */
+    FinishUnattendXml();
+
     SetupCloseInfFile(hSysSetupInf);
     SetSetupType(0);
 
