@@ -66,10 +66,6 @@ Author:
 #define SE_CREATE_GLOBAL_PRIVILEGE        (30L)
 #define SE_MAX_WELL_KNOWN_PRIVILEGE       (SE_CREATE_GLOBAL_PRIVILEGE)
 
-typedef struct _TOKEN_MANDATORY_POLICY {
-  ULONG Policy;
-} TOKEN_MANDATORY_POLICY, *PTOKEN_MANDATORY_POLICY;
-
 typedef struct _TOKEN_ACCESS_INFORMATION
 {
     struct _SID_AND_ATTRIBUTES_HASH *SidHash;
@@ -244,6 +240,8 @@ typedef struct _TOKEN
     PSECURITY_TOKEN_AUDIT_DATA AuditData;             /* 0x94 */
     PSEP_LOGON_SESSION_REFERENCES LogonSession;       /* 0x98 */
     LUID OriginatingLogonSession;                     /* 0x9C */
+    ULONG IntegrityLevel;                             /* Mandatory label RID */
+    ULONG MandatoryPolicy;                            /* TOKEN_MANDATORY_POLICY_* */
 #if DBG
     UCHAR ImageFileName[16];                          /* 0xA4 */
     HANDLE ProcessCid;                                /* 0xB4 */
