@@ -109,7 +109,9 @@ add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd_regtest.ini DESTINATION root
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/kmtestcd/kmtestcd.ini DESTINATION root NO_CAB NAME_ON_CD freeldr.ini FOR kmtestcd)
 
 # Unattend
-add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf DESTINATION reactos NO_CAB FOR bootcd)
+# The image configuration can set answer-file values ([unattend] sections)
+reactos_image_unattend_inf(${CMAKE_CURRENT_SOURCE_DIR}/bootcd/unattend.inf _bootcd_unattend_inf)
+add_cd_file(FILE ${_bootcd_unattend_inf} DESTINATION reactos NO_CAB FOR bootcd)
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/bootcdregtest/unattend.inf DESTINATION reactos NO_CAB FOR regtest)
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/livecd/unattend.inf DESTINATION reactos NO_CAB FOR livecd)
 
