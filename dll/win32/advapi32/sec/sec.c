@@ -428,8 +428,102 @@ ConvertToAutoInheritPrivateObjectSecurity(IN PSECURITY_DESCRIPTOR ParentDescript
 }
 
 
+/* The SID a trustee names, in a LocalAlloc'ed copy the caller frees */
+static
+DWORD
+BsdGetTrusteeSid(IN PTRUSTEE_W Trustee,
+                 OUT PSID *Sid)
+{
+    PSID Source = NULL;
+    PTOKEN_USER UserInfo = NULL;
+    DWORD Length, DomainLength;
+    SID_NAME_USE Use;
+    HANDLE Token;
+    DWORD Error = ERROR_SUCCESS;
+
+    *Sid = NULL;
+    switch (Trustee->TrusteeForm)
+    {
+        case TRUSTEE_IS_SID:
+            Source = (PSID)Trustee->ptstrName;
+            break;
+
+        case TRUSTEE_IS_OBJECTS_AND_SID:
+            Source = ((POBJECTS_AND_SID)Trustee->ptstrName)->pSid;
+            break;
+
+        case TRUSTEE_IS_NAME:
+            if (!Trustee->ptstrName)
+                return ERROR_INVALID_PARAMETER;
+
+            if (!wcscmp(Trustee->ptstrName, L"CURRENT_USER"))
+            {
+                /* The user of the thread's token, else the process's */
+                if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &Token) &&
+                    !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+                {
+                    return GetLastError();
+                }
+                Length = 0;
+                GetTokenInformation(Token, TokenUser, NULL, 0, &Length);
+                UserInfo = LocalAlloc(LMEM_FIXED, Length);
+                if (!UserInfo)
+                    Error = ERROR_NOT_ENOUGH_MEMORY;
+                else if (!GetTokenInformation(Token, TokenUser, UserInfo, Length, &Length))
+                    Error = GetLastError();
+                CloseHandle(Token);
+                if (Error == ERROR_SUCCESS)
+                    Source = UserInfo->User.Sid;
+                break;
+            }
+
+            Length = DomainLength = 0;
+            LookupAccountNameW(NULL, Trustee->ptstrName, NULL, &Length, NULL, &DomainLength, &Use);
+            if (Length == 0)
+                return GetLastError();
+            *Sid = LocalAlloc(LMEM_FIXED, Length + DomainLength * sizeof(WCHAR));
+            if (!*Sid)
+                return ERROR_NOT_ENOUGH_MEMORY;
+            if (!LookupAccountNameW(NULL, Trustee->ptstrName, *Sid, &Length,
+                                    (PWSTR)((PUCHAR)*Sid + Length), &DomainLength, &Use))
+            {
+                Error = GetLastError();
+                LocalFree(*Sid);
+                *Sid = NULL;
+            }
+            return Error;
+
+        default:
+            return ERROR_INVALID_PARAMETER;
+    }
+
+    if (Error == ERROR_SUCCESS)
+    {
+        if (!Source || !RtlValidSid(Source))
+        {
+            Error = ERROR_INVALID_SID;
+        }
+        else
+        {
+            Length = RtlLengthSid(Source);
+            *Sid = LocalAlloc(LMEM_FIXED, Length);
+            if (*Sid)
+                RtlCopySid(Length, *Sid, Source);
+            else
+                Error = ERROR_NOT_ENOUGH_MEMORY;
+        }
+    }
+    if (UserInfo)
+        LocalFree(UserInfo);
+    return Error;
+}
+
 /*
  * @implemented
+ *
+ * A new self-relative descriptor: the old one (if any) with the owner and
+ * group replaced by the given trustees and the access and audit entries
+ * merged into its DACL and SACL the way SetEntriesInAcl merges them.
  */
 DWORD
 WINAPI
@@ -443,21 +537,27 @@ BuildSecurityDescriptorW(IN PTRUSTEE_W pOwner  OPTIONAL,
                          OUT PULONG pSizeNewSD,
                          OUT PSECURITY_DESCRIPTOR* pNewSD)
 {
-    SECURITY_DESCRIPTOR_CONTROL Control;
+    static const SECURITY_DESCRIPTOR_CONTROL KeptControl =
+        SE_DACL_AUTO_INHERIT_REQ | SE_SACL_AUTO_INHERIT_REQ |
+        SE_DACL_AUTO_INHERITED | SE_SACL_AUTO_INHERITED |
+        SE_DACL_PROTECTED | SE_SACL_PROTECTED;
+    SECURITY_DESCRIPTOR_CONTROL Control = 0;
     SECURITY_DESCRIPTOR AbsoluteSD;
-    PSECURITY_DESCRIPTOR SourceSD;
+    PSID Owner = NULL, Group = NULL, NewOwner = NULL, NewGroup = NULL;
+    PACL Dacl = NULL, Sacl = NULL, NewDacl = NULL, NewSacl = NULL;
+    BOOLEAN DaclPresent = FALSE, SaclPresent = FALSE, Defaulted;
+    PSECURITY_DESCRIPTOR Result = NULL;
     NTSTATUS Status;
-    ULONG Revision;
-
-    UNREFERENCED_PARAMETER(pOwner);
-    UNREFERENCED_PARAMETER(pGroup);
-    UNREFERENCED_PARAMETER(cCountOfAccessEntries);
-    UNREFERENCED_PARAMETER(pListOfAccessEntries);
-    UNREFERENCED_PARAMETER(cCountOfAuditEntries);
-    UNREFERENCED_PARAMETER(pListOfAuditEntries);
+    ULONG Revision, Size;
+    DWORD Error;
 
     if (!pSizeNewSD || !pNewSD)
         return ERROR_INVALID_PARAMETER;
+    if ((cCountOfAccessEntries && !pListOfAccessEntries) ||
+        (cCountOfAuditEntries && !pListOfAuditEntries))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
 
     if (pOldSD)
     {
@@ -468,38 +568,81 @@ BuildSecurityDescriptorW(IN PTRUSTEE_W pOwner  OPTIONAL,
         if (!(Control & SE_SELF_RELATIVE))
             return ERROR_INVALID_SECURITY_DESCR;
 
-        SourceSD = pOldSD;
+        RtlGetOwnerSecurityDescriptor(pOldSD, &Owner, &Defaulted);
+        RtlGetGroupSecurityDescriptor(pOldSD, &Group, &Defaulted);
+        RtlGetDaclSecurityDescriptor(pOldSD, &DaclPresent, &Dacl, &Defaulted);
+        RtlGetSaclSecurityDescriptor(pOldSD, &SaclPresent, &Sacl, &Defaulted);
     }
-    else
+
+    if (pOwner)
     {
-        Status = RtlCreateSecurityDescriptor(&AbsoluteSD,
-                                             SECURITY_DESCRIPTOR_REVISION);
-        if (!NT_SUCCESS(Status))
-            return RtlNtStatusToDosError(Status);
-
-        SourceSD = &AbsoluteSD;
+        Error = BsdGetTrusteeSid(pOwner, &NewOwner);
+        if (Error != ERROR_SUCCESS)
+            goto Cleanup;
+        Owner = NewOwner;
     }
-
-    *pSizeNewSD = RtlLengthSecurityDescriptor(SourceSD);
-    *pNewSD = LocalAlloc(LMEM_FIXED, *pSizeNewSD);
-    if (!*pNewSD)
-        return ERROR_NOT_ENOUGH_MEMORY;
-
-    if (pOldSD)
+    if (pGroup)
     {
-        RtlCopyMemory(*pNewSD, SourceSD, *pSizeNewSD);
-        return ERROR_SUCCESS;
+        Error = BsdGetTrusteeSid(pGroup, &NewGroup);
+        if (Error != ERROR_SUCCESS)
+            goto Cleanup;
+        Group = NewGroup;
+    }
+    if (cCountOfAccessEntries)
+    {
+        Error = SetEntriesInAclW(cCountOfAccessEntries, pListOfAccessEntries,
+                                 DaclPresent ? Dacl : NULL, &NewDacl);
+        if (Error != ERROR_SUCCESS)
+            goto Cleanup;
+        Dacl = NewDacl;
+        DaclPresent = TRUE;
+    }
+    if (cCountOfAuditEntries)
+    {
+        Error = SetEntriesInAclW(cCountOfAuditEntries, pListOfAuditEntries,
+                                 SaclPresent ? Sacl : NULL, &NewSacl);
+        if (Error != ERROR_SUCCESS)
+            goto Cleanup;
+        Sacl = NewSacl;
+        SaclPresent = TRUE;
     }
 
-    Status = RtlMakeSelfRelativeSD(SourceSD, *pNewSD, pSizeNewSD);
+    RtlCreateSecurityDescriptor(&AbsoluteSD, SECURITY_DESCRIPTOR_REVISION);
+    RtlSetOwnerSecurityDescriptor(&AbsoluteSD, Owner, FALSE);
+    RtlSetGroupSecurityDescriptor(&AbsoluteSD, Group, FALSE);
+    if (DaclPresent)
+        RtlSetDaclSecurityDescriptor(&AbsoluteSD, TRUE, Dacl, FALSE);
+    if (SaclPresent)
+        RtlSetSaclSecurityDescriptor(&AbsoluteSD, TRUE, Sacl, FALSE);
+    if (Control & KeptControl)
+        RtlSetControlSecurityDescriptor(&AbsoluteSD, Control & KeptControl, Control & KeptControl);
+
+    Size = 0;
+    RtlMakeSelfRelativeSD(&AbsoluteSD, NULL, &Size);
+    Result = LocalAlloc(LMEM_FIXED, Size);
+    if (!Result)
+    {
+        Error = ERROR_NOT_ENOUGH_MEMORY;
+        goto Cleanup;
+    }
+    Status = RtlMakeSelfRelativeSD(&AbsoluteSD, Result, &Size);
     if (!NT_SUCCESS(Status))
     {
-        LocalFree(*pNewSD);
-        *pNewSD = NULL;
-        return RtlNtStatusToDosError(Status);
+        Error = RtlNtStatusToDosError(Status);
+        LocalFree(Result);
+        goto Cleanup;
     }
 
-    return ERROR_SUCCESS;
+    *pNewSD = Result;
+    *pSizeNewSD = Size;
+    Error = ERROR_SUCCESS;
+
+Cleanup:
+    if (NewOwner) LocalFree(NewOwner);
+    if (NewGroup) LocalFree(NewGroup);
+    if (NewDacl) LocalFree(NewDacl);
+    if (NewSacl) LocalFree(NewSacl);
+    return Error;
 }
 
 
