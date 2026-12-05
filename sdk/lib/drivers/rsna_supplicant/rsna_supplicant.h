@@ -41,6 +41,21 @@ extern "C" {
 #define RSNA_PTK_MAX_LEN      RSNA_PTK_TKIP_LEN
 #define RSNA_GTK_MAX_LEN      32
 
+#define RSNA_IGTK_MAX_LEN     32
+#define RSNA_IPN_LEN          6
+
+/*
+ * AKM suite (00-0F-AC:n) the association negotiated.  It selects the PTK
+ * derivation and the EAPOL-Key MIC: PSK uses PRF-SHA-1 and HMAC-SHA-1 (or
+ * HMAC-MD5 for TKIP); PSK-SHA256 and SAE use KDF-SHA-256 and AES-128-CMAC.
+ */
+typedef enum _RSNA_AKM
+{
+    RSNA_AKM_PSK        = 2,
+    RSNA_AKM_PSK_SHA256 = 6,
+    RSNA_AKM_SAE        = 8
+} RSNA_AKM;
+
 /* Cipher suite the handshake is running for. */
 typedef enum _RSNA_CIPHER
 {
@@ -88,6 +103,13 @@ typedef struct _RSNA_KEYS
     rsna_u8     gtk[RSNA_GTK_MAX_LEN];
     rsna_size   gtkLen;
     rsna_u8     gtkKeyId;       /* group key index from the GTK KDE             */
+
+    /* Integrity group key (IEEE 802.11w BIP), present when the AP uses
+     * management frame protection. */
+    rsna_u8     igtk[RSNA_IGTK_MAX_LEN];
+    rsna_size   igtkLen;
+    rsna_u16    igtkKeyId;      /* 4 or 5                                       */
+    rsna_u8     igtkIpn[RSNA_IPN_LEN];
 } RSNA_KEYS;
 
 /* Supplicant context.  Defined here so it can be stack or pool allocated. */
@@ -109,7 +131,9 @@ typedef struct _RSNA_CTX
     rsna_u8     staRsnIe[64];
     rsna_size   staRsnIeLen;
 
-    /* Negotiated cipher (drives PRF length, MIC algorithm, keywrap method). */
+    /* Negotiated AKM (0 is taken as RSNA_AKM_PSK) and cipher; together with
+     * the Key Descriptor Version they drive the KDF, MIC and keywrap. */
+    int         akm;
     RSNA_CIPHER cipher;
     int         keyDescVer;                 /* from Key Information field       */
     int         descType;                   /* Descriptor Type the AP uses:
@@ -154,6 +178,12 @@ RSNA_STATUS RsnaInitWithPmk(RSNA_CTX *ctx,
 
 /* Set the AP (authenticator) MAC address (AA). */
 RSNA_STATUS RsnaSetApAddr(RSNA_CTX *ctx, const rsna_u8 aa[RSNA_MAC_LEN]);
+
+/*
+ * Select the AKM (RSNA_AKM_*).  Call after RsnaInit/RsnaInitWithPmk, which
+ * reset it to RSNA_AKM_PSK.
+ */
+RSNA_STATUS RsnaSetAkm(RSNA_CTX *ctx, int akm);
 
 /* Set the station (supplicant) MAC address (SPA). */
 RSNA_STATUS RsnaSetStaAddr(RSNA_CTX *ctx, const rsna_u8 spa[RSNA_MAC_LEN]);
@@ -226,6 +256,26 @@ void RsnaDerivePtk(const rsna_u8 pmk[RSNA_PMK_LEN],
                    const rsna_u8 anonce[RSNA_NONCE_LEN],
                    const rsna_u8 snonce[RSNA_NONCE_LEN],
                    rsna_u8 *ptk, rsna_size ptkLen);
+
+/*
+ * As RsnaDerivePtk, for the given AKM: KDF-SHA-256 (IEEE 802.11-2020
+ * 12.7.1.7.2) for RSNA_AKM_PSK_SHA256 and RSNA_AKM_SAE, PRF-SHA-1 otherwise.
+ */
+void RsnaDerivePtkAkm(int akm,
+                      const rsna_u8 pmk[RSNA_PMK_LEN],
+                      const rsna_u8 aa[RSNA_MAC_LEN],
+                      const rsna_u8 spa[RSNA_MAC_LEN],
+                      const rsna_u8 anonce[RSNA_NONCE_LEN],
+                      const rsna_u8 snonce[RSNA_NONCE_LEN],
+                      rsna_u8 *ptk, rsna_size ptkLen);
+
+/*
+ * EAPOL-Key MIC for the given AKM and Key Descriptor Version over 'frame'
+ * (MIC field zeroed by the caller): HMAC-MD5, HMAC-SHA-1-128 or AES-CMAC.
+ */
+void RsnaEapolKeyMic(int akm, int keyDescVer, const rsna_u8 *kck,
+                     const rsna_u8 *frame, rsna_size frameLen,
+                     rsna_u8 mic[16]);
 
 #ifdef __cplusplus
 }
