@@ -326,6 +326,93 @@ DxgkLookupContextByHandle(
 }
 
 /*
+ * DxgkpAllocateContextUserBuffers
+ *
+ * Windows gives the user-mode driver of a new context its first command
+ * buffer, allocation list and patch location list in the caller's address
+ * space (D3DKMT_CREATECONTEXT pCommandBuffer, pAllocationList and
+ * pPatchLocationList), sized by the miniport's DXGK_CONTEXTINFO; user-mode
+ * drivers fill them before D3DKMTRender without checking for NULL (AMD's
+ * atig6txx copies its command stream straight into pCommandBuffer).
+ */
+static NTSTATUS
+DxgkpAllocateContextUserBuffers(
+    _Inout_ PDXGKRNL_CONTEXT Context,
+    _In_ const DXGK_CONTEXTINFO *ContextInfo)
+{
+    ULONGLONG CommandBytes, AllocationBytes, PatchBytes, Total;
+    SIZE_T RegionSize;
+    PVOID Base = NULL;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    CommandBytes    = ALIGN_UP_BY((ULONGLONG)ContextInfo->DmaBufferSize, 16);
+    AllocationBytes = ALIGN_UP_BY((ULONGLONG)ContextInfo->AllocationListSize *
+                                  sizeof(D3DDDI_ALLOCATIONLIST), 16);
+    PatchBytes      = (ULONGLONG)ContextInfo->PatchLocationListSize *
+                      sizeof(D3DDDI_PATCHLOCATIONLIST);
+    Total = CommandBytes + AllocationBytes + PatchBytes;
+    if (Total == 0)
+        return STATUS_SUCCESS;
+    if (Total > 256 * 1024 * 1024)
+        return STATUS_INVALID_PARAMETER;
+
+    RegionSize = (SIZE_T)Total;
+    Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                     &Base,
+                                     0,
+                                     &RegionSize,
+                                     MEM_COMMIT | MEM_RESERVE,
+                                     PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Context->OwnerProcess = PsGetCurrentProcess();
+    Context->UserBuffers  = Base;
+    if (ContextInfo->DmaBufferSize != 0)
+    {
+        Context->pCommandBuffer    = Base;
+        Context->CommandBufferSize = ContextInfo->DmaBufferSize;
+    }
+    if (ContextInfo->AllocationListSize != 0)
+    {
+        Context->pAllocationList    = (D3DDDI_ALLOCATIONLIST *)
+                                      ((PUCHAR)Base + CommandBytes);
+        Context->AllocationListSize = ContextInfo->AllocationListSize;
+    }
+    if (ContextInfo->PatchLocationListSize != 0)
+    {
+        Context->pPatchLocationList    = (D3DDDI_PATCHLOCATIONLIST *)
+                                         ((PUCHAR)Base + CommandBytes +
+                                          AllocationBytes);
+        Context->PatchLocationListSize = ContextInfo->PatchLocationListSize;
+    }
+    return STATUS_SUCCESS;
+}
+
+/*
+ * The buffers live in the owner's address space; from any other process
+ * (cannot happen for D3DKMTDestroyContext, which only reaches contexts of
+ * the caller's devices) leave them to the process teardown.
+ */
+static VOID
+DxgkpFreeContextUserBuffers(
+    _Inout_ PDXGKRNL_CONTEXT Context)
+{
+    SIZE_T RegionSize = 0;
+    PVOID Base = Context->UserBuffers;
+
+    PAGED_CODE();
+
+    if (Base == NULL)
+        return;
+    if (Context->OwnerProcess == PsGetCurrentProcess())
+        ZwFreeVirtualMemory(NtCurrentProcess(), &Base, &RegionSize, MEM_RELEASE);
+    Context->UserBuffers = NULL;
+}
+
+/*
  * DxgkpDestroyContextNoLock
  *
  * Internal context teardown.  The context MUST already have been removed from
@@ -344,6 +431,8 @@ DxgkpDestroyContextNoLock(
     PAGED_CODE();
 
     Adapter = Context->Device->Adapter;
+
+    DxgkpFreeContextUserBuffers(Context);
 
     DXGKRNL_TRACE("DxgkpDestroyContextNoLock: Context %p hMiniport %p\n",
                   Context, Context->hMiniportContext);
@@ -773,18 +862,31 @@ DxgkCreateContext(
                       CreateContextArg.ContextInfo.AllocationListSize,
                       CreateContextArg.ContextInfo.PatchLocationListSize);
 
-        /*
-         * Propagate DMA-buffer geometry to the caller so the UMD can
-         * set up its command-buffer ring.  pCommandBuffer / pAllocationList /
-         * pPatchLocationList (actual mapped addresses) are set by the DMA
-         * submission path in dxgmms1 / dma.c; for now they remain NULL.
-         */
-        pCreateContext->CommandBufferSize     =
-            CreateContextArg.ContextInfo.DmaBufferSize;
-        pCreateContext->AllocationListSize    =
-            CreateContextArg.ContextInfo.AllocationListSize;
-        pCreateContext->PatchLocationListSize =
-            CreateContextArg.ContextInfo.PatchLocationListSize;
+        Status = DxgkpAllocateContextUserBuffers(Context,
+                                                 &CreateContextArg.ContextInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            DXGKRNL_ERR("DxgkCreateContext: command buffers (%u B, %u, %u) "
+                        "failed 0x%08lX\n",
+                        CreateContextArg.ContextInfo.DmaBufferSize,
+                        CreateContextArg.ContextInfo.AllocationListSize,
+                        CreateContextArg.ContextInfo.PatchLocationListSize,
+                        Status);
+            if (Adapter->MiniportContext->InitData.s.DxgkDdiDestroyContext != NULL)
+            {
+                Adapter->MiniportContext->InitData.s.DxgkDdiDestroyContext(
+                    Context->hMiniportContext);
+            }
+            ExFreePoolWithTag(Context, TAG_DXGK_CONTEXT);
+            return Status;
+        }
+
+        pCreateContext->pCommandBuffer        = Context->pCommandBuffer;
+        pCreateContext->CommandBufferSize     = Context->CommandBufferSize;
+        pCreateContext->pAllocationList       = Context->pAllocationList;
+        pCreateContext->AllocationListSize    = Context->AllocationListSize;
+        pCreateContext->pPatchLocationList    = Context->pPatchLocationList;
+        pCreateContext->PatchLocationListSize = Context->PatchLocationListSize;
     }
     else
     {
