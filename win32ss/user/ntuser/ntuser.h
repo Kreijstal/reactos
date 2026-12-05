@@ -22,6 +22,7 @@ extern BOOL g_AlwaysDisplayVersion;
 extern ATOM gaGuiConsoleWndClass;
 extern ATOM AtomDDETrack;
 extern ATOM AtomQOS;
+extern ATOM AtomIconSm2Prop;
 extern ATOM AtomImeLevel;
 extern ERESOURCE UserLock;
 
