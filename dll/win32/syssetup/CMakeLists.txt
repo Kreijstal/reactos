@@ -9,6 +9,7 @@ list(APPEND SOURCE
     install.c
     logfile.c
     netinstall.c
+    plugins.c
     proppage.c
     security.c
     wizard.c
