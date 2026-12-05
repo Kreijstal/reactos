@@ -1569,6 +1569,39 @@ UserRegisterClass(IN CONST WNDCLASSEXW* lpwcx,
     {
         PCLS *List;
 
+        /* Like Windows, a class registered with a big icon and no small
+         * one gets a small copy of the big one (user32:win test_icons). Do it
+         * before the class is linked: nobody else can see it yet. */
+        if (Class->spicn && !Class->spicnSm)
+        {
+            HICON SmallIconHandle = NULL;
+            PCURICON_OBJECT SmallIcon;
+
+            if ((Class->spicn->CURSORF_flags & (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
+                    == (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
+            {
+                SmallIconHandle = co_IntCopyImage(UserHMGetHandle(Class->spicn),
+                                                  IMAGE_ICON,
+                                                  UserGetSystemMetrics(SM_CXSMICON),
+                                                  UserGetSystemMetrics(SM_CYSMICON),
+                                                  LR_COPYFROMRESOURCE);
+            }
+            if (!SmallIconHandle)
+            {
+                SmallIconHandle = co_IntCopyImage(UserHMGetHandle(Class->spicn),
+                                                  IMAGE_ICON,
+                                                  UserGetSystemMetrics(SM_CXSMICON),
+                                                  UserGetSystemMetrics(SM_CYSMICON),
+                                                  0);
+            }
+            SmallIcon = SmallIconHandle ? UserGetCurIconObject(SmallIconHandle) : NULL;
+            if (SmallIcon)
+            {
+                Class->spicnSm = SmallIcon;
+                Class->CSF_flags |= CSF_CACHEDSMICON;
+            }
+        }
+
         /* Register the class */
         if (Class->Global)
             List = &pi->pclsPublicList;

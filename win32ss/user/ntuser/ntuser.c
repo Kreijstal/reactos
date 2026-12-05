@@ -22,6 +22,7 @@ ATOM AtomLayer;         // Window Layer atom.
 ATOM AtomFlashWndState; // Window Flash State atom.
 ATOM AtomDDETrack;      // Window DDE Tracking atom.
 ATOM AtomQOS;           // Window DDE Quality of Service atom.
+ATOM AtomIconSm2Prop;   // Window small icon made from the big one (ICON_SMALL2).
 HINSTANCE hModClient = NULL;
 BOOL ClientPfnInit = FALSE;
 ATOM gaGuiConsoleWndClass;
@@ -51,6 +52,7 @@ InitUserAtoms(VOID)
 
     gpsi->atomIconSmProp = IntAddGlobalAtom(L"SysICS", TRUE);
     gpsi->atomIconProp   = IntAddGlobalAtom(L"SysIC", TRUE);
+    AtomIconSm2Prop      = IntAddGlobalAtom(L"SysICS2", TRUE);
 
     gpsi->atomFrostedWindowProp = IntAddGlobalAtom(L"SysFrostedWindow", TRUE);
 
