@@ -823,10 +823,8 @@ FUNC KiInterruptDispatch
     call KeReleaseSpinLockFromDpcLevel
 #endif
 
-    /* Disable interrupts and go back to old irql */
+    /* Disable interrupts */
     cli
-    movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
-    mov cr8, rax
 
     /* Check for chained interrupts */
     mov rax, [rbx + KINTERRUPT_InterruptListEntry]
@@ -838,12 +836,25 @@ FUNC KiInterruptDispatch
     jmp .DoDispatchInterrupt
 
 .Done:
+    /*
+     * End the interrupt, then go back to the old irql, as the HAL does
+     * (HalEndSystemInterrupt). Lowering the TPR while the vector is still in
+     * service leaves the APIC's processor priority at that vector's level, so
+     * an interrupt the ISR requested at a lower priority, such as the DPC
+     * software interrupt, isn't delivered when the TPR drops. Under KVM
+     * without APICv it then waited for the next timer interrupt, a full tick
+     * after every disk request completed.
+     */
+    mov dword ptr [APIC_EOI], 0
+    movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
+    mov cr8, rax
+
     /* Restore rbx and rsi */
     mov rbx, [rbp + KTRAP_FRAME_Rbx]
     mov rsi, [rbp + KTRAP_FRAME_Rsi]
 
     /* Return */
-    ExitTrap (TF_SAVE_ALL or TF_SEND_EOI)
+    ExitTrap (TF_SAVE_ALL)
 ENDFUNC
 
 EXTERN KiSystemCallHandler:PROC

@@ -1274,6 +1274,45 @@ static void test_mitigation_policy_attribute(void)
     }
 }
 
+/* An interrupt's DPC runs when the interrupt ends, not on the next clock
+ * tick: a disk read the device answers from its cache takes well under a
+ * tick (15.6 ms) */
+static void test_disk_read_latency(void)
+{
+    HANDLE Disk;
+    PVOID Buffer;
+    LARGE_INTEGER Frequency, Start, End, Offset;
+    DWORD Done, i;
+    double Average;
+
+    Disk = CreateFileW(L"\\\\.\\PhysicalDrive0", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                       OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL);
+    if (Disk == INVALID_HANDLE_VALUE)
+    {
+        skip("Cannot open the disk: %lu\n", GetLastError());
+        return;
+    }
+    Buffer = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+    QueryPerformanceFrequency(&Frequency);
+    Offset.QuadPart = 0;
+    ok(SetFilePointerEx(Disk, Offset, NULL, FILE_BEGIN), "SetFilePointerEx failed: %lu\n", GetLastError());
+    ok(ReadFile(Disk, Buffer, 4096, &Done, NULL), "ReadFile failed: %lu\n", GetLastError());
+    QueryPerformanceCounter(&Start);
+    for (i = 0; i < 50; i++)
+    {
+        SetFilePointerEx(Disk, Offset, NULL, FILE_BEGIN);
+        if (!ReadFile(Disk, Buffer, 4096, &Done, NULL))
+            break;
+    }
+    QueryPerformanceCounter(&End);
+    ok_long(i, 50);
+    Average = (End.QuadPart - Start.QuadPart) * 1000.0 / Frequency.QuadPart / 50;
+    ok(Average < 5.0, "A disk read took %.2f ms on average\n", Average);
+    trace("A disk read took %.2f ms on average\n", Average);
+    VirtualFree(Buffer, 0, MEM_RELEASE);
+    CloseHandle(Disk);
+}
+
 /* The sandbox puts its targets in their job with PROC_THREAD_ATTRIBUTE_JOB_LIST:
  * the process is in the job before any of its code runs */
 static void test_job_list_attribute(void)
@@ -1608,6 +1647,7 @@ static void test_find_large_fetch(void)
 
 START_TEST(chromeapi)
 {
+    test_disk_read_latency();
     test_mitigation_policy_attribute();
     test_handle_list_attribute();
 #ifdef _M_AMD64
