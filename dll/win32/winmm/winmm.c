@@ -160,6 +160,7 @@ BOOL WINAPI DllMain(HINSTANCE hInstDLL, DWORD fdwReason, LPVOID fImpLoad)
     switch (fdwReason) {
     case DLL_PROCESS_ATTACH:
         DisableThreadLibraryCalls(hInstDLL);
+        TIME_Init();
 
 	if (!WINMM_CreateIData(hInstDLL))
 	    return FALSE;

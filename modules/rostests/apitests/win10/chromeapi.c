@@ -11,6 +11,7 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include <appmodel.h>
+#include <mmsystem.h>
 
 #if (DLL_EXPORT_VERSION >= 0xA00)
 
@@ -859,8 +860,53 @@ Cleanup:
     CloseHandle(Section);
 }
 
+static volatile LONG TimerStop;
+
+static DWORD WINAPI TimerPeriodThread(PVOID Param)
+{
+    while (!TimerStop)
+    {
+        timeBeginPeriod(1);
+        timeEndPeriod(1);
+    }
+    return 0;
+}
+
+/* Chromium raises and lowers the timer resolution on one thread while others
+ * read timeGetTime: the value must not change clocks or fault under them */
+static void test_time_get_time(void)
+{
+    HANDLE Thread;
+    DWORD Previous, Now, Start, Backwards = 0, i;
+
+    Thread = CreateThread(NULL, 0, TimerPeriodThread, NULL, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    Start = Previous = timeGetTime();
+    for (i = 0; i < 2000000; i++)
+    {
+        Now = timeGetTime();
+        if ((LONG)(Now - Previous) < 0)
+            Backwards++;
+        Previous = Now;
+    }
+    InterlockedExchange(&TimerStop, 1);
+    WaitForSingleObject(Thread, INFINITE);
+    CloseHandle(Thread);
+    ok_long(Backwards, 0);
+
+    /* Milliseconds since boot, like GetTickCount */
+    Now = timeGetTime();
+    ok((LONG)(Now - Start) >= 0, "Time went backwards: %lu -> %lu\n", Start, Now);
+    ok(abs((LONG)(Now - GetTickCount())) < 1000, "timeGetTime %lu, GetTickCount %lu\n", Now, GetTickCount());
+    Start = timeGetTime();
+    Sleep(100);
+    Now = timeGetTime() - Start;
+    ok(Now >= 80 && Now < 1000, "Slept 100 ms, timeGetTime advanced %lu\n", Now);
+}
+
 START_TEST(chromeapi)
 {
+    test_time_get_time();
     test_dib_on_section();
     test_mojo_pipe_child();
     test_unregister_wait();
