@@ -160,8 +160,10 @@ ServiceControlHandler(DWORD dwControl,
         case SERVICE_CONTROL_STOP:
             TRACE("  SERVICE_CONTROL_STOP received\n");
             UpdateServiceStatus(SERVICE_STOP_PENDING);
-            /* Stop listening to incoming RPC messages */
-            RpcMgmtStopServerListening(NULL);
+            /* Stop serving our interface.  The RPC server of the process is
+             * shared with the other services in it: only the last one to stop
+             * may stop it listening */
+            RpcServerUnregisterIf(wkssvc_v1_0_s_ifspec, NULL, FALSE);
             ServiceShutdown();
             UpdateServiceStatus(SERVICE_STOPPED);
             return ERROR_SUCCESS;
@@ -185,8 +187,10 @@ ServiceControlHandler(DWORD dwControl,
         case SERVICE_CONTROL_SHUTDOWN:
             TRACE("  SERVICE_CONTROL_SHUTDOWN received\n");
             UpdateServiceStatus(SERVICE_STOP_PENDING);
-            /* Stop listening to incoming RPC messages */
-            RpcMgmtStopServerListening(NULL);
+            /* Stop serving our interface.  The RPC server of the process is
+             * shared with the other services in it: only the last one to stop
+             * may stop it listening */
+            RpcServerUnregisterIf(wkssvc_v1_0_s_ifspec, NULL, FALSE);
             ServiceShutdown();
             UpdateServiceStatus(SERVICE_STOPPED);
             return ERROR_SUCCESS;
