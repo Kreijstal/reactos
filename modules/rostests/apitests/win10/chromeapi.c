@@ -904,8 +904,58 @@ static void test_time_get_time(void)
     ok(Now >= 80 && Now < 1000, "Slept 100 ms, timeGetTime advanced %lu\n", Now);
 }
 
+/* Chromium's databases write a few pages here and there and flush: what
+ * FlushFileBuffers returns for must be on the disk, read back past the cache */
+static void test_flush_scattered_writes(void)
+{
+    static const LONG Offsets[] = { 0, 300 * 1024, 1024 * 1024 + 4096, 5 * 1024 * 1024 };
+    char Path[MAX_PATH], *Buffer;
+    HANDLE File, Raw;
+    DWORD Done, i;
+    BOOL Ok;
+
+    GetTempPathA(sizeof(Path), Path);
+    lstrcatA(Path, "chromeapi_flush.tmp");
+    File = CreateFileA(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    Buffer = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+
+    /* A clean file first, so the writes below dirty separate cache views */
+    SetFilePointer(File, 6 * 1024 * 1024, NULL, FILE_BEGIN);
+    SetEndOfFile(File);
+    ok(FlushFileBuffers(File), "FlushFileBuffers failed: %lu\n", GetLastError());
+    for (i = 0; i < ARRAYSIZE(Offsets); i++)
+    {
+        memset(Buffer, 'a' + i, 4096);
+        SetFilePointer(File, Offsets[i], NULL, FILE_BEGIN);
+        Ok = WriteFile(File, Buffer, 4096, &Done, NULL);
+        ok(Ok && Done == 4096, "WriteFile %lu failed: %lu\n", i, GetLastError());
+    }
+    ok(FlushFileBuffers(File), "FlushFileBuffers failed: %lu\n", GetLastError());
+
+    Raw = CreateFileA(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                      FILE_FLAG_NO_BUFFERING, NULL);
+    ok(Raw != INVALID_HANDLE_VALUE, "CreateFile (no buffering) failed: %lu\n", GetLastError());
+    for (i = 0; Raw != INVALID_HANDLE_VALUE && i < ARRAYSIZE(Offsets); i++)
+    {
+        memset(Buffer, 0, 4096);
+        SetFilePointer(Raw, Offsets[i], NULL, FILE_BEGIN);
+        Ok = ReadFile(Raw, Buffer, 4096, &Done, NULL);
+        ok(Ok && Done == 4096, "ReadFile %lu failed: %lu\n", i, GetLastError());
+        ok(Buffer[0] == 'a' + i && Buffer[4095] == 'a' + i, "Data at %ld: %c %c\n", Offsets[i], Buffer[0], Buffer[4095]);
+    }
+    if (Raw != INVALID_HANDLE_VALUE)
+        CloseHandle(Raw);
+    VirtualFree(Buffer, 0, MEM_RELEASE);
+    CloseHandle(File);
+    DeleteFileA(Path);
+}
+
 START_TEST(chromeapi)
 {
+    test_flush_scattered_writes();
     test_time_get_time();
     test_dib_on_section();
     test_mojo_pipe_child();

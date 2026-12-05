@@ -5798,52 +5798,6 @@ MmIsDataSectionResident(
     return Ret;
 }
 
-/*
- * Finds the lowest offset at or above Offset that a page table of the data
- * segment covers. Offsets no page table covers have no page in memory, so
- * there is nothing there to flush or purge. Returns FALSE when no page table
- * lies at or above Offset.
- */
-BOOLEAN
-NTAPI
-MmGetNextSegmentPageTable(
-    _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer,
-    _In_ LONGLONG Offset,
-    _Out_ PLONGLONG NextOffset)
-{
-    PMM_SECTION_SEGMENT Segment;
-    PCACHE_SECTION_PAGE_TABLE PageTable;
-    PVOID RestartKey = NULL;
-    BOOLEAN Found = FALSE;
-
-    Segment = MiGrabDataSection(SectionObjectPointer);
-    if (!Segment)
-        return FALSE;
-
-    MmLockSectionSegment(Segment);
-    for (PageTable = RtlEnumerateGenericTableWithoutSplaying(&Segment->PageTable, &RestartKey);
-         PageTable != NULL;
-         PageTable = RtlEnumerateGenericTableWithoutSplaying(&Segment->PageTable, &RestartKey))
-    {
-        LONGLONG Start = PageTable->FileOffset.QuadPart;
-        LONGLONG End = Start + _countof(PageTable->PageEntries) * PAGE_SIZE;
-
-        if (End <= Offset)
-            continue;
-        if (Start < Offset)
-            Start = Offset;
-        if (!Found || Start < *NextOffset)
-        {
-            *NextOffset = Start;
-            Found = TRUE;
-        }
-    }
-    MmUnlockSectionSegment(Segment);
-    MmDereferenceSegment(Segment);
-
-    return Found;
-}
-
 NTSTATUS
 NTAPI
 MmMakeDataSectionResident(
@@ -6129,14 +6083,27 @@ MmFlushSegment(
 
     while (FlushStart.QuadPart < FlushEnd.QuadPart)
     {
-        ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &FlushStart);
+        PCACHE_SECTION_PAGE_TABLE PageTable;
+        ULONG Index;
 
-        /* Skip clean / non-existent pages without I/O. */
-        if (Entry == 0 || !IS_DIRTY_SSE(Entry))
+        /* Skip clean / non-existent pages without I/O. Ranges no page table
+         * covers have no pages; within a page table, scan its entries. A
+         * flush of a large, mostly clean stream (a volume stream) then costs
+         * what is in memory, not a table lookup for every page. */
+        PageTable = MiSectionPageTableGetNext(&Segment->PageTable, &FlushStart);
+        if (PageTable == NULL || PageTable->FileOffset.QuadPart >= FlushEnd.QuadPart)
+            break;
+        if (PageTable->FileOffset.QuadPart > FlushStart.QuadPart)
+            FlushStart.QuadPart = PageTable->FileOffset.QuadPart;
+        for (Index = (ULONG)((FlushStart.QuadPart - PageTable->FileOffset.QuadPart) / PAGE_SIZE);
+             Index < ENTRIES_PER_ELEMENT && FlushStart.QuadPart < FlushEnd.QuadPart;
+             Index++, FlushStart.QuadPart += PAGE_SIZE)
         {
-            FlushStart.QuadPart += PAGE_SIZE;
-            continue;
+            if (IS_DIRTY_SSE(PageTable->PageEntries[Index]))
+                break;
         }
+        if (Index == ENTRIES_PER_ELEMENT || FlushStart.QuadPart >= FlushEnd.QuadPart)
+            continue;
 
         /* Found the start of a dirty run. Flush it as one multi-page IRP. */
         {
