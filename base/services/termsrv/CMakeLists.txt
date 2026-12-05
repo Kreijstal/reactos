@@ -1,6 +1,8 @@
 list(APPEND TERMSRV_CORE_SOURCE
     cliprdr.c
     cliprdr.h
+    rdpauth.c
+    rdpauth.h
     rdpbitmap.c
     rdpbcgr.c
     rdpbcgr.h
