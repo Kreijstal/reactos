@@ -17,6 +17,8 @@
 #define TERMSRV_SEC_EXCHANGE_PKT 0x0001
 #define TERMSRV_SEC_ENCRYPT      0x0008
 #define TERMSRV_SEC_INFO_PKT     0x0040
+#define TERMSRV_SEC_LICENSE_PKT  0x0080
+#define TERMSRV_SEC_SECURE_CHECKSUM 0x0800
 
 /* Fast-path input header flags (MS-RDPBCGR 2.2.8.1.2). */
 #define TERMSRV_FASTPATH_INPUT_SECURE_CHECKSUM 0x40
@@ -953,18 +955,34 @@ UnwrapSlowPath(TERMSRV_RDP_CRYPT *Crypt, UCHAR *Buffer, SIZE_T *Length)
         return TRUE;
 
     {
-        SIZE_T StripLength = 4 + TERMSRV_RDP_MAC_LENGTH; /* security flags + MAC */
-        UCHAR *Cipher = &Buffer[PayloadOffset + StripLength];
-        SIZE_T CipherLength = PayloadLength - StripLength;
+        SIZE_T StripLength;
+        SIZE_T KeepLength;
+        UCHAR *Cipher = &Buffer[PayloadOffset + 4 + TERMSRV_RDP_MAC_LENGTH];
+        SIZE_T CipherLength = PayloadLength - 4 - TERMSRV_RDP_MAC_LENGTH;
 
         DecryptStream(Crypt, Cipher, CipherLength);
 
-        /* Drop the whole basic security header (flags + MAC) so the MCS user
-         * data is the bare plaintext RDP PDU, exactly as an unencrypted
-         * connection delivers it to the share/input parsers. */
-        MoveMemory(&Buffer[PayloadOffset], Cipher, CipherLength);
+        /* Hand the PDU on exactly as an unencrypted (ENCRYPTION_LEVEL_NONE)
+         * connection delivers it: the Client Info and licensing PDUs keep a
+         * basic security header (their flags say what they are), all other
+         * PDUs carry none. Clearing SEC_ENCRYPT also makes a second unwrap of
+         * the same buffer a no-op instead of decrypting the plaintext again. */
+        if (Flags & (TERMSRV_SEC_INFO_PKT | TERMSRV_SEC_LICENSE_PKT))
+        {
+            Flags &= ~(TERMSRV_SEC_ENCRYPT | TERMSRV_SEC_SECURE_CHECKSUM);
+            Buffer[PayloadOffset] = (UCHAR)Flags;
+            Buffer[PayloadOffset + 1] = (UCHAR)(Flags >> 8);
+            KeepLength = 4;
+        }
+        else
+        {
+            KeepLength = 0;
+        }
 
-        PlainLength = CipherLength; /* new MCS user-data length */
+        StripLength = 4 + TERMSRV_RDP_MAC_LENGTH - KeepLength;
+        MoveMemory(&Buffer[PayloadOffset + KeepLength], Cipher, CipherLength);
+
+        PlainLength = KeepLength + CipherLength; /* new MCS user-data length */
 
         /* Rewrite the MCS length determinant keeping the original width so the
          * downstream parser stays byte-aligned (the PER short form still decodes
