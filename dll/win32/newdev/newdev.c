@@ -639,6 +639,81 @@ PrepareCurrentDriver(
     return TRUE;
 }
 
+/*
+ * The first device of a setup class installs the class, from the
+ * ClassInstall32 section of the INF of its driver: the class installer it
+ * names then installs the device. Systems not set up by the setup wizard
+ * (made at build time, like Nano Server images) have no class installed yet.
+ */
+static
+VOID
+InstallDriverClass(
+    IN PDEVINSTDATA DevInstData)
+{
+    SP_DRVINFO_DATA_W DriverInfoData;
+    PSP_DRVINFO_DETAIL_DATA_W DriverInfoDetail = NULL;
+    WCHAR ClassName[MAX_CLASS_NAME_LEN];
+    DWORD Size = 0;
+    GUID ClassGuid;
+    HKEY hClassKey;
+    BOOL Installed;
+
+    DriverInfoData.cbSize = sizeof(DriverInfoData);
+    if (!SetupDiGetSelectedDriverW(DevInstData->hDevInfo,
+                                   &DevInstData->devInfoData,
+                                   &DriverInfoData))
+        return;
+
+    SetupDiGetDriverInfoDetailW(DevInstData->hDevInfo, &DevInstData->devInfoData,
+                                &DriverInfoData, NULL, 0, &Size);
+    if (Size < sizeof(*DriverInfoDetail))
+        Size = sizeof(*DriverInfoDetail);
+    DriverInfoDetail = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (DriverInfoDetail == NULL)
+        return;
+    DriverInfoDetail->cbSize = sizeof(*DriverInfoDetail);
+    if (!SetupDiGetDriverInfoDetailW(DevInstData->hDevInfo,
+                                     &DevInstData->devInfoData,
+                                     &DriverInfoData,
+                                     DriverInfoDetail,
+                                     Size,
+                                     NULL))
+    {
+        goto Done;
+    }
+
+    if (!SetupDiGetINFClassW(DriverInfoDetail->InfFileName, &ClassGuid,
+                             ClassName, ARRAYSIZE(ClassName), NULL))
+    {
+        goto Done;
+    }
+
+    /* An installed class has its name in its key. The key alone is not
+     * enough: the driver keys of devices started before their installation
+     * (critical devices) make it */
+    hClassKey = SetupDiOpenClassRegKeyExW(&ClassGuid, KEY_QUERY_VALUE,
+                                          DIOCR_INSTALLER, NULL, NULL);
+    if (hClassKey != INVALID_HANDLE_VALUE)
+    {
+        Installed = (RegQueryValueExW(hClassKey, REGSTR_VAL_CLASS, NULL, NULL,
+                                      NULL, NULL) == ERROR_SUCCESS);
+        RegCloseKey(hClassKey);
+        if (Installed)
+            goto Done;
+    }
+
+    TRACE("Installing class %s from %s\n",
+          debugstr_w(ClassName), debugstr_w(DriverInfoDetail->InfFileName));
+    if (!SetupDiInstallClassW(NULL, DriverInfoDetail->InfFileName, DI_QUIETINSTALL, NULL))
+    {
+        ERR("SetupDiInstallClassW(%s) failed with error 0x%x\n",
+            debugstr_w(DriverInfoDetail->InfFileName), GetLastError());
+    }
+
+Done:
+    HeapFree(GetProcessHeap(), 0, DriverInfoDetail);
+}
+
 BOOL
 InstallPreparedDriver(
     IN PDEVINSTDATA DevInstData)
@@ -648,6 +723,8 @@ InstallPreparedDriver(
     TRACE("Installing prepared driver %s: %s\n",
         debugstr_w(DevInstData->drvInfoData.MfgName),
         debugstr_w(DevInstData->drvInfoData.Description));
+
+    InstallDriverClass(DevInstData);
 
     ret = SetupDiCallClassInstaller(
         DIF_ALLOW_INSTALL,
