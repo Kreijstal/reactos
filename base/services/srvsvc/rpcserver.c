@@ -32,10 +32,40 @@
 #include "ndk/rtlfuncs.h"
 #include "winerror.h"
 #include "lmerr.h"
+#include <lmcons.h>
+
+/* from <lmshare.h>, which clashes with the generated srvsvc header */
+#define STYPE_DISKTREE          0
+#define STYPE_SPECIAL           0x80000000
+#define SHARE_NETNAME_PARMNUM   1
+#define SHARE_PATH_PARMNUM      8
+#include <stdlib.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(srvsvc);
 
 /* FUNCTIONS *****************************************************************/
+
+/* Changing the shares, and seeing their paths, is for administrators */
+static
+BOOL
+SrvCallerIsAdmin(VOID)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = {SECURITY_NT_AUTHORITY};
+    PSID AdminsSid;
+    BOOL IsMember = FALSE;
+
+    if (RpcImpersonateClient(NULL) != RPC_S_OK)
+        return FALSE;
+    if (AllocateAndInitializeSid(&NtAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID,
+                                 DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &AdminsSid))
+    {
+        if (!CheckTokenMembership(NULL, AdminsSid, &IsMember))
+            IsMember = FALSE;
+        FreeSid(AdminsSid);
+    }
+    RpcRevertToSelf();
+    return IsMember;
+}
 
 DWORD
 WINAPI
@@ -254,8 +284,134 @@ NetrShareAdd(
     LPSHARE_INFO InfoStruct,
     DWORD *ParmErr)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    SMBSRV_SHARE Share;
+    LPSHARE_INFO_2 Info2;
+
+    TRACE("NetrShareAdd(%S %lu %p %p)\n", ServerName, Level, InfoStruct, ParmErr);
+
+    if (Level != 2 && Level != 502 && Level != 503)
+        return ERROR_INVALID_LEVEL;
+    if (InfoStruct == NULL || InfoStruct->ShareInfo2 == NULL)
+        return ERROR_INVALID_PARAMETER;
+    if (!SrvCallerIsAdmin())
+        return ERROR_ACCESS_DENIED;
+
+    /* Levels 2, 502 and 503 start with the same members */
+    Info2 = InfoStruct->ShareInfo2;
+    if (Info2->shi2_netname == NULL || Info2->shi2_netname[0] == UNICODE_NULL)
+    {
+        if (ParmErr)
+            *ParmErr = SHARE_NETNAME_PARMNUM;
+        return ERROR_INVALID_PARAMETER;
+    }
+    if ((Info2->shi2_type & ~STYPE_SPECIAL) == STYPE_DISKTREE &&
+        (Info2->shi2_path == NULL || Info2->shi2_path[0] == UNICODE_NULL))
+    {
+        if (ParmErr)
+            *ParmErr = SHARE_PATH_PARMNUM;
+        return ERROR_INVALID_PARAMETER;
+    }
+    if (wcslen(Info2->shi2_netname) > NNLEN ||
+        (Info2->shi2_path != NULL && wcslen(Info2->shi2_path) >= MAX_PATH) ||
+        (Info2->shi2_remark != NULL && wcslen(Info2->shi2_remark) > MAXCOMMENTSZ))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    ZeroMemory(&Share, sizeof(Share));
+    wcscpy(Share.Name, Info2->shi2_netname);
+    if (Info2->shi2_path != NULL)
+        wcscpy(Share.Path, Info2->shi2_path);
+    if (Info2->shi2_remark != NULL)
+        wcscpy(Share.Remark, Info2->shi2_remark);
+    Share.Type = Info2->shi2_type;
+    Share.MaxUses = Info2->shi2_max_uses;
+
+    return ShareDbAdd(&Share);
+}
+
+
+static
+LPWSTR
+SrvDupString(PCWSTR String)
+{
+    SIZE_T Size = (wcslen(String) + 1) * sizeof(WCHAR);
+    LPWSTR Copy = midl_user_allocate(Size);
+
+    if (Copy != NULL)
+        CopyMemory(Copy, String, Size);
+    return Copy;
+}
+
+
+/* Fill one SHARE_INFO_<Level> entry; the strings are separate allocations,
+   as the RPC server stub frees them one by one. */
+static
+NET_API_STATUS
+SrvFillShareInfo(
+    DWORD Level,
+    const SMBSRV_SHARE *Share,
+    PVOID Entry)
+{
+    switch (Level)
+    {
+        case 0:
+        {
+            LPSHARE_INFO_0 Info = Entry;
+            Info->shi0_netname = SrvDupString(Share->Name);
+            return Info->shi0_netname ? NERR_Success : ERROR_NOT_ENOUGH_MEMORY;
+        }
+
+        case 1:
+        {
+            LPSHARE_INFO_1 Info = Entry;
+            Info->shi1_netname = SrvDupString(Share->Name);
+            Info->shi1_type = Share->Type;
+            Info->shi1_remark = SrvDupString(Share->Remark);
+            return (Info->shi1_netname && Info->shi1_remark) ? NERR_Success : ERROR_NOT_ENOUGH_MEMORY;
+        }
+
+        case 2:
+        case 502:
+        {
+            /* SHARE_INFO_502_I begins like SHARE_INFO_2 */
+            LPSHARE_INFO_2 Info = Entry;
+            Info->shi2_netname = SrvDupString(Share->Name);
+            Info->shi2_type = Share->Type;
+            Info->shi2_remark = SrvDupString(Share->Remark);
+            Info->shi2_permissions = 0;
+            Info->shi2_max_uses = Share->MaxUses;
+            Info->shi2_current_uses = 0;
+            Info->shi2_path = SrvDupString(Share->Path);
+            Info->shi2_passwd = NULL;
+            return (Info->shi2_netname && Info->shi2_remark && Info->shi2_path)
+                       ? NERR_Success : ERROR_NOT_ENOUGH_MEMORY;
+        }
+
+        case 1005:
+        {
+            LPSHARE_INFO_1005 Info = Entry;
+            Info->shi1005_flags = 0;
+            return NERR_Success;
+        }
+    }
+    return ERROR_INVALID_LEVEL;
+}
+
+
+static
+SIZE_T
+SrvShareInfoSize(DWORD Level)
+{
+    switch (Level)
+    {
+        case 0: return sizeof(SHARE_INFO_0);
+        case 1: return sizeof(SHARE_INFO_1);
+        case 2: return sizeof(SHARE_INFO_2);
+        case 502: return sizeof(SHARE_INFO_502_I);
+        case 1005: return sizeof(SHARE_INFO_1005);
+    }
+    return 0;
 }
 
 
@@ -269,8 +425,58 @@ NetrShareEnum(
     DWORD *TotalEntries,
     DWORD *ResumeHandle)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    PSMBSRV_SHARE Shares;
+    DWORD Count, Start, i;
+    SIZE_T EntrySize;
+    PBYTE Buffer;
+    NET_API_STATUS Status;
+
+    TRACE("NetrShareEnum(%S %p %lu %p %p)\n",
+          ServerName, InfoStruct, PreferedMaximumLength, TotalEntries, ResumeHandle);
+
+    if (InfoStruct == NULL || TotalEntries == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    EntrySize = SrvShareInfoSize(InfoStruct->Level);
+    if (EntrySize == 0 || InfoStruct->Level == 1005)
+        return ERROR_INVALID_LEVEL;
+    if (InfoStruct->ShareInfo.Level0 == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    /* The paths are for administrators */
+    if ((InfoStruct->Level == 2 || InfoStruct->Level == 502) && !SrvCallerIsAdmin())
+        return ERROR_ACCESS_DENIED;
+
+    Status = ShareDbEnum(&Shares, &Count);
+    if (Status != NERR_Success)
+        return Status;
+
+    Start = (ResumeHandle != NULL) ? *ResumeHandle : 0;
+    if (Start > Count)
+        Start = Count;
+
+    Buffer = NULL;
+    if (Count > Start)
+    {
+        Buffer = midl_user_allocate((Count - Start) * EntrySize);
+        if (Buffer == NULL)
+        {
+            free(Shares);
+            return ERROR_NOT_ENOUGH_MEMORY;
+        }
+        for (i = Start; i < Count && Status == NERR_Success; i++)
+            Status = SrvFillShareInfo(InfoStruct->Level, &Shares[i],
+                                      Buffer + (i - Start) * EntrySize);
+    }
+    free(Shares);
+
+    /* All containers start with EntriesRead and Buffer */
+    InfoStruct->ShareInfo.Level0->EntriesRead = Count - Start;
+    InfoStruct->ShareInfo.Level0->Buffer = (LPSHARE_INFO_0)Buffer;
+    *TotalEntries = Count;
+    if (ResumeHandle != NULL)
+        *ResumeHandle = 0;
+    return Status;
 }
 
 
@@ -283,8 +489,30 @@ NetrShareGetInfo(
     DWORD Level,
     LPSHARE_INFO InfoStruct)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    SMBSRV_SHARE Share;
+    SIZE_T EntrySize;
+    PVOID Entry;
+    NET_API_STATUS Status;
+
+    TRACE("NetrShareGetInfo(%S %S %lu %p)\n", ServerName, NetName, Level, InfoStruct);
+
+    if (NetName == NULL || InfoStruct == NULL)
+        return ERROR_INVALID_PARAMETER;
+    EntrySize = SrvShareInfoSize(Level);
+    if (EntrySize == 0)
+        return ERROR_INVALID_LEVEL;
+    if ((Level == 2 || Level == 502) && !SrvCallerIsAdmin())
+        return ERROR_ACCESS_DENIED;
+    if (!ShareDbLookup(NetName, &Share))
+        return NERR_NetNameNotFound;
+
+    Entry = midl_user_allocate(EntrySize);
+    if (Entry == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    Status = SrvFillShareInfo(Level, &Share, Entry);
+    /* every arm of the union is a pointer */
+    InfoStruct->ShareInfo0 = Entry;
+    return Status;
 }
 
 
@@ -311,8 +539,23 @@ NetrShareDel(
     WCHAR *NetName,
     DWORD Reserved)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+    SMBSRV_SHARE Share;
+
+    TRACE("NetrShareDel(%S %S %lu)\n", ServerName, NetName, Reserved);
+
+    if (NetName == NULL || NetName[0] == UNICODE_NULL || Reserved != 0)
+        return ERROR_INVALID_PARAMETER;
+    if (!SrvCallerIsAdmin())
+        return ERROR_ACCESS_DENIED;
+    if (!ShareDbLookup(NetName, &Share))
+        return NERR_NetNameNotFound;
+    if (Share.Special)
+    {
+        /* The administrative shares are not stored; they come back with
+           the server, so there is nothing to delete. */
+        return NERR_Success;
+    }
+    return ShareDbDel(Share.Name);
 }
 
 
