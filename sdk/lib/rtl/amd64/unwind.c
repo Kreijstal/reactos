@@ -284,6 +284,9 @@ SetXmmReg(
     ((M128A*)(&Context->Xmm0))[Reg] = Value;
 }
 
+/* The saved value need not be 16 byte aligned: a stack being unwound can
+   be a copy that is only 8 byte aligned, like the one a sampling profiler
+   takes. Read it as bytes, so no aligned load faults on it. */
 static
 __inline
 void
@@ -291,12 +294,15 @@ SetXmmRegFromStackValue(
     _Out_ PCONTEXT Context,
     _Inout_opt_ PKNONVOLATILE_CONTEXT_POINTERS ContextPointers,
     _In_ BYTE Reg,
-    _In_ M128A *ValuePointer)
+    _In_ ULONG64 ValueAddress)
 {
-    SetXmmReg(Context, Reg, *ValuePointer);
+    M128A Value;
+
+    RtlCopyMemory(&Value, (PVOID)(ULONG_PTR)ValueAddress, sizeof(Value));
+    SetXmmReg(Context, Reg, Value);
     if (ContextPointers != NULL)
     {
-        ContextPointers->FloatingContext[Reg] = ValuePointer;
+        ContextPointers->FloatingContext[Reg] = (PM128A)(ULONG_PTR)ValueAddress;
     }
 }
 
@@ -633,7 +639,7 @@ RepeatChainedInfo:
                 SetXmmRegFromStackValue(Context,
                                         ContextPointers,
                                         Reg,
-                                        (M128A*)(*EstablisherFrame + Offset * 16));
+                                        *EstablisherFrame + Offset * 16);
                 i += 2;
                 break;
 
@@ -643,7 +649,7 @@ RepeatChainedInfo:
                 SetXmmRegFromStackValue(Context,
                                         ContextPointers,
                                         Reg,
-                                        (M128A*)(*EstablisherFrame + Offset));
+                                        *EstablisherFrame + Offset);
                 i += 3;
                 break;
 
