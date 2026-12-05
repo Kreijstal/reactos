@@ -20,6 +20,8 @@
 #include "rsna_keywrap.h"
 #include "rsna_rc4.h"
 #include "rsna_aes.h"
+#include "rsna_sha256.h"
+#include "rsna_cmac.h"
 
 /* ------------------------------------------------------------------ */
 /* small local helpers (no libc dependency in the core)               */
@@ -130,12 +132,28 @@ void RsnaSeed(RSNA_CTX *ctx, const rsna_u8 *seed, rsna_size seedLen)
 /* PTK derivation (IEEE 802.11i 8.5.1.2)                              */
 /* ------------------------------------------------------------------ */
 
+static int RsnaAkmUsesSha256(int akm)
+{
+    return akm == RSNA_AKM_PSK_SHA256 || akm == RSNA_AKM_SAE;
+}
+
 void RsnaDerivePtk(const rsna_u8 pmk[RSNA_PMK_LEN],
                    const rsna_u8 aa[RSNA_MAC_LEN],
                    const rsna_u8 spa[RSNA_MAC_LEN],
                    const rsna_u8 anonce[RSNA_NONCE_LEN],
                    const rsna_u8 snonce[RSNA_NONCE_LEN],
                    rsna_u8 *ptk, rsna_size ptkLen)
+{
+    RsnaDerivePtkAkm(RSNA_AKM_PSK, pmk, aa, spa, anonce, snonce, ptk, ptkLen);
+}
+
+void RsnaDerivePtkAkm(int akm,
+                      const rsna_u8 pmk[RSNA_PMK_LEN],
+                      const rsna_u8 aa[RSNA_MAC_LEN],
+                      const rsna_u8 spa[RSNA_MAC_LEN],
+                      const rsna_u8 anonce[RSNA_NONCE_LEN],
+                      const rsna_u8 snonce[RSNA_NONCE_LEN],
+                      rsna_u8 *ptk, rsna_size ptkLen)
 {
     rsna_u8 data[2 * RSNA_MAC_LEN + 2 * RSNA_NONCE_LEN];
     rsna_size pos = 0;
@@ -166,8 +184,12 @@ void RsnaDerivePtk(const rsna_u8 pmk[RSNA_PMK_LEN],
     RsnaMemcpy(&data[pos], nonceMin, RSNA_NONCE_LEN); pos += RSNA_NONCE_LEN;
     RsnaMemcpy(&data[pos], nonceMax, RSNA_NONCE_LEN); pos += RSNA_NONCE_LEN;
 
-    RsnaPrf(pmk, RSNA_PMK_LEN, "Pairwise key expansion",
-            data, pos, ptk, ptkLen * 8);
+    if (RsnaAkmUsesSha256(akm))
+        RsnaKdfSha256(pmk, RSNA_PMK_LEN, "Pairwise key expansion",
+                      data, pos, ptk, ptkLen * 8);
+    else
+        RsnaPrf(pmk, RSNA_PMK_LEN, "Pairwise key expansion",
+                data, pos, ptk, ptkLen * 8);
 }
 
 /* ------------------------------------------------------------------ */
@@ -245,6 +267,16 @@ RSNA_STATUS RsnaSetApAddr(RSNA_CTX *ctx, const rsna_u8 aa[RSNA_MAC_LEN])
         return RSNA_ERR_PARAM;
     RsnaMemcpy(ctx->aa, aa, RSNA_MAC_LEN);
     ctx->haveAa = 1;
+    return RSNA_OK;
+}
+
+RSNA_STATUS RsnaSetAkm(RSNA_CTX *ctx, int akm)
+{
+    if (ctx == RSNA_NULL)
+        return RSNA_ERR_PARAM;
+    if (akm != RSNA_AKM_PSK && akm != RSNA_AKM_PSK_SHA256 && akm != RSNA_AKM_SAE)
+        return RSNA_ERR_PARAM;
+    ctx->akm = akm;
     return RSNA_OK;
 }
 
@@ -339,11 +371,18 @@ rsna_u32 RsnaGetGtkGeneration(const RSNA_CTX *ctx)
  * (TKIP) or HMAC-SHA1 truncated to 128 bits (CCMP), per the Key Descriptor
  * Version.
  */
-static void RsnaComputeMic(int keyDescVer, const rsna_u8 *kck,
-                           const rsna_u8 *frame, rsna_size frameLen,
-                           rsna_u8 mic[KEYDESC_MIC_LEN])
+void RsnaEapolKeyMic(int akm, int keyDescVer, const rsna_u8 *kck,
+                     const rsna_u8 *frame, rsna_size frameLen,
+                     rsna_u8 mic[16])
 {
-    if (keyDescVer == KEYINFO_VER_HMAC_MD5_RC4)
+    /* Version 3, and version 0 ("AKM-defined") for the SHA-256 AKMs, MAC
+     * with AES-128-CMAC (IEEE 802.11-2020 12.7.2). */
+    if (keyDescVer == KEYINFO_VER_AES_CMAC_AES ||
+        (keyDescVer == 0 && RsnaAkmUsesSha256(akm)))
+    {
+        RsnaAesCmac(kck, frame, frameLen, mic);
+    }
+    else if (keyDescVer == KEYINFO_VER_HMAC_MD5_RC4)
     {
         RsnaHmacMd5(kck, RSNA_KCK_LEN, frame, frameLen, mic);
     }
@@ -354,6 +393,13 @@ static void RsnaComputeMic(int keyDescVer, const rsna_u8 *kck,
         RsnaHmacSha1(kck, RSNA_KCK_LEN, frame, frameLen, full);
         RsnaMemcpy(mic, full, KEYDESC_MIC_LEN);
     }
+}
+
+static void RsnaComputeMic(const RSNA_CTX *ctx, const rsna_u8 *kck,
+                           const rsna_u8 *frame, rsna_size frameLen,
+                           rsna_u8 mic[KEYDESC_MIC_LEN])
+{
+    RsnaEapolKeyMic(ctx->akm, ctx->keyDescVer, kck, frame, frameLen, mic);
 }
 
 /* ------------------------------------------------------------------ */
@@ -369,6 +415,7 @@ static RSNA_STATUS RsnaExtractGtk(RSNA_CTX *ctx,
                                   const rsna_u8 *kd, rsna_size kdLen)
 {
     rsna_size pos = 0;
+    int haveGtk = 0;
 
     while (pos + 2 <= kdLen)
     {
@@ -402,14 +449,29 @@ static RSNA_STATUS RsnaExtractGtk(RSNA_CTX *ctx,
                 ctx->keys.gtkKeyId = (rsna_u8)(kdeData[GTK_KDE_OFF_KEYID] & 0x03);
                 RsnaMemcpy(ctx->keys.gtk, kdeData + GTK_KDE_OFF_GTK, gtkLen);
                 ctx->keys.gtkLen = gtkLen;
-                return RSNA_OK;
+                haveGtk = 1;
+            }
+            else if (kdeType == KDE_TYPE_IGTK &&
+                     kdeDataLen > 2 + RSNA_IPN_LEN &&
+                     kdeDataLen - 2 - RSNA_IPN_LEN <= RSNA_IGTK_MAX_LEN)
+            {
+                /* KeyID (2, little-endian) || IPN (6) || IGTK */
+                rsna_u16 keyId = (rsna_u16)(kdeData[0] | (kdeData[1] << 8));
+                if (keyId == 4 || keyId == 5)
+                {
+                    ctx->keys.igtkKeyId = keyId;
+                    RsnaMemcpy(ctx->keys.igtkIpn, kdeData + 2, RSNA_IPN_LEN);
+                    ctx->keys.igtkLen = kdeDataLen - 2 - RSNA_IPN_LEN;
+                    RsnaMemcpy(ctx->keys.igtk, kdeData + 2 + RSNA_IPN_LEN,
+                               ctx->keys.igtkLen);
+                }
             }
         }
 
         pos += 2 + len;
     }
 
-    return RSNA_ERR_NO_GTK;
+    return haveGtk ? RSNA_OK : RSNA_ERR_NO_GTK;
 }
 
 /* ------------------------------------------------------------------ */
@@ -522,7 +584,7 @@ static rsna_size RsnaBuildReply(RSNA_CTX *ctx,
     /* MIC over the whole frame with the MIC field (still) zeroed. */
     if (keyInfo & KEYINFO_KEY_MIC)
     {
-        RsnaComputeMic(ctx->keyDescVer, ctx->keys.ptk, out, frameLen, mic);
+        RsnaComputeMic(ctx, ctx->keys.ptk, out, frameLen, mic);
         RsnaMemcpy(&body[KEYDESC_OFF_MIC], mic, KEYDESC_MIC_LEN);
     }
 
@@ -576,8 +638,9 @@ static RSNA_STATE RsnaHandleMsg1(RSNA_CTX *ctx,
     RsnaGenNonce(ctx, ctx->snonce);
     ctx->haveSnonce = 1;
 
-    RsnaDerivePtk(ctx->pmk, ctx->aa, ctx->spa, ctx->anonce, ctx->snonce,
-                  ctx->keys.ptk, ctx->keys.ptkLen);
+    RsnaDerivePtkAkm(ctx->akm, ctx->pmk, ctx->aa, ctx->spa,
+                     ctx->anonce, ctx->snonce,
+                     ctx->keys.ptk, ctx->keys.ptkLen);
 
     /* Build msg2: Pairwise + MIC, Key Data = STA RSN IE. */
     keyInfo = (rsna_u16)(ctx->keyDescVer & KEYINFO_VERSION_MASK);
@@ -653,7 +716,7 @@ static RSNA_STATE RsnaHandleMsg3(RSNA_CTX *ctx,
     RsnaMemcpy(rxMic, &body[KEYDESC_OFF_MIC], KEYDESC_MIC_LEN);
     RsnaMemset(frameCopy + EAPOL_HDR_LEN + KEYDESC_OFF_MIC, 0, KEYDESC_MIC_LEN);
 
-    RsnaComputeMic(ctx->keyDescVer, ctx->keys.ptk, frameCopy, frameLen, calcMic);
+    RsnaComputeMic(ctx, ctx->keys.ptk, frameCopy, frameLen, calcMic);
     if (!RsnaSecureEqual(rxMic, calcMic, KEYDESC_MIC_LEN))
     {
         ctx->lastError = RSNA_ERR_MIC;
@@ -767,6 +830,8 @@ static RSNA_STATE RsnaHandleGroupMsg1(RSNA_CTX *ctx,
     rsna_u8 oldGtk[RSNA_GTK_MAX_LEN];
     rsna_size oldLen;
     rsna_u8 oldId;
+    rsna_u8 oldIgtk[RSNA_IGTK_MAX_LEN];
+    rsna_u16 oldIgtkId;
     RSNA_STATUS st;
     rsna_size n;
     rsna_u16 replyInfo;
@@ -789,7 +854,7 @@ static RSNA_STATE RsnaHandleGroupMsg1(RSNA_CTX *ctx,
     RsnaMemcpy(frameBuf, frame, frameLen);
     RsnaMemcpy(rxMic, &body[KEYDESC_OFF_MIC], KEYDESC_MIC_LEN);
     RsnaMemset(frameBuf + EAPOL_HDR_LEN + KEYDESC_OFF_MIC, 0, KEYDESC_MIC_LEN);
-    RsnaComputeMic(ctx->keyDescVer, ctx->keys.ptk, frameBuf, frameLen, calcMic);
+    RsnaComputeMic(ctx, ctx->keys.ptk, frameBuf, frameLen, calcMic);
     if (!RsnaSecureEqual(rxMic, calcMic, KEYDESC_MIC_LEN))
     {
         ctx->lastError = RSNA_ERR_MIC;
@@ -822,6 +887,8 @@ static RSNA_STATE RsnaHandleGroupMsg1(RSNA_CTX *ctx,
     RsnaMemcpy(oldGtk, ctx->keys.gtk, RSNA_GTK_MAX_LEN);
     oldLen = ctx->keys.gtkLen;
     oldId = ctx->keys.gtkKeyId;
+    RsnaMemcpy(oldIgtk, ctx->keys.igtk, RSNA_IGTK_MAX_LEN);
+    oldIgtkId = ctx->keys.igtkKeyId;
 
     if (descType == EAPOL_KEY_DESC_WPA)
     {
@@ -851,7 +918,9 @@ static RSNA_STATE RsnaHandleGroupMsg1(RSNA_CTX *ctx,
     RsnaMemset(plainKd, 0, sizeof(plainKd));
 
     if (ctx->keys.gtkLen != oldLen || ctx->keys.gtkKeyId != oldId ||
-        RsnaMemcmp(ctx->keys.gtk, oldGtk, ctx->keys.gtkLen) != 0)
+        RsnaMemcmp(ctx->keys.gtk, oldGtk, ctx->keys.gtkLen) != 0 ||
+        ctx->keys.igtkKeyId != oldIgtkId ||
+        RsnaMemcmp(ctx->keys.igtk, oldIgtk, RSNA_IGTK_MAX_LEN) != 0)
     {
         ctx->gtkGeneration++;
     }
@@ -927,6 +996,29 @@ RSNA_STATE RsnaRxEapol(RSNA_CTX *ctx,
     }
 
     keyInfo = RsnaGetU16(&body[KEYDESC_OFF_KEYINFO]);
+
+    /* The Key Descriptor Version must be the one the negotiated AKM implies
+     * (IEEE 802.11-2020 12.7.2): 0 for SAE, 3 for PSK-SHA256, 1 or 2 for
+     * PSK.  Anything else would let an attacker pick a weaker MIC. */
+    {
+        int ver = keyInfo & KEYINFO_VERSION_MASK;
+        int ok;
+
+        if (ctx->akm == RSNA_AKM_SAE)
+            ok = (ver == 0);
+        else if (ctx->akm == RSNA_AKM_PSK_SHA256)
+            ok = (ver == KEYINFO_VER_AES_CMAC_AES);
+        else
+            ok = (ver == KEYINFO_VER_HMAC_MD5_RC4 ||
+                  ver == KEYINFO_VER_HMAC_SHA1_AES);
+        if (!ok)
+        {
+            ctx->lastError = RSNA_ERR_MALFORMED;
+            *outLen = 0;
+            return ctx->state;
+        }
+    }
+
     ctx->keyDescVer = keyInfo & KEYINFO_VERSION_MASK;
     ctx->descType = descType;
 
