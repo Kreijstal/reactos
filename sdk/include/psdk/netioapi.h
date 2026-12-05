@@ -54,6 +54,10 @@ extern "C" {
 #define ANY_SIZE 1
 #endif
 
+#ifndef IF_NAMESIZE
+#define IF_NAMESIZE IF_MAX_STRING_SIZE
+#endif
+
 typedef enum _MIB_IF_TABLE_LEVEL
 {
     MibIfTableNormal,
