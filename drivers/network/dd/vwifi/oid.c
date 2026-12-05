@@ -756,10 +756,26 @@ VWifiDot11Set(
             Request->DATA.SET_INFORMATION.BytesRead = Length;
             return NDIS_STATUS_SUCCESS;
 
+        case OID_DOT11_ROS_SAE_SEND_FRAME:
+        {
+            PNWIFI_SAE_FRAME Frame = (PNWIFI_SAE_FRAME)Buffer;
+            if (Length < FIELD_OFFSET(NWIFI_SAE_FRAME, Body) ||
+                Frame->BodyLength > Length - FIELD_OFFSET(NWIFI_SAE_FRAME, Body))
+                return NDIS_STATUS_INVALID_LENGTH;
+            Request->DATA.SET_INFORMATION.BytesRead = Length;
+            return VWifiWpa3SaeFrame(Adapter, Frame);
+        }
+
+        case OID_DOT11_ROS_SAE_RESULT:
+            if (Length < sizeof(NWIFI_SAE_RESULT))
+                return NDIS_STATUS_INVALID_LENGTH;
+            Request->DATA.SET_INFORMATION.BytesRead = sizeof(NWIFI_SAE_RESULT);
+            return VWifiWpa3SaeResult(Adapter, (PNWIFI_SAE_RESULT)Buffer);
+
         case OID_DOT11_CIPHER_DEFAULT_KEY:
         case OID_DOT11_CIPHER_DEFAULT_KEY_ID:
         case OID_DOT11_CIPHER_KEY_MAPPING_KEY:
-            /* Keys are acknowledged but unused; only open networks connect. */
+            /* Keys are acknowledged but unused: there is no air to encrypt. */
             Request->DATA.SET_INFORMATION.BytesRead = Length;
             return NDIS_STATUS_SUCCESS;
 

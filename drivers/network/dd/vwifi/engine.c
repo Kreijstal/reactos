@@ -72,6 +72,22 @@ VWifiInitFakeBssList(
     Bss->CapabilityInformation = VWIFI_CAP_ESS | VWIFI_CAP_PRIVACY |
                                  VWIFI_CAP_SHORT_PREAMBLE;
     Bss->AuthAlgorithm = DOT11_AUTH_ALGO_RSNA_PSK;
+
+    /* "ReactOS-WPA3": WPA3-Personal only (SAE, MFP required, H2E offered);
+     * the AP side runs in wpa3ap.c, password VWIFI_WPA3_PASSWORD. */
+    Bss = &Adapter->Bss[Adapter->BssCount++];
+    Bss->Bssid[0] = 0x02; Bss->Bssid[1] = 0x11; Bss->Bssid[2] = 0x22;
+    Bss->Bssid[3] = 0x33; Bss->Bssid[4] = 0x44; Bss->Bssid[5] = 0x77;
+    Bss->BssType = dot11_BSS_type_infrastructure;
+    RtlCopyMemory(Bss->Ssid, "ReactOS-WPA3", sizeof("ReactOS-WPA3") - 1);
+    Bss->SsidLength = sizeof("ReactOS-WPA3") - 1;
+    Bss->ChannelNumber = 11;
+    Bss->ChCenterFrequency = VWifiChannelToFrequency(11);
+    Bss->Rssi = -50;
+    Bss->LinkQuality = 80;
+    Bss->CapabilityInformation = VWIFI_CAP_ESS | VWIFI_CAP_PRIVACY |
+                                 VWIFI_CAP_SHORT_PREAMBLE;
+    Bss->AuthAlgorithm = DOT11_AUTH_ALGO_WPA3_SAE;
 }
 
 /* Build the minimal beacon-IE blob (SSID, supported rates, DS parameters) for
@@ -108,6 +124,9 @@ VWifiBuildBeaconIes(
     Buffer[Offset++] = VWIFI_IE_DS_PARAMETER_SET;
     Buffer[Offset++] = 1;
     Buffer[Offset++] = (UCHAR)Bss->ChannelNumber;
+
+    if (Bss->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE)
+        Offset += VWifiWpa3BeaconIes(&Buffer[Offset], BufferLength - Offset);
 
     return Offset;
 }
@@ -294,7 +313,13 @@ VWifiIndicateAssocComplete(
     IN PVWIFI_FAKE_BSS Bss,
     IN DOT11_ASSOC_STATUS Status)
 {
+    struct
+    {
+        DOT11_ASSOCIATION_COMPLETION_PARAMETERS Params;
+        UCHAR AssocRequest[4 + 128];
+    } Completion;
     DOT11_ASSOCIATION_COMPLETION_PARAMETERS Params;
+    ULONG Size = sizeof(Params);
 
     RtlZeroMemory(&Params, sizeof(Params));
     Params.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
@@ -320,8 +345,22 @@ VWifiIndicateAssocComplete(
         Params.DSInfo = DOT11_DS_UNKNOWN;
     }
 
+    /* WPA3: report the association request (capability, listen interval,
+     * then our RSN element), which the supplicant repeats in message 2. */
+    RtlZeroMemory(&Completion, sizeof(Completion));
+    if (Status == DOT11_ASSOC_STATUS_SUCCESS &&
+        Bss->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE)
+    {
+        ULONG IeLength = VWifiWpa3AssocRequestIes(Adapter, Completion.AssocRequest + 4);
+        Completion.AssocRequest[0] = 0x11;      /* ESS | Privacy */
+        Params.uAssocReqOffset = sizeof(Params);
+        Params.uAssocReqSize = 4 + IeLength;
+        Size += 4 + IeLength;
+    }
+    Completion.Params = Params;
+
     VWifiIndicateDot11Status(Adapter, NDIS_STATUS_DOT11_ASSOCIATION_COMPLETION,
-                             &Params, sizeof(Params));
+                             &Completion, Size);
 }
 
 VOID
@@ -537,6 +576,19 @@ VWifiEngineWorker(
                     break;
                 }
 
+                /* WPA3: authentication is SAE, run by the host. */
+                if (Bss->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE &&
+                    Adapter->Dot11.AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE)
+                {
+                    NdisAcquireSpinLock(&Adapter->Lock);
+                    Adapter->ConnState = VWifiAssociating;
+                    Adapter->ConnectedBssIndex = (ULONG)BssIndex;
+                    NdisReleaseSpinLock(&Adapter->Lock);
+                    VWifiIndicateAssocStart(Adapter, Bss);
+                    VWifiWpa3StartAuthentication(Adapter, Bss);
+                    break;
+                }
+
                 DPRINT1("VWIFI: connect -> assoc-start/complete/connect-complete\n");
 
                 NdisAcquireSpinLock(&Adapter->Lock);
@@ -561,8 +613,39 @@ VWifiEngineWorker(
             break;
         }
 
+        case VWifiJobWpa3Associate:
+        {
+            PVWIFI_FAKE_BSS Bss;
+
+            if (Adapter->ConnState != VWifiAssociating ||
+                Adapter->ConnectedBssIndex >= Adapter->BssCount)
+                break;
+            Bss = &Adapter->Bss[Adapter->ConnectedBssIndex];
+            if (Adapter->Wpa3.AssocStatus != DOT11_ASSOC_STATUS_SUCCESS)
+            {
+                DPRINT1("VWIFI: WPA3 AP refuses the association (0x%lx)\n",
+                        Adapter->Wpa3.AssocStatus);
+                NdisAcquireSpinLock(&Adapter->Lock);
+                Adapter->ConnState = VWifiDisconnected;
+                NdisReleaseSpinLock(&Adapter->Lock);
+                VWifiIndicateAssocComplete(Adapter, Bss, Adapter->Wpa3.AssocStatus);
+                VWifiIndicateConnectComplete(Adapter, DOT11_ASSOC_STATUS_FAILURE);
+                break;
+            }
+            VWifiIndicateAssocComplete(Adapter, Bss, DOT11_ASSOC_STATUS_SUCCESS);
+            VWifiIndicateConnectComplete(Adapter, DOT11_CONNECTION_STATUS_SUCCESS);
+            NdisAcquireSpinLock(&Adapter->Lock);
+            Adapter->ConnState = VWifiConnected;
+            Adapter->Dot11.CurrentChannel = Bss->ChannelNumber;
+            NdisReleaseSpinLock(&Adapter->Lock);
+            VWifiIndicateLinkState(Adapter, TRUE);
+            VWifiWpa3StartHandshake(Adapter);
+            break;
+        }
+
         case VWifiJobDisconnect:
         {
+            VWifiWpa3Reset(Adapter);
             DPRINT1("VWIFI: disconnect -> DISASSOCIATION + link down\n");
             VWifiIndicateDisassociation(Adapter,
                                         DOT11_DISASSOC_REASON_OS);
