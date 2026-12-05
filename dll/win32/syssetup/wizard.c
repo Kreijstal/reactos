@@ -984,7 +984,6 @@ OwnerPageDlgProc(HWND hwndDlg,
     return FALSE;
 }
 
-static
 BOOL
 WriteComputerSettings(WCHAR * ComputerName, HWND hwndDlg)
 {
