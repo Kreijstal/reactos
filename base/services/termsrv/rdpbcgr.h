@@ -106,9 +106,25 @@ typedef struct _TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD
     SIZE_T PayloadLength;
 } TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD;
 
+#define TERMSRV_RDPBCGR_MAX_INPUT_EVENTS 255
+
+/* One input event as it came off the wire. EventType is the slow-path
+ * messageType (INPUT_EVENT_SCANCODE 0x0004, INPUT_EVENT_MOUSE 0x8001, ...) for
+ * slow-path PDUs and the fast-path eventCode (0 scancode, 1 mouse, ...) for
+ * fast-path PDUs; Flags are that path's own flags for the event. */
+typedef struct _TERMSRV_RDPBCGR_INPUT_EVENT
+{
+    USHORT EventType;
+    USHORT Flags;
+    USHORT KeyCode;
+    USHORT PointerX;
+    USHORT PointerY;
+} TERMSRV_RDPBCGR_INPUT_EVENT;
+
 typedef struct _TERMSRV_RDPBCGR_INPUT_EVENTS
 {
     USHORT NumberEvents;
+    TERMSRV_RDPBCGR_INPUT_EVENT Events[TERMSRV_RDPBCGR_MAX_INPUT_EVENTS];
     ULONG FirstEventTime;
     USHORT FirstMessageType;
     USHORT FirstDeviceFlags;
@@ -120,6 +136,7 @@ typedef struct _TERMSRV_RDPBCGR_INPUT_EVENTS
 typedef struct _TERMSRV_RDPBCGR_FASTPATH_INPUT_EVENTS
 {
     USHORT NumberEvents;
+    TERMSRV_RDPBCGR_INPUT_EVENT Events[TERMSRV_RDPBCGR_MAX_INPUT_EVENTS];
     UCHAR FirstEventCode;
     USHORT FirstEventFlags;
     USHORT FirstKeyboardCode;
