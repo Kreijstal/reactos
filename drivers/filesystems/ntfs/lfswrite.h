@@ -329,6 +329,9 @@ NTSTATUS NtfsLfsCreateWriter(PDEVICE_EXTENSION Vcb, PNTFS_LOG_WRITE_CALLBACK Wri
 /* Puts every record logged so far on disk, wherever durability is asked
  * for. */
 NTSTATUS NtfsLfsForce(PVOID Writer);
+/* Whether the log alone cannot make the volume stream's metadata durable
+ * (no log, an unlogged write, or a change only a whole flush knows) */
+BOOLEAN NtfsLfsNeedsFullFlush(PVOID Writer);
 /* Before Length bytes of the volume stream at Offset are written: puts on
  * disk every record of a change they may hold. */
 NTSTATUS NtfsLfsForceRange(PVOID Writer, LONGLONG Offset, ULONG Length);
