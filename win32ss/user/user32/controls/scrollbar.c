@@ -1515,9 +1515,12 @@ RealGetScrollInfo(HWND Wnd, INT SBType, LPSCROLLINFO Info)
   PWND pWnd;
   PSBDATA pSBData;
 
+  /* Like Windows, SB_CTL succeeds even when the window fills nothing
+   * (wine msg.c 5010) */
   if (SB_CTL == SBType)
   {
-     return SendMessageW(Wnd, SBM_GETSCROLLINFO, 0, (LPARAM) Info);
+     SendMessageW(Wnd, SBM_GETSCROLLINFO, 0, (LPARAM) Info);
+     return TRUE;
   }
 
   pWnd = ValidateHwnd(Wnd);
@@ -1634,10 +1637,12 @@ GetScrollRange(HWND Wnd, int Bar, LPINT MinPos, LPINT MaxPos)
 
   TRACE("Wnd=%x Bar=%d Min=%p Max=%p\n", Wnd, Bar, MinPos, MaxPos);
 
-  /* Refer SB_CTL requests to the window */
+  /* Refer SB_CTL requests to the window. SBM_GETRANGE has no meaningful
+   * return value: like Windows, report success (wine msg.c 4962/4977) */
   if (SB_CTL == Bar)
   {
-      return SendMessageW(Wnd, SBM_GETRANGE, (WPARAM) MinPos, (LPARAM) MaxPos);
+      SendMessageW(Wnd, SBM_GETRANGE, (WPARAM) MinPos, (LPARAM) MaxPos);
+      return TRUE;
   }
   else if (Bar == SB_HORZ || Bar == SB_VERT )
   {
