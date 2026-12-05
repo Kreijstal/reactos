@@ -957,6 +957,93 @@ static void test_flush_scattered_writes(void)
     DeleteFileA(Path);
 }
 
+static HANDLE CloseTestFile, CloseTestDuplicate;
+
+static DWORD WINAPI CloseTestLocker(PVOID Param)
+{
+    OVERLAPPED Ov = { 0 };
+
+    Ov.Offset = 100;
+    return LockFileEx(CloseTestFile, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &Ov) ? 1 : 2;
+}
+
+static DWORD WINAPI CloseTestReader(PVOID Param)
+{
+    char Byte;
+    DWORD Done;
+
+    return ReadFile(CloseTestFile, &Byte, 1, &Done, NULL);
+}
+
+static DWORD WINAPI CloseTestCloser(PVOID Param)
+{
+    return DuplicateHandle((HANDLE)Param, CloseTestDuplicate, NULL, NULL, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
+}
+
+/* Crashpad duplicates a client's file handles into its own process and closes
+ * them while the client is suspended, possibly inside a synchronous I/O that
+ * holds the file object's lock. As on Windows, closing a handle that is not
+ * the last one must not wait for that lock, nor disturb the waiting I/O. */
+static void test_close_during_synchronous_io(void)
+{
+    STARTUPINFOW Si = { sizeof(Si) };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32], FileName[MAX_PATH];
+    HANDLE Other, Locker, Reader, Closer;
+    DWORD Code;
+
+    GetTempPathW(ARRAYSIZE(FileName), FileName);
+    wcscat(FileName, L"chromeapi_close.bin");
+    CloseTestFile = CreateFileW(FileName, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(CloseTestFile != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    Other = CreateFileW(FileName, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        NULL, OPEN_EXISTING, 0, NULL);
+    ok(Other != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    if (CloseTestFile == INVALID_HANDLE_VALUE || Other == INVALID_HANDLE_VALUE)
+        return;
+    ok(LockFile(CloseTestFile, 0, 0, 1, 0), "LockFile failed: %lu\n", GetLastError());
+    ok(LockFile(Other, 100, 0, 1, 0), "LockFile failed: %lu\n", GetLastError());
+
+    /* The locker waits for the other handle's lock, inside the file object's lock */
+    Locker = CreateThread(NULL, 0, CloseTestLocker, NULL, 0, NULL);
+    ok_long(WaitForSingleObject(Locker, 300), WAIT_TIMEOUT);
+    Reader = CreateThread(NULL, 0, CloseTestReader, NULL, 0, NULL);
+    ok_long(WaitForSingleObject(Reader, 300), WAIT_TIMEOUT);
+    ok_long(SuspendThread(Locker), 0);
+
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    if (CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &Si, &Pi))
+    {
+        ok(DuplicateHandle(GetCurrentProcess(), CloseTestFile, Pi.hProcess, &CloseTestDuplicate, 0, FALSE,
+                           DUPLICATE_SAME_ACCESS), "DuplicateHandle failed: %lu\n", GetLastError());
+        Closer = CreateThread(NULL, 0, CloseTestCloser, Pi.hProcess, 0, NULL);
+        ok_long(WaitForSingleObject(Closer, 3000), WAIT_OBJECT_0);
+        ok(GetExitCodeThread(Closer, &Code) && Code == TRUE, "The close failed\n");
+        CloseHandle(Closer);
+        TerminateProcess(Pi.hProcess, 0);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+    else
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+    }
+
+    /* The waiting lock request is still pending, and is granted once possible */
+    ResumeThread(Locker);
+    ok_long(WaitForSingleObject(Locker, 300), WAIT_TIMEOUT);
+    ok(UnlockFile(Other, 100, 0, 1, 0), "UnlockFile failed: %lu\n", GetLastError());
+    ok_long(WaitForSingleObject(Locker, 3000), WAIT_OBJECT_0);
+    ok(GetExitCodeThread(Locker, &Code) && Code == 1, "LockFileEx failed\n");
+    ok_long(WaitForSingleObject(Reader, 3000), WAIT_OBJECT_0);
+    CloseHandle(Locker);
+    CloseHandle(Reader);
+    CloseHandle(Other);
+    CloseHandle(CloseTestFile);
+}
+
 /* The sandbox puts its targets in their job with PROC_THREAD_ATTRIBUTE_JOB_LIST:
  * the process is in the job before any of its code runs */
 static void test_job_list_attribute(void)
@@ -1105,6 +1192,7 @@ static void test_association_registration(void)
 
 START_TEST(chromeapi)
 {
+    test_close_during_synchronous_io();
     test_association_registration();
     test_if_table2();
     test_job_list_attribute();

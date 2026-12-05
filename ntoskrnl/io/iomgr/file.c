@@ -2246,19 +2246,18 @@ IopCloseFile(IN PEPROCESS Process OPTIONAL,
             DeviceObject = IoGetRelatedDeviceObject(FileObject);
         }
 
-        /* Check if this is a sync FO and lock it */
-        if (BooleanFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO))
-        {
-            (VOID)IopLockFileObject(FileObject, KernelMode);
-        }
-
-        /* Go the FastIO path if possible, otherwise fall back to IRP */
+        /*
+         * Other handles remain, so another thread may be inside a synchronous
+         * I/O on this file object, holding its lock and waiting on its event,
+         * possibly suspended there. Like Windows, release this process' byte
+         * range locks without taking that lock, and complete the request as a
+         * close operation so it signals only our own event, never the file
+         * object's.
+         */
         if (DeviceObject->DriverObject->FastIoDispatch == NULL ||
             DeviceObject->DriverObject->FastIoDispatch->FastIoUnlockAll == NULL ||
             !DeviceObject->DriverObject->FastIoDispatch->FastIoUnlockAll(FileObject, PsGetCurrentProcess(), &IoStatusBlock, DeviceObject))
         {
-            /* Clear and set up Events */
-            KeClearEvent(&FileObject->Event);
             KeInitializeEvent(&Event, SynchronizationEvent, FALSE);
 
             /* Allocate an IRP */
@@ -2270,9 +2269,7 @@ IopCloseFile(IN PEPROCESS Process OPTIONAL,
             Irp->Tail.Overlay.Thread = PsGetCurrentThread();
             Irp->Tail.Overlay.OriginalFileObject = FileObject;
             Irp->RequestorMode = KernelMode;
-            Irp->Flags = IRP_SYNCHRONOUS_API;
-            Irp->Overlay.AsynchronousParameters.UserApcRoutine = NULL;
-            ObReferenceObject(FileObject);
+            Irp->Flags = IRP_CLOSE_OPERATION | IRP_SYNCHRONOUS_API;
 
             /* Set up Stack Pointer Data */
             StackPtr = IoGetNextIrpStackLocation(Irp);
@@ -2291,13 +2288,11 @@ IopCloseFile(IN PEPROCESS Process OPTIONAL,
                 KeWaitForSingleObject(&Event, UserRequest, KernelMode, FALSE, NULL);
             }
 
-            /* IO will unqueue & free for us */
-        }
-
-        /* Release the lock if we were holding it */
-        if (BooleanFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO))
-        {
-            IopUnlockFileObject(FileObject);
+            /* A close operation is ours to unqueue and free */
+            KeRaiseIrql(APC_LEVEL, &OldIrql);
+            IopUnQueueIrpFromThread(Irp);
+            KeLowerIrql(OldIrql);
+            IoFreeIrp(Irp);
         }
     }
 
