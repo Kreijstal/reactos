@@ -25,8 +25,11 @@
 #include <sm/smmsg.h>
 
 #define TERMSRV_RDP_MOUSE_FLAG_MOVE 0x00000800
+#define TERMSRV_RDP_MOUSE_FLAG_WHEEL 0x00000200
+#define TERMSRV_RDP_MOUSE_FLAG_HWHEEL 0x00000400
 #define TERMSRV_RDP_KEYBOARD_FLAG_EXTENDED 0x00000100
 #define TERMSRV_RDP_KEYBOARD_FLAG_RELEASE 0x00008000
+#define TERMSRV_RDP_KEYBOARD_FLAG_SYNC 0x00001000
 #define TERMSRV_FASTPATH_KEYBOARD_FLAG_RELEASE 0x01
 #define TERMSRV_FASTPATH_KEYBOARD_FLAG_EXTENDED 0x02
 
@@ -1109,7 +1112,11 @@ ConsoleTryInjectMouseThroughWin32u(
     ZeroMemory(&Input, sizeof(Input));
     Input.Size = sizeof(Input);
     Input.SessionId = SessionId;
-    Input.PointerFlags = PointerFlags | TERMSRV_RDP_MOUSE_FLAG_MOVE;
+    /* A button event happens where the pointer is: move it there too. A
+     * wheel event carries no position (FreeRDP sends 0,0). */
+    Input.PointerFlags = PointerFlags;
+    if (!(PointerFlags & (TERMSRV_RDP_MOUSE_FLAG_WHEEL | TERMSRV_RDP_MOUSE_FLAG_HWHEEL)))
+        Input.PointerFlags |= TERMSRV_RDP_MOUSE_FLAG_MOVE;
     Input.PointerX = (USHORT)PointerX;
     Input.PointerY = (USHORT)PointerY;
 
@@ -1424,6 +1431,20 @@ TermSrvRdpPeerReceive(
             return Status;
 
         Backend = TermSrvSessionManagerGetBackend(Manager);
+        if (strstr(Packet, "sync=1") != NULL)
+        {
+            /* Synchronize event: the lock-key state goes to win32k as one
+             * keyboard event carrying the TS_SYNC_* flags. */
+            if (Backend->InjectKeyboard != NULL)
+            {
+                Backend->InjectKeyboard(Manager,
+                                        Peer->SessionId,
+                                        (UINT)ParseIntAfter(Packet, "toggles=", 0),
+                                        TERMSRV_RDP_KEYBOARD_FLAG_SYNC,
+                                        TRUE);
+            }
+            return TermSrvRdpSuccess;
+        }
         HasMouse = (strstr(Packet, "mouse=1") != NULL);
         if (HasMouse)
         {
@@ -1468,6 +1489,20 @@ TermSrvRdpPeerReceive(
             return TermSrvRdpFastPathNotNegotiated;
 
         Backend = TermSrvSessionManagerGetBackend(Manager);
+        if (strstr(Packet, "sync=1") != NULL)
+        {
+            /* Synchronize event: the lock-key state goes to win32k as one
+             * keyboard event carrying the TS_SYNC_* flags. */
+            if (Backend->InjectKeyboard != NULL)
+            {
+                Backend->InjectKeyboard(Manager,
+                                        Peer->SessionId,
+                                        (UINT)ParseIntAfter(Packet, "toggles=", 0),
+                                        TERMSRV_RDP_KEYBOARD_FLAG_SYNC,
+                                        TRUE);
+            }
+            return TermSrvRdpSuccess;
+        }
         HasMouse = (strstr(Packet, "mouse=1") != NULL);
         if (HasMouse)
         {

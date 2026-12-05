@@ -41,6 +41,8 @@
 #define SHARE_CONTROL_HEADER_LENGTH 6
 #define SHARE_DATA_HEADER_LENGTH 18
 #define SHARE_PDU_TYPE_DATA 0x07
+#define SHARE_PDU_TYPE_CONFIRM_ACTIVE 0x03
+#define CAPSTYPE_GENERAL 0x0001
 #define SHARE_DATA_TYPE_CONTROL 0x14
 #define SHARE_DATA_TYPE_INPUT 0x1c
 #define INPUT_EVENT_MOUSE 0x8001
@@ -677,6 +679,78 @@ TermSrvRdpBcgrParseShareDataPdu(
     ShareData->Body = &Payload[SHARE_DATA_HEADER_LENGTH];
     if (ShareData->DataType == SHARE_DATA_TYPE_CONTROL && BodyLength >= 2)
         ShareData->ControlAction = ReadLe16(ShareData->Body);
+
+    return TermSrvRdpBcgrSuccess;
+}
+
+/* Confirm Active PDU (MS-RDPBCGR 2.2.1.13.2): return the extraFlags of the
+ * client's General Capability Set (2.2.7.1.1), or 0 when it has none. */
+TERMSRV_RDPBCGR_RESULT
+TermSrvRdpBcgrParseConfirmActiveGeneralFlags(
+    _In_reads_bytes_(BufferLength) const UCHAR *Buffer,
+    _In_ SIZE_T BufferLength,
+    _Out_ USHORT *ExtraFlags)
+{
+    TERMSRV_RDPBCGR_RESULT Result;
+    TERMSRV_RDPBCGR_MCS_SEND_DATA_PAYLOAD SendData;
+    const UCHAR *Payload;
+    SIZE_T ShareLength;
+    SIZE_T Offset;
+    USHORT SourceLength;
+    USHORT CapsCount;
+    USHORT Index;
+
+    if (ExtraFlags == NULL || Buffer == NULL)
+        return TermSrvRdpBcgrInvalidHeader;
+
+    *ExtraFlags = 0;
+
+    Result = TermSrvRdpBcgrParseMcsSendDataPayload(Buffer, BufferLength, &SendData);
+    if (Result != TermSrvRdpBcgrSuccess)
+        return Result;
+
+    Payload = SendData.Payload;
+    if (SendData.PayloadLength < SHARE_CONTROL_HEADER_LENGTH + 10)
+        return TermSrvRdpBcgrInvalidLength;
+
+    ShareLength = ReadLe16(Payload);
+    if (ShareLength > SendData.PayloadLength ||
+        (ReadLe16(&Payload[2]) & 0x0f) != SHARE_PDU_TYPE_CONFIRM_ACTIVE)
+    {
+        return TermSrvRdpBcgrInvalidHeader;
+    }
+
+    /* shareId(4) originatorId(2) lengthSourceDescriptor(2)
+     * lengthCombinedCapabilities(2) sourceDescriptor numberCapabilities(2)
+     * pad2Octets(2) capabilitySets */
+    SourceLength = ReadLe16(&Payload[SHARE_CONTROL_HEADER_LENGTH + 6]);
+    Offset = SHARE_CONTROL_HEADER_LENGTH + 10 + SourceLength;
+    if (Offset + 4 > ShareLength)
+        return TermSrvRdpBcgrInvalidLength;
+
+    CapsCount = ReadLe16(&Payload[Offset]);
+    Offset += 4;
+    for (Index = 0; Index < CapsCount; Index++)
+    {
+        USHORT CapsType;
+        USHORT CapsLength;
+
+        if (Offset + 4 > ShareLength)
+            return TermSrvRdpBcgrInvalidLength;
+
+        CapsType = ReadLe16(&Payload[Offset]);
+        CapsLength = ReadLe16(&Payload[Offset + 2]);
+        if (CapsLength < 4 || Offset + CapsLength > ShareLength)
+            return TermSrvRdpBcgrInvalidLength;
+
+        if (CapsType == CAPSTYPE_GENERAL && CapsLength >= 16)
+        {
+            *ExtraFlags = ReadLe16(&Payload[Offset + 14]);
+            return TermSrvRdpBcgrSuccess;
+        }
+
+        Offset += CapsLength;
+    }
 
     return TermSrvRdpBcgrSuccess;
 }
