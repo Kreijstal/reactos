@@ -232,6 +232,14 @@ PsReferenceProcessFilePointer(
 //
 // Process Routines
 //
+/* Creation attributes PspCreateProcess applies, captured from the caller */
+typedef struct _PSP_CREATE_ATTRIBUTES
+{
+    /* PS_ATTRIBUTE_HANDLE_LIST: the only handles the process inherits */
+    PHANDLE HandleList;
+    ULONG HandleCount;
+} PSP_CREATE_ATTRIBUTES, *PPSP_CREATE_ATTRIBUTES;
+
 NTSTATUS
 NTAPI
 PspCreateProcess(
@@ -243,7 +251,8 @@ PspCreateProcess(
     IN HANDLE SectionHandle OPTIONAL,
     IN HANDLE DebugPort OPTIONAL,
     IN HANDLE ExceptionPort OPTIONAL,
-    IN BOOLEAN InJob
+    IN BOOLEAN InJob,
+    IN PPSP_CREATE_ATTRIBUTES Attributes OPTIONAL
 );
 
 //

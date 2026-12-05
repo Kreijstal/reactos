@@ -481,7 +481,9 @@ typedef BOOLEAN
     IN PEPROCESS Process,
     IN PHANDLE_TABLE HandleTable,
     IN PHANDLE_TABLE_ENTRY HandleTableEntry,
-    IN PHANDLE_TABLE_ENTRY NewEntry
+    IN PHANDLE_TABLE_ENTRY NewEntry,
+    IN HANDLE Handle,
+    IN PVOID Context
 );
 
 typedef BOOLEAN
@@ -545,6 +547,7 @@ ExDupHandleTable(
     IN PEPROCESS Process,
     IN PHANDLE_TABLE HandleTable,
     IN PEX_DUPLICATE_HANDLE_CALLBACK DupHandleProcedure,
+    IN PVOID Context,
     IN ULONG_PTR Mask
 );
 
