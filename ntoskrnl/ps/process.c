@@ -352,6 +352,76 @@ PsChangeQuantumTable(IN BOOLEAN Immediate,
     }
 }
 
+/*
+ * The PROCESS_CREATION_MITIGATION_POLICY(2) bits Windows 11 accepts (its
+ * ProcessMitigationOptionsMask, and SEHOP), and what each one turns on in
+ * the policies GetProcessMitigationPolicy reports, as Windows 11 does.
+ */
+#define PSP_CREATION_MITIGATION_OPTIONS  0x3333333333333307ULL
+#define PSP_CREATION_MITIGATION_OPTIONS2 0x0333333333333330ULL
+
+typedef struct _PSP_CREATION_MITIGATION
+{
+    UCHAR Shift;            /* Of its 2 bit field in the first ULONG64 */
+    UCHAR Policy;           /* PROCESS_MITIGATION_POLICY */
+    UCHAR AlwaysOn;         /* Flags for 01 (always on) */
+    UCHAR AlwaysOnOther;    /* Flags for 11 (always on, the variant) */
+} PSP_CREATION_MITIGATION;
+
+/* PROCESS_MITIGATION_POLICY values */
+#define PSP_POLICY_ASLR 1
+#define PSP_POLICY_DYNAMIC_CODE 2
+#define PSP_POLICY_STRICT_HANDLE_CHECK 3
+#define PSP_POLICY_SYSTEM_CALL_DISABLE 4
+#define PSP_POLICY_EXTENSION_POINT_DISABLE 6
+#define PSP_POLICY_SIGNATURE 8
+#define PSP_POLICY_FONT_DISABLE 9
+#define PSP_POLICY_IMAGE_LOAD 10
+
+static const PSP_CREATION_MITIGATION PspCreationMitigations[] =
+{
+    {  8, PSP_POLICY_ASLR, 0x2, 0xA },                   /* Force relocate images (requiring relocations) */
+    { 16, PSP_POLICY_ASLR, 0x1, 0x1 },                   /* Bottom up */
+    { 20, PSP_POLICY_ASLR, 0x4, 0x4 },                   /* High entropy */
+    { 24, PSP_POLICY_STRICT_HANDLE_CHECK, 0x3, 0x3 },      /* Raise on invalid handles, permanently */
+    { 28, PSP_POLICY_SYSTEM_CALL_DISABLE, 0x1, 0x1 },      /* No win32k calls */
+    { 32, PSP_POLICY_EXTENSION_POINT_DISABLE, 0x1, 0x1 },
+    { 36, PSP_POLICY_DYNAMIC_CODE, 0x1, 0x3 },            /* Prohibit dynamic code (threads may opt out) */
+    { 44, PSP_POLICY_SIGNATURE, 0x1, 0x2 },              /* Microsoft (or store) signed only */
+    { 48, PSP_POLICY_FONT_DISABLE, 0x1, 0x1 },            /* No non-system fonts */
+    { 52, PSP_POLICY_IMAGE_LOAD, 0x1, 0x1 },              /* No remote images */
+    { 56, PSP_POLICY_IMAGE_LOAD, 0x2, 0x2 },              /* No low label images */
+    { 60, PSP_POLICY_IMAGE_LOAD, 0x4, 0x4 },              /* Prefer System32 */
+};
+
+/*
+ * Records the mitigation policies a process is created with. As for those
+ * it sets itself (NtSetInformationProcess(ProcessMitigationPolicy)), only DEP
+ * is enforced, and the options mask says so; on x64 DEP is always on.
+ */
+static
+VOID
+PspApplyCreationMitigations(IN PEPROCESS Process,
+                            IN PULONG64 Options)
+{
+    ULONG i, Value;
+
+    for (i = 0; i < RTL_NUMBER_OF(PspCreationMitigations); i++)
+    {
+        Value = (ULONG)(Options[0] >> PspCreationMitigations[i].Shift) & 3;
+        if (Value == 1)
+            Process->MitigationPolicies[PspCreationMitigations[i].Policy] |= PspCreationMitigations[i].AlwaysOn;
+        else if (Value == 3)
+            Process->MitigationPolicies[PspCreationMitigations[i].Policy] |= PspCreationMitigations[i].AlwaysOnOther;
+    }
+
+    if ((Options[0] & ~(ULONG64)3) || Options[1])
+    {
+        DPRINT1("%.16s: mitigation options 0x%I64x 0x%I64x of a new process recorded, not enforced\n",
+                PsGetCurrentProcess()->ImageFileName, Options[0], Options[1]);
+    }
+}
+
 NTSTATUS
 NTAPI
 PspCreateProcess(OUT PHANDLE ProcessHandle,
@@ -395,6 +465,14 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
 
     /* Validate flags */
     if (Flags & ~PROCESS_CREATE_FLAGS_LEGAL_MASK) return STATUS_INVALID_PARAMETER;
+
+    /* Windows 11 fails creation for a mitigation option it doesn't define */
+    if ((Attributes) && (Attributes->HaveMitigationOptions) &&
+        ((Attributes->MitigationOptions[0] & ~PSP_CREATION_MITIGATION_OPTIONS) ||
+         (Attributes->MitigationOptions[1] & ~PSP_CREATION_MITIGATION_OPTIONS2)))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
 
     /* Only a process that inherits handles can be given the ones it inherits */
     if ((Attributes) && (Attributes->HandleList) &&
@@ -643,6 +721,10 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                                Attributes ? Attributes->HandleList : NULL,
                                Attributes ? Attributes->HandleCount : 0);
         if (!NT_SUCCESS(Status)) goto CleanupWithRef;
+
+        /* Start with the mitigation policies the creator asked for */
+        if ((Attributes) && (Attributes->HaveMitigationOptions))
+            PspApplyCreationMitigations(Process, Attributes->MitigationOptions);
     }
     else
     {
@@ -1009,6 +1091,38 @@ PspCaptureHandleList(IN PVOID Value,
     return STATUS_SUCCESS;
 }
 
+/* Captures the value of a PS_ATTRIBUTE_MITIGATION_OPTIONS */
+static
+NTSTATUS
+PspCaptureMitigationOptions(IN PVOID Value,
+                            IN SIZE_T Size,
+                            IN KPROCESSOR_MODE PreviousMode,
+                            OUT PPSP_CREATE_ATTRIBUTES Attributes)
+{
+    ULONG64 Options[2] = { 0, 0 };
+
+    if (((Size != sizeof(ULONG)) && (Size != sizeof(ULONG64)) && (Size != sizeof(Options))) ||
+        (Attributes->HaveMitigationOptions))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode) ProbeForRead(Value, Size, sizeof(ULONG));
+        RtlCopyMemory(Options, Value, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Attributes->HaveMitigationOptions = TRUE;
+    Attributes->MitigationOptions[0] = Options[0];
+    Attributes->MitigationOptions[1] = Options[1];
+    return STATUS_SUCCESS;
+}
+
 static
 VOID
 PspFreeCreateAttributes(IN PPSP_CREATE_ATTRIBUTES Attributes)
@@ -1051,6 +1165,10 @@ PspCaptureTebAttributes(IN KPROCESSOR_MODE PreviousMode,
             {
                 case PS_ATTRIBUTE_HANDLE_LIST:
                     Status = PspCaptureHandleList(Attribute.ValuePtr, Attribute.Size, PreviousMode, Attributes);
+                    break;
+
+                case PS_ATTRIBUTE_MITIGATION_OPTIONS:
+                    Status = PspCaptureMitigationOptions(Attribute.ValuePtr, Attribute.Size, PreviousMode, Attributes);
                     break;
 
                 default:
@@ -1563,7 +1681,7 @@ NtCreateProcessEx(OUT PHANDLE ProcessHandle,
     }
     else
     {
-        PSP_CREATE_ATTRIBUTES Attributes = { NULL, 0 };
+        PSP_CREATE_ATTRIBUTES Attributes = { NULL };
 
         /* Capture the creation attributes kernel32 passes */
         Status = STATUS_SUCCESS;
@@ -1678,7 +1796,10 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     INITIAL_TEB InitialTeb;
     CONTEXT ThreadContext;
     PROCESS_BASIC_INFORMATION ProcessBasicInfo;
-    PSP_CREATE_ATTRIBUTES CreateAttributes = { NULL, 0 };
+    PSP_CREATE_ATTRIBUTES CreateAttributes = { NULL };
+    BOOLEAN HaveMitigationOptions = FALSE;
+    PVOID MitigationOptionsValue = NULL;
+    SIZE_T MitigationOptionsSize = 0;
     BOOLEAN HaveHandleList = FALSE;
     PVOID HandleListValue = NULL;
     SIZE_T HandleListSize = 0;
@@ -1815,6 +1936,14 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
                 case PsAttributeImageInfo:
                     /* Output: pointer to SECTION_IMAGE_INFORMATION */
                     ImageInfoPtr = (PSECTION_IMAGE_INFORMATION)AttributeList->Attributes[i].ValuePtr;
+                    break;
+
+                case PsAttributeMitigationOptions:
+                    /* Input: the mitigation policies the process starts with */
+                    if (HaveMitigationOptions) _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
+                    HaveMitigationOptions = TRUE;
+                    MitigationOptionsValue = AttributeList->Attributes[i].ValuePtr;
+                    MitigationOptionsSize = AttributeList->Attributes[i].Size;
                     break;
 
                 case PsAttributeHandleList:
@@ -1986,6 +2115,12 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     if (HaveHandleList)
     {
         Status = PspCaptureHandleList(HandleListValue, HandleListSize, PreviousMode, &CreateAttributes);
+        if (!NT_SUCCESS(Status)) goto Cleanup;
+    }
+    if (HaveMitigationOptions)
+    {
+        Status = PspCaptureMitigationOptions(MitigationOptionsValue, MitigationOptionsSize,
+                                             PreviousMode, &CreateAttributes);
         if (!NT_SUCCESS(Status)) goto Cleanup;
     }
 
