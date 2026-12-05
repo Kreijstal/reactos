@@ -11,6 +11,7 @@ extern void func_profileorder(void);
 extern void func_profilestore(void);
 extern void func_svclife(void);
 extern void func_wlanapi(void);
+extern void func_wpa3(void);
 
 const struct test winetest_testlist[] =
 {
@@ -23,5 +24,6 @@ const struct test winetest_testlist[] =
     { "profilestore", func_profilestore },
     { "svclife", func_svclife },
     { "wlanapi", func_wlanapi },
+    { "wpa3", func_wpa3 },
     { 0, 0 }
 };

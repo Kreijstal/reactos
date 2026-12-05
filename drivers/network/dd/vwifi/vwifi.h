@@ -37,10 +37,10 @@
 #define VWIFI_BEACON_PERIOD         100
 
 /* Maximum number of simulated BSS entries. */
-#define VWIFI_MAX_BSS               2
+#define VWIFI_MAX_BSS               3
 
 /* Largest beacon-IE blob per BSS (SSID + supported-rates + DS-parameter IEs). */
-#define VWIFI_MAX_BSS_IE            64
+#define VWIFI_MAX_BSS_IE            128
 
 /* A simulated BSS (access point) the virtual radio "sees" on a scan. */
 typedef struct _VWIFI_FAKE_BSS
@@ -71,8 +71,45 @@ typedef enum _VWIFI_JOB
     VWifiJobNone = 0,
     VWifiJobScan,           /* finish a scan -> SCAN_CONFIRM                  */
     VWifiJobConnect,        /* assoc-start/assoc-complete/connect-complete   */
-    VWifiJobDisconnect      /* DISASSOCIATION + link down                    */
+    VWifiJobDisconnect,     /* DISASSOCIATION + link down                    */
+    VWifiJobWpa3Associate   /* WPA3: SAE done, associate and start the 4-way */
 } VWIFI_JOB;
+
+/* "ReactOS-WPA3": the simulated WPA3-Personal AP (wpa3ap.c). */
+#define VWIFI_WPA3_PASSWORD         "ReactOS-WPA3-pass"
+
+typedef enum _VWIFI_HS_STATE
+{
+    VWifiHsIdle = 0,
+    VWifiHsSentMsg1,
+    VWifiHsSentMsg3,
+    VWifiHsDone
+} VWIFI_HS_STATE;
+
+#include <reactos/nwifi_sae.h>
+#include <rsna_sae.h>
+
+typedef struct _VWIFI_WPA3_AP
+{
+    RSNA_SAE_CTX Sae;
+    BOOLEAN SaeActive;
+    BOOLEAN SaeAccepted;
+    BOOLEAN H2e;
+    BOOLEAN PmksaValid;
+    UCHAR Pmk[32];
+    UCHAR Pmkid[16];
+    NWIFI_SAE_RESULT HostResult;
+    ULONG AssocStatus;
+    UCHAR StaRsnIe[64];
+    ULONG StaRsnIeLength;
+    VWIFI_HS_STATE HandshakeState;
+    ULONG64 Replay;
+    UCHAR ANonce[32];
+    UCHAR Ptk[48];
+    UCHAR Gtk[16];
+    UCHAR Igtk[16];
+    ULONG RxSeq;
+} VWIFI_WPA3_AP, *PVWIFI_WPA3_AP;
 
 /* dot11 station configuration accepted/stored from OIDs. */
 typedef struct _VWIFI_DOT11_STATE
@@ -133,6 +170,10 @@ typedef struct _VWIFI_ADAPTER
      * Guarded by Lock; at most one scan outstanding. */
     PNDIS_OID_REQUEST PendingScanOid;
 
+    /* Receive NBLs (EAPOL from the simulated WPA3 AP). */
+    NDIS_HANDLE RxNblPool;
+    VWIFI_WPA3_AP Wpa3;
+
     /* Statistics. */
     ULONG64 TxOkCount;
     ULONG64 TxErrorCount;
@@ -177,6 +218,17 @@ VOID VWifiIndicateLinkState(IN PVWIFI_ADAPTER Adapter, IN BOOLEAN Connected);
 MINIPORT_SEND_NET_BUFFER_LISTS    VWifiMiniportSendNetBufferLists;
 MINIPORT_RETURN_NET_BUFFER_LISTS  VWifiMiniportReturnNetBufferLists;
 MINIPORT_CANCEL_SEND              VWifiMiniportCancelSend;
+
+/* wpa3ap.c */
+VOID VWifiWpa3GlobalInit(VOID);
+ULONG VWifiWpa3BeaconIes(OUT PUCHAR Buffer, IN ULONG BufferLength);
+VOID VWifiWpa3StartAuthentication(IN PVWIFI_ADAPTER Adapter, IN PVWIFI_FAKE_BSS Bss);
+NDIS_STATUS VWifiWpa3SaeFrame(IN PVWIFI_ADAPTER Adapter, IN PNWIFI_SAE_FRAME Frame);
+NDIS_STATUS VWifiWpa3SaeResult(IN PVWIFI_ADAPTER Adapter, IN PNWIFI_SAE_RESULT Result);
+ULONG VWifiWpa3AssocRequestIes(IN PVWIFI_ADAPTER Adapter, OUT PUCHAR Out);
+VOID VWifiWpa3StartHandshake(IN PVWIFI_ADAPTER Adapter);
+BOOLEAN VWifiWpa3TxFrame(IN PVWIFI_ADAPTER Adapter, IN PUCHAR Frame, IN ULONG Length);
+VOID VWifiWpa3Reset(IN PVWIFI_ADAPTER Adapter);
 
 /* oid.c */
 MINIPORT_OID_REQUEST              VWifiMiniportOidRequest;
