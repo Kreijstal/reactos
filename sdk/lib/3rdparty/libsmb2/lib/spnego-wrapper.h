@@ -52,7 +52,11 @@ int smb2_spnego_wrap_ntlmssp_auth(struct smb2_context *smb2,
                 const int token_len, void **neg_targ_token);
 
 int smb2_spnego_wrap_authenticate_result(struct smb2_context *smb2,
-                const int authorized_ok, void **blob);
+                const int authorized_ok, const uint8_t *mech_list_mic,
+                void **blob);
+
+int smb2_spnego_get_mech_list(const uint8_t *spnego, const int spnego_len,
+                const uint8_t **mech_list, int *mech_list_len);
 
 int smb2_spnego_unwrap_gssapi(struct smb2_context *smb2,
                 const uint8_t *spnego, const int spnego_len,

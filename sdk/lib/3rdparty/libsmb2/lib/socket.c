@@ -836,6 +836,16 @@ read_more_data:
                 return 0;
         }
 
+        /* Once a server session signs, an unsigned request is a forgery
+         * or a downgrade: refuse it (MS-SMB2 3.3.5.2.4). */
+        if (smb2_is_server(smb2) && smb2->sign && smb2->session_key_size &&
+            !(smb2->hdr.flags & SMB2_FLAGS_SIGNED) &&
+            smb2->hdr.command != SMB2_NEGOTIATE &&
+            smb2->hdr.command != SMB2_SESSION_SETUP) {
+                smb2_set_error(smb2, "Unsigned request on a signed session");
+                return -1;
+        }
+
         /* We don't yet have the signing key until later, once session
          * setup has completed, so we can not yet verify the signature
          * of the final leg of session setup.

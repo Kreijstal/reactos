@@ -1356,6 +1356,24 @@ struct smb2_server_request_handlers {
         int (*oplock_break cmd)(struct smb2_server *srvr, struct smb2_context *smb2,
                             struct smb2_oplock_break_request *req);
         */
+        /* Optional: fill the 8-byte NTLM server challenge.  Returns 0 on
+         * success; without it (or on failure) the library uses random().
+         */
+        int (*ntlm_challenge)(struct smb2_server *srvr, struct smb2_context *smb2,
+                            uint8_t challenge[8]);
+        /* Optional: verify an NTLM AUTHENTICATE message instead of the
+         * built-in password check (for example against an account
+         * database that only keeps password hashes).  Returns 0 and the
+         * 16-byte session base key on success, nonzero on failure.
+         */
+        int (*ntlm_authenticate)(struct smb2_server *srvr, struct smb2_context *smb2,
+                            const char *user,
+                            const char *domain,
+                            const char *workstation,
+                            const uint8_t server_challenge[8],
+                            const uint8_t *lm_response, uint32_t lm_response_len,
+                            const uint8_t *nt_response, uint32_t nt_response_len,
+                            uint8_t session_base_key[16]);
 };
 
 struct smb2_server {
@@ -1370,6 +1388,9 @@ struct smb2_server {
         uint32_t max_read_size;
         uint32_t max_write_size;
         int signing_enabled;
+        /* non-0: sign every authenticated session, whatever the client
+         * asks for (like Windows' RequireSecuritySignature) */
+        int signing_required;
         int allow_anonymous;
         /* this can be set non-0 to delegate client authentication to
          * another client and allow any authentication to this server */
@@ -1381,6 +1402,8 @@ struct smb2_server {
         char keytab_path[256];
         char error[128];
         void *auth_data;
+        /* set non-0 from another thread to make smb2_serve_port() return */
+        volatile int stop;
 };
 
 int smb2_bind_and_listen(const uint16_t port, const int max_connections, int *out_fd);

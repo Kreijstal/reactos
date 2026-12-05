@@ -395,7 +395,8 @@ smb2_spnego_wrap_ntlmssp_auth(struct smb2_context *smb2, const uint8_t *ntlmssp_
 }
 
 int
-smb2_spnego_wrap_authenticate_result(struct smb2_context *smb2, const int authorized_ok, void **blob)
+smb2_spnego_wrap_authenticate_result(struct smb2_context *smb2, const int authorized_ok,
+                                     const uint8_t *mech_list_mic, void **blob)
 {
         struct asn1ber_context asn_encoder;
         uint8_t *neg_targ;
@@ -438,6 +439,16 @@ smb2_spnego_wrap_authenticate_result(struct smb2_context *smb2, const int author
 
         asn1ber_ber_from_bytes(&asn_encoder, asnENUMERATED, &result_code, 1);   /* 0A 01 Value */
         asn1ber_annotate_length(&asn_encoder, pos[2], 1);
+
+        if (authorized_ok && mech_list_mic) {
+                /*   mechListMIC: the NTLMSSP signature over the client's
+                 *   mechTypes (RFC 4178 5, MS-SPNG 3.3.5.1) */
+                asn1ber_ber_from_typecode(&asn_encoder, ASN1_CONTEXT(3));       /* A3 ZZ */
+                asn1ber_save_out_state(&asn_encoder, &pos[3]);
+                asn1ber_ber_reserve_length(&asn_encoder, 1);
+                asn1ber_ber_from_bytes(&asn_encoder, asnOCTET_STRING, mech_list_mic, 16);
+                asn1ber_annotate_length(&asn_encoder, pos[3], 1);
+        }
 
         asn1ber_annotate_length(&asn_encoder, pos[1], 5);
         asn1ber_annotate_length(&asn_encoder, pos[0], 5);
@@ -590,6 +601,46 @@ fail:
         if (!suppress_errors) {
                 smb2_set_error(smb2, "bad spnego at line %d, spengo offset %d", fail_line, asn_decoder.src_tail);
         }
+        return -EINVAL;
+}
+
+/* Locate the DER mechTypes (SEQUENCE OF MechType, header included) of a
+ * GSS-API negTokenInit: the bytes a mechListMIC is computed over. */
+int
+smb2_spnego_get_mech_list(const uint8_t *spnego, const int spnego_len,
+                          const uint8_t **mech_list, int *mech_list_len)
+{
+        struct asn1ber_context asn_decoder;
+        struct asn1ber_oid_value oid;
+        uint32_t typecode;
+        uint32_t typelen;
+        int start;
+        int fail_line;
+        int ret;
+
+        memset(&asn_decoder, 0, sizeof(asn_decoder));
+        asn_decoder.src = discard_const(spnego);
+        asn_decoder.src_count = spnego_len;
+        asn_decoder.src_tail = 0;
+
+        require_typeandlen(&asn_decoder, asnCONSTRUCTOR | asnAPPLICATION, 32, fail);
+        ret = asn1ber_oid_from_ber(&asn_decoder, &oid);
+        require_noerr(ret, fail);
+        require_noerr(oid_compare(&oid, &oid_gss_mech_spnego), fail);
+        require_typeandlen(&asn_decoder, ASN1_CONTEXT(0), 10, fail);
+        require_typeandlen(&asn_decoder, ASN1_SEQUENCE(0), 8, fail);
+        require_typeandlen(&asn_decoder, ASN1_CONTEXT(0), 10, fail);
+        start = asn_decoder.src_tail;
+        require_typeandlen(&asn_decoder, ASN1_SEQUENCE(0), 8, fail);
+        if (asn_decoder.src_tail + (int)typelen > spnego_len) {
+                return -EINVAL;
+        }
+        *mech_list = spnego + start;
+        *mech_list_len = asn_decoder.src_tail + typelen - start;
+        return 0;
+
+fail:
+        (void)fail_line;
         return -EINVAL;
 }
 
