@@ -106,6 +106,22 @@ typedef struct _TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD
     SIZE_T PayloadLength;
 } TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD;
 
+/* TS_INFO_PACKET (MS-RDPBCGR 2.2.1.11.1.1): the part of the Client Info PDU
+ * that carries the logon credentials. Strings are NUL-terminated copies. */
+#define TERMSRV_RDPBCGR_INFO_AUTOLOGON 0x00000008
+#define TERMSRV_RDPBCGR_INFO_UNICODE 0x00000010
+#define TERMSRV_RDPBCGR_INFO_MAX_FIELD_BYTES 512
+#define TERMSRV_RDPBCGR_INFO_MAX_FIELD_CHARS (TERMSRV_RDPBCGR_INFO_MAX_FIELD_BYTES / 2 + 1)
+
+typedef struct _TERMSRV_RDPBCGR_INFO_PACKET
+{
+    ULONG CodePage;
+    ULONG Flags;
+    WCHAR Domain[TERMSRV_RDPBCGR_INFO_MAX_FIELD_CHARS];
+    WCHAR UserName[TERMSRV_RDPBCGR_INFO_MAX_FIELD_CHARS];
+    WCHAR Password[TERMSRV_RDPBCGR_INFO_MAX_FIELD_CHARS];
+} TERMSRV_RDPBCGR_INFO_PACKET;
+
 #define TERMSRV_RDPBCGR_MAX_INPUT_EVENTS 255
 
 /* One input event as it came off the wire. EventType is the slow-path
@@ -218,6 +234,14 @@ TermSrvRdpBcgrParseClientInfoPayload(
     _In_reads_bytes_(BufferLength) const UCHAR *Buffer,
     _In_ SIZE_T BufferLength,
     _Out_ TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD *ClientInfo);
+
+/* Parses the TS_INFO_PACKET at the start of a Client Info PDU payload (the
+ * payload TermSrvRdpBcgrParseClientInfoPayload returns). */
+TERMSRV_RDPBCGR_RESULT
+TermSrvRdpBcgrParseInfoPacket(
+    _In_reads_bytes_(BufferLength) const UCHAR *Buffer,
+    _In_ SIZE_T BufferLength,
+    _Out_ TERMSRV_RDPBCGR_INFO_PACKET *InfoPacket);
 
 TERMSRV_RDPBCGR_RESULT
 TermSrvRdpBcgrParseInputEvents(

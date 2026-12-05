@@ -1,5 +1,4 @@
-; Minimal Terminal Services service registration. Start=3 keeps the scaffold
-; demand-start until a real listener and security path are implemented.
+; Terminal Services service registration and Remote Desktop defaults.
 [AddReg]
 HKLM,"SYSTEM\CurrentControlSet\Services\TermService","DisplayName",0x00000000,"Terminal Services"
 HKLM,"SYSTEM\CurrentControlSet\Services\TermService","ErrorControl",0x00010001,0x00000001
@@ -8,3 +7,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\TermService","ObjectName",0x00000000,"Lo
 HKLM,"SYSTEM\CurrentControlSet\Services\TermService","Start",0x00010001,0x00000002
 HKLM,"SYSTEM\CurrentControlSet\Services\TermService","Type",0x00010001,0x00000010
 
+; As on Windows, Remote Desktop is off until fDenyTSConnections is set to 0.
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","fDenyTSConnections",0x00010001,0x00000001
+
+; Only standard RDP security is implemented: SecurityLayer 2 (TLS) or
+; UserAuthentication 1 (Network Level Authentication) refuse every client.
+; Credentials are checked against local accounts; anything else gets the
+; Winlogon logon screen. ReactOSAllowUnauthenticated (not set here, 0 when
+; missing) = 1 hands the console to any client without credentials: tests only.
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","PortNumber",0x00010001,0x00000d3d
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","SecurityLayer",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","UserAuthentication",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp","fPromptForPassword",0x00010001,0x00000000

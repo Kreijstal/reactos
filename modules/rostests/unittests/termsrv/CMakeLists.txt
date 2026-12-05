@@ -3,6 +3,7 @@ include_directories(
     ${REACTOS_SOURCE_DIR}/modules/rostests/apitests/include)
 
 list(APPEND SOURCE
+    rdpauth.c
     rdppeer.c
     rdpproto.c
     testlist.c)
