@@ -2167,7 +2167,7 @@ WriteProcessMemory(IN HANDLE hProcess,
                    IN SIZE_T nSize,
                    OUT SIZE_T *lpNumberOfBytesWritten)
 {
-    NTSTATUS Status;
+    NTSTATUS Status, WriteStatus;
     ULONG OldValue;
     SIZE_T RegionSize;
     PVOID Base;
@@ -2232,9 +2232,7 @@ WriteProcessMemory(IN HANDLE hProcess,
                                        OldValue,
                                        &OldValue);
                 BaseSetLastNTError(STATUS_ACCESS_VIOLATION);
-
-                /* Note: This is what Windows returns and code depends on it */
-                return STATUS_ACCESS_VIOLATION;
+                return FALSE;
             }
 
             /* Otherwise, do the write */
@@ -2257,9 +2255,7 @@ WriteProcessMemory(IN HANDLE hProcess,
             {
                 /* We failed */
                 BaseSetLastNTError(STATUS_ACCESS_VIOLATION);
-
-                /* Note: This is what Windows returns and code depends on it */
-                return STATUS_ACCESS_VIOLATION;
+                return FALSE;
             }
 
             /* Flush the ITLB */
@@ -2269,6 +2265,23 @@ WriteProcessMemory(IN HANDLE hProcess,
     }
     else
     {
+        /*
+         * Some memory can't change its protection, like the PEB and the
+         * TEBs, which the Chromium sandbox writes into in the processes it
+         * starts. Windows writes it as it is when it is writable.
+         */
+        WriteStatus = NtWriteVirtualMemory(hProcess,
+                                           lpBaseAddress,
+                                           (LPVOID)lpBuffer,
+                                           nSize,
+                                           &nSize);
+        if (NT_SUCCESS(WriteStatus))
+        {
+            if (lpNumberOfBytesWritten) *lpNumberOfBytesWritten = nSize;
+            NtFlushInstructionCache(hProcess, lpBaseAddress, nSize);
+            return TRUE;
+        }
+
         /* We failed */
         BaseSetLastNTError(Status);
         return FALSE;
