@@ -158,6 +158,7 @@ LRESULT NC_HandleNCRButtonDown( PWND wnd, WPARAM wParam, LPARAM lParam );
 /************** DEFWND **************/
 
 HBRUSH FASTCALL DefWndControlColor(HDC hDC,UINT ctlType);
+VOID FASTCALL IntDestroyWindowSmallIcon2(PWND pWnd);
 BOOL UserDrawSysMenuButton(PWND pWnd, HDC hDC, LPRECT Rect, BOOL Down);
 BOOL UserPaintCaption(PWND pWnd, INT Flags);
 PWND FASTCALL DWP_GetEnabledPopup(PWND pWnd);

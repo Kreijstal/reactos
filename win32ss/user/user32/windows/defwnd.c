@@ -360,7 +360,11 @@ InternalGetWindowIcon(HWND hWnd, UINT IconType)
 
         case ICON_SMALL:
         case ICON_SMALL2:
-            hIcon = (HICON)DefWndGetIcon(pWnd, ICON_SMALL, 0);
+            /* The window's small icon, else the one win32k made from its
+             * big icon */
+            hIcon = NULL;
+            NtUserMessageCall(hWnd, WM_GETICON, ICON_SMALL2, 0, (ULONG_PTR)&hIcon,
+                              FNID_DEFWINDOWPROC, FALSE);
             if (!hIcon)
                 hIcon = (HICON)GetClassLongPtrW(hWnd, GCLP_HICONSM);
             if (!hIcon)
@@ -574,6 +578,9 @@ User32DefWindowProc(HWND hWnd,
 
         case WM_GETICON:
         {
+           /* The small icon win32k makes from the big one is kept there */
+           if (wParam == ICON_SMALL2)
+               goto GoSS;
            return DefWndGetIcon(pWnd, wParam, lParam);
         }
 
