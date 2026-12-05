@@ -10,6 +10,7 @@ add_rpc_files(server ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/srvsvc.idl)
 
 list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/base/services/srvsvc/rpcserver.c
+    ${REACTOS_SOURCE_DIR}/base/services/srvsvc/share.c
     serverinfo.c
     testlist.c
     ${CMAKE_CURRENT_BINARY_DIR}/srvsvc_s.c)

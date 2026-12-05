@@ -5,6 +5,7 @@ spec2def(srvsvc.dll srvsvc.spec ADD_IMPORTLIB)
 
 add_library(srvsvc MODULE
     rpcserver.c
+    share.c
     srvsvc.c
     srvsvc.rc
     ${CMAKE_CURRENT_BINARY_DIR}/srvsvc_s.c
