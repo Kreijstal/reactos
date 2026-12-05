@@ -121,7 +121,12 @@ typedef enum _APIC_REGISTER
 #define MSR_APIC_BASE 0x0000001B
 #define IOAPIC_PHYS_BASE 0xFEC00000
 #define APIC_CLOCK_INDEX 8
-#define ApicLogicalId(Cpu) ((UCHAR)(1<< Cpu))
+/* Flat logical mode has one bit per processor, cluster mode 15 clusters of 4 */
+#define APIC_MAX_FLAT_PROCESSORS 8
+#define APIC_MAX_CLUSTER_PROCESSORS (15 * 4)
+#define ApicFlatLogicalId(Cpu) ((UCHAR)(1 << (Cpu)))
+#define ApicClusterLogicalId(Cpu) ((UCHAR)((((Cpu) / 4) << 4) | (1 << ((Cpu) % 4))))
+#define ApicLogicalCluster(Id) ((Id) & 0xF0)
 
 /* The following definitions are based on AMD documentation.
    They differ slightly in Intel documentation. */
