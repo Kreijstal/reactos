@@ -146,6 +146,7 @@ static const WCHAR PassesXml[] =
     L"   <Display><ColorDepth>32</ColorDepth><HorizontalResolution>1024</HorizontalResolution>"
     L"    <VerticalResolution>768</VerticalResolution><RefreshRate>60</RefreshRate></Display>"
     L"   <FirstLogonCommands><SynchronousCommand><Order>1</Order><CommandLine>wrong pass</CommandLine></SynchronousCommand></FirstLogonCommands>"
+    L"   <LogonCommands><AsynchronousCommand><Order>1</Order><CommandLine>wrong pass</CommandLine></AsynchronousCommand></LogonCommands>"
     L"  </component>"
     L"  <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"arm64\" language=\"neutral\">"
     L"   <ComputerName>ARM64-PC</ComputerName>"
@@ -179,6 +180,12 @@ static const WCHAR PassesXml[] =
     L"    <SynchronousCommand wcm:action=\"add\"><CommandLine>cmd /c one</CommandLine><Order>1</Order></SynchronousCommand>"
     L"    <SynchronousCommand wcm:action=\"add\"><CommandLine>cmd /c two</CommandLine><Order>2</Order></SynchronousCommand>"
     L"   </FirstLogonCommands>"
+    L"   <LogonCommands>"
+    L"    <AsynchronousCommand wcm:action=\"add\"><CommandLine>async two</CommandLine><Description>2</Description><Order>2</Order></AsynchronousCommand>"
+    L"    <AsynchronousCommand wcm:action=\"remove\"><CommandLine>removed</CommandLine><Order>3</Order></AsynchronousCommand>"
+    L"    <AsynchronousCommand wcm:action=\"add\"><CommandLine>async one</CommandLine><Order>1</Order><RequiresUserInput>false</RequiresUserInput></AsynchronousCommand>"
+    L"    <AsynchronousCommand wcm:action=\"add\"><Order>4</Order></AsynchronousCommand>"
+    L"   </LogonCommands>"
     L"  </component>"
     L" </settings>"
     L"</unattend>";
@@ -252,6 +259,17 @@ TestPassesAndArchitectures(VOID)
            wcscmp(Settings.FirstLogonCommands[2].CommandLine, L"cmd /c three") == 0, "Wrong command 3\n");
     }
 
+    /* LogonCommands of specialize are ignored; removed and empty items are
+     * skipped and oobeSystem ones are sorted */
+    ok(Settings.LogonCommandCount == 2, "LogonCommandCount %lu\n", Settings.LogonCommandCount);
+    if (Settings.LogonCommandCount == 2)
+    {
+        ok(Settings.LogonCommands[0].Order == 1 &&
+           wcscmp(Settings.LogonCommands[0].CommandLine, L"async one") == 0, "Wrong logon command 1\n");
+        ok(Settings.LogonCommands[1].Order == 2 &&
+           wcscmp(Settings.LogonCommands[1].CommandLine, L"async two") == 0, "Wrong logon command 2\n");
+    }
+
     ok(Settings.AdministratorPassword && wcscmp(Settings.AdministratorPassword, L"secret") == 0,
        "AdministratorPassword '%S'\n", Settings.AdministratorPassword);
 
@@ -279,7 +297,8 @@ TestPassesAndArchitectures(VOID)
     ok(Settings.AutoLogonDomain == NULL, "Unexpected domain\n");
 
     UnattendFreeSetupSettings(&Settings);
-    ok(Settings.ComputerName == NULL && Settings.AccountCount == 0, "Settings not reset\n");
+    ok(Settings.ComputerName == NULL && Settings.AccountCount == 0 &&
+       Settings.LogonCommandCount == 0, "Settings not reset\n");
 
     /* Settings of another architecture are not merged */
     RtlZeroMemory(&Settings, sizeof(Settings));
