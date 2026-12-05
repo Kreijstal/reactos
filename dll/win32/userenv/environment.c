@@ -556,6 +556,7 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
     if (!SetSystemEnvironment(Environment))
     {
         RtlDestroyEnvironment(*Environment);
+        *Environment = NULL;
         return FALSE;
     }
 
@@ -656,6 +657,8 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
             {
                 DPRINT1("Error: %lu\n", GetLastError());
                 RegCloseKey(hKey);
+                RtlDestroyEnvironment(*Environment);
+                *Environment = NULL;
                 return FALSE;
             }
 
@@ -671,13 +674,11 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
     if (hToken == NULL)
         return TRUE;
 
+    /* Without the user's hive loaded (no profile, or one that could not be
+     * loaded), the block has everything but the user's own variables */
     hKeyUser = GetCurrentUserKey(hToken);
     if (hKeyUser == NULL)
-    {
-        DPRINT1("GetCurrentUserKey() failed\n");
-        RtlDestroyEnvironment(*Environment);
-        return FALSE;
-    }
+        DPRINT1("GetCurrentUserKey() failed, no user variables\n");
 
     /* Set 'USERPROFILE' variable */
     Length = ARRAYSIZE(Buffer);
@@ -740,17 +741,20 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
             LocalFree(lpDomainName);
     }
 
-    /* Set user environment variables */
-    SetUserEnvironment(Environment,
-                       hKeyUser,
-                       L"Environment");
+    if (hKeyUser != NULL)
+    {
+        /* Set user environment variables */
+        SetUserEnvironment(Environment,
+                           hKeyUser,
+                           L"Environment");
 
-    /* Set user volatile environment variables */
-    SetUserEnvironment(Environment,
-                       hKeyUser,
-                       L"Volatile Environment");
+        /* Set user volatile environment variables */
+        SetUserEnvironment(Environment,
+                           hKeyUser,
+                           L"Volatile Environment");
 
-    RegCloseKey(hKeyUser);
+        RegCloseKey(hKeyUser);
+    }
 
     return TRUE;
 }
