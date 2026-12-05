@@ -1447,6 +1447,48 @@ co_WinPosDoWinPosChanging(PWND Window,
 }
 
 /*
+ * A window made non-topmost takes its topmost owners and every window they
+ * own with it: the topmost owner chain is one group, and all of it leaves
+ * the topmost band, keeping its order (wine win.c test_topmost 12139-12197).
+ */
+static
+VOID FASTCALL
+WinPosClearTopmostGroup(PWND Window)
+{
+   PWND Root = Window, Desktop = UserGetDesktopWindow();
+   HWND *List;
+   int i, Count;
+
+   while (Root->spwndOwner && (Root->spwndOwner->ExStyle & WS_EX_TOPMOST))
+      Root = Root->spwndOwner;
+
+   List = IntWinListChildren(Desktop);
+   if (!List)
+      return;
+
+   for (Count = 0; List[Count]; Count++)
+      ;
+
+   /* Bottom first, so that each one relinked at the top of the
+    * non-topmost windows ends up above the ones before it */
+   for (i = Count - 1; i >= 0; i--)
+   {
+      PWND Wnd = ValidateHwndNoErr(List[i]), Owner;
+
+      if (!Wnd || Wnd->spwndParent != Desktop || !(Wnd->ExStyle & WS_EX_TOPMOST))
+         continue;
+      for (Owner = Wnd; Owner && Owner != Root; Owner = Owner->spwndOwner)
+         ;
+      if (!Owner)
+         continue;
+
+      Wnd->ExStyle &= ~WS_EX_TOPMOST;
+      IntLinkHwnd(Wnd, HWND_TOP);
+   }
+   ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
+}
+
+/*
  * Fix Z order taking into account owned popups -
  * basically we need to maintain them above the window that owns them
  *
@@ -1467,6 +1509,8 @@ WinPosDoOwnedPopups(PWND Window, HWND hWndInsertAfter)
    LONG Style;
    PWND DesktopWindow, ChildObject;
    int i;
+   BOOL MakeTopmost = (Window->ExStyle & WS_EX_TOPMOST) &&
+                      hWndInsertAfter != HWND_NOTOPMOST && hWndInsertAfter != HWND_BOTTOM;
 
    TRACE("(%p) hInsertAfter = %p\n", Window, hWndInsertAfter );
 
@@ -1602,6 +1646,10 @@ WinPosDoOwnedPopups(PWND Window, HWND hWndInsertAfter)
          Owner = (Wnd->spwndOwner ? UserHMGetHandle(Wnd->spwndOwner) : NULL);
 
          if (Owner != UserHMGetHandle(Window)) continue;
+
+         /* The popups owned by a topmost window are topmost */
+         if (MakeTopmost)
+            Wnd->ExStyle |= WS_EX_TOPMOST;
 
          UserRefObjectCo(Wnd, &Ref);
          TRACE( "moving %p owned by %p after %p\n", List[i], UserHMGetHandle(Window), hWndInsertAfter );
@@ -2018,6 +2066,14 @@ co_WinPosSetWindowPos(
         !(WinPos.flags & SWP_NOOWNERZORDER) &&
          Ancestor && UserHMGetHandle(Ancestor) == IntGetDesktopWindow() )
    {
+      /* A window made topmost stays topmost when it ends up linked right
+       * below its owned popups (which become topmost with it) instead of at
+       * the top of the list (wine win.c test_topmost 12130-12197) */
+      if (WinPos.hwndInsertAfter == HWND_TOPMOST && !(WinPos.flags & SWP_NOZORDER))
+         Window->ExStyle |= WS_EX_TOPMOST;
+      else if (WinPos.hwndInsertAfter == HWND_NOTOPMOST && !(WinPos.flags & SWP_NOZORDER) &&
+               (Window->ExStyle & WS_EX_TOPMOST))
+         WinPosClearTopmostGroup(Window);
       WinPos.hwndInsertAfter = WinPosDoOwnedPopups(Window, WinPos.hwndInsertAfter);
    }
 
