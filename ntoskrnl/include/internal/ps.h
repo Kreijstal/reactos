@@ -238,6 +238,9 @@ typedef struct _PSP_CREATE_ATTRIBUTES
     /* PS_ATTRIBUTE_HANDLE_LIST: the only handles the process inherits */
     PHANDLE HandleList;
     ULONG HandleCount;
+    /* PS_ATTRIBUTE_MITIGATION_OPTIONS: PROCESS_CREATION_MITIGATION_POLICY(2) */
+    BOOLEAN HaveMitigationOptions;
+    ULONG64 MitigationOptions[2];
 } PSP_CREATE_ATTRIBUTES, *PPSP_CREATE_ATTRIBUTES;
 
 NTSTATUS
