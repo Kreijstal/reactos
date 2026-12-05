@@ -88,6 +88,11 @@ FinishUnattendXml(VOID);
 VOID
 ProcessLiveCDUnattendXml(VOID);
 
+/* plugins.c */
+
+VOID
+InstallLiveCDPlugins(VOID);
+
 /* install */
 
 BOOL
