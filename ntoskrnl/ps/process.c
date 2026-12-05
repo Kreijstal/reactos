@@ -2032,19 +2032,34 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     DPRINT("NtCreateUserProcess: Image='%wZ'\n", &CapturedImageName);
 
     /*
-     * Step 1: Open the image file
+     * Step 1: Open the image file.
+     *
+     * The file handle is handed to the caller in CreateInfo (FailSection or
+     * SuccessState), who owns and closes it, so for a user-mode caller it must
+     * be a handle of the caller's process: a kernel handle there can never be
+     * closed and keeps the image open (and undeletable) for good.
      */
     InitializeObjectAttributes(&LocalFileObjectAttributes,
                                &CapturedImageName,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               OBJ_CASE_INSENSITIVE |
+                               (PreviousMode == KernelMode ? OBJ_KERNEL_HANDLE : 0),
                                NULL,
                                NULL);
-    Status = ZwOpenFile(&hFile,
-                        SYNCHRONIZE | FILE_EXECUTE | FILE_READ_DATA,
-                        &LocalFileObjectAttributes,
-                        &IoStatusBlock,
-                        FILE_SHARE_DELETE | FILE_SHARE_READ,
-                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    Status = IoCreateFile(&hFile,
+                          SYNCHRONIZE | FILE_EXECUTE | FILE_READ_DATA,
+                          &LocalFileObjectAttributes,
+                          &IoStatusBlock,
+                          NULL,
+                          0,
+                          FILE_SHARE_DELETE | FILE_SHARE_READ,
+                          FILE_OPEN,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
+                          NULL,
+                          0,
+                          CreateFileTypeNone,
+                          NULL,
+                          /* The caller gets the handle: it must pass the caller's access check */
+                          (PreviousMode == KernelMode ? 0 : IO_FORCE_ACCESS_CHECK) | IO_NO_PARAMETER_CHECKING);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateUserProcess: Failed to open image '%wZ', Status=0x%lx\n",
