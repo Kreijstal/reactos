@@ -1,0 +1,261 @@
+/*
+ * PROJECT:     ReactOS Terminal Services unit tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Remote Desktop credential parsing and connection policy
+ */
+
+#include <apitest.h>
+#include <windows.h>
+
+#include "rdpauth.h"
+
+#define TEST_KEY L"Software\\ReactOS\\TermSrvRdpAuthTest"
+
+/* TS_INFO_PACKET, INFO_UNICODE | INFO_AUTOLOGON | INFO_MOUSE (0x1b),
+ * domain "", user "Admin", password "p4ss", shell "", dir "",
+ * then the start of TS_EXTENDED_INFO_PACKET (not parsed). */
+static const UCHAR UnicodeInfo[] =
+{
+    0x09, 0x04, 0x09, 0x04, 0x1b, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x0a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00,
+    'A', 0, 'd', 0, 'm', 0, 'i', 0, 'n', 0, 0x00, 0x00,
+    'p', 0, '4', 0, 's', 0, 's', 0, 0x00, 0x00,
+    0x00, 0x00,
+    0x00, 0x00,
+    0x02, 0x00, 0x1c, 0x00
+};
+
+/* ANSI client: domain "DOM", user "bob", password "" (1-byte terminators). */
+static const UCHAR AnsiInfo[] =
+{
+    0xe4, 0x04, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+    0x03, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    'D', 'O', 'M', 0x00,
+    'b', 'o', 'b', 0x00,
+    0x00,
+    0x00,
+    0x00
+};
+
+static VOID
+TestParseInfoPacket(VOID)
+{
+    TERMSRV_RDPBCGR_INFO_PACKET Info;
+    UCHAR Bad[sizeof(UnicodeInfo)];
+
+    ok(TermSrvRdpBcgrParseInfoPacket(UnicodeInfo, sizeof(UnicodeInfo), &Info) == TermSrvRdpBcgrSuccess,
+       "Unicode info packet did not parse\n");
+    ok(Info.Flags == 0x1b, "Flags 0x%lx\n", Info.Flags);
+    ok(Info.CodePage == 0x04090409, "CodePage 0x%lx\n", Info.CodePage);
+    ok(wcscmp(Info.Domain, L"") == 0, "Domain '%S'\n", Info.Domain);
+    ok(wcscmp(Info.UserName, L"Admin") == 0, "UserName '%S'\n", Info.UserName);
+    ok(wcscmp(Info.Password, L"p4ss") == 0, "Password not parsed\n");
+
+    ok(TermSrvRdpBcgrParseInfoPacket(AnsiInfo, sizeof(AnsiInfo), &Info) == TermSrvRdpBcgrSuccess,
+       "ANSI info packet did not parse\n");
+    ok(wcscmp(Info.Domain, L"DOM") == 0, "Domain '%S'\n", Info.Domain);
+    ok(wcscmp(Info.UserName, L"bob") == 0, "UserName '%S'\n", Info.UserName);
+    ok(Info.Password[0] == UNICODE_NULL, "Password not empty\n");
+
+    /* Every field and its terminator must be present. */
+    ok(TermSrvRdpBcgrParseInfoPacket(UnicodeInfo, 17, &Info) == TermSrvRdpBcgrNeedMoreData,
+       "Short fixed part accepted\n");
+    ok(TermSrvRdpBcgrParseInfoPacket(UnicodeInfo, 18 + 2 + 12 + 4, &Info) == TermSrvRdpBcgrInvalidLength,
+       "Truncated password accepted\n");
+    ok(Info.UserName[0] == UNICODE_NULL && Info.Password[0] == UNICODE_NULL,
+       "Failed parse left credentials behind\n");
+    ok(TermSrvRdpBcgrParseInfoPacket(UnicodeInfo, sizeof(UnicodeInfo) - 4 - 2, &Info) == TermSrvRdpBcgrInvalidLength,
+       "Missing working directory accepted\n");
+
+    /* Odd Unicode length, and a length over the 512-byte limit. */
+    CopyMemory(Bad, UnicodeInfo, sizeof(Bad));
+    Bad[10] = 0x09;
+    ok(TermSrvRdpBcgrParseInfoPacket(Bad, sizeof(Bad), &Info) == TermSrvRdpBcgrInvalidLength,
+       "Odd Unicode user name length accepted\n");
+    CopyMemory(Bad, UnicodeInfo, sizeof(Bad));
+    Bad[12] = 0x02;
+    Bad[13] = 0x02;
+    ok(TermSrvRdpBcgrParseInfoPacket(Bad, sizeof(Bad), &Info) == TermSrvRdpBcgrInvalidLength,
+       "Oversized password length accepted\n");
+
+    ok(TermSrvRdpBcgrParseInfoPacket(NULL, 0, &Info) == TermSrvRdpBcgrInvalidHeader,
+       "NULL buffer accepted\n");
+}
+
+static VOID
+SetDword(
+    _In_ HKEY Key,
+    _In_z_ PCWSTR Name,
+    _In_ DWORD Value)
+{
+    ok(RegSetValueExW(Key, Name, 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value)) == ERROR_SUCCESS,
+       "RegSetValueExW(%S) failed\n", Name);
+}
+
+static VOID
+TestConfig(VOID)
+{
+    TERMSRV_AUTH_CONFIG Config;
+    HKEY Root, Server, WinStation, Policy;
+
+    /* Nothing configured: Remote Desktop is off, credentials are required. */
+    TermSrvAuthReadConfig(NULL, NULL, NULL, &Config);
+    ok(Config.DenyConnections, "Connections allowed without fDenyTSConnections\n");
+    ok(!Config.AllowUnauthenticated, "Unauthenticated access on by default\n");
+    ok(!Config.PromptForPassword, "fPromptForPassword on by default\n");
+    ok(!Config.UserAuthentication, "UserAuthentication on by default\n");
+    ok(Config.SecurityLayer == TERMSRV_AUTH_SECURITY_LAYER_NEGOTIATE, "SecurityLayer %lu\n", Config.SecurityLayer);
+    ok(Config.PortNumber == 3389, "PortNumber %u\n", Config.PortNumber);
+
+    RegDeleteTreeW(HKEY_CURRENT_USER, TEST_KEY);
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, TEST_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Root, NULL) != ERROR_SUCCESS)
+    {
+        skip("Cannot create %S\n", TEST_KEY);
+        return;
+    }
+    RegCreateKeyExW(Root, L"Server", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Server, NULL);
+    RegCreateKeyExW(Root, L"WinStation", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &WinStation, NULL);
+    RegCreateKeyExW(Root, L"Policy", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Policy, NULL);
+
+    /* Empty keys behave like missing ones. */
+    TermSrvAuthReadConfig(Server, WinStation, Policy, &Config);
+    ok(Config.DenyConnections && !Config.AllowUnauthenticated, "Empty keys changed the defaults\n");
+
+    SetDword(Server, L"fDenyTSConnections", 0);
+    SetDword(WinStation, L"PortNumber", 3390);
+    SetDword(WinStation, L"SecurityLayer", 0);
+    TermSrvAuthReadConfig(Server, WinStation, Policy, &Config);
+    ok(!Config.DenyConnections, "fDenyTSConnections=0 ignored\n");
+    ok(Config.PortNumber == 3390, "PortNumber %u\n", Config.PortNumber);
+    ok(Config.SecurityLayer == TERMSRV_AUTH_SECURITY_LAYER_RDP, "SecurityLayer %lu\n", Config.SecurityLayer);
+    ok(!Config.AllowUnauthenticated, "Enabling RDP enabled unauthenticated access\n");
+
+    /* Group Policy wins over the machine settings. */
+    SetDword(Policy, L"fDenyTSConnections", 1);
+    SetDword(Policy, L"fPromptForPassword", 1);
+    SetDword(WinStation, L"fPromptForPassword", 0);
+    TermSrvAuthReadConfig(Server, WinStation, Policy, &Config);
+    ok(Config.DenyConnections, "Policy fDenyTSConnections=1 ignored\n");
+    ok(Config.PromptForPassword, "Policy fPromptForPassword=1 ignored\n");
+
+    /* The no-authentication switch is opt-in, takes exactly 1, and is not a policy. */
+    SetDword(Policy, TERMSRV_AUTH_NOAUTH_VALUE, 1);
+    TermSrvAuthReadConfig(Server, WinStation, Policy, &Config);
+    ok(!Config.AllowUnauthenticated, "%S read from the policy key\n", TERMSRV_AUTH_NOAUTH_VALUE);
+    SetDword(WinStation, TERMSRV_AUTH_NOAUTH_VALUE, 2);
+    TermSrvAuthReadConfig(Server, WinStation, Policy, &Config);
+    ok(!Config.AllowUnauthenticated, "%S=2 enabled unauthenticated access\n", TERMSRV_AUTH_NOAUTH_VALUE);
+    SetDword(WinStation, TERMSRV_AUTH_NOAUTH_VALUE, 1);
+    TermSrvAuthReadConfig(Server, WinStation, Policy, &Config);
+    ok(Config.AllowUnauthenticated, "%S=1 ignored\n", TERMSRV_AUTH_NOAUTH_VALUE);
+
+    /* A value of the wrong type is ignored. */
+    RegDeleteValueW(Policy, L"fDenyTSConnections");
+    RegSetValueExW(Server, L"fDenyTSConnections", 0, REG_SZ, (const BYTE *)L"0", sizeof(L"0"));
+    TermSrvAuthReadConfig(Server, WinStation, Policy, &Config);
+    ok(Config.DenyConnections, "REG_SZ fDenyTSConnections allowed connections\n");
+
+    RegCloseKey(Policy);
+    RegCloseKey(WinStation);
+    RegCloseKey(Server);
+    RegCloseKey(Root);
+    RegDeleteTreeW(HKEY_CURRENT_USER, TEST_KEY);
+}
+
+static VOID
+TestSelectProtocol(VOID)
+{
+    TERMSRV_AUTH_CONFIG Config;
+    ULONG Selected, Failure;
+
+    TermSrvAuthReadConfig(NULL, NULL, NULL, &Config);
+    ok(TermSrvAuthSelectProtocol(&Config, 0x0000000b, &Selected, &Failure), "Default config refused\n");
+    ok(Selected == TermSrvRdpBcgrProtocolStandard, "Selected 0x%lx\n", Selected);
+
+    Config.UserAuthentication = TRUE;
+    ok(!TermSrvAuthSelectProtocol(&Config, 0x00000003, &Selected, &Failure), "NLA-required config accepted\n");
+    ok(Failure == TERMSRV_AUTH_HYBRID_REQUIRED_BY_SERVER, "Failure 0x%lx\n", Failure);
+
+    Config.UserAuthentication = FALSE;
+    Config.SecurityLayer = TERMSRV_AUTH_SECURITY_LAYER_TLS;
+    ok(!TermSrvAuthSelectProtocol(&Config, 0x00000000, &Selected, &Failure), "TLS-required config accepted\n");
+    ok(Failure == TERMSRV_AUTH_SSL_REQUIRED_BY_SERVER, "Failure 0x%lx\n", Failure);
+}
+
+static VOID
+TestDecide(VOID)
+{
+    TERMSRV_AUTH_CONFIG Config;
+    TERMSRV_AUTH_EVIDENCE Evidence;
+    ULONG Bits;
+    ULONG Desktops = 0;
+
+    TermSrvAuthReadConfig(NULL, NULL, NULL, &Config);
+
+    /* Only verified credentials of the console user, who may log on
+     * remotely, show the desktop. */
+    for (Bits = 0; Bits < 16; Bits++)
+    {
+        Evidence.CredentialsSupplied = (Bits & 1) != 0;
+        Evidence.LogonSucceeded = (Bits & 2) != 0;
+        Evidence.RemoteLogonAllowed = (Bits & 4) != 0;
+        Evidence.ConsoleUserMatches = (Bits & 8) != 0;
+        if (TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthShowDesktop)
+        {
+            Desktops++;
+            ok(Bits == 15, "Evidence 0x%lx showed the desktop\n", Bits);
+        }
+    }
+    ok(Desktops == 1, "%lu evidence sets showed the desktop\n", Desktops);
+
+    Config.PromptForPassword = TRUE;
+    ok(TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthShowLogonScreen,
+       "fPromptForPassword did not force the logon screen\n");
+
+    ZeroMemory(&Evidence, sizeof(Evidence));
+    Config.PromptForPassword = FALSE;
+    Config.AllowUnauthenticated = TRUE;
+    ok(TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthShowDesktop,
+       "Opt-in unauthenticated access did not show the desktop\n");
+}
+
+static VOID
+TestCheckCredentials(VOID)
+{
+    TERMSRV_RDPBCGR_INFO_PACKET Info;
+    TERMSRV_AUTH_EVIDENCE Evidence;
+    HANDLE Token;
+
+    ZeroMemory(&Info, sizeof(Info));
+    TermSrvAuthCheckCredentials(&Info, &Evidence);
+    ok(!Evidence.CredentialsSupplied && !Evidence.LogonSucceeded, "No credentials logged on\n");
+
+    /* A blank password is no credential (LimitBlankPasswordUse). */
+    wcscpy(Info.UserName, L"Administrator");
+    TermSrvAuthCheckCredentials(&Info, &Evidence);
+    ok(!Evidence.CredentialsSupplied && !Evidence.LogonSucceeded, "Blank password logged on\n");
+
+    wcscpy(Info.UserName, L"termsrv_no_such_user");
+    wcscpy(Info.Password, L"wrong-password");
+    if (LogonUserW(Info.UserName, L".", Info.Password, LOGON32_LOGON_INTERACTIVE,
+                   LOGON32_PROVIDER_DEFAULT, &Token))
+    {
+        CloseHandle(Token);
+        skip("LogonUserW accepts any credentials on this platform\n");
+        return;
+    }
+    TermSrvAuthCheckCredentials(&Info, &Evidence);
+    ok(Evidence.CredentialsSupplied, "Credentials not seen\n");
+    ok(!Evidence.LogonSucceeded && !Evidence.RemoteLogonAllowed && !Evidence.ConsoleUserMatches,
+       "Unknown user logged on\n");
+}
+
+START_TEST(RdpAuth)
+{
+    TestParseInfoPacket();
+    TestConfig();
+    TestSelectProtocol();
+    TestDecide();
+    TestCheckCredentials();
+}

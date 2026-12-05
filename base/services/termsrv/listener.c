@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS Terminal Services
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Disabled-by-default TCP listener scaffold
+ * PURPOSE:     Remote Desktop TCP listener
  */
 
 #include <winsock2.h>
@@ -13,16 +13,15 @@
 
 #include "cliprdr.h"
 #include "listener.h"
+#include "rdpauth.h"
 #include "rdpbcgr.h"
 #include "rdpcrypt.h"
 #include "termsrv.h"
 
 #define TERMSRV_LISTEN_ENV_NAME L"REACTOS_TERMSRV_LISTEN"
-#define TERMSRV_NOAUTH_ENV_NAME L"REACTOS_TERMSRV_NOAUTH"
 #define TERMSRV_LISTEN_PORT_ENV_NAME L"REACTOS_TERMSRV_PORT"
 #define TERMSRV_BACKEND_ENV_NAME L"REACTOS_TERMSRV_BACKEND"
 #define TERMSRV_SYNTHETIC_FRAME_ENV_NAME L"REACTOS_TERMSRV_SYNTHETIC_FRAME"
-#define TERMSRV_LISTEN_PORT 3389
 #define TERMSRV_LISTEN_BACKLOG 4
 #define TERMSRV_SELECT_TIMEOUT_MS 2000
 #define TERMSRV_HANDSHAKE_TIMEOUT_MS 30000
@@ -166,6 +165,11 @@ typedef struct _TERMSRV_CLIENT_CONTEXT
     UCHAR *PreviousFrame;
     TERMSRV_NTUSER_RDP_FRAME PreviousFrameInfo;
     BOOL FastPathOutput;
+    /* TRUE once the client may see the user's desktop: its credentials
+     * matched the console user, or the console was unlocked (or logged on)
+     * through the logon screen after this connection secured it. */
+    BOOL Authorized;
+    BOOL LogonNotified;
     BOOL ChannelReassemblyActive;
     ULONG ChannelReassemblyTotal;
     ULONG ChannelReassemblyLength;
@@ -202,19 +206,6 @@ TermSrvListenerEnabled(VOID)
 }
 
 static BOOL
-TermSrvNoAuthEnabled(VOID)
-{
-    WCHAR Value[2];
-    DWORD Length;
-
-    Length = GetEnvironmentVariableW(TERMSRV_NOAUTH_ENV_NAME, Value, ARRAYSIZE(Value));
-    if (Length == 1)
-        return Value[0] != L'0';
-
-    return TRUE;
-}
-
-static BOOL
 TermSrvSyntheticFrameEnabled(VOID)
 {
     WCHAR Value[2];
@@ -224,17 +215,18 @@ TermSrvSyntheticFrameEnabled(VOID)
 }
 
 static USHORT
-TermSrvListenerPort(VOID)
+TermSrvListenerPort(
+    _In_ const TERMSRV_AUTH_CONFIG *Config)
 {
     WCHAR Value[8];
     INT Port;
 
     if (GetEnvironmentVariableW(TERMSRV_LISTEN_PORT_ENV_NAME, Value, ARRAYSIZE(Value)) == 0)
-        return TERMSRV_LISTEN_PORT;
+        return Config->PortNumber;
 
     Port = _wtoi(Value);
     if (Port <= 0 || Port > 0xffff)
-        return TERMSRV_LISTEN_PORT;
+        return Config->PortNumber;
 
     return (USHORT)Port;
 }
@@ -3617,6 +3609,28 @@ TermSrvSendServerControlPacket(
 }
 
 static BOOL
+TermSrvSendLogonNotification(
+    _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
+    _In_ SOCKET Client)
+{
+    UCHAR Reply[TERMSRV_PLAIN_NOTIFY_PAD_LENGTH + 128];
+    SIZE_T BytesWritten;
+
+    if (Context->LogonNotified)
+        return TRUE;
+
+    if (!TermSrvWriteSaveSessionInfoPacket(Reply, sizeof(Reply), &BytesWritten) ||
+        !TermSrvSendPacket(Client, Reply, BytesWritten))
+    {
+        TermSrvLogFailure("save session info packet write failed");
+        return FALSE;
+    }
+
+    Context->LogonNotified = TRUE;
+    return TRUE;
+}
+
+static BOOL
 TermSrvHandleClientFinalization(
     _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
     _In_ SOCKET Client,
@@ -3761,14 +3775,10 @@ TermSrvHandleClientFinalization(
                 }
             }
 
-            /* The console backend shows the session that is already logged
-             * on, so report the logon as soon as the connection is active. */
-            if (!TermSrvWriteSaveSessionInfoPacket(Reply, ReplyLength, &BytesWritten) ||
-                !TermSrvSendPacket(Client, Reply, BytesWritten))
-            {
-                TermSrvLogFailure("save session info packet write failed");
+            /* Windows reports the logon once the user is signed in: now when
+             * the credentials logged on, otherwise after the logon screen. */
+            if (Context->Authorized && !TermSrvSendLogonNotification(Context, Client))
                 return FALSE;
-            }
 
             SentFontMap = TRUE;
             break;
@@ -3918,6 +3928,11 @@ TermSrvHandleActivePacket(
                 const UCHAR *Pdu;
                 INT PduLength;
 
+                /* No clipboard before logon (Windows starts rdpclip in the
+                 * user's session); the client has no Monitor Ready yet. */
+                if (!Context->Authorized)
+                    break;
+
                 /* Route whole channel PDUs only; chunks are collected first. */
                 if (!TermSrvReassembleChannelPdu(Context, Buffer, Received, &Pdu, &PduLength))
                     return FALSE;
@@ -3961,7 +3976,8 @@ TermSrvRunActiveLoop(
     INT SelectResult;
     INT PendingLength;
 
-    if (!TermSrvSendInitialCliprdrMonitorReady(Context, Client, Channel))
+    if (Context->Authorized &&
+        !TermSrvSendInitialCliprdrMonitorReady(Context, Client, Channel))
     {
         TermSrvLogFailure("cliprdr monitor-ready send failed");
         return FALSE;
@@ -3971,6 +3987,24 @@ TermSrvRunActiveLoop(
     while (!TermSrvStopRequested(StopEvent))
     {
         DWORD Now = GetTickCount();
+
+        /* A client that was shown the secure desktop gets the session once
+         * somebody logs on or unlocks through it (the console was locked
+         * before this client saw anything, so only Winlogon can get back to
+         * the user's desktop, and only with the user's password). */
+        if (!Context->Authorized &&
+            Now - Context->LastClipboardTick >= TERMSRV_CLIPBOARD_POLL_INTERVAL_MS &&
+            TermSrvAuthConsoleIsUnlocked())
+        {
+            DPRINT1("termsrv: console unlocked through the logon screen, session authorized\n");
+            Context->Authorized = TRUE;
+            if (!TermSrvSendLogonNotification(Context, Client) ||
+                !TermSrvSendInitialCliprdrMonitorReady(Context, Client, Channel))
+            {
+                TermSrvLogFailure("logon notification send failed");
+                return FALSE;
+            }
+        }
 
         /* Stream screen changes and pick up console clipboard changes on
          * their own clocks, whether or not the client is sending. */
@@ -3986,7 +4020,8 @@ TermSrvRunActiveLoop(
         if (Now - Context->LastClipboardTick >= TERMSRV_CLIPBOARD_POLL_INTERVAL_MS)
         {
             Context->LastClipboardTick = Now;
-            if (!TermSrvMaybeAdvertiseServerClipboard(Context, Client, Channel))
+            if (Context->Authorized &&
+                !TermSrvMaybeAdvertiseServerClipboard(Context, Client, Channel))
             {
                 TermSrvLogFailure("server clipboard format-list send failed during idle sync");
                 return FALSE;
@@ -4116,6 +4151,76 @@ TermSrvRunActiveLoop(
     return TRUE;
 }
 
+/* Decides what the client gets to see, like Windows does with the
+ * credentials of a Client Info PDU under standard RDP security: credentials
+ * of the user logged on at the console (and allowed to log on remotely) get
+ * that user's desktop; anything else -- no credentials, wrong ones, another
+ * user, "always prompt for password" -- gets the secure desktop, where the
+ * user has to log on or unlock through Winlogon. The console is locked
+ * before the first frame so an unauthenticated client never sees the
+ * desktop. */
+static BOOL
+TermSrvAuthorizeClient(
+    _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
+    _Inout_ TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD *ClientInfo,
+    _In_ const TERMSRV_AUTH_CONFIG *Config)
+{
+    TERMSRV_RDPBCGR_INFO_PACKET *InfoPacket;
+    TERMSRV_AUTH_EVIDENCE Evidence;
+    TERMSRV_RDPBCGR_RESULT Result;
+    TERMSRV_AUTH_DECISION Decision;
+
+    InfoPacket = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*InfoPacket));
+    if (InfoPacket == NULL)
+        return FALSE;
+
+    Result = TermSrvRdpBcgrParseInfoPacket(ClientInfo->Payload,
+                                           ClientInfo->PayloadLength,
+                                           InfoPacket);
+    /* The password is in the receive buffer in clear text after decryption. */
+    SecureZeroMemory((PVOID)ClientInfo->Payload, ClientInfo->PayloadLength);
+    if (Result != TermSrvRdpBcgrSuccess)
+    {
+        TermSrvLogRdpBcgrFailure("client info packet parse", Result);
+        HeapFree(GetProcessHeap(), 0, InfoPacket);
+        return FALSE;
+    }
+
+    ZeroMemory(&Evidence, sizeof(Evidence));
+    if (!Config->AllowUnauthenticated && !Config->PromptForPassword)
+        TermSrvAuthCheckCredentials(InfoPacket, &Evidence);
+
+    Decision = TermSrvAuthDecide(Config, &Evidence);
+    DPRINT1("termsrv: client '%S' credentials=%d logon=%d remote=%d console=%d -> %s\n",
+            InfoPacket->UserName,
+            Evidence.CredentialsSupplied,
+            Evidence.LogonSucceeded,
+            Evidence.RemoteLogonAllowed,
+            Evidence.ConsoleUserMatches,
+            Decision == TermSrvAuthShowDesktop ? "desktop" : "logon screen");
+
+    SecureZeroMemory(InfoPacket, sizeof(*InfoPacket));
+    HeapFree(GetProcessHeap(), 0, InfoPacket);
+
+    if (Decision == TermSrvAuthShowDesktop)
+    {
+        if (Config->AllowUnauthenticated)
+            DPRINT1("termsrv: WARNING: %S=1, client gets the console without credentials\n",
+                    TERMSRV_AUTH_NOAUTH_VALUE);
+        Context->Authorized = TRUE;
+        return TRUE;
+    }
+
+    if (!TermSrvAuthSecureConsole())
+    {
+        TermSrvLogFailure("refusing client: the console could not be locked");
+        return FALSE;
+    }
+
+    Context->Authorized = FALSE;
+    return TRUE;
+}
+
 static BOOL
 TermSrvConsumeOptionalClientInfoAndCliprdrPacket(
     _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
@@ -4127,7 +4232,7 @@ TermSrvConsumeOptionalClientInfoAndCliprdrPacket(
     _Out_writes_bytes_(ReplyLength) UCHAR *Reply,
     _In_ SIZE_T ReplyLength,
     _In_ const TERMSRV_CLIPRDR_CHANNEL *Channel,
-    _In_ BOOL NoAuthEnabled)
+    _In_ const TERMSRV_AUTH_CONFIG *Config)
 {
     INT Received;
     SIZE_T BytesWritten;
@@ -4152,11 +4257,8 @@ TermSrvConsumeOptionalClientInfoAndCliprdrPacket(
         return FALSE;
     }
 
-    if (!NoAuthEnabled)
-    {
-        TermSrvLogFailure("rejecting RDP scaffold client because REACTOS_TERMSRV_NOAUTH is not set");
+    if (!TermSrvAuthorizeClient(Context, &ClientInfo, Config))
         return FALSE;
-    }
 
     if (Context->Peer.State == TermSrvRdpStateChannelsJoined)
         TermSrvAdvancePeer(Context,
@@ -4215,7 +4317,7 @@ TermSrvRunEarlyMcsPhase(
     _Out_writes_bytes_(ReplyLength) UCHAR *Reply,
     _In_ SIZE_T ReplyLength,
     _In_opt_ const TERMSRV_RDPBCGR_STATIC_CHANNEL_LIST *StaticChannelList,
-    _In_ BOOL NoAuthEnabled)
+    _In_ const TERMSRV_AUTH_CONFIG *Config)
 {
     INT Received;
     SIZE_T BytesWritten;
@@ -4415,7 +4517,7 @@ TermSrvRunEarlyMcsPhase(
                                                          Reply,
                                                          ReplyLength,
                                                          &Context->CliprdrChannel,
-                                                         NoAuthEnabled))
+                                                         Config))
     {
         return FALSE;
     }
@@ -4427,7 +4529,8 @@ static VOID
 TermSrvHandleClient(
     _In_ SOCKET Client,
     _In_ HANDLE StopEvent,
-    _Inout_ TERMSRV_SESSION_MANAGER *SessionManager)
+    _Inout_ TERMSRV_SESSION_MANAGER *SessionManager,
+    _In_ const TERMSRV_AUTH_CONFIG *Config)
 {
     UCHAR Buffer[TERMSRV_ACTIVE_BUFFER_LENGTH];
     TERMSRV_CLIENT_CONTEXT Context;
@@ -4467,15 +4570,29 @@ TermSrvHandleClient(
                                                 (SIZE_T)Received,
                                                 &Request) == TermSrvRdpBcgrSuccess)
         {
+            ULONG SelectedProtocol;
+            ULONG FailureCode;
+            BOOL ProtocolAccepted;
+
+            ProtocolAccepted = TermSrvAuthSelectProtocol(Config,
+                                                         Request.HasNegotiation ?
+                                                             Request.Negotiation.Protocols : 0,
+                                                         &SelectedProtocol,
+                                                         &FailureCode);
+            /* A legacy client without RDP_NEG_REQ cannot be told why. */
+            if (!ProtocolAccepted && !Request.HasNegotiation)
+                goto Cleanup;
+
             ZeroMemory(&Confirm, sizeof(Confirm));
             Confirm.DestinationReference = Request.SourceReference;
             Confirm.ClassOption = Request.ClassOption;
             Confirm.HasNegotiation = Request.HasNegotiation;
             if (Confirm.HasNegotiation)
             {
-                Confirm.Negotiation.Type = TermSrvRdpBcgrNegResponse;
+                Confirm.Negotiation.Type = ProtocolAccepted ? TermSrvRdpBcgrNegResponse :
+                                                              TermSrvRdpBcgrNegFailure;
                 Confirm.Negotiation.Length = 8;
-                Confirm.Negotiation.Protocols = TermSrvRdpBcgrProtocolStandard;
+                Confirm.Negotiation.Protocols = ProtocolAccepted ? SelectedProtocol : FailureCode;
             }
 
             Result = TermSrvRdpBcgrWriteConnectionConfirm(Reply,
@@ -4488,7 +4605,7 @@ TermSrvHandleClient(
                 goto Cleanup;
             }
 
-            if (!TermSrvSendPacket(Client, Reply, ReplyLength))
+            if (!TermSrvSendPacket(Client, Reply, ReplyLength) || !ProtocolAccepted)
                 goto Cleanup;
             TermSrvAdvancePeer(&Context,
                                "X224 cookie=mstshash=wire",
@@ -4547,7 +4664,7 @@ TermSrvHandleClient(
                                              Reply,
                                              sizeof(Reply),
                                              HaveStaticChannelList ? &StaticChannelList : NULL,
-                                             TermSrvNoAuthEnabled()))
+                                             Config))
                 {
                     goto Cleanup;
                 }
@@ -4564,20 +4681,84 @@ Cleanup:
     closesocket(Client);
 }
 
+static SOCKET
+TermSrvOpenListenSocket(
+    _In_ USHORT Port)
+{
+    SOCKET ListenSocket;
+    SOCKADDR_IN Address;
+
+    ListenSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ListenSocket == INVALID_SOCKET)
+        return INVALID_SOCKET;
+
+    ZeroMemory(&Address, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_ANY);
+    Address.sin_port = htons(Port);
+
+    if (TermSrvSetNonBlocking(ListenSocket) == SOCKET_ERROR ||
+        bind(ListenSocket, (SOCKADDR *)&Address, sizeof(Address)) == SOCKET_ERROR ||
+        listen(ListenSocket, TERMSRV_LISTEN_BACKLOG) == SOCKET_ERROR)
+    {
+        TermSrvLogSocketFailure("listen");
+        closesocket(ListenSocket);
+        return INVALID_SOCKET;
+    }
+
+    DPRINT1("termsrv: Remote Desktop connections allowed, listening on port %u\n", Port);
+    return ListenSocket;
+}
+
+/* Like Windows, Remote Desktop is off until fDenyTSConnections is set to 0,
+ * and turning it on or off takes effect without restarting the service: the
+ * configuration is read again every TERMSRV_SELECT_TIMEOUT_MS and for every
+ * connection. */
 static DWORD
 TermSrvListenerLoop(
-    _In_ SOCKET ListenSocket,
     _In_ HANDLE StopEvent,
     _Inout_ TERMSRV_SESSION_MANAGER *SessionManager)
 {
     fd_set ReadSet;
     TIMEVAL Timeout;
     INT SelectResult;
+    SOCKET ListenSocket = INVALID_SOCKET;
     SOCKET Client;
+    USHORT ListenPort = 0;
+    TERMSRV_AUTH_CONFIG Config;
 
-    g_TermSrvListenSocket = ListenSocket;
     while (!TermSrvStopRequested(StopEvent))
     {
+        TermSrvAuthLoadConfig(&Config);
+
+        if (ListenSocket != INVALID_SOCKET &&
+            (Config.DenyConnections || TermSrvListenerPort(&Config) != ListenPort))
+        {
+            DPRINT1("termsrv: Remote Desktop connections denied or moved, closing port %u\n",
+                    ListenPort);
+            closesocket(ListenSocket);
+            ListenSocket = INVALID_SOCKET;
+            g_TermSrvListenSocket = INVALID_SOCKET;
+        }
+
+        if (Config.DenyConnections)
+        {
+            WaitForSingleObject(StopEvent, TERMSRV_SELECT_TIMEOUT_MS);
+            continue;
+        }
+
+        if (ListenSocket == INVALID_SOCKET)
+        {
+            ListenPort = TermSrvListenerPort(&Config);
+            ListenSocket = TermSrvOpenListenSocket(ListenPort);
+            if (ListenSocket == INVALID_SOCKET)
+            {
+                WaitForSingleObject(StopEvent, TERMSRV_SELECT_TIMEOUT_MS);
+                continue;
+            }
+            g_TermSrvListenSocket = ListenSocket;
+        }
+
         FD_ZERO(&ReadSet);
         FD_SET(ListenSocket, &ReadSet);
         Timeout.tv_sec = TERMSRV_SELECT_TIMEOUT_MS / 1000;
@@ -4585,7 +4766,7 @@ TermSrvListenerLoop(
 
         SelectResult = select(0, &ReadSet, NULL, NULL, &Timeout);
         if (SelectResult == SOCKET_ERROR)
-            return ERROR_NETWORK_UNREACHABLE;
+            break;
 
         if (SelectResult == 0 || !FD_ISSET(ListenSocket, &ReadSet))
             continue;
@@ -4594,19 +4775,26 @@ TermSrvListenerLoop(
         {
             Client = accept(ListenSocket, NULL, NULL);
             if (Client == INVALID_SOCKET)
-            {
-                if (WSAGetLastError() == WSAEWOULDBLOCK)
-                    break;
+                break;
 
-                return ERROR_NETWORK_UNREACHABLE;
+            /* The newest settings apply to each connection. */
+            TermSrvAuthLoadConfig(&Config);
+            if (Config.DenyConnections)
+            {
+                closesocket(Client);
+                break;
             }
 
-            TermSrvHandleClient(Client, StopEvent, SessionManager);
+            TermSrvHandleClient(Client, StopEvent, SessionManager, &Config);
 
             if (TermSrvStopRequested(StopEvent))
                 break;
         }
     }
+
+    g_TermSrvListenSocket = INVALID_SOCKET;
+    if (ListenSocket != INVALID_SOCKET)
+        closesocket(ListenSocket);
 
     return ERROR_SUCCESS;
 }
@@ -4616,8 +4804,6 @@ TermSrvListenerRun(
     _In_ HANDLE StopEvent)
 {
     WSADATA WsaData;
-    SOCKET ListenSocket;
-    SOCKADDR_IN Address;
     DWORD Result;
     TERMSRV_SESSION_MANAGER SessionManager;
 
@@ -4631,48 +4817,10 @@ TermSrvListenerRun(
     if (Result != 0)
         return Result;
 
-    ListenSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (ListenSocket == INVALID_SOCKET)
-    {
-        Result = WSAGetLastError();
-        WSACleanup();
-        return Result;
-    }
-
-    if (TermSrvSetNonBlocking(ListenSocket) == SOCKET_ERROR)
-    {
-        Result = WSAGetLastError();
-        closesocket(ListenSocket);
-        WSACleanup();
-        return Result;
-    }
-
-    ZeroMemory(&Address, sizeof(Address));
-    Address.sin_family = AF_INET;
-    Address.sin_addr.s_addr = htonl(INADDR_ANY);
-    Address.sin_port = htons(TermSrvListenerPort());
-
-    if (bind(ListenSocket, (SOCKADDR *)&Address, sizeof(Address)) == SOCKET_ERROR)
-    {
-        Result = WSAGetLastError();
-        closesocket(ListenSocket);
-        WSACleanup();
-        return Result;
-    }
-
-    if (listen(ListenSocket, TERMSRV_LISTEN_BACKLOG) == SOCKET_ERROR)
-    {
-        Result = WSAGetLastError();
-        closesocket(ListenSocket);
-        WSACleanup();
-        return Result;
-    }
-
     TermSrvSessionManagerInit(&SessionManager);
     TermSrvSelectListenerBackend(&SessionManager);
-    Result = TermSrvListenerLoop(ListenSocket, StopEvent, &SessionManager);
+    Result = TermSrvListenerLoop(StopEvent, &SessionManager);
 
-    closesocket(ListenSocket);
     WSACleanup();
     return Result;
 }
