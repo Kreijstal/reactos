@@ -4,6 +4,8 @@
  * PURPOSE:     Minimal MS-RDPBCGR connection sequence byte helpers
  */
 
+#include <windows.h>
+
 #include "rdpbcgr.h"
 
 #include <string.h>
@@ -549,6 +551,111 @@ TermSrvRdpBcgrParseClientInfoPayload(
                                       BufferLength,
                                       SEC_INFO_PKT,
                                       ClientInfo);
+}
+
+#define INFO_PACKET_FIXED_LENGTH 18
+
+/* Copies one string field of a TS_INFO_PACKET. Cb excludes the terminator,
+ * which is 2 bytes for INFO_UNICODE clients and 1 byte otherwise. */
+static TERMSRV_RDPBCGR_RESULT
+ParseInfoPacketString(
+    _In_reads_bytes_(BufferLength) const UCHAR *Buffer,
+    _In_ SIZE_T BufferLength,
+    _Inout_ SIZE_T *Offset,
+    _In_ USHORT Cb,
+    _In_ ULONG Flags,
+    _In_ ULONG CodePage,
+    _Out_writes_opt_(TERMSRV_RDPBCGR_INFO_MAX_FIELD_CHARS) WCHAR *Target)
+{
+    SIZE_T TerminatorLength;
+    SIZE_T Index;
+    INT Chars;
+
+    TerminatorLength = (Flags & TERMSRV_RDPBCGR_INFO_UNICODE) ? 2 : 1;
+    if (Cb > TERMSRV_RDPBCGR_INFO_MAX_FIELD_BYTES)
+        return TermSrvRdpBcgrInvalidLength;
+    if ((Flags & TERMSRV_RDPBCGR_INFO_UNICODE) && (Cb & 1) != 0)
+        return TermSrvRdpBcgrInvalidLength;
+    if (BufferLength < *Offset || BufferLength - *Offset < (SIZE_T)Cb + TerminatorLength)
+        return TermSrvRdpBcgrInvalidLength;
+
+    if (Target != NULL)
+    {
+        ZeroMemory(Target, TERMSRV_RDPBCGR_INFO_MAX_FIELD_CHARS * sizeof(WCHAR));
+        if (Flags & TERMSRV_RDPBCGR_INFO_UNICODE)
+        {
+            for (Index = 0; Index < (SIZE_T)Cb / 2; Index++)
+                Target[Index] = (WCHAR)ReadLe16(&Buffer[*Offset + Index * 2]);
+        }
+        else if (Cb != 0)
+        {
+            Chars = MultiByteToWideChar(CodePage != 0 ? CodePage : CP_ACP,
+                                        0,
+                                        (LPCSTR)&Buffer[*Offset],
+                                        Cb,
+                                        Target,
+                                        TERMSRV_RDPBCGR_INFO_MAX_FIELD_CHARS - 1);
+            if (Chars <= 0)
+                return TermSrvRdpBcgrInvalidHeader;
+        }
+    }
+
+    *Offset += (SIZE_T)Cb + TerminatorLength;
+    return TermSrvRdpBcgrSuccess;
+}
+
+TERMSRV_RDPBCGR_RESULT
+TermSrvRdpBcgrParseInfoPacket(
+    _In_reads_bytes_(BufferLength) const UCHAR *Buffer,
+    _In_ SIZE_T BufferLength,
+    _Out_ TERMSRV_RDPBCGR_INFO_PACKET *InfoPacket)
+{
+    TERMSRV_RDPBCGR_RESULT Result;
+    USHORT CbDomain, CbUserName, CbPassword, CbAlternateShell, CbWorkingDir;
+    SIZE_T Offset;
+
+    if (InfoPacket == NULL)
+        return TermSrvRdpBcgrInvalidHeader;
+
+    ZeroMemory(InfoPacket, sizeof(*InfoPacket));
+
+    if (Buffer == NULL)
+        return TermSrvRdpBcgrInvalidHeader;
+
+    if (BufferLength < INFO_PACKET_FIXED_LENGTH)
+        return TermSrvRdpBcgrNeedMoreData;
+
+    InfoPacket->CodePage = ReadLe32(&Buffer[0]);
+    InfoPacket->Flags = ReadLe32(&Buffer[4]);
+    CbDomain = ReadLe16(&Buffer[8]);
+    CbUserName = ReadLe16(&Buffer[10]);
+    CbPassword = ReadLe16(&Buffer[12]);
+    CbAlternateShell = ReadLe16(&Buffer[14]);
+    CbWorkingDir = ReadLe16(&Buffer[16]);
+    Offset = INFO_PACKET_FIXED_LENGTH;
+
+    Result = ParseInfoPacketString(Buffer, BufferLength, &Offset, CbDomain,
+                                   InfoPacket->Flags, InfoPacket->CodePage,
+                                   InfoPacket->Domain);
+    if (Result == TermSrvRdpBcgrSuccess)
+        Result = ParseInfoPacketString(Buffer, BufferLength, &Offset, CbUserName,
+                                       InfoPacket->Flags, InfoPacket->CodePage,
+                                       InfoPacket->UserName);
+    if (Result == TermSrvRdpBcgrSuccess)
+        Result = ParseInfoPacketString(Buffer, BufferLength, &Offset, CbPassword,
+                                       InfoPacket->Flags, InfoPacket->CodePage,
+                                       InfoPacket->Password);
+    if (Result == TermSrvRdpBcgrSuccess)
+        Result = ParseInfoPacketString(Buffer, BufferLength, &Offset, CbAlternateShell,
+                                       InfoPacket->Flags, InfoPacket->CodePage, NULL);
+    if (Result == TermSrvRdpBcgrSuccess)
+        Result = ParseInfoPacketString(Buffer, BufferLength, &Offset, CbWorkingDir,
+                                       InfoPacket->Flags, InfoPacket->CodePage, NULL);
+
+    if (Result != TermSrvRdpBcgrSuccess)
+        SecureZeroMemory(InfoPacket, sizeof(*InfoPacket));
+
+    return Result;
 }
 
 TERMSRV_RDPBCGR_RESULT
