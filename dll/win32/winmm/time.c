@@ -47,7 +47,8 @@ static    LPWINE_TIMERENTRY 	TIME_TimersList;
 static    HANDLE                TIME_hKillEvent;
 static    HANDLE                TIME_hWakeEvent;
 static    BOOL                  TIME_TimeToDie = TRUE;
-static    LARGE_INTEGER         TIME_qpcFreq;
+static    LONGLONG              TIME_qpcTicksPerMs;
+static    LONGLONG              TIME_qpcBaseMs;
 
 /*
  * Some observations on the behavior of winmm on Windows.
@@ -425,13 +426,6 @@ MMRESULT WINAPI timeBeginPeriod(UINT wPeriod)
     if (wPeriod < MMSYSTIME_MININTERVAL || wPeriod > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
 
-    /*  High resolution timer requested, use QPC */
-    if (wPeriod <= 5 && TIME_qpcFreq.QuadPart == 0)
-    {
-        if (QueryPerformanceFrequency(&TIME_qpcFreq))
-            TIME_qpcFreq.QuadPart /= 1000;
-    }
-
     if (wPeriod > MMSYSTIME_MININTERVAL)
     {
         WARN("Stub; we set our timer resolution at minimum\n");
@@ -447,10 +441,6 @@ MMRESULT WINAPI timeEndPeriod(UINT wPeriod)
 {
     if (wPeriod < MMSYSTIME_MININTERVAL || wPeriod > MMSYSTIME_MAXINTERVAL)
         return TIMERR_NOCANDO;
-
-    /*  High resolution timer no longer requested, stop using QPC */
-    if (wPeriod <= 5 && TIME_qpcFreq.QuadPart != 0)
-        TIME_qpcFreq.QuadPart = 0;
 
     if (wPeriod > MMSYSTIME_MININTERVAL)
     {
@@ -475,12 +465,30 @@ DWORD WINAPI timeGetTime(void)
     if (pFnReleaseThunkLock) pFnReleaseThunkLock(&count);
     if (pFnRestoreThunkLock) pFnRestoreThunkLock(count);
 #endif
-    /* Use QPC if a high-resolution timer was requested (<= 5ms) */
-    if (TIME_qpcFreq.QuadPart != 0)
+    /* Whole milliseconds of the performance counter, set once at load:
+     * timeBeginPeriod/timeEndPeriod on other threads cannot change the clock
+     * under us, and the value never jumps between two clocks */
+    if (TIME_qpcTicksPerMs > 0)
     {
         QueryPerformanceCounter(&perfCount);
-        return (DWORD)(perfCount.QuadPart / TIME_qpcFreq.QuadPart);
+        return (DWORD)(TIME_qpcBaseMs + perfCount.QuadPart / TIME_qpcTicksPerMs);
     }
-    /* Otherwise continue using GetTickCount */
     return GetTickCount();
+}
+
+/**************************************************************************
+ * 				TIME_Init
+ *
+ * Counts timeGetTime from the performance counter, in the milliseconds since
+ * boot that GetTickCount counts (the performance counter starts earlier)
+ */
+void TIME_Init(void)
+{
+    LARGE_INTEGER Frequency, Counter;
+
+    if (!QueryPerformanceFrequency(&Frequency) || Frequency.QuadPart < 1000)
+        return;
+    QueryPerformanceCounter(&Counter);
+    TIME_qpcBaseMs = (LONGLONG)GetTickCount() - Counter.QuadPart / (Frequency.QuadPart / 1000);
+    TIME_qpcTicksPerMs = Frequency.QuadPart / 1000;
 }
