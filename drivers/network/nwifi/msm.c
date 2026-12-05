@@ -6,6 +6,7 @@
  */
 
 #include "nwifi.h"
+#include <reactos/nwifi_sae.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -91,6 +92,7 @@ NwifiMsmDestroy(
 
     NwifiSupplicantStop(Msm);
     NwifiSupplicantFree(Msm);
+    NwifiSaeDestroy(Msm);
     if (Msm->ScanWorkItem != NULL)
     {
         NdisFreeIoWorkItem(Msm->ScanWorkItem);
@@ -574,6 +576,8 @@ NwifiMsmConnect(
         NwifiMsmDisconnect(Msm);
     }
 
+    NwifiSaeStop(Msm);
+
     NdisAcquireSpinLock(&Msm->Lock);
     Msm->Connect = *Params;
     Msm->CurrentSsid = Params->Ssid;
@@ -646,6 +650,7 @@ NwifiMsmDisconnect(
     NDIS_STATUS Status;
 
     NwifiSupplicantStop(Msm);
+    NwifiSaeStop(Msm);
 
     Status = NwifiProtocolDoRequest(Adapter, NdisRequestSetInformation,
                                     OID_DOT11_DISCONNECT_REQUEST,
@@ -857,6 +862,14 @@ NwifiMsmIndicateStatus(
                 else
                 {
                     DPRINT1("NWIFI: association failed status 0x%08X\n", P->uStatus);
+                    /* WPA3: an AP that refuses a cached PMKID (status 53)
+                     * or the association after SAE gets a full SAE next
+                     * time. */
+                    if (Msm->Connect.AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE)
+                    {
+                        NwifiSaeStop(Msm);
+                        NwifiSaeForgetPmksa(Msm, P->MacAddr);
+                    }
                     NdisAcquireSpinLock(&Msm->Lock);
                     Msm->State = NwifiMsmIdle;
                     NdisReleaseSpinLock(&Msm->Lock);
@@ -912,6 +925,7 @@ NwifiMsmIndicateStatus(
             DPRINT1("NWIFI: disassociation reason 0x%08X\n", Reason);
 
             NwifiSupplicantStop(Msm);
+            NwifiSaeStop(Msm);
             NdisAcquireSpinLock(&Msm->Lock);
             Msm->State = NwifiMsmIdle;
             NdisReleaseSpinLock(&Msm->Lock);
@@ -932,6 +946,11 @@ NwifiMsmIndicateStatus(
             /* A roam re-runs association; the new BSSID is learned from the
              * next ASSOCIATION_START/COMPLETION pair. */
             DPRINT("NWIFI: roaming indication 0x%08X\n", StatusIndication->StatusCode);
+            break;
+
+        case NDIS_STATUS_DOT11_ROS_SAE_AUTH_REQUIRED:
+        case NDIS_STATUS_DOT11_ROS_SAE_FRAME_RECEIVED:
+            NwifiSaeIndicate(Msm, StatusIndication);
             break;
 
         case NDIS_STATUS_DOT11_LINK_QUALITY:
