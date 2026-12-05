@@ -24,6 +24,7 @@ DWORD ShareDbEnum(PSMBSRV_SHARE *Shares, PDWORD Count);
 BOOL ShareDbLookup(PCWSTR Name, PSMBSRV_SHARE Share);
 DWORD ShareDbAdd(const SMBSRV_SHARE *Share);
 DWORD ShareDbDel(PCWSTR Name);
+BOOL ShareDbIsNullSessionShare(PCWSTR Name);
 
 /* SMB server engine (smbsrv.c) */
 DWORD SmbSrvStart(USHORT Port);
