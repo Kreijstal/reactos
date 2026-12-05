@@ -4,6 +4,7 @@ list(APPEND SOURCE
     GetProfileDirs.c
     LoadUserProfile.c
     ShellFolders.c
+    UnloadUserProfile.c
     testlist.c)
 
 add_executable(userenv_apitest ${SOURCE})
