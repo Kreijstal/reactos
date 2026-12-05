@@ -891,19 +891,36 @@ static BOOL bitreg_callback( HINF hinf, PCWSTR field, void *arg )
     return TRUE;
 }
 
-static BOOL Concatenate(int DirId, LPCWSTR SubDirPart, LPCWSTR NamePart, LPWSTR *pFullName)
+/* retrieve the directory of a dirid as an INF of hInf sees it: DIRID_SRCPATH
+ * is the directory of the INF file itself */
+static LPWSTR GetDirIdString(HINF hInf, int DirId)
+{
+    LPCWSTR Dir;
+
+    if (DirId == DIRID_SRCPATH)
+        return PARSER_get_src_root(hInf);
+    Dir = DIRID_get_string(DirId);
+    if (!Dir)
+        Dir = L"";  /* DIRID_get_string returns L"" for DIRID_ABSOLUTE */
+    return pSetupDuplicateString(Dir);
+}
+
+static BOOL Concatenate(HINF hInf, int DirId, LPCWSTR SubDirPart, LPCWSTR NamePart, LPWSTR *pFullName)
 {
     DWORD dwRequired = 0;
-    LPCWSTR Dir;
+    LPWSTR Dir;
     LPWSTR FullName;
 
     *pFullName = NULL;
 
-    Dir = DIRID_get_string(DirId);
-    if (Dir && *Dir)
+    Dir = GetDirIdString(hInf, DirId);
+    if (!Dir)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    if (*Dir)
         dwRequired += wcslen(Dir) + 1;
-    else
-        Dir = NULL; /* DIRID_get_string returns L"" for DIRID_ABSOLUTE */
     if (SubDirPart)
         dwRequired += wcslen(SubDirPart) + 1;
     if (NamePart)
@@ -913,17 +930,19 @@ static BOOL Concatenate(int DirId, LPCWSTR SubDirPart, LPCWSTR NamePart, LPWSTR 
     FullName = MyMalloc(dwRequired);
     if (!FullName)
     {
+        MyFree(Dir);
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return FALSE;
     }
     FullName[0] = UNICODE_NULL;
 
-    if (Dir)
+    if (*Dir)
     {
         wcscat(FullName, Dir);
         if (FullName[wcslen(FullName) - 1] != '\\')
             wcscat(FullName, BackSlash);
     }
+    MyFree(Dir);
     if (SubDirPart)
     {
         wcscat(FullName, SubDirPart);
@@ -959,11 +978,14 @@ profile_items_callback(
     LPWSTR SubDirPart = NULL, NamePart = NULL;
     LPWSTR FullLinkName = NULL, FullFileName = NULL, FullWorkingDir = NULL, FullIconName = NULL;
     INT IconIdx = 0;
-    LPWSTR lpHotKey = NULL, lpInfoTip = NULL;
+    INT HotKeyValue = 0;
+    LPWSTR lpInfoTip = NULL;
     LPWSTR DisplayName = NULL;
     INT DisplayResId = 0;
     BOOL ret = FALSE;
     DWORD Index, Required;
+    WCHAR *Slash;
+    INT Error;
 
     IShellLinkW *psl;
     IPersistFile *ppf;
@@ -992,6 +1014,69 @@ profile_items_callback(
             goto cleanup;
     }
 
+    /* Read 'SubDir' entry: the folder of an item, below the program group */
+    if ((LinkAttributes & FLG_PROFITEM_GROUP) == 0 && SetupFindFirstLineW(hInf, SectionName, SubDir, &Context))
+    {
+        if (!GetStringField(&Context, 1, &LinkSubDir))
+            goto cleanup;
+    }
+
+    /* The item is in the common Programs folder, the one of the current
+     * user, or any shell folder */
+    if (LinkAttributes & FLG_PROFITEM_CSIDL)
+        CSIDL = LinkFolder;
+    else if (LinkAttributes & FLG_PROFITEM_CURRENTUSER)
+        CSIDL = CSIDL_PROGRAMS;
+
+    Required = (MAX_PATH + 1 +
+               ((LinkSubDir != NULL) ? wcslen(LinkSubDir) + 1 : 0) +
+               wcslen(LinkName) + wcslen(DotLnk)) * sizeof(WCHAR);
+    FullLinkName = MyMalloc(Required);
+    if (!FullLinkName)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        goto cleanup;
+    }
+    if (!SHGetSpecialFolderPathW(NULL, FullLinkName, CSIDL, TRUE))
+        goto cleanup;
+    if (FullLinkName[wcslen(FullLinkName) - 1] != '\\')
+        wcscat(FullLinkName, BackSlash);
+    if (LinkSubDir)
+    {
+        wcscat(FullLinkName, LinkSubDir);
+        if (FullLinkName[wcslen(FullLinkName) - 1] != '\\')
+            wcscat(FullLinkName, BackSlash);
+    }
+    wcscat(FullLinkName, LinkName);
+
+    /* A program group is a folder: it has no command line */
+    if (LinkAttributes & FLG_PROFITEM_GROUP)
+    {
+        if (LinkAttributes & FLG_PROFITEM_DELETE)
+        {
+            ret = RemoveDirectoryW(FullLinkName) ||
+                  GetLastError() == ERROR_FILE_NOT_FOUND ||
+                  GetLastError() == ERROR_PATH_NOT_FOUND;
+        }
+        else
+        {
+            Error = SHCreateDirectoryExW(NULL, FullLinkName, NULL);
+            ret = (Error == ERROR_SUCCESS || Error == ERROR_ALREADY_EXISTS);
+            if (!ret)
+                SetLastError(Error);
+        }
+        goto cleanup;
+    }
+
+    wcscat(FullLinkName, DotLnk);
+    if (LinkAttributes & FLG_PROFITEM_DELETE)
+    {
+        ret = DeleteFileW(FullLinkName) ||
+              GetLastError() == ERROR_FILE_NOT_FOUND ||
+              GetLastError() == ERROR_PATH_NOT_FOUND;
+        goto cleanup;
+    }
+
     /* Read 'CmdLine' entry */
     if (!SetupFindFirstLineW(hInf, SectionName, CmdLine, &Context))
         goto cleanup;
@@ -1005,17 +1090,10 @@ profile_items_callback(
     }
     if (!GetStringField(&Context, Index++, &NamePart))
         goto cleanup;
-    if (!Concatenate(FileDirId, FileSubDir, NamePart, &FullFileName))
+    if (!Concatenate(hInf, FileDirId, FileSubDir, NamePart, &FullFileName))
         goto cleanup;
     MyFree(NamePart);
     NamePart = NULL;
-
-    /* Read 'SubDir' entry */
-    if ((LinkAttributes & FLG_PROFITEM_GROUP) == 0 && SetupFindFirstLineW(hInf, SectionName, SubDir, &Context))
-    {
-        if (!GetStringField(&Context, 1, &LinkSubDir))
-            goto cleanup;
-    }
 
     /* Read 'WorkingDir' entry */
     if (SetupFindFirstLineW(hInf, SectionName, WorkingDir, &Context))
@@ -1027,14 +1105,14 @@ profile_items_callback(
             if (!GetStringField(&Context, 2, &SubDirPart))
                 goto cleanup;
         }
-        if (!Concatenate(DirId, SubDirPart, NULL, &FullWorkingDir))
+        if (!Concatenate(hInf, DirId, SubDirPart, NULL, &FullWorkingDir))
             goto cleanup;
         MyFree(SubDirPart);
         SubDirPart = NULL;
     }
     else
     {
-        if (!Concatenate(FileDirId, FileSubDir, NULL, &FullWorkingDir))
+        if (!Concatenate(hInf, FileDirId, FileSubDir, NULL, &FullWorkingDir))
             goto cleanup;
     }
 
@@ -1051,7 +1129,7 @@ profile_items_callback(
         }
         if (!GetStringField(&Context, Index, &NamePart))
             goto cleanup;
-        if (!Concatenate(DirId, SubDirPart, NamePart, &FullIconName))
+        if (!Concatenate(hInf, DirId, SubDirPart, NamePart, &FullIconName))
             goto cleanup;
         MyFree(SubDirPart);
         MyFree(NamePart);
@@ -1071,8 +1149,14 @@ profile_items_callback(
             goto cleanup;
     }
 
-    /* Read 'HotKey' and 'InfoTip' entries */
-    GetLineText(hInf, SectionName, HotKey, &lpHotKey);
+    /* Read 'HotKey' entry: the hotkey of the shortcut, as IShellLink stores it */
+    if (SetupFindFirstLineW(hInf, SectionName, HotKey, &Context))
+    {
+        if (!SetupGetIntField(&Context, 1, &HotKeyValue))
+            goto cleanup;
+    }
+
+    /* Read 'InfoTip' entry */
     GetLineText(hInf, SectionName, InfoTip, &lpInfoTip);
 
     /* Read 'DisplayResource' entry */
@@ -1085,13 +1169,24 @@ profile_items_callback(
     }
 
     /* Some debug */
-    TRACE("Link is %s\\%s, attributes 0x%x\n", debugstr_w(LinkSubDir), debugstr_w(LinkName), LinkAttributes);
+    TRACE("Link is %s, attributes 0x%x\n", debugstr_w(FullLinkName), LinkAttributes);
     TRACE("File is %s\n", debugstr_w(FullFileName));
     TRACE("Working dir %s\n", debugstr_w(FullWorkingDir));
     TRACE("Icon is %s, %d\n", debugstr_w(FullIconName), IconIdx);
-    TRACE("Hotkey %s\n", debugstr_w(lpHotKey));
+    TRACE("Hotkey 0x%x\n", HotKeyValue);
     TRACE("InfoTip %s\n", debugstr_w(lpInfoTip));
-    TRACE("Display %s, %d\n", DisplayName, DisplayResId);
+    TRACE("Display %s, %d\n", debugstr_w(DisplayName), DisplayResId);
+
+    /* The folder of the item, with its SubDir, may not exist yet */
+    Slash = wcsrchr(FullLinkName, '\\');
+    *Slash = UNICODE_NULL;
+    Error = SHCreateDirectoryExW(NULL, FullLinkName, NULL);
+    *Slash = '\\';
+    if (Error != ERROR_SUCCESS && Error != ERROR_ALREADY_EXISTS)
+    {
+        SetLastError(Error);
+        goto cleanup;
+    }
 
     /* Load ole32.dll */
     hOle32 = LoadLibraryA("ole32.dll");
@@ -1128,8 +1223,8 @@ profile_items_callback(
             hr = IShellLinkW_SetWorkingDirectory(psl, FullWorkingDir);
         if (SUCCEEDED(hr))
             hr = IShellLinkW_SetIconLocation(psl, FullIconName, IconIdx);
-        if (SUCCEEDED(hr) && lpHotKey)
-            FIXME("Need to store hotkey %s in shell link\n", debugstr_w(lpHotKey));
+        if (SUCCEEDED(hr) && HotKeyValue)
+            hr = IShellLinkW_SetHotkey(psl, (WORD)HotKeyValue);
         if (SUCCEEDED(hr) && lpInfoTip)
             hr = IShellLinkW_SetDescription(psl, lpInfoTip);
         if (SUCCEEDED(hr) && DisplayName)
@@ -1139,45 +1234,7 @@ profile_items_callback(
             hr = IShellLinkW_QueryInterface(psl, &IID_IPersistFile, (LPVOID*)&ppf);
             if (SUCCEEDED(hr))
             {
-                Required = (MAX_PATH + 1 +
-                           ((LinkSubDir != NULL) ? wcslen(LinkSubDir) : 0) +
-                           ((LinkName != NULL) ? wcslen(LinkName) : 0)) * sizeof(WCHAR);
-                FullLinkName = MyMalloc(Required);
-                if (!FullLinkName)
-                    hr = E_OUTOFMEMORY;
-                else
-                {
-                    if (LinkAttributes & (FLG_PROFITEM_DELETE | FLG_PROFITEM_GROUP))
-                        FIXME("Need to handle FLG_PROFITEM_DELETE and FLG_PROFITEM_GROUP\n");
-                    if (LinkAttributes & FLG_PROFITEM_CSIDL)
-                        CSIDL = LinkFolder;
-                    else if (LinkAttributes & FLG_PROFITEM_CURRENTUSER)
-                        CSIDL = CSIDL_PROGRAMS;
-
-                    if (SHGetSpecialFolderPathW(
-                        NULL,
-                        FullLinkName,
-                        CSIDL,
-                        TRUE))
-                    {
-                        if (FullLinkName[wcslen(FullLinkName) - 1] != '\\')
-                            wcscat(FullLinkName, BackSlash);
-                        if (LinkSubDir)
-                        {
-                            wcscat(FullLinkName, LinkSubDir);
-                            if (FullLinkName[wcslen(FullLinkName) - 1] != '\\')
-                                wcscat(FullLinkName, BackSlash);
-                        }
-                        if (LinkName)
-                        {
-                            wcscat(FullLinkName, LinkName);
-                            wcscat(FullLinkName, DotLnk);
-                        }
-                        hr = IPersistFile_Save(ppf, FullLinkName, TRUE);
-                    }
-                    else
-                        hr = HRESULT_FROM_WIN32(GetLastError());
-                }
+                hr = IPersistFile_Save(ppf, FullLinkName, TRUE);
                 IPersistFile_Release(ppf);
             }
         }
@@ -1204,7 +1261,6 @@ cleanup:
     MyFree(FullWorkingDir);
     MyFree(FullIconName);
     MyFree(FullLinkName);
-    MyFree(lpHotKey);
     MyFree(lpInfoTip);
     MyFree(DisplayName);
     if (hOle32)

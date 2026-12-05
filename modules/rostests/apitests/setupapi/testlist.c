@@ -7,6 +7,7 @@ extern void func_CM_MapCrToWin32Err(void);
 extern void func_devclass(void);
 extern void func_DevQuery(void);
 extern void func_InfCacheRefresh(void);
+extern void func_ProfileItems(void);
 extern void func_SetupCopyOEMInf(void);
 extern void func_SetupDiCreateDeviceInfo(void);
 extern void func_SetupDiDeviceProperty(void);
@@ -23,6 +24,7 @@ const struct test winetest_testlist[] =
     { "devclass", func_devclass },
     { "DevQuery", func_DevQuery },
     { "InfCacheRefresh", func_InfCacheRefresh },
+    { "ProfileItems", func_ProfileItems },
     { "SetupCopyOEMInf", func_SetupCopyOEMInf },
     { "SetupDiCreateDeviceInfo", func_SetupDiCreateDeviceInfo },
     { "SetupDiDeviceProperty", func_SetupDiDeviceProperty },
