@@ -1391,6 +1391,29 @@ LsapSetPrivileges(
 }
 
 
+/* Whether the logon is S4U (Service-for-User): MSV1_0 and Kerberos give
+ * the message type in the first ULONG, and both number S4U 12 */
+static
+BOOLEAN
+LsapIsS4ULogon(
+    _In_ PAUTH_PACKAGE Package,
+    _In_opt_ PVOID AuthInfo,
+    _In_ ULONG AuthInfoLength)
+{
+    STRING Msv, Kerberos;
+
+    if (AuthInfo == NULL || AuthInfoLength < sizeof(ULONG) ||
+        *(PULONG)AuthInfo != MsV1_0S4ULogon)
+    {
+        return FALSE;
+    }
+    RtlInitString(&Msv, MSV1_0_PACKAGE_NAME);
+    RtlInitString(&Kerberos, "Kerberos");
+    return RtlEqualString(Package->Name, &Msv, TRUE) ||
+           RtlEqualString(Package->Name, &Kerberos, TRUE);
+}
+
+
 NTSTATUS
 LsapLogonUser(PLSA_API_MSG RequestMsg,
               PLSAP_LOGON_CONTEXT LogonContext)
@@ -1411,6 +1434,7 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
     ULONG i;
     ULONG PackageId;
     SECURITY_LOGON_TYPE LogonType;
+    TOKEN_TYPE TokenType;
     NTSTATUS Status;
 
     PUNICODE_STRING UserName = NULL;
@@ -1644,6 +1668,18 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         Qos.ImpersonationLevel = SecurityImpersonation;
         Qos.ContextTrackingMode = SECURITY_DYNAMIC_TRACKING;
         Qos.EffectiveOnly = FALSE;
+        TokenType = (LogonType == Network) ? TokenImpersonation : TokenPrimary;
+
+        /* As on Windows, an S4U logon for a caller without SeTcbPrivilege
+         * gives an identification token: it tells who the user is and what
+         * groups they are in, but cannot be used to act as them */
+        if (!LogonContext->TrustedCaller &&
+            LsapIsS4ULogon(Package, LocalAuthInfo,
+                           RequestMsg->LogonUser.Request.AuthenticationInformationLength))
+        {
+            TokenType = TokenImpersonation;
+            Qos.ImpersonationLevel = SecurityIdentification;
+        }
 
         ObjectAttributes.Length = sizeof(OBJECT_ATTRIBUTES);
         ObjectAttributes.RootDirectory = NULL;
@@ -1656,7 +1692,7 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         Status = NtCreateToken(&TokenHandle,
                                TOKEN_ALL_ACCESS,
                                &ObjectAttributes,
-                               (RequestMsg->LogonUser.Request.LogonType == Network) ? TokenImpersonation : TokenPrimary,
+                               TokenType,
                                &RequestMsg->LogonUser.Reply.LogonId,
                                &TokenInfo1->ExpirationTime,
                                &TokenInfo1->User,
