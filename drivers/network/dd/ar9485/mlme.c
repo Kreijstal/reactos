@@ -25,6 +25,7 @@
 #include "ath9k/reg.h"
 #include "ath9k/ath_reg.h"
 #include "ath9k/mac_desc.h"
+#include <rsna_mfp.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -56,8 +57,27 @@
 #define RSN_CIPHER_TKIP             2
 #define RSN_CIPHER_CCMP             4
 #define RSN_CIPHER_WEP104           5
+#define RSN_CIPHER_BIP_CMAC_128     6
 #define RSN_AKM_8021X               1
 #define RSN_AKM_PSK                 2
+#define RSN_AKM_SAE                 8
+#define RSN_CAP_MFPR                0x0040
+#define RSN_CAP_MFPC                0x0080
+
+/* RSN Extension element (244), Extended RSN Capabilities bit 5. */
+#define DOT11_IE_RSNX               244
+#define RSNX_SAE_H2E                0x20
+
+#define DOT11_AUTH_ALG_SAE          3
+#define DOT11_STATUS_INVALID_PMKID  53
+
+/* How long the host gets for the whole SAE exchange (it retransmits for
+ * itself; four tries a second apart, plus the hash-to-element PT). */
+#define AR9485_SAE_TIMEOUT_MS       8000
+
+/* Largest RSN element we build: 22 bytes, plus a PMKID and the group
+ * management cipher for WPA3. */
+#define AR9485_MAX_RSN_IE           (22 + 2 + 16 + 4)
 
 /* WPA1 (pre-RSN) uses the Microsoft OUI 00-50-F2; the cipher/AKM selector
  * numbers are the same as RSN (TKIP=2, CCMP=4, PSK AKM=2). */
@@ -281,6 +301,8 @@ AR9485SetCipherKey(
         if (Index == AR9485_KEY_PAIRWISE)
         {
             Adapter->PairwiseKeyValid = FALSE;
+            Adapter->MgmtTkValid = FALSE;
+            RtlSecureZeroMemory(Adapter->MgmtTk, sizeof(Adapter->MgmtTk));
         }
         else
         {
@@ -400,6 +422,14 @@ AR9485SetCipherKey(
     {
         Adapter->PairwisePn = 1;
         Adapter->PairwiseKeyValid = TRUE;
+        /* 802.11w: protected management frames use the same TK. */
+        Adapter->MgmtTkValid = FALSE;
+        if (CipherAlgorithm == DOT11_CIPHER_ALGO_CCMP && KeyLength == 16)
+        {
+            NdisMoveMemory(Adapter->MgmtTk, Key, 16);
+            Adapter->MgmtRxPn = 0;
+            Adapter->MgmtTkValid = TRUE;
+        }
     }
     else
     {
@@ -630,7 +660,8 @@ static BOOLEAN
 AR9485IsRsnaAuth(_In_ ULONG AuthAlgorithm)
 {
     return AuthAlgorithm == DOT11_AUTH_ALGO_RSNA ||
-           AuthAlgorithm == DOT11_AUTH_ALGO_RSNA_PSK;
+           AuthAlgorithm == DOT11_AUTH_ALGO_RSNA_PSK ||
+           AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE;
 }
 
 /*
@@ -643,12 +674,13 @@ AR9485IsRsnaAuth(_In_ ULONG AuthAlgorithm)
  * status 41 (invalid group cipher).
  */
 static ULONG
-AR9485BuildRsnIe(_In_ PAR9485_ADAPTER Adapter, _Out_writes_bytes_(22) PUCHAR Out)
+AR9485BuildRsnIe(_In_ PAR9485_ADAPTER Adapter, _Out_writes_bytes_(AR9485_MAX_RSN_IE) PUCHAR Out)
 {
     ULONG i = 0;
+    BOOLEAN Sae = (Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE);
 
     Out[i++] = DOT11_IE_RSN;
-    Out[i++] = 20;
+    Out[i++] = 0;                            /* length, filled in below */
     AR9485WriteLe16(&Out[i], 1);  i += 2;    /* RSN version */
 
     Out[i++] = RSN_SUITE_OUI_0; Out[i++] = RSN_SUITE_OUI_1; Out[i++] = RSN_SUITE_OUI_2;
@@ -660,12 +692,37 @@ AR9485BuildRsnIe(_In_ PAR9485_ADAPTER Adapter, _Out_writes_bytes_(22) PUCHAR Out
 
     AR9485WriteLe16(&Out[i], 1);  i += 2;    /* one AKM suite */
     Out[i++] = RSN_SUITE_OUI_0; Out[i++] = RSN_SUITE_OUI_1; Out[i++] = RSN_SUITE_OUI_2;
-    Out[i++] = (Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_RSNA_PSK)
-                   ? RSN_AKM_PSK : RSN_AKM_8021X;
+    Out[i++] = Sae ? RSN_AKM_SAE :
+               (Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_RSNA_PSK) ? RSN_AKM_PSK
+                                                                    : RSN_AKM_8021X;
 
-    AR9485WriteLe16(&Out[i], 0);  i += 2;    /* no RSN capabilities */
+    if (!Sae)
+    {
+        AR9485WriteLe16(&Out[i], 0);  i += 2;    /* no RSN capabilities */
+    }
+    else
+    {
+        /* WPA3-Personal requires management frame protection (MFPC and
+         * MFPR), names the PMKID when it reuses a cached PMKSA, and states
+         * the group management cipher (BIP-CMAC-128). */
+        AR9485WriteLe16(&Out[i], RSN_CAP_MFPC | RSN_CAP_MFPR);  i += 2;
+        if (Adapter->SaeResult.HavePmkid &&
+            Adapter->SaeResult.Result == NWIFI_SAE_RESULT_PMKSA_CACHED)
+        {
+            AR9485WriteLe16(&Out[i], 1);  i += 2;
+            NdisMoveMemory(&Out[i], Adapter->SaeResult.Pmkid, 16);
+            i += 16;
+        }
+        else
+        {
+            AR9485WriteLe16(&Out[i], 0);  i += 2;
+        }
+        Out[i++] = RSN_SUITE_OUI_0; Out[i++] = RSN_SUITE_OUI_1; Out[i++] = RSN_SUITE_OUI_2;
+        Out[i++] = RSN_CIPHER_BIP_CMAC_128;
+    }
 
-    NT_ASSERT(i == 22);
+    Out[1] = (UCHAR)(i - 2);
+    NT_ASSERT(i <= AR9485_MAX_RSN_IE);
     return i;
 }
 
@@ -726,7 +783,7 @@ static NDIS_STATUS
 AR9485SendAssociate(_In_ PAR9485_ADAPTER Adapter)
 {
     UCHAR Frame[DOT11_MAC_HEADER_LEN + 4 + 2 + DOT11_SSID_MAX_LENGTH +
-                2 + sizeof(Adapter->BssRates) + 24];
+                2 + sizeof(Adapter->BssRates) + AR9485_MAX_RSN_IE + 3];
     ULONG Length;
     USHORT Capability;
     ULONG RateCount, Extended;
@@ -771,6 +828,16 @@ AR9485SendAssociate(_In_ PAR9485_ADAPTER Adapter)
 
     if (AR9485IsRsnaAuth(Adapter->AuthAlgorithm))
         Length += AR9485BuildRsnIe(Adapter, &Frame[Length]);
+
+    /* An SAE password element from hash-to-element must be stated in the
+     * association request, or the AP assumes a downgrade (12.4.4.2.3). */
+    if (Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE &&
+        Adapter->SaeResult.HashToElement)
+    {
+        Frame[Length++] = DOT11_IE_RSNX;
+        Frame[Length++] = 1;
+        Frame[Length++] = RSNX_SAE_H2E;
+    }
     else if (Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_WPA_PSK ||
              Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_WPA)
         Length += AR9485BuildWpaIe(Adapter, &Frame[Length]);
@@ -801,6 +868,154 @@ AR9485SendDeauthenticate(_In_ PAR9485_ADAPTER Adapter, _In_ USHORT Reason)
 }
 
 /* ================================================================== *
+ *  WPA3: external SAE (nwifi_sae.h)
+ * ================================================================== */
+
+static VOID
+AR9485IndicateSaeAuthRequired(_In_ PAR9485_ADAPTER Adapter)
+{
+    NWIFI_SAE_AUTH_REQUIRED Required;
+
+    NdisZeroMemory(&Required, sizeof(Required));
+    Required.Size = sizeof(Required);
+    NdisMoveMemory(Required.Bssid, Adapter->Bssid, DOT11_ADDR_LEN);
+    NdisMoveMemory(Required.OwnAddress, Adapter->CurrentMacAddress, DOT11_ADDR_LEN);
+    AR9485IndicateStatus(Adapter, NDIS_STATUS_DOT11_ROS_SAE_AUTH_REQUIRED,
+                         &Required, sizeof(Required));
+}
+
+static VOID
+AR9485IndicateSaeFrame(
+    _In_ PAR9485_ADAPTER Adapter,
+    _In_reads_bytes_(Length) PUCHAR Body,
+    _In_ ULONG Length)
+{
+    UCHAR Buffer[FIELD_OFFSET(NWIFI_SAE_FRAME, Body) + NWIFI_SAE_MAX_BODY];
+    PNWIFI_SAE_FRAME Frame = (PNWIFI_SAE_FRAME)Buffer;
+
+    if (Length > NWIFI_SAE_MAX_BODY)
+        return;
+    Frame->Size = FIELD_OFFSET(NWIFI_SAE_FRAME, Body) + Length;
+    NdisMoveMemory(Frame->Peer, Adapter->Bssid, DOT11_ADDR_LEN);
+    Frame->Reserved = 0;
+    Frame->BodyLength = Length;
+    NdisMoveMemory(Frame->Body, Body, Length);
+    AR9485IndicateStatus(Adapter, NDIS_STATUS_DOT11_ROS_SAE_FRAME_RECEIVED,
+                         Frame, Frame->Size);
+}
+
+/* OID_DOT11_ROS_SAE_SEND_FRAME: one SAE Authentication frame from nwifi. */
+NDIS_STATUS
+AR9485SaeSendFrame(
+    _In_ PAR9485_ADAPTER Adapter,
+    _In_ PNWIFI_SAE_FRAME SaeFrame)
+{
+    UCHAR Frame[DOT11_MAC_HEADER_LEN + NWIFI_SAE_MAX_BODY];
+    ULONG Length;
+
+    if (Adapter->AuthAlgorithm != DOT11_AUTH_ALGO_WPA3_SAE ||
+        Adapter->MlmeState != AR9485MlmeAuthenticating ||
+        !AR9485AddressEqual(SaeFrame->Peer, Adapter->Bssid))
+        return NDIS_STATUS_INVALID_STATE;
+    if (SaeFrame->BodyLength < 6 || SaeFrame->BodyLength > NWIFI_SAE_MAX_BODY ||
+        AR9485ReadLe16(SaeFrame->Body) != DOT11_AUTH_ALG_SAE)
+        return NDIS_STATUS_INVALID_DATA;
+
+    Length = AR9485BuildMacHeader(Frame, DOT11_FC0_SUBTYPE_AUTH,
+                                  Adapter->Bssid, Adapter->CurrentMacAddress);
+    NdisMoveMemory(&Frame[Length], SaeFrame->Body, SaeFrame->BodyLength);
+    Length += SaeFrame->BodyLength;
+    return AR9485TransmitFrame(Adapter, Frame, Length, AR9485_KEY_NONE,
+                               AR9485_RATE_1M, FALSE, NULL);
+}
+
+/* OID_DOT11_ROS_SAE_RESULT: nwifi's verdict, which the MLME waits for. */
+NDIS_STATUS
+AR9485SaeSetResult(
+    _In_ PAR9485_ADAPTER Adapter,
+    _In_ PNWIFI_SAE_RESULT Result)
+{
+    if (!AR9485AddressEqual(Result->Peer, Adapter->Bssid))
+        return NDIS_STATUS_INVALID_DATA;
+    Adapter->SaeResult = *Result;
+    InterlockedExchange(&Adapter->SaeResultSeen, 1);
+    return NDIS_STATUS_SUCCESS;
+}
+
+/* The IGTK arrives as a BIP default key at index 4 or 5; it never goes to
+ * the key cache (whose index 4 is the pairwise slot). */
+NDIS_STATUS
+AR9485SetIgtk(
+    _In_ PAR9485_ADAPTER Adapter,
+    _In_ ULONG KeyIndex,
+    _In_reads_bytes_opt_(KeyLength) PUCHAR Key,
+    _In_ ULONG KeyLength)
+{
+    if (Key == NULL || KeyLength == 0)
+    {
+        RtlSecureZeroMemory(Adapter->Igtk, sizeof(Adapter->Igtk));
+        Adapter->IgtkValid = FALSE;
+        return NDIS_STATUS_SUCCESS;
+    }
+    if (KeyLength != sizeof(Adapter->Igtk) || (KeyIndex != 4 && KeyIndex != 5))
+        return NDIS_STATUS_INVALID_DATA;
+    NdisMoveMemory(Adapter->Igtk, Key, KeyLength);
+    Adapter->IgtkKeyId = (USHORT)KeyIndex;
+    Adapter->IgtkRxIpn = 0;
+    Adapter->IgtkValid = TRUE;
+    DPRINT1("AR9485: IGTK %lu installed; broadcast management frames need BIP\n",
+            KeyIndex);
+    return NDIS_STATUS_SUCCESS;
+}
+
+static ULONG64
+AR9485Pn48(_In_reads_bytes_(6) const UCHAR *Pn)
+{
+    return ((ULONG64)Pn[0] << 40) | ((ULONG64)Pn[1] << 32) |
+           ((ULONG64)Pn[2] << 24) | ((ULONG64)Pn[3] << 16) |
+           ((ULONG64)Pn[4] << 8) | (ULONG64)Pn[5];
+}
+
+/*
+ * 802.11w for deauthentication and disassociation: once the link has its
+ * keys, an individually addressed one must be CCMP-protected and a group
+ * addressed one must carry a valid MMIE, or it is a forgery to ignore
+ * (12.6.20).  Before the keys, they are taken as they come.
+ */
+static BOOLEAN
+AR9485MgmtDisconnectTrusted(
+    _In_ PAR9485_ADAPTER Adapter,
+    _In_reads_bytes_(Length) PUCHAR Frame,
+    _In_ ULONG Length,
+    _In_ BOOLEAN WasProtected)
+{
+    BOOLEAN Group = (Frame[4] & 0x01) != 0;
+
+    if (!Adapter->Pmf || !Adapter->MgmtTkValid)
+        return TRUE;
+
+    if (!Group)
+        return WasProtected;
+
+    if (!Adapter->IgtkValid)
+        return TRUE;
+    {
+        USHORT KeyId;
+        UCHAR Ipn[6];
+        ULONG64 Ipn64;
+
+        if (RsnaBipVerify(Adapter->Igtk, Frame, Length, &KeyId, Ipn) != 0 ||
+            KeyId != Adapter->IgtkKeyId)
+            return FALSE;
+        Ipn64 = AR9485Pn48(Ipn);
+        if (Ipn64 <= Adapter->IgtkRxIpn)
+            return FALSE;
+        Adapter->IgtkRxIpn = Ipn64;
+        return TRUE;
+    }
+}
+
+/* ================================================================== *
  *  Management-frame reception
  * ================================================================== */
 
@@ -814,6 +1029,8 @@ AR9485MlmeReceiveManagement(
     PUCHAR Body = Frame + DOT11_MAC_HEADER_LEN;
     ULONG BodyLength = Length - DOT11_MAC_HEADER_LEN;
     UCHAR Subtype;
+    UCHAR Plain[256];
+    BOOLEAN Protected = FALSE;
 
     if (Length < DOT11_MAC_HEADER_LEN)
         return;
@@ -829,6 +1046,35 @@ AR9485MlmeReceiveManagement(
         (Header->Address1[0] & 0x01) == 0)
         return;
 
+    /* A protected management frame (802.11w) is CCMP under the pairwise
+     * key; the MAC leaves it encrypted, so open it here. */
+    if (Header->FrameControl[1] & DOT11_FC1_PROTECTED)
+    {
+        UCHAR Pn[6];
+        rsna_size PlainLength;
+        ULONG64 Pn64;
+
+        if (!Adapter->MgmtTkValid || (Header->Address1[0] & 0x01) ||
+            Length > DOT11_MAC_HEADER_LEN + RSNA_CCMP_HDR_LEN +
+                     sizeof(Plain) + RSNA_CCMP_MIC_LEN ||
+            RsnaCcmpDecryptMgmt(Adapter->MgmtTk, Frame, Length, Plain,
+                                &PlainLength, Pn) != 0)
+        {
+            Adapter->MgmtUnprotectedDropped++;
+            return;
+        }
+        Pn64 = AR9485Pn48(Pn);
+        if (Pn64 <= Adapter->MgmtRxPn)
+        {
+            Adapter->MgmtUnprotectedDropped++;
+            return;
+        }
+        Adapter->MgmtRxPn = Pn64;
+        Body = Plain;
+        BodyLength = (ULONG)PlainLength;
+        Protected = TRUE;
+    }
+
     switch (Subtype)
     {
         case DOT11_FC0_SUBTYPE_AUTH:
@@ -837,6 +1083,14 @@ AR9485MlmeReceiveManagement(
 
             if (BodyLength < 6)
                 return;
+            /* WPA3: SAE frames belong to nwifi's SAE engine. */
+            if (AR9485ReadLe16(Body) == DOT11_AUTH_ALG_SAE)
+            {
+                if (Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE &&
+                    Adapter->MlmeState == AR9485MlmeAuthenticating)
+                    AR9485IndicateSaeFrame(Adapter, Body, BodyLength);
+                return;
+            }
             Sequence = AR9485ReadLe16(Body + 2);
             /* Sequence 2 is the AP's half of an Open System exchange. */
             if (Sequence != 2)
@@ -869,6 +1123,15 @@ AR9485MlmeReceiveManagement(
         case DOT11_FC0_SUBTYPE_DEAUTH:
         case DOT11_FC0_SUBTYPE_DISASSOC:
         {
+            if (!AR9485MgmtDisconnectTrusted(Adapter, Frame, Length, Protected))
+            {
+                if ((++Adapter->MgmtUnprotectedDropped % 100) == 1)
+                    DPRINT1("AR9485: ignored an unprotected %s under 802.11w (#%lu)\n",
+                            (Subtype == DOT11_FC0_SUBTYPE_DEAUTH) ? "deauthentication"
+                                                                  : "disassociation",
+                            Adapter->MgmtUnprotectedDropped);
+                return;
+            }
             Adapter->DeauthReason = (BodyLength >= 2) ? AR9485ReadLe16(Body)
                                                       : DOT11_REASON_UNSPECIFIED;
             InterlockedExchange(&Adapter->DeauthSeen, 1);
@@ -1115,6 +1378,8 @@ AR9485TearDownLink(
     Adapter->PairwiseKeyValid = FALSE;
     Adapter->GroupKeyValid = FALSE;
     InterlockedExchange(&Adapter->DeauthSeen, 0);
+    Adapter->Pmf = FALSE;
+    AR9485SetIgtk(Adapter, 0, NULL, 0);
 
     /* Drop every key: the next association negotiates fresh ones, and a
      * stale pairwise key would encrypt with something the new AP cannot
@@ -1197,9 +1462,38 @@ AR9485DoConnect(_In_ PAR9485_ADAPTER Adapter)
 
     AR9485IndicateAssociationStart(Adapter);
 
-    /* --- 802.11 authentication (Open System) --- */
+    /* --- WPA3: SAE authentication, run by nwifi --- */
     Adapter->MlmeState = AR9485MlmeAuthenticating;
+    Adapter->Pmf = FALSE;
+    NdisZeroMemory(&Adapter->SaeResult, sizeof(Adapter->SaeResult));
+    if (Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE)
+    {
+        InterlockedExchange(&Adapter->SaeResultSeen, 0);
+        AR9485IndicateSaeAuthRequired(Adapter);
+        if (!AR9485WaitForResponse(Adapter, &Adapter->SaeResultSeen,
+                                   AR9485_SAE_TIMEOUT_MS))
+        {
+            DPRINT1("AR9485: SAE did not finish\n");
+            FailureStatus = DOT11_ASSOC_STATUS_UNREACHABLE;
+            goto Failed;
+        }
+        if (Adapter->SaeResult.Result == NWIFI_SAE_RESULT_FAILURE)
+        {
+            DPRINT1("AR9485: SAE failed, status %u\n", Adapter->SaeResult.StatusCode);
+            FailureStatus = DOT11_ASSOC_STATUS_ASSOCIATION_RESPONSE |
+                            (Adapter->SaeResult.StatusCode &
+                             DOT11_ASSOC_STATUS_REASON_CODE_MASK);
+            goto Failed;
+        }
+        Adapter->Pmf = TRUE;
+    }
+
+    /* --- 802.11 authentication (Open System; a cached SAE PMKSA too) --- */
     InterlockedExchange(&Adapter->AuthResponseSeen, 0);
+    if (Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE &&
+        Adapter->SaeResult.Result == NWIFI_SAE_RESULT_SUCCESS)
+        InterlockedExchange(&Adapter->AuthResponseSeen, 1);
+    else
     for (Attempt = 0; Attempt < AR9485_MGMT_ATTEMPTS; ++Attempt)
     {
         if (AR9485SendAuthenticate(Adapter) != NDIS_STATUS_SUCCESS)
@@ -1234,7 +1528,9 @@ AR9485DoConnect(_In_ PAR9485_ADAPTER Adapter)
         FailureStatus = DOT11_ASSOC_STATUS_UNREACHABLE;
         goto Failed;
     }
-    if (Adapter->AuthStatus != DOT11_STATUS_SUCCESS)
+    if (Adapter->AuthStatus != DOT11_STATUS_SUCCESS &&
+        !(Adapter->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE &&
+          Adapter->SaeResult.Result == NWIFI_SAE_RESULT_SUCCESS))
     {
         DPRINT1("AR9485: AP refused authentication, status %u\n",
                 Adapter->AuthStatus);

@@ -121,6 +121,9 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
 add_library(ar9485 MODULE ${SOURCE} ar9485.rc)
 set_module_type(ar9485 kernelmodedriver)
+# 802.11w management frame protection (CCMP, BIP) in software
+target_include_directories(ar9485 PRIVATE ${REACTOS_SOURCE_DIR}/sdk/lib/drivers/rsna_supplicant)
+target_link_libraries(ar9485 rsna_supplicant)
 add_importlibs(ar9485 ndis ntoskrnl hal)
 add_cd_file(TARGET ar9485 DESTINATION reactos/system32/drivers FOR all)
 add_driver_inf(ar9485 netar9485.inf)
