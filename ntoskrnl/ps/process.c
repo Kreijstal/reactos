@@ -362,7 +362,8 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
                  IN HANDLE SectionHandle OPTIONAL,
                  IN HANDLE DebugPort OPTIONAL,
                  IN HANDLE ExceptionPort OPTIONAL,
-                 IN BOOLEAN InJob)
+                 IN BOOLEAN InJob,
+                 IN PPSP_CREATE_ATTRIBUTES Attributes OPTIONAL)
 {
     HANDLE hProcess;
     PEPROCESS Process, Parent;
@@ -394,6 +395,13 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
 
     /* Validate flags */
     if (Flags & ~PROCESS_CREATE_FLAGS_LEGAL_MASK) return STATUS_INVALID_PARAMETER;
+
+    /* Only a process that inherits handles can be given the ones it inherits */
+    if ((Attributes) && (Attributes->HandleList) &&
+        !(Flags & PROCESS_CREATE_FLAGS_INHERIT_HANDLES))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
 
     /* Check for parent */
     if (ParentProcess)
@@ -631,7 +639,9 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         /* Initialize object manager for the process */
         Status = ObInitProcess(Flags & PROCESS_CREATE_FLAGS_INHERIT_HANDLES ?
                                Parent : NULL,
-                               Process);
+                               Process,
+                               Attributes ? Attributes->HandleList : NULL,
+                               Attributes ? Attributes->HandleCount : 0);
         if (!NT_SUCCESS(Status)) goto CleanupWithRef;
     }
     else
@@ -959,6 +969,106 @@ Cleanup:
     return Status;
 }
 
+/* The most handles a PS_ATTRIBUTE_HANDLE_LIST can hold */
+#define PSP_MAX_HANDLE_LIST 0x10000
+
+/* Captures the value of a PS_ATTRIBUTE_HANDLE_LIST */
+static
+NTSTATUS
+PspCaptureHandleList(IN PVOID Value,
+                     IN SIZE_T Size,
+                     IN KPROCESSOR_MODE PreviousMode,
+                     OUT PPSP_CREATE_ATTRIBUTES Attributes)
+{
+    PHANDLE List;
+
+    if ((Size == 0) ||
+        (Size % sizeof(HANDLE)) ||
+        (Size > PSP_MAX_HANDLE_LIST * sizeof(HANDLE)) ||
+        (Attributes->HandleList))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    List = ExAllocatePoolWithTag(PagedPool, Size, TAG_PS_ATTRIBUTE_LIST);
+    if (!List) return STATUS_INSUFFICIENT_RESOURCES;
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode) ProbeForRead(Value, Size, sizeof(ULONG));
+        RtlCopyMemory(List, Value, Size);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ExFreePoolWithTag(List, TAG_PS_ATTRIBUTE_LIST);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Attributes->HandleList = List;
+    Attributes->HandleCount = (ULONG)(Size / sizeof(HANDLE));
+    return STATUS_SUCCESS;
+}
+
+static
+VOID
+PspFreeCreateAttributes(IN PPSP_CREATE_ATTRIBUTES Attributes)
+{
+    if (Attributes->HandleList)
+        ExFreePoolWithTag(Attributes->HandleList, TAG_PS_ATTRIBUTE_LIST);
+    Attributes->HandleList = NULL;
+    Attributes->HandleCount = 0;
+}
+
+/*
+ * Captures the creation attributes kernel32 passes NtCreateProcessEx in
+ * NtCurrentTeb()->NtTib.ArbitraryUserPointer (PROCESS_CREATE_FLAGS_REACTOS_ATTRIBUTE_LIST)
+ */
+static
+NTSTATUS
+PspCaptureTebAttributes(IN KPROCESSOR_MODE PreviousMode,
+                        OUT PPSP_CREATE_ATTRIBUTES Attributes)
+{
+    PTEB Teb = PsGetCurrentThread()->Tcb.Teb;
+    PPS_ATTRIBUTE_LIST List;
+    PS_ATTRIBUTE Attribute;
+    SIZE_T Count, i;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!Teb) return STATUS_INVALID_PARAMETER;
+    _SEH2_TRY
+    {
+        ProbeForRead(&Teb->NtTib.ArbitraryUserPointer, sizeof(PVOID), sizeof(PVOID));
+        List = Teb->NtTib.ArbitraryUserPointer;
+        ProbeForRead(List, sizeof(PS_ATTRIBUTE_LIST), sizeof(ULONG_PTR));
+        if (List->TotalLength < sizeof(PS_ATTRIBUTE_LIST))
+            _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
+        Count = (List->TotalLength - FIELD_OFFSET(PS_ATTRIBUTE_LIST, Attributes)) / sizeof(PS_ATTRIBUTE);
+        ProbeForRead(List->Attributes, Count * sizeof(PS_ATTRIBUTE), sizeof(ULONG_PTR));
+        for (i = 0; (i < Count) && NT_SUCCESS(Status); i++)
+        {
+            Attribute = List->Attributes[i];
+            switch (Attribute.Attribute)
+            {
+                case PS_ATTRIBUTE_HANDLE_LIST:
+                    Status = PspCaptureHandleList(Attribute.ValuePtr, Attribute.Size, PreviousMode, Attributes);
+                    break;
+
+                default:
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status)) PspFreeCreateAttributes(Attributes);
+    return Status;
+}
+
 /* PUBLIC FUNCTIONS **********************************************************/
 
 /*
@@ -979,7 +1089,8 @@ PsCreateSystemProcess(OUT PHANDLE ProcessHandle,
                             NULL,
                             NULL,
                             NULL,
-                            FALSE);
+                            FALSE,
+                            NULL);
 }
 
 /*
@@ -1452,16 +1563,31 @@ NtCreateProcessEx(OUT PHANDLE ProcessHandle,
     }
     else
     {
+        PSP_CREATE_ATTRIBUTES Attributes = { NULL, 0 };
+
+        /* Capture the creation attributes kernel32 passes */
+        Status = STATUS_SUCCESS;
+        if (Flags & PROCESS_CREATE_FLAGS_REACTOS_ATTRIBUTE_LIST)
+        {
+            Flags &= ~PROCESS_CREATE_FLAGS_REACTOS_ATTRIBUTE_LIST;
+            Status = PspCaptureTebAttributes(PreviousMode, &Attributes);
+        }
+
         /* Create a user Process */
-        Status = PspCreateProcess(ProcessHandle,
-                                  DesiredAccess,
-                                  ObjectAttributes,
-                                  ParentProcess,
-                                  Flags,
-                                  SectionHandle,
-                                  DebugPort,
-                                  ExceptionPort,
-                                  InJob);
+        if (NT_SUCCESS(Status))
+        {
+            Status = PspCreateProcess(ProcessHandle,
+                                      DesiredAccess,
+                                      ObjectAttributes,
+                                      ParentProcess,
+                                      Flags,
+                                      SectionHandle,
+                                      DebugPort,
+                                      ExceptionPort,
+                                      InJob,
+                                      &Attributes);
+        }
+        PspFreeCreateAttributes(&Attributes);
     }
 
     /* Return Status */
@@ -1552,6 +1678,10 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     INITIAL_TEB InitialTeb;
     CONTEXT ThreadContext;
     PROCESS_BASIC_INFORMATION ProcessBasicInfo;
+    PSP_CREATE_ATTRIBUTES CreateAttributes = { NULL, 0 };
+    BOOLEAN HaveHandleList = FALSE;
+    PVOID HandleListValue = NULL;
+    SIZE_T HandleListSize = 0;
     PAGED_CODE();
     PSTRACE(PS_PROCESS_DEBUG,
             "ProcessFlags: %lx ThreadFlags: %lx\n", ProcessFlags, ThreadFlags);
@@ -1685,6 +1815,14 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
                 case PsAttributeImageInfo:
                     /* Output: pointer to SECTION_IMAGE_INFORMATION */
                     ImageInfoPtr = (PSECTION_IMAGE_INFORMATION)AttributeList->Attributes[i].ValuePtr;
+                    break;
+
+                case PsAttributeHandleList:
+                    /* Input: the only handles the process inherits */
+                    if (HaveHandleList) _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
+                    HaveHandleList = TRUE;
+                    HandleListValue = AttributeList->Attributes[i].ValuePtr;
+                    HandleListSize = AttributeList->Attributes[i].Size;
                     break;
 
                 default:
@@ -1845,6 +1983,12 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
      * It creates the EPROCESS, address space, PEB, and inserts the
      * process object.
      */
+    if (HaveHandleList)
+    {
+        Status = PspCaptureHandleList(HandleListValue, HandleListSize, PreviousMode, &CreateAttributes);
+        if (!NT_SUCCESS(Status)) goto Cleanup;
+    }
+
     Status = PspCreateProcess(&hProcess,
                               ProcessDesiredAccess,
                               ProcessObjectAttributes,
@@ -1853,7 +1997,8 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
                               hSection,
                               DebugPort,
                               ExceptionPort,
-                              FALSE);
+                              FALSE,
+                              &CreateAttributes);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateUserProcess: PspCreateProcess failed, Status=0x%lx\n", Status);
@@ -2372,6 +2517,8 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     }
 
 Cleanup:
+    PspFreeCreateAttributes(&CreateAttributes);
+
     /* Release captured image name */
     if (PreviousMode != KernelMode && CapturedImageName.Buffer != ImageName.Buffer)
     {
