@@ -75,8 +75,10 @@ ServiceControlHandler(DWORD dwControl,
                             0,
                             EVENT_EventlogStopped, 0, NULL, 0, NULL);
 
-            /* Stop listening to incoming RPC messages */
-            RpcMgmtStopServerListening(NULL);
+            /* Stop serving our interface.  The RPC server of the process is
+             * shared with the other services in it: only the last one to stop
+             * may stop it listening */
+            RpcServerUnregisterIf(eventlog_v0_0_s_ifspec, NULL, FALSE);
             UpdateServiceStatus(SERVICE_STOPPED);
             return ERROR_SUCCESS;
 
