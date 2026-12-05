@@ -88,6 +88,23 @@ WlanSvcParseCipherSuites(PWLANSVC_BSS_ENTRY bss, const UCHAR *body, ULONG len,
     }
     if (bss->DefaultCipher == DOT11_CIPHER_ALGO_NONE)
         bss->DefaultCipher = bss->GroupCipher;
+
+    /* AKM suites: PSK (2, and 6 with SHA-256) and SAE (8).  The WPA
+     * element's suites use the Microsoft OUI with the same numbers. */
+    if (pos + 2 > len)
+    {
+        bss->AkmPsk = TRUE;     /* no AKM list: PSK is the default */
+        return;
+    }
+    count = body[pos] | (body[pos + 1] << 8);
+    pos += 2;
+    for (k = 0; k < count && pos + 4 <= len; k++, pos += 4)
+    {
+        if (body[pos + 3] == 2 || body[pos + 3] == 6)
+            bss->AkmPsk = TRUE;
+        else if (body[pos + 3] == 8)
+            bss->AkmSae = TRUE;
+    }
 }
 
 /*
@@ -146,8 +163,12 @@ WlanSvcParseBssIes(PWLANSVC_BSS_ENTRY bss, const UCHAR *ie, ULONG ieLen)
                  * is our pick from the list it offers. */
                 bss->SecurityEnabled = TRUE;
                 haveRsn = TRUE;
-                bss->DefaultAuth = DOT11_AUTH_ALGO_RSNA_PSK;
+                bss->AkmPsk = bss->AkmSae = FALSE;
                 WlanSvcParseCipherSuites(bss, body, len, 2);
+                /* WPA3 when the AP offers SAE, transition mode included:
+                 * the stronger of the two it accepts. */
+                bss->DefaultAuth = bss->AkmSae ? DOT11_AUTH_ALGO_WPA3_SAE
+                                               : DOT11_AUTH_ALGO_RSNA_PSK;
                 break;
             }
 
