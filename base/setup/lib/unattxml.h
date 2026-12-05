@@ -139,6 +139,8 @@ typedef struct _UNATTEND_SETUP_SETTINGS
 
     ULONG FirstLogonCommandCount;
     UNATTEND_COMMAND FirstLogonCommands[UNATTEND_MAX_COMMANDS]; ///< Sorted by Order
+    ULONG LogonCommandCount;
+    UNATTEND_COMMAND LogonCommands[UNATTEND_MAX_COMMANDS];      ///< Sorted by Order; asynchronous
 
     ULONG ColorDepth;               ///< 0 if not specified
     ULONG HorizontalResolution;
