@@ -1,8 +1,8 @@
 ; NETAR9485.INF
 ;
-; Installation file for the Atheros AR9485 PCIe Wi-Fi NIC (NDIS 6.20).
-; Bound only to PCI 168C:0032; broader ath9k chip coverage is deferred
-; until the AR9485-specific port is stable.
+; Installation file for the Atheros ath9k-family Wi-Fi NICs (NDIS 6.20)
+; served by ar9485.sys: the AR9485 (PCIe 168C:0032) and the AR9287
+; (PCI 168C:002D, PCIe 168C:002E).
 
 [Version]
 Signature  = "$Windows NT$"
@@ -21,6 +21,8 @@ DefaultDestDir = 12
 
 [AthMfg]
 %AR9485.DeviceDesc% = AR9485_Inst.ndi,PCI\VEN_168C&DEV_0032
+%AR9287.DeviceDesc% = AR9485_Inst.ndi,PCI\VEN_168C&DEV_002D
+%AR9287E.DeviceDesc% = AR9485_Inst.ndi,PCI\VEN_168C&DEV_002E
 
 [AR9485_Inst.ndi.NT]
 Characteristics = 0x84 ; NCF_PHYSICAL | NCF_HAS_UI
@@ -63,3 +65,5 @@ LoadOrderGroup = NDIS
 ReactOS              = "ReactOS Project"
 AthMfg               = "Atheros / Qualcomm"
 AR9485.DeviceDesc    = "Atheros AR9485 Wireless Network Adapter"
+AR9287.DeviceDesc    = "Atheros AR9227/AR9287 PCI Wireless Network Adapter"
+AR9287E.DeviceDesc   = "Atheros AR9287 PCIe Wireless Network Adapter"
