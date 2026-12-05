@@ -35,6 +35,7 @@
  */
 
 #include "hw_min.h"
+#include "ar9003_phy.h"
 
 #define NDEBUG
 #include <debug.h>
