@@ -806,7 +806,7 @@ UnattendParseShellSetup(
             UnattendParseUlong(XmlGetChildText(Node, L"LogonCount"), &Settings->LogonCount);
     }
 
-    /* UserAccounts and FirstLogonCommands are only valid in oobeSystem */
+    /* UserAccounts, FirstLogonCommands and LogonCommands are only valid in oobeSystem */
     if (Pass != UnattendPassOobeSystem)
         return;
 
@@ -854,6 +854,9 @@ UnattendParseShellSetup(
     UnattendParseCommands(XmlGetChild(Component, L"FirstLogonCommands"),
                           L"SynchronousCommand", L"CommandLine",
                           Settings->FirstLogonCommands, &Settings->FirstLogonCommandCount);
+    UnattendParseCommands(XmlGetChild(Component, L"LogonCommands"),
+                          L"AsynchronousCommand", L"CommandLine",
+                          Settings->LogonCommands, &Settings->LogonCommandCount);
 }
 
 NTSTATUS
@@ -930,6 +933,7 @@ UnattendFreeSetupSettings(
     UnattendFree(Settings->AutoLogonDomain);
     UnattendFreePassword(Settings->AutoLogonPassword);
     UnattendFreeCommands(Settings->FirstLogonCommands, &Settings->FirstLogonCommandCount);
+    UnattendFreeCommands(Settings->LogonCommands, &Settings->LogonCommandCount);
     UnattendFreeCommands(Settings->RunSynchronous, &Settings->RunSynchronousCount);
     RtlZeroMemory(Settings, sizeof(*Settings));
 }
