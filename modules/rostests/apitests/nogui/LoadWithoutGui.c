@@ -17,6 +17,7 @@
 #include <cfgmgr32.h>
 #include <objbase.h>
 #include <oleauto.h>
+#include <winnetwk.h>
 
 static
 VOID
@@ -208,6 +209,42 @@ TestClassInstallers(VOID)
     CheckNoGuiLoaded("Class installers used");
 }
 
+static
+VOID
+TestNetworking(VOID)
+{
+    typedef DWORD (WINAPI *PFN_WNETOPENENUMW)(DWORD, DWORD, DWORD, LPVOID, LPHANDLE);
+    typedef DWORD (WINAPI *PFN_WNETCLOSEENUM)(HANDLE);
+    PFN_WNETOPENENUMW pWNetOpenEnumW;
+    PFN_WNETCLOSEENUM pWNetCloseEnum;
+    HMODULE hMpr, hNetApi32;
+    HANDLE hEnum;
+    DWORD Error;
+
+    /* What net.exe loads: the multiple provider router loads the network
+     * providers when it loads (#1502: net.exe did not start at all) */
+    hNetApi32 = LoadLibraryW(L"netapi32.dll");
+    ok(hNetApi32 != NULL, "netapi32.dll: error %lu\n", GetLastError());
+    hMpr = LoadLibraryW(L"mpr.dll");
+    ok(hMpr != NULL, "mpr.dll: error %lu\n", GetLastError());
+    if (!hMpr)
+        return;
+    CheckNoGuiLoaded("mpr loaded");
+
+    pWNetOpenEnumW = (PFN_WNETOPENENUMW)GetProcAddress(hMpr, "WNetOpenEnumW");
+    pWNetCloseEnum = (PFN_WNETCLOSEENUM)GetProcAddress(hMpr, "WNetCloseEnum");
+    ok(pWNetOpenEnumW && pWNetCloseEnum, "missing WNet exports\n");
+    if (!pWNetOpenEnumW || !pWNetCloseEnum)
+        return;
+
+    /* The connections of this logon session, as "net use" lists them */
+    Error = pWNetOpenEnumW(RESOURCE_CONNECTED, RESOURCETYPE_ANY, 0, NULL, &hEnum);
+    ok(Error == NO_ERROR || Error == ERROR_NO_NETWORK, "WNetOpenEnumW returned %lu\n", Error);
+    if (Error == NO_ERROR)
+        pWNetCloseEnum(hEnum);
+    CheckNoGuiLoaded("mpr used");
+}
+
 START_TEST(LoadWithoutGui)
 {
     /* setupapi.dll is imported by this test */
@@ -215,4 +252,5 @@ START_TEST(LoadWithoutGui)
     TestCom();
     TestSetupApi();
     TestClassInstallers();
+    TestNetworking();
 }
