@@ -544,6 +544,10 @@ struct _var_t {
   expr_t *eval;
 
   unsigned int typestring_offset;
+  /* a parameter that points to a non-encapsulated union: the offset of the
+   * union's format string written for this parameter (its switch_is
+   * correlation is parameter-specific) */
+  unsigned int ref_typestring_offset;
 
   /* fields specific to functions */
   unsigned int procstring_offset, func_idx;

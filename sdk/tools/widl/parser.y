@@ -1954,6 +1954,7 @@ var_t *make_var(char *name)
   v->eval = NULL;
   init_location( &v->where, NULL, NULL );
   v->is_defined = 1;
+  v->ref_typestring_offset = 0;
   return v;
 }
 
@@ -1965,6 +1966,7 @@ static var_t *copy_var(var_t *src, char *name, map_attrs_filter_t attr_filter)
   v->attrs = map_attrs(src->attrs, attr_filter);
   v->eval = src->eval;
   v->where = src->where;
+  v->ref_typestring_offset = 0;
   return v;
 }
 
