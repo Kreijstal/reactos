@@ -446,11 +446,22 @@ RtlCreateUserProcess(IN PUNICODE_STRING ImageFileName,
                                      &CreateInfo,
                                      AttrList);
 
+        /* The image file and section handles NtCreateUserProcess hands back
+         * are ours to close: nothing here uses them, and an open image handle
+         * keeps the image from being deleted or replaced */
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("NtCreateUserProcess failed, Status=0x%lx\n", Status);
+            if (CreateInfo.State == PsCreateFailOnSectionCreate &&
+                CreateInfo.FailSection.FileHandle)
+            {
+                ZwClose(CreateInfo.FailSection.FileHandle);
+            }
             return Status;
         }
+
+        if (CreateInfo.SuccessState.FileHandle) ZwClose(CreateInfo.SuccessState.FileHandle);
+        if (CreateInfo.SuccessState.SectionHandle) ZwClose(CreateInfo.SuccessState.SectionHandle);
 
         return STATUS_SUCCESS;
     }
