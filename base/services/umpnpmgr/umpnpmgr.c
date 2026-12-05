@@ -94,8 +94,10 @@ ServiceControlHandler(DWORD dwControl,
         case SERVICE_CONTROL_STOP:
             DPRINT1("  SERVICE_CONTROL_STOP received\n");
             UpdateServiceStatus(SERVICE_STOP_PENDING, 1);
-            /* Stop listening to RPC Messages */
-            RpcMgmtStopServerListening(NULL);
+            /* Stop serving the Plug and Play interface.  The RPC server of
+             * the process is shared with the other services of the svchost
+             * group: only the last one to stop may stop it listening */
+            RpcServerUnregisterIf(pnp_v1_0_s_ifspec, NULL, FALSE);
             UpdateServiceStatus(SERVICE_STOPPED, 0);
             return ERROR_SUCCESS;
 
@@ -118,8 +120,10 @@ ServiceControlHandler(DWORD dwControl,
         case SERVICE_CONTROL_SHUTDOWN:
             DPRINT1("  SERVICE_CONTROL_SHUTDOWN received\n");
             UpdateServiceStatus(SERVICE_STOP_PENDING, 1);
-            /* Stop listening to RPC Messages */
-            RpcMgmtStopServerListening(NULL);
+            /* Stop serving the Plug and Play interface.  The RPC server of
+             * the process is shared with the other services of the svchost
+             * group: only the last one to stop may stop it listening */
+            RpcServerUnregisterIf(pnp_v1_0_s_ifspec, NULL, FALSE);
             UpdateServiceStatus(SERVICE_STOPPED, 0);
             return ERROR_SUCCESS;
 
