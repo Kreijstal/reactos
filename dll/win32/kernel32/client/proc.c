@@ -2408,7 +2408,12 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     PPEB RemotePeb;
     PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
     PVOID TibValue;
-    PS_ATTRIBUTE_LIST KernelAttributes;
+    struct
+    {
+        SIZE_T TotalLength;
+        PS_ATTRIBUTE Attributes[2];
+    } KernelAttributes;
+    ULONG KernelAttributeCount;
     PTEB Teb;
 #else
     UINT64 ProcessParameters;
@@ -4028,22 +4033,41 @@ StartScan:
 #ifndef BUILD_WOW6432
     TibValue = Teb->NtTib.ArbitraryUserPointer;
 
-    /* Hand the kernel the only handles the process inherits, the way
-       NtCreateUserProcess takes them: as a PS_ATTRIBUTE_HANDLE_LIST */
+    /* Hand the kernel the creation attributes it applies, the way
+       NtCreateUserProcess takes them: the only handles the process
+       inherits, and the mitigation policies it starts with */
+    KernelAttributeCount = 0;
     if ((dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT) &&
         ((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList)
     {
-        SIZE_T HandleListSize = 0;
-        PHANDLE HandleList = BasepFindProcThreadAttribute(((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList,
-                                                          PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                                          &HandleListSize);
-        if (HandleList)
+        LPPROC_THREAD_ATTRIBUTE_LIST AttributeList = ((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList;
+        SIZE_T ValueSize = 0;
+        PVOID Value;
+
+        Value = BasepFindProcThreadAttribute(AttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &ValueSize);
+        if (Value)
         {
-            KernelAttributes.TotalLength = sizeof(KernelAttributes);
-            KernelAttributes.Attributes[0].Attribute = PS_ATTRIBUTE_HANDLE_LIST;
-            KernelAttributes.Attributes[0].Size = HandleListSize;
-            KernelAttributes.Attributes[0].ValuePtr = HandleList;
-            KernelAttributes.Attributes[0].ReturnLength = NULL;
+            KernelAttributes.Attributes[KernelAttributeCount].Attribute = PS_ATTRIBUTE_HANDLE_LIST;
+            KernelAttributes.Attributes[KernelAttributeCount].Size = ValueSize;
+            KernelAttributes.Attributes[KernelAttributeCount].ValuePtr = Value;
+            KernelAttributes.Attributes[KernelAttributeCount].ReturnLength = NULL;
+            KernelAttributeCount++;
+        }
+
+        Value = BasepFindProcThreadAttribute(AttributeList, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &ValueSize);
+        if (Value)
+        {
+            KernelAttributes.Attributes[KernelAttributeCount].Attribute = PS_ATTRIBUTE_MITIGATION_OPTIONS;
+            KernelAttributes.Attributes[KernelAttributeCount].Size = ValueSize;
+            KernelAttributes.Attributes[KernelAttributeCount].ValuePtr = Value;
+            KernelAttributes.Attributes[KernelAttributeCount].ReturnLength = NULL;
+            KernelAttributeCount++;
+        }
+
+        if (KernelAttributeCount)
+        {
+            KernelAttributes.TotalLength = FIELD_OFFSET(PS_ATTRIBUTE_LIST, Attributes) +
+                                           KernelAttributeCount * sizeof(PS_ATTRIBUTE);
             Teb->NtTib.ArbitraryUserPointer = &KernelAttributes;
             Flags |= PROCESS_CREATE_FLAGS_REACTOS_ATTRIBUTE_LIST;
         }

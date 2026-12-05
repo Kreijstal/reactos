@@ -1186,6 +1186,94 @@ static void test_handle_list_attribute(void)
     CloseHandle(C);
 }
 
+/* The sandbox starts its targets with PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY */
+static BOOL MitigationChild(DWORD64 Policy, DWORD64 Policy2, PROCESS_INFORMATION *Pi)
+{
+    STARTUPINFOEXW Si = { { sizeof(Si) } };
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+    DWORD64 Value[2];
+    SIZE_T Size = 0;
+    BOOL Ok;
+
+    Value[0] = Policy;
+    Value[1] = Policy2;
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    Si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    InitializeProcThreadAttributeList(Si.lpAttributeList, 1, 0, &Size);
+    ok(UpdateProcThreadAttribute(Si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, Value,
+                                 Policy2 ? sizeof(Value) : sizeof(Value[0]), NULL, NULL),
+       "Update failed: %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    Ok = CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                        NULL, NULL, &Si.StartupInfo, Pi);
+    DeleteProcThreadAttributeList(Si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, Si.lpAttributeList);
+    return Ok;
+}
+
+static void test_mitigation_policy_attribute(void)
+{
+    static const struct
+    {
+        DWORD64 Policy;
+        PROCESS_MITIGATION_POLICY Queried;
+        DWORD Flags;
+    } Tests[] =
+    {
+        { PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON, ProcessStrictHandleCheckPolicy, 3 },
+        { PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON, ProcessSystemCallDisablePolicy, 1 },
+        { PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON, ProcessExtensionPointDisablePolicy, 1 },
+        { PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON, ProcessDynamicCodePolicy, 1 },
+        { PROCESS_CREATION_MITIGATION_POLICY_FONT_DISABLE_ALWAYS_ON, ProcessFontDisablePolicy, 1 },
+        { PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON |
+          PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON |
+          PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON, ProcessImageLoadPolicy, 7 },
+        { PROCESS_CREATION_MITIGATION_POLICY_BOTTOM_UP_ASLR_ALWAYS_ON |
+          PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_ON |
+          PROCESS_CREATION_MITIGATION_POLICY_FORCE_RELOCATE_IMAGES_ALWAYS_ON_REQ_RELOCS, ProcessASLRPolicy, 0xF },
+    };
+    static const DWORD64 Invalid[][2] =
+    {
+        { 0x10, 0 }, { 0x400, 0 }, { 0x4000000000000000ULL, 0 }, { 0, 0x1 }, { 0, 0x40 }, { 0, 0x0400000000000000ULL },
+    };
+    PROCESS_INFORMATION Pi;
+    DWORD Flags, i;
+
+    for (i = 0; i < ARRAYSIZE(Tests); i++)
+    {
+        if (!MitigationChild(Tests[i].Policy, 0, &Pi))
+        {
+            ok(0, "%lu: CreateProcess failed: %lu\n", i, GetLastError());
+            continue;
+        }
+        Flags = 0;
+        ok(GetProcessMitigationPolicy(Pi.hProcess, Tests[i].Queried, &Flags, sizeof(Flags)),
+           "%lu: GetProcessMitigationPolicy failed: %lu\n", i, GetLastError());
+        ok(Flags == Tests[i].Flags, "%lu: flags %lx, not %lx\n", i, Flags, Tests[i].Flags);
+        TerminateProcess(Pi.hProcess, 0);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+
+    /* Options Windows defines but doesn't report are accepted */
+    ok(MitigationChild(PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE | PROCESS_CREATION_MITIGATION_POLICY_SEHOP_ENABLE |
+                       PROCESS_CREATION_MITIGATION_POLICY_HEAP_TERMINATE_ALWAYS_ON,
+                       PROCESS_CREATION_MITIGATION_POLICY2_RESTRICT_INDIRECT_BRANCH_PREDICTION_ALWAYS_ON, &Pi),
+       "CreateProcess failed: %lu\n", GetLastError());
+    TerminateProcess(Pi.hProcess, 0);
+    CloseHandle(Pi.hThread);
+    CloseHandle(Pi.hProcess);
+
+    /* Others fail creation */
+    for (i = 0; i < ARRAYSIZE(Invalid); i++)
+    {
+        ok(!MitigationChild(Invalid[i][0], Invalid[i][1], &Pi), "%lu: CreateProcess succeeded\n", i);
+        ok(GetLastError() == ERROR_INVALID_PARAMETER, "%lu: error %lu\n", i, GetLastError());
+    }
+}
+
 /* The sandbox puts its targets in their job with PROC_THREAD_ATTRIBUTE_JOB_LIST:
  * the process is in the job before any of its code runs */
 static void test_job_list_attribute(void)
@@ -1520,6 +1608,7 @@ static void test_find_large_fetch(void)
 
 START_TEST(chromeapi)
 {
+    test_mitigation_policy_attribute();
     test_handle_list_attribute();
 #ifdef _M_AMD64
     test_unwind_unaligned_xmm();
