@@ -1584,18 +1584,17 @@ LsaApLogonUserEx2_Network(
         return Status;
     }
 
-    if (LogonInfo->ParameterControl & MSV1_0_RETURN_PROFILE_PATH)
+    /* A network logon always returns the LM 2.0 profile: it carries the
+     * session keys the server signs the session with. */
+    Status = BuildLm20LogonProfileBuffer(ClientRequest,
+                                         *UserInfoPtr,
+                                         LogonPwdData,
+                                         LogonProfile,
+                                         LogonProfileSize);
+    if (!NT_SUCCESS(Status))
     {
-        Status = BuildLm20LogonProfileBuffer(ClientRequest,
-                                             *UserInfoPtr,
-                                             LogonPwdData,
-                                             LogonProfile,
-                                             LogonProfileSize);
-        if (!NT_SUCCESS(Status))
-        {
-            ERR("BuildLm20LogonProfileBuffer failed with 0x%lx\n", Status);
-            return Status;
-        }
+        ERR("BuildLm20LogonProfileBuffer failed with 0x%lx\n", Status);
+        return Status;
     }
 
     *LogonUserRef = &LogonInfo->UserName;
