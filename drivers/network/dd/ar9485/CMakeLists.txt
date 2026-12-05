@@ -1,5 +1,12 @@
 #
-# AR9485 - Atheros AR9485 PCIe Wi-Fi NDIS 6.20 miniport
+# AR9485 - Atheros ath9k-family Wi-Fi NDIS 6.20 miniport
+#
+# Drives the AR9485 (PCIe 168C:0032, AR9300 family) and the AR9287
+# (PCI 168C:002D, PCIe 168C:002E, AR9002 family).  The MLME, OID and crypto
+# layers are shared; ath9k/hw_ar9002.c and ath9k/eeprom_ar9287.c are the
+# AR9002 hardware layer beside the AR9300 one, and send.c/receive.c switch
+# descriptor formats per adapter.  tool/host/ath9k/build-and-run.sh runs
+# the whole ath9k/ layer against a simulated AR9287 on the build host.
 #
 # Phase 1a delivers a loading skeleton that binds to PCI 168C:0032,
 # maps BAR0, reads AR_SREV at offset 0x4020, and reports a small set
@@ -97,6 +104,8 @@ list(APPEND SOURCE
     ath9k/hw_board.c
     ath9k/hw_calib_tx.c
     ath9k/hw_txpower.c
+    ath9k/hw_ar9002.c
+    ath9k/eeprom_ar9287.c
     ar9485.h
     dot11frame.h
     linkmon.h
@@ -108,7 +117,12 @@ list(APPEND SOURCE
     ath9k/ar9003_eeprom_min.h
     ath9k/ar9003_eeprom_templates.h
     ath9k/ar9003_phy.h
-    ath9k/ar9485_initvals.h)
+    ath9k/ar9485_initvals.h
+    ath9k/hw_info.h
+    ath9k/hw_ar9002.h
+    ath9k/ar9002_phy.h
+    ath9k/eeprom_ar9287.h
+    ath9k/ar9287_initvals.h)
 
 if(AR9485_LAB)
     add_definitions(-DAR9485_LAB)
