@@ -61,6 +61,213 @@ done:
 }
 
 
+/* advapi32 exports */
+typedef struct _MSV_MD_CTX
+{
+    ULONG i[2];
+    ULONG buf[4];
+    UCHAR in[64];
+    UCHAR digest[16];
+} MSV_MD_CTX;
+
+VOID WINAPI MD4Init(MSV_MD_CTX *Ctx);
+VOID WINAPI MD4Update(MSV_MD_CTX *Ctx, const UCHAR *Buffer, UINT Length);
+VOID WINAPI MD4Final(MSV_MD_CTX *Ctx);
+VOID WINAPI MD5Init(MSV_MD_CTX *Ctx);
+VOID WINAPI MD5Update(MSV_MD_CTX *Ctx, const UCHAR *Buffer, UINT Length);
+VOID WINAPI MD5Final(MSV_MD_CTX *Ctx);
+NTSTATUS WINAPI SystemFunction008(const BYTE *Challenge, const BYTE *Hash, LPBYTE Response);
+
+/* HMAC-MD5 (RFC 2104) of Data1 || Data2 with a key of at most 64 bytes */
+static
+VOID
+MsvpHmacMd5(
+    _In_reads_bytes_(KeyLength) const BYTE *Key,
+    _In_ ULONG KeyLength,
+    _In_reads_bytes_(Length1) const BYTE *Data1,
+    _In_ ULONG Length1,
+    _In_reads_bytes_(Length2) const BYTE *Data2,
+    _In_ ULONG Length2,
+    _Out_writes_bytes_(16) PBYTE Digest)
+{
+    MSV_MD_CTX Ctx;
+    BYTE Pad[64];
+    ULONG i;
+
+    ASSERT(KeyLength <= sizeof(Pad));
+
+    RtlZeroMemory(Pad, sizeof(Pad));
+    RtlCopyMemory(Pad, Key, KeyLength);
+    for (i = 0; i < sizeof(Pad); i++)
+        Pad[i] ^= 0x36;
+    MD5Init(&Ctx);
+    MD5Update(&Ctx, Pad, sizeof(Pad));
+    if (Length1)
+        MD5Update(&Ctx, Data1, Length1);
+    if (Length2)
+        MD5Update(&Ctx, Data2, Length2);
+    MD5Final(&Ctx);
+
+    for (i = 0; i < sizeof(Pad); i++)
+        Pad[i] ^= 0x36 ^ 0x5c;
+    RtlCopyMemory(Digest, Ctx.digest, 16);
+    MD5Init(&Ctx);
+    MD5Update(&Ctx, Pad, sizeof(Pad));
+    MD5Update(&Ctx, Digest, 16);
+    MD5Final(&Ctx);
+    RtlCopyMemory(Digest, Ctx.digest, 16);
+    RtlSecureZeroMemory(Pad, sizeof(Pad));
+}
+
+/* NTOWFv2 = HMAC-MD5(NTOWFv1, UNICODE(Uppercase(User) || Domain)) [MS-NLMP 3.3.2] */
+static
+NTSTATUS
+MsvpNtOwfV2(
+    _In_ const BYTE *NtOwf,
+    _In_ PUNICODE_STRING UserName,
+    _In_ PUNICODE_STRING Domain,
+    _In_ BOOLEAN UpcaseDomain,
+    _Out_writes_bytes_(16) PBYTE NtOwfV2)
+{
+    UNICODE_STRING UpperUser, UpperDomain = {0, 0, NULL};
+    NTSTATUS Status;
+
+    Status = RtlUpcaseUnicodeString(&UpperUser, UserName, TRUE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (UpcaseDomain)
+    {
+        Status = RtlUpcaseUnicodeString(&UpperDomain, Domain, TRUE);
+        if (!NT_SUCCESS(Status))
+        {
+            RtlFreeUnicodeString(&UpperUser);
+            return Status;
+        }
+    }
+
+    MsvpHmacMd5(NtOwf, 16,
+                (PBYTE)UpperUser.Buffer, UpperUser.Length,
+                UpcaseDomain ? (PBYTE)UpperDomain.Buffer : (PBYTE)Domain->Buffer,
+                UpcaseDomain ? UpperDomain.Length : Domain->Length,
+                NtOwfV2);
+
+    RtlFreeUnicodeString(&UpperUser);
+    if (UpcaseDomain)
+        RtlFreeUnicodeString(&UpperDomain);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Network logon: check the client's NTLMv2, LMv2 or NTLM challenge
+ * response against the account's NT hash and compute the session keys
+ * [MS-NLMP 3.3.1, 3.3.2]. The NTLM package checks the response this way
+ * for a server that accepted an AUTHENTICATE message.
+ */
+static
+NTSTATUS
+MsvpCheckNetworkResponse(
+    _In_ PLSA_SAM_PWD_DATA UserPwdData,
+    _In_ PSAMPR_USER_INFO_BUFFER UserInfo)
+{
+    PMSV1_0_LM20_LOGON LogonInfo = UserPwdData->LogonInfo;
+    PSTRING NtResponse = &LogonInfo->CaseSensitiveChallengeResponse;
+    PSTRING LmResponse = &LogonInfo->CaseInsensitiveChallengeResponse;
+    const BYTE *NtOwf;
+    BYTE NtOwfV2[16], Proof[16], Response[24];
+    BYTE Challenge[MSV1_0_CHALLENGE_LENGTH];
+    MSV_MD_CTX Md4, Md5;
+    ULONG Try;
+
+    if (!UserInfo->All.NtPasswordPresent ||
+        UserInfo->All.NtOwfPassword.Length < 16 ||
+        UserInfo->All.NtOwfPassword.Buffer == NULL)
+    {
+        /* An account without a password cannot log on over the network
+         * (LimitBlankPasswordUse, on by default in Windows). */
+        if (!UserInfo->All.LmPasswordPresent)
+            return STATUS_ACCOUNT_RESTRICTION;
+        return STATUS_WRONG_PASSWORD;
+    }
+    NtOwf = (const BYTE *)UserInfo->All.NtOwfPassword.Buffer;
+
+    /* NTLMv2 and LMv2: the user's domain as sent, then upper-cased */
+    for (Try = 0; Try < 2; Try++)
+    {
+        if (!NT_SUCCESS(MsvpNtOwfV2(NtOwf, &LogonInfo->UserName, &LogonInfo->LogonDomainName,
+                                    Try != 0, NtOwfV2)))
+        {
+            break;
+        }
+
+        if (NtResponse->Length > 24 && NtResponse->Buffer != NULL)
+        {
+            MsvpHmacMd5(NtOwfV2, 16,
+                        LogonInfo->ChallengeToClient, MSV1_0_CHALLENGE_LENGTH,
+                        (PBYTE)NtResponse->Buffer + 16, NtResponse->Length - 16,
+                        Proof);
+            if (RtlEqualMemory(Proof, NtResponse->Buffer, 16))
+            {
+                MsvpHmacMd5(NtOwfV2, 16, Proof, 16, NULL, 0,
+                            (PBYTE)&UserPwdData->UserSessionKey);
+                RtlCopyMemory(&UserPwdData->LanmanSessionKey, &UserPwdData->UserSessionKey,
+                              sizeof(UserPwdData->LanmanSessionKey));
+                UserPwdData->LogonType = NetLogonNtKey;
+                RtlSecureZeroMemory(NtOwfV2, sizeof(NtOwfV2));
+                return STATUS_SUCCESS;
+            }
+        }
+
+        if (LmResponse->Length == 24 && LmResponse->Buffer != NULL)
+        {
+            MsvpHmacMd5(NtOwfV2, 16,
+                        LogonInfo->ChallengeToClient, MSV1_0_CHALLENGE_LENGTH,
+                        (PBYTE)LmResponse->Buffer + 16, 8,
+                        Proof);
+            if (RtlEqualMemory(Proof, LmResponse->Buffer, 16))
+            {
+                MsvpHmacMd5(NtOwfV2, 16, Proof, 16, NULL, 0,
+                            (PBYTE)&UserPwdData->UserSessionKey);
+                RtlCopyMemory(&UserPwdData->LanmanSessionKey, &UserPwdData->UserSessionKey,
+                              sizeof(UserPwdData->LanmanSessionKey));
+                UserPwdData->LogonType = NetLogonNtKey;
+                RtlSecureZeroMemory(NtOwfV2, sizeof(NtOwfV2));
+                return STATUS_SUCCESS;
+            }
+        }
+    }
+    RtlSecureZeroMemory(NtOwfV2, sizeof(NtOwfV2));
+
+    /* NTLM (v1): DES of the challenge with the NT hash. With extended
+     * session security the LM field starts with the client challenge and
+     * the DES input is MD5(ServerChallenge || ClientChallenge)[0..7]. */
+    RtlCopyMemory(Challenge, LogonInfo->ChallengeToClient, MSV1_0_CHALLENGE_LENGTH);
+    if ((LogonInfo->ParameterControl & MSV1_0_USE_CLIENT_CHALLENGE) &&
+        LmResponse->Length >= MSV1_0_CHALLENGE_LENGTH && LmResponse->Buffer != NULL)
+    {
+        MD5Init(&Md5);
+        MD5Update(&Md5, LogonInfo->ChallengeToClient, MSV1_0_CHALLENGE_LENGTH);
+        MD5Update(&Md5, (const UCHAR *)LmResponse->Buffer, MSV1_0_CHALLENGE_LENGTH);
+        MD5Final(&Md5);
+        RtlCopyMemory(Challenge, Md5.digest, MSV1_0_CHALLENGE_LENGTH);
+    }
+    if (NtResponse->Length == 24 && NtResponse->Buffer != NULL &&
+        NT_SUCCESS(SystemFunction008(Challenge, NtOwf, Response)) &&
+        RtlEqualMemory(Response, NtResponse->Buffer, 24))
+    {
+        /* Session base key = MD4(NTOWFv1) */
+        MD4Init(&Md4);
+        MD4Update(&Md4, NtOwf, 16);
+        MD4Final(&Md4);
+        RtlCopyMemory(&UserPwdData->UserSessionKey, Md4.digest, 16);
+        RtlCopyMemory(&UserPwdData->LanmanSessionKey, NtOwf, sizeof(UserPwdData->LanmanSessionKey));
+        UserPwdData->LogonType = NetLogonNtKey;
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_WRONG_PASSWORD;
+}
+
+
 static
 NTSTATUS
 MsvpCheckPassword(
@@ -76,6 +283,10 @@ MsvpCheckPassword(
     NTSTATUS Status;
 
     TRACE("(%p %p)\n", UserPwdData, UserInfo);
+
+    /* A network logon carries a challenge response, not a password */
+    if (UserPwdData->IsNetwork)
+        return MsvpCheckNetworkResponse(UserPwdData, UserInfo);
 
     /* Calculate the LM password and hash for the users password */
     LmPwdString.Length = 15;
@@ -335,7 +546,8 @@ SamValidateNormalUser(
      * the caller (holding SeTcbPrivilege) requests a token for the account
      * without supplying its credentials, so no password check is done. */
     if (!PwdData->IsS4U &&
-        (UserInfo->All.UserAccountControl & USER_PASSWORD_NOT_REQUIRED) == 0)
+        (PwdData->IsNetwork ||
+         (UserInfo->All.UserAccountControl & USER_PASSWORD_NOT_REQUIRED) == 0))
     {
         Status = MsvpCheckPassword(PwdData, UserInfo);
         if (!NT_SUCCESS(Status))
