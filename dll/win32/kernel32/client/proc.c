@@ -15,6 +15,12 @@
 #define NDEBUG
 #include <debug.h>
 
+/* CreateProcess honours STARTUPINFOEX in every build; winbase.h only
+ * names the flag for Vista+ */
+#ifndef EXTENDED_STARTUPINFO_PRESENT
+#define EXTENDED_STARTUPINFO_PRESENT 0x00080000
+#endif
+
 #define THREAD_ALL_ACCESS_NT6 (STANDARD_RIGHTS_REQUIRED|SYNCHRONIZE|0xFFFF)
 
 /* GLOBALS *******************************************************************/
