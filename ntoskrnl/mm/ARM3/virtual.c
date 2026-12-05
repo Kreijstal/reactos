@@ -2488,8 +2488,13 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
         goto FailPath;
     }
 
-    /* Check for a VAD whose protection can't be changed */
-    if (Vad->u.VadFlags.NoChange == 1)
+    /*
+     * A VAD that can't change (the PEB, a TEB, a view of a SEC_NO_CHANGE
+     * section) keeps its protection. Asking for the protection it already
+     * has succeeds, as on Windows.
+     */
+    if ((Vad->u.VadFlags.NoChange == 1) &&
+        (ProtectionMask != Vad->u.VadFlags.Protection))
     {
         DPRINT1("Trying to change protection of a NoChange VAD\n");
         Status = STATUS_INVALID_PAGE_PROTECTION;
