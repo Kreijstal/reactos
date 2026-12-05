@@ -3478,6 +3478,8 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
     ULONG DataLength;
     ULONG i;
     ULONG RelativeId;
+    PWSTR Name = NULL;
+    USHORT MaxLength = 0;
     NTSTATUS Status;
 
     TRACE("SamrLookupNamesInDomain(%p %lu %p %p %p)\n",
@@ -3525,9 +3527,22 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
     RelativeIds->Count = Count;
     Use->Count = Count;
 
+    /* The names are counted strings: nothing says that a NUL follows them,
+     * and the registry wants one in a value name */
+    for (i = 0; i < Count; i++)
+        MaxLength = max(MaxLength, Names[i].Length);
+    Name = midl_user_allocate(MaxLength + sizeof(WCHAR));
+    if (Name == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
+    }
+
     for (i = 0; i < Count; i++)
     {
-        TRACE("Name: %S\n", Names[i].Buffer);
+        RtlCopyMemory(Name, Names[i].Buffer, Names[i].Length);
+        Name[Names[i].Length / sizeof(WCHAR)] = UNICODE_NULL;
+        TRACE("Name: %S\n", Name);
 
         RelativeId = 0;
 
@@ -3546,7 +3561,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           Name,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
@@ -3585,7 +3600,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           Name,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
@@ -3624,7 +3639,7 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
             {
                 DataLength = sizeof(ULONG);
                 Status = SampRegQueryValue(NamesKeyHandle,
-                                           Names[i].Buffer,
+                                           Name,
                                            NULL,
                                            &RelativeId,
                                            &DataLength);
@@ -3654,6 +3669,9 @@ SamrLookupNamesInDomain(IN SAMPR_HANDLE DomainHandle,
     }
 
 done:
+    if (Name != NULL)
+        midl_user_free(Name);
+
     if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
         Status = STATUS_SUCCESS;
 
