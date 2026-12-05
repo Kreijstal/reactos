@@ -3711,8 +3711,14 @@ InstallWizard(VOID)
     HMODULE hNetShell = NULL;
     PFNREQUESTWIZARDPAGES pfn = NULL;
     DWORD dwPageCount = 10, dwNetworkPageCount = 0;
+    INITCOMMONCONTROLSEX InitControls;
 
     LogItem(L"BEGIN_SECTION", L"InstallWizard");
+
+    /* The date and time pickers and the progress bars of the wizard pages */
+    InitControls.dwSize = sizeof(InitControls);
+    InitControls.dwICC = ICC_DATE_CLASSES | ICC_PROGRESS_CLASS;
+    InitCommonControlsEx(&InitControls);
 
     /* Allocate setup data */
     pSetupData = HeapAlloc(GetProcessHeap(),
