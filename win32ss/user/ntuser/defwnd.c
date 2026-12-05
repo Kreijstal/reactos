@@ -428,6 +428,49 @@ UserPaintCaption(PWND pWnd, INT Flags)
    return Ret;
 }
 
+/* The small icon a window gets from its big one (ICON_SMALL2) belongs to the
+ * window: it goes away with the window or when an icon is set. */
+VOID FASTCALL
+IntDestroyWindowSmallIcon2(PWND pWnd)
+{
+    HICON hIcon = UserRemoveProp(pWnd, AtomIconSm2Prop, TRUE);
+    PCURICON_OBJECT pIcon;
+
+    if (hIcon && (pIcon = UserGetCurIconObject(hIcon)))
+    {
+        IntDestroyCurIconObject(pIcon);
+        UserDereferenceObject(pIcon);
+    }
+}
+
+static VOID
+IntCreateWindowSmallIcon2(PWND pWnd, HICON hIcon)
+{
+    HICON hIconSmall2;
+
+    hIconSmall2 = co_IntCopyImage(hIcon,
+                                  IMAGE_ICON,
+                                  UserGetSystemMetrics(SM_CXSMICON),
+                                  UserGetSystemMetrics(SM_CYSMICON),
+                                  0);
+    if (!hIconSmall2)
+        return;
+
+    if (!IntIsWindow(UserHMGetHandle(pWnd)) || (pWnd->state2 & WNDS2_INDESTROY))
+    {
+        PCURICON_OBJECT pIcon = UserGetCurIconObject(hIconSmall2);
+        if (pIcon)
+        {
+            IntDestroyCurIconObject(pIcon);
+            UserDereferenceObject(pIcon);
+        }
+        return;
+    }
+
+    IntDestroyWindowSmallIcon2(pWnd);
+    UserSetProp(pWnd, AtomIconSm2Prop, hIconSmall2, TRUE);
+}
+
 // WM_SETICON
 LRESULT FASTCALL
 DefWndSetIcon(PWND pWnd, WPARAM wParam, LPARAM lParam)
@@ -444,19 +487,31 @@ DefWndSetIcon(PWND pWnd, WPARAM wParam, LPARAM lParam)
 
     hIconOld = wParam == ICON_BIG ? hIcon : hIconSmall;
 
+    /* Like Windows, a window with a big icon and no small one gets a small
+     * copy of the big one, which WM_GETICON(ICON_SMALL2) returns
+     * (user32:win test_icons). */
     switch(wParam)
     {
         case ICON_BIG:
             hIcon = (HICON)lParam;
+            IntDestroyWindowSmallIcon2(pWnd);
+            if (hIcon && !hIconSmall)
+                IntCreateWindowSmallIcon2(pWnd, hIcon);
             break;
         case ICON_SMALL:
+            if (hIconSmall && !lParam && hIcon)
+                IntCreateWindowSmallIcon2(pWnd, hIcon);
+            else if (lParam)
+                IntDestroyWindowSmallIcon2(pWnd);
             hIconSmall = (HICON)lParam;
             break;
-        case ICON_SMALL2:
-            ERR("FIXME: Set ICON_SMALL2 support!\n");
         default:
             break;
     }
+
+    /* The window can be gone after the CopyImage callback */
+    if (!IntIsWindow(UserHMGetHandle(pWnd)) || (pWnd->state2 & WNDS2_INDESTROY))
+        return 0;
 
     UserSetProp(pWnd, gpsi->atomIconProp, hIcon, TRUE);
     UserSetProp(pWnd, gpsi->atomIconSmProp, hIconSmall, TRUE);
@@ -482,8 +537,12 @@ DefWndGetIcon(PWND pWnd, WPARAM wParam, LPARAM lParam)
             hIconRet = UserGetProp(pWnd, gpsi->atomIconProp, TRUE);
             break;
         case ICON_SMALL:
+            hIconRet = UserGetProp(pWnd, gpsi->atomIconSmProp, TRUE);
+            break;
         case ICON_SMALL2:
             hIconRet = UserGetProp(pWnd, gpsi->atomIconSmProp, TRUE);
+            if (!hIconRet)
+                hIconRet = UserGetProp(pWnd, AtomIconSm2Prop, TRUE);
             break;
         DEFAULT_UNREACHABLE;
     }
