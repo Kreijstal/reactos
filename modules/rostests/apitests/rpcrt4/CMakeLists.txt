@@ -5,6 +5,7 @@ add_rpc_files(client waitlisten.idl)
 add_rpc_files(server waitlisten.idl)
 
 list(APPEND SOURCE
+    CallId.c
     RpcMgmtWaitServerListen.c
     testlist.c
     ${CMAKE_CURRENT_BINARY_DIR}/waitlisten_c.c
