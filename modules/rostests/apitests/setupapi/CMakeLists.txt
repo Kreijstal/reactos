@@ -6,6 +6,7 @@ list(APPEND SOURCE
     devclass.c
     DevQuery.c
     InfCacheRefresh.c
+    ProfileItems.c
     SetupDiCreateDeviceInfo.c
     SetupDiDeviceProperty.c
     SetupDiInstallClassExA.c
@@ -17,5 +18,6 @@ list(APPEND SOURCE
 
 add_executable(setupapi_apitest ${SOURCE})
 set_module_type(setupapi_apitest win32cui)
-add_importlibs(setupapi_apitest advapi32 setupapi user32 msvcrt kernel32)
+target_link_libraries(setupapi_apitest uuid)
+add_importlibs(setupapi_apitest advapi32 setupapi user32 ole32 shell32 shlwapi msvcrt kernel32)
 add_rostests_file(TARGET setupapi_apitest)
