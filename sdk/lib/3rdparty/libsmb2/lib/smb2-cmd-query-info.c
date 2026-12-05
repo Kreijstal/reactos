@@ -179,6 +179,9 @@ smb2_encode_query_info_reply(struct smb2_context *smb2,
 
                 created_output_buffer_length = 0;
 
+                /* a passthrough server hands over buffers that are already
+                 * in wire format */
+                if (!smb2->passthrough)
                 switch (req->info_type) {
                 case SMB2_0_INFO_FILE:
                         switch (req->file_info_class) {

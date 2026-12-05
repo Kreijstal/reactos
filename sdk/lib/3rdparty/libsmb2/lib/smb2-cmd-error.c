@@ -81,7 +81,20 @@ smb2_encode_error_reply(struct smb2_context *smb2,
         smb2_set_uint8(iov, 2, rep->error_context_count);
         smb2_set_uint32(iov, 4, rep->byte_count);
 
-        /* TODO - handle error data? */
+        if (rep->byte_count && rep->error_data) {
+                /* ErrorData replaces the 1-byte placeholder */
+                iov->len = SMB2_ERROR_REPLY_SIZE & 0xfffe;
+                buf = malloc(rep->byte_count);
+                if (buf == NULL) {
+                        smb2_set_error(smb2, "Failed to allocate error data");
+                        return -1;
+                }
+                memcpy(buf, rep->error_data, rep->byte_count);
+                if (smb2_add_iovector(smb2, &pdu->out, buf, rep->byte_count, free) == NULL) {
+                        smb2_set_error(smb2, "Failed to add iovector for error data");
+                        return -1;
+                }
+        }
         return 0;
 }
 

@@ -104,6 +104,9 @@ struct auth_data {
         int is_authenticated;
         uint64_t wintime;
         uint8_t exported_session_key[SMB2_KEY_SIZE];
+        /* server: the client's DER mechTypes, for the mechListMIC */
+        uint8_t *mech_list;
+        int mech_list_len;
 };
 
 #define NTLMSSP_NEGOTIATE_56                               0x80000000
@@ -134,6 +137,7 @@ ntlmssp_destroy_context(struct auth_data *auth)
         free(auth->target_name);
         free(auth->client_challenge);
         free(auth->target_info);
+        free(auth->mech_list);
         free(auth);
 }
 
@@ -884,9 +888,15 @@ encode_ntlm_challenge(struct smb2_context *smb2, struct auth_data *auth_data)
         u32 = htole32(u32);
         encoder(&u32, 4, auth_data);
 
-        /* server challenge */
-        for (cc = 0; cc < 8; cc++) {
-                auth_data->server_challenge[cc] = cc + 1;
+        /* server challenge: it must be unpredictable, or a captured
+         * response can be replayed */
+        if (!smb2->owning_server || !smb2->owning_server->handlers ||
+            !smb2->owning_server->handlers->ntlm_challenge ||
+            smb2->owning_server->handlers->ntlm_challenge(smb2->owning_server,
+                        smb2, auth_data->server_challenge)) {
+                for (cc = 0; cc < 8; cc++) {
+                        auth_data->server_challenge[cc] = random() & 0xff;
+                }
         }
         encoder(auth_data->server_challenge, 8, auth_data);
 
@@ -1000,6 +1010,40 @@ finished:
         return ret;
 }
 
+/* The server's mechListMIC: an NTLMSSP signature (MS-NLMP 3.4.4.2, extended
+ * session security, sequence number 0) over the client's mechTypes, with the
+ * server-to-client signing key. KEY_EXCH is never negotiated, so the
+ * checksum is not RC4-sealed. */
+static void
+ntlmssp_mech_list_mic(struct auth_data *auth_data, uint8_t mic[16])
+{
+        static const char magic[] =
+                "session key to server-to-client signing key magic constant";
+        struct MD5Context ctx;
+        uint8_t sign_key[16];
+        uint8_t hmac[16];
+        uint8_t *msg;
+
+        MD5Init(&ctx);
+        MD5Update(&ctx, auth_data->exported_session_key, 16);
+        MD5Update(&ctx, (const md5byte *)magic, sizeof(magic)); /* with NUL */
+        MD5Final(sign_key, &ctx);
+
+        msg = calloc(1, 4 + auth_data->mech_list_len);
+        if (msg == NULL) {
+                memset(mic, 0, 16);
+                return;
+        }
+        /* seq_num 0 */
+        memcpy(msg + 4, auth_data->mech_list, auth_data->mech_list_len);
+        smb2_hmac_md5(msg, 4 + auth_data->mech_list_len, sign_key, 16, hmac);
+        free(msg);
+
+        mic[0] = 1; mic[1] = 0; mic[2] = 0; mic[3] = 0;  /* version */
+        memcpy(mic + 4, hmac, 8);
+        memset(mic + 12, 0, 4);                          /* seq_num */
+}
+
 int
 ntlmssp_generate_blob(struct smb2_server *server, struct smb2_context *smb2, time_t t,
                       struct auth_data *auth_data,
@@ -1054,6 +1098,21 @@ ntlmssp_generate_blob(struct smb2_server *server, struct smb2_context *smb2, tim
                 }
                 if (smb2_is_server(smb2)) {
                         if (cmd == NEGOTIATE_MESSAGE) {
+                                const uint8_t *mech_list;
+                                int mech_list_len;
+
+                                free(auth_data->mech_list);
+                                auth_data->mech_list = NULL;
+                                auth_data->mech_list_len = 0;
+                                if (is_wrapped &&
+                                    !smb2_spnego_get_mech_list(input_buf, input_len,
+                                                &mech_list, &mech_list_len)) {
+                                        auth_data->mech_list = malloc(mech_list_len);
+                                        if (auth_data->mech_list) {
+                                                memcpy(auth_data->mech_list, mech_list, mech_list_len);
+                                                auth_data->mech_list_len = mech_list_len;
+                                        }
+                                }
                                 if (encode_ntlm_challenge(smb2, auth_data)) {
                                         smb2_set_error(smb2, "can not encode challenge");
                                         return -1;
@@ -1076,8 +1135,15 @@ ntlmssp_generate_blob(struct smb2_server *server, struct smb2_context *smb2, tim
                                                         smb2, auth_data,
                                                         ntlmssp, ntlmssp_len);
                                 if (auth_data->spnego_wrap) {
+                                        uint8_t mic[16];
+
+                                        if (auth_data->is_authenticated && auth_data->mech_list) {
+                                                ntlmssp_mech_list_mic(auth_data, mic);
+                                        }
                                         spnego_len = smb2_spnego_wrap_authenticate_result(smb2,
-                                                                auth_data->is_authenticated, (void*)&spnego_buf);
+                                                                auth_data->is_authenticated,
+                                                                auth_data->mech_list ? mic : NULL,
+                                                                (void*)&spnego_buf);
                                         if (spnego_len < 0) {
                                                 smb2_set_error(smb2, "can not wrap auth result");
                                                 return -1;
@@ -1205,6 +1271,40 @@ ntlmssp_authenticate_blob(struct smb2_server *server, struct smb2_context *smb2,
         smb2_set_user(smb2, auth_data->user);
         smb2_set_domain(smb2, auth_data->domain);
         smb2_set_workstation(smb2, auth_data->workstation);
+
+        if (server && server->handlers && server->handlers->ntlm_authenticate) {
+                uint32_t lm_len, lm_off, nt_len, nt_off;
+
+                memcpy(&u32, &input_buf[4*3], 4);
+                lm_len = le32toh(u32) >> 16;
+                memcpy(&u32, &input_buf[4*4], 4);
+                lm_off = le32toh(u32);
+                memcpy(&u32, &input_buf[4*5], 4);
+                nt_len = le32toh(u32) >> 16;
+                memcpy(&u32, &input_buf[4*6], 4);
+                nt_off = le32toh(u32);
+                if (lm_off > (uint32_t)input_len || lm_len > (uint32_t)input_len - lm_off ||
+                    nt_off > (uint32_t)input_len || nt_len > (uint32_t)input_len - nt_off) {
+                        smb2_set_error(smb2, "bad NTLMSSP response fields");
+                        return -1;
+                }
+                if (server->handlers->ntlm_authenticate(server, smb2,
+                                auth_data->user ? auth_data->user : "",
+                                auth_data->domain ? auth_data->domain : "",
+                                auth_data->workstation ? auth_data->workstation : "",
+                                auth_data->server_challenge,
+                                input_buf + lm_off, lm_len,
+                                input_buf + nt_off, nt_len,
+                                key_exch)) {
+                        smb2_set_error(smb2, "NTLMSSP logon of %s failed",
+                                auth_data->user ? auth_data->user : "");
+                        return -1;
+                }
+                /* We do not offer NTLMSSP_NEGOTIATE_KEY_EXCH, so the
+                 * exported session key is the session base key. */
+                memcpy(auth_data->exported_session_key, key_exch, 16);
+                return 0;
+        }
 
         /* call server handler to get pw for this user */
         if (server && server->handlers) {
