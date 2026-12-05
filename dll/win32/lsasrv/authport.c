@@ -143,7 +143,9 @@ LsapCheckLogonProcess(PLSA_API_MSG RequestMsg,
             break;
 
         case YES:
-            Context->TrustedCaller = TRUE;
+            /* A claim, not a proof: like LsaRegisterLogonProcess on
+             * Windows, being trusted takes SeTcbPrivilege */
+            Context->TrustedCaller = LsapIsTrustedClient(ProcessHandle);
             break;
 
         case CHECK:
