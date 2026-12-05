@@ -17,7 +17,7 @@
 @ stdcall -version=0x600+ ConvertInterfaceAliasToLuid(wstr ptr)
 @ stdcall -version=0x600+ ConvertInterfaceGuidToLuid(ptr ptr)
 @ stdcall -version=0x600+ ConvertInterfaceIndexToLuid(long ptr)
-@ stdcall -stub -version=0x600+ ConvertInterfaceLuidToAlias(ptr ptr long)
+@ stdcall -version=0x600+ ConvertInterfaceLuidToAlias(ptr ptr long)
 @ stdcall -version=0x600+ ConvertInterfaceLuidToGuid(ptr ptr)
 @ stdcall -version=0x600+ ConvertInterfaceLuidToIndex(ptr ptr)
 @ stdcall -version=0x600+ ConvertInterfaceLuidToNameA(ptr ptr long)
@@ -59,12 +59,12 @@
 @ stub GetIcmpStatsFromStack
 @ stub GetIcmpStatsFromStackEx
 @ stdcall GetIfEntry(ptr)
-@ stdcall -stub -version=0x600+ GetIfEntry2(ptr)
-@ stdcall -stub -version=0xA00+ GetIfEntry2Ex(long ptr)
+@ stdcall -version=0x600+ GetIfEntry2(ptr)
+@ stdcall -version=0xA00+ GetIfEntry2Ex(long ptr)
 @ stub GetIfEntryFromStack
 @ stdcall GetIfTable(ptr ptr long)
-@ stdcall -stub -version=0x600+ GetIfTable2(ptr)
-@ stdcall -stub -version=0x600+ GetIfTable2Ex(long ptr)
+@ stdcall -version=0x600+ GetIfTable2(ptr)
+@ stdcall -version=0x600+ GetIfTable2Ex(long ptr)
 @ stub GetIfTableFromStack
 @ stub GetIgmpList
 @ stdcall GetInterfaceInfo(ptr ptr)
@@ -117,8 +117,8 @@
 @ stdcall IcmpSendEcho2(ptr ptr ptr ptr long ptr long ptr ptr long long)
 @ stdcall IcmpSendEcho2Ex(ptr ptr ptr ptr long long ptr long ptr ptr long long)
 @ stdcall IcmpSendEcho(ptr long ptr long ptr ptr long long)
-@ stdcall -stub -version=0x600+ if_indextoname(long ptr)
-@ stdcall -stub -version=0x600+ if_nametoindex(str)
+@ stdcall -version=0x600+ if_indextoname(long ptr)
+@ stdcall -version=0x600+ if_nametoindex(str)
 @ stdcall -version=0x600+ InitializeIpInterfaceEntry(ptr)
 @ stub InternalCreateIpForwardEntry
 @ stub InternalCreateIpNetEntry
