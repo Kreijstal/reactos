@@ -953,8 +953,60 @@ static void test_flush_scattered_writes(void)
     DeleteFileA(Path);
 }
 
+/* The sandbox puts its targets in their job with PROC_THREAD_ATTRIBUTE_JOB_LIST:
+ * the process is in the job before any of its code runs */
+static void test_job_list_attribute(void)
+{
+    STARTUPINFOEXW Si = { { sizeof(Si) } };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+    HANDLE Job;
+    SIZE_T Size = 0;
+    BOOL InJob;
+
+    Job = CreateJobObjectW(NULL, NULL);
+    ok(Job != NULL, "CreateJobObject failed: %lu\n", GetLastError());
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    Si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    ok(InitializeProcThreadAttributeList(Si.lpAttributeList, 1, 0, &Size), "Initialize failed: %lu\n", GetLastError());
+    ok(UpdateProcThreadAttribute(Si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &Job, sizeof(Job), NULL, NULL),
+       "Update failed: %lu\n", GetLastError());
+    if (CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                       NULL, NULL, &Si.StartupInfo, &Pi))
+    {
+        InJob = FALSE;
+        ok(IsProcessInJob(Pi.hProcess, Job, &InJob), "IsProcessInJob failed: %lu\n", GetLastError());
+        ok(InJob, "The process is not in the job\n");
+        TerminateProcess(Pi.hProcess, 0);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+    else
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+    }
+
+    /* Without the attribute the process is in no job */
+    if (CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &Si.StartupInfo, &Pi))
+    {
+        InJob = TRUE;
+        ok(IsProcessInJob(Pi.hProcess, Job, &InJob), "IsProcessInJob failed: %lu\n", GetLastError());
+        ok(!InJob, "The process is in the job\n");
+        TerminateProcess(Pi.hProcess, 0);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+    DeleteProcThreadAttributeList(Si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, Si.lpAttributeList);
+    CloseHandle(Job);
+}
+
 START_TEST(chromeapi)
 {
+    test_job_list_attribute();
     test_flush_scattered_writes();
     test_time_get_time();
     test_dib_on_section();
