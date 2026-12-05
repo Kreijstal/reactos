@@ -2338,6 +2338,12 @@ C_ASSERT(PROCESS_PRIORITY_CLASS_REALTIME == (PROCESS_PRIORITY_CLASS_HIGH + 1));
 /*
  * @implemented
  */
+static
+PVOID
+BasepFindProcThreadAttribute(IN LPPROC_THREAD_ATTRIBUTE_LIST AttributeList,
+                             IN DWORD_PTR Attribute,
+                             OUT PSIZE_T Size);
+
 BOOL
 WINAPI
 CreateProcessInternalW(IN HANDLE hUserToken,
@@ -4552,6 +4558,30 @@ StartScan:
         }
     }
 
+    /* The jobs of PROC_THREAD_ATTRIBUTE_JOB_LIST: the process is in them
+     * before any of its code runs */
+    if ((dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT) &&
+        ((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList)
+    {
+        SIZE_T JobListSize = 0, i;
+        PHANDLE JobList = BasepFindProcThreadAttribute(((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList,
+                                                       PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                                       &JobListSize);
+
+        for (i = 0; JobList && i < JobListSize / sizeof(HANDLE); i++)
+        {
+            Status = NtAssignProcessToJobObject(JobList[i], ProcessHandle);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("Failed to assign process to job %p: %lx\n", JobList[i], Status);
+                NtTerminateProcess(ProcessHandle, Status);
+                BaseSetLastNTError(Status);
+                Result = FALSE;
+                goto Quickie;
+            }
+        }
+    }
+
     /* Finally, resume the thread to actually get the process started */
     if (!(dwCreationFlags & CREATE_SUSPENDED))
     {
@@ -4840,6 +4870,28 @@ struct _PROC_THREAD_ATTRIBUTE_LIST
     DWORD_PTR Unknown;
     struct _proc_thread_attr Attributes[1];
 };
+
+/* The value of Attribute in AttributeList, or NULL if it is not there */
+static
+PVOID
+BasepFindProcThreadAttribute(IN LPPROC_THREAD_ATTRIBUTE_LIST AttributeList,
+                             IN DWORD_PTR Attribute,
+                             OUT PSIZE_T Size)
+{
+    struct _PROC_THREAD_ATTRIBUTE_LIST *List = (struct _PROC_THREAD_ATTRIBUTE_LIST *)AttributeList;
+    DWORD i;
+
+    for (i = 0; i < List->Count; i++)
+    {
+        if (List->Attributes[i].Attribute == Attribute)
+        {
+            *Size = List->Attributes[i].Size;
+            return List->Attributes[i].Value;
+        }
+    }
+    *Size = 0;
+    return NULL;
+}
 
 /*
  * @implemented
