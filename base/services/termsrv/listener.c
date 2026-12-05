@@ -25,6 +25,7 @@
 #define TERMSRV_LISTEN_PORT 3389
 #define TERMSRV_LISTEN_BACKLOG 4
 #define TERMSRV_SELECT_TIMEOUT_MS 2000
+#define TERMSRV_HANDSHAKE_TIMEOUT_MS 30000
 #define TERMSRV_MCS_SCAFFOLD_USER_CHANNEL_ID 1001
 #define TERMSRV_MCS_WIRE_USER_CHANNEL_ID 2002
 #define TERMSRV_RDP_SCAFFOLD_SHARE_ID 0x000103e9
@@ -43,6 +44,13 @@
 #define TERMSRV_RDP_DATA_TYPE_UPDATE 0x02
 #define TERMSRV_RDP_DATA_TYPE_FONT_LIST 0x27
 #define TERMSRV_RDP_DATA_TYPE_FONT_MAP 0x28
+#define TERMSRV_RDP_DATA_TYPE_SHUTDOWN_REQUEST 0x24
+#define TERMSRV_RDP_DATA_TYPE_SHUTDOWN_DENIED 0x25
+#define TERMSRV_RDP_DATA_TYPE_SAVE_SESSION_INFO 0x26
+#define TERMSRV_RDP_DATA_TYPE_SET_ERROR_INFO 0x2f
+#define TERMSRV_ERRINFO_DISCONNECTED_BY_OTHERCONNECTION 0x00000005
+#define TERMSRV_INFOTYPE_LOGON_PLAINNOTIFY 0x00000002
+#define TERMSRV_PLAIN_NOTIFY_PAD_LENGTH 576
 #define TERMSRV_RDP_CONTROL_ACTION_REQUEST_CONTROL 1
 #define TERMSRV_RDP_CONTROL_ACTION_GRANTED_CONTROL 2
 #define TERMSRV_RDP_CONTROL_ACTION_COOPERATE 4
@@ -53,10 +61,13 @@
     (TERMSRV_TEST_BITMAP_WIDTH * TERMSRV_TEST_BITMAP_HEIGHT * 2)
 #define TERMSRV_CAPTURE_BITMAP_BPP 32
 #define TERMSRV_CAPTURE_BITMAP_BYTES_PER_PIXEL 4
+/* A tile is one Bitmap Update PDU. MCS userData lengths are 2-byte PER
+ * length determinants (at most 0x3fff), so a 32 bpp tile stays below 16 KB. */
+#define TERMSRV_UPDATE_TILE_WIDTH 64
+#define TERMSRV_UPDATE_TILE_HEIGHT 32
+#define TERMSRV_FRAME_INTERVAL_MS 100
+#define TERMSRV_CLIPBOARD_POLL_INTERVAL_MS 1000
 #define TERMSRV_NTUSER_RDP_FRAME_FORMAT_BGRA32 1
-#define TERMSRV_POINTER_MARKER_SIZE 16
-#define TERMSRV_POINTER_MARKER_BYTES \
-    (TERMSRV_POINTER_MARKER_SIZE * TERMSRV_POINTER_MARKER_SIZE * 2)
 #define TERMSRV_SCAFFOLD_STATIC_CHANNEL_LIST_HEADER_LENGTH 1
 #define TERMSRV_SCAFFOLD_STATIC_CHANNEL_DEF_LENGTH \
     (TERMSRV_RDPBCGR_STATIC_CHANNEL_NAME_LENGTH + 4)
@@ -80,6 +91,10 @@ TermSrvLogFailure(
  * basic security header that RDP standard security requires on server output. */
 static TERMSRV_RDP_CRYPT *g_TermSrvActiveCrypt = NULL;
 
+/* The listening socket, so that an active connection notices a new client
+ * waiting to be accepted (see TermSrvRunActiveLoop). */
+static SOCKET g_TermSrvListenSocket = INVALID_SOCKET;
+
 /* TRUE once the client random has been exchanged and server output must carry
  * a basic security header (empty, since ENCRYPTION_LEVEL_LOW leaves the
  * server-to-client direction unencrypted). */
@@ -95,6 +110,20 @@ typedef enum _TERMSRV_PACKET_PLACEHOLDER
     TermSrvPacketTpkt,
     TermSrvPacketFastPath
 } TERMSRV_PACKET_PLACEHOLDER;
+
+typedef struct _TERMSRV_NTUSER_RDP_FRAME
+{
+    ULONG Size;
+    ULONG SessionId;
+    ULONG Width;
+    ULONG Height;
+    ULONG BitsPerPixel;
+    ULONG Pitch;
+    ULONG Format;
+    ULONG FrameId;
+    ULONG RequiredBufferSize;
+    ULONG Flags;
+} TERMSRV_NTUSER_RDP_FRAME;
 
 typedef struct _TERMSRV_CLIENT_CONTEXT
 {
@@ -129,6 +158,18 @@ typedef struct _TERMSRV_CLIENT_CONTEXT
     BOOL RdpCaptureLoadAttempted;
     BOOL RdpCaptureAvailable;
     BOOL RdpSyntheticFallbackLogged;
+    USHORT DesktopWidth;
+    USHORT DesktopHeight;
+    BOOL OutputSuppressed;
+    DWORD LastFrameTick;
+    DWORD LastClipboardTick;
+    UCHAR *PreviousFrame;
+    TERMSRV_NTUSER_RDP_FRAME PreviousFrameInfo;
+    BOOL FastPathOutput;
+    BOOL ChannelReassemblyActive;
+    ULONG ChannelReassemblyTotal;
+    ULONG ChannelReassemblyLength;
+    UCHAR ChannelReassembly[TERMSRV_ACTIVE_BUFFER_LENGTH];
     HANDLE (WINAPI *NtUserRdpOpenSession)(_In_ ULONG SessionId,
                                           _In_opt_ PVOID WinStationName,
                                           _In_opt_ PVOID DesktopName);
@@ -146,20 +187,6 @@ typedef struct _TERMSRV_UNICODE_STRING
     USHORT MaximumLength;
     PWSTR Buffer;
 } TERMSRV_UNICODE_STRING;
-
-typedef struct _TERMSRV_NTUSER_RDP_FRAME
-{
-    ULONG Size;
-    ULONG SessionId;
-    ULONG Width;
-    ULONG Height;
-    ULONG BitsPerPixel;
-    ULONG Pitch;
-    ULONG Format;
-    ULONG FrameId;
-    ULONG RequiredBufferSize;
-    ULONG Flags;
-} TERMSRV_NTUSER_RDP_FRAME;
 
 static BOOL
 TermSrvListenerEnabled(VOID)
@@ -292,7 +319,12 @@ TermSrvTryGetActivePacketLength(
         return TRUE;
     }
 
-    return TRUE;
+    /* A header that is still incomplete: wait for more bytes. */
+    if (Buffer[0] == 3 || (Buffer[0] & 0x03) == 0)
+        return TRUE;
+
+    TermSrvLogFailure("active packet is neither TPKT nor fast-path");
+    return FALSE;
 }
 
 static BOOL
@@ -572,21 +604,33 @@ TermSrvReceiveWithTimeout(
     TIMEVAL Timeout;
     INT Received;
     INT SelectResult;
+    ULONG Waited;
 
     Received = recv(Client, (char *)Buffer, BufferLength, 0);
     if (Received != SOCKET_ERROR || WSAGetLastError() != WSAEWOULDBLOCK)
         return Received;
 
-    FD_ZERO(&ReadSet);
-    FD_SET(Client, &ReadSet);
-    Timeout.tv_sec = 0;
-    Timeout.tv_usec = TERMSRV_SELECT_TIMEOUT_MS * 1000;
+    /* A connection sequence step can take seconds over a slow link or while
+     * the client waits for its user, so allow TERMSRV_HANDSHAKE_TIMEOUT_MS in
+     * select slices that keep the service stoppable. */
+    for (Waited = 0; Waited < TERMSRV_HANDSHAKE_TIMEOUT_MS; Waited += TERMSRV_SELECT_TIMEOUT_MS)
+    {
+        if (TermSrvStopRequested(StopEvent))
+            return 0;
 
-    SelectResult = select(0, &ReadSet, NULL, NULL, &Timeout);
-    if (SelectResult <= 0 || !FD_ISSET(Client, &ReadSet) || TermSrvStopRequested(StopEvent))
-        return 0;
+        FD_ZERO(&ReadSet);
+        FD_SET(Client, &ReadSet);
+        Timeout.tv_sec = TERMSRV_SELECT_TIMEOUT_MS / 1000;
+        Timeout.tv_usec = (TERMSRV_SELECT_TIMEOUT_MS % 1000) * 1000;
 
-    return recv(Client, (char *)Buffer, BufferLength, 0);
+        SelectResult = select(0, &ReadSet, NULL, NULL, &Timeout);
+        if (SelectResult == SOCKET_ERROR)
+            return SOCKET_ERROR;
+        if (SelectResult > 0 && FD_ISSET(Client, &ReadSet))
+            return recv(Client, (char *)Buffer, BufferLength, 0);
+    }
+
+    return 0;
 }
 
 static INT
@@ -653,6 +697,20 @@ TermSrvSendPacket(
     }
 
     return TRUE;
+}
+
+/* Dispatch the messages sent to this thread's windows (the cliprdr
+ * clipboard owner window). */
+static VOID
+TermSrvPumpMessages(VOID)
+{
+    MSG Msg;
+
+    while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+    {
+        TranslateMessage(&Msg);
+        DispatchMessageW(&Msg);
+    }
 }
 
 static BOOL
@@ -915,6 +973,7 @@ TermSrvPerLengthSize(SIZE_T Length)
 static SIZE_T
 TermSrvWritePerLength(UCHAR *Buffer, SIZE_T Length)
 {
+    ASSERT(Length <= 0x3fff);
     if (Length < 0x80)
     {
         Buffer[0] = (UCHAR)Length;
@@ -1062,7 +1121,9 @@ TermSrvWriteMcsPayloadLength(
     _In_ SIZE_T PayloadLength,
     _Out_ SIZE_T *LengthBytes)
 {
-    if (Buffer == NULL || LengthBytes == NULL || PayloadLength > 0x7fff)
+    /* A 2-byte PER length determinant holds at most 0x3fff; longer values
+     * need PER fragmentation, which no RDP PDU uses. */
+    if (Buffer == NULL || LengthBytes == NULL || PayloadLength > 0x3fff)
         return FALSE;
 
     if (PayloadLength > 0x7f)
@@ -1099,14 +1160,14 @@ TermSrvWriteServerChannelPayload(
         return FALSE;
 
     *BytesWritten = 0;
-    if (Buffer == NULL || Payload == NULL || PayloadLength > 0x7fff)
+    if (Buffer == NULL || Payload == NULL || PayloadLength > 0x3fff)
         return FALSE;
 
     /* Virtual-channel PDUs never carry their own security header, so prepend the
      * empty basic security header once RDP standard security is negotiated. */
     AddSecurityHeader = TermSrvServerSecurityHeaderActive();
     EffectiveLength = PayloadLength + (AddSecurityHeader ? 4 : 0);
-    if (EffectiveLength > 0x7fff)
+    if (EffectiveLength > 0x3fff)
         return FALSE;
 
     PacketLength = 7 + ((EffectiveLength > 0x7f) ? 8 : 7) + EffectiveLength;
@@ -1179,6 +1240,11 @@ TermSrvTryUnwrapChannelPayload(
     return TRUE;
 }
 
+#define TERMSRV_CHANNEL_CHUNK_LENGTH 1600
+
+/* Send one cliprdr PDU as virtual channel chunks of at most
+ * TERMSRV_CHANNEL_CHUNK_LENGTH bytes, the chunk size the Demand Active PDU
+ * announces (MS-RDPBCGR 3.1.5.2.1). */
 static BOOL
 TermSrvSendCliprdrPdu(
     _In_ SOCKET Client,
@@ -1186,9 +1252,10 @@ TermSrvSendCliprdrPdu(
     _In_reads_bytes_(PduLength) const UCHAR *Pdu,
     _In_ SIZE_T PduLength)
 {
-    UCHAR WrappedReply[12288];
-    UCHAR VirtualPayload[12280];
+    UCHAR WrappedReply[TERMSRV_CHANNEL_CHUNK_LENGTH + 64];
+    UCHAR VirtualPayload[TERMSRV_CHANNEL_PDU_HEADER_LENGTH + TERMSRV_CHANNEL_CHUNK_LENGTH];
     SIZE_T WrappedBytesWritten;
+    SIZE_T Offset;
 
     if (Channel == NULL ||
         Channel->ChannelId == TERMSRV_CLIPRDR_INVALID_CHANNEL_ID ||
@@ -1197,33 +1264,45 @@ TermSrvSendCliprdrPdu(
         return FALSE;
     }
 
-    if (PduLength > sizeof(VirtualPayload) - TERMSRV_CHANNEL_PDU_HEADER_LENGTH)
-        return FALSE;
-
-    VirtualPayload[0] = (UCHAR)PduLength;
-    VirtualPayload[1] = (UCHAR)(PduLength >> 8);
-    VirtualPayload[2] = (UCHAR)(PduLength >> 16);
-    VirtualPayload[3] = (UCHAR)(PduLength >> 24);
-    VirtualPayload[4] = (UCHAR)(TERMSRV_CHANNEL_FLAG_FIRST |
-                                TERMSRV_CHANNEL_FLAG_LAST |
-                                TERMSRV_CHANNEL_FLAG_SHOW_PROTOCOL);
-    VirtualPayload[5] = 0;
-    VirtualPayload[6] = 0;
-    VirtualPayload[7] = 0;
-    CopyMemory(&VirtualPayload[TERMSRV_CHANNEL_PDU_HEADER_LENGTH], Pdu, PduLength);
-
-    if (!TermSrvWriteServerChannelPayload(WrappedReply,
-                                          sizeof(WrappedReply),
-                                          Channel->ChannelId,
-                                          VirtualPayload,
-                                          TERMSRV_CHANNEL_PDU_HEADER_LENGTH + PduLength,
-                                          &WrappedBytesWritten))
+    Offset = 0;
+    do
     {
-        TermSrvLogFailure("cliprdr MCS Send Data Indication write failed");
-        return FALSE;
-    }
+        SIZE_T ChunkLength = min(PduLength - Offset, (SIZE_T)TERMSRV_CHANNEL_CHUNK_LENGTH);
+        ULONG Flags = TERMSRV_CHANNEL_FLAG_SHOW_PROTOCOL;
 
-    return TermSrvSendPacket(Client, WrappedReply, WrappedBytesWritten);
+        if (Offset == 0)
+            Flags |= TERMSRV_CHANNEL_FLAG_FIRST;
+        if (Offset + ChunkLength == PduLength)
+            Flags |= TERMSRV_CHANNEL_FLAG_LAST;
+
+        VirtualPayload[0] = (UCHAR)PduLength;
+        VirtualPayload[1] = (UCHAR)(PduLength >> 8);
+        VirtualPayload[2] = (UCHAR)(PduLength >> 16);
+        VirtualPayload[3] = (UCHAR)(PduLength >> 24);
+        VirtualPayload[4] = (UCHAR)Flags;
+        VirtualPayload[5] = (UCHAR)(Flags >> 8);
+        VirtualPayload[6] = (UCHAR)(Flags >> 16);
+        VirtualPayload[7] = (UCHAR)(Flags >> 24);
+        CopyMemory(&VirtualPayload[TERMSRV_CHANNEL_PDU_HEADER_LENGTH], &Pdu[Offset], ChunkLength);
+
+        if (!TermSrvWriteServerChannelPayload(WrappedReply,
+                                              sizeof(WrappedReply),
+                                              Channel->ChannelId,
+                                              VirtualPayload,
+                                              TERMSRV_CHANNEL_PDU_HEADER_LENGTH + ChunkLength,
+                                              &WrappedBytesWritten))
+        {
+            TermSrvLogFailure("cliprdr MCS Send Data Indication write failed");
+            return FALSE;
+        }
+
+        if (!TermSrvSendPacket(Client, WrappedReply, WrappedBytesWritten))
+            return FALSE;
+
+        Offset += ChunkLength;
+    } while (Offset < PduLength);
+
+    return TRUE;
 }
 
 static ULONGLONG
@@ -2109,6 +2188,29 @@ TermSrvWriteAvailableClipboardFormats(
                                          BytesWritten) == TermSrvCliprdrSuccess;
 }
 
+/* Record the current console clipboard as the last one advertised. */
+static VOID
+TermSrvRememberServerClipboard(
+    _Inout_ TERMSRV_CLIENT_CONTEXT *Context)
+{
+    UCHAR Pdu[2048];
+    SIZE_T BytesWritten;
+    ULONG Hash = 0;
+    SIZE_T DataLength = 0;
+
+    if (TermSrvWriteAvailableClipboardFormats(Context,
+                                              Pdu,
+                                              sizeof(Pdu),
+                                              &BytesWritten,
+                                              &Hash,
+                                              &DataLength) &&
+        BytesWritten != 0)
+    {
+        Context->CliprdrLastServerHash = Hash;
+        Context->CliprdrLastServerLength = DataLength;
+    }
+}
+
 static BOOL
 TermSrvMaybeAdvertiseServerClipboard(
     _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
@@ -2499,7 +2601,12 @@ TermSrvRouteOptionalCliprdrPacket(
         if (IsDataResponse &&
             Context->CliprdrPendingFormatIndex >= Context->CliprdrPendingFormatCount)
         {
-            Context->CliprdrSuppressNextServerAdvertise = TRUE;
+            /* The console clipboard now holds the client's data: remember it
+             * as already known so it is not advertised back to the client.
+             * A one-shot "skip the next change" flag would stay armed when a
+             * poll had already seen part of the import, and then swallow the
+             * next real copy on the server. */
+            TermSrvRememberServerClipboard(Context);
         }
 
         return TRUE;
@@ -2549,7 +2656,7 @@ TermSrvWriteServerGlobalPayloadEx(
         return FALSE;
 
     *BytesWritten = 0;
-    if (Buffer == NULL || Payload == NULL || PayloadLength > 0x7fff)
+    if (Buffer == NULL || Payload == NULL || PayloadLength > 0x3fff)
         return FALSE;
 
     /* Under RDP standard security every server-to-client PDU carries a basic
@@ -2558,7 +2665,7 @@ TermSrvWriteServerGlobalPayloadEx(
      * own SEC_LICENSE_PKT header, so it is passed through unchanged. */
     AddSecurityHeader = (!PayloadHasSecurityHeader && TermSrvServerSecurityHeaderActive());
     EffectiveLength = PayloadLength + (AddSecurityHeader ? 4 : 0);
-    if (EffectiveLength > 0x7fff)
+    if (EffectiveLength > 0x3fff)
         return FALSE;
 
     BodyLength = ((EffectiveLength > 0x7f) ? 8 : 7) + EffectiveLength;
@@ -2639,52 +2746,6 @@ TermSrvWriteLicenseValidClientPacket(
                                              BytesWritten);
 }
 
-static BOOL
-TermSrvWriteDemandActivePacket(
-    _Out_writes_bytes_to_(BufferLength, *BytesWritten) UCHAR *Buffer,
-    _In_ SIZE_T BufferLength,
-    _Out_ SIZE_T *BytesWritten)
-{
-    static const UCHAR Payload[] =
-    {
-        /* Share Control Header: totalLength, Demand Active, user channel. */
-        0x4e, 0x00, 0x11, 0x00, 0xe9, 0x03,
-        /* Demand Active PDU Data. */
-        0xe9, 0x03, 0x01, 0x00,
-        0x04, 0x00,
-        0x38, 0x00,
-        'R', 'D', 'P', 0x00,
-        0x02, 0x00, 0x00, 0x00,
-        /* General Capability Set. */
-        0x01, 0x00, 0x18, 0x00,
-        0x01, 0x00, 0x03, 0x00,
-        0x00, 0x02, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00,
-        0x01, 0x04, 0x00, 0x00,
-        0x00, 0x00, 0x01, 0x01,
-        /* Bitmap Capability Set. */
-        0x02, 0x00, 0x1c, 0x00,
-        0x20, 0x00,
-        0x01, 0x00,
-        0x01, 0x00,
-        0x01, 0x00,
-        0x00, 0x04,
-        0x00, 0x03,
-        0x00, 0x00,
-        0x01, 0x00, 0x01, 0x00,
-        0x00, 0x00, 0x01, 0x00,
-        0x00, 0x00,
-        /* sessionId */
-        0x00, 0x00, 0x00, 0x00
-    };
-
-    return TermSrvWriteServerGlobalPayload(Buffer,
-                                           BufferLength,
-                                           Payload,
-                                           sizeof(Payload),
-                                           BytesWritten);
-}
-
 static VOID
 TermSrvWriteLe16(
     _Out_writes_bytes_(2) UCHAR *Buffer,
@@ -2703,6 +2764,132 @@ TermSrvWriteLe32(
     Buffer[1] = (UCHAR)(Value >> 8);
     Buffer[2] = (UCHAR)(Value >> 16);
     Buffer[3] = (UCHAR)(Value >> 24);
+}
+
+static SIZE_T
+TermSrvBeginCapabilitySet(
+    _Out_writes_bytes_(Length) UCHAR *Buffer,
+    _In_ USHORT Type,
+    _In_ USHORT Length)
+{
+    ZeroMemory(Buffer, Length);
+    TermSrvWriteLe16(&Buffer[0], Type);
+    TermSrvWriteLe16(&Buffer[2], Length);
+    return Length;
+}
+
+/* Server Demand Active PDU (MS-RDPBCGR 2.2.1.13.1). The capability sets are
+ * the ones Windows servers send that describe what this server does: it
+ * draws with uncompressed bitmap updates only (no orders, no caches), takes
+ * scancode input on the slow and fast paths, and announces the size of the
+ * desktop it mirrors. */
+static BOOL
+TermSrvWriteDemandActivePacket(
+    _Out_writes_bytes_to_(BufferLength, *BytesWritten) UCHAR *Buffer,
+    _In_ SIZE_T BufferLength,
+    _In_ USHORT DesktopWidth,
+    _In_ USHORT DesktopHeight,
+    _Out_ SIZE_T *BytesWritten)
+{
+    UCHAR Payload[512];
+    UCHAR *Caps;
+    SIZE_T Pos;
+    USHORT CapsCount;
+
+    *BytesWritten = 0;
+
+    /* Share control header (6) + shareId (4) + lengthSourceDescriptor (2) +
+     * lengthCombinedCapabilities (2) + "RDP\0" (4) + numberCapabilities (2)
+     * + pad (2) = 22, then the capability sets. */
+    Caps = &Payload[22];
+    Pos = 0;
+    CapsCount = 0;
+
+    /* General: Windows NT, protocol 0x200, long credentials, no bitmap
+     * compression header; refresh rect and suppress output are handled. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x0001, 24);
+    TermSrvWriteLe16(&Caps[Pos - 20], 0x0001);          /* OSMAJORTYPE_WINDOWS */
+    TermSrvWriteLe16(&Caps[Pos - 18], 0x0003);          /* OSMINORTYPE_WINDOWS_NT */
+    TermSrvWriteLe16(&Caps[Pos - 16], 0x0200);          /* TS_CAPS_PROTOCOLVERSION */
+    /* FASTPATH_OUTPUT_SUPPORTED | LONG_CREDENTIALS_SUPPORTED |
+     * NO_BITMAP_COMPRESSION_HDR */
+    TermSrvWriteLe16(&Caps[Pos - 10], 0x0001 | 0x0004 | 0x0400);
+    Caps[Pos - 2] = 1;                                  /* refreshRectSupport */
+    Caps[Pos - 1] = 1;                                  /* suppressOutputSupport */
+    CapsCount++;
+
+    /* Bitmap: 32 bpp, the mirrored desktop's size, resize allowed. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x0002, 28);
+    TermSrvWriteLe16(&Caps[Pos - 24], TERMSRV_CAPTURE_BITMAP_BPP);
+    TermSrvWriteLe16(&Caps[Pos - 22], 1);               /* receive1BitPerPixel */
+    TermSrvWriteLe16(&Caps[Pos - 20], 1);               /* receive4BitsPerPixel */
+    TermSrvWriteLe16(&Caps[Pos - 18], 1);               /* receive8BitsPerPixel */
+    TermSrvWriteLe16(&Caps[Pos - 16], DesktopWidth);
+    TermSrvWriteLe16(&Caps[Pos - 14], DesktopHeight);
+    TermSrvWriteLe16(&Caps[Pos - 10], 1);               /* desktopResizeFlag */
+    TermSrvWriteLe16(&Caps[Pos - 8], 1);                /* bitmapCompressionFlag */
+    TermSrvWriteLe16(&Caps[Pos - 4], 1);                /* multipleRectangleSupport */
+    CapsCount++;
+
+    /* Order: no drawing orders are sent. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x0003, 88);
+    TermSrvWriteLe16(&Caps[Pos - 64], 1);               /* desktopSaveXGranularity */
+    TermSrvWriteLe16(&Caps[Pos - 62], 20);              /* desktopSaveYGranularity */
+    TermSrvWriteLe16(&Caps[Pos - 58], 1);               /* maximumOrderLevel */
+    TermSrvWriteLe16(&Caps[Pos - 54], 0x0002 | 0x0008); /* NEGOTIATEORDERSUPPORT | ZEROBOUNDSDELTASSUPPORT */
+    TermSrvWriteLe32(&Caps[Pos - 12], 230400);          /* desktopSaveSize */
+    CapsCount++;
+
+    /* Pointer: the client draws its own pointer. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x0008, 10);
+    TermSrvWriteLe16(&Caps[Pos - 6], 1);                /* colorPointerFlag */
+    TermSrvWriteLe16(&Caps[Pos - 4], 25);               /* colorPointerCacheSize */
+    TermSrvWriteLe16(&Caps[Pos - 2], 25);               /* pointerCacheSize */
+    CapsCount++;
+
+    /* Input: scancodes on the slow path and on both fast-path variants. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x000D, 88);
+    TermSrvWriteLe16(&Caps[Pos - 84], 0x0001 | 0x0008 | 0x0020);
+    CapsCount++;
+
+    /* Virtual channel: no channel compression, the default chunk size. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x0014, 12);
+    TermSrvWriteLe32(&Caps[Pos - 4], 1600);
+    CapsCount++;
+
+    /* Share: the server's node id is its MCS channel. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x0009, 8);
+    TermSrvWriteLe16(&Caps[Pos - 4], 0x03EA);
+    CapsCount++;
+
+    /* Font: FONTSUPPORT_FONTLIST. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x000E, 8);
+    TermSrvWriteLe16(&Caps[Pos - 4], 0x0001);
+    CapsCount++;
+
+    /* Color cache. */
+    Pos += TermSrvBeginCapabilitySet(&Caps[Pos], 0x000A, 8);
+    TermSrvWriteLe16(&Caps[Pos - 4], 6);
+    CapsCount++;
+
+    TermSrvWriteLe16(&Payload[0], (USHORT)(22 + Pos + 4));
+    TermSrvWriteLe16(&Payload[2], 0x0011);              /* PDUTYPE_DEMANDACTIVEPDU | TS_PROTOCOL_VERSION */
+    TermSrvWriteLe16(&Payload[4], TERMSRV_MCS_SCAFFOLD_USER_CHANNEL_ID);
+    TermSrvWriteLe32(&Payload[6], TERMSRV_RDP_SCAFFOLD_SHARE_ID);
+    TermSrvWriteLe16(&Payload[10], 4);                  /* lengthSourceDescriptor */
+    TermSrvWriteLe16(&Payload[12], (USHORT)(4 + Pos));  /* lengthCombinedCapabilities */
+    CopyMemory(&Payload[14], "RDP", 4);
+    TermSrvWriteLe16(&Payload[18], CapsCount);
+    TermSrvWriteLe16(&Payload[20], 0);
+
+    /* sessionId */
+    TermSrvWriteLe32(&Caps[Pos], 0);
+
+    return TermSrvWriteServerGlobalPayload(Buffer,
+                                           BufferLength,
+                                           Payload,
+                                           22 + Pos + 4,
+                                           BytesWritten);
 }
 
 static BOOL
@@ -2726,7 +2913,7 @@ TermSrvWriteShareDataPacket(
         return FALSE;
 
     PayloadLength = 18 + BodyLength;
-    if (PayloadLength > 0x7fff)
+    if (PayloadLength > 0x3fff)
         return FALSE;
 
     Payload = HeapAlloc(GetProcessHeap(), 0, PayloadLength);
@@ -2755,6 +2942,50 @@ TermSrvWriteShareDataPacket(
     return Ret;
 }
 
+#define TERMSRV_FASTPATH_UPDATETYPE_BITMAP 0x1
+
+/* Fast-path output (MS-RDPBCGR 2.2.9.1.2): one TS_FP_UPDATE in a server
+ * fast-path update PDU. Server-to-client traffic is not encrypted at
+ * ENCRYPTION_LEVEL_LOW, so the header carries no flags and no signature. */
+static BOOL
+TermSrvWriteFastPathUpdate(
+    _Out_writes_bytes_to_(BufferLength, *BytesWritten) UCHAR *Buffer,
+    _In_ SIZE_T BufferLength,
+    _In_ UCHAR UpdateCode,
+    _In_reads_bytes_(DataLength) const UCHAR *Data,
+    _In_ SIZE_T DataLength,
+    _Out_ SIZE_T *BytesWritten)
+{
+    SIZE_T Length;
+    SIZE_T Pos;
+
+    *BytesWritten = 0;
+
+    Length = 1 + 3 + DataLength;
+    Length += (Length + 1 <= 0x7f) ? 1 : 2;
+    if (Length > 0x7fff || Length > BufferLength)
+        return FALSE;
+
+    Pos = 0;
+    Buffer[Pos++] = 0x00; /* FASTPATH_OUTPUT_ACTION_FASTPATH */
+    if (Length <= 0x7f)
+    {
+        Buffer[Pos++] = (UCHAR)Length;
+    }
+    else
+    {
+        Buffer[Pos++] = (UCHAR)(0x80 | (Length >> 8));
+        Buffer[Pos++] = (UCHAR)Length;
+    }
+    Buffer[Pos++] = UpdateCode; /* FASTPATH_FRAGMENT_SINGLE, no compression */
+    TermSrvWriteLe16(&Buffer[Pos], (USHORT)DataLength);
+    Pos += 2;
+    CopyMemory(&Buffer[Pos], Data, DataLength);
+
+    *BytesWritten = Pos + DataLength;
+    return TRUE;
+}
+
 static BOOL
 TermSrvWriteBitmapUpdatePacket(
     _Out_writes_bytes_to_(BufferLength, *BytesWritten) UCHAR *Buffer,
@@ -2766,6 +2997,7 @@ TermSrvWriteBitmapUpdatePacket(
     _In_ USHORT BitsPerPixel,
     _In_reads_bytes_(BitmapLength) const UCHAR *Bitmap,
     _In_ SIZE_T BitmapLength,
+    _In_ BOOL FastPath,
     _Out_ SIZE_T *BytesWritten)
 {
     UCHAR *Body;
@@ -2804,12 +3036,24 @@ TermSrvWriteBitmapUpdatePacket(
     TermSrvWriteLe16(&Rectangle[16], (USHORT)BitmapLength);
     CopyMemory(&Rectangle[18], Bitmap, BitmapLength);
 
-    Ret = TermSrvWriteShareDataPacket(Buffer,
-                                      BufferLength,
-                                      TERMSRV_RDP_DATA_TYPE_UPDATE,
-                                      Body,
-                                      4 + 18 + BitmapLength,
-                                      BytesWritten);
+    if (FastPath)
+    {
+        Ret = TermSrvWriteFastPathUpdate(Buffer,
+                                         BufferLength,
+                                         TERMSRV_FASTPATH_UPDATETYPE_BITMAP,
+                                         Body,
+                                         4 + 18 + BitmapLength,
+                                         BytesWritten);
+    }
+    else
+    {
+        Ret = TermSrvWriteShareDataPacket(Buffer,
+                                          BufferLength,
+                                          TERMSRV_RDP_DATA_TYPE_UPDATE,
+                                          Body,
+                                          4 + 18 + BitmapLength,
+                                          BytesWritten);
+    }
     HeapFree(GetProcessHeap(), 0, Body);
     return Ret;
 }
@@ -2851,6 +3095,7 @@ TermSrvWriteTestBitmapUpdatePacket(
                                           TERMSRV_TEST_BITMAP_BPP,
                                           Pixels,
                                           sizeof(Pixels),
+                                          FALSE,
                                           BytesWritten);
 }
 
@@ -2910,143 +3155,164 @@ TermSrvCaptureRdpFrame(
     return TRUE;
 }
 
+/* Send the parts of the mirrored desktop that changed since the last call,
+ * as 64x64 uncompressed bitmap tiles, or all of it when Full is set (first
+ * frame, Refresh Rect, output resumed, frame geometry changed). Windows
+ * streams every change of the session's screen to the client; a server that
+ * sends one frame at activation leaves the client looking at a still image. */
 static BOOL
-TermSrvSendCapturedBitmapUpdate(
+TermSrvSendFrameUpdates(
     _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
-    _In_ SOCKET Client)
+    _In_ SOCKET Client,
+    _In_ BOOL Full)
 {
-    enum { MaxBitmapBytesPerPacket = 0x7fff - 40 };
+    enum { PacketBufferLength = 4 + 18 + TERMSRV_UPDATE_TILE_WIDTH * TERMSRV_UPDATE_TILE_HEIGHT * 4 + 128 };
     TERMSRV_NTUSER_RDP_FRAME Frame;
-    UCHAR *CapturedPixels;
+    UCHAR *Pixels;
     UCHAR *BitmapData;
     UCHAR *Packet;
-    ULONG RowBytes;
-    ULONG MaxRowsPerPacket;
-    ULONG Top;
+    ULONG Width;
+    ULONG Height;
+    ULONG TileTop;
     BOOL Ret;
+
+    Context->LastFrameTick = GetTickCount();
 
     if (!TermSrvIsConsoleBackend(Context))
         return FALSE;
 
-    if (!TermSrvCaptureRdpFrame(Context, &Frame, &CapturedPixels))
-        return FALSE;
+    /* A capture that fails for a moment (a desktop switch, a mode change)
+     * only skips this update; the next one compares against the last frame
+     * the client got. */
+    if (!TermSrvCaptureRdpFrame(Context, &Frame, &Pixels))
+        return !Full;
 
-    if (Frame.Width > 0xffff || Frame.Height > 0xffff)
+    if (Context->PreviousFrame == NULL ||
+        Context->PreviousFrameInfo.Width != Frame.Width ||
+        Context->PreviousFrameInfo.Height != Frame.Height ||
+        Context->PreviousFrameInfo.Pitch != Frame.Pitch)
     {
-        HeapFree(GetProcessHeap(), 0, CapturedPixels);
-        TermSrvLogFailure("RDP capture failed: frame dimensions exceed bitmap update limits");
-        return FALSE;
+        Full = TRUE;
     }
 
-    RowBytes = Frame.Width * TERMSRV_CAPTURE_BITMAP_BYTES_PER_PIXEL;
-    MaxRowsPerPacket = MaxBitmapBytesPerPacket / RowBytes;
-    if (MaxRowsPerPacket == 0)
-    {
-        HeapFree(GetProcessHeap(), 0, CapturedPixels);
-        TermSrvLogFailure("RDP capture failed: frame width exceeds uncompressed bitmap update limit");
-        return FALSE;
-    }
+    /* Never draw outside the desktop announced in the Demand Active PDU. */
+    Width = min(Frame.Width, (ULONG)Context->DesktopWidth);
+    Height = min(Frame.Height, (ULONG)Context->DesktopHeight);
 
-    BitmapData = HeapAlloc(GetProcessHeap(), 0, MaxRowsPerPacket * RowBytes);
-    Packet = HeapAlloc(GetProcessHeap(), 0, MaxBitmapBytesPerPacket + 128);
+    BitmapData = HeapAlloc(GetProcessHeap(), 0, TERMSRV_UPDATE_TILE_WIDTH * TERMSRV_UPDATE_TILE_HEIGHT * 4);
+    Packet = HeapAlloc(GetProcessHeap(), 0, PacketBufferLength);
     if (BitmapData == NULL || Packet == NULL)
     {
         HeapFree(GetProcessHeap(), 0, Packet);
         HeapFree(GetProcessHeap(), 0, BitmapData);
-        HeapFree(GetProcessHeap(), 0, CapturedPixels);
+        HeapFree(GetProcessHeap(), 0, Pixels);
         TermSrvLogFailure("RDP capture failed: unable to allocate bitmap packet buffers");
         return FALSE;
     }
 
     Ret = TRUE;
-    for (Top = 0; Top < Frame.Height; Top += MaxRowsPerPacket)
+    for (TileTop = 0; Ret && TileTop < Height; TileTop += TERMSRV_UPDATE_TILE_HEIGHT)
     {
-        ULONG TileHeight;
-        SIZE_T BitmapLength;
-        SIZE_T BytesWritten;
-        const UCHAR *TileSource;
+        ULONG TileHeight = min((ULONG)TERMSRV_UPDATE_TILE_HEIGHT, Height - TileTop);
+        ULONG TileLeft;
 
-        TileHeight = Frame.Height - Top;
-        if (TileHeight > MaxRowsPerPacket)
-            TileHeight = MaxRowsPerPacket;
-
-        TileSource = CapturedPixels + (Top * Frame.Pitch);
-        BitmapLength = (SIZE_T)TileHeight * RowBytes;
-        if (!TermSrvConvertBgra32ToRdpBitmapData(TileSource,
-                                                 Frame.Width,
-                                                 TileHeight,
-                                                 Frame.Pitch,
-                                                 BitmapData) ||
-            !TermSrvWriteBitmapUpdatePacket(Packet,
-                                            MaxBitmapBytesPerPacket + 128,
-                                            0,
-                                            (USHORT)Top,
-                                            (USHORT)Frame.Width,
-                                            (USHORT)TileHeight,
-                                            TERMSRV_CAPTURE_BITMAP_BPP,
-                                            BitmapData,
-                                            BitmapLength,
-                                            &BytesWritten) ||
-            !TermSrvSendPacket(Client, Packet, BytesWritten))
+        for (TileLeft = 0; TileLeft < Width; TileLeft += TERMSRV_UPDATE_TILE_WIDTH)
         {
-            TermSrvLogFailure("RDP capture failed: bitmap update packet write failed");
-            Ret = FALSE;
-            break;
+            ULONG TileWidth = min((ULONG)TERMSRV_UPDATE_TILE_WIDTH, Width - TileLeft);
+            SIZE_T TileOffset = (SIZE_T)TileTop * Frame.Pitch + (SIZE_T)TileLeft * 4;
+            SIZE_T BytesWritten;
+            BOOL Changed;
+            ULONG Row;
+
+            Changed = Full;
+            for (Row = 0; !Changed && Row < TileHeight; Row++)
+            {
+                SIZE_T RowOffset = TileOffset + (SIZE_T)Row * Frame.Pitch;
+
+                Changed = (memcmp(&Pixels[RowOffset],
+                                  &Context->PreviousFrame[RowOffset],
+                                  TileWidth * 4) != 0);
+            }
+
+            if (!Changed)
+                continue;
+
+            if (!TermSrvConvertBgra32ToRdpBitmapData(&Pixels[TileOffset],
+                                                     TileWidth,
+                                                     TileHeight,
+                                                     Frame.Pitch,
+                                                     BitmapData) ||
+                !TermSrvWriteBitmapUpdatePacket(Packet,
+                                                PacketBufferLength,
+                                                (USHORT)TileLeft,
+                                                (USHORT)TileTop,
+                                                (USHORT)TileWidth,
+                                                (USHORT)TileHeight,
+                                                TERMSRV_CAPTURE_BITMAP_BPP,
+                                                BitmapData,
+                                                (SIZE_T)TileWidth * TileHeight * 4,
+                                                Context->FastPathOutput,
+                                                &BytesWritten) ||
+                !TermSrvSendPacket(Client, Packet, BytesWritten))
+            {
+                TermSrvLogFailure("RDP frame update: bitmap update packet write failed");
+                Ret = FALSE;
+                break;
+            }
         }
     }
 
     HeapFree(GetProcessHeap(), 0, Packet);
     HeapFree(GetProcessHeap(), 0, BitmapData);
-    HeapFree(GetProcessHeap(), 0, CapturedPixels);
+
+    /* Keep what the client now shows as the base of the next comparison. A
+     * failed send leaves the client state unknown: compare against nothing. */
+    HeapFree(GetProcessHeap(), 0, Context->PreviousFrame);
+    if (Ret)
+    {
+        Context->PreviousFrame = Pixels;
+        Context->PreviousFrameInfo = Frame;
+    }
+    else
+    {
+        HeapFree(GetProcessHeap(), 0, Pixels);
+        Context->PreviousFrame = NULL;
+    }
+
     return Ret;
 }
 
-static BOOL
-TermSrvWritePointerMarkerPacket(
-    _Out_writes_bytes_to_(BufferLength, *BytesWritten) UCHAR *Buffer,
-    _In_ SIZE_T BufferLength,
-    _In_ USHORT PointerX,
-    _In_ USHORT PointerY,
-    _Out_ SIZE_T *BytesWritten)
+/* The size of the desktop the console backend mirrors, for the Demand Active
+ * PDU. Falls back to 1024x768 when the capture API is not available. */
+static VOID
+TermSrvQueryDesktopSize(
+    _Inout_ TERMSRV_CLIENT_CONTEXT *Context)
 {
-    UCHAR Pixels[TERMSRV_POINTER_MARKER_BYTES];
-    ULONG X;
-    ULONG Y;
-    USHORT DestLeft;
-    USHORT DestTop;
+    TERMSRV_NTUSER_RDP_FRAME Frame;
+    ULONG BytesReturned;
 
-    DestLeft = (PointerX > TERMSRV_POINTER_MARKER_SIZE / 2) ?
-               PointerX - TERMSRV_POINTER_MARKER_SIZE / 2 :
-               0;
-    DestTop = (PointerY > TERMSRV_POINTER_MARKER_SIZE / 2) ?
-              PointerY - TERMSRV_POINTER_MARKER_SIZE / 2 :
-              0;
+    Context->DesktopWidth = 1024;
+    Context->DesktopHeight = 768;
 
-    for (Y = 0; Y < TERMSRV_POINTER_MARKER_SIZE; Y++)
+    if (!TermSrvIsConsoleBackend(Context) ||
+        !TermSrvOpenRdpCaptureSession(Context))
     {
-        for (X = 0; X < TERMSRV_POINTER_MARKER_SIZE; X++)
-        {
-            USHORT Pixel;
-
-            Pixel = (X == Y ||
-                     X + Y == TERMSRV_POINTER_MARKER_SIZE - 1 ||
-                     X == TERMSRV_POINTER_MARKER_SIZE / 2 ||
-                     Y == TERMSRV_POINTER_MARKER_SIZE / 2) ? 0xffff : 0x001f;
-            TermSrvWriteLe16(&Pixels[((Y * TERMSRV_POINTER_MARKER_SIZE) + X) * 2],
-                             Pixel);
-        }
+        return;
     }
 
-    return TermSrvWriteBitmapUpdatePacket(Buffer,
-                                          BufferLength,
-                                          DestLeft,
-                                          DestTop,
-                                          TERMSRV_POINTER_MARKER_SIZE,
-                                          TERMSRV_POINTER_MARKER_SIZE,
-                                          TERMSRV_TEST_BITMAP_BPP,
-                                          Pixels,
-                                          sizeof(Pixels),
-                                          BytesWritten);
+    ZeroMemory(&Frame, sizeof(Frame));
+    Context->NtUserRdpCaptureFrame(Context->RdpCaptureSession,
+                                   &Frame,
+                                   NULL,
+                                   0,
+                                   &BytesReturned);
+    if (Frame.Size == sizeof(Frame) &&
+        Frame.Width != 0 && Frame.Width <= 0x7fff &&
+        Frame.Height != 0 && Frame.Height <= 0x7fff)
+    {
+        Context->DesktopWidth = (USHORT)Frame.Width;
+        Context->DesktopHeight = (USHORT)Frame.Height;
+    }
 }
 
 static BOOL
@@ -3109,6 +3375,28 @@ TermSrvWriteServerFontMapPacket(
                                        BytesWritten);
 }
 
+/* Save Session Info PDU, INFOTYPE_LOGON_PLAINNOTIFY (MS-RDPBCGR 2.2.10.1.1.3):
+ * tells the client that the session it is looking at is logged on. Windows
+ * sends a logon notification once a user is signed in, and clients that
+ * autologon wait for it before they treat the connection as established. */
+static BOOL
+TermSrvWriteSaveSessionInfoPacket(
+    _Out_writes_bytes_to_(BufferLength, *BytesWritten) UCHAR *Buffer,
+    _In_ SIZE_T BufferLength,
+    _Out_ SIZE_T *BytesWritten)
+{
+    UCHAR Body[4 + TERMSRV_PLAIN_NOTIFY_PAD_LENGTH];
+
+    ZeroMemory(Body, sizeof(Body));
+    TermSrvWriteLe32(&Body[0], TERMSRV_INFOTYPE_LOGON_PLAINNOTIFY);
+    return TermSrvWriteShareDataPacket(Buffer,
+                                       BufferLength,
+                                       TERMSRV_RDP_DATA_TYPE_SAVE_SESSION_INFO,
+                                       Body,
+                                       sizeof(Body),
+                                       BytesWritten);
+}
+
 static BOOL
 TermSrvTryGetSharePduType(
     _In_reads_bytes_(Received) const UCHAR *Buffer,
@@ -3139,66 +3427,166 @@ TermSrvTryGetSharePduType(
     return TRUE;
 }
 
+/* Fast-path input event codes and slow-path message types that reach the
+ * session (MS-RDPBCGR 2.2.8.1.2.2 and 2.2.8.1.1.3.1.1). */
+#define TERMSRV_FASTPATH_EVENT_SCANCODE 0x00
+#define TERMSRV_FASTPATH_EVENT_MOUSE 0x01
+#define TERMSRV_SLOWPATH_EVENT_SCANCODE 0x0004
+#define TERMSRV_SLOWPATH_EVENT_MOUSE 0x8001
+#define TERMSRV_FASTPATH_EVENT_SYNC 0x03
+#define TERMSRV_SLOWPATH_EVENT_SYNC 0x0000
+
+/* Hand every event of an input PDU to the session, in order. A PDU can carry
+ * several events (mstsc batches a key's down and up, FreeRDP a move and a
+ * click), and dropping all but the first loses releases and clicks. */
 static VOID
-TermSrvHandleSlowPathInputPacket(
+TermSrvDispatchInputEvents(
+    _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
+    _In_ BOOL FastPath,
+    _In_reads_(Count) const TERMSRV_RDPBCGR_INPUT_EVENT *Events,
+    _In_ ULONG Count)
+{
+    const CHAR *Prefix = FastPath ? "FAST_INPUT" : "SLOW_INPUT";
+    ULONG Index;
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        const TERMSRV_RDPBCGR_INPUT_EVENT *Event = &Events[Index];
+        CHAR PeerPacket[96];
+        BOOL IsKey;
+        BOOL IsMouse;
+
+        IsKey = FastPath ? (Event->EventType == TERMSRV_FASTPATH_EVENT_SCANCODE) :
+                           (Event->EventType == TERMSRV_SLOWPATH_EVENT_SCANCODE);
+        IsMouse = FastPath ? (Event->EventType == TERMSRV_FASTPATH_EVENT_MOUSE) :
+                             (Event->EventType == TERMSRV_SLOWPATH_EVENT_MOUSE);
+
+        if (IsKey)
+        {
+            _snprintf(PeerPacket,
+                      sizeof(PeerPacket),
+                      "%s scancode=%u flags=%u",
+                      Prefix,
+                      Event->KeyCode,
+                      Event->Flags);
+        }
+        else if (IsMouse)
+        {
+            _snprintf(PeerPacket,
+                      sizeof(PeerPacket),
+                      "%s mouse=1 x=%u y=%u flags=%u",
+                      Prefix,
+                      Event->PointerX,
+                      Event->PointerY,
+                      Event->Flags);
+        }
+        else if (FastPath ? (Event->EventType == TERMSRV_FASTPATH_EVENT_SYNC) :
+                            (Event->EventType == TERMSRV_SLOWPATH_EVENT_SYNC))
+        {
+            /* Lock-key state (TS_SYNC_*): eventFlags in fast-path,
+             * toggleFlags in slow-path. */
+            _snprintf(PeerPacket,
+                      sizeof(PeerPacket),
+                      "%s sync=1 toggles=%u",
+                      Prefix,
+                      FastPath ? Event->Flags : Event->KeyCode);
+        }
+        else
+        {
+            /* Unicode and extended-mouse events: the server advertises no
+             * INPUT_FLAG_UNICODE or INPUT_FLAG_MOUSEX. */
+            continue;
+        }
+
+        PeerPacket[sizeof(PeerPacket) - 1] = '\0';
+        TermSrvAdvancePeer(Context,
+                           PeerPacket,
+                           FastPath ? "fast-path input delivery" :
+                                      "slow-path input delivery");
+    }
+}
+
+#define TERMSRV_RDP_DATA_TYPE_REFRESH_RECT 0x21
+#define TERMSRV_RDP_DATA_TYPE_SUPPRESS_OUTPUT 0x23
+#define TERMSRV_MCS_DISCONNECT_PROVIDER_ULTIMATUM 0x20
+
+static BOOL
+TermSrvSendFrameUpdates(
+    _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
+    _In_ SOCKET Client,
+    _In_ BOOL Full);
+
+/* A slow-path PDU on the I/O channel once the connection is active. Returns
+ * FALSE when the connection has to end. */
+static BOOL
+TermSrvHandleSlowPathPacket(
     _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
     _In_ SOCKET Client,
     _In_reads_bytes_(Received) const UCHAR *Buffer,
     _In_ INT Received)
 {
-    UCHAR Reply[1024];
-    SIZE_T BytesWritten;
     TERMSRV_RDPBCGR_RESULT Result;
+    TERMSRV_RDPBCGR_SHARE_DATA_PDU ShareData;
     TERMSRV_RDPBCGR_INPUT_EVENTS InputEvents;
+    UCHAR Reply[64];
+    SIZE_T BytesWritten;
 
-    Result = TermSrvRdpBcgrParseSlowPathInputPdu(Buffer,
-                                                 (SIZE_T)Received,
-                                                 &InputEvents);
+    /* The client leaves with an MCS Disconnect Provider Ultimatum. */
+    if (Received >= 8 && (Buffer[7] & 0xfc) == TERMSRV_MCS_DISCONNECT_PROVIDER_ULTIMATUM)
+        return FALSE;
+
+    Result = TermSrvRdpBcgrParseShareDataPdu(Buffer, (SIZE_T)Received, &ShareData);
     if (Result != TermSrvRdpBcgrSuccess)
     {
-        if (Result != TermSrvRdpBcgrUnsupportedPdu)
-            TermSrvLogRdpBcgrFailure("slow-path input parse", Result);
-        return;
+        TermSrvLogRdpBcgrFailure("slow-path PDU parse", Result);
+        return TRUE;
     }
 
-    if (InputEvents.FirstMessageType == 0x8001)
-    {
-        CHAR PeerPacket[64];
+    if (ShareData.PduType != TERMSRV_RDP_PDU_TYPE_DATA)
+        return TRUE;
 
-        _snprintf(PeerPacket,
-                  sizeof(PeerPacket),
-                  "SLOW_INPUT mouse=1 x=%u y=%u flags=%u",
-                  InputEvents.FirstPointerX,
-                  InputEvents.FirstPointerY,
-                  InputEvents.FirstDeviceFlags);
-        PeerPacket[sizeof(PeerPacket) - 1] = '\0';
-        TermSrvAdvancePeer(Context, PeerPacket, "slow-path input delivery");
-    }
-    else if (InputEvents.FirstMessageType == 0x0004)
+    switch (ShareData.DataType)
     {
-        CHAR PeerPacket[80];
+        case TERMSRV_RDP_DATA_TYPE_INPUT:
+            Result = TermSrvRdpBcgrParseSlowPathInputPdu(Buffer, (SIZE_T)Received, &InputEvents);
+            if (Result != TermSrvRdpBcgrSuccess)
+            {
+                TermSrvLogRdpBcgrFailure("slow-path input parse", Result);
+                return TRUE;
+            }
+            TermSrvDispatchInputEvents(Context, FALSE, InputEvents.Events, InputEvents.NumberEvents);
+            return TRUE;
 
-        _snprintf(PeerPacket,
-                  sizeof(PeerPacket),
-                  "SLOW_INPUT scancode=%u flags=%u",
-                  InputEvents.FirstKeyboardCode,
-                  InputEvents.FirstDeviceFlags);
-        PeerPacket[sizeof(PeerPacket) - 1] = '\0';
-        TermSrvAdvancePeer(Context, PeerPacket, "slow-path input delivery");
-    }
-    else
-    {
-        TermSrvAdvancePeer(Context, "SLOW_INPUT wire=rdpbcgr", "slow-path input delivery");
-    }
+        case TERMSRV_RDP_DATA_TYPE_REFRESH_RECT:
+            /* Redraw everything; the client asked for part of it. */
+            return TermSrvSendFrameUpdates(Context, Client, TRUE);
 
-    if (InputEvents.FirstMessageType == 0x8001 &&
-        TermSrvWritePointerMarkerPacket(Reply,
-                                        sizeof(Reply),
-                                        InputEvents.FirstPointerX,
-                                        InputEvents.FirstPointerY,
-                                        &BytesWritten))
-    {
-        TermSrvSendPacket(Client, Reply, BytesWritten);
+        case TERMSRV_RDP_DATA_TYPE_SUPPRESS_OUTPUT:
+            /* allowDisplayUpdates: 0 = suppress (minimized), 1 = allow. */
+            if (ShareData.BodyLength < 1)
+                return TRUE;
+            Context->OutputSuppressed = (ShareData.Body[0] == 0);
+            if (!Context->OutputSuppressed)
+                return TermSrvSendFrameUpdates(Context, Client, TRUE);
+            return TRUE;
+
+        case TERMSRV_RDP_DATA_TYPE_SHUTDOWN_REQUEST:
+            /* The session stays logged on: Windows denies the shutdown and
+             * the client then disconnects (MS-RDPBCGR 1.3.1.4.1). */
+            if (!TermSrvWriteShareDataPacket(Reply,
+                                             sizeof(Reply),
+                                             TERMSRV_RDP_DATA_TYPE_SHUTDOWN_DENIED,
+                                             NULL,
+                                             0,
+                                             &BytesWritten) ||
+                !TermSrvSendPacket(Client, Reply, BytesWritten))
+            {
+                return FALSE;
+            }
+            return TRUE;
+
+        default:
+            return TRUE;
     }
 }
 
@@ -3279,6 +3667,14 @@ TermSrvHandleClientFinalization(
             SIZE_T BytesWritten;
 
             SawConfirmActive = TRUE;
+            {
+                USHORT ExtraFlags = 0;
+
+                /* Bitmap updates go fast-path when both sides support it, as
+                 * on Windows; some clients only draw fast-path updates. */
+                TermSrvRdpBcgrParseConfirmActiveGeneralFlags(Buffer, (SIZE_T)Received, &ExtraFlags);
+                Context->FastPathOutput = (ExtraFlags & 0x0001) != 0;
+            }
             TermSrvAdvancePeer(Context,
                                "CONFIRM_ACTIVE",
                                "confirm active session transition");
@@ -3342,7 +3738,7 @@ TermSrvHandleClientFinalization(
             SyntheticFrameEnabled = TermSrvSyntheticFrameEnabled();
             SentBitmap = FALSE;
             if (Status == TermSrvRdpSuccess && !SyntheticFrameEnabled)
-                SentBitmap = TermSrvSendCapturedBitmapUpdate(Context, Client);
+                SentBitmap = TermSrvSendFrameUpdates(Context, Client, TRUE);
 
             if (!SentBitmap)
             {
@@ -3365,6 +3761,15 @@ TermSrvHandleClientFinalization(
                 }
             }
 
+            /* The console backend shows the session that is already logged
+             * on, so report the logon as soon as the connection is active. */
+            if (!TermSrvWriteSaveSessionInfoPacket(Reply, ReplyLength, &BytesWritten) ||
+                !TermSrvSendPacket(Client, Reply, BytesWritten))
+            {
+                TermSrvLogFailure("save session info packet write failed");
+                return FALSE;
+            }
+
             SentFontMap = TRUE;
             break;
         }
@@ -3373,6 +3778,110 @@ TermSrvHandleClientFinalization(
     }
 
     return SentFontMap || !SawConfirmActive;
+}
+
+/* Virtual channel data arrives in chunks of at most VCChunkSize (1600) bytes
+ * (MS-RDPBCGR 3.1.5.2.2). Collect the chunks of one channel PDU and hand back
+ * a single-chunk MCS packet that holds all of it, or *Pdu = NULL while chunks
+ * are still missing. A PDU that is already a single chunk is passed through. */
+static BOOL
+TermSrvReassembleChannelPdu(
+    _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
+    _In_reads_bytes_(Received) const UCHAR *Buffer,
+    _In_ INT Received,
+    _Outptr_result_maybenull_ const UCHAR **Pdu,
+    _Out_ INT *PduLength)
+{
+    TERMSRV_RDPBCGR_MCS_SEND_DATA_PAYLOAD SendData;
+    ULONG TotalLength;
+    ULONG Flags;
+    SIZE_T ChunkLength;
+    UCHAR *Out;
+
+    *Pdu = NULL;
+    *PduLength = 0;
+
+    if (TermSrvRdpBcgrParseMcsSendDataPayload(Buffer, (SIZE_T)Received, &SendData) != TermSrvRdpBcgrSuccess ||
+        SendData.PayloadLength < TERMSRV_CHANNEL_PDU_HEADER_LENGTH)
+    {
+        TermSrvLogFailure("virtual channel PDU without a channel header");
+        return TRUE;
+    }
+
+    TotalLength = TermSrvReadLe32(&SendData.Payload[0]);
+    Flags = TermSrvReadLe32(&SendData.Payload[4]);
+    ChunkLength = SendData.PayloadLength - TERMSRV_CHANNEL_PDU_HEADER_LENGTH;
+
+    if ((Flags & (TERMSRV_CHANNEL_FLAG_FIRST | TERMSRV_CHANNEL_FLAG_LAST)) ==
+        (TERMSRV_CHANNEL_FLAG_FIRST | TERMSRV_CHANNEL_FLAG_LAST))
+    {
+        *Pdu = Buffer;
+        *PduLength = Received;
+        return TRUE;
+    }
+
+    /* TPKT(4) + X.224(3) + MCS header(6) + 2-byte PER length + channel
+     * header(8) + data must fit one TPKT for the channel parsers. */
+    if (Flags & TERMSRV_CHANNEL_FLAG_FIRST)
+    {
+        if (TotalLength > TERMSRV_ACTIVE_BUFFER_LENGTH - 23)
+        {
+            TermSrvLogFailure("virtual channel PDU is too large to reassemble");
+            Context->ChannelReassemblyActive = FALSE;
+            return TRUE;
+        }
+
+        Context->ChannelReassemblyActive = TRUE;
+        Context->ChannelReassemblyTotal = TotalLength;
+        Context->ChannelReassemblyLength = 0;
+        CopyMemory(Context->ChannelReassembly, Buffer, 13);
+    }
+    else if (!Context->ChannelReassemblyActive)
+    {
+        TermSrvLogFailure("virtual channel chunk without a first chunk");
+        return TRUE;
+    }
+
+    if (Context->ChannelReassemblyLength + ChunkLength > Context->ChannelReassemblyTotal)
+    {
+        TermSrvLogFailure("virtual channel chunks exceed the PDU length");
+        Context->ChannelReassemblyActive = FALSE;
+        return TRUE;
+    }
+
+    CopyMemory(&Context->ChannelReassembly[23 + Context->ChannelReassemblyLength],
+               &SendData.Payload[TERMSRV_CHANNEL_PDU_HEADER_LENGTH],
+               ChunkLength);
+    Context->ChannelReassemblyLength += (ULONG)ChunkLength;
+
+    if (!(Flags & TERMSRV_CHANNEL_FLAG_LAST))
+        return TRUE;
+
+    Context->ChannelReassemblyActive = FALSE;
+    if (Context->ChannelReassemblyLength != Context->ChannelReassemblyTotal)
+    {
+        TermSrvLogFailure("virtual channel PDU is shorter than announced");
+        return TRUE;
+    }
+
+    Out = Context->ChannelReassembly;
+    TotalLength = Context->ChannelReassemblyTotal;
+    Out[2] = (UCHAR)((23 + TotalLength) >> 8);
+    Out[3] = (UCHAR)(23 + TotalLength);
+    Out[13] = (UCHAR)(0x80 | ((TotalLength + 8) >> 8));
+    Out[14] = (UCHAR)(TotalLength + 8);
+    Out[15] = (UCHAR)TotalLength;
+    Out[16] = (UCHAR)(TotalLength >> 8);
+    Out[17] = (UCHAR)(TotalLength >> 16);
+    Out[18] = (UCHAR)(TotalLength >> 24);
+    Out[19] = (UCHAR)(Flags | TERMSRV_CHANNEL_FLAG_FIRST);
+    Out[20] = (UCHAR)(Flags >> 8);
+    Out[21] = (UCHAR)(Flags >> 16);
+    Out[22] = (UCHAR)(Flags >> 24);
+
+    *Pdu = Out;
+    *PduLength = (INT)(23 + TotalLength);
+    return TRUE;
 }
 
 static BOOL
@@ -3387,85 +3896,45 @@ TermSrvHandleActivePacket(
     {
         case TermSrvPacketFastPath:
         {
-            UCHAR Reply[1024];
-            SIZE_T BytesWritten;
+            TERMSRV_RDPBCGR_RESULT Result;
             TERMSRV_RDPBCGR_FASTPATH_INPUT_EVENTS InputEvents;
 
-            if (TermSrvRdpBcgrParseFastPathInputEvents(Buffer,
-                                                       (SIZE_T)Received,
-                                                       &InputEvents) != TermSrvRdpBcgrSuccess)
+            Result = TermSrvRdpBcgrParseFastPathInputEvents(Buffer,
+                                                            (SIZE_T)Received,
+                                                            &InputEvents);
+            if (Result != TermSrvRdpBcgrSuccess)
             {
-                TermSrvAdvancePeer(Context,
-                                   "FAST_INPUT wire=fastpath",
-                                   "fast-path input delivery");
+                TermSrvLogRdpBcgrFailure("fast-path input parse", Result);
+                break;
             }
-            else if (InputEvents.FirstEventCode == 0x01 ||
-                     InputEvents.FirstEventCode == 0x05)
-            {
-                CHAR PeerPacket[64];
 
-                _snprintf(PeerPacket,
-                          sizeof(PeerPacket),
-                          "FAST_INPUT mouse=1 x=%u y=%u",
-                          InputEvents.FirstPointerX,
-                          InputEvents.FirstPointerY);
-                PeerPacket[sizeof(PeerPacket) - 1] = '\0';
-                TermSrvAdvancePeer(Context,
-                                   PeerPacket,
-                                   "fast-path input delivery");
-                if (TermSrvWritePointerMarkerPacket(Reply,
-                                                    sizeof(Reply),
-                                                    InputEvents.FirstPointerX,
-                                                    InputEvents.FirstPointerY,
-                                                    &BytesWritten))
-                {
-                    TermSrvSendPacket(Client, Reply, BytesWritten);
-                }
-            }
-            else if (InputEvents.FirstEventCode == 0x00)
-            {
-                CHAR PeerPacket[64];
-
-                /*
-                 * Fast-path scancode event: FirstEventFlags carries the
-                 * fast-path keyboard flags (bit 0 = release, bit 1 = extended)
-                 * which the peer state machine maps onto the RDP keyboard flags
-                 * before calling the backend InjectKeyboard entry point.
-                 */
-                _snprintf(PeerPacket,
-                          sizeof(PeerPacket),
-                          "FAST_INPUT scancode=%u flags=%u",
-                          InputEvents.FirstKeyboardCode,
-                          InputEvents.FirstEventFlags);
-                PeerPacket[sizeof(PeerPacket) - 1] = '\0';
-                TermSrvAdvancePeer(Context,
-                                   PeerPacket,
-                                   "fast-path input delivery");
-            }
-            else
-            {
-                TermSrvAdvancePeer(Context,
-                                   "FAST_INPUT wire=fastpath",
-                                   "fast-path input delivery");
-            }
+            TermSrvDispatchInputEvents(Context, TRUE, InputEvents.Events, InputEvents.NumberEvents);
             break;
         }
 
         case TermSrvPacketTpkt:
             if (TermSrvIsCliprdrMcsPacket(Buffer, Received, Channel))
             {
-                if (!TermSrvRouteOptionalCliprdrPacket(Client,
-                                                      Buffer,
-                                                      Received,
-                                                      Channel,
-                                                      Context))
+                const UCHAR *Pdu;
+                INT PduLength;
+
+                /* Route whole channel PDUs only; chunks are collected first. */
+                if (!TermSrvReassembleChannelPdu(Context, Buffer, Received, &Pdu, &PduLength))
+                    return FALSE;
+
+                if (Pdu != NULL &&
+                    !TermSrvRouteOptionalCliprdrPacket(Client,
+                                                       Pdu,
+                                                       PduLength,
+                                                       Channel,
+                                                       Context))
                 {
                     return FALSE;
                 }
             }
-            else
+            else if (!TermSrvHandleSlowPathPacket(Context, Client, Buffer, Received))
             {
-                TermSrvHandleSlowPathInputPacket(Context, Client, Buffer, Received);
+                return FALSE;
             }
             break;
 
@@ -3501,20 +3970,66 @@ TermSrvRunActiveLoop(
     PendingLength = 0;
     while (!TermSrvStopRequested(StopEvent))
     {
-        FD_ZERO(&ReadSet);
-        FD_SET(Client, &ReadSet);
-        Timeout.tv_sec = 0;
-        Timeout.tv_usec = TERMSRV_SELECT_TIMEOUT_MS * 1000;
+        DWORD Now = GetTickCount();
 
-        SelectResult = select(0, &ReadSet, NULL, NULL, &Timeout);
-        if (SelectResult == 0)
+        /* Stream screen changes and pick up console clipboard changes on
+         * their own clocks, whether or not the client is sending. */
+        if (!Context->OutputSuppressed &&
+            Now - Context->LastFrameTick >= TERMSRV_FRAME_INTERVAL_MS &&
+            Context->PreviousFrame != NULL &&
+            !TermSrvSendFrameUpdates(Context, Client, FALSE))
         {
+            TermSrvLogFailure("frame update send failed");
+            return FALSE;
+        }
+
+        if (Now - Context->LastClipboardTick >= TERMSRV_CLIPBOARD_POLL_INTERVAL_MS)
+        {
+            Context->LastClipboardTick = Now;
             if (!TermSrvMaybeAdvertiseServerClipboard(Context, Client, Channel))
             {
                 TermSrvLogFailure("server clipboard format-list send failed during idle sync");
                 return FALSE;
             }
+        }
+
+        /* The cliprdr owner window lives on this thread: programs that
+         * empty the clipboard wait for it to answer WM_DESTROYCLIPBOARD. */
+        TermSrvPumpMessages();
+
+        FD_ZERO(&ReadSet);
+        FD_SET(Client, &ReadSet);
+        if (g_TermSrvListenSocket != INVALID_SOCKET)
+            FD_SET(g_TermSrvListenSocket, &ReadSet);
+        Timeout.tv_sec = 0;
+        Timeout.tv_usec = TERMSRV_FRAME_INTERVAL_MS * 1000;
+
+        SelectResult = select(0, &ReadSet, NULL, NULL, &Timeout);
+        if (SelectResult == 0)
             continue;
+
+        /* There is one session to show. Like a single-session Windows host,
+         * hand it to the client that connects last: tell this one why it is
+         * being dropped and make way for the new connection. */
+        if (SelectResult != SOCKET_ERROR &&
+            g_TermSrvListenSocket != INVALID_SOCKET &&
+            FD_ISSET(g_TermSrvListenSocket, &ReadSet))
+        {
+            UCHAR Body[4];
+            UCHAR Reply[64];
+            SIZE_T BytesWritten;
+
+            TermSrvWriteLe32(Body, TERMSRV_ERRINFO_DISCONNECTED_BY_OTHERCONNECTION);
+            if (TermSrvWriteShareDataPacket(Reply,
+                                            sizeof(Reply),
+                                            TERMSRV_RDP_DATA_TYPE_SET_ERROR_INFO,
+                                            Body,
+                                            sizeof(Body),
+                                            &BytesWritten))
+            {
+                TermSrvSendPacket(Client, Reply, BytesWritten);
+            }
+            return TRUE;
         }
 
         if (SelectResult == SOCKET_ERROR)
@@ -3557,61 +4072,9 @@ TermSrvRunActiveLoop(
                                                  PendingLength,
                                                  &PacketLength))
             {
-                UCHAR Reply[1024];
-                SIZE_T BytesWritten;
-                TERMSRV_RDPBCGR_RESULT Result;
-                TERMSRV_RDPBCGR_FASTPATH_INPUT_EVENTS InputEvents;
-
-                Result = TermSrvRdpBcgrParseFastPathInputEvents(Buffer,
-                                                                (SIZE_T)Received,
-                                                                &InputEvents);
-                if (Result == TermSrvRdpBcgrSuccess &&
-                    (InputEvents.FirstEventCode == 0x01 ||
-                     InputEvents.FirstEventCode == 0x05))
-                {
-                    CHAR PeerPacket[64];
-
-                    _snprintf(PeerPacket,
-                              sizeof(PeerPacket),
-                              "FAST_INPUT mouse=1 x=%u y=%u flags=%u",
-                              InputEvents.FirstPointerX,
-                              InputEvents.FirstPointerY,
-                              InputEvents.FirstEventFlags);
-                    PeerPacket[sizeof(PeerPacket) - 1] = '\0';
-                    TermSrvAdvancePeer(Context,
-                                       PeerPacket,
-                                       "fast-path input delivery");
-                    if (TermSrvWritePointerMarkerPacket(Reply,
-                                                        sizeof(Reply),
-                                                        InputEvents.FirstPointerX,
-                                                        InputEvents.FirstPointerY,
-                                                        &BytesWritten))
-                    {
-                        TermSrvSendPacket(Client, Reply, BytesWritten);
-                    }
-                }
-                else if (Result == TermSrvRdpBcgrSuccess &&
-                         InputEvents.FirstEventCode == 0x00)
-                {
-                    CHAR PeerPacket[80];
-
-                    _snprintf(PeerPacket,
-                              sizeof(PeerPacket),
-                              "FAST_INPUT scancode=%u flags=%u",
-                              InputEvents.FirstKeyboardCode,
-                              InputEvents.FirstEventFlags);
-                    PeerPacket[sizeof(PeerPacket) - 1] = '\0';
-                    TermSrvAdvancePeer(Context,
-                                       PeerPacket,
-                                       "fast-path input delivery");
-                }
-                else
-                {
-                    TermSrvAdvancePeer(Context,
-                                       "FAST_INPUT wire=fastpath",
-                                       "fast-path input delivery");
-                }
-                break;
+                /* Neither a TPKT nor a fast-path PDU: the stream can no
+                 * longer be framed, so the connection cannot go on. */
+                return FALSE;
             }
 
             if (PacketLength == 0)
@@ -3671,34 +4134,23 @@ TermSrvConsumeOptionalClientInfoAndCliprdrPacket(
     TERMSRV_RDPBCGR_RESULT Result;
     TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD ClientInfo;
 
+    /* Every TPKT is decrypted exactly once, on receipt by TermSrvReceiveTpkt,
+     * so the RC4 stream stays in step with the client. */
     Received = InitialReceived;
-    if (Received <= 0)
-        Received = TermSrvReceiveWithTimeout(Client, StopEvent, Buffer, BufferLength);
-
-    if (Received <= 0)
-        return TRUE;
-
-    if (TermSrvIdentifyPacketPlaceholder(Buffer, Received) != TermSrvPacketTpkt)
+    if (Received <= 0 &&
+        !TermSrvReceiveTpkt(Client, StopEvent, Buffer, BufferLength, &Received, &Context->Crypt))
     {
-        TermSrvLogFailure("expected TPKT packet");
         return FALSE;
-    }
-
-    /* The Client Info PDU is the first encrypted client-to-server packet under
-     * RDP standard security. Decrypt it here so the RC4 stream stays in sync
-     * for every later PDU. This is idempotent if it was already unwrapped on
-     * receipt (the SEC_ENCRYPT flag is cleared after the first pass). */
-    {
-        SIZE_T DecryptedLength = (SIZE_T)Received;
-        TermSrvCryptUnwrapInbound(&Context->Crypt, Buffer, &DecryptedLength);
-        Received = (INT)DecryptedLength;
     }
 
     Result = TermSrvRdpBcgrParseClientInfoPayload(Buffer,
                                                  (SIZE_T)Received,
                                                  &ClientInfo);
     if (Result != TermSrvRdpBcgrSuccess)
+    {
         TermSrvLogRdpBcgrFailure("client info parse", Result);
+        return FALSE;
+    }
 
     if (!NoAuthEnabled)
     {
@@ -3722,7 +4174,12 @@ TermSrvConsumeOptionalClientInfoAndCliprdrPacket(
         return FALSE;
     }
 
-    if (!TermSrvWriteDemandActivePacket(Reply, ReplyLength, &BytesWritten) ||
+    TermSrvQueryDesktopSize(Context);
+    if (!TermSrvWriteDemandActivePacket(Reply,
+                                        ReplyLength,
+                                        Context->DesktopWidth,
+                                        Context->DesktopHeight,
+                                        &BytesWritten) ||
         !TermSrvSendPacket(Client, Reply, BytesWritten))
     {
         TermSrvLogFailure("demand active packet write failed");
@@ -3839,9 +4296,13 @@ TermSrvRunEarlyMcsPhase(
             if (Result == TermSrvRdpBcgrSuccess)
             {
                 HaveSecurityExchange = TRUE;
-                TermSrvCryptCompleteKeyExchange(&Context->Crypt,
-                                                SecurityExchange.Payload,
-                                                SecurityExchange.PayloadLength);
+                if (!TermSrvCryptCompleteKeyExchange(&Context->Crypt,
+                                                     SecurityExchange.Payload,
+                                                     SecurityExchange.PayloadLength))
+                {
+                    TermSrvLogFailure("security exchange: client random could not be decrypted");
+                    return FALSE;
+                }
                 TermSrvAdvancePeer(Context,
                                    "SECURITY client_random=wire",
                                    "security exchange session transition");
@@ -3917,21 +4378,28 @@ TermSrvRunEarlyMcsPhase(
     if (!HaveSecurityExchange && InitialClientInfoReceived <= 0)
     {
         if (!TermSrvReceiveTpkt(Client, StopEvent, Buffer, BufferLength, &Received, &Context->Crypt))
-            return TRUE;
+            return FALSE;
 
+        /* The server advertised RDP standard security, so the client has to
+         * send its random now (MS-RDPBCGR 1.3.1.1); a client that does not
+         * would send everything after it encrypted with keys we never had. */
         Result = TermSrvRdpBcgrParseSecurityExchangePayload(Buffer,
                                                             (SIZE_T)Received,
                                                             &SecurityExchange);
         if (Result != TermSrvRdpBcgrSuccess)
         {
-            TermSrvLogRdpBcgrFailure("security exchange parse, treating packet as client info", Result);
-            InitialClientInfoReceived = Received;
+            TermSrvLogRdpBcgrFailure("security exchange parse", Result);
+            return FALSE;
         }
         else
         {
-            TermSrvCryptCompleteKeyExchange(&Context->Crypt,
-                                            SecurityExchange.Payload,
-                                            SecurityExchange.PayloadLength);
+            if (!TermSrvCryptCompleteKeyExchange(&Context->Crypt,
+                                                 SecurityExchange.Payload,
+                                                 SecurityExchange.PayloadLength))
+            {
+                TermSrvLogFailure("security exchange: client random could not be decrypted");
+                return FALSE;
+            }
             TermSrvAdvancePeer(Context,
                                "SECURITY client_random=wire",
                                "security exchange session transition");
@@ -3976,7 +4444,9 @@ TermSrvHandleClient(
 
     TermSrvSetNonBlocking(Client);
 
-    Received = TermSrvReceiveWithTimeout(Client, StopEvent, Buffer, sizeof(Buffer));
+    /* Read whole TPKTs: a TCP segment boundary is not a PDU boundary. */
+    if (!TermSrvReceiveTpkt(Client, StopEvent, Buffer, sizeof(Buffer), &Received, NULL))
+        Received = 0;
 
     if (Received > 0)
     {
@@ -4024,7 +4494,8 @@ TermSrvHandleClient(
                                "X224 cookie=mstshash=wire",
                                "X224 session transition");
 
-            Received = TermSrvReceiveWithTimeout(Client, StopEvent, Buffer, sizeof(Buffer));
+            if (!TermSrvReceiveTpkt(Client, StopEvent, Buffer, sizeof(Buffer), &Received, NULL))
+                Received = 0;
             if (Received > 0 &&
                 TermSrvIdentifyPacketPlaceholder(Buffer, Received) == TermSrvPacketTpkt &&
                 TermSrvRdpBcgrParseMcsConnectInitial(Buffer,
@@ -4086,6 +4557,9 @@ TermSrvHandleClient(
 
 Cleanup:
     g_TermSrvActiveCrypt = NULL;
+    TermSrvCliprdrWin32BackendClose(&Context.CliprdrWin32);
+    TermSrvPumpMessages();
+    HeapFree(GetProcessHeap(), 0, Context.PreviousFrame);
     TermSrvCloseRdpCaptureApi(&Context);
     closesocket(Client);
 }
@@ -4101,12 +4575,13 @@ TermSrvListenerLoop(
     INT SelectResult;
     SOCKET Client;
 
+    g_TermSrvListenSocket = ListenSocket;
     while (!TermSrvStopRequested(StopEvent))
     {
         FD_ZERO(&ReadSet);
         FD_SET(ListenSocket, &ReadSet);
-        Timeout.tv_sec = 0;
-        Timeout.tv_usec = TERMSRV_SELECT_TIMEOUT_MS * 1000;
+        Timeout.tv_sec = TERMSRV_SELECT_TIMEOUT_MS / 1000;
+        Timeout.tv_usec = (TERMSRV_SELECT_TIMEOUT_MS % 1000) * 1000;
 
         SelectResult = select(0, &ReadSet, NULL, NULL, &Timeout);
         if (SelectResult == SOCKET_ERROR)

@@ -240,10 +240,49 @@ TestStandardSecurityUnwrap(VOID)
        "Decrypted Synchronize should parse\n");
 }
 
+/* Confirm Active (MS-RDPBCGR 2.2.1.13.2): the General capability set's
+ * extraFlags tell whether the client takes fast-path output. */
+static VOID
+TestConfirmActiveGeneralFlags(VOID)
+{
+    static const UCHAR ConfirmActive[] =
+    {
+        0x03, 0x00, 0x00, 0x42,
+        0x02, 0xf0, 0x80,
+        0x64, 0x00, 0x06, 0x03, 0xeb, 0x70, 0x34,
+        /* share control header: totalLength 52, PDUTYPE_CONFIRMACTIVEPDU */
+        0x34, 0x00, 0x13, 0x00, 0xef, 0x03,
+        0xea, 0x03, 0x01, 0x00,             /* shareId */
+        0xea, 0x03,                         /* originatorId */
+        0x04, 0x00,                         /* lengthSourceDescriptor */
+        0x24, 0x00,                         /* lengthCombinedCapabilities */
+        0x4d, 0x53, 0x54, 0x53,             /* "MSTS" */
+        0x02, 0x00, 0x00, 0x00,             /* numberCapabilities, pad */
+        0x0d, 0x00, 0x04, 0x00,             /* an empty capability set first */
+        0x01, 0x00, 0x18, 0x00,             /* CAPSTYPE_GENERAL, 24 bytes */
+        0x01, 0x00, 0x03, 0x00, 0x00, 0x02, 0x00, 0x00,
+        0x00, 0x00, 0x1d, 0x04, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00
+    };
+    USHORT Flags = 0xffff;
+
+    ok(TermSrvRdpBcgrParseConfirmActiveGeneralFlags(ConfirmActive,
+                                                    sizeof(ConfirmActive),
+                                                    &Flags) == TermSrvRdpBcgrSuccess,
+       "Confirm Active should parse\n");
+    ok(Flags == 0x041d, "Unexpected General extraFlags 0x%x\n", Flags);
+
+    ok(TermSrvRdpBcgrParseConfirmActiveGeneralFlags(ConfirmActive,
+                                                    sizeof(ConfirmActive) - 8,
+                                                    &Flags) != TermSrvRdpBcgrSuccess,
+       "Truncated Confirm Active should fail\n");
+}
+
 START_TEST(RdpProtocol)
 {
     TestSecurityExchangeWithLicenseFlag();
     TestShareDataUncompressedLength();
     TestInputEventArrays();
     TestStandardSecurityUnwrap();
+    TestConfirmActiveGeneralFlags();
 }
