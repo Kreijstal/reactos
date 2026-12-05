@@ -1,5 +1,5 @@
 
-# ReactOS Native WiFi - RSNA (WPA2-PSK) supplicant
+# ReactOS Native WiFi - RSNA (WPA2/WPA3-Personal) supplicant
 #
 # Self-contained static library: crypto primitives and the IEEE 802.11i
 # 4-Way Handshake state machine, no NDIS/driver/socket dependency.
@@ -9,6 +9,9 @@ list(APPEND SOURCE
     rsna_sha1.c
     rsna_md5.c
     rsna_hmac.c
+    rsna_sha256.c
+    rsna_cmac.c
+    rsna_mfp.c
     rsna_kdf.c
     rsna_aes.c
     rsna_keywrap.c
