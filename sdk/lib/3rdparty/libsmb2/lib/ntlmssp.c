@@ -1136,13 +1136,18 @@ ntlmssp_generate_blob(struct smb2_server *server, struct smb2_context *smb2, tim
                                                         ntlmssp, ntlmssp_len);
                                 if (auth_data->spnego_wrap) {
                                         uint8_t mic[16];
+                                        /* an anonymous session has no key
+                                         * to sign the mechList with */
+                                        int with_mic = auth_data->is_authenticated &&
+                                                auth_data->mech_list &&
+                                                smb2->user && smb2->user[0];
 
-                                        if (auth_data->is_authenticated && auth_data->mech_list) {
+                                        if (with_mic) {
                                                 ntlmssp_mech_list_mic(auth_data, mic);
                                         }
                                         spnego_len = smb2_spnego_wrap_authenticate_result(smb2,
                                                                 auth_data->is_authenticated,
-                                                                auth_data->mech_list ? mic : NULL,
+                                                                with_mic ? mic : NULL,
                                                                 (void*)&spnego_buf);
                                         if (spnego_len < 0) {
                                                 smb2_set_error(smb2, "can not wrap auth result");
