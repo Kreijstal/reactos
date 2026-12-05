@@ -1397,6 +1397,10 @@ InstallLiveCD(VOID)
      * only afterwards, before the WOW64 browser is launched. */
     ConfigureLiveGecko();
 
+    /* Plugins on the boot medium and on other media, once the components
+     * they may rely on are registered and before the shell starts */
+    InstallLiveCDPlugins();
+
     /* Run the shell only once the shell classes are registered */
     if (!StartUserinit())
         goto error;
