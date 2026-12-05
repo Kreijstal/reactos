@@ -350,7 +350,11 @@ static RPC_STATUS process_bind_packet(RpcConnection *conn, RpcPktBindHdr *hdr,
     if (status != RPC_S_OK)
         response = handle_bind_error(conn, status);
     if (response)
+    {
+        /* a reply carries the call_id of the PDU it answers (C706 12.6.4) */
+        response->common.call_id = hdr->common.call_id;
         status = RPCRT4_SendWithAuth(conn, response, NULL, 0, auth_data_out, auth_length_out);
+    }
     else
         status = ERROR_OUTOFMEMORY;
     free(response);
@@ -376,6 +380,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        status);
 
+    response->common.call_id = hdr->common.call_id;
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
     return RPC_S_OK;
@@ -393,6 +398,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
     response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                        NCA_S_UNK_IF);
 
+    response->common.call_id = hdr->common.call_id;
     RPCRT4_Send(conn, response, NULL, 0);
     free(response);
     return RPC_S_OK;
@@ -416,8 +422,13 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
       response = RPCRT4_BuildFaultHeader(NDR_LOCAL_DATA_REPRESENTATION,
                                          NCA_S_OP_RNG_ERROR);
 
+      response->common.call_id = hdr->common.call_id;
       RPCRT4_Send(conn, response, NULL, 0);
       free(response);
+      /* there is no such procedure to dispatch to; the caller frees
+       * the request buffer */
+      RPCRT4_release_server_interface(sif);
+      return RPC_S_OK;
     }
     func = sif->If->DispatchTable->DispatchTable[msg->ProcNum];
   }
@@ -456,6 +467,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
 
   /* send response packet */
   if (response) {
+    response->common.call_id = hdr->common.call_id;
     status = RPCRT4_Send(conn, response, exception ? NULL : msg->Buffer,
                          exception ? 0 : msg->BufferLength);
     free(response);
