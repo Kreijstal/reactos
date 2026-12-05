@@ -6,8 +6,9 @@
  *
  * As on Windows, only SYSTEM, the Administrators and the user may change a
  * user's profile directory and what is in it: programs like sshd rely on it
- * (%USERPROFILE%\.ssh\authorized_keys).  Needs an administrator to create the
- * test account; skipped otherwise.
+ * (%USERPROFILE%\.ssh\authorized_keys).  Also: CreateEnvironmentBlock works
+ * for a user whose profile is not loaded.  Needs an administrator to create
+ * the test account; skipped otherwise.
  */
 
 #include <apitest.h>
@@ -95,6 +96,28 @@ START_TEST(ProfileSecurity)
     {
         ok(FALSE, "Cannot log on %ls (%lu)\n", TEST_USER, GetLastError());
         goto Cleanup;
+    }
+
+    /* Before the profile is loaded, the user's hive is not there: the block
+     * has everything but the user's own variables, it does not fail */
+    {
+        PVOID Environment = (PVOID)(ULONG_PTR)1;
+        PCWSTR p;
+        BOOL Found = FALSE;
+
+        ok(CreateEnvironmentBlock(&Environment, Token, FALSE),
+           "CreateEnvironmentBlock failed (%lu)\n", GetLastError());
+        ok(Environment != NULL && Environment != (PVOID)(ULONG_PTR)1, "No environment block\n");
+        if (Environment && Environment != (PVOID)(ULONG_PTR)1)
+        {
+            for (p = Environment; *p; p += wcslen(p) + 1)
+            {
+                if (!_wcsnicmp(p, L"USERNAME=" TEST_USER, 9 + wcslen(TEST_USER)))
+                    Found = TRUE;
+            }
+            ok(Found, "No USERNAME=%ls in the block\n", TEST_USER);
+            DestroyEnvironmentBlock(Environment);
+        }
     }
 
     /* Loading the profile of a user that has none creates it; not where
