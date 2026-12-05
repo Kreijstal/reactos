@@ -2408,6 +2408,7 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     PPEB RemotePeb;
     PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
     PVOID TibValue;
+    PS_ATTRIBUTE_LIST KernelAttributes;
     PTEB Teb;
 #else
     UINT64 ProcessParameters;
@@ -4026,6 +4027,27 @@ StartScan:
     /* Save the current TIB value since kernel overwrites it to store PEB */
 #ifndef BUILD_WOW6432
     TibValue = Teb->NtTib.ArbitraryUserPointer;
+
+    /* Hand the kernel the only handles the process inherits, the way
+       NtCreateUserProcess takes them: as a PS_ATTRIBUTE_HANDLE_LIST */
+    if ((dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT) &&
+        ((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList)
+    {
+        SIZE_T HandleListSize = 0;
+        PHANDLE HandleList = BasepFindProcThreadAttribute(((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList,
+                                                          PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                                          &HandleListSize);
+        if (HandleList)
+        {
+            KernelAttributes.TotalLength = sizeof(KernelAttributes);
+            KernelAttributes.Attributes[0].Attribute = PS_ATTRIBUTE_HANDLE_LIST;
+            KernelAttributes.Attributes[0].Size = HandleListSize;
+            KernelAttributes.Attributes[0].ValuePtr = HandleList;
+            KernelAttributes.Attributes[0].ReturnLength = NULL;
+            Teb->NtTib.ArbitraryUserPointer = &KernelAttributes;
+            Flags |= PROCESS_CREATE_FLAGS_REACTOS_ATTRIBUTE_LIST;
+        }
+    }
 #else
     TibValue = NtCurrentTeb64()->NtTib.ArbitraryUserPointer;
 #endif
@@ -4955,6 +4977,9 @@ BaseValidateProcThreadAttribute(IN DWORD_PTR Attribute,
             if (Size != sizeof(HANDLE)) return ERROR_BAD_LENGTH;
             break;
         case ProcThreadAttributeHandleList:
+            /* An empty handle list is refused, as on Windows */
+            if (!Size || ((Size / sizeof(HANDLE)) * sizeof(HANDLE) != Size)) return ERROR_BAD_LENGTH;
+            break;
         case ProcThreadAttributeJobList:
             if ((Size / sizeof(HANDLE)) * sizeof(HANDLE) != Size) return ERROR_BAD_LENGTH;
             break;

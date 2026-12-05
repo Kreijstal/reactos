@@ -717,6 +717,25 @@ START_TEST(chromepipechild)
     HANDLE Pipe, Port;
     char Buffer[16];
     DWORD Done;
+    WCHAR Handles[128], *Next;
+
+    /* For test_handle_list_attribute: bit i of the exit code is set if
+     * handle i of the list is an inherited, signaled event */
+    if (GetEnvironmentVariableW(L"CHROMEAPI_HANDLES", Handles, ARRAYSIZE(Handles)))
+    {
+        DWORD Mask = 0, Flags, i;
+
+        for (Next = Handles, i = 0; *Next; i++)
+        {
+            HANDLE Handle = (HANDLE)(ULONG_PTR)wcstoul(Next, &Next, 16);
+
+            if (GetHandleInformation(Handle, &Flags) && (WaitForSingleObject(Handle, 0) == WAIT_OBJECT_0))
+                Mask |= 1 << i;
+            while (*Next == L' ')
+                Next++;
+        }
+        ExitProcess(Mask);
+    }
 
     if (!GetEnvironmentVariableW(L"CHROMEAPI_PIPE", Value, ARRAYSIZE(Value)) ||
         !(Pipe = (HANDLE)(ULONG_PTR)wcstoul(Value, NULL, 16)))
@@ -1042,6 +1061,129 @@ static void test_close_during_synchronous_io(void)
     CloseHandle(Reader);
     CloseHandle(Other);
     CloseHandle(CloseTestFile);
+}
+
+/* The sandbox gives each target only the handles it lists in
+ * PROC_THREAD_ATTRIBUTE_HANDLE_LIST */
+static DWORD HandleListChild(BOOL Inherit, HANDLE *List, SIZE_T ListCount, DWORD *Error)
+{
+    STARTUPINFOEXW Si = { { sizeof(Si) } };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+    SIZE_T Size = 0;
+    DWORD Code = 0xffffffff;
+
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    Si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    InitializeProcThreadAttributeList(Si.lpAttributeList, 1, 0, &Size);
+    ok(UpdateProcThreadAttribute(Si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, List,
+                                 ListCount * sizeof(HANDLE), NULL, NULL), "Update failed: %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    if (CreateProcessW(Path, CommandLine, NULL, NULL, Inherit, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
+                       &Si.StartupInfo, &Pi))
+    {
+        *Error = 0;
+        WaitForSingleObject(Pi.hProcess, INFINITE);
+        GetExitCodeProcess(Pi.hProcess, &Code);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+    else
+    {
+        *Error = GetLastError();
+    }
+    DeleteProcThreadAttributeList(Si.lpAttributeList);
+    HeapFree(GetProcessHeap(), 0, Si.lpAttributeList);
+    return Code;
+}
+
+static void test_handle_list_attribute(void)
+{
+    HANDLE A, B, C, List[2], Thread;
+    WCHAR Handles[128];
+    LPPROC_THREAD_ATTRIBUTE_LIST AttributeList;
+    SIZE_T Size = 0;
+    DWORD Error;
+
+    A = CreateEventW(NULL, TRUE, TRUE, NULL);
+    B = CreateEventW(NULL, TRUE, TRUE, NULL);
+    C = CreateEventW(NULL, TRUE, TRUE, NULL);
+    SetHandleInformation(A, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    SetHandleInformation(B, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    _snwprintf(Handles, ARRAYSIZE(Handles), L"%Ix %Ix %Ix", (ULONG_PTR)A, (ULONG_PTR)B, (ULONG_PTR)C);
+    SetEnvironmentVariableW(L"CHROMEAPI_HANDLES", Handles);
+
+    /* Only the listed handles are inherited */
+    List[0] = A;
+    ok_hex(HandleListChild(TRUE, List, 1, &Error), 1);
+    ok_long(Error, 0);
+    List[1] = B;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 3);
+    ok_long(Error, 0);
+    Thread = OpenThread(SYNCHRONIZE, TRUE, GetCurrentThreadId());
+    List[1] = Thread;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 1);
+    ok_long(Error, 0);
+    CloseHandle(Thread);
+
+    /* A NULL entry leaves the process without any handle */
+    List[0] = NULL;
+    List[1] = A;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 0);
+    ok_long(Error, 0);
+
+    /* The list must name distinct inheritable handles, and the process must inherit */
+    List[0] = A;
+    ok_hex(HandleListChild(FALSE, List, 1, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+    List[0] = C;
+    ok_hex(HandleListChild(TRUE, List, 1, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+    List[0] = A;
+    List[1] = A;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+    List[1] = (HANDLE)(ULONG_PTR)0x1234;
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+    List[1] = GetCurrentProcess();
+    ok_hex(HandleListChild(TRUE, List, 2, &Error), 0xffffffff);
+    ok_long(Error, ERROR_INVALID_PARAMETER);
+
+    /* An empty list is refused */
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Size);
+    AttributeList = HeapAlloc(GetProcessHeap(), 0, Size);
+    InitializeProcThreadAttributeList(AttributeList, 1, 0, &Size);
+    SetLastError(0xdeadbeef);
+    ok(!UpdateProcThreadAttribute(AttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, List, 0, NULL, NULL),
+       "An empty list was accepted\n");
+    ok_long(GetLastError(), ERROR_BAD_LENGTH);
+    DeleteProcThreadAttributeList(AttributeList);
+    HeapFree(GetProcessHeap(), 0, AttributeList);
+
+    /* Without a list, every inheritable handle is inherited */
+    {
+        STARTUPINFOW Si = { sizeof(Si) };
+        PROCESS_INFORMATION Pi;
+        WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+        DWORD Code = 0;
+
+        GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+        _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+        ok(CreateProcessW(Path, CommandLine, NULL, NULL, TRUE, 0, NULL, NULL, &Si, &Pi), "CreateProcess failed: %lu\n", GetLastError());
+        WaitForSingleObject(Pi.hProcess, INFINITE);
+        GetExitCodeProcess(Pi.hProcess, &Code);
+        ok_hex(Code, 3);
+        CloseHandle(Pi.hThread);
+        CloseHandle(Pi.hProcess);
+    }
+
+    SetEnvironmentVariableW(L"CHROMEAPI_HANDLES", NULL);
+    CloseHandle(A);
+    CloseHandle(B);
+    CloseHandle(C);
 }
 
 /* The sandbox puts its targets in their job with PROC_THREAD_ATTRIBUTE_JOB_LIST:
@@ -1378,6 +1520,7 @@ static void test_find_large_fetch(void)
 
 START_TEST(chromeapi)
 {
+    test_handle_list_attribute();
 #ifdef _M_AMD64
     test_unwind_unaligned_xmm();
 #endif
