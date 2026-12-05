@@ -75,8 +75,11 @@ TermSrvCryptCompleteKeyExchange(
  * (TPKT/MCS Send Data) and fast-path input PDUs: when the security header (or
  * fast-path header) marks the PDU encrypted, the 8-byte MAC is stripped, the
  * payload is RC4-decrypted, and the length/flag fields are rewritten so the
- * existing plaintext parsers accept the result. No-op until the key exchange
- * has completed or when the PDU is not encrypted. *Length is updated in place. */
+ * result reads like the same PDU on an unencrypted connection: Client Info
+ * and licensing PDUs keep a basic security header without SEC_ENCRYPT, other
+ * slow-path PDUs lose it. No-op until the key exchange has completed or when
+ * the PDU is not encrypted, so unwrapping a buffer twice is harmless for the
+ * PDUs that keep their header. *Length is updated in place. */
 BOOL
 TermSrvCryptUnwrapInbound(
     _Inout_ TERMSRV_RDP_CRYPT *Crypt,
