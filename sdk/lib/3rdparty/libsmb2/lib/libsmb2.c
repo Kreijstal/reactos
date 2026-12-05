@@ -719,6 +719,11 @@ session_setup_cb(struct smb2_context *smb2, int status,
                 smb2->seal = 1;
                 smb2->sign = 0;
         }
+        if (rep->session_flags & SMB2_SESSION_FLAG_IS_NULL) {
+                /* A null session has no session key: it is never signed,
+                 * even when the server requires signing (MS-SMB2 3.2.5.3.1) */
+                smb2->sign = 0;
+        }
 
 #ifdef HAVE_LIBKRB5
        if (smb2->sec == SMB2_SEC_KRB5) {
@@ -3750,6 +3755,14 @@ smb2_session_setup_request_cb(struct smb2_context *smb2, int status, void *comma
                                                     &smb2->session_key,
                                                     &smb2->session_key_size) < 0) {
                                 have_valid_session_key = 0;
+                        }
+                        if (ntlmssp_get_authenticated(c_data->auth_data) &&
+                            (smb2->user == NULL || smb2->user[0] == '\0')) {
+                                /* An anonymous (null) session the embedder
+                                 * accepted has no session key, so it is not
+                                 * signed (MS-SMB2 3.3.5.5.3). */
+                                rep.session_flags |= SMB2_SESSION_FLAG_IS_NULL;
+                                smb2->sign = 0;
                         }
                 }
         }
