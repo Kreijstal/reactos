@@ -14,6 +14,8 @@
 
 #include <srvsvc_s.h>
 
+#include "share.h"
+
 #include <wine/debug.h>
 
 
