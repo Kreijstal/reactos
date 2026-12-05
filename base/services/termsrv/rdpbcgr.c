@@ -23,6 +23,13 @@
 #define SECURITY_FLAGS_LENGTH 4
 #define SEC_EXCHANGE_PKT 0x00000001
 #define SEC_INFO_PKT 0x00000040
+#define SEC_LICENSE_PKT 0x00000080
+#define SEC_REDIRECTION_PKT 0x00000400
+/* The flags that name the kind of PDU behind a basic security header. The
+ * other flags (SEC_ENCRYPT, SEC_LICENSE_ENCRYPT_SC, SEC_SECURE_CHECKSUM,
+ * SEC_FLAGSHI_VALID, ...) only qualify it (MS-RDPBCGR 2.2.8.1.1.2.1). */
+#define SEC_PDU_TYPE_MASK \
+    (SEC_EXCHANGE_PKT | SEC_INFO_PKT | SEC_LICENSE_PKT | SEC_REDIRECTION_PKT)
 #define INPUT_EVENTS_HEADER_LENGTH 4
 #define INPUT_EVENT_LENGTH 12
 #define FASTPATH_INPUT_ACTION_FASTPATH 0x00
@@ -502,8 +509,11 @@ ParseOpaqueSecurityPayload(
     if (SendData.PayloadLength < SECURITY_FLAGS_LENGTH)
         return TermSrvRdpBcgrInvalidLength;
 
+    /* A client may qualify the PDU with more flags: FreeRDP and mstsc send the
+     * Security Exchange PDU with SEC_LICENSE_ENCRYPT_SC (0x0201) and the Client
+     * Info PDU with SEC_SECURE_CHECKSUM. Only the PDU-type flags decide. */
     Flags = ReadLe32(SendData.Payload);
-    if (Flags != ExpectedFlags)
+    if ((Flags & SEC_PDU_TYPE_MASK) != ExpectedFlags)
         return TermSrvRdpBcgrUnsupportedPdu;
 
     Packet->Initiator = SendData.Initiator;
@@ -566,6 +576,28 @@ TermSrvRdpBcgrParseInputEvents(
 
     if (BufferLength != ExpectedLength)
         return TermSrvRdpBcgrInvalidLength;
+
+    if (InputEvents->NumberEvents > TERMSRV_RDPBCGR_MAX_INPUT_EVENTS)
+        return TermSrvRdpBcgrUnsupportedPdu;
+
+    /* TS_INPUT_EVENT: eventTime(4) messageType(2) then 6 bytes whose meaning
+     * depends on the type: flags + keyCode/unicode for keyboard events,
+     * pointerFlags + x + y for mouse events (MS-RDPBCGR 2.2.8.1.1.3.1.1). */
+    {
+        USHORT Index;
+
+        for (Index = 0; Index < InputEvents->NumberEvents; Index++)
+        {
+            const UCHAR *Event = &Buffer[INPUT_EVENTS_HEADER_LENGTH + (SIZE_T)Index * INPUT_EVENT_LENGTH];
+            TERMSRV_RDPBCGR_INPUT_EVENT *Out = &InputEvents->Events[Index];
+
+            Out->EventType = ReadLe16(&Event[4]);
+            Out->Flags = ReadLe16(&Event[6]);
+            Out->KeyCode = ReadLe16(&Event[8]);
+            Out->PointerX = ReadLe16(&Event[8]);
+            Out->PointerY = ReadLe16(&Event[10]);
+        }
+    }
 
     if (InputEvents->NumberEvents != 0)
     {
@@ -633,9 +665,11 @@ TermSrvRdpBcgrParseShareDataPdu(
     if (ShareLength < SHARE_DATA_HEADER_LENGTH)
         return TermSrvRdpBcgrInvalidLength;
 
-    BodyLength = ReadLe16(&Payload[12]);
-    if ((SIZE_T)BodyLength > ShareLength - SHARE_DATA_HEADER_LENGTH)
-        return TermSrvRdpBcgrInvalidLength;
+    /* The body runs to the end of the share control PDU (totalLength). The
+     * uncompressedLength field is not a reliable length: clients disagree on
+     * what it counts (aardwolf sends totalLength, others the body plus 4),
+     * and Windows does not use it for uncompressed PDUs either. */
+    BodyLength = (USHORT)(ShareLength - SHARE_DATA_HEADER_LENGTH);
 
     ShareData->ShareId = ReadLe32(&Payload[6]);
     ShareData->DataType = Payload[14];
@@ -687,7 +721,7 @@ TermSrvRdpBcgrParseFastPathInputEvents(
     SIZE_T Offset;
     SIZE_T PacketLength;
     UCHAR EventCount;
-    UCHAR Index;
+    UINT Index;
 
     if (InputEvents == NULL || Buffer == NULL)
         return TermSrvRdpBcgrInvalidHeader;
@@ -701,8 +735,6 @@ TermSrvRdpBcgrParseFastPathInputEvents(
         return TermSrvRdpBcgrUnsupportedPdu;
 
     EventCount = (Buffer[0] >> 2) & 0x0f;
-    if (EventCount == 0)
-        return TermSrvRdpBcgrInvalidLength;
 
     Offset = 2;
     PacketLength = Buffer[1];
@@ -723,6 +755,18 @@ TermSrvRdpBcgrParseFastPathInputEvents(
 
     if (PacketLength != BufferLength)
         return TermSrvRdpBcgrInvalidLength;
+
+    /* More than 15 events: numEvents in the header is 0 and the count follows
+     * the header in a byte of its own (MS-RDPBCGR 2.2.8.1.2). */
+    if (EventCount == 0)
+    {
+        if (Offset >= PacketLength)
+            return TermSrvRdpBcgrInvalidLength;
+
+        EventCount = Buffer[Offset++];
+        if (EventCount == 0)
+            return TermSrvRdpBcgrInvalidLength;
+    }
 
     InputEvents->NumberEvents = EventCount;
 
@@ -762,6 +806,28 @@ TermSrvRdpBcgrParseFastPathInputEvents(
 
         if (Offset + EventPayloadLength > PacketLength)
             return TermSrvRdpBcgrNeedMoreData;
+
+        {
+            TERMSRV_RDPBCGR_INPUT_EVENT *Out = &InputEvents->Events[Index];
+
+            Out->EventType = EventCode;
+            Out->Flags = EventHeader & 0x1f;
+            if (EventCode == FASTPATH_INPUT_EVENT_MOUSE ||
+                EventCode == FASTPATH_INPUT_EVENT_MOUSEX)
+            {
+                Out->Flags = ReadLe16(&Buffer[Offset]);
+                Out->PointerX = ReadLe16(&Buffer[Offset + 2]);
+                Out->PointerY = ReadLe16(&Buffer[Offset + 4]);
+            }
+            else if (EventCode == FASTPATH_INPUT_EVENT_SCANCODE)
+            {
+                Out->KeyCode = Buffer[Offset];
+            }
+            else if (EventCode == FASTPATH_INPUT_EVENT_UNICODE)
+            {
+                Out->KeyCode = ReadLe16(&Buffer[Offset]);
+            }
+        }
 
         if (Index == 0)
         {
@@ -1037,6 +1103,7 @@ TermSrvRdpBcgrWriteMcsSendDataPayload(
     SIZE_T BodyLength;
     SIZE_T PacketLength;
     SIZE_T HeaderLength;
+    SIZE_T LengthBytes;
 
     if (BytesWritten == NULL)
         return TermSrvRdpBcgrInvalidHeader;
@@ -1056,7 +1123,13 @@ TermSrvRdpBcgrWriteMcsSendDataPayload(
         return TermSrvRdpBcgrInvalidLength;
     }
 
-    BodyLength = 8 + SendData->PayloadLength;
+    /* userData length is a PER length determinant: one byte below 0x80,
+     * otherwise two bytes with the high bit set (and at most 0x3fff). */
+    if (SendData->PayloadLength > 0x3fff)
+        return TermSrvRdpBcgrInvalidLength;
+
+    LengthBytes = (SendData->PayloadLength < 0x80) ? 1 : 2;
+    BodyLength = 6 + LengthBytes + SendData->PayloadLength;
     PacketLength = HeaderLength + BodyLength;
     if (BufferLength < PacketLength)
         return TermSrvRdpBcgrBufferTooSmall;
@@ -1073,9 +1146,12 @@ TermSrvRdpBcgrWriteMcsSendDataPayload(
     WriteBe16(&Buffer[8], SendData->Initiator);
     WriteBe16(&Buffer[10], SendData->ChannelId);
     Buffer[12] = SendData->Priority;
-    WriteBe16(&Buffer[13], (USHORT)SendData->PayloadLength);
+    if (LengthBytes == 1)
+        Buffer[13] = (UCHAR)SendData->PayloadLength;
+    else
+        WriteBe16(&Buffer[13], (USHORT)(0x8000 | SendData->PayloadLength));
     if (SendData->PayloadLength != 0)
-        memcpy(&Buffer[15], SendData->Payload, SendData->PayloadLength);
+        memcpy(&Buffer[13 + LengthBytes], SendData->Payload, SendData->PayloadLength);
 
     *BytesWritten = PacketLength;
     return TermSrvRdpBcgrSuccess;
