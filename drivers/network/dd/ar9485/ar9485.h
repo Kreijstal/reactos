@@ -1,10 +1,20 @@
 /*
  * PROJECT:     ReactOS Atheros AR9485 Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
- * PURPOSE:     NDIS 6.20 native-802.11 miniport for the AR9485 PCIe chip
- *              (PCI 168C:0032).  This header collects the shared adapter
+ * PURPOSE:     NDIS 6.20 native-802.11 miniport for the Atheros ath9k
+ *              family: the AR9485 (PCI 168C:0032, AR9300/EDMA generation)
+ *              and the AR9287 (PCI 168C:002D, PCIe 168C:002E, AR9002
+ *              generation).  This header collects the shared adapter
  *              extension and forward declarations consumed by every
  *              ar9485 .c file.
+ *
+ *              The module keeps its historical name.  Everything above the
+ *              register file -- MLME, OIDs, crypto, the WPA2/WPA3 paths --
+ *              is chip-independent; what differs per family is the
+ *              hardware layer under ath9k/ (hw_reset.c and friends for the
+ *              AR9300 family, hw_ar9002.c/eeprom_ar9287.c for the AR9002
+ *              family) and the DMA descriptor format, which send.c and
+ *              receive.c switch on Adapter->Ar9002.
  *
  * Phase 1a scope: load, bind to PCI\VEN_168C&DEV_0032, map BAR0, read the
  * AR_SREV register at offset 0x4020, and log the chip-revision.  No data
@@ -40,6 +50,7 @@
 #include "tkiprx.h"
 #include <reactos/nwifi_sae.h>
 #include "chipcmd.h"
+#include "ath9k/hw_info.h"
 
 /* Register offsets and bit math now live under ath9k/reg.h (slice 1) and
  * are consumed via ath9k/hw_min.h's verbatim AR_SREV_* constants
@@ -49,9 +60,15 @@
  * AR_SREV(_ah) function-form macro for the same register. */
 #define AR9485_AR_SREV_OFFSET       0x4020
 
-/* Chip-version constant used as the acceptance check after
+/* Chip-version constants used as the acceptance check after
  * ar9485_read_revisions() returns. */
 #define AR_SREV_VERSION_9485        0x240
+#define AR_SREV_VERSION_9287        0x180
+
+/* PCI device IDs this miniport binds (ath9k hw.h). */
+#define AR9485_DEVID_AR9485_PCIE    0x0032
+#define AR9485_DEVID_AR9287_PCI     0x002d
+#define AR9485_DEVID_AR9287_PCIE    0x002e
 
 #define AR9485_TAG                  'A584'
 
@@ -64,6 +81,11 @@
 #define AR9485_RX_BUFFER_COUNT      64
 #define AR9485_RX_BUFFER_SIZE       4096
 #define AR9485_RX_STATUS_SIZE       48
+/* AR9002 family: each receive buffer starts with its ar5416_desc (13 words
+ * used), then the frame at this offset, cache-line aligned.  The hardware
+ * finds the frame through ds_data rather than at a fixed offset, so the
+ * split is ours to choose. */
+#define AR9002_RX_DESC_SPACE        128
 #define AR9485_MAX_BSS              64
 #define AR9485_MAX_BSS_IE_SIZE      512
 
@@ -73,7 +95,9 @@
 #define AR9485_TX_QCU               0
 #define AR9485_TX_DCU               0
 #define AR9485_TX_SLOT_COUNT        8
-/* This part is 1x1: the only transmit chain, named in every ctl18 rate series. */
+/* The AR9485 is 1x1: the only transmit chain, named in every ctl18 rate
+ * series.  An AR9287 is 2x2 and takes its mask from the EEPROM
+ * (Adapter->TxChainMask). */
 #define AR9485_TX_CHAINMASK         1
 #define AR9485_TX_FRAME_SIZE        2432
 #define AR9485_TXS_RING_COUNT       64
@@ -159,6 +183,23 @@ typedef struct _AR9485_ADAPTER
     ULONG                   SregRaw;
     ULONG                   MacVersion;
     ULONG                   MacRevision;
+    BOOLEAN                 IsPciExpress;
+
+    /* AR9002 family (AR9287): non-EDMA descriptors, linked lists for both
+     * directions, no transmit status ring.  FALSE for the AR9485. */
+    BOOLEAN                 Ar9002;
+    /* Chains named in every transmit descriptor's rate series. */
+    UCHAR                   TxChainMask;
+    AR9485_HW_INFO          HwInfo;
+
+    /*
+     * The PCI (not PCIe) AR9287 must never see two register accesses in
+     * flight from different processors (ath9k serialize_regmode, hw.c):
+     * the part loops in hardware.  When set, AR9485_READ_REG/WRITE_REG and
+     * the ath9k reg_ops take RegLock around every access.
+     */
+    BOOLEAN                 SerializeRegs;
+    KSPIN_LOCK              RegLock;
 
     /* Permanent MAC address recovered from the card's EEPROM/OTP in
      * Phase 2a.  MacAddressValid is FALSE until the restore has both
@@ -222,6 +263,11 @@ typedef struct _AR9485_ADAPTER
     PVOID                   TxStatusRing;
     NDIS_PHYSICAL_ADDRESS   TxStatusRingPa;
     ULONG                   TxStatusIndex;
+    /* AR9002: the slot whose descriptor ends the QCU's chain, or
+     * AR9485_TX_NONE when the queue has no holding descriptor (after a
+     * reset).  A new frame is linked from it rather than written to
+     * AR_QTXDP; see AR9485SubmitDescriptor(). */
+    ULONG                   TxLastSlot;
     BOOLEAN                 TxInitialized;
     BOOLEAN                 TxReady;
 
@@ -231,6 +277,13 @@ typedef struct _AR9485_ADAPTER
     NDIS_HANDLE             RxNblPool;
     ULONG                   RxIndex;
     BOOLEAN                 RxArmed;
+    /* AR9002 receive list: the buffer whose ds_link ends the chain, and the
+     * most recently completed buffer, which is held back from the list for
+     * one round because the DMA engine may still re-read its link word
+     * (ath9k's rx.buf_hold).  RxHeld is AR9485_RX_NONE when nothing is
+     * held. */
+    ULONG                   RxTail;
+    ULONG                   RxHeld;
 
     ULONG64                 TxFrameCount;
     ULONG64                 TxFailureCount;
@@ -380,6 +433,9 @@ typedef struct _AR9485_ADAPTER
     LONG                    Flags;
 } AR9485_ADAPTER, *PAR9485_ADAPTER;
 
+#define AR9485_RX_NONE              ((ULONG)-1)
+#define AR9485_TX_NONE              ((ULONG)-1)
+
 /* Default bring-up channel: 2412 MHz (2.4 GHz channel 1). */
 #define AR9485_DEFAULT_CHANNEL_MHZ  2412
 
@@ -387,13 +443,32 @@ typedef struct _AR9485_ADAPTER
 FORCEINLINE ULONG
 AR9485_READ_REG(_In_ PAR9485_ADAPTER Adapter, _In_ ULONG Offset)
 {
-    return READ_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset));
+    ULONG Value;
+    KIRQL Irql;
+
+    if (!Adapter->SerializeRegs)
+        return READ_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset));
+
+    KeAcquireSpinLock(&Adapter->RegLock, &Irql);
+    Value = READ_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset));
+    KeReleaseSpinLock(&Adapter->RegLock, Irql);
+    return Value;
 }
 
 FORCEINLINE VOID
 AR9485_WRITE_REG(_In_ PAR9485_ADAPTER Adapter, _In_ ULONG Offset, _In_ ULONG Value)
 {
+    KIRQL Irql;
+
+    if (!Adapter->SerializeRegs)
+    {
+        WRITE_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset), Value);
+        return;
+    }
+
+    KeAcquireSpinLock(&Adapter->RegLock, &Irql);
     WRITE_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset), Value);
+    KeReleaseSpinLock(&Adapter->RegLock, Irql);
 }
 
 /* ath9k/hw_reset.c - PHY/MAC bring-up, opaque context (see hw_min.h). */
@@ -406,6 +481,9 @@ bool ar9485_hw_start(void *hwctx, void *bar0_base, u32 bar0_len,
  * see the comment on ar9485_hw_set_dma() and docs/asus.txt. */
 void ar9485_hw_set_txstatus_ring(void *hwctx, u32 ts_paddr_start,
                                  u32 ring_bytes);
+/* Chip facts the context learned at init (ath9k/hw_info.h). */
+bool ar9485_hw_query_info(void *hwctx, PAR9485_HW_INFO info);
+void ar9485_hw_set_serialize_lock(void *hwctx, KSPIN_LOCK *lock);
 
 NDIS_STATUS AR9485InitializeReceiver(_In_ PAR9485_ADAPTER Adapter);
 VOID AR9485ShutdownReceiver(_In_ PAR9485_ADAPTER Adapter);
