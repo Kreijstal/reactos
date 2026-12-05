@@ -9,12 +9,14 @@
 #include <apitest.h>
 
 extern void func_DsRoleGetPrimaryDomainInformation(void);
+extern void func_NetUserAdd(void);
 extern void func_NetUserDel(void);
 extern void func_SharedSvcHost(void);
 
 const struct test winetest_testlist[] =
 {
     { "DsRoleGetPrimaryDomainInformation", func_DsRoleGetPrimaryDomainInformation },
+    { "NetUserAdd", func_NetUserAdd },
     { "NetUserDel", func_NetUserDel },
     { "SharedSvcHost", func_SharedSvcHost },
 

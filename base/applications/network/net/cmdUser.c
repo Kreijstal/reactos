@@ -1144,6 +1144,24 @@ done:
 }
 
 
+/* Report the result of a command: success, or the error with its text,
+ * never silently. Returns the exit code (2 for an error, like Windows) */
+static
+INT
+PrintUserStatus(
+    NET_API_STATUS Status)
+{
+    if (Status == NERR_Success || Status == ERROR_MORE_DATA)
+    {
+        PrintMessageString(TranslateAppMessage(Status));
+        return 0;
+    }
+
+    PrintErrorMessage(Status);
+    return 2;
+}
+
+
 INT
 cmdUser(
     INT argc,
@@ -1218,14 +1236,12 @@ cmdUser(
     if (lpUserName == NULL && lpPassword == NULL)
     {
         Status = EnumerateUsers();
-        PrintMessageString(TranslateAppMessage(Status));
-        return 0;
+        return PrintUserStatus(Status);
     }
     else if (lpUserName != NULL && lpPassword == NULL && argc == 3)
     {
         Status = DisplayUser(lpUserName);
-        PrintMessageString(TranslateAppMessage(Status));
-        return 0;
+        return PrintUserStatus(Status);
     }
 
     if (bAdd && bDelete)
@@ -1250,8 +1266,7 @@ cmdUser(
                                 (LPBYTE*)&pUserInfo);
         if (Status != NERR_Success)
         {
-            PrintMessageString(TranslateAppMessage(Status));
-            result = 1;
+            result = PrintUserStatus(Status);
             goto done;
         }
     }
@@ -1442,7 +1457,7 @@ cmdUser(
                             lpUserName);
     }
 
-    PrintMessageString(TranslateAppMessage(Status));
+    result = PrintUserStatus(Status);
 
     if (Status == NERR_Success &&
         lpPassword != NULL &&
@@ -1464,7 +1479,7 @@ done:
     if (!bAdd && !bDelete && pUserInfo != NULL)
         NetApiBufferFree(pUserInfo);
 
-    if (result != 0)
+    if (result == 1)
     {
         PrintMessageString(4381);
         ConPuts(StdOut, L"\n");
