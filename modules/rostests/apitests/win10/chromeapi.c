@@ -1190,8 +1190,51 @@ static void test_association_registration(void)
     ok_long(IApplicationAssociationRegistration_Release(Registration), 0);
 }
 
+/* base::FileEnumerator, which leveldb lists its directories with, asks for
+ * large fetches */
+static void test_find_large_fetch(void)
+{
+    WCHAR Directory[MAX_PATH], Pattern[MAX_PATH];
+    WIN32_FIND_DATAW Data;
+    HANDLE Find;
+    BOOL SawDot = FALSE;
+
+    GetTempPathW(ARRAYSIZE(Directory), Directory);
+    wcscat(Directory, L"chromeapi_find");
+    RemoveDirectoryW(Directory);
+    ok(CreateDirectoryW(Directory, NULL), "CreateDirectory failed: %lu\n", GetLastError());
+    _snwprintf(Pattern, ARRAYSIZE(Pattern), L"%s\\*", Directory);
+
+    Find = FindFirstFileExW(Pattern, FindExInfoBasic, &Data, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    ok(Find != INVALID_HANDLE_VALUE, "FindFirstFileEx failed: %lu\n", GetLastError());
+    if (Find != INVALID_HANDLE_VALUE)
+    {
+        do
+            SawDot |= !wcscmp(Data.cFileName, L".");
+        while (FindNextFileW(Find, &Data));
+        ok_long(GetLastError(), ERROR_NO_MORE_FILES);
+        FindClose(Find);
+    }
+    ok(SawDot, "No . entry\n");
+
+    Find = FindFirstFileExW(Pattern, FindExInfoStandard, &Data, FindExSearchNameMatch, NULL,
+                            FIND_FIRST_EX_CASE_SENSITIVE | FIND_FIRST_EX_LARGE_FETCH | 4 /* ON_DISK_ENTRIES_ONLY */);
+    ok(Find != INVALID_HANDLE_VALUE, "FindFirstFileEx failed: %lu\n", GetLastError());
+    if (Find != INVALID_HANDLE_VALUE)
+        FindClose(Find);
+
+    SetLastError(0xdeadbeef);
+    Find = FindFirstFileExW(Pattern, FindExInfoBasic, &Data, FindExSearchNameMatch, NULL, 8);
+    ok(Find == INVALID_HANDLE_VALUE, "FindFirstFileEx accepted an unknown flag\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    if (Find != INVALID_HANDLE_VALUE)
+        FindClose(Find);
+    RemoveDirectoryW(Directory);
+}
+
 START_TEST(chromeapi)
 {
+    test_find_large_fetch();
     test_close_during_synchronous_io();
     test_association_registration();
     test_if_table2();
