@@ -518,6 +518,7 @@ PS2MousePropPageProvider(
     PROPSHEETPAGEW PropSheetPage;
     HPROPSHEETPAGE hPropSheetPage;
     PMOUSE_INFO pMouseInfo;
+    INITCOMMONCONTROLSEX InitControls;
 
     DPRINT("PS2MousePropPageProvider(%p %p %lx)\n",
            lpPropSheetPageRequest, lpfnAddPropSheetPageProc, lParam);
@@ -541,6 +542,11 @@ PS2MousePropPageProvider(
         HeapFree(GetProcessHeap(), 0, pMouseInfo);
         return FALSE;
     }
+
+    /* The sample rate up-down control */
+    InitControls.dwSize = sizeof(InitControls);
+    InitControls.dwICC = ICC_UPDOWN_CLASS;
+    InitCommonControlsEx(&InitControls);
 
     PropSheetPage.dwSize = sizeof(PROPSHEETPAGEW);
     PropSheetPage.dwFlags = 0;
