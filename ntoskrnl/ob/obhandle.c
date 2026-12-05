@@ -2236,6 +2236,71 @@ ObpCloseHandleCallback(IN PHANDLE_TABLE_ENTRY HandleTableEntry,
     return TRUE;
 }
 
+/* The handles a new process inherits, when its creator lists them */
+typedef struct _OBP_INHERIT_LIST
+{
+    PHANDLE Handles;
+    ULONG Count;
+} OBP_INHERIT_LIST, *POBP_INHERIT_LIST;
+
+static
+int
+__cdecl
+ObpCompareHandles(const void *First, const void *Second)
+{
+    ULONG_PTR A = (ULONG_PTR)*(const HANDLE *)First;
+    ULONG_PTR B = (ULONG_PTR)*(const HANDLE *)Second;
+
+    return (A < B) ? -1 : (A > B);
+}
+
+/*
+ * Checks the handles a process is created to inherit (PS_ATTRIBUTE_HANDLE_LIST)
+ * as Windows does: each must be an inheritable handle of the parent and appear
+ * once. A NULL entry makes the process inherit no handle. Sorts the list.
+ */
+static
+NTSTATUS
+ObpCheckInheritList(IN PHANDLE_TABLE ParentTable,
+                    IN OUT PHANDLE Handles,
+                    IN ULONG Count,
+                    OUT PBOOLEAN InheritNone)
+{
+    PHANDLE_TABLE_ENTRY Entry;
+    BOOLEAN Inheritable;
+    ULONG i;
+
+    *InheritNone = FALSE;
+    for (i = 0; i < Count; i++)
+    {
+        /* Compare handles without their tag bits */
+        Handles[i] = (HANDLE)((ULONG_PTR)Handles[i] & ~(ULONG_PTR)(sizeof(ULONG) - 1));
+        if (!Handles[i])
+        {
+            *InheritNone = TRUE;
+            continue;
+        }
+
+        /* Pseudo handles and kernel handles are no handles of the parent */
+        if ((LONG_PTR)Handles[i] < 0) return STATUS_INVALID_PARAMETER;
+
+        KeEnterCriticalRegion();
+        Entry = ExMapHandleToPointer(ParentTable, Handles[i]);
+        Inheritable = (Entry) && (Entry->ObAttributes & OBJ_INHERIT);
+        if (Entry) ExUnlockHandleTableEntry(ParentTable, Entry);
+        KeLeaveCriticalRegion();
+        if (!Inheritable) return STATUS_INVALID_PARAMETER;
+    }
+
+    /* No handle may be listed twice */
+    qsort(Handles, Count, sizeof(HANDLE), ObpCompareHandles);
+    for (i = 1; i < Count; i++)
+    {
+        if (Handles[i] && (Handles[i] == Handles[i - 1])) return STATUS_INVALID_PARAMETER;
+    }
+    return STATUS_SUCCESS;
+}
+
 /*++
 * @name ObpDuplicateHandleCallback
 *
@@ -2260,15 +2325,26 @@ NTAPI
 ObpDuplicateHandleCallback(IN PEPROCESS Process,
                            IN PHANDLE_TABLE HandleTable,
                            IN PHANDLE_TABLE_ENTRY OldEntry,
-                           IN PHANDLE_TABLE_ENTRY HandleTableEntry)
+                           IN PHANDLE_TABLE_ENTRY HandleTableEntry,
+                           IN HANDLE Handle,
+                           IN PVOID Context)
 {
     POBJECT_HEADER ObjectHeader;
+    POBP_INHERIT_LIST InheritList = Context;
     BOOLEAN Ret = FALSE;
     NTSTATUS Status;
     PAGED_CODE();
 
-    /* Make sure that the handle is inheritable */
+    /* Make sure that the handle is inheritable, and listed if there's a list */
     Ret = (HandleTableEntry->ObAttributes & OBJ_INHERIT) != 0;
+    if (Ret && InheritList)
+    {
+        Ret = bsearch(&Handle,
+                      InheritList->Handles,
+                      InheritList->Count,
+                      sizeof(HANDLE),
+                      ObpCompareHandles) != NULL;
+    }
     if (Ret)
     {
         /* Get the object header */
@@ -2385,9 +2461,14 @@ ObClearProcessHandleTable(IN PEPROCESS Process)
 NTSTATUS
 NTAPI
 ObInitProcess(IN PEPROCESS Parent OPTIONAL,
-              IN PEPROCESS Process)
+              IN PEPROCESS Process,
+              IN PHANDLE HandleList OPTIONAL,
+              IN ULONG HandleCount)
 {
     PHANDLE_TABLE ParentTable, ObjectTable;
+    OBP_INHERIT_LIST InheritList;
+    BOOLEAN InheritNone = FALSE;
+    NTSTATUS Status;
 
     /* Check for a parent */
     if (Parent)
@@ -2396,11 +2477,32 @@ ObInitProcess(IN PEPROCESS Parent OPTIONAL,
         ParentTable = ObReferenceProcessHandleTable(Parent);
         if (!ParentTable) return STATUS_PROCESS_IS_TERMINATING;
 
+        /* Check the handles the process should only inherit, if listed */
+        if (HandleList)
+        {
+            Status = ObpCheckInheritList(ParentTable, HandleList, HandleCount, &InheritNone);
+            if (!NT_SUCCESS(Status))
+            {
+                ObDereferenceProcessHandleTable(Parent);
+                return Status;
+            }
+            InheritList.Handles = HandleList;
+            InheritList.Count = HandleCount;
+        }
+
         /* Duplicate it */
-        ObjectTable = ExDupHandleTable(Process,
-                                       ParentTable,
-                                       ObpDuplicateHandleCallback,
-                                       OBJ_INHERIT);
+        if (InheritNone)
+        {
+            ObjectTable = ExCreateHandleTable(Process);
+        }
+        else
+        {
+            ObjectTable = ExDupHandleTable(Process,
+                                           ParentTable,
+                                           ObpDuplicateHandleCallback,
+                                           HandleList ? &InheritList : NULL,
+                                           OBJ_INHERIT);
+        }
     }
     else
     {

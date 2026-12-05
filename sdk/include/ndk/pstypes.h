@@ -90,6 +90,14 @@ extern POBJECT_TYPE NTSYSAPI PsJobType;
 #define PROCESS_CREATE_FLAGS_OVERRIDE_ADDRESS_SPACE 0x00000008
 #define PROCESS_CREATE_FLAGS_LARGE_PAGES            0x00000010
 #define PROCESS_CREATE_FLAGS_ALL_LARGE_PAGE_FLAGS   PROCESS_CREATE_FLAGS_LARGE_PAGES
+#ifdef __REACTOS__
+//
+// ReactOS: kernel32 passes NtCreateProcessEx a PS_ATTRIBUTE_LIST of creation
+// attributes, such as PS_ATTRIBUTE_HANDLE_LIST, in
+// NtCurrentTeb()->NtTib.ArbitraryUserPointer
+//
+#define PROCESS_CREATE_FLAGS_REACTOS_ATTRIBUTE_LIST 0x80000000
+#endif
 #define PROCESS_CREATE_FLAGS_LEGAL_MASK             (PROCESS_CREATE_FLAGS_BREAKAWAY | \
                                                      PROCESS_CREATE_FLAGS_NO_DEBUG_INHERIT | \
                                                      PROCESS_CREATE_FLAGS_INHERIT_HANDLES | \
