@@ -93,6 +93,22 @@ SetDword(
        "RegSetValueExW(%S) failed\n", Name);
 }
 
+/* RegDeleteTreeW is not available before NT 6: delete the known leaves. */
+static VOID
+DeleteTestKey(VOID)
+{
+    HKEY Root;
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, TEST_KEY, 0, KEY_ALL_ACCESS, &Root) == ERROR_SUCCESS)
+    {
+        RegDeleteKeyW(Root, L"Server");
+        RegDeleteKeyW(Root, L"WinStation");
+        RegDeleteKeyW(Root, L"Policy");
+        RegCloseKey(Root);
+    }
+    RegDeleteKeyW(HKEY_CURRENT_USER, TEST_KEY);
+}
+
 static VOID
 TestConfig(VOID)
 {
@@ -108,7 +124,7 @@ TestConfig(VOID)
     ok(Config.SecurityLayer == TERMSRV_AUTH_SECURITY_LAYER_NEGOTIATE, "SecurityLayer %lu\n", Config.SecurityLayer);
     ok(Config.PortNumber == 3389, "PortNumber %u\n", Config.PortNumber);
 
-    RegDeleteTreeW(HKEY_CURRENT_USER, TEST_KEY);
+    DeleteTestKey();
     if (RegCreateKeyExW(HKEY_CURRENT_USER, TEST_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Root, NULL) != ERROR_SUCCESS)
     {
         skip("Cannot create %S\n", TEST_KEY);
@@ -160,7 +176,7 @@ TestConfig(VOID)
     RegCloseKey(WinStation);
     RegCloseKey(Server);
     RegCloseKey(Root);
-    RegDeleteTreeW(HKEY_CURRENT_USER, TEST_KEY);
+    DeleteTestKey();
 }
 
 static VOID
