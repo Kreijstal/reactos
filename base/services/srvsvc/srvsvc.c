@@ -80,6 +80,7 @@ ServiceControlHandler(DWORD dwControl,
         case SERVICE_CONTROL_STOP:
             TRACE("  SERVICE_CONTROL_STOP received\n");
             UpdateServiceStatus(SERVICE_STOP_PENDING);
+            SmbSrvStop();
             /* Stop serving our interface.  The RPC server of the process is
              * shared with the other services in it: only the last one to stop
              * may stop it listening */
@@ -106,6 +107,7 @@ ServiceControlHandler(DWORD dwControl,
         case SERVICE_CONTROL_SHUTDOWN:
             TRACE("  SERVICE_CONTROL_SHUTDOWN received\n");
             UpdateServiceStatus(SERVICE_STOP_PENDING);
+            SmbSrvStop();
             /* Stop serving our interface.  The RPC server of the process is
              * shared with the other services in it: only the last one to stop
              * may stop it listening */
@@ -117,6 +119,29 @@ ServiceControlHandler(DWORD dwControl,
             TRACE("  Control %lu received\n", dwControl);
             return ERROR_CALL_NOT_IMPLEMENTED;
     }
+}
+
+
+/* LanmanServer\Parameters\SMB2 (REG_DWORD, default 1), as on Windows */
+static
+BOOL
+IsSmb2Enabled(VOID)
+{
+    DWORD dwValue = 1, dwSize = sizeof(dwValue), dwType;
+    HKEY hKey;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters",
+                      0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        if (RegQueryValueExW(hKey, L"SMB2", NULL, &dwType, (LPBYTE)&dwValue,
+                             &dwSize) != ERROR_SUCCESS || dwType != REG_DWORD)
+        {
+            dwValue = 1;
+        }
+        RegCloseKey(hKey);
+    }
+    return dwValue != 0;
 }
 
 
@@ -140,6 +165,14 @@ ServiceInit(VOID)
     }
     else
         CloseHandle(hThread);
+
+    /* Serve files over SMB2/3 on TCP port 445 */
+    if (IsSmb2Enabled())
+    {
+        DWORD dwError = SmbSrvStart(445);
+        if (dwError != ERROR_SUCCESS)
+            ERR("SmbSrvStart() failed (Error %lu)\n", dwError);
+    }
 
     /* Report a running server service */
     SetServiceBits(ServiceStatusHandle,

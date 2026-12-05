@@ -292,7 +292,13 @@ NetrShareAdd(
     if (Level != 2 && Level != 502 && Level != 503)
         return ERROR_INVALID_LEVEL;
     if (InfoStruct == NULL || InfoStruct->ShareInfo2 == NULL)
+    {
+        TRACE("no share info (%p)\n", InfoStruct);
         return ERROR_INVALID_PARAMETER;
+    }
+    TRACE("netname %S type 0x%lx path %S remark %S\n",
+          InfoStruct->ShareInfo2->shi2_netname, InfoStruct->ShareInfo2->shi2_type,
+          InfoStruct->ShareInfo2->shi2_path, InfoStruct->ShareInfo2->shi2_remark);
     if (!SrvCallerIsAdmin())
         return ERROR_ACCESS_DENIED;
 
