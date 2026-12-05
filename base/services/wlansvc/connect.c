@@ -147,6 +147,19 @@ WlanSvcConnect(PWLANSVC_INTERFACE Iface, const PWLAN_CONNECTION_PARAMETERS pPara
         cipher = bss->DefaultCipher;
     }
 
+    /* WPA3 transition: a WPA3SAE profile that allows it falls back to
+     * WPA2-PSK on an AP without SAE; a WPA2-PSK profile moves up to SAE on
+     * an AP that offers both (Windows does the same).  The password is the
+     * same either way. */
+    if (bss != NULL && prof != NULL)
+    {
+        if (auth == DOT11_AUTH_ALGO_WPA3_SAE && !bss->AkmSae && bss->AkmPsk &&
+            prof->TransitionMode)
+            auth = DOT11_AUTH_ALGO_RSNA_PSK;
+        else if (auth == DOT11_AUTH_ALGO_RSNA_PSK && bss->AkmSae && bss->AkmPsk)
+            auth = DOT11_AUTH_ALGO_WPA3_SAE;
+    }
+
     /* Install the PSK first so it is in place before association starts. */
     if (prof != NULL && prof->KeyLength != 0)
         WlanSvcInstallProfileKey(Iface, prof, cipher);
