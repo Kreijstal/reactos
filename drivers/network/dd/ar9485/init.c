@@ -13,6 +13,37 @@
 #define NDEBUG
 #include <debug.h>
 
+/* ndis.sys exports NdisMGetBusData (60io.c) and reads the device's own
+ * configuration space through its PDO's bus interface.  The e1000e compat
+ * header pulled in by ar9485.h maps the name onto HalGetBusDataByOffset on
+ * bus 0 slot 0 -- some other device entirely -- so call the real one. */
+#ifdef NdisMGetBusData
+#undef NdisMGetBusData
+#endif
+ULONG NTAPI
+NdisMGetBusData(
+    _In_ NDIS_HANDLE NdisMiniportHandle,
+    _In_ ULONG WhichSpace,
+    _In_ ULONG Offset,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length);
+
+#ifdef NdisMSetBusData
+#undef NdisMSetBusData
+#endif
+ULONG NTAPI
+NdisMSetBusData(
+    _In_ NDIS_HANDLE NdisMiniportHandle,
+    _In_ ULONG WhichSpace,
+    _In_ ULONG Offset,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length);
+
+static VOID
+AR9485ReadPciIdentity(_In_ PAR9485_ADAPTER Adapter);
+static NDIS_STATUS
+AR9002InitializeChip(_In_ PAR9485_ADAPTER Adapter);
+
 static NDIS_STATUS
 AR9485SetRegistrationAttributes(_In_ PAR9485_ADAPTER Adapter);
 static NDIS_STATUS
@@ -82,7 +113,21 @@ AR9485MiniportInitializeEx(
         goto Fail;
     }
 
+    AR9485ReadPciIdentity(Adapter);
     AR9485DetectChip(Adapter);
+
+    if (Adapter->MacVersion == AR_SREV_VERSION_9287)
+    {
+        /* AR9002 family.  Bring-up, EEPROM and MAC address all come from
+         * hw_ar9002.c / eeprom_ar9287.c; the data path below is shared
+         * with the AR9485 and switches on Adapter->Ar9002 where the
+         * descriptor format differs. */
+        Adapter->Flags |= AR9485_FLAG_HW_RECOGNIZED;
+        Status = AR9002InitializeChip(Adapter);
+        if (Status != NDIS_STATUS_SUCCESS)
+            goto Fail;
+        goto PhyStart;
+    }
 
     if (Adapter->MacVersion != AR_SREV_VERSION_9485)
     {
@@ -90,14 +135,16 @@ AR9485MiniportInitializeEx(
          * logged from bare metal.  From Phase 2a on we drive the chip -
          * power-on reset, OTP state machine - so a part we cannot
          * identify must not be touched at all. */
-        DPRINT1("AR9485: unexpected chip-version 0x%03x (want 0x%03x); "
-                "refusing to drive an unidentified part\n",
-                Adapter->MacVersion, AR_SREV_VERSION_9485);
+        DPRINT1("AR9485: unexpected chip-version 0x%03x (want 0x%03x AR9485 "
+                "or 0x%03x AR9287); refusing to drive an unidentified part\n",
+                Adapter->MacVersion, AR_SREV_VERSION_9485,
+                AR_SREV_VERSION_9287);
         Status = NDIS_STATUS_ADAPTER_NOT_FOUND;
         goto Fail;
     }
 
     Adapter->Flags |= AR9485_FLAG_HW_RECOGNIZED;
+    Adapter->TxChainMask = AR9485_TX_CHAINMASK;
 
     Status = AR9485ReadMacAddress(Adapter);
     if (Status != NDIS_STATUS_SUCCESS)
@@ -140,6 +187,7 @@ AR9485MiniportInitializeEx(
         DPRINT1("AR9485: continuing without EEPROM board values\n");
     }
 
+PhyStart:
     if (!ar9485_hw_start(Adapter->HwContext,
                          Adapter->IoBase,
                          Adapter->IoLength,
@@ -203,8 +251,9 @@ AR9485MiniportInitializeEx(
         goto Fail;
     }
 
-    DPRINT1("AR9485: initialized: SREV=0x%08x version=0x%03x rev=%u "
+    DPRINT1("AR9485: initialized %s: SREV=0x%08x version=0x%03x rev=%u "
             "MAC=%02x:%02x:%02x:%02x:%02x:%02x\n",
+            Adapter->Ar9002 ? "AR9287 (AR9002 family)" : "AR9485",
             Adapter->SregRaw, Adapter->MacVersion, Adapter->MacRevision,
             Adapter->PermanentMacAddress[0], Adapter->PermanentMacAddress[1],
             Adapter->PermanentMacAddress[2], Adapter->PermanentMacAddress[3],
@@ -554,7 +603,7 @@ AR9485DetectChip(_In_ PAR9485_ADAPTER Adapter)
      * decodes the version / revision fields per the AR9300+ encoding. */
     ok = ar9485_read_revisions(Adapter->IoBase,
                                Adapter->IoLength,
-                               AR9300_DEVID_AR9485_PCIE,
+                               Adapter->DeviceId,
                                &macVersion, &macRev, &isPciExpress);
     if (!ok)
     {
@@ -568,6 +617,7 @@ AR9485DetectChip(_In_ PAR9485_ADAPTER Adapter)
     Adapter->SregRaw     = AR9485_READ_REG(Adapter, AR9485_AR_SREV_OFFSET);
     Adapter->MacVersion  = macVersion;
     Adapter->MacRevision = macRev;
+    Adapter->IsPciExpress = isPciExpress ? TRUE : FALSE;
 
     DPRINT1("AR9485: AR_SREV raw=0x%08x version=0x%03x revision=%u pcie=%d\n",
             Adapter->SregRaw, Adapter->MacVersion,
@@ -642,5 +692,181 @@ AR9485ReadMacAddress(_In_ PAR9485_ADAPTER Adapter)
             Adapter->PermanentMacAddress[2], Adapter->PermanentMacAddress[3],
             Adapter->PermanentMacAddress[4], Adapter->PermanentMacAddress[5],
             Adapter->EepromVersion, Adapter->TemplateVersion);
+    return NDIS_STATUS_SUCCESS;
+}
+
+/*
+ * The device's own PCI identity.  Every chip decision downstream keys off
+ * AR_SREV, not this, but ath9k_hw_read_revisions() switches on the device
+ * ID first, and a boot log that names the card is worth the read.
+ */
+static VOID
+AR9485ReadPciIdentity(_In_ PAR9485_ADAPTER Adapter)
+{
+    UCHAR Config[0x30];
+    ULONG Read;
+
+    NdisZeroMemory(Config, sizeof(Config));
+    Read = NdisMGetBusData(Adapter->MiniportAdapterHandle,
+                           PCI_WHICHSPACE_CONFIG, 0, Config, sizeof(Config));
+    if (Read < 0x2c)
+    {
+        /* Without a device ID ath9k_hw_read_revisions() still reads
+         * AR_SREV; the AR9485 ID is the historical default here. */
+        DPRINT1("AR9485: PCI config read returned %lu bytes; assuming "
+                "168C:%04X\n", Read, AR9485_DEVID_AR9485_PCIE);
+        Adapter->VendorId = 0x168c;
+        Adapter->DeviceId = AR9485_DEVID_AR9485_PCIE;
+        return;
+    }
+
+    Adapter->VendorId   = (USHORT)(Config[0] | (Config[1] << 8));
+    Adapter->DeviceId   = (USHORT)(Config[2] | (Config[3] << 8));
+    Adapter->RevisionId = Config[8];
+
+    DPRINT1("AR9485: PCI %04X:%04X rev %02x subsystem %04X:%04X\n",
+            Adapter->VendorId, Adapter->DeviceId, Adapter->RevisionId,
+            Config[0x2c] | (Config[0x2d] << 8),
+            Config[0x2e] | (Config[0x2f] << 8));
+}
+
+/*
+ * ath_pci_probe()'s configuration-space setup, for the AR9002 family: a
+ * cache line size the RX DMA can work with, the latency timer ath9k uses,
+ * memory decoding and bus mastering on, and the RETRY_TIMEOUT register
+ * (0x41) cleared so PCI retries cannot hold the CPU out of C3.  Upstream
+ * does this for every ath9k part; the AR9485 path is left exactly as it has
+ * been running.
+ */
+static VOID
+AR9002PciSetup(_In_ PAR9485_ADAPTER Adapter)
+{
+    NDIS_HANDLE Handle = Adapter->MiniportAdapterHandle;
+    USHORT Command, NewCommand;
+    UCHAR CacheLine, Latency = 0xa8;
+    ULONG Retry;
+
+    if (NdisMGetBusData(Handle, PCI_WHICHSPACE_CONFIG, 0x04,
+                        &Command, sizeof(Command)) != sizeof(Command) ||
+        NdisMGetBusData(Handle, PCI_WHICHSPACE_CONFIG, 0x0c,
+                        &CacheLine, sizeof(CacheLine)) != sizeof(CacheLine) ||
+        NdisMGetBusData(Handle, PCI_WHICHSPACE_CONFIG, 0x40,
+                        &Retry, sizeof(Retry)) != sizeof(Retry))
+    {
+        DPRINT1("AR9287: PCI config space not readable; leaving it as "
+                "firmware set it\n");
+        return;
+    }
+
+    DPRINT1("AR9287: PCI command 0x%04x cacheline %u retry-timeout reg 0x%08lx\n",
+            Command, CacheLine, Retry);
+
+    if (CacheLine == 0)
+    {
+        CacheLine = 64 / sizeof(ULONG);
+        NdisMSetBusData(Handle, PCI_WHICHSPACE_CONFIG, 0x0c,
+                        &CacheLine, sizeof(CacheLine));
+    }
+
+    NdisMSetBusData(Handle, PCI_WHICHSPACE_CONFIG, 0x0d,
+                    &Latency, sizeof(Latency));
+
+    /* PCI_ENABLE_MEMORY_SPACE | PCI_ENABLE_BUS_MASTER */
+    NewCommand = Command | 0x0002 | 0x0004;
+    if (NewCommand != Command)
+    {
+        NdisMSetBusData(Handle, PCI_WHICHSPACE_CONFIG, 0x04,
+                        &NewCommand, sizeof(NewCommand));
+        DPRINT1("AR9287: PCI command 0x%04x -> 0x%04x (bus master)\n",
+                Command, NewCommand);
+    }
+
+    if (Retry & 0x0000ff00)
+    {
+        Retry &= 0xffff00ff;
+        NdisMSetBusData(Handle, PCI_WHICHSPACE_CONFIG, 0x40,
+                        &Retry, sizeof(Retry));
+    }
+}
+
+/*
+ * AR9002-family (AR9287) chip initialisation: everything the AR9485 path
+ * does between chip detection and the first PHY bring-up, which for this
+ * family is the ath9k_hw_init() of hw_ar9002.c -- power-on reset, register
+ * self-test, radio claim, and the serial EEPROM, which is also the only
+ * source of the permanent MAC address.
+ */
+static NDIS_STATUS
+AR9002InitializeChip(_In_ PAR9485_ADAPTER Adapter)
+{
+    PAR9485_HW_INFO Info = &Adapter->HwInfo;
+
+    Adapter->Ar9002 = TRUE;
+
+    AR9002PciSetup(Adapter);
+
+    /* hw.c ath9k_hw_init_config(): a PCI (not PCIe) AR9287 on an SMP host
+     * gets SER_REG_MODE_ON.  Taking the lock on a uniprocessor costs
+     * nothing worth measuring, so the CPU count is not consulted. */
+    KeInitializeSpinLock(&Adapter->RegLock);
+    Adapter->SerializeRegs = !Adapter->IsPciExpress;
+
+    DPRINT1("AR9287: %s part, register access %s\n",
+            Adapter->IsPciExpress ? "PCIe" : "PCI",
+            Adapter->SerializeRegs ? "serialised" : "unserialised");
+
+    Adapter->HwContext = NdisAllocateMemoryWithTagPriority(
+        Adapter->MiniportAdapterHandle,
+        (UINT)ar9485_hw_context_size(),
+        AR9485_TAG,
+        NormalPoolPriority);
+    if (Adapter->HwContext == NULL)
+    {
+        DPRINT1("AR9287: out of memory allocating hardware context\n");
+        return NDIS_STATUS_RESOURCES;
+    }
+
+    /* Runs single-threaded: nothing else can reach the chip yet, so the
+     * serialisation lock is attached afterwards (the attach inside would
+     * clear it anyway). */
+    if (!ar9485_hw_context_init(Adapter->HwContext,
+                                Adapter->IoBase,
+                                Adapter->IoLength,
+                                Adapter->DeviceId,
+                                Adapter->MacVersion,
+                                (USHORT)Adapter->MacRevision))
+    {
+        DPRINT1("AR9287: chip initialisation failed (see the AR9287: lines "
+                "above); no EEPROM means no MAC address, giving up\n");
+        return NDIS_STATUS_ADAPTER_NOT_FOUND;
+    }
+
+    if (Adapter->SerializeRegs)
+        ar9485_hw_set_serialize_lock(Adapter->HwContext, &Adapter->RegLock);
+
+    ar9485_hw_query_info(Adapter->HwContext, Info);
+    if (!Info->MacAddressValid)
+    {
+        DPRINT1("AR9287: EEPROM holds no usable MAC address\n");
+        return NDIS_STATUS_FAILURE;
+    }
+
+    NdisMoveMemory(Adapter->PermanentMacAddress, Info->MacAddress,
+                   AR9485_MAC_ADDRESS_LENGTH);
+    NdisMoveMemory(Adapter->CurrentMacAddress, Info->MacAddress,
+                   AR9485_MAC_ADDRESS_LENGTH);
+    Adapter->MacAddressValid = TRUE;
+    Adapter->EepromVersion = (UCHAR)Info->EepromVersion;
+    Adapter->TemplateVersion = (UCHAR)Info->EepromRevision;
+    Adapter->TxChainMask = Info->TxChainMask ? Info->TxChainMask : 1;
+
+    DPRINT1("AR9287: permanent MAC %02x:%02x:%02x:%02x:%02x:%02x EEPROM "
+            "%u.%u chains tx 0x%x rx 0x%x phy 0x%x radio 0x%x\n",
+            Adapter->PermanentMacAddress[0], Adapter->PermanentMacAddress[1],
+            Adapter->PermanentMacAddress[2], Adapter->PermanentMacAddress[3],
+            Adapter->PermanentMacAddress[4], Adapter->PermanentMacAddress[5],
+            Info->EepromVersion, Info->EepromRevision,
+            Info->TxChainMask, Info->RxChainMask,
+            Info->PhyRevision, Info->RadioRevision);
     return NDIS_STATUS_SUCCESS;
 }

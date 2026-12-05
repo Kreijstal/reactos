@@ -3,9 +3,10 @@
  * LICENSE:     GPL-2.0-or-later
  * PURPOSE:     NDIS 6.20 DriverEntry and miniport registration.
  *
- * Phase 1a: register the NDIS 6 miniport so PnP can bind to
- * PCI\VEN_168C&DEV_0032.  All datapath/scan/connect handlers are
- * stubs that return NDIS_STATUS_NOT_SUPPORTED for now.
+ * Registers the NDIS 6 miniport PnP binds to PCI\VEN_168C&DEV_0032 (AR9485)
+ * and DEV_002D/DEV_002E (AR9287); netar9485.inf and hivesys.inf carry the
+ * IDs.  Which hardware layer drives the part is decided per adapter in
+ * init.c, from AR_SREV.
  */
 
 #include "ar9485.h"

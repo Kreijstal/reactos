@@ -10,6 +10,15 @@
  * posted, so a single index is enough to walk the ring, and a buffer is
  * re-posted the moment its frame has been consumed.
  *
+ * The AR9002 family (AR9287) has no receive FIFO.  It walks a linked list of
+ * ar5416_desc descriptors that starts at AR_RXDP and writes each frame's
+ * status back into its descriptor.  Here every 4 KiB buffer carries its own
+ * descriptor in its first AR9002_RX_DESC_SPACE bytes, with ds_data pointing
+ * just past it, so the two families share the buffer pool and everything
+ * above the descriptor.  A consumed AR9002 buffer is re-appended to the end
+ * of the list one round late: the DMA engine may still re-read the link word
+ * of the descriptor it completed last (ath9k's rx.buf_hold).
+ *
  * Everything here runs on the chip worker (mlme.c).  That is what lets the
  * MLME poll for an authentication response inline instead of needing a
  * rendezvous with a separate receive thread.
@@ -87,10 +96,81 @@ static VOID PostRxBuffer(PAR9485_ADAPTER Adapter, ULONG Index)
                      Adapter->RxBuffers[Index].PhysicalAddress.LowPart);
 }
 
+/* ath9k_hw_setuprxdesc() plus the ds_link/ds_data ath_rx_buf_link() sets:
+ * an AR9002 descriptor that ends the list, empty and ready to fill. */
+static VOID AR9002SetupRxDesc(PAR9485_ADAPTER Adapter, ULONG Index)
+{
+    PAR5416_DESC Desc = Adapter->RxBuffers[Index].VirtualAddress;
+
+    Desc->ds_link = 0;
+    Desc->ds_data = Adapter->RxBuffers[Index].PhysicalAddress.LowPart +
+                    AR9002_RX_DESC_SPACE;
+    Desc->ds_ctl0 = 0;
+    Desc->ds_ctl1 = (AR9485_RX_BUFFER_SIZE - AR9002_RX_DESC_SPACE) &
+                    AR5416_BufLen;
+    RtlZeroMemory(&Desc->u.rx, sizeof(Desc->u.rx));
+}
+
+/* ath_rx_buf_relink(): put a consumed buffer back at the end of the list
+ * and restart the receive engine in case it had run off the old end. */
+static VOID AR9002RecycleRxBuffer(PAR9485_ADAPTER Adapter, ULONG Index)
+{
+    PAR5416_DESC Tail = Adapter->RxBuffers[Adapter->RxTail].VirtualAddress;
+
+    AR9002SetupRxDesc(Adapter, Index);
+    KeMemoryBarrier();
+    Tail->ds_link = Adapter->RxBuffers[Index].PhysicalAddress.LowPart;
+    Adapter->RxTail = Index;
+    KeMemoryBarrier();
+    /* ath9k_hw_rxena() */
+    AR9485_WRITE_REG(Adapter, AR_CR, 0x00000004 /* AR_CR_RXE, pre-AR9300 */);
+}
+
+/* ath_startrecv() for the AR9002 family: chain every buffer, point AR_RXDP
+ * at the head, enable receive, then open the PCU. */
+static VOID AR9002ArmReceiver(PAR9485_ADAPTER Adapter, ULONG Filter)
+{
+    ULONG i;
+
+    for (i = 0; i < Adapter->RxBufferCount; ++i)
+    {
+        PAR5416_DESC Desc = Adapter->RxBuffers[i].VirtualAddress;
+
+        AR9002SetupRxDesc(Adapter, i);
+        if (i + 1 < Adapter->RxBufferCount)
+            Desc->ds_link = Adapter->RxBuffers[i + 1].PhysicalAddress.LowPart;
+    }
+    KeMemoryBarrier();
+
+    Adapter->RxIndex = 0;
+    Adapter->RxTail = Adapter->RxBufferCount - 1;
+    Adapter->RxHeld = AR9485_RX_NONE;
+    Adapter->RxArmed = TRUE;
+
+    AR9485_WRITE_REG(Adapter, AR_RXDP,
+                     Adapter->RxBuffers[0].PhysicalAddress.LowPart);
+    AR9485_WRITE_REG(Adapter, AR_CR, 0x00000004 /* AR_CR_RXE, pre-AR9300 */);
+
+    AR9485_WRITE_REG(Adapter, AR_RX_FILTER, Filter);
+    AR9485_WRITE_REG(Adapter, AR_MCAST_FIL0, MAXULONG);
+    AR9485_WRITE_REG(Adapter, AR_MCAST_FIL1, MAXULONG);
+    /* ath9k_hw_startpcureceive() */
+    AR9485_WRITE_REG(Adapter, AR_DIAG_SW,
+                     AR9485_READ_REG(Adapter, AR_DIAG_SW) &
+                     ~(AR_DIAG_RX_DIS | AR_DIAG_RX_ABORT));
+}
+
 VOID AR9485ArmReceiver(PAR9485_ADAPTER Adapter)
 {
     ULONG i;
     ULONG Filter = Adapter->ScanInProgress ? RX_FILTER_SCAN : RX_FILTER_STATION;
+
+    if (Adapter->Ar9002)
+    {
+        if (Adapter->RxBufferCount != 0)
+            AR9002ArmReceiver(Adapter, Filter);
+        return;
+    }
 
     AR9485_WRITE_REG(Adapter, AR_DATABUF_SIZE,
                      AR9485_RX_BUFFER_SIZE - AR9485_RX_STATUS_SIZE);
@@ -523,6 +603,110 @@ static VOID DispatchFrame(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
  *  Ring drain
  * ================================================================== */
 
+/*
+ * One completed receive, whatever the descriptor format: the frame and the
+ * four status words the rest of this file reads, in their AR9300 spelling
+ * (S1 rate, S2 length/more, S5 combined RSSI, S11 flags) -- the AR5416
+ * descriptor carries the same bits in rxstatus0/1/4/8.
+ */
+static VOID ProcessRxFrame(PAR9485_ADAPTER Adapter, PUCHAR FrameBase,
+                           ULONG MaxLength, ULONG Frequency,
+                           ULONG S1, ULONG S2, ULONG S5, ULONG S11)
+{
+    ULONG Length;
+
+    /*
+     * A frame too long for one buffer is split across several, with
+     * AR_RxMore set on every part but the last.  Nothing we ask for can
+     * legally arrive that way -- a non-aggregated MPDU tops out at 2346
+     * bytes and the buffer is larger -- so a split frame means the air
+     * carried something we do not handle, and half of it is worse than
+     * none.  The tail buffer is left to DispatchFrame(), whose BSSID check
+     * rejects it.
+     */
+    if (S2 & AR_RxMore)
+    {
+        Adapter->RxErrorCount++;
+        return;
+    }
+
+    /*
+     * AR_DataLen counts the FCS.  ath9k declares RX_INCLUDES_FCS and
+     * mac80211 trims FCS_LEN off every frame before anything looks at it
+     * (ieee80211_rx_monitor), so nothing past this point wants the four
+     * CRC bytes: left in, the group-TKIP Michael check MICs them as MSDU
+     * and reads the sender's MIC four bytes late (every group frame
+     * "mismatched" on the FRITZ!Box 7330, boot 90), and the cipher strip
+     * hands nwifi four bytes of CRC as payload on every unicast frame.
+     */
+    Length = S2 & AR_DataLen;
+    if ((S11 & AR_RxFrameOK) &&
+        Length >= DOT11_MAC_HEADER_LEN + DOT11_FCS_LEN &&
+        Length <= MaxLength)
+    {
+        DispatchFrame(Adapter, FrameBase, Length - DOT11_FCS_LEN, Frequency,
+                      RssiToDbm(MS(S5, AR_RxRSSICombined)),
+                      MS(S1, AR_RxRate), S11);
+    }
+    else if (!(S11 & AR_RxFrameOK))
+    {
+        Adapter->RxErrorCount++;
+        /*
+         * Cheap, no printing: was this junk one of OUR AP's group frames,
+         * or the 2.4 GHz noise floor?  "InErr climbs ~25/s" carried no
+         * answer to that, and the air capture says the AP sends group
+         * frames at only ~1.5/s -- so this counter is what decides whether
+         * the group traffic dies here, before any of the crypto path, or
+         * reaches DispatchFrame at all.
+         */
+        if (Length >= DOT11_MAC_HEADER_LEN &&
+            Adapter->MlmeState == AR9485MlmeAssociated)
+        {
+            const UCHAR *Frame = FrameBase;
+            if ((Frame[4] & 0x01) &&
+                (Frame[0] & DOT11_FC0_TYPE_MASK) == DOT11_FC0_TYPE_DATA &&
+                RtlCompareMemory(Frame + 10, Adapter->Bssid,
+                                 DOT11_ADDR_LEN) == DOT11_ADDR_LEN)
+                Adapter->RxHwErrGroupCount++;
+        }
+    }
+}
+
+/* ath_rx_tasklet() over the AR9002 descriptor list. */
+static ULONG AR9002PollReceive(PAR9485_ADAPTER Adapter)
+{
+    ULONG Consumed = 0;
+    ULONG Frequency = Adapter->CurrentChannelMHz;
+
+    while (Consumed < Adapter->RxBufferCount)
+    {
+        ULONG Index = Adapter->RxIndex;
+        PAR5416_DESC Desc = Adapter->RxBuffers[Index].VirtualAddress;
+
+        KeMemoryBarrier();
+        if (!(Desc->u.rx.status8 & AR_RxDone))
+            break;
+        KeMemoryBarrier();
+
+        ++Consumed;
+        Adapter->RxIndex = (Index + 1) % Adapter->RxBufferCount;
+
+        ProcessRxFrame(Adapter,
+                       (PUCHAR)Desc + AR9002_RX_DESC_SPACE,
+                       AR9485_RX_BUFFER_SIZE - AR9002_RX_DESC_SPACE,
+                       Frequency,
+                       Desc->u.rx.status0, Desc->u.rx.status1,
+                       Desc->u.rx.status4, Desc->u.rx.status8);
+
+        /* Hold this one; give back the one held before it. */
+        if (Adapter->RxHeld != AR9485_RX_NONE)
+            AR9002RecycleRxBuffer(Adapter, Adapter->RxHeld);
+        Adapter->RxHeld = Index;
+    }
+
+    return Consumed;
+}
+
 ULONG AR9485PollReceive(PAR9485_ADAPTER Adapter)
 {
     ULONG Consumed = 0;
@@ -531,11 +715,13 @@ ULONG AR9485PollReceive(PAR9485_ADAPTER Adapter)
     if (!Adapter->RxArmed || Adapter->RxBufferCount == 0)
         return 0;
 
+    if (Adapter->Ar9002)
+        return AR9002PollReceive(Adapter);
+
     while (Consumed < Adapter->RxBufferCount)
     {
         ULONG Index = Adapter->RxIndex;
         PAR9485_RX_STATUS Rx = Adapter->RxBuffers[Index].VirtualAddress;
-        ULONG Length;
 
         KeMemoryBarrier();
         if (!(Rx->S11 & AR_RxDone))
@@ -552,66 +738,10 @@ ULONG AR9485PollReceive(PAR9485_ADAPTER Adapter)
             continue;
         }
 
-        /*
-         * A frame too long for one buffer is split across several, with
-         * AR_RxMore set on every part but the last.  Nothing we ask for can
-         * legally arrive that way -- a non-aggregated MPDU tops out at 2346
-         * bytes and AR_DATABUF_SIZE is larger -- so a split frame means the
-         * air carried something we do not handle, and half of it is worse
-         * than none.  The tail buffer is left to DispatchFrame(), whose
-         * BSSID check rejects it.
-         */
-        if (Rx->S2 & AR_RxMore)
-        {
-            Adapter->RxErrorCount++;
-            PostRxBuffer(Adapter, Index);
-            continue;
-        }
-
-        /*
-         * AR_DataLen counts the FCS.  ath9k declares RX_INCLUDES_FCS and
-         * mac80211 trims FCS_LEN off every frame before anything looks at
-         * it (ieee80211_rx_monitor), so nothing past this point wants the
-         * four CRC bytes: left in, the group-TKIP Michael check MICs them as
-         * MSDU and reads the sender's MIC four bytes late (every group frame
-         * "mismatched" on the FRITZ!Box 7330, boot 90), and the cipher strip
-         * hands nwifi four bytes of CRC as payload on every unicast frame.
-         */
-        Length = Rx->S2 & AR_DataLen;
-        if ((Rx->S11 & AR_RxFrameOK) &&
-            Length >= DOT11_MAC_HEADER_LEN + DOT11_FCS_LEN &&
-            Length <= AR9485_RX_BUFFER_SIZE - AR9485_RX_STATUS_SIZE)
-        {
-            DispatchFrame(Adapter,
-                          (PUCHAR)Rx + AR9485_RX_STATUS_SIZE,
-                          Length - DOT11_FCS_LEN,
-                          Frequency,
-                          RssiToDbm(MS(Rx->S5, AR_RxRSSICombined)),
-                          MS(Rx->S1, AR_RxRate),
-                          Rx->S11);
-        }
-        else if (!(Rx->S11 & AR_RxFrameOK))
-        {
-            Adapter->RxErrorCount++;
-            /*
-             * Cheap, no printing: was this junk one of OUR AP's group
-             * frames, or the 2.4 GHz noise floor?  "InErr climbs ~25/s"
-             * carried no answer to that, and the air capture says the AP
-             * sends group frames at only ~1.5/s -- so this counter is what
-             * decides whether the group traffic dies here, before any of the
-             * crypto path, or reaches DispatchFrame at all.
-             */
-            if (Length >= DOT11_MAC_HEADER_LEN &&
-                Adapter->MlmeState == AR9485MlmeAssociated)
-            {
-                const UCHAR *Frame = (const UCHAR *)Rx + AR9485_RX_STATUS_SIZE;
-                if ((Frame[4] & 0x01) &&
-                    (Frame[0] & DOT11_FC0_TYPE_MASK) == DOT11_FC0_TYPE_DATA &&
-                    RtlCompareMemory(Frame + 10, Adapter->Bssid,
-                                     DOT11_ADDR_LEN) == DOT11_ADDR_LEN)
-                    Adapter->RxHwErrGroupCount++;
-            }
-        }
+        ProcessRxFrame(Adapter,
+                       (PUCHAR)Rx + AR9485_RX_STATUS_SIZE,
+                       AR9485_RX_BUFFER_SIZE - AR9485_RX_STATUS_SIZE,
+                       Frequency, Rx->S1, Rx->S2, Rx->S5, Rx->S11);
 
         PostRxBuffer(Adapter, Index);
     }
