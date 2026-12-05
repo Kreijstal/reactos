@@ -122,10 +122,97 @@ TestSetupApi(VOID)
     CheckNoGuiLoaded("SetupAPI used");
 }
 
+typedef DWORD (WINAPI *PFN_CLASS_INSTALLER)(DI_FUNCTION, HDEVINFO, PSP_DEVINFO_DATA);
+
+static
+VOID
+TestClassInstaller(
+    _In_ HMODULE hModule,
+    _In_ PCSTR Name)
+{
+    PFN_CLASS_INSTALLER pClassInstaller;
+    HDEVINFO DeviceInfoSet;
+    DWORD Result;
+
+    pClassInstaller = (PFN_CLASS_INSTALLER)GetProcAddress(hModule, Name);
+    ok(pClassInstaller != NULL, "%s is not exported\n", Name);
+    if (pClassInstaller == NULL)
+        return;
+
+    DeviceInfoSet = SetupDiCreateDeviceInfoList(NULL, NULL);
+    ok(DeviceInfoSet != INVALID_HANDLE_VALUE, "SetupDiCreateDeviceInfoList: error %lu\n", GetLastError());
+    if (DeviceInfoSet == INVALID_HANDLE_VALUE)
+        return;
+
+    /* An install function the class installer leaves to the default handler */
+    Result = pClassInstaller(DIF_DESTROYPRIVATEDATA, DeviceInfoSet, NULL);
+    ok(Result == ERROR_DI_DO_DEFAULT, "%s returned %lu\n", Name, Result);
+
+    SetupDiDestroyDeviceInfoList(DeviceInfoSet);
+}
+
+static
+VOID
+TestClassInstallers(VOID)
+{
+    typedef LONG (WINAPI *PFN_COMDBOPEN)(HANDLE *);
+    typedef LONG (WINAPI *PFN_COMDBCLOSE)(HANDLE);
+    typedef LONG (WINAPI *PFN_COMDBGETCURRENTPORTUSAGE)(HANDLE, PBYTE, DWORD, DWORD, LPDWORD);
+    PFN_COMDBOPEN pComDBOpen;
+    PFN_COMDBCLOSE pComDBClose;
+    PFN_COMDBGETCURRENTPORTUSAGE pComDBGetCurrentPortUsage;
+    HMODULE hMsPorts, hSysSetup;
+    HANDLE hComDB;
+    DWORD MaxPortsReported;
+    LONG Error;
+
+    /* What setupapi does to call the class installers of the ports,
+     * the hard disk controllers, the keyboards and the mice */
+    hMsPorts = LoadLibraryW(L"msports.dll");
+    ok(hMsPorts != NULL, "msports.dll: error %lu\n", GetLastError());
+    hSysSetup = LoadLibraryW(L"syssetup.dll");
+    ok(hSysSetup != NULL, "syssetup.dll: error %lu\n", GetLastError());
+    CheckNoGuiLoaded("Class installers loaded");
+
+    if (hMsPorts != NULL)
+    {
+        TestClassInstaller(hMsPorts, "PortsClassInstaller");
+
+        /* The COM port database that numbers the serial ports */
+        pComDBOpen = (PFN_COMDBOPEN)GetProcAddress(hMsPorts, "ComDBOpen");
+        pComDBClose = (PFN_COMDBCLOSE)GetProcAddress(hMsPorts, "ComDBClose");
+        pComDBGetCurrentPortUsage = (PFN_COMDBGETCURRENTPORTUSAGE)GetProcAddress(hMsPorts, "ComDBGetCurrentPortUsage");
+        ok(pComDBOpen && pComDBClose && pComDBGetCurrentPortUsage, "missing ComDB exports\n");
+        if (pComDBOpen && pComDBClose && pComDBGetCurrentPortUsage)
+        {
+            Error = pComDBOpen(&hComDB);
+            ok(Error == ERROR_SUCCESS, "ComDBOpen returned %ld\n", Error);
+            if (Error == ERROR_SUCCESS)
+            {
+                MaxPortsReported = 0;
+                Error = pComDBGetCurrentPortUsage(hComDB, NULL, 0, 1 /* CDB_REPORT_BITS */, &MaxPortsReported);
+                ok(Error == ERROR_SUCCESS, "ComDBGetCurrentPortUsage returned %ld\n", Error);
+                ok(MaxPortsReported != 0, "MaxPortsReported is 0\n");
+                pComDBClose(hComDB);
+            }
+        }
+    }
+
+    if (hSysSetup != NULL)
+    {
+        TestClassInstaller(hSysSetup, "HdcClassInstaller");
+        TestClassInstaller(hSysSetup, "KeyboardClassInstaller");
+        TestClassInstaller(hSysSetup, "MouseClassInstaller");
+    }
+
+    CheckNoGuiLoaded("Class installers used");
+}
+
 START_TEST(LoadWithoutGui)
 {
     /* setupapi.dll is imported by this test */
     CheckNoGuiLoaded("Start");
     TestCom();
     TestSetupApi();
+    TestClassInstallers();
 }
