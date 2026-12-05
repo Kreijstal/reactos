@@ -128,6 +128,8 @@ NTAPI
 DxgkRender(
     _Inout_ D3DKMT_RENDER *pRender)
 {
+    PDXGKRNL_CONTEXT Context;
+
     PAGED_CODE();
 
     if (pRender == NULL)
@@ -135,7 +137,6 @@ DxgkRender(
 
     {
         PDXGKRNL_ADAPTER Adapter = NULL;
-        PDXGKRNL_CONTEXT Context;
 
         if (pRender->hContext == 0)
             return STATUS_INVALID_HANDLE;
@@ -165,18 +166,19 @@ DxgkRender(
                   pRender->CommandLength);
 
     /*
-     * For display-only DOD adapters: acknowledge the render call without
-     * submitting anything.  Return a zero-length new command buffer to
-     * indicate no further work is queued.
+     * Nothing is submitted (display-only adapters have no command stream;
+     * see the NOT_SUPPORTED above for the rest).  Like Windows, hand the
+     * user-mode driver the buffers for its next submission: the context's
+     * own, which nothing references once this returns.
      *
      * TODO (Priority 3): Route through dxgmms1 scheduler for real GPU work.
      */
-    pRender->pNewCommandBuffer = NULL;
-    pRender->NewCommandBufferSize = 0;
-    pRender->pNewAllocationList = NULL;
-    pRender->NewAllocationListSize = 0;
-    pRender->pNewPatchLocationList = NULL;
-    pRender->NewPatchLocationListSize = 0;
+    pRender->pNewCommandBuffer = Context->pCommandBuffer;
+    pRender->NewCommandBufferSize = Context->CommandBufferSize;
+    pRender->pNewAllocationList = Context->pAllocationList;
+    pRender->NewAllocationListSize = Context->AllocationListSize;
+    pRender->pNewPatchLocationList = Context->pPatchLocationList;
+    pRender->NewPatchLocationListSize = Context->PatchLocationListSize;
 
     return STATUS_SUCCESS;
 }
