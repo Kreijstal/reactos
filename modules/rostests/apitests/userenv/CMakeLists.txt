@@ -3,6 +3,7 @@ list(APPEND SOURCE
     DeleteProfile.c
     GetProfileDirs.c
     LoadUserProfile.c
+    ProfileSecurity.c
     ShellFolders.c
     UnloadUserProfile.c
     testlist.c)
