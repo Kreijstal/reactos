@@ -106,7 +106,8 @@ public:
         FixFrescoControl = 0x02,
         FixEtronSet = 0x04,
         FixEtronClear = 0x08,
-        FixAsmediaResetDelay = 0x10
+        FixAsmediaResetDelay = 0x10,
+        FixNo64BitDma = 0x20
     };
     ULONG64 m_InternalFlags;
 

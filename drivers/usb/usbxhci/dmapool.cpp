@@ -145,7 +145,8 @@ XhciCommonBuffer::CreateEnabler()
     size_t Fragment;
     NTSTATUS Status;
 
-    if (m_Controller->m_Registers.Addressing64())
+    if (m_Controller->m_Registers.Addressing64() &&
+        !(m_Controller->m_InternalFlags & XhciController::FixNo64BitDma))
     {
         Profile = WdfDmaProfileScatterGather64Duplex;
     }
