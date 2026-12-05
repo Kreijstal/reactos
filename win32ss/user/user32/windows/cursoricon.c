@@ -2155,6 +2155,52 @@ BITMAP_CopyImage(
     return res;
 }
 
+/* Make a cx by cy copy of one of the bitmaps of an icon */
+static
+HBITMAP
+CURSORICON_StretchIconBitmap(
+  _In_ HBITMAP hbm,
+  _In_ BOOL bMonochrome,
+  _In_ int cx,
+  _In_ int cy)
+{
+    HBITMAP hbmNew, hbmPrev;
+    HDC hdc;
+
+    if (bMonochrome)
+    {
+        hbmNew = CreateBitmap(cx, cy, 1, 1, NULL);
+    }
+    else
+    {
+        HDC hdcScreen = CreateDCW(DISPLAYW, NULL, NULL, NULL);
+        if (!hdcScreen)
+            return NULL;
+        hbmNew = CreateCompatibleBitmap(hdcScreen, cx, cy);
+        DeleteDC(hdcScreen);
+    }
+    if (!hbmNew)
+        return NULL;
+
+    hdc = CreateCompatibleDC(NULL);
+    if (!hdc)
+    {
+        DeleteObject(hbmNew);
+        return NULL;
+    }
+    hbmPrev = SelectObject(hdc, hbmNew);
+    if (!hbmPrev)
+    {
+        DeleteDC(hdc);
+        DeleteObject(hbmNew);
+        return NULL;
+    }
+    stretch_blt_icon(hdc, cx, cy, hbm);
+    SelectObject(hdc, hbmPrev);
+    DeleteDC(hdc);
+    return hbmNew;
+}
+
 static
 HICON
 CURSORICON_CopyImage(
@@ -2252,13 +2298,62 @@ CURSORICON_CopyImage(
     }
 
     /* This is a regular copy */
-    if (fuFlags & ~(LR_COPYDELETEORG | LR_SHARED))
+    if (fuFlags & ~(LR_COPYDELETEORG | LR_SHARED | LR_DEFAULTSIZE))
         FIXME("Unimplemented flags: 0x%08x\n", fuFlags);
 
     if (!GetIconInfo(hicon, &ii))
     {
         ERR("GetIconInfo failed.\n");
         return NULL;
+    }
+
+    /* A copy of another size is the image stretched to that size */
+    {
+        BITMAP bm;
+        int cx, cy;
+
+        if (!GetObjectW(ii.hbmMask, sizeof(bm), &bm))
+            goto Leave;
+        if (!ii.hbmColor)
+            bm.bmHeight /= 2;
+
+        cx = cxDesired;
+        cy = cyDesired;
+        if (fuFlags & LR_DEFAULTSIZE)
+        {
+            if (!cx) cx = GetSystemMetrics(bIcon ? SM_CXICON : SM_CXCURSOR);
+            if (!cy) cy = GetSystemMetrics(bIcon ? SM_CYICON : SM_CYCURSOR);
+        }
+        if (!cx) cx = bm.bmWidth;
+        if (!cy) cy = bm.bmHeight;
+
+        if (cx != bm.bmWidth || cy != bm.bmHeight)
+        {
+            HBITMAP hbmMask, hbmColor = NULL;
+
+            hbmMask = CURSORICON_StretchIconBitmap(ii.hbmMask, TRUE, cx,
+                                                   ii.hbmColor ? cy : cy * 2);
+            if (!hbmMask)
+                goto Leave;
+            if (ii.hbmColor)
+            {
+                hbmColor = CURSORICON_StretchIconBitmap(ii.hbmColor, FALSE, cx, cy);
+                if (!hbmColor)
+                {
+                    DeleteObject(hbmMask);
+                    goto Leave;
+                }
+                DeleteObject(ii.hbmColor);
+                ii.hbmColor = hbmColor;
+            }
+            DeleteObject(ii.hbmMask);
+            ii.hbmMask = hbmMask;
+            if (!bIcon)
+            {
+                ii.xHotspot = MulDiv(ii.xHotspot, cx, bm.bmWidth);
+                ii.yHotspot = MulDiv(ii.yHotspot, cy, bm.bmHeight);
+            }
+        }
     }
 
     /* This is CreateIconIndirect with the LR_SHARED coat added */
