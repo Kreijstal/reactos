@@ -54,7 +54,10 @@ ServiceControlHandler(
         case SERVICE_CONTROL_SHUTDOWN:
         case SERVICE_CONTROL_STOP:
             UpdateServiceStatus(ServiceStatusHandle, SERVICE_STOP_PENDING, 1);
-            RpcMgmtStopServerListening(NULL);
+            /* Stop serving our interface.  The RPC server of the process is
+             * shared with the other services in it: only the last one to stop
+             * may stop it listening */
+            RpcServerUnregisterIf(DnsResolver_v2_0_s_ifspec, NULL, FALSE);
             DnsIntCacheFree();
             UpdateServiceStatus(ServiceStatusHandle, SERVICE_STOPPED, 0);
             break;
