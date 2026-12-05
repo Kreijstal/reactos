@@ -75,8 +75,10 @@ RpcThreadRoutine(
         return 0;
     }
 
-    Status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, FALSE);
-    if (Status != RPC_S_OK)
+    /* Return once the server listens: the process may already listen for
+     * another service of the svchost group, and our stop does not end it */
+    Status = RpcServerListen(1, RPC_C_LISTEN_MAX_CALLS_DEFAULT, TRUE);
+    if (Status != RPC_S_OK && Status != RPC_S_ALREADY_LISTENING)
     {
         DPRINT1("RpcServerListen() failed (Status %lx)\n", Status);
     }
@@ -93,7 +95,10 @@ InitRpc(VOID)
 VOID
 ShutdownRpc(VOID)
 {
-    RpcMgmtStopServerListening(NULL);
+    /* Stop serving our interface.  The RPC server of the process is shared
+     * with the other services in it: only the last one to stop may stop it
+     * listening */
+    RpcServerUnregisterIf(Server_dhcpcsvc_v0_0_s_ifspec, NULL, FALSE);
 }
 
 static
