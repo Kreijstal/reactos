@@ -318,12 +318,13 @@ MsvpCheckPassword(
 
     Status = STATUS_WRONG_PASSWORD;
 
-    /* Succeed, if no password has been set */
+    /* An account without a password takes only the blank password */
     if (UserInfo->All.NtPasswordPresent == FALSE &&
         UserInfo->All.LmPasswordPresent == FALSE)
     {
-        TRACE("No password check!\n");
-        Status = STATUS_SUCCESS;
+        TRACE("No password set\n");
+        if (UserPwdData->PlainPwd->Length == 0)
+            Status = STATUS_SUCCESS;
         goto done;
     }
 
@@ -544,10 +545,11 @@ SamValidateNormalUser(
     /* Check the password.
      * An S4U (service-for-user) logon validates the user by presence only:
      * the caller (holding SeTcbPrivilege) requests a token for the account
-     * without supplying its credentials, so no password check is done. */
-    if (!PwdData->IsS4U &&
-        (PwdData->IsNetwork ||
-         (UserInfo->All.UserAccountControl & USER_PASSWORD_NOT_REQUIRED) == 0))
+     * without supplying its credentials, so no password check is done.
+     * USER_PASSWORD_NOT_REQUIRED does not skip the check: as on Windows it
+     * only lets the account have a blank password, it does not make any
+     * password good. */
+    if (!PwdData->IsS4U)
     {
         Status = MsvpCheckPassword(PwdData, UserInfo);
         if (!NT_SUCCESS(Status))
