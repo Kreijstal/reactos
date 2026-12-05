@@ -21,3 +21,9 @@ list(APPEND SOURCE
 add_library(rsna_supplicant ${SOURCE})
 
 add_dependencies(rsna_supplicant xdk)
+
+# WPA3 SAE engine: SymCrypt does the group arithmetic.  Users provide the
+# SymCrypt environment and allocation/random callbacks.
+add_library(rsna_sae rsna_sae.c)
+target_link_libraries(rsna_sae symcrypt)
+add_dependencies(rsna_sae xdk psdk)
