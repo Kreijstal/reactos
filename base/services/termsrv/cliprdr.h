@@ -255,6 +255,13 @@ TERMSRV_CLIPRDR_RESULT
 TermSrvCliprdrWin32BackendAttach(
     _Inout_ TERMSRV_CLIPRDR_WIN32_BACKEND *Win32);
 
+/* Destroy the clipboard owner window at the end of a connection, so no
+ * window of a thread that stops pumping messages keeps owning the clipboard
+ * (EmptyClipboard in other programs sends WM_DESTROYCLIPBOARD to it). */
+VOID
+TermSrvCliprdrWin32BackendClose(
+    _Inout_ TERMSRV_CLIPRDR_WIN32_BACKEND *Win32);
+
 TERMSRV_CLIPRDR_RESULT
 TermSrvCliprdrParsePdu(
     _In_reads_bytes_(BufferLength) const UCHAR *Buffer,

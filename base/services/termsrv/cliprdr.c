@@ -395,6 +395,15 @@ EnsureClipboardOwnerWindow(
     return TermSrvCliprdrSuccess;
 }
 
+VOID
+TermSrvCliprdrWin32BackendClose(
+    _Inout_ TERMSRV_CLIPRDR_WIN32_BACKEND *Win32)
+{
+    if (Win32->ClipboardWindow != NULL && IsWindow(Win32->ClipboardWindow))
+        DestroyWindow(Win32->ClipboardWindow);
+    Win32->ClipboardWindow = NULL;
+}
+
 TERMSRV_CLIPRDR_RESULT
 TermSrvCliprdrWin32BackendAttach(
     _Inout_ TERMSRV_CLIPRDR_WIN32_BACKEND *Win32)
