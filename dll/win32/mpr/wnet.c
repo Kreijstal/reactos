@@ -351,6 +351,27 @@ cleanup:
 }
 #endif
 
+#ifdef __REACTOS__
+/* LoadStringW(hInst, Id, (LPWSTR)&String, 0) with kernel32 only: returns the
+ * length of the string resource and a pointer to it (not terminated) */
+static int MprLoadStringPtr(HINSTANCE hInst, UINT Id, LPCWSTR *String)
+{
+    HRSRC hRsrc;
+    HGLOBAL hMem;
+    LPCWSTR p;
+    UINT i;
+
+    *String = L"";
+    hRsrc = FindResourceW(hInst, MAKEINTRESOURCEW((Id >> 4) + 1), (LPCWSTR)RT_STRING);
+    if (!hRsrc || !(hMem = LoadResource(hInst, hRsrc)) || !(p = LockResource(hMem)))
+        return 0;
+    for (i = 0; i < (Id & 0x0F); i++)
+        p += *p + 1;
+    *String = p + 1;
+    return *p;
+}
+#endif
+
 void wnetInit(HINSTANCE hInstDll)
 {
     static const WCHAR providerOrderKey[] = { 'S','y','s','t','e','m','\\',
@@ -403,8 +424,16 @@ void wnetInit(HINSTANCE hInstDll)
                         int entireNetworkLen;
                         LPCWSTR stringresource;
 
+#ifdef __REACTOS__
+                        /* Not LoadStringW: this runs when the DLL loads,
+                         * and USER is not there on a system without the
+                         * Windows GUI subsystem */
+                        entireNetworkLen = MprLoadStringPtr(hInstDll,
+                         IDS_ENTIRENETWORK, &stringresource);
+#else
                         entireNetworkLen = LoadStringW(hInstDll,
                          IDS_ENTIRENETWORK, (LPWSTR)&stringresource, 0);
+#endif
                         providerTable->entireNetwork = HeapAlloc(
                          GetProcessHeap(), 0, (entireNetworkLen + 1) *
                          sizeof(WCHAR));
