@@ -1314,7 +1314,17 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
      * all of it blocking metadata I/O, so post it to a worker thread which
      * runs the same path with IRPCONTEXT_CANWAIT set. Lock the user buffer
      * here, while we're still in the requesting thread's address space. */
-    if (!(IrpContext->Flags & IRPCONTEXT_CANWAIT) && !(Fcb->Flags & FCB_IS_VOLUME))
+    if (!(IrpContext->Flags & IRPCONTEXT_CANWAIT) && !(Fcb->Flags & FCB_IS_VOLUME) &&
+        !(Irp->Flags & IRP_PAGING_IO) && !(Fcb->Flags & FCB_IS_VOLUME_STREAM) &&
+        ByteOffset.QuadPart + Length > Fcb->RFCB.FileSize.QuadPart)
+    {
+        /* Like Windows (and FastFat), a write that extends the file is
+         * served synchronously in the caller even on an asynchronous handle:
+         * NtWriteFile still returns STATUS_PENDING, but with the IOSB already
+         * written and the event signaled (ntdll:file 767-769, #1432). */
+        IrpContext->Flags |= IRPCONTEXT_CANWAIT | IRPCONTEXT_RETURN_PENDING;
+    }
+    else if (!(IrpContext->Flags & IRPCONTEXT_CANWAIT) && !(Fcb->Flags & FCB_IS_VOLUME))
     {
         Status = NtfsLockUserBuffer(Irp, Length, IoReadAccess);
         if (!NT_SUCCESS(Status))
