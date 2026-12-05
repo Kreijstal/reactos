@@ -10,16 +10,20 @@ list(APPEND SOURCE
     vwifi.c
     engine.c
     rxtx.c
-    oid.c)
+    oid.c
+    wpa3ap.c)
+
+include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/drivers/rsna_supplicant)
 
 add_library(vwifi MODULE
     ${SOURCE}
     vwifi.rc)
 
 set_module_type(vwifi kernelmodedriver)
-target_link_libraries(vwifi ${PSEH_LIB})
+# The simulated WPA3 AP uses the same SAE engine and key schedule as nwifi.
+target_link_libraries(vwifi ${PSEH_LIB} rsna_sae rsna_supplicant symcrypt symcrypt_kmenv memcmp chkstk)
 
-add_importlibs(vwifi ndis ntoskrnl hal)
+add_importlibs(vwifi ndis cng ntoskrnl hal)
 add_pch(vwifi vwifi.h "")
 add_cd_file(TARGET vwifi DESTINATION reactos/system32/drivers NO_CAB FOR all)
 add_driver_inf(vwifi netvwifi.inf)
