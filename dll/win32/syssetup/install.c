@@ -62,6 +62,7 @@ CreateLiveTempRamDisk(VOID)
     HKEY hKey;
     DWORD Attempts;
     const WCHAR TempPath[] = L"R:\\Temp";
+    const WCHAR DesktopPath[] = L"R:\\Users\\Default\\Desktop";
 
     RtlInitUnicodeString(&DeviceName, L"\\Device\\Ramdisk");
     InitializeObjectAttributes(&ObjectAttributes, &DeviceName,
@@ -124,6 +125,25 @@ CreateLiveTempRamDisk(VOID)
         RegCloseKey(hKey);
     }
     DPRINT1("LiveCD temp RAM disk ready at R:\\Temp\n");
+
+    /* The desktop of the LiveCD user is an empty folder on the read-only
+     * boot medium (the shared items are in the Public desktop): like the
+     * writable X: drive of Windows PE, keep it on the RAM disk instead,
+     * so that files and shortcuts can be put on the desktop. */
+    if (CreateDirectoryW(L"R:\\Users", NULL) &&
+        CreateDirectoryW(L"R:\\Users\\Default", NULL) &&
+        CreateDirectoryW(DesktopPath, NULL) &&
+        RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
+                      0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"Desktop", 0, REG_EXPAND_SZ, (const BYTE*)DesktopPath, sizeof(DesktopPath));
+        RegCloseKey(hKey);
+    }
+    else
+    {
+        DPRINT1("LiveCD desktop stays read-only (Error %lu)\n", GetLastError());
+    }
     return TRUE;
 }
 
