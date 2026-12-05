@@ -130,6 +130,43 @@ MiSectionPageTableGet(PRTL_GENERIC_TABLE Table,
     return PageTable;
 }
 
+/*
+ * Returns the page table covering FileOffset or, if there is none, the first
+ * one above it. A generic table element is its splay links and insert order
+ * links followed by the user data, and the tree is ordered by FileOffset, so
+ * this descends the tree once instead of enumerating every page table. The
+ * tree is only read, not splayed: the caller holds the segment lock.
+ */
+PCACHE_SECTION_PAGE_TABLE
+NTAPI
+MiSectionPageTableGetNext(PRTL_GENERIC_TABLE Table,
+                          PLARGE_INTEGER FileOffset)
+{
+    LONGLONG Key = ROUND_DOWN(FileOffset->QuadPart, ENTRIES_PER_ELEMENT * PAGE_SIZE);
+    PRTL_SPLAY_LINKS Node = Table->TableRoot;
+    PCACHE_SECTION_PAGE_TABLE Next = NULL;
+
+    while (Node != NULL)
+    {
+        PCACHE_SECTION_PAGE_TABLE PageTable =
+            (PCACHE_SECTION_PAGE_TABLE)((PCHAR)Node + sizeof(RTL_SPLAY_LINKS) + sizeof(LIST_ENTRY));
+
+        if (PageTable->FileOffset.QuadPart >= Key)
+        {
+            Next = PageTable;
+            if (PageTable->FileOffset.QuadPart == Key)
+                break;
+            Node = RtlLeftChild(Node);
+        }
+        else
+        {
+            Node = RtlRightChild(Node);
+        }
+    }
+
+    return Next;
+}
+
 static
 PCACHE_SECTION_PAGE_TABLE
 NTAPI
