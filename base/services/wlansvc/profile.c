@@ -311,6 +311,15 @@ WlanSvcParseProfileXml(LPCWSTR Xml, PWLANSVC_PROFILE *ppProfile)
 
     prof->SecurityEnabled = (prof->Auth != DOT11_AUTH_ALGO_80211_OPEN);
 
+    /* Windows' WPA3SAE profiles say whether WPA2-PSK is an acceptable
+     * fallback (<transitionMode>, profile schema v4). */
+    prof->TransitionMode = FALSE;
+    if (prof->Auth == DOT11_AUTH_ALGO_WPA3_SAE &&
+        XmlGetText(Xml, L"transitionMode", buf, ARRAYSIZE(buf)))
+    {
+        prof->TransitionMode = (_wcsicmp(buf, L"true") == 0);
+    }
+
     /* keyMaterial (passphrase / PSK), carried opaquely for the supplicant. */
     if (XmlGetText(Xml, L"keyMaterial", buf, ARRAYSIZE(buf)))
     {

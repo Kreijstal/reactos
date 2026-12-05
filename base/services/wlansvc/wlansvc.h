@@ -113,6 +113,8 @@ typedef struct _WLANSVC_BSS_ENTRY
     DOT11_AUTH_ALGORITHM   DefaultAuth;
     DOT11_CIPHER_ALGORITHM DefaultCipher;   /* pairwise cipher we would use */
     DOT11_CIPHER_ALGORITHM GroupCipher;     /* group cipher the BSS uses */
+    BOOL               AkmPsk;              /* RSN AKM 00-0F-AC:2 offered */
+    BOOL               AkmSae;              /* RSN AKM 00-0F-AC:8 (WPA3) offered */
     ULONG              RateCount;
     USHORT             Rates[DOT11_RATE_SET_MAX_LENGTH];
     ULONG              IeLength;
@@ -130,6 +132,8 @@ typedef struct _WLANSVC_PROFILE
     DOT11_AUTH_ALGORITHM    Auth;
     DOT11_CIPHER_ALGORITHM  Cipher;
     BOOL                    SecurityEnabled;
+    /* WPA3SAE with <transitionMode>: WPA2-PSK when the AP lacks SAE. */
+    BOOL                    TransitionMode;
     /* Passphrase carried opaquely for the supplicant; not consumed here. */
     ULONG                   KeyLength;          /* bytes, 0 for open */
     UCHAR                   Key[NWIFI_MAX_PSK_BYTES];
