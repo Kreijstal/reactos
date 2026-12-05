@@ -24,6 +24,18 @@
  * calls.  This file owns the ring, the descriptor encoding and the status
  * ring; AR_Q_DESC_CRCCHK is left enabled and the pointer checksum is computed
  * for real, exactly as ar9003_calc_ptr_chksum() does upstream.
+ *
+ * The AR9002 family (AR9287) has no FIFO and no status ring.  Its QCU walks
+ * a linked list of ar5416_desc descriptors that starts at AR_QTXDP, and the
+ * MAC writes each frame's completion status back into the descriptor.  The
+ * list's last descriptor is the QCU's holding descriptor: having found its
+ * ds_link zero, the QCU waits there, and re-reads that link when AR_Q_TXE is
+ * written again.  So a frame is appended by linking it from the last one
+ * handed over (Adapter->TxLastSlot) and kicking AR_Q_TXE; AR_QTXDP is
+ * written only when there is no holding descriptor, after a reset
+ * (ath_tx_txqaddbuf() and the bf_stale logic of ath_tx_processq()).  The
+ * slot ring keeps that descriptor intact for free: a new frame always goes
+ * into TxHead, which is never the last slot handed over.
  */
 
 #include "ar9485.h"
@@ -40,6 +52,15 @@
 /* Descriptor length in dwords, from ar9003_set_txdesc(); the 0x18 variant is
  * for AR9462/AR9565 only. */
 #define AR9485_TXC_DESC_LEN     0x17
+
+/* AR9002: the descriptor's per-frame power field.  The per-rate tables
+ * hw_ar9002.c programs are what limit the transmitter -- TPC is disabled
+ * (AR_PHY_POWER_TX_RATE_MAX without TPC_ENABLE) -- and with TPC off ath9k
+ * puts MAX_RATE_POWER here (ath_get_rate_txpower()). */
+#define AR9002_TX_POWER         0x3f
+
+/* Large enough for either descriptor format. */
+C_ASSERT(sizeof(AR9003_TXC) >= sizeof(AR5416_DESC));
 
 /* ------------------------------------------------------------------ */
 
@@ -125,6 +146,15 @@ AR9485InitializeTransmitter(_In_ PAR9485_ADAPTER Adapter)
         }
     }
 
+    Adapter->TxLastSlot = AR9485_TX_NONE;
+
+    /* The AR9002 family reports completion in the descriptor itself. */
+    if (Adapter->Ar9002)
+    {
+        Adapter->TxReady = TRUE;
+        return NDIS_STATUS_SUCCESS;
+    }
+
     if (!AR9485AllocShared(Adapter, RingBytes,
                            &Adapter->TxStatusRing, &Adapter->TxStatusRingPa))
     {
@@ -162,8 +192,11 @@ AR9485ShutdownTransmitter(_In_ PAR9485_ADAPTER Adapter)
     if (Adapter->IoBase != NULL)
     {
         AR9485_WRITE_REG(Adapter, AR_Q_TXD, AR_Q_TXD_M);
-        AR9485_WRITE_REG(Adapter, AR_Q_STATUS_RING_START, 0);
-        AR9485_WRITE_REG(Adapter, AR_Q_STATUS_RING_END, 0);
+        if (!Adapter->Ar9002)
+        {
+            AR9485_WRITE_REG(Adapter, AR_Q_STATUS_RING_START, 0);
+            AR9485_WRITE_REG(Adapter, AR_Q_STATUS_RING_END, 0);
+        }
         /* The DCUs have up to a frame time of work already fetched. */
         NdisMSleep(2000);
     }
@@ -199,14 +232,17 @@ AR9485ResetTransmitQueue(_In_ PAR9485_ADAPTER Adapter)
     if (!Adapter->TxReady)
         return;
 
-    NdisZeroMemory(Adapter->TxStatusRing, RingBytes);
-    Adapter->TxStatusIndex = 0;
-    KeMemoryBarrier();
+    if (!Adapter->Ar9002)
+    {
+        NdisZeroMemory(Adapter->TxStatusRing, RingBytes);
+        Adapter->TxStatusIndex = 0;
+        KeMemoryBarrier();
 
-    AR9485_WRITE_REG(Adapter, AR_Q_STATUS_RING_START,
-                     Adapter->TxStatusRingPa.LowPart);
-    AR9485_WRITE_REG(Adapter, AR_Q_STATUS_RING_END,
-                     Adapter->TxStatusRingPa.LowPart + RingBytes);
+        AR9485_WRITE_REG(Adapter, AR_Q_STATUS_RING_START,
+                         Adapter->TxStatusRingPa.LowPart);
+        AR9485_WRITE_REG(Adapter, AR_Q_STATUS_RING_END,
+                         Adapter->TxStatusRingPa.LowPart + RingBytes);
+    }
 
     /* INIT_CWMIN 15, INIT_CWMAX 1023, INIT_AIFS 2 (ath9k mac.h). */
     AR9485_WRITE_REG(Adapter, AR_DLCL_IFS(AR9485_TX_DCU),
@@ -228,14 +264,91 @@ AR9485ResetTransmitQueue(_In_ PAR9485_ADAPTER Adapter)
     AR9485_WRITE_REG(Adapter, AR_DCHNTIME(AR9485_TX_DCU), 0);
 
     /* AR9300 and later verify the descriptor pointer checksum. */
-    AR9485_WRITE_REG(Adapter, AR_Q_DESC_CRCCHK, AR_Q_DESC_CRCCHK_EN);
+    if (!Adapter->Ar9002)
+        AR9485_WRITE_REG(Adapter, AR_Q_DESC_CRCCHK, AR_Q_DESC_CRCCHK_EN);
 
+    /* The reset emptied the QCU: whatever was in flight is gone, and with
+     * it the AR9002 holding descriptor. */
     NdisAcquireSpinLock(&Adapter->TxLock);
     Adapter->TxHead = Adapter->TxTail = Adapter->TxPending = 0;
+    Adapter->TxLastSlot = AR9485_TX_NONE;
     NdisReleaseSpinLock(&Adapter->TxLock);
 }
 
 /* ------------------------------------------------------------------ */
+
+/*
+ * AR9002 family: build the ar5416_desc for one frame (ar9002_set_txdesc())
+ * and append it to QCU 0's list.  Caller holds TxLock.
+ */
+static VOID
+AR9002SubmitDescriptor(
+    _In_ PAR9485_ADAPTER Adapter,
+    _In_ PAR9485_TX_SLOT Slot,
+    _In_ ULONG BufferLength,
+    _In_ ULONG FrameLength,
+    _In_ ULONG KeyIndex,
+    _In_ ULONG EncryptType,
+    _In_ ULONG RateCode,
+    _In_ BOOLEAN NoAck)
+{
+    PAR5416_DESC Desc = (PAR5416_DESC)Slot->Descriptor;
+    ULONG SlotIndex = (ULONG)(Slot - Adapter->TxSlots);
+    ULONG Ctl0, Ctl1;
+
+    NdisZeroMemory(Desc, sizeof(*Desc));
+
+    Desc->ds_link = 0;
+    Desc->ds_data = Slot->FramePa.LowPart;
+
+    /* One buffer per frame, so this descriptor is both first and last: no
+     * AR_TxMore, and the rate series are filled in. */
+    Ctl0 = (FrameLength & AR_FrameLen) |
+           SM(AR9002_TX_POWER, AR_XmitPower0) |
+           AR_TxIntrReq |
+           AR_ClrDestMask;
+    Ctl1 = BufferLength & AR5416_BufLen;
+    if (KeyIndex != AR9485_KEY_NONE)
+    {
+        Ctl0 |= AR_DestIdxValid;
+        Ctl1 |= SM(KeyIndex, AR_DestIdx);
+    }
+    if (NoAck)
+        Ctl1 |= AR_NoAck;
+
+    Desc->ds_ctl0 = Ctl0;
+    Desc->ds_ctl1 = Ctl1;
+    Desc->u.tx.ctl2 = SM(4, AR_XmitDataTries0) |
+                      SM(4, AR_XmitDataTries1) |
+                      AR_DurUpdateEna;
+    Desc->u.tx.ctl3 = SM(RateCode, AR_XmitRate0) |
+                      SM(AR9485_RATE_1M, AR_XmitRate1);
+    Desc->u.tx.ctl6 = SM(EncryptType, AR_EncrType);
+    Desc->u.tx.ctl7 = SM(Adapter->TxChainMask, AR_ChainSel0) |
+                      SM(Adapter->TxChainMask, AR_ChainSel1);
+
+    KeMemoryBarrier();
+
+    if (Adapter->TxLastSlot != AR9485_TX_NONE)
+    {
+        /* ath_tx_txqaddbuf(): *txq->axq_link = bf->bf_daddr. */
+        PAR5416_DESC Last =
+            (PAR5416_DESC)Adapter->TxSlots[Adapter->TxLastSlot].Descriptor;
+
+        Last->ds_link = Slot->DescriptorPa.LowPart;
+        KeMemoryBarrier();
+    }
+    else
+    {
+        /* ath9k_hw_puttxbuf() */
+        AR9485_WRITE_REG(Adapter, AR_QTXDP(AR9485_TX_QCU),
+                         Slot->DescriptorPa.LowPart);
+    }
+    Adapter->TxLastSlot = SlotIndex;
+
+    /* ath9k_hw_txstart() */
+    AR9485_WRITE_REG(Adapter, AR_Q_TXE, 1 << AR9485_TX_QCU);
+}
 
 /*
  * Build the control descriptor for one frame and push it into QCU 0's FIFO.
@@ -259,6 +372,13 @@ AR9485SubmitDescriptor(
 {
     PAR9003_TXC Desc = (PAR9003_TXC)Slot->Descriptor;
     ULONG Ctl11, Ctl12;
+
+    if (Adapter->Ar9002)
+    {
+        AR9002SubmitDescriptor(Adapter, Slot, BufferLength, FrameLength,
+                               KeyIndex, EncryptType, RateCode, NoAck);
+        return;
+    }
 
     NdisZeroMemory(Desc, sizeof(*Desc));
 
@@ -444,6 +564,90 @@ AR9485TransmitNullData(_In_ PAR9485_ADAPTER Adapter)
 }
 
 /*
+ * Retire the oldest outstanding slot with the hardware's verdict on it.
+ * Caller holds TxLock; an NBL to complete is chained onto *Completed.
+ */
+static VOID
+AR9485RetireSlot(
+    _In_ PAR9485_ADAPTER Adapter,
+    _In_ ULONG Status3,
+    _Inout_ PNET_BUFFER_LIST *Completed)
+{
+    PAR9485_TX_SLOT Slot = &Adapter->TxSlots[Adapter->TxTail];
+
+    Adapter->TxTail = (Adapter->TxTail + 1) % AR9485_TX_SLOT_COUNT;
+    Adapter->TxPending--;
+    Slot->InUse = FALSE;
+
+    if (Status3 & AR_FrmXmitOK)
+    {
+        Adapter->TxFrameCount++;
+    }
+    else
+    {
+        Adapter->TxFailureCount++;
+        DPRINT("AR9485: TX failed status 0x%08lx\n", Status3);
+    }
+
+    /* Everything this station sends is addressed to the AP, so an
+     * acknowledged frame of any kind proves the AP heard us.  The reaper
+     * runs only on the chip worker, as does every linkmon user. */
+    {
+        ULONG64 Now = KeQueryInterruptTime();
+        BOOLEAN Acked = (Status3 & AR_FrmXmitOK) != 0;
+
+        AR9485LinkMonOnTxDone(&Adapter->LinkMon, Now, Acked);
+        if (Slot->Probe)
+        {
+            Slot->Probe = FALSE;
+            AR9485LinkMonOnProbeDone(&Adapter->LinkMon, Now, Acked);
+        }
+    }
+
+    if (Slot->Nbl != NULL)
+    {
+        NET_BUFFER_LIST_STATUS(Slot->Nbl) =
+            (Status3 & AR_FrmXmitOK) ? NDIS_STATUS_SUCCESS
+                                     : NDIS_STATUS_FAILURE;
+        NET_BUFFER_LIST_NEXT_NBL(Slot->Nbl) = *Completed;
+        *Completed = Slot->Nbl;
+        Slot->Nbl = NULL;
+    }
+}
+
+/*
+ * AR9002: the status is in the descriptors themselves.  One QCU completes
+ * in order, so walk the outstanding slots from the oldest and stop at the
+ * first that is not done.  A retired descriptor is left exactly as the
+ * hardware wrote it -- the newest one is the QCU's holding descriptor.
+ */
+static VOID
+AR9002ReapTransmitStatus(_In_ PAR9485_ADAPTER Adapter)
+{
+    PNET_BUFFER_LIST Completed = NULL;
+
+    NdisAcquireSpinLock(&Adapter->TxLock);
+    while (Adapter->TxPending != 0)
+    {
+        PAR5416_DESC Desc =
+            (PAR5416_DESC)Adapter->TxSlots[Adapter->TxTail].Descriptor;
+
+        KeMemoryBarrier();
+        if (!(Desc->u.tx.status9 & AR_TxDone))
+            break;
+        KeMemoryBarrier();
+
+        /* ds_txstatus1 carries the AR9300 status3 bits. */
+        AR9485RetireSlot(Adapter, Desc->u.tx.status1, &Completed);
+    }
+    NdisReleaseSpinLock(&Adapter->TxLock);
+
+    if (Completed != NULL)
+        NdisMSendNetBufferListsComplete(Adapter->MiniportAdapterHandle,
+                                        Completed, 0);
+}
+
+/*
  * Drain the DMA status ring.  A single QCU retires frames in the order they
  * were pushed, so the n-th completion belongs to the n-th outstanding slot.
  */
@@ -456,13 +660,18 @@ AR9485ReapTransmitStatus(_In_ PAR9485_ADAPTER Adapter)
     if (!Adapter->TxReady)
         return;
 
+    if (Adapter->Ar9002)
+    {
+        AR9002ReapTransmitStatus(Adapter);
+        return;
+    }
+
     Ring = (PAR9003_TXS)Adapter->TxStatusRing;
 
     NdisAcquireSpinLock(&Adapter->TxLock);
     for (;;)
     {
         PAR9003_TXS Status = &Ring[Adapter->TxStatusIndex];
-        PAR9485_TX_SLOT Slot;
         ULONG Status3;
 
         KeMemoryBarrier();
@@ -497,45 +706,7 @@ AR9485ReapTransmitStatus(_In_ PAR9485_ADAPTER Adapter)
             continue;
         }
 
-        Slot = &Adapter->TxSlots[Adapter->TxTail];
-        Adapter->TxTail = (Adapter->TxTail + 1) % AR9485_TX_SLOT_COUNT;
-        Adapter->TxPending--;
-        Slot->InUse = FALSE;
-
-        if (Status3 & AR_FrmXmitOK)
-        {
-            Adapter->TxFrameCount++;
-        }
-        else
-        {
-            Adapter->TxFailureCount++;
-            DPRINT("AR9485: TX failed status3 0x%08lx\n", Status3);
-        }
-
-        /* Everything this station sends is addressed to the AP, so an
-         * acknowledged frame of any kind proves the AP heard us.  The reaper
-         * runs only on the chip worker, as does every linkmon user. */
-        {
-            ULONG64 Now = KeQueryInterruptTime();
-            BOOLEAN Acked = (Status3 & AR_FrmXmitOK) != 0;
-
-            AR9485LinkMonOnTxDone(&Adapter->LinkMon, Now, Acked);
-            if (Slot->Probe)
-            {
-                Slot->Probe = FALSE;
-                AR9485LinkMonOnProbeDone(&Adapter->LinkMon, Now, Acked);
-            }
-        }
-
-        if (Slot->Nbl != NULL)
-        {
-            NET_BUFFER_LIST_STATUS(Slot->Nbl) =
-                (Status3 & AR_FrmXmitOK) ? NDIS_STATUS_SUCCESS
-                                         : NDIS_STATUS_FAILURE;
-            NET_BUFFER_LIST_NEXT_NBL(Slot->Nbl) = Completed;
-            Completed = Slot->Nbl;
-            Slot->Nbl = NULL;
-        }
+        AR9485RetireSlot(Adapter, Status3, &Completed);
     }
     NdisReleaseSpinLock(&Adapter->TxLock);
 
@@ -568,7 +739,13 @@ AR9485FlushTransmitQueue(_In_ PAR9485_ADAPTER Adapter)
             Slot->Nbl = NULL;
         }
     }
-    Adapter->TxHead = Adapter->TxTail = Adapter->TxPending = 0;
+    /* TxLastSlot survives: the QCU may still be holding on that
+     * descriptor, and only a reset (AR9485ResetTransmitQueue) releases it.
+     * Restart the ring just past it so the next frame cannot land on it. */
+    Adapter->TxHead = Adapter->TxTail =
+        (Adapter->TxLastSlot != AR9485_TX_NONE)
+            ? (Adapter->TxLastSlot + 1) % AR9485_TX_SLOT_COUNT : 0;
+    Adapter->TxPending = 0;
     NdisReleaseSpinLock(&Adapter->TxLock);
 
     if (Completed != NULL)
