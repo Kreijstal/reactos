@@ -192,9 +192,16 @@ SerialRead(
 		 DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant > 0 &&
 		 DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant < INFINITE)
 	{
-		/* read at least one byte, and at most bytes already received */
+		/* read at least one byte, and at most bytes already received;
+		 * time out when no byte arrives within ReadTotalTimeoutConstant */
+		LARGE_INTEGER SystemTime;
+
 		WorkItemData->DontWait = TRUE;
 		WorkItemData->ReadAtLeastOneByte = TRUE;
+		WorkItemData->UseTotalTimeout = TRUE;
+		KeQuerySystemTime(&SystemTime);
+		WorkItemData->TotalTimeoutTime.QuadPart = SystemTime.QuadPart +
+			DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant * 10000LL;
 	}
 	else if (DeviceExtension->SerialTimeOuts.ReadIntervalTimeout == INFINITE &&
 	         DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant == 0 &&
