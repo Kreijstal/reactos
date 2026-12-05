@@ -2431,6 +2431,10 @@ CmUnloadKey(
     /* Mark this hive as being unloaded */
     Hive->HiveFlags |= HIVE_IS_UNLOADING;
 
+    /* Keys of the hive whose last handle was just closed are still
+     * referenced by the delayed dereference worker: drop these references */
+    CmpRunDownDelayDerefKCBEngine();
+
     /* Search for any opened keys in this hive, and take an appropriate action */
     if (Kcb->RefCount > 1)
     {
@@ -2548,6 +2552,49 @@ CmpEnumerateOpenSubKeys(
     {
         DPRINT("Open sub keys: 0\n");
         return 0;
+    }
+
+    /*
+     * A cached KCB holds a reference on its parent. Remove the unreferenced
+     * cached keys first, until there are none left: each removal can leave
+     * its parent unreferenced, and a parent seen before its last child was
+     * removed must not be counted as open.
+     */
+    if (RemoveEmptyCacheEntries)
+    {
+        BOOLEAN Removed;
+
+        do
+        {
+            Removed = FALSE;
+            for (i = 0; i < CmpHashTableSize; i++)
+            {
+                Entry = CmpCacheTable[i].Entry;
+                while (Entry)
+                {
+                    CachedKcb = CONTAINING_RECORD(Entry, CM_KEY_CONTROL_BLOCK, KeyHash);
+                    if (CachedKcb->RefCount == 0 &&
+                        CachedKcb->TotalLevels > RootKcb->TotalLevels)
+                    {
+                        ParentKeyCount = CachedKcb->TotalLevels - RootKcb->TotalLevels;
+                        ParentKcb = CachedKcb;
+                        for (j = 0; j < ParentKeyCount; j++)
+                            ParentKcb = ParentKcb->ParentKcb;
+
+                        if (ParentKcb == RootKcb)
+                        {
+                            /* Remove it, and restart: the hash list has changed */
+                            CmpRemoveFromDelayedClose(CachedKcb);
+                            CmpCleanUpKcbCacheWithLock(CachedKcb, TRUE);
+                            Removed = TRUE;
+                            Entry = CmpCacheTable[i].Entry;
+                            continue;
+                        }
+                    }
+                    Entry = Entry->NextHash;
+                }
+            }
+        } while (Removed);
     }
 
     /* Enumerate all hash lists */
