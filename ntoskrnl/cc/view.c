@@ -841,6 +841,45 @@ CcRosLookupVacb (
     return NULL;
 }
 
+/*
+ * Returns, referenced, the first dirty VACB that overlaps [FileOffset, End),
+ * or NULL. The VACB list is sorted by file offset.
+ */
+static
+PROS_VACB
+CcRosLookupNextDirtyVacb (
+    PROS_SHARED_CACHE_MAP SharedCacheMap,
+    LONGLONG FileOffset,
+    LONGLONG End)
+{
+    PLIST_ENTRY current_entry;
+    PROS_VACB current, Found = NULL;
+    KIRQL oldIrql;
+
+    oldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    KeAcquireSpinLockAtDpcLevel(&SharedCacheMap->CacheMapLock);
+
+    for (current_entry = SharedCacheMap->CacheMapVacbListHead.Flink;
+         current_entry != &SharedCacheMap->CacheMapVacbListHead;
+         current_entry = current_entry->Flink)
+    {
+        current = CONTAINING_RECORD(current_entry, ROS_VACB, CacheMapVacbListEntry);
+        if (current->FileOffset.QuadPart >= End)
+            break;
+        if (current->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY > FileOffset && current->Dirty)
+        {
+            CcRosVacbIncRefCount(current);
+            Found = current;
+            break;
+        }
+    }
+
+    KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, oldIrql);
+
+    return Found;
+}
+
 VOID
 CcRosMarkDirtyVacb (
     PROS_VACB Vacb)
@@ -1310,42 +1349,6 @@ CcRosInternalFreeVacb (
 /*
  * @implemented
  */
-/* Finds the start of the first VACB of the shared cache map that ends above
- * FileOffset. The VACB list is kept sorted by file offset. */
-static
-BOOLEAN
-CcRosNextVacbOffset (
-    PROS_SHARED_CACHE_MAP SharedCacheMap,
-    LONGLONG FileOffset,
-    PLONGLONG NextOffset)
-{
-    PLIST_ENTRY current_entry;
-    PROS_VACB current;
-    BOOLEAN Found = FALSE;
-    KIRQL oldIrql;
-
-    oldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
-    KeAcquireSpinLockAtDpcLevel(&SharedCacheMap->CacheMapLock);
-
-    for (current_entry = SharedCacheMap->CacheMapVacbListHead.Flink;
-         current_entry != &SharedCacheMap->CacheMapVacbListHead;
-         current_entry = current_entry->Flink)
-    {
-        current = CONTAINING_RECORD(current_entry, ROS_VACB, CacheMapVacbListEntry);
-        if (current->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY > FileOffset)
-        {
-            *NextOffset = max(current->FileOffset.QuadPart, FileOffset);
-            Found = TRUE;
-            break;
-        }
-    }
-
-    KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);
-    KeReleaseQueuedSpinLock(LockQueueMasterLock, oldIrql);
-
-    return Found;
-}
-
 VOID
 NTAPI
 CcFlushCache (
@@ -1410,115 +1413,52 @@ CcFlushCache (
     KeAcquireGuardedMutex(&SharedCacheMap->FlushCacheLock);
 
     /*
-     * We flush the VACBs that we find here.
-     * If there is no (dirty) VACB, it doesn't mean that there is no data to flush, so we call Mm to be sure.
-     * This is suboptimal, but this is due to the lack of granularity of how we track dirty cache data
+     * Write the dirty VACBs of the range, then let Mm write whatever else is
+     * dirty in it: a page can be dirty without its VACB being marked (it was
+     * written through a mapping), since dirty cache data is not tracked any
+     * finer than that. Mm skips what is not in memory, so a mostly clean
+     * stream (a volume stream) costs what it caches, not its size.
      */
     while (FlushStart < FlushEnd)
     {
-        BOOLEAN DirtyVacb = FALSE;
-        PROS_VACB vacb = CcRosLookupVacb(SharedCacheMap, FlushStart);
+        PROS_VACB vacb = CcRosLookupNextDirtyVacb(SharedCacheMap, FlushStart, FlushEnd);
+        IO_STATUS_BLOCK VacbIosb = { 0 };
 
         if (vacb == NULL)
-        {
-            LONGLONG NextVacb = 0, NextPage = 0, Next;
-            BOOLEAN HaveVacb, HavePage;
-
-            /* Step straight to the next chunk that holds cached data. Walking
-             * every chunk up to the end of a large, sparsely cached stream
-             * (a volume stream) costs time in the size of the stream instead
-             * of in the data it caches. */
-            HaveVacb = CcRosNextVacbOffset(SharedCacheMap, FlushStart, &NextVacb);
-            HavePage = MmGetNextSegmentPageTable(SectionObjectPointers, FlushStart, &NextPage);
-            if (!HaveVacb && !HavePage)
-                Next = FlushEnd;
-            else if (!HaveVacb)
-                Next = NextPage;
-            else if (!HavePage)
-                Next = NextVacb;
-            else
-                Next = min(NextVacb, NextPage);
-
-            if (Next >= FlushEnd)
-            {
-                /* Nothing cached in the rest of the range */
-                if (SharedCacheMap->ValidDataLength.QuadPart < FlushEnd)
-                    SharedCacheMap->ValidDataLength.QuadPart = FlushEnd;
-                break;
-            }
-
-            Next -= Next % VACB_MAPPING_GRANULARITY;
-            if (Next > FlushStart)
-            {
-                FlushStart = Next;
-                vacb = CcRosLookupVacb(SharedCacheMap, FlushStart);
-            }
-        }
-
-        if (vacb != NULL)
-        {
-            /*
-             * NOTE: vacb->Dirty is read here without holding the spinlock.
-             * The lock was released by CcRosLookupVacb before returning. A
-             * concurrent flush (lazy writer) may therefore clear Dirty between
-             * this check and the CcRosFlushVacb call below. CcRosFlushVacb
-             * handles this safely via the guarded CcRosUnmarkDirtyVacb path.
-             */
-            if (vacb->Dirty)
-            {
-                IO_STATUS_BLOCK VacbIosb = { 0 };
-                Status = CcRosFlushVacb(vacb, &VacbIosb);
-                if (!NT_SUCCESS(Status))
-                {
-                    CcRosReleaseVacb(SharedCacheMap, vacb, FALSE, FALSE);
-                    break;
-                }
-                DirtyVacb = TRUE;
-
-                if (IoStatus)
-                    IoStatus->Information += VacbIosb.Information;
-            }
-
-            CcRosReleaseVacb(SharedCacheMap, vacb, FALSE, FALSE);
-        }
-
-        if (!DirtyVacb)
-        {
-            IO_STATUS_BLOCK MmIosb;
-            LARGE_INTEGER MmOffset;
-
-            MmOffset.QuadPart = FlushStart;
-
-            if (FlushEnd - (FlushEnd % VACB_MAPPING_GRANULARITY) <= FlushStart)
-            {
-                /* The whole range fits within a VACB chunk. */
-                Status = MmFlushSegment(SectionObjectPointers, &MmOffset, FlushEnd - FlushStart, &MmIosb);
-            }
-            else
-            {
-                ULONG MmLength = VACB_MAPPING_GRANULARITY - (FlushStart % VACB_MAPPING_GRANULARITY);
-                Status = MmFlushSegment(SectionObjectPointers, &MmOffset, MmLength, &MmIosb);
-            }
-
-            if (!NT_SUCCESS(Status))
-                break;
-
-            if (IoStatus)
-                IoStatus->Information += MmIosb.Information;
-
-            /* Update VDL */
-            if (SharedCacheMap->ValidDataLength.QuadPart < FlushEnd)
-                SharedCacheMap->ValidDataLength.QuadPart = FlushEnd;
-        }
-
-        if (!NT_SUCCESS(RtlLongLongAdd(FlushStart, VACB_MAPPING_GRANULARITY, &FlushStart)))
-        {
-            /* We're at the end of file ! */
             break;
+
+        Status = CcRosFlushVacb(vacb, &VacbIosb);
+        FlushStart = vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY;
+        CcRosReleaseVacb(SharedCacheMap, vacb, FALSE, FALSE);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        if (IoStatus)
+            IoStatus->Information += VacbIosb.Information;
+    }
+
+    if (NT_SUCCESS(Status))
+    {
+        IO_STATUS_BLOCK MmIosb;
+        LARGE_INTEGER MmOffset;
+        LONGLONG MmLength;
+
+        MmOffset.QuadPart = FileOffset ? FileOffset->QuadPart : 0;
+        MmLength = FlushEnd - MmOffset.QuadPart;
+        while (MmLength > 0 && NT_SUCCESS(Status))
+        {
+            ULONG Chunk = (ULONG)min(MmLength, (LONGLONG)(MAXULONG & ~(PAGE_SIZE - 1)));
+
+            Status = MmFlushSegment(SectionObjectPointers, &MmOffset, Chunk, &MmIosb);
+            if (NT_SUCCESS(Status) && IoStatus)
+                IoStatus->Information += MmIosb.Information;
+            MmOffset.QuadPart += Chunk;
+            MmLength -= Chunk;
         }
 
-        /* Round down to next VACB start now */
-        FlushStart -= FlushStart % VACB_MAPPING_GRANULARITY;
+        /* Update VDL */
+        if (NT_SUCCESS(Status) && SharedCacheMap->ValidDataLength.QuadPart < FlushEnd)
+            SharedCacheMap->ValidDataLength.QuadPart = FlushEnd;
     }
 
     KeReleaseGuardedMutex(&SharedCacheMap->FlushCacheLock);
