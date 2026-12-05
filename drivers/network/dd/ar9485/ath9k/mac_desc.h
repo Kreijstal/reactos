@@ -245,6 +245,75 @@ typedef struct _AR9003_TXS
 #include <poppack.h>
 
 /*
+ * AR5008/AR9001/AR9002 descriptor (mac.h struct ar5416_desc), the format of
+ * the non-EDMA parts such as the AR9287.  One structure serves both
+ * directions; the MAC writes completion status back into the descriptor
+ * itself, and descriptors are chained through ds_link.
+ *
+ * The transmit control words carry the same fields as the AR9300 ones
+ * above, one generation earlier: ds_ctl0 is ctl11, ds_ctl1 ctl12, ds_ctl2
+ * ctl13, ds_ctl3 ctl14, ds_ctl6 ctl17 and ds_ctl7 ctl18, bit for bit -- with
+ * one exception, the buffer length, which lives in the low twelve bits of
+ * ds_ctl1 here (AR5416_BufLen).  Transmit status: ds_txstatus1 carries what
+ * AR9300 status3 does and ds_txstatus9 what status8 does.  Receive status:
+ * ds_rxstatus0/1/4/8 carry what AR9300 status1/2/5/11 do.
+ */
+#define AR5416_BufLen           0x00000fff
+#define AR5416_RxIntrReq        0x00002000
+
+#include <pshpack4.h>
+typedef struct _AR5416_DESC
+{
+    ULONG ds_link;
+    ULONG ds_data;
+    ULONG ds_ctl0;
+    ULONG ds_ctl1;
+    union
+    {
+        struct
+        {
+            ULONG ctl2;
+            ULONG ctl3;
+            ULONG ctl4;
+            ULONG ctl5;
+            ULONG ctl6;
+            ULONG ctl7;
+            ULONG ctl8;
+            ULONG ctl9;
+            ULONG ctl10;
+            ULONG ctl11;
+            ULONG status0;
+            volatile ULONG status1;
+            ULONG status2;
+            ULONG status3;
+            ULONG status4;
+            ULONG status5;
+            ULONG status6;
+            ULONG status7;
+            ULONG status8;
+            volatile ULONG status9;
+        } tx;
+        struct
+        {
+            ULONG status0;
+            ULONG status1;
+            ULONG status2;
+            ULONG status3;
+            ULONG status4;
+            ULONG status5;
+            ULONG status6;
+            ULONG status7;
+            volatile ULONG status8;
+        } rx;
+    } u;
+} AR5416_DESC, *PAR5416_DESC;
+#include <poppack.h>
+
+C_ASSERT(sizeof(AR5416_DESC) == 24 * sizeof(ULONG));
+C_ASSERT(FIELD_OFFSET(AR5416_DESC, u.tx.status9) == 23 * sizeof(ULONG));
+C_ASSERT(FIELD_OFFSET(AR5416_DESC, u.rx.status8) == 12 * sizeof(ULONG));
+
+/*
  * Legacy PHY rate codes (ath9k_legacy_rates, common-init.c).  The AR9300
  * descriptor's AR_XmitRateN field takes these directly.
  */
