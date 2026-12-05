@@ -846,6 +846,48 @@ done:
 }
 
 
+/*
+ * Creates a user's profile directory as Windows does: only SYSTEM, the
+ * Administrators and the user can get in, and what is created below
+ * inherits that.  Without it the directory took the access of the profiles
+ * directory, where all users can change things.
+ */
+static
+BOOL
+CreateProfileDirectory(
+    _In_ PCWSTR pszPath,
+    _In_ PSID pSid)
+{
+    SECURITY_ATTRIBUTES SecurityAttributes;
+    LPWSTR SidString;
+    WCHAR szSddl[256];
+    BOOL bRet;
+    DWORD dwError;
+
+    if (!ConvertSidToStringSidW(pSid, &SidString))
+        return FALSE;
+    StringCbPrintfW(szSddl, sizeof(szSddl),
+                    L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)", SidString);
+    LocalFree(SidString);
+
+    SecurityAttributes.nLength = sizeof(SecurityAttributes);
+    SecurityAttributes.bInheritHandle = FALSE;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(szSddl,
+                                                              SDDL_REVISION_1,
+                                                              &SecurityAttributes.lpSecurityDescriptor,
+                                                              NULL))
+    {
+        return FALSE;
+    }
+
+    bRet = CreateDirectoryW(pszPath, &SecurityAttributes);
+    dwError = GetLastError();
+    LocalFree(SecurityAttributes.lpSecurityDescriptor);
+    SetLastError(dwError);
+    return bRet;
+}
+
+
 BOOL
 WINAPI
 CreateUserProfileExW(
@@ -970,8 +1012,7 @@ CreateUserProfileExW(
     StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), L"\\");
     StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), szUserProfileName);
 
-    // FIXME: Security!
-    if (!CreateDirectoryW(szUserProfilePath, NULL))
+    if (!CreateProfileDirectory(szUserProfilePath, pSid))
     {
         if (GetLastError() != ERROR_ALREADY_EXISTS)
         {
@@ -987,8 +1028,7 @@ CreateUserProfileExW(
             StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), L"\\");
             StringCbCatW(szUserProfilePath, sizeof(szUserProfilePath), szUserProfileName);
 
-            // FIXME: Security!
-            if (CreateDirectoryW(szUserProfilePath, NULL))
+            if (CreateProfileDirectory(szUserProfilePath, pSid))
                 break;
 
             if (GetLastError() != ERROR_ALREADY_EXISTS)
@@ -999,9 +1039,8 @@ CreateUserProfileExW(
         }
     }
 
-    /* Copy default user directory */
-
-    // FIXME: Security!
+    /* Copy default user directory; what it creates inherits the access of
+     * the profile directory */
     if (!CopyDirectory(szUserProfilePath, szDefaultUserPath))
     {
         DPRINT1("Error: %lu\n", GetLastError());
