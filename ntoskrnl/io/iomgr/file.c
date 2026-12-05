@@ -779,7 +779,11 @@ IopParseDevice(IN PVOID ParseObject,
         /* Setup the security context */
         SecurityContext.SecurityQos = SecurityQos;
         SecurityContext.AccessState = AccessState;
-        SecurityContext.DesiredAccess = AccessState->RemainingDesiredAccess;
+        /* The file system sees the whole access the caller asks for, with
+         * what the backup and restore privileges or a previous parse already
+         * granted: it sets the share access and the file object's read,
+         * write and delete access from it */
+        SecurityContext.DesiredAccess = DesiredAccess;
         SecurityContext.FullCreateOptions = OpenPacket->CreateOptions;
 
         /* Get the I/O Stack location */
