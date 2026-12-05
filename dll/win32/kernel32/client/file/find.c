@@ -23,6 +23,18 @@ DEBUG_CHANNEL(kernel32file);
 #define FIND_DATA_SIZE      0x4000
 #define FIND_DEVICE_HANDLE  ((HANDLE)0x1)
 
+/*
+ * FIND_FIRST_EX_LARGE_FETCH only asks for fewer, larger directory queries,
+ * and FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY skips entries whose data is offline,
+ * which no file here is. Both are accepted and need nothing more.
+ */
+#ifndef FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY
+#define FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY 0x00000004
+#endif
+#define FIND_FIRST_EX_VALID_FLAGS (FIND_FIRST_EX_CASE_SENSITIVE | \
+                                   FIND_FIRST_EX_LARGE_FETCH | \
+                                   FIND_FIRST_EX_ON_DISK_ENTRIES_ONLY)
+
 typedef enum _FIND_DATA_TYPE
 {
     FindFile   = 1,
@@ -615,7 +627,7 @@ FindFirstFileExA(IN LPCSTR lpFileName,
 
     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
         fSearchOp == FindExSearchLimitToDevices ||
-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
+        dwAdditionalFlags & ~FIND_FIRST_EX_VALID_FLAGS)
     {
         SetLastError(fSearchOp == FindExSearchLimitToDevices
                                 ? ERROR_NOT_SUPPORTED
@@ -691,7 +703,7 @@ FindFirstFileExW(IN LPCWSTR lpFileName,
 
     if ((fInfoLevelId != FindExInfoStandard && fInfoLevelId != FindExInfoBasic) ||
         fSearchOp == FindExSearchLimitToDevices ||
-        dwAdditionalFlags & ~FIND_FIRST_EX_CASE_SENSITIVE /* only supported flag for now */)
+        dwAdditionalFlags & ~FIND_FIRST_EX_VALID_FLAGS)
     {
         SetLastError(fSearchOp == FindExSearchLimitToDevices
                                 ? ERROR_NOT_SUPPORTED
