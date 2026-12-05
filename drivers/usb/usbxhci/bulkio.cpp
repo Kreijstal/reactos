@@ -403,7 +403,16 @@ XhciBulkRing::Enable(
 {
     ULONG Burst;
 
-    NT_ASSERT(Ring->m_MaxStageSize >= XhciBulkMinStageSize);
+    /* A controller limited to 32 bit addresses on a machine with memory above
+     * 4 GB gets its stages from the HAL's bounce map registers, 16 pages, so
+     * less than the 64 KB a 64 bit controller always has. Smaller stages only
+     * mean more of them per transfer. */
+    NT_ASSERT(Ring->m_MaxStageSize >= PAGE_SIZE);
+    if (Ring->m_MaxStageSize < XhciBulkMinStageSize)
+    {
+        DPRINT("Bulk DCI %lu stream %lu stage size %lu, below 64 KB\n",
+               Ring->m_Endpoint->Dci(), Ring->m_StreamId, Ring->m_MaxStageSize);
+    }
 
     if (Ring->m_Device->Speed() != UsbSuperSpeed)
         return;
