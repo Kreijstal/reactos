@@ -267,3 +267,36 @@ ShareDbDel(PCWSTR Name)
     RegCloseKey(Key);
     return (Error == ERROR_FILE_NOT_FOUND) ? NERR_NetNameNotFound : Error;
 }
+
+/* Is Name listed in LanmanServer\Parameters\NullSessionShares (REG_MULTI_SZ)? */
+BOOL
+ShareDbIsNullSessionShare(PCWSTR Name)
+{
+    WCHAR List[1024];
+    DWORD Size = sizeof(List) - 2 * sizeof(WCHAR), Type;
+    PCWSTR p;
+    HKEY Key;
+    BOOL Found = FALSE;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters",
+                      0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+    {
+        return FALSE;
+    }
+    ZeroMemory(List, sizeof(List));
+    if (RegQueryValueExW(Key, L"NullSessionShares", NULL, &Type, (LPBYTE)List,
+                         &Size) == ERROR_SUCCESS && Type == REG_MULTI_SZ)
+    {
+        for (p = List; *p != UNICODE_NULL; p += wcslen(p) + 1)
+        {
+            if (!_wcsicmp(p, Name))
+            {
+                Found = TRUE;
+                break;
+            }
+        }
+    }
+    RegCloseKey(Key);
+    return Found;
+}
