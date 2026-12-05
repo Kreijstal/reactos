@@ -39,15 +39,10 @@ DllMain (HINSTANCE hInstance,
          DWORD dwReason,
          LPVOID lpReserved)
 {
+    /* The common controls are initialized only by the dialogs that use
+     * them: the class installers also run without the Windows GUI */
     if (dwReason == DLL_PROCESS_ATTACH)
-    {
-        INITCOMMONCONTROLSEX InitControls;
-
-        InitControls.dwSize = sizeof(INITCOMMONCONTROLSEX);
-        InitControls.dwICC = ICC_DATE_CLASSES | ICC_PROGRESS_CLASS | ICC_UPDOWN_CLASS;
-        InitCommonControlsEx(&InitControls);
         hDllInstance = hInstance;
-    }
 
     return TRUE;
 }

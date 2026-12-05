@@ -23,5 +23,9 @@ add_pch(syssetup precomp.h SOURCE)
 
 set_module_type(syssetup win32dll UNICODE)
 target_link_libraries(syssetup uuid wine tzlib unattxml ${PSEH_LIB})
-add_importlibs(syssetup advapi32 gdi32 user32 samlib userenv comctl32 setupapi rpcrt4 ole32 shell32 shlwapi fmifs netapi32 msvcrt kernel32 ntdll)
+# The class installers and co-installers also run on systems without the
+# Windows GUI subsystem (drvinst.exe on a headless system): the GUI is needed
+# only by the setup wizard and the property pages
+add_delay_importlibs(syssetup gdi32 user32 comctl32 shell32 shlwapi)
+add_importlibs(syssetup advapi32 samlib userenv setupapi rpcrt4 ole32 fmifs netapi32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET syssetup DESTINATION reactos/system32 FOR all)
