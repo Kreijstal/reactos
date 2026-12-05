@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     DsRoleGetPrimaryDomainInformation.c
+    NetUserAdd.c
     NetUserDel.c
     SharedSvcHost.c
     testlist.c)
