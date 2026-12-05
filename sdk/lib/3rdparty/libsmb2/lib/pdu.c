@@ -706,6 +706,16 @@ smb2_queue_pdu(struct smb2_context *smb2, struct smb2_pdu *pdu)
                                                smb2_get_error(smb2));
                         }
                 }
+
+                /* A server hashes its NEGOTIATE reply and the interim
+                 * SESSION_SETUP replies (MS-SMB2 3.3.5.4, 3.3.5.5.3) as they
+                 * go on the wire, so here, once the header is encoded. */
+                if (smb2_is_server(smb2) &&
+                    (p->header.command == SMB2_NEGOTIATE ||
+                     (p->header.command == SMB2_SESSION_SETUP &&
+                      p->header.status == SMB2_STATUS_MORE_PROCESSING_REQUIRED))) {
+                        smb3_update_preauth_hash(smb2, p->out.niov, &p->out.iov[0]);
+                }
         }
 
         smb3_encrypt_pdu(smb2, pdu);

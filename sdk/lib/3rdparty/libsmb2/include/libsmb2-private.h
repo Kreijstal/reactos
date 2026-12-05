@@ -353,6 +353,9 @@ struct smb2dir {
 
 #define smb2_is_server(ctx) ((ctx)->owning_server != NULL)
 
+int smb3_update_preauth_hash(struct smb2_context *smb2, int niov,
+                             struct smb2_iovec *iov);
+
 void smb2_set_nterror(struct smb2_context *smb2, int nterror,
                     const char *error_string, ...);
 
