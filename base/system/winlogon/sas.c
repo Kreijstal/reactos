@@ -1363,8 +1363,16 @@ DispatchSAS(
                     Session->LogonState = STATE_LOGGED_ON_SAS;
                     SwitchDesktop(Session->WinlogonDesktop);
                     wlxAction = (DWORD)Session->Gina.Functions.WlxLoggedOnSAS(Session->Gina.Context, dwSasType, NULL);
-                    if ((wlxAction == WLX_SAS_ACTION_NONE) ||
-                        (wlxAction == WLX_SAS_ACTION_TASKLIST))
+                    /*
+                     * The workstation may have been locked while the dialog
+                     * was up (LockWorkStation, Remote Desktop, screen saver):
+                     * the lock closes the dialog, which then returns
+                     * WLX_SAS_ACTION_NONE. Do not switch a locked (or
+                     * unlocked-since) session back to the application desktop.
+                     */
+                    if (Session->LogonState == STATE_LOGGED_ON_SAS &&
+                        ((wlxAction == WLX_SAS_ACTION_NONE) ||
+                         (wlxAction == WLX_SAS_ACTION_TASKLIST)))
                     {
                         /*
                          * If the user canceled (WLX_SAS_ACTION_NONE) the
