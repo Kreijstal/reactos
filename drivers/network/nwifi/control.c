@@ -400,8 +400,9 @@ NwifiDispatchDeviceControl(
             Params.AuthAlgorithm = Req->AuthAlgorithm;
             Params.UnicastCipher = Req->UnicastCipher;
             Params.MulticastCipher = Req->MulticastCipher;
-            /* RSNA / WPA-PSK auth => run the supplicant. */
+            /* RSNA / WPA-PSK / WPA3-SAE auth => run the supplicant. */
             Params.Secure = (Req->AuthAlgorithm == DOT11_AUTH_ALGO_RSNA_PSK ||
+                             Req->AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE ||
                              Req->AuthAlgorithm == DOT11_AUTH_ALGO_RSNA ||
                              Req->AuthAlgorithm == DOT11_AUTH_ALGO_WPA_PSK ||
                              Req->AuthAlgorithm == DOT11_AUTH_ALGO_WPA);

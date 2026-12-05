@@ -18,6 +18,9 @@ struct _NWIFI_ADAPTER;
 /* Opaque supplicant session; supplicant.c owns the type. */
 typedef struct _NWIFI_SUPPLICANT NWIFI_SUPPLICANT, *PNWIFI_SUPPLICANT;
 
+/* Opaque WPA3 SAE session and PMKSA cache; sae.c owns the type. */
+typedef struct _NWIFI_SAE NWIFI_SAE, *PNWIFI_SAE;
+
 /* Connect-engine state. */
 typedef enum _NWIFI_MSM_STATE
 {
@@ -100,6 +103,9 @@ typedef struct _NWIFI_MSM
 
     /* Supplicant (secure connect only). */
     PNWIFI_SUPPLICANT Supplicant;
+
+    /* SAE engine for WPA3-Personal, created on first use. */
+    PNWIFI_SAE       Sae;
 } NWIFI_MSM, *PNWIFI_MSM;
 
 /* ===========================================================================
@@ -221,6 +227,39 @@ BOOLEAN NwifiSupplicantRxEapol(
     _In_ ULONG Length,
     _In_ PUCHAR SrcMac,
     _In_ PUCHAR DstMac);
+
+/* WPA3: give the supplicant the PMK SAE produced (or the cached one) and
+ * switch it to AKM 00-0F-AC:8. */
+NDIS_STATUS NwifiSupplicantSetSaePmk(
+    _In_ PNWIFI_MSM Msm,
+    _In_reads_bytes_(32) PUCHAR Pmk);
+
+/* Copy out the seeded password (for SAE).  Returns FALSE if none is set. */
+BOOLEAN NwifiSupplicantGetPassword(
+    _In_ PNWIFI_MSM Msm,
+    _Out_writes_bytes_(64) PUCHAR Password,
+    _Out_ PULONG Length);
+
+/* ===========================================================================
+ *  SAE glue (sae.c)
+ * ===========================================================================
+ */
+VOID NwifiSaeGlobalInit(VOID);   /* DriverEntry */
+NDIS_STATUS NwifiSaeCreate(_In_ PNWIFI_MSM Msm);
+VOID NwifiSaeDestroy(_In_ PNWIFI_MSM Msm);
+
+/* Abandon an exchange in progress (disconnect, new connect). */
+VOID NwifiSaeStop(_In_ PNWIFI_MSM Msm);
+
+/* NDIS_STATUS_DOT11_ROS_SAE_* from the miniport. */
+VOID NwifiSaeIndicate(
+    _In_ PNWIFI_MSM Msm,
+    _In_ PNDIS_STATUS_INDICATION Indication);
+
+/* Drop the PMKSA cached for an AP that refused its PMKID. */
+VOID NwifiSaeForgetPmksa(
+    _In_ PNWIFI_MSM Msm,
+    _In_reads_bytes_(6) PUCHAR Bssid);
 
 /* ===========================================================================
  *  Cipher-key install helpers (supplicant.c) - build the DOT11 cipher-key

@@ -9,7 +9,7 @@ add_definitions(
     -DNDIS_LEGACY_DRIVER=1
     -DNTDDI_VERSION=0x06010000)
 
-# WPA2-PSK (RSNA) supplicant static library (rsna_supplicant.h)
+# WPA2/WPA3-Personal (RSNA, SAE) supplicant static libraries
 include_directories(${REACTOS_SOURCE_DIR}/sdk/lib/drivers/rsna_supplicant)
 
 list(APPEND SOURCE
@@ -21,6 +21,7 @@ list(APPEND SOURCE
     msm.c
     control.c
     supplicant.c
+    sae.c
     nwifi.h)
 
 add_library(nwifi MODULE
@@ -28,9 +29,10 @@ add_library(nwifi MODULE
     nwifi.rc)
 
 set_module_type(nwifi kernelmodedriver)
-target_link_libraries(nwifi ${PSEH_LIB} rsna_supplicant)
+# WPA3 (SAE): the group arithmetic is SymCrypt's; the kernel RNG is cng.sys.
+target_link_libraries(nwifi ${PSEH_LIB} rsna_sae rsna_supplicant symcrypt symcrypt_kmenv memcmp chkstk)
 
-add_importlibs(nwifi ndis ntoskrnl hal)
+add_importlibs(nwifi ndis cng ntoskrnl hal)
 add_pch(nwifi nwifi.h "")
 add_cd_file(TARGET nwifi DESTINATION reactos/system32/drivers NO_CAB FOR all)
 add_driver_inf(nwifi nwifi.inf)

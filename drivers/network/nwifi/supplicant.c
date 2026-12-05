@@ -9,6 +9,7 @@
 
 /* The RSNA supplicant library API (pure crypto + 4-way handshake FSM). */
 #include <rsna_supplicant.h>
+#include <bcrypt.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -23,6 +24,19 @@ static const UCHAR NwifiDefaultRsnIe[22] = {
     0x00, 0x00
 };
 
+/* WPA3-Personal: CCMP pairwise and group, AKM SAE, MFPC|MFPR, no PMKID,
+ * BIP-CMAC-128 group management cipher.  Replaced by the element of our
+ * association request once it completes. */
+static const UCHAR NwifiDefaultSaeRsnIe[28] = {
+    0x30, 0x1a, 0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00, 0x00, 0x0F, 0xAC, 0x08,
+    0xC0, 0x00,
+    0x00, 0x00,
+    0x00, 0x0F, 0xAC, 0x06
+};
+
 /* Per-interface supplicant session.  Keeps a copy of the seeded passphrase
  * so a session can be re-initialised per SSID (the PMK is SSID-dependent). */
 typedef struct _NWIFI_SUPPLICANT
@@ -35,6 +49,7 @@ typedef struct _NWIFI_SUPPLICANT
     UCHAR     OwnMac[IEEE80211_ADDR_LEN];
     BOOLEAN   KeysInstalled;
     ULONG     GtkGenInstalled;      /* RsnaGetGtkGeneration() last installed    */
+    BOOLEAN   Sae;                  /* WPA3: the PMK comes from SAE             */
 
     /* The handshake completes in the RX path (possibly DISPATCH_LEVEL), but
      * key install is a blocking OID needing PASSIVE_LEVEL, so it is deferred
@@ -158,7 +173,9 @@ NwifiInstallGroupKey(
                                     Value, ValueSize, NULL);
     NwifiFree(Value);
 
-    if (Status == NDIS_STATUS_SUCCESS)
+    /* Keys 4 and 5 are integrity group keys (BIP); they never become the
+     * default transmit key. */
+    if (Status == NDIS_STATUS_SUCCESS && KeyId < 4)
     {
         DefaultKeyId = KeyId;
         NwifiProtocolDoRequest(Adapter, NdisRequestSetInformation,
@@ -207,6 +224,77 @@ NwifiSupplicantSetPassphrase(
     return NDIS_STATUS_SUCCESS;
 }
 
+/* Our side of the handshake: default RSN element, our address and a random
+ * seed for the SNonce generator. */
+static VOID
+NwifiSupplicantPrepare(
+    _In_ PNWIFI_SUPPLICANT Sup,
+    _In_ PNWIFI_ADAPTER Adapter)
+{
+    UCHAR Seed[32];
+
+    /* CONNECT can precede completion of the lower scan.  Seed a valid IE;
+     * association completion replaces it with the selected BSS's exact IE
+     * before EAPOL processing starts. */
+    if (Sup->Sae)
+        RsnaSetRsnIe(&Sup->Ctx, NwifiDefaultSaeRsnIe, sizeof(NwifiDefaultSaeRsnIe));
+    else
+        RsnaSetRsnIe(&Sup->Ctx, NwifiDefaultRsnIe, sizeof(NwifiDefaultRsnIe));
+
+    /* The supplicant is the station (SPA == our MAC). */
+    RtlCopyMemory(Sup->OwnMac, Adapter->MacAddress, IEEE80211_ADDR_LEN);
+    RsnaSetStaAddr(&Sup->Ctx, Sup->OwnMac);
+
+    /* The SNonce must be unpredictable: seed its generator from the
+     * kernel RNG (cng.sys), falling back to MAC and time. */
+    if (!NT_SUCCESS(BCryptGenRandom(NULL, Seed, sizeof(Seed),
+                                    BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+    {
+        ULONG64 Tick = (ULONG64)KeQueryInterruptTime();
+        RtlZeroMemory(Seed, sizeof(Seed));
+        RtlCopyMemory(Seed, Adapter->MacAddress, IEEE80211_ADDR_LEN);
+        RtlCopyMemory(Seed + IEEE80211_ADDR_LEN, &Tick, sizeof(Tick));
+    }
+    RsnaSeed(&Sup->Ctx, Seed, sizeof(Seed));
+    RtlSecureZeroMemory(Seed, sizeof(Seed));
+}
+
+NDIS_STATUS
+NwifiSupplicantSetSaePmk(
+    _In_ PNWIFI_MSM Msm,
+    _In_reads_bytes_(32) PUCHAR Pmk)
+{
+    PNWIFI_SUPPLICANT Sup = Msm->Supplicant;
+    PDOT11_SSID Ssid = &Msm->Connect.Ssid;
+
+    if (Sup == NULL || !Sup->Initialised || !Sup->Sae)
+        return NDIS_STATUS_FAILURE;
+
+    RsnaInitWithPmk(&Sup->Ctx, Ssid->ucSSID, Ssid->uSSIDLength, Pmk);
+    RsnaSetAkm(&Sup->Ctx, RSNA_AKM_SAE);
+    NwifiSupplicantPrepare(Sup, Msm->Adapter);
+    DPRINT1("NWIFI: supplicant has the SAE PMK\n");
+    return NDIS_STATUS_SUCCESS;
+}
+
+BOOLEAN
+NwifiSupplicantGetPassword(
+    _In_ PNWIFI_MSM Msm,
+    _Out_writes_bytes_(64) PUCHAR Password,
+    _Out_ PULONG Length)
+{
+    PNWIFI_SUPPLICANT Sup = Msm->Supplicant;
+
+    *Length = 0;
+    if (Sup == NULL || !Sup->PassphraseSet || Sup->PassphraseLen == 0 ||
+        Sup->PassphraseLen > RSNA_PASSPHRASE_MAX)
+        return FALSE;
+    RtlCopyMemory(Password, Sup->Passphrase, Sup->PassphraseLen);
+    Password[Sup->PassphraseLen] = 0;
+    *Length = Sup->PassphraseLen;
+    return TRUE;
+}
+
 NDIS_STATUS
 NwifiSupplicantStart(
     _In_ PNWIFI_MSM Msm)
@@ -227,33 +315,32 @@ NwifiSupplicantStart(
         return NDIS_STATUS_INVALID_DATA;
     }
 
-    /* Derive the PMK from passphrase + SSID (PBKDF2-SHA1, 4096 iterations). */
-    RStatus = RsnaInit(&Sup->Ctx,
-                       Ssid->ucSSID, Ssid->uSSIDLength,
-                       (const char *)Sup->Passphrase, Sup->PassphraseLen);
-    if (RStatus != RSNA_OK)
+    Sup->Sae = (Msm->Connect.AuthAlgorithm == DOT11_AUTH_ALGO_WPA3_SAE);
+    if (Sup->Sae)
     {
-        DPRINT1("NWIFI: RsnaInit failed %d\n", RStatus);
-        return NDIS_STATUS_FAILURE;
+        /* WPA3: the PMK is the outcome of SAE (sae.c), which runs during
+         * 802.11 authentication and calls NwifiSupplicantSetSaePmk.  Until
+         * then the context holds no PMK and refuses a 4-way handshake. */
+        UCHAR NoPmk[RSNA_PMK_LEN] = { 0 };
+        RsnaInitWithPmk(&Sup->Ctx, Ssid->ucSSID, Ssid->uSSIDLength, NoPmk);
+        Sup->Ctx.pmkValid = 0;
+        RsnaSetAkm(&Sup->Ctx, RSNA_AKM_SAE);
+    }
+    else
+    {
+        /* Derive the PMK from passphrase + SSID (PBKDF2-SHA1, 4096
+         * iterations). */
+        RStatus = RsnaInit(&Sup->Ctx,
+                           Ssid->ucSSID, Ssid->uSSIDLength,
+                           (const char *)Sup->Passphrase, Sup->PassphraseLen);
+        if (RStatus != RSNA_OK)
+        {
+            DPRINT1("NWIFI: RsnaInit failed %d\n", RStatus);
+            return NDIS_STATUS_FAILURE;
+        }
     }
 
-    /* CONNECT can precede completion of the lower scan.  Seed a valid IE;
-     * association completion replaces it with the selected BSS's exact IE
-     * before EAPOL processing starts. */
-    RsnaSetRsnIe(&Sup->Ctx, NwifiDefaultRsnIe, sizeof(NwifiDefaultRsnIe));
-
-    /* The supplicant is the station (SPA == our MAC). */
-    RtlCopyMemory(Sup->OwnMac, Adapter->MacAddress, IEEE80211_ADDR_LEN);
-    RsnaSetStaAddr(&Sup->Ctx, Sup->OwnMac);
-
-    /* Seed the SNonce PRNG with whatever entropy we have (MAC + tick count). */
-    {
-        UCHAR Seed[IEEE80211_ADDR_LEN + sizeof(ULONG64)];
-        ULONG64 Tick = (ULONG64)KeQueryInterruptTime();
-        RtlCopyMemory(Seed, Adapter->MacAddress, IEEE80211_ADDR_LEN);
-        RtlCopyMemory(Seed + IEEE80211_ADDR_LEN, &Tick, sizeof(Tick));
-        RsnaSeed(&Sup->Ctx, Seed, sizeof(Seed));
-    }
+    NwifiSupplicantPrepare(Sup, Adapter);
 
     /* Allocate the deferred key-install work item from the lower (dot11)
      * adapter, as the scan work item is: the keys go to that miniport, and
@@ -434,6 +521,25 @@ NwifiSupplicantFree(
     NwifiFree(Sup);
 }
 
+/* The integrity group key goes down as a default key with the BIP
+ * algorithm at its own index (4 or 5). */
+static VOID
+NwifiInstallIgtk(
+    _In_ PNWIFI_ADAPTER Adapter,
+    _In_ RSNA_KEYS *Keys)
+{
+    NDIS_STATUS Status;
+
+    if (Keys->igtkKeyId != 4 && Keys->igtkKeyId != 5)
+        return;
+    Status = NwifiInstallGroupKey(Adapter, DOT11_CIPHER_ALGO_BIP,
+                                  (UCHAR)Keys->igtkKeyId, (PUCHAR)Keys->igtk,
+                                  (ULONG)Keys->igtkLen);
+    if (Status != NDIS_STATUS_SUCCESS)
+        DPRINT1("NWIFI: the miniport refused the IGTK (0x%08X); broadcast "
+                "management frames stay unprotected\n", Status);
+}
+
 /* ===========================================================================
  *  Install the derived keys once the 4-way handshake completes
  *
@@ -509,6 +615,8 @@ NwifiSupplicantInstallKeysWorker(
                                                Keys.gtkKeyId, (PUCHAR)Keys.gtk,
                                                (ULONG)Keys.gtkLen);
         }
+        if (Keys.igtkLen != 0)
+            NwifiInstallIgtk(Adapter, &Keys);
         NdisAcquireSpinLock(&Msm->Lock);
         if (GroupStatus == NDIS_STATUS_SUCCESS && Msm->Supplicant == Sup)
             Sup->GtkGenInstalled = Gen;
@@ -538,6 +646,13 @@ NwifiSupplicantInstallKeysWorker(
                                            (ULONG)Keys.gtkLen);
     }
 
+    /* WPA3 networks protect management frames: the IGTK lets the miniport
+     * check broadcast deauthentication/disassociation (BIP).  A miniport
+     * that cannot take it still carries data, so its refusal is logged,
+     * not fatal. */
+    if (Keys.igtkLen != 0)
+        NwifiInstallIgtk(Adapter, &Keys);
+
     if (PairwiseStatus != NDIS_STATUS_SUCCESS ||
         GroupStatus != NDIS_STATUS_SUCCESS)
     {
@@ -564,7 +679,7 @@ NwifiSupplicantInstallKeysWorker(
                            NDIS_STATUS_SUCCESS);
     NwifiQueueNotification(Adapter->InterfaceIndex, NwifiNotifyLinkUp,
                            NDIS_STATUS_SUCCESS);
-    DPRINT1("NWIFI: WPA2 4-way handshake complete; secure link up\n");
+    DPRINT1("NWIFI: 4-way handshake complete; secure link up\n");
 }
 
 /* ===========================================================================
