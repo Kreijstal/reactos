@@ -243,47 +243,34 @@ BuildLm20LogonProfileBuffer(
     _Out_ PMSV1_0_LM20_LOGON_PROFILE *ProfileBuffer,
     _Out_ PULONG ProfileBufferLength)
 {
-    PMSV1_0_LM20_LOGON_PROFILE LocalBuffer;
-    NTLM_CLIENT_BUFFER Buffer;
-    PBYTE PtrOffset;
+    PMSV1_0_LM20_LOGON_PROFILE LocalBuffer = NULL;
+    PVOID ClientBaseAddress = NULL;
+    PWSTR Ptr;
     ULONG BufferLength;
-    NTSTATUS Status = STATUS_SUCCESS;
-    UNICODE_STRING ComputerNameUCS;
+    NTSTATUS Status;
 
     *ProfileBuffer = NULL;
     *ProfileBufferLength = 0;
 
-    if (!NtlmUStrAlloc(&ComputerNameUCS, LogonPwdData->ComputerName->Length + sizeof(WCHAR) * 3, 0))
-    {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto done;
-    }
-    Status = RtlAppendUnicodeToString(&ComputerNameUCS, L"\\\\");
-    if (!NT_SUCCESS(Status))
-    {
-        ERR("RtlAppendUnicodeToString failed 0x%lx\n", Status);
-        goto done;
-    }
-    Status = RtlAppendUnicodeStringToString(&ComputerNameUCS, LogonPwdData->ComputerName);
-    if (!NT_SUCCESS(Status))
-    {
-        ERR("RtlAppendUnicodeStringToString failed 0x%lx\n", Status);
-        goto done;
-    }
+    /* The LM 2.0 profile and its "\\ComputerName" logon server string.
+     * It is built like the interactive profile: the NTLM SSP buffer helpers
+     * need an SSP-mode initialisation the authentication package never has. */
+    BufferLength = sizeof(MSV1_0_LM20_LOGON_PROFILE) +
+                   2 * sizeof(WCHAR) + LogonPwdData->ComputerName->Length + sizeof(WCHAR);
 
-    BufferLength = sizeof(MSV1_0_LM20_LOGON_PROFILE) + ComputerNameUCS.Length + sizeof(WCHAR);
+    LocalBuffer = DispatchTable.AllocateLsaHeap(BufferLength);
+    if (LocalBuffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(LocalBuffer, BufferLength);
 
-    Status = NtlmAllocateClientBuffer(ClientRequest, BufferLength, &Buffer);
+    Status = DispatchTable.AllocateClientBuffer(ClientRequest,
+                                                BufferLength,
+                                                &ClientBaseAddress);
     if (!NT_SUCCESS(Status))
     {
         TRACE("DispatchTable.AllocateClientBuffer failed (Status 0x%08lx)\n", Status);
         goto done;
     }
-
-    TRACE("ClientBaseAddress: %p\n", Buffer.ClientBaseAddress);
-
-    LocalBuffer = (PMSV1_0_LM20_LOGON_PROFILE)Buffer.LocalBuffer;
-    PtrOffset = (PBYTE)(LocalBuffer + 1);
 
     LocalBuffer->MessageType = MsV1_0Lm20LogonProfile;
     LocalBuffer->KickOffTime.LowPart = UserInfo->All.AccountExpires.LowPart;
@@ -291,50 +278,50 @@ BuildLm20LogonProfileBuffer(
     LocalBuffer->LogoffTime.LowPart = UserInfo->All.AccountExpires.LowPart;
     LocalBuffer->LogoffTime.HighPart = UserInfo->All.AccountExpires.HighPart;
 
-    memcpy(LocalBuffer->UserSessionKey,
-           &LogonPwdData->UserSessionKey,
-           MSV1_0_USER_SESSION_KEY_LENGTH);
+    RtlCopyMemory(LocalBuffer->UserSessionKey,
+                  &LogonPwdData->UserSessionKey,
+                  MSV1_0_USER_SESSION_KEY_LENGTH);
+    RtlCopyMemory(LocalBuffer->LanmanSessionKey,
+                  &LogonPwdData->LanmanSessionKey,
+                  MSV1_0_LANMAN_SESSION_KEY_LENGTH);
 
     //FIXME: Set Domainname if we domain joined
     //       what to do if not? WORKGROUP
     RtlInitUnicodeString(&LocalBuffer->LogonDomainName, NULL);
 
-    memcpy(LocalBuffer->LanmanSessionKey,
-           &LogonPwdData->LanmanSessionKey,
-           MSV1_0_LANMAN_SESSION_KEY_LENGTH);
+    Ptr = (PWSTR)(LocalBuffer + 1);
+    LocalBuffer->LogonServer.Length = 2 * sizeof(WCHAR) + LogonPwdData->ComputerName->Length;
+    LocalBuffer->LogonServer.MaximumLength = LocalBuffer->LogonServer.Length + sizeof(WCHAR);
+    LocalBuffer->LogonServer.Buffer = (PWSTR)((ULONG_PTR)ClientBaseAddress +
+                                              (ULONG_PTR)Ptr - (ULONG_PTR)LocalBuffer);
+    Ptr[0] = L'\\';
+    Ptr[1] = L'\\';
+    RtlCopyMemory(&Ptr[2], LogonPwdData->ComputerName->Buffer, LogonPwdData->ComputerName->Length);
 
-    if (!NtlmUStrWriteToStruct(LocalBuffer,
-                               BufferLength,
-                               &LocalBuffer->LogonServer,
-                               &ComputerNameUCS,
-                               &PtrOffset,
-                               TRUE))
-    {
-        ERR("NtlmStructWriteUCS failed.\n");
-        Status = ERROR_INTERNAL_ERROR;
-        goto done;
-    }
     /* not supported */
     RtlInitUnicodeString(&LocalBuffer->UserParameters, NULL);
-    /* Build user flags */
-    LocalBuffer->UserFlags = 0x0;
+
+    LocalBuffer->UserFlags = 0;
     if (LogonPwdData->LogonType == NetLogonLmKey)
         LocalBuffer->UserFlags |= LOGON_USED_LM_PASSWORD;
 
-    /* copy data to client buffer */
-    Status = NtlmCopyToClientBuffer(ClientRequest, BufferLength, &Buffer);
+    Status = DispatchTable.CopyToClientBuffer(ClientRequest,
+                                              BufferLength,
+                                              ClientBaseAddress,
+                                              LocalBuffer);
     if (!NT_SUCCESS(Status))
     {
         TRACE("DispatchTable.CopyToClientBuffer failed (Status 0x%08lx)\n", Status);
         goto done;
     }
 
-    *ProfileBuffer = (PMSV1_0_LM20_LOGON_PROFILE)Buffer.ClientBaseAddress;
+    *ProfileBuffer = (PMSV1_0_LM20_LOGON_PROFILE)ClientBaseAddress;
     *ProfileBufferLength = BufferLength;
+
 done:
-    /* On success Buffer.ClientBaseAddress will not be free */
-    NtlmFreeClientBuffer(ClientRequest, !NT_SUCCESS(Status), &Buffer);
-    NtlmUStrFree(&ComputerNameUCS);
+    DispatchTable.FreeLsaHeap(LocalBuffer);
+    if (!NT_SUCCESS(Status) && ClientBaseAddress != NULL)
+        DispatchTable.FreeClientBuffer(ClientRequest, ClientBaseAddress);
     return Status;
 }
 
