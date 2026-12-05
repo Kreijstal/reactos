@@ -7,8 +7,11 @@
  * Not built by CMake; build and run on the host:
  *     clang -std=c99 -D_RSNA_HOST_TEST -Wall -Wextra \
  *         rsna_sha1.c rsna_md5.c rsna_hmac.c rsna_kdf.c rsna_aes.c \
- *         rsna_keywrap.c rsna_rc4.c rsna_supplicant.c test_rsna.c \
- *         -o test_rsna && ./test_rsna
+ *         rsna_keywrap.c rsna_rc4.c rsna_sha256.c rsna_cmac.c rsna_mfp.c \
+ *         rsna_supplicant.c test_rsna.c -o test_rsna && ./test_rsna
+ *
+ * The SAE engine (rsna_sae.c) needs SymCrypt and is tested in ReactOS by
+ * modules/rostests/apitests/rsna.
  */
 
 #include <stdio.h>
@@ -23,6 +26,9 @@
 #include "rsna_rc4.h"
 #include "rsna_eapol.h"
 #include "rsna_supplicant.h"
+#include "rsna_sha256.h"
+#include "rsna_cmac.h"
+#include "rsna_mfp.h"
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -901,6 +907,268 @@ static void TestHandshakeWpa1(void)
     }
 }
 
+
+/* ================================================================== */
+/* WPA3 primitives: SHA-256, HMAC-SHA-256, AES-CMAC, KDF-SHA-256     */
+/* ================================================================== */
+
+static void TestSha256(void)
+{
+    rsna_u8 d[32], exp[32];
+    const char *m2 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+
+    RsnaSha256((const rsna_u8 *)"abc", 3, d);
+    FromHex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", exp, 32);
+    CheckBytes("SHA-256(\"abc\") FIPS 180-4", d, exp, 32);
+
+    RsnaSha256((const rsna_u8 *)m2, strlen(m2), d);
+    FromHex("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", exp, 32);
+    CheckBytes("SHA-256 two-block FIPS 180-4", d, exp, 32);
+}
+
+static void TestHmacSha256(void)
+{
+    rsna_u8 mac[32], exp[32], key[20];
+
+    /* RFC 4231 test case 1 */
+    memset(key, 0x0b, 20);
+    RsnaHmacSha256(key, 20, (const rsna_u8 *)"Hi There", 8, mac);
+    FromHex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", exp, 32);
+    CheckBytes("HMAC-SHA-256 RFC 4231 #1", mac, exp, 32);
+
+    /* RFC 4231 test case 2 */
+    RsnaHmacSha256((const rsna_u8 *)"Jefe", 4,
+                   (const rsna_u8 *)"what do ya want for nothing?", 28, mac);
+    FromHex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", exp, 32);
+    CheckBytes("HMAC-SHA-256 RFC 4231 #2", mac, exp, 32);
+}
+
+static void TestCmac(void)
+{
+    rsna_u8 key[16], msg[64], mac[16], exp[16];
+
+    /* RFC 4493 section 4 */
+    FromHex("2b7e151628aed2a6abf7158809cf4f3c", key, 16);
+    FromHex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51"
+            "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710", msg, 64);
+    RsnaAesCmac(key, msg, 0, mac);
+    FromHex("bb1d6929e95937287fa37d129b756746", exp, 16);
+    CheckBytes("AES-CMAC RFC 4493 len 0", mac, exp, 16);
+    RsnaAesCmac(key, msg, 16, mac);
+    FromHex("070a16b46b4d4144f79bdd9dd04a287c", exp, 16);
+    CheckBytes("AES-CMAC RFC 4493 len 16", mac, exp, 16);
+    RsnaAesCmac(key, msg, 40, mac);
+    FromHex("dfa66747de9ae63030ca32611497c827", exp, 16);
+    CheckBytes("AES-CMAC RFC 4493 len 40", mac, exp, 16);
+    RsnaAesCmac(key, msg, 64, mac);
+    FromHex("51f0bebf7e3b9d92fc49741779363cfe", exp, 16);
+    CheckBytes("AES-CMAC RFC 4493 len 64", mac, exp, 16);
+
+    /* 99 bytes, the size of an EAPOL-Key frame; reference: hostapd
+     * omac1_aes_128() */
+    {
+        rsna_u8 k2[16], m2[99];
+        int i;
+        for (i = 0; i < 16; i++) k2[i] = (rsna_u8)(0xc0 + i);
+        for (i = 0; i < 99; i++) m2[i] = (rsna_u8)(i * 7);
+        RsnaAesCmac(k2, m2, sizeof(m2), mac);
+        FromHex("892a3820995929ff66e5b8f430229f50", exp, 16);
+        CheckBytes("AES-CMAC 99 bytes vs hostapd", mac, exp, 16);
+    }
+}
+
+
+/* IEEE Std 802.11-2012 M.9.2 (CCMP, unicast Deauthentication) and M.9.1
+ * (BIP, broadcast Deauthentication); expected outputs from hostapd's
+ * wlantest ccmp_encrypt() and bip_protect(). */
+static void TestMfp(void)
+{
+    rsna_u8 tk[16], igtk[16], frame[64], out[128], exp[128], plain[64], pn[6];
+    rsna_size n, plainLen;
+    rsna_u16 keyId;
+    const rsna_u8 pn1[6] = { 0, 0, 0, 0, 0, 1 };
+    const rsna_u8 ipn4[6] = { 0, 0, 0, 0, 0, 4 };
+
+    FromHex("66ed21042f9f26d7115706e40414cf2e", tk, 16);
+    n = FromHex("c00000000200000001000200000000000200000000006000" "0200", frame, sizeof(frame));
+    RsnaCcmpEncryptMgmt(tk, frame, n, pn1, 0, out);
+    FromHex("c0400000020000000100020000000000020000000000600001000020000000001d07cafd0409bb8bafef",
+            exp, sizeof(exp));
+    CheckBytes("CCMP management frame M.9.2 vs hostapd", out, exp, n + 16);
+    Check("CCMP decrypt verifies", RsnaCcmpDecryptMgmt(tk, exp, n + 16, plain, &plainLen, pn) == 0 &&
+          plainLen == 2 && plain[0] == 2 && plain[1] == 0 && pn[5] == 1, NULL, NULL, 0);
+    exp[n + 15] ^= 1;
+    Check("CCMP decrypt rejects a bad MIC", RsnaCcmpDecryptMgmt(tk, exp, n + 16, plain, &plainLen, pn) != 0,
+          NULL, NULL, 0);
+
+    FromHex("4ea9543e09cf2b1eca66ffc58bdecbcf", igtk, 16);
+    n = FromHex("c0000000ffffffffffff0200000000000200000000000900" "0200", frame, sizeof(frame));
+    RsnaBipProtect(igtk, 4, ipn4, frame, n, out);
+    FromHex("c0000000ffffffffffff020000000000020000000000090002004c10040004000000000048dfbfa7b8278872",
+            exp, sizeof(exp));
+    CheckBytes("BIP broadcast Deauthentication M.9.1 vs hostapd", out, exp, n + 18);
+    Check("BIP verify accepts", RsnaBipVerify(igtk, exp, n + 18, &keyId, pn) == 0 &&
+          keyId == 4 && pn[5] == 4, NULL, NULL, 0);
+    exp[n + 2] ^= 0x80;
+    Check("BIP verify rejects a modified frame", RsnaBipVerify(igtk, exp, n + 18, &keyId, pn) != 0,
+          NULL, NULL, 0);
+}
+
+/* PTK for AKM 8 (SAE) with KDF-SHA-256; reference: hostapd sha256_prf_bits */
+static void TestPtkSae(void)
+{
+    rsna_u8 pmk[32], an[32], sn[32], ptk[48], exp[48];
+    rsna_u8 aa[6]  = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee };
+    rsna_u8 spa[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    int i;
+
+    for (i = 0; i < 32; i++)
+    {
+        pmk[i] = (rsna_u8)i;
+        an[i] = (rsna_u8)(0x80 + i);
+        sn[i] = (rsna_u8)(0x20 + i);
+    }
+    RsnaDerivePtkAkm(RSNA_AKM_SAE, pmk, aa, spa, an, sn, ptk, sizeof(ptk));
+    FromHex("96a1c2c55fbbae40e8a4849cf16706a75cf1ba96725791c8e7aa0cde32e35bb9"
+            "dd227dacad988c2796d6d5021aca790a", exp, 48);
+    CheckBytes("PTK KDF-SHA-256 (AKM 8) vs hostapd", ptk, exp, 48);
+}
+
+/* Authenticator side of a WPA3-Personal (AKM 8, key descriptor version 0)
+ * 4-way handshake with management frame protection: GTK and IGTK KDEs. */
+static rsna_size ApBuildKeyFrameAkm(rsna_u8 *out, rsna_u16 keyInfo,
+                                    const rsna_u8 replay[8], const rsna_u8 nonce[32],
+                                    const rsna_u8 *kck,
+                                    const rsna_u8 *keyData, rsna_size keyDataLen)
+{
+    rsna_size frameLen = ApBuildKeyFrame(out, keyInfo, replay, nonce, NULL, NULL,
+                                         keyData, keyDataLen);
+    if (kck)
+        RsnaAesCmac(kck, out, frameLen, out + EAPOL_HDR_LEN + KEYDESC_OFF_MIC);
+    return frameLen;
+}
+
+static void TestHandshakeSae(void)
+{
+    RSNA_CTX ctx;
+    RSNA_KEYS keys;
+    rsna_u8 pmk[32], aa[6] = { 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee };
+    rsna_u8 spa[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    rsna_u8 ssid[] = "ReactOS-WPA3";
+    rsna_u8 anonce[32], replay[8] = { 0, 0, 0, 0, 0, 0, 0, 1 };
+    rsna_u8 frame[512], reply[512], apPtk[48];
+    rsna_size frameLen, replyLen;
+    RSNA_STATE st;
+    int i;
+    /* RSN IE: CCMP/CCMP, AKM 00-0F-AC:8, MFPC|MFPR, PMKID count 0,
+     * group management cipher BIP-CMAC-128. */
+    static const rsna_u8 rsnIe[] = {
+        0x30, 0x1a, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04,
+        0x01, 0x00, 0x00, 0x0f, 0xac, 0x04,
+        0x01, 0x00, 0x00, 0x0f, 0xac, 0x08,
+        0xc0, 0x00, 0x00, 0x00, 0x00, 0x0f, 0xac, 0x06
+    };
+
+    printf("\n--- Simulated WPA3-Personal (SAE AKM) 4-Way Handshake ---\n");
+
+    for (i = 0; i < 32; i++)
+    {
+        pmk[i] = (rsna_u8)(0x55 ^ i);
+        anonce[i] = (rsna_u8)(0x31 + i);
+    }
+    RsnaInitWithPmk(&ctx, ssid, sizeof(ssid) - 1, pmk);
+    Check("RsnaSetAkm(SAE)", RsnaSetAkm(&ctx, RSNA_AKM_SAE) == RSNA_OK, NULL, NULL, 0);
+    RsnaSetApAddr(&ctx, aa);
+    RsnaSetStaAddr(&ctx, spa);
+    RsnaSetRsnIe(&ctx, rsnIe, sizeof(rsnIe));
+    RsnaSeed(&ctx, spa, sizeof(spa));
+
+    /* A PSK-style version 2 msg1 must be refused for the SAE AKM. */
+    frameLen = ApBuildKeyFrame(frame, KEYINFO_VER_HMAC_SHA1_AES | KEYINFO_KEY_TYPE |
+                               KEYINFO_KEY_ACK, replay, anonce, NULL, NULL, NULL, 0);
+    replyLen = sizeof(reply);
+    st = RsnaRxEapol(&ctx, frame, frameLen, reply, &replyLen);
+    Check("SAE AKM: descriptor version 2 msg1 ignored",
+          st == RSNA_STATE_IDLE && replyLen == 0, NULL, NULL, 0);
+
+    /* msg1, version 0 */
+    frameLen = ApBuildKeyFrame(frame, KEYINFO_KEY_TYPE | KEYINFO_KEY_ACK,
+                               replay, anonce, NULL, NULL, NULL, 0);
+    replyLen = sizeof(reply);
+    st = RsnaRxEapol(&ctx, frame, frameLen, reply, &replyLen);
+    Check("SAE msg1 -> PTK_NEGOTIATING", st == RSNA_STATE_PTK_NEGOTIATING, NULL, NULL, 0);
+
+    {
+        const rsna_u8 *snonce = reply + EAPOL_HDR_LEN + KEYDESC_OFF_NONCE;
+        rsna_u8 copy[512], mic[16];
+        rsna_u16 info = (rsna_u16)((reply[EAPOL_HDR_LEN + KEYDESC_OFF_KEYINFO] << 8) |
+                                   reply[EAPOL_HDR_LEN + KEYDESC_OFF_KEYINFO + 1]);
+
+        Check("SAE msg2 key descriptor version 0", (info & 7) == 0, NULL, NULL, 0);
+        RsnaDerivePtkAkm(RSNA_AKM_SAE, pmk, aa, spa, anonce, snonce, apPtk, 48);
+        memcpy(copy, reply, replyLen);
+        memset(copy + EAPOL_HDR_LEN + KEYDESC_OFF_MIC, 0, 16);
+        RsnaAesCmac(apPtk, copy, replyLen, mic);
+        Check("AP verifies SAE msg2 AES-CMAC MIC",
+              memcmp(mic, reply + EAPOL_HDR_LEN + KEYDESC_OFF_MIC, 16) == 0, NULL, NULL, 0);
+        Check("SAE msg2 carries our RSN IE",
+              replyLen == EAPOL_KEY_FRAME_FIXED_LEN + sizeof(rsnIe) &&
+              memcmp(reply + EAPOL_HDR_LEN + KEYDESC_OFF_DATA, rsnIe, sizeof(rsnIe)) == 0,
+              NULL, NULL, 0);
+    }
+
+    /* msg3: GTK KDE + IGTK KDE, wrapped with the KEK */
+    {
+        rsna_u8 kd[80], wrapped[96];
+        rsna_size kdLen = 0, n;
+
+        kd[kdLen++] = 0xdd; kd[kdLen++] = 22;
+        kd[kdLen++] = 0x00; kd[kdLen++] = 0x0f; kd[kdLen++] = 0xac; kd[kdLen++] = 1;
+        kd[kdLen++] = 0x02; kd[kdLen++] = 0x00;
+        for (i = 0; i < 16; i++) kd[kdLen++] = (rsna_u8)(0xa0 + i);
+        kd[kdLen++] = 0xdd; kd[kdLen++] = 28;
+        kd[kdLen++] = 0x00; kd[kdLen++] = 0x0f; kd[kdLen++] = 0xac; kd[kdLen++] = 9;
+        kd[kdLen++] = 0x04; kd[kdLen++] = 0x00;                 /* KeyID 4 */
+        for (i = 0; i < 6; i++) kd[kdLen++] = (rsna_u8)(i == 0 ? 7 : 0);   /* IPN */
+        for (i = 0; i < 16; i++) kd[kdLen++] = (rsna_u8)(0xb0 + i);
+        kd[kdLen++] = 0xdd;                                      /* padding */
+        while (kdLen % 8) kd[kdLen++] = 0;
+        n = kdLen / 8;
+        RsnaAesWrap(apPtk + 16, 128, kd, n, wrapped);
+
+        replay[7] = 2;
+        frameLen = ApBuildKeyFrameAkm(frame, KEYINFO_KEY_TYPE | KEYINFO_KEY_ACK |
+                                      KEYINFO_KEY_MIC | KEYINFO_INSTALL |
+                                      KEYINFO_SECURE | KEYINFO_ENCRYPTED_DATA,
+                                      replay, anonce, apPtk, wrapped, (n + 1) * 8);
+        replyLen = sizeof(reply);
+        st = RsnaRxEapol(&ctx, frame, frameLen, reply, &replyLen);
+        Check("SAE msg3 -> COMPLETED", st == RSNA_STATE_COMPLETED, NULL, NULL, 0);
+    }
+
+    if (RsnaGetKeys(&ctx, &keys) == RSNA_OK)
+    {
+        rsna_u8 copy[512], mic[16], igtk[16];
+        for (i = 0; i < 16; i++) igtk[i] = (rsna_u8)(0xb0 + i);
+        CheckBytes("SAE TK matches the authenticator's", keys.tk, apPtk + 32, 16);
+        Check("SAE GTK key id 2", keys.gtkKeyId == 2 && keys.gtkLen == 16, NULL, NULL, 0);
+        Check("IGTK key id 4, 16 bytes", keys.igtkKeyId == 4 && keys.igtkLen == 16, NULL, NULL, 0);
+        CheckBytes("IGTK value", keys.igtk, igtk, 16);
+        Check("IGTK IPN", keys.igtkIpn[0] == 7, NULL, NULL, 0);
+
+        memcpy(copy, reply, replyLen);
+        memset(copy + EAPOL_HDR_LEN + KEYDESC_OFF_MIC, 0, 16);
+        RsnaAesCmac(apPtk, copy, replyLen, mic);
+        Check("AP verifies SAE msg4 MIC",
+              memcmp(mic, reply + EAPOL_HDR_LEN + KEYDESC_OFF_MIC, 16) == 0, NULL, NULL, 0);
+    }
+    else
+    {
+        Check("SAE keys available", 0, NULL, NULL, 0);
+    }
+    RsnaClear(&ctx);
+}
+
 /* ================================================================== */
 
 int main(void)
@@ -914,14 +1182,20 @@ int main(void)
     TestAes();
     TestRc4();
     TestAesKeyWrap();
+    TestSha256();
+    TestHmacSha256();
+    TestCmac();
+    TestMfp();
 
     printf("\n--- Key derivation vectors ---\n");
     TestPmk();
     TestPtkVector();
+    TestPtkSae();
 
     TestHandshake();
     TestHandshakeTkip();
     TestHandshakeWpa1();
+    TestHandshakeSae();
 
     printf("\n=== RESULT: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
