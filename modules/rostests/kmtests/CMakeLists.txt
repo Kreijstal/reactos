@@ -211,6 +211,7 @@ if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
         hal/HalPortIo.c
         hal/HalRealTimeClock.c
         hal/HalAdapterChannel.c
+        hal/HalInterruptRouting.c
         hal/HalScatterGather.c
         hal/HalScatterGatherLong.c)
 endif()
