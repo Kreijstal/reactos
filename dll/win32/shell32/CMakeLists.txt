@@ -100,6 +100,7 @@ list(APPEND WINE_SOURCE
     wine/control.c
     wine/pidl.c
     wine/shell32_main.c
+    wine/assocreg.c
     wine/shellole.c
     wine/shellord.c
     wine/shellpath.c
