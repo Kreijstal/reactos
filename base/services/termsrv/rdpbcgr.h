@@ -232,6 +232,12 @@ TermSrvRdpBcgrParseShareDataPdu(
     _Out_ TERMSRV_RDPBCGR_SHARE_DATA_PDU *ShareData);
 
 TERMSRV_RDPBCGR_RESULT
+TermSrvRdpBcgrParseConfirmActiveGeneralFlags(
+    _In_reads_bytes_(BufferLength) const UCHAR *Buffer,
+    _In_ SIZE_T BufferLength,
+    _Out_ USHORT *ExtraFlags);
+
+TERMSRV_RDPBCGR_RESULT
 TermSrvRdpBcgrParseSlowPathInputPdu(
     _In_reads_bytes_(BufferLength) const UCHAR *Buffer,
     _In_ SIZE_T BufferLength,

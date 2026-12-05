@@ -414,6 +414,20 @@ TestBackendSelectionAndBehavior(VOID)
        Context.LastKeyboardFlags,
        Context.LastKeyDown);
 
+    /* Synchronize events carry the client's lock-key state (TS_SYNC_*). */
+    ok(TermSrvRdpPeerReceive(&Peer, "FAST_INPUT sync=1 toggles=6") == TermSrvRdpSuccess,
+       "Fast synchronize input failed\n");
+    ok(Context.LastKeyboardCode == 6 && Context.LastKeyboardFlags == 0x1000,
+       "Unexpected fast synchronize code=%u flags=0x%x\n",
+       Context.LastKeyboardCode,
+       Context.LastKeyboardFlags);
+    ok(TermSrvRdpPeerReceive(&Peer, "SLOW_INPUT sync=1 toggles=1") == TermSrvRdpSuccess,
+       "Slow synchronize input failed\n");
+    ok(Context.LastKeyboardCode == 1 && Context.LastKeyboardFlags == 0x1000,
+       "Unexpected slow synchronize code=%u flags=0x%x\n",
+       Context.LastKeyboardCode,
+       Context.LastKeyboardFlags);
+
     ok(TermSrvRdpPeerSendBitmapUpdate(&Peer, 10, 10) == TermSrvRdpSuccess,
        "Bitmap update through backend failed\n");
     ok(Context.CaptureFrameCount == 1,
