@@ -4421,3 +4421,240 @@ DWORD WINAPI GetBestRoute2(NET_LUID *InterfaceLuid, NET_IFINDEX InterfaceIndex,
     HeapFree(GetProcessHeap(), 0, Table);
     return NO_ERROR;
 }
+
+/******************************************************************
+ *    ConvertInterfaceLuidToAlias (IPHLPAPI.@)
+ *
+ * The alias is the name of the interface's network connection.
+ */
+DWORD WINAPI ConvertInterfaceLuidToAlias(const NET_LUID *InterfaceLuid,
+                                         WCHAR *InterfaceAlias,
+                                         SIZE_T Length)
+{
+    WCHAR KeyName[128], Name[MAX_INTERFACE_NAME_LEN];
+    UNICODE_STRING GuidText;
+    HKEY Key;
+    DWORD Size, Type, ret;
+    GUID Guid;
+
+    if (!InterfaceLuid || !InterfaceAlias)
+        return ERROR_INVALID_PARAMETER;
+
+    ret = ConvertInterfaceLuidToGuid(InterfaceLuid, &Guid);
+    if (ret != NO_ERROR)
+        return ret;
+    if (!NT_SUCCESS(RtlStringFromGUID(&Guid, &GuidText)))
+        return ERROR_NOT_ENOUGH_MEMORY;
+    StringCchPrintfW(KeyName, ARRAYSIZE(KeyName),
+                     L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\%.*s\\Connection",
+                     GuidText.Length / sizeof(WCHAR), GuidText.Buffer);
+    RtlFreeUnicodeString(&GuidText);
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
+        return ERROR_FILE_NOT_FOUND;
+    Size = sizeof(Name) - sizeof(WCHAR);
+    ret = RegQueryValueExW(Key, L"Name", NULL, &Type, (LPBYTE)Name, &Size);
+    RegCloseKey(Key);
+    if (ret != ERROR_SUCCESS || Type != REG_SZ)
+        return ERROR_FILE_NOT_FOUND;
+    Name[Size / sizeof(WCHAR)] = UNICODE_NULL;
+    if (wcslen(Name) + 1 > Length)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    wcscpy(InterfaceAlias, Name);
+    return NO_ERROR;
+}
+
+/* An MIB_IF_ROW2 from the MIB_IFROW the stack reports */
+static VOID FillIfRow2(const MIB_IFROW *Row, MIB_IF_ROW2 *Row2, MIB_IF_TABLE_LEVEL Level)
+{
+    BOOL Loopback = Row->dwType == IF_TYPE_SOFTWARE_LOOPBACK;
+    ULONG Length;
+
+    ZeroMemory(Row2, sizeof(*Row2));
+    Row2->InterfaceIndex = Row->dwIndex;
+    ConvertInterfaceIndexToLuid(Row->dwIndex, &Row2->InterfaceLuid);
+    ConvertInterfaceLuidToGuid(&Row2->InterfaceLuid, &Row2->InterfaceGuid);
+    Length = min(Row->dwDescrLen, IF_MAX_STRING_SIZE);
+    MultiByteToWideChar(CP_ACP, 0, (LPCSTR)Row->bDescr, Length, Row2->Description, IF_MAX_STRING_SIZE);
+    Row2->Description[IF_MAX_STRING_SIZE] = UNICODE_NULL;
+    if (Length && Row2->Description[Length - 1] == UNICODE_NULL)
+        Length--;
+    Row2->Description[Length] = UNICODE_NULL;
+    if (ConvertInterfaceLuidToAlias(&Row2->InterfaceLuid, Row2->Alias, ARRAYSIZE(Row2->Alias)) != NO_ERROR)
+        wcscpy(Row2->Alias, Row2->Description);
+    Row2->PhysicalAddressLength = min(Row->dwPhysAddrLen, IF_MAX_PHYS_ADDRESS_LENGTH);
+    memcpy(Row2->PhysicalAddress, Row->bPhysAddr, Row2->PhysicalAddressLength);
+    memcpy(Row2->PermanentPhysicalAddress, Row->bPhysAddr, Row2->PhysicalAddressLength);
+    Row2->Mtu = Row->dwMtu;
+    Row2->Type = Row->dwType;
+    Row2->TunnelType = TUNNEL_TYPE_NONE;
+    Row2->MediaType = NdisMedium802_3;
+    Row2->PhysicalMediumType = NdisPhysicalMediumUnspecified;
+    Row2->AccessType = Loopback ? NET_IF_ACCESS_LOOPBACK : NET_IF_ACCESS_BROADCAST;
+    Row2->DirectionType = NET_IF_DIRECTION_SENDRECEIVE;
+    Row2->InterfaceAndOperStatusFlags.HardwareInterface = !Loopback;
+    Row2->InterfaceAndOperStatusFlags.ConnectorPresent = !Loopback;
+    Row2->AdminStatus = Row->dwAdminStatus == MIB_IF_ADMIN_STATUS_UP ? NET_IF_ADMIN_STATUS_UP : NET_IF_ADMIN_STATUS_DOWN;
+    if (Level == MibIfTableRaw)
+    {
+        Row2->OperStatus = IfOperStatusUnknown;
+        Row2->MediaConnectState = MediaConnectStateUnknown;
+    }
+    else
+    {
+        BOOL Up = Row->dwOperStatus == MIB_IF_OPER_STATUS_OPERATIONAL ||
+                  Row->dwOperStatus == MIB_IF_OPER_STATUS_CONNECTED;
+        Row2->OperStatus = Up ? IfOperStatusUp : IfOperStatusDown;
+        Row2->MediaConnectState = Up ? MediaConnectStateConnected : MediaConnectStateDisconnected;
+        Row2->InterfaceAndOperStatusFlags.NotMediaConnected = !Up;
+    }
+    Row2->ConnectionType = NET_IF_CONNECTION_DEDICATED;
+    Row2->TransmitLinkSpeed = Row2->ReceiveLinkSpeed = Row->dwSpeed;
+    if (Level != MibIfTableNormalWithoutStatistics)
+    {
+        Row2->InOctets = Row->dwInOctets;
+        Row2->InUcastPkts = Row->dwInUcastPkts;
+        Row2->InNUcastPkts = Row->dwInNUcastPkts;
+        Row2->InDiscards = Row->dwInDiscards;
+        Row2->InErrors = Row->dwInErrors;
+        Row2->InUnknownProtos = Row->dwInUnknownProtos;
+        Row2->OutOctets = Row->dwOutOctets;
+        Row2->OutUcastPkts = Row->dwOutUcastPkts;
+        Row2->OutNUcastPkts = Row->dwOutNUcastPkts;
+        Row2->OutDiscards = Row->dwOutDiscards;
+        Row2->OutErrors = Row->dwOutErrors;
+        Row2->OutQLen = Row->dwOutQLen;
+    }
+}
+
+/******************************************************************
+ *    GetIfTable2Ex (IPHLPAPI.@)
+ */
+DWORD WINAPI GetIfTable2Ex(MIB_IF_TABLE_LEVEL Level, MIB_IF_TABLE2 **Table)
+{
+    PMIB_IFTABLE IfTable;
+    PMIB_IF_TABLE2 Result;
+    ULONG Size = 0, i;
+    DWORD ret;
+
+    TRACE("Level %d, Table %p\n", Level, Table);
+
+    if (!Table || Level > MibIfTableNormalWithoutStatistics)
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+
+    ret = GetIfTable(NULL, &Size, TRUE);
+    if (ret != ERROR_INSUFFICIENT_BUFFER)
+        return ret;
+    IfTable = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (!IfTable)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    ret = GetIfTable(IfTable, &Size, TRUE);
+    if (ret != NO_ERROR)
+    {
+        HeapFree(GetProcessHeap(), 0, IfTable);
+        return ret;
+    }
+
+    Result = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_IF_TABLE2, Table[max(IfTable->dwNumEntries, 1)]));
+    if (!Result)
+    {
+        HeapFree(GetProcessHeap(), 0, IfTable);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    Result->NumEntries = IfTable->dwNumEntries;
+    for (i = 0; i < IfTable->dwNumEntries; i++)
+        FillIfRow2(&IfTable->table[i], &Result->Table[i], Level);
+    HeapFree(GetProcessHeap(), 0, IfTable);
+
+    /* Freed with FreeMibTable */
+    *Table = Result;
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    GetIfTable2 (IPHLPAPI.@)
+ */
+DWORD WINAPI GetIfTable2(MIB_IF_TABLE2 **Table)
+{
+    return GetIfTable2Ex(MibIfTableNormal, Table);
+}
+
+/******************************************************************
+ *    GetIfEntry2Ex (IPHLPAPI.@)
+ *
+ * The interface is the one of Row's InterfaceLuid, or of its
+ * InterfaceIndex when the LUID is zero.
+ */
+DWORD WINAPI GetIfEntry2Ex(MIB_IF_TABLE_LEVEL Level, MIB_IF_ROW2 *Row)
+{
+    PMIB_IF_TABLE2 Table;
+    DWORD ret, i;
+
+    if (!Row)
+        return ERROR_INVALID_PARAMETER;
+    if (!Row->InterfaceLuid.Value && !Row->InterfaceIndex)
+        return ERROR_INVALID_PARAMETER;
+
+    ret = GetIfTable2Ex(Level, &Table);
+    if (ret != NO_ERROR)
+        return ret;
+    ret = ERROR_FILE_NOT_FOUND;
+    for (i = 0; i < Table->NumEntries; i++)
+    {
+        if (Row->InterfaceLuid.Value ? Table->Table[i].InterfaceLuid.Value == Row->InterfaceLuid.Value
+                                     : Table->Table[i].InterfaceIndex == Row->InterfaceIndex)
+        {
+            *Row = Table->Table[i];
+            ret = NO_ERROR;
+            break;
+        }
+    }
+    FreeMibTable(Table);
+    return ret;
+}
+
+/******************************************************************
+ *    GetIfEntry2 (IPHLPAPI.@)
+ */
+DWORD WINAPI GetIfEntry2(MIB_IF_ROW2 *Row)
+{
+    return GetIfEntry2Ex(MibIfTableNormal, Row);
+}
+
+/******************************************************************
+ *    if_indextoname (IPHLPAPI.@)
+ *
+ * The interface's name (as ConvertInterfaceLuidToNameA gives it), in a
+ * buffer of IF_NAMESIZE characters.
+ */
+PCHAR WINAPI if_indextoname(NET_IFINDEX InterfaceIndex, PCHAR InterfaceName)
+{
+    NET_LUID Luid;
+
+    if (!InterfaceName)
+        return NULL;
+    if (ConvertInterfaceIndexToLuid(InterfaceIndex, &Luid) != NO_ERROR ||
+        ConvertInterfaceLuidToNameA(&Luid, InterfaceName, IF_NAMESIZE) != NO_ERROR)
+    {
+        return NULL;
+    }
+    return InterfaceName;
+}
+
+/******************************************************************
+ *    if_nametoindex (IPHLPAPI.@)
+ */
+NET_IFINDEX WINAPI if_nametoindex(PCSTR InterfaceName)
+{
+    NET_IFINDEX Index;
+    NET_LUID Luid;
+
+    if (!InterfaceName ||
+        ConvertInterfaceNameToLuidA(InterfaceName, &Luid) != NO_ERROR ||
+        ConvertInterfaceLuidToIndex(&Luid, &Index) != NO_ERROR)
+    {
+        return 0;
+    }
+    return Index;
+}
