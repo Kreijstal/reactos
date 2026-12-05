@@ -1164,6 +1164,8 @@ static unsigned char get_parameter_fc( const var_t *var, int is_return, unsigned
             case TGT_RANGE:
                 *flags |= MustFree | IsSimpleRef;
                 *typestring_offset = ref->typestring_offset;
+                if (var->ref_typestring_offset)
+                    *typestring_offset = var->ref_typestring_offset;
                 if (!is_in && is_out) server_size = type_memsize( ref );
                 break;
             case TGT_ARRAY:
@@ -3969,6 +3971,16 @@ static void process_tfs_iface(type_t *iface, FILE *file, int indent, unsigned in
                 current_arg = var;
                 var->typestring_offset = write_type_tfs( file, var->attrs, TRUE, var->declspec.type, var->name,
                                                          TYPE_CONTEXT_TOPLEVELPARAM, offset );
+                /* A non-encapsulated union is written again for every
+                 * parameter (the switch_is correlation differs), so the
+                 * type's own offset only names the last copy. */
+                var->ref_typestring_offset = 0;
+                if (is_ptr(var->declspec.type))
+                {
+                    type_t *ref = type_pointer_get_ref_type(var->declspec.type);
+                    if (type_get_type(ref) == TYPE_UNION)
+                        var->ref_typestring_offset = ref->typestring_offset;
+                }
             }
             break;
 
@@ -4755,6 +4767,8 @@ static void write_remoting_arg(FILE *file, int indent, const var_t *func, const 
                     type_str = "EncapsulatedUnion";
 
                 start_offset = ref->typestring_offset;
+                if (var->ref_typestring_offset)
+                    start_offset = var->ref_typestring_offset;
             }
 
             print_phase_function(file, indent, type_str, local_var_prefix,
