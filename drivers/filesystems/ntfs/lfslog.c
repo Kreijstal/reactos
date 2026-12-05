@@ -1031,6 +1031,21 @@ NtfsLfsForce(PVOID Context)
     return NtfsLogForce(Writer);
 }
 
+BOOLEAN
+NtfsLfsNeedsFullFlush(PVOID Context)
+{
+    PNTFS_LOG_WRITER Writer = Context;
+    BOOLEAN Needed;
+    KIRQL OldIrql;
+
+    if (Writer == NULL || !Writer->Enabled)
+        return TRUE;
+    KeAcquireSpinLock(&Writer->PendingLock, &OldIrql);
+    Needed = Writer->FullFlushLsn != 0 || Writer->MarkerLsn != 0 || Writer->UnloggedWrites != 0;
+    KeReleaseSpinLock(&Writer->PendingLock, OldIrql);
+    return Needed;
+}
+
 /* The update sequence number of tail-copy page Slot, 0 if it holds none. */
 static USHORT
 NtfsLogTailCopyUsn(PNTFS_LOG_WRITER Writer, ULONG Slot)
