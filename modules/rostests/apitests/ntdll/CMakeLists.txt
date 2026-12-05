@@ -106,6 +106,7 @@ list(APPEND SOURCE
     RtlBitmap.c
     RtlComputePrivatizedDllName_U.c
     RtlCopyMappedMemory.c
+    RtlCreateUserProcess.c
     RtlCriticalSection.c
     RtlDebugInformation.c
     RtlDeleteAce.c
