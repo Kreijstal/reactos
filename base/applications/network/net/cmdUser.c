@@ -1269,6 +1269,9 @@ cmdUser(
             result = PrintUserStatus(Status);
             goto done;
         }
+
+        /* "net user name password" sets the password */
+        pUserInfo->usri4_password = lpPassword;
     }
     else if (bAdd)
     {
