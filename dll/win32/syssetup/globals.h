@@ -85,6 +85,9 @@ ProcessUnattendXml(
 VOID
 FinishUnattendXml(VOID);
 
+VOID
+ProcessLiveCDUnattendXml(VOID);
+
 /* install */
 
 BOOL
@@ -133,5 +136,8 @@ ApplyUnattendDisplaySettings(
 
 VOID
 GetSetupInfPath(PWSTR szPath, UINT cchMax);
+
+BOOL
+WriteComputerSettings(WCHAR * ComputerName, HWND hwndDlg);
 
 /* EOF */
