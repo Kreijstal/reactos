@@ -15,6 +15,7 @@
 #include <strsafe.h>
 
 #include <unattxml.h>
+#include <tzlib.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -75,7 +76,7 @@ static BOOL
 MergePass(
     _In_ UNATTEND_PASS Pass,
     _In_ PUNATTEND_SEARCH_PATHS Paths,
-    _In_ PCWSTR CachedNtPath)
+    _In_opt_ PCWSTR CachedNtPath)
 {
     WCHAR AnswerFile[MAX_PATH];
     PCWSTR Architecture = UnattendGetNativeArchitecture();
@@ -94,7 +95,8 @@ MergePass(
 
     LogItem(NULL, L"Using answer file");
     LogItem(NULL, AnswerFile);
-    CacheAnswerFile(AnswerFile, CachedNtPath);
+    if (CachedNtPath)
+        CacheAnswerFile(AnswerFile, CachedNtPath);
     AnswerFileUsed = TRUE;
     return TRUE;
 }
@@ -431,6 +433,227 @@ FinishUnattendXml(VOID)
         ApplyAutoLogon();
 
     RegisterFirstLogonCommands();
+
+    UnattendFreeSetupSettings(&XmlSettings);
+    AnswerFileUsed = FALSE;
+}
+
+/*
+ * LiveCD
+ *
+ * The LiveCD boots straight to a desktop: there is no setup that would run
+ * the specialize and oobeSystem passes. It honours an answer file found on
+ * the boot media (or on any other medium of the implicit search) for the
+ * settings that make sense on a live system, and applies them right away,
+ * since the live system never reboots into them.
+ */
+
+/* The computer name takes effect at the next boot; the live system has none */
+static VOID
+LiveApplyComputerName(
+    _In_ PCWSTR ComputerName)
+{
+    WCHAR Name[MAX_COMPUTERNAME_LENGTH + 1];
+    HKEY hKey;
+
+    /* "*" asks for a random name: the LiveCD keeps its own */
+    if (!*ComputerName || wcscmp(ComputerName, L"*") == 0)
+        return;
+
+    CopyTruncated(Name, ARRAYSIZE(Name), ComputerName);
+    if (!WriteComputerSettings(Name, NULL))
+    {
+        DPRINT1("Cannot set the computer name '%S' (Error %lu)\n", Name, GetLastError());
+        return;
+    }
+
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                        L"SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName",
+                        0, NULL, REG_OPTION_VOLATILE, KEY_SET_VALUE,
+                        NULL, &hKey, NULL) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hKey, L"ComputerName", 0, REG_SZ, (const BYTE*)Name,
+                       (DWORD)(wcslen(Name) + 1) * sizeof(WCHAR));
+        RegCloseKey(hKey);
+    }
+    LogItem(L"ComputerName", Name);
+}
+
+static VOID
+LiveApplyTimeZone(
+    _In_ PCWSTR TimeZone)
+{
+    TIME_ZONE_INFORMATION TimeZoneInformation;
+    REG_TZI_FORMAT Tzi;
+    WCHAR KeyName[MAX_PATH], StandardName[32], DaylightName[32];
+    ULONG Index, cbStandardName = sizeof(StandardName), cbDaylightName = sizeof(DaylightName);
+    PWSTR Suffix;
+    BOOLEAN DstOff;
+    LONG Error;
+    HKEY hKey;
+
+    /* This also validates the name, which is a registry key name */
+    if (!NT_SUCCESS(UnattendTimeZoneNameToIndex(TimeZone, &Index, &DstOff)))
+    {
+        DPRINT1("Unknown time zone '%S', ignored\n", TimeZone);
+        return;
+    }
+
+    StringCchPrintfW(KeyName, ARRAYSIZE(KeyName),
+                     L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\%s", TimeZone);
+    if (DstOff)
+    {
+        Suffix = KeyName + wcslen(KeyName) - (ARRAYSIZE(L"_dstoff") - 1);
+        *Suffix = UNICODE_NULL;
+    }
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+        return;
+    StandardName[0] = DaylightName[0] = UNICODE_NULL;
+    Error = QueryTimeZoneData(hKey, NULL, &Tzi, NULL, NULL,
+                              StandardName, &cbStandardName,
+                              DaylightName, &cbDaylightName);
+    RegCloseKey(hKey);
+    if (Error != ERROR_SUCCESS)
+        return;
+
+    ZeroMemory(&TimeZoneInformation, sizeof(TimeZoneInformation));
+    StringCchCopyW(TimeZoneInformation.StandardName, ARRAYSIZE(TimeZoneInformation.StandardName), StandardName);
+    StringCchCopyW(TimeZoneInformation.DaylightName, ARRAYSIZE(TimeZoneInformation.DaylightName), DaylightName);
+    TimeZoneInformation.Bias = Tzi.Bias;
+    TimeZoneInformation.StandardBias = Tzi.StandardBias;
+    TimeZoneInformation.DaylightBias = Tzi.DaylightBias;
+    TimeZoneInformation.StandardDate = Tzi.StandardDate;
+    TimeZoneInformation.DaylightDate = Tzi.DaylightDate;
+
+    if (!SetTimeZoneInformation(&TimeZoneInformation))
+    {
+        DPRINT1("Cannot set the time zone '%S' (Error %lu)\n", TimeZone, GetLastError());
+        return;
+    }
+    SetAutoDaylight(!DstOff &&
+                    !(XmlSettings.DisableAutoDaylightTimeSetSpecified &&
+                      XmlSettings.DisableAutoDaylightTimeSet));
+    LogItem(L"TimeZone", TimeZone);
+}
+
+static VOID
+LiveApplyRegisteredOwner(VOID)
+{
+    HKEY hKey;
+
+    if (!XmlSettings.RegisteredOwner && !XmlSettings.RegisteredOrganization)
+        return;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                      0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    if (XmlSettings.RegisteredOwner)
+        SetWinlogonString(hKey, L"RegisteredOwner", XmlSettings.RegisteredOwner);
+    if (XmlSettings.RegisteredOrganization)
+        SetWinlogonString(hKey, L"RegisteredOrganization", XmlSettings.RegisteredOrganization);
+    RegCloseKey(hKey);
+}
+
+/*
+ * LogonCommands run asynchronously when a user logs on for the first time.
+ * Every LiveCD boot is the first logon of a new system, which is what the
+ * machine Run key gives: explorer starts its entries without waiting, after
+ * the RunOnceEx ones (the FirstLogonCommands).
+ */
+static VOID
+LiveRegisterLogonCommands(VOID)
+{
+    WCHAR Name[32];
+    HKEY hKey;
+    ULONG i;
+
+    if (XmlSettings.LogonCommandCount == 0)
+        return;
+
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE,
+                        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+                        0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
+                        NULL, &hKey, NULL) != ERROR_SUCCESS)
+    {
+        DPRINT1("Cannot open the Run key\n");
+        return;
+    }
+
+    for (i = 0; i < XmlSettings.LogonCommandCount; i++)
+    {
+        PCWSTR CommandLine = XmlSettings.LogonCommands[i].CommandLine;
+
+        StringCchPrintfW(Name, ARRAYSIZE(Name), L"LogonCommands%03lu", i + 1);
+        RegSetValueExW(hKey, Name, 0, REG_SZ, (const BYTE*)CommandLine,
+                       (DWORD)(wcslen(CommandLine) + 1) * sizeof(WCHAR));
+    }
+
+    RegCloseKey(hKey);
+}
+
+/**
+ * @brief
+ * Apply the specialize and oobeSystem settings of an answer file to the
+ * running LiveCD, before its shell starts: computer name, time zone,
+ * registered owner, display, RunSynchronous commands, local accounts,
+ * FirstLogonCommands and LogonCommands. Without an answer file, nothing
+ * changes.
+ *
+ * AutoLogon and the administrator password do not apply: the LiveCD shell
+ * runs as LocalSystem without a logon.
+ **/
+VOID
+ProcessLiveCDUnattendXml(VOID)
+{
+    UNATTEND_SEARCH_PATHS Paths;
+    WCHAR WindowsDirectory[MAX_PATH], SystemDrive[8];
+    WCHAR Buffer[MAX_PATH];
+    ULONG i;
+
+    /* The LiveCD runs from its boot medium, which is also the setup source */
+    GetWindowsDirectoryW(Buffer, ARRAYSIZE(Buffer));
+    StringCchPrintfW(WindowsDirectory, ARRAYSIZE(WindowsDirectory), L"\\??\\%s", Buffer);
+    StringCchPrintfW(SystemDrive, ARRAYSIZE(SystemDrive), L"\\??\\%.2s\\", Buffer);
+    Paths.WindowsDirectory = WindowsDirectory;
+    Paths.SystemDrive = SystemDrive;
+    Paths.SetupSourceRoot = SystemDrive;
+
+    RtlZeroMemory(&XmlSettings, sizeof(XmlSettings));
+    AnswerFileUsed = FALSE;
+
+    /* The boot medium is read-only: there is no Panther cache to write */
+    MergePass(UnattendPassSpecialize, &Paths, NULL);
+    MergePass(UnattendPassOobeSystem, &Paths, NULL);
+    if (!AnswerFileUsed)
+        return;
+
+    /* specialize */
+    if (XmlSettings.ComputerName)
+        LiveApplyComputerName(XmlSettings.ComputerName);
+    if (XmlSettings.TimeZone)
+        LiveApplyTimeZone(XmlSettings.TimeZone);
+    LiveApplyRegisteredOwner();
+    if (XmlSettings.ColorDepth || XmlSettings.HorizontalResolution ||
+        XmlSettings.VerticalResolution || XmlSettings.RefreshRate)
+    {
+        ApplyUnattendDisplaySettings(XmlSettings.ColorDepth,
+                                     XmlSettings.HorizontalResolution,
+                                     XmlSettings.VerticalResolution,
+                                     XmlSettings.RefreshRate);
+    }
+    RunCommands(XmlSettings.RunSynchronous, XmlSettings.RunSynchronousCount);
+
+    /* oobeSystem */
+    for (i = 0; i < XmlSettings.AccountCount; i++)
+        CreateLocalAccount(&XmlSettings.Accounts[i]);
+    if (XmlSettings.AutoLogonSpecified || XmlSettings.AdministratorPassword)
+        DPRINT1("AutoLogon and AdministratorPassword do not apply to the LiveCD\n");
+
+    RegisterFirstLogonCommands();
+    LiveRegisterLogonCommands();
 
     UnattendFreeSetupSettings(&XmlSettings);
     AnswerFileUsed = FALSE;

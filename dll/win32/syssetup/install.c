@@ -1334,6 +1334,10 @@ InstallLiveCD(VOID)
     if (!CreateLiveTempRamDisk())
         DPRINT1("LiveCD is continuing without a writable temporary directory\n");
 
+    /* Answer file settings come before the network starts with the
+     * computer name, and before the shell runs the logon commands */
+    ProcessLiveCDUnattendXml();
+
     /* Install the TCP/IP protocol driver */
     bRes = InstallNetworkComponent(L"MS_TCPIP");
     if (!bRes && GetLastError() != ERROR_FILE_NOT_FOUND)
