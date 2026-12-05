@@ -70,6 +70,19 @@ HalpIoApicInputPolicy[HALP_MAX_INPUTS];
 volatile LONG HalpIoApicPolicyLock;
 static BOOLEAN HalpIoApicInitialized;
 
+/*
+ * Like Windows, a device interrupt goes to every processor that connected it:
+ * the redirection entry uses lowest priority delivery to the logical
+ * destination of those processors, so that the one running at the lowest
+ * priority takes it. With more than 8 processors the local APICs use the
+ * cluster model, which can only address processors of one cluster at a time.
+ */
+static BOOLEAN HalpApicClusterMode;
+static UCHAR HalpApicLogicalId[MAXIMUM_PROCESSORS];
+
+/* Processors that enabled each input, updated under the policy lock */
+static KAFFINITY HalpIoApicInputProcessors[HALP_MAX_INPUTS];
+
 #ifndef _M_AMD64
 const UCHAR
 HalpIRQLtoTPR[32] =
@@ -465,11 +478,25 @@ ApicInitializeLocalApic(
     /* Read the version and save it globally */
     if (Cpu == 0) ApicVersion = ApicRead(APIC_VER);
 
-    /* Set the mode to flat (max 8 CPUs supported!) */
-    ApicWrite(APIC_DFR, APIC_DF_Flat);
+    /* Use the flat model while every processor gets a bit of its own */
+    if (Cpu == 0)
+        HalpApicClusterMode = (HalpApicInfoTable.ProcessorCount > APIC_MAX_FLAT_PROCESSORS);
+
+    if (HalpApicClusterMode)
+    {
+        ASSERT(Cpu < APIC_MAX_CLUSTER_PROCESSORS);
+        HalpApicLogicalId[Cpu] = ApicClusterLogicalId(Cpu);
+        ApicWrite(APIC_DFR, APIC_DF_Cluster);
+    }
+    else
+    {
+        ASSERT(Cpu < APIC_MAX_FLAT_PROCESSORS);
+        HalpApicLogicalId[Cpu] = ApicFlatLogicalId(Cpu);
+        ApicWrite(APIC_DFR, APIC_DF_Flat);
+    }
 
     /* Set logical apic ID */
-    ApicWrite(APIC_LDR, ApicLogicalId(Cpu) << 24);
+    ApicWrite(APIC_LDR, (ULONG)HalpApicLogicalId[Cpu] << 24);
 
     /* Set the spurious ISR */
     KeRegisterInterruptHandler(APIC_SPURIOUS_VECTOR, ApicSpuriousService);
@@ -683,6 +710,42 @@ HalpLogIoApicInterruptAttributes(
 #define HalpLogIoApicInterruptAttributes(Gsi, ReDirReg) do { } while (0)
 #endif
 
+/**
+ * @brief
+ * Computes the logical destination of a set of processors.
+ *
+ * @param[in] Processors
+ * The processors that enabled the input, at least one.
+ *
+ * @return
+ * The logical destination of all of them in the flat model. In the cluster
+ * model, the one of those in the cluster of the lowest numbered processor.
+ */
+static
+UCHAR
+HalpGetLogicalDestination(
+    _In_ KAFFINITY Processors)
+{
+    ULONG Cpu;
+    UCHAR Destination = 0;
+
+    ASSERT(Processors != 0);
+
+    while (BitScanForwardAffinity(&Cpu, Processors))
+    {
+        Processors &= ~AFFINITY_MASK(Cpu);
+        ASSERT(HalpApicLogicalId[Cpu] != 0);
+
+        if (!HalpApicClusterMode || (Destination == 0) ||
+            (ApicLogicalCluster(HalpApicLogicalId[Cpu]) == ApicLogicalCluster(Destination)))
+        {
+            Destination |= HalpApicLogicalId[Cpu];
+        }
+    }
+
+    return Destination;
+}
+
 UCHAR
 NTAPI
 HalpAllocateSystemInterrupt(
@@ -704,7 +767,7 @@ HalpAllocateSystemInterrupt(
     ReDirReg.TriggerMode = APIC_TGM_Edge;
     ReDirReg.Mask = 1;
     ReDirReg.Reserved = 0;
-    ReDirReg.Destination = ApicRead(APIC_ID) >> 24;
+    ReDirReg.Destination = 0;
 
     HalpApplyIoApicInterruptAttributes(Irq, &ReDirReg);
 
@@ -1190,6 +1253,7 @@ HalEnableSystemInterrupt(
     ULONG Input;
     ULONG_PTR Flags;
     LONG Policy;
+    KAFFINITY Processors;
     BOOLEAN RequestedLevel;
     UCHAR Index;
     ASSERT(Irql <= HIGH_LEVEL);
@@ -1281,16 +1345,25 @@ HalEnableSystemInterrupt(
             return FALSE;
         }
 
+        /* Add this processor to the destination of the entry */
+        ASSERT(HalpIoApicInputProcessors[Index] != 0);
+        Processors = HalpIoApicInputProcessors[Index] | AFFINITY_MASK(KeGetCurrentProcessorNumber());
+        HalpIoApicInputProcessors[Index] = Processors;
+        ReDirReg.Destination = HalpGetLogicalDestination(Processors);
+        ApicWriteIORedirectionEntry(Index, ReDirReg);
+
         HalpReleaseIoApicPolicyLock(Flags);
         HalpLogIoApicInterruptAttributes(Index, ReDirReg);
         return TRUE;
     }
 
-    /* Set up the redirection entry */
+    /* Set up the redirection entry, for this processor only so far */
+    Processors = AFFINITY_MASK(KeGetCurrentProcessorNumber());
+    HalpIoApicInputProcessors[Index] = Processors;
     ReDirReg.Vector = Vector;
-    ReDirReg.MessageType = APIC_MT_Fixed;
-    ReDirReg.DestinationMode = APIC_DM_Physical;
-    ReDirReg.Destination = ApicRead(APIC_ID) >> 24;
+    ReDirReg.MessageType = APIC_MT_LowestPriority;
+    ReDirReg.DestinationMode = APIC_DM_Logical;
+    ReDirReg.Destination = HalpGetLogicalDestination(Processors);
     ReDirReg.TriggerMode = RequestedLevel ? APIC_TGM_Level : APIC_TGM_Edge;
     ReDirReg.Polarity =
         (HalpGetInputPolarity(Index, InterruptMode, Polarity) == InterruptActiveLow);
@@ -1314,6 +1387,8 @@ HalDisableSystemInterrupt(
     _In_ KIRQL Irql)
 {
     IOAPIC_REDIRECTION_REGISTER ReDirReg;
+    ULONG_PTR Flags;
+    KAFFINITY Processors;
     UCHAR Index;
     ASSERT(Irql <= HIGH_LEVEL);
     ASSERT(Vector < RTL_NUMBER_OF(HalpVectorToIndex));
@@ -1324,10 +1399,24 @@ HalDisableSystemInterrupt(
     if (Index >= HalpMaxGsi)
         return;
 
-    /* Mask the redirection entry */
+    /* Take this processor out of the destination, the others keep the input */
+    Flags = HalpAcquireIoApicPolicyLock();
+    Processors = HalpIoApicInputProcessors[Index] & ~AFFINITY_MASK(KeGetCurrentProcessorNumber());
+    HalpIoApicInputProcessors[Index] = Processors;
+
     ReDirReg = ApicReadIORedirectionEntry(Index);
-    ReDirReg.Mask = 1;
+    if (Processors == 0)
+    {
+        /* Mask the redirection entry */
+        ReDirReg.Mask = 1;
+    }
+    else
+    {
+        ASSERT(ReDirReg.Mask == 0);
+        ReDirReg.Destination = HalpGetLogicalDestination(Processors);
+    }
     ApicWriteIORedirectionEntry(Index, ReDirReg);
+    HalpReleaseIoApicPolicyLock(Flags);
 }
 
 BOOLEAN
