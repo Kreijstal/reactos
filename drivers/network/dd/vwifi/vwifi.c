@@ -184,6 +184,18 @@ VWifiMiniportInitializeEx(
         goto Fail;
     }
 
+    {
+        NET_BUFFER_LIST_POOL_PARAMETERS PoolParams;
+
+        RtlZeroMemory(&PoolParams, sizeof(PoolParams));
+        PoolParams.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+        PoolParams.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+        PoolParams.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+        PoolParams.fAllocateNetBuffer = TRUE;
+        PoolParams.PoolTag = VWIFI_TAG;
+        Adapter->RxNblPool = NdisAllocateNetBufferListPool(NdisMiniportHandle, &PoolParams);
+    }
+
     Adapter->EngineWorkItem = NdisAllocateIoWorkItem(NdisMiniportHandle);
     if (!Adapter->EngineWorkItem)
     {
@@ -242,6 +254,13 @@ VWifiMiniportHaltEx(
     {
         NdisFreeTimerObject(Adapter->EngineTimer);
         Adapter->EngineTimer = NULL;
+    }
+
+    VWifiWpa3Reset(Adapter);
+    if (Adapter->RxNblPool)
+    {
+        NdisFreeNetBufferListPool(Adapter->RxNblPool);
+        Adapter->RxNblPool = NULL;
     }
 
     NdisFreeSpinLock(&Adapter->Lock);
@@ -343,6 +362,7 @@ DriverEntry(
     NDIS_STATUS Status;
 
     DPRINT1("VWIFI: DriverEntry\n");
+    VWifiWpa3GlobalInit();
 
     RtlZeroMemory(&Chars, sizeof(Chars));
     Chars.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_DRIVER_CHARACTERISTICS;

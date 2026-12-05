@@ -56,6 +56,22 @@ VWifiMiniportSendNetBufferLists(
         BOOLEAN Deliverable = Adapter->DataPathRunning && !Adapter->Halting &&
                               (Adapter->ConnState == VWifiConnected);
 
+        /* EAPOL for the simulated WPA3 AP (wpa3ap.c). */
+        {
+            PNET_BUFFER Nb = NET_BUFFER_LIST_FIRST_NB(Nbl);
+            UCHAR Frame[512];
+            ULONG FrameLength = (Nb != NULL) ? NET_BUFFER_DATA_LENGTH(Nb) : 0;
+            PUCHAR Data;
+
+            if (FrameLength != 0 && FrameLength <= sizeof(Frame) &&
+                Adapter->ConnState == VWifiConnected)
+            {
+                Data = NdisGetDataBuffer(Nb, FrameLength, Frame, 1, 0);
+                if (Data != NULL)
+                    VWifiWpa3TxFrame(Adapter, Data, FrameLength);
+            }
+        }
+
         if (Deliverable)
         {
             Adapter->TxOkCount++;
@@ -88,7 +104,8 @@ VWifiMiniportReturnNetBufferLists(
     UNREFERENCED_PARAMETER(NetBufferLists);
     UNREFERENCED_PARAMETER(ReturnFlags);
 
-    /* No receive NBLs are indicated, so nothing is ever returned. */
+    /* Receives are indicated with NDIS_RECEIVE_FLAGS_RESOURCES and freed by
+     * the indicating code, so nothing is ever returned. */
 }
 
 VOID
