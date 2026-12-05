@@ -1190,6 +1190,102 @@ static void test_association_registration(void)
     ok_long(IApplicationAssociationRegistration_Release(Registration), 0);
 }
 
+/* The sandbox writes into a suspended target's PEB, and sets the protection it
+ * already has */
+static void test_protect_peb(void)
+{
+    struct
+    {
+        LONG ExitStatus;
+        PVOID PebBaseAddress;
+        ULONG_PTR Reserved[4];
+    } Basic;
+    struct
+    {
+        LONG ExitStatus;
+        PVOID TebBaseAddress;
+        ULONG_PTR Reserved[4];
+    } ThreadBasic;
+    LONG (NTAPI *pNtQueryInformationProcess)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    LONG (NTAPI *pNtQueryInformationThread)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    STARTUPINFOW Si = { sizeof(Si) };
+    PROCESS_INFORMATION Pi;
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 32];
+    static const DWORD Others[] = { PAGE_READONLY, PAGE_EXECUTE_READWRITE, PAGE_WRITECOPY, PAGE_NOACCESS };
+    static const DWORD Allocated[] = { PAGE_READONLY, PAGE_NOACCESS, PAGE_EXECUTE_READ };
+    MEMORY_BASIC_INFORMATION Info;
+    char Bytes[8] = { 0 };
+    SIZE_T Done;
+    PVOID Addresses[2];
+    DWORD Old, i, j;
+    LONG Status;
+
+    pNtQueryInformationProcess = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    pNtQueryInformationThread = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread");
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    _snwprintf(CommandLine, ARRAYSIZE(CommandLine), L"\"%s\" chromepipechild", Path);
+    if (!CreateProcessW(Path, CommandLine, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &Si, &Pi))
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+        return;
+    }
+    Status = pNtQueryInformationProcess(Pi.hProcess, 0 /* ProcessBasicInformation */, &Basic, sizeof(Basic), NULL);
+    ok_hex(Status, 0);
+    Status = pNtQueryInformationThread(Pi.hThread, 0 /* ThreadBasicInformation */, &ThreadBasic, sizeof(ThreadBasic), NULL);
+    ok_hex(Status, 0);
+    Addresses[0] = Basic.PebBaseAddress;
+    Addresses[1] = ThreadBasic.TebBaseAddress;
+    /* It writes there, which needs no change of protection */
+    for (i = 0; i < ARRAYSIZE(Addresses); i++)
+    {
+        ok(ReadProcessMemory(Pi.hProcess, Addresses[i], Bytes, sizeof(Bytes), NULL), "Read failed: %lu\n", GetLastError());
+        Done = 0;
+        ok(WriteProcessMemory(Pi.hProcess, Addresses[i], Bytes, sizeof(Bytes), &Done),
+           "WriteProcessMemory(%p) failed: %lu\n", Addresses[i], GetLastError());
+        ok_size_t(Done, sizeof(Bytes));
+        ok(VirtualQueryEx(Pi.hProcess, Addresses[i], &Info, sizeof(Info)) && Info.Protect == PAGE_READWRITE,
+           "Protection %lx\n", Info.Protect);
+    }
+    for (i = 0; i < ARRAYSIZE(Allocated); i++)
+    {
+        PVOID Memory = VirtualAllocEx(Pi.hProcess, NULL, 4096, MEM_COMMIT, Allocated[i]);
+
+        ok(Memory != NULL, "VirtualAllocEx failed: %lu\n", GetLastError());
+        SetLastError(0xdeadbeef);
+        Done = 0;
+        if (Allocated[i] == PAGE_EXECUTE_READ)
+        {
+            ok(WriteProcessMemory(Pi.hProcess, Memory, Bytes, sizeof(Bytes), &Done), "WriteProcessMemory failed: %lu\n", GetLastError());
+            ok_size_t(Done, sizeof(Bytes));
+        }
+        else
+        {
+            ok_long(WriteProcessMemory(Pi.hProcess, Memory, Bytes, sizeof(Bytes), &Done), FALSE);
+            ok_long(GetLastError(), ERROR_NOACCESS);
+        }
+        ok(VirtualQueryEx(Pi.hProcess, Memory, &Info, sizeof(Info)) && Info.Protect == Allocated[i],
+           "Protection %lx, not %lx\n", Info.Protect, Allocated[i]);
+    }
+
+    for (i = 0; i < ARRAYSIZE(Addresses); i++)
+    {
+        Old = 0;
+        ok(VirtualProtectEx(Pi.hProcess, Addresses[i], 1, PAGE_READWRITE, &Old),
+           "VirtualProtectEx(%p) failed: %lu\n", Addresses[i], GetLastError());
+        ok_long(Old, PAGE_READWRITE);
+        for (j = 0; j < ARRAYSIZE(Others); j++)
+        {
+            SetLastError(0xdeadbeef);
+            ok(!VirtualProtectEx(Pi.hProcess, Addresses[i], 1, Others[j], &Old),
+               "VirtualProtectEx(%p, %lx) succeeded\n", Addresses[i], Others[j]);
+            ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+        }
+    }
+    TerminateProcess(Pi.hProcess, 0);
+    CloseHandle(Pi.hThread);
+    CloseHandle(Pi.hProcess);
+}
+
 /* base::FileEnumerator, which leveldb lists its directories with, asks for
  * large fetches */
 static void test_find_large_fetch(void)
@@ -1234,6 +1330,7 @@ static void test_find_large_fetch(void)
 
 START_TEST(chromeapi)
 {
+    test_protect_peb();
     test_find_large_fetch();
     test_close_during_synchronous_io();
     test_association_registration();
