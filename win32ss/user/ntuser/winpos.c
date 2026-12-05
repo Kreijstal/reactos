@@ -2012,7 +2012,10 @@ co_WinPosSetWindowPos(
    }
 
    Ancestor = UserGetAncestor(Window, GA_PARENT);
+   /* SWP_NOOWNERZORDER: neither the owner nor the owned windows move with
+    * this one (user32_apitest DeferWindowPos OwnerZOrder*B, SimpleMsg) */
    if ( (WinPos.flags & (SWP_NOZORDER | SWP_HIDEWINDOW | SWP_SHOWWINDOW)) != SWP_NOZORDER &&
+        !(WinPos.flags & SWP_NOOWNERZORDER) &&
          Ancestor && UserHMGetHandle(Ancestor) == IntGetDesktopWindow() )
    {
       WinPos.hwndInsertAfter = WinPosDoOwnedPopups(Window, WinPos.hwndInsertAfter);
