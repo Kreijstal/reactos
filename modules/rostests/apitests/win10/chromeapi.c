@@ -5,6 +5,7 @@
  *              packages, asynchronous name resolution, and the security
  *              descriptor of the crash handler's pipe
  */
+#define COBJMACROS
 #include <apitest.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -14,6 +15,7 @@
 #include <mmsystem.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
+#include <shobjidl.h>
 
 #if (DLL_EXPORT_VERSION >= 0xA00)
 
@@ -1061,61 +1063,6 @@ static void test_if_table2(void)
     FreeMibTable(Table);
 }
 
-/* Chromium's media router maps interface GUIDs to MAC addresses with
- * GetIfTable2: the table must be returned, one row per interface */
-static void test_if_table2(void)
-{
-    PMIB_IF_TABLE2 Table = NULL;
-    PMIB_IFTABLE OldTable;
-    MIB_IF_ROW2 Row;
-    ULONG Size = 0, i;
-    NET_IFINDEX Index;
-    BOOL Loopback = FALSE;
-
-    ok_long(GetIfTable2(&Table), NO_ERROR);
-    ok(Table != NULL, "No table\n");
-    if (!Table)
-        return;
-    ok_long(GetIfTable(NULL, &Size, FALSE), ERROR_INSUFFICIENT_BUFFER);
-    OldTable = HeapAlloc(GetProcessHeap(), 0, Size);
-    ok_long(GetIfTable(OldTable, &Size, FALSE), NO_ERROR);
-    ok_long(Table->NumEntries, OldTable->dwNumEntries);
-    for (i = 0; i < Table->NumEntries; i++)
-    {
-        ok(Table->Table[i].InterfaceLuid.Value != 0, "Row %lu has no LUID\n", i);
-        Index = 0;
-        ok_long(ConvertInterfaceLuidToIndex(&Table->Table[i].InterfaceLuid, &Index), NO_ERROR);
-        ok_long(Index, Table->Table[i].InterfaceIndex);
-        if (Table->Table[i].Type == IF_TYPE_SOFTWARE_LOOPBACK)
-            Loopback = TRUE;
-        else
-            ok(Table->Table[i].PhysicalAddressLength != 0, "Row %lu has no MAC address\n", i);
-    }
-    ok(Loopback, "No loopback interface\n");
-
-    /* One row, by index */
-    ZeroMemory(&Row, sizeof(Row));
-    Row.InterfaceLuid = Table->Table[0].InterfaceLuid;
-    ok_long(GetIfEntry2(&Row), NO_ERROR);
-    ok_long(Row.InterfaceIndex, Table->Table[0].InterfaceIndex);
-    if (Table->Table[0].InterfaceIndex != 0)
-    {
-        ZeroMemory(&Row, sizeof(Row));
-        Row.InterfaceIndex = Table->Table[0].InterfaceIndex;
-        ok_long(GetIfEntry2(&Row), NO_ERROR);
-        ok(Row.InterfaceLuid.Value == Table->Table[0].InterfaceLuid.Value, "Wrong row\n");
-    }
-    trace("First interface: index %lu, type %lu, %S\n", Table->Table[0].InterfaceIndex,
-          Table->Table[0].Type, Table->Table[0].Alias);
-    ZeroMemory(&Row, sizeof(Row));
-    Row.InterfaceIndex = 0xfffffff0;
-    ok_long(GetIfEntry2(&Row), ERROR_FILE_NOT_FOUND);
-    ok_long(GetIfTable2(NULL), ERROR_INVALID_PARAMETER);
-
-    HeapFree(GetProcessHeap(), 0, OldTable);
-    FreeMibTable(Table);
-}
-
 /* Chromium asks which programs handle http and its files at startup */
 static void test_association_registration(void)
 {
@@ -1158,6 +1105,7 @@ static void test_association_registration(void)
 
 START_TEST(chromeapi)
 {
+    test_association_registration();
     test_if_table2();
     test_job_list_attribute();
     test_flush_scattered_writes();
