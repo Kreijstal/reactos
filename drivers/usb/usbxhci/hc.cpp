@@ -574,6 +574,17 @@ XhciController::SetInternalFlags()
         m_InternalFlags |= FixEtronSet | FixEtronClear;
     else if (Vendor == 0x1B21 && Device >= 0x1040 && Device <= 0x1042)
         m_InternalFlags |= FixAsmediaResetDelay;
+
+    /* ASMedia ASM1042A (1142), ASM1142 (1242), ASM2142 and ASM3242 set AC64,
+     * yet they drop the high half of ring and buffer addresses: with memory
+     * above 4 GB the command and event rings land where the controller does
+     * not look, and every command times out. Linux has the same quirk
+     * (XHCI_NO_64BIT_SUPPORT). */
+    if (Vendor == 0x1B21 &&
+        (Device == 0x1142 || Device == 0x1242 || Device == 0x2142 || Device == 0x3242))
+    {
+        m_InternalFlags |= FixNo64BitDma;
+    }
 }
 
 VOID
