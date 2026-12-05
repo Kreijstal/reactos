@@ -4463,6 +4463,7 @@ DWORD WINAPI ConvertInterfaceLuidToAlias(const NET_LUID *InterfaceLuid,
     return NO_ERROR;
 }
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
 /* An MIB_IF_ROW2 from the MIB_IFROW the stack reports */
 static VOID FillIfRow2(const MIB_IFROW *Row, MIB_IF_ROW2 *Row2, MIB_IF_TABLE_LEVEL Level)
 {
@@ -4621,6 +4622,8 @@ DWORD WINAPI GetIfEntry2(MIB_IF_ROW2 *Row)
 {
     return GetIfEntry2Ex(MibIfTableNormal, Row);
 }
+
+#endif /* DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA */
 
 /******************************************************************
  *    if_indextoname (IPHLPAPI.@)
