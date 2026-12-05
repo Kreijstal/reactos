@@ -202,6 +202,9 @@ DriverEntry(
     NdisAllocateSpinLock(&gNwifi.AdapterLock);
     InitializeListHead(&gNwifi.NotifyIrpQueue);
     KeInitializeSpinLock(&gNwifi.NotifyLock);
+
+    /* SymCrypt, for WPA3 SAE. */
+    NwifiSaeGlobalInit();
     gNwifi.NextInterfaceIndex = 0;
 
     /* Both registrations must exist before NdisIMAssociateMiniport pairs

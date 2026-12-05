@@ -6,6 +6,7 @@
  */
 
 #include "nwifi.h"
+#include <reactos/nwifi_sae.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -642,6 +643,8 @@ NwifiProtocolStatusEx(
         case NDIS_STATUS_DOT11_ROAMING_COMPLETION:
         case NDIS_STATUS_DOT11_DISASSOCIATION:
         case NDIS_STATUS_DOT11_LINK_QUALITY:
+        case NDIS_STATUS_DOT11_ROS_SAE_AUTH_REQUIRED:
+        case NDIS_STATUS_DOT11_ROS_SAE_FRAME_RECEIVED:
             NwifiMsmIndicateStatus(Adapter, StatusIndication);
             break;
 
