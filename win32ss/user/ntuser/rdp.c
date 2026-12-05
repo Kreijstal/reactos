@@ -604,7 +604,27 @@ NtUserRdpInjectMouse(
         MouseInput.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
     }
 
-    MouseInput.dwFlags |= RdpMouseButtonFlagsToMouseInputFlags(LocalInput.PointerFlags);
+    if (LocalInput.PointerFlags & NTUSER_RDP_MOUSE_FLAG_WHEEL)
+    {
+        /* TS_POINTER_EVENT wheel rotation: a 9-bit two's complement value
+         * (WHEEL_NEGATIVE is its sign bit), in WHEEL_DELTA units. */
+        LONG Rotation = LocalInput.PointerFlags & NTUSER_RDP_MOUSE_FLAG_WHEEL_ROTATION_MASK;
+
+        if (Rotation & NTUSER_RDP_MOUSE_FLAG_WHEEL_NEGATIVE)
+            Rotation -= 0x200;
+        MouseInput.mouseData = (DWORD)Rotation;
+        MouseInput.dwFlags |= MOUSEEVENTF_WHEEL;
+    }
+    else if (LocalInput.PointerFlags & NTUSER_RDP_MOUSE_FLAG_HWHEEL)
+    {
+        /* win32k has no horizontal wheel input (MOUSEEVENTF_HWHEEL). */
+        return TRUE;
+    }
+    else
+    {
+        MouseInput.dwFlags |= RdpMouseButtonFlagsToMouseInputFlags(LocalInput.PointerFlags);
+    }
+
     if (MouseInput.dwFlags == 0)
     {
         SetLastNtError(STATUS_INVALID_PARAMETER);
@@ -661,6 +681,39 @@ NtUserRdpInjectKeyboard(
     {
         SetLastNtError(STATUS_INVALID_PARAMETER);
         return FALSE;
+    }
+
+    if (LocalInput.KeyboardFlags & NTUSER_RDP_KEYBOARD_FLAG_SYNC)
+    {
+        /* Synchronize event: bring the lock keys to the client's state by
+         * toggling the ones that differ, as a key press would. */
+        static const struct { USHORT Flag; BYTE Vk; } LockKeys[] =
+        {
+            { NTUSER_RDP_SYNC_SCROLL_LOCK, VK_SCROLL },
+            { NTUSER_RDP_SYNC_NUM_LOCK, VK_NUMLOCK },
+            { NTUSER_RDP_SYNC_CAPS_LOCK, VK_CAPITAL },
+        };
+        ULONG i;
+
+        Ret = TRUE;
+        UserEnterExclusive();
+        for (i = 0; i < ARRAYSIZE(LockKeys); i++)
+        {
+            BOOL Wanted = (LocalInput.KeyCode & LockKeys[i].Flag) != 0;
+
+            if (IS_KEY_LOCKED(gafAsyncKeyState, LockKeys[i].Vk) == Wanted)
+                continue;
+
+            RtlZeroMemory(&KeyboardInput, sizeof(KeyboardInput));
+            KeyboardInput.wVk = LockKeys[i].Vk;
+            if (LockKeys[i].Vk == VK_NUMLOCK)
+                KeyboardInput.dwFlags = KEYEVENTF_EXTENDEDKEY;
+            Ret = UserSendKeyboardInput(&KeyboardInput, TRUE) && Ret;
+            KeyboardInput.dwFlags |= KEYEVENTF_KEYUP;
+            Ret = UserSendKeyboardInput(&KeyboardInput, TRUE) && Ret;
+        }
+        UserLeave();
+        return Ret;
     }
 
     RtlZeroMemory(&KeyboardInput, sizeof(KeyboardInput));
