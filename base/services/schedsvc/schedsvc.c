@@ -86,8 +86,10 @@ ServiceControlHandler(DWORD dwControl,
         case SERVICE_CONTROL_SHUTDOWN:
             TRACE("  SERVICE_CONTROL_STOP/SERVICE_CONTROL_SHUTDOWN received\n");
             UpdateServiceStatus(SERVICE_STOP_PENDING);
-            /* Stop listening to incoming RPC messages */
-            RpcMgmtStopServerListening(NULL);
+            /* Stop serving our interface.  The RPC server of the process is
+             * shared with the other services in it: only the last one to stop
+             * may stop it listening */
+            RpcServerUnregisterIf(atsvc_v1_0_s_ifspec, NULL, FALSE);
             if (Events[0] != NULL)
                 SetEvent(Events[0]);
             return ERROR_SUCCESS;
