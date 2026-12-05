@@ -213,6 +213,47 @@ add_user_profile_dirs(${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst "Users" "Defa
 # Match the lowercase config graft for FreeLdr's case-sensitive ISO lookup.
 add_user_profile_dirs(${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst "reactos/system32/config" "SystemProfile")
 
+# LiveCD plugins (see dll/win32/syssetup/plugins.md): folders outside the
+# source tree, staged under \Plugins\<name>\ of the live file set (so of the
+# BootCD too) and installed by syssetup when the LiveCD starts. An entry is
+# a plugin folder (it holds an INF) or a folder of plugin folders.
+set(ROS_PLUGIN_DIRS "" CACHE STRING "Plugin folders for the LiveCD, a ;-separated list")
+set(_plugin_names "")
+foreach(_plugin_root IN LISTS ROS_PLUGIN_DIRS)
+    get_filename_component(_plugin_root "${_plugin_root}" ABSOLUTE)
+    if(NOT IS_DIRECTORY "${_plugin_root}")
+        message(FATAL_ERROR "ROS_PLUGIN_DIRS: ${_plugin_root} is not a folder")
+    endif()
+    file(GLOB _plugin_infs "${_plugin_root}/*.[Ii][Nn][Ff]")
+    if(_plugin_infs)
+        set(_plugin_folders "${_plugin_root}")
+    else()
+        file(GLOB _plugin_folders LIST_DIRECTORIES TRUE "${_plugin_root}/*")
+    endif()
+    foreach(_plugin_folder IN LISTS _plugin_folders)
+        file(GLOB _plugin_infs "${_plugin_folder}/*.[Ii][Nn][Ff]")
+        if(NOT IS_DIRECTORY "${_plugin_folder}" OR NOT _plugin_infs)
+            continue()
+        endif()
+        get_filename_component(_plugin_name "${_plugin_folder}" NAME)
+        string(TOLOWER "${_plugin_name}" _plugin_key)
+        if(_plugin_key IN_LIST _plugin_names)
+            message(FATAL_ERROR "ROS_PLUGIN_DIRS: two plugins are named ${_plugin_name}")
+        endif()
+        list(APPEND _plugin_names "${_plugin_key}")
+        file(GLOB_RECURSE _plugin_files LIST_DIRECTORIES FALSE CONFIGURE_DEPENDS
+             RELATIVE "${_plugin_folder}" "${_plugin_folder}/*")
+        foreach(_plugin_file IN LISTS _plugin_files)
+            file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/livecd.cmake.lst
+                 "Plugins/${_plugin_name}/${_plugin_file}=${_plugin_folder}/${_plugin_file}\n")
+        endforeach()
+        message(STATUS "LiveCD plugin: ${_plugin_name} (${_plugin_folder})")
+    endforeach()
+endforeach()
+if(ROS_PLUGIN_DIRS AND NOT _plugin_names)
+    message(FATAL_ERROR "ROS_PLUGIN_DIRS holds no plugin: a plugin is a folder with an INF file")
+endif()
+
 add_custom_target(livecd)
 
 ## KmtestCD -- Headless kernel-test bootable. Boots into kmtestrunner.exe via
