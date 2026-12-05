@@ -609,6 +609,55 @@ START_TEST(NtLoadUnloadKey)
 /***********************************************************************************************/
 
 
+    /* Mount the first hive once more */
+    Status = ConnectRegistry(NULL, RegistryHives[0].RegMountPoint,
+                             NULL, &NtTestPath,
+                             RegistryHives[0].HiveName);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    /* Create keys three levels deep inside the mounted hive and close them right away */
+    StringCchPrintfW(PathBuffer, _countof(PathBuffer), L"%s\\%s", RegistryHives[0].RegMountPoint, L"MyKey_3");
+    RtlInitUnicodeString(&KeyName, PathBuffer);
+
+    KeyHandle = NULL;
+    Status = CreateRegKey(&KeyHandle,
+                          NULL,
+                          &KeyName,
+                          REG_OPTION_NON_VOLATILE,
+                          &Disposition);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    for (i = 0; NT_SUCCESS(Status) && i < 2; ++i)
+    {
+        HANDLE SubKeyHandle;
+
+        RtlInitUnicodeString(&KeyName, L"SubKey");
+        Status = CreateRegKey(&SubKeyHandle,
+                              KeyHandle,
+                              &KeyName,
+                              REG_OPTION_NON_VOLATILE,
+                              &Disposition);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+        NtClose(KeyHandle);
+        KeyHandle = SubKeyHandle;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtClose(KeyHandle);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+    }
+
+    /* No handle is open in the hive any more: it unloads at once, even if
+     * its keys were closed only just now (a user profile is unloaded right
+     * after the last process of the user exits) */
+    Status = DisconnectRegistry(NULL, RegistryHives[0].RegMountPoint, 0);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        DisconnectRegistry(NULL, RegistryHives[0].RegMountPoint, REG_FORCE_UNLOAD);
+
+
+/***********************************************************************************************/
+
+
 Cleanup:
 
     /* Destroy the hive files */

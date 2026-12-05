@@ -262,6 +262,43 @@ CmpDelayDerefKCBWorker(IN PVOID Context)
     CmpUnlockRegistry();
 }
 
+/*
+ * Does now the dereferences that are waiting for the delayed dereference
+ * worker. Closing the last handle of a key leaves its KCB referenced for a
+ * few seconds: a hive is unloaded only when none of its keys are referenced,
+ * so its unload first runs down the delayed dereferences, as Windows does.
+ * The registry must be locked exclusively.
+ */
+VOID
+NTAPI
+CmpRunDownDelayDerefKCBEngine(VOID)
+{
+    PCM_DELAY_DEREF_KCB_ITEM Entry;
+    PAGED_CODE();
+
+    CMP_ASSERT_EXCLUSIVE_REGISTRY_LOCK();
+
+    KeAcquireGuardedMutex(&CmpDelayDerefKCBLock);
+    while (!IsListEmpty(&CmpDelayDerefKCBListHead))
+    {
+        /* Grab an entry and release the list lock */
+        Entry = (PVOID)RemoveHeadList(&CmpDelayDerefKCBListHead);
+        KeReleaseGuardedMutex(&CmpDelayDerefKCBLock);
+
+        Entry = CONTAINING_RECORD(Entry, CM_DELAY_DEREF_KCB_ITEM, ListEntry);
+        Entry->ListEntry.Flink = Entry->ListEntry.Blink = NULL;
+
+        /* Dereference and free: the exclusive registry lock covers the KCB */
+        CmpDereferenceKeyControlBlockWithLock(Entry->Kcb, TRUE);
+        CmpFreeDelayItem(Entry);
+
+        KeAcquireGuardedMutex(&CmpDelayDerefKCBLock);
+    }
+
+    /* The worker, if it is already queued, finds the list empty */
+    KeReleaseGuardedMutex(&CmpDelayDerefKCBLock);
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
