@@ -1286,6 +1286,54 @@ static void test_protect_peb(void)
     CloseHandle(Pi.hProcess);
 }
 
+/* Chromium's sampling profiler unwinds a copy of a thread's stack, so a frame
+ * can have saved an XMM register at an address that is not 16 aligned */
+#ifdef _M_AMD64
+/* Unwinding a frame that saved an XMM register at an address that is not 16 aligned */
+static void test_unwind_unaligned_xmm(void)
+{
+    BYTE *Base;
+    RUNTIME_FUNCTION *Function;
+    BYTE *Info;
+    CONTEXT Context;
+    PVOID HandlerData;
+    ULONG64 EstablisherFrame;
+    ULONG Offset = 0x28, i;
+
+    Base = VirtualAlloc(NULL, 0x2000, MEM_COMMIT, PAGE_READWRITE);
+    ok(Base != NULL, "VirtualAlloc failed: %lu\n", GetLastError());
+    if (!Base)
+        return;
+    memset(Base + 0x100, 0xCC, 0x100);
+    Function = (RUNTIME_FUNCTION *)(Base + 0x40);
+    Function->BeginAddress = 0x100;
+    Function->EndAddress = 0x200;
+    Function->UnwindData = 0x60;
+    Info = Base + 0x60;
+    Info[0] = 1;            /* Version 1, no flags */
+    Info[1] = 0x10;         /* SizeOfProlog */
+    Info[2] = 3;            /* CountOfCodes */
+    Info[3] = 0;            /* No frame register */
+    Info[4] = 0x10;         /* CodeOffset */
+    Info[5] = 9 | (6 << 4); /* UWOP_SAVE_XMM128_FAR, xmm6 */
+    memcpy(Info + 6, &Offset, sizeof(Offset));
+
+    *(ULONG64 *)(Base + 0x1000) = 0x1234;
+    for (i = 0; i < 16; i++)
+        Base[0x1000 + Offset + i] = (BYTE)(0xA0 + i);
+
+    memset(&Context, 0, sizeof(Context));
+    Context.Rip = (ULONG64)Base + 0x150;
+    Context.Rsp = (ULONG64)Base + 0x1000;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, (ULONG64)Base, Context.Rip, Function, &Context,
+                     &HandlerData, &EstablisherFrame, NULL);
+    ok(!memcmp(&Context.Xmm6, Base + 0x1000 + Offset, 16), "Xmm6 not restored\n");
+    ok(Context.Rip == 0x1234, "Rip %I64x\n", Context.Rip);
+    ok(Context.Rsp == (ULONG64)Base + 0x1008, "Rsp %I64x\n", Context.Rsp);
+    VirtualFree(Base, 0, MEM_RELEASE);
+}
+#endif
+
 /* base::FileEnumerator, which leveldb lists its directories with, asks for
  * large fetches */
 static void test_find_large_fetch(void)
@@ -1330,6 +1378,9 @@ static void test_find_large_fetch(void)
 
 START_TEST(chromeapi)
 {
+#ifdef _M_AMD64
+    test_unwind_unaligned_xmm();
+#endif
     test_protect_peb();
     test_find_large_fetch();
     test_close_during_synchronous_io();
