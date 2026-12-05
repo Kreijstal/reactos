@@ -2455,10 +2455,14 @@ co_WinPosSetWindowPos(
 
    if(!(flags & SWP_DEFERERASE))
    {
-       /* erase parent when hiding or resizing child */
+       /* erase parent when hiding or resizing child. A call that changes
+        * nothing paints nothing: the activation SetWindowPos(HWND_TOP)
+        * nested in showing a window must not paint the window before
+        * WM_ACTIVATEAPP and WM_ACTIVATE (wine msg.c WmSWP_ShowOverlappedSeq). */
        if ((flags & SWP_HIDEWINDOW) ||
          (!(flags & SWP_SHOWWINDOW) &&
-          (WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOGEOMETRYCHANGE))
+          (WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOGEOMETRYCHANGE &&
+          (WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE))
        {
            PWND Parent = Window->spwndParent;
            if (!Parent || UserIsDesktopWindow(Parent)) Parent = Window;
