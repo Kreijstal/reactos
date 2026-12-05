@@ -1137,6 +1137,7 @@ NTAPI
 ExDupHandleTable(IN PEPROCESS Process,
                  IN PHANDLE_TABLE HandleTable,
                  IN PEX_DUPLICATE_HANDLE_CALLBACK DupHandleProcedure,
+                 IN PVOID Context,
                  IN ULONG_PTR Mask)
 {
     PHANDLE_TABLE NewTable;
@@ -1203,7 +1204,9 @@ ExDupHandleTable(IN PEPROCESS Process,
                     if (DupHandleProcedure(Process,
                                            HandleTable,
                                            HandleTableEntry,
-                                           NewEntry))
+                                           NewEntry,
+                                           Handle.GenericHandleOverlay,
+                                           Context))
                     {
                         /* Clear failure flag */
                         Failed = FALSE;
