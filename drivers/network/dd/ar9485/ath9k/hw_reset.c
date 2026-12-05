@@ -39,6 +39,7 @@
  */
 
 #include "hw_min.h"
+#include "ar9003_phy.h"
 #include "ar9485_initvals.h"
 
 /* ar9003_calib.c:686 DELPT - the I/Q correction delta the transmit
@@ -848,6 +849,10 @@ bool ar9485_hw_phy_bringup(_Inout_ struct ath_hw *ah, _In_ u16 channel_mhz)
 {
     struct ath9k_channel *chan = &ah->channel_store;
 
+    /* Everything below is the AR9300 family's sequence. */
+    if (!AR_SREV_9300_20_OR_LATER(ah))
+        return ar9002_hw_phy_bringup(ah, channel_mhz);
+
     chan->channel = channel_mhz;
     chan->channelFlags = 0;
     ah->curchan = chan;
@@ -967,7 +972,52 @@ ar9485_hw_context_init(_Out_ void *hwctx,
      * attach below clears it. */
     ar9485_hw_attach(ah, bar0_base, bar0_len, devid, macVersion, macRev);
 
+    /* An AR9002-family part (the AR9287) is reset, identified and has its
+     * serial EEPROM read in hw_ar9002.c.  Unlike the AR9485 there is no
+     * other source for its MAC address, so the caller treats false as
+     * fatal for that family. */
+    if (!AR_SREV_9300_20_OR_LATER(ah))
+        return ar9002_hw_context_init(ah) && ah->eeprom_valid;
+
     return ar9485_hw_eeprom_restore(ah);
+}
+
+bool
+ar9485_hw_query_info(_In_ void *hwctx, _Out_ PAR9485_HW_INFO info)
+{
+    struct ath_hw *ah = (struct ath_hw *)hwctx;
+
+    RtlZeroMemory(info, sizeof(*info));
+    info->EepromValid = ah->eeprom_valid ? 1 : 0;
+    info->TxChainMask = ah->caps.tx_chainmask;
+    info->RxChainMask = ah->caps.rx_chainmask;
+    info->PhyRevision = ah->hw_version.phyRev;
+    info->RadioRevision = ah->hw_version.analog5GhzRev;
+
+    if (!AR_SREV_9300_20_OR_LATER(ah))
+    {
+        info->EepromVersion = (unsigned short)
+            ((ah->eeprom.map9287.baseEepHeader.version &
+              AR5416_EEP_VER_MAJOR_MASK) >> AR5416_EEP_VER_MAJOR_SHIFT);
+        info->EepromRevision = (unsigned short)
+            (ah->eeprom.map9287.baseEepHeader.version &
+             AR5416_EEP_VER_MINOR_MASK);
+        info->MacAddressValid =
+            ar9002_hw_get_macaddr(ah, info->MacAddress) ? 1 : 0;
+        return true;
+    }
+
+    /* The AR9485 path reports its MAC through ar9485_hw_eeprom_get_macaddr()
+     * before the context exists; nothing here needs it. */
+    info->EepromVersion = ah->eeprom.ar9300_eep.eepromVersion;
+    info->EepromRevision = ah->eeprom.ar9300_eep.templateVersion;
+    return true;
+}
+
+void
+ar9485_hw_set_serialize_lock(_Inout_ void *hwctx, _In_opt_ KSPIN_LOCK *lock)
+{
+    ((struct ath_hw *)hwctx)->serialize_lock = lock;
 }
 
 /*
@@ -998,9 +1048,10 @@ ar9485_hw_start(_Out_ void *hwctx,
                 _In_ u16 channel_mhz)
 {
     struct ath_hw *ah = (struct ath_hw *)hwctx;
-    struct ar9300_eeprom *saved;
+    void *saved;
     bool had_eeprom;
     u32 ts_paddr_start, ts_paddr_end;
+    KSPIN_LOCK *serialize_lock;
 
     /*
      * ar9485_hw_attach() zeroes the whole ath_hw, and a scan sweep calls
@@ -1018,32 +1069,39 @@ ar9485_hw_start(_Out_ void *hwctx,
      * transmits and reports nothing. */
     ts_paddr_start = ah->ts_paddr_start;
     ts_paddr_end = ah->ts_paddr_end;
+    serialize_lock = ah->serialize_lock;
 
+    /* The whole union: the AR9287 image lives in it as well as the
+     * AR9300 one. */
     if (had_eeprom)
     {
-        saved = (struct ar9300_eeprom *)
-            ExAllocatePoolWithTag(NonPagedPool, sizeof(*saved),
-                                  AR9485_COMPAT_TAG);
+        saved = ExAllocatePoolWithTag(NonPagedPool, sizeof(ah->eeprom),
+                                      AR9485_COMPAT_TAG);
         if (saved != NULL)
-            RtlCopyMemory(saved, &ah->eeprom.ar9300_eep, sizeof(*saved));
+            RtlCopyMemory(saved, &ah->eeprom, sizeof(ah->eeprom));
     }
 
     ar9485_hw_attach(ah, bar0_base, bar0_len, devid, macVersion, macRev);
 
     ah->ts_paddr_start = ts_paddr_start;
     ah->ts_paddr_end = ts_paddr_end;
+    ah->serialize_lock = serialize_lock;
 
     if (saved != NULL)
     {
-        RtlCopyMemory(&ah->eeprom.ar9300_eep, saved, sizeof(*saved));
+        RtlCopyMemory(&ah->eeprom, saved, sizeof(ah->eeprom));
         ah->eeprom_valid = true;
         ExFreePoolWithTag(saved, AR9485_COMPAT_TAG);
     }
     else if (had_eeprom)
     {
-        /* Could not park the image over the attach, so pay for the OTP
-         * walk again rather than bring the transmitter up unconfigured. */
-        ar9485_hw_eeprom_restore(ah);
+        /* Could not park the image over the attach, so pay for the
+         * EEPROM/OTP walk again rather than bring the transmitter up
+         * unconfigured. */
+        if (AR_SREV_9300_20_OR_LATER(ah))
+            ar9485_hw_eeprom_restore(ah);
+        else
+            ar9287_hw_eeprom_restore(ah);
     }
 
     return ar9485_hw_phy_bringup(ah, channel_mhz);

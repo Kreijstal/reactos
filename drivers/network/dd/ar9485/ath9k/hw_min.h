@@ -22,8 +22,13 @@
 #include "../linux-compat.h"
 #include "ath_reg.h"
 #include "reg.h"
-#include "ar9003_phy.h"
 #include "ar9003_eeprom_min.h"
+#include "eeprom_ar9287.h"
+#include "hw_info.h"
+
+/* Neither baseband register map is included here: ar9002_phy.h and
+ * ar9003_phy.h define the same names at different offsets, so each family's
+ * sources include their own (see ar9002_phy.h). */
 
 /* Verbatim copy of include/ath9k/hw.h:524 - struct ath9k_hw_version. */
 typedef enum { ATH_USB_UNUSED = 0 } ath_usb_dev;
@@ -164,6 +169,7 @@ struct ath_hw {
      * an AR9300-family part uses.  Restored by slice 3 (hw_eeprom.c). */
     union {
         struct ar9300_eeprom ar9300_eep;
+        struct ar9287_eeprom map9287;
     } eeprom;
 
     /* Set once the union above holds a real image.  ar9485_hw_attach()
@@ -225,6 +231,44 @@ struct ath_hw {
      * republishes it. */
     u32            ts_paddr_start;
     u32            ts_paddr_end;
+
+    /* ---- AR9002 family (AR9287) state, hw_ar9002.c --------------------
+     * Upstream hw.h field names, so the imported ar5008/ar9002 bodies
+     * compile unchanged.  None of it is touched on an AR9300-family part. */
+    struct ar5416IniArray iniModes;
+    struct ar5416IniArray iniCommon;
+    struct ar5416IniArray iniCckfirNormal;
+
+    /* hw.h:1001 - open-loop power control reference read from the EEPROM
+     * calibration piers by the txpower path. */
+    int            initPDADC;
+
+    /* calib.h ath_nf_limits for the 2 GHz band, and the six CCA registers
+     * ath9k_hw_loadnf() programs (ar5416_cca_regs). */
+    struct {
+        s16 max;
+        s16 min;
+        s16 nominal;
+    } nf_2g;
+    u32            nf_regs[6];
+
+    /* ath_common.clockrate: MAC clock in MHz, ath9k_hw_set_clockrate(). */
+    u32            clockrate;
+    u32            tx_trig_level;
+    u32            misc_mode;
+    u32            slottime;
+    bool           analog_shiftreg;
+    /* Set by the AR9002 bring-up for the first bring-up on each channel:
+     * the per-channel detail (target powers, PA calibration, register
+     * snapshot) is logged then, and a 13-channel scan does not flush the
+     * log ring with it every time. */
+    bool           log_detail;
+
+    /* hw.c serialize_regmode: the PCI (not PCIe) AR9287 must not see two
+     * register accesses at once from different CPUs (hw.c:420).  When set,
+     * the reg_ops take this lock around every access; it belongs to the
+     * miniport and outlives the context. */
+    KSPIN_LOCK    *serialize_lock;
 };
 
 /* Bounds guard on register access - a shim-layer addition with no
@@ -265,8 +309,11 @@ u32 ar9485_reg_rmw(struct ath_hw *ah, u32 reg, u32 set, u32 clr);
 
 #define REG_RMW(_ah, _reg, _set, _clr) \
     ar9485_reg_rmw((_ah), (_reg), (_set), (_clr))
+/* The value is widened to u32 before the shift: upstream shifts plain
+ * ints (an EEPROM's int8_t fields, or 5 << 29), which the kernel's
+ * -fno-strict-overflow forgives and ISO C does not. */
 #define REG_RMW_FIELD(_a, _r, _f, _v) \
-    REG_RMW(_a, _r, (((_v) << _f##_S) & _f), (_f))
+    REG_RMW(_a, _r, ((((u32)(_v)) << _f##_S) & _f), (_f))
 #define REG_READ_FIELD(_a, _r, _f) \
     (((REG_READ(_a, _r) & _f) >> _f##_S))
 #define REG_SET_BIT(_a, _r, _f) \
@@ -296,7 +343,7 @@ u32 ar9485_reg_rmw(struct ath_hw *ah, u32 reg, u32 set, u32 clr);
 
 /* MS / SM - copy of hw.h:122,121 macros (mask-shift / shift-mask). */
 #define MS(_v, _f) (((_v) & (_f)) >> _f##_S)
-#define SM(_v, _f) (((_v) << _f##_S) & (_f))
+#define SM(_v, _f) ((((u32)(_v)) << _f##_S) & (_f))
 
 /* Device IDs - copy of hw.h:35-72.  Slice 2 cares only about AR9485 but
  * we copy a few neighbours for documentation and to make the upstream
@@ -448,5 +495,22 @@ bool ar9485_hw_context_init(_Out_ void *hwctx, _In_ void *bar0_base,
 bool ar9485_hw_start(_Out_ void *hwctx, _In_ void *bar0_base, _In_ u32 bar0_len,
                      _In_ u16 devid, _In_ u32 macVersion, _In_ u16 macRev,
                      _In_ u16 channel_mhz);
+
+/* --------------------------------------------------------------------
+ *  AR9002 family (AR9287), hw_ar9002.c.  hw_reset.c's opaque wrappers
+ *  dispatch here when !AR_SREV_9300_20_OR_LATER().
+ * -------------------------------------------------------------------- */
+bool ar9002_hw_context_init(struct ath_hw *ah);
+bool ar9002_hw_phy_bringup(struct ath_hw *ah, u16 channel_mhz);
+bool ar9002_hw_get_macaddr(struct ath_hw *ah, u8 *mac);
+bool ar9287_hw_eeprom_restore(struct ath_hw *ah);  /* eeprom_ar9287.c */
+
+/* Fill *info from an initialised context (hw_reset.c). */
+bool ar9485_hw_query_info(_In_ void *hwctx, _Out_ PAR9485_HW_INFO info);
+
+/* Serialise every register access the context makes through `lock' (the
+ * PCI AR9287 on an SMP host; see serialize_lock above).  NULL turns it off.
+ * Survives the re-attach each bring-up performs. */
+void ar9485_hw_set_serialize_lock(_Inout_ void *hwctx, _In_opt_ KSPIN_LOCK *lock);
 
 #endif /* _AR9485_ATH9K_HW_MIN_H_ */

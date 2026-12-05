@@ -42,6 +42,16 @@ ar9485_reg_read(void *ctx, u32 reg_offset)
         }
         return AR9485_REG_OUT_OF_RANGE;
     }
+    if (ah->serialize_lock != NULL)
+    {
+        KIRQL Irql;
+        u32 val;
+
+        KeAcquireSpinLock(ah->serialize_lock, &Irql);
+        val = READ_REGISTER_ULONG((PULONG)((PUCHAR)ah->reg_ctx + reg_offset));
+        KeReleaseSpinLock(ah->serialize_lock, Irql);
+        return val;
+    }
     return READ_REGISTER_ULONG((PULONG)((PUCHAR)ah->reg_ctx + reg_offset));
 }
 
@@ -59,6 +69,15 @@ ar9485_reg_write(void *ctx, u32 val, u32 reg_offset)
                     "(len 0x%x); further out-of-range accesses are silent\n",
                     reg_offset, ah->reg_len);
         }
+        return;
+    }
+    if (ah->serialize_lock != NULL)
+    {
+        KIRQL Irql;
+
+        KeAcquireSpinLock(ah->serialize_lock, &Irql);
+        WRITE_REGISTER_ULONG((PULONG)((PUCHAR)ah->reg_ctx + reg_offset), val);
+        KeReleaseSpinLock(ah->serialize_lock, Irql);
         return;
     }
     WRITE_REGISTER_ULONG((PULONG)((PUCHAR)ah->reg_ctx + reg_offset), val);
