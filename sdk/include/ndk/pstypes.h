@@ -104,7 +104,7 @@ extern POBJECT_TYPE NTSYSAPI PsJobType;
                                                      PROCESS_CREATE_FLAGS_OVERRIDE_ADDRESS_SPACE | \
                                                      PROCESS_CREATE_FLAGS_ALL_LARGE_PAGE_FLAGS)
 
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) || defined(__REACTOS__)
 
 //
 // Thread creation flags for NtCreateUserProcess / NtCreateThreadEx
@@ -311,7 +311,7 @@ typedef struct _PS_CREATE_INFO
     };
 } PS_CREATE_INFO, *PPS_CREATE_INFO;
 
-#endif /* NTDDI_VERSION >= NTDDI_LONGHORN */
+#endif /* NTDDI_VERSION >= NTDDI_LONGHORN || __REACTOS__ */
 
 //
 // Process priority classes
