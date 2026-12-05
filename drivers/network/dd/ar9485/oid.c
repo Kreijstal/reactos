@@ -414,13 +414,15 @@ AR9485Set(_In_ PAR9485_ADAPTER Adapter, _In_ PNDIS_OID_REQUEST Req)
                 case DOT11_AUTH_ALGO_RSNA_PSK:
                 case DOT11_AUTH_ALGO_WPA:
                 case DOT11_AUTH_ALGO_WPA_PSK:
+                case DOT11_AUTH_ALGO_WPA3_SAE:
                     /* WPA1 selects the vendor-specific element in the
                      * association request (AR9485BuildWpaIe); RSNA selects
-                     * the RSN element.  The key exchange itself is nwifi's. */
+                     * the RSN element.  The key exchange itself is nwifi's,
+                     * and so is SAE (nwifi_sae.h). */
                     Adapter->AuthAlgorithm = List->AlgorithmIds[0];
                     break;
                 default:
-                    /* Shared Key is deprecated; SAE is not implemented. */
+                    /* Shared Key is deprecated. */
                     DPRINT1("AR9485: auth algorithm %u not implemented\n",
                             List->AlgorithmIds[0]);
                     Req->DATA.SET_INFORMATION.BytesRead = 0;
@@ -542,6 +544,14 @@ AR9485Set(_In_ PAR9485_ADAPTER Adapter, _In_ PNDIS_OID_REQUEST Req)
             if (FIELD_OFFSET(DOT11_CIPHER_DEFAULT_KEY_VALUE, ucKey) +
                 Value->usKeyLength > Length)
                 return AR9485BadData(Req);
+            /* An integrity group key (802.11w) at index 4 or 5. */
+            if (Value->AlgorithmId == DOT11_CIPHER_ALGO_BIP)
+            {
+                Req->DATA.SET_INFORMATION.BytesRead = Length;
+                return AR9485SetIgtk(Adapter, Value->uKeyIndex,
+                                     Value->bDelete ? NULL : Value->ucKey,
+                                     Value->bDelete ? 0 : Value->usKeyLength);
+            }
             if (Value->uKeyIndex >= DOT11_MAX_NUM_DEFAULT_KEY)
                 return AR9485BadData(Req);
 
@@ -551,6 +561,26 @@ AR9485Set(_In_ PAR9485_ADAPTER Adapter, _In_ PNDIS_OID_REQUEST Req)
                                                      : Value->AlgorithmId,
                                       Value->ucKey, Value->usKeyLength,
                                       NULL);
+        }
+
+        case OID_DOT11_ROS_SAE_SEND_FRAME:
+        {
+            PNWIFI_SAE_FRAME Frame = Buffer;
+
+            if (Length < FIELD_OFFSET(NWIFI_SAE_FRAME, Body))
+                return AR9485BadLength(Req, FIELD_OFFSET(NWIFI_SAE_FRAME, Body));
+            if (Frame->BodyLength > Length - FIELD_OFFSET(NWIFI_SAE_FRAME, Body))
+                return AR9485BadData(Req);
+            Req->DATA.SET_INFORMATION.BytesRead = Length;
+            return AR9485SaeSendFrame(Adapter, Frame);
+        }
+
+        case OID_DOT11_ROS_SAE_RESULT:
+        {
+            if (Length < sizeof(NWIFI_SAE_RESULT))
+                return AR9485BadLength(Req, sizeof(NWIFI_SAE_RESULT));
+            Req->DATA.SET_INFORMATION.BytesRead = sizeof(NWIFI_SAE_RESULT);
+            return AR9485SaeSetResult(Adapter, (PNWIFI_SAE_RESULT)Buffer);
         }
 
         case OID_DOT11_CIPHER_DEFAULT_KEY_ID:
