@@ -658,6 +658,16 @@ co_IntSetScrollInfo(PWND Window, INT nBar, LPCSCROLLINFO lpsi, BOOL bRedraw)
                co_UserRedrawWindow(Window, &UpdateRect, 0, RDW_INVALIDATE | RDW_FRAME);
          }
       }
+
+      /* Like Windows, a redrawn visible scroll bar reports its value
+       * (wine msg.c WmSetScrollRangeHSeq_empty 4923/4925) */
+      if (bRedraw && (bVisible || nBar == SB_CTL))
+      {
+         IntNotifyWinEvent(EVENT_OBJECT_VALUECHANGE, Window,
+                           nBar == SB_HORZ ? OBJID_HSCROLL :
+                           nBar == SB_VERT ? OBJID_VSCROLL : OBJID_CLIENT,
+                           CHILDID_SELF, WEF_SETBYWNDPTI);
+      }
    }
 
    if (bChangeParams && (nBar == SB_HORZ || nBar == SB_VERT) && (lpsi->fMask & SIF_DISABLENOSCROLL))
@@ -787,7 +797,9 @@ co_IntCreateScrollBars(PWND Window)
    Window->pSBInfo->Vert.posMax = 100;
    Window->pSBInfo->Horz.posMax = 100;
 
-   co_WinPosGetNonClientSize(Window, &Window->rcWindow, &Window->rcClient);
+   /* Like Windows, creating the scroll bar data sends nothing: the frame
+    * is recalculated (SWP_FRAMECHANGED) when a scroll bar is shown
+    * (wine msg.c SetScrollRange(SB_HORZ/SB_VERT) 4870/4872) */
 
    for(s = SB_HORZ; s <= SB_VERT; s++)
    {
