@@ -608,7 +608,7 @@ smb3_init_preauth_hash(struct smb2_context *smb2)
 }
 
 /* MS-SMB2 3.2.5.2 */
-static int
+int
 smb3_update_preauth_hash(struct smb2_context *smb2, int niov,
                          struct smb2_iovec *iov)
 {
@@ -3010,6 +3010,19 @@ int smb2_notify_change_async(struct smb2_context *smb2, const char *path, uint16
 }
 
 /*************************** server handlers *************************************************************/
+
+/* A handler fails with either a negated errno or an NTSTATUS error or
+ * warning code (cast to int, so it is negative as well).  Send the
+ * NTSTATUS as is, and NOT_IMPLEMENTED for anything else.
+ */
+static int
+smb2_handler_status(int ret)
+{
+        if ((uint32_t)ret >= 0x80000000U && (uint32_t)ret < 0xFFFF0000U) {
+                return ret;
+        }
+        return SMB2_STATUS_NOT_IMPLEMENTED;
+}
 static void
 smb2_logoff_request_cb(struct smb2_server *server, struct smb2_context *smb2, void *command_data, void *cb_data)
 {
@@ -3026,7 +3039,7 @@ smb2_logoff_request_cb(struct smb2_server *server, struct smb2_context *smb2, vo
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_LOGOFF, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_LOGOFF, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3053,7 +3066,7 @@ smb2_tree_connect_request_cb(struct smb2_server *server, struct smb2_context *sm
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_TREE_CONNECT, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_TREE_CONNECT, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3078,7 +3091,7 @@ smb2_tree_disconnect_request_cb(struct smb2_server *server, struct smb2_context 
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_TREE_DISCONNECT, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_TREE_DISCONNECT, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3107,7 +3120,7 @@ smb2_create_request_cb(struct smb2_server *server, struct smb2_context *smb2, vo
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_CREATE, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_CREATE, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu) {
                 if (req->name) {
@@ -3137,7 +3150,7 @@ smb2_close_request_cb(struct smb2_server *server, struct smb2_context *smb2, voi
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_CLOSE, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_CLOSE, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3162,7 +3175,7 @@ smb2_flush_request_cb(struct smb2_server *server, struct smb2_context *smb2, voi
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_FLUSH, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_FLUSH, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3189,7 +3202,7 @@ smb2_read_request_cb(struct smb2_server *server, struct smb2_context *smb2, void
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_READ, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_READ, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3216,7 +3229,7 @@ smb2_write_request_cb(struct smb2_server *server, struct smb2_context *smb2, voi
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_WRITE, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_WRITE, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3260,7 +3273,7 @@ smb2_oplock_break_request_cb(struct smb2_server *server, struct smb2_context *sm
         if(ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_LOCK, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_LOCK, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3285,7 +3298,7 @@ smb2_lock_request_cb(struct smb2_server *server, struct smb2_context *smb2, void
         else if(ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_LOCK, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_LOCK, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3331,7 +3344,7 @@ smb2_ioctl_request_cb(struct smb2_server *server, struct smb2_context *smb2, voi
                 else if (ret < 0) {
                         memset(&err, 0, sizeof(err));
                         pdu = smb2_cmd_error_reply_async(smb2,
-                                        &err, SMB2_IOCTL, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                        &err, SMB2_IOCTL, smb2_handler_status(ret), NULL, cb_data);
                 }
         }
         if (pdu != NULL) {
@@ -3353,7 +3366,7 @@ smb2_cancel_request_cb(struct smb2_server *server, struct smb2_context *smb2, vo
         if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_CANCEL, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_CANCEL, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3377,7 +3390,7 @@ smb2_echo_request_cb(struct smb2_server *server, struct smb2_context *smb2, void
         else if (ret < 0) {
                 memset(&err, 0, sizeof(err));
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_ECHO, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_ECHO, smb2_handler_status(ret), NULL, cb_data);
         }
         if (pdu != NULL) {
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
@@ -3402,7 +3415,7 @@ smb2_query_directory_request_cb(struct smb2_server *server, struct smb2_context 
         }
         if (ret < 0) {
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_QUERY_DIRECTORY, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_QUERY_DIRECTORY, smb2_handler_status(ret), NULL, cb_data);
         }
         else if (!ret) {
                 if (rep.output_buffer_length == 0) {
@@ -3443,7 +3456,7 @@ smb2_change_notify_request_cb(struct smb2_server *server, struct smb2_context *s
         }
         if (ret < 0) {
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_CHANGE_NOTIFY, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_CHANGE_NOTIFY, smb2_handler_status(ret), NULL, cb_data);
         }
         else if (!ret) {
                 pdu = smb2_cmd_change_notify_reply_async(smb2, &rep, NULL, cb_data);
@@ -3471,7 +3484,7 @@ smb2_query_info_request_cb(struct smb2_server *server, struct smb2_context *smb2
         }
         if (ret < 0) {
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_QUERY_INFO, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_QUERY_INFO, smb2_handler_status(ret), NULL, cb_data);
         }
         else if (!ret) {
                 if (rep.output_buffer_length == 0) {
@@ -3507,7 +3520,7 @@ smb2_set_info_request_cb(struct smb2_server *server, struct smb2_context *smb2, 
         }
         if (ret < 0) {
                 pdu = smb2_cmd_error_reply_async(smb2,
-                                &err, SMB2_SET_INFO, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
+                                &err, SMB2_SET_INFO, smb2_handler_status(ret), NULL, cb_data);
         }
         else if (!ret) {
                 pdu = smb2_cmd_set_info_reply_async(smb2, req, NULL, cb_data);
@@ -3838,7 +3851,7 @@ smb2_session_setup_request_cb(struct smb2_context *smb2, int status, void *comma
 
         smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
         smb2_queue_pdu(smb2, pdu);
-        smb3_update_preauth_hash(smb2, pdu->out.niov, &pdu->out.iov[0]);
+        /* the reply was added to the preauth hash by smb2_queue_pdu() */
 }
 
 static void
@@ -3976,7 +3989,8 @@ smb2_negotiate_request_cb(struct smb2_context *smb2, int status, void *command_d
                         }
                 }
 
-                if (req->security_mode & SMB2_NEGOTIATE_SIGNING_REQUIRED) {
+                if ((req->security_mode & SMB2_NEGOTIATE_SIGNING_REQUIRED) ||
+                    server->signing_required) {
                         will_sign = 1;
                 }
 
@@ -4043,7 +4057,7 @@ smb2_negotiate_request_cb(struct smb2_context *smb2, int status, void *command_d
 
         smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
         smb2_queue_pdu(smb2, pdu);
-        smb3_update_preauth_hash(smb2, pdu->out.niov, &pdu->out.iov[0]);
+        /* the reply was added to the preauth hash by smb2_queue_pdu() */
 
         if (req) {
                 /* alloc a pdu for session request */
@@ -4239,7 +4253,10 @@ int smb2_serve_port(struct smb2_server *server, const int max_connections, smb2_
                                         }
                                 }
                                 else if (err) {
-                                        break;
+                                        /* a client that reset before we
+                                         * accepted it must not stop the
+                                         * server */
+                                        err = 0;
                                 }
                         }
 
@@ -4270,7 +4287,7 @@ int smb2_serve_port(struct smb2_server *server, const int max_connections, smb2_
                 }
 #endif
         }
-        while (err == 0);
+        while (err == 0 && !server->stop);
 
         close(server->fd);
         server->fd = -1;
