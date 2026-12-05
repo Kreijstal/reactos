@@ -834,6 +834,22 @@ struct _DXGKRNL_CONTEXT
     HANDLE                      hMiniportContext;
 
     /*
+     * The command buffer, allocation list and patch location list handed
+     * to the user-mode driver (D3DKMTCreateContext / D3DKMTRender out
+     * fields).  One region in the address space of OwnerProcess, freed with
+     * the context.  The sizes are the miniport's DXGK_CONTEXTINFO: bytes for
+     * the command buffer, entries for the two lists.
+     */
+    PEPROCESS                   OwnerProcess;
+    PVOID                       UserBuffers;
+    PVOID                       pCommandBuffer;
+    UINT                        CommandBufferSize;
+    D3DDDI_ALLOCATIONLIST      *pAllocationList;
+    UINT                        AllocationListSize;
+    D3DDDI_PATCHLOCATIONLIST   *pPatchLocationList;
+    UINT                        PatchLocationListSize;
+
+    /*
      * Linkage in Device->ContextListHead.
      * Protected by Device->DeviceMutex.
      */

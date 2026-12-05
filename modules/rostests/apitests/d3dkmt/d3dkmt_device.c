@@ -233,6 +233,99 @@ static void Test_GetDeviceState(void)
     CloseAdapter(hAdapter);
 }
 
+static BOOL IsWritable(PVOID Buffer, SIZE_T Size)
+{
+    volatile UCHAR *Bytes = Buffer;
+    BOOL Ok = TRUE;
+
+    _SEH2_TRY
+    {
+        Bytes[0] = 0x5A;
+        Bytes[Size - 1] = 0xA5;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Ok = FALSE;
+    }
+    _SEH2_END;
+    return Ok;
+}
+
+/*
+ * A context comes with the user-mode driver's first command buffer,
+ * allocation list and patch location list in the caller's address space,
+ * and every D3DKMTRender hands back the ones for the next submission.
+ * User-mode drivers write into them without a NULL check (AMD's
+ * atig6txx.dll copies its command stream into pCommandBuffer).
+ */
+static void Test_ContextBuffers(const D3DKMT_CREATECONTEXT *Ctx)
+{
+    D3DKMT_RENDER Render;
+    NTSTATUS Status;
+
+    LOAD_D3DKMT(D3DKMTRender);
+
+    if (Ctx->CommandBufferSize != 0)
+    {
+        ok(Ctx->pCommandBuffer != NULL,
+           "CreateContext gave a %u-byte command buffer at NULL\n",
+           Ctx->CommandBufferSize);
+        if (Ctx->pCommandBuffer)
+            ok(IsWritable(Ctx->pCommandBuffer, Ctx->CommandBufferSize),
+               "command buffer %p (%u bytes) is not writable\n",
+               Ctx->pCommandBuffer, Ctx->CommandBufferSize);
+    }
+    if (Ctx->AllocationListSize != 0)
+    {
+        ok(Ctx->pAllocationList != NULL,
+           "CreateContext gave a %u-entry allocation list at NULL\n",
+           Ctx->AllocationListSize);
+        if (Ctx->pAllocationList)
+            ok(IsWritable(Ctx->pAllocationList,
+                          Ctx->AllocationListSize * sizeof(D3DDDI_ALLOCATIONLIST)),
+               "allocation list %p (%u entries) is not writable\n",
+               Ctx->pAllocationList, Ctx->AllocationListSize);
+    }
+    if (Ctx->PatchLocationListSize != 0)
+    {
+        ok(Ctx->pPatchLocationList != NULL,
+           "CreateContext gave a %u-entry patch location list at NULL\n",
+           Ctx->PatchLocationListSize);
+        if (Ctx->pPatchLocationList)
+            ok(IsWritable(Ctx->pPatchLocationList,
+                          Ctx->PatchLocationListSize * sizeof(D3DDDI_PATCHLOCATIONLIST)),
+               "patch location list %p (%u entries) is not writable\n",
+               Ctx->pPatchLocationList, Ctx->PatchLocationListSize);
+    }
+
+    /* An empty submission still returns the buffers for the next one. */
+    memset(&Render, 0, sizeof(Render));
+    Render.hContext = Ctx->hContext;
+    Status = pfnD3DKMTRender(&Render);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("empty D3DKMTRender returned 0x%lx\n", Status);
+        return;
+    }
+    if (Ctx->CommandBufferSize != 0)
+    {
+        ok(Render.pNewCommandBuffer != NULL && Render.NewCommandBufferSize != 0,
+           "Render returned command buffer %p (%u bytes)\n",
+           Render.pNewCommandBuffer, Render.NewCommandBufferSize);
+        if (Render.pNewCommandBuffer && Render.NewCommandBufferSize)
+            ok(IsWritable(Render.pNewCommandBuffer, Render.NewCommandBufferSize),
+               "new command buffer %p is not writable\n", Render.pNewCommandBuffer);
+    }
+    if (Ctx->AllocationListSize != 0)
+        ok(Render.pNewAllocationList != NULL && Render.NewAllocationListSize != 0,
+           "Render returned allocation list %p (%u entries)\n",
+           Render.pNewAllocationList, Render.NewAllocationListSize);
+    if (Ctx->PatchLocationListSize != 0)
+        ok(Render.pNewPatchLocationList != NULL && Render.NewPatchLocationListSize != 0,
+           "Render returned patch location list %p (%u entries)\n",
+           Render.pNewPatchLocationList, Render.NewPatchLocationListSize);
+}
+
 static void Test_CreateDestroyContext(void)
 {
     D3DKMT_CREATECONTEXT CreateCtx;
@@ -293,6 +386,8 @@ static void Test_CreateDestroyContext(void)
     else
     {
         ok(CreateCtx.hContext != 0, "CreateContext returned zero handle\n");
+
+        Test_ContextBuffers(&CreateCtx);
 
         /* Destroy context */
         memset(&DestroyCtx, 0, sizeof(DestroyCtx));
