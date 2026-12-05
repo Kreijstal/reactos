@@ -38,6 +38,7 @@
 #include "dot11frame.h"
 #include "linkmon.h"
 #include "tkiprx.h"
+#include <reactos/nwifi_sae.h>
 #include "chipcmd.h"
 
 /* Register offsets and bit math now live under ath9k/reg.h (slice 1) and
@@ -316,6 +317,32 @@ typedef struct _AR9485_ADAPTER
     USHORT                  DeauthReason;
 
     /*
+     * WPA3-Personal.  SAE runs in nwifi over the external-authentication
+     * channel of nwifi_sae.h; the MLME waits for its verdict here.
+     */
+    volatile LONG           SaeResultSeen;
+    NWIFI_SAE_RESULT        SaeResult;
+
+    /*
+     * Management frame protection (802.11w), negotiated with every SAE
+     * association.  Robust management frames are checked in software: the
+     * MAC does not decrypt management frames (AR_PCU_MISC_MODE2 leaves
+     * MGMT_CRYPTO off), so CCMP-protected unicast ones are decrypted with a
+     * copy of the pairwise TK, and group addressed deauthentication and
+     * disassociation must carry a valid BIP MMIE under the IGTK.  The
+     * highest packet numbers seen guard against replays.
+     */
+    BOOLEAN                 Pmf;
+    BOOLEAN                 MgmtTkValid;
+    UCHAR                   MgmtTk[16];
+    ULONG64                 MgmtRxPn;
+    BOOLEAN                 IgtkValid;
+    USHORT                  IgtkKeyId;
+    UCHAR                   Igtk[16];
+    ULONG64                 IgtkRxIpn;
+    ULONG                   MgmtUnprotectedDropped;
+
+    /*
      * Liveness of the link we hold (linkmon.h): the last beacon and the last
      * acknowledged transmit, the null-data probe in flight, and cumulative
      * counters a post-mortem reads (IOCTL_AR9485LAB_LINK_STATUS, or KD).  An
@@ -411,6 +438,13 @@ NDIS_STATUS AR9485TransmitFrame(_In_ PAR9485_ADAPTER Adapter,
                                 _In_opt_ PNET_BUFFER_LIST Nbl);
 /* Queue the connection monitor's null-data probe to the AP we hold. */
 NDIS_STATUS AR9485TransmitNullData(_In_ PAR9485_ADAPTER Adapter);
+
+/* WPA3 / 802.11w (mlme.c) */
+NDIS_STATUS AR9485SaeSendFrame(_In_ PAR9485_ADAPTER Adapter, _In_ PNWIFI_SAE_FRAME Frame);
+NDIS_STATUS AR9485SaeSetResult(_In_ PAR9485_ADAPTER Adapter, _In_ PNWIFI_SAE_RESULT Result);
+NDIS_STATUS AR9485SetIgtk(_In_ PAR9485_ADAPTER Adapter, _In_ ULONG KeyIndex,
+                          _In_reads_bytes_opt_(KeyLength) PUCHAR Key, _In_ ULONG KeyLength);
+
 
 /* mlme.c - join, authenticate, associate, and the chip worker itself. */
 NDIS_STATUS AR9485StartChipWorker(_In_ PAR9485_ADAPTER Adapter);
