@@ -23,7 +23,9 @@
 #define CheckClient(ClientHandle, State)                        \
     NpCheckClientPipe(ClientHandle,                             \
                       BYTE_STREAM, QUEUE, BYTE_STREAM, DUPLEX,  \
-                      MAX_INSTANCES, 1,                         \
+                      MAX_INSTANCES,                          \
+                      ((State) == FILE_PIPE_CLOSING_STATE &&  \
+                       GetNTVersion() == _WIN32_WINNT_WINBLUE) ? 0 : 1, \
                       IN_QUOTA, 0,                              \
                       OUT_QUOTA, OUT_QUOTA,                     \
                       State)
