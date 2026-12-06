@@ -249,6 +249,18 @@ HalGetInterruptVector(IN INTERFACE_TYPE InterfaceType,
 
     switch (InterfaceType)
     {
+        case PNPBus:
+            /* The ACPI bus driver reports the interrupts of its devices like
+             * the one of Windows does: a level below 16 is an ISA IRQ, from an
+             * IRQ() or an Interrupt() descriptor alike, and every other one a
+             * global system interrupt */
+            if (BusInterruptLevel >= 16)
+            {
+                Gsi = BusInterruptLevel;
+                break;
+            }
+            /* Fall through */
+
         case Isa:
         case Eisa:
             /* An ISA IRQ reaches the interrupt controller through the MADT
