@@ -823,6 +823,12 @@ START_TEST(NtQueryInformationProcess)
 {
     NTSTATUS Status;
 
+    if (!is_reactos() && GetNTVersion() <= _WIN32_WINNT_WINBLUE)
+    {
+        skip("Skipping on Windows NT 6.3 and earlier\n");
+        return;
+    }
+
     /* Make sure that some time has passed since process creation, even if the resolution of our NtQuerySystemTime is low. */
     Sleep(1);
 
