@@ -164,6 +164,18 @@ HalpTranslateIsaInterrupt(
     _In_ ULONG SourceIrq,
     _Out_ PULONG Gsi
     );
+
+NTHALAPI
+BOOLEAN
+NTAPI
+HalpGetIsaInterruptOverride(
+    _In_ ULONG SourceIrq,
+    _Out_ PULONG Gsi,
+    _Out_ PBOOLEAN PolarityValid,
+    _Out_ PBOOLEAN ActiveLow,
+    _Out_ PBOOLEAN TriggerValid,
+    _Out_ PBOOLEAN LevelTriggered
+    );
 #endif
 
 NTHALAPI
