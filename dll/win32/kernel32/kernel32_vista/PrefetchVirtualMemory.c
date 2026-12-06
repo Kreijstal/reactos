@@ -6,16 +6,15 @@
 
 #include "k32_vista.h"
 
-/*
- * MSDN documents PrefetchVirtualMemory as advisory: a hint to the memory
- * manager that the listed ranges will be touched soon. It is allowed to be
- * a no-op, so we sanity-check the inputs and return TRUE.
- */
+#include <ndk/mmfuncs.h>
+
 typedef struct _WIN32_MEMORY_RANGE_ENTRY
 {
     PVOID VirtualAddress;
     SIZE_T NumberOfBytes;
 } WIN32_MEMORY_RANGE_ENTRY, *PWIN32_MEMORY_RANGE_ENTRY;
+
+C_ASSERT(sizeof(WIN32_MEMORY_RANGE_ENTRY) == sizeof(MEMORY_RANGE_ENTRY));
 
 /*
  * @implemented
@@ -28,20 +27,19 @@ PrefetchVirtualMemory(
     _In_ PWIN32_MEMORY_RANGE_ENTRY VirtualAddresses,
     _In_ ULONG Flags)
 {
-    UNREFERENCED_PARAMETER(Flags);
+    NTSTATUS Status;
 
-    if (hProcess == NULL)
+    /* Ask the memory manager to bring the ranges in */
+    Status = NtSetInformationVirtualMemory(hProcess,
+                                           VmPrefetchInformation,
+                                           NumberOfEntries,
+                                           (PMEMORY_RANGE_ENTRY)VirtualAddresses,
+                                           &Flags,
+                                           sizeof(Flags));
+    if (!NT_SUCCESS(Status))
     {
-        SetLastError(ERROR_INVALID_HANDLE);
+        BaseSetLastNTError(Status);
         return FALSE;
     }
-
-    if (NumberOfEntries != 0 && VirtualAddresses == NULL)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return FALSE;
-    }
-
-    /* Advisory hint - accept and do nothing. */
     return TRUE;
 }
