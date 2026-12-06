@@ -1147,17 +1147,10 @@ HalpBuildAcpiResourceList(IN PIO_RESOURCE_REQUIREMENTS_LIST ResourceList)
         ResourceList->List[0].Descriptors[0].Type = CmResourceTypeInterrupt;
         ResourceList->List[0].Descriptors[0].ShareDisposition = CmResourceShareShared;
 
+        /* Like the ones of the ACPI devices, a PNPBus interrupt below 16 is an
+         * ISA IRQ, which HalGetInterruptVector translates through the MADT
+         * interrupt source overrides */
         Interrupt = HalpFixedAcpiDescTable.sci_int_vector;
-#ifdef _M_AMD64
-        if ((Interrupt < RTL_NUMBER_OF(HalpPicVectorRedirect)) &&
-            !HalpTranslateIsaInterrupt(Interrupt, &Interrupt))
-        {
-            DPRINT1("HAL: unsupported SCI source IRQ %u\n",
-                    HalpFixedAcpiDescTable.sci_int_vector);
-            return STATUS_CONFLICTING_ADDRESSES;
-        }
-#endif
-
         ResourceList->List[0].Descriptors[0].u.Interrupt.MinimumVector = Interrupt;
         ResourceList->List[0].Descriptors[0].u.Interrupt.MaximumVector = Interrupt;
 
