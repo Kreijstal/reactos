@@ -198,6 +198,31 @@ typedef enum _MEMORY_INFORMATION_CLASS
     MemoryBadInformationAllProcesses
 } MEMORY_INFORMATION_CLASS;
 
+//
+// Information Classes for NtSetInformationVirtualMemory
+//
+typedef enum _VIRTUAL_MEMORY_INFORMATION_CLASS
+{
+    VmPrefetchInformation,
+    VmPagePriorityInformation,
+    VmCfgCallTargetInformation,
+    VmPageDirtyStateInformation,
+    VmImageHotPatchInformation,
+    VmPhysicalContiguityInformation,
+    VmVirtualMachinePrepopulateInformation,
+    VmRemoveFromWorkingSetInformation,
+    MaxVmInfoClass
+} VIRTUAL_MEMORY_INFORMATION_CLASS;
+
+//
+// A range of NtSetInformationVirtualMemory
+//
+typedef struct _MEMORY_RANGE_ENTRY
+{
+    PVOID VirtualAddress;
+    SIZE_T NumberOfBytes;
+} MEMORY_RANGE_ENTRY, *PMEMORY_RANGE_ENTRY;
+
 typedef struct _MEMORY_REGION_INFORMATION
 {
     PVOID AllocationBase;
