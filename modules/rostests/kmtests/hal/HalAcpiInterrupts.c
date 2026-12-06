@@ -13,6 +13,14 @@
  * (IrqArbGsivFromIrq of acpi.sys). Ours reported them as Internal ones, which
  * the HAL takes for global system interrupts, so the overrides were skipped:
  * IRQ(){0} got GSI 0 instead of 2 (#1661).
+ *
+ * The ACPI driver also derived the attributes of a PCI link interrupt as if
+ * it were the PCI INTx pin, level-triggered and active low, where the link
+ * describes the line at the 8259 and the MADT override the line at the I/O
+ * APIC. It thus programmed the input of a PCI device behind a link against
+ * the override, or failed to start the device as the SCI had programmed the
+ * input first (#1664). Every ISA IRQ has to keep a vector: the HAL refuses
+ * one whose override conflicts with what was programmed for its input.
  */
 
 #include <kmt_test.h>
@@ -210,4 +218,15 @@ START_TEST(HalAcpiInterrupts)
     }
 
     TestAcpiDevices();
+
+    if (skip(KmtIsVirtualMachine, "Please run this test in a supported virtual machine\n"))
+        return;
+
+    /* Every ISA IRQ of a virtual machine has a route. The HAL denies the
+     * vector to an IRQ when its override conflicts with what a driver
+     * programmed for the input, like a PCI device behind a link (#1664). */
+    for (Level = 0; Level < ISA_IRQ_COUNT; Level++)
+    {
+        ok(GetVector(Isa, Level) != 0, "ISA IRQ %lu has no vector\n", Level);
+    }
 }
