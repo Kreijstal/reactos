@@ -360,13 +360,6 @@ AcpiPciRoutingResolveLinkIrq(
             Resource->Data.Irq.InterruptCount > 0)
         {
             *SystemIrq = Resource->Data.Irq.Interrupts[0];
-#ifdef _M_AMD64
-            if (!HalpTranslateIsaInterrupt(*SystemIrq, SystemIrq))
-            {
-                Status = STATUS_CONFLICTING_ADDRESSES;
-                break;
-            }
-#endif
             *IsLevelTriggered = (Resource->Data.Irq.Triggering == ACPI_LEVEL_SENSITIVE);
             *IsActiveLow = (Resource->Data.Irq.Polarity == ACPI_ACTIVE_LOW);
             Status = STATUS_SUCCESS;
@@ -386,6 +379,35 @@ AcpiPciRoutingResolveLinkIrq(
     }
 
     AcpiOsFree(Buffer.Pointer);
+
+#ifdef _M_AMD64
+    /* Like the interrupts of the ACPI devices, a link interrupt below 16 is
+     * an ISA IRQ, from an IRQ() or an Interrupt() descriptor alike, as the
+     * ACPI driver of Windows takes it. The MADT interrupt source override of
+     * the IRQ names its global system interrupt, and its polarity and trigger
+     * mode there, where they differ from the link's. The link describes how
+     * the 8259 sees the line, the override how the I/O APIC does. */
+    if (NT_SUCCESS(Status) && (*SystemIrq < 16))
+    {
+        BOOLEAN PolarityValid, ActiveLow, TriggerValid, LevelTriggered;
+
+        if (!HalpGetIsaInterruptOverride(*SystemIrq,
+                                         SystemIrq,
+                                         &PolarityValid,
+                                         &ActiveLow,
+                                         &TriggerValid,
+                                         &LevelTriggered))
+        {
+            return STATUS_CONFLICTING_ADDRESSES;
+        }
+
+        if (PolarityValid)
+            *IsActiveLow = ActiveLow;
+        if (TriggerValid)
+            *IsLevelTriggered = LevelTriggered;
+    }
+#endif
+
     return Status;
 }
 
@@ -468,19 +490,10 @@ AcpiInterfaceRoutePciInterrupt(
                     return STATUS_NOT_FOUND;
                 }
 
-                Status = AcpiPciRoutingResolveLinkIrq(LinkHandle,
-                                                       SystemIrq,
-                                                       IsLevelTriggered,
-                                                       IsActiveLow);
-                if (NT_SUCCESS(Status))
-                {
-                    /* Link _CRS templates often use IRQNoFlags(), but this
-                     * resource is consumed by PCI INTx and therefore remains
-                     * shared, level-triggered, and active-low. */
-                    *IsLevelTriggered = TRUE;
-                    *IsActiveLow = TRUE;
-                }
-                return Status;
+                return AcpiPciRoutingResolveLinkIrq(LinkHandle,
+                                                    SystemIrq,
+                                                    IsLevelTriggered,
+                                                    IsActiveLow);
             }
         }
 
