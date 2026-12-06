@@ -1297,20 +1297,16 @@ HalEnableSystemInterrupt(
         return FALSE;
     }
 
+    /* The mode of the interrupt object comes from the resource descriptor of
+     * the device. Like the HAL of Windows (HalpInterruptApplyOverrides), let
+     * the trigger mode recorded for the input win over it: an ISA device may
+     * describe its IRQ as edge-triggered where the MADT interrupt source
+     * override makes the input level-triggered, or the reverse (#1670) */
     Flags = HalpAcquireIoApicPolicyLock();
     Policy = HalpIoApicInputPolicy[Index];
     RequestedLevel = (InterruptMode == LevelSensitive);
 
-    if ((Policy & HALP_IOAPIC_POLICY_TRIGGER_VALID) &&
-        (!!(Policy & HALP_IOAPIC_POLICY_LEVEL_TRIGGERED) != RequestedLevel))
-    {
-        HalpReleaseIoApicPolicyLock(Flags);
-        DPRINT1("IOAPIC: GSI %u trigger policy conflicts with mode %u\n",
-                Index, InterruptMode);
-        return FALSE;
-    }
-
-    /* The polarity the ACPI driver arbitrated has to agree as well */
+    /* The polarity the ACPI driver arbitrated has to agree with it */
     if ((Polarity != InterruptPolarityUnknown) &&
         (Policy & HALP_IOAPIC_POLICY_POLARITY_VALID) &&
         (!!(Policy & HALP_IOAPIC_POLICY_ACTIVE_LOW) != (Polarity == InterruptActiveLow)))
