@@ -785,7 +785,7 @@ NTSTATUS WINAPI wow64_NtResetWriteWatch( UINT *args )
 }
 
 
-#ifdef __REACTOS__
+#if defined(__REACTOS__) && (NTDDI_VERSION >= 0x0A000000) /* a Win10 service in sysfuncs.h */
 /**********************************************************************
  *           wow64_NtSetInformationVirtualMemory
  */
