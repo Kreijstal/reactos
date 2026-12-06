@@ -129,6 +129,12 @@ Test_ThreadSetAlignmentProbe(void)
 
 START_TEST(NtSetInformationThread)
 {
+    if (!is_reactos() && GetNTVersion() <= _WIN32_WINNT_WINBLUE)
+    {
+        skip("Skipping on Windows NT 6.3 and earlier\n");
+        return;
+    }
+
     Test_ThreadPriorityClass();
     Test_ThreadSetAlignmentProbe();
 }

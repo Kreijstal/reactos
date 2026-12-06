@@ -34,6 +34,13 @@ void Test_Product_(ULONG Line, ULONG OSMajorVersion, ULONG OSMinorVersion, ULONG
 START_TEST(RtlGetProductInfo)
 {
     HINSTANCE hinst = GetModuleHandleW(L"ntdll.dll");
+
+    if (!is_reactos() && GetNTVersion() <= _WIN32_WINNT_WINBLUE)
+    {
+        skip("Skipping on Windows NT 6.3 and earlier\n");
+        return;
+    }
+
     pRtlGetProductInfo = (FN_RtlGetProductInfo*)GetProcAddress(hinst, "RtlGetProductInfo");
     if (pRtlGetProductInfo == NULL)
     {
