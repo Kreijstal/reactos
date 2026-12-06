@@ -261,6 +261,12 @@ START_TEST(DeviceIoControl)
     DWORD DriveMap, Current;
     BOOL DiskDone, CdRomDone;
 
+    if (!is_reactos() && GetNTVersion() <= _WIN32_WINNT_WINBLUE)
+    {
+        skip("Skipping on Windows NT 6.3 and earlier\n");
+        return;
+    }
+
     Test_DeviceIoControl_Parameters();
 
     DiskDone = FALSE;

@@ -813,6 +813,12 @@ static void Test_Access(void)
 
 START_TEST(NtQueryInformationThread)
 {
+    if (!is_reactos() && GetNTVersion() <= _WIN32_WINNT_WINBLUE)
+    {
+        skip("Skipping on Windows NT 6.3 and earlier\n");
+        return;
+    }
+
     Test_ThreadBasicInformationClass();
     Test_ThreadAmILastThread();
     Test_ThreadHideFromDebuggerClass();
