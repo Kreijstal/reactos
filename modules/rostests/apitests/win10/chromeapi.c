@@ -1406,6 +1406,76 @@ static void test_prefetch_virtual_memory(void)
     CloseHandle(File);
 }
 
+/* A fault in a mapped data file reads ahead, but never past the valid data:
+ * what lies beyond reads as zero, and data written through the cache later
+ * shows in the view */
+static void test_mapped_file_read_ahead(void)
+{
+    WCHAR Path[MAX_PATH];
+    HANDLE File, Mapping;
+    PBYTE View, Buffer;
+    DWORD Done, i;
+    BOOL Same;
+
+    GetTempPathW(ARRAYSIZE(Path), Path);
+    wcscat(Path, L"chromeapi_readahead.bin");
+    File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                       CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+    Buffer = HeapAlloc(GetProcessHeap(), 0, 65536);
+    memset(Buffer, 0x11, 8192);
+    ok(WriteFile(File, Buffer, 8192, &Done, NULL) && Done == 8192, "WriteFile failed: %lu\n", GetLastError());
+
+    /* The section makes the file 256K long; only its first 8K hold data */
+    Mapping = CreateFileMappingW(File, NULL, PAGE_READWRITE, 0, 262144, NULL);
+    ok(Mapping != NULL, "CreateFileMapping failed: %lu\n", GetLastError());
+    View = MapViewOfFile(Mapping, FILE_MAP_READ, 0, 0, 0);
+    ok(View != NULL, "MapViewOfFile failed: %lu\n", GetLastError());
+    if (!View)
+        goto Cleanup;
+
+    ok(View[0] == 0x11 && View[8191] == 0x11, "Wrong data %x %x\n", View[0], View[8191]);
+    for (i = 8192, Same = TRUE; i < 65536; i++)
+        Same &= (View[i] == 0);
+    ok(Same, "The view isn't zero past the data\n");
+
+    /* Data written through the cache past the old end shows in the view */
+    memset(Buffer, 0x22, 4096);
+    SetFilePointer(File, 12288, NULL, FILE_BEGIN);
+    ok(WriteFile(File, Buffer, 4096, &Done, NULL) && Done == 4096, "WriteFile failed: %lu\n", GetLastError());
+    for (i = 12288, Same = TRUE; i < 16384; i++)
+        Same &= (View[i] == 0x22);
+    ok(Same, "The view doesn't show the written data\n");
+    for (i = 8192, Same = TRUE; i < 12288; i++)
+        Same &= (View[i] == 0);
+    ok(Same, "The view isn't zero before the written data\n");
+    for (i = 16384, Same = TRUE; i < 262144; i++)
+        Same &= (View[i] == 0);
+    ok(Same, "The view isn't zero after the written data\n");
+
+    /* Data written far past the faulted pages, too */
+    memset(Buffer, 0x33, 65536);
+    SetFilePointer(File, 131072, NULL, FILE_BEGIN);
+    ok(WriteFile(File, Buffer, 65536, &Done, NULL) && Done == 65536, "WriteFile failed: %lu\n", GetLastError());
+    for (i = 131072, Same = TRUE; i < 196608; i++)
+        Same &= (View[i] == 0x33);
+    ok(Same, "The view doesn't show the data written far ahead\n");
+
+    /* And the file reads as the view does */
+    SetFilePointer(File, 8192, NULL, FILE_BEGIN);
+    ok(ReadFile(File, Buffer, 8192, &Done, NULL) && Done == 8192, "ReadFile failed: %lu\n", GetLastError());
+    ok(Buffer[0] == 0 && Buffer[4095] == 0 && Buffer[4096] == 0x22 && Buffer[8191] == 0x22,
+       "Wrong file data %x %x %x %x\n", Buffer[0], Buffer[4095], Buffer[4096], Buffer[8191]);
+
+    UnmapViewOfFile(View);
+Cleanup:
+    CloseHandle(Mapping);
+    CloseHandle(File);
+    HeapFree(GetProcessHeap(), 0, Buffer);
+}
+
 /* The sandbox puts its targets in their job with PROC_THREAD_ATTRIBUTE_JOB_LIST:
  * the process is in the job before any of its code runs */
 static void test_job_list_attribute(void)
@@ -1740,6 +1810,7 @@ static void test_find_large_fetch(void)
 
 START_TEST(chromeapi)
 {
+    test_mapped_file_read_ahead();
     test_prefetch_virtual_memory();
     test_disk_read_latency();
     test_mitigation_policy_attribute();
