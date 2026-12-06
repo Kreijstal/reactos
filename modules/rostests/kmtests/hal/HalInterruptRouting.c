@@ -14,8 +14,11 @@
  *
  * The interrupt source is PIT channel 0, which the APIC HAL leaves unused (it
  * takes its clock from the RTC): mode 0 raises IRQ 0 once when the count runs
- * out. A PC routes IRQ 0 to global system interrupt 2. This only holds for
- * the virtual machines the tests run in, so the test is skipped elsewhere.
+ * out. A PC routes ISA IRQ 0 to global system interrupt 2 through an interrupt
+ * source override of the MADT. The test asks for the vector of ISA IRQ 0,
+ * which the HAL has to translate through that override like Windows does,
+ * where it used to take the IRQ for a GSI (#1660). This only holds for the
+ * virtual machines the tests run in, so the test is skipped elsewhere.
  */
 
 #include <kmt_test.h>
@@ -30,6 +33,7 @@
 /* Channel 0, low then high byte, mode 3 (square wave), as firmware leaves it */
 #define PIT_CH0_MODE3       0x36
 #define PIT_ONE_MS          1193
+#define PIT_ISA_IRQ         0
 #define PIT_GSI             2
 
 /* How long to wait for the interrupt, in milliseconds */
@@ -138,8 +142,8 @@ START_TEST(HalInterruptRouting)
     KSPIN_LOCK SpinLock;
     KAFFINITY Affinity;
     LONG Processors, Count;
-    KIRQL Irql;
-    ULONG Vector;
+    KIRQL Irql, GsiIrql;
+    ULONG Vector, GsiVector;
     ULONG i;
 
     pKeInitializeInterrupt = (PFN_KE_INITIALIZE_INTERRUPT)KmtGetSystemRoutineAddress(L"KeInitializeInterrupt");
@@ -155,10 +159,23 @@ START_TEST(HalInterruptRouting)
     if (skip(KeNumberProcessors >= 2, "Needs two processors, have %u\n", KeNumberProcessors))
         return;
 
-    Vector = HalGetInterruptVector(Internal, 0, PIT_GSI, PIT_GSI, &Irql, &Affinity);
-    if (skip(Vector != 0, "No vector for GSI %u (PIC HAL?)\n", PIT_GSI))
+    /* An Internal bus level is a global system interrupt */
+    GsiVector = HalGetInterruptVector(Internal, 0, PIT_GSI, PIT_GSI, &GsiIrql, &Affinity);
+    if (skip(GsiVector != 0, "No vector for GSI %u (PIC HAL?)\n", PIT_GSI))
+        return;
+
+    /* An ISA bus level is an IRQ, which reaches the same input */
+    Vector = HalGetInterruptVector(Isa, 0, PIT_ISA_IRQ, PIT_ISA_IRQ, &Irql, &Affinity);
+    ok(Vector == GsiVector, "ISA IRQ %u has vector 0x%lx, GSI %u has 0x%lx\n",
+       PIT_ISA_IRQ, Vector, PIT_GSI, GsiVector);
+    ok_eq_uint(Irql, GsiIrql);
+    if (skip(Vector != 0, "No vector for ISA IRQ %u\n", PIT_ISA_IRQ))
         return;
     ok((Affinity & 3) == 3, "Affinity 0x%Ix lacks processor 0 or 1\n", Affinity);
+
+    /* The same through the EISA bus */
+    ok_eq_ulong(HalGetInterruptVector(Eisa, 0, PIT_ISA_IRQ, PIT_ISA_IRQ, &GsiIrql, &Affinity),
+                GsiVector);
 
     PitStop();
 

@@ -35,8 +35,8 @@ HalpRegisterKdSupportFunctions(VOID)
     KdUnmapVirtualAddress = HalpUnmapVirtualAddress;
 #endif
 
-    /* Register the ACPI power button check */
-    KdCheckPowerButton = HalpAcpiPollPowerButton;
+    /* Register ACPI stub */
+    KdCheckPowerButton = HalpCheckPowerButton;
 }
 #endif // !_MINIHAL_
 
@@ -242,22 +242,35 @@ HalGetInterruptVector(IN INTERFACE_TYPE InterfaceType,
                       OUT PKIRQL Irql,
                       OUT PKAFFINITY Affinity)
 {
-    /* Once the ACPI driver takes over device vectors, the answer is its own */
-    if (HalGetInterruptVectorOverride != NULL)
+    ULONG Gsi;
+
+    UNREFERENCED_PARAMETER(BusNumber);
+    UNREFERENCED_PARAMETER(BusInterruptVector);
+
+    switch (InterfaceType)
     {
-        return HalGetInterruptVectorOverride(InterfaceType,
-                                             BusNumber,
-                                             BusInterruptLevel,
-                                             BusInterruptVector,
-                                             Irql,
-                                             Affinity);
+        case Isa:
+        case Eisa:
+            /* An ISA IRQ reaches the interrupt controller through the MADT
+             * interrupt source overrides, which also set its polarity and
+             * trigger mode (on a PC, IRQ 0 of the PIT is wired to GSI 2) */
+            if (!HalpTranslateIsaInterrupt(BusInterruptLevel, &Gsi))
+            {
+                DPRINT1("No route for ISA IRQ %lu\n", BusInterruptLevel);
+                *Irql = 0;
+                *Affinity = 0;
+                return 0;
+            }
+            break;
+
+        default:
+            /* Every other bus already names a global system interrupt */
+            Gsi = BusInterruptLevel;
+            break;
     }
 
     /* Call the system bus translator */
-    return HalpGetRootInterruptVector(BusInterruptLevel,
-                                      BusInterruptVector,
-                                      Irql,
-                                      Affinity);
+    return HalpGetRootInterruptVector(Gsi, Gsi, Irql, Affinity);
 }
 #endif // !_MINIHAL_
 
