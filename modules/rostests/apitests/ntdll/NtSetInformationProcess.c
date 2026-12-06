@@ -300,6 +300,12 @@ Test_ProcSetAlignmentProbe(void)
 
 START_TEST(NtSetInformationProcess)
 {
+    if (!is_reactos() && GetNTVersion() <= _WIN32_WINNT_WINBLUE)
+    {
+        skip("Skipping on Windows NT 6.3 and earlier\n");
+        return;
+    }
+
     Test_ProcForegroundBackgroundClass();
     Test_ProcBasePriorityClass();
     Test_ProcRaisePriorityClass();
