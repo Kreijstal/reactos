@@ -1313,6 +1313,99 @@ static void test_disk_read_latency(void)
     CloseHandle(Disk);
 }
 
+/* Chromium prefetches the mapped files it is about to read with
+ * PrefetchVirtualMemory (NtSetInformationVirtualMemory) */
+static void test_prefetch_virtual_memory(void)
+{
+    LONG (NTAPI *pNtSetInformationVirtualMemory)(HANDLE, ULONG, ULONG_PTR, PVOID, PVOID, ULONG);
+    BOOL (WINAPI *pPrefetchVirtualMemory)(HANDLE, ULONG_PTR, PVOID, ULONG);
+    struct { PVOID VirtualAddress; SIZE_T NumberOfBytes; } Ranges[2], Range;
+    WCHAR Path[MAX_PATH];
+    HANDLE File, Mapping, Process;
+    PBYTE View;
+    ULONG Flags = 0, i, Sum = 0;
+
+    pPrefetchVirtualMemory = (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");
+    pNtSetInformationVirtualMemory = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationVirtualMemory");
+    ok(pPrefetchVirtualMemory != NULL, "No PrefetchVirtualMemory\n");
+    ok(pNtSetInformationVirtualMemory != NULL, "No NtSetInformationVirtualMemory\n");
+    if (!pPrefetchVirtualMemory || !pNtSetInformationVirtualMemory)
+        return;
+
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    Mapping = CreateFileMappingW(File, NULL, PAGE_READONLY, 0, 0, NULL);
+    View = MapViewOfFile(Mapping, FILE_MAP_READ, 0, 0, 0);
+    ok(View != NULL, "MapViewOfFile failed: %lu\n", GetLastError());
+    if (!View)
+        return;
+    Ranges[0].VirtualAddress = View;
+    Ranges[0].NumberOfBytes = 8192;
+    Ranges[1].VirtualAddress = GetModuleHandleW(NULL);
+    Ranges[1].NumberOfBytes = 4096;
+
+    /* File views and images are brought in; the pages read as before */
+    ok(pPrefetchVirtualMemory(GetCurrentProcess(), 2, Ranges, 0), "Prefetch failed: %lu\n", GetLastError());
+    ok(View[0] == 'M' && View[1] == 'Z', "Wrong data in the view\n");
+    for (i = 0; i < 8192; i++)
+        Sum += View[i];
+    ok(Sum != 0, "The view reads as zero\n");
+    ok(pPrefetchVirtualMemory(GetCurrentProcess(), 1, Ranges, 1), "Prefetch with flag 1 failed: %lu\n", GetLastError());
+
+    /* Ranges with nothing to bring in are accepted */
+    Range.VirtualAddress = (PVOID)0x10000;
+    Range.NumberOfBytes = 4096;
+    ok(pPrefetchVirtualMemory(GetCurrentProcess(), 1, &Range, 0), "Prefetch of free memory failed: %lu\n", GetLastError());
+    Range.VirtualAddress = VirtualAlloc(NULL, 65536, MEM_COMMIT, PAGE_READWRITE);
+    Range.NumberOfBytes = 65536;
+    ok(pPrefetchVirtualMemory(GetCurrentProcess(), 1, &Range, 0), "Prefetch of private memory failed: %lu\n", GetLastError());
+    VirtualFree(Range.VirtualAddress, 0, MEM_RELEASE);
+
+    /* Invalid ranges, flags and handles */
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 0, Ranges, 0), "Prefetch of no range succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 1, NULL, 0), "Prefetch of NULL ranges succeeded\n");
+    ok_long(GetLastError(), ERROR_NOACCESS);
+    Range.VirtualAddress = View;
+    Range.NumberOfBytes = 0;
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 1, &Range, 0), "Prefetch of 0 bytes succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    Range.VirtualAddress = (PVOID)(ULONG_PTR)0xFFFF800000000000ULL;
+    Range.NumberOfBytes = 4096;
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 1, &Range, 0), "Prefetch of kernel memory succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(GetCurrentProcess(), 1, Ranges, 2), "Prefetch with flag 2 succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(NULL, 1, Ranges, 0), "Prefetch with no process succeeded\n");
+    ok_long(GetLastError(), ERROR_INVALID_HANDLE);
+    Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, FALSE, GetCurrentProcessId());
+    SetLastError(0xdeadbeef);
+    ok(!pPrefetchVirtualMemory(Process, 1, Ranges, 0), "Prefetch without PROCESS_VM_OPERATION succeeded\n");
+    ok_long(GetLastError(), ERROR_ACCESS_DENIED);
+    CloseHandle(Process);
+    Process = OpenProcess(PROCESS_VM_OPERATION, FALSE, GetCurrentProcessId());
+    ok(pPrefetchVirtualMemory(Process, 1, Ranges, 0), "Prefetch with PROCESS_VM_OPERATION failed: %lu\n", GetLastError());
+    CloseHandle(Process);
+
+    /* The native call takes one ULONG of flags for the prefetch class only */
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 1, Ranges, &Flags, sizeof(Flags)), 0);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 99, 1, Ranges, &Flags, sizeof(Flags)), 0xC00000F0);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 0, Ranges, &Flags, sizeof(Flags)), 0xC00000F1);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 1, Ranges, NULL, sizeof(Flags)), 0xC00000F3);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 1, Ranges, &Flags, 8), 0xC00000F4);
+    ok_hex(pNtSetInformationVirtualMemory(GetCurrentProcess(), 0, 1, Ranges, &Flags, 0), 0xC00000F4);
+
+    UnmapViewOfFile(View);
+    CloseHandle(Mapping);
+    CloseHandle(File);
+}
+
 /* The sandbox puts its targets in their job with PROC_THREAD_ATTRIBUTE_JOB_LIST:
  * the process is in the job before any of its code runs */
 static void test_job_list_attribute(void)
@@ -1647,6 +1740,7 @@ static void test_find_large_fetch(void)
 
 START_TEST(chromeapi)
 {
+    test_prefetch_virtual_memory();
     test_disk_read_latency();
     test_mitigation_policy_attribute();
     test_handle_list_attribute();

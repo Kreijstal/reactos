@@ -331,5 +331,6 @@
 /* NTDDI_WIN10, as a literal for the assembler preprocessor */
 #if (NTDDI_VERSION >= 0x0A000000)
     SVC_(CompareObjects, 2)
+    SVC_(SetInformationVirtualMemory, 6)
 #endif
 #endif
