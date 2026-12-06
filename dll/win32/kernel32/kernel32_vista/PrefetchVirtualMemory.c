@@ -27,6 +27,7 @@ PrefetchVirtualMemory(
     _In_ PWIN32_MEMORY_RANGE_ENTRY VirtualAddresses,
     _In_ ULONG Flags)
 {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
     NTSTATUS Status;
 
     /* Ask the memory manager to bring the ranges in */
@@ -41,5 +42,13 @@ PrefetchVirtualMemory(
         BaseSetLastNTError(Status);
         return FALSE;
     }
+#else
+    /* Builds before Win10 have no NtSetInformationVirtualMemory service;
+     * prefetching is only a hint, so there is nothing to do */
+    UNREFERENCED_PARAMETER(hProcess);
+    UNREFERENCED_PARAMETER(NumberOfEntries);
+    UNREFERENCED_PARAMETER(VirtualAddresses);
+    UNREFERENCED_PARAMETER(Flags);
+#endif
     return TRUE;
 }
