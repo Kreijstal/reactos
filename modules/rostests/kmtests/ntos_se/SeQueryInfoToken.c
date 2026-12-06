@@ -46,6 +46,7 @@ void TestsSeQueryInformationToken(PACCESS_TOKEN Token)
     PTOKEN_TYPE TType;
     PTOKEN_USER TUser;
     BOOLEAN Flag;
+    BOOLEAN HasGroupsAndPrivileges = GetNTVersion() == _WIN32_WINNT_WINBLUE;
     ULONG i;
 
     //----------------------------------------------------------------//
@@ -127,10 +128,8 @@ void TestsSeQueryInformationToken(PACCESS_TOKEN Token)
 
     //----------------------------------------------------------------//
 
-    // Call SQIT with the 4 classes (TokenOrigin, TokenGroupsAndPrivileges,
-    // TokenRestrictedSids and TokenSandBoxInert) are not supported by
-    // SeQueryInformationToken (only NtQueryInformationToken supports them).
-    //
+    // SeQueryInformationToken supports fewer classes than NtQueryInformationToken.
+    // Windows 8.1 supports TokenGroupsAndPrivileges in both.
 
     Buffer = NULL;
     Status = SeQueryInformationToken(Token, TokenOrigin, &Buffer);
@@ -139,8 +138,10 @@ void TestsSeQueryInformationToken(PACCESS_TOKEN Token)
 
     Buffer = NULL;
     Status = SeQueryInformationToken(Token, TokenGroupsAndPrivileges, &Buffer);
-    ok(Status == STATUS_INVALID_INFO_CLASS, "SQIT with TokenGroupsAndPrivileges failed with Status 0x%08X; expected STATUS_INVALID_INFO_CLASS\n", Status);
-    ok(Buffer == NULL, "Wrong. SQIT call failed. But Buffer != NULL\n");
+    ok_eq_hex(Status, HasGroupsAndPrivileges ? STATUS_SUCCESS : STATUS_INVALID_INFO_CLASS);
+    ok_eq_bool(Buffer != NULL, HasGroupsAndPrivileges);
+    if (NT_SUCCESS(Status) && Buffer)
+        ExFreePool(Buffer);
 
     Buffer = NULL;
     Status = SeQueryInformationToken(Token, TokenRestrictedSids, &Buffer);
