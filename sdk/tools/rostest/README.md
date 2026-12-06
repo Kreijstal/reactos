@@ -79,3 +79,34 @@ Override the emulator binaries via `ROSTEST_QEMU` / `ROSTEST_QEMU_IO` /
 - For the control-disk fast-select path: `mkfs.fat` (dosfstools), `mcopy`
   (mtools), `sfdisk` (util-linux). Optional — absent ⇒ `--fresh` selection.
 - For the kmtest NTFS data disk: `mkntfs` (ntfs-3g), `sfdisk`. Optional.
+
+## Native Windows 8.1 compatibility gate
+
+The files under `native_nt63/` provide a separate baseline for running the
+ReactOS test binaries on Windows 8.1 x64 (NT 6.3.9600) in an elevated MSYS2
+shell. Stage the test binaries and their companion files in a working directory
+on Windows, along with these scripts and plans. The kernel tests require the
+test driver signed for that test system.
+
+From the working directory, run the plan and check the recorded results.
+Use a fresh result directory for each run.
+
+```sh
+mkdir -p nt63-results
+wmic.exe os get Version,BuildNumber > nt63-results/os-version.txt
+ROSTEST_RESULTS_DIR=nt63-results bash run_box_gate.sh . nt63-compat.plan 180
+python3 summarize.py nt63-results > nt63-results.csv
+python3 nt63_gate.py check-known nt63-results.csv nt63-compat.plan \
+    --logs nt63-results --os-version nt63-results/os-version.txt \
+    --known nt63-known-failures.json
+```
+
+The compatibility plan includes groups that passed with assertions and groups
+with recorded assertion failures. The checker validates the Windows build
+before applying failure allowances. It fails on new assertion sites, higher
+failure counts, and missing or skip-only results. For groups with failures
+without a logged location, it also compares the unlocated failure count.
+
+Use `nt63-wins.plan` with `nt63_gate.py check` for the passing-only baseline.
+The baseline was collected over SSH in Windows session 0. Desktop, device,
+and account-specific results can differ on other Windows 8.1 machines.
