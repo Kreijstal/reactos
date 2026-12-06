@@ -1,0 +1,4945 @@
+{
+  "groups": {
+    "acpi_apitest.exe Bus_PDO_EvalMethod": {
+      "failures": 4,
+      "sites": {
+        "Bus_PDO_EvalMethod.c:921": 4
+      },
+      "unlocated": 0
+    },
+    "advapi32_apitest.exe QueryServiceConfig2": {
+      "failures": 2,
+      "sites": {
+        "QueryServiceConfig2.c:178": 1,
+        "QueryServiceConfig2.c:371": 1
+      },
+      "unlocated": 0
+    },
+    "advapi32_apitest.exe SaferIdentifyLevel": {
+      "failures": 5,
+      "sites": {
+        "SaferIdentifyLevel.c:39": 1,
+        "SaferIdentifyLevel.c:59": 1,
+        "SaferIdentifyLevel.c:89": 1,
+        "SaferIdentifyLevel.c:90": 1,
+        "SaferIdentifyLevel.c:91": 1
+      },
+      "unlocated": 0
+    },
+    "advapi32_apitest.exe ServiceArgs": {
+      "failures": 16,
+      "sites": {
+        "ServiceArgs.c:281": 16
+      },
+      "unlocated": 0
+    },
+    "advapi32_apitest.exe eventlog_supp": {
+      "failures": 7,
+      "sites": {
+        "eventlog.c:73": 7
+      },
+      "unlocated": 0
+    },
+    "advapi32_winetest.exe cred": {
+      "failures": 10,
+      "sites": {
+        "cred.c:121": 1,
+        "cred.c:146": 1,
+        "cred.c:149": 1,
+        "cred.c:164": 1,
+        "cred.c:173": 1,
+        "cred.c:179": 1,
+        "cred.c:218": 1,
+        "cred.c:53": 1,
+        "cred.c:792": 1,
+        "cred.c:95": 1
+      },
+      "unlocated": 0
+    },
+    "advapi32_winetest.exe crypt": {
+      "failures": 17,
+      "sites": {
+        "crypt.c:1089": 1,
+        "crypt.c:1092": 1,
+        "crypt.c:150": 1,
+        "crypt.c:153": 1,
+        "crypt.c:161": 1,
+        "crypt.c:168": 1,
+        "crypt.c:223": 1,
+        "crypt.c:240": 1,
+        "crypt.c:274": 1,
+        "crypt.c:540": 1,
+        "crypt.c:542": 1,
+        "crypt.c:544": 1,
+        "crypt.c:567": 1,
+        "crypt.c:571": 1,
+        "crypt.c:579": 1,
+        "crypt.c:75": 1,
+        "crypt.c:83": 1
+      },
+      "unlocated": 0
+    },
+    "afd_apitest.exe buffercount": {
+      "failures": 27,
+      "sites": {
+        "buffercount.c:258": 1,
+        "buffercount.c:264": 1,
+        "buffercount.c:271": 1,
+        "buffercount.c:308": 1,
+        "buffercount.c:315": 1,
+        "buffercount.c:410": 4,
+        "buffercount.c:415": 4,
+        "buffercount.c:459": 1,
+        "buffercount.c:460": 1,
+        "buffercount.c:480": 1,
+        "buffercount.c:481": 1,
+        "buffercount.c:610": 1,
+        "buffercount.c:683": 1,
+        "buffercount.c:684": 1,
+        "buffercount.c:702": 1,
+        "buffercount.c:705": 1,
+        "buffercount.c:748": 1,
+        "buffercount.c:755": 1,
+        "buffercount.c:757": 1,
+        "buffercount.c:761": 1,
+        "buffercount.c:762": 1
+      },
+      "unlocated": 0
+    },
+    "afd_apitest.exe requestlength": {
+      "failures": 46,
+      "sites": {
+        "requestlength.c:108": 8,
+        "requestlength.c:240": 1,
+        "requestlength.c:269": 15,
+        "requestlength.c:322": 16,
+        "requestlength.c:388": 1,
+        "requestlength.c:404": 1,
+        "requestlength.c:405": 1,
+        "requestlength.c:407": 1,
+        "requestlength.c:430": 1,
+        "requestlength.c:467": 1
+      },
+      "unlocated": 0
+    },
+    "afd_apitest.exe select": {
+      "failures": 6,
+      "sites": {
+        "select.c:159": 3,
+        "select.c:97": 3
+      },
+      "unlocated": 0
+    },
+    "afd_apitest.exe send": {
+      "failures": 3,
+      "sites": {
+        "send.c:44": 1,
+        "send.c:47": 1,
+        "send.c:50": 1
+      },
+      "unlocated": 0
+    },
+    "afd_apitest.exe tdihandles": {
+      "failures": 6,
+      "sites": {
+        "tdihandles.c:157": 4,
+        "tdihandles.c:246": 1,
+        "tdihandles.c:247": 1
+      },
+      "unlocated": 0
+    },
+    "afd_apitest.exe userbuffer": {
+      "failures": 10,
+      "sites": {
+        "userbuffer.c:192": 1,
+        "userbuffer.c:198": 1,
+        "userbuffer.c:227": 1,
+        "userbuffer.c:230": 1,
+        "userbuffer.c:263": 1,
+        "userbuffer.c:295": 1,
+        "userbuffer.c:296": 1,
+        "userbuffer.c:317": 1,
+        "userbuffer.c:360": 1,
+        "userbuffer.c:518": 1
+      },
+      "unlocated": 0
+    },
+    "afd_apitest.exe windowsize": {
+      "failures": 17,
+      "sites": {
+        "windowsize.c:106": 1,
+        "windowsize.c:188": 1,
+        "windowsize.c:191": 1,
+        "windowsize.c:24": 1,
+        "windowsize.c:27": 1,
+        "windowsize.c:31": 1,
+        "windowsize.c:34": 1,
+        "windowsize.c:38": 1,
+        "windowsize.c:41": 1,
+        "windowsize.c:52": 1,
+        "windowsize.c:55": 1,
+        "windowsize.c:74": 1,
+        "windowsize.c:77": 1,
+        "windowsize.c:81": 1,
+        "windowsize.c:84": 1,
+        "windowsize.c:95": 1,
+        "windowsize.c:98": 1
+      },
+      "unlocated": 0
+    },
+    "apphelp_apitest.exe db": {
+      "failures": 1,
+      "sites": {
+        "db.cpp:1925": 1
+      },
+      "unlocated": 0
+    },
+    "browseui_apitest.exe IAutoComplete": {
+      "failures": 171,
+      "sites": {
+        "IAutoComplete.cpp:336": 6,
+        "IAutoComplete.cpp:488": 6,
+        "IAutoComplete.cpp:489": 6,
+        "IAutoComplete.cpp:490": 6,
+        "IAutoComplete.cpp:491": 6,
+        "IAutoComplete.cpp:613": 3,
+        "IAutoComplete.cpp:678": 44,
+        "IAutoComplete.cpp:685": 36,
+        "IAutoComplete.cpp:688": 14,
+        "IAutoComplete.cpp:691": 13,
+        "IAutoComplete.cpp:692": 13,
+        "IAutoComplete.cpp:693": 5,
+        "IAutoComplete.cpp:694": 3,
+        "IAutoComplete.cpp:695": 5,
+        "IAutoComplete.cpp:699": 5
+      },
+      "unlocated": 0
+    },
+    "browseui_apitest.exe SHEnumClassesOfCategories": {
+      "failures": 1,
+      "sites": {
+        "SHEnumClassesOfCategories.cpp:42": 1
+      },
+      "unlocated": 0
+    },
+    "cmd_apitest.exe attrib_link": {
+      "failures": 1,
+      "sites": {
+        "attrib_link.c:254": 1
+      },
+      "unlocated": 0
+    },
+    "cmd_apitest.exe ren": {
+      "failures": 3,
+      "sites": {
+        "cmd.c:468": 2,
+        "cmd.c:481": 1
+      },
+      "unlocated": 0
+    },
+    "cmd_winetest.exe batch": {
+      "failures": 56,
+      "sites": {
+        "batch.c:321": 56
+      },
+      "unlocated": 0
+    },
+    "com_apitest.exe interfaces": {
+      "failures": 1,
+      "sites": {
+        "com_apitest.c:865": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_apitest.exe buttonv6": {
+      "failures": 77,
+      "sites": {
+        "button.c:103": 1,
+        "button.c:221": 1,
+        "button.c:361": 1,
+        "button.c:378": 4,
+        "button.c:384": 4,
+        "button.c:392": 4,
+        "button.c:730": 4,
+        "button.c:734": 4,
+        "button.c:738": 5,
+        "button.c:746": 5,
+        "button.c:762": 10,
+        "button.c:765": 1,
+        "button.c:770": 4,
+        "button.c:773": 1,
+        "button.c:780": 7,
+        "button.c:788": 5,
+        "button.c:792": 4,
+        "button.c:796": 7,
+        "button.c:812": 4,
+        "button.c:89": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_apitest.exe toolbarv6": {
+      "failures": 1,
+      "sites": {
+        "toolbar.c:118": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe animate": {
+      "failures": 2,
+      "sites": {
+        "animate.c:106": 2
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe edit": {
+      "failures": 2,
+      "sites": {
+        "edit.c:3360": 1,
+        "edit.c:3365": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe header": {
+      "failures": 5,
+      "sites": {
+        "header.c:1385": 1,
+        "header.c:1404": 1,
+        "header.c:1431": 1,
+        "header.c:1462": 1,
+        "header.c:1533": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe listbox": {
+      "failures": 4,
+      "sites": {
+        "listbox.c:2015": 1,
+        "listbox.c:2025": 1,
+        "listbox.c:2512": 1,
+        "listbox.c:2514": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe listview": {
+      "failures": 32,
+      "sites": {
+        "listview.c:1671": 2,
+        "listview.c:1856": 1,
+        "listview.c:2005": 1,
+        "listview.c:2016": 1,
+        "listview.c:2023": 1,
+        "listview.c:2037": 1,
+        "listview.c:4338": 1,
+        "listview.c:4371": 1,
+        "listview.c:4380": 1,
+        "listview.c:4393": 1,
+        "listview.c:4402": 1,
+        "listview.c:4411": 2,
+        "listview.c:4419": 2,
+        "listview.c:4429": 1,
+        "listview.c:4480": 2,
+        "listview.c:4763": 1,
+        "listview.c:4764": 1,
+        "listview.c:5641": 3,
+        "listview.c:6488": 4,
+        "listview.c:6504": 4
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe monthcal": {
+      "failures": 4,
+      "sites": {
+        "monthcal.c:1177": 1,
+        "monthcal.c:1301": 1,
+        "monthcal.c:1358": 1,
+        "monthcal.c:826": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe progress": {
+      "failures": 4,
+      "sites": {
+        "progress.c:156": 1,
+        "progress.c:199": 1,
+        "progress.c:209": 1,
+        "progress.c:212": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe propsheet": {
+      "failures": 1,
+      "sites": {
+        "propsheet.c:830": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe static": {
+      "failures": 11,
+      "sites": {
+        "static.c:104": 2,
+        "static.c:115": 4,
+        "static.c:117": 3,
+        "static.c:119": 2
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe status": {
+      "failures": 2,
+      "sites": {
+        "status.c:471": 1,
+        "status.c:476": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe syslink": {
+      "failures": 2,
+      "sites": {
+        "syslink.c:202": 1,
+        "syslink.c:203": 1
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe toolbar": {
+      "failures": 15,
+      "sites": {
+        "toolbar.c:1478": 1,
+        "toolbar.c:659": 2,
+        "toolbar.c:663": 2,
+        "toolbar.c:673": 1,
+        "toolbar.c:676": 1,
+        "toolbar.c:684": 2,
+        "toolbar.c:688": 2,
+        "toolbar.c:691": 2,
+        "toolbar.c:694": 2
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe tooltips": {
+      "failures": 64,
+      "sites": {
+        "tooltips.c:1230": 2,
+        "tooltips.c:253": 12,
+        "tooltips.c:260": 12,
+        "tooltips.c:261": 12,
+        "tooltips.c:262": 12,
+        "tooltips.c:263": 12,
+        "tooltips.c:915": 2
+      },
+      "unlocated": 0
+    },
+    "comctl32_winetest.exe trackbar": {
+      "failures": 25,
+      "sites": {
+        "trackbar.c:1031": 2,
+        "trackbar.c:1032": 2,
+        "trackbar.c:1354": 1,
+        "trackbar.c:539": 2,
+        "trackbar.c:540": 2,
+        "trackbar.c:698": 2,
+        "trackbar.c:699": 2,
+        "trackbar.c:805": 2,
+        "trackbar.c:806": 2,
+        "trackbar.c:925": 2,
+        "trackbar.c:926": 2,
+        "trackbar.c:962": 2,
+        "trackbar.c:963": 2
+      },
+      "unlocated": 0
+    },
+    "comdlg32_winetest.exe fontdlg": {
+      "failures": 2,
+      "sites": {
+        "fontdlg.c:113": 1,
+        "fontdlg.c:114": 1
+      },
+      "unlocated": 0
+    },
+    "dbghelp_apitest.exe pdb": {
+      "failures": 6,
+      "sites": {
+        "pdb.c:511": 4,
+        "pdb.c:559": 2
+      },
+      "unlocated": 0
+    },
+    "dinput_winetest.exe mouse": {
+      "failures": 3,
+      "sites": {
+        "mouse.c:218": 1,
+        "mouse.c:260": 1,
+        "mouse.c:59": 1
+      },
+      "unlocated": 0
+    },
+    "dsound_winetest.exe ds3d": {
+      "failures": 16,
+      "sites": {
+        "ds3d.c:1082": 1,
+        "ds3d.c:1153": 1,
+        "ds3d.c:719": 12,
+        "ds3d.c:975": 1,
+        "ds3d.c:999": 1
+      },
+      "unlocated": 0
+    },
+    "dsound_winetest.exe ds3d8": {
+      "failures": 16,
+      "sites": {
+        "ds3d8.c:550": 12,
+        "ds3d8.c:815": 1,
+        "ds3d8.c:839": 1,
+        "ds3d8.c:921": 1,
+        "ds3d8.c:992": 1
+      },
+      "unlocated": 0
+    },
+    "dsound_winetest.exe dsound": {
+      "failures": 8,
+      "sites": {
+        "dsound.c:1085": 1,
+        "dsound.c:1235": 1,
+        "dsound.c:268": 1,
+        "dsound.c:367": 1,
+        "dsound.c:535": 1,
+        "dsound.c:677": 1,
+        "dsound.c:892": 1,
+        "dsound.c:963": 1
+      },
+      "unlocated": 0
+    },
+    "dsound_winetest.exe dsound8": {
+      "failures": 4,
+      "sites": {
+        "dsound8.c:274": 1,
+        "dsound8.c:387": 1,
+        "dsound8.c:536": 1,
+        "dsound8.c:677": 1
+      },
+      "unlocated": 0
+    },
+    "dsound_winetest.exe propset": {
+      "failures": 1,
+      "sites": {
+        "propset.c:567": 1
+      },
+      "unlocated": 0
+    },
+    "dwrite_winetest.exe font": {
+      "failures": 252,
+      "sites": {
+        "font.c:3870": 252
+      },
+      "unlocated": 0
+    },
+    "gdi32_apitest.exe CreateIconIndirect": {
+      "failures": 9,
+      "sites": {
+        "CreateIconIndirect.c:60": 2,
+        "CreateIconIndirect.c:62": 2,
+        "CreateIconIndirect.c:67": 1,
+        "CreateIconIndirect.c:76": 2,
+        "CreateIconIndirect.c:88": 2
+      },
+      "unlocated": 0
+    },
+    "gdi32_apitest.exe GetClipBox": {
+      "failures": 38,
+      "sites": {
+        "GetClipBox.c:105": 1,
+        "GetClipBox.c:111": 1,
+        "GetClipBox.c:112": 4,
+        "GetClipBox.c:118": 1,
+        "GetClipBox.c:119": 4,
+        "GetClipBox.c:45": 1,
+        "GetClipBox.c:46": 4,
+        "GetClipBox.c:56": 1,
+        "GetClipBox.c:57": 4,
+        "GetClipBox.c:74": 1,
+        "GetClipBox.c:75": 4,
+        "GetClipBox.c:80": 1,
+        "GetClipBox.c:81": 4,
+        "GetClipBox.c:86": 1,
+        "GetClipBox.c:87": 4,
+        "GetClipBox.c:92": 1,
+        "GetClipBox.c:99": 1
+      },
+      "unlocated": 0
+    },
+    "gdi32_apitest.exe GetObject": {
+      "failures": 1,
+      "sites": {
+        "GetObject.c:741": 1
+      },
+      "unlocated": 0
+    },
+    "gdi32_apitest.exe NtGdiAddFontResource": {
+      "failures": 4,
+      "sites": {
+        "NtGdiAddFontResource.c:59": 1,
+        "NtGdiAddFontResource.c:71": 1,
+        "NtGdiAddFontResource.c:83": 1,
+        "NtGdiAddFontResource.c:92": 1
+      },
+      "unlocated": 0
+    },
+    "gdi32_apitest.exe SetSysColors": {
+      "failures": 39,
+      "sites": {
+        "SetSysColors.c:32": 1,
+        "SetSysColors.c:33": 1,
+        "SetSysColors.c:34": 1,
+        "SetSysColors.c:35": 1,
+        "SetSysColors.c:40": 1,
+        "SetSysColors.c:41": 1,
+        "SetSysColors.c:43": 31,
+        "SetSysColors.c:46": 1,
+        "SetSysColors.c:48": 1
+      },
+      "unlocated": 0
+    },
+    "gdi32_winetest.exe clipping": {
+      "failures": 5,
+      "sites": {
+        "clipping.c:339": 1,
+        "clipping.c:471": 1,
+        "clipping.c:484": 1,
+        "clipping.c:488": 1,
+        "clipping.c:502": 1
+      },
+      "unlocated": 0
+    },
+    "gdi32_winetest.exe dc": {
+      "failures": 29,
+      "sites": {
+        "dc.c:149": 1,
+        "dc.c:1628": 1,
+        "dc.c:1629": 1,
+        "dc.c:1636": 1,
+        "dc.c:1637": 1,
+        "dc.c:1642": 1,
+        "dc.c:1643": 1,
+        "dc.c:1662": 1,
+        "dc.c:1663": 1,
+        "dc.c:167": 1,
+        "dc.c:169": 1,
+        "dc.c:176": 1,
+        "dc.c:178": 1,
+        "dc.c:439": 2,
+        "dc.c:449": 7,
+        "dc.c:480": 7
+      },
+      "unlocated": 0
+    },
+    "gdi32_winetest.exe driver": {
+      "failures": 225,
+      "sites": {
+        "driver.c:183": 1,
+        "driver.c:289": 1,
+        "driver.c:294": 1,
+        "driver.c:295": 1,
+        "driver.c:305": 1,
+        "driver.c:309": 1,
+        "driver.c:471": 1,
+        "driver.c:476": 1,
+        "driver.c:497": 47,
+        "driver.c:517": 60,
+        "driver.c:528": 1,
+        "driver.c:537": 1,
+        "driver.c:539": 1,
+        "driver.c:547": 1,
+        "driver.c:550": 1,
+        "driver.c:558": 1,
+        "driver.c:561": 1,
+        "driver.c:579": 13,
+        "driver.c:593": 13,
+        "driver.c:612": 18,
+        "driver.c:626": 17,
+        "driver.c:637": 17,
+        "driver.c:648": 1,
+        "driver.c:652": 1,
+        "driver.c:662": 1,
+        "driver.c:666": 1,
+        "driver.c:670": 1,
+        "driver.c:725": 1,
+        "driver.c:732": 1,
+        "driver.c:739": 1,
+        "driver.c:748": 1,
+        "driver.c:752": 1,
+        "driver.c:763": 1,
+        "driver.c:767": 1,
+        "driver.c:773": 1,
+        "driver.c:779": 1,
+        "driver.c:790": 1,
+        "driver.c:795": 1,
+        "driver.c:802": 1,
+        "driver.c:811": 1,
+        "driver.c:847": 1,
+        "driver.c:855": 1,
+        "driver.c:860": 1,
+        "driver.c:866": 1,
+        "driver.c:870": 1,
+        "driver.c:874": 1,
+        "driver.c:93": 1
+      },
+      "unlocated": 0
+    },
+    "gdi32_winetest.exe font": {
+      "failures": 88,
+      "sites": {
+        "font.c:2872": 30,
+        "font.c:2894": 10,
+        "font.c:3442": 8,
+        "font.c:3913": 6,
+        "font.c:3922": 6,
+        "font.c:3925": 4,
+        "font.c:3931": 6,
+        "font.c:3994": 8,
+        "font.c:4007": 1,
+        "font.c:4012": 1,
+        "font.c:4016": 8
+      },
+      "unlocated": 0
+    },
+    "gdi32_winetest.exe metafile": {
+      "failures": 17,
+      "sites": {
+        "metafile.c:294": 1,
+        "metafile.c:428": 16
+      },
+      "unlocated": 0
+    },
+    "gdiplus_winetest.exe brush": {
+      "failures": 55,
+      "sites": {
+        "brush.c:1834": 53,
+        "brush.c:1922": 2
+      },
+      "unlocated": 0
+    },
+    "gdiplus_winetest.exe graphics": {
+      "failures": 3,
+      "sites": {
+        "graphics.c:2232": 1,
+        "graphics.c:2240": 1,
+        "graphics.c:2270": 1
+      },
+      "unlocated": 0
+    },
+    "gdiplus_winetest.exe metafile": {
+      "failures": 1,
+      "sites": {
+        "metafile.c:3211": 1
+      },
+      "unlocated": 0
+    },
+    "hid_winetest.exe device": {
+      "failures": 2,
+      "sites": {
+        "device.c:262": 1,
+        "device.c:347": 1
+      },
+      "unlocated": 0
+    },
+    "imm32_apitest.exe ImmEnumInputContext": {
+      "failures": 21,
+      "sites": {
+        "ImmEnumInputContext.c:110": 1,
+        "ImmEnumInputContext.c:112": 1,
+        "ImmEnumInputContext.c:113": 1,
+        "ImmEnumInputContext.c:116": 1,
+        "ImmEnumInputContext.c:119": 1,
+        "ImmEnumInputContext.c:121": 1,
+        "ImmEnumInputContext.c:122": 1,
+        "ImmEnumInputContext.c:124": 1,
+        "ImmEnumInputContext.c:127": 1,
+        "ImmEnumInputContext.c:128": 1,
+        "ImmEnumInputContext.c:130": 1,
+        "ImmEnumInputContext.c:131": 1,
+        "ImmEnumInputContext.c:80": 1,
+        "ImmEnumInputContext.c:81": 1,
+        "ImmEnumInputContext.c:83": 1,
+        "ImmEnumInputContext.c:84": 1,
+        "ImmEnumInputContext.c:88": 1,
+        "ImmEnumInputContext.c:89": 1,
+        "ImmEnumInputContext.c:91": 1,
+        "ImmEnumInputContext.c:94": 1,
+        "ImmEnumInputContext.c:95": 1
+      },
+      "unlocated": 0
+    },
+    "imm32_apitest.exe himc": {
+      "failures": 21,
+      "sites": {
+        "himc.c:101": 1,
+        "himc.c:103": 1,
+        "himc.c:124": 1,
+        "himc.c:126": 1,
+        "himc.c:129": 1,
+        "himc.c:132": 1,
+        "himc.c:134": 1,
+        "himc.c:150": 1,
+        "himc.c:183": 5,
+        "himc.c:19": 1,
+        "himc.c:23": 1,
+        "himc.c:43": 1,
+        "himc.c:45": 1,
+        "himc.c:63": 1,
+        "himc.c:76": 1,
+        "himc.c:86": 1,
+        "himc.c:88": 1
+      },
+      "unlocated": 0
+    },
+    "iphlpapi_apitest.exe IpForwardEntry": {
+      "failures": 6,
+      "sites": {
+        "IpForwardEntry.c:112": 1,
+        "IpForwardEntry.c:114": 1,
+        "IpForwardEntry.c:115": 1,
+        "IpForwardEntry.c:116": 1,
+        "IpForwardEntry.c:119": 1,
+        "IpForwardEntry.c:121": 1
+      },
+      "unlocated": 0
+    },
+    "iphlpapi_apitest.exe IpHelperV2": {
+      "failures": 4,
+      "sites": {
+        "IpHelperV2.c:58": 1,
+        "IpHelperV2.c:81": 1,
+        "IpHelperV2.c:94": 2
+      },
+      "unlocated": 0
+    },
+    "iphlpapi_winetest.exe iphlpapi": {
+      "failures": 39,
+      "sites": {
+        "iphlpapi.c:420": 1,
+        "iphlpapi.c:439": 10,
+        "iphlpapi.c:442": 7,
+        "iphlpapi.c:457": 6,
+        "iphlpapi.c:459": 6,
+        "iphlpapi.c:463": 1,
+        "iphlpapi.c:464": 1,
+        "iphlpapi.c:465": 7
+      },
+      "unlocated": 0
+    },
+    "kernel32_apitest.exe ActCtxWithXmlNamespaces": {
+      "failures": 1,
+      "sites": {
+        "FindActCtxSectionStringW.c:146": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_apitest.exe ConsoleCP": {
+      "failures": 3,
+      "sites": {
+        "ConsoleCP.c:264": 1,
+        "ConsoleCP.c:372": 1,
+        "ConsoleCP.c:398": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_apitest.exe FindActCtxSectionStringW": {
+      "failures": 2,
+      "sites": {
+        "FindActCtxSectionStringW.c:237": 1,
+        "FindActCtxSectionStringW.c:276": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_apitest.exe FindFiles": {
+      "failures": 6,
+      "sites": {
+        "FindFiles.c:222": 3,
+        "FindFiles.c:413": 3
+      },
+      "unlocated": 0
+    },
+    "kernel32_apitest.exe GetFinalPathNameByHandle": {
+      "failures": 3,
+      "sites": {
+        "GetFinalPathNameByHandle.c:292": 1,
+        "GetFinalPathNameByHandle.c:325": 1,
+        "GetFinalPathNameByHandle.c:343": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_apitest.exe LoadLibraryExW": {
+      "failures": 1,
+      "sites": {
+        "FindActCtxSectionStringW.c:59": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_apitest.exe LocaleNameToLCID": {
+      "failures": 2,
+      "sites": {
+        "LocaleNameToLCID.c:58": 1,
+        "LocaleNameToLCID.c:60": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_apitest.exe SetComputerNameExW": {
+      "failures": 4,
+      "sites": {
+        "SetComputerNameExW.c:75": 2,
+        "SetComputerNameExW.c:80": 2
+      },
+      "unlocated": 0
+    },
+    "kernel32_winetest.exe console": {
+      "failures": 32,
+      "sites": {
+        "console.c:2495": 31,
+        "console.c:3275": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_winetest.exe debugger": {
+      "failures": 2,
+      "sites": {
+        "debugger.c:730": 1,
+        "debugger.c:733": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_winetest.exe file": {
+      "failures": 29,
+      "sites": {
+        "file.c:1288": 1,
+        "file.c:1293": 1,
+        "file.c:1299": 1,
+        "file.c:1307": 1,
+        "file.c:1311": 1,
+        "file.c:1315": 1,
+        "file.c:1664": 1,
+        "file.c:3262": 19,
+        "file.c:4873": 1,
+        "file.c:6122": 1,
+        "file.c:6123": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_winetest.exe path": {
+      "failures": 7,
+      "sites": {
+        "path.c:233": 4,
+        "path.c:245": 2,
+        "path.c:804": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_winetest.exe process": {
+      "failures": 3,
+      "sites": {
+        "process.c:2763": 2,
+        "process.c:2764": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_winetest.exe sync": {
+      "failures": 1,
+      "sites": {
+        "sync.c:299": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_winetest.exe time": {
+      "failures": 2,
+      "sites": {
+        "time.c:1031": 1,
+        "time.c:804": 1
+      },
+      "unlocated": 0
+    },
+    "kernel32_winetest.exe volume": {
+      "failures": 2,
+      "sites": {
+        "volume.c:1618": 1,
+        "volume.c:1626": 1
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe NpfsReadWrite": {
+      "failures": 4,
+      "sites": {
+        "NpfsReadWrite.c:486": 4
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe NpfsVolumeInfo": {
+      "failures": 1,
+      "sites": {
+        "NpfsVolumeInfo.c:92": 1
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe ObReference": {
+      "failures": 722,
+      "sites": {
+        "ObReference.c:118": 32,
+        "ObReference.c:119": 32,
+        "ObReference.c:124": 32,
+        "ObReference.c:125": 32,
+        "ObReference.c:128": 32,
+        "ObReference.c:134": 8,
+        "ObReference.c:138": 8,
+        "ObReference.c:180": 1,
+        "ObReference.c:181": 1,
+        "ObReference.c:41": 32,
+        "ObReference.c:46": 32,
+        "ObReference.c:52": 32,
+        "ObReference.c:57": 32,
+        "ObReference.c:58": 32,
+        "ObReference.c:61": 32,
+        "ObReference.c:62": 32,
+        "ObReference.c:66": 32,
+        "ObReference.c:70": 32,
+        "ObReference.c:73": 32,
+        "ObReference.c:74": 32,
+        "ObReference.c:77": 32,
+        "ObReference.c:78": 32,
+        "ObReference.c:81": 32,
+        "ObReference.c:82": 32,
+        "ObReference.c:85": 32,
+        "ObReference.c:86": 32
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe ObSecurity": {
+      "failures": 9,
+      "sites": {
+        "ObSecurity.c:117": 1,
+        "ObSecurity.c:119": 1,
+        "ObSecurity.c:202": 7
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe ObType": {
+      "failures": 1,
+      "sites": {
+        "kmt_test.h:554": 1
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe ObTypes": {
+      "failures": 2,
+      "sites": {
+        "ObTypes.cpp:81": 1,
+        "ObTypes.cpp:82": 1
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe RtlAvlTreeKM": {
+      "failures": 9,
+      "sites": {
+        "RtlSplayTree.c:173": 7,
+        "RtlSplayTree.c:178": 1
+      },
+      "unlocated": 1
+    },
+    "kmtest.exe RtlCaptureContextUM": {
+      "failures": 7,
+      "sites": {
+        "RtlCaptureContext.c:128": 1,
+        "RtlCaptureContext.c:129": 1,
+        "RtlCaptureContext.c:130": 1,
+        "RtlCaptureContext.c:131": 1,
+        "RtlCaptureContext.c:132": 1,
+        "RtlCaptureContext.c:133": 1,
+        "RtlCaptureContext.c:134": 1
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe RtlRangeList": {
+      "failures": 1,
+      "sites": {
+        "RtlRangeList.c:509": 1
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe SystemDllLayout": {
+      "failures": 6,
+      "sites": {
+        "SystemDllLayout_user.c:86": 3,
+        "SystemDllLayout_user.c:98": 3
+      },
+      "unlocated": 0
+    },
+    "kmtest.exe ZwAllocateVirtualMemory": {
+      "failures": 2,
+      "sites": {
+        "ZwAllocateVirtualMemory.c:139": 2
+      },
+      "unlocated": 0
+    },
+    "mmdevapi_winetest.exe capture": {
+      "failures": 3,
+      "sites": {
+        "capture.c:524": 1,
+        "capture.c:527": 1,
+        "capture.c:531": 1
+      },
+      "unlocated": 0
+    },
+    "mmdevapi_winetest.exe render": {
+      "failures": 1,
+      "sites": {
+        "render.c:953": 1
+      },
+      "unlocated": 0
+    },
+    "mscms_winetest.exe profile": {
+      "failures": 1,
+      "sites": {
+        "profile.c:1255": 1
+      },
+      "unlocated": 0
+    },
+    "mscoree_winetest.exe mscoree": {
+      "failures": 4,
+      "sites": {
+        "mscoree.c:590": 2
+      },
+      "unlocated": 2
+    },
+    "mshtml_winetest.exe events": {
+      "failures": 57,
+      "sites": {
+        "events.c:720": 55,
+        "events.c:737": 2
+      },
+      "unlocated": 0
+    },
+    "mshtml_winetest.exe htmllocation": {
+      "failures": 1,
+      "sites": {
+        "htmllocation.c:212": 1
+      },
+      "unlocated": 0
+    },
+    "mshtml_winetest.exe script": {
+      "failures": 2,
+      "sites": {
+        "script.c:1760": 1,
+        "script.c:1762": 1
+      },
+      "unlocated": 0
+    },
+    "mshtml_winetest.exe xmlhttprequest": {
+      "failures": 25,
+      "sites": {
+        "xmlhttprequest.c:140": 24,
+        "xmlhttprequest.c:440": 1
+      },
+      "unlocated": 0
+    },
+    "msi_winetest.exe format": {
+      "failures": 2,
+      "sites": {
+        "format.c:2293": 1,
+        "format.c:2296": 1
+      },
+      "unlocated": 0
+    },
+    "msi_winetest.exe package": {
+      "failures": 30,
+      "sites": {
+        "package.c:5485": 1,
+        "package.c:5493": 1,
+        "package.c:9133": 1,
+        "package.c:9134": 2,
+        "package.c:9144": 3,
+        "package.c:9147": 1,
+        "package.c:9148": 2,
+        "package.c:9152": 1,
+        "package.c:9153": 2,
+        "package.c:9156": 1,
+        "package.c:9157": 2,
+        "package.c:9162": 3,
+        "package.c:9166": 1,
+        "package.c:9167": 2,
+        "package.c:9171": 1,
+        "package.c:9172": 3,
+        "package.c:9502": 1,
+        "package.c:9522": 1,
+        "package.c:9527": 1
+      },
+      "unlocated": 0
+    },
+    "msvcrt_apitest.exe splitpath": {
+      "failures": 4,
+      "sites": {
+        "splitpath.c:55": 1,
+        "splitpath.c:56": 1,
+        "splitpath.c:81": 1,
+        "splitpath.c:82": 1
+      },
+      "unlocated": 0
+    },
+    "msvcrt_winetest.exe string": {
+      "failures": 2,
+      "sites": {
+        "string.c:4962": 1,
+        "string.c:4965": 1
+      },
+      "unlocated": 0
+    },
+    "nci_apitest.exe NciConnectionName": {
+      "failures": 4,
+      "sites": {
+        "NciConnectionName.c:83": 1,
+        "NciConnectionName.c:84": 1,
+        "NciConnectionName.c:91": 1,
+        "NciConnectionName.c:92": 1
+      },
+      "unlocated": 0
+    },
+    "netapi32_winetest.exe wksta": {
+      "failures": 1,
+      "sites": {
+        "wksta.c:91": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe NtCreateThread": {
+      "failures": 10,
+      "sites": {
+        "NtCreateThread.c:195": 1,
+        "NtCreateThread.c:219": 1,
+        "NtCreateThread.c:220": 1,
+        "NtCreateThread.c:221": 1,
+        "NtCreateThread.c:222": 1,
+        "NtCreateThread.c:223": 1,
+        "NtCreateThread.c:224": 1,
+        "NtCreateThread.c:225": 1,
+        "NtCreateThread.c:331": 1,
+        "NtCreateThread.c:343": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe NtMapViewOfSection": {
+      "failures": 11,
+      "sites": {
+        "NtMapViewOfSection.c:1182": 1,
+        "NtMapViewOfSection.c:1185": 1,
+        "NtMapViewOfSection.c:1492": 1,
+        "NtMapViewOfSection.c:548": 1,
+        "NtMapViewOfSection.c:692": 1,
+        "NtMapViewOfSection.c:699": 1,
+        "NtMapViewOfSection.c:713": 1,
+        "NtMapViewOfSection.c:732": 1,
+        "NtMapViewOfSection.c:745": 1,
+        "NtMapViewOfSection.c:751": 1,
+        "NtMapViewOfSection.c:795": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe NtQueryInformationToken": {
+      "failures": 6,
+      "sites": {
+        "NtQueryInformationToken.c:115": 1,
+        "NtQueryInformationToken.c:159": 1,
+        "NtQueryInformationToken.c:206": 1,
+        "NtQueryInformationToken.c:299": 1,
+        "NtQueryInformationToken.c:356": 1,
+        "NtQueryInformationToken.c:758": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe NtQuerySystemEnvironmentValue": {
+      "failures": 12,
+      "sites": {
+        "NtQuerySystemEnvironmentValue.c:89": 9,
+        "NtQuerySystemEnvironmentValue.c:95": 3
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe NtSetDefaultLocale": {
+      "failures": 1,
+      "sites": {
+        "NtSetDefaultLocale.c:64": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe NtSystemInformation": {
+      "failures": 5,
+      "sites": {
+        "SystemInfo.c:138": 1,
+        "SystemInfo.c:228": 1,
+        "SystemInfo.c:236": 1,
+        "SystemInfo.c:244": 1,
+        "SystemInfo.c:245": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlCaptureContext": {
+      "failures": 7,
+      "sites": {
+        "RtlCaptureContext.c:128": 1,
+        "RtlCaptureContext.c:129": 1,
+        "RtlCaptureContext.c:130": 1,
+        "RtlCaptureContext.c:131": 1,
+        "RtlCaptureContext.c:132": 1,
+        "RtlCaptureContext.c:133": 1,
+        "RtlCaptureContext.c:134": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlCriticalSection": {
+      "failures": 1,
+      "sites": {
+        "RtlCriticalSection.c:356": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlDebugInformation": {
+      "failures": 1,
+      "sites": {
+        "RtlDebugInformation.c:76": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlDoesFileExists": {
+      "failures": 2,
+      "sites": {
+        "RtlDoesFileExists.c:294": 2
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlDosApplyFileIsolationRedirection_Ustr": {
+      "failures": 2,
+      "sites": {
+        "RtlDosApplyFileIsolationRedirection_Ustr.c:385": 1
+      },
+      "unlocated": 1
+    },
+    "ntdll_apitest.exe RtlGenerate8dot3Name": {
+      "failures": 72,
+      "sites": {
+        "RtlGenerate8dot3Name.c:126": 30,
+        "RtlGenerate8dot3Name.c:131": 30,
+        "RtlGenerate8dot3Name.c:137": 4,
+        "RtlGenerate8dot3Name.c:147": 4,
+        "RtlGenerate8dot3Name.c:173": 4
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlGetFullPathName_U": {
+      "failures": 3,
+      "sites": {
+        "RtlGetFullPathName_U.c:241": 1,
+        "RtlGetFullPathName_U.c:254": 1,
+        "RtlGetFullPathName_U.c:268": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlLocale": {
+      "failures": 249,
+      "sites": {
+        "RtlLocale.c:1008": 18,
+        "RtlLocale.c:1014": 1,
+        "RtlLocale.c:1021": 28,
+        "RtlLocale.c:1027": 2,
+        "RtlLocale.c:682": 32,
+        "RtlLocale.c:687": 32,
+        "RtlLocale.c:741": 28,
+        "RtlLocale.c:747": 2,
+        "RtlLocale.c:851": 20,
+        "RtlLocale.c:854": 20,
+        "RtlLocale.c:863": 32,
+        "RtlLocale.c:866": 32,
+        "RtlLocale.c:986": 1,
+        "RtlLocale.c:988": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlRetrieveNtUserPfn": {
+      "failures": 47,
+      "sites": {
+        "RtlRetrieveNtUserPfn.c:147": 46,
+        "RtlRetrieveNtUserPfn.c:77": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_apitest.exe RtlpApplyLengthFunction": {
+      "failures": 7,
+      "sites": {
+        "RtlpApplyLengthFunction.c:126": 1,
+        "RtlpApplyLengthFunction.c:130": 1,
+        "RtlpApplyLengthFunction.c:131": 1,
+        "RtlpApplyLengthFunction.c:132": 1,
+        "RtlpApplyLengthFunction.c:138": 1,
+        "RtlpApplyLengthFunction.c:139": 1,
+        "RtlpApplyLengthFunction.c:140": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_winetest.exe directory": {
+      "failures": 10,
+      "sites": {
+        "directory.c:615": 9,
+        "directory.c:649": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_winetest.exe env": {
+      "failures": 1,
+      "sites": {
+        "env.c:440": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_winetest.exe exception": {
+      "failures": 9,
+      "sites": {
+        "exception.c:3654": 5
+      },
+      "unlocated": 4
+    },
+    "ntdll_winetest.exe file": {
+      "failures": 2,
+      "sites": {
+        "file.c:505": 2
+      },
+      "unlocated": 0
+    },
+    "ntdll_winetest.exe om": {
+      "failures": 291,
+      "sites": {
+        "om.c:1746": 1,
+        "om.c:1883": 1,
+        "om.c:2903": 1,
+        "om.c:2904": 3,
+        "om.c:2906": 1,
+        "om.c:2907": 3,
+        "om.c:2910": 1,
+        "om.c:2913": 1,
+        "om.c:2914": 3,
+        "om.c:2916": 1,
+        "om.c:2917": 3,
+        "om.c:2920": 1,
+        "om.c:2923": 1,
+        "om.c:2924": 3,
+        "om.c:2926": 1,
+        "om.c:2927": 3,
+        "om.c:2932": 1,
+        "om.c:2933": 3,
+        "om.c:2936": 1,
+        "om.c:2937": 3,
+        "om.c:2940": 1,
+        "om.c:2941": 3,
+        "om.c:2945": 1,
+        "om.c:2946": 3,
+        "om.c:2948": 1,
+        "om.c:2949": 3,
+        "om.c:2952": 1,
+        "om.c:2955": 1,
+        "om.c:2956": 3,
+        "om.c:2958": 1,
+        "om.c:2959": 3,
+        "om.c:2962": 1,
+        "om.c:2965": 1,
+        "om.c:2966": 3,
+        "om.c:2968": 1,
+        "om.c:2969": 3,
+        "om.c:2974": 1,
+        "om.c:2975": 3,
+        "om.c:2977": 1,
+        "om.c:2978": 3,
+        "om.c:2981": 1,
+        "om.c:2984": 1,
+        "om.c:2985": 3,
+        "om.c:2987": 1,
+        "om.c:2988": 3,
+        "om.c:2991": 1,
+        "om.c:2994": 1,
+        "om.c:2995": 3,
+        "om.c:2997": 1,
+        "om.c:2998": 3,
+        "om.c:3003": 1,
+        "om.c:3004": 3,
+        "om.c:3006": 1,
+        "om.c:3007": 3,
+        "om.c:3010": 1,
+        "om.c:3013": 1,
+        "om.c:3014": 3,
+        "om.c:3016": 1,
+        "om.c:3017": 3,
+        "om.c:3020": 1,
+        "om.c:3023": 1,
+        "om.c:3024": 3,
+        "om.c:3026": 1,
+        "om.c:3027": 3,
+        "om.c:3032": 1,
+        "om.c:3033": 3,
+        "om.c:3035": 1,
+        "om.c:3036": 3,
+        "om.c:3040": 1,
+        "om.c:3041": 3,
+        "om.c:3043": 1,
+        "om.c:3044": 3,
+        "om.c:3048": 1,
+        "om.c:3049": 3,
+        "om.c:3051": 1,
+        "om.c:3052": 3,
+        "om.c:3057": 1,
+        "om.c:3058": 3,
+        "om.c:3060": 1,
+        "om.c:3061": 3,
+        "om.c:3065": 1,
+        "om.c:3066": 3,
+        "om.c:3068": 1,
+        "om.c:3069": 3,
+        "om.c:3073": 1,
+        "om.c:3074": 3,
+        "om.c:3076": 1,
+        "om.c:3077": 3,
+        "om.c:3082": 1,
+        "om.c:3083": 3,
+        "om.c:3085": 1,
+        "om.c:3086": 3,
+        "om.c:3090": 1,
+        "om.c:3091": 3,
+        "om.c:3093": 1,
+        "om.c:3094": 3,
+        "om.c:3098": 1,
+        "om.c:3099": 3,
+        "om.c:3101": 1,
+        "om.c:3102": 3,
+        "om.c:3108": 1,
+        "om.c:3109": 3,
+        "om.c:3111": 1,
+        "om.c:3112": 3,
+        "om.c:3116": 1,
+        "om.c:3117": 3,
+        "om.c:3119": 1,
+        "om.c:3120": 3,
+        "om.c:3124": 1,
+        "om.c:3125": 3,
+        "om.c:3127": 1,
+        "om.c:3128": 3,
+        "om.c:3458": 1,
+        "om.c:3461": 1,
+        "om.c:3463": 1,
+        "om.c:3465": 1,
+        "om.c:3468": 1,
+        "om.c:3471": 1,
+        "om.c:3474": 1,
+        "om.c:3478": 1,
+        "om.c:3482": 1,
+        "om.c:3485": 1,
+        "om.c:3491": 1,
+        "om.c:3494": 1,
+        "om.c:3496": 1,
+        "om.c:3498": 1,
+        "om.c:3501": 1,
+        "om.c:3504": 1,
+        "om.c:3509": 1,
+        "om.c:3512": 1,
+        "om.c:3514": 1,
+        "om.c:3516": 1,
+        "om.c:3519": 1,
+        "om.c:3522": 1,
+        "om.c:3527": 1,
+        "om.c:3530": 1,
+        "om.c:3532": 1,
+        "om.c:3534": 1,
+        "om.c:3537": 1,
+        "om.c:3540": 1,
+        "om.c:3545": 1,
+        "om.c:3548": 1,
+        "om.c:3550": 1,
+        "om.c:3552": 1,
+        "om.c:3555": 1,
+        "om.c:3558": 1,
+        "om.c:3563": 1,
+        "om.c:3566": 1,
+        "om.c:3568": 1,
+        "om.c:3570": 1,
+        "om.c:3574": 1,
+        "om.c:3577": 1,
+        "om.c:3582": 1,
+        "om.c:3585": 1,
+        "om.c:3587": 1,
+        "om.c:3589": 1,
+        "om.c:3592": 1,
+        "om.c:3595": 1,
+        "om.c:3600": 1,
+        "om.c:3603": 1,
+        "om.c:3605": 1,
+        "om.c:3607": 1,
+        "om.c:3610": 1,
+        "om.c:3613": 1,
+        "om.c:3618": 1,
+        "om.c:3621": 1,
+        "om.c:3623": 1,
+        "om.c:3625": 1,
+        "om.c:3629": 1,
+        "om.c:3632": 1,
+        "om.c:3637": 1,
+        "om.c:3640": 1,
+        "om.c:3642": 1,
+        "om.c:3644": 1,
+        "om.c:3647": 1,
+        "om.c:3650": 1,
+        "om.c:3655": 1,
+        "om.c:3658": 1,
+        "om.c:3660": 1,
+        "om.c:3663": 1,
+        "om.c:3795": 1,
+        "om.c:3804": 1,
+        "om.c:3814": 1,
+        "om.c:3830": 1,
+        "om.c:3833": 1,
+        "om.c:3835": 1,
+        "om.c:3839": 1,
+        "om.c:3841": 1,
+        "om.c:725": 1
+      },
+      "unlocated": 0
+    },
+    "ntdll_winetest.exe pipe": {
+      "failures": 9,
+      "sites": {
+        "pipe.c:1632": 1,
+        "pipe.c:1636": 1,
+        "pipe.c:1817": 2,
+        "pipe.c:1825": 2,
+        "pipe.c:423": 1,
+        "pipe.c:592": 1,
+        "pipe.c:630": 1
+      },
+      "unlocated": 0
+    },
+    "ole32_winetest.exe clipboard": {
+      "failures": 2,
+      "sites": {
+        "clipboard.c:1066": 1,
+        "clipboard.c:1134": 1
+      },
+      "unlocated": 0
+    },
+    "ole32_winetest.exe compobj": {
+      "failures": 1,
+      "sites": {
+        "compobj.c:2978": 1
+      },
+      "unlocated": 0
+    },
+    "oleaut32_winetest.exe vartest": {
+      "failures": 41,
+      "sites": {
+        "vartest.c:2171": 1,
+        "vartest.c:2195": 1,
+        "vartest.c:2203": 3,
+        "vartest.c:2220": 3,
+        "vartest.c:2228": 3,
+        "vartest.c:2233": 1,
+        "vartest.c:2244": 1,
+        "vartest.c:2250": 1,
+        "vartest.c:2265": 1,
+        "vartest.c:2271": 1,
+        "vartest.c:2285": 1,
+        "vartest.c:2292": 1,
+        "vartest.c:2306": 1,
+        "vartest.c:2307": 1,
+        "vartest.c:2310": 1,
+        "vartest.c:2313": 1,
+        "vartest.c:2318": 1,
+        "vartest.c:2319": 1,
+        "vartest.c:2322": 1,
+        "vartest.c:2331": 1,
+        "vartest.c:2354": 4,
+        "vartest.c:2355": 1,
+        "vartest.c:2364": 1,
+        "vartest.c:2365": 1,
+        "vartest.c:2374": 4,
+        "vartest.c:2375": 1,
+        "vartest.c:2384": 1,
+        "vartest.c:2385": 1,
+        "vartest.c:2386": 1
+      },
+      "unlocated": 0
+    },
+    "pathcch_static_unittest.exe PathCchCompileTest": {
+      "failures": 4,
+      "sites": {
+        "pathcch_compile.inc:125": 2,
+        "pathcch_compile.inc:126": 2
+      },
+      "unlocated": 0
+    },
+    "pefile_apitest.exe ntoskrnl_SectionFlags": {
+      "failures": 1,
+      "sites": {
+        "ntoskrnl.c:159": 1
+      },
+      "unlocated": 0
+    },
+    "powrprof_apitest.exe power": {
+      "failures": 3,
+      "sites": {
+        "power.c:404": 1,
+        "power.c:499": 1,
+        "power.c:684": 1
+      },
+      "unlocated": 0
+    },
+    "psapi_apitest.exe GetDeviceDriverBaseName": {
+      "failures": 6,
+      "sites": {
+        "psapi.c:177": 1,
+        "psapi.c:178": 1,
+        "psapi.c:179": 1,
+        "psapi.c:187": 1,
+        "psapi.c:188": 1,
+        "psapi.c:189": 1
+      },
+      "unlocated": 0
+    },
+    "psapi_apitest.exe GetDeviceDriverFileName": {
+      "failures": 6,
+      "sites": {
+        "psapi.c:118": 1,
+        "psapi.c:119": 1,
+        "psapi.c:120": 1,
+        "psapi.c:128": 1,
+        "psapi.c:129": 1,
+        "psapi.c:130": 1
+      },
+      "unlocated": 0
+    },
+    "qmgr_winetest.exe enum_jobs": {
+      "failures": 1,
+      "sites": {
+        "enum_jobs.c:267": 1
+      },
+      "unlocated": 0
+    },
+    "qmgr_winetest.exe job": {
+      "failures": 1,
+      "sites": {
+        "job.c:916": 1
+      },
+      "unlocated": 0
+    },
+    "reg_winetest.exe add": {
+      "failures": 16,
+      "sites": {
+        "add.c:357": 1,
+        "add.c:359": 1,
+        "add.c:685": 1,
+        "add.c:687": 1,
+        "add.c:699": 1,
+        "add.c:701": 1,
+        "add.c:707": 1,
+        "add.c:709": 1,
+        "add.c:720": 1,
+        "add.c:722": 1,
+        "add.c:759": 1,
+        "add.c:761": 1,
+        "add.c:843": 1,
+        "add.c:844": 1,
+        "add.c:847": 1,
+        "add.c:848": 1
+      },
+      "unlocated": 0
+    },
+    "reg_winetest.exe copy": {
+      "failures": 12,
+      "sites": {
+        "copy.c:178": 1,
+        "copy.c:245": 1,
+        "copy.c:311": 1,
+        "copy.c:316": 1,
+        "copy.c:333": 1,
+        "copy.c:334": 1,
+        "copy.c:337": 1,
+        "copy.c:338": 1,
+        "copy.c:474": 1,
+        "copy.c:475": 1,
+        "copy.c:478": 1,
+        "copy.c:479": 1
+      },
+      "unlocated": 0
+    },
+    "reg_winetest.exe import": {
+      "failures": 605,
+      "sites": {
+        "import.c:1000": 1,
+        "import.c:1001": 1,
+        "import.c:1005": 1,
+        "import.c:1006": 1,
+        "import.c:1010": 1,
+        "import.c:1011": 1,
+        "import.c:1015": 1,
+        "import.c:1016": 1,
+        "import.c:1020": 1,
+        "import.c:1021": 1,
+        "import.c:1026": 1,
+        "import.c:1027": 1,
+        "import.c:1028": 1,
+        "import.c:1034": 1,
+        "import.c:1035": 1,
+        "import.c:1036": 1,
+        "import.c:1041": 1,
+        "import.c:1042": 1,
+        "import.c:1043": 1,
+        "import.c:1048": 1,
+        "import.c:1049": 1,
+        "import.c:1055": 1,
+        "import.c:1056": 1,
+        "import.c:1057": 1,
+        "import.c:1063": 1,
+        "import.c:1064": 1,
+        "import.c:1065": 1,
+        "import.c:1077": 1,
+        "import.c:1078": 1,
+        "import.c:1079": 1,
+        "import.c:1080": 1,
+        "import.c:1081": 1,
+        "import.c:1082": 1,
+        "import.c:1083": 1,
+        "import.c:1093": 1,
+        "import.c:1094": 1,
+        "import.c:1095": 1,
+        "import.c:1096": 1,
+        "import.c:1097": 1,
+        "import.c:1098": 1,
+        "import.c:1099": 1,
+        "import.c:1116": 1,
+        "import.c:1117": 1,
+        "import.c:1118": 1,
+        "import.c:1119": 1,
+        "import.c:1120": 1,
+        "import.c:1121": 1,
+        "import.c:1122": 1,
+        "import.c:1123": 1,
+        "import.c:1124": 1,
+        "import.c:1125": 1,
+        "import.c:1126": 1,
+        "import.c:1127": 1,
+        "import.c:1128": 1,
+        "import.c:1136": 1,
+        "import.c:1137": 1,
+        "import.c:1138": 1,
+        "import.c:1143": 1,
+        "import.c:1144": 1,
+        "import.c:1152": 1,
+        "import.c:1153": 1,
+        "import.c:1154": 1,
+        "import.c:1155": 1,
+        "import.c:1156": 1,
+        "import.c:1163": 1,
+        "import.c:1164": 1,
+        "import.c:1165": 1,
+        "import.c:1186": 1,
+        "import.c:1187": 1,
+        "import.c:1188": 1,
+        "import.c:1189": 1,
+        "import.c:1190": 1,
+        "import.c:1191": 1,
+        "import.c:1192": 1,
+        "import.c:1193": 1,
+        "import.c:1194": 1,
+        "import.c:1195": 1,
+        "import.c:1196": 1,
+        "import.c:1197": 1,
+        "import.c:1198": 1,
+        "import.c:1214": 1,
+        "import.c:1215": 1,
+        "import.c:1216": 1,
+        "import.c:1217": 1,
+        "import.c:1218": 1,
+        "import.c:1219": 1,
+        "import.c:1220": 1,
+        "import.c:1226": 1,
+        "import.c:1227": 1,
+        "import.c:1228": 1,
+        "import.c:1234": 1,
+        "import.c:1235": 1,
+        "import.c:1236": 1,
+        "import.c:1238": 1,
+        "import.c:1258": 1,
+        "import.c:1259": 1,
+        "import.c:1260": 1,
+        "import.c:1261": 1,
+        "import.c:1262": 1,
+        "import.c:1263": 1,
+        "import.c:1264": 1,
+        "import.c:1265": 1,
+        "import.c:1266": 1,
+        "import.c:1267": 1,
+        "import.c:1268": 1,
+        "import.c:1288": 1,
+        "import.c:1289": 1,
+        "import.c:1290": 1,
+        "import.c:1291": 1,
+        "import.c:1292": 1,
+        "import.c:1293": 1,
+        "import.c:1294": 1,
+        "import.c:1295": 1,
+        "import.c:1296": 1,
+        "import.c:1297": 1,
+        "import.c:1298": 1,
+        "import.c:1318": 1,
+        "import.c:1319": 1,
+        "import.c:1320": 1,
+        "import.c:1321": 1,
+        "import.c:1322": 1,
+        "import.c:1323": 1,
+        "import.c:1324": 1,
+        "import.c:1325": 1,
+        "import.c:1326": 1,
+        "import.c:1327": 1,
+        "import.c:1328": 1,
+        "import.c:1330": 1,
+        "import.c:1336": 1,
+        "import.c:1337": 1,
+        "import.c:1338": 1,
+        "import.c:1345": 1,
+        "import.c:1346": 1,
+        "import.c:1347": 1,
+        "import.c:1354": 1,
+        "import.c:1355": 1,
+        "import.c:1356": 1,
+        "import.c:1358": 1,
+        "import.c:1364": 1,
+        "import.c:1365": 1,
+        "import.c:1366": 1,
+        "import.c:1372": 1,
+        "import.c:1373": 1,
+        "import.c:1374": 1,
+        "import.c:1384": 1,
+        "import.c:1385": 1,
+        "import.c:1386": 1,
+        "import.c:1395": 1,
+        "import.c:1396": 1,
+        "import.c:1405": 1,
+        "import.c:1406": 1,
+        "import.c:1415": 1,
+        "import.c:1416": 1,
+        "import.c:1425": 1,
+        "import.c:1426": 1,
+        "import.c:1435": 1,
+        "import.c:1436": 1,
+        "import.c:1445": 1,
+        "import.c:1446": 1,
+        "import.c:1454": 1,
+        "import.c:1455": 1,
+        "import.c:1456": 1,
+        "import.c:1461": 1,
+        "import.c:1463": 1,
+        "import.c:1471": 1,
+        "import.c:1473": 1,
+        "import.c:1481": 1,
+        "import.c:1483": 1,
+        "import.c:1491": 1,
+        "import.c:1493": 1,
+        "import.c:1501": 1,
+        "import.c:1503": 1,
+        "import.c:1511": 1,
+        "import.c:1512": 1,
+        "import.c:1520": 1,
+        "import.c:1521": 1,
+        "import.c:1522": 1,
+        "import.c:1538": 1,
+        "import.c:1539": 1,
+        "import.c:1540": 1,
+        "import.c:1541": 1,
+        "import.c:1545": 1,
+        "import.c:1546": 1,
+        "import.c:1547": 1,
+        "import.c:1548": 1,
+        "import.c:1552": 1,
+        "import.c:1553": 1,
+        "import.c:1554": 1,
+        "import.c:1555": 1,
+        "import.c:1571": 1,
+        "import.c:1572": 1,
+        "import.c:1573": 1,
+        "import.c:1574": 1,
+        "import.c:1575": 1,
+        "import.c:1576": 1,
+        "import.c:1587": 1,
+        "import.c:1588": 1,
+        "import.c:1589": 1,
+        "import.c:1590": 1,
+        "import.c:1591": 1,
+        "import.c:1592": 1,
+        "import.c:1593": 1,
+        "import.c:1601": 1,
+        "import.c:1602": 1,
+        "import.c:1603": 1,
+        "import.c:1604": 1,
+        "import.c:1605": 1,
+        "import.c:1618": 1,
+        "import.c:1619": 1,
+        "import.c:1620": 1,
+        "import.c:1621": 1,
+        "import.c:1622": 1,
+        "import.c:1623": 1,
+        "import.c:1624": 1,
+        "import.c:1625": 1,
+        "import.c:1626": 1,
+        "import.c:1627": 1,
+        "import.c:1638": 1,
+        "import.c:1639": 1,
+        "import.c:164": 1,
+        "import.c:1640": 1,
+        "import.c:1641": 1,
+        "import.c:1642": 1,
+        "import.c:1643": 1,
+        "import.c:1644": 1,
+        "import.c:1654": 1,
+        "import.c:1655": 1,
+        "import.c:1656": 1,
+        "import.c:1657": 1,
+        "import.c:1658": 1,
+        "import.c:1659": 1,
+        "import.c:1660": 1,
+        "import.c:1668": 1,
+        "import.c:1669": 1,
+        "import.c:167": 1,
+        "import.c:1670": 1,
+        "import.c:1671": 1,
+        "import.c:1673": 1,
+        "import.c:170": 1,
+        "import.c:173": 1,
+        "import.c:176": 1,
+        "import.c:191": 1,
+        "import.c:194": 1,
+        "import.c:197": 1,
+        "import.c:200": 1,
+        "import.c:203": 1,
+        "import.c:207": 1,
+        "import.c:209": 1,
+        "import.c:214": 1,
+        "import.c:215": 1,
+        "import.c:220": 1,
+        "import.c:221": 1,
+        "import.c:226": 1,
+        "import.c:227": 1,
+        "import.c:234": 1,
+        "import.c:241": 1,
+        "import.c:246": 1,
+        "import.c:247": 1,
+        "import.c:252": 1,
+        "import.c:253": 1,
+        "import.c:258": 1,
+        "import.c:259": 1,
+        "import.c:264": 1,
+        "import.c:265": 1,
+        "import.c:270": 1,
+        "import.c:271": 1,
+        "import.c:278": 1,
+        "import.c:285": 1,
+        "import.c:292": 1,
+        "import.c:299": 1,
+        "import.c:304": 1,
+        "import.c:305": 1,
+        "import.c:310": 1,
+        "import.c:311": 1,
+        "import.c:316": 1,
+        "import.c:317": 1,
+        "import.c:3235": 1,
+        "import.c:3237": 1,
+        "import.c:324": 1,
+        "import.c:3242": 1,
+        "import.c:3243": 1,
+        "import.c:3248": 1,
+        "import.c:3249": 1,
+        "import.c:3254": 1,
+        "import.c:3255": 1,
+        "import.c:3260": 1,
+        "import.c:3261": 1,
+        "import.c:3266": 1,
+        "import.c:3267": 1,
+        "import.c:3272": 1,
+        "import.c:3273": 1,
+        "import.c:3278": 1,
+        "import.c:3279": 1,
+        "import.c:3284": 1,
+        "import.c:3285": 1,
+        "import.c:329": 1,
+        "import.c:3290": 1,
+        "import.c:3291": 1,
+        "import.c:330": 1,
+        "import.c:3301": 1,
+        "import.c:3302": 1,
+        "import.c:3304": 1,
+        "import.c:3305": 1,
+        "import.c:3313": 1,
+        "import.c:3314": 1,
+        "import.c:3315": 1,
+        "import.c:3316": 1,
+        "import.c:3317": 1,
+        "import.c:3324": 1,
+        "import.c:3325": 1,
+        "import.c:3326": 1,
+        "import.c:3327": 1,
+        "import.c:3333": 1,
+        "import.c:3334": 1,
+        "import.c:3335": 1,
+        "import.c:3341": 1,
+        "import.c:3342": 1,
+        "import.c:3343": 1,
+        "import.c:3349": 1,
+        "import.c:335": 1,
+        "import.c:3351": 1,
+        "import.c:3352": 1,
+        "import.c:3357": 1,
+        "import.c:3358": 1,
+        "import.c:336": 1,
+        "import.c:3363": 1,
+        "import.c:3364": 1,
+        "import.c:3366": 1,
+        "import.c:3368": 1,
+        "import.c:341": 1,
+        "import.c:342": 1,
+        "import.c:350": 1,
+        "import.c:351": 1,
+        "import.c:352": 1,
+        "import.c:353": 1,
+        "import.c:3532": 1,
+        "import.c:3533": 1,
+        "import.c:3534": 1,
+        "import.c:3539": 1,
+        "import.c:354": 1,
+        "import.c:3540": 1,
+        "import.c:3544": 1,
+        "import.c:3545": 1,
+        "import.c:3549": 1,
+        "import.c:3550": 1,
+        "import.c:3554": 1,
+        "import.c:3555": 1,
+        "import.c:3559": 1,
+        "import.c:3560": 1,
+        "import.c:3564": 1,
+        "import.c:3565": 1,
+        "import.c:3569": 1,
+        "import.c:3570": 1,
+        "import.c:3574": 1,
+        "import.c:3575": 1,
+        "import.c:3577": 1,
+        "import.c:3582": 1,
+        "import.c:3583": 1,
+        "import.c:3587": 1,
+        "import.c:3588": 1,
+        "import.c:3592": 1,
+        "import.c:3593": 1,
+        "import.c:3597": 1,
+        "import.c:3598": 1,
+        "import.c:3602": 1,
+        "import.c:3603": 1,
+        "import.c:3608": 1,
+        "import.c:3609": 1,
+        "import.c:3613": 1,
+        "import.c:3614": 1,
+        "import.c:3618": 1,
+        "import.c:3619": 1,
+        "import.c:3621": 1,
+        "import.c:3623": 1,
+        "import.c:366": 1,
+        "import.c:368": 1,
+        "import.c:369": 1,
+        "import.c:370": 1,
+        "import.c:371": 1,
+        "import.c:373": 1,
+        "import.c:378": 1,
+        "import.c:380": 1,
+        "import.c:389": 1,
+        "import.c:391": 1,
+        "import.c:393": 1,
+        "import.c:404": 1,
+        "import.c:405": 1,
+        "import.c:406": 1,
+        "import.c:414": 1,
+        "import.c:415": 1,
+        "import.c:416": 1,
+        "import.c:417": 1,
+        "import.c:419": 1,
+        "import.c:431": 1,
+        "import.c:432": 1,
+        "import.c:433": 1,
+        "import.c:434": 1,
+        "import.c:435": 1,
+        "import.c:445": 1,
+        "import.c:446": 1,
+        "import.c:447": 1,
+        "import.c:448": 1,
+        "import.c:449": 1,
+        "import.c:450": 1,
+        "import.c:451": 1,
+        "import.c:452": 1,
+        "import.c:453": 1,
+        "import.c:469": 1,
+        "import.c:470": 1,
+        "import.c:471": 1,
+        "import.c:472": 1,
+        "import.c:473": 1,
+        "import.c:474": 1,
+        "import.c:475": 1,
+        "import.c:476": 1,
+        "import.c:477": 1,
+        "import.c:478": 1,
+        "import.c:479": 1,
+        "import.c:480": 1,
+        "import.c:482": 1,
+        "import.c:490": 1,
+        "import.c:491": 1,
+        "import.c:499": 1,
+        "import.c:500": 1,
+        "import.c:506": 1,
+        "import.c:507": 1,
+        "import.c:513": 1,
+        "import.c:514": 1,
+        "import.c:520": 1,
+        "import.c:521": 1,
+        "import.c:527": 1,
+        "import.c:528": 1,
+        "import.c:537": 1,
+        "import.c:538": 1,
+        "import.c:547": 1,
+        "import.c:548": 1,
+        "import.c:557": 1,
+        "import.c:558": 1,
+        "import.c:567": 1,
+        "import.c:568": 1,
+        "import.c:574": 1,
+        "import.c:576": 1,
+        "import.c:578": 1,
+        "import.c:587": 1,
+        "import.c:588": 1,
+        "import.c:589": 1,
+        "import.c:590": 1,
+        "import.c:591": 1,
+        "import.c:592": 1,
+        "import.c:598": 1,
+        "import.c:599": 1,
+        "import.c:600": 1,
+        "import.c:607": 1,
+        "import.c:608": 1,
+        "import.c:609": 1,
+        "import.c:610": 1,
+        "import.c:618": 1,
+        "import.c:620": 1,
+        "import.c:621": 1,
+        "import.c:622": 1,
+        "import.c:623": 1,
+        "import.c:629": 1,
+        "import.c:630": 1,
+        "import.c:631": 1,
+        "import.c:637": 1,
+        "import.c:638": 1,
+        "import.c:639": 1,
+        "import.c:647": 1,
+        "import.c:648": 1,
+        "import.c:649": 1,
+        "import.c:650": 1,
+        "import.c:651": 1,
+        "import.c:659": 1,
+        "import.c:660": 1,
+        "import.c:661": 1,
+        "import.c:662": 1,
+        "import.c:663": 1,
+        "import.c:668": 1,
+        "import.c:669": 1,
+        "import.c:674": 1,
+        "import.c:675": 1,
+        "import.c:680": 1,
+        "import.c:681": 1,
+        "import.c:686": 1,
+        "import.c:687": 1,
+        "import.c:692": 1,
+        "import.c:693": 1,
+        "import.c:698": 1,
+        "import.c:699": 1,
+        "import.c:704": 1,
+        "import.c:705": 1,
+        "import.c:706": 1,
+        "import.c:717": 1,
+        "import.c:718": 1,
+        "import.c:719": 1,
+        "import.c:720": 1,
+        "import.c:721": 1,
+        "import.c:722": 1,
+        "import.c:723": 1,
+        "import.c:724": 1,
+        "import.c:732": 1,
+        "import.c:733": 1,
+        "import.c:734": 1,
+        "import.c:740": 1,
+        "import.c:741": 1,
+        "import.c:743": 1,
+        "import.c:749": 1,
+        "import.c:750": 1,
+        "import.c:755": 1,
+        "import.c:756": 1,
+        "import.c:765": 1,
+        "import.c:766": 1,
+        "import.c:767": 1,
+        "import.c:768": 1,
+        "import.c:798": 1,
+        "import.c:799": 1,
+        "import.c:800": 1,
+        "import.c:801": 1,
+        "import.c:802": 1,
+        "import.c:803": 1,
+        "import.c:804": 1,
+        "import.c:805": 1,
+        "import.c:806": 1,
+        "import.c:807": 1,
+        "import.c:808": 1,
+        "import.c:809": 1,
+        "import.c:838": 1,
+        "import.c:839": 1,
+        "import.c:840": 1,
+        "import.c:841": 1,
+        "import.c:842": 1,
+        "import.c:843": 1,
+        "import.c:844": 1,
+        "import.c:845": 1,
+        "import.c:846": 1,
+        "import.c:850": 1,
+        "import.c:851": 1,
+        "import.c:852": 1,
+        "import.c:853": 1,
+        "import.c:858": 1,
+        "import.c:859": 1,
+        "import.c:860": 1,
+        "import.c:861": 1,
+        "import.c:863": 1,
+        "import.c:892": 1,
+        "import.c:895": 1,
+        "import.c:896": 1,
+        "import.c:897": 1,
+        "import.c:898": 1,
+        "import.c:899": 1,
+        "import.c:900": 1,
+        "import.c:901": 1,
+        "import.c:902": 1,
+        "import.c:903": 1,
+        "import.c:904": 1,
+        "import.c:905": 1,
+        "import.c:911": 1,
+        "import.c:912": 1,
+        "import.c:913": 1,
+        "import.c:914": 1,
+        "import.c:915": 1,
+        "import.c:920": 1,
+        "import.c:921": 1,
+        "import.c:922": 1,
+        "import.c:923": 1,
+        "import.c:924": 1,
+        "import.c:929": 1,
+        "import.c:930": 1,
+        "import.c:934": 1,
+        "import.c:935": 1,
+        "import.c:939": 1,
+        "import.c:940": 1,
+        "import.c:944": 1,
+        "import.c:945": 1,
+        "import.c:949": 1,
+        "import.c:950": 1,
+        "import.c:951": 1,
+        "import.c:955": 1,
+        "import.c:956": 1,
+        "import.c:957": 1,
+        "import.c:962": 1,
+        "import.c:963": 1,
+        "import.c:964": 1,
+        "import.c:965": 1,
+        "import.c:966": 1,
+        "import.c:967": 1,
+        "import.c:968": 1,
+        "import.c:973": 1,
+        "import.c:974": 1,
+        "import.c:975": 1,
+        "import.c:976": 1,
+        "import.c:977": 1,
+        "import.c:978": 1,
+        "import.c:979": 1,
+        "import.c:980": 1,
+        "import.c:985": 1,
+        "import.c:986": 1,
+        "import.c:987": 1,
+        "import.c:988": 1,
+        "import.c:989": 1,
+        "import.c:990": 1,
+        "import.c:991": 1,
+        "import.c:992": 1,
+        "import.c:993": 1,
+        "import.c:999": 1
+      },
+      "unlocated": 0
+    },
+    "reg_winetest.exe query": {
+      "failures": 1,
+      "sites": {
+        "query.c:273": 1
+      },
+      "unlocated": 0
+    },
+    "regedit_winetest.exe regedit": {
+      "failures": 434,
+      "sites": {
+        "regedit.c:1164": 1,
+        "regedit.c:1169": 1,
+        "regedit.c:1173": 1,
+        "regedit.c:1177": 1,
+        "regedit.c:1181": 1,
+        "regedit.c:1185": 1,
+        "regedit.c:1189": 1,
+        "regedit.c:1193": 1,
+        "regedit.c:1197": 1,
+        "regedit.c:1215": 1,
+        "regedit.c:1216": 1,
+        "regedit.c:1221": 1,
+        "regedit.c:1226": 1,
+        "regedit.c:1231": 1,
+        "regedit.c:1236": 1,
+        "regedit.c:1241": 1,
+        "regedit.c:1246": 1,
+        "regedit.c:1247": 1,
+        "regedit.c:1253": 1,
+        "regedit.c:1258": 1,
+        "regedit.c:1263": 1,
+        "regedit.c:1268": 1,
+        "regedit.c:1273": 1,
+        "regedit.c:1278": 1,
+        "regedit.c:1283": 1,
+        "regedit.c:1288": 1,
+        "regedit.c:1293": 1,
+        "regedit.c:1298": 1,
+        "regedit.c:1303": 1,
+        "regedit.c:1310": 1,
+        "regedit.c:1316": 1,
+        "regedit.c:1322": 1,
+        "regedit.c:1328": 1,
+        "regedit.c:1337": 1,
+        "regedit.c:1338": 1,
+        "regedit.c:1339": 1,
+        "regedit.c:1340": 1,
+        "regedit.c:1341": 1,
+        "regedit.c:1347": 1,
+        "regedit.c:1348": 1,
+        "regedit.c:1355": 1,
+        "regedit.c:1356": 1,
+        "regedit.c:1357": 1,
+        "regedit.c:1363": 1,
+        "regedit.c:1364": 1,
+        "regedit.c:1372": 1,
+        "regedit.c:1373": 1,
+        "regedit.c:1374": 1,
+        "regedit.c:1375": 1,
+        "regedit.c:1381": 1,
+        "regedit.c:1386": 1,
+        "regedit.c:1395": 1,
+        "regedit.c:1396": 1,
+        "regedit.c:1397": 1,
+        "regedit.c:1405": 1,
+        "regedit.c:1406": 1,
+        "regedit.c:1424": 1,
+        "regedit.c:1425": 1,
+        "regedit.c:1426": 1,
+        "regedit.c:1427": 1,
+        "regedit.c:1428": 1,
+        "regedit.c:1429": 1,
+        "regedit.c:1446": 1,
+        "regedit.c:1447": 1,
+        "regedit.c:1448": 1,
+        "regedit.c:1449": 1,
+        "regedit.c:1450": 1,
+        "regedit.c:1451": 1,
+        "regedit.c:1468": 1,
+        "regedit.c:1469": 1,
+        "regedit.c:1470": 1,
+        "regedit.c:1471": 1,
+        "regedit.c:1472": 1,
+        "regedit.c:1473": 1,
+        "regedit.c:1480": 1,
+        "regedit.c:1481": 1,
+        "regedit.c:1500": 1,
+        "regedit.c:1501": 1,
+        "regedit.c:1502": 1,
+        "regedit.c:1503": 1,
+        "regedit.c:1504": 1,
+        "regedit.c:1505": 1,
+        "regedit.c:1506": 1,
+        "regedit.c:1507": 1,
+        "regedit.c:1508": 1,
+        "regedit.c:1509": 1,
+        "regedit.c:1510": 1,
+        "regedit.c:1516": 1,
+        "regedit.c:1517": 1,
+        "regedit.c:1523": 1,
+        "regedit.c:1524": 1,
+        "regedit.c:1526": 1,
+        "regedit.c:1546": 1,
+        "regedit.c:1547": 1,
+        "regedit.c:1548": 1,
+        "regedit.c:1549": 1,
+        "regedit.c:1550": 1,
+        "regedit.c:1551": 1,
+        "regedit.c:1552": 1,
+        "regedit.c:1553": 1,
+        "regedit.c:1554": 1,
+        "regedit.c:1555": 1,
+        "regedit.c:1575": 1,
+        "regedit.c:1576": 1,
+        "regedit.c:1577": 1,
+        "regedit.c:1578": 1,
+        "regedit.c:1579": 1,
+        "regedit.c:1580": 1,
+        "regedit.c:1581": 1,
+        "regedit.c:1582": 1,
+        "regedit.c:1583": 1,
+        "regedit.c:1584": 1,
+        "regedit.c:1604": 1,
+        "regedit.c:1605": 1,
+        "regedit.c:1606": 1,
+        "regedit.c:1607": 1,
+        "regedit.c:1608": 1,
+        "regedit.c:1609": 1,
+        "regedit.c:1610": 1,
+        "regedit.c:1611": 1,
+        "regedit.c:1612": 1,
+        "regedit.c:1613": 1,
+        "regedit.c:1619": 1,
+        "regedit.c:1620": 1,
+        "regedit.c:1627": 1,
+        "regedit.c:1628": 1,
+        "regedit.c:1635": 1,
+        "regedit.c:1636": 1,
+        "regedit.c:1638": 1,
+        "regedit.c:1644": 1,
+        "regedit.c:1645": 1,
+        "regedit.c:1651": 1,
+        "regedit.c:1652": 1,
+        "regedit.c:1662": 1,
+        "regedit.c:1663": 1,
+        "regedit.c:1671": 1,
+        "regedit.c:1672": 1,
+        "regedit.c:1677": 1,
+        "regedit.c:1685": 1,
+        "regedit.c:1686": 1,
+        "regedit.c:1697": 1,
+        "regedit.c:1698": 1,
+        "regedit.c:1699": 1,
+        "regedit.c:1700": 1,
+        "regedit.c:1701": 1,
+        "regedit.c:1702": 1,
+        "regedit.c:1704": 1,
+        "regedit.c:1706": 1,
+        "regedit.c:2284": 1,
+        "regedit.c:2285": 1,
+        "regedit.c:2286": 1,
+        "regedit.c:2294": 1,
+        "regedit.c:2295": 1,
+        "regedit.c:2296": 1,
+        "regedit.c:2298": 1,
+        "regedit.c:2310": 1,
+        "regedit.c:2311": 1,
+        "regedit.c:2312": 1,
+        "regedit.c:2313": 1,
+        "regedit.c:2323": 1,
+        "regedit.c:2324": 1,
+        "regedit.c:2325": 1,
+        "regedit.c:2326": 1,
+        "regedit.c:2327": 1,
+        "regedit.c:2328": 1,
+        "regedit.c:2329": 1,
+        "regedit.c:2330": 1,
+        "regedit.c:2346": 1,
+        "regedit.c:2347": 1,
+        "regedit.c:2348": 1,
+        "regedit.c:2349": 1,
+        "regedit.c:2350": 1,
+        "regedit.c:2351": 1,
+        "regedit.c:2352": 1,
+        "regedit.c:2353": 1,
+        "regedit.c:2354": 1,
+        "regedit.c:2355": 1,
+        "regedit.c:2356": 1,
+        "regedit.c:2358": 1,
+        "regedit.c:2367": 1,
+        "regedit.c:2368": 1,
+        "regedit.c:2369": 1,
+        "regedit.c:2370": 1,
+        "regedit.c:2378": 1,
+        "regedit.c:2379": 1,
+        "regedit.c:2380": 1,
+        "regedit.c:2381": 1,
+        "regedit.c:2389": 1,
+        "regedit.c:2397": 1,
+        "regedit.c:2406": 1,
+        "regedit.c:2415": 1,
+        "regedit.c:2424": 1,
+        "regedit.c:2433": 1,
+        "regedit.c:2441": 1,
+        "regedit.c:2442": 1,
+        "regedit.c:2443": 1,
+        "regedit.c:2444": 1,
+        "regedit.c:2460": 1,
+        "regedit.c:2461": 1,
+        "regedit.c:2462": 1,
+        "regedit.c:2463": 1,
+        "regedit.c:2464": 1,
+        "regedit.c:2465": 1,
+        "regedit.c:2474": 1,
+        "regedit.c:2483": 1,
+        "regedit.c:2492": 1,
+        "regedit.c:2501": 1,
+        "regedit.c:2503": 1,
+        "regedit.c:2505": 1,
+        "regedit.c:2759": 1,
+        "regedit.c:2764": 1,
+        "regedit.c:2769": 1,
+        "regedit.c:2774": 1,
+        "regedit.c:2779": 1,
+        "regedit.c:2784": 1,
+        "regedit.c:2789": 1,
+        "regedit.c:2794": 1,
+        "regedit.c:2799": 1,
+        "regedit.c:2804": 1,
+        "regedit.c:2814": 1,
+        "regedit.c:2816": 1,
+        "regedit.c:2817": 1,
+        "regedit.c:2825": 1,
+        "regedit.c:2826": 1,
+        "regedit.c:2827": 1,
+        "regedit.c:2828": 1,
+        "regedit.c:2835": 1,
+        "regedit.c:2836": 1,
+        "regedit.c:2837": 1,
+        "regedit.c:2843": 1,
+        "regedit.c:2844": 1,
+        "regedit.c:2850": 1,
+        "regedit.c:2851": 1,
+        "regedit.c:2858": 1,
+        "regedit.c:2859": 1,
+        "regedit.c:2864": 1,
+        "regedit.c:2869": 1,
+        "regedit.c:2878": 1,
+        "regedit.c:2887": 1,
+        "regedit.c:2889": 1,
+        "regedit.c:2891": 1,
+        "regedit.c:291": 1,
+        "regedit.c:292": 1,
+        "regedit.c:297": 1,
+        "regedit.c:302": 1,
+        "regedit.c:3050": 1,
+        "regedit.c:3055": 1,
+        "regedit.c:3059": 1,
+        "regedit.c:3063": 1,
+        "regedit.c:3067": 1,
+        "regedit.c:307": 1,
+        "regedit.c:3071": 1,
+        "regedit.c:3072": 1,
+        "regedit.c:3076": 1,
+        "regedit.c:3077": 1,
+        "regedit.c:3082": 1,
+        "regedit.c:3083": 1,
+        "regedit.c:3084": 1,
+        "regedit.c:3085": 1,
+        "regedit.c:3086": 1,
+        "regedit.c:3087": 1,
+        "regedit.c:3092": 1,
+        "regedit.c:3093": 1,
+        "regedit.c:3094": 1,
+        "regedit.c:3095": 1,
+        "regedit.c:3096": 1,
+        "regedit.c:3097": 1,
+        "regedit.c:3098": 1,
+        "regedit.c:3103": 1,
+        "regedit.c:3104": 1,
+        "regedit.c:3105": 1,
+        "regedit.c:3106": 1,
+        "regedit.c:3107": 1,
+        "regedit.c:3108": 1,
+        "regedit.c:3109": 1,
+        "regedit.c:3110": 1,
+        "regedit.c:3116": 1,
+        "regedit.c:3117": 1,
+        "regedit.c:312": 1,
+        "regedit.c:3121": 1,
+        "regedit.c:3125": 1,
+        "regedit.c:3129": 1,
+        "regedit.c:3133": 1,
+        "regedit.c:3138": 1,
+        "regedit.c:3139": 1,
+        "regedit.c:3145": 1,
+        "regedit.c:3146": 1,
+        "regedit.c:3151": 1,
+        "regedit.c:3152": 1,
+        "regedit.c:3157": 1,
+        "regedit.c:3163": 1,
+        "regedit.c:3164": 1,
+        "regedit.c:317": 1,
+        "regedit.c:3170": 1,
+        "regedit.c:3171": 1,
+        "regedit.c:3173": 1,
+        "regedit.c:3175": 1,
+        "regedit.c:322": 1,
+        "regedit.c:327": 1,
+        "regedit.c:3328": 1,
+        "regedit.c:333": 1,
+        "regedit.c:334": 1,
+        "regedit.c:3340": 1,
+        "regedit.c:3341": 1,
+        "regedit.c:3342": 1,
+        "regedit.c:3343": 1,
+        "regedit.c:3344": 1,
+        "regedit.c:3345": 1,
+        "regedit.c:3355": 1,
+        "regedit.c:3356": 1,
+        "regedit.c:3357": 1,
+        "regedit.c:3358": 1,
+        "regedit.c:3359": 1,
+        "regedit.c:3360": 1,
+        "regedit.c:3362": 1,
+        "regedit.c:3364": 1,
+        "regedit.c:342": 1,
+        "regedit.c:343": 1,
+        "regedit.c:344": 1,
+        "regedit.c:345": 1,
+        "regedit.c:358": 1,
+        "regedit.c:359": 1,
+        "regedit.c:360": 1,
+        "regedit.c:361": 1,
+        "regedit.c:363": 1,
+        "regedit.c:368": 1,
+        "regedit.c:375": 1,
+        "regedit.c:376": 1,
+        "regedit.c:383": 1,
+        "regedit.c:385": 1,
+        "regedit.c:396": 1,
+        "regedit.c:397": 1,
+        "regedit.c:398": 1,
+        "regedit.c:399": 1,
+        "regedit.c:400": 1,
+        "regedit.c:401": 1,
+        "regedit.c:402": 1,
+        "regedit.c:408": 1,
+        "regedit.c:410": 1,
+        "regedit.c:427": 1,
+        "regedit.c:428": 1,
+        "regedit.c:429": 1,
+        "regedit.c:430": 1,
+        "regedit.c:431": 1,
+        "regedit.c:447": 1,
+        "regedit.c:448": 1,
+        "regedit.c:449": 1,
+        "regedit.c:453": 1,
+        "regedit.c:454": 1,
+        "regedit.c:455": 1,
+        "regedit.c:456": 1,
+        "regedit.c:461": 1,
+        "regedit.c:462": 1,
+        "regedit.c:463": 1,
+        "regedit.c:464": 1,
+        "regedit.c:482": 1,
+        "regedit.c:483": 1,
+        "regedit.c:484": 1,
+        "regedit.c:485": 1,
+        "regedit.c:486": 1,
+        "regedit.c:492": 1,
+        "regedit.c:493": 1,
+        "regedit.c:494": 1,
+        "regedit.c:495": 1,
+        "regedit.c:500": 1,
+        "regedit.c:501": 1,
+        "regedit.c:502": 1,
+        "regedit.c:503": 1,
+        "regedit.c:520": 1,
+        "regedit.c:521": 1,
+        "regedit.c:522": 1,
+        "regedit.c:523": 1,
+        "regedit.c:524": 1,
+        "regedit.c:525": 1,
+        "regedit.c:526": 1,
+        "regedit.c:527": 1,
+        "regedit.c:528": 1,
+        "regedit.c:529": 1,
+        "regedit.c:530": 1,
+        "regedit.c:531": 1,
+        "regedit.c:539": 1,
+        "regedit.c:540": 1,
+        "regedit.c:545": 1,
+        "regedit.c:551": 1,
+        "regedit.c:556": 1,
+        "regedit.c:561": 1,
+        "regedit.c:566": 1,
+        "regedit.c:571": 1,
+        "regedit.c:576": 1,
+        "regedit.c:592": 1,
+        "regedit.c:593": 1,
+        "regedit.c:594": 1,
+        "regedit.c:599": 1,
+        "regedit.c:600": 1,
+        "regedit.c:601": 1,
+        "regedit.c:602": 1,
+        "regedit.c:607": 1,
+        "regedit.c:608": 1,
+        "regedit.c:609": 1,
+        "regedit.c:610": 1,
+        "regedit.c:626": 1,
+        "regedit.c:627": 1,
+        "regedit.c:628": 1,
+        "regedit.c:629": 1,
+        "regedit.c:630": 1,
+        "regedit.c:641": 1,
+        "regedit.c:642": 1,
+        "regedit.c:643": 1,
+        "regedit.c:644": 1,
+        "regedit.c:645": 1,
+        "regedit.c:646": 1,
+        "regedit.c:654": 1,
+        "regedit.c:655": 1,
+        "regedit.c:656": 1,
+        "regedit.c:657": 1,
+        "regedit.c:670": 1,
+        "regedit.c:671": 1,
+        "regedit.c:672": 1,
+        "regedit.c:673": 1,
+        "regedit.c:674": 1,
+        "regedit.c:675": 1,
+        "regedit.c:676": 1,
+        "regedit.c:677": 1,
+        "regedit.c:678": 1,
+        "regedit.c:689": 1,
+        "regedit.c:690": 1,
+        "regedit.c:691": 1,
+        "regedit.c:692": 1,
+        "regedit.c:693": 1,
+        "regedit.c:694": 1,
+        "regedit.c:702": 1,
+        "regedit.c:703": 1,
+        "regedit.c:704": 1,
+        "regedit.c:706": 1
+      },
+      "unlocated": 0
+    },
+    "riched20_winetest.exe editor": {
+      "failures": 47,
+      "sites": {
+        "editor.c:1277": 1,
+        "editor.c:1287": 1,
+        "editor.c:1298": 1,
+        "editor.c:1308": 1,
+        "editor.c:6727": 1,
+        "editor.c:6736": 1,
+        "editor.c:6749": 1,
+        "editor.c:6752": 1,
+        "editor.c:6908": 6,
+        "editor.c:6910": 6,
+        "editor.c:6912": 6,
+        "editor.c:6916": 6,
+        "editor.c:6924": 6,
+        "editor.c:6927": 6,
+        "editor.c:831": 1,
+        "editor.c:833": 1,
+        "editor.c:8965": 1
+      },
+      "unlocated": 0
+    },
+    "riched20_winetest.exe richole": {
+      "failures": 4,
+      "sites": {
+        "richole.c:4280": 2,
+        "richole.c:4311": 2
+      },
+      "unlocated": 0
+    },
+    "riched32_winetest.exe editor": {
+      "failures": 3,
+      "sites": {
+        "editor.c:1032": 1,
+        "editor.c:1042": 1,
+        "editor.c:1053": 1
+      },
+      "unlocated": 0
+    },
+    "rsaenh_winetest.exe rsaenh": {
+      "failures": 419,
+      "sites": {
+        "rsaenh.c:1066": 3,
+        "rsaenh.c:1134": 3,
+        "rsaenh.c:1135": 3,
+        "rsaenh.c:1136": 3,
+        "rsaenh.c:1139": 3,
+        "rsaenh.c:1146": 3,
+        "rsaenh.c:1154": 3,
+        "rsaenh.c:1155": 3,
+        "rsaenh.c:1159": 3,
+        "rsaenh.c:1162": 3,
+        "rsaenh.c:1170": 12,
+        "rsaenh.c:1171": 12,
+        "rsaenh.c:1175": 12,
+        "rsaenh.c:1194": 12,
+        "rsaenh.c:1202": 12,
+        "rsaenh.c:1210": 12,
+        "rsaenh.c:1211": 12,
+        "rsaenh.c:1221": 3,
+        "rsaenh.c:1264": 1,
+        "rsaenh.c:1285": 1,
+        "rsaenh.c:1306": 1,
+        "rsaenh.c:142": 4,
+        "rsaenh.c:1852": 1,
+        "rsaenh.c:1879": 4,
+        "rsaenh.c:1928": 3,
+        "rsaenh.c:1933": 3,
+        "rsaenh.c:1939": 3,
+        "rsaenh.c:1940": 3,
+        "rsaenh.c:1945": 3,
+        "rsaenh.c:1952": 3,
+        "rsaenh.c:1971": 1,
+        "rsaenh.c:1976": 1,
+        "rsaenh.c:1982": 1,
+        "rsaenh.c:1985": 1,
+        "rsaenh.c:201": 1,
+        "rsaenh.c:203": 1,
+        "rsaenh.c:206": 1,
+        "rsaenh.c:211": 1,
+        "rsaenh.c:213": 1,
+        "rsaenh.c:215": 1,
+        "rsaenh.c:226": 1,
+        "rsaenh.c:274": 10,
+        "rsaenh.c:276": 10,
+        "rsaenh.c:278": 10,
+        "rsaenh.c:281": 10,
+        "rsaenh.c:3154": 1,
+        "rsaenh.c:3156": 1,
+        "rsaenh.c:3158": 1,
+        "rsaenh.c:3164": 1,
+        "rsaenh.c:3168": 1,
+        "rsaenh.c:3172": 1,
+        "rsaenh.c:3178": 1,
+        "rsaenh.c:3185": 1,
+        "rsaenh.c:3305": 1,
+        "rsaenh.c:3308": 1,
+        "rsaenh.c:3311": 1,
+        "rsaenh.c:3327": 1,
+        "rsaenh.c:3332": 1,
+        "rsaenh.c:3336": 1,
+        "rsaenh.c:3340": 1,
+        "rsaenh.c:3345": 1,
+        "rsaenh.c:3350": 1,
+        "rsaenh.c:3357": 1,
+        "rsaenh.c:3361": 1,
+        "rsaenh.c:3362": 1,
+        "rsaenh.c:3365": 1,
+        "rsaenh.c:3368": 1,
+        "rsaenh.c:3374": 1,
+        "rsaenh.c:3378": 1,
+        "rsaenh.c:3382": 1,
+        "rsaenh.c:3391": 1,
+        "rsaenh.c:3394": 1,
+        "rsaenh.c:3398": 1,
+        "rsaenh.c:3402": 1,
+        "rsaenh.c:3412": 1,
+        "rsaenh.c:3414": 1,
+        "rsaenh.c:3419": 1,
+        "rsaenh.c:3429": 1,
+        "rsaenh.c:3431": 1,
+        "rsaenh.c:3434": 1,
+        "rsaenh.c:3447": 1,
+        "rsaenh.c:3449": 1,
+        "rsaenh.c:3453": 1,
+        "rsaenh.c:3455": 1,
+        "rsaenh.c:3580": 1,
+        "rsaenh.c:3584": 1,
+        "rsaenh.c:3588": 1,
+        "rsaenh.c:3594": 1,
+        "rsaenh.c:3596": 1,
+        "rsaenh.c:3955": 40,
+        "rsaenh.c:3960": 40,
+        "rsaenh.c:4093": 1,
+        "rsaenh.c:4108": 4,
+        "rsaenh.c:4122": 4,
+        "rsaenh.c:4129": 4,
+        "rsaenh.c:4132": 4,
+        "rsaenh.c:4136": 4,
+        "rsaenh.c:4137": 4,
+        "rsaenh.c:4144": 4,
+        "rsaenh.c:4148": 4,
+        "rsaenh.c:4152": 4,
+        "rsaenh.c:4155": 4,
+        "rsaenh.c:4158": 4,
+        "rsaenh.c:4162": 4,
+        "rsaenh.c:4166": 4,
+        "rsaenh.c:4167": 4,
+        "rsaenh.c:4172": 4,
+        "rsaenh.c:4173": 4,
+        "rsaenh.c:4178": 4,
+        "rsaenh.c:4183": 4,
+        "rsaenh.c:4193": 4,
+        "rsaenh.c:4197": 4,
+        "rsaenh.c:4201": 4,
+        "rsaenh.c:4202": 4,
+        "rsaenh.c:4206": 4,
+        "rsaenh.c:4209": 4
+      },
+      "unlocated": 0
+    },
+    "rtl_unittest.exe RtlCaptureContext": {
+      "failures": 2,
+      "sites": {
+        "RtlCaptureContext.c:131": 1,
+        "RtlCaptureContext.c:134": 1
+      },
+      "unlocated": 0
+    },
+    "schannel_apitest.exe InitializeSecurityContext": {
+      "failures": 2,
+      "sites": {
+        "InitializeSecurityContext.c:129": 2
+      },
+      "unlocated": 0
+    },
+    "schannel_apitest.exe QueryContextAttributes": {
+      "failures": 5,
+      "sites": {
+        "QueryContextAttributes.c:105": 1,
+        "QueryContextAttributes.c:72": 1,
+        "QueryContextAttributes.c:73": 1,
+        "QueryContextAttributes.c:85": 1,
+        "QueryContextAttributes.c:90": 1
+      },
+      "unlocated": 0
+    },
+    "secur32_winetest.exe schannel": {
+      "failures": 3,
+      "sites": {
+        "schannel.c:449": 1,
+        "schannel.c:453": 1,
+        "schannel.c:872": 1
+      },
+      "unlocated": 0
+    },
+    "secur32_winetest.exe secur32": {
+      "failures": 1,
+      "sites": {
+        "secur32.c:462": 1
+      },
+      "unlocated": 0
+    },
+    "setupapi_apitest.exe devclass": {
+      "failures": 8,
+      "sites": {
+        "devclass.c:134": 1,
+        "devclass.c:139": 1,
+        "devclass.c:176": 1,
+        "devclass.c:181": 1,
+        "devclass.c:240": 1,
+        "devclass.c:242": 1,
+        "devclass.c:293": 1,
+        "devclass.c:299": 1
+      },
+      "unlocated": 0
+    },
+    "setupapi_winetest.exe devinst": {
+      "failures": 3,
+      "sites": {
+        "devinst.c:1442": 1,
+        "devinst.c:1446": 1,
+        "devinst.c:1450": 1
+      },
+      "unlocated": 0
+    },
+    "setupapi_winetest.exe misc": {
+      "failures": 3,
+      "sites": {
+        "misc.c:780": 1,
+        "misc.c:809": 1,
+        "misc.c:811": 1
+      },
+      "unlocated": 0
+    },
+    "shdocvw_apitest.exe WinList": {
+      "failures": 4,
+      "sites": {
+        "WinList.cpp:119": 1,
+        "WinList.cpp:124": 1,
+        "WinList.cpp:140": 1,
+        "WinList.cpp:141": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_apitest.exe LockServer": {
+      "failures": 5,
+      "sites": {
+        "LockServer.cpp:36": 1,
+        "LockServer.cpp:40": 1,
+        "LockServer.cpp:44": 1,
+        "LockServer.cpp:48": 1,
+        "LockServer.cpp:60": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_apitest.exe PathResolve": {
+      "failures": 556,
+      "sites": {
+        "PathResolve.cpp:750": 556
+      },
+      "unlocated": 0
+    },
+    "shell32_apitest.exe SHChangeNotify": {
+      "failures": 46,
+      "sites": {
+        "SHChangeNotify.cpp:291": 46
+      },
+      "unlocated": 0
+    },
+    "shell32_apitest.exe ShellHook": {
+      "failures": 216,
+      "sites": {
+        "ShellHook.cpp:301": 78,
+        "ShellHook.cpp:305": 138
+      },
+      "unlocated": 0
+    },
+    "shell32_apitest.exe ShellState": {
+      "failures": 4,
+      "sites": {
+        "ShellState.cpp:633": 1,
+        "ShellState.cpp:635": 1,
+        "ShellState.cpp:638": 1,
+        "ShellState.cpp:668": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_apitest.exe StartMenu": {
+      "failures": 3,
+      "sites": {
+        "StartMenu.cpp:92": 1,
+        "StartMenu.cpp:95": 1,
+        "StartMenu.cpp:96": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_apitest.exe SystemImageList": {
+      "failures": 1,
+      "sites": {
+        "SystemImageList.cpp:164": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_apitest.exe menu": {
+      "failures": 139,
+      "sites": {
+        "menu.cpp:261": 106,
+        "menu.cpp:269": 17,
+        "menu.cpp:270": 16
+      },
+      "unlocated": 0
+    },
+    "shell32_winetest.exe appbar": {
+      "failures": 35,
+      "sites": {
+        "appbar.c:223": 1,
+        "appbar.c:246": 1,
+        "appbar.c:258": 1,
+        "appbar.c:264": 1,
+        "appbar.c:275": 1,
+        "appbar.c:286": 1,
+        "appbar.c:287": 1,
+        "appbar.c:288": 1,
+        "appbar.c:296": 1,
+        "appbar.c:297": 1,
+        "appbar.c:298": 1,
+        "appbar.c:307": 1,
+        "appbar.c:308": 1,
+        "appbar.c:316": 1,
+        "appbar.c:317": 1,
+        "appbar.c:318": 1,
+        "appbar.c:323": 1,
+        "appbar.c:329": 1,
+        "appbar.c:342": 1,
+        "appbar.c:348": 1,
+        "appbar.c:355": 1,
+        "appbar.c:74": 7,
+        "appbar.c:96": 7
+      },
+      "unlocated": 0
+    },
+    "shell32_winetest.exe autocomplete": {
+      "failures": 65,
+      "sites": {
+        "autocomplete.c:615": 16,
+        "autocomplete.c:623": 6,
+        "autocomplete.c:638": 8,
+        "autocomplete.c:651": 6,
+        "autocomplete.c:655": 4,
+        "autocomplete.c:668": 6,
+        "autocomplete.c:675": 6,
+        "autocomplete.c:681": 8,
+        "autocomplete.c:685": 4,
+        "autocomplete.c:779": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_winetest.exe ebrowser": {
+      "failures": 1,
+      "sites": {
+        "ebrowser.c:529": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_winetest.exe shelldispatch": {
+      "failures": 1,
+      "sites": {
+        "shelldispatch.c:1028": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_winetest.exe shellole": {
+      "failures": 3,
+      "sites": {
+        "shellole.c:913": 1,
+        "shellole.c:916": 1,
+        "shellole.c:917": 1
+      },
+      "unlocated": 0
+    },
+    "shell32_winetest.exe shlexec": {
+      "failures": 2,
+      "sites": {
+        "shlexec.c:2078": 2
+      },
+      "unlocated": 0
+    },
+    "shell32_winetest.exe systray": {
+      "failures": 5,
+      "sites": {
+        "systray.c:48": 1,
+        "systray.c:57": 1,
+        "systray.c:68": 1,
+        "systray.c:75": 1,
+        "systray.c:78": 1
+      },
+      "unlocated": 0
+    },
+    "shlwapi_apitest.exe AssocQueryKey": {
+      "failures": 3,
+      "sites": {
+        "AssocQueryKey.c:589": 1,
+        "AssocQueryKey.c:590": 1,
+        "AssocQueryKey.c:591": 1
+      },
+      "unlocated": 0
+    },
+    "spoolss_apitest.exe AlignRpcPtr": {
+      "failures": 8,
+      "sites": {
+        "AlignRpcPtr.c:38": 1,
+        "AlignRpcPtr.c:55": 1,
+        "AlignRpcPtr.c:60": 1,
+        "AlignRpcPtr.c:71": 1,
+        "AlignRpcPtr.c:75": 1,
+        "AlignRpcPtr.c:76": 1,
+        "AlignRpcPtr.c:80": 1,
+        "AlignRpcPtr.c:85": 1
+      },
+      "unlocated": 0
+    },
+    "ucrtbase_winetest.exe misc": {
+      "failures": 2,
+      "sites": {
+        "misc.c:570": 1,
+        "misc.c:832": 1
+      },
+      "unlocated": 0
+    },
+    "ucrtbase_winetest.exe string": {
+      "failures": 3,
+      "sites": {
+        "string.c:639": 1,
+        "string.c:641": 1,
+        "string.c:643": 1
+      },
+      "unlocated": 0
+    },
+    "uiautomationcore_winetest.exe uiautomation": {
+      "failures": 244,
+      "sites": {
+        "uiautomation.c:10003": 1,
+        "uiautomation.c:10098": 1,
+        "uiautomation.c:10127": 1,
+        "uiautomation.c:10198": 1,
+        "uiautomation.c:10243": 1,
+        "uiautomation.c:10314": 1,
+        "uiautomation.c:10705": 1,
+        "uiautomation.c:10707": 1,
+        "uiautomation.c:10762": 1,
+        "uiautomation.c:10830": 1,
+        "uiautomation.c:10893": 1,
+        "uiautomation.c:10923": 1,
+        "uiautomation.c:10967": 1,
+        "uiautomation.c:11007": 1,
+        "uiautomation.c:11053": 1,
+        "uiautomation.c:11098": 1,
+        "uiautomation.c:11100": 1,
+        "uiautomation.c:11119": 1,
+        "uiautomation.c:11198": 1,
+        "uiautomation.c:11742": 1,
+        "uiautomation.c:11776": 7,
+        "uiautomation.c:11811": 3,
+        "uiautomation.c:11846": 2,
+        "uiautomation.c:11888": 1,
+        "uiautomation.c:11924": 2,
+        "uiautomation.c:11959": 1,
+        "uiautomation.c:12018": 4,
+        "uiautomation.c:12081": 4,
+        "uiautomation.c:12136": 3,
+        "uiautomation.c:12188": 1,
+        "uiautomation.c:12235": 1,
+        "uiautomation.c:12401": 1,
+        "uiautomation.c:12406": 4,
+        "uiautomation.c:13966": 7,
+        "uiautomation.c:13983": 3,
+        "uiautomation.c:13998": 2,
+        "uiautomation.c:14012": 1,
+        "uiautomation.c:14031": 1,
+        "uiautomation.c:14047": 1,
+        "uiautomation.c:14099": 4,
+        "uiautomation.c:14130": 4,
+        "uiautomation.c:14159": 3,
+        "uiautomation.c:14180": 1,
+        "uiautomation.c:14200": 1,
+        "uiautomation.c:14242": 4,
+        "uiautomation.c:14265": 1,
+        "uiautomation.c:14564": 1,
+        "uiautomation.c:14565": 1,
+        "uiautomation.c:14566": 1,
+        "uiautomation.c:14693": 2,
+        "uiautomation.c:14694": 2,
+        "uiautomation.c:14704": 2,
+        "uiautomation.c:14705": 2,
+        "uiautomation.c:14722": 2,
+        "uiautomation.c:14723": 2,
+        "uiautomation.c:14806": 1,
+        "uiautomation.c:14807": 1,
+        "uiautomation.c:14808": 1,
+        "uiautomation.c:14828": 5,
+        "uiautomation.c:14829": 5,
+        "uiautomation.c:14830": 4,
+        "uiautomation.c:14964": 1,
+        "uiautomation.c:15029": 12,
+        "uiautomation.c:15433": 1,
+        "uiautomation.c:15442": 1,
+        "uiautomation.c:15467": 1,
+        "uiautomation.c:15469": 1,
+        "uiautomation.c:15475": 1,
+        "uiautomation.c:15477": 1,
+        "uiautomation.c:15486": 1,
+        "uiautomation.c:15534": 1,
+        "uiautomation.c:15553": 1,
+        "uiautomation.c:15599": 3,
+        "uiautomation.c:15805": 12,
+        "uiautomation.c:16735": 1,
+        "uiautomation.c:16736": 1,
+        "uiautomation.c:16790": 1,
+        "uiautomation.c:16825": 1,
+        "uiautomation.c:16894": 1,
+        "uiautomation.c:16895": 1,
+        "uiautomation.c:16896": 1,
+        "uiautomation.c:17021": 2,
+        "uiautomation.c:17031": 2,
+        "uiautomation.c:17048": 2,
+        "uiautomation.c:17225": 15,
+        "uiautomation.c:17644": 1,
+        "uiautomation.c:18089": 1,
+        "uiautomation.c:18625": 1,
+        "uiautomation.c:6561": 1,
+        "uiautomation.c:6585": 1,
+        "uiautomation.c:6621": 1,
+        "uiautomation.c:6652": 1,
+        "uiautomation.c:6654": 1,
+        "uiautomation.c:6684": 1,
+        "uiautomation.c:6686": 1,
+        "uiautomation.c:7544": 1,
+        "uiautomation.c:7546": 1,
+        "uiautomation.c:7873": 1,
+        "uiautomation.c:8003": 1,
+        "uiautomation.c:8047": 1,
+        "uiautomation.c:8119": 1,
+        "uiautomation.c:8147": 1,
+        "uiautomation.c:8166": 1,
+        "uiautomation.c:8452": 1,
+        "uiautomation.c:8526": 1,
+        "uiautomation.c:9218": 1,
+        "uiautomation.c:9219": 1,
+        "uiautomation.c:9220": 1,
+        "uiautomation.c:9263": 1,
+        "uiautomation.c:9264": 1,
+        "uiautomation.c:9265": 1,
+        "uiautomation.c:9381": 1,
+        "uiautomation.c:9382": 1,
+        "uiautomation.c:9383": 1,
+        "uiautomation.c:9418": 1,
+        "uiautomation.c:9456": 1,
+        "uiautomation.c:9457": 1,
+        "uiautomation.c:9458": 1,
+        "uiautomation.c:9759": 1,
+        "uiautomation.c:9790": 1,
+        "uiautomation.c:9826": 1,
+        "uiautomation.c:9863": 1,
+        "uiautomation.c:9889": 1,
+        "uiautomation.c:9921": 1,
+        "uiautomation.c:9963": 1
+      },
+      "unlocated": 20
+    },
+    "umkm_apitest.exe XStateConfig": {
+      "failures": 2,
+      "sites": {
+        "XStateConfig.cpp:350": 1,
+        "XStateConfig.cpp:352": 1
+      },
+      "unlocated": 0
+    },
+    "urlmon_winetest.exe misc": {
+      "failures": 6,
+      "sites": {
+        "misc.c:1465": 3,
+        "misc.c:1589": 3
+      },
+      "unlocated": 0
+    },
+    "urlmon_winetest.exe protocol": {
+      "failures": 16,
+      "sites": {
+        "protocol.c:1190": 1,
+        "protocol.c:1196": 1,
+        "protocol.c:1198": 1,
+        "protocol.c:1201": 1,
+        "protocol.c:1203": 1,
+        "protocol.c:3247": 1,
+        "protocol.c:3320": 1,
+        "protocol.c:3321": 1,
+        "protocol.c:3322": 1,
+        "protocol.c:3338": 1,
+        "protocol.c:3472": 1,
+        "protocol.c:3476": 1,
+        "protocol.c:3477": 1,
+        "protocol.c:3480": 1,
+        "protocol.c:3567": 1,
+        "protocol.c:898": 1
+      },
+      "unlocated": 0
+    },
+    "urlmon_winetest.exe url": {
+      "failures": 7,
+      "sites": {
+        "url.c:1845": 1,
+        "url.c:1856": 1,
+        "url.c:3283": 1,
+        "url.c:3291": 1,
+        "url.c:3292": 1,
+        "url.c:3293": 1,
+        "url.c:3305": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe AttachThreadInput": {
+      "failures": 32,
+      "sites": {
+        "AttachThreadInput.c:256": 1,
+        "AttachThreadInput.c:260": 1,
+        "AttachThreadInput.c:356": 1,
+        "AttachThreadInput.c:365": 1,
+        "AttachThreadInput.c:366": 1,
+        "AttachThreadInput.c:372": 1,
+        "AttachThreadInput.c:373": 1,
+        "AttachThreadInput.c:379": 1,
+        "AttachThreadInput.c:388": 1,
+        "AttachThreadInput.c:389": 1,
+        "AttachThreadInput.c:400": 1,
+        "AttachThreadInput.c:409": 1,
+        "AttachThreadInput.c:416": 1,
+        "AttachThreadInput.c:423": 1,
+        "AttachThreadInput.c:430": 1,
+        "AttachThreadInput.c:431": 1,
+        "AttachThreadInput.c:439": 1,
+        "AttachThreadInput.c:440": 1,
+        "AttachThreadInput.c:446": 1,
+        "AttachThreadInput.c:553": 1,
+        "AttachThreadInput.c:566": 2,
+        "AttachThreadInput.c:584": 2,
+        "AttachThreadInput.c:593": 1,
+        "AttachThreadInput.c:604": 2,
+        "AttachThreadInput.c:625": 2,
+        "AttachThreadInput.c:635": 1,
+        "AttachThreadInput.c:646": 2
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe CloseWindow": {
+      "failures": 7,
+      "sites": {
+        "CloseWindow.c:115": 1,
+        "CloseWindow.c:127": 1,
+        "CloseWindow.c:58": 1,
+        "CloseWindow.c:59": 1,
+        "CloseWindow.c:75": 1,
+        "CloseWindow.c:76": 1,
+        "CloseWindow.c:77": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe CreateDialog": {
+      "failures": 1,
+      "sites": {
+        "CreateDialog.c:84": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe CreateIconFromResourceEx": {
+      "failures": 7,
+      "sites": {
+        "CreateIconFromResourceEx.c:36": 1,
+        "CreateIconFromResourceEx.c:39": 1,
+        "CreateIconFromResourceEx.c:40": 1,
+        "CreateIconFromResourceEx.c:43": 1,
+        "CreateIconFromResourceEx.c:44": 1,
+        "CreateIconFromResourceEx.c:45": 1,
+        "CreateIconFromResourceEx.c:46": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe CreateWindowEx": {
+      "failures": 40,
+      "sites": {
+        "CreateWindowEx.c:1105": 19,
+        "CreateWindowEx.c:1119": 19,
+        "CreateWindowEx.c:45": 1,
+        "CreateWindowEx.c:58": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe DM_REPOSITION": {
+      "failures": 1,
+      "sites": {
+        "DM_REPOSITION.c:74": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe DeferWindowPos": {
+      "failures": 8,
+      "sites": {
+        "DeferWindowPos.c:151": 1,
+        "DeferWindowPos.c:169": 1,
+        "DeferWindowPos.c:213": 1,
+        "DeferWindowPos.c:226": 1,
+        "DeferWindowPos.c:242": 1,
+        "DeferWindowPos.c:447": 2,
+        "DeferWindowPos.c:452": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe GetClassInfo": {
+      "failures": 1,
+      "sites": {
+        "GetClassInfo.c:106": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe GetIconInfo": {
+      "failures": 29,
+      "sites": {
+        "GetIconInfo.c:101": 2,
+        "GetIconInfo.c:63": 2,
+        "GetIconInfo.c:65": 2,
+        "GetIconInfo.c:70": 1,
+        "GetIconInfo.c:79": 2,
+        "GetIconInfo.c:82": 2,
+        "GetIconInfo.c:83": 1,
+        "GetIconInfo.c:84": 1,
+        "GetIconInfo.c:85": 1,
+        "GetIconInfo.c:86": 2,
+        "GetIconInfo.c:87": 1,
+        "GetIconInfo.c:88": 2,
+        "GetIconInfo.c:89": 1,
+        "GetIconInfo.c:91": 2,
+        "GetIconInfo.c:92": 1,
+        "GetIconInfo.c:93": 1,
+        "GetIconInfo.c:94": 1,
+        "GetIconInfo.c:95": 1,
+        "GetIconInfo.c:96": 1,
+        "GetIconInfo.c:97": 1,
+        "GetIconInfo.c:98": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe GetKeyState": {
+      "failures": 1,
+      "sites": {
+        "GetKeyState.c:110": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe GetMessageTime": {
+      "failures": 3,
+      "sites": {
+        "GetMessageTime.c:96": 1,
+        "GetMessageTime.c:97": 1,
+        "GetMessageTime.c:98": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe GetSystemMetrics": {
+      "failures": 1,
+      "sites": {
+        "GetSystemMetrics.c:112": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe KbdLayout": {
+      "failures": 15,
+      "sites": {
+        "KbdLayout.c:58": 15
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe LookupIconIdFromDirectoryEx": {
+      "failures": 1,
+      "sites": {
+        "LookupIconIdFromDirectoryEx.c:126": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe MenuUI": {
+      "failures": 77,
+      "sites": {
+        "MenuUI.c:274": 1,
+        "MenuUI.c:279": 1,
+        "MenuUI.c:286": 1,
+        "MenuUI.c:294": 1,
+        "MenuUI.c:295": 1,
+        "MenuUI.c:298": 1,
+        "MenuUI.c:305": 1,
+        "MenuUI.c:312": 1,
+        "MenuUI.c:317": 1,
+        "MenuUI.c:318": 1,
+        "MenuUI.c:337": 1,
+        "MenuUI.c:347": 1,
+        "MenuUI.c:352": 1,
+        "MenuUI.c:357": 1,
+        "MenuUI.c:362": 1,
+        "MenuUI.c:371": 1,
+        "MenuUI.c:376": 1,
+        "MenuUI.c:380": 1,
+        "MenuUI.c:387": 1,
+        "MenuUI.c:392": 1,
+        "MenuUI.c:396": 1,
+        "MenuUI.c:403": 1,
+        "MenuUI.c:412": 1,
+        "MenuUI.c:414": 1,
+        "MenuUI.c:418": 1,
+        "MenuUI.c:422": 1,
+        "MenuUI.c:424": 1,
+        "MenuUI.c:429": 1,
+        "MenuUI.c:452": 1,
+        "MenuUI.c:455": 1,
+        "MenuUI.c:462": 1,
+        "MenuUI.c:470": 1,
+        "MenuUI.c:471": 1,
+        "MenuUI.c:474": 1,
+        "MenuUI.c:479": 1,
+        "MenuUI.c:480": 1,
+        "MenuUI.c:488": 1,
+        "MenuUI.c:498": 1,
+        "MenuUI.c:505": 1,
+        "MenuUI.c:510": 1,
+        "MenuUI.c:511": 1,
+        "MenuUI.c:520": 1,
+        "MenuUI.c:525": 1,
+        "MenuUI.c:526": 1,
+        "MenuUI.c:534": 1,
+        "MenuUI.c:543": 1,
+        "MenuUI.c:552": 1,
+        "MenuUI.c:559": 1,
+        "MenuUI.c:565": 1,
+        "MenuUI.c:571": 1,
+        "MenuUI.c:578": 1,
+        "MenuUI.c:584": 1,
+        "MenuUI.c:592": 1,
+        "MenuUI.c:599": 1,
+        "MenuUI.c:604": 1,
+        "MenuUI.c:605": 1,
+        "MenuUI.c:616": 1,
+        "MenuUI.c:623": 1,
+        "MenuUI.c:628": 1,
+        "MenuUI.c:629": 1,
+        "MenuUI.c:637": 1,
+        "MenuUI.c:642": 1,
+        "MenuUI.c:643": 1,
+        "MenuUI.c:651": 1,
+        "MenuUI.c:658": 1,
+        "MenuUI.c:665": 1,
+        "MenuUI.c:670": 1,
+        "MenuUI.c:671": 1,
+        "MenuUI.c:691": 1,
+        "MenuUI.c:692": 1,
+        "MenuUI.c:700": 1,
+        "MenuUI.c:703": 1,
+        "MenuUI.c:714": 1,
+        "MenuUI.c:719": 1,
+        "MenuUI.c:720": 1,
+        "MenuUI.c:724": 1,
+        "MenuUI.c:728": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe MessageStateAnalyzer": {
+      "failures": 12,
+      "sites": {
+        "MessageStateAnalyzer.c:162": 1,
+        "MessageStateAnalyzer.c:166": 4,
+        "MessageStateAnalyzer.c:246": 1,
+        "MessageStateAnalyzer.c:89": 6
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe NcPaintRgn": {
+      "failures": 2,
+      "sites": {
+        "NcPaintRgn.c:101": 1,
+        "NcPaintRgn.c:94": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe PrivateExtractIcons": {
+      "failures": 4,
+      "sites": {
+        "PrivateExtractIcons.c:196": 1,
+        "PrivateExtractIcons.c:206": 1,
+        "PrivateExtractIcons.c:208": 1,
+        "PrivateExtractIcons.c:213": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe RedrawWindow": {
+      "failures": 39,
+      "sites": {
+        "RedrawWindow.c:428": 36,
+        "RedrawWindow.c:60": 1,
+        "RedrawWindow.c:86": 1,
+        "RedrawWindow.c:87": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe RegisterHotKey": {
+      "failures": 13,
+      "sites": {
+        "RegisterHotKey.c:114": 1,
+        "RegisterHotKey.c:124": 1,
+        "RegisterHotKey.c:134": 1,
+        "RegisterHotKey.c:144": 1,
+        "RegisterHotKey.c:164": 1,
+        "RegisterHotKey.c:178": 1,
+        "RegisterHotKey.c:190": 1,
+        "RegisterHotKey.c:194": 1,
+        "RegisterHotKey.c:208": 1,
+        "RegisterHotKey.c:66": 1,
+        "RegisterHotKey.c:72": 1,
+        "RegisterHotKey.c:82": 1,
+        "RegisterHotKey.c:94": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe RegisterPowerSettingNotification": {
+      "failures": 2,
+      "sites": {
+        "RegisterPowerSettingNotification.c:192": 1,
+        "RegisterPowerSettingNotification.c:243": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe ScrollWindowEx": {
+      "failures": 5,
+      "sites": {
+        "ScrollWindowEx.c:33": 1,
+        "ScrollWindowEx.c:38": 1,
+        "ScrollWindowEx.c:40": 1,
+        "ScrollWindowEx.c:46": 1,
+        "ScrollWindowEx.c:54": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe SetCursorPos": {
+      "failures": 8,
+      "sites": {
+        "SetCursorPos.c:145": 4,
+        "SetCursorPos.c:169": 1,
+        "SetCursorPos.c:181": 1,
+        "SetCursorPos.c:188": 1,
+        "SetCursorPos.c:196": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe SetFocus": {
+      "failures": 6,
+      "sites": {
+        "SetFocus.c:101": 1,
+        "SetFocus.c:106": 1,
+        "SetFocus.c:153": 1,
+        "SetFocus.c:49": 1,
+        "SetFocus.c:54": 1,
+        "SetFocus.c:64": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe SetWindowPlacement": {
+      "failures": 1,
+      "sites": {
+        "SetWindowPlacement.c:41": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe SwitchToThisWindow": {
+      "failures": 7,
+      "sites": {
+        "SwitchToThisWindow.c:100": 1,
+        "SwitchToThisWindow.c:101": 1,
+        "SwitchToThisWindow.c:120": 1,
+        "SwitchToThisWindow.c:125": 1,
+        "SwitchToThisWindow.c:126": 1,
+        "SwitchToThisWindow.c:136": 1,
+        "SwitchToThisWindow.c:137": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe SystemMenu": {
+      "failures": 1,
+      "sites": {
+        "SystemMenu.c:724": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe SystemParametersInfo": {
+      "failures": 38,
+      "sites": {
+        "SystemParametersInfo.c:123": 8,
+        "SystemParametersInfo.c:128": 10,
+        "SystemParametersInfo.c:134": 10,
+        "SystemParametersInfo.c:140": 10
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe TrackMouseEvent": {
+      "failures": 104,
+      "sites": {
+        "TrackMouseEvent.c:281": 6,
+        "TrackMouseEvent.c:286": 1,
+        "TrackMouseEvent.c:288": 1,
+        "TrackMouseEvent.c:293": 1,
+        "TrackMouseEvent.c:294": 1,
+        "TrackMouseEvent.c:295": 1,
+        "TrackMouseEvent.c:296": 8,
+        "TrackMouseEvent.c:300": 1,
+        "TrackMouseEvent.c:301": 1,
+        "TrackMouseEvent.c:303": 6,
+        "TrackMouseEvent.c:310": 1,
+        "TrackMouseEvent.c:311": 6,
+        "TrackMouseEvent.c:323": 4,
+        "TrackMouseEvent.c:324": 1,
+        "TrackMouseEvent.c:328": 1,
+        "TrackMouseEvent.c:329": 1,
+        "TrackMouseEvent.c:330": 6,
+        "TrackMouseEvent.c:337": 1,
+        "TrackMouseEvent.c:339": 7,
+        "TrackMouseEvent.c:347": 1,
+        "TrackMouseEvent.c:348": 1,
+        "TrackMouseEvent.c:353": 1,
+        "TrackMouseEvent.c:354": 1,
+        "TrackMouseEvent.c:355": 1,
+        "TrackMouseEvent.c:356": 8,
+        "TrackMouseEvent.c:365": 1,
+        "TrackMouseEvent.c:370": 2,
+        "TrackMouseEvent.c:371": 1,
+        "TrackMouseEvent.c:382": 1,
+        "TrackMouseEvent.c:383": 1,
+        "TrackMouseEvent.c:384": 1,
+        "TrackMouseEvent.c:385": 7,
+        "TrackMouseEvent.c:392": 1,
+        "TrackMouseEvent.c:393": 1,
+        "TrackMouseEvent.c:394": 1,
+        "TrackMouseEvent.c:395": 3,
+        "TrackMouseEvent.c:406": 1,
+        "TrackMouseEvent.c:407": 1,
+        "TrackMouseEvent.c:408": 1,
+        "TrackMouseEvent.c:409": 5,
+        "TrackMouseEvent.c:420": 1,
+        "TrackMouseEvent.c:421": 1,
+        "TrackMouseEvent.c:430": 1,
+        "TrackMouseEvent.c:432": 3,
+        "TrackMouseEvent.c:436": 1,
+        "TrackMouseEvent.c:437": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe TrackPopupMenuEx": {
+      "failures": 2,
+      "sites": {
+        "TrackPopupMenuEx.c:236": 1,
+        "TrackPopupMenuEx.c:241": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe WndProc": {
+      "failures": 4,
+      "sites": {
+        "WndProc.c:144": 1,
+        "WndProc.c:148": 1,
+        "WndProc.c:152": 1,
+        "WndProc.c:156": 1
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe desktop": {
+      "failures": 36,
+      "sites": {
+        "desktop.c:200": 1,
+        "desktop.c:206": 1,
+        "desktop.c:207": 1,
+        "desktop.c:209": 1,
+        "desktop.c:212": 1,
+        "desktop.c:217": 1,
+        "desktop.c:307": 1,
+        "desktop.c:309": 1,
+        "desktop.c:310": 1,
+        "desktop.c:315": 1,
+        "desktop.c:320": 1,
+        "desktop.c:325": 1,
+        "desktop.c:328": 1,
+        "desktop.c:333": 1,
+        "desktop.c:338": 1,
+        "desktop.c:343": 1,
+        "desktop.c:346": 1,
+        "desktop.c:351": 1,
+        "desktop.c:355": 1,
+        "desktop.c:371": 1,
+        "desktop.c:375": 1,
+        "desktop.c:379": 1,
+        "desktop.c:389": 1,
+        "desktop.c:391": 1,
+        "desktop.c:392": 1,
+        "desktop.c:395": 1,
+        "desktop.c:399": 1,
+        "desktop.c:48": 1,
+        "desktop.c:58": 3,
+        "desktop.c:64": 1,
+        "desktop.c:93": 4
+      },
+      "unlocated": 0
+    },
+    "user32_apitest.exe keybd_event": {
+      "failures": 16,
+      "sites": {
+        "keybd_event.c:16": 16
+      },
+      "unlocated": 0
+    },
+    "user32_dynamic_apitest.exe load": {
+      "failures": 6,
+      "sites": {
+        "load.c:106": 1,
+        "load.c:113": 1,
+        "load.c:114": 1,
+        "load.c:70": 1,
+        "load.c:77": 1,
+        "load.c:78": 1
+      },
+      "unlocated": 0
+    },
+    "user32_winetest.exe clipboard": {
+      "failures": 82,
+      "sites": {
+        "clipboard.c:110": 1,
+        "clipboard.c:111": 1,
+        "clipboard.c:146": 1,
+        "clipboard.c:1499": 1,
+        "clipboard.c:1501": 1,
+        "clipboard.c:1504": 1,
+        "clipboard.c:1505": 1,
+        "clipboard.c:1507": 1,
+        "clipboard.c:1508": 1,
+        "clipboard.c:1511": 1,
+        "clipboard.c:1512": 1,
+        "clipboard.c:1514": 1,
+        "clipboard.c:1515": 1,
+        "clipboard.c:1517": 1,
+        "clipboard.c:1518": 1,
+        "clipboard.c:1520": 1,
+        "clipboard.c:1521": 1,
+        "clipboard.c:1523": 1,
+        "clipboard.c:1524": 1,
+        "clipboard.c:1526": 1,
+        "clipboard.c:1527": 1,
+        "clipboard.c:1541": 1,
+        "clipboard.c:1542": 1,
+        "clipboard.c:1544": 1,
+        "clipboard.c:1545": 1,
+        "clipboard.c:1547": 1,
+        "clipboard.c:1548": 1,
+        "clipboard.c:1560": 1,
+        "clipboard.c:1561": 1,
+        "clipboard.c:1564": 1,
+        "clipboard.c:1565": 1,
+        "clipboard.c:1568": 1,
+        "clipboard.c:1569": 1,
+        "clipboard.c:1572": 1,
+        "clipboard.c:1573": 1,
+        "clipboard.c:1576": 1,
+        "clipboard.c:1577": 1,
+        "clipboard.c:1580": 1,
+        "clipboard.c:1581": 1,
+        "clipboard.c:1584": 1,
+        "clipboard.c:1585": 1,
+        "clipboard.c:1592": 1,
+        "clipboard.c:1598": 1,
+        "clipboard.c:1599": 1,
+        "clipboard.c:1600": 1,
+        "clipboard.c:1603": 1,
+        "clipboard.c:1604": 1,
+        "clipboard.c:1609": 1,
+        "clipboard.c:1624": 1,
+        "clipboard.c:1629": 1,
+        "clipboard.c:1630": 1,
+        "clipboard.c:1631": 1,
+        "clipboard.c:1632": 1,
+        "clipboard.c:1633": 1,
+        "clipboard.c:1636": 1,
+        "clipboard.c:1639": 1,
+        "clipboard.c:1642": 1,
+        "clipboard.c:1645": 1,
+        "clipboard.c:1648": 1,
+        "clipboard.c:1649": 1,
+        "clipboard.c:165": 1,
+        "clipboard.c:1652": 1,
+        "clipboard.c:1653": 1,
+        "clipboard.c:1656": 1,
+        "clipboard.c:1657": 1,
+        "clipboard.c:1697": 1,
+        "clipboard.c:1699": 1,
+        "clipboard.c:1701": 1,
+        "clipboard.c:1703": 1,
+        "clipboard.c:1705": 1,
+        "clipboard.c:1707": 1,
+        "clipboard.c:1709": 1,
+        "clipboard.c:1711": 1,
+        "clipboard.c:1720": 1,
+        "clipboard.c:1732": 1,
+        "clipboard.c:347": 1,
+        "clipboard.c:349": 1,
+        "clipboard.c:350": 1,
+        "clipboard.c:354": 1,
+        "clipboard.c:357": 1,
+        "clipboard.c:418": 1
+      },
+      "unlocated": 1
+    },
+    "user32_winetest.exe cursoricon": {
+      "failures": 20,
+      "sites": {
+        "cursoricon.c:2577": 1,
+        "cursoricon.c:2579": 1,
+        "cursoricon.c:2581": 1,
+        "cursoricon.c:2583": 1,
+        "cursoricon.c:2585": 1,
+        "cursoricon.c:2587": 1,
+        "cursoricon.c:2601": 1,
+        "cursoricon.c:2605": 1,
+        "cursoricon.c:2607": 1,
+        "cursoricon.c:2612": 1,
+        "cursoricon.c:2616": 1,
+        "cursoricon.c:2618": 1,
+        "cursoricon.c:2624": 1,
+        "cursoricon.c:2628": 1,
+        "cursoricon.c:2630": 1,
+        "cursoricon.c:2635": 1,
+        "cursoricon.c:2639": 1,
+        "cursoricon.c:2641": 1,
+        "cursoricon.c:2651": 1,
+        "cursoricon.c:2653": 1
+      },
+      "unlocated": 0
+    },
+    "user32_winetest.exe dce": {
+      "failures": 32,
+      "sites": {
+        "dce.c:243": 1,
+        "dce.c:257": 1,
+        "dce.c:277": 1,
+        "dce.c:284": 1,
+        "dce.c:289": 1,
+        "dce.c:299": 1,
+        "dce.c:302": 1,
+        "dce.c:323": 1,
+        "dce.c:330": 1,
+        "dce.c:336": 1,
+        "dce.c:346": 1,
+        "dce.c:349": 1,
+        "dce.c:379": 1,
+        "dce.c:401": 1,
+        "dce.c:412": 1,
+        "dce.c:417": 1,
+        "dce.c:428": 1,
+        "dce.c:440": 1,
+        "dce.c:445": 1,
+        "dce.c:450": 1,
+        "dce.c:477": 1,
+        "dce.c:482": 1,
+        "dce.c:494": 1,
+        "dce.c:514": 1,
+        "dce.c:518": 1,
+        "dce.c:519": 1,
+        "dce.c:520": 1,
+        "dce.c:521": 1,
+        "dce.c:543": 1,
+        "dce.c:554": 1,
+        "dce.c:562": 1,
+        "dce.c:573": 1
+      },
+      "unlocated": 0
+    },
+    "user32_winetest.exe input": {
+      "failures": 1536,
+      "sites": {
+        "input.c:1964": 1,
+        "input.c:1970": 1,
+        "input.c:1971": 1,
+        "input.c:1972": 1,
+        "input.c:1976": 1,
+        "input.c:2111": 1,
+        "input.c:2142": 1,
+        "input.c:2237": 1,
+        "input.c:2247": 1,
+        "input.c:2458": 1,
+        "input.c:2511": 1,
+        "input.c:2512": 1,
+        "input.c:2513": 1,
+        "input.c:2542": 1,
+        "input.c:2547": 1,
+        "input.c:2548": 1,
+        "input.c:2550": 1,
+        "input.c:2557": 1,
+        "input.c:2594": 1,
+        "input.c:2595": 1,
+        "input.c:2606": 1,
+        "input.c:2618": 1,
+        "input.c:2643": 1,
+        "input.c:2647": 1,
+        "input.c:2648": 1,
+        "input.c:2657": 1,
+        "input.c:2659": 1,
+        "input.c:2671": 1,
+        "input.c:2684": 1,
+        "input.c:2685": 1,
+        "input.c:2697": 1,
+        "input.c:2698": 1,
+        "input.c:2883": 2,
+        "input.c:2884": 4,
+        "input.c:3155": 3,
+        "input.c:3158": 7,
+        "input.c:3161": 5,
+        "input.c:3166": 13,
+        "input.c:3535": 2,
+        "input.c:3539": 2,
+        "input.c:3759": 1,
+        "input.c:3763": 1,
+        "input.c:3932": 2,
+        "input.c:4175": 1,
+        "input.c:4176": 1,
+        "input.c:4191": 1,
+        "input.c:4193": 1,
+        "input.c:4195": 1,
+        "input.c:4197": 1,
+        "input.c:4217": 1,
+        "input.c:4233": 1,
+        "input.c:4240": 2,
+        "input.c:4245": 2,
+        "input.c:4249": 2,
+        "input.c:4265": 2,
+        "input.c:4269": 2,
+        "input.c:4288": 2,
+        "input.c:4292": 2,
+        "input.c:4311": 2,
+        "input.c:4315": 2,
+        "input.c:4334": 2,
+        "input.c:4338": 2,
+        "input.c:4354": 1,
+        "input.c:4357": 1,
+        "input.c:4379": 2,
+        "input.c:4383": 2,
+        "input.c:4408": 2,
+        "input.c:4412": 2,
+        "input.c:4435": 2,
+        "input.c:4439": 2,
+        "input.c:4538": 2,
+        "input.c:4542": 2,
+        "input.c:4549": 1,
+        "input.c:4552": 1,
+        "input.c:4557": 1,
+        "input.c:4560": 1,
+        "input.c:4561": 1,
+        "input.c:4563": 1,
+        "input.c:4566": 1,
+        "input.c:4567": 1,
+        "input.c:4584": 1,
+        "input.c:5366": 1,
+        "input.c:5367": 1,
+        "input.c:5369": 1,
+        "input.c:5370": 1,
+        "input.c:5387": 1,
+        "input.c:5388": 1,
+        "input.c:5446": 3,
+        "input.c:5447": 3,
+        "input.c:5448": 3,
+        "input.c:5449": 3,
+        "input.c:5450": 3,
+        "input.c:5451": 3,
+        "input.c:5452": 3,
+        "input.c:5453": 3,
+        "input.c:5454": 3,
+        "input.c:5455": 3,
+        "input.c:5456": 3,
+        "input.c:5457": 3,
+        "input.c:5458": 3,
+        "input.c:5459": 3,
+        "input.c:5460": 3,
+        "input.c:5461": 3,
+        "input.c:5462": 3,
+        "input.c:5463": 3,
+        "input.c:5464": 3,
+        "input.c:5465": 3,
+        "input.c:5576": 1,
+        "input.c:5584": 1,
+        "input.c:5586": 1,
+        "input.c:5589": 1,
+        "input.c:5595": 1,
+        "input.c:5606": 1,
+        "input.c:5608": 1,
+        "input.c:5610": 1,
+        "input.c:5613": 1,
+        "input.c:5626": 1,
+        "input.c:5628": 1,
+        "input.c:5636": 1,
+        "input.c:5638": 1,
+        "input.c:5646": 1,
+        "input.c:5648": 1,
+        "input.c:5650": 1,
+        "input.c:5713": 2,
+        "input.c:5731": 1,
+        "input.c:5734": 1,
+        "input.c:5740": 1,
+        "input.c:5743": 1,
+        "input.c:5759": 1,
+        "input.c:5767": 1,
+        "input.c:5773": 1,
+        "input.c:5777": 1,
+        "input.c:5783": 1,
+        "input.c:5786": 1,
+        "input.c:5797": 1,
+        "input.c:5812": 1,
+        "input.c:5818": 1,
+        "input.c:5820": 1,
+        "input.c:5823": 1,
+        "input.c:5829": 1,
+        "input.c:5831": 1,
+        "input.c:5839": 1,
+        "input.c:5845": 1,
+        "input.c:5853": 1,
+        "input.c:5862": 1,
+        "input.c:5868": 2,
+        "input.c:5871": 1,
+        "input.c:5874": 4,
+        "input.c:5888": 1,
+        "input.c:5891": 1,
+        "input.c:5892": 1,
+        "input.c:5893": 1,
+        "input.c:5900": 1,
+        "input.c:5901": 1,
+        "input.c:5905": 1,
+        "input.c:5907": 1,
+        "input.c:5908": 1,
+        "input.c:5913": 1,
+        "input.c:5915": 1,
+        "input.c:5916": 1,
+        "input.c:5924": 1,
+        "input.c:5926": 1,
+        "input.c:5932": 1,
+        "input.c:5934": 1,
+        "input.c:5941": 1,
+        "input.c:5942": 1,
+        "input.c:5943": 1,
+        "input.c:5944": 1,
+        "input.c:5945": 1,
+        "input.c:5946": 1,
+        "input.c:5947": 1,
+        "input.c:5948": 1,
+        "input.c:5949": 1,
+        "input.c:5950": 1,
+        "input.c:5951": 1,
+        "input.c:5952": 1,
+        "input.c:5953": 1,
+        "input.c:5954": 1,
+        "input.c:5955": 1,
+        "input.c:5956": 1,
+        "input.c:5957": 1,
+        "input.c:5958": 1,
+        "input.c:5959": 1,
+        "input.c:5960": 1,
+        "input.c:5961": 1,
+        "input.c:5962": 1,
+        "input.c:5963": 1,
+        "input.c:5964": 1,
+        "input.c:5965": 1,
+        "input.c:5968": 1,
+        "input.c:5969": 1,
+        "input.c:5971": 1,
+        "input.c:5972": 1,
+        "input.c:5974": 1,
+        "input.c:5975": 1,
+        "input.c:5977": 1,
+        "input.c:5978": 1,
+        "input.c:5982": 1,
+        "input.c:5984": 1,
+        "input.c:5985": 1,
+        "input.c:5986": 1,
+        "input.c:5988": 1,
+        "input.c:5989": 1,
+        "input.c:5990": 1,
+        "input.c:5992": 1,
+        "input.c:5993": 1,
+        "input.c:5994": 1,
+        "input.c:5996": 1,
+        "input.c:5997": 1,
+        "input.c:5998": 1,
+        "input.c:6000": 1,
+        "input.c:6001": 1,
+        "input.c:6002": 1,
+        "input.c:6003": 1,
+        "input.c:6004": 1,
+        "input.c:6005": 1,
+        "input.c:6008": 1,
+        "input.c:6009": 1,
+        "input.c:6010": 1,
+        "input.c:6013": 1,
+        "input.c:6014": 1,
+        "input.c:6015": 1,
+        "input.c:6020": 1,
+        "input.c:6021": 1,
+        "input.c:6025": 1,
+        "input.c:6026": 1,
+        "input.c:6030": 1,
+        "input.c:6031": 1,
+        "input.c:6035": 1,
+        "input.c:6036": 1,
+        "input.c:6038": 1,
+        "input.c:6068": 1,
+        "input.c:6070": 1,
+        "input.c:6193": 1,
+        "input.c:6210": 1,
+        "input.c:6269": 4,
+        "input.c:748": 188,
+        "input.c:751": 392,
+        "input.c:752": 224,
+        "input.c:753": 10
+      },
+      "unlocated": 388
+    },
+    "user32_winetest.exe listbox": {
+      "failures": 5,
+      "sites": {
+        "listbox.c:1954": 1,
+        "listbox.c:1964": 1,
+        "listbox.c:450": 3
+      },
+      "unlocated": 0
+    },
+    "user32_winetest.exe menu": {
+      "failures": 9,
+      "sites": {
+        "menu.c:3369": 2,
+        "menu.c:717": 1,
+        "menu.c:720": 1,
+        "menu.c:740": 1,
+        "menu.c:744": 1,
+        "menu.c:748": 1,
+        "menu.c:779": 1,
+        "menu.c:783": 1
+      },
+      "unlocated": 0
+    },
+    "user32_winetest.exe monitor": {
+      "failures": 40,
+      "sites": {
+        "monitor.c:1687": 1,
+        "monitor.c:1692": 1,
+        "monitor.c:1699": 1,
+        "monitor.c:1706": 1,
+        "monitor.c:1713": 1,
+        "monitor.c:1721": 1,
+        "monitor.c:1862": 1,
+        "monitor.c:1864": 1,
+        "monitor.c:1865": 1,
+        "monitor.c:1871": 1,
+        "monitor.c:1894": 1,
+        "monitor.c:2297": 1,
+        "monitor.c:2306": 1,
+        "monitor.c:2317": 1,
+        "monitor.c:2318": 1,
+        "monitor.c:287": 1,
+        "monitor.c:447": 1,
+        "monitor.c:450": 1,
+        "monitor.c:453": 1,
+        "monitor.c:469": 1,
+        "monitor.c:474": 1,
+        "monitor.c:480": 1,
+        "monitor.c:485": 1,
+        "monitor.c:511": 1,
+        "monitor.c:515": 1,
+        "monitor.c:519": 1,
+        "monitor.c:523": 1,
+        "monitor.c:541": 13
+      },
+      "unlocated": 0
+    },
+    "user32_winetest.exe scroll": {
+      "failures": 8,
+      "sites": {
+        "scroll.c:1002": 2,
+        "scroll.c:1010": 1,
+        "scroll.c:613": 1,
+        "scroll.c:637": 1,
+        "scroll.c:659": 1,
+        "scroll.c:672": 1,
+        "scroll.c:989": 1
+      },
+      "unlocated": 0
+    },
+    "user32_winetest.exe static": {
+      "failures": 22,
+      "sites": {
+        "static.c:124": 15,
+        "static.c:264": 1,
+        "static.c:273": 1,
+        "static.c:286": 1,
+        "static.c:299": 1,
+        "static.c:308": 1,
+        "static.c:321": 1,
+        "static.c:330": 1
+      },
+      "unlocated": 0
+    },
+    "user32_winetest.exe win": {
+      "failures": 401,
+      "sites": {
+        "win.c:10199": 1,
+        "win.c:10201": 1,
+        "win.c:10255": 1,
+        "win.c:10257": 1,
+        "win.c:10528": 1,
+        "win.c:10934": 1,
+        "win.c:10952": 1,
+        "win.c:10957": 1,
+        "win.c:10964": 1,
+        "win.c:11169": 1,
+        "win.c:11173": 1,
+        "win.c:11177": 1,
+        "win.c:11183": 1,
+        "win.c:11190": 1,
+        "win.c:11196": 1,
+        "win.c:11200": 1,
+        "win.c:11204": 1,
+        "win.c:11216": 1,
+        "win.c:11263": 8,
+        "win.c:11273": 2,
+        "win.c:11308": 2,
+        "win.c:11316": 1,
+        "win.c:11323": 2,
+        "win.c:11325": 1,
+        "win.c:11336": 2,
+        "win.c:11342": 2,
+        "win.c:11344": 1,
+        "win.c:11346": 1,
+        "win.c:11354": 1,
+        "win.c:11356": 2,
+        "win.c:11361": 1,
+        "win.c:11363": 2,
+        "win.c:11373": 1,
+        "win.c:11375": 2,
+        "win.c:11380": 1,
+        "win.c:11382": 2,
+        "win.c:11393": 1,
+        "win.c:11395": 2,
+        "win.c:11400": 1,
+        "win.c:11406": 1,
+        "win.c:11407": 1,
+        "win.c:11411": 1,
+        "win.c:11413": 2,
+        "win.c:11420": 1,
+        "win.c:11422": 2,
+        "win.c:11427": 1,
+        "win.c:11685": 5,
+        "win.c:11687": 5,
+        "win.c:11689": 8,
+        "win.c:11710": 2,
+        "win.c:11712": 1,
+        "win.c:11715": 2,
+        "win.c:11716": 1,
+        "win.c:11738": 2,
+        "win.c:11740": 1,
+        "win.c:11741": 1,
+        "win.c:11754": 2,
+        "win.c:11761": 1,
+        "win.c:11772": 2,
+        "win.c:11783": 1,
+        "win.c:11806": 2,
+        "win.c:11828": 2,
+        "win.c:11838": 2,
+        "win.c:11850": 2,
+        "win.c:11856": 2,
+        "win.c:11867": 2,
+        "win.c:11880": 2,
+        "win.c:11933": 1,
+        "win.c:12635": 1,
+        "win.c:12647": 1,
+        "win.c:12659": 1,
+        "win.c:12671": 1,
+        "win.c:12683": 1,
+        "win.c:12695": 1,
+        "win.c:12707": 1,
+        "win.c:12720": 1,
+        "win.c:12732": 1,
+        "win.c:12744": 1,
+        "win.c:12776": 1,
+        "win.c:12797": 1,
+        "win.c:12837": 1,
+        "win.c:12850": 1,
+        "win.c:12857": 1,
+        "win.c:12864": 1,
+        "win.c:12907": 1,
+        "win.c:12952": 1,
+        "win.c:12989": 10,
+        "win.c:12998": 1,
+        "win.c:13024": 10,
+        "win.c:13035": 1,
+        "win.c:13120": 1,
+        "win.c:13122": 1,
+        "win.c:13492": 1,
+        "win.c:13495": 1,
+        "win.c:13513": 1,
+        "win.c:13523": 1,
+        "win.c:13594": 1,
+        "win.c:1600": 50,
+        "win.c:1853": 1,
+        "win.c:3677": 1,
+        "win.c:3822": 1,
+        "win.c:3825": 1,
+        "win.c:3837": 1,
+        "win.c:3842": 1,
+        "win.c:3844": 1,
+        "win.c:3851": 1,
+        "win.c:3853": 1,
+        "win.c:3855": 1,
+        "win.c:3859": 1,
+        "win.c:3862": 1,
+        "win.c:3891": 1,
+        "win.c:3913": 1,
+        "win.c:3938": 1,
+        "win.c:3941": 1,
+        "win.c:3944": 1,
+        "win.c:3947": 1,
+        "win.c:3950": 1,
+        "win.c:3954": 1,
+        "win.c:3957": 1,
+        "win.c:4032": 1,
+        "win.c:4035": 1,
+        "win.c:4283": 1,
+        "win.c:4286": 1,
+        "win.c:4289": 1,
+        "win.c:4759": 1,
+        "win.c:4760": 1,
+        "win.c:4996": 1,
+        "win.c:4997": 2,
+        "win.c:5741": 1,
+        "win.c:5761": 1,
+        "win.c:5802": 1,
+        "win.c:5817": 1,
+        "win.c:5835": 1,
+        "win.c:5837": 1,
+        "win.c:5851": 1,
+        "win.c:5861": 1,
+        "win.c:5883": 1,
+        "win.c:5892": 1,
+        "win.c:5901": 1,
+        "win.c:5916": 1,
+        "win.c:5992": 1,
+        "win.c:5996": 1,
+        "win.c:6001": 1,
+        "win.c:6012": 1,
+        "win.c:6023": 1,
+        "win.c:6258": 1,
+        "win.c:6504": 22,
+        "win.c:6520": 22,
+        "win.c:6536": 6,
+        "win.c:6552": 26,
+        "win.c:6568": 26,
+        "win.c:6581": 6,
+        "win.c:6590": 8,
+        "win.c:7675": 1,
+        "win.c:7687": 1,
+        "win.c:7697": 1,
+        "win.c:7794": 1,
+        "win.c:7808": 1,
+        "win.c:7850": 1,
+        "win.c:7867": 1,
+        "win.c:8712": 1,
+        "win.c:8713": 1,
+        "win.c:8727": 1,
+        "win.c:8771": 1,
+        "win.c:8772": 1,
+        "win.c:8786": 1,
+        "win.c:9323": 1,
+        "win.c:9334": 1
+      },
+      "unlocated": 10
+    },
+    "user32_winetest.exe winstation": {
+      "failures": 70,
+      "sites": {
+        "winstation.c:1021": 1,
+        "winstation.c:1025": 1,
+        "winstation.c:1069": 1,
+        "winstation.c:1071": 1,
+        "winstation.c:1076": 1,
+        "winstation.c:146": 1,
+        "winstation.c:182": 1,
+        "winstation.c:184": 1,
+        "winstation.c:232": 1,
+        "winstation.c:236": 1,
+        "winstation.c:240": 1,
+        "winstation.c:251": 1,
+        "winstation.c:256": 1,
+        "winstation.c:260": 1,
+        "winstation.c:288": 1,
+        "winstation.c:469": 1,
+        "winstation.c:470": 1,
+        "winstation.c:480": 1,
+        "winstation.c:610": 1,
+        "winstation.c:613": 1,
+        "winstation.c:614": 1,
+        "winstation.c:617": 1,
+        "winstation.c:620": 1,
+        "winstation.c:621": 1,
+        "winstation.c:623": 1,
+        "winstation.c:625": 1,
+        "winstation.c:636": 1,
+        "winstation.c:637": 1,
+        "winstation.c:675": 1,
+        "winstation.c:676": 1,
+        "winstation.c:680": 1,
+        "winstation.c:682": 1,
+        "winstation.c:689": 1,
+        "winstation.c:690": 1,
+        "winstation.c:694": 1,
+        "winstation.c:696": 1,
+        "winstation.c:700": 1,
+        "winstation.c:701": 1,
+        "winstation.c:703": 1,
+        "winstation.c:721": 1,
+        "winstation.c:722": 1,
+        "winstation.c:728": 1,
+        "winstation.c:729": 1,
+        "winstation.c:732": 1,
+        "winstation.c:733": 1,
+        "winstation.c:745": 1,
+        "winstation.c:746": 1,
+        "winstation.c:750": 1,
+        "winstation.c:752": 1,
+        "winstation.c:780": 1,
+        "winstation.c:782": 1,
+        "winstation.c:933": 1,
+        "winstation.c:936": 1,
+        "winstation.c:970": 8,
+        "winstation.c:983": 2,
+        "winstation.c:985": 2,
+        "winstation.c:989": 2,
+        "winstation.c:999": 2
+      },
+      "unlocated": 1
+    },
+    "usp10_winetest.exe usp10": {
+      "failures": 6,
+      "sites": {
+        "usp10.c:2686": 2,
+        "usp10.c:2695": 4
+      },
+      "unlocated": 0
+    },
+    "utildll_apitest.exe CachedGetUserFromSid": {
+      "failures": 9,
+      "sites": {
+        "CachedGetUserFromSid.c:37": 1,
+        "CachedGetUserFromSid.c:38": 1,
+        "CachedGetUserFromSid.c:43": 1,
+        "CachedGetUserFromSid.c:44": 1,
+        "CachedGetUserFromSid.c:45": 1,
+        "CachedGetUserFromSid.c:50": 1,
+        "CachedGetUserFromSid.c:52": 1,
+        "CachedGetUserFromSid.c:57": 1,
+        "CachedGetUserFromSid.c:58": 1
+      },
+      "unlocated": 0
+    },
+    "vbscript_winetest.exe createobj": {
+      "failures": 6,
+      "sites": {
+        "createobj.c:990": 1,
+        "createobj.c:991": 1,
+        "createobj.c:992": 1,
+        "createobj.c:997": 1,
+        "createobj.c:998": 1,
+        "createobj.c:999": 1
+      },
+      "unlocated": 0
+    },
+    "wbemprox_winetest.exe query": {
+      "failures": 2,
+      "sites": {
+        "query.c:652": 1,
+        "query.c:654": 1
+      },
+      "unlocated": 0
+    },
+    "win10_apitest.exe core": {
+      "failures": 3,
+      "sites": {
+        "core.c:140": 1,
+        "core.c:205": 1,
+        "core.c:208": 1
+      },
+      "unlocated": 0
+    },
+    "wininet_winetest.exe http": {
+      "failures": 20,
+      "sites": {
+        "http.c:1784": 1,
+        "http.c:1812": 1,
+        "http.c:1838": 1,
+        "http.c:1893": 1,
+        "http.c:1895": 1,
+        "http.c:1903": 1,
+        "http.c:1907": 1,
+        "http.c:1913": 1,
+        "http.c:1915": 1,
+        "http.c:1917": 1,
+        "http.c:1924": 1,
+        "http.c:1929": 1,
+        "http.c:1931": 1,
+        "http.c:377": 2,
+        "http.c:4215": 1,
+        "http.c:4219": 1,
+        "http.c:4231": 1,
+        "http.c:4233": 1,
+        "http.c:4260": 1,
+        "http.c:4264": 1,
+        "http.c:4268": 1
+      },
+      "unlocated": 0
+    },
+    "wininet_winetest.exe internet": {
+      "failures": 16,
+      "sites": {
+        "internet.c:1729": 3,
+        "internet.c:1733": 3,
+        "internet.c:1736": 3,
+        "internet.c:1747": 3,
+        "internet.c:1750": 3,
+        "internet.c:732": 1
+      },
+      "unlocated": 0
+    },
+    "winmm_winetest.exe capture": {
+      "failures": 2,
+      "sites": {
+        "capture.c:524": 1,
+        "capture.c:549": 1
+      },
+      "unlocated": 0
+    },
+    "winmm_winetest.exe midi": {
+      "failures": 1,
+      "sites": {
+        "midi.c:320": 1
+      },
+      "unlocated": 0
+    },
+    "winmm_winetest.exe mixer": {
+      "failures": 9,
+      "sites": {
+        "mixer.c:1055": 1,
+        "mixer.c:212": 2,
+        "mixer.c:291": 2,
+        "mixer.c:591": 2,
+        "mixer.c:670": 2
+      },
+      "unlocated": 0
+    },
+    "winprint_apitest.exe EnumPrintProcessorDatatypesW": {
+      "failures": 2,
+      "sites": {
+        "EnumPrintProcessorDatatypesW.c:35": 1,
+        "EnumPrintProcessorDatatypesW.c:40": 1
+      },
+      "unlocated": 0
+    },
+    "winspool_apitest.exe GetDefaultPrinterA": {
+      "failures": 3,
+      "sites": {
+        "GetDefaultPrinter.c:35": 1,
+        "GetDefaultPrinter.c:47": 1,
+        "GetDefaultPrinter.c:48": 1
+      },
+      "unlocated": 0
+    },
+    "winspool_apitest.exe GetPrintProcessorDirectoryA": {
+      "failures": 4,
+      "sites": {
+        "GetPrintProcessorDirectory.c:38": 1,
+        "GetPrintProcessorDirectory.c:39": 1,
+        "GetPrintProcessorDirectory.c:67": 1,
+        "GetPrintProcessorDirectory.c:70": 1
+      },
+      "unlocated": 0
+    },
+    "winspool_apitest.exe GetPrinter": {
+      "failures": 2,
+      "sites": {
+        "GetPrinter.c:54": 1,
+        "GetPrinter.c:59": 1
+      },
+      "unlocated": 0
+    },
+    "winspool_apitest.exe GetPrinterData": {
+      "failures": 16,
+      "sites": {
+        "GetPrinterData.c:99": 16
+      },
+      "unlocated": 0
+    },
+    "winspool_apitest.exe StartDocPrinter": {
+      "failures": 2,
+      "sites": {
+        "StartDocPrinter.c:24": 1,
+        "StartDocPrinter.c:29": 1
+      },
+      "unlocated": 0
+    },
+    "wlanapi_apitest.exe profileedit": {
+      "failures": 1,
+      "sites": {
+        "profileedit.c:164": 1
+      },
+      "unlocated": 0
+    },
+    "wlanapi_apitest.exe profilename": {
+      "failures": 3,
+      "sites": {
+        "profilename.c:183": 3
+      },
+      "unlocated": 0
+    },
+    "wlanapi_apitest.exe profilestore": {
+      "failures": 6,
+      "sites": {
+        "profilestore.c:304": 1,
+        "profilestore.c:311": 1,
+        "profilestore.c:318": 1,
+        "profilestore.c:319": 1,
+        "profilestore.c:411": 1,
+        "profilestore.c:413": 1
+      },
+      "unlocated": 0
+    },
+    "wldap32_winetest.exe parse": {
+      "failures": 1,
+      "sites": {
+        "parse.c:132": 1
+      },
+      "unlocated": 0
+    },
+    "ws2_32_apitest.exe WSAIoctl": {
+      "failures": 2,
+      "sites": {
+        "WSAIoctl.c:219": 1,
+        "WSAIoctl.c:223": 1
+      },
+      "unlocated": 0
+    },
+    "ws2_32_apitest.exe bind": {
+      "failures": 1,
+      "sites": {
+        "bind.c:207": 1
+      },
+      "unlocated": 0
+    },
+    "ws2_32_apitest.exe duprace": {
+      "failures": 1,
+      "sites": {
+        "duprace.c:153": 1
+      },
+      "unlocated": 0
+    },
+    "ws2_32_apitest.exe getaddrinfo": {
+      "failures": 9,
+      "sites": {
+        "getaddrinfo.c:80": 3,
+        "getaddrinfo.c:81": 3,
+        "getaddrinfo.c:82": 3
+      },
+      "unlocated": 0
+    },
+    "ws2_32_apitest.exe recvtimeout": {
+      "failures": 3,
+      "sites": {
+        "recvtimeout.c:295": 1,
+        "recvtimeout.c:296": 1,
+        "recvtimeout.c:297": 1
+      },
+      "unlocated": 0
+    },
+    "ws2_32_apitest.exe streamclose": {
+      "failures": 12,
+      "sites": {
+        "streamclose.c:338": 1,
+        "streamclose.c:345": 1,
+        "streamclose.c:351": 1,
+        "streamclose.c:352": 1,
+        "streamclose.c:402": 1,
+        "streamclose.c:403": 1,
+        "streamclose.c:459": 3,
+        "streamclose.c:462": 3
+      },
+      "unlocated": 0
+    },
+    "ws2_32_winetest.exe sock": {
+      "failures": 3,
+      "sites": {
+        "sock.c:10592": 1,
+        "sock.c:3950": 1,
+        "sock.c:3951": 1
+      },
+      "unlocated": 0
+    }
+  },
+  "windows_version": "6.3.9600"
+}
