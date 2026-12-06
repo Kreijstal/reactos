@@ -923,7 +923,7 @@ Bus_PDO_QueryResources(
             return STATUS_INSUFFICIENT_RESOURCES;
 
         ResourceList->Count = 1;
-        ResourceList->List[0].InterfaceType = Internal;
+        ResourceList->List[0].InterfaceType = PNPBus;
         ResourceList->List[0].BusNumber = 0;
         ResourceList->List[0].PartialResourceList.Version = 1;
         ResourceList->List[0].PartialResourceList.Revision = 1;
@@ -1025,7 +1025,11 @@ Bus_PDO_QueryResources(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     ResourceList->Count = 1;
-    ResourceList->List[0].InterfaceType = Internal; /* FIXME */
+    /* Like the ACPI driver of Windows, report the interrupts from IRQ() and
+     * Interrupt() descriptors as they are, on PNPBus: HalGetInterruptVector
+     * takes a level below 16 there for an ISA IRQ, which the MADT interrupt
+     * source overrides route, and any other one for a global system interrupt */
+    ResourceList->List[0].InterfaceType = PNPBus;
     ResourceList->List[0].BusNumber = 0; /* We're the only ACPI bus device in the system */
     ResourceList->List[0].PartialResourceList.Version = 1;
     ResourceList->List[0].PartialResourceList.Revision = 1;
@@ -1509,7 +1513,7 @@ Bus_PDO_QueryResourceRequirements(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     RequirementsList->ListSize = RequirementsListSize;
-    RequirementsList->InterfaceType = Internal;
+    RequirementsList->InterfaceType = PNPBus;
     RequirementsList->BusNumber = 0;
     RequirementsList->SlotNumber = 0; /* Not used by WDM drivers */
     RequirementsList->AlternativeLists = 1;
