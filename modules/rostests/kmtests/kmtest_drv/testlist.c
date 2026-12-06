@@ -55,6 +55,7 @@ KMT_TESTFUNC Test_HalScatterGatherReuse;
 KMT_TESTFUNC Test_HalPortIo;
 KMT_TESTFUNC Test_HalRealTimeClock;
 KMT_TESTFUNC Test_HalAdapterChannel;
+KMT_TESTFUNC Test_HalAcpiInterrupts;
 KMT_TESTFUNC Test_HalInterruptRouting;
 KMT_TESTFUNC Test_HalScatterGather;
 KMT_TESTFUNC Test_HalScatterGatherLong;
@@ -244,6 +245,7 @@ const KMT_TEST TestList[] =
     { "HalPortIo",                          Test_HalPortIo },
     { "HalRealTimeClock",                   Test_HalRealTimeClock },
     { "HalAdapterChannel",                  Test_HalAdapterChannel },
+    { "HalAcpiInterrupts",                  Test_HalAcpiInterrupts },
     { "HalInterruptRouting",                Test_HalInterruptRouting },
     { "HalScatterGather",                   Test_HalScatterGather },
     { "HalScatterGatherLong",               Test_HalScatterGatherLong },
