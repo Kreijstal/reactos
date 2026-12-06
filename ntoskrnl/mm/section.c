@@ -1340,7 +1340,8 @@ MmMakeSegmentResident(
     _In_ LONGLONG Offset,
     _In_ ULONG Length,
     _In_opt_ PLARGE_INTEGER ValidDataLength,
-    _In_ BOOLEAN SetDirty)
+    _In_ BOOLEAN SetDirty,
+    _In_ BOOLEAN ReadAhead)
 {
     /* Let's use a 64K granularity. */
     LONGLONG RangeStart, RangeEnd;
@@ -1353,16 +1354,33 @@ MmMakeSegmentResident(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* Cache-manager requests provide their own range and valid-data limit.
-     * Reading ahead there could cache zero-filled pages beyond that limit
-     * before a later file extension. Keep 64K read-ahead for ordinary faults. */
-    if (!ValidDataLength &&
+    /*
+     * Read ahead 64K around a page fault, in an image or a data file mapping
+     * alike. Cache-manager requests provide their own range. A data file's
+     * read-ahead stops at its valid data length: a page past it read ahead
+     * now would stay zero-filled after a later extension of the file.
+     */
+    if (ReadAhead &&
         ((ULONG_PTR)IoGetTopLevelIrp() != FSRTL_MOD_WRITE_TOP_LEVEL_IRP)
         && !FlagOn(FileObject->Flags, FO_RANDOM_ACCESS))
     {
+        LONGLONG RequestEnd = RangeEnd;
+
+        if (RequestEnd % PAGE_SIZE)
+            RequestEnd += PAGE_SIZE - (RequestEnd % PAGE_SIZE);
+
         RangeStart = Offset - (Offset % _64K);
         if (RangeEnd % _64K)
             RangeEnd += _64K - (RangeEnd % _64K);
+
+        if (ValidDataLength)
+        {
+            LONGLONG Limit = ValidDataLength->QuadPart;
+
+            if (Limit % PAGE_SIZE)
+                Limit += PAGE_SIZE - (Limit % PAGE_SIZE);
+            RangeEnd = max(RequestEnd, min(RangeEnd, Limit));
+        }
     }
     else
     {
@@ -1973,7 +1991,8 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
                                        Offset.QuadPart,
                                        PAGE_SIZE,
                                        ValidDataLength,
-                                       FALSE);
+                                       FALSE,
+                                       TRUE);
 
         /* Lock address space again */
         MmLockAddressSpace(AddressSpace);
@@ -5811,7 +5830,7 @@ MmMakeDataSectionResident(
     /* There must be a segment for this call */
     ASSERT(Segment);
 
-    NTSTATUS Status = MmMakeSegmentResident(Segment, Offset, Length, ValidDataLength, FALSE);
+    NTSTATUS Status = MmMakeSegmentResident(Segment, Offset, Length, ValidDataLength, FALSE, FALSE);
 
     MmDereferenceSegment(Segment);
 
