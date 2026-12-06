@@ -21,6 +21,14 @@
  * the override, or failed to start the device as the SCI had programmed the
  * input first (#1664). Every ISA IRQ has to keep a vector: the HAL refuses
  * one whose override conflicts with what was programmed for its input.
+ *
+ * A driver connects its interrupt with the mode of its resource descriptor,
+ * which keeps the flags of the IRQ() descriptor in Windows too: the
+ * translator of acpi.sys (IrqTranslateResources) copies them. The HAL of
+ * Windows applies the trigger mode and polarity of the override to the input
+ * whatever the interrupt object says (HalpInterruptApplyOverrides). Ours
+ * refused to enable an input whose override made it level-triggered for an
+ * object connected as Latched, or the reverse (#1670).
  */
 
 #include <kmt_test.h>
@@ -32,6 +40,15 @@
 #define RESOURCE_MAP_KEY    L"\\Registry\\Machine\\HARDWARE\\RESOURCEMAP\\PnP Manager\\PnpManager"
 #define RAW_SUFFIX          L".Raw"
 #define TRANSLATED_SUFFIX   L".Translated"
+
+typedef VOID (NTAPI *PFN_KE_INITIALIZE_INTERRUPT)(PKINTERRUPT, PKSERVICE_ROUTINE, PVOID,
+                                                  PKSPIN_LOCK, ULONG, KIRQL, KIRQL,
+                                                  KINTERRUPT_MODE, BOOLEAN, CHAR, BOOLEAN);
+typedef BOOLEAN (NTAPI *PFN_KE_CONNECT_INTERRUPT)(PKINTERRUPT);
+typedef BOOLEAN (NTAPI *PFN_HALP_GET_ISA_INTERRUPT_OVERRIDE)(ULONG, PULONG, PBOOLEAN, PBOOLEAN,
+                                                             PBOOLEAN, PBOOLEAN);
+typedef BOOLEAN (NTAPI *PFN_HALP_SET_IO_APIC_INTERRUPT_ATTRIBUTES)(ULONG, BOOLEAN, BOOLEAN,
+                                                                   BOOLEAN, BOOLEAN);
 
 static
 ULONG
@@ -202,6 +219,115 @@ TestAcpiDevices(VOID)
     ObDereferenceObject(DriverObject);
 }
 
+static KSERVICE_ROUTINE NoIsr;
+
+static
+BOOLEAN
+NTAPI
+NoIsr(
+    _In_ PKINTERRUPT Interrupt,
+    _In_ PVOID ServiceContext)
+{
+    UNREFERENCED_PARAMETER(Interrupt);
+    UNREFERENCED_PARAMETER(ServiceContext);
+    return FALSE;
+}
+
+/* Connects an interrupt object to every free ISA IRQ whose override sets the
+ * trigger mode, with the other mode, like a driver whose IRQ() descriptor
+ * disagrees with the override. The input has to follow the override. */
+static
+VOID
+TestOverrideTriggerMode(VOID)
+{
+    PFN_KE_INITIALIZE_INTERRUPT pKeInitializeInterrupt;
+    PFN_KE_CONNECT_INTERRUPT pKeConnectInterrupt;
+    PFN_KE_CONNECT_INTERRUPT pKeDisconnectInterrupt;
+    PFN_HALP_GET_ISA_INTERRUPT_OVERRIDE pHalpGetIsaInterruptOverride;
+    PFN_HALP_SET_IO_APIC_INTERRUPT_ATTRIBUTES pHalpSetIoApicInterruptAttributes;
+    BOOLEAN PolarityValid, ActiveLow, TriggerValid, LevelTriggered;
+    KINTERRUPT_MODE OverrideMode;
+    PKINTERRUPT Interrupt;
+    KSPIN_LOCK SpinLock;
+    KAFFINITY Affinity;
+    ULONG Irq, Gsi, Vector;
+    ULONG Tested = 0;
+    KIRQL Irql;
+
+    pKeInitializeInterrupt = (PFN_KE_INITIALIZE_INTERRUPT)KmtGetSystemRoutineAddress(L"KeInitializeInterrupt");
+    pKeConnectInterrupt = (PFN_KE_CONNECT_INTERRUPT)KmtGetSystemRoutineAddress(L"KeConnectInterrupt");
+    pKeDisconnectInterrupt = (PFN_KE_CONNECT_INTERRUPT)KmtGetSystemRoutineAddress(L"KeDisconnectInterrupt");
+    if (skip(pKeInitializeInterrupt && pKeConnectInterrupt && pKeDisconnectInterrupt,
+             "Interrupt object routines are not exported\n"))
+        return;
+
+    /* ReactOS-private exports of the APIC HAL */
+    pHalpGetIsaInterruptOverride = (PFN_HALP_GET_ISA_INTERRUPT_OVERRIDE)
+        KmtGetSystemRoutineAddress(L"HalpGetIsaInterruptOverride");
+    pHalpSetIoApicInterruptAttributes = (PFN_HALP_SET_IO_APIC_INTERRUPT_ATTRIBUTES)
+        KmtGetSystemRoutineAddress(L"HalpSetIoApicInterruptAttributes");
+    if (skip(pHalpGetIsaInterruptOverride && pHalpSetIoApicInterruptAttributes,
+             "No I/O APIC override routines in the HAL\n"))
+        return;
+
+    /* The processor runs the dispatch code inside the interrupt object */
+    Interrupt = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Interrupt), 'IAtK');
+    if (skip(Interrupt != NULL, "Out of memory\n"))
+        return;
+
+    KeInitializeSpinLock(&SpinLock);
+    for (Irq = 0; Irq < ISA_IRQ_COUNT; Irq++)
+    {
+        if (!pHalpGetIsaInterruptOverride(Irq, &Gsi, &PolarityValid, &ActiveLow,
+                                          &TriggerValid, &LevelTriggered) ||
+            !TriggerValid)
+        {
+            continue;
+        }
+
+        Vector = HalGetInterruptVector(Isa, 0, Irq, Irq, &Irql, &Affinity);
+        if (!Vector)
+            continue;
+        OverrideMode = LevelTriggered ? LevelSensitive : Latched;
+
+        /* Skip an IRQ a driver connected */
+        RtlZeroMemory(Interrupt, sizeof(*Interrupt));
+        pKeInitializeInterrupt(Interrupt, NoIsr, NULL, &SpinLock, Vector,
+                               Irql, Irql, OverrideMode, FALSE, 0, FALSE);
+        if (!pKeConnectInterrupt(Interrupt))
+        {
+            trace("ISA IRQ %lu (GSI %lu) is in use\n", Irq, Gsi);
+            continue;
+        }
+        (VOID)pKeDisconnectInterrupt(Interrupt);
+
+        RtlZeroMemory(Interrupt, sizeof(*Interrupt));
+        pKeInitializeInterrupt(Interrupt, NoIsr, NULL, &SpinLock, Vector, Irql, Irql,
+                               LevelTriggered ? Latched : LevelSensitive, FALSE, 0, FALSE);
+        Tested++;
+        ok(pKeConnectInterrupt(Interrupt),
+           "ISA IRQ %lu (GSI %lu, %s override): connecting as %s failed\n",
+           Irq, Gsi, LevelTriggered ? "level" : "edge",
+           LevelTriggered ? "Latched" : "LevelSensitive");
+        if (!Interrupt->Connected)
+            continue;
+
+        /* The HAL accepts the attributes of the override again only if the
+         * enabled input has them */
+        ok(pHalpSetIoApicInterruptAttributes(Gsi, PolarityValid, ActiveLow,
+                                             TRUE, LevelTriggered),
+           "ISA IRQ %lu (GSI %lu): the input is not %s-triggered\n",
+           Irq, Gsi, LevelTriggered ? "level" : "edge");
+        (VOID)pKeDisconnectInterrupt(Interrupt);
+        ok_eq_bool(Interrupt->Connected, FALSE);
+    }
+
+    /* QEMU overrides IRQs 5, 9, 10 and 11 as level-triggered, 5 is free */
+    ok(Tested != 0, "No free ISA IRQ with a trigger mode override\n");
+
+    ExFreePoolWithTag(Interrupt, 'IAtK');
+}
+
 START_TEST(HalAcpiInterrupts)
 {
     ULONG Level;
@@ -229,4 +355,6 @@ START_TEST(HalAcpiInterrupts)
     {
         ok(GetVector(Isa, Level) != 0, "ISA IRQ %lu has no vector\n", Level);
     }
+
+    TestOverrideTriggerMode();
 }
