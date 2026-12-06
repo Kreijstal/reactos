@@ -785,6 +785,39 @@ NTSTATUS WINAPI wow64_NtResetWriteWatch( UINT *args )
 }
 
 
+#ifdef __REACTOS__
+/**********************************************************************
+ *           wow64_NtSetInformationVirtualMemory
+ */
+NTSTATUS WINAPI wow64_NtSetInformationVirtualMemory( UINT *args )
+{
+    HANDLE process = get_handle( &args );
+    VIRTUAL_MEMORY_INFORMATION_CLASS info_class = get_ulong( &args );
+    ULONG count = get_ulong( &args );
+    const ULONG *addresses32 = get_ptr( &args );
+    PVOID ptr = get_ptr( &args );
+    ULONG len = get_ulong( &args );
+    MEMORY_RANGE_ENTRY *addresses;
+    NTSTATUS status;
+    ULONG i;
+
+    if (!count || !addresses32 || count > 0x10000)
+        return NtSetInformationVirtualMemory( process, info_class, count, (MEMORY_RANGE_ENTRY *)addresses32, ptr, len );
+
+    /* A 32-bit range is a pointer and a size of 32 bits each */
+    addresses = RtlAllocateHeap( RtlGetProcessHeap(), 0, count * sizeof(*addresses) );
+    if (!addresses) return STATUS_NO_MEMORY;
+    for (i = 0; i < count; i++)
+    {
+        addresses[i].VirtualAddress = ULongToPtr( addresses32[2 * i] );
+        addresses[i].NumberOfBytes = addresses32[2 * i + 1];
+    }
+    status = NtSetInformationVirtualMemory( process, info_class, count, addresses, ptr, len );
+    RtlFreeHeap( RtlGetProcessHeap(), 0, addresses );
+    return status;
+}
+#endif
+
 #ifndef __REACTOS__
 /**********************************************************************
  *           wow64_NtSetInformationVirtualMemory

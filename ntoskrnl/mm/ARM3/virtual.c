@@ -6571,4 +6571,158 @@ MmGetPhysicalAddress(PVOID Address)
 }
 
 
+/*
+ * Brings the file-backed pages of a range in, as a prefetch hint asks. Only
+ * committed views of images and mapped files are read; private memory has
+ * nothing to bring in, and guard or no-access pages are left alone. A page
+ * that can't be read is skipped: the hint is advisory.
+ */
+static
+VOID
+MiPrefetchVirtualRange(
+    _In_ PVOID Base,
+    _In_ SIZE_T Size)
+{
+    ULONG_PTR Address = (ULONG_PTR)PAGE_ALIGN(Base);
+    ULONG_PTR End = (ULONG_PTR)Base + Size;
+    MEMORY_BASIC_INFORMATION Info;
+    ULONG_PTR RegionEnd;
+    NTSTATUS Status;
+
+    while (Address < End)
+    {
+        Status = ZwQueryVirtualMemory(NtCurrentProcess(),
+                                      (PVOID)Address,
+                                      MemoryBasicInformation,
+                                      &Info,
+                                      sizeof(Info),
+                                      NULL);
+        if (!NT_SUCCESS(Status) || (Info.RegionSize == 0))
+            break;
+        RegionEnd = (ULONG_PTR)Info.BaseAddress + Info.RegionSize;
+
+        if ((Info.State == MEM_COMMIT) &&
+            ((Info.Type == MEM_IMAGE) || (Info.Type == MEM_MAPPED)) &&
+            !(Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+        {
+            for (; (Address < RegionEnd) && (Address < End); Address += PAGE_SIZE)
+            {
+                _SEH2_TRY
+                {
+                    (VOID)*(volatile UCHAR *)Address;
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    NOTHING;
+                }
+                _SEH2_END;
+            }
+        }
+        Address = RegionEnd;
+    }
+}
+
+NTSTATUS
+NTAPI
+NtSetInformationVirtualMemory(
+    _In_ HANDLE ProcessHandle,
+    _In_ VIRTUAL_MEMORY_INFORMATION_CLASS VmInformationClass,
+    _In_ ULONG_PTR NumberOfEntries,
+    _In_reads_(NumberOfEntries) PMEMORY_RANGE_ENTRY VirtualAddresses,
+    _In_reads_bytes_(VmInformationLength) PVOID VmInformation,
+    _In_ ULONG VmInformationLength)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    MEMORY_RANGE_ENTRY Range;
+    KAPC_STATE ApcState;
+    PEPROCESS Process;
+    ULONG_PTR i;
+    ULONG Flags = 0;
+    NTSTATUS Status;
+    PAGED_CODE();
+
+    /* Only the prefetch hint is supported, with the checks Windows makes */
+    if (VmInformationClass != VmPrefetchInformation)
+        return STATUS_INVALID_PARAMETER_2;
+    if (NumberOfEntries == 0)
+        return STATUS_INVALID_PARAMETER_3;
+    if (VmInformationLength != sizeof(ULONG))
+        return STATUS_INVALID_PARAMETER_6;
+    if (VmInformation == NULL)
+        return STATUS_INVALID_PARAMETER_5;
+    if (NumberOfEntries > MAXULONG_PTR / sizeof(MEMORY_RANGE_ENTRY))
+        return STATUS_INVALID_PARAMETER_3;
+
+    /* Capture the flags and check the ranges */
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForRead(VmInformation, sizeof(ULONG), sizeof(ULONG));
+            ProbeForRead(VirtualAddresses, NumberOfEntries * sizeof(MEMORY_RANGE_ENTRY), sizeof(ULONG_PTR));
+        }
+        Flags = *(PULONG)VmInformation;
+        for (i = 0; i < NumberOfEntries; i++)
+        {
+            Range = VirtualAddresses[i];
+            if ((Range.NumberOfBytes == 0) ||
+                ((ULONG_PTR)Range.VirtualAddress > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS) ||
+                (Range.NumberOfBytes > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS - (ULONG_PTR)Range.VirtualAddress + 1))
+            {
+                _SEH2_YIELD(return STATUS_INVALID_PARAMETER_4);
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    /* The only flag defined is 1 */
+    if (Flags & ~1UL)
+        return STATUS_INVALID_PARAMETER_5;
+
+    Status = ObReferenceObjectByHandle(ProcessHandle,
+                                       PROCESS_VM_OPERATION,
+                                       PsProcessType,
+                                       PreviousMode,
+                                       (PVOID*)&Process,
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /*
+     * Bring the pages in from the process' address space, a batch of ranges
+     * at a time: the ranges are in the caller's address space, so each batch
+     * is copied before attaching to the process.
+     */
+    for (i = 0; i < NumberOfEntries; )
+    {
+        MEMORY_RANGE_ENTRY Batch[16];
+        ULONG Count = (ULONG)min(NumberOfEntries - i, RTL_NUMBER_OF(Batch)), j;
+
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Batch, &VirtualAddresses[i], Count * sizeof(MEMORY_RANGE_ENTRY));
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        if (!NT_SUCCESS(Status))
+            break;
+
+        KeStackAttachProcess(&Process->Pcb, &ApcState);
+        for (j = 0; j < Count; j++)
+            MiPrefetchVirtualRange(Batch[j].VirtualAddress, Batch[j].NumberOfBytes);
+        KeUnstackDetachProcess(&ApcState);
+        i += Count;
+    }
+
+    ObDereferenceObject(Process);
+    return Status;
+}
+
 /* EOF */

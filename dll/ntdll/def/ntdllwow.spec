@@ -543,6 +543,7 @@
 @ stdcall -stub -version=0x600+ NtSetInformationTransaction(ptr long ptr long)
 @ stdcall -stub -version=0x600+ NtSetInformationTransactionManager(ptr long ptr long)
 @ stdcall -stub -version=0x600+ NtSetInformationWorkerFactory(ptr long ptr long)
+@ stdcall -version=0xA00+ NtSetInformationVirtualMemory(ptr long ptr ptr ptr long)
 @ stdcall NtSetIntervalProfile(long long)
 @ stdcall NtSetIoCompletion(ptr long ptr long long)
 @ stdcall -version=0x601+ NtSetIoCompletionEx(ptr ptr long long long long)
@@ -1728,6 +1729,7 @@
 @ stdcall -stub -version=0x600+ ZwSetInformationTransaction(ptr long ptr long)
 @ stdcall -stub -version=0x600+ ZwSetInformationTransactionManager(ptr long ptr long)
 @ stdcall -stub -version=0x600+ ZwSetInformationWorkerFactory(ptr long ptr long)
+@ stdcall -version=0xA00+ ZwSetInformationVirtualMemory(ptr long ptr ptr ptr long) NtSetInformationVirtualMemory
 @ stdcall ZwSetIntervalProfile(long long)
 @ stdcall ZwSetIoCompletion(ptr long ptr long long)
 @ stdcall -version=0x601+ ZwSetIoCompletionEx(ptr ptr long long long long)
