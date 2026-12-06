@@ -859,7 +859,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(Wow64WriteVirtualMemory64);
         WINE_WOW_IMPL_CASE(ReadVirtualMemory);
         WINE_WOW_IMPL_CASE(ResetWriteWatch);
+#if (NTDDI_VERSION >= 0x0A000000) /* in sysfuncs.h only for Win10 */
         WINE_WOW_IMPL_CASE(SetInformationVirtualMemory);
+#endif
         WINE_WOW_IMPL_CASE(UnlockVirtualMemory);
         WINE_WOW_IMPL_CASE(UnmapViewOfSection);
         WINE_WOW_IMPL_CASE(WriteVirtualMemory);
