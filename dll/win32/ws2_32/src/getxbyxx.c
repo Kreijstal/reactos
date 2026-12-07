@@ -426,6 +426,99 @@ gethostname(OUT char FAR * name,
 /*
  * @implemented
  */
+INT
+WSAAPI
+GetHostNameW(OUT PWSTR name,
+             IN INT namelen)
+{
+    WSAQUERYSETW Query = {0};
+    union
+    {
+        WSAQUERYSETW Query;
+        BYTE Buffer[RNR_BUFFER_SIZE];
+    } ResultsBuffer;
+    PWSAQUERYSETW Results = &ResultsBuffer.Query;
+    HANDLE Lookup;
+    DWORD Length = sizeof(ResultsBuffer);
+    INT ErrorCode, NameLength;
+    WCHAR ComputerName[MAX_COMPUTERNAME_LENGTH + 1];
+    PWSTR HostName = NULL;
+    PWSPROCESS Process;
+    PWSTHREAD Thread;
+
+    if (!name || namelen < 1)
+    {
+        SetLastError(WSAEFAULT);
+        return SOCKET_ERROR;
+    }
+    ErrorCode = WsApiProlog(&Process, &Thread);
+    if (ErrorCode != ERROR_SUCCESS)
+    {
+        SetLastError(ErrorCode);
+        return SOCKET_ERROR;
+    }
+
+    Query.dwSize = sizeof(Query);
+    Query.lpServiceClassId = (LPGUID)&HostnameGuid;
+    Query.dwNameSpace = NS_ALL;
+    Query.dwNumberOfProtocols = RTL_NUMBER_OF(afp);
+    Query.lpafpProtocols = afp;
+    ErrorCode = WSALookupServiceBeginW(&Query, LUP_RETURN_NAME, &Lookup);
+    if (ErrorCode == ERROR_SUCCESS)
+    {
+        ErrorCode = WSALookupServiceNextW(Lookup, 0, &Length, Results);
+        if (ErrorCode == SOCKET_ERROR && GetLastError() == WSAEFAULT &&
+            Length > sizeof(ResultsBuffer))
+        {
+            Results = HeapAlloc(WsSockHeap, 0, Length);
+            if (Results != NULL)
+                ErrorCode = WSALookupServiceNextW(Lookup, 0, &Length, Results);
+            else
+                SetLastError(WSA_NOT_ENOUGH_MEMORY);
+        }
+        ErrorCode = ErrorCode == SOCKET_ERROR ? GetLastError() : ERROR_SUCCESS;
+        if (ErrorCode == ERROR_SUCCESS && Results->lpszServiceInstanceName != NULL)
+            HostName = Results->lpszServiceInstanceName;
+        WSALookupServiceEnd(Lookup);
+    }
+    else
+    {
+        ErrorCode = GetLastError();
+    }
+
+    /* A machine without a responding namespace provider still has a host name. */
+    if (HostName == NULL && ErrorCode != WSA_NOT_ENOUGH_MEMORY)
+    {
+        Length = RTL_NUMBER_OF(ComputerName);
+        if (GetComputerNameW(ComputerName, &Length))
+        {
+            HostName = ComputerName;
+            ErrorCode = ERROR_SUCCESS;
+        }
+        else
+            ErrorCode = WSAENETDOWN;
+    }
+    if (HostName != NULL)
+    {
+        NameLength = wcslen(HostName) + 1;
+        if (NameLength > namelen)
+            ErrorCode = WSAEFAULT;
+        else
+            RtlCopyMemory(name, HostName, NameLength * sizeof(WCHAR));
+    }
+    if (Results != NULL && Results != &ResultsBuffer.Query)
+        HeapFree(WsSockHeap, 0, Results);
+    if (ErrorCode != ERROR_SUCCESS)
+    {
+        SetLastError(ErrorCode);
+        return SOCKET_ERROR;
+    }
+    return ERROR_SUCCESS;
+}
+
+/*
+ * @implemented
+ */
 PSERVENT
 WSAAPI
 getservbyport(IN int port,
