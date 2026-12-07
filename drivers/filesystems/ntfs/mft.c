@@ -426,6 +426,22 @@ IncreaseMftSize(PDEVICE_EXTENSION Vcb, BOOLEAN CanWait)
     Status = SetNonResidentAttributeDataLength(Vcb, Vcb->MFTContext, Vcb->MftDataOffset, Vcb->MasterFileTable, &DataSize);
     if (!NT_SUCCESS(Status))
     {
+        /* A fragmented MFT can exhaust mapping-pair space in record 0 while
+         * the volume still has ample free clusters. AddRun has already undone
+         * its failed extension. Compact outside its context lock, then retry
+         * with fresh attribute offsets and a fresh bitmap context. */
+        if (Status == STATUS_DISK_FULL)
+        {
+            Status = NtfsCompactMftAllocation(Vcb);
+            if (NT_SUCCESS(Status))
+            {
+                ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, BlankFileRecord);
+                ExFreePoolWithTag(BitmapBuffer, TAG_NTFS);
+                ReleaseAttributeContext(BitmapContext);
+                ExReleaseResourceLite(&Vcb->MftAllocationResource);
+                return IncreaseMftSize(Vcb, CanWait);
+            }
+        }
         DPRINT1("ERROR: Failed to set size of $MFT data attribute!\n");
         ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, BlankFileRecord);
         ExReleaseResourceLite(&(Vcb->MftAllocationResource));
@@ -1884,157 +1900,44 @@ NtfsMapAttributeRuns(PDEVICE_EXTENSION Vcb,
                      PNTFS_IO_RUN_LIST RunList,
                      PULONG MappedLength)
 {
-    ULONGLONG LastLCN = 0;
-    ULONGLONG CurrentOffset = 0;
-    PUCHAR DataRun;
-    LONGLONG DataRunOffset;
-    ULONGLONG DataRunLength = 0;
-    LONGLONG DataRunStartLCN = -1;
-    BOOLEAN IsSparse;
-    ULONG RunLength;
-    ULONG Mapped = 0;
-    ULONG UsedBufferSize;
+    const ULONG ClusterSize = Vcb->NtfsInfo.BytesPerCluster;
+    ULONGLONG Vcn = Offset / ClusterSize;
+    ULONGLONG TotalVcns = Context->pRecord->NonResident.HighestVCN + 1;
+    ULONG WithinCluster = Offset % ClusterSize;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    //TEMPTEMP
-    PUCHAR TempBuffer;
-
     *MappedLength = 0;
+    if (Length && Vcn >= TotalVcns)
+        return STATUS_END_OF_FILE;
 
-    // This will be rewritten in the next iteration to just use the DataRuns MCB directly
-    TempBuffer = ExAllocatePoolWithTag(NonPagedPool, Vcb->NtfsInfo.BytesPerFileRecord, TAG_NTFS);
-    if (TempBuffer == NULL)
+    /* The MCB is already indexed by VCN. Re-encoding the entire stream for
+     * every read both made lookup linear and capped it at one file record. */
+    while (Length && Vcn < TotalVcns)
     {
-        DPRINT1("Not enough memory!\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    RtlZeroMemory(TempBuffer, Vcb->NtfsInfo.BytesPerFileRecord);
+        LONGLONG Lcn, Clusters;
+        ULONGLONG Bytes;
+        ULONG Piece;
 
-    Status = ConvertLargeMCBToDataRuns(&Context->DataRunsMCB,
-                                       Context->pRecord->NonResident.HighestVCN + 1,
-                                       TempBuffer,
-                                       Vcb->NtfsInfo.BytesPerFileRecord,
-                                       &UsedBufferSize);
-    if (!NT_SUCCESS(Status))
-        goto Cleanup;
-
-    DataRun = TempBuffer;
-
-    // I. Walk forward to the data run that holds Offset.
-    while (1)
-    {
-        DataRun = DecodeRun(DataRun, &DataRunOffset, &DataRunLength, &IsSparse);
-        if (!IsSparse)
+        if (!FsRtlLookupLargeMcbEntry(&Context->DataRunsMCB, Vcn, &Lcn, &Clusters, NULL, NULL, NULL))
         {
-            /* Normal data run. */
-            DataRunStartLCN = LastLCN + DataRunOffset;
-            LastLCN = DataRunStartLCN;
+            /* An unallocated tail is not represented by the MCB. */
+            Lcn = -1;
+            Clusters = TotalVcns - Vcn;
         }
-        else
-        {
-            /* Sparse data run. */
-            DataRunStartLCN = -1;
-        }
-
-        if (Offset >= CurrentOffset &&
-            Offset < CurrentOffset + (DataRunLength * Vcb->NtfsInfo.BytesPerCluster))
-        {
-            break;
-        }
-
-        if (*DataRun == 0)
-        {
-            /* Offset is past the last cluster the attribute has allocated. */
-            Status = STATUS_END_OF_FILE;
-            goto Cleanup;
-        }
-
-        CurrentOffset += DataRunLength * Vcb->NtfsInfo.BytesPerCluster;
-    }
-
-    // II. Collect the runs. The first is special only in that the request
-    // usually starts partway into it.
-
-    RunLength = (ULONG)min(DataRunLength * Vcb->NtfsInfo.BytesPerCluster - (Offset - CurrentOffset), Length);
-
-    Status = NtfsAddIoRun(RunList,
-                          (DataRunStartLCN == -1) ? NTFS_SPARSE_LBO :
-                              DataRunStartLCN * Vcb->NtfsInfo.BytesPerCluster + Offset - CurrentOffset,
-                          RunLength);
-    if (!NT_SUCCESS(Status))
-        goto Cleanup;
-
-    Length -= RunLength;
-    Mapped += RunLength;
-
-    /* Did that consume the rest of this data run? */
-    if (RunLength == DataRunLength * Vcb->NtfsInfo.BytesPerCluster - (Offset - CurrentOffset))
-    {
-        /* Never decode past the terminator; the caller gets a short map */
-        if (*DataRun == 0)
-            goto Cleanup;
-
-        CurrentOffset += DataRunLength * Vcb->NtfsInfo.BytesPerCluster;
-        DataRun = DecodeRun(DataRun, &DataRunOffset, &DataRunLength, &IsSparse);
-        if (!IsSparse)
-        {
-            DataRunStartLCN = LastLCN + DataRunOffset;
-            LastLCN = DataRunStartLCN;
-        }
-        else
-            DataRunStartLCN = -1;
-    }
-
-    while (Length > 0)
-    {
-        RunLength = (ULONG)min(DataRunLength * Vcb->NtfsInfo.BytesPerCluster, Length);
-
-        Status = NtfsAddIoRun(RunList,
-                              (DataRunStartLCN == -1) ? NTFS_SPARSE_LBO :
-                                  DataRunStartLCN * Vcb->NtfsInfo.BytesPerCluster,
-                              RunLength);
+        if (Clusters <= 0)
+            return STATUS_FILE_CORRUPT_ERROR;
+        Clusters = min((ULONGLONG)Clusters, TotalVcns - Vcn);
+        Bytes = (ULONGLONG)Clusters * ClusterSize - WithinCluster;
+        Piece = (ULONG)min(Bytes, Length);
+        Status = NtfsAddIoRun(RunList, Lcn == -1 ? NTFS_SPARSE_LBO :
+                              Lcn * ClusterSize + WithinCluster, Piece);
         if (!NT_SUCCESS(Status))
-            goto Cleanup;
-
-        Length -= RunLength;
-        Mapped += RunLength;
-
-        /* We satisfied the request, but there is still data in this run. */
-        if (Length == 0 && RunLength != DataRunLength * Vcb->NtfsInfo.BytesPerCluster)
             break;
-
-        /* Last run the attribute has, so the caller gets a short map */
-        if (*DataRun == 0)
-            break;
-
-        CurrentOffset += DataRunLength * Vcb->NtfsInfo.BytesPerCluster;
-        DataRun = DecodeRun(DataRun, &DataRunOffset, &DataRunLength, &IsSparse);
-        if (!IsSparse)
-        {
-            /* Normal data run. */
-            DataRunStartLCN = LastLCN + DataRunOffset;
-            LastLCN = DataRunStartLCN;
-        }
-        else
-        {
-            /* Sparse data run. */
-            DataRunStartLCN = -1;
-        }
+        *MappedLength += Piece;
+        Length -= Piece;
+        Vcn += ((ULONGLONG)WithinCluster + Piece) / ClusterSize;
+        WithinCluster = ((ULONGLONG)WithinCluster + Piece) % ClusterSize;
     }
-
-Cleanup:
-    Context->CacheRun = DataRun;
-    Context->CacheRunOffset = Offset + Mapped;
-    Context->CacheRunStartLCN = DataRunStartLCN;
-    Context->CacheRunLength = DataRunLength;
-    Context->CacheRunLastLCN = LastLCN;
-    Context->CacheRunCurrentOffset = CurrentOffset;
-
-    //TEMPTEMP
-    ExFreePoolWithTag(TempBuffer, TAG_NTFS);
-
-    *MappedLength = Mapped;
-
     return Status;
 }
 
