@@ -209,6 +209,10 @@ list(APPEND SOURCE
     ctfutb.idl
     xmllite.idl)
 
+list(APPEND SOURCE asyncinfo.idl windowscontracts.idl eventtoken.idl
+    ivectorchangedeventargs.idl robuffer.idl windows.foundation.idl
+    windows.foundation.collections.idl windows.storage.streams.idl)
+
 add_idl_headers(psdk ${SOURCE})
 add_dependencies(psdk xdk)
 add_typelib(stdole2.idl)
