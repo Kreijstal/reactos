@@ -1118,6 +1118,9 @@ VOID
 FindCloseAttribute(PFIND_ATTR_CONTXT Context);
 
 NTSTATUS
+NtfsCompactMftAllocation(PNTFS_VCB Vcb);
+
+NTSTATUS
 NtfsStoreMappingPairs(PNTFS_VCB Vcb,
                       PNTFS_ATTR_CONTEXT AttrContext,
                       ULONG AttrOffset,

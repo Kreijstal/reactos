@@ -25,6 +25,7 @@ list(APPEND SOURCE
     lfsrecov.c
     lockctrl.c
     mft.c
+    mft_compact.c
     misc.c
     ntfs.c
     notify.c
