@@ -1,0 +1,6 @@
+add_executable(wintypes_apitest DataWriter.c testlist.c)
+set_module_type(wintypes_apitest win32cui)
+target_link_libraries(wintypes_apitest wine)
+add_importlibs(wintypes_apitest msvcrt kernel32 ntdll)
+add_dependencies(wintypes_apitest psdk)
+add_rostests_file(TARGET wintypes_apitest)

@@ -3,6 +3,10 @@ Signature = "$Windows NT$"
 
 [AddReg]
 
+; WinRT in-memory data writer and buffer activation.
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.Streams.DataWriter","DllPath",0x00020000,"%SystemRoot%\system32\wintypes.dll"
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.Streams.Buffer","DllPath",0x00020000,"%SystemRoot%\system32\wintypes.dll"
+
 ; Native WOW64 registry redirection root
 HKLM,"SOFTWARE\Wow6432Node",,0x00000012
 HKLM,"SOFTWARE\Wow6432Node\Classes",,0x00000012
