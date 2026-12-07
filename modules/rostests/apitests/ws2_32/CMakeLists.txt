@@ -12,6 +12,7 @@ list(APPEND SOURCE
     duprace.c
     getaddrinfo.c
     gethostname.c
+    GetHostNameW.c
     getnameinfo.c
     getservbyname.c
     getservbyport.c

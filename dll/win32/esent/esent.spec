@@ -213,6 +213,7 @@
 213 stub JetGetRecordPosition
 214 stub JetGetSecondaryIndexBookmark
 215 stub JetGetSystemParameter
+@ stdcall JetGetSystemParameterW(ptr long long ptr ptr long)
 216 stub JetGetTableColumnInfo
 217 stub JetGetTableIndexInfo
 218 stub JetGetTableInfo

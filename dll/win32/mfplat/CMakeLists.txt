@@ -1,0 +1,6 @@
+spec2def(mfplat.dll mfplat.spec ADD_IMPORTLIB)
+add_library(mfplat MODULE mfplat.c ${CMAKE_CURRENT_BINARY_DIR}/mfplat.def)
+set_module_type(mfplat win32dll)
+add_importlibs(mfplat msvcrt kernel32 ntdll)
+add_dependencies(mfplat psdk)
+add_cd_file(TARGET mfplat DESTINATION reactos/system32 FOR all)

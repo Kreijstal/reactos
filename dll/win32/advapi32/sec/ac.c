@@ -10,6 +10,23 @@ WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
 /* --- ACE --- */
 
+/* Conditional ACEs require both a condition compiler and kernel evaluation.
+ * Refuse them without changing the ACL until both are supported. */
+BOOL WINAPI AddConditionalAce(PACL Acl, DWORD Revision, DWORD Flags, UCHAR Type,
+                              DWORD Mask, PSID Sid, PWSTR Condition, DWORD *Length)
+{
+    UNREFERENCED_PARAMETER(Acl);
+    UNREFERENCED_PARAMETER(Revision);
+    UNREFERENCED_PARAMETER(Flags);
+    UNREFERENCED_PARAMETER(Type);
+    UNREFERENCED_PARAMETER(Mask);
+    UNREFERENCED_PARAMETER(Sid);
+    UNREFERENCED_PARAMETER(Condition);
+    if (Length) *Length = 0;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
 BOOL WINAPI AddMandatoryAce(PACL Acl, DWORD Revision, DWORD Flags, DWORD Policy, PSID Sid)
 {
     union

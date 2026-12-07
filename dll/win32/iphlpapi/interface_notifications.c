@@ -24,6 +24,8 @@ typedef struct _INTERFACE_NOTIFICATION
 {
     LIST_ENTRY Link;
     PIPINTERFACE_CHANGE_CALLBACK Callback;
+    PIPFORWARD_CHANGE_CALLBACK RouteCallback;
+    PMIB_IPFORWARDTABLE Routes;
     PVOID Context;
     HANDLE StopEvent, Thread;
     DWORD ThreadId;
@@ -248,6 +250,150 @@ Fail:
     if (Notification->Module) FreeLibrary(Notification->Module);
     if (Notification->StopEvent) CloseHandle(Notification->StopEvent);
     if (Notification->Snapshot) HeapFree(GetProcessHeap(), 0, Notification->Snapshot);
+    HeapFree(GetProcessHeap(), 0, Notification);
+    return Error;
+}
+
+static DWORD CaptureRoutes(PMIB_IPFORWARDTABLE *Table)
+{
+    DWORD Size = 0, Error, Attempt;
+    PMIB_IPFORWARDTABLE Buffer;
+
+    *Table = NULL;
+    Error = GetIpForwardTable(NULL, &Size, FALSE);
+    if (Error != ERROR_INSUFFICIENT_BUFFER && Error != NO_ERROR && Error != ERROR_NO_DATA)
+        return Error;
+    Size = max(Size, sizeof(DWORD));
+    for (Attempt = 0; Attempt < 3; ++Attempt)
+    {
+        Buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
+        if (!Buffer) return ERROR_NOT_ENOUGH_MEMORY;
+        Error = GetIpForwardTable(Buffer, &Size, FALSE);
+        if (Error == NO_ERROR || Error == ERROR_NO_DATA)
+        {
+            *Table = Buffer;
+            return NO_ERROR;
+        }
+        HeapFree(GetProcessHeap(), 0, Buffer);
+        if (Error != ERROR_INSUFFICIENT_BUFFER) return Error;
+    }
+    return ERROR_RETRY;
+}
+
+static PMIB_IPFORWARDROW FindRoute(PMIB_IPFORWARDTABLE Table, PMIB_IPFORWARDROW Row)
+{
+    DWORD i;
+    for (i = 0; i < Table->dwNumEntries; ++i)
+    {
+        PMIB_IPFORWARDROW Other = &Table->table[i];
+        if (Other->dwForwardDest == Row->dwForwardDest &&
+            Other->dwForwardMask == Row->dwForwardMask &&
+            Other->dwForwardPolicy == Row->dwForwardPolicy &&
+            Other->dwForwardNextHop == Row->dwForwardNextHop &&
+            Other->dwForwardIfIndex == Row->dwForwardIfIndex)
+            return Other;
+    }
+    return NULL;
+}
+
+static VOID ReportRoute(INTERFACE_NOTIFICATION *Notification, PMIB_IPFORWARDROW Source,
+                         MIB_NOTIFICATION_TYPE Type)
+{
+    MIB_IPFORWARD_ROW2 Row;
+    DWORD Mask = ntohl(Source->dwForwardMask);
+
+    if (WaitForSingleObject(Notification->StopEvent, 0) == WAIT_OBJECT_0) return;
+    ZeroMemory(&Row, sizeof(Row));
+    Row.InterfaceIndex = Source->dwForwardIfIndex;
+    ConvertInterfaceIndexToLuid(Row.InterfaceIndex, &Row.InterfaceLuid);
+    Row.DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
+    Row.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr = Source->dwForwardDest;
+    while (Mask & 0x80000000)
+    {
+        ++Row.DestinationPrefix.PrefixLength;
+        Mask <<= 1;
+    }
+    Row.NextHop.Ipv4.sin_family = AF_INET;
+    Row.NextHop.Ipv4.sin_addr.s_addr = Source->dwForwardNextHop;
+    Row.Metric = Source->dwForwardMetric1;
+    Row.Protocol = Source->dwForwardProto;
+    Row.ValidLifetime = Row.PreferredLifetime = MAXULONG;
+    Row.Age = Source->dwForwardAge;
+    Notification->RouteCallback(Notification->Context, &Row, Type);
+}
+
+static DWORD WINAPI RouteNotificationThread(PVOID Parameter)
+{
+    INTERFACE_NOTIFICATION *Notification = Parameter;
+    PMIB_IPFORWARDTABLE Next;
+    DWORD i;
+    HMODULE Module = Notification->Module;
+
+    if (Notification->Initial && WaitForSingleObject(Notification->StopEvent, 0) != WAIT_OBJECT_0)
+        Notification->RouteCallback(Notification->Context, NULL, MibInitialNotification);
+    while (WaitForSingleObject(Notification->StopEvent, 1000) == WAIT_TIMEOUT)
+    {
+        if (CaptureRoutes(&Next) != NO_ERROR) continue;
+        for (i = 0; i < Next->dwNumEntries; ++i)
+        {
+            PMIB_IPFORWARDROW Row = &Next->table[i];
+            PMIB_IPFORWARDROW Old = FindRoute(Notification->Routes, Row);
+            if (!Old) ReportRoute(Notification, Row, MibAddInstance);
+            else if (Old->dwForwardMetric1 != Row->dwForwardMetric1 ||
+                     Old->dwForwardType != Row->dwForwardType ||
+                     Old->dwForwardProto != Row->dwForwardProto)
+                ReportRoute(Notification, Row, MibParameterNotification);
+        }
+        for (i = 0; i < Notification->Routes->dwNumEntries; ++i)
+            if (!FindRoute(Next, &Notification->Routes->table[i]))
+                ReportRoute(Notification, &Notification->Routes->table[i], MibDeleteInstance);
+        HeapFree(GetProcessHeap(), 0, Notification->Routes);
+        Notification->Routes = Next;
+    }
+    HeapFree(GetProcessHeap(), 0, Notification->Routes);
+    FreeLibraryAndExitThread(Module, 0);
+}
+
+DWORD WINAPI NotifyRouteChange2(ADDRESS_FAMILY Family, PIPFORWARD_CHANGE_CALLBACK Callback,
+                                PVOID CallerContext, BOOLEAN InitialNotification,
+                                HANDLE *NotificationHandle)
+{
+    INTERFACE_NOTIFICATION *Notification;
+    DWORD Error;
+
+    if (!NotificationHandle) return ERROR_INVALID_PARAMETER;
+    *NotificationHandle = NULL;
+    if (!Callback || (Family != AF_UNSPEC && Family != AF_INET && Family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+    if (Family == AF_INET6) return ERROR_NOT_SUPPORTED;
+    Notification = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Notification));
+    if (!Notification) return ERROR_NOT_ENOUGH_MEMORY;
+    Error = CaptureRoutes(&Notification->Routes);
+    if (Error) goto Fail;
+    Notification->RouteCallback = Callback;
+    Notification->Context = CallerContext;
+    Notification->Initial = InitialNotification;
+    Notification->StopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!Notification->StopEvent) { Error = GetLastError(); goto Fail; }
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           (LPCWSTR)RouteNotificationThread, &Notification->Module))
+    {
+        Error = GetLastError();
+        goto Fail;
+    }
+    Notification->Thread = CreateThread(NULL, 0, RouteNotificationThread, Notification,
+                                         CREATE_SUSPENDED, &Notification->ThreadId);
+    if (!Notification->Thread) { Error = GetLastError(); goto Fail; }
+    AcquireSRWLockExclusive(&NotificationLock);
+    InsertTailList(&Notifications, &Notification->Link);
+    ReleaseSRWLockExclusive(&NotificationLock);
+    *NotificationHandle = Notification;
+    ResumeThread(Notification->Thread);
+    return NO_ERROR;
+Fail:
+    if (Notification->Module) FreeLibrary(Notification->Module);
+    if (Notification->StopEvent) CloseHandle(Notification->StopEvent);
+    if (Notification->Routes) HeapFree(GetProcessHeap(), 0, Notification->Routes);
     HeapFree(GetProcessHeap(), 0, Notification);
     return Error;
 }
