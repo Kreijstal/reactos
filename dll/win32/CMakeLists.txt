@@ -310,3 +310,5 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x601)
     #add_subdirectory(d3d12) #disabled, see dll/directx/wine
     #add_subdirectory(dwrite) #disabled, see dll/directx/wine
 endif()
+
+add_subdirectory(wintypes)
