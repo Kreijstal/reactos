@@ -11,6 +11,17 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
+ULONG WMIAPI TraceSetInformation(TRACEHANDLE SessionHandle,
+                                TRACE_INFO_CLASS InformationClass,
+                                PVOID TraceInformation, ULONG InformationLength)
+{
+    UNREFERENCED_PARAMETER(SessionHandle);
+    UNREFERENCED_PARAMETER(InformationClass);
+    UNREFERENCED_PARAMETER(TraceInformation);
+    UNREFERENCED_PARAMETER(InformationLength);
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
 
 TRACEHANDLE
 WINAPI
