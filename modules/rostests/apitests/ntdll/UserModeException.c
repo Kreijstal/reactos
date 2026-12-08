@@ -323,11 +323,65 @@ Test_InstructionFaults(void)
     VirtualFree(RwxMemory, 0, MEM_RELEASE);
 }
 
+/*
+ * A fault on an unusable user stack cannot be delivered to user mode, so the
+ * kernel forwards it as a second-chance exception to the exception port and
+ * the process is terminated. Those paths block, and must do so with
+ * interrupts enabled.
+ */
+static
+void
+Test_UndeliverableException(void)
+{
+    WCHAR Path[MAX_PATH];
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION ProcessInfo;
+    CONTEXT Context;
+    DWORD ExitCode, Wait;
+    BOOL Success;
+
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    Success = CreateProcessW(Path, NULL, NULL, NULL, FALSE, CREATE_SUSPENDED,
+                             NULL, NULL, &StartupInfo, &ProcessInfo);
+    ok(Success, "CreateProcessW failed: %lu\n", GetLastError());
+    if (!Success)
+        return;
+
+    /* Fault on a NULL instruction pointer with a stack in the never-mapped
+       first 64 KB of the address space */
+    Context.ContextFlags = CONTEXT_CONTROL;
+    Success = GetThreadContext(ProcessInfo.hThread, &Context);
+    ok(Success, "GetThreadContext failed: %lu\n", GetLastError());
+#ifdef _M_AMD64
+    Context.Rip = 0;
+    Context.Rsp = 0x8000;
+#else
+    Context.Eip = 0;
+    Context.Esp = 0x8000;
+#endif
+    Success = SetThreadContext(ProcessInfo.hThread, &Context);
+    ok(Success, "SetThreadContext failed: %lu\n", GetLastError());
+
+    ResumeThread(ProcessInfo.hThread);
+    Wait = WaitForSingleObject(ProcessInfo.hProcess, 30000);
+    ok_dec(Wait, WAIT_OBJECT_0);
+    if (Wait != WAIT_OBJECT_0)
+        TerminateProcess(ProcessInfo.hProcess, 1);
+
+    Success = GetExitCodeProcess(ProcessInfo.hProcess, &ExitCode);
+    ok(Success, "GetExitCodeProcess failed: %lu\n", GetLastError());
+    ok(ExitCode != STILL_ACTIVE && ExitCode != 0, "Unexpected exit code 0x%lx\n", ExitCode);
+
+    CloseHandle(ProcessInfo.hThread);
+    CloseHandle(ProcessInfo.hProcess);
+}
+
 START_TEST(UserModeException)
 {
     DetermineCpuFeatures();
 
     Test_InstructionFaults();
+    Test_UndeliverableException();
 }
 
 #endif
