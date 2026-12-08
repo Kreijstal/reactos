@@ -17,7 +17,7 @@
 
 TRAP_ENTRY HalpClockInterrupt, TF_SEND_EOI
 TRAP_ENTRY HalpClockIpi, TF_SEND_EOI
-TRAP_ENTRY HalpProfileInterrupt, TF_SEND_EOI
+TRAP_ENTRY HalpProfileInterrupt, 0
 
 PUBLIC ApicSpuriousService
 ApicSpuriousService:

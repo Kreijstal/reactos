@@ -17,6 +17,7 @@
 
 BOOLEAN HalpProfilingStopped = TRUE;
 UCHAR HalpProfileRate = 8;
+ULONG HalpProfileInterval = 39063;
 
 /* FUNCTIONS *****************************************************************/
 
@@ -29,7 +30,9 @@ HalStopProfileInterrupt(IN KPROFILE_SOURCE ProfileSource)
 {
     UCHAR StatusB;
 
-    UNREFERENCED_PARAMETER(ProfileSource);
+    /* Only handle ProfileTime */
+    if (ProfileSource != ProfileTime)
+        return;
 
     /* Acquire the CMOS lock */
     HalpAcquireCmosSpinLock();
@@ -58,7 +61,9 @@ HalStartProfileInterrupt(IN KPROFILE_SOURCE ProfileSource)
 {
     UCHAR StatusA, StatusB;
 
-    UNREFERENCED_PARAMETER(ProfileSource);
+    /* Only handle ProfileTime */
+    if (ProfileSource != ProfileTime)
+        return;
 
     HalpProfilingStopped = FALSE;
 
@@ -106,12 +111,26 @@ HalSetProfileInterval(IN ULONG_PTR Interval)
 
     /* Interval as needed by RTC */
     HalpProfileRate = i;
+    HalpProfileInterval = (ULONG)CurrentValue;
 
     /* Reset the  */
     if (!HalpProfilingStopped)
     {
-       HalStartProfileInterrupt(0);
+       HalStartProfileInterrupt(ProfileTime);
     }
 
     return CurrentValue;
+}
+
+BOOLEAN
+NTAPI
+HalpQueryProfileInterval(
+    _In_ KPROFILE_SOURCE ProfileSource,
+    _Out_ PULONG Interval)
+{
+    if (ProfileSource != ProfileTime)
+        return FALSE;
+
+    *Interval = HalpProfileInterval;
+    return TRUE;
 }

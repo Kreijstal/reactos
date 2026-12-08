@@ -161,7 +161,20 @@ HaliQuerySystemInformation(IN HAL_QUERY_INFORMATION_CLASS InformationClass,
     switch (InformationClass)
     {
         REPORT_THIS_CASE(HalInstalledBusInformation);
-        REPORT_THIS_CASE(HalProfileSourceInformation);
+        case HalProfileSourceInformation:
+        {
+            PHAL_PROFILE_SOURCE_INFORMATION Information = Buffer;
+
+            *ReturnedLength = sizeof(*Information);
+            if (BufferSize < sizeof(*Information))
+                return STATUS_INFO_LENGTH_MISMATCH;
+
+            Information->Supported = HalpQueryProfileInterval(Information->Source,
+                                                              &Information->Interval);
+            if (!Information->Supported)
+                Information->Interval = 0;
+            return STATUS_SUCCESS;
+        }
         REPORT_THIS_CASE(HalInformationClassUnused1);
         REPORT_THIS_CASE(HalPowerInformation);
         REPORT_THIS_CASE(HalProcessorSpeedInformation);
