@@ -149,6 +149,144 @@ KiSelectNextProcessor(
 
     return Processor;
 }
+
+/*
+ * Prcb, the current processor, has nothing of its own to run: take the highest
+ * priority thread that may run here from the ready list of another processor.
+ * A thread is queued on a processor that is busy when it is readied while no
+ * processor is idle, or when it is preempted there. Nothing else moves it
+ * when another processor goes idle later, and it then waits for that busy
+ * processor however long its current thread runs. Windows searches the other
+ * processors this way when one is about to go idle (KiSwapThread, idle
+ * scheduling).
+ *
+ * Called with the lock of Prcb held. The lock of the other processor is only
+ * tried for, since that processor may be waiting for ours.
+ *
+ * A thread that is still being switched out on its processor (swap busy) is
+ * left alone. The processor that takes a thread waits in KiSwapContext for
+ * its context to be saved, and does so before it saves the context of its
+ * own thread: two processors each taking the other's outgoing thread would
+ * wait for each other forever. Only the idle loop, whose outgoing thread
+ * (the idle thread) no one takes, looks again for such a thread
+ * (KiStealPending).
+ */
+static UCHAR KiStealSkippedBusy[MAXIMUM_PROCESSORS];
+
+static
+BOOLEAN
+KiIsThreadSwapBusy(
+    _In_ PKTHREAD Thread)
+{
+#if (NTDDI_VERSION < NTDDI_WIN7)
+    return Thread->SwapBusy != FALSE;
+#else
+    /* See KiSetThreadSwapBusy */
+    return *(volatile UCHAR *)&Thread->Running != FALSE;
+#endif
+}
+
+static
+PKTHREAD
+KiStealReadyThread(
+    _In_ PKPRCB Prcb)
+{
+    ULONG Index, Summary;
+    LONG Priority;
+    PKPRCB Other;
+    PLIST_ENTRY ListHead, ListEntry;
+    PKTHREAD Thread;
+
+    for (Index = 0; Index < (ULONG)KeNumberProcessors; Index++)
+    {
+        Other = KiProcessorBlock[Index];
+        if ((Other == NULL) || (Other == Prcb) || (Other->ReadySummary == 0))
+            continue;
+
+        if (!KiTryToAcquirePrcbLock(Other))
+            continue;
+
+        Summary = Other->ReadySummary;
+        while (Summary != 0)
+        {
+            BitScanReverse((PULONG)&Priority, Summary);
+            Summary &= ~PRIORITY_MASK(Priority);
+
+            ListHead = &Other->DispatcherReadyListHead[Priority];
+            for (ListEntry = ListHead->Flink;
+                 ListEntry != ListHead;
+                 ListEntry = ListEntry->Flink)
+            {
+                Thread = CONTAINING_RECORD(ListEntry, KTHREAD, WaitListEntry);
+                ASSERT(Thread->State == Ready);
+                ASSERT(Thread->NextProcessor == Other->Number);
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+                if (!(Thread->Affinity.Mask & Prcb->SetMember))
+#else
+                if (!(Thread->Affinity & Prcb->SetMember))
+#endif
+                    continue;
+
+                if (KiIsThreadSwapBusy(Thread))
+                {
+                    KiStealSkippedBusy[Prcb->Number] = TRUE;
+                    continue;
+                }
+
+                /* It runs here now. Whoever looks for it on the other
+                 * processor (under that lock) finds it moved. */
+                if (RemoveEntryList(&Thread->WaitListEntry))
+                    Other->ReadySummary ^= PRIORITY_MASK(Priority);
+                Thread->NextProcessor = Prcb->Number;
+
+                KiReleasePrcbLock(Other);
+                return Thread;
+            }
+        }
+
+        KiReleasePrcbLock(Other);
+    }
+
+    return NULL;
+}
+
+/*
+ * Whether the last look of the current processor at the ready lists of the
+ * others passed over a thread only because it was still being switched out:
+ * the idle loop then looks again rather than halting.
+ */
+BOOLEAN
+FASTCALL
+KiStealPending(
+    _In_ PKPRCB Prcb)
+{
+    BOOLEAN Pending = KiStealSkippedBusy[Prcb->Number];
+
+    KiStealSkippedBusy[Prcb->Number] = FALSE;
+    return Pending;
+}
+
+/*
+ * Whether a processor that is idle should look at the ready lists of the
+ * others (KiIdleTakeNextThread). Read without locks: it is a hint.
+ */
+BOOLEAN
+FASTCALL
+KiIsThreadReadyElsewhere(
+    _In_ PKPRCB Prcb)
+{
+    ULONG Index;
+    PKPRCB Other;
+
+    for (Index = 0; Index < (ULONG)KeNumberProcessors; Index++)
+    {
+        Other = KiProcessorBlock[Index];
+        if ((Other != NULL) && (Other != Prcb) && (Other->ReadySummary != 0))
+            return TRUE;
+    }
+
+    return FALSE;
+}
 #else
 #define KiSelectNextProcessor(Thread) 0
 #endif
@@ -533,6 +671,10 @@ KiIdleTakeNextThread(
          * thread is put on this processor's ready list when it switches to
          * the idle thread: nobody else takes it from there. */
         Thread = KiSelectReadyThread(0, Prcb);
+#ifdef CONFIG_SMP
+        if (Thread == NULL)
+            Thread = KiStealReadyThread(Prcb);
+#endif
         if (Thread == NULL)
             return NULL;
 
@@ -574,8 +716,12 @@ KiSwapThread(IN PKTHREAD CurrentThread,
     }
     else
     {
-        /* Try to find a ready thread */
+        /* Try to find a ready thread, here or on a busy processor */
         NextThread = KiSelectReadyThread(0, Prcb);
+#ifdef CONFIG_SMP
+        if (!NextThread)
+            NextThread = KiStealReadyThread(Prcb);
+#endif
         if (NextThread)
         {
             /* Switch to it */
