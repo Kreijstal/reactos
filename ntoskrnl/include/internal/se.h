@@ -168,6 +168,33 @@ SepGetSaclFromDescriptor(
     }
 }
 
+FORCEINLINE
+BOOLEAN
+SepGetIntegrityRid(_In_ const SID *Sid, _Out_ PULONG Rid)
+{
+    static const SID_IDENTIFIER_AUTHORITY Authority = {SECURITY_MANDATORY_LABEL_AUTHORITY};
+
+    if (Sid->Revision != SID_REVISION ||
+        Sid->SubAuthorityCount != 1 ||
+        !RtlEqualMemory(&Sid->IdentifierAuthority, &Authority, sizeof(Authority)))
+    {
+        return FALSE;
+    }
+
+    *Rid = Sid->SubAuthority[0];
+    return TRUE;
+}
+
+FORCEINLINE
+BOOLEAN
+SepGetMandatoryAceRid(_In_ const SYSTEM_MANDATORY_LABEL_ACE *Ace, _Out_ PULONG Rid)
+{
+    return Ace->Header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE &&
+           !(Ace->Header.AceFlags & INHERIT_ONLY_ACE) &&
+           Ace->Header.AceSize >= FIELD_OFFSET(SYSTEM_MANDATORY_LABEL_ACE, SidStart) + sizeof(SID) &&
+           SepGetIntegrityRid((const SID *)&Ace->SidStart, Rid);
+}
+
 #ifndef RTL_H
 
 //
