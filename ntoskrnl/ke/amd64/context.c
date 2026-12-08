@@ -197,7 +197,8 @@ KeContextToTrapFrame(IN PCONTEXT Context,
         TrapFrame->Dr1 = Context->Dr1;
         TrapFrame->Dr2 = Context->Dr2;
         TrapFrame->Dr3 = Context->Dr3;
-        TrapFrame->Dr6 = Context->Dr6;
+        /* Bits 32-63 of DR6 and DR7 are reserved: loading them raises a #GP */
+        TrapFrame->Dr6 = (ULONG)Context->Dr6;
         TrapFrame->Dr7 = Context->Dr7 & DR7_LEGAL;
 
         if (PreviousMode != KernelMode)
