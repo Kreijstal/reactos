@@ -1737,6 +1737,26 @@ KeTerminateThread(IN KPRIORITY Increment)
     KiSwapThread(Thread, KeGetCurrentPrcb());
 }
 
+#ifdef CONFIG_SMP
+/* Runs on every processor: charge the thread with the cycles it has used
+ * since it was switched in, if it is running here */
+static
+ULONG_PTR
+NTAPI
+KiChargeRunningCycleTimeThread(
+    _In_ ULONG_PTR Context)
+{
+    PKPRCB Prcb = KeGetCurrentPrcb();
+
+    if (Prcb->CurrentThread == (PKTHREAD)Context)
+    {
+        KiChargeCurrentThreadCycleTime(Prcb);
+    }
+
+    return 0;
+}
+#endif
+
 _IRQL_requires_max_(APC_LEVEL)
 _IRQL_requires_min_(PASSIVE_LEVEL)
 _IRQL_requires_same_
@@ -1778,19 +1798,19 @@ KeQueryTotalCycleTimeThread(
     else
     {
 #ifdef CONFIG_SMP
-        /* Check if the thread is running */
+        /* A thread running on another processor is charged its cycles only
+         * when it is switched out. Interrupt that processor, as Windows does,
+         * to charge the cycles it has used since it was switched in. */
         if (Thread->State == Running)
         {
-            /* FIXME: On SMP, if the thread runs on a different CPU we need to
-               send an IPI to update the threads cycle time */
-            DPRINT1("Warning: Thread cycle time for remote thread %p is inaccurate!\n", Thread);
+            KeIpiGenericCall(KiChargeRunningCycleTimeThread, (ULONG_PTR)Thread);
         }
 #endif
 
         /* Get the current cycle counter value */
         CurrentCycleTime = KxQueryProcessorCycleTime();
 
-        /* Get the thread's cycle time from the last update (preemption or IPI) */
+        /* Get the thread's cycle time from the last update (switch or IPI) */
         TotalCycleTime = KiReadThreadCycleTime(Thread);
     }
 

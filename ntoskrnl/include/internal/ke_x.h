@@ -1842,6 +1842,28 @@ KiWriteThreadCycleTime(
 }
 
 //
+// Charges the thread running on this processor, and its process, with the
+// cycles it has used since it was switched in or last charged, as a context
+// switch does. The caller keeps the processor from switching meanwhile, with
+// interrupts off or at IPI_LEVEL; the switch charges with interrupts off.
+//
+FORCEINLINE
+VOID
+KiChargeCurrentThreadCycleTime(
+    _Inout_ PKPRCB Prcb)
+{
+    PKTHREAD Thread = Prcb->CurrentThread;
+    ULONG64 CurrentCycleTime, ElapsedCycles;
+
+    CurrentCycleTime = KxQueryProcessorCycleTime();
+    ElapsedCycles = CurrentCycleTime - Prcb->StartCycles;
+    KiWriteThreadCycleTime(Thread, KiReadThreadCycleTime(Thread) + ElapsedCycles);
+    InterlockedAdd64((PLONG64)&((PEPROCESS)Thread->ApcState.Process)->CycleTime,
+                     ElapsedCycles);
+    Prcb->StartCycles = CurrentCycleTime;
+}
+
+//
 // Runs the current thread on the given processors for a moment, then gives it
 // back the system affinity it had before (KeSetSystemAffinityThreadEx and
 // KeRevertToUserAffinityThreadEx semantics). A plain KeRevertToUserAffinityThread
