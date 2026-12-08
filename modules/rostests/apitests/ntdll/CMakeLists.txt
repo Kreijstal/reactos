@@ -166,6 +166,7 @@ list(APPEND SOURCE
     UserModeException.c
     UserStackGuardPage.c
     Timer.c
+    IdleProcessor.c
     TlbShootdown.c
     SharedRelocation.c
     precomp.h)
