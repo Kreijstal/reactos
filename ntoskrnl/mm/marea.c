@@ -330,6 +330,75 @@ MiRemoveNode(IN PMMADDRESS_NODE Node,
  * @remarks Lock the address space before calling this function.
  */
 
+/*
+ * Pages MmFreeMemoryArea unmapped, but did not give back yet: no processor may
+ * still translate to a page when it goes back to its owner, so the TLB entries
+ * go first, for the whole batch with one IPI instead of one per page.
+ */
+#define MI_UNMAP_BATCH_SIZE 64
+
+typedef struct _MI_UNMAPPED_PAGE
+{
+    PVOID Address;
+    PFN_NUMBER Page;
+    SWAPENTRY SwapEntry;
+    BOOLEAN Dirty;
+} MI_UNMAPPED_PAGE, *PMI_UNMAPPED_PAGE;
+
+typedef struct _MI_UNMAP_BATCH
+{
+    ULONG Count;
+    ULONG FlushCount;
+    PVOID Flush[MI_UNMAP_BATCH_SIZE];
+    MI_UNMAPPED_PAGE Pages[MI_UNMAP_BATCH_SIZE];
+} MI_UNMAP_BATCH, *PMI_UNMAP_BATCH;
+
+#ifdef CONFIG_SMP
+static
+ULONG_PTR
+NTAPI
+MiFlushUnmapBatchWorker(
+    _In_ ULONG_PTR Context)
+{
+    PMI_UNMAP_BATCH Batch = (PMI_UNMAP_BATCH)Context;
+    ULONG i;
+
+    /* Runs on every processor: INVLPG also drops global translations */
+    for (i = 0; i < Batch->FlushCount; i++)
+        KeInvalidateTlbEntry(Batch->Flush[i]);
+    return 0;
+}
+#endif
+
+static
+VOID
+MiFlushUnmapBatch(
+    _Inout_ PMI_UNMAP_BATCH Batch,
+    _In_ PMEMORY_AREA MemoryArea,
+    _In_opt_ PMM_FREE_PAGE_FUNC FreePage,
+    _In_opt_ PVOID FreePageContext)
+{
+    PMI_UNMAPPED_PAGE Entry;
+    ULONG i;
+
+    /* The unmapping already invalidated the local TLB entries */
+#ifdef CONFIG_SMP
+    if (Batch->FlushCount && (KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember))
+        KeIpiGenericCall(MiFlushUnmapBatchWorker, (ULONG_PTR)Batch);
+#endif
+
+    /* Only now can the pages go */
+    for (i = 0; i < Batch->Count; i++)
+    {
+        Entry = &Batch->Pages[i];
+        if (FreePage)
+            FreePage(FreePageContext, MemoryArea, Entry->Address, Entry->Page, Entry->SwapEntry, Entry->Dirty);
+    }
+
+    Batch->Count = 0;
+    Batch->FlushCount = 0;
+}
+
 NTSTATUS NTAPI
 MmFreeMemoryArea(
     PMMSUPPORT AddressSpace,
@@ -339,6 +408,7 @@ MmFreeMemoryArea(
 {
     ULONG_PTR Address;
     PVOID EndAddress;
+    PMI_UNMAP_BATCH Batch = NULL;
 
     /* Make sure we own the address space lock! */
 #if (NTDDI_VERSION < NTDDI_LONGHORN)
@@ -360,6 +430,15 @@ MmFreeMemoryArea(
 
         EndAddress = MM_ROUND_UP(MA_GetEndingAddress(MemoryArea), PAGE_SIZE);
 
+        /* Give back the pages in batches, see MI_UNMAP_BATCH_SIZE */
+        if (FreePage != NULL)
+            Batch = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Batch), TAG_MAREA);
+        if (Batch)
+        {
+            Batch->Count = 0;
+            Batch->FlushCount = 0;
+        }
+
         for (Address = MA_GetStartingAddress(MemoryArea);
                 Address < (ULONG_PTR)EndAddress;
                 Address += PAGE_SIZE)
@@ -367,7 +446,7 @@ MmFreeMemoryArea(
             BOOLEAN Dirty = FALSE;
             SWAPENTRY SwapEntry = 0;
             PFN_NUMBER Page = 0;
-            BOOLEAN DoFree;
+            BOOLEAN DoFree, Mapped = FALSE;
 
             if (MmIsPageSwapEntry(Process, (PVOID)Address))
             {
@@ -379,6 +458,12 @@ MmFreeMemoryArea(
             {
                 DoFree = MmDeletePhysicalMapping(Process, (PVOID)Address, &Dirty, &Page);
             }
+            else if (Batch)
+            {
+                /* Only the local TLB entry goes now, the others with the batch */
+                DoFree = MmDeleteVirtualMappingNoBroadcast(Process, (PVOID)Address, &Dirty, &Page);
+                Mapped = DoFree;
+            }
             else
             {
                 DoFree = MmDeleteVirtualMapping(Process, (PVOID)Address, &Dirty, &Page);
@@ -386,8 +471,27 @@ MmFreeMemoryArea(
 
             if (DoFree && (FreePage != NULL))
             {
-                FreePage(FreePageContext, MemoryArea, (PVOID)Address, Page, SwapEntry, Dirty);
+                if (!Batch)
+                {
+                    FreePage(FreePageContext, MemoryArea, (PVOID)Address, Page, SwapEntry, Dirty);
+                    continue;
+                }
+
+                if (Mapped)
+                    Batch->Flush[Batch->FlushCount++] = (PVOID)Address;
+                Batch->Pages[Batch->Count].Address = (PVOID)Address;
+                Batch->Pages[Batch->Count].Page = Page;
+                Batch->Pages[Batch->Count].SwapEntry = SwapEntry;
+                Batch->Pages[Batch->Count].Dirty = Dirty;
+                if (++Batch->Count == MI_UNMAP_BATCH_SIZE)
+                    MiFlushUnmapBatch(Batch, MemoryArea, FreePage, FreePageContext);
             }
+        }
+
+        if (Batch)
+        {
+            MiFlushUnmapBatch(Batch, MemoryArea, FreePage, FreePageContext);
+            ExFreePoolWithTag(Batch, TAG_MAREA);
         }
 
         if (MemoryArea->VadNode.StartingVpn < (ULONG_PTR)MmSystemRangeStart >> PAGE_SHIFT)

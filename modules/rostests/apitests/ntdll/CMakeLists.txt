@@ -165,6 +165,7 @@ list(APPEND SOURCE
     UserModeException.c
     UserStackGuardPage.c
     Timer.c
+    TlbShootdown.c
     precomp.h)
 
 if(ARCH STREQUAL "i386")
