@@ -62,6 +62,20 @@ target_compile_definitions(ccpinneddirty_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET ccpinneddirty_drv)
 
 #
+# CcLazyWriteRefuse
+#
+list(APPEND CCLAZYWRITEREFUSE_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    CcLazyWriteRefuse_drv.c)
+
+add_library(cclazywriterefuse_drv MODULE ${CCLAZYWRITEREFUSE_DRV_SOURCE})
+set_module_type(cclazywriterefuse_drv kernelmodedriver)
+target_link_libraries(cclazywriterefuse_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(cclazywriterefuse_drv ntoskrnl hal)
+target_compile_definitions(cclazywriterefuse_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET cclazywriterefuse_drv)
+
+#
 # CcMapData
 #
 list(APPEND CCMAPDATA_DRV_SOURCE
