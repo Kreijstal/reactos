@@ -254,6 +254,16 @@ typedef struct _MM_IMAGE_SECTION_OBJECT
     PVOID BasedAddress;
     ULONG NrSegments;
     PMM_SECTION_SEGMENT Segments;
+    /* A DLL whose preferred range another image section holds is moved to a
+     * range of its own, and its pages are relocated as they are read in, for
+     * every process at once (see MiAssignImageBase) */
+    LIST_ENTRY ImageRangeEntry;
+    BOOLEAN ImageRangeClaimed;
+    LONG_PTR RelocationDelta;
+    PUCHAR Relocations;
+    ULONG RelocationsSize;
+    ULONG RelocationBlockCount;
+    PULONG RelocationBlocks;
 } MM_IMAGE_SECTION_OBJECT, *PMM_IMAGE_SECTION_OBJECT;
 
 PMM_IMAGE_SECTION_OBJECT
