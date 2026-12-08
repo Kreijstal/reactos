@@ -143,6 +143,14 @@ ExceptionAddressReady:
     movdqa [rsp + KEXCEPTION_FRAME_Xmm15], xmm15
     mov qword ptr [rsp + KEXCEPTION_FRAME_Return], 0
 
+    /* A user-mode exception is dispatched with interrupts enabled, as user
+       mode always runs with them enabled. Several traps arrive here through
+       an interrupt gate without having enabled them yet. */
+    test byte ptr [rbp + KTRAP_FRAME_SegCs], 1
+    jz InternalDispatchExceptionCall
+    sti
+InternalDispatchExceptionCall:
+
     /* Call KiDispatchException */
     // rcx already points to ExceptionRecord
     mov rdx, rsp                                // ExceptionFrame
@@ -150,6 +158,9 @@ ExceptionAddressReady:
     mov r9b, [r8 + KTRAP_FRAME_PreviousMode]    // PreviousMode
     mov byte ptr [rsp + KEXCEPTION_FRAME_P5], 1 // FirstChance
     call KiDispatchException
+
+    /* The trap exit expects interrupts disabled again */
+    cli
 
     /* Restore registers */
     mov r12, [rsp + KEXCEPTION_FRAME_R12]
