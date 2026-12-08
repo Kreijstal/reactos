@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS api tests
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
- * PURPOSE:     Tests creating named objects with a mandatory label in their SACL
+ * PURPOSE:     Tests objects with a mandatory label in their SACL
  * COPYRIGHT:   Copyright 2026 Kreijstal <rainb@tfwno.gf>
  */
 #include "precomp.h"
@@ -10,6 +10,8 @@ typedef BOOL (WINAPI *FN_ConvertStringSecurityDescriptorToSecurityDescriptorW)(L
 typedef BOOL (WINAPI *FN_OpenProcessToken)(HANDLE, DWORD, PHANDLE);
 typedef BOOL (WINAPI *FN_LookupPrivilegeValueW)(LPCWSTR, LPCWSTR, PLUID);
 typedef BOOL (WINAPI *FN_AdjustTokenPrivileges)(HANDLE, BOOL, PTOKEN_PRIVILEGES, DWORD, PTOKEN_PRIVILEGES, PDWORD);
+typedef NTSTATUS (NTAPI *FN_NtQuerySecurityObject)(HANDLE, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, ULONG, PULONG);
+typedef NTSTATUS (NTAPI *FN_NtSetSecurityObject)(HANDLE, SECURITY_INFORMATION, PSECURITY_DESCRIPTOR);
 
 static FN_ConvertStringSecurityDescriptorToSecurityDescriptorW pConvertSd;
 
@@ -34,6 +36,113 @@ CreateLabelledMutex(PCWSTR Sddl, PCWSTR Name)
         CloseHandle(Mutex);
     LocalFree(Sa.lpSecurityDescriptor);
     return Error;
+}
+
+/* The integrity level and policy of the label LABEL_SECURITY_INFORMATION returns */
+static NTSTATUS
+QueryLabel(FN_NtQuerySecurityObject pQuery, HANDLE Handle, PULONG Rid, PULONG Policy, PULONG AceCount)
+{
+    UCHAR Buffer[512];
+    PSECURITY_DESCRIPTOR Sd = (PSECURITY_DESCRIPTOR)Buffer;
+    SYSTEM_MANDATORY_LABEL_ACE *Ace;
+    BOOLEAN Present, Defaulted;
+    ULONG Length;
+    NTSTATUS Status;
+    PACL Sacl;
+
+    *Rid = *Policy = *AceCount = 0xdeadbeef;
+    Status = pQuery(Handle, LABEL_SECURITY_INFORMATION, Sd, sizeof(Buffer), &Length);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (!NT_SUCCESS(RtlGetSaclSecurityDescriptor(Sd, &Present, &Sacl, &Defaulted)) || !Present || !Sacl)
+    {
+        *AceCount = 0;
+        return Status;
+    }
+    *AceCount = Sacl->AceCount;
+    if (Sacl->AceCount && NT_SUCCESS(RtlGetAce(Sacl, 0, (PVOID *)&Ace)) &&
+        Ace->Header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+    {
+        *Rid = *RtlSubAuthoritySid((PSID)&Ace->SidStart, 0);
+        *Policy = Ace->Mask;
+    }
+    return Status;
+}
+
+static NTSTATUS
+SetLabel(FN_NtSetSecurityObject pSet, HANDLE Handle, PCWSTR Sddl)
+{
+    PSECURITY_DESCRIPTOR Sd;
+    NTSTATUS Status;
+
+    if (!pConvertSd(Sddl, 1 /* SDDL_REVISION_1 */, &Sd, NULL))
+        return 0xdeadbeef;
+    Status = pSet(Handle, LABEL_SECURITY_INFORMATION, Sd);
+    LocalFree(Sd);
+    return Status;
+}
+
+static void
+Test_LabelSecurityInformation(void)
+{
+    HMODULE Ntdll = GetModuleHandleW(L"ntdll.dll");
+    FN_NtQuerySecurityObject pQuery = (FN_NtQuerySecurityObject)GetProcAddress(Ntdll, "NtQuerySecurityObject");
+    FN_NtSetSecurityObject pSet = (FN_NtSetSecurityObject)GetProcAddress(Ntdll, "NtSetSecurityObject");
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
+    ULONG Rid, Policy, AceCount;
+    HANDLE Mutex, Limited;
+    NTSTATUS Status;
+    WCHAR Name[64];
+
+    if (GetNTVersion() < _WIN32_WINNT_VISTA)
+    {
+        /* LABEL_SECURITY_INFORMATION appeared with Vista */
+        return;
+    }
+
+    ok(pConvertSd(L"D:(A;;GA;;;WD)S:(ML;;NW;;;LW)", 1, &Sa.lpSecurityDescriptor, NULL),
+       "Cannot convert the descriptor: %lu\n", GetLastError());
+    /* Only a named object gets the security descriptor it is created with */
+    StringCchPrintfW(Name, ARRAYSIZE(Name), L"ObjectLabelTest%lu", GetCurrentProcessId());
+    Mutex = CreateMutexW(&Sa, FALSE, Name);
+    LocalFree(Sa.lpSecurityDescriptor);
+    ok(Mutex != NULL, "CreateMutexW failed with %lu\n", GetLastError());
+    if (!Mutex)
+        return;
+
+    /* The label is returned in the SACL, without ACCESS_SYSTEM_SECURITY */
+    Status = QueryLabel(pQuery, Mutex, &Rid, &Policy, &AceCount);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(AceCount, 1);
+    ok_long(Rid, SECURITY_MANDATORY_LOW_RID);
+    ok_long(Policy, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP);
+
+    /* Querying the label needs READ_CONTROL, setting it WRITE_OWNER */
+    ok(DuplicateHandle(GetCurrentProcess(), Mutex, GetCurrentProcess(), &Limited,
+                       SYNCHRONIZE, FALSE, 0), "DuplicateHandle failed with %lu\n", GetLastError());
+    Status = QueryLabel(pQuery, Limited, &Rid, &Policy, &AceCount);
+    ok_hex(Status, STATUS_ACCESS_DENIED);
+    Status = SetLabel(pSet, Limited, L"S:(ML;;NW;;;ME)");
+    ok_hex(Status, STATUS_ACCESS_DENIED);
+    CloseHandle(Limited);
+
+    /* The label can be changed... */
+    Status = SetLabel(pSet, Mutex, L"S:(ML;;NWNR;;;ME)");
+    ok_hex(Status, STATUS_SUCCESS);
+    Status = QueryLabel(pQuery, Mutex, &Rid, &Policy, &AceCount);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(AceCount, 1);
+    ok_long(Rid, SECURITY_MANDATORY_MEDIUM_RID);
+    ok_long(Policy, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP);
+
+    /* ...but not above the integrity level of the caller */
+    Status = SetLabel(pSet, Mutex, L"S:(ML;;NW;;;SI)");
+    ok_hex(Status, STATUS_INVALID_LABEL);
+    Status = QueryLabel(pQuery, Mutex, &Rid, &Policy, &AceCount);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(Rid, SECURITY_MANDATORY_MEDIUM_RID);
+
+    CloseHandle(Mutex);
 }
 
 START_TEST(ObjectLabel)
@@ -87,4 +196,6 @@ START_TEST(ObjectLabel)
     swprintf(Name, _countof(Name), L"ObjectLabelApitest-%lu-Both", GetCurrentProcessId());
     Error = CreateLabelledMutex(L"D:(A;;GA;;;WD)S:(ML;;NW;;;LW)(AU;SA;GA;;;WD)", Name);
     ok(Error == ERROR_PRIVILEGE_NOT_HELD, "Labelled and audited mutex: error %lu\n", Error);
+
+    Test_LabelSecurityInformation();
 }
