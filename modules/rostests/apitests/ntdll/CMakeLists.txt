@@ -89,6 +89,7 @@ list(APPEND SOURCE
     NtQueryVolumeInformationFile.c
     NtReadFile.c
     NtSaveKey.c
+    NtSetContextThread.c
     NtSetDefaultLocale.c
     NtSetInformationFile.c
     NtSetInformationProcess.c
