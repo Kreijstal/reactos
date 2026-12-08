@@ -138,6 +138,8 @@ Test_LabelSecurityInformation(void)
     /* ...but not above the integrity level of the caller */
     Status = SetLabel(pSet, Mutex, L"S:(ML;;NW;;;SI)");
     ok_hex(Status, STATUS_INVALID_LABEL);
+    /* Win32 callers see ERROR_INVALID_LABEL */
+    ok_long(RtlNtStatusToDosError(Status), ERROR_INVALID_LABEL);
     Status = QueryLabel(pQuery, Mutex, &Rid, &Policy, &AceCount);
     ok_hex(Status, STATUS_SUCCESS);
     ok_long(Rid, SECURITY_MANDATORY_MEDIUM_RID);
