@@ -885,6 +885,76 @@ Restore:
 }
 
 static
+DWORD
+WINAPI
+CycleSwitcher(PVOID Parameter)
+{
+    while (!CycleSpinnerStop)
+        Sleep(0);
+    return 0;
+}
+
+/* The cycles of threads that are switched in and out on another processor
+ * meanwhile are counted once: the cycle time never goes back */
+static
+void
+Test_ProcessCycleTimeSwitching(void)
+{
+    PS_PROCESS_CYCLE_TIME_INFORMATION CycleInfo;
+    ULONG64 Last = 0, Decreases = 0;
+    SYSTEM_INFO SystemInfo;
+    DWORD_PTR OldAffinity;
+    NTSTATUS Status;
+    HANDLE Threads[2];
+    ULONG i, Created = 0;
+
+    GetSystemInfo(&SystemInfo);
+    if (SystemInfo.dwNumberOfProcessors < 2)
+    {
+        skip("Only one processor\n");
+        return;
+    }
+
+    OldAffinity = SetThreadAffinityMask(GetCurrentThread(), 1);
+    ok(OldAffinity != 0, "SetThreadAffinityMask failed with %lu\n", GetLastError());
+    CycleSpinnerStop = 0;
+    /* Two threads that yield to each other on the second processor */
+    for (Created = 0; Created < RTL_NUMBER_OF(Threads); Created++)
+    {
+        Threads[Created] = CreateThread(NULL, 0, CycleSwitcher, NULL, CREATE_SUSPENDED, NULL);
+        ok(Threads[Created] != NULL, "CreateThread failed with %lu\n", GetLastError());
+        if (!Threads[Created])
+            goto Stop;
+        ok(SetThreadAffinityMask(Threads[Created], 2) != 0, "SetThreadAffinityMask failed with %lu\n", GetLastError());
+        ResumeThread(Threads[Created]);
+    }
+
+    for (i = 0; i < 200000; i++)
+    {
+        Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                           &CycleInfo, sizeof(CycleInfo), NULL);
+        if (Status != STATUS_SUCCESS)
+        {
+            ok_hex(Status, STATUS_SUCCESS);
+            break;
+        }
+        if (CycleInfo.AccumulatedCycles < Last)
+            Decreases++;
+        Last = CycleInfo.AccumulatedCycles;
+    }
+    ok(Decreases == 0, "The cycle time went back %I64u times\n", Decreases);
+
+Stop:
+    InterlockedExchange(&CycleSpinnerStop, 1);
+    for (i = 0; i < Created; i++)
+    {
+        WaitForSingleObject(Threads[i], INFINITE);
+        CloseHandle(Threads[i]);
+    }
+    SetThreadAffinityMask(GetCurrentThread(), OldAffinity);
+}
+
+static
 void
 Test_ProcessCycleTime(void)
 {
@@ -931,6 +1001,7 @@ Test_ProcessCycleTime(void)
                                        &CycleInfo1, sizeof(CycleInfo1), NULL);
     ok_hex(Status, STATUS_INVALID_HANDLE);
     Test_ProcessCycleTimeOtherProcessor();
+    Test_ProcessCycleTimeSwitching();
 }
 
 START_TEST(NtQueryInformationProcess)
