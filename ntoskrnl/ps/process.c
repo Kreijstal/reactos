@@ -2884,35 +2884,57 @@ NtOpenProcess(OUT PHANDLE ProcessHandle,
     return Status;
 }
 
+typedef struct _PSP_CYCLE_TIME_QUERY
+{
+    PEPROCESS Process;
+    LONG64 RunningCycles;
+} PSP_CYCLE_TIME_QUERY, *PPSP_CYCLE_TIME_QUERY;
+
+/* Runs on every processor: add the cycles the thread running here has used
+ * in the process since it was switched in, which the process is charged
+ * only when it is switched out */
+static
+ULONG_PTR
+NTAPI
+PspAddRunningCycleTime(
+    _In_ ULONG_PTR Context)
+{
+    PPSP_CYCLE_TIME_QUERY Query = (PPSP_CYCLE_TIME_QUERY)Context;
+    PKPRCB Prcb = KeGetCurrentPrcb();
+
+    if (Prcb->CurrentThread->ApcState.Process == &Query->Process->Pcb)
+    {
+        InterlockedAdd64(&Query->RunningCycles,
+                         (LONG64)(KxQueryProcessorCycleTime() - Prcb->StartCycles));
+    }
+
+    return 0;
+}
+
 _IRQL_requires_max_(PASSIVE_LEVEL)
 ULONG64
 PsQueryTotalCycleTimeProcess(
     _Inout_ PEPROCESS Process,
     _Out_ PULONG64 CycleTimeStamp)
 {
+    PSP_CYCLE_TIME_QUERY Query;
     ULONG64 CurrentCycleTime, TotalCycleTime;
     KIRQL OldIrql;
 
     /* Raise IRQL, so we stay on the same processor */
     OldIrql = KeRaiseIrqlToDpcLevel();
 
-#ifdef CONFIG_SMP
-    // FIXME should send an IPI to all processors running this process to update
-    // their cycle times.
-#endif
+    /* Every processor running a thread of the process adds what that thread
+     * has used since it was switched in */
+    Query.Process = Process;
+    Query.RunningCycles = 0;
+    KeIpiGenericCall(PspAddRunningCycleTime, (ULONG_PTR)&Query);
 
     /* Get the current cycle time */
     CurrentCycleTime = KxQueryProcessorCycleTime();
 
-    /* Get the process' cycle time */
-    TotalCycleTime = Process->CycleTime;
-
-    /* Check if this is the current process */
-    if (Process == PsGetCurrentProcess())
-    {
-        /* Add the additional cycle time from the current thread */
-        TotalCycleTime += CurrentCycleTime - KeGetCurrentPrcb()->StartCycles;
-    }
+    /* Add the cycles charged at the last switches */
+    TotalCycleTime = Process->CycleTime + Query.RunningCycles;
 
     /* Lower IRQL */
     KeLowerIrql(OldIrql);

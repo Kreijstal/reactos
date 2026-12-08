@@ -215,6 +215,7 @@ KiSwapContextResume(
     PKIPCR Pcr = (PKIPCR)KeGetPcr();
     PKPROCESS OldProcess, NewProcess;
     ULONG64 CurrentCycleTime, ElapsedCycles;
+    BOOLEAN InterruptsEnabled;
 
     /* Setup ring 0 stack pointer */
     Pcr->TssBase->Rsp0 = (ULONG64)NewThread->InitialStack;
@@ -248,12 +249,16 @@ KiSwapContextResume(
         //Pcr->TssBase->IoMapBase = NewProcess->IopmOffset;
     }
 
-    /* Update the old thread's cycle time */
+    /* Update the old thread's cycle time. A cycle time query of the process
+       interrupts this processor to read the running cycles: it must not see
+       them charged and still running. */
+    InterruptsEnabled = KeDisableInterrupts();
     CurrentCycleTime = __rdtsc();
     ElapsedCycles = CurrentCycleTime - Pcr->Prcb.StartCycles;
     ((PETHREAD)OldThread)->CycleTime += ElapsedCycles;
     InterlockedAdd64((PLONG64)&((PEPROCESS)OldProcess)->CycleTime, ElapsedCycles);
     Pcr->Prcb.StartCycles = CurrentCycleTime;
+    KeRestoreInterrupts(InterruptsEnabled);
 
     /* Set TEB pointer and GS base */
     Pcr->NtTib.Self = (PVOID)NewThread->Teb;
