@@ -1009,12 +1009,6 @@ HANDLE WINAPI GetWindowDpiAwarenessContext(HWND hwnd)
     return ULongToHandle(DpipGetProcessContext() & ~DPI_CONTEXT_FLAG_PROCESS);
 }
 
-UINT_PTR WINAPI SetCoalescableTimer(HWND hwnd, UINT_PTR id, UINT msec, TIMERPROC proc, ULONG tolerance)
-{
-    UNREFERENCED_PARAMETER(tolerance);
-    return SetTimer(hwnd, id, msec, proc);
-}
-
 /* Win8/10 pointer-input API stubs. The installer probes for these to
  * detect touch/pen capability; reporting failure makes it fall back to
  * mouse-only input. */
