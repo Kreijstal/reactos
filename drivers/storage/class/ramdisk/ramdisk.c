@@ -111,6 +111,15 @@ typedef struct _RAMDISK_DRIVE_EXTENSION
     ULONG NumberOfHeads;
     ULONG Cylinders;
     ULONG HiddenSectors;
+
+    /* Boot image loaded in part: bytes from ResidentLength on are read
+     * from the image file, by the source thread */
+    ULONGLONG ResidentLength;
+    HANDLE SourceHandle;
+    LIST_ENTRY SourceQueue;
+    KSPIN_LOCK SourceQueueLock;
+    KEVENT SourceEvent;
+    ULONG SourceReads;
 } RAMDISK_DRIVE_EXTENSION, *PRAMDISK_DRIVE_EXTENSION;
 
 ULONG MaximumViewLength;
@@ -126,6 +135,18 @@ UNICODE_STRING DriverRegistryPath;
 BOOLEAN ExportBootDiskAsCd;
 BOOLEAN IsWinPEBoot;
 PDEVICE_OBJECT RamdiskBusFdo;
+
+/* The loader put only a part of the boot image in memory (RDSOURCELENGTH=):
+ * the whole image is BootSourceLength bytes, and its file is RDPATH=,
+ * found on any disk partition once storage is up. */
+ULONGLONG BootSourceLength;
+WCHAR BootSourcePath[128];
+BOOLEAN BootSourceTrace;
+
+#define RAMDISK_SOURCE_RETRY_MS     500
+#define RAMDISK_SOURCE_EAGER_TRIES  240
+#define RAMDISK_SOURCE_MAX_DISKS    16
+#define RAMDISK_SOURCE_MAX_PARTS    16
 
 /* FUNCTIONS ******************************************************************/
 
@@ -355,6 +376,354 @@ RamdiskUnmapPages(IN PRAMDISK_DRIVE_EXTENSION DeviceExtension,
     MmUnmapIoSpace(BaseAddress, ActualLength);
 }
 
+/* Find a boot option (case-insensitively, at the start of a word) */
+static
+PCSTR
+RamdiskFindOption(
+    _In_ PCSTR CommandLine,
+    _In_ PCSTR Option)
+{
+    SIZE_T Length = strlen(Option);
+    PCSTR Current;
+
+    for (Current = CommandLine; *Current; Current++)
+    {
+        if ((Current == CommandLine || Current[-1] == ' ' || Current[-1] == '/') &&
+            !_strnicmp(Current, Option, Length))
+        {
+            return Current + Length;
+        }
+    }
+    return NULL;
+}
+
+/* Note RDSOURCELENGTH= and the file name of RDPATH= from the boot options */
+static
+VOID
+RamdiskParseSourceOptions(
+    _In_ PCSTR CommandLine)
+{
+    PCSTR Value, End, Name;
+    ULONG i;
+
+    Value = RamdiskFindOption(CommandLine, "RDSOURCELENGTH=");
+    if (!Value)
+        return;
+    for (BootSourceLength = 0; *Value >= '0' && *Value <= '9'; Value++)
+        BootSourceLength = BootSourceLength * 10 + (*Value - '0');
+
+    Value = RamdiskFindOption(CommandLine, "RDPATH=");
+    if (!Value)
+    {
+        BootSourceLength = 0;
+        return;
+    }
+    for (End = Value; *End && *End != ' '; End++);
+
+    /* The path on its volume: drop an ARC device prefix */
+    Name = Value;
+    for (i = 0; Value + i < End; i++)
+    {
+        if (Value[i] == ')')
+            Name = Value + i + 1;
+    }
+
+    i = 0;
+    if (*Name != '\\' && *Name != '/')
+        BootSourcePath[i++] = L'\\';
+    for (; Name < End && i < RTL_NUMBER_OF(BootSourcePath) - 1; Name++)
+        BootSourcePath[i++] = (*Name == '/') ? L'\\' : (WCHAR)*Name;
+    BootSourcePath[i] = UNICODE_NULL;
+
+    BootSourceTrace = (RamdiskFindOption(CommandLine, "RDSOURCETRACE") != NULL);
+    DPRINT1("Ramdisk: boot image of %I64u bytes, the rest of it comes from %S\n",
+            BootSourceLength, BootSourcePath);
+}
+
+/* Read from the in-memory part of the boot image */
+static
+BOOLEAN
+RamdiskCopyResident(
+    _In_ PRAMDISK_DRIVE_EXTENSION DriveExtension,
+    _In_ ULONGLONG Offset,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length)
+{
+    LARGE_INTEGER CurrentOffset;
+    PVOID BaseAddress;
+    ULONG Chunk, Mapped;
+
+    while (Length)
+    {
+        /* Map at most 64 KB at a time */
+        Chunk = min(Length, 0x10000 - (ULONG)(Offset & 0xFFFF));
+        CurrentOffset.QuadPart = Offset;
+        BaseAddress = RamdiskMapPages(DriveExtension, CurrentOffset, Chunk, &Mapped);
+        if (!BaseAddress)
+            return FALSE;
+        RtlCopyMemory(Buffer, BaseAddress, Chunk);
+        RamdiskUnmapPages(DriveExtension, BaseAddress, CurrentOffset, Chunk);
+
+        Offset += Chunk;
+        Buffer = (PUCHAR)Buffer + Chunk;
+        Length -= Chunk;
+    }
+    return TRUE;
+}
+
+/* Does this file hold our boot image? Its size and a few blocks must match */
+static
+BOOLEAN
+RamdiskIsSourceFile(
+    _In_ PRAMDISK_DRIVE_EXTENSION DriveExtension,
+    _In_ HANDLE Handle)
+{
+    FILE_STANDARD_INFORMATION StandardInfo;
+    IO_STATUS_BLOCK IoStatusBlock;
+    LARGE_INTEGER Offset;
+    PUCHAR Buffer;
+    ULONGLONG Check[3];
+    ULONG i;
+    NTSTATUS Status;
+    BOOLEAN Match = TRUE;
+
+    Status = ZwQueryInformationFile(Handle, &IoStatusBlock, &StandardInfo,
+                                    sizeof(StandardInfo), FileStandardInformation);
+    if (!NT_SUCCESS(Status) ||
+        (ULONGLONG)StandardInfo.EndOfFile.QuadPart < BootSourceLength)
+    {
+        return FALSE;
+    }
+
+    Buffer = ExAllocatePoolWithTag(PagedPool, 2 * PAGE_SIZE, 'smaR');
+    if (!Buffer)
+        return FALSE;
+
+    /* The first page, the ISO-9660 volume descriptor and the last loaded page */
+    Check[0] = 0;
+    Check[1] = 16 * 2048;
+    Check[2] = DriveExtension->ResidentLength - PAGE_SIZE;
+    for (i = 0; i < RTL_NUMBER_OF(Check) && Match; i++)
+    {
+        if (Check[i] + PAGE_SIZE > DriveExtension->ResidentLength)
+            continue;
+        Offset.QuadPart = Check[i];
+        Status = ZwReadFile(Handle, NULL, NULL, NULL, &IoStatusBlock,
+                            Buffer, PAGE_SIZE, &Offset, NULL);
+        Match = NT_SUCCESS(Status) && IoStatusBlock.Information == PAGE_SIZE &&
+                RamdiskCopyResident(DriveExtension, Check[i], Buffer + PAGE_SIZE, PAGE_SIZE) &&
+                RtlCompareMemory(Buffer, Buffer + PAGE_SIZE, PAGE_SIZE) == PAGE_SIZE;
+    }
+
+    ExFreePoolWithTag(Buffer, 'smaR');
+    return Match;
+}
+
+/* Look for the image file on every disk partition */
+static
+BOOLEAN
+RamdiskOpenSource(
+    _In_ PRAMDISK_DRIVE_EXTENSION DriveExtension)
+{
+    WCHAR PathBuffer[RTL_NUMBER_OF(BootSourcePath) + 48];
+    UNICODE_STRING Path;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    ULONG Disk, Partition;
+    NTSTATUS Status;
+
+    for (Disk = 0; Disk < RAMDISK_SOURCE_MAX_DISKS; Disk++)
+    {
+        for (Partition = 1; Partition <= RAMDISK_SOURCE_MAX_PARTS; Partition++)
+        {
+            _snwprintf(PathBuffer, RTL_NUMBER_OF(PathBuffer),
+                       L"\\Device\\Harddisk%lu\\Partition%lu%ls",
+                       Disk, Partition, BootSourcePath);
+            PathBuffer[RTL_NUMBER_OF(PathBuffer) - 1] = UNICODE_NULL;
+            RtlInitUnicodeString(&Path, PathBuffer);
+            InitializeObjectAttributes(&ObjectAttributes, &Path,
+                                       OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                                       NULL, NULL);
+            Status = ZwOpenFile(&Handle,
+                                FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                                &ObjectAttributes,
+                                &IoStatusBlock,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+            if (!NT_SUCCESS(Status))
+                continue;
+
+            if (RamdiskIsSourceFile(DriveExtension, Handle))
+            {
+                DPRINT1("Ramdisk: reading the rest of the boot image from %wZ\n", &Path);
+                DriveExtension->SourceHandle = Handle;
+                return TRUE;
+            }
+
+            DPRINT1("Ramdisk: %wZ is not the boot image\n", &Path);
+            ZwClose(Handle);
+        }
+    }
+    return FALSE;
+}
+
+/* Serve a read that reaches past the in-memory part of the boot image */
+static
+NTSTATUS
+RamdiskReadSource(
+    _In_ PRAMDISK_DRIVE_EXTENSION DriveExtension,
+    _In_ PIRP Irp)
+{
+    PIO_STACK_LOCATION IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
+    ULONGLONG Offset = IoStackLocation->Parameters.Read.ByteOffset.QuadPart;
+    ULONG Length = IoStackLocation->Parameters.Read.Length;
+    ULONG Resident = 0;
+    IO_STATUS_BLOCK IoStatusBlock;
+    LARGE_INTEGER FileOffset;
+    PUCHAR Buffer;
+    NTSTATUS Status;
+
+    Irp->IoStatus.Information = 0;
+    Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+    if (!Buffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    if (Offset < DriveExtension->ResidentLength)
+    {
+        Resident = (ULONG)min(DriveExtension->ResidentLength - Offset, (ULONGLONG)Length);
+        if (!RamdiskCopyResident(DriveExtension, Offset, Buffer, Resident))
+            return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    FileOffset.QuadPart = DriveExtension->DiskOffset + Offset + Resident;
+    Status = ZwReadFile(DriveExtension->SourceHandle, NULL, NULL, NULL, &IoStatusBlock,
+                        Buffer + Resident, Length - Resident, &FileOffset, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Ramdisk: reading the boot image file at %I64u failed: 0x%lx\n",
+                FileOffset.QuadPart, Status);
+        return Status;
+    }
+    if (IoStatusBlock.Information < Length - Resident)
+    {
+        RtlZeroMemory(Buffer + Resident + IoStatusBlock.Information,
+                      Length - Resident - IoStatusBlock.Information);
+    }
+
+    Irp->IoStatus.Information = Length;
+    return STATUS_SUCCESS;
+}
+
+/* Thread that serves the reads past the in-memory part, in order. It looks for
+ * the image file from the start, so that it is open before anything needs it;
+ * until it is found (the disk that holds it may not be up yet), reads wait. */
+static
+VOID
+NTAPI
+RamdiskSourceThread(
+    _In_ PVOID Context)
+{
+    PRAMDISK_DRIVE_EXTENSION DriveExtension = Context;
+    LARGE_INTEGER Retry;
+    PLIST_ENTRY Entry;
+    PIO_STACK_LOCATION IoStackLocation;
+    KIRQL OldIrql;
+    PIRP Irp;
+    ULONG Tries = 0, Waits = 0;
+
+    Retry.QuadPart = -10000LL * RAMDISK_SOURCE_RETRY_MS;
+    for (;;)
+    {
+        /* Look for the file every RAMDISK_SOURCE_RETRY_MS during the first
+         * RAMDISK_SOURCE_EAGER_TRIES tries, later only when a read needs it */
+        if (!DriveExtension->SourceHandle && Tries < RAMDISK_SOURCE_EAGER_TRIES)
+        {
+            KeWaitForSingleObject(&DriveExtension->SourceEvent, Executive,
+                                  KernelMode, FALSE, &Retry);
+            Tries++;
+            if (RamdiskOpenSource(DriveExtension))
+            {
+                DPRINT1("Ramdisk: boot image file found after %lu tries\n", Tries);
+            }
+        }
+        else
+        {
+            KeWaitForSingleObject(&DriveExtension->SourceEvent, Executive,
+                                  KernelMode, FALSE, NULL);
+        }
+
+        for (;;)
+        {
+            KeAcquireSpinLock(&DriveExtension->SourceQueueLock, &OldIrql);
+            Entry = IsListEmpty(&DriveExtension->SourceQueue) ? NULL :
+                    DriveExtension->SourceQueue.Flink;
+            KeReleaseSpinLock(&DriveExtension->SourceQueueLock, OldIrql);
+            if (!Entry)
+                break;
+            Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+            IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
+
+            if (!DriveExtension->SourceHandle && !RamdiskOpenSource(DriveExtension))
+            {
+                /* Not there yet: the read waits */
+                if (Waits++ % 20 == 0)
+                {
+                    DPRINT1("Ramdisk: read of %lu bytes at %I64u waits for the boot image file %S\n",
+                            IoStackLocation->Parameters.Read.Length,
+                            IoStackLocation->Parameters.Read.ByteOffset.QuadPart,
+                            BootSourcePath);
+                }
+                KeDelayExecutionThread(KernelMode, FALSE, &Retry);
+                continue;
+            }
+
+            KeAcquireSpinLock(&DriveExtension->SourceQueueLock, &OldIrql);
+            RemoveEntryList(Entry);
+            KeReleaseSpinLock(&DriveExtension->SourceQueueLock, OldIrql);
+
+            if (BootSourceTrace || DriveExtension->SourceReads == 0)
+            {
+                DPRINT1("Ramdisk: read %lu from the image file: %lu bytes at %I64u\n",
+                        DriveExtension->SourceReads,
+                        IoStackLocation->Parameters.Read.Length,
+                        IoStackLocation->Parameters.Read.ByteOffset.QuadPart);
+            }
+            DriveExtension->SourceReads++;
+
+            Irp->IoStatus.Status = RamdiskReadSource(DriveExtension, Irp);
+            IoCompleteRequest(Irp, IO_DISK_INCREMENT);
+        }
+    }
+}
+
+/* Make a boot RAM disk whose image is in memory only in part */
+static
+NTSTATUS
+RamdiskSetupSource(
+    _In_ PRAMDISK_DRIVE_EXTENSION DriveExtension)
+{
+    HANDLE Thread;
+    NTSTATUS Status;
+
+    DriveExtension->ResidentLength = DriveExtension->DiskLength.QuadPart;
+    DriveExtension->DiskLength.QuadPart = BootSourceLength - DriveExtension->DiskOffset;
+    DriveExtension->DiskOptions.Readonly = TRUE;
+    InitializeListHead(&DriveExtension->SourceQueue);
+    KeInitializeSpinLock(&DriveExtension->SourceQueueLock);
+    KeInitializeEvent(&DriveExtension->SourceEvent, SynchronizationEvent, FALSE);
+
+    Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                  RamdiskSourceThread, DriveExtension);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    ZwClose(Thread);
+
+    DPRINT1("Ramdisk: %I64u of %I64u bytes in memory\n",
+            DriveExtension->ResidentLength, DriveExtension->DiskLength.QuadPart);
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
@@ -566,6 +935,19 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
         DriveExtension->BytesPerSector = 0;
         DriveExtension->SectorsPerTrack = 0;
         DriveExtension->NumberOfHeads = 0;
+        DriveExtension->ResidentLength = 0;
+        DriveExtension->SourceHandle = NULL;
+        DriveExtension->SourceReads = 0;
+
+        /* Only a part of the boot image is in memory? */
+        if (Input->DiskType == RAMDISK_BOOT_DISK &&
+            BootSourceLength > (ULONGLONG)(DiskLength.QuadPart + Input->DiskOffset))
+        {
+            Status = RamdiskSetupSource(DriveExtension);
+            if (!NT_SUCCESS(Status))
+                goto FailCreate;
+            DiskLength = DriveExtension->DiskLength;
+        }
 
         /* Make sure we don't free it later */
         DeviceName.Buffer = NULL;
@@ -1115,6 +1497,38 @@ RamdiskReadWrite(IN PDEVICE_OBJECT DeviceObject,
         /* Fail, this is read-only */
         Status = STATUS_MEDIA_WRITE_PROTECTED;
         goto Complete;
+    }
+
+    /* Reads past the in-memory part of the boot image go to the source thread */
+    if (DeviceExtension->ResidentLength &&
+        (IoStackLocation->MajorFunction == IRP_MJ_READ))
+    {
+        ULONGLONG Offset = IoStackLocation->Parameters.Read.ByteOffset.QuadPart;
+        ULONG Length = IoStackLocation->Parameters.Read.Length;
+        KIRQL OldIrql;
+
+        if (Offset > (ULONGLONG)DeviceExtension->DiskLength.QuadPart ||
+            Length > DeviceExtension->DiskLength.QuadPart - Offset)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto Complete;
+        }
+
+        /* RDSOURCETRACE: log every read, to see what a boot needs in memory */
+        if (BootSourceTrace && Offset + Length <= DeviceExtension->ResidentLength)
+        {
+            DPRINT1("Ramdisk: read in memory: %lu bytes at %I64u\n", Length, Offset);
+        }
+
+        if (Offset + Length > DeviceExtension->ResidentLength)
+        {
+            IoMarkIrpPending(Irp);
+            KeAcquireSpinLock(&DeviceExtension->SourceQueueLock, &OldIrql);
+            InsertTailList(&DeviceExtension->SourceQueue, &Irp->Tail.Overlay.ListEntry);
+            KeReleaseSpinLock(&DeviceExtension->SourceQueueLock, OldIrql);
+            KeSetEvent(&DeviceExtension->SourceEvent, IO_NO_INCREMENT, FALSE);
+            return STATUS_PENDING;
+        }
     }
 
     /* See if we want to do this sync or async */
@@ -2532,6 +2946,9 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
                         /* Remember for later */
                         IsWinPEBoot = TRUE;
                     }
+
+                    /* Is only a part of the image in memory? */
+                    RamdiskParseSourceOptions(CommandLine);
                 }
             }
 
