@@ -84,6 +84,23 @@ ExpInitializeProfileImplementation(VOID)
     return TRUE;
 }
 
+static
+BOOLEAN
+ExpIsProfileSourceSupported(
+    _In_ KPROFILE_SOURCE ProfileSource)
+{
+    HAL_PROFILE_SOURCE_INFORMATION Information;
+    ULONG ReturnLength;
+    NTSTATUS Status;
+
+    Information.Source = ProfileSource;
+    Status = HalQuerySystemInformation(HalProfileSourceInformation,
+                                       sizeof(Information),
+                                       &Information,
+                                       &ReturnLength);
+    return NT_SUCCESS(Status) && Information.Supported;
+}
+
 NTSTATUS
 NTAPI
 NtCreateProfile(OUT PHANDLE ProfileHandle,
@@ -158,6 +175,13 @@ NtCreateProfile(OUT PHANDLE ProfileHandle,
         return STATUS_BUFFER_OVERFLOW;
     }
 
+    /* Only the timer is always there; the HAL may have more sources */
+    if ((ProfileSource != ProfileTime) && !ExpIsProfileSourceSupported(ProfileSource))
+    {
+        DPRINT1("Profile source %u not supported\n", ProfileSource);
+        return STATUS_NOT_SUPPORTED;
+    }
+
     /* Check if we were called from user-mode */
     if(PreviousMode != KernelMode)
     {
@@ -178,6 +202,12 @@ NtCreateProfile(OUT PHANDLE ProfileHandle,
             _SEH2_YIELD(return _SEH2_GetExceptionCode());
         }
         _SEH2_END;
+    }
+
+    /* The processors must exist, and there must be one */
+    if (!Affinity || (Affinity & ~KeActiveProcessors))
+    {
+        return STATUS_INVALID_PARAMETER;
     }
 
     /* Check if a process was specified */
@@ -252,11 +282,9 @@ NtCreateProfile(OUT PHANDLE ProfileHandle,
                              NULL,
                              &hProfile);
 
-    /* Check for Success */
+    /* On failure, deleting the object dereferenced the process */
     if (!NT_SUCCESS(Status))
     {
-        /* Dereference Process on failure */
-        if (pProcess) ObDereferenceObject(pProcess);
         return Status;
     }
 
@@ -376,6 +404,13 @@ NtStartProfile(IN HANDLE ProfileHandle)
 
     /* Allocate the Mdl Structure */
     Profile->Mdl = IoAllocateMdl(Profile->Buffer, Profile->BufferSize, FALSE, FALSE, NULL);
+    if (!Profile->Mdl)
+    {
+        KeReleaseMutex(&ExpProfileMutex, FALSE);
+        ObDereferenceObject(Profile);
+        ExFreePoolWithTag(ProfileObject, TAG_PROFILE);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     /* Protect this in SEH as we might raise an exception */
     _SEH2_TRY
@@ -386,6 +421,7 @@ NtStartProfile(IN HANDLE ProfileHandle)
     _SEH2_EXCEPT(ExSystemExceptionFilter())
     {
         /* Release our lock, free the buffer, dereference and return */
+        IoFreeMdl(Profile->Mdl);
         KeReleaseMutex(&ExpProfileMutex, FALSE);
         ObDereferenceObject(Profile);
         ExFreePoolWithTag(ProfileObject, TAG_PROFILE);
@@ -399,7 +435,7 @@ NtStartProfile(IN HANDLE ProfileHandle)
     /* Initialize the Kernel Profile Object */
     Profile->ProfileObject = ProfileObject;
     KeInitializeProfile(ProfileObject,
-                        &Profile->Process->Pcb,
+                        Profile->Process ? &Profile->Process->Pcb : NULL,
                         Profile->RangeBase,
                         Profile->RangeSize,
                         Profile->BucketSize,
