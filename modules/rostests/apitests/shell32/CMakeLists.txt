@@ -20,6 +20,7 @@ list(APPEND SOURCE
     FindExecutable.cpp
     GetDisplayNameOf.cpp
     GUIDFromString.cpp
+    IActiveDesktop.cpp
     LockServer.cpp
     Int64ToString.cpp
     IQueryAssociations.cpp
@@ -69,6 +70,7 @@ list(APPEND SOURCE
     shelltest.cpp)
 
 list(APPEND PCH_SKIP_SOURCE
+    IActiveDesktop.cpp
     testlist.c)
 
 add_executable(shell32_apitest

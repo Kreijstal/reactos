@@ -1088,5 +1088,7 @@ BEGIN
     IDS_LOG_OFF_DESC "Programlarınızı kapatır ve ReactOS oturumunuzu sonlandırır."
     IDS_SWITCH_USER_DESC "Programlarınız ve dosyalarınız açıkken başka bir kullanıcının oturum açmasına izin verir. \r\n\r\n (Windows tuşu + L'ye basarak da kullanıcılar arasında geçiş yapabilirsiniz.)"
     IDS_LOG_OFF_TITLE "Oturumu Kapat"
+    IDS_ACTIVEDESKTOP_ADDTITLE "Active Desktop"
+    IDS_ACTIVEDESKTOP_ADDPROMPT "Do you want to add ""%s"" to your Active Desktop?"
     IDS_SWITCH_USER_TITLE "Kullanıcı Değiştir"
 END

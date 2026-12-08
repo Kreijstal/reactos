@@ -1074,5 +1074,7 @@ BEGIN
     IDS_LOG_OFF_DESC "Menutup semua program dan mengakhiri sesi ReactOS anda."
     IDS_SWITCH_USER_DESC "Memungkinkan pengguna lain masuk saat program dan Berkas anda masih terbuka.\r\n\r\n(Anda bisa mengganti pengguna dengan menekan tombol logo Windows + L.)"
     IDS_LOG_OFF_TITLE "Keluar"
+    IDS_ACTIVEDESKTOP_ADDTITLE "Active Desktop"
+    IDS_ACTIVEDESKTOP_ADDPROMPT "Do you want to add ""%s"" to your Active Desktop?"
     IDS_SWITCH_USER_TITLE "Ganti Pengguna"
 END

@@ -18,9 +18,44 @@ class CActiveDesktop :
     //public IADesktopP2,
     public IPropertyBag
 {
+private:
+    /* The state is read once and buffered until ApplyChanges, as on Windows */
+    CStringW m_Wallpaper;
+    CStringW m_Pattern;
+    DWORD m_WallpaperStyle;
+    BOOL m_fActiveDesktop;
+    BOOL m_fEnableComponents;
+    CSimpleArray<COMPONENT*> m_Components;
+
+    /* What ApplyChanges(AD_APPLY_SAVE) has to write */
+    BOOL m_bWallpaperDirty;
+    BOOL m_bStyleDirty;
+    BOOL m_bPatternDirty;
+    BOOL m_bOptionsDirty;
+    BOOL m_bComponentsDirty;
+
+    void LoadState();
+    void LoadComponents();
+    void ClearComponents();
+    int FindComponentById(DWORD dwID) const;
+    int FindComponentBySource(PCWSTR pszSource) const;
+    DWORD NextComponentId() const;
+    void PlaceComponent(COMPONENT *pComp) const;
+    HRESULT SaveState(BOOL bForce);
+public:
+    HRESULT GenerateDesktopHtml(CStringW *pContent = NULL);
+private:
+    void BuildComponentHtml(CStringW &Html, const COMPONENT *pComp) const;
+    void RefreshDesktop();
+
 public:
     CActiveDesktop();
     virtual ~CActiveDesktop();
+
+    HRESULT WINAPI FinalConstruct();
+
+    /* Whether the desktop must currently be rendered as HTML */
+    BOOL IsDesktopHtml() const;
 
     /*** IActiveDesktop methods ***/
     STDMETHOD(ApplyChanges)(DWORD dwFlags) override;
@@ -60,5 +95,11 @@ BEGIN_COM_MAP(CActiveDesktop)
 END_COM_MAP()
 };
 
+/* Returns TRUE and the URL of the generated desktop HTML when Active Desktop
+ * must render the desktop as a web page, FALSE for the classic desktop. */
+BOOL SHELL32_GetActiveDesktopHtml(CStringW &Url, CStringW &Content);
+
+/* Path of the generated desktop HTML (Desktop.htt in the IE application data) */
+HRESULT SHELL32_GetDesktopHtmlPath(PWSTR pszPath, UINT cchPath);
 
 #endif // _CACTIVEDESKTOP_H_
