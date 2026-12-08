@@ -110,6 +110,20 @@ struct protect_data_t
 
 /* this is used to check if an incoming structure was built by Wine */
 static const char crypt_magic_str[] = "Wine Crypt32 ok";
+#ifdef __REACTOS__
+/* info1 of a CRYPTPROTECT_LOCAL_MACHINE blob.  Its key leaves out the user
+ * name: any account on the machine may decrypt a machine-scope blob, and a
+ * service that unprotects early in boot cannot depend on an LSA lookup. */
+static const char crypt_magic_machine_str[] = "Wine Crypt32 lm";
+C_ASSERT(sizeof(crypt_magic_machine_str) == sizeof(crypt_magic_str));
+
+static BOOL is_machine_protect_data(const struct protect_data_t *pInfo)
+{
+    return pInfo->info1.cbData == sizeof(crypt_magic_machine_str) &&
+           memcmp(pInfo->info1.pbData, crypt_magic_machine_str,
+                  sizeof(crypt_magic_machine_str)) == 0;
+}
+#endif
 
 /* debugging tool to print strings of hex chars */
 static const char *
@@ -569,7 +583,11 @@ BYTE *convert_str_to_blob(LPCSTR str, DATA_BLOB *blob)
  */
 static
 BOOL fill_protect_data(struct protect_data_t * pInfo, LPCWSTR szDataDescr,
-                       HCRYPTPROV hProv)
+                       HCRYPTPROV hProv
+#ifdef __REACTOS__
+                       , BOOL machine
+#endif
+                       )
 {
     DWORD dwStrLen;
 
@@ -587,7 +605,11 @@ BOOL fill_protect_data(struct protect_data_t * pInfo, LPCWSTR szDataDescr,
 
     pInfo->count1=0x0001;
 
+#ifdef __REACTOS__
+    convert_str_to_blob(machine ? crypt_magic_machine_str : crypt_magic_str, &pInfo->info1);
+#else
     convert_str_to_blob(crypt_magic_str, &pInfo->info1);
+#endif
 
     pInfo->null0=0x0000;
 
@@ -703,7 +725,11 @@ BOOL hash_matches_blob(HCRYPTHASH hHash, const DATA_BLOB *two)
 /* create an encryption key from a given salt and optional entropy */
 static
 BOOL load_encryption_key(HCRYPTPROV hProv, DWORD key_len, const DATA_BLOB *salt,
-                         const DATA_BLOB *pOptionalEntropy, HCRYPTKEY *phKey)
+                         const DATA_BLOB *pOptionalEntropy,
+#ifdef __REACTOS__
+                         BOOL machine,
+#endif
+                         HCRYPTKEY *phKey)
 {
     BOOL rc = TRUE;
     HCRYPTHASH hSaltHash;
@@ -722,7 +748,12 @@ BOOL load_encryption_key(HCRYPTPROV hProv, DWORD key_len, const DATA_BLOB *salt,
     /* This should be the "logon credentials" instead of username */
     dwError=GetLastError();
     dwUsernameLen = 0;
+#ifdef __REACTOS__
+    if (!machine &&
+        !GetUserNameA(NULL, &dwUsernameLen) &&
+#else
     if (!GetUserNameA(NULL, &dwUsernameLen) &&
+#endif
         GetLastError() == ERROR_INSUFFICIENT_BUFFER && dwUsernameLen &&
         (szUsername = CryptMemAlloc(dwUsernameLen)))
     {
@@ -861,14 +892,24 @@ BOOL WINAPI CryptProtectData(DATA_BLOB* pDataIn,
     }
 
     /* populate our structure */
+#ifdef __REACTOS__
+    if (!fill_protect_data(&protect_data,szDataDescr,hProv,
+                           (dwFlags & CRYPTPROTECT_LOCAL_MACHINE) != 0))
+#else
     if (!fill_protect_data(&protect_data,szDataDescr,hProv))
+#endif
     {
         ERR("fill_protect_data\n");
         goto free_context;
     }
 
     /* load key */
+#ifdef __REACTOS__
+    if (!load_encryption_key(hProv,protect_data.cipher_key_len,&protect_data.salt,pOptionalEntropy,
+                             is_machine_protect_data(&protect_data),&hKey))
+#else
     if (!load_encryption_key(hProv,protect_data.cipher_key_len,&protect_data.salt,pOptionalEntropy,&hKey))
+#endif
     {
         goto free_protect_data;
     }
@@ -1047,7 +1088,12 @@ BOOL WINAPI CryptUnprotectData(DATA_BLOB* pDataIn,
     }
 
     /* load key */
+#ifdef __REACTOS__
+    if (!load_encryption_key(hProv,protect_data.cipher_key_len,&protect_data.salt,pOptionalEntropy,
+                             is_machine_protect_data(&protect_data),&hKey))
+#else
     if (!load_encryption_key(hProv,protect_data.cipher_key_len,&protect_data.salt,pOptionalEntropy,&hKey))
+#endif
     {
         goto free_context;
     }
