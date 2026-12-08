@@ -1883,7 +1883,10 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     /* Disable hard errors */
     PreviousMode = IoSetThreadHardErrorMode(FALSE);
 
-    CreateDisposition = (!MigrateDatabase || DeviceInformation->Migrated == 0) ? FILE_OPEN_IF : FILE_OPEN;
+    /* Only a migration may create the database, with its folder: a mere
+     * open, as when a volume is reconciled, must not write to a volume that
+     * has none, such as a FAT one */
+    CreateDisposition = (MigrateDatabase && DeviceInformation->Migrated == 0) ? FILE_OPEN_IF : FILE_OPEN;
     if (CreateDisposition == FILE_OPEN_IF)
     {
         Status = RtlCreateSystemVolumeInformationFolder(&DeviceInformation->DeviceName);
