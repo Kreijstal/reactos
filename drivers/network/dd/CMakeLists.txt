@@ -31,7 +31,10 @@ endif()
 # rtw88 is an NDIS 6.20 native-802.11 miniport for the Realtek RTL8811CU/
 # RTL8821CU USB adapters, on the Linux rtw88 hardware layer; same NT 6.0+
 # gating as e1000e.  It shares ar9485's header-only station helpers.
-if(_E1000E_NT_NUM GREATER_EQUAL 1536)
+# The Linux hardware layer is GNU C (statement expressions, __typeof__,
+# __builtin_*) and rtw_compat.h keeps it that way rather than rewriting
+# upstream code, so it is built by GCC and Clang only.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND NOT MSVC)
     add_subdirectory(rtw88)
 endif()
 # iwlwifi is an NDIS 6.20 native-802.11 miniport for Intel Wireless PCIe

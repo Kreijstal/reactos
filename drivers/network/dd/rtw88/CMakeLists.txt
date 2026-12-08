@@ -65,7 +65,9 @@ target_include_directories(rtw88 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${REACTOS_SOURCE_DIR}/sdk/lib/drivers/rsna_supplicant)
 # 802.11w management frame protection (CCMP, BIP) in software
-target_link_libraries(rtw88 rsna_supplicant)
+# libcntpr: the vendored code calls memcmp and friends, which ntoskrnl only
+# exports on x86_64 and arm64.
+target_link_libraries(rtw88 rsna_supplicant libcntpr)
 add_importlibs(rtw88 ndis ntoskrnl hal usbd)
 add_cd_file(TARGET rtw88 DESTINATION reactos/system32/drivers FOR all)
 add_driver_inf(rtw88 netrtw88.inf)
