@@ -121,6 +121,352 @@ ProfileLoopFunction(
     ok_hex(Status, STATUS_SUCCESS);
 }
 
+/* Run LoopFunction on one processor for about Milliseconds */
+static
+void
+SpinOnProcessor(
+    _In_ ULONG Processor,
+    _In_ ULONG Milliseconds)
+{
+    LOOP_FUNCTION * volatile Function = LoopFunction;
+    DWORD_PTR OldMask;
+    ULONG Start;
+
+    OldMask = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << Processor);
+    Sleep(0);
+    Start = GetTickCount();
+    while (GetTickCount() - Start < Milliseconds)
+        Function(DummyBuffer, RTL_NUMBER_OF(DummyBuffer), 20);
+    SetThreadAffinityMask(GetCurrentThread(), OldMask);
+}
+
+/* The part of our image that holds LoopFunction */
+static
+void
+GetLoopFunctionRange(
+    _Out_ PULONG_PTR Begin,
+    _Out_ PULONG_PTR End)
+{
+#ifdef _WIN64
+    PRUNTIME_FUNCTION Function;
+    ULONG64 ImageBase;
+
+    Function = RtlLookupFunctionEntry((ULONG64)(ULONG_PTR)LoopFunction, &ImageBase, NULL);
+    if (Function)
+    {
+        *Begin = (ULONG_PTR)ImageBase + Function->BeginAddress;
+        *End = (ULONG_PTR)ImageBase + Function->EndAddress;
+        return;
+    }
+#endif
+    *Begin = (ULONG_PTR)LoopFunction;
+    *End = (ULONG_PTR)LoopFunction + LOOP_FUNCTION_SIZE;
+}
+
+static
+ULONG
+QueryTimeInterval(void)
+{
+    NTSTATUS Status;
+    ULONG Interval = 0xdeadbeef;
+
+    Status = NtQueryIntervalProfile(ProfileTime, &Interval);
+    ok_hex(Status, STATUS_SUCCESS);
+    return Interval;
+}
+
+/* Windows reports 0 for a source it does not have, e.g. in some virtual machines */
+static BOOLEAN TimerSupported;
+
+static
+void
+TestInterval(void)
+{
+    NTSTATUS Status;
+    ULONG Interval, Original;
+
+    Original = QueryTimeInterval();
+    TimerSupported = (Original != 0);
+    if (!TimerSupported)
+    {
+        skip("ProfileTime is not supported\n");
+        return;
+    }
+
+    /* Setting always succeeds, and the HAL clamps the interval */
+    Status = NtSetIntervalProfile(1, ProfileTime);
+    ok_hex(Status, STATUS_SUCCESS);
+    Interval = QueryTimeInterval();
+    ok(Interval > 1 && Interval <= 10000, "Minimum interval %lu\n", Interval);
+    trace("Minimum interval %lu\n", Interval);
+
+    Status = NtSetIntervalProfile(MAXULONG, ProfileTime);
+    ok_hex(Status, STATUS_SUCCESS);
+    Interval = QueryTimeInterval();
+    ok(Interval >= 1000000 && Interval < MAXULONG, "Maximum interval %lu\n", Interval);
+    trace("Maximum interval %lu\n", Interval);
+
+    Status = NtSetIntervalProfile(10000, ProfileTime);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(QueryTimeInterval(), 10000);
+
+    /* The alignment fixup interval is kept as is */
+    Status = NtSetIntervalProfile(5, ProfileAlignmentFixup);
+    ok_hex(Status, STATUS_SUCCESS);
+    Status = NtQueryIntervalProfile(ProfileAlignmentFixup, &Interval);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(Interval, 5);
+
+    /* Unknown sources have no interval */
+    Status = NtSetIntervalProfile(5000, (KPROFILE_SOURCE)1000);
+    ok_hex(Status, STATUS_SUCCESS);
+    Interval = 0xdeadbeef;
+    Status = NtQueryIntervalProfile((KPROFILE_SOURCE)1000, &Interval);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(Interval, 0);
+
+    Status = NtQueryIntervalProfile(ProfileTime, (PULONG)(ULONG_PTR)1);
+    ok_hex(Status, STATUS_ACCESS_VIOLATION);
+
+    NtSetIntervalProfile(Original, ProfileTime);
+}
+
+static
+void
+TestErrors(void)
+{
+    NTSTATUS Status;
+    HANDLE ProfileHandle;
+    ULONG Buffer[16];
+    PVOID Base = (PVOID)LoopFunction;
+
+    /* Only the sources the HAL has, checked after the sizes */
+    Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), Base, 0x40, 2,
+                             Buffer, sizeof(Buffer), ProfileAlignmentFixup, SystemAffinityMask);
+    ok_hex(Status, STATUS_NOT_SUPPORTED);
+    Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), Base, 0x40, 2,
+                             Buffer, sizeof(Buffer), (KPROFILE_SOURCE)1000, SystemAffinityMask);
+    ok_hex(Status, STATUS_NOT_SUPPORTED);
+    Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), Base, 0x10000, 2,
+                             Buffer, sizeof(Buffer), (KPROFILE_SOURCE)1000, SystemAffinityMask);
+    ok_hex(Status, STATUS_BUFFER_TOO_SMALL);
+    Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), Base, 0x40, 2,
+                             (PVOID)(ULONG_PTR)1, sizeof(Buffer), (KPROFILE_SOURCE)1000, SystemAffinityMask);
+    ok_hex(Status, STATUS_NOT_SUPPORTED);
+
+    /* The affinity must name processors that exist, after the buffer probe */
+    Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), Base, 0x40, 2,
+                             Buffer, sizeof(Buffer), ProfileTime, 0);
+    ok_hex(Status, STATUS_INVALID_PARAMETER);
+    if (SystemAffinityMask != (KAFFINITY)-1)
+    {
+        Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), Base, 0x40, 2,
+                                 Buffer, sizeof(Buffer), ProfileTime, SystemAffinityMask + 1);
+        ok_hex(Status, STATUS_INVALID_PARAMETER);
+    }
+    Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), Base, 0x40, 2,
+                             (PVOID)(ULONG_PTR)4, sizeof(Buffer), ProfileTime, 0);
+    ok_hex(Status, STATUS_ACCESS_VIOLATION);
+    Status = NtCreateProfile(&ProfileHandle, (HANDLE)(ULONG_PTR)0x1234, Base, 0x40, 2,
+                             Buffer, sizeof(Buffer), ProfileTime, 0);
+    ok_hex(Status, STATUS_INVALID_PARAMETER);
+
+    /* Stop before start, start twice, stop twice */
+    Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), Base, 0x40, 2,
+                             Buffer, sizeof(Buffer), ProfileTime, SystemAffinityMask);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    Status = NtStopProfile(ProfileHandle);
+    ok_hex(Status, STATUS_PROFILING_NOT_STARTED);
+    Status = NtStartProfile(ProfileHandle);
+    if (!TimerSupported)
+    {
+        ok_hex(Status, STATUS_NOT_SUPPORTED);
+    }
+    else
+    {
+        ok_hex(Status, STATUS_SUCCESS);
+        Status = NtStartProfile(ProfileHandle);
+        ok_hex(Status, STATUS_PROFILING_NOT_STOPPED);
+        Status = NtStopProfile(ProfileHandle);
+        ok_hex(Status, STATUS_SUCCESS);
+        Status = NtStopProfile(ProfileHandle);
+        ok_hex(Status, STATUS_PROFILING_NOT_STARTED);
+
+        /* Closing a started profile stops it */
+        Status = NtStartProfile(ProfileHandle);
+        ok_hex(Status, STATUS_SUCCESS);
+    }
+    Status = NtClose(ProfileHandle);
+    ok_hex(Status, STATUS_SUCCESS);
+}
+
+/*
+ * Profile our whole image while spinning in LoopFunction on each processor
+ * in turn: the profile interrupt must run on all of them, at the interval
+ * we set, and count our program counter into the right buckets.
+ */
+static
+void
+TestProcessors(void)
+{
+    NTSTATUS Status;
+    HANDLE ProfileHandle;
+    PIMAGE_NT_HEADERS NtHeaders;
+    PUCHAR ImageBase = (PUCHAR)GetModuleHandleW(NULL);
+    ULONG ImageSize, BufferSize, Buckets, Processor, i, Total, InLoop, Expected, Original;
+    ULONG_PTR LoopBegin, LoopEnd, Address;
+    PULONG Buffer;
+    SYSTEM_INFO SystemInfo;
+
+    if (!TimerSupported)
+    {
+        skip("ProfileTime is not supported\n");
+        return;
+    }
+
+    GetSystemInfo(&SystemInfo);
+    NtHeaders = RtlImageNtHeader(ImageBase);
+    ImageSize = NtHeaders->OptionalHeader.SizeOfImage;
+    GetLoopFunctionRange(&LoopBegin, &LoopEnd);
+
+    /* 16-byte buckets */
+    Buckets = (ImageSize + 15) / 16;
+    BufferSize = Buckets * sizeof(ULONG);
+    Buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BufferSize);
+    if (!Buffer)
+    {
+        skip("Out of memory\n");
+        return;
+    }
+
+    Original = QueryTimeInterval();
+    Status = NtSetIntervalProfile(10000, ProfileTime);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    Status = NtCreateProfile(&ProfileHandle, NtCurrentProcess(), ImageBase, ImageSize, 4,
+                             Buffer, BufferSize, ProfileTime, SystemAffinityMask);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    /* Start it on the first processor, then run on each of them */
+    SetThreadAffinityMask(GetCurrentThread(), 1);
+    Status = NtStartProfile(ProfileHandle);
+    ok_hex(Status, STATUS_SUCCESS);
+    SetThreadAffinityMask(GetCurrentThread(), SystemAffinityMask);
+
+    /* 1 ms interval: about 300 samples in 300 ms */
+    Expected = 300;
+    for (Processor = 0; Processor < SystemInfo.dwNumberOfProcessors; Processor++)
+    {
+        RtlZeroMemory(Buffer, BufferSize);
+        SpinOnProcessor(Processor, 300);
+        Total = InLoop = 0;
+        for (i = 0; i < Buckets; i++)
+        {
+            Address = (ULONG_PTR)ImageBase + i * 16;
+            Total += Buffer[i];
+            if (Address + 16 > LoopBegin && Address < LoopEnd)
+                InLoop += Buffer[i];
+        }
+        ok(Total >= Expected / 4 && Total <= Expected * 2,
+           "Processor %lu: %lu samples, expected about %lu\n", Processor, Total, Expected);
+        ok(InLoop >= Total * 3 / 4, "Processor %lu: %lu of %lu samples in LoopFunction\n", Processor, InLoop, Total);
+        trace("Processor %lu: %lu samples, %lu in LoopFunction\n", Processor, Total, InLoop);
+    }
+
+    /* A quarter of the interval gives about four times the samples */
+    Status = NtSetIntervalProfile(2500, ProfileTime);
+    ok_hex(Status, STATUS_SUCCESS);
+    RtlZeroMemory(Buffer, BufferSize);
+    SpinOnProcessor(0, 300);
+    for (Total = 0, i = 0; i < Buckets; i++) Total += Buffer[i];
+    ok(Total >= Expected * 2 && Total <= Expected * 6, "Interval 2500: %lu samples in 300 ms\n", Total);
+    trace("Interval 2500: %lu samples in 300 ms\n", Total);
+
+    Status = NtStopProfile(ProfileHandle);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    /* Nothing counts once it stopped */
+    RtlZeroMemory(Buffer, BufferSize);
+    SpinOnProcessor(0, 100);
+    for (Total = 0, i = 0; i < Buckets; i++) Total += Buffer[i];
+    ok_long(Total, 0);
+
+    NtClose(ProfileHandle);
+Cleanup:
+    NtSetIntervalProfile(Original, ProfileTime);
+    HeapFree(GetProcessHeap(), 0, Buffer);
+}
+
+/* A system-wide profile of the kernel catches our system calls */
+static
+void
+TestSystemProfile(void)
+{
+    NTSTATUS Status;
+    HANDLE ProfileHandle;
+    PRTL_PROCESS_MODULES Modules;
+    ULONG Length, Buckets, BufferSize, Total, i, Start;
+    PULONG Buffer;
+    BOOLEAN WasEnabled;
+    UCHAR Information[256];
+
+    if (!TimerSupported)
+    {
+        skip("ProfileTime is not supported\n");
+        return;
+    }
+
+    Modules = HeapAlloc(GetProcessHeap(), 0, 0x100000);
+    Status = NtQuerySystemInformation(SystemModuleInformation, Modules, 0x100000, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status) || !Modules->Modules[0].ImageBase)
+    {
+        skip("No kernel module information\n");
+        HeapFree(GetProcessHeap(), 0, Modules);
+        return;
+    }
+
+    /* 256-byte buckets over the kernel image */
+    Buckets = (Modules->Modules[0].ImageSize + 255) / 256;
+    BufferSize = Buckets * sizeof(ULONG);
+    Buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BufferSize);
+
+    Status = RtlAdjustPrivilege(SE_SYSTEM_PROFILE_PRIVILEGE, TRUE, FALSE, &WasEnabled);
+    if (!NT_SUCCESS(Status))
+    {
+        skip("No profile privilege: 0x%lx\n", Status);
+        goto Cleanup;
+    }
+
+    Status = NtCreateProfile(&ProfileHandle, NULL, Modules->Modules[0].ImageBase,
+                             Modules->Modules[0].ImageSize, 8, Buffer, BufferSize,
+                             ProfileTime, SystemAffinityMask);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtStartProfile(ProfileHandle);
+        ok_hex(Status, STATUS_SUCCESS);
+        Start = GetTickCount();
+        while (GetTickCount() - Start < 500)
+            NtQuerySystemInformation(SystemProcessorPerformanceInformation, Information, sizeof(Information), &Length);
+        Status = NtStopProfile(ProfileHandle);
+        ok_hex(Status, STATUS_SUCCESS);
+        for (Total = 0, i = 0; i < Buckets; i++) Total += Buffer[i];
+        ok(Total > 0, "No kernel samples\n");
+        trace("%lu kernel samples\n", Total);
+        NtClose(ProfileHandle);
+    }
+
+    RtlAdjustPrivilege(SE_SYSTEM_PROFILE_PRIVILEGE, WasEnabled, FALSE, &WasEnabled);
+Cleanup:
+    HeapFree(GetProcessHeap(), 0, Buffer);
+    HeapFree(GetProcessHeap(), 0, Modules);
+}
+
 START_TEST(NtStartProfile)
 {
     NTSTATUS Status;
@@ -135,9 +481,18 @@ START_TEST(NtStartProfile)
     Status = NtStartProfile(NULL);
     ok_hex(Status, STATUS_INVALID_HANDLE);
 
+    TestInterval();
+    TestErrors();
+
     /* Do an actual simple profile */
-    ProfileLoopFunction(LoopFunction,
-                        StackBuffer,
-                        sizeof(StackBuffer),
-                        1);
+    if (TimerSupported)
+    {
+        ProfileLoopFunction(LoopFunction,
+                            StackBuffer,
+                            sizeof(StackBuffer),
+                            1);
+    }
+
+    TestProcessors();
+    TestSystemProfile();
 }
