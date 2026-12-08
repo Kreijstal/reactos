@@ -126,6 +126,18 @@ Used Version: git commit 5e01b36
 License: BSD-3-Clause (https://spdx.org/licenses/BSD-3-Clause.html)
 URL: https://github.com/virtio-win/kvm-guest-drivers-windows/tree/03ca1696b9474d62b90fda5be06d91c8c34f6413/NetKVM/NDIS5
 
+Title: Linux rtw88 (Realtek 802.11ac wireless driver, RTL8821C hardware layer)
+Path: drivers/network/dd/rtw88/rtw88
+Used Version: Linux a881f0a88e12fc971c84ea699875540ecc3681e0 (2026-12-08), drivers/net/wireless/realtek/rtw88
+License: GPL-2.0 OR BSD-3-Clause (https://spdx.org/licenses/GPL-2.0.html, https://spdx.org/licenses/BSD-3-Clause.html)
+URL: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+
+Title: rtw8821c_fw.bin (Realtek RTL8821C firmware, linux-firmware)
+Path: drivers/network/dd/rtw88/firmware
+Used Version: linux-firmware dcf330c88b44b9ab3748323a03e4cbb4501843ec (2026-12-08), firmware 24.11.0
+License: LicenseRef-LICENCE.rtlwifi_firmware.txt (redistributable binary)
+URL: https://gitlab.com/kernel-firmware/linux-firmware
+
 Title: Microsoft CDROM Storage Class Driver
 Path: drivers/storage/class/cdrom
 Used Version: git commit 96eb96d
