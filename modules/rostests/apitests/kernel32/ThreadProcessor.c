@@ -11,6 +11,7 @@ typedef BOOL (WINAPI *FN_GetThreadIdealProcessorEx)(HANDLE, PPROCESSOR_NUMBER);
 typedef BOOL (WINAPI *FN_SetThreadIdealProcessorEx)(HANDLE, PPROCESSOR_NUMBER, PPROCESSOR_NUMBER);
 typedef BOOL (WINAPI *FN_GetNumaProcessorNodeEx)(PPROCESSOR_NUMBER, PUSHORT);
 typedef BOOL (WINAPI *FN_QueryThreadCycleTime)(HANDLE, PULONG64);
+typedef BOOL (WINAPI *FN_QueryProcessCycleTime)(HANDLE, PULONG64);
 typedef VOID (WINAPI *FN_FlushProcessWriteBuffers)(VOID);
 typedef HRESULT (WINAPI *FN_WerRegisterRuntimeExceptionModule)(PCWSTR, PVOID);
 
@@ -164,6 +165,7 @@ START_TEST(ThreadProcessor)
     FN_SetThreadIdealProcessorEx pSetThreadIdealProcessorEx;
     FN_GetNumaProcessorNodeEx pGetNumaProcessorNodeEx;
     FN_QueryThreadCycleTime pQueryThreadCycleTime;
+    FN_QueryProcessCycleTime pQueryProcessCycleTime;
     FN_FlushProcessWriteBuffers pFlushProcessWriteBuffers;
     FN_WerRegisterRuntimeExceptionModule pWerRegisterRuntimeExceptionModule;
     ULONG64 Cycles1, Cycles2;
@@ -173,6 +175,7 @@ START_TEST(ThreadProcessor)
     pSetThreadIdealProcessorEx = (FN_SetThreadIdealProcessorEx)GetProcAddress(Kernel32, "SetThreadIdealProcessorEx");
     pGetNumaProcessorNodeEx = (FN_GetNumaProcessorNodeEx)GetProcAddress(Kernel32, "GetNumaProcessorNodeEx");
     pQueryThreadCycleTime = (FN_QueryThreadCycleTime)GetProcAddress(Kernel32, "QueryThreadCycleTime");
+    pQueryProcessCycleTime = (FN_QueryProcessCycleTime)GetProcAddress(Kernel32, "QueryProcessCycleTime");
     pFlushProcessWriteBuffers = (FN_FlushProcessWriteBuffers)GetProcAddress(Kernel32, "FlushProcessWriteBuffers");
     pWerRegisterRuntimeExceptionModule = (FN_WerRegisterRuntimeExceptionModule)
         GetProcAddress(Kernel32, "WerRegisterRuntimeExceptionModule");
@@ -200,6 +203,21 @@ START_TEST(ThreadProcessor)
     else
     {
         ok(GetNTVersion() < _WIN32_WINNT_VISTA, "QueryThreadCycleTime is not exported\n");
+    }
+
+    if (pQueryProcessCycleTime)
+    {
+        ok(pQueryProcessCycleTime(GetCurrentProcess(), &Cycles1), "QueryProcessCycleTime failed with %lu\n", GetLastError());
+        for (Spin = 0; Spin < 10000000; Spin++);
+        ok(pQueryProcessCycleTime(GetCurrentProcess(), &Cycles2), "QueryProcessCycleTime failed with %lu\n", GetLastError());
+        ok(Cycles2 > Cycles1, "Cycles did not advance: %I64u -> %I64u\n", Cycles1, Cycles2);
+        SetLastError(0xdeadbeef);
+        ok(!pQueryProcessCycleTime(NULL, &Cycles1), "QueryProcessCycleTime succeeded\n");
+        ok_err(ERROR_INVALID_HANDLE);
+    }
+    else
+    {
+        ok(GetNTVersion() < _WIN32_WINNT_VISTA, "QueryProcessCycleTime is not exported\n");
     }
 
     if (pFlushProcessWriteBuffers)

@@ -1626,6 +1626,43 @@ NtQueryInformationProcess(
             _SEH2_END;
             break;
         }
+
+        case ProcessCycleTime:
+        {
+            PS_PROCESS_CYCLE_TIME_INFORMATION CycleInfo;
+
+            if (ProcessInformationLength != sizeof(CycleInfo))
+            {
+                Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            Length = sizeof(CycleInfo);
+
+            Status = ObReferenceObjectByHandle(ProcessHandle,
+                                               PROCESS_QUERY_LIMITED_INFORMATION,
+                                               PsProcessType,
+                                               PreviousMode,
+                                               (PVOID*)&Process,
+                                               NULL);
+            if (!NT_SUCCESS(Status)) break;
+
+            /* Like Windows, include the cycles of the current quantum */
+            CycleInfo.AccumulatedCycles = PsQueryTotalCycleTimeProcess(Process,
+                                                                       &CycleInfo.CurrentCycleCount);
+            ObDereferenceObject(Process);
+
+            _SEH2_TRY
+            {
+                *(PPS_PROCESS_CYCLE_TIME_INFORMATION)ProcessInformation = CycleInfo;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+            break;
+        }
 #endif
 
         case ProcessPowerThrottlingState:
@@ -1667,8 +1704,8 @@ NtQueryInformationProcess(
 
         case ProcessIoPriority:
         case ProcessTlsInformation:
-        case ProcessCycleTime:
 #if (NTDDI_VERSION < NTDDI_VISTA)
+        case ProcessCycleTime:
         case ProcessPagePriority:
 #endif
         case ProcessThreadStackAllocation:

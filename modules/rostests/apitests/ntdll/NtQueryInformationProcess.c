@@ -819,6 +819,54 @@ Test_ProcessLimitedQuery(void)
     NtClose(ProcessHandle);
 }
 
+static
+void
+Test_ProcessCycleTime(void)
+{
+    PS_PROCESS_CYCLE_TIME_INFORMATION CycleInfo1, CycleInfo2;
+    NTSTATUS Status;
+    ULONG Length;
+    volatile ULONG Spin;
+
+    if (GetNTVersion() < _WIN32_WINNT_VISTA)
+    {
+        Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                           &CycleInfo1, sizeof(CycleInfo1), NULL);
+        ok_hex(Status, STATUS_INVALID_INFO_CLASS);
+        return;
+    }
+
+    /* The structure is the only accepted length */
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1) - 1, NULL);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1) + 1, NULL);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+
+    Length = 0xdeadbeef;
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1), &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(Length, sizeof(CycleInfo1));
+
+    /* The cycles of the running thread are included */
+    for (Spin = 0; Spin < 10000000; Spin++);
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo2, sizeof(CycleInfo2), NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok(CycleInfo2.AccumulatedCycles > CycleInfo1.AccumulatedCycles,
+       "Cycles did not advance: %I64u -> %I64u\n",
+       CycleInfo1.AccumulatedCycles, CycleInfo2.AccumulatedCycles);
+    ok(CycleInfo2.CurrentCycleCount > CycleInfo1.CurrentCycleCount,
+       "Cycle count did not advance: %I64u -> %I64u\n",
+       CycleInfo1.CurrentCycleCount, CycleInfo2.CurrentCycleCount);
+
+    Status = NtQueryInformationProcess(NULL, ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1), NULL);
+    ok_hex(Status, STATUS_INVALID_HANDLE);
+}
+
 START_TEST(NtQueryInformationProcess)
 {
     NTSTATUS Status;
@@ -843,4 +891,5 @@ START_TEST(NtQueryInformationProcess)
     Test_ProcessPriorityClassAlignment();
     Test_ProcessWx86Information();
     Test_ProcQueryAlignmentProbe();
+    Test_ProcessCycleTime();
 }

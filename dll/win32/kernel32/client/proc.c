@@ -1347,6 +1347,35 @@ SetProcessWorkingSetSize(IN HANDLE hProcess,
                                       0);
 }
 
+#if (_WIN32_WINNT >= 0x0600)
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+QueryProcessCycleTime(
+    _In_ HANDLE ProcessHandle,
+    _Out_ PULONG64 CycleTime)
+{
+    PROCESS_CYCLE_TIME_INFORMATION CycleTimeInfo;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessCycleTime,
+                                       &CycleTimeInfo,
+                                       sizeof(CycleTimeInfo),
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    *CycleTime = CycleTimeInfo.AccumulatedCycles;
+    return TRUE;
+}
+#endif /* _WIN32_WINNT >= 0x0600 */
+
 /*
  * @implemented
  */
