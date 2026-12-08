@@ -49,7 +49,7 @@ typedef struct _ARC_DISK_SIGNATURE_EX
 
 #endif
 
-#define MAX_OPTIONS_LENGTH 255
+#define MAX_OPTIONS_LENGTH 511
 
 typedef struct _LOADER_SYSTEM_BLOCK
 {
