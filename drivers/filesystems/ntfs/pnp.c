@@ -106,6 +106,14 @@ NtfsMarkDeviceRemoved(PNTFS_VCB Vcb)
     NtfsRemoveFileLocks(Vcb);
     FsRtlNotifyCleanupAll(Vcb->NotifySync, &Vcb->NotifyList);
 
+    /* Retain the upstream VCB and outstanding FCBs for their old handles.
+     * Unlike a manual dismount, even raw volume I/O is now prohibited. This
+     * comes first: a VPB that a dismount took off the device goes with the
+     * last file object referencing it, which may be the stream below. */
+    IoAcquireVpbSpinLock(&OldIrql);
+    Vcb->Vpb->Flags &= ~(VPB_MOUNTED | VPB_DIRECT_WRITES_ALLOWED);
+    IoReleaseVpbSpinLock(OldIrql);
+
     Stream = Vcb->StreamFileObject;
     if (Stream != NULL)
     {
@@ -116,12 +124,6 @@ NtfsMarkDeviceRemoved(PNTFS_VCB Vcb)
         Fcb->FileObject = NULL;
         ObDereferenceObject(Stream);
     }
-
-    /* Retain the upstream VCB and outstanding FCBs for their old handles.
-     * Unlike a manual dismount, even raw volume I/O is now prohibited. */
-    IoAcquireVpbSpinLock(&OldIrql);
-    Vcb->Vpb->Flags &= ~(VPB_MOUNTED | VPB_DIRECT_WRITES_ALLOWED);
-    IoReleaseVpbSpinLock(OldIrql);
 }
 
 NTSTATUS

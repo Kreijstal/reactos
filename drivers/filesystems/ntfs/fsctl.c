@@ -646,6 +646,14 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     if (!NT_SUCCESS(Status))
         goto ByeBye;
 
+    /* Dismount hands the device this VPB; get it now, while failing is still possible */
+    Vcb->SpareVpb = ExAllocatePoolWithTag(NonPagedPool, sizeof(VPB), TAG_VPB);
+    if (Vcb->SpareVpb == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto ByeBye;
+    }
+
     NewDeviceObject->Vpb = DeviceToMount->Vpb;
     Vcb->Vpb = NewDeviceObject->Vpb;
 
@@ -803,6 +811,12 @@ ByeBye:
         {
             ExFreePoolWithTag(Vcb->UpCaseTable, TAG_NTFS);
             Vcb->UpCaseTable = NULL;
+        }
+
+        if (Vcb != NULL && Vcb->SpareVpb != NULL)
+        {
+            ExFreePoolWithTag(Vcb->SpareVpb, TAG_VPB);
+            Vcb->SpareVpb = NULL;
         }
 
         if (MftResources)
@@ -1175,7 +1189,9 @@ LockOrUnlockVolume(PDEVICE_EXTENSION DeviceExt,
 * goes on writing over the volume through it, so the device object has to stay
 * alive. What changes is that the volume is no longer mounted,
 * VPB_DIRECT_WRITES_ALLOWED lets raw writes through, and anything needing
-* on-disk metadata is refused.
+* on-disk metadata is refused. The VPB stays with the VCB and the file objects
+* that reference it, and the device gets the spare one, as Windows does: the
+* next open mounts the volume afresh.
 *
 */
 static
@@ -1186,6 +1202,7 @@ NtfsDismountVolume(PDEVICE_EXTENSION DeviceExt,
     PIO_STACK_LOCATION Stack;
     PFILE_OBJECT FileObject;
     PNTFS_FCB Fcb;
+    PVPB OldVpb, NewVpb;
     KIRQL SavedIrql;
     NTSTATUS Status;
 
@@ -1230,13 +1247,26 @@ NtfsDismountVolume(PDEVICE_EXTENSION DeviceExt,
 
     DeviceExt->Flags |= VCB_VOLUME_DISMOUNTED;
 
-    /* Drop the mounted state and allow raw writes, so the I/O manager stops
-     * handing us opens of a partition that's being overwritten */
+    /* Drop the mounted state and allow raw writes through the handles left
+     * on this volume. The device gets a VPB of its own, so the I/O manager
+     * stops handing us opens of a partition that's being overwritten, and the
+     * next mount doesn't inherit the references our file objects hold on
+     * this one: a file system mounted next could not be locked otherwise. */
     IoAcquireVpbSpinLock(&SavedIrql);
-    if (DeviceExt->StorageDevice->Vpb != NULL)
+    OldVpb = DeviceExt->Vpb;
+    OldVpb->Flags |= VPB_DIRECT_WRITES_ALLOWED;
+    OldVpb->Flags &= ~VPB_MOUNTED;
+    if (OldVpb->RealDevice->Vpb == OldVpb)
     {
-        DeviceExt->StorageDevice->Vpb->Flags |= VPB_DIRECT_WRITES_ALLOWED;
-        DeviceExt->StorageDevice->Vpb->Flags &= ~VPB_MOUNTED;
+        NewVpb = DeviceExt->SpareVpb;
+        DeviceExt->SpareVpb = NULL;
+        ASSERT(NewVpb != NULL);
+        RtlZeroMemory(NewVpb, sizeof(VPB));
+        NewVpb->Type = IO_TYPE_VPB;
+        NewVpb->Size = sizeof(VPB);
+        NewVpb->RealDevice = OldVpb->RealDevice;
+        NewVpb->Flags = OldVpb->Flags & VPB_REMOVE_PENDING;
+        OldVpb->RealDevice->Vpb = NewVpb;
     }
     IoReleaseVpbSpinLock(SavedIrql);
 

@@ -155,9 +155,10 @@ WriteFat32(PWCHAR Volume, ULONG Sectors, BOOLEAN Dirty)
     ok(Handle != INVALID_HANDLE_VALUE, "Cannot open the volume: %lu\n", GetLastError());
     if (Handle == INVALID_HANDLE_VALUE)
         goto Free;
-    /* Lock it if nobody else has it open; the dismount is what lets the
-     * file system's sectors be written */
-    DeviceIoControl(Handle, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
+    /* Nobody else has it open: lock and dismount it, so that the file
+     * system's sectors can be written */
+    Done = DeviceIoControl(Handle, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
+    ok(Done, "Cannot lock the volume: %lu\n", GetLastError());
     Done = DeviceIoControl(Handle, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &Bytes, NULL);
     ok(Done, "Cannot dismount the volume: %lu\n", GetLastError());
 
