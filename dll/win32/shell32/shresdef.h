@@ -381,6 +381,8 @@
 
 #define IDS_SYSTEMFOLDER                            30540 // FIXME: "Show translucent selection rectangle"
 #define IDS_FOLDERTYPEBACKGROUNDIMAGE               30543
+#define IDS_ACTIVEDESKTOP_ADDTITLE                  30544
+#define IDS_ACTIVEDESKTOP_ADDPROMPT                 30545
 
 #define IDS_LOG_OFF_DESC                            35000
 #define IDS_SWITCH_USER_DESC                        35001

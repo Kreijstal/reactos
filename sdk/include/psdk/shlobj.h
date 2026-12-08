@@ -1106,9 +1106,6 @@ DECLARE_INTERFACE_(IDeskBarClient,IOleWindow)
 #ifdef _WINE_WININET_H_
 
 
-/* Structs are taken from msdn, and not verified!
-   Only stuff needed to make it compile are here, no flags or anything */
-
 typedef struct _tagWALLPAPEROPT
 {
     DWORD dwSize;
@@ -1144,6 +1141,9 @@ typedef struct _tagCOMPPOS
     int   iPreferredTopPercent;
 } COMPPOS;
 
+typedef COMPPOS *LPCOMPPOS;
+typedef const COMPPOS *LPCCOMPPOS;
+
 typedef struct _tagCOMPSTATEINFO
 {
     DWORD dwSize;
@@ -1153,6 +1153,35 @@ typedef struct _tagCOMPSTATEINFO
     DWORD dwHeight;
     DWORD dwItemState;
 } COMPSTATEINFO;
+
+typedef COMPSTATEINFO *LPCOMPSTATEINFO;
+typedef const COMPSTATEINFO *LPCCOMPSTATEINFO;
+
+#define COMPONENT_TOP (0x3fffffff)
+
+#define COMP_TYPE_HTMLDOC       0
+#define COMP_TYPE_PICTURE       1
+#define COMP_TYPE_WEBSITE       2
+#define COMP_TYPE_CONTROL       3
+#define COMP_TYPE_CFHTML        4
+#define COMP_TYPE_MAX           4
+
+typedef struct _tagIE4COMPONENT
+{
+    DWORD   dwSize;
+    DWORD   dwID;
+    int     iComponentType;
+    BOOL    fChecked;
+    BOOL    fDirty;
+    BOOL    fNoScroll;
+    COMPPOS cpPos;
+    WCHAR   wszFriendlyName[MAX_PATH];
+    WCHAR   wszSource[INTERNET_MAX_URL_LENGTH];
+    WCHAR   wszSubscribedURL[INTERNET_MAX_URL_LENGTH];
+} IE4COMPONENT;
+
+typedef IE4COMPONENT *LPIE4COMPONENT;
+typedef const IE4COMPONENT *LPCIE4COMPONENT;
 
 typedef struct _tagCOMPONENT
 {
@@ -1173,6 +1202,79 @@ typedef struct _tagCOMPONENT
 
 typedef COMPONENT *LPCOMPONENT;
 typedef const COMPONENT *LPCCOMPONENT;
+
+#define IS_NORMAL               0x00000001
+#define IS_FULLSCREEN           0x00000002
+#define IS_SPLIT                0x00000004
+#define IS_VALIDSIZESTATEBITS   (IS_NORMAL | IS_SPLIT | IS_FULLSCREEN)
+#define IS_VALIDSTATEBITS       (IS_NORMAL | IS_SPLIT | IS_FULLSCREEN | 0x80000000 | 0x40000000)
+
+#define AD_APPLY_SAVE             0x00000001
+#define AD_APPLY_HTMLGEN          0x00000002
+#define AD_APPLY_REFRESH          0x00000004
+#define AD_APPLY_ALL              (AD_APPLY_SAVE | AD_APPLY_HTMLGEN | AD_APPLY_REFRESH)
+#define AD_APPLY_FORCE            0x00000008
+#define AD_APPLY_BUFFERED_REFRESH 0x00000010
+#define AD_APPLY_DYNAMICREFRESH   0x00000020
+
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+#define AD_GETWP_BMP            0x00000000
+#define AD_GETWP_IMAGE          0x00000001
+#define AD_GETWP_LAST_APPLIED   0x00000002
+#endif
+
+#define WPSTYLE_CENTER      0
+#define WPSTYLE_TILE        1
+#define WPSTYLE_STRETCH     2
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+#define WPSTYLE_KEEPASPECT  3
+#define WPSTYLE_CROPTOFIT   4
+#endif
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+#define WPSTYLE_SPAN        5
+#endif
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+#define WPSTYLE_MAX         6
+#elif (NTDDI_VERSION >= NTDDI_WIN7)
+#define WPSTYLE_MAX         5
+#else
+#define WPSTYLE_MAX         3
+#endif
+
+#define COMP_ELEM_TYPE          0x00000001
+#define COMP_ELEM_CHECKED       0x00000002
+#define COMP_ELEM_DIRTY         0x00000004
+#define COMP_ELEM_NOSCROLL      0x00000008
+#define COMP_ELEM_POS_LEFT      0x00000010
+#define COMP_ELEM_POS_TOP       0x00000020
+#define COMP_ELEM_SIZE_WIDTH    0x00000040
+#define COMP_ELEM_SIZE_HEIGHT   0x00000080
+#define COMP_ELEM_POS_ZINDEX    0x00000100
+#define COMP_ELEM_SOURCE        0x00000200
+#define COMP_ELEM_FRIENDLYNAME  0x00000400
+#define COMP_ELEM_SUBSCRIBEDURL 0x00000800
+#define COMP_ELEM_ORIGINAL_CSI  0x00001000
+#define COMP_ELEM_RESTORED_CSI  0x00002000
+#define COMP_ELEM_CURITEMSTATE  0x00004000
+
+#define COMP_ELEM_ALL   (COMP_ELEM_TYPE | COMP_ELEM_CHECKED | COMP_ELEM_DIRTY | \
+                         COMP_ELEM_NOSCROLL | COMP_ELEM_POS_LEFT | COMP_ELEM_SIZE_WIDTH | \
+                         COMP_ELEM_SIZE_HEIGHT | COMP_ELEM_POS_ZINDEX | COMP_ELEM_SOURCE | \
+                         COMP_ELEM_FRIENDLYNAME | COMP_ELEM_POS_TOP | COMP_ELEM_SUBSCRIBEDURL | \
+                         COMP_ELEM_ORIGINAL_CSI | COMP_ELEM_RESTORED_CSI | COMP_ELEM_CURITEMSTATE)
+
+typedef enum tagDTI_ADTIWUI
+{
+    DTI_ADDUI_DEFAULT       = 0x00000000,
+    DTI_ADDUI_DISPSUBWIZARD = 0x00000001,
+    DTI_ADDUI_POSITIONITEM  = 0x00000002,
+} DTI_ADTIWUI;
+
+#define ADDURL_SILENT           0x0001
+
+#define COMPONENT_DEFAULT_LEFT  (0xFFFF)
+#define COMPONENT_DEFAULT_TOP   (0xFFFF)
 
 #pragma push_macro("AddDesktopItem")
 #undef AddDesktopItem

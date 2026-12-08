@@ -37,6 +37,9 @@ TODO:
 
 #include <atlwin.h>
 #include <ui/rosctrls.h>
+#include <exdisp.h>
+#include <mshtmhst.h>
+#include "CDesktopHtmlHost.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(shell);
 
@@ -282,6 +285,7 @@ private:
 
     CLSID m_Category;
     BOOL  m_Destroyed;
+    CComObject<CDesktopHtmlHost> *m_pDesktopHtml; // Active Desktop page behind the desktop icons
     SFVM_CUSTOMVIEWINFO_DATA  m_viewinfo_data;
 
     HICON                     m_hMyComputerIcon;
@@ -296,6 +300,9 @@ private:
     void _ForceStatusBarResize();
     void _DoCopyToMoveToFolder(BOOL bCopy);
     BOOL IsDesktop() const { return m_FolderSettings.fFlags & FWF_DESKTOP; }
+    BOOL IsDesktopHtmlShown() const { return m_pDesktopHtml && m_pDesktopHtml->IsShown(); }
+    void UpdateActiveDesktop();
+    void DestroyActiveDesktop();
 
     inline BOOL IsSpecialFolder(int &csidl) const
     {
@@ -506,6 +513,7 @@ public:
     LRESULT OnNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnChangeNotify(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnUpdateStatusbar(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnUpdateActiveDesktop(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnMenuMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnInitMenuPopup(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
@@ -556,6 +564,7 @@ public:
     MESSAGE_HANDLER(WM_COMMAND, OnCommand)
     MESSAGE_HANDLER(SHV_CHANGE_NOTIFY, OnChangeNotify)
     MESSAGE_HANDLER(SHV_UPDATESTATUSBAR, OnUpdateStatusbar)
+    MESSAGE_HANDLER(SHV_UPDATEACTIVEDESKTOP, OnUpdateActiveDesktop)
     MESSAGE_HANDLER(WM_CONTEXTMENU, OnContextMenu)
     MESSAGE_HANDLER(WM_DRAWITEM, OnMenuMessage)
     MESSAGE_HANDLER(WM_MEASUREITEM, OnMenuMessage)
@@ -622,7 +631,8 @@ CDefView::CDefView() :
     m_isFullStatusBar(true),
     m_ScheduledStatusbarUpdate(false),
     m_HasCutItems(false),
-    m_Destroyed(FALSE)
+    m_Destroyed(FALSE),
+    m_pDesktopHtml(NULL)
 {
     ZeroMemory(&m_FolderSettings, sizeof(m_FolderSettings));
     ZeroMemory(&m_ptLastMousePos, sizeof(m_ptLastMousePos));
@@ -948,7 +958,15 @@ void CDefView::UpdateListColors()
 
         SHGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
                      L"ListviewShadow", NULL, &bDropShadow, &cbDropShadow);
-        if (bDropShadow)
+        if (IsDesktopHtmlShown())
+        {
+            /* The labels stay readable over the page with a transparent background */
+            m_ListView.SetTextBkColor(CLR_NONE);
+            m_ListView.SetTextColor(RGB(255, 255, 255));
+            m_ListView.SetExtendedListViewStyle(bDropShadow ? LVS_EX_TRANSPARENTSHADOWTEXT : 0,
+                                                LVS_EX_TRANSPARENTSHADOWTEXT);
+        }
+        else if (bDropShadow)
         {
             /* Set the icon background transparent */
             m_ListView.SetTextBkColor(CLR_NONE);
@@ -1656,6 +1674,7 @@ LRESULT CDefView::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
     if (!m_Destroyed)
     {
         m_Destroyed = TRUE;
+        DestroyActiveDesktop();
         RevokeDragDrop(m_hWnd);
         SHChangeNotifyDeregister(m_hNotify);
         m_hNotify = NULL;
@@ -1677,8 +1696,76 @@ LRESULT CDefView::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHand
     return 0;
 }
 
+void CDefView::DestroyActiveDesktop()
+{
+    if (!m_pDesktopHtml)
+        return;
+
+    CComObject<CDesktopHtmlHost> *pHost = m_pDesktopHtml;
+    m_pDesktopHtml = NULL;
+    pHost->Destroy();
+    pHost->Release();
+
+    if (m_ListView)
+    {
+        UpdateListColors();
+        m_ListView.InvalidateRect(NULL, TRUE);
+    }
+}
+
+/* Show the Active Desktop page behind the icons when it is enabled and there
+ * is web content (a web page wallpaper or desktop items); otherwise the
+ * desktop is the classic one, painted by PaintDesktop, and no HTML engine
+ * gets loaded. */
+void CDefView::UpdateActiveDesktop()
+{
+    if (!IsDesktop() || !m_ListView || m_Destroyed)
+        return;
+
+    CStringW Url, Content;
+    if (!SHELL32_GetActiveDesktopHtml(Url, Content))
+    {
+        DestroyActiveDesktop();
+        return;
+    }
+
+    if (m_pDesktopHtml)
+    {
+        m_pDesktopHtml->Update(Url, Content);
+        return;
+    }
+
+    if (!CDesktopHtmlHost::IsHtmlEngineAvailable())
+        return;
+
+    CComObject<CDesktopHtmlHost> *pHost;
+    if (FAILED(CComObject<CDesktopHtmlHost>::CreateInstance(&pHost)))
+        return;
+    pHost->AddRef();
+    if (FAILED(pHost->Initialize(m_hWnd, m_ListView, Url, Content)))
+    {
+        pHost->Release();
+        return;
+    }
+    m_pDesktopHtml = pHost;
+}
+
+LRESULT CDefView::OnUpdateActiveDesktop(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    UpdateActiveDesktop();
+    return 0;
+}
+
 LRESULT CDefView::OnEraseBackground(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    /* With Active Desktop the page is the background of the icons */
+    if (IsDesktopHtmlShown())
+    {
+        if (WindowFromDC((HDC)wParam) == m_ListView)
+            m_pDesktopHtml->PaintBelow((HDC)wParam);
+        return TRUE;
+    }
+
     /* redirect to parent */
     if (m_FolderSettings.fFlags & (FWF_DESKTOP | FWF_TRANSPARENT))
         return SendMessageW(GetParent(), WM_ERASEBKGND, wParam, lParam);
@@ -1795,6 +1882,9 @@ LRESULT CDefView::OnCreate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandl
         HWND hwndSB;
         m_pShellBrowser->GetWindow(&hwndSB);
         SetShellWindowEx(hwndSB, m_ListView);
+
+        /* Bring up the Active Desktop page once the desktop is running */
+        PostMessage(SHV_UPDATEACTIVEDESKTOP, 0, 0);
     }
 
     // Set up change notification
@@ -2431,6 +2521,9 @@ LRESULT CDefView::OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled
     /* Resize the ListView to fit our window */
     ::MoveWindow(m_ListView, 0, 0, wWidth, wHeight, TRUE);
 
+    if (m_pDesktopHtml)
+        m_pDesktopHtml->Resize();
+
     _DoFolderViewCB(SFVM_SIZE, 0, 0);
 
     _ForceStatusBarResize();
@@ -3022,6 +3115,15 @@ LRESULT CDefView::OnMenuMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &b
 
 LRESULT CDefView::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
 {
+    /* The Active Desktop state is applied together with the wallpaper */
+    if (IsDesktop() && (wParam == SPI_SETDESKWALLPAPER ||
+                        (lParam && !lstrcmpiW((PWSTR)lParam, L"ShellState"))))
+    {
+        /* Not while the sender of the notification waits: loading the page
+         * runs the HTML engine, which must run from our own message loop */
+        PostMessage(SHV_UPDATEACTIVEDESKTOP, 0, 0);
+    }
+
     /* Wallpaper setting affects drop shadows effect */
     if (wParam == SPI_SETDESKWALLPAPER || wParam == 0)
         UpdateListColors();

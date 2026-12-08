@@ -1075,5 +1075,7 @@ BEGIN
     IDS_LOG_OFF_DESC "プログラムを終了し、ReactOS セッションを終了します。"
     IDS_SWITCH_USER_DESC "プログラムとファイルを開いたまま、別のユーザーがログオンできるようにします。\r\n\r\n(Win+L を押して、ユーザーを切り替えることもできます)"
     IDS_LOG_OFF_TITLE "ログオフ"
+    IDS_ACTIVEDESKTOP_ADDTITLE "Active Desktop"
+    IDS_ACTIVEDESKTOP_ADDPROMPT "Do you want to add ""%s"" to your Active Desktop?"
     IDS_SWITCH_USER_TITLE "ユーザー切り替え"
 END
