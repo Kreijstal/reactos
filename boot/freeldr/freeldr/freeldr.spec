@@ -107,6 +107,7 @@
 @ cdecl MachGetExtendedBIOSData()
 @ cdecl MachVideoGetFontsFromFirmware()
 @ cdecl PxeCallApi()
+@ cdecl RamDiskGetSourceSize()
 @ cdecl RamDiskInitialize()
 @ cdecl Reboot()
 @ cdecl Relocator16Boot()

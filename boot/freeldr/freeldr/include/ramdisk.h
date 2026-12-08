@@ -44,6 +44,9 @@ ULONG
 RamDiskGetImageOffset(VOID);
 
 ULONGLONG
+RamDiskGetSourceSize(VOID);
+
+ULONGLONG
 RamDiskGetVolumeOffset(VOID);
 
 BOOLEAN
