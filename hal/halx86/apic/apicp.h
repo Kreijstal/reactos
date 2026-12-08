@@ -353,10 +353,6 @@ ApicWrite(APIC_REGISTER Register, ULONG Value)
 
 VOID
 NTAPI
-ApicInitializeTimer(ULONG Cpu);
-
-VOID
-NTAPI
 HalInitializeProfiling(VOID);
 
 VOID
