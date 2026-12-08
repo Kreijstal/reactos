@@ -47,6 +47,7 @@ FsRtlNotifyCleanupAll(
 #define TAG_ATT_CTXT 'aftN'
 #define TAG_FILE_REC 'rftN'
 #define TAG_IO_RUNS 'RftN'
+#define TAG_VPB 'VftN'
 
 #define ROUND_UP(N, S) ((((N) + (S) - 1) / (S)) * (S))
 #define ROUND_DOWN(N, S) ((N) - ((N) % (S)))
@@ -183,6 +184,7 @@ typedef struct
     LIST_ENTRY NotifyList;
 
     PVPB Vpb;
+    PVPB SpareVpb;      /* given to the device at dismount, so the next mount gets a fresh VPB */
     PDEVICE_OBJECT StorageDevice;
     PFILE_OBJECT StreamFileObject;
 
