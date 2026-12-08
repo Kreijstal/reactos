@@ -102,7 +102,7 @@ Test_LabelSecurityInformation(void)
 
     ok(pConvertSd(L"D:(A;;GA;;;WD)S:(ML;;NW;;;LW)", 1, &Sa.lpSecurityDescriptor, NULL),
        "Cannot convert the descriptor: %lu\n", GetLastError());
-    /* Only a named object gets the security descriptor it is created with */
+    /* A named object gets the descriptor it is created with on every version */
     StringCchPrintfW(Name, ARRAYSIZE(Name), L"ObjectLabelTest%lu", GetCurrentProcessId());
     Mutex = CreateMutexW(&Sa, FALSE, Name);
     LocalFree(Sa.lpSecurityDescriptor);
@@ -143,6 +143,72 @@ Test_LabelSecurityInformation(void)
     ok_long(Rid, SECURITY_MANDATORY_MEDIUM_RID);
 
     CloseHandle(Mutex);
+}
+
+/* Windows 8 and later give an unnamed object the descriptor it is created
+ * with. Before, an unnamed object of a type that doesn't require security
+ * had none: setting its security failed. */
+static void
+Test_UnnamedDescriptor(void)
+{
+    HMODULE Ntdll = GetModuleHandleW(L"ntdll.dll");
+    FN_NtQuerySecurityObject pQuery = (FN_NtQuerySecurityObject)GetProcAddress(Ntdll, "NtQuerySecurityObject");
+    FN_NtSetSecurityObject pSet = (FN_NtSetSecurityObject)GetProcAddress(Ntdll, "NtSetSecurityObject");
+    SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, FALSE };
+    UCHAR Buffer[512];
+    PSECURITY_DESCRIPTOR Sd = (PSECURITY_DESCRIPTOR)Buffer;
+    SECURITY_DESCRIPTOR_CONTROL Control;
+    BOOLEAN Present, Defaulted;
+    ULONG Length, Revision, Rid, Policy, AceCount;
+    NTSTATUS Status;
+    HANDLE Event;
+    PACL Dacl;
+
+    if (!pConvertSd(L"D:P(A;;GA;;;WD)(A;;GA;;;BA)S:(ML;;NW;;;LW)", 1, &Sa.lpSecurityDescriptor, NULL))
+    {
+        skip("Cannot convert the descriptor: %lu\n", GetLastError());
+        return;
+    }
+    Event = CreateEventW(&Sa, TRUE, FALSE, NULL);
+    ok(Event != NULL, "CreateEventW failed with %lu\n", GetLastError());
+    if (!Event)
+    {
+        LocalFree(Sa.lpSecurityDescriptor);
+        return;
+    }
+
+    if (GetNTVersion() >= _WIN32_WINNT_WIN8)
+    {
+        /* The DACL and the label are the ones it was created with */
+        Status = pQuery(Event, DACL_SECURITY_INFORMATION, Sd, sizeof(Buffer), &Length);
+        ok_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            ok(NT_SUCCESS(RtlGetControlSecurityDescriptor(Sd, &Control, &Revision)), "No control\n");
+            ok(Control & SE_DACL_PROTECTED, "Control %#x\n", Control);
+            ok(NT_SUCCESS(RtlGetDaclSecurityDescriptor(Sd, &Present, &Dacl, &Defaulted)), "No DACL\n");
+            ok(Present && Dacl != NULL, "DACL present %u, %p\n", Present, Dacl);
+            if (Present && Dacl)
+                ok_long(Dacl->AceCount, 2);
+        }
+        Status = QueryLabel(pQuery, Event, &Rid, &Policy, &AceCount);
+        ok_hex(Status, STATUS_SUCCESS);
+        ok_long(AceCount, 1);
+        ok_long(Rid, SECURITY_MANDATORY_LOW_RID);
+        ok_long(Policy, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP);
+
+        /* And it can be changed */
+        Status = pSet(Event, DACL_SECURITY_INFORMATION, Sa.lpSecurityDescriptor);
+        ok_hex(Status, STATUS_SUCCESS);
+    }
+    else
+    {
+        Status = pSet(Event, DACL_SECURITY_INFORMATION, Sa.lpSecurityDescriptor);
+        ok_hex(Status, STATUS_NO_SECURITY_ON_OBJECT);
+    }
+
+    CloseHandle(Event);
+    LocalFree(Sa.lpSecurityDescriptor);
 }
 
 START_TEST(ObjectLabel)
@@ -198,4 +264,5 @@ START_TEST(ObjectLabel)
     ok(Error == ERROR_PRIVILEGE_NOT_HELD, "Labelled and audited mutex: error %lu\n", Error);
 
     Test_LabelSecurityInformation();
+    Test_UnnamedDescriptor();
 }
