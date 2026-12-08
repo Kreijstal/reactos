@@ -3,6 +3,7 @@ list(APPEND SOURCE
     CertChainSsl.c
     CertEnumSystemStoreLocation.c
     CertPss.c
+    ProtectData.c
     testlist.c)
 
 add_executable(crypt32_apitest ${SOURCE})
