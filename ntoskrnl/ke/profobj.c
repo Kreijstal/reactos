@@ -18,10 +18,115 @@ KIRQL KiProfileIrql = PROFILE_LEVEL;
 LIST_ENTRY KiProfileListHead;
 LIST_ENTRY KiProfileSourceListHead;
 KSPIN_LOCK KiProfileLock;
-ULONG KiProfileTimeInterval = 78125; /* Default resolution 7.8ms (sysinternals) */
+ULONG KiProfileTimeInterval = 39063; /* 3.9 ms, as on Windows */
 ULONG KiProfileAlignmentFixupInterval;
 
+/*
+ * Profile interrupts walk the profile lists on every processor without a
+ * lock. KiProfileLock (held at profile IRQL) serializes the writers, which
+ * only publish a profile object once it is complete. A stopped one may still
+ * be walked by an interrupt in progress on another processor, until the IPI
+ * KeStopProfile sends: no processor takes it while in a profile interrupt.
+ */
+
 /* FUNCTIONS *****************************************************************/
+
+static
+VOID
+KiInsertProfileList(
+    _In_ PLIST_ENTRY ListHead,
+    _In_ PLIST_ENTRY Entry)
+{
+    PLIST_ENTRY Last = ListHead->Blink;
+
+    /* Link the entry first, so that a reader following Flink finds a whole one */
+    Entry->Flink = ListHead;
+    Entry->Blink = Last;
+    KeMemoryBarrier();
+    *(volatile PLIST_ENTRY *)&Last->Flink = Entry;
+    ListHead->Blink = Entry;
+}
+
+static
+PKPROFILE_SOURCE_OBJECT
+KiFindProfileSource(
+    _In_ KPROFILE_SOURCE Source)
+{
+    PLIST_ENTRY NextEntry;
+    PKPROFILE_SOURCE_OBJECT SourceObject;
+
+    for (NextEntry = KiProfileSourceListHead.Flink;
+         NextEntry != &KiProfileSourceListHead;
+         NextEntry = NextEntry->Flink)
+    {
+        SourceObject = CONTAINING_RECORD(NextEntry, KPROFILE_SOURCE_OBJECT, ListEntry);
+        if (SourceObject->Source == Source)
+            return SourceObject;
+    }
+
+    return NULL;
+}
+
+/*
+ * Runs on every processor at IPI level: start the HAL interrupt of each
+ * source that has started profile objects for this processor, and stop the
+ * ones that have none left. Each processor works out its own state under the
+ * lock, so start and stop requests may reach it in any order.
+ */
+static
+ULONG_PTR
+NTAPI
+KiUpdateProfileInterrupts(
+    _In_ ULONG_PTR Context)
+{
+    PKPRCB Prcb = KeGetCurrentPrcb();
+    PLIST_ENTRY NextEntry;
+    PKPROFILE_SOURCE_OBJECT SourceObject;
+    BOOLEAN Wanted, Active;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    KeAcquireSpinLockAtDpcLevel(&KiProfileLock);
+
+    for (NextEntry = KiProfileSourceListHead.Flink;
+         NextEntry != &KiProfileSourceListHead;
+         NextEntry = NextEntry->Flink)
+    {
+        SourceObject = CONTAINING_RECORD(NextEntry, KPROFILE_SOURCE_OBJECT, ListEntry);
+        Wanted = (SourceObject->ProcessorCount[Prcb->Number] != 0);
+        Active = ((SourceObject->ActiveSet & Prcb->SetMember) != 0);
+
+        if (Wanted && !Active)
+        {
+            HalStartProfileInterrupt(SourceObject->Source);
+            SourceObject->ActiveSet |= Prcb->SetMember;
+        }
+        else if (!Wanted && Active)
+        {
+            HalStopProfileInterrupt(SourceObject->Source);
+            SourceObject->ActiveSet &= ~Prcb->SetMember;
+        }
+    }
+
+    KeReleaseSpinLockFromDpcLevel(&KiProfileLock);
+    return 0;
+}
+
+static
+VOID
+KiUpdateProfileCounts(
+    _In_ PKPROFILE_SOURCE_OBJECT SourceObject,
+    _In_ KAFFINITY Affinity,
+    _In_ LONG Delta)
+{
+    ULONG i;
+
+    for (i = 0; i < (ULONG)KeNumberProcessors; i++)
+    {
+        if (Affinity & AFFINITY_MASK(i))
+            SourceObject->ProcessorCount[i] += Delta;
+    }
+}
 
 VOID
 NTAPI
@@ -42,9 +147,10 @@ KeInitializeProfile(PKPROFILE Profile,
     Profile->RangeBase = ImageBase;
     Profile->BucketShift = BucketSize - 2; /* See ntinternals.net -- Alex */
     Profile->RangeLimit = (PVOID)((ULONG_PTR)ImageBase + ImageSize);
+    Profile->Segment = 0;
     Profile->Started = FALSE;
     Profile->Source = ProfileSource;
-    Profile->Affinity = Affinity;
+    Profile->Affinity = Affinity ? Affinity : KeActiveProcessors;
 }
 
 BOOLEAN
@@ -55,16 +161,13 @@ KeStartProfile(IN PKPROFILE Profile,
     KIRQL OldIrql;
     PKPROFILE_SOURCE_OBJECT SourceBuffer;
     PKPROFILE_SOURCE_OBJECT CurrentSource;
-    BOOLEAN FreeBuffer = TRUE, SourceFound = FALSE, StartedProfile;
-    PKPROCESS ProfileProcess;
-    PLIST_ENTRY NextEntry;
+    BOOLEAN StartedProfile = FALSE;
 
     /* Allocate a buffer first, before we raise IRQL */
-    SourceBuffer = ExAllocatePoolWithTag(NonPagedPool,
-                                         sizeof(KPROFILE_SOURCE_OBJECT),
-                                         'forP');
+    SourceBuffer = ExAllocatePoolZero(NonPagedPool,
+                                      sizeof(KPROFILE_SOURCE_OBJECT),
+                                      'forP');
     if (!SourceBuffer) return FALSE;
-    RtlZeroMemory(SourceBuffer, sizeof(KPROFILE_SOURCE_OBJECT));
 
     /* Raise to profile IRQL and acquire the profile lock */
     KeRaiseIrql(KiProfileIrql, &OldIrql);
@@ -78,71 +181,35 @@ KeStartProfile(IN PKPROFILE Profile,
         Profile->Started = TRUE;
         StartedProfile = TRUE;
 
-        /* Get the process, if any */
-        ProfileProcess = Profile->Process;
-
-        /* Check where we should insert it */
-        if (ProfileProcess)
+        /* Find the source object, or use our allocated buffer for it */
+        CurrentSource = KiFindProfileSource(Profile->Source);
+        if (!CurrentSource)
         {
-            /* Insert it into the Process List */
-            InsertTailList(&ProfileProcess->ProfileListHead, &Profile->ProfileListEntry);
-        }
-        else
-        {
-            /* Insert it into the Global List */
-            InsertTailList(&KiProfileListHead, &Profile->ProfileListEntry);
-        }
-
-        /* Start looping */
-        for (NextEntry = KiProfileSourceListHead.Flink;
-             NextEntry != &KiProfileSourceListHead;
-             NextEntry = NextEntry->Flink)
-        {
-            /* Get the entry */
-            CurrentSource = CONTAINING_RECORD(NextEntry,
-                                              KPROFILE_SOURCE_OBJECT,
-                                              ListEntry);
-
-            /* Check if it's the same as the one being requested now */
-            if (CurrentSource->Source == Profile->Source)
-            {
-                /* It is, break out */
-                SourceFound = TRUE;
-                break;
-            }
-        }
-
-        /* See if the loop found something */
-        if (!SourceFound)
-        {
-            /* Nothing found, use our allocated buffer */
             CurrentSource = SourceBuffer;
-
-            /* Set up the Source Object */
+            SourceBuffer = NULL;
             CurrentSource->Source = Profile->Source;
             InsertHeadList(&KiProfileSourceListHead, &CurrentSource->ListEntry);
-
-            /* Don't free the pool later on */
-            FreeBuffer = FALSE;
         }
-    }
-    else
-    {
-        /* Already running so nothing to start */
-        StartedProfile = FALSE;
+
+        /* Count it on the processors it profiles */
+        KiUpdateProfileCounts(CurrentSource, Profile->Affinity, 1);
+
+        /* Insert it into the list of its process, or the system-wide one */
+        KiInsertProfileList(Profile->Process ? &Profile->Process->ProfileListHead :
+                                               &KiProfileListHead,
+                            &Profile->ProfileListEntry);
     }
 
     /* Release the profile lock */
     KeReleaseSpinLockFromDpcLevel(&KiProfileLock);
-
-    /* Tell HAL to start the profile interrupt */
-    HalStartProfileInterrupt(Profile->Source);
-
-    /* Lower back to original IRQL */
     KeLowerIrql(OldIrql);
 
     /* Free the pool */
-    if (FreeBuffer) ExFreePoolWithTag(SourceBuffer, 'forP');
+    if (SourceBuffer) ExFreePoolWithTag(SourceBuffer, 'forP');
+
+    /* Start the profile interrupt where it does not run yet */
+    if (StartedProfile)
+        KeIpiGenericCall(KiUpdateProfileInterrupts, 0);
 
     /* Return whether we could start the profile */
     return StartedProfile;
@@ -153,9 +220,9 @@ NTAPI
 KeStopProfile(IN PKPROFILE Profile)
 {
     KIRQL OldIrql;
-    PKPROFILE_SOURCE_OBJECT CurrentSource = NULL;
-    PLIST_ENTRY NextEntry;
-    BOOLEAN SourceFound = FALSE, StoppedProfile;
+    PKPROFILE_SOURCE_OBJECT CurrentSource;
+    BOOLEAN StoppedProfile = FALSE;
+    ULONG i;
 
     /* Raise to profile IRQL and acquire the profile lock */
     KeRaiseIrql(KiProfileIrql, &OldIrql);
@@ -164,54 +231,57 @@ KeStopProfile(IN PKPROFILE Profile)
     /* Make sure it's running */
     if (Profile->Started)
     {
-        /* Remove it from the list and disable */
+        /* Unlink it. An interrupt walking the list now still finds the rest */
         RemoveEntryList(&Profile->ProfileListEntry);
         Profile->Started = FALSE;
         StoppedProfile = TRUE;
 
-        /* Start looping */
-        for (NextEntry = KiProfileSourceListHead.Flink;
-             NextEntry != &KiProfileSourceListHead;
-             NextEntry = NextEntry->Flink)
-        {
-            /* Get the entry */
-            CurrentSource = CONTAINING_RECORD(NextEntry,
-                                              KPROFILE_SOURCE_OBJECT,
-                                              ListEntry);
-
-            /* Check if this is the Source Object */
-            if (CurrentSource->Source == Profile->Source)
-            {
-                /* Remember we found one */
-                SourceFound = TRUE;
-
-                /* Remove it and break out */
-                RemoveEntryList(&CurrentSource->ListEntry);
-                break;
-            }
-        }
-
-    }
-    else
-    {
-        /* It wasn't! */
-        StoppedProfile = FALSE;
+        CurrentSource = KiFindProfileSource(Profile->Source);
+        ASSERT(CurrentSource != NULL);
+        KiUpdateProfileCounts(CurrentSource, Profile->Affinity, -1);
     }
 
     /* Release the profile lock */
     KeReleaseSpinLockFromDpcLevel(&KiProfileLock);
-
-    /* Stop the profile interrupt */
-    HalStopProfileInterrupt(Profile->Source);
-
-    /* Lower back to original IRQL */
     KeLowerIrql(OldIrql);
 
-    /* Free the Source Object */
-    if (SourceFound) ExFreePool(CurrentSource);
+    if (!StoppedProfile)
+        return FALSE;
+
+    /*
+     * Stop the profile interrupt where nothing uses it anymore. Once every
+     * processor has taken this IPI, none of them still counts into this
+     * profile object, and the caller may free its buffer.
+     */
+    KeIpiGenericCall(KiUpdateProfileInterrupts, 0);
+
+    /* Free the source object once it is unused everywhere */
+    KeRaiseIrql(KiProfileIrql, &OldIrql);
+    KeAcquireSpinLockAtDpcLevel(&KiProfileLock);
+    CurrentSource = KiFindProfileSource(Profile->Source);
+    if (CurrentSource && !CurrentSource->ActiveSet)
+    {
+        for (i = 0; i < (ULONG)KeNumberProcessors; i++)
+        {
+            if (CurrentSource->ProcessorCount[i]) break;
+        }
+
+        if (i == (ULONG)KeNumberProcessors)
+            RemoveEntryList(&CurrentSource->ListEntry);
+        else
+            CurrentSource = NULL;
+    }
+    else
+    {
+        CurrentSource = NULL;
+    }
+    KeReleaseSpinLockFromDpcLevel(&KiProfileLock);
+    KeLowerIrql(OldIrql);
+
+    if (CurrentSource) ExFreePoolWithTag(CurrentSource, 'forP');
 
     /* Return whether we could stop the profile */
-    return StoppedProfile;
+    return TRUE;
 }
 
 ULONG
@@ -219,44 +289,34 @@ NTAPI
 KeQueryIntervalProfile(IN KPROFILE_SOURCE ProfileSource)
 {
     HAL_PROFILE_SOURCE_INFORMATION ProfileSourceInformation;
-    ULONG ReturnLength, Interval;
+    ULONG ReturnLength;
     NTSTATUS Status;
 
-    /* Check what profile this is */
-    if (ProfileSource == ProfileTime)
-    {
-        /* Return the time interval */
-        Interval = KiProfileTimeInterval;
-    }
-    else if (ProfileSource == ProfileAlignmentFixup)
-    {
-        /* Return the alignment interval */
-        Interval = KiProfileAlignmentFixupInterval;
-    }
-    else
-    {
-        /* Request it from HAL */
-        ProfileSourceInformation.Source = ProfileSource;
-        Status = HalQuerySystemInformation(HalProfileSourceInformation,
-                                           sizeof(HAL_PROFILE_SOURCE_INFORMATION),
-                                           &ProfileSourceInformation,
-                                           &ReturnLength);
+    /* The kernel keeps the alignment fixup interval */
+    if (ProfileSource == ProfileAlignmentFixup)
+        return KiProfileAlignmentFixupInterval;
 
-        /* Check if HAL handled it and supports this profile */
-        if (NT_SUCCESS(Status) && (ProfileSourceInformation.Supported))
-        {
-            /* Get the interval */
-            Interval = ProfileSourceInformation.Interval;
-        }
-        else
-        {
-            /* Unsupported or invalid source, fail */
-            Interval = 0;
-        }
-    }
+    /* Ask the HAL for any other source, the timer included: it knows the
+     * interval it really uses, and whether the source exists at all */
+    ProfileSourceInformation.Source = ProfileSource;
+    Status = HalQuerySystemInformation(HalProfileSourceInformation,
+                                       sizeof(HAL_PROFILE_SOURCE_INFORMATION),
+                                       &ProfileSourceInformation,
+                                       &ReturnLength);
+    if (NT_SUCCESS(Status) && ProfileSourceInformation.Supported)
+        return ProfileSourceInformation.Interval;
 
-    /* Return the interval we got */
-    return Interval;
+    /* Unsupported source */
+    return 0;
+}
+
+static
+ULONG_PTR
+NTAPI
+KiSetProfileIntervalTarget(
+    _In_ ULONG_PTR Interval)
+{
+    return HalSetProfileInterval(Interval);
 }
 
 VOID
@@ -269,8 +329,8 @@ KeSetIntervalProfile(IN ULONG Interval,
     /* Check what profile this is */
     if (ProfileSource == ProfileTime)
     {
-        /* Set the interval through HAL */
-        KiProfileTimeInterval = (ULONG)HalSetProfileInterval(Interval);
+        /* Each processor programs its own profile timer */
+        KiProfileTimeInterval = (ULONG)KeIpiGenericCall(KiSetProfileIntervalTarget, Interval);
     }
     else if (ProfileSource == ProfileAlignmentFixup)
     {
@@ -309,22 +369,24 @@ KiParseProfileList(IN PKTRAP_FRAME TrapFrame,
     PKPROFILE Profile;
     PLIST_ENTRY NextEntry;
     ULONG_PTR ProgramCounter;
+    KAFFINITY SetMember = KeGetCurrentPrcb()->SetMember;
 
     /* Get the Program Counter */
     ProgramCounter = KeGetTrapFramePc(TrapFrame);
 
     /* Loop the List */
-    for (NextEntry = ListHead->Flink;
+    for (NextEntry = *(volatile PLIST_ENTRY *)&ListHead->Flink;
          NextEntry != ListHead;
-         NextEntry = NextEntry->Flink)
+         NextEntry = *(volatile PLIST_ENTRY *)&NextEntry->Flink)
     {
         /* Get the entry */
         Profile = CONTAINING_RECORD(NextEntry, KPROFILE, ProfileListEntry);
 
-        /* Check if the source is good, and if it's within the range */
+        /* Check the source, the processor, and that the PC is in the range */
         if ((Profile->Source != Source) ||
+            !(Profile->Affinity & SetMember) ||
             (ProgramCounter < (ULONG_PTR)Profile->RangeBase) ||
-            (ProgramCounter > (ULONG_PTR)Profile->RangeLimit))
+            (ProgramCounter >= (ULONG_PTR)Profile->RangeLimit))
         {
             continue;
         }
