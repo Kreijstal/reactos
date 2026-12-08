@@ -77,6 +77,12 @@ FatReconcileMirrorFatBitmap(
     );
 
 VOID
+FatReserveMirrorOnlyClusters(
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
 FatReconcileDirentBitmap(
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
@@ -531,6 +537,14 @@ Arguments:
                                   NULL,
                                   TRUE);
 
+#ifdef __REACTOS__
+            //
+            //  Reserve what FAT1 alone allocates in every window, before
+            //  choosing one by its free count.
+            //
+
+            FatReserveMirrorOnlyClusters( IrpContext, Vcb );
+#endif
 
             //
             //  Pick a window to begin allocating from
@@ -5311,7 +5325,9 @@ Return Value:
 #ifdef __REACTOS__
         //
         //  Reconcile the just-built FAT0 bitmap against FAT1 only when the
-        //  volume is already known dirty at mount.  If a prior crash left
+        //  volume is already known dirty at mount.  A multi-window volume
+        //  had every window reconciled before one was chosen
+        //  (FatReserveMirrorOnlyClusters); this is the single-window case.  If a prior crash left
         //  FAT0 marking a cluster free while FAT1 still chains it, the
         //  conservative union prevents the allocator from handing that
         //  cluster to a new file and aliasing it onto an existing chain.
@@ -5327,6 +5343,7 @@ Return Value:
             BitMap != NULL &&
             BitMapBuffer == NULL &&
             MountTime &&
+            CurrentWindow->MirrorReservedClusters == NULL &&
             FlagOn( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY ) &&
             !FlagOn( Vcb->VcbState,
                      VCB_STATE_FLAG_REMOVABLE_MEDIA |
@@ -5438,6 +5455,99 @@ Return Value:
     } _SEH2_END;
 }
 
+
+#ifdef __REACTOS__
+VOID
+FatReserveMirrorOnlyClusters(
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    On a volume that was dirty at mount, reserve in every FAT32 bitmap window
+    the clusters that FAT1 chains while FAT0 marks them free, as
+    FatExamineFatEntries does for the window it switches to at mount. Each
+    window keeps its reservations in MirrorReservedClusters, so that every
+    later load of the window applies them, and its free count and the
+    volume's free count leave them out.
+
+Arguments:
+
+    Vcb - the volume, whose windows have just been set up from FAT0.
+
+--*/
+
+{
+    ULONG Window;
+    PFAT_WINDOW FatWindow;
+    ULONG Clusters;
+    PULONG Buffer = NULL;
+    RTL_BITMAP BitMap;
+
+    PAGED_CODE();
+
+    if (Vcb->Bpb.Fats < 2 ||
+        !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY ) ||
+        FlagOn( Vcb->VcbState, VCB_STATE_FLAG_REMOVABLE_MEDIA |
+                               VCB_STATE_FLAG_HOTPLUGGABLE )) {
+
+        return;
+    }
+
+    _SEH2_TRY {
+
+        Buffer = FsRtlAllocatePoolWithTag( PagedPool,
+                                           (MAX_CLUSTER_BITMAP_SIZE + 31) / 32 * sizeof(ULONG),
+                                           TAG_FAT_BITMAP );
+
+        for (Window = 0; Window < Vcb->NumberOfWindows; Window++) {
+
+            FatWindow = &Vcb->Windows[Window];
+            NT_ASSERT( FatWindow->MirrorReservedClusters == NULL );
+            Clusters = FatWindow->LastCluster - FatWindow->FirstCluster + 1;
+
+            //
+            //  The window as FAT0 has it, a set bit for an allocated cluster
+            //
+
+            FatExamineFatEntries( IrpContext, Vcb,
+                                  FatWindow->FirstCluster,
+                                  FatWindow->LastCluster,
+                                  FALSE,
+                                  NULL,
+                                  Buffer,
+                                  FALSE );
+
+            RtlInitializeBitMap( &BitMap, Buffer, Clusters );
+
+            FatWindow->MirrorReservedClusters = FsRtlAllocatePoolWithTag(
+                PagedPool, (Clusters + 31) / 32 * sizeof(ULONG), TAG_FAT_BITMAP );
+            RtlZeroMemory( FatWindow->MirrorReservedClusters,
+                           (Clusters + 31) / 32 * sizeof(ULONG) );
+
+            FatReconcileMirrorFatBitmap( IrpContext,
+                                         Vcb,
+                                         FatWindow->FirstCluster,
+                                         FatWindow->LastCluster,
+                                         &BitMap,
+                                         FatWindow->FirstCluster,
+                                         &Vcb->AllocationSupport.NumberOfFreeClusters,
+                                         &FatWindow->ClustersFree,
+                                         FatWindow->MirrorReservedClusters );
+        }
+
+    } _SEH2_FINALLY {
+
+        if (Buffer != NULL) {
+
+            ExFreePool( Buffer );
+        }
+    } _SEH2_END;
+}
+#endif
 
 #ifdef __REACTOS__
 //
