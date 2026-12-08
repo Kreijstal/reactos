@@ -1088,5 +1088,7 @@ BEGIN
     IDS_LOG_OFF_DESC "關閉您的程式，並結束目前的工作階段。"
     IDS_SWITCH_USER_DESC "允許其他使用者登入到系統上，同時保持您的程式和檔案開啟。\r\n\r\n（您亦可使用 Windows 鍵 + L 來切換使用者。）"
     IDS_LOG_OFF_TITLE "登出"
+    IDS_ACTIVEDESKTOP_ADDTITLE "Active Desktop"
+    IDS_ACTIVEDESKTOP_ADDPROMPT "Do you want to add ""%s"" to your Active Desktop?"
     IDS_SWITCH_USER_TITLE "切換使用者"
 END

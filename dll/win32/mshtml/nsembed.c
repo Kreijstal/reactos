@@ -671,6 +671,14 @@ static void set_preferences(void)
     set_bool_pref(pref, "security.warn_entering_secure", FALSE);
     set_bool_pref(pref, "security.warn_submit_insecure", FALSE);
     set_int_pref(pref, "layout.spellcheckDefault", 0);
+#ifdef __REACTOS__
+    /* Native MSHTML paints its window synchronously, in WM_PAINT, and hosts
+     * rely on that: the desktop draws its icons over the Active Desktop page
+     * right after the page has painted below them. Gecko's off-main-thread
+     * compositor would instead paint the window later, from its compositor
+     * thread, over whatever the host has drawn meanwhile. */
+    set_bool_pref(pref, "layers.offmainthreadcomposition.enabled", FALSE);
+#endif
 
     nsIPrefBranch_Release(pref);
 }
