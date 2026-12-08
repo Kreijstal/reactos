@@ -263,6 +263,9 @@ KiIdleLoop(VOID)
 {
     PKPRCB Prcb = KeGetCurrentPrcb();
     PKTHREAD OldThread, NewThread;
+#ifdef CONFIG_SMP
+    BOOLEAN Search = TRUE;
+#endif
 
     /* Now loop forever */
     while (TRUE)
@@ -285,9 +288,20 @@ KiIdleLoop(VOID)
             KiRetireDpcList(Prcb);
         }
 
-        /* Check if a new thread is scheduled for execution, or one is ready */
-        if ((Prcb->NextThread) || (Prcb->ReadySummary))
+        /* Check if a new thread is scheduled for execution, or one is ready.
+         * A thread ready on a busy processor runs here too: look for one
+         * once each time the processor wakes up, not over and over while the
+         * only ones there may not run here. */
+        if ((Prcb->NextThread) || (Prcb->ReadySummary)
+#ifdef CONFIG_SMP
+            || (Search && KiIsThreadReadyElsewhere(Prcb))
+#endif
+           )
         {
+#ifdef CONFIG_SMP
+            Search = FALSE;
+#endif
+
             /* Enable interrupts */
             _enable();
 
@@ -313,6 +327,10 @@ KiIdleLoop(VOID)
             else
             {
                 KiReleasePrcbLock(Prcb);
+#ifdef CONFIG_SMP
+                /* A thread elsewhere is about to be switched out: look again */
+                Search = KiStealPending(Prcb);
+#endif
             }
 
 #ifdef CONFIG_SMP
@@ -324,6 +342,11 @@ KiIdleLoop(VOID)
         {
             /* Continue staying idle. Note the HAL returns with interrupts on */
             Prcb->PowerState.IdleFunction(&Prcb->PowerState);
+
+#ifdef CONFIG_SMP
+            /* Look at the other processors again */
+            Search = TRUE;
+#endif
         }
     }
 }
