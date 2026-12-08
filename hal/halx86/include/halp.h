@@ -53,6 +53,7 @@ VOID
 /* HAL profiling offsets in KeGetPcr()->HalReserved[] */
 #define HAL_PROFILING_INTERVAL      0
 #define HAL_PROFILING_MULTIPLIER    1
+#define HAL_PROFILING_ACTIVE        2
 
 /* Usage flags */
 #define IDT_REGISTERED          0x01
@@ -241,6 +242,12 @@ DECLSPEC_NORETURN VOID FASTCALL HalpDispatchInterrupt2ndEntry(IN PKTRAP_FRAME Tr
 
 /* profil.c */
 extern BOOLEAN HalpProfilingStopped;
+
+BOOLEAN
+NTAPI
+HalpQueryProfileInterval(
+    _In_ KPROFILE_SOURCE ProfileSource,
+    _Out_ PULONG Interval);
 
 /* timer.c */
 CODE_SEG("INIT") VOID NTAPI HalpInitializeClock(VOID);
