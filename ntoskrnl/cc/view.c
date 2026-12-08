@@ -541,6 +541,10 @@ CcRosFlushDirtyPages (
             if (--SharedCacheMap->OpenCount == 0)
                 CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, &OldIrql);
 
+            /* The master lock was dropped: the saved next entry may have left
+             * the dirty list meanwhile. Rescan; this VACB is stamped with the
+             * pass and is not taken again. */
+            current_entry = DirtyVacbListHead.Flink;
             continue;
         }
 

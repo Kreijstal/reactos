@@ -283,6 +283,7 @@ list(APPEND KMTEST_SOURCE
     ntos_cc/CcCopyRead_user.c
     ntos_cc/CcCopyWrite_user.c
     ntos_cc/CcLazyWriteRace_user.c
+    ntos_cc/CcLazyWriteRefuse_user.c
     ntos_cc/CcMapData_user.c
     ntos_cc/CcPinMappedData_user.c
     ntos_cc/CcPinnedDirty_user.c
@@ -352,7 +353,8 @@ add_dependencies(kmtest_drivers
     tcpip_drv
     cccopyread_drv
     ccmapdata_drv
-    ccpinneddirty_drv)
+    ccpinneddirty_drv
+    cclazywriterefuse_drv)
 
 add_custom_target(kmtest_all)
 add_dependencies(kmtest_all kmtest_drivers kmtest)
