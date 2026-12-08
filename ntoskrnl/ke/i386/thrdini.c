@@ -337,6 +337,7 @@ KiSwapContextExit(IN PKTHREAD OldThread,
     PKPROCESS OldProcess, NewProcess;
     PKTHREAD NewThread;
     ULONG64 CurrentCycleTime, ElapsedCycles, NewCycleTime;
+    BOOLEAN InterruptsEnabled;
 
     /* We are on the new thread stack now */
     NewThread = Pcr->PrcbData.CurrentThread;
@@ -370,13 +371,17 @@ KiSwapContextExit(IN PKTHREAD OldThread,
 #endif
     }
 
-    /* Update the old thread's cycle time */
+    /* Update the old thread's cycle time. A cycle time query of the process
+       interrupts this processor to read the running cycles: it must not see
+       them charged and still running. */
+    InterruptsEnabled = KeDisableInterrupts();
     CurrentCycleTime = __rdtsc();
     ElapsedCycles = CurrentCycleTime - Pcr->PrcbData.StartCycles;
     NewCycleTime = ((PETHREAD)OldThread)->CycleTime + ElapsedCycles;
     KiWriteThreadCycleTime(OldThread, NewCycleTime);
     InterlockedAdd64((PLONG64)&((PEPROCESS)OldProcess)->CycleTime, ElapsedCycles);
     Pcr->PrcbData.StartCycles = CurrentCycleTime;
+    KeRestoreInterrupts(InterruptsEnabled);
 
     /* Clear GS */
     Ke386SetGs(0);
