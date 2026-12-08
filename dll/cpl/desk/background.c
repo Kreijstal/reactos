@@ -172,6 +172,14 @@ GdipGetSupportedFileExtensions(VOID)
 }
 
 
+/* Web pages are set through the Active Desktop, as on Windows 98 to XP */
+static BOOL
+IsHtmlWallpaper(LPCTSTR pszFileName)
+{
+    LPCTSTR pszExt = PathFindExtension(pszFileName);
+    return !_tcsicmp(pszExt, TEXT(".htm")) || !_tcsicmp(pszExt, TEXT(".html"));
+}
+
 static UINT
 AddWallpapersFromDirectory(UINT uCounter, HWND hwndBackgroundList, BackgroundItem *backgroundItem, PBACKGROUND_DATA pData, LPCTSTR wallpaperFilename, LPCTSTR wallpaperDirectory)
 {
@@ -649,7 +657,7 @@ OnBrowseButton(HWND hwndDlg, PBACKGROUND_DATA pData)
         return;
     }
 
-    buffersize = (_tcslen(extensions) * 2 + 6) * sizeof(TCHAR) + sizeof(filterdesc);
+    buffersize = (_tcslen(extensions) * 2 + 6 + 2 * _countof(L";*.htm;*.html")) * sizeof(TCHAR) + sizeof(filterdesc);
 
     filter = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, buffersize);
     if (!filter)
@@ -661,7 +669,7 @@ OnBrowseButton(HWND hwndDlg, PBACKGROUND_DATA pData)
     sizeRemain = buffersize;
     c = filter;
 
-    if (FAILED(StringCbPrintfEx(c, sizeRemain, &c, &sizeRemain, 0, L"%ls (%ls)", filterdesc, extensions)))
+    if (FAILED(StringCbPrintfEx(c, sizeRemain, &c, &sizeRemain, 0, L"%ls (%ls;*.htm;*.html)", filterdesc, extensions)))
     {
         HeapFree(GetProcessHeap(), 0, extensions);
         HeapFree(GetProcessHeap(), 0, filter);
@@ -671,7 +679,7 @@ OnBrowseButton(HWND hwndDlg, PBACKGROUND_DATA pData)
     c++;
     sizeRemain -= sizeof(*c);
 
-    if (FAILED(StringCbPrintfEx(c, sizeRemain, &c, &sizeRemain, 0, L"%ls", extensions)))
+    if (FAILED(StringCbPrintfEx(c, sizeRemain, &c, &sizeRemain, 0, L"%ls;*.htm;*.html", extensions)))
     {
         HeapFree(GetProcessHeap(), 0, extensions);
         HeapFree(GetProcessHeap(), 0, filter);
@@ -758,7 +766,7 @@ ListViewItemChanged(HWND hwndDlg, PBACKGROUND_DATA pData, int itemIndex)
         pData->pWallpaperBitmap = NULL;
     }
 
-    if (backgroundItem->bWallpaper != FALSE)
+    if (backgroundItem->bWallpaper != FALSE && !IsHtmlWallpaper(backgroundItem->szFilename))
     {
         pData->pWallpaperBitmap = DibLoadImage(backgroundItem->szFilename);
 
@@ -771,8 +779,9 @@ ListViewItemChanged(HWND hwndDlg, PBACKGROUND_DATA pData, int itemIndex)
     InvalidateRect(GetDlgItem(hwndDlg, IDC_BACKGROUND_PREVIEW),
                    NULL, TRUE);
 
+    /* A web page fills the desktop, it has no placement */
     EnableWindow(GetDlgItem(hwndDlg, IDC_PLACEMENT_COMBO),
-                 backgroundItem->bWallpaper);
+                 backgroundItem->bWallpaper && !IsHtmlWallpaper(backgroundItem->szFilename));
 
     PropSheet_Changed(GetParent(hwndDlg), hwndDlg);
 }
@@ -990,6 +999,30 @@ DrawBackgroundPreview(LPDRAWITEMSTRUCT draw, PBACKGROUND_DATA pData)
 
 
 static VOID
+SetActiveDesktopWallpaper(LPCTSTR pszFileName)
+{
+    IActiveDesktop *pActiveDesktop;
+    COMPONENTSOPT co;
+
+    if (FAILED(CoCreateInstance(&CLSID_ActiveDesktop, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IActiveDesktop, (void **)&pActiveDesktop)))
+    {
+        return;
+    }
+
+    /* A web page wallpaper turns the Active Desktop on */
+    co.dwSize = sizeof(co);
+    if (SUCCEEDED(pActiveDesktop->lpVtbl->GetDesktopItemOptions(pActiveDesktop, &co, 0)) && !co.fActiveDesktop)
+    {
+        co.fActiveDesktop = TRUE;
+        pActiveDesktop->lpVtbl->SetDesktopItemOptions(pActiveDesktop, &co, 0);
+    }
+    pActiveDesktop->lpVtbl->SetWallpaper(pActiveDesktop, pszFileName, 0);
+    pActiveDesktop->lpVtbl->ApplyChanges(pActiveDesktop, AD_APPLY_ALL);
+    pActiveDesktop->lpVtbl->Release(pActiveDesktop);
+}
+
+static VOID
 SetWallpaper(PBACKGROUND_DATA pData)
 {
     HKEY regKey;
@@ -1046,6 +1079,14 @@ SetWallpaper(PBACKGROUND_DATA pData)
         RegSetValueEx(regKey, TEXT("WallpaperStyle"), 0, REG_SZ, (LPBYTE)TEXT("10"), sizeof(TCHAR) * 3);
     }
 
+    if (pData->backgroundItems[pData->backgroundSelection].bWallpaper != FALSE &&
+        IsHtmlWallpaper(pData->backgroundItems[pData->backgroundSelection].szFilename))
+    {
+        RegCloseKey(regKey);
+        SetActiveDesktopWallpaper(pData->backgroundItems[pData->backgroundSelection].szFilename);
+        return;
+    }
+
     if (pData->backgroundItems[pData->backgroundSelection].bWallpaper != FALSE)
     {
         GdipLoadImageFromFile(pData->backgroundItems[pData->backgroundSelection].szFilename, &image);
@@ -1060,7 +1101,7 @@ SetWallpaper(PBACKGROUND_DATA pData)
         {
             GdipDisposeImage(image);
             RegCloseKey(regKey);
-            SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, pData->backgroundItems[pData->backgroundSelection].szFilename, SPIF_UPDATEINIFILE);
+            SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, pData->backgroundItems[pData->backgroundSelection].szFilename, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
             return;
         }
 
@@ -1101,11 +1142,11 @@ SetWallpaper(PBACKGROUND_DATA pData)
                           (DWORD)((length + 1) * sizeof(TCHAR)));
         }
 
-        SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, szWallpaper, SPIF_UPDATEINIFILE);
+        SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, szWallpaper, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
     }
     else
     {
-        SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, (void*) TEXT(""), SPIF_UPDATEINIFILE);
+        SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, (void*) TEXT(""), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
     }
 
     RegCloseKey(regKey);

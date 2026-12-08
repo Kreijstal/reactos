@@ -1086,5 +1086,7 @@ BEGIN
     IDS_LOG_OFF_DESC "Închide programele şi încheie sesiunea ReactOS."
     IDS_SWITCH_USER_DESC "Permite unui alt utilizator să facă Log on în timp ce programele şi fişierele vă rămân deschise.\r\n\r\n(De asemenea, este posibil să comutaţi între utilizatori apăsând tasta Windows logo + L.)"
     IDS_LOG_OFF_TITLE "&Log Off"
+    IDS_ACTIVEDESKTOP_ADDTITLE "Active Desktop"
+    IDS_ACTIVEDESKTOP_ADDPROMPT "Do you want to add ""%s"" to your Active Desktop?"
     IDS_SWITCH_USER_TITLE "Comutare utilizatori"
 END

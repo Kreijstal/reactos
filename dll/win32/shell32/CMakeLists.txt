@@ -21,6 +21,8 @@ list(APPEND SOURCE
     brfolder.cpp
     CActiveDesktop.cpp
     CActiveDesktop.h
+    CDesktopHtmlHost.cpp
+    CDesktopHtmlHost.h
     CIDLDataObj.cpp
     CQueryAssociations.cpp
     changenotify.cpp
