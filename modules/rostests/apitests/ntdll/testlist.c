@@ -148,6 +148,7 @@ extern void func_RtlxUnicodeStringToAnsiSize(void);
 extern void func_RtlxUnicodeStringToOemSize(void);
 extern void func_StackOverflow(void);
 extern void func_TimerResolution(void);
+extern void func_TlbShootdown(void);
 extern void func_UserModeException(void);
 extern void func_UserStackGuardPage(void);
 
@@ -297,6 +298,7 @@ const struct test winetest_testlist[] =
     { "RtlValidateUnicodeString",       func_RtlValidateUnicodeString },
     { "StackOverflow",                  func_StackOverflow },
     { "TimerResolution",                func_TimerResolution },
+    { "TlbShootdown",                   func_TlbShootdown },
     { "UserModeException",              func_UserModeException },
     { "UserStackGuardPage",             func_UserStackGuardPage },
 #ifdef _M_IX86
