@@ -567,6 +567,82 @@ SeCaptureSecurityDescriptor(
     return STATUS_SUCCESS;
 }
 
+static
+ULONG
+SepCopySaclAces(_In_opt_ PACL Acl,
+                _In_ BOOLEAN Labels,
+                _Inout_opt_ PACL Destination)
+{
+    ULONG Index, Bytes = 0;
+    if (!Acl)
+        return 0;
+
+    for (Index = 0; Index < Acl->AceCount; ++Index)
+    {
+        PACE_HEADER Ace;
+        if (!NT_SUCCESS(RtlGetAce(Acl, Index, (PVOID *)&Ace)))
+            break;
+        if ((Ace->AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE) != Labels)
+            continue;
+
+        if (Destination)
+        {
+            RtlCopyMemory((PUCHAR)Destination + Destination->AclSize, Ace, Ace->AceSize);
+            Destination->AclSize += Ace->AceSize;
+            ++Destination->AceCount;
+        }
+        Bytes += Ace->AceSize;
+    }
+
+    return Bytes;
+}
+
+/*
+ * The mandatory labels of a SACL set with LABEL_SECURITY_INFORMATION must be
+ * well formed, and no higher than the integrity level of a user-mode caller
+ * unless it holds SeRelabelPrivilege.
+ */
+static
+NTSTATUS
+SepValidateNewLabels(_In_ PACL Sacl)
+{
+    SECURITY_SUBJECT_CONTEXT Subject;
+    ULONG Index, Rid, CallerLevel = MAXULONG;
+    PSYSTEM_MANDATORY_LABEL_ACE Ace;
+    PTOKEN Token;
+
+    if (ExGetPreviousMode() != KernelMode)
+    {
+        SeCaptureSubjectContext(&Subject);
+        SeLockSubjectContext(&Subject);
+        Token = SeQuerySubjectContextToken(&Subject);
+        CallerLevel = Token->IntegrityLevel;
+        SeUnlockSubjectContext(&Subject);
+        SeReleaseSubjectContext(&Subject);
+    }
+
+    for (Index = 0; Index < Sacl->AceCount; ++Index)
+    {
+        if (!NT_SUCCESS(RtlGetAce(Sacl, Index, (PVOID *)&Ace)))
+            return STATUS_INVALID_ACL;
+        if (Ace->Header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+            continue;
+        if (Ace->Header.AceSize != FIELD_OFFSET(SYSTEM_MANDATORY_LABEL_ACE, SidStart) + sizeof(SID) ||
+            !SepGetIntegrityRid((const SID *)&Ace->SidStart, &Rid) ||
+            (Ace->Mask & ~SYSTEM_MANDATORY_LABEL_VALID_MASK))
+        {
+            return STATUS_INVALID_ACL;
+        }
+        if (Rid > CallerLevel &&
+            !SeSinglePrivilegeCheck(SeRelabelPrivilege, ExGetPreviousMode()))
+        {
+            return STATUS_INVALID_LABEL;
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
 /**
  * @brief
  * Queries information details about a security
@@ -616,6 +692,7 @@ SeQuerySecurityDescriptorInfo(
     SECURITY_DESCRIPTOR_CONTROL Control = 0;
     ULONG_PTR Current;
     ULONG SdLength;
+    BOOLEAN LabelsOnly = FALSE;
 
     PAGED_CODE();
 
@@ -684,6 +761,17 @@ SeQuerySecurityDescriptorInfo(
         Control |= (ObjectSd->Control & (SE_SACL_DEFAULTED | SE_SACL_PRESENT |
                                          SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED));
     }
+    else if (*SecurityInformation & LABEL_SECURITY_INFORMATION)
+    {
+        LabelsOnly = TRUE;
+        Sacl = SepGetSaclFromDescriptor(ObjectSd);
+        SaclLength = SepCopySaclAces(Sacl, TRUE, NULL);
+        if (SaclLength)
+        {
+            SaclLength += sizeof(ACL);
+            Control |= SE_SACL_PRESENT;
+        }
+    }
 
     SdLength = OwnerLength + GroupLength + DaclLength +
     SaclLength + sizeof(SECURITY_DESCRIPTOR_RELATIVE);
@@ -729,9 +817,16 @@ SeQuerySecurityDescriptorInfo(
 
     if (SaclLength != 0)
     {
-        RtlCopyMemory((PVOID)Current,
-                      Sacl,
-                      SaclLength);
+        if (LabelsOnly)
+        {
+            PACL Labels = (PACL)Current;
+            RtlCreateAcl(Labels, sizeof(*Labels), Sacl->AclRevision);
+            SepCopySaclAces(Sacl, TRUE, Labels);
+        }
+        else
+        {
+            RtlCopyMemory((PVOID)Current, Sacl, SaclLength);
+        }
         RelSD->Sacl = (ULONG)(Current - (ULONG_PTR)SecurityDescriptor);
         Current += SaclLength;
     }
@@ -888,6 +983,8 @@ SeSetSecurityDescriptorInfoEx(
     PSID Group;
     PACL Dacl;
     PACL Sacl;
+    PACL OriginalSacl = NULL;
+    BOOLEAN ReplaceLabelsOnly = FALSE;
     ULONG OwnerLength;
     ULONG GroupLength;
     ULONG DaclLength;
@@ -952,19 +1049,45 @@ SeSetSecurityDescriptorInfoEx(
     DaclLength = Dacl ? ROUND_UP((ULONG)Dacl->AclSize, 4) : 0;
 
     /* Get SACL and SACL size */
-    if (SecurityInformation & SACL_SECURITY_INFORMATION)
+    if (SecurityInformation & LABEL_SECURITY_INFORMATION)
+    {
+        NTSTATUS Status;
+
+        /* No SACL (or one with no label) removes the labels */
+        Sacl = SepGetSaclFromDescriptor(SecurityDescriptor);
+        OriginalSacl = SepGetSaclFromDescriptor(ObjectSd);
+        if (Sacl)
+        {
+            Status = SepValidateNewLabels(Sacl);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
+        ReplaceLabelsOnly = !(SecurityInformation & SACL_SECURITY_INFORMATION);
+    }
+
+    if (ReplaceLabelsOnly)
+    {
+        Control |= SE_SACL_PRESENT |
+            (ObjectSd->Control & (SE_SACL_DEFAULTED | SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED));
+        SaclLength = sizeof(ACL) + SepCopySaclAces(OriginalSacl, FALSE, NULL) +
+                     SepCopySaclAces(Sacl, TRUE, NULL);
+        if (SaclLength > MAXUSHORT)
+            return STATUS_INVALID_ACL;
+    }
+    else if (SecurityInformation & SACL_SECURITY_INFORMATION)
     {
         Sacl = SepGetSaclFromDescriptor(SecurityDescriptor);
         Control |= (SecurityDescriptor->Control & (SE_SACL_DEFAULTED | SE_SACL_PRESENT |
                                                    SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED));
+        SaclLength = Sacl ? ROUND_UP((ULONG)Sacl->AclSize, 4) : 0;
     }
     else
     {
         Sacl = SepGetSaclFromDescriptor(ObjectSd);
         Control |= (ObjectSd->Control & (SE_SACL_DEFAULTED | SE_SACL_PRESENT |
                                          SE_SACL_PROTECTED | SE_SACL_AUTO_INHERITED));
+        SaclLength = Sacl ? ROUND_UP((ULONG)Sacl->AclSize, 4) : 0;
     }
-    SaclLength = Sacl ? ROUND_UP((ULONG)Sacl->AclSize, 4) : 0;
 
     NewSd = ExAllocatePoolWithTag(PoolType,
                                   sizeof(SECURITY_DESCRIPTOR_RELATIVE) +
@@ -1003,7 +1126,22 @@ SeSetSecurityDescriptorInfoEx(
 
     if (SaclLength != 0)
     {
-        RtlCopyMemory((PUCHAR)NewSd + Current, Sacl, SaclLength);
+        if (ReplaceLabelsOnly)
+        {
+            PACL NewSacl = (PACL)((PUCHAR)NewSd + Current);
+            UCHAR Revision = ACL_REVISION;
+            if (OriginalSacl)
+                Revision = max(Revision, OriginalSacl->AclRevision);
+            if (Sacl)
+                Revision = max(Revision, Sacl->AclRevision);
+            RtlCreateAcl(NewSacl, sizeof(*NewSacl), Revision);
+            SepCopySaclAces(OriginalSacl, FALSE, NewSacl);
+            SepCopySaclAces(Sacl, TRUE, NewSacl);
+        }
+        else
+        {
+            RtlCopyMemory((PUCHAR)NewSd + Current, Sacl, SaclLength);
+        }
         NewSd->Sacl = Current;
         Current += SaclLength;
     }
