@@ -174,6 +174,11 @@ typedef struct _FAT_WINDOW {
     ULONG LastCluster;        // The last cluster in this window.
     ULONG ClustersFree;       // The number of clusters free in this window.
 
+#ifdef __REACTOS__
+    // FAT1-only allocations found at mount must survive bitmap window reloads.
+    PULONG MirrorReservedClusters;
+#endif
+
 } FAT_WINDOW;
 typedef FAT_WINDOW *PFAT_WINDOW;
 
