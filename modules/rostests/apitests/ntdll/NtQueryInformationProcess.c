@@ -819,6 +819,71 @@ Test_ProcessLimitedQuery(void)
     NtClose(ProcessHandle);
 }
 
+static volatile LONG CycleSpinnerRunning, CycleSpinnerStop;
+
+static
+DWORD
+WINAPI
+CycleSpinner(PVOID Parameter)
+{
+    InterlockedExchange(&CycleSpinnerRunning, 1);
+    while (!CycleSpinnerStop)
+        YieldProcessor();
+    return 0;
+}
+
+/* The cycles of a thread of the process that is running on another processor
+ * are included, though it has not been switched out since */
+static
+void
+Test_ProcessCycleTimeOtherProcessor(void)
+{
+    PS_PROCESS_CYCLE_TIME_INFORMATION CycleInfo1, CycleInfo2;
+    ULONG64 Elapsed, Used;
+    SYSTEM_INFO SystemInfo;
+    DWORD_PTR OldAffinity;
+    NTSTATUS Status;
+    HANDLE Thread;
+
+    GetSystemInfo(&SystemInfo);
+    if (SystemInfo.dwNumberOfProcessors < 2)
+    {
+        skip("Only one processor\n");
+        return;
+    }
+
+    OldAffinity = SetThreadAffinityMask(GetCurrentThread(), 1);
+    ok(OldAffinity != 0, "SetThreadAffinityMask failed with %lu\n", GetLastError());
+    CycleSpinnerRunning = CycleSpinnerStop = 0;
+    Thread = CreateThread(NULL, 0, CycleSpinner, NULL, CREATE_SUSPENDED, NULL);
+    ok(Thread != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (!Thread)
+        goto Restore;
+    ok(SetThreadAffinityMask(Thread, 2) != 0, "SetThreadAffinityMask failed with %lu\n", GetLastError());
+    ResumeThread(Thread);
+    while (!CycleSpinnerRunning)
+        Sleep(1);
+
+    /* This thread sleeps meanwhile: about all the cycles are the spinner's */
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo1, sizeof(CycleInfo1), NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+    Sleep(500);
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessCycleTime,
+                                       &CycleInfo2, sizeof(CycleInfo2), NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    Elapsed = CycleInfo2.CurrentCycleCount - CycleInfo1.CurrentCycleCount;
+    Used = CycleInfo2.AccumulatedCycles - CycleInfo1.AccumulatedCycles;
+    ok(Used >= Elapsed / 2, "%I64u cycles used in %I64u\n", Used, Elapsed);
+
+    InterlockedExchange(&CycleSpinnerStop, 1);
+    WaitForSingleObject(Thread, INFINITE);
+    CloseHandle(Thread);
+Restore:
+    SetThreadAffinityMask(GetCurrentThread(), OldAffinity);
+}
+
 static
 void
 Test_ProcessCycleTime(void)
@@ -865,6 +930,7 @@ Test_ProcessCycleTime(void)
     Status = NtQueryInformationProcess(NULL, ProcessCycleTime,
                                        &CycleInfo1, sizeof(CycleInfo1), NULL);
     ok_hex(Status, STATUS_INVALID_HANDLE);
+    Test_ProcessCycleTimeOtherProcessor();
 }
 
 START_TEST(NtQueryInformationProcess)
