@@ -21,6 +21,13 @@ KSPIN_LOCK KiProfileLock;
 ULONG KiProfileTimeInterval = 39063; /* 3.9 ms, as on Windows */
 ULONG KiProfileAlignmentFixupInterval;
 
+/* The routine KeStartProfileSampling registered, see there */
+PKPROFILE_SAMPLE_ROUTINE KiProfileSampleRoutine;
+PVOID KiProfileSampleContext;
+KPROFILE_SOURCE KiProfileSampleSource;
+KPROFILE KiProfileSampleObject;
+LONG KiProfileSampling;
+
 /*
  * Profile interrupts walk the profile lists on every processor without a
  * lock. KiProfileLock (held at profile IRQL) serializes the writers, which
@@ -417,10 +424,76 @@ KeProfileInterruptWithSource(IN PKTRAP_FRAME TrapFrame,
                              IN KPROFILE_SOURCE Source)
 {
     PKPROCESS Process = KeGetCurrentThread()->ApcState.Process;
+    PKPROFILE_SAMPLE_ROUTINE SampleRoutine;
 
     /* We have to parse 2 lists. Per-Process and System-Wide */
     KiParseProfileList(TrapFrame, Source, &Process->ProfileListHead);
     KiParseProfileList(TrapFrame, Source, &KiProfileListHead);
+
+    /* Let the sampling routine look at the interrupted context */
+    SampleRoutine = *(volatile PKPROFILE_SAMPLE_ROUTINE *)&KiProfileSampleRoutine;
+    if (SampleRoutine && (Source == KiProfileSampleSource))
+    {
+        SampleRoutine(TrapFrame, Source, KiProfileSampleContext);
+    }
+}
+
+/*
+ * ReactOS extension. Run the profile interrupt of Source on the processors in
+ * Affinity, and call Routine on each of them, at profile IRQL. Only one
+ * routine can be registered at a time.
+ */
+NTSTATUS
+NTAPI
+KeStartProfileSampling(
+    _In_ PKPROFILE_SAMPLE_ROUTINE Routine,
+    _In_opt_ PVOID Context,
+    _In_ KPROFILE_SOURCE Source,
+    _In_ KAFFINITY Affinity)
+{
+    ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+
+    Affinity &= KeActiveProcessors;
+    if (!Routine || !Affinity)
+        return STATUS_INVALID_PARAMETER;
+
+    if (InterlockedCompareExchange(&KiProfileSampling, 1, 0) != 0)
+        return STATUS_PROFILING_NOT_STOPPED;
+
+    /* Publish the routine before the interrupt can run it */
+    KiProfileSampleContext = Context;
+    KiProfileSampleSource = Source;
+    KeMemoryBarrier();
+    KiProfileSampleRoutine = Routine;
+
+    /* A profile object over an empty range keeps the interrupt running */
+    KeInitializeProfile(&KiProfileSampleObject, NULL, NULL, 0, 2, Source, Affinity);
+    if (!KeStartProfile(&KiProfileSampleObject, NULL))
+    {
+        KiProfileSampleRoutine = NULL;
+        InterlockedExchange(&KiProfileSampling, 0);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * ReactOS extension. Once this returns, no processor runs the routine anymore.
+ */
+VOID
+NTAPI
+KeStopProfileSampling(VOID)
+{
+    ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
+
+    if (!KiProfileSampling)
+        return;
+
+    /* The IPI KeStopProfile sends waits out the interrupts still running it */
+    KiProfileSampleRoutine = NULL;
+    KeStopProfile(&KiProfileSampleObject);
+    InterlockedExchange(&KiProfileSampling, 0);
 }
 
 /*
