@@ -1390,6 +1390,18 @@ LoadAndBootWindows(
                          FileNameLength, FileName);
             return Status;
         }
+
+        /* Only a part of the image is in memory: tell the RAM disk driver
+         * the size of the whole image, whose rest it reads from the file */
+        if (RamDiskGetSourceSize() != 0)
+        {
+            CHAR SizeOption[48];
+
+            RtlStringCbPrintfA(SizeOption, sizeof(SizeOption),
+                               " RDSOURCELENGTH=%I64u", RamDiskGetSourceSize());
+            RtlStringCbCatA(BootOptions, sizeof(BootOptions), SizeOption);
+            TRACE("BootOptions(3): '%s'\n", BootOptions);
+        }
     }
 
     /* Handle the SOS option */

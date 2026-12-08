@@ -129,6 +129,15 @@ static PVOID     RamDiskWritableBase = NULL;
 static ULONGLONG RamDiskWritableSize = 0;
 static BOOLEAN   RamDiskErrorShown = FALSE;
 
+/*
+ * Partially loaded image (/RDLOADLENGTH=): only the first RamDiskFileSize
+ * bytes of the image file are in memory; the rest of the image, up to
+ * RamDiskSourceSize, is read from the image file, which stays open.
+ */
+static ULONGLONG RamDiskLoadLength = 0;
+static ULONGLONG RamDiskSourceSize = 0;
+static ULONG     RamDiskSourceFileId = INVALID_FILE_ID;
+
 #if defined(_M_AMD64) || defined(__x86_64__) || defined(_M_ARM64) || defined(_ARM64_) || defined(__aarch64__) || defined(__arm64__)
 #ifndef MM_MAX_PAGE_LOADER_MAPPED
 #define MM_MAX_PAGE_LOADER_MAPPED MM_MAX_PAGE_LOADER
@@ -2145,6 +2154,13 @@ RamDiskGetImageLength(VOID)
     return RamDiskImageLength;
 }
 
+ULONGLONG
+RamDiskGetSourceSize(VOID)
+{
+    /* Size of the whole image file when only a prefix of it is in memory */
+    return (RamDiskSourceFileId != INVALID_FILE_ID) ? RamDiskSourceSize : 0;
+}
+
 ULONG
 RamDiskGetImageOffset(VOID)
 {
@@ -2377,6 +2393,38 @@ static ARC_STATUS RamDiskRead(ULONG FileId, VOID* Buffer, ULONG N, ULONG* Count)
         }
 
         StartAddress = (PVOID)(BaseAddress + (ULONG_PTR)TotalOffset);
+
+        /* The part past the loaded prefix comes from the image file */
+        if (RamDiskSourceFileId != INVALID_FILE_ID && N != 0 &&
+            TotalOffset + N > RamDiskFileSize)
+        {
+            ULONG Resident = 0, TailCount;
+            LARGE_INTEGER Position;
+            ARC_STATUS Status;
+
+            if (TotalOffset < RamDiskFileSize)
+                Resident = (ULONG)(RamDiskFileSize - TotalOffset);
+            RtlCopyMemory(Buffer, StartAddress, Resident);
+
+            Position.QuadPart = TotalOffset + Resident;
+            Status = ArcSeek(RamDiskSourceFileId, &Position, SeekAbsolute);
+            if (Status == ESUCCESS)
+            {
+                Status = ArcRead(RamDiskSourceFileId,
+                                 (PUCHAR)Buffer + Resident,
+                                 N - Resident,
+                                 &TailCount);
+            }
+            if (Status != ESUCCESS || TailCount != N - Resident)
+            {
+                WARN("RamDiskRead: image file read at %I64u failed\n", Position.QuadPart);
+                *Count = 0;
+                return EIO;
+            }
+            RamDiskOffset += N;
+            *Count = N;
+            return ESUCCESS;
+        }
     }
 
     /* Do the read */
@@ -2510,6 +2558,21 @@ RamDiskLoadVirtualFile(
     ASSERT(RamDiskFileSize < 0x100000000); // Legacy limit on 32-bit builds.
 #endif
 
+    /* Load only the first RamDiskLoadLength bytes (whole pages); the rest is read on demand */
+    RamDiskSourceSize = 0;
+    if (RamDiskLoadLength != 0)
+    {
+        ULONGLONG Prefix = ALIGN_UP_BY_ULL(RamDiskLoadLength, MM_PAGE_SIZE);
+
+        if (Prefix < RamDiskFileSize)
+        {
+            RamDiskSourceSize = RamDiskFileSize;
+            RamDiskFileSize = Prefix;
+            TRACE("RamDiskLoadVirtualFile: loading %I64u of %I64u bytes\n",
+                  RamDiskFileSize, RamDiskSourceSize);
+        }
+    }
+
     /* Allocate memory for it */
     ChunkSize = 8 * 1024 * 1024;
     if (DiskReadBufferSize != 0 && DiskReadBufferSize <= ULONG_MAX)
@@ -2636,7 +2699,11 @@ RamDiskLoadVirtualFile(
     if (LastPercent < 100)
         UiUpdateProgressBar(100, NULL);
 
-    ArcClose(RamFileId);
+    /* A partially loaded image keeps its file open for the rest */
+    if (RamDiskSourceSize != 0)
+        RamDiskSourceFileId = RamFileId;
+    else
+        ArcClose(RamFileId);
 
     return ESUCCESS;
 }
@@ -2665,6 +2732,13 @@ RamDiskInitialize(
     RamDiskRequestedSize = 0;
     RamDiskVolumeOffset = 0;
     RamDiskVolumeLength = 0;
+    RamDiskLoadLength = 0;
+    RamDiskSourceSize = 0;
+    if (RamDiskSourceFileId != INVALID_FILE_ID)
+    {
+        ArcClose(RamDiskSourceFileId);
+        RamDiskSourceFileId = INVALID_FILE_ID;
+    }
 
     if (InitRamDisk)
     {
@@ -2750,6 +2824,21 @@ RamDiskInitialize(
             {
                 RamDiskImageOffset = atol(Option + 14);
             }
+
+            /* Bytes of the image to load into memory; the rest stays in the file */
+            Option = NtLdrGetOption(LoadOptions, "RDLOADLENGTH=");
+            if (Option)
+            {
+                RamDiskLoadLength = _atoi64(Option + 13);
+            }
+        }
+
+        /* Only a plain image, read as it is, can be loaded in part */
+        if (RamDiskLoadLength != 0 &&
+            (RamDiskRequestedSize != 0 || RamDiskImageOffset != 0 || !*FileName))
+        {
+            WARN("Ignoring RDLOADLENGTH: needs RDPATH and no RDRAMSIZE or RDIMAGEOFFSET\n");
+            RamDiskLoadLength = 0;
         }
 
         OptionalRamDisk = (RamDiskRequestedSize != 0 && !*FileName);
@@ -2965,6 +3054,12 @@ RamDiskInitialize(
             MemorySource.ArcPosition = 0;
 
             WimSource = RamDiskSourceIsWim(&MemorySource);
+            if (WimSource && RamDiskSourceSize != 0)
+            {
+                /* The WIM extractor reads the image from memory only */
+                UiMessageBox("RDLOADLENGTH cannot be used with a WIM image.");
+                return EINVAL;
+            }
             if (RamDiskRequestedSize != 0 || WimSource)
             {
                 ExtraBytes = RamDiskRequestedSize;
@@ -3044,7 +3139,12 @@ RamDiskInitialize(
 
 WritableReady:
     /* Adjust the Ramdisk image length if needed */
-    if (!RamDiskImageLength || (RamDiskImageLength > RamDiskFileSize - RamDiskImageOffset))
+    if (RamDiskSourceSize != 0)
+    {
+        /* Partially loaded: the image is the whole file */
+        RamDiskImageLength = RamDiskSourceSize;
+    }
+    else if (!RamDiskImageLength || (RamDiskImageLength > RamDiskFileSize - RamDiskImageOffset))
         RamDiskImageLength = RamDiskFileSize - RamDiskImageOffset;
 
 WritableFallback:
