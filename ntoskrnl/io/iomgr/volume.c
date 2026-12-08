@@ -210,8 +210,9 @@ IopDereferenceVpbAndFree(IN PVPB Vpb)
         /* Release VPB lock */
         IoReleaseVpbSpinLock(OldIrql);
 
-        /* And free VPB */
-        ExFreePoolWithTag(Vpb, TAG_VPB);
+        /* And free VPB. A file system that swapped it off the device may
+         * have allocated it, with a tag of its own. */
+        ExFreePool(Vpb);
     }
     else
     {
