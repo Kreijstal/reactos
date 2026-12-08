@@ -149,6 +149,7 @@ extern void func_RtlxUnicodeStringToOemSize(void);
 extern void func_StackOverflow(void);
 extern void func_TimerResolution(void);
 extern void func_SharedRelocation(void);
+extern void func_IdleProcessor(void);
 extern void func_TlbShootdown(void);
 extern void func_UserModeException(void);
 extern void func_UserStackGuardPage(void);
@@ -300,6 +301,7 @@ const struct test winetest_testlist[] =
     { "StackOverflow",                  func_StackOverflow },
     { "TimerResolution",                func_TimerResolution },
     { "SharedRelocation",               func_SharedRelocation },
+    { "IdleProcessor",                  func_IdleProcessor },
     { "TlbShootdown",                   func_TlbShootdown },
     { "UserModeException",              func_UserModeException },
     { "UserStackGuardPage",             func_UserStackGuardPage },
