@@ -19,6 +19,7 @@
 #include <cpl.h>
 #include <tchar.h>
 #include <setupapi.h>
+#include <wininet.h> /* before shlobj.h, for IActiveDesktop */
 #include <shlobj.h>
 #include <regstr.h>
 #include <dll/desk/deskcplx.h>
