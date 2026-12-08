@@ -11,6 +11,7 @@
  */
 
 #include "ndissys.h"
+#include "ndis6_internal.h"   /* NDIS6_ADAPTER_EXT: GeneralAttrsValid */
 
 #define SERVICES_KEY L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\"
 #define LINKAGE_KEY  L"\\Linkage"
@@ -802,6 +803,23 @@ NdisOpenAdapter(
     {
       NDIS_DbgPrint(MIN_TRACE, ("Adapter not found.\n"));
       *Status = NDIS_STATUS_ADAPTER_NOT_FOUND;
+      return;
+    }
+
+  /* An NDIS 6 miniport has no medium until its MiniportInitializeEx has
+   * set the general attributes: until then MediaType reads 0, which is
+   * NdisMedium802_3, and a legacy protocol opening the adapter early (Tcpip
+   * from a Linkage\Bind list seeded on an earlier boot) would bind to
+   * whatever the miniport turns out to be -- a native 802.11 one included,
+   * whose first media-connect then sends Tcpip's reconfigure worker into an
+   * interface it never set up.  Refuse until the medium is known; every
+   * protocol is offered the adapter again once it has started
+   * (ndisRebindAllProtocols). */
+  if (Adapter->Ndis6Context != NULL &&
+      !((PNDIS6_ADAPTER_EXT)Adapter->Ndis6Context)->GeneralAttrsValid)
+    {
+      NDIS_DbgPrint(MIN_TRACE, ("NDIS 6 adapter %wZ not initialized yet.\n", AdapterName));
+      *Status = NDIS_STATUS_ADAPTER_NOT_READY;
       return;
     }
 
