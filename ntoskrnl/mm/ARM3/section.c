@@ -3760,6 +3760,35 @@ NtOpenSection(OUT PHANDLE SectionHandle,
     return Status;
 }
 
+static
+VOID
+MiNotifyImageView(
+    _In_ PSECTION Section,
+    _In_ PEPROCESS Process,
+    _In_ PVOID BaseAddress,
+    _In_ SIZE_T ViewSize)
+{
+    IMAGE_INFO ImageInfo;
+    POBJECT_NAME_INFORMATION ModuleName;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&ImageInfo, sizeof(ImageInfo));
+    ImageInfo.ImageAddressingMode = IMAGE_ADDRESSING_MODE_32BIT;
+    ImageInfo.ImageBase = BaseAddress;
+    ImageInfo.ImageSize = ViewSize;
+
+    Status = MmGetFileNameForSection(Section, &ModuleName);
+    if (NT_SUCCESS(Status))
+    {
+        PspRunLoadImageNotifyRoutines(&ModuleName->Name, Process->UniqueProcessId, &ImageInfo);
+        ExFreePool(ModuleName);
+    }
+    else
+    {
+        PspRunLoadImageNotifyRoutines(NULL, Process->UniqueProcessId, &ImageInfo);
+    }
+}
+
 NTSTATUS
 NTAPI
 NtMapViewOfSection(
@@ -4005,6 +4034,15 @@ NtMapViewOfSection(
     /* Return data only on success */
     if (NT_SUCCESS(Status))
     {
+        /* Tell the image load notify routines about an image mapped into
+         * the current process, as Windows does for every DLL */
+        if ((Section->u.Flags.Image) &&
+            (Process == PsGetCurrentProcess()) &&
+            (PsImageNotifyEnabled))
+        {
+            MiNotifyImageView(Section, Process, SafeBaseAddress, SafeViewSize);
+        }
+
         /* Check if this is an image for the current process */
         if ((Section->u.Flags.Image) &&
             (Process == PsGetCurrentProcess()) &&
