@@ -119,9 +119,6 @@ KiDispatchExceptionToUser(
     /* Get pointer to the usermode context, exception record and machine frame */
     UserStack = (PKUSER_EXCEPTION_STACK)UserRsp;
 
-    /* Enable interrupts */
-    _enable();
-
     /* Set up the user-stack */
     _SEH2_TRY
     {
@@ -151,7 +148,6 @@ KiDispatchExceptionToUser(
         // FIXME: handle stack overflow
 
         /* Nothing we can do here */
-        _disable();
         return FALSE;
     }
     _SEH2_END;
@@ -183,8 +179,6 @@ KiDispatchExceptionToUser(
      * user-stack context and restored by NtContinue.
      */
     TrapFrame->EFlags &= ~EFLAGS_TF_MASK;
-
-    _disable();
 
     /* Exit to usermode */
     return TRUE;
@@ -223,9 +217,6 @@ KiPrepareUserDebugData(void)
     Teb = KeGetCurrentThread()->Teb;
     if (!Teb) return;
 
-    /* Enable interrupts */
-    _enable();
-
     _SEH2_TRY
     {
         /* Get a pointer to the loader data */
@@ -254,8 +245,6 @@ KiPrepareUserDebugData(void)
     {
     }
     _SEH2_END;
-
-    _disable();
 }
 
 VOID
@@ -270,6 +259,12 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
 
     /* Increase number of Exception Dispatches */
     KeGetCurrentPrcb()->KeExceptionDispatchCount++;
+
+    /* User-mode exceptions are dispatched with interrupts enabled: forwarding
+       them to a debugger or to the exception port waits, and so does
+       terminating the process. */
+    ASSERT((PreviousMode == KernelMode) ||
+           (__readeflags() & EFLAGS_INTERRUPT_MASK));
 
     /*
      * A user trap frame may legitimately carry TF for user-mode single-step
@@ -406,6 +401,7 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
             }
 
             /* Forward exception to user mode debugger */
+            ASSERT(__readeflags() & EFLAGS_INTERRUPT_MASK);
             if (DbgkForwardException(ExceptionRecord, TRUE, FALSE)) return;
 
             /* Forward exception to user mode */
@@ -419,6 +415,7 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
         }
 
         /* Try second chance */
+        ASSERT(__readeflags() & EFLAGS_INTERRUPT_MASK);
         if (DbgkForwardException(ExceptionRecord, TRUE, TRUE))
         {
             /* Handled, get out */
