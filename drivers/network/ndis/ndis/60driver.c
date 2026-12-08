@@ -774,8 +774,14 @@ Ndis6DispatchPnp(
                      * seeded, so no protocol ever bound, nothing ever called
                      * RestartHandler, and the adapter stayed paused with its
                      * data path shut for the life of the boot. */
-                    Ndis6ImSeedTcpipRegistry(
-                        &Adapter->NdisMiniportBlock.MiniportName);
+                    /* Not for a native 802.11 miniport, though: Tcpip
+                     * cannot use one.  nwifi binds it and presents the
+                     * 802.3 adapter Tcpip binds to, seeded through
+                     * NdisIMInitializeDeviceInstanceEx. */
+                    if (!(Ext != NULL && Ext->GeneralAttrsValid &&
+                          Ext->GeneralAttrs.MediaType == NdisMediumNative802_11))
+                        Ndis6ImSeedTcpipRegistry(
+                            &Adapter->NdisMiniportBlock.MiniportName);
 
                     Ndis6CallMiniportRestartEx(Adapter);
 
