@@ -2429,7 +2429,7 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     PCSR_CAPTURE_BUFFER CaptureBuffer;
     PVOID BaseAddress, PrivilegeState, RealTimePrivilegeState;
     HANDLE DebugHandle, TokenHandle, JobHandle, KeyHandle, ThreadHandle;
-    HANDLE FileHandle, SectionHandle, ProcessHandle;
+    HANDLE FileHandle, SectionHandle, ProcessHandle, ParentProcess;
     ULONG ResumeCount;
     PROCESS_PRIORITY_CLASS PriorityClass;
     NTSTATUS Status, AppCompatStatus, SaferStatus, IFEOStatus, ImageDbgStatus;
@@ -4040,6 +4040,28 @@ StartScan:
         }
     }
 
+    /* The process is the child of the one the caller names, if any: it
+       inherits that process's handles, not ours */
+    ParentProcess = NtCurrentProcess();
+    if ((dwCreationFlags & EXTENDED_STARTUPINFO_PRESENT) &&
+        ((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList)
+    {
+        SIZE_T ValueSize;
+        PHANDLE Parent = BasepFindProcThreadAttribute(((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList,
+                                                      PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+                                                      &ValueSize);
+        if (Parent)
+        {
+            ParentProcess = *Parent;
+            if (!ParentProcess)
+            {
+                SetLastError(ERROR_INVALID_HANDLE);
+                Result = FALSE;
+                goto Quickie;
+            }
+        }
+    }
+
     /* Set inherit flag */
     if (bInheritHandles) Flags |= PROCESS_CREATE_FLAGS_INHERIT_HANDLES;
 
@@ -4109,7 +4131,7 @@ StartScan:
     Status = NtCreateProcessEx(&ProcessHandle,
                                PROCESS_ALL_ACCESS,
                                ObjectAttributes,
-                               NtCurrentProcess(),
+                               ParentProcess,
                                Flags,
                                SectionHandle,
                                DebugHandle,
