@@ -16,6 +16,7 @@
 
 BOOLEAN HalpProfilingStopped = TRUE;
 UCHAR HalpProfileRate = 3;
+ULONG HalpProfileInterval = 39063;
 
 /* FUNCTIONS *****************************************************************/
 
@@ -24,7 +25,9 @@ NTAPI
 HalStopProfileInterrupt(
     _In_ KPROFILE_SOURCE ProfileSource)
 {
-    UNREFERENCED_PARAMETER(ProfileSource);
+    /* Only handle ProfileTime */
+    if (ProfileSource != ProfileTime)
+        return;
 
     HalpAcquireCmosSpinLock();
 
@@ -41,7 +44,9 @@ NTAPI
 HalStartProfileInterrupt(
     _In_ KPROFILE_SOURCE ProfileSource)
 {
-    UNREFERENCED_PARAMETER(ProfileSource);
+    /* Only handle ProfileTime */
+    if (ProfileSource != ProfileTime)
+        return;
 
     HalpProfilingStopped = FALSE;
 
@@ -64,11 +69,25 @@ HalSetProfileInterval(
      * 2) Find the maximum possible clock divisor value.
      */
     UNIMPLEMENTED;
+    HalpProfileInterval = (ULONG)Interval;
 
     /* Update interval */
     if (!HalpProfilingStopped)
-       HalStartProfileInterrupt(0);
+       HalStartProfileInterrupt(ProfileTime);
 
     /* For now... */
     return Interval;
+}
+
+BOOLEAN
+NTAPI
+HalpQueryProfileInterval(
+    _In_ KPROFILE_SOURCE ProfileSource,
+    _Out_ PULONG Interval)
+{
+    if (ProfileSource != ProfileTime)
+        return FALSE;
+
+    *Interval = HalpProfileInterval;
+    return TRUE;
 }
