@@ -31,6 +31,10 @@ typedef struct _KPROFILE_SOURCE_OBJECT
 {
     KPROFILE_SOURCE Source;
     LIST_ENTRY ListEntry;
+    /* The processors whose HAL interrupt for this source runs */
+    KAFFINITY ActiveSet;
+    /* The started profile objects of this source, per processor */
+    ULONG ProcessorCount[MAXIMUM_PROCESSORS];
 } KPROFILE_SOURCE_OBJECT, *PKPROFILE_SOURCE_OBJECT;
 
 typedef enum _CONNECT_TYPE
