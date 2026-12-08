@@ -72,7 +72,8 @@ FatReconcileMirrorFatBitmap(
     IN PRTL_BITMAP_DBG BitMap,
     IN ULONG BitMapStartIndex,
     IN OUT PULONG FreeClusterCount,
-    IN OUT PULONG WindowFreeClusters
+    IN OUT PULONG WindowFreeClusters,
+    IN PULONG ReservedClusters
     );
 
 VOID
@@ -503,6 +504,10 @@ Arguments:
                                                  Vcb->NumberOfWindows * sizeof(FAT_WINDOW),
                                                  TAG_FAT_WINDOW );
 
+#ifdef __REACTOS__
+        RtlZeroMemory( Vcb->Windows, Vcb->NumberOfWindows * sizeof(FAT_WINDOW) );
+#endif
+
         RtlInitializeBitMap( &Vcb->FreeClusterBitMap,
                              NULL,
                              0 );
@@ -619,6 +624,15 @@ Return Value:
     //
 
     if ( Vcb->Windows != NULL ) {
+
+#ifdef __REACTOS__
+        ULONG Window;
+        for (Window = 0; Window < Vcb->NumberOfWindows; Window++) {
+            if (Vcb->Windows[Window].MirrorReservedClusters != NULL) {
+                ExFreePool( Vcb->Windows[Window].MirrorReservedClusters );
+            }
+        }
+#endif
 
         ExFreePool( Vcb->Windows );
         Vcb->Windows = NULL;
@@ -5326,6 +5340,14 @@ Return Value:
             FatUnpinBcb( IrpContext, Bcb );
             Bcb = NULL;
 
+            // Keep only the extra reservations made by the mirror scan.  A
+            // later window reload reads FAT0 again, which cannot recreate them.
+            CurrentWindow->MirrorReservedClusters = FsRtlAllocatePoolWithTag(
+                PagedPool, ((EndIndex - StartIndex + 32) / 32) * sizeof(ULONG),
+                TAG_FAT_BITMAP );
+            RtlZeroMemory( CurrentWindow->MirrorReservedClusters,
+                           ((EndIndex - StartIndex + 32) / 32) * sizeof(ULONG) );
+
             FatReconcileMirrorFatBitmap(
                 IrpContext,
                 Vcb,
@@ -5333,8 +5355,28 @@ Return Value:
                 EndIndex,
                 BitMap,
                 StartIndex,
-                FreeClusterCount,
-                CurrentWindow ? &CurrentWindow->ClustersFree : NULL );
+                FreeClusterCount ? FreeClusterCount :
+                    &Vcb->AllocationSupport.NumberOfFreeClusters,
+                &CurrentWindow->ClustersFree,
+                CurrentWindow->MirrorReservedClusters );
+        }
+
+        if (BitMap != NULL && CurrentWindow != NULL &&
+            CurrentWindow->MirrorReservedClusters != NULL) {
+
+            ULONG Bit;
+            for (Bit = 0; Bit <= EndIndex - StartIndex; Bit++) {
+                if ((CurrentWindow->MirrorReservedClusters[Bit / 32] &
+                     (1UL << (Bit % 32))) && !RtlCheckBit( BitMap, Bit )) {
+
+                    RtlSetBits( BitMap, Bit, 1 );
+                    // Multi-window counts already include the reservation.
+                    // Single-window scans recompute the volume count above.
+                    if (FreeClusterCount != NULL) {
+                        (*FreeClusterCount)--;
+                    }
+                }
+            }
         }
 
         //
@@ -5485,7 +5527,8 @@ FatReconcileMirrorFatBitmap(
     IN PRTL_BITMAP_DBG BitMap,
     IN ULONG BitMapStartIndex,
     IN OUT PULONG FreeClusterCount,
-    IN OUT PULONG WindowFreeClusters
+    IN OUT PULONG WindowFreeClusters,
+    IN PULONG ReservedClusters
     )
 /*++
 
@@ -5518,6 +5561,8 @@ Arguments:
     FreeClusterCount  - if non-NULL, decremented for each cluster newly
                         marked allocated by this pass.
     WindowFreeClusters- if non-NULL, decremented likewise.
+    ReservedClusters  - window-relative bitmap retaining mirror-only allocations
+                        across subsequent FAT0 bitmap reloads.
 
 --*/
 {
@@ -5535,7 +5580,7 @@ Arguments:
     PUCHAR EntryPtr;
     FAT_ENTRY FatEntry;
     PRTL_BITMAP RawBitMap;
-    ULONG NewlySet = 0;
+    ULONG _SEH2_VOLATILE NewlySet = 0;
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(IrpContext);
@@ -5596,6 +5641,8 @@ Arguments:
 
                 if (FatRawCheckBit( RawBitMap, FatIndex - BitMapStartIndex ) == 0) {
                     RtlSetBits( RawBitMap, FatIndex - BitMapStartIndex, 1 );
+                    ReservedClusters[(FatIndex - BitMapStartIndex) / 32] |=
+                        1UL << ((FatIndex - BitMapStartIndex) % 32);
                     NewlySet++;
                 }
             }
@@ -5648,6 +5695,8 @@ Arguments:
                     if (FatEntry != FAT_CLUSTER_AVAILABLE) {
                         if (FatRawCheckBit( RawBitMap, FatIndex - BitMapStartIndex ) == 0) {
                             RtlSetBits( RawBitMap, FatIndex - BitMapStartIndex, 1 );
+                            ReservedClusters[(FatIndex - BitMapStartIndex) / 32] |=
+                                1UL << ((FatIndex - BitMapStartIndex) % 32);
                             NewlySet++;
                         }
                     }
@@ -5657,6 +5706,12 @@ Arguments:
             }
         }
 
+        try_exit: NOTHING;
+
+    } _SEH2_FINALLY {
+
+        // A later mirror read can fail after earlier chunks reserved bits.
+        // Keep their counters and debug cache consistent on that exit too.
         if (NewlySet != 0) {
 
             //
@@ -5682,10 +5737,6 @@ Arguments:
             BitMap->NumberOfSetBits = RtlNumberOfSetBits(RawBitMap);
             BitMap->BitmapHash = RtlComputeBitmapHashDbg(BitMap);
         }
-
-        try_exit: NOTHING;
-
-    } _SEH2_FINALLY {
 
         if (Buffer != NULL) {
             ExFreePoolWithTag( Buffer, TAG_FAT_BITMAP );
