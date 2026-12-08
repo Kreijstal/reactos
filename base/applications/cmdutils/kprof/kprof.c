@@ -145,10 +145,17 @@ static BOOL StartCommand(void)
     return TRUE;
 }
 
-/* Wait for the command or the time, whichever comes first */
-static BOOL KeepRunning(ULONGLONG Start)
+/* Milliseconds since Start. GetTickCount64 is Vista+; a DWORD difference
+ * stays right across the 49-day wrap for any run shorter than that. */
+static ULONGLONG ElapsedMs(DWORD Start)
 {
-    if (GetTickCount64() - Start >= (ULONGLONG)Options.Seconds * 1000)
+    return (DWORD)(GetTickCount() - Start);
+}
+
+/* Wait for the command or the time, whichever comes first */
+static BOOL KeepRunning(DWORD Start)
+{
+    if (ElapsedMs(Start) >= (ULONGLONG)Options.Seconds * 1000)
         return FALSE;
     if (Child && (WaitForSingleObject(Child, 0) == WAIT_OBJECT_0))
         return FALSE;
@@ -242,7 +249,8 @@ static int Stacks(void)
     PUCHAR Buffer;
     ULONG BufferSize = 8 * 1024 * 1024;
     DWORD Read, Written;
-    ULONGLONG Begin, Total = 0;
+    ULONGLONG Total = 0;
+    DWORD Begin;
     BOOL Ok;
 
     if (!LoadDriver())
@@ -291,7 +299,7 @@ static int Stacks(void)
     if (!StartCommand())
         Options.Seconds = 0;
 
-    Begin = GetTickCount64();
+    Begin = GetTickCount();
     for (;;)
     {
         Ok = KeepRunning(Begin);
@@ -322,7 +330,7 @@ static int Stacks(void)
                "unwind stopped early: kernel %I64u, user %I64u\n",
                Stats.Samples, Stats.Filtered, Stats.Dropped, Stats.KernelUnwindStops, Stats.UserUnwindStops);
     }
-    printf("kprof: wrote %I64u bytes to %ls in %I64u ms\n", Total, Options.Output, GetTickCount64() - Begin);
+    printf("kprof: wrote %I64u bytes to %ls in %I64u ms\n", Total, Options.Output, ElapsedMs(Begin));
 
     FinishCommand();
     CloseHandle(File);
@@ -402,7 +410,8 @@ static int Buckets(void)
     MODULEENTRY32W Module;
     CHAR Name[256];
     FILE *Out;
-    ULONGLONG Begin, Elapsed, Total = 0;
+    ULONGLONG Elapsed, Total = 0;
+    DWORD Begin;
     PRANGE Range;
 
     GetProcessAffinityMask(GetCurrentProcess(), &ProcessAffinity, (PDWORD_PTR)&SystemAffinity);
@@ -458,10 +467,10 @@ static int Buckets(void)
     printf("kprof: counting every %lu.%04lu ms in %lu ranges\n", Options.Interval / 10000, Options.Interval % 10000, RangeCount);
     if (!StartCommand())
         Options.Seconds = 0;
-    Begin = GetTickCount64();
+    Begin = GetTickCount();
     while (KeepRunning(Begin))
         Sleep(50);
-    Elapsed = GetTickCount64() - Begin;
+    Elapsed = ElapsedMs(Begin);
 
     for (i = 0; i < RangeCount; i++)
     {
