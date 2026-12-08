@@ -149,6 +149,11 @@ MiGrabDataSection(PSECTION_OBJECT_POINTERS SectionObjectPointer)
     return Segment;
 }
 
+#ifdef _WIN64
+static VOID MiReleaseImageRange(_Inout_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject);
+static VOID MiRelocateImagePage(_In_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject, _In_ ULONG Rva, _In_ PFN_NUMBER Page);
+#endif
+
 /* Somewhat grotesque, but eh... */
 PMM_IMAGE_SECTION_OBJECT ImageSectionObjectFromSegment(PMM_SECTION_SEGMENT Segment)
 {
@@ -1176,6 +1181,9 @@ MmDereferenceSegmentWithLock(
             MmFreePageTablesSectionSegment(&SectionSegments[i], NULL);
         }
 
+#ifdef _WIN64
+        MiReleaseImageRange(ImageSectionObject);
+#endif
         ExFreePoolWithTag(ImageSectionObject->Segments, TAG_MM_SECTION_SEGMENT);
         ExFreePoolWithTag(ImageSectionObject, TAG_MM_SECTION_SEGMENT);
     }
@@ -1608,6 +1616,24 @@ Failed:
                 IoFreeMdl(Mdl);;
                 return Status;
             }
+
+#ifdef _WIN64
+            /* Relocate what came from the file, for every process at once */
+            if (!FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT))
+            {
+                PMM_IMAGE_SECTION_OBJECT ImageSectionObject = ImageSectionObjectFromSegment(Segment);
+
+                if (ImageSectionObject->RelocationDelta)
+                {
+                    for (UINT i = 0; i < BYTES_TO_PAGES(ReadLength); i++)
+                    {
+                        MiRelocateImagePage(ImageSectionObject,
+                                            (ULONG)(Segment->Image.VirtualAddress + ChunkOffset + i * PAGE_SIZE),
+                                            Pages[i]);
+                    }
+                }
+            }
+#endif
 
 AssignPagesToSegment:
             MmLockSectionSegment(Segment);
@@ -3392,6 +3418,330 @@ MmspPageAlignSegments
     return TRUE;
 }
 
+/*
+ * IMAGE RANGES
+ *
+ * Windows gives every image section that can move (DYNAMIC_BASE) a base of
+ * its own and relocates its pages as they are read in, so that all processes
+ * share one relocated copy. Without that, two DLLs linked at the same base
+ * (as all of Chromium's are) collide in each process, and the loader relocates
+ * the second one there, copying every page it fixes up: tens of megabytes and
+ * seconds of processor time per process for chrome.dll.
+ *
+ * Here a 64-bit DLL keeps its preferred base unless another live image
+ * section holds that range; then it moves to a range taken from the top of
+ * the user address space, its relocations are read once, and
+ * MiRelocateImagePage applies them to each page read from the file. A
+ * process in which the new range is not free maps the image elsewhere, and
+ * its loader relocates from the new base, as before.
+ */
+#ifdef _WIN64
+#define MI_RELOCATED_IMAGE_TOP      0x000007F000000000ULL
+#define MI_RELOCATED_IMAGE_BOTTOM   0x0000070000000000ULL
+
+#ifndef IMAGE_REL_BASED_ABSOLUTE
+#define IMAGE_REL_BASED_ABSOLUTE    0
+#endif
+#ifndef IMAGE_REL_BASED_DIR64
+#define IMAGE_REL_BASED_DIR64       10
+#endif
+
+static LIST_ENTRY MiImageRangeList = { &MiImageRangeList, &MiImageRangeList };
+static KSPIN_LOCK MiImageRangeLock;
+static ULONG_PTR MiNextRelocatedImageBase = MI_RELOCATED_IMAGE_TOP;
+
+/* Whether no live image section holds part of the range. Lock held. */
+static
+BOOLEAN
+MiIsImageRangeFree(
+    _In_ ULONG_PTR Base,
+    _In_ SIZE_T Size)
+{
+    PLIST_ENTRY Entry;
+    PMM_IMAGE_SECTION_OBJECT Other;
+    ULONG_PTR OtherBase;
+
+    for (Entry = MiImageRangeList.Flink; Entry != &MiImageRangeList; Entry = Entry->Flink)
+    {
+        Other = CONTAINING_RECORD(Entry, MM_IMAGE_SECTION_OBJECT, ImageRangeEntry);
+        OtherBase = (ULONG_PTR)Other->BasedAddress;
+        if ((Base < OtherBase + Other->ImageSize) && (OtherBase < Base + Size))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static
+VOID
+MiReleaseImageRange(
+    _Inout_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject)
+{
+    KIRQL OldIrql;
+
+    if (ImageSectionObject->ImageRangeClaimed)
+    {
+        KeAcquireSpinLock(&MiImageRangeLock, &OldIrql);
+        RemoveEntryList(&ImageSectionObject->ImageRangeEntry);
+        KeReleaseSpinLock(&MiImageRangeLock, OldIrql);
+        ImageSectionObject->ImageRangeClaimed = FALSE;
+    }
+
+    if (ImageSectionObject->Relocations)
+    {
+        ExFreePoolWithTag(ImageSectionObject->Relocations, TAG_MM_SECTION_SEGMENT);
+        ImageSectionObject->Relocations = NULL;
+    }
+    if (ImageSectionObject->RelocationBlocks)
+    {
+        ExFreePoolWithTag(ImageSectionObject->RelocationBlocks, TAG_MM_SECTION_SEGMENT);
+        ImageSectionObject->RelocationBlocks = NULL;
+    }
+}
+
+/*
+ * Read the base relocations of the image, and index their blocks. Only
+ * 64-bit fixups that stay within their page qualify, which is what linkers
+ * produce in practice: a page can then be relocated on its own.
+ */
+static
+NTSTATUS
+MiLoadImageRelocations(
+    _In_ PFILE_OBJECT FileObject,
+    _Inout_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject)
+{
+    PVOID Header, HeaderBuffer, Data, DataBuffer;
+    ULONG HeaderSize, DataSize, Rva = 0, Size = 0, i, Offset, Count, Entry;
+    PIMAGE_DOS_HEADER DosHeader;
+    PIMAGE_NT_HEADERS64 NtHeaders;
+    PIMAGE_BASE_RELOCATION Block;
+    PMM_SECTION_SEGMENT Segment;
+    LARGE_INTEGER FileOffset;
+    PUSHORT Fixups;
+    ULONG PreviousVa = 0;
+    NTSTATUS Status;
+
+    /* Where the relocations are */
+    FileOffset.QuadPart = 0;
+    Status = ExeFmtpReadFile(FileObject, &FileOffset, PAGE_SIZE, &Header, &HeaderBuffer, &HeaderSize);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = STATUS_INVALID_IMAGE_FORMAT;
+    DosHeader = Header;
+    if ((HeaderSize >= sizeof(*DosHeader)) && (DosHeader->e_magic == IMAGE_DOS_SIGNATURE) &&
+        (DosHeader->e_lfanew > 0) && ((ULONG)DosHeader->e_lfanew + sizeof(IMAGE_NT_HEADERS64) <= HeaderSize))
+    {
+        NtHeaders = (PIMAGE_NT_HEADERS64)((PUCHAR)Header + DosHeader->e_lfanew);
+        if ((NtHeaders->Signature == IMAGE_NT_SIGNATURE) &&
+            (NtHeaders->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) &&
+            !(NtHeaders->FileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED) &&
+            (NtHeaders->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_BASERELOC))
+        {
+            Rva = NtHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].VirtualAddress;
+            Size = NtHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].Size;
+            Status = STATUS_SUCCESS;
+        }
+    }
+    ExFreePoolWithTag(HeaderBuffer, 'rXmM');
+    if (!NT_SUCCESS(Status) || !Size || (Size > 64 * 1024 * 1024))
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    /* In the file: in the raw data of the segment that maps them */
+    FileOffset.QuadPart = -1;
+    for (i = 0; i < ImageSectionObject->NrSegments; i++)
+    {
+        Segment = &ImageSectionObject->Segments[i];
+        if ((Rva >= Segment->Image.VirtualAddress) &&
+            ((ULONGLONG)Rva + Size <= Segment->Image.VirtualAddress + (ULONGLONG)Segment->RawLength.QuadPart))
+        {
+            FileOffset.QuadPart = Segment->Image.FileOffset + (Rva - Segment->Image.VirtualAddress);
+            break;
+        }
+    }
+    if (FileOffset.QuadPart < 0)
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    Status = ExeFmtpReadFile(FileObject, &FileOffset, Size, &Data, &DataBuffer, &DataSize);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (DataSize < Size)
+    {
+        ExFreePoolWithTag(DataBuffer, 'rXmM');
+        return STATUS_INVALID_IMAGE_FORMAT;
+    }
+
+    ImageSectionObject->Relocations = ExAllocatePoolWithTag(PagedPool, Size, TAG_MM_SECTION_SEGMENT);
+    if (ImageSectionObject->Relocations)
+        RtlCopyMemory(ImageSectionObject->Relocations, Data, Size);
+    ExFreePoolWithTag(DataBuffer, 'rXmM');
+    if (!ImageSectionObject->Relocations)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    ImageSectionObject->RelocationsSize = Size;
+
+    /* Check the blocks, and count them */
+    Count = 0;
+    for (Offset = 0; Offset + sizeof(IMAGE_BASE_RELOCATION) <= Size; Offset += Block->SizeOfBlock)
+    {
+        Block = (PIMAGE_BASE_RELOCATION)(ImageSectionObject->Relocations + Offset);
+        if ((Block->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION)) || (Block->SizeOfBlock & 1) ||
+            (Block->SizeOfBlock > Size - Offset) || (Block->VirtualAddress & (PAGE_SIZE - 1)) ||
+            (Block->VirtualAddress < PreviousVa) || (Block->VirtualAddress >= ImageSectionObject->ImageSize))
+        {
+            goto Invalid;
+        }
+        Fixups = (PUSHORT)(Block + 1);
+        for (i = 0; i < (Block->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(USHORT); i++)
+        {
+            Entry = Fixups[i];
+            if ((Entry >> 12) == IMAGE_REL_BASED_ABSOLUTE)
+                continue;
+            if (((Entry >> 12) != IMAGE_REL_BASED_DIR64) || ((Entry & 0xFFF) > PAGE_SIZE - sizeof(ULONG64)))
+                goto Invalid;
+        }
+        PreviousVa = Block->VirtualAddress;
+        Count++;
+    }
+
+    ImageSectionObject->RelocationBlocks = ExAllocatePoolWithTag(PagedPool, max(Count, 1) * sizeof(ULONG), TAG_MM_SECTION_SEGMENT);
+    if (!ImageSectionObject->RelocationBlocks)
+        goto Invalid;
+    Count = 0;
+    for (Offset = 0; Offset + sizeof(IMAGE_BASE_RELOCATION) <= Size; Offset += Block->SizeOfBlock)
+    {
+        Block = (PIMAGE_BASE_RELOCATION)(ImageSectionObject->Relocations + Offset);
+        ImageSectionObject->RelocationBlocks[Count++] = Offset;
+    }
+    ImageSectionObject->RelocationBlockCount = Count;
+    return STATUS_SUCCESS;
+
+Invalid:
+    DPRINT1("Not sharing relocations of %wZ: unexpected relocation blocks\n", &FileObject->FileName);
+    MiReleaseImageRange(ImageSectionObject);
+    return STATUS_INVALID_IMAGE_FORMAT;
+}
+
+static
+VOID
+MiAssignImageBase(
+    _In_ PFILE_OBJECT FileObject,
+    _Inout_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject)
+{
+    ULONG_PTR Base = (ULONG_PTR)ImageSectionObject->BasedAddress, NewBase = 0;
+    SIZE_T Size = ALIGN_UP_BY(ImageSectionObject->ImageSize, MM_VIRTMEM_GRANULARITY);
+    PSECTION_IMAGE_INFORMATION Information = &ImageSectionObject->ImageInformation;
+    KIRQL OldIrql;
+
+    if (!(Information->ImageCharacteristics & IMAGE_FILE_DLL) ||
+        (Information->Machine != IMAGE_FILE_MACHINE_AMD64) ||
+        !(Information->DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) ||
+        ImageSectionObject->MappedFlat || !Size)
+    {
+        return;
+    }
+
+    /* Its own range is free: keep it */
+    KeAcquireSpinLock(&MiImageRangeLock, &OldIrql);
+    if (MiIsImageRangeFree(Base, Size))
+    {
+        InsertTailList(&MiImageRangeList, &ImageSectionObject->ImageRangeEntry);
+        ImageSectionObject->ImageRangeClaimed = TRUE;
+        KeReleaseSpinLock(&MiImageRangeLock, OldIrql);
+        return;
+    }
+    KeReleaseSpinLock(&MiImageRangeLock, OldIrql);
+
+    if (!NT_SUCCESS(MiLoadImageRelocations(FileObject, ImageSectionObject)))
+        return;
+
+    /* Take a new range from the top */
+    KeAcquireSpinLock(&MiImageRangeLock, &OldIrql);
+    while (MiNextRelocatedImageBase - MI_RELOCATED_IMAGE_BOTTOM >= Size)
+    {
+        NewBase = ALIGN_DOWN_BY(MiNextRelocatedImageBase - Size, MM_VIRTMEM_GRANULARITY);
+        MiNextRelocatedImageBase = NewBase;
+        if (MiIsImageRangeFree(NewBase, Size))
+            break;
+        NewBase = 0;
+    }
+    if (NewBase)
+    {
+        ImageSectionObject->RelocationDelta = (LONG_PTR)(NewBase - Base);
+        ImageSectionObject->BasedAddress = (PVOID)NewBase;
+        Information->TransferAddress = (PVOID)((ULONG_PTR)Information->TransferAddress + ImageSectionObject->RelocationDelta);
+        InsertTailList(&MiImageRangeList, &ImageSectionObject->ImageRangeEntry);
+        ImageSectionObject->ImageRangeClaimed = TRUE;
+    }
+    KeReleaseSpinLock(&MiImageRangeLock, OldIrql);
+
+    if (!NewBase)
+        MiReleaseImageRange(ImageSectionObject);
+    else
+        DPRINT("Image %wZ moves from %p to %p\n", &FileObject->FileName, (PVOID)Base, (PVOID)NewBase);
+}
+
+/* Relocate a page of an image section read from the file, at Rva */
+static
+VOID
+MiRelocateImagePage(
+    _In_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject,
+    _In_ ULONG Rva,
+    _In_ PFN_NUMBER Page)
+{
+    PUCHAR Address;
+    KIRQL OldIrql;
+    ULONG Low, High, Middle, i, Offset;
+    PIMAGE_BASE_RELOCATION Block;
+    PUSHORT Fixups;
+    PIMAGE_DOS_HEADER DosHeader;
+    PIMAGE_NT_HEADERS64 NtHeaders;
+    LONG_PTR Delta = ImageSectionObject->RelocationDelta;
+
+    Address = MiMapPageInHyperSpace(PsGetCurrentProcess(), Page, &OldIrql);
+
+    /* The headers tell the loader the base the image is relocated to */
+    if (Rva == 0)
+    {
+        DosHeader = (PIMAGE_DOS_HEADER)Address;
+        if ((DosHeader->e_magic == IMAGE_DOS_SIGNATURE) && (DosHeader->e_lfanew > 0) &&
+            ((ULONG)DosHeader->e_lfanew + sizeof(IMAGE_NT_HEADERS64) <= PAGE_SIZE))
+        {
+            NtHeaders = (PIMAGE_NT_HEADERS64)(Address + DosHeader->e_lfanew);
+            if (NtHeaders->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+                NtHeaders->OptionalHeader.ImageBase += Delta;
+        }
+    }
+
+    /* The first block for this page */
+    Low = 0;
+    High = ImageSectionObject->RelocationBlockCount;
+    while (Low < High)
+    {
+        Middle = (Low + High) / 2;
+        Block = (PIMAGE_BASE_RELOCATION)(ImageSectionObject->Relocations + ImageSectionObject->RelocationBlocks[Middle]);
+        if (Block->VirtualAddress < Rva)
+            Low = Middle + 1;
+        else
+            High = Middle;
+    }
+
+    for (; Low < ImageSectionObject->RelocationBlockCount; Low++)
+    {
+        Block = (PIMAGE_BASE_RELOCATION)(ImageSectionObject->Relocations + ImageSectionObject->RelocationBlocks[Low]);
+        if (Block->VirtualAddress != Rva)
+            break;
+        Fixups = (PUSHORT)(Block + 1);
+        for (i = 0; i < (Block->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(USHORT); i++)
+        {
+            if ((Fixups[i] >> 12) != IMAGE_REL_BASED_DIR64)
+                continue;
+            Offset = Fixups[i] & 0xFFF;
+            *(PULONG64)(Address + Offset) += Delta;
+        }
+    }
+
+    MiUnmapPageInHyperSpace(PsGetCurrentProcess(), Address, OldIrql);
+}
+#endif /* _WIN64 */
+
 NTSTATUS
 ExeFmtpCreateImageSection(PFILE_OBJECT FileObject,
                           PMM_IMAGE_SECTION_OBJECT ImageSectionObject)
@@ -3732,6 +4082,11 @@ grab_image_section_object:
             return Status;
         }
 
+#ifdef _WIN64
+        /* Give a DLL that collides with another one a range of its own */
+        MiAssignImageBase(FileObject, ImageSectionObject);
+#endif
+
         Section->Segment = (PSEGMENT)ImageSectionObject;
         ASSERT(ImageSectionObject->Segments);
         ASSERT(ImageSectionObject->RefCount > 0);
@@ -3747,6 +4102,9 @@ grab_image_section_object:
             FileObject->SectionObjectPointer->ImageSectionObject = NULL;
             MiReleasePfnLock(OldIrql);
 
+#ifdef _WIN64
+            MiReleaseImageRange(ImageSectionObject);
+#endif
             ExFreePool(ImageSectionObject->Segments);
             ExFreePool(ImageSectionObject);
             ObDereferenceObject(Section);
