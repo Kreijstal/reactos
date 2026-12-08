@@ -1607,19 +1607,4 @@ mouse_event(
     NtUserSendInput(1, &Input, sizeof(INPUT));
 }
 
-BOOL
-WINAPI
-EnableMouseInPointer(_In_ BOOL fEnable)
-{
-    UNIMPLEMENTED;
-    return TRUE;
-}
-
-BOOL
-WINAPI
-IsMouseInPointerEnabled(VOID)
-{
-    return FALSE;
-}
-
 /* EOF */
