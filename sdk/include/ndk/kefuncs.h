@@ -361,6 +361,34 @@ KeSetProfileIrql(
     _In_ KIRQL ProfileIrql
 );
 
+//
+// ReactOS extension: call a routine on each profile interrupt, e.g. to
+// sample call stacks. It runs at profile IRQL on the interrupted stack, so
+// it must not take locks or touch memory that may not be resident.
+//
+typedef
+VOID
+(NTAPI *PKPROFILE_SAMPLE_ROUTINE)(
+    _In_ PKTRAP_FRAME TrapFrame,
+    _In_ KPROFILE_SOURCE Source,
+    _In_opt_ PVOID Context
+);
+
+NTSTATUS
+NTAPI
+KeStartProfileSampling(
+    _In_ PKPROFILE_SAMPLE_ROUTINE Routine,
+    _In_opt_ PVOID Context,
+    _In_ KPROFILE_SOURCE Source,
+    _In_ KAFFINITY Affinity
+);
+
+VOID
+NTAPI
+KeStopProfileSampling(
+    VOID
+);
+
 VOID
 NTAPI
 KeSetTimeIncrement(
