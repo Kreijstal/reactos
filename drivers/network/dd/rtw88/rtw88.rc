@@ -1,0 +1,5 @@
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "ReactOS Realtek RTL8821CU/RTL8811CU Wi-Fi Driver (NDIS 6.20)"
+#define REACTOS_STR_INTERNAL_NAME     "rtw88"
+#define REACTOS_STR_ORIGINAL_FILENAME "rtw88.sys"
+#include <reactos/version.rc>
