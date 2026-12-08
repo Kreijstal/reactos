@@ -3361,6 +3361,7 @@ ObInsertObject(IN PVOID Object,
     KPROCESSOR_MODE PreviousMode;
     NTSTATUS Status = STATUS_SUCCESS, RealStatus;
     BOOLEAN IsNewObject;
+    BOOLEAN AssignSecurity;
     PAGED_CODE();
 
     /* Get the Header */
@@ -3398,9 +3399,17 @@ ObInsertObject(IN PVOID Object,
             (ObjectType->TypeInfo.SecurityRequired) &&
             (NewObject == NULL)));
 
+    /* An object is given security if it is named or its type requires it.
+     * Windows 8 and later also give it to an unnamed object that is created
+     * with a security descriptor. */
+    AssignSecurity = (ObjectName != NULL) || ObjectType->TypeInfo.SecurityRequired;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    AssignSecurity = AssignSecurity || (ObjectCreateInfo->SecurityDescriptor != NULL);
+#endif
+
     /* Check if the object is unnamed and also doesn't have security */
     PreviousMode = KeGetPreviousMode();
-    if (!(ObjectType->TypeInfo.SecurityRequired) && !(ObjectName))
+    if (!AssignSecurity)
     {
         /* Assume failure */
         *Handle = NULL;
@@ -3557,7 +3566,7 @@ ObInsertObject(IN PVOID Object,
     if (InsertObject == Object)
     {
         /* Check if it's named or forces security */
-        if ((ObjectName) || (ObjectType->TypeInfo.SecurityRequired))
+        if (AssignSecurity)
         {
             /* Make sure it's inserted into an object directory */
             if ((ObjectNameInfo) && (ObjectNameInfo->Directory))
