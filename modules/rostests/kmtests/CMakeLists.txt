@@ -289,6 +289,7 @@ list(APPEND KMTEST_SOURCE
     ntos_cc/CcPinnedDirty_user.c
     ntos_cc/CcPinRead_user.c
     ntos_cc/CcSetFileSizes_user.c
+    ntos_io/FatMirrorWindows_user.c
     ntos_io/IoCreateFile_user.c
     ntos_io/IoDeviceFailedAdd_user.c
     ntos_io/IoDeviceObject_user.c
