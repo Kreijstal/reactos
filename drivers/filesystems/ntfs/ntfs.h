@@ -160,6 +160,12 @@ typedef struct
      * protects the shared $MFT mapping, after physical cluster allocation. */
     ERESOURCE MftAllocationResource;
     ERESOURCE MftContextResource;
+    /* Makes the write of a file record to $MFT one step for readers of
+     * records: a reader that copies a record while it is being written gets
+     * sectors of both versions, whose update sequence numbers do not match.
+     * Shared to read a record, exclusive to write one; taken after
+     * MftContextResource. */
+    ERESOURCE MftRecordResource;
 //    ERESOURCE FatResource;
 
     /* Serializes every read-modify-write of a directory's file record and

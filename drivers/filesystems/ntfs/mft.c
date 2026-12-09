@@ -2619,7 +2619,17 @@ ReadFileRecordInternal(PDEVICE_EXTENSION Vcb,
 
     DPRINT("ReadFileRecord(%p, %I64x, %p)\n", Vcb, index, file);
 
-    BytesRead = ReadAttribute(Vcb, Vcb->MFTContext, index * Vcb->NtfsInfo.BytesPerFileRecord, (PCHAR)file, Vcb->NtfsInfo.BytesPerFileRecord);
+    /* Not while the record is being written: see MftRecordResource */
+    ExAcquireResourceSharedLite(&Vcb->MftRecordResource, TRUE);
+    _SEH2_TRY
+    {
+        BytesRead = ReadAttribute(Vcb, Vcb->MFTContext, index * Vcb->NtfsInfo.BytesPerFileRecord, (PCHAR)file, Vcb->NtfsInfo.BytesPerFileRecord);
+    }
+    _SEH2_FINALLY
+    {
+        ExReleaseResourceLite(&Vcb->MftRecordResource);
+    }
+    _SEH2_END;
     if (BytesRead != Vcb->NtfsInfo.BytesPerFileRecord)
     {
         DPRINT1("ReadFileRecord failed: %I64u read, %lu expected\n", BytesRead, Vcb->NtfsInfo.BytesPerFileRecord);
@@ -3218,16 +3228,26 @@ UpdateFileRecordInternal(PDEVICE_EXTENSION Vcb,
     ((PFIXUP_ARRAY)((ULONG_PTR)FileRecord + FileRecord->Ntfs.UsaOffset))->USN =
         ((PFIXUP_ARRAY)((ULONG_PTR)WriteImage + WriteImage->Ntfs.UsaOffset))->USN;
 
-    // write the file record to the master file table
-    Status = WriteAttributeInternal(Vcb,
-                                    Vcb->MFTContext,
-                                    MftIndex * Vcb->NtfsInfo.BytesPerFileRecord,
-                                    (const PUCHAR)WriteImage,
-                                    Vcb->NtfsInfo.BytesPerFileRecord,
-                                    &BytesWritten,
-                                    FileRecord,
-                                    NULL,
-                                    TRUE);
+    // write the file record to the master file table, in one step for
+    // readers of records (MftRecordResource)
+    ExAcquireResourceExclusiveLite(&Vcb->MftRecordResource, TRUE);
+    _SEH2_TRY
+    {
+        Status = WriteAttributeInternal(Vcb,
+                                        Vcb->MFTContext,
+                                        MftIndex * Vcb->NtfsInfo.BytesPerFileRecord,
+                                        (const PUCHAR)WriteImage,
+                                        Vcb->NtfsInfo.BytesPerFileRecord,
+                                        &BytesWritten,
+                                        FileRecord,
+                                        NULL,
+                                        TRUE);
+    }
+    _SEH2_FINALLY
+    {
+        ExReleaseResourceLite(&Vcb->MftRecordResource);
+    }
+    _SEH2_END;
 
     if (!NT_SUCCESS(Status))
     {
@@ -6532,7 +6552,7 @@ BrowseIndexEntries(PDEVICE_EXTENSION Vcb,
  * ResumeAfter is given, the first match collating after that name. */
 static
 NTSTATUS
-NtfsSearchDirectoryIndex(PDEVICE_EXTENSION Vcb,
+NtfsSearchDirectoryIndexLocked(PDEVICE_EXTENSION Vcb,
                          ULONGLONG MFTIndex,
                          PUNICODE_STRING FileName,
                          PUNICODE_STRING ResumeAfter,
@@ -6617,6 +6637,40 @@ NtfsSearchDirectoryIndex(PDEVICE_EXTENSION Vcb,
     ExFreePoolWithTag(IndexRecord, TAG_NTFS);
     ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, MftRecord);
 
+    return Status;
+}
+
+/* The index is read under IndexResource, shared: whoever changes a directory's
+ * index holds it exclusively, and an index buffer read while it is being
+ * written back has sectors of both versions, whose update sequence numbers
+ * do not match. */
+static
+NTSTATUS
+NtfsSearchDirectoryIndex(PDEVICE_EXTENSION Vcb,
+                         ULONGLONG MFTIndex,
+                         PUNICODE_STRING FileName,
+                         PUNICODE_STRING ResumeAfter,
+                         PULONG FirstEntry,
+                         BOOLEAN DirSearch,
+                         BOOLEAN CaseSensitive,
+                         ULONGLONG *OutMFTIndex,
+                         PFILENAME_ATTRIBUTE OutFoundName)
+{
+    NTSTATUS Status;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceSharedLite(&Vcb->IndexResource, TRUE);
+    _SEH2_TRY
+    {
+        Status = NtfsSearchDirectoryIndexLocked(Vcb, MFTIndex, FileName, ResumeAfter, FirstEntry,
+                                                DirSearch, CaseSensitive, OutMFTIndex, OutFoundName);
+    }
+    _SEH2_FINALLY
+    {
+        ExReleaseResourceLite(&Vcb->IndexResource);
+        KeLeaveCriticalRegion();
+    }
+    _SEH2_END;
     return Status;
 }
 
