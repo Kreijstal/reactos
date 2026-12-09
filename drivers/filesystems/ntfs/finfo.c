@@ -1228,6 +1228,20 @@ NtfsSetEndOfFile(PNTFS_FCB Fcb,
         return Status;
     }
 
+    /* Resizing a stream in an extension record can rewrite the base record's
+     * $ATTRIBUTE_LIST (extents); the copy here must not undo that */
+    if (Holder != FileRecord)
+    {
+        Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+        if (!NT_SUCCESS(Status))
+        {
+            ReleaseAttributeContext(DataContext);
+            NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
+            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+            return Status;
+        }
+    }
+
     /* Extending EOF does not mean that the caller initialized the new tail.
      * Resident attributes, however, contain their entire value. */
     if (!DataContext->pRecord->IsNonResident)
@@ -1362,6 +1376,10 @@ NtfsSetAllocationInformation(PNTFS_FCB Fcb,
                                            AttributeOffset,
                                            Holder,
                                            AllocationInfo->AllocationSize.QuadPart);
+
+            /* The base record's $ATTRIBUTE_LIST may have changed with the extents */
+            if (NT_SUCCESS(Status) && Holder != FileRecord)
+                Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
             NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
         }
     }
