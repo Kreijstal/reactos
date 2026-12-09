@@ -209,6 +209,23 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
     return (Owed > NrFreedPages) ? (Owed - NrFreedPages) : 0;
 }
 
+/*
+ * MmGetLRUFirstUserPage and MmGetLRUNextUserPage hand out the page with a
+ * reference, which MmGetLRUNextUserPage drops again when it moves on. Starting
+ * over at the head of the list after a page went out must drop it too: kept,
+ * it is the last reference of a page that has just left every address space,
+ * which then belongs to nobody and is never freed. Every page the balancer
+ * paged out was lost that way.
+ */
+static
+VOID
+MiDropLRUReference(PFN_NUMBER Page)
+{
+    KIRQL OldIrql = MiAcquirePfnLock();
+    MmDereferencePage(Page);
+    MiReleasePfnLock(OldIrql);
+}
+
 NTSTATUS
 MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
 {
@@ -235,6 +252,7 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                 {
                     FirstPage = 0;
                 }
+                MiDropLRUReference(CurrentPage);
                 CurrentPage = MmGetLRUFirstUserPage();
                 if (FirstPage == 0)
                 {
@@ -361,6 +379,7 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
                     {
                         FirstPage = 0;
                     }
+                    MiDropLRUReference(CurrentPage);
                     CurrentPage = MmGetLRUFirstUserPage();
                     if (FirstPage == 0)
                     {
