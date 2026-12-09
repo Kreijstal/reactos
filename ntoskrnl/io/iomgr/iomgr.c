@@ -751,6 +751,11 @@ IoInitSystem(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
         return FALSE;
     }
 
+    /* A boot image that is only in part in memory has to be readable in
+     * full before the first user-mode image is mapped */
+    if (!_strnicmp(LoaderBlock->ArcBootDeviceName, "ramdisk(0)", 10))
+        IopWaitForRamdiskSource(LoaderBlock);
+
     /* Load the System DLL and its entrypoints */
     Status = PsLocateSystemDll();
     if (!NT_SUCCESS(Status))
