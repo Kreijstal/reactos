@@ -1111,6 +1111,13 @@ MmWorkingSetManager(VOID)
 {
     ULONG TotalWritten = 0;
 
+    /* Private pages can only go to a paging file. Without one that has room
+     * left -- a live session has none -- taking them out of working sets
+     * frees nothing: they are parked on the modified list, still not
+     * available, until their owner faults them straight back. */
+    if (MiFreeSwapPages == 0)
+        return 0;
+
     /* Taking one cluster from each process and then going back to sleep for a
      * second reclaims far less than a running process dirties in that second,
      * so the free list could only ever go down. Keep sweeping until the
