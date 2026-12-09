@@ -225,6 +225,171 @@ Cleanup:
     ok_eq_hex(Status, STATUS_SUCCESS);
 }
 
+#define EXTENT_SEED 0x1721
+
+/* Appends Count clusters to File from cluster Start, each followed by one of
+ * Other's, so that every cluster File gets is a run of its own. Returns the
+ * clusters appended. */
+static ULONG
+GrowInterleaved(HANDLE File, HANDLE Other, PUCHAR Buffer, ULONG ClusterSize, ULONG Start, ULONG Count)
+{
+    ULONG i;
+    NTSTATUS Status;
+
+    for (i = 0; i < Count; i++)
+    {
+        ULONGLONG Offset = (ULONGLONG)(Start + i) * ClusterSize;
+
+        NtfsKmtFillPattern(Buffer, ClusterSize, EXTENT_SEED, Offset);
+        Status = NtfsKmtWrite(File, Offset, Buffer, ClusterSize, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            ok(FALSE, "Appending cluster %lu failed with 0x%lx\n", Start + i, Status);
+            break;
+        }
+        RtlFillMemory(Buffer, ClusterSize, 'O');
+        Status = NtfsKmtWrite(Other, (ULONGLONG)(Start + i) * ClusterSize, Buffer, ClusterSize, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            ok(FALSE, "Appending to the other file failed with 0x%lx\n", Status);
+            break;
+        }
+    }
+    return i;
+}
+
+/* File reads back its Count clusters of pattern */
+static VOID
+CheckClusters(HANDLE File, PUCHAR Buffer, ULONG ClusterSize, ULONG Count, PCSTR When)
+{
+    ULONG_PTR Read;
+    NTSTATUS Status;
+    ULONG i;
+
+    for (i = 0; i < Count; i++)
+    {
+        Status = NtfsKmtRead(File, (ULONGLONG)i * ClusterSize, Buffer, ClusterSize, &Read);
+        if (!NT_SUCCESS(Status) || Read != ClusterSize ||
+            NtfsKmtCheckPattern(Buffer, ClusterSize, EXTENT_SEED, (ULONGLONG)i * ClusterSize) != (SIZE_T)-1)
+        {
+            ok(FALSE, "%s: cluster %lu reads back wrong (0x%lx, %Iu bytes)\n", When, i, Status, Read);
+            return;
+        }
+    }
+}
+
+static ULONG
+CountExtents(HANDLE File)
+{
+    STARTING_VCN_INPUT_BUFFER Vcn;
+    PRETRIEVAL_POINTERS_BUFFER Pointers;
+    ULONG Size = 256 * 1024, Count = 0;
+    NTSTATUS Status;
+
+    Pointers = NtfsKmtAlloc(Size);
+    if (Pointers == NULL)
+        return 0;
+    Vcn.StartingVcn.QuadPart = 0;
+    Status = NtfsKmtFsctl(File, FSCTL_GET_RETRIEVAL_POINTERS, &Vcn, sizeof(Vcn), Pointers, Size, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+        Count = Pointers->ExtentCount;
+    NtfsKmtFree(Pointers);
+    return Count;
+}
+
+/* The mapping pairs of a file on fragmented space outgrow its file record.
+ * Like Windows, NTFS then splits $DATA into extents in extension records,
+ * named by the $ATTRIBUTE_LIST, and the file grows on: growth must not fail
+ * with STATUS_DISK_FULL while the volume has room (bug 1721). */
+static VOID
+TestAttributeExtents(PCWSTR Root)
+{
+    const ULONG Runs = 1200, Regrowth = 400, Kept = 16;
+    WCHAR Dir[MAX_PATH], Path[MAX_PATH], OtherPath[MAX_PATH];
+    HANDLE File = NULL, Other = NULL;
+    FILE_FS_SIZE_INFORMATION VolumeSize;
+    FILE_STANDARD_INFORMATION Standard;
+    IO_STATUS_BLOCK IoStatus;
+    PUCHAR Buffer = NULL;
+    ULONG ClusterSize, Grown, Extents;
+    NTSTATUS Status;
+
+    Status = NtfsKmtPrepareDirectory(Root, L"KMT_NTFS_ALLOC_EXTENTS", Dir);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) return;
+    NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Dir, L"extents.bin");
+    NtfsKmtJoin(OtherPath, RTL_NUMBER_OF(OtherPath), Dir, L"other.bin");
+    Status = NtfsKmtCreate(&File, NULL, Path, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, 0,
+                           FILE_CREATE, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) goto Cleanup;
+    Status = NtfsKmtCreate(&Other, NULL, OtherPath, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, 0,
+                           FILE_CREATE, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) goto Cleanup;
+    Status = ZwQueryVolumeInformationFile(File, &IoStatus, &VolumeSize, sizeof(VolumeSize), FileFsSizeInformation);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) goto Cleanup;
+    ClusterSize = VolumeSize.SectorsPerAllocationUnit * VolumeSize.BytesPerSector;
+    if ((ULONGLONG)VolumeSize.AvailableAllocationUnits.QuadPart < 4ULL * (Runs + Regrowth))
+    {
+        skip(FALSE, "Not enough free space for %lu clusters\n", 4 * (Runs + Regrowth));
+        goto Cleanup;
+    }
+    Buffer = NtfsKmtAlloc(ClusterSize);
+    if (Buffer == NULL) { ok(FALSE, "buffer allocation failed\n"); goto Cleanup; }
+
+    Grown = GrowInterleaved(File, Other, Buffer, ClusterSize, 0, Runs);
+    ok_eq_ulong(Grown, Runs);
+    Extents = CountExtents(File);
+    trace("%lu clusters in %lu runs\n", Grown, Extents);
+    if (Extents < Runs / 2)
+    {
+        /* The allocator kept the file together: no record overflowed */
+        skip(FALSE, "Only %lu runs for %lu clusters\n", Extents, Grown);
+    }
+    Status = NtfsKmtQueryStandard(File, &Standard);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_longlong(Standard.EndOfFile.QuadPart, (LONGLONG)Grown * ClusterSize);
+    ok_eq_longlong(Standard.AllocationSize.QuadPart, (LONGLONG)Grown * ClusterSize);
+    CheckClusters(File, Buffer, ClusterSize, Grown, "grown");
+
+    /* Opened again, the file finds every extent through its attribute list */
+    ZwClose(File); File = NULL;
+    Status = NtfsKmtOpen(&File, Path, FILE_ALL_ACCESS, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) goto Cleanup;
+    Status = NtfsKmtQueryStandard(File, &Standard);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_longlong(Standard.AllocationSize.QuadPart, (LONGLONG)Grown * ClusterSize);
+    ok_eq_ulong(CountExtents(File), Extents);
+    CheckClusters(File, Buffer, ClusterSize, Grown, "reopened");
+
+    /* Truncated, the later extents go; grown again, they come back */
+    Status = SetSize(File, (ULONGLONG)Kept * ClusterSize);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) goto Cleanup;
+    CheckClusters(File, Buffer, ClusterSize, Kept, "truncated");
+    Grown = Kept + GrowInterleaved(File, Other, Buffer, ClusterSize, Kept, Runs + Regrowth - Kept);
+    ok_eq_ulong(Grown, Runs + Regrowth);
+    ZwClose(File); File = NULL;
+    Status = NtfsKmtOpen(&File, Path, GENERIC_READ, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) goto Cleanup;
+    Status = NtfsKmtQueryStandard(File, &Standard);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_longlong(Standard.EndOfFile.QuadPart, (LONGLONG)Grown * ClusterSize);
+    CheckClusters(File, Buffer, ClusterSize, Grown, "regrown");
+
+Cleanup:
+    if (Buffer != NULL) NtfsKmtFree(Buffer);
+    if (Other != NULL) ZwClose(Other);
+    if (File != NULL) ZwClose(File);
+    Status = NtfsKmtDeleteTree(Dir);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+}
+
 START_TEST(NtfsAllocation)
 {
     WCHAR Root[MAX_PATH];
@@ -233,4 +398,5 @@ START_TEST(NtfsAllocation)
     TestFailedResidentGrowth(Root);
     TestCrowdedGrowth(Root, 8);
     TestCrowdedGrowth(Root, 30);
+    TestAttributeExtents(Root);
 }

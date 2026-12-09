@@ -51,6 +51,7 @@ PrepareAttributeContext(PNTFS_ATTR_RECORD AttrRecord)
     }
 
     Context->DirectIo = FALSE;
+    Context->FirstExtentEnd = 0;
 
     // Allocate memory for a copy of the attribute
     Context->pRecord = ExAllocatePoolWithTag(NonPagedPool, AttrRecord->Length, TAG_NTFS);
@@ -68,7 +69,8 @@ PrepareAttributeContext(PNTFS_ATTR_RECORD AttrRecord)
     {
         LONGLONG DataRunOffset;
         ULONGLONG DataRunLength;
-        ULONGLONG NextVBN = 0;
+        /* An extent's runs map its VCNs from its LowestVCN on */
+        ULONGLONG NextVBN = AttrRecord->NonResident.LowestVCN;
         BOOLEAN IsSparse;
         PUCHAR DataRun = (PUCHAR)((ULONG_PTR)Context->pRecord + Context->pRecord->NonResident.MappingPairsOffset);
 
@@ -149,6 +151,61 @@ NtfsAttributeNamesEqual(
     return TRUE;
 }
 
+/* The attribute a list entry names, in the extension record that holds it */
+static
+NTSTATUS
+NtfsFindListedAttribute(PDEVICE_EXTENSION Vcb,
+                        PFILE_RECORD_HEADER Record,
+                        PNTFS_ATTRIBUTE_LIST_ITEM Item,
+                        PNTFS_ATTR_CONTEXT *AttrCtx,
+                        PULONG Offset)
+{
+    PNTFS_ATTR_RECORD Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)Record + Record->AttributeOffset);
+    PNTFS_ATTR_RECORD End = (PNTFS_ATTR_RECORD)((ULONG_PTR)Record + Record->BytesInUse);
+
+    while (Attribute < End && Attribute->Type != AttributeEnd && Attribute->Length != 0)
+    {
+        if (Attribute->Type == Item->Type && Attribute->Instance == Item->Instance)
+        {
+            *AttrCtx = PrepareAttributeContext(Attribute);
+            if (*AttrCtx == NULL)
+                return STATUS_INSUFFICIENT_RESOURCES;
+
+            (*AttrCtx)->FileMFTIndex = Record->MFTRecordNumber;
+            if (Offset != NULL)
+                *Offset = (ULONG)((ULONG_PTR)Attribute - (ULONG_PTR)Record);
+            return STATUS_SUCCESS;
+        }
+
+        Attribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)Attribute + Attribute->Length);
+    }
+
+    DPRINT("Record %I64u lacks the attribute its list entry names\n", Record->MFTRecordNumber);
+    return STATUS_FILE_CORRUPT_ERROR;
+}
+
+/* A context found through a base record also maps the extents that follow the first one */
+static
+NTSTATUS
+NtfsFindAttributeExtents(PDEVICE_EXTENSION Vcb,
+                         PFILE_RECORD_HEADER MftRecord,
+                         PNTFS_ATTR_CONTEXT *AttrCtx)
+{
+    NTSTATUS Status;
+
+    if (MftRecord->BaseFileRecord != 0)
+        return STATUS_SUCCESS;
+
+    Status = NtfsLoadAttributeExtents(Vcb, MftRecord, *AttrCtx);
+    if (!NT_SUCCESS(Status))
+    {
+        ReleaseAttributeContext(*AttrCtx);
+        *AttrCtx = NULL;
+    }
+
+    return Status;
+}
+
 /**
 * @name FindAttribute
 * @implemented
@@ -180,7 +237,9 @@ FindAttribute(PDEVICE_EXTENSION Vcb,
     Status = FindFirstAttribute(&Context, Vcb, MftRecord, FALSE, &Attribute);
     while (NT_SUCCESS(Status))
     {
-        if (Attribute->Type == Type && Attribute->NameLength == NameLength)
+        /* Of an attribute split into extents, the first one stands for it */
+        if (Attribute->Type == Type && Attribute->NameLength == NameLength &&
+            (!Attribute->IsNonResident || Attribute->NonResident.LowestVCN == 0))
         {
             if (NameLength != 0)
             {
@@ -203,6 +262,11 @@ FindAttribute(PDEVICE_EXTENSION Vcb,
                 /* Found it, fill up the context and return. */
                 DPRINT("Found context\n");
                 *AttrCtx = PrepareAttributeContext(Attribute);
+                if (*AttrCtx == NULL)
+                {
+                    FindCloseAttribute(&Context);
+                    return STATUS_INSUFFICIENT_RESOURCES;
+                }
 
                 (*AttrCtx)->FileMFTIndex = MftRecord->MFTRecordNumber;
 
@@ -210,7 +274,7 @@ FindAttribute(PDEVICE_EXTENSION Vcb,
                     *Offset = Context.Offset;
 
                 FindCloseAttribute(&Context);
-                return STATUS_SUCCESS;
+                return NtfsFindAttributeExtents(Vcb, MftRecord, AttrCtx);
             }
         }
 
@@ -239,6 +303,7 @@ FindAttribute(PDEVICE_EXTENSION Vcb,
                 Found = TRUE;
             }
 
+            /* The list is sorted by starting VCN: the first entry is the first extent */
             if (Found == TRUE)
             {
                 /* Get the MFT Index of attribute */
@@ -262,11 +327,14 @@ FindAttribute(PDEVICE_EXTENSION Vcb,
                     FindCloseAttribute(&Context);
                     return STATUS_OBJECT_NAME_NOT_FOUND;
                 }
-                /* Read the new file record */
-                ReadFileRecord(Vcb, MftIndex, RemoteHdr);
-                Status = FindAttribute(Vcb, RemoteHdr, Type, Name, NameLength, AttrCtx, Offset);
+                /* Read the new file record, and the attribute the entry names in it */
+                Status = ReadFileRecord(Vcb, MftIndex, RemoteHdr);
+                if (NT_SUCCESS(Status))
+                    Status = NtfsFindListedAttribute(Vcb, RemoteHdr, AttrListItem, AttrCtx, Offset);
                 ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, RemoteHdr);
                 FindCloseAttribute(&Context);
+                if (NT_SUCCESS(Status))
+                    Status = NtfsFindAttributeExtents(Vcb, MftRecord, AttrCtx);
                 return Status;
             }
         }
@@ -686,6 +754,8 @@ NtfsCommitAttributeContext(PDEVICE_EXTENSION Vcb,
         Attribute = (PNTFS_ATTR_RECORD)((PUCHAR)Holder + Offset);
         ASSERT(Attribute->Length == Context->pRecord->Length);
         RtlCopyMemory(Attribute, Context->pRecord, Attribute->Length);
+        if (Attribute->IsNonResident)
+            Attribute->NonResident.HighestVCN = NtfsFirstExtentHighestVcn(Context);
     }
     Status = UpdateFileRecord(Vcb, Context->FileMFTIndex & NTFS_MFT_MASK, Holder);
     NtfsReleaseAttributeHolder(Vcb, Record, Holder);
@@ -1118,7 +1188,6 @@ NtfsTrimAllocation(
     ULONG BytesPerCluster = Vcb->NtfsInfo.BytesPerCluster;
     PFILE_RECORD_HEADER FileRecord;
     PNTFS_ATTR_CONTEXT DataContext;
-    PNTFS_ATTR_RECORD DestinationAttribute;
     ULONG AttributeOffset;
     ULONGLONG NeededSize = 0;
     NTSTATUS Status;
@@ -1162,14 +1231,12 @@ NtfsTrimAllocation(
                               AttributeOffset,
                               FileRecord,
                               (ULONG)((DataContext->pRecord->NonResident.AllocatedSize - NeededSize) / BytesPerCluster));
+        /* FreeClusters() wrote the shorter allocation; the stream may have moved to
+         * another record on the way, so the context says where it is now */
         if (NT_SUCCESS(Status))
         {
-            DestinationAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttributeOffset);
-            DestinationAttribute->NonResident.AllocatedSize = NeededSize;
-
-            Status = UpdateFileRecord(Vcb, DataContext->FileMFTIndex & NTFS_MFT_MASK, FileRecord);
-            if (NT_SUCCESS(Status))
-                Fcb->RFCB.AllocationSize.QuadPart = NeededSize;
+            ASSERT(DataContext->pRecord->NonResident.AllocatedSize == NeededSize);
+            Fcb->RFCB.AllocationSize.QuadPart = NeededSize;
         }
     }
 
@@ -1334,8 +1401,9 @@ SetNonResidentAttributeDataLength(PDEVICE_EXTENSION Vcb,
     DestinationAttribute->NonResident.InitializedSize = AttrContext->pRecord->NonResident.InitializedSize;
 
     /* AddRun() and FreeClusters() keep HighestVCN on the last VCN the runs
-     * describe, holes included, so it's carried over rather than recomputed */
-    DestinationAttribute->NonResident.HighestVCN = AttrContext->pRecord->NonResident.HighestVCN;
+     * describe, holes included, so it's carried over rather than recomputed.
+     * Of an attribute split into extents, this record maps only the first. */
+    DestinationAttribute->NonResident.HighestVCN = NtfsFirstExtentHighestVcn(AttrContext);
 
     DPRINT("Allocated Size: %I64u\n", DestinationAttribute->NonResident.AllocatedSize);
 
@@ -5534,7 +5602,15 @@ NtfsDeleteAttributeFromFile(PDEVICE_EXTENSION DeviceExt,
     {
         ULONGLONG ClusterCount = AttrContext->pRecord->NonResident.HighestVCN + 1;
 
-        Status = FreeClusters(DeviceExt, AttrContext, AttrOffset, Holder, (ULONG)ClusterCount);
+        Status = NtfsFreeAttributeClusters(DeviceExt, AttrContext, AttrOffset, Holder, BaseRecord, (ULONG)ClusterCount);
+
+        /* Freeing the extents of a split attribute can move its first one out of the base */
+        if (NT_SUCCESS(Status) && (AttrContext->FileMFTIndex & NTFS_MFT_MASK) != Holder->MFTRecordNumber)
+        {
+            NtfsReleaseAttributeHolder(DeviceExt, BaseRecord, Holder);
+            Holder = NULL;
+            Status = NtfsResolveAttributeHolder(DeviceExt, AttrContext, BaseRecord, &Holder, &AttrOffset);
+        }
     }
 
     if (NT_SUCCESS(Status))
