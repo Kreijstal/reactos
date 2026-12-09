@@ -105,6 +105,31 @@ MiFlushReleasedSystemPtes(
 #endif
 }
 
+/*
+ * Released PTEs wait here until a batch of them is flushed from every TLB at
+ * once, as Windows does, instead of one shootdown of every processor per
+ * release: an MDL mapping is released for every buffered I/O, every cache
+ * view page brought in and every receive of a socket. A PTE may be reused
+ * only after the flush; until then it is zero, and it is not counted free.
+ */
+#define MI_PENDING_PTE_RUNS     64
+#define MI_PENDING_PTE_LIMIT    1024
+
+typedef struct _MI_PENDING_PTE_RUN
+{
+    PMMPTE StartingPte;
+    ULONG NumberOfPtes;
+} MI_PENDING_PTE_RUN;
+
+static MI_PENDING_PTE_RUN MiPendingPteRuns[MaximumPtePoolTypes][MI_PENDING_PTE_RUNS];
+static ULONG MiPendingPteRunCount[MaximumPtePoolTypes];
+static ULONG MiPendingPteCount[MaximumPtePoolTypes];
+
+static
+VOID
+MiFlushPendingSystemPtes(IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType,
+                         IN OUT PKIRQL OldIrql);
+
 //
 // The free System Page Table Entries are stored in a bunch of clusters,
 // each consisting of one or more PTEs.  These PTE clusters are connected
@@ -171,6 +196,7 @@ MiReserveAlignedSystemPtes(IN ULONG NumberOfPtes,
     //
     OldIrql = KeAcquireQueuedSpinLock(LockQueueSystemSpaceLock);
 
+Retry:
     //
     // Find the last cluster in the list that doesn't contain enough PTEs
     //
@@ -201,6 +227,15 @@ MiReserveAlignedSystemPtes(IN ULONG NumberOfPtes,
     //
     if (PreviousPte->u.List.NextEntry == MM_EMPTY_PTE_LIST)
     {
+        //
+        // Released PTEs waiting for their flush can make up the difference
+        //
+        if (MiPendingPteRunCount[SystemPtePoolType] != 0)
+        {
+            MiFlushPendingSystemPtes(SystemPtePoolType, &OldIrql);
+            goto Retry;
+        }
+
         //
         // Release the System PTE lock and return failure
         //
@@ -327,38 +362,16 @@ MiReserveSystemPtes(IN ULONG NumberOfPtes,
     return PointerPte;
 }
 
+/* Puts released PTEs, flushed from every TLB, back on the free cluster list.
+ * The System PTE lock is held. */
+static
 VOID
-NTAPI
-MiReleaseSystemPtes(IN PMMPTE StartingPte,
-                    IN ULONG NumberOfPtes,
-                    IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType)
+MiInsertFreeSystemPtes(IN PMMPTE StartingPte,
+                       IN ULONG NumberOfPtes,
+                       IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType)
 {
-    KIRQL OldIrql;
     ULONG ClusterSize;
     PMMPTE PreviousPte, NextPte, InsertPte;
-
-    //
-    // Check to make sure the PTE address is within bounds
-    //
-    ASSERT(NumberOfPtes != 0);
-    ASSERT(StartingPte >= MmSystemPtesStart[SystemPtePoolType]);
-    ASSERT(StartingPte + NumberOfPtes - 1 <= MmSystemPtesEnd[SystemPtePoolType]);
-
-    //
-    // Zero PTEs
-    //
-    RtlZeroMemory(StartingPte, NumberOfPtes * sizeof(MMPTE));
-
-    //
-    // Invalidate the released range on every processor before the PTEs
-    // become reusable
-    //
-    MiFlushReleasedSystemPtes(StartingPte, NumberOfPtes);
-
-    //
-    // Acquire the System PTE lock
-    //
-    OldIrql = KeAcquireQueuedSpinLock(LockQueueSystemSpaceLock);
 
     //
     // Increase availability
@@ -449,6 +462,94 @@ MiReleaseSystemPtes(IN PMMPTE StartingPte,
     //
     StartingPte->u.List.NextEntry = InsertPte->u.List.NextEntry;
     InsertPte->u.List.NextEntry = StartingPte - MmSystemPteBase;
+}
+
+
+/* Flushes the pending PTEs from every TLB and frees them. The System PTE lock
+ * is held on entry and on return, at OldIrql's level; it is dropped across the
+ * flush. */
+static
+VOID
+MiFlushPendingSystemPtes(IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType,
+                         IN OUT PKIRQL OldIrql)
+{
+    MI_PENDING_PTE_RUN Runs[MI_PENDING_PTE_RUNS];
+    ULONG Count, i;
+
+    Count = MiPendingPteRunCount[SystemPtePoolType];
+    if (Count == 0)
+        return;
+    RtlCopyMemory(Runs, MiPendingPteRuns[SystemPtePoolType], Count * sizeof(Runs[0]));
+    MiPendingPteRunCount[SystemPtePoolType] = 0;
+    MiPendingPteCount[SystemPtePoolType] = 0;
+    KeReleaseQueuedSpinLock(LockQueueSystemSpaceLock, *OldIrql);
+
+#if defined(CONFIG_SMP) && !MI_TB_FLUSH_IS_BROADCAST
+    /* One shootdown for all of them */
+    if (Count == 1)
+        MiFlushReleasedSystemPtes(Runs[0].StartingPte, Runs[0].NumberOfPtes);
+    else
+        KeFlushEntireTb(TRUE, TRUE);
+#else
+    for (i = 0; i < Count; i++)
+        MiFlushReleasedSystemPtes(Runs[i].StartingPte, Runs[i].NumberOfPtes);
+#endif
+
+    *OldIrql = KeAcquireQueuedSpinLock(LockQueueSystemSpaceLock);
+    for (i = 0; i < Count; i++)
+        MiInsertFreeSystemPtes(Runs[i].StartingPte, Runs[i].NumberOfPtes, SystemPtePoolType);
+}
+
+VOID
+NTAPI
+MiReleaseSystemPtes(IN PMMPTE StartingPte,
+                    IN ULONG NumberOfPtes,
+                    IN MMSYSTEM_PTE_POOL_TYPE SystemPtePoolType)
+{
+    KIRQL OldIrql;
+    ULONG Index;
+
+    //
+    // Check to make sure the PTE address is within bounds
+    //
+    ASSERT(NumberOfPtes != 0);
+    ASSERT(StartingPte >= MmSystemPtesStart[SystemPtePoolType]);
+    ASSERT(StartingPte + NumberOfPtes - 1 <= MmSystemPtesEnd[SystemPtePoolType]);
+
+    //
+    // Zero PTEs
+    //
+    RtlZeroMemory(StartingPte, NumberOfPtes * sizeof(MMPTE));
+
+    //
+    // Acquire the System PTE lock
+    //
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueSystemSpaceLock);
+
+    //
+    // Make room, then queue the PTEs for the next flush
+    //
+    if ((MiPendingPteRunCount[SystemPtePoolType] == MI_PENDING_PTE_RUNS) ||
+        (MiPendingPteCount[SystemPtePoolType] + NumberOfPtes > MI_PENDING_PTE_LIMIT))
+    {
+        MiFlushPendingSystemPtes(SystemPtePoolType, &OldIrql);
+    }
+    if ((NumberOfPtes > MI_PENDING_PTE_LIMIT) ||
+        (MiPendingPteRunCount[SystemPtePoolType] == MI_PENDING_PTE_RUNS))
+    {
+        /* Too large to wait, or another processor queued in the meantime */
+        KeReleaseQueuedSpinLock(LockQueueSystemSpaceLock, OldIrql);
+        MiFlushReleasedSystemPtes(StartingPte, NumberOfPtes);
+        OldIrql = KeAcquireQueuedSpinLock(LockQueueSystemSpaceLock);
+        MiInsertFreeSystemPtes(StartingPte, NumberOfPtes, SystemPtePoolType);
+    }
+    else
+    {
+        Index = MiPendingPteRunCount[SystemPtePoolType]++;
+        MiPendingPteRuns[SystemPtePoolType][Index].StartingPte = StartingPte;
+        MiPendingPteRuns[SystemPtePoolType][Index].NumberOfPtes = NumberOfPtes;
+        MiPendingPteCount[SystemPtePoolType] += NumberOfPtes;
+    }
 
     //
     // Release the System PTE lock
