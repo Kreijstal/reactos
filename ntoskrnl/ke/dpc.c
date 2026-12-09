@@ -1082,8 +1082,24 @@ BOOLEAN
 NTAPI
 KeIsExecutingDpc(VOID)
 {
-    /* Return if the Dpc Routine is active */
-    return KeGetCurrentPrcb()->DpcRoutineActive;
+    /* Return if the Dpc Routine is active. Read the flag in one access to
+     * the processor's own PCR: the caller can be at PASSIVE_LEVEL, and a
+     * thread that is preempted between taking its PRCB and reading the flag
+     * can resume on another processor, and then read the flag of a
+     * processor that is running DPCs. */
+#if defined(_M_AMD64)
+    return __readgsbyte(FIELD_OFFSET(KIPCR, Prcb.DpcRoutineActive));
+#elif defined(_M_IX86)
+    return __readfsbyte(FIELD_OFFSET(KIPCR, PrcbData.DpcRoutineActive));
+#else
+    BOOLEAN Active;
+    KIRQL OldIrql;
+
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+    Active = KeGetCurrentPrcb()->DpcRoutineActive;
+    KeLowerIrql(OldIrql);
+    return Active;
+#endif
 }
 
 /*
