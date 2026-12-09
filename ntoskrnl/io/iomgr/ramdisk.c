@@ -285,3 +285,67 @@ IopStartRamdisk(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     //
     return STATUS_SUCCESS;
 }
+
+/*
+ * The loader put only a part of the boot image in memory (it said
+ * RDSOURCELENGTH=): the rest is read from the image file, which ramdisk.sys
+ * first has to find on a disk. Nothing may read that part before then. A read
+ * of it that waits holds, through CDFS, the volume-wide file resource of the
+ * boot volume, which every other open and close on that volume needs too --
+ * loading the drivers that bring up the disk holding the file among them, so
+ * the read would wait forever. Up to here only kernel-mode images have been
+ * read from the boot volume, and those have to be in memory anyway (they are
+ * loaded holding MmSystemLoadLock); the first user-mode image is ntdll.dll,
+ * which PsLocateSystemDll maps next. So wait for the file here, with the
+ * system drivers loaded and the disks being enumerated.
+ */
+CODE_SEG("INIT")
+VOID
+NTAPI
+IopWaitForRamdiskSource(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
+{
+    UNICODE_STRING ObjectName = RTL_CONSTANT_STRING(DD_RAMDISK_DEVICE_NAME_U);
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE DriverHandle;
+    ULONG Seconds = 120;
+    NTSTATUS Status;
+
+    if (!LoaderBlock->LoadOptions ||
+        !strstr(LoaderBlock->LoadOptions, "RDSOURCELENGTH="))
+    {
+        return;
+    }
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &ObjectName,
+                               OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    Status = ZwOpenFile(&DriverHandle,
+                        GENERIC_ALL | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        FILE_SYNCHRONOUS_IO_NONALERT);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwDeviceIoControlFile(DriverHandle,
+                                       NULL,
+                                       NULL,
+                                       NULL,
+                                       &IoStatusBlock,
+                                       FSCTL_WAIT_RAM_DISK_SOURCE,
+                                       &Seconds,
+                                       sizeof(Seconds),
+                                       NULL,
+                                       0);
+        ZwClose(DriverHandle);
+    }
+    if (Status != STATUS_SUCCESS)
+    {
+        DPRINT1("The rest of the boot image is not available (0x%lx): reading it will wait\n", Status);
+    }
+}
+
+/* EOF */

@@ -45,6 +45,14 @@ DEFINE_GUID(GUID_BUS_TYPE_RAMDISK, 0x9D6D66A6, 0x0B0C, 0x4563, 0x90, 0x77, 0xA0,
 #define FSCTL_CREATE_RAM_DISK               CTL_CODE(FILE_DEVICE_VIRTUAL_DISK, 0x0000, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 //
+// ReactOS: wait until the file that holds the part of the boot image the
+// loader did not put in memory (RDSOURCELENGTH=) has been found. Input: a
+// ULONG, the longest wait in seconds. STATUS_SUCCESS when the file is open,
+// or when the whole image is in memory; STATUS_TIMEOUT otherwise.
+//
+#define FSCTL_WAIT_RAM_DISK_SOURCE          CTL_CODE(FILE_DEVICE_VIRTUAL_DISK, 0x0800, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+//
 // Disk Types
 //
 #define RAMDISK_REGISTRY_DISK               1 // Loaded from the registry

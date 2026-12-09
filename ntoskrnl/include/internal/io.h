@@ -1350,6 +1350,13 @@ IopStartRamdisk(
     IN PLOADER_PARAMETER_BLOCK LoaderBlock
 );
 
+CODE_SEG("INIT")
+VOID
+NTAPI
+IopWaitForRamdiskSource(
+    IN PLOADER_PARAMETER_BLOCK LoaderBlock
+);
+
 //
 // Configuration Routines
 //
