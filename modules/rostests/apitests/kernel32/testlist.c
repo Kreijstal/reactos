@@ -49,6 +49,7 @@ extern void func_lstrcpynW(void);
 extern void func_lstrlen(void);
 extern void func_MailslotRead(void);
 extern void func_MultiByteToWideChar(void);
+extern void func_NewThreadContext(void);
 extern void func_ObjectLabel(void);
 extern void func_Pipes(void);
 extern void func_PrivateNamespace(void);
@@ -124,6 +125,7 @@ const struct test winetest_testlist[] =
     { "lstrlen",                     func_lstrlen },
     { "MailslotRead",                func_MailslotRead },
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
+    { "NewThreadContext",            func_NewThreadContext },
     { "ObjectLabel",                 func_ObjectLabel },
     { "Pipes",                       func_Pipes },
     { "PrivateNamespace",            func_PrivateNamespace },
