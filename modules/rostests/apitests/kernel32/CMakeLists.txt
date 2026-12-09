@@ -68,6 +68,7 @@ list(APPEND SOURCE
     TerminateProcess.c
     ThreadProcessor.c
     Toolhelp.c
+    FileRecordRace.c
     TunnelCache.c
     UEFIFirmware.c
     UsbConcurrentDevices.c
