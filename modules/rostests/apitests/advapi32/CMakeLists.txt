@@ -11,6 +11,7 @@ list(APPEND SOURCE
     LogonUser.c
     LsaDefaultRights.c
     QueryServiceConfig2.c
+    QueryServiceStatus.c
     RegCreateKeyEx.c
     RegEnumKey.c
     RegEnumValueW.c
