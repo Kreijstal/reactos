@@ -26,7 +26,9 @@ START_TEST(NewThreadContext)
         CONTEXT Context;
         HANDLE Thread;
         DWORD ExitCode = 0;
+#ifdef _M_AMD64
         MEMORY_BASIC_INFORMATION Memory;
+#endif
 
         Thread = CreateThread(NULL, 0, Start, (PVOID)(ULONG_PTR)(i + 7), CREATE_SUSPENDED, NULL);
         ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
