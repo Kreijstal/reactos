@@ -763,7 +763,22 @@ typedef struct _NTFS_ATTR_CONTEXT
     /* Transfer to and from the disk directly, not through the volume
      * stream: a paging file's I/O, which must not need cache pages */
     BOOLEAN             DirectIo;
+    /* A non-resident attribute too fragmented for one file record is split into extents,
+     * attribute records in several records that each map a range of its VCNs; the first
+     * (LowestVCN 0) has the sizes. pRecord copies that one, but with HighestVCN covering
+     * the whole attribute, as the MCB does. This is the VCN after the last one the first
+     * extent maps, or 0 when it maps them all. */
+    ULONGLONG           FirstExtentEnd;
 } NTFS_ATTR_CONTEXT, *PNTFS_ATTR_CONTEXT;
+
+/* The HighestVCN the record holding pRecord gives the attribute */
+FORCEINLINE
+LONGLONG
+NtfsFirstExtentHighestVcn(PNTFS_ATTR_CONTEXT Context)
+{
+    return Context->FirstExtentEnd != 0 ? (LONGLONG)Context->FirstExtentEnd - 1 :
+                                          Context->pRecord->NonResident.HighestVCN;
+}
 
 #define FCB_CACHE_INITIALIZED   0x0001
 #define FCB_IS_VOLUME_STREAM    0x0002
@@ -1130,6 +1145,11 @@ NtfsStoreMappingPairs(PNTFS_VCB Vcb,
                       ULONGLONG VcnCount);
 
 NTSTATUS
+NtfsLoadAttributeExtents(PNTFS_VCB Vcb,
+                         PFILE_RECORD_HEADER BaseRecord,
+                         PNTFS_ATTR_CONTEXT Context);
+
+NTSTATUS
 NtfsSetAttributeUnits(PNTFS_VCB Vcb,
                       PNTFS_ATTR_CONTEXT AttrContext,
                       ULONG AttrOffset,
@@ -1205,6 +1225,14 @@ FreeClusters(PNTFS_VCB Vcb,
              ULONG AttrOffset,
              PFILE_RECORD_HEADER FileRecord,
              ULONG ClustersToFree);
+
+NTSTATUS
+NtfsFreeAttributeClusters(PNTFS_VCB Vcb,
+                          PNTFS_ATTR_CONTEXT AttrContext,
+                          ULONG AttrOffset,
+                          PFILE_RECORD_HEADER FileRecord,
+                          PFILE_RECORD_HEADER BaseRecord,
+                          ULONG ClustersToFree);
 
 /* blockdev.c */
 
