@@ -696,7 +696,6 @@ CPortPinWaveCyclic::UpdateCommonBuffer(
     ULONG BufferLength;
     ULONG BytesToCopy;
     ULONG BufferSize;
-    ULONG Gap;
     PUCHAR Buffer;
     NTSTATUS Status;
 
@@ -708,15 +707,14 @@ CPortPinWaveCyclic::UpdateCommonBuffer(
         Status = m_IrpQueue->GetMapping(&Buffer, &BufferSize);
         if (!NT_SUCCESS(Status))
         {
-            Gap = Position - m_CommonBufferOffset;
-            if (Gap > BufferLength)
-            {
-                // insert silence samples
-                DPRINT("Inserting Silence Buffer Offset %lu GapLength %lu\n", m_CommonBufferOffset, BufferLength);
-                m_Stream->Silence((PUCHAR)m_CommonBuffer + m_CommonBufferOffset, BufferLength);
-
-                m_CommonBufferOffset += BufferLength;
-            }
+            /*
+             * Starved: the device has already played this part of the
+             * buffer. Silence it instead of letting the device replay the
+             * stale samples one buffer length later.
+             */
+            DPRINT("Inserting Silence Buffer Offset %lu GapLength %lu\n", m_CommonBufferOffset, BufferLength);
+            m_Stream->Silence((PUCHAR)m_CommonBuffer + m_CommonBufferOffset, BufferLength);
+            m_CommonBufferOffset += BufferLength;
             break;
         }
 
@@ -753,64 +751,16 @@ CPortPinWaveCyclic::UpdateCommonBufferOverlap(
     ULONG Position,
     ULONG MaxTransferCount)
 {
-    ULONG BufferLength, Length, Gap;
-    ULONG BytesToCopy;
-    ULONG BufferSize;
-    PUCHAR Buffer;
-    NTSTATUS Status;
+    ULONG Length;
 
-    BufferLength = Gap = m_CommonBufferSize - m_CommonBufferOffset;
-    BufferLength = Length = min(BufferLength, MaxTransferCount);
-    while(BufferLength)
+    /* the device wrapped around: first service the tail of the buffer */
+    Length = min(m_CommonBufferSize - m_CommonBufferOffset, MaxTransferCount);
+
+    UpdateCommonBuffer(m_CommonBufferOffset + Length, Length);
+
+    if (m_CommonBufferOffset == m_CommonBufferSize)
     {
-        Status = m_IrpQueue->GetMapping(&Buffer, &BufferSize);
-        if (!NT_SUCCESS(Status))
-        {
-            Gap = m_CommonBufferSize - m_CommonBufferOffset + Position;
-            if (Gap > BufferLength)
-            {
-                // insert silence samples
-                DPRINT("Overlap Inserting Silence Buffer Size %lu Offset %lu Gap %lu Position %lu\n", m_CommonBufferSize, m_CommonBufferOffset, Gap, Position);
-                m_Stream->Silence((PUCHAR)m_CommonBuffer + m_CommonBufferOffset, BufferLength);
-
-                m_CommonBufferOffset += BufferLength;
-            }
-            break;
-        }
-
-        BytesToCopy = min(BufferLength, BufferSize);
-
-        if (m_Capture)
-        {
-            m_DmaChannel->CopyFrom(Buffer,
-                                             (PUCHAR)m_CommonBuffer + m_CommonBufferOffset,
-                                             BytesToCopy);
-        }
-        else
-        {
-            m_DmaChannel->CopyTo((PUCHAR)m_CommonBuffer + m_CommonBufferOffset,
-                                             Buffer,
-                                             BytesToCopy);
-        }
-
-        m_IrpQueue->UpdateMapping(BytesToCopy);
-        m_CommonBufferOffset += BytesToCopy;
-        m_Position.PlayOffset += BytesToCopy;
-
-        BufferLength -=BytesToCopy;
-
-        if (m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING)
-        {
-            if (m_Position.WriteOffset)
-            {
-                // normalize position
-                m_Position.PlayOffset = m_Position.PlayOffset % m_Position.WriteOffset;
-            }
-        }
-    }
-
-    if (Gap == Length)
-    {
+        /* then continue from the start up to the device position */
         m_CommonBufferOffset = 0;
 
         MaxTransferCount -= Length;
@@ -837,13 +787,21 @@ CPortPinWaveCyclic::RequestService()
 
         OldOffset = m_Position.PlayOffset;
 
+        /*
+         * Service everything the device has consumed since the last call,
+         * not just one notification frame: the service interval is not
+         * guaranteed (the timer resolution can be coarser than the
+         * notification interval, DPCs can be delayed), and transferring
+         * less than was consumed leaves the device replaying old samples
+         * while the stream falls further behind on every call.
+         */
         if (Position < m_CommonBufferOffset)
         {
-            UpdateCommonBufferOverlap(Position, m_FrameSize);
+            UpdateCommonBufferOverlap(Position, m_CommonBufferSize);
         }
         else if (Position >= m_CommonBufferOffset)
         {
-            UpdateCommonBuffer(Position, m_FrameSize);
+            UpdateCommonBuffer(Position, m_CommonBufferSize);
         }
 
         NewOffset = m_Position.PlayOffset;
