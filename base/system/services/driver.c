@@ -148,7 +148,7 @@ ScmGetDriverStatus(PSERVICE lpService,
     BOOLEAN bFound = FALSE;
     DWORD dwPreviousState;
 
-    DPRINT1("ScmGetDriverStatus() called\n");
+    DPRINT("ScmGetDriverStatus() called\n");
 
     /* Zero output buffer if any */
     if (lpServiceStatus != NULL)
@@ -218,7 +218,7 @@ ScmGetDriverStatus(PSERVICE lpService,
         if (_wcsicmp(lpService->lpServiceName, DirInfo->Name.Buffer) == 0)
         {
             /* That's our driver, bail out! */
-            DPRINT1("Found: '%S'  '%wZ'\n",
+            DPRINT("Found: '%S'  '%wZ'\n",
                     lpService->lpServiceName, &DirInfo->Name);
             bFound = TRUE;
 
@@ -304,7 +304,7 @@ ScmGetDriverStatus(PSERVICE lpService,
                       sizeof(SERVICE_STATUS));
     }
 
-    DPRINT1("ScmGetDriverStatus() done (Error: %lu)\n", dwError);
+    DPRINT("ScmGetDriverStatus() done (Error: %lu)\n", dwError);
 
     return ERROR_SUCCESS;
 }
@@ -330,6 +330,35 @@ ScmStartDriver(PSERVICE pService)
     return dwError;
 }
 
+
+/*
+ * Drivers are loaded by the kernel (boot and system start, or PnP on device
+ * arrival at any time), not by the SCM. Like the Windows SCM, read the
+ * actual state from the driver object directory whenever a status is
+ * requested, instead of reporting the state seen when the SCM started.
+ * The caller holds the service database lock exclusively.
+ */
+VOID
+ScmUpdateDriverStatus(PSERVICE lpService)
+{
+    if (lpService->Status.dwServiceType & SERVICE_DRIVER)
+        ScmGetDriverStatus(lpService, NULL);
+}
+
+VOID
+ScmUpdateAllDriverStatus(VOID)
+{
+    PLIST_ENTRY ServiceEntry;
+    PSERVICE CurrentService;
+
+    for (ServiceEntry = ServiceListHead.Flink;
+         ServiceEntry != &ServiceListHead;
+         ServiceEntry = ServiceEntry->Flink)
+    {
+        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
+        ScmUpdateDriverStatus(CurrentService);
+    }
+}
 
 DWORD
 ScmControlDriver(PSERVICE lpService,

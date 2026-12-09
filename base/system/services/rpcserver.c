@@ -1574,8 +1574,10 @@ RQueryServiceStatus(
         return ERROR_INVALID_HANDLE;
     }
 
-    /* Lock the service database shared */
-    ScmLockDatabaseShared();
+    /* Lock the service database exclusive, a driver status gets updated */
+    ScmLockDatabaseExclusive();
+
+    ScmUpdateDriverStatus(lpService);
 
     /* Return service status information */
     RtlCopyMemory(lpServiceStatus,
@@ -4817,6 +4819,14 @@ REnumServiceGroupW(
     if (lpResumeIndex)
         dwLastResumeCount = *lpResumeIndex;
 
+    /* Bring the driver states up to date before reporting them */
+    if (dwServiceType & SERVICE_DRIVER)
+    {
+        ScmLockDatabaseExclusive();
+        ScmUpdateAllDriverStatus();
+        ScmUnlockDatabase();
+    }
+
     /* Lock the service database shared */
     ScmLockDatabaseShared();
 
@@ -6064,8 +6074,10 @@ RQueryServiceStatusEx(
         return ERROR_INVALID_HANDLE;
     }
 
-    /* Lock the service database shared */
-    ScmLockDatabaseShared();
+    /* Lock the service database exclusive, a driver status gets updated */
+    ScmLockDatabaseExclusive();
+
+    ScmUpdateDriverStatus(lpService);
 
     lpStatus = (LPSERVICE_STATUS_PROCESS)lpBuffer;
 
@@ -6304,6 +6316,14 @@ REnumServicesStatusExW(
 
     if (lpResumeIndex)
         dwLastResumeCount = *lpResumeIndex;
+
+    /* Bring the driver states up to date before reporting them */
+    if (dwServiceType & SERVICE_DRIVER)
+    {
+        ScmLockDatabaseExclusive();
+        ScmUpdateAllDriverStatus();
+        ScmUnlockDatabase();
+    }
 
     /* Lock the service database shared */
     ScmLockDatabaseShared();
