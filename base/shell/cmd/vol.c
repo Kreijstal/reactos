@@ -102,7 +102,8 @@ INT cmd_vol (LPTSTR param)
     }
 
     /* print the header */
-    if (!PrintVolumeHeader (szRootPath))
+    /* PrintVolumeHeader() returns 0 on success */
+    if (PrintVolumeHeader (szRootPath) != 0)
     {
         nErrorLevel = 1;
         return 1;
