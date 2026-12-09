@@ -13,6 +13,7 @@ extern void func_LockServiceDatabase(void);
 extern void func_LogonUser(void);
 extern void func_LsaDefaultRights(void);
 extern void func_QueryServiceConfig2(void);
+extern void func_QueryServiceStatus(void);
 extern void func_RegCreateKeyEx(void);
 extern void func_RegEnumKey(void);
 extern void func_RegEnumValueW(void);
@@ -38,6 +39,7 @@ const struct test winetest_testlist[] =
     { "LogonUser", func_LogonUser },
     { "LsaDefaultRights", func_LsaDefaultRights },
     { "QueryServiceConfig2", func_QueryServiceConfig2 },
+    { "QueryServiceStatus", func_QueryServiceStatus },
     { "RegCreateKeyEx", func_RegCreateKeyEx },
     { "RegEnumKey", func_RegEnumKey },
     { "RegEnumValueW", func_RegEnumValueW },

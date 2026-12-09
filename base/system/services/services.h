@@ -242,6 +242,8 @@ DWORD ScmGenerateServiceTag(PSERVICE lpServiceRecord);
 /* driver.c */
 
 DWORD ScmStartDriver(PSERVICE lpService);
+VOID ScmUpdateDriverStatus(PSERVICE lpService);
+VOID ScmUpdateAllDriverStatus(VOID);
 DWORD ScmControlDriver(PSERVICE lpService,
                        DWORD dwControl,
                        LPSERVICE_STATUS lpServiceStatus);
