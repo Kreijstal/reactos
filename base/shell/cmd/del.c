@@ -248,18 +248,17 @@ DeleteFiles(LPTSTR FileName, DWORD* dwFlags, DWORD dwAttrFlags)
                 }
             }
 
-            /*user cant ask it to be quiet and tell you what it did*/
-            if (!(*dwFlags & DEL_QUIET) && !(*dwFlags & DEL_TOTAL))
-            {
-                ConErrResPrintf(STRING_DEL_ERROR7, szFullPath);
-            }
-
             /* delete the file */
             if (*dwFlags & DEL_NOTHING) continue;
 
             if (RemoveFile (szFullPath, *dwFlags, &f))
             {
                 dwFiles++;
+
+                /* Like Windows, a plain DEL is silent; only DEL /S reports
+                 * each file it deleted, on standard output, after the fact */
+                if ((*dwFlags & DEL_SUBDIR) && !(*dwFlags & DEL_QUIET))
+                    ConOutResPrintf(STRING_DEL_ERROR7, szFullPath);
             }
             else
             {

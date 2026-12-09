@@ -5,6 +5,7 @@ extern void func_attrib(void);
 extern void func_attrib_link(void);
 extern void func_cd(void);
 extern void func_copy(void);
+extern void func_del(void);
 extern void func_echo(void);
 extern void func_exit(void);
 extern void func_fc(void);
@@ -12,6 +13,7 @@ extern void func_pushd(void);
 extern void func_quote(void);
 extern void func_ren(void);
 extern void func_robocopy(void);
+extern void func_vol(void);
 
 const struct test winetest_testlist[] =
 {
@@ -19,6 +21,7 @@ const struct test winetest_testlist[] =
     { "attrib_link", func_attrib_link },
     { "cd", func_cd },
     { "copy", func_copy },
+    { "del", func_del },
     { "echo", func_echo },
     { "exit", func_exit },
     { "fc", func_fc },
@@ -26,5 +29,6 @@ const struct test winetest_testlist[] =
     { "quote", func_quote },
     { "ren", func_ren },
     { "robocopy", func_robocopy },
+    { "vol", func_vol },
     { 0, 0 }
 };

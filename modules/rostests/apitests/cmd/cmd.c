@@ -736,3 +736,65 @@ START_TEST(copy)
     DeleteFileA(Src);
     RemoveDirectoryA(Dir);
 }
+
+START_TEST(vol)
+{
+    static const TEST_ENTRY Entries[] =
+    {
+        /* A volume that can be read is a success, for %ERRORLEVEL% and for && */
+        { __LINE__, 0,    "cmd /c vol", TRUE, FALSE, "Volume" },
+        { __LINE__, 0,    "cmd /c vol C:", TRUE, FALSE, "Volume" },
+        { __LINE__, 1234, "cmd /c vol C: && exit 1234", TRUE, FALSE },
+        { __LINE__, 0,    "cmd /c vol C: || exit 1234", TRUE, FALSE },
+        /* An invalid drive is a failure */
+        { __LINE__, 1,    "cmd /c vol 1:", FALSE, TRUE },
+    };
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Entries); ++i)
+        DoTestEntry(&Entries[i]);
+}
+
+START_TEST(del)
+{
+    CHAR TempPath[MAX_PATH], Dir[MAX_PATH], Path[MAX_PATH];
+    CHAR CommandLine[MAX_PATH * 2];
+    TEST_ENTRY Entry = { 0 };
+
+    if (!GetTempPathA(ARRAYSIZE(TempPath), TempPath))
+    {
+        skip("GetTempPathA failed: %lu\n", GetLastError());
+        return;
+    }
+    sprintf(Dir, "%scmd_del_test", TempPath);
+    CreateDirectoryA(Dir, NULL);
+    sprintf(Path, "%s\\file.txt", Dir);
+    Entry.cmdline = CommandLine;
+
+    /* A plain DEL of a file prints nothing at all */
+    ok(CreateTestFile(Path, FILE_ATTRIBUTE_NORMAL), "CreateFile(%s) failed: %lu\n", Path, GetLastError());
+    Entry.line = __LINE__;
+    sprintf(CommandLine, "cmd /c del \"%s\"", Path);
+    DoTestEntry(&Entry);
+    ok(GetFileAttributesA(Path) == INVALID_FILE_ATTRIBUTES, "%s still exists\n", Path);
+
+    /* DEL /S reports each deleted file on standard output */
+    ok(CreateTestFile(Path, FILE_ATTRIBUTE_NORMAL), "CreateFile(%s) failed: %lu\n", Path, GetLastError());
+    Entry.line = __LINE__;
+    Entry.bStdOutput = TRUE;
+    Entry.OutputContains = "file.txt";
+    sprintf(CommandLine, "cmd /c del /s \"%s\"", Path);
+    DoTestEntry(&Entry);
+    ok(GetFileAttributesA(Path) == INVALID_FILE_ATTRIBUTES, "%s still exists\n", Path);
+
+    /* ... unless /Q asks it to be quiet */
+    ok(CreateTestFile(Path, FILE_ATTRIBUTE_NORMAL), "CreateFile(%s) failed: %lu\n", Path, GetLastError());
+    Entry.line = __LINE__;
+    Entry.bStdOutput = FALSE;
+    Entry.OutputContains = NULL;
+    sprintf(CommandLine, "cmd /c del /s /q \"%s\"", Path);
+    DoTestEntry(&Entry);
+    ok(GetFileAttributesA(Path) == INVALID_FILE_ATTRIBUTES, "%s still exists\n", Path);
+
+    RemoveDirectoryA(Dir);
+}
