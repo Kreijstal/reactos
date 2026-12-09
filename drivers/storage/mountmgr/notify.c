@@ -126,7 +126,7 @@ PostOnlineNotification(IN PDEVICE_EXTENSION DeviceExtension,
     PONLINE_NOTIFICATION_WORK_ITEM WorkItem;
 
     /* Allocate a notification work item */
-    WorkItem = AllocatePool(sizeof(ONLINE_NOTIFICATION_WORK_ITEM));
+    WorkItem = AllocateNonPagedPool(sizeof(ONLINE_NOTIFICATION_WORK_ITEM));
     if (!WorkItem)
     {
         return;
