@@ -119,6 +119,7 @@ typedef struct _RAMDISK_DRIVE_EXTENSION
     LIST_ENTRY SourceQueue;
     KSPIN_LOCK SourceQueueLock;
     KEVENT SourceEvent;
+    KEVENT SourceFound;
     ULONG SourceReads;
 } RAMDISK_DRIVE_EXTENSION, *PRAMDISK_DRIVE_EXTENSION;
 
@@ -142,6 +143,7 @@ PDEVICE_OBJECT RamdiskBusFdo;
 ULONGLONG BootSourceLength;
 WCHAR BootSourcePath[128];
 BOOLEAN BootSourceTrace;
+PRAMDISK_DRIVE_EXTENSION BootSourceDrive;
 
 #define RAMDISK_SOURCE_RETRY_MS     500
 #define RAMDISK_SOURCE_EAGER_TRIES  240
@@ -550,7 +552,8 @@ RamdiskOpenSource(
                                 &ObjectAttributes,
                                 &IoStatusBlock,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+                                FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE |
+                                FILE_NO_INTERMEDIATE_BUFFERING);
             if (!NT_SUCCESS(Status))
                 continue;
 
@@ -558,6 +561,7 @@ RamdiskOpenSource(
             {
                 DPRINT1("Ramdisk: reading the rest of the boot image from %wZ\n", &Path);
                 DriveExtension->SourceHandle = Handle;
+                KeSetEvent(&DriveExtension->SourceFound, IO_NO_INCREMENT, FALSE);
                 return TRUE;
             }
 
@@ -566,6 +570,71 @@ RamdiskOpenSource(
         }
     }
     return FALSE;
+}
+
+/*
+ * Read from the image file. It is open without intermediate buffering: the
+ * file system on top of the RAM disk caches what it reads already, and a
+ * second copy of the same data in the cache of the image file's own volume
+ * only takes memory. Such reads have to be aligned to the sector size of that
+ * volume, so whatever is not aligned to a page goes through a bounce buffer.
+ */
+#define RAMDISK_SOURCE_ALIGN PAGE_SIZE
+
+static
+NTSTATUS
+RamdiskReadSourceFile(
+    _In_ PRAMDISK_DRIVE_EXTENSION DriveExtension,
+    _In_ ULONGLONG FileOffset,
+    _Out_writes_bytes_(Length) PUCHAR Buffer,
+    _In_ ULONG Length)
+{
+    IO_STATUS_BLOCK IoStatusBlock;
+    LARGE_INTEGER Offset;
+    ULONGLONG Start, End;
+    ULONG Span, Done;
+    PUCHAR Bounce;
+    NTSTATUS Status;
+
+    if (((FileOffset | Length | (ULONG_PTR)Buffer) & (RAMDISK_SOURCE_ALIGN - 1)) == 0)
+    {
+        Offset.QuadPart = FileOffset;
+        Status = ZwReadFile(DriveExtension->SourceHandle, NULL, NULL, NULL, &IoStatusBlock,
+                            Buffer, Length, &Offset, NULL);
+        Done = NT_SUCCESS(Status) ? (ULONG)IoStatusBlock.Information : 0;
+    }
+    else
+    {
+        Start = FileOffset & ~(ULONGLONG)(RAMDISK_SOURCE_ALIGN - 1);
+        End = (FileOffset + Length + RAMDISK_SOURCE_ALIGN - 1) & ~(ULONGLONG)(RAMDISK_SOURCE_ALIGN - 1);
+        Span = (ULONG)(End - Start);
+        Bounce = ExAllocatePoolWithTag(NonPagedPool, Span, 'bmaR');
+        if (!Bounce)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Offset.QuadPart = Start;
+        Status = ZwReadFile(DriveExtension->SourceHandle, NULL, NULL, NULL, &IoStatusBlock,
+                            Bounce, Span, &Offset, NULL);
+        Done = 0;
+        if (NT_SUCCESS(Status) && IoStatusBlock.Information > FileOffset - Start)
+        {
+            Done = (ULONG)min(IoStatusBlock.Information - (FileOffset - Start), (ULONG_PTR)Length);
+            RtlCopyMemory(Buffer, Bounce + (FileOffset - Start), Done);
+        }
+        ExFreePoolWithTag(Bounce, 'bmaR');
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Ramdisk: reading the boot image file at %I64u failed: 0x%lx\n",
+                FileOffset, Status);
+        return Status;
+    }
+
+    /* Past the end of the file: zeros */
+    if (Done < Length)
+        RtlZeroMemory(Buffer + Done, Length - Done);
+    return STATUS_SUCCESS;
 }
 
 /* Serve a read that reaches past the in-memory part of the boot image */
@@ -579,8 +648,6 @@ RamdiskReadSource(
     ULONGLONG Offset = IoStackLocation->Parameters.Read.ByteOffset.QuadPart;
     ULONG Length = IoStackLocation->Parameters.Read.Length;
     ULONG Resident = 0;
-    IO_STATUS_BLOCK IoStatusBlock;
-    LARGE_INTEGER FileOffset;
     PUCHAR Buffer;
     NTSTATUS Status;
 
@@ -596,20 +663,12 @@ RamdiskReadSource(
             return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    FileOffset.QuadPart = DriveExtension->DiskOffset + Offset + Resident;
-    Status = ZwReadFile(DriveExtension->SourceHandle, NULL, NULL, NULL, &IoStatusBlock,
-                        Buffer + Resident, Length - Resident, &FileOffset, NULL);
+    Status = RamdiskReadSourceFile(DriveExtension,
+                                   DriveExtension->DiskOffset + Offset + Resident,
+                                   Buffer + Resident,
+                                   Length - Resident);
     if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Ramdisk: reading the boot image file at %I64u failed: 0x%lx\n",
-                FileOffset.QuadPart, Status);
         return Status;
-    }
-    if (IoStatusBlock.Information < Length - Resident)
-    {
-        RtlZeroMemory(Buffer + Resident + IoStatusBlock.Information,
-                      Length - Resident - IoStatusBlock.Information);
-    }
 
     Irp->IoStatus.Information = Length;
     return STATUS_SUCCESS;
@@ -712,6 +771,8 @@ RamdiskSetupSource(
     InitializeListHead(&DriveExtension->SourceQueue);
     KeInitializeSpinLock(&DriveExtension->SourceQueueLock);
     KeInitializeEvent(&DriveExtension->SourceEvent, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&DriveExtension->SourceFound, NotificationEvent, FALSE);
+    BootSourceDrive = DriveExtension;
 
     Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL,
                                   RamdiskSourceThread, DriveExtension);
@@ -1598,6 +1659,30 @@ RamdiskDeviceControl(IN PDEVICE_OBJECT DeviceObject,
                 Status = RamdiskCreateRamdisk(DeviceObject, Irp, TRUE);
                 if (!NT_SUCCESS(Status)) goto CompleteRequest;
                 break;
+            }
+
+            /* Wait until the rest of the boot image can be read */
+            case FSCTL_WAIT_RAM_DISK_SOURCE:
+            {
+                LARGE_INTEGER Timeout;
+
+                if (IoStackLocation->Parameters.DeviceIoControl.InputBufferLength < sizeof(ULONG))
+                {
+                    Status = STATUS_INVALID_PARAMETER;
+                    goto CompleteRequest;
+                }
+
+                /* All of it is in memory: nothing to wait for */
+                if (!BootSourceDrive)
+                {
+                    Status = STATUS_SUCCESS;
+                    goto CompleteRequest;
+                }
+
+                Timeout.QuadPart = -10000000LL * *(PULONG)Irp->AssociatedIrp.SystemBuffer;
+                Status = KeWaitForSingleObject(&BootSourceDrive->SourceFound, Executive,
+                                               KernelMode, FALSE, &Timeout);
+                goto CompleteRequest;
             }
 
             default:
