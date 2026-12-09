@@ -846,7 +846,7 @@ WdmAudGetVolumeByMMixer(
 
     MixControlDetails.cbStruct = sizeof(MixControlDetails);
     MixControlDetails.dwControlID = MixControl.dwControlID;
-    MixControlDetails.cChannels = MixLine.cChannels;
+    MixControlDetails.cChannels = min(MixLine.cChannels, ARRAYSIZE(MixControlDetailsU));
     MixControlDetails.cMultipleItems = 0;
     MixControlDetails.cbDetails = sizeof(MIXERCONTROLDETAILS_UNSIGNED);
     MixControlDetails.paDetails = MixControlDetailsU;
@@ -857,7 +857,11 @@ WdmAudGetVolumeByMMixer(
                                      &MixControlDetails,
                                      MIXER_OBJECTF_MIXER);
     if (MMSUCCESS(Result))
-        *pdwVolume = MAKELONG(LOWORD(MixControlDetailsU[0].dwValue), HIWORD(MixControlDetailsU[1].dwValue));
+    {
+        /* Left channel in the low word, right channel in the high word */
+        *pdwVolume = MAKELONG(LOWORD(MixControlDetailsU[0].dwValue),
+                              LOWORD(MixControlDetailsU[MixControlDetails.cChannels > 1 ? 1 : 0].dwValue));
+    }
 
     return Result;
 }
@@ -907,7 +911,7 @@ WdmAudSetVolumeByMMixer(
 
     MixControlDetails.cbStruct = sizeof(MixControlDetails);
     MixControlDetails.dwControlID = MixControl.dwControlID;
-    MixControlDetails.cChannels = MixLine.cChannels;
+    MixControlDetails.cChannels = min(MixLine.cChannels, ARRAYSIZE(MixControlDetailsU));
     MixControlDetails.cMultipleItems = 0;
     MixControlDetails.cbDetails = sizeof(MIXERCONTROLDETAILS_UNSIGNED);
     MixControlDetails.paDetails = MixControlDetailsU;
