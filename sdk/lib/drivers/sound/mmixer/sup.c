@@ -681,8 +681,9 @@ MMixerSetGetVolumeControlDetails(
         if (bSet)
         {
             /* FIXME SEH */
-            /* Convert from logical units to hardware range (DB) */
-            Value = (LONG)((INT64)Input[Channel].dwValue * MaxRange / 0x10000 + VolumeData->SignedMinimum);
+            /* Convert from logical units (0 - 0xFFFF) to hardware range (DB) */
+            Value = (LONG)(((INT64)min(Input[Channel].dwValue, 0xFFFF) * MaxRange + 0x7FFF) / 0xFFFF +
+                           VolumeData->SignedMinimum);
         }
 
         /* Get/set control details */
@@ -691,8 +692,10 @@ MMixerSetGetVolumeControlDetails(
         if (!bSet)
         {
             /* FIXME SEH */
-            /* Convert from hardware range (DB) to logical units */
-            Input[Channel].dwValue = (ULONG)(((INT64)Value - VolumeData->SignedMinimum + 1) * 0x10000 / MaxRange);
+            /* Convert from hardware range (DB) to logical units (0 - 0xFFFF) */
+            Value = max(Value, VolumeData->SignedMinimum);
+            Value = min(Value, VolumeData->SignedMaximum);
+            Input[Channel].dwValue = (ULONG)((((INT64)Value - VolumeData->SignedMinimum) * 0xFFFF + MaxRange / 2) / MaxRange);
         }
     }
 
