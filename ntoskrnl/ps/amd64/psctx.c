@@ -377,17 +377,6 @@ PspGetOrSetContextKernelRoutine(
         PspGetThreadFloatingPointContext(&GetSetContext->Context);
         PspGetThreadXStateContext(GetSetContext);
 
-        /* Report the original user stack top for a thread that has not
-           entered its start routine yet. */
-        if ((GetSetContext->Mode == UserMode) &&
-            ((GetSetContext->Context.ContextFlags & CONTEXT_CONTROL) ==
-             CONTEXT_CONTROL) &&
-            (GetSetContext->Context.Rip ==
-             (ULONG64)CONTAINING_RECORD(Thread, ETHREAD, Tcb)->StartAddress))
-        {
-            GetSetContext->Context.Rsp =
-                ALIGN_UP_BY(GetSetContext->Context.Rsp, PAGE_SIZE);
-        }
     }
 
     /* Notify the Native API that we are done */
