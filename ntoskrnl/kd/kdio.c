@@ -34,6 +34,9 @@ static volatile ULONG KdpFreeBytes = 0;
 static KSPIN_LOCK KdpDebugLogSpinLock;
 static KEVENT KdpLoggerThreadEvent;
 static HANDLE KdpLogFileHandle;
+static PKD_DISPATCH_TABLE KdpLogDispatchTable;
+static volatile LONG KdpLogOpening;
+static BOOLEAN KdpLogFinderStarted;
 ANSI_STRING KdpLogFileName = RTL_CONSTANT_STRING("\\SystemRoot\\debug.log");
 
 static KSPIN_LOCK KdpSerialSpinLock;
@@ -193,6 +196,110 @@ KdpPrintToLogFile(
         KeSetEvent(&KdpLoggerThreadEvent, IO_NO_INCREMENT, FALSE);
 }
 
+/*
+ * /DEBUGPORT=FILE:*\dir\name.log puts the log on whichever partition has the
+ * marker file \dir\name.tag (\Device\HarddiskN\PartitionM, N < 16, M < 9),
+ * so that it does not depend on how the disks are numbered: a USB stick may
+ * come before or after the internal disks. A plain path is used as given.
+ */
+static NTSTATUS
+KdpOpenLogFile(VOID)
+{
+    CHAR Path[260];
+    ANSI_STRING Ansi;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK Iosb;
+    HANDLE Marker;
+    NTSTATUS Status;
+    ULONG Disk, Partition, Len, Stem;
+    PCSTR Rest;
+
+    if (KdpLogFileName.Length > 1 && KdpLogFileName.Buffer[0] == '*')
+    {
+        Rest = KdpLogFileName.Buffer + 1;
+        Len = KdpLogFileName.Length - 1;
+
+        /* The marker: the log name with the extension .tag */
+        Stem = Len;
+        while (Stem > 0 && Rest[Stem - 1] != '.' && Rest[Stem - 1] != '\\') Stem--;
+        Stem = (Stem > 0 && Rest[Stem - 1] == '.') ? Stem - 1 : Len;
+
+        for (Disk = 0; Disk < 16; Disk++)
+        {
+            for (Partition = 1; Partition < 9; Partition++)
+            {
+                RtlStringCbPrintfA(Path, sizeof(Path), "\\Device\\Harddisk%lu\\Partition%lu%.*s.tag",
+                                   Disk, Partition, (int)Stem, Rest);
+                RtlInitAnsiString(&Ansi, Path);
+                if (!NT_SUCCESS(RtlAnsiStringToUnicodeString(&Name, &Ansi, TRUE)))
+                    return STATUS_NO_MEMORY;
+                InitializeObjectAttributes(&ObjectAttributes, &Name,
+                                           OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+                Status = ZwOpenFile(&Marker, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &ObjectAttributes, &Iosb,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+                RtlFreeUnicodeString(&Name);
+                if (!NT_SUCCESS(Status))
+                    continue;
+                ZwClose(Marker);
+
+                RtlStringCbPrintfA(Path, sizeof(Path), "\\Device\\Harddisk%lu\\Partition%lu%.*s",
+                                   Disk, Partition, (int)Len, Rest);
+                DPRINT1("KD: the debug log goes to %s\n", Path);
+                RtlInitAnsiString(&Ansi, Path);
+                goto Open;
+            }
+        }
+        return STATUS_OBJECT_PATH_NOT_FOUND;
+    }
+    Ansi = KdpLogFileName;
+
+Open:
+    Status = RtlAnsiStringToUnicodeString(&Name, &Ansi, TRUE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    InitializeObjectAttributes(&ObjectAttributes, &Name,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateFile(&KdpLogFileHandle,
+                          FILE_APPEND_DATA | SYNCHRONIZE,
+                          &ObjectAttributes,
+                          &Iosb,
+                          NULL,
+                          FILE_ATTRIBUTE_NORMAL,
+                          FILE_SHARE_READ,
+                          FILE_OPEN_IF,
+                          FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT |
+                            FILE_SEQUENTIAL_ONLY | FILE_WRITE_THROUGH,
+                          NULL,
+                          0);
+    RtlFreeUnicodeString(&Name);
+    return Status;
+}
+
+NTSTATUS
+NTAPI
+KdpDebugLogInit(
+    _In_ PKD_DISPATCH_TABLE DispatchTable,
+    _In_ ULONG BootPhase);
+
+/* The disk may come up long after the last driver reinitialization (USB) */
+static VOID
+NTAPI
+KdpLogFinderThread(PVOID Context)
+{
+    LARGE_INTEGER Delay;
+    ULONG i;
+
+    Delay.QuadPart = -20000000LL;   /* 2 s */
+    for (i = 0; i < 150 && KdpDebugMode.File && !KdpLogFileHandle; i++)
+    {
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+        KdpDebugLogInit(KdpLogDispatchTable, 2);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
 NTSTATUS
 NTAPI
 KdpDebugLogInit(
@@ -238,8 +345,6 @@ KdpDebugLogInit(
     }
     else if (BootPhase >= 2)
     {
-        UNICODE_STRING FileName;
-        OBJECT_ATTRIBUTES ObjectAttributes;
         IO_STATUS_BLOCK Iosb;
         HANDLE ThreadHandle;
         KPRIORITY Priority;
@@ -248,35 +353,14 @@ KdpDebugLogInit(
         if (KdpLogFileHandle != NULL)
             return STATUS_SUCCESS;
 
-        /* Setup the log name */
-        Status = RtlAnsiStringToUnicodeString(&FileName, &KdpLogFileName, TRUE);
-        if (!NT_SUCCESS(Status))
-            goto Failure;
+        /* The finder thread and a driver reinitialization may both get here */
+        if (InterlockedExchange(&KdpLogOpening, 1))
+            return STATUS_OBJECT_PATH_NOT_FOUND;
 
-        InitializeObjectAttributes(&ObjectAttributes,
-                                   &FileName,
-                                   OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                                   NULL,
-                                   NULL);
-
-        /* Create the log file */
-        Status = ZwCreateFile(&KdpLogFileHandle,
-                              FILE_APPEND_DATA | SYNCHRONIZE,
-                              &ObjectAttributes,
-                              &Iosb,
-                              NULL,
-                              FILE_ATTRIBUTE_NORMAL,
-                              FILE_SHARE_READ,
-                              FILE_OPEN_IF,
-                              FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT |
-                                FILE_SEQUENTIAL_ONLY | FILE_WRITE_THROUGH,
-                              NULL,
-                              0);
-
-        RtlFreeUnicodeString(&FileName);
-
+        Status = KdpOpenLogFile();
         if (!NT_SUCCESS(Status))
         {
+            InterlockedExchange(&KdpLogOpening, 0);
             DPRINT1("Failed to open log file: 0x%08lx\n", Status);
 
             /* Schedule an I/O reinitialization if needed */
@@ -284,10 +368,21 @@ KdpDebugLogInit(
                 Status == STATUS_OBJECT_PATH_NOT_FOUND)
             {
                 DispatchTable->KdpInitRoutine = KdpDebugLogInit;
+
+                /* And keep looking for a while: USB disks come late */
+                KdpLogDispatchTable = DispatchTable;
+                if (!KdpLogFinderStarted &&
+                    NT_SUCCESS(PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, NULL, NULL,
+                                                    NULL, KdpLogFinderThread, NULL)))
+                {
+                    KdpLogFinderStarted = TRUE;
+                    ZwClose(ThreadHandle);
+                }
                 return Status;
             }
             goto Failure;
         }
+        InterlockedExchange(&KdpLogOpening, 0);
 
         /**    HACK for FILE_APPEND_DATA     **
          ** Remove once CORE-18789 is fixed. **
