@@ -166,10 +166,18 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
         return InitialTarget;
     }
 
-    if (MmAvailablePages < MiMinimumAvailablePages)
+    /* The shortage is measured against the reserve the pager keeps, the same
+     * level that wakes it and that the working set trimmer works towards.
+     * Measured against MiMinimumAvailablePages (one megabyte), the pages that
+     * are the cheapest to reclaim -- clean section and image pages, which only
+     * have to be dropped -- were left alone long after MmThrottleForPager had
+     * started refusing faults below MmPagerHardReserve: with no paging file, a
+     * live session failed the faults of csrss with forty megabytes of image
+     * pages still resident. */
+    if (MmAvailablePages < MmPagerReserve)
     {
         /* Global page limit exceeded */
-        Shortage = (ULONG)(MiMinimumAvailablePages - MmAvailablePages);
+        Shortage = (ULONG)(MmPagerReserve - MmAvailablePages);
         Target = max(Target, Shortage);
     }
     else if (MiMemoryConsumers[Consumer].PagesUsed > MiMemoryConsumers[Consumer].PagesTarget)
@@ -181,7 +189,9 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
     if (Target)
     {
         /* Now swap the pages out */
-        Status = MiMemoryConsumers[Consumer].Trim(Target, MmAvailablePages < MiMinimumAvailablePages, &NrFreedPages);
+        /* Once half the reserve is gone, take pages without waiting for them
+         * to age, as the working set trimmer does. */
+        Status = MiMemoryConsumers[Consumer].Trim(Target, MmAvailablePages < MmPagerReserve / 2, &NrFreedPages);
 
         DPRINT("Trimming consumer %lu: Freed %lu pages with a target of %lu pages\n", Consumer, NrFreedPages, Target);
 
@@ -587,6 +597,7 @@ MiBalancerThread(PVOID Unused)
 
         if (Status == STATUS_WAIT_0 || Status == STATUS_WAIT_1)
         {
+
             ULONG InitialTarget = 0;
             ULONG Target;
             ULONG NrFreedPages;
