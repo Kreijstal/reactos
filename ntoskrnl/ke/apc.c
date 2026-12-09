@@ -573,8 +573,16 @@ NTAPI
 KiMoveApcState(PKAPC_STATE OldState,
                PKAPC_STATE NewState)
 {
-    /* Restore backup of Original Environment */
-    RtlCopyMemory(NewState, OldState, KAPC_STATE_ACTUAL_LENGTH);
+    /* Restore backup of Original Environment. The process pointer is copied
+     * in one store: code at raised IRQL reads it at any time on the current
+     * thread (the profile interrupt, for its process's profile list), and a
+     * copy of the whole structure with overlapping unaligned stores, as the
+     * compiler makes of RtlCopyMemory, leaves it half old, half new in
+     * between. The list heads are repaired below. */
+    *(PKPROCESS volatile *)&NewState->Process = OldState->Process;
+    NewState->KernelApcInProgress = OldState->KernelApcInProgress;
+    NewState->KernelApcPending = OldState->KernelApcPending;
+    NewState->UserApcPending = OldState->UserApcPending;
 
     /* Repair Lists */
     RepairList(OldState->ApcListHead, NewState->ApcListHead, KernelMode);
