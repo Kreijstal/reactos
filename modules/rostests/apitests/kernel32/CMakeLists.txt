@@ -50,6 +50,7 @@ list(APPEND SOURCE
     lstrlen.c
     Mailslot.c
     MultiByteToWideChar.c
+    NewThreadContext.c
     ObjectLabel.c
     Pipes.c
     PrivateNamespace.c
