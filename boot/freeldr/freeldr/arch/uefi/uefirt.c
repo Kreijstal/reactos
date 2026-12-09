@@ -49,7 +49,11 @@ MempMapEfiRuntimeRange(
     _In_ PFN_NUMBER PageCount,
     _In_ BOOLEAN CacheDisable);
 
+/* The kernel's top-level page table (ntldr/arch/amd64/winldr.c) */
+extern PHARDWARE_PTE PxeBase;
+
 static PLOADER_PARAMETER_BLOCK EfiRtLoaderBlock;
+static PULONG64 EfiRtCallPml4;
 static EFI_RUNTIME_SERVICES *EfiRtTable;
 static PVIRTUAL_EFI_RUNTIME_SERVICES EfiRtVirtualServices;
 static EFI_MEMORY_DESCRIPTOR *EfiRtVirtualMap;
@@ -198,6 +202,14 @@ UefiPrepareRuntimeServices(
         Descriptor = NEXT_MEMORY_DESCRIPTOR(Descriptor, EfiFinalDescriptorSize);
     }
 
+    /* The page table SetVirtualAddressMap() runs on, see below */
+    EfiRtCallPml4 = MmAllocateMemoryWithType(EFI_PAGE_SIZE, LoaderMemoryData);
+    if (!EfiRtCallPml4)
+    {
+        ERR("Cannot allocate the EFI call page table\n");
+        return;
+    }
+
     EfiRtTable = GlobalSystemTable->RuntimeServices;
     EfiRtLoaderBlock = LoaderBlock;
 }
@@ -212,16 +224,34 @@ UefiSetVirtualAddressMap(VOID)
 {
     PEFI_FIRMWARE_INFORMATION EfiInformation;
     EFI_STATUS Status;
+    ULONG_PTR OldCr3;
+    ULONG Index;
 
     if (!EfiRtLoaderBlock)
         return;
 
     EfiInformation = &EfiRtLoaderBlock->FirmwareInformation.u.EfiInformation;
 
+    /*
+     * Run the call with both the physical and the new virtual addresses
+     * mapped, as Windows and Linux do: the firmware's identity mapping, plus
+     * the kernel's KSEG0 entry that holds the runtime ranges at their virtual
+     * addresses. Some firmware (seen on HP machines) already uses the virtual
+     * addresses inside SetVirtualAddressMap(); with only the identity mapping
+     * it faults into the firmware's exception handler, which never returns.
+     */
+    OldCr3 = __readcr3();
+    RtlCopyMemory(EfiRtCallPml4, (PVOID)(ULONG_PTR)(OldCr3 & ~0xFFFULL), EFI_PAGE_SIZE);
+    Index = (ULONG)((KSEG0_BASE >> 39) & 0x1FF);
+    EfiRtCallPml4[Index] = ((PULONG64)PxeBase)[Index];
+    __writecr3((ULONG_PTR)EfiRtCallPml4);
+
     Status = EfiRtTable->SetVirtualAddressMap(EfiRtVirtualMapSize,
                                               EfiFinalDescriptorSize,
                                               EfiFinalDescriptorVersion,
                                               EfiRtVirtualMap);
+
+    __writecr3(OldCr3);
     EfiInformation->SetVirtualAddressMapStatus = (ULONG)Status;
     if (Status != EFI_SUCCESS)
     {
