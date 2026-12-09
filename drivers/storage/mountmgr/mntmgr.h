@@ -152,6 +152,9 @@ typedef struct _UNIQUE_ID_WORK_ITEM
 
 /* Memory allocation helpers */
 #define AllocatePool(Size) ExAllocatePoolWithTag(PagedPool, Size, 'AtnM')
+/* For what is linked into a list under a spin lock, or queued to a worker
+ * thread: both touch it at DISPATCH_LEVEL, where paged memory may not be. */
+#define AllocateNonPagedPool(Size) ExAllocatePoolWithTag(NonPagedPool, Size, 'AtnM')
 #define FreePool(P)        ExFreePoolWithTag(P, 'AtnM')
 
 /* Misc macros */
