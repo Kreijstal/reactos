@@ -225,6 +225,7 @@ IntEngAlphaBlend(
 {
     BOOL ret = FALSE;
     SURFACE *psurfDest;
+    RECTL rclVisible;
 
     ASSERT(psoDest);
     ASSERT(psoSource);
@@ -242,6 +243,12 @@ IntEngAlphaBlend(
         /* Nothing to do */
         return TRUE;
     }
+
+    /* A blend the clip region cuts away entirely succeeds without drawing */
+    rclVisible = *prclDest;
+    RECTL_vMakeWellOrdered(&rclVisible);
+    if (!RECTL_bIntersectRect(&rclVisible, &rclVisible, &pco->rclBounds))
+        return TRUE;
 
     psurfDest = CONTAINING_RECORD(psoDest, SURFACE, SurfObj);
 
