@@ -200,16 +200,16 @@ static void chk_check_attrlist(CHK_CTX *c, UCHAR *rec, ULONG recno,
                 }
             }
 
-            /* $I30 attrs living outside the base record: the walk reads one
-             * held whole by an extension record (its only extent, at VCN 0),
-             * but the rebuild works on the base record alone. An attribute
-             * spread over further extents cannot be walked either. */
+            /* $I30 attrs living outside the base record: the walk reads them
+             * from extension records, $INDEX_ALLOCATION over all its extents,
+             * but the rebuild works on the base record alone. A $BITMAP
+             * spread over extents cannot be walked either. */
             if (e->Type == AT_INDEX_ROOT || e->Type == AT_INDEX_ALLOCATION ||
                 (e->Type == AT_BITMAP && e->NameLength == 4))
             {
                 if (c->Rec)
-                    c->Rec[recno].Flags |= (e->LowestVcn == 0) ? CRF_I30_REMOTE
-                                                               : CRF_ATTRLIST_UNSUPPORTED;
+                    c->Rec[recno].Flags |= (e->LowestVcn == 0 || e->Type == AT_INDEX_ALLOCATION) ?
+                                           CRF_I30_REMOTE : CRF_ATTRLIST_UNSUPPORTED;
             }
         }
         pos += e->Length;
@@ -695,8 +695,8 @@ static void chk_walk_node(CHK_WALK *w, UCHAR *entries, ULONG length, int depth)
 }
 
 /* Finds attribute type/name of base record rec: in rec itself, or, through
- * its $ATTRIBUTE_LIST, in the extension record holding it whole (its only
- * extent, at VCN 0), read into *ext for the caller to free. Returns the
+ * its $ATTRIBUTE_LIST, in the extension record holding it (its first extent,
+ * at VCN 0), read into *ext for the caller to free. Returns the
  * record holding the attribute (rec or *ext) with its offset in *off, or
  * NULL. */
 static UCHAR *chk_locate_attr(CHK_CTX *c, UCHAR *rec, ULONG recno, ULONG type,
@@ -755,6 +755,97 @@ static UCHAR *chk_locate_attr(CHK_CTX *c, UCHAR *rec, ULONG recno, ULONG type,
     }
     free(val);
     return holder;
+}
+
+/* Appends to runs[*count] the runs of the later extents of the non-resident
+ * attribute type/name of base record rec, whose first extent maps nextVcn
+ * clusters: those its $ATTRIBUTE_LIST names at a StartingVCN past 0, in their
+ * order, each starting where the one before ended. Returns 0, or -1 if they
+ * don't chain like that. */
+static int chk_append_extents(CHK_CTX *c, UCHAR *rec, ULONG recno, ULONG type,
+                              const WCHAR *name, ULONG nameLen, ULONGLONG nextVcn,
+                              CHK_RUN *runs, int *count, ULONG maxRuns)
+{
+    FILE_RECORD_HEADER *h = (FILE_RECORD_HEADER *)rec;
+    UCHAR *val, *ext = NULL;
+    ULONGLONG size = 0, pos;
+    ULONG alOff;
+    int rc = 0;
+
+    alOff = chk_find_attr(c, rec, AT_ATTRIBUTE_LIST, NULL, 0);
+    if (!alOff)
+        return 0;
+    val = chk_read_attr_value(c, rec, alOff, 1024 * 1024, &size);
+    if (!val)
+        return -1;
+    ext = (UCHAR *)malloc(c->MftRecordSize);
+    if (!ext)
+        rc = -1;
+
+    for (pos = 0; rc == 0 && pos + sizeof(ATTR_LIST_ENTRY) <= size;)
+    {
+        ATTR_LIST_ENTRY *e = (ATTR_LIST_ENTRY *)(val + pos);
+        ULONG extRec, off;
+        int n, i;
+
+        if (e->Length < sizeof(ATTR_LIST_ENTRY) || pos + e->Length > size)
+            break;
+        pos += e->Length;
+        if (e->Type != type || e->NameLength != nameLen || e->LowestVcn == 0 ||
+            (ULONG)e->NameOffset + nameLen * sizeof(WCHAR) > e->Length ||
+            (nameLen != 0 &&
+             memcmp((UCHAR *)e + e->NameOffset, name, nameLen * sizeof(WCHAR)) != 0))
+            continue;
+
+        rc = -1;
+        extRec = CHK_REF_REC(e->MftReference);
+        if (e->LowestVcn != nextVcn || extRec == recno || extRec >= c->RecordCount ||
+            chk_read_record(c, extRec, ext) != 0 ||
+            *(ULONG *)ext != NRH_FILE_TYPE ||
+            chk_apply_fixups(ext, c->MftRecordSize, c->BytesPerSector) != 0 ||
+            ((FILE_RECORD_HEADER *)ext)->BaseFileRecord !=
+                NtfsChkMftReference(recno, h->SequenceNumber))
+            break;
+
+        /* The extent the entry names, by its instance */
+        for (off = ((FILE_RECORD_HEADER *)ext)->AttributeOffset; off + 8 <= c->MftRecordSize;)
+        {
+            ATTR_RECORD *a = (ATTR_RECORD *)(ext + off);
+            if (a->Type == AT_END || a->Length == 0 || off + a->Length > c->MftRecordSize)
+            {
+                off = 0;
+                break;
+            }
+            if (a->Type == type && a->Instance == e->Instance)
+                break;
+            off += a->Length;
+        }
+        if (off == 0 || off + 8 > c->MftRecordSize)
+            break;
+        {
+            ATTR_RECORD *a = (ATTR_RECORD *)(ext + off);
+            ULONGLONG mapped = 0;
+
+            if (!a->NonResident || a->NR.LowestVcn != nextVcn ||
+                a->NR.MappingPairsOffset >= a->Length)
+                break;
+            n = chk_decode_runs(ext + off + a->NR.MappingPairsOffset, ext + off + a->Length,
+                                runs + *count, maxRuns - (ULONG)*count);
+            if (n <= 0)
+                break;
+            for (i = 0; i < n; i++)
+                mapped += runs[*count + i].Len;
+            if (a->NR.HighestVcn + 1 != nextVcn + mapped)
+                break;
+            *count += n;
+            nextVcn += mapped;
+        }
+        rc = 0;
+    }
+
+    free(ext);
+    free(val);
+    return rc;
 }
 
 void chk_walk_one_dir(CHK_CTX *c, ULONG recno, UCHAR *rec,
@@ -824,6 +915,12 @@ void chk_walk_one_dir(CHK_CTX *c, ULONG recno, UCHAR *rec,
             if (w.iaRuns)
             {
                 w.iaRunCount = chk_decode_runs(mp, end, w.iaRuns, CHK_MAX_RUNS);
+                /* A long $INDEX_ALLOCATION is split into extents */
+                if (w.iaRunCount > 0 &&
+                    chk_append_extents(c, rec, recno, AT_INDEX_ALLOCATION, chk_I30, 4,
+                                       ia->NR.HighestVcn + 1, w.iaRuns, &w.iaRunCount,
+                                       CHK_MAX_RUNS) != 0)
+                    w.iaRunCount = 0;
                 if (w.iaRunCount <= 0)
                 {
                     chk_add_issue(res, CHK_ERR_INDEX_STRUCT, recno, 4, 0);

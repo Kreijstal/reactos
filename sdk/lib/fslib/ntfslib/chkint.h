@@ -68,10 +68,10 @@ typedef struct _CHK_RUN {
 #define CRF_REACHABLE            0x0040   /* connected to root via parent chain    */
 #define CRF_ORPHAN               0x0080   /* in-use base record with no index home */
 #define CRF_SYSTEM               0x0100   /* recno < FILE_FIRST_USER               */
-#define CRF_ATTRLIST_UNSUPPORTED 0x0200   /* $I30 spread over extents: no rebuild  */
+#define CRF_ATTRLIST_UNSUPPORTED 0x0200   /* $I30 can't be walked from its extents */
 #define CRF_CLAIMED              0x0400   /* extension claimed by a base's list    */
 #define CRF_VISITING             0x0800   /* connectivity walk: on current chain   */
-#define CRF_I30_REMOTE           0x1000   /* $I30 attr whole in an extension: walked,
+#define CRF_I30_REMOTE           0x1000   /* $I30 attr in extension records: walked,
                                              not rebuilt                           */
 
 typedef struct _CHK_REC {
