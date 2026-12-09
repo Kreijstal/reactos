@@ -617,6 +617,7 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
 
     ExInitializeResourceLite(&Vcb->MftAllocationResource);
     ExInitializeResourceLite(&Vcb->MftContextResource);
+    ExInitializeResourceLite(&Vcb->MftRecordResource);
     MftResources = TRUE;
 
     Status = NtfsGetVolumeData(DeviceToMount,
@@ -821,6 +822,7 @@ ByeBye:
 
         if (MftResources)
         {
+            ExDeleteResourceLite(&Vcb->MftRecordResource);
             ExDeleteResourceLite(&Vcb->MftContextResource);
             ExDeleteResourceLite(&Vcb->MftAllocationResource);
         }
