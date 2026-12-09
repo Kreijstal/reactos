@@ -959,13 +959,19 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
                 return Status;
             }
 
+            /* Growing a stream in an extension record can rewrite the base record's
+             * $ATTRIBUTE_LIST (extents); the copy here must not undo that */
+            if (Holder != FileRecord)
+                Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+
             // The file grew, so every copy of its size has to follow.
             // TODO: adapt this to every filename / hardlink in the record.
-            Status = NtfsUpdateDuplicatedInformation(Fcb->Vcb,
-                                                     FileRecord,
-                                                     Fcb->MFTIndex,
-                                                     NTFS_FILENAME_UPDATE_SIZES,
-                                                     CaseSensitive);
+            if (NT_SUCCESS(Status))
+                Status = NtfsUpdateDuplicatedInformation(Fcb->Vcb,
+                                                         FileRecord,
+                                                         Fcb->MFTIndex,
+                                                         NTFS_FILENAME_UPDATE_SIZES,
+                                                         CaseSensitive);
         }
         else if (IrpFlags & IRP_PAGING_IO)
         {

@@ -294,7 +294,7 @@ NtfsWriteCompressed(PDEVICE_EXTENSION Vcb,
     }
 
     if (NT_SUCCESS(Status))
-        Status = UpdateFileRecord(Vcb, Context->FileMFTIndex & NTFS_MFT_MASK, Holder);
+        Status = NtfsCommitAttributeContext(Vcb, Context, Holder);
 
     if (Workspace != NULL)
         ExFreePoolWithTag(Workspace, TAG_NTFS);
@@ -533,7 +533,7 @@ NtfsRelayoutStream(PDEVICE_EXTENSION Vcb,
         }
     }
     if (NT_SUCCESS(Status))
-        Status = UpdateFileRecord(Vcb, Edit.Context->FileMFTIndex & NTFS_MFT_MASK, Edit.Holder);
+        Status = NtfsCommitAttributeContext(Vcb, Edit.Context, Edit.Holder);
 
     if (NT_SUCCESS(Status))
     {
