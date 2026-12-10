@@ -758,3 +758,194 @@ NtSetTimer(IN HANDLE TimerHandle,
     /* Return to Caller */
     return Status;
 }
+
+/* EXECUTIVE TIMERS (Windows 8.1) ********************************************/
+
+#define TAG_EX_TIMER 'mTxE'
+
+typedef struct _EX_TIMER
+{
+    KTIMER KeTimer;
+    KDPC TimerDpc;
+    PEXT_CALLBACK Callback;
+    PVOID CallbackContext;
+    ULONG Attributes;
+    PEXT_DELETE_CALLBACK DeleteCallback;
+    PVOID DeleteContext;
+    WORK_QUEUE_ITEM DeleteWorkItem;
+} EX_TIMER;
+
+_Function_class_(KDEFERRED_ROUTINE)
+static
+VOID
+NTAPI
+ExpExtTimerDpcRoutine(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    PEX_TIMER Timer = DeferredContext;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    /* The callback runs at DISPATCH_LEVEL */
+    Timer->Callback(Timer, Timer->CallbackContext);
+}
+
+/*
+ * @implemented
+ *
+ * EX_TIMER_HIGH_RESOLUTION timers run at the clock tick resolution.
+ */
+PEX_TIMER
+NTAPI
+ExAllocateTimer(
+    _In_opt_ PEXT_CALLBACK Callback,
+    _In_opt_ PVOID CallbackContext,
+    _In_ ULONG Attributes)
+{
+    PEX_TIMER Timer;
+
+    /* Windows reports invalid attributes as TIMER_OR_DPC_INVALID */
+    if (Attributes & ~(EX_TIMER_HIGH_RESOLUTION | EX_TIMER_NO_WAKE | EX_TIMER_NOTIFICATION))
+        KeBugCheckEx(TIMER_OR_DPC_INVALID, 9, 0, Attributes, 0);
+
+    /* The timer queues a DPC, so it lives in non-paged pool */
+    Timer = ExAllocatePoolWithTag(NonPagedPool, sizeof(EX_TIMER), TAG_EX_TIMER);
+    if (Timer == NULL)
+        return NULL;
+
+    Timer->Callback = Callback;
+    Timer->CallbackContext = CallbackContext;
+    Timer->Attributes = Attributes;
+    KeInitializeTimerEx(&Timer->KeTimer,
+                        (Attributes & EX_TIMER_NOTIFICATION) ? NotificationTimer : SynchronizationTimer);
+    KeInitializeDpc(&Timer->TimerDpc, ExpExtTimerDpcRoutine, Timer);
+    return Timer;
+}
+
+/*
+ * @implemented
+ *
+ * DueTime is in 100 ns units, negative for relative time. Period is in
+ * 100 ns units and rounds up to the millisecond KTIMER period.
+ */
+BOOLEAN
+NTAPI
+ExSetTimer(
+    _In_ PEX_TIMER Timer,
+    _In_ LONGLONG DueTime,
+    _In_ LONGLONG Period,
+    _In_opt_ PEXT_SET_PARAMETERS Parameters)
+{
+    LARGE_INTEGER Due;
+    LONGLONG PeriodMs;
+
+    /* Tolerance only lets Windows coalesce expirations: ignoring it is exact */
+    UNREFERENCED_PARAMETER(Parameters);
+
+    ASSERT(Period >= 0);
+    PeriodMs = (Period + 9999) / 10000;
+    ASSERT(PeriodMs <= MAXLONG);
+
+    Due.QuadPart = DueTime;
+    return KeSetTimerEx(&Timer->KeTimer,
+                        Due,
+                        (LONG)PeriodMs,
+                        (Timer->Callback != NULL) ? &Timer->TimerDpc : NULL);
+}
+
+/*
+ * @implemented
+ */
+BOOLEAN
+NTAPI
+ExCancelTimer(
+    _Inout_ PEX_TIMER Timer,
+    _In_opt_ PEXT_CANCEL_PARAMETERS Parameters)
+{
+    BOOLEAN Cancelled;
+
+    UNREFERENCED_PARAMETER(Parameters);
+
+    /* Take it off the timer queue and drop a DPC that is still queued */
+    Cancelled = KeCancelTimer(&Timer->KeTimer);
+    if (KeRemoveQueueDpc(&Timer->TimerDpc))
+        Cancelled = TRUE;
+    return Cancelled;
+}
+
+static
+VOID
+ExpFreeExtTimer(
+    _In_ PEX_TIMER Timer)
+{
+    PEXT_DELETE_CALLBACK DeleteCallback = Timer->DeleteCallback;
+    PVOID DeleteContext = Timer->DeleteContext;
+
+    /* No callback of the timer runs past this point */
+    KeFlushQueuedDpcs();
+    ExFreePoolWithTag(Timer, TAG_EX_TIMER);
+    if (DeleteCallback != NULL)
+        DeleteCallback(DeleteContext);
+}
+
+_Function_class_(WORKER_THREAD_ROUTINE)
+static
+VOID
+NTAPI
+ExpDeferredFreeExtTimer(
+    _In_ PVOID Parameter)
+{
+    ExpFreeExtTimer(Parameter);
+}
+
+/*
+ * @implemented
+ */
+BOOLEAN
+NTAPI
+ExDeleteTimer(
+    _In_ PEX_TIMER Timer,
+    _In_ BOOLEAN Cancel,
+    _In_ BOOLEAN Wait,
+    _In_opt_ PEXT_DELETE_PARAMETERS Parameters)
+{
+    BOOLEAN Cancelled;
+
+    /* Without Cancel the timer must not be set */
+    Cancelled = KeCancelTimer(&Timer->KeTimer);
+    ASSERT(Cancel || !Cancelled);
+    if (KeRemoveQueueDpc(&Timer->TimerDpc))
+        Cancelled = TRUE;
+
+    if (Parameters != NULL)
+    {
+        Timer->DeleteCallback = Parameters->DeleteCallback;
+        Timer->DeleteContext = Parameters->DeleteContext;
+    }
+    else
+    {
+        Timer->DeleteCallback = NULL;
+        Timer->DeleteContext = NULL;
+    }
+
+    if (KeGetCurrentIrql() < DISPATCH_LEVEL)
+    {
+        /* Wait for a callback running on another processor, then free */
+        ExpFreeExtTimer(Timer);
+    }
+    else
+    {
+        /* Waiting is only allowed below DISPATCH_LEVEL: free the timer once
+           a callback still running has returned */
+        ASSERT(!Wait);
+        ExInitializeWorkItem(&Timer->DeleteWorkItem, ExpDeferredFreeExtTimer, Timer);
+        ExQueueWorkItem(&Timer->DeleteWorkItem, DelayedWorkQueue);
+    }
+
+    return Cancel && Cancelled;
+}
