@@ -196,6 +196,33 @@ KiReportApcStateLeak(
 }
 #endif
 
+/* System call of a pico (minimal) thread: the provider gets the full trap
+   frame and exception frame instead of the Windows service table. */
+VOID
+KiPicoSystemCallHandler(
+    _Inout_ PKTRAP_FRAME TrapFrame,
+    _Inout_ PKEXCEPTION_FRAME ExceptionFrame)
+{
+    PKTHREAD Thread = KeGetCurrentThread();
+
+    __addgsdword(FIELD_OFFSET(KIPCR, Prcb.KeSystemCalls), 1);
+    Thread->PreviousMode = TrapFrame->PreviousMode = UserMode;
+    TrapFrame->PreviousIrql = PASSIVE_LEVEL;
+    TrapFrame->ExceptionFrame = 0;
+    TrapFrame->ExceptionActive = KEXCEPTION_ACTIVE_SERVICE_FRAME;
+    _enable();
+    PspPicoSystemCallDispatch(TrapFrame, ExceptionFrame);
+    if (Thread->ApcState.UserApcPending)
+    {
+        KIRQL OldIrql;
+
+        KeRaiseIrql(APC_LEVEL, &OldIrql);
+        KiDeliverApc(UserMode, ExceptionFrame, TrapFrame);
+        KeLowerIrql(OldIrql);
+    }
+    _disable();
+}
+
 PVOID
 KiSystemCallHandler(
     VOID)
