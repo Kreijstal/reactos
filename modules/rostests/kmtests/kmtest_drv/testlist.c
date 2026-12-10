@@ -73,6 +73,7 @@ KMT_TESTFUNC Test_IoFilesystemStress;
 KMT_TESTFUNC Test_IoInterrupt;
 KMT_TESTFUNC Test_IoScsiTaggedInquiry;
 KMT_TESTFUNC Test_IoIrp;
+KMT_TESTFUNC Test_IoResource;
 KMT_TESTFUNC Test_IoMdl;
 KMT_TESTFUNC Test_IoUsbDiskStress;
 KMT_TESTFUNC Test_IoVolume;
@@ -268,6 +269,7 @@ const KMT_TEST TestList[] =
     { "IoInterrupt",                        Test_IoInterrupt },
     { "IoScsiTaggedInquiry",                Test_IoScsiTaggedInquiry },
     { "IoIrp",                              Test_IoIrp },
+    { "IoResource",                         Test_IoResource },
     { "IoMdl",                              Test_IoMdl },
     { "IoUsbDiskStress",                    Test_IoUsbDiskStress },
     { "IoVolume",                           Test_IoVolume },

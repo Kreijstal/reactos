@@ -99,6 +99,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoInterrupt.c
     ntos_io/IoScsiTaggedInquiry.c
     ntos_io/IoIrp.c
+    ntos_io/IoResource.c
     ntos_io/IoMdl.c
     ntos_io/IoUsbDiskStress.c
     ntos_io/IoVolume.c
