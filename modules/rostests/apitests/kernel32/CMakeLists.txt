@@ -74,6 +74,7 @@ list(APPEND SOURCE
     TunnelCache.c
     UEFIFirmware.c
     UsbConcurrentDevices.c
+    UsbDiskDescriptor.c
     UsbDiskQueue.c
     UsbDiskRemoval.c
     UsbDiskVerify.c
