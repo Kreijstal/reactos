@@ -12,6 +12,7 @@ $if (_WDMDDK_)
 #define CONNECT_LINE_BASED              0x2
 #define CONNECT_MESSAGE_BASED           0x3
 #define CONNECT_FULLY_SPECIFIED_GROUP   0x4
+#define CONNECT_MESSAGE_BASED_PASSIVE   0x5
 #define CONNECT_CURRENT_VERSION         0x4
 
 #define POOL_QUOTA_FAIL_INSTEAD_OF_RAISE    0x8
@@ -238,6 +239,10 @@ $if (_NTDDK_)
 #define DO_SYSTEM_SYSTEM_PARTITION        0x00200000
 #define DO_SYSTEM_CRITICAL_PARTITION      0x00400000
 #define DO_DISALLOW_EXECUTE               0x00800000
+#ifdef __REACTOS__
+/* Set by the PCI driver on a function the kernel debugger drives */
+#define DO_DEVICE_ON_DEBUG_PATH           0x02000000
+#endif
 
 $endif (_NTDDK_)
 $if (_WDMDDK_)
@@ -2795,6 +2800,36 @@ typedef struct _IO_RESOURCE_DESCRIPTOR {
       ULONG Reserved1;
       ULONG Reserved2;
     } ConfigData;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    struct {
+      ULONG Length40;
+      ULONG Alignment40;
+      PHYSICAL_ADDRESS MinimumAddress;
+      PHYSICAL_ADDRESS MaximumAddress;
+    } Memory40;
+    struct {
+      ULONG Length48;
+      ULONG Alignment48;
+      PHYSICAL_ADDRESS MinimumAddress;
+      PHYSICAL_ADDRESS MaximumAddress;
+    } Memory48;
+    struct {
+      ULONG Length64;
+      ULONG Alignment64;
+      PHYSICAL_ADDRESS MinimumAddress;
+      PHYSICAL_ADDRESS MaximumAddress;
+    } Memory64;
+#endif
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    struct {
+      UCHAR Class;
+      UCHAR Type;
+      UCHAR Reserved1;
+      UCHAR Reserved2;
+      ULONG IdLowPart;
+      ULONG IdHighPart;
+    } Connection;
+#endif
   } u;
 } IO_RESOURCE_DESCRIPTOR, *PIO_RESOURCE_DESCRIPTOR;
 
@@ -5394,6 +5429,11 @@ typedef VOID
   _In_ PVOID Context,
   _In_ BOOLEAN EnableWake);
 
+typedef VOID
+(NTAPI PCI_PREPARE_MULTISTAGE_RESUME)(
+  _In_ PVOID Context);
+typedef PCI_PREPARE_MULTISTAGE_RESUME *PPCI_PREPARE_MULTISTAGE_RESUME;
+
 typedef struct _PCI_BUS_INTERFACE_STANDARD {
   USHORT Size;
   USHORT Version;
@@ -5406,9 +5446,12 @@ typedef struct _PCI_BUS_INTERFACE_STANDARD {
   PCI_LINE_TO_PIN LineToPin;
   PCI_ROOT_BUS_CAPABILITY RootBusCapability;
   PCI_EXPRESS_WAKE_CONTROL ExpressWakeControl;
+  PPCI_PREPARE_MULTISTAGE_RESUME PrepareMultistageResume;
 } PCI_BUS_INTERFACE_STANDARD, *PPCI_BUS_INTERFACE_STANDARD;
 
-#define PCI_BUS_INTERFACE_STANDARD_VERSION 1
+#define PCI_BUS_INTERFACE_STANDARD_VERSION 2
+#define PCI_BUS_INTERFACE_STANDARD_VERSION_1_LENGTH \
+  FIELD_OFFSET(PCI_BUS_INTERFACE_STANDARD, PrepareMultistageResume)
 
 #endif /* _PCIINTRF_X_ */
 
