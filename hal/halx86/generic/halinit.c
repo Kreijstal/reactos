@@ -21,6 +21,7 @@ BOOLEAN HalpPciLockSettings;
 BOOLEAN HalBootViaEfi;
 ULONG HalpInterruptControllerType;
 PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
+ULONG HalpInterruptControllerType;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
@@ -317,6 +318,9 @@ HalInitSystem(
 
         HalResetDisplay = HalpBiosDisplayReset;
         HalHaltSystem = HaliHaltSystem;
+
+        /* GPIO blocks and other secondary controllers find their GSIV range here */
+        HalpInitializeSecondaryInterrupts();
 
         /* Setup I/O space */
         HalpDefaultIoSpace.Next = HalpAddressUsageList;

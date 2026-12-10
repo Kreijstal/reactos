@@ -1262,11 +1262,11 @@ HalpGetRootInterruptVector(IN ULONG BusInterruptLevel,
 {
     UCHAR SystemVector;
 
-    /* Validate the IRQ */
+    /* Validate the IRQ. The root arbiter translates its message windows here too */
     if (BusInterruptLevel > 23)
     {
         /* Invalid vector */
-        DPRINT1("IRQ %lx is too high!\n", BusInterruptLevel);
+        DPRINT("IRQ %lx is too high!\n", BusInterruptLevel);
         return 0;
     }
 
@@ -1337,6 +1337,13 @@ HalEnableInterrupt(
         return STATUS_NOT_SUPPORTED;
     }
 
+    /* A secondary line is armed at its controller, its vector is past the IDT */
+    if (HalIsInterruptTypeSecondary &&
+        HalIsInterruptTypeSecondary(VectorData->Type, VectorData->ControllerInput.Gsiv))
+    {
+        return HalpEnableSecondaryLine(VectorData);
+    }
+
     if ((VectorData->ControllerInput.Gsiv >= 16) ||
         (VectorData->Vector != HalpIrqToVector((UCHAR)VectorData->ControllerInput.Gsiv)) ||
         (VectorData->Irql != HalpVectorToIrql((UCHAR)VectorData->Vector)))
@@ -1373,6 +1380,12 @@ HalDisableInterrupt(
         return STATUS_NOT_SUPPORTED;
     }
 
+    if (HalIsInterruptTypeSecondary &&
+        HalIsInterruptTypeSecondary(VectorData->Type, VectorData->ControllerInput.Gsiv))
+    {
+        return HalpDisableSecondaryLine(VectorData);
+    }
+
     if ((VectorData->ControllerInput.Gsiv >= 16) ||
         (VectorData->Vector != HalpIrqToVector((UCHAR)VectorData->ControllerInput.Gsiv)))
     {
@@ -1392,16 +1405,33 @@ NTSTATUS
 NTAPI
 HalGetVectorInput(
     _In_ ULONG Vector,
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    _In_ PGROUP_AFFINITY Affinity,
+    _Out_ PULONG Input,
+    _Out_ PKINTERRUPT_POLARITY Polarity,
+    _Out_ PINTERRUPT_REMAPPING_INFO IntRemapInfo)
+#else
     _In_ KAFFINITY Affinity,
     _Out_ PULONG Input,
     _Out_ PKINTERRUPT_POLARITY Polarity)
+#endif
 {
     ULONG Irq;
 
     if (HalGetVectorInputOverride != NULL)
     {
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+        return HalGetVectorInputOverride(Vector, Affinity, Input, Polarity, IntRemapInfo);
+#else
         return HalGetVectorInputOverride(Vector, Affinity, Input, Polarity);
+#endif
     }
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    /* The HAL does not remap interrupts */
+    if (IntRemapInfo != NULL)
+        RtlZeroMemory(IntRemapInfo, sizeof(*IntRemapInfo));
+#endif
 
     if ((Vector < PRIMARY_VECTOR_BASE) || (Vector >= PRIMARY_VECTOR_BASE + 16))
     {
@@ -1485,6 +1515,7 @@ HalpGetInterruptControllerVersion(
     _In_ ULONG InterruptBase)
 {
     UNREFERENCED_PARAMETER(InterruptBase);
+
     return 0;
 }
 
@@ -1524,6 +1555,7 @@ HalpRestoreInterruptController(VOID)
 
     __writeeflags(EFlags);
 }
+
 
 #else /* _MINIHAL_ */
 

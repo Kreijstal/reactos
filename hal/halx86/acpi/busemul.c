@@ -24,6 +24,8 @@ HalpRegisterKdSupportFunctions(VOID)
 {
     /* Register PCI Device Functions */
     KdSetupPciDeviceForDebugging = HalpSetupPciDeviceForDebugging;
+    KdGetPciDataByOffset = HalpGetPciDataByOffset;
+    KdSetPciDataByOffset = HalpSetPciDataByOffset;
     KdReleasePciDeviceforDebugging = HalpReleasePciDeviceForDebugging;
 
     /* Register memory functions */
@@ -35,8 +37,8 @@ HalpRegisterKdSupportFunctions(VOID)
     KdUnmapVirtualAddress = HalpUnmapVirtualAddress;
 #endif
 
-    /* Register ACPI stub */
-    KdCheckPowerButton = HalpCheckPowerButton;
+    /* Register the ACPI power button check */
+    KdCheckPowerButton = HalpAcpiPollPowerButton;
 }
 #endif // !_MINIHAL_
 
@@ -244,8 +246,16 @@ HalGetInterruptVector(IN INTERFACE_TYPE InterfaceType,
 {
     ULONG Gsi;
 
-    UNREFERENCED_PARAMETER(BusNumber);
-    UNREFERENCED_PARAMETER(BusInterruptVector);
+    /* Once the ACPI driver takes over device vectors, the answer is its own */
+    if (HalGetInterruptVectorOverride != NULL)
+    {
+        return HalGetInterruptVectorOverride(InterfaceType,
+                                             BusNumber,
+                                             BusInterruptLevel,
+                                             BusInterruptVector,
+                                             Irql,
+                                             Affinity);
+    }
 
     switch (InterfaceType)
     {

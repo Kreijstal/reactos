@@ -463,7 +463,7 @@ HalGetInterruptTargetInformation(
         if ((Mode == ApicDestinationModeLogicalFlat) && (Processor < 8))
         {
             Information->Capabilities |= HAL_TARGET_LOGICAL_DESTINATION_VALID;
-            Information->ApicRouting.LogicalDestination = ApicLogicalId(Processor);
+            Information->ApicRouting.LogicalDestination = ApicFlatLogicalId(Processor);
         }
         else
         {

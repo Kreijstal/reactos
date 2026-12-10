@@ -742,7 +742,6 @@ HalpRegisterSxHandler(
                                 sizeof(Handler),
                                 NULL,
                                 0);
-    /* FIXME: NtPowerInformation does not take SystemPowerStateHandler yet */
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Power state handler %d not registered: 0x%lx\n", Type, Status);
@@ -1323,6 +1322,7 @@ HalpAcpiSetWakeEnable(
     HalpRtcAlarmPending = FALSE;
 }
 
+#if (NTDDI_VERSION < NTDDI_WIN8)
 static
 VOID
 NTAPI
@@ -1346,6 +1346,7 @@ HalpAcpiSetWakeAlarm(
     HalpRtcAlarmFields = *TimeFields;
     HalpRtcAlarmPending = TRUE;
 }
+#endif
 
 static
 VOID
@@ -1435,6 +1436,38 @@ HalpAcpiPollPowerButton(VOID)
 
 /**
  * @brief
+ * Enters S5 directly for HalReturnToFirmware(HalPowerDownRoutine). Returns
+ * only when the firmware gave no S5 values or the write did not take.
+ */
+VOID
+NTAPI
+HalpPowerOffMachine(VOID)
+{
+    static LONG volatile PowerOffStarted;
+    PHALP_SX_TARGET SoftOff = &HalpSxTargets[PowerStateShutdownOff];
+
+    /* A second processor getting here waits for the first one to cut the power */
+    if (InterlockedCompareExchange(&PowerOffStarted, 1, 0) != 0)
+    {
+        for (;;)
+            YieldProcessor();
+    }
+
+    _disable();
+    HalpSetSciGpes(FALSE);
+
+    /* A stale status bit, the power button one included, can abort the transition */
+    HalpClearPm1Status(HalpPm1Read(HalpPm1StatusPort));
+
+    if (SoftOff->Valid)
+    {
+        HalpWriteSleepControl(SoftOff);
+        KeStallExecutionProcessor(10000);
+    }
+}
+
+/**
+ * @brief
  * HalInitPowerManagement: takes the ACPI driver's callbacks and returns the
  * HAL services table.
  */
@@ -1463,7 +1496,9 @@ HaliInitPowerManagement(
     *PmHalDispatchTable = (PPM_DISPATCH_TABLE)&HalpAcpiServices;
 
     HalSetWakeEnable = HalpAcpiSetWakeEnable;
+#if (NTDDI_VERSION < NTDDI_WIN8)
     HalSetWakeAlarm = HalpAcpiSetWakeAlarm;
+#endif
 
     InitializeObjectAttributes(&ObjectAttributes,
                                &CallbackName,

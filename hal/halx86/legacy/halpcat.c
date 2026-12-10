@@ -45,10 +45,10 @@ HalpSetupAcpiPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 
 VOID
 NTAPI
-HalpWriteResetCommand(VOID)
+HalpPowerOffMachine(VOID)
 {
-    /* Generate RESET signal via keyboard controller */
-    WRITE_PORT_UCHAR((PUCHAR)0x64, 0xFE);
+    /* No ACPI soft off without ACPI, the caller resets instead */
+    NOTHING;
 }
 
 CODE_SEG("INIT")

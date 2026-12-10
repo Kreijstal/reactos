@@ -1083,6 +1083,9 @@ HalpInitializePciBus(VOID)
     /* Tell the resource arbiters where the configuration windows are */
     HalpPublishMmConfigRanges();
 
+    /* Devices DMA to physical addresses, so no remapping the firmware left on may stay */
+    HalpQuiesceDmaRemapping();
+
     /* Set the NMI crash flag */
     HalpGetNMICrashFlag();
 }
@@ -1114,66 +1117,6 @@ HalpBuildAddressMap(VOID)
     /* ACPI is magic baby */
 }
 
-/* FADT flag and boot architecture bit the reset path looks at */
-#define HALP_FADT_RESET_REGISTER_SUPPORTED  0x00000400
-#define HALP_FADT_BOOT_ARCH_8042            0x0002
-
-/**
- * @brief
- * Resets the machine through the FADT reset register when the firmware
- * provides one, then through the keyboard controller when the platform has one.
- */
-VOID
-NTAPI
-HalpWriteResetCommand(VOID)
-{
-    PGEN_ADDR ResetRegister = &HalpFixedAcpiDescTable.reset_reg;
-    PCI_SLOT_NUMBER Slot;
-    PUCHAR Mapping;
-
-    if ((HalpFixedAcpiDescTable.Header.Revision > 1) &&
-        (HalpFixedAcpiDescTable.flags & HALP_FADT_RESET_REGISTER_SUPPORTED) &&
-        (ResetRegister->Address.QuadPart != 0))
-    {
-        switch (ResetRegister->AddressSpaceID)
-        {
-            case 0:
-                Mapping = HalpMapPhysicalMemory64(ResetRegister->Address, 1);
-                if (Mapping)
-                    WRITE_REGISTER_UCHAR(Mapping, HalpFixedAcpiDescTable.reset_val);
-                break;
-
-            case 1:
-                WRITE_PORT_UCHAR((PUCHAR)(ULONG_PTR)ResetRegister->Address.LowPart,
-                                 HalpFixedAcpiDescTable.reset_val);
-                break;
-
-            case 2:
-                /* Device in the high dword, function and offset in the low one */
-                Slot.u.AsULONG = 0;
-                Slot.u.bits.DeviceNumber = ResetRegister->Address.HighPart & 0x1F;
-                Slot.u.bits.FunctionNumber = (ResetRegister->Address.LowPart >> 16) & 0x7;
-                HalSetBusDataByOffset(PCIConfiguration,
-                                      (ULONG)ResetRegister->Address.HighPart >> 16,
-                                      Slot.u.AsULONG,
-                                      &HalpFixedAcpiDescTable.reset_val,
-                                      ResetRegister->Address.LowPart & 0xFFFF,
-                                      sizeof(UCHAR));
-                break;
-        }
-
-        KeStallExecutionProcessor(500);
-    }
-
-    /* Before revision 5 the FADT cannot say that the keyboard controller is missing */
-    if ((HalpFixedAcpiDescTable.Header.Revision < 5) ||
-        (HalpFixedAcpiDescTable.boot_arch & HALP_FADT_BOOT_ARCH_8042))
-    {
-        WRITE_PORT_UCHAR((PUCHAR)0x64, 0xFE);
-        KeStallExecutionProcessor(5000);
-    }
-}
-
 CODE_SEG("INIT")
 BOOLEAN
 NTAPI
@@ -1192,40 +1135,11 @@ HalpIs16BitPortDecodeSupported(VOID)
     return CM_RESOURCE_PORT_16_BIT_DECODE;
 }
 
-/* IDT entries the APIC HALs give to the ACPI driver for device interrupts */
-#define HALP_ACPI_DEVICE_VECTOR_FIRST 0x51
-#define HALP_ACPI_DEVICE_VECTOR_LAST  0xBE
-
-static
-BOOLEAN
-NTAPI
-HalpIsAcpiDeviceVectorFree(
-    _In_ ULONG Vector)
-{
-    return !(HalpIDTUsageFlags[Vector].Flags & IDT_REGISTERED) &&
-           HalpIsVectorGrantable(Vector);
-}
-
 VOID
 NTAPI
 HalpAcpiDetectResourceListSize(OUT PULONG ListSize)
 {
-    ULONG Vector;
-
     PAGED_CODE();
-
-    if (HalpInterruptControllerType == HALP_INTERRUPT_CONTROLLER_APIC)
-    {
-        *ListSize = 0;
-        for (Vector = HALP_ACPI_DEVICE_VECTOR_FIRST;
-             Vector <= HALP_ACPI_DEVICE_VECTOR_LAST;
-             Vector++)
-        {
-            if (HalpIsAcpiDeviceVectorFree(Vector))
-                (*ListSize)++;
-        }
-        return;
-    }
 
     /* One element if there is a SCI */
     *ListSize = HalpFixedAcpiDescTable.sci_int_vector ? 1: 0;
@@ -1235,9 +1149,7 @@ NTSTATUS
 NTAPI
 HalpBuildAcpiResourceList(IN PIO_RESOURCE_REQUIREMENTS_LIST ResourceList)
 {
-    PIO_RESOURCE_DESCRIPTOR Descriptor;
     ULONG Interrupt;
-    ULONG Vector;
     PAGED_CODE();
     ASSERT(ResourceList != NULL);
 
@@ -1248,30 +1160,6 @@ HalpBuildAcpiResourceList(IN PIO_RESOURCE_REQUIREMENTS_LIST ResourceList)
     ResourceList->List[0].Version = 1;
     ResourceList->List[0].Revision = 1;
     ResourceList->List[0].Count = 0;
-
-    /* The APIC HALs hand the ACPI driver a block of IDT entries it assigns to devices */
-    if (HalpInterruptControllerType == HALP_INTERRUPT_CONTROLLER_APIC)
-    {
-        Descriptor = ResourceList->List[0].Descriptors;
-        for (Vector = HALP_ACPI_DEVICE_VECTOR_FIRST;
-             Vector <= HALP_ACPI_DEVICE_VECTOR_LAST;
-             Vector++)
-        {
-            if (!HalpIsAcpiDeviceVectorFree(Vector))
-                continue;
-
-            Descriptor->Type = CmResourceTypeInterrupt;
-            Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
-            Descriptor->u.Interrupt.MinimumVector = Vector;
-            Descriptor->u.Interrupt.MaximumVector = Vector;
-            Descriptor++;
-            ResourceList->List[0].Count++;
-
-            HalpGrantVector(Vector);
-        }
-
-        return STATUS_SUCCESS;
-    }
 
     /* Is there a SCI? */
     if (HalpFixedAcpiDescTable.sci_int_vector)
