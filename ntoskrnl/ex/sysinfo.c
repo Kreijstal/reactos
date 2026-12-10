@@ -4108,3 +4108,60 @@ ExGetPreviousMode(VOID)
     /* Just use Ke */
     return KeGetPreviousMode();
 }
+
+/*
+ * @implemented
+ *
+ * Kernel-mode form of NtQuerySystemInformation(SystemFirmwareTableInformation,
+ * SystemFirmwareTable_Get): returns the table in FirmwareTableBuffer, or
+ * STATUS_BUFFER_TOO_SMALL with the size it needs in ReturnLength.
+ */
+NTSTATUS
+NTAPI
+ExGetSystemFirmwareTable(
+    _In_ ULONG FirmwareTableProviderSignature,
+    _In_ ULONG FirmwareTableID,
+    _Out_writes_bytes_to_opt_(BufferLength, *ReturnLength) PVOID FirmwareTableBuffer,
+    _In_ ULONG BufferLength,
+    _Out_opt_ PULONG ReturnLength)
+{
+    PSYSTEM_FIRMWARE_TABLE_INFORMATION Info;
+    ULONG InfoLength, Needed = 0;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (ReturnLength != NULL)
+        *ReturnLength = 0;
+    if ((FirmwareTableBuffer == NULL) && (BufferLength != 0))
+        return STATUS_INVALID_PARAMETER;
+
+    InfoLength = FIELD_OFFSET(SYSTEM_FIRMWARE_TABLE_INFORMATION, TableBuffer) + BufferLength;
+    if (InfoLength < BufferLength)
+        return STATUS_INVALID_PARAMETER;
+
+    Info = ExAllocatePoolZero(PagedPool, InfoLength, TAG_FIRMWARE_TABLE);
+    if (Info == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Info->ProviderSignature = FirmwareTableProviderSignature;
+    Info->Action = SystemFirmwareTable_Get;
+    Info->TableID = FirmwareTableID;
+    Status = ZwQuerySystemInformation(SystemFirmwareTableInformation, Info, InfoLength, NULL);
+    if (NT_SUCCESS(Status) || (Status == STATUS_BUFFER_TOO_SMALL))
+    {
+        Needed = Info->TableBufferLength;
+        if (Needed > BufferLength)
+            Status = STATUS_BUFFER_TOO_SMALL;
+        else if (Needed == 0)
+            Status = STATUS_NOT_FOUND;
+        else if (NT_SUCCESS(Status))
+            RtlCopyMemory(FirmwareTableBuffer, Info->TableBuffer, Needed);
+
+        if (ReturnLength != NULL)
+            *ReturnLength = Needed;
+    }
+
+    ExFreePoolWithTag(Info, TAG_FIRMWARE_TABLE);
+    return Status;
+}
