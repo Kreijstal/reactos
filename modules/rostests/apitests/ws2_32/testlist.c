@@ -32,6 +32,7 @@ extern void func_sendbound(void);
 extern void func_sendflood(void);
 extern void func_sockopt(void);
 extern void func_streamclose(void);
+extern void func_udplength(void);
 extern void func_WSAAsync(void);
 extern void func_WSAIoctl(void);
 extern void func_WSARecv(void);
@@ -69,6 +70,7 @@ const struct test winetest_testlist[] =
     { "sendflood", func_sendflood },
     { "sockopt", func_sockopt },
     { "streamclose", func_streamclose },
+    { "udplength", func_udplength },
     { "WSAAsync", func_WSAAsync },
     { "WSAIoctl", func_WSAIoctl },
     { "WSARecv", func_WSARecv },
