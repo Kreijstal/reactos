@@ -162,6 +162,7 @@ PciPdoIrpStartDevice(IN PIRP Irp,
     NTSTATUS Status;
     BOOLEAN Changed, DoReset;
     POWER_STATE PowerState;
+    ULONG i;
     PAGED_CODE();
 
     UNREFERENCED_PARAMETER(Irp);
@@ -205,7 +206,27 @@ PciPdoIrpStartDevice(IN PIRP Irp,
     else
     {
         /* All good */
-        DPRINT1("PCIX - START not changing resource settings.\n");
+        DPRINT("PCIX - START not changing resource settings.\n");
+    }
+
+    /* Firmware may leave a device off, every space it was given has to decode */
+    if (DeviceExtension->Resources)
+    {
+        for (i = 0; i < RTL_NUMBER_OF(DeviceExtension->Resources->Current); i++)
+        {
+            switch (DeviceExtension->Resources->Current[i].Type)
+            {
+                case CmResourceTypePort:
+                    if (!DeviceExtension->IoSpaceUnderNativeIdeControl)
+                        DeviceExtension->CommandEnables |= PCI_ENABLE_IO_SPACE;
+                    break;
+
+                case CmResourceTypeMemory:
+                case CmResourceTypeMemoryLarge:
+                    DeviceExtension->CommandEnables |= PCI_ENABLE_MEMORY_SPACE;
+                    break;
+            }
+        }
     }
 
     /* Check if the device was sleeping */
@@ -237,6 +258,15 @@ PciPdoIrpStartDevice(IN PIRP Irp,
 
     /* Update resource information now that the device is powered up and active */
     Status = PciSetResources(DeviceExtension, DoReset, TRUE);
+
+    /* With the BARs decoding, the granted interrupt can be programmed */
+    if (NT_SUCCESS(Status))
+    {
+        Status = PciProgramGrantedInterrupt(DeviceExtension,
+                                            IoStackLocation->Parameters.
+                                            StartDevice.AllocatedResources);
+    }
+
     if (!NT_SUCCESS(Status))
     {
         /* That failed, so cancel the transition */
@@ -481,6 +511,8 @@ PciPdoEnterDevicePowerState(
 
     if (PciPdoCanPowerDown(DeviceExtension, DeviceState))
     {
+        /* The grant is kept, D0 programs it again */
+        PciDisableMessageInterrupt(DeviceExtension);
         PciPdoTurnOff(DeviceExtension, FALSE);
 
         Status = PciSetPowerManagedDevicePowerState(DeviceExtension, DeviceState, FALSE);
@@ -567,7 +599,10 @@ PciPdoIrpRemoveDevice(IN PIRP Irp,
     UNREFERENCED_PARAMETER(IoStackLocation);
 
     if (PciPdoIsPresent(DeviceExtension))
+    {
+        PciRevokeGrantedInterrupt(DeviceExtension);
         PciPdoTurnOff(DeviceExtension, TRUE);
+    }
 
     /* A remove without a query still has to take a started function out of that state */
     if ((DeviceExtension->DeviceState == PciStarted) &&
@@ -620,6 +655,7 @@ PciPdoIrpStopDevice(IN PIRP Irp,
     UNREFERENCED_PARAMETER(IoStackLocation);
 
     /* The device is losing its resources, so it must stop using them first */
+    PciRevokeGrantedInterrupt(DeviceExtension);
     PciPdoTurnOff(DeviceExtension, FALSE);
 
     /* The query stop that has to come first already began the transition */
@@ -839,9 +875,8 @@ PciPdoReadWriteConfig(
     _In_ PPCI_PDO_EXTENSION DeviceExtension,
     _In_ BOOLEAN Read)
 {
-    PUCHAR Bounce;
-    ULONG Offset, Length, End, Limit, LineOffset;
-    BOOLEAN CoversLine;
+    ULONG Offset, Length;
+    NTSTATUS Status;
     PAGED_CODE();
 
     Irp->IoStatus.Information = 0;
@@ -854,53 +889,28 @@ PciPdoReadWriteConfig(
     Offset = IoStackLocation->Parameters.ReadWriteConfig.Offset;
     Length = IoStackLocation->Parameters.ReadWriteConfig.Length;
 
-    End = Offset + Length;
-    if (End < Offset)
+    if (Offset + Length < Offset)
         return STATUS_INTEGER_OVERFLOW;
-
-    Limit = DeviceExtension->IsExtendedConfigReachable ? PCI_EXTENDED_CONFIG_LENGTH :
-                                                         PCI_LEGACY_CONFIG_LENGTH;
-    if (End > Limit)
-        return STATUS_INVALID_DEVICE_REQUEST;
-
-    if (!Length)
-        return STATUS_SUCCESS;
-
-    /* The caller's buffer may be pageable, and config cycles run at raised IRQL */
-    Bounce = ExAllocatePoolWithTag(NonPagedPool, Length, PCI_POOL_TAG);
-    if (!Bounce)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    LineOffset = FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine);
-    CoversLine = (DeviceExtension->InterruptPin != 0) &&
-                 (LineOffset >= Offset) &&
-                 (LineOffset < End);
 
     if (Read)
     {
-        PciReadDeviceConfig(DeviceExtension, Bounce, Offset, Length);
-
-        /* Drivers see the line they were assigned */
-        if (CoversLine)
-            Bounce[LineOffset - Offset] = DeviceExtension->AdjustedInterruptLine;
-
-        RtlCopyMemory(IoStackLocation->Parameters.ReadWriteConfig.Buffer, Bounce, Length);
+        Status = PciExternalReadDeviceConfig(DeviceExtension,
+                                             IoStackLocation->Parameters.ReadWriteConfig.Buffer,
+                                             Offset,
+                                             Length);
     }
     else
     {
-        RtlCopyMemory(Bounce, IoStackLocation->Parameters.ReadWriteConfig.Buffer, Length);
-
-        /* The register keeps its firmware value */
-        if (CoversLine)
-            Bounce[LineOffset - Offset] = DeviceExtension->RawInterruptLine;
-
-        PciWriteDeviceConfig(DeviceExtension, Bounce, Offset, Length);
+        Status = PciExternalWriteDeviceConfig(DeviceExtension,
+                                              IoStackLocation->Parameters.ReadWriteConfig.Buffer,
+                                              Offset,
+                                              Length);
     }
 
-    ExFreePoolWithTag(Bounce, PCI_POOL_TAG);
+    if (NT_SUCCESS(Status))
+        Irp->IoStatus.Information = Length;
 
-    Irp->IoStatus.Information = Length;
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 NTSTATUS
@@ -984,7 +994,10 @@ PciPdoIrpSurpriseRemoval(IN PIRP Irp,
 
     /* This also comes after a failed start, with the function still in its slot */
     if (PciPdoIsPresent(DeviceExtension))
+    {
+        PciRevokeGrantedInterrupt(DeviceExtension);
         PciPdoTurnOff(DeviceExtension, TRUE);
+    }
 
     if (DeviceExtension->ReportedMissing)
     {
@@ -1050,12 +1063,12 @@ PciPdoCreate(IN PPCI_FDO_EXTENSION DeviceExtension,
 
     /* Get the extension for it */
     PdoExtension = (PPCI_PDO_EXTENSION)DeviceObject->DeviceExtension;
-    DPRINT1("PCIX - New PDO (b=0x%x, d=0x%x, f=0x%x) @ %p, ext @ %p\n",
-            DeviceExtension->BaseBus,
-            Slot.u.bits.DeviceNumber,
-            Slot.u.bits.FunctionNumber,
-            DeviceObject,
-            DeviceObject->DeviceExtension);
+    DPRINT("PCIX - New PDO (b=0x%x, d=0x%x, f=0x%x) @ %p, ext @ %p\n",
+           DeviceExtension->BaseBus,
+           Slot.u.bits.DeviceNumber,
+           Slot.u.bits.FunctionNumber,
+           DeviceObject,
+           DeviceObject->DeviceExtension);
 
     /* Configure the extension */
     PdoExtension->ExtensionType = PciPdoExtensionType;
