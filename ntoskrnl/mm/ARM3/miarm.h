@@ -2541,6 +2541,17 @@ MiFindEmptyAddressRangeInTree(
     OUT PULONG_PTR Base
 );
 
+TABLE_SEARCH_RESULT
+NTAPI
+MiFindEmptyAddressRangeInTreeEx(
+    IN SIZE_T Length,
+    IN ULONG_PTR LowestAddress,
+    IN ULONG_PTR Alignment,
+    IN PMM_AVL_TABLE Table,
+    OUT PMMADDRESS_NODE *PreviousVad,
+    OUT PULONG_PTR Base
+);
+
 NTSTATUS
 NTAPI
 MiCheckSecuredVad(
@@ -2562,6 +2573,7 @@ MiInsertVadEx(
     _Inout_ PMMVAD Vad,
     _In_ ULONG_PTR *BaseAddress,
     _In_ SIZE_T ViewSize,
+    _In_ ULONG_PTR LowestAddress,
     _In_ ULONG_PTR HighestAddress,
     _In_ ULONG_PTR Alignment,
     _In_ ULONG AllocationType);

@@ -343,6 +343,12 @@ static void test_NtAllocateVirtualMemoryEx(void)
     status = pNtAllocateVirtualMemoryEx(NtCurrentProcess(), &addr1, &size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
             PAGE_NOACCESS, NULL, 0);
     ok(status == STATUS_SUCCESS, "Unexpected status %08lx.\n", status);
+#ifdef __REACTOS__
+    /* Everything below works on the placeholder: without one it would write
+       through a NULL address and take the rest of the test down with it */
+    if (status != STATUS_SUCCESS)
+        return;
+#endif
 
     size = 0x10000;
     status = pNtAllocateVirtualMemoryEx(NtCurrentProcess(), &addr1, &size, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER,

@@ -5164,16 +5164,20 @@ NtQueryVirtualMemory(IN HANDLE ProcessHandle,
 }
 
 /*
- * @implemented
+ * Allocates virtual memory for NtAllocateVirtualMemory and
+ * NtAllocateVirtualMemoryEx. Requirements is a captured, validated
+ * MEM_ADDRESS_REQUIREMENTS that bounds where a reservation without a base
+ * address may be placed and how it is aligned.
  */
+static
 NTSTATUS
-NTAPI
-NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
+MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
                         IN OUT PVOID* UBaseAddress,
                         IN ULONG_PTR ZeroBits,
                         IN OUT PSIZE_T URegionSize,
                         IN ULONG AllocationType,
-                        IN ULONG Protect)
+                        IN ULONG Protect,
+                        IN PMEM_ADDRESS_REQUIREMENTS Requirements OPTIONAL)
 {
     PEPROCESS Process;
     PMMVAD Vad = NULL, FoundVad;
@@ -5201,6 +5205,10 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         DPRINT1("Too many zero bits\n");
         return STATUS_INVALID_PARAMETER_3;
     }
+
+    /* Address requirements can only lower the ceiling */
+    if ((Requirements != NULL) && (Requirements->HighestEndingAddress != NULL))
+        HighestAddress = min(HighestAddress, (ULONG_PTR)Requirements->HighestEndingAddress);
 
     /* Check for valid Allocation Types */
     if ((AllocationType & ~(MEM_COMMIT | MEM_RESERVE | MEM_RESET | MEM_PHYSICAL |
@@ -5444,6 +5452,8 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
                     Status = STATUS_INVALID_PARAMETER_3;
                     goto FailPathNoLock;
                 }
+                if ((Requirements != NULL) && (Requirements->HighestEndingAddress != NULL))
+                    HighestAddress = min(HighestAddress, (ULONG_PTR)Requirements->HighestEndingAddress);
             }
         }
         else
@@ -5519,8 +5529,10 @@ NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
         Status = MiInsertVadEx(Vad,
                                &StartingAddress,
                                PRegionSize,
+                               (Requirements != NULL) ? (ULONG_PTR)Requirements->LowestStartingAddress : 0,
                                HighestAddress,
-                               MM_VIRTMEM_GRANULARITY,
+                               ((Requirements != NULL) && (Requirements->Alignment > MM_VIRTMEM_GRANULARITY)) ?
+                                   Requirements->Alignment : MM_VIRTMEM_GRANULARITY,
                                AllocationType);
         if (!NT_SUCCESS(Status))
         {
@@ -6007,6 +6019,164 @@ FailPathNoLock:
     }
 
     return Status;
+}
+
+/*
+ * @implemented
+ */
+NTSTATUS
+NTAPI
+NtAllocateVirtualMemory(IN HANDLE ProcessHandle,
+                        IN OUT PVOID* UBaseAddress,
+                        IN ULONG_PTR ZeroBits,
+                        IN OUT PSIZE_T URegionSize,
+                        IN ULONG AllocationType,
+                        IN ULONG Protect)
+{
+    return MiAllocateVirtualMemory(ProcessHandle,
+                                   UBaseAddress,
+                                   ZeroBits,
+                                   URegionSize,
+                                   AllocationType,
+                                   Protect,
+                                   NULL);
+}
+
+/* Windows 10 takes at most this many extended parameters */
+#define MI_MAX_EXTENDED_PARAMETERS 16
+
+/*
+ * @implemented
+ *
+ * Supports MemExtendedParameterAddressRequirements. The other parameter
+ * types fail with STATUS_NOT_SUPPORTED.
+ */
+NTSTATUS
+NTAPI
+NtAllocateVirtualMemoryEx(
+    _In_ HANDLE ProcessHandle,
+    _Inout_ PVOID *UBaseAddress,
+    _Inout_ PSIZE_T URegionSize,
+    _In_ ULONG AllocationType,
+    _In_ ULONG Protect,
+    _In_reads_opt_(ExtendedParameterCount) PMEM_EXTENDED_PARAMETER ExtendedParameters,
+    _In_ ULONG ExtendedParameterCount)
+{
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    MEM_EXTENDED_PARAMETER Parameters[MI_MAX_EXTENDED_PARAMETERS];
+    MEM_ADDRESS_REQUIREMENTS Requirements;
+    BOOLEAN HaveRequirements = FALSE;
+    PVOID BaseAddress = NULL;
+    ULONG Index;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (ExtendedParameterCount == 0)
+    {
+        return MiAllocateVirtualMemory(ProcessHandle,
+                                       UBaseAddress,
+                                       0,
+                                       URegionSize,
+                                       AllocationType,
+                                       Protect,
+                                       NULL);
+    }
+
+    if ((ExtendedParameters == NULL) || (ExtendedParameterCount > MI_MAX_EXTENDED_PARAMETERS))
+        return STATUS_INVALID_PARAMETER;
+
+    /* Capture the parameters, and the address requirements they point to */
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForRead(ExtendedParameters,
+                         ExtendedParameterCount * sizeof(MEM_EXTENDED_PARAMETER),
+                         sizeof(ULONG64));
+            ProbeForReadPointer(UBaseAddress);
+        }
+        RtlCopyMemory(Parameters,
+                      ExtendedParameters,
+                      ExtendedParameterCount * sizeof(MEM_EXTENDED_PARAMETER));
+        BaseAddress = *UBaseAddress;
+
+        for (Index = 0; Index < ExtendedParameterCount; Index++)
+        {
+            switch (Parameters[Index].Type)
+            {
+                case MemExtendedParameterAddressRequirements:
+                    if (HaveRequirements)
+                    {
+                        Status = STATUS_INVALID_PARAMETER;
+                        break;
+                    }
+                    if (PreviousMode != KernelMode)
+                    {
+                        ProbeForRead(Parameters[Index].Pointer,
+                                     sizeof(MEM_ADDRESS_REQUIREMENTS),
+                                     sizeof(ULONG_PTR));
+                    }
+                    Requirements = *(PMEM_ADDRESS_REQUIREMENTS)Parameters[Index].Pointer;
+                    HaveRequirements = TRUE;
+                    break;
+
+                case MemExtendedParameterInvalidType:
+                    Status = STATUS_INVALID_PARAMETER;
+                    break;
+
+                default:
+                    Status = (Parameters[Index].Type < MemExtendedParameterMax) ?
+                             STATUS_NOT_SUPPORTED : STATUS_INVALID_PARAMETER;
+                    break;
+            }
+            if (!NT_SUCCESS(Status))
+                break;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (HaveRequirements)
+    {
+        ULONG_PTR Lowest = (ULONG_PTR)Requirements.LowestStartingAddress;
+        ULONG_PTR Highest = (ULONG_PTR)Requirements.HighestEndingAddress;
+        SIZE_T Alignment = Requirements.Alignment;
+
+        /* Requirements that restrict placement cannot go with a base
+           address. All-zero requirements restrict nothing and are ignored. */
+        if ((BaseAddress != NULL) && ((Lowest != 0) || (Highest != 0) || (Alignment != 0)))
+            return STATUS_INVALID_PARAMETER;
+
+        /* The lowest address is on the allocation granularity, the highest
+           ends a page, and both are in user space. The alignment is a
+           power of two of at least the allocation granularity. */
+        if ((Lowest & (MM_ALLOCATION_GRANULARITY - 1)) ||
+            (Lowest > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS) ||
+            ((Highest != 0) &&
+             ((((Highest + 1) & (PAGE_SIZE - 1)) != 0) ||
+              (Highest > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS) ||
+              (Lowest > Highest))) ||
+            ((Alignment != 0) &&
+             ((Alignment & (Alignment - 1)) || (Alignment < MM_ALLOCATION_GRANULARITY))))
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+    }
+
+    return MiAllocateVirtualMemory(ProcessHandle,
+                                   UBaseAddress,
+                                   0,
+                                   URegionSize,
+                                   AllocationType,
+                                   Protect,
+                                   HaveRequirements ? &Requirements : NULL);
 }
 
 /*

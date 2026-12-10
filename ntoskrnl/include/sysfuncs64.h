@@ -645,4 +645,5 @@ SVC_(WorkerFactoryWorkerReady, 1)
 #if (NTDDI_VERSION >= 0x0A000000)
 SVC_(CompareObjects, 2)
 SVC_(SetInformationVirtualMemory, 6)
+SVC_(AllocateVirtualMemoryEx, 7)
 #endif
