@@ -12,6 +12,7 @@ list(APPEND SOURCE
     SetupDiInstallClassExA.c
     SetupDiGetActualModelsSection.c
     SetupInstallServicesFromInfSectionEx.c
+    ServiceStartDelete.c
     StorageControllers.c
     SwDevice.c
     testlist.c)
