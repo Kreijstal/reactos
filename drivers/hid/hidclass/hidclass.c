@@ -420,7 +420,7 @@ HidClass_ReadCompleteIrp(
     //
     // copy result
     //
-    if (Irp->IoStatus.Information)
+    if (Irp->IoStatus.Information && IrpContext->OriginalIrp->MdlAddress != NULL)
     {
         //
         // get address
@@ -736,6 +736,7 @@ HidClass_Read(
     PIRP NewIrp;
     PHIDCLASS_IRP_CONTEXT NewIrpContext;
     PHIDCLASS_COMMON_DEVICE_EXTENSION CommonDeviceExtension;
+    PHIDP_COLLECTION_DESC CollectionDescription;
 
     //
     // get current stack location
@@ -774,6 +775,31 @@ HidClass_Read(
         Irp->IoStatus.Status = STATUS_CANCELLED;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_CANCELLED;
+    }
+
+    /* The buffer has to hold a whole input report of the collection */
+    CollectionDescription = HidClassPDO_GetCollectionDescription(&Context->DeviceExtension->Common.DeviceDescription,
+                                                                 Context->DeviceExtension->CollectionNumber);
+    if (CollectionDescription == NULL ||
+        IoStack->Parameters.Read.Length < CollectionDescription->InputLength)
+    {
+        DPRINT1("[HIDCLASS] Read of %lu bytes is shorter than the input report\n",
+                IoStack->Parameters.Read.Length);
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = STATUS_INVALID_BUFFER_SIZE;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_BUFFER_SIZE;
+    }
+
+    /* The report is copied out through the MDL the I/O manager built for the read */
+    if (Irp->MdlAddress == NULL ||
+        MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority) == NULL)
+    {
+        DPRINT1("[HIDCLASS] Read has no buffer that can be mapped\n");
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_USER_BUFFER;
     }
 
     //
@@ -886,7 +912,14 @@ HidClass_Write(
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_INVALID_PARAMETER;
     }
-    Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+    /* Collection PDOs use direct I/O, so the report comes in an MDL */
+    Buffer = Irp->MdlAddress ? MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority) : NULL;
+    if (!Buffer)
+    {
+        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     //
     // allocate request
@@ -1051,6 +1084,9 @@ HidClass_DeviceControl(
         }
         case IOCTL_HID_GET_COLLECTION_DESCRIPTOR:
         {
+            NTSTATUS Status;
+            ULONG Length;
+
             //
             // get collection description
             //
@@ -1058,32 +1094,41 @@ HidClass_DeviceControl(
                                                                          PDODeviceExtension->CollectionNumber);
             ASSERT(CollectionDescription);
 
-            //
-            // check if output buffer is big enough
-            //
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < CollectionDescription->PreparsedDataLength)
+            /* METHOD_NEITHER, so the output is the caller's raw buffer */
+            if (!Irp->UserBuffer)
             {
-                //
-                // invalid buffer size
-                //
-                Irp->IoStatus.Status = STATUS_INVALID_BUFFER_SIZE;
+                Irp->IoStatus.Information = 0;
+                Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_INVALID_BUFFER_SIZE;
+                return STATUS_INVALID_USER_BUFFER;
             }
 
-            //
-            // copy result
-            //
-            ASSERT(Irp->UserBuffer);
-            RtlCopyMemory(Irp->UserBuffer, CollectionDescription->PreparsedData, CollectionDescription->PreparsedDataLength);
+            /* A short buffer receives what fits and the full size is reported */
+            Length = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+            Status = STATUS_SUCCESS;
+            if (Length < CollectionDescription->PreparsedDataLength)
+                Status = STATUS_INVALID_BUFFER_SIZE;
+            else
+                Length = CollectionDescription->PreparsedDataLength;
 
-            //
-            // complete request
-            //
-            Irp->IoStatus.Information = CollectionDescription->PreparsedDataLength;
-            Irp->IoStatus.Status = STATUS_SUCCESS;
+            _SEH2_TRY
+            {
+                if (Irp->RequestorMode != KernelMode)
+                    ProbeForWrite(Irp->UserBuffer, IoStack->Parameters.DeviceIoControl.OutputBufferLength, sizeof(UCHAR));
+
+                RtlCopyMemory(Irp->UserBuffer, CollectionDescription->PreparsedData, Length);
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            Irp->IoStatus.Information = NT_SUCCESS(Status) || (Status == STATUS_INVALID_BUFFER_SIZE) ?
+                                        CollectionDescription->PreparsedDataLength : 0;
+            Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_SUCCESS;
+            return Status;
         }
         case IOCTL_HID_GET_FEATURE:
         {
@@ -1344,6 +1389,32 @@ HidClassDispatch(
         default:
             return HidClass_DispatchDefault(DeviceObject, Irp);
     }
+}
+
+/**
+ * @brief
+ * Lets a minidriver report that its device came or went.
+ *
+ * @param[in] DeviceObject
+ * The functional device object hidclass created for the minidriver.
+ */
+NTSTATUS
+NTAPI
+HidNotifyPresence(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ BOOLEAN IsPresent)
+{
+    PHIDCLASS_FDO_EXTENSION FDODeviceExtension = DeviceObject->DeviceExtension;
+
+    if (!FDODeviceExtension || !FDODeviceExtension->Common.IsFDO)
+        return STATUS_INVALID_PARAMETER;
+
+    if (FDODeviceExtension->NotPresent == !IsPresent)
+        return STATUS_SUCCESS;
+
+    FDODeviceExtension->NotPresent = !IsPresent;
+    IoInvalidateDeviceRelations(FDODeviceExtension->Common.HidDeviceExtension.PhysicalDeviceObject, BusRelations);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
