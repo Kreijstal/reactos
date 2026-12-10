@@ -110,6 +110,7 @@ typedef HRESULT (WINAPI *COUNINITIALIZE)(VOID);
 
 /* Unicode constants */
 static const WCHAR AddService[] = {'A','d','d','S','e','r','v','i','c','e',0};
+static const WCHAR DelService[] = {'D','e','l','S','e','r','v','i','c','e',0};
 static const WCHAR CopyFiles[]  = {'C','o','p','y','F','i','l','e','s',0};
 static const WCHAR DelFiles[]   = {'D','e','l','F','i','l','e','s',0};
 static const WCHAR RenFiles[]   = {'R','e','n','F','i','l','e','s',0};
@@ -1976,7 +1977,7 @@ static BOOL InstallOneService(
     }
     useTag = (ServiceType == SERVICE_BOOT_START || ServiceType == SERVICE_SYSTEM_START);
 
-    hSCManager = OpenSCManagerW(NULL, SERVICES_ACTIVE_DATABASE, SC_MANAGER_CREATE_SERVICE);
+    hSCManager = OpenSCManagerW(NULL, SERVICES_ACTIVE_DATABASE, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
     if (hSCManager == NULL)
         goto cleanup;
 
@@ -2204,6 +2205,26 @@ static BOOL InstallOneService(
         NULL);
     RegCloseKey(hServiceKey);
 
+    /* Start the service once it is installed. A service that is running already counts as started. */
+    if (ret && (ServiceFlags & SPSVCINST_STARTSERVICE))
+    {
+        SC_HANDLE hStartService;
+
+        hStartService = OpenServiceW(hSCManager, ServiceName, SERVICE_START);
+        if (hStartService == NULL)
+        {
+            ret = FALSE;
+            goto cleanup;
+        }
+
+        ret = StartServiceW(hStartService, 0, NULL);
+        if (!ret && GetLastError() == ERROR_SERVICE_ALREADY_RUNNING)
+            ret = TRUE;
+        if (!ret)
+            WARN("Starting service %s failed with error %lu\n", debugstr_w(ServiceName), GetLastError());
+        CloseServiceHandle(hStartService);
+    }
+
 cleanup:
     if (hSCManager != NULL)
         CloseServiceHandle(hSCManager);
@@ -2223,6 +2244,43 @@ cleanup:
     MyFree(GroupOrder);
     MyFree(StartName);
 
+    TRACE("Returning %d\n", ret);
+    return ret;
+}
+
+
+static BOOL DeleteOneService(
+    IN LPCWSTR ServiceName,
+    IN UINT ServiceFlags)
+{
+    SC_HANDLE hSCManager, hService;
+    SERVICE_STATUS ServiceStatus;
+    BOOL ret = FALSE;
+
+    hSCManager = OpenSCManagerW(NULL, SERVICES_ACTIVE_DATABASE, SC_MANAGER_CONNECT);
+    if (hSCManager == NULL)
+        return FALSE;
+
+    hService = OpenServiceW(hSCManager, ServiceName, DELETE | SERVICE_STOP);
+    if (hService == NULL)
+    {
+        ret = (GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST);
+        goto cleanup;
+    }
+
+    if (ServiceFlags & SPSVCINST_STOPSERVICE)
+        ControlService(hService, SERVICE_CONTROL_STOP, &ServiceStatus);
+
+    ret = DeleteService(hService);
+    if (!ret && GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE)
+        ret = TRUE;
+
+    /* FIXME: SPSVCINST_DELETEEVENTLOGENTRY */
+
+cleanup:
+    if (hService != NULL)
+        CloseServiceHandle(hService);
+    CloseServiceHandle(hSCManager);
     TRACE("Returning %d\n", ret);
     return ret;
 }
@@ -2364,6 +2422,25 @@ SetupInstallServicesFromInfSectionExW(
             HeapFree(GetProcessHeap(), 0, ServiceSection);
             ServiceName = ServiceSection = NULL;
             ret = SetupFindNextMatchLineW(&ContextService, AddService, &ContextService);
+        }
+
+        /* DelService=ServiceName[,Flags]: a service that is not there is gone already */
+        ret = SetupFindFirstLineW(InfHandle, SectionName, DelService, &ContextService);
+        while (ret)
+        {
+            if (!GetStringField(&ContextService, 1, &ServiceName))
+                goto done;
+
+            if (!SetupGetIntField(&ContextService, 2, &ServiceFlags))
+                ServiceFlags = 0;
+
+            ret = DeleteOneService(ServiceName, ServiceFlags);
+            if (!ret)
+                goto done;
+
+            HeapFree(GetProcessHeap(), 0, ServiceName);
+            ServiceName = NULL;
+            ret = SetupFindNextMatchLineW(&ContextService, DelService, &ContextService);
         }
 
         if (bNeedReboot)
