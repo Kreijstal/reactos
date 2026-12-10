@@ -265,8 +265,7 @@ Bus_FDO_PnP (
     }
 
     IoSkipCurrentIrpStackLocation (Irp);
-    status = IoCallDriver (DeviceData->NextLowerDriver, Irp);
-    return STATUS_SUCCESS;
+    return IoCallDriver (DeviceData->NextLowerDriver, Irp);
 }
 
 NTSTATUS
