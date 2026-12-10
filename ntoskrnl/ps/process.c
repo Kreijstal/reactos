@@ -463,8 +463,15 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     PSTRACE(PS_PROCESS_DEBUG,
             "ProcessHandle: %p Parent: %p\n", ProcessHandle, ParentProcess);
 
-    /* Validate flags */
-    if (Flags & ~PROCESS_CREATE_FLAGS_LEGAL_MASK) return STATUS_INVALID_PARAMETER;
+    /* Validate flags. Only kernel mode may ask for a pico process, and a pico
+       process starts empty: no section, no PEB, no system DLL. */
+    if (Flags & ~(PROCESS_CREATE_FLAGS_LEGAL_MASK |
+                  ((PreviousMode == KernelMode) ? PSP_PROCESS_CREATE_PICO : 0)))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if ((Flags & PSP_PROCESS_CREATE_PICO) && (SectionHandle != NULL))
+        return STATUS_INVALID_PARAMETER;
 
     /* Windows 11 fails creation for a mitigation option it doesn't define */
     if ((Attributes) && (Attributes->HaveMitigationOptions) &&
@@ -529,6 +536,11 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
 
     /* Clean up the Object */
     RtlZeroMemory(Process, sizeof(EPROCESS));
+    if (Flags & PSP_PROCESS_CREATE_PICO)
+    {
+        Process->PicoCreated = TRUE;
+        Process->Minimal = TRUE;
+    }
 
     /* Threads start with normal I/O and memory priority */
     Process->DefaultIoPriority = IoPriorityNormal;
@@ -584,7 +596,8 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
 
         /* Is the parent the initial process?
          * Check for NULL also, as at initialization PsInitialSystemProcess is NULL */
-        if (Parent != PsInitialSystemProcess && (Parent != NULL))
+        if (Parent != PsInitialSystemProcess && (Parent != NULL) &&
+            !(Flags & PSP_PROCESS_CREATE_PICO))
         {
             /* It's not, so acquire the process rundown */
             if (ExAcquireRundownProtection(&Parent->RundownProtect))
@@ -773,8 +786,28 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     }
     else if (Parent)
     {
+        if (Flags & PSP_PROCESS_CREATE_PICO)
+        {
+            /* A pico process gets an empty address space for its provider */
+            Status = MmInitializeProcessAddressSpace(Process,
+                                                     NULL,
+                                                     NULL,
+                                                     &Flags,
+                                                     NULL);
+            if (!NT_SUCCESS(Status)) goto CleanupWithRef;
+
+            Process->SeAuditProcessCreationInfo.ImageFileName =
+                ExAllocatePoolZero(PagedPool,
+                                   sizeof(OBJECT_NAME_INFORMATION),
+                                   TAG_SEPA);
+            if (!Process->SeAuditProcessCreationInfo.ImageFileName)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto CleanupWithRef;
+            }
+        }
         /* Check if this is a child of the system process */
-        if (Parent != PsInitialSystemProcess)
+        else if (Parent != PsInitialSystemProcess)
         {
             //
             // We need a PEB
