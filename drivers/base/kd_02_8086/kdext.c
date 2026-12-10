@@ -9,16 +9,6 @@
 
 PKDNET_EXTENSIBILITY_IMPORTS KdNetExtensibilityImports;
 
-VOID
-DriverEntry(
-    _In_ PDRIVER_OBJECT DriverObject,
-    _In_ PUNICODE_STRING RegistryPath
-    )
-{
-    UNREFERENCED_PARAMETER(DriverObject);
-    UNREFERENCED_PARAMETER(RegistryPath);
-}
-
 /**
  * @brief
  * Marks this extension's memory as needed across hibernation.
@@ -38,14 +28,16 @@ KdNicSetHibernateRange(
 {
 }
 
-ULONG 
-NTAPI 
+ULONG
+NTAPI
 KdNicGetHardwareContextSize(
     _In_ struct _DEBUG_DEVICE_DESCRIPTOR *Device
 )
 {
+    UNREFERENCED_PARAMETER(Device);
     return E1000GetHardwareContextSize();
 }
+
 NTSTATUS
 NTAPI
 KdInitializeLibrary(
@@ -55,21 +47,21 @@ KdInitializeLibrary(
     )
 {
     PKDNET_EXTENSIBILITY_EXPORTS Exports;
-    NTSTATUS Status = STATUS_SUCCESS;
-    
-    KdNetExtensibilityImports = ImportTable;
-    Exports = KdNetExtensibilityImports->Exports;
 
-    if (!KdNetExtensibilityImports || !KdNetDbgPrintf)
+    UNREFERENCED_PARAMETER(LoaderOptions);
+
+    /* Both tables must be exactly the version this module was built for:
+     * nothing in them may be called before that is established. */
+    if (ImportTable == NULL || ImportTable->FunctionCount != KDNET_EXT_IMPORTS)
         return STATUS_INVALID_PARAMETER;
-    
-    KdNetDbgPrintf("KdInitializeLibrary: ExportsFnCount=%lu Expected=%lu\n",
-                                                      ImportTable->Exports->FunctionCount,
-                                                      KDNET_EXT_EXPORTS);
-    KdNetDbgPrintf("KdInitializeLibrary: ImportFnCount=%lu Expected=%lu\n",
-                                                  ImportTable ? ImportTable->FunctionCount : 0,
-                                                  (ULONG)KDNET_EXT_IMPORTS);
-    
+    Exports = ImportTable->Exports;
+    if (Exports == NULL || Exports->FunctionCount != KDNET_EXT_EXPORTS)
+        return STATUS_INVALID_PARAMETER;
+    KdNetExtensibilityImports = ImportTable;
+
+    if (Device == NULL || Device->VendorID != 0x8086)
+        return STATUS_NOT_SUPPORTED;
+
     Exports->KdInitializeController =   E1000InitializeController;
     Exports->KdShutdownController =     E1000ShutdownController;
     Exports->KdSetHibernateRange =      KdNicSetHibernateRange;
@@ -80,6 +72,9 @@ KdInitializeLibrary(
     Exports->KdGetPacketAddress =       E1000GetPacketAddress;
     Exports->KdGetPacketLength =        E1000GetPacketLength;
     Exports->KdGetHardwareContextSize = KdNicGetHardwareContextSize;
+    Exports->KdDeviceControl =          E1000DeviceControl;
 
-    return Status;
+    /* KDNET allocates the hardware context: tell it how much. */
+    Device->Memory.Length = E1000GetHardwareContextSize();
+    return STATUS_SUCCESS;
 }

@@ -11,6 +11,7 @@
 #include <arc/arc.h>   /* DEBUG_DEVICE_DESCRIPTOR */
 #include <kdnetshareddata.h>
 #include <kdnetextensibility.h>
+#include <kdnetrosctl.h>
 
 extern PKDNET_EXTENSIBILITY_IMPORTS KdNetExtensibilityImports;
 
@@ -27,3 +28,6 @@ NTSTATUS NTAPI E1000GetRxPacket(PVOID Adapter, PULONG Handle, PVOID *Packet, PUL
 VOID     NTAPI E1000ReleaseRxPacket(PVOID Adapter, ULONG Handle);
 PVOID    NTAPI E1000GetPacketAddress(PVOID Adapter, ULONG Handle);
 ULONG    NTAPI E1000GetPacketLength(PVOID Adapter, ULONG Handle);
+NTSTATUS NTAPI E1000DeviceControl(PVOID Adapter, ULONG RequestCode,
+                                  PVOID InputBuffer, ULONG InputBufferLength,
+                                  PVOID OutputBuffer, ULONG OutputBufferLength);

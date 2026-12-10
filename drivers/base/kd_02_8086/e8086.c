@@ -389,6 +389,8 @@ E1000InitializeController(PKDNET_SHARED_DATA KdNet)
         return STATUS_INVALID_PARAMETER;
     if (!KdNet->Device->BaseAddress[0].Valid)
         return STATUS_INVALID_PARAMETER;
+    if (KdNet->Device->Memory.Length < E1000GetHardwareContextSize())
+        return STATUS_BUFFER_TOO_SMALL;
 
     if (KdNetExtensibilityImports && KdNetDbgPrintf)
         KdNetDbgPrintf(
@@ -798,4 +800,88 @@ E1000GetPacketLength(PVOID Adapter, ULONG Handle)
     if (Handle & TRANSMIT_HANDLE)
         return E1000_BUF_SIZE;
     return (idx < E1000_NUM_RX) ? E1kRxDescLength(a, idx) : 0;
+}
+
+static VOID
+E1kAddValue(PKDNET_ROS_DIAGNOSTICS Diagnostics, PCSTR Name, ULONG64 Value)
+{
+    PKDNET_ROS_DIAG_VALUE Entry;
+    ULONG i;
+
+    if (Diagnostics->Count >= KDNET_ROS_DIAG_MAX_VALUES)
+        return;
+    Entry = &Diagnostics->Values[Diagnostics->Count++];
+    for (i = 0; i + 1 < KDNET_ROS_DIAG_NAME_LENGTH && Name[i] != '\0'; i++)
+        Entry->Name[i] = Name[i];
+    Entry->Name[i] = '\0';
+    Entry->Value = Value;
+}
+
+/* The ReactOS diagnostics requests (kdnetrosctl.h); anything else is not ours. */
+NTSTATUS
+NTAPI
+E1000DeviceControl(PVOID Adapter,
+                   ULONG RequestCode,
+                   PVOID InputBuffer,
+                   ULONG InputBufferLength,
+                   PVOID OutputBuffer,
+                   ULONG OutputBufferLength)
+{
+    PE1000_ADAPTER a = (PE1000_ADAPTER)Adapter;
+    ULONG Rdh = a->IsIgb ? IGB_RDH0 : E1000_RDH;
+    ULONG Rdt = a->IsIgb ? IGB_RDT0 : E1000_RDT;
+    ULONG Tdh = a->IsIgb ? IGB_TDH0 : E1000_TDH;
+    ULONG Tdt = a->IsIgb ? IGB_TDT0 : E1000_TDT;
+
+    UNREFERENCED_PARAMETER(InputBuffer);
+    UNREFERENCED_PARAMETER(InputBufferLength);
+
+    if (a == NULL || a->RegBase == NULL || OutputBuffer == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    if (RequestCode == KDNET_ROS_CTL_QUERY_RING_STATE)
+    {
+        PKDNET_ROS_RING_STATE State = OutputBuffer;
+
+        if (OutputBufferLength < sizeof(*State))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(State, sizeof(*State));
+        State->RxConsumer = a->RxNext;
+        State->RxDescCount = E1000_NUM_RX;
+        State->TxProducer = a->TxNext;
+        State->TxDescCount = E1000_NUM_TX;
+        /* No OWN bit on this part: the head/tail gap is what the adapter
+         * can still fill (RX) or has yet to send (TX). */
+        State->RxOwnedByNic = (E1kRead(a, Rdt) - E1kRead(a, Rdh) + E1000_NUM_RX) % E1000_NUM_RX;
+        State->TxOwnedByNic = (E1kRead(a, Tdt) - E1kRead(a, Tdh) + E1000_NUM_TX) % E1000_NUM_TX;
+        State->NicCommand = E1kRead(a, E1000_CTRL);
+        State->NicRxConfig = E1kRead(a, E1000_RCTL);
+        return STATUS_SUCCESS;
+    }
+
+    if (RequestCode == KDNET_ROS_CTL_QUERY_DIAGNOSTICS)
+    {
+        PKDNET_ROS_DIAGNOSTICS Diagnostics = OutputBuffer;
+
+        if (OutputBufferLength < sizeof(*Diagnostics))
+            return STATUS_BUFFER_TOO_SMALL;
+        Diagnostics->Count = 0;
+        E1kAddValue(Diagnostics, "devid", a->DeviceId);
+        E1kAddValue(Diagnostics, "igb", a->IsIgb);
+        E1kAddValue(Diagnostics, "ctrl", E1kRead(a, E1000_CTRL));
+        E1kAddValue(Diagnostics, "status", E1kRead(a, E1000_STATUS));
+        E1kAddValue(Diagnostics, "rctl", E1kRead(a, E1000_RCTL));
+        E1kAddValue(Diagnostics, "tctl", E1kRead(a, E1000_TCTL));
+        E1kAddValue(Diagnostics, "rdh", E1kRead(a, Rdh));
+        E1kAddValue(Diagnostics, "rdt", E1kRead(a, Rdt));
+        E1kAddValue(Diagnostics, "tdh", E1kRead(a, Tdh));
+        E1kAddValue(Diagnostics, "tdt", E1kRead(a, Tdt));
+        E1kAddValue(Diagnostics, "rxnext", a->RxNext);
+        E1kAddValue(Diagnostics, "txnext", a->TxNext);
+        E1kAddValue(Diagnostics, "rxring", a->CtxPhys + ((PUCHAR)a->RxRing - a->CtxVa));
+        E1kAddValue(Diagnostics, "txring", a->CtxPhys + ((PUCHAR)a->TxRing - a->CtxVa));
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_NOT_SUPPORTED;
 }
