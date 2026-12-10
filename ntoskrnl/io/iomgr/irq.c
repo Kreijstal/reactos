@@ -395,10 +395,16 @@ NTAPI
 IopIsSecondaryVector(
     _In_ PINTERRUPT_VECTOR_DATA VectorData)
 {
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     if (!HalIsInterruptTypeSecondary || VectorData->Type != InterruptTypeControllerInput)
         return FALSE;
 
     return HalIsInterruptTypeSecondary(VectorData->Type, VectorData->ControllerInput.Gsiv);
+#else
+    /* Secondary interrupt controllers came with Windows 8 */
+    UNREFERENCED_PARAMETER(VectorData);
+    return FALSE;
+#endif
 }
 
 /* Runs at the line's DIRQL: keep a level line from firing again until the driver ran */
@@ -417,12 +423,14 @@ IopPassiveInterruptStub(
     if (!Passive->Masked)
     {
         /* A secondary line is masked at its pin, the controller's own line keeps serving the others */
+#if (NTDDI_VERSION >= NTDDI_WIN8)
         if (IopIsSecondaryVector(VectorData))
         {
             if (HalMaskInterrupt && NT_SUCCESS(HalMaskInterrupt(VectorData->ControllerInput.Gsiv, 0)))
                 Passive->Masked = TRUE;
         }
         else
+#endif
         {
             HalDisableSystemInterrupt(VectorData->Vector, VectorData->Irql);
             Passive->Masked = TRUE;
@@ -478,9 +486,11 @@ IopPassiveInterruptWorker(
         if (Passive->Masked)
         {
             Passive->Masked = FALSE;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
             if (IopIsSecondaryVector(VectorData))
                 HalUnmaskInterrupt(VectorData->ControllerInput.Gsiv, 0);
             else
+#endif
                 HalEnableSystemInterrupt(VectorData->Vector, VectorData->Irql, VectorData->Mode);
         }
     }
