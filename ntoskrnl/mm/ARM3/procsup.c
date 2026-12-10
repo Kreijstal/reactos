@@ -153,6 +153,7 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
     Status = MiInsertVadEx((PMMVAD)Vad,
                            BaseAddress,
                            Size,
+                           0,
                            HighestAddress,
                            MM_VIRTMEM_GRANULARITY,
                            MEM_TOP_DOWN);
@@ -1011,6 +1012,7 @@ MiInsertSharedUserPageVad(
     Status = MiInsertVadEx((PMMVAD)Vad,
                             &BaseAddress,
                             PAGE_SIZE,
+                            0,
                             (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS,
                             PAGE_SIZE,
                             MEM_TOP_DOWN);
