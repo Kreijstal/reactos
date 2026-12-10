@@ -70,6 +70,7 @@ list(APPEND SOURCE
     ThreadProcessor.c
     Toolhelp.c
     FileRecordRace.c
+    TimeSlice.c
     TunnelCache.c
     UEFIFirmware.c
     UsbConcurrentDevices.c
