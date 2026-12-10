@@ -617,6 +617,197 @@ LoadModule(
     return BaseAddress;
 }
 
+#if defined(_M_IX86) || defined(_M_AMD64)
+/*
+ * KDNET extensibility modules.
+ *
+ * kdnet.dll is the generic network transport; the hardware is driven by a
+ * module named after the debug device's PCI identity, kd_<class>_<vendor>.dll
+ * (kd_02_8086.dll for an Intel network controller), which kdnet.dll imports as
+ * kdstub.dll.  Like winload, load the module matching the debug device under
+ * that name, fall back to kdstub.dll itself, and record the device in the
+ * loader block so the transport drives the same one.
+ */
+static
+ULONG
+WinLdrReadPciConfigDword(
+    _In_ ULONG Bus,
+    _In_ ULONG Device,
+    _In_ ULONG Function,
+    _In_ ULONG Offset)
+{
+    WRITE_PORT_ULONG((PULONG)0xCF8,
+                     0x80000000 | (Bus << 16) | (Device << 11) |
+                     (Function << 8) | (Offset & 0xFC));
+    return READ_PORT_ULONG((PULONG)0xCFC);
+}
+
+static
+BOOLEAN
+WinLdrParseBusParams(
+    _In_ PCSTR BootOptions,
+    _Out_ PULONG Bus,
+    _Out_ PULONG Device,
+    _Out_ PULONG Function)
+{
+    PCSTR Option;
+    ULONG OptionLength;
+    ULONG Values[3] = {0, 0, 0};
+    ULONG Index = 0;
+    BOOLEAN Digit = FALSE;
+
+    /* /BUSPARAMS=b.d.f, decimal, as bcdedit's busparams */
+    Option = NtLdrGetOptionEx(BootOptions, "BUSPARAMS=", &OptionLength);
+    if (!Option || OptionLength <= 10)
+        return FALSE;
+    Option += 10; OptionLength -= 10;
+
+    for (; OptionLength > 0; ++Option, --OptionLength)
+    {
+        if (*Option >= '0' && *Option <= '9')
+        {
+            Values[Index] = Values[Index] * 10 + (*Option - '0');
+            Digit = TRUE;
+        }
+        else if (*Option == '.' && Digit && Index < 2)
+        {
+            ++Index;
+            Digit = FALSE;
+        }
+        else
+        {
+            break;
+        }
+    }
+    if (Index != 2 || !Digit || Values[0] > 255 ||
+        Values[1] >= PCI_MAX_DEVICES || Values[2] >= PCI_MAX_FUNCTION)
+    {
+        return FALSE;
+    }
+    *Bus = Values[0];
+    *Device = Values[1];
+    *Function = Values[2];
+    return TRUE;
+}
+
+static
+VOID
+WinLdrRecordKdDebugDevice(
+    _In_ ULONG Bus,
+    _In_ ULONG Device,
+    _In_ ULONG Function,
+    _In_ ULONG IdRegister,
+    _In_ ULONG ClassRegister)
+{
+#if (NTDDI_VERSION >= NTDDI_WINBLUE)
+    PDEBUG_DEVICE_DESCRIPTOR Descriptor = &WinLdrSystemBlock->KdDebugDevice;
+    PCI_SLOT_NUMBER Slot;
+
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = Device;
+    Slot.u.bits.FunctionNumber = Function;
+
+    RtlZeroMemory(Descriptor, sizeof(*Descriptor));
+    Descriptor->Bus = Bus;
+    Descriptor->Slot = Slot.u.AsULONG;
+    Descriptor->VendorID = (USHORT)IdRegister;
+    Descriptor->DeviceID = (USHORT)(IdRegister >> 16);
+    Descriptor->ProgIf = (UCHAR)(ClassRegister >> 8);
+    Descriptor->SubClass = (UCHAR)(ClassRegister >> 16);
+    Descriptor->BaseClass = (UCHAR)(ClassRegister >> 24);
+    Descriptor->NameSpace = KdNameSpacePCI;
+    WinLdrSystemBlock->Extension.KdDebugDevice = PaToVa(Descriptor);
+#endif
+}
+
+/* Try the module for one PCI function; TRUE once it is loaded and recorded. */
+static
+BOOLEAN
+WinLdrLoadKdExtensionFor(
+    _Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock,
+    _In_ PCSTR DirPath,
+    _In_ ULONG Bus,
+    _In_ ULONG Device,
+    _In_ ULONG Function)
+{
+    CHAR ModuleName[32];
+    PLDR_DATA_TABLE_ENTRY ModuleDTE;
+    ULONG IdRegister, ClassRegister;
+
+    IdRegister = WinLdrReadPciConfigDword(Bus, Device, Function, 0x00);
+    if ((USHORT)IdRegister == PCI_INVALID_VENDORID || (USHORT)IdRegister == 0)
+        return FALSE;
+    ClassRegister = WinLdrReadPciConfigDword(Bus, Device, Function, 0x08);
+
+    RtlStringCbPrintfA(ModuleName, sizeof(ModuleName), "kd_%02x_%04x.dll",
+                       (UCHAR)(ClassRegister >> 24), (USHORT)IdRegister);
+    if (!LoadModule(&LoaderBlock->LoadOrderListHead, DirPath, ModuleName,
+                    "kdstub.dll", LoaderSystemCode, &ModuleDTE, 40))
+    {
+        WARN("No KDNET extensibility module %s for PCI %lu:%lu.%lu\n",
+             ModuleName, Bus, Device, Function);
+        return FALSE;
+    }
+    TRACE("KDNET debug device PCI %lu:%lu.%lu %04x:%04x, module %s\n",
+          Bus, Device, Function, (USHORT)IdRegister,
+          (USHORT)(IdRegister >> 16), ModuleName);
+    WinLdrRecordKdDebugDevice(Bus, Device, Function, IdRegister, ClassRegister);
+    return TRUE;
+}
+
+static
+VOID
+WinLdrLoadKdExtension(
+    _Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock,
+    _In_ PCSTR DirPath,
+    _In_ PCSTR BootOptions)
+{
+    PLDR_DATA_TABLE_ENTRY ModuleDTE;
+    ULONG Bus, Device, Function, Functions;
+    ULONG IdRegister, ClassRegister;
+
+    if (WinLdrParseBusParams(BootOptions, &Bus, &Device, &Function))
+    {
+        /* An explicit device: its module, or nothing but the stub. */
+        if (WinLdrLoadKdExtensionFor(LoaderBlock, DirPath, Bus, Device, Function))
+            return;
+    }
+    else
+    {
+        /* The first network controller a module exists for, in bus order. */
+        for (Bus = 0; Bus < 256; ++Bus)
+        {
+            for (Device = 0; Device < PCI_MAX_DEVICES; ++Device)
+            {
+                IdRegister = WinLdrReadPciConfigDword(Bus, Device, 0, 0x00);
+                if ((USHORT)IdRegister == PCI_INVALID_VENDORID || (USHORT)IdRegister == 0)
+                    continue;
+                Functions = (WinLdrReadPciConfigDword(Bus, Device, 0, 0x0C) &
+                             (PCI_MULTIFUNCTION << 16)) ? PCI_MAX_FUNCTION : 1;
+                for (Function = 0; Function < Functions; ++Function)
+                {
+                    ClassRegister = WinLdrReadPciConfigDword(Bus, Device, Function, 0x08);
+                    if ((UCHAR)(ClassRegister >> 24) != PCI_CLASS_NETWORK_CTLR)
+                        continue;
+                    if (WinLdrLoadKdExtensionFor(LoaderBlock, DirPath,
+                                                 Bus, Device, Function))
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /* No module for the hardware: kdnet.dll still needs its import. */
+    if (!LoadModule(&LoaderBlock->LoadOrderListHead, DirPath, "kdstub.dll",
+                    "kdstub.dll", LoaderSystemCode, &ModuleDTE, 40))
+    {
+        ERR("LoadModule('kdstub.dll') failed\n");
+    }
+}
+#endif /* _M_IX86 || _M_AMD64 */
+
 #ifdef _M_IX86
 static
 BOOLEAN
@@ -1056,6 +1247,12 @@ LoadWindowsCore(IN USHORT OperatingSystemVersion,
                 ERR("LoadModule('%s') failed\n", KdDllName);
             }
         }
+
+#if defined(_M_IX86) || defined(_M_AMD64)
+        /* KDNET drives its hardware through an extensibility module */
+        if (KdDllBase && _stricmp(KdDllName, "kdnet.dll") == 0)
+            WinLdrLoadKdExtension(LoaderBlock, DirPath, BootOptions);
+#endif
     }
 
     /* Load the correct Boot Video Driver */
