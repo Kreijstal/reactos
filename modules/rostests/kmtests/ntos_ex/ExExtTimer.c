@@ -9,10 +9,23 @@
 #define NDEBUG
 #include <debug.h>
 
-typedef PEX_TIMER (NTAPI *PFN_EX_ALLOCATE_TIMER)(PEXT_CALLBACK, PVOID, ULONG);
-typedef BOOLEAN (NTAPI *PFN_EX_SET_TIMER)(PEX_TIMER, LONGLONG, LONGLONG, PEXT_SET_PARAMETERS);
-typedef BOOLEAN (NTAPI *PFN_EX_CANCEL_TIMER)(PEX_TIMER, PEXT_CANCEL_PARAMETERS);
-typedef BOOLEAN (NTAPI *PFN_EX_DELETE_TIMER)(PEX_TIMER, BOOLEAN, BOOLEAN, PEXT_DELETE_PARAMETERS);
+/* The Windows 8.1 types: the SDK only has them for NT 6.3+ targets */
+typedef struct _KMT_EX_TIMER *PKMT_EX_TIMER;
+typedef VOID (NTAPI *PKMT_EXT_CALLBACK)(PKMT_EX_TIMER Timer, PVOID Context);
+typedef VOID (NTAPI *PKMT_EXT_DELETE_CALLBACK)(PVOID Context);
+typedef struct _KMT_EXT_DELETE_PARAMETERS
+{
+    ULONG Version;
+    ULONG Reserved;
+    PKMT_EXT_DELETE_CALLBACK DeleteCallback;
+    PVOID DeleteContext;
+} KMT_EXT_DELETE_PARAMETERS, *PKMT_EXT_DELETE_PARAMETERS;
+#define KMT_EX_TIMER_NOTIFICATION (1UL << 31)
+
+typedef PKMT_EX_TIMER (NTAPI *PFN_EX_ALLOCATE_TIMER)(PKMT_EXT_CALLBACK, PVOID, ULONG);
+typedef BOOLEAN (NTAPI *PFN_EX_SET_TIMER)(PKMT_EX_TIMER, LONGLONG, LONGLONG, PVOID);
+typedef BOOLEAN (NTAPI *PFN_EX_CANCEL_TIMER)(PKMT_EX_TIMER, PVOID);
+typedef BOOLEAN (NTAPI *PFN_EX_DELETE_TIMER)(PKMT_EX_TIMER, BOOLEAN, BOOLEAN, PKMT_EXT_DELETE_PARAMETERS);
 
 static PFN_EX_ALLOCATE_TIMER pExAllocateTimer;
 static PFN_EX_SET_TIMER pExSetTimer;
@@ -25,14 +38,14 @@ typedef struct _TIMER_CONTEXT
     volatile LONG Count;
     LONG Target;
     KIRQL Irql;
-    PEX_TIMER Timer;
+    PKMT_EX_TIMER Timer;
 } TIMER_CONTEXT, *PTIMER_CONTEXT;
 
 static
 VOID
 NTAPI
 TimerCallback(
-    _In_ PEX_TIMER Timer,
+    _In_ PKMT_EX_TIMER Timer,
     _In_opt_ PVOID Context)
 {
     PTIMER_CONTEXT Ctx = Context;
@@ -58,7 +71,7 @@ TestOneShot(VOID)
 {
     TIMER_CONTEXT Ctx;
     LARGE_INTEGER Timeout;
-    PEX_TIMER Timer;
+    PKMT_EX_TIMER Timer;
     NTSTATUS Status;
 
     RtlZeroMemory(&Ctx, sizeof(Ctx));
@@ -66,7 +79,7 @@ TestOneShot(VOID)
     Ctx.Target = 1;
     Ctx.Irql = PASSIVE_LEVEL;
 
-    Timer = pExAllocateTimer(TimerCallback, &Ctx, EX_TIMER_NOTIFICATION);
+    Timer = pExAllocateTimer(TimerCallback, &Ctx, KMT_EX_TIMER_NOTIFICATION);
     ok(Timer != NULL, "ExAllocateTimer failed\n");
     if (Timer == NULL)
         return;
@@ -91,7 +104,7 @@ TestPeriodic(VOID)
 {
     TIMER_CONTEXT Ctx;
     LARGE_INTEGER Timeout;
-    PEX_TIMER Timer;
+    PKMT_EX_TIMER Timer;
     NTSTATUS Status;
 
     RtlZeroMemory(&Ctx, sizeof(Ctx));
@@ -119,10 +132,10 @@ static
 VOID
 TestDeletePending(VOID)
 {
-    EXT_DELETE_PARAMETERS Params;
+    KMT_EXT_DELETE_PARAMETERS Params;
     TIMER_CONTEXT Ctx;
     volatile LONG Deleted = 0;
-    PEX_TIMER Timer;
+    PKMT_EX_TIMER Timer;
 
     RtlZeroMemory(&Ctx, sizeof(Ctx));
     KeInitializeEvent(&Ctx.Event, NotificationEvent, FALSE);

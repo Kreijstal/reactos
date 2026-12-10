@@ -9,8 +9,26 @@
 #define NDEBUG
 #include <debug.h>
 
-typedef VOID (NTAPI *PFN_RTL_RB_INSERT_NODE_EX)(PRTL_RB_TREE, PRTL_BALANCED_NODE, BOOLEAN, PRTL_BALANCED_NODE);
-typedef VOID (NTAPI *PFN_RTL_RB_REMOVE_NODE)(PRTL_RB_TREE, PRTL_BALANCED_NODE);
+/* RTL_BALANCED_NODE and RTL_RB_TREE as Windows 8 lays them out; the SDK
+   only has them for NT 6.2+ targets. Red is bit 0 of ParentValue. */
+typedef struct _KMT_RB_NODE
+{
+    struct _KMT_RB_NODE *Children[2];
+    ULONG_PTR ParentValue;
+} KMT_RB_NODE, *PKMT_RB_NODE;
+
+typedef struct _KMT_RB_TREE
+{
+    PKMT_RB_NODE Root;
+    PKMT_RB_NODE Min;
+} KMT_RB_TREE, *PKMT_RB_TREE;
+
+#define RB_LEFT(n) ((n)->Children[0])
+#define RB_RIGHT(n) ((n)->Children[1])
+#define RB_RED(n) ((BOOLEAN)((n)->ParentValue & 1))
+
+typedef VOID (NTAPI *PFN_RTL_RB_INSERT_NODE_EX)(PKMT_RB_TREE, PKMT_RB_NODE, BOOLEAN, PKMT_RB_NODE);
+typedef VOID (NTAPI *PFN_RTL_RB_REMOVE_NODE)(PKMT_RB_TREE, PKMT_RB_NODE);
 
 static PFN_RTL_RB_INSERT_NODE_EX pRtlRbInsertNodeEx;
 static PFN_RTL_RB_REMOVE_NODE pRtlRbRemoveNode;
@@ -19,7 +37,7 @@ static PFN_RTL_RB_REMOVE_NODE pRtlRbRemoveNode;
 
 typedef struct _TEST_NODE
 {
-    RTL_BALANCED_NODE Node;
+    KMT_RB_NODE Node;
     ULONG Key;
     BOOLEAN InTree;
 } TEST_NODE, *PTEST_NODE;
@@ -27,15 +45,15 @@ typedef struct _TEST_NODE
 static TEST_NODE Nodes[NODE_COUNT];
 
 #define KEY(n) (CONTAINING_RECORD((n), TEST_NODE, Node)->Key)
-#define PARENT(n) ((PRTL_BALANCED_NODE)((n)->ParentValue & ~(ULONG_PTR)RTL_BALANCED_NODE_RESERVED_PARENT_MASK))
+#define PARENT(n) ((PKMT_RB_NODE)((n)->ParentValue & ~(ULONG_PTR)3))
 
 static
 VOID
 Insert(
-    _Inout_ PRTL_RB_TREE Tree,
+    _Inout_ PKMT_RB_TREE Tree,
     _Inout_ PTEST_NODE New)
 {
-    PRTL_BALANCED_NODE Parent = NULL, Cursor = Tree->Root;
+    PKMT_RB_NODE Parent = NULL, Cursor = Tree->Root;
     BOOLEAN Right = FALSE;
 
     while (Cursor != NULL)
@@ -52,8 +70,8 @@ Insert(
 static
 LONG
 Check(
-    _In_opt_ PRTL_BALANCED_NODE Node,
-    _In_opt_ PRTL_BALANCED_NODE Parent,
+    _In_opt_ PKMT_RB_NODE Node,
+    _In_opt_ PKMT_RB_NODE Parent,
     _Inout_ PULONG Count,
     _Inout_ PULONG Last)
 {
@@ -63,10 +81,10 @@ Check(
         return 1;
     if (PARENT(Node) != Parent)
         return -1;
-    if (Node->Red && ((Node->Left && Node->Left->Red) || (Node->Right && Node->Right->Red)))
+    if (RB_RED(Node) && ((RB_LEFT(Node) && RB_RED(RB_LEFT(Node))) || (RB_RIGHT(Node) && RB_RED(RB_RIGHT(Node)))))
         return -1;
 
-    Left = Check(Node->Left, Node, Count, Last);
+    Left = Check(RB_LEFT(Node), Node, Count, Last);
     if (Left < 0)
         return -1;
     /* In-order walk: keys strictly increase */
@@ -74,19 +92,19 @@ Check(
         return -1;
     *Last = KEY(Node);
     (*Count)++;
-    Right = Check(Node->Right, Node, Count, Last);
+    Right = Check(RB_RIGHT(Node), Node, Count, Last);
     if (Right < 0 || Right != Left)
         return -1;
-    return Left + (Node->Red ? 0 : 1);
+    return Left + (RB_RED(Node) ? 0 : 1);
 }
 
 static
 VOID
 Validate(
-    _In_ PRTL_RB_TREE Tree,
+    _In_ PKMT_RB_TREE Tree,
     _In_ ULONG Expected)
 {
-    PRTL_BALANCED_NODE Min;
+    PKMT_RB_NODE Min;
     ULONG Count = 0, Last = 0;
     LONG Height;
 
@@ -94,16 +112,16 @@ Validate(
     ok(Height > 0, "red-black properties broken\n");
     ok_eq_ulong(Count, Expected);
     if (Tree->Root != NULL)
-        ok_bool_false(Tree->Root->Red, "root is red");
+        ok_bool_false(RB_RED(Tree->Root), "root is red");
 
-    for (Min = Tree->Root; Min != NULL && Min->Left != NULL; Min = Min->Left)
+    for (Min = Tree->Root; Min != NULL && RB_LEFT(Min) != NULL; Min = RB_LEFT(Min))
         ;
     ok_eq_pointer(Tree->Min, Min);
 }
 
 START_TEST(RtlRbTree)
 {
-    RTL_RB_TREE Tree = { NULL, NULL };
+    KMT_RB_TREE Tree = { NULL, NULL };
     ULONG Index, Remaining;
 
     pRtlRbInsertNodeEx = (PFN_RTL_RB_INSERT_NODE_EX)KmtGetSystemRoutineAddress(L"RtlRbInsertNodeEx");
