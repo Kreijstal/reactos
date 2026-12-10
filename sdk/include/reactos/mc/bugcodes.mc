@@ -1389,6 +1389,15 @@ The faulty driver currently on the kernel stack must be replaced
 with a working version.
 .
 
+MessageId=0xC7
+Severity=Success
+Facility=System
+SymbolicName=TIMER_OR_DPC_INVALID
+Language=English
+A kernel timer or DPC was found in memory where it is not permitted,
+or was used with invalid arguments.
+.
+
 MessageId=0xC8
 Severity=Success
 Facility=System
