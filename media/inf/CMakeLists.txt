@@ -24,7 +24,6 @@ list(APPEND INF_FILES
     ports.inf
     scsi.inf
     shortcuts.inf
-    telephony.inf
     unknown.inf
     usb.inf
     usbport.inf
@@ -37,6 +36,11 @@ list(APPEND UTF8_INF_FILES
     font.inf
     intl.inf
     layout.inf)
+
+# The telephony stack (msril.sys) is built for NT 10 targets only
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    list(APPEND INF_FILES telephony.inf)
+endif()
 
 # module name is used for a custom target creation, so we can put any unique name here
 add_driver_inf(media_inf ${INF_FILES})
