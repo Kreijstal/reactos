@@ -22,7 +22,11 @@ add_subdirectory(sac)
 add_subdirectory(serial)
 add_subdirectory(setup)
 add_subdirectory(storage)
-add_subdirectory(telephony)
 add_subdirectory(usb)
 add_subdirectory(wdm)
 add_subdirectory(wmi)
+
+# The mobile shell and telephony stack use NT 10 exports
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    add_subdirectory(telephony)
+endif()
