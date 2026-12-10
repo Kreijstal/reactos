@@ -101,8 +101,22 @@ typedef unsigned long HANDLE_PTR;
 #define MAXHALF_PTR  ((HALF_PTR)(MAXUHALF_PTR >> 1))
 #define MINHALF_PTR  (~MAXHALF_PTR)
 
+#define MAXUINT32    ((UINT32)~((UINT32)0))
+#define MAXINT32     ((INT32)(MAXUINT32 >> 1))
+#define MININT32     ((INT32)~MAXINT32)
+#define MAXUINT64    ((UINT64)~((UINT64)0))
+#define MAXINT64     ((INT64)(MAXUINT64 >> 1))
+#define MININT64     ((INT64)~MAXINT64)
+#define MAXULONG32   ((ULONG32)~((ULONG32)0))
+#define MAXLONG32    ((LONG32)(MAXULONG32 >> 1))
+#define MINLONG32    ((LONG32)~MAXLONG32)
+#define MAXULONG64   ((ULONG64)~((ULONG64)0))
+#define MAXLONG64    ((LONG64)(MAXULONG64 >> 1))
+#define MINLONG64    ((LONG64)~MAXLONG64)
+
 #define MAXUINT      ((UINT)~((UINT)0))
 #define MAXULONGLONG ((ULONGLONG)~((ULONGLONG)0))
+#define MINLONGLONG  ((LONGLONG)~MAXLONGLONG)
 
 #ifndef RC_INVOKED
 #ifdef __cplusplus
