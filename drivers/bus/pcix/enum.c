@@ -303,25 +303,18 @@ PciUpdateHardware(IN PPCI_PDO_EXTENSION PdoExtension,
                   IN PPCI_COMMON_HEADER PciData)
 {
     PCI_IPI_CONTEXT Context;
-    KIRQL OldIrql;
 
     /* Check for critical devices and PCI Debugging devices */
     if ((PdoExtension->HackFlags & PCI_HACK_CRITICAL_DEVICE) ||
         (PdoExtension->OnDebugPath))
     {
-        /* Build the context and run the update at high IRQL */
+        /* Build the context and send an IPI */
         Context.RunCount = 1;
         Context.Barrier = 1;
         Context.Context = PciData;
         Context.Function = PcipUpdateHardware;
         Context.DeviceExtension = PdoExtension;
-#if 0 // HACK: Until SMP works
         KeIpiGenericCall(PciExecuteCriticalSystemRoutine, (ULONG_PTR)&Context);
-#else
-        KeRaiseIrql(IPI_LEVEL, &OldIrql);
-        PciExecuteCriticalSystemRoutine((ULONG_PTR)&Context);
-        KeLowerIrql(OldIrql);
-#endif
     }
     else
     {
@@ -1868,7 +1861,6 @@ PcipGetFunctionLimits(IN PPCI_CONFIGURATOR_CONTEXT Context)
     PPCI_COMMON_HEADER PciData, Current;
     PPCI_PDO_EXTENSION PdoExtension;
     PCI_IPI_CONTEXT IpiContext;
-    KIRQL OldIrql;
     PIO_RESOURCE_DESCRIPTOR IoDescriptor;
     ULONG Offset;
     PAGED_CODE();
@@ -1917,19 +1909,13 @@ PcipGetFunctionLimits(IN PPCI_CONFIGURATOR_CONTEXT Context)
             KdDisableDebugger();
         }
 
-        /* For these devices, the discovery must run at high IRQL */
+        /* For these devices, an IPI must be sent to force high-IRQL discovery */
         IpiContext.Barrier = 1;
         IpiContext.RunCount = 1;
         IpiContext.DeviceExtension = PdoExtension;
         IpiContext.Function = PciWriteLimitsAndRestoreCurrent;
         IpiContext.Context = Context;
-#if 0 // HACK: Until SMP works
         KeIpiGenericCall(PciExecuteCriticalSystemRoutine, (ULONG_PTR)&IpiContext);
-#else
-        KeRaiseIrql(IPI_LEVEL, &OldIrql);
-        PciExecuteCriticalSystemRoutine((ULONG_PTR)&IpiContext);
-        KeLowerIrql(OldIrql);
-#endif
 
         /* Re-enable the debugger if this was a PCI Debugging Device */
         if (PdoExtension->OnDebugPath) KdEnableDebugger();
@@ -2195,7 +2181,6 @@ PciScanBus(IN PPCI_FDO_EXTENSION DeviceExtension)
         }
     }
 
-    DPRINT1("PCIX - Scanning bus %02x, %lu device(s)\n", DeviceExtension->BaseBus, MaxDevice);
 
     /* Loop every device on the bus */
     PciSlot.u.bits.Reserved = 0;
@@ -2486,6 +2471,10 @@ PciScanBus(IN PPCI_FDO_EXTENSION DeviceExtension)
 
             /* Check if this device is used for PCI debugger cards */
             NewExtension->OnDebugPath = PciIsDeviceOnDebugPath(NewExtension);
+
+            /* Lets the PnP manager keep other drivers off the debugger's function */
+            if ((NewExtension->OnDebugPath) && (NewExtension->HeaderType == PCI_DEVICE_TYPE))
+                DeviceObject->Flags |= DO_DEVICE_ON_DEBUG_PATH;
 
             /* Check for devices with invalid/bogus subsystem data */
             if (HackFlags & PCI_HACK_NO_SUBSYSTEM)

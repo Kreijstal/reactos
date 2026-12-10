@@ -287,13 +287,15 @@ typedef struct _PCI_MSIX_CAP_INFO
 } PCI_MSIX_CAP_INFO, *PPCI_MSIX_CAP_INFO;
 
 //
-// Message-Signaled Interrupt State of a Device.
-// Type is the capability in use.
+// Message-Signaled Interrupt State of a Device, Type is the capability in use
 //
 typedef struct _PCI_MESSAGE_INFO
 {
     PCI_MESSAGE_TYPE Type;
     USHORT GrantedCount;
+    BOOLEAN LineGranted;
+    BOOLEAN MessagesGranted;
+    ULONG GrantedMessageCount;
     PCI_MSI_CAP_INFO MsiCap;
     PCI_MSIX_CAP_INFO MsiXCap;
 } PCI_MESSAGE_INFO, *PPCI_MESSAGE_INFO;
@@ -347,6 +349,7 @@ typedef struct _PCI_FDO_EXTENSION
     BOOLEAN MaxSubordinateBus;
     BUS_HANDLER *BusHandler;
     BOOLEAN BaseBus;
+    USHORT Segment;
     BOOLEAN Fake;
     BOOLEAN ChildDelete;
     BOOLEAN Scanned;
@@ -369,7 +372,6 @@ typedef struct _PCI_FDO_EXTENSION
     LONG BusHackFlags;
     LONG PciPmeInterfaceCount;
     PCI_ROOT_BUS_HARDWARE_CAPABILITY RootBusHardwareCapability;
-    USHORT Segment;
 } PCI_FDO_EXTENSION, *PPCI_FDO_EXTENSION;
 
 typedef struct _PCI_FUNCTION_RESOURCES
@@ -664,8 +666,8 @@ typedef VOID (NTAPI *PCI_IPI_FUNCTION)(
 //
 typedef struct _PCI_IPI_CONTEXT
 {
-    LONG RunCount;
-    ULONG Barrier;
+    volatile LONG RunCount;
+    volatile ULONG Barrier;
     PVOID DeviceExtension;
     PCI_IPI_FUNCTION Function;
     PVOID Context;
@@ -1426,9 +1428,25 @@ PciProgramGrantedInterrupt(
     _Inout_ PPCI_PDO_EXTENSION PdoExtension,
     _In_opt_ PCM_RESOURCE_LIST ResourceList);
 
+VOID
+NTAPI
+PciReprogramGrantedInterrupt(
+    _Inout_ PPCI_PDO_EXTENSION PdoExtension);
+
+VOID
+NTAPI
+PciRevokeGrantedInterrupt(
+    _Inout_ PPCI_PDO_EXTENSION PdoExtension);
+
+USHORT
+NTAPI
+PciQueryRootSegment(
+    _In_ PPCI_FDO_EXTENSION FdoExtension);
+
 BOOLEAN
 NTAPI
 PciEcamReadWriteConfig(
+    _In_ USHORT Segment,
     _In_ ULONG Bus,
     _In_ PCI_SLOT_NUMBER Slot,
     _Inout_updates_bytes_(Length) PVOID Buffer,
@@ -1463,6 +1481,22 @@ PciReadDeviceConfig(
     IN ULONG Offset,
     IN ULONG Length
 );
+
+NTSTATUS
+NTAPI
+PciExternalReadDeviceConfig(
+    _In_ PPCI_PDO_EXTENSION PdoExtension,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length);
+
+NTSTATUS
+NTAPI
+PciExternalWriteDeviceConfig(
+    _In_ PPCI_PDO_EXTENSION PdoExtension,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length);
 
 UCHAR
 NTAPI
@@ -2231,6 +2265,7 @@ PciFreeLegacyDeviceCache(VOID);
 //
 extern SINGLE_LIST_ENTRY PciFdoExtensionListHead;
 extern KEVENT PciGlobalLock;
+extern KEVENT PciExternalConfigLock;
 extern PPCI_INTERFACE PciInterfaces[];
 extern BOOLEAN PciEcamVerified;
 extern PCI_INTERFACE ArbiterInterfaceBusNumber;
