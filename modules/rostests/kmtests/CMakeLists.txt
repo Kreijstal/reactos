@@ -187,6 +187,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_po/PoShutdownResetUsb.c
     ntos_po/PoSysButtonEvent.c
     ntos_ps/PsNotify.c
+    ntos_ps/PsPico.c
     ntos_ps/PsQuota.c
     ntos_ps/PsSystemAffinity.c
     ntos_se/SeHelpers.c

@@ -262,7 +262,13 @@ KiSwapContextResume(
 
     /* Set TEB pointer and GS base */
     Pcr->NtTib.Self = (PVOID)NewThread->Teb;
-    if (NewThread->Teb)
+    if (NewThread->Header.Minimal)
+    {
+        /* A pico thread has no TEB: its provider owns the user FS and GS bases */
+        __writemsr(MSR_GS_SWAP, ((PETHREAD)NewThread)->UserGsBase);
+        __writemsr(MSR_FS_BASE, ((PETHREAD)NewThread)->UserFsBase);
+    }
+    else if (NewThread->Teb)
     {
        /* This will switch the usermode gs */
        __writemsr(MSR_GS_SWAP, (ULONG64)NewThread->Teb);

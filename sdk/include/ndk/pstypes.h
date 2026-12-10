@@ -1806,6 +1806,17 @@ typedef struct _ETHREAD
     KEVENT AlertByIdEvent;
 #endif
     PVOID InstrumentationCallback;
+    /* Pico threads (Windows 10+). The user thread pointers of a pico thread
+       live here because it has no TEB. Kept at the tail so no existing
+       offset moves. */
+    PVOID PicoContext;
+#if defined(_M_AMD64)
+    ULONG64 UserFsBase;
+    ULONG64 UserGsBase;
+#else
+    ULONG_PTR UserRoBase;
+    ULONG_PTR UserRwBase;
+#endif
 } ETHREAD;
 
 //
@@ -2018,6 +2029,11 @@ typedef struct _EPROCESS
 #endif
     ULONG MitigationPolicies[PS_MITIGATION_POLICY_COUNT];
     ULONG PowerThrottling; /* ControlMask, StateMask << 16 */
+    /* Pico processes (Windows 10+: Flags2.PicoCreated, Flags3.Minimal and
+       PicoContext). Kept at the tail so no existing offset moves. */
+    PVOID PicoContext;
+    UCHAR PicoCreated;
+    UCHAR Minimal;
 } EPROCESS;
 
 //
