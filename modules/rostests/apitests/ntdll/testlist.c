@@ -146,6 +146,7 @@ extern void func_RtlValidateUnicodeString(void);
 extern void func_RtlVirtualUnwind(void);
 extern void func_RtlxUnicodeStringToAnsiSize(void);
 extern void func_RtlxUnicodeStringToOemSize(void);
+extern void func_SectionFaultWait(void);
 extern void func_StackOverflow(void);
 extern void func_TimerResolution(void);
 extern void func_SharedRelocation(void);
@@ -298,6 +299,7 @@ const struct test winetest_testlist[] =
     { "RtlUnicodeToOemN",               func_RtlUnicodeToOemN },
     { "RtlUpcaseUnicodeStringToCountedOemString", func_RtlUpcaseUnicodeStringToCountedOemString },
     { "RtlValidateUnicodeString",       func_RtlValidateUnicodeString },
+    { "SectionFaultWait",               func_SectionFaultWait },
     { "StackOverflow",                  func_StackOverflow },
     { "TimerResolution",                func_TimerResolution },
     { "SharedRelocation",               func_SharedRelocation },
