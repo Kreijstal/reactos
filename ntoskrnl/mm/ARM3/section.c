@@ -1622,6 +1622,7 @@ MiMapViewOfDataSection(
     Status = MiInsertVadEx((PMMVAD)Vad,
                            &StartAddress,
                            ViewSizeInPages * PAGE_SIZE,
+                           0,
                            HighestVadAddress,
                            Granularity,
                            AllocationType);
