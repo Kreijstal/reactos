@@ -25,7 +25,10 @@
 
 #define LX_TAG              'xcxL'
 #define LX_PAGE_SIZE        0x1000ULL
-#define LX_ALLOC_GRANULARITY LX_PAGE_SIZE
+/* ARM3 places views and reservations at 64 KB granularity, pico address
+ * spaces included. TODO: page-granular pico address spaces in ARM3, then
+ * LX_PAGE_SIZE as LiberNT uses. */
+#define LX_ALLOC_GRANULARITY 0x10000ULL
 #define LX_FAULT_CLUSTER    0x10000ULL
 #define LX_PATH_MAX         4096
 #define LX_XATTR_NAME_MAX   255
