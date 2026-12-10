@@ -61,6 +61,8 @@ MsButtonsThread(
         CloseHandle(Device);
         Sleep(MS_BUTTONS_RETRY_MS);
     }
+
+    return 0;
 }
 
 VOID
@@ -144,6 +146,8 @@ MsVolumeThread(
 
         PostMessageW(MsVolumeBar, WM_MS_VOLUME, 0, 0);
     }
+
+    return 0;
 }
 
 /* Returns TRUE when the bar has something new to show */

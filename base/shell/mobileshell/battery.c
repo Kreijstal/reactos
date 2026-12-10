@@ -207,6 +207,8 @@ MsBatteryThread(
 
         Sleep(MS_BATTERY_POLL_MS);
     }
+
+    return 0;
 }
 
 /**
