@@ -372,6 +372,12 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
     }
     else
     {
+        /* A pico provider handles the user faults of its threads */
+        if (PspPicoDispatchException(ExceptionRecord, ExceptionFrame, TrapFrame))
+        {
+            return;
+        }
+
         /* User mode exception, was it first-chance? */
         if (FirstChance)
         {

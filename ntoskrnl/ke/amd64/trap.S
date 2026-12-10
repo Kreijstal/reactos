@@ -968,6 +968,10 @@ PUBLIC KiSystemCallEntry64
     mov dr7, rdx
 .UserDebugStateSaved:
 
+    /* System calls of pico (minimal) threads go to their provider */
+    test byte ptr [rax + ThDebugActive], DEBUG_ACTIVE_MINIMAL_THREAD
+    jnz KiPicoSystemCallEntry
+
 #if DBG
     /* Check IRQL */
     mov rax, cr8
@@ -1132,6 +1136,77 @@ NoUserModeApcPending:
 .InstrumentationCallbackReturn:
     lea rsp, [rsp + MAX_SYSCALL_PARAM_SIZE]
     jmp KiServiceExit3
+
+KiPicoSystemCallEntry:
+    /* A pico system call preserves every register except rax, rcx and r11,
+       as a Linux one does, and returns through iretq so the provider can
+       change any of them. rcx returns the user rip, r11 the user rflags. */
+    mov rcx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rip]
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rcx], rcx
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_R10], r10
+    mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_R11], r11
+    mov word ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_SegSs], (KGDT64_R3_DATA OR RPL_MASK)
+    movaps [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm0], xmm0
+    movaps [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm1], xmm1
+    movaps [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm2], xmm2
+    movaps [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm3], xmm3
+    movaps [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm4], xmm4
+    movaps [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm5], xmm5
+    lea rcx, [rsp + MAX_SYSCALL_PARAM_SIZE]
+    call KiPicoSystemCall
+
+    /* Interrupts are disabled again. Drop the instrumentation snapshot. */
+    mov rcx, gs:[PcCurrentThread]
+    mov qword ptr [rcx + EtInstrumentationCallback], 0
+
+    /* Restore user debug registers only after all kernel work is complete. */
+    test byte ptr [rcx + ThDebugActive], (DEBUG_ACTIVE_DR7 OR DEBUG_ACTIVE_INSTRUMENTED)
+    jz .PicoNoUserDebugRestore
+    xor edx, edx
+    mov dr7, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr0]
+    mov dr0, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr1]
+    mov dr1, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr2]
+    mov dr2, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr3]
+    mov dr3, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr6]
+    mov dr6, rdx
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr7]
+    mov dr7, rdx
+    jmp .PicoUserDebugRestoreDone
+.PicoNoUserDebugRestore:
+    xor edx, edx
+    mov dr7, rdx
+.PicoUserDebugRestoreDone:
+
+    /* Restore MXCSR and the old trap frame */
+    ldmxcsr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_MxCsr]
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_TrapFrame]
+    mov [rcx + KTHREAD_TrapFrame], rdx
+
+    /* The user FS base of a pico thread lives in its ETHREAD */
+    RESTORE_PICO_FS_BASE
+
+    movaps xmm0, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm0]
+    movaps xmm1, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm1]
+    movaps xmm2, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm2]
+    movaps xmm3, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm3]
+    movaps xmm4, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm4]
+    movaps xmm5, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Xmm5]
+    mov rax, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rax]
+    mov rcx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rcx]
+    mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rdx]
+    mov r8, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_R8]
+    mov r9, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_R9]
+    mov r10, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_R10]
+    mov r11, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_R11]
+    mov rbp, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rbp]
+    add rsp, MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rip
+    swapgs
+    iretq
 
 .ENDP
 
@@ -1387,6 +1462,24 @@ PUBLIC KiSetTrapContext
  *
  */
 EXTERN KiDeliverApc:PROC
+EXTERN KiPicoSystemCallHandler:PROC
+
+/*
+ * VOID
+ * KiPicoSystemCall(
+ *     _Inout_ PKTRAP_FRAME TrapFrame@<rcx>);
+ *
+ * Builds the exception frame that holds the user non-volatile registers
+ * and hands both frames to the pico system call handler.
+ */
+PUBLIC KiPicoSystemCall
+.PROC KiPicoSystemCall
+    GENERATE_EXCEPTION_FRAME
+    mov rdx, rsp
+    call KiPicoSystemCallHandler
+    RESTORE_EXCEPTION_STATE
+    ret
+.ENDP
 
 /*
  * VOID

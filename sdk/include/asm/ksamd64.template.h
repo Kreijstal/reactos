@@ -889,6 +889,8 @@ OFFSET(PrInstrumentationCallback, EPROCESS, InstrumentationCallback),
 
 HEADER("ETHREAD offsets"),
 OFFSET(EtInstrumentationCallback, ETHREAD, InstrumentationCallback),
+OFFSET(ETHREAD_UserFsBase, ETHREAD, UserFsBase),
+OFFSET(ETHREAD_UserGsBase, ETHREAD, UserGsBase),
 
 HEADER("CONTEXT"),
 OFFSET(CONTEXT_P1Home, CONTEXT, P1Home),

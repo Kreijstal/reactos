@@ -174,6 +174,7 @@ KMT_TESTFUNC Test_PoLidDisplayState;
 KMT_TESTFUNC Test_PoSleepButtonDevice;
 KMT_TESTFUNC Test_PoSysButtonEvent;
 KMT_TESTFUNC Test_PsNotify;
+KMT_TESTFUNC Test_PsPico;
 KMT_TESTFUNC Test_PsQuota;
 KMT_TESTFUNC Test_PsSystemAffinity;
 KMT_TESTFUNC Test_SeInheritance;
@@ -368,6 +369,7 @@ const KMT_TEST TestList[] =
     { "PoSleepButtonDevice",                Test_PoSleepButtonDevice },
     { "PoSysButtonEvent",                   Test_PoSysButtonEvent },
     { "PsNotify",                           Test_PsNotify },
+    { "PsPico",                             Test_PsPico },
     { "PsQuota",                            Test_PsQuota },
     { "PsSystemAffinity",                   Test_PsSystemAffinity },
     { "RtlAvlTreeKM",                       Test_RtlAvlTree },

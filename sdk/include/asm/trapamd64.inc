@@ -50,6 +50,21 @@ MACRO(HANDLE_USER_APCS, ThreadReg, TrapFrame)
 NoUserApcPending:
 ENDM
 
+// Pico threads keep their user FS base in ETHREAD, because loading a segment
+// selector on the way out clears it. Clobbers rax, rcx and rdx.
+MACRO(RESTORE_PICO_FS_BASE)
+    LOCAL NotPicoThread
+
+    mov rcx, gs:[PcCurrentThread]
+    test byte ptr [rcx + ThDebugActive], DEBUG_ACTIVE_MINIMAL_THREAD
+    jz NotPicoThread
+    mov eax, [rcx + ETHREAD_UserFsBase]
+    mov edx, [rcx + ETHREAD_UserFsBase + 4]
+    mov ecx, MSR_FS_BASE
+    wrmsr
+NotPicoThread:
+ENDM
+
 APIC_EOI = HEX(0FFFFFFFFFFFE00B0)
 APIC_ESR = HEX(0FFFFFFFFFFFE0280)
 
@@ -282,6 +297,8 @@ check_instrumentation_callback:
 no_instrumentation_callback:
 
     cli
+
+    RESTORE_PICO_FS_BASE
 
     /* Restore active user debug state at the last possible point. */
     mov rax, gs:[PcCurrentThread]
