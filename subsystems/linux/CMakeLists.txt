@@ -1,7 +1,9 @@
 
 # The kernel routes pico system calls to a provider on amd64 only so far.
 # TODO: port the arm64 pico trap path and build the subsystem there too.
-if(ARCH STREQUAL "amd64")
+# lxcore uses Windows 8.1 and 10 kernel interfaces (executive timers,
+# NtAllocateVirtualMemoryEx), which the kernel exports to NT 10 targets.
+if(ARCH STREQUAL "amd64" AND DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
     add_subdirectory(lxcore)
     add_subdirectory(lxlaunch)
     add_subdirectory(lxrun)

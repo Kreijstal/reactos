@@ -761,6 +761,9 @@ NtSetTimer(IN HANDLE TimerHandle,
 
 /* EXECUTIVE TIMERS (Windows 8.1) ********************************************/
 
+/* EX_TIMER and its callback types are in the NT 6.3+ SDK only */
+#if (NTDDI_VERSION >= NTDDI_WINBLUE)
+
 #define TAG_EX_TIMER 'mTxE'
 
 typedef struct _EX_TIMER
@@ -949,3 +952,5 @@ ExDeleteTimer(
 
     return Cancel && Cancelled;
 }
+
+#endif /* NTDDI_VERSION >= NTDDI_WINBLUE */
