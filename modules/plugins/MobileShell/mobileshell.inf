@@ -1,0 +1,77 @@
+; MOBILESHELL.INF
+;
+; Makes the ReactOS Mobile Shell (base/shell/mobileshell) the shell and
+; registers the telephony services its apps talk to. Without this INF the
+; desktop starts Explorer as before.
+;
+; LiveCD: a plugin (see dll/win32/syssetup/plugins.md), built in with
+;   cmake -DROS_PLUGIN_DIRS=<source>/modules/plugins/MobileShell
+; or put on a second medium as \Plugins\MobileShell\mobileshell.inf.
+; Installed system: "Install" from the context menu of this file, or
+;   rundll32 setupapi,InstallHinfSection DefaultInstall 128 <path>\mobileshell.inf
+; and log on again. DefaultUninstall goes back to Explorer.
+
+[Version]
+Signature = "$Windows NT$"
+Provider  = %ReactOS%
+
+[DefaultInstall]
+AddReg = MobileShell.AddReg
+
+[DefaultInstall.Services]
+AddService = PhoneSvc,0x800,PhoneSvc.Service
+AddService = RILAdaptation,0x800,RILAdaptation.Service
+AddService = NativeTimeSvc,0x800,NativeTimeSvc.Service
+
+[DefaultUninstall]
+AddReg = Explorer.AddReg
+
+[DefaultUninstall.Services]
+DelService = PhoneSvc,0x200
+DelService = RILAdaptation,0x200
+DelService = NativeTimeSvc,0x200
+
+[MobileShell.AddReg]
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon","Shell",0x00020000,"%%SystemRoot%%\system32\mobileshell.exe"
+
+[Explorer.AddReg]
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon","Shell",0x00020000,"%%SystemRoot%%\explorer.exe"
+
+; 0x800 (SPSVCINST_STARTSERVICE) starts each service at once, so a LiveCD
+; session has them without a reboot; afterwards they start with the system
+[PhoneSvc.Service]
+DisplayName   = %PhoneSvc.DisplayName%
+Description   = %PhoneSvc.Description%
+ServiceType   = 0x10
+StartType     = 2
+ErrorControl  = 1
+ServiceBinary = %11%\phonesvc.exe
+
+[RILAdaptation.Service]
+DisplayName   = %RILAdaptation.DisplayName%
+Description   = %RILAdaptation.Description%
+ServiceType   = 0x10
+StartType     = 2
+ErrorControl  = 1
+ServiceBinary = %11%\riladapt.exe
+AddReg        = RILAdaptation.AddReg
+
+[RILAdaptation.AddReg]
+HKR,"Parameters","MSRilInstances",0x00010001,0
+
+[NativeTimeSvc.Service]
+DisplayName   = %NativeTimeSvc.DisplayName%
+Description   = %NativeTimeSvc.Description%
+ServiceType   = 0x10
+StartType     = 2
+ErrorControl  = 1
+ServiceBinary = %11%\nativetimesvc.exe
+
+[Strings]
+ReactOS = "ReactOS Project"
+PhoneSvc.DisplayName = "Phone Service"
+PhoneSvc.Description = "Manages voice calls and text messages over the cellular radio"
+RILAdaptation.DisplayName = "RIL Adaptation Service"
+RILAdaptation.Description = "Hosts the cellular radio driver and serves telephony clients"
+NativeTimeSvc.DisplayName = "Native Time Service"
+NativeTimeSvc.Description = "Keeps the clock and time zone from the cellular network and wakes the device for alarms and timers"

@@ -92,7 +92,7 @@ ninja bootcd
 ```
 
 An entry is a plugin folder (it holds an INF) or a folder of plugin folders.
-The folders stay outside the source tree; the image is rebuilt with the
+The folders can stay outside the source tree; the image is rebuilt with the
 `bootcd` target.
 
 ### At boot time
@@ -110,3 +110,17 @@ The plugins of the boot medium are installed first, then those of the other
 CD-ROM and removable media in drive letter order. A plugin with the name of
 one already found replaces it, so a medium can carry a newer version of a
 plugin built into the image.
+
+## Plugins in the source tree
+
+`modules/plugins` holds optional plugins that come with ReactOS. None of
+them is on the image unless it is passed to `ROS_PLUGIN_DIRS` or put on a
+medium as above.
+
+| Plugin | What it does |
+|---|---|
+| `MobileShell` | starts the mobile shell (`mobileshell.exe`) in place of Explorer and registers the phone, RIL adaptation and native time services; the INF can also be installed on an installed system, and its `DefaultUninstall` goes back to Explorer |
+
+```
+cmake -DROS_PLUGIN_DIRS=<source>/modules/plugins/MobileShell ...
+```
