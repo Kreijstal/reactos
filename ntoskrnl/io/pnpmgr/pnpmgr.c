@@ -1847,9 +1847,16 @@ IoGetDeviceProperty(IN PDEVICE_OBJECT DeviceObject,
             PIP_RETURN_DATA(sizeof(ULONG), &DeviceCaps.Address);
 
         case DevicePropertyBootConfigurationTranslated:
+        {
+            /* Before NT 6 the device node keeps no translated boot configuration */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+            PCM_RESOURCE_LIST BootTranslated = DeviceNode->BootResourcesTranslated;
+#else
+            PCM_RESOURCE_LIST BootTranslated = DeviceNode->BootResources;
+#endif
 
             /* Validate we have resources */
-            if (!DeviceNode->BootResourcesTranslated)
+            if (!BootTranslated)
             {
                 /* No resources will still fake success, but with 0 bytes */
                 *ResultLength = 0;
@@ -1857,8 +1864,8 @@ IoGetDeviceProperty(IN PDEVICE_OBJECT DeviceObject,
             }
 
             /* This is the format of the returned data */
-            PIP_RETURN_DATA(PnpDetermineResourceListSize(DeviceNode->BootResourcesTranslated),
-                            DeviceNode->BootResourcesTranslated);
+            PIP_RETURN_DATA(PnpDetermineResourceListSize(BootTranslated), BootTranslated);
+        }
 
         case DevicePropertyPhysicalDeviceObjectName:
 

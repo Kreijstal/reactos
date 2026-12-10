@@ -1051,6 +1051,7 @@ IopCmToFixedRequirement(
             return FALSE;
 
         case CmResourceTypeInterrupt:
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
             if (Cm->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)
             {
                 /* The messages of a device are counted down from the message token */
@@ -1065,6 +1066,7 @@ IopCmToFixedRequirement(
 #endif
                 return TRUE;
             }
+#endif
 
 #if defined(_M_IX86)
             /* On x86 the raw level is the bus IRQ */
@@ -1087,6 +1089,7 @@ IopCmToFixedRequirement(
             return TRUE;
 
         case CmResourceTypeDma:
+#if (NTDDI_VERSION >= NTDDI_WIN8)
             if (Cm->Flags & CM_RESOURCE_DMA_V3)
             {
                 /* Reserved overlays MaximumChannel, so the request line is the channel range */
@@ -1096,6 +1099,7 @@ IopCmToFixedRequirement(
                 Io->u.DmaV3.TransferWidth = Cm->u.DmaV3.TransferWidth;
                 return TRUE;
             }
+#endif
 
             Io->u.Dma.MinimumChannel = Cm->u.Dma.Channel;
             Io->u.Dma.MaximumChannel = Cm->u.Dma.Channel;
@@ -1604,11 +1608,13 @@ IopReserveBootConfigNow(
         ExFreePool(DeviceNode->BootResources);
         DeviceNode->BootResources = NULL;
 
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
         if (DeviceNode->BootResourcesTranslated != NULL)
         {
             ExFreePool(DeviceNode->BootResourcesTranslated);
             DeviceNode->BootResourcesTranslated = NULL;
         }
+#endif
 
         return Status;
     }
@@ -1616,10 +1622,15 @@ IopReserveBootConfigNow(
     /* A list without arbitrated resources has no translated list */
     if (Translated != NULL)
     {
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
         if (DeviceNode->BootResourcesTranslated != NULL)
             ExFreePool(DeviceNode->BootResourcesTranslated);
 
         DeviceNode->BootResourcesTranslated = Translated;
+#else
+        /* Before NT 6 the device node keeps no translated boot configuration */
+        ExFreePool(Translated);
+#endif
     }
 
     return STATUS_SUCCESS;
@@ -1858,10 +1869,12 @@ IopReserveHalBusResources(
     }
     else if (Translated != NULL)
     {
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
         Combined = IopAppendResourceList(IopHalOwnerNode->BootResourcesTranslated, Translated);
         if (Combined != NULL)
             IopHalOwnerNode->BootResourcesTranslated = Combined;
         else
+#endif
             ExFreePoolWithTag(Translated, TAG_IO_ARBITER);
     }
 
@@ -4671,11 +4684,13 @@ IopReleaseDeviceNodeResources(
         DeviceNode->BootResources = NULL;
     }
 
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
     if (DeviceNode->BootResourcesTranslated != NULL)
     {
         ExFreePool(DeviceNode->BootResourcesTranslated);
         DeviceNode->BootResourcesTranslated = NULL;
     }
+#endif
 }
 
 /**

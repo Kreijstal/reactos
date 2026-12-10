@@ -404,10 +404,12 @@ IopFreeDeviceNode(
         ExFreePool(DeviceNode->BootResources);
     }
 
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
     if (DeviceNode->BootResourcesTranslated)
     {
         ExFreePool(DeviceNode->BootResourcesTranslated);
     }
+#endif
 
     IoGetDevObjExtension(DeviceNode->PhysicalDeviceObject)->DeviceNode = NULL;
     ExFreePoolWithTag(DeviceNode, TAG_IO_DEVNODE);

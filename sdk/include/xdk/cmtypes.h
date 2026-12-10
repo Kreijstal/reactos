@@ -180,7 +180,7 @@ typedef struct _CM_PARTIAL_RESOURCE_DESCRIPTOR {
         } Translated;
       } DUMMYUNIONNAME;
     } MessageInterrupt;
-#endif /* NTDDI_LONGHORN || __REACTOS__ */
+#endif
     struct {
       PHYSICAL_ADDRESS Start;
       ULONG Length;

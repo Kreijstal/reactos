@@ -1729,11 +1729,13 @@ HalEnableInterrupt(
     VectorData = &ConnectionData->Vectors[0];
 
     /* A secondary line is armed at its controller, its vector is past the IDT */
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     if (HalIsInterruptTypeSecondary &&
         HalIsInterruptTypeSecondary(VectorData->Type, VectorData->ControllerInput.Gsiv))
     {
         return HalpEnableSecondaryLine(VectorData);
     }
+#endif
 
     Vector = VectorData->Vector;
     if (Vector > 0xFF)
@@ -1845,11 +1847,13 @@ HalDisableInterrupt(
 
     VectorData = &ConnectionData->Vectors[0];
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     if (HalIsInterruptTypeSecondary &&
         HalIsInterruptTypeSecondary(VectorData->Type, VectorData->ControllerInput.Gsiv))
     {
         return HalpDisableSecondaryLine(VectorData);
     }
+#endif
 
     Vector = VectorData->Vector;
     if (Vector > 0xFF)
