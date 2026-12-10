@@ -15,6 +15,7 @@
 #include <debug.h>
 
 LARGE_INTEGER HalpCpuClockFrequency = {{INITIAL_STALL_COUNT * 1000000}};
+static BOOLEAN HalpTscCalibrated = FALSE;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
@@ -94,19 +95,29 @@ HalpInitializeTsc(VOID)
 
     HalpCpuClockFrequency.QuadPart = MinTicks * PIT_FREQUENCY / TSC_CALIBRATION_COUNT;
     ASSERT(HalpCpuClockFrequency.QuadPart != 0);
+    HalpTscCalibrated = TRUE;
 
     /* Restore flags */
     __writeeflags(Flags);
 }
 
-CODE_SEG("INIT")
+/*
+ * Make KeStallExecutionProcessor keep time on the current processor. Called by
+ * every processor from HalpInitProcessor, and by the boot processor again in
+ * HalInitSystem phase 0. The boot processor measures the TSC on the first
+ * call -- polling the PIT needs no interrupts, so this works before the
+ * kernel initializes the debugger transport. Every later call, and every
+ * other processor, uses that rate: KeQueryPerformanceCounter already treats
+ * it as the rate of every processor's TSC. A processor left on
+ * INITIAL_STALL_COUNT stalls for a fraction of what was asked, about 1/20 on
+ * a 2 GHz TSC.
+ */
 VOID
 NTAPI
 HalpCalibrateStallExecution(VOID)
 {
-    // Timer interrupt is now active
-
-    HalpInitializeTsc();
+    if (!HalpTscCalibrated)
+        HalpInitializeTsc();
 
     KeGetPcr()->StallScaleFactor = (ULONG)(HalpCpuClockFrequency.QuadPart / 1000000);
 }

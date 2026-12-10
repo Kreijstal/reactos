@@ -25,6 +25,12 @@ HalpInitProcessor(
     IN ULONG ProcessorNumber,
     IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
+    /* KeStallExecutionProcessor must keep time on this processor from now
+     * on. The boot processor initializes the kernel debugger transport right
+     * after this, long before HalInitSystem: KDNET's link and handshake waits
+     * run on these stalls. */
+    HalpCalibrateStallExecution();
+
     if (ProcessorNumber == 0)
     {
         /*
