@@ -1384,6 +1384,8 @@
 @ stdcall RtlRaiseException(ptr)
 @ stdcall RtlRandom(ptr)
 @ stdcall RtlRandomEx(ptr)
+@ stdcall -version=0x602+ RtlRbInsertNodeEx(ptr ptr long ptr)
+@ stdcall -version=0x602+ RtlRbRemoveNode(ptr ptr)
 @ stdcall RtlRealPredecessor(ptr)
 @ stdcall RtlRealSuccessor(ptr)
 @ stdcall RtlRemoveUnicodePrefix(ptr ptr)
