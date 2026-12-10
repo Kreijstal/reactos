@@ -8,6 +8,15 @@
 
 #include <ntifs.h>
 
+/* Built into the kd_02_10ec KDNET extensibility module, which has no imports:
+ * the register, port and stall routines below go through the table KDNET
+ * passed to KdInitializeLibrary. */
+#ifdef _KDNET_EXTENSION_MACROS_
+#include <arc/arc.h>
+#include <kdnetshareddata.h>
+#include <kdnetextensibility.h>
+#endif
+
 #include "rtlhw.h"
 
 typedef NTSTATUS NDIS_STATUS;
