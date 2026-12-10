@@ -39,6 +39,7 @@ KMT_TESTFUNC Test_ExTimerResolutionRelease;
 KMT_TESTFUNC Test_ExTimerResolutionRequest;
 KMT_TESTFUNC Test_ExUuid;
 KMT_TESTFUNC Test_ExExtTimer;
+KMT_TESTFUNC Test_ExFirmwareTable;
 KMT_TESTFUNC Test_FsRtlDissect;
 KMT_TESTFUNC Test_FsRtlExpression;
 KMT_TESTFUNC Test_FsRtlFileLock;
@@ -226,6 +227,7 @@ const KMT_TEST TestList[] =
     { "-ExTimerResolutionRequest",          Test_ExTimerResolutionRequest },
     { "ExUuid",                             Test_ExUuid },
     { "ExExtTimer",                         Test_ExExtTimer },
+    { "ExFirmwareTable",                    Test_ExFirmwareTable },
 #if defined(_M_IX86)
     { "EngFloatObj",                        Test_EngFloatObj },
 #endif

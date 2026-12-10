@@ -115,6 +115,7 @@
 @ stdcall ExGetExclusiveWaiterCount(ptr)
 @ stdcall ExGetPreviousMode()
 @ stdcall ExGetSharedWaiterCount(ptr)
+@ stdcall -version=0x602+ ExGetSystemFirmwareTable(long long ptr long ptr)
 @ stdcall ExInitializeNPagedLookasideList(ptr ptr ptr long long long long)
 @ stdcall ExInitializePagedLookasideList(ptr ptr ptr long long long long)
 @ stdcall ExInitializeResourceLite(ptr)
