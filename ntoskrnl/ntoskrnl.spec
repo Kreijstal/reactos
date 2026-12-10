@@ -458,6 +458,7 @@
 @ stdcall IoFreeIrp(ptr)
 @ stdcall IoFreeMdl(ptr)
 @ stdcall IoFreeWorkItem(ptr)
+@ stdcall -version=0x601+ IoGetAffinityInterrupt(ptr ptr)
 @ stdcall IoGetAttachedDevice(ptr)
 @ stdcall IoGetAttachedDeviceReference(ptr)
 @ stdcall IoGetBaseFileSystemDeviceObject(ptr)
@@ -637,6 +638,7 @@
 @ stdcall KeCapturePersistentThreadState(ptr long long long long long ptr)
 @ stdcall KeClearEvent(ptr)
 @ stdcall KeConnectInterrupt(ptr)
+@ stdcall -arch=i386,x86_64 KeDispatchSecondaryInterrupt(long long)
 @ stdcall KeDelayExecutionThread(long long ptr)
 @ stdcall KeDeregisterBugCheckCallback(ptr)
 @ stdcall KeDeregisterBugCheckReasonCallback(ptr)
@@ -680,6 +682,7 @@
 @ stdcall KeInitializeMutant(ptr long)
 @ stdcall KeInitializeMutex(ptr long)
 @ stdcall KeInitializeQueue(ptr long)
+@ stdcall -arch=i386,x86_64 KeInitializeSecondaryInterruptServices(ptr)
 @ stdcall KeInitializeSemaphore(ptr long long)
 @ stdcall KeInitializeSpinLock(ptr) _KeInitializeSpinLock
 @ stdcall KeInitializeThreadedDpc(ptr ptr ptr)
