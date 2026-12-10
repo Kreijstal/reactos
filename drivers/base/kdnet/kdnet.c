@@ -4,6 +4,16 @@
  * PURPOSE:     Boot-time AMD64 KDNET transport for Ethernet adapters
  */
 
+/*
+ * This is the generic half of KDNET: ARP, IPv4/UDP, the KDNET crypto and the
+ * KD packet session.  The adapter itself is driven by a KDNET extensibility
+ * module (kd_<PCI class>_<PCI vendor>.dll) through Microsoft's extensibility
+ * interface, sdk/include/reactos/kdnetextensibility.h.  FreeLoader picks the
+ * module from the debug NIC's PCI identity and binds it as kdstub.dll, which
+ * is the name this transport imports KdInitializeLibrary from - exactly what
+ * winload does for Windows' kdnet.dll.
+ */
+
 #define NOEXTAPI
 #include <ntifs.h>
 #include <ntstrsafe.h>
@@ -18,8 +28,29 @@
 #include <reactos/kdprotocol.h>
 #include <reactos/kdnetprotocol.h>
 #include <reactos/kdnetshare.h>
+#include <reactos/kdnetshareddata.h>
+#include <reactos/kdnetextensibility.h>
+#include <reactos/kdnetrosctl.h>
 
-#include "nic.h"
+#ifdef _WIN64
+/*
+ * The extensibility ABI, as Windows 11 22H2+ in-box modules use it (read from
+ * their KdInitializeLibrary and register accesses): a module built against
+ * these offsets must work here, and ours on Windows.
+ */
+C_ASSERT(FIELD_OFFSET(KDNET_EXTENSIBILITY_IMPORTS, SetHiberRange) == 0xb0);
+C_ASSERT(FIELD_OFFSET(KDNET_EXTENSIBILITY_IMPORTS, KdNetErrorStatus) == 0xf8);
+C_ASSERT(FIELD_OFFSET(KDNET_EXTENSIBILITY_IMPORTS, KdNetErrorString) == 0x100);
+C_ASSERT(FIELD_OFFSET(KDNET_EXTENSIBILITY_EXPORTS, KdInitializeController) == 0x08);
+C_ASSERT(FIELD_OFFSET(KDNET_EXTENSIBILITY_EXPORTS, KdGetHardwareContextSize) == 0x50);
+C_ASSERT(FIELD_OFFSET(DEBUG_DEVICE_DESCRIPTOR, VendorID) == 0x0a);
+C_ASSERT(FIELD_OFFSET(DEBUG_DEVICE_DESCRIPTOR, BaseClass) == 0x0e);
+C_ASSERT(FIELD_OFFSET(DEBUG_DEVICE_DESCRIPTOR, Memory.Length) == 0xc0);
+#endif
+
+#define IEEE_802_ADDR_LENGTH         6
+#define MINIMUM_FRAME_SIZE          60
+#define MAXIMUM_FRAME_SIZE        1514
 
 #define KDNET_ETH_HEADER_SIZE       14
 #define KDNET_IPV4_HEADER_SIZE      20
@@ -32,20 +63,6 @@
 #define KDNET_REASSEMBLY_CAPACITY 8192
 #define KDNET_REASSEMBLY_BLOCKS   (KDNET_REASSEMBLY_CAPACITY / 8)
 #define KDNET_REASSEMBLY_MAP_SIZE (KDNET_REASSEMBLY_BLOCKS / 8)
-#define KDNET_DMA_ALIGNMENT        256
-#define KDNET_RTL_DMA_LENGTH      (2 * KDNET_DMA_ALIGNMENT +                 \
-                                   TX_DESC_COUNT * sizeof(RTL_DESC) +        \
-                                   RX_DESC_COUNT * sizeof(RTL_DESC) +        \
-                                   TX_DESC_COUNT * RX_BUF_SIZE +             \
-                                   RX_DESC_COUNT * RX_BUF_SIZE)
-#define KDNET_E1000_DMA_LENGTH    (2 * KDNET_DMA_ALIGNMENT +                 \
-                                   2 * KDNET_E1000_DESC_COUNT * 16 +         \
-                                   2 * KDNET_E1000_DESC_COUNT *              \
-                                       KDNET_E1000_BUFFER_SIZE)
-#define KDNET_DMA_LENGTH          ((KDNET_RTL_DMA_LENGTH >                   \
-                                    KDNET_E1000_DMA_LENGTH) ?                \
-                                   KDNET_RTL_DMA_LENGTH :                    \
-                                   KDNET_E1000_DMA_LENGTH)
 #define KDNET_POLL_DELAY_US         50
 #define KDNET_SHORT_WAIT_POLLS    5000
 #define KDNET_LONG_WAIT_POLLS    20000
@@ -63,10 +80,6 @@
 #define KDNET_HARVEST_COMMAND_SIZE 128
 #define KDNET_HARVEST_PREFIX       "KDNET-HARVEST/1 "
 
-/* Bound on waiting for RTL8168 auto-negotiation at initialization.  1000BASE-T
- * negotiation normally completes in about three seconds. */
-#define KDNET_RTL8168_LINK_WAIT_MS 6000
-
 #define KDNET_HARVEST_STATUS       0x00000001
 #define KDNET_HARVEST_NIC          0x00000002
 #define KDNET_HARVEST_PCI          0x00000004
@@ -80,54 +93,6 @@
                                     KDNET_HARVEST_COMMANDS | \
                                     KDNET_HARVEST_USB)
 
-#define KDNET_E1000_DESC_COUNT      128
-#define KDNET_E1000_BUFFER_SIZE    2048
-
-#define KDNET_E1000_REG_CTRL     0x0000
-#define KDNET_E1000_REG_STATUS   0x0008
-#define KDNET_E1000_REG_EERD     0x0014
-#define KDNET_E1000_REG_ICR      0x00c0
-#define KDNET_E1000_REG_IMC      0x00d8
-#define KDNET_E1000_REG_RCTL     0x0100
-#define KDNET_E1000_REG_TCTL     0x0400
-#define KDNET_E1000_REG_TIPG     0x0410
-#define KDNET_E1000_REG_RDBAL    0x2800
-#define KDNET_E1000_REG_RDBAH    0x2804
-#define KDNET_E1000_REG_RDLEN    0x2808
-#define KDNET_E1000_REG_RDH      0x2810
-#define KDNET_E1000_REG_RDT      0x2818
-#define KDNET_E1000_REG_TDBAL    0x3800
-#define KDNET_E1000_REG_TDBAH    0x3804
-#define KDNET_E1000_REG_TDLEN    0x3808
-#define KDNET_E1000_REG_TDH      0x3810
-#define KDNET_E1000_REG_TDT      0x3818
-#define KDNET_E1000_REG_RAL      0x5400
-#define KDNET_E1000_REG_RAH      0x5404
-
-#define KDNET_E1000_CTRL_ASDE        (1UL << 5)
-#define KDNET_E1000_CTRL_SLU         (1UL << 6)
-#define KDNET_E1000_CTRL_LRST        (1UL << 3)
-#define KDNET_E1000_CTRL_RST         (1UL << 26)
-#define KDNET_E1000_CTRL_VME         (1UL << 30)
-#define KDNET_E1000_RCTL_EN          (1UL << 1)
-#define KDNET_E1000_RCTL_BAM         (1UL << 15)
-#define KDNET_E1000_RCTL_SECRC       (1UL << 26)
-#define KDNET_E1000_TCTL_EN          (1UL << 1)
-#define KDNET_E1000_TCTL_PSP         (1UL << 3)
-#define KDNET_E1000_RAH_AV           (1UL << 31)
-#define KDNET_E1000_EERD_START       (1UL << 0)
-#define KDNET_E1000_EERD_DONE        (1UL << 4)
-#define KDNET_E1000_EERD_ADDR_SHIFT  8
-#define KDNET_E1000_EERD_DATA_SHIFT 16
-#define KDNET_E1000_RX_DD             0x01
-#define KDNET_E1000_RX_EOP            0x02
-#define KDNET_E1000_TX_DD             0x01
-#define KDNET_E1000_TX_EOP            0x01
-#define KDNET_E1000_TX_IFCS           0x02
-#define KDNET_E1000_TX_RS             0x08
-
-#define KDNET_E1000_TIPG_DEFAULT ((10UL << 0) | (10UL << 10) | (10UL << 20))
-
 #define ETHERTYPE_IPV4          0x0800
 #define ETHERTYPE_ARP           0x0806
 #define ARP_HARDWARE_ETHERNET   0x0001
@@ -137,62 +102,36 @@
 #define IP_FLAG_MORE_FRAGMENTS  0x2000
 #define IP_FRAGMENT_OFFSET_MASK 0x1fff
 
-typedef enum _KDNET_BACKEND
-{
-    KdNetBackendNone,
-    KdNetBackendRtl8168,
-    KdNetBackendE1000
-} KDNET_BACKEND;
-
-#include <pshpack1.h>
-typedef struct _KDNET_E1000_RX_DESCRIPTOR
-{
-    ULONGLONG Address;
-    USHORT Length;
-    USHORT Checksum;
-    UCHAR Status;
-    UCHAR Errors;
-    USHORT Special;
-} KDNET_E1000_RX_DESCRIPTOR, *PKDNET_E1000_RX_DESCRIPTOR;
-
-typedef struct _KDNET_E1000_TX_DESCRIPTOR
-{
-    ULONGLONG Address;
-    USHORT Length;
-    UCHAR ChecksumOffset;
-    UCHAR Command;
-    UCHAR Status;
-    UCHAR ChecksumStart;
-    USHORT Special;
-} KDNET_E1000_TX_DESCRIPTOR, *PKDNET_E1000_TX_DESCRIPTOR;
-#include <poppack.h>
-
-C_ASSERT(sizeof(KDNET_E1000_RX_DESCRIPTOR) == 16);
-C_ASSERT(sizeof(KDNET_E1000_TX_DESCRIPTOR) == 16);
-
-typedef struct _KDNET_E1000_ADAPTER
-{
-    PUCHAR IoBase;
-    PUCHAR IoPort;
-    PKDNET_E1000_TX_DESCRIPTOR TxRing;
-    PHYSICAL_ADDRESS TxRingPa;
-    PKDNET_E1000_RX_DESCRIPTOR RxRing;
-    PHYSICAL_ADDRESS RxRingPa;
-    PUCHAR TxBuffers;
-    PHYSICAL_ADDRESS TxBuffersPa;
-    PUCHAR RxBuffers;
-    PHYSICAL_ADDRESS RxBuffersPa;
-    ULONG TxProducer;
-    ULONG RxConsumer;
-} KDNET_E1000_ADAPTER;
-
 typedef struct _KDNET_TRANSPORT
 {
     PLOADER_PARAMETER_BLOCK LoaderBlock;
     DEBUG_DEVICE_DESCRIPTOR Device;
-    KDNET_BACKEND Backend;
-    RTL_ADAPTER Rtl8168;
-    KDNET_E1000_ADAPTER E1000;
+
+    /* The extensibility module and the state shared with it.  Hardware is the
+     * module's context (Device.Memory); every module routine but
+     * KdInitializeController takes it as its adapter argument. */
+    KDNET_EXTENSIBILITY_IMPORTS Imports;
+    KDNET_EXTENSIBILITY_EXPORTS Exports;
+    KDNET_SHARED_DATA Shared;
+    PVOID Hardware;
+    BOOLEAN ModuleReady;
+    UCHAR LinkState;
+    NTSTATUS ModuleErrorStatus;
+    PWCHAR ModuleErrorString;
+    ULONG ModuleHardwareId;
+
+    /* The receive packet currently held.  Released explicitly, so a frame the
+     * OS-side poll leaves for the debugger stays at the head of the queue. */
+    BOOLEAN RxHeld;
+    ULONG RxHandle;
+    const UCHAR *RxFrame;
+    ULONG RxLength;
+
+    /* A transmit packet reserved by the OS side and not yet sent.  If the
+     * debugger stops the machine inside that window it sends the packet as
+     * padding first, or every later transmit would queue behind it. */
+    BOOLEAN TxReserved;
+    ULONG TxReservedHandle;
     KDNET_CRYPTO_CONTEXT Crypto;
     KD_PACKET_SESSION Session;
 
@@ -223,18 +162,6 @@ typedef struct _KDNET_TRANSPORT
     ULONGLONG FramesSent;
     ULONGLONG FramesReceived;
     ULONGLONG FramesDropped;
-
-    /* RTL8168 interrupt-status bookkeeping.  R_IS is write-1-to-clear and this
-     * transport runs with R_IM = 0 and polls, so before this nothing ever
-     * consumed those bits: they latched with the first frame and stayed set for
-     * the life of the boot (a healthy boot-71 sample reads is=00a5 forever, so
-     * the register could not report anything new).  Latch is what has ever been
-     * seen, kept because acknowledging destroys it; RxOverflows counts receive
-     * overflow recoveries and RxReenables the subset that also had to put
-     * RXENB back. */
-    ULONG Rtl8168IntrLatch;
-    ULONG Rtl8168RxOverflows;
-    ULONG Rtl8168RxReenables;
 
     CHAR TraceBuffer[KDNET_TRACE_BUFFER_SIZE];
     ULONG TraceLength;
@@ -674,248 +601,237 @@ KdNetIpChecksum(_In_reads_bytes_(Length) const UCHAR *Buffer, _In_ ULONG Length)
     return (USHORT)~Sum;
 }
 
-static BOOLEAN
-KdNetRtl8168Send(_In_reads_bytes_(Length) const UCHAR *Frame, _In_ ULONG Length)
-{
-    PRTL_DESC Descriptor;
-    PUCHAR Buffer;
-    PHYSICAL_ADDRESS Address;
-    ULONG Index, Poll;
-
-    if (Length > MAXIMUM_FRAME_SIZE)
-        return FALSE;
-
-    Index = KdNet.Rtl8168.TxProducer;
-    Descriptor = &KdNet.Rtl8168.TxRing[Index];
-    for (Poll = 0; Poll < KDNET_SHORT_WAIT_POLLS; ++Poll)
-    {
-        if ((*(volatile ULONG *)&Descriptor->opts1 & DESC_OWN) == 0)
-            break;
-        KeStallExecutionProcessor(KDNET_POLL_DELAY_US);
-    }
-    if (Poll == KDNET_SHORT_WAIT_POLLS)
-        return FALSE;
-
-    Buffer = KdNet.Rtl8168.TxBuffers + Index * RX_BUF_SIZE;
-    RtlCopyMemory(Buffer, Frame, Length);
-    if (Length < MINIMUM_FRAME_SIZE)
-    {
-        RtlZeroMemory(Buffer + Length, MINIMUM_FRAME_SIZE - Length);
-        Length = MINIMUM_FRAME_SIZE;
-    }
-    Address.QuadPart = KdNet.Rtl8168.TxBuffersPa.QuadPart +
-                       (ULONGLONG)Index * RX_BUF_SIZE;
-    if (!NT_SUCCESS(NICTransmitDescriptor(&KdNet.Rtl8168, Index, Address, Length)))
-        return FALSE;
-
-    KdNet.Rtl8168.TxProducer = (Index + 1) % TX_DESC_COUNT;
-    return TRUE;
-}
-
 /*
- * Acknowledge the adapter's interrupt status, and recover the receive unit if
- * it reported an overflow.
- *
- * The in-tree NDIS driver for this same chip acknowledges R_IS on every
- * interrupt (rtl8168/hardware.c, NICAcknowledgeInterrupts -- a plain
- * write-back of the bits just read).  A polled transport has no interrupt to
- * hang that off, and this one never did it at all: R_IS was read for the
- * harvest and for the diagnostic line, and written by nobody.
- *
- * Called on the idle path, which is once per poll pass and is also exactly the
- * state a wedged receiver is stuck in.  Costs one MMIO read while nothing is
- * arriving, and that is the same rate a real driver's ISR pays.
+ * The import table handed to the extensibility module.  A module has no
+ * imports of its own (it also runs in the boot environment, where there is no
+ * kernel), so these are the only routines it can reach.  Every one of them
+ * must be safe with the other processors frozen and interrupts disabled.
  */
-static VOID
-KdNetRtl8168AckInterrupts(VOID)
-{
-    USHORT Status = RtlReadReg16(&KdNet.Rtl8168, R_IS);
-    UCHAR Command;
 
-    if (Status == 0)
-        return;
-
-    KdNet.Rtl8168IntrLatch |= Status;
-    RtlWriteReg16(&KdNet.Rtl8168, R_IS, Status);
-
-    if ((Status & (R_I_RXOVRFLW | R_I_RXFIFOOVR)) == 0)
-        return;
-
-    /* Receive overflow: the ring ran dry, or the FIFO did.  The acknowledge
-     * above is the part the chip is owed.  A FIFO overflow can additionally
-     * drop RXENB, so put it back rather than assume it survived -- reading
-     * first keeps this a no-op in the common case.  Deliberately NOT rewriting
-     * R_RXDESC_LO/HI: that would reset the adapter's internal ring pointer to
-     * descriptor 0 while RxConsumer sits elsewhere, which is the desynchronised
-     * ring this transport already learned to fear. */
-    ++KdNet.Rtl8168RxOverflows;
-    Command = RtlReadReg8(&KdNet.Rtl8168, R_CMD);
-    if ((Command & B_CMD_RXENB) == 0)
-    {
-        RtlWriteReg8(&KdNet.Rtl8168, R_CMD, Command | B_CMD_RXENB);
-        ++KdNet.Rtl8168RxReenables;
-    }
-}
-
-static BOOLEAN
-KdNetRtl8168Receive(_Outptr_result_bytebuffer_(*Length) const UCHAR **Frame,
-                    _Out_ PULONG Length)
-{
-    PRTL_DESC Descriptor;
-    ULONG Options, FrameLength, Index;
-
-    Index = KdNet.Rtl8168.RxConsumer;
-    Descriptor = &KdNet.Rtl8168.RxRing[Index];
-    Options = *(volatile ULONG *)&Descriptor->opts1;
-    if (Options & DESC_OWN)
-    {
-        KdNetRtl8168AckInterrupts();
-        return FALSE;
-    }
-
-    KeMemoryBarrier();
-    FrameLength = Options & RXD_LEN_MASK;
-    if ((Options & (RXD_RES | DESC_FS | DESC_LS)) != (DESC_FS | DESC_LS) ||
-        FrameLength < KDNET_ETH_HEADER_SIZE + 4 || FrameLength > RX_BUF_SIZE)
-    {
-        NICRefillRxDescriptor(&KdNet.Rtl8168, Index);
-        KdNet.Rtl8168.RxConsumer = (Index + 1) % RX_DESC_COUNT;
-        return FALSE;
-    }
-
-    *Frame = KdNet.Rtl8168.RxBuffers + Index * RX_BUF_SIZE;
-    *Length = FrameLength - 4;
-    return TRUE;
-}
-
-static VOID
-KdNetRtl8168ReleaseReceive(VOID)
-{
-    ULONG Index = KdNet.Rtl8168.RxConsumer;
-
-    NICRefillRxDescriptor(&KdNet.Rtl8168, Index);
-    KdNet.Rtl8168.RxConsumer = (Index + 1) % RX_DESC_COUNT;
-}
-
+/* PCI configuration mechanism 1, byte by byte, so any offset and length work.
+ * The HAL's phase-0 accessors are INIT code and gone after boot, while a
+ * module reaches config space again whenever the debugger re-initializes it. */
 static ULONG
-KdNetE1000Read(_In_ ULONG Register)
+KdNetPciConfigAccess(_In_ ULONG BusNumber,
+                     _In_ ULONG SlotNumber,
+                     _Inout_updates_bytes_(Length) PUCHAR Buffer,
+                     _In_ ULONG Offset,
+                     _In_ ULONG Length,
+                     _In_ BOOLEAN Write)
 {
-    return READ_REGISTER_ULONG((PULONG)(KdNet.E1000.IoBase + Register));
+#if defined(_M_IX86) || defined(_M_AMD64)
+    PCI_SLOT_NUMBER Slot;
+    ULONG Index, Address;
+
+    Slot.u.AsULONG = SlotNumber;
+    if (BusNumber > 0xff || Offset >= 0x100 || Length > 0x100 - Offset)
+        return 0;
+
+    for (Index = 0; Index < Length; ++Index)
+    {
+        Address = 0x80000000 | (BusNumber << 16) |
+                  (Slot.u.bits.DeviceNumber << 11) |
+                  (Slot.u.bits.FunctionNumber << 8) |
+                  ((Offset + Index) & 0xfc);
+        WRITE_PORT_ULONG((PULONG)(ULONG_PTR)0xcf8, Address);
+        if (Write)
+        {
+            WRITE_PORT_UCHAR((PUCHAR)(ULONG_PTR)(0xcfc + ((Offset + Index) & 3)),
+                             Buffer[Index]);
+        }
+        else
+        {
+            Buffer[Index] =
+                READ_PORT_UCHAR((PUCHAR)(ULONG_PTR)(0xcfc + ((Offset + Index) & 3)));
+        }
+    }
+    WRITE_PORT_ULONG((PULONG)(ULONG_PTR)0xcf8, 0);
+    return Length;
+#else
+    return 0;
+#endif
+}
+
+static ULONG NTAPI
+KdNetImportGetPciData(_In_ ULONG BusNumber, _In_ ULONG SlotNumber,
+                      _Out_writes_bytes_(Length) PVOID Buffer,
+                      _In_ ULONG Offset, _In_ ULONG Length)
+{
+    return KdNetPciConfigAccess(BusNumber, SlotNumber, Buffer, Offset, Length, FALSE);
+}
+
+static ULONG NTAPI
+KdNetImportSetPciData(_In_ ULONG BusNumber, _In_ ULONG SlotNumber,
+                      _In_reads_bytes_(Length) PVOID Buffer,
+                      _In_ ULONG Offset, _In_ ULONG Length)
+{
+    return KdNetPciConfigAccess(BusNumber, SlotNumber, Buffer, Offset, Length, TRUE);
+}
+
+static PHYSICAL_ADDRESS NTAPI
+KdNetImportGetPhysicalAddress(_In_ PVOID Va)
+{
+    return MmGetPhysicalAddress(Va);
+}
+
+static VOID NTAPI
+KdNetImportStall(_In_ ULONG Microseconds)
+{
+    KeStallExecutionProcessor(Microseconds);
+}
+
+static UCHAR NTAPI KdNetImportReadRegisterUChar(_In_ PUCHAR Register)
+{ return READ_REGISTER_UCHAR(Register); }
+static USHORT NTAPI KdNetImportReadRegisterUShort(_In_ PUSHORT Register)
+{ return READ_REGISTER_USHORT(Register); }
+static ULONG NTAPI KdNetImportReadRegisterULong(_In_ PULONG Register)
+{ return READ_REGISTER_ULONG(Register); }
+static ULONG64 NTAPI KdNetImportReadRegisterULong64(_In_ ULONG64 *Register)
+{ return *(volatile ULONG64 *)Register; }
+static VOID NTAPI KdNetImportWriteRegisterUChar(_In_ PUCHAR Register, _In_ UCHAR Value)
+{ WRITE_REGISTER_UCHAR(Register, Value); }
+static VOID NTAPI KdNetImportWriteRegisterUShort(_In_ PUSHORT Register, _In_ USHORT Value)
+{ WRITE_REGISTER_USHORT(Register, Value); }
+static VOID NTAPI KdNetImportWriteRegisterULong(_In_ PULONG Register, _In_ ULONG Value)
+{ WRITE_REGISTER_ULONG(Register, Value); }
+static VOID NTAPI KdNetImportWriteRegisterULong64(_In_ ULONG64 *Register, _In_ ULONG64 Value)
+{ *(volatile ULONG64 *)Register = Value; KeMemoryBarrier(); }
+static UCHAR NTAPI KdNetImportReadPortUChar(_In_ PUCHAR Port)
+{ return READ_PORT_UCHAR(Port); }
+static USHORT NTAPI KdNetImportReadPortUShort(_In_ PUSHORT Port)
+{ return READ_PORT_USHORT(Port); }
+static ULONG NTAPI KdNetImportReadPortULong(_In_ PULONG Port)
+{ return READ_PORT_ULONG(Port); }
+/* There is no 64-bit port access; two dword accesses is what a caller can
+ * mean by it. */
+static ULONG64 NTAPI KdNetImportReadPortULong64(_In_ ULONG64 *Port)
+{
+    return READ_PORT_ULONG((PULONG)Port) |
+           ((ULONG64)READ_PORT_ULONG((PULONG)Port + 1) << 32);
+}
+static VOID NTAPI KdNetImportWritePortUChar(_In_ PUCHAR Port, _In_ UCHAR Value)
+{ WRITE_PORT_UCHAR(Port, Value); }
+static VOID NTAPI KdNetImportWritePortUShort(_In_ PUSHORT Port, _In_ USHORT Value)
+{ WRITE_PORT_USHORT(Port, Value); }
+static VOID NTAPI KdNetImportWritePortULong(_In_ PULONG Port, _In_ ULONG Value)
+{ WRITE_PORT_ULONG(Port, Value); }
+static VOID NTAPI KdNetImportWritePortULong64(_In_ PULONG Port, _In_ ULONG64 Value)
+{
+    WRITE_PORT_ULONG(Port, (ULONG)Value);
+    WRITE_PORT_ULONG(Port + 1, (ULONG)(Value >> 32));
+}
+
+/* Exported by ntoskrnl, declared by no public header. */
+NTKERNELAPI VOID NTAPI
+PoSetHiberRange(_In_opt_ PVOID HiberContext, _In_ ULONG Flags,
+                _Inout_ PVOID StartPage, _In_ ULONG Length, _In_ ULONG PageTag);
+
+static VOID NTAPI
+KdNetImportSetHiberRange(_In_opt_ PVOID MemoryMap, _In_ ULONG Flags,
+                         _In_ PVOID Address, _In_ ULONG_PTR Length, _In_ ULONG Tag)
+{
+    PoSetHiberRange(MemoryMap, Flags, Address, (ULONG)Length, Tag);
+}
+
+static VOID NTAPI
+KdNetImportBugCheckEx(_In_ ULONG BugCheckCode,
+                      _In_ ULONG_PTR Parameter1, _In_ ULONG_PTR Parameter2,
+                      _In_ ULONG_PTR Parameter3, _In_ ULONG_PTR Parameter4)
+{
+    KeBugCheckEx(BugCheckCode, Parameter1, Parameter2, Parameter3, Parameter4);
+}
+
+static PVOID NTAPI
+KdNetImportMapPhysicalMemory64(_In_ PHYSICAL_ADDRESS PhysicalAddress,
+                               _In_ ULONG NumberPages,
+                               _In_ BOOLEAN FlushCurrentTLB)
+{
+    return KdMapPhysicalMemory64(PhysicalAddress, NumberPages, FlushCurrentTLB);
+}
+
+static VOID NTAPI
+KdNetImportUnmapVirtualAddress(_In_ PVOID VirtualAddress,
+                               _In_ ULONG NumberPages,
+                               _In_ BOOLEAN FlushCurrentTLB)
+{
+    KdUnmapVirtualAddress(VirtualAddress, NumberPages, FlushCurrentTLB);
+}
+
+static ULONG64 NTAPI
+KdNetImportReadCycleCounter(_Out_opt_ PULONG64 Frequency)
+{
+    if (Frequency != NULL)
+        *Frequency = (ULONG64)KeGetCurrentPrcb()->MHz * 1000000;
+    return __rdtsc();
+}
+
+/* The module's diagnostics join the transport trace: boot screen and the
+ * plaintext diagnostic port.  Never DbgPrint - that would re-enter KD. */
+static VOID __cdecl
+KdNetImportDbgPrintf(_In_ PCHAR Format, ...)
+{
+    CHAR Body[192];
+    CHAR Line[224];
+    va_list Arguments;
+    size_t Length;
+
+    va_start(Arguments, Format);
+    if (!NT_SUCCESS(RtlStringCbVPrintfA(Body, sizeof(Body), Format, Arguments)))
+    {
+        va_end(Arguments);
+        return;
+    }
+    va_end(Arguments);
+
+    /* Modules end their lines with '\n'; the trace wants "\r\n". */
+    Length = strlen(Body);
+    while (Length > 0 && (Body[Length - 1] == '\n' || Body[Length - 1] == '\r'))
+        Body[--Length] = ANSI_NULL;
+    if (NT_SUCCESS(RtlStringCbPrintfA(Line, sizeof(Line), "[KDNET] %s\r\n", Body)))
+        KdNetEmitTrace(Line);
 }
 
 static VOID
-KdNetE1000Write(_In_ ULONG Register, _In_ ULONG Value)
+KdNetBuildImportTable(VOID)
 {
-    WRITE_REGISTER_ULONG((PULONG)(KdNet.E1000.IoBase + Register), Value);
+    PKDNET_EXTENSIBILITY_IMPORTS Imports = &KdNet.Imports;
 
-    /*
-     * PCI MMIO writes are posted.  Flush them before the transport uses the
-     * programmed ring or consumes a reset result; otherwise a fast guest can
-     * queue its first packet before QEMU (or real hardware) has observed TDT.
-     */
-    if (Register != KDNET_E1000_REG_STATUS)
-        (void)KdNetE1000Read(KDNET_E1000_REG_STATUS);
-}
+    Imports->FunctionCount = KDNET_EXT_IMPORTS;
+    Imports->Exports = &KdNet.Exports;
+    KdNet.Exports.FunctionCount = KDNET_EXT_EXPORTS;
 
-static VOID
-KdNetE1000WriteIo(_In_ ULONG Register, _In_ ULONG Value)
-{
-    WRITE_PORT_ULONG((PULONG)KdNet.E1000.IoPort, Register);
-    WRITE_PORT_ULONG((PULONG)(KdNet.E1000.IoPort + sizeof(ULONG)), Value);
-    (void)KdNetE1000Read(KDNET_E1000_REG_STATUS);
-}
-
-static BOOLEAN
-KdNetE1000Send(_In_reads_bytes_(Length) const UCHAR *Frame, _In_ ULONG Length)
-{
-    volatile KDNET_E1000_TX_DESCRIPTOR *Descriptor;
-    PUCHAR Buffer;
-    ULONG Index, Poll;
-
-    if (Length > MAXIMUM_FRAME_SIZE)
-        return FALSE;
-
-    Index = KdNet.E1000.TxProducer;
-    Descriptor = &KdNet.E1000.TxRing[Index];
-    for (Poll = 0; Poll < KDNET_SHORT_WAIT_POLLS; ++Poll)
-    {
-        if ((Descriptor->Status & KDNET_E1000_TX_DD) != 0)
-            break;
-        KeStallExecutionProcessor(KDNET_POLL_DELAY_US);
-    }
-    if (Poll == KDNET_SHORT_WAIT_POLLS)
-        return FALSE;
-
-    Buffer = KdNet.E1000.TxBuffers + Index * KDNET_E1000_BUFFER_SIZE;
-    RtlCopyMemory(Buffer, Frame, Length);
-    Descriptor->Address = KdNet.E1000.TxBuffersPa.QuadPart +
-                          (ULONGLONG)Index * KDNET_E1000_BUFFER_SIZE;
-    Descriptor->Length = (USHORT)Length;
-    Descriptor->ChecksumOffset = 0;
-    Descriptor->Command = KDNET_E1000_TX_RS | KDNET_E1000_TX_IFCS |
-                          KDNET_E1000_TX_EOP;
-    Descriptor->Status = 0;
-    Descriptor->ChecksumStart = 0;
-    Descriptor->Special = 0;
-    KeMemoryBarrier();
-
-    KdNet.E1000.TxProducer = (Index + 1) % KDNET_E1000_DESC_COUNT;
-    KdNetE1000Write(KDNET_E1000_REG_TDT, KdNet.E1000.TxProducer);
-    return TRUE;
-}
-
-static BOOLEAN
-KdNetE1000Receive(_Outptr_result_bytebuffer_(*Length) const UCHAR **Frame,
-                  _Out_ PULONG Length)
-{
-    volatile KDNET_E1000_RX_DESCRIPTOR *Descriptor;
-    ULONG Index;
-
-    Index = KdNet.E1000.RxConsumer;
-    Descriptor = &KdNet.E1000.RxRing[Index];
-    if ((Descriptor->Status & KDNET_E1000_RX_DD) == 0)
-    {
-        /*
-         * Keep the polled device making progress.  On KVM, repeatedly
-         * examining coherent guest RAM does not necessarily give QEMU's
-         * e1000 model an opportunity to deliver a packet from the tap.  A
-         * harmless MMIO status read provides that progress point.  It also
-         * orders a real adapter's DMA writes before the next descriptor
-         * status check.
-         */
-        (void)KdNetE1000Read(KDNET_E1000_REG_STATUS);
-        return FALSE;
-    }
-
-    KeMemoryBarrier();
-    if ((Descriptor->Status & (KDNET_E1000_RX_DD | KDNET_E1000_RX_EOP)) !=
-            (KDNET_E1000_RX_DD | KDNET_E1000_RX_EOP) ||
-        Descriptor->Errors != 0 || Descriptor->Length < KDNET_ETH_HEADER_SIZE ||
-        Descriptor->Length > MAXIMUM_FRAME_SIZE)
-    {
-        Descriptor->Status = 0;
-        KeMemoryBarrier();
-        KdNetE1000Write(KDNET_E1000_REG_RDT, Index);
-        KdNet.E1000.RxConsumer = (Index + 1) % KDNET_E1000_DESC_COUNT;
-        return FALSE;
-    }
-
-    *Frame = KdNet.E1000.RxBuffers + Index * KDNET_E1000_BUFFER_SIZE;
-    *Length = Descriptor->Length;
-    return TRUE;
-}
-
-static VOID
-KdNetE1000ReleaseReceive(VOID)
-{
-    ULONG Index = KdNet.E1000.RxConsumer;
-    volatile KDNET_E1000_RX_DESCRIPTOR *Descriptor;
-
-    Descriptor = &KdNet.E1000.RxRing[Index];
-    Descriptor->Status = 0;
-    KeMemoryBarrier();
-    KdNetE1000Write(KDNET_E1000_REG_RDT, Index);
-    KdNet.E1000.RxConsumer = (Index + 1) % KDNET_E1000_DESC_COUNT;
+    Imports->GetPciDataByOffset = KdNetImportGetPciData;
+    Imports->SetPciDataByOffset = KdNetImportSetPciData;
+    Imports->GetPhysicalAddress = KdNetImportGetPhysicalAddress;
+    Imports->StallExecutionProcessor = KdNetImportStall;
+    Imports->ReadRegisterUChar = KdNetImportReadRegisterUChar;
+    Imports->ReadRegisterUShort = KdNetImportReadRegisterUShort;
+    Imports->ReadRegisterULong = KdNetImportReadRegisterULong;
+    Imports->ReadRegisterULong64 = KdNetImportReadRegisterULong64;
+    Imports->WriteRegisterUChar = KdNetImportWriteRegisterUChar;
+    Imports->WriteRegisterUShort = KdNetImportWriteRegisterUShort;
+    Imports->WriteRegisterULong = KdNetImportWriteRegisterULong;
+    Imports->WriteRegisterULong64 = KdNetImportWriteRegisterULong64;
+    Imports->ReadPortUChar = KdNetImportReadPortUChar;
+    Imports->ReadPortUShort = KdNetImportReadPortUShort;
+    Imports->ReadPortULong = KdNetImportReadPortULong;
+    Imports->ReadPortULong64 = KdNetImportReadPortULong64;
+    Imports->WritePortUChar = KdNetImportWritePortUChar;
+    Imports->WritePortUShort = KdNetImportWritePortUShort;
+    Imports->WritePortULong = KdNetImportWritePortULong;
+    Imports->WritePortULong64 = KdNetImportWritePortULong64;
+    Imports->SetHiberRange = KdNetImportSetHiberRange;
+    Imports->BugCheckEx = KdNetImportBugCheckEx;
+    Imports->MapPhysicalMemory64 = KdNetImportMapPhysicalMemory64;
+    Imports->UnmapVirtualAddress = KdNetImportUnmapVirtualAddress;
+    Imports->ReadCycleCounter = KdNetImportReadCycleCounter;
+    Imports->KdNetDbgPrintf = (KDNET_DBGPRINT)KdNetImportDbgPrintf;
+    Imports->VmbusInitialize = NULL;
+    Imports->GetHypervisorVendorId = NULL;
+    Imports->ExecutionEnvironment = 0;
+    Imports->KdNetErrorStatus = &KdNet.ModuleErrorStatus;
+    Imports->KdNetErrorString = &KdNet.ModuleErrorString;
+    Imports->KdNetHardwareID = &KdNet.ModuleHardwareId;
 }
 
 /*
@@ -942,28 +858,107 @@ static BOOLEAN KdNetRingTryAcquire(_Out_ PKIRQL OldIrql, _Out_ PLONG Generation)
 static VOID KdNetRingRelease(_In_ KIRQL OldIrql, _In_ LONG Generation);
 static BOOLEAN KdNetRingStolen(_In_ LONG Generation);
 
+/*
+ * Reserve a transmit packet, waiting at most Polls * KDNET_POLL_DELAY_US.
+ * The debugger can afford a quarter of a second; the OS data path, which runs
+ * at HIGH_LEVEL, cannot, and passes a much smaller bound.
+ */
+static BOOLEAN
+KdNetHardwareReserveTx(_Out_ PULONG Handle, _In_ ULONG Polls)
+{
+    ULONG Poll;
+
+    for (Poll = 0; ; ++Poll)
+    {
+        if (NT_SUCCESS(KdNet.Exports.KdGetTxPacket(KdNet.Hardware, Handle)))
+            return TRUE;
+        if (Poll + 1 >= Polls)
+            return FALSE;
+        KeStallExecutionProcessor(KDNET_POLL_DELAY_US);
+    }
+}
+
+static BOOLEAN
+KdNetHardwareCommitTx(_In_ ULONG Handle,
+                      _In_reads_bytes_(Length) const UCHAR *Frame,
+                      _In_ ULONG Length,
+                      _In_ BOOLEAN Async)
+{
+    PUCHAR Packet;
+    ULONG Capacity;
+
+    Packet = KdNet.Exports.KdGetPacketAddress(KdNet.Hardware, Handle);
+    Capacity = KdNet.Exports.KdGetPacketLength(KdNet.Hardware, Handle);
+    if (Packet == NULL || Capacity < MINIMUM_FRAME_SIZE || Length > Capacity)
+    {
+        /* The handle is ours either way; send it empty rather than strand
+         * every later packet behind it. */
+        Length = 0;
+    }
+    else
+    {
+        RtlCopyMemory(Packet, Frame, Length);
+    }
+    if (Length < MINIMUM_FRAME_SIZE)
+    {
+        if (Packet != NULL && Capacity >= MINIMUM_FRAME_SIZE)
+            RtlZeroMemory(Packet + Length, MINIMUM_FRAME_SIZE - Length);
+        if (Length == 0)
+        {
+            KdNet.Exports.KdSendTxPacket(KdNet.Hardware, Handle | TRANSMIT_ASYNC,
+                                         MINIMUM_FRAME_SIZE);
+            return FALSE;
+        }
+        Length = MINIMUM_FRAME_SIZE;
+    }
+    if (Async)
+        Handle |= TRANSMIT_ASYNC;
+    return NT_SUCCESS(KdNet.Exports.KdSendTxPacket(KdNet.Hardware, Handle, Length));
+}
+
+/* An OS-side transmit was interrupted between reserve and send by a debugger
+ * stop.  Send the reserved packet as zero padding (nobody accepts an
+ * all-zero frame) so the debugger's own packets are not queued behind it;
+ * the OS side then finds TxReserved clear and drops its frame. */
+static VOID
+KdNetHardwareFlushReservedTx(VOID)
+{
+    PUCHAR Packet;
+
+    if (!KdNet.TxReserved)
+        return;
+    KdNet.TxReserved = FALSE;
+    Packet = KdNet.Exports.KdGetPacketAddress(KdNet.Hardware, KdNet.TxReservedHandle);
+    if (Packet != NULL)
+        RtlZeroMemory(Packet, MINIMUM_FRAME_SIZE);
+    KdNet.Exports.KdSendTxPacket(KdNet.Hardware,
+                                 KdNet.TxReservedHandle | TRANSMIT_ASYNC,
+                                 MINIMUM_FRAME_SIZE);
+}
+
 static BOOLEAN
 KdNetHardwareSend(_In_reads_bytes_(Length) const UCHAR *Frame, _In_ ULONG Length)
 {
-    BOOLEAN Sent;
+    BOOLEAN Sent = FALSE;
     KIRQL OldIrql;
     LONG Generation;
+    ULONG Handle;
 
-    /* Every transmit funnels through here, so this is where the transmit ring
-     * is serialised against the OS side.  The acquire is recursive, so the
-     * OS-side path that already holds the ring (KdNetShareTransmit) and the
-     * debugger's answer-ARP-from-inside-receive path both pass straight
-     * through. */
+    if (Length > MAXIMUM_FRAME_SIZE)
+        return FALSE;
+
+    /* Every debugger transmit funnels through here, so this is where the
+     * transmit ring is serialised against the OS side.  The acquire is
+     * recursive: the answer-ARP-from-inside-receive path passes through. */
     if (!KdNetRingAcquireDebugger(&OldIrql, &Generation))
     {
         ++KdNet.FramesDropped;
         return FALSE;
     }
 
-    if (KdNet.Backend == KdNetBackendE1000)
-        Sent = KdNetE1000Send(Frame, Length);
-    else
-        Sent = KdNetRtl8168Send(Frame, Length);
+    KdNetHardwareFlushReservedTx();
+    if (KdNetHardwareReserveTx(&Handle, KDNET_SHORT_WAIT_POLLS))
+        Sent = KdNetHardwareCommitTx(Handle, Frame, Length, FALSE);
     if (Sent)
         ++KdNet.FramesSent;
     else
@@ -974,57 +969,45 @@ KdNetHardwareSend(_In_reads_bytes_(Length) const UCHAR *Frame, _In_ ULONG Length
 }
 
 /*
- * Is the producer transmit descriptor already reclaimed by the adapter?
- *
- * Both backends open their send with a KDNET_SHORT_WAIT_POLLS spin on exactly
- * this bit - a quarter of a second at KDNET_POLL_DELAY_US.  That is the right
- * trade for the debugger, which has the machine to itself and would rather wait
- * than lose a packet.  It is the wrong trade entirely for the OS data path,
- * which runs at HIGH_LEVEL under the share lock, where a 250 ms spin would
- * stall every processor and hold off a debugger break-in for the same time.
- * So the shared path tests first and gives up early, and by the time it calls
- * the send the spin inside it is guaranteed to exit on its first iteration.
+ * The next received frame, without consuming it: until it is released, the
+ * same frame is returned again.  This is what lets the OS-side poll leave a
+ * debugger frame at the head of the queue for the debugger to read in wire
+ * order, whatever the module does with its own ring.
  */
-static BOOLEAN
-KdNetHardwareTxSlotFree(VOID)
-{
-    if (KdNet.Backend == KdNetBackendE1000)
-    {
-        volatile KDNET_E1000_TX_DESCRIPTOR *Descriptor =
-            &KdNet.E1000.TxRing[KdNet.E1000.TxProducer];
-
-        return (BOOLEAN)((Descriptor->Status & KDNET_E1000_TX_DD) != 0);
-    }
-    else
-    {
-        PRTL_DESC Descriptor = &KdNet.Rtl8168.TxRing[KdNet.Rtl8168.TxProducer];
-
-        return (BOOLEAN)((*(volatile ULONG *)&Descriptor->opts1 & DESC_OWN) == 0);
-    }
-}
-
 static BOOLEAN
 KdNetHardwareReceive(_Outptr_result_bytebuffer_(*Length) const UCHAR **Frame,
                      _Out_ PULONG Length)
 {
-    BOOLEAN Received;
+    PVOID Packet;
+    ULONG Handle, PacketLength;
 
-    if (KdNet.Backend == KdNetBackendE1000)
-        Received = KdNetE1000Receive(Frame, Length);
-    else
-        Received = KdNetRtl8168Receive(Frame, Length);
-    if (Received)
+    if (!KdNet.RxHeld)
+    {
+        if (!NT_SUCCESS(KdNet.Exports.KdGetRxPacket(KdNet.Hardware,
+                                                    &Handle,
+                                                    &Packet,
+                                                    &PacketLength)))
+        {
+            return FALSE;
+        }
+        KdNet.RxHeld = TRUE;
+        KdNet.RxHandle = Handle;
+        KdNet.RxFrame = Packet;
+        KdNet.RxLength = PacketLength;
         ++KdNet.FramesReceived;
-    return Received;
+    }
+    *Frame = KdNet.RxFrame;
+    *Length = KdNet.RxLength;
+    return TRUE;
 }
 
 static VOID
 KdNetHardwareReleaseReceive(VOID)
 {
-    if (KdNet.Backend == KdNetBackendE1000)
-        KdNetE1000ReleaseReceive();
-    else
-        KdNetRtl8168ReleaseReceive();
+    if (!KdNet.RxHeld)
+        return;
+    KdNet.RxHeld = FALSE;
+    KdNet.Exports.KdReleaseRxPacket(KdNet.Hardware, KdNet.RxHandle);
 }
 
 static VOID
@@ -1154,7 +1137,7 @@ KdNetFlushDiagnostics(VOID)
 {
     ULONG Length;
 
-    if (!KdNet.HostMacValid || KdNet.Backend == KdNetBackendNone)
+    if (!KdNet.HostMacValid || !KdNet.ModuleReady)
         return;
 
     while (KdNet.TraceFlushed < KdNet.TraceLength)
@@ -1242,21 +1225,60 @@ KdNetHarvestUnicodeString(_In_opt_ PCUNICODE_STRING Source,
     Destination[Characters] = ANSI_NULL;
 }
 
-static PCSTR
-KdNetHarvestBackendName(VOID)
+/*
+ * The extensibility module FreeLoader bound as kdstub.dll, by its real file
+ * name - the one record of which module actually ran.
+ */
+static VOID
+KdNetModuleFileName(_Out_writes_(Capacity) PCHAR Name, _In_ ULONG Capacity)
 {
-    if (KdNet.Backend == KdNetBackendRtl8168)
-        return "rtl8168";
-    if (KdNet.Backend == KdNetBackendE1000)
-        return "e1000";
-    return "none";
+    static const UNICODE_STRING StubName = RTL_CONSTANT_STRING(L"kdstub.dll");
+    PLIST_ENTRY Entry;
+    PLDR_DATA_TABLE_ENTRY Module;
+    UNICODE_STRING FileName;
+    USHORT Start;
+
+    Name[0] = ANSI_NULL;
+    if (KdNet.LoaderBlock == NULL)
+        return;
+    for (Entry = KdNet.LoaderBlock->LoadOrderListHead.Flink;
+         Entry != &KdNet.LoaderBlock->LoadOrderListHead;
+         Entry = Entry->Flink)
+    {
+        Module = CONTAINING_RECORD(Entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+        if (!RtlEqualUnicodeString(&Module->BaseDllName, &StubName, TRUE))
+            continue;
+
+        /* FullDllName ends in the file actually loaded. */
+        FileName = Module->FullDllName;
+        for (Start = FileName.Length / sizeof(WCHAR); Start > 0; --Start)
+        {
+            if (FileName.Buffer[Start - 1] == L'\\')
+                break;
+        }
+        FileName.Buffer += Start;
+        FileName.Length -= Start * sizeof(WCHAR);
+        FileName.MaximumLength = FileName.Length;
+        KdNetHarvestUnicodeString(&FileName, Name, Capacity);
+        return;
+    }
+}
+
+static PCSTR
+KdNetHarvestModuleName(VOID)
+{
+    static CHAR Name[32];
+
+    if (Name[0] == ANSI_NULL)
+        KdNetModuleFileName(Name, sizeof(Name));
+    return Name[0] != ANSI_NULL ? Name : "none";
 }
 
 static VOID
 KdNetHarvestStatus(VOID)
 {
-    KdNetHarvestPrintf("STATUS backend=%s initialized=%u breakin=%u flags=0x%08lx",
-                       KdNetHarvestBackendName(),
+    KdNetHarvestPrintf("STATUS module=%s initialized=%u breakin=%u flags=0x%08lx",
+                       KdNetHarvestModuleName(),
                        KdNet.Initialized,
                        KdNet.BreakInPending,
                        KdNet.HarvestFlags);
@@ -1276,13 +1298,53 @@ KdNetHarvestStatus(VOID)
                        KdNet.HarvestResponsesSent);
 }
 
+/* Named register and counter values from the module, six to a line.  Only
+ * ReactOS modules answer; Microsoft's report STATUS_NOT_SUPPORTED. */
+static VOID
+KdNetHarvestModuleDiagnostics(VOID)
+{
+    static KDNET_ROS_DIAGNOSTICS Diagnostics;
+    CHAR Line[KDNET_HARVEST_LINE_SIZE - 96];
+    NTSTATUS Status;
+    ULONG Index;
+    size_t Used;
+
+    if (!KdNet.ModuleReady || KdNet.Exports.KdDeviceControl == NULL)
+        return;
+    RtlZeroMemory(&Diagnostics, sizeof(Diagnostics));
+    Status = KdNet.Exports.KdDeviceControl(KdNet.Hardware,
+                                           KDNET_ROS_CTL_QUERY_DIAGNOSTICS,
+                                           NULL, 0,
+                                           &Diagnostics, sizeof(Diagnostics));
+    if (!NT_SUCCESS(Status))
+    {
+        KdNetHarvestPrintf("NIC module diagnostics unavailable: 0x%08lx", Status);
+        return;
+    }
+
+    Line[0] = ANSI_NULL;
+    for (Index = 0; Index < Diagnostics.Count && Index < KDNET_ROS_DIAG_MAX_VALUES; ++Index)
+    {
+        Diagnostics.Values[Index].Name[KDNET_ROS_DIAG_NAME_LENGTH - 1] = ANSI_NULL;
+        Used = strlen(Line);
+        RtlStringCbPrintfA(Line + Used, sizeof(Line) - Used, " %s=%I64x",
+                           Diagnostics.Values[Index].Name,
+                           Diagnostics.Values[Index].Value);
+        if ((Index % 6) == 5 || Index + 1 == Diagnostics.Count)
+        {
+            KdNetHarvestPrintf("NIC reg%s", Line);
+            Line[0] = ANSI_NULL;
+        }
+    }
+}
+
 static VOID
 KdNetHarvestNic(VOID)
 {
     ULONG Index;
 
-    KdNetHarvestPrintf("NIC backend=%s mac=%02x:%02x:%02x:%02x:%02x:%02x dma_va=%p dma_pa=%08lx:%08lx dma_len=0x%lx",
-                       KdNetHarvestBackendName(),
+    KdNetHarvestPrintf("NIC module=%s mac=%02x:%02x:%02x:%02x:%02x:%02x dma_va=%p dma_pa=%08lx:%08lx dma_len=0x%lx",
+                       KdNetHarvestModuleName(),
                        KdNet.TargetMac[0], KdNet.TargetMac[1],
                        KdNet.TargetMac[2], KdNet.TargetMac[3],
                        KdNet.TargetMac[4], KdNet.TargetMac[5],
@@ -1302,57 +1364,7 @@ KdNetHarvestNic(VOID)
         }
     }
 
-    if (KdNet.Backend == KdNetBackendRtl8168)
-    {
-        /* is= is now only what latched since the last poll; latch= is the
-         * boot-long history the transport keeps because acknowledging the
-         * register destroys it. */
-        KdNetHarvestPrintf("NIC rtl latch=%04lx ovr=%lu ren=%lu",
-                           KdNet.Rtl8168IntrLatch,
-                           KdNet.Rtl8168RxOverflows,
-                           KdNet.Rtl8168RxReenables);
-        KdNetHarvestPrintf("NIC rtl phy-found pmch=%02x bmcr=%04x bmsr=%04x adv=%04x ctrl1000=%04x",
-                           KdNet.Rtl8168.PhyFound.Pmch,
-                           KdNet.Rtl8168.PhyFound.Bmcr,
-                           KdNet.Rtl8168.PhyFound.Bmsr,
-                           KdNet.Rtl8168.PhyFound.Advertise,
-                           KdNet.Rtl8168.PhyFound.Ctrl1000);
-        KdNetHarvestPrintf("NIC rtl cmd=%02x im=%04x is=%04x txcfg=%08lx rxcfg=%08lx cplus=%04x phy=%02x macver=%u",
-                           RtlReadReg8(&KdNet.Rtl8168, R_CMD),
-                           RtlReadReg16(&KdNet.Rtl8168, R_IM),
-                           RtlReadReg16(&KdNet.Rtl8168, R_IS),
-                           RtlReadReg32(&KdNet.Rtl8168, R_TC),
-                           RtlReadReg32(&KdNet.Rtl8168, R_RC),
-                           RtlReadReg16(&KdNet.Rtl8168, R_CPLUSCMD),
-                           RtlReadReg8(&KdNet.Rtl8168, R_PHYSTS),
-                           KdNet.Rtl8168.MacVersion);
-        KdNetHarvestPrintf("NIC rtl tx_producer=%lu rx_consumer=%lu tx_ring=%p/%I64x rx_ring=%p/%I64x",
-                           KdNet.Rtl8168.TxProducer,
-                           KdNet.Rtl8168.RxConsumer,
-                           KdNet.Rtl8168.TxRing,
-                           KdNet.Rtl8168.TxRingPa.QuadPart,
-                           KdNet.Rtl8168.RxRing,
-                           KdNet.Rtl8168.RxRingPa.QuadPart);
-    }
-    else if (KdNet.Backend == KdNetBackendE1000)
-    {
-        KdNetHarvestPrintf("NIC e1000 ctrl=%08lx rctl=%08lx tctl=%08lx icr=%08lx rdh=%lu rdt=%lu tdh=%lu tdt=%lu",
-                           KdNetE1000Read(KDNET_E1000_REG_CTRL),
-                           KdNetE1000Read(KDNET_E1000_REG_RCTL),
-                           KdNetE1000Read(KDNET_E1000_REG_TCTL),
-                           KdNetE1000Read(KDNET_E1000_REG_ICR),
-                           KdNetE1000Read(KDNET_E1000_REG_RDH),
-                           KdNetE1000Read(KDNET_E1000_REG_RDT),
-                           KdNetE1000Read(KDNET_E1000_REG_TDH),
-                           KdNetE1000Read(KDNET_E1000_REG_TDT));
-        KdNetHarvestPrintf("NIC e1000 tx_producer=%lu rx_consumer=%lu tx_ring=%p/%I64x rx_ring=%p/%I64x",
-                           KdNet.E1000.TxProducer,
-                           KdNet.E1000.RxConsumer,
-                           KdNet.E1000.TxRing,
-                           KdNet.E1000.TxRingPa.QuadPart,
-                           KdNet.E1000.RxRing,
-                           KdNet.E1000.RxRingPa.QuadPart);
-    }
+    KdNetHarvestModuleDiagnostics();
 }
 
 static VOID
@@ -1860,8 +1872,8 @@ typedef struct _KDNET_SHARE_STATE
  * Every descriptor-ring access holds this: the OS side through KdNetSharePoll
  * and KdNetShareTransmit, and the debugger side through KdNetPollDatagram and
  * KdNetHardwareSend.  Both sides drive the same rings, and a ring update is not
- * atomic - KdNetE1000ReleaseReceive clears a descriptor status, writes RDT and
- * only then advances RxConsumer.  Two processors interleaving that hand the
+ * atomic - releasing a receive packet rewrites a descriptor and moves the
+ * adapter's tail, and the module's own index moves separately.  Two processors interleaving that hand the
  * adapter a descriptor it still owns and reception stops for good.
  *
  * THE RULE THIS REPLACES WAS UNSOUND.  The lock used to be taken by the OS side
@@ -2289,7 +2301,7 @@ KdNetShareRegister(_In_ PKDNET_SHARE_REGISTRATION Registration)
     }
     if (!KdNet.ShareEnabled)
         return STATUS_NOT_SUPPORTED;
-    if (!KdNet.Initialized || KdNet.Backend == KdNetBackendNone)
+    if (!KdNet.Initialized || !KdNet.ModuleReady)
         return STATUS_DEVICE_NOT_READY;
 
     if (KdNet.Share == NULL)
@@ -2361,7 +2373,7 @@ KdNetShareQuery(_Out_ PKDNET_SHARE_INFO Info)
         return STATUS_INVALID_PARAMETER;
     if (!KdNet.ShareEnabled)
         return STATUS_NOT_SUPPORTED;
-    if (!KdNet.Initialized || KdNet.Backend == KdNetBackendNone)
+    if (!KdNet.Initialized || !KdNet.ModuleReady)
         return STATUS_DEVICE_NOT_READY;
 
     RtlZeroMemory(Info, sizeof(*Info));
@@ -2370,7 +2382,7 @@ KdNetShareQuery(_Out_ PKDNET_SHARE_INFO Info)
     Info->DebuggerHostIp = KdNet.HostIp;
     Info->DebuggerTargetIp = KdNet.TargetIp;
     Info->DebuggerPort = KdNet.Port;
-    Info->LinkSpeedMbps = 1000;
+    Info->LinkSpeedMbps = KdNet.Shared.LinkSpeed != 0 ? KdNet.Shared.LinkSpeed : 1000;
     return STATUS_SUCCESS;
 }
 
@@ -2379,57 +2391,39 @@ NTSTATUS
 NTAPI
 KdNetShareRingStats(_Out_ PKDNET_SHARE_RING_STATS Stats)
 {
-    ULONG Index;
-
     if (Stats == NULL)
         return STATUS_INVALID_PARAMETER;
     if (!KdNet.ShareEnabled)
         return STATUS_NOT_SUPPORTED;
-    if (!KdNet.Initialized || KdNet.Backend == KdNetBackendNone)
+    if (!KdNet.Initialized || !KdNet.ModuleReady)
         return STATUS_DEVICE_NOT_READY;
 
     RtlZeroMemory(Stats, sizeof(*Stats));
     Stats->Version = KDNET_SHARE_INTERFACE_VERSION;
 
-    if (KdNet.Backend == KdNetBackendRtl8168)
+    if (KdNet.Exports.KdDeviceControl != NULL)
     {
-        Stats->RxConsumer = KdNet.Rtl8168.RxConsumer;
-        Stats->RxDescCount = RX_DESC_COUNT;
-        Stats->TxProducer = KdNet.Rtl8168.TxProducer;
-        Stats->TxDescCount = TX_DESC_COUNT;
+        KDNET_ROS_RING_STATE State;
 
-        for (Index = 0; Index < RX_DESC_COUNT; ++Index)
+        RtlZeroMemory(&State, sizeof(State));
+        if (NT_SUCCESS(KdNet.Exports.KdDeviceControl(KdNet.Hardware,
+                                                     KDNET_ROS_CTL_QUERY_RING_STATE,
+                                                     NULL, 0,
+                                                     &State, sizeof(State))))
         {
-            if (*(volatile ULONG *)&KdNet.Rtl8168.RxRing[Index].opts1 & DESC_OWN)
-                ++Stats->RxOwnedByNic;
+            Stats->RxConsumer = State.RxConsumer;
+            Stats->RxDescCount = State.RxDescCount;
+            Stats->RxOwnedByNic = State.RxOwnedByNic;
+            Stats->TxProducer = State.TxProducer;
+            Stats->TxDescCount = State.TxDescCount;
+            Stats->TxOwnedByNic = State.TxOwnedByNic;
+            Stats->NicCommand = State.NicCommand;
+            Stats->NicIntrStatus = State.NicIntrStatus;
+            Stats->NicRxConfig = State.NicRxConfig;
+            Stats->NicIntrLatch = State.NicIntrLatch;
+            Stats->RxOverflows = State.RxOverflows;
+            Stats->RxReenables = State.RxReenables;
         }
-        for (Index = 0; Index < TX_DESC_COUNT; ++Index)
-        {
-            if (*(volatile ULONG *)&KdNet.Rtl8168.TxRing[Index].opts1 & DESC_OWN)
-                ++Stats->TxOwnedByNic;
-        }
-
-        Stats->NicCommand = RtlReadReg8(&KdNet.Rtl8168, R_CMD);
-        Stats->NicIntrStatus = RtlReadReg16(&KdNet.Rtl8168, R_IS);
-        Stats->NicRxConfig = RtlReadReg32(&KdNet.Rtl8168, R_RC);
-        Stats->NicIntrLatch = KdNet.Rtl8168IntrLatch;
-        Stats->RxOverflows = KdNet.Rtl8168RxOverflows;
-        Stats->RxReenables = KdNet.Rtl8168RxReenables;
-    }
-    else if (KdNet.Backend == KdNetBackendE1000)
-    {
-        Stats->RxConsumer = KdNet.E1000.RxConsumer;
-        Stats->RxDescCount = KDNET_E1000_DESC_COUNT;
-        Stats->TxProducer = KdNet.E1000.TxProducer;
-        Stats->TxDescCount = KDNET_E1000_DESC_COUNT;
-
-        /* The e1000 has no OWN bit; RDT/RDH carry the same information, and
-         * the head/tail gap is what "descriptors the adapter can still fill"
-         * means on this part. */
-        Stats->RxOwnedByNic = KdNetE1000Read(KDNET_E1000_REG_RDT);
-        Stats->TxOwnedByNic = KdNetE1000Read(KDNET_E1000_REG_TDT);
-        Stats->NicIntrStatus = KdNetE1000Read(KDNET_E1000_REG_ICR);
-        Stats->NicRxConfig = KdNetE1000Read(KDNET_E1000_REG_RCTL);
     }
 
     return STATUS_SUCCESS;
@@ -2443,7 +2437,7 @@ KdNetShareTransmit(_In_reads_bytes_(Length) const UCHAR *Frame,
     KIRQL OldIrql;
     LONG Generation;
     BOOLEAN Sent;
-    ULONG Poll;
+    ULONG Poll, Handle;
 
     if (KdNet.Share == NULL || !KdNet.Initialized)
         return STATUS_DEVICE_NOT_READY;
@@ -2462,37 +2456,58 @@ KdNetShareTransmit(_In_reads_bytes_(Length) const UCHAR *Frame,
         return STATUS_DEVICE_BUSY;
     }
 
-    /* See KdNetHardwareTxSlotFree: bound the wait to something an OS data path
-     * can afford at HIGH_LEVEL, and report a full ring as a drop rather than
-     * spinning on it.  The sender above us retransmits; the debugger cannot
-     * afford for us to hold the machine while we wait. */
-    for (Poll = 0; Poll < KDNET_SHARE_TX_POLLS; ++Poll)
+    KdNetHardwareFlushReservedTx();
+
+    /* Bound the wait to something an OS data path can afford at HIGH_LEVEL,
+     * and report a full ring as a drop rather than spinning on it.  The
+     * sender above us retransmits; the debugger cannot afford for us to hold
+     * the machine while we wait.  The stall is a window in which the freeze
+     * NMI can land and the debugger can take the ring, so recheck before
+     * every reservation. */
+    for (Poll = 0; ; ++Poll)
     {
-        if (KdNetHardwareTxSlotFree())
+        if (KdNetRingStolen(Generation))
+        {
+            KdNetShareLeave(OldIrql, Generation);
+            return STATUS_DEVICE_BUSY;
+        }
+        if (KdNetHardwareReserveTx(&Handle, 1))
             break;
+        if (Poll + 1 >= KDNET_SHARE_TX_POLLS)
+        {
+            ++KdNet.Share->OsFramesDropped;
+            KdNetShareLeave(OldIrql, Generation);
+            return STATUS_DEVICE_BUSY;
+        }
         KeStallExecutionProcessor(KDNET_POLL_DELAY_US);
     }
-    if (Poll == KDNET_SHARE_TX_POLLS)
-    {
-        ++KdNet.Share->OsFramesDropped;
-        KdNetShareLeave(OldIrql, Generation);
-        return STATUS_DEVICE_BUSY;
-    }
 
-    /* The stall above is a window in which the freeze NMI can land and the
-     * debugger can take the ring.  If it did, the slot we just qualified is no
-     * longer ours to fill. */
+    /* From here to the send, a debugger stop finds this packet reserved and
+     * flushes it (KdNetHardwareFlushReservedTx) before its own.  If the ring
+     * was taken meanwhile it is no longer ours to touch: the reservation is
+     * left for whoever holds the ring next.  (The two instructions between
+     * the reservation and its record remain a window; a stop there leaves the
+     * debugger's sends queued behind one packet until the OS side resumes.) */
+    KdNet.TxReservedHandle = Handle;
+    KdNet.TxReserved = TRUE;
     if (KdNetRingStolen(Generation))
     {
+        ++KdNet.Share->OsFramesDropped;
         KdNetShareLeave(OldIrql, Generation);
         return STATUS_DEVICE_BUSY;
     }
-
-    Sent = KdNetHardwareSend(Frame, Length);
+    KdNet.TxReserved = FALSE;
+    Sent = KdNetHardwareCommitTx(Handle, Frame, Length, TRUE);
     if (Sent)
+    {
         ++KdNet.Share->OsFramesSent;
+        ++KdNet.FramesSent;
+    }
     else
+    {
         ++KdNet.Share->OsFramesDropped;
+        ++KdNet.FramesDropped;
+    }
     KdNetShareLeave(OldIrql, Generation);
 
     return Sent ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
@@ -2674,382 +2689,97 @@ KdNetConfigureOptions(_In_opt_ const CHAR *Options)
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS
-KdNetSetupDebugDevice(_In_ PLOADER_PARAMETER_BLOCK LoaderBlock,
-                      _In_ USHORT VendorId,
-                      _In_ USHORT DeviceId)
+/*
+ * Find the first Ethernet controller by PCI class.  Only used when FreeLoader
+ * did not record the debug device it chose; it scans in the same order.
+ */
+static BOOLEAN
+KdNetFindEthernetController(_Out_ PULONG BusNumber, _Out_ PPCI_SLOT_NUMBER Slot)
 {
-    RtlZeroMemory(&KdNet.Device, sizeof(KdNet.Device));
-    KdNet.Device.Bus = MAXULONG;
-    KdNet.Device.Slot = MAXULONG;
-    KdNet.Device.VendorID = VendorId;
-    KdNet.Device.DeviceID = DeviceId;
-    KdNet.Device.BaseClass = 0xff;
-    KdNet.Device.SubClass = 0xff;
-    KdNet.Device.ProgIf = 0xff;
-    KdNet.Device.Memory.Length = KDNET_DMA_LENGTH;
-    KdNet.Device.Memory.MaxEnd.QuadPart = MAXULONG;
-    KdNet.Device.Memory.Cached = FALSE;
-    KdNet.Device.Memory.Aligned = TRUE;
-    return KdSetupPciDeviceForDebugging(LoaderBlock, &KdNet.Device);
-}
+    ULONG Bus, Device, Function;
+    UCHAR Header[0x10];
 
-static PDEBUG_DEVICE_ADDRESS
-KdNetFindMemoryBar(_In_ ULONG MinimumLength)
-{
-    ULONG Index;
-
-    for (Index = 0; Index < MAXIMUM_DEBUG_BARS; ++Index)
+    for (Bus = 0; Bus < 0x100; ++Bus)
     {
-        if (KdNet.Device.BaseAddress[Index].Valid &&
-            KdNet.Device.BaseAddress[Index].Type == CmResourceTypeMemory &&
-            KdNet.Device.BaseAddress[Index].Length >= MinimumLength)
+        for (Device = 0; Device < PCI_MAX_DEVICES; ++Device)
         {
-            return &KdNet.Device.BaseAddress[Index];
-        }
-    }
-    return NULL;
-}
-
-static NTSTATUS
-KdNetInitializeRtl8168(VOID)
-{
-    NTSTATUS Status;
-    ULONG Index;
-    ULONG_PTR Base, Aligned;
-    ULONGLONG Offset;
-    PDEBUG_DEVICE_ADDRESS Address;
-
-    RtlZeroMemory(&KdNet.Rtl8168, sizeof(KdNet.Rtl8168));
-    KdNetTrace("RTL8168 selecting register BAR and DMA memory");
-    Address = KdNetFindMemoryBar(0x100);
-    if (Address != NULL)
-    {
-        KdNet.Rtl8168.IoBaseIsMmio = TRUE;
-    }
-    else
-    {
-        for (Index = 0; Index < MAXIMUM_DEBUG_BARS; ++Index)
-        {
-            if (KdNet.Device.BaseAddress[Index].Valid &&
-                KdNet.Device.BaseAddress[Index].Type == CmResourceTypePort &&
-                KdNet.Device.BaseAddress[Index].Length >= 0x100)
+            for (Function = 0; Function < PCI_MAX_FUNCTION; ++Function)
             {
-                Address = &KdNet.Device.BaseAddress[Index];
-                break;
+                Slot->u.AsULONG = 0;
+                Slot->u.bits.DeviceNumber = Device;
+                Slot->u.bits.FunctionNumber = Function;
+                if (KdNetPciConfigAccess(Bus, Slot->u.AsULONG, Header, 0,
+                                         sizeof(Header), FALSE) != sizeof(Header) ||
+                    (Header[0] == 0xff && Header[1] == 0xff))
+                {
+                    if (Function == 0)
+                        break;
+                    continue;
+                }
+                if (Header[0x0b] == PCI_CLASS_NETWORK_CTLR &&
+                    Header[0x0a] == PCI_SUBCLASS_NET_ETHERNET_CTLR)
+                {
+                    *BusNumber = Bus;
+                    return TRUE;
+                }
+                if (Function == 0 && (Header[0x0e] & PCI_MULTIFUNCTION) == 0)
+                    break;
             }
         }
-    }
-    if (Address == NULL || KdNet.Device.Memory.VirtualAddress == NULL)
-    {
-        KdNetTrace("RTL8168 missing usable BAR or DMA mapping");
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
-    }
-    KdNet.Rtl8168.IoBase = Address->TranslatedAddress;
-
-    Base = (ULONG_PTR)KdNet.Device.Memory.VirtualAddress;
-    Aligned = (Base + KDNET_DMA_ALIGNMENT - 1) & ~(KDNET_DMA_ALIGNMENT - 1);
-    Offset = Aligned - Base;
-
-#define KDNET_ASSIGN_RTL_DMA(_VaField, _PaField, _Bytes)                    \
-    do                                                                       \
-    {                                                                        \
-        KdNet.Rtl8168._VaField = (PVOID)(Base + (ULONG_PTR)Offset);          \
-        KdNet.Rtl8168._PaField.QuadPart =                                   \
-            KdNet.Device.Memory.Start.QuadPart + Offset;                     \
-        Offset += (_Bytes);                                                  \
-        Offset = (Offset + KDNET_DMA_ALIGNMENT - 1) &                       \
-                 ~(ULONGLONG)(KDNET_DMA_ALIGNMENT - 1);                      \
-    } while (0)
-
-    KDNET_ASSIGN_RTL_DMA(TxRing, TxRingPa, TX_DESC_COUNT * sizeof(RTL_DESC));
-    KDNET_ASSIGN_RTL_DMA(RxRing, RxRingPa, RX_DESC_COUNT * sizeof(RTL_DESC));
-    KDNET_ASSIGN_RTL_DMA(TxBuffers, TxBuffersPa, TX_DESC_COUNT * RX_BUF_SIZE);
-    KDNET_ASSIGN_RTL_DMA(RxBuffers, RxBuffersPa, RX_DESC_COUNT * RX_BUF_SIZE);
-#undef KDNET_ASSIGN_RTL_DMA
-
-    if (Offset > KdNet.Device.Memory.Length)
-    {
-        KdNetTrace("RTL8168 DMA allocation is too small");
-        return STATUS_BUFFER_TOO_SMALL;
-    }
-
-    KdNetTrace("RTL8168 detecting chip revision");
-    Status = NICDetectChipVersion(&KdNet.Rtl8168);
-    if (!NT_SUCCESS(Status))
-    {
-        KdNetTraceStatus("RTL8168 chip detection failed", Status);
-        return Status;
-    }
-    {
-        CHAR Buffer[128];
-        if (NT_SUCCESS(RtlStringCbPrintfA(Buffer,
-                                          sizeof(Buffer),
-                                          "RTL8168 chip detected: MAC version %u, TxConfig 0x%08lx",
-                                          KdNet.Rtl8168.MacVersion,
-                                          KdNet.Rtl8168.TxConfigRaw)))
-        {
-            KdNetTrace(Buffer);
-        }
-    }
-    NICInitializeHw(&KdNet.Rtl8168);
-    KdNetTrace("RTL8168 soft reset");
-    Status = NICSoftReset(&KdNet.Rtl8168);
-    if (!NT_SUCCESS(Status))
-    {
-        KdNetTraceStatus("RTL8168 soft reset failed", Status);
-        return Status;
-    }
-    KdNetTrace("RTL8168 PHY power-up and MAC read");
-    RtlPllPowerUp(&KdNet.Rtl8168);
-    Status = NICGetPermanentMacAddress(&KdNet.Rtl8168,
-                                       KdNet.Rtl8168.PermanentMacAddress);
-    if (!NT_SUCCESS(Status))
-    {
-        KdNetTraceStatus("RTL8168 MAC read failed", Status);
-        return Status;
-    }
-    RtlCopyMemory(KdNet.Rtl8168.CurrentMacAddress,
-                  KdNet.Rtl8168.PermanentMacAddress,
-                  IEEE_802_ADDR_LENGTH);
-    RtlCopyMemory(KdNet.TargetMac,
-                  KdNet.Rtl8168.CurrentMacAddress,
-                  IEEE_802_ADDR_LENGTH);
-    KdNetTraceMac("target MAC", KdNet.TargetMac);
-    {
-        CHAR Buffer[128];
-        PRTL_PHY_SNAPSHOT Found = &KdNet.Rtl8168.PhyFound;
-
-        if (NT_SUCCESS(RtlStringCbPrintfA(
-                Buffer,
-                sizeof(Buffer),
-                "RTL8168 PHY as found: pmch=%02x bmcr=%04x bmsr=%04x adv=%04x ctrl1000=%04x",
-                Found->Pmch,
-                Found->Bmcr,
-                Found->Bmsr,
-                Found->Advertise,
-                Found->Ctrl1000)))
-        {
-            KdNetTrace(Buffer);
-        }
-    }
-    KdNetTrace("RTL8168 configuring PHY");
-    RtlHwPhyConfig(&KdNet.Rtl8168);
-    /* The previous OS can leave the PHY powered down, isolated or advertising
-     * nothing; a warm restart does not reset it.  Start it from scratch. */
-    if (!RtlPhyStart(&KdNet.Rtl8168))
-        KdNetTrace("RTL8168 PHY reset did not complete");
-    KdNet.Rtl8168.PacketFilter = NDIS_PACKET_TYPE_DIRECTED |
-                                 NDIS_PACKET_TYPE_BROADCAST;
-    KdNetTrace("RTL8168 programming DMA rings");
-    Status = NICProgramRings(&KdNet.Rtl8168);
-    if (!NT_SUCCESS(Status))
-    {
-        KdNetTraceStatus("RTL8168 ring programming failed", Status);
-        return Status;
-    }
-    NICDisableInterrupts(&KdNet.Rtl8168);
-    NICAcknowledgeInterrupts(&KdNet.Rtl8168, 0xffff);
-    KdNetTrace("RTL8168 enabling transmit and receive");
-    Status = NICEnableTxRx(&KdNet.Rtl8168);
-    if (!NT_SUCCESS(Status))
-    {
-        KdNetTraceStatus("RTL8168 TX/RX enable failed", Status);
-        return Status;
-    }
-    /* Auto-negotiation was restarted by RtlPhyStart and takes a few seconds.
-     * Wait for it, bounded, so the first debugger packets are not sent into
-     * a dead link; without a link the transport still starts. */
-    for (Index = 0; Index < KDNET_RTL8168_LINK_WAIT_MS; Index += 10)
-    {
-        NICUpdateLinkStatus(&KdNet.Rtl8168);
-        if (KdNet.Rtl8168.MediaState == NdisMediaStateConnected)
-            break;
-        KeStallExecutionProcessor(10000);
-    }
-    {
-        CHAR Buffer[128];
-        if (NT_SUCCESS(RtlStringCbPrintfA(
-                Buffer,
-                sizeof(Buffer),
-                "RTL8168 link: %s after %lu ms, speed %lu Mbps, PHY status 0x%02x",
-                KdNet.Rtl8168.MediaState == NdisMediaStateConnected
-                    ? "up" : "down",
-                Index,
-                KdNet.Rtl8168.LinkSpeedMbps,
-                KdNet.Rtl8168.LastPhyStatus)))
-        {
-            KdNetTrace(Buffer);
-        }
-    }
-    return STATUS_SUCCESS;
-}
-
-static BOOLEAN
-KdNetE1000ReadEeprom(_In_ ULONG Word, _Out_ PUSHORT Value)
-{
-    ULONG Data, Poll;
-
-    KdNetE1000Write(KDNET_E1000_REG_EERD,
-                    KDNET_E1000_EERD_START |
-                    (Word << KDNET_E1000_EERD_ADDR_SHIFT));
-    for (Poll = 0; Poll < 10000; ++Poll)
-    {
-        Data = KdNetE1000Read(KDNET_E1000_REG_EERD);
-        if ((Data & KDNET_E1000_EERD_DONE) != 0)
-        {
-            *Value = (USHORT)(Data >> KDNET_E1000_EERD_DATA_SHIFT);
-            return TRUE;
-        }
-        KeStallExecutionProcessor(5);
     }
     return FALSE;
 }
 
+/*
+ * Identify the debug device before the module sees it: a module sizes its
+ * hardware context from the device descriptor.  FreeLoader records the device
+ * whose vendor picked the module in the loader block, as winload does.
+ */
 static NTSTATUS
-KdNetInitializeE1000(VOID)
+KdNetDescribeDebugDevice(_In_ PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
-    PDEBUG_DEVICE_ADDRESS Address;
-    ULONG_PTR Base, Aligned;
-    ULONGLONG Offset;
-    ULONG Control, Index, Poll, Ral, Rah;
-    USHORT Word;
+    PCI_SLOT_NUMBER Slot;
+    ULONG Bus;
+    UCHAR Header[0x10];
+    BOOLEAN Found = FALSE;
 
-    Address = KdNetFindMemoryBar(0x6000);
-    if (Address == NULL || KdNet.Device.Memory.VirtualAddress == NULL)
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    RtlZeroMemory(&KdNet.Device, sizeof(KdNet.Device));
 
-    RtlZeroMemory(&KdNet.E1000, sizeof(KdNet.E1000));
-    KdNet.E1000.IoBase = Address->TranslatedAddress;
-    for (Index = 0; Index < MAXIMUM_DEBUG_BARS; ++Index)
+#if (NTDDI_VERSION >= NTDDI_WINBLUE)
+    if (LoaderBlock->Extension != NULL &&
+        LoaderBlock->Extension->Size >=
+            RTL_SIZEOF_THROUGH_FIELD(LOADER_PARAMETER_EXTENSION, KdDebugDevice) &&
+        LoaderBlock->Extension->KdDebugDevice != NULL)
     {
-        if (KdNet.Device.BaseAddress[Index].Valid &&
-            KdNet.Device.BaseAddress[Index].Type == CmResourceTypePort &&
-            KdNet.Device.BaseAddress[Index].Length >= 8)
-        {
-            KdNet.E1000.IoPort =
-                KdNet.Device.BaseAddress[Index].TranslatedAddress;
-            break;
-        }
+        Bus = LoaderBlock->Extension->KdDebugDevice->Bus;
+        Slot.u.AsULONG = LoaderBlock->Extension->KdDebugDevice->Slot;
+        Found = TRUE;
+        KdNetTrace("debug device selected by the boot loader");
     }
-    Base = (ULONG_PTR)KdNet.Device.Memory.VirtualAddress;
-    Aligned = (Base + KDNET_DMA_ALIGNMENT - 1) & ~(KDNET_DMA_ALIGNMENT - 1);
-    Offset = Aligned - Base;
-
-#define KDNET_ASSIGN_E1000_DMA(_VaField, _PaField, _Bytes)                  \
-    do                                                                       \
-    {                                                                        \
-        KdNet.E1000._VaField = (PVOID)(Base + (ULONG_PTR)Offset);            \
-        KdNet.E1000._PaField.QuadPart =                                     \
-            KdNet.Device.Memory.Start.QuadPart + Offset;                     \
-        Offset += (_Bytes);                                                  \
-        Offset = (Offset + KDNET_DMA_ALIGNMENT - 1) &                       \
-                 ~(ULONGLONG)(KDNET_DMA_ALIGNMENT - 1);                      \
-    } while (0)
-
-    KDNET_ASSIGN_E1000_DMA(TxRing, TxRingPa,
-                           KDNET_E1000_DESC_COUNT * sizeof(KDNET_E1000_TX_DESCRIPTOR));
-    KDNET_ASSIGN_E1000_DMA(RxRing, RxRingPa,
-                           KDNET_E1000_DESC_COUNT * sizeof(KDNET_E1000_RX_DESCRIPTOR));
-    KDNET_ASSIGN_E1000_DMA(TxBuffers, TxBuffersPa,
-                           KDNET_E1000_DESC_COUNT * KDNET_E1000_BUFFER_SIZE);
-    KDNET_ASSIGN_E1000_DMA(RxBuffers, RxBuffersPa,
-                           KDNET_E1000_DESC_COUNT * KDNET_E1000_BUFFER_SIZE);
-#undef KDNET_ASSIGN_E1000_DMA
-
-    if (Offset > KdNet.Device.Memory.Length)
-        return STATUS_BUFFER_TOO_SMALL;
-
-    KdNetE1000Write(KDNET_E1000_REG_IMC, MAXULONG);
-    KdNetE1000Write(KDNET_E1000_REG_RCTL, 0);
-    KdNetE1000Write(KDNET_E1000_REG_TCTL, 0);
-    Control = KdNetE1000Read(KDNET_E1000_REG_CTRL);
-    if (KdNet.E1000.IoPort != NULL)
-        KdNetE1000WriteIo(KDNET_E1000_REG_CTRL,
-                          Control | KDNET_E1000_CTRL_RST);
-    else
-        KdNetE1000Write(KDNET_E1000_REG_CTRL,
-                        Control | KDNET_E1000_CTRL_RST);
-    for (Poll = 0; Poll < 1000; ++Poll)
+#endif
+    if (!Found)
     {
-        KeStallExecutionProcessor(10);
-        Control = KdNetE1000Read(KDNET_E1000_REG_CTRL);
-        if ((Control & KDNET_E1000_CTRL_RST) == 0)
-            break;
-    }
-    if (Poll == 1000)
-        return STATUS_IO_TIMEOUT;
-
-    KdNetE1000Write(KDNET_E1000_REG_IMC, MAXULONG);
-    (void)KdNetE1000Read(KDNET_E1000_REG_ICR);
-    Control &= ~(KDNET_E1000_CTRL_RST | KDNET_E1000_CTRL_LRST |
-                 KDNET_E1000_CTRL_VME);
-    Control |= KDNET_E1000_CTRL_ASDE | KDNET_E1000_CTRL_SLU;
-    KdNetE1000Write(KDNET_E1000_REG_CTRL, Control);
-
-    Ral = KdNetE1000Read(KDNET_E1000_REG_RAL);
-    Rah = KdNetE1000Read(KDNET_E1000_REG_RAH);
-    if ((Rah & KDNET_E1000_RAH_AV) != 0 && (Ral != 0 || (Rah & 0xffff) != 0))
-    {
-        KdNet.TargetMac[0] = (UCHAR)Ral;
-        KdNet.TargetMac[1] = (UCHAR)(Ral >> 8);
-        KdNet.TargetMac[2] = (UCHAR)(Ral >> 16);
-        KdNet.TargetMac[3] = (UCHAR)(Ral >> 24);
-        KdNet.TargetMac[4] = (UCHAR)Rah;
-        KdNet.TargetMac[5] = (UCHAR)(Rah >> 8);
-    }
-    else
-    {
-        for (Index = 0; Index < 3; ++Index)
-        {
-            if (!KdNetE1000ReadEeprom(Index, &Word))
-                return STATUS_DEVICE_DATA_ERROR;
-            KdNet.TargetMac[Index * 2] = (UCHAR)Word;
-            KdNet.TargetMac[Index * 2 + 1] = (UCHAR)(Word >> 8);
-        }
-        Ral = (ULONG)KdNet.TargetMac[0] |
-              ((ULONG)KdNet.TargetMac[1] << 8) |
-              ((ULONG)KdNet.TargetMac[2] << 16) |
-              ((ULONG)KdNet.TargetMac[3] << 24);
-        Rah = (ULONG)KdNet.TargetMac[4] |
-              ((ULONG)KdNet.TargetMac[5] << 8) |
-              KDNET_E1000_RAH_AV;
-        KdNetE1000Write(KDNET_E1000_REG_RAL, Ral);
-        KdNetE1000Write(KDNET_E1000_REG_RAH, Rah);
+        if (!KdNetFindEthernetController(&Bus, &Slot))
+            return STATUS_DEVICE_DOES_NOT_EXIST;
+        KdNetTrace("debug device is the first Ethernet controller");
     }
 
-    RtlZeroMemory(KdNet.E1000.TxRing,
-                  KDNET_E1000_DESC_COUNT * sizeof(KDNET_E1000_TX_DESCRIPTOR));
-    RtlZeroMemory(KdNet.E1000.RxRing,
-                  KDNET_E1000_DESC_COUNT * sizeof(KDNET_E1000_RX_DESCRIPTOR));
-    for (Index = 0; Index < KDNET_E1000_DESC_COUNT; ++Index)
+    if (KdNetPciConfigAccess(Bus, Slot.u.AsULONG, Header, 0, sizeof(Header),
+                             FALSE) != sizeof(Header) ||
+        (Header[0] == 0xff && Header[1] == 0xff))
     {
-        KdNet.E1000.TxRing[Index].Status = KDNET_E1000_TX_DD;
-        KdNet.E1000.RxRing[Index].Address =
-            KdNet.E1000.RxBuffersPa.QuadPart +
-            (ULONGLONG)Index * KDNET_E1000_BUFFER_SIZE;
+        return STATUS_DEVICE_DOES_NOT_EXIST;
     }
-    KeMemoryBarrier();
 
-    KdNetE1000Write(KDNET_E1000_REG_TDBAH, KdNet.E1000.TxRingPa.HighPart);
-    KdNetE1000Write(KDNET_E1000_REG_TDBAL, KdNet.E1000.TxRingPa.LowPart);
-    KdNetE1000Write(KDNET_E1000_REG_TDLEN,
-                    KDNET_E1000_DESC_COUNT * sizeof(KDNET_E1000_TX_DESCRIPTOR));
-    KdNetE1000Write(KDNET_E1000_REG_TDH, 0);
-    KdNetE1000Write(KDNET_E1000_REG_TDT, 0);
-    KdNetE1000Write(KDNET_E1000_REG_TIPG, KDNET_E1000_TIPG_DEFAULT);
-    KdNetE1000Write(KDNET_E1000_REG_TCTL,
-                    KDNET_E1000_TCTL_EN | KDNET_E1000_TCTL_PSP);
-
-    KdNetE1000Write(KDNET_E1000_REG_RDBAH, KdNet.E1000.RxRingPa.HighPart);
-    KdNetE1000Write(KDNET_E1000_REG_RDBAL, KdNet.E1000.RxRingPa.LowPart);
-    KdNetE1000Write(KDNET_E1000_REG_RDLEN,
-                    KDNET_E1000_DESC_COUNT * sizeof(KDNET_E1000_RX_DESCRIPTOR));
-    KdNetE1000Write(KDNET_E1000_REG_RDH, 0);
-    KdNetE1000Write(KDNET_E1000_REG_RDT, KDNET_E1000_DESC_COUNT - 1);
-    KdNetE1000Write(KDNET_E1000_REG_RCTL,
-                    KDNET_E1000_RCTL_EN | KDNET_E1000_RCTL_BAM |
-                    KDNET_E1000_RCTL_SECRC);
+    KdNet.Device.Bus = Bus;
+    KdNet.Device.Slot = Slot.u.AsULONG;
+    KdNet.Device.VendorID = Header[0] | (Header[1] << 8);
+    KdNet.Device.DeviceID = Header[2] | (Header[3] << 8);
+    KdNet.Device.ProgIf = Header[0x09];
+    KdNet.Device.SubClass = Header[0x0a];
+    KdNet.Device.BaseClass = Header[0x0b];
+    KdNet.Device.NameSpace = KdNameSpacePCI;
+    KdNet.Device.TransportType = 0;
     return STATUS_SUCCESS;
 }
 
@@ -3057,31 +2787,111 @@ static NTSTATUS
 KdNetInitializeHardware(_In_ PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
     NTSTATUS Status;
+    CHAR Name[32];
+    CHAR Buffer[160];
+    ULONG Length;
 
-    KdNetTrace("searching PCI for Realtek 10ec:8168");
-    Status = KdNetSetupDebugDevice(LoaderBlock, 0x10ec, 0x8168);
-    if (NT_SUCCESS(Status))
-    {
-        KdNetTraceDevice("RTL8168/8111");
-        KdNet.Backend = KdNetBackendRtl8168;
-        Status = KdNetInitializeRtl8168();
-        KdNetTraceStatus("RTL8168 hardware initialization", Status);
-        return Status;
-    }
-
-    KdNetTraceStatus("RTL8168 PCI setup failed", Status);
-    KdNetTrace("searching PCI for QEMU Intel 8086:100e fallback");
-    Status = KdNetSetupDebugDevice(LoaderBlock, 0x8086, 0x100e);
+    Status = KdNetDescribeDebugDevice(LoaderBlock);
     if (!NT_SUCCESS(Status))
     {
-        KdNetTraceStatus("e1000 PCI setup failed", Status);
+        KdNetTraceStatus("no debug network device", Status);
         return Status;
     }
-    KdNetTraceDevice("e1000");
-    KdNet.Backend = KdNetBackendE1000;
-    Status = KdNetInitializeE1000();
-    KdNetTraceStatus("e1000 hardware initialization", Status);
-    return Status;
+
+    KdNetModuleFileName(Name, sizeof(Name));
+    if (NT_SUCCESS(RtlStringCbPrintfA(
+            Buffer, sizeof(Buffer),
+            "debug device PCI %lu:%lu.%lu %04x:%04x class %02x/%02x, module %s",
+            KdNet.Device.Bus,
+            ((PCI_SLOT_NUMBER *)&KdNet.Device.Slot)->u.bits.DeviceNumber,
+            ((PCI_SLOT_NUMBER *)&KdNet.Device.Slot)->u.bits.FunctionNumber,
+            KdNet.Device.VendorID,
+            KdNet.Device.DeviceID,
+            KdNet.Device.BaseClass,
+            KdNet.Device.SubClass,
+            Name[0] != ANSI_NULL ? Name : "(not found)")))
+    {
+        KdNetTrace(Buffer);
+    }
+
+    /* Hand the module its imports, take its exports, and learn how much
+     * hardware context it needs for this device. */
+    KdNetBuildImportTable();
+    Status = KdInitializeLibrary(&KdNet.Imports, LoaderBlock->LoadOptions, &KdNet.Device);
+    if (!NT_SUCCESS(Status))
+    {
+        KdNetTraceStatus("extensibility module KdInitializeLibrary failed", Status);
+        return Status;
+    }
+    if (KdNet.Exports.KdInitializeController == NULL ||
+        KdNet.Exports.KdGetRxPacket == NULL ||
+        KdNet.Exports.KdReleaseRxPacket == NULL ||
+        KdNet.Exports.KdGetTxPacket == NULL ||
+        KdNet.Exports.KdSendTxPacket == NULL ||
+        KdNet.Exports.KdGetPacketAddress == NULL ||
+        KdNet.Exports.KdGetPacketLength == NULL)
+    {
+        /* A byte-based (serial) module: not a network device. */
+        KdNetTrace("extensibility module has no packet interface");
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    Length = KdNet.Device.Memory.Length;
+    if (Length == 0 && KdNet.Exports.KdGetHardwareContextSize != NULL)
+        Length = KdNet.Exports.KdGetHardwareContextSize(&KdNet.Device);
+    if (Length == 0 || Length > MAX_HARDWARE_CONTEXT_SIZE)
+    {
+        KdNetTraceStatus("unusable hardware context size", Length);
+        return STATUS_INVALID_PARAMETER;
+    }
+    KdNet.Device.Memory.Length = Length;
+    KdNet.Device.Memory.MaxEnd.QuadPart = MAXULONG;
+    KdNet.Device.Memory.Cached = FALSE;
+    KdNet.Device.Memory.Aligned = TRUE;
+    KdNet.Device.TransportData.HwContextSize = Length;
+
+    /* Map the BARs, enable decoding and bus mastering, and allocate the
+     * hardware context from the loader's free memory. */
+    Status = KdSetupPciDeviceForDebugging(LoaderBlock, &KdNet.Device);
+    if (!NT_SUCCESS(Status))
+    {
+        KdNetTraceStatus("PCI setup of the debug device failed", Status);
+        return Status;
+    }
+    KdNetTraceDevice("debug device");
+    if (KdNet.Device.Memory.VirtualAddress == NULL)
+    {
+        KdNetTrace("no hardware context was allocated");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(KdNet.Device.Memory.VirtualAddress, Length);
+
+    KdNet.Hardware = KdNet.Device.Memory.VirtualAddress;
+    KdNet.Shared.Hardware = KdNet.Hardware;
+    KdNet.Shared.Device = &KdNet.Device;
+    KdNet.Shared.TargetMacAddress = KdNet.TargetMac;
+    KdNet.Shared.LinkState = &KdNet.LinkState;
+
+    Status = KdNet.Exports.KdInitializeController(&KdNet.Shared);
+    if (!NT_SUCCESS(Status))
+    {
+        KdNetTraceStatus("extensibility module KdInitializeController failed", Status);
+        if (KdNet.ModuleErrorStatus != STATUS_SUCCESS)
+            KdNetTraceStatus("module error status", KdNet.ModuleErrorStatus);
+        return Status;
+    }
+    KdNetTraceMac("target MAC", KdNet.TargetMac);
+    if (NT_SUCCESS(RtlStringCbPrintfA(Buffer, sizeof(Buffer),
+                                      "link %s, %lu Mbps, %s duplex",
+                                      KdNet.LinkState ? "up" : "down",
+                                      KdNet.Shared.LinkSpeed,
+                                      KdNet.Shared.LinkDuplex ? "full" : "half")))
+    {
+        KdNetTrace(Buffer);
+    }
+
+    KdNet.ModuleReady = TRUE;
+    return STATUS_SUCCESS;
 }
 
 static BOOLEAN
