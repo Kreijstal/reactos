@@ -1039,10 +1039,6 @@ IopCmToFixedRequirement(
     ULONGLONG Start;
     ULONGLONG Length;
 
-    /* Io may be past the end of the caller's list here */
-    if (Cm->Type == CmResourceTypeDeviceSpecific)
-        return FALSE;
-
     RtlZeroMemory(Io, sizeof(*Io));
     Io->Option = IO_RESOURCE_PREFERRED;
     Io->Type = Cm->Type;
@@ -1051,6 +1047,9 @@ IopCmToFixedRequirement(
 
     switch (Cm->Type)
     {
+        case CmResourceTypeDeviceSpecific:
+            return FALSE;
+
         case CmResourceTypeInterrupt:
             if (Cm->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)
             {
@@ -3491,9 +3490,7 @@ IopArbiterReleaseOwner(
         return;
     }
 
-    Status = IopArbiterInvoke(Interface, ArbiterActionCommitAllocation, NULL);
-    if (!NT_SUCCESS(Status))
-        DPRINT1("Arbiter failed to commit the release (Status 0x%08lx)\n", Status);
+    IopArbiterInvoke(Interface, ArbiterActionCommitAllocation, NULL);
 }
 
 /**
@@ -4288,8 +4285,8 @@ IopGetDeviceRequirements(
         return STATUS_SUCCESS;
 
     /*
-     * the INF or the critical device database has written Device Parameters by now
-     * and bus drivers read them.
+     * Ask the stack again, as Windows does at assignment: the INF or the critical device
+     * database has written Device Parameters by now, and bus drivers read them (MSISupported).
      */
     if (!(DeviceNode->Flags & DNF_MADEUP))
     {
@@ -4523,9 +4520,8 @@ IopAssignResourcesToSubtree(
             ExFreePoolWithTag(Requests, TAG_IO_ARBITER);
         }
 
-        /* Filled in under the device tree spinlock */
         Capacity = Count;
-        Requests = ExAllocatePoolZero(NonPagedPool, Capacity * sizeof(*Requests), TAG_IO_ARBITER);
+        Requests = ExAllocatePoolZero(PagedPool, Capacity * sizeof(*Requests), TAG_IO_ARBITER);
         if (Requests == NULL)
             return;
     }

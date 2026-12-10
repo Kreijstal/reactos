@@ -1115,6 +1115,11 @@ LoadWindowsCore(IN USHORT OperatingSystemVersion,
     RtlStringCbCopyA(KernelFileName, sizeof(KernelFileName), "ntkrnlmp.exe");
 #endif
 
+#ifdef _M_IX86
+    /* DETECTHAL takes precedence over HAL= and KERNEL= */
+    DetectHal = (NtLdrGetOption(BootOptions, "DETECTHAL") != NULL);
+#endif
+
     Option = NtLdrGetOptionEx(BootOptions, "HAL=", &OptionLength);
     if (!DetectHal && Option && (OptionLength > 4))
     {

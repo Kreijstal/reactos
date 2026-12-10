@@ -26,6 +26,7 @@
 /* INCLUDES ******************************************************************/
 
 #include <ntoskrnl.h>
+#include <devpkey.h>
 #define NDEBUG
 #include <debug.h>
 
@@ -583,6 +584,37 @@ PiAttachFilterDrivers(
 }
 
 /**
+ * @brief      Checks whether a device's drivers declared they can share it with the kernel debugger.
+ *
+ * @param[in]  Pdo   The physical device object of the device
+ *
+ * @return     TRUE if DEVPKEY_Device_DebuggerSafe holds a nonzero UINT32.
+ */
+static
+BOOLEAN
+PiIsDeviceDebuggerSafe(
+    _In_ PDEVICE_OBJECT Pdo)
+{
+    DEVPROPTYPE Type;
+    ULONG Size;
+    ULONG Value = 0;
+    NTSTATUS Status;
+
+    Status = IoGetDevicePropertyData(Pdo,
+                                     &DEVPKEY_Device_DebuggerSafe,
+                                     0,
+                                     0,
+                                     sizeof(Value),
+                                     &Value,
+                                     &Size,
+                                     &Type);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    return ((Type == DEVPROP_TYPE_UINT32) && (Size == sizeof(Value)) && (Value != 0));
+}
+
+/**
  * @brief      Loads all drivers for a device node (actual service and filters)
  *             and calls their AddDevice routine
  *
@@ -642,6 +674,16 @@ PiCallDriverAddDevice(
             ZwClose(SubKey);
             return STATUS_UNSUCCESSFUL;
         }
+    }
+
+    // the kernel debugger owns this function, so no driver is loaded unless it can share it
+    if ((DeviceNode->PhysicalDeviceObject->Flags & DO_DEVICE_ON_DEBUG_PATH) &&
+        !PiIsDeviceDebuggerSafe(DeviceNode->PhysicalDeviceObject))
+    {
+        DPRINT1("\"%wZ\" is in use by the kernel debugger\n", &DeviceNode->InstancePath);
+        ZwClose(SubKey);
+        PiSetDevNodeProblem(DeviceNode, CM_PROB_USED_BY_DEBUGGER);
+        return STATUS_PNP_RESTART_ENUMERATION;
     }
 
     // try to get the class GUID of an instance and its registry key
@@ -862,6 +904,10 @@ PiCallDriverAddDevice(
         }
 #endif
     }
+
+    /* Find out if the drivers of the device provide a legacy bus */
+    if (DeviceNode->State == DeviceNodeDriversAdded)
+        IopRegisterLegacyBus(DeviceNode);
 
 Cleanup:
     while (!IsListEmpty(&drvListHead))
@@ -1231,6 +1277,7 @@ PiInitializeDevNode(
     IO_STATUS_BLOCK IoStatusBlock;
     NTSTATUS Status;
     HANDLE InstanceKey = NULL;
+    BOOLEAN IsBootConfigQueried;
     UNICODE_STRING InstancePathU;
     PDEVICE_OBJECT OldDeviceObject;
 
@@ -1329,21 +1376,28 @@ PiInitializeDevNode(
         DeviceNode->ChildBusTypeIndex = -1;
     }
 
-    DPRINT("Sending IRP_MN_QUERY_RESOURCES to device stack\n");
-
-    Status = IopInitiatePnpIrp(DeviceNode->PhysicalDeviceObject,
-                               &IoStatusBlock,
-                               IRP_MN_QUERY_RESOURCES,
-                               NULL);
-    if (NT_SUCCESS(Status) && IoStatusBlock.Information)
+    /* Free the requirements left from a previous initialization */
+    if (DeviceNode->ResourceRequirements != NULL)
     {
-        DeviceNode->BootResources = (PCM_RESOURCE_LIST)IoStatusBlock.Information;
-        IopDeviceNodeSetFlag(DeviceNode, DNF_HAS_BOOT_CONFIG);
+        ExFreePool(DeviceNode->ResourceRequirements);
+        DeviceNode->ResourceRequirements = NULL;
     }
-    else
+
+    /* A boot configuration that is already known is kept */
+    IsBootConfigQueried = (DeviceNode->BootResources == NULL);
+    if (IsBootConfigQueried)
     {
-        DPRINT("IopInitiatePnpIrp() failed (Status %x) or IoStatusBlock.Information=NULL\n", Status);
-        DeviceNode->BootResources = NULL;
+        DPRINT("Sending IRP_MN_QUERY_RESOURCES to device stack\n");
+
+        Status = IopInitiatePnpIrp(DeviceNode->PhysicalDeviceObject,
+                                   &IoStatusBlock,
+                                   IRP_MN_QUERY_RESOURCES,
+                                   NULL);
+        if (NT_SUCCESS(Status) && IoStatusBlock.Information)
+            DeviceNode->BootResources = (PCM_RESOURCE_LIST)IoStatusBlock.Information;
+        else
+            DPRINT("IopInitiatePnpIrp() failed (Status %x) or IoStatusBlock.Information=NULL\n",
+                   Status);
     }
 
     DPRINT("Sending IRP_MN_QUERY_RESOURCE_REQUIREMENTS to device stack\n");
@@ -1355,6 +1409,7 @@ PiInitializeDevNode(
     if (NT_SUCCESS(Status))
     {
         DeviceNode->ResourceRequirements = (PIO_RESOURCE_REQUIREMENTS_LIST)IoStatusBlock.Information;
+        IopDeviceNodeSetFlag(DeviceNode, DNF_RESOURCE_REQUIREMENTS_NEED_FILTERED);
     }
     else
     {
@@ -1365,6 +1420,17 @@ PiInitializeDevNode(
     if (InstanceKey != NULL)
     {
         IopSetDeviceInstanceData(InstanceKey, DeviceNode);
+    }
+
+    /* Keep other devices from being assigned the boot configuration */
+    if (IsBootConfigQueried && DeviceNode->BootResources != NULL)
+    {
+        Status = IopReserveBootConfig(DeviceNode);
+        if (NT_SUCCESS(Status))
+            IopDeviceNodeSetFlag(DeviceNode, DNF_HAS_BOOT_CONFIG);
+        else
+            DPRINT1("Failed to reserve the boot config of %wZ (Status 0x%08lx)\n",
+                    &DeviceNode->InstancePath, Status);
     }
 
     // Try installing a critical device, so its Service key is populated
@@ -1660,6 +1726,9 @@ PiStartDeviceFinal(
 
         DeviceNode->Flags |= DNF_IDS_QUERIED;
         ZwClose(instanceHandle);
+
+        // a reported device never went through AddDevice, where the legacy bus is queried
+        IopRegisterLegacyBus(DeviceNode);
     }
 
     // we're about to start - needs enumeration
@@ -1872,6 +1941,26 @@ PiNotifyDeviceObjectClosed(
 NTSTATUS
 IopUpdateResourceMapForPnPDevice(
     IN PDEVICE_NODE DeviceNode);
+/* Checks if a device and its parents are still present */
+static
+BOOLEAN
+NTAPI
+PiIsDeviceStillPresent(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PDEVICE_NODE Node;
+
+    if (!(DeviceNode->Flags & DNF_ENUMERATED))
+        return FALSE;
+
+    for (Node = DeviceNode; Node != NULL; Node = Node->Parent)
+    {
+        if (Node->Flags & DNF_DEVICE_GONE)
+            return FALSE;
+    }
+
+    return TRUE;
+}
 
 /**
  * @brief      Unlinks the (removed) children of a device node from the device tree
@@ -1935,6 +2024,9 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
     }
     KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
 
+    /* The arbiters and translators of the device go away with its drivers */
+    IopUncacheResourceHandlers(DeviceNode);
+
     /* Drivers should never fail a IRP_MN_REMOVE_DEVICE request */
     PiIrpSendRemoveCheckVpb(DeviceObject, IRP_MN_REMOVE_DEVICE);
 
@@ -1960,15 +2052,8 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
         ObDereferenceObject(StackDevices[i]);
     }
 
-    /* Start of HACK: update resources stored in registry, so IopDetectResourceConflict works */
-    if (DeviceNode->ResourceList)
-    {
-        ASSERT(DeviceNode->ResourceListTranslated);
-        DeviceNode->ResourceList->Count = 0;
-        DeviceNode->ResourceListTranslated->Count = 0;
-        IopUpdateResourceMapForPnPDevice(DeviceNode);
-    }
-    /* End of HACK */
+    /* Give the resources of the device back to the arbiters */
+    IopFreeDeviceResources(DeviceNode, PiIsDeviceStillPresent(DeviceNode));
 
     PiSetDevNodeState(DeviceNode, DeviceNodeRemoved);
 
@@ -2403,6 +2488,9 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
     {
         IopSendSurpriseRemoval(DeviceNode->PhysicalDeviceObject);
         IopQueueTargetDeviceEvent(&GUID_DEVICE_SURPRISE_REMOVAL, &DeviceNode->InstancePath);
+
+        /* The hardware is gone, so its resources can be given to others */
+        IopFreeDeviceResources(DeviceNode, FALSE);
     }
 
     if (NT_SUCCESS(Status) && surpriseRemoval && PiDeviceRemovalBlocked(DeviceNode))
@@ -2670,6 +2758,10 @@ PiEnumerateDevice(
                 /* Mark the node as enumerated */
                 ChildDeviceNode->Flags |= DNF_ENUMERATED;
 
+                /* Root enumerated devices are made up */
+                if (DeviceNode == IopRootDeviceNode)
+                    ChildDeviceNode->Flags |= DNF_MADEUP;
+
                 /* Mark the DO as bus enumerated */
                 ChildDeviceObject->Flags |= DO_BUS_ENUMERATED_DEVICE;
             }
@@ -2814,21 +2906,60 @@ PiFakeResourceRebalance(
 {
     ASSERT(DeviceNode->Flags & DNF_RESOURCE_REQUIREMENTS_CHANGED);
 
-    PCM_RESOURCE_LIST bootConfig = NULL;
     PIO_RESOURCE_REQUIREMENTS_LIST resourceRequirements = NULL;
 
-    PiIrpQueryResources(DeviceNode, &bootConfig);
+    /* Only the requirements change, the boot configuration stays */
     PiIrpQueryResourceRequirements(DeviceNode, &resourceRequirements);
 
-    DeviceNode->BootResources = bootConfig;
-    DeviceNode->ResourceRequirements = resourceRequirements;
+    /* The new requirements replace the old ones */
+    if (DeviceNode->ResourceRequirements)
+        ExFreePool(DeviceNode->ResourceRequirements);
 
-    if (bootConfig)
-    {
-        DeviceNode->Flags |= DNF_HAS_BOOT_CONFIG;
-    }
+    DeviceNode->ResourceRequirements = resourceRequirements;
+    DeviceNode->Flags |= DNF_RESOURCE_REQUIREMENTS_NEED_FILTERED;
 
     DeviceNode->Flags &= ~DNF_RESOURCE_REQUIREMENTS_CHANGED;
+}
+
+/**
+ * @brief
+ * Gives new resources to a started device whose requirements changed, and
+ * starts it again with them.
+ */
+static
+VOID
+NTAPI
+PiReallocateStartedDevice(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PIO_RESOURCE_REQUIREMENTS_LIST Requirements = NULL;
+    ULONG Problem;
+
+    PiIrpQueryResourceRequirements(DeviceNode, &Requirements);
+
+    if (DeviceNode->ResourceRequirements)
+        ExFreePool(DeviceNode->ResourceRequirements);
+
+    DeviceNode->ResourceRequirements = Requirements;
+    IopDeviceNodeSetFlag(DeviceNode, DNF_RESOURCE_REQUIREMENTS_NEED_FILTERED);
+
+    if (IopReallocateDeviceResources(DeviceNode, &Problem))
+    {
+        // the new resources reach the driver with another start request
+        IopUncacheResourceHandlers(DeviceNode);
+        PiSetDevNodeState(DeviceNode, DeviceNodeResourcesAssigned);
+
+        if (NT_SUCCESS(PiIrpStartDevice(DeviceNode)))
+            PiSetDevNodeState(DeviceNode, DeviceNodeStarted);
+        else
+            Problem = CM_PROB_NORMAL_CONFLICT;
+    }
+
+    if (Problem != 0)
+    {
+        PiSetDevNodeProblem(DeviceNode, Problem);
+        PiSetDevNodeState(DeviceNode, DeviceNodeAwaitingQueuedRemoval);
+    }
 }
 
 static
@@ -2875,17 +3006,17 @@ PiDevNodeStateMachine(
                                  currentNode->State == DeviceNodeAwaitingQueuedRemoval;
                 break;
             case DeviceNodeDriversAdded:
-                DPRINT("PNPTRACE: assigning resources for \"%wZ\"\n",
-                        &currentNode->InstancePath);
-                status = IopAssignDeviceResources(currentNode);
-                DPRINT("PNPTRACE: resource assignment completed 0x%08lx for \"%wZ\"\n",
-                        status,
-                        &currentNode->InstancePath);
-                doProcessAgain = NT_SUCCESS(status);
+                DPRINT("DeviceNodeDriversAdded %wZ\n", &currentNode->InstancePath);
+                // all devices of the subtree waiting for resources are assigned together
+                IopAssignResourcesToSubtree(RootNode);
+                doProcessAgain = (currentNode->State != DeviceNodeDriversAdded ||
+                                  (currentNode->Flags & DNF_HAS_PROBLEM));
                 break;
             case DeviceNodeResourcesAssigned:
-                DPRINT("PNPTRACE: resources assigned; starting \"%wZ\"\n",
-                        &currentNode->InstancePath);
+                DPRINT("DeviceNodeResourcesAssigned %wZ\n", &currentNode->InstancePath);
+                // the started drivers may provide other arbiters and translators
+                IopUncacheResourceHandlers(currentNode);
+
                 // send IRP_MN_START_DEVICE
                 PiIrpStartDevice(currentNode);
 
@@ -2910,8 +3041,10 @@ PiDevNodeStateMachine(
                 }
                 else
                 {
-                    // TODO: IopDoDeferredSetInterfaceState and IopAllocateLegacyBootResources
-                    // are called here too
+                    // TODO: IopDoDeferredSetInterfaceState is called here too
+
+                    // the legacy bus of a started bus can take the boot configs held for it
+                    IopReserveLegacyBusBootConfigs(currentNode);
 
                     PiSetDevNodeState(currentNode, DeviceNodeStartPostWork);
                 }
@@ -2937,8 +3070,9 @@ PiDevNodeStateMachine(
                 {
                     if (currentNode->Flags & DNF_NON_STOPPED_REBALANCE)
                     {
-                        PiFakeResourceRebalance(currentNode);
-                        currentNode->Flags &= ~DNF_NON_STOPPED_REBALANCE;
+                        PiReallocateStartedDevice(currentNode);
+                        currentNode->Flags &= ~(DNF_RESOURCE_REQUIREMENTS_CHANGED |
+                                                DNF_NON_STOPPED_REBALANCE);
                     }
                     else
                     {
@@ -3041,6 +3175,10 @@ skipEnum:
             KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
         }
         ObDereferenceObject(referencedObject);
+
+        // devices that waited for others to get resources are tried once more
+        if (!doProcessAgain && currentNode == RootNode && IopTakeAssignmentRetry())
+            doProcessAgain = TRUE;
     } while (doProcessAgain || currentNode != RootNode);
 }
 
@@ -3072,6 +3210,8 @@ ActionToStr(
             return "PiActionRemovePendingCloses";
         case PiActionClearProblem:
             return "PiActionClearProblem";
+        case PiActionAssignResources:
+            return "PiActionAssignResources";
         default:
             return "(request unknown)";
     }
@@ -3177,6 +3317,12 @@ PipDeviceActionWorker(
                             &deviceNode->InstancePath);
                     status = STATUS_UNSUCCESSFUL;
                 }
+                break;
+
+            case PiActionAssignResources:
+                // resources were freed, so the devices that failed to get some try again
+                IopClearResourceConflictProblems();
+                PiDevNodeStateMachine(deviceNode);
                 break;
 
             case PiActionQueryState:
