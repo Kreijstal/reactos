@@ -66,6 +66,18 @@ typedef struct STRUCT(_AFD_CREATE_PACKET)
     WCHAR TransportName[1];
 } STRUCT(AFD_CREATE_PACKET), *STRUCT(PAFD_CREATE_PACKET);
 
+/* The NT6 layout whatever _WIN32_WINNT the includer targets */
+typedef struct STRUCT(_AFD_CREATE_PACKET_NT6)
+{
+    DWORD EndpointFlags;
+    DWORD GroupID;
+    DWORD AddressFamily;
+    DWORD SocketType;
+    DWORD Protocol;
+    DWORD SizeOfTransportName;
+    WCHAR TransportName[1];
+} STRUCT(AFD_CREATE_PACKET_NT6), *STRUCT(PAFD_CREATE_PACKET_NT6);
+
 typedef struct STRUCT(_AFD_INFO)
 {
     ULONG               InformationClass;

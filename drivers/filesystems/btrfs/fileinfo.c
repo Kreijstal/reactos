@@ -36,6 +36,7 @@ typedef struct _FILE_ID_INFORMATION {
     FILE_ID_128 FileId;
 } FILE_ID_INFORMATION, *PFILE_ID_INFORMATION;
 
+#ifndef __REACTOS__ /* provided by ReactOS SDK (xdk/ntifs.h) */
 typedef struct _FILE_STAT_INFORMATION {
     LARGE_INTEGER FileId;
     LARGE_INTEGER CreationTime;
@@ -75,6 +76,7 @@ typedef struct _FILE_STAT_LX_INFORMATION {
 #define LX_FILE_METADATA_HAS_MODE       0x04
 #define LX_FILE_METADATA_HAS_DEVICE_ID  0x08
 #define LX_FILE_CASE_SENSITIVE_DIR      0x10
+#endif
 
 typedef struct _FILE_RENAME_INFORMATION_EX {
     union {
@@ -102,9 +104,11 @@ typedef struct _FILE_LINK_INFORMATION_EX {
     WCHAR FileName[1];
 } FILE_LINK_INFORMATION_EX, *PFILE_LINK_INFORMATION_EX;
 
+#ifndef __REACTOS__
 typedef struct _FILE_CASE_SENSITIVE_INFORMATION {
     ULONG Flags;
 } FILE_CASE_SENSITIVE_INFORMATION, *PFILE_CASE_SENSITIVE_INFORMATION;
+#endif
 
 typedef struct _FILE_LINK_ENTRY_FULL_ID_INFORMATION {
     ULONG NextEntryOffset;
