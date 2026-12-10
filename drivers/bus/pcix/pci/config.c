@@ -17,7 +17,134 @@
 
 BOOLEAN PciAssignBusNumbers;
 
+/* Stages driver accesses below DISPATCH_LEVEL, whose buffers may be pageable */
+static UCHAR PciExternalConfigBuffer[PCI_EXTENDED_CONFIG_LENGTH];
+KEVENT PciExternalConfigLock;
+
 /* FUNCTIONS ******************************************************************/
+
+static
+ULONG
+NTAPI
+PciExternalConfigLimit(
+    _In_ PPCI_PDO_EXTENSION PdoExtension)
+{
+    return PdoExtension->IsExtendedConfigReachable ? PCI_EXTENDED_CONFIG_LENGTH :
+                                                     PCI_LEGACY_CONFIG_LENGTH;
+}
+
+static
+BOOLEAN
+NTAPI
+PciExternalCoversLine(
+    _In_ PPCI_PDO_EXTENSION PdoExtension,
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    ULONG Line = FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine);
+
+    return (PdoExtension->InterruptPin != 0) && (Line >= Offset) && (Line < Offset + Length);
+}
+
+/**
+ * @brief
+ * Reads configuration space for a driver. The driver sees the interrupt
+ * line it was assigned instead of the one in the register.
+ *
+ * @return
+ * STATUS_SUCCESS, or STATUS_INVALID_DEVICE_REQUEST when the range is past
+ * the configuration space the function has.
+ */
+NTSTATUS
+NTAPI
+PciExternalReadDeviceConfig(
+    _In_ PPCI_PDO_EXTENSION PdoExtension,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    PUCHAR Data;
+    BOOLEAN Staged;
+
+    if ((Offset + Length < Offset) || (Offset + Length > PciExternalConfigLimit(PdoExtension)))
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    Staged = (KeGetCurrentIrql() < DISPATCH_LEVEL);
+    if (Staged)
+    {
+        KeEnterCriticalRegion();
+        KeWaitForSingleObject(&PciExternalConfigLock, Executive, KernelMode, FALSE, NULL);
+        Data = &PciExternalConfigBuffer[Offset];
+    }
+    else
+    {
+        Data = Buffer;
+    }
+
+    PciReadDeviceConfig(PdoExtension, Data, Offset, Length);
+
+    if (PciExternalCoversLine(PdoExtension, Offset, Length))
+        Data[FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine) - Offset] = PdoExtension->AdjustedInterruptLine;
+
+    if (Staged)
+    {
+        RtlCopyMemory(Buffer, Data, Length);
+        KeSetEvent(&PciExternalConfigLock, IO_NO_INCREMENT, FALSE);
+        KeLeaveCriticalRegion();
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Writes configuration space for a driver. The interrupt line register
+ * keeps its firmware value whatever the driver writes there.
+ *
+ * @return
+ * STATUS_SUCCESS, or STATUS_INVALID_DEVICE_REQUEST when the range is past
+ * the configuration space the function has.
+ */
+NTSTATUS
+NTAPI
+PciExternalWriteDeviceConfig(
+    _In_ PPCI_PDO_EXTENSION PdoExtension,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    PUCHAR Data;
+    BOOLEAN Staged;
+
+    if ((Offset + Length < Offset) || (Offset + Length > PciExternalConfigLimit(PdoExtension)))
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    Staged = (KeGetCurrentIrql() < DISPATCH_LEVEL);
+    if (Staged)
+    {
+        KeEnterCriticalRegion();
+        KeWaitForSingleObject(&PciExternalConfigLock, Executive, KernelMode, FALSE, NULL);
+        Data = &PciExternalConfigBuffer[Offset];
+        RtlCopyMemory(Data, Buffer, Length);
+    }
+    else
+    {
+        Data = Buffer;
+    }
+
+    if (PciExternalCoversLine(PdoExtension, Offset, Length))
+        Data[FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine) - Offset] = PdoExtension->RawInterruptLine;
+
+    PciWriteDeviceConfig(PdoExtension, Data, Offset, Length);
+
+    if (Staged)
+    {
+        KeSetEvent(&PciExternalConfigLock, IO_NO_INCREMENT, FALSE);
+        KeLeaveCriticalRegion();
+    }
+
+    return STATUS_SUCCESS;
+}
 
 UCHAR
 NTAPI
@@ -29,14 +156,25 @@ PciGetAdjustedInterruptLine(IN PPCI_PDO_EXTENSION PdoExtension)
     /* Does the device have an interrupt pin? */
     if (PdoExtension->InterruptPin)
     {
-        /* Find the associated line on the parent bus */
-        Length = HalGetBusDataByOffset(PCIConfiguration,
-                                       PdoExtension->ParentFdoExtension->BaseBus,
-                                       PdoExtension->Slot.u.AsULONG,
-                                       &PciInterruptLine,
-                                       FIELD_OFFSET(PCI_COMMON_HEADER,
-                                                    u.type0.InterruptLine),
-                                       sizeof(UCHAR));
+        /* Find the associated line on the parent bus, the HAL only knows segment 0 */
+        if (PdoExtension->ParentFdoExtension->Segment != 0)
+        {
+            PciReadDeviceConfig(PdoExtension,
+                                &PciInterruptLine,
+                                FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine),
+                                sizeof(UCHAR));
+            Length = sizeof(UCHAR);
+        }
+        else
+        {
+            Length = HalGetBusDataByOffset(PCIConfiguration,
+                                           PdoExtension->ParentFdoExtension->BaseBus,
+                                           PdoExtension->Slot.u.AsULONG,
+                                           &PciInterruptLine,
+                                           FIELD_OFFSET(PCI_COMMON_HEADER,
+                                                        u.type0.InterruptLine),
+                                           sizeof(UCHAR));
+        }
         if (Length) InterruptLine = PciInterruptLine;
     }
 
@@ -62,9 +200,26 @@ PciReadWriteConfigSpace(IN PPCI_FDO_EXTENSION DeviceExtension,
     /* Only the root FDO can access configuration space */
     ASSERT(PCI_IS_ROOT_FDO(DeviceExtension->BusRootFdoExtension));
 
+    /* The HAL and the bus interface only reach segment 0, other segments need ECAM */
+    if (DeviceExtension->Segment != 0)
+    {
+        if (!PciEcamReadWriteConfig(DeviceExtension->Segment,
+                                    DeviceExtension->BaseBus,
+                                    Slot,
+                                    Buffer,
+                                    Offset,
+                                    Length,
+                                    Read) && Read)
+        {
+            RtlFillMemory(Buffer, Length, 0xFF);
+        }
+        return;
+    }
+
     /* The legacy mechanism cannot reach extended configuration space */
     if (((Offset + Length) > PCI_LEGACY_CONFIG_LENGTH) &&
-        (PciEcamReadWriteConfig(DeviceExtension->BaseBus,
+        (PciEcamReadWriteConfig(0,
+                                DeviceExtension->BaseBus,
                                 Slot,
                                 Buffer,
                                 Offset,
@@ -261,6 +416,89 @@ PciQueryForPciBusInterface(IN PPCI_FDO_EXTENSION FdoExtension)
     return Status;
 }
 
+/**
+ * @brief
+ * Asks the root PDO stack for its bus number translator and moves the base bus
+ * up to the parent. A root on a nonzero _SEG comes back with the segment in
+ * bits 8 to 23, every other root has no translator and stays on segment 0.
+ */
+USHORT
+NTAPI
+PciQueryRootSegment(
+    _In_ PPCI_FDO_EXTENSION FdoExtension)
+{
+    CM_PARTIAL_RESOURCE_DESCRIPTOR Translated;
+    CM_PARTIAL_RESOURCE_DESCRIPTOR Raw;
+    TRANSLATOR_INTERFACE Translator;
+    PIO_STACK_LOCATION IoStackLocation;
+    PDEVICE_OBJECT AttachedDevice;
+    IO_STATUS_BLOCK IoStatusBlock;
+    KEVENT Event;
+    NTSTATUS Status;
+    PIRP Irp;
+    PAGED_CODE();
+    ASSERT(PCI_IS_ROOT_FDO(FdoExtension));
+
+    RtlZeroMemory(&Translator, sizeof(Translator));
+
+    AttachedDevice = IoGetAttachedDeviceReference(FdoExtension->PhysicalDeviceObject);
+
+    KeInitializeEvent(&Event, SynchronizationEvent, FALSE);
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_PNP,
+                                       AttachedDevice,
+                                       NULL,
+                                       0,
+                                       NULL,
+                                       &Event,
+                                       &IoStatusBlock);
+    if (!Irp)
+    {
+        ObDereferenceObject(AttachedDevice);
+        return 0;
+    }
+
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Irp->IoStatus.Information = 0;
+
+    IoStackLocation = IoGetNextIrpStackLocation(Irp);
+    IoStackLocation->MinorFunction = IRP_MN_QUERY_INTERFACE;
+    IoStackLocation->Parameters.QueryInterface.InterfaceType = &GUID_TRANSLATOR_INTERFACE_STANDARD;
+    IoStackLocation->Parameters.QueryInterface.Size = sizeof(Translator);
+    IoStackLocation->Parameters.QueryInterface.Version = 0;
+    IoStackLocation->Parameters.QueryInterface.Interface = (PINTERFACE)&Translator;
+    IoStackLocation->Parameters.QueryInterface.InterfaceSpecificData =
+        UlongToPtr(CmResourceTypeBusNumber);
+
+    Status = IoCallDriver(AttachedDevice, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatusBlock.Status;
+    }
+
+    ObDereferenceObject(AttachedDevice);
+
+    if (!NT_SUCCESS(Status) || !(Translator.TranslateResources)) return 0;
+
+    RtlZeroMemory(&Raw, sizeof(Raw));
+    Raw.Type = CmResourceTypeBusNumber;
+    Raw.u.BusNumber.Start = FdoExtension->BaseBus;
+    Raw.u.BusNumber.Length = 1;
+
+    Status = Translator.TranslateResources(Translator.Context,
+                                           &Raw,
+                                           TranslateChildToParent,
+                                           0,
+                                           NULL,
+                                           FdoExtension->PhysicalDeviceObject,
+                                           &Translated);
+
+    if (Translator.InterfaceDereference) Translator.InterfaceDereference(Translator.Context);
+
+    if (!NT_SUCCESS(Status)) return 0;
+    return (USHORT)(Translated.u.BusNumber.Start >> 8);
+}
+
 NTSTATUS
 NTAPI
 PciGetConfigHandlers(IN PPCI_FDO_EXTENSION FdoExtension)
@@ -296,10 +534,10 @@ PciGetConfigHandlers(IN PPCI_FDO_EXTENSION FdoExtension)
                 PciInterface->RootBusCapability(PciInterface->Context,
                                                 &FdoExtension->RootBusHardwareCapability);
 
-                DPRINT1("PCIX - Root bus interface %d, _OSC support 0x%08lx, granted 0x%08lx\n",
-                        FdoExtension->RootBusHardwareCapability.SecondaryInterface,
-                        FdoExtension->RootBusHardwareCapability.OscFeatureSupport.u.AsULONG,
-                        FdoExtension->RootBusHardwareCapability.OscControlGranted.u.AsULONG);
+                DPRINT("PCIX - Root bus interface %d, _OSC support 0x%08lx, granted 0x%08lx\n",
+                       FdoExtension->RootBusHardwareCapability.SecondaryInterface,
+                       FdoExtension->RootBusHardwareCapability.OscFeatureSupport.u.AsULONG,
+                       FdoExtension->RootBusHardwareCapability.OscControlGranted.u.AsULONG);
             }
         }
     }

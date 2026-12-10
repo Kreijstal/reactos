@@ -97,14 +97,17 @@ PciBusInterface_GetBusData(IN PVOID Context,
 {
     PPCI_PDO_EXTENSION PdoExtension = (PPCI_PDO_EXTENSION)Context;
 
-    UNREFERENCED_PARAMETER(WhichSpace);
+    if (Offset + Length < Offset)
+        return 0;
 
-    return HalGetBusDataByOffset(PCIConfiguration,
-                                 PdoExtension->ParentFdoExtension->BaseBus,
-                                 PdoExtension->Slot.u.AsULONG,
-                                 Buffer,
-                                 Offset,
-                                 Length);
+    /* No ROM image is kept, any other space is configuration space */
+    if (WhichSpace == PCI_WHICHSPACE_ROM)
+        return 0;
+
+    if (!NT_SUCCESS(PciExternalReadDeviceConfig(PdoExtension, Buffer, Offset, Length)))
+        return 0;
+
+    return Length;
 }
 
 ULONG
@@ -117,14 +120,17 @@ PciBusInterface_SetBusData(IN PVOID Context,
 {
     PPCI_PDO_EXTENSION PdoExtension = (PPCI_PDO_EXTENSION)Context;
 
-    UNREFERENCED_PARAMETER(WhichSpace);
+    if (Offset + Length < Offset)
+        return 0;
 
-    return HalSetBusDataByOffset(PCIConfiguration,
-                                 PdoExtension->ParentFdoExtension->BaseBus,
-                                 PdoExtension->Slot.u.AsULONG,
-                                 Buffer,
-                                 Offset,
-                                 Length);
+    /* A ROM can never be written, any other space is configuration space */
+    if (WhichSpace == PCI_WHICHSPACE_ROM)
+        return 0;
+
+    if (!NT_SUCCESS(PciExternalWriteDeviceConfig(PdoExtension, Buffer, Offset, Length)))
+        return 0;
+
+    return Length;
 }
 
 NTSTATUS
