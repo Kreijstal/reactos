@@ -85,7 +85,7 @@ PspGetOrSetContextKernelRoutine(IN PKAPC Apc,
     }
 
     /* Notify the Native API that we are done */
-    KeSetEvent(Event, IO_NO_INCREMENT, FALSE);
+    KeSetEvent(Event, EVENT_INCREMENT, FALSE);
 }
 
 /* EOF */
