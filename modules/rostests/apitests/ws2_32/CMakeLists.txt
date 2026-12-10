@@ -30,6 +30,7 @@ list(APPEND SOURCE
     sendflood.c
     sockopt.c
     streamclose.c
+    udplength.c
     WSAAsync.c
     WSAIoctl.c
     WSARecv.c
