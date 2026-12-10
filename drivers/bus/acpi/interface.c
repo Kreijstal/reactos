@@ -504,12 +504,154 @@ AcpiInterfaceRoutePciInterrupt(
     return STATUS_NOT_FOUND;
 }
 
+/*
+ * The interrupt translator of the devices below the ACPI bus. The PnP manager
+ * translates the interrupts of a device through the translators of the buses
+ * above it, and none of the HAL or the root maps an interrupt to an IDT entry,
+ * so the ACPI bus does that for its children and for everything below them,
+ * like the ACPI driver of Windows.
+ *
+ * The raw interrupt is taken the way the bus of the device reports it: on
+ * PNPBus for our own children (a level below 16 is an ISA IRQ the MADT
+ * interrupt source overrides route), on the legacy bus type of the device
+ * otherwise (PCI reports a global system interrupt).
+ */
+static
+NTSTATUS
+NTAPI
+AcpiTranslateInterrupt(
+    _Inout_opt_ PVOID Context,
+    _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Source,
+    _In_ RESOURCE_TRANSLATION_DIRECTION Direction,
+    _In_opt_ ULONG AlternativesCount,
+    _In_reads_opt_(AlternativesCount) IO_RESOURCE_DESCRIPTOR Alternatives[],
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _Out_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Target)
+{
+    PDRIVER_OBJECT AcpiDriverObject = Context;
+    INTERFACE_TYPE InterfaceType = PNPBus;
+    KAFFINITY Affinity;
+    ULONG Length;
+    ULONG Vector;
+    KIRQL Irql;
+
+    UNREFERENCED_PARAMETER(AlternativesCount);
+    UNREFERENCED_PARAMETER(Alternatives);
+
+    PAGED_CODE();
+
+    *Target = *Source;
+
+    if (Direction != TranslateChildToParent || Source->Type != CmResourceTypeInterrupt)
+        return STATUS_SUCCESS;
+
+    /* Message interrupts are routed by a bus driver that knows them, not here */
+    if (Source->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)
+        return STATUS_SUCCESS;
+
+    if (PhysicalDeviceObject != NULL && PhysicalDeviceObject->DriverObject != AcpiDriverObject)
+    {
+        if (!NT_SUCCESS(IoGetDeviceProperty(PhysicalDeviceObject,
+                                            DevicePropertyLegacyBusType,
+                                            sizeof(InterfaceType),
+                                            &InterfaceType,
+                                            &Length)))
+        {
+            InterfaceType = PCIBus;
+        }
+    }
+
+    Vector = HalGetInterruptVector(InterfaceType,
+                                   0,
+                                   Source->u.Interrupt.Level,
+                                   Source->u.Interrupt.Vector,
+                                   &Irql,
+                                   &Affinity);
+    if (Vector == 0)
+    {
+        DPRINT1("No vector for interrupt %lu of bus type %d\n",
+                (ULONG)Source->u.Interrupt.Vector, InterfaceType);
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    Target->u.Interrupt.Level = Irql;
+    Target->u.Interrupt.Vector = Vector;
+    Target->u.Interrupt.Affinity = Affinity;
+
+    return STATUS_TRANSLATION_COMPLETE;
+}
+
+/* The arbiters work with the interrupts as the buses report them */
+static
+NTSTATUS
+NTAPI
+AcpiTranslateInterruptRequirements(
+    _Inout_opt_ PVOID Context,
+    _In_ PIO_RESOURCE_DESCRIPTOR Source,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _Out_ PULONG TargetCount,
+    _Out_writes_(*TargetCount) PIO_RESOURCE_DESCRIPTOR *Target)
+{
+    PIO_RESOURCE_DESCRIPTOR Copy;
+
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(PhysicalDeviceObject);
+
+    PAGED_CODE();
+
+    Copy = ExAllocatePoolWithTag(PagedPool, sizeof(*Copy), 'TpcA');
+    if (Copy == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    *Copy = *Source;
+    *TargetCount = 1;
+    *Target = Copy;
+
+    return STATUS_TRANSLATION_COMPLETE;
+}
+
+static
+NTSTATUS
+Bus_PDO_QueryTranslatorInterface(
+    _In_ PPDO_DEVICE_DATA DeviceData,
+    _In_ PIO_STACK_LOCATION IrpSp)
+{
+    PTRANSLATOR_INTERFACE Translator;
+
+    if ((CM_RESOURCE_TYPE)(ULONG_PTR)IrpSp->Parameters.QueryInterface.InterfaceSpecificData !=
+        CmResourceTypeInterrupt)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    if (IrpSp->Parameters.QueryInterface.Size < sizeof(TRANSLATOR_INTERFACE))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    Translator = (PTRANSLATOR_INTERFACE)IrpSp->Parameters.QueryInterface.Interface;
+    Translator->Size = sizeof(TRANSLATOR_INTERFACE);
+    Translator->Version = 1;
+    Translator->Context = DeviceData->Common.Self->DriverObject;
+    Translator->InterfaceReference = AcpiInterfaceReference;
+    Translator->InterfaceDereference = AcpiInterfaceDereference;
+    Translator->TranslateResources = AcpiTranslateInterrupt;
+    Translator->TranslateResourceRequirements = AcpiTranslateInterruptRequirements;
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 Bus_PDO_QueryInterface(PPDO_DEVICE_DATA DeviceData,
                        PIRP Irp)
 {
   PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
   PACPI_INTERFACE_STANDARD AcpiInterface;
+
+  /* The PnP manager asks for translators with version 0 */
+  if (IsEqualGUID(IrpSp->Parameters.QueryInterface.InterfaceType,
+                  &GUID_TRANSLATOR_INTERFACE_STANDARD))
+  {
+      return Bus_PDO_QueryTranslatorInterface(DeviceData, IrpSp);
+  }
 
   if (IrpSp->Parameters.QueryInterface.Version != 1)
   {
