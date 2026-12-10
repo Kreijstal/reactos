@@ -103,6 +103,7 @@ list(APPEND SOURCE
     NtWow64VirtualMemory64.c
     NtWriteFile.c
     RegistryLazyFlush.c
+    SectionFaultWait.c
     probelib.c
     RtlAllocateHeap.c
     RtlBitmap.c

@@ -419,6 +419,13 @@ MmAccessFaultEx(IN ULONG FaultCode,
     }
 
 Retry:
+    /* About to consume a page for a section view or the cache. Like the ARM3
+     * fault paths, leave the pager its reserve while memory is short -- here,
+     * before any lock is taken, unless the caller already holds the address
+     * space, which the pager may need to page out of it. */
+    if (!AddressSpaceLocked)
+        MmThrottleForPager();
+
     /* Keep same old ReactOS Behaviour */
     if (!MI_IS_NOT_PRESENT_FAULT(FaultCode))
     {
