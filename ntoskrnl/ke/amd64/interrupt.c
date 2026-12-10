@@ -85,6 +85,10 @@ KeConnectInterrupt(IN PKINTERRUPT Interrupt)
     KIRQL OldIrql;
     KAFFINITY OldAffinity;
 
+    /* A secondary controller line has no IDT entry */
+    if (KiIsSecondaryVector(Interrupt->Vector))
+        return KiConnectSecondaryInterrupt(Interrupt);
+
     /* Validate the vector */
     if ((Interrupt->Vector < PRIMARY_VECTOR_BASE) ||
         (Interrupt->Vector > MAXIMUM_IDTVECTOR))
@@ -171,6 +175,9 @@ KeDisconnectInterrupt(IN PKINTERRUPT Interrupt)
     PKINTERRUPT VectorFirstInterrupt, NextInterrupt;
     PLIST_ENTRY HandlerHead;
     KAFFINITY OldAffinity;
+
+    if (KiIsSecondaryVector(Interrupt->Vector))
+        return KiDisconnectSecondaryInterrupt(Interrupt);
 
     /* Run on the interrupt's processor and acquire the dispatcher lock. The
      * caller may have a system affinity of its own, which is restored below */

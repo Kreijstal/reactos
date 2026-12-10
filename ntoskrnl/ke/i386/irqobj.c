@@ -400,6 +400,10 @@ KeConnectInterrupt(IN PKINTERRUPT Interrupt)
     DISPATCH_INFO Dispatch;
     KAFFINITY OldAffinity;
 
+    /* A secondary controller line has no IDT entry */
+    if (KiIsSecondaryVector(Interrupt->Vector))
+        return KiConnectSecondaryInterrupt(Interrupt);
+
     /* Get data from interrupt */
     Number = Interrupt->Number;
     Vector = Interrupt->Vector;
@@ -502,6 +506,9 @@ KeDisconnectInterrupt(IN PKINTERRUPT Interrupt)
     PKINTERRUPT NextInterrupt;
     BOOLEAN State;
     KAFFINITY OldAffinity;
+
+    if (KiIsSecondaryVector(Interrupt->Vector))
+        return KiDisconnectSecondaryInterrupt(Interrupt);
 
     /* Run on the interrupt's processor; the caller's system affinity, if
      * any, is restored below */
