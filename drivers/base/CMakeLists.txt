@@ -20,8 +20,12 @@ if(ARCH STREQUAL "amd64")
     add_subdirectory(kprofdrv)
 endif()
 
+# KDNET: the generic transport plus the per-NIC extensibility modules that
+# FreeLoader binds to it as kdstub.dll (kd_<PCI class>_<PCI vendor>.dll).
 if(ARCH STREQUAL "amd64" AND _WINKD_)
     add_subdirectory(kdnet)
+    add_subdirectory(kd_02_10ec)
+    add_subdirectory(kd_02_8086)
 endif()
 
 if(_WINKD_ AND (ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64"))

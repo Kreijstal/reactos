@@ -1,9 +1,37 @@
 # KDNET Ethernet transport
 
-This boot-time AMD64 transport uses the RTL8168/8111 PCI Ethernet controller
-or the Intel 82540EM (`e1000`) without NDIS. FreeLoader selects it as
-`kdnet.dll` with `DEBUGPORT=NET`. The e1000 backend provides a reproducible
-QEMU test target; RTL8168 remains the hardware target for the ASUS X550DP.
+This boot-time AMD64 transport debugs over Ethernet without NDIS. FreeLoader
+selects it as `kdnet.dll` with `DEBUGPORT=NET`.
+
+As on Windows, `kdnet.dll` is only the generic half (ARP, IPv4/UDP, the KDNET
+crypto and the KD session). The adapter is driven by a KDNET extensibility
+module that implements Microsoft's extensibility interface
+(`sdk/include/reactos/kdnetextensibility.h`, the Windows 11 22H2+ revision:
+15 exports, 33 imports):
+
+| Module           | Hardware                                             |
+|------------------|------------------------------------------------------|
+| `kd_02_10ec.dll` | Realtek RTL8168/8111 (`10ec:8168`, `8161`, `8162`)   |
+| `kd_02_8086.dll` | Intel e1000/e1000e family (QEMU `e1000`, `e1000e`)   |
+| `kdstub.dll`     | fallback; reports `STATUS_NOT_IMPLEMENTED`           |
+
+`kdnet.dll` imports `KdInitializeLibrary` from `kdstub.dll`. When the kernel
+debug DLL is `kdnet.dll`, FreeLoader finds the debug NIC, loads
+`kd_<PCI base class>_<PCI vendor>.dll` under the name `kdstub.dll`, and records
+the device in `LOADER_PARAMETER_EXTENSION::KdDebugDevice`, the way winload
+does. The device is `/BUSPARAMS=bus.device.function` if given, otherwise the
+first network controller (PCI class 02) for which a module exists. Without a
+module, `kdstub.dll` itself is loaded and the transport reports that there is
+no usable adapter.
+
+The interface is binary-compatible both ways: Microsoft's in-box modules of
+Windows 11 22H2 and later load on ReactOS, and these modules load on Windows.
+(Windows 10 modules expect the older 13/30 revision of the tables and refuse
+this one, as they would refuse Windows 11's `kdnet.dll`.) The modules have
+exactly one export and no imports; everything reaches the hardware through
+the import table `kdnet.dll` supplies. ReactOS modules additionally answer two
+private `KdDeviceControl` requests (`sdk/include/reactos/kdnetrosctl.h`) that
+feed the NIC harvest and `KdNetShareRingStats`.
 
 Build ReactOS with the WinKD debugger core. The built-in KDBG core consumes
 state-change packets locally and cannot drive a remote KDNET session:
@@ -110,8 +138,8 @@ tcpdump -ni <interface> -w kdnet.pcap 'udp port 50000 or udp port 50001 or arp'
 A warm restart from another operating system does not reset the RTL8168's
 PHY, so whatever its driver left there (power-down, a wake-on-LAN
 advertisement, auto-negotiation disabled) is still in effect when KDNET
-starts. The RTL8168 backend therefore records the PHY registers as it found
-them (`RTL8168 PHY as found: ...` in the trace, `NIC rtl phy-found` in the NIC
+starts. `kd_02_10ec.dll` therefore records the PHY registers as it found
+them (`RTL8168 PHY as found: ...` in the trace, the `phy*` values in the NIC
 harvest), resets the PHY, restarts auto-negotiation advertising every mode, and
 waits up to six seconds for the link before the transport starts.
 
