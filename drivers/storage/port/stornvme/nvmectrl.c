@@ -286,22 +286,27 @@ NvmpCreateAdminQueues(
 /**
  * @brief Disables and re-enables the controller, then recreates the IO queues.
  *
- * The caller holds the queue lock. Identify data is kept from startup.
+ * Identify data is kept from startup.
  */
 BOOLEAN
 NvmpResetController(
     _In_ PNVME_ADAPTER_EXTENSION Adapter)
 {
     PNVME_QUEUE_PAIR IoQueue = &Adapter->IoQueue;
+    NVME_QUEUE_LOCK Lock;
     BOOLEAN Disabled;
 
     DPRINT1("Resetting the controller\n");
 
+    NvmpAcquireQueueLock(Adapter, &Lock);
     Adapter->State = NvmeAdapterStopped;
+    NvmpReleaseQueueLock(Adapter, &Lock);
 
     Disabled = NvmpDisableController(Adapter);
 
     /* Requests are only completed once the controller can no longer DMA into them */
+    NvmpAcquireQueueLock(Adapter, &Lock);
+
     NvmpFailOutstandingRequests(Adapter, SRB_STATUS_BUS_RESET);
 
     IoQueue->SubmissionTail = 0;
@@ -311,9 +316,11 @@ NvmpResetController(
     RtlZeroMemory(IoQueue->CompletionQueue,
                   IoQueue->Depth * sizeof(*IoQueue->CompletionQueue));
 
-    /* AQA may only change while disabled */
+    /* The interrupt routine also drains the admin queue, and AQA may only change while disabled */
     if (Disabled)
         NvmpProgramAdminQueues(Adapter);
+
+    NvmpReleaseQueueLock(Adapter, &Lock);
 
     if (!Disabled)
     {
@@ -335,8 +342,10 @@ NvmpResetController(
         return FALSE;
     }
 
+    NvmpAcquireQueueLock(Adapter, &Lock);
     NvmpInitializeCommandIds(Adapter);
     Adapter->State = NvmeAdapterRunning;
+    NvmpReleaseQueueLock(Adapter, &Lock);
 
     DPRINT1("Controller is ready again\n");
 
