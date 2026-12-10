@@ -1,4 +1,5 @@
 add_subdirectory(csr)
+add_subdirectory(linux)
 if(NOT ARCH STREQUAL "arm64")
     add_subdirectory(mvdm)
 endif()
