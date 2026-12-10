@@ -67,6 +67,7 @@ extern void func_TerminateProcess(void);
 extern void func_ThreadProcessor(void);
 extern void func_Toolhelp(void);
 extern void func_FileRecordRace(void);
+extern void func_TimeSlice(void);
 extern void func_TunnelCache(void);
 extern void func_UEFIFirmware(void);
 extern void func_UsbConcurrentDevices(void);
@@ -143,6 +144,7 @@ const struct test winetest_testlist[] =
     { "ThreadProcessor",             func_ThreadProcessor },
     { "Toolhelp",                    func_Toolhelp },
     { "FileRecordRace",              func_FileRecordRace },
+    { "TimeSlice",                   func_TimeSlice },
     { "TunnelCache",                 func_TunnelCache },
     { "UEFIFirmware",                func_UEFIFirmware },
     { "UsbConcurrentDevices",        func_UsbConcurrentDevices },
