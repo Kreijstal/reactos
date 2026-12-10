@@ -43,6 +43,14 @@ HalpSetupAcpiPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     return STATUS_SUCCESS;
 }
 
+VOID
+NTAPI
+HalpPowerOffMachine(VOID)
+{
+    /* No ACPI soft off without ACPI, the caller resets instead */
+    NOTHING;
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
