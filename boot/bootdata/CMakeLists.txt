@@ -28,7 +28,13 @@ else()
     set(BTRFS_BOOT_DRIVER_LINE "btrfs.sys    = 1,,,,,,x,4,,,,1,4")
 endif()
 if(ARCH STREQUAL "amd64" AND _WINKD_)
-    set(KDNET_SETUP_LINE "kdnet.dll    = 1,,,,,,,2,,,,1,2")
+    # kdnet.dll imports its NIC module as kdstub.dll; FreeLoader picks the
+    # module (kd_02_<PCI vendor>.dll) or falls back to kdstub.dll itself.
+    string(CONCAT KDNET_SETUP_LINE
+        "kdnet.dll    = 1,,,,,,,2,,,,1,2\n"
+        "kdstub.dll   = 1,,,,,,,2,,,,1,2\n"
+        "kd_02_10ec.dll = 1,,,,,,,2,,,,1,2\n"
+        "kd_02_8086.dll = 1,,,,,,,2,,,,1,2")
 else()
     set(KDNET_SETUP_LINE "; kdnet.dll is available in AMD64 WinKD builds")
 endif()
