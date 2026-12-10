@@ -291,7 +291,6 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ps/win32.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/libsupp.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/misc.c
-    ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/rbtree.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/se/access.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/se/accesschk.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/se/acl.c
@@ -314,6 +313,11 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/wmi/smbios.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/wmi/wmi.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/wmi/wmidrv.c)
+
+# The Windows 8 red-black tree routines use RTL_RB_TREE (NT 6.2+ SDK)
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x602)
+    list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/rtl/rbtree.c)
+endif()
 
 if(DBG)
     list(APPEND SOURCE ${REACTOS_SOURCE_DIR}/ntoskrnl/se/debug.c)
