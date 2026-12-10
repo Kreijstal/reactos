@@ -36,6 +36,8 @@ typedef NTSTATUS (NTAPI *DEBUG_SERIAL_OUTPUT_INIT)(_In_opt_ struct _DEBUG_DEVICE
     _Out_opt_ PPHYSICAL_ADDRESS PAddress);
 typedef VOID     (NTAPI *DEBUG_SERIAL_OUTPUT_BYTE)(_In_ UCHAR byte);
 
+/* The interface version of Windows 11 22H2 and later: their in-box modules
+ * compare both counts for equality in KdInitializeLibrary. */
 #define KDNET_EXT_EXPORTS 15
 
 typedef struct _KDNET_EXTENSIBILITY_EXPORTS
@@ -136,6 +138,69 @@ NTSTATUS NTAPI KdInitializeLibrary(
     _In_ PKDNET_EXTENSIBILITY_IMPORTS ImportTable,
     _In_opt_ PCHAR LoaderOptions,
     _Inout_ struct _DEBUG_DEVICE_DESCRIPTOR *Device);
+
+/*
+ * An extensibility module has exactly one export, KdInitializeLibrary, and no
+ * imports: it may only call what KDNET hands it in the import table, because
+ * it also runs in the boot environment where no kernel exists.  A module
+ * defines _KDNET_EXTENSION_MACROS_ before including this header so that the
+ * ordinary kernel names below compile to calls through that table.
+ */
+#ifdef _KDNET_EXTENSION_MACROS_
+extern PKDNET_EXTENSIBILITY_IMPORTS KdNetExtensibilityImports;
+
+#undef KdGetPciDataByOffset
+#undef KdSetPciDataByOffset
+#undef KeStallExecutionProcessor
+#undef KdMapPhysicalMemory64
+#undef KdUnmapVirtualAddress
+#define KdGetPciDataByOffset      KdNetExtensibilityImports->GetPciDataByOffset
+#define KdSetPciDataByOffset      KdNetExtensibilityImports->SetPciDataByOffset
+#define KdGetPhysicalAddress      KdNetExtensibilityImports->GetPhysicalAddress
+#define KeStallExecutionProcessor KdNetExtensibilityImports->StallExecutionProcessor
+
+#undef READ_REGISTER_UCHAR
+#undef READ_REGISTER_USHORT
+#undef READ_REGISTER_ULONG
+#undef READ_REGISTER_ULONG64
+#undef WRITE_REGISTER_UCHAR
+#undef WRITE_REGISTER_USHORT
+#undef WRITE_REGISTER_ULONG
+#undef WRITE_REGISTER_ULONG64
+#undef READ_PORT_UCHAR
+#undef READ_PORT_USHORT
+#undef READ_PORT_ULONG
+#undef READ_PORT_ULONG64
+#undef WRITE_PORT_UCHAR
+#undef WRITE_PORT_USHORT
+#undef WRITE_PORT_ULONG
+#undef WRITE_PORT_ULONG64
+#define READ_REGISTER_UCHAR       KdNetExtensibilityImports->ReadRegisterUChar
+#define READ_REGISTER_USHORT      KdNetExtensibilityImports->ReadRegisterUShort
+#define READ_REGISTER_ULONG       KdNetExtensibilityImports->ReadRegisterULong
+#define READ_REGISTER_ULONG64     KdNetExtensibilityImports->ReadRegisterULong64
+#define WRITE_REGISTER_UCHAR      KdNetExtensibilityImports->WriteRegisterUChar
+#define WRITE_REGISTER_USHORT     KdNetExtensibilityImports->WriteRegisterUShort
+#define WRITE_REGISTER_ULONG      KdNetExtensibilityImports->WriteRegisterULong
+#define WRITE_REGISTER_ULONG64    KdNetExtensibilityImports->WriteRegisterULong64
+#define READ_PORT_UCHAR           KdNetExtensibilityImports->ReadPortUChar
+#define READ_PORT_USHORT          KdNetExtensibilityImports->ReadPortUShort
+#define READ_PORT_ULONG           KdNetExtensibilityImports->ReadPortULong
+#define READ_PORT_ULONG64         KdNetExtensibilityImports->ReadPortULong64
+#define WRITE_PORT_UCHAR          KdNetExtensibilityImports->WritePortUChar
+#define WRITE_PORT_USHORT         KdNetExtensibilityImports->WritePortUShort
+#define WRITE_PORT_ULONG          KdNetExtensibilityImports->WritePortULong
+#define WRITE_PORT_ULONG64        KdNetExtensibilityImports->WritePortULong64
+#define KdReadCycleCounter        KdNetExtensibilityImports->ReadCycleCounter
+#define KdSetHiberRange           KdNetExtensibilityImports->SetHiberRange
+#define KdBugCheckEx              KdNetExtensibilityImports->BugCheckEx
+#define KdMapPhysicalMemory64     KdNetExtensibilityImports->MapPhysicalMemory64
+#define KdUnmapVirtualAddress     KdNetExtensibilityImports->UnmapVirtualAddress
+#define KdNetDbgPrintf            KdNetExtensibilityImports->KdNetDbgPrintf
+#define KdNetErrorStatus          (*KdNetExtensibilityImports->KdNetErrorStatus)
+#define KdNetErrorString          (*KdNetExtensibilityImports->KdNetErrorString)
+#define KdNetHardwareID           (*KdNetExtensibilityImports->KdNetHardwareID)
+#endif /* _KDNET_EXTENSION_MACROS_ */
 
 #ifdef __cplusplus
 }
