@@ -1540,6 +1540,7 @@
 @ stdcall ZwAdjustPrivilegesToken(ptr long ptr long ptr ptr)
 @ stdcall ZwAlertThread(ptr)
 @ stdcall ZwAllocateVirtualMemory(ptr ptr long ptr long long)
+@ stdcall -version=0xA00+ ZwAllocateVirtualMemoryEx(ptr ptr ptr long long ptr long)
 @ stdcall ZwAssignProcessToJobObject(ptr ptr)
 @ stdcall ZwCancelIoFile(ptr ptr)
 @ stdcall ZwCancelIoFileEx(ptr ptr ptr)

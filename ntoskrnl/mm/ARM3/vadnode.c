@@ -268,6 +268,7 @@ MiInsertVadEx(
     _Inout_ PMMVAD Vad,
     _In_ ULONG_PTR *BaseAddress,
     _In_ SIZE_T ViewSize,
+    _In_ ULONG_PTR LowestAddress,
     _In_ ULONG_PTR HighestAddress,
     _In_ ULONG_PTR Alignment,
     _In_ ULONG AllocationType)
@@ -321,7 +322,8 @@ MiInsertVadEx(
         else
         {
             /* Find an address bottom-up */
-            Result = MiFindEmptyAddressRangeInTree(ViewSize,
+            Result = MiFindEmptyAddressRangeInTreeEx(ViewSize,
+                                                   LowestAddress,
                                                    Alignment,
                                                    &CurrentProcess->VadRoot,
                                                    &Parent,
@@ -332,7 +334,8 @@ MiInsertVadEx(
         EndingAddress = StartingAddress + ViewSize - 1;
 
         /* Check if we found a suitable location */
-        if ((Result == TableFoundNode) || (EndingAddress > HighestAddress))
+        if ((Result == TableFoundNode) || (EndingAddress > HighestAddress) ||
+            (StartingAddress < LowestAddress))
         {
             DPRINT1("Not enough free space to insert this VAD node!\n");
             #if (NTDDI_VERSION >= NTDDI_LONGHORN)
@@ -566,6 +569,19 @@ MiFindEmptyAddressRangeInTree(IN SIZE_T Length,
                               OUT PMMADDRESS_NODE *PreviousVad,
                               OUT PULONG_PTR Base)
 {
+    return MiFindEmptyAddressRangeInTreeEx(Length, 0, Alignment, Table, PreviousVad, Base);
+}
+
+/* Finds the lowest free range of Length bytes at or above LowestAddress */
+TABLE_SEARCH_RESULT
+NTAPI
+MiFindEmptyAddressRangeInTreeEx(IN SIZE_T Length,
+                                IN ULONG_PTR LowestAddress,
+                                IN ULONG_PTR Alignment,
+                                IN PMM_AVL_TABLE Table,
+                                OUT PMMADDRESS_NODE *PreviousVad,
+                                OUT PULONG_PTR Base)
+{
     PMMADDRESS_NODE Node, PreviousNode;
     ULONG_PTR PageCount, AlignmentVpn, LowVpn, HighestVpn;
     ASSERT(Length != 0);
@@ -582,6 +598,9 @@ MiFindEmptyAddressRangeInTree(IN SIZE_T Length,
     {
         LowVpn = ALIGN_UP_BY((ULONG_PTR)MmSystemRangeStart >> PAGE_SHIFT, AlignmentVpn);
     }
+
+    /* The caller may ask for a range no lower than a given address */
+    LowVpn = max(LowVpn, ALIGN_UP_BY(LowestAddress >> PAGE_SHIFT, AlignmentVpn));
 
     /* Check if the table is empty */
     if (Table->NumberGenericTableElements == 0)
