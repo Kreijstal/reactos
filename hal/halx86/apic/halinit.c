@@ -68,6 +68,11 @@ HalpInitPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     /* Measure the profile timer of the boot processor against the TSC */
     HalInitializeProfiling();
 
+    HalpInterruptControllerType = HALP_INTERRUPT_CONTROLLER_APIC;
+
+    /* Set up message-signaled interrupt support */
+    HalpInitializeMessageInterrupts();
+
     /* Enable clock interrupt handler */
     HalpEnableInterruptHandler(IDT_INTERNAL,
                                0,

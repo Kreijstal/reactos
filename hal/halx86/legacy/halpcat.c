@@ -34,8 +34,21 @@ NTSTATUS
 NTAPI
 HalpSetupAcpiPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
+#if !defined(SARCH_XBOX) && !defined(SARCH_PC98)
+    /* Bus drivers get the interrupt translators of their bridges from the HAL */
+    HalGetInterruptTranslator = HalpGetInterruptTranslator;
+#endif
+
     /* There is no ACPI on these HALs */
     return STATUS_SUCCESS;
+}
+
+VOID
+NTAPI
+HalpPowerOffMachine(VOID)
+{
+    /* No ACPI soft off without ACPI, the caller resets instead */
+    NOTHING;
 }
 
 CODE_SEG("INIT")

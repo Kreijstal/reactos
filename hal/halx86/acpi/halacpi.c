@@ -37,7 +37,7 @@ LIST_ENTRY HalpAcpiTableMatchList;
 
 ULONG HalpInvalidAcpiTable;
 
-ULONG HalpPicVectorRedirect[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+ULONG HalpIsaIrqToGsi[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 
 BOOLEAN
 NTAPI
@@ -79,6 +79,10 @@ HalpTranslateIsaInterrupt(
 BOOLEAN HalDisableFirmwareMapper = TRUE;
 PWCHAR HalHardwareIdString = L"acpipic_up";
 PWCHAR HalName = L"ACPI Compatible Eisa/Isa HAL";
+
+/* PM timer handed over by the ACPI driver */
+static ULONG HalpPmTimerPort;
+static BOOLEAN HalpPmTimerValExt;
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
@@ -804,22 +808,25 @@ HalpAcpiTableCacheInit(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 
 VOID
 NTAPI
-HaliAcpiTimerInit(IN ULONG TimerPort,
-                  IN ULONG TimerValExt)
+HaliAcpiTimerInit(
+    _In_ ULONG TimerPort,
+    _In_ BOOLEAN TimerValExt)
 {
     PAGED_CODE();
 
-    /* Is this in the init phase? */
-    if (!TimerPort)
+    /* No port means the FADT values */
+    if (TimerPort == 0)
     {
-        /* Get the data from the FADT */
-        TimerPort = HalpFixedAcpiDescTable.pm_tmr_blk_io_port;
-        TimerValExt = HalpFixedAcpiDescTable.flags & ACPI_TMR_VAL_EXT;
-        DPRINT1("ACPI Timer at: %lXh (EXT: %lu)\n", TimerPort, TimerValExt);
+        HalpPmTimerPort = HalpFixedAcpiDescTable.pm_tmr_blk_io_port;
+        HalpPmTimerValExt = (HalpFixedAcpiDescTable.flags & ACPI_TMR_VAL_EXT) ? TRUE : FALSE;
+
+        DPRINT1("ACPI timer at 0x%lX (%u-bit)\n", HalpPmTimerPort, HalpPmTimerValExt ? 32 : 24);
+        return;
     }
 
-    /* FIXME: Now proceed to the timer initialization */
-    //HalaAcpiTimerInit(TimerPort, TimerValExt);
+    /* FIXME: timekeeping does not use the PM timer yet */
+    HalpPmTimerPort = TimerPort;
+    HalpPmTimerValExt = TimerValExt;
 }
 
 /**
@@ -940,8 +947,8 @@ HalpSetupAcpiPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
         HalpPhysicalMemoryMayAppearAbove4GB = TRUE;
     }
 
-    /* Setup the ACPI timer */
-    HaliAcpiTimerInit(0, 0);
+    /* Set up the ACPI timer from the FADT */
+    HaliAcpiTimerInit(0, FALSE);
 
     /* Do we have a low stub address yet? */
     if (!HalpLowStubPhysicalAddress.QuadPart)
@@ -962,6 +969,15 @@ HalpSetupAcpiPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     PhysicalAddress.QuadPart = 0x100000;
     HalpVirtAddrForFlush = HalpMapPhysicalMemory64(PhysicalAddress, 1);
     HalpPteForFlush = HalAddressToPte(HalpVirtAddrForFlush);
+
+    /* Route ISA interrupts through the translator */
+    HalGetInterruptTranslator = HalpGetInterruptTranslator;
+
+    /* The power management entry exists from dispatch table version 3 on */
+    if (HalDispatchTableVersion >= 3)
+    {
+        HalInitPowerManagement = HaliInitPowerManagement;
+    }
 
     /* Don't do this again */
     HalpProcessedACPIPhase0 = TRUE;
@@ -1063,6 +1079,12 @@ HalpInitializePciBus(VOID)
 {
     /* Setup the PCI stub support */
     HalpInitializePciStubs();
+
+    /* Tell the resource arbiters where the configuration windows are */
+    HalpPublishMmConfigRanges();
+
+    /* Devices DMA to physical addresses, so no remapping the firmware left on may stay */
+    HalpQuiesceDmaRemapping();
 
     /* Set the NMI crash flag */
     HalpGetNMICrashFlag();

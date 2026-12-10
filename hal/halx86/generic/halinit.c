@@ -20,6 +20,7 @@ BOOLEAN HalpOnlyBootProcessor;
 BOOLEAN HalpPciLockSettings;
 BOOLEAN HalBootViaEfi;
 PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
+ULONG HalpInterruptControllerType;
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
@@ -314,9 +315,11 @@ HalInitSystem(
         HalInitPnpDriver = HaliInitPnpDriver;
         HalGetDmaAdapter = HalpGetDmaAdapter;
 
-        HalGetInterruptTranslator = NULL;  // FIXME: TODO
         HalResetDisplay = HalpBiosDisplayReset;
         HalHaltSystem = HaliHaltSystem;
+
+        /* GPIO blocks and other secondary controllers find their GSIV range here */
+        HalpInitializeSecondaryInterrupts();
 
         /* Setup I/O space */
         HalpDefaultIoSpace.Next = HalpAddressUsageList;

@@ -203,6 +203,9 @@ HalGetDmaAlignment(
     return 0;
 }
 
+#if defined(_M_ARM64)
+/* halx86 implements these */
+
 NTSTATUS
 NTAPI
 HalEnableInterrupt(
@@ -353,6 +356,8 @@ HalpGetMessageRoutingInfo(
     return STATUS_SUCCESS;
 }
 
+#endif /* _M_ARM64 */
+
 NTSTATUS
 NTAPI
 HalGetMemoryCachingRequirements(
@@ -369,6 +374,9 @@ HalGetMemoryCachingRequirements(
     *CacheType = MmNonCached;
     return STATUS_SUCCESS;
 }
+
+#if defined(_M_ARM64)
+/* halx86 implements these */
 
 NTSTATUS
 NTAPI
@@ -442,6 +450,8 @@ HalFreeHardwareCounters(
     return STATUS_SUCCESS;
 }
 
+#endif /* _M_ARM64 */
+
 /*
  * Windows 8+ DMA Crash Dump Register APIs (NT 6.2+)
  * Extended crash dump register allocation with support for multiple register sets.
@@ -477,6 +487,9 @@ HalDmaFreeCrashDumpRegistersEx(
     UNREFERENCED_PARAMETER(Type);
     return STATUS_SUCCESS;
 }
+
+#if defined(_M_ARM64)
+/* halx86 implements these */
 
 NTSTATUS
 NTAPI
@@ -549,6 +562,8 @@ HalQueryEnvironmentVariableInfoEx(
     UNREFERENCED_PARAMETER(MaximumVariableSize);
     return STATUS_NOT_SUPPORTED;
 }
+
+#endif /* _M_ARM64 */
 
 /*
  * Windows 8.1+ APIs (NT 6.3+)

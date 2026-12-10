@@ -310,6 +310,28 @@ HalpReleasePciDeviceForDebugging(
     IN OUT PDEBUG_DEVICE_DESCRIPTOR PciDevice
 );
 
+CODE_SEG("INIT")
+ULONG
+NTAPI
+HalpGetPciDataByOffset(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length
+);
+
+CODE_SEG("INIT")
+ULONG
+NTAPI
+HalpSetPciDataByOffset(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length
+);
+
 //
 // Memory routines
 //
@@ -345,6 +367,9 @@ HalpMapPhysicalMemory64(
     IN PFN_COUNT PageCount
 );
 
+/* PCI DMA snoops the caches here, so the debugger context maps like any other range */
+#define HalpMapDebugMemory HalpMapPhysicalMemory64
+
 VOID
 NTAPI
 HalpUnmapVirtualAddress(
@@ -378,6 +403,96 @@ HaliSetSystemInformation(
     IN ULONG BufferSize,
     IN OUT PVOID Buffer
 );
+
+//
+// Secondary Interrupt Controllers
+//
+
+/* GSIVs past every wired input that a secondary controller, such as a GPIO block, serves */
+#define HALP_SECONDARY_GSIV_BASE    1024
+#define HALP_SECONDARY_GSIV_COUNT   512
+
+#define HalpIsSecondaryGsiv(Gsiv) \
+    (((Gsiv) >= HALP_SECONDARY_GSIV_BASE) && ((Gsiv) - HALP_SECONDARY_GSIV_BASE < HALP_SECONDARY_GSIV_COUNT))
+
+/* The line a secondary GSIV is delivered through */
+typedef struct _HALP_PRIMARY_LINE
+{
+    USHORT Size;
+    USHORT Version;
+    ULONG PrimaryGsiv;
+    KIRQL PrimaryIrql;
+    GROUP_AFFINITY PrimaryAffinity;
+    KINTERRUPT_MODE InterruptMode;
+    KINTERRUPT_POLARITY Polarity;
+} HALP_PRIMARY_LINE, *PHALP_PRIMARY_LINE;
+
+typedef NTSTATUS (NTAPI *PHALP_SECONDARY_ENABLE)(_In_ PVOID Context, _In_ ULONG Gsiv, _In_ KINTERRUPT_MODE Mode, _In_ KINTERRUPT_POLARITY Polarity, _In_ PVOID ControllerContext);
+typedef NTSTATUS (NTAPI *PHALP_SECONDARY_DISABLE)(_In_ PVOID Context, _In_ ULONG Gsiv);
+typedef NTSTATUS (NTAPI *PHALP_SECONDARY_MASK)(_In_ PVOID Context, _In_ ULONG Flags, _In_ ULONG Gsiv);
+typedef NTSTATUS (NTAPI *PHALP_SECONDARY_QUERY_PRIMARY)(_In_ PVOID Context, _In_ ULONG Gsiv, _Out_ PHALP_PRIMARY_LINE PrimaryLine);
+
+#define HALP_SECONDARY_PROVIDER_VERSION 1
+
+/* What a secondary controller registers with HalRegisterSecondaryInterruptInterface */
+typedef struct _HALP_SECONDARY_PROVIDER
+{
+    USHORT Size;
+    USHORT Version;
+    PVOID Context;
+    ULONG GsivBase;
+    USHORT GsivSize;
+    PDRIVER_OBJECT DriverObject;
+    PHALP_SECONDARY_ENABLE EnableInterrupt;
+    PHALP_SECONDARY_DISABLE DisableInterrupt;
+    PHALP_SECONDARY_MASK MaskInterrupt;
+    PHALP_SECONDARY_MASK UnmaskInterrupt;
+    PHALP_SECONDARY_QUERY_PRIMARY QueryPrimaryInterrupt;
+    PVOID RequestInterrupt;
+    PVOID QueryLineInformation;
+} HALP_SECONDARY_PROVIDER, *PHALP_SECONDARY_PROVIDER;
+
+#define HALP_SECONDARY_INFORMATION_VERSION 1
+
+/* What HalSecondaryInterruptInformation returns to a secondary controller */
+typedef struct _HALP_SECONDARY_INFORMATION
+{
+    USHORT Version;
+    ULONG GsivRangeStart;
+    ULONG GsivRangeSize;
+    PVOID MaskInterrupt;
+    PVOID UnmaskInterrupt;
+    PVOID InvokeIsrForGsiv;
+    PVOID UnregisterInterface;
+    PVOID RequestInterrupt;
+} HALP_SECONDARY_INFORMATION, *PHALP_SECONDARY_INFORMATION;
+
+VOID
+NTAPI
+HalpInitializeSecondaryInterrupts(VOID);
+
+NTSTATUS
+NTAPI
+HalpQuerySecondaryInformation(
+    _Out_writes_bytes_(BufferSize) PVOID Buffer,
+    _In_ ULONG BufferSize,
+    _Out_ PULONG ReturnedLength);
+
+NTSTATUS
+NTAPI
+HalpRegisterSecondaryProvider(
+    _In_reads_bytes_(BufferSize) PVOID Buffer,
+    _In_ ULONG BufferSize);
+
+NTSTATUS
+NTAPI
+HalpEnableSecondaryLine(
+    _In_ PINTERRUPT_VECTOR_DATA VectorData);
+
+NTSTATUS
+NTAPI
+HalpDisableSecondaryLine(
+    _In_ PINTERRUPT_VECTOR_DATA VectorData);
 
 //
 // BIOS Routines
@@ -511,6 +626,10 @@ HalpBuildAddressMap(
     VOID
 );
 
+VOID
+NTAPI
+HalpPowerOffMachine(VOID);
+
 CODE_SEG("INIT")
 VOID
 NTAPI
@@ -557,6 +676,19 @@ NTSTATUS
 NTAPI
 HaliInitPnpDriver(
     VOID
+);
+
+/* acpi/irqtrans.c, legacy/irqtrans.c */
+NTSTATUS
+NTAPI
+HalpGetInterruptTranslator(
+    _In_ INTERFACE_TYPE ParentInterfaceType,
+    _In_ ULONG ParentBusNumber,
+    _In_ INTERFACE_TYPE BridgeInterfaceType,
+    _In_ USHORT Size,
+    _In_ USHORT Version,
+    _Out_ PTRANSLATOR_INTERFACE Translator,
+    _Out_ PULONG BridgeBusNumber
 );
 
 CODE_SEG("INIT")
@@ -608,6 +740,8 @@ HalInitializeBios(
     _In_ ULONG Phase,
     _In_ PLOADER_PARAMETER_BLOCK LoaderBlock
 );
+
+extern BOOLEAN HalpVideoBiosPresent;
 
 #ifdef _M_AMD64
 #define KfLowerIrql KeLowerIrql
@@ -662,3 +796,34 @@ typedef VOID
     _In_opt_ PVOID ResetData);
 extern PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
 extern const USHORT HalpBuildType;
+
+/* Interrupt controller this HAL drives, the PIC one being the default */
+#define HALP_INTERRUPT_CONTROLLER_PIC   0
+#define HALP_INTERRUPT_CONTROLLER_APIC  1
+extern ULONG HalpInterruptControllerType;
+
+/* Device vectors given to the ACPI driver, see HalpBuildAcpiResourceList */
+BOOLEAN
+NTAPI
+HalpIsVectorGrantable(
+    _In_ ULONG Vector);
+
+VOID
+NTAPI
+HalpGrantVector(
+    _In_ ULONG Vector);
+
+/* Interrupt controller routines for the ACPI power management dispatch */
+ULONG
+NTAPI
+HalpGetInterruptControllerVersion(
+    _In_ ULONG InterruptBase);
+
+BOOLEAN
+NTAPI
+HalpIsInterruptInputValid(
+    _In_ ULONG Input);
+
+VOID
+NTAPI
+HalpRestoreInterruptController(VOID);
