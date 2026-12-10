@@ -58,7 +58,11 @@ if(CCACHE_PROGRAM)
     set(CMAKE_ASM_COMPILER_LAUNCHER "${CCACHE_PROGRAM}" CACHE FILEPATH "ASM compiler launcher" FORCE)
 endif()
 
-set(CMAKE_C_CREATE_STATIC_LIBRARY "<CMAKE_AR> crT <TARGET> <LINK_FLAGS> <OBJECTS>")
+# ar only adds and replaces members: start from an empty archive, or an object
+# dropped from a library's sources stays in it and keeps getting linked
+set(CMAKE_C_CREATE_STATIC_LIBRARY
+    "\"${CMAKE_COMMAND}\" -E rm -f <TARGET>"
+    "<CMAKE_AR> crT <TARGET> <LINK_FLAGS> <OBJECTS>")
 set(CMAKE_CXX_CREATE_STATIC_LIBRARY ${CMAKE_C_CREATE_STATIC_LIBRARY})
 set(CMAKE_ASM_CREATE_STATIC_LIBRARY ${CMAKE_C_CREATE_STATIC_LIBRARY})
 
