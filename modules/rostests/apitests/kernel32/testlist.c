@@ -71,6 +71,7 @@ extern void func_TimeSlice(void);
 extern void func_TunnelCache(void);
 extern void func_UEFIFirmware(void);
 extern void func_UsbConcurrentDevices(void);
+extern void func_UsbDiskDescriptor(void);
 extern void func_UsbDiskQueue(void);
 extern void func_UsbDiskRemoval(void);
 extern void func_UsbDiskVerify(void);
@@ -148,6 +149,7 @@ const struct test winetest_testlist[] =
     { "TunnelCache",                 func_TunnelCache },
     { "UEFIFirmware",                func_UEFIFirmware },
     { "UsbConcurrentDevices",        func_UsbConcurrentDevices },
+    { "UsbDiskDescriptor",           func_UsbDiskDescriptor },
     { "UsbDiskQueue",                func_UsbDiskQueue },
     { "UsbDiskRemoval",              func_UsbDiskRemoval },
     { "UsbDiskVerify",               func_UsbDiskVerify },
