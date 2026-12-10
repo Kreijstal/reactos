@@ -27,7 +27,7 @@ else()
     set(FLOPPY_BOOT_DRIVER_LINE "floppy.sys   = 1,,,,,,x,4,,,,1,4")
     set(BTRFS_BOOT_DRIVER_LINE "btrfs.sys    = 1,,,,,,x,4,,,,1,4")
 endif()
-if(ARCH STREQUAL "amd64" AND _WINKD_)
+if(ARCH STREQUAL "amd64" AND _WINKD_ AND DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
     # kdnet.dll imports its NIC module as kdstub.dll; FreeLoader picks the
     # module (kd_02_<PCI vendor>.dll) or falls back to kdstub.dll itself.
     string(CONCAT KDNET_SETUP_LINE
@@ -36,7 +36,7 @@ if(ARCH STREQUAL "amd64" AND _WINKD_)
         "kd_02_10ec.dll = 1,,,,,,,2,,,,1,2\n"
         "kd_02_8086.dll = 1,,,,,,,2,,,,1,2")
 else()
-    set(KDNET_SETUP_LINE "; kdnet.dll is available in AMD64 WinKD builds")
+    set(KDNET_SETUP_LINE "; kdnet.dll is available in AMD64 NT10 WinKD builds")
 endif()
 if(_WINKD_ AND (ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64"))
     set(KDUSB_SETUP_LINE "kdusb.dll    = 1,,,,,,,2,,,,1,2")

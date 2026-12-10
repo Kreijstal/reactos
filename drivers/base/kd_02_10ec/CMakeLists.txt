@@ -21,6 +21,9 @@ target_compile_definitions(kd_02_10ec PRIVATE RTL8168_EARLY _KDNET_EXTENSION_MAC
 target_include_directories(kd_02_10ec PRIVATE ${RTL8168_DIR})
 
 set_module_type(kd_02_10ec kerneldll ENTRYPOINT 0)
+# Compilers emit memset/memcpy for structure and buffer clears; take them
+# from the static kernel CRT, since the module may not import them.
+target_link_libraries(kd_02_10ec libcntpr)
 add_dependencies(kd_02_10ec psdk bugcodes)
 
 add_cd_file(TARGET kd_02_10ec DESTINATION reactos/system32 NO_CAB FOR all)
