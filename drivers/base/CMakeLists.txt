@@ -22,7 +22,9 @@ endif()
 
 # KDNET: the generic transport plus the per-NIC extensibility modules that
 # FreeLoader binds to it as kdstub.dll (kd_<PCI class>_<PCI vendor>.dll).
-if(ARCH STREQUAL "amd64" AND _WINKD_)
+# The extensibility interface is Windows 10's: it passes the NT10 layout of
+# DEBUG_DEVICE_DESCRIPTOR, which older targets do not have.
+if(ARCH STREQUAL "amd64" AND _WINKD_ AND DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
     add_subdirectory(kdnet)
     add_subdirectory(kd_02_10ec)
     add_subdirectory(kd_02_8086)
