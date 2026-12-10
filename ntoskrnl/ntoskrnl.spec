@@ -79,12 +79,15 @@
 @ stdcall ExAllocatePoolWithQuota(long long)
 @ stdcall ExAllocatePoolWithQuotaTag(long long long)
 @ stdcall ExAllocatePoolWithTag(long long long)
+@ stdcall -version=0x603+ ExAllocateTimer(ptr ptr long)
 @ stdcall ExAllocatePoolWithTagPriority(long long long long)
 @ stdcall ExConvertExclusiveToSharedLite(ptr)
+@ stdcall -version=0x603+ ExCancelTimer(ptr ptr)
 @ stdcall ExCreateCallback(ptr ptr long long)
 @ stdcall ExDeleteNPagedLookasideList(ptr)
 @ stdcall ExDeletePagedLookasideList(ptr)
 @ stdcall ExDeleteResourceLite(ptr)
+@ stdcall -version=0x603+ ExDeleteTimer(ptr long long ptr)
 @ extern ExDesktopObjectType
 @ stdcall ExDisableResourceBoostLite(ptr)
 @ fastcall ExEnterCriticalRegionAndAcquireFastMutexUnsafe(ptr)
@@ -170,6 +173,7 @@
 @ extern ExSemaphoreObjectType
 @ stdcall ExSetResourceOwnerPointer(ptr ptr)
 @ stdcall ExSetTimerResolution(long long)
+@ stdcall -version=0x603+ ExSetTimer(ptr int64 int64 ptr)
 @ stdcall ExSizeOfRundownProtectionCacheAware()
 @ stdcall ExSystemExceptionFilter()
 @ stdcall ExSystemTimeToLocalTime(ptr ptr)
