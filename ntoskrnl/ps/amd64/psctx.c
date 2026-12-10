@@ -379,8 +379,12 @@ PspGetOrSetContextKernelRoutine(
 
     }
 
-    /* Notify the Native API that we are done */
-    KeSetEvent(&GetSetContext->Event, IO_NO_INCREMENT, FALSE);
+    /* Notify the Native API that we are done. The requester waits for
+       nothing but this, and runs at once when it is signaled, ahead of
+       threads of its priority that use their whole quantum: with the event
+       signaled without a boost, it waited for one of them to give up the
+       processor, two quanta (375 ms) with both processors busy. */
+    KeSetEvent(&GetSetContext->Event, EVENT_INCREMENT, FALSE);
 }
 
 /* EOF */
