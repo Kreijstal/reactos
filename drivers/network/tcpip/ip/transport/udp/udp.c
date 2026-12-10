@@ -361,7 +361,8 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
   PADDRESS_FILE AddrFile;
   PUDP_HEADER UDPHeader;
   PIP_ADDRESS DstAddress, SrcAddress;
-  UINT DataSize, i;
+  UINT Checksum, DataSize, Length;
+  UINT PayloadSize;
 
   TI_DbgPrint(MAX_TRACE, ("Called.\n"));
 
@@ -386,25 +387,33 @@ VOID UDPReceive(PIP_INTERFACE Interface, PIP_PACKET IPPacket)
 
   UDPHeader = (PUDP_HEADER)IPPacket->Data;
 
-  /* Calculate and validate UDP checksum */
-  i = UDPv4ChecksumCalculate(IPv4Header,
-                             (PUCHAR)UDPHeader,
-                             WH2N(UDPHeader->Length));
-  if (i != DH2N(0x0000FFFF) && UDPHeader->Checksum != 0)
+  /* IPv4Receive only passes on datagrams that hold their header */
+  ASSERT(IPPacket->TotalSize >= IPPacket->HeaderSize);
+  PayloadSize = IPPacket->TotalSize - IPPacket->HeaderSize;
+  if (PayloadSize < sizeof(UDP_HEADER))
   {
-      TI_DbgPrint(MIN_TRACE, ("Bad checksum on packet received.\n"));
-      return;
-  }
-
-  /* Sanity checks */
-  i = WH2N(UDPHeader->Length);
-  if ((i < sizeof(UDP_HEADER)) || (i > IPPacket->TotalSize - IPPacket->Position)) {
     /* Incorrect or damaged packet received, discard it */
     TI_DbgPrint(MIN_TRACE, ("Incorrect or damaged UDP packet received.\n"));
     return;
   }
 
-  DataSize = i - sizeof(UDP_HEADER);
+  /* Sanity checks: the UDP length may not claim more than the IP payload */
+  Length = WH2N(UDPHeader->Length);
+  if ((Length < sizeof(UDP_HEADER)) || (Length > PayloadSize))
+  {
+    /* Incorrect or damaged packet received, discard it */
+    TI_DbgPrint(MIN_TRACE, ("Incorrect or damaged UDP packet received.\n"));
+    return;
+  }
+  DataSize = Length - sizeof(UDP_HEADER);
+
+  /* Calculate and validate UDP checksum, over the length just validated */
+  Checksum = UDPv4ChecksumCalculate(IPv4Header, (PUCHAR)UDPHeader, Length);
+  if (Checksum != DH2N(0x0000FFFF) && UDPHeader->Checksum != 0)
+  {
+      TI_DbgPrint(MIN_TRACE, ("Bad checksum on packet received.\n"));
+      return;
+  }
 
   /* Go to UDP data area */
   IPPacket->Data = (PVOID)((ULONG_PTR)IPPacket->Data + sizeof(UDP_HEADER));
