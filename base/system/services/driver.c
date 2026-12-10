@@ -144,7 +144,6 @@ ScmGetDriverStatus(PSERVICE lpService,
     ULONG BufferLength;
     ULONG DataLength;
     ULONG Index;
-    DWORD dwError = ERROR_SUCCESS;
     BOOLEAN bFound = FALSE;
     DWORD dwPreviousState;
 
@@ -304,7 +303,7 @@ ScmGetDriverStatus(PSERVICE lpService,
                       sizeof(SERVICE_STATUS));
     }
 
-    DPRINT("ScmGetDriverStatus() done (Error: %lu)\n", dwError);
+    DPRINT("ScmGetDriverStatus() done\n");
 
     return ERROR_SUCCESS;
 }
