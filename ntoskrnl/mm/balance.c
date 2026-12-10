@@ -536,18 +536,19 @@ MmRequestPageMemoryConsumer(ULONG Consumer, BOOLEAN CanWait,
 {
     PFN_NUMBER Page;
 
-    /* Delay some requests for the Memory Manager to recover pages (CORE-17624).
-     * FIXME: This is suboptimal.
+    /*
+     * No waiting here. This used to put every hundredth request to sleep until
+     * the next clock tick, to give the balancer time when a file copy filled
+     * the cache faster than it was trimmed (CORE-17624) -- whether memory was
+     * short or not, and with whatever locks the caller held. Every page
+     * brought in for an image or a mapped file comes through here, so loading
+     * a large program slept once per 400 KB: Firefox reading its 180 MB
+     * xul.dll in spent seconds asleep with the processor idle.
+     *
+     * Windows makes a page consumer wait only while free pages are short
+     * (MiEnsureAvailablePageOrWait), and so does ReactOS now: the fault paths
+     * call MmThrottleForPager before they take any lock.
      */
-#ifndef _M_ARM64
-    static INT i = 0;
-    static LARGE_INTEGER TinyTime = {{-1L, -1L}};
-    if (i++ >= 100)
-    {
-        KeDelayExecutionThread(KernelMode, FALSE, &TinyTime);
-        i = 0;
-    }
-#endif
 
     /*
      * Actually allocate the page.
