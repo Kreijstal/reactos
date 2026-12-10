@@ -154,6 +154,8 @@ HalpRequestSecondaryInterrupt(
     return STATUS_NOT_SUPPORTED;
 }
 
+/* The private dispatch routines, which it has since Windows 8 */
+#if (NTDDI_VERSION >= NTDDI_WIN8)
 static
 BOOLEAN
 NTAPI
@@ -230,6 +232,7 @@ HalpSecondaryInterruptQueryPrimaryInformation(
 
     return Status;
 }
+#endif
 
 VOID
 NTAPI
@@ -237,11 +240,13 @@ HalpInitializeSecondaryInterrupts(VOID)
 {
     KeInitializeSpinLock(&HalpSecondaryLock);
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     HalSecondaryInterruptQueryPrimaryInformation = HalpSecondaryInterruptQueryPrimaryInformation;
     HalMaskInterrupt = HalpMaskSecondaryInterrupt;
     HalUnmaskInterrupt = HalpUnmaskSecondaryInterrupt;
     HalIsInterruptTypeSecondary = HalpIsInterruptTypeSecondary;
     HalAllocateGsivForSecondaryInterrupt = HalpAllocateGsivForSecondaryInterrupt;
+#endif
 }
 
 /**
