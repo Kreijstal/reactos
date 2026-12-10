@@ -59,6 +59,15 @@ HalpQueryPicLineTranslator(
     _Out_ PULONG Length
 );
 
+CODE_SEG("PAGE")
+NTSTATUS
+NTAPI
+HalpQueryApicLineTranslator(
+    _Out_writes_bytes_(Size) PVOID Interface,
+    _In_ ULONG Size,
+    _Out_ PULONG Length
+);
+
 /* acpi/mmconfig.c */
 CODE_SEG("INIT")
 NTSTATUS
