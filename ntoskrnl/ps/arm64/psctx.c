@@ -337,5 +337,5 @@ PspGetOrSetContextKernelRoutine(
     }
 
     /* Signal the waiting thread that we are done */
-    KeSetEvent(&GetSetContext->Event, IO_NO_INCREMENT, FALSE);
+    KeSetEvent(&GetSetContext->Event, EVENT_INCREMENT, FALSE);
 }
