@@ -94,11 +94,11 @@
 /* ETHREAD.LpcReplyMessageId -> AlpcMessageId at Vista+ */
 /* (also defined in lpc.h for LPC subsystem files) */
 
-/* KTHREAD.Quantum -> ResourceIndex (same byte overlay) at Win7, Spare04 at Vista.
+/* KTHREAD.Quantum -> the byte of ResourceIndex at Win7, Spare04 at Vista.
  * The quantum management changed to QuantumTarget at Vista+, but for skeleton
  * compatibility we redirect the field name to the same physical byte. */
 #if (NTDDI_VERSION >= NTDDI_WIN7)
-#define Quantum         ResourceIndex
+#define Quantum         KiQuantum /* ResourceIndex's byte, signed */
 #elif (NTDDI_VERSION >= NTDDI_LONGHORN)
 #define Quantum         Spare04
 #endif

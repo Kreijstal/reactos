@@ -1606,6 +1606,16 @@ typedef struct _KTHREAD
             UCHAR WaitBlockFill2[2 * sizeof(KWAIT_BLOCK) + FIELD_OFFSET(KWAIT_BLOCK, SpareByte)]; // 71 / 139
             UCHAR ResourceIndex;
         };
+#ifdef _NTOSKRNL_
+        struct
+        {
+            /* ReactOS keeps the tick quantum of the thread in this byte. It
+               is decremented below zero and tested for that: it must be
+               signed. */
+            UCHAR WaitBlockFillQ[2 * sizeof(KWAIT_BLOCK) + FIELD_OFFSET(KWAIT_BLOCK, SpareByte)];
+            SCHAR KiQuantum;
+        };
+#endif
         struct
         {
             UCHAR WaitBlockFill3[3 * sizeof(KWAIT_BLOCK) + FIELD_OFFSET(KWAIT_BLOCK, SpareByte)]; // 95 / 187
@@ -2188,6 +2198,16 @@ typedef struct _KTHREAD
             UCHAR SchedulerApcFill0[FIELD_OFFSET(KAPC, SpareByte0)]; // 32bit:  1/0x01, 64bit: 1/0x01
             UCHAR ResourceIndex;
         };
+#ifdef _NTOSKRNL_
+        struct
+        {
+            /* ReactOS keeps the tick quantum of the thread in this byte. It
+               is decremented below zero and tested for that: it must be
+               signed. */
+            UCHAR SchedulerApcFillQ[FIELD_OFFSET(KAPC, SpareByte0)];
+            SCHAR KiQuantum;
+        };
+#endif
         struct
         {
             UCHAR SchedulerApcFill1[FIELD_OFFSET(KAPC, SpareByte1)]; // 32bit:  3/0x03, 64bit: 3/0x03
