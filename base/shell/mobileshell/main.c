@@ -327,7 +327,8 @@ MsTitleRect(
     return Title;
 }
 
-/* The title takes the top, square tiles fill a grid below it, two across in portrait */
+/* The title takes the top, square tiles fill a grid below it, two across in portrait
+   and two rows in landscape */
 static
 VOID
 NTAPI
@@ -339,7 +340,7 @@ MsLayoutLauncher(
 
     GetClientRect(Window, &Client);
 
-    Columns = (Client.right > Client.bottom) ? MS_TILE_COUNT : 2;
+    Columns = (Client.right > Client.bottom) ? (MS_TILE_COUNT + 1) / 2 : 2;
     Margin = min(Client.right, Client.bottom) / 16;
     Gap = Margin / 2;
     Header = MsTitleRect(&Client).bottom + Margin;
@@ -824,9 +825,10 @@ wWinMain(
     MsScreenHeight = GetSystemMetrics(SM_CYSCREEN);
     MsBarHeight = max(48, min(MsScreenWidth, MsScreenHeight) / 7);
 
-    /* Two tiles across a portrait screen, small enough for four rows above the bar */
+    /* Two tiles across a portrait screen, small enough for four rows above the bar;
+       on a landscape screen two rows, with the title band above them */
     MsTileSize = (MsScreenWidth > MsScreenHeight) ?
-                 min(MsScreenWidth * 6 / 25, (MsScreenHeight - MsBarHeight) / 2) :
+                 min(MsScreenWidth * 7 / 36, (MsScreenHeight - MsBarHeight) * 2 / 7) :
                  min(MsScreenWidth * 13 / 32, (MsScreenHeight - MsBarHeight) * 2 / 11);
 
     if (!MsRegisterClasses())
