@@ -489,7 +489,117 @@ HalpTranslatePicLineRequirement(
     return STATUS_TRANSLATION_COMPLETE;
 }
 
+/*
+ * Maps an interrupt of a HAL bus device on the APIC HAL to its vector. The
+ * device reports it on PNPBus, so a level below 16 is an ISA IRQ the MADT
+ * interrupt source overrides route, as HalGetInterruptVector takes it.
+ */
+static
+CODE_SEG("PAGE")
+NTSTATUS
+NTAPI
+HalpTranslateApicLine(
+    _Inout_opt_ PVOID Context,
+    _In_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Source,
+    _In_ RESOURCE_TRANSLATION_DIRECTION Direction,
+    _In_opt_ ULONG AlternativesCount,
+    _In_reads_opt_(AlternativesCount) IO_RESOURCE_DESCRIPTOR Alternatives[],
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _Out_ PCM_PARTIAL_RESOURCE_DESCRIPTOR Target)
+{
+    KAFFINITY Affinity;
+    KIRQL Irql;
+    ULONG Vector;
+
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(AlternativesCount);
+    UNREFERENCED_PARAMETER(Alternatives);
+    UNREFERENCED_PARAMETER(PhysicalDeviceObject);
+
+    PAGED_CODE();
+
+    *Target = *Source;
+
+    if (Direction != TranslateChildToParent)
+        return STATUS_SUCCESS;
+
+    Vector = HalGetInterruptVector(PNPBus,
+                                   0,
+                                   Source->u.Interrupt.Level,
+                                   Source->u.Interrupt.Vector,
+                                   &Irql,
+                                   &Affinity);
+    if (Vector == 0)
+        return STATUS_UNSUCCESSFUL;
+
+    Target->u.Interrupt.Level = Irql;
+    Target->u.Interrupt.Vector = Vector;
+    Target->u.Interrupt.Affinity = Affinity;
+    return STATUS_TRANSLATION_COMPLETE;
+}
+
+/* The arbiter takes the interrupts of the HAL bus devices as they are reported */
+static
+CODE_SEG("PAGE")
+NTSTATUS
+NTAPI
+HalpCopyApicLineRequirement(
+    _Inout_opt_ PVOID Context,
+    _In_ PIO_RESOURCE_DESCRIPTOR Source,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject,
+    _Out_ PULONG TargetCount,
+    _Out_ PIO_RESOURCE_DESCRIPTOR *Target)
+{
+    PIO_RESOURCE_DESCRIPTOR Output;
+
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(PhysicalDeviceObject);
+
+    PAGED_CODE();
+
+    Output = ExAllocatePoolWithTag(PagedPool, sizeof(*Output), TAG_HAL);
+    if (Output == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    *Output = *Source;
+    *TargetCount = 1;
+    *Target = Output;
+    return STATUS_TRANSLATION_COMPLETE;
+}
+
 /* PUBLIC FUNCTIONS ***********************************************************/
+
+/**
+ * @brief
+ * Returns the interrupt translator of the HAL bus devices on the APIC HAL,
+ * which turns the SCI into its vector.
+ */
+CODE_SEG("PAGE")
+NTSTATUS
+NTAPI
+HalpQueryApicLineTranslator(
+    _Out_writes_bytes_(Size) PVOID Interface,
+    _In_ ULONG Size,
+    _Out_ PULONG Length)
+{
+    PTRANSLATOR_INTERFACE Translator = Interface;
+
+    PAGED_CODE();
+
+    *Length = sizeof(TRANSLATOR_INTERFACE);
+    if (Size < sizeof(TRANSLATOR_INTERFACE))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    RtlZeroMemory(Translator, sizeof(TRANSLATOR_INTERFACE));
+    Translator->Size = sizeof(TRANSLATOR_INTERFACE);
+    Translator->Version = HAL_IRQ_TRANSLATOR_VERSION;
+    Translator->InterfaceReference = HalpIsaTranslatorReference;
+    Translator->InterfaceDereference = HalpIsaTranslatorReference;
+    Translator->TranslateResources = HalpTranslateApicLine;
+    Translator->TranslateResourceRequirements = HalpCopyApicLineRequirement;
+
+    return STATUS_SUCCESS;
+}
 
 /**
  * @brief

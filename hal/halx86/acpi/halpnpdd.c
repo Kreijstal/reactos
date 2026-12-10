@@ -157,16 +157,16 @@ HalpQueryInterface(IN PDEVICE_OBJECT DeviceObject,
                    IN PINTERFACE Interface,
                    OUT PULONG Length)
 {
-    /* On the PIC HAL the SCI is reported as a line, the HAL bus devices translate it */
+    /* The SCI is reported as a line, the HAL bus devices translate it */
     if (IsEqualIID(InterfaceType, &GUID_TRANSLATOR_INTERFACE_STANDARD))
     {
-        if (((CM_RESOURCE_TYPE)(ULONG_PTR)InterfaceSpecificData == CmResourceTypeInterrupt) &&
-            (HalpInterruptControllerType == HALP_INTERRUPT_CONTROLLER_PIC))
-        {
-            return HalpQueryPicLineTranslator(Interface, InterfaceBufferSize, Length);
-        }
+        if ((CM_RESOURCE_TYPE)(ULONG_PTR)InterfaceSpecificData != CmResourceTypeInterrupt)
+            return STATUS_NOT_SUPPORTED;
 
-        return STATUS_NOT_SUPPORTED;
+        if (HalpInterruptControllerType == HALP_INTERRUPT_CONTROLLER_PIC)
+            return HalpQueryPicLineTranslator(Interface, InterfaceBufferSize, Length);
+
+        return HalpQueryApicLineTranslator(Interface, InterfaceBufferSize, Length);
     }
 
     if (IsEqualIID(InterfaceType, &GUID_ACPI_REGS_INTERFACE_STANDARD))
@@ -426,15 +426,10 @@ HalpQueryResources(IN PDEVICE_OBJECT DeviceObject,
             ASSERT(Descriptor->u.Interrupt.MinimumVector ==
                    Descriptor->u.Interrupt.MaximumVector);
 
+            /* The SCI is a line on either HAL, its translator gives the vector */
+            PartialDesc->u.Interrupt.Level = Descriptor->u.Interrupt.MinimumVector;
             PartialDesc->u.Interrupt.Vector = Descriptor->u.Interrupt.MinimumVector;
             PartialDesc->u.Interrupt.Affinity = (KAFFINITY)-1;
-
-            /* An APIC HAL describes IDT entries, a PIC HAL the SCI line */
-            if (HalpInterruptControllerType == HALP_INTERRUPT_CONTROLLER_APIC)
-                PartialDesc->u.Interrupt.Level =
-                    HalConvertDeviceIdtToIrql(Descriptor->u.Interrupt.MinimumVector);
-            else
-                PartialDesc->u.Interrupt.Level = Descriptor->u.Interrupt.MinimumVector;
 
             PartialDesc++;
             ResourceList->List[0].PartialResourceList.Count++;
