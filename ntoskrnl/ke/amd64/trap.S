@@ -1073,10 +1073,10 @@ NoUserModeApcPending:
     /* Disable interrupts for return */
     cli
 
-    /* Restore user debug registers only after all kernel work is complete. */
+    /* Restore user debug registers only if active; DR7 is already 0 in kernel mode. */
     mov rcx, gs:[PcCurrentThread]
     test byte ptr [rcx + ThDebugActive], HEX(FF)
-    jz .NoUserDebugRestore
+    jz .UserDebugRestoreDone
     xor edx, edx
     mov dr7, rdx
     mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr0]
@@ -1090,10 +1090,6 @@ NoUserModeApcPending:
     mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr6]
     mov dr6, rdx
     mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr7]
-    mov dr7, rdx
-    jmp .UserDebugRestoreDone
-.NoUserDebugRestore:
-    xor edx, edx
     mov dr7, rdx
 .UserDebugRestoreDone:
 
@@ -1159,9 +1155,9 @@ KiPicoSystemCallEntry:
     mov rcx, gs:[PcCurrentThread]
     mov qword ptr [rcx + EtInstrumentationCallback], 0
 
-    /* Restore user debug registers only after all kernel work is complete. */
+    /* Restore user debug registers only if active; DR7 is already 0 in kernel mode. */
     test byte ptr [rcx + ThDebugActive], (DEBUG_ACTIVE_DR7 OR DEBUG_ACTIVE_INSTRUMENTED)
-    jz .PicoNoUserDebugRestore
+    jz .PicoUserDebugRestoreDone
     xor edx, edx
     mov dr7, rdx
     mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr0]
@@ -1175,10 +1171,6 @@ KiPicoSystemCallEntry:
     mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr6]
     mov dr6, rdx
     mov rdx, [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Dr7]
-    mov dr7, rdx
-    jmp .PicoUserDebugRestoreDone
-.PicoNoUserDebugRestore:
-    xor edx, edx
     mov dr7, rdx
 .PicoUserDebugRestoreDone:
 

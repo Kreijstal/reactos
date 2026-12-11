@@ -237,7 +237,6 @@ MACRO(ExitTrap, Flags)
     LOCAL have_instrumentation_snapshot
     LOCAL check_instrumentation_callback
     LOCAL no_instrumentation_callback
-    LOCAL no_user_debug_restore
     LOCAL user_debug_restore_done
 
     ASSERT_TRAP_FRAME_IRQL_VALID rbp
@@ -300,10 +299,11 @@ no_instrumentation_callback:
 
     RESTORE_PICO_FS_BASE
 
-    /* Restore active user debug state at the last possible point. */
+    /* Restore active user debug state at the last possible point.
+       DR7 is already 0 in kernel mode when ThDebugActive == 0. */
     mov rax, gs:[PcCurrentThread]
     test byte ptr [rax + ThDebugActive], HEX(FF)
-    jz no_user_debug_restore
+    jz user_debug_restore_done
     xor eax, eax
     mov dr7, rax
     mov rax, [rbp + KTRAP_FRAME_Dr0]
@@ -317,11 +317,6 @@ no_instrumentation_callback:
     mov rax, [rbp + KTRAP_FRAME_Dr6]
     mov dr6, rax
     mov rax, [rbp + KTRAP_FRAME_Dr7]
-    mov dr7, rax
-    jmp user_debug_restore_done
-
-no_user_debug_restore:
-    xor eax, eax
     mov dr7, rax
 user_debug_restore_done:
 
