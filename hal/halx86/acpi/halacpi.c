@@ -526,6 +526,42 @@ HalAcpiGetTable(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
     return TableHeader;
 }
 
+/*
+ * HAL_DISPATCH::HalGetCachedAcpiTable. The FADT is handed out from the
+ * HAL's own copy without taking the cache lock, so that it can be asked
+ * for at any IRQL (the kernel debugger reads the IA-PC boot flags).
+ */
+static
+PVOID
+NTAPI
+HaliGetCachedAcpiTable(
+    _In_ ULONG Signature,
+    _In_opt_ PCSTR OemId,
+    _In_opt_ PCSTR OemTableId)
+{
+    PDESCRIPTION_HEADER Header;
+
+    if (Signature == FADT_SIGNATURE)
+        Header = &HalpFixedAcpiDescTable.Header;
+    else if (KeGetCurrentIrql() <= APC_LEVEL)
+        Header = HalAcpiGetTable(NULL, Signature);
+    else
+        return NULL;
+
+    if (Header && OemId &&
+        strncmp(OemId, (PCSTR)Header->OEMID, sizeof(Header->OEMID)))
+    {
+        return NULL;
+    }
+    if (Header && OemTableId &&
+        strncmp(OemTableId, (PCSTR)Header->OEMTableID, sizeof(Header->OEMTableID)))
+    {
+        return NULL;
+    }
+
+    return Header;
+}
+
 VOID
 NTAPI
 HalpNumaInitializeStaticConfiguration(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
@@ -1071,6 +1107,9 @@ HalpSetupAcpiPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     {
         HalInitPowerManagement = HaliInitPowerManagement;
     }
+
+    /* Hand out the cached tables */
+    HalGetCachedAcpiTable = HaliGetCachedAcpiTable;
 
     /* Don't do this again */
     HalpProcessedACPIPhase0 = TRUE;
