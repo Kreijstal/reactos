@@ -22,6 +22,7 @@
 #define AR9485_VENDOR_ID_OUI    0x00031e  /* Atheros / Qualcomm OUI */
 
 static const char AR9485_VendorDesc[] = "Atheros AR9485 Wireless Network Adapter";
+static const char AR9227_VendorDesc[] = "Atheros AR9227 Wireless Network Adapter";
 static const char AR9287_VendorDesc[] = "Atheros AR9287 Wireless Network Adapter";
 
 static NDIS_STATUS
@@ -95,6 +96,10 @@ AR9485Query(_In_ PAR9485_ADAPTER Adapter, _In_ PNDIS_OID_REQUEST Req)
             return AR9485WriteToOutBuffer(Req, &U32, sizeof(U32));
 
         case OID_GEN_VENDOR_DESCRIPTION:
+            if (Adapter->Ar9002 && Adapter->DeviceId == AR9485_DEVID_AR9287_PCI)
+                return AR9485WriteToOutBuffer(Req,
+                                              (PVOID)AR9227_VendorDesc,
+                                              sizeof(AR9227_VendorDesc));
             if (Adapter->Ar9002)
                 return AR9485WriteToOutBuffer(Req,
                                               (PVOID)AR9287_VendorDesc,
