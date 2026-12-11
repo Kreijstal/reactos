@@ -35,8 +35,22 @@ static ULONG_PTR FrameBufferStart = 0;
 static ULONG FrameBufferSize;
 static ULONG ScreenWidth, ScreenHeight, BytesPerScanLine;
 static UCHAR BytesPerPixel;
+/*
+ * The backbuffer holds the 8-bit indexed color screen image (plus the
+ * preserved row) in ordinary cached RAM. It is the only copy we ever read:
+ * the framebuffer is mapped write-combined or uncached, and reading it back,
+ * or an uncached backbuffer, costs a slow bus transaction per access.
+ * The framebuffer is only ever written, from LineBuffer, which holds one
+ * expanded and X-scaled scanline.
+ */
 static PUCHAR BackBuffer = NULL;
 static SIZE_T BackBufferSize;
+static PULONG LineBuffer = NULL;
+/* Whether the visible framebuffer shows exactly the backbuffer contents.
+ * It does not at first when the display is not reset, e.g. on UEFI where
+ * the firmware logo is kept, until the whole screen gets redrawn. */
+static BOOLEAN FrameBufferInSync = FALSE;
+#define TAG_BOOTVID 'BtoB'
 
 #ifdef SCALING_SUPPORT
 static USHORT VidpXScale = 1;
@@ -52,13 +66,86 @@ static RGBQUAD CachedPalette[BV_MAX_COLORS];
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
+/*
+ * Write Width backbuffer pixels of row Top, starting at Left, to the
+ * framebuffer, applying the scaling. The framebuffer is never read.
+ */
+static VOID
+FlushSpan(
+    _In_ ULONG Left,
+    _In_ ULONG Top,
+    _In_ ULONG Width)
+{
+    PUCHAR Back = BB_PIXEL(Left, Top);
+    PUCHAR Frame = FB_PIXEL(Left, Top);
+    PULONG Pixel = LineBuffer;
+    ULONG Size = VidpXScale * Width * sizeof(ULONG);
+    ULONG x, i;
+
+    for (x = Width; x > 0; --x)
+    {
+        ULONG Color = CachedPalette[*Back++];
+        for (i = VidpXScale; i > 0; --i)
+            *Pixel++ = Color;
+    }
+
+    for (i = VidpYScale; i > 0; --i)
+    {
+        RtlCopyMemory(Frame, LineBuffer, Size);
+        Frame += BytesPerScanLine;
+    }
+}
+
+/*
+ * Replace Width backbuffer pixels of row Top, starting at Left, with
+ * the ones at Source, and write only the span that changed to the
+ * framebuffer. Rows of text mostly keep their black background, so
+ * this saves most of the framebuffer traffic when scrolling.
+ */
+static VOID
+UpdateRow(
+    _In_ ULONG Left,
+    _In_ ULONG Top,
+    _In_ ULONG Width,
+    _In_reads_(Width) const UCHAR* Source)
+{
+    PUCHAR Back = BB_PIXEL(Left, Top);
+    ULONG First, Last;
+
+    /* Rewrite the whole row if the framebuffer may show something else */
+    if (!FrameBufferInSync)
+    {
+        RtlMoveMemory(Back, Source, Width);
+        FlushSpan(Left, Top, Width);
+        return;
+    }
+
+    for (First = 0; First < Width; ++First)
+    {
+        if (Back[First] != Source[First])
+            break;
+    }
+    if (First == Width)
+        return;
+
+    for (Last = Width - 1; Last > First; --Last)
+    {
+        if (Back[Last] != Source[Last])
+            break;
+    }
+
+    RtlMoveMemory(Back + First, Source + First, Last - First + 1);
+    FlushSpan(Left + First, Top, Last - First + 1);
+}
+
 static VOID
 ApplyPalette(VOID)
 {
-    PULONG Frame = (PULONG)FrameBufferStart;
-    ULONG x, y;
-
+    ULONG y;
 #ifdef COLORED_BORDERS
+    PULONG Frame = (PULONG)FrameBufferStart;
+    ULONG x;
+
     /* Top border */
     for (x = 0; x < PanV * ScreenWidth; ++x)
     {
@@ -78,24 +165,11 @@ ApplyPalette(VOID)
 #endif // COLORED_BORDERS
 
     /* Screen redraw */
-    PUCHAR Back = BackBuffer;
     for (y = 0; y < SCREEN_HEIGHT; ++y)
     {
-        Frame = (PULONG)FB_PIXEL(0, y);
-        PULONG Pixel = Frame;
-        for (x = 0; x < SCREEN_WIDTH; ++x)
-        {
-            for (ULONG j = VidpXScale; j > 0; --j)
-                *Pixel++ = CachedPalette[*Back];
-            Back++;
-        }
-        Pixel = Frame;
-        for (ULONG i = VidpYScale-1; i > 0; --i)
-        {
-            Pixel = (PULONG)((ULONG_PTR)Pixel + BytesPerScanLine);
-            RtlCopyMemory(Pixel, Frame, VidpXScale * SCREEN_WIDTH * BytesPerPixel);
-        }
+        FlushSpan(0, y, SCREEN_WIDTH);
     }
+    FrameBufferInSync = TRUE;
 
 #ifdef COLORED_BORDERS
     /* Right border */
@@ -237,34 +311,26 @@ VidInitialize(
 
 
     /*
-     * Reserve off-screen area for the backbuffer that contains
-     * 8-bit indexed color screen image, plus preserved row data.
+     * Allocate the backbuffer that contains the 8-bit indexed color
+     * screen image, plus preserved row data, followed by the scanline
+     * buffer, in cached RAM. Do not place it in the hidden part of the
+     * video memory, nor map it uncached: it is read on every scroll.
      */
-    BackBufferSize = SCREEN_WIDTH * (SCREEN_HEIGHT + (BOOTCHAR_HEIGHT + 1));
+    if (!BackBuffer)
+    {
+        SIZE_T AllocSize;
 
-    /* If there is enough video memory in the physical framebuffer,
-     * place the backbuffer in the hidden part of the framebuffer,
-     * otherwise allocate a zone for the backbuffer. */
-    if (VideoConfigData.FrameBufferOffset + FrameBufferSize + BackBufferSize
-            <= ((AddressSpace == 0) ? MappedSize : VramSize))
-    {
-        /* Backbuffer placed following the framebuffer in the hidden part */
-        BackBuffer = (PUCHAR)(FrameBufferStart + FrameBufferSize);
-        // BackBuffer = (PUCHAR)(VramAddress + VramSize - BackBufferSize); // Or at the end of VRAM.
-    }
-    else
-    {
-        /* Allocate the backbuffer */
-        PHYSICAL_ADDRESS NullAddress = {{0, 0}};
-        PHYSICAL_ADDRESS HighestAddress = {{-1, -1}};
-        BackBuffer = MmAllocateContiguousMemorySpecifyCache(
-                        BackBufferSize, NullAddress, HighestAddress,
-                        NullAddress, MmNonCached);
+        BackBufferSize = SCREEN_WIDTH * (SCREEN_HEIGHT + (BOOTCHAR_HEIGHT + 1));
+        BackBufferSize = ALIGN_UP_BY(BackBufferSize, sizeof(ULONG));
+        AllocSize = BackBufferSize + ScreenWidth * sizeof(ULONG);
+        BackBuffer = ExAllocatePoolWithTag(NonPagedPool, AllocSize, TAG_BOOTVID);
         if (!BackBuffer)
         {
-            DPRINT1("Could not allocate backbuffer (size: %lu)\n", (ULONG)BackBufferSize);
+            DPRINT1("Could not allocate backbuffer (size: %lu)\n", (ULONG)AllocSize);
             goto Failure;
         }
+        RtlZeroMemory(BackBuffer, AllocSize);
+        LineBuffer = (PULONG)(BackBuffer + BackBufferSize);
     }
 
 #ifdef SCALING_SUPPORT
@@ -318,6 +384,7 @@ ResetDisplay(
     /* Re-initialize the palette and fill the screen black */
     InitializePalette();
     VidSolidColorFill(0, 0, SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1, BV_COLOR_BLACK);
+    FrameBufferInSync = TRUE;
 }
 
 VOID
@@ -365,47 +432,21 @@ PreserveRow(
     _In_ ULONG Height,
     _In_ BOOLEAN Restore)
 {
-    PUCHAR NewPosition, OldPosition;
-
-    /* Calculate the position in memory for the row */
     if (Restore)
     {
-        /* Restore the row by copying back the contents saved off-screen */
-        NewPosition = BB_PIXEL(0, CurrentTop);
-        OldPosition = BB_PIXEL(0, SCREEN_HEIGHT);
+        /* Restore the row from the contents saved off-screen,
+         * and mirror the pixels that changed to the framebuffer */
+        PUCHAR Saved = BB_PIXEL(0, SCREEN_HEIGHT);
+        for (ULONG y = 0; y < Height; ++y, Saved += SCREEN_WIDTH)
+        {
+            UpdateRow(0, CurrentTop + y, SCREEN_WIDTH, Saved);
+        }
     }
     else
     {
         /* Preserve the row by saving its contents off-screen */
-        NewPosition = BB_PIXEL(0, SCREEN_HEIGHT);
-        OldPosition = BB_PIXEL(0, CurrentTop);
-    }
-
-    /* Set the count and copy the pixel data back to the other position in the backbuffer */
-    ULONG Count = Height * SCREEN_WIDTH;
-    RtlCopyMemory(NewPosition, OldPosition, Count);
-
-    /* On restore, mirror the backbuffer changes to the framebuffer */
-    if (Restore)
-    {
-        NewPosition = BB_PIXEL(0, CurrentTop);
-        for (ULONG y = 0; y < Height; ++y)
-        {
-            PULONG Frame = (PULONG)FB_PIXEL(0, CurrentTop + y);
-            PULONG Pixel = Frame;
-            for (Count = 0; Count < SCREEN_WIDTH; ++Count)
-            {
-                for (ULONG j = VidpXScale; j > 0; --j)
-                    *Pixel++ = CachedPalette[*NewPosition];
-                NewPosition++;
-            }
-            Pixel = Frame;
-            for (ULONG i = VidpYScale-1; i > 0; --i)
-            {
-                Pixel = (PULONG)((ULONG_PTR)Pixel + BytesPerScanLine);
-                RtlCopyMemory(Pixel, Frame, VidpXScale * SCREEN_WIDTH * BytesPerPixel);
-            }
-        }
+        RtlCopyMemory(BB_PIXEL(0, SCREEN_HEIGHT), BB_PIXEL(0, CurrentTop),
+                      Height * SCREEN_WIDTH);
     }
 }
 
@@ -415,32 +456,15 @@ DoScroll(
 {
     ULONG RowSize = VidpScrollRegion.Right - VidpScrollRegion.Left + 1;
 
-    /* Calculate the position in memory for the row */
-    PUCHAR OldPosition = BB_PIXEL(VidpScrollRegion.Left, VidpScrollRegion.Top + Scroll);
-    PUCHAR NewPosition = BB_PIXEL(VidpScrollRegion.Left, VidpScrollRegion.Top);
-
-    /* Start loop */
+    /*
+     * Scroll the backbuffer, top to bottom, so each source row is read
+     * before it gets overwritten, and write only what changed to the
+     * framebuffer. The framebuffer is never read back.
+     */
     for (ULONG Top = VidpScrollRegion.Top; Top <= VidpScrollRegion.Bottom; ++Top)
     {
-        /* Scroll the row */
-        RtlCopyMemory(NewPosition, OldPosition, RowSize);
-
-        PULONG Frame = (PULONG)FB_PIXEL(VidpScrollRegion.Left, Top);
-        PULONG Pixel = Frame;
-        for (ULONG Count = 0; Count < RowSize; ++Count)
-        {
-            for (ULONG j = VidpXScale; j > 0; --j)
-                *Pixel++ = CachedPalette[NewPosition[Count]];
-        }
-        Pixel = Frame;
-        for (ULONG i = VidpYScale-1; i > 0; --i)
-        {
-            Pixel = (PULONG)((ULONG_PTR)Pixel + BytesPerScanLine);
-            RtlCopyMemory(Pixel, Frame, VidpXScale * RowSize * BytesPerPixel);
-        }
-
-        OldPosition += SCREEN_WIDTH;
-        NewPosition += SCREEN_WIDTH;
+        UpdateRow(VidpScrollRegion.Left, Top, RowSize,
+                  BB_PIXEL(VidpScrollRegion.Left, Top + Scroll));
     }
 }
 
@@ -483,22 +507,8 @@ VidSolidColorFill(
 {
     for (; Top <= Bottom; ++Top)
     {
-        PUCHAR Back = BB_PIXEL(Left, Top);
-        // NOTE: Assumes 32bpp
-        PULONG Frame = (PULONG)FB_PIXEL(Left, Top);
-        PULONG Pixel = Frame;
-        for (ULONG L = Left; L <= Right; ++L)
-        {
-            *Back++ = Color;
-            for (ULONG j = VidpXScale; j > 0; --j)
-                *Pixel++ = CachedPalette[Color];
-        }
-        Pixel = Frame;
-        for (ULONG i = VidpYScale-1; i > 0; --i)
-        {
-            Pixel = (PULONG)((ULONG_PTR)Pixel + BytesPerScanLine);
-            RtlCopyMemory(Pixel, Frame, VidpXScale * (Right - Left + 1) * BytesPerPixel);
-        }
+        RtlFillMemory(BB_PIXEL(Left, Top), Right - Left + 1, Color);
+        FlushSpan(Left, Top, Right - Left + 1);
     }
 }
 
