@@ -1218,6 +1218,24 @@ IntEngMaskBlt(
         rcDest = *prclDest;
     }
 
+    /* Keep the rectangle on the target surface, since a device surface is also read back */
+    if (rcDest.left < 0)
+    {
+        ptMask.x -= rcDest.left;
+        rcDest.left = 0;
+    }
+    if (rcDest.top < 0)
+    {
+        ptMask.y -= rcDest.top;
+        rcDest.top = 0;
+    }
+    if (rcDest.right > psoDest->sizlBitmap.cx)
+        rcDest.right = psoDest->sizlBitmap.cx;
+    if (rcDest.bottom > psoDest->sizlBitmap.cy)
+        rcDest.bottom = psoDest->sizlBitmap.cy;
+    if (RECTL_bIsEmptyRect(&rcDest))
+        return TRUE;
+
     /*
      * Blend on a temporary copy when the target is device managed, or when
      * its driver hooked DrvBitBlt (e.g. cdd, which presents every rectangle
