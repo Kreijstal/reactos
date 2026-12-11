@@ -235,9 +235,15 @@ CsrCaptureMessageString(
 #ifdef USE_LPC6432
     /* A STRING's 32-bit Buffer cannot hold the 64-bit pointer that
        CsrClientCallServer writes back into a registered message field */
+    UNREFERENCED_PARAMETER(CaptureBuffer);
+    UNREFERENCED_PARAMETER(String);
+    UNREFERENCED_PARAMETER(StringLength);
+    UNREFERENCED_PARAMETER(MaximumLength);
     ASSERT(!"CsrCaptureMessageString used with USE_LPC6432");
-#endif
-
+    CapturedString->Length = 0;
+    CapturedString->MaximumLength = 0;
+    CapturedString->Buffer = NULL;
+#else
     /*
      * If we don't have a string, initialize an empty one,
      * otherwise capture the given string.
@@ -274,6 +280,7 @@ CsrCaptureMessageString(
     /* Null-terminate the string if we don't take up the whole space */
     if (CapturedString->Length < CapturedString->MaximumLength)
         CapturedString->Buffer[CapturedString->Length] = ANSI_NULL;
+#endif
 }
 
 VOID
