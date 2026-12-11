@@ -404,6 +404,17 @@ KiIpiSend(
     ULONG IpiRequest
 );
 
+#ifdef _M_AMD64
+ULONG_PTR
+NTAPI
+KiIpiGenericCallTargeted(
+    _In_ KAFFINITY TargetSet,
+    _In_ PKIPI_BROADCAST_WORKER Function,
+    _In_ ULONG_PTR Argument,
+    _In_ BOOLEAN RunLocal
+);
+#endif
+
 VOID
 NTAPI
 KiIpiSendPacket(

@@ -135,7 +135,7 @@ KiInitializeHandBuiltThread(
     Thread->Affinity = (ULONG_PTR)1 << Prcb->Number;
 #endif
     Thread->WaitIrql = DISPATCH_LEVEL;
-    Process->ActiveProcessors |= (ULONG_PTR)1 << Prcb->Number;
+    InterlockedOr64((PLONG64)&Process->ActiveProcessors, (LONG64)1 << Prcb->Number);
 
 }
 

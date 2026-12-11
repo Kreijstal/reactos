@@ -335,7 +335,7 @@ MiRemoveNode(IN PMMADDRESS_NODE Node,
  * still translate to a page when it goes back to its owner, so the TLB entries
  * go first, for the whole batch with one IPI instead of one per page.
  */
-#define MI_UNMAP_BATCH_SIZE 64
+#define MI_UNMAP_BATCH_SIZE 256
 
 typedef struct _MI_UNMAPPED_PAGE
 {
@@ -363,17 +363,31 @@ MiFlushUnmapBatchWorker(
     PMI_UNMAP_BATCH Batch = (PMI_UNMAP_BATCH)Context;
     ULONG i;
 
-    /* Runs on every processor: INVLPG also drops global translations */
+    /* Runs on every target processor: INVLPG also drops global translations */
     for (i = 0; i < Batch->FlushCount; i++)
         KeInvalidateTlbEntry(Batch->Flush[i]);
     return 0;
 }
+
+#ifdef _M_AMD64
+static
+ULONG_PTR
+NTAPI
+MiFlushUnmapProcessTbWorker(
+    _In_ ULONG_PTR Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+    KeFlushProcessTb();
+    return 0;
+}
+#endif
 #endif
 
 static
 VOID
 MiFlushUnmapBatch(
     _Inout_ PMI_UNMAP_BATCH Batch,
+    _In_opt_ PEPROCESS Process,
     _In_ PMEMORY_AREA MemoryArea,
     _In_opt_ PMM_FREE_PAGE_FUNC FreePage,
     _In_opt_ PVOID FreePageContext)
@@ -383,8 +397,32 @@ MiFlushUnmapBatch(
 
     /* The unmapping already invalidated the local TLB entries */
 #ifdef CONFIG_SMP
-    if (Batch->FlushCount && (KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember))
-        KeIpiGenericCall(MiFlushUnmapBatchWorker, (ULONG_PTR)Batch);
+    if (Batch->FlushCount)
+    {
+#ifdef _M_AMD64
+        KAFFINITY TargetSet;
+
+        if (Process != NULL)
+            TargetSet = (KAFFINITY)ReadAcquire64((volatile LONG64*)&Process->Pcb.ActiveProcessors);
+        else
+            TargetSet = KeActiveProcessors;
+
+        TargetSet &= KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember;
+        if (TargetSet != 0)
+        {
+            if (Process != NULL && Batch->FlushCount >= 32)
+                KiIpiGenericCallTargeted(TargetSet, MiFlushUnmapProcessTbWorker, 0, FALSE);
+            else
+                KiIpiGenericCallTargeted(TargetSet, MiFlushUnmapBatchWorker, (ULONG_PTR)Batch, FALSE);
+        }
+#else
+        UNREFERENCED_PARAMETER(Process);
+        if (KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember)
+            KeIpiGenericCall(MiFlushUnmapBatchWorker, (ULONG_PTR)Batch);
+#endif
+    }
+#else
+    UNREFERENCED_PARAMETER(Process);
 #endif
 
     /* Only now can the pages go */
@@ -484,13 +522,13 @@ MmFreeMemoryArea(
                 Batch->Pages[Batch->Count].SwapEntry = SwapEntry;
                 Batch->Pages[Batch->Count].Dirty = Dirty;
                 if (++Batch->Count == MI_UNMAP_BATCH_SIZE)
-                    MiFlushUnmapBatch(Batch, MemoryArea, FreePage, FreePageContext);
+                    MiFlushUnmapBatch(Batch, Process, MemoryArea, FreePage, FreePageContext);
             }
         }
 
         if (Batch)
         {
-            MiFlushUnmapBatch(Batch, MemoryArea, FreePage, FreePageContext);
+            MiFlushUnmapBatch(Batch, Process, MemoryArea, FreePage, FreePageContext);
             ExFreePoolWithTag(Batch, TAG_MAREA);
         }
 

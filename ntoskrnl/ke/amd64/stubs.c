@@ -408,9 +408,9 @@ KiSwapProcess(IN PKPROCESS NewProcess,
     PKIPCR Pcr = (PKIPCR)KeGetPcr();
 
 #ifdef CONFIG_SMP
-    /* Update active processor mask */
-    InterlockedXor64((PLONG64)&NewProcess->ActiveProcessors, Pcr->Prcb.SetMember);
-    InterlockedXor64((PLONG64)&OldProcess->ActiveProcessors, Pcr->Prcb.SetMember);
+    /* Publish NewProcess before loading CR3; clear OldProcess after CR3 swap */
+    if (OldProcess != NewProcess)
+        InterlockedOr64((PLONG64)&NewProcess->ActiveProcessors, (LONG64)Pcr->Prcb.SetMember);
 #endif
 
     /* Update CR3 */
@@ -418,6 +418,11 @@ KiSwapProcess(IN PKPROCESS NewProcess,
     __writecr3(NewProcess->DirectoryTableBase);
 #else
     __writecr3(NewProcess->DirectoryTableBase[0]);
+#endif
+
+#ifdef CONFIG_SMP
+    if (OldProcess != NewProcess)
+        InterlockedAnd64((PLONG64)&OldProcess->ActiveProcessors, ~(LONG64)Pcr->Prcb.SetMember);
 #endif
 
     /* Update IOPM offset */
