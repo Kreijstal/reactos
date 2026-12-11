@@ -854,6 +854,23 @@ MiInvalidateTlbEntryAllProcessors(IN PVOID Address)
     MiArm64InvalidateUserAddress(Address);
 }
 
+VOID
+MiInvalidateTlbEntryProcess(
+    _In_opt_ PEPROCESS Process,
+    _In_ PVOID Address)
+{
+    UNREFERENCED_PARAMETER(Process);
+    MiArm64InvalidateUserAddress(Address);
+}
+
+VOID
+MiFlushProcessTb(
+    _In_opt_ PEPROCESS Process)
+{
+    UNREFERENCED_PARAMETER(Process);
+    KeFlushEntireTb(TRUE, TRUE);
+}
+
 FORCEINLINE
 ULONG64
 MiArm64ReadPteEntry(

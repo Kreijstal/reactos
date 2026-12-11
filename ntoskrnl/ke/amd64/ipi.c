@@ -81,6 +81,77 @@ KiIpiInterruptHandler(VOID)
 }
 
 /*
+ * Targeted generic-call IPI: interrupts only the remote processors in TargetSet
+ * (excluding the caller), and optionally runs Function on the caller as well.
+ * When no remote processor is targeted, skips KiReverseStallIpiLock entirely.
+ */
+ULONG_PTR
+NTAPI
+KiIpiGenericCallTargeted(
+    _In_ KAFFINITY TargetSet,
+    _In_ PKIPI_BROADCAST_WORKER Function,
+    _In_ ULONG_PTR Argument,
+    _In_ BOOLEAN RunLocal)
+{
+    ULONG_PTR Status = 0;
+    KIRQL OldIrql, OldIrql2;
+
+    OldIrql = KeGetCurrentIrql();
+    if (OldIrql < DISPATCH_LEVEL) KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+
+#ifdef CONFIG_SMP
+    TargetSet &= KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember;
+    if (TargetSet == 0)
+    {
+        if (RunLocal)
+        {
+            KeRaiseIrql(IPI_LEVEL, &OldIrql2);
+            Status = Function(Argument);
+            KeLowerIrql(OldIrql2);
+        }
+        KeLowerIrql(OldIrql);
+        return Status;
+    }
+
+    /* Serialise all generic calls: only one packet may be in flight */
+    KeAcquireSpinLockAtDpcLevel(&KiReverseStallIpiLock);
+
+    /* Publish the packet, then the target set, then send the interrupt */
+    KiIpiWorkerRoutine = Function;
+    KiIpiWorkerArgument = Argument;
+    InterlockedExchange64((volatile LONG64*)&KiIpiTargetSet, (LONG64)TargetSet);
+    HalRequestIpi(TargetSet);
+
+    if (RunLocal)
+    {
+        KeRaiseIrql(IPI_LEVEL, &OldIrql2);
+        Status = Function(Argument);
+        KeLowerIrql(OldIrql2);
+    }
+
+    /* Spin with plain volatile reads instead of locked RMW to avoid cache-line thrashing */
+    while (ReadAcquire64((volatile LONG64*)&KiIpiTargetSet) != 0)
+    {
+        YieldProcessor();
+    }
+
+    /* Release the lock and lower IRQL back */
+    KeReleaseSpinLockFromDpcLevel(&KiReverseStallIpiLock);
+#else
+    UNREFERENCED_PARAMETER(TargetSet);
+    if (RunLocal)
+    {
+        KeRaiseIrql(IPI_LEVEL, &OldIrql2);
+        Status = Function(Argument);
+        KeLowerIrql(OldIrql2);
+    }
+#endif
+
+    KeLowerIrql(OldIrql);
+    return Status;
+}
+
+/*
  * @implemented
  */
 ULONG_PTR
@@ -89,51 +160,5 @@ KeIpiGenericCall(
     _In_ PKIPI_BROADCAST_WORKER Function,
     _In_ ULONG_PTR Argument)
 {
-    ULONG_PTR Status;
-    KIRQL OldIrql, OldIrql2;
-#ifdef CONFIG_SMP
-    KAFFINITY TargetSet;
-#endif
-
-    /* Raise to DPC level if required */
-    OldIrql = KeGetCurrentIrql();
-    if (OldIrql < DISPATCH_LEVEL) KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
-
-    /* Serialise all generic calls: only one packet may be in flight */
-    KeAcquireSpinLockAtDpcLevel(&KiReverseStallIpiLock);
-
-#ifdef CONFIG_SMP
-    /* Target every active processor except ourselves */
-    TargetSet = KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember;
-    if (TargetSet != 0)
-    {
-        /* Publish the packet, then the target set, then send the interrupt */
-        KiIpiWorkerRoutine = Function;
-        KiIpiWorkerArgument = Argument;
-        InterlockedExchange64((volatile LONG64*)&KiIpiTargetSet, (LONG64)TargetSet);
-        HalRequestIpi(TargetSet);
-    }
-#endif
-
-    /* Run the worker on this processor at IPI_LEVEL too */
-    KeRaiseIrql(IPI_LEVEL, &OldIrql2);
-    Status = Function(Argument);
-    KeLowerIrql(OldIrql2);
-
-#ifdef CONFIG_SMP
-    /* Wait for every target to acknowledge before releasing the packet */
-    if (TargetSet != 0)
-    {
-        while (InterlockedCompareExchange64((volatile LONG64*)&KiIpiTargetSet, 0, 0) != 0)
-        {
-            YieldProcessor();
-            KeMemoryBarrierWithoutFence();
-        }
-    }
-#endif
-
-    /* Release the lock and lower IRQL back */
-    KeReleaseSpinLockFromDpcLevel(&KiReverseStallIpiLock);
-    KeLowerIrql(OldIrql);
-    return Status;
+    return KiIpiGenericCallTargeted(KeActiveProcessors, Function, Argument, TRUE);
 }
