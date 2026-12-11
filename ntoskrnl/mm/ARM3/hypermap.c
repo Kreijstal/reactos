@@ -205,12 +205,11 @@ MiMapPagesInZeroSpace(IN PMMPFN Pfn1,
     //
     PointerPte->u.Hard.PageFrameNumber = Offset - NumberOfPages;
 
-    /* Choose the correct PTE to use, and which template */
+    /* Choose the correct PTE to use, and which template.
+     * Keep normal Write-Back caching: marking zero-page mappings UC forces
+     * uncached serializing bus writes (~500x slower) and aliases with WB RAM. */
     PointerPte += (Offset + 1);
     TempPte = ValidKernelPte;
-
-    /* Disable caching */
-    MI_MAKE_PTE_NON_CACHED(&TempPte);
 
     /* Make sure the list isn't empty and loop it */
     ASSERT(Pfn1 != (PVOID)LIST_HEAD);
