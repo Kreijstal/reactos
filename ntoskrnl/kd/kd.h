@@ -69,6 +69,12 @@ KdpDebugLogInit(
     _In_ struct _KD_DISPATCH_TABLE *DispatchTable,
     _In_ ULONG BootPhase);
 
+NTSTATUS
+NTAPI
+KdpRamLogInit(
+    _In_ struct _KD_DISPATCH_TABLE *DispatchTable,
+    _In_ ULONG BootPhase);
+
 #ifdef KDBG
 #define KdpKdbgInit KdbInitialize
 #endif
@@ -77,14 +83,15 @@ KdpDebugLogInit(
 /* KD GLOBALS ****************************************************************/
 
 /* KD Native Modes */
-// #define KdScreen    0
-// #define KdSerial    1
-// #define KdFile      2
+// #define KdRam       0
+// #define KdScreen    1
+// #define KdSerial    2
+// #define KdFile      3
 #ifdef KDBG
-// #define KdKdbg      3
-#define KdMax       4
+// #define KdKdbg      4
+#define KdMax       5
 #else
-#define KdMax       3
+#define KdMax       4
 #endif
 
 /* KD Private Debug Modes */
@@ -98,6 +105,7 @@ typedef struct _KDP_DEBUG_MODE
             UCHAR Screen :1;
             UCHAR Serial :1;
             UCHAR File   :1;
+            UCHAR Ram    :1;
         };
 
         /* Generic Value */
@@ -123,6 +131,10 @@ extern CPPORT SerialPortInfo;
 
 /* Logging file path */
 extern ANSI_STRING KdpLogFileName;
+
+/* The RAM log region from the loader: /PSTORE=<physical address>,<size> */
+extern ULONGLONG KdpRamLogPhysical;
+extern ULONG KdpRamLogSize;
 
 /* Init Functions for Native Providers */
 extern PKDP_INIT_ROUTINE InitRoutines[KdMax];
