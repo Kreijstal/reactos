@@ -238,11 +238,22 @@ KiSwapContextResume(
     NewProcess = NewThread->ApcState.Process;
     if (OldProcess != NewProcess)
     {
+#ifdef CONFIG_SMP
+        /* Publish this CPU before loading CR3 so concurrent TLB shootdowns
+         * targeting NewProcess->ActiveProcessors cannot miss it. */
+        InterlockedOr64((PLONG64)&NewProcess->ActiveProcessors, (LONG64)Pcr->Prcb.SetMember);
+#endif
+
         /* Switch address space and flush TLB */
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
         __writecr3(NewProcess->DirectoryTableBase);
 #else
         __writecr3(NewProcess->DirectoryTableBase[0]);
+#endif
+
+#ifdef CONFIG_SMP
+        /* Clear OldProcess only after CR3 no longer references it. */
+        InterlockedAnd64((PLONG64)&OldProcess->ActiveProcessors, ~(LONG64)Pcr->Prcb.SetMember);
 #endif
 
         /* Set new TSS fields */

@@ -854,7 +854,7 @@ MiDeleteVirtualAddresses(
          */
         if (FlushNeeded)
         {
-            KeFlushEntireTb(TRUE, TRUE);
+            MiFlushProcessTb(CurrentProcess);
             FlushNeeded = FALSE;
         }
 
@@ -2672,7 +2672,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                          * lock drops, so the stale translation must leave
                          * every processor's TLB before then -- not in a flush
                          * deferred to after the loop. */
-                        MiInvalidateTlbEntryAllProcessors(MiPteToAddress(PointerPte));
+                        MiInvalidateTlbEntryProcess(Process, MiPteToAddress(PointerPte));
 
                         MiReleasePfnLock(OldIrql);
                     }
@@ -2832,7 +2832,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                      * loop leaves a window where a sibling thread on another
                      * CPU reads the repurposed frame through its stale entry
                      * without faulting. */
-                    MiInvalidateTlbEntryAllProcessors(MiPteToAddress(PointerPte));
+                    MiInvalidateTlbEntryProcess(Process, MiPteToAddress(PointerPte));
 
                     /* We are done for this PTE */
                     MiReleasePfnLock(OldIrql);
@@ -3039,7 +3039,7 @@ MiProcessValidPteList(IN PMMPTE *ValidPteList,
     // running threads of this process may hold stale TLB entries for the
     // decommitted VAs.
     //
-    KeFlushEntireTb(TRUE, TRUE);
+    MiFlushProcessTb(PsGetCurrentProcess());
     MiReleasePfnLock(OldIrql);
 }
 
