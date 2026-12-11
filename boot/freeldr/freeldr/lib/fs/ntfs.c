@@ -252,9 +252,9 @@ static ULONG NtfsReadAttribute(PNTFS_VOLUME_INFO Volume, PNTFS_ATTR_CONTEXT Cont
 
     AlreadyRead = 0;
 
-    // FIXME: Cache seems to be non-working. Disable it for now
-    //if(Context->CacheRunOffset <= Offset && Offset < Context->CacheRunOffset + Context->CacheRunLength * Volume->ClusterSize)
-    if (0)
+    if (Context->CacheRunLength != 0 &&
+        Context->CacheRunCurrentOffset <= Offset &&
+        Offset < Context->CacheRunCurrentOffset + Context->CacheRunLength * Volume->ClusterSize)
     {
         DataRun = Context->CacheRun;
         LastLCN = Context->CacheRunLastLCN;
@@ -314,17 +314,24 @@ static ULONG NtfsReadAttribute(PNTFS_VOLUME_INFO Volume, PNTFS_ATTR_CONTEXT Cont
         if (ReadLength == DataRunLength * Volume->ClusterSize - (Offset - CurrentOffset))
         {
             CurrentOffset += DataRunLength * Volume->ClusterSize;
-            DataRun = NtfsDecodeRun(DataRun, &DataRunOffset, &DataRunLength);
-            if (DataRunOffset != (ULONGLONG)-1)
+            if (*DataRun == 0)
             {
-                DataRunStartLCN = LastLCN + DataRunOffset;
-                LastLCN = DataRunStartLCN;
+                DataRunLength = 0;
             }
             else
-                DataRunStartLCN = -1;
+            {
+                DataRun = NtfsDecodeRun(DataRun, &DataRunOffset, &DataRunLength);
+                if (DataRunOffset != -1)
+                {
+                    DataRunStartLCN = LastLCN + DataRunOffset;
+                    LastLCN = DataRunStartLCN;
+                }
+                else
+                    DataRunStartLCN = -1;
+            }
         }
 
-        while (Length > 0)
+        while (Length > 0 && DataRunLength != 0)
         {
             ReadLength = (ULONG)min(DataRunLength * Volume->ClusterSize, Length);
             if (DataRunStartLCN == -1)
@@ -345,7 +352,10 @@ static ULONG NtfsReadAttribute(PNTFS_VOLUME_INFO Volume, PNTFS_ATTR_CONTEXT Cont
              */
 
             if (*DataRun == 0)
+            {
+                DataRunLength = 0;
                 break;
+            }
             CurrentOffset += DataRunLength * Volume->ClusterSize;
             DataRun = NtfsDecodeRun(DataRun, &DataRunOffset, &DataRunLength);
             if (DataRunOffset != -1)
@@ -671,6 +681,36 @@ NtfsCompareFileName(
     return TRUE;
 }
 
+static LONG
+NtfsCollateFileName(
+    _In_ PCSTR FileName,
+    _In_ SIZE_T FileNameLen,
+    _In_ PNTFS_INDEX_ENTRY IndexEntry)
+{
+    PWCHAR EntryFileName = IndexEntry->FileName.FileName;
+    SIZE_T EntryFileNameLength = IndexEntry->FileName.FileNameLength;
+    SIZE_T CommonLen = min(FileNameLen, EntryFileNameLength);
+    SIZE_T i;
+
+    for (i = 0; i < CommonLen; i++)
+    {
+        WCHAR c1 = (UCHAR)FileName[i];
+        WCHAR c2 = EntryFileName[i];
+
+        if (c1 >= 'a' && c1 <= 'z')
+            c1 -= ('a' - 'A');
+        if (c2 >= 'a' && c2 <= 'z')
+            c2 -= ('a' - 'A');
+        if (c1 != c2)
+            return (c1 < c2) ? -1 : 1;
+    }
+
+    if (FileNameLen != EntryFileNameLength)
+        return (FileNameLen < EntryFileNameLength) ? -1 : 1;
+
+    return 0;
+}
+
 static BOOLEAN
 NtfsFindMftRecord(
     _In_ PNTFS_VOLUME_INFO Volume,
@@ -680,7 +720,6 @@ NtfsFindMftRecord(
     _Out_ PULONG FileAttributes)
 {
     PNTFS_MFT_RECORD MftRecord;
-    //ULONG Magic;
     PNTFS_ATTR_CONTEXT IndexRootCtx;
     PNTFS_ATTR_CONTEXT IndexBitmapCtx;
     PNTFS_ATTR_CONTEXT IndexAllocationCtx;
@@ -693,8 +732,18 @@ NtfsFindMftRecord(
     ULONG RecordOffset;
     ULONG IndexBlockSize;
     SIZE_T FileNameLen;
+    BOOLEAN HasNonAscii = FALSE;
+    SIZE_T i;
 
     FileNameLen = strlen(FileName);
+    for (i = 0; i < FileNameLen; i++)
+    {
+        if ((UCHAR)FileName[i] >= 0x80)
+        {
+            HasNonAscii = TRUE;
+            break;
+        }
+    }
 
     MftRecord = FrLdrTempAlloc(Volume->MftRecordSize, TAG_NTFS_MFT);
     if (MftRecord == NULL)
@@ -704,8 +753,6 @@ NtfsFindMftRecord(
 
     if (NtfsReadMftRecord(Volume, MFTIndex, MftRecord))
     {
-        //Magic = MftRecord->Magic;
-
         IndexRootCtx = NtfsFindAttribute(Volume, MftRecord, MFTIndex, NTFS_ATTR_TYPE_INDEX_ROOT, L"$I30");
         if (IndexRootCtx == NULL)
         {
@@ -716,6 +763,7 @@ NtfsFindMftRecord(
         IndexRecord = FrLdrTempAlloc(Volume->IndexRecordSize, TAG_NTFS_INDEX_REC);
         if (IndexRecord == NULL)
         {
+            NtfsReleaseAttributeContext(IndexRootCtx);
             FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
             return FALSE;
         }
@@ -735,7 +783,8 @@ NtfsFindMftRecord(
         while (IndexEntry < IndexEntryEnd &&
                !(IndexEntry->Flags & NTFS_INDEX_ENTRY_END))
         {
-            if (NtfsCompareFileName(FileName, FileNameLen, IndexEntry))
+            LONG Cmp = NtfsCollateFileName(FileName, FileNameLen, IndexEntry);
+            if (Cmp == 0)
             {
                 *OutMFTIndex = (IndexEntry->Data.Directory.IndexedFile & NTFS_MFT_MASK);
                 *FileAttributes = IndexEntry->FileName.FileAttributes;
@@ -743,101 +792,159 @@ NtfsFindMftRecord(
                 FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
                 return TRUE;
             }
+            if (Cmp < 0 && !HasNonAscii)
+                break;
             IndexEntry = (PNTFS_INDEX_ENTRY)((PCHAR)IndexEntry + IndexEntry->Length);
         }
 
         if (IndexRoot->IndexHeader.Flags & NTFS_LARGE_INDEX)
         {
-            TRACE("Large Index!\n");
-
             IndexBlockSize = IndexRoot->IndexBlockSize;
-
-            IndexBitmapCtx = NtfsFindAttribute(Volume, MftRecord, MFTIndex, NTFS_ATTR_TYPE_BITMAP, L"$I30");
-            if (IndexBitmapCtx == NULL)
-            {
-                TRACE("Corrupted filesystem!\n");
-                FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
-                return FALSE;
-            }
-            BitmapDataSize = NtfsGetAttributeSize(&IndexBitmapCtx->Record);
-            TRACE("BitmapDataSize: %x\n", (ULONG)BitmapDataSize);
-            if(BitmapDataSize <= 0xFFFFFFFF)
-                BitmapData = FrLdrTempAlloc((ULONG)BitmapDataSize, TAG_NTFS_BITMAP);
-            else
-                BitmapData = NULL;
-
-            if (BitmapData == NULL)
-            {
-                FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
-                FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
-                return FALSE;
-            }
-            NtfsReadAttribute(Volume, IndexBitmapCtx, 0, BitmapData, (ULONG)BitmapDataSize);
-            NtfsReleaseAttributeContext(IndexBitmapCtx);
 
             IndexAllocationCtx = NtfsFindAttribute(Volume, MftRecord, MFTIndex, NTFS_ATTR_TYPE_INDEX_ALLOCATION, L"$I30");
             if (IndexAllocationCtx == NULL)
             {
                 TRACE("Corrupted filesystem!\n");
-                FrLdrTempFree(BitmapData, TAG_NTFS_BITMAP);
                 FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
                 FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
                 return FALSE;
             }
             IndexAllocationSize = NtfsGetAttributeSize(&IndexAllocationCtx->Record);
 
-            RecordOffset = 0;
-
-            for (;;)
+            /* Fast path: O(log N) B-tree descent for ASCII names using $I30 collation */
+            if (!HasNonAscii && (IndexEntry->Flags & NTFS_INDEX_ENTRY_NODE))
             {
-                TRACE("RecordOffset: %x IndexAllocationSize: %x\n", RecordOffset, IndexAllocationSize);
-                for (; RecordOffset < IndexAllocationSize;)
+                ULONG Depth;
+                ULONGLONG SubNodeVcn = *(PULONGLONG)((PCHAR)IndexEntry + IndexEntry->Length - sizeof(ULONGLONG));
+
+                for (Depth = 0; Depth < 32; Depth++)
                 {
-                    UCHAR Bit = 1 << ((RecordOffset / IndexBlockSize) & 7);
-                    ULONG Byte = (RecordOffset / IndexBlockSize) >> 3;
-                    if ((BitmapData[Byte] & Bit))
+                    ULONGLONG SubOffset = (IndexBlockSize < Volume->ClusterSize) ?
+                                          (SubNodeVcn * Volume->BootSector.BytesPerSector) :
+                                          (SubNodeVcn * Volume->ClusterSize);
+
+                    if (SubOffset + IndexBlockSize > IndexAllocationSize)
                         break;
+
+                    if (NtfsReadAttribute(Volume, IndexAllocationCtx, SubOffset, IndexRecord, IndexBlockSize) != IndexBlockSize)
+                        break;
+
+                    if (!NtfsFixupRecord(Volume, (PNTFS_RECORD)IndexRecord))
+                        break;
+
+                    IndexEntry = (PNTFS_INDEX_ENTRY)(IndexRecord + 0x18 + *(USHORT *)(IndexRecord + 0x18));
+                    IndexEntryEnd = (PNTFS_INDEX_ENTRY)(IndexRecord + IndexBlockSize);
+
+                    while (IndexEntry < IndexEntryEnd &&
+                           !(IndexEntry->Flags & NTFS_INDEX_ENTRY_END))
+                    {
+                        LONG Cmp = NtfsCollateFileName(FileName, FileNameLen, IndexEntry);
+                        if (Cmp == 0)
+                        {
+                            TRACE("File found (B-tree)\n");
+                            *OutMFTIndex = (IndexEntry->Data.Directory.IndexedFile & NTFS_MFT_MASK);
+                            *FileAttributes = IndexEntry->FileName.FileAttributes;
+                            NtfsReleaseAttributeContext(IndexAllocationCtx);
+                            FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
+                            FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
+                            return TRUE;
+                        }
+                        if (Cmp < 0)
+                            break;
+                        if (IndexEntry->Length < sizeof(USHORT) * 4)
+                            break;
+                        IndexEntry = (PNTFS_INDEX_ENTRY)((PCHAR)IndexEntry + IndexEntry->Length);
+                    }
+
+                    if (IndexEntry < IndexEntryEnd && (IndexEntry->Flags & NTFS_INDEX_ENTRY_NODE))
+                    {
+                        SubNodeVcn = *(PULONGLONG)((PCHAR)IndexEntry + IndexEntry->Length - sizeof(ULONGLONG));
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                NtfsReleaseAttributeContext(IndexAllocationCtx);
+                FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
+                FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
+                return FALSE;
+            }
+
+            /* Fallback linear scan for non-ASCII names where $UpCase may differ */
+            if (HasNonAscii)
+            {
+                IndexBitmapCtx = NtfsFindAttribute(Volume, MftRecord, MFTIndex, NTFS_ATTR_TYPE_BITMAP, L"$I30");
+                if (IndexBitmapCtx == NULL)
+                {
+                    NtfsReleaseAttributeContext(IndexAllocationCtx);
+                    FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
+                    FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
+                    return FALSE;
+                }
+                BitmapDataSize = NtfsGetAttributeSize(&IndexBitmapCtx->Record);
+                if (BitmapDataSize <= 0xFFFFFFFF)
+                    BitmapData = FrLdrTempAlloc((ULONG)BitmapDataSize, TAG_NTFS_BITMAP);
+                else
+                    BitmapData = NULL;
+
+                if (BitmapData == NULL)
+                {
+                    NtfsReleaseAttributeContext(IndexBitmapCtx);
+                    NtfsReleaseAttributeContext(IndexAllocationCtx);
+                    FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
+                    FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
+                    return FALSE;
+                }
+                NtfsReadAttribute(Volume, IndexBitmapCtx, 0, BitmapData, (ULONG)BitmapDataSize);
+                NtfsReleaseAttributeContext(IndexBitmapCtx);
+
+                RecordOffset = 0;
+                for (;;)
+                {
+                    for (; RecordOffset < IndexAllocationSize;)
+                    {
+                        UCHAR Bit = 1 << ((RecordOffset / IndexBlockSize) & 7);
+                        ULONG Byte = (RecordOffset / IndexBlockSize) >> 3;
+                        if ((BitmapData[Byte] & Bit))
+                            break;
+                        RecordOffset += IndexBlockSize;
+                    }
+
+                    if (RecordOffset >= IndexAllocationSize)
+                        break;
+
+                    NtfsReadAttribute(Volume, IndexAllocationCtx, RecordOffset, IndexRecord, IndexBlockSize);
+                    if (!NtfsFixupRecord(Volume, (PNTFS_RECORD)IndexRecord))
+                        break;
+
+                    IndexEntry = (PNTFS_INDEX_ENTRY)(IndexRecord + 0x18 + *(USHORT *)(IndexRecord + 0x18));
+                    IndexEntryEnd = (PNTFS_INDEX_ENTRY)(IndexRecord + IndexBlockSize);
+
+                    while (IndexEntry < IndexEntryEnd &&
+                           !(IndexEntry->Flags & NTFS_INDEX_ENTRY_END))
+                    {
+                        if (NtfsCompareFileName(FileName, FileNameLen, IndexEntry))
+                        {
+                            *OutMFTIndex = (IndexEntry->Data.Directory.IndexedFile & NTFS_MFT_MASK);
+                            *FileAttributes = IndexEntry->FileName.FileAttributes;
+                            NtfsReleaseAttributeContext(IndexAllocationCtx);
+                            FrLdrTempFree(BitmapData, TAG_NTFS_BITMAP);
+                            FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
+                            FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
+                            return TRUE;
+                        }
+                        IndexEntry = (PNTFS_INDEX_ENTRY)((PCHAR)IndexEntry + IndexEntry->Length);
+                    }
+
                     RecordOffset += IndexBlockSize;
                 }
 
-                if (RecordOffset >= IndexAllocationSize)
-                {
-                    break;
-                }
-
-                NtfsReadAttribute(Volume, IndexAllocationCtx, RecordOffset, IndexRecord, IndexBlockSize);
-
-                if (!NtfsFixupRecord(Volume, (PNTFS_RECORD)IndexRecord))
-                {
-                    break;
-                }
-
-                /* FIXME */
-                IndexEntry = (PNTFS_INDEX_ENTRY)(IndexRecord + 0x18 + *(USHORT *)(IndexRecord + 0x18));
-                IndexEntryEnd = (PNTFS_INDEX_ENTRY)(IndexRecord + IndexBlockSize);
-
-                while (IndexEntry < IndexEntryEnd &&
-                       !(IndexEntry->Flags & NTFS_INDEX_ENTRY_END))
-                {
-                    if (NtfsCompareFileName(FileName, FileNameLen, IndexEntry))
-                    {
-                        TRACE("File found\n");
-                        *OutMFTIndex = (IndexEntry->Data.Directory.IndexedFile & NTFS_MFT_MASK);
-                        *FileAttributes = IndexEntry->FileName.FileAttributes;
-                        NtfsReleaseAttributeContext(IndexAllocationCtx);
-                        FrLdrTempFree(BitmapData, TAG_NTFS_BITMAP);
-                        FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
-                        FrLdrTempFree(MftRecord, TAG_NTFS_MFT);
-                        return TRUE;
-                    }
-                    IndexEntry = (PNTFS_INDEX_ENTRY)((PCHAR)IndexEntry + IndexEntry->Length);
-                }
-
-                RecordOffset += IndexBlockSize;
+                FrLdrTempFree(BitmapData, TAG_NTFS_BITMAP);
             }
 
             NtfsReleaseAttributeContext(IndexAllocationCtx);
-            FrLdrTempFree(BitmapData, TAG_NTFS_BITMAP);
         }
 
         FrLdrTempFree(IndexRecord, TAG_NTFS_INDEX_REC);
