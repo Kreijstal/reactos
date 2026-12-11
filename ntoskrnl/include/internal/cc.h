@@ -191,6 +191,9 @@ typedef struct _ROS_SHARED_CACHE_MAP
 
     /* ROS specific */
     LIST_ENTRY CacheMapVacbListHead;
+    struct _ROS_VACB *LastVacb;
+#define CC_VACB_HASH_BUCKETS 128
+    struct _ROS_VACB *VacbHash[CC_VACB_HASH_BUCKETS];
     BOOLEAN PinAccess;
     KSPIN_LOCK CacheMapLock;
     KGUARDED_MUTEX FlushCacheLock;
@@ -219,6 +222,8 @@ typedef struct _ROS_VACB
     ULONGLONG FlushPass;
     /* Entry in the list of VACBs for this shared cache map. */
     LIST_ENTRY CacheMapVacbListEntry;
+    /* Hash bucket chain in SharedCacheMap->VacbHash (protected by CacheMapLock). */
+    struct _ROS_VACB *VacbHashNext;
     /* Entry in the list of VACBs which are dirty. */
     LIST_ENTRY DirtyVacbListEntry;
     /* Entry in the list of VACBs. */
@@ -231,6 +236,81 @@ typedef struct _ROS_VACB
     PROS_SHARED_CACHE_MAP SharedCacheMap;
     /* Pointer to the next VACB in a chain. */
 } ROS_VACB, *PROS_VACB;
+
+FORCEINLINE
+ULONG
+CcRosVacbHashBucket(
+    _In_ LONGLONG FileOffset)
+{
+    ULONGLONG Idx = (ULONGLONG)FileOffset / VACB_MAPPING_GRANULARITY;
+    return (ULONG)((Idx ^ (Idx >> 7) ^ (Idx >> 14)) & (CC_VACB_HASH_BUCKETS - 1));
+}
+
+FORCEINLINE
+PROS_VACB
+CcRosVacbHashLookup(
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _In_ LONGLONG FileOffset)
+{
+    PROS_VACB Last = SharedCacheMap->LastVacb;
+    PROS_VACB Cur;
+
+    if (Last != NULL &&
+        FileOffset >= Last->FileOffset.QuadPart &&
+        FileOffset < Last->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY)
+    {
+        return Last;
+    }
+
+    Cur = SharedCacheMap->VacbHash[CcRosVacbHashBucket(FileOffset)];
+    while (Cur != NULL)
+    {
+        if (FileOffset >= Cur->FileOffset.QuadPart &&
+            FileOffset < Cur->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY)
+        {
+            SharedCacheMap->LastVacb = Cur;
+            return Cur;
+        }
+        Cur = Cur->VacbHashNext;
+    }
+    return NULL;
+}
+
+FORCEINLINE
+VOID
+CcRosVacbHashInsert(
+    _Inout_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _Inout_ PROS_VACB Vacb)
+{
+    ULONG Bucket = CcRosVacbHashBucket(Vacb->FileOffset.QuadPart);
+    Vacb->VacbHashNext = SharedCacheMap->VacbHash[Bucket];
+    SharedCacheMap->VacbHash[Bucket] = Vacb;
+    SharedCacheMap->LastVacb = Vacb;
+}
+
+FORCEINLINE
+VOID
+CcRosVacbHashRemove(
+    _Inout_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _Inout_ PROS_VACB Vacb)
+{
+    ULONG Bucket = CcRosVacbHashBucket(Vacb->FileOffset.QuadPart);
+    PROS_VACB *Link = &SharedCacheMap->VacbHash[Bucket];
+
+    if (SharedCacheMap->LastVacb == Vacb)
+        SharedCacheMap->LastVacb = NULL;
+
+    while (*Link != NULL)
+    {
+        if (*Link == Vacb)
+        {
+            *Link = Vacb->VacbHashNext;
+            Vacb->VacbHashNext = NULL;
+            return;
+        }
+        Link = &(*Link)->VacbHashNext;
+    }
+}
 
 /*
  * Windows cc.h RetryError(): the only write-behind failures for which the
