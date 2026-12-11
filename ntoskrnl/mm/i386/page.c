@@ -155,6 +155,74 @@ MiInvalidateTlbEntryAllProcessors(IN PVOID Address)
     KeInvalidateTlbEntry(Address);
 }
 
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+static
+ULONG_PTR
+NTAPI
+MiFlushProcessTbWorker(
+    _In_ ULONG_PTR Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+    KeFlushProcessTb();
+    return 0;
+}
+#endif
+
+/*
+ * Invalidates one VA on the local processor and only on remote processors
+ * whose CR3 may reference Process (or all active processors for kernel VAs).
+ */
+VOID
+MiInvalidateTlbEntryProcess(
+    _In_opt_ PEPROCESS Process,
+    _In_ PVOID Address)
+{
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+    KAFFINITY TargetSet;
+
+    KeInvalidateTlbEntry(Address);
+    if (Process != NULL)
+        TargetSet = (KAFFINITY)ReadAcquire64((volatile LONG64*)&Process->Pcb.ActiveProcessors);
+    else
+        TargetSet = KeActiveProcessors;
+
+    TargetSet &= KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember;
+    if (TargetSet != 0)
+        KiIpiGenericCallTargeted(TargetSet, MiInvalidateSingleTbWorker, (ULONG_PTR)Address, FALSE);
+#else
+    UNREFERENCED_PARAMETER(Process);
+    MiInvalidateTlbEntryAllProcessors(Address);
+#endif
+}
+
+/*
+ * Flushes non-global TLB entries for Process on this CPU and on every remote
+ * CPU currently running Process (or flushes the entire TB if Process == NULL).
+ */
+VOID
+MiFlushProcessTb(
+    _In_opt_ PEPROCESS Process)
+{
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+    KAFFINITY TargetSet;
+
+    if (Process == NULL)
+    {
+        KeFlushEntireTb(TRUE, TRUE);
+        return;
+    }
+
+    KeFlushProcessTb();
+    TargetSet = (KAFFINITY)ReadAcquire64((volatile LONG64*)&Process->Pcb.ActiveProcessors);
+    TargetSet &= KeActiveProcessors & ~KeGetCurrentPrcb()->SetMember;
+    if (TargetSet != 0)
+        KiIpiGenericCallTargeted(TargetSet, MiFlushProcessTbWorker, 0, FALSE);
+#else
+    UNREFERENCED_PARAMETER(Process);
+    KeFlushEntireTb(TRUE, TRUE);
+#endif
+}
+
 NTSTATUS
 NTAPI
 MiFillSystemPageDirectory(IN PVOID Base,
@@ -345,20 +413,16 @@ MmDeleteVirtualMappingEx(
 #endif
 
         /*
-         * The frame this PTE referenced may be freed and reused right after we
-         * return, so the stale translation must be dropped on every processor,
-         * not just this one (see MiInvalidateTlbEntryAllProcessors).  A batched
-         * caller (BroadcastTlb == FALSE) takes responsibility for the cross-
-         * processor shootdown itself, after it has unmapped the whole run, and
-         * here only needs the cheap local invalidation.
+         * Only invalidate if a mapping actually existed! If the PTE was already
+         * zero, no processor can hold a translation to invalidate.
          */
-        if (BroadcastTlb)
-            MiInvalidateTlbEntryAllProcessors(Address);
-        else
-            KeInvalidateTlbEntry(Address);
-
         if (OldPte.u.Long != 0)
         {
+            if (BroadcastTlb)
+                MiInvalidateTlbEntryProcess(Process, Address);
+            else
+                KeInvalidateTlbEntry(Address);
+
             /* It must have been present, or not a swap entry */
             ASSERT(OldPte.u.Hard.Valid || !FlagOn(OldPte.u.Long, 0x800));
             if (WasDirty != NULL)
@@ -394,7 +458,7 @@ MmDeleteVirtualMappingEx(
                  * address at every level, so broadcast it while the PFN
                  * lock still prevents the frame from being handed out.
                  */
-                MiInvalidateTlbEntryAllProcessors(Address);
+                MiInvalidateTlbEntryProcess(Process, Address);
                 MiReleasePfnLock(OldIrql);
             }
         }
@@ -524,9 +588,9 @@ MmDeletePageFileMapping(
         MiDeletePde(MiPteToPde(PointerPte), Process);
 
         /* Same as in MmDeleteVirtualMappingEx: drop stale paging-structure
-         * cache entries on all processors before the freed page-table
-         * page(s) become reusable at PFN-lock release. */
-        MiInvalidateTlbEntryAllProcessors(Address);
+         * cache entries on all processors running Process before the freed
+         * page-table page(s) become reusable at PFN-lock release. */
+        MiInvalidateTlbEntryProcess(Process, Address);
         MiReleasePfnLock(OldIrql);
     }
 

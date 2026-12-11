@@ -1440,6 +1440,15 @@ MmDeleteVirtualMappingNoBroadcast(
 VOID
 MiInvalidateTlbEntryAllProcessors(IN PVOID Address);
 
+VOID
+MiInvalidateTlbEntryProcess(
+    _In_opt_ PEPROCESS Process,
+    _In_ PVOID Address);
+
+VOID
+MiFlushProcessTb(
+    _In_opt_ PEPROCESS Process);
+
 /* arch/procsup.c ************************************************************/
 
 BOOLEAN
