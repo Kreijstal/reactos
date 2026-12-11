@@ -462,10 +462,66 @@ static PB_TREE_KEY CreateBTreeKeyForEntry(PINDEX_ENTRY_ATTRIBUTE Entry);
 * Any other key is always less than the final (dummy) key in a node. Key1 must not be the dummy node.
 */
 LONG
-CompareTreeKeys(PB_TREE_KEY Key1, PB_TREE_KEY Key2, ULONG CollationRule, BOOLEAN CaseSensitive)
+CompareIndexEntryKeys(PINDEX_ENTRY_ATTRIBUTE Entry1,
+                      PINDEX_ENTRY_ATTRIBUTE Entry2,
+                      ULONG CollationRule,
+                      BOOLEAN CaseSensitive)
 {
     PVOID Key1Bytes, Key2Bytes;
 
+    ASSERT(!(Entry1->Flags & NTFS_INDEX_ENTRY_END));
+
+    if (Entry2->Flags & NTFS_INDEX_ENTRY_END)
+        return -1;
+
+    if (CollationRule == COLLATION_FILE_NAME)
+    {
+        UNICODE_STRING Key1Name, Key2Name;
+
+        Key1Name.Buffer = Entry1->FileName.Name;
+        Key1Name.Length = Key1Name.MaximumLength
+            = Entry1->FileName.NameLength * sizeof(WCHAR);
+
+        Key2Name.Buffer = Entry2->FileName.Name;
+        Key2Name.Length = Key2Name.MaximumLength
+            = Entry2->FileName.NameLength * sizeof(WCHAR);
+
+        return CollateFileNames(&Key1Name, &Key2Name, CaseSensitive);
+    }
+
+    Key1Bytes = &Entry1->FileName;
+    Key2Bytes = &Entry2->FileName;
+
+    switch (CollationRule)
+    {
+        case COLLATION_BINARY:
+        case COLLATION_NTOFS_SID:
+            /* A SID in $O of $Quota compares as bytes */
+            return CollateBinary(Key1Bytes, Entry1->KeyLength,
+                                 Key2Bytes, Entry2->KeyLength);
+
+        case COLLATION_NTOFS_ULONG:
+            ASSERT(Entry1->KeyLength == sizeof(ULONG));
+            ASSERT(Entry2->KeyLength == sizeof(ULONG));
+            return CollateUlongs(Key1Bytes, sizeof(ULONG), Key2Bytes, sizeof(ULONG));
+
+        case COLLATION_NTOFS_ULONGS:
+        case COLLATION_NTOFS_SECURITY_HASH:
+            /* A security hash key is the hash, then the security ID: two ULONGs */
+            return CollateUlongs(Key1Bytes, Entry1->KeyLength,
+                                 Key2Bytes, Entry2->KeyLength);
+
+        default:
+            DPRINT1("Collation rule 0x%lx isn't implemented\n", CollationRule);
+            ASSERT(FALSE);
+            return CollateBinary(Key1Bytes, Entry1->KeyLength,
+                                 Key2Bytes, Entry2->KeyLength);
+    }
+}
+
+LONG
+CompareTreeKeys(PB_TREE_KEY Key1, PB_TREE_KEY Key2, ULONG CollationRule, BOOLEAN CaseSensitive)
+{
     // Key1 must not be the final key (AKA the dummy key)
     ASSERT(!(Key1->IndexEntry->Flags & NTFS_INDEX_ENTRY_END));
 
@@ -473,50 +529,7 @@ CompareTreeKeys(PB_TREE_KEY Key1, PB_TREE_KEY Key2, ULONG CollationRule, BOOLEAN
     if (Key2->NextKey == NULL)
         return -1;
 
-    if (CollationRule == COLLATION_FILE_NAME)
-    {
-        UNICODE_STRING Key1Name, Key2Name;
-
-        Key1Name.Buffer = Key1->IndexEntry->FileName.Name;
-        Key1Name.Length = Key1Name.MaximumLength
-            = Key1->IndexEntry->FileName.NameLength * sizeof(WCHAR);
-
-        Key2Name.Buffer = Key2->IndexEntry->FileName.Name;
-        Key2Name.Length = Key2Name.MaximumLength
-            = Key2->IndexEntry->FileName.NameLength * sizeof(WCHAR);
-
-        return CollateFileNames(&Key1Name, &Key2Name, CaseSensitive);
-    }
-
-    // A view index key is raw bytes right after the entry header
-    Key1Bytes = &Key1->IndexEntry->FileName;
-    Key2Bytes = &Key2->IndexEntry->FileName;
-
-    switch (CollationRule)
-    {
-        case COLLATION_BINARY:
-        case COLLATION_NTOFS_SID:
-            /* A SID in $O of $Quota compares as bytes */
-            return CollateBinary(Key1Bytes, Key1->IndexEntry->KeyLength,
-                                 Key2Bytes, Key2->IndexEntry->KeyLength);
-
-        case COLLATION_NTOFS_ULONG:
-            ASSERT(Key1->IndexEntry->KeyLength == sizeof(ULONG));
-            ASSERT(Key2->IndexEntry->KeyLength == sizeof(ULONG));
-            return CollateUlongs(Key1Bytes, sizeof(ULONG), Key2Bytes, sizeof(ULONG));
-
-        case COLLATION_NTOFS_ULONGS:
-        case COLLATION_NTOFS_SECURITY_HASH:
-            // A security hash key is the hash, then the security ID: two ULONGs
-            return CollateUlongs(Key1Bytes, Key1->IndexEntry->KeyLength,
-                                 Key2Bytes, Key2->IndexEntry->KeyLength);
-
-        default:
-            DPRINT1("Collation rule 0x%lx isn't implemented\n", CollationRule);
-            ASSERT(FALSE);
-            return CollateBinary(Key1Bytes, Key1->IndexEntry->KeyLength,
-                                 Key2Bytes, Key2->IndexEntry->KeyLength);
-    }
+    return CompareIndexEntryKeys(Key1->IndexEntry, Key2->IndexEntry, CollationRule, CaseSensitive);
 }
 
 /**

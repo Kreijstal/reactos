@@ -670,6 +670,11 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
 
     InitializeListHead(&Vcb->FcbListHead);
     InitializeListHead(&Vcb->FileLockList);
+    {
+        ULONG Bucket;
+        for (Bucket = 0; Bucket < NTFS_FILE_LOCK_BUCKETS; Bucket++)
+            InitializeListHead(&Vcb->FileLockBuckets[Bucket]);
+    }
     Status = NtfsInitializeFcbHash(Vcb);
     if (!NT_SUCCESS(Status))
         goto ByeBye;
@@ -806,6 +811,7 @@ ByeBye:
                 FsRtlNotifyUninitializeSync(&Vcb->NotifySync);
             NtfsUninitializeFcbHash(Vcb);
             NtfsFreeVolumeBitmap(Vcb);
+            NtfsUninitializeSecurity(Vcb);
         }
 
         if (Vcb != NULL && Vcb->UpCaseTable != NULL)
