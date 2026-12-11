@@ -51,7 +51,7 @@ void *skb_put(struct sk_buff *skb, unsigned int len)
 
     if (len > skb_tailroom(skb))
     {
-        RtwDbgPrint("rtw88: skb_put overflow: %u > %u\n", len, skb_tailroom(skb));
+        RtwDbgPrint(RTW_COMPAT_LOG_PREFIX "skb_put overflow: %u > %u\n", len, skb_tailroom(skb));
 #ifdef RTW88_HOST_TEST
         abort();
 #else
@@ -66,7 +66,7 @@ void *skb_push(struct sk_buff *skb, unsigned int len)
 {
     if (len > skb_headroom(skb))
     {
-        RtwDbgPrint("rtw88: skb_push underflow: %u > %u\n", len, skb_headroom(skb));
+        RtwDbgPrint(RTW_COMPAT_LOG_PREFIX "skb_push underflow: %u > %u\n", len, skb_headroom(skb));
 #ifdef RTW88_HOST_TEST
         abort();
 #else
