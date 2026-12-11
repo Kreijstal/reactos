@@ -26,6 +26,9 @@
 
 #include "mntmgr.h"
 
+#include <initguid.h>
+#include <diskguid.h>
+
 #define NDEBUG
 #include <debug.h>
 
@@ -365,7 +368,46 @@ QueryDeviceInformation(
         /* Consider it has one */
         *GptDriveLetter = TRUE;
 
-        if (!IsRemovable)
+        /*
+         * Like Windows, don't give a drive letter on our own to a partition
+         * that no Windows file system is meant to use: an MBR partition of a
+         * type that is not recognized (EFI system partition 0xEF, hidden or
+         * foreign types), or a GPT EFI system or Microsoft reserved
+         * partition. Removable disks included: a USB stick's ESP gets none.
+         * The partition device is there all the same, a file system mounts
+         * on it when it is opened, and a letter can still be assigned on
+         * purpose (mountvol). Devices that are not partitions (CD-ROMs,
+         * ramdisks) fail the IOCTL and are not affected.
+         */
+        Status = MountMgrSendSyncDeviceIoCtl(IOCTL_DISK_GET_PARTITION_INFO_EX,
+                                             DeviceObject,
+                                             NULL,
+                                             0,
+                                             &PartitionInfo,
+                                             sizeof(PartitionInfo),
+                                             NULL);
+        if (NT_SUCCESS(Status))
+        {
+            if (PartitionInfo.PartitionStyle == PARTITION_STYLE_MBR)
+            {
+                if (PartitionInfo.Mbr.PartitionType != PARTITION_ENTRY_UNUSED &&
+                    !IsRecognizedPartition(PartitionInfo.Mbr.PartitionType))
+                {
+                    *GptDriveLetter = FALSE;
+                }
+            }
+            else if (PartitionInfo.PartitionStyle == PARTITION_STYLE_GPT)
+            {
+                if (IsEqualGUID(&PartitionInfo.Gpt.PartitionType, &PARTITION_SYSTEM_GUID) ||
+                    IsEqualGUID(&PartitionInfo.Gpt.PartitionType, &PARTITION_MSFT_RESERVED_GUID))
+                {
+                    *GptDriveLetter = FALSE;
+                }
+            }
+        }
+        Status = STATUS_SUCCESS;
+
+        if (*GptDriveLetter && !IsRemovable)
         {
             /* Query the GPT attributes */
             Status = MountMgrSendSyncDeviceIoCtl(IOCTL_VOLUME_GET_GPT_ATTRIBUTES,
@@ -1279,6 +1321,9 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
     }
     /* Else, it's time to set up one. Volumes that already supplied a
      * suggested letter or a GPT drive-letter attribute keep using those.
+     * Volumes that should not get a letter (GPT no-drive-letter attribute,
+     * EFI system partitions and other types that are not recognized, see
+     * QueryDeviceInformation) get none.
      * For any other volume that is automountable and not blacklisted,
      * fall through to CreateNewDriveLetterName, which will scan from
      * C: upwards (or A:/D: for floppies/CD-ROMs) for a free letter.
@@ -1291,6 +1336,7 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
      * normally. */
     else if ((!DeviceExtension->NoAutoMount || DeviceInformation->Removable) &&
              DeviceExtension->AutomaticDriveLetter &&
+             HasGptDriveLetter &&
              !HasNoDriveLetterEntry(UniqueId) &&
              (DeviceExtension->AutoDLAssignmentsRequested ||
               !RtlPrefixUnicodeString(&DeviceCdRom, &TargetDeviceName, TRUE)))
