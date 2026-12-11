@@ -11,6 +11,7 @@
 
 #include <ntoskrnl.h>
 #include "kdb.h"
+#include "../kd/kdterminal.h"
 
 /* TYPES *********************************************************************/
 
@@ -62,6 +63,24 @@ static KDB_KTRAP_FRAME KdbTrapFrame = { 0 };  /* The trapframe which was passed 
 static KDB_KTRAP_FRAME KdbThreadTrapFrame = { 0 }; /* The trapframe of the current thread (KdbCurrentThread) */
 static KAPC_STATE KdbApcState;
 extern BOOLEAN KdbpBugCheckRequested;
+
+/* Automatic mode */
+#define KDB_AUTO_BUGCHECK_DELAY  10 /* Seconds the report stays on the screen before the bugcheck */
+static KDB_AUTO_ACTION KdbAutoAction = KdbAutoDefault; /* From the /KDBAUTO boot option */
+static BOOLEAN KdbAutoActive = FALSE;       /* Set per entry: no prompt is shown */
+static BOOLEAN KdbAutoBugCheckIssued = FALSE; /* We asked for the bugcheck, don't report it twice */
+static LONG KdbFadtSays8042 = -1;           /* -1: unknown, 0: FADT says no 8042, 1: 8042 present */
+static BOOLEAN KdbI8042Present = TRUE;      /* Probed on each entry */
+static CHAR KdbEntryReason[512];            /* Why we entered, kept to show it again */
+static ULONG KdbEntryReasonLength = 0;
+static ULONG KdbEntryDmesgMark = 0;         /* Debug log position when we were entered */
+static PCSTR KdbAutoOutcome = NULL;         /* What the automatic mode does after the report */
+static BOOLEAN KdbAutoDelay = FALSE;        /* Leave the report on the screen for a while */
+static BOOLEAN KdbAutoNoReboot = FALSE;     /* /KDBAUTO=...,NOREBOOT: halt after the bugcheck */
+#define KDB_AUTO_REBOOT_DELAY  15 /* Seconds the blue screen stays up before the warm reset */
+
+extern BOOLEAN ShowProgressBar;
+extern VOID NTAPI RtlpBreakWithStatusInstruction(VOID);
 
 /* Array of conditions when to enter KDB */
 static KDB_ENTER_CONDITION KdbEnterConditions[][2] =
@@ -1203,6 +1222,267 @@ KdbpAttachToProcess(
 }
 
 /**
+ * @brief
+ * Tells whether the PC has an i8042 keyboard controller, which is
+ * where KDBG reads its keyboard input from when it is not on serial.
+ *
+ * The FADT IAPC_BOOT_ARCH flags say whether the board has one (ACPI 2.0
+ * and later), and an absent controller reads back 0xFF from its status
+ * port, which a real one never does (both buffers full and every error).
+ **/
+static BOOLEAN
+KdbpProbeI8042(VOID)
+{
+#if defined(_M_IX86) || defined(_M_AMD64)
+    /* Ask the HAL for the FADT once; it hands it out without locking */
+    if (KdbFadtSays8042 < 0 && HalGetCachedAcpiTable)
+    {
+        PUCHAR Fadt = HalGetCachedAcpiTable(0x50434146 /* FACP */, NULL, NULL);
+
+        /* The flags are at offset 109, and only defined from revision 2 on */
+        if (Fadt && *(PULONG)(Fadt + 4) >= 111 && Fadt[8] >= 2)
+            KdbFadtSays8042 = (*(PUSHORT)(Fadt + 109) & 2) ? 1 : 0;
+        else
+            KdbFadtSays8042 = 1; /* Unknown: rely on the status port */
+    }
+    if (KdbFadtSays8042 == 0)
+        return FALSE;
+
+    return (READ_PORT_UCHAR((PUCHAR)0x64) != 0xFF);
+#else
+    /* No legacy keyboard controller to probe */
+    return TRUE;
+#endif
+}
+
+/**
+ * @brief   Tells whether KDBG can read user input at all.
+ **/
+BOOLEAN
+KdbpHasInputDevice(VOID)
+{
+    if (KdbDebugState & KD_DEBUG_KDSERIAL)
+        return TRUE;
+    return KdbI8042Present;
+}
+
+BOOLEAN
+KdbpIsAutoModeActive(VOID)
+{
+    return KdbAutoActive;
+}
+
+KDB_AUTO_ACTION
+KdbpGetAutoAction(VOID)
+{
+    return KdbAutoAction;
+}
+
+ULONG
+KdbpGetEntryDmesgMark(VOID)
+{
+    return KdbEntryDmesgMark;
+}
+
+/**
+ * @brief
+ * Decides, on each entry, whether to run the automatic report instead
+ * of the prompt: when asked to by /KDBAUTO, or when there is no way
+ * to type at the prompt (no i8042 and no KDSERIAL), unless /KDBAUTO=OFF.
+ **/
+static VOID
+KdbpUpdateAutoMode(VOID)
+{
+    KdbI8042Present = KdbpProbeI8042();
+
+    switch (KdbAutoAction)
+    {
+        case KdbAutoOff:
+            KdbAutoActive = FALSE;
+            break;
+        case KdbAutoDefault:
+            KdbAutoActive = !KdbpHasInputDevice();
+            break;
+        default:
+            KdbAutoActive = TRUE;
+            break;
+    }
+}
+
+#if defined(_M_IX86) || defined(_M_AMD64)
+/**
+ * @brief
+ * Resets the PC without cutting the power to the memory, so that the
+ * RAM log (/DEBUGPORT=RAM) is still there for the loader at the next boot.
+ *
+ * The PCI reset control register 0xCF9 does a hard reset (PLTRST#) with
+ * 0x06; 0x0E would be a full reset that power-cycles. The FADT reset
+ * register comes next: some firmware points it at the SMI command port,
+ * and what its handler does is up to the firmware. The keyboard
+ * controller pulse is the last lever.
+ **/
+static VOID
+KdbpWarmReset(VOID)
+{
+    PUCHAR Fadt = NULL;
+
+    /* Whatever is still in the caches must reach memory */
+    __wbinvd();
+
+    /* PCI reset control: arm a hard reset, then trigger it */
+    WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x02);
+    KeStallExecutionProcessor(10);
+    WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x06);
+    KeStallExecutionProcessor(500000);
+
+    /* FADT RESET_REG, if it is in I/O space (flags bit 10: RESET_REG_SUP) */
+    if (HalGetCachedAcpiTable)
+        Fadt = HalGetCachedAcpiTable(0x50434146 /* FACP */, NULL, NULL);
+    if (Fadt && *(PULONG)(Fadt + 4) >= 129 &&
+        (*(PULONG)(Fadt + 112) & (1 << 10)) &&
+        Fadt[116] == 1 /* System I/O */ && *(PULONG)(Fadt + 120))
+    {
+        WRITE_PORT_UCHAR((PUCHAR)(ULONG_PTR)*(PULONG)(Fadt + 120), Fadt[128]);
+        KeStallExecutionProcessor(500000);
+    }
+
+    /* Keyboard controller pulse */
+    if (KdbI8042Present)
+    {
+        WRITE_PORT_UCHAR((PUCHAR)0x64, 0xFE);
+        KeStallExecutionProcessor(500000);
+    }
+}
+#endif
+
+/**
+ * @brief
+ * After a bugcheck in automatic mode (or with the RAM log): leave the
+ * blue screen up for a while, then do a warm reset that keeps the RAM log,
+ * or halt with /KDBAUTO=...,NOREBOOT. Never returns.
+ *
+ * The delay is counted by stalling, since the clock interrupt may be dead.
+ **/
+DECLSPEC_NORETURN
+static VOID
+KdbpAutoRebootOrHalt(VOID)
+{
+    ULONG i;
+
+    _disable();
+    if (!KdbAutoNoReboot)
+    {
+        KdbPrintf("\nKDB: auto: warm reset in %u seconds.\n", KDB_AUTO_REBOOT_DELAY);
+        for (i = 0; i < KDB_AUTO_REBOOT_DELAY * 10; i++)
+            KeStallExecutionProcessor(100000);
+        KdbPuts("KDB: auto: resetting.\n");
+#if defined(_M_IX86) || defined(_M_AMD64)
+        KdbpWarmReset();
+#endif
+        KdbPuts("KDB: auto: the reset did not happen.\n");
+    }
+
+    KdbPuts("KDB: auto: system halted after the bugcheck.\n");
+    for (;;)
+    {
+        _disable();
+#if defined(_M_IX86) || defined(_M_AMD64)
+        __halt();
+#else
+        YieldProcessor();
+#endif
+    }
+}
+
+/**
+ * @brief
+ * Answers a DbgPrompt() (e.g. the "boipt?" question of RtlAssert())
+ * when nobody can type the answer.
+ *
+ * @return  The length of the answer, or 0 to read it from the user.
+ **/
+SIZE_T
+KdbpAutoAnswerPrompt(
+    _Out_writes_(Size) PCHAR Buffer,
+    _In_ SIZE_T Size)
+{
+    PCSTR Answer;
+
+    KdbpUpdateAutoMode();
+    if (!KdbAutoActive || Size < 2)
+        return 0;
+
+    /* 'break Once' gets the assertion reported by the automatic mode,
+     * which then bugchecks or continues; continuing returns from it. */
+    Answer = "o";
+    RtlStringCbCopyA(Buffer, Size, Answer);
+    KdbPrintf("%s (KDB: auto)\n", Answer);
+    return strlen(Answer);
+}
+
+/**
+ * @brief
+ * Prints a part of the reason why KDBG was entered, and keeps it,
+ * so that it can be shown again once the screen has been taken over.
+ **/
+static VOID
+__cdecl
+KdbpEntryBanner(
+    _In_ PCSTR Format,
+    ...)
+{
+    va_list ap;
+    PCHAR Start = KdbEntryReason + KdbEntryReasonLength;
+    ULONG Room = sizeof(KdbEntryReason) - KdbEntryReasonLength;
+    INT Length;
+
+    if (Room <= 1)
+        return;
+
+    va_start(ap, Format);
+    Length = _vsnprintf(Start, Room - 1, Format, ap);
+    va_end(ap);
+    if (Length < 0 || (ULONG)Length >= Room - 1)
+        Length = Room - 1;
+    Start[Length] = ANSI_NULL;
+    KdbEntryReasonLength += Length;
+
+    KdbPuts(Start);
+}
+
+/**
+ * @brief
+ * Ends the automatic report: says what happens next, and before the
+ * screen gets cleared by a bugcheck, gives some time to read it.
+ **/
+VOID
+KdbpAutoFinish(VOID)
+{
+    ULONG i;
+
+    if (!KdbAutoOutcome)
+        return;
+
+    KdbPrintf("%s\n", KdbAutoOutcome);
+    if (KdbAutoDelay && KdpDebugMode.Screen)
+    {
+        KdbPrintf("KDB: auto: in %u seconds...\n", KDB_AUTO_BUGCHECK_DELAY);
+        for (i = 0; i < KDB_AUTO_BUGCHECK_DELAY * 10; i++)
+            KeStallExecutionProcessor(100000);
+    }
+}
+
+/**
+ * @brief   Prints again the reason why KDBG was entered.
+ **/
+VOID
+KdbpPrintEntryReason(VOID)
+{
+    if (KdbEntryReasonLength)
+        KdbPuts(KdbEntryReason);
+}
+
+/**
  * @brief   Calls the main interactive debugger loop.
  **/
 static VOID
@@ -1229,14 +1509,34 @@ KdbpInternalEnter(
     PETHREAD Thread;
     PVOID SavedInitialStack, SavedStackBase, SavedKernelStack;
     ULONG SavedStackLimit;
+    BOOLEAN TookScreen = FALSE;
 
 #ifndef _M_ARM64
-    KbdDisableMouse();
+    /* Talking to an absent i8042 costs seconds of timeouts */
+    if (KdbI8042Present)
+        KbdDisableMouse();
 #endif
 
     /* Take control of the display */
     if (KdpDebugMode.Screen)
-        KdpScreenAcquire();
+    {
+        if (InbvIsBootDriverInstalled() &&
+            InbvCheckDisplayOwnership() && !ShowProgressBar)
+        {
+            /* The boot screen is already showing text (the debug output
+             * and /SOS): keep what is on it, it tells how we got here. */
+            InbvInstallDisplayStringFilter(NULL);
+            InbvEnableDisplayString(TRUE);
+        }
+        else
+        {
+            /* Taking the screen over clears it: say again why we are here */
+            KdpScreenAcquire();
+            TookScreen = TRUE;
+            if (InbvIsBootDriverInstalled())
+                KdbpPrintEntryReason();
+        }
+    }
 
     /* Call the specified debugger procedure on a different stack */
     Thread = PsGetCurrentThread();
@@ -1258,12 +1558,13 @@ KdbpInternalEnter(
     Thread->Tcb.StackLimit = SavedStackLimit;
     Thread->Tcb.KernelStack = SavedKernelStack;
 
-    /* Release the display */
-    if (KdpDebugMode.Screen)
+    /* Release the display, if we took it from someone */
+    if (TookScreen)
         KdpScreenRelease();
 
 #ifndef _M_ARM64
-    KbdEnableMouse();
+    if (KdbI8042Present)
+        KbdEnableMouse();
 #endif
 }
 
@@ -1353,6 +1654,8 @@ KdbEnterDebuggerException(
     KIRQL OldIrql;
     NTSTATUS ExceptionCode;
     VOID (*EntryPoint)(VOID) = KdbpCallMainLoop;
+    ULONG BreakStatus = 0;
+    BOOLEAN AutoBugCheck = FALSE;
 
     ExceptionCode = (ExceptionRecord ? ExceptionRecord->ExceptionCode : STATUS_BREAKPOINT);
 
@@ -1375,6 +1678,61 @@ KdbEnterDebuggerException(
         (EnterCondition == KdbEnterFromKmode && PreviousMode != KernelMode))
     {
         EnterConditionMet = FALSE;
+    }
+
+    /* Start a new entry reason, and remember where the debug log stood */
+    KdbEntryReasonLength = 0;
+    KdbEntryReason[0] = ANSI_NULL;
+    KdbEntryDmesgMark = KdbpDmesgMark();
+    KdbpUpdateAutoMode();
+
+    /* Find the status of a DbgBreakPointWithStatus() break */
+    if (ExceptionCode == STATUS_BREAKPOINT && ExceptionRecord &&
+        (PVOID)(ULONG_PTR)ExceptionRecord->ExceptionAddress == (PVOID)RtlpBreakWithStatusInstruction)
+    {
+#if defined(_M_IX86)
+        BreakStatus = Context->Eax;
+#elif defined(_M_AMD64)
+        BreakStatus = (ULONG)Context->Rcx;
+#elif defined(_M_ARM64)
+        BreakStatus = (ULONG)Context->X0;
+#endif
+    }
+
+    /* With the RAM log, a warm reset is what gets the log saved */
+    if (!KdbAutoActive && KdpDebugMode.Ram && KdbAutoAction != KdbAutoOff &&
+        BreakStatus == DBG_STATUS_BUGCHECK_SECOND)
+    {
+        KdbpAutoRebootOrHalt();
+    }
+
+    if (KdbAutoActive)
+    {
+        /* First-chance exceptions of user mode never stop the system */
+        if (PreviousMode != KernelMode && FirstChance)
+        {
+            if (ExceptionCode == STATUS_BREAKPOINT && !KdbInitFileBuffer)
+            {
+                /* A user-mode assertion or DbgBreakPoint(): go on */
+                KdbPrintf("\nKDB: auto: skipping user-mode breakpoint at 0x%p\n",
+                          KeGetContextPc(Context));
+                goto continue_execution; /* return */
+            }
+            return kdHandleException;
+        }
+
+        if (BreakStatus == DBG_STATUS_BUGCHECK_SECOND)
+        {
+            /* The blue screen is up, nobody can answer the prompt.
+             * KiBugCheckDebugBreak() would only break again if we returned. */
+            KdbpAutoRebootOrHalt();
+        }
+
+        if (BreakStatus == DBG_STATUS_BUGCHECK_FIRST && KdbAutoBugCheckIssued)
+        {
+            /* Our own bugcheck: the report has been given already */
+            goto continue_execution; /* return */
+        }
     }
 
     /* If we stopped on one of our breakpoints then let the user know */
@@ -1483,16 +1841,16 @@ KdbEnterDebuggerException(
         if (BreakPoint->Type == KdbBreakPointSoftware)
         {
 #if defined(_M_ARM64)
-            KdbPrintf("\nEntered debugger on breakpoint #%d: EXEC 0x%p\n",
+            KdbpEntryBanner("\nEntered debugger on breakpoint #%d: EXEC 0x%p\n",
                       KdbLastBreakPointNr, KeGetContextPc(Context));
 #else
-            KdbPrintf("\nEntered debugger on breakpoint #%d: EXEC 0x%04x:0x%p\n",
+            KdbpEntryBanner("\nEntered debugger on breakpoint #%d: EXEC 0x%04x:0x%p\n",
                       KdbLastBreakPointNr, Context->SegCs & 0xffff, KeGetContextPc(Context));
 #endif
         }
         else if (BreakPoint->Type == KdbBreakPointHardware)
         {
-            KdbPrintf("\nEntered debugger on breakpoint #%d: %s 0x%08x\n",
+            KdbpEntryBanner("\nEntered debugger on breakpoint #%d: %s 0x%08x\n",
                       KdbLastBreakPointNr,
                       (BreakPoint->Data.Hw.AccessType == KdbAccessRead) ? "READ" :
                       ((BreakPoint->Data.Hw.AccessType == KdbAccessWrite) ? "WRITE" :
@@ -1508,7 +1866,7 @@ KdbEnterDebuggerException(
             return kdHandleException;
         }
 
-        KdbPuts("\nEntered debugger on unexpected debug trap!\n");
+        KdbpEntryBanner("\nEntered debugger on unexpected debug trap!\n");
 #else
         /* Silently ignore a debugger initiated single step. */
         if ((Context->Dr6 & 0xf) == 0 && KdbBreakPointToReenable)
@@ -1574,7 +1932,7 @@ KdbEnterDebuggerException(
                 return kdHandleException;
             }
 
-            KdbPuts("\nEntered debugger on unexpected debug trap!\n");
+            KdbpEntryBanner("\nEntered debugger on unexpected debug trap!\n");
         }
 #endif
     }
@@ -1595,10 +1953,10 @@ KdbEnterDebuggerException(
         }
 
 #if defined(_M_ARM64)
-        KdbPrintf("\nEntered debugger on embedded breakpoint at 0x%p.\n",
+        KdbpEntryBanner("\nEntered debugger on embedded breakpoint at 0x%p.\n",
                   KeGetContextPc(Context));
 #else
-        KdbPrintf("\nEntered debugger on embedded INT3 at 0x%04x:0x%p.\n",
+        KdbpEntryBanner("\nEntered debugger on embedded INT3 at 0x%04x:0x%p.\n",
                   Context->SegCs & 0xffff, KeGetContextPc(Context));
 #endif
 EnterKdbg:;
@@ -1614,7 +1972,7 @@ EnterKdbg:;
             return ContinueType;
         }
 
-        KdbPrintf("\nEntered debugger on %s-chance exception (Exception Code: 0x%x) (%s)\n",
+        KdbpEntryBanner("\nEntered debugger on %s-chance exception (Exception Code: 0x%x) (%s)\n",
                   FirstChance ? "first" : "last", ExceptionCode, ExceptionString);
 
         if (ExceptionCode == STATUS_ACCESS_VIOLATION &&
@@ -1625,7 +1983,45 @@ EnterKdbg:;
 #else
             ULONG_PTR TrapCr2 = __readcr2();
 #endif
-            KdbPrintf("Memory at 0x%p could not be accessed\n", TrapCr2);
+            KdbpEntryBanner("Memory at 0x%p could not be accessed\n", TrapCr2);
+        }
+    }
+
+    /* Without anybody at the prompt, report and decide by ourselves */
+    if (KdbAutoActive && EntryPoint == KdbpCallMainLoop)
+    {
+        BOOLEAN Interactive = (KdbAutoAction == KdbAutoBt && KdbpHasInputDevice());
+
+        EntryPoint = KdbpCliAutoReport;
+        if (BreakStatus == DBG_STATUS_BUGCHECK_FIRST)
+        {
+            /* Somebody called KeBugCheckEx(): let it show the blue screen */
+            KdbAutoOutcome = "KDB: auto: continuing into the bugcheck";
+            KdbAutoDelay = TRUE;
+        }
+        else if (Interactive)
+        {
+            KdbAutoOutcome = NULL;
+            KdbAutoDelay = FALSE;
+        }
+        else if (ContinueType != kdContinue)
+        {
+            /* A real exception: it can't be resumed. Leave it unhandled
+             * and the kernel bugchecks with its code and address. */
+            KdbAutoOutcome = "KDB: auto: leaving the exception unhandled, the system will bugcheck";
+            KdbAutoDelay = TRUE;
+        }
+        else if (KdbAutoAction == KdbAutoContinue)
+        {
+            KdbAutoOutcome = "KDB: auto: continuing";
+            KdbAutoDelay = FALSE;
+        }
+        else
+        {
+            /* Breakpoint or assertion: bugcheck, so the blue screen tells why */
+            KdbAutoOutcome = "KDB: auto: bugchecking";
+            KdbAutoDelay = TRUE;
+            AutoBugCheck = TRUE;
         }
     }
 
@@ -1714,9 +2110,20 @@ EnterKdbg:;
         KeBugCheck(MANUALLY_INITIATED_CRASH);
     }
 
+    /* Automatic mode: bugcheck with what brought us here. Not from in here,
+     * while the debugger is still entered: leave the breakpoint unhandled,
+     * and the exception dispatcher bugchecks (KMODE_EXCEPTION_NOT_HANDLED)
+     * with its code and address once it finds no handler for it. */
+    if (AutoBugCheck)
+    {
+        KdbAutoBugCheckIssued = TRUE;
+        ContinueType = kdHandleException;
+    }
+
 continue_execution:
     /* Clear debug status */
-    if (ExceptionCode == STATUS_BREAKPOINT) /* FIXME: Why clear DR6 on INT3? */
+    if (ExceptionCode == STATUS_BREAKPOINT && /* FIXME: Why clear DR6 on INT3? */
+        ContinueType == kdContinue)
     {
 #if !defined(_M_ARM64)
         /* Set the RF flag so we don't trigger the same breakpoint again. */
@@ -1759,6 +2166,27 @@ KdbpGetCommandLineSettings(
         {
             p1 += CONST_STR_LEN("FIRSTCHANCE");
             KdbpSetEnterCondition(-1, TRUE, KdbEnterAlways);
+        }
+        else if (!_strnicmp(p1, "KDBAUTO", CONST_STR_LEN("KDBAUTO")))
+        {
+            /* KDBAUTO[=BUGCHECK|CONTINUE|BT|OFF][,NOREBOOT]: don't wait at the prompt */
+            p1 += CONST_STR_LEN("KDBAUTO");
+            KdbAutoAction = KdbAutoBugCheck;
+            while (*p1 == '=' || *p1 == ',')
+            {
+                ++p1;
+                if (!_strnicmp(p1, "BUGCHECK", CONST_STR_LEN("BUGCHECK")))
+                    KdbAutoAction = KdbAutoBugCheck;
+                else if (!_strnicmp(p1, "CONTINUE", CONST_STR_LEN("CONTINUE")))
+                    KdbAutoAction = KdbAutoContinue;
+                else if (!_strnicmp(p1, "BT", CONST_STR_LEN("BT")))
+                    KdbAutoAction = KdbAutoBt;
+                else if (!_strnicmp(p1, "OFF", CONST_STR_LEN("OFF")))
+                    KdbAutoAction = KdbAutoOff;
+                else if (!_strnicmp(p1, "NOREBOOT", CONST_STR_LEN("NOREBOOT")))
+                    KdbAutoNoReboot = TRUE;
+                p1 += strcspn(p1, ", ");
+            }
         }
 
         /* Move on to the next option */
