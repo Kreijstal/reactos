@@ -810,9 +810,11 @@ AR9002InitializeChip(_In_ PAR9485_ADAPTER Adapter)
      * gets SER_REG_MODE_ON.  Taking the lock on a uniprocessor costs
      * nothing worth measuring, so the CPU count is not consulted. */
     KeInitializeSpinLock(&Adapter->RegLock);
-    Adapter->SerializeRegs = !Adapter->IsPciExpress;
+    Adapter->SerializeRegs = !Adapter->IsPciExpress ||
+                             Adapter->DeviceId == AR9485_DEVID_AR9287_PCI;
 
-    DPRINT1("AR9287: %s part, register access %s\n",
+    DPRINT1("AR9287: %s part (AR_SREV says %s), register access %s\n",
+            Adapter->DeviceId == AR9485_DEVID_AR9287_PCI ? "PCI" : "PCIe",
             Adapter->IsPciExpress ? "PCIe" : "PCI",
             Adapter->SerializeRegs ? "serialised" : "unserialised");
 
