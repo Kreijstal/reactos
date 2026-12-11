@@ -279,9 +279,18 @@ XhciRegisters::ParseCapabilities()
         return STATUS_INVALID_PARAMETER;
     }
 
-    DPRINT("xHCI %x.%02x: %lu slots, %lu interrupters, %lu ports, %lu scratchpads, HCC 0x%08lx/0x%08lx\n",
-           m_VersionMajor, m_VersionMinor, m_MaxSlots, m_MaxInterrupters, m_MaxPorts,
-           m_Scratchpads, m_Hccparams1, m_Hccparams2);
+    Value = ReadCapability32(XHCI_CAP_HCSPARAMS2);
+    DPRINT1("xHCI %x.%02x: HCSPARAMS1 0x%08lx (%lu slots, %lu interrupters, %lu ports) "
+            "HCSPARAMS2 0x%08lx (IST %lu, ERST max %lu, %lu scratchpads, SPR %lu) HCSPARAMS3 0x%08lx\n",
+            m_VersionMajor, m_VersionMinor, ReadCapability32(XHCI_CAP_HCSPARAMS1),
+            m_MaxSlots, m_MaxInterrupters, m_MaxPorts,
+            Value, Value & 0xF, (Value >> 4) & 0xF, m_Scratchpads, (Value >> 26) & 1, m_Hcsparams3);
+    DPRINT1("HCCPARAMS1 0x%08lx (AC64 %lu, CSZ %lu, PPC %lu, PIND %lu, LHRC %lu, NSS %lu, SPC %lu, CFC %lu, "
+            "MaxPSA %lu, xECP 0x%lx) HCCPARAMS2 0x%08lx, legacy support at 0x%lx, DbC at 0x%lx\n",
+            m_Hccparams1, m_Hccparams1 & 1, (m_Hccparams1 >> 2) & 1, (m_Hccparams1 >> 3) & 1,
+            (m_Hccparams1 >> 4) & 1, (m_Hccparams1 >> 5) & 1, (m_Hccparams1 >> 7) & 1,
+            (m_Hccparams1 >> 9) & 1, (m_Hccparams1 >> 11) & 1, (m_Hccparams1 >> 12) & 0xF,
+            m_ExtendedList, m_Hccparams2, m_LegacySupport, m_DebugCapability);
     return STATUS_SUCCESS;
 }
 
@@ -738,6 +747,10 @@ XhciRegisters::BiosHandoff()
 
     if (m_LegacySupport != 0)
     {
+        DPRINT1("BIOS handoff: USBLEGSUP 0x%08lx USBLEGCTLSTS 0x%08lx USBCMD 0x%08lx USBSTS 0x%08lx\n",
+                ReadExtended32(m_LegacySupport), ReadExtended32(m_LegacySupport + XHCI_LEGSUP_CTLSTS),
+                ReadOperational32(XHCI_OP_USBCMD), ReadOperational32(XHCI_OP_USBSTS));
+
         WriteByte(m_LegacySupport + XHCI_LEGSUP_OS_OWNED_BYTE,
                   ReadByte(m_LegacySupport + XHCI_LEGSUP_OS_OWNED_BYTE) | XHCI_LEGSUP_OWNED);
 
@@ -757,6 +770,9 @@ XhciRegisters::BiosHandoff()
 
             XhciSleepMs(XHCI_HANDOFF_WAIT_MS);
         }
+
+        DPRINT1("BIOS handoff: USBLEGSUP 0x%08lx after %lu waits of %u ms\n",
+                ReadExtended32(m_LegacySupport), Waits, XHCI_HANDOFF_WAIT_MS);
     }
     else
     {
@@ -785,6 +801,8 @@ XhciRegisters::BiosHandoff()
         ULONG Offset = m_LegacySupport + XHCI_LEGSUP_CTLSTS;
 
         WriteExtended32(Offset, ReadExtended32(Offset) & XHCI_LEGCTLSTS_KEEP_MASK);
+        DPRINT1("BIOS handoff done: USBLEGCTLSTS 0x%08lx USBSTS 0x%08lx\n",
+                ReadExtended32(Offset), ReadOperational32(XHCI_OP_USBSTS));
     }
 
     return STATUS_SUCCESS;
@@ -913,7 +931,7 @@ XhciRegisters::Run()
     {
         KeStallExecutionProcessor(XHCI_RUN_STALL_US);
         if (!(ReadOperational32(XHCI_OP_USBSTS) & XHCI_USBSTS_HCH))
-            return STATUS_SUCCESS;
+            goto Running;
     }
 
     /* Then poll with 5 ms sleeps */
@@ -921,11 +939,19 @@ XhciRegisters::Run()
     {
         XhciSleepMs(XHCI_RUN_WAIT_MS);
         if (!(ReadOperational32(XHCI_OP_USBSTS) & XHCI_USBSTS_HCH))
-            return STATUS_SUCCESS;
+            goto Running;
     }
 
     /* QUIRK: still halted is only reported */
     DPRINT1("Controller still halted after start, USBSTS 0x%08lx\n", ReadOperational32(XHCI_OP_USBSTS));
+    return STATUS_SUCCESS;
+
+Running:
+    DPRINT1("Controller running: USBCMD 0x%08lx USBSTS 0x%08lx CONFIG 0x%08lx DCBAAP 0x%I64x IR0 IMAN 0x%08lx ERSTBA 0x%I64x\n",
+            ReadOperational32(XHCI_OP_USBCMD), ReadOperational32(XHCI_OP_USBSTS),
+            ReadOperational32(XHCI_OP_CONFIG), ReadOperational64(XHCI_OP_DCBAAP),
+            ReadRuntime32(XHCI_RUNTIME_INTERRUPTER_BASE + XHCI_IMAN),
+            ReadRuntime64(XHCI_RUNTIME_INTERRUPTER_BASE + XHCI_ERSTBA));
     return STATUS_SUCCESS;
 }
 
