@@ -524,8 +524,32 @@ static void TestDescriptors(void)
           "control/status bits");
 }
 
+/* ar9287test -eeprom FILE [open]: write the synthetic EEPROM -- the image
+ * the checks above validate, closed-loop unless "open" -- as the 0x400
+ * little-endian words the AR_EEPROM_STATUS_DATA window serves, for the
+ * vfio-user device model in ../vfio/. */
+static int DumpEeprom(const char *Path, int OpenLoop)
+{
+    EEP_PARAMS P = { 30, 0, 0, 0, 0, 0 };
+    FILE *File;
+
+    P.OpenLoop = OpenLoop;
+    LoadEeprom(&P);
+    File = fopen(Path, "wb");
+    if (!File || fwrite(Eeprom, sizeof(Eeprom), 1, File) != 1)
+    {
+        perror(Path);
+        return 1;
+    }
+    fclose(File);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 2 && !strcmp(argv[1], "-eeprom"))
+        return DumpEeprom(argv[2], argc > 3 && !strcmp(argv[3], "open"));
+
     Verbose = (argc > 1 && !strcmp(argv[1], "-v"));
     Ctx = calloc(1, ar9485_hw_context_size());
 
