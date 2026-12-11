@@ -95,6 +95,9 @@ HalpInitPhase1(VOID)
 {
     /* Initialize DMA. NT does this in Phase 0 */
     HalpInitDma();
+
+    /* Tell if the clock interrupt or the TSC do not keep time */
+    HalpCheckClockRate();
 }
 
 /* EOF */

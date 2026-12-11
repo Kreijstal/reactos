@@ -376,6 +376,10 @@ HalInitializeProfiling(VOID);
 
 VOID
 NTAPI
+HalpCheckClockRate(VOID);
+
+VOID
+NTAPI
 HalpInitApicInfo(IN PLOADER_PARAMETER_BLOCK KeLoaderBlock);
 
 VOID __cdecl ApicSpuriousService(VOID);
