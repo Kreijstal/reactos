@@ -4297,6 +4297,11 @@ CascadeWindows(
   _In_reads_opt_(cKids) const HWND FAR *lpKids);
 
 BOOL WINAPI ChangeClipboardChain(_In_ HWND, _In_ HWND);
+#if (_WIN32_WINNT >= 0x0600)
+BOOL WINAPI AddClipboardFormatListener(_In_ HWND);
+BOOL WINAPI RemoveClipboardFormatListener(_In_ HWND);
+BOOL WINAPI GetUpdatedClipboardFormats(_Out_writes_(cFormats) PUINT, _In_ UINT, _Out_ PUINT);
+#endif
 #if defined(_WINGDI_) && !defined(NOGDI)
 LONG WINAPI ChangeDisplaySettingsA(_In_opt_ PDEVMODEA, _In_ DWORD);
 LONG WINAPI ChangeDisplaySettingsW(_In_opt_ PDEVMODEW, _In_ DWORD);
