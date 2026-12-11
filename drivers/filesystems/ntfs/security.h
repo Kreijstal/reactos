@@ -6,6 +6,16 @@
 #pragma once
 
 NTSTATUS
+NtfsCheckAccessEx(PDEVICE_EXTENSION Vcb,
+                  ULONGLONG MftIndex,
+                  ULONG KnownSecurityId,
+                  PACCESS_STATE AccessState,
+                  ACCESS_MASK DesiredAccess,
+                  ACCESS_MASK PreviouslyGranted,
+                  KPROCESSOR_MODE AccessMode,
+                  PACCESS_MASK GrantedAccess);
+
+NTSTATUS
 NtfsCheckAccess(PDEVICE_EXTENSION Vcb,
                  ULONGLONG MftIndex,
                  PACCESS_STATE AccessState,
