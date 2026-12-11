@@ -630,6 +630,11 @@ VOID
 NTAPI
 HalpPowerOffMachine(VOID);
 
+ULONG
+NTAPI
+HalpGetPmTimerPort(
+    _Out_ PBOOLEAN TimerValExt);
+
 CODE_SEG("INIT")
 VOID
 NTAPI

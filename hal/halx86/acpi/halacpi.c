@@ -829,6 +829,26 @@ HaliAcpiTimerInit(
     HalpPmTimerValExt = TimerValExt;
 }
 
+/*
+ * The I/O port of the ACPI PM timer (3.579545 MHz), or 0 if there is none.
+ * The boot-time clock check uses it as a reference that does not depend on
+ * the PIT or the RTC.
+ */
+ULONG
+NTAPI
+HalpGetPmTimerPort(
+    _Out_ PBOOLEAN TimerValExt)
+{
+    if (HalpPmTimerPort != 0)
+    {
+        *TimerValExt = HalpPmTimerValExt;
+        return HalpPmTimerPort;
+    }
+
+    *TimerValExt = (HalpFixedAcpiDescTable.flags & ACPI_TMR_VAL_EXT) ? TRUE : FALSE;
+    return HalpFixedAcpiDescTable.pm_tmr_blk_io_port;
+}
+
 /**
  * @brief Resets the machine through the FADT RESET_REG, the way an ACPI 2.0+
  * firmware asks to be reset. The keyboard-controller pulse the generic path

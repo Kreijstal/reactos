@@ -13,6 +13,7 @@
 
 #include <hal.h>
 #include "apicp.h"
+#include "tsc.h"
 #include <smp.h>
 #define NDEBUG
 #include <debug.h>
@@ -22,13 +23,37 @@
 static const UCHAR RtcMinimumClockRate = 6;  /* Minimum rate  6: 1024 Hz / 0.97 ms */
 static const UCHAR RtcMaximumClockRate = 10; /* Maximum rate 10: 64 Hz / 15.6 ms */
 static UCHAR HalpCurrentClockRate = 10;  /* Initial rate  10: 64 Hz / 15.6 ms */
-static ULONG HalpCurrentTimeIncrement;
+static ULONG HalpCurrentPreciseIncrement;
 static ULONG HalpMinimumTimeIncrement;
 static ULONG HalpMaximumTimeIncrement;
-static ULONG HalpCurrentFractionalIncrement;
 static ULONG HalpRunningFraction;
 static BOOLEAN HalpSetClockRate;
 static UCHAR HalpNextClockRate;
+
+/*
+ * The clock interrupt is the RTC periodic interrupt, an edge on IRQ 8 that the
+ * RTC raises again only after register C was read. While the boot processor
+ * keeps interrupts off or runs at or above CLOCK_LEVEL for longer than a
+ * period, the periods in between raise no interrupt of their own: debug
+ * output drawn on a large framebuffer, a debugger break-in or a long
+ * interrupt-disabled stall all ate clock ticks, and with them interrupt time,
+ * tick count and every timeout (a boot with screen debug output stamped 24 s
+ * after 24 minutes). Each clock interrupt therefore accounts for all the
+ * periods that ended since the previous one, measured on the invariant TSC.
+ */
+static BOOLEAN HalpClockTscInvariant;
+static ULONG64 HalpClockTscPerPeriod;   /* 0 when the TSC cannot be trusted */
+static ULONG64 HalpClockLastTsc;
+static BOOLEAN HalpClockRateChanged;
+#define HALP_CLOCK_MAX_CATCHUP_100NS (60ULL * 10000000ULL)
+
+/* Boot-time check of the clock rate, see HalpCheckClockRate */
+#define HALP_CLOCK_SAMPLES 17
+static ULONG64 HalpClockSampleTsc[HALP_CLOCK_SAMPLES];
+static ULONG HalpClockSampleCount;
+static ULONG HalpClockSamplePrecise;
+static ULONG HalpClockInterrupts;
+static ULONG64 HalpClockCaughtUpPeriods;
 
 /*!
     \brief Converts the CMOS RTC rate into the time increment in 0.1ns intervals.
@@ -73,8 +98,9 @@ RtcSetClockRate(UCHAR ClockRate)
     /* Update the global values */
     HalpCurrentClockRate = ClockRate;
     PreciseIncrement = RtcClockRateToPreciseIncrement(ClockRate);
-    HalpCurrentTimeIncrement = PreciseIncrement / 1000;
-    HalpCurrentFractionalIncrement = PreciseIncrement % 1000;
+    HalpCurrentPreciseIncrement = PreciseIncrement;
+    HalpClockTscPerPeriod = HalpClockTscInvariant ?
+        (ULONG64)HalpCpuClockFrequency.QuadPart * PreciseIncrement / 10000000000ULL : 0;
 
     /* Acquire CMOS lock */
     HalpAcquireCmosSpinLock();
@@ -123,6 +149,11 @@ HalpInitializeClock(VOID)
     /* Release CMOS lock */
     HalpReleaseCmosSpinLock();
 
+    /* Late clock interrupts can be made up for only on a TSC that keeps
+     * counting at the same rate in every power state */
+    HalpClockTscInvariant = HalpIsTscInvariant();
+    HalpClockLastTsc = __rdtsc();
+
     /* Set initial rate */
     RtcSetClockRate(HalpCurrentClockRate);
 
@@ -157,6 +188,7 @@ FASTCALL
 HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
 {
     ULONG LastIncrement;
+    ULONG64 Now, Periods, Precise;
     KIRQL Irql;
 
     /* Enter trap */
@@ -185,22 +217,49 @@ HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
     HalpReadCmos(RTC_REGISTER_C);
     HalpReleaseCmosSpinLock();
 
-    /* Save increment */
-    LastIncrement = HalpCurrentTimeIncrement;
-
-    /* Check if the running fraction has accounted for 100 ns */
-    HalpRunningFraction += HalpCurrentFractionalIncrement;
-    if (HalpRunningFraction >= 1000)
+    /* Account for this period and for any that ended without an interrupt */
+    Now = __rdtsc();
+    Periods = 1;
+    if ((HalpClockTscPerPeriod != 0) && !HalpClockRateChanged)
     {
-        LastIncrement++;
-        HalpRunningFraction -= 1000;
+        /* An interrupt that comes late by a part of a period is still one
+         * period; the periods that ended while it could not be delivered
+         * come on top */
+        Periods = (Now - HalpClockLastTsc) / HalpClockTscPerPeriod;
+        if (Periods == 0)
+            Periods = 1;
+
+        /* Do not make up for a stop in the debugger */
+        Periods = min(Periods, HALP_CLOCK_MAX_CATCHUP_100NS * 1000 / HalpCurrentPreciseIncrement);
+        HalpClockCaughtUpPeriods += Periods - 1;
     }
+    HalpClockLastTsc = Now;
+
+    /* The first period at a new rate may be cut short or stretched by the
+     * change: count it as one, as before */
+    HalpClockRateChanged = FALSE;
+
+    /* The increment in 100 ns units, carrying the fraction */
+    Precise = (ULONG64)HalpCurrentPreciseIncrement * Periods + HalpRunningFraction;
+    LastIncrement = (ULONG)(Precise / 1000);
+    HalpRunningFraction = (ULONG)(Precise % 1000);
+
+    /* Sample the first interrupts at the current rate for HalpCheckClockRate */
+    HalpClockInterrupts++;
+    if (HalpClockSamplePrecise != HalpCurrentPreciseIncrement)
+    {
+        HalpClockSamplePrecise = HalpCurrentPreciseIncrement;
+        HalpClockSampleCount = 0;
+    }
+    if (HalpClockSampleCount < HALP_CLOCK_SAMPLES)
+        HalpClockSampleTsc[HalpClockSampleCount++] = Now;
 
     /* Check if someone changed the time rate */
     if (HalpSetClockRate)
     {
         /* Set new clock rate */
         RtcSetClockRate(HalpNextClockRate);
+        HalpClockRateChanged = TRUE;
 
         /* We're done */
         HalpSetClockRate = FALSE;
@@ -244,6 +303,172 @@ HalpClockIpiHandler(IN PKTRAP_FRAME TrapFrame)
 
     /* End the interrupt */
     KiEndInterrupt(Irql, TrapFrame);
+}
+
+/* ACPI PM timer */
+#define PM_TIMER_FREQUENCY      3579545
+#define PM_TIMER_CHECK_COUNTS   (PM_TIMER_FREQUENCY / 10)   /* 100 ms */
+
+static
+VOID
+HalpReadPmTimerAndTsc(
+    _In_ ULONG Port,
+    _Out_ PULONG PmTimer,
+    _Out_ PULONG64 Tsc)
+{
+    ULONG_PTR Flags = __readeflags();
+
+    _disable();
+    *PmTimer = __indword((USHORT)Port);
+    *Tsc = __rdtsc();
+    __writeeflags(Flags);
+}
+
+/*
+ * Measure the TSC against the ACPI PM timer, which has its own crystal
+ * frequency and does not depend on the PIT the TSC was calibrated with.
+ * Returns the TSC rate in Hz, or 0 if there is no PM timer or it does not count.
+ */
+static
+ULONG64
+HalpMeasureTscWithPmTimer(VOID)
+{
+    ULONG Port, Mask, Pm0, Pm1, Elapsed;
+    ULONG64 Tsc0, Tsc1, Limit;
+    BOOLEAN ValExt;
+
+    Port = HalpGetPmTimerPort(&ValExt);
+    if (Port == 0)
+        return 0;
+    Mask = ValExt ? 0xFFFFFFFF : 0xFFFFFF;
+
+    HalpReadPmTimerAndTsc(Port, &Pm0, &Tsc0);
+
+    /* Give up after about a second by the TSC if the PM timer is stuck */
+    Limit = (ULONG64)HalpCpuClockFrequency.QuadPart;
+    do
+    {
+        HalpReadPmTimerAndTsc(Port, &Pm1, &Tsc1);
+        Elapsed = (Pm1 - Pm0) & Mask;
+        if ((Tsc1 - Tsc0) > Limit)
+            return 0;
+    } while (Elapsed < PM_TIMER_CHECK_COUNTS);
+
+    return (Tsc1 - Tsc0) * PM_TIMER_FREQUENCY / Elapsed;
+}
+
+/* Deviation of Measured from Expected, in tenths of a percent */
+static
+LONG
+HalpRateDeviation(
+    _In_ ULONG64 Measured,
+    _In_ ULONG64 Expected)
+{
+    LONG64 Difference = (LONG64)Measured - (LONG64)Expected;
+    return (LONG)(Difference * 1000 / (LONG64)Expected);
+}
+
+#define DEVIATION_ARGS(d) ((d) < 0 ? '-' : '+'), (ULONG)(((d) < 0 ? -(d) : (d)) / 10), (ULONG)(((d) < 0 ? -(d) : (d)) % 10)
+
+/*
+ * Boot-time sanity check of the timekeeping. Compares, with interrupts on:
+ *  - the rate of the clock interrupt (the median spacing of the next few
+ *    clock interrupts, by the TSC) with the rate the RTC was programmed for.
+ *    Late or lost interrupts no longer cost interrupt time on an invariant
+ *    TSC, but a clock interrupt that comes too rarely still makes every wait
+ *    and the scheduler coarse.
+ *  - the TSC (calibrated against PIT channel 2; it times stalls, the
+ *    performance counter and the catch-up above) with the ACPI PM timer.
+ * Prints the result, and a warning if either is off by more than 10%.
+ */
+VOID
+NTAPI
+HalpCheckClockRate(VOID)
+{
+    ULONG64 Interval[HALP_CLOCK_SAMPLES - 1], Temp, Start, Median, Measured, Expected, PmTsc;
+    ULONG i, j, Count, Interrupts;
+    ULONG_PTR Flags;
+    LONG Deviation;
+
+    /* Sample from now on: the clock interrupts of the boot so far were held
+     * up by everything that ran with interrupts off (e.g. debug output) */
+    Flags = __readeflags();
+    _disable();
+    HalpClockSampleCount = 0;
+    HalpClockSamplePrecise = HalpCurrentPreciseIncrement;
+    __writeeflags(Flags);
+
+    /* Wait (up to 2 s by the TSC) for enough clock interrupts at one rate */
+    Start = __rdtsc();
+    Interrupts = HalpClockInterrupts;
+    while ((HalpClockSampleCount < HALP_CLOCK_SAMPLES) &&
+           ((__rdtsc() - Start) < 2 * (ULONG64)HalpCpuClockFrequency.QuadPart))
+    {
+        KeStallExecutionProcessor(1000);
+    }
+    Count = HalpClockSampleCount;
+    Expected = 10000000000ULL / (Count ? HalpClockSamplePrecise : HalpCurrentPreciseIncrement);
+
+    if (Count < 2)
+    {
+        DbgPrint("HAL: WARNING: %lu clock interrupts in 2 seconds, expected %I64u per second. "
+                 "Time and every timeout will crawl!\n",
+                 HalpClockInterrupts - Interrupts, Expected);
+    }
+    else
+    {
+        /* Median spacing of the samples: a few late or bunched up interrupts
+         * do not move it */
+        Count--;
+        for (i = 0; i < Count; i++)
+            Interval[i] = HalpClockSampleTsc[i + 1] - HalpClockSampleTsc[i];
+        for (i = 1; i < Count; i++)
+        {
+            for (j = i; (j > 0) && (Interval[j - 1] > Interval[j]); j--)
+            {
+                Temp = Interval[j];
+                Interval[j] = Interval[j - 1];
+                Interval[j - 1] = Temp;
+            }
+        }
+        Median = Interval[Count / 2];
+
+        /* In millihertz */
+        Measured = (ULONG64)HalpCpuClockFrequency.QuadPart * 1000 / max(Median, 1);
+        Deviation = HalpRateDeviation(Measured, Expected * 1000);
+
+        DbgPrint("HAL: clock interrupt (RTC) at %I64u.%03I64u Hz, programmed %I64u Hz (%c%lu.%lu%%), "
+                 "%I64u late periods made up%s\n",
+                 Measured / 1000, Measured % 1000, Expected,
+                 DEVIATION_ARGS(Deviation),
+                 HalpClockCaughtUpPeriods,
+                 HalpClockTscInvariant ? "" : " (TSC not invariant, lost periods are lost)");
+
+        if ((Deviation > 100) || (Deviation < -100))
+        {
+            DbgPrint("HAL: WARNING: the clock interrupt runs at %I64u.%03I64u Hz instead of %I64u Hz. "
+                     "Timeouts and scheduling will be off by that much!\n",
+                     Measured / 1000, Measured % 1000, Expected);
+        }
+    }
+
+    /* Cross-check the TSC */
+    PmTsc = HalpMeasureTscWithPmTimer();
+    if (PmTsc == 0)
+    {
+        DbgPrint("HAL: TSC at %I64u Hz (no usable ACPI PM timer to check it)\n",
+                 HalpCpuClockFrequency.QuadPart);
+        return;
+    }
+
+    Deviation = HalpRateDeviation(HalpCpuClockFrequency.QuadPart, PmTsc);
+    DbgPrint("HAL: TSC at %I64u Hz by PIT, %I64u Hz by ACPI PM timer (%c%lu.%lu%%)\n",
+             HalpCpuClockFrequency.QuadPart, PmTsc, DEVIATION_ARGS(Deviation));
+    if ((Deviation > 100) || (Deviation < -100))
+    {
+        DbgPrint("HAL: WARNING: the TSC calibration against the PIT is off by more than 10%%. "
+                 "Stalls and the performance counter will be wrong!\n");
+    }
 }
 
 ULONG

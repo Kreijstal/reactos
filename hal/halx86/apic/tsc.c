@@ -102,6 +102,24 @@ HalpInitializeTsc(VOID)
 }
 
 /*
+ * Whether the TSC counts at a constant rate in every P-, C- and T-state
+ * (CPUID 80000007h EDX bit 8, the same on Intel and AMD).
+ */
+BOOLEAN
+NTAPI
+HalpIsTscInvariant(VOID)
+{
+    INT CpuInfo[4];
+
+    __cpuid(CpuInfo, 0x80000000);
+    if ((ULONG)CpuInfo[0] < 0x80000007)
+        return FALSE;
+
+    __cpuid(CpuInfo, 0x80000007);
+    return (CpuInfo[3] & (1 << 8)) ? TRUE : FALSE;
+}
+
+/*
  * Make KeStallExecutionProcessor keep time on the current processor. Called by
  * every processor from HalpInitProcessor, and by the boot processor again in
  * HalInitSystem phase 0. The boot processor measures the TSC on the first
