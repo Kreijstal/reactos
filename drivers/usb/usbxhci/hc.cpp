@@ -69,6 +69,7 @@ static const GUID XhciGuidDsm =
 #define XHCI_VERIFY_SAVE_RESTORE        0x00400000
 
 #define XHCI_WATCHDOG_PERIOD_MS         5000
+#define XHCI_INTERRUPT_CHECK_MS         100
 #define XHCI_WATCHDOG_TOLERANCE_MS      1000
 #define XHCI_RESET_LIMIT                10
 #define XHCI_RESET_WINDOW_TICKS         60
@@ -151,6 +152,7 @@ static EVT_WDFDEVICE_WDM_IRP_PREPROCESS XhciEvtPreprocessInternalIoctl;
 static EVT_WDF_OBJECT_CONTEXT_CLEANUP XhciEvtFdoCleanup;
 static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL XhciEvtIoDeviceControl;
 static EVT_WDF_TIMER XhciEvtWatchdog;
+static EVT_WDF_TIMER XhciEvtInterruptCheck;
 static EVT_WDF_WORKITEM XhciEvtRecoveryWork;
 static EVT_WDF_WORKITEM XhciEvtIdleTimeoutWork;
 static EVT_UCX_CONTROLLER_QUERY_USB_CAPABILITY XhciEvtControllerQueryUsbCapability;
@@ -882,6 +884,20 @@ XhciController::CreateWdfObjects()
     }
     XhciGetObjectContext(m_Watchdog)->Controller = this;
 
+    WDF_TIMER_CONFIG_INIT_PERIODIC(&TimerConfig, XhciEvtInterruptCheck, XHCI_INTERRUPT_CHECK_MS);
+    TimerConfig.AutomaticSerialization = FALSE;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&Attributes, XHCI_OBJECT_CONTEXT);
+    Attributes.ParentObject = m_Ucx;
+    Attributes.ExecutionLevel = WdfExecutionLevelDispatch;
+
+    Status = WdfTimerCreate(&TimerConfig, &Attributes, &m_InterruptCheck);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Interrupt check timer creation failed 0x%lx\n", Status);
+        return Status;
+    }
+    XhciGetObjectContext(m_InterruptCheck)->Controller = this;
+
     WDF_WORKITEM_CONFIG_INIT(&WorkConfig, XhciEvtIdleTimeoutWork);
     WorkConfig.AutomaticSerialization = FALSE;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&Attributes, XHCI_OBJECT_CONTEXT);
@@ -1500,6 +1516,7 @@ XhciController::StartController()
         return Status;
 
     WdfTimerStart(m_Watchdog, WDF_REL_TIMEOUT_IN_MS(XHCI_WATCHDOG_PERIOD_MS));
+    WdfTimerStart(m_InterruptCheck, WDF_REL_TIMEOUT_IN_MS(XHCI_INTERRUPT_CHECK_MS));
     return STATUS_SUCCESS;
 }
 
@@ -1617,6 +1634,7 @@ XhciController::D0ExitPreInterruptsDisabled()
     if (HasErrata(XhciErrata::AcpiNotifyBeforeIntOff))
         EvaluatePrmi();
 
+    WdfTimerStop(m_InterruptCheck, TRUE);
     m_Interrupters.D0ExitPreInterruptsDisabled();
 }
 
@@ -1634,6 +1652,7 @@ XhciController::D0Exit(
     m_RootHub.D0Exit();
 
     WdfTimerStop(m_Watchdog, TRUE);
+    WdfTimerStop(m_InterruptCheck, TRUE);
     Status = m_Registers.Stop();
     if (!NT_SUCCESS(Status))
         DPRINT1("Controller stop at D0 exit failed 0x%lx\n", Status);
@@ -2135,6 +2154,7 @@ XhciController::InternalReset()
     m_RecoveryCount++;
 
     WdfTimerStop(m_Watchdog, TRUE);
+    WdfTimerStop(m_InterruptCheck, TRUE);
     m_Commands.PreReset();
     m_Slots.PreReset();
 
@@ -2552,6 +2572,15 @@ XhciEvtWatchdog(
     _In_ WDFTIMER Timer)
 {
     XhciGetObjectContext(Timer)->Controller->WatchdogTick();
+}
+
+static
+VOID
+NTAPI
+XhciEvtInterruptCheck(
+    _In_ WDFTIMER Timer)
+{
+    XhciGetObjectContext(Timer)->Controller->m_Interrupters.CheckMissedInterrupts();
 }
 
 static

@@ -275,6 +275,7 @@ private:
     ULONG m_LastIdleTimeout;
 
     WDFTIMER m_Watchdog;
+    WDFTIMER m_InterruptCheck;      /**< Catches events that raised no interrupt */
     WDFWORKITEM m_RecoveryItem;
     WDFWORKITEM m_IdleItem;
 
