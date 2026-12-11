@@ -727,6 +727,15 @@ bind_lease(struct interface_info *ip)
 
     ip->client->state = S_BOUND;
 
+    /* note() is compiled out; a boot log should still say that DHCP got
+     * an address and on which interface. piaddr() returns a static buffer,
+     * hence two calls. */
+    DbgPrint("DHCPCSVC: DHCP ok: interface %u (%s) bound to %s",
+             ip->index, ip->name, piaddr(ip->client->active->address));
+    DbgPrint(" from server %s, renewal in %ld s\n",
+             piaddr(ip->client->active->serveraddress),
+             (long int)(ip->client->active->renewal - cur_time));
+
     Adapter = AdapterFindInfo( ip );
 
     if( Adapter )  setup_adapter( Adapter, new_lease );
