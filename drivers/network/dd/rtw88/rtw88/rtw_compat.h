@@ -317,20 +317,23 @@ static inline void bitmap_zero(unsigned long *dst, unsigned int nbits)
  * trace go to the kernel debugger log.
  * --------------------------------------------------------------------- */
 
+#ifndef RTW_COMPAT_LOG_PREFIX
+#define RTW_COMPAT_LOG_PREFIX   "rtw88: "
+#endif
 int RtwDbgPrint(const char *Format, ...) __attribute__((format(printf, 1, 2)));
 struct device;
-#define dev_err(d, fmt, ...)    RtwDbgPrint("rtw88: error: " fmt, ##__VA_ARGS__)
-#define dev_warn(d, fmt, ...)   RtwDbgPrint("rtw88: warning: " fmt, ##__VA_ARGS__)
-#define dev_info(d, fmt, ...)   RtwDbgPrint("rtw88: " fmt, ##__VA_ARGS__)
+#define dev_err(d, fmt, ...)    RtwDbgPrint(RTW_COMPAT_LOG_PREFIX "error: " fmt, ##__VA_ARGS__)
+#define dev_warn(d, fmt, ...)   RtwDbgPrint(RTW_COMPAT_LOG_PREFIX "warning: " fmt, ##__VA_ARGS__)
+#define dev_info(d, fmt, ...)   RtwDbgPrint(RTW_COMPAT_LOG_PREFIX "" fmt, ##__VA_ARGS__)
 #define dev_dbg(d, fmt, ...)    ((void)0)
 #define dev_dbg_ratelimited(d, fmt, ...) ((void)0)
-#define pr_err(fmt, ...)        RtwDbgPrint("rtw88: error: " fmt, ##__VA_ARGS__)
+#define pr_err(fmt, ...)        RtwDbgPrint(RTW_COMPAT_LOG_PREFIX "error: " fmt, ##__VA_ARGS__)
 
 #define WARN(c, fmt, ...) ({ int _w = !!(c); \
-    if (_w) RtwDbgPrint("rtw88: WARN %s:%d: " fmt, __FILE__, __LINE__, ##__VA_ARGS__); \
+    if (_w) RtwDbgPrint(RTW_COMPAT_LOG_PREFIX "WARN %s:%d: " fmt, __FILE__, __LINE__, ##__VA_ARGS__); \
     _w; })
 #define WARN_ON(c) ({ int _w = !!(c); \
-    if (_w) RtwDbgPrint("rtw88: WARN_ON(%s) %s:%d\n", #c, __FILE__, __LINE__); \
+    if (_w) RtwDbgPrint(RTW_COMPAT_LOG_PREFIX "WARN_ON(%s) %s:%d\n", #c, __FILE__, __LINE__); \
     _w; })
 #define WARN_ON_ONCE(c)         WARN_ON(c)
 #define WARN_ONCE(c, fmt, ...)  WARN(c, fmt, ##__VA_ARGS__)
@@ -466,14 +469,19 @@ struct completion { int done; };
 #define completion_done(c)                  ((c)->done)
 #define wait_for_completion_timeout(c, t)   ((unsigned long)(c)->done)
 #else
-typedef struct { KSPIN_LOCK Lock; } spinlock_t;
+/* BhIrql: what spin_lock_bh()/spin_lock() raised from, kept in the lock
+ * (only its holder touches it) so the unlock restores it -- they may be
+ * taken at DISPATCH_LEVEL as well as at PASSIVE_LEVEL. */
+typedef struct { KSPIN_LOCK Lock; KIRQL BhIrql; } spinlock_t;
 struct mutex { FAST_MUTEX Mutex; };
 struct completion { KEVENT Event; };
 #define spin_lock_init(l)               KeInitializeSpinLock(&(l)->Lock)
 #define spin_lock_irqsave(l, f)         do { KIRQL _i; KeAcquireSpinLock(&(l)->Lock, &_i); (f) = _i; } while (0)
 #define spin_unlock_irqrestore(l, f)    KeReleaseSpinLock(&(l)->Lock, (KIRQL)(f))
-#define spin_lock_bh(l)                 do { KIRQL _i; KeAcquireSpinLock(&(l)->Lock, &_i); } while (0)
-#define spin_unlock_bh(l)               KeReleaseSpinLock(&(l)->Lock, PASSIVE_LEVEL)
+#define spin_lock_bh(l)                 do { KIRQL _i; KeAcquireSpinLock(&(l)->Lock, &_i); (l)->BhIrql = _i; } while (0)
+#define spin_unlock_bh(l)               KeReleaseSpinLock(&(l)->Lock, (l)->BhIrql)
+#define spin_lock(l)                    spin_lock_bh(l)
+#define spin_unlock(l)                  spin_unlock_bh(l)
 #define mutex_init(m)                   ExInitializeFastMutex(&(m)->Mutex)
 #define mutex_destroy(m)                ((void)(m))
 #define mutex_lock(m)                   ExAcquireFastMutex(&(m)->Mutex)
@@ -640,9 +648,36 @@ static inline bool is_valid_ether_addr(const u8 *a)
 { return !is_multicast_ether_addr(a) && !is_zero_ether_addr(a); }
 
 /* ---------------------------------------------------------------------
+ * Limits, atomics, wait queues
+ * --------------------------------------------------------------------- */
+
+#define U8_MAX                      0xff
+#define S8_MAX                      127
+#define S8_MIN                      (-128)
+#define U16_MAX                     0xffff
+#define U32_MAX                     0xffffffffU
+static inline unsigned int bcd2bin(u8 v) { return (v & 0x0f) + (v >> 4) * 10; }
+
+typedef struct { volatile long counter; } atomic_t;
+#define atomic_set(a, v)        ((a)->counter = (v))
+#define atomic_read(a)          ((a)->counter)
+#define atomic_inc_return(a)    (++(a)->counter)
+typedef struct { int unused; } wait_queue_head_t;
+/* Only coex.c waits, for a Bluetooth info reply; there is no Bluetooth on
+ * the parts this driver binds, so the wait times out at once. */
+#define init_waitqueue_head(w)          ((void)(w))
+#define wake_up(w)                      ((void)(w))
+#define wait_event_timeout(w, c, t)     ((c) ? 1 : 0)
+
+/* ---------------------------------------------------------------------
  * The slice of mac80211/cfg80211 the retained hardware code names.  None
  * of it is a real mac80211: the miniport's MLME (mlme.c) is the stack.
  * --------------------------------------------------------------------- */
+
+/* A driver whose vendored code needs more of mac80211 than this slice
+ * (rtlwifi: drivers/network/dd/rtl8723be) defines RTW_COMPAT_NO_MAC80211
+ * and brings its own. */
+#ifndef RTW_COMPAT_NO_MAC80211
 
 enum nl80211_band {
     NL80211_BAND_2GHZ,
@@ -679,12 +714,6 @@ enum nl80211_dfs_regions {
 #define IEEE80211_MAX_SSID_LEN      32
 #define IEEE80211_HT_MPDU_DENSITY_2 3
 #define FCS_LEN                     4
-#define U8_MAX                      0xff
-#define S8_MAX                      127
-#define S8_MIN                      (-128)
-#define U16_MAX                     0xffff
-#define U32_MAX                     0xffffffffU
-static inline unsigned int bcd2bin(u8 v) { return (v & 0x0f) + (v >> 4) * 10; }
 
 enum ieee80211_ac_numbers {
     IEEE80211_AC_VO_ = 0,
@@ -803,16 +832,6 @@ struct ieee80211_rx_status {
     s8 chain_signal[4];
 };
 
-typedef struct { volatile long counter; } atomic_t;
-#define atomic_set(a, v)        ((a)->counter = (v))
-#define atomic_read(a)          ((a)->counter)
-#define atomic_inc_return(a)    (++(a)->counter)
-typedef struct { int unused; } wait_queue_head_t;
-/* Only coex.c waits, for a Bluetooth info reply; there is no Bluetooth on
- * the parts this driver binds, so the wait times out at once. */
-#define init_waitqueue_head(w)          ((void)(w))
-#define wake_up(w)                      ((void)(w))
-#define wait_event_timeout(w, c, t)     ((c) ? 1 : 0)
 
 struct rate_info {
     u16 flags;
@@ -904,5 +923,7 @@ struct ieee80211_bss_conf;
 struct led_classdev { int unused; };
 struct seq_file;
 struct rtw_debugfs;
+
+#endif /* !RTW_COMPAT_NO_MAC80211 */
 
 #endif /* _RTW_COMPAT_H_ */
