@@ -150,6 +150,70 @@ PciIsDebuggingDevice(
     return FALSE;
 }
 
+/*
+ * One boot log line for each function found on the bus, whether a driver
+ * binds to it or not: where it is, what it is, and which bridge it is behind.
+ */
+static
+VOID
+FdoLogNewDevice(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PFDO_DEVICE_EXTENSION DeviceExtension,
+    _In_ PCI_SLOT_NUMBER SlotNumber,
+    _In_ PPCI_COMMON_CONFIG PciConfig)
+{
+    PDEVICE_OBJECT Ldo = DeviceExtension->Ldo;
+    PPDO_DEVICE_EXTENSION Parent;
+    CHAR Bridge[16] = "host";
+    CHAR Extra[48] = "";
+
+    /* A secondary bus: the bridge is a PCI device of ours */
+    if (Ldo && (Ldo->DriverObject == DeviceObject->DriverObject))
+    {
+        Parent = (PPDO_DEVICE_EXTENSION)Ldo->DeviceExtension;
+        if (!Parent->Common.IsFDO && Parent->PciDevice)
+        {
+            RtlStringCbPrintfA(Bridge, sizeof(Bridge), "%02lx:%02x.%x",
+                               Parent->PciDevice->BusNumber,
+                               Parent->PciDevice->SlotNumber.u.bits.DeviceNumber,
+                               Parent->PciDevice->SlotNumber.u.bits.FunctionNumber);
+        }
+    }
+
+    switch (PCI_CONFIGURATION_TYPE(PciConfig))
+    {
+        case PCI_DEVICE_TYPE:
+            RtlStringCbPrintfA(Extra, sizeof(Extra), "subsys %04x:%04x",
+                               PciConfig->u.type0.SubVendorID,
+                               PciConfig->u.type0.SubSystemID);
+            break;
+        case PCI_BRIDGE_TYPE:
+            RtlStringCbPrintfA(Extra, sizeof(Extra), "buses %02x-%02x",
+                               PciConfig->u.type1.SecondaryBus,
+                               PciConfig->u.type1.SubordinateBus);
+            break;
+        case PCI_CARDBUS_BRIDGE_TYPE:
+            RtlStringCbPrintfA(Extra, sizeof(Extra), "buses %02x-%02x",
+                               PciConfig->u.type2.SecondaryBus,
+                               PciConfig->u.type2.SubordinateBus);
+            break;
+    }
+
+    DPRINT1("PCI: %02lx:%02x.%x %04x:%04x %s rev %02x class %02x/%02x/%02x hdr %02x behind %s\n",
+            DeviceExtension->BusNumber,
+            SlotNumber.u.bits.DeviceNumber,
+            SlotNumber.u.bits.FunctionNumber,
+            PciConfig->VendorID,
+            PciConfig->DeviceID,
+            Extra,
+            PciConfig->RevisionID,
+            PciConfig->BaseClass,
+            PciConfig->SubClass,
+            PciConfig->ProgIf,
+            PciConfig->HeaderType,
+            Bridge);
+}
+
 static NTSTATUS
 FdoEnumerateDevices(
     PDEVICE_OBJECT DeviceObject)
@@ -227,6 +291,9 @@ FdoEnumerateDevices(
                               sizeof(PCI_DEVICE));
 
                 Device->BusNumber = DeviceExtension->BusNumber;
+
+                /* Once, when the device is first found */
+                FdoLogNewDevice(DeviceObject, DeviceExtension, SlotNumber, &PciConfig);
 
                 if (PciIsDebuggingDevice(DeviceExtension->BusNumber, SlotNumber))
                 {
