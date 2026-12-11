@@ -1134,6 +1134,37 @@ XhciInterrupters::Prepare(
         }
     }
 
+    m_Vector = 0;
+    m_Level = 0;
+    for (Index = 0; Index < WdfCmResourceListGetCount(Translated); Index++)
+    {
+        PCM_PARTIAL_RESOURCE_DESCRIPTOR RawDescriptor = WdfCmResourceListGetDescriptor(Raw, Index);
+
+        Descriptor = WdfCmResourceListGetDescriptor(Translated, Index);
+        if (Descriptor->Type != CmResourceTypeInterrupt)
+            continue;
+
+        if (Descriptor->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)
+        {
+            m_Vector = Descriptor->u.MessageInterrupt.Translated.Vector;
+            m_Level = Descriptor->u.MessageInterrupt.Translated.Level;
+            DPRINT1("Interrupt resource %lu: message, %u messages, data 0x%lx, vector 0x%lx IRQL %lu affinity 0x%Ix\n",
+                    Index, RawDescriptor->u.MessageInterrupt.Raw.MessageCount,
+                    RawDescriptor->u.MessageInterrupt.Raw.Vector,
+                    m_Vector, m_Level, Descriptor->u.MessageInterrupt.Translated.Affinity);
+        }
+        else
+        {
+            m_Vector = Descriptor->u.Interrupt.Vector;
+            m_Level = Descriptor->u.Interrupt.Level;
+            DPRINT1("Interrupt resource %lu: line, GSI %lu %s, vector 0x%lx IRQL %lu affinity 0x%Ix\n",
+                    Index, RawDescriptor->u.Interrupt.Vector,
+                    (Descriptor->Flags & CM_RESOURCE_INTERRUPT_LATCHED) ? "edge" : "level",
+                    m_Vector, m_Level, Descriptor->u.Interrupt.Affinity);
+        }
+        break;
+    }
+
     if (Assigned == 0)
     {
         DPRINT1("No interrupt resources were assigned\n");
@@ -1218,8 +1249,9 @@ XhciInterrupters::Prepare(
         }
     }
 
-    DPRINT("%lu interrupt messages assigned, mechanism %lu, %lu interrupters in use\n",
-           Assigned, static_cast<ULONG>(m_Mechanism), m_Count);
+    DPRINT1("Interrupts: %s, %lu assigned, %lu interrupters in use, primary vector 0x%lx IRQL %lu\n",
+            m_Mechanism == Mechanism::MsiX ? "MSI-X" : m_Mechanism == Mechanism::Msi ? "MSI" : "line (INTx)",
+            Assigned, m_Count, m_Vector, m_Level);
 
     return BuildLookup();
 }

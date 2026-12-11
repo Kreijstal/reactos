@@ -118,6 +118,8 @@ private:
     XhciController* m_Controller;
     WDFINTERRUPT m_PrimaryInterrupt;
     Mechanism m_Mechanism;
+    ULONG m_Vector;             /**< Translated vector of the primary, for the logs */
+    ULONG m_Level;              /**< Translated level (IRQL) of the primary */
     ULONG m_SecondaryCount;
     ULONG m_Count;              /**< Interrupters actually prepared */
     ULONG m_Capacity;

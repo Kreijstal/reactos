@@ -79,6 +79,28 @@ XhciPortSpeed(
     return (PortSc & XHCI_PORTSC_SPEED_MASK) >> XHCI_PORTSC_SPEED_SHIFT;
 }
 
+/** One decoded PORTSC line for the boot log. */
+static
+VOID
+NTAPI
+XhciLogPortSc(
+    _In_ PCSTR What,
+    _In_ ULONG Number,
+    _In_ UCHAR Major,
+    _In_ ULONG PortSc)
+{
+    DPRINT1("Port %lu (USB %u) %s: PORTSC 0x%08lx CCS %lu PED %lu PR %lu PLS %lu PP %lu speed %lu "
+            "change%s%s%s%s%s%s%s\n",
+            Number, Major, What, PortSc,
+            PortSc & XHCI_PORTSC_CCS, (PortSc & XHCI_PORTSC_PED) >> 1, (PortSc & XHCI_PORTSC_PR) >> 4,
+            (PortSc & XHCI_PORTSC_PLS_MASK) >> XHCI_PORTSC_PLS_SHIFT, (PortSc & XHCI_PORTSC_PP) >> 9,
+            (PortSc & XHCI_PORTSC_SPEED_MASK) >> XHCI_PORTSC_SPEED_SHIFT,
+            (PortSc & XHCI_PORTSC_CSC) ? " CSC" : "", (PortSc & XHCI_PORTSC_PEC) ? " PEC" : "",
+            (PortSc & XHCI_PORTSC_WRC) ? " WRC" : "", (PortSc & XHCI_PORTSC_OCC) ? " OCC" : "",
+            (PortSc & XHCI_PORTSC_PRC) ? " PRC" : "", (PortSc & XHCI_PORTSC_PLC) ? " PLC" : "",
+            (PortSc & XHCI_PORTSC_CEC) ? " CEC" : "");
+}
+
 /** PORTSC bits that move the link to State. */
 FORCEINLINE
 ULONG
@@ -273,6 +295,11 @@ XhciRootHub::ParseProtocol(
         return STATUS_INVALID_PARAMETER;
     }
 
+    DPRINT1("Supported Protocol at 0x%lx: USB %x.%02x ports %lu-%lu, PSIC %lu, slot type %lu, flags 0x%03lx\n",
+            Capability, Major, (UCHAR)(Revision >> XHCI_PROTOCOL_MINOR_SHIFT), First, First + Count - 1,
+            Ports >> XHCI_PROTOCOL_PSIC_SHIFT,
+            Registers->ReadExtended32(Capability + XHCI_PROTOCOL_PSI - 4) & 0x1F, (Ports >> 16) & 0xFFF);
+
     *Usable = TRUE;
 
     if (Major == 3)
@@ -397,7 +424,7 @@ XhciRootHub::Prepare()
         }
     }
 
-    DPRINT("Root hub: %lu ports, %u USB 2.x, %u USB 3.x\n", m_PortCount, m_Usb20PortCount, m_Usb30PortCount);
+    DPRINT1("Root hub: %lu ports, %u USB 2.x, %u USB 3.x\n", m_PortCount, m_Usb20PortCount, m_Usb30PortCount);
     return STATUS_SUCCESS;
 }
 
@@ -938,6 +965,9 @@ XhciRootHub::PostInterruptsEntry()
 {
     ULONG Number;
 
+    for (Number = 1; Number <= m_PortCount; Number++)
+        XhciLogPortSc("at start", Number, m_Ports[Number - 1].Major, ReadPortSc(&m_Ports[Number - 1]));
+
     /* A port already in Resume at power up may never raise an event of its own */
     for (Number = 1; Number <= m_PortCount; Number++)
         AcknowledgeResume(&m_Ports[Number - 1], TRUE);
@@ -1127,6 +1157,8 @@ XhciRootHub::OnPortStatusChangeEvent(
         DPRINT1("Port status change event for port %lu, controller has %lu\n", PortNumber, m_PortCount);
         return;
     }
+
+    XhciLogPortSc("status change event", P->Number, P->Major, ReadPortSc(P));
 
     if (IsHiddenDebugPort(P))
     {
@@ -1608,6 +1640,7 @@ XhciRootHub::ClearUsb20PortFeature(
             return Outcome::Ok;
 
         case FeatureResetChange:
+            XhciLogPortSc("reset done", P->Number, P->Major, ReadPortSc(P));
             UpdatePortSc(P, XHCI_PORTSC_PRESERVE, XHCI_PORTSC_PRC);
             return Outcome::Ok;
 
@@ -1650,6 +1683,7 @@ XhciRootHub::ClearUsb30PortFeature(
             break;
 
         case FeatureResetChange:
+            XhciLogPortSc("reset done", P->Number, P->Major, ReadPortSc(P));
             ChangeBit = XHCI_PORTSC_PRC;
             break;
 
@@ -1662,6 +1696,7 @@ XhciRootHub::ClearUsb30PortFeature(
             break;
 
         case FeatureWarmResetChange:
+            XhciLogPortSc("warm reset done", P->Number, P->Major, ReadPortSc(P));
             ChangeBit = XHCI_PORTSC_WRC;
             break;
 
@@ -1733,6 +1768,7 @@ XhciRootHub::SetUsb20PortFeature(
             if (P->LpmDirty)
                 ClearUsb20LpmLocked(P);
 
+            XhciLogPortSc("reset requested", P->Number, P->Major, ReadPortSc(P));
             UpdatePortScLocked(P, XHCI_PORTSC_PRESERVE, XHCI_PORTSC_PR);
             return Outcome::Ok;
         }
@@ -1798,10 +1834,12 @@ XhciRootHub::SetUsb30PortFeature(
     switch (Feature)
     {
         case FeaturePortReset:
+            XhciLogPortSc("hot reset requested", P->Number, P->Major, ReadPortSc(P));
             UpdatePortSc(P, XHCI_PORTSC_PRESERVE, XHCI_PORTSC_PR);
             return Outcome::Ok;
 
         case FeatureWarmReset:
+            XhciLogPortSc("warm reset requested", P->Number, P->Major, ReadPortSc(P));
             UpdatePortSc(P, XHCI_PORTSC_PRESERVE, XHCI_PORTSC_WPR);
             return Outcome::Ok;
 
