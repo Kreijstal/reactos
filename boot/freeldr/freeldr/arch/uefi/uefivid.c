@@ -35,6 +35,20 @@ static UINT32 UefiGopHeight = 0;
 static ULONG_PTR UefiRenderAddress = 0;
 static UINT32 UefiRenderPixelsPerScanLine = 0;
 
+/*
+ * A linear framebuffer is drawn in a shadow copy in RAM and video memory is
+ * only ever written. The firmware maps it uncached or write-combined, where
+ * every read is a slow bus transaction: blending antialiased glyphs reads
+ * pixels back, and scrolling the text console (EfiBltVideoToVideo or a
+ * memmove) reads the whole screen for every new line.
+ */
+static PUCHAR UefiShadowBuffer = NULL;
+static ULONG UefiShadowSize = 0;
+static ULONG UefiShadowDelta = 0;
+static UINT32 UefiShadowWidth = 0;
+static UINT32 UefiShadowHeight = 0;
+static BOOLEAN UefiShadowMode = FALSE;
+
 typedef struct _UEFI_BGRT_LOGO
 {
     BOOLEAN Valid;
@@ -318,6 +332,137 @@ UefiBltOnlyFlushDirty(VOID)
         return FALSE;
 
     UefiBltOnlyFlushRect(X, Y, Width, Height);
+    return TRUE;
+}
+
+static
+VOID
+UefiShadowReset(VOID)
+{
+    if (UefiShadowBuffer != NULL)
+        GlobalSystemTable->BootServices->FreePool(UefiShadowBuffer);
+
+    UefiShadowBuffer = NULL;
+    UefiShadowSize = 0;
+    UefiShadowDelta = 0;
+    UefiShadowWidth = 0;
+    UefiShadowHeight = 0;
+    UefiShadowMode = FALSE;
+}
+
+static
+BOOLEAN
+UefiShadowAllocate(
+    _In_ UINT32 Width,
+    _In_ UINT32 Height,
+    _In_ UINT32 PixelsPerScanLine,
+    _In_ UINT32 BitsPerPixel)
+{
+    EFI_STATUS Status;
+    ULONGLONG Delta, BufferSize;
+
+    UefiShadowReset();
+
+    /* Only the 32 bpp layout is drawn; give it the layout of video memory */
+    if ((BitsPerPixel != 32) || (Width == 0) || (Height == 0) ||
+        (PixelsPerScanLine < Width) || (VramAddress == 0))
+    {
+        return FALSE;
+    }
+
+    Delta = (ULONGLONG)PixelsPerScanLine * sizeof(UINT32);
+    BufferSize = Delta * Height;
+    if ((BufferSize > MAXULONG) || (BufferSize > VramSize))
+        return FALSE;
+
+    Status = GlobalSystemTable->BootServices->AllocatePool(EfiLoaderData,
+                                                           (UINTN)BufferSize,
+                                                           (VOID**)&UefiShadowBuffer);
+    if (Status != EFI_SUCCESS)
+    {
+        WARN("No shadow framebuffer (%llu bytes), drawing to video memory: %lu\n",
+             BufferSize, Status);
+        UefiShadowBuffer = NULL;
+        return FALSE;
+    }
+
+    RtlZeroMemory(UefiShadowBuffer, (SIZE_T)BufferSize);
+    UefiShadowSize = (ULONG)BufferSize;
+    UefiShadowDelta = (ULONG)Delta;
+    UefiShadowWidth = Width;
+    UefiShadowHeight = Height;
+    return TRUE;
+}
+
+static
+VOID
+UefiShadowFlushDirty(VOID)
+{
+    ULONG X, Y, Width, Height, Line;
+    ULONG_PTR Offset;
+
+    if (!UefiShadowMode || !FbConsTakeDirtyRect(&X, &Y, &Width, &Height))
+        return;
+
+    if ((X >= UefiShadowWidth) || (Y >= UefiShadowHeight))
+        return;
+
+    Width = min(Width, UefiShadowWidth - X);
+    Height = min(Height, UefiShadowHeight - Y);
+
+    for (Line = 0; Line < Height; ++Line)
+    {
+        Offset = (ULONG_PTR)(Y + Line) * UefiShadowDelta + X * sizeof(UINT32);
+        RtlCopyMemory((PVOID)(VramAddress + Offset),
+                      UefiShadowBuffer + Offset,
+                      Width * sizeof(UINT32));
+    }
+}
+
+/* Write what was drawn since the last call to the screen */
+static
+VOID
+UefiVideoFlushDirty(VOID)
+{
+    if (UefiBltOnlyMode)
+        UefiBltOnlyFlushDirty();
+    else if (UefiShadowMode)
+        UefiShadowFlushDirty();
+}
+
+/* Draw a linear framebuffer at VramAddress, through a shadow copy when there is memory for one */
+static
+BOOLEAN
+UefiInitializeLinearFramebuffer(
+    _In_ UINT32 Width,
+    _In_ UINT32 Height,
+    _In_ UINT32 PixelsPerScanLine,
+    _In_ UINT32 BitsPerPixel,
+    _In_opt_ PPIXEL_BITMASK PixelMasks)
+{
+    BOOLEAN Shadow;
+
+    Shadow = UefiShadowAllocate(Width, Height, PixelsPerScanLine, BitsPerPixel);
+
+    /* FrameBufferData still describes video memory, for the kernel */
+    if (!VidFbInitializeVideo(&FrameBufferData,
+                              Shadow ? (ULONG_PTR)UefiShadowBuffer : VramAddress,
+                              Shadow ? UefiShadowSize : VramSize,
+                              Width,
+                              Height,
+                              PixelsPerScanLine,
+                              BitsPerPixel,
+                              PixelMasks))
+    {
+        UefiShadowReset();
+        return FALSE;
+    }
+
+    UefiShadowMode = Shadow;
+    UefiRenderAddress = Shadow ? (ULONG_PTR)UefiShadowBuffer : VramAddress;
+    UefiRenderPixelsPerScanLine = PixelsPerScanLine;
+    TRACE("Drawing the %ux%u framebuffer %s\n", Width, Height,
+          Shadow ? "through a shadow copy" : "directly");
     return TRUE;
 }
 
@@ -850,14 +995,11 @@ UefiInitializeGop(VOID)
     UefiGopHeight = gop->Mode->Info->VerticalResolution;
     UefiVideoConfigureFramebufferCache();
 
-    if (!VidFbInitializeVideo(&FrameBufferData,
-                              VramAddress,
-                              VramSize,
-                              gop->Mode->Info->HorizontalResolution,
-                              gop->Mode->Info->VerticalResolution,
-                              gop->Mode->Info->PixelsPerScanLine,
-                              BitsPerPixel,
-                              (PPIXEL_BITMASK)pPixelBitmask))
+    if (!UefiInitializeLinearFramebuffer(gop->Mode->Info->HorizontalResolution,
+                                         gop->Mode->Info->VerticalResolution,
+                                         gop->Mode->Info->PixelsPerScanLine,
+                                         BitsPerPixel,
+                                         (PPIXEL_BITMASK)pPixelBitmask))
     {
         ERR("Couldn't initialize video framebuffer\n");
         UefiGop = NULL;
@@ -867,8 +1009,6 @@ UefiInitializeGop(VOID)
     }
     else
     {
-        UefiRenderAddress = VramAddress;
-        UefiRenderPixelsPerScanLine = gop->Mode->Info->PixelsPerScanLine;
         UefiInitializeBgrtLogo();
     }
     return Status;
@@ -913,22 +1053,17 @@ UefiInitializeAppleGraphics(VOID)
     VramSize = (ULONG)FrameBufferSize;
     UefiVideoConfigureFramebufferCache();
 
-    if (!VidFbInitializeVideo(&FrameBufferData,
-                              VramAddress,
-                              VramSize,
-                              Width,
-                              Height,
-                              (BytesPerRow / 4),
-                              Depth,
-                              (PPIXEL_BITMASK)pPixelBitmask))
+    if (!UefiInitializeLinearFramebuffer(Width,
+                                         Height,
+                                         (BytesPerRow / 4),
+                                         Depth,
+                                         (PPIXEL_BITMASK)pPixelBitmask))
     {
         ERR("Couldn't initialize video framebuffer\n");
         Status = EFI_UNSUPPORTED;
     }
     else
     {
-        UefiRenderAddress = VramAddress;
-        UefiRenderPixelsPerScanLine = BytesPerRow / 4;
         UefiInitializeBgrtLogo();
     }
 
@@ -959,6 +1094,8 @@ UefiInitializeVideo(VOID)
 VOID
 UefiVideoPrepareForExitBootServices(VOID)
 {
+    /* The shadow copy stays in use: it is loader memory and its flush needs no firmware */
+    UefiVideoFlushDirty();
     UefiGop = NULL;
     UefiGopWidth = 0;
     UefiGopHeight = 0;
@@ -982,14 +1119,15 @@ UefiVideoClearScreen(UCHAR Attr)
     FbConsClearScreen(Attr);
     if (UefiBltOnlyMode)
         UefiBltOnlyFlush();
+    else
+        UefiVideoFlushDirty();
 }
 
 VOID
 UefiVideoPutChar(int Ch, UCHAR Attr, unsigned X, unsigned Y)
 {
     FbConsPutChar(Ch, Attr, X, Y);
-    if (UefiBltOnlyMode)
-        UefiBltOnlyFlushDirty();
+    UefiVideoFlushDirty();
 }
 
 VOID
@@ -1016,26 +1154,26 @@ VOID
 UefiVideoCopyOffScreenBufferToVRAM(PVOID Buffer)
 {
     FbConsCopyOffScreenBufferToVRAM(Buffer);
+    /* Flush the text first, not one rectangle spanning it and the logo */
+    UefiVideoFlushDirty();
     UefiDrawBgrtLogo();
-    if (UefiBltOnlyMode)
-        UefiBltOnlyFlushDirty();
+    UefiVideoFlushDirty();
 }
 
 VOID
 UefiVideoSync(VOID)
 {
-    if (UefiBltOnlyMode)
-        UefiBltOnlyFlushDirty();
+    UefiVideoFlushDirty();
 }
 
 VOID
 UefiVideoScrollUp(UCHAR Attr)
 {
-    if (!UefiVideoFastScrollUp(Attr))
+    /* With a shadow copy, scroll in RAM rather than read video memory back */
+    if (UefiShadowMode || !UefiVideoFastScrollUp(Attr))
     {
         FbConsScrollUp(Attr);
-        if (UefiBltOnlyMode)
-            UefiBltOnlyFlushDirty();
+        UefiVideoFlushDirty();
     }
 }
 
