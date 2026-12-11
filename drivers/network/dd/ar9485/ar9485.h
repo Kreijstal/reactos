@@ -70,6 +70,12 @@
 #define AR9485_DEVID_AR9287_PCI     0x002d
 #define AR9485_DEVID_AR9287_PCIE    0x002e
 
+/* The name a boot log should use: the PCI AR9287 (168C:002D) is sold as the
+ * AR9227 (e.g. TP-Link TL-WN851ND); the PCIe one keeps the AR9287 name. */
+#define AR9485_CHIP_NAME(Adapter)                                       \
+    (!(Adapter)->Ar9002 ? "AR9485" :                                    \
+     (Adapter)->DeviceId == AR9485_DEVID_AR9287_PCI ? "AR9227" : "AR9287")
+
 #define AR9485_TAG                  'A584'
 
 #define AR9485_FLAG_HW_RECOGNIZED   0x00000001
