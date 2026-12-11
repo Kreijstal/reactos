@@ -684,6 +684,10 @@ LoadReactOSSetup(
 
     /* Append boot-time options */
     AppendBootTimeOptions(UserBootOptions, sizeof(UserBootOptions));
+#ifdef UEFIBOOT
+    /* Where the RAM debug log is (/DEBUGPORT=RAM) */
+    UefiRamLogAppendOptions(UserBootOptions, sizeof(UserBootOptions));
+#endif
 
     /* Flag this boot as text-mode setup for the kernel. Win7+ removed
      * SETUP_LOADER_BLOCK from the loader block, so kernels targeting

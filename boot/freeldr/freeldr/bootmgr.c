@@ -383,6 +383,10 @@ MainBootMenuKeyPressFilter(
     }
 }
 
+#ifdef UEFIBOOT
+VOID UefiRamLogDisplayNote(VOID);
+#endif
+
 VOID RunLoader(VOID)
 {
     OperatingSystemItem* OperatingSystemList;
@@ -447,6 +451,9 @@ VOID RunLoader(VOID)
         /* Redraw the backdrop, but don't overwrite boot options */
         UiDrawBackdrop(UiGetScreenHeight() - 2);
         DisplayBootTimeOptions(&OperatingSystemList[SelectedOperatingSystem]);
+#ifdef UEFIBOOT
+        UefiRamLogDisplayNote();
+#endif
 
         /* Show the operating system list menu */
         if (!UiDisplayMenu("Please select the operating system to start:",

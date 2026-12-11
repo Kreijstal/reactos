@@ -205,6 +205,10 @@ MempSetupPaging(IN PFN_NUMBER StartPage,
     return TRUE;
 }
 
+#ifdef UEFIBOOT
+BOOLEAN UefiRamLogGetRegion(_Out_ PULONG64 PhysicalAddress, _Out_ PULONG Size);
+#endif
+
 #if defined(UEFIBOOT) && (NTDDI_VERSION >= NTDDI_WINBLUE)
 VOID UefiPrepareRuntimeServices(_Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock);
 VOID UefiSetVirtualAddressMap(VOID);
@@ -466,6 +470,22 @@ void WinLdrSetupMachineDependent(PLOADER_PARAMETER_BLOCK LoaderBlock)
 #if defined(UEFIBOOT) && (NTDDI_VERSION >= NTDDI_WINBLUE)
     /* Map the EFI runtime ranges before the memory layout is reported */
     UefiPrepareRuntimeServices(LoaderBlock);
+#endif
+
+#ifdef UEFIBOOT
+    /* The kernel writes the RAM debug log through KSEG0 from its first
+     * instruction on; the region may lie above what the loader maps */
+    {
+        ULONG64 RamLogAddress;
+        ULONG RamLogSize;
+
+        if (UefiRamLogGetRegion(&RamLogAddress, &RamLogSize) &&
+            (MempMapRangeOfPages(KSEG0_BASE + RamLogAddress, RamLogAddress,
+                                 RamLogSize / PAGE_SIZE) != RamLogSize / PAGE_SIZE))
+        {
+            ERR("Cannot map the RAM debug log at 0x%I64x\n", RamLogAddress);
+        }
+    }
 #endif
 }
 
