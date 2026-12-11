@@ -3393,7 +3393,7 @@ KdbpPagerInternal(
         //KdbPrintf("!%d!%d!%d!%d!", KdbNumberOfRowsPrinted, KdbNumberOfColsPrinted, i, RowsPrintedByTerminal);
 
         /* Display a prompt if we printed one screen full of text */
-        if (KdTermSize.cy > 0 &&
+        if (KdTermSize.cy > 0 && !KdbpIsAutoModeActive() &&
             (LONG)(KdbNumberOfRowsPrinted + RowsPrintedByTerminal) >= KdTermSize.cy)
         {
             PCSTR Prompt;
@@ -3780,6 +3780,118 @@ KdbpCliMainLoop(
 }
 
 /**
+ * @brief   Returns the current position in the debug log (dmesg) buffer.
+ **/
+ULONG
+KdbpDmesgMark(VOID)
+{
+    return KdbDmesgTotalWritten;
+}
+
+/**
+ * @brief
+ * Prints the last lines that were written to the debug log (dmesg)
+ * buffer before the given position: what the system said right before
+ * the debugger was entered (an assertion text, a bugcheck message...).
+ **/
+VOID
+KdbpPrintDmesgTail(
+    _In_ ULONG EndMark,
+    _In_ ULONG MaxLines)
+{
+    static CHAR Tail[4096];
+    ULONG Overwritten, Available, Length, i, Lines;
+    PCHAR p;
+
+    if (!KdpDmesgBuffer || EndMark == 0)
+    {
+        KdbPuts("(the debug log buffer is not set up yet)\n");
+        return;
+    }
+
+    /* The buffer is circular: what came before EndMark may be overwritten */
+    Overwritten = KdbDmesgTotalWritten - EndMark;
+    if (Overwritten >= KdpDmesgBufferSize)
+        return;
+    Available = min(EndMark, KdpDmesgBufferSize - Overwritten);
+    Length = min(Available, sizeof(Tail) - 1);
+
+    for (i = 0; i < Length; i++)
+        Tail[i] = KdpDmesgBuffer[(EndMark - Length + i) % KdpDmesgBufferSize];
+    Tail[Length] = ANSI_NULL;
+
+    /* Go back MaxLines lines, not counting a final newline */
+    p = Tail + Length;
+    if (p > Tail && p[-1] == '\n')
+        --p;
+    for (Lines = 0; p > Tail; --p)
+    {
+        if (p[-1] == '\n' && ++Lines >= MaxLines)
+            break;
+    }
+
+    /* Don't log this copy of the log into the log */
+    KdbpIsInDmesgMode = TRUE;
+    KdbPuts(p);
+    if (Length && Tail[Length - 1] != '\n')
+        KdbPuts("\n");
+    KdbpIsInDmesgMode = FALSE;
+}
+
+/**
+ * @brief
+ * Runs instead of the prompt when nobody can type at it (see
+ * KdbpIsAutoModeActive()): prints why the debugger was entered, the
+ * registers, the backtrace, the module of the faulting address and the
+ * end of the debug log, on every debug output, then lets KdbpAutoFinish()
+ * say what happens next.
+ **/
+VOID
+KdbpCliAutoReport(VOID)
+{
+    static CHAR Command[64];
+
+    KdbPuts("\n******** KDB automatic report ********\n");
+    KdbpPrintEntryReason();
+    if (KiBugCheckData[0])
+    {
+        KdbPrintf("Bugcheck 0x%08lx (0x%p, 0x%p, 0x%p, 0x%p)\n",
+                  (ULONG)KiBugCheckData[0], (PVOID)KiBugCheckData[1],
+                  (PVOID)KiBugCheckData[2], (PVOID)KiBugCheckData[3],
+                  (PVOID)KiBugCheckData[4]);
+    }
+    KdbPrintf("Input: %s\n",
+              (KdbDebugState & KD_DEBUG_KDSERIAL) ? "serial" :
+              KdbpHasInputDevice() ? "i8042 keyboard" : "none (no i8042, no KDSERIAL)");
+
+    KdbPuts("\n--- Last debug output ---\n");
+    KdbpPrintDmesgTail(KdbpGetEntryDmesgMark(), 25);
+
+    KdbPuts("\n--- Registers ---\n");
+    RtlStringCbCopyA(Command, sizeof(Command), "regs");
+    KdbpDoCommand(Command);
+
+    KdbPuts("\n--- Backtrace ---\n");
+    RtlStringCbCopyA(Command, sizeof(Command), "bt");
+    KdbpDoCommand(Command);
+
+    KdbPuts("\n--- Module ---\n");
+    RtlStringCbPrintfA(Command, sizeof(Command), "mod 0x%p",
+                       (PVOID)KeGetContextPc(KdbCurrentTrapFrame));
+    KdbpDoCommand(Command);
+
+    KdbPuts("******** end of KDB automatic report ********\n");
+
+    if (KdbpGetAutoAction() == KdbAutoBt && KdbpHasInputDevice())
+    {
+        KdbpCliMainLoop(FALSE);
+        return;
+    }
+
+    KdbpAutoFinish();
+}
+
+/**
  * @brief
  * Interprets the KDBinit file from the \SystemRoot\System32\drivers\etc
  * directory, that has been loaded by KdbpCliInit().
@@ -3817,8 +3929,11 @@ KdbpCliInterpretInitFile(VOID)
             if (strncmp(p2, "break", sizeof("break")-1) == 0 &&
                 (p2[sizeof("break")-1] == '\0' || isspace(p2[sizeof("break")-1])))
             {
-                /* Run the interactive debugger loop */
-                KdbpCliMainLoop(FALSE);
+                /* Run the interactive debugger loop, if anybody can type */
+                if (KdbpIsAutoModeActive())
+                    KdbPuts("KDB: auto: ignoring 'break' in KDBinit\n");
+                else
+                    KdbpCliMainLoop(FALSE);
             }
             else if (p2[0] != '#' && p2[0] != '\0') /* Ignore empty lines and comments */
             {

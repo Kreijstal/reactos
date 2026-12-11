@@ -258,6 +258,50 @@ VOID
 KdbpGetCommandLineSettings(
     _In_ PCSTR p1);
 
+/* Automatic (non-interactive) mode, see KdbpGetCommandLineSettings() */
+typedef enum _KDB_AUTO_ACTION
+{
+    KdbAutoDefault = 0,  /* Automatic only when there is no input device */
+    KdbAutoOff,          /* Never automatic: always wait at the prompt */
+    KdbAutoBugCheck,     /* Report, then bugcheck with the original cause */
+    KdbAutoContinue,     /* Report, then continue where that is safe */
+    KdbAutoBt            /* Report, then the prompt if there is input */
+} KDB_AUTO_ACTION;
+
+BOOLEAN
+KdbpIsAutoModeActive(VOID);
+
+BOOLEAN
+KdbpHasInputDevice(VOID);
+
+KDB_AUTO_ACTION
+KdbpGetAutoAction(VOID);
+
+VOID
+KdbpPrintEntryReason(VOID);
+
+VOID
+KdbpAutoFinish(VOID);
+
+SIZE_T
+KdbpAutoAnswerPrompt(
+    _Out_writes_(Size) PCHAR Buffer,
+    _In_ SIZE_T Size);
+
+ULONG
+KdbpGetEntryDmesgMark(VOID);
+
+VOID
+KdbpCliAutoReport(VOID);
+
+ULONG
+KdbpDmesgMark(VOID);
+
+VOID
+KdbpPrintDmesgTail(
+    _In_ ULONG EndMark,
+    _In_ ULONG MaxLines);
+
 KD_CONTINUE_TYPE
 KdbEnterDebuggerException(IN PEXCEPTION_RECORD64 ExceptionRecord,
                           IN KPROCESSOR_MODE PreviousMode,

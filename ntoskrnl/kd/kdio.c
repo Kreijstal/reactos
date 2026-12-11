@@ -806,6 +806,7 @@ KdIoPrintf(
 
 #ifdef KDBG
 extern const CSTRING KdbPromptStr;
+extern SIZE_T KdbpAutoAnswerPrompt(_Out_writes_(Size) PCHAR Buffer, _In_ SIZE_T Size);
 #endif
 
 VOID
@@ -976,6 +977,13 @@ KdReceivePacket(
     KdIoPrintString("\n", 1);
     KdIoPuts(KdbPromptStr.Buffer); // Alternatively, use "Input> "
 
+    /* Nobody can type the answer: let KDBG answer it */
+    ResponseString.Length =
+        (USHORT)KdbpAutoAnswerPrompt(ResponseString.Buffer,
+                                     ResponseString.MaximumLength);
+    if (ResponseString.Length)
+        goto Answered;
+
     if (!(KdbDebugState & KD_DEBUG_KDSERIAL))
         KbdDisableMouse();
 
@@ -994,6 +1002,7 @@ KdReceivePacket(
     if (!(KdbDebugState & KD_DEBUG_KDSERIAL))
         KbdEnableMouse();
 
+Answered:
     /* Adjust and return the string length */
     *DataLength = min(ResponseString.Length + sizeof(ANSI_NULL),
                       DebugIo->u.GetString.LengthOfStringRead);
