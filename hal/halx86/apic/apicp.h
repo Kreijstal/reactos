@@ -378,6 +378,16 @@ VOID
 NTAPI
 HalpCheckClockRate(VOID);
 
+BOOLEAN
+NTAPI
+HalpStartApicTimerClock(
+    _In_ ULONG PreciseIncrement);
+
+VOID
+NTAPI
+HalpSetApicTimerClockPeriod(
+    _In_ ULONG PreciseIncrement);
+
 VOID
 NTAPI
 HalpInitApicInfo(IN PLOADER_PARAMETER_BLOCK KeLoaderBlock);

@@ -80,6 +80,22 @@ BOOLEAN HalDisableFirmwareMapper = TRUE;
 PWCHAR HalHardwareIdString = L"acpipic_up";
 PWCHAR HalName = L"ACPI Compatible Eisa/Isa HAL";
 
+/* The ACPI HPET table */
+#include <pshpack1.h>
+typedef struct _HALP_HPET_TABLE
+{
+    DESCRIPTION_HEADER Header;
+    ULONG EventTimerBlockId;
+    GEN_ADDR BaseAddress;
+    UCHAR HpetNumber;
+    USHORT MinimumTick;
+    UCHAR PageProtection;
+} HALP_HPET_TABLE, *PHALP_HPET_TABLE;
+#include <poppack.h>
+
+#define HPET_GENERAL_CONFIG     0x10
+#define HPET_CONFIG_LEGACY_RT   0x02
+
 /* PM timer handed over by the ACPI driver */
 static ULONG HalpPmTimerPort;
 static BOOLEAN HalpPmTimerValExt;
@@ -911,6 +927,60 @@ HalpAcpiWriteResetRegister(VOID)
     return TRUE;
 }
 
+/*
+ * With the legacy replacement route of an HPET on, IRQ 0 and IRQ 8 come from
+ * HPET timers 0 and 1: the PIT and the RTC, which these HALs take their clock
+ * and profile interrupts from, no longer reach the interrupt controllers.
+ * Firmware may leave it on (an AMD B550 desktop was found that way, with the
+ * DSDT giving IRQ 0 and 8 to the HPET device as soon as an OS asks for
+ * Windows Vista or later), and then the clock never ticks. Nothing in
+ * ReactOS uses the HPET: turn the route off before the clock is started, as
+ * Linux does when it takes over the HPET.
+ */
+CODE_SEG("INIT")
+static
+VOID
+HalpDisableHpetLegacyRoute(
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock)
+{
+    PHALP_HPET_TABLE Hpet;
+    PHYSICAL_ADDRESS PhysicalAddress;
+    PHARDWARE_PTE Pte;
+    PUCHAR Base;
+    ULONG Config;
+
+    Hpet = HalAcpiGetTable(LoaderBlock, HPET_SIGNATURE);
+    if (!Hpet || (Hpet->Header.Length < sizeof(*Hpet)))
+        return;
+
+    /* The event timer block has to be in memory space */
+    PhysicalAddress = Hpet->BaseAddress.Address;
+    if ((Hpet->BaseAddress.AddressSpaceID != 0) || (PhysicalAddress.QuadPart == 0))
+        return;
+
+    Base = HalpMapPhysicalMemory64(PhysicalAddress, 1);
+    if (!Base)
+        return;
+
+    /* Registers, not memory */
+    Pte = HalAddressToPte(Base);
+    Pte->CacheDisable = 1;
+    HalpFlushTLB();
+
+    Config = READ_REGISTER_ULONG((PULONG)(Base + HPET_GENERAL_CONFIG));
+    if ((Config != 0xFFFFFFFF) && (Config & HPET_CONFIG_LEGACY_RT))
+    {
+        WRITE_REGISTER_ULONG((PULONG)(Base + HPET_GENERAL_CONFIG), Config & ~HPET_CONFIG_LEGACY_RT);
+        Config = READ_REGISTER_ULONG((PULONG)(Base + HPET_GENERAL_CONFIG));
+        if (Config & HPET_CONFIG_LEGACY_RT)
+            DbgPrint("HAL: WARNING: HPET legacy replacement is on and stays on (0x%lx)\n", Config);
+        else
+            DbgPrint("HAL: HPET legacy replacement was on, turned off\n");
+    }
+
+    HalpUnmapVirtualAddress(Base, 1);
+}
+
 CODE_SEG("INIT")
 NTSTATUS
 NTAPI
@@ -949,6 +1019,9 @@ HalpSetupAcpiPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 
     /* Get the debug table for KD */
     HalpDebugPortTable = HalAcpiGetTable(LoaderBlock, DBGP_SIGNATURE);
+
+    /* Let the PIT and the RTC interrupt again, before the clock starts */
+    HalpDisableHpetLegacyRoute(LoaderBlock);
 
     /* Initialize NUMA through the SRAT */
     HalpNumaInitializeStaticConfiguration(LoaderBlock);

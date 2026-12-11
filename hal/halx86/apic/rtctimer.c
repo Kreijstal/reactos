@@ -45,6 +45,7 @@ static BOOLEAN HalpClockTscInvariant;
 static ULONG64 HalpClockTscPerPeriod;   /* 0 when the TSC cannot be trusted */
 static ULONG64 HalpClockLastTsc;
 static BOOLEAN HalpClockRateChanged;
+static BOOLEAN HalpClockUsesApicTimer;
 #define HALP_CLOCK_MAX_CATCHUP_100NS (60ULL * 10000000ULL)
 
 /* Boot-time check of the clock rate, see HalpCheckClockRate */
@@ -101,6 +102,13 @@ RtcSetClockRate(UCHAR ClockRate)
     HalpCurrentPreciseIncrement = PreciseIncrement;
     HalpClockTscPerPeriod = HalpClockTscInvariant ?
         (ULONG64)HalpCpuClockFrequency.QuadPart * PreciseIncrement / 10000000000ULL : 0;
+
+    /* The clock may come from the local APIC timer instead */
+    if (HalpClockUsesApicTimer)
+    {
+        HalpSetApicTimerClockPeriod(PreciseIncrement);
+        return;
+    }
 
     /* Acquire CMOS lock */
     HalpAcquireCmosSpinLock();
@@ -213,9 +221,12 @@ HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
      * be in the middle of an access on another processor: take the CMOS
      * lock like Windows (HalpRtcAcknowledgeInterrupt reads it through the
      * locked CMOS accessor). */
-    HalpAcquireCmosSpinLock();
-    HalpReadCmos(RTC_REGISTER_C);
-    HalpReleaseCmosSpinLock();
+    if (!HalpClockUsesApicTimer)
+    {
+        HalpAcquireCmosSpinLock();
+        HalpReadCmos(RTC_REGISTER_C);
+        HalpReleaseCmosSpinLock();
+    }
 
     /* Account for this period and for any that ended without an interrupt */
     Now = __rdtsc();
@@ -381,32 +392,100 @@ HalpRateDeviation(
  *    performance counter and the catch-up above) with the ACPI PM timer.
  * Prints the result, and a warning if either is off by more than 10%.
  */
-VOID
-NTAPI
-HalpCheckClockRate(VOID)
+/*
+ * Collect the TSC stamps of the next clock interrupts (from now on: the clock
+ * interrupts of the boot so far were held up by everything that ran with
+ * interrupts off, e.g. debug output). Waits up to 2 s by the TSC; returns how
+ * many came in.
+ */
+static
+ULONG
+HalpSampleClockInterrupts(VOID)
 {
-    ULONG64 Interval[HALP_CLOCK_SAMPLES - 1], Temp, Start, Median, Measured, Expected, PmTsc;
-    ULONG i, j, Count, Interrupts;
     ULONG_PTR Flags;
-    LONG Deviation;
+    ULONG64 Start;
 
-    /* Sample from now on: the clock interrupts of the boot so far were held
-     * up by everything that ran with interrupts off (e.g. debug output) */
     Flags = __readeflags();
     _disable();
     HalpClockSampleCount = 0;
     HalpClockSamplePrecise = HalpCurrentPreciseIncrement;
     __writeeflags(Flags);
 
-    /* Wait (up to 2 s by the TSC) for enough clock interrupts at one rate */
     Start = __rdtsc();
-    Interrupts = HalpClockInterrupts;
     while ((HalpClockSampleCount < HALP_CLOCK_SAMPLES) &&
            ((__rdtsc() - Start) < 2 * (ULONG64)HalpCpuClockFrequency.QuadPart))
     {
         KeStallExecutionProcessor(1000);
     }
-    Count = HalpClockSampleCount;
+    return HalpClockSampleCount;
+}
+
+/*
+ * Drive the clock interrupt from the local APIC timer of this processor
+ * instead of the RTC, whose interrupt does not come.
+ */
+static
+BOOLEAN
+HalpSwitchClockToApicTimer(VOID)
+{
+    ULONG_PTR Flags;
+    INT CpuInfo[4];
+    BOOLEAN Started;
+
+    /* Keep a late RTC interrupt from being counted as well */
+    HalDisableSystemInterrupt(APIC_CLOCK_VECTOR, CLOCK_LEVEL);
+
+    Flags = __readeflags();
+    _disable();
+    Started = HalpStartApicTimerClock(HalpCurrentPreciseIncrement);
+    if (Started)
+    {
+        HalpClockUsesApicTimer = TRUE;
+        HalpClockRateChanged = TRUE;
+    }
+    __writeeflags(Flags);
+
+    if (!Started)
+        return FALSE;
+
+    /* Without ARAT (CPUID 6 EAX bit 2) the timer may stop in deep C-states */
+    __cpuid(CpuInfo, 0);
+    if ((ULONG)CpuInfo[0] >= 6)
+        __cpuid(CpuInfo, 6);
+    else
+        CpuInfo[0] = 0;
+
+    DbgPrint("HAL: the clock interrupt now comes from the local APIC timer of processor %lu%s\n",
+             KeGetCurrentProcessorNumber(),
+             (CpuInfo[0] & 4) ? "" : " (no ARAT: it may stop while the processor idles)");
+    return TRUE;
+}
+
+VOID
+NTAPI
+HalpCheckClockRate(VOID)
+{
+    ULONG64 Interval[HALP_CLOCK_SAMPLES - 1], Temp, Median, Measured, Expected, PmTsc;
+    ULONG i, j, Count, Interrupts;
+    LONG Deviation;
+
+    /* On the boot processor, which takes the RTC interrupt */
+    KeSetSystemAffinityThread(1);
+
+    /* Wait for enough clock interrupts at one rate */
+    Interrupts = HalpClockInterrupts;
+    Count = HalpSampleClockInterrupts();
+    if (Count < 2)
+    {
+        DbgPrint("HAL: WARNING: %lu clock interrupts from the RTC in 2 seconds, expected %I64u per second\n",
+                 HalpClockInterrupts - Interrupts, 10000000000ULL / HalpCurrentPreciseIncrement);
+
+        if (HalpSwitchClockToApicTimer())
+        {
+            Interrupts = HalpClockInterrupts;
+            Count = HalpSampleClockInterrupts();
+        }
+    }
     Expected = 10000000000ULL / (Count ? HalpClockSamplePrecise : HalpCurrentPreciseIncrement);
 
     if (Count < 2)
@@ -437,8 +516,9 @@ HalpCheckClockRate(VOID)
         Measured = (ULONG64)HalpCpuClockFrequency.QuadPart * 1000 / max(Median, 1);
         Deviation = HalpRateDeviation(Measured, Expected * 1000);
 
-        DbgPrint("HAL: clock interrupt (RTC) at %I64u.%03I64u Hz, programmed %I64u Hz (%c%lu.%lu%%), "
+        DbgPrint("HAL: clock interrupt (%s) at %I64u.%03I64u Hz, programmed %I64u Hz (%c%lu.%lu%%), "
                  "%I64u late periods made up%s\n",
+                 HalpClockUsesApicTimer ? "local APIC timer" : "RTC",
                  Measured / 1000, Measured % 1000, Expected,
                  DEVIATION_ARGS(Deviation),
                  HalpClockCaughtUpPeriods,
@@ -451,6 +531,8 @@ HalpCheckClockRate(VOID)
                      Measured / 1000, Measured % 1000, Expected);
         }
     }
+
+    KeRevertToUserAffinityThread();
 
     /* Cross-check the TSC */
     PmTsc = HalpMeasureTscWithPmTimer();
