@@ -36,6 +36,8 @@ static KSPIN_LOCK KdpDebugLogSpinLock;
 static KEVENT KdpLoggerThreadEvent;
 static KDPC KdpLoggerDpc;
 static HANDLE KdpLogFileHandle;
+static volatile BOOLEAN KdpLogShutdown = FALSE;
+static KEVENT KdpLogClosedEvent;
 
 /* Until the buffer above can be allocated, in phase 1, the output is kept
  * here, so that the log has the boot from its start (the HAL phase 1 and
@@ -44,6 +46,9 @@ static HANDLE KdpLogFileHandle;
 static CHAR KdpEarlyBuffer[KdpEarlyBufferSize];
 static ULONG KdpEarlyLength = 0;
 static ULONG KdpEarlyDropped = 0;
+
+/* How often at most the written log is flushed to the disk (100 ns units) */
+#define KdpLogFlushInterval  (10000000LL)
 ANSI_STRING KdpLogFileName = RTL_CONSTANT_STRING("\\SystemRoot\\debug.log");
 
 static KSPIN_LOCK KdpSerialSpinLock;
@@ -251,12 +256,15 @@ KdpOpenLogFile(
 
 /* Write out what the buffer holds; on failure, what was not written stays */
 static NTSTATUS
-KdpFlushLogBuffer(VOID)
+KdpFlushLogBuffer(
+    _Out_ PBOOLEAN Wrote)
 {
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
     KIRQL OldIrql;
     ULONG beg, num, chunk;
+
+    *Wrote = FALSE;
 
     /* Take the position and the free space together: the producer
      * changes both under the lock */
@@ -273,6 +281,7 @@ KdpFlushLogBuffer(VOID)
         if (!NT_SUCCESS(Status))
             return Status;
 
+        *Wrote = TRUE;
         (VOID)InterlockedExchangeAddUL(&KdpFreeBytes, chunk);
         beg = (beg + chunk) % KdpBufferSize;
         num -= chunk;
@@ -287,15 +296,23 @@ KdpFlushLogBuffer(VOID)
  * write fails): then the thread looks for it again every 2 seconds for
  * 5 minutes, and every 30 seconds after that. Nothing is lost meanwhile
  * as long as the buffer does not fill up.
+ *
+ * What is written is flushed to the disk, file size and all: right after
+ * the file is opened, then at most once a second, so that a reset or a
+ * power cut loses at most the last second of the log. At shutdown, see
+ * KdpLogShutdownDispatch, the thread writes out and closes the file.
  */
 static VOID
 NTAPI
 KdpLoggerThread(PVOID Context)
 {
-    LARGE_INTEGER Delay;
-    NTSTATUS Status, LastStatus = STATUS_SUCCESS;
+    LARGE_INTEGER Delay, Timeout;
+    NTSTATUS Status, LastStatus = STATUS_SUCCESS, LastFlushStatus = STATUS_SUCCESS;
+    IO_STATUS_BLOCK Iosb;
     HANDLE Handle;
     ULONG Tries = 0;
+    BOOLEAN Wrote, Unflushed = FALSE, FlushNow = FALSE, Closing;
+    ULONGLONG LastFlush = 0, Now;
 
     ASSERT(ExGetPreviousMode() == KernelMode);
 
@@ -303,14 +320,23 @@ KdpLoggerThread(PVOID Context)
 
     while (TRUE)
     {
+        /* Once for the whole pass: the shutdown notification sets it and
+         * then wakes the thread up, so that the last pass sees all output
+         * printed up to then */
+        Closing = KdpLogShutdown;
+
         if (KdpLogFileHandle == NULL)
         {
+            if (Closing)
+                break;
+
             Status = KdpOpenLogFile(&Handle);
             if (NT_SUCCESS(Status))
             {
                 KdpLogFileHandle = Handle;
                 LastStatus = STATUS_SUCCESS;
                 Tries = 0;
+                FlushNow = TRUE;
             }
             else
             {
@@ -323,20 +349,119 @@ KdpLoggerThread(PVOID Context)
             }
         }
 
-        Status = KdpFlushLogBuffer();
+        if (Closing)
+            DPRINT1("KD: closing the debug log file for shutdown\n");
+
+        Status = KdpFlushLogBuffer(&Wrote);
+        Unflushed = Unflushed || Wrote;
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("KD: writing the debug log failed: 0x%08lx, opening it again\n", Status);
             ZwClose(KdpLogFileHandle);
             KdpLogFileHandle = NULL;
             LastStatus = Status;
+            Unflushed = FALSE;
+            if (Closing)
+                break;
             Delay.QuadPart = -20000000LL;
             KeDelayExecutionThread(KernelMode, FALSE, &Delay);
             continue;
         }
 
-        KeWaitForSingleObject(&KdpLoggerThreadEvent, Executive, KernelMode, FALSE, NULL);
+        /* Get the data, the file size and the allocation to the disk */
+        Now = KeQueryInterruptTime();
+        if (Unflushed &&
+            (FlushNow || Closing || (Now - LastFlush >= KdpLogFlushInterval)))
+        {
+            Status = ZwFlushBuffersFile(KdpLogFileHandle, &Iosb);
+            if (!NT_SUCCESS(Status) && (Status != LastFlushStatus))
+                DPRINT1("KD: flushing the debug log failed: 0x%08lx\n", Status);
+            LastFlushStatus = Status;
+            LastFlush = Now;
+            Unflushed = FALSE;
+            FlushNow = FALSE;
+        }
+
+        if (Closing)
+        {
+            ZwClose(KdpLogFileHandle);
+            KdpLogFileHandle = NULL;
+            break;
+        }
+
+        /* Wait for more output, or until it is time to flush what was written */
+        if (Unflushed)
+        {
+            Timeout.QuadPart = -(LONGLONG)(KdpLogFlushInterval - min(Now - LastFlush, KdpLogFlushInterval)) - 1;
+            KeWaitForSingleObject(&KdpLoggerThreadEvent, Executive, KernelMode, FALSE, &Timeout);
+        }
+        else
+        {
+            KeWaitForSingleObject(&KdpLoggerThreadEvent, Executive, KernelMode, FALSE, NULL);
+        }
     }
+
+    /* The output from here on stays in the buffer */
+    KeSetEvent(&KdpLogClosedEvent, IO_NO_INCREMENT, FALSE);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/*
+ * Shutdown notification, before the file systems are shut down: has the
+ * logger thread write out and close the log file, so that it is complete on
+ * the disk and the file system shuts down cleanly. What is printed later
+ * does not reach the file.
+ */
+static NTSTATUS
+NTAPI
+KdpLogShutdownDispatch(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp)
+{
+    LARGE_INTEGER Timeout;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    KdpLogShutdown = TRUE;
+    KeSetEvent(&KdpLoggerThreadEvent, IO_NO_INCREMENT, FALSE);
+
+    /* The thread may be stuck on a disk that went away */
+    Timeout.QuadPart = -100000000LL;
+    KeWaitForSingleObject(&KdpLogClosedEvent, Executive, KernelMode, FALSE, &Timeout);
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+NTAPI
+KdpLogDriverEntry(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PUNICODE_STRING RegistryPath)
+{
+    PDEVICE_OBJECT DeviceObject;
+    NTSTATUS Status;
+
+    UNREFERENCED_PARAMETER(RegistryPath);
+
+    DriverObject->MajorFunction[IRP_MJ_SHUTDOWN] = KdpLogShutdownDispatch;
+
+    Status = IoCreateDevice(DriverObject, 0, NULL, FILE_DEVICE_UNKNOWN,
+                            0, FALSE, &DeviceObject);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = IoRegisterShutdownNotification(DeviceObject);
+    if (!NT_SUCCESS(Status))
+    {
+        IoDeleteDevice(DeviceObject);
+        return Status;
+    }
+
+    DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
+    return STATUS_SUCCESS;
 }
 
 static VOID
@@ -426,6 +551,7 @@ KdpDebugLogInit(
         /* What wakes up the logger thread */
         KeInitializeEvent(&KdpLoggerThreadEvent, SynchronizationEvent, FALSE);
         KeInitializeDpc(&KdpLoggerDpc, KdpLoggerDpcRoutine, NULL);
+        KeInitializeEvent(&KdpLogClosedEvent, NotificationEvent, FALSE);
 
         /* Allocate a buffer for debug log */
         Buffer = ExAllocatePoolZero(NonPagedPool, KdpBufferSize, TAG_KDBG);
@@ -493,6 +619,16 @@ KdpDebugLogInit(
                                sizeof(Priority));
 
         ZwClose(ThreadHandle);
+
+        /* Close the file at shutdown, see KdpLogShutdownDispatch */
+        {
+            UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"\\Driver\\KdLogFile");
+            NTSTATUS DrvStatus;
+
+            DrvStatus = IoCreateDriver(&DriverName, KdpLogDriverEntry);
+            if (!NT_SUCCESS(DrvStatus))
+                DPRINT1("KD: no shutdown notification for the debug log: 0x%08lx\n", DrvStatus);
+        }
     }
 
     return Status;
