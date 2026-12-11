@@ -82,7 +82,21 @@ public:
         KEVENT RequeueIdle;
         KSPIN_LOCK Lock;
         ULONG RingFullCount;
+
+        /* Lost interrupt detection, see CheckMissedInterrupts */
+        volatile LONG IsrCount;     /**< ISR calls that claimed this interrupter */
+        LONG LastIsrCount;          /**< IsrCount at the previous check */
+        ULONG PolledCount;          /**< DPCs queued by the check, not by an interrupt */
+        BOOLEAN PendingSeen;        /**< An event was waiting at the previous check */
+        BOOLEAN FirstReported;      /**< The first interrupt was logged */
     };
+
+    /**
+     * Runs the DPC for an interrupter whose event ring has held an event for a
+     * whole check period without an interrupt, and logs it. Keeps the
+     * controller working, slowly, when MSI or line interrupt routing is broken.
+     */
+    VOID CheckMissedInterrupts();
 
 private:
     enum class Mechanism : ULONG

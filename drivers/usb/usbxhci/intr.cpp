@@ -252,6 +252,7 @@ XhciEvtInterruptIsr(
         XhciWriteInterrupter(Entry, XHCI_IMAN, Iman);
     }
 
+    InterlockedIncrement(&Entry->IsrCount);
     WdfInterruptQueueDpcForIsr(Interrupt);
     return TRUE;
 }
@@ -1432,6 +1433,63 @@ XhciInterrupters::PostReset()
     {
         if (m_Table[Index].Enabled)
             XhciUnmaskInterrupter(&m_Table[Index]);
+    }
+}
+
+VOID
+XhciInterrupters::CheckMissedInterrupts()
+{
+    static const PCSTR Names[] = { "line (INTx)", "MSI", "MSI-X" };
+    Interrupter* Entry;
+    ULONG Index;
+    LONG IsrCount;
+    ULONG Iman;
+    BOOLEAN Pending;
+
+    if (!m_Controller->IsAccessible())
+        return;
+
+    for (Index = 0; Index < m_Count; Index++)
+    {
+        Entry = &m_Table[Index];
+        if (!Entry->Prepared || !Entry->Enabled || Entry->Interrupt == NULL)
+            continue;
+
+        IsrCount = Entry->IsrCount;
+        if (IsrCount != 0 && !Entry->FirstReported)
+        {
+            Entry->FirstReported = TRUE;
+            DPRINT1("Interrupter %lu: interrupts arrive (%s, vector 0x%lx)\n",
+                    Entry->Index, Names[static_cast<ULONG>(m_Mechanism)], m_Vector);
+        }
+
+        /* The DPC owns the dequeue position; a torn read only delays the next poll */
+        Pending = XhciEventPending(Entry, XhciDequeueTrb(Entry));
+
+        if (Pending && Entry->PendingSeen && IsrCount == Entry->LastIsrCount && !Entry->DpcRunning)
+        {
+            Iman = XhciReadInterrupter(Entry, XHCI_IMAN);
+            Entry->PolledCount++;
+
+            /* The first time, then at every power of two */
+            if ((Entry->PolledCount & (Entry->PolledCount - 1)) == 0)
+            {
+                DPRINT1("Interrupter %lu: event waiting with no interrupt (%s, vector 0x%lx, %ld interrupts so far), "
+                        "polled %lu times; IMAN 0x%08lx USBSTS 0x%08lx\n",
+                        Entry->Index, Names[static_cast<ULONG>(m_Mechanism)], m_Vector, IsrCount,
+                        Entry->PolledCount, Iman, m_Controller->m_Registers.ReadOperational32(XHCI_OP_USBSTS));
+            }
+
+            /* What the ISR would have done; IP is write one to clear */
+            if (Iman & XHCI_IMAN_PENDING)
+                XhciWriteInterrupter(Entry, XHCI_IMAN, Iman);
+
+            WdfInterruptQueueDpcForIsr(Entry->Interrupt);
+            Pending = FALSE;
+        }
+
+        Entry->PendingSeen = Pending;
+        Entry->LastIsrCount = IsrCount;
     }
 }
 
