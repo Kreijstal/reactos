@@ -85,6 +85,13 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_7392&PID_D
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2C4E&PID_0105","Service",0x00000000,"rtw88"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2C4E&PID_0105","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
 
+; Realtek RTL8723BE PCIe Wi-Fi (rtl8723be.sys; the rtl8723be/sw.c ID of
+; Linux rtlwifi), e.g. HP laptops' 10EC:B723 subsystem 103C:2231.  As for
+; the AR9485 above: boot-time PnP gives the devnode the network class and
+; the service without waiting for the desktop-time installer.
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10EC&DEV_B723","Service",0x00000000,"rtl8723be"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10EC&DEV_B723","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0C08","Service",0x00000000,"acpi"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0C08","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
@@ -2093,6 +2100,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","ErrorControl",0x00010001,0x00000
 HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","ImagePath",0x00020000,"system32\drivers\rtw88.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","Group",0x00000000,"NDIS"
 HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","DisplayName",0x00000000,"Realtek RTL8811CU/RTL8821CU Wireless LAN 802.11ac USB NIC"
+
+; The RTL8723BE miniport: demand-started, PnP loads it when the adapter
+; enumerates (CriticalDeviceDatabase above or netrtl8723be.inf).
+HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","ImagePath",0x00020000,"system32\drivers\rtl8723be.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","Group",0x00000000,"NDIS"
+HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","DisplayName",0x00000000,"Realtek RTL8723BE Wireless LAN 802.11n PCI-E NIC"
 
 ; Base Filtering Engine (BFE) - stub, dev-nt6-1 branch
 HKLM,"SYSTEM\CurrentControlSet\Services\BFE","DisplayName",0x00000000,"Base Filtering Engine"
