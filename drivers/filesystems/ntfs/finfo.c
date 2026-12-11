@@ -109,7 +109,10 @@ NtfsGetBasicInformation(PFILE_OBJECT FileObject,
     if (*BufferLength < sizeof(FILE_BASIC_INFORMATION))
         return STATUS_BUFFER_TOO_SMALL;
     RtlZeroMemory(BasicInfo, sizeof(*BasicInfo));
-    if (Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM))
+    if ((Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM)) ||
+        (Fcb->Stream[0] == UNICODE_NULL &&
+         Fcb->LinkCount == 1 &&
+         (Fcb->FileLock == NULL || !Fcb->FileLock->MultipleFcbs)))
     {
         BasicInfo->CreationTime.QuadPart = Fcb->Entry.CreationTime;
         BasicInfo->LastAccessTime.QuadPart = Fcb->Entry.LastAccessTime;
@@ -1049,6 +1052,8 @@ NtfsSetValidDataLength(PDEVICE_EXTENSION DeviceExt,
     ULONG Offset;
     NTSTATUS Status;
 
+    NtfsInvalidateCachedDataContext(Fcb);
+
     Status = STATUS_SUCCESS;
     if (OwnRecord)
     {
@@ -1543,6 +1548,27 @@ NtfsSetBasicInformation(PDEVICE_EXTENSION DeviceExt,
         Fcb->Entry.ChangeTime = StdInfo->ChangeTime;
         Fcb->Entry.FileAttributes = StdInfo->FileAttribute |
                                    (NtfsFCBIsDirectory(Fcb) ? NTFS_FILE_TYPE_DIRECTORY : 0);
+        if (Fcb->Stream[0] != UNICODE_NULL)
+        {
+            PLIST_ENTRY Entry;
+            KIRQL OldIrql;
+
+            KeAcquireSpinLock(&DeviceExt->FcbListLock, &OldIrql);
+            for (Entry = DeviceExt->FcbListHead.Flink; Entry != &DeviceExt->FcbListHead; Entry = Entry->Flink)
+            {
+                PNTFS_FCB Sibling = CONTAINING_RECORD(Entry, NTFS_FCB, FcbListEntry);
+                if (Sibling != Fcb && Sibling->MFTIndex == Fcb->MFTIndex)
+                {
+                    Sibling->Entry.CreationTime = StdInfo->CreationTime;
+                    Sibling->Entry.LastAccessTime = StdInfo->LastAccessTime;
+                    Sibling->Entry.LastWriteTime = StdInfo->LastWriteTime;
+                    Sibling->Entry.ChangeTime = StdInfo->ChangeTime;
+                    Sibling->Entry.FileAttributes = StdInfo->FileAttribute |
+                                                    (NtfsFCBIsDirectory(Sibling) ? NTFS_FILE_TYPE_DIRECTORY : 0);
+                }
+            }
+            KeReleaseSpinLock(&DeviceExt->FcbListLock, OldIrql);
+        }
         if (BasicInfo->CreationTime.QuadPart > 0)
             *NotifyFilter |= FILE_NOTIFY_CHANGE_CREATION;
         if (BasicInfo->LastAccessTime.QuadPart > 0)

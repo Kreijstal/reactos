@@ -54,6 +54,16 @@
 
 #define NTFS_LOG_DIRTY_BUCKETS 512
 
+/* The records of one logged write: each carries a range of bytes the write
+ * changes, redo the new bytes, undo the old ones. */
+typedef struct _NTFS_LOG_BATCH
+{
+    ULONG Count;
+    LFS_EMIT_PARAMS Params[NTFS_LOG_BATCH_RECORDS + 1];
+    LONGLONG Lcns[NTFS_LOG_BATCH_RECORDS][NTFS_LOG_METADATA_LCNS];
+    ULONGLONG Lsns[NTFS_LOG_BATCH_RECORDS + 1];
+} NTFS_LOG_BATCH, *PNTFS_LOG_BATCH;
+
 /* A page of the volume stream a logged write changed. */
 typedef struct _NTFS_LOG_DIRTY_PAGE
 {
@@ -115,6 +125,8 @@ typedef struct _NTFS_LOG_WRITER
     ULONG DirtyCount;
     ULONGLONG FullFlushLsn;
     NPAGED_LOOKASIDE_LIST DirtyLookaside;
+    PAGED_LOOKASIDE_LIST BatchLookaside;
+    PAGED_LOOKASIDE_LIST UndoLookaside;
 } NTFS_LOG_WRITER, *PNTFS_LOG_WRITER;
 
 NTSTATUS
@@ -154,6 +166,10 @@ NtfsLfsCreateWriter(PDEVICE_EXTENSION Vcb,
         InitializeListHead(&Writer->Dirty[i]);
     ExInitializeNPagedLookasideList(&Writer->DirtyLookaside, NULL, NULL, 0, sizeof(NTFS_LOG_DIRTY_PAGE),
                                     TAG_NTFS, 0);
+    ExInitializePagedLookasideList(&Writer->BatchLookaside, NULL, NULL, 0, sizeof(NTFS_LOG_BATCH),
+                                   TAG_NTFS, 0);
+    ExInitializePagedLookasideList(&Writer->UndoLookaside, NULL, NULL, 0, PAGE_SIZE,
+                                   TAG_NTFS, 0);
     *WriterOut = Writer;
     return STATUS_SUCCESS;
 }
@@ -1150,16 +1166,6 @@ Cleanup:
     return Status;
 }
 
-/* The records of one logged write: each carries a range of bytes the write
- * changes, redo the new bytes, undo the old ones. */
-typedef struct _NTFS_LOG_BATCH
-{
-    ULONG Count;
-    LFS_EMIT_PARAMS Params[NTFS_LOG_BATCH_RECORDS + 1];
-    LONGLONG Lcns[NTFS_LOG_BATCH_RECORDS][NTFS_LOG_METADATA_LCNS];
-    ULONGLONG Lsns[NTFS_LOG_BATCH_RECORDS + 1];
-} NTFS_LOG_BATCH, *PNTFS_LOG_BATCH;
-
 /* Bytes that differ are logged in ranges; ranges closer than this are
  * logged as one, cheaper than a record header between them. */
 #define NTFS_LOG_RANGE_GAP 64
@@ -1298,7 +1304,7 @@ NtfsLfsLogFileRecord(PVOID Context, ULONGLONG MftIndex, PFILE_RECORD_HEADER Imag
     if (!NT_SUCCESS(Status))
         return Status;
     Before = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
-    Batch = ExAllocatePoolWithTag(PagedPool, sizeof(*Batch), TAG_NTFS);
+    Batch = ExAllocateFromPagedLookasideList(&Writer->BatchLookaside);
     if (Before == NULL || Batch == NULL)
     {
         Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -1358,7 +1364,7 @@ NtfsLfsLogFileRecord(PVOID Context, ULONGLONG MftIndex, PFILE_RECORD_HEADER Imag
     ExReleaseResourceLite(&Writer->Resource);
 Cleanup:
     if (Batch != NULL)
-        ExFreePoolWithTag(Batch, TAG_NTFS);
+        ExFreeToPagedLookasideList(&Writer->BatchLookaside, Batch);
     if (Before != NULL)
         ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Before);
     return Status;
@@ -1372,6 +1378,7 @@ NtfsLfsBeginMetadataWrite(PVOID Context, const NTFS_LOG_EXTENT *Extents, ULONG C
     PDEVICE_EXTENSION Vcb;
     PNTFS_LOG_BATCH Batch = NULL;
     PUCHAR Undo = NULL;
+    BOOLEAN UndoFromLookaside = FALSE;
     ULONG Total = 0, Bytes = NTFS_LOG_MAX_CHANGED, i, Bpc;
     BOOLEAN Fits = TRUE;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -1389,8 +1396,16 @@ NtfsLfsBeginMetadataWrite(PVOID Context, const NTFS_LOG_EXTENT *Extents, ULONG C
         return STATUS_SUCCESS;
     if (Total <= NTFS_LOG_MAX_METADATA_WRITE && Count <= NTFS_LOG_METADATA_EXTENTS)
     {
-        Batch = ExAllocatePoolWithTag(PagedPool, sizeof(*Batch), TAG_NTFS);
-        Undo = ExAllocatePoolWithTag(PagedPool, Total, TAG_NTFS);
+        Batch = ExAllocateFromPagedLookasideList(&Writer->BatchLookaside);
+        if (Total <= PAGE_SIZE)
+        {
+            Undo = ExAllocateFromPagedLookasideList(&Writer->UndoLookaside);
+            UndoFromLookaside = TRUE;
+        }
+        else
+        {
+            Undo = ExAllocatePoolWithTag(PagedPool, Total, TAG_NTFS);
+        }
         if (Batch == NULL || Undo == NULL)
         {
             Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -1445,9 +1460,14 @@ NtfsLfsBeginMetadataWrite(PVOID Context, const NTFS_LOG_EXTENT *Extents, ULONG C
     ExReleaseResourceLite(&Writer->Resource);
 Cleanup:
     if (Undo != NULL)
-        ExFreePoolWithTag(Undo, TAG_NTFS);
+    {
+        if (UndoFromLookaside)
+            ExFreeToPagedLookasideList(&Writer->UndoLookaside, Undo);
+        else
+            ExFreePoolWithTag(Undo, TAG_NTFS);
+    }
     if (Batch != NULL)
-        ExFreePoolWithTag(Batch, TAG_NTFS);
+        ExFreeToPagedLookasideList(&Writer->BatchLookaside, Batch);
     return Status;
 }
 
@@ -1614,6 +1634,8 @@ NtfsLfsDestroyWriter(PVOID Context)
     ASSERT(IsListEmpty(&Writer->PendingList));
     ASSERT(IsListEmpty(&Writer->Requests));
     NtfsLogFreeSession(Writer);
+    ExDeletePagedLookasideList(&Writer->UndoLookaside);
+    ExDeletePagedLookasideList(&Writer->BatchLookaside);
     ExDeleteNPagedLookasideList(&Writer->DirtyLookaside);
     ExDeleteResourceLite(&Writer->ForceResource);
     ExDeleteResourceLite(&Writer->Resource);

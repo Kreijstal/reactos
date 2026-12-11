@@ -53,6 +53,109 @@ typedef struct _NTFS_SDH_KEY
     ULONG SecurityId;
 } NTFS_SDH_KEY, *PNTFS_SDH_KEY;
 
+/* Cached immutable self-relative security descriptor from $Secure:$SDS. */
+typedef struct _NTFS_SD_CACHE_ENTRY
+{
+    LIST_ENTRY BucketEntry;
+    LIST_ENTRY LruEntry;
+    ULONG SecurityId;
+    ULONG Length;
+} NTFS_SD_CACHE_ENTRY, *PNTFS_SD_CACHE_ENTRY;
+
+FORCEINLINE
+PSECURITY_DESCRIPTOR
+NtfsSdCacheEntryData(PNTFS_SD_CACHE_ENTRY Entry)
+{
+    return (PSECURITY_DESCRIPTOR)(Entry + 1);
+}
+
+static
+PNTFS_SD_CACHE_ENTRY
+NtfsLookupCachedDescriptorLocked(PDEVICE_EXTENSION DeviceExt,
+                                 ULONG SecurityId)
+{
+    PLIST_ENTRY Head, Link;
+
+    if (!DeviceExt->SecurityCacheInitialized || SecurityId == 0)
+        return NULL;
+
+    Head = &DeviceExt->SecurityCacheBuckets[SecurityId & (NTFS_SD_CACHE_BUCKETS - 1)];
+    for (Link = Head->Flink; Link != Head; Link = Link->Flink)
+    {
+        PNTFS_SD_CACHE_ENTRY Entry = CONTAINING_RECORD(Link, NTFS_SD_CACHE_ENTRY, BucketEntry);
+        if (Entry->SecurityId == SecurityId)
+            return Entry;
+    }
+    return NULL;
+}
+
+static
+VOID
+NtfsCacheDescriptor(PDEVICE_EXTENSION DeviceExt,
+                    ULONG SecurityId,
+                    PSECURITY_DESCRIPTOR Sd,
+                    ULONG SdLength)
+{
+    PNTFS_SD_CACHE_ENTRY Entry;
+
+    if (!DeviceExt->SecurityCacheInitialized || SecurityId == 0 || Sd == NULL || SdLength == 0)
+        return;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&DeviceExt->SecurityCacheResource, TRUE);
+
+    if (NtfsLookupCachedDescriptorLocked(DeviceExt, SecurityId) == NULL)
+    {
+        while (DeviceExt->SecurityCacheCount >= NTFS_SD_CACHE_MAX_ENTRIES &&
+               !IsListEmpty(&DeviceExt->SecurityCacheLru))
+        {
+            PNTFS_SD_CACHE_ENTRY Victim = CONTAINING_RECORD(RemoveTailList(&DeviceExt->SecurityCacheLru),
+                                                            NTFS_SD_CACHE_ENTRY, LruEntry);
+            RemoveEntryList(&Victim->BucketEntry);
+            DeviceExt->SecurityCacheCount--;
+            ExFreePoolWithTag(Victim, TAG_NTFS);
+        }
+
+        Entry = ExAllocatePoolWithTag(PagedPool, sizeof(*Entry) + SdLength, TAG_NTFS);
+        if (Entry != NULL)
+        {
+            Entry->SecurityId = SecurityId;
+            Entry->Length = SdLength;
+            RtlCopyMemory(NtfsSdCacheEntryData(Entry), Sd, SdLength);
+            InsertHeadList(&DeviceExt->SecurityCacheBuckets[SecurityId & (NTFS_SD_CACHE_BUCKETS - 1)],
+                           &Entry->BucketEntry);
+            InsertHeadList(&DeviceExt->SecurityCacheLru, &Entry->LruEntry);
+            DeviceExt->SecurityCacheCount++;
+        }
+    }
+
+    ExReleaseResourceLite(&DeviceExt->SecurityCacheResource);
+    KeLeaveCriticalRegion();
+}
+
+VOID
+NtfsUninitializeSecurity(PDEVICE_EXTENSION DeviceExt)
+{
+    if (!DeviceExt->SecurityCacheInitialized)
+        return;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&DeviceExt->SecurityCacheResource, TRUE);
+    while (!IsListEmpty(&DeviceExt->SecurityCacheLru))
+    {
+        PNTFS_SD_CACHE_ENTRY Entry = CONTAINING_RECORD(RemoveHeadList(&DeviceExt->SecurityCacheLru),
+                                                       NTFS_SD_CACHE_ENTRY, LruEntry);
+        RemoveEntryList(&Entry->BucketEntry);
+        ExFreePoolWithTag(Entry, TAG_NTFS);
+    }
+    DeviceExt->SecurityCacheCount = 0;
+    ExReleaseResourceLite(&DeviceExt->SecurityCacheResource);
+    KeLeaveCriticalRegion();
+
+    ExDeleteResourceLite(&DeviceExt->SecurityCacheResource);
+    DeviceExt->SecurityCacheInitialized = FALSE;
+}
+
 /* FUNCTIONS ****************************************************************/
 
 /**
@@ -116,6 +219,17 @@ NtfsInitializeSecurity(PDEVICE_EXTENSION DeviceExt)
     DeviceExt->SecureMftIndex = 0;
     DeviceExt->NextSecurityId = NTFS_FIRST_SECURITY_ID;
     DeviceExt->SdsEnd = 0;
+
+    if (!DeviceExt->SecurityCacheInitialized)
+    {
+        ULONG i;
+        ExInitializeResourceLite(&DeviceExt->SecurityCacheResource);
+        for (i = 0; i < NTFS_SD_CACHE_BUCKETS; i++)
+            InitializeListHead(&DeviceExt->SecurityCacheBuckets[i]);
+        InitializeListHead(&DeviceExt->SecurityCacheLru);
+        DeviceExt->SecurityCacheCount = 0;
+        DeviceExt->SecurityCacheInitialized = TRUE;
+    }
 
     /* NTFS 3.0 put $Secure where $Quota was, in record 9 */
     if (DeviceExt->NtfsInfo.MajorVersion < 3)
@@ -261,6 +375,34 @@ NtfsReadDescriptorById(PDEVICE_EXTENSION DeviceExt,
     PINDEX_ENTRY_ATTRIBUTE SearchEntry, Found;
     NTSTATUS Status;
 
+    if (DeviceExt->SecurityCacheInitialized && SecurityId != 0)
+    {
+        PNTFS_SD_CACHE_ENTRY Entry;
+
+        KeEnterCriticalRegion();
+        ExAcquireResourceSharedLite(&DeviceExt->SecurityCacheResource, TRUE);
+        Entry = NtfsLookupCachedDescriptorLocked(DeviceExt, SecurityId);
+        if (Entry != NULL)
+        {
+            *SdLength = Entry->Length;
+            *Sd = ExAllocatePoolWithTag(PagedPool, Entry->Length, TAG_NTFS);
+            if (*Sd != NULL)
+            {
+                RtlCopyMemory(*Sd, NtfsSdCacheEntryData(Entry), Entry->Length);
+                Status = STATUS_SUCCESS;
+            }
+            else
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
+            ExReleaseResourceLite(&DeviceExt->SecurityCacheResource);
+            KeLeaveCriticalRegion();
+            return Status;
+        }
+        ExReleaseResourceLite(&DeviceExt->SecurityCacheResource);
+        KeLeaveCriticalRegion();
+    }
+
     SearchEntry = NtfsAllocateViewIndexEntry(&SecurityId, sizeof(SecurityId), NULL, 0);
     if (SearchEntry == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -279,6 +421,9 @@ NtfsReadDescriptorById(PDEVICE_EXTENSION DeviceExt,
                                           SdLength);
 
     ExFreePoolWithTag(Found, TAG_NTFS);
+
+    if (NT_SUCCESS(Status))
+        NtfsCacheDescriptor(DeviceExt, SecurityId, *Sd, *SdLength);
 
     return Status;
 }
@@ -444,6 +589,7 @@ NtfsAppendDescriptor(PDEVICE_EXTENSION DeviceExt,
         *SecurityId = Entry->SecurityId;
         DeviceExt->NextSecurityId++;
         DeviceExt->SdsEnd = Entry->Offset + Entry->Length;
+        NtfsCacheDescriptor(DeviceExt, Entry->SecurityId, Sd, SdLength);
     }
 
     ExFreePoolWithTag(Entry, TAG_NTFS);
@@ -631,21 +777,24 @@ NtfsReadFileSecurity(PDEVICE_EXTENSION DeviceExt,
 }
 
 /* Evaluate file rights independently so parent checks do not consume the
- * access mask of the handle being opened. */
+ * access mask of the handle being opened. When KnownSecurityId is supplied
+ * (from a cached FCB), a cache hit avoids both ReadFileRecord and pool allocs. */
 NTSTATUS
-NtfsCheckAccess(PDEVICE_EXTENSION Vcb,
-                 ULONGLONG MftIndex,
-                 PACCESS_STATE AccessState,
-                 ACCESS_MASK DesiredAccess,
-                 ACCESS_MASK PreviouslyGranted,
-                 KPROCESSOR_MODE AccessMode,
-                 PACCESS_MASK GrantedAccess)
+NtfsCheckAccessEx(PDEVICE_EXTENSION Vcb,
+                  ULONGLONG MftIndex,
+                  ULONG KnownSecurityId,
+                  PACCESS_STATE AccessState,
+                  ACCESS_MASK DesiredAccess,
+                  ACCESS_MASK PreviouslyGranted,
+                  KPROCESSOR_MODE AccessMode,
+                  PACCESS_MASK GrantedAccess)
 {
     PSECURITY_DESCRIPTOR Sd = NULL;
     PPRIVILEGE_SET Privileges = NULL;
     PGENERIC_MAPPING Mapping = IoGetFileObjectGenericMapping();
     NTSTATUS Status, AppendStatus;
     BOOLEAN Granted;
+    BOOLEAN CacheLocked = FALSE;
 
     RtlMapGenericMask(&DesiredAccess, Mapping);
     RtlMapGenericMask(&PreviouslyGranted, Mapping);
@@ -658,15 +807,64 @@ NtfsCheckAccess(PDEVICE_EXTENSION Vcb,
     }
     if (AccessMode != KernelMode)
     {
-        Status = NtfsReadFileSecurity(Vcb, MftIndex, &Sd);
-        if (!NT_SUCCESS(Status))
-            return Status;
+        ULONG SecurityId = KnownSecurityId;
+
+        if (SecurityId == 0 && Vcb->SecureMftIndex != 0 && Vcb->SecurityCacheInitialized)
+        {
+            PFILE_RECORD_HEADER FileRecord = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+            if (FileRecord == NULL)
+                return STATUS_INSUFFICIENT_RESOURCES;
+            Status = ReadFileRecord(Vcb, MftIndex, FileRecord);
+            if (NT_SUCCESS(Status))
+                SecurityId = NtfsGetSecurityId(Vcb, FileRecord);
+            ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
+
+        if (SecurityId != 0 && Vcb->SecureMftIndex != 0 && Vcb->SecurityCacheInitialized)
+        {
+            PNTFS_SD_CACHE_ENTRY Entry;
+
+            KeEnterCriticalRegion();
+            ExAcquireResourceSharedLite(&Vcb->SecurityCacheResource, TRUE);
+            Entry = NtfsLookupCachedDescriptorLocked(Vcb, SecurityId);
+            if (Entry != NULL)
+            {
+                Sd = NtfsSdCacheEntryData(Entry);
+                CacheLocked = TRUE;
+            }
+            else
+            {
+                ULONG SdLength;
+                ExReleaseResourceLite(&Vcb->SecurityCacheResource);
+                KeLeaveCriticalRegion();
+                Status = NtfsReadDescriptorById(Vcb, SecurityId, &Sd, &SdLength);
+                if (!NT_SUCCESS(Status))
+                    return Status;
+            }
+        }
+        else
+        {
+            Status = NtfsReadFileSecurity(Vcb, MftIndex, &Sd);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
     }
     SeLockSubjectContext(&AccessState->SubjectSecurityContext);
     Granted = SeAccessCheck(Sd, &AccessState->SubjectSecurityContext, TRUE,
                             DesiredAccess, PreviouslyGranted, &Privileges, Mapping,
                             AccessMode, GrantedAccess, &Status);
     SeUnlockSubjectContext(&AccessState->SubjectSecurityContext);
+    if (CacheLocked)
+    {
+        ExReleaseResourceLite(&Vcb->SecurityCacheResource);
+        KeLeaveCriticalRegion();
+    }
+    else if (Sd != NULL)
+    {
+        ExFreePoolWithTag(Sd, TAG_NTFS);
+    }
     if (Privileges != NULL)
     {
         AppendStatus = SeAppendPrivileges(AccessState, Privileges);
@@ -674,9 +872,20 @@ NtfsCheckAccess(PDEVICE_EXTENSION Vcb,
         if (Granted && !NT_SUCCESS(AppendStatus))
             Status = AppendStatus;
     }
-    if (Sd != NULL)
-        ExFreePoolWithTag(Sd, TAG_NTFS);
     return Status;
+}
+
+NTSTATUS
+NtfsCheckAccess(PDEVICE_EXTENSION Vcb,
+                 ULONGLONG MftIndex,
+                 PACCESS_STATE AccessState,
+                 ACCESS_MASK DesiredAccess,
+                 ACCESS_MASK PreviouslyGranted,
+                 KPROCESSOR_MODE AccessMode,
+                 PACCESS_MASK GrantedAccess)
+{
+    return NtfsCheckAccessEx(Vcb, MftIndex, 0, AccessState, DesiredAccess,
+                             PreviouslyGranted, AccessMode, GrantedAccess);
 }
 
 /* Namespace changes use the requesting thread even when posted to a worker.
@@ -809,6 +1018,21 @@ NtfsWriteFileSecurity(PDEVICE_EXTENSION DeviceExt,
         Status = NtfsSetSecurityIdOnRecord(DeviceExt, FileRecord, SecurityId);
 
     ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+
+    if (NT_SUCCESS(Status))
+    {
+        KIRQL OldIrql;
+        PLIST_ENTRY Entry;
+
+        KeAcquireSpinLock(&DeviceExt->FcbListLock, &OldIrql);
+        for (Entry = DeviceExt->FcbListHead.Flink; Entry != &DeviceExt->FcbListHead; Entry = Entry->Flink)
+        {
+            PNTFS_FCB Fcb = CONTAINING_RECORD(Entry, NTFS_FCB, FcbListEntry);
+            if (Fcb->MFTIndex == MftIndex)
+                Fcb->SecurityId = SecurityId;
+        }
+        KeReleaseSpinLock(&DeviceExt->FcbListLock, OldIrql);
+    }
 
     return Status;
 }

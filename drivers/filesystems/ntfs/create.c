@@ -604,7 +604,7 @@ NtfsCountOpen(
     PRIVILEGE_SET Required;
 
     Fcb->OpenHandleCount++;
-    DeviceExt->OpenHandleCount++;
+    InterlockedIncrement((PLONG)&DeviceExt->OpenHandleCount);
     Ccb->Flags |= CCB_COUNTED;
 
     /* SetFileValidData requires the privilege to have been enabled when
@@ -641,6 +641,13 @@ NtfsGrantShareAccess(
     if (Stack->Parameters.Create.SecurityContext != NULL)
         DesiredAccess = Stack->Parameters.Create.SecurityContext->DesiredAccess;
 
+    ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+    if (BooleanFlagOn(Fcb->Flags, FCB_DELETE_PENDING))
+    {
+        ExReleaseResourceLite(&Fcb->MainResource);
+        return STATUS_DELETE_PENDING;
+    }
+
     if (Fcb->OpenHandleCount > 0)
     {
         Status = IoCheckShareAccess(DesiredAccess,
@@ -660,6 +667,7 @@ NtfsGrantShareAccess(
     if (NT_SUCCESS(Status))
         NtfsCountOpen(DeviceExt, Fcb, FileObject, Stack);
 
+    ExReleaseResourceLite(&Fcb->MainResource);
     return Status;
 }
 
@@ -922,6 +930,8 @@ NtfsOverwriteFile(
         return STATUS_ACCESS_DENIED;
     }
 
+    NtfsInvalidateCachedDataContext(Fcb);
+
     FileRecord = ExAllocateFromNPagedLookasideList(&Fcb->Vcb->FileRecLookasideList);
     if (FileRecord == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -1132,7 +1142,7 @@ NtfsCheckOpenAccess(PDEVICE_EXTENSION Vcb,
     ACCESS_MASK ParentGranted = 0;
     NTSTATUS Status;
 
-    Status = NtfsCheckAccess(Vcb, Fcb->MFTIndex, AccessState, Desired, Previous, Mode, Granted);
+    Status = NtfsCheckAccessEx(Vcb, Fcb->MFTIndex, Fcb->SecurityId, AccessState, Desired, Previous, Mode, Granted);
     if ((Status == STATUS_ACCESS_DENIED || NT_SUCCESS(Status)) &&
         (Desired & (DELETE | MAXIMUM_ALLOWED)) &&
         (!NT_SUCCESS(Status) || !(*Granted & DELETE)) &&
@@ -1144,8 +1154,8 @@ NtfsCheckOpenAccess(PDEVICE_EXTENSION Vcb,
         NT_SUCCESS(NtfsCheckParentAccess(Vcb, Fcb->ParentMFTIndex, AccessState, FILE_LIST_DIRECTORY, Mode)))
         ParentGranted |= FILE_READ_ATTRIBUTES;
     if (ParentGranted != 0)
-        Status = NtfsCheckAccess(Vcb, Fcb->MFTIndex, AccessState, Desired & ~ParentGranted,
-                                  Previous | ParentGranted, Mode, Granted);
+        Status = NtfsCheckAccessEx(Vcb, Fcb->MFTIndex, Fcb->SecurityId, AccessState, Desired & ~ParentGranted,
+                                   Previous | ParentGranted, Mode, Granted);
     return Status;
 }
 
@@ -2032,11 +2042,32 @@ NtfsCreate(PNTFS_IRP_CONTEXT IrpContext)
         return NtfsMarkIrpContextForQueue(IrpContext);
     }
 
-    ExAcquireResourceExclusiveLite(&DeviceExt->DirResource,
-                                   TRUE);
-    Status = NtfsCreateFile(DeviceObject,
-                            IrpContext);
-    ExReleaseResourceLite(&DeviceExt->DirResource);
+    {
+        PIO_STACK_LOCATION Stack = IrpContext->Stack;
+        PFILE_OBJECT FileObject = IrpContext->FileObject;
+        ULONG Options = Stack->Parameters.Create.Options;
+        ULONG Disposition = (Options >> 24) & 0xFF;
+        ACCESS_MASK DesiredAccess = Stack->Parameters.Create.SecurityContext ?
+                                    Stack->Parameters.Create.SecurityContext->DesiredAccess : 0;
+        BOOLEAN SharedOpen;
+
+        SharedOpen = (Disposition == FILE_OPEN) &&
+                     (FileObject->FileName.Length != 0) &&
+                     !(Options & (FILE_DELETE_ON_CLOSE | FILE_OPEN_BY_FILE_ID)) &&
+                     !(Stack->Flags & (SL_OPEN_TARGET_DIRECTORY | SL_OPEN_PAGING_FILE)) &&
+                     !(DesiredAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA |
+                                        FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA |
+                                        DELETE | WRITE_DAC | WRITE_OWNER |
+                                        GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED));
+
+        if (SharedOpen)
+            ExAcquireResourceSharedLite(&DeviceExt->DirResource, TRUE);
+        else
+            ExAcquireResourceExclusiveLite(&DeviceExt->DirResource, TRUE);
+
+        Status = NtfsCreateFile(DeviceObject, IrpContext);
+        ExReleaseResourceLite(&DeviceExt->DirResource);
+    }
 
     return Status;
 }

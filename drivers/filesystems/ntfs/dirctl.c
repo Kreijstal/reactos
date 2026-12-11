@@ -43,16 +43,9 @@ NtfsGetFileSize(PDEVICE_EXTENSION DeviceExt,
 {
     ULONGLONG Size = 0ULL;
     ULONGLONG Allocated = 0ULL;
-    NTSTATUS Status;
-    PNTFS_ATTR_CONTEXT DataContext;
 
-    Status = FindAttribute(DeviceExt, FileRecord, AttributeData, Stream, StreamLength, &DataContext, NULL);
-    if (NT_SUCCESS(Status))
-    {
-        Size = AttributeDataLength(DataContext->pRecord);
-        Allocated = AttributeAllocatedLength(DataContext->pRecord);
-        ReleaseAttributeContext(DataContext);
-    }
+    (VOID)NtfsGetDataSizes(DeviceExt, FileRecord, Stream, StreamLength,
+                           &Size, &Allocated, NULL);
 
     if (AllocatedSize != NULL) *AllocatedSize = Allocated;
 
@@ -492,118 +485,134 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
 
     DPRINT("Buffer=%p tofind=%S\n", Buffer, Ccb->DirectorySearchPattern);
 
-    Written = 0;
-    while (Status == STATUS_SUCCESS && Offset < BufferLength)
     {
-        PUCHAR Entry = Buffer + Offset;
+        NTFS_DIR_ENUM_CTX EnumCtx;
+        BOOLEAN EnumStarted = FALSE;
 
-        if (!BooleanFlagOn(Ccb->Flags, CCB_RETURNED_DOT) ||
-            !BooleanFlagOn(Ccb->Flags, CCB_RETURNED_DOTDOT))
+        Written = 0;
+        while (Status == STATUS_SUCCESS && Offset < BufferLength)
         {
-            BOOLEAN DotDot = BooleanFlagOn(Ccb->Flags, CCB_RETURNED_DOT);
-            UNICODE_STRING DotName;
-            ULONGLONG DotIndex;
+            PUCHAR Entry = Buffer + Offset;
 
-            RtlInitUnicodeString(&DotName, DotDot ? L".." : L".");
-
-            if (!NtfsDotNameMatches(&Pattern, &DotName,
-                                    BooleanFlagOn(Stack->Flags, SL_CASE_SENSITIVE)))
+            if (!BooleanFlagOn(Ccb->Flags, CCB_RETURNED_DOT) ||
+                !BooleanFlagOn(Ccb->Flags, CCB_RETURNED_DOTDOT))
             {
+                BOOLEAN DotDot = BooleanFlagOn(Ccb->Flags, CCB_RETURNED_DOT);
+                UNICODE_STRING DotName;
+                ULONGLONG DotIndex;
+
+                RtlInitUnicodeString(&DotName, DotDot ? L".." : L".");
+
+                if (!NtfsDotNameMatches(&Pattern, &DotName,
+                                        BooleanFlagOn(Stack->Flags, SL_CASE_SENSITIVE)))
+                {
+                    SetFlag(Ccb->Flags, DotDot ? CCB_RETURNED_DOTDOT : CCB_RETURNED_DOT);
+                    continue;
+                }
+
+                DotIndex = DotDot ? NtfsGetParentMftIndex(DeviceExtension, Fcb->MFTIndex)
+                                  : Fcb->MFTIndex;
+
+                Status = NtfsGetDotEntry(DeviceExtension, DotIndex, &DotName,
+                                         FileInformationClass, Entry, BufferLength - Offset,
+                                         &Written, Buffer0 == NULL);
+
+                /* The entry did not fit. Leave the flag alone so the next call,
+                 * with a bigger buffer, hands it out instead of skipping it. */
+                if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_INVALID_INFO_CLASS)
+                {
+                    break;
+                }
+
                 SetFlag(Ccb->Flags, DotDot ? CCB_RETURNED_DOTDOT : CCB_RETURNED_DOT);
-                continue;
+
+                if (!NT_SUCCESS(Status))
+                {
+                    /* Losing "." is not worth failing the whole enumeration over */
+                    Status = STATUS_SUCCESS;
+                    continue;
+                }
+            }
+            else
+            {
+                UNICODE_STRING EntryName, ResumeAfter;
+                ULONG Ordinal;
+
+                if (!EnumStarted)
+                {
+                    Status = NtfsBeginDirEnum(DeviceExtension, Fcb->MFTIndex, &EnumCtx);
+                    if (!NT_SUCCESS(Status))
+                    {
+                        Status = (First ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES);
+                        break;
+                    }
+                    EnumStarted = TRUE;
+                }
+
+                /* Go on after the last name returned, as Windows does: files deleted
+                 * since, which reshape the index, must not make the scan skip any.
+                 * Only a scan that has returned no name yet starts at an ordinal. */
+                ResumeAfter.Buffer = Ccb->ResumeName;
+                ResumeAfter.Length = ResumeAfter.MaximumLength = Ccb->ResumeNameLength;
+                Ordinal = Ccb->ResumeNameLength ? 0 : Ccb->Entry;
+
+                /* The index has one entry per name; a DOS-only name is skipped by the
+                 * search, and every other entry is reported under the name it holds,
+                 * which for a file with several links is that link's */
+                Status = NtfsNextDirEnum(&EnumCtx,
+                                         &Pattern,
+                                         Ccb->ResumeNameLength ? &ResumeAfter : NULL,
+                                         &Ordinal,
+                                         BooleanFlagOn(Stack->Flags, SL_CASE_SENSITIVE),
+                                         &FileRecord,
+                                         &MFTRecord,
+                                         FoundName);
+                if (!NT_SUCCESS(Status))
+                {
+                    Status = (First ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES);
+                    break;
+                }
+
+                EntryName.Buffer = FoundName->Name;
+                EntryName.Length = EntryName.MaximumLength = FoundName->NameLength * sizeof(WCHAR);
+
+                Status = NtfsGetDirEntryInformation(DeviceExtension,
+                                                    FileInformationClass,
+                                                    FileRecord,
+                                                    MFTRecord,
+                                                    &EntryName,
+                                                    Entry,
+                                                    BufferLength - Offset,
+                                                    &Written,
+                                                    Buffer0 == NULL,
+                                                    FALSE);
+
+                if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_INVALID_INFO_CLASS)
+                {
+                    break;
+                }
+
+                /* Returned: the next entry is the one after this name */
+                ASSERT(FoundName->NameLength > 0 && FoundName->NameLength <= NTFS_MAX_NAME_LENGTH);
+                RtlCopyMemory(Ccb->ResumeName, FoundName->Name, FoundName->NameLength * sizeof(WCHAR));
+                Ccb->ResumeNameLength = FoundName->NameLength * sizeof(WCHAR);
             }
 
-            DotIndex = DotDot ? NtfsGetParentMftIndex(DeviceExtension, Fcb->MFTIndex)
-                              : Fcb->MFTIndex;
+            Buffer0 = (PFILE_NAMES_INFORMATION)Entry;
+            Buffer0->FileIndex = FileIndex++;
+            LastOffset = Offset;
+            LastWritten = Written;
 
-            Status = NtfsGetDotEntry(DeviceExtension, DotIndex, &DotName,
-                                     FileInformationClass, Entry, BufferLength - Offset,
-                                     &Written, Buffer0 == NULL);
-
-            /* The entry did not fit. Leave the flag alone so the next call,
-             * with a bigger buffer, hands it out instead of skipping it. */
-            if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_INVALID_INFO_CLASS)
+            if (Stack->Flags & SL_RETURN_SINGLE_ENTRY)
             {
                 break;
             }
 
-            SetFlag(Ccb->Flags, DotDot ? CCB_RETURNED_DOTDOT : CCB_RETURNED_DOT);
-
-            if (!NT_SUCCESS(Status))
-            {
-                /* Losing "." is not worth failing the whole enumeration over */
-                Status = STATUS_SUCCESS;
-                continue;
-            }
-        }
-        else
-        {
-            UNICODE_STRING EntryName, ResumeAfter;
-            ULONG Ordinal;
-
-            /* Go on after the last name returned, as Windows does: files deleted
-             * since, which reshape the index, must not make the scan skip any.
-             * Only a scan that has returned no name yet starts at an ordinal. */
-            ResumeAfter.Buffer = Ccb->ResumeName;
-            ResumeAfter.Length = ResumeAfter.MaximumLength = Ccb->ResumeNameLength;
-            Ordinal = Ccb->ResumeNameLength ? 0 : Ccb->Entry;
-
-            /* The index has one entry per name; a DOS-only name is skipped by the
-             * search, and every other entry is reported under the name it holds,
-             * which for a file with several links is that link's */
-            Status = NtfsFindFileAfter(DeviceExtension,
-                                       &Pattern,
-                                       Ccb->ResumeNameLength ? &ResumeAfter : NULL,
-                                       &Ordinal,
-                                       &FileRecord,
-                                       &MFTRecord,
-                                       Fcb->MFTIndex,
-                                       BooleanFlagOn(Stack->Flags, SL_CASE_SENSITIVE),
-                                       FoundName);
-            if (!NT_SUCCESS(Status))
-            {
-                Status = (First ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES);
-                break;
-            }
-
-            EntryName.Buffer = FoundName->Name;
-            EntryName.Length = EntryName.MaximumLength = FoundName->NameLength * sizeof(WCHAR);
-
-            Status = NtfsGetDirEntryInformation(DeviceExtension,
-                                                FileInformationClass,
-                                                FileRecord,
-                                                MFTRecord,
-                                                &EntryName,
-                                                Entry,
-                                                BufferLength - Offset,
-                                                &Written,
-                                                Buffer0 == NULL,
-                                                FALSE);
-
-            ExFreeToNPagedLookasideList(&DeviceExtension->FileRecLookasideList, FileRecord);
-
-            if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_INVALID_INFO_CLASS)
-            {
-                break;
-            }
-
-            /* Returned: the next entry is the one after this name */
-            ASSERT(FoundName->NameLength > 0 && FoundName->NameLength <= NTFS_MAX_NAME_LENGTH);
-            RtlCopyMemory(Ccb->ResumeName, FoundName->Name, FoundName->NameLength * sizeof(WCHAR));
-            Ccb->ResumeNameLength = FoundName->NameLength * sizeof(WCHAR);
+            Offset += Buffer0->NextEntryOffset;
         }
 
-        Buffer0 = (PFILE_NAMES_INFORMATION)Entry;
-        Buffer0->FileIndex = FileIndex++;
-        LastOffset = Offset;
-        LastWritten = Written;
-
-        if (Stack->Flags & SL_RETURN_SINGLE_ENTRY)
-        {
-            break;
-        }
-
-        Offset += Buffer0->NextEntryOffset;
+        if (EnumStarted)
+            NtfsEndDirEnum(&EnumCtx);
     }
 
     if (Buffer0)

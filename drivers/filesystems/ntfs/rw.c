@@ -157,8 +157,10 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
 {
     NTSTATUS Status = STATUS_SUCCESS;
     PNTFS_FCB Fcb;
-    PFILE_RECORD_HEADER FileRecord;
+    PFILE_RECORD_HEADER FileRecord = NULL;
     PNTFS_ATTR_CONTEXT DataContext = NULL;
+    BOOLEAN CanCacheDataContext;
+    BOOLEAN CachedContext = FALSE;
     ULONG RealLength;
     ULONGLONG RealReadOffset;
     ULONG RealLengthRead;
@@ -186,63 +188,87 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
         return STATUS_NOT_IMPLEMENTED;
     }
 
-    FileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-    if (FileRecord == NULL)
+    CanCacheDataContext = !(Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM | FCB_IS_PAGING_FILE)) &&
+                          Fcb->FileLock != NULL &&
+                          Fcb->LinkCount == 1 &&
+                          !Fcb->FileLock->MultipleFcbs &&
+                          Fcb->DataCacheGeneration == Fcb->CacheGeneration;
+
+    if (CanCacheDataContext)
     {
-        DPRINT1("Not enough memory!\n");
-        return STATUS_INSUFFICIENT_RESOURCES;
+        DataContext = (PNTFS_ATTR_CONTEXT)InterlockedCompareExchangePointer((PVOID *)&Fcb->CachedDataContext, NULL, NULL);
+        if (DataContext != NULL)
+            CachedContext = TRUE;
     }
 
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
-    if (!NT_SUCCESS(Status))
+    if (DataContext == NULL)
     {
-        DPRINT1("Can't find record!\n");
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-        return Status;
-    }
-
-
-    Status = FindAttribute(DeviceExt, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &DataContext, NULL);
-    if (!NT_SUCCESS(Status))
-    {
-        NTSTATUS BrowseStatus;
-        FIND_ATTR_CONTXT Context;
-        PNTFS_ATTR_RECORD Attribute;
-
-        DPRINT1("No '%S' data stream associated with file '%wS' (MFT record %I64u, record flags 0x%x)!\n",
-                Fcb->Stream, Fcb->ObjectName, Fcb->MFTIndex, FileRecord->Flags);
-
-        BrowseStatus = FindFirstAttribute(&Context, DeviceExt, FileRecord, FALSE, &Attribute);
-        while (NT_SUCCESS(BrowseStatus))
+        FileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+        if (FileRecord == NULL)
         {
-            if (Attribute->Type == AttributeData)
-            {
-                UNICODE_STRING Name;
-
-                Name.Length = Attribute->NameLength * sizeof(WCHAR);
-                Name.MaximumLength = Name.Length;
-                Name.Buffer = (PWCHAR)((ULONG_PTR)Attribute + Attribute->NameOffset);
-                DPRINT1("Data stream: '%wZ' available\n", &Name);
-            }
-
-            BrowseStatus = FindNextAttribute(&Context, &Attribute);
+            DPRINT1("Not enough memory!\n");
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
-        FindCloseAttribute(&Context);
 
-        /* FindAttribute() failed, so DataContext was never set; there is
-         * nothing to release here. */
+        Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Can't find record!\n");
+            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+            return Status;
+        }
+
+        Status = FindAttribute(DeviceExt, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &DataContext, NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            NTSTATUS BrowseStatus;
+            FIND_ATTR_CONTXT Context;
+            PNTFS_ATTR_RECORD Attribute;
+
+            DPRINT1("No '%S' data stream associated with file '%wS' (MFT record %I64u, record flags 0x%x)!\n",
+                    Fcb->Stream, Fcb->ObjectName, Fcb->MFTIndex, FileRecord->Flags);
+
+            BrowseStatus = FindFirstAttribute(&Context, DeviceExt, FileRecord, FALSE, &Attribute);
+            while (NT_SUCCESS(BrowseStatus))
+            {
+                if (Attribute->Type == AttributeData)
+                {
+                    UNICODE_STRING Name;
+
+                    Name.Length = Attribute->NameLength * sizeof(WCHAR);
+                    Name.MaximumLength = Name.Length;
+                    Name.Buffer = (PWCHAR)((ULONG_PTR)Attribute + Attribute->NameOffset);
+                    DPRINT1("Data stream: '%wZ' available\n", &Name);
+                }
+
+                BrowseStatus = FindNextAttribute(&Context, &Attribute);
+            }
+            FindCloseAttribute(&Context);
+
+            /* FindAttribute() failed, so DataContext was never set; there is
+             * nothing to release here. */
+            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+            return Status;
+        }
+
         ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-        return Status;
-    }
+        FileRecord = NULL;
 
-    DataContext->DirectIo = BooleanFlagOn(Fcb->Flags, FCB_IS_PAGING_FILE);
+        DataContext->DirectIo = BooleanFlagOn(Fcb->Flags, FCB_IS_PAGING_FILE);
+
+        if (CanCacheDataContext &&
+            InterlockedCompareExchangePointer((PVOID *)&Fcb->CachedDataContext, DataContext, NULL) == NULL)
+        {
+            CachedContext = TRUE;
+        }
+    }
 
     StreamSize = AttributeDataLength(DataContext->pRecord);
     if (ReadOffset >= StreamSize)
     {
         DPRINT("Reading beyond stream end!\n");
-        ReleaseAttributeContext(DataContext);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+        if (!CachedContext)
+            ReleaseAttributeContext(DataContext);
         return STATUS_END_OF_FILE;
     }
 
@@ -254,8 +280,8 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
     if (NtfsAttributeIsCompressed(DataContext))
     {
         Status = NtfsReadCompressed(DeviceExt, DataContext, ReadOffset, Buffer, ToRead);
-        ReleaseAttributeContext(DataContext);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+        if (!CachedContext)
+            ReleaseAttributeContext(DataContext);
         if (!NT_SUCCESS(Status))
             return Status;
 
@@ -280,9 +306,17 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
     }
     if (Valid == 0)
     {
-        ReleaseAttributeContext(DataContext);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-        RtlZeroMemory(Buffer, (IrpFlags & IRP_PAGING_IO) ? Length : ToRead);
+        if (!CachedContext)
+            ReleaseAttributeContext(DataContext);
+        _SEH2_TRY
+        {
+            RtlZeroMemory(Buffer, (IrpFlags & IRP_PAGING_IO) ? Length : ToRead);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            return _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
         *LengthRead = ToRead;
         return STATUS_SUCCESS;
     }
@@ -290,7 +324,9 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
     RealReadOffset = ReadOffset;
     RealLength = Valid;
 
-    if ((ReadOffset % DeviceExt->NtfsInfo.BytesPerSector) != 0 || (Valid % DeviceExt->NtfsInfo.BytesPerSector) != 0)
+    if ((DeviceExt->StreamFileObject == NULL || DataContext->DirectIo) &&
+        DataContext->pRecord->IsNonResident &&
+        ((ReadOffset % DeviceExt->NtfsInfo.BytesPerSector) != 0 || (Valid % DeviceExt->NtfsInfo.BytesPerSector) != 0))
     {
         RealReadOffset = ROUND_DOWN(ReadOffset, DeviceExt->NtfsInfo.BytesPerSector);
         /* The aligned window must cover all of [ReadOffset, ReadOffset + Valid),
@@ -301,8 +337,8 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
         if (ReadBuffer == NULL)
         {
             DPRINT1("Not enough memory!\n");
-            ReleaseAttributeContext(DataContext);
-            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+            if (!CachedContext)
+                ReleaseAttributeContext(DataContext);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
         AllocatedBuffer = TRUE;
@@ -321,8 +357,8 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
     if (RealLengthRead == 0)
     {
         DPRINT1("Read failure!\n");
-        ReleaseAttributeContext(DataContext);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+        if (!CachedContext)
+            ReleaseAttributeContext(DataContext);
         if (AllocatedBuffer)
         {
             ExFreePoolWithTag(ReadBuffer, TAG_NTFS);
@@ -330,31 +366,42 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
         return Status;
     }
 
-    ReleaseAttributeContext(DataContext);
-    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+    if (!CachedContext)
+        ReleaseAttributeContext(DataContext);
 
-    *LengthRead = ToRead;
-
-    DPRINT("%lu got read\n", *LengthRead);
-
-    if (AllocatedBuffer)
+    _SEH2_TRY
     {
-        ASSERT(RealLengthRead >= (ReadOffset - RealReadOffset) + Valid);
-        RtlCopyMemory(Buffer, ReadBuffer + (ReadOffset - RealReadOffset), Valid);
+        if (AllocatedBuffer)
+        {
+            ASSERT(RealLengthRead >= (ReadOffset - RealReadOffset) + Valid);
+            RtlCopyMemory(Buffer, ReadBuffer + (ReadOffset - RealReadOffset), Valid);
+        }
+
+        if (Valid != ToRead)
+            RtlZeroMemory(Buffer + Valid, ToRead - Valid);
+
+        if (ToRead != Length && (IrpFlags & IRP_PAGING_IO))
+        {
+            RtlZeroMemory(Buffer + ToRead, Length - ToRead);
+        }
     }
-
-    if (Valid != ToRead)
-        RtlZeroMemory(Buffer + Valid, ToRead - Valid);
-
-    if (ToRead != Length && (IrpFlags & IRP_PAGING_IO))
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        RtlZeroMemory(Buffer + ToRead, Length - ToRead);
+        Status = _SEH2_GetExceptionCode();
     }
+    _SEH2_END;
 
     if (AllocatedBuffer)
     {
         ExFreePoolWithTag(ReadBuffer, TAG_NTFS);
     }
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    *LengthRead = ToRead;
+
+    DPRINT("%lu got read\n", *LengthRead);
 
     return STATUS_SUCCESS;
 }
@@ -366,9 +413,18 @@ NtfsStreamUsesDataCache(PNTFS_FCB Fcb, PFILE_OBJECT FileObject)
 {
     /* Separate path FCBs of hard links do not own a shared stream cache.
      * Their I/O stays coherent through the common volume cache instead,
-     * including after an unlink leaves one name but several live path FCBs. */
+     * including after an unlink leaves one name but several live path FCBs.
+     *
+     * When no data section or per-file cache map exists yet, serve buffered
+     * I/O directly through the common volume stream cache instead of creating
+     * a transient per-file SharedCacheMap that duplicates pages and must be
+     * flushed and purged on cleanup. Once a data section exists (e.g.
+     * CreateFileMapping), buffered I/O uses the per-file cache to stay
+     * coherent with mapped views. */
     ASSERT(Fcb->FileLock != NULL);
-    return !(FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) &&
+    return (Fcb->SectionObjectPointers.DataSectionObject != NULL ||
+            FileObject->PrivateCacheMap != NULL) &&
+           !(FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) &&
            !NtfsFCBIsCompressed(Fcb) && !NtfsFCBIsEncrypted(Fcb) &&
            !(Fcb->Entry.FileAttributes & NTFS_FILE_TYPE_SPARSE) &&
            Fcb->LinkCount == 1 && !Fcb->FileLock->MultipleFcbs;
@@ -682,7 +738,9 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
         ExAcquireResourceSharedLite(Resource, TRUE);
         if (!(Irp->Flags & IRP_PAGING_IO) &&
             !(NtfsUseDataCache(Fcb, FileObject, Irp) &&
-              Fcb->DataCacheGeneration == Fcb->CacheGeneration))
+              Fcb->DataCacheGeneration == Fcb->CacheGeneration) &&
+            (Fcb->SectionObjectPointers.SharedCacheMap != NULL ||
+             Fcb->SectionObjectPointers.DataSectionObject != NULL))
         {
             CcFlushCache(FileObject->SectionObjectPointer, NULL, 0, &IoStatus);
             Status = IoStatus.Status;
@@ -788,6 +846,7 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
     ULONG AttributeOffset;
     ULONGLONG StreamSize, Initialized;
     ULONG RequestedLength = 0;
+    BOOLEAN NeedDuplicatedSizeUpdate = FALSE;
 
     DPRINT("NtfsWriteFile(%p, %p, %p, %lu, %I64u, %x, %s, %p)\n",
            DeviceExt,
@@ -814,6 +873,9 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
     // get the File control block
     Fcb = (PNTFS_FCB)FileObject->FsContext;
     ASSERT(Fcb);
+
+    if (ExIsResourceAcquiredExclusiveLite(&Fcb->PagingIoResource))
+        NtfsInvalidateCachedDataContext(Fcb);
 
     DPRINT("Fcb->PathName: %wS\n", Fcb->PathName);
     DPRINT("Fcb->ObjectName: %wS\n", Fcb->ObjectName);
@@ -954,24 +1016,15 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
             {
                 ReleaseAttributeContext(DataContext);
                 NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+                ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
                 *LengthWritten = 0;
                 return Status;
             }
 
-            /* Growing a stream in an extension record can rewrite the base record's
-             * $ATTRIBUTE_LIST (extents); the copy here must not undo that */
-            if (Holder != FileRecord)
-                Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
-
-            // The file grew, so every copy of its size has to follow.
-            // TODO: adapt this to every filename / hardlink in the record.
-            if (NT_SUCCESS(Status))
-                Status = NtfsUpdateDuplicatedInformation(Fcb->Vcb,
-                                                         FileRecord,
-                                                         Fcb->MFTIndex,
-                                                         NTFS_FILENAME_UPDATE_SIZES,
-                                                         CaseSensitive);
+            /* Defer NtfsUpdateDuplicatedInformation until after InitializedSize
+             * is updated so both updates share a single UpdateFileRecord when
+             * the attribute lives in the base record. */
+            NeedDuplicatedSizeUpdate = TRUE;
         }
         else if (IrpFlags & IRP_PAGING_IO)
         {
@@ -1018,6 +1071,16 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
         Status = NtfsZeroStreamRange(DeviceExt, DataContext, AttributeOffset, Holder, Initialized, WriteOffset);
         if (!NT_SUCCESS(Status))
         {
+            if (NeedDuplicatedSizeUpdate)
+            {
+                if (Holder != FileRecord)
+                    (VOID)ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+                (VOID)NtfsUpdateDuplicatedInformation(Fcb->Vcb,
+                                                      FileRecord,
+                                                      Fcb->MFTIndex,
+                                                      NTFS_FILENAME_UPDATE_SIZES,
+                                                      CaseSensitive);
+            }
             ReleaseAttributeContext(DataContext);
             NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
             ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
@@ -1046,6 +1109,16 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Write failure!\n");
+        if (NeedDuplicatedSizeUpdate)
+        {
+            if (Holder != FileRecord)
+                (VOID)ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+            (VOID)NtfsUpdateDuplicatedInformation(Fcb->Vcb,
+                                                  FileRecord,
+                                                  Fcb->MFTIndex,
+                                                  NTFS_FILENAME_UPDATE_SIZES,
+                                                  CaseSensitive);
+        }
         ReleaseAttributeContext(DataContext);
         NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
         ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
@@ -1077,7 +1150,10 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
                 Attribute = (PNTFS_ATTR_RECORD)((PUCHAR)InitializedRecord + AttributeOffset);
                 Attribute->NonResident.InitializedSize = max(Attribute->NonResident.InitializedSize,
                                                               WriteOffset + Length);
-                Status = UpdateFileRecord(DeviceExt, InitializedRecord->MFTRecordNumber, InitializedRecord);
+                if (!NeedDuplicatedSizeUpdate || InitializedRecord != FileRecord)
+                {
+                    Status = UpdateFileRecord(DeviceExt, InitializedRecord->MFTRecordNumber, InitializedRecord);
+                }
             }
             NtfsReleaseAttributeHolder(DeviceExt, Holder, InitializedRecord);
         }
@@ -1086,9 +1162,31 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
             Fcb->RFCB.ValidDataLength.QuadPart = WriteOffset + Length;
             /* A paging write may be Cc's own flush. Do not call back into
              * the cache manager from its writeback path. */
-            if (!(IrpFlags & IRP_PAGING_IO))
+            if (!(IrpFlags & IRP_PAGING_IO) &&
+                (FileObject->PrivateCacheMap != NULL ||
+                 Fcb->SectionObjectPointers.SharedCacheMap != NULL))
+            {
                 CcSetFileSizes(FileObject, (PCC_FILE_SIZES)&Fcb->RFCB.AllocationSize);
+            }
         }
+    }
+
+    if (NeedDuplicatedSizeUpdate)
+    {
+        NTSTATUS DupStatus = STATUS_SUCCESS;
+
+        /* Growing a stream in an extension record can rewrite the base record's
+         * $ATTRIBUTE_LIST (extents); the copy here must not undo that */
+        if (Holder != FileRecord)
+            DupStatus = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+        if (NT_SUCCESS(DupStatus))
+            DupStatus = NtfsUpdateDuplicatedInformation(Fcb->Vcb,
+                                                        FileRecord,
+                                                        Fcb->MFTIndex,
+                                                        NTFS_FILENAME_UPDATE_SIZES,
+                                                        CaseSensitive);
+        if (NT_SUCCESS(Status))
+            Status = DupStatus;
     }
 
     // A clamped paging write stored all the stream had room for, so as far as
@@ -1116,6 +1214,7 @@ NtfsRefreshDataCache(PDEVICE_EXTENSION Vcb, PFILE_OBJECT FileObject)
     NTSTATUS Status;
     ULONG Generation = Fcb->CacheGeneration;
 
+    NtfsInvalidateCachedDataContext(Fcb);
     Status = NtfsFlushFileCache(FileObject, TRUE);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -1485,7 +1584,9 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
         {
             /* Direct writes must invalidate the file cache after flushing it.
              * Paging writes are themselves that flush, and must never purge. */
-            if (!(Irp->Flags & IRP_PAGING_IO))
+            if (!(Irp->Flags & IRP_PAGING_IO) &&
+                (Fcb->SectionObjectPointers.SharedCacheMap != NULL ||
+                 Fcb->SectionObjectPointers.DataSectionObject != NULL))
             {
                 IO_STATUS_BLOCK IoStatus;
                 CcFlushCache(FileObject->SectionObjectPointer, NULL, 0, &IoStatus);

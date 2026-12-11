@@ -182,9 +182,12 @@ typedef struct
     ULONGLONG FreeClusterCount;
     BOOLEAN DeferVolumeBitmapWrites; /* only during extend, with BitmapResource exclusive */
 
+#define NTFS_FILE_LOCK_BUCKETS 64
+
     KSPIN_LOCK FcbListLock;
     LIST_ENTRY FcbListHead;
     LIST_ENTRY FileLockList;
+    LIST_ENTRY FileLockBuckets[NTFS_FILE_LOCK_BUCKETS];
     PLIST_ENTRY FcbHashBuckets;
     PNOTIFY_SYNC NotifySync;
     LIST_ENTRY NotifyList;
@@ -203,11 +206,22 @@ typedef struct
     /* $Extend\$ObjId, whose $O indexes the object IDs; 0 on a volume without one */
     ULONGLONG ObjectIdIndexMftIndex;
 
+#define NTFS_SD_CACHE_BUCKETS     64
+#define NTFS_SD_CACHE_MAX_ENTRIES 256
+
     /* $Secure, 0 on a volume before NTFS 3.0, and where its next descriptor goes.
      * IndexResource guards the two. */
     ULONGLONG SecureMftIndex;
     ULONG NextSecurityId;
     ULONGLONG SdsEnd;
+
+    /* Immutable SecurityId -> self-relative SD cache (PagedPool entries).
+     * SecurityCacheResource guards the buckets and LRU list. */
+    ERESOURCE SecurityCacheResource;
+    BOOLEAN SecurityCacheInitialized;
+    LIST_ENTRY SecurityCacheBuckets[NTFS_SD_CACHE_BUCKETS];
+    LIST_ENTRY SecurityCacheLru;
+    ULONG SecurityCacheCount;
 
     /* The change journal, $Extend\$UsnJrnl; 0 while there is none. UsnResource guards
      * these and the journal's records. Taken after FCB resources, before IndexResource. */
@@ -340,6 +354,7 @@ typedef struct
     NPAGED_LOOKASIDE_LIST IrpContextLookasideList;
     NPAGED_LOOKASIDE_LIST FcbLookasideList;
     NPAGED_LOOKASIDE_LIST AttrCtxtLookasideList;
+    NPAGED_LOOKASIDE_LIST FileLockLookasideList;
     BOOLEAN EnableWriteSupport;
     BOOLEAN ShutdownStarted;
 } NTFS_GLOBAL_DATA, *PNTFS_GLOBAL_DATA;
@@ -809,6 +824,7 @@ NtfsFirstExtentHighestVcn(PNTFS_ATTR_CONTEXT Context)
 typedef struct _NTFS_FILE_LOCK
 {
     LIST_ENTRY ListEntry;
+    LIST_ENTRY HashEntry;
     LIST_ENTRY FcbList;
     LONG References;
     BOOLEAN Removed;
@@ -860,11 +876,18 @@ typedef struct _FCB
     ULONGLONG ParentMFTIndex;  /* The directory holding the name the FCB was opened by */
     USHORT SequenceNumber;  /* Of the file record; with MFTIndex, the file reference */
     USHORT LinkCount;
+    ULONG SecurityId;       /* Cached NTFS 3.0 $STANDARD_INFORMATION.SecurityId, 0 if unknown/legacy */
 
     /* Path FCBs cannot retain a private data view across changes to the
      * hard-link set. The table lock protects generation increments. */
     ULONG CacheGeneration;
     ULONG DataCacheGeneration;
+
+    /* Cached $DATA attribute context (including DataRunsMCB) for single-link
+     * non-paging streams. Populated via InterlockedCompareExchangePointer by
+     * readers holding PagingIoResource shared; freed under PagingIoResource
+     * exclusive or in NtfsDestroyFCB. */
+    PNTFS_ATTR_CONTEXT CachedDataContext;
 
     /* USN_REASON_* the change journal recorded since the last close; Vcb->UsnResource */
     ULONG UsnReasons;
@@ -1364,6 +1387,12 @@ NtfsDeviceIoControl(IN PDEVICE_OBJECT DeviceObject,
 /* btree.c */
 
 LONG
+CompareIndexEntryKeys(PINDEX_ENTRY_ATTRIBUTE Entry1,
+                      PINDEX_ENTRY_ATTRIBUTE Entry2,
+                      ULONG CollationRule,
+                      BOOLEAN CaseSensitive);
+
+LONG
 CompareTreeKeys(PB_TREE_KEY Key1,
                 PB_TREE_KEY Key2,
                 ULONG CollationRule,
@@ -1667,6 +1696,9 @@ NtfsCreateFCB(PCWSTR FileName,
 VOID
 NtfsDestroyFCB(PNTFS_FCB Fcb);
 
+VOID
+NtfsInvalidateCachedDataContext(PNTFS_FCB Fcb);
+
 BOOLEAN
 NtfsFCBIsDirectory(PNTFS_FCB Fcb);
 
@@ -1693,6 +1725,10 @@ NtfsReleaseFCB(PNTFS_VCB Vcb,
 VOID
 NtfsAddFCBToTable(PNTFS_VCB Vcb,
                   PNTFS_FCB Fcb);
+
+PNTFS_FCB
+NtfsInsertOrGrabFCB(PNTFS_VCB Vcb,
+                    PNTFS_FCB Fcb);
 
 VOID
 NtfsRemoveFCBFromTable(
@@ -2280,6 +2316,55 @@ NtfsFindFileAt(PDEVICE_EXTENSION Vcb,
                PFILENAME_ATTRIBUTE OutFoundName);
 
 NTSTATUS
+NtfsGetDataSizes(PDEVICE_EXTENSION Vcb,
+                 PFILE_RECORD_HEADER FileRecord,
+                 PCWSTR Stream,
+                 ULONG StreamLength,
+                 PULONGLONG DataSize,
+                 PULONGLONG AllocatedSize,
+                 PULONGLONG ValidDataLength);
+
+#define NTFS_DIR_ENUM_CACHE_DEPTH 2
+
+typedef struct _NTFS_DIR_ENUM_CTX
+{
+    PDEVICE_EXTENSION Vcb;
+    PFILE_RECORD_HEADER DirRecord;
+    PNTFS_ATTR_CONTEXT IndexRootCtx;
+    PINDEX_ROOT_ATTRIBUTE IndexRoot;
+    PINDEX_ENTRY_ATTRIBUTE RootFirstEntry;
+    PINDEX_ENTRY_ATTRIBUTE RootLastEntry;
+    PNTFS_ATTR_CONTEXT IndexAllocationCtx;
+    PNTFS_ATTR_CONTEXT BitmapCtx;
+    PVOID BitmapMem;
+    RTL_BITMAP Bitmap;
+    ULONG IndexBlockSize;
+    PINDEX_BUFFER CachedBlocks[NTFS_DIR_ENUM_CACHE_DEPTH];
+    ULONGLONG CachedVcns[NTFS_DIR_ENUM_CACHE_DEPTH];
+    BOOLEAN CachedValid[NTFS_DIR_ENUM_CACHE_DEPTH];
+    PFILE_RECORD_HEADER ChildRecord;
+    BOOLEAN IndexLockHeld;
+} NTFS_DIR_ENUM_CTX, *PNTFS_DIR_ENUM_CTX;
+
+NTSTATUS
+NtfsBeginDirEnum(PDEVICE_EXTENSION Vcb,
+                 ULONGLONG DirMftIndex,
+                 PNTFS_DIR_ENUM_CTX EnumCtx);
+
+NTSTATUS
+NtfsNextDirEnum(PNTFS_DIR_ENUM_CTX EnumCtx,
+                PUNICODE_STRING SearchPattern,
+                PUNICODE_STRING ResumeAfter,
+                PULONG FirstEntry,
+                BOOLEAN CaseSensitive,
+                PFILE_RECORD_HEADER *OutFileRecord,
+                PULONGLONG OutMftIndex,
+                PFILENAME_ATTRIBUTE OutFoundName);
+
+VOID
+NtfsEndDirEnum(PNTFS_DIR_ENUM_CTX EnumCtx);
+
+NTSTATUS
 NtfsFindFileAfter(PDEVICE_EXTENSION Vcb,
                   PUNICODE_STRING SearchPattern,
                   PUNICODE_STRING ResumeAfter,
@@ -2577,6 +2662,9 @@ NtfsSetFsControl(PDEVICE_EXTENSION Vcb,
 
 VOID
 NtfsInitializeSecurity(PDEVICE_EXTENSION DeviceExt);
+
+VOID
+NtfsUninitializeSecurity(PDEVICE_EXTENSION DeviceExt);
 
 NTSTATUS
 NtfsReadFileSecurity(PDEVICE_EXTENSION DeviceExt,

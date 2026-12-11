@@ -217,28 +217,51 @@ NtfsInitializeFcbLock(PNTFS_FCB Fcb)
 {
     PNTFS_VCB Vcb = Fcb->Vcb;
     PNTFS_FILE_LOCK NewLock, FileLock;
-    PLIST_ENTRY Entry;
+    PLIST_ENTRY Bucket, Entry;
+    ULONGLONG FileReference;
     KIRQL OldIrql;
 
     ASSERT(Fcb->FileLock == NULL);
     if (NtfsFCBIsDirectory(Fcb))
         return STATUS_SUCCESS;
 
-    NewLock = ExAllocatePoolWithTag(NonPagedPool, sizeof(*NewLock), TAG_NTFS);
+    FileReference = NtfsFileReference(Fcb);
+    Bucket = &Vcb->FileLockBuckets[(ULONG)FileReference & (NTFS_FILE_LOCK_BUCKETS - 1)];
+
+    /* Fast path: check if an existing FileLock is already present in this bucket
+     * before allocating and initializing a new one. */
+    KeAcquireSpinLock(&Vcb->FcbListLock, &OldIrql);
+    for (Entry = Bucket->Flink; Entry != Bucket; Entry = Entry->Flink)
+    {
+        FileLock = CONTAINING_RECORD(Entry, NTFS_FILE_LOCK, HashEntry);
+        if (FileLock->FileReference == FileReference &&
+            _wcsicmp(FileLock->Stream, Fcb->Stream) == 0)
+        {
+            FileLock->References++;
+            FileLock->MultipleFcbs = TRUE;
+            Fcb->FileLock = FileLock;
+            InsertTailList(&FileLock->FcbList, &Fcb->FileLockListEntry);
+            KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
+            return STATUS_SUCCESS;
+        }
+    }
+    KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
+
+    NewLock = ExAllocateFromNPagedLookasideList(&NtfsGlobalData->FileLockLookasideList);
     if (NewLock == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(NewLock, sizeof(*NewLock));
     NewLock->Vcb = Vcb;
     InitializeListHead(&NewLock->FcbList);
-    NewLock->FileReference = NtfsFileReference(Fcb);
+    NewLock->FileReference = FileReference;
     wcscpy(NewLock->Stream, Fcb->Stream);
     ExInitializeResourceLite(&NewLock->Resource);
     FsRtlInitializeFileLock(&NewLock->Lock, NtfsCompleteLockIrp, NULL);
 
     KeAcquireSpinLock(&Vcb->FcbListLock, &OldIrql);
-    for (Entry = Vcb->FileLockList.Flink; Entry != &Vcb->FileLockList; Entry = Entry->Flink)
+    for (Entry = Bucket->Flink; Entry != Bucket; Entry = Entry->Flink)
     {
-        FileLock = CONTAINING_RECORD(Entry, NTFS_FILE_LOCK, ListEntry);
+        FileLock = CONTAINING_RECORD(Entry, NTFS_FILE_LOCK, HashEntry);
         if (FileLock->FileReference == NewLock->FileReference &&
             _wcsicmp(FileLock->Stream, NewLock->Stream) == 0)
         {
@@ -249,12 +272,13 @@ NtfsInitializeFcbLock(PNTFS_FCB Fcb)
             KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
             FsRtlUninitializeFileLock(&NewLock->Lock);
             ExDeleteResourceLite(&NewLock->Resource);
-            ExFreePoolWithTag(NewLock, TAG_NTFS);
+            ExFreeToNPagedLookasideList(&NtfsGlobalData->FileLockLookasideList, NewLock);
             return STATUS_SUCCESS;
         }
     }
     NewLock->References = 1;
     InsertTailList(&Vcb->FileLockList, &NewLock->ListEntry);
+    InsertTailList(Bucket, &NewLock->HashEntry);
     Fcb->FileLock = NewLock;
     InsertTailList(&NewLock->FcbList, &Fcb->FileLockListEntry);
     KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
@@ -320,11 +344,13 @@ NtfsReleaseFileLock(PNTFS_FILE_LOCK FileLock)
     Last = (--FileLock->References == 0);
     if (Last)
     {
+        PLIST_ENTRY Bucket = &Vcb->FileLockBuckets[(ULONG)FileLock->FileReference & (NTFS_FILE_LOCK_BUCKETS - 1)];
         RemoveEntryList(&FileLock->ListEntry);
+        RemoveEntryList(&FileLock->HashEntry);
         DeleteRecord = FileLock->DeletePending;
-        for (Entry = Vcb->FileLockList.Flink; DeleteRecord && Entry != &Vcb->FileLockList; Entry = Entry->Flink)
+        for (Entry = Bucket->Flink; DeleteRecord && Entry != Bucket; Entry = Entry->Flink)
         {
-            PNTFS_FILE_LOCK Other = CONTAINING_RECORD(Entry, NTFS_FILE_LOCK, ListEntry);
+            PNTFS_FILE_LOCK Other = CONTAINING_RECORD(Entry, NTFS_FILE_LOCK, HashEntry);
             if (Other->FileReference == FileLock->FileReference)
                 DeleteRecord = FALSE;
         }
@@ -351,7 +377,7 @@ NtfsReleaseFileLock(PNTFS_FILE_LOCK FileLock)
             ExReleaseResourceLite(&Vcb->DirResource);
         }
         ExDeleteResourceLite(&FileLock->Resource);
-        ExFreePoolWithTag(FileLock, TAG_NTFS);
+        ExFreeToNPagedLookasideList(&NtfsGlobalData->FileLockLookasideList, FileLock);
     }
 }
 
@@ -410,10 +436,26 @@ NtfsCreateFCB(PCWSTR FileName,
 
 
 VOID
+NtfsInvalidateCachedDataContext(PNTFS_FCB Fcb)
+{
+    PNTFS_ATTR_CONTEXT Context;
+
+    if (Fcb == NULL)
+        return;
+
+    Context = InterlockedExchangePointer((PVOID *)&Fcb->CachedDataContext, NULL);
+    if (Context != NULL)
+        ReleaseAttributeContext(Context);
+}
+
+
+VOID
 NtfsDestroyFCB(PNTFS_FCB Fcb)
 {
     ASSERT(Fcb);
     ASSERT(Fcb->Identifier.Type == NTFS_TYPE_FCB);
+
+    NtfsInvalidateCachedDataContext(Fcb);
 
     MmFlushImageSection(&Fcb->SectionObjectPointers, MmFlushForWrite);
     MmForceSectionClosed(&Fcb->SectionObjectPointers, TRUE);
@@ -571,6 +613,43 @@ NtfsAddFCBToTable(PNTFS_VCB Vcb,
                        &Fcb->FcbHashEntry);
     }
     KeReleaseSpinLock(&Vcb->FcbListLock, oldIrql);
+}
+
+PNTFS_FCB
+NtfsInsertOrGrabFCB(PNTFS_VCB Vcb,
+                    PNTFS_FCB Fcb)
+{
+    KIRQL OldIrql;
+    PLIST_ENTRY Head, Entry;
+
+    KeAcquireSpinLock(&Vcb->FcbListLock, &OldIrql);
+    Head = Vcb->FcbHashBuckets ?
+           &Vcb->FcbHashBuckets[Fcb->PathNameHash & (NTFS_FCB_HASH_BUCKETS - 1)] : &Vcb->FcbListHead;
+    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+    {
+        PNTFS_FCB Existing = Vcb->FcbHashBuckets ?
+                             CONTAINING_RECORD(Entry, NTFS_FCB, FcbHashEntry) :
+                             CONTAINING_RECORD(Entry, NTFS_FCB, FcbListEntry);
+        if (Existing->PathNameHash == Fcb->PathNameHash &&
+            _wcsicmp(Existing->PathName, Fcb->PathName) == 0)
+        {
+            Existing->RefCount++;
+            KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
+            NtfsDestroyFCB(Fcb);
+            return Existing;
+        }
+    }
+
+    Fcb->Vcb = Vcb;
+    ASSERT(Fcb->PathNameHash == NtfsComputePathNameHash(Fcb->PathName));
+    InsertTailList(&Vcb->FcbListHead, &Fcb->FcbListEntry);
+    if (Vcb->FcbHashBuckets != NULL)
+    {
+        InsertHeadList(&Vcb->FcbHashBuckets[Fcb->PathNameHash & (NTFS_FCB_HASH_BUCKETS - 1)],
+                       &Fcb->FcbHashEntry);
+    }
+    KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
+    return Fcb;
 }
 
 
@@ -785,9 +864,22 @@ NtfsMakeRootFCB(PNTFS_VCB Vcb)
     Fcb->ParentMFTIndex = NTFS_FILE_ROOT;
     Fcb->SequenceNumber = MftRecord->SequenceNumber;
     Fcb->LinkCount = NtfsGetLinkCount(Vcb, MftRecord);
+    {
+        PSTANDARD_INFORMATION RootStdInfo = GetStandardInformationFromRecord(Vcb, MftRecord);
+        if (RootStdInfo != NULL)
+        {
+            Fcb->Entry.FileAttributes = RootStdInfo->FileAttribute | NTFS_FILE_TYPE_DIRECTORY;
+            Fcb->Entry.CreationTime = RootStdInfo->CreationTime;
+            Fcb->Entry.LastAccessTime = RootStdInfo->LastAccessTime;
+            Fcb->Entry.LastWriteTime = RootStdInfo->LastWriteTime;
+            Fcb->Entry.ChangeTime = RootStdInfo->ChangeTime;
+            if (NtfsHasNtfs3StandardInformation(Vcb, MftRecord))
+                Fcb->SecurityId = RootStdInfo->SecurityId;
+        }
+    }
 
     NtfsFCBInitializeCache(Vcb, Fcb);
-    NtfsAddFCBToTable(Vcb, Fcb);
+    Fcb = NtfsInsertOrGrabFCB(Vcb, Fcb);
     /* RefCount already includes the caller. Directories remain in the table
      * at zero; another reference here would permanently veto query-remove. */
 
@@ -826,7 +918,6 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
     PFILENAME_ATTRIBUTE FileName, LongName, DosName;
     PSTANDARD_INFORMATION StdInfo;
     PNTFS_FCB rcFCB;
-    PNTFS_ATTR_CONTEXT DataContext;
     ULONGLONG Size, AllocatedSize, ValidDataLength;
 
     DPRINT("NtfsMakeFCBFromDirEntry(%p, %p, %wZ, %p, %p, %p)\n", Vcb, DirectoryFCB, Name, Stream, Record, fileFCB);
@@ -895,20 +986,21 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
         return STATUS_SUCCESS;
     }
 
-    Size = NtfsGetFileSize(Vcb, Record, (Stream ? Stream : L""), (Stream ? wcslen(Stream) : 0), &AllocatedSize);
-    ValidDataLength = Size;
-    if (!(Record->Flags & FRH_DIRECTORY) || (Stream != NULL && Stream[0] != UNICODE_NULL))
+    Size = 0;
+    AllocatedSize = 0;
+    ValidDataLength = 0;
+    Status = NtfsGetDataSizes(Vcb, Record, (Stream ? Stream : L""), (Stream ? (ULONG)wcslen(Stream) : 0),
+                              &Size, &AllocatedSize, &ValidDataLength);
+    if (!NT_SUCCESS(Status))
     {
-        Status = FindAttribute(Vcb, Record, AttributeData, Stream ? Stream : L"",
-                                Stream ? wcslen(Stream) : 0, &DataContext, NULL);
-        if (!NT_SUCCESS(Status))
+        if (!(Record->Flags & FRH_DIRECTORY) || (Stream != NULL && Stream[0] != UNICODE_NULL))
         {
             ExFreePoolWithTag(pathName, TAG_NTFS);
             return Status;
         }
-        if (DataContext->pRecord->IsNonResident)
-            ValidDataLength = min(Size, DataContext->pRecord->NonResident.InitializedSize);
-        ReleaseAttributeContext(DataContext);
+        Size = 0;
+        AllocatedSize = 0;
+        ValidDataLength = 0;
     }
 
     rcFCB = NtfsCreateFCB(pathName, Stream, Vcb);
@@ -933,6 +1025,8 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
         rcFCB->Entry.LastAccessTime = StdInfo->LastAccessTime;
         rcFCB->Entry.LastWriteTime = StdInfo->LastWriteTime;
         rcFCB->Entry.ChangeTime = StdInfo->ChangeTime;
+        if (NtfsHasNtfs3StandardInformation(Vcb, Record))
+            rcFCB->SecurityId = StdInfo->SecurityId;
     }
 
     rcFCB->RefCount = 1;
@@ -946,7 +1040,7 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
         NtfsDestroyFCB(rcFCB);
         return Status;
     }
-    NtfsAddFCBToTable(Vcb, rcFCB);
+    rcFCB = NtfsInsertOrGrabFCB(Vcb, rcFCB);
     *fileFCB = rcFCB;
 
     return STATUS_SUCCESS;
@@ -982,6 +1076,42 @@ NtfsSetOpenedName(
     /* The root and streams have no DOS name in their path */
     if (Long[0] != L'\\' || Long[1] == UNICODE_NULL || wcschr(Long, L':') != NULL)
         return;
+
+    /* Fast path: check without allocating whether any path component differs
+     * from the long name (i.e. was opened via an 8.3 DOS name). */
+    {
+        PCWSTR CheckLong = Long;
+        PCWSTR CheckGiven = Given;
+        BOOLEAN MaybeDos = FALSE;
+
+        while (*CheckLong == L'\\')
+        {
+            PCWSTR LongPart = ++CheckLong;
+            PCWSTR GivenPart;
+
+            while (*CheckLong != UNICODE_NULL && *CheckLong != L'\\')
+                CheckLong++;
+            while (CheckGiven < GivenEnd && *CheckGiven == L'\\')
+                CheckGiven++;
+            GivenPart = CheckGiven;
+            while (CheckGiven < GivenEnd && *CheckGiven != L'\\')
+                CheckGiven++;
+
+            if (CheckGiven == GivenPart)
+                return;
+
+            if (CheckGiven - GivenPart != CheckLong - LongPart ||
+                !NtfsAttributeNamesEqual(Fcb->Vcb, GivenPart, LongPart, (ULONG)(CheckLong - LongPart)))
+            {
+                if (CheckGiven - GivenPart > 12)
+                    return;
+                MaybeDos = TRUE;
+                break;
+            }
+        }
+        if (!MaybeDos)
+            return;
+    }
 
     Name = ExAllocatePoolWithTag(NonPagedPool, (wcslen(Long) + Path->Length / sizeof(WCHAR) + 1) * sizeof(WCHAR),
                                  TAG_NTFS);
@@ -1193,6 +1323,7 @@ NtfsMakeStreamFCB(
     Fcb->ParentMFTIndex = BaseFcb->ParentMFTIndex;
     Fcb->SequenceNumber = BaseFcb->SequenceNumber;
     Fcb->LinkCount = BaseFcb->LinkCount;
+    Fcb->SecurityId = BaseFcb->SecurityId;
 
     ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Record);
 
@@ -1202,7 +1333,7 @@ NtfsMakeStreamFCB(
         NtfsDestroyFCB(Fcb);
         return Status;
     }
-    NtfsAddFCBToTable(Vcb, Fcb);
+    Fcb = NtfsInsertOrGrabFCB(Vcb, Fcb);
 
     *StreamFcb = Fcb;
 
@@ -1233,7 +1364,7 @@ NtfsAttachFCBToFileObject(PNTFS_VCB Vcb,
     FileObject->FsContext2 = newCCB;
     newCCB->PtrFileObject = FileObject;
     newCCB->Flags |= CCB_FCB_REFERENCE | CCB_EXTERNAL_FILE_OBJECT;
-    Vcb->FileObjectCount++;
+    InterlockedIncrement((PLONG)&Vcb->FileObjectCount);
     Fcb->Vcb = Vcb;
 
     /* Cached reads initialize this file object's private map under main

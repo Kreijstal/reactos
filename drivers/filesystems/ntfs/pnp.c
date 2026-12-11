@@ -103,6 +103,7 @@ NtfsMarkDeviceRemoved(PNTFS_VCB Vcb)
     ExReleaseResourceLite(&Vcb->PagingResource);
     NtfsLfsDestroyWriter(Vcb->LfsWriter);
     Vcb->LfsWriter = NULL;
+    NtfsUninitializeSecurity(Vcb);
     NtfsRemoveFileLocks(Vcb);
     FsRtlNotifyCleanupAll(Vcb->NotifySync, &Vcb->NotifyList);
 

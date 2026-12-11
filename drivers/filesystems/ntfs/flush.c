@@ -161,8 +161,12 @@ NtfsFlushFileCache(PFILE_OBJECT FileObject, BOOLEAN Purge)
 {
     IO_STATUS_BLOCK IoStatus;
 
-    if (FileObject->SectionObjectPointer == NULL)
+    if (FileObject->SectionObjectPointer == NULL ||
+        (FileObject->SectionObjectPointer->SharedCacheMap == NULL &&
+         FileObject->SectionObjectPointer->DataSectionObject == NULL))
+    {
         return STATUS_SUCCESS;
+    }
 
     CcFlushCache(FileObject->SectionObjectPointer, NULL, 0, &IoStatus);
     if (!NT_SUCCESS(IoStatus.Status))
