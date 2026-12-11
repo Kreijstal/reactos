@@ -106,13 +106,19 @@ KdbpTryGetCharKeyboard(PULONG ScanCode, ULONG Retry)
     static byte_t last_key = 0;
     static byte_t shift = 0;
     char c;
+    byte_t status;
     BOOLEAN KeepRetrying = (Retry == 0);
 
     while (KeepRetrying || Retry-- > 0)
     {
-        while (kbd_read_status() & KBD_STAT_OBF)
+        while ((status = kbd_read_status()) & KBD_STAT_OBF)
         {
             byte_t scancode;
+
+            /* Without an i8042 the port reads 0xFF: the output buffer
+             * would look full forever, with scan code 0xFF in it */
+            if (status == 0xFF)
+                return -1;
 
             scancode = kbd_read_input();
 
