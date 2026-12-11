@@ -286,6 +286,80 @@ IopStartRamdisk(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     return STATUS_SUCCESS;
 }
 
+/* Print on the debug output and, when it shows text, on the boot screen */
+static
+VOID
+IopRamdiskSourceMessage(
+    _In_z_ _Printf_format_string_ PCSTR Format,
+    ...)
+{
+    CHAR Buffer[512];
+    va_list Args;
+
+    va_start(Args, Format);
+    _vsnprintf(Buffer, sizeof(Buffer) - 1, Format, Args);
+    va_end(Args);
+    Buffer[sizeof(Buffer) - 1] = ANSI_NULL;
+
+    DbgPrint("%s", Buffer);
+    if (InbvIsBootDriverInstalled())
+        InbvDisplayString(Buffer);
+}
+
+/* "2 (Harddisk0: 1 2 3, Harddisk1: none)": the disks and partitions seen */
+static
+PCSTR
+IopRamdiskSourceDisks(
+    _In_ PRAMDISK_SOURCE_STATUS Found,
+    _Out_writes_z_(Size) PCHAR Buffer,
+    _In_ SIZE_T Size)
+{
+    SIZE_T Used;
+    ULONG Disk, Partition;
+    BOOLEAN First = TRUE;
+
+    Used = _snprintf(Buffer, Size, "%lu", Found->Disks);
+    for (Disk = 0; Disk < RAMDISK_SOURCE_MAX_DISKS && Used < Size; Disk++)
+    {
+        if (!Found->PartitionMask[Disk])
+            continue;
+        Used += _snprintf(Buffer + Used, Size - Used, "%sHarddisk%lu:",
+                          First ? " (" : ", ", Disk);
+        First = FALSE;
+        if (Used < Size && !(Found->PartitionMask[Disk] & ~1UL))
+            Used += _snprintf(Buffer + Used, Size - Used, " no partitions");
+        for (Partition = 1; Partition <= RAMDISK_SOURCE_MAX_PARTS && Used < Size; Partition++)
+        {
+            if (Found->PartitionMask[Disk] & (1UL << Partition))
+                Used += _snprintf(Buffer + Used, Size - Used, " %lu", Partition);
+        }
+    }
+    if (!First && Used < Size)
+        _snprintf(Buffer + Used, Size - Used, ")");
+    Buffer[Size - 1] = ANSI_NULL;
+    return Buffer;
+}
+
+/* Milliseconds since the start. The clock interrupt may be dead on a machine
+ * that the HAL does not know well, so also count with the time stamp counter,
+ * whose rate is measured against the stall loop. */
+static
+ULONGLONG
+IopRamdiskSourceElapsed(
+    _In_ ULONGLONG StartTime,
+    _In_ ULONGLONG StartTsc,
+    _In_ ULONGLONG TscPerMs)
+{
+    ULONGLONG Clock, Tsc = 0;
+
+    Clock = (KeQueryInterruptTime() - StartTime) / 10000;
+#if defined(_M_IX86) || defined(_M_AMD64)
+    if (TscPerMs)
+        Tsc = (__rdtsc() - StartTsc) / TscPerMs;
+#endif
+    return max(Clock, Tsc);
+}
+
 /*
  * The loader put only a part of the boot image in memory (it said
  * RDSOURCELENGTH=): the rest is read from the image file, which ramdisk.sys
@@ -305,16 +379,30 @@ NTAPI
 IopWaitForRamdiskSource(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
     UNICODE_STRING ObjectName = RTL_CONSTANT_STRING(DD_RAMDISK_DEVICE_NAME_U);
+    static UNICODE_STRING FileName;
+    static RAMDISK_SOURCE_STATUS Found;
     OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
     HANDLE DriverHandle;
-    ULONG Seconds = 120;
+    CHAR Disks[200];
+    PCHAR Option;
+    ULONG Timeout = 60, Seconds, Report = 10, i;
+    ULONGLONG StartTime, StartTsc = 0, TscPerMs = 0, Elapsed;
+    BOOLEAN ClockStopped;
     NTSTATUS Status;
 
     if (!LoaderBlock->LoadOptions ||
         !strstr(LoaderBlock->LoadOptions, "RDSOURCELENGTH="))
     {
         return;
+    }
+
+    /* /RDWAITTIMEOUT=<seconds>: how long to wait, 0 for ever */
+    Option = strstr(LoaderBlock->LoadOptions, "RDWAITTIMEOUT=");
+    if (Option)
+    {
+        for (Timeout = 0, Option += 14; *Option >= '0' && *Option <= '9'; Option++)
+            Timeout = Timeout * 10 + (*Option - '0');
     }
 
     InitializeObjectAttributes(&ObjectAttributes,
@@ -328,8 +416,31 @@ IopWaitForRamdiskSource(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                         &IoStatusBlock,
                         FILE_SHARE_READ | FILE_SHARE_WRITE,
                         FILE_SYNCHRONOUS_IO_NONALERT);
-    if (NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status))
     {
+        DPRINT1("No RAM disk driver (0x%lx): reading the rest of the boot image will wait\n", Status);
+        return;
+    }
+
+    /* Is the clock interrupt alive? And how fast is the TSC? */
+    StartTime = KeQueryInterruptTime();
+#if defined(_M_IX86) || defined(_M_AMD64)
+    StartTsc = __rdtsc();
+#endif
+    KeStallExecutionProcessor(20000);
+    ClockStopped = (KeQueryInterruptTime() - StartTime < 10 * 10000);
+#if defined(_M_IX86) || defined(_M_AMD64)
+    TscPerMs = (__rdtsc() - StartTsc) / 20;
+#endif
+    if (ClockStopped)
+        DPRINT1("The clock does not run: counting the wait for the boot image with the TSC\n");
+
+    for (;;)
+    {
+        /* Wait a second for the file. Without a clock a timed wait would
+         * never end: just look, and count the second with stalls. */
+        Seconds = ClockStopped ? 0 : 1;
+        RtlZeroMemory(&Found, sizeof(Found));
         Status = ZwDeviceIoControlFile(DriverHandle,
                                        NULL,
                                        NULL,
@@ -338,14 +449,63 @@ IopWaitForRamdiskSource(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                                        FSCTL_WAIT_RAM_DISK_SOURCE,
                                        &Seconds,
                                        sizeof(Seconds),
-                                       NULL,
-                                       0);
-        ZwClose(DriverHandle);
+                                       &Found,
+                                       sizeof(Found));
+        if (Status != STATUS_TIMEOUT)
+            break;
+        if (ClockStopped)
+        {
+            for (i = 0; i < 100; i++)
+            {
+                KeStallExecutionProcessor(10000);
+                ZwYieldExecution();
+            }
+        }
+
+        Found.FileName[RTL_NUMBER_OF(Found.FileName) - 1] = UNICODE_NULL;
+        Found.LastPath[RTL_NUMBER_OF(Found.LastPath) - 1] = UNICODE_NULL;
+        Elapsed = IopRamdiskSourceElapsed(StartTime, StartTsc, TscPerMs) / 1000;
+        if (Timeout && Elapsed >= Timeout)
+            break;
+        if (Elapsed >= Report)
+        {
+            IopRamdiskSourceMessage("Ramdisk: still waiting for %S (%I64u s of %lu), disks seen: %s, last error 0x%08lx on %S\n",
+                                    Found.FileName, Elapsed, Timeout,
+                                    IopRamdiskSourceDisks(&Found, Disks, sizeof(Disks)),
+                                    Found.LastStatus, Found.LastPath[0] ? Found.LastPath : L"-");
+            Report = (ULONG)Elapsed + 10;
+        }
     }
-    if (Status != STATUS_SUCCESS)
+    ZwClose(DriverHandle);
+
+    if (Status == STATUS_SUCCESS)
+        return;
+    if (Status != STATUS_TIMEOUT)
     {
-        DPRINT1("The rest of the boot image is not available (0x%lx): reading it will wait\n", Status);
+        DPRINT1("Waiting for the rest of the boot image failed (0x%lx): reading it will wait\n", Status);
+        return;
     }
+
+    /* Like Windows when it cannot find its boot volume: give up, saying why */
+    IopRamdiskSourceMessage("\n*** The boot image file %S was not found within %lu s (/RDWAITTIMEOUT=).\n"
+                            "*** Only the first part of the boot image is in memory (/RDLOADLENGTH=); the rest has to be read from that file.\n"
+                            "*** Looked for it %lu times on \\Device\\Harddisk0-%u\\Partition1-%u%S\n"
+                            "*** Disks seen: %s, partitions: %lu, files of that name that were not the image: %lu\n"
+                            "*** Last error: 0x%08lx on %S\n"
+                            "*** %s\n",
+                            Found.FileName, Timeout, Found.Searches,
+                            RAMDISK_SOURCE_MAX_DISKS - 1, RAMDISK_SOURCE_MAX_PARTS, Found.FileName,
+                            IopRamdiskSourceDisks(&Found, Disks, sizeof(Disks)),
+                            Found.Partitions, Found.NotImage,
+                            Found.LastStatus, Found.LastPath[0] ? Found.LastPath : L"-",
+                            Found.Disks ? "None of these disks holds it: is the file there, under that name?" :
+                                          "No disk showed up: the controller of the boot disk (USB?) or its driver did not start.");
+    RtlInitUnicodeString(&FileName, Found.FileName);
+    KeBugCheckEx(INACCESSIBLE_BOOT_DEVICE,
+                 (ULONG_PTR)&FileName,
+                 (ULONG_PTR)Found.LastStatus,
+                 Found.Disks,
+                 Found.Partitions);
 }
 
 /* EOF */

@@ -121,6 +121,8 @@ typedef struct _RAMDISK_DRIVE_EXTENSION
     KEVENT SourceEvent;
     KEVENT SourceFound;
     ULONG SourceReads;
+    BOOLEAN SourceWanted;
+    RAMDISK_SOURCE_STATUS SourceStatus;
 } RAMDISK_DRIVE_EXTENSION, *PRAMDISK_DRIVE_EXTENSION;
 
 ULONG MaximumViewLength;
@@ -147,8 +149,6 @@ PRAMDISK_DRIVE_EXTENSION BootSourceDrive;
 
 #define RAMDISK_SOURCE_RETRY_MS     500
 #define RAMDISK_SOURCE_EAGER_TRIES  240
-#define RAMDISK_SOURCE_MAX_DISKS    16
-#define RAMDISK_SOURCE_MAX_PARTS    16
 
 /* FUNCTIONS ******************************************************************/
 
@@ -534,19 +534,52 @@ RamdiskOpenSource(
     HANDLE Handle;
     ULONG Disk, Partition;
     NTSTATUS Status;
+    PRAMDISK_SOURCE_STATUS Found;
+    BOOLEAN Done = FALSE;
 
-    for (Disk = 0; Disk < RAMDISK_SOURCE_MAX_DISKS; Disk++)
+    /* Note what this search sees, for the messages of a boot that waits */
+    Found = ExAllocatePoolWithTag(PagedPool, sizeof(*Found), 'smaR');
+    if (Found)
     {
-        for (Partition = 1; Partition <= RAMDISK_SOURCE_MAX_PARTS; Partition++)
+        RtlZeroMemory(Found, sizeof(*Found));
+        Found->LastStatus = STATUS_NO_SUCH_DEVICE;
+        C_ASSERT(sizeof(Found->FileName) == sizeof(BootSourcePath));
+        RtlCopyMemory(Found->FileName, BootSourcePath, sizeof(BootSourcePath));
+    }
+
+    for (Disk = 0; Disk < RAMDISK_SOURCE_MAX_DISKS && !Done; Disk++)
+    {
+        for (Partition = 0; Partition <= RAMDISK_SOURCE_MAX_PARTS && !Done; Partition++)
         {
+            /* Is there such a partition at all? (Partition0: the disk) */
             _snwprintf(PathBuffer, RTL_NUMBER_OF(PathBuffer),
-                       L"\\Device\\Harddisk%lu\\Partition%lu%ls",
-                       Disk, Partition, BootSourcePath);
+                       L"\\Device\\Harddisk%lu\\Partition%lu", Disk, Partition);
             PathBuffer[RTL_NUMBER_OF(PathBuffer) - 1] = UNICODE_NULL;
             RtlInitUnicodeString(&Path, PathBuffer);
             InitializeObjectAttributes(&ObjectAttributes, &Path,
                                        OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
                                        NULL, NULL);
+            Status = ZwOpenSymbolicLinkObject(&Handle, SYMBOLIC_LINK_QUERY, &ObjectAttributes);
+            if (NT_SUCCESS(Status))
+                ZwClose(Handle);
+            if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
+                continue;
+            if (Found)
+            {
+                if (!Found->PartitionMask[Disk])
+                    Found->Disks++;
+                Found->PartitionMask[Disk] |= 1UL << Partition;
+                if (Partition)
+                    Found->Partitions++;
+            }
+            if (Partition == 0)
+                continue;
+
+            _snwprintf(PathBuffer, RTL_NUMBER_OF(PathBuffer),
+                       L"\\Device\\Harddisk%lu\\Partition%lu%ls",
+                       Disk, Partition, BootSourcePath);
+            PathBuffer[RTL_NUMBER_OF(PathBuffer) - 1] = UNICODE_NULL;
+            RtlInitUnicodeString(&Path, PathBuffer);
             Status = ZwOpenFile(&Handle,
                                 FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                                 &ObjectAttributes,
@@ -555,21 +588,40 @@ RamdiskOpenSource(
                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE |
                                 FILE_NO_INTERMEDIATE_BUFFERING);
             if (!NT_SUCCESS(Status))
+            {
+                if (Found)
+                {
+                    Found->LastStatus = Status;
+                    _snwprintf(Found->LastPath, RTL_NUMBER_OF(Found->LastPath),
+                               L"\\Device\\Harddisk%lu\\Partition%lu", Disk, Partition);
+                    Found->LastPath[RTL_NUMBER_OF(Found->LastPath) - 1] = UNICODE_NULL;
+                }
                 continue;
+            }
 
             if (RamdiskIsSourceFile(DriveExtension, Handle))
             {
                 DPRINT1("Ramdisk: reading the rest of the boot image from %wZ\n", &Path);
                 DriveExtension->SourceHandle = Handle;
                 KeSetEvent(&DriveExtension->SourceFound, IO_NO_INCREMENT, FALSE);
-                return TRUE;
+                Done = TRUE;
+                break;
             }
 
             DPRINT1("Ramdisk: %wZ is not the boot image\n", &Path);
+            if (Found)
+                Found->NotImage++;
             ZwClose(Handle);
         }
     }
-    return FALSE;
+
+    if (Found)
+    {
+        Found->Searches = DriveExtension->SourceStatus.Searches + 1;
+        DriveExtension->SourceStatus = *Found;
+        ExFreePoolWithTag(Found, 'smaR');
+    }
+    return Done;
 }
 
 /*
@@ -695,8 +747,10 @@ RamdiskSourceThread(
     for (;;)
     {
         /* Look for the file every RAMDISK_SOURCE_RETRY_MS during the first
-         * RAMDISK_SOURCE_EAGER_TRIES tries, later only when a read needs it */
-        if (!DriveExtension->SourceHandle && Tries < RAMDISK_SOURCE_EAGER_TRIES)
+         * RAMDISK_SOURCE_EAGER_TRIES tries or while the kernel waits for
+         * it, later only when a read needs it */
+        if (!DriveExtension->SourceHandle &&
+            (Tries < RAMDISK_SOURCE_EAGER_TRIES || DriveExtension->SourceWanted))
         {
             KeWaitForSingleObject(&DriveExtension->SourceEvent, Executive,
                                   KernelMode, FALSE, &Retry);
@@ -1679,9 +1733,23 @@ RamdiskDeviceControl(IN PDEVICE_OBJECT DeviceObject,
                     goto CompleteRequest;
                 }
 
+                /* Have the source thread keep looking, and look now */
+                BootSourceDrive->SourceWanted = TRUE;
+                KeSetEvent(&BootSourceDrive->SourceEvent, IO_NO_INCREMENT, FALSE);
+
                 Timeout.QuadPart = -10000000LL * *(PULONG)Irp->AssociatedIrp.SystemBuffer;
                 Status = KeWaitForSingleObject(&BootSourceDrive->SourceFound, Executive,
                                                KernelMode, FALSE, &Timeout);
+
+                /* Tell what the search found so far */
+                if (IoStackLocation->Parameters.DeviceIoControl.OutputBufferLength >=
+                    sizeof(RAMDISK_SOURCE_STATUS))
+                {
+                    RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer,
+                                  &BootSourceDrive->SourceStatus,
+                                  sizeof(RAMDISK_SOURCE_STATUS));
+                    Information = sizeof(RAMDISK_SOURCE_STATUS);
+                }
                 goto CompleteRequest;
             }
 

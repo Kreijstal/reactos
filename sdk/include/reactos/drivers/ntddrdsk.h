@@ -47,10 +47,27 @@ DEFINE_GUID(GUID_BUS_TYPE_RAMDISK, 0x9D6D66A6, 0x0B0C, 0x4563, 0x90, 0x77, 0xA0,
 //
 // ReactOS: wait until the file that holds the part of the boot image the
 // loader did not put in memory (RDSOURCELENGTH=) has been found. Input: a
-// ULONG, the longest wait in seconds. STATUS_SUCCESS when the file is open,
-// or when the whole image is in memory; STATUS_TIMEOUT otherwise.
+// ULONG, the longest wait in seconds (0: just look). Output, if the buffer is
+// large enough: a RAMDISK_SOURCE_STATUS, what the search found so far.
+// STATUS_SUCCESS when the file is open, or when the whole image is in memory;
+// STATUS_TIMEOUT otherwise.
 //
 #define FSCTL_WAIT_RAM_DISK_SOURCE          CTL_CODE(FILE_DEVICE_VIRTUAL_DISK, 0x0800, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+#define RAMDISK_SOURCE_MAX_DISKS            16
+#define RAMDISK_SOURCE_MAX_PARTS            16
+
+typedef struct _RAMDISK_SOURCE_STATUS
+{
+    ULONG Searches;             // Searches done so far
+    ULONG Disks;                // Disks seen by the last one
+    ULONG Partitions;           // Partitions seen by the last one
+    ULONG NotImage;             // Files of that name that were not the boot image
+    NTSTATUS LastStatus;        // Last failure to open the file on a partition
+    ULONG PartitionMask[RAMDISK_SOURCE_MAX_DISKS]; // Bit n: \Device\HarddiskX\Partitionn exists
+    WCHAR LastPath[96];         // Where LastStatus came from
+    WCHAR FileName[128];        // The file looked for, on each partition
+} RAMDISK_SOURCE_STATUS, *PRAMDISK_SOURCE_STATUS;
 
 //
 // Disk Types
