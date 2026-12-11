@@ -37,6 +37,13 @@ endif()
 if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND NOT MSVC)
     add_subdirectory(rtw88)
 endif()
+# rtl8723be is an NDIS 6.20 native-802.11 miniport for the Realtek RTL8723BE
+# PCIe adapter, on the Linux rtlwifi hardware layer; same NT 6.0+ gating as
+# e1000e, and GCC/Clang only for the same reason as rtw88, whose Linux
+# primitives (rtw_compat.h) and station it builds on.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND NOT MSVC)
+    add_subdirectory(rtl8723be)
+endif()
 # iwlwifi is an NDIS 6.20 native-802.11 miniport for Intel Wireless PCIe
 # parts; same NT 6.0+ gating as e1000e.  Off by default: Phase 1a stops
 # after identifying the part and validating its firmware, so binding it
