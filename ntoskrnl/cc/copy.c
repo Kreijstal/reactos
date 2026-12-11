@@ -644,7 +644,48 @@ CcCopyWrite (
         Success = FALSE;
         _SEH2_TRY
         {
-            if (!CcRosEnsureVacbResident(Vacb, Wait, FALSE, VacbOffset, VacbLength))
+            ULONG FullStart = ROUND_UP(VacbOffset, PAGE_SIZE);
+            ULONG FullEnd = ROUND_DOWN(VacbOffset + VacbLength, PAGE_SIZE);
+
+            if (FullStart < FullEnd)
+            {
+                /* Touch user-mode source pages before populating segment pages
+                 * without disk reads, so an invalid user buffer raises before
+                 * touching the section segment. */
+                if ((ULONG_PTR)Buffer < (ULONG_PTR)MmSystemRangeStart)
+                {
+                    _SEH2_TRY
+                    {
+                        const volatile UCHAR *Probe = (const volatile UCHAR *)Buffer;
+                        ULONG ProbeOff;
+
+                        for (ProbeOff = 0; ProbeOff < VacbLength; ProbeOff += PAGE_SIZE)
+                            (VOID)Probe[ProbeOff];
+                        (VOID)Probe[VacbLength - 1];
+                    }
+                    _SEH2_EXCEPT(CcpCheckInvalidUserBuffer(_SEH2_GetExceptionInformation(), Buffer, VacbLength))
+                    {
+                        ExRaiseStatus(STATUS_INVALID_USER_BUFFER);
+                    }
+                    _SEH2_END;
+                }
+
+                if (VacbOffset < FullStart &&
+                    !CcRosEnsureVacbResident(Vacb, Wait, FALSE, VacbOffset, FullStart - VacbOffset))
+                {
+                    _SEH2_LEAVE;
+                }
+                if (!CcRosEnsureVacbResident(Vacb, Wait, TRUE, FullStart, FullEnd - FullStart))
+                {
+                    _SEH2_LEAVE;
+                }
+                if (FullEnd < VacbOffset + VacbLength &&
+                    !CcRosEnsureVacbResident(Vacb, Wait, FALSE, FullEnd, VacbOffset + VacbLength - FullEnd))
+                {
+                    _SEH2_LEAVE;
+                }
+            }
+            else if (!CcRosEnsureVacbResident(Vacb, Wait, FALSE, VacbOffset, VacbLength))
             {
                 _SEH2_LEAVE;
             }

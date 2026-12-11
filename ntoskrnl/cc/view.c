@@ -1226,6 +1226,27 @@ CcRosEnsureVacbResident(
                 ExRaiseStatus(Status);
             }
         }
+        else if ((Offset & (PAGE_SIZE - 1)) == 0 && (Length & (PAGE_SIZE - 1)) == 0)
+        {
+            LARGE_INTEGER ZeroVdl;
+            NTSTATUS Status;
+
+            ZeroVdl.QuadPart = 0;
+            Status = MmMakeDataSectionResident(SharedCacheMap->FileObject->SectionObjectPointer,
+                                               Vacb->FileOffset.QuadPart + Offset,
+                                               Length,
+                                               &ZeroVdl);
+            if (!NT_SUCCESS(Status))
+            {
+                if ((Status == STATUS_NO_MEMORY) ||
+                    (Status == STATUS_INSUFFICIENT_RESOURCES))
+                {
+                    return FALSE;
+                }
+
+                ExRaiseStatus(Status);
+            }
+        }
     }
 
     return TRUE;
