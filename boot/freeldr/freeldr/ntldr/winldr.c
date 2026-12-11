@@ -1613,6 +1613,10 @@ LoadAndBootWindows(
 
     /* Append boot-time options */
     AppendBootTimeOptions(BootOptions, sizeof(BootOptions));
+#ifdef UEFIBOOT
+    /* Where the RAM debug log is (/DEBUGPORT=RAM) */
+    UefiRamLogAppendOptions(BootOptions, sizeof(BootOptions));
+#endif
 
     /* Post-process the boot options */
     NtLdrNormalizeOptions(BootOptions);
@@ -1807,6 +1811,12 @@ LoadAndBootWindowsCommon(
                 TuiPrintf("Kernel debug output will be written to "
                           "\\SystemRoot\\debug.log\n");
             }
+        }
+        else if (DebugPortLength == 3 &&
+                 _strnicmp(DebugPort, "RAM", 3) == 0)
+        {
+            TuiPrintf("Kernel debug output is kept in RAM; the next boot saves it "
+                      "as \\rosdebug-prev.log.\n");
         }
         else if (DebugPortLength == 6 &&
                  _strnicmp(DebugPort, "SCREEN", 6) == 0)

@@ -79,6 +79,13 @@ AppendBootTimeOptions(
          PSTR BootOptions,
     _In_ SIZE_T BootOptionsSize);
 
+#ifdef UEFIBOOT
+VOID
+UefiRamLogAppendOptions(
+    _Inout_updates_z_(Size) PSTR Options,
+    _In_ SIZE_T Size);
+#endif
+
 
 ARC_STATUS
 LoadAndBootWindows(
