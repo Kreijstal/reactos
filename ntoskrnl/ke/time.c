@@ -92,23 +92,31 @@ KeUpdateSystemTime(IN PKTRAP_FRAME TrapFrame,
     /* Check for full tick */
     if (OldTickOffset <= (LONG)Increment)
     {
-        /* Update the system time */
-        CurrentTime.QuadPart = *(ULONGLONG*)&SharedUserData->SystemTime;
-        CurrentTime.QuadPart += KeTimeAdjustment;
-        KiWriteSystemTime(&SharedUserData->SystemTime, CurrentTime);
+        /* The increment of a late clock interrupt can span several ticks
+         * (the HAL makes up for the clock periods that raised no interrupt
+         * of their own): count each of them, and look at the timer list of
+         * each, so that the tick count, the system time and the timers keep
+         * up with the interrupt time */
+        do
+        {
+            /* Update the system time */
+            CurrentTime.QuadPart = *(ULONGLONG*)&SharedUserData->SystemTime;
+            CurrentTime.QuadPart += KeTimeAdjustment;
+            KiWriteSystemTime(&SharedUserData->SystemTime, CurrentTime);
 
-        /* Update the tick count */
-        CurrentTime.QuadPart = (*(ULONGLONG*)&KeTickCount) + 1;
-        KiWriteSystemTime(&KeTickCount, CurrentTime);
+            /* Update the tick count */
+            CurrentTime.QuadPart = (*(ULONGLONG*)&KeTickCount) + 1;
+            KiWriteSystemTime(&KeTickCount, CurrentTime);
 
-        /* Update it in the shared user data */
-        KiWriteSystemTime(&SharedUserData->TickCount, CurrentTime);
+            /* Update it in the shared user data */
+            KiWriteSystemTime(&SharedUserData->TickCount, CurrentTime);
 
-        /* Check for expiration with the new tick count as well */
-        KiCheckForTimerExpiration(Prcb, TrapFrame, InterruptTime);
+            /* Check for expiration with the new tick count as well */
+            KiCheckForTimerExpiration(Prcb, TrapFrame, InterruptTime);
 
-        /* Reset the tick offset */
-        KiTickOffset += KeMaximumIncrement;
+            /* Reset the tick offset */
+            KiTickOffset += KeMaximumIncrement;
+        } while (KiTickOffset <= 0);
 
         /* Update processor/thread runtime */
         KeUpdateRunTime(TrapFrame, Irql);
