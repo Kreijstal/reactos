@@ -91,6 +91,13 @@ KdpGetDebugMode(
             }
         }
     }
+    /* Check for RAM Log Debugging */
+    else if (!_strnicmp(p2, "RAM", CONST_STR_LEN("RAM")))
+    {
+        /* Enable it */
+        p2 += CONST_STR_LEN("RAM");
+        KdpDebugMode.Ram = TRUE;
+    }
     /* Check for Debug Log Debugging */
     else if (!_strnicmp(p2, "FILE", CONST_STR_LEN("FILE")))
     {
@@ -107,6 +114,33 @@ KdpGetDebugMode(
     }
 
     return (PSTR)p2;
+}
+
+/* A hexadecimal number, with or without 0x */
+static ULONGLONG
+KdpParseHex(
+    _Inout_ PCSTR *String)
+{
+    PCSTR p = *String;
+    ULONGLONG Value = 0;
+    CHAR c;
+
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+        p += 2;
+    for (;; p++)
+    {
+        c = *p;
+        if (c >= '0' && c <= '9')
+            Value = (Value << 4) | (c - '0');
+        else if (c >= 'a' && c <= 'f')
+            Value = (Value << 4) | (c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            Value = (Value << 4) | (c - 'A' + 10);
+        else
+            break;
+    }
+    *String = p;
+    return Value;
 }
 
 NTSTATUS
@@ -133,6 +167,19 @@ KdDebuggerInitialize0(
             /* Get the port and baud rate */
             Port = strstr(CommandLine, "DEBUGPORT");
             BaudRate = strstr(CommandLine, "BAUDRATE");
+
+            /* The RAM log region the loader passes: PSTORE=<address>,<size> */
+            if (strstr(CommandLine, "PSTORE="))
+            {
+                PCSTR p = strstr(CommandLine, "PSTORE=") + CONST_STR_LEN("PSTORE=");
+
+                KdpRamLogPhysical = KdpParseHex(&p);
+                if (*p == ',')
+                {
+                    ++p;
+                    KdpRamLogSize = (ULONG)KdpParseHex(&p);
+                }
+            }
         }
     }
 

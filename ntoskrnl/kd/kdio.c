@@ -17,6 +17,7 @@
 #include "../kdbg/kdb.h"
 #endif
 #include <cportlib/uartinfo.h>
+#include <reactos/ramlog.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -51,6 +52,7 @@ KD_DISPATCH_TABLE DispatchTable[KdMax] = {0};
 
 PKDP_INIT_ROUTINE InitRoutines[KdMax] =
 {
+    KdpRamLogInit, // First: it keeps the output if another provider hangs
     KdpScreenInit,
     KdpSerialInit,
     KdpDebugLogInit,
@@ -456,6 +458,115 @@ KdpDebugLogInit(
     }
 
     return Status;
+}
+
+/* RAM LOG FUNCTIONS *********************************************************/
+
+/*
+ * /DEBUGPORT=RAM appends the debug output to the region the UEFI loader
+ * keeps across resets (see sdk/include/reactos/ramlog.h); the loader saves
+ * it to disk at the next boot. It works from the first debug print on: the
+ * loader maps the region at KSEG0_BASE + its physical address, and nothing
+ * is allocated. Every write is flushed out of the caches, since a reset may
+ * drop dirty cache lines. Once memory management is up, the region is mapped
+ * on its own, so that it does not depend on the loader mappings any more.
+ */
+ULONGLONG KdpRamLogPhysical;
+ULONG KdpRamLogSize;
+static PRAMLOG_HEADER KdpRamLog;
+static KSPIN_LOCK KdpRamLogSpinLock;
+
+static VOID
+NTAPI
+KdpRamLogPrint(
+    _In_ PCCH String,
+    _In_ ULONG Length)
+{
+    KIRQL OldIrql;
+    PRAMLOG_HEADER Log;
+
+    OldIrql = KdbpAcquireLock(&KdpRamLogSpinLock);
+    Log = KdpRamLog;
+    if (Log)
+        RamLogAppend(Log, (PUCHAR)Log + Log->HeaderSize, String, Length);
+    KdbpReleaseLock(&KdpRamLogSpinLock, OldIrql);
+}
+
+NTSTATUS
+NTAPI
+KdpRamLogInit(
+    _In_ PKD_DISPATCH_TABLE DispatchTable,
+    _In_ ULONG BootPhase)
+{
+    PRAMLOG_HEADER Log;
+    KIRQL OldIrql;
+    ULONG Offset;
+
+    if (!KdpDebugMode.Ram)
+        return STATUS_PORT_DISCONNECTED;
+
+    if (BootPhase == 0)
+    {
+#ifdef _M_AMD64
+        /* The loader mapping, checked page by page */
+        if ((KdpRamLogSize < 2 * RAMLOG_HEADER_SIZE) ||
+            (KdpRamLogPhysical & (PAGE_SIZE - 1)) ||
+            (KdpRamLogPhysical + KdpRamLogSize > 512ULL * 1024 * 1024 * 1024))
+        {
+            KdpDebugMode.Ram = FALSE;
+            return STATUS_INVALID_PARAMETER;
+        }
+        Log = (PRAMLOG_HEADER)(KSEG0_BASE + KdpRamLogPhysical);
+        for (Offset = 0; Offset < KdpRamLogSize; Offset += PAGE_SIZE)
+        {
+            if (!MmIsAddressValid((PUCHAR)Log + Offset))
+            {
+                KdpDebugMode.Ram = FALSE;
+                return STATUS_DEVICE_DOES_NOT_EXIST;
+            }
+        }
+        if (!RamLogIsValid(Log, KdpRamLogPhysical, KdpRamLogSize))
+        {
+            KdpDebugMode.Ram = FALSE;
+            return STATUS_DEVICE_DOES_NOT_EXIST;
+        }
+#else
+        /* Only the amd64 UEFI loader provides the region */
+        KdpDebugMode.Ram = FALSE;
+        return STATUS_NOT_SUPPORTED;
+#endif
+
+        KeInitializeSpinLock(&KdpRamLogSpinLock);
+        Log->Flags |= RAMLOG_FLAG_KERNEL;
+        RamLogFlush(&Log->Flags, sizeof(Log->Flags));
+        KdpRamLog = Log;
+
+        /* Write out the functions that we support for now */
+        DispatchTable->KdpPrintRoutine = KdpRamLogPrint;
+
+        /* Register for BootPhase 1 initialization and as a Provider */
+        DispatchTable->KdpInitRoutine = KdpRamLogInit;
+        InsertTailList(&KdProviders, &DispatchTable->KdProvidersList);
+    }
+    else if (BootPhase == 1)
+    {
+        PHYSICAL_ADDRESS PhysicalAddress;
+
+        /* Our own mapping, now that we can have one */
+        PhysicalAddress.QuadPart = KdpRamLogPhysical;
+        Log = MmMapIoSpace(PhysicalAddress, KdpRamLogSize, MmCached);
+        if (Log)
+        {
+            OldIrql = KdbpAcquireLock(&KdpRamLogSpinLock);
+            KdpRamLog = Log;
+            KdbpReleaseLock(&KdpRamLogSpinLock, OldIrql);
+        }
+
+        /* Announce ourselves */
+        HalDisplayString("   RAM log debugging enabled\r\n");
+    }
+
+    return STATUS_SUCCESS;
 }
 
 /* SERIAL FUNCTIONS **********************************************************/
