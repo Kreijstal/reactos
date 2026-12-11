@@ -8,6 +8,7 @@
 
 extern LARGE_INTEGER HalpCpuClockFrequency;
 VOID NTAPI HalpInitializeTsc(void);
+BOOLEAN NTAPI HalpIsTscInvariant(VOID);
 
 #ifdef _M_AMD64
 #define KiGetIdtEntry(Pcr, Vector) &((Pcr)->IdtBase[Vector])

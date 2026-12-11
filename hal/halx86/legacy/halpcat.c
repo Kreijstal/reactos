@@ -51,6 +51,16 @@ HalpPowerOffMachine(VOID)
     NOTHING;
 }
 
+ULONG
+NTAPI
+HalpGetPmTimerPort(
+    _Out_ PBOOLEAN TimerValExt)
+{
+    /* No ACPI, no PM timer */
+    *TimerValExt = FALSE;
+    return 0;
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
