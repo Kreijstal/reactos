@@ -251,9 +251,10 @@ PhyStart:
         goto Fail;
     }
 
-    DPRINT1("AR9485: initialized %s: SREV=0x%08x version=0x%03x rev=%u "
+    DPRINT1("AR9485: initialized %s%s: SREV=0x%08x version=0x%03x rev=%u "
             "MAC=%02x:%02x:%02x:%02x:%02x:%02x\n",
-            Adapter->Ar9002 ? "AR9287 (AR9002 family)" : "AR9485",
+            AR9485_CHIP_NAME(Adapter),
+            Adapter->Ar9002 ? " (AR9002 family)" : "",
             Adapter->SregRaw, Adapter->MacVersion, Adapter->MacRevision,
             Adapter->PermanentMacAddress[0], Adapter->PermanentMacAddress[1],
             Adapter->PermanentMacAddress[2], Adapter->PermanentMacAddress[3],
@@ -860,12 +861,15 @@ AR9002InitializeChip(_In_ PAR9485_ADAPTER Adapter)
     Adapter->TemplateVersion = (UCHAR)Info->EepromRevision;
     Adapter->TxChainMask = Info->TxChainMask ? Info->TxChainMask : 1;
 
-    DPRINT1("AR9287: permanent MAC %02x:%02x:%02x:%02x:%02x:%02x EEPROM "
-            "%u.%u chains tx 0x%x rx 0x%x phy 0x%x radio 0x%x\n",
+    DPRINT1("%s: MAC rev 0x%03x/%u, EEPROM %u.%u ok, MAC addr "
+            "%02x:%02x:%02x:%02x:%02x:%02x, chains tx 0x%x rx 0x%x, "
+            "phy 0x%x radio 0x%x\n",
+            AR9485_CHIP_NAME(Adapter),
+            Adapter->MacVersion, Adapter->MacRevision,
+            Info->EepromVersion, Info->EepromRevision,
             Adapter->PermanentMacAddress[0], Adapter->PermanentMacAddress[1],
             Adapter->PermanentMacAddress[2], Adapter->PermanentMacAddress[3],
             Adapter->PermanentMacAddress[4], Adapter->PermanentMacAddress[5],
-            Info->EepromVersion, Info->EepromRevision,
             Info->TxChainMask, Info->RxChainMask,
             Info->PhyRevision, Info->RadioRevision);
     return NDIS_STATUS_SUCCESS;
