@@ -57,6 +57,8 @@ PVOID ExitStack;
 PVOID EndofExitStack;
 
 void _exituefi(VOID);
+VOID UefiRamLogInitialize(VOID);
+BOOLEAN UefiRamLogGetRegion(_Out_ PULONG64 PhysicalAddress, _Out_ PULONG Size);
 
 /* FUNCTIONS *****************************************************************/
 
@@ -246,6 +248,10 @@ UefiMemGetMemoryMap(ULONG *MemoryMapSize)
     OsLoaderSize = LoadedImage->ImageSize;
     PublicBootHandle = LoadedImage->DeviceHandle;
 
+    /* Save the debug log of the previous boot and keep its memory,
+     * before the free memory is taken */
+    UefiRamLogInitialize();
+
     if (EfiMemoryMap)
     {
         GlobalSystemTable->BootServices->FreePool(EfiMemoryMap);
@@ -316,6 +322,16 @@ UefiMemGetMemoryMap(ULONG *MemoryMapSize)
     /* Windows expects the first page to be reserved, otherwise it asserts.
      * However it can be just a free page on some UEFI systems. */
     UefiSetMemory(FreeldrMem, 0x000000, 1, LoaderFirmwarePermanent);
+
+    /* The RAM debug log is reserved from the firmware's point of view,
+     * which the loader would leave out: the kernel needs to see it */
+    {
+        ULONG64 RamLogAddress;
+        ULONG RamLogSize;
+
+        if (UefiRamLogGetRegion(&RamLogAddress, &RamLogSize))
+            UefiSetMemory(FreeldrMem, (ULONG_PTR)RamLogAddress, RamLogSize / EFI_PAGE_SIZE, LoaderFirmwarePermanent);
+    }
     *MemoryMapSize = FreeldrDescCount;
     return FreeldrMem;
 }
