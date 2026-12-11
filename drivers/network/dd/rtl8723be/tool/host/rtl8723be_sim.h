@@ -28,8 +28,8 @@
 
 typedef struct sim_dma_block {
     uint8_t *va;
-    uint32_t pa;
-    uint32_t size;
+    uint64_t pa;
+    uint64_t size;
 } sim_dma_block;
 
 typedef struct sim_tx_frame {
@@ -87,6 +87,12 @@ typedef struct rtl8723be_sim {
     const char *ap_ssid;
     int ap_auth_seen;
     int ap_assoc_seen;
+    int ap_associated;
+    uint8_t ap_sta[6];
+    uint16_t ap_seq;
+    /* the AP's network (192.168.88.0/24) */
+    unsigned int ap_data_frames;
+    unsigned int dhcp_offers, dhcp_acks, arp_replies, echo_replies;
 } rtl8723be_sim;
 
 void sim_init(rtl8723be_sim *s, const uint8_t mac[6]);
@@ -97,7 +103,7 @@ uint32_t sim_read(rtl8723be_sim *s, uint32_t addr, int len);
 void sim_write(rtl8723be_sim *s, uint32_t addr, uint32_t val, int len);
 
 void *sim_alloc_dma(rtl8723be_sim *s, uint32_t size, uint32_t *pa);
-void *sim_pa_to_va(rtl8723be_sim *s, uint32_t pa, uint32_t len);
+void *sim_pa_to_va(rtl8723be_sim *s, uint64_t pa, uint32_t len);
 
 /* Put one frame (without FCS; the model appends one) on the receive ring
  * at OFDM 6 Mbit/s or CCK 1 Mbit/s.  c2h makes it a firmware C2H packet.

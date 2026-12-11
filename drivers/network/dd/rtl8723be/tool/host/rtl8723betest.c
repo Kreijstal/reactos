@@ -153,7 +153,7 @@ static void InitConfig(void)
 /*  Callbacks                                                           */
 /* ------------------------------------------------------------------ */
 
-static unsigned int RxFrames, RxBeacons, RxProbeResp, RxAuth, RxAssoc;
+static unsigned int RxFrames, RxBeacons, RxProbeResp, RxAuth, RxAssoc, RxData;
 static unsigned int RxDecrypted;
 static char RxSsid[33];
 static unsigned int TxDone;
@@ -185,6 +185,9 @@ static void OnRx(void *Ctx, unsigned char *Frame, unsigned int Length,
         break;
     case 0x10:
         RxAssoc++;
+        break;
+    case 0x08:
+        RxData++;
         break;
     }
     CHECK(Length >= 24 + 4, "short frame %u", Length);
@@ -266,7 +269,7 @@ int main(int argc, char **argv)
     unsigned char *Fw, *AltFw;
     unsigned int FwLen = 0, AltFwLen = 0, Total, IsrRx, IsrTx, i, Before;
     unsigned short Sn;
-    unsigned char f[256];
+    unsigned char f[512];
     unsigned int n;
     int Handle, GroupHandle;
 
@@ -418,6 +421,32 @@ int main(int argc, char **argv)
     CHECK(LastTx()->use_rate && LastTx()->rate == 0 && LastTx()->spe_rpt,
           "EAPOL descriptor rate %u use %u report %u", LastTx()->rate,
           LastTx()->use_rate, LastTx()->spe_rpt);
+
+    /* DHCP DISCOVER to the AP's network, which offers an address */
+    {
+        unsigned char *ip, *b;
+
+        n = BuildHdr(f, 0x08, 0x01, Ap, Bcast);
+        memcpy(f + n, "\xaa\xaa\x03\x00\x00\x00\x08\x00", 8); n += 8;
+        ip = f + n;
+        memset(ip, 0, 28 + 244);
+        ip[0] = 0x45; ip[9] = 17;
+        ip[20 + 1] = 68; ip[20 + 3] = 67;
+        b = ip + 28;
+        b[0] = 1; b[1] = 1; b[2] = 6;
+        memcpy(b + 28, Mac, 6);
+        memcpy(b + 236, "\x63\x82\x53\x63", 4);
+        b[240] = 53; b[241] = 1; b[242] = 1; b[243] = 0xff;
+        n += 28 + 244;
+        Before = RxData;
+        CHECK(Rtl8723HwTransmit(Hw, f, n, RTL8723BE_TX_DATA, RTL8723BE_SEC_NONE,
+                                f, &Sn) == 0, "dhcp discover");
+        CHECK(LastTx()->use_rate && LastTx()->rate == 0,
+              "DHCP at the lowest rate (rtl_is_special_data)");
+        Pump(Hw);
+        CHECK(Sim.dhcp_offers == 1 && RxData == Before + 1, "DHCP offer %u, rx data %u",
+              Sim.dhcp_offers, RxData - Before);
+    }
 
     /* ---- keys ----------------------------------------------------- */
     Handle = Rtl8723HwSetKey(Hw, 1, 0, RTL8723BE_CIPHER_CCMP, Tk, 16, Ap);
