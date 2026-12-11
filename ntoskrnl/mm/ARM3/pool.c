@@ -683,12 +683,9 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
         ASSERT(((ULONG_PTR)BaseVa + ((ULONG_PTR)SizeInPages << PAGE_SHIFT) - 1) <=
                (ULONG_PTR)MmPagedPoolEnd);
 
-        //
-        // Flush the TLB
-        //
-        KeFlushEntireTb(TRUE, TRUE);
-
-        /* Setup a demand-zero writable PTE */
+        /* Setup a demand-zero writable PTE. Pages returned from the bitmap were
+         * already flushed globally by MiDeleteSystemPageableVm on free (or newly
+         * expanded with zero PTEs), so writing demand-zero PTEs needs no TB flush. */
         MI_MAKE_SOFTWARE_PTE(&TempPte, MM_READWRITE);
 
         //
