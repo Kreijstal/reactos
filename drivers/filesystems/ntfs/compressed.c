@@ -622,6 +622,7 @@ NtfsSetCompression(PDEVICE_EXTENSION Vcb,
 
         if ((Current != COMPRESSION_FORMAT_NONE) != Compress)
         {
+            NtfsInvalidateCachedDataContext(Fcb);
             Status = NtfsRelayoutStream(Vcb, Fcb, Compress);
             if (!NT_SUCCESS(Status))
                 return Status;

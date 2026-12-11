@@ -65,7 +65,7 @@ NtfsCloseFile(PDEVICE_EXTENSION DeviceExt,
     if (Ccb->Flags & CCB_EXTERNAL_FILE_OBJECT)
     {
         ASSERT(DeviceExt->FileObjectCount > 0);
-        DeviceExt->FileObjectCount--;
+        InterlockedDecrement((PLONG)&DeviceExt->FileObjectCount);
     }
 
     if (Ccb->Flags & CCB_FCB_REFERENCE)
@@ -137,10 +137,26 @@ NtfsClose(PNTFS_IRP_CONTEXT IrpContext)
     FileObject = IrpContext->FileObject;
     DeviceExtension = DeviceObject->DeviceExtension;
 
-    if (!ExAcquireResourceExclusiveLite(&DeviceExtension->DirResource,
-                                        BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
+    if (!ExAcquireResourceSharedLite(&DeviceExtension->DirResource,
+                                     BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
     {
         return NtfsMarkIrpContextForQueue(IrpContext);
+    }
+
+    /* A file marked for deferred deletion acquires DirResource exclusively
+     * inside NtfsReleaseFileLock when the last reference drops. Re-acquire
+     * exclusively now so we never attempt an in-place shared->exclusive upgrade. */
+    {
+        PNTFS_FCB Fcb = FileObject->FsContext;
+        if (Fcb != NULL && Fcb->FileLock != NULL && Fcb->FileLock->DeletePending)
+        {
+            ExReleaseResourceLite(&DeviceExtension->DirResource);
+            if (!ExAcquireResourceExclusiveLite(&DeviceExtension->DirResource,
+                                                BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
+            {
+                return NtfsMarkIrpContextForQueue(IrpContext);
+            }
+        }
     }
 
     Status = NtfsCloseFile(DeviceExtension, FileObject);

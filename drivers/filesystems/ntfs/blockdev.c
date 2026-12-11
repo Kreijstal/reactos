@@ -44,8 +44,7 @@ NtfsReadDiskCached(PDEVICE_EXTENSION Vcb,
                    PUCHAR Buffer)
 {
     LARGE_INTEGER Offset;
-    PVOID Bcb, Data;
-    ULONG Piece;
+    IO_STATUS_BLOCK IoStatus;
     NTSTATUS Status = STATUS_SUCCESS;
 
     if (Vcb->Flags & VCB_DEVICE_REMOVED)
@@ -58,36 +57,23 @@ NtfsReadDiskCached(PDEVICE_EXTENSION Vcb,
                             Vcb->NtfsInfo.BytesPerSector, Buffer, FALSE);
     }
 
-    while (Length != 0)
-    {
-        Offset.QuadPart = StartingOffset;
-        Piece = min(Length, VACB_MAPPING_GRANULARITY -
-                    (ULONG)(StartingOffset % VACB_MAPPING_GRANULARITY));
-        _SEH2_TRY
-        {
-            if (!CcMapData(Vcb->StreamFileObject, &Offset, Piece, MAP_WAIT, &Bcb, &Data))
-            {
-                Status = STATUS_CANT_WAIT;
-            }
-            else
-            {
-                RtlCopyMemory(Buffer, Data, Piece);
-                CcUnpinData(Bcb);
-            }
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            Status = _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
-        if (!NT_SUCCESS(Status))
-            return Status;
+    if (Length == 0)
+        return STATUS_SUCCESS;
 
-        StartingOffset += Piece;
-        Buffer += Piece;
-        Length -= Piece;
+    Offset.QuadPart = StartingOffset;
+    _SEH2_TRY
+    {
+        if (!CcCopyRead(Vcb->StreamFileObject, &Offset, Length, TRUE, Buffer, &IoStatus))
+            Status = STATUS_CANT_WAIT;
+        else
+            Status = IoStatus.Status;
     }
-    return STATUS_SUCCESS;
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    return Status;
 }
 
 NTSTATUS

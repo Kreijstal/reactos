@@ -57,7 +57,7 @@ NtfsUncountOpen(
 
     Ccb->Flags &= ~CCB_COUNTED;
     Fcb->OpenHandleCount--;
-    DeviceExt->OpenHandleCount--;
+    InterlockedDecrement((PLONG)&DeviceExt->OpenHandleCount);
 }
 
 /**
@@ -249,6 +249,25 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
 
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
 
+        if (!ExIsResourceAcquiredExclusiveLite(&DeviceExt->DirResource))
+        {
+            PNTFS_CCB Ccb = FileObject->FsContext2;
+            BOOLEAN NeedsExclusive =
+                BooleanFlagOn(Fcb->Flags, FCB_DELETE_PENDING) ||
+                (Ccb != NULL && BooleanFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE | CCB_POSIX_DELETE | CCB_UPDATE_CHANGE_TIME)) ||
+                BooleanFlagOn(FileObject->Flags, FO_FILE_MODIFIED) ||
+                (Fcb->UsnReasons != 0) ||
+                (!NtfsFCBIsDirectory(Fcb) &&
+                 Fcb->RFCB.AllocationSize.QuadPart > (LONGLONG)ROUND_UP(Fcb->RFCB.FileSize.QuadPart, DeviceExt->NtfsInfo.BytesPerCluster));
+
+            if (NeedsExclusive)
+            {
+                ExReleaseResourceLite(&Fcb->PagingIoResource);
+                ExReleaseResourceLite(&Fcb->MainResource);
+                return STATUS_RETRY;
+            }
+        }
+
         if (!(DeviceExt->Flags & (VCB_DEVICE_REMOVED | VCB_VOLUME_READ_ONLY)))
             NtfsApplyDeleteOnClose(DeviceExt, Fcb, FileObject);
 
@@ -259,10 +278,13 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             PNTFS_CCB Ccb = FileObject->FsContext2;
             PNTFS_LOCK_OWNER Owner;
 
-            ExAcquireResourceExclusiveLite(&Fcb->FileLock->Resource, TRUE);
-            for (Owner = Ccb->LockOwners; Owner != NULL; Owner = Owner->Next)
-                (VOID)FsRtlFastUnlockAll(&Fcb->FileLock->Lock, FileObject, Owner->Process, NULL);
-            ExReleaseResourceLite(&Fcb->FileLock->Resource);
+            if (Ccb != NULL && Ccb->LockOwners != NULL)
+            {
+                ExAcquireResourceExclusiveLite(&Fcb->FileLock->Resource, TRUE);
+                for (Owner = Ccb->LockOwners; Owner != NULL; Owner = Owner->Next)
+                    (VOID)FsRtlFastUnlockAll(&Fcb->FileLock->Lock, FileObject, Owner->Process, NULL);
+                ExReleaseResourceLite(&Fcb->FileLock->Resource);
+            }
         }
 
         if (Fcb->ShareAccess.OpenCount > 0)
@@ -335,8 +357,12 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             (VOID)NtfsFlushFileCache(FileObject, TRUE);
         }
 
-        if (FileObject->SectionObjectPointer != NULL)
+        if (FileObject->SectionObjectPointer != NULL &&
+            (FileObject->PrivateCacheMap != NULL ||
+             FileObject->SectionObjectPointer->SharedCacheMap != NULL))
+        {
             CcUninitializeCacheMap(FileObject, DeletePending ? &Fcb->RFCB.FileSize : NULL, NULL);
+        }
 
         /* Only once the cache map is gone. Freeing the record while a section still refers to
          * it faults Mm on the next page-in. */
@@ -454,6 +480,36 @@ NtfsCleanup(PNTFS_IRP_CONTEXT IrpContext)
 
     FileObject = IrpContext->FileObject;
     DeviceExtension = DeviceObject->DeviceExtension;
+
+    {
+        PNTFS_FCB Fcb = FileObject->FsContext;
+        PNTFS_CCB Ccb = FileObject->FsContext2;
+        BOOLEAN TryShared = (Fcb != NULL) &&
+                            !(Fcb->Flags & (FCB_IS_VOLUME | FCB_DELETE_PENDING)) &&
+                            (Ccb == NULL || !BooleanFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE | CCB_POSIX_DELETE | CCB_UPDATE_CHANGE_TIME)) &&
+                            !BooleanFlagOn(FileObject->Flags, FO_FILE_MODIFIED) &&
+                            (Fcb->UsnReasons == 0);
+
+        if (TryShared)
+        {
+            if (!ExAcquireResourceSharedLite(&DeviceExtension->DirResource,
+                                             BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
+            {
+                return NtfsMarkIrpContextForQueue(IrpContext);
+            }
+
+            Status = NtfsCleanupFile(DeviceExtension, FileObject,
+                                     BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT));
+            ExReleaseResourceLite(&DeviceExtension->DirResource);
+
+            if (Status != STATUS_RETRY)
+            {
+                if (Status == STATUS_PENDING)
+                    return NtfsMarkIrpContextForQueue(IrpContext);
+                return Status;
+            }
+        }
+    }
 
     if (!ExAcquireResourceExclusiveLite(&DeviceExtension->DirResource,
                                         BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))

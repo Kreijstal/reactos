@@ -37,6 +37,8 @@ NtfsOpenStreamEdit(PDEVICE_EXTENSION Vcb,
 {
     NTSTATUS Status;
 
+    NtfsInvalidateCachedDataContext(Fcb);
+
     RtlZeroMemory(Edit, sizeof(*Edit));
 
     Edit->FileRecord = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
