@@ -37,6 +37,17 @@ extern LARGE_INTEGER HalpCpuClockFrequency;
 /* The interval for every processor, in 100 ns units */
 ULONG HalpProfileInterval = HALP_DEFAULT_PROFILE_INTERVAL;
 
+/* The processor whose timer drives the clock interrupt instead of the RTC,
+ * or -1. That processor has no profile interrupt. */
+static LONG HalpApicTimerClockProcessor = -1;
+
+static
+BOOLEAN
+ApicTimerIsClock(VOID)
+{
+    return HalpApicTimerClockProcessor == (LONG)KeGetCurrentProcessorNumber();
+}
+
 /* PRIVATE FUNCTIONS *********************************************************/
 
 static
@@ -187,8 +198,8 @@ HalStartProfileInterrupt(IN KPROFILE_SOURCE ProfileSource)
     PKPCR Pcr = KeGetPcr();
     LVT_REGISTER LvtEntry;
 
-    /* Only handle ProfileTime */
-    if (ProfileSource != ProfileTime)
+    /* Only handle ProfileTime, and not on the timer that is the clock */
+    if ((ProfileSource != ProfileTime) || ApicTimerIsClock())
         return;
 
     Pcr->HalReserved[HAL_PROFILING_ACTIVE] = TRUE;
@@ -209,8 +220,8 @@ VOID
 NTAPI
 HalStopProfileInterrupt(IN KPROFILE_SOURCE ProfileSource)
 {
-    /* Only handle ProfileTime */
-    if (ProfileSource != ProfileTime)
+    /* Only handle ProfileTime, and not on the timer that is the clock */
+    if ((ProfileSource != ProfileTime) || ApicTimerIsClock())
         return;
 
     KeGetPcr()->HalReserved[HAL_PROFILING_ACTIVE] = FALSE;
@@ -237,9 +248,57 @@ HalSetProfileInterval(IN ULONG_PTR Interval)
     Pcr->HalReserved[HAL_PROFILING_INTERVAL] = ApicTimerCountForInterval((ULONG)Interval);
 
     /* A new initial count restarts a running timer */
-    if (Pcr->HalReserved[HAL_PROFILING_ACTIVE])
+    if (Pcr->HalReserved[HAL_PROFILING_ACTIVE] && !ApicTimerIsClock())
         ApicWrite(APIC_TICR, Pcr->HalReserved[HAL_PROFILING_INTERVAL]);
 
     /* Return the interval we use */
     return Interval;
+}
+
+/*
+ * Make the local APIC timer of the current processor raise the clock
+ * interrupt, every PreciseIncrement (in 0.1 ns units), in place of the RTC.
+ * The fallback for a machine whose RTC interrupt does not arrive.
+ */
+BOOLEAN
+NTAPI
+HalpStartApicTimerClock(
+    _In_ ULONG PreciseIncrement)
+{
+    PKPCR Pcr = KeGetPcr();
+    LVT_REGISTER LvtEntry;
+
+    /* The timer rate is measured when the processor initializes */
+    if (Pcr->HalReserved[HAL_PROFILING_MULTIPLIER] == 0)
+        return FALSE;
+
+    /* Take the timer from profiling */
+    HalStopProfileInterrupt(ProfileTime);
+    HalpApicTimerClockProcessor = KeGetCurrentProcessorNumber();
+
+    /* Periodic, divided by 1, on the clock vector */
+    LvtEntry.Long = 0;
+    LvtEntry.TimerMode = 1;
+    LvtEntry.Vector = APIC_CLOCK_VECTOR;
+    LvtEntry.Mask = 0;
+    ApicWrite(APIC_TDCR, TIMER_DV_DivideBy1);
+    ApicWrite(APIC_TMRLVTR, LvtEntry.Long);
+    HalpSetApicTimerClockPeriod(PreciseIncrement);
+    return TRUE;
+}
+
+/* Called on the clock processor, also from the clock interrupt */
+VOID
+NTAPI
+HalpSetApicTimerClockPeriod(
+    _In_ ULONG PreciseIncrement)
+{
+    ULONGLONG Count;
+
+    Count = (ULONGLONG)KeGetPcr()->HalReserved[HAL_PROFILING_MULTIPLIER] * PreciseIncrement / 10000000000ULL;
+    if (Count == 0) Count = 1;
+    if (Count > MAXULONG) Count = MAXULONG;
+
+    /* Writing the initial count restarts the period */
+    ApicWrite(APIC_TICR, (ULONG)Count);
 }
