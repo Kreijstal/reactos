@@ -620,8 +620,10 @@ MiBalancerThread(PVOID Unused)
                 NrFreedPages = MmWorkingSetManager();
                 InitialTarget -= min(NrFreedPages, InitialTarget);
 
-                /* Trim cache */
-                Target = max(InitialTarget, abs(MiMinimumAvailablePages - MmAvailablePages));
+                /* Trim cache only when available pages are short or a caller asked */
+                Target = InitialTarget;
+                if (MmAvailablePages < MmPagerReserve)
+                    Target = max(Target, (ULONG)(MmPagerReserve - MmAvailablePages));
                 if (Target)
                 {
                     CcRosTrimCache(Target, &NrFreedPages);
