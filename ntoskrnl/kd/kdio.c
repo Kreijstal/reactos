@@ -36,6 +36,14 @@ static KSPIN_LOCK KdpDebugLogSpinLock;
 static KEVENT KdpLoggerThreadEvent;
 static KDPC KdpLoggerDpc;
 static HANDLE KdpLogFileHandle;
+
+/* Until the buffer above can be allocated, in phase 1, the output is kept
+ * here, so that the log has the boot from its start (the HAL phase 1 and
+ * everything before it) */
+#define KdpEarlyBufferSize  (64 * 1024)
+static CHAR KdpEarlyBuffer[KdpEarlyBufferSize];
+static ULONG KdpEarlyLength = 0;
+static ULONG KdpEarlyDropped = 0;
 ANSI_STRING KdpLogFileName = RTL_CONSTANT_STRING("\\SystemRoot\\debug.log");
 
 static KSPIN_LOCK KdpSerialSpinLock;
@@ -340,10 +348,19 @@ KdpPrintToLogFile(
     KIRQL OldIrql;
     ULONG beg, end, num;
 
-    if (KdpDebugBuffer == NULL) return;
-
     /* Acquire the printing spinlock without waiting at raised IRQL */
     OldIrql = KdbpAcquireLock(&KdpDebugLogSpinLock);
+
+    if (KdpDebugBuffer == NULL)
+    {
+        /* Not allocated yet: keep what fits for KdpDebugLogInit phase 1 */
+        num = min(Length, KdpEarlyBufferSize - KdpEarlyLength);
+        RtlCopyMemory(KdpEarlyBuffer + KdpEarlyLength, String, num);
+        KdpEarlyLength += num;
+        KdpEarlyDropped += Length - num;
+        KdbpReleaseLock(&KdpDebugLogSpinLock, OldIrql);
+        return;
+    }
 
     beg = KdpCurrentPosition;
     num = min(Length, KdpFreeBytes);
@@ -390,6 +407,9 @@ KdpDebugLogInit(
 
     if (BootPhase == 0)
     {
+        /* The output is kept from now on, see KdpPrintToLogFile */
+        KeInitializeSpinLock(&KdpDebugLogSpinLock);
+
         /* Write out the functions that we support for now */
         DispatchTable->KdpPrintRoutine = KdpPrintToLogFile;
 
@@ -399,24 +419,42 @@ KdpDebugLogInit(
     }
     else if (BootPhase == 1)
     {
+        PCHAR Buffer;
+        KIRQL OldIrql;
+        ULONG Length;
+
+        /* What wakes up the logger thread */
+        KeInitializeEvent(&KdpLoggerThreadEvent, SynchronizationEvent, FALSE);
+        KeInitializeDpc(&KdpLoggerDpc, KdpLoggerDpcRoutine, NULL);
+
         /* Allocate a buffer for debug log */
-        KdpDebugBuffer = ExAllocatePoolZero(NonPagedPool,
-                                            KdpBufferSize,
-                                            TAG_KDBG);
-        if (!KdpDebugBuffer)
+        Buffer = ExAllocatePoolZero(NonPagedPool, KdpBufferSize, TAG_KDBG);
+        if (!Buffer)
         {
             KdpDebugMode.File = FALSE;
             RemoveEntryList(&DispatchTable->KdProvidersList);
             return STATUS_NO_MEMORY;
         }
-        KdpFreeBytes = KdpBufferSize;
 
-        /* Initialize spinlock */
-        KeInitializeSpinLock(&KdpDebugLogSpinLock);
+        /* Start it with the output so far */
+        OldIrql = KdbpAcquireLock(&KdpDebugLogSpinLock);
+        Length = KdpEarlyLength;
+        RtlCopyMemory(Buffer, KdpEarlyBuffer, Length);
+        if (KdpEarlyDropped != 0)
+        {
+            CHAR Note[80];
+            size_t Rest;
 
-        /* What wakes up the logger thread */
-        KeInitializeEvent(&KdpLoggerThreadEvent, SynchronizationEvent, FALSE);
-        KeInitializeDpc(&KdpLoggerDpc, KdpLoggerDpcRoutine, NULL);
+            RtlStringCbPrintfExA(Note, sizeof(Note), NULL, &Rest, 0,
+                                 "\n(KD: %lu bytes of early output did not fit and are not in this log)\n",
+                                 KdpEarlyDropped);
+            RtlCopyMemory(Buffer + Length, Note, sizeof(Note) - Rest);
+            Length += (ULONG)(sizeof(Note) - Rest);
+        }
+        KdpCurrentPosition = Length;
+        KdpFreeBytes = KdpBufferSize - Length;
+        KdpDebugBuffer = Buffer;
+        KdbpReleaseLock(&KdpDebugLogSpinLock, OldIrql);
 
         /* Register for later BootPhase 2 reinitialization */
         DispatchTable->KdpInitRoutine = KdpDebugLogInit;
