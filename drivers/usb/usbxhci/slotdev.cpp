@@ -820,7 +820,7 @@ XhciUsbDevice::OnEnableSlotDone(
         return;
     }
 
-    DPRINT("Device %p got slot %lu\n", this, SlotId);
+    DPRINT1("Enable Slot: device %p got slot %lu (completion code %lu)\n", this, SlotId, Code);
 
     Status = SubmitAddressDevice(TRUE);
     if (!NT_SUCCESS(Status))
@@ -886,8 +886,8 @@ XhciUsbDevice::OnAddressDeviceDone(
         if (!BlockSetAddress && m_PendingKind == PendingKind::Address)
             ((PUSBDEVICE_ADDRESS)m_PendingPayload)->Address = OutputSlot()->UsbDeviceAddress;
 
-        DPRINT("Slot %lu addressed (BSR %u), USB address %u\n",
-               m_SlotId, BlockSetAddress, OutputSlot()->UsbDeviceAddress);
+        DPRINT1("Address Device (BSR %u) for slot %lu: completion code 1, USB address %u\n",
+                BlockSetAddress, m_SlotId, OutputSlot()->UsbDeviceAddress);
         CompletePending(STATUS_SUCCESS);
         return;
     }

@@ -91,8 +91,10 @@ XhciSlotTable::Prepare()
         goto Fail;
     }
 
-    DPRINT("Slot table: %lu slots, %lu scratchpads, DCBAA at 0x%I64x\n",
-           m_SlotCount, m_ScratchpadCount, m_Dcbaa->LogicalAddress.QuadPart);
+    DPRINT1("Slot table: %lu slots, %lu scratchpads (array at 0x%I64x), DCBAA at 0x%I64x\n",
+            m_SlotCount, m_ScratchpadCount,
+            m_ScratchpadCount != 0 ? (ULONG64)m_ScratchpadArray->LogicalAddress.QuadPart : 0ULL,
+            m_Dcbaa->LogicalAddress.QuadPart);
     return STATUS_SUCCESS;
 
 Fail:
