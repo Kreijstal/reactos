@@ -11,7 +11,10 @@ def main():
     parser.add_argument("build", type=Path)
     parser.add_argument("--guest", type=Path, help="i386 guest ntdll.dll")
     parser.add_argument("--readobj", default="llvm-readobj")
+    parser.add_argument("--guest-kernel32", type=Path, help="i386 guest kernel32.dll")
     args = parser.parse_args()
+    if args.guest_kernel32 and not args.guest:
+        parser.error("--guest-kernel32 requires --guest")
     source = Path(__file__).resolve().parents[1] / "dll"
     files = {name + ".dll": args.build / "dll" / name / (name + ".dll")
              for name in ("ntdll", "wow64", "wow64win")}
@@ -52,6 +55,15 @@ def main():
         check("i386 startup", "guest", {"LdrInitializeThunk", "KiUserExceptionDispatcher",
                                        "KiUserApcDispatcher", "KiUserCallbackDispatcher",
                                        "RtlUserThreadStart"})
+
+    if args.guest_kernel32:
+        tables = re.findall(r"Name: (\S+)([^}]+)", inspect(args.guest_kernel32, "imports"))
+        if not tables:
+            raise SystemExit("i386 kernel32.dll: no import table")
+        for provider, table in tables:
+            if provider.lower() != "ntdll.dll":
+                raise SystemExit(f"i386 kernel32.dll: unexpected provider {provider}")
+            check("i386 kernel32.dll", "guest", set(re.findall(r"Symbol: (\S+)", table)))
 
 
 if __name__ == "__main__":
