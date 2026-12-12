@@ -120,6 +120,9 @@ option(DOWNLOAD_WINE_GECKO
        "Download and package the pinned Wine Gecko MSI for BootCD/LiveCD images"
        OFF)
 
+option(ENABLE_AFUNIX "Build the experimental AF_UNIX stream transport and Winsock provider" OFF)
+option(ENABLE_VMXNET3 "Build the experimental VMware VMXNET3 NDIS 6.20 miniport (NT 6.1+)" OFF)
+
 option(ENABLE_VWIFI_TEST_ADAPTER
        "Build and package the software-only virtual Wi-Fi test adapter"
        OFF)

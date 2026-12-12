@@ -93,7 +93,7 @@ SockGetTdiName(
 
     /* Loop through each transport until we find one that can satisfy us */
     for (Transport = Transports;
-         *Transports != 0;
+         *Transport != 0;
          Transport += wcslen(Transport) + 1) {
         TRACE("Transport: %S\n", Transports);
 

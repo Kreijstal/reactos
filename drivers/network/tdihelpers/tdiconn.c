@@ -22,6 +22,8 @@
 
 UINT TdiAddressSizeFromType( UINT AddressType ) {
     switch( AddressType ) {
+    case TDI_ADDRESS_TYPE_UNIX:
+        return 108; /* sun_path in SOCKADDR_UN */
     case TDI_ADDRESS_TYPE_IP:
         return TDI_ADDRESS_LENGTH_IP;
     case TDI_ADDRESS_TYPE_APPLETALK:

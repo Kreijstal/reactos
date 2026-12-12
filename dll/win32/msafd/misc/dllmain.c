@@ -151,7 +151,7 @@ WSPSocket(int AddressFamily,
         }
     }
 
-    if (Protocol == 0)
+    if (Protocol == 0 && AddressFamily != AF_UNIX)
     {
         switch (SocketType)
         {
@@ -1355,6 +1355,7 @@ MsafdBind(
     SOCKADDR_INFO           SocketInfo;
     HANDLE                  SockEvent;
     ULONG connectSize;
+    SOCKADDR_STORAGE LocalAddress;
 
     if (!Socket)
     {
@@ -1365,6 +1366,23 @@ MsafdBind(
     {
        if (lpErrno) *lpErrno = WSAEINVAL;
        return SOCKET_ERROR;
+    }
+    /* The TDI endpoint always carries a complete sun_path. A Winsock bind
+     * may supply just the family (an unnamed socket) or a short pathname. */
+    if (Socket->SharedData->AddressFamily == AF_UNIX)
+    {
+        if (!SocketAddress || SocketAddressLength < (INT)sizeof(ADDRESS_FAMILY) ||
+            SocketAddressLength > Socket->SharedData->SizeOfLocalAddress ||
+            Socket->SharedData->SizeOfLocalAddress > (INT)sizeof(LocalAddress) ||
+            SocketAddress->sa_family != AF_UNIX)
+        {
+            if (lpErrno) *lpErrno = WSAEINVAL;
+            return SOCKET_ERROR;
+        }
+        RtlZeroMemory(&LocalAddress, sizeof(LocalAddress));
+        RtlCopyMemory(&LocalAddress, SocketAddress, SocketAddressLength);
+        SocketAddress = (const struct sockaddr *)&LocalAddress;
+        SocketAddressLength = Socket->SharedData->SizeOfLocalAddress;
     }
     if (!SocketAddress || SocketAddressLength < Socket->SharedData->SizeOfLocalAddress)
     {
@@ -2721,6 +2739,15 @@ MsafdConnect(
         return SOCKET_ERROR;
     }
 
+    if (Socket->SharedData->AddressFamily == AF_UNIX &&
+        (!SocketAddress || SocketAddressLength <= (INT)sizeof(ADDRESS_FAMILY) ||
+         SocketAddressLength > Socket->SharedData->SizeOfRemoteAddress ||
+         SocketAddress->sa_family != AF_UNIX))
+    {
+        if (lpErrno) *lpErrno = WSAEINVAL;
+        return SOCKET_ERROR;
+    }
+
     /* Bind us First */
     if (Socket->SharedData->State == SocketOpen)
     {
@@ -3250,7 +3277,8 @@ MsafdGetSockName(
 
     /* Allocate a buffer for the address */
     TdiAddressSize =
-        sizeof(TRANSPORT_ADDRESS) + Socket->SharedData->SizeOfLocalAddress;
+        FIELD_OFFSET(TDI_ADDRESS_INFO, Address.Address[0].AddressType) +
+        Socket->SharedData->SizeOfLocalAddress;
     TdiAddress = HeapAlloc(GlobalHeap, 0, TdiAddressSize);
 
     if ( TdiAddress == NULL )
@@ -3292,6 +3320,12 @@ MsafdGetSockName(
                            SocketAddress->Address[0].Address,
                            SocketAddress->Address[0].AddressLength);
             *NameLength = Socket->SharedData->SizeOfLocalAddress;
+            if (Name->sa_family == AF_UNIX && Name->sa_data[0])
+            {
+                const CHAR *end = memchr(Name->sa_data, 0, SocketAddress->Address[0].AddressLength);
+                if (end)
+                    *NameLength = (INT)(end - (const CHAR *)Name + 1);
+            }
             TRACE("NameLength %d Address: %x Port %x\n",
                           *NameLength, ((struct sockaddr_in *)Name)->sin_addr.s_addr,
                           ((struct sockaddr_in *)Name)->sin_port);
@@ -5092,10 +5126,10 @@ int CreateContext(PSOCKET_INFORMATION Socket)
     ContextData->SharedData = *Socket->SharedData;
     RtlCopyMemory (&ContextData->LocalAddress,
                    Socket->LocalAddress,
-                   Socket->SharedData->SizeOfLocalAddress);
+                   sizeof(ContextData->LocalAddress));
     RtlCopyMemory (&ContextData->RemoteAddress,
                    Socket->RemoteAddress,
-                   Socket->SharedData->SizeOfRemoteAddress);
+                   sizeof(ContextData->RemoteAddress));
     if (HelperLength &&
         Socket->HelperData->WSHGetSocketInformation(Socket->HelperContext,
                                                     Socket->Handle,
