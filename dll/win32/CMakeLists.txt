@@ -332,11 +332,13 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
 endif()
 
 option(ENABLE_ICU_CONVERTERS "Build the standalone ICU code page converter DLL" OFF)
-set(ICU_PAYLOAD "" CACHE FILEPATH "Full LiberNT ICU 72.1-1 ZIP for this architecture")
+option(USE_SYSTEM_ICU "Forward ICU APIs to target system ICU packages" OFF)
 if(ICU_PAYLOAD)
-    include(${REACTOS_SOURCE_DIR}/submodules/icu-full.cmake)
+    message(FATAL_ERROR "ICU_PAYLOAD was removed. Clear it with -UICU_PAYLOAD and select USE_SYSTEM_ICU or ENABLE_ICU_CONVERTERS.")
 endif()
-if(ENABLE_ICU_CONVERTERS)
+if(USE_SYSTEM_ICU)
+    include(icu/system.cmake)
+elseif(ENABLE_ICU_CONVERTERS)
     add_subdirectory(icu)
 endif()
 
@@ -347,7 +349,10 @@ endif()
 
 option(ENABLE_VULKAN_LOADER "Build the Vulkan ICD loader" OFF)
 if(ENABLE_VULKAN_LOADER)
-    set(VULKAN_HEADERS_DIR "" CACHE PATH "Khronos Vulkan-Headers include directory")
+    find_path(VULKAN_HEADERS_DIR NAMES vulkan/vk_icd.h
+        HINTS ENV VULKAN_SDK PATH_SUFFIXES include
+        DOC "Khronos Vulkan-Headers include directory"
+        NO_CMAKE_FIND_ROOT_PATH)
     add_subdirectory(vulkan-1)
 endif()
 

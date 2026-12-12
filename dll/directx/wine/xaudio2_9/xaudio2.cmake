@@ -43,7 +43,6 @@ function(add_xaudio2_module module)
 
     set_module_type(${module} win32dll)
     target_include_directories(${module} PRIVATE
-        ${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/faudio/include
         ${XAUDIO2_SOURCE_DIR}
         ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_definitions(${module} PRIVATE __WINESRC__)

@@ -1,9 +1,9 @@
+include(../libernt-source.cmake)
+prepare_libernt_source(faudio)
 
 add_definitions(
     -DFAUDIO_WIN32_PLATFORM
     -Dalloca=_alloca)
-
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 set(SOURCE
     src/F3DAudio.c
@@ -18,10 +18,11 @@ set(SOURCE
     src/FAudioFX_volumemeter.c
     src/FAudio_internal.c
     src/FAudio_internal_simd.c
-    src/FAudio_operationset.c
-    src/FAudio_platform_win32.c)
+    src/FAudio_operationset.c)
 
-add_library(faudio ${SOURCE})
+list(TRANSFORM SOURCE PREPEND "${source_dir}/")
+add_library(faudio ${SOURCE} src/FAudio_platform_win32.c)
+target_include_directories(faudio PUBLIC "${source_dir}/include" PRIVATE "${source_dir}/src")
 target_compile_definitions(faudio PRIVATE $<$<CONFIG:Debug>:NDEBUG>)
 
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
