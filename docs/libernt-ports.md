@@ -44,24 +44,33 @@ Run `python3 sdk/cmake/tests/port_sources.py` for local resolver tests without n
 
 | Feature | Installed package or source | Fallback |
 | --- | --- | --- |
-| DISM and XAudio2 | Target static libraries and headers under `CMAKE_PREFIX_PATH`. The port checks the object architecture and the `wimlib_ftruncate64` or `FAudio_PlatformStart` marker. NT 5.2 also rejects condition-variable imports. | wimlib and FAudio from LiberNT with the fork's NT compatibility patches and WinMM backend |
+| DISM and XAudio2 | Target static libraries and headers under `CMAKE_PREFIX_PATH`. The port checks the object architecture and the `wimlib_ftruncate64` or `FAudio_PlatformStart` marker. NT 5.2 also rejects condition-variable imports. | [wimlib 1.14.5](https://wimlib.net/downloads/wimlib-1.14.5.tar.gz) and [FNA-XNA/FAudio 24.10](https://github.com/FNA-XNA/FAudio/tree/54bff0446152a9646965e4892c0c00d45b94076f) with local NT compatibility patches and the WinMM backend |
 | Bluetooth | In-tree USB transport, radio, audio and classic APIs | No external source dependency. Vendor firmware must be provided separately. |
 | exFAT | FatFs R0.16 sources | Upstream FatFs R0.16 and [driver patches](../drivers/filesystems/libernt/README.md) |
 | ext4 | lwext4 sources at `58bcf89a` | Pinned upstream lwext4 and driver patches |
 | Vulkan | Vulkan-Headers with the 1.4 declarations, including `VULKAN_SDK/include` | Khronos Vulkan-Headers `27673755`. The target still needs an ICD. |
 | ICU on NT 10 | Target MinGW ICU development and runtime packages | ICU4C 76.1 common and internationalization sources, built separately with MinGW C++17 and Ninja |
-| ARM64 FEX | LiberNT/FEX source tree and initialized or installed source dependencies | FEX `3ae9a420` and seven individually pinned source archives. See [FEX setup](arm64-fex.md). |
+| ARM64 FEX | FEX-Emu/FEX source tree and initialized or installed source dependencies | [FEX `9618b5ad`](https://github.com/FEX-Emu/FEX/tree/9618b5adef54fb5c585d6aceb1f6a070d2faccf6) and seven individually pinned source archives. See [FEX setup](arm64-fex.md). |
 
 Install GNU patch for source builds of FAudio, wimlib, FatFs, lwext4 and FEX.
-CMake applies patches in the build tree. Only FAudio and wimlib use
-`LIBERNT_SOURCE_DIR` at the revision linked above with LF line endings.
-Use `FATFS_SOURCE_DIR` and `LWEXT4_SOURCE_DIR` for local library sources.
-Other overrides are `VULKAN_HEADERS_DIR` (include directory),
-`ICU_SOURCE_DIR` (root containing `source/common`) and `FEX_SOURCE_DIR`.
-Local overrides are trusted. The wimlib and FAudio patches also check
-the individual input file hashes. The pin lists are in
+CMake applies patches in the build tree. No dependency fetch uses a
+LiberNT repository. The local compatibility patches retain port changes
+from the revision credited above and the former FEX integration.
+
+Use `FAUDIO_SOURCE_DIR`, `WIMLIB_SOURCE_DIR` and `FEX_SOURCE_DIR` for pristine
+upstream sources matching the versions above. Remove old fork overrides
+from existing build directories with `-ULIBERNT_SOURCE_DIR -UFEX_SOURCE_DIR`.
+For automatic discovery, install sources under `src/<name>` or
+`share/<name>` in a CMake search prefix, using lowercase names.
+Other overrides are `FATFS_SOURCE_DIR`, `LWEXT4_SOURCE_DIR`,
+`VULKAN_HEADERS_DIR` (include directory) and `ICU_SOURCE_DIR` (root
+containing `source/common`). Local overrides are trusted. For FAudio,
+wimlib, FEX and rpmalloc, the SHA-256 manifests check normalized file
+contents before and after each patch.
+
+The source pins are in [FAudio](../sdk/lib/3rdparty/faudio/CMakeLists.txt),
+[wimlib](../sdk/lib/3rdparty/wimlib/CMakeLists.txt),
 [filesystem drivers](../drivers/filesystems/libernt/CMakeLists.txt),
-[sdk/cmake/PortSources.cmake](../sdk/cmake/PortSources.cmake),
 [dll/win32](../dll/win32/CMakeLists.txt), [ICU](../dll/win32/icu/system.cmake)
 and [FEX](../submodules/fex-sources.cmake).
 
@@ -108,6 +117,12 @@ checks. Guest ICU execution and Vulkan rendering remain untested.
 | RISC-V | [ARCH=riscv64](../boot/riscv64/README.md) builds a standalone OpenSBI supervisor and native PE32+ loader with supervisor and user-mode handoffs. QEMU passed all 18 tests in both Debug and Release. Full NT executive startup, imports and TLS remain unsupported. |
 
 ## Validation
+
+With the upstream pins above, GCC 14 linked DISM and all 23 audio DLLs on
+i386 NT 5.2. The amd64 NT 10 build linked DISM and XAudio2 2.9 using local
+upstream sources. The FAudio patch supplies GCC vector built-ins for four
+SSE operations that the target headers only declare. These link tests do
+not establish WIM round-trip integrity or audio playback.
 
 MinGW GCC 14 linked the selected i386 NT 5.2 targets, the NT 6.1 network
 and media targets, the amd64 NT 5.2 Hyper-V targets and amd64 NT 10 lxcore.

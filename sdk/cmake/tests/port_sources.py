@@ -27,10 +27,12 @@ if(ARCHIVE)
     endif()
 endif()
 if(EXPECTED)
-    port_libernt(dependency)
+    set(prefix "${{CMAKE_SOURCE_DIR}}/sample")
+    port_source(dependency sample lib.c "${{prefix}}" "unused" "unused")
     if(NOT dependency STREQUAL EXPECTED)
         message(FATAL_ERROR "Wrong library source")
     endif()
+    port_patch("${{dependency}}" "${{CMAKE_BINARY_DIR}}/stage" "${{prefix}}")
 endif()
 if(LIBERNT_BT_SOURCE_DIR OR LIBERNT_FS_SOURCE_DIR)
     message(FATAL_ERROR "Drivers must not resolve an external LiberNT tree")
@@ -47,14 +49,23 @@ endif()
         offline = "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
         self.configure(offline, "-DLIBERNT_BLUETOOTH=ON", "-DLIBERNT_EXFAT=ON", "-DLIBERNT_EXT4=ON")
         prefix = self.root / "prefix"
-        installed = prefix / "share/libernt"
-        marker = installed / "sdk/lib/3rdparty/wimlib/config.h"
-        marker.parent.mkdir(parents=True)
-        marker.touch()
+        installed = prefix / "share/sample"
+        installed.mkdir(parents=True)
+        old, new = b"original\n", b"patched\n"
+        (installed / "lib.c").write_bytes(old)
+        (self.root / "sample.sha256").write_text(
+            f"{hashlib.sha256(old).hexdigest()} {hashlib.sha256(new).hexdigest()}  lib.c\n")
+        (self.root / "sample.patch").write_text(
+            "--- a/lib.c\n+++ b/lib.c\n@@ -1 +1 @@\n-original\n+patched\n")
         self.configure(f"-DCMAKE_PREFIX_PATH={prefix.as_posix()}",
                        f"-DEXPECTED={installed.as_posix()}")
-        self.configure(f"-DLIBERNT_SOURCE_DIR={self.root.as_posix()}",
+        self.assertEqual((installed / "lib.c").read_bytes(), old)
+        self.assertEqual((self.root / "build/stage/lib.c").read_bytes(), new)
+        (self.root / "lib.c").write_bytes(old)
+        self.configure(f"-DSAMPLE_SOURCE_DIR={self.root.as_posix()}",
                        f"-DEXPECTED={self.root.as_posix()}")
+        (self.root / "lib.c").write_text("wrong revision\n")
+        self.assertIn("Unexpected", self.configure(failure=True))
         self.assertFalse((self.root / "build/_deps").exists())
 
     def archive(self):

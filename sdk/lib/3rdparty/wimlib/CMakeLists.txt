@@ -1,9 +1,12 @@
-include(../libernt-source.cmake)
+include(../port-library.cmake)
 find_port_library(wimlib wimlib.h wimlib_ftruncate64 wim)
 if(TARGET wimlib)
     return()
 endif()
-prepare_libernt_source(wimlib)
+prepare_port_library(wimlib src/wim.c
+    https://wimlib.net/downloads/wimlib-1.14.5.tar.gz
+    84221a3abd5b91228f15f8e6065c335a336237b5738197b75bf419eea561a194)
+configure_file(config.h "${source_dir}/config.h" COPYONLY)
 
 set(SOURCE
     src/add_image.c

@@ -22,16 +22,26 @@ python3 submodules/check-fex.py ../arm64 --guest ../arm64/wow64-guest/dll/ntdll/
     --guest-kernel32 ../arm64/wow64-guest/dll/win32/kernel32/kernel32.dll
 ```
 
-The patch selects ReactOS dispatch and debug services, disables Linux-only
-runtime hints, registers ARM64EC code ranges and adjusts a MinGW exception
-specification. CMake stages the source in the build directory and applies
-the patch there. Set `FEX_SOURCE_DIR` for a local copy of LiberNT/FEX
-`3ae9a420ce0439c006ff274f7041eb07779d705a`. Previously patched trees work
-too. The source resolver reuses initialized fmt, range-v3, rpmalloc,
-unordered_dense, xxhash, vixl and cpp-optparse sources. Missing dependencies
-are discovered under installed source prefixes or fetched at the revisions
-in [fex-sources.cmake](../submodules/fex-sources.cmake). Binary test
-submodules are excluded from the downloads. See the [cache options](libernt-ports.md#package-and-source-dependencies)
+The build uses [FEX-Emu/FEX](https://github.com/FEX-Emu/FEX/tree/9618b5adef54fb5c585d6aceb1f6a070d2faccf6)
+at `9618b5adef54fb5c585d6aceb1f6a070d2faccf6`. The source resolver reuses
+initialized fmt, range-v3, rpmalloc, unordered_dense, xxhash, vixl and
+cpp-optparse sources. Missing dependencies are discovered under installed
+source prefixes or fetched at the revisions in
+[fex-sources.cmake](../submodules/fex-sources.cmake). Binary test submodules
+are excluded from downloads.
+
+CMake applies [ReactOS integration changes](../submodules/fex-mingw.patch)
+in the build tree for dispatch, exceptions, memory management, Win32 runtime
+support and ARM64EC code ranges. The [rpmalloc patch](../submodules/rpmalloc-windows.patch)
+adjusts Windows page commitment on FEX-Emu/rpmalloc at `1d85c246`.
+These patches carry forward compatibility work from the previous port
+based on LiberNT/FEX `3ae9a420` and its allocator changes. Keep the
+original upstream licenses with redistributed sources.
+
+Point `FEX_SOURCE_DIR` at a pristine upstream checkout to build locally.
+For an old build tree pointing at a patched fork, clear the override with
+`-UFEX_SOURCE_DIR` and populate the new cache once online.
+See the [cache options](libernt-ports.md#package-and-source-dependencies)
 for offline builds. FEX builds
 in two independent directories under FEX_BUILD_ROOT. FEX_BUILD_JOBS defaults
 to two per front end. Use the same target version across the guest and host.
