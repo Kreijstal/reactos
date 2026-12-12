@@ -2820,7 +2820,7 @@ typedef struct _IO_RESOURCE_DESCRIPTOR {
       PHYSICAL_ADDRESS MaximumAddress;
     } Memory64;
 #endif
-#if (NTDDI_VERSION >= NTDDI_WIN8)
+#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
     struct {
       UCHAR Class;
       UCHAR Type;
