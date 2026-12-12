@@ -1511,28 +1511,15 @@ MmCreateVirtualMappingUnsafeEx(
         ASSERT(ProtectionMask != MM_WRITECOPY);
         ASSERT(ProtectionMask != MM_EXECUTE_WRITECOPY);
 
-        /*
-         * The page-table page containing this PTE may not be materialized
-         * yet; fault it in directly. Page-table addresses route straight to
-         * the ARM3 fault handler, which demand-zeroes the missing table
-         * page. MiMakeSystemAddressValid cannot be used here: its
-         * drop-and-reacquire contract is the process working set, while a
-         * system-space mapping is covered by the system working set.
-         */
-        while (!MmIsAddressValid(MiAddressToPte(Address)))
+        /* A cache view can be the first mapping in its kernel PDE.
+         * Populate the TTBR1 hierarchy before touching the recursive PTE
+         * alias. Faulting the alias itself recurses into MmAccessFault
+         * with no backing VAD during early filesystem initialization. */
+        if (!MmIsAddressValid(MiAddressToPte(Address)))
         {
-            NTSTATUS Status = MmAccessFault(FALSE,
-                                            MiAddressToPte(Address),
-                                            KernelMode,
-                                            NULL);
-            if (!NT_SUCCESS(Status))
-            {
-                KeBugCheckEx(KERNEL_DATA_INPAGE_ERROR,
-                             1,
-                             Status,
-                             0,
-                             (ULONG_PTR)MiAddressToPte(Address));
-            }
+            MiArm64FillSystemPageDirectory(Address, PAGE_SIZE);
+            if (!MmIsAddressValid(MiAddressToPte(Address)))
+                return STATUS_INSUFFICIENT_RESOURCES;
         }
     }
     else
