@@ -45,4 +45,23 @@ typedef enum _AudioSessionState
     AudioSessionStateExpired,
 } AudioSessionState;
 
+typedef enum _AUDIO_STREAM_CATEGORY
+{
+    AudioCategory_Other = 0,
+    AudioCategory_ForegroundOnlyMedia,
+    AudioCategory_BackgroundCapableMedia,
+    AudioCategory_Communications,
+    AudioCategory_Alerts,
+    AudioCategory_SoundEffects,
+    AudioCategory_GameEffects,
+    AudioCategory_GameMedia,
+    AudioCategory_GameChat,
+    AudioCategory_Speech,
+    AudioCategory_Movie,
+    AudioCategory_Media,
+    AudioCategory_FarFieldSpeech = 0xC,
+    AudioCategory_UniformSpeech = 0xD,
+    AudioCategory_VoiceTyping = 0xE,
+} AUDIO_STREAM_CATEGORY;
+
 #endif
