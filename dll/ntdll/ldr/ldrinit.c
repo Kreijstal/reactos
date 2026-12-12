@@ -102,6 +102,8 @@ static BOOLEAN LdrpNlsInitialized;
 
 #ifdef _M_AMD64
 extern ULONG NTAPI RtlGetCurrentDirectory_U_RtlpMsysDecoy(ULONG MaximumLength, PWSTR Buffer);
+#endif
+#if defined(_M_AMD64) || defined(ENABLE_FEX_ARM64EC)
 VOID (*LdrpWow64LdrpInitialize)(PVOID) = NULL;
 BOOLEAN (*LdrpWow64PassExceptionToGuest)(PCONTEXT, PVOID) = NULL;
 ANSI_STRING LdrpWow64LdrpInitializeImportName = RTL_CONSTANT_STRING("Wow64LdrpInitialize");
@@ -168,6 +170,9 @@ LdrpTryWow64Exception(PCONTEXT Context, PVOID Ptr2)
     return FALSE;
 }
 
+#endif
+
+#if defined(_M_AMD64) || defined(ENABLE_FEX_ARM64EC)
 static
 NTSTATUS
 LdrpLoadWow64(VOID)
@@ -683,7 +688,7 @@ LdrpInitializeThread(IN PCONTEXT Context)
     RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED ActCtx;
     NTSTATUS Status;
     PVOID EntryPoint;
-#ifdef _M_AMD64
+#if defined(_M_AMD64) || defined(ENABLE_FEX_ARM64EC)
     PIMAGE_NT_HEADERS NtHeader;
 #endif
 
@@ -703,7 +708,7 @@ LdrpInitializeThread(IN PCONTEXT Context)
         DPRINT1("Warning: Unable to allocate ActivationContextStack\n");
     }
 
-#ifdef _M_AMD64 
+#if defined(_M_AMD64) || defined(ENABLE_FEX_ARM64EC)
     /* Get the NT Headers */
     NtHeader = RtlImageNtHeader(Peb->ImageBaseAddress);
     
@@ -713,12 +718,24 @@ LdrpInitializeThread(IN PCONTEXT Context)
         Status = LdrpLoadWow64();
         if (!NT_SUCCESS(Status))
         {
+#ifdef ENABLE_FEX_ARM64EC
+            RtlLeaveCriticalSection(&LdrpLoaderLock);
+            RtlRaiseStatus(Status);
+#else
             DPRINT1("Loading WOW64 failed\n");
             ASSERT(FALSE);
+#endif
         }
         
+#ifdef ENABLE_FEX_ARM64EC
+        /* The guest simulation loop does not return. */
+        RtlLeaveCriticalSection(&LdrpLoaderLock);
+        LdrpWow64LdrpInitialize(Context);
+        return;
+#else
         LdrpWow64LdrpInitialize(Context);
         goto Exit;
+#endif
     }
 #endif
 
@@ -733,6 +750,17 @@ LdrpInitializeThread(IN PCONTEXT Context)
 
     /* Allocate TLS */
     LdrpAllocateTls();
+#ifdef ENABLE_FEX_ARM64EC
+    if (ChpeIsEmulatorReady())
+    {
+        Status = ChpeInitializeThread();
+        if (!NT_SUCCESS(Status))
+        {
+            RtlLeaveCriticalSection(&LdrpLoaderLock);
+            RtlRaiseStatus(Status);
+        }
+    }
+#endif
 
     /* Start at the beginning */
     ListHead = &Peb->Ldr->InMemoryOrderModuleList;
@@ -1301,6 +1329,14 @@ LdrShutdownProcess(VOID)
         RtlDeactivateActivationContextUnsafeFast(&ActCtx);
     }
 
+#ifdef ENABLE_FEX_ARM64EC
+    if (ChpeIsEmulatorReady())
+    {
+        ChpeCleanupThread(NtCurrentThread(), 0);
+        ChpeCleanupProcess(NtCurrentProcess(), STATUS_SUCCESS);
+    }
+#endif
+
     /* FIXME: Do Heap detection and Etw final shutdown */
 
     /* Release the lock */
@@ -1474,6 +1510,11 @@ LdrShutdownThread(VOID)
         RtlFreeHeap(RtlGetProcessHeap(), 0, Teb->NtTib.FiberData);
         Teb->NtTib.FiberData = NULL;
     }
+
+#ifdef ENABLE_FEX_ARM64EC
+    if (ChpeIsEmulatorReady())
+        ChpeCleanupThread(NtCurrentThread(), 0);
+#endif
 
     /* Free the activation context stack */
     RtlFreeThreadActivationContextStack();
@@ -2399,6 +2440,13 @@ LdrpInitializeProcess(IN PCONTEXT Context,
                         Peb->TlsBitmapBits,
                         TLS_MINIMUM_AVAILABLE);
     RtlSetBit(&TlsBitMap, 0);
+#ifdef ENABLE_FEX_ARM64EC
+    /* WOW64_TLS_MAX_NUMBER from Wine and the FEX WoW64 front end. */
+    if (NtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_I386)
+        RtlSetBits(&TlsBitMap, 0, 19);
+    else
+        RtlSetBit(&TlsBitMap, 16); /* NTDLL _errno */
+#endif
     RtlInitializeBitMap(&TlsExpansionBitMap,
                         Peb->TlsExpansionBitmapBits,
                         TLS_EXPANSION_SLOTS);
@@ -2722,9 +2770,30 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     /* Initialize Wine's active context implementation for the current process */
     RtlpInitializeActCtx(&OldShimData);
 
-#ifdef _M_AMD64
+#ifdef ENABLE_FEX_ARM64EC
+    if (ChpeIsChpeProcess())
+    {
+        RtlpInitializeThreadPooling();
+        Status = ChpeInitializeProcess();
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Status = ChpeInitializeThread();
+        if (!NT_SUCCESS(Status))
+        {
+            ChpeCleanupProcess(NtCurrentProcess(), Status);
+            return Status;
+        }
+    }
+#endif
+
+#if defined(_M_AMD64) || defined(ENABLE_FEX_ARM64EC)
     if (NtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_I386)
     {
+#ifdef ENABLE_FEX_ARM64EC
+        Status = LdrpInitializeGuestNtdll();
+        if (!NT_SUCCESS(Status))
+            return Status;
+#endif
         Status = LdrpLoadWow64();
         if (!NT_SUCCESS(Status))
         {
@@ -2732,8 +2801,10 @@ LdrpInitializeProcess(IN PCONTEXT Context,
             return Status;
         }
         
+#ifndef ENABLE_FEX_ARM64EC
         _InterlockedIncrement(&LdrpProcessInitialized);
         LdrpWow64LdrpInitialize(Context);
+#endif
         return STATUS_SUCCESS;
     }
 #endif
@@ -2911,7 +2982,10 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     if (!NT_SUCCESS(ImportStatus)) return ImportStatus;
 
     /* Initialize Vista+ thread pooling */
-    RtlpInitializeThreadPooling();
+#ifdef ENABLE_FEX_ARM64EC
+    if (!ChpeIsEmulatorReady())
+#endif
+        RtlpInitializeThreadPooling();
 
     /* Initialize TLS */
     Status = LdrpInitializeTls();
@@ -3159,6 +3233,21 @@ LdrpInit(PCONTEXT Context,
         {
             /* Set the process as Initialized */
             _InterlockedIncrement(&LdrpProcessInitialized);
+#ifdef ENABLE_FEX_ARM64EC
+            /* Enter simulation outside the loader's init SEH frame. */
+            if (LdrpWow64LdrpInitialize)
+                LdrpWow64LdrpInitialize(Context);
+
+            /* The creator may have supplied a native kernel32 startup PC.
+             * Enter the guest through NTDLL's ARM64 dispatch thunk. */
+            if (Context && ChpeIsEmulatorReady())
+            {
+                Context->X0 = (ULONG_PTR)LdrpImageEntry->EntryPoint;
+                Context->X1 = (ULONG_PTR)Peb;
+                Context->Pc = (ULONG_PTR)RtlUserThreadStart;
+                Context->Lr = (ULONG_PTR)RtlExitUserThread;
+            }
+#endif
         }
     }
     else
