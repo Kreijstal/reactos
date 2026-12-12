@@ -122,9 +122,9 @@ NvmpBuildPrp(
 
 
 /**
- * @brief Builds an NVM Read or Write command from a SCSI READ or WRITE (10) or (16).
+ * @brief Builds an NVM Read or Write command from a SCSI READ or WRITE (6), (10), (12) or (16).
  *
- * The block count comes from the SRB transfer length, the CDB only supplies the LBA and FUA.
+ * The CDB block count must agree with the SRB transfer length.
  *
  * @return TRUE if the request is ready to post, FALSE if it was already completed.
  */
@@ -139,46 +139,79 @@ NvmpBuildReadWrite(
     PNVME_COMMAND Command = &Context->Command;
     PSTOR_SCATTER_GATHER_LIST ScatterGather;
     ULONGLONG BlockAddress;
-    ULONG Length;
-    BOOLEAN Write;
+    ULONG Length = SrbGetDataTransferLength(Srb);
+    ULONG Direction = SrbGetSrbFlags(Srb) & (SRB_FLAGS_DATA_IN | SRB_FLAGS_DATA_OUT);
+    ULONG Blocks, Address;
+    UCHAR Opcode = Cdb->CDB6GENERIC.OperationCode;
+    BOOLEAN Write = Opcode == SCSIOP_WRITE6 || Opcode == SCSIOP_WRITE ||
+                    Opcode == SCSIOP_WRITE12 || Opcode == SCSIOP_WRITE16;
+    BOOLEAN ShortCdb = Opcode == SCSIOP_READ6 || Opcode == SCSIOP_WRITE6;
 
-    Length = SrbGetDataTransferLength(Srb);
-
-    if ((SrbGetSrbFlags(Srb) & (SRB_FLAGS_DATA_IN | SRB_FLAGS_DATA_OUT)) == 0 ||
-        Length == 0 ||
-        (Length & (Namespace->BlockSize - 1)) != 0)
+    if (ShortCdb)
     {
-        NvmpCompleteIllegalRequest(Adapter, Srb, SRB_STATUS_INVALID_REQUEST,
-                                   SCSI_ADSENSE_INVALID_CDB);
-        return FALSE;
+        BlockAddress = (Cdb->CDB6READWRITE.LogicalBlockMsb1 << 16) |
+                       (Cdb->CDB6READWRITE.LogicalBlockMsb0 << 8) |
+                       Cdb->CDB6READWRITE.LogicalBlockLsb;
+        Blocks = Cdb->CDB6READWRITE.TransferBlocks;
+        if (Blocks == 0)
+            Blocks = 256;
     }
-
-    if (Cdb->CDB6GENERIC.OperationCode == SCSIOP_READ16 ||
-        Cdb->CDB6GENERIC.OperationCode == SCSIOP_WRITE16)
+    else if (Opcode == SCSIOP_READ16 || Opcode == SCSIOP_WRITE16)
     {
-        REVERSE_BYTES_QUAD(&BlockAddress, &Cdb->CDB16.LogicalBlock);
+        if (SrbGetCdbLength(Srb) < sizeof(Cdb->CDB16))
+            goto InvalidCdb;
+        REVERSE_BYTES_QUAD(&BlockAddress, Cdb->CDB16.LogicalBlock);
+        REVERSE_BYTES(&Blocks, Cdb->CDB16.TransferLength);
+    }
+    else if (Opcode == SCSIOP_READ12 || Opcode == SCSIOP_WRITE12)
+    {
+        if (SrbGetCdbLength(Srb) < sizeof(Cdb->CDB12))
+            goto InvalidCdb;
+        REVERSE_BYTES(&Address, Cdb->CDB12.LogicalBlock);
+        REVERSE_BYTES(&Blocks, Cdb->CDB12.TransferLength);
+        BlockAddress = Address;
     }
     else
     {
-        ULONG Address;
-
+        if (SrbGetCdbLength(Srb) < sizeof(Cdb->CDB10))
+            goto InvalidCdb;
         REVERSE_BYTES(&Address, &Cdb->CDB10.LogicalBlockByte0);
         BlockAddress = Address;
+        Blocks = (Cdb->CDB10.TransferBlocksMsb << 8) | Cdb->CDB10.TransferBlocksLsb;
     }
 
-    Write = (Cdb->CDB6GENERIC.OperationCode == SCSIOP_WRITE ||
-             Cdb->CDB6GENERIC.OperationCode == SCSIOP_WRITE16);
+    /* A zero count is a no-op except in the six-byte form. */
+    if (!Blocks && !Length)
+    {
+        NvmpCompleteRequest(Adapter, Srb, SRB_STATUS_SUCCESS);
+        return FALSE;
+    }
+
+    /* NLB is a zero-based 16-bit count. Never truncate a larger transfer. */
+    if (!Blocks || Blocks > 0x10000 ||
+        Direction != (Write ? SRB_FLAGS_DATA_OUT : SRB_FLAGS_DATA_IN) ||
+        (Length & (Namespace->BlockSize - 1)) != 0 ||
+        (Length >> Namespace->BlockShift) != Blocks)
+    {
+        goto InvalidCdb;
+    }
+
+    if (BlockAddress >= Namespace->BlockCount || Blocks > Namespace->BlockCount - BlockAddress)
+    {
+        NvmpCompleteIllegalRequest(Adapter, Srb, SRB_STATUS_INVALID_REQUEST,
+                                   SCSI_ADSENSE_ILLEGAL_BLOCK);
+        return FALSE;
+    }
 
     Command->CDW0.OPC = Write ? NVME_NVM_COMMAND_WRITE : NVME_NVM_COMMAND_READ;
     Command->NSID = Namespace->NamespaceId;
     Command->u.READWRITE.LBALOW = (ULONG)BlockAddress;
     Command->u.READWRITE.LBAHIGH = (ULONG)(BlockAddress >> 32);
 
-    /* 0 based */
-    Command->u.READWRITE.CDW12.NLB = (Length >> Namespace->BlockShift) - 1;
+    Command->u.READWRITE.CDW12.NLB = Blocks - 1;
 
-    /* Byte 1 bit 3 in both the 10 and 16 byte forms */
-    Command->u.READWRITE.CDW12.FUA = Cdb->CDB10.ForceUnitAccess;
+    /* In the six-byte form this bit is part of the LBA */
+    Command->u.READWRITE.CDW12.FUA = !ShortCdb && Cdb->CDB10.ForceUnitAccess;
 
     ScatterGather = StorPortGetScatterGatherList(Adapter, Srb);
     if (ScatterGather == NULL)
@@ -195,11 +228,16 @@ NvmpBuildReadWrite(
     }
 
     return TRUE;
+
+InvalidCdb:
+    NvmpCompleteIllegalRequest(Adapter, Srb, SRB_STATUS_INVALID_REQUEST,
+                               SCSI_ADSENSE_INVALID_CDB);
+    return FALSE;
 }
 
 
 /**
- * @brief Builds an NVM Flush for SYNCHRONIZE CACHE (10).
+ * @brief Builds an NVM Flush for SYNCHRONIZE CACHE (10) or (16).
  *
  * @return TRUE if the request is ready to post, FALSE if it was already completed.
  */
