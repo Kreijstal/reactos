@@ -8,3 +8,6 @@
 @ stdcall MFShutdown()
 @ stdcall MFStartup(long long)
 @ stdcall MFTEnumEx(int128 long ptr ptr ptr ptr)
+@ stdcall MFAverageTimePerFrameToFrameRate(int64 ptr ptr)
+@ stdcall MFFrameRateToAverageTimePerFrame(long long ptr)
+@ stdcall MFGetSystemTime()
