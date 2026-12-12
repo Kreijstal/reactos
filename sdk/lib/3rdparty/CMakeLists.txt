@@ -1,6 +1,9 @@
 
 add_subdirectory(adns)
 add_subdirectory(cardlib)
+if(ENABLE_XAUDIO2)
+    add_subdirectory(faudio)
+endif()
 add_subdirectory(freetype)
 add_subdirectory(libmpg123)
 add_subdirectory(libsamplerate)

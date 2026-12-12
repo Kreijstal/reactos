@@ -70,5 +70,20 @@ endforeach(item)
 
 # syssetup.inf registers DLLs of many component groups; an image that leaves
 # some of them out gets a copy without them (see sdk/cmake/image_config.cmake)
-reactos_image_filter_inf(${CMAKE_CURRENT_SOURCE_DIR}/syssetup.inf _syssetup_inf)
+set(_syssetup_source "${CMAKE_CURRENT_SOURCE_DIR}/syssetup.inf")
+if(ENABLE_XAUDIO2)
+    # The 2.0-2.7 engine is a COM server. Register only the DLLs shipped
+    # by this image, leaving image filtering to remove excluded modules.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_syssetup_source}")
+    file(READ "${_syssetup_source}" _inf)
+    set(_registration "[OleControlDlls]")
+    foreach(_version RANGE 0 7)
+        string(APPEND _registration "\n11,,xaudio2_${_version}.dll,1")
+    endforeach()
+    string(REPLACE "[OleControlDlls]" "${_registration}" _inf "${_inf}")
+    string(REPLACE "\n" "\r\n" _inf "${_inf}")
+    set(_syssetup_source "${CMAKE_CURRENT_BINARY_DIR}/syssetup.inf")
+    file(WRITE "${_syssetup_source}" "${_inf}")
+endif()
+reactos_image_filter_inf("${_syssetup_source}" _syssetup_inf)
 add_cd_file(FILE ${_syssetup_inf} DESTINATION reactos/inf FOR all)
