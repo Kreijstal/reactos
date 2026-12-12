@@ -1839,3 +1839,6 @@
 @ stdcall ZwAlpcQueryInformationMessage(ptr ptr long ptr long ptr)
 @ stdcall ZwAlpcSendWaitReceivePort(ptr long ptr ptr ptr ptr ptr ptr)
 @ stdcall ZwAlpcSetInformation(ptr long ptr long)
+@ stdcall ZwCreateIoCompletion(ptr long ptr long)
+@ stdcall ZwRemoveIoCompletion(ptr ptr ptr ptr ptr)
+@ stdcall ZwSetIoCompletion(ptr ptr ptr long long)
