@@ -404,9 +404,11 @@ NwifiInjectL2Frame(
 {
     ULONG FrameLength;
     PUCHAR Frame;
+#ifndef NWIFI_NDIS26
     PIEEE80211_MAC_HEADER MacHeader;
     PRFC1042_SNAP_HEADER Snap;
     USHORT SeqCtl;
+#endif
     PNET_BUFFER_LIST Nbl;
     PDOT11_EXTSTA_SEND_CONTEXT SendCtx;
 
@@ -415,6 +417,21 @@ NwifiInjectL2Frame(
         return NDIS_STATUS_INVALID_LENGTH;
     }
 
+#ifdef NWIFI_NDIS26
+    /* NDIS needs contiguous space to prepend 802.11 and SNAP in place. */
+    const ULONG Headroom = IEEE80211_MAC_HEADER_LEN + RFC1042_SNAP_HEADER_LEN - ETH_HEADER_LEN;
+    PUCHAR Ethernet;
+    FrameLength = Headroom + ETH_HEADER_LEN + PayloadLength;
+    Frame = NwifiAllocate(FrameLength);
+    if (!Frame)
+        return NDIS_STATUS_RESOURCES;
+    Ethernet = Frame + Headroom;
+    RtlCopyMemory(Ethernet, DestMac, ETH_ADDR_LEN);
+    RtlCopyMemory(Ethernet + ETH_ADDR_LEN, Adapter->MacAddress, ETH_ADDR_LEN);
+    Ethernet[12] = (UCHAR)(EtherType >> 8);
+    Ethernet[13] = (UCHAR)EtherType;
+    RtlCopyMemory(Ethernet + ETH_HEADER_LEN, Payload, PayloadLength);
+#else
     FrameLength = IEEE80211_MAC_HEADER_LEN + RFC1042_SNAP_HEADER_LEN + PayloadLength;
     Frame = (PUCHAR)NwifiAllocate(FrameLength);
     if (Frame == NULL)
@@ -451,12 +468,17 @@ NwifiInjectL2Frame(
     RtlCopyMemory(Frame + IEEE80211_MAC_HEADER_LEN + RFC1042_SNAP_HEADER_LEN,
                   Payload, PayloadLength);
 
+#endif
     Nbl = NwifiBuildNbl(Adapter, Adapter->TxNblPool, Frame, FrameLength, NULL);
     if (Nbl == NULL)
     {
         NwifiFree(Frame);
         return NDIS_STATUS_RESOURCES;
     }
+
+#ifdef NWIFI_NDIS26
+    NdisAdvanceNetBufferDataStart(NET_BUFFER_LIST_FIRST_NB(Nbl), Headroom, FALSE, NULL);
+#endif
 
     SendCtx = (PDOT11_EXTSTA_SEND_CONTEXT)NwifiAllocate(sizeof(DOT11_EXTSTA_SEND_CONTEXT));
     if (SendCtx == NULL)
@@ -646,6 +668,11 @@ NwifiReceiveFromLower(
                 continue;
             }
 
+#ifdef NWIFI_NDIS26
+            /* The protocol receives the translated Ethernet frame directly. */
+            NwifiMsmRxData(Adapter, Frame, FrameLength);
+            continue;
+#endif
             UpNbl = NwifiTranslateRxFrame(Adapter, Frame, FrameLength);
             if (UpNbl == NULL)
             {

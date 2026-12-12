@@ -24,6 +24,11 @@ list(APPEND SOURCE
     sae.c
     nwifi.h)
 
+if(ENABLE_WIFICX)
+    include_directories(BEFORE ../netadaptercx/reactos/ddk)
+    add_definitions(-DNWIFI_NDIS26 -DNDIS620 -DNDIS_LEGACY_PROTOCOL=1 -DNDIS_LEGACY_MINIPORT=1 -DNWIFI_HAVE_NDIS6_OPEN_ADAPTER_EX)
+endif()
+
 add_library(nwifi MODULE
     ${SOURCE}
     nwifi.rc)

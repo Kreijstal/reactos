@@ -195,7 +195,7 @@ typedef struct _NWIFI_ADAPTER
     NDIS_HANDLE   ProtocolBindContext;      /* passed to NdisCompleteBindAdapterEx */
     PNDIS_STRING  LowerDeviceName;          /* copied from bind parameters */
     NDIS_STRING   LowerDeviceNameStore;
-    NDIS_BIND_PARAMETERS LowerBindParameters;   /* snapshot (copied) */
+    NDIS_HANDLE WorkItemOwner; /* lower adapter or registered driver */
 
     /* ---- Upper (virtual miniport) edge ---- */
     NDIS_HANDLE   MiniportAdapterHandle;    /* set in MiniportInitializeEx */
@@ -272,7 +272,11 @@ DRIVER_INITIALIZE DriverEntry;
 DRIVER_UNLOAD     NwifiUnload;
 
 /* --- protocol.c : lower edge ---------------------------------------------- */
+#ifdef NWIFI_NDIS26
+NDIS_STATUS NTAPI NwifiProtocolSetOptions(NDIS_HANDLE, NDIS_HANDLE);
+#else
 PROTOCOL_SET_OPTIONS                    NwifiProtocolSetOptions;
+#endif
 PROTOCOL_BIND_ADAPTER_EX                NwifiBindAdapterEx;
 PROTOCOL_UNBIND_ADAPTER_EX              NwifiUnbindAdapterEx;
 PROTOCOL_OPEN_ADAPTER_COMPLETE_EX       NwifiOpenAdapterCompleteEx;

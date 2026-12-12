@@ -349,10 +349,10 @@ NwifiSupplicantStart(
      * NULL, the install was skipped without a word, and every handshake
      * completed on the AP while the station never got a key. */
     if (Sup->InstallWorkItem == NULL &&
-        Adapter->LowerBindParameters.MiniportHandle != NULL)
+        Adapter->WorkItemOwner != NULL)
     {
         Sup->InstallWorkItem =
-            NdisAllocateIoWorkItem(Adapter->LowerBindParameters.MiniportHandle);
+            NdisAllocateIoWorkItem(Adapter->WorkItemOwner);
     }
     if (Sup->InstallWorkItem == NULL)
     {
