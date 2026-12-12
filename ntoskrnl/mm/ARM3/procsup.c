@@ -637,7 +637,12 @@ MmCreatePeb(IN PEPROCESS Process,
     Status = MmMapViewOfSection(ExpNlsSectionPointer,
                                 (PEPROCESS)Process,
                                 &TableBase,
+#if defined(_M_ARM64) && defined(ENABLE_FEX_ARM64EC)
+                                /* Share the complete NLS section with the i386 PEB. */
+                                Process->Wow64Process ? 1 : 0,
+#else
                                 0,
+#endif
                                 0,
                                 &SectionOffset,
                                 &ViewSize,
