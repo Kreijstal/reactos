@@ -21,8 +21,12 @@
 
 static const WCHAR ProfileName[] = L"rostest-wpa3";
 
+/* WlanSvcSynthesizeGuid uses the vwifi station MAC, independent of
+ * enumeration order and of the NDIS binding name. */
+static const GUID VWifiGuid = {0, 0, 0x11EC, {'W', 'i', 0x02, 0x52, 0x4F, 0x53, 0x57, 0x31}};
+
 static BOOL
-FirstInterface(HANDLE Client, GUID *Interface)
+FindTestInterface(HANDLE Client, GUID *Interface)
 {
     PWLAN_INTERFACE_INFO_LIST List = NULL;
     BOOL Found = FALSE;
@@ -30,8 +34,23 @@ FirstInterface(HANDLE Client, GUID *Interface)
     if (WlanEnumInterfaces(Client, NULL, &List) == ERROR_SUCCESS &&
         List != NULL && List->dwNumberOfItems != 0)
     {
-        *Interface = List->InterfaceInfo[0].InterfaceGuid;
-        Found = TRUE;
+        DWORD i;
+        for (i = 0; i < List->dwNumberOfItems; ++i)
+        {
+            if (IsEqualGUID(&List->InterfaceInfo[i].InterfaceGuid, &VWifiGuid))
+            {
+                ok(!Found, "Duplicate vwifi interface\n");
+                *Interface = VWifiGuid;
+                Found = TRUE;
+            }
+        }
+        /* Still exercise a lone fallback adapter so a missing nwifi
+         * binding on the test image is visible as a failure. */
+        if (!Found && List->dwNumberOfItems == 1)
+        {
+            *Interface = List->InterfaceInfo[0].InterfaceGuid;
+            Found = TRUE;
+        }
     }
     if (List != NULL)
         WlanFreeMemory(List);
@@ -145,11 +164,11 @@ START_TEST(wpa3)
         skip("WlanSvc is not running\n");
         return;
     }
-    for (i = 0; i < 50 && !FirstInterface(Client, &Interface); i++)
+    for (i = 0; i < 50 && !FindTestInterface(Client, &Interface); i++)
         Sleep(200);
     if (i == 50)
     {
-        skip("No wireless interface\n");
+        skip("No unambiguous vwifi test interface\n");
         WlanCloseHandle(Client, NULL);
         return;
     }
@@ -159,6 +178,8 @@ START_TEST(wpa3)
         WlanCloseHandle(Client, NULL);
         return;
     }
+
+    ok(IsEqualGUID(&Interface, &VWifiGuid), "vwifi lost its nwifi profile identity\n");
 
     /* The right password: SAE, association with MFP, 4-way handshake. */
     ok(SetWpa3Profile(Client, &Interface, WPA3_PASSWORD) == ERROR_SUCCESS,
