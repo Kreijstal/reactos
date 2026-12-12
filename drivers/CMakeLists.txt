@@ -30,3 +30,8 @@ add_subdirectory(wmi)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
     add_subdirectory(telephony)
 endif()
+
+# Standalone GPL-3.0-or-later driver. No automatic probe or image installation.
+if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
+    add_subdirectory(platform/it8613sensor EXCLUDE_FROM_ALL)
+endif()

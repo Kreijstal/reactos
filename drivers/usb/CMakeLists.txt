@@ -18,3 +18,6 @@ add_subdirectory(usbstor)
 #add_subdirectory(usbstor_new)
 add_subdirectory(usbuhci)
 add_subdirectory(usbxhci)
+
+# USB video payload handling only. Does not bind to a camera.
+add_subdirectory(lntuvc EXCLUDE_FROM_ALL)
