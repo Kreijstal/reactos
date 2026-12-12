@@ -34,7 +34,7 @@ add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/remaster.sh DESTINATION loader NO_C
 # process could launch from a clean install. The reactos/SysWOW64 and x86
 # winsxs destinations map to cab directory IDs in sdk/cmake/CMakeMacros.cmake
 # (dir_to_num) and boot/bootdata/packages/reactos.dff.in ([Directories]).
-if(ARCH STREQUAL "amd64" AND REACTOS_WOW64_GUEST_DIR)
+if((ARCH STREQUAL "amd64" OR ENABLE_FEX_ARM64EC) AND REACTOS_WOW64_GUEST_DIR)
     # When the guest tree is managed by this build (REACTOS_WOW64_GUEST=ON in
     # the top-level CMakeLists.txt), refresh it before anything that packs its
     # files. The ISO targets read loose guest files with no file-level deps,
