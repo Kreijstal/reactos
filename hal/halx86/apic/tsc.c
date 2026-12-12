@@ -140,6 +140,197 @@ HalpCalibrateStallExecution(VOID)
     KeGetPcr()->StallScaleFactor = (ULONG)(HalpCpuClockFrequency.QuadPart / 1000000);
 }
 
+/*
+ * QueryPerformanceCounter must never go backwards, whichever processor the
+ * calling thread runs on: Windows guarantees it, and programs depend on it
+ * (Firefox's garbage collector drops the "GC cycle ended" notification when
+ * it sees time run backwards, and the content process then crashes on the
+ * next forced GC). KeQueryPerformanceCounter reads the TSC of the current
+ * processor, so the TSCs of all processors must agree. Firmware does not
+ * always start them together: on an AMD family 15h laptop the application
+ * processors' TSCs ran 230-250 ms behind the boot processor's, and a thread
+ * moved between processors saw the counter jump back by that much. Like
+ * Windows, once every processor runs, measure each application processor's
+ * TSC against the boot processor's and move it onto the boot processor's.
+ */
+#define TSC_SYNC_ROUNDS     64
+#define TSC_SYNC_ATTEMPTS   3
+
+typedef struct _HALP_TSC_SYNC_RESULT
+{
+    LONG64 Offset;      /* Before synchronization */
+    LONG64 Residual;    /* After it (equals Offset when nothing was written) */
+    ULONG64 RoundTrip;  /* Uncertainty of the last measurement */
+} HALP_TSC_SYNC_RESULT, *PHALP_TSC_SYNC_RESULT;
+
+typedef struct _HALP_TSC_SYNC
+{
+    volatile LONG Turn;         /* Application processor being measured */
+    volatile LONG Done;         /* Last application processor that finished */
+    volatile LONG Request;      /* Round the application processor asks for */
+    volatile LONG Answer;       /* Round the boot processor has answered */
+    volatile ULONG64 BootTsc;   /* The boot processor's TSC for that round */
+    PHALP_TSC_SYNC_RESULT Results;
+} HALP_TSC_SYNC, *PHALP_TSC_SYNC;
+
+static
+ULONG64
+HalpReadTscOrdered(VOID)
+{
+    /* Keep RDTSC from running ahead of the loads before it: MFENCE orders
+     * it on AMD processors, LFENCE on Intel ones */
+    _mm_mfence();
+    _mm_lfence();
+    return __rdtsc();
+}
+
+static
+BOOLEAN
+HalpHasTscAdjust(VOID)
+{
+    INT CpuInfo[4];
+
+    __cpuid(CpuInfo, 0);
+    if ((ULONG)CpuInfo[0] < 7)
+        return FALSE;
+
+    /* CPUID 7.0 EBX bit 1: IA32_TSC_ADJUST */
+    __cpuidex(CpuInfo, 7, 0);
+    return (CpuInfo[1] & (1 << 1)) ? TRUE : FALSE;
+}
+
+/*
+ * Measure how far this processor's TSC is ahead of (negative: behind) the
+ * boot processor's. The boot processor reads its TSC between our two reads,
+ * so the midpoint is accurate to half the round trip; keep the shortest.
+ */
+static
+LONG64
+HalpMeasureTscOffset(
+    _Inout_ PHALP_TSC_SYNC Sync,
+    _Out_ PULONG64 BestRoundTrip)
+{
+    ULONG64 Before, After, RoundTrip;
+    LONG64 Offset = 0;
+    LONG Round = Sync->Answer;
+    ULONG i;
+
+    *BestRoundTrip = MAXULONG64;
+    for (i = 0; i < TSC_SYNC_ROUNDS; i++)
+    {
+        Round++;
+        Before = HalpReadTscOrdered();
+        Sync->Request = Round;
+        while (Sync->Answer != Round)
+            YieldProcessor();
+        After = HalpReadTscOrdered();
+
+        RoundTrip = After - Before;
+        if (RoundTrip < *BestRoundTrip)
+        {
+            *BestRoundTrip = RoundTrip;
+            Offset = (LONG64)(Before + RoundTrip / 2 - Sync->BootTsc);
+        }
+    }
+
+    return Offset;
+}
+
+static
+ULONG_PTR
+NTAPI
+HalpSynchronizeTscWorker(
+    _In_ ULONG_PTR Argument)
+{
+    PHALP_TSC_SYNC Sync = (PHALP_TSC_SYNC)Argument;
+    PHALP_TSC_SYNC_RESULT Result;
+    LONG Processor = (LONG)KeGetCurrentPrcb()->Number;
+    LONG Count = (LONG)KeNumberProcessors;
+    LONG Request, i;
+    LONG64 Offset;
+    ULONG64 RoundTrip;
+    ULONG Attempt;
+    BOOLEAN UseTscAdjust;
+
+    if (Processor == 0)
+    {
+        /* Answer the application processors, one after the other */
+        for (i = 1; i < Count; i++)
+        {
+            Sync->Turn = i;
+            while (Sync->Done != i)
+            {
+                Request = Sync->Request;
+                if (Request != Sync->Answer)
+                {
+                    Sync->BootTsc = HalpReadTscOrdered();
+                    KeMemoryBarrierWithoutFence();
+                    Sync->Answer = Request;
+                }
+                YieldProcessor();
+            }
+        }
+        return 0;
+    }
+
+    while (Sync->Turn != Processor)
+        YieldProcessor();
+
+    Result = &Sync->Results[Processor];
+    Offset = HalpMeasureTscOffset(Sync, &RoundTrip);
+    Result->Offset = Offset;
+
+    /* Leave a TSC alone that agrees to within what can be measured */
+    UseTscAdjust = HalpHasTscAdjust();
+    for (Attempt = 0;
+         Attempt < TSC_SYNC_ATTEMPTS && (ULONG64)(Offset < 0 ? -Offset : Offset) > RoundTrip;
+         Attempt++)
+    {
+        if (UseTscAdjust)
+            __writemsr(MSR_TSC_ADJUST, __readmsr(MSR_TSC_ADJUST) - Offset);
+        else
+            __writemsr(MSR_RDTSC, __rdtsc() - Offset);
+
+        Offset = HalpMeasureTscOffset(Sync, &RoundTrip);
+    }
+
+    Result->Residual = Offset;
+    Result->RoundTrip = RoundTrip;
+
+    KeMemoryBarrierWithoutFence();
+    Sync->Done = Processor;
+    return 0;
+}
+
+VOID
+NTAPI
+HalpSynchronizeTsc(VOID)
+{
+    HALP_TSC_SYNC Sync;
+    HALP_TSC_SYNC_RESULT Results[MAXIMUM_PROCESSORS];
+    LONG Count = (LONG)KeNumberProcessors;
+    LONG i;
+
+    if (Count <= 1)
+        return;
+
+    RtlZeroMemory(&Sync, sizeof(Sync));
+    RtlZeroMemory(Results, sizeof(Results));
+    Sync.Results = Results;
+
+    /* Every processor runs the worker at the same time, at IPI level */
+    KeIpiGenericCall(HalpSynchronizeTscWorker, (ULONG_PTR)&Sync);
+
+    for (i = 1; i < Count; i++)
+    {
+        if (Results[i].Offset != Results[i].Residual)
+        {
+            DPRINT1("Processor %ld: TSC was %I64d cycles off the boot processor's, now %I64d (+/- %I64u)\n",
+                    i, Results[i].Offset, Results[i].Residual, Results[i].RoundTrip / 2);
+        }
+    }
+}
+
 /* PUBLIC FUNCTIONS ***********************************************************/
 
 LARGE_INTEGER
