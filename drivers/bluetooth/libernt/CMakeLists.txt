@@ -52,8 +52,9 @@ target_sources(bthusb PRIVATE "${firmware}/rtkbtfw.c")
 target_include_directories(bthusb PRIVATE "${firmware}")
 add_importlibs(bthusb ntoskrnl hal usbd)
 
-bt_driver(bthmini kmdfdriver bthmini.c brb.c comport.c conn.c enum.c gatt.c le.c
+bt_driver(bthmini kmdfdriver bthmini.c brb.c comport.c enum.c gatt.c le.c
     hci.c l2cap.c radio.c rfcomm.c sdp.c sdpclient.c smp.c tdi.c)
+include(authnotify.cmake)
 set(rsna "${sdk}/lib/drivers/rsna_supplicant")
 target_sources(bthmini PRIVATE sddl.c "${rsna}/rsna_p256.c"
     "${rsna}/rsna_aes.c" "${rsna}/rsna_cmac.c")
