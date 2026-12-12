@@ -41,24 +41,29 @@ external checkout and the i386 PSEH review.
 | VMware networking | `ENABLE_VMXNET3` builds `vmx3` for NT 6.1 and later. |
 | Hyper-V | Standalone amd64 `vmbus`, `hyperkbd`, `hypermou` and `vmic`. No virtual storage or network client added. |
 | Hardware monitoring | Standalone x86 `it8613sensor` and `it8613test` for IT8613E voltage monitoring. |
-| HID over I²C | `hidi2c_protocol` and `hidi2c_test` cover descriptors and reports. ACPI connection resources, Resource Hub, SPB and interrupt handling remain. |
-| Bluetooth audio | `btha2dp_sbc` encodes SBC frames. A2DP transport needs Bluetooth BRB and L2CAP support. |
-| USB cameras | `uvc_payload` and `uvc_payload_test` assemble UVC frames. Camera streaming still needs USB and kernel streaming integration, including KsPinAttemptProcessing and KsStreamPointerAdvanceOffsetsAndUnlock. |
+| HID over I²C | `LIBERNT_HIDI2C` packages `inteli2c`, `hidi2c` and INFs for x86. Requires a supported Intel LPSS controller, ACPI connection resources and the HID descriptor method. Input polling runs every 10 ms. Controller start order, resume and real devices need testing. |
+| Bluetooth audio | [LIBERNT_BLUETOOTH](../drivers/bluetooth/libernt/README.md) selects the external radio stack, A2DP source, SBC encoder, classic APIs and private pairing notifications. It replaces FreeBT in that configuration. Hardware pairing and playback need testing. |
+| USB cameras | `LIBERNT_UVC` adds `lntuvc` and its INF. Includes kernel streaming processing and stream pointer changes in `ks`. Validate format selection, capture and unplug on a test system. |
 | XAudio2 | `ENABLE_XAUDIO2` builds 23 XAudio2, XAPOFX and X3DAudio DLLs with FAudio and WinMM mono/stereo PCM16 output. No WMA or XMA decoding. |
-| Media Foundation | NT 6+ `mfplat` gains system time and two frame-rate conversion functions. Media sessions and playback remain incomplete. |
-| C/C++ runtime | `ENABLE_VCRUNTIME140` adds the VC14 runtime backed by ucrtbase. Some exports are stubs. The MSVCP standard library suite remains outside this port. |
-| Unicode | `ENABLE_ICU_CONVERTERS` builds the code-page converter subset of icu.dll. It does not include full ICU data or internationalization services. |
-| Vulkan | `ENABLE_VULKAN_LOADER` needs `VULKAN_HEADERS_DIR` set to the include directory of [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers/tree/27673755cc88467e5d201001df7152475275a97f). The loader discovers a single ICD via environment manifests or the Khronos registry. Supply a compatible graphics driver separately. |
-| Kernel | SystemPerformanceInformation now reports eight more counters. `ENABLE_KERNEL_UBSAN` enables trap checks for invalid shift counts, integer division by zero and unreachable code in checked GCC or GNU-style Clang kernels. KASan and KCSAN remain outside this port. |
-| Linux | The existing amd64 NT 10 `lxcore` now sends route dump completion separately. |
-| FEX | Blocked. ARM64 needs CHPE process initialization, WoW64 thread and CPU-area APIs, ARM64EC SDK tooling and a separate FEX build. No emulation target was added. |
+| Media Foundation | `ENABLE_MEDIA_FOUNDATION` on NT 6.3+ builds `mfplat`, `mf`, `mfplay`, `mfreadwrite`, `mfsrcsnk`, `evr`, `rtworkq` and `mfwave`. Includes source reading, sessions and playback code. Some APIs remain stubs. Test PCM with `mfwave sample.wav /play` on a guest. |
+| C/C++ runtime | `ENABLE_VCRUNTIME140` adds the VC14 runtime backed by ucrtbase. `ENABLE_MSVCP140` includes it and six C++ libraries for GNU NT 10 builds. Some exports are stubs. |
+| Unicode | Use `ENABLE_ICU_CONVERTERS` for the converter subset. For full ICU on NT 10, disable that option and set `ICU_PAYLOAD` to the absolute path of the [72.1-1 ZIP](https://github.com/LiberNT/LiberNT/releases/tag/icu-72.1-1) matching the target. CMake verifies its SHA-256, includes the license and packages the ICU DLL with icuuc and icuin forwarders. |
+| Vulkan | `ENABLE_VULKAN_LOADER` needs `VULKAN_HEADERS_DIR` set to the include directory of [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers/tree/27673755cc88467e5d201001df7152475275a97f). The loader discovers a single ICD via environment manifests or the Khronos registry. NT 10 also supports WDDM adapter discovery. Supply a compatible graphics driver separately. |
+| Kernel | SystemPerformanceInformation now reports eight more counters. `ENABLE_KERNEL_UBSAN` enables trap checks for invalid shift counts, integer division by zero and unreachable code in checked GCC or GNU-style Clang kernels. [ENABLE_KERNEL_ASAN](../ntoskrnl/ksan/README.md) checks selected x86 kernel accesses to Special Pool in debug builds. General pool, stack and race detection remain outside its coverage. |
+| Linux | The amd64 NT 10 `lxcore` supports route dump completion, PTY packet mode, terminal controls, canonical input and devpts limits. |
+| ARM64 and FEX | [Build instructions](arm64-fex.md) for NT 10, WoW64, CHPE, FEX and the i386 guest. FreeLoader reached its setup menu in QEMU. Emulated applications still need testing. |
+| RISC-V | [ARCH=riscv64](../boot/riscv64/README.md) builds a standalone OpenSBI supervisor and native PE32+ loader. QEMU passed all 15 tests in both Debug and Release. Full NT executive startup, imports and TLS remain unsupported. |
 
 ## Validation
 
 MinGW GCC 14 linked the selected i386 NT 5.2 targets, the NT 6.1 network
 and media targets, the amd64 NT 5.2 Hyper-V targets and amd64 NT 10 lxcore.
-The changed kernel objects compiled with traps enabled. The full kernel and
-installation media have not been validated.
+The changed kernel objects compiled with traps enabled. The NT 5.2 i386
+HID, camera and Bluetooth drivers linked. Mock pairing and notification
+tests passed. The NT 6.3 i386 media libraries linked and the host WAV parser
+tests passed. The NT 10 builds resolved 1,323 C++ forwarders on both x86
+architectures and 958 i386 ICU forwarders. These checks do not establish
+device operation, COM registration, playback or full image boot.
 
 * Run [smoke.cmd](../base/applications/cmdutils/dism/smoke.cmd) with the path to
   the built dism.exe on a scratch guest. It compares a captured and restored
@@ -71,5 +76,5 @@ installation media have not been validated.
   builds of those tests passed. A host encoder test produced SBC frames
   decoded by FFmpeg. These checks cover protocol data only.
 * Compile `subsystems/linux/tests/netlink_route_dump.c` with a Linux compiler
-  and run it inside the subsystem. The test passed on the Linux reference
+  and run it inside the subsystem. Repeat with `subsystems/linux/tests/pty_packet.c`. The test passed on the Linux reference
   host. Guest behavior remains unverified.
