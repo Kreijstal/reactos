@@ -11,3 +11,4 @@
 @ stdcall RtlIsEcCode(ptr)
 @ cdecl -private _errno()
 @ cdecl atan2(double double)
+@ stdcall -private RtlWow64SetEcCodeRange(ptr long long)

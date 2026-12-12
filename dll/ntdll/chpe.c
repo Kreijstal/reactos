@@ -371,6 +371,24 @@ ChpepUpdateCodeRange(ULONG_PTR Address, ULONG Length, BOOLEAN Mark)
 }
 
 #ifdef ENABLE_FEX_ARM64EC
+/* The FEX Windows allocator owns these dynamic code ranges. They do
+ * not appear on the list of loaded PE images. */
+NTSTATUS NTAPI
+RtlWow64SetEcCodeRange(PVOID Base, SIZE_T Size, BOOLEAN Mark)
+{
+    NTSTATUS Status;
+    if (!ChpeEcCodeBitmap || !Base || !Size || Size > MAXULONG)
+        return STATUS_INVALID_PARAMETER;
+    if (Mark)
+    {
+        Status = ChpepCommitImageBitmap((ULONG_PTR)Base, (ULONG)Size);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    ChpepUpdateCodeRange((ULONG_PTR)Base, (ULONG)Size, Mark);
+    return STATUS_SUCCESS;
+}
+
 VOID NTAPI
 ChpeUnregisterImage(PVOID Base, ULONG Size)
 {
@@ -677,7 +695,13 @@ ChpeInitializeProcess(VOID)
         return STATUS_SUCCESS;
 
 #ifdef ENABLE_FEX_ARM64EC
-    if (!ChpeRegisterArm64EcImage(NtCurrentPeb()->ImageBaseAddress))
+    /* FEX dispatches native NTDLL targets through its ARM64 return
+     * bridge. Mark the module before the first translated import call. */
+    extern PLDR_DATA_TABLE_ENTRY LdrpNtDllDataTableEntry;
+    if (!ChpeRegisterArm64EcImage(NtCurrentPeb()->ImageBaseAddress) ||
+        !LdrpNtDllDataTableEntry ||
+        !NT_SUCCESS(RtlWow64SetEcCodeRange(LdrpNtDllDataTableEntry->DllBase,
+                                           LdrpNtDllDataTableEntry->SizeOfImage, TRUE)))
     {
         ChpepFreeProcessData();
         return STATUS_INVALID_IMAGE_FORMAT;
