@@ -81,6 +81,14 @@ static void WlanInvalidHandle_test(void)
     PWLAN_PROFILE_INFO_LIST pList = NULL;
     DWORD ret, dwNegotiated = 0;
 
+    WLAN_PHY_RADIO_STATE radio = {0, dot11_radio_state_on, dot11_radio_state_unknown};
+
+    ret = WlanSetInterface(hBogus, &InterfaceGuid, wlan_intf_opcode_radio_state,
+                           sizeof(radio), &radio, NULL);
+    ok(ret == ERROR_INVALID_HANDLE, "WlanSetInterface invalid handle returned %lu\n", ret);
+    ret = WlanSetInterface(hBogus, &InterfaceGuid, wlan_intf_opcode_radio_state,
+                           0, &radio, NULL);
+    ok(ret == ERROR_INVALID_PARAMETER, "WlanSetInterface zero size returned %lu\n", ret);
     ret = WlanEnumInterfaces(hBogus, NULL, &pIfList);
     ok(ret == ERROR_INVALID_HANDLE, "WlanEnumInterfaces: expected ERROR_INVALID_HANDLE, got %lu\n", ret);
     ret = WlanGetProfileList(hBogus, &InterfaceGuid, NULL, &pList);
@@ -94,6 +102,12 @@ static void WlanInvalidHandle_test(void)
         skip("WlanSvc not running (WlanOpenHandle=%lu); closed handle not tested\n", ret);
         return;
     }
+
+    /* Exercise the RPC validator without changing the radio. */
+    ret = WlanSetInterface(hClient, &InterfaceGuid, wlan_intf_opcode_radio_state,
+                           sizeof(radio) - 1, &radio, NULL);
+    ok(ret == ERROR_INVALID_PARAMETER || ret == ERROR_NOT_SUPPORTED,
+       "WlanSetInterface short radio state returned %lu\n", ret);
 
     /* A closed handle is no longer in the table. */
     ret = WlanCloseHandle(hClient, NULL);

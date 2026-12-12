@@ -23,6 +23,12 @@ list(APPEND SOURCE
     wlansvc.h
     ${CMAKE_CURRENT_BINARY_DIR}/wlansvc_s.c)
 
+if(ENABLE_WIFICX)
+    include_directories(${REACTOS_SOURCE_DIR}/sdk/include/reactos/drivers/ndisuio)
+    list(APPEND SOURCE device.c supplicant.c native.h)
+    add_definitions(-DWLANSVC_NATIVE)
+endif()
+
 add_executable(wlansvc ${SOURCE} wlansvc.rc)
 
 if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
@@ -35,5 +41,8 @@ endif()
 
 set_module_type(wlansvc win32cui UNICODE)
 add_importlibs(wlansvc advapi32 crypt32 rpcrt4 iphlpapi kernel32_vista msvcrt kernel32 ntdll)
+if(ENABLE_WIFICX)
+    add_importlibs(wlansvc bcrypt)
+endif()
 add_pch(wlansvc precomp.h SOURCE)
 add_cd_file(TARGET wlansvc DESTINATION reactos/system32 FOR all)

@@ -31,6 +31,11 @@
 #define IOCTL_NDISUIO_SET_OID_VALUE \
             CTL_CODE(FILE_DEVICE_NETWORK, 0x205, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+/* ReactOS extension. Input is a ULONG timeout in milliseconds, output
+ * is one Ethernet frame. Regular ReadFile keeps its infinite wait. */
+#define IOCTL_NDISUIO_READ_PACKET_TIMEOUT \
+            CTL_CODE(FILE_DEVICE_NETWORK, 0x810, METHOD_BUFFERED, FILE_READ_ACCESS)
+
 /* Passed as a parameter to IOCTL_NDISUIO_QUERY_OID_VALUE */
 typedef struct _NDISUIO_QUERY_OID
 {

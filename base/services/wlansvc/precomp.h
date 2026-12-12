@@ -18,5 +18,8 @@
 #include <ndk/obfuncs.h>
 
 #include "wlansvc.h"
+#ifdef WLANSVC_NATIVE
+#include "native.h"
+#endif
 
 #endif /* _WLANSVC_PCH_ */
