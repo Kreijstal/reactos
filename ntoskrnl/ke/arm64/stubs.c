@@ -406,7 +406,7 @@ KeSwitchKernelStack(
 
     /* Save the old stack base for return value */
     OldStackBase = CurrentThread->StackBase;
-    OldStackLimit = CurrentThread->StackLimit;
+    OldStackLimit = (ULONG_PTR)CurrentThread->StackLimit;
     __asm__ __volatile__("mov %0, x29" : "=r"(OldFramePointer));
 
     /* Compute size of current stack contents */
@@ -511,8 +511,13 @@ KeSwitchKernelStack(
 
     /* Update stack limits and mark as large stack */
     CurrentThread->StackBase = StackBase;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    CurrentThread->StackLimit = StackLimit;
+    CONTAINING_RECORD(CurrentThread, ETHREAD, Tcb)->LargeStack = TRUE;
+#else
     CurrentThread->StackLimit = (ULONG_PTR)StackLimit;
     CurrentThread->LargeStack = TRUE;
+#endif
 
     /*
      * Physically adjust SP and FP (X29) to the new stack.

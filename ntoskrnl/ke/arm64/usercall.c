@@ -9,6 +9,12 @@
 #define NDEBUG
 #include <debug.h>
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+#define KiThreadCallbackStack(Thread) (CONTAINING_RECORD((Thread), ETHREAD, Tcb)->CallbackStack)
+#else
+#define KiThreadCallbackStack(Thread) ((Thread)->CallbackStack)
+#endif
+
 VOID
 KiTrapReturn(
     _In_ PKTRAP_FRAME TrapFrame,
@@ -234,7 +240,7 @@ KiSystemService(
     {
         _SEH2_TRY
         {
-            GdiBatchCount = Thread->Teb->GdiBatchCount;
+            GdiBatchCount = ((PTEB)Thread->Teb)->GdiBatchCount;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -529,13 +535,13 @@ KiUserModeCallout(
         }
     }
 
-    CalloutFrame->CallbackStack = (ULONG_PTR)CurrentThread->CallbackStack;
+    CalloutFrame->CallbackStack = (ULONG_PTR)KiThreadCallbackStack(CurrentThread);
     CalloutFrame->InitialStack = (ULONG_PTR)CurrentThread->InitialStack;
 
     TrapFrame = CurrentThread->TrapFrame;
     CalloutFrame->ExceptionFrame.TrapFrame = (ULONG_PTR)TrapFrame;
 
-    CurrentThread->CallbackStack = CalloutFrame;
+    KiThreadCallbackStack(CurrentThread) = CalloutFrame;
 
     _disable();
 
@@ -657,7 +663,7 @@ NtCallbackReturn(
     PKTRAP_FRAME CallbackTrapFrame, TrapFrame;
 
     CurrentThread = KeGetCurrentThread();
-    CalloutFrame = CurrentThread->CallbackStack;
+    CalloutFrame = KiThreadCallbackStack(CurrentThread);
     if (CalloutFrame == NULL)
     {
         return STATUS_NO_CALLBACK_ACTIVE;
@@ -679,7 +685,7 @@ NtCallbackReturn(
 
     CurrentThread->InitialStack = (PVOID)CalloutFrame->InitialStack;
     CurrentThread->TrapFrame = TrapFrame;
-    CurrentThread->CallbackStack = (PVOID)CalloutFrame->CallbackStack;
+    KiThreadCallbackStack(CurrentThread) = (PVOID)CalloutFrame->CallbackStack;
 
     _enable();
 

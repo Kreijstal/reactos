@@ -469,7 +469,11 @@ KiInitializeKernel(_Inout_ PKPROCESS InitProcess,
     {
         InitThread->InitialStack = KiArm64P0BootStack;
         InitThread->StackBase = KiArm64P0BootStack;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+        InitThread->StackLimit = KiArm64P0BootStackLimit;
+#else
         InitThread->StackLimit = (ULONG_PTR)KiArm64P0BootStackLimit;
+#endif
     }
 
     InitThread->NextProcessor = Number;
