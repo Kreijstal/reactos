@@ -16,6 +16,9 @@
 #include <debug.h>
 
 #include "entrypoint.h"
+#ifdef _M_ARM64
+#include "arm64/fex.h"
+#endif
 
 typedef MEMORY_BASIC_INFORMATION32 *PMEMORY_BASIC_INFORMATION32;
 
@@ -43,6 +46,7 @@ static WCHAR Kernel32Path[MAX_PATH];
 PVOID NtDll32LdrpRoutine = NULL;
 PVOID NtDll32KiUserExceptionDispatcher = NULL;
 
+#ifndef _M_ARM64
 void SetupFs(ULONG_PTR segSelector);
 void EnterApc32(PVOID pEnterCtx,
                 SIZE_T cbCtxSize,
@@ -265,6 +269,8 @@ Wow64CopyContext64To32(PI386_CONTEXT pContext32,
 }
 
 /* From wine/dlls/ntdll/unix/env.c */
+#endif
+
 static inline void dup_unicode_string( const UNICODE_STRING *src, WCHAR **dst, UNICODE_STRING32 *str )
 {
     if (!src->Buffer) return;
@@ -306,7 +312,7 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
 
     status = NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&wow64_params, 32, &size,
                                       MEM_COMMIT, PAGE_READWRITE );
-    ASSERT( !status );
+    if (!NT_SUCCESS(status)) return NULL;
 
     wow64_params->MaximumLength   = size;
     wow64_params->Length          = size;
@@ -353,7 +359,11 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
      */
     {
         static const WCHAR ArchEntry[]   = L"PROCESSOR_ARCHITECTURE=x86";
+#ifdef _M_ARM64
+        static const WCHAR Arch64Entry[] = L"PROCESSOR_ARCHITEW6432=ARM64";
+#else
         static const WCHAR Arch64Entry[] = L"PROCESSOR_ARCHITEW6432=AMD64";
+#endif
         WCHAR *envSrc = params->Environment;
         WCHAR *envDst = NULL;
         WCHAR *out;
@@ -374,7 +384,7 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
                    + 1) * sizeof(WCHAR);
         status = NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&envDst, 32, &envSize,
                                           MEM_COMMIT, PAGE_READWRITE );
-        ASSERT( !status );
+        if (!NT_SUCCESS(status)) return NULL;
 
         out = envDst;
         if (envSrc)
@@ -575,7 +585,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
 static
 NTSTATUS 
 Wow64WinHandler(ULONG syscallNum, 
-                ULONG* pArgs)
+                UINT* pArgs)
 {
     ANSI_STRING ImportStr = RTL_CONSTANT_STRING("sdwhwin32");
     static PSYSTEM_SERVICE_TABLE pServiceTable = NULL; 
@@ -584,7 +594,7 @@ Wow64WinHandler(ULONG syscallNum,
     NTSTATUS Status;
         
     ULONG_PTR *HandlerTable = NULL;
-    NTSTATUS (*Service)(ULONG* pArgs) = NULL;
+    NTSTATUS (*Service)(UINT* pArgs) = NULL;
     
     static const char* mapping[] = 
     {
@@ -656,7 +666,7 @@ Wow64WinHandler(ULONG syscallNum,
 static
 NTSTATUS
 Wow64DispatchSystemService(ULONG syscallNum,
-                           ULONG* pArgs)
+                           UINT* pArgs)
 {
     NTSTATUS status;
 
@@ -880,6 +890,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(ApphelpCacheControl);
         WINE_WOW_IMPL_CASE(SuspendThread);
         WINE_WOW_IMPL_CASE(GetContextThread);
+#ifdef _M_ARM64
+        WINE_WOW_IMPL_CASE(SetContextThread);
+#endif
 
         case NumTerminateThread:
         {
@@ -888,6 +901,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
             
             DPRINT1("Terminating thread %p with a WOW64 call from %p\n", hThread, NtCurrentProcess());
             
+#ifdef _M_ARM64
+            Fex.ThreadTerm(hThread ? hThread : NtCurrentThread(), uCode);
+#endif
             status = NtTerminateThread(hThread, uCode);
             break;
         }
@@ -898,7 +914,13 @@ Wow64DispatchSystemService(ULONG syscallNum,
             
             DPRINT1("Terminating process %p with a WOW64 call from %p\n", hProcess, NtCurrentProcess());
             
+#ifdef _M_ARM64
+            Fex.ProcessTerm(hProcess, FALSE, 0);
+#endif
             status = NtTerminateProcess(hProcess, uCode);
+#ifdef _M_ARM64
+            Fex.ProcessTerm(hProcess, TRUE, status);
+#endif
             break;
         }
         case NumQueryDebugFilterState:
@@ -942,7 +964,7 @@ Wow64DispatchSystemService(ULONG syscallNum,
 NTSTATUS
 WINAPI
 Wow64SystemServiceEx(ULONG syscallNum,
-                     ULONG* pArgs)
+                     UINT* pArgs)
 {
     NTSTATUS status;
 
@@ -1026,6 +1048,7 @@ wow64_NtOpenThread(UINT* pArgs)
     return Status;
 }
 
+#ifndef _M_ARM64
 NTSTATUS
 WINAPI
 wow64_NtContinue(UINT *pArgs)
@@ -1098,6 +1121,8 @@ wow64_NtCreateThread(UINT* pArgs)
 
     return Status;
 }
+
+#endif
 
 NTSTATUS
 NTAPI
@@ -1195,6 +1220,7 @@ wow64_NtSuspendThread(UINT* pArgs)
     return NtSuspendThread(hThread, pSuspendCount);
 }
 
+#ifndef _M_ARM64
 NTSTATUS
 NTAPI
 wow64_NtGetContextThread(UINT *pArgs)
@@ -1223,6 +1249,8 @@ wow64_NtGetContextThread(UINT *pArgs)
     pContext32->ContextFlags = ContextFlags32;
     return STATUS_SUCCESS;
 }
+
+#endif
 
 /* The checks a set information call makes on its buffer, in their order */
 static
@@ -1491,6 +1519,7 @@ DllMain(HANDLE hDll,
     return TRUE;
 }
 
+#ifndef _M_ARM64
 static
 PULONG
 GetKernelCallbackTable32()
@@ -1547,6 +1576,8 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
     return frame.status;
 }
 
+#endif
+
 static
 VOID
 SetupNls(PPEB Peb, 
@@ -1593,7 +1624,12 @@ Wow64CheckSystemCallNumbers(PVOID NtDll32Base)
 
     for (i = 0; i < _countof(Stubs); i++)
     {
+#ifdef _M_ARM64
+        Code = RtlFindExportedRoutineByName(NtDll32Base, Stubs[i].Name.Buffer);
+        Status = Code ? STATUS_SUCCESS : STATUS_ENTRYPOINT_NOT_FOUND;
+#else
         Status = LdrGetProcedureAddress(NtDll32Base, (PANSI_STRING)&Stubs[i].Name, 0, (PVOID*)&Code);
+#endif
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("WOW64: 32-bit ntdll.dll has no %Z: 0x%08lx\n", &Stubs[i].Name, Status);
@@ -1615,6 +1651,7 @@ Wow64CheckSystemCallNumbers(PVOID NtDll32Base)
     return STATUS_SUCCESS;
 }
 
+#ifndef _M_ARM64
 static
 VOID
 Wow64InitSysWow64Paths(VOID)
@@ -1633,6 +1670,8 @@ Wow64InitSysWow64Paths(VOID)
     RtlInitUnicodeString(&Kernel32Str, Kernel32Path);
 }
 
+#endif
+
 static
 NTSTATUS
 Wow64InitProcess(PCONTEXT pContext)
@@ -1643,6 +1682,11 @@ Wow64InitProcess(PCONTEXT pContext)
     PPEB Peb = NtCurrentPeb();
     IMAGE_NT_HEADERS32 *NtHeaders = NULL;
 
+#ifdef _M_ARM64
+    NtDll32 = Wow64FexGuestNtdll();
+    if (!NtDll32)
+        return STATUS_DLL_NOT_FOUND;
+#else
     Wow64InitSysWow64Paths();
 
     Status = Wow64InitEntrypointTranslation();
@@ -1661,6 +1705,7 @@ Wow64InitProcess(PCONTEXT pContext)
         return Status;
     }
 
+#endif
     Status = Wow64CheckSystemCallNumbers(NtDll32);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -1677,6 +1722,7 @@ Wow64InitProcess(PCONTEXT pContext)
     }
     
     ProcParams32 = build_wow64_parameters(Peb->ProcessParameters);
+    if (!ProcParams32) return STATUS_NO_MEMORY;
     WowPeb->ProcessParameters = PtrToUlong(ProcParams32);
     
     /* FIXME: hack for process heaps */
@@ -1699,12 +1745,20 @@ Wow64InitProcess(PCONTEXT pContext)
     /* Set up codepage translation data */
     SetupNls(Peb, WowPeb);
     
+#ifndef _M_ARM64
     /* Change image path name */
     ProcParams32->ImagePathName.Buffer = PtrToUlong(Peb->ProcessParameters->ImagePathName.Buffer);
     ProcParams32->ImagePathName.Length = Peb->ProcessParameters->ImagePathName.Length;
     ProcParams32->ImagePathName.MaximumLength = Peb->ProcessParameters->ImagePathName.MaximumLength;
+#endif
     ProcParams32->Flags |= RTL_USER_PROCESS_PARAMETERS_NORMALIZED;
     
+#ifdef _M_ARM64
+    NtDll32LdrpRoutine = RtlFindExportedRoutineByName(NtDll32, ImportLdrInitializeThunkStr.Buffer);
+    NtDll32KiUserExceptionDispatcher = RtlFindExportedRoutineByName(NtDll32, ImportUserExceptionDispatcherStr.Buffer);
+    if (!NtDll32LdrpRoutine || !NtDll32KiUserExceptionDispatcher)
+        return STATUS_ENTRYPOINT_NOT_FOUND;
+#else
     Status = LdrGetProcedureAddress(NtDll32, 
                                     &ImportLdrInitializeThunkStr, 
                                     0, 
@@ -1727,10 +1781,12 @@ Wow64InitProcess(PCONTEXT pContext)
         return Status;
     }
     
+#endif
     DPRINT("Getting init function ptr %p\n", NtDll32LdrpRoutine);
     return STATUS_SUCCESS;
 }
 
+#ifndef _M_ARM64
 LONG
 Wow64UnhandledExceptionHandler(IN PEXCEPTION_POINTERS ExceptionInfo);
 
@@ -1904,3 +1960,25 @@ Wow64LdrpInitialize(PCONTEXT pContext)
     
     Wow64InitThread(pContext);
 }
+#else
+static ULONG NTAPI
+Wow64InitFexProcess(PRTL_RUN_ONCE Once, PVOID Context, PVOID *Result)
+{
+    NTSTATUS Status = Wow64InitProcess(Context);
+    if (NT_SUCCESS(Status))
+        Status = Wow64FexProcessInit();
+    if (!NT_SUCCESS(Status))
+        RtlExitUserProcess(Status);
+    return TRUE;
+}
+
+VOID WINAPI
+Wow64LdrpInitialize(PCONTEXT Context)
+{
+    static RTL_RUN_ONCE Once;
+    NTSTATUS Status = RtlRunOnceExecuteOnce(&Once, Wow64InitFexProcess, Context, NULL);
+    if (NT_SUCCESS(Status))
+        Status = Wow64FexThreadInit(Context);
+    RtlExitUserProcess(Status);
+}
+#endif

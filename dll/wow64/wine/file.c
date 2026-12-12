@@ -21,6 +21,9 @@
 
 
 #include "ros_wow64_private.h"
+#ifdef _M_ARM64
+#include "arm64/fex.h"
+#endif
 
 /* StatusBlock64->Pointer is cleared by the kernel when doing async IO */
 typedef struct _WOW64_IOSB_STORAGE
@@ -46,7 +49,7 @@ AppendIosbStorage(PWOW64_IOSB_STORAGE Current,
     NewBlock->StatusBlock64.Pointer = StatusBlock32;
     NewBlock->Next = NULL;
     
-    while (InterlockedCompareExchangePointer(&Current->Next,
+    while (InterlockedCompareExchangePointer((PVOID volatile *)&Current->Next,
                                              NewBlock, 
                                              NULL) != NULL)
     {
@@ -546,8 +549,14 @@ NTSTATUS WINAPI wow64_NtReadFile(UINT *args)
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
 
+#ifdef _M_ARM64
+    Fex.NotifyReadFile(handle, buffer, len, FALSE, 0);
+#endif
     status = NtReadFile(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
                          AllocIosbStorage(io32, &IosbStorage), buffer, len, offset, key);
+#ifdef _M_ARM64
+    Fex.NotifyReadFile(handle, buffer, len, TRUE, status);
+#endif
 
     FreeIosbStorage(IosbStorage, io32, status);
 
@@ -682,7 +691,7 @@ NTSTATUS WINAPI wow64_NtSetInformationFile(UINT *args)
             memcpy(info->FileName, name.Buffer, info->FileNameLength);
             status = NtSetInformationFile(handle, AllocIosbStorage(io32, &IosbStorage), info, size, class);
         }
-        else status = IosbStorage->StatusBlock64.Status = STATUS_INVALID_PARAMETER_3;
+        else return STATUS_INVALID_PARAMETER_3;
         break;
 
     case FileCompletionInformation:   /* FILE_COMPLETION_INFORMATION */
@@ -695,12 +704,12 @@ NTSTATUS WINAPI wow64_NtSetInformationFile(UINT *args)
             info.Key  = UlongToPtr(info32->CompletionKey);
             status = NtSetInformationFile(handle, AllocIosbStorage(io32, &IosbStorage), &info, sizeof(info), class);
         }
-        else status = IosbStorage->StatusBlock64.Status = STATUS_INVALID_PARAMETER_3;
+        else return STATUS_INVALID_PARAMETER_3;
         break;
 
     default:
         FIXME("unsupported class %u\n", class);
-        status = IosbStorage->StatusBlock64.Status = STATUS_INVALID_INFO_CLASS;
+        return STATUS_INVALID_INFO_CLASS;
         break;
     }
     FreeIosbStorage(IosbStorage, io32, status);
