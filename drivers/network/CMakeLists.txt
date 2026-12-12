@@ -1,5 +1,8 @@
 
 add_subdirectory(afd)
+if(ENABLE_AFUNIX)
+    add_subdirectory(afunix)
+endif()
 add_subdirectory(dd)
 add_subdirectory(ndis)
 add_subdirectory(ndisuio)
