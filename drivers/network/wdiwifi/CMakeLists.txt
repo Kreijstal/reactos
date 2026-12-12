@@ -1,4 +1,7 @@
 remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
+if(ENABLE_WIFICX)
+    include_directories(BEFORE ../netadaptercx/reactos/ddk)
+endif()
 add_definitions(-D_WIN32_WINNT=0xA00 -DNTDDI_VERSION=0x0A000000)
 
 list(APPEND SOURCE

@@ -1,3 +1,8 @@
+if(ENABLE_WIFICX)
+    include(netcx26.cmake)
+    add_registry_inf(netadaptercx_reg.inf)
+    return()
+endif()
 
 remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 

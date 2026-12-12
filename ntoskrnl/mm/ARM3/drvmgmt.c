@@ -251,4 +251,29 @@ MmIsVerifierEnabled(OUT PULONG VerifierFlags)
     return STATUS_NOT_SUPPORTED;
 }
 
+LOGICAL
+NTAPI
+MmIsDriverVerifyingByAddress(
+    _In_ PVOID AddressWithinSection)
+{
+    PLDR_DATA_TABLE_ENTRY LdrEntry;
+    LOGICAL Verifying = FALSE;
+
+    /* Nothing is verified until the verifier has thunked its first driver */
+    if (!MiVerifierDriverAddedThunkListHead.Flink)
+        return FALSE;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceSharedLite(&PsLoadedModuleResource, TRUE);
+
+    LdrEntry = MiLookupDataTableEntry(AddressWithinSection);
+    if (LdrEntry != NULL)
+        Verifying = (LdrEntry->Flags & LDRP_IMAGE_VERIFYING) != 0;
+
+    ExReleaseResourceLite(&PsLoadedModuleResource);
+    KeLeaveCriticalRegion();
+
+    return Verifying;
+}
+
 /* EOF */
