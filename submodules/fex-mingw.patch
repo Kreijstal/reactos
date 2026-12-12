@@ -87,6 +87,14 @@ index 201976f..6a99530 100644
 -DLLEXPORT_FUNC(int, __mingw_vsprintf, (char* __restrict__ Dest, const char* __restrict__ Format, va_list Args)) {
 +DLLEXPORT_FUNC(int, __mingw_vsprintf, (char* __restrict__ Dest, const char* __restrict__ Format, va_list Args) noexcept) {
    int ret = vsprintf(Dest, Format, Args);
+diff --git a/Source/Windows/Common/FEXUnixLib.cpp b/Source/Windows/Common/FEXUnixLib.cpp
+index 493d1f5..ff4badc 100644
+--- a/Source/Windows/Common/FEXUnixLib.cpp
++++ b/Source/Windows/Common/FEXUnixLib.cpp
+@@ -21,2 +21,3 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
+
++#define __REACTOS__ 1
+ namespace FEX::Windows::UnixLib {
 diff --git a/Source/Windows/Common/WinAPI/Alloc.cpp b/Source/Windows/Common/WinAPI/Alloc.cpp
 index e91d25a..6943ba5 100644
 --- a/Source/Windows/Common/WinAPI/Alloc.cpp
@@ -147,7 +155,7 @@ index e91d25a..6943ba5 100644
 +#endif
    return WinAPIReturn(NtFreeVirtualMemory(NtCurrentProcess(), &lpAddress, &dwSize, dwFreeType));
 diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
-index bb45d1d..824c356 100644
+index bb45d1d..13571f0 100644
 --- a/Source/Windows/WOW64/Module.cpp
 +++ b/Source/Windows/WOW64/Module.cpp
 @@ -1,2 +1,3 @@
@@ -175,6 +183,11 @@ index bb45d1d..824c356 100644
 -#ifdef __REACTOS__
 +#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
  static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
+@@ -934,3 +936,3 @@ static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
+   register uint64_t Argument4 asm("x4") = Context.Edi;
+-  asm volatile("brk #0xf002"
++  asm volatile("brk #0xf003"
+                : "+r"(Service)
 @@ -943,3 +945,3 @@ static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
  // Returns true if exception dispatch should be halted and the execution context restored to Ptrs->Context
 -#ifdef __REACTOS__
