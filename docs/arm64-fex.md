@@ -29,8 +29,9 @@ python3 submodules/check-fex.py ../arm64 --guest ../arm64/wow64-guest/dll/ntdll/
     --guest-kernel32 ../arm64/wow64-guest/dll/win32/kernel32/kernel32.dll
 ```
 
-The patch selects FEX's native ReactOS dispatch path and adjusts a MinGW
-exception specification. Apply it once to the pinned FEX checkout. FEX builds
+The patch selects ReactOS dispatch and debug services, disables Linux-only
+runtime hints, registers ARM64EC code ranges and adjusts a MinGW exception
+specification. Apply it once to the pinned FEX checkout. FEX builds
 in two independent directories under FEX_BUILD_ROOT. FEX_BUILD_JOBS defaults
 to two per front end. Use the same target version across the guest and host.
 The wow64_guest target builds the guest payload for image packaging. A loader
@@ -39,9 +40,10 @@ or ABI change requires rebuilding the affected DLLs with matching headers.
 ## What has been checked
 
 * The ARM64 kernel, HAL, UEFI loader, Kernel32, NTDLL, WoW64 DLLs, both FEX
-  DLLs and i386 guest NTDLL and Kernel32 linked. A minimal FAT image reached
-  kernel interrupt controller and ARM3 memory initialization under QEMU virt
-  with AAVMF, one CPU, GICv3 and 1 GiB RAM.
+  DLLs and i386 guest NTDLL and Kernel32 linked. The minimal FAT image mounted
+  an NVMe disk, started the session manager and loaded win32k.sys and ftfd.dll
+  under QEMU virt with AAVMF, one CPU, GICv3 and 1 GiB RAM. The reduced
+  user-mode payload then stopped with STATUS_DLL_NOT_FOUND.
 * The Python test compares named PE imports, the callbacks resolved by the
   two loaders and five required guest entry points. It checks names only.
   Host tests exercised CPU area layout and emulator work queue operations.
@@ -53,20 +55,18 @@ or ABI change requires rebuilding the affected DLLs with matching headers.
 
 ## Remaining runtime checks
 
-Boot through kernel initialization and session startup, then launch native
+Complete session startup with a full system image, then launch native
 ARM64, i386 and x64 test programs and check their return codes, exceptions
 and child threads. Confirm SysWOW64 redirection and DLL loading in the guest.
 NtCreateThread supports same-process x86 contexts. Remote threads, fixed
 stacks and extended XSTATE contexts are unsupported. A real process handle
 also needs query access. A suspended thread has no guest CPU state in TLS
-until it starts. A
-complete image boot, emulated application execution and general compatibility
-with Windows ARM64EC applications have not been established.
+until it starts. Full boot and Win32 application compatibility remain
+unverified.
 
 ## Guest smoke test
 
-Run this from the source root to produce ARM64, x86 and x64 test programs
-using only the Kernel32 import library.
+Run this from the source root to build ARM64, x86 and x64 test programs.
 
 ```sh
 sh modules/rostests/tests/fex/build.sh ../probes
@@ -100,3 +100,35 @@ LOADED and the drive letter assignment. Reaching these messages alone does
 not demonstrate user-mode execution. On this QEMU machine, legacy VirtIO
 PCI failed to find the storage adapter. Modern VirtIO found it but failed
 interrupt setup. The NVMe configuration progressed further.
+
+## Test guest startup without the Win32 subsystem
+
+The probe build also produces three native-subsystem executables that import
+only NTDLL. Use the image builder's `--native-test` option on a fresh output
+path. The script puts the chosen executable in the initial process slot on
+the disposable FAT disk. The real smss.exe in the build tree is unchanged.
+
+```sh
+python3 modules/rostests/tests/fex/boot-image.py ../arm64 ../probe.img \
+    --native-test ../probes/native-x86_64.exe
+```
+
+Boot probe.img with the same NVMe command. Repeat with native-aarch64.exe
+as a control and native-i686.exe for WoW64. The pass condition is a serial
+message from the program itself containing `FEX native test reached` and
+the expected architecture. A stop 0x71 follows when the initial process
+exits. It is expected for this test only. A stop without the marker is a
+failure. These probes exercise the guest loader, instruction translation
+and NTDLL calls. They do not start a desktop or exercise the Win32 APIs.
+
+
+## Observed serial output
+
+All three native-subsystem probes reached their entry points on separate
+QEMU NVMe disks. The x86 and x64 runs used FEX. PEB addresses may vary.
+
+```text
+FEX native test reached arm64 entry point, PEB 00007FFFFFFA0000
+FEX native test reached i386 entry point, PEB 7FFC1000
+FEX native test reached amd64 entry point, PEB 00007FFFFFFA0000
+```
