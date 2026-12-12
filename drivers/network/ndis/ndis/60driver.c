@@ -292,6 +292,10 @@ NdisMDeregisterMiniportDriver(
     if (Block->RegistryPath.Buffer)
         ExFreePoolWithTag(Block->RegistryPath.Buffer, NDIS6_DRIVER_TAG);
 
+#ifdef ENABLE_WDI
+    if (Block->UnhookedCharacteristics)
+        ExFreePoolWithTag(Block->UnhookedCharacteristics, 'SIDN');
+#endif
     ExFreePoolWithTag(Block, NDIS6_DRIVER_TAG);
 }
 

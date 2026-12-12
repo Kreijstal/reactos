@@ -103,6 +103,9 @@ typedef struct _LOGICAL_ADAPTER
      * legacy NDIS 5.x adapters; the void* points at a NDIS6_ADAPTER_EXT
      * (declared in ndis6_internal.h) when the adapter is bound to an
      * NDIS 6 miniport driver. */
+#ifdef ENABLE_WDI
+    NDIS_HANDLE                 HookAdapterHandle;
+#endif
     BOOLEAN                     IsNdis6;                /* TRUE if NDIS 6 miniport */
     PVOID                       Ndis6Context;           /* PNDIS6_ADAPTER_EXT */
     PVOID                       WdfReserved[4];         /* NdisGetDeviceReservedExtension area
