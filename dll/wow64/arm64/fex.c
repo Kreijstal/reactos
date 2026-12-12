@@ -7,6 +7,7 @@
  */
 #include "../ros_wow64_private.h"
 #include "fex.h"
+#include <pseh/pseh2.h>
 
 /* Windows 10 2004 prefix shared by FEX and ntdll/arm64/wow64.c. */
 typedef struct
@@ -101,7 +102,72 @@ NTSTATUS Wow64FexProcessInit(VOID)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS Wow64FexThreadInit(PCONTEXT Native)
+/* The initial ARM64 APC is placed below Native.Sp. Keep the captured
+ * guest arguments above it on the new native stack, including while
+ * suspended. No pointer into the creating thread's stack survives. */
+typedef struct
+{
+    INITIAL_TEB32 Stack;
+    WOW64_CONTEXT Context;
+} GUEST_START;
+
+typedef struct
+{
+    ULONG Routine, NormalContext, SystemArgument1, SystemArgument2;
+    WOW64_CONTEXT Saved;
+} GUEST_APC;
+
+C_ASSERT(FIELD_OFFSET(GUEST_APC, Saved) == 16);
+
+/* This PC identifies a thread created by the guest. The loader normally
+ * enters simulation before returning to this native continuation. */
+static ULONG NTAPI
+GuestStartFailed(PVOID Parameter)
+{
+    RtlExitUserThread(STATUS_UNSUCCESSFUL);
+}
+
+static NTSTATUS
+ValidateGuestStart(const GUEST_START *Start)
+{
+    const INITIAL_TEB32 *Stack = &Start->Stack;
+    const WOW64_CONTEXT *Context = &Start->Context;
+    MEMORY_BASIC_INFORMATION Info;
+    ULONG_PTR Frame;
+    NTSTATUS Status;
+
+    if (Stack->PreviousStackBase || Stack->PreviousStackLimit ||
+        (Context->ContextFlags & WOW64_CONTEXT_XSTATE) == WOW64_CONTEXT_XSTATE)
+        return STATUS_NOT_SUPPORTED;
+    if ((Context->ContextFlags & WOW64_CONTEXT_CONTROL) != WOW64_CONTEXT_CONTROL ||
+        !Context->Eip || !Stack->AllocatedStackBase ||
+        Stack->AllocatedStackBase > Stack->StackLimit ||
+        Stack->StackLimit >= Stack->StackBase || Context->Esp > Stack->StackBase)
+        return STATUS_INVALID_PARAMETER;
+    /* FEX currently mirrors the LDT to its 32-entry GDT. */
+    if ((Context->ContextFlags & WOW64_CONTEXT_SEGMENTS) == WOW64_CONTEXT_SEGMENTS &&
+        (USHORT)Context->SegFs >= 32 * 8)
+        return STATUS_NOT_SUPPORTED;
+    if (Context->Esp < sizeof(GUEST_APC) + 16)
+        return STATUS_STACK_OVERFLOW;
+    Frame = (Context->Esp - sizeof(GUEST_APC) - 16) & ~(ULONG_PTR)15;
+    if (Frame < Stack->StackLimit)
+        return STATUS_STACK_OVERFLOW;
+
+    Status = NtQueryVirtualMemory(NtCurrentProcess(), (PVOID)Frame, MemoryBasicInformation,
+                                  &Info, sizeof(Info), NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if ((ULONG_PTR)Info.AllocationBase != Stack->AllocatedStackBase ||
+        Info.State != MEM_COMMIT || (Info.Protect & PAGE_GUARD) ||
+        !(Info.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) ||
+        (ULONG_PTR)Info.BaseAddress + Info.RegionSize < Context->Esp)
+        return STATUS_INVALID_ADDRESS;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+InitializeGuestThread(const GUEST_START *Start)
 {
     PTEB Teb = NtCurrentTeb();
     PTEB32 Guest = NtCurrentTeb32();
@@ -109,7 +175,9 @@ NTSTATUS Wow64FexThreadInit(PCONTEXT Native)
     PIMAGE_NT_HEADERS32 Image;
     INITIAL_TEB Stack;
     GUEST_CPU Cpu = {0};
-    PWOW64_CONTEXT Context = &Cpu.Context, Saved;
+    PWOW64_CONTEXT Context = &Cpu.Context;
+    GUEST_APC Frame = {0};
+    ULONG_PTR Address;
     PULONG Args;
     PVOID Bop;
     NTSTATUS Status;
@@ -125,15 +193,31 @@ NTSTATUS Wow64FexThreadInit(PCONTEXT Native)
     if (!Image || Image->FileHeader.Machine != IMAGE_FILE_MACHINE_I386)
         return STATUS_INVALID_IMAGE_FORMAT;
 
-    Status = RtlCreateUserStack(max(0x10000, Image->OptionalHeader.SizeOfStackCommit),
-                                Image->OptionalHeader.SizeOfStackReserve, 0x7fffffff,
-                                PAGE_SIZE, 0x10000, &Stack);
-    if (!NT_SUCCESS(Status))
-        return Status;
-    if ((ULONG_PTR)Stack.StackBase > 0x80000000ULL)
+    Bop = Fex.GetBopCode();
+    if (!Bop || (ULONG_PTR)Bop > MAXULONG)
+        return STATUS_INVALID_ADDRESS;
+
+    if (Start)
     {
-        RtlFreeUserStack(Stack.AllocatedStackBase);
-        return STATUS_CONFLICTING_ADDRESSES;
+        Status = ValidateGuestStart(Start);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Stack.StackBase = ULongToPtr(Start->Stack.StackBase);
+        Stack.StackLimit = ULongToPtr(Start->Stack.StackLimit);
+        Stack.AllocatedStackBase = ULongToPtr(Start->Stack.AllocatedStackBase);
+    }
+    else
+    {
+        Status = RtlCreateUserStack(max(0x10000, Image->OptionalHeader.SizeOfStackCommit),
+                                    Image->OptionalHeader.SizeOfStackReserve, 0x7fffffff,
+                                    PAGE_SIZE, 0x10000, &Stack);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        if ((ULONG_PTR)Stack.StackBase > 0x80000000ULL)
+        {
+            RtlFreeUserStack(Stack.AllocatedStackBase);
+            return STATUS_CONFLICTING_ADDRESSES;
+        }
     }
 
     Guest->NtTib.Self = PtrToUlong(Guest);
@@ -147,13 +231,6 @@ NTSTATUS Wow64FexThreadInit(PCONTEXT Native)
     Guest->StaticUnicodeString.MaximumLength = sizeof(Guest->StaticUnicodeBuffer);
     Guest->StaticUnicodeString.Buffer = PtrToUlong(Guest->StaticUnicodeBuffer);
 
-    Cpu.Machine = IMAGE_FILE_MACHINE_I386;
-    Teb->TlsSlots[WOW64_TLS_CPURESERVED] = &Cpu;
-    Teb->TlsSlots[WOW64_TLS_WOW64INFO] = &GuestInfo;
-    Fex.ThreadInit();
-    Bop = Fex.GetBopCode();
-    if (!Bop || (ULONG_PTR)Bop > MAXULONG)
-        return STATUS_INVALID_ADDRESS;
     Guest->WOW32Reserved = PtrToUlong(Bop);
 
     Context->ContextFlags = WOW64_CONTEXT_FULL | WOW64_CONTEXT_EXTENDED_REGISTERS;
@@ -163,26 +240,60 @@ NTSTATUS Wow64FexThreadInit(PCONTEXT Native)
     Context->EFlags = 0x202;
     *(USHORT *)Context->ExtendedRegisters = 0x27f;
     *(ULONG *)(Context->ExtendedRegisters + 24) = 0x1f80;
-    Args = (PULONG)Stack.StackBase - 4;
-    Args[0] = 0;
-    Args[1] = Peb32->ImageBaseAddress + Image->OptionalHeader.AddressOfEntryPoint;
-    Args[2] = PtrToUlong(Peb32);
-    Context->Eip = (ULONG)LdrSystemDllInitBlock.RtlUserThreadStart;
-    Context->Esp = PtrToUlong(Args);
+    if (Start)
+    {
+        /* NtContinue consumes exactly the supplied register groups after
+         * guest loader callbacks. Keep the original argument stack intact. */
+        Frame.Saved = Start->Context;
+    }
+    else
+    {
+        Args = (PULONG)Stack.StackBase - 4;
+        Args[0] = 0;
+        Args[1] = Peb32->ImageBaseAddress + Image->OptionalHeader.AddressOfEntryPoint;
+        Args[2] = PtrToUlong(Peb32);
+        Frame.Saved = *Context;
+        Frame.Saved.Eip = (ULONG)LdrSystemDllInitBlock.RtlUserThreadStart;
+        Frame.Saved.Esp = PtrToUlong(Args);
+    }
 
-    /* KiUserApcDispatcher saves a registration record above the aligned context. */
-    Saved = (PWOW64_CONTEXT)(((ULONG_PTR)Args - 16 - sizeof(*Saved)) & ~(ULONG_PTR)15);
-    *Saved = *Context;
-    Args = (PULONG)Saved - 4;
-    Args[0] = (ULONG)LdrSystemDllInitBlock.LdrInitializeThunk;
-    Args[1] = 0;
-    Args[2] = (ULONG)LdrSystemDllInitBlock.NtdllHandle;
-    Args[3] = 0;
-    Context->Esp = PtrToUlong(Args);
+    /* Leave room for KiUserApcDispatcher's registration record above
+     * the aligned CONTEXT. Write through NT so a decommitted stack fails
+     * the new thread without faulting the native loader. */
+    Address = (Frame.Saved.Esp - sizeof(Frame) - 16) & ~(ULONG_PTR)15;
+    Frame.Routine = (ULONG)LdrSystemDllInitBlock.LdrInitializeThunk;
+    Frame.SystemArgument1 = (ULONG)LdrSystemDllInitBlock.NtdllHandle;
+    Status = NtWriteVirtualMemory(NtCurrentProcess(), (PVOID)Address, &Frame, sizeof(Frame), NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        if (!Start)
+            RtlFreeUserStack(Stack.AllocatedStackBase);
+        return Status;
+    }
+    Context->Esp = (ULONG)Address;
     Context->Eip = (ULONG)LdrSystemDllInitBlock.KiUserApcDispatcher;
+    Cpu.Machine = IMAGE_FILE_MACHINE_I386;
+    Teb->TlsSlots[WOW64_TLS_CPURESERVED] = &Cpu;
+    Teb->TlsSlots[WOW64_TLS_WOW64INFO] = &GuestInfo;
+    Fex.ThreadInit();
     Fex.Simulate();
     Teb->TlsSlots[WOW64_TLS_CPURESERVED] = NULL;
     return STATUS_UNSUCCESSFUL;
+}
+
+NTSTATUS Wow64FexThreadInit(PCONTEXT Native)
+{
+    if (Native && Native->Pc == (ULONG_PTR)GuestStartFailed)
+    {
+        ULONG_PTR Base = (ULONG_PTR)NtCurrentTeb()->NtTib.StackBase;
+        GUEST_START Start;
+        if (Native->Sp != ((Base - sizeof(Start)) & ~(ULONG_PTR)15))
+            RtlExitUserThread(STATUS_INVALID_ADDRESS);
+        Start = *(const GUEST_START *)(ULONG_PTR)Native->Sp;
+        /* The caller treats a returned error as process startup failure. */
+        RtlExitUserThread(InitializeGuestThread(&Start));
+    }
+    return InitializeGuestThread(NULL);
 }
 
 NTSTATUS WINAPI wow64_NtContinue(UINT *Args)
@@ -209,8 +320,87 @@ NTSTATUS WINAPI wow64_NtSetContextThread(UINT *Args)
 
 NTSTATUS WINAPI wow64_NtCreateThread(UINT *Args)
 {
-    /* The kernel only accepts native ARM64 contexts in NtCreateThread. */
-    return STATUS_NOT_SUPPORTED;
+    PULONG Thread32 = get_ptr(&Args);
+    ACCESS_MASK Access = get_ulong(&Args);
+    POBJECT_ATTRIBUTES32 Attributes32 = get_ptr(&Args);
+    HANDLE Process = LongToHandle((LONG)get_ulong(&Args));
+    PCLIENT_ID32 Id32 = get_ptr(&Args);
+    PWOW64_CONTEXT Context32 = get_ptr(&Args);
+    PINITIAL_TEB32 Stack32 = get_ptr(&Args);
+    BOOLEAN Suspended = get_ulong(&Args);
+    struct object_attr64 Attributes;
+    POBJECT_ATTRIBUTES ObjectAttributes;
+    PROCESS_BASIC_INFORMATION Info;
+    GUEST_START Start, *Captured;
+    INITIAL_TEB Stack;
+    CONTEXT Native;
+    CLIENT_ID Id;
+    HANDLE Thread;
+    NTSTATUS Status;
+
+    if (!Thread32 || !Context32 || !Stack32)
+        return STATUS_INVALID_PARAMETER;
+    /* Capture and probe before allocating the native stack. The outer
+     * Wow64SystemServiceEx exception handler translates access faults. */
+    Start.Context = *Context32;
+    Start.Stack = *Stack32;
+    ObjectAttributes = objattr_32to64(&Attributes, Attributes32);
+    *(volatile ULONG *)Thread32 = *(volatile ULONG *)Thread32;
+    if (Id32)
+        *(volatile CLIENT_ID32 *)Id32 = *(volatile CLIENT_ID32 *)Id32;
+
+    /* Keep a reference to the same process object through creation.
+     * A guest may close its original handle while this call is in flight. */
+    if (Process != NtCurrentProcess())
+    {
+        Status = NtDuplicateObject(NtCurrentProcess(), Process, NtCurrentProcess(),
+                                   &Process, 0, 0, DUPLICATE_SAME_ACCESS);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Status = NtQueryInformationProcess(Process, ProcessBasicInformation,
+                                           &Info, sizeof(Info), NULL);
+        if (NT_SUCCESS(Status) && Info.UniqueProcessId != (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess)
+            Status = STATUS_NOT_SUPPORTED;
+        if (!NT_SUCCESS(Status))
+        {
+            NtClose(Process);
+            return Status;
+        }
+    }
+
+    /* Interpret the stack addresses only after confirming the guest
+     * belongs to this process. Native stack sizes must be explicit since
+     * ARM64 RTL cannot infer them from the guest PE32 optional header. */
+    Status = ValidateGuestStart(&Start);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateUserStack(0x10000, 0x100000, 0, PAGE_SIZE, 0x10000, &Stack);
+    if (NT_SUCCESS(Status))
+    {
+        Captured = (GUEST_START *)(((ULONG_PTR)Stack.StackBase - sizeof(Start)) & ~(ULONG_PTR)15);
+        *Captured = Start;
+        RtlInitializeContext(NtCurrentProcess(), &Native, NULL, GuestStartFailed, Captured);
+        Status = NtCreateThread(&Thread, Access, ObjectAttributes, Process, &Id,
+                                &Native, &Stack, Suspended);
+        if (!NT_SUCCESS(Status))
+            RtlFreeUserStack(Stack.AllocatedStackBase);
+    }
+    if (Process != NtCurrentProcess())
+        NtClose(Process);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    _SEH2_TRY
+    {
+        put_client_id(Id32, &Id);
+        *Thread32 = HandleToULong(Thread);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        NtClose(Thread);
+    }
+    _SEH2_END;
+    return Status;
 }
 
 NTSTATUS WINAPI Wow64SuspendLocalThread(HANDLE Thread, PULONG Count)
