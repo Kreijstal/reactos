@@ -1,0 +1,5 @@
+add_library(hidi2c_protocol STATIC protocol.c)
+add_executable(hidi2c_test test.c)
+target_link_libraries(hidi2c_test hidi2c_protocol)
+set_module_type(hidi2c_test win32cui)
+add_importlibs(hidi2c_test msvcrt kernel32)
