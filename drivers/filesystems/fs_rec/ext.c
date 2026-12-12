@@ -33,7 +33,8 @@ FsRecExtFsControl(IN PDEVICE_OBJECT DeviceObject,
     PIO_STACK_LOCATION Stack;
     NTSTATUS Status;
     PDEVICE_OBJECT MountDevice;
-    PEXT_SUPER_BLOCK Spb = NULL;
+    PUCHAR Buffer = NULL;
+    ULONG Displacement;
     ULONG SectorSize;
     LARGE_INTEGER Offset;
     BOOLEAN DeviceError = FALSE;
@@ -52,17 +53,18 @@ FsRecExtFsControl(IN PDEVICE_OBJECT DeviceObject,
             MountDevice = Stack->Parameters.MountVolume.DeviceObject;
             if (FsRecGetDeviceSectorSize(MountDevice, &SectorSize))
             {
-                /* Try to read the superblock */
-                Offset.QuadPart = EXT_SB_OFFSET;
+                /* The superblock at byte 1024 can lie inside a 4K sector. */
+                Displacement = EXT_SB_OFFSET % SectorSize;
+                Offset.QuadPart = EXT_SB_OFFSET - Displacement;
                 if (FsRecReadBlock(MountDevice,
                                    &Offset,
-                                   EXT_SB_SIZE,
+                                   Displacement + EXT_SB_SIZE,
                                    SectorSize,
-                                   (PVOID)&Spb,
+                                   (PVOID*)&Buffer,
                                    &DeviceError))
                 {
                     /* Check if it's an actual EXT volume */
-                    if (FsRecIsExtVolume(Spb))
+                    if (FsRecIsExtVolume((PEXT_SUPER_BLOCK)(Buffer + Displacement)))
                     {
                         /* It is! */
                         Status = STATUS_FS_DRIVER_REQUIRED;
@@ -70,7 +72,7 @@ FsRecExtFsControl(IN PDEVICE_OBJECT DeviceObject,
                 }
 
                 /* Free the boot sector if we have one */
-                ExFreePool(Spb);
+                if (Buffer) ExFreePool(Buffer);
             }
             else
             {
@@ -84,7 +86,11 @@ FsRecExtFsControl(IN PDEVICE_OBJECT DeviceObject,
 
             /* Load the file system */
             Status = FsRecLoadFileSystem(DeviceObject,
+#ifdef LIBERNT_EXT4
+                                         L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\ext4");
+#else
                                          L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Ext2fs");
+#endif
             break;
 
         default:
