@@ -66,6 +66,7 @@ list(APPEND SOURCE
      sys/serialbus.c
      sys/gpioregion.c
      sys/sleep.c
+     sys/usb4.c
      uacpi-host/uacpi_host.c
      uacpi-host/uacpi_isr.c)
 
@@ -80,6 +81,7 @@ set_module_type(acpi kernelmodedriver)
 target_link_libraries(acpi uacpi arbiter ntoskrnl_vista wdmguid memcmp ${PSEH_LIB})
 add_importlibs(acpi wmilib ntoskrnl hal)
 add_cd_file(TARGET acpi DESTINATION reactos/system32/drivers NO_CAB FOR all)
+add_driver_inf(acpi acpi.inf)
 
 set_target_properties(uacpi acpi PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 

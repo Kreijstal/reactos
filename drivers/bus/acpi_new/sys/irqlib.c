@@ -256,6 +256,91 @@ UacpiNtLowestProcessor(
     return Affinity ? Affinity : 1;
 }
 
+#if (defined(_M_IX86) || defined(_M_AMD64)) && (NTDDI_VERSION >= NTDDI_WIN7)
+NTHALAPI
+NTSTATUS
+NTAPI
+HalGetInterruptTargetInformation(
+    _In_ INTERRUPT_TARGET_TYPE Type,
+    _In_ ULONG Id,
+    _Out_ PHAL_INTERRUPT_TARGET_DESCRIPTOR Information);
+#endif
+
+/* Flat logical destinations reach a whole processor set, physical ones a single processor */
+static
+BOOLEAN
+NTAPI
+UacpiNtApicLogicalFlat(VOID)
+{
+#if (defined(_M_IX86) || defined(_M_AMD64)) && (NTDDI_VERSION >= NTDDI_WIN7)
+    HAL_INTERRUPT_TARGET_DESCRIPTOR Target;
+    static BOOLEAN Reported;
+    BOOLEAN Flat;
+
+    Flat = NT_SUCCESS(HalGetInterruptTargetInformation(TargetGlobal, 0, &Target)) &&
+           (Target.ApicRouting.DestinationFormat == ApicDestinationModeLogicalFlat);
+
+    if (!Reported)
+    {
+        Reported = TRUE;
+        DPRINT1("uACPI-NT: interrupts target %s\n",
+                Flat ? "every processor, lowest priority" : "one processor per vector");
+    }
+
+    return Flat;
+#else
+    return FALSE;
+#endif
+}
+
+/**
+ * @brief
+ * Chooses the processors an APIC interrupt is aimed at. A flat logical
+ * destination takes the whole set, the hardware hands each interrupt to the
+ * least busy member. Otherwise the vector picks one member, so the inputs
+ * spread over the processors and every sharer of a vector agrees.
+ *
+ * @param[in] Processors
+ * Processors the interrupt may reach.
+ *
+ * @param[in] Vector
+ * Vector assigned to the interrupt.
+ */
+static
+KAFFINITY
+NTAPI
+UacpiNtSelectApicTargets(
+    _In_ KAFFINITY Processors,
+    _In_ ULONG Vector)
+{
+#if defined(_M_IX86) || defined(_M_AMD64)
+    KAFFINITY Remaining;
+    ULONG Count = 0;
+    ULONG Pick;
+#endif
+
+    Processors &= KeQueryActiveProcessors();
+    if (!Processors)
+        Processors = KeQueryActiveProcessors();
+
+#if defined(_M_IX86) || defined(_M_AMD64)
+    if (UacpiNtApicLogicalFlat())
+        return Processors;
+
+    for (Remaining = Processors; Remaining; Remaining &= Remaining - 1)
+        Count++;
+
+    for (Pick = Vector % Count; Pick; Pick--)
+        Processors &= Processors - 1;
+
+    return UacpiNtLowestProcessor(Processors);
+#else
+    /* The GIC distributor takes the whole set */
+    UNREFERENCED_PARAMETER(Vector);
+    return Processors;
+#endif
+}
+
 static
 VOID
 NTAPI
@@ -914,7 +999,11 @@ UacpiNtIrqLibResolveMessageVector(
     *Irql = UacpiNtVectorToIrql(Base);
 
     /* Must match the target in the connection data */
+#if defined(_M_IX86) || defined(_M_AMD64)
+    *Affinity = UacpiNtSelectApicTargets(KeQueryActiveProcessors(), Base);
+#else
     *Affinity = UacpiNtLowestProcessor(KeQueryActiveProcessors());
+#endif
     return STATUS_SUCCESS;
 }
 
@@ -924,7 +1013,7 @@ NTAPI
 UacpiNtIsSecondaryGsiv(
     _In_ ULONG Gsiv)
 {
-#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     if (!HALPRIVATEDISPATCH->HalIsInterruptTypeSecondary)
         return FALSE;
 
@@ -983,7 +1072,7 @@ UacpiNtResolveSecondaryVector(
     _Out_ PULONG Vector,
     _Out_ PKIRQL Irql)
 {
-#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     INTERRUPT_CONNECTION_DATA Query;
     ULONG PrimaryGsiv = 0;
     ULONG PrimaryVector = 0;
@@ -996,7 +1085,7 @@ UacpiNtResolveSecondaryVector(
 
     *Irql = HIGH_LEVEL;
 
-#if (NTDDI_VERSION >= NTDDI_WIN8) || defined(__REACTOS__)
+#if (NTDDI_VERSION >= NTDDI_WIN8)
     if (!HALPRIVATEDISPATCH->HalSecondaryInterruptQueryPrimaryInformation)
         return STATUS_SUCCESS;
 
@@ -1006,7 +1095,7 @@ UacpiNtResolveSecondaryVector(
     Query.Vectors[0].ControllerInput.Gsiv = Gsiv;
 
     /* Windows 10 takes the vector data, Windows 8 the whole connection data */
-#if (NTDDI_VERSION >= NTDDI_WIN10) || defined(__REACTOS__)
+#if (NTDDI_VERSION >= NTDDI_WIN10)
     Status = HALPRIVATEDISPATCH->HalSecondaryInterruptQueryPrimaryInformation(&Query.Vectors[0],
                                                                               &PrimaryGsiv);
 #else
@@ -1048,6 +1137,29 @@ UacpiNtIrqLibResolveVector(
     ULONG Assigned = 0;
     NTSTATUS Status;
 
+#ifdef _M_ARM64
+    /*
+     * The kernel dispatches a secondary line by its GSIV and the HAL takes its
+     * IRQL from the primary, so the HAL answers here as for any other line.
+     */
+    if (UacpiNtIsSecondaryGsiv(Gsiv) && UacpiNtHalGetInterruptVector)
+    {
+        HalVector = UacpiNtHalGetInterruptVector(Isa, 0, Gsiv, Gsiv, &HalIrql, &HalAffinity);
+        if (!HalVector)
+        {
+            DPRINT1("uACPI-NT: HAL has no vector for secondary GSIV %lu\n", Gsiv);
+            return STATUS_NOT_SUPPORTED;
+        }
+
+        *Vector = HalVector;
+        *Irql = HalIrql;
+        *Affinity = HalAffinity ? HalAffinity : KeQueryActiveProcessors();
+        *Polarity = UacpiNtGsivPolarity(Gsiv);
+        *Mode = UacpiNtGsivMode(Gsiv);
+        return STATUS_SUCCESS;
+    }
+#endif
+
     if (UacpiNtIsSecondaryGsiv(Gsiv))
     {
         Status = UacpiNtResolveSecondaryVector(Gsiv, &Assigned, &VectorIrql);
@@ -1068,7 +1180,12 @@ UacpiNtIrqLibResolveVector(
         return STATUS_SUCCESS;
     }
 
+#ifdef _M_ARM64
+    /* GIC interrupt IDs are the vectors, so the HAL answers like it does under PIC */
+    if (FALSE)
+#else
     if (GlobalAcpiInterruptModel == ACPI_NT_APIC)
+#endif
     {
         /* Under APIC this driver owns the allocation */
         ExAcquireFastMutex(&UacpiNtIrqLibLock);
@@ -1112,7 +1229,13 @@ UacpiNtIrqLibResolveVector(
 
     *Vector = Assigned;
     *Irql = VectorIrql;
-    *Affinity = UacpiNtLowestProcessor(TargetAffinity);
+
+    /* The I/O APIC hands a line to the least busy processor of the set, an 8259 only reaches one */
+    if (GlobalAcpiInterruptModel == ACPI_NT_APIC)
+        *Affinity = UacpiNtSelectApicTargets(TargetAffinity, Assigned);
+    else
+        *Affinity = UacpiNtLowestProcessor(TargetAffinity);
+
     *Polarity = UacpiNtGsivPolarity(Gsiv);
     *Mode = UacpiNtGsivMode(Gsiv);
 
@@ -1188,6 +1311,7 @@ UacpiNtWriteMessageConnectionData(
     BOOLEAN Emitted[UACPINT_MAX_MESSAGE_RUNS];
     KAFFINITY Processors = 0;
     KAFFINITY Target;
+    HAL_APIC_DESTINATION_MODE DestinationMode;
     KIRQL BaseIrql = 0;
     DEVPROPTYPE ReadbackType = 0;
     ULONG ReadbackSize = 0;
@@ -1208,7 +1332,10 @@ UacpiNtWriteMessageConnectionData(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Target = UacpiNtLowestProcessor(Processors);
+    /* The resolve picked the target, flat mode lets the hardware choose among it */
+    Target = Processors;
+    DestinationMode = UacpiNtApicLogicalFlat() ? ApicDestinationModeLogicalFlat :
+                                                 ApicDestinationModePhysical;
 
     ExAcquireFastMutex(&UacpiNtIrqLibLock);
     for (Index = 0; Index < UACPINT_MAX_MESSAGE_RUNS; Index++)
@@ -1257,7 +1384,7 @@ UacpiNtWriteMessageConnectionData(
             Element->Irql = UacpiNtVectorToIrql(Element->Vector);
             Element->Polarity = InterruptActiveHigh;
             Element->Mode = Latched;
-            Element->MessageRequest.DestinationMode = ApicDestinationModePhysical;
+            Element->MessageRequest.DestinationMode = DestinationMode;
             UacpiNtSetVectorTarget(Element, Target);
         }
     }
@@ -1630,7 +1757,11 @@ UacpiNtHalGetInterruptVectorOverride(
 
     if (Irql)
         *Irql = UacpiNtVectorToIrql(Vector);
-    if (Affinity)
+
+    /* Same target as the resolve gave the translated resource */
+    if (Affinity && GlobalAcpiInterruptModel == ACPI_NT_APIC)
+        *Affinity = UacpiNtSelectApicTargets(KeQueryActiveProcessors(), Vector);
+    else if (Affinity)
         *Affinity = KeQueryActiveProcessors();
 
     return Vector;
