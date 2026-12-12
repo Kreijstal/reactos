@@ -42,6 +42,25 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
     list(APPEND INF_FILES telephony.inf)
 endif()
 
+if(ENABLE_AFUNIX)
+    # Network setup writes the initial catalog independently of LiveCD.
+    # Append the same provider after TCP/IP, only for opted-in images.
+    list(REMOVE_ITEM INF_FILES nettcpip.inf)
+    set(_catalog ${CMAKE_SOURCE_DIR}/drivers/network/afunix/catalog.inf)
+    set(_tcpip ${CMAKE_CURRENT_SOURCE_DIR}/nettcpip.inf)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_catalog} ${_tcpip})
+    file(READ "${_tcpip}" _install)
+    file(READ "${_catalog}" _provider)
+    string(REPLACE "[AddReg]" "[Afunix_AddReg]" _provider "${_provider}")
+    string(REPLACE "AddReg = TCPIP_AddReg_Global.NT" "AddReg = TCPIP_AddReg_Global.NT, Afunix_AddReg"
+                   _install "${_install}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/tcpip-unix.inf"
+         CONTENT "${_install}\n${_provider}" @ONLY NEWLINE_STYLE CRLF)
+    utf16le_convert(${CMAKE_CURRENT_BINARY_DIR}/tcpip-unix.inf ${CMAKE_CURRENT_BINARY_DIR}/nettcpip.inf)
+    add_custom_target(afunix_net_inf DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nettcpip.inf)
+    add_cd_file(FILE ${CMAKE_CURRENT_BINARY_DIR}/nettcpip.inf TARGET afunix_net_inf DESTINATION reactos/inf FOR all)
+endif()
+
 # module name is used for a custom target creation, so we can put any unique name here
 add_driver_inf(media_inf ${INF_FILES})
 
