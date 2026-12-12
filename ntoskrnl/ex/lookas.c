@@ -69,7 +69,7 @@ ExInitPoolLookasidePointers(VOID)
         Entry = &ExpSmallNPagedPoolLookasideLists[i];
         InitializeSListHead(&Entry->ListHead);
 
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && !defined(_M_ARM64)
         /* At Vista+, GENERAL_LOOKASIDE_POOL is inline, not a P/L pointer pair.
          * TODO: Initialize the inline lookaside for Win7 boot. */
         UNREFERENCED_PARAMETER(Entry);
@@ -84,7 +84,7 @@ ExInitPoolLookasidePointers(VOID)
         Entry = &ExpSmallPagedPoolLookasideLists[i];
         InitializeSListHead(&Entry->ListHead);
 
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && !defined(_M_ARM64)
         RtlZeroMemory(&Prcb->PPPagedLookasideList[i], sizeof(Prcb->PPPagedLookasideList[i]));
 #else
         /* Bind to PRCB */
