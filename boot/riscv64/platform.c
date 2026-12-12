@@ -41,7 +41,7 @@ RvReadFdt(const void *Tree, RV_BOOT_INFO *Info)
     const uint8_t *Base = Tree, *Cursor, *End, *Names;
     uint32_t Total, Offset, Length, NamesOffset, NamesLength;
     unsigned Depth = 0;
-    bool InCpus = false, IsMemory = false, TwoAddress = false, TwoSize = false;
+    bool InChosen = false, InCpus = false, IsMemory = false, TwoAddress = false, TwoSize = false;
     const uint8_t *Reg = NULL;
     bool IsCpu = false, Enabled = false;
     uint32_t Hart = UINT32_MAX;
@@ -77,6 +77,7 @@ RvReadFdt(const void *Tree, RV_BOOT_INFO *Info)
             ++Cursor;
             if (++Depth == 2)
             {
+                InChosen = Matches(Start, Cursor - Start, "chosen");
                 InCpus = Matches(Start, Cursor - Start, "cpus");
                 IsMemory = false;
                 Reg = NULL;
@@ -129,6 +130,21 @@ RvReadFdt(const void *Tree, RV_BOOT_INFO *Info)
             }
             if (Depth == 2)
             {
+                if (InChosen)
+                {
+                    bool Start = Matches(Name, Limit, "linux,initrd-start");
+                    bool EndAddress = Matches(Name, Limit, "linux,initrd-end");
+                    if (Start || EndAddress)
+                    {
+                        if (Size != 4 && Size != 8)
+                            return false;
+                        uint64_t Address = Size == 4 ? Read32(Cursor) : Read64(Cursor);
+                        if (Start)
+                            Info->InitrdStart = Address;
+                        else
+                            Info->InitrdEnd = Address;
+                    }
+                }
                 if (InCpus && Size == 4 && Matches(Name, Limit, "timebase-frequency"))
                     Info->Timebase = Read32(Cursor);
                 if (Matches(Name, Limit, "device_type"))
