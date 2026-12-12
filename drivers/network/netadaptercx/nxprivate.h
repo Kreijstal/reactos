@@ -21,13 +21,6 @@
 #define WDF_VIOLATION           ((ULONG)0x0000010DL)
 #endif
 
-/* NDIS 6.0, not declared by our ndis.h yet */
-NDIS_STATUS
-NTAPI
-NdisOpenConfigurationEx(
-    _In_ PNDIS_CONFIGURATION_OBJECT ConfigObject,
-    _Out_ PNDIS_HANDLE ConfigurationHandle);
-
 #define NX_TAG                  'xCtN'
 #define NX_RING_TAG             'gRtN'
 #define NX_RX_TAG               'xRtN'

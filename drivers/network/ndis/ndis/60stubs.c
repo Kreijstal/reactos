@@ -1340,10 +1340,10 @@ NdisGetDeviceReservedExtension(
 NDIS_STATUS
 NTAPI
 NdisOpenConfigurationEx(
-    _In_  PVOID         ConfigObject,
+    _In_  PNDIS_CONFIGURATION_OBJECT ConfigObject,
     _Out_ PNDIS_HANDLE  ConfigurationHandle)
 {
-    PNDIS_CONFIGURATION_OBJECT Obj = (PNDIS_CONFIGURATION_OBJECT)ConfigObject;
+    PNDIS_CONFIGURATION_OBJECT Obj = ConfigObject;
     PMINIPORT_CONFIGURATION_CONTEXT Ctx;
     PLOGICAL_ADAPTER Adapter;
     HANDLE KeyHandle;
