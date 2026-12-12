@@ -30,7 +30,9 @@ if(ARCH STREQUAL "amd64" AND _WINKD_ AND DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00
     add_subdirectory(kd_02_8086)
 endif()
 
-if(_WINKD_ AND (ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64"))
+option(KDUSB_PACKET "Use the native USB KD packet transport with EHCI fallback" OFF)
+if(_WINKD_ AND (ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64" OR
+                (ARCH STREQUAL "arm64" AND KDUSB_PACKET)))
     add_subdirectory(kdusb)
 endif()
 
