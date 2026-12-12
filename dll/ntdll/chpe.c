@@ -100,7 +100,18 @@ C_ASSERT(FIELD_OFFSET(TEB, DeallocationBStore) == CHPE_TEB_CPU_AREA_OFFSET);
 #endif
 #define CHPE_CONTEXT_AMD64_SIZE  0x1000
 #define CHPE_PEB_EC_CODE_BITMAP_OFFSET 0x368
-#define CHPE_EC_CODE_BITMAP_SIZE 0x100000
+#define CHPE_BITMAP_INITIAL_COMMIT 0x100000
+#ifdef ENABLE_FEX_ARM64EC
+/* FEX Module.S indexes one bit per 4 KiB page in the 47-bit user VA.
+ * Keep a second bit per *bitmap page* for fault-free RtlIsEcCode reads. */
+#define CHPE_EC_CODE_BITMAP_SIZE (1ULL << 32)
+#define CHPE_BITMAP_PAGE_SHIFT (PAGE_SHIFT + 3)
+C_ASSERT(PAGE_SHIFT == 12);
+C_ASSERT(CHPE_EC_CODE_BITMAP_SIZE * 8ULL * PAGE_SIZE == (1ULL << 47));
+static volatile LONG64 ChpeCommitted[CHPE_EC_CODE_BITMAP_SIZE / PAGE_SIZE / 64];
+#else
+#define CHPE_EC_CODE_BITMAP_SIZE CHPE_BITMAP_INITIAL_COMMIT
+#endif
 
 /* Exported entry/dispatch trampolines (DATA exports, resolved at load time) */
 typedef struct _CHPE_DISPATCH_TABLE
@@ -187,6 +198,25 @@ ChpepEnsureProcessData(VOID)
         return STATUS_SUCCESS;
     }
 
+#ifdef ENABLE_FEX_ARM64EC
+    /* Reserve the entire span before exposing it at PEB+0x368. FEX's
+     * overcommit handler also uses this exact span for dynamic code. */
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &EcCodeBitmap, 0,
+                                     &RegionSize, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RegionSize = CHPE_BITMAP_INITIAL_COMMIT;
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &EcCodeBitmap, 0,
+                                     &RegionSize, MEM_COMMIT, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+    {
+        RegionSize = 0;
+        NtFreeVirtualMemory(NtCurrentProcess(), &EcCodeBitmap, &RegionSize, MEM_RELEASE);
+        return Status;
+    }
+    RtlFillMemory((PVOID)ChpeCommitted, CHPE_BITMAP_INITIAL_COMMIT / PAGE_SIZE / 8, 0xff);
+#else
     Status = NtAllocateVirtualMemory(NtCurrentProcess(),
                                      &EcCodeBitmap,
                                      0,
@@ -196,7 +226,7 @@ ChpepEnsureProcessData(VOID)
     if (!NT_SUCCESS(Status))
         return Status;
 
-    RtlZeroMemory(EcCodeBitmap, CHPE_EC_CODE_BITMAP_SIZE);
+#endif
     ChpeEcCodeBitmap = EcCodeBitmap;
     *EcCodeBitmapSlot = ChpeEcCodeBitmap;
     return STATUS_SUCCESS;
@@ -224,6 +254,9 @@ ChpepFreeProcessData(VOID)
                             &RegionSize,
                             MEM_RELEASE);
         ChpeEcCodeBitmap = NULL;
+#ifdef ENABLE_FEX_ARM64EC
+        RtlZeroMemory((PVOID)ChpeCommitted, sizeof(ChpeCommitted));
+#endif
     }
 }
 
@@ -276,46 +309,74 @@ ChpepGetArm64EcMetadata(PVOID ImageBase)
     return Metadata;
 }
 
-static
-VOID
-ChpepMarkEcCodePage(ULONG_PTR Page)
+#ifdef ENABLE_FEX_ARM64EC
+static BOOLEAN
+ChpepIsBitmapPageCommitted(ULONG_PTR Index)
 {
-    PVOID BitmapBase;
-    PULONGLONG Bitmap;
-    ULONG_PTR Index;
-
-    BitmapBase = *ChpepGetPebEcCodeBitmapSlot();
-    if (!BitmapBase)
-        return;
-
-    Index = Page / 64;
-    if (((Index + 1) * sizeof(ULONGLONG)) > CHPE_EC_CODE_BITMAP_SIZE)
-        return;
-
-    Bitmap = (PULONGLONG)BitmapBase;
-    Bitmap[Index] |= 1ULL << (Page & 63);
+    return (ChpeCommitted[Index / 64] & (1ULL << (Index % 64))) != 0;
 }
 
-static
-VOID
-ChpepMarkEcCodeRange(
-    ULONG_PTR ImageBase,
-    ULONG StartRva,
-    ULONG Length)
+/* Called under the loader lock, including for x64-only images. DispatchJump
+ * checks a target directly even when all of its EC bits are zero. */
+static NTSTATUS
+ChpepCommitImageBitmap(ULONG_PTR Address, ULONG Size)
+{
+    ULONG_PTR Index, Last;
+    NTSTATUS Status;
+    if (!Size || Address > (ULONG_PTR)MI_HIGHEST_USER_ADDRESS ||
+        Size - 1 > (ULONG_PTR)MI_HIGHEST_USER_ADDRESS - Address)
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    Index = (Address >> PAGE_SHIFT) >> CHPE_BITMAP_PAGE_SHIFT;
+    Last = ((Address + Size - 1) >> PAGE_SHIFT) >> CHPE_BITMAP_PAGE_SHIFT;
+    for (; Index <= Last; ++Index)
+    {
+        PVOID Base = (PBYTE)ChpeEcCodeBitmap + (Index << PAGE_SHIFT);
+        SIZE_T Bytes = PAGE_SIZE;
+        if (ChpepIsBitmapPageCommitted(Index))
+            continue;
+        Status = NtAllocateVirtualMemory(NtCurrentProcess(), &Base, 0, &Bytes,
+                                         MEM_COMMIT, PAGE_READWRITE);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        InterlockedOr64(&ChpeCommitted[Index / 64], (LONG64)(1ULL << (Index % 64)));
+    }
+    return STATUS_SUCCESS;
+}
+#endif
+
+static VOID
+ChpepUpdateCodeRange(ULONG_PTR Address, ULONG Length, BOOLEAN Mark)
 {
     ULONG_PTR Page, EndPage;
-
-    if (!Length)
+    volatile LONG64 *Bitmap = ChpeEcCodeBitmap;
+    if (!Bitmap || !Length || Address > (ULONG_PTR)MI_HIGHEST_USER_ADDRESS ||
+        Length - 1 > (ULONG_PTR)MI_HIGHEST_USER_ADDRESS - Address)
         return;
 
-    Page = (ImageBase + StartRva) >> PAGE_SHIFT;
-    EndPage = (ImageBase + StartRva + Length - 1) >> PAGE_SHIFT;
-
-    for (; Page <= EndPage; ++Page)
+    Page = Address >> PAGE_SHIFT;
+    EndPage = (Address + Length - 1) >> PAGE_SHIFT;
+    for (; Page <= EndPage && Page < CHPE_EC_CODE_BITMAP_SIZE * 8ULL; ++Page)
     {
-        ChpepMarkEcCodePage(Page);
+        LONG64 Mask = (LONG64)(1ULL << (Page % 64));
+#ifdef ENABLE_FEX_ARM64EC
+        if (!ChpepIsBitmapPageCommitted(Page >> CHPE_BITMAP_PAGE_SHIFT))
+            continue;
+#endif
+        if (Mark)
+            InterlockedOr64(&Bitmap[Page / 64], Mask);
+        else
+            InterlockedAnd64(&Bitmap[Page / 64], ~Mask);
     }
 }
+
+#ifdef ENABLE_FEX_ARM64EC
+VOID NTAPI
+ChpeUnregisterImage(PVOID Base, ULONG Size)
+{
+    ChpepUpdateCodeRange((ULONG_PTR)Base, Size, FALSE);
+}
+#endif
 
 static
 VOID
@@ -393,30 +454,35 @@ ChpeRegisterArm64EcImage(PVOID ImageBase)
     PIMAGE_NT_HEADERS NtHeader;
     ULONG Index;
 
+    NtHeader = RtlImageNtHeader(ImageBase);
+    if (!NtHeader || !NT_SUCCESS(ChpepEnsureProcessData()))
+        return FALSE;
+
+#ifdef ENABLE_FEX_ARM64EC
+    if (!NT_SUCCESS(ChpepCommitImageBitmap((ULONG_PTR)ImageBase, NtHeader->OptionalHeader.SizeOfImage)))
+        return FALSE;
+#endif
     Metadata = ChpepGetArm64EcMetadata(ImageBase);
     if (!Metadata)
-        return FALSE;
-
-    NtHeader = RtlImageNtHeader(ImageBase);
-    if (!NtHeader)
-        return FALSE;
-
-    if (!NT_SUCCESS(ChpepEnsureProcessData()))
-        return FALSE;
-
-    ChpepPatchArm64EcDispatchHelpers(ImageBase,
-                                     NtHeader->OptionalHeader.SizeOfImage,
-                                     Metadata);
+        return TRUE; /* Pure x64, no native ranges. */
 
     Range = (PIMAGE_CHPE_RANGE_ENTRY)((PBYTE)ImageBase + Metadata->CodeMap);
     for (Index = 0; Index < Metadata->CodeMapCount; ++Index)
     {
+        ULONG Start = Range[Index].StartOffset & ~3UL;
+        if (Start >= NtHeader->OptionalHeader.SizeOfImage ||
+            Range[Index].Length > NtHeader->OptionalHeader.SizeOfImage - Start)
+            return FALSE;
+    }
+
+    ChpepPatchArm64EcDispatchHelpers(ImageBase,
+                                     NtHeader->OptionalHeader.SizeOfImage,
+                                     Metadata);
+    for (Index = 0; Index < Metadata->CodeMapCount; ++Index)
+    {
         if (Range[Index].StartOffset & 1)
-        {
-            ChpepMarkEcCodeRange((ULONG_PTR)ImageBase,
-                                 Range[Index].StartOffset & ~1UL,
-                                 Range[Index].Length);
-        }
+            ChpepUpdateCodeRange((ULONG_PTR)ImageBase + (Range[Index].StartOffset & ~3UL),
+                                 Range[Index].Length, TRUE);
     }
 
     return TRUE;
@@ -610,9 +676,19 @@ ChpeInitializeProcess(VOID)
     if (ChpeEmulatorLoaded)
         return STATUS_SUCCESS;
 
+#ifdef ENABLE_FEX_ARM64EC
+    if (!ChpeRegisterArm64EcImage(NtCurrentPeb()->ImageBaseAddress))
+    {
+        ChpepFreeProcessData();
+        return STATUS_INVALID_IMAGE_FORMAT;
+    }
+#endif
     Status = ChpepLoadEmulator();
     if (!NT_SUCCESS(Status))
+    {
+        ChpepFreeProcessData();
         return Status;
+    }
 
     Status = ChpepEnsureProcessData();
     if (!NT_SUCCESS(Status))
@@ -782,7 +858,7 @@ ChpeIsNativeEntry(PVOID Base, ULONG_PTR Rva)
     for (Index = 0; Index < Metadata->CodeMapCount; ++Index)
     {
         ULONG Start = Map[Index].StartOffset;
-        if ((Start & 1) && Rva - (Start & ~1UL) < Map[Index].Length)
+        if ((Start & 1) && Rva - (Start & ~3UL) < Map[Index].Length)
             return TRUE;
     }
     return FALSE;
@@ -995,7 +1071,8 @@ RtlIsEcCode(ULONG_PTR Address)
 {
     ULONG_PTR Page = Address >> PAGE_SHIFT;
     PULONGLONG Bitmap = ChpeEcCodeBitmap;
-    return Bitmap && Page < CHPE_EC_CODE_BITMAP_SIZE * 8ULL &&
+    return Bitmap && Address <= (ULONG_PTR)MI_HIGHEST_USER_ADDRESS &&
+           ChpepIsBitmapPageCommitted(Page >> CHPE_BITMAP_PAGE_SHIFT) &&
            (Bitmap[Page / 64] & (1ULL << (Page % 64))) != 0;
 }
 
