@@ -1,8 +1,7 @@
 # Experimental Bluetooth audio
 
 The default configuration continues to use FreeBT. To build the alternate
-USB transport, radio and A2DP source, CMake locates or fetches the pinned LiberNT sources.
-Use `LIBERNT_BT_SOURCE_DIR` for a local checkout. Append the following to the
+USB transport, radio and A2DP source, enable the option below in the
 fork's normal cross-build configuration.
 
 ```sh
@@ -34,5 +33,14 @@ The classic API configuration retains the fork's GATT stubs. Vendor firmware
 is not bundled. Hardware pairing and WaveRT playback have not been verified.
 This is a build integration for development.
 
-The external driver code and SBC encoder are GPL-3.0-or-later. Review all
+## Source and licensing
+
+The driver and support code comes from [LiberNT 8f778c83](https://github.com/LiberNT/LiberNT/tree/8f778c83a9ff253ac52645663a17a32b2dfe91cc).
+The fork integrates the notification and lifetime changes directly in
+`bthmini/conn.c` and `dll/win32/bluetoothapis/classic/main.c`. The driver
+uses the existing ReactOS AES and CMAC implementations. The new P-256
+implementation is compiled only for this stack. The Realtek helper loads
+firmware from the target system. Bluetooth requires no source download.
+
+The imported drivers and SBC encoder are GPL-3.0-or-later. Review all
 linked library licenses and the user-mode sources before distribution.

@@ -40,12 +40,4 @@ function(port_libernt out)
     set(${out} "${root}" PARENT_SCOPE)
 endfunction()
 
-# Resolve these before dll/win32, which consumes Bluetooth headers before
-# the corresponding driver directory is configured.
-set(LIBERNT_SOURCE_DIR "" CACHE PATH "Local LiberNT sources for the selective ports")
-if(LIBERNT_BLUETOOTH)
-    port_libernt(LIBERNT_BT_SOURCE_DIR)
-endif()
-if(LIBERNT_EXFAT OR LIBERNT_EXT4)
-    port_libernt(LIBERNT_FS_SOURCE_DIR)
-endif()
+set(LIBERNT_SOURCE_DIR "" CACHE PATH "Optional sources for FAudio and wimlib")
