@@ -48,12 +48,6 @@ NdisMSetBusData(
     _In_reads_bytes_(Length) PVOID Buffer,
     _In_ ULONG Length);
 
-/* ndis.sys exports it (60adapter.c); the DDK header does not declare it. */
-NDIS_STATUS NTAPI
-NdisOpenConfigurationEx(
-    _In_ PNDIS_CONFIGURATION_OBJECT ConfigObject,
-    _Out_ PNDIS_HANDLE ConfigurationHandle);
-
 /* ================================================================== *
  *  RTL8723BE_BUS
  * ================================================================== */

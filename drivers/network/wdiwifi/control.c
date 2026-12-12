@@ -156,8 +156,8 @@ WdiQueryBssList(
     _In_ PWDI_ADAPTER Adapter,
     _Out_writes_bytes_to_(BufferLength, *Written) PUCHAR Buffer,
     _In_ ULONG BufferLength,
-    _Out_ PULONG Written,
-    _Out_ PULONG Needed)
+    _Out_ PUINT Written,
+    _Out_ PUINT Needed)
 {
     PDOT11_BYTE_ARRAY Array = (PDOT11_BYTE_ARRAY)Buffer;
     PUCHAR At;
