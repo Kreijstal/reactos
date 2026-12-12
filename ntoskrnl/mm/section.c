@@ -510,6 +510,20 @@ l_ReadHeaderFromFile:
     if(!RTL_CONTAINS_FIELD(piohOptHeader, cbOptHeaderSize, Magic))
         DIE(("The optional header doesn't contain the Magic field, SizeOfOptionalHeader is %X\n", cbOptHeaderSize));
 
+#if defined(_M_ARM64) && defined(ENABLE_FEX_ARM64EC)
+    /* Process creation selects the guest ABI from Machine, whereas the
+     * section parser selects the layout from Magic. They must agree. */
+    if ((pinhNtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_I386 &&
+         piohOptHeader->Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) ||
+        ((pinhNtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 ||
+          pinhNtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_ARM64) &&
+         piohOptHeader->Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC))
+    {
+        DIE(("Image machine %X disagrees with optional header magic %X\n",
+             pinhNtHeader->FileHeader.Machine, piohOptHeader->Magic));
+    }
+#endif
+
     /* ASSUME: RtlZeroMemory(ImageSectionObject, sizeof(*ImageSectionObject)); */
 
     switch(piohOptHeader->Magic)
@@ -4928,6 +4942,18 @@ MmMapViewOfSection(
         ImageSectionObject = ((PMM_IMAGE_SECTION_OBJECT)Section->Segment);
         SectionSegments = ImageSectionObject->Segments;
         NrSegments = ImageSectionObject->NrSegments;
+
+#if defined(_M_ARM64) && defined(ENABLE_FEX_ARM64EC)
+        /* The initial executable is mapped before Wow64Process is set.
+         * Bound automatic i386 placement by the guest address space, even
+         * on a preferred-base collision. Keep stricter ZeroBits limits. */
+        if (!*BaseAddress &&
+            ImageSectionObject->ImageInformation.Machine == IMAGE_FILE_MACHINE_I386 &&
+            (!HighestAddress || HighestAddress > MM_HIGHEST_USER_ADDRESS_WOW64))
+        {
+            HighestAddress = MM_HIGHEST_USER_ADDRESS_WOW64;
+        }
+#endif
 
         ASSERT(ImageSectionObject->RefCount > 0);
 
