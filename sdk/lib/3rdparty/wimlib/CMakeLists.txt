@@ -1,4 +1,8 @@
 include(../libernt-source.cmake)
+find_port_library(wimlib wimlib.h wimlib_ftruncate64 wim)
+if(TARGET wimlib)
+    return()
+endif()
 prepare_libernt_source(wimlib)
 
 set(SOURCE
