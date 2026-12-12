@@ -44,9 +44,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
 HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
 {
 
-#ifdef __REACTOS__
-    RTL_OSVERSIONINFOW version;
-#else
+#ifndef __REACTOS__
     RTL_OSVERSIONINFOEXW version;
 #endif
 
@@ -56,12 +54,43 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
         return E_INVALIDARG;
 
     *enabled = FALSE;
+    /* The shared-surface API requires an active DWM client. */
+#ifndef __REACTOS__
     version.dwOSVersionInfoSize = sizeof(version);
     if (!RtlGetVersion(&version))
         *enabled = (version.dwMajorVersion > 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion >= 3));
+#endif
 
     return S_OK;
 }
+
+#ifdef __REACTOS__
+/**********************************************************************
+ *           DwmpDxGetWindowSharedSurface         (DWMAPI.100)
+ *
+ * This dwmapi cannot reach the DWM for a surface, so the caller presents to the window itself.
+ */
+HRESULT WINAPI DwmpDxGetWindowSharedSurface(HWND hwnd, LUID luid, HMONITOR monitor, DWORD flags,
+                                            UINT *format, HANDLE *surface, ULONG64 *update_id)
+{
+    TRACE("(%p): not a DWM client, reporting composition disabled\n", hwnd);
+    if (surface)
+        *surface = NULL;
+    if (update_id)
+        *update_id = 0;
+    return DWM_E_COMPOSITIONDISABLED;
+}
+
+/**********************************************************************
+ *           DwmpDxUpdateWindowSharedSurface      (DWMAPI.101)
+ */
+HRESULT WINAPI DwmpDxUpdateWindowSharedSurface(HWND hwnd, ULONG64 update_id, DWORD flags,
+                                               HMONITOR monitor, const RECT *update)
+{
+    TRACE("(%p): not a DWM client, reporting composition disabled\n", hwnd);
+    return DWM_E_COMPOSITIONDISABLED;
+}
+#endif /* __REACTOS__ */
 
 /**********************************************************************
  *           DwmEnableComposition         (DWMAPI.102)
