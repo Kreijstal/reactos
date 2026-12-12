@@ -67,12 +67,17 @@ C_ASSERT(FIELD_OFFSET(DEBUG_DEVICE_DESCRIPTOR, Memory.Length) == 0xc0);
 #define KDNET_SHORT_WAIT_POLLS    5000
 #define KDNET_LONG_WAIT_POLLS    20000
 /*
- * Early firmware/bridge setup and a userspace debugger can add seconds of
- * latency before the first receive descriptor becomes visible.  Keep the
- * retry window bounded, but long enough that a debugger prepared before boot
- * does not lose the session merely because its first response was delayed.
+ * As on Windows, the debugger does not have to be there when the target boots:
+ * the transport comes up as soon as the adapter does, and the handshake is
+ * retried from the break-in poll until a debugger answers.  Boot only gives an
+ * already-listening debugger this many Poke rounds (each waits at most
+ * LONG_WAIT_POLLS) so it still sees the boot from the start, and a debugger
+ * that is not there costs the boot a couple of seconds, not the whole session.
  */
-#define KDNET_HANDSHAKE_RETRIES     30
+#define KDNET_BOOT_ATTACH_ROUNDS     2
+/* While no debugger is attached, the break-in poll sends one Poke (or ARP
+ * request) this often, in 100 ns interrupt-time units. */
+#define KDNET_ATTACH_PROBE_INTERVAL (10 * 1000 * 1000)
 #define KDNET_DIAGNOSTIC_PORT    50001
 #define KDNET_DIAGNOSTIC_CHUNK    1024
 #define KDNET_TRACE_BUFFER_SIZE   8192
@@ -144,8 +149,22 @@ typedef struct _KDNET_TRANSPORT
     UCHAR TargetMac[IEEE_802_ADDR_LENGTH];
     UCHAR ClientKey[KDNET_CLIENT_KEY_SIZE];
     BOOLEAN HostMacValid;
+    /* The adapter is up and the transport is usable (sharing included).  It
+     * says nothing about a debugger: that is DebuggerAttached. */
     BOOLEAN Initialized;
+    /* A debugger answered a Poke (or spoke with this session's keys) and has
+     * not since been given up on.  Mirrored into KdDebuggerNotPresent. */
+    BOOLEAN DebuggerAttached;
     BOOLEAN BreakInPending;
+
+    /* The Poke this boot announces itself with.  One client key per boot, so
+     * a debugger that is already talking to us sees a repeated Poke as a
+     * retry rather than a new target. */
+    UCHAR Poke[KDNET_CONTROL_POKE_SIZE];
+    ULONG PokeLength;
+    BOOLEAN PokeReady;
+    BOOLEAN ProbeSent;
+    ULONGLONG LastProbeTime;
 
     /* Adapter sharing.  ShareEnabled reflects /KDNETSHARE and is decided once,
      * during option parsing; Share is allocated only when a miniport actually
@@ -2573,53 +2592,6 @@ KdNetSharePoll(_In_ ULONG MaxFrames)
     return Delivered;
 }
 
-static BOOLEAN
-KdNetResolveHost(VOID)
-{
-    static const UCHAR Broadcast[IEEE_802_ADDR_LENGTH] =
-        { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-    static const UCHAR Empty[IEEE_802_ADDR_LENGTH] = { 0 };
-    ULONG Attempt, IgnoredLength;
-
-    if (KdNet.HostMacValid)
-    {
-        KdNetTraceMac("using configured host MAC", KdNet.HostMac);
-        KdNetFlushDiagnostics();
-        return TRUE;
-    }
-    KdNetTrace("resolving debugger host with ARP");
-    for (Attempt = 0; Attempt < KDNET_HANDSHAKE_RETRIES; ++Attempt)
-    {
-        CHAR Buffer[96];
-        BOOLEAN Sent;
-
-        if (NT_SUCCESS(RtlStringCbPrintfA(Buffer,
-                                          sizeof(Buffer),
-                                          "ARP attempt %lu/%u",
-                                          Attempt + 1,
-                                          KDNET_HANDSHAKE_RETRIES)))
-        {
-            KdNetTrace(Buffer);
-        }
-        Sent = KdNetSendArp(ARP_OPERATION_REQUEST, Broadcast, Empty);
-        if (!Sent)
-        {
-            KdNetTrace("ARP frame transmit failed");
-            continue;
-        }
-        KdNetTrace("ARP frame transmitted; waiting for reply");
-        KdNetPollDatagram(NULL, 0, &IgnoredLength, KDNET_SHORT_WAIT_POLLS);
-        if (KdNet.HostMacValid)
-        {
-            KdNetTraceMac("ARP resolved host MAC", KdNet.HostMac);
-            KdNetFlushDiagnostics();
-            return TRUE;
-        }
-    }
-    KdNetTrace("ARP resolution timed out");
-    return FALSE;
-}
-
 static VOID
 KdNetGenerateClientKey(VOID)
 {
@@ -2943,139 +2915,217 @@ KdNetSendProtected(_In_ UCHAR Type,
     return TRUE;
 }
 
-static NTSTATUS
-KdNetHandshake(VOID)
+/* Diagnostics only, never the screen: safe from the break-in poll, which runs
+ * from the clock interrupt long after the boot display has been handed over. */
+static VOID
+KdNetTraceQuiet(_In_ PCSTR Message)
 {
-    UCHAR Poke[KDNET_CONTROL_POKE_SIZE];
-    KDNET_PACKET_INFO PacketInfo;
+    CHAR Buffer[256];
+    PCSTR Next;
+
+    if (!NT_SUCCESS(RtlStringCbPrintfA(Buffer, sizeof(Buffer), "[KDNET] %s\r\n", Message)))
+        return;
+    for (Next = Buffer;
+         *Next != ANSI_NULL && KdNet.TraceLength < sizeof(KdNet.TraceBuffer);
+         ++Next)
+    {
+        KdNet.TraceBuffer[KdNet.TraceLength++] = *Next;
+    }
+}
+
+/*
+ * The debugger's presence, as kd64 sees it.  Like KDCOM, a transport with no
+ * debugger on the other end says so through KdDebuggerNotPresent: kd64 then
+ * drops DbgPrint and symbol-load notifications instead of handing them to us,
+ * and SharedUserData tells user mode the same thing.
+ */
+static VOID
+KdNetSetDebuggerAttached(_In_ BOOLEAN Attached)
+{
+    KdNet.DebuggerAttached = Attached;
+    KD_DEBUGGER_NOT_PRESENT = !Attached;
+    if (Attached)
+        SharedUserData->KdDebuggerEnabled |= 0x00000002;
+    else
+        SharedUserData->KdDebuggerEnabled &= ~0x00000002;
+}
+
+/*
+ * One step towards a debugger, without waiting for anything: resolve the host
+ * if that is still outstanding, otherwise Poke it.  The answers are taken by
+ * KdNetPollDatagram (ARP) and KdNetReceiveExpected (the Poke response), so
+ * whichever path reads the wire next completes the attach.
+ */
+static BOOLEAN
+KdNetSendAttachProbe(VOID)
+{
+    static const UCHAR Broadcast[IEEE_802_ADDR_LENGTH] =
+        { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    static const UCHAR Empty[IEEE_802_ADDR_LENGTH] = { 0 };
+    size_t PokeLength;
+
+    if (!KdNet.HostMacValid)
+    {
+        KdNetSendArp(ARP_OPERATION_REQUEST, Broadcast, Empty);
+        return FALSE;
+    }
+    if (!KdNet.PokeReady)
+    {
+        KdNetGenerateClientKey();
+        if (KdNetBuildPokePayload(KdNet.ClientKey,
+                                  KdNet.Poke,
+                                  sizeof(KdNet.Poke),
+                                  &PokeLength) != KdNetStatusSuccess)
+        {
+            return FALSE;
+        }
+        KdNet.PokeLength = (ULONG)PokeLength;
+        KdNet.PokeReady = TRUE;
+    }
+    return KdNetSendProtected(KDNET_PACKET_TYPE_CONTROL,
+                              KdNet.Poke,
+                              KdNet.PokeLength);
+}
+
+/* A debugger answered a Poke.  Called with the wire owned by the debugger side
+ * (from KdNetReceiveExpected), so whatever context that is - boot, the
+ * break-in poll on a live machine, or a stopped one - the attach is the same. */
+static VOID
+KdNetHandleControlResponse(_In_ const KDNET_PACKET_INFO *PacketInfo)
+{
+    UCHAR PreviousKey[KDNET_DATA_KEY_SIZE];
+    BOOLEAN HadKey, NewSession;
     KDNET_STATUS Status;
-    KD_PACKET_STATUS KdStatus;
-    size_t PokeLength, InnerLength;
-    ULONG PacketLength, Attempt;
-    BOOLEAN HandshakeComplete = FALSE;
+    size_t InnerLength;
 
-    KdNetTrace("starting debugger handshake");
-    if (!KdNetResolveHost())
-        return STATUS_HOST_UNREACHABLE;
-    KdNetFlushDiagnostics();
+    /* Nothing was asked: a stale answer to some other target's Poke. */
+    if (!KdNet.PokeReady)
+        return;
 
-    KdNetGenerateClientKey();
-    Status = KdNetBuildPokePayload(KdNet.ClientKey,
-                                   Poke,
-                                   sizeof(Poke),
-                                   &PokeLength);
+    HadKey = KdNet.Crypto.DataKeyValid != 0;
+    RtlCopyMemory(PreviousKey, KdNet.Crypto.DataKey, sizeof(PreviousKey));
+    Status = KdNetProcessResponsePayload(&KdNet.Crypto,
+                                         KdNet.ClientKey,
+                                         PacketInfo->Payload,
+                                         PacketInfo->PayloadLength);
     if (Status != KdNetStatusSuccess)
     {
-        KdNetTrace("could not build handshake Poke payload");
+        KdNetTraceQuiet("debugger handshake authentication failed");
         KdNetFlushDiagnostics();
-        return STATUS_UNSUCCESSFUL;
+        return;
     }
 
-    KdNet.SendSequence = 1;
-    for (Attempt = 0; Attempt < KDNET_HANDSHAKE_RETRIES; ++Attempt)
+    /* The same keys again is the debugger answering a repeated Poke (one sent
+     * while it was slow, or after we gave up on it): its KD session is ours
+     * already and must not be reset under it.  New keys are a new debugger,
+     * which starts from a fresh session and waits for the initial packet. */
+    NewSession = !HadKey ||
+                 RtlCompareMemory(PreviousKey,
+                                  KdNet.Crypto.DataKey,
+                                  sizeof(PreviousKey)) != sizeof(PreviousKey);
+    if (NewSession)
     {
-        CHAR Buffer[96];
-
-        if (NT_SUCCESS(RtlStringCbPrintfA(Buffer,
-                                          sizeof(Buffer),
-                                          "handshake attempt %lu/%u",
-                                          Attempt + 1,
-                                          KDNET_HANDSHAKE_RETRIES)))
+        KdPacketSessionInitialize(&KdNet.Session, 3);
+        KdNet.BreakInPending = FALSE;
+        if (KdPacketEncodeUnused(KdNet.InnerPacket,
+                                 sizeof(KdNet.InnerPacket),
+                                 &InnerLength) != KdPacketStatusSuccess ||
+            !KdNetSendProtected(KDNET_PACKET_TYPE_DATA,
+                                KdNet.InnerPacket,
+                                (ULONG)InnerLength))
         {
-            KdNetTrace(Buffer);
+            KdNetTraceQuiet("failed to send initial inner KD packet");
         }
-        if (!KdNetSendProtected(KDNET_PACKET_TYPE_CONTROL,
-                                Poke,
-                                (ULONG)PokeLength))
-        {
-            KdNetTrace("handshake control packet transmit failed");
-            KdNetFlushDiagnostics();
-            continue;
-        }
-        KdNetTrace("handshake control packet sent; waiting for debugger");
-        KdNetFlushDiagnostics();
-        if (!KdNetPollDatagram(KdNet.Packet,
-                               sizeof(KdNet.Packet),
-                               &PacketLength,
-                               KDNET_LONG_WAIT_POLLS))
-        {
-            KdNetTrace("no debugger response received");
-            KdNetFlushDiagnostics();
-            continue;
-        }
-        if (NT_SUCCESS(RtlStringCbPrintfA(Buffer,
-                                          sizeof(Buffer),
-                                          "received debugger UDP payload: %lu bytes",
-                                          PacketLength)))
-        {
-            KdNetTrace(Buffer);
-        }
-        Status = KdNetDecodePacket(&KdNet.Crypto,
-                                   KdNet.Packet,
-                                   PacketLength,
-                                   &PacketInfo);
-        if (NT_SUCCESS(RtlStringCbPrintfA(
-                Buffer,
-                sizeof(Buffer),
-                "outer decode: status %u type %u direction %u payload %Iu",
-                (ULONG)Status,
-                Status == KdNetStatusSuccess ? PacketInfo.Type : 0xff,
-                Status == KdNetStatusSuccess ? PacketInfo.Direction : 0xff,
-                Status == KdNetStatusSuccess ? PacketInfo.PayloadLength : 0)))
-        {
-            KdNetTrace(Buffer);
-        }
-        if (Status != KdNetStatusSuccess ||
-            PacketInfo.Type != KDNET_PACKET_TYPE_CONTROL ||
-            PacketInfo.Direction != KDNET_DIRECTION_DEBUGGER)
-        {
-            KdNetTrace("discarded invalid debugger response");
-            KdNetFlushDiagnostics();
-            continue;
-        }
-        Status = KdNetProcessResponsePayload(&KdNet.Crypto,
-                                             KdNet.ClientKey,
-                                             PacketInfo.Payload,
-                                             PacketInfo.PayloadLength);
-        if (NT_SUCCESS(RtlStringCbPrintfA(Buffer,
-                                          sizeof(Buffer),
-                                          "control response authentication status %u",
-                                          (ULONG)Status)))
-        {
-            KdNetTrace(Buffer);
-        }
-        if (Status == KdNetStatusSuccess)
-        {
-            HandshakeComplete = TRUE;
-            KdNetTrace("debugger handshake authenticated");
-            KdNetFlushDiagnostics();
-            break;
-        }
-        KdNetTrace("debugger handshake authentication failed");
-        KdNetFlushDiagnostics();
     }
-    if (!HandshakeComplete)
+    if (!KdNet.DebuggerAttached || NewSession)
     {
-        KdNetTrace("debugger handshake timed out");
-        KdNetFlushDiagnostics();
-        return STATUS_IO_TIMEOUT;
+        KdNetTraceQuiet(NewSession ? "debugger attached; inner KD session ready" :
+                                     "debugger re-attached to the running session");
     }
-
-    KdStatus = KdPacketEncodeUnused(KdNet.InnerPacket,
-                                    sizeof(KdNet.InnerPacket),
-                                    &InnerLength);
-    if (KdStatus != KdPacketStatusSuccess ||
-        !KdNetSendProtected(KDNET_PACKET_TYPE_DATA,
-                            KdNet.InnerPacket,
-                            (ULONG)InnerLength))
-    {
-        KdNetTrace("failed to send initial inner KD packet");
-        KdNetFlushDiagnostics();
-        return STATUS_UNSUCCESSFUL;
-    }
-    KdNetTrace("inner KD session ready");
+    KdNetSetDebuggerAttached(TRUE);
     KdNetFlushDiagnostics();
-    return STATUS_SUCCESS;
+}
+
+static KDSTATUS
+KdNetReceiveExpected(_In_ ULONG ExpectedType,
+                     _Out_opt_ PSTRING MessageHeader,
+                     _Out_opt_ PSTRING MessageData,
+                     _Out_opt_ PULONG DataLength,
+                     _Inout_opt_ PKD_CONTEXT Context,
+                     _In_ ULONG PollCount);
+
+/*
+ * Wait - by stalling, so this also works on a frozen machine - for at most
+ * Rounds Poke round trips.  Each round sends one probe and then services the
+ * wire for as long as a debugger may take to answer it.
+ */
+static BOOLEAN
+KdNetWaitForDebugger(_In_ ULONG Rounds)
+{
+    ULONG Round;
+    BOOLEAN Poked;
+
+    for (Round = 0; Round < Rounds && !KdNet.DebuggerAttached; ++Round)
+    {
+        Poked = KdNetSendAttachProbe();
+        KdNetFlushDiagnostics();
+        KdNetReceiveExpected(PACKET_TYPE_KD_POLL_BREAKIN,
+                             NULL, NULL, NULL, NULL,
+                             Poked ? KDNET_LONG_WAIT_POLLS : KDNET_SHORT_WAIT_POLLS);
+    }
+    return KdNet.DebuggerAttached;
+}
+
+/*
+ * The break-in poll with no debugger attached.  This is where a debugger that
+ * was started after the target - or restarted - gets picked up, so it runs on
+ * every poll, but it costs a poll nothing beyond one transmit per probe
+ * interval: the answer is read by the ordinary non-blocking receive that
+ * follows.  The adapter's link may come up long after boot; until it does the
+ * probes are simply lost, and the first one after that gets through.
+ */
+static VOID
+KdNetProbeForDebugger(VOID)
+{
+    ULONGLONG Now;
+
+    Now = KeQueryInterruptTime();
+    if (KdNet.ProbeSent && Now - KdNet.LastProbeTime < KDNET_ATTACH_PROBE_INTERVAL)
+        return;
+    if (!KdNet.ProbeSent)
+        KdNetTraceQuiet("no debugger attached; announcing the target from the break-in poll");
+    KdNet.ProbeSent = TRUE;
+    KdNet.LastProbeTime = Now;
+    KdNetSendAttachProbe();
+    KdNetFlushDiagnostics();
+}
+
+/*
+ * KDCOM's rule for what may be given up on when no debugger takes it: output,
+ * symbol-load notifications and the first file request.  Everything else - an
+ * exception or breakpoint, a prompt - stops the machine for a debugger to look
+ * at, so it waits for one, as Windows does.
+ */
+static BOOLEAN
+KdNetPacketMayBeDropped(_In_ ULONG PacketType, _In_ PSTRING MessageHeader)
+{
+    ULONG MessageId;
+
+    if (MessageHeader->Length < sizeof(ULONG))
+        return TRUE;
+    MessageId = *(ULONG UNALIGNED *)MessageHeader->Buffer;
+    switch (PacketType)
+    {
+        case PACKET_TYPE_KD_DEBUG_IO:
+            return MessageId == DbgKdPrintStringApi;
+        case PACKET_TYPE_KD_STATE_CHANGE32:
+        case PACKET_TYPE_KD_STATE_CHANGE64:
+            return MessageId == DbgKdLoadSymbolsStateChange;
+        case PACKET_TYPE_KD_FILE_IO:
+            return MessageId == DbgKdCreateFileApi;
+        default:
+            return FALSE;
+    }
 }
 
 static BOOLEAN
@@ -3128,6 +3178,15 @@ KdNetReceiveExpected(_In_ ULONG ExpectedType,
                                       KdNet.Packet,
                                       PacketLength,
                                       &PacketInfo);
+        if (NetStatus == KdNetStatusSuccess &&
+            PacketInfo.Type == KDNET_PACKET_TYPE_CONTROL &&
+            PacketInfo.Direction == KDNET_DIRECTION_DEBUGGER)
+        {
+            KdNetHandleControlResponse(&PacketInfo);
+            if (ExpectedType == PACKET_TYPE_KD_POLL_BREAKIN)
+                return KdPacketTimedOut;
+            continue;
+        }
         if (NetStatus != KdNetStatusSuccess ||
             PacketInfo.Type != KDNET_PACKET_TYPE_DATA ||
             PacketInfo.Direction != KDNET_DIRECTION_DEBUGGER)
@@ -3148,6 +3207,15 @@ KdNetReceiveExpected(_In_ ULONG ExpectedType,
             if (ExpectedType == PACKET_TYPE_KD_POLL_BREAKIN)
                 PollCount = 1;
             continue;
+        }
+
+        /* Authenticated with this session's keys: a debugger we gave up on
+         * (see KdSendPacket) is back - a restarted host that kept the keys
+         * talks to us without a new Poke. */
+        if (!KdNet.DebuggerAttached)
+        {
+            KdNetTraceQuiet("debugger resumed the existing session");
+            KdNetSetDebuggerAttached(TRUE);
         }
 
         if (PacketInfo.PayloadLength == 1 &&
@@ -3285,16 +3353,19 @@ KdDebuggerInitialize0(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock)
         return Status;
     }
 
+    /* The transport is up.  Whether a debugger is listening is a separate
+     * question, answered now if one already is and later otherwise. */
     KdPacketSessionInitialize(&KdNet.Session, 3);
-    Status = KdNetHandshake();
-    if (!NT_SUCCESS(Status))
-    {
-        KdNetTraceStatus("debugger handshake failed", Status);
-        KdNetFlushDiagnostics();
-        return Status;
-    }
+    KdNet.SendSequence = 1;
     KdNet.Initialized = TRUE;
+    KdNetSetDebuggerAttached(FALSE);
     KdNetTrace("transport initialized successfully");
+    KdNetTrace("looking for a debugger");
+    KdNetFlushDiagnostics();
+    if (KdNetWaitForDebugger(KDNET_BOOT_ATTACH_ROUNDS))
+        KdNetTrace("debugger attached during boot");
+    else
+        KdNetTrace("no debugger yet; it can attach at any time");
     KdNetFlushDiagnostics();
     KdNetRunAutomaticHarvest(KDNET_HARVEST_STATUS |
                              KDNET_HARVEST_NIC |
@@ -3334,6 +3405,20 @@ KdSendPacket(_In_ ULONG PacketType,
 
     if (!KdNet.Initialized || MessageHeader == NULL)
         return;
+    if (!KdNet.DebuggerAttached)
+    {
+        if (KdNetPacketMayBeDropped(PacketType, MessageHeader))
+        {
+            KdNetSetDebuggerAttached(FALSE);
+            return;
+        }
+
+        /* A stop.  As on Windows, it waits for a debugger to attach. */
+        KdNetTrace("target stopped; waiting for a debugger to attach");
+        KdNetFlushDiagnostics();
+        while (!KdNetWaitForDebugger(1))
+            NOTHING;
+    }
     Status = KdPacketSessionBeginSend(&KdNet.Session, &PacketId);
     if (Status != KdPacketStatusSuccess)
     {
@@ -3387,15 +3472,25 @@ KdSendPacket(_In_ ULONG PacketType,
             if (Result.Event == KdPacketSessionEventRetryLimit)
             {
                 KdNetTrace("KdSendPacket: session retry limit reached");
-                KdNetFlushDiagnostics();
-                KdPacketSessionInitialize(&KdNet.Session, 3);
-                return;
+                break;
             }
         }
     }
     KdNetTrace("KdSendPacket: retries exhausted; resetting inner session");
     KdNetFlushDiagnostics();
     KdPacketSessionInitialize(&KdNet.Session, 3);
+
+    /* Nobody took output that may be dropped: the debugger is gone, as far as
+     * KDCOM would be concerned.  Stop paying a timeout for every DbgPrint and
+     * go back to announcing the target, so this debugger - or a new one - can
+     * pick it up again from the break-in poll. */
+    if (KdNetPacketMayBeDropped(PacketType, MessageHeader))
+    {
+        KdNetTrace("debugger stopped answering; detached");
+        KdNetFlushDiagnostics();
+        KdNet.ProbeSent = FALSE;
+        KdNetSetDebuggerAttached(FALSE);
+    }
 }
 
 KDSTATUS
@@ -3410,6 +3505,20 @@ KdReceivePacket(_In_ ULONG PacketType,
 
     if (!KdNet.Initialized)
         return KdPacketTimedOut;
+    if (!KdNet.DebuggerAttached)
+    {
+        if (PacketType == PACKET_TYPE_KD_POLL_BREAKIN)
+        {
+            KdNetProbeForDebugger();
+        }
+        else
+        {
+            /* kd64 is waiting for an answer to something nobody received.
+             * Once a debugger attaches, have it sent again. */
+            return KdNetWaitForDebugger(1) ? KdPacketNeedsResend :
+                                             KdPacketTimedOut;
+        }
+    }
     PollCount = (PacketType == PACKET_TYPE_KD_POLL_BREAKIN) ? 1 :
                                                               KDNET_LONG_WAIT_POLLS;
     return KdNetReceiveExpected(PacketType,
