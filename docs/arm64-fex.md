@@ -25,7 +25,8 @@ cmake -S . -B ../arm64 -G Ninja \
     -DFEX_SOURCE_DIR="$root/../FEX" -DREACTOS_WOW64_GUEST=ON
 cmake --build ../arm64 --target fex wow64 wow64win ntdll kernel32 ntoskrnl hal uefildr
 cmake --build ../arm64/wow64-guest --target ntdll kernel32
-python3 submodules/check-fex.py ../arm64 --guest ../arm64/wow64-guest/dll/ntdll/ntdll.dll
+python3 submodules/check-fex.py ../arm64 --guest ../arm64/wow64-guest/dll/ntdll/ntdll.dll \
+    --guest-kernel32 ../arm64/wow64-guest/dll/win32/kernel32/kernel32.dll
 ```
 
 The patch selects FEX's native ReactOS dispatch path and adjusts a MinGW
@@ -38,8 +39,9 @@ or ABI change requires rebuilding the affected DLLs with matching headers.
 ## What has been checked
 
 * The ARM64 kernel, HAL, UEFI loader, Kernel32, NTDLL, WoW64 DLLs, both FEX
-  DLLs and the i386 guest NTDLL linked. QEMU with UEFI and ramfb reached the
-  FreeLoader setup menu.
+  DLLs and i386 guest NTDLL and Kernel32 linked. A minimal FAT image reached
+  kernel interrupt controller and ARM3 memory initialization under QEMU virt
+  with AAVMF, one CPU, GICv3 and 1 GiB RAM.
 * The Python test compares named PE imports, the callbacks resolved by the
   two loaders and five required guest entry points. It checks names only.
   Host tests exercised CPU area layout and emulator work queue operations.
@@ -54,6 +56,47 @@ or ABI change requires rebuilding the affected DLLs with matching headers.
 Boot through kernel initialization and session startup, then launch native
 ARM64, i386 and x64 test programs and check their return codes, exceptions
 and child threads. Confirm SysWOW64 redirection and DLL loading in the guest.
-The explicit x86 context path in NtCreateThread remains unsupported. A
+NtCreateThread supports same-process x86 contexts. Remote threads, fixed
+stacks and extended XSTATE contexts are unsupported. A real process handle
+also needs query access. A suspended thread has no guest CPU state in TLS
+until it starts. A
 complete image boot, emulated application execution and general compatibility
 with Windows ARM64EC applications have not been established.
+
+## Guest smoke test
+
+Run this from the source root to produce ARM64, x86 and x64 test programs
+using only the Kernel32 import library.
+
+```sh
+sh modules/rostests/tests/fex/build.sh ../probes
+```
+
+Copy the three files to a test guest. Run fex-aarch64.exe first as the
+native control, then fex-i686.exe and fex-x86_64.exe. Check the process exit
+code after each run. Zero means the program verified IDs, ANSI conversion,
+atomic operations, guest thread creation and the child thread's return value.
+Exit codes 10 to 16 identify the failing step in guest.c. A loader failure
+can occur before the entry point, so collect the serial log alongside the
+exit code. All three probes cross-compiled. Guest execution is pending.
+
+## Minimal kernel boot in QEMU
+
+The test image contains selected boot drivers, hives, NLS data, session
+manager and emulator DLLs. It omits most system services and user-mode
+components. Use mtools, AAVMF firmware and QEMU with a fresh image path.
+The build script uses the Debug livecd manifest from the Ninja tree above.
+
+```sh
+python3 modules/rostests/tests/fex/boot-image.py ../arm64 ../arm-test.img --build-files
+qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -smp 1 -m 1024 \
+    -bios /usr/share/AAVMF/AAVMF_CODE.fd -device ramfb -display none -nic none \
+    -drive file=../arm-test.img,format=raw,if=none,id=os,snapshot=on \
+    -device nvme,drive=os,serial=reactos -serial stdio
+```
+
+Check serial output for the NT banner, controller startup, BOOT DRIVERS
+LOADED and the drive letter assignment. Reaching these messages alone does
+not demonstrate user-mode execution. On this QEMU machine, legacy VirtIO
+PCI failed to find the storage adapter. Modern VirtIO found it but failed
+interrupt setup. The NVMe configuration progressed further.

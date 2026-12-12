@@ -51,14 +51,15 @@ external checkout and the i386 PSEH review.
 | Vulkan | `ENABLE_VULKAN_LOADER` needs `VULKAN_HEADERS_DIR` set to the include directory of [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers/tree/27673755cc88467e5d201001df7152475275a97f). The loader discovers a single ICD via environment manifests or the Khronos registry. NT 10 also supports WDDM adapter discovery. Supply a compatible graphics driver separately. |
 | Kernel | SystemPerformanceInformation now reports eight more counters. `ENABLE_KERNEL_UBSAN` enables trap checks for invalid shift counts, integer division by zero and unreachable code in checked GCC or GNU-style Clang kernels. [ENABLE_KERNEL_ASAN](../ntoskrnl/ksan/README.md) checks selected x86 kernel accesses to Special Pool in debug builds. General pool, stack and race detection remain outside its coverage. |
 | Linux | The amd64 NT 10 `lxcore` supports route dump completion, PTY packet mode, terminal controls, canonical input and devpts limits. |
-| ARM64 and FEX | [Build instructions](arm64-fex.md) for NT 10, WoW64, CHPE, FEX and the i386 guest. FreeLoader reached its setup menu in QEMU. Emulated applications still need testing. |
+| ARM64 and FEX | [Build instructions](arm64-fex.md) for NT 10, WoW64, CHPE, FEX and the i386 guest. QEMU reached ARM64 kernel memory initialization. Emulated applications still need testing. |
 | RISC-V | [ARCH=riscv64](../boot/riscv64/README.md) builds a standalone OpenSBI supervisor and native PE32+ loader. QEMU passed all 15 tests in both Debug and Release. Full NT executive startup, imports and TLS remain unsupported. |
 
 ## Validation
 
 MinGW GCC 14 linked the selected i386 NT 5.2 targets, the NT 6.1 network
 and media targets, the amd64 NT 5.2 Hyper-V targets and amd64 NT 10 lxcore.
-The changed kernel objects compiled with traps enabled. The NT 5.2 i386
+The changed kernel objects compiled with traps enabled. The checked i386 NT
+5.2 kernel also linked with Special Pool address checks enabled. The NT 5.2 i386
 HID, camera and Bluetooth drivers linked. Mock pairing and notification
 tests passed. The NT 6.3 i386 media libraries linked and the host WAV parser
 tests passed. The NT 10 builds resolved 1,323 C++ forwarders on both x86
@@ -76,5 +77,6 @@ device operation, COM registration, playback or full image boot.
   builds of those tests passed. A host encoder test produced SBC frames
   decoded by FFmpeg. These checks cover protocol data only.
 * Compile `subsystems/linux/tests/netlink_route_dump.c` with a Linux compiler
-  and run it inside the subsystem. Repeat with `subsystems/linux/tests/pty_packet.c`. The test passed on the Linux reference
+  and run it inside the subsystem. Repeat with
+  `subsystems/linux/tests/pty_packet.c`. Both passed on the Linux reference
   host. Guest behavior remains unverified.
