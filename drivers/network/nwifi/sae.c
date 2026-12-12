@@ -638,7 +638,7 @@ NwifiSaeCreate(_In_ PNWIFI_MSM Msm)
 
     if (Msm->Sae != NULL)
         return NDIS_STATUS_SUCCESS;
-    if (Adapter->LowerBindParameters.MiniportHandle == NULL)
+    if (Adapter->WorkItemOwner == NULL)
         return NDIS_STATUS_FAILURE;
 
     Sae = NwifiAllocate(sizeof(*Sae));
@@ -648,7 +648,7 @@ NwifiSaeCreate(_In_ PNWIFI_MSM Msm)
     NdisAllocateSpinLock(&Sae->Lock);
     KeInitializeTimer(&Sae->Timer);
     KeInitializeDpc(&Sae->TimerDpc, NwifiSaeTimerDpc, Sae);
-    Sae->WorkItem = NdisAllocateIoWorkItem(Adapter->LowerBindParameters.MiniportHandle);
+    Sae->WorkItem = NdisAllocateIoWorkItem(Adapter->WorkItemOwner);
     if (Sae->WorkItem == NULL)
     {
         NdisFreeSpinLock(&Sae->Lock);

@@ -15,6 +15,7 @@
 #include <ntddk.h>
 #include <ndis.h>
 
+#ifndef NWIFI_NDIS26
 /* ============================================================================
  * NDIS 6.x Version Definitions
  * ============================================================================ */
@@ -1284,3 +1285,4 @@ typedef struct _NDIS_RECEIVE_THROTTLE_PARAMETERS {
 #endif
 
 /* EOF */
+#endif /* !NWIFI_NDIS26 */

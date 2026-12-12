@@ -227,8 +227,10 @@ DriverEntry(
         return (NTSTATUS)Status;
     }
 
+#ifndef NWIFI_NDIS26
     /* Pair the two edges so NDIS treats nwifi as a single IM driver. */
     NdisIMAssociateMiniport(gNwifi.MiniportDriverHandle, gNwifi.ProtocolHandle);
+#endif
 
     /* Non-fatal on failure: the data path works without the wlansvc channel. */
     Status = NwifiCreateControlDevice();
