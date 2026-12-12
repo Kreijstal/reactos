@@ -89,6 +89,10 @@ WlanSvcPopulateInterfacesLocked(VOID)
     PLIST_ENTRY entry, next;
     DWORD dwResult, i;
 
+#ifdef WLANSVC_NATIVE
+    WlanRefreshDevices();
+    return;
+#endif
     dwResult = NwifiEnumInterfaces(&list);
     if (dwResult != ERROR_SUCCESS || list == NULL)
     {
@@ -211,6 +215,9 @@ WlanSvcInitialize(VOID)
     if (WlanSvcInitialized)
         return;
 
+#ifdef WLANSVC_NATIVE
+    WlanInitializeDevices();
+#endif
     InitializeCriticalSection(&WlanSvcLock);
     InitializeListHead(&WlanSvcInterfaceListHead);
     InitializeListHead(&WlanSvcHandleListHead);
@@ -222,7 +229,9 @@ WlanSvcInitialize(VOID)
 
     /* Start receiving asynchronous interface events from nwifi (no-op if the
      * driver is absent). */
+#ifndef WLANSVC_NATIVE
     NwifiStartNotifyWorker();
+#endif
     WlanSvcAcmStart();
 }
 
@@ -263,6 +272,9 @@ WlanSvcCleanup(VOID)
     }
     LeaveCriticalSection(&WlanSvcLock);
 
+#ifdef WLANSVC_NATIVE
+    WlanCleanupDevices();
+#endif
     NwifiCloseControl();
 
     DeleteCriticalSection(&WlanSvcLock);

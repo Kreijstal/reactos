@@ -224,6 +224,9 @@ DWORD _RpcEnumInterfaces(
 
     EnterCriticalSection(&WlanSvcLock);
 
+#ifdef WLANSVC_NATIVE
+    WlanRefreshDevices();
+#endif
     count = 0;
     for (entry = WlanSvcInterfaceListHead.Flink;
          entry != &WlanSvcInterfaceListHead;
@@ -312,8 +315,56 @@ DWORD _RpcSetInterface(
     DWORD dwDataSize,
     LPBYTE pData)
 {
-    UNIMPLEMENTED;
-    return ERROR_CALL_NOT_IMPLEMENTED;
+#ifdef WLANSVC_NATIVE
+    PWLAN_PHY_RADIO_STATE Radio;
+    PWLANSVC_INTERFACE Iface;
+    BOOL On;
+    DWORD Error;
+
+    if (!WlanSvcValidateHandle(hClientHandle))
+        return ERROR_INVALID_HANDLE;
+
+    if (pInterfaceGuid == NULL || pData == NULL)
+        return ERROR_INVALID_PARAMETER;
+
+    /* Only the software radio switch is settable, as one PHY state */
+    if (OpCode != wlan_intf_opcode_radio_state)
+        return ERROR_NOT_SUPPORTED;
+
+    if (dwDataSize != sizeof(*Radio))
+        return ERROR_INVALID_PARAMETER;
+
+    Radio = (PWLAN_PHY_RADIO_STATE)pData;
+    if (Radio->dot11SoftwareRadioState != dot11_radio_state_on &&
+        Radio->dot11SoftwareRadioState != dot11_radio_state_off)
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    if (Radio->dwPhyIndex != 0)
+        return ERROR_INVALID_PARAMETER;
+
+    On = Radio->dot11SoftwareRadioState == dot11_radio_state_on;
+    EnterCriticalSection(&WlanSvcLock);
+    Iface = WlanSvcFindInterface(pInterfaceGuid);
+    Error = Iface ? WlanSetRadio(pInterfaceGuid, On) : ERROR_NOT_FOUND;
+    if (Error == ERROR_SUCCESS)
+    {
+        Iface->RadioOn = On;
+        if (On)
+            WlanSvcAcmKick();
+        else
+        {
+            Iface->Connected = FALSE;
+            Iface->State = wlan_interface_state_disconnected;
+            WlanSvcFlushBssList(Iface);
+        }
+    }
+    LeaveCriticalSection(&WlanSvcLock);
+    return Error;
+#else
+    return ERROR_NOT_SUPPORTED;
+#endif
 }
 
 DWORD _RpcQueryInterface(

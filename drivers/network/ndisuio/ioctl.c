@@ -291,11 +291,18 @@ QueryAdapterOid(PIRP Irp, PIO_STACK_LOCATION IrpSp)
             Status == NDIS_STATUS_BUFFER_TOO_SHORT ||
             Status == NDIS_STATUS_BUFFER_OVERFLOW)
         {
+            /* Return the partial OID header so wlansvc can size its BSS retry. */
             Status = STATUS_BUFFER_OVERFLOW;
         }
-        else if (Status == NDIS_STATUS_SUCCESS)
+        if (Status == NDIS_STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW)
         {
-            Irp->IoStatus.Information = sizeof(NDIS_OID) + Request.DATA.QUERY_INFORMATION.BytesWritten;
+            ULONG Written = Request.DATA.QUERY_INFORMATION.BytesWritten;
+            ULONG OutputLength = IrpSp->Parameters.DeviceIoControl.OutputBufferLength;
+            if (Written <= Request.DATA.QUERY_INFORMATION.InformationBufferLength &&
+                OutputLength >= sizeof(NDIS_OID) + Written)
+                Irp->IoStatus.Information = sizeof(NDIS_OID) + Written;
+            else
+                Status = STATUS_BUFFER_TOO_SMALL;
         }
 
         DPRINT("Final request status: 0x%x (%d)\n", Status, Irp->IoStatus.Information);
@@ -556,6 +563,9 @@ NduDispatchDeviceControl(PDEVICE_OBJECT DeviceObject,
                         case IOCTL_CANCEL_READ:
                             return CancelPacketRead(Irp, IrpSp);
 #endif
+
+                        case IOCTL_NDISUIO_READ_PACKET_TIMEOUT:
+                            return NduDispatchRead(DeviceObject, Irp);
 
                         case IOCTL_NDISUIO_QUERY_OID_VALUE:
                             return QueryAdapterOid(Irp, IrpSp);
