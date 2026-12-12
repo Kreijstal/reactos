@@ -179,6 +179,11 @@ CmpInitializeMachineDependentConfiguration(_In_ PLOADER_PARAMETER_BLOCK LoaderBl
                          NULL,
                          0,
                          &Disposition);
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(SystemHandle);
+        return Status;
+    }
     NtClose(KeyHandle);
 
     /* Check if the key was newly created */
@@ -311,6 +316,39 @@ CmpInitializeMachineDependentConfiguration(_In_ PLOADER_PARAMETER_BLOCK LoaderBl
     {
         DPRINT("ARM64: CentralProcessor key already exists\n");
     }
+
+#ifdef ENABLE_FEX_ARM64EC
+    /* The Windows FEX front ends read CPU feature registers from processor
+     * zero, including when firmware supplied the processor key already. */
+    RtlInitUnicodeString(&KeyName, L"CentralProcessor\\0");
+    InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE,
+                               SystemHandle, NULL);
+    Status = NtCreateKey(&KeyHandle, KEY_SET_VALUE, &ObjectAttributes, 0,
+                         NULL, 0, NULL);
+    if (NT_SUCCESS(Status))
+    {
+        ULONGLONG Value;
+#define SAVE_FEATURE(Name, Register) do { \
+        __asm__ __volatile__("mrs %0, " #Register : "=r"(Value)); \
+        RtlInitUnicodeString(&KeyName, L"CP " Name); \
+        Status = NtSetValueKey(KeyHandle, &KeyName, 0, REG_QWORD, &Value, sizeof(Value)); \
+        if (!NT_SUCCESS(Status)) DPRINT1("Cannot publish %wZ: %lx\n", &KeyName, Status); \
+    } while (0)
+        SAVE_FEATURE(L"4000", midr_el1);
+        SAVE_FEATURE(L"4020", id_aa64pfr0_el1);
+        SAVE_FEATURE(L"4021", id_aa64pfr1_el1);
+        SAVE_FEATURE(L"4024", S3_0_C0_C4_4); /* ID_AA64ZFR0_EL1 */
+        SAVE_FEATURE(L"4030", id_aa64isar0_el1);
+        SAVE_FEATURE(L"4031", id_aa64isar1_el1);
+        SAVE_FEATURE(L"4032", S3_0_C0_C6_2); /* ID_AA64ISAR2_EL1 */
+        SAVE_FEATURE(L"4038", id_aa64mmfr0_el1);
+        SAVE_FEATURE(L"4039", id_aa64mmfr1_el1);
+        SAVE_FEATURE(L"403A", id_aa64mmfr2_el1);
+        SAVE_FEATURE(L"5801", ctr_el0);
+#undef SAVE_FEATURE
+        NtClose(KeyHandle);
+    }
+#endif
 
     /* Close the System handle */
     NtClose(SystemHandle);

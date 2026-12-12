@@ -255,7 +255,7 @@ FatCheckShareAccess (
 #pragma alloc_text(PAGE, FatCheckSystemSecurityAccess)
 #pragma alloc_text(PAGE, FatCommonCreate)
 
-#if (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
+#if defined(_M_AMD64) && (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
 #pragma alloc_text(PAGE, FatCommonCreateOnNewStack)
 #pragma alloc_text(PAGE, FatCommonCreateCallout)
 #endif
@@ -346,7 +346,7 @@ Return Value:
 
         IrpContext = FatCreateIrpContext( Irp, TRUE );
 
-#if (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
+#if defined(_M_AMD64) && (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
         Status = FatCommonCreateOnNewStack( IrpContext, Irp );
 #else
         Status = FatCommonCreate( IrpContext, Irp );
@@ -394,7 +394,7 @@ Return Value:
     return Status;
 }
 
-#if (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
+#if defined(_M_AMD64) && (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
 _Requires_lock_held_(_Global_critical_region_)
 VOID
 FatCommonCreateCallout (

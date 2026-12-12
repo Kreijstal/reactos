@@ -47,7 +47,7 @@ typedef struct
 
     LIST_ENTRY IrpList;
     KSPIN_LOCK IrpListLock;
-    volatile LONG IrpCount;
+    volatile LONG Closing;
 
     PKSISTREAM_POINTER ClonedStreamPointer;
     KSISTREAM_POINTER LeadingEdgeStreamPointer;
@@ -312,7 +312,6 @@ IKsPin_PinStatePropertyHandler(
                 This->Pin.ClientState = OldState;
                 This->Pin.DeviceState = OldState;
                 DPRINT("IKsPin_PinStatePropertyHandler failed to set state %lx Result %lx\n", *NewState, Status);
-                DbgBreakPoint();
             }
             else
             {
@@ -985,18 +984,35 @@ KsPinGetAndGate(
     return This->AttachedGate;
 }
 
-/*
-    @unimplemented
-*/
+/* Both USB completions and newly queued buffers can wake a pin.
+ * Count attempts, not IRPs: buffers can wait on a frame and vice versa. */
+static VOID
+KspProcessPin(IKsPinImpl *This)
+{
+    KsPinAcquireProcessingMutex(&This->Pin);
+    if (!This->Closing &&
+        (!(This->Pin.Descriptor->Flags & KSPIN_FLAG_PROCESS_IN_RUN_STATE_ONLY) ||
+         This->Pin.DeviceState == KSSTATE_RUN))
+    {
+        This->Pin.Descriptor->Dispatch->Process(&This->Pin);
+    }
+    KsPinReleaseProcessingMutex(&This->Pin);
+}
+
 VOID
 NTAPI
 KsPinAttemptProcessing(
-    IN PKSPIN  Pin,
-    IN BOOLEAN  Asynchronous)
+    IN PKSPIN Pin,
+    IN BOOLEAN Asynchronous)
 {
-    DPRINT("KsPinAttemptProcessing\n");
-    DbgBreakPoint();
-    UNIMPLEMENTED;
+    IKsPinImpl *This = CONTAINING_RECORD(Pin, IKsPinImpl, Pin);
+
+    if (!This->PinWorker || This->Closing)
+        return;
+    if (Asynchronous || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        KsIncrementCountedWorker(This->PinWorker);
+    else
+        KspProcessPin(This);
 }
 
 /*
@@ -1310,9 +1326,6 @@ IKsPin_PrepareStreamHeader(
         return STATUS_DEVICE_NOT_READY;
     }
 
-    InterlockedDecrement(&This->IrpCount);
-    KsDecrementCountedWorker(This->PinWorker);
-
     /* get stream header */
     if (StreamPointer->Irp->RequestorMode == UserMode)
         Header = (PKSSTREAM_HEADER)StreamPointer->Irp->AssociatedIrp.SystemBuffer;
@@ -1325,7 +1338,11 @@ IKsPin_PrepareStreamHeader(
     StreamPointer->Next = NULL;
     StreamPointer->Offset = 0;
     StreamPointer->Pin = &This->Pin;
-    StreamPointer->Data = Header->Data;
+    /* The probed MDL is mapped in system space. Leave the user address in
+     * the header that buffered I/O will copy back on completion. */
+    StreamPointer->Data = StreamPointer->Irp->RequestorMode == UserMode
+                         ? MmGetSystemAddressForMdlSafe(StreamPointer->Irp->MdlAddress, NormalPagePriority)
+                         : Header->Data;
 
     StreamPointer->StreamPointer.Context = NULL;
     StreamPointer->StreamPointer.Pin = &This->Pin;
@@ -1370,7 +1387,6 @@ IKsPin_PrepareStreamHeader(
     if (StreamPointer->StreamPointer.StreamHeader->DataUsed)
         StreamPointer->StreamPointer.StreamHeader->DataUsed = Length;
 
-    StreamPointer->StreamPointer.StreamHeader->Data = StreamPointer->StreamPointer.Offset->Data;
 
     return STATUS_SUCCESS;
 }
@@ -1454,9 +1470,20 @@ KsStreamPointerLock(
     return STATUS_UNSUCCESSFUL;
 }
 
-/*
-    @unimplemented
-*/
+/* Finish one pin-centric stream IRP. Clear the leading edge before
+ * completion because completion may immediately submit another buffer. */
+static VOID
+KspFinishStreamPointer(PKSISTREAM_POINTER Frame, NTSTATUS Status)
+{
+    PIRP Irp = Frame->Irp;
+
+    Frame->Irp = NULL;
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = NT_SUCCESS(Status) ? Frame->StreamPointer.StreamHeader->Size : 0;
+    Frame->StreamPointer.StreamHeader = NULL;
+    CompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
 KSDDKAPI
 VOID
 NTAPI
@@ -1464,16 +1491,22 @@ KsStreamPointerUnlock(
     IN PKSSTREAM_POINTER StreamPointer,
     IN BOOLEAN Eject)
 {
-    PKSISTREAM_POINTER Pointer = (PKSISTREAM_POINTER)CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    PKSISTREAM_POINTER Frame = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Frame->Pin, IKsPinImpl, Pin);
 
-    DPRINT1("KsStreamPointerUnlock StreamPointer %pEject %lu\n", StreamPointer, Eject);
-
-    Pointer->Irp = NULL;
+    if (!Frame->Irp)
+        return;
+    if (Eject || !StreamPointer->Offset->Remaining)
+        KspFinishStreamPointer(Frame, STATUS_SUCCESS);
+    else if (!Frame->Offset)
+    {
+        /* No frame was available. Return ownership to the cancelable queue. */
+        PIRP Irp = Frame->Irp;
+        Frame->Irp = NULL;
+        KsAddIrpToCancelableQueue(&This->IrpList, &This->IrpListLock, Irp, KsListEntryHead, NULL);
+    }
 }
 
-/*
-    @unimplemented
-*/
 KSDDKAPI
 VOID
 NTAPI
@@ -1483,9 +1516,23 @@ KsStreamPointerAdvanceOffsetsAndUnlock(
     IN ULONG OutUsed,
     IN BOOLEAN Eject)
 {
-    DPRINT1("KsStreamPointerAdvanceOffsets InUsed %lu OutUsed %lu Eject %lu\n", InUsed, OutUsed, Eject);
-    DbgBreakPoint();
-    UNIMPLEMENTED;
+    PKSISTREAM_POINTER Frame = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    BOOLEAN Output = StreamPointer->Offset == &StreamPointer->OffsetOut;
+    ULONG Used = Output ? OutUsed : InUsed;
+
+    if (!Frame->Irp)
+        return;
+    if (Used > StreamPointer->Offset->Remaining || (Output ? InUsed : OutUsed))
+    {
+        KspFinishStreamPointer(Frame, STATUS_INVALID_BUFFER_SIZE);
+        return;
+    }
+    Frame->Offset += Used;
+    StreamPointer->Offset->Remaining -= Used;
+    StreamPointer->Offset->Data = (PUCHAR)Frame->Data + Frame->Offset;
+    if (Output)
+        StreamPointer->StreamHeader->DataUsed = Frame->Offset;
+    KsStreamPointerUnlock(StreamPointer, Eject);
 }
 
 /*
@@ -1818,31 +1865,12 @@ NTAPI
 IKsPin_PinCentricWorker(
     IN PVOID Parameter)
 {
-    NTSTATUS Status;
-    IKsPinImpl * This = (IKsPinImpl*)Parameter;
-
-    DPRINT("IKsPin_PinCentricWorker\n");
-
-    /* sanity checks */
-    ASSERT(This);
-    ASSERT(This->Pin.Descriptor);
-    ASSERT(This->Pin.Descriptor->Dispatch);
-    ASSERT(This->Pin.Descriptor->Dispatch->Process);
-    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
-    ASSERT(!(This->Pin.Descriptor->Flags & KSPIN_FLAG_DISPATCH_LEVEL_PROCESSING));
-    ASSERT(!(This->Pin.Descriptor->Flags & KSPIN_FLAG_GENERATE_MAPPINGS));
+    IKsPinImpl *This = Parameter;
 
     do
     {
-        DPRINT("IKsPin_PinCentricWorker calling Pin Process Routine\n");
-
-        Status = This->Pin.Descriptor->Dispatch->Process(&This->Pin);
-        DPRINT("IKsPin_PinCentricWorker Status %lx, Offset %lu Length %lu\n", Status,
-               This->LeadingEdgeStreamPointer.Offset,
-               This->LeadingEdgeStreamPointer.Length);
-        break;
-
-    }while(This->IrpCount);
+        KspProcessPin(This);
+    } while (KsDecrementCountedWorker(This->PinWorker));
 }
 
 
@@ -1855,7 +1883,6 @@ IKsPin_DispatchKsStream(
 {
     PKSPROCESSPIN_INDEXENTRY ProcessPinIndex;
     PKSSTREAM_HEADER Header;
-    ULONG NumHeaders;
     PKSFILTER Filter;
     PIO_STACK_LOCATION IoStack;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -1896,54 +1923,41 @@ IKsPin_DispatchKsStream(
         return Status;
     }
 
-    /* calculate num headers */
-    NumHeaders = IoStack->Parameters.DeviceIoControl.OutputBufferLength / Header->Size;
-
-    /* assume headers of same length */
-    ASSERT(IoStack->Parameters.DeviceIoControl.OutputBufferLength % Header->Size == 0);
-
-    /* FIXME support multiple stream headers */
-    ASSERT(NumHeaders == 1);
+    /* A pin-centric request currently carries exactly one stream header. */
+    if (Header->Size < sizeof(*Header) ||
+        Header->Size != IoStack->Parameters.DeviceIoControl.OutputBufferLength ||
+        !Header->FrameExtent || Header->DataUsed > Header->FrameExtent)
+    {
+        Irp->IoStatus.Status = STATUS_INVALID_BUFFER_SIZE;
+        Irp->IoStatus.Information = 0;
+        CompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_BUFFER_SIZE;
+    }
 
     if (Irp->RequestorMode == UserMode)
     {
-        /* prepare header */
-        ASSERT(Irp->MdlAddress);
-        Header->Data = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
-
-        if (!Header->Data)
+        PVOID Data = Irp->MdlAddress ? MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority) : NULL;
+        if (!Data)
         {
-            DPRINT("NoHeader->Data Canceling Irp %p\n", Irp);
             Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+            Irp->IoStatus.Information = 0;
             CompleteRequest(Irp, IO_NO_INCREMENT);
-            return Status;
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
-
+        if (!This->Pin.Descriptor->Dispatch->Process)
+            Header->Data = Data;
     }
-
-
 
     if (This->Pin.Descriptor->Dispatch->Process)
     {
-        /* it is a pin centric avstream */
-
-        /* mark irp as pending */
         IoMarkIrpPending(Irp);
-
-        /* add irp to cancelable queue */
-        KsAddIrpToCancelableQueue(&This->IrpList, &This->IrpListLock, Irp, KsListEntryTail, NULL /* FIXME */);
+        KsAddIrpToCancelableQueue(&This->IrpList, &This->IrpListLock, Irp, KsListEntryTail, NULL);
 
         /* sanity checks */
         ASSERT(!(This->Pin.Descriptor->Flags & KSPIN_FLAG_DISPATCH_LEVEL_PROCESSING));
         ASSERT(This->PinWorker);
 
-        InterlockedIncrement(&This->IrpCount);
-
-        DPRINT("IKsPin_DispatchKsStream IrpCount %lu\n", This->IrpCount);
-
-        /* start the processing loop */
-        KsIncrementCountedWorker(This->PinWorker);
-
+        KsPinAttemptProcessing(&This->Pin, TRUE);
         Status = STATUS_PENDING;
     }
     else
@@ -2132,15 +2146,30 @@ IKsPin_Close(
 
     if (This->Pin.Descriptor->Dispatch->Close)
     {
+        /* Stop new processing and wait for any active callback. The driver's
+         * close routine then quiesces its producers before worker teardown. */
+        InterlockedExchange(&This->Closing, TRUE);
+        KsPinAcquireProcessingMutex(&This->Pin);
+        KsPinReleaseProcessingMutex(&This->Pin);
         /* call pin close routine */
         Status = This->Pin.Descriptor->Dispatch->Close(&This->Pin, Irp);
 
         if (!NT_SUCCESS(Status))
         {
+            InterlockedExchange(&This->Closing, FALSE);
             /* abort closing */
             Irp->IoStatus.Status = Status;
             CompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
+        }
+
+        if (Status != STATUS_PENDING && This->PinWorker)
+        {
+            KsUnregisterWorker(This->PinWorker);
+            This->PinWorker = NULL;
+            if (This->LeadingEdgeStreamPointer.Irp)
+                KspFinishStreamPointer(&This->LeadingEdgeStreamPointer, STATUS_CANCELLED);
+            KsCancelIo(&This->IrpList, &This->IrpListLock);
         }
 
         /* remove pin from filter pin list and decrement reference count */

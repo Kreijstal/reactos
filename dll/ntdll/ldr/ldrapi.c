@@ -1675,6 +1675,10 @@ LdrUnloadDll(
         /* Check if we should unmap*/
         if (!(CurrentEntry->Flags & LDR_COR_OWNS_UNMAP))
         {
+#ifdef ENABLE_FEX_ARM64EC
+            if (ChpeIsChpeProcess() && ChpeShouldEmulateImage(CurrentEntry->DllBase))
+                ChpeUnregisterImage(CurrentEntry->DllBase, CurrentEntry->SizeOfImage);
+#endif
             /* Unmap the DLL */
             Status = NtUnmapViewOfSection(NtCurrentProcess(),
                                           CurrentEntry->DllBase);

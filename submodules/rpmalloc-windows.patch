@@ -1,0 +1,27 @@
+--- a/rpmalloc/rpmalloc.c
++++ b/rpmalloc/rpmalloc.c
+@@ -180,0 +181,3 @@
++#if PLATFORM_WINDOWS
++#define MEDIUM_PAGE_SIZE_SHIFT 19
++#else
+@@ -181,0 +185 @@
++#endif
+@@ -183,0 +188,3 @@
++#if PLATFORM_WINDOWS
++#define LARGE_PAGE_SIZE_SHIFT 24
++#else
+@@ -184,0 +192 @@
++#endif
+@@ -361,3 +369,3 @@
+-	PAGE_SMALL,   // 64KiB
+-	PAGE_MEDIUM,  // 4MiB
+-	PAGE_LARGE,   // 64MiB
++	PAGE_SMALL,
++	PAGE_MEDIUM,
++	PAGE_LARGE,
+@@ -479,0 +488,2 @@
++_Static_assert(MEDIUM_PAGE_SIZE >= MEDIUM_BLOCK_SIZE_LIMIT + PAGE_HEADER_SIZE, "Medium block exceeds page size");
++_Static_assert(LARGE_PAGE_SIZE >= LARGE_BLOCK_SIZE_LIMIT + PAGE_HEADER_SIZE, "Large block exceeds page size");
+@@ -1145,0 +1156,2 @@
++		if (page->is_full)
++			page_full_to_available(page);

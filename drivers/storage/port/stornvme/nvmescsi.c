@@ -907,6 +907,10 @@ NvmpBuildScsi(
         case SCSIOP_START_STOP_UNIT:
             return NvmpBuildStartStop(Adapter, Srb, Context, Cdb);
 
+        case SCSIOP_READ6:
+        case SCSIOP_WRITE6:
+        case SCSIOP_READ12:
+        case SCSIOP_WRITE12:
         case SCSIOP_READ:
         case SCSIOP_WRITE:
         case SCSIOP_READ16:
@@ -914,6 +918,14 @@ NvmpBuildScsi(
             return NvmpBuildReadWrite(Adapter, Srb, Namespace, Context, Cdb);
 
         case SCSIOP_SYNCHRONIZE_CACHE:
+        case SCSIOP_SYNCHRONIZE_CACHE16:
+            if (SrbGetCdbLength(Srb) <
+                (Cdb->CDB6GENERIC.OperationCode == SCSIOP_SYNCHRONIZE_CACHE16 ? 16 : 10))
+            {
+                NvmpCompleteIllegalRequest(Adapter, Srb, SRB_STATUS_INVALID_REQUEST,
+                                           SCSI_ADSENSE_INVALID_CDB);
+                return FALSE;
+            }
             return NvmpBuildFlush(Adapter, Srb);
 
         default:

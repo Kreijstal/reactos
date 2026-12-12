@@ -14,6 +14,18 @@ message(WARNING "Setting policy CMP0091 to OLD behaviour")
 cmake_policy(SET CMP0091 OLD)
 endif()
 
+# The RV64 supervisor bring-up uses OpenSBI and an ELF image. Keep the
+# Windows toolchain and the normal NT image graph independent of this target.
+if(ARCH STREQUAL "riscv64")
+    if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+        set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/toolchain-riscv64.cmake")
+    endif()
+    project(REACTOS LANGUAGES C ASM)
+    enable_testing()
+    add_subdirectory(boot/riscv64)
+    return()
+endif()
+
 project(REACTOS)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
@@ -99,7 +111,15 @@ add_definitions(
     -D__REACTOS__
 )
 
-if (ARCH STREQUAL "amd64")
+option(ENABLE_FEX_ARM64EC "Build ARM64 WoW64 and ARM64EC with FEX for NT 10" OFF)
+if(ENABLE_FEX_ARM64EC)
+    if(NOT ARCH STREQUAL "arm64" OR REACTOS_TARGET_NT LESS 0xA00)
+        message(FATAL_ERROR "ENABLE_FEX_ARM64EC requires ARCH=arm64 and NT 10")
+    endif()
+    add_definitions(-DENABLE_FEX_ARM64EC)
+endif()
+
+if (ARCH STREQUAL "amd64" OR ENABLE_FEX_ARM64EC)
     add_definitions(-DBUILD_WOW64_ENABLED)
 endif()
 
@@ -423,8 +443,8 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     # wow64_guest target the ISO/cab targets depend on.
     option(REACTOS_WOW64_GUEST "Configure and build the 32-bit WoW64 guest tree automatically" OFF)
     if(REACTOS_WOW64_GUEST)
-        if(NOT ARCH STREQUAL "amd64")
-            message(FATAL_ERROR "REACTOS_WOW64_GUEST requires ARCH=amd64")
+        if(NOT ARCH STREQUAL "amd64" AND NOT ENABLE_FEX_ARM64EC)
+            message(FATAL_ERROR "REACTOS_WOW64_GUEST requires amd64 or ARM64 with FEX")
         endif()
         if(MSVC)
             message(FATAL_ERROR "REACTOS_WOW64_GUEST is only wired for the GCC toolchain (toolchain-gcc.cmake)")
@@ -439,6 +459,9 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         set(_wow64_env ${CMAKE_COMMAND} -E env --unset=CC --unset=CXX --unset=ASM)
         get_filename_component(_wow64_toolchain "${CMAKE_TOOLCHAIN_FILE}"
                                ABSOLUTE BASE_DIR "${REACTOS_SOURCE_DIR}")
+        if(ENABLE_FEX_ARM64EC)
+            set(_wow64_toolchain "${REACTOS_SOURCE_DIR}/toolchain-gcc.cmake")
+        endif()
         if(CMAKE_HOST_WIN32 AND _wow64_toolchain MATCHES "msys64")
             # On MSYS2 the i686 compilers and binutils live in the mingw32
             # environment (<msys root>/mingw32/bin, unprefixed), which is not
@@ -575,10 +598,15 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         ${REACTOS_SOURCE_DIR}/sdk/lib/vkd3d/include
         ${REACTOS_SOURCE_DIR}/sdk/lib/vkd3d/include/private)
 
+    include(sdk/cmake/PortSources.cmake)
+
     #begin with boot so reactos_cab target is defined before all other modules
     add_subdirectory(boot)
     add_subdirectory(base)
     add_subdirectory(dll)
+    if(ENABLE_FEX_ARM64EC)
+        include(submodules/fex.cmake)
+    endif()
     add_subdirectory(drivers)
     add_subdirectory(hal)
     add_subdirectory(sdk/lib)

@@ -2282,7 +2282,7 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
         //
         // Try popping it from the per-CPU lookaside list
         //
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && !defined(_M_ARM64)
         /* At Vista+, GENERAL_LOOKASIDE_POOL is inline, not P/L pointer pair */
         LookasideList = (PoolType == PagedPool) ?
                          (PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[i - 1] :
@@ -2299,7 +2299,7 @@ ExAllocatePoolWithTag(IN POOL_TYPE PoolType,
             //
             // We failed, try popping it from the global list
             //
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && !defined(_M_ARM64)
             LookasideList = (PoolType == PagedPool) ?
                              (PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[i - 1] :
                              (PGENERAL_LOOKASIDE)&Prcb->PPNPagedLookasideList[i - 1];
@@ -2963,7 +2963,7 @@ ExFreePoolWithTag(IN PVOID P,
         //
         // Try pushing it into the per-CPU lookaside list
         //
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && !defined(_M_ARM64)
         LookasideList = (PoolType == PagedPool) ?
                          (PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[BlockSize - 1] :
                          (PGENERAL_LOOKASIDE)&Prcb->PPNPagedLookasideList[BlockSize - 1];
@@ -2983,7 +2983,7 @@ ExFreePoolWithTag(IN PVOID P,
         //
         // We failed, try to push it into the global lookaside list
         //
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && !defined(_M_ARM64)
         LookasideList = (PoolType == PagedPool) ?
                          (PGENERAL_LOOKASIDE)&Prcb->PPPagedLookasideList[BlockSize - 1] :
                          (PGENERAL_LOOKASIDE)&Prcb->PPNPagedLookasideList[BlockSize - 1];

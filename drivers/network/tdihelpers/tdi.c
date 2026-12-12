@@ -166,13 +166,17 @@ NTSTATUS TdiOpenAddressFile(
     NTSTATUS Status;
     ULONG EaLength;
     PTRANSPORT_ADDRESS Address;
+    ULONG AddressLength;
 
     DPRINT("Called. DeviceName (%wZ)  Name (%p)\n", DeviceName, Name);
 
     /* EaName must be 0-terminated, even though TDI_TRANSPORT_ADDRESS_LENGTH does *not* include the 0 */
+    AddressLength = TaLengthOfTransportAddress(Name);
+    if (!AddressLength || AddressLength > MAXUSHORT)
+        return STATUS_INVALID_ADDRESS;
+
     EaLength = sizeof(FILE_FULL_EA_INFORMATION) +
-        TDI_TRANSPORT_ADDRESS_LENGTH +
-        TaLengthOfTransportAddress( Name ) + 1;
+        TDI_TRANSPORT_ADDRESS_LENGTH + AddressLength + 1;
     EaInfo = (PFILE_FULL_EA_INFORMATION)ExAllocatePoolWithTag(NonPagedPool,
                                                               EaLength,
                                                               TAG_AFD_EA_INFO);
@@ -185,7 +189,7 @@ NTSTATUS TdiOpenAddressFile(
     RtlCopyMemory(EaInfo->EaName,
                   TdiTransportAddress,
                   TDI_TRANSPORT_ADDRESS_LENGTH);
-    EaInfo->EaValueLength = sizeof(TA_IP_ADDRESS);
+    EaInfo->EaValueLength = (USHORT)AddressLength;
     Address =
         (PTRANSPORT_ADDRESS)(EaInfo->EaName + TDI_TRANSPORT_ADDRESS_LENGTH + 1); /* 0-terminated */
     TaCopyTransportAddressInPlace( Address, Name );

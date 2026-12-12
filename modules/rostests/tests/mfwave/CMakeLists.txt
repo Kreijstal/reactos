@@ -1,0 +1,5 @@
+include_directories(BEFORE ${REACTOS_SOURCE_DIR}/sdk/include/psdk/mf)
+add_executable(mfwave mfwave.c)
+set_module_type(mfwave win32cui UNICODE)
+add_importlibs(mfwave mfreadwrite mfplat winmm ole32 msvcrt kernel32)
+add_rostests_file(TARGET mfwave)

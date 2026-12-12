@@ -35,6 +35,14 @@ KiUserExceptionDispatcher(PEXCEPTION_RECORD ExceptionRecord,
     EXCEPTION_RECORD NestedExceptionRecord;
     NTSTATUS Status;
 
+#ifdef ENABLE_FEX_ARM64EC
+    if (LdrpWow64PassExceptionToGuest && LdrpWow64PassExceptionToGuest(Context, ExceptionRecord))
+    {
+        NtContinue(Context, FALSE);
+    }
+    if (ChpeIsEmulatorReady() && ChpeDispatchException(ExceptionRecord, Context))
+        return;
+#endif
     /* Dispatch the exception and check the result */
     if (RtlDispatchException(ExceptionRecord, Context))
     {

@@ -3,6 +3,7 @@ list(APPEND SOURCE
     accept.c
     acceptinherit.c
     acceptexcancel.c
+    afunix.c
     bind.c
     broadcast.c
     cancelrace.c
