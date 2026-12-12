@@ -30,3 +30,12 @@ unconnected serial port.
 [dbcemu](https://github.com/Kreijstal/dbcemu) emulates an xHCI controller with
 a DbC for an unmodified QEMU over vfio-user. Its `test/kdusb.sh` boots ReactOS
 with `/DEBUGPORT=USB` against it, with a small KD client as the debugger.
+
+## Native USB packet transport
+
+With WinKD enabled, configure with `-DKDUSB_PACKET=ON` to build DarkFire01's
+native USB KD packet transport. It tries xHCI and then EHCI. Select a controller
+with `/BUSPARAMS=bus.device.function` and set `/TARGETNAME=name` for the host.
+This mode requires the HAL PCI debugging callbacks. The ARM64 timer backend
+alone does not provide PCI discovery. The serial protocol and dbcemu test
+above apply to the default xHCI transport.
