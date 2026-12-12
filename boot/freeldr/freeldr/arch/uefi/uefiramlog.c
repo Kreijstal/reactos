@@ -174,10 +174,10 @@ RamLogIsFat(
     Status = BlockIo->ReadBlocks(BlockIo, BlockIo->Media->MediaId, 0, BlockIo->Media->BlockSize, Sector);
     if (Status == EFI_SUCCESS &&
         Sector[510] == 0x55 && Sector[511] == 0xAA &&
-        RtlCompareMemory(Sector + 3, "NTFS", 4) != 4 &&
-        RtlCompareMemory(Sector + 3, "EXFAT", 5) != 5 &&
-        (RtlCompareMemory(Sector + 0x36, "FAT", 3) == 3 ||
-         RtlCompareMemory(Sector + 0x52, "FAT", 3) == 3))
+        memcmp(Sector + 3, "NTFS", 4) != 0 &&
+        memcmp(Sector + 3, "EXFAT", 5) != 0 &&
+        (memcmp(Sector + 0x36, "FAT", 3) == 0 ||
+         memcmp(Sector + 0x52, "FAT", 3) == 0))
     {
         Fat = TRUE;
     }
