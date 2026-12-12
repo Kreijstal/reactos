@@ -3,7 +3,7 @@
 @ stdcall WskRegister(ptr ptr)
 @ stdcall WskReleaseProviderNPI(ptr)
 
-; Network Module Registrar (NMR) stubs - dev-nt6-1 branch
+; Network Module Registrar (NMR)
 @ stdcall NmrRegisterClient(ptr ptr ptr)
 @ stdcall NmrDeregisterClient(ptr)
 @ stdcall NmrWaitForClientDeregisterComplete(ptr)
