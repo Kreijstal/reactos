@@ -19,6 +19,9 @@
 
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
+#ifdef KERNEL_ASAN
+#include "../../ksan/special.h"
+#endif
 
 extern ULONG ExpPoolFlags;
 extern PMMPTE MmSystemPteBase;
@@ -162,6 +165,10 @@ MiInitializeSpecialPool(VOID)
     ULONG SpecialPoolPtes, i;
     PMMPTE PointerPte;
 
+#ifdef KERNEL_ASAN
+    /* Use the I/O manager IRP tag unless the debugger selected another. */
+    if (!MmSpecialPoolTag) MmSpecialPoolTag = TAG_IRP;
+#endif
     DPRINT1("MiInitializeSpecialPool: MmSpecialPoolTag=0x%x\n", MmSpecialPoolTag);
     /* Check if there is a special pool tag */
     if ((MmSpecialPoolTag == 0) ||
@@ -235,6 +242,9 @@ MiInitializeSpecialPool(VOID)
         MiSpecialPagesNonPagedMaximum = MmResidentAvailablePages >> 3;
 
     DPRINT1("Special pool start %p - end %p\n", MmSpecialPoolStart, MmSpecialPoolEnd);
+#ifdef KERNEL_ASAN
+    KasanSpecialPoolInitialize(MmSpecialPoolStart, SpecialPoolPtes);
+#endif
     ExpPoolFlags |= EXP_POOL_FLAG_SPECIAL_POOL;
 
     //MiTestSpecialPool();
@@ -450,6 +460,9 @@ MmAllocateSpecialPool(SIZE_T NumberOfBytes, ULONG Tag, POOL_TYPE PoolType, ULONG
     Header->PoolTag = Tag;
     Header->BlockSize = (UCHAR)TickCount.LowPart;
     DPRINT("%p\n", Entry);
+#ifdef KERNEL_ASAN
+    KasanSpecialPoolAllocate(Entry, NumberOfBytes);
+#endif
     return Entry;
 }
 
@@ -618,6 +631,10 @@ MmFreeSpecialPool(PVOID P)
 
     /* Check the memory pattern after the user buffer */
     MiSpecialPoolCheckPattern(P, Header);
+
+#ifdef KERNEL_ASAN
+    KasanSpecialPoolFree(P);
+#endif
 
     /* Fill the freed header */
     KeQueryTickCount(&TickCount);
