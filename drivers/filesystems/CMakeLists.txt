@@ -1,8 +1,8 @@
 
 add_subdirectory(btrfs)
 add_subdirectory(cdfs)
-option(LIBERNT_EXFAT "Build the external LiberNT exFAT driver" OFF)
-option(LIBERNT_EXT4 "Use the external LiberNT ext4 driver instead of Ext2Fsd" OFF)
+option(LIBERNT_EXFAT "Build the in-tree LiberNT exFAT driver" OFF)
+option(LIBERNT_EXT4 "Use the in-tree LiberNT ext4 driver instead of Ext2Fsd" OFF)
 if(LIBERNT_EXFAT OR LIBERNT_EXT4)
     add_subdirectory(libernt)
 endif()
