@@ -94,7 +94,9 @@ typical direct-link configuration is:
 ```
 
 Configure the debugger host's Ethernet interface as `192.168.250.1/24` and
-start the KDNET consumer before booting the target. For Radare2:
+start the KDNET consumer. As on Windows, the debugger does not have to be
+running when the target boots: the transport comes up with the adapter, and
+the debugger can attach at any later time. For Radare2:
 
 ```text
 r2 -d winkd://192.168.250.2:50000:1.2.3.4
@@ -200,9 +202,23 @@ Diagnostic trace storage is recycled after every successful flush. A long
 debugging session therefore continues emitting transport diagnostics instead
 of becoming silent after the initial 8 KiB.
 
-The control handshake uses a bounded 30-attempt window. This tolerates several
-seconds of bridge setup, userspace debugger startup, or delayed polled receive
-DMA without making a NET-debug boot wait indefinitely when no debugger exists.
+The transport initializes as soon as the adapter does, whether or not a
+debugger answers. Boot gives an already-listening debugger two Poke round
+trips (about two seconds) so it sees the boot from the start. After that, the
+target announces itself from the kernel's break-in poll, once a second: one
+Poke (or an ARP request while the host MAC is unknown), with the reply read by
+the ordinary non-blocking poll. A debugger started later, or a late link-up,
+is therefore picked up within a second, without stalling the running system.
+
+Until a debugger attaches, the transport reports `KdDebuggerNotPresent`, as
+KDCOM does, so the kernel drops `DbgPrint` output and symbol-load
+notifications instead of sending them (`/KDBUFFERED` output stays in the
+kernel's ring for a later `dmesg`). A stop - an exception, a breakpoint, a
+prompt - waits for a debugger to attach, as on Windows. If an attached debugger
+stops acknowledging output, the transport detaches the same way and goes back
+to announcing the target, so the same debugger, or a new one, can pick it up
+again. Adapter sharing (`/KDNETSHARE`) works whether or not a debugger ever
+attaches.
 
 The transport reserves the NIC through the HAL debug-device interface. The
 normal NDIS miniport therefore must not use the selected device while KDNET
