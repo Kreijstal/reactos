@@ -1,0 +1,5 @@
+add_library(uvc_payload STATIC payload.c)
+add_executable(uvc_payload_test test.c)
+target_link_libraries(uvc_payload_test uvc_payload)
+set_module_type(uvc_payload_test win32cui)
+add_importlibs(uvc_payload_test msvcrt kernel32)
