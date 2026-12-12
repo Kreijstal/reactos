@@ -192,7 +192,12 @@ MINIPORT_PAUSE                   VWifiMiniportPauseEx;
 MINIPORT_RESTART                 VWifiMiniportRestartEx;
 MINIPORT_SHUTDOWN                VWifiMiniportShutdownEx;
 MINIPORT_DEVICE_PNP_EVENT_NOTIFY VWifiMiniportDevicePnpEventNotify;
+#ifdef NWIFI_NDIS26
+#define NDIS_TEST_SEND_AT_DISPATCH_LEVEL(Flags) (((Flags) & NDIS_SEND_FLAGS_DISPATCH_LEVEL) != 0)
+MINIPORT_DRIVER_UNLOAD           VWifiMiniportUnload;
+#else
 MINIPORT_UNLOAD                  VWifiMiniportUnload;
+#endif
 
 PVOID VWifiAllocate(IN ULONG Size);
 VOID VWifiFree(IN PVOID Buffer);

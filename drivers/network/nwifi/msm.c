@@ -736,10 +736,10 @@ NwifiMsmIndicateStatus(
              * upper miniport may not exist, so the scan/control path must
              * not depend on Adapter->MiniportAdapterHandle. */
             if (Msm->ScanWorkItem == NULL &&
-                Adapter->LowerBindParameters.MiniportHandle != NULL)
+                Adapter->WorkItemOwner != NULL)
             {
                 Msm->ScanWorkItem =
-                    NdisAllocateIoWorkItem(Adapter->LowerBindParameters.MiniportHandle);
+                    NdisAllocateIoWorkItem(Adapter->WorkItemOwner);
             }
             NdisReleaseSpinLock(&Msm->Lock);
 

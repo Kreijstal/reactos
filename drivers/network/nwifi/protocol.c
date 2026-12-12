@@ -211,7 +211,12 @@ NwifiOpenLowerAdapter(
     _In_ PNDIS_BIND_PARAMETERS BindParameters)
 {
     NDIS_OPEN_PARAMETERS OpenParameters;
+#ifdef NWIFI_NDIS26
+    NDIS_MEDIUM MediumArray[1] = { NdisMedium802_3 };
+    USHORT EapolType = 0x888E;
+#else
     NDIS_MEDIUM MediumArray[1] = { NdisMediumNative802_11 };
+#endif
     UINT SelectedMedium = 0;
     NDIS_STATUS Status;
 
@@ -223,8 +228,11 @@ NwifiOpenLowerAdapter(
     OpenParameters.MediumArray = MediumArray;
     OpenParameters.MediumArraySize = ARRAYSIZE(MediumArray);
     OpenParameters.SelectedMediumIndex = &SelectedMedium;
-    OpenParameters.FrameTypeArray = NULL;
-    OpenParameters.FrameTypeArraySize = 0;
+#ifdef NWIFI_NDIS26
+    /* NDIS already presents Ethernet to TCP/IP. Only request EAPOL here. */
+    OpenParameters.FrameTypeArray = &EapolType;
+    OpenParameters.FrameTypeArraySize = 1;
+#endif
 
     NdisResetEvent(&Adapter->RequestEvent);
 
@@ -263,7 +271,12 @@ NwifiBindAdapterEx(
     DPRINT1("NWIFI: BindAdapterEx '%wZ'\n", BindParameters->AdapterName);
 
     /* Only bind Native-802.11 miniports; ignore anything else. */
+#ifdef NWIFI_NDIS26
+    if (BindParameters->MediaType != NdisMedium802_3 ||
+        BindParameters->PhysicalMediumType != NdisPhysicalMediumNative802_11)
+#else
     if (BindParameters->MediaType != NdisMediumNative802_11)
+#endif
     {
         DPRINT1("NWIFI: skipping non-dot11 medium %d\n", BindParameters->MediaType);
         return NDIS_STATUS_NOT_SUPPORTED;
@@ -283,8 +296,13 @@ NwifiBindAdapterEx(
     Adapter->ProtocolBindContext = BindContext;
     Adapter->InterfaceIndex = (ULONG)InterlockedIncrement(&gNwifi.NextInterfaceIndex) - 1;
 
-    /* Snapshot bind parameters; the pointer is only valid during this call. */
-    Adapter->LowerBindParameters = *BindParameters;
+#ifdef NWIFI_NDIS26
+    /* The 6.20 protocol ABI has no lower miniport handle. DarkFire's
+     * NdisAllocateIoWorkItem also accepts a registered driver handle. */
+    Adapter->WorkItemOwner = gNwifi.MiniportDriverHandle;
+#else
+    Adapter->WorkItemOwner = BindParameters->MiniportHandle;
+#endif
 
     /* Copy the lower adapter device name so we keep it past this callback. */
     if (BindParameters->AdapterName != NULL &&
@@ -404,6 +422,17 @@ NwifiBindAdapterEx(
         }
     }
 
+#ifdef NWIFI_NDIS26
+    {
+        ULONG Filter = NDIS_PACKET_TYPE_DIRECTED | NDIS_PACKET_TYPE_BROADCAST;
+        Status = NwifiProtocolDoRequest(Adapter, NdisRequestSetInformation,
+                                        OID_GEN_CURRENT_PACKET_FILTER,
+                                        &Filter, sizeof(Filter), NULL);
+        if (Status != NDIS_STATUS_SUCCESS)
+            goto FailAfterOpen;
+    }
+#endif
+
     /* Create the MSM before publishing the adapter so control-channel callers
      * and indication paths always see it. */
     Status = NwifiMsmCreate(Adapter);
@@ -419,6 +448,7 @@ NwifiBindAdapterEx(
     InsertTailList(&gNwifi.AdapterList, &Adapter->Link);
     NdisReleaseSpinLock(&gNwifi.AdapterLock);
 
+#ifndef NWIFI_NDIS26
     /* Create the paired upper virtual miniport; NDIS responds by calling
      * NwifiMiniportInitializeEx, which recovers this NWIFI_ADAPTER via
      * NdisIMGetDeviceContext. */
@@ -446,6 +476,7 @@ NwifiBindAdapterEx(
         Status = NDIS_STATUS_SUCCESS;
     }
 
+#endif
     DPRINT1("NWIFI: bound interface %u MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
             Adapter->InterfaceIndex,
             Adapter->MacAddress[0], Adapter->MacAddress[1], Adapter->MacAddress[2],
@@ -555,7 +586,11 @@ NDIS_STATUS
 NTAPI
 NwifiProtocolNetPnPEvent(
     _In_ NDIS_HANDLE ProtocolBindingContext,
+#ifdef NWIFI_NDIS26
+    _In_ PNET_PNP_EVENT_NOTIFICATION NetPnPEventNotification)
+#else
     _In_ PVOID NetPnPEventNotification)
+#endif
 {
     PNET_PNP_EVENT_NOTIFICATION Notification =
         (PNET_PNP_EVENT_NOTIFICATION)NetPnPEventNotification;
