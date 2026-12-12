@@ -27,12 +27,13 @@ and DLLs have individual licenses. In particular, several drivers and the
 Vulkan loader are GPL-3.0-or-later and the ICU converters are GPL-3.0-only.
 Review linked objects and distribution terms before shipping a combined image.
 The [filesystem notes](../drivers/filesystems/libernt/README.md) cover the
-external checkout and the i386 PSEH review.
+filesystem library patches and the i386 PSEH review.
 
 ## Package and source dependencies
 
-Only enabled features request sources. CMake prefers compatible installed
-packages, including installed source trees for drivers. If unavailable,
+The Bluetooth, exFAT and ext4 drivers live in this fork. Enabling them
+does not fetch or require a LiberNT checkout. Only enabled features request
+sources. CMake prefers compatible installed packages. If unavailable,
 FetchContent downloads source archives with SHA-256 checks. The default cache
 is `<build>/_deps`. Use `-DFETCHCONTENT_BASE_DIR=/absolute/cache/path` to
 choose another directory. Avoid concurrent configuration against one cache.
@@ -44,19 +45,22 @@ Run `python3 sdk/cmake/tests/port_sources.py` for local resolver tests without n
 | Feature | Installed package or source | Fallback |
 | --- | --- | --- |
 | DISM and XAudio2 | Target static libraries and headers under `CMAKE_PREFIX_PATH`. The port checks the object architecture and the `wimlib_ftruncate64` or `FAudio_PlatformStart` marker. NT 5.2 also rejects condition-variable imports. | wimlib and FAudio from LiberNT with the fork's NT compatibility patches and WinMM backend |
-| exFAT, ext4 and Bluetooth | LiberNT source package under `src/libernt` or `share/libernt` in a search prefix | Same LiberNT source download shared with DISM and XAudio2 |
+| Bluetooth | In-tree USB transport, radio, audio and classic APIs | No external source dependency. Vendor firmware must be provided separately. |
+| exFAT | FatFs R0.16 sources | Upstream FatFs R0.16 and [driver patches](../drivers/filesystems/libernt/README.md) |
+| ext4 | lwext4 sources at `58bcf89a` | Pinned upstream lwext4 and driver patches |
 | Vulkan | Vulkan-Headers with the 1.4 declarations, including `VULKAN_SDK/include` | Khronos Vulkan-Headers `27673755`. The target still needs an ICD. |
 | ICU on NT 10 | Target MinGW ICU development and runtime packages | ICU4C 76.1 common and internationalization sources, built separately with MinGW C++17 and Ninja |
 | ARM64 FEX | LiberNT/FEX source tree and initialized or installed source dependencies | FEX `3ae9a420` and seven individually pinned source archives. See [FEX setup](arm64-fex.md). |
 
-Install GNU patch for source builds of FAudio, wimlib and FEX. CMake applies
-patches in the build tree. For a local checkout use `LIBERNT_SOURCE_DIR`
-at the revision linked above with LF line endings. `LIBERNT_FS_SOURCE_DIR`
-and `LIBERNT_BT_SOURCE_DIR` override it for their respective drivers.
+Install GNU patch for source builds of FAudio, wimlib, FatFs, lwext4 and FEX.
+CMake applies patches in the build tree. Only FAudio and wimlib use
+`LIBERNT_SOURCE_DIR` at the revision linked above with LF line endings.
+Use `FATFS_SOURCE_DIR` and `LWEXT4_SOURCE_DIR` for local library sources.
 Other overrides are `VULKAN_HEADERS_DIR` (include directory),
 `ICU_SOURCE_DIR` (root containing `source/common`) and `FEX_SOURCE_DIR`.
 Local overrides are trusted. The wimlib and FAudio patches also check
 the individual input file hashes. The pin lists are in
+[filesystem drivers](../drivers/filesystems/libernt/CMakeLists.txt),
 [sdk/cmake/PortSources.cmake](../sdk/cmake/PortSources.cmake),
 [dll/win32](../dll/win32/CMakeLists.txt), [ICU](../dll/win32/icu/system.cmake)
 and [FEX](../submodules/fex-sources.cmake).
@@ -91,7 +95,7 @@ checks. Guest ICU execution and Vulkan rendering remain untested.
 | Hyper-V | Standalone amd64 `vmbus`, `hyperkbd`, `hypermou` and `vmic`. No virtual storage or network client added. |
 | Hardware monitoring | Standalone x86 `it8613sensor` and `it8613test` for IT8613E voltage monitoring. |
 | HID over I²C | `LIBERNT_HIDI2C` packages `inteli2c`, `hidi2c` and INFs for x86. Requires a supported Intel LPSS controller, ACPI connection resources and the HID descriptor method. Input polling runs every 10 ms. Controller start order, resume and real devices need testing. |
-| Bluetooth audio | [LIBERNT_BLUETOOTH](../drivers/bluetooth/libernt/README.md) selects the external radio stack, A2DP source, SBC encoder, classic APIs and private pairing notifications. It replaces FreeBT in that configuration. Hardware pairing and playback need testing. |
+| Bluetooth audio | [LIBERNT_BLUETOOTH](../drivers/bluetooth/libernt/README.md) selects the in-tree radio stack, A2DP source, SBC encoder, classic APIs and private pairing notifications. It replaces FreeBT in that configuration. Hardware pairing and playback need testing. |
 | USB cameras | `LIBERNT_UVC` adds `lntuvc` and its INF. Includes kernel streaming processing and stream pointer changes in `ks`. Validate format selection, capture and unplug on a test system. |
 | XAudio2 | `ENABLE_XAUDIO2` builds 23 XAudio2, XAPOFX and X3DAudio DLLs with FAudio and WinMM mono/stereo PCM16 output. No WMA or XMA decoding. |
 | Media Foundation | `ENABLE_MEDIA_FOUNDATION` on NT 6.3+ builds `mfplat`, `mf`, `mfplay`, `mfreadwrite`, `mfsrcsnk`, `evr`, `rtworkq` and `mfwave`. Includes source reading, sessions and playback code. Some APIs remain stubs. Test PCM with `mfwave sample.wav /play` on a guest. |

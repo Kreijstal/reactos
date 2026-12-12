@@ -1,22 +1,8 @@
-set(bt "${LIBERNT_BT_SOURCE_DIR}/drivers/bluetooth")
-set(sdk "${LIBERNT_BT_SOURCE_DIR}/sdk")
-if(NOT EXISTS "${bt}/btha2dp/a2dp.c")
-    message(FATAL_ERROR "Set LIBERNT_BT_SOURCE_DIR to the root of a LiberNT checkout")
-endif()
-
-# Use only the Bluetooth headers from LiberNT, keeping this fork's kernel,
-# USB, KMDF and PortCls definitions for all other interfaces.
-foreach(header ddk/bthddi.h ddk/bthguid.h ddk/bthxddi.h ddk/bthsdpddi.h
-               ddk/wdmsec.h psdk/bthdef.h psdk/bthioctl.h psdk/bthsdpdef.h
-               psdk/bthledef.h psdk/ws2bth.h)
-    get_filename_component(name "${header}" NAME)
-    configure_file("${sdk}/include/${header}" "include/${name}" COPYONLY)
-endforeach()
-foreach(header tdibth.h drivers/bthleio.h drivers/bthlocal.h)
-    configure_file("${sdk}/include/libernt/${header}" "include/libernt/${header}" COPYONLY)
-endforeach()
-include_directories(BEFORE "${CMAKE_CURRENT_BINARY_DIR}/include"
-    "${CMAKE_CURRENT_BINARY_DIR}/include/libernt" "${bt}/include")
+set(bt "${REACTOS_SOURCE_DIR}/drivers/bluetooth")
+set(sdk "${REACTOS_SOURCE_DIR}/sdk")
+# Keep the newer Bluetooth declarations private to this optional stack.
+include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/libernt" "${bt}/include")
 
 remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
 
@@ -51,16 +37,15 @@ target_sources(bthusb PRIVATE "${firmware}/rtkbtfw.c")
 target_include_directories(bthusb PRIVATE "${firmware}")
 add_importlibs(bthusb ntoskrnl hal usbd)
 
-bt_driver(bthmini kmdfdriver bthmini.c brb.c comport.c enum.c gatt.c le.c
+bt_driver(bthmini kmdfdriver bthmini.c brb.c comport.c conn.c enum.c gatt.c le.c
     hci.c l2cap.c radio.c rfcomm.c sdp.c sdpclient.c smp.c tdi.c)
-include(authnotify.cmake)
 set(rsna "${sdk}/lib/drivers/rsna_supplicant")
 target_sources(bthmini PRIVATE sddl.c "${rsna}/rsna_p256.c"
     "${rsna}/rsna_aes.c" "${rsna}/rsna_cmac.c")
 target_include_directories(bthmini PRIVATE "${rsna}")
 add_importlibs(bthmini ntoskrnl hal cng)
 
-foreach(inf "${bt}/btha2dp/btha2dp.inf" "${LIBERNT_BT_SOURCE_DIR}/media/inf/bth.inf")
+foreach(inf "${bt}/btha2dp/btha2dp.inf" "${CMAKE_CURRENT_SOURCE_DIR}/bth.inf")
     get_filename_component(name "${inf}" NAME)
     utf16le_convert("${inf}" "${CMAKE_CURRENT_BINARY_DIR}/${name}")
     list(APPEND bt_infs "${CMAKE_CURRENT_BINARY_DIR}/${name}")

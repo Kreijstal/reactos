@@ -26,8 +26,14 @@ if(ARCHIVE)
         message(FATAL_ERROR "Shared source missing")
     endif()
 endif()
-if(EXPECTED AND NOT LIBERNT_BT_SOURCE_DIR STREQUAL EXPECTED)
-    message(FATAL_ERROR "Wrong Bluetooth source")
+if(EXPECTED)
+    port_libernt(dependency)
+    if(NOT dependency STREQUAL EXPECTED)
+        message(FATAL_ERROR "Wrong library source")
+    endif()
+endif()
+if(LIBERNT_BT_SOURCE_DIR OR LIBERNT_FS_SOURCE_DIR)
+    message(FATAL_ERROR "Drivers must not resolve an external LiberNT tree")
 endif()
 """)
 
@@ -39,13 +45,13 @@ endif()
 
     def test_disabled_installed_and_override(self):
         offline = "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
-        self.configure(offline)
+        self.configure(offline, "-DLIBERNT_BLUETOOTH=ON", "-DLIBERNT_EXFAT=ON", "-DLIBERNT_EXT4=ON")
         prefix = self.root / "prefix"
         installed = prefix / "share/libernt"
         marker = installed / "sdk/lib/3rdparty/wimlib/config.h"
         marker.parent.mkdir(parents=True)
         marker.touch()
-        self.configure("-DLIBERNT_BLUETOOTH=ON", f"-DCMAKE_PREFIX_PATH={prefix.as_posix()}",
+        self.configure(f"-DCMAKE_PREFIX_PATH={prefix.as_posix()}",
                        f"-DEXPECTED={installed.as_posix()}")
         self.configure(f"-DLIBERNT_SOURCE_DIR={self.root.as_posix()}",
                        f"-DEXPECTED={self.root.as_posix()}")
