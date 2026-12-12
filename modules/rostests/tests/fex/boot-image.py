@@ -47,6 +47,8 @@ def main():
               ("default", "sam", "security", "software", "system")]
     names += ["reactos/syswow64/ntdll.dll", "reactos/syswow64/kernel32.dll"]
     names.append("reactos/winsxs/manifests/systemcompatible.manifest")
+    names += [name for name in sources if name.startswith("reactos/winsxs/manifests/")
+              and "_microsoft.windows.common-controls_" in name and "_5.82." in name]
     files = {name: sources[name] for name in names}
     files["EFI/BOOT/BOOTAA64.EFI"] = build / "boot/freeldr/freeldr/uefildr.efi"
     if args.build_files:

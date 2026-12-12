@@ -1731,6 +1731,14 @@ Wow64InitProcess(PCONTEXT pContext)
     C_ASSERT(sizeof(PEB32) < PAGE_SIZE);
     WowPeb->MaximumNumberOfHeaps = (PAGE_SIZE - sizeof(PEB32)) / sizeof(ULONG);
     WowPeb->ProcessHeaps = PtrToUlong(WowPeb + 1);
+    WowPeb->HeapSegmentReserve = (ULONG)min(Peb->HeapSegmentReserve, MAXULONG);
+    WowPeb->HeapSegmentCommit = (ULONG)min(Peb->HeapSegmentCommit, MAXULONG);
+    WowPeb->HeapDeCommitTotalFreeThreshold = (ULONG)min(Peb->HeapDeCommitTotalFreeThreshold, MAXULONG);
+    WowPeb->HeapDeCommitFreeBlockThreshold = (ULONG)min(Peb->HeapDeCommitFreeBlockThreshold, MAXULONG);
+    WowPeb->MinimumStackCommit = (ULONG)min(Peb->MinimumStackCommit, MAXULONG);
+    WowPeb->SessionId = Peb->SessionId;
+    WowPeb->BeingDebugged = Peb->BeingDebugged;
+    WowPeb->ImageProcessAffinityMask = (ULONG)Peb->ImageProcessAffinityMask;
 #else
     /* FIXME: hack for process heaps */
     WowPeb->MaximumNumberOfHeaps = sizeof(FixmeProcessHeaps) / sizeof(*FixmeProcessHeaps);

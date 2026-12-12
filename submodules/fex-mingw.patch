@@ -78,6 +78,15 @@ index 50c2124..84280f7 100644
 -#ifdef __REACTOS__
 +#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
    if (!KiUserExceptionDispatcherFFS) {
+diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
+index 5cab142..6b9165e 100644
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -82,2 +82,4 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
+   HostFeatures.SupportsSVE256 = false;
++  // ReactOS does not enable EL0 MOPS or handle interrupted MOPS sequences.
++  HostFeatures.SupportsMOPS = false;
+
 diff --git a/Source/Windows/Common/CRT/String.cpp b/Source/Windows/Common/CRT/String.cpp
 index 201976f..6a99530 100644
 --- a/Source/Windows/Common/CRT/String.cpp
