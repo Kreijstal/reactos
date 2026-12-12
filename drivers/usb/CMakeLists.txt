@@ -21,3 +21,7 @@ add_subdirectory(usbxhci)
 
 option(LIBERNT_UVC "Include the standalone USB camera driver in images" OFF)
 add_subdirectory(lntuvc EXCLUDE_FROM_ALL)
+
+add_subdirectory(dc1-controller)
+add_subdirectory(xboxgip)
+add_subdirectory(xusb22)
