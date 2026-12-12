@@ -43,7 +43,7 @@ KMUTEX VideoPortInt10Mutex;
 
 /* X86 EMULATOR & V86 MODE INITIALIZATION *************************************/
 
-#if (NTDDI_VERSION < NTDDI_VISTA) && (DLL_EXPORT_VERSION < _WIN32_WINNT_VISTA)
+#if defined(_M_ARM64) || ((NTDDI_VERSION < NTDDI_VISTA) && (DLL_EXPORT_VERSION < _WIN32_WINNT_VISTA))
 /*
  * x86 Emulator callbacks
  */
@@ -86,7 +86,7 @@ static NTSTATUS
 static BOOLEAN
 IntInitializeX86Emu(VOID)
 {
-#if (NTDDI_VERSION < NTDDI_VISTA) && (DLL_EXPORT_VERSION < _WIN32_WINNT_VISTA)
+#if defined(_M_ARM64) || ((NTDDI_VERSION < NTDDI_VISTA) && (DLL_EXPORT_VERSION < _WIN32_WINNT_VISTA))
     UNICODE_STRING ImportName;
 #define LOAD_IMPORT(func) \
     (RtlInitUnicodeString(&ImportName, L ## #func), \
