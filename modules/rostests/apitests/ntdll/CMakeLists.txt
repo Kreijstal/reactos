@@ -186,6 +186,10 @@ elseif(ARCH STREQUAL "amd64")
     )
 endif()
 
+if(ENABLE_FEX_ARM64EC)
+    list(APPEND SOURCE RtlWow64GetCpuAreaInfo.c)
+endif()
+
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)
 

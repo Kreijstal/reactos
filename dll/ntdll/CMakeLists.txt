@@ -3,6 +3,16 @@ add_subdirectory(nt_0600)
 
 if(SARCH STREQUAL "wow64")
     spec2def(ntdll.dll def/ntdllwow.spec ADD_IMPORTLIB)
+elseif(ARCH STREQUAL "arm64" AND DLL_EXPORT_VERSION GREATER_EQUAL 0xA00 AND ENABLE_FEX_ARM64EC)
+    # Keep the optional emulator ABI out of standard NTDLL builds.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS def/ntdll.spec def/fex.spec)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/def/ntdll.spec" _native)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/def/fex.spec" _guest)
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ntdll-fex.spec"
+         CONTENT "${_native}\n${_guest}" @ONLY)
+    file(RELATIVE_PATH _spec "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ntdll-fex.spec")
+    spec2def(ntdll.dll ${_spec} ADD_IMPORTLIB)
+    list(APPEND SOURCE arm64/wow64.c)
 else()
     spec2def(ntdll.dll def/ntdll.spec ADD_IMPORTLIB)
 endif()
@@ -100,6 +110,9 @@ set_subsystem(ntdll console)
 ################# END  HACK #################
 
 target_link_libraries(ntdll ntdll_vista_static etwtrace csrlib rtl rtl_um rtl_vista ntdllsys ntdllsys_nt6 libcntpr setjmp uuid ${PSEH_LIB})
+if(ENABLE_FEX_ARM64EC)
+    target_link_libraries(ntdll atan2)
+endif()
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_link_libraries(ntdll cryptlib ntdllsys_nt6)
 endif()

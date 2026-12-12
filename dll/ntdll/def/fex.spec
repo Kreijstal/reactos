@@ -1,0 +1,13 @@
+@ extern LdrSystemDllInitBlock
+@ stdcall RtlFindExportedRoutineByName(ptr str)
+@ stdcall RtlWow64GetCpuAreaInfo(ptr long ptr)
+@ stdcall RtlWow64GetCurrentCpuArea(ptr ptr ptr)
+@ stdcall RtlWow64GetThreadContext(ptr ptr)
+@ stdcall RtlWow64SetThreadContext(ptr ptr)
+@ stdcall RtlWow64SuspendThread(ptr ptr)
+@ stdcall LdrGetDllFullName(ptr ptr)
+@ stdcall ProcessPendingCrossProcessEmulatorWork()
+@ stdcall RtlGetCurrentDirectory_U(long ptr)
+@ stdcall RtlIsEcCode(ptr)
+@ cdecl -private _errno()
+@ cdecl atan2(double double)

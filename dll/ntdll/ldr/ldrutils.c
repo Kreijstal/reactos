@@ -102,6 +102,21 @@ LdrpCallInitRoutine(IN PDLL_INIT_ROUTINE EntryPoint,
                     IN ULONG Reason,
                     IN PVOID Context)
 {
+#ifdef ENABLE_FEX_ARM64EC
+    if (ChpeIsChpeProcess() && ChpeShouldEmulateImage(BaseAddress))
+    {
+        ULONG_PTR Rva = (ULONG_PTR)EntryPoint - (ULONG_PTR)BaseAddress;
+        ULONG_PTR Native;
+        /* Install ARM64EC dispatch hooks once. Repeating this on
+         * DLL_THREAD_ATTACH would overwrite FEX's own call checker. */
+        if (Reason == DLL_PROCESS_ATTACH)
+            ChpeRegisterArm64EcImage(BaseAddress);
+        if (ChpeGetArm64EcRedirection(BaseAddress, Rva, &Native))
+            EntryPoint = (PDLL_INIT_ROUTINE)((ULONG_PTR)BaseAddress + Native);
+        else if (!ChpeIsNativeEntry(BaseAddress, Rva))
+            return ChpeCallX64DllMain(EntryPoint, BaseAddress, Reason, Context);
+    }
+#endif
     /* Call the entry */
     return EntryPoint(BaseAddress, Reason, Context);
 }
@@ -1338,6 +1353,12 @@ SkipCheck:
 #if (_WIN32_WINNT >= _WIN32_WINNT_WIN8)
     LdrEntry->Flags |= LDRP_LOAD_NOTIFICATIONS_SENT; /* LdrEntry->LoadNotificationsSent = TRUE; */
 #endif
+#endif
+
+#ifdef ENABLE_FEX_ARM64EC
+    if (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH && ChpeIsChpeProcess() &&
+        NtHeaders->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64)
+        Status = STATUS_SUCCESS;
 #endif
 
     /* Check for invalid CPU Image */
