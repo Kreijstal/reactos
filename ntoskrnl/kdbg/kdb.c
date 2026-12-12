@@ -1508,7 +1508,11 @@ KdbpInternalEnter(
 {
     PETHREAD Thread;
     PVOID SavedInitialStack, SavedStackBase, SavedKernelStack;
-    ULONG SavedStackLimit;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    volatile VOID *SavedStackLimit;
+#else
+    ULONG_PTR SavedStackLimit;
+#endif
     BOOLEAN TookScreen = FALSE;
 
 #ifndef _M_ARM64
@@ -1545,7 +1549,11 @@ KdbpInternalEnter(
     SavedStackLimit = Thread->Tcb.StackLimit;
     SavedKernelStack = Thread->Tcb.KernelStack;
     Thread->Tcb.InitialStack = Thread->Tcb.StackBase = (char*)KdbStack + KDB_STACK_SIZE;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    Thread->Tcb.StackLimit = KdbStack;
+#else
     Thread->Tcb.StackLimit = (ULONG_PTR)KdbStack;
+#endif
     Thread->Tcb.KernelStack = (char*)KdbStack + KDB_STACK_SIZE;
 
     // KdbPrintf("Switching to KDB stack 0x%08x-0x%08x (Current Stack is 0x%08x)\n",
