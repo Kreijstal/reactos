@@ -6,7 +6,7 @@ Run these commands at the repository root in a fresh build directory.
 
 ```sh
 cmake -S . -B build-rv64 -G Ninja -DARCH=riscv64 -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-rv64 --target riscv64_boot
+cmake --build build-rv64 --target riscv64_boot riscv64_user_boot
 ctest --test-dir build-rv64 --output-on-failure
 ```
 
@@ -66,3 +66,18 @@ validly loaded image that returns failure because its pointer is incorrect.
 
 The platform currently supports QEMU virt with hart IDs 0 through 7 and
 one contiguous RAM bank starting at 0x80000000.
+
+## User-mode handoff
+
+For the U-mode test, run the manual command with `riscv64_user_boot.elf`
+and the same `native.exe` initrd. The loader relocates the image to
+0x40000000 and supplies a 4 KiB user stack with unmapped neighbors.
+The entry receives a read-only RV_USER_INFO pointer in a0 and the image
+base in a1. It compares two direct time counter reads with an intervening
+supervisor query. The shared frequency gives the number of ticks per second.
+
+This bootstrap uses a private ECALL convention. Set a7 to 0 for the counter
+in a0 (clobbers t0), or 1 to exit with the status in a0. Zero means success.
+CTest also checks a bad pointer and a store fault on the shared page. The
+boot hart suspends interrupts during this synchronous call. Use trusted
+payloads only. There is no scheduler, process teardown or NT syscall ABI.
