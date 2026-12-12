@@ -50,8 +50,26 @@ NduDispatchRead(PDEVICE_OBJECT DeviceObject,
     PLIST_ENTRY ListEntry;
     PNDISUIO_PACKET_ENTRY PacketEntry = NULL;
     ULONG BytesCopied = 0;
+    ULONG Length = IrpSp->Parameters.Read.Length;
+    BOOLEAN Timed = IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL;
+    ULONGLONG Deadline = 0;
+    LARGE_INTEGER Timeout;
 
     ASSERT(DeviceObject == GlobalDeviceObject);
+
+    if (Timed)
+    {
+        Length = IrpSp->Parameters.DeviceIoControl.OutputBufferLength;
+        if (IrpSp->Parameters.DeviceIoControl.InputBufferLength != sizeof(ULONG) ||
+            !Irp->AssociatedIrp.SystemBuffer || !Length)
+        {
+            Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_INVALID_PARAMETER;
+        }
+        Deadline = KeQueryInterruptTime() + 10000ULL * *(PULONG)Irp->AssociatedIrp.SystemBuffer;
+    }
 
     if (OpenEntry->WriteOnly)
     {
@@ -67,6 +85,7 @@ NduDispatchRead(PDEVICE_OBJECT DeviceObject,
     IoSetCancelRoutine(Irp, ReadIrpCancel);
     if (Irp->Cancel)
     {
+        IoSetCancelRoutine(Irp, NULL);
         IoReleaseCancelSpinLock(OldCancelIrql);
 
         /* Indicate a 0 byte read */
@@ -88,13 +107,20 @@ NduDispatchRead(PDEVICE_OBJECT DeviceObject,
             KeReleaseSpinLock(&AdapterContext->Spinlock, OldIrql);
 
             /* Wait for a packet (in the context of the calling user thread) */
+            if (Timed)
+            {
+                ULONGLONG Now = KeQueryInterruptTime();
+                Timeout.QuadPart = Now < Deadline ? -(LONGLONG)(Deadline - Now) : 0;
+            }
             Status = KeWaitForSingleObject(&AdapterContext->PacketReadEvent,
                                            UserRequest,
                                            UserMode,
                                            TRUE,
-                                           NULL);
+                                           Timed ? &Timeout : NULL);
             if (Status != STATUS_SUCCESS)
             {
+                if (Status == STATUS_TIMEOUT)
+                    Status = STATUS_IO_TIMEOUT;
                 /* Remove the cancel routine */
                 IoAcquireCancelSpinLock(&OldCancelIrql);
                 IoSetCancelRoutine(Irp, NULL);
@@ -128,8 +154,8 @@ NduDispatchRead(PDEVICE_OBJECT DeviceObject,
     {
         /* Find the right amount of bytes to copy */
         BytesCopied = PacketEntry->PacketLength;
-        if (BytesCopied > IrpSp->Parameters.Read.Length)
-            BytesCopied = IrpSp->Parameters.Read.Length;
+        if (BytesCopied > Length)
+            BytesCopied = Length;
 
         /* Copy the packet (a caller may issue a zero-length read with no buffer) */
         if (Irp->AssociatedIrp.SystemBuffer != NULL)
