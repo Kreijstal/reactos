@@ -2,27 +2,20 @@
 
 This experimental configuration uses the fork's native ARM64 NTDLL, two FEX
 front ends and an i386 WoW64 guest tree. NT 5.2 stays the default for normal
-builds. Prepare a separate checkout for the emulator. These commands start in
+builds. CMake prepares the emulator sources automatically. These commands start in
 the ReactOS source root on Linux.
 
-Use CMake 3.31, Ninja, Python 3, Git, Bison, Flex, MinGW GCC 14 for i686,
+Use CMake 3.31, Ninja, Python 3, GNU patch, Bison, Flex, MinGW GCC 14 for i686,
 GNU MinGW binutils (including x86_64 windmc) and LLVM-MinGW with the UCRT
 SDK for AArch64 and ARM64EC. Testing used LLVM-MinGW 20261202. Put the GNU
 cross tools before LLVM-MinGW in PATH for the i386 guest. Keep the LLVM
 tools including llvm-readobj on PATH.
 
 ```sh
-root=$PWD
-git clone --branch main-ros https://github.com/LiberNT/FEX.git ../FEX
-git -C ../FEX checkout --detach 3ae9a420ce0439c006ff274f7041eb07779d705a
-git -C ../FEX submodule update --init --depth 1 \
-    External/fmt External/range-v3 External/rpmalloc External/unordered_dense \
-    External/xxhash External/vixl Source/Common/cpp-optparse
-git -C ../FEX apply "$root/submodules/fex-mingw.patch"
 cmake -S . -B ../arm64 -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=toolchain-llvm-mingw-arm64.cmake \
     -DARCH=arm64 -DREACTOS_TARGET_NT=0xA00 -DENABLE_FEX_ARM64EC=ON \
-    -DFEX_SOURCE_DIR="$root/../FEX" -DREACTOS_WOW64_GUEST=ON
+    -DREACTOS_WOW64_GUEST=ON
 cmake --build ../arm64 --target fex wow64 wow64win ntdll kernel32 ntoskrnl hal uefildr
 cmake --build ../arm64/wow64-guest --target ntdll kernel32
 python3 submodules/check-fex.py ../arm64 --guest ../arm64/wow64-guest/dll/ntdll/ntdll.dll \
@@ -31,7 +24,15 @@ python3 submodules/check-fex.py ../arm64 --guest ../arm64/wow64-guest/dll/ntdll/
 
 The patch selects ReactOS dispatch and debug services, disables Linux-only
 runtime hints, registers ARM64EC code ranges and adjusts a MinGW exception
-specification. Apply it once to the pinned FEX checkout. FEX builds
+specification. CMake stages the source in the build directory and applies
+the patch there. Set `FEX_SOURCE_DIR` for a local copy of LiberNT/FEX
+`3ae9a420ce0439c006ff274f7041eb07779d705a`. Previously patched trees work
+too. The source resolver reuses initialized fmt, range-v3, rpmalloc,
+unordered_dense, xxhash, vixl and cpp-optparse sources. Missing dependencies
+are discovered under installed source prefixes or fetched at the revisions
+in [fex-sources.cmake](../submodules/fex-sources.cmake). Binary test
+submodules are excluded from the downloads. See the [cache options](libernt-ports.md#package-and-source-dependencies)
+for offline builds. FEX builds
 in two independent directories under FEX_BUILD_ROOT. FEX_BUILD_JOBS defaults
 to two per front end. Use the same target version across the guest and host.
 The wow64_guest target builds the guest payload for image packaging. A loader
@@ -123,6 +124,11 @@ and NTDLL calls. They do not start a desktop or exercise the Win32 APIs.
 
 
 ## Observed serial output
+
+The automatically fetched FEX front ends also passed the i386 and x64 probes
+on copies of the existing test disks with both FEX DLLs replaced. This checked
+the new DLLs independently of a fresh full image build. Clang warned about
+reserved ARM64EC registers in the upstream assembly.
 
 All three native-subsystem probes reached their entry points on separate
 QEMU NVMe disks. The x86 and x64 runs used FEX. PEB addresses may vary.

@@ -9,7 +9,8 @@ file. The two GPL files in this revision of lwext4, `ext4_extent.c` and
 `ext4_xattr.c`, permit later GPL versions. The exFAT recognizer in
 `../fs_rec/exfat.c` is MIT licensed.
 
-Use the following LiberNT revision for reproducibility. The ext4 build runs
+CMake locates or fetches pinned sources automatically. For a local override,
+set `LIBERNT_FS_SOURCE_DIR` to the checkout below. The ext4 build runs
 the lwext4 CMake project from the supplied directory.
 
 ```sh
@@ -21,7 +22,7 @@ Append these options to the fork's normal cross-build configuration. You may
 enable either driver independently.
 
 ```sh
--DLIBERNT_FS_SOURCE_DIR=/absolute/path/to/LiberNT -DLIBERNT_EXFAT=ON -DLIBERNT_EXT4=ON
+-DLIBERNT_EXFAT=ON -DLIBERNT_EXT4=ON
 ```
 
 Build the enabled targets (`exfat`, `ext4`) and `fs_rec`, then build a fresh

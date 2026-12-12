@@ -332,11 +332,13 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
 endif()
 
 option(ENABLE_ICU_CONVERTERS "Build the standalone ICU code page converter DLL" OFF)
-option(USE_SYSTEM_ICU "Forward ICU APIs to target system ICU packages" OFF)
+option(ENABLE_ICU "Use target ICU packages or build ICU from source" OFF)
+option(USE_SYSTEM_ICU "Compatibility alias for ENABLE_ICU" OFF)
+set(ICU_SOURCE_DIR "" CACHE PATH "Optional ICU 76.1 source root")
 if(ICU_PAYLOAD)
     message(FATAL_ERROR "ICU_PAYLOAD was removed. Clear it with -UICU_PAYLOAD and select USE_SYSTEM_ICU or ENABLE_ICU_CONVERTERS.")
 endif()
-if(USE_SYSTEM_ICU)
+if(ENABLE_ICU OR USE_SYSTEM_ICU)
     include(icu/system.cmake)
 elseif(ENABLE_ICU_CONVERTERS)
     add_subdirectory(icu)
@@ -353,6 +355,18 @@ if(ENABLE_VULKAN_LOADER)
         HINTS ENV VULKAN_SDK PATH_SUFFIXES include
         DOC "Khronos Vulkan-Headers include directory"
         NO_CMAKE_FIND_ROOT_PATH)
+    # The generated dispatch table uses core Vulkan 1.4 declarations.
+    set(vk14 "")
+    if(EXISTS "${VULKAN_HEADERS_DIR}/vulkan/vulkan_core.h")
+        file(STRINGS "${VULKAN_HEADERS_DIR}/vulkan/vulkan_core.h" vk14
+            REGEX "^#define VK_VERSION_1_4 " LIMIT_COUNT 1)
+    endif()
+    if(NOT vk14)
+        port_fetch(vulkan_root vulkan_headers
+            https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/27673755cc88467e5d201001df7152475275a97f
+            33e943c7899689f9638e0b76f615c42aa9b73b4344c0bc816f60837ed08b8da5)
+        set(VULKAN_HEADERS_DIR "${vulkan_root}/include")
+    endif()
     add_subdirectory(vulkan-1)
 endif()
 

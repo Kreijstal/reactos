@@ -15,7 +15,6 @@ the following commands select the i386 NT 5.2 utilities, networking and audio.
 ```sh
 cmake -S . -B ../build-52 -G Ninja -DCMAKE_TOOLCHAIN_FILE=toolchain-gcc.cmake \
     -DARCH=i386 -DREACTOS_TARGET_NT=0x502 -DENABLE_ROSTESTS=ON \
-    -DLIBERNT_SOURCE_DIR=/path/to/LiberNT \
     -DENABLE_DISM=ON -DENABLE_XAUDIO2=ON -DENABLE_AFUNIX=ON \
     -DENABLE_ICU_CONVERTERS=ON -DENABLE_VCRUNTIME140=ON
 cmake --build ../build-52 --target start bcdedit powercfgexe dism stornvme fs_rec \
@@ -32,29 +31,52 @@ external checkout and the i386 PSEH review.
 
 ## Package and source dependencies
 
-* DISM and XAudio2 use wimlib and FAudio from a separate LiberNT checkout
-  at `8f778c83a9ff253ac52645663a17a32b2dfe91cc` with LF line endings.
-  Set `LIBERNT_SOURCE_DIR` to its root and install GNU patch on the build host.
-  CMake checks the SHA-256 of each file it patches, stages sources in the build
-  directory and applies the NT compatibility changes there. The fork retains
-  the WinMM backend. Stock libraries lack these changes.
-* The Vulkan loader builds from C. Install the Vulkan-Headers development
-  package. CMake searches standard paths and `VULKAN_SDK/include`. Set
-  `VULKAN_HEADERS_DIR` explicitly if needed. No Vulkan loader binary, GPU driver
-  or SDK archive is bundled. A working ICD must be installed on the target.
-* For NT 10 system ICU, install the target MinGW ICU package and host tools
-  pkg-config and llvm-readobj. Set `PKG_CONFIG_LIBDIR` to the target package
-  prefix's `lib/pkgconfig` directory and configure with `-DUSE_SYSTEM_ICU=ON`.
-  Clear any former ZIP setting with `-UICU_PAYLOAD`. The two ICU options
-  are mutually exclusive. The build reads package metadata and checks the
-  architecture and versioned exports of the DLLs under the prefix's `bin`.
-  It builds only the icu, icuuc and icuin forwarding DLLs. Install matching
-  libicuuc, libicuin, libicudt and their runtime dependencies on the target
-  DLL search path. Rebuild the forwarders after a major ICU upgrade.
-  Host Linux ICU packages cannot provide Windows DLLs.
-* The i386 ICU 76 and amd64 ICU 78 MSYS2 packages resolved all 958 forwarding
-  chains in static PE checks. Both architectures built the Vulkan loader with
-  packaged 1.4.363 headers. Guest loading and graphics output remain untested.
+Only enabled features request sources. CMake prefers compatible installed
+packages, including installed source trees for drivers. If unavailable,
+FetchContent downloads source archives with SHA-256 checks. The default cache
+is `<build>/_deps`. Use `-DFETCHCONTENT_BASE_DIR=/absolute/cache/path` to
+choose another directory. Avoid concurrent configuration against one cache.
+After the first successful configure, add
+`-DFETCHCONTENT_FULLY_DISCONNECTED=ON` to reuse it offline. A fresh offline
+build needs installed packages, populated sources or local overrides.
+Run `python3 sdk/cmake/tests/port_sources.py` for local resolver tests without network access.
+
+| Feature | Installed package or source | Fallback |
+| --- | --- | --- |
+| DISM and XAudio2 | Target static libraries and headers under `CMAKE_PREFIX_PATH`. The port checks the object architecture and the `wimlib_ftruncate64` or `FAudio_PlatformStart` marker. NT 5.2 also rejects condition-variable imports. | wimlib and FAudio from LiberNT with the fork's NT compatibility patches and WinMM backend |
+| exFAT, ext4 and Bluetooth | LiberNT source package under `src/libernt` or `share/libernt` in a search prefix | Same LiberNT source download shared with DISM and XAudio2 |
+| Vulkan | Vulkan-Headers with the 1.4 declarations, including `VULKAN_SDK/include` | Khronos Vulkan-Headers `27673755`. The target still needs an ICD. |
+| ICU on NT 10 | Target MinGW ICU development and runtime packages | ICU4C 76.1 common and internationalization sources, built separately with MinGW C++17 and Ninja |
+| ARM64 FEX | LiberNT/FEX source tree and initialized or installed source dependencies | FEX `3ae9a420` and seven individually pinned source archives. See [FEX setup](arm64-fex.md). |
+
+Install GNU patch for source builds of FAudio, wimlib and FEX. CMake applies
+patches in the build tree. For a local checkout use `LIBERNT_SOURCE_DIR`
+at the revision linked above with LF line endings. `LIBERNT_FS_SOURCE_DIR`
+and `LIBERNT_BT_SOURCE_DIR` override it for their respective drivers.
+Other overrides are `VULKAN_HEADERS_DIR` (include directory),
+`ICU_SOURCE_DIR` (root containing `source/common`) and `FEX_SOURCE_DIR`.
+Local overrides are trusted. The wimlib and FAudio patches also check
+the individual input file hashes. The pin lists are in
+[sdk/cmake/PortSources.cmake](../sdk/cmake/PortSources.cmake),
+[dll/win32](../dll/win32/CMakeLists.txt), [ICU](../dll/win32/icu/system.cmake)
+and [FEX](../submodules/fex-sources.cmake).
+
+### ICU selection and verification
+
+Enable `-DENABLE_ICU=ON` for NT 10. The older `USE_SYSTEM_ICU` switch is
+an alias. Clear an obsolete ZIP setting with `-UICU_PAYLOAD`. The NT 5.2
+converter option is separate and mutually exclusive. For package discovery
+install host pkg-config and llvm-readobj and set `PKG_CONFIG_LIBDIR` to
+the target prefix's `lib/pkgconfig`. The probe checks the architecture
+and versioned exports under `bin`. When selected, the target needs the
+matching libicuuc, libicuin, libicudt and runtime dependencies on its DLL
+search path. Rebuild the forwarders after a major ICU upgrade.
+
+The source fallback assembles ICU's little-endian Unicode data into the DLL
+and includes the ICU license. No compiled ICU DLL is downloaded. The i386
+source build exported all 958 requested functions and imported only advapi32,
+kernel32 and msvcrt. The amd64 package build used ICU 78.3. These were PE
+checks. Guest ICU execution and Vulkan rendering remain untested.
 
 ## Components and limits
 
@@ -63,7 +85,7 @@ external checkout and the i386 PSEH review.
 | Command tools | `start`, `powercfgexe` and `bcdedit` build by default. Offline BCD hives need backup and restore privileges. FreeLoader is unchanged. |
 | WIM imaging | `ENABLE_DISM` builds `dism` with wimlib under GCC or Clang. NT 5.2 uses serial compression. Capture, apply, list, append, export and delete are present. No mounting, FFU or online servicing. |
 | NVMe | The existing `stornvme` gains READ/WRITE(6) and (12), SYNCHRONIZE CACHE(16) and transfer validation. |
-| exFAT and ext4 | Set `LIBERNT_FS_SOURCE_DIR` to the pinned checkout and select `LIBERNT_EXFAT` or `LIBERNT_EXT4`. Build the selected drivers and `fs_rec`. The latter option replaces Ext2Fsd for all ext volumes. The default recognizer also gains sector-aligned ext probing. |
+| exFAT and ext4 | Select `LIBERNT_EXFAT` or `LIBERNT_EXT4`. Build the selected drivers and `fs_rec`. The latter option replaces Ext2Fsd for all ext volumes. The default recognizer also gains sector-aligned ext probing. |
 | AF_UNIX | `ENABLE_AFUNIX` adds a stream transport, Winsock helper and catalog entries. Named sockets require reparse point support. |
 | VMware networking | `ENABLE_VMXNET3` builds `vmx3` for NT 6.1 and later. |
 | Hyper-V | Standalone amd64 `vmbus`, `hyperkbd`, `hypermou` and `vmic`. No virtual storage or network client added. |
@@ -74,8 +96,8 @@ external checkout and the i386 PSEH review.
 | XAudio2 | `ENABLE_XAUDIO2` builds 23 XAudio2, XAPOFX and X3DAudio DLLs with FAudio and WinMM mono/stereo PCM16 output. No WMA or XMA decoding. |
 | Media Foundation | `ENABLE_MEDIA_FOUNDATION` on NT 6.3+ builds `mfplat`, `mf`, `mfplay`, `mfreadwrite`, `mfsrcsnk`, `evr`, `rtworkq` and `mfwave`. Includes source reading, sessions and playback code. Some APIs remain stubs. Test PCM with `mfwave sample.wav /play` on a guest. |
 | C/C++ runtime | `ENABLE_VCRUNTIME140` adds the VC14 runtime backed by ucrtbase. `ENABLE_MSVCP140` includes it and six C++ libraries for GNU NT 10 builds. Some exports are stubs. |
-| Unicode | `ENABLE_ICU_CONVERTERS` builds the code page subset from source. `USE_SYSTEM_ICU` forwards 958 APIs to target packages on NT 10. |
-| Vulkan | `ENABLE_VULKAN_LOADER` uses the installed Vulkan-Headers package. The loader discovers a single ICD via environment manifests or the Khronos registry. NT 10 also supports WDDM adapter discovery. Supply a compatible graphics driver separately. |
+| Unicode | `ENABLE_ICU_CONVERTERS` builds the code page subset from source. `ENABLE_ICU` provides 958 APIs on NT 10. |
+| Vulkan | `ENABLE_VULKAN_LOADER` builds the loader against Vulkan-Headers. The loader discovers a single ICD via environment manifests or the Khronos registry. NT 10 also supports WDDM adapter discovery. Supply a compatible graphics driver separately. |
 | Kernel | SystemPerformanceInformation now reports eight more counters. `ENABLE_KERNEL_UBSAN` enables trap checks for invalid shift counts, integer division by zero and unreachable code in checked GCC or GNU-style Clang kernels. [ENABLE_KERNEL_ASAN](../ntoskrnl/ksan/README.md) checks selected x86 kernel accesses to Special Pool in debug builds. General pool, stack and race detection remain outside its coverage. |
 | Linux | The amd64 NT 10 `lxcore` supports route dump completion, PTY packet mode, terminal controls, canonical input and devpts limits. |
 | ARM64 and FEX | [Build instructions](arm64-fex.md) for NT 10, WoW64, CHPE, FEX and the i386 guest. QEMU booted the ARM64 kernel and ran native-subsystem probes for ARM64, i386 and x64. Full Win32 programs still need testing. |

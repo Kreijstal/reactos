@@ -3,7 +3,16 @@ spec2def(vulkan-1.dll vulkan-1.spec)
 if(NOT EXISTS "${VULKAN_HEADERS_DIR}/vulkan/vk_icd.h")
     message(FATAL_ERROR "Set VULKAN_HEADERS_DIR to the Vulkan-Headers include directory")
 endif()
-include_directories("${VULKAN_HEADERS_DIR}")
+# Keep host libc headers out of the Windows include path when the package
+# is installed under a shared prefix such as /usr/include.
+foreach(dir vulkan vk_video)
+    file(GLOB headers "${VULKAN_HEADERS_DIR}/${dir}/*.h")
+    foreach(header IN LISTS headers)
+        get_filename_component(filename "${header}" NAME)
+        configure_file("${header}" "include/${dir}/${filename}" COPYONLY)
+    endforeach()
+endforeach()
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/include")
 
 list(APPEND SOURCE
     loader.c

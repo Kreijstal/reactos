@@ -1,6 +1,5 @@
 # Optional, separately built GPL-3.0-or-later drivers. Keep LiberNT sources
 # external and compile only the requested modules against this fork's headers.
-set(LIBERNT_FS_SOURCE_DIR "" CACHE PATH "Path to a local LiberNT checkout")
 set(fs_dir "${LIBERNT_FS_SOURCE_DIR}/drivers/filesystems")
 set(lib_dir "${LIBERNT_FS_SOURCE_DIR}/sdk/lib/3rdparty")
 if(NOT IS_DIRECTORY "${fs_dir}")
