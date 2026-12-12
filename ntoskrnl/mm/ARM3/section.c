@@ -1076,12 +1076,23 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
     /* Compute the size of the VAD region */
     RegionSize = PAGE_SIZE + ((Vad->EndingVpn - Vad->StartingVpn) << PAGE_SHIFT);
 
+    /* A view a driver keeps read only or mapped stays until it is given back */
+    if (MiVadIsHeldMapped(Vad))
+    {
+        DPRINT1("Trying to unmap a view a driver holds\n");
+        if (!Flags)
+            MmUnlockAddressSpace(&Process->Vm);
+        Status = STATUS_INVALID_PAGE_PROTECTION;
+        goto Quickie;
+    }
+
+
     /* For SEC_NO_CHANGE sections, we need some extra checks */
     if (Vad->u.VadFlags.NoChange == 1)
     {
         /* Are we allowed to mess with this VAD? */
         Status = MiCheckSecuredVad(Vad,
-                                   (PVOID)(Vad->StartingVpn >> PAGE_SHIFT),
+                                   (PVOID)(Vad->StartingVpn << PAGE_SHIFT),
                                    RegionSize,
                                    MM_DELETE_CHECK);
         if (!NT_SUCCESS(Status))
@@ -1510,6 +1521,7 @@ MiMapViewOfDataSection(
     }
 
     RtlZeroMemory(Vad, sizeof(MMVAD_LONG));
+    Vad->u2.VadFlags2.LongVad = 1;
     Vad->u4.Banked = (PVOID)(ULONG_PTR)0xDEADBABEDEADBABEULL;
 
     /* Write all the data required in the VAD for handling a fault */

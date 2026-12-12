@@ -32,6 +32,7 @@ include_directories(
     ${REACTOS_SOURCE_DIR}/sdk/include/reactos/subsys)
 
 add_library(rtl_um OBJECT
+    rtl/alpclist.c
     rtl/license.c
     rtl/libsupp.c
     rtl/uilist.c
