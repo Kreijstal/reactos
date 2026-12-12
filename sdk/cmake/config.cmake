@@ -120,6 +120,7 @@ option(DOWNLOAD_WINE_GECKO
        "Download and package the pinned Wine Gecko MSI for BootCD/LiveCD images"
        OFF)
 
+option(ENABLE_MEDIA_FOUNDATION "Build the experimental Media Foundation platform and media sessions (NT 6.3+)" OFF)
 option(ENABLE_XAUDIO2 "Build the experimental XAudio2, XAPOFX and X3DAudio DLLs with WinMM output" OFF)
 option(ENABLE_AFUNIX "Build the experimental AF_UNIX stream transport and Winsock provider" OFF)
 option(ENABLE_VMXNET3 "Build the experimental VMware VMXNET3 NDIS 6.20 miniport (NT 6.1+)" OFF)

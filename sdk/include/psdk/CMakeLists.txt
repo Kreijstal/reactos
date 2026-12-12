@@ -113,9 +113,6 @@ list(APPEND SOURCE
     inspectable.idl
     mediaobj.idl
     metahost.idl
-    mfidl.idl
-    mfobjects.idl
-    mftransform.idl
     mimeinfo.idl
     mimeole.idl
     mlang.idl
@@ -212,6 +209,17 @@ list(APPEND SOURCE
 list(APPEND SOURCE asyncinfo.idl windowscontracts.idl eventtoken.idl
     ivectorchangedeventargs.idl robuffer.idl windows.foundation.idl
     windows.foundation.collections.idl windows.storage.streams.idl)
+
+if(ENABLE_MEDIA_FOUNDATION)
+    if(DLL_EXPORT_VERSION LESS 0x603)
+        message(FATAL_ERROR "ENABLE_MEDIA_FOUNDATION requires REACTOS_TARGET_NT >= 0x603 (rtworkq)")
+    endif()
+    include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/mf)
+    list(APPEND SOURCE mf/evr.idl mf/evr9.idl mf/mfd3d12.idl mf/mfidl.idl
+         mf/mfmediaengine.idl mf/mfobjects.idl mf/mfplay.idl mf/mfreadwrite.idl mf/mftransform.idl)
+else()
+    list(APPEND SOURCE mfidl.idl mfobjects.idl mftransform.idl)
+endif()
 
 if(ENABLE_XAUDIO2)
     list(APPEND SOURCE xapo.idl xaudio2.idl xaudio2fx.idl)
