@@ -1,0 +1,88 @@
+--- a/config.h
++++ b/config.h
+@@ -37,4 +37 @@
+-static __inline int wimlib_ftruncate64(int fd, __int64 size)
+-{
+-    return _chsize_s(fd, size) ? -1 : 0;
+-}
++int wimlib_ftruncate64(int fd, __int64 size);
+@@ -49 +46,5 @@
+-    return _gmtime64_s(result, timer) ? NULL : result;
++    struct tm *value = _gmtime64(timer);
++    if (!value)
++        return NULL;
++    *result = *value;
++    return result;
+--- a/src/error.c
++++ b/src/error.c
+@@ -64,0 +65,7 @@
++#if defined(__REACTOS__) && DLL_EXPORT_VERSION < 0x600
++		/* _wcserror_s is not exported on NT 5.2. */
++		const wchar_t *message = _wcserror(errno_save);
++		res = !message || wcslen(message) >= ARRAY_LEN(buf);
++		if (!res)
++			wcscpy(buf, message);
++#else
+@@ -65,0 +73 @@
++#endif
+--- a/src/sha1.c
++++ b/src/sha1.c
+@@ -164 +164 @@
+-#if (defined(__i386__) || defined(__x86_64__)) && defined(__GNUC__)
++#if (defined(__i386__) || defined(__x86_64__)) && defined(__GNUC__) && !defined(__REACTOS__)
+@@ -327 +327 @@
+-#if (defined(__i386__) || defined(__x86_64__)) && !(defined(__REACTOS__) && !defined(__clang__))
++#if (defined(__i386__) || defined(__x86_64__)) && !defined(__REACTOS__)
+--- a/src/threads.c
++++ b/src/threads.c
+@@ -115,0 +116 @@
++#ifndef WIMLIB_SERIAL_ONLY
+@@ -148,0 +150 @@
++#endif
+--- a/src/timestamp.c
++++ b/src/timestamp.c
+@@ -141 +141,5 @@
+-	gmtime_r(&t, &tm);
++	if (!gmtime_r(&t, &tm)) {
++		if (len)
++			buf[0] = 0;
++		return;
++	}
+--- a/src/win32_replacements.c
++++ b/src/win32_replacements.c
+@@ -470,0 +471,29 @@
++/* NT 5.2 msvcrt lacks _chsize_s and _chsize truncates the length to 32 bits. */
++int
++wimlib_ftruncate64(int fd, __int64 size)
++{
++	HANDLE h = (HANDLE)_get_osfhandle(fd);
++	LARGE_INTEGER distance, original;
++	DWORD error = ERROR_SUCCESS;
++
++	if (h == INVALID_HANDLE_VALUE) {
++		errno = EBADF;
++		return -1;
++	}
++	distance.QuadPart = 0;
++	if (!SetFilePointerEx(h, distance, &original, FILE_CURRENT)) {
++		set_errno_from_GetLastError();
++		return -1;
++	}
++	distance.QuadPart = size;
++	if (!SetFilePointerEx(h, distance, NULL, FILE_BEGIN) || !SetEndOfFile(h))
++		error = GetLastError();
++	if (!SetFilePointerEx(h, original, NULL, FILE_BEGIN) && !error)
++		error = GetLastError();
++	if (error) {
++		set_errno_from_win32_error(error);
++		return -1;
++	}
++	return 0;
++}
++
+--- a/src/write.c
++++ b/src/write.c
+@@ -1553,0 +1554 @@
++#ifndef WIMLIB_SERIAL_ONLY
+@@ -1565,0 +1567 @@
++#endif

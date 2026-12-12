@@ -1,0 +1,47 @@
+--- a/src/FAudio.c
++++ b/src/FAudio.c
+@@ -277,0 +278,29 @@
++	/* ReactOS WinMM: this build omits the Media Foundation decoders. */
++	if (!pSourceFormat || !ppSourceVoice || !pSourceFormat->nChannels ||
++	    pSourceFormat->nChannels > FAUDIO_MAX_AUDIO_CHANNELS)
++		return FAUDIO_E_INVALID_CALL;
++	{
++		uint32_t tag = pSourceFormat->wFormatTag;
++		uint32_t bits = pSourceFormat->wBitsPerSample;
++		if (tag == FAUDIO_FORMAT_EXTENSIBLE)
++		{
++			const FAudioWaveFormatExtensible *ext = (const FAudioWaveFormatExtensible *)pSourceFormat;
++			if (pSourceFormat->cbSize < sizeof(*ext) - sizeof(*pSourceFormat))
++				return FAUDIO_E_UNSUPPORTED_FORMAT;
++			if (!FAudio_memcmp(&ext->SubFormat, &DATAFORMAT_SUBTYPE_PCM, sizeof(FAudioGUID)))
++				tag = FAUDIO_FORMAT_PCM;
++			else if (!FAudio_memcmp(&ext->SubFormat, &DATAFORMAT_SUBTYPE_IEEE_FLOAT, sizeof(FAudioGUID)))
++				tag = FAUDIO_FORMAT_IEEE_FLOAT;
++			else
++				return FAUDIO_E_UNSUPPORTED_FORMAT;
++		}
++		if (tag == FAUDIO_FORMAT_MSADPCM)
++		{
++			if (pSourceFormat->nChannels > 2 || pSourceFormat->nBlockAlign < 7 * pSourceFormat->nChannels)
++				return FAUDIO_E_UNSUPPORTED_FORMAT;
++		}
++		else if ((tag != FAUDIO_FORMAT_PCM && tag != FAUDIO_FORMAT_IEEE_FLOAT) ||
++		         (bits != 16 && bits != 32 && (tag != FAUDIO_FORMAT_PCM || (bits != 8 && bits != 24))) ||
++		         pSourceFormat->nBlockAlign != pSourceFormat->nChannels * (bits / 8))
++			return FAUDIO_E_UNSUPPORTED_FORMAT;
++	}
+@@ -791,0 +821,9 @@
++	}
++
++	/* ReactOS WinMM: start rendering only after all buffers are ready. */
++	if (((*ppMasteringVoice)->master.inputChannels != (*ppMasteringVoice)->outputChannels &&
++	     !(*ppMasteringVoice)->master.effectCache) || !FAudio_PlatformStart(audio->platform))
++	{
++		FAudioVoice_DestroyVoice(*ppMasteringVoice);
++		*ppMasteringVoice = NULL;
++		return FAUDIO_E_DEVICE_INVALIDATED;
+--- a/src/FAudio_internal.h
++++ b/src/FAudio_internal.h
+@@ -802,0 +803,2 @@
++/* ReactOS WinMM: defer rendering until engine setup completes. */
++int FAudio_PlatformStart(void *platformDevice);
