@@ -469,7 +469,11 @@ KiInitializeKernel(_Inout_ PKPROCESS InitProcess,
     {
         InitThread->InitialStack = KiArm64P0BootStack;
         InitThread->StackBase = KiArm64P0BootStack;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+        InitThread->StackLimit = KiArm64P0BootStackLimit;
+#else
         InitThread->StackLimit = (ULONG_PTR)KiArm64P0BootStackLimit;
+#endif
     }
 
     InitThread->NextProcessor = Number;
@@ -1184,6 +1188,17 @@ KiInitializeSystem(_Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock)
     {
         Pcr->CurrentIrql = DISPATCH_LEVEL;
     }
+
+#ifdef ENABLE_FEX_ARM64EC
+    /* FEX reads CNTFRQ_EL0 and CNTVCT_EL0 in its user-mode clock code.
+     * EL0VCTEN grants counter reads only. Leave timer controls unchanged. */
+    {
+        ULONG64 Control;
+        __asm__ __volatile__("mrs %0, cntkctl_el1" : "=r"(Control));
+        Control |= 1ULL << 1;
+        __asm__ __volatile__("msr cntkctl_el1, %0\n\tisb" :: "r"(Control) : "memory");
+    }
+#endif
 
     /*
      * Defer FP trap-on-first-use activation until later scheduling paths.

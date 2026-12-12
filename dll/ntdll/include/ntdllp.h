@@ -277,6 +277,17 @@ NTAPI
 RtlpInitializeThreadPooling(
     VOID);
 
+#ifdef ENABLE_FEX_ARM64EC
+VOID NTAPI RtlUserThreadStart(PVOID Entry, PVOID Parameter);
+VOID NTAPI ChpeUnregisterImage(PVOID Base, ULONG Size);
+BOOLEAN NTAPI ChpeIsNativeEntry(PVOID Base, ULONG_PTR Rva);
+extern BOOLEAN (*LdrpWow64PassExceptionToGuest)(PCONTEXT, PVOID);
+NTSTATUS NTAPI LdrpGetGuestCpuArea(PUSHORT Machine, PVOID *Context, PVOID *ContextEx);
+NTSTATUS NTAPI LdrpInitializeGuestNtdll(VOID);
+NTSTATUS NTAPI LdrpCreateDllSection(PUNICODE_STRING Name, HANDLE DllHandle,
+                                    PULONG Characteristics, PHANDLE Section);
+#endif
+
 /* CHPE (ARM64EC) emulator integration -- chpe.c */
 #if defined(_M_ARM64)
 

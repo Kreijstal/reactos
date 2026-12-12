@@ -95,9 +95,23 @@ typedef struct _IMAGE_CHPE_RANGE_ENTRY
 } IMAGE_CHPE_RANGE_ENTRY, *PIMAGE_CHPE_RANGE_ENTRY;
 
 #define CHPE_TEB_CPU_AREA_OFFSET 0x1788
+#ifdef ENABLE_FEX_ARM64EC
+C_ASSERT(FIELD_OFFSET(TEB, DeallocationBStore) == CHPE_TEB_CPU_AREA_OFFSET);
+#endif
 #define CHPE_CONTEXT_AMD64_SIZE  0x1000
 #define CHPE_PEB_EC_CODE_BITMAP_OFFSET 0x368
-#define CHPE_EC_CODE_BITMAP_SIZE 0x100000
+#define CHPE_BITMAP_INITIAL_COMMIT 0x100000
+#ifdef ENABLE_FEX_ARM64EC
+/* FEX Module.S indexes one bit per 4 KiB page in the 47-bit user VA.
+ * Keep a second bit per *bitmap page* for fault-free RtlIsEcCode reads. */
+#define CHPE_EC_CODE_BITMAP_SIZE (1ULL << 32)
+#define CHPE_BITMAP_PAGE_SHIFT (PAGE_SHIFT + 3)
+C_ASSERT(PAGE_SHIFT == 12);
+C_ASSERT(CHPE_EC_CODE_BITMAP_SIZE * 8ULL * PAGE_SIZE == (1ULL << 47));
+static volatile LONG64 ChpeCommitted[CHPE_EC_CODE_BITMAP_SIZE / PAGE_SIZE / 64];
+#else
+#define CHPE_EC_CODE_BITMAP_SIZE CHPE_BITMAP_INITIAL_COMMIT
+#endif
 
 /* Exported entry/dispatch trampolines (DATA exports, resolved at load time) */
 typedef struct _CHPE_DISPATCH_TABLE
@@ -131,6 +145,10 @@ static CHPE_DISPATCH_TABLE             ChpeDispatchTable;
 /* Whether the CHPE emulator has been loaded for this process */
 static BOOLEAN ChpeEmulatorLoaded = FALSE;
 static PVOID ChpeEcCodeBitmap;
+#ifdef ENABLE_FEX_ARM64EC
+static NTSTATUS ChpepCreateWorkQueue(VOID);
+static VOID ChpepDestroyWorkQueue(VOID);
+#endif
 
 static const UNICODE_STRING ChpeDllName = RTL_CONSTANT_STRING(L"arm64ecfex.dll");
 
@@ -180,6 +198,25 @@ ChpepEnsureProcessData(VOID)
         return STATUS_SUCCESS;
     }
 
+#ifdef ENABLE_FEX_ARM64EC
+    /* Reserve the entire span before exposing it at PEB+0x368. FEX's
+     * overcommit handler also uses this exact span for dynamic code. */
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &EcCodeBitmap, 0,
+                                     &RegionSize, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RegionSize = CHPE_BITMAP_INITIAL_COMMIT;
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &EcCodeBitmap, 0,
+                                     &RegionSize, MEM_COMMIT, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+    {
+        RegionSize = 0;
+        NtFreeVirtualMemory(NtCurrentProcess(), &EcCodeBitmap, &RegionSize, MEM_RELEASE);
+        return Status;
+    }
+    RtlFillMemory((PVOID)ChpeCommitted, CHPE_BITMAP_INITIAL_COMMIT / PAGE_SIZE / 8, 0xff);
+#else
     Status = NtAllocateVirtualMemory(NtCurrentProcess(),
                                      &EcCodeBitmap,
                                      0,
@@ -189,7 +226,7 @@ ChpepEnsureProcessData(VOID)
     if (!NT_SUCCESS(Status))
         return Status;
 
-    RtlZeroMemory(EcCodeBitmap, CHPE_EC_CODE_BITMAP_SIZE);
+#endif
     ChpeEcCodeBitmap = EcCodeBitmap;
     *EcCodeBitmapSlot = ChpeEcCodeBitmap;
     return STATUS_SUCCESS;
@@ -201,6 +238,9 @@ ChpepFreeProcessData(VOID)
 {
     PVOID *EcCodeBitmapSlot = ChpepGetPebEcCodeBitmapSlot();
 
+#ifdef ENABLE_FEX_ARM64EC
+    ChpepDestroyWorkQueue();
+#endif
     if (*EcCodeBitmapSlot == ChpeEcCodeBitmap)
         *EcCodeBitmapSlot = NULL;
 
@@ -214,6 +254,9 @@ ChpepFreeProcessData(VOID)
                             &RegionSize,
                             MEM_RELEASE);
         ChpeEcCodeBitmap = NULL;
+#ifdef ENABLE_FEX_ARM64EC
+        RtlZeroMemory((PVOID)ChpeCommitted, sizeof(ChpeCommitted));
+#endif
     }
 }
 
@@ -223,7 +266,7 @@ ChpepGetArm64EcMetadata(PVOID ImageBase)
 {
     PIMAGE_NT_HEADERS NtHeader;
     PVOID LoadConfig;
-    ULONG ConfigSize, Offset, SizeOfImage;
+    ULONG ConfigSize, SizeOfImage;
     ULONG_PTR ImageStart, ImageEnd, Candidate;
     PIMAGE_ARM64EC_METADATA Metadata;
 
@@ -240,80 +283,118 @@ ChpepGetArm64EcMetadata(PVOID ImageBase)
     SizeOfImage = NtHeader->OptionalHeader.SizeOfImage;
     ImageStart = (ULONG_PTR)ImageBase;
     ImageEnd = ImageStart + SizeOfImage;
+    if (SizeOfImage < sizeof(*Metadata) || ImageEnd < ImageStart)
+        return NULL;
 
     LoadConfig = RtlImageDirectoryEntryToData(ImageBase,
                                               TRUE,
                                               IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG,
                                               &ConfigSize);
-    if (!LoadConfig)
+    /* IMAGE_LOAD_CONFIG_DIRECTORY64.CHPEMetadataPointer is at 0xc8 in
+     * the LLVM-MinGW SDK. This tree's load config ends before that field. */
+    if (!LoadConfig || ConfigSize < 0xc8 + sizeof(ULONG_PTR) ||
+        (ULONG_PTR)LoadConfig < ImageStart || (ULONG_PTR)LoadConfig > ImageEnd ||
+        ConfigSize > ImageEnd - (ULONG_PTR)LoadConfig)
         return NULL;
 
-    for (Offset = 0; Offset + sizeof(PVOID) <= ConfigSize; Offset += sizeof(PVOID))
-    {
-        Candidate = *(PULONG_PTR)((PBYTE)LoadConfig + Offset);
-        if (Candidate < ImageStart ||
-            Candidate > ImageEnd - sizeof(IMAGE_ARM64EC_METADATA))
-        {
-            continue;
-        }
-
-        Metadata = (PIMAGE_ARM64EC_METADATA)Candidate;
-        if (Metadata->Version != 1 ||
-            !Metadata->CodeMap ||
-            !Metadata->CodeMapCount ||
-            Metadata->CodeMap >= SizeOfImage ||
-            Metadata->CodeMapCount >
-            (SizeOfImage - Metadata->CodeMap) / sizeof(IMAGE_CHPE_RANGE_ENTRY))
-        {
-            continue;
-        }
-
-        return Metadata;
-    }
-
-    return NULL;
+    Candidate = *(UNALIGNED ULONG_PTR *)((PBYTE)LoadConfig + 0xc8);
+    if (Candidate < ImageStart || Candidate > ImageEnd - sizeof(*Metadata))
+        return NULL;
+    Metadata = (PIMAGE_ARM64EC_METADATA)Candidate;
+    if (Metadata->Version != 1 || !Metadata->CodeMap || !Metadata->CodeMapCount ||
+        Metadata->CodeMap >= SizeOfImage ||
+        Metadata->CodeMapCount >
+        (SizeOfImage - Metadata->CodeMap) / sizeof(IMAGE_CHPE_RANGE_ENTRY))
+        return NULL;
+    return Metadata;
 }
 
-static
-VOID
-ChpepMarkEcCodePage(ULONG_PTR Page)
+#ifdef ENABLE_FEX_ARM64EC
+static BOOLEAN
+ChpepIsBitmapPageCommitted(ULONG_PTR Index)
 {
-    PVOID BitmapBase;
-    PULONGLONG Bitmap;
-    ULONG_PTR Index;
-
-    BitmapBase = *ChpepGetPebEcCodeBitmapSlot();
-    if (!BitmapBase)
-        return;
-
-    Index = Page / 64;
-    if (((Index + 1) * sizeof(ULONGLONG)) > CHPE_EC_CODE_BITMAP_SIZE)
-        return;
-
-    Bitmap = (PULONGLONG)BitmapBase;
-    Bitmap[Index] |= 1ULL << (Page & 63);
+    return (ChpeCommitted[Index / 64] & (1ULL << (Index % 64))) != 0;
 }
 
-static
-VOID
-ChpepMarkEcCodeRange(
-    ULONG_PTR ImageBase,
-    ULONG StartRva,
-    ULONG Length)
+/* Called under the loader lock, including for x64-only images. DispatchJump
+ * checks a target directly even when all of its EC bits are zero. */
+static NTSTATUS
+ChpepCommitImageBitmap(ULONG_PTR Address, ULONG Size)
+{
+    ULONG_PTR Index, Last;
+    NTSTATUS Status;
+    if (!Size || Address > (ULONG_PTR)MI_HIGHEST_USER_ADDRESS ||
+        Size - 1 > (ULONG_PTR)MI_HIGHEST_USER_ADDRESS - Address)
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    Index = (Address >> PAGE_SHIFT) >> CHPE_BITMAP_PAGE_SHIFT;
+    Last = ((Address + Size - 1) >> PAGE_SHIFT) >> CHPE_BITMAP_PAGE_SHIFT;
+    for (; Index <= Last; ++Index)
+    {
+        PVOID Base = (PBYTE)ChpeEcCodeBitmap + (Index << PAGE_SHIFT);
+        SIZE_T Bytes = PAGE_SIZE;
+        if (ChpepIsBitmapPageCommitted(Index))
+            continue;
+        Status = NtAllocateVirtualMemory(NtCurrentProcess(), &Base, 0, &Bytes,
+                                         MEM_COMMIT, PAGE_READWRITE);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        InterlockedOr64(&ChpeCommitted[Index / 64], (LONG64)(1ULL << (Index % 64)));
+    }
+    return STATUS_SUCCESS;
+}
+#endif
+
+static VOID
+ChpepUpdateCodeRange(ULONG_PTR Address, ULONG Length, BOOLEAN Mark)
 {
     ULONG_PTR Page, EndPage;
-
-    if (!Length)
+    volatile LONG64 *Bitmap = ChpeEcCodeBitmap;
+    if (!Bitmap || !Length || Address > (ULONG_PTR)MI_HIGHEST_USER_ADDRESS ||
+        Length - 1 > (ULONG_PTR)MI_HIGHEST_USER_ADDRESS - Address)
         return;
 
-    Page = (ImageBase + StartRva) >> PAGE_SHIFT;
-    EndPage = (ImageBase + StartRva + Length - 1) >> PAGE_SHIFT;
-
-    for (; Page <= EndPage; ++Page)
+    Page = Address >> PAGE_SHIFT;
+    EndPage = (Address + Length - 1) >> PAGE_SHIFT;
+    for (; Page <= EndPage && Page < CHPE_EC_CODE_BITMAP_SIZE * 8ULL; ++Page)
     {
-        ChpepMarkEcCodePage(Page);
+        LONG64 Mask = (LONG64)(1ULL << (Page % 64));
+#ifdef ENABLE_FEX_ARM64EC
+        if (!ChpepIsBitmapPageCommitted(Page >> CHPE_BITMAP_PAGE_SHIFT))
+            continue;
+#endif
+        if (Mark)
+            InterlockedOr64(&Bitmap[Page / 64], Mask);
+        else
+            InterlockedAnd64(&Bitmap[Page / 64], ~Mask);
     }
 }
+
+#ifdef ENABLE_FEX_ARM64EC
+/* The FEX Windows allocator owns these dynamic code ranges. They do
+ * not appear on the list of loaded PE images. */
+NTSTATUS NTAPI
+RtlWow64SetEcCodeRange(PVOID Base, SIZE_T Size, BOOLEAN Mark)
+{
+    NTSTATUS Status;
+    if (!ChpeEcCodeBitmap || !Base || !Size || Size > MAXULONG)
+        return STATUS_INVALID_PARAMETER;
+    if (Mark)
+    {
+        Status = ChpepCommitImageBitmap((ULONG_PTR)Base, (ULONG)Size);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    ChpepUpdateCodeRange((ULONG_PTR)Base, (ULONG)Size, Mark);
+    return STATUS_SUCCESS;
+}
+
+VOID NTAPI
+ChpeUnregisterImage(PVOID Base, ULONG Size)
+{
+    ChpepUpdateCodeRange((ULONG_PTR)Base, Size, FALSE);
+}
+#endif
 
 static
 VOID
@@ -391,30 +472,35 @@ ChpeRegisterArm64EcImage(PVOID ImageBase)
     PIMAGE_NT_HEADERS NtHeader;
     ULONG Index;
 
+    NtHeader = RtlImageNtHeader(ImageBase);
+    if (!NtHeader || !NT_SUCCESS(ChpepEnsureProcessData()))
+        return FALSE;
+
+#ifdef ENABLE_FEX_ARM64EC
+    if (!NT_SUCCESS(ChpepCommitImageBitmap((ULONG_PTR)ImageBase, NtHeader->OptionalHeader.SizeOfImage)))
+        return FALSE;
+#endif
     Metadata = ChpepGetArm64EcMetadata(ImageBase);
     if (!Metadata)
-        return FALSE;
-
-    NtHeader = RtlImageNtHeader(ImageBase);
-    if (!NtHeader)
-        return FALSE;
-
-    if (!NT_SUCCESS(ChpepEnsureProcessData()))
-        return FALSE;
-
-    ChpepPatchArm64EcDispatchHelpers(ImageBase,
-                                     NtHeader->OptionalHeader.SizeOfImage,
-                                     Metadata);
+        return TRUE; /* Pure x64, no native ranges. */
 
     Range = (PIMAGE_CHPE_RANGE_ENTRY)((PBYTE)ImageBase + Metadata->CodeMap);
     for (Index = 0; Index < Metadata->CodeMapCount; ++Index)
     {
+        ULONG Start = Range[Index].StartOffset & ~3UL;
+        if (Start >= NtHeader->OptionalHeader.SizeOfImage ||
+            Range[Index].Length > NtHeader->OptionalHeader.SizeOfImage - Start)
+            return FALSE;
+    }
+
+    ChpepPatchArm64EcDispatchHelpers(ImageBase,
+                                     NtHeader->OptionalHeader.SizeOfImage,
+                                     Metadata);
+    for (Index = 0; Index < Metadata->CodeMapCount; ++Index)
+    {
         if (Range[Index].StartOffset & 1)
-        {
-            ChpepMarkEcCodeRange((ULONG_PTR)ImageBase,
-                                 Range[Index].StartOffset & ~1UL,
-                                 Range[Index].Length);
-        }
+            ChpepUpdateCodeRange((ULONG_PTR)ImageBase + (Range[Index].StartOffset & ~3UL),
+                                 Range[Index].Length, TRUE);
     }
 
     return TRUE;
@@ -503,6 +589,19 @@ ChpepCallX64Routine(PVOID EntryPoint,
     return Result;
 }
 
+/* An ARM64EC export can point at an x64 entry thunk. Resolve the
+ * corresponding native function before the emulator is running. */
+static NTSTATUS
+ChpepGetNativeExport(PVOID Image, PANSI_STRING Name, PVOID *Function)
+{
+    ULONG_PTR Native;
+    NTSTATUS Status = LdrGetProcedureAddress(Image, Name, 0, Function);
+    if (NT_SUCCESS(Status) &&
+        ChpeGetArm64EcRedirection(Image, (ULONG_PTR)*Function - (ULONG_PTR)Image, &Native))
+        *Function = (PBYTE)Image + Native;
+    return Status;
+}
+
 static
 NTSTATUS
 ChpepLoadEmulator(VOID)
@@ -543,7 +642,7 @@ ChpepLoadEmulator(VOID)
     ChpeEmulatorModule = Base;
 
 #define CHPE_GET_PROC(name, field) \
-    Status = LdrGetProcedureAddress(Base, &name##Name, 0, (PVOID*)&field); \
+    Status = ChpepGetNativeExport(Base, &name##Name, (PVOID*)&field); \
     if (!NT_SUCCESS(Status)) { \
         DPRINT1("CHPE: Failed to resolve %Z, Status = 0x%08lx\n", &name##Name, Status); \
         return Status; \
@@ -578,7 +677,6 @@ ChpepLoadEmulator(VOID)
 
 #undef CHPE_GET_PROC
 
-    ChpeEmulatorLoaded = TRUE;
     return STATUS_SUCCESS;
 }
 
@@ -596,21 +694,47 @@ ChpeInitializeProcess(VOID)
     if (ChpeEmulatorLoaded)
         return STATUS_SUCCESS;
 
+#ifdef ENABLE_FEX_ARM64EC
+    /* FEX dispatches native NTDLL targets through its ARM64 return
+     * bridge. Mark the module before the first translated import call. */
+    extern PLDR_DATA_TABLE_ENTRY LdrpNtDllDataTableEntry;
+    if (!ChpeRegisterArm64EcImage(NtCurrentPeb()->ImageBaseAddress) ||
+        !LdrpNtDllDataTableEntry ||
+        !NT_SUCCESS(RtlWow64SetEcCodeRange(LdrpNtDllDataTableEntry->DllBase,
+                                           LdrpNtDllDataTableEntry->SizeOfImage, TRUE)))
+    {
+        ChpepFreeProcessData();
+        return STATUS_INVALID_IMAGE_FORMAT;
+    }
+#endif
     Status = ChpepLoadEmulator();
     if (!NT_SUCCESS(Status))
+    {
+        ChpepFreeProcessData();
         return Status;
+    }
 
     Status = ChpepEnsureProcessData();
     if (!NT_SUCCESS(Status))
         return Status;
 
+#ifdef ENABLE_FEX_ARM64EC
+    Status = ChpepCreateWorkQueue();
+    if (!NT_SUCCESS(Status))
+    {
+        ChpepFreeProcessData();
+        return Status;
+    }
+#endif
     Status = pChpeProcessInit();
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("[CHPE] ntdll: ProcessInit failed, Status = 0x%08lx\n", Status);
+        ChpepFreeProcessData();
         return Status;
     }
 
+    ChpeEmulatorLoaded = TRUE;
     return STATUS_SUCCESS;
 }
 
@@ -745,6 +869,26 @@ ChpeShouldEmulateImage(PVOID ImageBase)
             NtHeader->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64);
 }
 
+#ifdef ENABLE_FEX_ARM64EC
+BOOLEAN NTAPI
+ChpeIsNativeEntry(PVOID Base, ULONG_PTR Rva)
+{
+    PIMAGE_ARM64EC_METADATA Metadata = ChpepGetArm64EcMetadata(Base);
+    PIMAGE_CHPE_RANGE_ENTRY Map;
+    ULONG Index;
+    if (!Metadata)
+        return FALSE;
+    Map = (PIMAGE_CHPE_RANGE_ENTRY)((PBYTE)Base + Metadata->CodeMap);
+    for (Index = 0; Index < Metadata->CodeMapCount; ++Index)
+    {
+        ULONG Start = Map[Index].StartOffset;
+        if ((Start & 1) && Rva - (Start & ~3UL) < Map[Index].Length)
+            return TRUE;
+    }
+    return FALSE;
+}
+#endif
+
 BOOLEAN
 NTAPI
 ChpeGetArm64EcRedirection(PVOID ImageBase,
@@ -846,7 +990,13 @@ NTSTATUS
 WINAPI
 RtlWow64GetCurrentCpuArea(USHORT *Machine, void **Context, void **CpuArea)
 {
-    PCHPE_V2_CPU_AREA_INFO Area = ChpepGetCurrentCpuArea();
+    PCHPE_V2_CPU_AREA_INFO Area;
+
+#ifdef ENABLE_FEX_ARM64EC
+    if (!ChpeIsEmulatorReady())
+        return LdrpGetGuestCpuArea(Machine, Context, CpuArea);
+#endif
+    Area = ChpepGetCurrentCpuArea();
 
     if (!Area)
         return STATUS_NOT_SUPPORTED;
@@ -939,35 +1089,197 @@ ChpeFlushInstructionCache(const void *Address, SIZE_T Size)
     pChpeFlushInstructionCache(Address, Size);
 }
 
+#ifdef ENABLE_FEX_ARM64EC
+BOOLEAN NTAPI
+RtlIsEcCode(ULONG_PTR Address)
+{
+    ULONG_PTR Page = Address >> PAGE_SHIFT;
+    PULONGLONG Bitmap = ChpeEcCodeBitmap;
+    return Bitmap && Address <= (ULONG_PTR)MI_HIGHEST_USER_ADDRESS &&
+           ChpepIsBitmapPageCommitted(Page >> CHPE_BITMAP_PAGE_SHIFT) &&
+           (Bitmap[Page / 64] & (1ULL << (Page % 64))) != 0;
+}
+
 /*
- * ARM64EC emulator cross-process work processing.
- * Stub: CHPEV2_PROCESS_INFO work list is not yet wired.
+ * CHPEv2 shared section layout and dispatch adapted from LiberNT and
+ * Wine dlls/ntdll/signal_arm64ec.c, Copyright 2023 Alexandre Julliard.
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  */
-VOID
-WINAPI
+#define CHPE_QUEUE_SIZE 0x4000
+#define CHPE_QUEUE_FLUSH 0x80000000UL
+
+typedef struct
+{
+    ULONG Next, Id;
+    ULONG64 Address, Size;
+    ULONG Args[4];
+} CHPE_WORK;
+
+typedef struct
+{
+    volatile LONG64 Free, Pending;
+    ULONG64 Reserved[4];
+    CHPE_WORK Entries[(CHPE_QUEUE_SIZE - 48) / sizeof(CHPE_WORK)];
+} CHPE_QUEUE;
+
+static struct
+{
+    ULONG Flags;
+    USHORT NativeMachine, GuestMachine;
+    HANDLE Section;
+    CHPE_QUEUE *Queue;
+    ULONG64 Reserved;
+} ChpeProcessInfo;
+
+C_ASSERT(sizeof(ChpeProcessInfo) == 32);
+C_ASSERT(FIELD_OFFSET(CHPE_QUEUE, Entries) == 48);
+C_ASSERT(sizeof(CHPE_WORK) == 40);
+
+enum
+{
+    ChpePreAlloc, ChpePostAlloc, ChpePreFree, ChpePostFree,
+    ChpePreProtect, ChpePostProtect, ChpeFlush, ChpeFlushHeavy, ChpeWrite
+};
+
+/* Each header contains a relative offset and a generation counter.
+ * The two lists have different origins even within a single mapping. */
+static VOID
+ChpepRecycleWork(CHPE_QUEUE *Queue, CHPE_WORK *Work)
+{
+    ULONG Offset = (ULONG)((PBYTE)Work - (PBYTE)Queue);
+    ULONG64 Previous, Next;
+    do
+    {
+        Previous = InterlockedCompareExchange64(&Queue->Free, 0, 0);
+        Work->Next = (ULONG)Previous & ~CHPE_QUEUE_FLUSH;
+        Next = ((Previous >> 32) + 1) << 32 | Offset;
+    } while ((ULONG64)InterlockedCompareExchange64(&Queue->Free, Next, Previous) != Previous);
+}
+
+static NTSTATUS
+ChpepCreateWorkQueue(VOID)
+{
+    LARGE_INTEGER MaximumSize;
+    SIZE_T Size = CHPE_QUEUE_SIZE;
+    CHPE_QUEUE *Queue = NULL;
+    HANDLE Section;
+    NTSTATUS Status;
+    ULONG Index;
+
+    MaximumSize.QuadPart = Size;
+    Status = NtCreateSection(&Section, SECTION_ALL_ACCESS, NULL, &MaximumSize,
+                             PAGE_READWRITE, SEC_COMMIT, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtMapViewOfSection(Section, NtCurrentProcess(), (PVOID *)&Queue, 0, 0,
+                                NULL, &Size, ViewShare, MEM_TOP_DOWN, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(Section);
+        return Status;
+    }
+    for (Index = 0; Index < RTL_NUMBER_OF(Queue->Entries); ++Index)
+        ChpepRecycleWork(Queue, &Queue->Entries[Index]);
+
+    ChpeProcessInfo.NativeMachine = IMAGE_FILE_MACHINE_ARM64;
+    ChpeProcessInfo.GuestMachine = IMAGE_FILE_MACHINE_AMD64;
+    ChpeProcessInfo.Section = Section;
+    ChpeProcessInfo.Queue = Queue;
+    InterlockedExchangePointer(&NtCurrentPeb()->ChpeV2ProcessInfo, &ChpeProcessInfo);
+    return STATUS_SUCCESS;
+}
+
+static VOID
+ChpepDestroyWorkQueue(VOID)
+{
+    if (!ChpeProcessInfo.Queue)
+        return;
+
+    InterlockedExchangePointer(&NtCurrentPeb()->ChpeV2ProcessInfo, NULL);
+    NtUnmapViewOfSection(NtCurrentProcess(), ChpeProcessInfo.Queue);
+    NtClose(ChpeProcessInfo.Section);
+    RtlZeroMemory(&ChpeProcessInfo, sizeof(ChpeProcessInfo));
+}
+
+static VOID
+ChpepDispatchWork(const CHPE_WORK *Work)
+{
+    PVOID Address = (PVOID)(ULONG_PTR)Work->Address;
+    const ULONG *Args = Work->Args;
+    switch (Work->Id)
+    {
+        case ChpePreAlloc:
+        case ChpePostAlloc:
+            pChpeNotifyMemoryAlloc(Address, Work->Size, Args[0], Args[1],
+                                   Work->Id == ChpePostAlloc, Args[2]);
+            break;
+        case ChpePreFree:
+        case ChpePostFree:
+            pChpeNotifyMemoryFree(Address, Work->Size, Args[0], Work->Id == ChpePostFree, Args[1]);
+            break;
+        case ChpePreProtect:
+        case ChpePostProtect:
+            pChpeNotifyMemoryProtect(Address, Work->Size, Args[0], Work->Id == ChpePostProtect, Args[1]);
+            break;
+        case ChpeFlush:
+            pChpeFlushInstructionCache(Address, Work->Size);
+            break;
+        case ChpeFlushHeavy:
+            pChpeFlushInstructionCacheHeavy(Address, Work->Size);
+            break;
+        case ChpeWrite:
+            pChpeNotifyMemoryDirty(Address, Work->Size);
+            break;
+    }
+}
+
+VOID WINAPI
 ProcessPendingCrossProcessEmulatorWork(VOID)
 {
-    /* Empty stub for now - cross-process work items
-     * (memory alloc/free/protect notifications) are handled
-     * inline by the memory notification hooks in chpewrap.c */
-}
+    CHPE_QUEUE *Queue = ChpeProcessInfo.Queue;
+    ULONG64 Previous, Next;
+    ULONG Offset, Count = 0, Index;
+    USHORT Batch[RTL_NUMBER_OF(Queue->Entries)];
+    BOOLEAN Seen[RTL_NUMBER_OF(Queue->Entries)] = {FALSE};
+    BOOLEAN Flush;
 
-/*
- * ARM64EC cross-process work list helpers (stubs).
- */
-void *
-WINAPI
-RtlWow64PopAllCrossProcessWorkFromWorkList(void *list, BOOLEAN *flush)
-{
-    if (flush) *flush = FALSE;
-    return NULL;
-}
+    if (!ChpeEmulatorLoaded || !Queue)
+        return;
+    do
+    {
+        Previous = InterlockedCompareExchange64(&Queue->Pending, 0, 0);
+        if (!(ULONG)Previous)
+            return;
+        Next = ((Previous >> 32) + 1) << 32;
+    } while ((ULONG64)InterlockedCompareExchange64(&Queue->Pending, Next, Previous) != Previous);
 
-BOOLEAN
-WINAPI
-RtlWow64PushCrossProcessWorkOntoFreeList(void *list, void *entry)
-{
-    return TRUE;
+    /* Detach the LIFO batch and process in submission order. Validate
+     * offsets in the shared mapping before reading or recycling entries. */
+    Flush = ((ULONG)Previous & CHPE_QUEUE_FLUSH) != 0;
+    Offset = (ULONG)Previous & ~CHPE_QUEUE_FLUSH;
+    while (Offset)
+    {
+        ULONG Relative = Offset - (FIELD_OFFSET(CHPE_QUEUE, Entries) - FIELD_OFFSET(CHPE_QUEUE, Pending));
+        Index = Relative / sizeof(CHPE_WORK);
+        if (Relative % sizeof(CHPE_WORK) || Index >= RTL_NUMBER_OF(Batch) || Seen[Index])
+        {
+            Flush = TRUE;
+            break;
+        }
+        Seen[Index] = TRUE;
+        Batch[Count++] = (USHORT)Index;
+        Offset = Queue->Entries[Index].Next;
+    }
+    if (Flush)
+        pChpeFlushInstructionCacheHeavy(NULL, 0);
+    while (Count)
+    {
+        CHPE_WORK *Work = &Queue->Entries[Batch[--Count]];
+        if (!Flush)
+            ChpepDispatchWork(Work);
+        ChpepRecycleWork(Queue, Work);
+    }
 }
+#endif
 
 #endif /* _M_ARM64 */

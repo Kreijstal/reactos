@@ -2917,7 +2917,7 @@ NtSetInformationProcess(
 /*
  * @implemented
  */
-#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+#if (defined(_M_AMD64) || defined(_M_ARM64)) && defined(BUILD_WOW64_ENABLED)
 #ifndef WOW64_CONTEXT_i386
 #define WOW64_CONTEXT_i386                 0x00010000
 #define WOW64_CONTEXT_CONTROL              (WOW64_CONTEXT_i386 | 0x00000001)
@@ -2969,7 +2969,122 @@ typedef struct _WOW64_CONTEXT
     UCHAR ExtendedRegisters[512];
 } WOW64_CONTEXT;
 #endif
+#endif
 
+#if defined(_M_ARM64) && defined(BUILD_WOW64_ENABLED)
+/* FEX synchronizes the JIT state with the i386 CPU area before these calls.
+ * Copy only requested groups. The TLS slot and its contents are user data. */
+static NTSTATUS
+PspArm64Wow64Context(HANDLE Handle, PVOID Buffer, ULONG Size,
+                     KPROCESSOR_MODE Mode, BOOLEAN Set)
+{
+    typedef struct
+    {
+        USHORT Flags, Machine;
+        WOW64_CONTEXT Context;
+    } CPU_AREA;
+    WOW64_CONTEXT Local;
+    CPU_AREA *Area;
+    PETHREAD Thread;
+    PEPROCESS Process;
+    KAPC_STATE State;
+    NTSTATUS Status;
+    ULONG Flags;
+    PTEB Teb;
+
+    C_ASSERT(sizeof(Local) == 716);
+    if (Size != sizeof(Local))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    RtlZeroMemory(&Local, sizeof(Local));
+    _SEH2_TRY
+    {
+        if (Mode != KernelMode)
+        {
+            ProbeForRead(Buffer, Size, sizeof(ULONG));
+            if (!Set)
+                ProbeForWrite(Buffer, Size, sizeof(ULONG));
+        }
+        RtlCopyMemory(&Local, Buffer, Set ? Size : sizeof(ULONG));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    Flags = Local.ContextFlags;
+    if ((Flags & WOW64_CONTEXT_i386) == 0 || (Flags & 0xFFFF) > 0x3f)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = ObReferenceObjectByHandle(Handle,
+                                       Set ? THREAD_SET_CONTEXT : THREAD_GET_CONTEXT,
+                                       PsThreadType, Mode, (PVOID *)&Thread, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Process = THREAD_TO_PROCESS(Thread);
+    if (!Process->Wow64Process || Thread->SystemThread)
+        Status = STATUS_INVALID_PARAMETER;
+    else if (!ExAcquireRundownProtection(&Thread->RundownProtect))
+        Status = STATUS_THREAD_IS_TERMINATING;
+    else
+    {
+        KeStackAttachProcess(&Process->Pcb, &State);
+        _SEH2_TRY
+        {
+            Teb = Thread->Tcb.Teb;
+            if (!Teb)
+                ExRaiseStatus(STATUS_THREAD_IS_TERMINATING);
+            Area = Teb->TlsSlots[1];
+            if (!Area)
+                ExRaiseStatus(STATUS_INVALID_PARAMETER);
+            ProbeForRead(Area, sizeof(*Area), sizeof(ULONG));
+            if (Area->Machine != IMAGE_FILE_MACHINE_I386)
+                ExRaiseStatus(STATUS_INVALID_PARAMETER);
+            if (Set)
+                ProbeForWrite(&Area->Context, sizeof(Local), sizeof(ULONG));
+
+#define COPY_GROUP(Group, First, Last) do { \
+    if ((Flags & (Group)) == (Group)) { \
+        SIZE_T Bytes = RTL_SIZEOF_THROUGH_FIELD(WOW64_CONTEXT, Last) - FIELD_OFFSET(WOW64_CONTEXT, First); \
+        if (Set) RtlCopyMemory(&Area->Context.First, &Local.First, Bytes); \
+        else RtlCopyMemory(&Local.First, &Area->Context.First, Bytes); \
+    } \
+} while (0)
+            COPY_GROUP(WOW64_CONTEXT_DEBUG_REGISTERS, Dr0, Dr7);
+            COPY_GROUP(WOW64_CONTEXT_FLOATING_POINT, FloatSave, FloatSave);
+            COPY_GROUP(WOW64_CONTEXT_SEGMENTS, SegGs, SegDs);
+            COPY_GROUP(WOW64_CONTEXT_INTEGER, Edi, Eax);
+            COPY_GROUP(WOW64_CONTEXT_CONTROL, Ebp, SegSs);
+            COPY_GROUP(WOW64_CONTEXT_EXTENDED_REGISTERS, ExtendedRegisters, ExtendedRegisters);
+#undef COPY_GROUP
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        KeUnstackDetachProcess(&State);
+        ExReleaseRundownProtection(&Thread->RundownProtect);
+    }
+    ObDereferenceObject(Thread);
+
+    if (NT_SUCCESS(Status) && !Set)
+    {
+        _SEH2_TRY
+        {
+            RtlCopyMemory(Buffer, &Local, Size);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+    return Status;
+}
+#elif defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
 NTSTATUS
 NTAPI
 PsGetContextThread(
@@ -3277,7 +3392,10 @@ NtSetInformationThread(
     /* Check what kind of information class this is */
     switch (ThreadInformationClass)
     {
-#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+#if defined(_M_ARM64) && defined(BUILD_WOW64_ENABLED)
+        case ThreadWow64Context:
+            return PspArm64Wow64Context(ThreadHandle, ThreadInformation, ThreadInformationLength, PreviousMode, TRUE);
+#elif defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
         case ThreadWow64Context:
         {
             WOW64_CONTEXT Wow64Context;
@@ -4228,7 +4346,12 @@ NtQueryInformationThread(
     /* Check what kind of information class this is */
     switch (ThreadInformationClass)
     {
-#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+#if defined(_M_ARM64) && defined(BUILD_WOW64_ENABLED)
+        case ThreadWow64Context:
+            Length = sizeof(WOW64_CONTEXT);
+            Status = PspArm64Wow64Context(ThreadHandle, ThreadInformation, ThreadInformationLength, PreviousMode, FALSE);
+            break;
+#elif defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
         case ThreadWow64Context:
         {
             WOW64_CONTEXT Wow64Context;

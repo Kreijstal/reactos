@@ -674,9 +674,6 @@ KdpRamLogInit(
 {
     PRAMLOG_HEADER Log;
     KIRQL OldIrql;
-#ifdef _M_AMD64
-    ULONG Offset;
-#endif
 
     if (!KdpDebugMode.Ram)
         return STATUS_PORT_DISCONNECTED;
@@ -684,6 +681,8 @@ KdpRamLogInit(
     if (BootPhase == 0)
     {
 #ifdef _M_AMD64
+        ULONG Offset;
+
         /* The loader mapping, checked page by page */
         if ((KdpRamLogSize < 2 * RAMLOG_HEADER_SIZE) ||
             (KdpRamLogPhysical & (PAGE_SIZE - 1)) ||

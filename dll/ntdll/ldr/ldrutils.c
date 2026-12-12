@@ -102,6 +102,17 @@ LdrpCallInitRoutine(IN PDLL_INIT_ROUTINE EntryPoint,
                     IN ULONG Reason,
                     IN PVOID Context)
 {
+#ifdef ENABLE_FEX_ARM64EC
+    if (ChpeIsChpeProcess() && ChpeShouldEmulateImage(BaseAddress))
+    {
+        ULONG_PTR Rva = (ULONG_PTR)EntryPoint - (ULONG_PTR)BaseAddress;
+        ULONG_PTR Native;
+        if (ChpeGetArm64EcRedirection(BaseAddress, Rva, &Native))
+            EntryPoint = (PDLL_INIT_ROUTINE)((ULONG_PTR)BaseAddress + Native);
+        else if (!ChpeIsNativeEntry(BaseAddress, Rva))
+            return ChpeCallX64DllMain(EntryPoint, BaseAddress, Reason, Context);
+    }
+#endif
     /* Call the entry */
     return EntryPoint(BaseAddress, Reason, Context);
 }
@@ -1340,6 +1351,12 @@ SkipCheck:
 #endif
 #endif
 
+#ifdef ENABLE_FEX_ARM64EC
+    if (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH && ChpeIsChpeProcess() &&
+        NtHeaders->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64)
+        Status = STATUS_SUCCESS;
+#endif
+
     /* Check for invalid CPU Image */
     if (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH)
     {
@@ -1617,6 +1634,23 @@ NoRelocNeeded:
             }
         }
     }
+
+#ifdef ENABLE_FEX_ARM64EC
+    /* Resolve CHPE metadata after relocation and before any TLS callbacks.
+     * Register once per mapping, including images without a DllMain. */
+    if (NT_SUCCESS(Status) && LdrEntry && ChpeIsChpeProcess() &&
+        ChpeShouldEmulateImage(ViewBase) && !ChpeRegisterArm64EcImage(ViewBase))
+    {
+        RemoveEntryList(&LdrEntry->InLoadOrderLinks);
+        RemoveEntryList(&LdrEntry->InMemoryOrderLinks);
+        RemoveEntryList(&LdrEntry->HashLinks);
+        NtUnmapViewOfSection(NtCurrentProcess(), ViewBase);
+        *DataTableEntry = NULL;
+        RtlFreeHeap(LdrpHeap, 0, LdrEntry);
+        NtClose(SectionHandle);
+        return STATUS_INVALID_IMAGE_FORMAT;
+    }
+#endif
 
     // FIXME: LdrpCheckCorImage() is missing
 

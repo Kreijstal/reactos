@@ -66,6 +66,26 @@ if(KDBG AND _WINKD_)
     add_subdirectory(ntkrnlk)
 endif()
 
+option(ENABLE_KERNEL_ASAN "Check selected kernel accesses to Special Pool in checked builds" OFF)
+if(ENABLE_KERNEL_ASAN)
+    include(ksan/special.cmake)
+endif()
+
+# Trap on undefined operations without a user-mode sanitizer runtime.
+option(ENABLE_KERNEL_UBSAN "Trap invalid shifts, integer division and unreachable paths in checked kernels" OFF)
+if(ENABLE_KERNEL_UBSAN)
+    if(NOT DBG OR MSVC OR NOT CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
+        message(FATAL_ERROR "ENABLE_KERNEL_UBSAN requires a checked build with GCC or GNU-style Clang")
+    endif()
+    foreach(kernel_target ntoskrnl ntkrnlmp ntkrnlk)
+        if(TARGET ${kernel_target})
+            target_compile_options(${kernel_target} PRIVATE
+                $<$<COMPILE_LANGUAGE:C>:-fsanitize=shift-exponent,integer-divide-by-zero,unreachable>
+                $<$<COMPILE_LANGUAGE:C>:-fsanitize-undefined-trap-on-error>)
+        endif()
+    endforeach()
+endif()
+
 add_asm_files(ntdllsys_asm ntdll.S)
 add_library(ntdllsys ${ntdllsys_asm})
 set_target_properties(ntdllsys PROPERTIES LINKER_LANGUAGE "C")

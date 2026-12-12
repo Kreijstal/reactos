@@ -466,6 +466,30 @@ IKsDevice_Pnp(
             return IoCallDriver(DeviceHeader->KsDevice.NextDeviceObject, Irp);
         }
 
+        case IRP_MN_STOP_DEVICE:
+        case IRP_MN_SURPRISE_REMOVAL:
+        {
+            /* Stop advertising capture pins before quiescing USB transfers. */
+            DeviceHeader->TargetState = KSTARGET_STATE_DISABLED;
+            KspSetFilterFactoriesState(DeviceHeader, FALSE);
+            if (Dispatch)
+            {
+                if (IoStack->MinorFunction == IRP_MN_SURPRISE_REMOVAL)
+                {
+                    if (Dispatch->SurpriseRemoval)
+                        Dispatch->SurpriseRemoval(&DeviceHeader->KsDevice, Irp);
+                }
+                else if (Dispatch->Stop && DeviceHeader->KsDevice.Started)
+                {
+                    Dispatch->Stop(&DeviceHeader->KsDevice, Irp);
+                }
+            }
+            DeviceHeader->KsDevice.Started = FALSE;
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            IoSkipCurrentIrpStackLocation(Irp);
+            return IoCallDriver(DeviceHeader->KsDevice.NextDeviceObject, Irp);
+        }
+
         case IRP_MN_REMOVE_DEVICE:
         {
             /* Clean up */
