@@ -306,15 +306,18 @@ WlanSvcDoScan(PWLANSVC_INTERFACE Iface, PDOT11_SSID pSsid)
     BOOL kicked;
 
 #ifdef WLANSVC_NATIVE
-    GUID guid = Iface->InterfaceGuid;
-    LeaveCriticalSection(&WlanSvcLock);
-    dwResult = WlanScan(&guid);
-    EnterCriticalSection(&WlanSvcLock);
-    if (WlanSvcFindInterface(&guid) != Iface)
-        return ERROR_DEVICE_NOT_CONNECTED;
-    if (dwResult != ERROR_SUCCESS)
-        return dwResult;
-    return WlanImportScan(Iface);
+    if (Iface->UseNdisuio)
+    {
+        GUID guid = Iface->InterfaceGuid;
+        LeaveCriticalSection(&WlanSvcLock);
+        dwResult = WlanScan(&guid);
+        EnterCriticalSection(&WlanSvcLock);
+        if (WlanSvcFindInterface(&guid) != Iface)
+            return ERROR_DEVICE_NOT_CONNECTED;
+        if (dwResult != ERROR_SUCCESS)
+            return dwResult;
+        return WlanImportScan(Iface);
+    }
 #endif
     memcpy(&mac, &Iface->MacAddress, sizeof(mac));
 

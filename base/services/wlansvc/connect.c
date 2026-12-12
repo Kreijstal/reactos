@@ -90,7 +90,8 @@ WlanSvcConnect(PWLANSVC_INTERFACE Iface, const PWLAN_CONNECTION_PARAMETERS pPara
         bssType = dot11_BSS_type_infrastructure;
 
 #ifdef WLANSVC_NATIVE
-    return WlanNativeConnect(Iface, pParams);
+    if (Iface->UseNdisuio)
+        return WlanNativeConnect(Iface, pParams);
 #endif
 
     /* Resolve the target network from the connection parameters. */
@@ -227,11 +228,12 @@ WlanSvcDisconnect(PWLANSVC_INTERFACE Iface)
     WlanSvcAcmForgetAttempt(Iface, NULL);
 
 #ifdef WLANSVC_NATIVE
-    dwResult = WlanDisconnect(&Iface->InterfaceGuid);
-#else
-    dwResult = NwifiDisconnect(Iface->NwifiIndex, Iface->UpperLuid,
-                               &Iface->MacAddress);
+    if (Iface->UseNdisuio)
+        dwResult = WlanDisconnect(&Iface->InterfaceGuid);
+    else
 #endif
+        dwResult = NwifiDisconnect(Iface->NwifiIndex, Iface->UpperLuid,
+                                   &Iface->MacAddress);
 
     Iface->Connected = FALSE;
     ZeroMemory(&Iface->ConnectedSsid, sizeof(DOT11_SSID));
@@ -303,7 +305,7 @@ WlanSvcQueryInterface(PWLANSVC_INTERFACE Iface,
     *pValueType = wlan_opcode_value_type_query_only;
 
 #ifdef WLANSVC_NATIVE
-    if (OpCode == wlan_intf_opcode_current_connection)
+    if (Iface->UseNdisuio && OpCode == wlan_intf_opcode_current_connection)
     {
         WLAN_CONNECTION_ATTRIBUTES ca;
         DWORD error = WlanQueryConnection(&Iface->InterfaceGuid, &ca);
@@ -311,15 +313,16 @@ WlanSvcQueryInterface(PWLANSVC_INTERFACE Iface,
             return error;
         return WlanSvcReturnBlob(&ca, sizeof(ca), ppData, pdwDataSize);
     }
-    if (OpCode == wlan_intf_opcode_interface_state)
+    if (Iface->UseNdisuio && OpCode == wlan_intf_opcode_interface_state)
     {
         DWORD error = WlanQueryInterfaceState(&Iface->InterfaceGuid, &Iface->State);
         if (error != ERROR_SUCCESS)
             return error;
     }
-    if (OpCode == wlan_intf_opcode_radio_state)
+    if (OpCode == wlan_intf_opcode_radio_state &&
+        Iface->HasBindingGuid)
     {
-        DWORD error = WlanQueryRadio(&Iface->InterfaceGuid, &Iface->RadioOn);
+        DWORD error = WlanQueryRadio(&Iface->BindingGuid, &Iface->RadioOn);
         if (error != ERROR_SUCCESS)
             return error;
     }

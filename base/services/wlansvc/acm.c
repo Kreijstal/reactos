@@ -142,7 +142,10 @@ WlanSvcAcmDecline(PWLANSVC_INTERFACE Iface, PDWORD NwifiStatus)
         return ACM_DECLINE_NO_AUTO_PROFILE;
 
 #ifdef WLANSVC_NATIVE
-    return Iface->RadioOn ? ACM_DECLINE_NONE : ACM_DECLINE_NOT_DOWN;
+    if (!Iface->RadioOn)
+        return ACM_DECLINE_NOT_DOWN;
+    if (Iface->UseNdisuio)
+        return ACM_DECLINE_NONE;
 #endif
 
     /* The cached state follows notifications, which can be stale; nwifi's

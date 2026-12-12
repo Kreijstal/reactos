@@ -32,7 +32,7 @@ NwifiLinkStatusToWlan(NWIFI_LINK_STATUS Status)
 
 /*
  * nwifi keys adapters by local index + NET_LUID; the WLAN API is GUID-keyed.
- * Synthesise a stable per-interface GUID from the index, LUID and MAC.
+ * Synthesise a stable per-interface GUID from the MAC.
  */
 static VOID
 WlanSvcSynthesizeGuid(PNWIFI_INTERFACE_REF Ref, GUID *pGuid)
@@ -57,13 +57,11 @@ WlanSvcSeedLinkState(PWLANSVC_INTERFACE Iface)
                         &Iface->MacAddress, &ls) != ERROR_SUCCESS)
     {
         Iface->State = wlan_interface_state_disconnected;
-        Iface->RadioOn = TRUE;
         return FALSE;
     }
 
     Iface->PhyType = (DOT11_PHY_TYPE)ls.PhyType;
     Iface->State = NwifiLinkStatusToWlan(ls.Status);
-    Iface->RadioOn = TRUE;
     Iface->Rssi = ls.Rssi;
 
     if (ls.Status == NwifiLinkConnectedOpen ||
@@ -89,10 +87,6 @@ WlanSvcPopulateInterfacesLocked(VOID)
     PLIST_ENTRY entry, next;
     DWORD dwResult, i;
 
-#ifdef WLANSVC_NATIVE
-    WlanRefreshDevices();
-    return;
-#endif
     dwResult = NwifiEnumInterfaces(&list);
     if (dwResult != ERROR_SUCCESS || list == NULL)
     {
@@ -176,6 +170,10 @@ WlanSvcPopulateInterfacesLocked(VOID)
         BOOL stillPresent = FALSE;
 
         next = entry->Flink;
+#ifdef WLANSVC_NATIVE
+        if (iface->UseNdisuio)
+            continue;
+#endif
 
         for (i = 0; i < list->NumberOfItems; i++)
         {
@@ -207,6 +205,10 @@ VOID
 WlanSvcRefreshInterfaces(VOID)
 {
     WlanSvcPopulateInterfacesLocked();
+#ifdef WLANSVC_NATIVE
+    /* Enumerate nwifi first so its stable profile identity takes precedence. */
+    WlanRefreshDevices();
+#endif
 }
 
 VOID
@@ -224,14 +226,12 @@ WlanSvcInitialize(VOID)
     WlanSvcInitialized = TRUE;
 
     EnterCriticalSection(&WlanSvcLock);
-    WlanSvcPopulateInterfacesLocked();
+    WlanSvcRefreshInterfaces();
     LeaveCriticalSection(&WlanSvcLock);
 
     /* Start receiving asynchronous interface events from nwifi (no-op if the
      * driver is absent). */
-#ifndef WLANSVC_NATIVE
     NwifiStartNotifyWorker();
-#endif
     WlanSvcAcmStart();
 }
 

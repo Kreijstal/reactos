@@ -32,6 +32,7 @@
     ((0x0E000000U) | (0x01U << 16) | (0x01U << 8) | 0x8E)
 
 #define OID_GEN_MEDIA_CONNECT_STATUS                0x00010114
+#define OID_802_3_CURRENT_ADDRESS                   0x01010102
 #define OID_GEN_PHYSICAL_MEDIUM                     0x00010202
 
 /* NdisPhysicalMediumNative802_11, the adapters this service drives */
@@ -329,7 +330,7 @@ WlanQueryRadio(
     _Out_ PBOOL On)
 {
     HANDLE Interface;
-    BOOLEAN Power = TRUE;
+    ULONG Power = 0;
     ULONG Returned;
 
     *On = TRUE;
@@ -344,7 +345,7 @@ WlanQueryRadio(
     }
 
     if (WlanQueryOid(Interface, OID_DOT11_NIC_POWER_STATE, &Power, sizeof(Power), &Returned) == ERROR_SUCCESS &&
-        Returned >= sizeof(Power))
+        Returned >= sizeof(BOOLEAN))
     {
         *On = Power ? TRUE : FALSE;
     }
@@ -510,6 +511,33 @@ WlanOpenByName(
     return Device;
 }
 
+/* Called while the service lock is held. A native miniport also appears
+ * as Ethernet through DarkFire NDIS. Correlate by the address used to
+ * derive the profile GUID, keeping the NDIS name for radio operations. */
+static BOOL
+WlanMatchNwifiBinding(HANDLE Device, const GUID *Guid)
+{
+    DOT11_MAC_ADDRESS Address;
+    PLIST_ENTRY Entry;
+    ULONG Got;
+
+    if (WlanQueryOid(Device, OID_802_3_CURRENT_ADDRESS, &Address, sizeof(Address), &Got) != ERROR_SUCCESS ||
+        Got != sizeof(Address))
+        return FALSE;
+
+    for (Entry = WlanSvcInterfaceListHead.Flink; Entry != &WlanSvcInterfaceListHead; Entry = Entry->Flink)
+    {
+        PWLANSVC_INTERFACE Iface = CONTAINING_RECORD(Entry, WLANSVC_INTERFACE, ListEntry);
+        if (!Iface->UseNdisuio && RtlEqualMemory(&Address, &Iface->MacAddress, sizeof(Address)))
+        {
+            Iface->BindingGuid = *Guid;
+            Iface->HasBindingGuid = TRUE;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 /* WlanEnumWifiInterfaces with the device lock held by the caller */
 static
 DWORD
@@ -598,6 +626,12 @@ WlanReadInterfaces(
         }
 
         DPRINT1("WLAN enum: binding %lu is a native 802.11 adapter\n", Index);
+
+        if (WlanMatchNwifiBinding(One, &Guid))
+        {
+            CloseHandle(One);
+            continue;
+        }
 
         Info = &Result->InterfaceInfo[Count];
         Info->InterfaceGuid = Guid;
@@ -1220,6 +1254,8 @@ WlanRefreshDevices(VOID)
     {
         PWLANSVC_INTERFACE Iface = CONTAINING_RECORD(Entry, WLANSVC_INTERFACE, ListEntry);
         Next = Entry->Flink;
+        if (!Iface->UseNdisuio)
+            continue;
         for (i = 0; i < List->dwNumberOfItems; ++i)
             if (IsEqualGUID(&Iface->InterfaceGuid, &List->InterfaceInfo[i].InterfaceGuid))
                 break;
@@ -1240,6 +1276,8 @@ WlanRefreshDevices(VOID)
     {
         PWLAN_INTERFACE_INFO Info = &List->InterfaceInfo[i];
         PWLANSVC_INTERFACE Iface = WlanSvcFindInterface(&Info->InterfaceGuid);
+        if (Iface && !Iface->UseNdisuio)
+            continue;
         if (!Iface)
         {
             Iface = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Iface));
@@ -1252,7 +1290,12 @@ WlanRefreshDevices(VOID)
                 break;
             }
             Iface->InterfaceGuid = Info->InterfaceGuid;
-            Iface->NwifiIndex = ++NextIndex;
+            Iface->UseNdisuio = TRUE;
+            Iface->BindingGuid = Info->InterfaceGuid;
+            Iface->HasBindingGuid = TRUE;
+            /* ACM indexes both lists. Keep fallback IDs outside the range
+             * of the small, zero-based indices allocated by nwifi.sys. */
+            Iface->NwifiIndex = 0x80000000u | ++NextIndex;
             Iface->AutoConfigEnabled = TRUE;
             Iface->RadioOn = TRUE;
             Iface->PhyType = dot11_phy_type_erp;
