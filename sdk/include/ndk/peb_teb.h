@@ -169,7 +169,7 @@ typedef struct STRUCT(_PEB)
 #if (NTDDI_VERSION >= NTDDI_WS03)
     PTR(PVOID*) FlsCallback;
     STRUCT(LIST_ENTRY) FlsListHead;
-#if defined(ENABLE_FEX_ARM64EC) && defined(_STRUCT64)
+#if defined(ENABLE_FEX_ARM64EC) && defined(_STRUCT64) && (NTDDI_VERSION >= NTDDI_LONGHORN)
     PTR(PVOID) ChpeV2ProcessInfo;
 #else
     PTR(PVOID) FlsBitmap;
@@ -180,7 +180,7 @@ typedef struct STRUCT(_PEB)
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
     PTR(PVOID) WerRegistrationData;
     PTR(PVOID) WerShipAssertPtr;
-#if defined(ENABLE_FEX_ARM64EC) && defined(_STRUCT64)
+#if defined(ENABLE_FEX_ARM64EC) && defined(_STRUCT64) && (NTDDI_VERSION >= NTDDI_LONGHORN)
     PTR(PVOID) EcCodeBitMap;
     /* Private ReactOS FLS state, outside the Windows CHPE slots. */
     PTR(PVOID) FlsBitmap;
@@ -204,7 +204,7 @@ C_ASSERT(FIELD_OFFSET(STRUCT(PEB), PostProcessInitRoutine) == 0x230);
 C_ASSERT(FIELD_OFFSET(STRUCT(PEB), SessionId) == 0x2C0);
 #if (NTDDI_VERSION >= NTDDI_WS03)
 C_ASSERT(FIELD_OFFSET(STRUCT(PEB), FlsHighIndex) == 0x350);
-#ifdef ENABLE_FEX_ARM64EC
+#if defined(ENABLE_FEX_ARM64EC) && (NTDDI_VERSION >= NTDDI_LONGHORN)
 C_ASSERT(FIELD_OFFSET(STRUCT(PEB), ChpeV2ProcessInfo) == 0x338);
 C_ASSERT(FIELD_OFFSET(STRUCT(PEB), EcCodeBitMap) == 0x368);
 #endif
