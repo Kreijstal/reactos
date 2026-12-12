@@ -1288,7 +1288,10 @@ LxNlRoute(
             for (Index = 0; Index < State->RouteCount; Index++)
                 LxNlEmitRoute(Builder, Request, &State->Routes[Index]);
         }
+        /* Send NLMSG_DONE in its own datagram, as Linux does. */
+        LxNlFlush(Builder);
         LxNlDone(Builder, Request);
+        LxNlFlush(Builder);
         *Replied = TRUE;
     }
 
