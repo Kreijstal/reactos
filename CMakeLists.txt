@@ -14,6 +14,18 @@ message(WARNING "Setting policy CMP0091 to OLD behaviour")
 cmake_policy(SET CMP0091 OLD)
 endif()
 
+# The RV64 supervisor bring-up uses OpenSBI and an ELF image. Keep the
+# Windows toolchain and the normal NT image graph independent of this target.
+if(ARCH STREQUAL "riscv64")
+    if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+        set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/toolchain-riscv64.cmake")
+    endif()
+    project(REACTOS LANGUAGES C ASM)
+    enable_testing()
+    add_subdirectory(boot/riscv64)
+    return()
+endif()
+
 project(REACTOS)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
