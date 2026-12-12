@@ -44,3 +44,13 @@ size_t HidI2cGetReport(const HIDI2C_REGISTERS *Registers, uint8_t Type, uint8_t 
 size_t HidI2cSetReport(const HIDI2C_REGISTERS *Registers, uint8_t Type,
                        const uint8_t *Report, size_t Size, int DirectOutput,
                        uint8_t *Command, size_t Capacity);
+
+typedef struct _HIDI2C_CONNECTION
+{
+    uint32_t Speed;
+    uint16_t Address;
+    uint8_t TenBit;
+    uint8_t Controller;
+} HIDI2C_CONNECTION;
+
+int HidI2cParseResources(const uint8_t *Bytes, size_t Size, HIDI2C_CONNECTION *Connection);

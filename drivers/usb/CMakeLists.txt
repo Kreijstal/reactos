@@ -19,5 +19,5 @@ add_subdirectory(usbstor)
 add_subdirectory(usbuhci)
 add_subdirectory(usbxhci)
 
-# USB video payload handling only. Does not bind to a camera.
+option(LIBERNT_UVC "Include the standalone USB camera driver in images" OFF)
 add_subdirectory(lntuvc EXCLUDE_FROM_ALL)

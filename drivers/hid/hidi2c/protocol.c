@@ -115,3 +115,60 @@ HidI2cSetReport(const HIDI2C_REGISTERS *Registers, uint8_t Type,
         Command[Offset + 2 + Index - Start] = Report[Index];
     return Offset + Count;
 }
+
+/*
+ * ACPI 6.5 section 6.4.3.8.2, I2C Serial Bus Connection Resource Descriptor.
+ * Match the terminal I2Cn name used by LiberNT's Intel controller, never a
+ * bus-looking substring in a parent node. Reject ambiguous connections.
+ */
+int
+HidI2cParseResources(const uint8_t *Bytes, size_t Size, HIDI2C_CONNECTION *Connection)
+{
+    int Found = 0;
+    HIDI2C_CONNECTION Result = {0};
+
+    while (Size)
+    {
+        size_t Length;
+        if (Bytes[0] & 0x80)
+        {
+            if (Size < 3)
+                return 0;
+            Length = 3u + ReadWord(Bytes + 1);
+        }
+        else
+            Length = 1u + (Bytes[0] & 7);
+        if (Length > Size)
+            return 0;
+        if (Bytes[0] == 0x79)
+        {
+            if (Found)
+                *Connection = Result;
+            return Found;
+        }
+        if (Bytes[0] == 0x8e && Length >= 6 && Bytes[5] == 1)
+        {
+            size_t Source;
+            size_t Last;
+            if (Found || Length < 23 || ReadWord(Bytes + 10) < 6)
+                return 0;
+            Source = 12u + ReadWord(Bytes + 10);
+            Last = Length - 5;
+            if (Last < Source || (Last > Source && Bytes[Last - 1] != '.') ||
+                Bytes[Last] != 'I' || Bytes[Last + 1] != '2' || Bytes[Last + 2] != 'C' ||
+                Bytes[Last + 3] < '0' || Bytes[Last + 3] > '9' || Bytes[Last + 4])
+                return 0;
+            Result.Controller = Bytes[Last + 3] - '0';
+            Result.Speed = ReadWord(Bytes + 12) | ((uint32_t)ReadWord(Bytes + 14) << 16);
+            Result.Address = ReadWord(Bytes + 16);
+            Result.TenBit = Bytes[7] & 1;
+            if (Result.Address > (Result.TenBit ? 0x3ff : 0x7f) ||
+                Result.Speed < 10000 || Result.Speed > 1000000)
+                return 0;
+            Found = 1;
+        }
+        Bytes += Length;
+        Size -= Length;
+    }
+    return 0;
+}
