@@ -1028,4 +1028,3 @@ cpp_quote("")
 cpp_quote("#ifdef __cplusplus")
 cpp_quote("}")
 cpp_quote("#endif")
-
