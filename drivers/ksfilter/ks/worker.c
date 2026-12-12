@@ -70,12 +70,10 @@ WorkItemRoutine(
 
     }while(KsWorker->QueuedWorkItemCount);
 
-    /* release the lock */
-    KeReleaseSpinLock(&KsWorker->Lock, OldLevel);
-
-    /* signal completion event */
+    /* Publish idle while holding the same lock used to clear the event
+     * on queueing. Unregister must not release this object until we unlock. */
     KeSetEvent(&KsWorker->Event, IO_NO_INCREMENT, FALSE);
-
+    KeReleaseSpinLock(&KsWorker->Lock, OldLevel);
 }
 
 
@@ -138,21 +136,15 @@ KsUnregisterWorker(
     KsWorker = (PKSIWORKER)Worker;
     /* acquire spinlock */
     KeAcquireSpinLock(&KsWorker->Lock, &OldIrql);
-    /* fake status running to avoid work items to be queued by the counted worker */
-    KsWorker->Counter = 1;
-    /* is there currently a work item active */
-    if (KsWorker->QueuedWorkItemCount)
+    /* The owner stops its producers before unregistering. Wait until the
+     * last worker has released its lock as well as signaling completion. */
+    while (KsWorker->QueuedWorkItemCount)
     {
-        /* release the lock */
         KeReleaseSpinLock(&KsWorker->Lock, OldIrql);
-        /* wait for the worker routine to finish */
         KeWaitForSingleObject(&KsWorker->Event, Executive, KernelMode, FALSE, NULL);
+        KeAcquireSpinLock(&KsWorker->Lock, &OldIrql);
     }
-    else
-    {
-        /* no work item active, just release the lock */
-        KeReleaseSpinLock(&KsWorker->Lock, OldIrql);
-    }
+    KeReleaseSpinLock(&KsWorker->Lock, OldIrql);
     /* free worker context */
     FreeItem(KsWorker);
 }
