@@ -1,0 +1,5 @@
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/icu.def" CONTENT "${def}")
+add_library(icu MODULE "${CMAKE_CURRENT_BINARY_DIR}/icu.def")
+set_target_properties(icu PROPERTIES LINKER_LANGUAGE C)
+set_module_type(icu win32dll ENTRYPOINT 0)
+add_cd_file(TARGET icu DESTINATION reactos/system32 FOR all)

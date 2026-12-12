@@ -178,6 +178,7 @@ typedef enum _FILE_SYSTEM_TYPE
     FS_TYPE_REISERFS,
     FS_TYPE_FFS,
     FS_TYPE_FATX,
+    FS_TYPE_EXFAT,
 } FILE_SYSTEM_TYPE, *PFILE_SYSTEM_TYPE;
 
 /* FS Recognizer State */
@@ -197,6 +198,15 @@ typedef struct _DEVICE_EXTENSION
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION;
 
 /* Prototypes */
+#ifdef LIBERNT_EXFAT
+NTSTATUS
+NTAPI
+FsRecExFatFsControl(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp
+);
+#endif
+
 NTSTATUS
 NTAPI
 FsRecCdfsFsControl(

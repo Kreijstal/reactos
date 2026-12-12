@@ -3817,14 +3817,16 @@ StartScan:
         }
     }
 
-#if defined(_M_AMD64) || defined(BUILD_WOW6432)
-    /* Allow x86_32 */
-    if (ImageInformation.Machine == IMAGE_FILE_MACHINE_I386) {}
-    else
+    /* Accept guest machines supported by this build's loader. */
+    if (
+#if defined(_M_ARM64) && defined(ENABLE_FEX_ARM64EC)
+        ImageInformation.Machine != IMAGE_FILE_MACHINE_I386 &&
+        ImageInformation.Machine != IMAGE_FILE_MACHINE_AMD64 &&
+#elif defined(_M_AMD64) || defined(BUILD_WOW6432)
+        ImageInformation.Machine != IMAGE_FILE_MACHINE_I386 &&
 #endif
-    /* Make sure the image was compiled for this processor */
-    if ((ImageInformation.Machine < SharedUserData->ImageNumberLow) ||
-        (ImageInformation.Machine > SharedUserData->ImageNumberHigh))
+        ((ImageInformation.Machine < SharedUserData->ImageNumberLow) ||
+         (ImageInformation.Machine > SharedUserData->ImageNumberHigh)))
     {
         /* It was not -- raise a hard error */
         ErrorResponse = ResponseOk;
