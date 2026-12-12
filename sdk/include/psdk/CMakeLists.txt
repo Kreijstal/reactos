@@ -213,6 +213,10 @@ list(APPEND SOURCE asyncinfo.idl windowscontracts.idl eventtoken.idl
     ivectorchangedeventargs.idl robuffer.idl windows.foundation.idl
     windows.foundation.collections.idl windows.storage.streams.idl)
 
+if(ENABLE_XAUDIO2)
+    list(APPEND SOURCE xapo.idl xaudio2.idl xaudio2fx.idl)
+endif()
+
 add_idl_headers(psdk ${SOURCE})
 add_dependencies(psdk xdk)
 add_typelib(stdole2.idl)
