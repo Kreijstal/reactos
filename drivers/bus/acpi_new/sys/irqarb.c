@@ -36,9 +36,6 @@
 /* Lines 0 to 15 are the legacy ISA inputs */
 #define UACPINT_ISA_GSIV_COUNT  16
 
-/* Lines from here on are never backed by an interrupt controller input */
-#define UACPINT_GSIV_SCAN_LIMIT 1024
-
 #define UACPINT_IRQ_LINK_MAX        32
 #define UACPINT_IRQ_LINK_NONE       ((ULONG)-1)
 #define UACPINT_LINK_CANDIDATE_MAX  16
@@ -229,6 +226,18 @@ UacpiNtMsiCountFromRequirement(
     return (ULONG)Span;
 }
 
+/* The PIC cannot deliver messages, the ARM64 HAL cannot until it drives an ITS or a GICv2m frame */
+static
+BOOLEAN
+UacpiNtHalDeliversMessages(VOID)
+{
+#ifdef _M_ARM64
+    return FALSE;
+#else
+    return (GlobalAcpiInterruptModel == 1);
+#endif
+}
+
 static
 NTSTATUS
 NTAPI
@@ -252,18 +261,13 @@ UacpiNtIrqUnpackRequirement(
     {
         *Minimum = Descriptor->u.Interrupt.MinimumVector;
         *Maximum = Descriptor->u.Interrupt.MaximumVector;
-
-        /* A line is never placed in the message window */
-        if (*Minimum < UACPINT_MSI_GSIV_BASE && *Maximum >= UACPINT_MSI_GSIV_BASE)
-            *Maximum = UACPINT_MSI_GSIV_BASE - 1;
-
         return STATUS_SUCCESS;
     }
 
-    /* The PIC cannot deliver messages, an empty window sends it back to INTx */
-    if (GlobalAcpiInterruptModel != 1)
+    /* An empty window sends a message request back to INTx */
+    if (!UacpiNtHalDeliversMessages())
     {
-        DPRINT("uACPI-NT: message interrupt declined under the PIC model\n");
+        DPRINT("uACPI-NT: message interrupt declined, the HAL cannot deliver it\n");
         *Minimum = 1;
         *Maximum = 0;
         return STATUS_SUCCESS;
@@ -852,6 +856,7 @@ UacpiNtLinkMayJoinLine(
     {
         if (Range->Start <= Gsiv &&
             Range->End >= Gsiv &&
+            Range->Owner != UacpiNtIrqArbFdoSelf &&
             !UacpiNtIrqShareableRange(NULL, Range))
         {
             return FALSE;
@@ -1758,6 +1763,18 @@ UacpiNtIrqPreprocessEntry(
     if (!State->Entry || !State->Entry->PhysicalDeviceObject)
         return STATUS_SUCCESS;
 
+    /* Tag the triggering so UacpiNtIrqShareableRange can tell the two apart */
+    State->RangeAttributes &= ~(UACPINT_RANGE_LEVEL | UACPINT_RANGE_LATCHED);
+    if (State->Alternatives &&
+        (State->Alternatives->Descriptor->Flags & CM_RESOURCE_INTERRUPT_LATCHED))
+    {
+        State->RangeAttributes |= UACPINT_RANGE_LATCHED;
+    }
+    else
+    {
+        State->RangeAttributes |= UACPINT_RANGE_LEVEL;
+    }
+
     if (State->Flags & ARBITER_STATE_FLAG_BOOT)
         return STATUS_SUCCESS;
 
@@ -2039,13 +2056,6 @@ UacpiNtIrqAddAllocation(
     _In_ PARBITER_INSTANCE Arbiter,
     _Inout_ PARBITER_ALLOCATION_STATE State)
 {
-    /* The placed alternative decides, a latched message can fall back to a level line */
-    State->RangeAttributes &= ~(UACPINT_RANGE_LEVEL | UACPINT_RANGE_LATCHED);
-    if (State->CurrentAlternative->Descriptor->Flags & CM_RESOURCE_INTERRUPT_LATCHED)
-        State->RangeAttributes |= UACPINT_RANGE_LATCHED;
-    else
-        State->RangeAttributes |= UACPINT_RANGE_LEVEL;
-
     if ((State->Flags & ARBITER_STATE_FLAG_BOOT) &&
         State->Entry &&
         State->Entry->PhysicalDeviceObject &&
@@ -2259,46 +2269,6 @@ UacpiNtIrqCommitAllocation(
     return Status;
 }
 
-/* Reserve every line below the message window that has no controller input */
-static
-VOID
-NTAPI
-UacpiNtIrqBlockMissingInputs(
-    _In_ PDEVICE_OBJECT Owner)
-{
-    ULONG Start = 0;
-    ULONG Gsiv;
-
-    for (Gsiv = 0; Gsiv < UACPINT_GSIV_SCAN_LIMIT; Gsiv++)
-    {
-        if (!UacpiNtHalInputPresent(Gsiv))
-            continue;
-
-        if (Gsiv > Start)
-        {
-            RtlAddRange(UacpiNtIrqArbiter.Allocation,
-                        Start,
-                        Gsiv - 1,
-                        0,
-                        RTL_RANGE_LIST_ADD_IF_CONFLICT,
-                        NULL,
-                        Owner);
-        }
-
-        Start = Gsiv + 1;
-    }
-
-    RtlAddRange(UacpiNtIrqArbiter.Allocation,
-                Start,
-                UACPINT_MSI_GSIV_BASE - 1,
-                0,
-                RTL_RANGE_LIST_ADD_IF_CONFLICT,
-                NULL,
-                Owner);
-
-    DPRINT("uACPI-NT: lines from GSIV %lu on have no input\n", Start);
-}
-
 NTSTATUS
 NTAPI
 UacpiNtIrqArbiterInitialize(
@@ -2359,11 +2329,17 @@ UacpiNtIrqArbiterInitialize(
         UacpiNtIrqSciGsiv = SciGsiv;
     }
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
-    /* Secondary controllers add lines past the I/O APICs later on */
-    if (GlobalAcpiInterruptModel == ACPI_NT_PIC)
-#endif
-        UacpiNtIrqBlockMissingInputs(Fdo->Shared.Self);
+    /* The PIC has no lines past 15, block up to the message window */
+    if (GlobalAcpiInterruptModel == 0)
+    {
+        RtlAddRange(UacpiNtIrqArbiter.Allocation,
+                    UACPINT_ISA_GSIV_COUNT,
+                    UACPINT_MSI_GSIV_BASE - 1,
+                    0,
+                    0,
+                    NULL,
+                    Fdo->Shared.Self);
+    }
 
     uacpi_find_devices("PNP0C0F", UacpiNtLinkRegister, NULL);
 

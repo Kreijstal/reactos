@@ -243,7 +243,14 @@ UacpiNtHostRsdpFromLoader(VOID)
         return (uacpi_phys_addr)MmGetPhysicalAddress(UacpiNtHostLoaderRsdp).QuadPart;
 
     Node = UacpiNtHostFindLoaderAcpiNode();
-    if (!Node || Node->RsdtAddress.QuadPart == 0)
+    if (!Node)
+        return 0;
+
+    /* FreeLoader passes the firmware RSDP directly on this branch. */
+    if (Node->RsdpAddress.QuadPart)
+        return (uacpi_phys_addr)Node->RsdpAddress.QuadPart;
+
+    if (!Node->RsdtAddress.QuadPart)
         return 0;
 
     RootAddress = Node->RsdtAddress;

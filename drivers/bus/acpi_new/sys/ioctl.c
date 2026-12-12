@@ -7,6 +7,8 @@
 
 #include <uacpint.h>
 #include <acpiioct.h>
+#include <drivers/acpi/acpipath.h>
+#include <drivers/acpi/usb4osc.h>
 #include <uacpi/tables.h>
 #include <uacpi/acpi.h>
 #define NDEBUG
@@ -756,6 +758,8 @@ UacpiNtEvaluate(
                                         IoStack->Parameters.DeviceIoControl.InputBufferLength,
                                         Path,
                                         &Args);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("EVAL on %s rejected, input not usable 0x%lx\n", TraceName, Status);
     }
 
     if (NT_SUCCESS(Status))
@@ -801,6 +805,23 @@ UacpiNtEvaluate(
                                             Buffer,
                                             IoStack->Parameters.DeviceIoControl.OutputBufferLength,
                                             &Information);
+            if (!NT_SUCCESS(Status) && Status != STATUS_BUFFER_OVERFLOW)
+            {
+                DPRINT1("EVAL %s on %s: %s result not returned, 0x%08lx\n", Path, TraceName,
+                        uacpi_object_type_to_string(uacpi_object_get_type(Result)), Status);
+            }
+        }
+
+        /* The modem subsystem driver rejects an answer it does not like with nothing in its log */
+        if (strstr(TraceName, "AMSS") || strstr(TraceName, "GPU0"))
+        {
+            DPRINT1("EVAL %s on %s, ioctl 0x%lx: %s, status 0x%08lx, %s result, %lu of %lu bytes\n",
+                    Path, TraceName,
+                    IoStack->Parameters.DeviceIoControl.IoControlCode,
+                    uacpi_status_to_string(UacpiStatus), Status,
+                    Result ? uacpi_object_type_to_string(uacpi_object_get_type(Result)) : "no",
+                    (ULONG)Information,
+                    IoStack->Parameters.DeviceIoControl.OutputBufferLength);
         }
     }
 
@@ -992,6 +1013,109 @@ UacpiNtQueryBiosName(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Absolute path with the leading backslash. Without the padded flag every
+ * name segment loses its trailing underscores, "\_SB_.XHC_" becomes "\_SB.XHC".
+ */
+static
+NTSTATUS
+NTAPI
+UacpiNtQueryNamespacePath(
+    _In_opt_ uacpi_namespace_node *Node,
+    _In_z_ const char *TraceName,
+    _In_ PIRP Irp,
+    _Out_ PULONG_PTR Information)
+{
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    PUACPINT_NAMESPACE_PATH_REQUEST Request = Irp->AssociatedIrp.SystemBuffer;
+    const uacpi_char *AbsolutePath;
+    PCHAR Path;
+    UNICODE_STRING WidePath;
+    ANSI_STRING AnsiPath;
+    SIZE_T Source;
+    SIZE_T Length = 0;
+    SIZE_T SegmentStart = 0;
+    ULONG Required;
+    NTSTATUS Status;
+
+    *Information = 0;
+
+    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(*Request))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    if (Request->Signature != UACPINT_NAMESPACE_PATH_SIGNATURE ||
+        (Request->Flags & ~UACPINT_NAMESPACE_PATH_PADDED) != 0)
+    {
+        return STATUS_INVALID_PARAMETER_1;
+    }
+
+    if (!Node)
+        return STATUS_NO_SUCH_DEVICE;
+
+    AbsolutePath = uacpi_namespace_node_generate_absolute_path(Node);
+    if (!AbsolutePath)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    /* Trimming only shortens the path, so its own length bounds the result */
+    Path = ExAllocatePoolWithTag(NonPagedPool, strlen(AbsolutePath) + 1, UACPINT_POOL_TAG);
+    if (!Path)
+    {
+        uacpi_free_absolute_path(AbsolutePath);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    for (Source = 0; AbsolutePath[Source] != '\0'; Source++)
+    {
+        if (AbsolutePath[Source] == '.')
+            SegmentStart = Length + 1;
+
+        Path[Length++] = AbsolutePath[Source];
+
+        /* Trim at each separator and at the end, a segment keeps at least one character */
+        if (!(Request->Flags & UACPINT_NAMESPACE_PATH_PADDED) &&
+            (AbsolutePath[Source + 1] == '.' || AbsolutePath[Source + 1] == '\0'))
+        {
+            while (Length > SegmentStart + 1 && Path[Length - 1] == '_')
+                Length--;
+        }
+    }
+    Path[Length] = '\0';
+    uacpi_free_absolute_path(AbsolutePath);
+
+    Status = RtlInitAnsiStringEx(&AnsiPath, Path);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Path, UACPINT_POOL_TAG);
+        return STATUS_NAME_TOO_LONG;
+    }
+
+    Required = RtlAnsiStringToUnicodeSize(&AnsiPath);
+    if (Required > MAXUSHORT)
+    {
+        Status = STATUS_NAME_TOO_LONG;
+    }
+    else if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < Required)
+    {
+        Status = STATUS_BUFFER_TOO_SMALL;
+    }
+    else
+    {
+        WidePath.Buffer = Irp->AssociatedIrp.SystemBuffer;
+        WidePath.Length = 0;
+        WidePath.MaximumLength = (USHORT)Required;
+
+        Status = RtlAnsiStringToUnicodeString(&WidePath, &AnsiPath, FALSE);
+    }
+
+    ExFreePoolWithTag(Path, UACPINT_POOL_TAG);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    *Information = WidePath.Length + sizeof(WCHAR);
+    DPRINT("%s: namespace path %wZ\n", TraceName, &WidePath);
+    return STATUS_SUCCESS;
+}
+
 /* USB hubs skip ports that do not report ACPI_OBJECT_HAS_CHILDREN */
 static
 BOOLEAN
@@ -1114,6 +1238,7 @@ UacpiNtEnumChildren(
         !(Flags & (ENUM_CHILDREN_IMMEDIATE_ONLY | ENUM_CHILDREN_MULTILEVEL | ENUM_CHILDREN_NAME_IS_FILTER)) ||
         ((Flags & ENUM_CHILDREN_NAME_IS_FILTER) && !NameLength))
     {
+        DPRINT1("ENUM_CHILDREN rejected, flags 0x%lx name length %lu\n", Flags, NameLength);
         return STATUS_ACPI_INVALID_DATA;
     }
 
@@ -1234,6 +1359,11 @@ UacpiNtAcpiDeviceControl(
             *Disposition = UacpiNtCompleteIrp(Irp, Status, Information);
             return TRUE;
 
+        case IOCTL_UACPINT_QUERY_NAMESPACE_PATH:
+            Status = UacpiNtQueryNamespacePath(Node, Name, Irp, &Information);
+            *Disposition = UacpiNtCompleteIrp(Irp, Status, Information);
+            return TRUE;
+
         case UACPINT_IOCTL_REGISTER_OPREGION:
         case UACPINT_IOCTL_UNREGISTER_OPREGION:
         case UACPINT_IOCTL_TRANSLATE_BIOS_RESOURCES:
@@ -1241,6 +1371,11 @@ UacpiNtAcpiDeviceControl(
         case UACPINT_IOCTL_UNREGISTER_FIRMWARE_LOCK:
             DPRINT1("%s: ACPI IOCTL function %lu is not implemented\n", Name, (Code >> 2) & 0xFFF);
             *Disposition = UacpiNtCompleteIrp(Irp, STATUS_NOT_SUPPORTED, 0);
+            return TRUE;
+
+        /* Windows serves the USB4 _OSC on any ACPI device, evaluated on its own node */
+        case IOCTL_UACPINT_USB4_OSC:
+            *Disposition = UacpiNtUsb4DeviceControl(Node, Irp);
             return TRUE;
 
         case IOCTL_ACPI_ENUM_CHILDREN:

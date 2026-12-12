@@ -6,6 +6,11 @@
  */
 
 #include <uacpint.h>
+
+#if NTDDI_VERSION < NTDDI_VISTA
+/* Supplied by ntoskrnl_vista on downlevel builds. */
+VOID NTAPI PoSetSystemWake(_Inout_ PIRP Irp);
+#endif
 #define NDEBUG
 #include <debug.h>
 

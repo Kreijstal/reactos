@@ -72,6 +72,7 @@ typedef struct _UACPINT_FDO
     FAST_MUTEX           ChildLock;
     LIST_ENTRY           ChildList;         ///< UACPINT_PDO.Link
     LIST_ENTRY           FilterList;        ///< UACPINT_FLT.Link
+    UNICODE_STRING       RootInterfaceName;
 } UACPINT_FDO, *PUACPINT_FDO;
 
 /*
@@ -215,6 +216,15 @@ typedef struct _UACPINT_EC
  */
 #define UACPINT_MAX_DEPENDS 16
 
+/* What _CCA says about a device's DMA */
+typedef enum _UACPINT_CCA_STATE
+{
+    UacpiNtCcaUnknown = 0,
+    UacpiNtCcaAbsent,
+    UacpiNtCcaCoherent,
+    UacpiNtCcaNotCoherent
+} UACPINT_CCA_STATE;
+
 typedef struct _UACPINT_PDO
 {
     UACPINT_SHARED          Shared;
@@ -238,6 +248,7 @@ typedef struct _UACPINT_PDO
     uacpi_namespace_node   *Depends[UACPINT_MAX_DEPENDS]; ///< _DEP and GPIO controllers, started first
     ULONG                   DependCount;
     BOOLEAN                 HeldBack;          ///< left out of relations until those start
+    UACPINT_CCA_STATE       CacheCoherency;    ///< from _CCA, read once at creation
 
     /* PCI roots only */
     struct
@@ -341,6 +352,7 @@ extern ULONG UacpiNtMsiDiagDelaySeconds;
 extern ULONG UacpiNtResArbEnabled;
 extern ULONG UacpiNtResVerbose;
 extern ULONG UacpiNtHostVerbose;
+extern ULONG UacpiNtUsb4NativeCmPresent;
 
 /* Nonzero from the sleep IRP until \_WAK, a fixed button press here is the wake press */
 extern volatile LONG UacpiNtSystemResuming;
@@ -640,6 +652,11 @@ UacpiNtReleaseDependents(
 
 /* interfaces.c */
 
+VOID
+NTAPI
+UacpiNtPdoReadCacheCoherency(
+    _In_ PUACPINT_PDO Pdo);
+
 NTSTATUS
 NTAPI
 UacpiNtPdoQueryInterface(
@@ -697,6 +714,50 @@ UacpiNtBuildAcpiInterface(
 VOID
 NTAPI
 UacpiNtPlatformOscNegotiate(VOID);
+
+NTSTATUS
+NTAPI
+UacpiNtEvaluateOscDwords(
+    _In_ uacpi_namespace_node *Node,
+    _In_ const GUID *Uuid,
+    _Inout_updates_(Count) PULONG Capabilities,
+    _In_ ULONG Count);
+
+/* usb4.c */
+
+VOID
+NTAPI
+UacpiNtUsb4Initialize(VOID);
+
+ULONG
+NTAPI
+UacpiNtUsb4PlatformSupport(VOID);
+
+VOID
+NTAPI
+UacpiNtUsb4PlatformNegotiated(
+    _In_ uacpi_namespace_node *SbNode,
+    _In_ ULONG Granted);
+
+VOID
+NTAPI
+UacpiNtUsb4ResumeFromHibernate(VOID);
+
+NTSTATUS
+NTAPI
+UacpiNtUsb4DeviceControl(
+    _In_opt_ uacpi_namespace_node *Node,
+    _Inout_ PIRP Irp);
+
+VOID
+NTAPI
+UacpiNtUsb4RegisterInterface(
+    _Inout_ PUACPINT_FDO Fdo);
+
+VOID
+NTAPI
+UacpiNtUsb4UnregisterInterface(
+    _Inout_ PUACPINT_FDO Fdo);
 
 /* ioctl.c */
 
