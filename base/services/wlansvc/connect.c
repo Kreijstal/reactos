@@ -89,6 +89,10 @@ WlanSvcConnect(PWLANSVC_INTERFACE Iface, const PWLAN_CONNECTION_PARAMETERS pPara
     if (bssType == 0)
         bssType = dot11_BSS_type_infrastructure;
 
+#ifdef WLANSVC_NATIVE
+    return WlanNativeConnect(Iface, pParams);
+#endif
+
     /* Resolve the target network from the connection parameters. */
     switch (pParams->wlanConnectionMode)
     {
@@ -222,8 +226,12 @@ WlanSvcDisconnect(PWLANSVC_INTERFACE Iface)
     /* Left on purpose: whatever was pending did not fail. */
     WlanSvcAcmForgetAttempt(Iface, NULL);
 
+#ifdef WLANSVC_NATIVE
+    dwResult = WlanDisconnect(&Iface->InterfaceGuid);
+#else
     dwResult = NwifiDisconnect(Iface->NwifiIndex, Iface->UpperLuid,
                                &Iface->MacAddress);
+#endif
 
     Iface->Connected = FALSE;
     ZeroMemory(&Iface->ConnectedSsid, sizeof(DOT11_SSID));
@@ -294,6 +302,28 @@ WlanSvcQueryInterface(PWLANSVC_INTERFACE Iface,
 {
     *pValueType = wlan_opcode_value_type_query_only;
 
+#ifdef WLANSVC_NATIVE
+    if (OpCode == wlan_intf_opcode_current_connection)
+    {
+        WLAN_CONNECTION_ATTRIBUTES ca;
+        DWORD error = WlanQueryConnection(&Iface->InterfaceGuid, &ca);
+        if (error != ERROR_SUCCESS)
+            return error;
+        return WlanSvcReturnBlob(&ca, sizeof(ca), ppData, pdwDataSize);
+    }
+    if (OpCode == wlan_intf_opcode_interface_state)
+    {
+        DWORD error = WlanQueryInterfaceState(&Iface->InterfaceGuid, &Iface->State);
+        if (error != ERROR_SUCCESS)
+            return error;
+    }
+    if (OpCode == wlan_intf_opcode_radio_state)
+    {
+        DWORD error = WlanQueryRadio(&Iface->InterfaceGuid, &Iface->RadioOn);
+        if (error != ERROR_SUCCESS)
+            return error;
+    }
+#endif
     switch (OpCode)
     {
         case wlan_intf_opcode_interface_state:

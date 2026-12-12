@@ -141,6 +141,10 @@ WlanSvcAcmDecline(PWLANSVC_INTERFACE Iface, PDWORD NwifiStatus)
     if (!WlanSvcAcmHasAutoProfile(Iface))
         return ACM_DECLINE_NO_AUTO_PROFILE;
 
+#ifdef WLANSVC_NATIVE
+    return Iface->RadioOn ? ACM_DECLINE_NONE : ACM_DECLINE_NOT_DOWN;
+#endif
+
     /* The cached state follows notifications, which can be stale; nwifi's
      * own state decides whether the link is really down. */
     if (NwifiQueryState(Iface->NwifiIndex, Iface->UpperLuid,
