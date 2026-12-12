@@ -1,4 +1,8 @@
 include(../libernt-source.cmake)
+find_port_library(faudio FAudio.h FAudio_PlatformStart FAudio)
+if(TARGET faudio)
+    return()
+endif()
 prepare_libernt_source(faudio)
 
 add_definitions(

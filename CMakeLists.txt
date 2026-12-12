@@ -598,6 +598,8 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         ${REACTOS_SOURCE_DIR}/sdk/lib/vkd3d/include
         ${REACTOS_SOURCE_DIR}/sdk/lib/vkd3d/include/private)
 
+    include(sdk/cmake/PortSources.cmake)
+
     #begin with boot so reactos_cab target is defined before all other modules
     add_subdirectory(boot)
     add_subdirectory(base)

@@ -1,4 +1,3 @@
-set(LIBERNT_BT_SOURCE_DIR "" CACHE PATH "Local LiberNT source tree for Bluetooth")
 set(bt "${LIBERNT_BT_SOURCE_DIR}/drivers/bluetooth")
 set(sdk "${LIBERNT_BT_SOURCE_DIR}/sdk")
 if(NOT EXISTS "${bt}/btha2dp/a2dp.c")

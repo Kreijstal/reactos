@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifdef __i386__
+#define TABLE _icudt76_dat
+#else
+#define TABLE icudt76_dat
+#endif
+.section .rdata,"dr"
+.balign 16
+.globl TABLE
+TABLE:
+.incbin "@data@"

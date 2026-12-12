@@ -1,7 +1,8 @@
 # DISM imaging commands
 
-Install GNU patch and configure ReactOS with GCC or Clang,
-`-DENABLE_DISM=ON` and `-DLIBERNT_SOURCE_DIR=/path/to/LiberNT`. Build
+Install GNU patch and configure ReactOS with GCC or Clang and
+`-DENABLE_DISM=ON`. CMake looks for a compatible target wimlib and falls
+back to patched sources. Set `LIBERNT_SOURCE_DIR` for a local checkout. Build
 `ninja dism`. The option adds dism.exe to System32. The imaging commands
 support WIM information, listing, capture, append, export, delete, apply
 and split. Run `dism /?` for syntax. Mounting, online servicing and FFU
