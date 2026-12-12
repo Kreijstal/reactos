@@ -45,6 +45,13 @@ typedef struct _NDIS6_DRIVER_BLOCK
     PVOID                                   MiniportDriverContext;
     NDIS_MINIPORT_DRIVER_CHARACTERISTICS    Characteristics;
 
+#ifdef ENABLE_WDI
+    NDIS_HANDLE HookDriverHandle;
+    PNDIS_MINIPORT_DRIVER_CHARACTERISTICS UnhookedCharacteristics;
+    ULONG HookType;
+    BOOLEAN HookRegistered;
+#endif
+
     /* Original IRP_MJ_PNP and AddDevice the driver had before we replaced them */
     PDRIVER_DISPATCH                        OriginalPnpDispatch;
     PDRIVER_ADD_DEVICE                      OriginalAddDevice;

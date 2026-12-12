@@ -50,6 +50,7 @@ set(NDIS6_SOURCE
     ndis/60stubs.c
     ndis/60nbl.c
     ndis/60io.c
+    ndis/mphook.c
     ndis/60driver.c
     ndis/60adapter.c
     ndis/60oid.c
@@ -73,6 +74,10 @@ if(REACTOS_TARGET_NTDDI LESS 0x06010000)
 endif()
 
 set_module_type(ndis kernelmodedriver)
+if(ENABLE_WDI)
+    target_compile_definitions(ndis PRIVATE ENABLE_WDI)
+    add_importlibs(ndis netio)
+endif()
 add_importlibs(ndis ntoskrnl hal)
 add_pch(ndis include/ndissys.h SOURCE)
 add_cd_file(TARGET ndis DESTINATION reactos/system32/drivers FOR all)

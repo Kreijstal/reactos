@@ -63,6 +63,11 @@ NdisReadRegistryEntries(VOID)
         NdisEnableTxRxFlowControl = AllowFlowControlUnderDebugger;
 }
 
+#ifdef ENABLE_WDI
+VOID NTAPI CoreHookInitialize(VOID);
+VOID NTAPI CoreHookCleanup(VOID);
+#endif
+
 VOID NTAPI MainUnload(
     PDRIVER_OBJECT DriverObject)
 /*
@@ -71,6 +76,9 @@ VOID NTAPI MainUnload(
  *     DriverObject = Pointer to driver object created by the system
  */
 {
+#ifdef ENABLE_WDI
+  CoreHookCleanup();
+#endif
   NDIS_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }
 
@@ -107,6 +115,9 @@ DriverEntry(
   DriverObject->DriverUnload = MainUnload;
 
   Ndis6WdfInit(DriverObject);
+#ifdef ENABLE_WDI
+  CoreHookInitialize();
+#endif
 
   CancelId = 0;
 
