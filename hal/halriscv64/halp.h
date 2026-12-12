@@ -14,11 +14,14 @@ typedef struct
     uint64_t RamStart;
     uint64_t RamBytes;
     uint32_t Timebase;
+    uint64_t InitrdStart;
+    uint64_t InitrdEnd;
 } RV_BOOT_INFO;
 
 extern RV_BOOT_INFO RvBootInfo;
 bool RvReadFdt(const void *Tree, RV_BOOT_INFO *Info);
 void RvDropIdentityMapping(void);
+void RvEnterPe(void);
 void HalpPrint(const char *Text);
 void HalpPrintNumber(uint64_t Value);
 _Noreturn void HalpStop(const char *Failure);

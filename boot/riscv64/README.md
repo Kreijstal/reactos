@@ -1,7 +1,7 @@
 # RV64 supervisor bring-up on QEMU virt
 
-Use Clang with the RISC-V backend, LLD, CMake, Ninja, QEMU for RISC-V and
-OpenSBI. The tests have run with Clang 19, QEMU 10 and OpenSBI 1.6.
+Use Clang with the RISC-V backend, LLD, llvm-objcopy, CMake, Ninja, Python 3,
+QEMU for RISC-V and OpenSBI. The tests have run with Clang 19, QEMU 10 and OpenSBI 1.6.
 Run these commands at the repository root in a fresh build directory.
 
 ```sh
@@ -27,8 +27,42 @@ via IPIs, checks that a low-address load faults and handles three timer ticks.
 A successful run prints `RV64 PASS ram=512MiB Sv39 timer harts=4` and powers
 off. The other test runs with one hart and 128 MiB.
 
-This independent bootstrap targets QEMU virt with hart IDs 0 through 7 and
-one contiguous RAM bank starting at 0x80000000. It boots an ELF supervisor
-payload. FreeLoader, the Windows PE ABI, the NT executive, device drivers and
-user mode still require architecture support. Other build targets use their
-existing toolchains.
+## Native PE32+ handoff
+
+The ELF bootstrap accepts an optional PE file through QEMU's initrd interface.
+To exercise the cross-compiled entry point, add the following argument to the
+manual command above.
+
+```sh
+-initrd build-rv64/boot/riscv64/native.exe
+```
+
+OpenSBI supplies the file location in the device tree. Before enabling paging,
+the loader copies headers and sections to a reserved buffer, zero-fills virtual
+tails and applies base relocations for the high-half address. Sv39 maps the
+headers read-only, enforces section permissions and leaves unused pages
+unmapped. After the identity mapping is removed and the timer is running,
+the boot hart executes `fence.i` and calls the entry using the RV64 LP64 ABI.
+
+```c
+uint64_t PeEntry(const RV_BOOT_INFO *Info, uintptr_t ImageBase);
+```
+
+A zero return prints `RV64 PE entry returned success`. A nonzero return fails
+the boot. Only use trusted images since this code runs in supervisor mode.
+The current loader accepts native RISCV64 (0x5064) PE32+ executables up to
+256 KiB with headers fitting one page and 4 KiB section alignment. It accepts
+DIR64 relocations and ABSOLUTE padding. It rejects writable executable
+sections and nonempty directories other than base relocations. Imports, TLS,
+the NT loader block and the executive are still outside this bootstrap.
+
+Clang 19 and LLD emit RV64 ELF in this configuration. The test linker script
+places real compiled code and a pointer initializer at their preferred RVAs.
+`tests/make_pe.py` wraps those bytes in a PE32+ file with a DIR64 relocation.
+The test entry checks its runtime PC, the relocated pointer, the zero-filled
+word it addresses and the boot information. CTest also checks malformed
+headers, sections and relocations, a wrong machine, imported symbols and a
+validly loaded image that returns failure because its pointer is incorrect.
+
+The platform currently supports QEMU virt with hart IDs 0 through 7 and
+one contiguous RAM bank starting at 0x80000000.
