@@ -674,7 +674,9 @@ KdpRamLogInit(
 {
     PRAMLOG_HEADER Log;
     KIRQL OldIrql;
+#ifdef _M_AMD64
     ULONG Offset;
+#endif
 
     if (!KdpDebugMode.Ram)
         return STATUS_PORT_DISCONNECTED;
