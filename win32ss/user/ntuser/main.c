@@ -892,6 +892,8 @@ ExitThreadCallback(PETHREAD Thread)
         }
     }
 
+    UserCmThreadCleanup(ptiCurrent);
+
     if (ptiCurrent->cEnterCount)
     {
        KeSetKernelStackSwapEnable(TRUE);

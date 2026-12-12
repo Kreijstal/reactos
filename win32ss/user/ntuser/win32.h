@@ -159,6 +159,8 @@ typedef struct _THREADINFO
     LIST_ENTRY W32CallbackListHead;
     SINGLE_LIST_ENTRY  ReferencesList;
     ULONG cExclusiveLocks;
+    struct _USER_CM_PORT *CmPort; /* CoreMessaging completion port, created by the first Init */
+    PWND CmWindows[2];          /* CoreMessaging windows that own each completion slot */
 #if DBG
     USHORT acExclusiveLockCount[GDIObjTypeTotal + 1];
     UINT cRefObjectCo;
