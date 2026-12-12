@@ -35,3 +35,7 @@ endif()
 if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
     add_subdirectory(platform/it8613sensor EXCLUDE_FROM_ALL)
 endif()
+
+if(ENABLE_UMDF)
+    add_subdirectory(wdf)
+endif()

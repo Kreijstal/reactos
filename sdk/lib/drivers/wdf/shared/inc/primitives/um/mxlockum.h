@@ -23,23 +23,23 @@ Revision History:
 
 #pragma once
 
-typedef struct { 
-    CRITICAL_SECTION Lock; 
-    bool Initialized; 
-    DWORD OwnerThreadId; 
+typedef struct {
+    CRITICAL_SECTION Lock;
+    bool Initialized;
+    DWORD OwnerThreadId;
 } MdLock;
 
-#include "DbgMacros.h"
-#include "MxLock.h"
+#include "dbgmacros.h"
+#include "mxlock.h"
 
 __inline
 MxLock::MxLock(
     )
 {
     CLEAR_DBGFLAG_INITIALIZED;
-        
+
     m_Lock.Initialized = false;
-    m_Lock.OwnerThreadId = 0;  
+    m_Lock.OwnerThreadId = 0;
 
     MxLock::Initialize();
 }
@@ -50,14 +50,14 @@ MxLockNoDynam::Initialize(
     )
 {
     BOOL ret;
-    
+
     ASSERT_DBGFLAG_NOT_INITIALIZED;
 
     ret = InitializeCriticalSectionAndSpinCount(&m_Lock.Lock, 0);
 
     //
     // InitializeCriticalSectionAndSpinCount always returns TRUE on Vista+
-    // Assert this contract on checked builds using DBGFLAG macro. 
+    // Assert this contract on checked builds using DBGFLAG macro.
     //
     if (ret) {
         m_Lock.Initialized = true;
@@ -76,7 +76,7 @@ MxLockNoDynam::Acquire(
     )
 {
     ASSERT_DBGFLAG_INITIALIZED;
-    
+
     EnterCriticalSection(&m_Lock.Lock);
 
     DWORD threadId = GetCurrentThreadId();
@@ -85,7 +85,7 @@ MxLockNoDynam::Acquire(
         Mx::MxAssertMsg("Recursive acquision of the lock is not allowed", FALSE);
     }
 
-    m_Lock.OwnerThreadId = threadId;  
+    m_Lock.OwnerThreadId = threadId;
 
     *OldIrql = PASSIVE_LEVEL;
 }
@@ -97,19 +97,19 @@ MxLockNoDynam::TryToAcquire(
     )
 {
     BOOLEAN acquired;
-    
+
     ASSERT_DBGFLAG_INITIALIZED;
 
     acquired = (BOOLEAN) TryEnterCriticalSection(&m_Lock.Lock);
 
     if (acquired) {
         DWORD threadId = GetCurrentThreadId();
-        
+
         if (threadId == m_Lock.OwnerThreadId) {
             Mx::MxAssertMsg("Recursive acquision of the lock is not allowed", FALSE);
         }
-        
-        m_Lock.OwnerThreadId = threadId;  
+
+        m_Lock.OwnerThreadId = threadId;
     }
 
     return acquired;
@@ -122,7 +122,7 @@ MxLockNoDynam::AcquireAtDpcLevel(
     )
 {
     ASSERT_DBGFLAG_INITIALIZED;
-    
+
     KIRQL dontCare;
 
     Acquire(&dontCare);
@@ -137,12 +137,12 @@ MxLockNoDynam::Release(
     )
 {
     ASSERT_DBGFLAG_INITIALIZED;
-    
+
     Mx::MxAssert(NewIrql == PASSIVE_LEVEL);
 
     m_Lock.OwnerThreadId = 0;
 
-    LeaveCriticalSection(&m_Lock.Lock);    
+    LeaveCriticalSection(&m_Lock.Lock);
 }
 
 __inline
@@ -150,9 +150,9 @@ VOID
 #pragma prefast(suppress:__WARNING_UNMATCHED_DEFN, "Can't apply kernel mode annotations.");
 MxLockNoDynam::ReleaseFromDpcLevel(
     )
-{ 
+{
     ASSERT_DBGFLAG_INITIALIZED;
-    
+
     Release(PASSIVE_LEVEL);
 }
 
@@ -162,7 +162,7 @@ MxLockNoDynam::Uninitialize(
     )
 {
     ASSERT_DBGFLAG_INITIALIZED;
-    
+
     DeleteCriticalSection(&m_Lock.Lock);
     m_Lock.Initialized = false;
 
@@ -179,7 +179,7 @@ MxLock::~MxLock(
     // which is allocated/deallocated using MxPoolAllocate/Free instead of
     // new/delete
     //
-    
+
     if (m_Lock.Initialized) {
         this->Uninitialize();
     }

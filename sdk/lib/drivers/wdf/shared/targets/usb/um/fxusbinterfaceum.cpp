@@ -21,7 +21,7 @@ Revision History:
 #include "fxusbpch.hpp"
 
 extern "C" {
-#include "FxUsbInterfaceUm.tmh"
+// #include "FxUsbInterfaceUm.tmh"
 }
 
 NTSTATUS

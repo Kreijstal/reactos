@@ -14,7 +14,7 @@ Environment:
 #include "vfpriv.hpp"
 
 extern "C" {
-#include "FxDynamics.h"
+#include "fxdynamics.h"
 }
 
 
@@ -972,9 +972,9 @@ VFWDFEXPORT(WdfDeviceCreate)(
 
     status = AddEventHooksWdfDeviceCreate(
         &hookInfo,
-        DriverGlobals, 
-        DeviceInit, 
-        DeviceAttributes, 
+        DriverGlobals,
+        DeviceInit,
+        DeviceAttributes,
         Device);
 
     UNREFERENCED_PARAMETER(status);
@@ -2419,10 +2419,10 @@ VFWDFEXPORT(WdfIoQueueCreate)(
 
     status = AddEventHooksWdfIoQueueCreate(
         &hookInfo,
-        DriverGlobals, 
-        Device, 
-        Config, 
-        QueueAttributes, 
+        DriverGlobals,
+        Device,
+        Config,
+        QueueAttributes,
         Queue);
 
     UNREFERENCED_PARAMETER(status);

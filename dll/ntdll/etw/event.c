@@ -291,12 +291,23 @@ EtwEventActivityIdControl(
     _In_ ULONG ControlCode,
     _Inout_ LPGUID ActivityId)
 {
+#if NTDDI_VERSION >= NTDDI_LONGHORN
     PTEB Teb = NtCurrentTeb();
     GUID Previous;
+#endif
 
     if (ActivityId == NULL)
         return ERROR_INVALID_PARAMETER;
 
+#if NTDDI_VERSION < NTDDI_LONGHORN
+    /* The NT5 TEB has no activity slot. Creating a standalone ID still works. */
+    if (ControlCode == EVENT_ACTIVITY_CTRL_CREATE_ID)
+        return NT_SUCCESS(EtwpCreateActivityId(ActivityId)) ?
+               ERROR_SUCCESS : ERROR_NOT_ENOUGH_MEMORY;
+    if (ControlCode != EVENT_ACTIVITY_CTRL_GET_ID)
+        return ERROR_NOT_SUPPORTED;
+    RtlZeroMemory(ActivityId, sizeof(*ActivityId));
+#else
     switch (ControlCode)
     {
         case EVENT_ACTIVITY_CTRL_GET_ID:
@@ -328,6 +339,7 @@ EtwEventActivityIdControl(
             return ERROR_INVALID_PARAMETER;
     }
 
+#endif
     return ERROR_SUCCESS;
 }
 
