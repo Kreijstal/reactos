@@ -27,6 +27,7 @@ KiRiscvStartup(void)
     if (HalpReadTime() - Start < 3ULL * (RvBootInfo.Timebase / 100))
         HalpStop("early timer interrupt");
 
+    RvEnterPe();
     HalpPrint("RV64 PASS ram=");
     HalpPrintNumber(RvBootInfo.RamBytes >> 20);
     HalpPrint("MiB Sv39 timer harts=");
