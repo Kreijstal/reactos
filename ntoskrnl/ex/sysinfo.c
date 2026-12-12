@@ -767,9 +767,9 @@ QSI_DEF(SystemPerformanceInformation)
     Spi->PeakCommitment = MmPeakCommitment;
     Spi->PageFaultCount = 0; /* FIXME */
     Spi->CopyOnWriteCount = 0; /* FIXME */
-    Spi->TransitionCount = 0; /* FIXME */
+    Spi->TransitionCount = 0;
     Spi->CacheTransitionCount = 0; /* FIXME */
-    Spi->DemandZeroCount = 0; /* FIXME */
+    Spi->DemandZeroCount = 0;
     Spi->PageReadCount = 0; /* FIXME */
     Spi->PageReadIoCount = 0; /* FIXME */
     Spi->CacheReadCount = 0; /* FIXME */
@@ -806,15 +806,15 @@ QSI_DEF(SystemPerformanceInformation)
     Spi->ResidentPagedPoolPage = 0; /* FIXME */
 
     Spi->ResidentSystemDriverPage = 0; /* FIXME */
-    Spi->CcFastReadNoWait = 0; /* FIXME */
-    Spi->CcFastReadWait = 0; /* FIXME */
-    Spi->CcFastReadResourceMiss = 0; /* FIXME */
-    Spi->CcFastReadNotPossible = 0; /* FIXME */
+    Spi->CcFastReadNoWait = CcFastReadNoWait;
+    Spi->CcFastReadWait = CcFastReadWait;
+    Spi->CcFastReadResourceMiss = CcFastReadResourceMiss;
+    Spi->CcFastReadNotPossible = CcFastReadNotPossible;
 
     Spi->CcFastMdlReadNoWait = 0; /* FIXME */
-    Spi->CcFastMdlReadWait = 0; /* FIXME */
+    Spi->CcFastMdlReadWait = CcFastMdlReadWait;
     Spi->CcFastMdlReadResourceMiss = 0; /* FIXME */
-    Spi->CcFastMdlReadNotPossible = 0; /* FIXME */
+    Spi->CcFastMdlReadNotPossible = CcFastMdlReadNotPossible;
 
     Spi->CcMapDataNoWait = CcMapDataNoWait;
     Spi->CcMapDataWait = CcMapDataWait;
@@ -850,6 +850,8 @@ QSI_DEF(SystemPerformanceInformation)
         Prcb = KiProcessorBlock[i];
         if (Prcb)
         {
+            Spi->DemandZeroCount += (ULONG)Prcb->MmDemandZeroCount;
+            Spi->TransitionCount += (ULONG)Prcb->MmTransitionCount;
             Spi->ContextSwitches += KeGetContextSwitches(Prcb);
 #if (NTDDI_VERSION < NTDDI_LONGHORN)
             Spi->FirstLevelTbFills += Prcb->KeFirstLevelTbFills;
@@ -3652,8 +3654,8 @@ NtQuerySystemInformation(
 typedef struct _SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION
 {
     ULONG Machine : 16;
-    ULONG KernelMode : 1;
-    ULONG UserMode : 1;
+    ULONG SupportsKernelMode : 1;
+    ULONG SupportsUserMode : 1;
     ULONG Native : 1;
     ULONG Process : 1;
     ULONG WoW64Container : 1;
@@ -3683,11 +3685,13 @@ NtQuerySystemInformationEx(
 
     PreviousMode = ExGetPreviousMode();
 
+#if (NTDDI_VERSION >= NTDDI_WIN10)
     if ((SystemInformationClass == SystemCpuSetInformation) &&
         (!InputBuffer || InputBufferLength != sizeof(HANDLE)))
     {
         return STATUS_INVALID_PARAMETER;
     }
+#endif
 
     _SEH2_TRY
     {
@@ -3995,15 +3999,15 @@ NtQuerySystemInformationEx(
 #if defined(_M_AMD64)
                 /* Emulated 32-bit architecture (WoW64 container) */
                 Archs[Count].Machine = IMAGE_FILE_MACHINE_I386;
-                Archs[Count].UserMode = 1;
+                Archs[Count].SupportsUserMode = 1;
                 Archs[Count].WoW64Container = 1;
                 Archs[Count].Process = (HaveProcess && TargetIs32) ? 1 : 0;
                 Count++;
 #endif
                 /* Native architecture */
                 Archs[Count].Machine = IMAGE_FILE_MACHINE_NATIVE;
-                Archs[Count].KernelMode = 1;
-                Archs[Count].UserMode = 1;
+                Archs[Count].SupportsKernelMode = 1;
+                Archs[Count].SupportsUserMode = 1;
                 Archs[Count].Native = 1;
                 Archs[Count].Process = (HaveProcess && !TargetIs32) ? 1 : 0;
                 Count++;
@@ -4096,8 +4100,11 @@ ULONG
 NTAPI
 NtGetCurrentProcessorNumber(VOID)
 {
-    /* Just use Ke */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    return KeGetCurrentProcessorNumberEx(NULL);
+#else
     return KeGetCurrentProcessorNumber();
+#endif
 }
 
 #undef ExGetPreviousMode
