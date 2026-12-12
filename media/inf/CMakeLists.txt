@@ -61,6 +61,11 @@ if(ENABLE_AFUNIX)
     add_cd_file(FILE ${CMAKE_CURRENT_BINARY_DIR}/nettcpip.inf TARGET afunix_net_inf DESTINATION reactos/inf FOR all)
 endif()
 
+if(LIBERNT_BLUETOOTH)
+    # The alternative stack supplies its own USB radio binding.
+    list(REMOVE_ITEM INF_FILES bth.inf)
+endif()
+
 # module name is used for a custom target creation, so we can put any unique name here
 add_driver_inf(media_inf ${INF_FILES})
 
