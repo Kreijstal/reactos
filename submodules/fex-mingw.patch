@@ -87,3 +87,106 @@ index 201976f..6a99530 100644
 -DLLEXPORT_FUNC(int, __mingw_vsprintf, (char* __restrict__ Dest, const char* __restrict__ Format, va_list Args)) {
 +DLLEXPORT_FUNC(int, __mingw_vsprintf, (char* __restrict__ Dest, const char* __restrict__ Format, va_list Args) noexcept) {
    int ret = vsprintf(Dest, Format, Args);
+diff --git a/Source/Windows/Common/WinAPI/Alloc.cpp b/Source/Windows/Common/WinAPI/Alloc.cpp
+index e91d25a..6943ba5 100644
+--- a/Source/Windows/Common/WinAPI/Alloc.cpp
++++ b/Source/Windows/Common/WinAPI/Alloc.cpp
+@@ -10,2 +10,3 @@
+ #include <malloc.h>
++#include <ntstatus.h>
+ #include <winternl.h>
+@@ -73,2 +74,11 @@ DLLEXPORT_FUNC(WINBOOL, VirtualProtect, (void* lpAddress, SIZE_T dwSize, DWORD f
+
++#ifdef _M_ARM64EC
++// ReactOS owns the sparse CHPE bitmap in native NTDLL.
++static NTSTATUS SetEcRange(void* Base, SIZE_T Size, BOOLEAN Mark) {
++  using Update = NTSTATUS (*)(void*, SIZE_T, BOOLEAN);
++  auto Fn = reinterpret_cast<Update>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlWow64SetEcCodeRange"));
++  return Fn ? Fn(Base, Size, Mark) : STATUS_NOT_SUPPORTED;
++}
++#endif
++
+ DLLEXPORT_FUNC(void*, VirtualAlloc2,
+@@ -77,3 +87,21 @@ DLLEXPORT_FUNC(void*, VirtualAlloc2,
+   NTSTATUS Status;
+-#ifndef _M_ARM64EC
++#ifdef _M_ARM64EC
++  if ((!Process || Process == NtCurrentProcess()) && ParameterCount == 1 && ExtendedParameters &&
++      ExtendedParameters[0].Type == MemExtendedParameterAttributeFlags &&
++      ExtendedParameters[0].ULong64 == MEM_EXTENDED_PARAMETER_EC_CODE && (AllocationType & MEM_RESERVE)) {
++    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &BaseAddress, 0, &Size, AllocationType, PageProtection);
++    if (!Status) {
++      Status = SetEcRange(BaseAddress, Size, TRUE);
++      if (Status) {
++        SIZE_T Zero = 0;
++        NtFreeVirtualMemory(NtCurrentProcess(), &BaseAddress, &Zero, MEM_RELEASE);
++      }
++    }
++    if (Status) {
++      SetLastError(RtlNtStatusToDosError(Status));
++      return nullptr;
++    }
++    return BaseAddress;
++  }
++#else
+   if (!BaseAddress) {
+@@ -107,2 +135,15 @@ DLLEXPORT_FUNC(void*, VirtualAlloc2,
+ DLLEXPORT_FUNC(WINBOOL, VirtualFree, (void* lpAddress, SIZE_T dwSize, DWORD dwFreeType)) {
++#ifdef _M_ARM64EC
++  if (dwFreeType == MEM_RELEASE && !dwSize) {
++    MEMORY_BASIC_INFORMATION Info {};
++    if (VirtualQuery(lpAddress, &Info, sizeof(Info)) && Info.AllocationBase == lpAddress &&
++        Info.AllocationProtect == PAGE_EXECUTE_READWRITE) {
++      SIZE_T Total = 0;
++      do {
++        Total += Info.RegionSize;
++      } while (VirtualQuery(static_cast<char*>(lpAddress) + Total, &Info, sizeof(Info)) && Info.AllocationBase == lpAddress);
++      SetEcRange(lpAddress, Total, FALSE);
++    }
++  }
++#endif
+   return WinAPIReturn(NtFreeVirtualMemory(NtCurrentProcess(), &lpAddress, &dwSize, dwFreeType));
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index bb45d1d..824c356 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -1,2 +1,3 @@
+ // SPDX-License-Identifier: MIT
++#define FEX_NATIVE_WOW64 1
+ /*
+@@ -77,3 +78,3 @@ static constexpr uint32_t PAUSED {1U << 1};
+ static constexpr uint32_t WOW_CPU_AREA_DIRTY {1U << 2};
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+ static constexpr uint32_t RAISING_GUEST_EXCEPTION {1U << 3};
+@@ -455,3 +456,4 @@ __attribute__((naked)) extern "C" uint64_t SEHFrameTrampoline2Args(void* Arg0, v
+
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++extern "C" NTSTATUS WINAPI NtRaiseException(PEXCEPTION_RECORD, PCONTEXT, BOOLEAN);
+ static void RaiseGuestException(FEXCore::Core::CpuStateFrame* Frame);
+@@ -536,3 +538,3 @@ public:
+   }
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+   uint64_t GetGuestExceptionThunk() override {
+@@ -927,3 +929,3 @@ NTSTATUS BTCpuSuspendLocalThread(HANDLE Thread, ULONG* Count) {
+
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+ static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
+@@ -943,3 +945,3 @@ static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
+ // Returns true if exception dispatch should be halted and the execution context restored to Ptrs->Context
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+ static void RaiseGuestException(FEXCore::Core::CpuStateFrame* Frame) {
+@@ -996,3 +998,3 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+   FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedSignalTime);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+   if (TLS.ControlWord().load(std::memory_order::relaxed) & ControlBits::RAISING_GUEST_EXCEPTION) {
+@@ -1081,3 +1083,3 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+   auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
+   if (Fault.FaultToTopAndGeneratedException && Fault.Signal == FEXCore::Core::FAULT_SIGSEGV &&
