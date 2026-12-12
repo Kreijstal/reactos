@@ -6,7 +6,7 @@ index 75bccd6..1551184 100644
 +#define __REACTOS__ 1
  .text
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index 50c2124..c6d5163 100644
+index 50c2124..84280f7 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
 @@ -1 +1,3 @@
@@ -53,6 +53,31 @@ index 50c2124..c6d5163 100644
 -#ifdef __REACTOS__
 +#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
 
+@@ -746,3 +748,3 @@ NTSTATUS ProcessInit() {
+   OvercommitTracker.emplace(IsWine);
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   if (const auto EcCodeBitmap = *reinterpret_cast<uint64_t*>(reinterpret_cast<uintptr_t>(reinterpret_cast<__TEB*>(NtCurrentTeb())->Peb) + 0x368)) {
+@@ -761,3 +763,3 @@ NTSTATUS ProcessInit() {
+   }
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+
+@@ -770,3 +772,3 @@ NTSTATUS ProcessInit() {
+   CTX->SetSyscallHandler(SyscallHandler.get());
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   if (!CTX->InitCore()) {
+@@ -788,3 +790,3 @@ NTSTATUS ProcessInit() {
+
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   // With kernel-managed executable writes enabled by the tracker, writing into a fresh RWX page would trap before any
+@@ -811,3 +813,3 @@ NTSTATUS ProcessInit() {
+   const uintptr_t KiUserExceptionDispatcherFFS = reinterpret_cast<uintptr_t>(GetProcAddress(NtDll, "KiUserExceptionDispatcher"));
+-#ifdef __REACTOS__
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
+   if (!KiUserExceptionDispatcherFFS) {
 diff --git a/Source/Windows/Common/CRT/String.cpp b/Source/Windows/Common/CRT/String.cpp
 index 201976f..6a99530 100644
 --- a/Source/Windows/Common/CRT/String.cpp
