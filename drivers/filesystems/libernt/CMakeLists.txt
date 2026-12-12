@@ -1,10 +1,5 @@
-# Optional, separately built GPL-3.0-or-later drivers. Keep LiberNT sources
-# external and compile only the requested modules against this fork's headers.
-set(fs_dir "${LIBERNT_FS_SOURCE_DIR}/drivers/filesystems")
-set(lib_dir "${LIBERNT_FS_SOURCE_DIR}/sdk/lib/3rdparty")
-if(NOT IS_DIRECTORY "${fs_dir}")
-    message(FATAL_ERROR "Set LIBERNT_FS_SOURCE_DIR to the root of a LiberNT checkout")
-endif()
+set(fs_dir "${REACTOS_SOURCE_DIR}/drivers/filesystems")
+include(libraries.cmake)
 
 # Expose the newer information classes locally, without changing the NT
 # version selected for kernel exports or the rest of the system.
@@ -24,7 +19,9 @@ function(add_libernt_fs name)
 endfunction()
 
 if(LIBERNT_EXFAT)
-    set(fatfs "${lib_dir}/fatfs")
+    prepare_fs_library(fatfs ff.c
+        https://elm-chan.org/fsw/ff/arc/ff16.zip
+        99f7dc1f7e095356e4a9e3dbe29959090d8b948afe2bbc5441e52fdf4b85449e)
     add_library(exfat_fatfs STATIC "${fatfs}/ff.c" "${fatfs}/ffunicode.c")
     target_include_directories(exfat_fatfs PUBLIC "${fatfs}")
     target_compile_definitions(exfat_fatfs PUBLIC FF_USE_REACTOS_TYPES FF_LFN_UNICODE=1 UNICODE _UNICODE)
@@ -35,7 +32,10 @@ if(LIBERNT_EXFAT)
 endif()
 
 if(LIBERNT_EXT4)
-    add_subdirectory("${lib_dir}/lwext4" lwext4)
+    prepare_fs_library(lwext4 src/ext4_fs.c
+        https://codeload.github.com/gkostka/lwext4/tar.gz/58bcf89a121b72d4fb66334f1693d3b30e4cb9c5
+        8f7cce20f5dad2719cb22982e64c75069af51741555c98d34a247a5d8f154890)
+    include(lwext4.cmake)
     add_libernt_fs(ext4 core/e4core.c core/e4resize.c core/e4stage.c
         close.c create.c device.c dirctrl.c driver.c ea.c fastio.c fcb.c
         fileinfo.c fsctl.c misc.c read.c volinfo.c volume.c write.c)
