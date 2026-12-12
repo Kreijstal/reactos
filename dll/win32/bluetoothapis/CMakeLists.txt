@@ -1,14 +1,38 @@
+if(LIBERNT_BLUETOOTH)
+    set(api "${LIBERNT_BT_SOURCE_DIR}/dll/win32/bluetoothapis")
+    spec2def(bluetoothapis.dll classic.spec ADD_IMPORTLIB)
+    set(SOURCE "${api}/main.c" "${api}/sdp.c" "${api}/service.c"
+               "${api}/bluetoothapis.rc")
+    remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
+    add_definitions(-D_WIN32_WINNT=0xA00 -D__WINESRC__)
+    foreach(header psdk/bluetoothapis.h psdk/bluetoothleapis.h wine/winebth.h)
+        configure_file("${LIBERNT_BT_SOURCE_DIR}/sdk/include/${header}" "include/${header}" COPYONLY)
+    endforeach()
+    set(bt_headers "${REACTOS_BINARY_DIR}/drivers/bluetooth/libernt/include")
+    include_directories(BEFORE "${CMAKE_CURRENT_BINARY_DIR}/include"
+        "${CMAKE_CURRENT_BINARY_DIR}/include/psdk" "${bt_headers}" "${bt_headers}/libernt")
+    if(MSVC)
+        set_source_files_properties("${api}/main.c" PROPERTIES COMPILE_OPTIONS "/FIbt_compat.h")
+    else()
+        set_source_files_properties("${api}/main.c" PROPERTIES COMPILE_OPTIONS "-include;bt_compat.h")
+    endif()
+else()
+    spec2def(bluetoothapis.dll bluetoothapis.spec ADD_IMPORTLIB)
+    set(SOURCE main.c sdp.c)
+endif()
 
-spec2def(bluetoothapis.dll bluetoothapis.spec ADD_IMPORTLIB)
-
-list(APPEND SOURCE
-    main.c
-    sdp.c
+add_library(bluetoothapis MODULE ${SOURCE}
     ${CMAKE_CURRENT_BINARY_DIR}/bluetoothapis_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/bluetoothapis.def)
-
-add_library(bluetoothapis MODULE ${SOURCE})
-set_module_type(bluetoothapis win32dll UNICODE)
+if(LIBERNT_BLUETOOTH)
+    set_module_type(bluetoothapis win32dll)
+    add_importlibs(bluetoothapis cfgmgr32 user32 advapi32)
+    if(DLL_EXPORT_VERSION LESS 0x600)
+        add_importlibs(bluetoothapis kernel32_vista)
+    endif()
+else()
+    set_module_type(bluetoothapis win32dll UNICODE)
+endif()
 
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
     target_compile_options(bluetoothapis PRIVATE -Wno-old-style-declaration)
