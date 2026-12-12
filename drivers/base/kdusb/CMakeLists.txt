@@ -1,12 +1,22 @@
 
 spec2def(kdusb.dll kdusb.spec ADD_IMPORTLIB)
 
-list(APPEND SOURCE
-    kdusb.c
-    ${REACTOS_SOURCE_DIR}/drivers/base/kdcom/kddll.c
-    ${REACTOS_SOURCE_DIR}/drivers/base/kdcom/kdserial.c)
+if(KDUSB_PACKET)
+    list(APPEND SOURCE packet.c ehcidbg.c xhcidbg.c)
+    if(ARCH STREQUAL "arm64")
+        list(APPEND SOURCE arch/arm64/kdusbhw.c)
+    else()
+        list(APPEND SOURCE arch/x86/kdusbhw.c)
+    endif()
+else()
+    list(APPEND SOURCE
+        kdusb.c
+        ${REACTOS_SOURCE_DIR}/drivers/base/kdcom/kddll.c
+        ${REACTOS_SOURCE_DIR}/drivers/base/kdcom/kdserial.c)
+endif()
 
 add_library(kdusb MODULE
+    sharing.c
     ${SOURCE}
     kdusb.rc
     ${CMAKE_CURRENT_BINARY_DIR}/kdusb.def)
