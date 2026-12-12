@@ -7157,10 +7157,13 @@ typedef struct _NDIS_STATISTICS_INFO {
 #include <ipifcons.h>
 
 #if NDIS_SUPPORT_NDIS620
+#ifndef NDIS_RECEIVE_THROTTLE_PARAMETERS_DEFINED
+#define NDIS_RECEIVE_THROTTLE_PARAMETERS_DEFINED 1
 typedef struct _NDIS_RECEIVE_THROTTLE_PARAMETERS {
   ULONG MaxNblsToIndicate;
   ULONG MoreNblsPending:1;
 } NDIS_RECEIVE_THROTTLE_PARAMETERS, *PNDIS_RECEIVE_THROTTLE_PARAMETERS;
+#endif
 
 typedef struct _NDIS_PM_PARAMETERS {
   NDIS_OBJECT_HEADER Header;
@@ -7174,7 +7177,6 @@ typedef struct _NDIS_PM_PARAMETERS {
 #define OID_PM_PARAMETERS 0xFD010109
 #endif
 
-NDIS_STATUS NTAPI NdisOpenConfigurationEx(_In_ PVOID ConfigObject, _Out_ PNDIS_HANDLE ConfigurationHandle);
 VOID NTAPI NdisMPauseComplete(_In_ NDIS_HANDLE MiniportAdapterHandle);
 VOID NTAPI NdisMRestartComplete(_In_ NDIS_HANDLE MiniportAdapterHandle, _In_ NDIS_STATUS Status);
 
@@ -7189,6 +7191,8 @@ typedef struct _NDIS_CONFIGURATION_OBJECT {
 #define NDIS_CONFIGURATION_OBJECT_REVISION_1 1
 #define NDIS_SIZEOF_CONFIGURATION_OBJECT_REVISION_1 \
   RTL_SIZEOF_THROUGH_FIELD(NDIS_CONFIGURATION_OBJECT, Flags)
+
+NDIS_STATUS NTAPI NdisOpenConfigurationEx(_In_ PNDIS_CONFIGURATION_OBJECT ConfigObject, _Out_ PNDIS_HANDLE ConfigurationHandle);
 
 /* Control-device attributes for NdisRegisterDeviceEx (WDK layout). */
 typedef struct _NDIS_DEVICE_OBJECT_ATTRIBUTES {
