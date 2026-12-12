@@ -23,9 +23,10 @@ Revision History:
 --*/
 
 #include "coreprivshared.hpp"
+#include <devpkey.h>
 
 extern "C" {
-#include "FxDeviceUm.tmh"
+// #include "FxDeviceUm.tmh"
 }
 
 VOID

@@ -28,7 +28,7 @@ Revision History:
 
 // Tracing support
 extern "C" {
-#include "FxFileObjectUm.tmh"
+// #include "FxFileObjectUm.tmh"
 }
 
 VOID
@@ -41,7 +41,7 @@ FxFileObject::SetFileObjectContext(
 {
     IWudfIoIrp* pIoIrp;
     HRESULT hrQi;
-    
+
     UNREFERENCED_PARAMETER(WdmFileObject);
     UNREFERENCED_PARAMETER(NormalizedFileClass);
 
@@ -54,7 +54,7 @@ FxFileObject::SetFileObjectContext(
     hrQi = Irp->QueryInterface(IID_IWudfIoIrp, (PVOID*)&pIoIrp);
     FX_VERIFY(INTERNAL, CHECK_QI(hrQi, pIoIrp));
     pIoIrp->Release();
-    
+
     pIoIrp->SetFrameworkFileObjectContext(Device->GetDeviceObject(),
                                           (IUnknown *) this);
 }
@@ -95,7 +95,7 @@ FxFileObject::Initialize(
                                     );
     if (pCxtFramework != NULL) {
         pRelatedFileObj = (FxFileObject*) pCxtFramework;
-        
+
         pRelatedFileObj->AddRef();
         this->m_RelatedFileObject = pRelatedFileObj;
     }

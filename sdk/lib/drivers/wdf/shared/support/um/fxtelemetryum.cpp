@@ -25,11 +25,11 @@ Notes:
 --*/
 
 #include "fxsupportpch.hpp"
-#include "DriverFrameworks-UserMode-UmEvents.h"
-#include "FxldrUm.h"
+#include "driverframeworks-usermode-umevents.h"
+#include "fxldrum.h"
 #include <winmeta.h>
 #include <TraceLoggingProvider.h>
-#include <telemetry\MicrosoftTelemetry.h>
+#include <telemetry/MicrosoftTelemetry.h>
 #include <rpc.h>
 #include <rpcndr.h>
 
@@ -317,6 +317,8 @@ Return Value:
             status);
         return status;
     }
+    HRESULT hr;
+    PWCHAR str;
 
     //
     // Requery now that we have a big enough buffer
@@ -339,17 +341,19 @@ Return Value:
     // Verify that the data from the registry is a valid string.
     //
     if (type != REG_SZ && type != REG_EXPAND_SZ) {
-        return STATUS_OBJECT_TYPE_MISMATCH;
+        status = STATUS_OBJECT_TYPE_MISMATCH;
+        goto cleanUp;
     }
 
-    if (length == 0 || length > USHORT_MAX) {
-        return STATUS_INVALID_PARAMETER;
+    if (length < sizeof(WCHAR) || (length % sizeof(WCHAR)) != 0 || length > USHORT_MAX) {
+        status = STATUS_INVALID_PARAMETER;
+        goto cleanUp;
     }
 
     //
     // string must be NULL-terminated
     //
-    PWCHAR str = (PWCHAR) dataBuffer;
+    str = (PWCHAR) dataBuffer;
     if (str[(length/sizeof(WCHAR)) - 1] != UNICODE_NULL) {
         status = STATUS_INVALID_PARAMETER;
         DoTraceLevelMessage(FxDriverGlobals, TRACE_LEVEL_ERROR, TRACINGDRIVER,
@@ -402,7 +406,7 @@ Return Value:
     ImageName->Length = 0x0;
     ImageName->MaximumLength = size;
 
-    HRESULT hr = StringCbCopy(ImageName->Buffer, size, imageName.Buffer);
+    hr = StringCbCopy(ImageName->Buffer, size, imageName.Buffer);
     if (FAILED(hr)) {
         status = STATUS_UNSUCCESSFUL;
         DoTraceLevelMessage(FxDriverGlobals, TRACE_LEVEL_ERROR, TRACINGDRIVER,

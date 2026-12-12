@@ -1,0 +1,18 @@
+; UMDF reflector. Device INFs name WUDFRd as their service or filter without installing it.
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\WUDFRd","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\WUDFRd","Group",0x00000000,"Base"
+HKLM,"SYSTEM\CurrentControlSet\Services\WUDFRd","ImagePath",0x00020000,"system32\drivers\WUDFRd.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\WUDFRd","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\WUDFRd","Type",0x00010001,0x00000001
+
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","DefaultHostProcessGUID",0x00000000,"{193a1820-d9ac-4997-8c55-be817523f6aa}"
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","HostFailKdDebugBreak",0x00010001,0x00000001
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","LogEnable",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","LogFlags",0x00010001,0x00ffffff
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","LogFlushPeriodSeconds",0x00010001,0x0000012c
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","Logkd",0x00010001,0x00000000
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","LogLevel",0x00010001,0x00000003
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","LogMinidumpType",0x00010001,0x00001120
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF","NumDeviceStacksMax",0x00010001,0x00000003
+HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\{193a1820-d9ac-4997-8c55-be817523f6aa}","HostProcessImagePath",0x00020000,"%SystemRoot%\System32\WUDFHost.exe"
