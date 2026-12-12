@@ -34,6 +34,9 @@
 WINE_DEFAULT_DEBUG_CHANNEL(wow);
 #else
 #include "ros_wow64_private.h"
+#ifdef _M_ARM64
+#include "arm64/fex.h"
+#endif
 #endif
 
 #ifndef __REACTOS__
@@ -166,6 +169,8 @@ NTSTATUS WINAPI wow64_NtAllocateVirtualMemory( UINT *args )
     if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualAlloc,
                                                       addr, size, 3, type, protect, 0 );
     else if (pBTCpuNotifyMemoryAlloc) pBTCpuNotifyMemoryAlloc( addr, size, type, protect, FALSE, 0 );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.NotifyMemoryAlloc(addr, size, type, protect, FALSE, 0);
 #endif
 
     status = NtAllocateVirtualMemory( process, &addr, get_zero_bits( zero_bits ), &size, type, protect );
@@ -174,6 +179,8 @@ NTSTATUS WINAPI wow64_NtAllocateVirtualMemory( UINT *args )
     if (!is_current) send_cross_process_notification( process, CrossProcessPostVirtualAlloc,
                                                       addr, size, 3, type, protect, status );
     else if (pBTCpuNotifyMemoryAlloc) pBTCpuNotifyMemoryAlloc( addr, size, type, protect, TRUE, status );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.NotifyMemoryAlloc(addr, size, type, protect, TRUE, status);
 #endif
 
     if (!status)
@@ -258,6 +265,8 @@ NTSTATUS WINAPI wow64_NtFlushInstructionCache( UINT *args )
         if (pBTCpuFlushInstructionCache2) pBTCpuFlushInstructionCache2( addr, size );
     }
     else send_cross_process_notification( process, CrossProcessFlushCache, addr, size, 0 );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.FlushInstructionCache2(addr, size);
 #endif
     return NtFlushInstructionCache( process, addr, size );
 }
@@ -330,6 +339,8 @@ NTSTATUS WINAPI wow64_NtFreeVirtualMemory( UINT *args )
     if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualFree,
                                                       addr, size, 2, type, 0 );
     else if (pBTCpuNotifyMemoryFree) pBTCpuNotifyMemoryFree( addr, size, type, FALSE, 0 );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.NotifyMemoryFree(addr, size, type, FALSE, 0);
 #endif
 
     status = NtFreeVirtualMemory( process, &addr, &size, type );
@@ -338,6 +349,8 @@ NTSTATUS WINAPI wow64_NtFreeVirtualMemory( UINT *args )
     if (!is_current) send_cross_process_notification( process, CrossProcessPostVirtualFree,
                                                       addr, size, 2, type, status );
     else if (pBTCpuNotifyMemoryFree) pBTCpuNotifyMemoryFree( addr, size, type, TRUE, status );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.NotifyMemoryFree(addr, size, type, TRUE, status);
 #endif
     if (!status)
     {
@@ -510,6 +523,21 @@ NTSTATUS WINAPI wow64_NtMapViewOfSection( UINT *args )
 #ifndef __REACTOS__
         if (RtlIsCurrentProcess( process ))
             notify_map_view_of_section( handle, addr, size, alloc, protect, &status );
+#elif defined(_M_ARM64)
+        if (process == NtCurrentProcess() && NtCurrentTeb()->NtTib.ArbitraryUserPointer)
+        {
+            SECTION_IMAGE_INFORMATION image;
+            if (NT_SUCCESS(NtQuerySection(handle, SectionImageInformation, &image, sizeof(image), NULL)) &&
+                image.Machine == IMAGE_FILE_MACHINE_I386)
+            {
+                NTSTATUS notify = Fex.NotifyMapViewOfSection(NULL, addr, NULL, size, alloc, protect);
+                if (!NT_SUCCESS(notify))
+                {
+                    NtUnmapViewOfSection(process, addr);
+                    status = notify;
+                }
+            }
+        }
 #endif
     }
 #ifndef __REACTOS__
@@ -582,6 +610,8 @@ NTSTATUS WINAPI wow64_NtProtectVirtualMemory( UINT *args )
     if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualProtect,
                                                       addr, size, 2, new_prot, 0 );
     else if (pBTCpuNotifyMemoryProtect) pBTCpuNotifyMemoryProtect( addr, size, new_prot, FALSE, 0 );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.NotifyMemoryProtect(addr, size, new_prot, FALSE, 0);
 #endif
 
     status = NtProtectVirtualMemory( process, &addr, &size, new_prot, old_prot );
@@ -590,6 +620,8 @@ NTSTATUS WINAPI wow64_NtProtectVirtualMemory( UINT *args )
     if (!is_current) send_cross_process_notification( process, CrossProcessPostVirtualProtect,
                                                       addr, size, 2, new_prot, status );
     else if (pBTCpuNotifyMemoryProtect) pBTCpuNotifyMemoryProtect( addr, size, new_prot, TRUE, status );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.NotifyMemoryProtect(addr, size, new_prot, TRUE, status);
 #endif
 
     if (!status)
@@ -908,10 +940,14 @@ NTSTATUS WINAPI wow64_NtUnmapViewOfSection( UINT *args )
 
 #ifndef __REACTOS__
     if (is_current && pBTCpuNotifyUnmapViewOfSection) pBTCpuNotifyUnmapViewOfSection( addr, FALSE, 0 );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.NotifyUnmapViewOfSection(addr, FALSE, 0);
 #endif
     status = NtUnmapViewOfSection( process, addr );
 #ifndef __REACTOS__
     if (is_current && pBTCpuNotifyUnmapViewOfSection) pBTCpuNotifyUnmapViewOfSection( addr, TRUE, status );
+#elif defined(_M_ARM64)
+    if (process == NtCurrentProcess()) Fex.NotifyUnmapViewOfSection(addr, TRUE, status);
 #endif
     return status;
 }
@@ -1006,6 +1042,10 @@ NTSTATUS WINAPI wow64_NtWriteVirtualMemory( UINT *args )
     NTSTATUS status;
 
     status = NtWriteVirtualMemory( process, addr, buffer, size, &ret_size );
+#ifdef _M_ARM64
+    if (NT_SUCCESS(status) && process == NtCurrentProcess())
+        Fex.NotifyMemoryDirty(addr, ret_size);
+#endif
     put_size( retlen, ret_size );
     return status;
 }

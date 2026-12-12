@@ -779,6 +779,16 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         }
 #endif
 
+#if defined(_M_ARM64) && defined(BUILD_WOW64_ENABLED)
+        /* Use the trusted image section metadata before sizing the PEB/TEB pair. */
+        if (SectionObject->u.Flags.Image &&
+            ((PMM_IMAGE_SECTION_OBJECT)SectionObject->Segment)->ImageInformation.Machine ==
+            IMAGE_FILE_MACHINE_I386)
+        {
+            Process->Wow64Process = UlongToPtr(1);
+        }
+#endif
+
         //
         // We need a PEB
         //

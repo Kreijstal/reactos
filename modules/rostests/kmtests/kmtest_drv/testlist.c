@@ -24,6 +24,7 @@ KMT_TESTFUNC Test_ExFastMutex;
 KMT_TESTFUNC Test_ExHardError;
 KMT_TESTFUNC Test_ExHardErrorInteractive;
 KMT_TESTFUNC Test_ExInterlocked;
+KMT_TESTFUNC Test_ExPerformanceCounters;
 KMT_TESTFUNC Test_ExPools;
 KMT_TESTFUNC Test_ExPushLock;
 KMT_TESTFUNC Test_ExPushLockStress;
@@ -38,6 +39,7 @@ KMT_TESTFUNC Test_ExTimerResolution;
 KMT_TESTFUNC Test_ExTimerResolutionRelease;
 KMT_TESTFUNC Test_ExTimerResolutionRequest;
 KMT_TESTFUNC Test_ExUuid;
+KMT_TESTFUNC Test_ExWorkerOnDemand;
 KMT_TESTFUNC Test_ExExtTimer;
 KMT_TESTFUNC Test_ExFirmwareTable;
 KMT_TESTFUNC Test_RtlRbTree;
@@ -215,6 +217,7 @@ const KMT_TEST TestList[] =
     { "ExHardError",                        Test_ExHardError },
     { "-ExHardErrorInteractive",            Test_ExHardErrorInteractive },
     { "ExInterlocked",                      Test_ExInterlocked },
+    { "ExPerformanceCounters",              Test_ExPerformanceCounters },
     { "ExPools",                            Test_ExPools },
     { "ExPushLock",                         Test_ExPushLock },
     { "ExPushLockStress",                   Test_ExPushLockStress },
@@ -229,6 +232,7 @@ const KMT_TEST TestList[] =
     { "-ExTimerResolutionRelease",          Test_ExTimerResolutionRelease },
     { "-ExTimerResolutionRequest",          Test_ExTimerResolutionRequest },
     { "ExUuid",                             Test_ExUuid },
+    { "-ExWorkerOnDemand",                  Test_ExWorkerOnDemand },
     { "ExExtTimer",                         Test_ExExtTimer },
     { "ExFirmwareTable",                    Test_ExFirmwareTable },
     { "RtlRbTree",                          Test_RtlRbTree },

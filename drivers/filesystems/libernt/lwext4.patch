@@ -1,0 +1,942 @@
+--- a/include/ext4_balloc.h
++++ b/include/ext4_balloc.h
+@@ -103,0 +104,11 @@
++/**@brief Allocate a run of contiguous blocks.
++ * @param inode_ref inode the blocks are charged to
++ * @param goal      block the search starts at
++ * @param max       longest run wanted
++ * @param fblock    first block of the run
++ * @param count     blocks in the run, at least one on success
++ * @return standard error code */
++int ext4_balloc_alloc_blocks(struct ext4_inode_ref *inode_ref,
++			     ext4_fsblk_t goal, uint32_t max,
++			     ext4_fsblk_t *fblock, uint32_t *count);
++
+--- a/include/ext4_config.h
++++ b/include/ext4_config.h
+@@ -116,0 +117,4 @@
++#ifndef CONFIG_HAVE_PORT_DEBUG
++#define CONFIG_HAVE_PORT_DEBUG 0
++#endif
++
+--- a/include/ext4_debug.h
++++ b/include/ext4_debug.h
+@@ -143,0 +144,17 @@
++#if CONFIG_HAVE_PORT_DEBUG
++/* The port supplies the output and the assertion failure routines. */
++void ext4_port_dbg(const char *fmt, ...);
++void ext4_port_assert_fail(const char *file, int line);
++
++#define ext4_dbg(m, ...)                                                       \
++	do {                                                                   \
++		if ((m) & ext4_dmask_get())                                    \
++			ext4_port_dbg(__VA_ARGS__);                            \
++	} while (0)
++
++#define ext4_assert(_v)                                                        \
++	do {                                                                   \
++		if (!(_v))                                                     \
++			ext4_port_assert_fail(__FILE__, __LINE__);             \
++	} while (0)
++#else
+@@ -183,0 +201,2 @@
++#endif /* CONFIG_HAVE_PORT_DEBUG */
++
+--- a/include/ext4_dir_idx.h
++++ b/include/ext4_dir_idx.h
+@@ -103,0 +104,6 @@
++/**@brief Set the checksum of an index block of a directory.
++ * @param inode_ref Directory i-node
++ * @param dirent    Start of the block*/
++void ext4_dir_set_dx_csum(struct ext4_inode_ref *inode_ref,
++			  struct ext4_dir_en *dirent);
++
+--- a/include/ext4_extent.h
++++ b/include/ext4_extent.h
+@@ -66,0 +67,28 @@
++/**@brief What ext4_extent_relocate needs from its caller. */
++struct ext4_extent_relocator {
++	/**@brief Blocks at or past this one must move.*/
++	ext4_fsblk_t limit;
++	/**@brief Recompute the checksum of every tree block: the inode number
++	 *        the checksums are seeded with has changed.*/
++	bool recsum;
++	/**@brief Hands out count contiguous blocks, or fails with ENOSPC.*/
++	int (*alloc)(void *ctx, uint32_t count, ext4_fsblk_t *start);
++	/**@brief Takes back blocks the tree no longer uses.*/
++	void (*release)(void *ctx, ext4_fsblk_t start, uint32_t count);
++	/**@brief Copies the content of mapped blocks.*/
++	int (*copy)(void *ctx, ext4_fsblk_t from, ext4_fsblk_t to,
++		    uint32_t count);
++	/**@brief Told about a mapped run no contiguous space was found for.*/
++	int (*defer)(void *ctx, ext4_lblk_t lblk, uint32_t count,
++		     bool unwritten);
++	void *ctx;
++};
++
++/**@brief Move the blocks of an extent tree, and the blocks it maps, that
++ *        lie at or past a limit.
++ * @param inode_ref I-node whose tree is walked
++ * @param r         The limit and the caller's allocator
++ * @return Error code*/
++int ext4_extent_relocate(struct ext4_inode_ref *inode_ref,
++			 struct ext4_extent_relocator *r);
++
+--- a/include/ext4_fs.h
++++ b/include/ext4_fs.h
+@@ -69,0 +70,3 @@
++
++	/* Counts the calls that freed blocks */
++	uint64_t free_events;
+@@ -166,0 +170,10 @@
++/**@brief Get reference to block group without initializing its bitmaps and
++ *        inode table: for callers that only read the descriptor.
++ * @param fs   Filesystem to find block group on
++ * @param bgid Index of block group to load
++ * @param ref  Output pointer for reference
++ * @return Error code
++ */
++int ext4_fs_peek_block_group_ref(struct ext4_fs *fs, uint32_t bgid,
++				 struct ext4_block_group_ref *ref);
++
+@@ -251,0 +265,10 @@
++/**@brief Set physical block address for the block logical address into the
++ *        i-node of a file that does not use extents.
++ * @param inode_ref I-node to set block address to
++ * @param iblock    Logical index of block
++ * @param fblock    Physical block address
++ * @return Error code
++ */
++int ext4_fs_set_inode_data_block_index(struct ext4_inode_ref *inode_ref,
++				       ext4_lblk_t iblock, ext4_fsblk_t fblock);
++
+--- a/include/ext4_journal.h
++++ b/include/ext4_journal.h
+@@ -87,0 +88 @@
++	bool in_cp_queue;
+@@ -109,0 +111 @@
++	uint32_t defer_sb;
+--- a/include/ext4_super.h
++++ b/include/ext4_super.h
+@@ -138,0 +139,9 @@
++/**@brief   Seed of every metadata checksum of the file system.
++ * @param   s superblock descriptor
++ * @return  crc32c state to continue from*/
++uint32_t ext4_sb_csum_seed(struct ext4_sblock *s);
++
++/**@brief   Set the checksum of a superblock that is about to be written.
++ * @param   s superblock descriptor*/
++void ext4_sb_set_csum(struct ext4_sblock *s);
++
+--- a/include/ext4_types.h
++++ b/include/ext4_types.h
+@@ -177 +177,14 @@
+-	uint32_t padding[100];	/* Padding to the end of the block */
++	uint32_t prj_quota_inum;	/* inode for tracking project quota */
++	uint32_t checksum_seed;	/* crc32c(uuid) if csum_seed set */
++	uint8_t  wtime_hi;
++	uint8_t  mtime_hi;
++	uint8_t  mkfs_time_hi;
++	uint8_t  lastcheck_hi;
++	uint8_t  first_error_time_hi;
++	uint8_t  last_error_time_hi;
++	uint8_t  first_error_errcode;
++	uint8_t  last_error_errcode;
++	uint16_t encoding;		/* Filename charset encoding */
++	uint16_t encoding_flags;	/* Filename charset encoding flags */
++	uint32_t orphan_file_inum;	/* Inode for tracking orphan inodes */
++	uint32_t padding[94];	/* Padding to the end of the block */
+@@ -219,0 +233,4 @@
++#define EXT4_FCOM_SPARSE_SUPER2 0x0200
++#define EXT4_FCOM_FAST_COMMIT 0x0400
++#define EXT4_FCOM_STABLE_INODES 0x0800
++#define EXT4_FCOM_ORPHAN_FILE 0x1000
+@@ -233,0 +251,4 @@
++#define EXT4_FRO_COM_READONLY 0x1000
++#define EXT4_FRO_COM_PROJECT 0x2000
++#define EXT4_FRO_COM_VERITY 0x8000
++#define EXT4_FRO_COM_ORPHAN_PRESENT 0x10000
+@@ -249 +270,2 @@
+-#define EXT4_FINCOM_BG_USE_META_CSUM 0x2000 /* use crc32c for bg */
++#define EXT4_FINCOM_CSUM_SEED 0x2000 /* checksum seed in the superblock */
++#define EXT4_FINCOM_BG_USE_META_CSUM EXT4_FINCOM_CSUM_SEED
+@@ -284 +306 @@
+-	 EXT4_FINCOM_64BIT)
++	 EXT4_FINCOM_64BIT | EXT4_FINCOM_CSUM_SEED)
+@@ -824,0 +847,5 @@
++void *ext4_user_malloc(size_t size);
++void *ext4_user_calloc(size_t count, size_t size);
++void *ext4_user_realloc(void *block, size_t size);
++void ext4_user_free(void *block);
++
+--- a/include/ext4_xattr.h
++++ b/include/ext4_xattr.h
+@@ -100,0 +101,8 @@
++struct ext4_xattr_header;
++
++/**@brief Set the checksum of an attribute block, which is seeded with the
++ *        number of the block.*/
++void ext4_xattr_set_block_checksum(struct ext4_inode_ref *inode_ref,
++				   ext4_fsblk_t blocknr,
++				   struct ext4_xattr_header *header);
++
+--- a/src/ext4_balloc.c
++++ b/src/ext4_balloc.c
+@@ -95,2 +95 @@
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				sizeof(sb->uuid));
++		checksum = ext4_sb_csum_seed(sb);
+@@ -153,0 +153 @@
++	inode_ref->fs->free_events++;
+@@ -235,0 +236 @@
++	inode_ref->fs->free_events++;
+@@ -361,0 +363,5 @@
++
++	/* A goal outside the file system is no goal: the search starts at the
++	 * first block */
++	if (goal >= ext4_sb_get_blocks_cnt(sb))
++		goal = ext4_get32(sb, first_data_block);
+@@ -584,0 +591,83 @@
++int ext4_balloc_alloc_blocks(struct ext4_inode_ref *inode_ref,
++			     ext4_fsblk_t goal, uint32_t max,
++			     ext4_fsblk_t *fblock, uint32_t *count)
++{
++	struct ext4_fs *fs = inode_ref->fs;
++	struct ext4_sblock *sb = &fs->sb;
++	struct ext4_block_group_ref bg_ref;
++	struct ext4_block b;
++	uint32_t taken = 0;
++	int r;
++
++	*count = 0;
++	r = ext4_balloc_alloc_block(inode_ref, goal, fblock);
++	if (r != EOK)
++		return r;
++
++	*count = 1;
++	if (max <= 1)
++		return EOK;
++
++	/* The run grows over the free blocks that follow in the same group */
++	uint32_t bg_id = ext4_balloc_get_bgid_of_block(sb, *fblock);
++	uint32_t idx = ext4_fs_addr_to_idx_bg(sb, *fblock) + 1;
++	uint32_t end = ext4_blocks_in_group_cnt(sb, bg_id);
++
++	if (idx >= end)
++		return EOK;
++
++	r = ext4_fs_get_block_group_ref(fs, bg_id, &bg_ref);
++	if (r != EOK)
++		return r;
++
++	r = ext4_trans_block_get(fs->bdev, &b,
++			ext4_bg_get_block_bitmap(bg_ref.block_group, sb));
++	if (r != EOK) {
++		ext4_fs_put_block_group_ref(&bg_ref);
++		return r;
++	}
++
++	while ((taken < max - 1) && (idx < end) &&
++	       ext4_bmap_is_bit_clr(b.data, idx)) {
++		ext4_bmap_bit_set(b.data, idx);
++		idx++;
++		taken++;
++	}
++
++	if (taken != 0) {
++		ext4_balloc_set_bitmap_csum(sb, bg_ref.block_group, b.data);
++		ext4_trans_set_block_dirty(b.buf);
++	}
++
++	r = ext4_block_set(fs->bdev, &b);
++	if (r != EOK) {
++		ext4_fs_put_block_group_ref(&bg_ref);
++		return r;
++	}
++
++	if (taken != 0) {
++		uint32_t block_size = ext4_sb_get_block_size(sb);
++		uint64_t ino_blocks;
++		uint32_t bg_free;
++
++		ext4_assert(ext4_sb_get_free_blocks_cnt(sb) >= taken);
++		ext4_sb_set_free_blocks_cnt(sb,
++				ext4_sb_get_free_blocks_cnt(sb) - taken);
++
++		ino_blocks = ext4_inode_get_blocks_count(sb, inode_ref->inode);
++		ino_blocks += (uint64_t)taken *
++			      (block_size / EXT4_INODE_BLOCK_SIZE);
++		ext4_inode_set_blocks_count(sb, inode_ref->inode, ino_blocks);
++		inode_ref->dirty = true;
++
++		bg_free = ext4_bg_get_free_blocks_count(bg_ref.block_group, sb);
++		ext4_assert(bg_free >= taken);
++		ext4_bg_set_free_blocks_count(bg_ref.block_group, sb,
++					      bg_free - taken);
++		bg_ref.dirty = true;
++		*count += taken;
++	}
++
++	return ext4_fs_put_block_group_ref(&bg_ref);
++}
++
+--- a/src/ext4_bcache.c
++++ b/src/ext4_bcache.c
+@@ -275,3 +274,0 @@
+-
+-	/*Check if valid.*/
+-	ext4_assert(b->lb_id);
+--- a/src/ext4_blockdev.c
++++ b/src/ext4_blockdev.c
+@@ -213,2 +213,2 @@
+-int ext4_block_get_noread(struct ext4_blockdev *bdev, struct ext4_block *b,
+-			  uint64_t lba)
++static int __ext4_block_get_noread(struct ext4_blockdev *bdev,
++				   struct ext4_block *b, uint64_t lba)
+@@ -243,0 +244,15 @@
++int ext4_block_get_noread(struct ext4_blockdev *bdev, struct ext4_block *b,
++			  uint64_t lba)
++{
++	int r = __ext4_block_get_noread(bdev, b, lba);
++	if (r != EOK)
++		return r;
++
++	/* A buffer that holds no data yet is handed out zeroed, so that a
++	 * caller that fills only part of it never writes stale memory. */
++	if (!ext4_bcache_test_flag(b->buf, BC_UPTODATE))
++		memset(b->data, 0, bdev->bc->itemsize);
++
++	return EOK;
++}
++
+@@ -247 +262 @@
+-	int r = ext4_block_get_noread(bdev, b, lba);
++	int r = __ext4_block_get_noread(bdev, b, lba);
+--- a/src/ext4_dir.c
++++ b/src/ext4_dir.c
+@@ -89 +89 @@
+-	csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++	csum = ext4_sb_csum_seed(sb);
+@@ -601,0 +602,3 @@
++		if ((uint8_t *)stop - (uint8_t *)start < (ptrdiff_t)sizeof(struct ext4_fake_dir_entry))
++			return EIO;
++
+@@ -604,0 +608,4 @@
++
++		if (rec_len < sizeof(struct ext4_fake_dir_entry) || (rec_len % 4) ||
++		    rec_len > (uint8_t *)stop - (uint8_t *)start)
++			return EIO;
+@@ -626,0 +634,3 @@
++
++			if (sz > rec_len)
++				return EIO;
+--- a/src/ext4_dir_idx.c
++++ b/src/ext4_dir_idx.c
+@@ -230 +230 @@
+-		csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		csum = ext4_sb_csum_seed(sb);
+@@ -314,2 +314,2 @@
+-static void ext4_dir_set_dx_csum(struct ext4_inode_ref *inode_ref,
+-				 struct ext4_dir_en *dirent)
++void ext4_dir_set_dx_csum(struct ext4_inode_ref *inode_ref,
++			  struct ext4_dir_en *dirent)
+@@ -434,0 +435 @@
++	ext4_dir_en_set_inode(be, 0);
+--- a/src/ext4_extent.c
++++ b/src/ext4_extent.c
+@@ -502,0 +503,14 @@
++	if (count) {
++		uint32_t max = *count;
++
++		if (max > EXT_INIT_MAX_LEN)
++			max = EXT_INIT_MAX_LEN;
++		*errp = ext4_balloc_alloc_blocks(inode_ref, goal, max, &block,
++						 count);
++		if ((*errp != EOK) && (*count != 0)) {
++			ext4_balloc_free_blocks(inode_ref, block, *count);
++			block = 0;
++		}
++		return block;
++	}
++
+@@ -504,2 +517,0 @@
+-	if (count)
+-		*count = 1;
+@@ -666 +678 @@
+-		    ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		    ext4_sb_csum_seed(sb);
+@@ -729,0 +742,2 @@
++#define EXT4_EXTENT_MAX_DEPTH 5
++
+@@ -732 +746 @@
+-			  ext4_fsblk_t pblk __unused)
++			  ext4_fsblk_t pblk)
+@@ -747 +761,2 @@
+-	if (eh->max_entries_count == 0) {
++	if (eh->max_entries_count == 0 ||
++	    to_le16(eh->max_entries_count) > ext4_ext_max_entries(inode_ref, depth)) {
+@@ -757 +772 @@
+-	if (ext4_sb_feature_ro_com(sb, EXT4_FRO_COM_METADATA_CSUM)) {
++	if (pblk && ext4_sb_feature_ro_com(sb, EXT4_FRO_COM_METADATA_CSUM)) {
+@@ -867,0 +883,4 @@
++
++	if (depth > EXT4_EXTENT_MAX_DEPTH ||
++	    ext4_ext_check(inode_ref, eh, depth, 0) != EOK)
++		return EIO;
+@@ -1285,0 +1305,4 @@
++			/* The merged extent starts where the new one does, on
++			 * disk as well as in the file. */
++			ext4_ext_store_pblock(curp->extent,
++					      ext4_ext_pblock(newext));
+@@ -1287,0 +1311,4 @@
++
++			err = ext4_ext_correct_indexes(inode_ref, path);
++			if (err != EOK)
++				goto out;
+@@ -1703,0 +1731,2 @@
++static ext4_lblk_t ext4_ext_next_allocated_block(struct ext4_extent_path *path);
++
+@@ -1718,0 +1748,33 @@
++	}
++
++	/* The first block to remove may lie in a hole: the removal then starts
++	 * at the first extent after it, if that one is in the range at all. */
++	if (from >= to_le32(path[depth].extent->first_block) +
++			ext4_ext_get_actual_len(path[depth].extent)) {
++		ext4_lblk_t next = ext4_ext_next_allocated_block(path);
++		if (next == EXT_MAX_BLOCKS || next > to) {
++			ret = EOK;
++			goto out;
++		}
++
++		ext4_ext_drop_refs(inode_ref, path, 0);
++		ext4_free(path);
++		path = NULL;
++		from = next;
++		ret = ext4_find_extent(inode_ref, from, &path, 0);
++		if (ret != EOK)
++			goto out;
++
++		if (!path[depth].extent) {
++			ret = EOK;
++			goto out;
++		}
++	}
++
++	if (from < to_le32(path[depth].extent->first_block)) {
++		if (to_le32(path[depth].extent->first_block) > to) {
++			ret = EOK;
++			goto out;
++		}
++
++		from = to_le32(path[depth].extent->first_block);
+@@ -1845,0 +1908,112 @@
++/*
++ * Moves every block of the tree, and every block the tree maps, that lies at
++ * or past r->limit to a block the relocator hands out. A mapped run is moved
++ * in one piece or handed to r->defer; the shape of the tree never changes.
++ */
++static int ext4_ext_relocate_node(struct ext4_inode_ref *inode_ref,
++				  struct ext4_extent_header *eh,
++				  struct ext4_extent_relocator *r, bool *dirty)
++{
++	struct ext4_blockdev *bdev = inode_ref->fs->bdev;
++	uint32_t block_size = ext4_sb_get_block_size(&inode_ref->fs->sb);
++	uint16_t i, n = to_le16(eh->entries_count);
++	int rc;
++
++	if (to_le16(eh->magic) != EXT4_EXTENT_MAGIC ||
++	    n > to_le16(eh->max_entries_count))
++		return EIO;
++
++	if (to_le16(eh->depth) == 0) {
++		struct ext4_extent *ex = EXT_FIRST_EXTENT(eh);
++		for (i = 0; i < n; i++, ex++) {
++			ext4_fsblk_t start = ext4_ext_pblock(ex), fresh = 0;
++			uint32_t len = ext4_ext_get_actual_len(ex);
++			bool unwritten = ext4_ext_is_unwritten(ex);
++
++			if (start + len <= r->limit)
++				continue;
++
++			rc = r->alloc(r->ctx, len, &fresh);
++			if (rc == ENOSPC) {
++				rc = r->defer(r->ctx, to_le32(ex->first_block),
++					      len, unwritten);
++				if (rc != EOK)
++					return rc;
++				continue;
++			}
++			if (rc != EOK)
++				return rc;
++
++			if (!unwritten) {
++				rc = r->copy(r->ctx, start, fresh, len);
++				if (rc != EOK) {
++					r->release(r->ctx, fresh, len);
++					return rc;
++				}
++			}
++			ext4_ext_store_pblock(ex, fresh);
++			r->release(r->ctx, start, len);
++			*dirty = true;
++		}
++		return EOK;
++	}
++
++	struct ext4_extent_index *ix = EXT_FIRST_INDEX(eh);
++	for (i = 0; i < n; i++, ix++) {
++		ext4_fsblk_t child = ext4_idx_pblock(ix), fresh = 0;
++		struct ext4_block bh = EXT4_BLOCK_ZERO();
++		struct ext4_block nb = EXT4_BLOCK_ZERO();
++		bool child_dirty = r->recsum;
++
++		rc = ext4_trans_block_get(bdev, &bh, child);
++		if (rc != EOK)
++			return rc;
++
++		rc = ext4_ext_relocate_node(inode_ref, ext_block_hdr(&bh), r,
++					    &child_dirty);
++		if (rc == EOK && child >= r->limit) {
++			rc = r->alloc(r->ctx, 1, &fresh);
++			if (rc == EOK)
++				rc = ext4_trans_block_get_noread(bdev, &nb,
++								 fresh);
++			if (rc == EOK) {
++				memcpy(nb.data, bh.data, block_size);
++				ext4_extent_block_csum_set(inode_ref,
++							   ext_block_hdr(&nb));
++				ext4_trans_set_block_dirty(nb.buf);
++				rc = ext4_block_set(bdev, &nb);
++			}
++			ext4_block_set(bdev, &bh);
++			if (rc != EOK)
++				return rc;
++
++			ext4_idx_store_pblock(ix, fresh);
++			r->release(r->ctx, child, 1);
++			*dirty = true;
++			continue;
++		}
++
++		if (rc == EOK && child_dirty) {
++			ext4_extent_block_csum_set(inode_ref,
++						   ext_block_hdr(&bh));
++			ext4_trans_set_block_dirty(bh.buf);
++		}
++		ext4_block_set(bdev, &bh);
++		if (rc != EOK)
++			return rc;
++	}
++	return EOK;
++}
++
++int ext4_extent_relocate(struct ext4_inode_ref *inode_ref,
++			 struct ext4_extent_relocator *r)
++{
++	bool dirty = false;
++	int rc = ext4_ext_relocate_node(
++	    inode_ref, ext_inode_hdr(inode_ref->inode), r, &dirty);
++	if (dirty)
++		inode_ref->dirty = true;
++
++	return rc;
++}
++
+@@ -1898,2 +2072,6 @@
+-	ex->block_count = to_le16(ee_len);
+-	err = ext4_ext_dirty(inode_ref, *ppath + depth);
++	/* The error of the insertion is the result, and a failed insertion
++	 * may have dropped the path */
++	if (*ppath != NULL) {
++		ex->block_count = to_le16(ee_len);
++		ext4_ext_dirty(inode_ref, *ppath + depth);
++	}
+@@ -1968,0 +2147,3 @@
++	/* File data never goes through the block cache or the journal: a
++	 * cached or journalled copy could later be written over the data the
++	 * caller stores in these blocks. */
+@@ -1970,0 +2152 @@
++	struct ext4_blockdev *bdev = inode_ref->fs->bdev;
+@@ -1971,0 +2154,5 @@
++	void *zero = ext4_calloc(1, block_size);
++	if (!zero)
++		return ENOMEM;
++
++	ext4_bcache_invalidate_lba(bdev->bc, block, blocks_count);
+@@ -1973,3 +2160 @@
+-		struct ext4_block bh = EXT4_BLOCK_ZERO();
+-		err = ext4_trans_block_get_noread(inode_ref->fs->bdev, &bh,
+-						  block + i);
++		err = ext4_blocks_set_direct(bdev, zero, block + i, 1);
+@@ -1978,7 +2163,2 @@
+-
+-		memset(bh.data, 0, block_size);
+-		ext4_trans_set_block_dirty(bh.buf);
+-		err = ext4_block_set(inode_ref->fs->bdev, &bh);
+-		if (err != EOK)
+-			break;
+-	}
++	}
++	ext4_free(zero);
+@@ -2096 +2276,5 @@
+-	next = ext4_ext_next_allocated_block(path);
++	if (ex && to_le32(ex->first_block) > iblock)
++		next = to_le32(ex->first_block);
++	else
++		next = ext4_ext_next_allocated_block(path);
++	ext4_assert(next > iblock);
+--- a/src/ext4_fs.c
++++ b/src/ext4_fs.c
+@@ -112,8 +112,4 @@
+-	if (!fs->read_only) {
+-		/* Mark system as mounted */
+-		ext4_set16(&fs->sb, state, EXT4_SUPERBLOCK_STATE_ERROR_FS);
+-		r = ext4_sb_write(fs->bdev, &fs->sb);
+-		if (r != EOK)
+-			return r;
+-
+-		/*Update mount count*/
++	/* The state field is left to the caller: a journalled file system
++	 * stays valid while it is mounted, and one that already carries the
++	 * error flag must keep it. */
++	if (!fs->read_only)
+@@ -121 +116,0 @@
+-	}
+@@ -129,3 +123,0 @@
+-
+-	/*Set superblock state*/
+-	ext4_set16(&fs->sb, state, EXT4_SUPERBLOCK_STATE_VALID_FS);
+@@ -510,2 +502 @@
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				sizeof(sb->uuid));
++		checksum = ext4_sb_csum_seed(sb);
+@@ -570,2 +561,3 @@
+-int ext4_fs_get_block_group_ref(struct ext4_fs *fs, uint32_t bgid,
+-				struct ext4_block_group_ref *ref)
++static int __ext4_fs_get_block_group_ref(struct ext4_fs *fs, uint32_t bgid,
++					 struct ext4_block_group_ref *ref,
++					 bool initialize)
+@@ -598,0 +591,3 @@
++
++	if (!initialize)
++		return EOK;
+@@ -632,0 +628,12 @@
++}
++
++int ext4_fs_get_block_group_ref(struct ext4_fs *fs, uint32_t bgid,
++				struct ext4_block_group_ref *ref)
++{
++	return __ext4_fs_get_block_group_ref(fs, bgid, ref, true);
++}
++
++int ext4_fs_peek_block_group_ref(struct ext4_fs *fs, uint32_t bgid,
++				 struct ext4_block_group_ref *ref)
++{
++	return __ext4_fs_get_block_group_ref(fs, bgid, ref, false);
+@@ -672,2 +679 @@
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				       sizeof(sb->uuid));
++		checksum = ext4_sb_csum_seed(sb);
+@@ -1352,6 +1358,2 @@
+-	/* For empty file is situation simple */
+-	if (ext4_inode_get_size(&fs->sb, inode_ref->inode) == 0) {
+-		*fblock = 0;
+-		return EOK;
+-	}
+-
++	/* A file may own blocks before its size covers them: the size says
++	 * nothing about the mapping. */
+@@ -1475 +1477 @@
+-static int ext4_fs_set_inode_data_block_index(struct ext4_inode_ref *inode_ref,
++int ext4_fs_set_inode_data_block_index(struct ext4_inode_ref *inode_ref,
+--- a/src/ext4_ialloc.c
++++ b/src/ext4_ialloc.c
+@@ -103 +103 @@
+-		csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		csum = ext4_sb_csum_seed(sb);
+--- a/src/ext4_inode.c
++++ b/src/ext4_inode.c
+@@ -90 +90,2 @@
+-	return to_le32(inode->uid);
++	return to_le16(inode->uid) |
++	       ((uint32_t)to_le16(inode->osd2.linux2.uid_high) << 16);
+@@ -95 +96,2 @@
+-	inode->uid = to_le32(uid);
++	inode->uid = to_le16((uint16_t)uid);
++	inode->osd2.linux2.uid_high = to_le16((uint16_t)(uid >> 16));
+@@ -178,2 +180,4 @@
+-	return to_le32(inode->gid);
+-}
++	return to_le16(inode->gid) |
++	       ((uint32_t)to_le16(inode->osd2.linux2.gid_high) << 16);
++}
++
+@@ -182 +186,2 @@
+-	inode->gid = to_le32(gid);
++	inode->gid = to_le16((uint16_t)gid);
++	inode->osd2.linux2.gid_high = to_le16((uint16_t)(gid >> 16));
+@@ -277,3 +282,3 @@
+-	if (inode_size > EXT4_GOOD_OLD_INODE_SIZE)
+-		return to_le16(inode->extra_isize);
+-	else
++	uint16_t size;
++
++	if (inode_size <= EXT4_GOOD_OLD_INODE_SIZE)
+@@ -280,0 +286,6 @@
++
++	size = to_le16(inode->extra_isize);
++	if ((size & 3) || size > inode_size - EXT4_GOOD_OLD_INODE_SIZE)
++		return 0;
++
++	return size;
+--- a/src/ext4_journal.c
++++ b/src/ext4_journal.c
+@@ -468 +468,2 @@
+-	if (!jbd_verify_sb(&jbd_fs->sb)) {
++	if (!jbd_verify_sb(&jbd_fs->sb) ||
++	    jbd_get32(&jbd_fs->sb, blocksize) != ext4_sb_get_block_size(&fs->sb)) {
+@@ -910 +911,2 @@
+-	if (tag_info->block) {
++	if (tag_info->block != EXT4_SUPERBLOCK_OFFSET /
++				jbd_get32(&jbd_fs->sb, blocksize)) {
+@@ -933 +935,2 @@
+-			journal_block.data + EXT4_SUPERBLOCK_OFFSET,
++			journal_block.data + EXT4_SUPERBLOCK_OFFSET %
++				jbd_get32(&jbd_fs->sb, blocksize),
+@@ -955,2 +958,2 @@
+-static void jbd_add_revoke_block_tags(struct recover_info *info,
+-				      ext4_fsblk_t block)
++static int jbd_add_revoke_block_tags(struct recover_info *info,
++				     ext4_fsblk_t block)
+@@ -966 +969 @@
+-		return;
++		return EOK;
+@@ -970 +973,2 @@
+-	ext4_assert(revoke_entry);
++	if (!revoke_entry)
++		return ENOMEM;
+@@ -975 +979 @@
+-	return;
++	return EOK;
+@@ -998,3 +1002,3 @@
+-static void jbd_build_revoke_tree(struct jbd_fs *jbd_fs,
+-				  struct jbd_bhdr *header,
+-				  struct recover_info *info)
++static int jbd_build_revoke_tree(struct jbd_fs *jbd_fs,
++				 struct jbd_bhdr *header,
++				 struct recover_info *info)
+@@ -1005,0 +1010,2 @@
++	uint32_t count = jbd_get32(revoke_hdr, count);
++	int r = EOK;
+@@ -1012,3 +1018,7 @@
+-	nr_entries = (jbd_get32(revoke_hdr, count) -
+-			sizeof(struct jbd_revoke_header)) /
+-			record_len;
++	/* The count comes from the disk: it covers the header and stays
++	 * inside the block */
++	if (count < sizeof(struct jbd_revoke_header) ||
++	    count > jbd_get32(&jbd_fs->sb, blocksize))
++		return EIO;
++
++	nr_entries = (count - sizeof(struct jbd_revoke_header)) / record_len;
+@@ -1018 +1028 @@
+-	for (i = 0;i < nr_entries;i++) {
++	for (i = 0;i < nr_entries && r == EOK;i++) {
+@@ -1022 +1032 @@
+-			jbd_add_revoke_block_tags(info, to_be64(*blocks));
++			r = jbd_add_revoke_block_tags(info, to_be64(*blocks));
+@@ -1026 +1036 @@
+-			jbd_add_revoke_block_tags(info, to_be32(*blocks));
++			r = jbd_add_revoke_block_tags(info, to_be32(*blocks));
+@@ -1029,0 +1040 @@
++	return r;
+@@ -1183 +1194 @@
+-				jbd_build_revoke_tree(jbd_fs,
++				r = jbd_build_revoke_tree(jbd_fs,
+@@ -1184,0 +1196,2 @@
++				if (r != EOK)
++					log_end = true;
+@@ -1229 +1242,2 @@
+-	if (r != EOK)
++	if (r != EOK) {
++		jbd_destroy_revoke_tree(&info);
+@@ -1230,0 +1245 @@
++	}
+@@ -1317 +1332 @@
+-	struct jbd_buf *jbd_buf, *tmp;
++	struct jbd_buf *jbd_buf;
+@@ -1319,0 +1335,5 @@
++	/* Writing a buffer frees its record and may complete others, and
++	 * writing the last one frees the transaction and takes it off the
++	 * checkpoint queue. The transaction flushed is the head of that queue,
++	 * so it is alive exactly as long as it still is the head, and its
++	 * buffer queue is always entered at its own head. */
+@@ -1322,3 +1342,4 @@
+-
+-	TAILQ_FOREACH_SAFE(jbd_buf, &trans->buf_queue, buf_node,
+-			tmp) {
++	ext4_assert(TAILQ_FIRST(&journal->cp_queue) == trans);
++
++	while (TAILQ_FIRST(&journal->cp_queue) == trans &&
++	       (jbd_buf = TAILQ_FIRST(&trans->buf_queue)) != NULL) {
+@@ -1326,0 +1348 @@
++		struct jbd_buf *newer = TAILQ_NEXT(jbd_buf, dirty_buf_node);
+@@ -1330 +1352,8 @@
+-		if (!(buf && ext4_bcache_test_flag(buf, BC_UPTODATE) &&
++		if (newer && newer->trans->in_cp_queue) {
++			/* A later committed transaction holds a newer copy of
++			 * this block: that copy reaches the disk with its own
++			 * transaction, and the journal keeps it until then. */
++			ext4_assert(newer->trans != trans);
++			jbd_trans_end_write(fs->bdev->bc, buf, EOK, jbd_buf);
++		} else if (!(buf && ext4_bcache_test_flag(buf, BC_UPTODATE) &&
++		      ext4_bcache_test_flag(buf, BC_DIRTY) &&
+@@ -1332,0 +1362 @@
++			ext4_fsblk_t lba = jbd_buf->block_rec->lba;
+@@ -1341,2 +1371 @@
+-			r = ext4_blocks_set_direct(fs->bdev, tmp_data,
+-					jbd_buf->block_rec->lba, 1);
++			r = ext4_blocks_set_direct(fs->bdev, tmp_data, lba, 1);
+@@ -1372,0 +1402,5 @@
++	/* A flush completes many transactions: the journal superblock is
++	 * written once they are all done, not after each of them. */
++	if (flush)
++		journal->defer_sb++;
++
+@@ -1410,0 +1445,7 @@
++
++	if (flush) {
++		ext4_assert(journal->defer_sb != 0);
++		journal->defer_sb--;
++		if (journal->defer_sb == 0)
++			jbd_write_sb(journal->jbd_fs);
++	}
+@@ -1432,0 +1474,14 @@
++	/* The next session numbers its transactions from here on. Starting
++	 * every session from zero gives the records an earlier session left
++	 * in the log the numbers a later recovery expects, and that recovery
++	 * then replays them. */
++	journal->start = 0;
++	journal->trans_id = journal->alloc_trans_id;
++	jbd_journal_write_sb(journal);
++	r = jbd_write_sb(journal->jbd_fs);
++	if (r != EOK)
++		return r;
++
++	/* The journal is marked empty before the file system stops asking
++	 * for a recovery: the other order leaves, between the two writes, a
++	 * journal with data that nothing asks to replay. */
+@@ -1440 +1495 @@
+-	r = ext4_sb_write(jbd_fs->bdev,
++	return ext4_sb_write(jbd_fs->bdev,
+@@ -1442,7 +1496,0 @@
+-	if (r != EOK)
+-		return r;
+-
+-	journal->start = 0;
+-	journal->trans_id = 0;
+-	jbd_journal_write_sb(journal);
+-	return jbd_write_sb(journal->jbd_fs);
+@@ -1464,2 +1512,3 @@
+-	/* If there is no space left, flush just one journalled
+-	 * transaction.*/
++	/* If there is no space left, write every journalled transaction to
++	 * its place: freeing one at a time costs a checkpoint for each
++	 * transaction that follows. */
+@@ -1467 +1516 @@
+-		jbd_journal_purge_cp_trans(journal, true, true);
++		jbd_journal_purge_cp_trans(journal, true, false);
+@@ -1845 +1894 @@
+-					&tmp_rec));
++					&tmp_rec) != NULL);
+@@ -1879 +1928 @@
+-						&tmp_rec));
++						&tmp_rec) != NULL);
+@@ -2149 +2198,2 @@
+-			jbd_write_sb(journal->jbd_fs);
++			if (journal->defer_sb == 0)
++				jbd_write_sb(journal->jbd_fs);
+@@ -2230,0 +2281 @@
++			trans->in_cp_queue = true;
+@@ -2243,0 +2295 @@
++		trans->in_cp_queue = true;
+--- a/src/ext4_super.c
++++ b/src/ext4_super.c
+@@ -53 +53,4 @@
+-	uint64_t blocks_count = ext4_sb_get_blocks_cnt(s);
++	/* The groups start at the first data block, which is block 1 when
++	 * the block size is 1024 */
++	uint64_t blocks_count = ext4_sb_get_blocks_cnt(s) -
++				ext4_get32(s, first_data_block);
+@@ -68 +71,2 @@
+-	uint64_t total_blocks = ext4_sb_get_blocks_cnt(s);
++	uint64_t total_blocks = ext4_sb_get_blocks_cnt(s) -
++				ext4_get32(s, first_data_block);
+@@ -73 +77,2 @@
+-	return (uint32_t)(total_blocks - ((block_group_count - 1) * blocks_per_group));
++	return (uint32_t)(total_blocks -
++			  ((uint64_t)(block_group_count - 1) * blocks_per_group));
+@@ -110 +115 @@
+-static void ext4_sb_set_csum(struct ext4_sblock *s)
++void ext4_sb_set_csum(struct ext4_sblock *s)
+@@ -147,0 +153,3 @@
++	if (ext4_get32(s, log_block_size) > 6)
++		return false;
++
+@@ -148,0 +157,12 @@
++		return false;
++
++	if (ext4_get16(s, inode_size) & (ext4_get16(s, inode_size) - 1))
++		return false;
++
++	if (ext4_get16(s, inode_size) > ext4_sb_get_block_size(s))
++		return false;
++
++	if (ext4_get32(s, blocks_per_group) > ext4_sb_get_block_size(s) * 8)
++		return false;
++
++	if (ext4_get32(s, inodes_per_group) > ext4_sb_get_block_size(s) * 8)
+@@ -269,0 +290,8 @@
++uint32_t ext4_sb_csum_seed(struct ext4_sblock *s)
++{
++	if (ext4_sb_feature_incom(s, EXT4_FINCOM_CSUM_SEED))
++		return ext4_get32(s, checksum_seed);
++
++	return ext4_crc32c(EXT4_CRC32_INIT, s->uuid, sizeof(s->uuid));
++}
++
+--- a/src/ext4_xattr.c
++++ b/src/ext4_xattr.c
+@@ -193 +193 @@
+-		    ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		    ext4_sb_csum_seed(sb);
+@@ -209,3 +209,3 @@
+-static void ext4_xattr_set_block_checksum(struct ext4_inode_ref *inode_ref,
+-					  ext4_fsblk_t blocknr __unused,
+-					  struct ext4_xattr_header *header)
++void ext4_xattr_set_block_checksum(struct ext4_inode_ref *inode_ref,
++				   ext4_fsblk_t blocknr __unused,
++				   struct ext4_xattr_header *header)
+@@ -585 +585,2 @@
+-	base = iheader;
++	/* Value offsets in the inode body count from the first entry */
++	base = entry;
+@@ -586,0 +588,3 @@
++	if ((char *)base + sizeof(uint32_t) > (char *)end)
++		return false;
++
+@@ -661 +665,3 @@
+-	if (!extra_isize)
++	if (!extra_isize ||
++	    inode_size - EXT4_GOOD_OLD_INODE_SIZE - extra_isize <
++		sizeof(struct ext4_xattr_ibody_header) + sizeof(uint32_t))
+@@ -1255 +1261 @@
+-						      block.lb_id,
++						      new_block.lb_id,
+@@ -1261,0 +1268,2 @@
++	} else if (ibody_finder.s.not_found) {
++		ret = ENODATA;
+@@ -1264 +1272 @@
+-		ext4_xattr_set_entry(&i, &block_finder.s, false);
++		ext4_xattr_set_entry(&i, &ibody_finder.s, false);

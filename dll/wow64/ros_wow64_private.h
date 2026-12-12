@@ -85,13 +85,18 @@ extern PVOID NtDll32KiUserExceptionDispatcher;
 
 static ULONG_PTR args_alignment = 4;
 static USHORT current_machine = IMAGE_FILE_MACHINE_I386;
+#ifdef _M_ARM64
+static USHORT native_machine = IMAGE_FILE_MACHINE_ARM64;
+#else
 static USHORT native_machine = IMAGE_FILE_MACHINE_AMD64;
+#endif
 
 #define WINE_WOW_IMPL_CASE(name) case Num ## name: {\
     NTSTATUS WINAPI wow64_Nt ## name (UINT* pArgs); \
     status = wow64_Nt ## name (pArgs); \
     break; }
 
+#ifndef _M_ARM64
 unsigned long __readfsdword(unsigned long);
 
 /* These are raw machine-code thunks that get called as functions, so they must
@@ -128,6 +133,8 @@ static unsigned char Enter32Impl[] =
     0xCB              /* retf*/
 };
 
+#endif
+
 NTSTATUS 
 WINAPI 
 Wow64KiUserCallbackDispatcher(ULONG nCallback, 
@@ -151,6 +158,7 @@ Wow64AllocateTemp(SIZE_T size);
 VOID
 Wow64FreeTempData(VOID);
 
+#ifndef _M_ARM64
 /* TODO: Refactor, all of this could be done in a cleaner way */
 static
 ULONG_PTR
@@ -228,6 +236,13 @@ static inline PTEB32 NtCurrentTeb32()
 {
     return (PTEB32)(ULONG_PTR)__readfsdword(0x18);
 }
+
+#else
+static inline PTEB32 NtCurrentTeb32(VOID)
+{
+    return PS_GET_TEB32_FROM_TEB(NtCurrentTeb());
+}
+#endif
 
 static inline PPEB32 NtCurrentPeb32()
 {

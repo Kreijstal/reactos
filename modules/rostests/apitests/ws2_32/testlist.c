@@ -6,6 +6,7 @@ extern void func_accept(void);
 extern void func_acceptinherit(void);
 extern void func_acceptexlengths(void);
 extern void func_acceptexcancel(void);
+extern void func_afunix(void);
 extern void func_bind(void);
 extern void func_broadcast(void);
 extern void func_cancelrace(void);
@@ -44,6 +45,7 @@ const struct test winetest_testlist[] =
     { "acceptinherit", func_acceptinherit },
     { "acceptexcancel", func_acceptexcancel },
     { "acceptexlengths", func_acceptexlengths },
+    { "afunix", func_afunix },
     { "bind", func_bind },
     { "broadcast", func_broadcast },
     { "cancelrace", func_cancelrace },

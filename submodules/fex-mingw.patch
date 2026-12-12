@@ -1,0 +1,2752 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -9,0 +10 @@
++option(INSTALL_CONFIG_FILES "Generate and install application configuration and ThunksDB files" TRUE)
+@@ -79,0 +81,6 @@
++  if (REACTOS_SDK)
++    add_compile_definitions(NOMINMAX _NO_CRT_STDIO_INLINE)
++    if (REACTOS_SDK_CRT STREQUAL "none")
++      add_compile_definitions(FEX_STANDALONE_CRT)
++    endif()
++  endif()
+@@ -619,13 +626,15 @@
+-if (NOT BUILD_STEAM_SUPPORT)
+-  add_subdirectory(Data/AppConfig/)
+-endif()
+-
+-# Install the ThunksDB file
+-file(GLOB CONFIG_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Data/*.json)
+-
+-# Any application configuration json file gets installed
+-foreach(CONFIG_SRC ${CONFIG_SOURCES})
+-  install(FILES ${CONFIG_SRC}
+-    DESTINATION ${DATA_DIRECTORY}/
+-    COMPONENT Runtime)
+-endforeach()
++if (INSTALL_CONFIG_FILES)
++  if (NOT BUILD_STEAM_SUPPORT)
++    add_subdirectory(Data/AppConfig/)
++  endif()
++
++  # Install the ThunksDB file
++  file(GLOB CONFIG_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Data/*.json)
++
++  # Any application configuration json file gets installed
++  foreach(CONFIG_SRC ${CONFIG_SOURCES})
++    install(FILES ${CONFIG_SRC}
++      DESTINATION ${DATA_DIRECTORY}/
++      COMPONENT Runtime)
++  endforeach()
++endif()
+--- a/FEXCore/Source/CMakeLists.txt
++++ b/FEXCore/Source/CMakeLists.txt
+@@ -122,2 +122,6 @@
+-  list(APPEND LIBS synchronization)
+-  if (ARCHITECTURE_arm64ec)
++  if (NOT REACTOS_SDK)
++    list(APPEND LIBS synchronization)
++  endif()
++  if (ARCHITECTURE_arm64ec AND REACTOS_SDK)
++    list(APPEND LIBS kernelbase)
++  elseif (ARCHITECTURE_arm64ec)
+--- a/FEXCore/Source/Interface/Config/Config.cpp
++++ b/FEXCore/Source/Interface/Config/Config.cpp
+@@ -320,0 +321 @@
++#ifndef _WIN32
+@@ -332,0 +334 @@
++#endif
+--- a/FEXCore/Source/Interface/Config/Config.json.in
++++ b/FEXCore/Source/Interface/Config/Config.json.in
+@@ -6 +6 @@
+-        "Default": "true",
++        "Default": "false",
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -76 +76 @@
+-  constexpr std::array<ARMEmitter::Register, 7> RA = {
++  constexpr std::array RA = {
+@@ -79 +79,5 @@
+-    ARMEmitter::Reg::r24, ARMEmitter::Reg::r30, ARMEmitter::Reg::r18,
++    ARMEmitter::Reg::r24, ARMEmitter::Reg::r30,
++#ifndef _WIN32
++    // Windows reserves x18 for the TEB, including while calling JIT helpers.
++    ARMEmitter::Reg::r18,
++#endif
+@@ -85 +89,2 @@
+-  constexpr std::array<ARMEmitter::Register, 2> PreserveAll_Dynamic = {
++  constexpr std::array PreserveAll_Dynamic = {
++#ifndef _WIN32
+@@ -86,0 +92 @@
++#endif
+@@ -90 +96 @@
+-  constexpr std::array<ARMEmitter::Register, 2> NotPreserved_Dynamic = PreserveAll_Dynamic;
++  constexpr auto NotPreserved_Dynamic = PreserveAll_Dynamic;
+--- a/FEXCore/Source/Interface/Core/CPUID.cpp
++++ b/FEXCore/Source/Interface/Core/CPUID.cpp
+@@ -451 +451,5 @@
+-  // Hypervisor bit is normally set but some applications have issues with it.
++  // ReactOS hosts FEX as a user-mode emulator and provides no hypervisor ABI to
++  // x86 guests. Advertising one makes guests execute unsupported VMX calls.
++#ifdef __REACTOS__
++  constexpr uint32_t Hypervisor = 0;
++#else
+@@ -452,0 +457 @@
++#endif
+--- a/FEXCore/Source/Interface/Core/CodeCache.cpp
++++ b/FEXCore/Source/Interface/Core/CodeCache.cpp
+@@ -32,0 +33,3 @@
++#ifdef _WIN32
++#include <malloc.h>
++#endif
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -403 +403 @@
+-  Thread->CurrentFrame->Pointers.L2Pointer = Thread->LookupCache->GetPagePointer();
++  Thread->CurrentFrame->Pointers.L2Pointer = Thread->LookupCache->GetPageDirectory();
+@@ -504 +504 @@
+-  Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
++  Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, false);
+@@ -711,0 +712,2 @@
++            } else if (Block.BlockStatus == Frontend::Decoder::DecodedBlockStatus::INSTRUCTION_TOO_LONG) {
++              Thread->OpDispatcher->InstructionTooLongOp(DecodedInfo);
+@@ -996 +998 @@
+-    Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
++    Allocator::VirtualDontNeed(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, false);
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -193,0 +194,4 @@
++      lsr(ARMEmitter::Size::i64Bit, TMP2, TMP4, 12 + LookupCache::PAGE_MAP_INDEX_SHIFT);
++      ldr(TMP1, TMP1, TMP2, ARMEmitter::ExtendedType::LSL_64, 3);
++      (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &NoBlock);
++
+@@ -392,0 +397,13 @@
++  const bool HasGuestExceptionThunk = CTX->SyscallHandler->GetGuestExceptionThunk() != 0;
++  auto EmitGuestExceptionThunkCall = [&]() {
++    mov(ARMEmitter::XReg::x0, STATE);
++    ldr(ARMEmitter::XReg::x1, STATE_PTR(CpuStateFrame, Pointers.GuestExceptionThunk));
++    if (!CTX->Config.DisableVixlIndirectCalls) [[unlikely]] {
++      GenerateIndirectRuntimeCall<void, void*>(ARMEmitter::Reg::r1);
++    } else {
++      blr(ARMEmitter::Reg::r1);
++    }
++    LoadConstant(ARMEmitter::Size::i64Bit, ENTRY_FILL_SRA_SINGLE_INST_REG, 0);
++    LoadConstant(ARMEmitter::Size::i64Bit, TMP1, AbsoluteLoopTopAddressFillSRA);
++    br(TMP1);
++  };
+@@ -400 +417,5 @@
+-    hlt(0);
++    if (HasGuestExceptionThunk) {
++      EmitGuestExceptionThunkCall();
++    } else {
++      hlt(0);
++    }
+@@ -410 +431,5 @@
+-    brk(0);
++    if (HasGuestExceptionThunk) {
++      EmitGuestExceptionThunkCall();
++    } else {
++      brk(0);
++    }
+@@ -424 +449,3 @@
+-    if (CTX->ExitOnHLTEnabled()) {
++    if (HasGuestExceptionThunk) {
++      EmitGuestExceptionThunkCall();
++    } else if (CTX->ExitOnHLTEnabled()) {
+@@ -2625,0 +2653 @@
++    Ptrs.GuestExceptionThunk = CTX->SyscallHandler->GetGuestExceptionThunk();
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -20,0 +21 @@
++#include <FEXCore/Utils/AllocatorHooks.h>
+@@ -21,0 +23 @@
++#include <FEXCore/Utils/MathUtils.h>
+@@ -855,0 +858,9 @@
++  const size_t DecodedEnd = (DecodedSize + 1) * sizeof(DecodedInst);
++  if (DecodedEnd > DecodedCommitted) {
++    const size_t NewCommitted = std::min(FEXCore::AlignUp(DecodedEnd, 64 * 1024), sizeof(DecodedInst) * DefaultDecodedBufferSize);
++    const bool Committed = FEXCore::Allocator::VirtualCommit(reinterpret_cast<uint8_t*>(DecodedBuffer) + DecodedCommitted,
++                                                             NewCommitted - DecodedCommitted);
++    LOGMAN_THROW_A_FMT(Committed, "Failed to commit the decoded instruction buffer");
++    DecodedCommitted = NewCommitted;
++  }
++
+@@ -862 +873 @@
+-      return DecodedBlockStatus::INVALID_INST;
++      return DecodedBlockStatus::INSTRUCTION_TOO_LONG;
+@@ -1391 +1402,5 @@
+-  DecodedBuffer = PoolObject.ReownOrClaimBuffer();
++  auto Buffer = PoolObject.ReownOrClaimBufferWithSize();
++  DecodedBuffer = Buffer.Ptr;
++  if (Buffer.Claimed) {
++    DecodedCommitted = 0;
++  }
+@@ -1536,0 +1552 @@
++                            BlockIt->BlockStatus == DecodedBlockStatus::INSTRUCTION_TOO_LONG ? "TooLong" :
+--- a/FEXCore/Source/Interface/Core/Frontend.h
++++ b/FEXCore/Source/Interface/Core/Frontend.h
+@@ -35,0 +36 @@
++    INSTRUCTION_TOO_LONG,
+@@ -123,0 +125 @@
++  size_t DecodedCommitted {};
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -246,0 +247,6 @@
++#ifdef __REACTOS__
++  if (TrueTargetLabel->Backward.Location) {
++    EmitSuspendInterruptCheck();
++  }
++#endif
++
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -825 +825 @@
+-    Allocator::VirtualDontNeed(ThreadState->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
++    Allocator::VirtualDontNeed(ThreadState->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, false);
+--- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+@@ -70,0 +71 @@
++    .InstructionTooLong = Op->Reason.InstructionTooLong,
+--- a/FEXCore/Source/Interface/Core/LookupCache.cpp
++++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
+@@ -15,0 +16,2 @@
++#include <cstring>
++
+@@ -27 +29,2 @@
+-  TotalCacheSize = ctx->Config.VirtualMemSize / FEXCore::Utils::FEX_PAGE_SIZE * 8 + CODE_SIZE + MAX_L1_SIZE;
++  PageDirectorySize = (ctx->Config.VirtualMemSize >> (FEXCore::ilog2(FEXCore::Utils::FEX_PAGE_SIZE) + PAGE_MAP_INDEX_SHIFT)) * sizeof(uintptr_t);
++  TotalCacheSize = ctx->Config.VirtualMemSize / FEXCore::Utils::FEX_PAGE_SIZE * 8 + CODE_SIZE + MAX_L1_SIZE + PageDirectorySize;
+@@ -41,2 +44,2 @@
+-  PagePointer = reinterpret_cast<uintptr_t>(FEXCore::Allocator::VirtualAlloc(TotalCacheSize, false, false));
+-  LOGMAN_THROW_A_FMT(PagePointer != -1ULL, "Failed to allocate PagePointer");
++  PagePointer = reinterpret_cast<uintptr_t>(FEXCore::Allocator::VirtualReserve(TotalCacheSize));
++  LOGMAN_THROW_A_FMT(PagePointer != -1ULL && PagePointer != 0, "Failed to allocate PagePointer");
+@@ -49 +51,0 @@
+-  CTX->SyscallHandler->MarkOvercommitRange(PagePointer, TotalCacheSize);
+@@ -61,0 +64,2 @@
++  PageDirectory = L1Pointer + MAX_L1_SIZE;
++
+@@ -69,0 +74 @@
++    CurrentL1Entries = MAX_L1_ENTRIES;
+@@ -70,0 +76,7 @@
++  CommitLiveRegions();
++}
++
++void LookupCache::CommitLiveRegions() {
++  const bool Committed = FEXCore::Allocator::VirtualCommit(reinterpret_cast<void*>(PageDirectory), PageDirectorySize) &&
++                         FEXCore::Allocator::VirtualCommit(reinterpret_cast<void*>(L1Pointer), CurrentL1Entries * sizeof(LookupCacheEntry));
++  LOGMAN_THROW_A_FMT(Committed, "Failed to commit the lookup cache");
+@@ -75 +86,0 @@
+-  ctx->SyscallHandler->UnmarkOvercommitRange(PagePointer, TotalCacheSize);
+@@ -84,2 +95 @@
+-  FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(PagePointer),
+-                                      ctx->Config.VirtualMemSize / FEXCore::Utils::FEX_PAGE_SIZE * 8 + CODE_SIZE, false);
++  FEXCore::Allocator::VirtualDecommit(reinterpret_cast<void*>(PagePointer), PageMemory - PagePointer + CODE_SIZE);
+@@ -86,0 +97 @@
++  memset(reinterpret_cast<void*>(PageDirectory), 0, PageDirectorySize);
+@@ -92 +103,2 @@
+-  FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(PagePointer), TotalCacheSize, false);
++  FEXCore::Allocator::VirtualDecommit(reinterpret_cast<void*>(PagePointer), TotalCacheSize);
++  CommitLiveRegions();
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -165,0 +166,2 @@
++  constexpr static size_t PAGE_MAP_INDEX_SHIFT = FEXCore::ilog2(FEXCore::Utils::FEX_PAGE_SIZE / sizeof(uintptr_t));
++
+@@ -196,2 +198,2 @@
+-        const auto Pointers = reinterpret_cast<uintptr_t*>(PagePointer);
+-        auto LocalPagePointer = Pointers[PageIndex];
++        const auto Pointers = PageMapForIndex(PageIndex);
++        auto LocalPagePointer = Pointers ? Pointers[PageIndex] : 0;
+@@ -244,0 +247,4 @@
++          const auto GrowStart = &reinterpret_cast<LookupCacheEntry*>(L1Pointer)[CurrentL1Entries];
++          if (!FEXCore::Allocator::VirtualCommit(GrowStart, CurrentL1Entries * sizeof(LookupCacheEntry))) {
++            return;
++          }
+@@ -260 +266 @@
+-          FEXCore::Allocator::VirtualDontNeed(FirstZeroL1Entry, ZeroMemorySize, false);
++          FEXCore::Allocator::VirtualDecommit(FirstZeroL1Entry, ZeroMemorySize);
+@@ -318,2 +324,2 @@
+-      uintptr_t* Pointers = reinterpret_cast<uintptr_t*>(PagePointer);
+-      uint64_t LocalPagePointer = Pointers[Address];
++      uintptr_t* Pointers = PageMapForIndex(Address);
++      uint64_t LocalPagePointer = Pointers ? Pointers[Address] : 0;
+@@ -355,0 +362 @@
++  void CommitLiveRegions();
+@@ -364,2 +371,2 @@
+-  uintptr_t GetPagePointer() const {
+-    return PagePointer;
++  uintptr_t GetPageDirectory() const {
++    return PageDirectory;
+@@ -401 +408,7 @@
+-      uintptr_t* Pointers = reinterpret_cast<uintptr_t*>(PagePointer);
++      uintptr_t* Pointers = PageMapForIndex(Address);
++      if (!Pointers) {
++        if (!CommitPageMapForIndex(Address)) {
++          return;
++        }
++        Pointers = reinterpret_cast<uintptr_t*>(PagePointer);
++      }
+@@ -407,0 +421,3 @@
++          if (AllocateOffset + SIZE_PER_PAGE < CODE_SIZE) {
++            return;
++          }
+@@ -435,0 +452,4 @@
++    if (!FEXCore::Allocator::VirtualCommit(reinterpret_cast<void*>(PageMemory + NewBase), SIZE_PER_PAGE)) {
++      return 0;
++    }
++
+@@ -437,0 +458,16 @@
++  }
++
++  uintptr_t* PageMapForIndex(uint64_t PageIndex) const {
++    return reinterpret_cast<uintptr_t*>(reinterpret_cast<const uintptr_t*>(PageDirectory)[PageIndex >> PAGE_MAP_INDEX_SHIFT]);
++  }
++
++  bool CommitPageMapForIndex(uint64_t PageIndex) {
++    const uint64_t DirectoryIndex = PageIndex >> PAGE_MAP_INDEX_SHIFT;
++
++    if (!FEXCore::Allocator::VirtualCommit(reinterpret_cast<void*>(PagePointer + DirectoryIndex * FEXCore::Utils::FEX_PAGE_SIZE),
++                                           FEXCore::Utils::FEX_PAGE_SIZE)) {
++      return false;
++    }
++
++    reinterpret_cast<uintptr_t*>(PageDirectory)[DirectoryIndex] = PagePointer;
++    return true;
+@@ -446,0 +483 @@
++  uintptr_t PageDirectory;
+@@ -448,0 +486 @@
++  size_t PageDirectorySize;
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -1329,5 +1329 @@
+-      if (Is64BitMode) {
+-        Segment = Constant(0);
+-      } else {
+-        Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, gs_idx));
+-      }
++      Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, gs_idx));
+@@ -1337,5 +1333 @@
+-      if (Is64BitMode) {
+-        Segment = Constant(0);
+-      } else {
+-        Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, fs_idx));
+-      }
++      Segment = _LoadContextGPR(OpSize::i16Bit, offsetof(FEXCore::Core::CPUState, fs_idx));
+@@ -4773 +4765 @@
+-  IR::BreakDefinition Reason;
++  IR::BreakDefinition Reason {};
+@@ -5145,0 +5138,9 @@
++void OpDispatchBuilder::SYSEXITOp(OpcodeArgs) {
++  if (CTX->HostFeatures.HostType == FEXCore::HostFeatures::HostTypeEnum::Wow64 ||
++      CTX->HostFeatures.HostType == FEXCore::HostFeatures::HostTypeEnum::Arm64ec) {
++    PermissionRestrictedOp(Op);
++  } else {
++    UnimplementedOp(Op);
++  }
++}
++
+@@ -5163,0 +5165,10 @@
++void OpDispatchBuilder::InstructionTooLongOp(OpcodeArgs) {
++  BreakOp(Op, FEXCore::IR::BreakDefinition {
++                .ErrorRegister = 0,
++                .Signal = Core::FAULT_SIGSEGV,
++                .TrapNumber = X86State::X86_TRAPNO_GP,
++                .si_code = 0x80,
++                .InstructionTooLong = true,
++              });
++}
++
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -891,0 +892 @@
++  void SYSEXITOp(OpcodeArgs);
+@@ -1119,0 +1121 @@
++  void InstructionTooLongOp(OpcodeArgs);
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryGroupTables.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryGroupTables.h
+@@ -12,0 +13,5 @@
++  {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_NONE, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
++  {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_F3, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
++  {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_66, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
++  {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_F2, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
++
+@@ -27,0 +33,5 @@
++
++  {OPD(FEXCore::X86Tables::TYPE_GROUP_7, PF_NONE, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
++  {OPD(FEXCore::X86Tables::TYPE_GROUP_7, PF_F3, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
++  {OPD(FEXCore::X86Tables::TYPE_GROUP_7, PF_66, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
++  {OPD(FEXCore::X86Tables::TYPE_GROUP_7, PF_F2, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryTables.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryTables.h
+@@ -20 +20,2 @@
+-  {0x34, 3, &OpDispatchBuilder::UnimplementedOp},
++  {0x34, 1, &OpDispatchBuilder::UnimplementedOp},
++  {0x35, 1, &OpDispatchBuilder::SYSEXITOp},
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -3144 +3144 @@
+-  _StoreMemPairGPR(OpSize::i32Bit, GetMXCSR(), Constant(0xFFC0), MemBase, 24);
++  _StoreMemPairGPR(OpSize::i32Bit, GetMXCSR(), Constant(0xFFFF), MemBase, 24);
+@@ -3160,3 +3160 @@
+-  // Mask out unsupported bits
+-  // Keeps FZ, RC, exception masks, and DAZ
+-  MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(0xFFC0));
++  MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(0xFFFF));
+@@ -3246,4 +3244,2 @@
+-  {
+-    auto NewFSW = _LoadMemGPR(OpSize::i16Bit, MemBase, Constant(2), OpSize::i16Bit, MemOffsetType::SXTX, 1);
+-    ReconstructX87StateFromFSW_Helper(NewFSW);
+-  }
++  auto NewFSW = _LoadMemGPR(OpSize::i16Bit, MemBase, Constant(2), OpSize::i16Bit, MemOffsetType::SXTX, 1);
++  Ref Top = ReconstructX87StateFromFSW_Helper(NewFSW);
+@@ -3257,4 +3253,9 @@
+-  for (uint32_t i = 0; i < Core::CPUState::NUM_MMS; i += 2) {
+-    auto MMRegs = LoadMemPairFPR(OpSize::i128Bit, MemBase, i * 16 + 32);
+-    _StoreContextFPR(OpSize::i128Bit, MMRegs.Low, MMBaseOffset() + i * 16);
+-    _StoreContextFPR(OpSize::i128Bit, MMRegs.High, MMBaseOffset() + (i + 1) * 16);
++  auto SevenConst = Constant(7);
++  const auto StoreSize = ReducedPrecisionMode ? OpSize::i64Bit : OpSize::i128Bit;
++  for (uint32_t i = 0; i < Core::CPUState::NUM_MMS; ++i) {
++    Ref Reg = _LoadMemFPR(OpSize::i128Bit, MemBase, Constant(16 * i + 32), OpSize::i8Bit, MemOffsetType::SXTX, 1);
++    if (ReducedPrecisionMode) {
++      Reg = _F80CVT(OpSize::i64Bit, Reg);
++    }
++    _StoreContextFPRIndexed(Reg, Top, StoreSize, MMBaseOffset(), IR::OpSizeToSize(OpSize::i128Bit));
++    Top = _And(OpSize::i32Bit, Add(OpSize::i32Bit, Top, 1), SevenConst);
+@@ -3276,2 +3277 @@
+-  // Mask out unsupported bits
+-  MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(0xFFC0));
++  MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(0xFFFF));
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -8,0 +9,2 @@
++
++#include <algorithm>
+@@ -21 +23 @@
+-  Ptr = static_cast<uint8_t*>(FEXCore::Allocator::VirtualAlloc(Size, true));
++  Ptr = static_cast<uint8_t*>(FEXCore::Allocator::VirtualReserve(Size, true));
+@@ -25,0 +28,3 @@
++#ifdef _WIN32
++  ::VirtualAlloc(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::FEX_PAGE_SIZE, MEM_COMMIT, PAGE_NOACCESS);
++#endif
+@@ -71,0 +77 @@
++  CodeBufferCommitted.store(CodeBufferBase, std::memory_order_release);
+@@ -75,0 +82,15 @@
++}
++
++void SharedCodeBufferManager::CommitCodeBuffer(uint8_t* End) {
++  static constexpr size_t CommitGranule = 1024 * 1024;
++  auto Committed = CodeBufferCommitted.load(std::memory_order_acquire);
++  if (End <= Committed) {
++    return;
++  }
++  auto NewCommitted = std::min(reinterpret_cast<uint8_t*>(AlignUp(reinterpret_cast<uintptr_t>(End), CommitGranule)), CodeBufferEnd);
++  const bool Result = FEXCore::Allocator::VirtualCommit(Committed, NewCommitted - Committed, true);
++  LOGMAN_THROW_A_FMT(Result, "Failed to commit the code buffer");
++
++  while (Committed < NewCommitted &&
++         !CodeBufferCommitted.compare_exchange_weak(Committed, NewCommitted, std::memory_order_release, std::memory_order_acquire)) {
++  }
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+@@ -69,0 +70 @@
++  std::atomic<uint8_t*> CodeBufferCommitted {};
+@@ -98,0 +100,4 @@
++    if (DesiredOffset > CodeBufferCommitted.load(std::memory_order_acquire)) {
++      CommitCodeBuffer(DesiredOffset);
++    }
++
+@@ -114,0 +120,2 @@
++  void CommitCodeBuffer(uint8_t* End);
++
+--- a/FEXCore/Source/Interface/Core/X86Tables/SecondaryGroupTables.cpp
++++ b/FEXCore/Source/Interface/Core/X86Tables/SecondaryGroupTables.cpp
+@@ -66 +66 @@
+-    {OPD(TYPE_GROUP_6, PF_NONE, 2), 1, X86InstInfo{"LLDT",  TYPE_PRIV, FLAGS_NONE,       0}},
++    {OPD(TYPE_GROUP_6, PF_NONE, 2), 1, X86InstInfo{"LLDT",  TYPE_INST, FLAGS_NONE,       0}},
+@@ -75 +75 @@
+-    {OPD(TYPE_GROUP_6, PF_F3, 2), 1, X86InstInfo{"LLDT",    TYPE_PRIV, FLAGS_NONE,       0}},
++    {OPD(TYPE_GROUP_6, PF_F3, 2), 1, X86InstInfo{"LLDT",    TYPE_INST, FLAGS_NONE,       0}},
+@@ -84 +84 @@
+-    {OPD(TYPE_GROUP_6, PF_66, 2), 1, X86InstInfo{"LLDT",    TYPE_PRIV, FLAGS_NONE,       0}},
++    {OPD(TYPE_GROUP_6, PF_66, 2), 1, X86InstInfo{"LLDT",    TYPE_INST, FLAGS_NONE,       0}},
+@@ -93 +93 @@
+-    {OPD(TYPE_GROUP_6, PF_F2, 2), 1, X86InstInfo{"LLDT",    TYPE_PRIV, FLAGS_NONE,       0}},
++    {OPD(TYPE_GROUP_6, PF_F2, 2), 1, X86InstInfo{"LLDT",    TYPE_INST, FLAGS_NONE,       0}},
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -126,0 +127 @@
++    "  bool InstructionTooLong;",
+@@ -533,0 +535 @@
++        "HasSideEffects": true,
+@@ -573,0 +576 @@
++        "HasSideEffects": true,
+@@ -580,0 +584 @@
++        "HasSideEffects": true,
+--- a/FEXCore/Source/Interface/IR/IRDumper.cpp
++++ b/FEXCore/Source/Interface/IR/IRDumper.cpp
+@@ -324 +324,2 @@
+-  *out << static_cast<uint32_t>(Arg.si_code) << "}";
++  *out << static_cast<uint32_t>(Arg.si_code) << ".";
++  *out << Arg.InstructionTooLong << "}";
+--- a/FEXCore/Source/Interface/IR/IntrusiveIRList.h
++++ b/FEXCore/Source/Interface/IR/IntrusiveIRList.h
+@@ -6,0 +7 @@
++#include <FEXCore/Utils/AllocatorHooks.h>
+@@ -7,0 +9 @@
++#include <FEXCore/Utils/MathUtils.h>
+@@ -9,0 +12 @@
++#include <algorithm>
+@@ -40,0 +44,3 @@
++    if (NewOffset > DataCommitted) {
++      CommitRange(Data, DataCommitted, NewOffset);
++    }
+@@ -49,0 +56,3 @@
++    if (NewOffset > ListCommitted) {
++      CommitRange(List, ListCommitted, NewOffset);
++    }
+@@ -87,0 +97,6 @@
++    if (rhs.DataCurrentOffset > DataCommitted) {
++      CommitRange(Data, DataCommitted, rhs.DataCurrentOffset);
++    }
++    if (rhs.ListCurrentOffset > ListCommitted) {
++      CommitRange(List, ListCommitted, rhs.ListCurrentOffset);
++    }
+@@ -97,0 +113,9 @@
++  void CommitRange(uintptr_t Base, size_t& Committed, size_t End) {
++    const size_t NewCommitted = std::min(FEXCore::AlignUp(End, CommitGranule), MemorySize);
++    const bool Result = FEXCore::Allocator::VirtualCommit(reinterpret_cast<void*>(Base + Committed), NewCommitted - Committed);
++    LOGMAN_THROW_A_FMT(Result, "Failed to commit DualIntrusiveAllocator memory");
++    Committed = NewCommitted;
++  }
++
++  static constexpr size_t CommitGranule = 64 * 1024;
++
+@@ -101,0 +126,2 @@
++  size_t DataCommitted {0};
++  size_t ListCommitted {0};
+@@ -110,0 +137,2 @@
++    DataCommitted = Size;
++    ListCommitted = Size;
+@@ -124 +152,2 @@
+-    Data = PoolObject.ReownOrClaimBuffer();
++    auto Buffer = PoolObject.ReownOrClaimBufferWithSize();
++    Data = Buffer.Ptr;
+@@ -125,0 +155,4 @@
++    if (Buffer.Claimed) {
++      DataCommitted = 0;
++      ListCommitted = 0;
++    }
+--- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
+@@ -452,0 +453,8 @@
++
++#ifdef _WIN32
++  // Windows uses otherwise-dead memory reads to probe stack and guard pages.
++  // The read's exception must survive even when all resulting flags are dead.
++  if (IROp->Op == OP_LOADMEM || IROp->Op == OP_LOADMEMTSO || IROp->Op == OP_LOADMEMX87SVEOPTPREDICATE) {
++    return false;
++  }
++#endif
+--- a/FEXCore/Source/Utils/Allocator.cpp
++++ b/FEXCore/Source/Utils/Allocator.cpp
+@@ -315,0 +316 @@
++OvercommitPtr Overcommit {nullptr};
+@@ -319,0 +321 @@
++  Overcommit = Ptrs.Overcommit;
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -14,0 +15,3 @@
++#ifdef _WIN32
++#include <malloc.h>
++#endif
+--- a/FEXCore/Source/Utils/SpinWaitLock.cpp
++++ b/FEXCore/Source/Utils/SpinWaitLock.cpp
+@@ -8,0 +9,3 @@
++#ifdef __REACTOS__
++  return NanosecondsInSecond;
++#else
+@@ -11,0 +15 @@
++#endif
+--- a/FEXCore/Source/Utils/Threads.cpp
++++ b/FEXCore/Source/Utils/Threads.cpp
+@@ -5,0 +6 @@
++#ifndef _WIN32
+@@ -6,0 +8 @@
++#endif
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -375,0 +376 @@
++  uint64_t GuestExceptionThunk {};
+@@ -425 +426,2 @@
+-    uint16_t _pad : 16;
++    bool InstructionTooLong {};
++    uint8_t _pad;
+--- a/FEXCore/include/FEXCore/HLE/SyscallHandler.h
++++ b/FEXCore/include/FEXCore/HLE/SyscallHandler.h
+@@ -64,0 +65,3 @@
++  virtual uint64_t GetGuestExceptionThunk() {
++    return 0;
++  }
+--- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
++++ b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+@@ -39,0 +40 @@
++using OvercommitPtr = void (*)(const void*, size_t, bool, bool);
+@@ -42,0 +44 @@
++  OvercommitPtr Overcommit;
+@@ -49,3 +51,3 @@
+-inline void* VirtualAlloc(void* Base, size_t Size, bool Execute = false, bool Commit = true) {
+-  // Allocate top-down to avoid polluting the lower VA space, as even on 64-bit some programs (i.e. LuaJIT) require allocations below 4GB.
+-  DWORD Flags = (Commit ? MEM_COMMIT : 0) | MEM_RESERVE | MEM_TOP_DOWN;
++FEX_DEFAULT_VISIBILITY extern OvercommitPtr Overcommit;
++
++inline void* VirtualAllocWithFlags(void* Base, size_t Size, bool Execute, DWORD Flags) {
+@@ -58,5 +60,19 @@
+-  return ::VirtualAlloc2(nullptr, Base, Size, Flags, Execute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE, Execute ? &Parameter : nullptr,
+-                         Execute ? 1 : 0);
+-#else
+-  return ::VirtualAlloc(Base, Size, Flags, Execute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE);
+-#endif
++  void* Result = ::VirtualAlloc2(nullptr, Base, Size, Flags, Execute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE, Execute ? &Parameter : nullptr,
++                                 Execute ? 1 : 0);
++#else
++  void* Result = ::VirtualAlloc(Base, Size, Flags, Execute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE);
++#endif
++  return Result;
++}
++
++inline void* VirtualAlloc(void* Base, size_t Size, bool Execute = false, bool Commit = true) {
++  if (!Commit && !Overcommit) {
++    Commit = true;
++  }
++  // Allocate top-down to avoid polluting the lower VA space, as even on 64-bit some programs (i.e. LuaJIT) require allocations below 4GB.
++  DWORD Flags = (Commit ? MEM_COMMIT : 0) | MEM_RESERVE | MEM_TOP_DOWN;
++  void* Result = VirtualAllocWithFlags(Base, Size, Execute, Flags);
++  if (Result && !Commit) {
++    Overcommit(Result, Size, Execute, true);
++  }
++  return Result;
+@@ -67,0 +84,9 @@
++inline void* VirtualReserve(size_t Size, bool Execute = false) {
++  return VirtualAllocWithFlags(nullptr, Size, Execute, MEM_RESERVE | MEM_TOP_DOWN);
++}
++inline bool VirtualCommit(void* Ptr, size_t Size, bool Execute = false) {
++  return ::VirtualAlloc(Ptr, Size, MEM_COMMIT, Execute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE) != nullptr;
++}
++inline void VirtualDecommit(void* Ptr, size_t Size) {
++  ::VirtualFree(Ptr, Size, MEM_DECOMMIT);
++}
+@@ -69,0 +95,3 @@
++  if (Overcommit) {
++    Overcommit(Ptr, Size, false, false);
++  }
+@@ -78 +106 @@
+-  if (Recommit) {
++  if (Recommit || !Overcommit) {
+@@ -125,0 +154,9 @@
++}
++inline void* VirtualReserve(size_t Size, bool Execute = false) {
++  return VirtualAlloc(Size, Execute, false);
++}
++inline bool VirtualCommit(void* Ptr, size_t Size, bool Execute = false) {
++  return true;
++}
++inline void VirtualDecommit(void* Ptr, size_t Size) {
++  ::madvise(Ptr, Size, MADV_DONTNEED);
+--- a/FEXCore/include/FEXCore/Utils/File.h
++++ b/FEXCore/include/FEXCore/Utils/File.h
+@@ -13,0 +14 @@
++#include <unistd.h>
+--- a/FEXCore/include/FEXCore/Utils/FileLoading.h
++++ b/FEXCore/include/FEXCore/Utils/FileLoading.h
+@@ -7,0 +8 @@
++#include <unistd.h>
+--- a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
++++ b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+@@ -388 +388 @@
+-    auto Result = FEXCore::Allocator::VirtualAlloc(Size);
++    auto Result = FEXCore::Allocator::VirtualReserve(Size);
+@@ -497,0 +498 @@
++    bool Claimed;
+@@ -522,0 +524 @@
++    const bool Claimed = !Buffer;
+@@ -535,0 +538 @@
++      .Claimed = Claimed,
+--- a/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
++++ b/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
+@@ -264 +264 @@
+-#if !defined(_WIN32)
++#if !defined(_WIN32) || defined(__REACTOS__)
+--- a/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
++++ b/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
+@@ -7 +6,0 @@
+-#include <sched.h>
+@@ -10,0 +10 @@
++#include <sched.h>
+--- a/Source/Common/Config.cpp
++++ b/Source/Common/Config.cpp
+@@ -484,0 +485,12 @@
++#ifdef __REACTOS__
++  FEXCore::Config::SetDataDirectory(".\\", false);
++  FEXCore::Config::SetDataDirectory(".\\", true);
++  FEXCore::Config::SetConfigDirectory(".\\", false);
++  FEXCore::Config::SetConfigDirectory(".\\", true);
++  FEXCore::Config::SetConfigFileLocation(".\\FEXConfig.json", false);
++  FEXCore::Config::SetConfigFileLocation(".\\FEXConfig.json", true);
++  FEXCore::Config::Initialize();
++  FEXCore::Config::AddLayer(CreateEnvironmentLayer(envp));
++  FEXCore::Config::Load();
++  return;
++#else
+@@ -524,0 +537 @@
++#endif
+--- a/Source/Windows/ARM64EC/CMakeLists.txt
++++ b/Source/Windows/ARM64EC/CMakeLists.txt
+@@ -22 +22,8 @@
+-target_link_options(arm64ecfex PRIVATE -static -nostdlib -nostartfiles -nodefaultlibs -lc++ -lc++abi -lunwind)
++if (REACTOS_SDK)
++  # The ReactOS SDK toolchain supplies the C++ runtime, the CRT and the import libraries.
++  target_link_options(arm64ecfex PRIVATE -static -nostdlib -nostartfiles)
++elseif (REACTOS)
++  target_link_options(arm64ecfex PRIVATE -static -nostdlib -nostartfiles -lc++ -lc++abi -lunwind -lucrt -lmingwex)
++else()
++  target_link_options(arm64ecfex PRIVATE -static -nostdlib -nostartfiles -nodefaultlibs -lc++ -lc++abi -lunwind)
++endif()
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -0,0 +1 @@
++#define __REACTOS__ 1
+@@ -43,0 +45,8 @@
++  mov w1, #0 // Flags converted from ARM64 contain only NZCV and SS.
++  b begin_simulation_common
++
++.global BeginSimulationFromContext
++BeginSimulationFromContext:
++  mov w1, #1 // An explicit x64 CONTEXT carries the complete EFLAGS value.
++
++begin_simulation_common:
+@@ -79,0 +89,14 @@
++#ifdef __REACTOS__
++  // ReactOS keeps ntdll pure ARM64. Calls from translated x64 code therefore
++  // need a native return bridge instead of ARM64EC entry-thunk resolution.
++  adrp x16, NtDllBase
++  ldr x16, [x16, #:lo12:NtDllBase]
++  cmp x17, x16
++  b.lo resolve_entry_thunk
++  adrp x16, NtDllEnd
++  ldr x16, [x16, #:lo12:NtDllEnd]
++  cmp x17, x16
++  b.lo call_native_ntdll
++
++resolve_entry_thunk:
++#endif
+@@ -97,0 +121,32 @@
++#ifdef __REACTOS__
++
++call_native_ntdll:
++  mov x16, x17
++  mov x17, sp
++  ldp x4, x5, [x17, #0x28]
++  ldp x6, x7, [x17, #0x38]
++  tbz x17, #3, call_native_ntdll_aligned
++  // Keep the native call 16-byte aligned without consuming the x64 return
++  // address. The bridge removes this padding before executing an x64 RET.
++  sub sp, sp, #0x8
++
++call_native_ntdll_aligned:
++  stp q6, q7, [sp, #-0xa0]!
++  stp q8, q9, [sp, #0x20]
++  stp q10, q11, [sp, #0x40]
++  stp q12, q13, [sp, #0x60]
++  stp q14, q15, [sp, #0x80]
++  str x17, [sp, #-0x10]!
++  blr x16
++  ldr x17, [sp], #0x10
++  ldp q8, q9, [sp, #0x20]
++  ldp q10, q11, [sp, #0x40]
++  ldp q12, q13, [sp, #0x60]
++  ldp q14, q15, [sp, #0x80]
++  ldp q6, q7, [sp], #0xa0
++  mov sp, x17
++  mov x8, x0
++  adrp x9, X64ReturnInstr
++  ldr x9, [x9, #:lo12:X64ReturnInstr]
++  b check_target_ec
++#endif
+@@ -105,0 +161,9 @@
++#ifdef __REACTOS__
++#define DIRECT_SYSCALL_WRAPPER(Name, SyscallIdName, WindowsId) \
++  .global Name; \
++  Name:; \
++    adrp x8, SyscallIdName; \
++    ldr x8, [x8, HASH:lo12:SyscallIdName]; \
++    svc HASH 0xffff; \
++    ret
++#else
+@@ -119,0 +184 @@
++#endif
+@@ -138,0 +204,3 @@
++#ifdef __REACTOS__
++  b.lo default_check
++#else
+@@ -139,0 +208 @@
++#endif
+@@ -141 +210 @@
+-  ldr x17, [x17, #:lo12:NtDllRedirectionLUTSize]
++  ldr w17, [x17, #:lo12:NtDllRedirectionLUTSize]
+@@ -142,0 +212,3 @@
++#ifdef __REACTOS__
++  b.hs default_check
++#else
+@@ -143,0 +216 @@
++#endif
+@@ -149,0 +223,10 @@
++#ifdef __REACTOS__
++
++  // ReactOS: targets outside the ntdll LUT (other ARM64EC DLLs) are handed to the loader-installed call checker
++  // captured in PatchCallChecker, which consumes x10/x11 like a regular __os_arm64x_dispatch_call.
++default_check:
++  adrp x9, DefaultCheckCall
++  ldr x9, [x9, #:lo12:DefaultCheckCall]
++  cbz x9, end
++  br x9
++#endif
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -0,0 +1,2 @@
++// Use ReactOS native dispatch while building against the LLVM-MinGW SDK.
++#define FEX_NATIVE_ARM64_NTDLL 1
+@@ -54,0 +57,3 @@
++#ifdef __REACTOS__
++#include <new>
++#endif
+@@ -62,0 +68,6 @@
++#ifdef __REACTOS__
++
++#ifndef STATUS_EXECUTABLE_MEMORY_WRITE
++#define STATUS_EXECUTABLE_MEMORY_WRITE ((NTSTATUS)0xC0000723L)
++#endif
++#endif
+@@ -77,0 +89,4 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++uintptr_t NtDllEnd;
++void* DefaultCheckCall;
++#endif
+@@ -100,0 +116,8 @@
++#ifdef __REACTOS__
++  explicit ThreadCPUArea(_TEB* TEB)
++    : Area(TEB ? *reinterpret_cast<CHPE_V2_CPU_AREA_INFO**>(reinterpret_cast<uintptr_t>(TEB) + TEBCPUAreaOffset) : nullptr) {}
++
++  explicit operator bool() const {
++    return Area != nullptr;
++  }
++#else
+@@ -102,0 +126 @@
++#endif
+@@ -134 +158,4 @@
+-  bool InLockedRWXRead {};
++  fextl::vector<bool> PendingRWXReads;
++#ifdef __REACTOS__
++  uint64_t EmulatorStack {};
++#endif
+@@ -151,0 +179,7 @@
++#ifdef __REACTOS__
++  THREAD_BASIC_INFORMATION Info {};
++  const NTSTATUS Err = NtQueryInformationThread(Thread, ThreadBasicInformation, &Info, sizeof(Info), nullptr);
++  if (Err) {
++    return {Err, ThreadCPUArea(nullptr)};
++  }
++#else
+@@ -153,0 +188 @@
++#endif
+@@ -163,0 +199,18 @@
++#ifdef __REACTOS__
++
++void DestroyThreadState(FEXCore::Core::InternalThreadState* Thread) {
++  auto* Frontend = GetFrontendThreadData(Thread);
++  const uint64_t EmulatorStack = Frontend ? Frontend->EmulatorStack : 0;
++
++  delete Frontend;
++
++  // GDT and LDT are mirrored, only free one.
++  delete[] Thread->CurrentFrame->State.segment_arrays[FEXCore::Core::CPUState::SEGMENT_ARRAY_INDEX_GDT];
++
++  FEX::Windows::CallRetStack::DestroyThread(Thread);
++  CTX->DestroyThread(Thread);
++  if (EmulatorStack) {
++    ::VirtualFree(reinterpret_cast<void*>(EmulatorStack), 0, MEM_RELEASE);
++  }
++}
++#endif
+@@ -178,0 +232,12 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++
++  // ReactOS ntdll is pure ARM64 and carries no CHPE metadata / redirection table. Leave the LUT empty in that case.
++  if (!LoadConfig ||
++      Size < __builtin_offsetof(_IMAGE_LOAD_CONFIG_DIRECTORY64, CHPEMetadataPointer) + sizeof(LoadConfig->CHPEMetadataPointer) ||
++      !LoadConfig->CHPEMetadataPointer) {
++    NtDllRedirectionLUT = nullptr;
++    NtDllRedirectionLUTSize = 0;
++    return;
++  }
++
++#endif
+@@ -179,0 +245,9 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++
++  if (!CHPEMetadata->RedirectionMetadata || !CHPEMetadata->RedirectionMetadataCount) {
++    NtDllRedirectionLUT = nullptr;
++    NtDllRedirectionLUTSize = 0;
++    return;
++  }
++
++#endif
+@@ -185,0 +260,8 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++  if (NtAllocateVirtualMemoryNative(NtCurrentProcess(), reinterpret_cast<void**>(&NtDllRedirectionLUT), 0, &AllocSize, MEM_COMMIT | MEM_RESERVE,
++                                    PAGE_READWRITE) < 0) {
++    NtDllRedirectionLUT = nullptr;
++    NtDllRedirectionLUTSize = 0;
++    return;
++  }
++#else
+@@ -187,0 +270 @@
++#endif
+@@ -201,0 +285,15 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++  // Nothing patches ntdll before FEX loads on ReactOS, so the regular export is safe here and does not depend on the
++  // parsed syscall ids being valid yet.
++  ULONG Prot {};
++  if (NtProtectVirtualMemory(NtCurrentProcess(), &ProtAddress, &ProtSize, PAGE_READWRITE, &Prot) < 0) {
++    return;
++  }
++
++  *reinterpret_cast<T*>(Address) = Data;
++
++  ProtAddress = Address;
++  ProtSize = sizeof(T);
++  ULONG Ignored;
++  NtProtectVirtualMemory(NtCurrentProcess(), &ProtAddress, &ProtSize, Prot, &Ignored);
++#else
+@@ -205,0 +304 @@
++#endif
+@@ -214,0 +314,7 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++  // Remember the loader-installed call checker so CheckCall can fall back to it for non-ntdll targets.
++  const auto DefaultCheckCallSlot = reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(Module) + CHPEMetadata->__os_arm64x_dispatch_call);
++  if (*DefaultCheckCallSlot != &CheckCall) {
++    DefaultCheckCall = *DefaultCheckCallSlot;
++  }
++#endif
+@@ -262,0 +369,21 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++
++// Native ReactOS ARM64 stubs are `svc #id; ret`. Older stubs are `movz x8, #id; svc #0; ret`.
++uint64_t ParseReactOSSyscallNumber(HMODULE NtDll, const char* Name) {
++  const auto* Stub = reinterpret_cast<const uint32_t*>(GetProcAddress(NtDll, Name));
++  if (!Stub) {
++    return ~0ULL;
++  }
++
++  if ((Stub[0] & 0xFFE0001F) == 0xD4000001 && Stub[1] == 0xD65F03C0) {
++    const uint64_t Service = (Stub[0] >> 5) & 0xFFFF;
++    // 0xffff selects the dynamic x8 bridge, not a fixed service number.
++    return Service == 0xFFFF ? ~0ULL : Service;
++  }
++
++  if ((Stub[0] & 0xFFE0001F) != 0xD2800008 || Stub[1] != 0xD4000001 || Stub[2] != 0xD65F03C0) {
++    return ~0ULL;
++  }
++  return (*Stub >> 5) & 0xFFFF;
++}
++#endif
+@@ -272,0 +400,7 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++
++  NtDllEnd = NtDllBase + RtlImageNtHeader(NtDll)->OptionalHeader.SizeOfImage;
++  WineNtContinueSyscallId = ParseReactOSSyscallNumber(NtDll, "ZwContinue");
++  WineNtAllocateVirtualMemorySyscallId = ParseReactOSSyscallNumber(NtDll, "ZwAllocateVirtualMemory");
++  WineNtProtectVirtualMemorySyscallId = ParseReactOSSyscallNumber(NtDll, "ZwProtectVirtualMemory");
++#endif
+@@ -302 +436 @@
+-  uint64_t Pad[4]; // Only present on newer Windows versions, likely for SVE.
++  uint64_t Pad[4]; // ContextEx on ReactOS; reserved space on newer Windows.
+@@ -384,0 +519,8 @@
++    State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = (Context.FltSave.StatusWord >> 1) & 1;
++    State.flags[FEXCore::X86State::X87FLAG_ZE_LOC] = (Context.FltSave.StatusWord >> 2) & 1;
++    State.flags[FEXCore::X86State::X87FLAG_OE_LOC] = (Context.FltSave.StatusWord >> 3) & 1;
++    State.flags[FEXCore::X86State::X87FLAG_UE_LOC] = (Context.FltSave.StatusWord >> 4) & 1;
++    State.flags[FEXCore::X86State::X87FLAG_PE_LOC] = (Context.FltSave.StatusWord >> 5) & 1;
++    State.flags[FEXCore::X86State::X87FLAG_SF_LOC] = (Context.FltSave.StatusWord >> 6) & 1;
++    State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = (Context.FltSave.StatusWord >> 7) & 1;
++    State.flags[FEXCore::X86State::X87FLAG_B_LOC] = (Context.FltSave.StatusWord >> 15) & 1;
+@@ -385,0 +528 @@
++    State.mxcsr = Context.MxCsr & 0xFFFF;
+@@ -566 +709 @@
+-extern "C" void SyncThreadContext(CONTEXT* Context) {
++extern "C" void SyncThreadContext(CONTEXT* Context, bool FullContext) {
+@@ -575,2 +718,4 @@
+-  uint32_t StateEFlags = CTX->ReconstructCompactedEFLAGS(Thread, false, nullptr, 0);
+-  Context->EFlags = (Context->EFlags & ECValidEFlagsMask) | (StateEFlags & ~ECValidEFlagsMask);
++  if (!FullContext) {
++    uint32_t StateEFlags = CTX->ReconstructCompactedEFLAGS(Thread, false, nullptr, 0);
++    Context->EFlags = (Context->EFlags & ECValidEFlagsMask) | (StateEFlags & ~ECValidEFlagsMask);
++  }
+@@ -586,0 +732 @@
++#ifndef __REACTOS__
+@@ -587,0 +734 @@
++#endif
+@@ -601,0 +749,5 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++  if (const auto EcCodeBitmap = *reinterpret_cast<uint64_t*>(reinterpret_cast<uintptr_t>(reinterpret_cast<__TEB*>(NtCurrentTeb())->Peb) + 0x368)) {
++    OvercommitTracker->MarkRange(EcCodeBitmap, 1ULL << 32);
++  }
++#endif
+@@ -605 +757 @@
+-  FEX::Windows::Allocator::SetupHooks(NtDll);
++  FEX::Windows::Allocator::SetupHooks(NtDll, nullptr);
+@@ -611,0 +764,6 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++
++  if (!CTX) {
++    return STATUS_NO_MEMORY;
++  }
++#endif
+@@ -614,0 +773,5 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++  if (!CTX->InitCore()) {
++    return STATUS_UNSUCCESSFUL;
++  }
++#else
+@@ -615,0 +779 @@
++#endif
+@@ -626,0 +791,16 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++  // With kernel-managed executable writes enabled by the tracker, writing into a fresh RWX page would trap before any
++  // thread state exists. Fill the page while it is RW, then make it RX.
++  X64ReturnInstr = ::VirtualAlloc(nullptr, FEXCore::Utils::FEX_PAGE_SIZE, MEM_COMMIT | MEM_TOP_DOWN, PAGE_READWRITE);
++  if (!X64ReturnInstr) {
++    return STATUS_NO_MEMORY;
++  }
++  *reinterpret_cast<uint8_t*>(X64ReturnInstr) = 0xc3;
++  DWORD OldProtection;
++  if (!::VirtualProtect(X64ReturnInstr, FEXCore::Utils::FEX_PAGE_SIZE, PAGE_EXECUTE_READ, &OldProtection)) {
++    return STATUS_UNSUCCESSFUL;
++  }
++  ::FlushInstructionCache(GetCurrentProcess(), X64ReturnInstr, 1);
++  InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(X64ReturnInstr), FEXCore::Utils::FEX_PAGE_SIZE,
++                                                          PAGE_EXECUTE_READ);
++#else
+@@ -630,0 +811 @@
++#endif
+@@ -632,0 +814,12 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_ARM64_NTDLL)
++  if (!KiUserExceptionDispatcherFFS) {
++    return STATUS_ENTRYPOINT_NOT_FOUND;
++  }
++  // Pure ARM64 ntdll has no redirection LUT; the export itself is the native dispatcher then.
++  const uintptr_t KiUserExceptionDispatcherRVA = KiUserExceptionDispatcherFFS - NtDllBase;
++  if (NtDllRedirectionLUT && KiUserExceptionDispatcherRVA < NtDllRedirectionLUTSize) {
++    Exception::KiUserExceptionDispatcher = NtDllRedirectionLUT[KiUserExceptionDispatcherRVA] + NtDllBase;
++  } else {
++    Exception::KiUserExceptionDispatcher = KiUserExceptionDispatcherFFS;
++  }
++#else
+@@ -633,0 +827 @@
++#endif
+@@ -683,0 +878,12 @@
++#ifdef __REACTOS__
++  // Kernel-managed executable writes surface as STATUS_IN_PAGE_ERROR carrying STATUS_EXECUTABLE_MEMORY_WRITE.
++  const bool ManagedExecutableWrite = Exception->ExceptionCode == STATUS_IN_PAGE_ERROR && Exception->NumberParameters == 3 && Exception->ExceptionInformation[0] == 1 && Exception->ExceptionInformation[2] == static_cast<ULONG_PTR>(STATUS_EXECUTABLE_MEMORY_WRITE);
++  const uint64_t FaultAddress = Exception->NumberParameters > 1 ? static_cast<uint64_t>(Exception->ExceptionInformation[1]) : 0;
++
++  if (ManagedExecutableWrite && InvalidationTracker &&
++      InvalidationTracker->HandleJitCodeWrite(Thread, NativeContext->Pc, FaultAddress)) {
++    return true;
++  }
++
++  if (Exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
++#else
+@@ -685,0 +892 @@
++#endif
+@@ -695,0 +903,5 @@
++#ifdef __REACTOS__
++  }
++
++  if (Exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || ManagedExecutableWrite) {
++#endif
+@@ -697 +909,2 @@
+-    if (InvalidationTracker && InvalidationTracker->HandleRWXAccessViolation(Thread, NativeContext->Pc, FaultAddress)) {
++    if (Exception->ExceptionInformation[0] == EXCEPTION_WRITE_FAULT && InvalidationTracker &&
++        InvalidationTracker->HandleRWXAccessViolation(Thread, NativeContext->Pc, FaultAddress)) {
+@@ -757 +970 @@
+-        Cont = OvercommitTracker->HandleAccessViolation(FaultAddress);
++        Cont = OvercommitTracker->HandleAccessViolation(FaultAddress, Exception->ExceptionInformation[0]);
+@@ -792,2 +1005,2 @@
+-    // MEM_RESET(_UNDO) ignores the passed permissions
+-    if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
++    // A reservation has no accessible pages; MEM_RESET(_UNDO) ignores permissions.
++    if (!Status && (Type & MEM_COMMIT) && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
+@@ -884,0 +1098,4 @@
++#ifdef __REACTOS__
++  // A cross-process write leaves the pages dirty (untracked); re-arm write tracking for any RWX intervals in the range.
++  InvalidationTracker->ReprotectRWXIntervals(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size));
++#endif
+@@ -893 +1110 @@
+-  auto& InLockedRWXRead = GetFrontendThreadData(ThreadState)->InLockedRWXRead;
++  auto& Pending = GetFrontendThreadData(ThreadState)->PendingRWXReads;
+@@ -895,14 +1112,12 @@
+-    ThreadCreationMutex.lock();
+-    CTX->GetCodeInvalidationMutex().lock();
+-    if (InvalidationTracker->BeginUntrackedWriteLocked(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size))) {
+-      InLockedRWXRead = true;
+-    } else {
+-      CTX->GetCodeInvalidationMutex().unlock();
+-      ThreadCreationMutex.unlock();
+-    }
+-  } else {
+-    if (InLockedRWXRead) {
+-      InLockedRWXRead = false;
+-      CTX->GetCodeInvalidationMutex().unlock();
+-      ThreadCreationMutex.unlock();
+-    }
++    std::scoped_lock Lock(ThreadCreationMutex);
++    std::scoped_lock CodeLock(CTX->GetCodeInvalidationMutex());
++    Pending.push_back(InvalidationTracker->BeginUntrackedWriteLocked(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size)));
++  } else if (!Pending.empty()) {
++    const bool Tracked = Pending.back();
++    Pending.pop_back();
++    if (!Tracked) {
++      return;
++    }
++    std::scoped_lock Lock(ThreadCreationMutex);
++    std::scoped_lock CodeLock(CTX->GetCodeInvalidationMutex());
++    InvalidationTracker->EndUntrackedWriteLocked(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size));
+@@ -915,0 +1131,7 @@
++#ifdef __REACTOS__
++
++  if (!CPUArea || !CTX) {
++    FEX::Windows::DeinitCRTThread();
++    return STATUS_UNSUCCESSFUL;
++  }
++#endif
+@@ -919,0 +1142,7 @@
++#ifdef __REACTOS__
++  // The CPU area is only published once the thread state is fully constructed (see below).
++  if (!EmulatorStack) {
++    FEX::Windows::DeinitCRTThread();
++    return STATUS_NO_MEMORY;
++  }
++#else
+@@ -921,0 +1151 @@
++#endif
+@@ -923,0 +1154,7 @@
++#ifdef __REACTOS__
++  if (!Thread) {
++    ::VirtualFree(reinterpret_cast<void*>(EmulatorStack), 0, MEM_RELEASE);
++    FEX::Windows::DeinitCRTThread();
++    return STATUS_NO_MEMORY;
++  }
++#endif
+@@ -926,0 +1164,9 @@
++#ifdef __REACTOS__
++  auto NewSegments = new (std::nothrow) FEXCore::Core::CPUState::gdt_segment[32]();
++  if (!NewSegments) {
++    CTX->DestroyThread(Thread);
++    ::VirtualFree(reinterpret_cast<void*>(EmulatorStack), 0, MEM_RELEASE);
++    FEX::Windows::DeinitCRTThread();
++    return STATUS_NO_MEMORY;
++  }
++#else
+@@ -927,0 +1174 @@
++#endif
+@@ -944,0 +1192 @@
++#ifndef __REACTOS__
+@@ -945,0 +1194 @@
++#endif
+@@ -947,0 +1197 @@
++#ifndef __REACTOS__
+@@ -948,0 +1199 @@
++#endif
+@@ -950,0 +1202 @@
++#ifndef __REACTOS__
+@@ -951,0 +1204 @@
++#endif
+@@ -965,0 +1219,11 @@
++#ifdef __REACTOS__
++  Thread->FrontendPtr = new (std::nothrow) FrontendThreadData {.EmulatorStack = EmulatorStack};
++  if (!Thread->FrontendPtr) {
++    delete[] NewSegments;
++    FEX::Windows::CallRetStack::DestroyThread(Thread);
++    CTX->DestroyThread(Thread);
++    ::VirtualFree(reinterpret_cast<void*>(EmulatorStack), 0, MEM_RELEASE);
++    FEX::Windows::DeinitCRTThread();
++    return STATUS_NO_MEMORY;
++  }
++#else
+@@ -966,0 +1231 @@
++#endif
+@@ -969,0 +1235,7 @@
++#ifdef __REACTOS__
++    if (!Threads.emplace(ThreadTID, Thread).second) {
++      DestroyThreadState(Thread);
++      FEX::Windows::DeinitCRTThread();
++      return STATUS_OBJECT_NAME_COLLISION;
++    }
++#else
+@@ -970,0 +1243 @@
++#endif
+@@ -975,0 +1249,5 @@
++#ifdef __REACTOS__
++  CPUArea.EmulatorStackLimit() = EmulatorStack;
++  CPUArea.EmulatorStackBase() = EmulatorStack + EmulatorStackSize;
++  CPUArea.StateFrame() = Thread->CurrentFrame;
++#endif
+@@ -976,0 +1255,4 @@
++#ifdef __REACTOS__
++  CPUArea.DispatcherLoopTopEnterEC() = EnterEC;
++  CPUArea.DispatcherLoopTopEnterECFillSRA() = EnterECFillSRA;
++#endif
+@@ -986 +1268,6 @@
+-  auto ThreadDup = FEX::Windows::DupHandle(Thread, THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME);
++  auto ThreadDup = FEX::Windows::DupHandle(Thread, THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT);
++#ifdef __REACTOS__
++  if (!ThreadDup) {
++    return STATUS_ACCESS_DENIED;
++  }
++#endif
+@@ -994,0 +1282,60 @@
++#ifdef __REACTOS__
++  bool Suspended = false;
++  if (!Self) {
++    // If we are suspending a thread that isn't ourselves, try to suspend it first so we know internal JIT locks aren't being held.
++    if (auto Err = NtSuspendThread(*ThreadDup, nullptr); Err) {
++      return Err;
++    }
++    Suspended = true;
++
++    // ReactOS exposes the native ARM64 context API to the emulator.
++    ARM64_NT_CONTEXT TmpContext {
++      .ContextFlags = CONTEXT_ARM64_INTEGER,
++    };
++
++    // NtSuspendThread may return before the thread has stopped. Synchronize before destroying its JIT state.
++    if (auto Err = NtGetContextThread(*ThreadDup, reinterpret_cast<CONTEXT*>(&TmpContext)); Err) {
++      NtResumeThread(*ThreadDup, nullptr);
++      return Err;
++    }
++  }
++
++  const auto [CPUAreaStatus, CPUArea] = GetThreadCPUArea(*ThreadDup);
++  FEXCore::Core::InternalThreadState* ThreadState {};
++  NTSTATUS CleanupStatus = STATUS_SUCCESS;
++
++  {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    auto it = Threads.find(ThreadTID);
++    if (it != Threads.end()) {
++      if (CPUAreaStatus) {
++        CleanupStatus = CPUAreaStatus;
++      } else if (!CPUArea || CPUArea.ThreadState() != it->second) {
++        CleanupStatus = STATUS_UNSUCCESSFUL;
++      } else {
++        ThreadState = it->second;
++        Threads.erase(it);
++        if (StatAllocHandler) {
++          StatAllocHandler->DeallocateSlot(ThreadState->ThreadStats);
++        }
++      }
++    }
++  }
++
++  if (!ThreadState) {
++    if (Suspended) {
++      NtResumeThread(*ThreadDup, nullptr);
++    }
++    return CleanupStatus;
++  }
++
++  CPUArea.Area->SuspendDoorbell = nullptr;
++  CPUArea.StateFrame() = nullptr;
++  CPUArea.ThreadState() = nullptr;
++  CPUArea.DispatcherLoopTopEnterEC() = 0;
++  CPUArea.DispatcherLoopTopEnterECFillSRA() = 0;
++  CPUArea.EmulatorStackLimit() = 0;
++  CPUArea.EmulatorStackBase() = 0;
++
++  DestroyThreadState(ThreadState);
++#else
+@@ -1030,0 +1378 @@
++#endif
+--- a/Source/Windows/ARM64EC/libarm64ecfex.def
++++ b/Source/Windows/ARM64EC/libarm64ecfex.def
+@@ -11,0 +12 @@
++  BeginSimulationFromContext DATA
+--- a/Source/Windows/CMakeLists.txt
++++ b/Source/Windows/CMakeLists.txt
+@@ -2,0 +3,8 @@
++  set(dlltool_machine_args)
++  if (REACTOS AND ARCHITECTURE_arm64ec)
++    # ReactOS passes a generic llvm-dlltool rather than the arm64ec-w64-mingw32 wrapper.
++    list(APPEND dlltool_machine_args -m arm64ec)
++  elseif (REACTOS AND ARCHITECTURE_arm64)
++    list(APPEND dlltool_machine_args -m arm64)
++  endif()
++
+@@ -5 +13 @@
+-    COMMAND ${CMAKE_DLLTOOL} -d ${CMAKE_CURRENT_SOURCE_DIR}/Defs/${name}.def -k -l lib${name_ex}.a
++    COMMAND ${CMAKE_DLLTOOL} ${dlltool_machine_args} -d ${CMAKE_CURRENT_SOURCE_DIR}/Defs/${name}.def -k -l lib${name_ex}.a
+@@ -18,3 +26,8 @@
+-execute_process(COMMAND ${CMAKE_CXX_COMPILER} ${CMAKE_CXX_FLAGS} -print-libgcc-file-name
+-  OUTPUT_VARIABLE LIBGCC_PATH
+-  OUTPUT_STRIP_TRAILING_WHITESPACE)
++if (REACTOS_SDK)
++  # The ReactOS SDK toolchain links the matching compiler-rt builtins itself.
++  set(LIBGCC_PATH "")
++else()
++  execute_process(COMMAND ${CMAKE_CXX_COMPILER} ${CMAKE_CXX_FLAGS} -print-libgcc-file-name
++    OUTPUT_VARIABLE LIBGCC_PATH
++    OUTPUT_STRIP_TRAILING_WHITESPACE)
++endif()
+@@ -33,0 +47,4 @@
++
++if (BUILD_TESTING AND ARCHITECTURE_arm64)
++  add_subdirectory(../Tools/TestHarnessRunner ${CMAKE_CURRENT_BINARY_DIR}/TestHarnessRunner)
++endif()
+--- a/Source/Windows/Common/Allocator.cpp
++++ b/Source/Windows/Common/Allocator.cpp
+@@ -17 +17 @@
+-void SetupHooks(HMODULE ntdll) {
++void SetupHooks(HMODULE ntdll, FEXCore::Allocator::OvercommitPtr Overcommit) {
+@@ -22,0 +23 @@
++    .Overcommit = Overcommit,
+--- a/Source/Windows/Common/Allocator.h
++++ b/Source/Windows/Common/Allocator.h
+@@ -6 +6 @@
+-void SetupHooks(HMODULE ntdll);
++void SetupHooks(HMODULE ntdll, FEXCore::Allocator::OvercommitPtr Overcommit);
+--- a/Source/Windows/Common/CPUFeatures.cpp
++++ b/Source/Windows/Common/CPUFeatures.cpp
+@@ -82,0 +83,2 @@
++  // ReactOS does not enable EL0 MOPS or handle interrupted MOPS sequences.
++  HostFeatures.SupportsMOPS = false;
+@@ -127,5 +129,2 @@
+-  const auto FamilyIdentifier = CPUIDResult01.eax;
+-  CpuInfo.ProcessorLevel = ((FamilyIdentifier >> 8) & 0xf) + ((FamilyIdentifier >> 20) & 0xff); // Family
+-  CpuInfo.ProcessorRevision = (FamilyIdentifier & 0xf0000) >> 4;                                // Extended Model
+-  CpuInfo.ProcessorRevision |= (FamilyIdentifier & 0xf0) << 4;                                  // Model
+-  CpuInfo.ProcessorRevision |= FamilyIdentifier & 0xf;                                          // Stepping
++  CpuInfo.ProcessorLevel = 15;
++  CpuInfo.ProcessorRevision = 0x40a;
+@@ -167 +166 @@
+-  Info->ProcessorFeatureBits = CpuInfo.ProcessorFeatureBits;
++  Info->ProcessorFeatureBits = 0;
+--- a/Source/Windows/Common/CRT/Alloc.cpp
++++ b/Source/Windows/Common/CRT/Alloc.cpp
+@@ -9 +9 @@
+-void* calloc(size_t NumOfElements, size_t SizeOfElements) {
++DLLEXPORT_FUNC(void*, calloc, (size_t NumOfElements, size_t SizeOfElements)) {
+@@ -13 +13 @@
+-void free(void* Memory) {
++DLLEXPORT_FUNC(void, free, (void* Memory)) {
+@@ -17 +17 @@
+-void* malloc(size_t Size) {
++DLLEXPORT_FUNC(void*, malloc, (size_t Size)) {
+@@ -21 +21 @@
+-void* realloc(void* Memory, size_t NewSize) {
++DLLEXPORT_FUNC(void*, realloc, (void* Memory, size_t NewSize)) {
+--- a/Source/Windows/Common/CRT/CRT.cpp
++++ b/Source/Windows/Common/CRT/CRT.cpp
+@@ -43,0 +44 @@
++  rpfree(rpmalloc(1));
+--- a/Source/Windows/Common/CRT/IO.cpp
++++ b/Source/Windows/Common/CRT/IO.cpp
+@@ -30,0 +31,4 @@
++#ifndef W_OK
++#define W_OK 2
++#endif
++
+@@ -121,2 +125,2 @@
+-// io.h File Operatons
+-DLLEXPORT_FUNC(int, _wsopen, (const wchar_t* Filename, int OpenFlag, int ShareFlag, ...)) {
++namespace {
++int WSOpen(const wchar_t* Filename, int OpenFlag, int ShareFlag, int PermMode) {
+@@ -124,9 +128,2 @@
+-  if (OpenFlag & _O_CREAT) {
+-    va_list VA;
+-    int PermMode;
+-    va_start(VA, ShareFlag);
+-    PermMode = va_arg(VA, int);
+-    va_end(VA);
+-    if (!(PermMode & _S_IWRITE)) {
+-      Attrs = FILE_ATTRIBUTE_READONLY;
+-    }
++  if ((OpenFlag & _O_CREAT) && !(PermMode & _S_IWRITE)) {
++    Attrs = FILE_ATTRIBUTE_READONLY;
+@@ -165,13 +162 @@
+-DLLEXPORT_FUNC(int, _wopen, (const wchar_t* Filename, int OpenFlag, ...)) {
+-  if (OpenFlag & _O_CREAT) {
+-    va_list VA;
+-    int PermMode;
+-    va_start(VA, OpenFlag);
+-    PermMode = va_arg(VA, int);
+-    va_end(VA);
+-    return _wsopen(Filename, OpenFlag, _SH_DENYNO, PermMode);
+-  }
+-  return _wsopen(Filename, OpenFlag, _SH_DENYNO);
+-}
+-
+-DLLEXPORT_FUNC(int, _sopen, (const char* Filename, int OpenFlag, int ShareFlag, ...)) {
++int SOpen(const char* Filename, int OpenFlag, int ShareFlag, int PermMode) {
+@@ -182,11 +167 @@
+-  int ret = 0;
+-  if (OpenFlag & _O_CREAT) {
+-    va_list VA;
+-    int PermMode;
+-    va_start(VA, ShareFlag);
+-    PermMode = va_arg(VA, int);
+-    va_end(VA);
+-    ret = _wopen(FilenameW.Buffer, OpenFlag, ShareFlag, PermMode);
+-  } else {
+-    ret = _wopen(FilenameW.Buffer, OpenFlag, ShareFlag);
+-  }
++  int ret = WSOpen(FilenameW.Buffer, OpenFlag, ShareFlag, PermMode);
+@@ -196,0 +172,30 @@
++int OpenPermMode(int OpenFlag, va_list VA) {
++  return (OpenFlag & _O_CREAT) ? va_arg(VA, int) : 0;
++}
++} // namespace
++
++// io.h File Operatons
++DLLEXPORT_FUNC(int, _wsopen, (const wchar_t* Filename, int OpenFlag, int ShareFlag, ...)) {
++  va_list VA;
++  va_start(VA, ShareFlag);
++  int PermMode = OpenPermMode(OpenFlag, VA);
++  va_end(VA);
++  return WSOpen(Filename, OpenFlag, ShareFlag, PermMode);
++}
++
++DLLEXPORT_FUNC(int, _wopen, (const wchar_t* Filename, int OpenFlag, ...)) {
++  va_list VA;
++  va_start(VA, OpenFlag);
++  int PermMode = OpenPermMode(OpenFlag, VA);
++  va_end(VA);
++  return WSOpen(Filename, OpenFlag, _SH_DENYNO, PermMode);
++}
++
++DLLEXPORT_FUNC(int, _sopen, (const char* Filename, int OpenFlag, int ShareFlag, ...)) {
++  va_list VA;
++  va_start(VA, ShareFlag);
++  int PermMode = OpenPermMode(OpenFlag, VA);
++  va_end(VA);
++  return SOpen(Filename, OpenFlag, ShareFlag, PermMode);
++}
++
+@@ -198,9 +203,5 @@
+-  if (OpenFlag & _O_CREAT) {
+-    va_list VA;
+-    int PermMode;
+-    va_start(VA, OpenFlag);
+-    PermMode = va_arg(VA, int);
+-    va_end(VA);
+-    return _sopen(Filename, OpenFlag, _SH_DENYNO, PermMode);
+-  }
+-  return _sopen(Filename, OpenFlag, _SH_DENYNO);
++  va_list VA;
++  va_start(VA, OpenFlag);
++  int PermMode = OpenPermMode(OpenFlag, VA);
++  va_end(VA);
++  return SOpen(Filename, OpenFlag, _SH_DENYNO, PermMode);
+@@ -210,9 +211,15 @@
+-  if (OpenFlag & _O_CREAT) {
+-    va_list VA;
+-    int PermMode;
+-    va_start(VA, OpenFlag);
+-    PermMode = va_arg(VA, int);
+-    va_end(VA);
+-    return _open(Filename, OpenFlag, PermMode);
+-  }
+-  return _open(Filename, OpenFlag);
++  va_list VA;
++  va_start(VA, OpenFlag);
++  int PermMode = OpenPermMode(OpenFlag, VA);
++  va_end(VA);
++  return SOpen(Filename, OpenFlag, _SH_DENYNO, PermMode);
++}
++
++DLLEXPORT_FUNC(errno_t, _wsopen_dispatch, (const wchar_t* Filename, int OpenFlag, int ShareFlag, int PermMode, int* FileHandle, int Secure)) {
++  *FileHandle = WSOpen(Filename, OpenFlag, ShareFlag, PermMode);
++  return *FileHandle == -1 ? errno : 0;
++}
++
++DLLEXPORT_FUNC(errno_t, _sopen_dispatch, (const char* Filename, int OpenFlag, int ShareFlag, int PermMode, int* FileHandle, int Secure)) {
++  *FileHandle = SOpen(Filename, OpenFlag, ShareFlag, PermMode);
++  return *FileHandle == -1 ? errno : 0;
+@@ -226 +233 @@
+-int close(int FileHandle) {
++DLLEXPORT_FUNC(int, close, (int FileHandle)) {
+@@ -230 +237 @@
+-int64_t _lseeki64(int FileHandle, int64_t Offset, int Origin) {
++DLLEXPORT_FUNC(int64_t, _lseeki64, (int FileHandle, int64_t Offset, int Origin)) {
+@@ -242 +249 @@
+-long lseek(int FileHandle, long Offset, int Origin) {
++DLLEXPORT_FUNC(long, lseek, (int FileHandle, long Offset, int Origin)) {
+@@ -246 +253 @@
+-int64_t _telli64(int FileHandle) {
++DLLEXPORT_FUNC(int64_t, _telli64, (int FileHandle)) {
+@@ -258 +265 @@
+-int read(int FileHandle, void* DstBuf, unsigned int MaxCharCount) {
++DLLEXPORT_FUNC(int, read, (int FileHandle, void* DstBuf, unsigned int MaxCharCount)) {
+@@ -272 +279 @@
+-int write(int FileHandle, const void* Buf, unsigned int MaxCharCount) {
++DLLEXPORT_FUNC(int, write, (int FileHandle, const void* Buf, unsigned int MaxCharCount)) {
+@@ -284 +291 @@
+-int _chsize(int FileHandle, long Length) {
++DLLEXPORT_FUNC(int, _chsize, (int FileHandle, long Length)) {
+@@ -321 +328 @@
+-  int Ret = _wopen(Filename, OpenFlag, _S_IWRITE | _S_IREAD);
++  int Ret = WSOpen(Filename, OpenFlag, _SH_DENYNO, _S_IWRITE | _S_IREAD);
+@@ -328 +335 @@
+-FILE* fopen(const char* __restrict__ Filename, const char* __restrict__ Mode) {
++DLLEXPORT_FUNC(FILE*, fopen, (const char* __restrict__ Filename, const char* __restrict__ Mode)) {
+@@ -330 +337 @@
+-  int Ret = _open(Filename, OpenFlag, _S_IWRITE | _S_IREAD);
++  int Ret = SOpen(Filename, OpenFlag, _SH_DENYNO, _S_IWRITE | _S_IREAD);
+@@ -337,5 +344,5 @@
+-FILE* fdopen(int _FileHandle, const char* _Mode) {
+-  UNIMPLEMENTED();
+-}
+-
+-int fclose(FILE* File) {
++DLLEXPORT_FUNC(FILE*, fdopen, (int _FileHandle, const char* _Mode)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, fclose, (FILE* File)) {
+@@ -346 +353 @@
+-DLLEXPORT_FUNC(int, _fseeki64, (FILE * File, _off64_t Offset, int Origin)) {
++DLLEXPORT_FUNC(int, _fseeki64, (FILE * File, __int64 Offset, int Origin)) {
+@@ -351 +358 @@
+-int fseek(FILE* File, long Offset, int Origin) {
++DLLEXPORT_FUNC(int, fseek, (FILE* File, long Offset, int Origin)) {
+@@ -355 +362 @@
+-DLLEXPORT_FUNC(_off64_t, _ftelli64, (FILE * File)) {
++DLLEXPORT_FUNC(__int64, _ftelli64, (FILE * File)) {
+@@ -361 +368 @@
+-long ftell(FILE* File) {
++DLLEXPORT_FUNC(long, ftell, (FILE* File)) {
+@@ -365 +372 @@
+-size_t fread(void* __restrict__ DstBuf, size_t ElementSize, size_t Count, FILE* __restrict__ File) {
++DLLEXPORT_FUNC(size_t, fread, (void* __restrict__ DstBuf, size_t ElementSize, size_t Count, FILE* __restrict__ File)) {
+@@ -371 +378 @@
+-size_t fwrite(const void* __restrict__ Str, size_t Size, size_t Count, FILE* __restrict__ File) {
++DLLEXPORT_FUNC(size_t, fwrite, (const void* __restrict__ Str, size_t Size, size_t Count, FILE* __restrict__ File)) {
+@@ -380,49 +387,49 @@
+-void setbuf(FILE* __restrict__ _File, char* __restrict__ _Buffer) {
+-  UNIMPLEMENTED();
+-}
+-
+-int fflush(FILE* _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-int fprintf(FILE* __restrict__, const char* __restrict__, ...) {
+-  UNIMPLEMENTED();
+-}
+-
+-int vfprintf(FILE* __restrict__, const char* __restrict__, va_list) {
+-  UNIMPLEMENTED();
+-}
+-
+-int ungetc(int _Ch, FILE* _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-wint_t fgetwc(FILE* _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-wint_t fputwc(wchar_t _Ch, FILE* _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-int fputc(int _Ch, FILE* _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-int fputs(const char* __restrict__ _Str, FILE* __restrict__ _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-int getc(FILE* _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-void _lock_file(FILE* _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-wint_t ungetwc(wint_t _Ch, FILE* _File) {
+-  UNIMPLEMENTED();
+-}
+-
+-void _unlock_file(FILE* _File) {
++DLLEXPORT_FUNC(void, setbuf, (FILE* __restrict__ _File, char* __restrict__ _Buffer)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, fflush, (FILE* _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, fprintf, (FILE* __restrict__, const char* __restrict__, ...)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, vfprintf, (FILE* __restrict__, const char* __restrict__, va_list)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, ungetc, (int _Ch, FILE* _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(wint_t, fgetwc, (FILE* _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(wint_t, fputwc, (wchar_t _Ch, FILE* _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, fputc, (int _Ch, FILE* _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, fputs, (const char* __restrict__ _Str, FILE* __restrict__ _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, getc, (FILE* _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(void, _lock_file, (FILE* _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(wint_t, ungetwc, (wint_t _Ch, FILE* _File)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(void, _unlock_file, (FILE* _File)) {
+@@ -440 +447 @@
+-int access(const char* Path, int AccessMode) {
++DLLEXPORT_FUNC(int, access, (const char* Path, int AccessMode)) {
+@@ -471,11 +478,11 @@
+-int rename(const char* _OldFilename, const char* _NewFilename) {
+-  UNIMPLEMENTED();
+-}
+-
+-int printf(const char* Format, ...) {
+-  UNIMPLEMENTED();
+-}
+-
+-int puts(const char* Str) {
+-  UNIMPLEMENTED();
+-}
++DLLEXPORT_FUNC(int, rename, (const char* _OldFilename, const char* _NewFilename)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, printf, (const char* Format, ...)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, puts, (const char* Str)) {
++  UNIMPLEMENTED();
++}
+--- a/Source/Windows/Common/CRT/Math.cpp
++++ b/Source/Windows/Common/CRT/Math.cpp
+@@ -6,0 +7,2 @@
++#include <cstring>
++#include "../Priv.h"
+@@ -7,0 +10 @@
++#ifndef __REACTOS__
+@@ -18,0 +22 @@
++#endif
+@@ -27,0 +32 @@
++#ifndef __REACTOS__
+@@ -30,0 +36,23 @@
++#endif
++
++#ifdef FEX_STANDALONE_CRT
++DLLEXPORT_FUNC(short, _dclass, (double X)) {
++  uint64_t Bits;
++  memcpy(&Bits, &X, sizeof(Bits));
++  const uint64_t Exponent = (Bits >> 52) & 0x7FF;
++  const uint64_t Mantissa = Bits & ((1ULL << 52) - 1);
++  if (Exponent == 0x7FF) {
++    return Mantissa ? FP_NAN : FP_INFINITE;
++  }
++  if (Exponent == 0) {
++    return Mantissa ? FP_SUBNORMAL : FP_ZERO;
++  }
++  return FP_NORMAL;
++}
++
++DLLEXPORT_FUNC(int, _dsign, (double X)) {
++  uint64_t Bits;
++  memcpy(&Bits, &X, sizeof(Bits));
++  return (Bits >> 63) ? 0x8000 : 0;
++}
++#endif
+--- a/Source/Windows/Common/CRT/Misc.cpp
++++ b/Source/Windows/Common/CRT/Misc.cpp
+@@ -21 +21 @@
+-  auto ProcessParams = reinterpret_cast<RTL_USER_PROCESS_PARAMETERS64*>(NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters);
++  auto ProcessParams = reinterpret_cast<__TEB*>(NtCurrentTeb())->Peb->ProcessParameters;
+@@ -53,0 +54 @@
++#if !defined(__REACTOS__) || defined(FEX_STANDALONE_CRT)
+@@ -58 +59 @@
+-char* getenv(const char* VarName) {
++DLLEXPORT_FUNC(char*, getenv, (const char* VarName)) {
+@@ -74,0 +76 @@
++#endif
+@@ -76 +78 @@
+-int atexit(void (*)(void)) {
++DLLEXPORT_FUNC(int, atexit, (void (*)(void))) {
+@@ -79,0 +82 @@
++#if !defined(__REACTOS__) || defined(FEX_STANDALONE_CRT)
+@@ -82 +85 @@
+-void abort(void) {
++DLLEXPORT_FUNC(void, abort, (void)) {
+@@ -87 +90,7 @@
+-int getpid(void) {
++DLLEXPORT_FUNC(int, getpid, (void)) {
++  return static_cast<int>(GetCurrentProcessId());
++}
++#endif
++
++#ifdef FEX_STANDALONE_CRT
++DLLEXPORT_FUNC(int, _getpid, (void)) {
+@@ -91 +100,6 @@
+-void exit(int _Code) {
++DLLEXPORT_FUNC(void, _wassert, (const wchar_t* message, const wchar_t* file, unsigned line)) {
++  UNIMPLEMENTED();
++}
++#endif
++
++DLLEXPORT_FUNC(void, exit, (int _Code)) {
+@@ -94,0 +109 @@
++#if !defined(__REACTOS__) || defined(FEX_STANDALONE_CRT)
+@@ -97,0 +113 @@
++#endif
+@@ -104,0 +121 @@
++#if !defined(__REACTOS__) || defined(FEX_STANDALONE_CRT)
+@@ -107,0 +125 @@
++#endif
+--- a/Source/Windows/Common/CRT/String.cpp
++++ b/Source/Windows/Common/CRT/String.cpp
+@@ -31 +31 @@
+-char* strdup(const char* Src) {
++DLLEXPORT_FUNC(char*, strdup, (const char* Src)) {
+@@ -35,5 +35,5 @@
+-float strtof(const char* __restrict__, char** __restrict__) {
+-  UNIMPLEMENTED();
+-}
+-
+-double strtod(const char* __restrict__, char** __restrict__) {
++DLLEXPORT_FUNC(float, strtof, (const char* __restrict__, char** __restrict__)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(double, strtod, (const char* __restrict__, char** __restrict__)) {
+@@ -47,25 +47,25 @@
+-long long wcstoll(const wchar_t* __restrict__ nptr, wchar_t** __restrict__ endptr, int base) {
+-  UNIMPLEMENTED();
+-}
+-
+-unsigned long long wcstoull(const wchar_t* __restrict__ nptr, wchar_t** __restrict__ endptr, int base) {
+-  UNIMPLEMENTED();
+-}
+-
+-long long atoll(const char*) {
+-  UNIMPLEMENTED();
+-}
+-
+-long double strtold(const char* __restrict__, char** __restrict__) {
+-  UNIMPLEMENTED();
+-}
+-
+-double wcstod(const wchar_t* __restrict__ _Str, wchar_t** __restrict__ _EndPtr) {
+-  UNIMPLEMENTED();
+-}
+-
+-long double wcstold(const wchar_t* __restrict__, wchar_t** __restrict__) {
+-  UNIMPLEMENTED();
+-}
+-
+-float wcstof(const wchar_t* __restrict__ nptr, wchar_t** __restrict__ endptr) {
++DLLEXPORT_FUNC(long long, wcstoll, (const wchar_t* __restrict__ nptr, wchar_t** __restrict__ endptr, int base)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(unsigned long long, wcstoull, (const wchar_t* __restrict__ nptr, wchar_t** __restrict__ endptr, int base)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(long long, atoll, (const char*)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(long double, strtold, (const char* __restrict__, char** __restrict__)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(double, wcstod, (const wchar_t* __restrict__ _Str, wchar_t** __restrict__ _EndPtr)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(long double, wcstold, (const wchar_t* __restrict__, wchar_t** __restrict__)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(float, wcstof, (const wchar_t* __restrict__ nptr, wchar_t** __restrict__ endptr)) {
+@@ -83,5 +83,5 @@
+-int __stdio_common_vsscanf(unsigned __int64 options, const char* input, size_t length, const char* format, _locale_t locale, va_list valist) {
+-  UNIMPLEMENTED();
+-}
+-
+-int __stdio_common_vswprintf(unsigned __int64 options, wchar_t* str, size_t len, const wchar_t* format, _locale_t locale, va_list valist) {
++DLLEXPORT_FUNC(int, __stdio_common_vsscanf, (unsigned __int64 options, const char* input, size_t length, const char* format, _locale_t locale, va_list valist)) {
++  UNIMPLEMENTED();
++}
++
++DLLEXPORT_FUNC(int, __stdio_common_vswprintf, (unsigned __int64 options, wchar_t* str, size_t len, const wchar_t* format, _locale_t locale, va_list valist)) {
+@@ -91 +91 @@
+-int __mingw_vsnwprintf(wchar_t* __restrict__ Dest, size_t Count, const wchar_t* __restrict__ Format, va_list Args) {
++DLLEXPORT_FUNC(int, __mingw_vsnwprintf, (wchar_t* __restrict__ Dest, size_t Count, const wchar_t* __restrict__ Format, va_list Args)) {
+@@ -96 +96 @@
+-int __mingw_vsprintf(char* __restrict__ Dest, const char* __restrict__ Format, va_list Args) {
++DLLEXPORT_FUNC(int, __mingw_vsprintf, (char* __restrict__ Dest, const char* __restrict__ Format, va_list Args) noexcept) {
+@@ -106 +106 @@
+-int vsnprintf(char* __restrict__ Dest, size_t Count, const char* __restrict__ Format, va_list Args) {
++DLLEXPORT_FUNC(int, vsnprintf, (char* __restrict__ Dest, size_t Count, const char* __restrict__ Format, va_list Args)) {
+@@ -115 +115,25 @@
+-int snprintf(char* stream, size_t n, const char* format, ...) {
++#ifdef FEX_STANDALONE_CRT
++DLLEXPORT_FUNC(int, __stdio_common_vsprintf,
++               (unsigned __int64 Options, char* Buffer, size_t BufferCount, const char* Format, _locale_t Locale, va_list ArgList)) {
++  if (Options & _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR) {
++    return vsnprintf(Buffer, BufferCount, Format, ArgList);
++  }
++  return _vsnprintf(Buffer, BufferCount, Format, ArgList);
++}
++
++DLLEXPORT_FUNC(int, __stdio_common_vfprintf, (unsigned __int64 Options, FILE* Stream, const char* Format, _locale_t Locale, va_list ArgList)) {
++  char Buffer[1024];
++  int Length = vsnprintf(Buffer, sizeof(Buffer), Format, ArgList);
++  if (Length < 0) {
++    return -1;
++  }
++  size_t Count = static_cast<size_t>(Length) < sizeof(Buffer) ? static_cast<size_t>(Length) : sizeof(Buffer) - 1;
++  return fwrite(Buffer, 1, Count, Stream) == Count ? Length : -1;
++}
++
++DLLEXPORT_FUNC(size_t, strftime, (char* __restrict__ Buf, size_t Max_size, const char* __restrict__ Format, const struct tm* __restrict__ Tm)) {
++  UNIMPLEMENTED();
++}
++#endif
++
++DLLEXPORT_FUNC(int, snprintf, (char* stream, size_t n, const char* format, ...)) {
+--- a/Source/Windows/Common/CallRetStack.h
++++ b/Source/Windows/Common/CallRetStack.h
+@@ -34 +34,5 @@
+-  ::VirtualAlloc(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, MEM_COMMIT, PAGE_READWRITE);
++  if (FEXCore::Allocator::Overcommit) {
++    FEXCore::Allocator::Overcommit(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, false, true);
++  } else {
++    ::VirtualAlloc(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, MEM_COMMIT, PAGE_READWRITE);
++  }
+@@ -40,0 +45,3 @@
++  if (FEXCore::Allocator::Overcommit) {
++    FEXCore::Allocator::Overcommit(Thread->CallRetStackBase, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, false, false);
++  }
+@@ -46,4 +53,2 @@
+-  if (Address >= CallRetStackInfo.AllocationBase && Address < CallRetStackInfo.AllocationEnd) {
+-    LogMan::Msg::DFmt("Call-ret stack inbalance: {:X}", Address);
+-    CallRetSPReg = CallRetStackInfo.DefaultLocation;
+-    return true;
++  if (Address < CallRetStackInfo.AllocationBase || Address >= CallRetStackInfo.AllocationEnd) {
++    return false;
+@@ -51 +56,10 @@
+-  return false;
++  // Interior pages may be lazily committed. Let the overcommit handler resolve
++  // those faults; resetting the stack pointer would retry the same missing page.
++  const bool GuardPage = Address < CallRetStackInfo.AllocationBase + FEXCore::Utils::FEX_PAGE_SIZE ||
++                         Address >= CallRetStackInfo.AllocationEnd - FEXCore::Utils::FEX_PAGE_SIZE;
++  if (!GuardPage && FEXCore::Allocator::Overcommit) {
++    return false;
++  }
++  LogMan::Msg::DFmt("Call-ret stack inbalance: {:X}", Address);
++  CallRetSPReg = CallRetStackInfo.DefaultLocation;
++  return true;
+--- a/Source/Windows/Common/Exception.h
++++ b/Source/Windows/Common/Exception.h
+@@ -42,0 +43,13 @@
++      if (Fault.InstructionTooLong) {
++        // Windows x64 reports an AV here. Keep the existing x86 illegal-
++        // instruction result rather than treating this as a privileged opcode.
++        if constexpr (sizeof(TReg) == sizeof(uint64_t)) {
++          Dst.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
++          Dst.NumberParameters = 2;
++          Dst.ExceptionInformation[0] = EXCEPTION_READ_FAULT;
++          Dst.ExceptionInformation[1] = ~ULONG_PTR {};
++        } else {
++          Dst.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
++        }
++        return Dst;
++      }
+--- a/Source/Windows/Common/FEXUnixLib.cpp
++++ b/Source/Windows/Common/FEXUnixLib.cpp
+@@ -21,0 +22 @@
++#define __REACTOS__ 1
+@@ -141,0 +143,4 @@
++#ifdef __REACTOS__
++  // ReactOS has neither the Wine unixlib nor the Proton ProcessFex* information classes.
++  return false;
++#endif
+@@ -157,0 +163,3 @@
++#ifdef __REACTOS__
++  return false;
++#endif
+@@ -171,0 +180,5 @@
++#ifdef __REACTOS__
++  // The legacy path below issues a raw Linux `svc #0` (madvise), which on ReactOS would invoke an unrelated
++  // ReactOS system call with these arguments. Transparent huge page hints have no equivalent here.
++  return;
++#endif
+@@ -188,0 +202,4 @@
++#ifdef __REACTOS__
++  // Same as VirtualTHPControl: the legacy path is a raw Linux prctl syscall. Anonymous VMA names do not exist on ReactOS.
++  return;
++#endif
+@@ -211,0 +229,4 @@
++#ifdef __REACTOS__
++  // No unixlib, no MemoryFexStatsShm and no /dev/shm on ReactOS; the legacy path also uses a raw Linux getpid syscall.
++  return {};
++#endif
+@@ -279,0 +301,3 @@
++#ifdef __REACTOS__
++  return;
++#endif
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -9,0 +10 @@
++#include <algorithm>
+@@ -13,0 +15,31 @@
++#ifdef __REACTOS__
++namespace {
++constexpr ULONG ProcessManageWritesToExecutableMemory = 83;
++constexpr ULONG ThreadManageWritesToExecutableMemory = 48;
++constexpr ULONG VmPageDirtyStateInformation = 3;
++
++struct ManageWritesToExecutableMemory {
++  ULONG Version : 8;
++  ULONG ProcessEnableWriteExceptions : 1;
++  ULONG ThreadAllowWrites : 1;
++  ULONG Spare : 22;
++  PVOID KernelWriteToExecutableSignal;
++};
++
++struct MemoryRangeEntry {
++  PVOID VirtualAddress;
++  SIZE_T NumberOfBytes;
++};
++
++using NtSetInformationVirtualMemoryFn = NTSTATUS(WINAPI*)(HANDLE, ULONG, ULONG_PTR, MemoryRangeEntry*, PVOID, ULONG);
++NtSetInformationVirtualMemoryFn NtSetInformationVirtualMemoryPtr;
++
++NTSTATUS SetProcessExecutableWriteExceptions(bool Enable) {
++  ManageWritesToExecutableMemory Information {};
++  Information.Version = 2;
++  Information.ProcessEnableWriteExceptions = Enable;
++  return NtSetInformationProcess(NtCurrentProcess(), static_cast<PROCESSINFOCLASS>(ProcessManageWritesToExecutableMemory), &Information, sizeof(Information));
++}
++} // namespace
++
++#endif
+@@ -18,0 +51,7 @@
++#ifdef __REACTOS__
++
++  if (!SMCDetectionDisabled) {
++    const auto Ntdll = GetModuleHandleW(L"ntdll.dll");
++    NtSetInformationVirtualMemoryPtr = Ntdll ? reinterpret_cast<NtSetInformationVirtualMemoryFn>(GetProcAddress(Ntdll, "NtSetInformationVirtualMemory")) : nullptr;
++  }
++#endif
+@@ -30,0 +70,6 @@
++#if defined(__REACTOS__) && defined(_M_ARM64EC)
++
++  // FEX's dispatcher and initial host code buffer exist before the tracker. Leave those native EC mappings writable;
++  // managed dirty-state tracking is for guest executable memory registered below and after process initialization.
++  ManagedExecutableWrites = NtSetInformationVirtualMemoryPtr && SetProcessExecutableWriteExceptions(true) == STATUS_SUCCESS;
++#endif
+@@ -49,0 +95,3 @@
++#ifdef __REACTOS__
++  bool NeedsReprotect {};
++#endif
+@@ -64 +112,10 @@
+-      }
++#ifdef __REACTOS__
++        // Kernel write tracking only covers pages that are executable at the OS level, not DEP-promoted RW regions.
++        NeedsReprotect = HasExec;
++#endif
++      }
++#ifdef __REACTOS__
++      else {
++        RWXIntervals.Remove(ProtInterval);
++      }
++#endif
+@@ -84,0 +142,8 @@
++#ifdef __REACTOS__
++  if (NeedsReprotect && ManagedExecutableWrites) {
++    const auto Status = ResetExecutableWriteTracking(AlignedBase, AlignedSize);
++    if (Status != STATUS_SUCCESS) {
++      LogMan::Msg::EFmt("Failed to track executable writes for {:X}-{:X}: {:X}", AlignedBase, AlignedBase + AlignedSize, static_cast<uint32_t>(Status));
++    }
++  }
++#endif
+@@ -141,0 +207,22 @@
++#ifdef __REACTOS__
++      const uint64_t SectionBase = Address + Section->VirtualAddress;
++      const uint64_t SectionSize = Section->Misc.VirtualSize;
++      const uint64_t SectionEnd = SectionBase + SectionSize;
++      const bool Writable = Section->Characteristics & IMAGE_SCN_MEM_WRITE;
++      {
++        std::unique_lock Lock(IntervalsLock);
++        XIntervals.Insert({SectionBase, SectionEnd});
++        LastExecutableSectionEnd = std::max(LastExecutableSectionEnd, SectionEnd);
++        if (Writable) {
++          LogMan::Msg::DFmt("Add image SMC interval: {:X} - {:X}", SectionBase, SectionEnd);
++          RWXIntervals.Insert({SectionBase, SectionEnd});
++        }
++      }
++      // Re-arm outside IntervalsLock; the kernel call must not be made while blocking interval readers.
++      if (Writable && ManagedExecutableWrites) {
++        const auto Status = ResetExecutableWriteTracking(SectionBase, SectionSize);
++        if (Status != STATUS_SUCCESS) {
++          LogMan::Msg::EFmt("Failed to track executable image writes for {:X}-{:X}: {:X}", SectionBase, SectionEnd, static_cast<uint32_t>(Status));
++        }
++      }
++#else
+@@ -151,0 +239 @@
++#endif
+@@ -235,0 +324,16 @@
++#ifdef __REACTOS__
++      // Managed executable writes: let this thread perform the write once so the kernel marks the page dirty (writable) again.
++      // DEP-promoted pages are not executable at the OS level and keep using protection changes.
++      if (ManagedExecutableWrites && UntrapProt == PAGE_EXECUTE_READWRITE) {
++        if (!AllowExecutablePageWrite(FaultAddress)) {
++          return false;
++        }
++      } else {
++        ULONG TmpProt;
++        void* TmpAddress = reinterpret_cast<void*>(FaultAddress);
++        SIZE_T TmpSize = 1;
++        if (NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, UntrapProt, &TmpProt) < 0) {
++          return false;
++        }
++      }
++#else
+@@ -239 +343,4 @@
+-      NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, UntrapProt, &TmpProt);
++      if (NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, UntrapProt, &TmpProt) < 0) {
++        return false;
++      }
++#endif
+@@ -248,2 +355,75 @@
+-  return ProtectRWXIntervalsInternal(Address, Size, true);
+-}
++  if (!Size || !ProtectRWXIntervalsInternal(Address, Size, true)) {
++    return false;
++  }
++
++  std::unique_lock Lock(IntervalsLock);
++  PendingWrites.push_back({Address, Address + Size});
++  return true;
++}
++
++void InvalidationTracker::EndUntrackedWriteLocked(uint64_t Address, uint64_t Size) {
++  // Compilation was allowed while I/O was blocked. Discard any translations
++  // made from the old bytes before the caller can observe read completion.
++  InvalidateIntervalInternalLocked(Address, Size);
++  {
++    std::unique_lock Lock(IntervalsLock);
++    const auto End = Address + Size;
++    const auto It = std::find_if(PendingWrites.begin(), PendingWrites.end(), [Address, End](const auto& Range) {
++      return Range.Offset == Address && Range.End == End;
++    });
++    if (It != PendingWrites.end()) {
++      PendingWrites.erase(It);
++    }
++  }
++#ifdef __REACTOS__
++  if (ManagedExecutableWrites) {
++    ProtectRWXIntervalsInternal(Address, Size, false);
++  }
++#endif
++}
++#ifdef __REACTOS__
++
++bool InvalidationTracker::AllowExecutablePageWrite(uint64_t Address) {
++  auto Status = SetThreadExecutableWrites(true);
++  if (Status != STATUS_SUCCESS) {
++    LogMan::Msg::EFmt("Failed to allow an executable write at {:X}: {:X}", Address, static_cast<uint32_t>(Status));
++    return false;
++  }
++  auto* FaultByte = reinterpret_cast<volatile uint8_t*>(Address);
++  *FaultByte = *FaultByte;
++  Status = SetThreadExecutableWrites(false);
++  if (Status != STATUS_SUCCESS) {
++    LogMan::Msg::EFmt("Failed to restore executable-write tracking at {:X}: {:X}", Address, static_cast<uint32_t>(Status));
++    return false;
++  }
++  return true;
++}
++
++bool InvalidationTracker::HandleJitCodeWrite(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t FaultAddress) {
++  // WoW64's native code buffers are not EC mappings. A fresh buffer can fault
++  // while CompileCode holds the code-cache lock; it is not guest SMC and must
++  // not recursively invalidate the cache. Guest writes still take the normal
++  // invalidation path, and the code-buffer guard page remains excluded.
++  if (!ManagedExecutableWrites || !Thread || CTX.IsAddressInCodeBuffer(Thread, HostPC) ||
++      !CTX.IsAddressInCodeBuffer(Thread, FaultAddress)) {
++    return false;
++  }
++  return AllowExecutablePageWrite(FaultAddress);
++}
++
++NTSTATUS InvalidationTracker::ResetExecutableWriteTracking(uint64_t Address, uint64_t Size) {
++  if (!NtSetInformationVirtualMemoryPtr || !Size) {
++    return STATUS_INVALID_PARAMETER;
++  }
++  MemoryRangeEntry Range {reinterpret_cast<PVOID>(Address), static_cast<SIZE_T>(Size)};
++  ULONG Flag {};
++  return NtSetInformationVirtualMemoryPtr(NtCurrentProcess(), VmPageDirtyStateInformation, 1, &Range, &Flag, sizeof(Flag));
++}
++
++NTSTATUS InvalidationTracker::SetThreadExecutableWrites(bool AllowWrites) {
++  ManageWritesToExecutableMemory Information {};
++  Information.Version = 2;
++  Information.ThreadAllowWrites = AllowWrites;
++  return NtSetInformationThread(NtCurrentThread(), static_cast<THREADINFOCLASS>(ThreadManageWritesToExecutableMemory), &Information, sizeof(Information));
++}
++#endif
+@@ -297,0 +478,8 @@
++#ifdef __REACTOS__
++  if (ManagedExecutableWrites) {
++    if (SetProcessExecutableWriteExceptions(false) != STATUS_SUCCESS) {
++      LogMan::Msg::EFmt("Failed to disable managed executable writes");
++    }
++    ManagedExecutableWrites = false;
++  }
++#endif
+@@ -350 +538 @@
+-  do {
++  while (Address < End) {
+@@ -351,0 +540,4 @@
++    if (!Query.Size) {
++      break;
++    }
++    auto RangeEnd = std::min(End, Address + Query.Size);
+@@ -352,0 +545,18 @@
++      if (!ForWriteLocked) {
++        bool Pending = false;
++        for (const auto& Write : PendingWrites) {
++          const auto WriteStart = Write.Offset & FEXCore::Utils::FEX_PAGE_MASK;
++          const auto WriteEnd = (Write.End + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK;
++          if (Address >= WriteStart && Address < WriteEnd) {
++            Address = std::min(End, WriteEnd);
++            Pending = true;
++            break;
++          }
++          if (WriteStart > Address) {
++            RangeEnd = std::min(RangeEnd, WriteStart);
++          }
++        }
++        if (Pending) {
++          continue;
++        }
++      }
+@@ -364 +574,17 @@
+-      SIZE_T TmpSize = static_cast<SIZE_T>(std::min(End, Address + Query.Size) - Address);
++      SIZE_T TmpSize = static_cast<SIZE_T>(RangeEnd - Address);
++#ifdef __REACTOS__
++      // Managed executable writes: trapping is done by re-arming kernel dirty-state tracking instead of removing write
++      // access, and the kernel restores write access itself once the fault handler has performed the write.
++      // DEP-promoted intervals are not executable at the OS level and keep using protection changes.
++      if (ManagedExecutableWrites && GetTrapProt(Address) == PAGE_EXECUTE_READ) {
++        if (!ForWriteLocked) {
++          const auto Status = ResetExecutableWriteTracking(Address, TmpSize);
++          if (Status != STATUS_SUCCESS) {
++            LogMan::Msg::EFmt("Failed to rearm executable-write tracking for {:X}-{:X}: {:X}", Address, Address + TmpSize, static_cast<uint32_t>(Status));
++          }
++        }
++      } else {
++        ULONG TmpProt;
++        NtProtectVirtualMemory(NtCurrentProcess(), &TmpAddress, &TmpSize, ForWriteLocked ? GetUntrapProt(Address) : GetTrapProt(Address), &TmpProt);
++      }
++#else
+@@ -367,7 +593,5 @@
+-    } else if (!Query.Size) {
+-      // No more regions past `Address` in the interval list
+-      break;
+-    }
+-
+-    Address += Query.Size;
+-  } while (Address < End);
++#endif
++    }
++
++    Address = RangeEnd;
++  }
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -5,0 +6 @@
++#include <FEXCore/fextl/vector.h>
+@@ -9,0 +11,4 @@
++#ifdef __REACTOS__
++#include <ntstatus.h>
++#include <winternl.h>
++#endif
+@@ -38,2 +43,3 @@
+-  // Unprotects any RWX intervals in the input interval and invalidates code
+-  // NOTE: CodeInvalidationMutex must be locked when calling this, and if true is returned, kept locked until the write ends.
++  // Unprotects RWX intervals and invalidates code before an untracked write.
++  // Both calls require CodeInvalidationMutex; it must not be held across the I/O.
++  // A true return must be paired with EndUntrackedWriteLocked for the same range.
+@@ -40,0 +47,5 @@
++  void EndUntrackedWriteLocked(uint64_t Address, uint64_t Size);
++#ifdef __REACTOS__
++  // Only for a managed-write exception while native code populates a JIT buffer.
++  bool HandleJitCodeWrite(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t FaultAddress);
++#endif
+@@ -49,0 +61,5 @@
++#ifdef __REACTOS__
++  NTSTATUS ResetExecutableWriteTracking(uint64_t Address, uint64_t Size);
++  NTSTATUS SetThreadExecutableWrites(bool AllowWrites);
++  bool AllowExecutablePageWrite(uint64_t Address);
++#endif
+@@ -62,0 +79,2 @@
++  // Keep individual entries so overlapping reads cannot remove each other's protection exclusion.
++  fextl::vector<FEXCore::IntervalList<uint64_t>::Interval> PendingWrites;
+@@ -66,0 +85,5 @@
++#ifdef __REACTOS__
++  // Kernel-managed executable-write tracking (ProcessManageWritesToExecutableMemory) replaces RX/RWX reprotection
++  // for pages that are executable at the OS level. DEP-promoted intervals still use protection changes.
++  bool ManagedExecutableWrites {false};
++#endif
+--- a/Source/Windows/Common/OvercommitTracker.h
++++ b/Source/Windows/Common/OvercommitTracker.h
+@@ -16,0 +17 @@
++  FEXCore::IntervalList<uint64_t> OvercommitExecIntervals;
+@@ -23 +24 @@
+-  void MarkRange(uint64_t Start, uint64_t Length) {
++  void MarkRange(uint64_t Start, uint64_t Length, bool Exec = false) {
+@@ -25 +26 @@
+-    OvercommitIntervals.Insert({Start, Start + Length});
++    (Exec ? OvercommitExecIntervals : OvercommitIntervals).Insert({Start, Start + Length});
+@@ -30,0 +32 @@
++    OvercommitExecIntervals.Remove({Start, Start + Length});
+@@ -33 +35 @@
+-  bool HandleAccessViolation(uint64_t FaultAddress) {
++  bool HandleAccessViolation(uint64_t FaultAddress, uint64_t AccessType) {
+@@ -34,0 +37 @@
++    bool Exec = false;
+@@ -35,0 +39,4 @@
++    if (!Query.Enclosed) {
++      Query = OvercommitExecIntervals.Query(FaultAddress);
++      Exec = true;
++    }
+@@ -37,12 +44,2 @@
+-    if (Query.Enclosed) {
+-      if (IsWine) {
+-        MEMORY_BASIC_INFORMATION Info;
+-        NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(FaultAddress), MemoryBasicInformation, &Info, sizeof(Info), nullptr);
+-        const auto CommitSize = reinterpret_cast<SIZE_T>(Info.BaseAddress) + Info.RegionSize - reinterpret_cast<SIZE_T>(Info.AllocationBase);
+-        VirtualAlloc(reinterpret_cast<void*>(Info.AllocationBase), CommitSize, MEM_COMMIT, PAGE_READWRITE);
+-      } else {
+-        static constexpr size_t MaxFaultCommitSize = 1024 * 64;
+-        const auto AlignedFaultAddress = reinterpret_cast<void*>(FaultAddress & FEXCore::Utils::FEX_PAGE_MASK);
+-        VirtualAlloc(AlignedFaultAddress, std::min(Query.Size, MaxFaultCommitSize), MEM_COMMIT, PAGE_READWRITE);
+-      }
+-      return true;
++    if (!Query.Enclosed || (AccessType != 0 && AccessType != 1 && (AccessType != 8 || !Exec))) {
++      return false;
+@@ -50 +47,20 @@
+-    return false;
++
++    MEMORY_BASIC_INFORMATION Info {};
++    if (NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(FaultAddress), MemoryBasicInformation, &Info, sizeof(Info), nullptr) < 0 || Info.Type != MEM_PRIVATE) {
++      return false;
++    }
++
++    const DWORD Protection = Exec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
++    if (Info.State == MEM_COMMIT) {
++      return Info.Protect == Protection;
++    }
++    if (Info.State != MEM_RESERVE) {
++      return false;
++    }
++
++    const auto RegionStart = reinterpret_cast<uint64_t>(Info.BaseAddress);
++    const auto CommitStart = IsWine ? std::max(RegionStart, Query.Interval.Offset) : FaultAddress & FEXCore::Utils::FEX_PAGE_MASK;
++    const auto CommitEnd = std::min(RegionStart + Info.RegionSize, Query.Interval.End);
++    static constexpr uint64_t MaxFaultCommitSize = 1024 * 64;
++    const auto CommitSize = IsWine ? CommitEnd - CommitStart : std::min(CommitEnd - CommitStart, MaxFaultCommitSize);
++    return VirtualAlloc(reinterpret_cast<void*>(CommitStart), CommitSize, MEM_COMMIT, Protection) != nullptr;
+--- a/Source/Windows/Common/Priv.h
++++ b/Source/Windows/Common/Priv.h
+@@ -61 +61,2 @@
+-    NtTerminateProcess(NtCurrentProcess(), 0); \
++    DbgPrint("[FEX] unimplemented %s (%s:%d)\n", __func__, __FILE__, __LINE__);     \
++    NtTerminateProcess(NtCurrentProcess(), static_cast<NTSTATUS>(0xC0000002));     \
+--- a/Source/Windows/Common/WinAPI/Alloc.cpp
++++ b/Source/Windows/Common/WinAPI/Alloc.cpp
+@@ -9,0 +10,2 @@
++#include <malloc.h>
++#include <ntstatus.h>
+@@ -17 +19 @@
+-SYSTEM_BASIC_INFORMATION BasicInfo;
++__SYSTEM_BASIC_INFORMATION BasicInfo;
+@@ -72,0 +75,9 @@
++#ifdef _M_ARM64EC
++// ReactOS owns the sparse CHPE bitmap in native NTDLL.
++static NTSTATUS SetEcRange(void* Base, SIZE_T Size, BOOLEAN Mark) {
++  using Update = NTSTATUS (*)(void*, SIZE_T, BOOLEAN);
++  auto Fn = reinterpret_cast<Update>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlWow64SetEcCodeRange"));
++  return Fn ? Fn(Base, Size, Mark) : STATUS_NOT_SUPPORTED;
++}
++#endif
++
+@@ -77 +88,19 @@
+-#ifndef _M_ARM64EC
++#ifdef _M_ARM64EC
++  if ((!Process || Process == NtCurrentProcess()) && ParameterCount == 1 && ExtendedParameters &&
++      ExtendedParameters[0].Type == MemExtendedParameterAttributeFlags &&
++      ExtendedParameters[0].ULong64 == MEM_EXTENDED_PARAMETER_EC_CODE && (AllocationType & MEM_RESERVE)) {
++    Status = NtAllocateVirtualMemory(NtCurrentProcess(), &BaseAddress, 0, &Size, AllocationType, PageProtection);
++    if (!Status) {
++      Status = SetEcRange(BaseAddress, Size, TRUE);
++      if (Status) {
++        SIZE_T Zero = 0;
++        NtFreeVirtualMemory(NtCurrentProcess(), &BaseAddress, &Zero, MEM_RELEASE);
++      }
++    }
++    if (Status) {
++      SetLastError(RtlNtStatusToDosError(Status));
++      return nullptr;
++    }
++    return BaseAddress;
++  }
++#else
+@@ -106,0 +136,13 @@
++#ifdef _M_ARM64EC
++  if (dwFreeType == MEM_RELEASE && !dwSize) {
++    MEMORY_BASIC_INFORMATION Info {};
++    if (VirtualQuery(lpAddress, &Info, sizeof(Info)) && Info.AllocationBase == lpAddress &&
++        Info.AllocationProtect == PAGE_EXECUTE_READWRITE) {
++      SIZE_T Total = 0;
++      do {
++        Total += Info.RegionSize;
++      } while (VirtualQuery(static_cast<char*>(lpAddress) + Total, &Info, sizeof(Info)) && Info.AllocationBase == lpAddress);
++      SetEcRange(lpAddress, Total, FALSE);
++    }
++  }
++#endif
+--- a/Source/Windows/Common/WinAPI/IO.cpp
++++ b/Source/Windows/Common/WinAPI/IO.cpp
+@@ -264 +264,6 @@
+-  UNIMPLEMENTED();
++  ScopedUnicodeString FileName {lpFileName};
++  if (!FileName->Buffer) {
++    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++    return INVALID_FILE_ATTRIBUTES;
++  }
++  return GetFileAttributesW(FileName->Buffer);
+@@ -268 +273,13 @@
+-  UNIMPLEMENTED();
++  ScopedUnicodeString NTPath;
++  if (!RtlDosPathNameToNtPathName_U(lpFileName, &*NTPath, nullptr, nullptr)) {
++    SetLastError(ERROR_PATH_NOT_FOUND);
++    return INVALID_FILE_ATTRIBUTES;
++  }
++
++  OBJECT_ATTRIBUTES ObjAttributes;
++  InitializeObjectAttributes(&ObjAttributes, &*NTPath, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
++  FILE_BASIC_INFORMATION Information;
++  if (!WinAPIReturn(NtQueryAttributesFile(&ObjAttributes, &Information))) {
++    return INVALID_FILE_ATTRIBUTES;
++  }
++  return Information.FileAttributes;
+--- a/Source/Windows/Common/WinAPI/Misc.cpp
++++ b/Source/Windows/Common/WinAPI/Misc.cpp
+@@ -60 +60 @@
+-  SYSTEM_BASIC_INFORMATION Info;
++  __SYSTEM_BASIC_INFORMATION Info;
+--- a/Source/Windows/Common/WinAPI/Sync.cpp
++++ b/Source/Windows/Common/WinAPI/Sync.cpp
+@@ -16 +16 @@
+-WINBOOL WaitOnAddress(volatile void* Address, void* CompareAddress, SIZE_T AddressSize, DWORD dwMilliseconds) {
++DLLEXPORT_FUNC(WINBOOL, WaitOnAddress, (volatile void* Address, void* CompareAddress, SIZE_T AddressSize, DWORD dwMilliseconds)) {
+@@ -23 +23 @@
+-void WakeByAddressAll(PVOID Address) {
++DLLEXPORT_FUNC(void, WakeByAddressAll, (PVOID Address)) {
+@@ -27 +27 @@
+-void WINAPI WakeByAddressSingle(PVOID Address) {
++DLLEXPORT_FUNC(void, WakeByAddressSingle, (PVOID Address)) {
+--- a/Source/Windows/WOW64/CMakeLists.txt
++++ b/Source/Windows/WOW64/CMakeLists.txt
+@@ -22 +22,8 @@
+-target_link_options(wow64fex PRIVATE -static -nostdlib -nostartfiles -nodefaultlibs -lc++ -lc++abi -lunwind)
++if (REACTOS_SDK)
++  # The ReactOS SDK toolchain supplies the C++ runtime, the CRT and the import libraries.
++  target_link_options(wow64fex PRIVATE -static -nostdlib -nostartfiles)
++elseif (REACTOS)
++  target_link_options(wow64fex PRIVATE -static -nostdlib -nostartfiles -lc++ -lc++abi -lunwind -lucrt -lmingwex)
++else()
++  target_link_options(wow64fex PRIVATE -static -nostdlib -nostartfiles -nodefaultlibs -lc++ -lc++abi -lunwind)
++endif()
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -1,0 +2 @@
++#define FEX_NATIVE_WOW64 1
+@@ -54,0 +56 @@
++#include <memory>
+@@ -58,0 +61,3 @@
++#ifndef STATUS_EXECUTABLE_MEMORY_WRITE
++#define STATUS_EXECUTABLE_MEMORY_WRITE ((NTSTATUS)0xC0000723L)
++#endif
+@@ -73,0 +79,3 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++static constexpr uint32_t RAISING_GUEST_EXCEPTION {1U << 3};
++#endif
+@@ -118 +126 @@
+-  bool InLockedRWXRead {};
++  fextl::vector<bool> PendingRWXReads;
+@@ -207,0 +216,4 @@
++#ifdef __REACTOS__
++  CTX->SetFlagsFromCompactedEFLAGS(Thread, Context->EFlags & ~((1U << FEXCore::X86State::RFLAG_VIF_LOC) |
++                                                          (1U << FEXCore::X86State::RFLAG_VIP_LOC)));
++#else
+@@ -208,0 +221 @@
++#endif
+@@ -239,0 +253,8 @@
++  State.flags[FEXCore::X86State::X87FLAG_DE_LOC] = (XSave->StatusWord >> 1) & 1;
++  State.flags[FEXCore::X86State::X87FLAG_ZE_LOC] = (XSave->StatusWord >> 2) & 1;
++  State.flags[FEXCore::X86State::X87FLAG_OE_LOC] = (XSave->StatusWord >> 3) & 1;
++  State.flags[FEXCore::X86State::X87FLAG_UE_LOC] = (XSave->StatusWord >> 4) & 1;
++  State.flags[FEXCore::X86State::X87FLAG_PE_LOC] = (XSave->StatusWord >> 5) & 1;
++  State.flags[FEXCore::X86State::X87FLAG_SF_LOC] = (XSave->StatusWord >> 6) & 1;
++  State.flags[FEXCore::X86State::X87FLAG_ES_LOC] = (XSave->StatusWord >> 7) & 1;
++  State.flags[FEXCore::X86State::X87FLAG_B_LOC] = (XSave->StatusWord >> 15) & 1;
+@@ -277 +298,5 @@
+-                      (State.flags[FEXCore::X86State::X87FLAG_C3_LOC] << 14) | State.flags[FEXCore::X86State::X87FLAG_IE_LOC];
++                      (State.flags[FEXCore::X86State::X87FLAG_C3_LOC] << 14) | State.flags[FEXCore::X86State::X87FLAG_IE_LOC] |
++                      (State.flags[FEXCore::X86State::X87FLAG_DE_LOC] << 1) | (State.flags[FEXCore::X86State::X87FLAG_ZE_LOC] << 2) |
++                      (State.flags[FEXCore::X86State::X87FLAG_OE_LOC] << 3) | (State.flags[FEXCore::X86State::X87FLAG_UE_LOC] << 4) |
++                      (State.flags[FEXCore::X86State::X87FLAG_PE_LOC] << 5) | (State.flags[FEXCore::X86State::X87FLAG_SF_LOC] << 6) |
++                      (State.flags[FEXCore::X86State::X87FLAG_ES_LOC] << 7) | (State.flags[FEXCore::X86State::X87FLAG_B_LOC] << 15);
+@@ -431,0 +457,5 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++extern "C" NTSTATUS WINAPI NtRaiseException(PEXCEPTION_RECORD, PCONTEXT, BOOLEAN);
++static void RaiseGuestException(FEXCore::Core::CpuStateFrame* Frame);
++#endif
++
+@@ -479,0 +510,2 @@
++    const auto SavedRefCounter = Frame->SignalHandlerRefCounter;
++    Frame->SignalHandlerRefCounter = SavedRefCounter + 1;
+@@ -482,0 +515 @@
++    Frame->SignalHandlerRefCounter = SavedRefCounter;
+@@ -505,0 +539,5 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++  uint64_t GetGuestExceptionThunk() override {
++    return reinterpret_cast<uint64_t>(&RaiseGuestException);
++  }
++#endif
+@@ -537 +575 @@
+-  FEX::Windows::Allocator::SetupHooks(NtDll);
++  FEX::Windows::Allocator::SetupHooks(NtDll, nullptr);
+@@ -563,2 +601,4 @@
+-  NtAllocateVirtualMemory(NtCurrentProcess(), &Addr, (1U << 31) - 1, &Size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+-  InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Addr), Size, PAGE_EXECUTE);
++  auto Status = NtAllocateVirtualMemory(NtCurrentProcess(), &Addr, (1U << 31) - 1, &Size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
++  LOGMAN_THROW_A_FMT(Status == STATUS_SUCCESS, "Failed to allocate syscall trampolines: {:X}", static_cast<uint32_t>(Status));
++  // The first thread's exception handler is not ready yet. Populate the page
++  // before making it executable, so managed-write tracking cannot fault here.
+@@ -565,0 +606,4 @@
++  ULONG OldProtect;
++  Status = NtProtectVirtualMemory(NtCurrentProcess(), &Addr, &Size, PAGE_EXECUTE_READ, &OldProtect);
++  LOGMAN_THROW_A_FMT(Status == STATUS_SUCCESS, "Failed to protect syscall trampolines: {:X}", static_cast<uint32_t>(Status));
++  InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Addr), Size, PAGE_EXECUTE_READ);
+@@ -593 +637,22 @@
+-void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {}
++void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
++#ifdef __REACTOS__
++  if (Handle) {
++    return;
++  }
++
++  if (!After) {
++    ThreadCreationMutex.lock();
++    CTX->GetCodeInvalidationMutex().lock();
++    return;
++  }
++
++  if (static_cast<NTSTATUS>(Status) >= 0) {
++    CTX->GetCodeInvalidationMutex().StealAndDropActiveLocks();
++    std::destroy_at(&ThreadCreationMutex);
++    std::construct_at(&ThreadCreationMutex);
++  } else {
++    CTX->GetCodeInvalidationMutex().unlock();
++    ThreadCreationMutex.unlock();
++  }
++#endif
++}
+@@ -864,0 +930,15 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++static uint32_t HandleDebugService(const WOW64_CONTEXT& Context) {
++  register uint64_t Service asm("x0") = Context.Eax;
++  register uint64_t Argument1 asm("x1") = Context.Ecx;
++  register uint64_t Argument2 asm("x2") = Context.Edx;
++  register uint64_t Argument3 asm("x3") = Context.Ebx;
++  register uint64_t Argument4 asm("x4") = Context.Edi;
++  asm volatile("brk #0xf003"
++               : "+r"(Service)
++               : "r"(Argument1), "r"(Argument2), "r"(Argument3), "r"(Argument4)
++               : "memory");
++  return Service;
++}
++#endif
++
+@@ -865,0 +946,47 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++static void RaiseGuestException(FEXCore::Core::CpuStateFrame* Frame) {
++  auto TLS = GetTLS();
++  auto Thread = TLS.ThreadState();
++  auto& Fault = Frame->SynchronousFaultData;
++  WOW64_CONTEXT WowContext {
++    .ContextFlags = WOW64_CONTEXT_ALL,
++  };
++  auto* XSave = reinterpret_cast<XSAVE_FORMAT*>(WowContext.ExtendedRegisters);
++  XSave->ControlWord = 0x27f;
++  XSave->MxCsr = 0x1f80;
++  Context::StoreWowContextFromState(Thread, &WowContext);
++
++  if (Fault.FaultToTopAndGeneratedException && Fault.Signal == FEXCore::Core::FAULT_SIGSEGV &&
++      Fault.TrapNo == FEXCore::X86State::X86_TRAPNO_GP && Fault.err_code == ((0x2d << 3) | 2) &&
++      (WowContext.Eax == 1 || WowContext.Eax == 2)) {
++    Fault.FaultToTopAndGeneratedException = false;
++    WowContext.Eax = HandleDebugService(WowContext);
++    WowContext.Eip += 3;
++    Context::LoadStateFromWowContext(Thread, GetWowTEB(NtCurrentTeb()), &WowContext);
++    return;
++  }
++
++  EXCEPTION_RECORD Record {};
++  Record = FEX::Windows::HandleGuestException(Fault, Record, WowContext.Eip, WowContext.Eax, WowContext.Ecx);
++  if (Record.ExceptionCode == EXCEPTION_SINGLE_STEP) {
++    WowContext.EFlags &= ~(1 << FEXCore::X86State::RFLAG_TF_RAW_LOC);
++  }
++  BTCpuSetContext(GetCurrentThread(), GetCurrentProcess(), nullptr, &WowContext);
++  if (Record.ExceptionCode == EXCEPTION_BREAKPOINT) {
++    Record.ExceptionCode = STATUS_WX86_BREAKPOINT;
++  } else if (Record.ExceptionCode == EXCEPTION_SINGLE_STEP) {
++    Record.ExceptionCode = STATUS_WX86_SINGLE_STEP;
++  }
++  CONTEXT RaiseContext;
++  volatile bool Raised = false;
++  RtlCaptureContext(&RaiseContext);
++  if (!Raised) {
++    Raised = true;
++    TLS.ControlWord().fetch_or(ControlBits::RAISING_GUEST_EXCEPTION, std::memory_order::relaxed);
++    NtRaiseException(&Record, &RaiseContext, TRUE);
++  }
++  TLS.ControlWord().fetch_and(~ControlBits::RAISING_GUEST_EXCEPTION, std::memory_order::relaxed);
++  Context::LockJITContext(TLS);
++}
++#endif
++
+@@ -871,0 +999,25 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++  if (TLS.ControlWord().load(std::memory_order::relaxed) & ControlBits::RAISING_GUEST_EXCEPTION) {
++    TLS.ControlWord().fetch_and(~ControlBits::RAISING_GUEST_EXCEPTION, std::memory_order::relaxed);
++    if (Exception->ExceptionCode == STATUS_WX86_BREAKPOINT) {
++      Exception->ExceptionCode = EXCEPTION_BREAKPOINT;
++    } else if (Exception->ExceptionCode == STATUS_WX86_SINGLE_STEP) {
++      Exception->ExceptionCode = EXCEPTION_SINGLE_STEP;
++    }
++    Context::UnlockJITContext(TLS);
++    memcpy(Context, TLS.EntryContext(), sizeof(*Context));
++    return false;
++  }
++#endif
++
++  const auto FaultAddress = Exception->NumberParameters > 1 ? static_cast<uint64_t>(Exception->ExceptionInformation[1]) : 0;
++  const bool ManagedExecutableWrite = Exception->ExceptionCode == STATUS_IN_PAGE_ERROR && Exception->NumberParameters == 3 &&
++                                      Exception->ExceptionInformation[0] == 1 &&
++                                      Exception->ExceptionInformation[2] == static_cast<ULONG_PTR>(STATUS_EXECUTABLE_MEMORY_WRITE);
++
++#ifdef __REACTOS__
++  if (ManagedExecutableWrite && InvalidationTracker &&
++      InvalidationTracker->HandleJitCodeWrite(Thread, Context->Pc, FaultAddress)) {
++    return true;
++  }
++#endif
+@@ -874,2 +1025,0 @@
+-    const auto FaultAddress = static_cast<uint64_t>(Exception->ExceptionInformation[1]);
+-
+@@ -880 +1030 @@
+-    if (OvercommitTracker && OvercommitTracker->HandleAccessViolation(FaultAddress)) {
++    if (OvercommitTracker && OvercommitTracker->HandleAccessViolation(FaultAddress, Exception->ExceptionInformation[0])) {
+@@ -893 +1043,3 @@
+-
++  }
++
++  if ((Exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && Exception->ExceptionInformation[0] == EXCEPTION_WRITE_FAULT) || ManagedExecutableWrite) {
+@@ -931,0 +1084,13 @@
++#if defined(__REACTOS__) || defined(FEX_NATIVE_WOW64)
++  if (Fault.FaultToTopAndGeneratedException && Fault.Signal == FEXCore::Core::FAULT_SIGSEGV &&
++      Fault.TrapNo == FEXCore::X86State::X86_TRAPNO_GP && Fault.err_code == ((0x2d << 3) | 2) &&
++      (WowContext.Eax == 1 || WowContext.Eax == 2)) {
++    Fault.FaultToTopAndGeneratedException = false;
++    WowContext.Eax = HandleDebugService(WowContext);
++    WowContext.Eip += 3;
++    Context::LoadStateFromWowContext(Thread, GetWowTEB(NtCurrentTeb()), &WowContext);
++    Context->Pc = SignalDelegator->GetConfig().AbsoluteLoopTopAddressFillSRA;
++    Context->X1 = 0;
++    return true;
++  }
++#endif
+@@ -974,2 +1139,2 @@
+-    // MEM_RESET(_UNDO) ignores the passed permissions
+-    if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
++    // A reservation has no accessible pages; MEM_RESET(_UNDO) ignores permissions.
++    if (!Status && (Type & MEM_COMMIT) && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
+@@ -1023 +1188 @@
+-  auto& InLockedRWXRead = GetFrontendThreadData(GetTLS().ThreadState())->InLockedRWXRead;
++  auto& Pending = GetFrontendThreadData(GetTLS().ThreadState())->PendingRWXReads;
+@@ -1025,14 +1190,12 @@
+-    ThreadCreationMutex.lock();
+-    CTX->GetCodeInvalidationMutex().lock();
+-    if (InvalidationTracker->BeginUntrackedWriteLocked(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size))) {
+-      InLockedRWXRead = true;
+-    } else {
+-      CTX->GetCodeInvalidationMutex().unlock();
+-      ThreadCreationMutex.unlock();
+-    }
+-  } else {
+-    if (InLockedRWXRead) {
+-      InLockedRWXRead = false;
+-      CTX->GetCodeInvalidationMutex().unlock();
+-      ThreadCreationMutex.unlock();
+-    }
++    std::scoped_lock Lock(ThreadCreationMutex);
++    std::scoped_lock CodeLock(CTX->GetCodeInvalidationMutex());
++    Pending.push_back(InvalidationTracker->BeginUntrackedWriteLocked(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size)));
++  } else if (!Pending.empty()) {
++    const bool Tracked = Pending.back();
++    Pending.pop_back();
++    if (!Tracked) {
++      return;
++    }
++    std::scoped_lock Lock(ThreadCreationMutex);
++    std::scoped_lock CodeLock(CTX->GetCodeInvalidationMutex());
++    InvalidationTracker->EndUntrackedWriteLocked(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size));
+--- a/Source/Windows/include/winnt.h
++++ b/Source/Windows/include/winnt.h
+@@ -11,0 +12 @@
++#ifndef __REACTOS__
+@@ -121,0 +123 @@
++#endif
+@@ -176,0 +179 @@
++#ifndef __REACTOS__
+@@ -189,0 +193 @@
++#endif
+--- a/Source/Windows/include/winternl.h
++++ b/Source/Windows/include/winternl.h
+@@ -5,0 +6,3 @@
++#ifdef __REACTOS__
++#include <wine/winternl.h>
++#else
+@@ -6,0 +10 @@
++#endif
+@@ -24,0 +29 @@
++#ifndef __REACTOS__
+@@ -30 +35,3 @@
+-
++#endif
++
++#ifndef __REACTOS__
+@@ -31,0 +39 @@
++#endif
+@@ -34,0 +43 @@
++#ifndef __REACTOS__
+@@ -48 +57,3 @@
+-
++#endif
++
++#ifndef __REACTOS__
+@@ -120,0 +132 @@
++#endif
+@@ -235,0 +248 @@
++#ifndef __REACTOS__
+@@ -253,0 +267 @@
++#endif
+@@ -374,0 +389 @@
++#ifndef __REACTOS__
+@@ -444 +459,3 @@
+-
++#endif
++
++#ifndef __REACTOS__
+@@ -473,0 +491,4 @@
++#else
++#define MemoryWineLoadUnixLibByName (MEMORY_INFORMATION_CLASS)1002
++#define MemoryFexStatsShm (MEMORY_INFORMATION_CLASS)2000
++#endif
+@@ -476,0 +498 @@
++#ifndef __REACTOS__
+@@ -480,0 +503 @@
++#endif
+@@ -484,0 +508 @@
++#ifndef __REACTOS__
+@@ -499,0 +524,15 @@
++#endif
++
++typedef struct __SYSTEM_BASIC_INFORMATION {
++  BYTE Reserved1[4];
++  ULONG MaximumIncrement;
++  ULONG PhysicalPageSize;
++  ULONG NumberOfPhysicalPages;
++  ULONG LowestPhysicalPage;
++  ULONG HighestPhysicalPage;
++  ULONG AllocationGranularity;
++  ULONG_PTR LowestUserAddress;
++  ULONG_PTR HighestUserAddress;
++  ULONG_PTR ActiveProcessors;
++  CCHAR NumberOfProcessors;
++} __SYSTEM_BASIC_INFORMATION;
+@@ -506,0 +546 @@
++#ifndef __REACTOS__
+@@ -509,0 +550 @@
++#endif
+@@ -515,0 +557 @@
++#ifndef __REACTOS__
+@@ -516,0 +559 @@
++#endif
+@@ -538,0 +582,3 @@
++#ifdef __REACTOS__
++NTSTATUS WINAPI NtResumeThread(HANDLE, PULONG);
++#endif

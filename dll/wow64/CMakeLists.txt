@@ -1,10 +1,14 @@
 add_definitions(-D_WOW64_)
 spec2def(wow64.dll def/wow64.spec ADD_IMPORTLIB)
 
-add_asm_files(wow64_asm srasm.S exception.S)
+if(ARCH STREQUAL "arm64")
+    set(wow64_cpu_sources arm64/fex.c)
+else()
+    add_asm_files(wow64_asm srasm.S exception.S)
+    set(wow64_cpu_sources entrypoint.c exception.c ${wow64_asm})
+endif()
 add_library(wow64 MODULE
-    entrypoint.c
-    exception.c
+    ${wow64_cpu_sources}
     wow64.c
     wine/registry.c
     wine/struct32.h
@@ -16,7 +20,6 @@ add_library(wow64 MODULE
     wine/virtual.c
     ros_wow64_private.h
     entrypoint.h
-    ${wow64_asm}
     ${CMAKE_CURRENT_BINARY_DIR}/wow64.def
     ${CMAKE_CURRENT_BINARY_DIR}/wow64_stubs.c)
 

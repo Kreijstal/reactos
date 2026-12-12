@@ -73,6 +73,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ex/ExFastMutex.c
     ntos_ex/ExHardError.c
     ntos_ex/ExInterlocked.c
+    ntos_ex/ExPerformanceCounters.c
     ntos_ex/ExPools.c
     ntos_ex/ExPushLock.c
     ntos_ex/ExPushLockStress.c
@@ -83,6 +84,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ex/ExTimer.c
     ntos_ex/ExTimerResolution.c
     ntos_ex/ExUuid.c
+    ntos_ex/ExWorkerOnDemand.c
     ntos_ex/RtlRbTree.c
     ntos_fsrtl/FsRtlDissect.c
     ntos_fsrtl/FsRtlExpression.c

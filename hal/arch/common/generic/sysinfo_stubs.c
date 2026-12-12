@@ -510,8 +510,8 @@ HalEnumerateEnvironmentVariablesEx(
 NTSTATUS
 NTAPI
 HalGetEnvironmentVariableEx(
-    _In_ PWSTR VariableName,
-    _In_ LPCGUID VendorGuid,
+    _In_ PCWSTR VariableName,
+    _In_ LPGUID VendorGuid,
     _Out_writes_bytes_opt_(*ValueLength) PVOID Value,
     _Inout_ PULONG ValueLength,
     _Out_opt_ PULONG Attributes)
@@ -532,9 +532,9 @@ HalGetEnvironmentVariableEx(
 NTSTATUS
 NTAPI
 HalSetEnvironmentVariableEx(
-    _In_ PWSTR VariableName,
-    _In_ LPCGUID VendorGuid,
-    _In_reads_bytes_(ValueLength) PVOID Value,
+    _In_ PCWSTR VariableName,
+    _In_ LPGUID VendorGuid,
+    _In_reads_bytes_opt_(ValueLength) PVOID Value,
     _In_ ULONG ValueLength,
     _In_ ULONG Attributes)
 {

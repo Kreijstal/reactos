@@ -87,6 +87,9 @@ extern void func_NtStartProfile(void);
 extern void func_NtSystemInformation(void);
 extern void func_NtUnloadDriver(void);
 extern void func_NtWow64VirtualMemory64(void);
+#ifdef ENABLE_FEX_ARM64EC
+extern void func_RtlWow64GetCpuAreaInfo(void);
+#endif
 extern void func_NtWriteFile(void);
 extern void func_RegistryLazyFlush(void);
 extern void func_RtlAllocateHeap(void);
@@ -243,6 +246,9 @@ const struct test winetest_testlist[] =
     { "NtSystemInformation",            func_NtSystemInformation },
     { "NtUnloadDriver",                 func_NtUnloadDriver },
     { "NtWow64VirtualMemory64",         func_NtWow64VirtualMemory64 },
+#ifdef ENABLE_FEX_ARM64EC
+    { "RtlWow64GetCpuAreaInfo",         func_RtlWow64GetCpuAreaInfo },
+#endif
     { "NtWriteFile",                    func_NtWriteFile },
     { "RegistryLazyFlush",              func_RegistryLazyFlush },
     { "RtlAllocateHeap",                func_RtlAllocateHeap },

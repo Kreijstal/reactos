@@ -217,8 +217,14 @@ xHalRegisterBusHandler(IN INTERFACE_TYPE InterfaceType,
 
 VOID
 NTAPI
-xHalSetWakeAlarm(IN ULONGLONG AlartTime,
-                 IN PTIME_FIELDS TimeFields)
+xHalSetWakeAlarm(
+    IN ULONGLONG AlarmTime,
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    IN ULONGLONG DcWakeTime
+#else
+    IN PTIME_FIELDS TimeFields
+#endif
+)
 {
     /* Nothing */
     return;

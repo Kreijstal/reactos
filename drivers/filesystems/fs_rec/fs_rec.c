@@ -134,6 +134,14 @@ FsRecFsControl(IN PDEVICE_OBJECT DeviceObject,
     /* Check the file system type */
     switch (DeviceExtension->FsType)
     {
+#ifdef LIBERNT_EXFAT
+        case FS_TYPE_EXFAT:
+
+            /* Send exFAT command */
+            Status = FsRecExFatFsControl(DeviceObject, Irp);
+            break;
+
+#endif
         case FS_TYPE_VFAT:
 
             /* Send FAT command */
@@ -420,6 +428,19 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
                              0);
     if (NT_SUCCESS(Status)) DeviceCount++;
 
+#ifdef LIBERNT_EXFAT
+    /* Register EXFAT */
+    Status = FsRecRegisterFs(DriverObject,
+                             NULL,
+                             NULL,
+                             L"\\ExFat",
+                             L"\\FileSystem\\ExFatRecognizer",
+                             FS_TYPE_EXFAT,
+                             FILE_DEVICE_DISK_FILE_SYSTEM,
+                             0);
+    if (NT_SUCCESS(Status)) DeviceCount++;
+
+#endif
     /* Register NTFS */
     Status = FsRecRegisterFs(DriverObject,
                              NULL,
@@ -435,7 +456,11 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
     Status = FsRecRegisterFs(DriverObject,
                              NULL,
                              &ExtObject,
+#ifdef LIBERNT_EXT4
+                             L"\\Ext4Fs",
+#else
                              L"\\Extfs",
+#endif
                              L"\\FileSystem\\ExtRecognizer",
                              FS_TYPE_EXT,
                              FILE_DEVICE_DISK_FILE_SYSTEM,
