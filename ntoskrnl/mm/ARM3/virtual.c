@@ -2501,6 +2501,22 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
         goto FailPath;
     }
 
+    /* A VAD that cannot change, or holds a range for a driver, says what is allowed */
+    if ((Vad->u.VadFlags.PrivateMemory == 0) && (
+        (Vad->u2.VadFlags2.OneSecured) ||
+        (Vad->u2.VadFlags2.MultipleSecured)))
+    {
+        Status = MiCheckSecuredVad(Vad,
+                                   (PVOID)StartingAddress,
+                                   EndingAddress - StartingAddress + 1,
+                                   ProtectionMask);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Trying to change protection of a secured VAD\n");
+            goto FailPath;
+        }
+    }
+
     /* Is this section, or private memory? */
     if (Vad->u.VadFlags.PrivateMemory == 0)
     {
@@ -3280,6 +3296,355 @@ NTAPI
 MmUnsecureVirtualMemory(IN PVOID SecureMem)
 {
     static ULONG Warn; if (!Warn++) UNIMPLEMENTED;
+}
+
+/**
+ * @brief Records a range of a VAD as held by a driver.
+ *
+ * @param[in,out] Vad
+ * VAD the range belongs to.
+ *
+ * @param[in] StartAddress
+ * First byte of the range.
+ *
+ * @param[in] EndAddress
+ * Last byte of the range.
+ *
+ * @param[in] ReadOnly
+ * The driver only needs the pages to stay readable.
+ *
+ * @param[in] NoWrite
+ * The range is kept read only; such a range always gets a list entry.
+ *
+ * @param[in] KeepMapped
+ * The view cannot be unmapped; such a range always gets a list entry.
+ *
+ * @return A handle for MmReleaseAlpcView, NULL on failure.
+ *
+ * @remarks The address space of the process must be locked.
+ */
+static
+PVOID
+MiAddSecureEntry(
+    _Inout_ PMMVAD_LONG Vad,
+    _In_ ULONG_PTR StartAddress,
+    _In_ ULONG_PTR EndAddress,
+    _In_ BOOLEAN ReadOnly,
+    _In_ BOOLEAN NoWrite,
+    _In_ BOOLEAN KeepMapped)
+{
+    PMMSECURE_ENTRY Secure;
+
+    /* The first range of a VAD lives in the VAD itself */
+    if (!NoWrite && !KeepMapped && !Vad->u2.VadFlags2.OneSecured && !Vad->u2.VadFlags2.MultipleSecured)
+    {
+        Vad->u2.VadFlags2.OneSecured = 1;
+        Vad->u2.VadFlags2.ReadOnly = ReadOnly;
+        Vad->u3.Secured.StartVpn = StartAddress;
+        Vad->u3.Secured.EndVpn = EndAddress;
+
+        /* The VAD itself is the handle of this one */
+        return (PVOID)((ULONG_PTR)&Vad->u2 | 1);
+    }
+
+    /* Any range after the first one needs the list */
+    if (Vad->u2.VadFlags2.OneSecured)
+    {
+        Secure = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Secure), 'eSmM');
+        if (Secure == NULL)
+            return NULL;
+
+        Secure->u2.LongFlags2 = 0;
+        Secure->u2.VadFlags2.ReadOnly = Vad->u2.VadFlags2.ReadOnly;
+        Secure->Vad = Vad;
+        Secure->StartVpn = Vad->u3.Secured.StartVpn;
+        Secure->EndVpn = Vad->u3.Secured.EndVpn;
+        Secure->NoWrite = FALSE;
+        Secure->KeepMapped = FALSE;
+
+        Vad->u2.VadFlags2.OneSecured = 0;
+        Vad->u2.VadFlags2.MultipleSecured = 1;
+        InitializeListHead(&Vad->u3.List);
+        InsertTailList(&Vad->u3.List, &Secure->List);
+    }
+
+    Secure = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Secure), 'eSmM');
+    if (Secure == NULL)
+        return NULL;
+
+    Secure->u2.LongFlags2 = 0;
+    Secure->u2.VadFlags2.ReadOnly = ReadOnly;
+    Secure->Vad = Vad;
+    Secure->StartVpn = StartAddress;
+    Secure->EndVpn = EndAddress;
+    Secure->NoWrite = NoWrite;
+    Secure->KeepMapped = KeepMapped;
+
+    if (!Vad->u2.VadFlags2.MultipleSecured)
+    {
+        Vad->u2.VadFlags2.MultipleSecured = 1;
+        InitializeListHead(&Vad->u3.List);
+    }
+    InsertTailList(&Vad->u3.List, &Secure->List);
+
+    return Secure;
+}
+
+/**
+ * @brief Drops a list entry that was just added, when the work it guards failed.
+ *
+ * @remarks The address space of the process must be locked.
+ */
+static
+VOID
+MiRemoveSecureEntry(
+    _Inout_ PMMSECURE_ENTRY Secure)
+{
+    PMMVAD_LONG Vad = Secure->Vad;
+
+    RemoveEntryList(&Secure->List);
+    ExFreePoolWithTag(Secure, 'eSmM');
+
+    if (IsListEmpty(&Vad->u3.List))
+    {
+        Vad->u2.VadFlags2.MultipleSecured = 0;
+        Vad->u3.Secured.StartVpn = 0;
+        Vad->u3.Secured.EndVpn = 0;
+    }
+}
+
+/**
+ * @brief Makes a range of a mapped view read only and keeps it that way.
+ *
+ * @param[in] Process
+ * Process the view is mapped in.
+ *
+ * @param[in] Address
+ * Page aligned start of the range.
+ *
+ * @param[in] Size
+ * Size of the range, a multiple of the page size.
+ *
+ * @return A handle for MmReleaseAlpcView, which gives write access back,
+ * or NULL when the range cannot be protected.
+ *
+ * @remarks The process can neither make the range writable nor unmap the
+ * view until the handle is given back.
+ */
+PVOID
+NTAPI
+MmSecureVirtualMemoryAgainstWrites(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _In_ SIZE_T Size)
+{
+    ULONG_PTR StartAddress = (ULONG_PTR)Address;
+    ULONG_PTR EndAddress;
+    PMMSECURE_ENTRY Secure = NULL;
+    BOOLEAN Attached = FALSE;
+    KAPC_STATE ApcState;
+    PMMVAD_LONG Vad;
+    PVOID Base = Address;
+    SIZE_T Length = Size;
+    ULONG OldProtect;
+    NTSTATUS Status;
+
+    if ((StartAddress & (PAGE_SIZE - 1)) || (Size & (PAGE_SIZE - 1)) || !Size)
+        return NULL;
+
+    EndAddress = StartAddress + Size - 1;
+    if ((EndAddress < StartAddress) || (EndAddress > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS))
+        return NULL;
+
+    if (PsGetCurrentProcess() != Process)
+    {
+        KeStackAttachProcess(&Process->Pcb, &ApcState);
+        Attached = TRUE;
+    }
+
+    MmLockAddressSpace(&Process->Vm);
+
+    /* Only plain data views of a section qualify */
+    Vad = (PMMVAD_LONG)MiLocateAddress(Address);
+    if ((Vad != NULL) &&
+        (Vad->u2.VadFlags2.LongVad == 1) &&
+        (Vad->u.VadFlags.PrivateMemory == 0) &&
+        (Vad->u.VadFlags.VadType == VadNone) &&
+        (Vad->u.VadFlags.NoChange == 0) &&
+        (Vad->ControlArea != NULL) &&
+        ((EndAddress >> PAGE_SHIFT) <= Vad->EndingVpn))
+    {
+        Secure = MiAddSecureEntry(Vad, StartAddress, EndAddress, TRUE, TRUE, FALSE);
+    }
+
+    MmUnlockAddressSpace(&Process->Vm);
+
+    /* The entry already refuses writable protections, so this cannot be undone in between */
+    if (Secure)
+    {
+        Status = MiProtectVirtualMemory(Process, &Base, &Length, PAGE_READONLY, &OldProtect);
+        if (!NT_SUCCESS(Status))
+        {
+            MmLockAddressSpace(&Process->Vm);
+            MiRemoveSecureEntry(Secure);
+            MmUnlockAddressSpace(&Process->Vm);
+            Secure = NULL;
+        }
+    }
+
+    if (Attached)
+        KeUnstackDetachProcess(&ApcState);
+
+    return Secure;
+}
+
+/**
+ * @brief Keeps a mapped view of a section in place and readable.
+ *
+ * @param[in] Process
+ * Process the view is mapped in.
+ *
+ * @param[in] Address
+ * Page aligned start of the view.
+ *
+ * @param[in] Size
+ * Size of the view, a multiple of the page size.
+ *
+ * @return A handle for MmReleaseAlpcView, or NULL when the view cannot be held.
+ *
+ * @remarks The process can neither unmap the view nor make it inaccessible
+ * until the handle is given back.
+ */
+PVOID
+NTAPI
+MmSecureVirtualMemoryAgainstUnmap(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _In_ SIZE_T Size)
+{
+    ULONG_PTR StartAddress = (ULONG_PTR)Address;
+    ULONG_PTR EndAddress;
+    BOOLEAN Attached = FALSE;
+    KAPC_STATE ApcState;
+    PVOID Handle = NULL;
+    PMMVAD_LONG Vad;
+
+    if ((StartAddress & (PAGE_SIZE - 1)) || (Size & (PAGE_SIZE - 1)) || !Size)
+        return NULL;
+
+    EndAddress = StartAddress + Size - 1;
+    if ((EndAddress < StartAddress) || (EndAddress > (ULONG_PTR)MM_HIGHEST_USER_ADDRESS))
+        return NULL;
+
+    if (PsGetCurrentProcess() != Process)
+    {
+        KeStackAttachProcess(&Process->Pcb, &ApcState);
+        Attached = TRUE;
+    }
+
+    MmLockAddressSpace(&Process->Vm);
+
+    Vad = (PMMVAD_LONG)MiLocateAddress(Address);
+    if ((Vad != NULL) &&
+        (Vad->u2.VadFlags2.LongVad == 1) &&
+        (Vad->u.VadFlags.PrivateMemory == 0) &&
+        (Vad->u.VadFlags.VadType == VadNone) &&
+        (Vad->ControlArea != NULL) &&
+        ((EndAddress >> PAGE_SHIFT) <= Vad->EndingVpn))
+    {
+        Handle = MiAddSecureEntry(Vad, StartAddress, EndAddress, TRUE, FALSE, TRUE);
+    }
+
+    MmUnlockAddressSpace(&Process->Vm);
+
+    if (Attached)
+        KeUnstackDetachProcess(&ApcState);
+
+    return Handle;
+}
+
+/**
+ * @brief Gives a range of user memory back to its process.
+ *
+ * @param[in] SecureMem
+ * Handle from MmSecureVirtualMemory.
+ *
+ * @remarks Runs in the process the range was held in.
+ *
+ * @implemented
+ */
+VOID
+NTAPI
+MmReleaseAlpcView(IN PVOID SecureMem)
+{
+    PEPROCESS Process = PsGetCurrentProcess();
+    PMMSECURE_ENTRY Secure;
+    PMMVAD_LONG Vad;
+    ULONG_PTR StartAddress = 0, EndAddress = 0;
+    ULONG Protection = 0;
+    PVOID Base;
+    SIZE_T Length;
+    ULONG OldProtect;
+    BOOLEAN NoWrite;
+
+    if (SecureMem == NULL)
+        return;
+
+    MmLockAddressSpace(&Process->Vm);
+
+    if ((ULONG_PTR)SecureMem & 1)
+    {
+        Vad = CONTAINING_RECORD((ULONG_PTR)SecureMem & ~(ULONG_PTR)1, MMVAD_LONG, u2);
+        if (Vad->u2.VadFlags2.OneSecured)
+        {
+            /* The only range of the VAD was kept in the VAD */
+            Vad->u2.VadFlags2.OneSecured = 0;
+            Vad->u3.Secured.StartVpn = 0;
+            Vad->u3.Secured.EndVpn = 0;
+            MmUnlockAddressSpace(&Process->Vm);
+            return;
+        }
+
+        /* A later range moved this one to the head of the list */
+        ASSERT(Vad->u2.VadFlags2.MultipleSecured == 1);
+        Secure = CONTAINING_RECORD(Vad->u3.List.Flink, MMSECURE_ENTRY, List);
+    }
+    else
+    {
+        Secure = SecureMem;
+        Vad = Secure->Vad;
+    }
+
+    ASSERT(Vad->u2.VadFlags2.MultipleSecured == 1);
+
+    /* A range held against writes gets the protection of its view back */
+    NoWrite = Secure->NoWrite;
+    if (NoWrite)
+    {
+        StartAddress = Secure->StartVpn;
+        EndAddress = Secure->EndVpn;
+        Protection = MmProtectToValue[Vad->u.VadFlags.Protection];
+    }
+
+    RemoveEntryList(&Secure->List);
+    ExFreePoolWithTag(Secure, 'eSmM');
+
+    /* The VAD is its own again once nothing is left */
+    if (IsListEmpty(&Vad->u3.List))
+    {
+        Vad->u2.VadFlags2.MultipleSecured = 0;
+        Vad->u3.Secured.StartVpn = 0;
+        Vad->u3.Secured.EndVpn = 0;
+    }
+
+    MmUnlockAddressSpace(&Process->Vm);
+
+    if (NoWrite)
+    {
+        Base = (PVOID)StartAddress;
+        Length = EndAddress - StartAddress + 1;
+        MiProtectVirtualMemory(Process, &Base, &Length, Protection, &OldProtect);
+    }
 }
 
 /* SYSTEM CALLS ***************************************************************/

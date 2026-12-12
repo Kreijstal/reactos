@@ -52,6 +52,7 @@ list(APPEND SOURCE
     NtAdjustGroupsToken.c
     NtAdjustPrivilegesToken.c
     NtAllocateVirtualMemory.c
+    NtAlpcPort.c
     NtApphelpCacheControl.c
     NtCompareTokens.c
     NtContinue.c
