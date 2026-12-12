@@ -47,6 +47,7 @@ for name, offset, fmt, value in [
     ("imports", directory + 8, "I", 0x2000),
     ("missing", directory + 5 * 8, "Q", 0),
     ("self", 1536, "I", 0x3000),
+    ("readonly", 512, "I", 0x00053023),  # sd zero, 0(a0)
     ("badpointer", 1024, "Q", base + 0x2208),
 ]:
     malformed = bytearray(image)

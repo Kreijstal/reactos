@@ -52,7 +52,7 @@ external checkout and the i386 PSEH review.
 | Kernel | SystemPerformanceInformation now reports eight more counters. `ENABLE_KERNEL_UBSAN` enables trap checks for invalid shift counts, integer division by zero and unreachable code in checked GCC or GNU-style Clang kernels. [ENABLE_KERNEL_ASAN](../ntoskrnl/ksan/README.md) checks selected x86 kernel accesses to Special Pool in debug builds. General pool, stack and race detection remain outside its coverage. |
 | Linux | The amd64 NT 10 `lxcore` supports route dump completion, PTY packet mode, terminal controls, canonical input and devpts limits. |
 | ARM64 and FEX | [Build instructions](arm64-fex.md) for NT 10, WoW64, CHPE, FEX and the i386 guest. QEMU booted the ARM64 kernel and ran native-subsystem probes for ARM64, i386 and x64. Full Win32 programs still need testing. |
-| RISC-V | [ARCH=riscv64](../boot/riscv64/README.md) builds a standalone OpenSBI supervisor and native PE32+ loader. QEMU passed all 15 tests in both Debug and Release. Full NT executive startup, imports and TLS remain unsupported. |
+| RISC-V | [ARCH=riscv64](../boot/riscv64/README.md) builds a standalone OpenSBI supervisor and native PE32+ loader with supervisor and user-mode handoffs. QEMU passed all 18 tests in both Debug and Release. Full NT executive startup, imports and TLS remain unsupported. |
 
 ## Validation
 

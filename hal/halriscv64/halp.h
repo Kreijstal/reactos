@@ -32,3 +32,9 @@ uint64_t HalpClockTicks(void);
 long HalpStartHart(uint64_t Hart, uintptr_t Entry, uint64_t Opaque);
 long HalpSendIpi(uint64_t HartMask);
 void KiRiscvInitializeHarts(void);
+
+typedef struct
+{
+    uint64_t Frequency;
+    uint64_t HartCount;
+} RV_USER_INFO;
