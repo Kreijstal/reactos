@@ -13,5 +13,9 @@ list(APPEND SOURCE
 
 add_library(vulkan-1 MODULE ${SOURCE})
 set_module_type(vulkan-1 win32dll)
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0xA00)
+    target_compile_definitions(vulkan-1 PRIVATE VK_WDDM_DISCOVERY)
+    add_importlibs(vulkan-1 gdi32)
+endif()
 add_importlibs(vulkan-1 advapi32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET vulkan-1 DESTINATION reactos/system32 FOR all)
