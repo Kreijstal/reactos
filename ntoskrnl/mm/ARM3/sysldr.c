@@ -651,14 +651,13 @@ MiDereferenceImports(IN PLOAD_IMPORTS ImportList)
 
     /* Check if there's no imports or if we're a boot driver */
     if ((ImportList == MM_SYSLDR_NO_IMPORTS) ||
-        (ImportList == MM_SYSLDR_BOOT_LOADED) ||
-        (ImportList->Count == 0))
+        (ImportList == MM_SYSLDR_BOOT_LOADED))
     {
         /* Then there's nothing to do */
         return STATUS_SUCCESS;
     }
 
-    /* Check for single-entry */
+    /* A single import is a tagged module pointer. Decode it before reading Count. */
     if ((ULONG_PTR)ImportList & MM_SYSLDR_SINGLE_ENTRY)
     {
         /* Set it up */
