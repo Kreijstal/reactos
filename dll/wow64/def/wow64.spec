@@ -18,16 +18,19 @@
 # @ stub Wow64PassExceptionToGuest
 @ stub Wow64PrepareForDebuggerAttach
 # @ stdcall -norelay Wow64PrepareForException(ptr ptr)
-@ stub Wow64PrepareForException
+@ stub -arch=x86_64 Wow64PrepareForException
+@ stdcall -arch=arm64 Wow64PrepareForException(ptr ptr)
 # @ stdcall Wow64ProcessPendingCrossProcessItems()
-@ stub Wow64ProcessPendingCrossProcessItems
+@ stub -arch=x86_64 Wow64ProcessPendingCrossProcessItems
+@ stdcall -arch=arm64 Wow64ProcessPendingCrossProcessItems()
 # @ stdcall Wow64RaiseException(long ptr)
 @ stub Wow64RaiseException
 @ stub Wow64ShallowThunkAllocObjectAttributes32TO64_FNC
 @ stub Wow64ShallowThunkAllocSecurityQualityOfService32TO64_FNC
 @ stub Wow64ShallowThunkSIZE_T32TO64
 @ stub Wow64ShallowThunkSIZE_T64TO32
-@ stub Wow64SuspendLocalThread
+@ stub -arch=x86_64 Wow64SuspendLocalThread
+@ stdcall -arch=arm64 Wow64SuspendLocalThread(long ptr)
 @ stdcall -norelay Wow64SystemServiceEx(long ptr)
 @ stub Wow64ValidateUserCallTarget
 @ stub Wow64ValidateUserCallTargetFilter
