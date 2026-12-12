@@ -55,6 +55,7 @@ list(APPEND SOURCE
     Pipes.c
     PrivateNamespace.c
     PrivMoveFileIdentityW.c
+    QueryPerformanceCounter.c
     QueueUserAPC.c
     ReadFile.c
     ScsiAdapter.c
