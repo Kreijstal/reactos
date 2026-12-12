@@ -2227,9 +2227,17 @@ KdNetPollDatagram(_Out_writes_bytes_to_(Capacity, *PayloadLength) UCHAR *Payload
              * last chance to see it.  Classified rather than inferred from
              * !Received, so that a debugger frame this poll could not use -
              * a malformed datagram, or any frame at all when Payload is NULL -
-             * is still never duplicated into the OS. */
-            if (!Received && !KdNetShareIsDebuggerFrame(Frame, Length))
+             * is still never duplicated into the OS.
+             *
+             * ARP is the exception: it is shared state, not a message.  The OS
+             * on this adapter has the same addresses to resolve - the debug
+             * host is often its gateway too - and if the answers about it were
+             * kept from it, it could never reach that host at all. */
+            if (EtherType == ETHERTYPE_ARP ||
+                (!Received && !KdNetShareIsDebuggerFrame(Frame, Length)))
+            {
                 KdNetShareDeliverFromDebuggerPoll(Frame, Length);
+            }
         }
         KdNetHardwareReleaseReceive();
         KdNetRingRelease(OldIrql, Generation);
