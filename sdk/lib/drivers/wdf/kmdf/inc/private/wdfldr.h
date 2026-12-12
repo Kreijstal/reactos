@@ -8,7 +8,9 @@
 #ifndef __WDFLDR_H__
 #define __WDFLDR_H__
 
+#ifndef UMDF_INFRASTRUCTURE
 #include <ntddk.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {

@@ -24,12 +24,13 @@ Revision History:
 
 // Tracing support
 extern "C" {
-#include "FxRequestApiUm.tmh"
+// #include "FxRequestApiUm.tmh"
 
 _Must_inspect_result_
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfRequestImpersonate)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -47,22 +48,22 @@ WDFEXPORT(WdfRequestImpersonate)(
 
 Routine Description:
 
-    The WdfRequestImpersonate method registers the event that the framework 
+    The WdfRequestImpersonate method registers the event that the framework
     should call for impersonation.
 
 Arguments:
 
     Request : Request object
 
-    ImpersonationLevel : A SECURITY_IMPERSONATION_LEVEL-typed value that identifies 
+    ImpersonationLevel : A SECURITY_IMPERSONATION_LEVEL-typed value that identifies
         the level of impersonation.
 
-    EvtRequestImpersonate : A pointer to the IImpersonateCallback interface whose 
+    EvtRequestImpersonate : A pointer to the IImpersonateCallback interface whose
         method the framework calls for impersonation.
 
 Returns:
 
-    Impersonate returns STATUS_SUCCESS if the operation succeeds. Otherwise, 
+    Impersonate returns STATUS_SUCCESS if the operation succeeds. Otherwise,
     this method returns one of the error codes that are defined in ntstatus.h.
 
 --*/
@@ -105,7 +106,7 @@ Returns:
                         "Enter: WDFREQUEST 0x%p", Request);
 #endif // FX_VERBOSE_TRACE
 
-    status = pRequest->Impersonate(ImpersonationLevel, 
+    status = pRequest->Impersonate(ImpersonationLevel,
                                    EvtRequestImpersonate,
                                    Context);
 
@@ -115,6 +116,7 @@ Returns:
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 BOOLEAN
+NTAPI
 WDFEXPORT(WdfRequestIsFromUserModeDriver)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -150,13 +152,14 @@ WDFEXPORT(WdfRequestIsFromUserModeDriver)(
         FxVerifierDbgBreakPoint(pFxDriverGlobals);
         return FALSE;
     }
-    
+
     return (pRequest->GetFxIrp()->GetIoIrp()->IsDriverCreated() ? TRUE : FALSE);
 }
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 VOID
+NTAPI
 WDFEXPORT(WdfRequestSetUserModeDriverInitiatedIo)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -203,6 +206,7 @@ WDFEXPORT(WdfRequestSetUserModeDriverInitiatedIo)(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 BOOLEAN
+NTAPI
 WDFEXPORT(WdfRequestGetUserModeDriverInitiatedIo)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -246,6 +250,7 @@ WDFEXPORT(WdfRequestGetUserModeDriverInitiatedIo)(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 VOID
+NTAPI
 WDFEXPORT(WdfRequestSetActivityId)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -290,6 +295,7 @@ WDFEXPORT(WdfRequestSetActivityId)(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfRequestRetrieveActivityId)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -337,7 +343,7 @@ WDFEXPORT(WdfRequestRetrieveActivityId)(
                             "request, %!STATUS!", Request, status);
         return status;
     }
-    
+
     *ActivityId = *(pRequest->GetFxIrp()->GetIoIrp()->GetActivityId());
     status = STATUS_SUCCESS;
 
@@ -347,6 +353,7 @@ WDFEXPORT(WdfRequestRetrieveActivityId)(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 WDF_DEVICE_IO_TYPE
+NTAPI
 WDFEXPORT(WdfRequestGetEffectiveIoType)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,

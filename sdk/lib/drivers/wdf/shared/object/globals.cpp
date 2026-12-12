@@ -1407,7 +1407,7 @@ exit:
 
     return status;
 }
-#ifdef __REACTOS__
+#if defined(__REACTOS__) && FX_CORE_MODE == FX_CORE_KERNEL_MODE
 VOID
 FxVerifierQueryStateSeparationDetection(
     _In_ HANDLE Key,

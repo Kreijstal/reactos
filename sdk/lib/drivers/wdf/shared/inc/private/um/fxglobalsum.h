@@ -28,7 +28,7 @@ Revision History:
 extern "C" {
 #endif
 
-#include "FxGlobals.h"
+#include "fxglobals.h"
 
 extern IUMDFPlatform *g_IUMDFPlatform;
 extern IUMDFPlatformModule *g_IUMDFPlatformModule;

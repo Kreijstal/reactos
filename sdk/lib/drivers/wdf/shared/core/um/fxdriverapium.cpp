@@ -27,7 +27,7 @@ Revision History:
 // Tracing support
 extern "C" {
 #include <ntverp.h>
-#include "FxDriverApiUm.tmh"
+// #include "FxDriverApiUm.tmh"
 }
 
 //
@@ -38,6 +38,7 @@ extern "C" {
 _Must_inspect_result_
 __drv_maxIRQL(PASSIVE_LEVEL)
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfDriverOpenParametersRegistryKey)(
     __in
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -103,6 +104,7 @@ WDFEXPORT(WdfDriverOpenParametersRegistryKey)(
 
 __drv_maxIRQL(DISPATCH_LEVEL)
 PDRIVER_OBJECT
+NTAPI
 WDFEXPORT(WdfDriverWdmGetDriverObject)(
     __in
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -122,6 +124,7 @@ WDFEXPORT(WdfDriverWdmGetDriverObject)(
 
 __drv_maxIRQL(DISPATCH_LEVEL)
 WDFDRIVER
+NTAPI
 WDFEXPORT(WdfWdmDriverGetWdfDriverHandle)(
     __in
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -140,6 +143,7 @@ WDFEXPORT(WdfWdmDriverGetWdfDriverHandle)(
 }
 
 VOID
+NTAPI
 WDFEXPORT(WdfDriverMiniportUnload)(
     __in
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -158,6 +162,7 @@ WDFEXPORT(WdfDriverMiniportUnload)(
 _Must_inspect_result_
 __drv_maxIRQL(PASSIVE_LEVEL)
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfDeviceMiniportCreate)(
     __in
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -193,6 +198,7 @@ WDFEXPORT(WdfDeviceMiniportCreate)(
 _Must_inspect_result_
 __drv_maxIRQL(PASSIVE_LEVEL)
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfDriverOpenPersistentStateRegistryKey)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -260,6 +266,7 @@ WDFEXPORT(WdfDriverOpenPersistentStateRegistryKey)(
 _Must_inspect_result_
 __drv_maxIRQL(PASSIVE_LEVEL)
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfDriverRetrieveDriverDataDirectoryString)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,

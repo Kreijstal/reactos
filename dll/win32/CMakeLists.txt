@@ -386,3 +386,7 @@ if(ENABLE_MSVCP140)
     add_subdirectory(msvcp140_codecvt_ids)
     add_subdirectory(msvcp_win)
 endif()
+
+if(ENABLE_UMDF)
+    add_subdirectory(wudfplatform)
+endif()

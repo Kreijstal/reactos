@@ -4,10 +4,10 @@
 #include "fxusbpch.hpp"
 
 extern "C" {
-#include "FxUsbPipeUm.tmh"
+// #include "FxUsbPipeUm.tmh"
 }
 
-#include "Fxglobals.h"
+#include "fxglobals.h"
 
 VOID
 FxUsbPipeRequestContext::SetInfo(
@@ -246,7 +246,7 @@ FxUsbPipe::FormatTransferRequest(
 
     bufferSize = Buffer->GetBufferLength();
 
-    status = RtlSizeTToULong(bufferSize, &dummyLength);
+    status = RtlSIZETToULong(bufferSize, &dummyLength);
     if (!NT_SUCCESS(status)) {
         DoTraceLevelMessage(GetDriverGlobals(), TRACE_LEVEL_ERROR, TRACINGIOTARGET,
                             "WDFUSBPIPE %p, buffer size truncated, %!STATUS!",

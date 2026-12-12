@@ -18,15 +18,15 @@ Revision History:
 --*/
 
 #include <ntverp.h>
-#include <strsafe.h>
 #include <driverspecs.h>
 
 #include "fxmin.hpp"
-#include "FxFrameworkStubUm.h"
+#include <strsafe.h>
+#include "fxframeworkstubum.h"
 
 extern "C" {
-#include "FxDynamics.h"
-#include "FxLibraryCommon.h"
+#include "fxdynamics.h"
+#include "fxlibrarycommon.h"
 extern WDF_LIBRARY_INFO  WdfLibraryInfo;
 
 #if !(NO_UMDF_VERSION_EXPORT)
@@ -85,6 +85,7 @@ FxFrameworkEntryUm(
     )
 {
     NTSTATUS status;
+    HRESULT hrQI;
 
     //
     // Basic validation.
@@ -107,7 +108,7 @@ FxFrameworkEntryUm(
     // Get the IWudfHost * from LoaderInterface.
     //
     FX_VERIFY(INTERNAL, CHECK_NOT_NULL(LoaderInterface->pIWudfHost));
-    HRESULT hrQI = LoaderInterface->pIWudfHost->QueryInterface(
+    hrQI = LoaderInterface->pIWudfHost->QueryInterface(
                                     IID_IWudfHost2,
                                     (PVOID*)&g_IWudfHost2
                                     );
@@ -119,7 +120,7 @@ FxFrameworkEntryUm(
     // Get the IUMDFPlatformModule * from LoaderInterface.
     //
     hrQI = LoaderInterface->pUMDFPlatform->QueryInterface(
-                                    IID_IUMDFPlatformModule, 
+                                    IID_IUMDFPlatformModule,
                                     (PVOID*)&g_IUMDFPlatformModule
                                     );
 

@@ -26,7 +26,7 @@ Notes:
 
 #pragma once
 
-#include <telemetry\MicrosoftTelemetryAssert.h>
+#include <telemetry/MicrosoftTelemetryAssert.h>
 
 #include "fxldrum.h"
 

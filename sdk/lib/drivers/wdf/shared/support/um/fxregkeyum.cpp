@@ -18,11 +18,11 @@ Revision History:
 
 --*/
 
-#include "FxSupportPch.hpp"
+#include "fxsupportpch.hpp"
 
 //#define UNICODE
 //#define _UNICODE
-#include <Winreg.h>
+#include <winreg.h>
 
 extern "C" {
 #if defined(EVENT_TRACING)

@@ -18,10 +18,10 @@ Revision History:
 
 --*/
 
-#include "FxTargetsShared.hpp"
+#include "fxtargetsshared.hpp"
 
 extern "C" {
-#include "FxIoTargetRemoteUm.tmh"
+// #include "FxIoTargetRemoteUm.tmh"
 }
 
 #include <initguid.h>

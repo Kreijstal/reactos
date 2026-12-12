@@ -36,7 +36,7 @@ extern "C" {
 #define INITGUID
 #include <guiddef.h>
 
-#include <WdfFileObject_private.h>
+#include <wdffileobject_private.h>
 
 //
 // Function declarations for the WdfObjectQuery DDIs
@@ -44,6 +44,7 @@ extern "C" {
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfFileObjectIncrementProcessKeepAliveCount)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -54,6 +55,7 @@ WDFEXPORT(WdfFileObjectIncrementProcessKeepAliveCount)(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfFileObjectDecrementProcessKeepAliveCount)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -164,7 +166,7 @@ Returns:
             return STATUS_INVALID_PARAMETER;
         }
 
-        PWDFP_FILEOBJECT_INTERFACE FileObjectInterface = 
+        PWDFP_FILEOBJECT_INTERFACE FileObjectInterface =
             reinterpret_cast<PWDFP_FILEOBJECT_INTERFACE>(QueryBuffer);
 
         //

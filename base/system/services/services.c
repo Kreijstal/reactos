@@ -11,6 +11,9 @@
 /* INCLUDES *****************************************************************/
 
 #include "services.h"
+#ifdef ENABLE_UMDF
+#include "wudfdm.h"
+#endif
 
 #include <wincon.h>
 #include <subsys/win/wingui.h>
@@ -458,6 +461,12 @@ wWinMain(HINSTANCE hInstance,
      */
     SetProcessShutdownParameters(480, SHUTDOWN_NORETRY);
 
+#ifdef ENABLE_UMDF
+    dwError = InitWudfDriverManager();
+    if (dwError != ERROR_SUCCESS && dwError != ERROR_NOT_SUPPORTED)
+        DPRINT1("SERVICES: UMDF driver manager failed to start (Error %lu)\n", dwError);
+#endif
+
     /* Start auto-start services */
     ScmAutoStartServices();
 
@@ -478,6 +487,9 @@ wWinMain(HINSTANCE hInstance,
     WaitForSingleObject(hScmShutdownEvent, INFINITE);
 
 done:
+#ifdef ENABLE_UMDF
+    TearDownWudfDriverManager();
+#endif
     ScmShutdownSecurity();
 
     /* Delete our communication named pipe's critical section */

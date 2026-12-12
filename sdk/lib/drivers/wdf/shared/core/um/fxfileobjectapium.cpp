@@ -24,10 +24,10 @@ Revision History:
 --*/
 
 #include "coreprivshared.hpp"
-#include "FxFileObject.hpp"
+#include "fxfileobject.hpp"
 
 extern "C" {
-#include "FxFileObjectApiUm.tmh"
+// #include "FxFileObjectApiUm.tmh"
 }
 
 //
@@ -38,6 +38,7 @@ extern "C" {
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 VOID
+NTAPI
 WDFEXPORT(WdfFileObjectClose)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -56,6 +57,7 @@ WDFEXPORT(WdfFileObjectClose)(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 WDFFILEOBJECT
+NTAPI
 WDFEXPORT(WdfFileObjectGetRelatedFileObject)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -67,7 +69,7 @@ WDFEXPORT(WdfFileObjectGetRelatedFileObject)(
 
     FxFileObject* pFO;
     FxFileObject* pFoRelated;
-    
+
     //
     // Validate the FileObject object handle, and get its FxFileObject*
     //
@@ -89,6 +91,7 @@ WDFEXPORT(WdfFileObjectGetRelatedFileObject)(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfFileObjectIncrementProcessKeepAliveCount)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -118,6 +121,7 @@ WDFEXPORT(WdfFileObjectIncrementProcessKeepAliveCount)(
 _IRQL_requires_max_(PASSIVE_LEVEL)
 WDFAPI
 NTSTATUS
+NTAPI
 WDFEXPORT(WdfFileObjectDecrementProcessKeepAliveCount)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
