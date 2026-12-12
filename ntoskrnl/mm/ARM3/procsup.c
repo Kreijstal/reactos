@@ -15,8 +15,8 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
 
-/* DirectoryTableBase compatibility: single value at Vista+, array pre-Vista */
-#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+/* DirectoryTableBase compatibility: single value at Vista+, array on ARM64 and pre-Vista */
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) && !defined(_M_ARM64)
 #define DTB0 DirectoryTableBase
 #define DTB1 Unused0
 #else
@@ -88,7 +88,11 @@ MiCreatePebOrTeb(IN PEPROCESS Process,
     HighestAddress = (ULONG_PTR)MM_HIGHEST_VAD_ADDRESS;
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+#ifdef _M_ARM64
+    IsWow64 = Process->Wow64Process != NULL;
+#else
     IsWow64 = FALSE;
+#endif
 
 #ifdef _M_AMD64
     if (Process->SectionBaseAddress != NULL)
