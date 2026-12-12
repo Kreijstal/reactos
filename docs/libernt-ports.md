@@ -15,6 +15,7 @@ the following commands select the i386 NT 5.2 utilities, networking and audio.
 ```sh
 cmake -S . -B ../build-52 -G Ninja -DCMAKE_TOOLCHAIN_FILE=toolchain-gcc.cmake \
     -DARCH=i386 -DREACTOS_TARGET_NT=0x502 -DENABLE_ROSTESTS=ON \
+    -DLIBERNT_SOURCE_DIR=/path/to/LiberNT \
     -DENABLE_DISM=ON -DENABLE_XAUDIO2=ON -DENABLE_AFUNIX=ON \
     -DENABLE_ICU_CONVERTERS=ON -DENABLE_VCRUNTIME140=ON
 cmake --build ../build-52 --target start bcdedit powercfgexe dism stornvme fs_rec \
@@ -28,6 +29,32 @@ Vulkan loader are GPL-3.0-or-later and the ICU converters are GPL-3.0-only.
 Review linked objects and distribution terms before shipping a combined image.
 The [filesystem notes](../drivers/filesystems/libernt/README.md) cover the
 external checkout and the i386 PSEH review.
+
+## Package and source dependencies
+
+* DISM and XAudio2 use wimlib and FAudio from a separate LiberNT checkout
+  at `8f778c83a9ff253ac52645663a17a32b2dfe91cc` with LF line endings.
+  Set `LIBERNT_SOURCE_DIR` to its root and install GNU patch on the build host.
+  CMake checks the SHA-256 of each file it patches, stages sources in the build
+  directory and applies the NT compatibility changes there. The fork retains
+  the WinMM backend. Stock libraries lack these changes.
+* The Vulkan loader builds from C. Install the Vulkan-Headers development
+  package. CMake searches standard paths and `VULKAN_SDK/include`. Set
+  `VULKAN_HEADERS_DIR` explicitly if needed. No Vulkan loader binary, GPU driver
+  or SDK archive is bundled. A working ICD must be installed on the target.
+* For NT 10 system ICU, install the target MinGW ICU package and host tools
+  pkg-config and llvm-readobj. Set `PKG_CONFIG_LIBDIR` to the target package
+  prefix's `lib/pkgconfig` directory and configure with `-DUSE_SYSTEM_ICU=ON`.
+  Clear any former ZIP setting with `-UICU_PAYLOAD`. The two ICU options
+  are mutually exclusive. The build reads package metadata and checks the
+  architecture and versioned exports of the DLLs under the prefix's `bin`.
+  It builds only the icu, icuuc and icuin forwarding DLLs. Install matching
+  libicuuc, libicuin, libicudt and their runtime dependencies on the target
+  DLL search path. Rebuild the forwarders after a major ICU upgrade.
+  Host Linux ICU packages cannot provide Windows DLLs.
+* The i386 ICU 76 and amd64 ICU 78 MSYS2 packages resolved all 958 forwarding
+  chains in static PE checks. Both architectures built the Vulkan loader with
+  packaged 1.4.363 headers. Guest loading and graphics output remain untested.
 
 ## Components and limits
 
@@ -47,8 +74,8 @@ external checkout and the i386 PSEH review.
 | XAudio2 | `ENABLE_XAUDIO2` builds 23 XAudio2, XAPOFX and X3DAudio DLLs with FAudio and WinMM mono/stereo PCM16 output. No WMA or XMA decoding. |
 | Media Foundation | `ENABLE_MEDIA_FOUNDATION` on NT 6.3+ builds `mfplat`, `mf`, `mfplay`, `mfreadwrite`, `mfsrcsnk`, `evr`, `rtworkq` and `mfwave`. Includes source reading, sessions and playback code. Some APIs remain stubs. Test PCM with `mfwave sample.wav /play` on a guest. |
 | C/C++ runtime | `ENABLE_VCRUNTIME140` adds the VC14 runtime backed by ucrtbase. `ENABLE_MSVCP140` includes it and six C++ libraries for GNU NT 10 builds. Some exports are stubs. |
-| Unicode | Use `ENABLE_ICU_CONVERTERS` for the converter subset. For full ICU on NT 10, disable that option and set `ICU_PAYLOAD` to the absolute path of the [72.1-1 ZIP](https://github.com/LiberNT/LiberNT/releases/tag/icu-72.1-1) matching the target. CMake verifies its SHA-256, includes the license and packages the ICU DLL with icuuc and icuin forwarders. |
-| Vulkan | `ENABLE_VULKAN_LOADER` needs `VULKAN_HEADERS_DIR` set to the include directory of [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers/tree/27673755cc88467e5d201001df7152475275a97f). The loader discovers a single ICD via environment manifests or the Khronos registry. NT 10 also supports WDDM adapter discovery. Supply a compatible graphics driver separately. |
+| Unicode | `ENABLE_ICU_CONVERTERS` builds the code page subset from source. `USE_SYSTEM_ICU` forwards 958 APIs to target packages on NT 10. |
+| Vulkan | `ENABLE_VULKAN_LOADER` uses the installed Vulkan-Headers package. The loader discovers a single ICD via environment manifests or the Khronos registry. NT 10 also supports WDDM adapter discovery. Supply a compatible graphics driver separately. |
 | Kernel | SystemPerformanceInformation now reports eight more counters. `ENABLE_KERNEL_UBSAN` enables trap checks for invalid shift counts, integer division by zero and unreachable code in checked GCC or GNU-style Clang kernels. [ENABLE_KERNEL_ASAN](../ntoskrnl/ksan/README.md) checks selected x86 kernel accesses to Special Pool in debug builds. General pool, stack and race detection remain outside its coverage. |
 | Linux | The amd64 NT 10 `lxcore` supports route dump completion, PTY packet mode, terminal controls, canonical input and devpts limits. |
 | ARM64 and FEX | [Build instructions](arm64-fex.md) for NT 10, WoW64, CHPE, FEX and the i386 guest. QEMU booted the ARM64 kernel and ran native-subsystem probes for ARM64, i386 and x64. Full Win32 programs still need testing. |

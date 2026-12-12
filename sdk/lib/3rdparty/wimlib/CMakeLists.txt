@@ -1,4 +1,7 @@
-add_library(wimlib
+include(../libernt-source.cmake)
+prepare_libernt_source(wimlib)
+
+set(SOURCE
     src/add_image.c
     src/avl_tree.c
     src/blob_table.c
@@ -67,16 +70,19 @@ add_library(wimlib
     src/xpress_compress.c
     src/xpress_decompress.c)
 
+list(TRANSFORM SOURCE PREPEND "${source_dir}/")
+add_library(wimlib ${SOURCE})
+
 # Native condition variables are available starting with NT 6.0.
 if(DLL_EXPORT_VERSION LESS 0x600)
     target_compile_definitions(wimlib PRIVATE WIMLIB_SERIAL_ONLY)
 else()
-    target_sources(wimlib PRIVATE src/compress_parallel.c)
+    target_sources(wimlib PRIVATE "${source_dir}/src/compress_parallel.c")
 endif()
 
 target_include_directories(wimlib
-    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    PUBLIC ${source_dir}/include
+    PRIVATE ${source_dir})
 target_compile_definitions(wimlib PRIVATE
     HAVE_CONFIG_H
     _DLL
@@ -100,5 +106,5 @@ endif()
 add_dependencies(wimlib psdk)
 if(ARCH STREQUAL "ppc" AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
     # FIXME: clang's PowerPC backend asserts in lowerPrepareProbedAlloca on this file's allocas at -O0
-    set_source_files_properties(src/update_image.c PROPERTIES COMPILE_OPTIONS "-O1")
+    set_source_files_properties("${source_dir}/src/update_image.c" PROPERTIES COMPILE_OPTIONS "-O1")
 endif()
