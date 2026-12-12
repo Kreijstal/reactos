@@ -22,7 +22,7 @@ Revision History:
 
 --*/
 
-#include "FxSupportPch.hpp"
+#include "fxsupportpch.hpp"
 #include "fxldrum.h"
 #include <FeatureStaging-WDF.h>
 
@@ -34,8 +34,8 @@ extern "C" {
 
 #include <strsafe.h>
 #include <initguid.h>
-#include "fxIFR.h"       // shared struct between IFR and debug ext.
-#include "fxIFRKm.h"     // kernel mode only IFR definitions
+#include "fxifr.h"       // shared struct between IFR and debug ext.
+#include "fxifrkm.h"     // kernel mode only IFR definitions
 
 _Must_inspect_result_
 NTSTATUS
@@ -527,6 +527,7 @@ Returns:
 
 
 
+    size_t recordSize;
     UNREFERENCED_PARAMETER( MessageFlags );
 
 
@@ -579,7 +580,7 @@ Returns:
     //
     // Allocate memory for timestamp only if necessary.
     //
-    size_t recordSize = header->UseTimeStamp
+    recordSize = header->UseTimeStamp
                         ? sizeof(WDF_IFR_RECORD)
                         : sizeof(WDF_IFR_RECORD_V1);
 

@@ -94,3 +94,7 @@ add_subdirectory(wscript)
 add_subdirectory(zipfldr)
 
 add_subdirectory(wintypes)
+
+if(ENABLE_UMDF)
+    add_subdirectory(wudf)
+endif()

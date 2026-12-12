@@ -210,6 +210,7 @@ typedef enum _TRACE_INFORMATION_CLASS {
 #include "wudfx_namespace_on.h"
 #include "wudfx.h"
 #include "wudfx_namespace_off.h"
+#include "wudfhost.h"
 #include "driverframeworks-usermode-umevents.h"
 #endif
 
@@ -220,6 +221,9 @@ typedef enum _TRACE_INFORMATION_CLASS {
 #include "fxtrace.h"
 #else
 #include "dbgtrace.h"
+#if (FX_CORE_MODE == FX_CORE_USER_MODE)
+#include "fxtrace.h"
+#endif
 #endif  // EVENT_TRACING
 
 #include "fxtypes.h"
@@ -227,6 +231,9 @@ typedef enum _TRACE_INFORMATION_CLASS {
 #include "fxpool.h"
 
 #if (FX_CORE_MODE==FX_CORE_KERNEL_MODE)
+// Internal companion Library object to interact with non-PnP WudfRd
+#include "wudfrdnonpnp.hpp"
+#include "fxcompanionlibrary.hpp"
 #include "fxglobalskm.h"
 #include "fxperftracekm.hpp"
 // #include "DriverFrameworks-KernelMode-KmEvents.h"
@@ -240,6 +247,7 @@ typedef enum _TRACE_INFORMATION_CLASS {
 #else
 #include "fxverifierum.h"
 #include "device_common.h"
+#include "ufxverifier.h"
 #endif
 #if (FX_CORE_MODE==FX_CORE_KERNEL_MODE)
 #include "fxmdl.h"
@@ -376,19 +384,18 @@ typedef enum _TRACE_INFORMATION_CLASS {
 
 // Companion target for interaction with device companions
 #if (FX_CORE_MODE==FX_CORE_KERNEL_MODE)
-#include "wudfrdnonpnp.hpp"
-#include "fxcompanionlibrary.hpp"
 #include "fxcompaniontarget.hpp"
+#endif
+
+// Companion object representing device companion
+#if FX_CORE_MODE==FX_CORE_USER_MODE
+#include "fxcompanion.hpp"
+#include "fxtaskqueue.hpp"
 #endif
 
 #include "fxusbdevice.hpp"
 #include "fxusbinterface.hpp"
 #include "fxusbpipe.hpp"
-
-// DMA support
-//#include "fxdmaenabler.hpp"
-//#include "fxdmatransaction.hpp"
-//#include "fxcommonbuffer.hpp"
 
 // Triage info.
 // #include "wdftriage.h"

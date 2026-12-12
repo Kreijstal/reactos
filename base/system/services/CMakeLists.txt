@@ -20,6 +20,16 @@ list(APPEND SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/svcctl_s.c)
 
 add_executable(services ${SOURCE} services.rc)
+if(ENABLE_UMDF)
+    # The UMDF driver manager is C++, so it stays out of the C precompiled header
+    add_library(wudfdm STATIC wudfdm.cpp wudfdmhost.cpp wudfdmlpc.cpp wudfdmpolicy.cpp wudfdmp.h wudfdmpolicy.h)
+    target_compile_definitions(wudfdm PRIVATE _WIN32_WINNT=0x601 WINVER=0x601 UNICODE _UNICODE)
+    target_include_directories(wudfdm PRIVATE ${REACTOS_SOURCE_DIR}/sdk/include/reactos/wudf)
+    add_dependencies(wudfdm psdk)
+    target_compile_definitions(services PRIVATE ENABLE_UMDF)
+    target_link_libraries(services wudfdm)
+    add_importlibs(services kernel32_vista ntdll_vista)
+endif()
 target_link_libraries(services ${PSEH_LIB})
 
 set_module_type(services win32gui UNICODE)

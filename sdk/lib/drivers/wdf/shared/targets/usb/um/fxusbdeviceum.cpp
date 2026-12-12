@@ -23,7 +23,7 @@ extern "C" {
 }
 #include "fxusbpch.hpp"
 extern "C" {
-#include "FxUsbDeviceUm.tmh"
+// #include "FxUsbDeviceUm.tmh"
 }
 
 _Must_inspect_result_
@@ -225,7 +225,7 @@ FxUsbDevice::InitDevice(
     m_ConfigDescriptor = (PUSB_CONFIGURATION_DESCRIPTOR)
                              FxPoolAllocate2(GetDriverGlobals(),
                                              POOL_FLAG_NON_PAGED,
-                                            wTotalLength);
+                                             wTotalLength);
     if (NULL == m_ConfigDescriptor) {
         status = STATUS_INSUFFICIENT_RESOURCES;
         DoTraceLevelMessage(
@@ -355,7 +355,7 @@ FxUsbDevice::GetString(
 
         buffer = FxPoolAllocate2(GetDriverGlobals(),
                                  POOL_FLAG_NON_PAGED,
-                                length);
+                                 length);
 
         if (buffer == NULL) {
             status = STATUS_INSUFFICIENT_RESOURCES;

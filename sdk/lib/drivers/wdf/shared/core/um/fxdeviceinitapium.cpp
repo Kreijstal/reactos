@@ -25,7 +25,7 @@ Revision History:
 #include "coreprivshared.hpp"
 
 extern "C" {
-#include "FxDeviceInitApiUm.tmh"
+// #include "FxDeviceInitApiUm.tmh"
 }
 
 //
@@ -35,6 +35,7 @@ extern "C" {
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 VOID
+NTAPI
 WDFEXPORT(WdfDeviceInitEnableHidInterface)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -51,6 +52,7 @@ WDFEXPORT(WdfDeviceInitEnableHidInterface)(
 
 __drv_maxIRQL(PASSIVE_LEVEL)
 VOID
+NTAPI
 WDFEXPORT(WdfDeviceInitSetCompanionEventCallbacks)(
     _In_
     PWDF_DRIVER_GLOBALS DriverGlobals,
@@ -85,8 +87,8 @@ WDFEXPORT(WdfDeviceInitSetCompanionEventCallbacks)(
     //
     // Following the PnpPowerEventCallbacks pattern:
     //
-    // Driver's CompanionEventCallbacks structure may be from a previous 
-    // version and therefore may be different in size than the current version 
+    // Driver's CompanionEventCallbacks structure may be from a previous
+    // version and therefore may be different in size than the current version
     // that framework is using. Therefore, copy only CompanionEventCallbacks->Size
     // bytes and not sizeof(CompanionEventCallbacks) bytes.
     //

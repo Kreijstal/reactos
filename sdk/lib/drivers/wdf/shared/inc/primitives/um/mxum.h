@@ -109,15 +109,22 @@ typedef PVOID                   MdInterrupt;
 
 typedef struct _STACK_DEVICE_CAPABILITIES *PSTACK_DEVICE_CAPABILITIES;
 typedef UINT64 WUDF_INTERFACE_CONTEXT;
+enum _WDF_REQUEST_TYPE : int;
 typedef enum _WDF_REQUEST_TYPE WDF_REQUEST_TYPE;
 typedef struct _WDF_INTERRUPT_INFO *PWDF_INTERRUPT_INFO;
+enum _WDF_INTERRUPT_POLICY : int;
 typedef enum _WDF_INTERRUPT_POLICY WDF_INTERRUPT_POLICY;
+enum _WDF_INTERRUPT_PRIORITY : int;
 typedef enum _WDF_INTERRUPT_PRIORITY WDF_INTERRUPT_PRIORITY;
 typedef struct _WDF_OBJECT_ATTRIBUTES *PWDF_OBJECT_ATTRIBUTES;
+enum _WDF_DEVICE_IO_BUFFER_RETRIEVAL : int;
 typedef enum _WDF_DEVICE_IO_BUFFER_RETRIEVAL WDF_DEVICE_IO_BUFFER_RETRIEVAL;
+enum RdWmiPowerAction : int;
 typedef enum RdWmiPowerAction RdWmiPowerAction;
 typedef struct _WDF_REQUEST_PARAMETERS *PWDF_REQUEST_PARAMETERS;
+enum _WDF_EVENT_TYPE : int;
 typedef enum _WDF_EVENT_TYPE WDF_EVENT_TYPE;
+enum _WDF_FILE_INFORMATION_CLASS : int;
 typedef enum _WDF_FILE_INFORMATION_CLASS WDF_FILE_INFORMATION_CLASS;
 typedef WDF_FILE_INFORMATION_CLASS *PWDF_FILE_INFORMATION_CLASS;
 typedef struct _WUDF_DRIVER_LOAD_CONTEXT *PWUDF_DRIVER_LOAD_CONTEXT;
@@ -162,6 +169,7 @@ REQUEST_POWER_COMPLETE (
 typedef REQUEST_POWER_COMPLETE *PREQUEST_POWER_COMPLETE;
 typedef REQUEST_POWER_COMPLETE MdRequestPowerCompleteType, *MdRequestPowerComplete;
 
+enum _WDF_DEVICE_IO_TYPE : int;
 typedef enum _WDF_DEVICE_IO_TYPE WDF_DEVICE_IO_TYPE;
 typedef struct _DRIVER_OBJECT_UM *PDRIVER_OBJECT_UM;
 
@@ -233,15 +241,15 @@ typedef FREE_FUNCTION *PFREE_FUNCTION;
 #include <limits.h>
 #include <driverspecs.h>
 
-#include "ErrToStatus.h"
+#include "errtostatus.h"
 
-#include "MxDriverObjectUm.h"
-#include "MxDeviceObjectUm.h"
-#include "MxFileObjectUm.h"
-#include "MxGeneralUm.h"
-#include "MxLockUm.h"
-#include "MxPagedLockUm.h"
-#include "MxEventUm.h"
-#include "MxMemoryUm.h"
-#include "MxTimerUm.h"
-#include "MxWorkItemUm.h"
+#include "mxdriverobjectum.h"
+#include "mxdeviceobjectum.h"
+#include "mxfileobjectum.h"
+#include "mxgeneralum.h"
+#include "mxlockum.h"
+#include "mxpagedlockum.h"
+#include "mxeventum.h"
+#include "mxmemoryum.h"
+#include "mxtimerum.h"
+#include "mxworkitemum.h"

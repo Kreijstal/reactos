@@ -26,7 +26,11 @@ Revision History:
 #include "coreprivshared.hpp"
 #ifdef __REACTOS__
 #include "../../reactos_special.h"
+#if FX_CORE_MODE == FX_CORE_USER_MODE
+#include "../../wdftriage.h"
+#else
 #include "../../kmdf/inc/private/wdf115.h"
+#endif
 #endif
 
 extern "C" {
