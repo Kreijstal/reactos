@@ -1,11 +1,9 @@
 # FEX has mutually exclusive Windows front ends. Both build from the same
 # checkout using its LLVM-MinGW toolchain, independently of the NT kernel.
-set(FEX_SOURCE_DIR "" CACHE PATH "LiberNT/FEX checkout with initialized dependencies")
+set(FEX_SOURCE_DIR "" CACHE PATH "LiberNT/FEX source override")
 set(FEX_BUILD_ROOT "${CMAKE_BINARY_DIR}/fex" CACHE PATH "Parent of the two FEX build directories")
 set(FEX_BUILD_JOBS 2 CACHE STRING "Parallel jobs for each FEX compiler build")
-if(NOT EXISTS "${FEX_SOURCE_DIR}/Data/CMake/toolchain_mingw.cmake")
-    message(FATAL_ERROR "Set FEX_SOURCE_DIR to the prepared LiberNT/FEX checkout (docs/libernt-ports.md)")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/fex-sources.cmake")
 
 function(add_fex_frontend name cpu)
     set(build "${FEX_BUILD_ROOT}/f-${cpu}")
@@ -13,6 +11,7 @@ function(add_fex_frontend name cpu)
     add_custom_target(${name}
         COMMAND "${CMAKE_COMMAND}" -S "${FEX_SOURCE_DIR}" -B "${build}" -G Ninja
             "-DCMAKE_TOOLCHAIN_FILE=${FEX_SOURCE_DIR}/Data/CMake/toolchain_mingw.cmake"
+            "-DOVERRIDE_HASH=${FEX_REVISION}" -DOVERRIDE_VERSION=ReactOS
             -DMINGW_TRIPLE=${cpu}-w64-mingw32 -DCMAKE_BUILD_TYPE=Release
             -DENABLE_LTO=OFF -DENABLE_ASSERTIONS=ON -DENABLE_X86_HOST_DEBUG=ON
             -DBUILD_TESTING=OFF -DTUNE_CPU=none -DCMAKE_CXX_SCAN_FOR_MODULES=OFF

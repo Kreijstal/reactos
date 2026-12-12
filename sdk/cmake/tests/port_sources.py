@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Exercise the port source resolver without network access or a cross compiler."""
+import hashlib
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+
+class PortSources(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        module = Path(__file__).resolve().parents[1] / "PortSources.cmake"
+        (self.root / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.17)
+project(PortSources NONE)
+include("{module.as_posix()}")
+if(ARCHIVE)
+    port_fetch(first fixture "${{ARCHIVE}}" "${{DIGEST}}")
+    port_fetch(second fixture "${{ARCHIVE}}" "${{DIGEST}}")
+    if(NOT first STREQUAL second OR NOT EXISTS "${{first}}/CMakeLists.txt")
+        message(FATAL_ERROR "Shared source missing")
+    endif()
+endif()
+if(EXPECTED AND NOT LIBERNT_BT_SOURCE_DIR STREQUAL EXPECTED)
+    message(FATAL_ERROR "Wrong Bluetooth source")
+endif()
+""")
+
+    def configure(self, *args, failure=False):
+        result = subprocess.run(["cmake", "-S", str(self.root), "-B", str(self.root / "build"),
+                                 *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(result.returncode == 0, not failure, result.stdout)
+        return result.stdout
+
+    def test_disabled_installed_and_override(self):
+        offline = "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
+        self.configure(offline)
+        prefix = self.root / "prefix"
+        installed = prefix / "share/libernt"
+        marker = installed / "sdk/lib/3rdparty/wimlib/config.h"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        self.configure("-DLIBERNT_BLUETOOTH=ON", f"-DCMAKE_PREFIX_PATH={prefix.as_posix()}",
+                       f"-DEXPECTED={installed.as_posix()}")
+        self.configure(f"-DLIBERNT_SOURCE_DIR={self.root.as_posix()}",
+                       f"-DEXPECTED={self.root.as_posix()}")
+        self.assertFalse((self.root / "build/_deps").exists())
+
+    def archive(self):
+        source = self.root / "fixture"
+        source.mkdir()
+        (source / "CMakeLists.txt").write_text('message(FATAL_ERROR "Unexpected project execution")')
+        archive = self.root / "fixture.tar.gz"
+        with tarfile.open(archive, "w:gz") as stream:
+            stream.add(source, arcname="fixture")
+        return archive
+
+    def test_cached_source(self):
+        archive = self.archive()
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.configure(f"-DARCHIVE={archive.as_posix()}", f"-DDIGEST={digest}")
+        archive.unlink()
+        self.configure("-DFETCHCONTENT_FULLY_DISCONNECTED=ON")
+
+    def test_checksum(self):
+        output = self.configure(f"-DARCHIVE={self.archive().as_posix()}", "-DDIGEST=" + "0" * 64,
+                                failure=True)
+        self.assertIn("hash", output.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

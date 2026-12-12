@@ -1,12 +1,12 @@
 # Experimental Bluetooth audio
 
 The default configuration continues to use FreeBT. To build the alternate
-USB transport, radio and A2DP source, use a local LiberNT checkout at
-`8f778c83a9ff253ac52645663a17a32b2dfe91cc`. Append the following to the
+USB transport, radio and A2DP source, CMake locates or fetches the pinned LiberNT sources.
+Use `LIBERNT_BT_SOURCE_DIR` for a local checkout. Append the following to the
 fork's normal cross-build configuration.
 
 ```sh
--DLIBERNT_BLUETOOTH=ON -DLIBERNT_BT_SOURCE_DIR=/absolute/path/to/LiberNT
+-DLIBERNT_BLUETOOTH=ON
 ```
 
 Build `bthusb bthmini btha2dp bluetooth_infs cfgmgr32 bluetoothapis`. Build a fresh
