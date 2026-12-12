@@ -1620,7 +1620,7 @@ VOID CDECL MSVCP__crtSetThreadpoolWait(TP_WAIT *wait, HANDLE handle, FILETIME *d
 VOID CDECL MSVCP__crtFreeLibraryWhenCallbackReturns(PTP_CALLBACK_INSTANCE instance, HMODULE mod)
 {
     TRACE("(%p %p)\n", instance, mod);
-    FreeLibraryWhenCallbackReturns(instance, mod);
+    TpCallbackUnloadDllOnCompletion(instance, mod);
 }
 
 /* ?_Execute_once@std@@YAHAAUonce_flag@1@P6GHPAX1PAPAX@Z1@Z */
