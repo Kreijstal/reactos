@@ -107,10 +107,6 @@ LdrpCallInitRoutine(IN PDLL_INIT_ROUTINE EntryPoint,
     {
         ULONG_PTR Rva = (ULONG_PTR)EntryPoint - (ULONG_PTR)BaseAddress;
         ULONG_PTR Native;
-        /* Install ARM64EC dispatch hooks once. Repeating this on
-         * DLL_THREAD_ATTACH would overwrite FEX's own call checker. */
-        if (Reason == DLL_PROCESS_ATTACH)
-            ChpeRegisterArm64EcImage(BaseAddress);
         if (ChpeGetArm64EcRedirection(BaseAddress, Rva, &Native))
             EntryPoint = (PDLL_INIT_ROUTINE)((ULONG_PTR)BaseAddress + Native);
         else if (!ChpeIsNativeEntry(BaseAddress, Rva))
@@ -1638,6 +1634,23 @@ NoRelocNeeded:
             }
         }
     }
+
+#ifdef ENABLE_FEX_ARM64EC
+    /* Resolve CHPE metadata after relocation and before any TLS callbacks.
+     * Register once per mapping, including images without a DllMain. */
+    if (NT_SUCCESS(Status) && LdrEntry && ChpeIsChpeProcess() &&
+        ChpeShouldEmulateImage(ViewBase) && !ChpeRegisterArm64EcImage(ViewBase))
+    {
+        RemoveEntryList(&LdrEntry->InLoadOrderLinks);
+        RemoveEntryList(&LdrEntry->InMemoryOrderLinks);
+        RemoveEntryList(&LdrEntry->HashLinks);
+        NtUnmapViewOfSection(NtCurrentProcess(), ViewBase);
+        *DataTableEntry = NULL;
+        RtlFreeHeap(LdrpHeap, 0, LdrEntry);
+        NtClose(SectionHandle);
+        return STATUS_INVALID_IMAGE_FORMAT;
+    }
+#endif
 
     // FIXME: LdrpCheckCorImage() is missing
 
