@@ -54,6 +54,7 @@ extern void func_ObjectLabel(void);
 extern void func_Pipes(void);
 extern void func_PrivateNamespace(void);
 extern void func_PrivMoveFileIdentityW(void);
+extern void func_QueryPerformanceCounter(void);
 extern void func_QueueUserAPC(void);
 extern void func_ScsiAdapter(void);
 extern void func_ScsiConcurrentInquiry(void);
@@ -132,6 +133,7 @@ const struct test winetest_testlist[] =
     { "Pipes",                       func_Pipes },
     { "PrivateNamespace",            func_PrivateNamespace },
     { "PrivMoveFileIdentityW",       func_PrivMoveFileIdentityW },
+    { "QueryPerformanceCounter",     func_QueryPerformanceCounter },
     { "QueueUserAPC",                func_QueueUserAPC },
     { "ScsiAdapter",                 func_ScsiAdapter },
     { "ScsiConcurrentInquiry",       func_ScsiConcurrentInquiry },

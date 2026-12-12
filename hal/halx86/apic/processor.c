@@ -8,6 +8,7 @@
 /* INCLUDES ******************************************************************/
 
 #include <hal.h>
+#include "tsc.h"
 #define NDEBUG
 #include <debug.h>
 
@@ -34,7 +35,9 @@ BOOLEAN
 NTAPI
 HalAllProcessorsStarted(VOID)
 {
-    /* Do nothing */
+    /* Put the TSC of every processor onto the boot processor's, so that
+     * KeQueryPerformanceCounter never goes backwards between processors */
+    HalpSynchronizeTsc();
     return TRUE;
 }
 
