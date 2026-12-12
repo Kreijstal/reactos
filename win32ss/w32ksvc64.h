@@ -844,3 +844,13 @@
     SVC_(GdiDdDDIGetPresentQueueEvent, 2)
     SVC_(GdiDdDDIShareObjects, 5)
     SVC_(GdiDdDDIWaitForSynchronizationObjectFromGpu, 1)
+
+/* CoreMessaging */
+    SVC_(UserGetQueueStatusReadonly, 1)
+    SVC_(UserScheduleDispatchNotification, 1)
+    SVC_(UserInitThreadCoreMessagingIocp, 1)
+    SVC_(UserInitThreadCoreMessagingIocp2, 2)
+    SVC_(UserDrainThreadCoreMessagingCompletions, 0)
+    SVC_(UserDrainThreadCoreMessagingCompletions2, 1)
+    SVC_(UserGetQueueIocp, 0)
+    SVC_(UserGetQueueStatus, 1)

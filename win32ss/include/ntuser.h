@@ -448,6 +448,10 @@ typedef struct _CLIENTINFO
 /* Make sure it fits into the TEB */
 C_ASSERT(sizeof(CLIENTINFO) <= sizeof(((PTEB)0)->Win32ClientInfo));
 
+/* Last Win32ClientInfo slot, past CLIENTINFO: CoreMessaging's per thread entry */
+#define USER_CLIENTINFO_COREMESSAGING_SLOT 61
+C_ASSERT(sizeof(CLIENTINFO) <= USER_CLIENTINFO_COREMESSAGING_SLOT * sizeof(ULONG_PTR));
+
 #define GetWin32ClientInfo() ((PCLIENTINFO)(NtCurrentTeb()->Win32ClientInfo))
 
 typedef struct tagDDEPACK
@@ -2664,6 +2668,46 @@ NtUserGetClipboardSequenceNumber(VOID);
 HWND
 NTAPI
 NtUserGetClipboardViewer(VOID);
+
+DWORD
+NTAPI
+NtUserGetQueueStatusReadonly(
+    _In_ UINT Flags);
+
+DWORD
+NTAPI
+NtUserScheduleDispatchNotification(
+    _In_ HWND hWnd);
+
+HANDLE
+NTAPI
+NtUserInitThreadCoreMessagingIocp(
+    _In_ HWND hWnd);
+
+HANDLE
+NTAPI
+NtUserInitThreadCoreMessagingIocp2(
+    _In_ HWND hWnd,
+    _Out_ PULONG Slot);
+
+BOOL
+NTAPI
+NtUserDrainThreadCoreMessagingCompletions(VOID);
+
+BOOL
+NTAPI
+NtUserDrainThreadCoreMessagingCompletions2(
+    _In_ HWND hWnd);
+
+HANDLE
+NTAPI
+NtUserGetQueueIocp(VOID);
+
+DWORD
+NTAPI
+NtUserGetQueueStatus(
+    _In_ UINT Flags);
+
 
 BOOL
 NTAPI

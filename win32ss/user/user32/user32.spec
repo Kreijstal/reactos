@@ -832,3 +832,11 @@
 @ varargs wsprintfW(ptr wstr)
 @ stdcall wvsprintfA(ptr str ptr)
 @ stdcall wvsprintfW(ptr wstr ptr)
+
+# CoreMessaging
+2541 stdcall -noname -version=0xA00+ NtUserGetQueueStatusReadonly(long)
+2582 stdcall -noname -version=0xA00+ ScheduleDispatchNotification(ptr) NtUserScheduleDispatchNotification
+2612 stdcall -noname -version=0xA00+ NtUserInitThreadCoreMessagingIocp(ptr)
+2613 stdcall -noname -version=0xA00+ NtUserDrainThreadCoreMessagingCompletions()
+2669 stdcall -noname -version=0xA00+ NtUserInitThreadCoreMessagingIocp2(ptr ptr)
+2670 stdcall -noname -version=0xA00+ NtUserDrainThreadCoreMessagingCompletions2(ptr)

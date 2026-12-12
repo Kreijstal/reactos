@@ -399,6 +399,9 @@ IntMsqClearWakeMask(VOID)
    // Very hacky, but that is what they do.
    Win32Thread->pcti->fsWakeBits = 0;
 
+   /* A wait that ended for the completion port reports what its drain posted */
+   co_UserCmDrainThreadCompletions(Win32Thread);
+
    IdlePong();
 
    return TRUE;
@@ -2188,6 +2191,10 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
                                 FALSE,
                                 NULL );
    UserEnterCo();
+
+   /* Completions that woke the thread are handled even if the wake mask leaves out posted messages */
+   co_UserCmDrainThreadCompletions(pti);
+
    if ( ret == STATUS_USER_APC )
    {
       TRACE("MWFNW User APC\n");
