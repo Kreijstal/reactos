@@ -313,6 +313,8 @@
  @ stdcall NdisAllocateMdl(ptr ptr long)
  @ stdcall NdisFreeMdl(ptr)
  @ stdcall NdisAllocateMemoryWithTagPriority(ptr long long long)
+ @ stdcall NdisMRegisterWdiMiniportDriver(ptr ptr ptr ptr ptr ptr)
+ @ stdcall NdisMDeregisterWdiMiniportDriver(ptr)
  @ stdcall NdisMRegisterMiniportDriver(ptr ptr ptr ptr ptr)
  @ stdcall NdisMDeregisterMiniportDriver(ptr)
  @ stdcall NdisMSetMiniportAttributes(ptr ptr)

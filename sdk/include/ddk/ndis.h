@@ -6941,7 +6941,16 @@ typedef struct _NDIS_OID_REQUEST {
   UCHAR              SupportedRevision;
   UCHAR              Reserved1;
   USHORT             Reserved2;
+#if NDIS_SUPPORT_NDIS650
+  ULONG SwitchId;
+  ULONG VPortId;
+  ULONG Flags;
+#endif
 } NDIS_OID_REQUEST, *PNDIS_OID_REQUEST;
+#if NDIS_SUPPORT_NDIS650
+#define NDIS_OID_REQUEST_REVISION_2 2
+#define NDIS_SIZEOF_OID_REQUEST_REVISION_2 RTL_SIZEOF_THROUGH_FIELD(NDIS_OID_REQUEST, Flags)
+#endif
 #define NDIS_SIZEOF_OID_REQUEST_REVISION_1 \
   RTL_SIZEOF_THROUGH_FIELD(NDIS_OID_REQUEST, Reserved2)
 
@@ -7146,6 +7155,28 @@ typedef struct _NDIS_STATISTICS_INFO {
  * don't have to include them manually. */
 #include <ifdef.h>
 #include <ipifcons.h>
+
+#if NDIS_SUPPORT_NDIS620
+typedef struct _NDIS_RECEIVE_THROTTLE_PARAMETERS {
+  ULONG MaxNblsToIndicate;
+  ULONG MoreNblsPending:1;
+} NDIS_RECEIVE_THROTTLE_PARAMETERS, *PNDIS_RECEIVE_THROTTLE_PARAMETERS;
+
+typedef struct _NDIS_PM_PARAMETERS {
+  NDIS_OBJECT_HEADER Header;
+  ULONG EnabledWoLPacketPatterns;
+  ULONG EnabledProtocolOffloads;
+  ULONG WakeUpFlags;
+  ULONG MediaSpecificWakeUpEvents;
+} NDIS_PM_PARAMETERS, *PNDIS_PM_PARAMETERS;
+
+#define NDIS_MINIPORT_ATTRIBUTES_NO_PAUSE_ON_SUSPEND 0x00000100
+#define OID_PM_PARAMETERS 0xFD010109
+#endif
+
+NDIS_STATUS NTAPI NdisOpenConfigurationEx(_In_ PVOID ConfigObject, _Out_ PNDIS_HANDLE ConfigurationHandle);
+VOID NTAPI NdisMPauseComplete(_In_ NDIS_HANDLE MiniportAdapterHandle);
+VOID NTAPI NdisMRestartComplete(_In_ NDIS_HANDLE MiniportAdapterHandle, _In_ NDIS_STATUS Status);
 
 /* Flags for NdisOpenConfigurationEx */
 #define NDIS_CONFIG_FLAG_FILTER_INSTANCE_CONFIGURATION 0x00000001
