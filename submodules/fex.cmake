@@ -1,12 +1,12 @@
 # FEX has mutually exclusive Windows front ends. Both build from the same
 # checkout using its LLVM-MinGW toolchain, independently of the NT kernel.
-set(FEX_SOURCE_DIR "" CACHE PATH "LiberNT/FEX source override")
+set(FEX_SOURCE_DIR "" CACHE PATH "Pristine FEX-Emu/FEX source override")
 set(FEX_BUILD_ROOT "${CMAKE_BINARY_DIR}/fex" CACHE PATH "Parent of the two FEX build directories")
 set(FEX_BUILD_JOBS 2 CACHE STRING "Parallel jobs for each FEX compiler build")
 include("${CMAKE_CURRENT_LIST_DIR}/fex-sources.cmake")
 
 function(add_fex_frontend name cpu)
-    set(build "${FEX_BUILD_ROOT}/f-${cpu}")
+    set(build "${FEX_BUILD_ROOT}/upstream-${cpu}")
     set(dll "${CMAKE_BINARY_DIR}/${name}.dll")
     add_custom_target(${name}
         COMMAND "${CMAKE_COMMAND}" -S "${FEX_SOURCE_DIR}" -B "${build}" -G Ninja
