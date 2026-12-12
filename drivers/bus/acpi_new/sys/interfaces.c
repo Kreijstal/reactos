@@ -7,6 +7,10 @@
 
 #include <uacpint.h>
 #include <wdmguid.h>
+#include <drivers/acpi/dmacoherency.h>
+#ifdef _M_ARM64
+#include <ndk/kefuncs.h>
+#endif
 #include <uacpi/tables.h>
 #include <uacpi/acpi.h>
 #define NDEBUG
@@ -961,44 +965,71 @@ UacpiNtEvaluateOsc(
     return UacpiNtEvaluateWithArgs(Node, "_OSC", Args, RTL_NUMBER_OF(Args), Result);
 }
 
+/*
+ * Evaluates _OSC and copies the returned DWORDs back over Capabilities.
+ * A status DWORD that reports an error gives STATUS_REQUEST_NOT_ACCEPTED.
+ */
+NTSTATUS
+NTAPI
+UacpiNtEvaluateOscDwords(
+    _In_ uacpi_namespace_node *Node,
+    _In_ const GUID *Uuid,
+    _Inout_updates_(Count) PULONG Capabilities,
+    _In_ ULONG Count)
+{
+    uacpi_object *Result;
+    uacpi_data_view View;
+    NTSTATUS Status;
+
+    Status = UacpiNtEvaluateOsc(Node, Uuid, Capabilities, Count, &Result);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = STATUS_UNSUCCESSFUL;
+    if (UacpiNtGetBufferObject(Result, &View) && View.length >= Count * sizeof(*Capabilities))
+    {
+        RtlCopyMemory(Capabilities, View.const_bytes, Count * sizeof(*Capabilities));
+        if (Capabilities[0] & UACPINT_OSC_ERROR_MASK)
+            Status = STATUS_REQUEST_NOT_ACCEPTED;
+        else
+            Status = STATUS_SUCCESS;
+    }
+
+    if (Result)
+        uacpi_object_unref(Result);
+    return Status;
+}
+
 /* Platform wide \_SB._OSC feature declaration, nothing happens without one */
 VOID
 NTAPI
 UacpiNtPlatformOscNegotiate(VOID)
 {
     uacpi_namespace_node *SbNode;
-    uacpi_object *Result;
-    uacpi_data_view View;
     ULONG Capabilities[2];
-    ULONG OscStatus;
+    ULONG Granted = 0;
+    NTSTATUS Status;
 
     SbNode = uacpi_namespace_get_predefined(UACPI_PREDEFINED_NAMESPACE_SB);
     if (!SbNode)
         return;
 
     Capabilities[0] = 0;
-    Capabilities[1] = UACPINT_PLATFORM_OSC_SUPPORT;
+    Capabilities[1] = UACPINT_PLATFORM_OSC_SUPPORT | UacpiNtUsb4PlatformSupport();
 
-    if (!NT_SUCCESS(UacpiNtEvaluateOsc(SbNode,
-                                       &UacpiNtSbOscUuid,
-                                       Capabilities,
-                                       RTL_NUMBER_OF(Capabilities),
-                                       &Result)))
+    Status = UacpiNtEvaluateOscDwords(SbNode, &UacpiNtSbOscUuid, Capabilities, RTL_NUMBER_OF(Capabilities));
+    if (Status != STATUS_NOT_IMPLEMENTED)
     {
-        return;
-    }
-
-    if (UacpiNtGetBufferObject(Result, &View) && View.length >= sizeof(Capabilities))
-    {
-        OscStatus = *(const ULONG UNALIGNED *)View.const_bytes;
-        DPRINT("\\_SB._OSC support 0x%lx status 0x%lx%s\n",
+        DPRINT("\\_SB._OSC status 0x%lx granted 0x%lx%s\n",
+               Capabilities[0],
                Capabilities[1],
-               OscStatus,
-               (OscStatus & UACPINT_OSC_ERROR_MASK) ? " (rejected)" : "");
+               NT_SUCCESS(Status) ? "" : " (rejected)");
     }
 
-    if (Result)
-        uacpi_object_unref(Result);
+    if (NT_SUCCESS(Status))
+        Granted = Capabilities[1];
+
+    UacpiNtUsb4PlatformNegotiated(SbNode, Granted);
 }
 
 /* One PCI root _OSC pass, Control is the request in and the grant out */
@@ -1577,6 +1608,96 @@ UacpiNtBuildAcpiInterface(
     return STATUS_NOT_SUPPORTED;
 }
 
+/**
+ * @brief Reads _CCA once per device, reporting a master that does not snoop the caches.
+ */
+VOID
+NTAPI
+UacpiNtPdoReadCacheCoherency(
+    _In_ PUACPINT_PDO Pdo)
+{
+    uacpi_object_type Type = UACPI_OBJECT_UNINITIALIZED;
+    uacpi_namespace_node *Cca;
+    uacpi_status UacpiStatus;
+    uacpi_u64 Value;
+
+    if (Pdo->CacheCoherency != UacpiNtCcaUnknown)
+        return;
+
+    UacpiStatus = uacpi_namespace_node_find(Pdo->Node, "_CCA", &Cca);
+    if (UacpiStatus == UACPI_STATUS_NOT_FOUND)
+    {
+        Pdo->CacheCoherency = UacpiNtCcaAbsent;
+        return;
+    }
+
+    UacpiStatus = uacpi_eval_simple_integer(Pdo->Node, "_CCA", &Value);
+    if (UacpiStatus == UACPI_STATUS_TYPE_MISMATCH)
+    {
+        uacpi_namespace_node_type(Cca, &Type);
+        KeBugCheckEx(ACPI_BIOS_ERROR,
+                     8,
+                     (ULONG_PTR)Pdo->Shared.Self,
+                     (ULONG_PTR)Pdo->Node,
+                     (ULONG_PTR)Type);
+    }
+
+    if (uacpi_unlikely_error(UacpiStatus))
+    {
+        DPRINT1("%s: _CCA failed: %s\n", Pdo->Name, uacpi_status_to_string(UacpiStatus));
+        return;
+    }
+
+    if (Value & 1)
+    {
+        Pdo->CacheCoherency = UacpiNtCcaCoherent;
+        return;
+    }
+
+    Pdo->CacheCoherency = UacpiNtCcaNotCoherent;
+    DPRINT1("%s: _CCA 0, its DMA buffers get cache maintenance\n", Pdo->Name);
+#ifdef _M_ARM64
+    KeReportCacheIncoherentDevice();
+#endif
+}
+
+static
+NTSTATUS
+NTAPI
+UacpiNtBuildDmaCoherencyInterface(
+    _In_ PUACPINT_PDO Pdo,
+    _In_ PIO_STACK_LOCATION IoStack)
+{
+    PACPI_DMA_COHERENCY_INTERFACE Interface;
+
+    if (IoStack->Parameters.QueryInterface.Size < sizeof(*Interface))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    /* Only a device whose firmware states its coherency answers */
+    if (IoStack->Parameters.QueryInterface.Version == 0)
+        return STATUS_NOT_SUPPORTED;
+
+    switch (Pdo->CacheCoherency)
+    {
+        case UacpiNtCcaCoherent:
+        case UacpiNtCcaNotCoherent:
+            break;
+
+        default:
+            return STATUS_NOT_SUPPORTED;
+    }
+
+    Interface = (PACPI_DMA_COHERENCY_INTERFACE)IoStack->Parameters.QueryInterface.Interface;
+    Interface->CacheCoherent = (Pdo->CacheCoherency == UacpiNtCcaCoherent);
+    Interface->Header.Size = sizeof(*Interface);
+    Interface->Header.Version = ACPI_DMA_COHERENCY_INTERFACE_VERSION;
+    Interface->Header.Context = NULL;
+    Interface->Header.InterfaceReference = UacpiNtInterfaceNop;
+    Interface->Header.InterfaceDereference = UacpiNtInterfaceNop;
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 UacpiNtPdoQueryInterface(
@@ -1616,6 +1737,9 @@ UacpiNtPdoQueryInterface(
     {
         return UacpiNtBuildAcpiInterface(Pdo->Shared.Self, Pdo->Name, IoStack);
     }
+
+    if (IsEqualGUID(InterfaceType, &GUID_DMA_CACHE_COHERENCY_INTERFACE))
+        return UacpiNtBuildDmaCoherencyInterface(Pdo, IoStack);
 
     if ((IsEqualGUID(InterfaceType, &GUID_PCI_BUS_INTERFACE_STANDARD) ||
          IsEqualGUID(InterfaceType, &GUID_PCI_BUS_INTERFACE_STANDARD2)) &&

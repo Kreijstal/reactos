@@ -1,6 +1,9 @@
 
-if(NOT ARCH STREQUAL "arm")
-add_subdirectory(acpi)
+option(USE_UACPI "Use the experimental uACPI bus driver instead of ACPICA" OFF)
+if(USE_UACPI)
+    add_subdirectory(acpi_new)
+elseif(NOT ARCH STREQUAL "arm")
+    add_subdirectory(acpi)
 endif()
 add_subdirectory(isapnp)
 add_subdirectory(pci)

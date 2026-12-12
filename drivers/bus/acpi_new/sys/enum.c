@@ -375,6 +375,9 @@ UacpiNtGetOrCreatePdo(
 
     UacpiNtPdoReadDependencies(Pdo);
 
+    /* Before any driver on this device builds a DMA adapter */
+    UacpiNtPdoReadCacheCoherency(Pdo);
+
     DeviceObject->Flags |= DO_BUFFERED_IO | DO_POWER_PAGABLE;
     DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
 
@@ -526,6 +529,8 @@ UacpiNtMergeChildRelations(
             Pdo->HeldBack = TRUE;
             continue;
         }
+        if (Pdo->HeldBack)
+            DPRINT1("uACPI-NT: %s is no longer held back, reporting it\n", Pdo->Name);
         Pdo->HeldBack = FALSE;
 
         for (Index = 0; Index < ExistingCount; Index++)
