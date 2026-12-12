@@ -24,7 +24,7 @@ All five switches below default to OFF. For boot testing, enable one change at a
 | USE_UACPI | Selects the uACPI bus instead of ACPICA. Uses this fork's FreeLoader RSDP field and the downlevel path when secondary interrupt services are unavailable. | Compare PCI and ACPI enumeration, interrupt routing, battery reporting and resume with the same machine running ACPICA. |
 | ENABLE_UMDF | Builds the UMDF 2.33 framework, platform, host, reflector and driver manager in services.exe. | Run ntdll_apitest NtAlpcPort, then the wudfdm, wudflpc, wudfplatform, wudfhost, wudfpnp and wudfx02000 cases of wudf_apitest. Check shutdown and restart with a driver loaded. |
 | ENABLE_WDI | Enables the WDI registration hook in NDIS and the demand-start WdiWifi driver. | Exercise an existing non-WDI miniport first. Then check registration, scans, association and teardown with a WDI miniport. |
-| ENABLE_WIFICX | Selects NetAdapterCx 2.6, the matching NDIS implementation, WiFiCx 1.2 and native WLAN service backend. Also enables WDI. | Follow the Wi-Fi checks below. |
+| ENABLE_WIFICX | Selects NetAdapterCx 2.6, the matching NDIS implementation, WiFiCx 1.2 and per-adapter WLAN service routing. Also enables WDI. | Follow the Wi-Fi checks below. |
 | KDUSB_PACKET | With _WINKD_=ON, selects the USB packet protocol with xHCI and EHCI fallback. | See [KDUSB](../drivers/base/kdusb/README.md). The ARM64 timer backend requires HAL PCI debugging support. Only AMD64 was cross-built. |
 
 The uACPI driver advertises USB4 support during platform negotiation. The ACPI service's Parameters key accepts the DWORD USB4OSNativeCMPresent. Set it to zero to suppress the support bit. The port provides the firmware negotiation and host router request interface. A USB4 connection manager is still required to manage tunnels.
@@ -39,18 +39,21 @@ The AMD64 MinGW build uses Clang++ for the upstream Microsoft NetAdapterCx C++17
 cmake -S . -B ../build-wifi -G Ninja -DCMAKE_TOOLCHAIN_FILE=toolchain-gcc.cmake \
     -DARCH=amd64 -DREACTOS_TARGET_NT=0x600 -DENABLE_ROSTESTS=ON -DENABLE_WIFICX=ON
 cmake --build ../build-wifi --target ntoskrnl wdfldr wdf01000 ndis netio ndisuio \
-    netadaptercx wificx wdiwifi tcpip bcrypt wlansvc wlanapi wlanui wlanscan \
+    netadaptercx wificx wdiwifi nwifi tcpip cng bcrypt wlansvc wlanapi wlanui wlanscan \
     wlanapi_apitest registry_inf rtl8723be e1000e usbrndis
 ```
 
-The native backend uses NDISUIO to enumerate adapters, toggle the software radio, scan, associate and disconnect. It reuses the service's profile store, BSS cache, RPCs, notifications and automatic connection manager. Profiles are keyed by the adapter GUID. Native NDIS binding GUIDs can differ from nwifi's synthetic GUIDs, so existing profiles may need to be recreated for a test adapter. The native connection path accepts open networks and WPA2-Personal with AES-CCMP. WPA3 and enterprise authentication are outside this port. Keep the 2.1 build available when testing an existing nwifi setup.
+With WiFiCx enabled, WlanSvc enumerates nwifi first. Native 802.11 adapters keep their MAC-derived profile GUID and use the fork's supplicant, including WPA3-Personal on drivers implementing the ReactOS SAE frame and result OIDs. DarkFire's NDIS handles Ethernet conversion, so nwifi binds for EAPOL without creating a second Ethernet miniport. The service matches the NDISUIO binding by MAC for radio control.
+
+Adapters outside nwifi use DarkFire's NDISUIO path for scanning and connections. That path supports open networks and WPA2-Personal with AES-CCMP. WiFiCx registration alone does not provide SAE. Profiles saved under a previous NDISUIO-only binding GUID are not automatically migrated.
 
 Selected targets linked on AMD64 at NT 5.2 and 6.0 with WiFiCx enabled, and at NT 5.2 with WiFiCx disabled. The Realtek, Intel and USB network driver checks used NT 6.0. Generated registry entries and selected imports were checked against the built binaries. The following guest tests remain outstanding.
 
 1. Boot a test image. Check that the existing wired adapter transfers traffic and that WlanSvc starts. Run `wlanapi_apitest wlanapi` in the guest.
 2. With a compatible WiFiCx client, check that WDFLDR loads netadaptercx.sys and wificx.sys. Verify that a scan populates both the BSS and available-network lists. Switch the radio off and on, then rescan.
 3. Exercise open and WPA2-Personal test networks. Verify address acquisition and traffic, incorrect-passphrase failure, disconnect, saved-profile reconnection and adapter removal. Check that a missing EAPOL response times out.
-4. Repeat with the 2.1 image to check the original nwifi backend. ARM64, MSVC and physical radio behavior have not been verified.
+4. For a virtual WPA3 test, add `-DENABLE_VWIFI_TEST_ADAPTER=ON` to the NT 6.0 configuration, build `vwifi` and install the test miniport explicitly with netvwifi.inf. Run `wlanapi_apitest wpa3` in the guest. Check for one vwifi entry, the original profile GUID, SAE with CCMP, reconnection and rejection of an incorrect password. A skipped case does not verify WPA3.
+5. Repeat with the 2.1 image to check the original nwifi backend. ARM64, MSVC and physical radio behavior have not been verified.
 
 ## Changes shared by both configurations
 
