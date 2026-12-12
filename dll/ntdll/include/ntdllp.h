@@ -279,6 +279,7 @@ RtlpInitializeThreadPooling(
 
 #ifdef ENABLE_FEX_ARM64EC
 VOID NTAPI RtlUserThreadStart(PVOID Entry, PVOID Parameter);
+VOID NTAPI ChpeUnregisterImage(PVOID Base, ULONG Size);
 BOOLEAN NTAPI ChpeIsNativeEntry(PVOID Base, ULONG_PTR Rva);
 extern BOOLEAN (*LdrpWow64PassExceptionToGuest)(PCONTEXT, PVOID);
 NTSTATUS NTAPI LdrpGetGuestCpuArea(PUSHORT Machine, PVOID *Context, PVOID *ContextEx);
