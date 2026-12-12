@@ -1,6 +1,25 @@
+--- a/include/F3DAudio.h
++++ b/include/F3DAudio.h
+@@ -35 +35 @@
+-#define F3DAUDIOAPI __declspec(dllexport)
++#define F3DAUDIOAPI
+--- a/include/FAudio.h
++++ b/include/FAudio.h
+@@ -31,2 +31,2 @@
+-#define FAUDIOAPI __declspec(dllexport)
+-#define FAUDIOCALL __cdecl
++#define FAUDIOAPI
++#define FAUDIOCALL
 --- a/src/FAudio.c
 +++ b/src/FAudio.c
-@@ -277,0 +278,29 @@
+@@ -270,0 +271,36 @@
++#ifdef __REACTOS__
++	if (audio->master == NULL)
++	{
++		LOG_API_EXIT(audio)
++		return FAUDIO_E_INVALID_CALL;
++	}
++#endif
 +	/* ReactOS WinMM: this build omits the Media Foundation decoders. */
 +	if (!pSourceFormat || !ppSourceVoice || !pSourceFormat->nChannels ||
 +	    pSourceFormat->nChannels > FAUDIO_MAX_AUDIO_CHANNELS)
@@ -30,7 +49,15 @@
 +		         pSourceFormat->nBlockAlign != pSourceFormat->nChannels * (bits / 8))
 +			return FAUDIO_E_UNSUPPORTED_FORMAT;
 +	}
-@@ -791,0 +821,9 @@
+@@ -585,0 +622,7 @@
++#ifdef __REACTOS__
++	if (audio->master == NULL)
++	{
++		LOG_API_EXIT(audio)
++		return FAUDIO_E_INVALID_CALL;
++	}
++#endif
+@@ -777,0 +821,9 @@
 +	}
 +
 +	/* ReactOS WinMM: start rendering only after all buffers are ready. */
@@ -42,6 +69,19 @@
 +		return FAUDIO_E_DEVICE_INVALIDATED;
 --- a/src/FAudio_internal.h
 +++ b/src/FAudio_internal.h
-@@ -802,0 +803,2 @@
+@@ -233,0 +234,2 @@
++		#else
++			#define restrict
+@@ -800,0 +803,2 @@
 +/* ReactOS WinMM: defer rendering until engine setup completes. */
 +int FAudio_PlatformStart(void *platformDevice);
+--- a/src/FAudio_internal_simd.c
++++ b/src/FAudio_internal_simd.c
+@@ -72,0 +73,7 @@
++#if defined(__REACTOS__) && defined(__GNUC__) && !defined(__clang__)
++/* The ReactOS GCC headers only declare these SSE intrinsics. */
++#define _mm_unpacklo_ps(a,b) __builtin_shufflevector((a),(b),0,4,1,5)
++#define _mm_unpackhi_ps(a,b) __builtin_shufflevector((a),(b),2,6,3,7)
++#define _mm_movehl_ps(a,b) __builtin_shufflevector((a),(b),6,7,2,3)
++#define _mm_shuffle_ps(a,b,mask) __builtin_ia32_shufps((a),(b),(mask))
++#endif

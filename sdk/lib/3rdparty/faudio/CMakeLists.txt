@@ -1,9 +1,11 @@
-include(../libernt-source.cmake)
+include(../port-library.cmake)
 find_port_library(faudio FAudio.h FAudio_PlatformStart FAudio)
 if(TARGET faudio)
     return()
 endif()
-prepare_libernt_source(faudio)
+prepare_port_library(faudio src/FAudio.c
+    https://codeload.github.com/FNA-XNA/FAudio/tar.gz/54bff0446152a9646965e4892c0c00d45b94076f
+    ab7eaa64d6c21c4a194e7f2ad97ea39e0dd9c2d1edb7e3c51d135cb4c175e4b6)
 
 add_definitions(
     -DFAUDIO_WIN32_PLATFORM
