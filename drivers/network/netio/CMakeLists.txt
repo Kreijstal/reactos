@@ -15,7 +15,7 @@ include_directories(
 
 list(APPEND SOURCE
     netio.c
-    nmr_stubs.c
+    nmr.c
     fwp_stubs.c
     ../tdihelpers/tdi.c
     ../tdihelpers/tdiconn.c
