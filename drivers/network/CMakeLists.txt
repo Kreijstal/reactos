@@ -1,3 +1,4 @@
+option(ENABLE_WDI "Build the experimental WDI upper edge" OFF)
 
 add_subdirectory(afd)
 if(ENABLE_AFUNIX)
@@ -11,3 +12,7 @@ add_subdirectory(nwifi)
 add_subdirectory(netio)
 add_subdirectory(tcpip)
 add_subdirectory(tdi)
+
+if(ENABLE_WDI)
+    add_subdirectory(wdiwifi)
+endif()

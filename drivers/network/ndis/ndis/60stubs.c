@@ -967,7 +967,11 @@ NdisCancelDirectOidRequest(
 
 VOID
 EXPORT
+#ifdef ENABLE_WDI
+Ndis6RawDirectOidRequestComplete(
+#else
 NdisMDirectOidRequestComplete(
+#endif
     _In_ NDIS_HANDLE       NdisMiniportHandle,
     _In_ PNDIS_OID_REQUEST OidRequest,
     _In_ NDIS_STATUS       Status)

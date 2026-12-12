@@ -540,7 +540,11 @@ Ndis6FilterTerminalReturn(
 
 VOID
 NTAPI
+#ifdef ENABLE_WDI
+Ndis6RawIndicateStatusEx(
+#else
 NdisMIndicateStatusEx(
+#endif
     _In_ NDIS_HANDLE             NdisMiniportHandle,
     _In_ PNDIS_STATUS_INDICATION StatusIndication)
 {
