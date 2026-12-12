@@ -14,7 +14,29 @@ set(NTOSKRNL_ASM_SOURCE ${ASM_SOURCE})
 set(NTKRNLMP_SOURCE ${SOURCE})
 set(NTKRNLMP_ASM_SOURCE ${ASM_SOURCE})
 
-spec2def(ntoskrnl.exe ntoskrnl.spec ADD_IMPORTLIB)
+# Downlevel WiFiCx images need a small subset of newer kernel exports.
+# Generate the same spec for the kernel and its import library, leaving
+# the normal target-version filters untouched in all other configurations.
+if(ENABLE_WIFICX)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ntoskrnl.spec)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ntoskrnl.spec" _wifi_spec)
+    foreach(_api ExAllocatePool2 KeGetCurrentProcessorNumberEx KeGetProcessorIndexFromNumber
+                 KeGetProcessorNumberFromIndex KeQueryActiveProcessorCountEx
+                 KeQueryMaximumProcessorCountEx KeSetSystemGroupAffinityThread KeSetTargetProcessorDpcEx)
+        string(REGEX REPLACE "-version=0x(601|A00)[+] ${_api}[(]" "${_api}(" _wifi_spec "${_wifi_spec}")
+    endforeach()
+    string(APPEND _wifi_spec "
+@ stdcall KeQueryDpcWatchdogInformation(ptr)
+@ stdcall MmIsDriverVerifyingByAddress(ptr)
+@ stdcall RtlFindExportedRoutineByName(ptr str)
+")
+    set(_wifi_file "${CMAKE_CURRENT_BINARY_DIR}/ntoskrnl-wifi.spec")
+    file(GENERATE OUTPUT "${_wifi_file}" CONTENT "${_wifi_spec}")
+    file(RELATIVE_PATH _spec "${CMAKE_CURRENT_SOURCE_DIR}" "${_wifi_file}")
+    spec2def(ntoskrnl.exe ${_spec} ADD_IMPORTLIB)
+else()
+    spec2def(ntoskrnl.exe ntoskrnl.spec ADD_IMPORTLIB)
+endif()
 
 # Link GCC stack protector lib
 if (STACK_PROTECTOR)

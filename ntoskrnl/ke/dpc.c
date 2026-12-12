@@ -1204,4 +1204,17 @@ KeSignalCallDpcSynchronize(IN PVOID SystemArgument2)
     return TRUE;
 }
 
+NTSTATUS
+NTAPI
+KeQueryDpcWatchdogInformation(
+    _Out_ PKDPC_WATCHDOG_INFORMATION WatchdogInformation)
+{
+    if (!KeGetCurrentPrcb()->DpcRoutineActive)
+        return STATUS_UNSUCCESSFUL;
+
+    /* No single DPC limit or DPC watchdog period is ever set, so there is no budget to report */
+    RtlZeroMemory(WatchdogInformation, sizeof(*WatchdogInformation));
+    return STATUS_SUCCESS;
+}
+
 /* EOF */
