@@ -177,10 +177,19 @@ static
 ULONG64
 HalpReadTscOrdered(VOID)
 {
+#ifdef _M_AMD64
     /* Keep RDTSC from running ahead of the loads before it: MFENCE orders
      * it on AMD processors, LFENCE on Intel ones */
     _mm_mfence();
     _mm_lfence();
+#else
+    /* The fences are SSE2, which an x86 processor need not have.  CPUID is
+     * serializing on every processor that has it, and so does the same. */
+    {
+        INT CpuInfo[4];
+        __cpuid(CpuInfo, 0);
+    }
+#endif
     return __rdtsc();
 }
 
