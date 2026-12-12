@@ -2,7 +2,7 @@
 
 Install GNU patch and configure ReactOS with GCC or Clang and
 `-DENABLE_DISM=ON`. CMake looks for a compatible target wimlib and falls
-back to patched sources. Set `LIBERNT_SOURCE_DIR` for a local checkout. Build
+back to patched sources. Set `WIMLIB_SOURCE_DIR` for a pristine upstream tree. Build
 `ninja dism`. The option adds dism.exe to System32. The imaging commands
 support WIM information, listing, capture, append, export, delete, apply
 and split. Run `dism /?` for syntax. Mounting, online servicing and FFU
@@ -16,8 +16,10 @@ for inspection. An error for index 2 after deletion is expected.
 
 ## Source and compatibility
 
-The command and external Windows sources of wimlib 1.14.5 come from
+The command is adapted from
 [LiberNT 8f778c83](https://github.com/LiberNT/LiberNT/tree/8f778c83a9ff253ac52645663a17a32b2dfe91cc).
+The source fallback uses the [upstream wimlib 1.14.5 release](https://wimlib.net/downloads/wimlib-1.14.5.tar.gz)
+with [local SDK adaptations](../../../../sdk/lib/3rdparty/wimlib/reactos.patch).
 The DISM source is GPL-2.0-or-later. This build uses libwim under its
 LGPL-2.1-or-later option without libntfs-3g. See
 `sdk/lib/3rdparty/wimlib/COPYING` and the accompanying license texts. Use LF line endings in the external checkout.
