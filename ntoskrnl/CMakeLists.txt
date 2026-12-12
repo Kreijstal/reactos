@@ -66,6 +66,11 @@ if(KDBG AND _WINKD_)
     add_subdirectory(ntkrnlk)
 endif()
 
+option(ENABLE_KERNEL_ASAN "Check selected kernel accesses to Special Pool in checked builds" OFF)
+if(ENABLE_KERNEL_ASAN)
+    include(ksan/special.cmake)
+endif()
+
 # Trap on undefined operations without a user-mode sanitizer runtime.
 option(ENABLE_KERNEL_UBSAN "Trap invalid shifts, integer division and unreachable paths in checked kernels" OFF)
 if(ENABLE_KERNEL_UBSAN)
