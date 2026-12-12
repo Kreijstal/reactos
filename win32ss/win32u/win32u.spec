@@ -683,3 +683,13 @@
 @ stdcall NtGdiBRUSHOBJ_DeleteRbrush(ptr ptr)
 @ stdcall NtGdiUMPDEngFreeUserMem(ptr)
 @ stdcall NtGdiDrawStream(ptr long ptr)
+
+# CoreMessaging
+@ stdcall NtUserGetQueueStatusReadonly(long)
+@ stdcall NtUserScheduleDispatchNotification(ptr)
+@ stdcall NtUserInitThreadCoreMessagingIocp(ptr)
+@ stdcall NtUserInitThreadCoreMessagingIocp2(ptr ptr)
+@ stdcall NtUserDrainThreadCoreMessagingCompletions()
+@ stdcall NtUserDrainThreadCoreMessagingCompletions2(ptr)
+@ stdcall NtUserGetQueueIocp()
+@ stdcall NtUserGetQueueStatus(long)
