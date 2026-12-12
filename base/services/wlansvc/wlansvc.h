@@ -153,6 +153,11 @@ typedef struct _WLANSVC_INTERFACE
 {
     LIST_ENTRY            ListEntry;
     GUID                  InterfaceGuid;
+#ifdef WLANSVC_NATIVE
+    BOOL                  UseNdisuio;
+    BOOL                  HasBindingGuid;
+    GUID                  BindingGuid; /* NDISUIO name for radio controls */
+#endif
     /* nwifi-local identity (nwifi keys interfaces by index + LUID). */
     ULONG                 NwifiIndex;
     ULONG64               UpperLuid;

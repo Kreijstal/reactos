@@ -225,7 +225,7 @@ DWORD _RpcEnumInterfaces(
     EnterCriticalSection(&WlanSvcLock);
 
 #ifdef WLANSVC_NATIVE
-    WlanRefreshDevices();
+    WlanSvcRefreshInterfaces();
 #endif
     count = 0;
     for (entry = WlanSvcInterfaceListHead.Flink;
@@ -347,7 +347,7 @@ DWORD _RpcSetInterface(
     On = Radio->dot11SoftwareRadioState == dot11_radio_state_on;
     EnterCriticalSection(&WlanSvcLock);
     Iface = WlanSvcFindInterface(pInterfaceGuid);
-    Error = Iface ? WlanSetRadio(pInterfaceGuid, On) : ERROR_NOT_FOUND;
+    Error = (Iface && Iface->HasBindingGuid) ? WlanSetRadio(&Iface->BindingGuid, On) : ERROR_NOT_FOUND;
     if (Error == ERROR_SUCCESS)
     {
         Iface->RadioOn = On;
