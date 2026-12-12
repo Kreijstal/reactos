@@ -22,6 +22,7 @@
 
 typedef MEMORY_BASIC_INFORMATION32 *PMEMORY_BASIC_INFORMATION32;
 
+#ifndef _M_ARM64
 /* PEB Data */
 static USHORT UnicodeCopy[2048]; /* ??? */
 static UCHAR AnsiCopy[65536], OemCopy[65536]; /* ??? */
@@ -31,6 +32,7 @@ static BYTE UnicodeData[8192]; /* ??? */
 static PNLSTABLEINFO32 UnicodeNlsTable = (PVOID)&UnicodeData;
 static PCPTABLEINFO32 AnsiCpTable;
 static PCPTABLEINFO32 OemCpTable;
+#endif
 
 static UNICODE_STRING NtDll32Str;
 static ANSI_STRING ImportLdrInitializeThunkStr = RTL_CONSTANT_STRING("LdrInitializeThunk");
@@ -1576,8 +1578,6 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
     return frame.status;
 }
 
-#endif
-
 static
 VOID
 SetupNls(PPEB Peb, 
@@ -1591,6 +1591,7 @@ SetupNls(PPEB Peb,
     RtlCopyMemory(&AnsiCopy, Peb->AnsiCodePageData, sizeof(AnsiCopy));
     RtlCopyMemory(&UnicodeCopy, Peb->UnicodeCaseTableData, sizeof(UnicodeCopy));
 }
+#endif
 
 /*
  * The 32-bit ntdll's system call stubs (mov eax, <number>) must use the
@@ -1725,9 +1726,16 @@ Wow64InitProcess(PCONTEXT pContext)
     if (!ProcParams32) return STATUS_NO_MEMORY;
     WowPeb->ProcessParameters = PtrToUlong(ProcParams32);
     
+#ifdef _M_ARM64
+    /* The guest PEB has its own page, just like its native counterpart. */
+    C_ASSERT(sizeof(PEB32) < PAGE_SIZE);
+    WowPeb->MaximumNumberOfHeaps = (PAGE_SIZE - sizeof(PEB32)) / sizeof(ULONG);
+    WowPeb->ProcessHeaps = PtrToUlong(WowPeb + 1);
+#else
     /* FIXME: hack for process heaps */
     WowPeb->MaximumNumberOfHeaps = sizeof(FixmeProcessHeaps) / sizeof(*FixmeProcessHeaps);
     WowPeb->ProcessHeaps = PtrToUlong(FixmeProcessHeaps);
+#endif
     
     WowPeb->ImageBaseAddress = PtrToUlong(Peb->ImageBaseAddress);
     
@@ -1743,7 +1751,18 @@ Wow64InitProcess(PCONTEXT pContext)
     WowPeb->NumberOfProcessors = Peb->NumberOfProcessors;
     
     /* Set up codepage translation data */
+#ifdef _M_ARM64
+    /* MmCreatePeb maps the read-only tables in the guest address range. */
+    if ((ULONG_PTR)Peb->OemCodePageData > MAXULONG ||
+        (ULONG_PTR)Peb->AnsiCodePageData > MAXULONG ||
+        (ULONG_PTR)Peb->UnicodeCaseTableData > MAXULONG)
+        return STATUS_INVALID_ADDRESS;
+    WowPeb->OemCodePageData = PtrToUlong(Peb->OemCodePageData);
+    WowPeb->AnsiCodePageData = PtrToUlong(Peb->AnsiCodePageData);
+    WowPeb->UnicodeCaseTableData = PtrToUlong(Peb->UnicodeCaseTableData);
+#else
     SetupNls(Peb, WowPeb);
+#endif
     
 #ifndef _M_ARM64
     /* Change image path name */
