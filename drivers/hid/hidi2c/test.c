@@ -15,10 +15,23 @@ int main(void)
     const uint8_t Get[] = {19,1,0x1e,2,20,2};
     const uint8_t Set[] = {19,1,0x3f,3,15,20,2,4,0,15,42};
     const uint8_t Direct[] = {18,0,3,0,42};
+    uint8_t Resources[] = {
+        0x22, 1, 0, 0x8e, 25,0, 1,0,1,2,0,0,1,6,0, 0x80,0x1a,6,0, 0x2c,0,
+        92,'_','S','B','.','I','2','C','3',0, 0x79,0
+    };
+    HIDI2C_CONNECTION Connection;
     HIDI2C_REGISTERS Registers;
     const uint8_t *Payload;
     size_t Length;
     uint8_t Buffer[16];
+
+    CHECK(HidI2cParseResources(Resources, sizeof(Resources), &Connection));
+    CHECK(Connection.Controller == 3 && Connection.Speed == 400000 && Connection.Address == 0x2c);
+    CHECK(!HidI2cParseResources(Resources, sizeof(Resources) - 1, &Connection));
+    Resources[19] = 128;
+    CHECK(!HidI2cParseResources(Resources, sizeof(Resources), &Connection));
+    Resources[10] = 1;
+    CHECK(HidI2cParseResources(Resources, sizeof(Resources), &Connection) && Connection.TenBit);
 
     CHECK(!HidI2cParseDescriptor(Descriptor, 29, &Registers));
     CHECK(HidI2cParseDescriptor(Descriptor, sizeof(Descriptor), &Registers));

@@ -3,3 +3,13 @@ add_executable(hidi2c_test test.c)
 target_link_libraries(hidi2c_test hidi2c_protocol)
 set_module_type(hidi2c_test win32cui)
 add_importlibs(hidi2c_test msvcrt kernel32)
+
+add_library(hidi2c MODULE hidi2c.c hidi2c.rc)
+target_link_libraries(hidi2c hidi2c_protocol)
+set_module_type(hidi2c kernelmodedriver)
+add_importlibs(hidi2c hidclass ntoskrnl hal)
+
+if(LIBERNT_HIDI2C)
+    add_cd_file(TARGET hidi2c DESTINATION reactos/system32/drivers NO_CAB FOR all)
+    add_driver_inf(hidi2c hidi2c.inf)
+endif()
