@@ -447,18 +447,12 @@ MmDeleteVirtualMappingEx(
                 MiDeletePde(MiAddressToPde(Address), Process);
 
                 /*
-                 * The page-table page(s) just freed become reusable the
-                 * moment the PFN lock is released, but other processors may
-                 * have re-populated their paging-structure caches for this
-                 * region since the per-PTE invalidation above (any access to
-                 * a neighboring page in the region re-caches the PDE).  A
-                 * stale PDE-cache entry would make their hardware walker
-                 * read "PTEs" from the freed, reused frame.  INVLPG
-                 * invalidates the paging-structure-cache entries for this
-                 * address at every level, so broadcast it while the PFN
-                 * lock still prevents the frame from being handed out.
+                 * MiDeletePde can also free higher-level tables. Invalidating
+                 * Address alone leaves remote translations of the recursive
+                 * page-table mappings intact. Flush them before releasing
+                 * the PFN lock so no CPU can access a recycled table frame.
                  */
-                MiInvalidateTlbEntryProcess(Process, Address);
+                MiFlushProcessTb(Process);
                 MiReleasePfnLock(OldIrql);
             }
         }
@@ -587,10 +581,8 @@ MmDeletePageFileMapping(
         KIRQL OldIrql = MiAcquirePfnLock();
         MiDeletePde(MiPteToPde(PointerPte), Process);
 
-        /* Same as in MmDeleteVirtualMappingEx: drop stale paging-structure
-         * cache entries on all processors running Process before the freed
-         * page-table page(s) become reusable at PFN-lock release. */
-        MiInvalidateTlbEntryProcess(Process, Address);
+        /* Flush the recursive mappings as in MmDeleteVirtualMappingEx. */
+        MiFlushProcessTb(Process);
         MiReleasePfnLock(OldIrql);
     }
 
