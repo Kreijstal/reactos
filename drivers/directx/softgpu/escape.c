@@ -186,7 +186,8 @@ SoftGpuDdiEscape(
     {
         SOFTGPU_ESCAPE_DISPLAY_STATE_DATA *State = Escape->pPrivateDriverData;
 
-        if (Escape->PrivateDriverDataSize < sizeof(*State))
+        /* Older tests know the fields through ChildRelationsCount. */
+        if (Escape->PrivateDriverDataSize < FIELD_OFFSET(SOFTGPU_ESCAPE_DISPLAY_STATE_DATA, PostWidth))
             return STATUS_BUFFER_TOO_SMALL;
         State->LateConnectMs = Device->LateConnectMs;
         State->MonitorConnected = (unsigned long)Device->MonitorConnected;
@@ -197,6 +198,11 @@ SoftGpuDdiEscape(
         State->CommitSourceWidth = Device->CommitSourceWidth;
         State->CommitSourceHeight = Device->CommitSourceHeight;
         State->ChildRelationsCount = (unsigned long)Device->ChildRelationsCount;
+        if (Escape->PrivateDriverDataSize >= sizeof(*State))
+        {
+            State->PostWidth = Device->PostWidth;
+            State->PostHeight = Device->PostHeight;
+        }
         return STATUS_SUCCESS;
     }
     if (Data->Code == SOFTGPU_ESCAPE_LID)

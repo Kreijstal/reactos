@@ -523,8 +523,10 @@ SoftGpuDdiStartDevice(
             return STATUS_DEVICE_CONFIGURATION_ERROR;
         }
 
-        Device->Width  = PostDisplayInfo.Width;
-        Device->Height = PostDisplayInfo.Height;
+        Device->PostWidth = PostDisplayInfo.Width;
+        Device->PostHeight = PostDisplayInfo.Height;
+        Device->Width = Device->PostWidth;
+        Device->Height = Device->PostHeight;
 
         /* With display memory (Bochs VGA BAR0) softgpu is a real GPU. */
         if (!NT_SUCCESS(SoftGpuVramInitialize(Device, DxgkInterface,
@@ -686,6 +688,10 @@ SoftGpuDescribeSegment(
         Desc->Size = Device->FrameBufferSize;
         Desc->Flags.Aperture = 1;
         Desc->Flags.CpuVisible = 1;
+        /* VidMm maps cached system pages into this aperture. The null
+         * adapter has no independent GPU cache or GART, so the CPU sees
+         * those writes directly. This does not apply to the VRAM segment. */
+        Desc->Flags.CacheCoherent = 1;
         Desc->Flags.PopulatedFromSystemMemory = 1;
     }
     Desc->CommitLimit = Desc->Size;

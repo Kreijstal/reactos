@@ -335,7 +335,10 @@ SoftGpuDdiPresent(
     if (Ctx == NULL || Ctx->Magic != SOFTGPU_CONTEXT_MAGIC || Present == NULL)
         return STATUS_INVALID_PARAMETER;
 
-    if (!Present->Flags.Blt)
+    /* Only the VRAM adapter can execute BLT packets and scan out the
+     * result. Decline the first present on the system-memory adapter so
+     * dxgkrnl copies the shadow surface to the firmware framebuffer. */
+    if (!Present->Flags.Blt || !Ctx->Adapter || !Ctx->Adapter->HasVram)
         return STATUS_NOT_SUPPORTED;
 
     /* softgpu has no stretch engine. */

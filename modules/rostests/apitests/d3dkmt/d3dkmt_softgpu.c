@@ -42,6 +42,10 @@
 
 #define MS(x) ((long long)(x) * 10000)
 
+/* DXGK_SEGMENTFLAGS from the kernel-mode d3dkmddi.h. */
+#define SEGMENT_APERTURE       (1u << 0)
+#define SEGMENT_CACHE_COHERENT (1u << 4)
+
 /* dispmprt.h DXGK_EVENT_TYPE and wdm.h \Callback\PowerState argument */
 #define DxgkPowerStateEvent     2
 #define PO_CB_LID_SWITCH_STATE  4
@@ -195,12 +199,17 @@ Test_SegmentSize(void)
     /* What dxgkrnl parsed from the miniport's segment descriptor. */
     if (Seg.HasVram)
     {
+        ok(!(Seg.Flags & SEGMENT_APERTURE),
+           "VRAM reported as an aperture, flags %#lx\n", Seg.Flags);
         ok(SizeInfo.DedicatedVideoMemorySize == Seg.Size,
            "dedicated video memory 0x%llx, softgpu reported a 0x%llx-byte memory segment\n",
            SizeInfo.DedicatedVideoMemorySize, Seg.Size);
     }
     else
     {
+        ok((Seg.Flags & (SEGMENT_APERTURE | SEGMENT_CACHE_COHERENT)) ==
+           (SEGMENT_APERTURE | SEGMENT_CACHE_COHERENT),
+           "Expected a cache-coherent system memory aperture, flags %#lx\n", Seg.Flags);
         ok(SizeInfo.DedicatedVideoMemorySize == 0,
            "dedicated video memory 0x%llx for an aperture-only adapter\n",
            SizeInfo.DedicatedVideoMemorySize);
@@ -219,7 +228,7 @@ GetPresentStats(SOFTGPU_ESCAPE_PRESENT_STATS_DATA *Stats)
 }
 
 static void
-Test_DirtyRectPresent(void)
+Test_DirtyRectPresent(BOOL HasVram)
 {
     SOFTGPU_ESCAPE_PRESENT_STATS_DATA s0, s1, s2;
     HBRUSH Brush;
@@ -229,6 +238,13 @@ Test_DirtyRectPresent(void)
     if (!GetPresentStats(&s0))
     {
         ok(0, "present statistics escape failed\n");
+        return;
+    }
+    if (!HasVram)
+    {
+        /* There is no hardware scanout. Successful packets would suppress
+         * the firmware copy even though the null adapter cannot draw. */
+        ok(s0.BltCount == 0, "Null adapter accepted %lu Blts\n", s0.BltCount);
         return;
     }
     if (s0.BltCount == 0)
@@ -267,7 +283,7 @@ Test_DirtyRectPresent(void)
 }
 
 static void
-Test_LateMonitor(void)
+Test_DisplayState(BOOL HasVram)
 {
     SOFTGPU_ESCAPE_DISPLAY_STATE_DATA State;
     DEVMODEW DevMode;
@@ -282,6 +298,23 @@ Test_LateMonitor(void)
         return;
     if (State.LateConnectMs == 0)
     {
+        /* With only a firmware framebuffer the scanout cannot change mode.
+         * Exercise this with a GOP size outside the default list, e.g.
+         * 1360x768. A smaller source leaves boot text around the desktop. */
+        if (!HasVram && State.PostWidth && State.PostHeight)
+        {
+            trace("firmware %lux%lu, committed source %lux%lu\n",
+                  State.PostWidth, State.PostHeight,
+                  State.CommitSourceWidth, State.CommitSourceHeight);
+            ok(State.CommitSourceWidth == State.PostWidth &&
+               State.CommitSourceHeight == State.PostHeight,
+               "committed source %lux%lu, firmware %lux%lu\n",
+               State.CommitSourceWidth, State.CommitSourceHeight, State.PostWidth, State.PostHeight);
+            ok(GetSystemMetrics(SM_CXSCREEN) == (int)State.PostWidth &&
+               GetSystemMetrics(SM_CYSCREEN) == (int)State.PostHeight,
+               "desktop %dx%d, firmware %lux%lu\n", GetSystemMetrics(SM_CXSCREEN),
+               GetSystemMetrics(SM_CYSCREEN), State.PostWidth, State.PostHeight);
+        }
         skip("softgpu's late monitor test mode is off (LateConnectMs)\n");
         return;
     }
@@ -625,10 +658,10 @@ START_TEST(softgpu)
     {
         Test_UmDriverPrivate();
         Test_Escape();
-        Test_LateMonitor();
+        Test_DisplayState(Probe.HasVram);
         Test_Lid();
         Test_SegmentSize();
-        Test_DirtyRectPresent();
+        Test_DirtyRectPresent(Probe.HasVram);
         Test_TimedOperation();
     }
 
