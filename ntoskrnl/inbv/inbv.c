@@ -390,7 +390,7 @@ InbvReleaseLock(VOID)
     KiReleaseSpinLock(&BootDriverLock);
 
     /* If we were at dispatch level or lower, restore the old IRQL */
-    if (InbvOldIrql <= DISPATCH_LEVEL) KeLowerIrql(OldIrql);
+    if (OldIrql <= DISPATCH_LEVEL) KeLowerIrql(OldIrql);
 }
 
 VOID
@@ -483,8 +483,23 @@ InbvDisplayString(
         if (InbvDisplayFilter)
             InbvDisplayFilter(&String);
 
-        /* Acquire the lock */
-        InbvAcquireLock();
+        /* A high-IRQL caller can have interrupted the lock owner. In
+         * particular, KD freezes the other CPUs before printing, and one
+         * of them may be rendering an /SOS line. Never wait for that CPU
+         * to run again while KD is still printing. Test first to handle
+         * recursive acquisition on checked builds as well. */
+        if (KeGetCurrentIrql() > DISPATCH_LEVEL)
+        {
+            if (!KeTestSpinLock(&BootDriverLock) ||
+                !KeTryToAcquireSpinLockAtDpcLevel(&BootDriverLock))
+                return FALSE;
+
+            InbvOldIrql = KeGetCurrentIrql();
+        }
+        else
+        {
+            InbvAcquireLock();
+        }
 
         /* Make sure we're installed and display the string */
         if (InbvBootDriverInstalled)

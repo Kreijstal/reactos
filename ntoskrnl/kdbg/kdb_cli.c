@@ -3838,6 +3838,51 @@ KdbpPrintDmesgTail(
     KdbpIsInDmesgMode = FALSE;
 }
 
+#ifdef _M_AMD64
+/* The debugger's current stack is the bugcheck path. For a system thread
+ * exception, parameter 4 preserves the stack at the original fault. */
+static VOID
+KdbpReportThreadException(VOID)
+{
+    PCONTEXT Context = (PCONTEXT)KiBugCheckData[4];
+    PEXCEPTION_RECORD Record = (PEXCEPTION_RECORD)KiBugCheckData[3];
+    EXCEPTION_RECORD Exception;
+    ULONG_PTR Stack, Address;
+    ULONG Index, Printed = 0;
+
+    KdbPuts("\n--- System thread exception ---\n");
+    KdbPrintf("Fault PC %p ", (PVOID)KiBugCheckData[2]);
+    KdbSymPrintAddress((PVOID)KiBugCheckData[2], NULL);
+    KdbPuts("\n");
+
+    if (Record && NT_SUCCESS(KdbpSafeReadMemory(&Exception, Record, sizeof(Exception))) &&
+        Exception.ExceptionCode == STATUS_ACCESS_VIOLATION && Exception.NumberParameters >= 2)
+    {
+        KdbPrintf("Access violation: operation %Iu address %p\n",
+                  Exception.ExceptionInformation[0], (PVOID)Exception.ExceptionInformation[1]);
+    }
+
+    if (!Context || !NT_SUCCESS(KdbpSafeReadMemory(&Stack, &Context->Rsp, sizeof(Stack))) ||
+        Stack < (ULONG_PTR)MmSystemRangeStart || Stack > MAXULONG_PTR - 64 * sizeof(Address))
+        return;
+
+    /* An invalid PC may have no unwind metadata. Report only possible
+     * return addresses, without treating arbitrary stack data as frames. */
+    KdbPrintf("Saved RSP %p, possible return addresses:\n", (PVOID)Stack);
+    for (Index = 0; Index < 64 && Printed < 8; ++Index)
+    {
+        if (!NT_SUCCESS(KdbpSafeReadMemory(&Address, (PVOID)(Stack + Index * sizeof(Address)),
+                                           sizeof(Address))))
+            break;
+        if (Address >= (ULONG_PTR)MmSystemRangeStart && KdbSymPrintAddress((PVOID)Address, NULL))
+        {
+            KdbPrintf(" [rsp+0x%lx]\n", (ULONG)(Index * sizeof(Address)));
+            ++Printed;
+        }
+    }
+}
+#endif
+
 /**
  * @brief
  * Runs instead of the prompt when nobody can type at it (see
@@ -3879,6 +3924,19 @@ KdbpCliAutoReport(VOID)
     RtlStringCbPrintfA(Command, sizeof(Command), "mod 0x%p",
                        (PVOID)KeGetContextPc(KdbCurrentTrapFrame));
     KdbpDoCommand(Command);
+
+#ifdef _M_AMD64
+    if (KiBugCheckData[0] == SYSTEM_THREAD_EXCEPTION_NOT_HANDLED)
+        KdbpReportThreadException();
+#endif
+
+    /* A driver breakpoint can precede the bugcheck. The backtrace may
+     * have scrolled its assertion off the screen by the time we pause. */
+    if (!KiBugCheckData[0])
+    {
+        KdbPuts("\n--- Before debugger entry ---\n");
+        KdbpPrintDmesgTail(KdbpGetEntryDmesgMark(), 6);
+    }
 
     KdbPuts("******** end of KDB automatic report ********\n");
 
