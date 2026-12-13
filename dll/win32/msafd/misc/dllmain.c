@@ -2122,7 +2122,8 @@ MsafdAccept(
             return SOCKET_ERROR;
         }
 
-        if (ReadSet.fd_array[0] != Socket->Handle)
+        /* An empty set can still contain the old handle in fd_array[0]. */
+        if (ReadSet.fd_count == 0)
         {
             NtClose(SockEvent);
             if (lpErrno) *lpErrno = WSAEWOULDBLOCK;
