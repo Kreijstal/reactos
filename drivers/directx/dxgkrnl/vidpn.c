@@ -641,56 +641,46 @@ DxgkpAllocateMonitorModeSet(
 
 static VOID
 DxgkpPopulateDefaultModes(
+    _In_ PDXGKRNL_ADAPTER Adapter,
     _In_ PDXGKP_VIDPN_SOURCE_MODESET SrcSet,
     _In_ PDXGKP_VIDPN_TARGET_MODESET TgtSet,
     _In_ PDXGKP_MONITOR_SOURCE_MODESET MonSet)
 {
     UINT i;
-    UINT NumModes = (UINT)DXGKP_NUM_DEFAULT_MODES;
+    UINT NumModes = min(DXGKP_NUM_DEFAULT_MODES, DXGKP_MAX_MODES);
+    UINT Width = Adapter->PostDisplayWidth;
+    UINT Height = Adapter->PostDisplayHeight;
+    BOOLEAN HavePostMode = FALSE;
 
-    if (NumModes > DXGKP_MAX_MODES)
-        NumModes = DXGKP_MAX_MODES;
-
-    if (SrcSet != NULL)
+    for (i = 0; i < NumModes; i++)
     {
-        for (i = 0; i < NumModes; i++)
-        {
-            DxgkpPopulateDefaultSourceMode(
-                &SrcSet->Modes[i], i,
-                g_DefaultModes[i].Width,
-                g_DefaultModes[i].Height);
-        }
-        SrcSet->NumModes = NumModes;
-        SrcSet->NextModeId = NumModes;
+        const DXGKP_DEFAULT_MODE *Mode = &g_DefaultModes[i];
+
+        if (Mode->Width == Width && Mode->Height == Height)
+            HavePostMode = TRUE;
+        DxgkpPopulateDefaultSourceMode(&SrcSet->Modes[i], i, Mode->Width, Mode->Height);
+        DxgkpPopulateDefaultTargetMode(&TgtSet->Modes[i], i, Mode->Width, Mode->Height);
+        DxgkpPopulateDefaultMonitorMode(&MonSet->Modes[i], i, Mode->Width, Mode->Height);
     }
 
-    if (TgtSet != NULL)
+    /* The basic display driver presents to the firmware's existing scanout.
+     * Include its exact size even when only a nearby mode is in the table
+     * (e.g. 1360x768 vs 1366x768). Keep the original mode IDs and leave
+     * other miniports' enumeration and secondary outputs alone. */
+    if (!HavePostMode && NumModes < DXGKP_MAX_MODES && SrcSet->SourceId == 0 &&
+        Adapter->MiniportContext && Adapter->MiniportContext->IsBasicDisplayFallback &&
+        Width && Height && (ULONGLONG)Width * Height <= MAXULONG / 4 &&
+        Height <= MAXULONG / 60)
     {
-        for (i = 0; i < NumModes; i++)
-        {
-            DxgkpPopulateDefaultTargetMode(
-                &TgtSet->Modes[i], i,
-                g_DefaultModes[i].Width,
-                g_DefaultModes[i].Height);
-        }
-        TgtSet->NumModes = NumModes;
-        TgtSet->NextModeId = NumModes;
+        DxgkpPopulateDefaultSourceMode(&SrcSet->Modes[i], i, Width, Height);
+        DxgkpPopulateDefaultTargetMode(&TgtSet->Modes[i], i, Width, Height);
+        DxgkpPopulateDefaultMonitorMode(&MonSet->Modes[i], i, Width, Height);
+        NumModes++;
     }
 
-    if (MonSet != NULL)
-    {
-        for (i = 0; i < NumModes; i++)
-        {
-            DxgkpPopulateDefaultMonitorMode(
-                &MonSet->Modes[i], i,
-                g_DefaultModes[i].Width,
-                g_DefaultModes[i].Height);
-        }
-        if (NumModes > 0)
-            MonSet->Modes[NumModes - 1].Preference = D3DKMDT_MP_PREFERRED;
-        MonSet->NumModes = NumModes;
-        MonSet->NextModeId = NumModes;
-    }
+    SrcSet->NumModes = SrcSet->NextModeId = NumModes;
+    TgtSet->NumModes = TgtSet->NextModeId = NumModes;
+    MonSet->NumModes = MonSet->NextModeId = NumModes;
 }
 
 /* ========================================================================
@@ -848,6 +838,7 @@ DxgkVidPnCreateForAdapter(
     {
         DxgkpPopulateDefaultPath(&VidPn->Paths[i], i, VidPn->TargetIds[i]);
         DxgkpPopulateDefaultModes(
+            Adapter,
             VidPn->SourceModeSets[i],
             VidPn->TargetModeSets[i],
             VidPn->MonitorModeSets[i]);

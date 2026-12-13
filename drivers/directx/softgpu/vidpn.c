@@ -280,11 +280,8 @@ SoftGpuDdiCommitVidPn(
  * SoftGpuDdiSetVidPnSourceAddress
  *
  * Programs the hardware to scan out from a new surface address.
- * On softgpu the "hardware" is our software framebuffer slab; we update a
- * cached pointer but do no actual register writes.
- *
- * PrimaryAddress.QuadPart is a physical address within our segment.
- * We validate it falls within the framebuffer slab before accepting it.
+ * The Bochs adapter supports a VRAM scanout. The null adapter cannot
+ * redirect the firmware framebuffer to a system-memory allocation.
  *
  * IRQL: PASSIVE_LEVEL or DISPATCH_LEVEL
  */
@@ -361,7 +358,14 @@ SoftGpuDdiSetVidPnSourceAddress(
         }
     }
 
-    /* Nothing to program — the CPU already reads from FrameBuffer directly. */
+    /* A successful address switch tells dxgkrnl to stop updating the GOP.
+     * Only accept a request to release the source on the null adapter. */
+    if (PrimaryAddress || SetVidPnSourceAddress->hAllocation ||
+        SetVidPnSourceAddress->PrimarySegment)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
     return STATUS_SUCCESS;
 }
 
