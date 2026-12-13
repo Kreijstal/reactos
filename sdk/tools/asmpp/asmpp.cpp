@@ -967,8 +967,13 @@ translate_construct_one_param(string translated, TokenList& tokens, size_t index
 size_t
 translate_record(TokenList &tokens, size_t index, const vector<string> &macro_params)
 {
-    unsigned int bits, bitpos = 0;
-    unsigned long long oldmask = 0, mask = 0;
+    struct Field
+    {
+        string name;
+        unsigned int width;
+    };
+    vector<Field> fields;
+    unsigned int bitpos = 0;
 
     Token tok_name = get_expected_token(tokens[index], TOKEN_TYPE::Identifier);
     index += 4;
@@ -998,14 +1003,16 @@ translate_record(TokenList &tokens, size_t index, const vector<string> &macro_pa
             throw "Unexpected token";
         }
 
-        bits = stoi(tok_bits.str(), nullptr, 0);
-
-        printf("%s = %u\n", tok_member.str().c_str(), bitpos);
-
-        oldmask = (1ULL << bitpos) - 1;
-        bitpos += bits;
-        mask = (1ULL << bitpos) - 1 - oldmask;
-        printf("MASK_%s = 0x%llx\n", tok_member.str().c_str(), mask);
+        const int base = tok_bits.type() == TOKEN_TYPE::HexNumber ? 16 : 10;
+        /* An overflowing literal saturates at ULONG_MAX and is rejected
+         * by the same width check as other out-of-range fields. */
+        const unsigned long bits = strtoul(tok_bits.str().c_str(), nullptr, base);
+        if (!bits || bits > 64 - bitpos)
+        {
+            throw "Invalid RECORD field width";
+        }
+        fields.push_back({tok_member.str(), static_cast<unsigned int>(bits)});
+        bitpos += static_cast<unsigned int>(bits);
 
         if (tokens[index].type() == TOKEN_TYPE::WhiteSpace)
         {
@@ -1039,6 +1046,16 @@ translate_record(TokenList &tokens, size_t index, const vector<string> &macro_pa
         {
             index++;
         }
+    }
+
+    // MASM packs RECORD fields from most to least significant, with the
+    // rightmost field at bit zero. The first offset needs the total width.
+    for (const auto& field : fields)
+    {
+        bitpos -= field.width;
+        const auto mask = (~0ULL >> (64 - field.width)) << bitpos;
+        printf("%s = %u\n", field.name.c_str(), bitpos);
+        printf("MASK_%s = 0x%llx\n", field.name.c_str(), mask);
     }
 
     return index;
