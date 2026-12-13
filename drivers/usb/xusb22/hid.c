@@ -848,6 +848,10 @@ XusbHidBuildReport(
             Report[7] = XusbThumbButtons(Buttons);
             Report[8] = XusbHat(Buttons);
             return XUSB_GUITAR_REPORT;
+
+        case XusbHidCallButton:
+            /* The interrupt-read path builds this report separately. */
+            break;
     }
 
     return 0;
@@ -1076,7 +1080,7 @@ XusbHidGetDescriptor(
     USHORT ReportSize;
     ULONG Required;
     ULONG Copied;
-    SIZE_T Chars;
+    size_t Chars;
 
     switch (Request->DescriptorType)
     {
