@@ -274,29 +274,29 @@ AcpiInterfaceNotificationsUnregister(PDEVICE_OBJECT Context,
 }
 
 /*
- * Lazy load and cache the _PRT (PCI Routing Table) for a PCI host bridge
- * (PNP0A03/PNP0A08).  AcpiGetIrqRoutingTable returns a buffer of variable
+ * Lazy load and cache the _PRT (PCI Routing Table) for this bus.
+ * AcpiGetIrqRoutingTable returns a buffer of variable
  * length packed ACPI_PCI_ROUTING_TABLE entries terminated by a Length=0
  * sentinel; we keep that buffer verbatim and walk it on every call.
  */
 static
 NTSTATUS
-AcpiPciRoutingEnsureCached(_In_ PPDO_DEVICE_DATA DeviceData)
+AcpiPciRoutingEnsureCached(_Inout_ PACPI_PCI_ROUTING_CACHE Routing)
 {
     ACPI_BUFFER Buffer;
     ACPI_STATUS AcpiStatus;
     PVOID Table;
 
-    if (DeviceData->PciRoutingTable != NULL)
+    if (Routing->Table != NULL)
         return STATUS_SUCCESS;
 
-    if (DeviceData->AcpiHandle == NULL)
+    if (Routing->AcpiHandle == NULL)
         return STATUS_NOT_FOUND;
 
     /* Probe size first. */
     Buffer.Length = 0;
     Buffer.Pointer = NULL;
-    AcpiStatus = AcpiGetIrqRoutingTable(DeviceData->AcpiHandle, &Buffer);
+    AcpiStatus = AcpiGetIrqRoutingTable(Routing->AcpiHandle, &Buffer);
     if (AcpiStatus != AE_BUFFER_OVERFLOW || Buffer.Length == 0)
     {
         DPRINT1("AcpiGetIrqRoutingTable size probe failed (0x%x, len %lu)\n",
@@ -309,7 +309,7 @@ AcpiPciRoutingEnsureCached(_In_ PPDO_DEVICE_DATA DeviceData)
         return STATUS_INSUFFICIENT_RESOURCES;
 
     Buffer.Pointer = Table;
-    AcpiStatus = AcpiGetIrqRoutingTable(DeviceData->AcpiHandle, &Buffer);
+    AcpiStatus = AcpiGetIrqRoutingTable(Routing->AcpiHandle, &Buffer);
     if (!ACPI_SUCCESS(AcpiStatus))
     {
         DPRINT1("AcpiGetIrqRoutingTable fetch failed (0x%x)\n", AcpiStatus);
@@ -317,8 +317,8 @@ AcpiPciRoutingEnsureCached(_In_ PPDO_DEVICE_DATA DeviceData)
         return STATUS_UNSUCCESSFUL;
     }
 
-    DeviceData->PciRoutingTable = Table;
-    DeviceData->PciRoutingTableSize = (ULONG)Buffer.Length;
+    Routing->Table = Table;
+    Routing->Size = (ULONG)Buffer.Length;
     return STATUS_SUCCESS;
 }
 
@@ -424,7 +424,7 @@ AcpiInterfaceRoutePciInterrupt(
     _Out_ PBOOLEAN IsLevelTriggered,
     _Out_ PBOOLEAN IsActiveLow)
 {
-    PPDO_DEVICE_DATA DeviceData = (PPDO_DEVICE_DATA)Context;
+    PACPI_PCI_ROUTING_CACHE Routing = Context;
     NTSTATUS Status;
     ACPI_PCI_ROUTING_TABLE *Entry;
     PUCHAR Cursor;
@@ -444,7 +444,7 @@ AcpiInterfaceRoutePciInterrupt(
     *IsLevelTriggered = TRUE;
     *IsActiveLow = TRUE;
 
-    Status = AcpiPciRoutingEnsureCached(DeviceData);
+    Status = AcpiPciRoutingEnsureCached(Routing);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -452,8 +452,8 @@ AcpiInterfaceRoutePciInterrupt(
      * meaning "any function on this device". */
     TargetAddress = (SlotDevice << 16) | (SlotFunction & 0xFFFF);
 
-    Cursor = (PUCHAR)DeviceData->PciRoutingTable;
-    End = Cursor + DeviceData->PciRoutingTableSize;
+    Cursor = (PUCHAR)Routing->Table;
+    End = Cursor + Routing->Size;
 
     while (Cursor < End)
     {
@@ -480,7 +480,7 @@ AcpiInterfaceRoutePciInterrupt(
                 ACPI_HANDLE LinkHandle = NULL;
                 ACPI_STATUS AcpiStatus;
 
-                AcpiStatus = AcpiGetHandle(DeviceData->AcpiHandle,
+                AcpiStatus = AcpiGetHandle(Routing->AcpiHandle,
                                            Entry->Source,
                                            &LinkHandle);
                 if (!ACPI_SUCCESS(AcpiStatus) || LinkHandle == NULL)
@@ -502,6 +502,30 @@ AcpiInterfaceRoutePciInterrupt(
 
     UNREFERENCED_PARAMETER(TargetAddress);
     return STATUS_NOT_FOUND;
+}
+
+NTSTATUS
+AcpiQueryPciRoutingInterface(
+    _Inout_ PACPI_PCI_ROUTING_CACHE Routing,
+    _In_ ACPI_HANDLE Handle,
+    _In_ PIO_STACK_LOCATION IrpSp)
+{
+    PREACTOS_PCI_ROUTING_INTERFACE Interface;
+
+    if (IrpSp->Parameters.QueryInterface.Version != REACTOS_PCI_ROUTING_INTERFACE_VERSION)
+        return STATUS_NOT_SUPPORTED;
+    if (IrpSp->Parameters.QueryInterface.Size < sizeof(*Interface))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    Routing->AcpiHandle = Handle;
+    Interface = (PREACTOS_PCI_ROUTING_INTERFACE)IrpSp->Parameters.QueryInterface.Interface;
+    Interface->Size = sizeof(*Interface);
+    Interface->Version = REACTOS_PCI_ROUTING_INTERFACE_VERSION;
+    Interface->Context = Routing;
+    Interface->InterfaceReference = AcpiInterfaceReference;
+    Interface->InterfaceDereference = AcpiInterfaceDereference;
+    Interface->RouteInterrupt = AcpiInterfaceRoutePciInterrupt;
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -691,11 +715,7 @@ Bus_PDO_QueryInterface(PPDO_DEVICE_DATA DeviceData,
   else if (RtlCompareMemory(IrpSp->Parameters.QueryInterface.InterfaceType,
                             &GUID_REACTOS_PCI_ROUTING_INTERFACE, sizeof(GUID)) == sizeof(GUID))
   {
-      PREACTOS_PCI_ROUTING_INTERFACE PciRouting;
-
-      DPRINT("GUID_REACTOS_PCI_ROUTING_INTERFACE\n");
-
-      /* Only meaningful on PCI host bridges. */
+      /* Only host bridges expose this interface on an ACPI PDO. */
       if (DeviceData->HardwareIDs == NULL ||
           (wcsstr(DeviceData->HardwareIDs, L"PNP0A03") == NULL &&
            wcsstr(DeviceData->HardwareIDs, L"PNP0A08") == NULL))
@@ -703,20 +723,7 @@ Bus_PDO_QueryInterface(PPDO_DEVICE_DATA DeviceData,
           return STATUS_NOT_SUPPORTED;
       }
 
-      if (IrpSp->Parameters.QueryInterface.Size < sizeof(REACTOS_PCI_ROUTING_INTERFACE))
-      {
-          DPRINT1("Buffer too small! (%d)\n", IrpSp->Parameters.QueryInterface.Size);
-          return STATUS_BUFFER_TOO_SMALL;
-      }
-
-      PciRouting = (PREACTOS_PCI_ROUTING_INTERFACE)IrpSp->Parameters.QueryInterface.Interface;
-      PciRouting->Size = sizeof(REACTOS_PCI_ROUTING_INTERFACE);
-      PciRouting->Version = REACTOS_PCI_ROUTING_INTERFACE_VERSION;
-      PciRouting->Context = DeviceData;
-      PciRouting->InterfaceReference = AcpiInterfaceReference;
-      PciRouting->InterfaceDereference = AcpiInterfaceDereference;
-      PciRouting->RouteInterrupt = AcpiInterfaceRoutePciInterrupt;
-      return STATUS_SUCCESS;
+      return AcpiQueryPciRoutingInterface(&DeviceData->Routing, DeviceData->AcpiHandle, IrpSp);
   }
   else
   {

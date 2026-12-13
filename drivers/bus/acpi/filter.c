@@ -249,6 +249,28 @@ ACPIFilterDispatchPnp(
 
     switch (IoStack->MinorFunction)
     {
+        case IRP_MN_QUERY_INTERFACE:
+        {
+            ACPI_HANDLE Prt;
+
+            /* PCI queries the stack below its bus FDO. On a secondary bus
+             * this filter owns the bridge's _PRT, not the host bridge PDO. */
+            if (!IsEqualGUID(IoStack->Parameters.QueryInterface.InterfaceType,
+                             &GUID_REACTOS_PCI_ROUTING_INTERFACE) ||
+                ACPI_FAILURE(AcpiGetHandle(FilterData->AcpiHandle, "_PRT", &Prt)))
+            {
+                break;
+            }
+
+            Status = AcpiQueryPciRoutingInterface(&FilterData->Routing,
+                                                  FilterData->AcpiHandle,
+                                                  IoStack);
+            Irp->IoStatus.Status = Status;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            IoReleaseRemoveLock(&FilterData->RemoveLock, Irp);
+            return Status;
+        }
+
         case IRP_MN_REMOVE_DEVICE:
         {
             /* Wait for all outstanding requests, then go away with the stack */
@@ -256,6 +278,9 @@ ACPIFilterDispatchPnp(
 
             IoSkipCurrentIrpStackLocation(Irp);
             Status = IoCallDriver(FilterData->NextLowerDriver, Irp);
+
+            if (FilterData->Routing.Table)
+                ExFreePoolWithTag(FilterData->Routing.Table, 'PpcA');
 
             IoDetachDevice(FilterData->NextLowerDriver);
             IoDeleteDevice(DeviceObject);
