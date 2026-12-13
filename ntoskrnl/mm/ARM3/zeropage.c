@@ -111,7 +111,21 @@ MmZeroPageThread(VOID)
 
             ZeroAddress = MiMapPagesInZeroSpace(Pfn1, PageCount);
             ASSERT(ZeroAddress);
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+            /*
+             * The zeroing slots are shared across CPUs. A local flush when
+             * the slots wrap cannot protect a worker that later migrates.
+             * Invalidate each reused address on the CPU doing the stores
+             * and prevent migration until this bounded batch is clear.
+             */
+            KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+            for (ULONG i = 0; i < PageCount; ++i)
+                KeInvalidateTlbEntry(Add2Ptr(ZeroAddress, i * PAGE_SIZE));
+#endif
             KeZeroPages(ZeroAddress, PageCount * PAGE_SIZE);
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+            KeLowerIrql(OldIrql);
+#endif
             MiUnmapPagesInZeroSpace(ZeroAddress, PageCount);
 
             OldIrql = MiAcquirePfnLock();
