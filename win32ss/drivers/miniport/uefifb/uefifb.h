@@ -86,6 +86,12 @@ UefiFbFindAdapter(
     _Inout_ PVIDEO_PORT_CONFIG_INFO ConfigInfo,
     _Out_ PUCHAR Again);
 
+VOID
+UefiFbConfigure(
+    _Inout_ PUEFIFB_DEVICE_EXTENSION DeviceExtension,
+    _In_ const LOADER_PARAMETER_FRAMEBUFFER *FbInfo,
+    _In_ ULONG VisibleSize);
+
 BOOLEAN
 NTAPI
 UefiFbInitialize(

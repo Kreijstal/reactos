@@ -22,14 +22,58 @@
 
 #ifndef EXPERIMENTAL_MOUSE_CURSOR_SUPPORT
 
-/*
- * DrvSetPointerShape
- *
- * Sets the new pointer shape.
- *
- * Status
- *    @unimplemented
- */
+/* Convert monochrome AND/XOR masks and 32-bit alpha cursors to a
+ * padded premultiplied ARGB plane. Screen inversion needs GDI. */
+static BOOL
+BuildArgbCursor(PVIDEO_POINTER_ATTRIBUTES Shape, SURFOBJ *Mask,
+                SURFOBJ *Color, FLONG Flags)
+{
+   LONG Width, Height, Row, Column;
+
+   if (Color)
+   {
+      if (!(Flags & SPS_ALPHA) || Color->iBitmapFormat != BMF_32BPP ||
+          !Color->pvScan0)
+         return FALSE;
+      Width = Color->sizlBitmap.cx;
+      Height = Color->sizlBitmap.cy;
+   }
+   else
+   {
+      if (!Mask || Mask->iBitmapFormat != BMF_1BPP || !Mask->pvScan0 ||
+          (Mask->sizlBitmap.cy & 1))
+         return FALSE;
+      Width = Mask->sizlBitmap.cx;
+      Height = Mask->sizlBitmap.cy / 2;
+   }
+   if (Width <= 0 || Height <= 0 || Width > 64 || Height > 64)
+      return FALSE;
+
+   for (Row = 0; Row < Height; ++Row)
+   {
+      PULONG Dest = (PULONG)Shape->Pixels + Row * 64;
+      if (Color)
+      {
+         memcpy(Dest, (BYTE *)Color->pvScan0 + Row * Color->lDelta,
+                Width * sizeof(ULONG));
+      }
+      else
+      {
+         BYTE *And = (BYTE *)Mask->pvScan0 + Row * Mask->lDelta;
+         BYTE *Xor = And + Height * Mask->lDelta;
+         for (Column = 0; Column < Width; ++Column)
+         {
+            BYTE Bit = 0x80 >> (Column % 8);
+            BOOL Transparent = And[Column / 8] & Bit;
+            BOOL White = Xor[Column / 8] & Bit;
+            if (Transparent && White)
+               return FALSE;
+            Dest[Column] = Transparent ? 0 : White ? 0xffffffff : 0xff000000;
+         }
+      }
+   }
+   return TRUE;
+}
 
 ULONG APIENTRY
 DrvSetPointerShape(
@@ -44,19 +88,44 @@ DrvSetPointerShape(
    IN RECTL *prcl,
    IN FLONG fl)
 {
-/*   return SPS_DECLINE;*/
-   return EngSetPointerShape(pso, psoMask, psoColor, pxlo, xHot, yHot, x, y, prcl, fl);
-}
+   PPDEV Dev = (PPDEV)pso->dhpdev;
+   PVIDEO_POINTER_ATTRIBUTES Shape;
+   ULONG Bytes = FIELD_OFFSET(VIDEO_POINTER_ATTRIBUTES, Pixels) + 64 * 64 * sizeof(ULONG);
+   ULONG Returned;
+   ULONG Result = SPS_DECLINE;
 
-/*
- * DrvMovePointer
- *
- * Moves the pointer to a new position and ensures that GDI does not interfere
- * with the display of the pointer.
- *
- * Status
- *    @unimplemented
- */
+   if (!Dev || !Dev->HasArgbCursor)
+      return EngSetPointerShape(pso, psoMask, psoColor, pxlo, xHot, yHot, x, y, prcl, fl);
+
+   if (!psoMask && !psoColor)
+   {
+      EngDeviceIoControl(Dev->hDriver, IOCTL_VIDEO_DISABLE_POINTER, NULL, 0,
+                         NULL, 0, &Returned);
+      return SPS_ACCEPT_NOEXCLUDE;
+   }
+
+   Shape = EngAllocMem(FL_ZERO_MEMORY, Bytes, ALLOC_TAG);
+   if (!Shape)
+      return SPS_DECLINE;
+   if (BuildArgbCursor(Shape, psoMask, psoColor, fl))
+   {
+      Shape->Flags = VIDEO_MODE_COLOR_POINTER;
+      Shape->Width = Shape->Height = 64;
+      Shape->WidthInBytes = 64 * sizeof(ULONG);
+      Shape->Enable = x != -1;
+      Shape->Column = (SHORT)(x - xHot);
+      Shape->Row = (SHORT)(y - yHot);
+      if (!EngDeviceIoControl(Dev->hDriver, IOCTL_VIDEO_SET_POINTER_ATTR,
+                              Shape, Bytes, NULL, 0, &Returned))
+      {
+         Dev->CursorHotSpot.x = xHot;
+         Dev->CursorHotSpot.y = yHot;
+         Result = SPS_ACCEPT_NOEXCLUDE;
+      }
+   }
+   EngFreeMem(Shape);
+   return Result;
+}
 
 VOID APIENTRY
 DrvMovePointer(
@@ -65,7 +134,25 @@ DrvMovePointer(
    IN LONG y,
    IN RECTL *prcl)
 {
-   EngMovePointer(pso, x, y, prcl);
+   PPDEV Dev = (PPDEV)pso->dhpdev;
+   VIDEO_POINTER_POSITION Position;
+   ULONG Returned;
+
+   if (!Dev || !Dev->HasArgbCursor)
+   {
+      EngMovePointer(pso, x, y, prcl);
+      return;
+   }
+   if (x == -1)
+   {
+      EngDeviceIoControl(Dev->hDriver, IOCTL_VIDEO_DISABLE_POINTER,
+                         NULL, 0, NULL, 0, &Returned);
+      return;
+   }
+   Position.Column = (SHORT)(x - Dev->CursorHotSpot.x);
+   Position.Row = (SHORT)(y - Dev->CursorHotSpot.y);
+   EngDeviceIoControl(Dev->hDriver, IOCTL_VIDEO_SET_POINTER_POSITION,
+                      &Position, sizeof(Position), NULL, 0, &Returned);
 }
 
 #else

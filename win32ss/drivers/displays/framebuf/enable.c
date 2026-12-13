@@ -20,8 +20,16 @@
 
 #include "framebuf.h"
 
+#ifdef FRAMEBUF_MESA
+#include "../rosmesa.h"
+#endif
+
 static DRVFN DrvFunctionTable[] =
 {
+#ifdef FRAMEBUF_MESA
+   {INDEX_DrvBitBlt, (PFN)DrvBitBlt},
+   {INDEX_DrvEscape, (PFN)RosMesaEscape},
+#endif
    {INDEX_DrvEnablePDEV, (PFN)DrvEnablePDEV},
    {INDEX_DrvCompletePDEV, (PFN)DrvCompletePDEV},
    {INDEX_DrvDisablePDEV, (PFN)DrvDisablePDEV},

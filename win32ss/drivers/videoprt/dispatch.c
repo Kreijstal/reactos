@@ -696,6 +696,53 @@ VideoPortInitWin32kCallbacks(
 
 static
 NTSTATUS
+VideoPortDisplayPower(PDEVICE_OBJECT DeviceObject, PIRP Irp, BOOLEAN Set)
+{
+    PVIDEO_PORT_DEVICE_EXTENSION Dev = DeviceObject->DeviceExtension;
+    PVIDEO_HW_INITIALIZATION_DATA Init = &Dev->DriverExtension->InitializationData;
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PVIDEO_POWER_MANAGEMENT Power = Irp->AssociatedIrp.SystemBuffer;
+    VP_STATUS Result;
+
+    Irp->IoStatus.Information = 0;
+    if (Set)
+    {
+        if (!Init->HwSetPowerState)
+            return STATUS_NOT_IMPLEMENTED;
+        if (Stack->Parameters.DeviceIoControl.InputBufferLength < sizeof(*Power))
+            return STATUS_BUFFER_TOO_SMALL;
+        if (Power->Length != sizeof(*Power) || Power->PowerState < VideoPowerOn ||
+            Power->PowerState >= VideoPowerMaximum)
+            return STATUS_INVALID_PARAMETER;
+        Result = Init->HwSetPowerState(&Dev->MiniPortDeviceExtension,
+                                       DISPLAY_ADAPTER_HW_ID, Power);
+    }
+    else
+    {
+        if (!Init->HwGetPowerState)
+            return STATUS_NOT_IMPLEMENTED;
+        if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*Power))
+            return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(Power, sizeof(*Power));
+        Power->Length = sizeof(*Power);
+        Result = Init->HwGetPowerState(&Dev->MiniPortDeviceExtension,
+                                       DISPLAY_ADAPTER_HW_ID, Power);
+        if (Result == NO_ERROR)
+            Irp->IoStatus.Information = sizeof(*Power);
+    }
+
+    switch (Result)
+    {
+        case NO_ERROR: return STATUS_SUCCESS;
+        case ERROR_BUSY: return STATUS_DEVICE_BUSY;
+        case ERROR_INVALID_PARAMETER: return STATUS_INVALID_PARAMETER;
+        case ERROR_INVALID_FUNCTION: return STATUS_NOT_SUPPORTED;
+        default: return STATUS_UNSUCCESSFUL;
+    }
+}
+
+static
+NTSTATUS
 VideoPortForwardDeviceControl(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp)
@@ -822,8 +869,8 @@ IntVideoPortDispatchDeviceControl(
 
         case IOCTL_VIDEO_SET_POWER_MANAGEMENT:
         case IOCTL_VIDEO_GET_POWER_MANAGEMENT:
-            WARN_(VIDEOPRT, "- IOCTL_VIDEO_GET/SET_POWER_MANAGEMENT are UNIMPLEMENTED!\n");
-            Status = STATUS_NOT_IMPLEMENTED;
+            Status = VideoPortDisplayPower(DeviceObject, Irp,
+                                           IoControlCode == IOCTL_VIDEO_SET_POWER_MANAGEMENT);
             break;
 
         case IOCTL_VIDEO_QUERY_SUPPORTED_BRIGHTNESS:

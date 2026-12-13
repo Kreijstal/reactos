@@ -45,6 +45,8 @@ typedef struct _PDEV
    ULONG BlueMask;
    BYTE PaletteShift;
    PVOID ScreenPtr;
+   BOOL HasArgbCursor;
+   POINTL CursorHotSpot;
    HPALETTE DefaultPalette;
    PALETTEENTRY *PaletteEntries;
 

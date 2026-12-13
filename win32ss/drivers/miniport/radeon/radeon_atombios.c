@@ -202,12 +202,83 @@ RadeonAtomGetLvdsInfo(
     return TRUE;
 }
 
+/* Resolve the selected connector's DDC and HPD records as in Linux
+ * radeon_atombios.c. GPIO IDs are firmware identifiers, not HPD numbers. */
+static VOID
+RadeonFindAux(PRADEONFB_DEVICE_EXTENSION Dev, USHORT ObjectId,
+              ATOM_OBJECT_HEADER *Header, ULONG Size)
+{
+    static const UCHAR HpdBits[] = {0, 8, 16, 24, 26, 28};
+    PUCHAR Base = (PUCHAR)Header;
+    ULONG Offset = le16_to_cpu(Header->usConnectorObjectTableOffset);
+    ATOM_OBJECT_TABLE *Table;
+    ULONG i, j;
+    UCHAR Channel = 0, Gpio = 0;
+    BOOLEAN FoundGpio = FALSE;
+    uint16_t LutSize, LutOffset;
+    uint8_t Format, Content;
+
+    if (!Offset || Offset + sizeof(*Table) > Size)
+        return;
+    Table = (ATOM_OBJECT_TABLE *)(Base + Offset);
+    if (Offset + sizeof(*Table) + Table->ucNumberOfObjects * sizeof(ATOM_OBJECT) > Size)
+        return;
+    for (i = 0; i < Table->ucNumberOfObjects; ++i)
+        if (le16_to_cpu(Table->asObjects[i].usObjectID) == ObjectId)
+            break;
+    if (i == Table->ucNumberOfObjects)
+        return;
+
+    Offset = le16_to_cpu(Table->asObjects[i].usRecordOffset);
+    while (Offset && Offset + sizeof(ATOM_COMMON_RECORD_HEADER) <= Size)
+    {
+        ATOM_COMMON_RECORD_HEADER *Rec = (ATOM_COMMON_RECORD_HEADER *)(Base + Offset);
+        if (Rec->ucRecordType == 0xff || Rec->ucRecordSize < sizeof(*Rec) ||
+            Offset + Rec->ucRecordSize > Size)
+            break;
+        if (Rec->ucRecordType == ATOM_I2C_RECORD_TYPE &&
+            Rec->ucRecordSize >= sizeof(ATOM_I2C_RECORD))
+            Channel = *(PUCHAR)&((ATOM_I2C_RECORD *)Rec)->sucI2cId;
+        if (Rec->ucRecordType == ATOM_HPD_INT_RECORD_TYPE &&
+            Rec->ucRecordSize >= sizeof(ATOM_HPD_INT_RECORD))
+        {
+            Gpio = ((ATOM_HPD_INT_RECORD *)Rec)->ucHPDIntGPIOID;
+            FoundGpio = TRUE;
+        }
+        Offset += Rec->ucRecordSize;
+    }
+    if (!Channel || !FoundGpio ||
+        !atom_parse_data_header(Dev->AtomContext, GetIndexIntoMasterTable(DATA, GPIO_Pin_LUT),
+                                &LutSize, &Format, &Content, &LutOffset) ||
+        (ULONG)LutOffset + LutSize > Dev->BiosLength)
+        return;
+
+    for (i = sizeof(ATOM_COMMON_TABLE_HEADER);
+         i + sizeof(ATOM_GPIO_PIN_ASSIGNMENT) <= LutSize;
+         i += sizeof(ATOM_GPIO_PIN_ASSIGNMENT))
+    {
+        ATOM_GPIO_PIN_ASSIGNMENT *Pin =
+            (ATOM_GPIO_PIN_ASSIGNMENT *)(Dev->Bios + LutOffset + i);
+        if (Pin->ucGPIO_ID != Gpio || le16_to_cpu(Pin->usGpioPin_AIndex) * 4 != 0x65b4)
+            continue;
+        for (j = 0; j < RTL_NUMBER_OF(HpdBits); ++j)
+        {
+            if (Pin->ucGpioPinBitShift == HpdBits[j])
+            {
+                Dev->AuxChannel = Channel;
+                Dev->Hpd = (UCHAR)j;
+                return;
+            }
+        }
+    }
+}
+
 /*
  * Narrow port of radeon_get_atom_connector_info_from_object_table: walk
  * the display paths and pick one supported output - an LCD path when the
  * machine has an internal panel, otherwise the first digital (DFP) path
  * driven by a UNIPHY encoder.  Analog (DAC) outputs are left to the
- * VBE/VGA fallback and DP outputs are not supported (no link training).
+ * VBE/VGA fallback. An internal eDP path requires a live firmware link.
  */
 BOOLEAN
 RadeonAtomParseObjectTable(
@@ -227,10 +298,13 @@ RadeonAtomParseObjectTable(
     if (!atom_parse_data_header(ctx, index, &size, &frev, &crev, &data_offset))
         return FALSE;
 
-    if (crev < 2)
+    if (crev < 2 || size < sizeof(*obj_header) ||
+        (ULONG)data_offset + size > DeviceExtension->BiosLength)
         return FALSE;
 
     obj_header = (ATOM_OBJECT_HEADER *)((PUCHAR)ctx->bios + data_offset);
+    if (le16_to_cpu(obj_header->usDisplayPathTableOffset) + sizeof(*path_obj) > size)
+        return FALSE;
     path_obj = (ATOM_DISPLAY_OBJECT_PATH_TABLE *)
         ((PUCHAR)ctx->bios + data_offset +
          le16_to_cpu(obj_header->usDisplayPathTableOffset));
@@ -246,7 +320,12 @@ RadeonAtomParseObjectTable(
         int j;
 
         addr += path_size;
+        if (addr > (PUCHAR)obj_header + size - 8)
+            return FALSE;
         path = (ATOM_DISPLAY_OBJECT_PATH *)addr;
+        if (le16_to_cpu(path->usSize) < 8 ||
+            le16_to_cpu(path->usSize) > (PUCHAR)obj_header + size - addr)
+            return FALSE;
         path_size += le16_to_cpu(path->usSize);
 
         device_tag = le16_to_cpu(path->usDeviceTag);
@@ -264,20 +343,16 @@ RadeonAtomParseObjectTable(
             (uint8_t)((le16_to_cpu(path->usConnObjectId) & OBJECT_ID_MASK)
                       >> OBJECT_ID_SHIFT);
 
-        /* eDP panels need DP link training, which this driver does not
-         * implement.  Remember it so the whole adapter is declined and the
-         * VBE fallback keeps the panel lit. */
         if ((device_tag & ATOM_DEVICE_LCD_SUPPORT) &&
-            (con_obj_id == CONNECTOR_OBJECT_ID_eDP))
-        {
-            LcdIsEdp = TRUE;
-            continue;
-        }
-        if (con_obj_id == CONNECTOR_OBJECT_ID_DISPLAYPORT ||
             con_obj_id == CONNECTOR_OBJECT_ID_eDP)
-        {
+            LcdIsEdp = TRUE;
+
+        /* Only an internal eDP link already trained by firmware can
+         * be retained. External DisplayPort still needs AUX training. */
+        if (con_obj_id == CONNECTOR_OBJECT_ID_DISPLAYPORT ||
+            (con_obj_id == CONNECTOR_OBJECT_ID_eDP &&
+             !(device_tag & ATOM_DEVICE_LCD_SUPPORT)))
             continue;
-        }
 
         /* Prefer the LCD path; take the first DFP otherwise */
         if (FoundLcd)
@@ -307,6 +382,9 @@ RadeonAtomParseObjectTable(
                 continue;
             }
 
+            if (con_obj_id == CONNECTOR_OBJECT_ID_eDP)
+                RadeonFindAux(DeviceExtension, le16_to_cpu(path->usConnObjectId),
+                              obj_header, size);
             DeviceExtension->EncoderObjId = grph_obj_id;
             DeviceExtension->LinkB = (grph_obj_num == GRAPH_OBJECT_ENUM_ID2);
             DeviceExtension->ConnectorObjId = con_obj_id;
@@ -319,13 +397,10 @@ RadeonAtomParseObjectTable(
         }
     }
 
-    if (LcdIsEdp)
-    {
-        VideoPortDebugPrint(Warn,
-            "radeonfb: internal panel is eDP (link training unsupported), "
-            "declining the adapter\n");
+    /* An unrecognized internal eDP route must not select a DVI path. */
+    if (LcdIsEdp && (!FoundLcd ||
+                     DeviceExtension->ConnectorObjId != CONNECTOR_OBJECT_ID_eDP))
         return FALSE;
-    }
 
     if (!FoundLcd && !FoundDfp)
         return FALSE;
@@ -333,6 +408,7 @@ RadeonAtomParseObjectTable(
     DeviceExtension->HasPanel = FoundLcd;
     DeviceExtension->HasOutput = TRUE;
     DeviceExtension->EncoderMode =
+        LcdIsEdp ? ATOM_ENCODER_MODE_DP :
         FoundLcd ? ATOM_ENCODER_MODE_LVDS : ATOM_ENCODER_MODE_DVI;
 
     /* DIG frontend selection, port of radeon_atom_pick_dig_encoder's DCE6

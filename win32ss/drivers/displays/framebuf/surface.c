@@ -19,6 +19,9 @@
  */
 
 #include "framebuf.h"
+#ifdef FRAMEBUF_MESA
+#include "upload.h"
+#endif
 
 /*
  * DrvEnableSurface
@@ -37,9 +40,11 @@ DrvEnableSurface(
    PPDEV ppdev = (PPDEV)dhpdev;
    HSURF hSurface;
    ULONG BitmapType;
+   FLONG Hooks = 0;
    SIZEL ScreenSize;
    VIDEO_MEMORY VideoMemory;
    VIDEO_MEMORY_INFORMATION VideoMemoryInfo;
+   VIDEO_POINTER_CAPABILITIES Caps;
    ULONG ulTemp;
 
    /*
@@ -108,13 +113,28 @@ DrvEnableSurface(
     * Associate the surface with our device.
     */
 
-   if (!EngAssociateSurface(hSurface, ppdev->hDevEng, 0))
+#ifdef FRAMEBUF_MESA
+   if (BitmapType == BMF_32BPP)
+   {
+      ULONG Limit = 0;
+      if (!EngDeviceIoControl(ppdev->hDriver, IOCTL_FB_QUERY_UPLOAD,
+                              NULL, 0, &Limit, sizeof(Limit), &ulTemp) &&
+          ulTemp == sizeof(Limit) && Limit == FB_MAX_PIXELS)
+          Hooks |= HOOK_BITBLT;
+   }
+#endif
+   if (!EngAssociateSurface(hSurface, ppdev->hDevEng, Hooks))
    {
       EngDeleteSurface(hSurface);
       return NULL;
    }
 
    ppdev->hSurfEng = hSurface;
+   ppdev->HasArgbCursor = ppdev->HasArgbCursor &&
+       !EngDeviceIoControl(ppdev->hDriver, IOCTL_VIDEO_QUERY_POINTER_CAPABILITIES,
+                           NULL, 0, &Caps, sizeof(Caps), &ulTemp) &&
+       ulTemp >= sizeof(Caps) && (Caps.Flags & VIDEO_MODE_COLOR_POINTER) &&
+       Caps.MaxWidth == 64 && Caps.MaxHeight == 64;
 
    return hSurface;
 }
@@ -137,6 +157,9 @@ DrvDisableSurface(
    VIDEO_MEMORY VideoMemory;
    PPDEV ppdev = (PPDEV)dhpdev;
 
+   if (ppdev->HasArgbCursor)
+      EngDeviceIoControl(ppdev->hDriver, IOCTL_VIDEO_DISABLE_POINTER,
+                         NULL, 0, NULL, 0, &ulTemp);
    EngDeleteSurface(ppdev->hSurfEng);
    ppdev->hSurfEng = NULL;
 
