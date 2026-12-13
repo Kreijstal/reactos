@@ -25,6 +25,7 @@
  */
 
 #include "ndis6_internal.h"
+#include <drivers/usbshutdown.h>
 
 LIST_ENTRY  g_Ndis6DriverList;
 KSPIN_LOCK  g_Ndis6DriverListLock;
@@ -1038,6 +1039,19 @@ Ndis6DispatchPower(
     {
         Ndis6NotifyMiniportDevicePnPEvent(
             Ext, NdisDevicePnPEventPowerProfileChanged);
+
+        /* An initialized USB miniport can still be servicing bulk requests
+         * at S5. Stop it while the hub can still complete those requests,
+         * then sequence D3 after the lower stack has received S5. */
+        if (Stack->Parameters.Power.State.SystemState == PowerSystemShutdown &&
+            Adapter->NdisMiniportBlock.BusType == NdisInterfaceUSB &&
+            Ext->Initialized && Ext->PhysicalDeviceObject && Ext->DriverBlock &&
+            Ext->MiniportAdapterContext && Ext->DriverBlock->Characteristics.ShutdownHandlerEx)
+        {
+            Ext->DriverBlock->Characteristics.ShutdownHandlerEx(
+                Ext->MiniportAdapterContext, NdisShutdownPowerOff);
+            return UsbForwardShutdownIrp(LowerDevice, Ext->PhysicalDeviceObject, Irp);
+        }
     }
 
     /* Phase 6: route SET_POWER state transitions through the NDIS 6

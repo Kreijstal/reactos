@@ -9,6 +9,7 @@
  */
 
 #include "hidusb.h"
+#include <drivers/usbshutdown.h>
 
 /* from usbprotocoldefs.h */
 #define REPORT_DESCRIPTOR 0x22
@@ -1054,9 +1055,17 @@ HidPower(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp)
 {
-    PHID_DEVICE_EXTENSION DeviceExtension;
+    PHID_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
 
-    DeviceExtension = DeviceObject->DeviceExtension;
+    if (Stack->MinorFunction == IRP_MN_SET_POWER &&
+        Stack->Parameters.Power.Type == SystemPowerState &&
+        Stack->Parameters.Power.State.SystemState == PowerSystemShutdown)
+    {
+        return UsbForwardShutdownIrp(DeviceExtension->NextDeviceObject,
+                                     DeviceExtension->PhysicalDeviceObject, Irp);
+    }
+
     PoStartNextPowerIrp(Irp);
     IoSkipCurrentIrpStackLocation(Irp);
     return PoCallDriver(DeviceExtension->NextDeviceObject, Irp);
