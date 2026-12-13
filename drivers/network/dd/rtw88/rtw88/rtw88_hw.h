@@ -40,6 +40,11 @@ typedef struct _RTW88_BUS
      * send; never data).  Zero on success. */
     int (*BulkOutSync)(void *Context, unsigned int Pipe, const void *Buffer,
                        unsigned int Length);
+    /* Begin copies the packet. Finish consumes a non-NULL token exactly
+     * once, returning zero only after a full successful transfer. */
+    void *(*BeginStartupTx)(void *Context, unsigned int Pipe, const void *Buffer,
+                            unsigned int Length);
+    int (*FinishStartupTx)(void *Token);
 } RTW88_BUS;
 
 #define RTW88_USB_SPEED_HIGH    2
@@ -130,6 +135,8 @@ int Rtw88HwProbe(RTW88_HW *Hw, RTW88_HW_INFO *Info);
  * firmware download, MAC/BB/RF init, security engine, receive filter.
  * Zero on success.  Rtw88HwStop() powers the chip off again. */
 int Rtw88HwStart(RTW88_HW *Hw, const unsigned char *MacAddress);
+/* After a failed start, returns the failed USB H2C pipe or -1. */
+int Rtw88HwFailedStartupPipe(RTW88_HW *Hw);
 void Rtw88HwStop(RTW88_HW *Hw);
 
 /* Callbacks for things the firmware reports. */

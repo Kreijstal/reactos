@@ -373,10 +373,59 @@ static enum rtw_lps_deep_mode rtw_update_lps_deep_mode(struct rtw_dev *rtwdev,
 	return LPS_DEEP_MODE_NONE;
 }
 
+/* A USB control transfer can succeed while the MAC register bank is
+ * inaccessible. Only ask live 8821CU firmware to leave low power when
+ * both CR bytes show the powered-off value. Check the bank itself again
+ * before allowing the next stage to program it. */
+static int rtw_usb_check_mac_awake(struct rtw_dev *rtwdev, const char *stage)
+{
+	u8 request, confirm, polling;
+	u16 fw, cr;
+	int ret;
+
+	if (rtw_hci_type(rtwdev) != RTW_HCI_TYPE_USB ||
+	    rtwdev->chip->id != RTW_CHIP_TYPE_8821C ||
+	    rtw_read16(rtwdev, REG_CR) != 0xeaea)
+		return 0;
+
+	fw = rtw_read16(rtwdev, REG_MCUFW_CTRL);
+	if (!(fw & BIT_FW_INIT_RDY)) {
+		rtw_err(rtwdev, "%s: MAC off, firmware not ready (%04x)\n", stage, fw);
+		return -EIO;
+	}
+
+	request = rtw_read8(rtwdev, rtwdev->hci.rpwm_addr);
+	confirm = rtw_read8(rtwdev, rtwdev->hci.cpwm_addr);
+	request = ((request ^ BIT_RPWM_TOGGLE) & BIT_RPWM_TOGGLE) | POWER_MODE_ACK;
+	if (rtw_fw_feature_check(&rtwdev->fw, FW_FEATURE_TX_WAKE))
+		request |= POWER_TX_WAKE;
+
+	rtw_write8(rtwdev, rtwdev->hci.rpwm_addr, request);
+	ret = read_poll_timeout(rtw_read8, polling,
+				(polling ^ confirm) & BIT_RPWM_TOGGLE,
+				100, 15000, true, rtwdev, rtwdev->hci.cpwm_addr);
+	cr = rtw_read16(rtwdev, REG_CR);
+	rtw_warn(rtwdev, "%s: MAC wake RPWM=%02x CPWM=%02x->%02x CR=%04x ack=%d\n",
+		 stage, request, confirm, polling, cr, !ret);
+	return cr == 0xeaea ? -EIO : 0;
+}
+
+static int rtw_start_fw_commands(struct rtw_dev *rtwdev)
+{
+	int ret;
+
+	ret = rtw_fw_send_general_info(rtwdev);
+	if (!ret)
+		ret = rtw_fw_send_phydm_info(rtwdev);
+	return ret;
+}
+
 int rtw_power_on(struct rtw_dev *rtwdev)
 {
 	const struct rtw_chip_info *chip = rtwdev->chip;
 	struct rtw_fw_state *fw = &rtwdev->fw;
+	bool early_h2c = rtw_hci_type(rtwdev) == RTW_HCI_TYPE_USB &&
+			 chip->id == RTW_CHIP_TYPE_8821C;
 	bool wifi_only;
 	int ret;
 
@@ -405,6 +454,10 @@ int rtw_power_on(struct rtw_dev *rtwdev)
 		goto err_off;
 	}
 
+	ret = rtw_usb_check_mac_awake(rtwdev, "after firmware");
+	if (ret)
+		goto err_off;
+
 	/* config mac after firmware downloaded */
 	ret = rtw_mac_init(rtwdev);
 	if (ret) {
@@ -412,7 +465,48 @@ int rtw_power_on(struct rtw_dev *rtwdev)
 		goto err_off;
 	}
 
-	chip->ops->phy_set_param(rtwdev);
+	ret = rtw_usb_check_mac_awake(rtwdev, "before PHY");
+	if (ret)
+		goto err_off;
+
+	/* On 8821CU the TX FIFO is ready after mac_init, USB start is a
+	 * no-op and both messages use already known FIFO and eFuse data.
+	 * Avoid leaving firmware waiting through thousands of synchronous
+	 * USB control transfers while the BB/RF tables are programmed. */
+	if (early_h2c) {
+		rtw_info(rtwdev, "8821CU queuing H2C before PHY, CR=%04x WP=%08x RP=%08x\n",
+			 rtw_read16(rtwdev, REG_CR), rtw_read32(rtwdev, REG_H2C_PKT_WRITEADDR),
+			 rtw_read32(rtwdev, REG_H2C_PKT_READADDR));
+		rtwdev->hci.queue_startup_h2c = true;
+		ret = rtw_start_fw_commands(rtwdev);
+		rtwdev->hci.queue_startup_h2c = false;
+	}
+
+	if (!ret) {
+		chip->ops->phy_set_param(rtwdev);
+		ret = rtw_usb_check_mac_awake(rtwdev, "after PHY");
+	}
+
+	if (early_h2c) {
+		/* Even a partial submission owns USB requests until drained.
+		 * Give a sleeping MAC a chance to wake before waiting for TX. */
+		int completion = rtwdev->hci.ops->finish_startup_h2c(rtwdev);
+
+		if (!ret)
+			ret = completion;
+		if (ret) {
+			rtw_err(rtwdev, "startup failed, MCUFW=%04x CR=%04x HMETFR=%02x TXDMA=%08x RXDMA=%08x\n",
+				rtw_read16(rtwdev, REG_MCUFW_CTRL), rtw_read16(rtwdev, REG_CR),
+				rtw_read8(rtwdev, REG_HMETFR), rtw_read32(rtwdev, REG_TXDMA_STATUS),
+				rtw_read32(rtwdev, REG_RXDMA_STATUS));
+		} else {
+			rtw_info(rtwdev, "8821CU H2C completed, CR=%04x WP=%08x RP=%08x\n",
+				 rtw_read16(rtwdev, REG_CR), rtw_read32(rtwdev, REG_H2C_PKT_WRITEADDR),
+				 rtw_read32(rtwdev, REG_H2C_PKT_READADDR));
+		}
+	}
+	if (ret)
+		goto err_off;
 
 	ret = rtw_mac_postinit(rtwdev);
 	if (ret) {
@@ -426,9 +520,13 @@ int rtw_power_on(struct rtw_dev *rtwdev)
 		goto err_off;
 	}
 
-	/* send H2C after HCI has started */
-	rtw_fw_send_general_info(rtwdev);
-	rtw_fw_send_phydm_info(rtwdev);
+	if (!early_h2c) {
+		ret = rtw_start_fw_commands(rtwdev);
+		if (ret) {
+			rtw_hci_stop(rtwdev);
+			goto err_off;
+		}
+	}
 
 	wifi_only = !rtwdev->efuse.btcoex;
 	rtw_coex_power_on_setting(rtwdev);
@@ -437,6 +535,7 @@ int rtw_power_on(struct rtw_dev *rtwdev)
 	return 0;
 
 err_off:
+	clear_bit(RTW_FLAG_FW_RUNNING, rtwdev->flags);
 	rtw_mac_power_off(rtwdev);
 
 err:

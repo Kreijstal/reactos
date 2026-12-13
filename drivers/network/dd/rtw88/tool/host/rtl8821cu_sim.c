@@ -262,6 +262,44 @@ int sim_reg_read(rtl8821cu_sim *s, uint32_t addr, void *buf, unsigned int len)
     if (len == 0 || len > 254 || addr + len > SIM_REG_SIZE)
         return -1;
     s->reg_reads++;
+    if (s->mac_asleep && s->fw_running && addr == REG_CR && len == 2)
+    {
+        memset(out, 0xea, len);
+        return 0;
+    }
+
+    if (addr == REG_H2C_PKT_WRITEADDR && len == 4 && s->queue_busy &&
+        s->startup_info == 1)
+    {
+        ++s->busy_reads;
+        --s->queue_busy;
+        wr32(s, addr, (RSVD_PG_H2CQ_NUM * TX_PAGE_SIZE) - 32);
+    }
+    else if (addr == REG_H2C_PKT_WRITEADDR && len == 4)
+        wr32(s, addr, 0);
+
+    if (addr >= 0x8000 && addr < 0x9000 && len == 4)
+    {
+        uint32_t page = rd16(s, REG_PKTBUF_DBG_CTRL) & 0xfff;
+        if (page >= 0x780 && page < 0x790)
+        {
+            uint32_t at = ((page - 0x780) << 12) + addr - 0x8000;
+            ++s->fifo_reads;
+            if (!(s->reg[REG_RCR + 2] & 8))
+                return -1;
+            if (s->hide_fifo)
+            {
+                --s->hide_fifo;
+                memset(out, 0, len);
+            }
+            else
+            {
+                memcpy(out, s->txbuf + at, len);
+                out[0] ^= s->fifo_header_xor;
+            }
+            return 0;
+        }
+    }
 
     /* Firmware running: report init-ready alongside download-ready. */
     if (s->fw_running && s->fw_ok)
@@ -321,6 +359,26 @@ int sim_reg_write(rtl8821cu_sim *s, uint32_t addr, const void *buf, unsigned int
     {
         switch (a)
         {
+        case REG_RCR + 2:
+            if (s->startup_info == 2 && s->reg[a] == s->saved_clock &&
+                rd16(s, REG_PKTBUF_DBG_CTRL) == s->saved_window)
+                s->window_restored = 1;
+            break;
+        case REG_RF_CTRL:
+            if (s->fw_running && (s->reg[a] & BIT_RF_EN))
+                s->info_at_rf_enable = s->startup_info;
+            break;
+        case REG_USB_HRPWM:
+            if (s->mac_asleep && (s->reg[a] & BIT(6)))
+            {
+                ++s->wake_requests;
+                if (!s->ignore_wake)
+                {
+                    s->mac_asleep = 0;
+                    s->reg[0xfe57] ^= BIT_RPWM_TOGGLE;
+                }
+            }
+            break;
         case 0x0005:
             /* APFM_ONMAC / APFM_OFF: the power FSM finishes at once.  With
              * the MAC off, REG_CR reads 0xEA and the CPU is gone. */
@@ -328,6 +386,7 @@ int sim_reg_write(rtl8821cu_sim *s, uint32_t addr, const void *buf, unsigned int
             {
                 s->reg[REG_CR] = 0xea;
                 s->fw_running = 0;
+                s->startup_info = 0;
             }
             else if ((s->reg[0x0005] & BIT(0)) && s->reg[REG_CR] == 0xea)
                 s->reg[REG_CR] = 0;
@@ -851,6 +910,26 @@ int sim_bulk_out(rtl8821cu_sim *s, unsigned int pipe, const uint8_t *buf,
         break;
     }
     case TX_DESC_QSEL_H2C:
+        if (s->fail_h2c)
+        {
+            --s->fail_h2c;
+            return -1;
+        }
+        if (size >= 4 && buf[51] == 0)
+        {
+            if (buf[50] == H2C_PKT_GENERAL_INFO)
+            {
+                uint32_t head = rd32(s, REG_H2C_HEAD) & 0x3ffff;
+                if (head + size > SIM_TXBUF_SIZE)
+                    return -1;
+                memcpy(s->txbuf + head, buf + 48, size);
+                s->saved_window = rd16(s, REG_PKTBUF_DBG_CTRL);
+                s->saved_clock = s->reg[REG_RCR + 2];
+                s->startup_info = 1;
+            }
+            else if (buf[50] == H2C_PKT_PHYDM_INFO && s->startup_info == 1)
+                s->startup_info = 2;
+        }
         s->h2c_pkts++;
         memcpy(s->h2c_last, buf + 48, size < sizeof(s->h2c_last) ? size : sizeof(s->h2c_last));
         /* The IQK the firmware runs on request: it signals completion by

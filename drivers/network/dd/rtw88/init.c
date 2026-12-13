@@ -165,6 +165,25 @@ RTW88MiniportInitializeEx(
     RTW88UsbStartReceive(Adapter);
 
     Ret = Rtw88HwStart(Adapter->Hw, Adapter->CurrentMacAddress);
+    if (Ret && Rtw88HwFailedStartupPipe(Adapter->Hw) >= 0 &&
+        !(Adapter->Flags & RTW88_FLAG_SURPRISE_REMOVED))
+    {
+        /* Start powered down the MAC. Drop old receive requests before
+         * resetting the blocked pipe. Replay the complete firmware startup
+         * once, with RX deferred until the configuration has succeeded. */
+        ULONG Pipe = Rtw88HwFailedStartupPipe(Adapter->Hw);
+        NTSTATUS ResetStatus;
+
+        RTW88UsbStopReceive(Adapter);
+        ResetStatus = RTW88UsbResetTxPipe(Adapter, Pipe);
+        DPRINT1("rtw88: startup pipe %lu reset status 0x%08lx\n", Pipe, ResetStatus);
+        if (NT_SUCCESS(ResetStatus))
+        {
+            Ret = Rtw88HwStart(Adapter->Hw, Adapter->CurrentMacAddress);
+            if (!Ret)
+                RTW88UsbStartReceive(Adapter);
+        }
+    }
     if (Ret != 0)
     {
         DPRINT1("rtw88: power-on FAILED (%d); register errors %u\n", Ret,
@@ -264,9 +283,18 @@ RTW88MiniportShutdownEx(
     _In_ NDIS_HANDLE MiniportAdapterContext,
     _In_ NDIS_SHUTDOWN_ACTION ShutdownAction)
 {
-    UNREFERENCED_PARAMETER(MiniportAdapterContext);
-    UNREFERENCED_PARAMETER(ShutdownAction);
-    DPRINT1("rtw88: MiniportShutdownEx\n");
+    PRTW88_ADAPTER Adapter = MiniportAdapterContext;
+
+    if (!Adapter || ShutdownAction != NdisShutdownPowerOff)
+        return;
+
+    /* S5 runs at PASSIVE_LEVEL. Stop the submitter before cancelling its
+     * bulk requests. HaltEx retains ownership of the adapter and buffers. */
+    InterlockedOr(&Adapter->Flags, RTW88_FLAG_HALTING);
+    RTW88StopChipWorker(Adapter);
+    RTW88UsbStopReceive(Adapter);
+    RTW88UsbWaitTxIdle(Adapter);
+    DPRINT1("rtw88: shutdown USB transfers drained\n");
 }
 
 static NDIS_STATUS

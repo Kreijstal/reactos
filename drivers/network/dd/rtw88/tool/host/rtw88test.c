@@ -115,7 +115,37 @@ static int BusBulkOut(void *Ctx, unsigned int Pipe, const void *Buffer, unsigned
     return sim_bulk_out(&Sim, Pipe, Buffer, Length);
 }
 
-static const RTW88_BUS Bus = { NULL, BusRead, BusWrite, BusBulkOut };
+static int Pending[2], Outstanding, MaxOutstanding, FailBegin, FailCompletion;
+static unsigned int RfAtDrain;
+
+static void *BusBegin(void *Ctx, unsigned int Pipe, const void *Buffer, unsigned int Length)
+{
+    int slot = Outstanding;
+
+    if (slot >= 2 || Pipe != 0 || Length != 80)
+    {
+        CHECK(0, "invalid startup transfer");
+        return NULL;
+    }
+    if (FailBegin == slot + 1 || BusBulkOut(Ctx, Pipe, Buffer, Length))
+        return NULL;
+    Pending[slot] = 1;
+    if (++Outstanding > MaxOutstanding)
+        MaxOutstanding = Outstanding;
+    return &Pending[slot];
+}
+
+static int BusFinish(void *Token)
+{
+    int *entry = Token;
+    CHECK(*entry == 1, "duplicate completion");
+    *entry = 0;
+    --Outstanding;
+    RfAtDrain = Sim.info_at_rf_enable;
+    return FailCompletion == (entry - Pending) + 1 ? -1 : 0;
+}
+
+static const RTW88_BUS Bus = { NULL, BusRead, BusWrite, BusBulkOut, BusBegin, BusFinish };
 
 /* ------------------------------------------------------------------ */
 /*  Receive capture                                                    */
@@ -337,9 +367,58 @@ int main(int argc, char **argv)
 
     /* ---- start ---------------------------------------------------- */
     Sim.fw_ok = 0;
+    Sim.mac_asleep = Sim.ignore_wake = 1;
+    CHECK(Rtw88HwStart(Hw, Mac) != 0, "accepted an inaccessible MAC");
+    CHECK(Sim.wake_requests == 1, "expected one bounded wake attempt");
+    Sim.ignore_wake = 0;
+    Sim.fail_h2c = 100;
+    CHECK(Rtw88HwStart(Hw, Mac) != 0, "startup accepted a lost H2C");
+    CHECK(!Sim.mac_asleep && Sim.wake_requests == 2, "MAC did not wake");
+    CHECK(!Sim.h2c_pkts, "sent follow-up after general info failed");
+    CHECK(Rtw88HwFailedStartupPipe(Hw) == 0, "wrong startup pipe");
+    CHECK(!Sim.fw_running || Sim.reg[0x0100] == 0xea, "MAC still active after H2C failure");
+    Sim.fw_ok = 0;
+    FailBegin = 2;
+    CHECK(Rtw88HwStart(Hw, Mac) != 0, "accepted a partial submission");
+    CHECK(!Outstanding && MaxOutstanding == 1, "first transfer leaked");
+    FailBegin = 0;
+    Sim.queue_busy = 100;
+    CHECK(Rtw88HwStart(Hw, Mac) != 0, "accepted queue with only one slot free");
+    CHECK(!Outstanding && Sim.busy_reads == 100, "queue polling not bounded");
+    Sim.hide_fifo = 100;
+    Sim.fifo_reads = Sim.window_restored = 0;
+    CHECK(Rtw88HwStart(Hw, Mac) != 0, "accepted USB success with missing FIFO header");
+    CHECK(!Outstanding && Sim.fifo_reads == 100 && Sim.window_restored,
+          "failed FIFO check leaked requests or window state");
+    Sim.fifo_header_xor = 0x02;
+    Sim.fifo_reads = Sim.window_restored = 0;
+    CHECK(Rtw88HwStart(Hw, Mac) != 0, "accepted wrong H2C category");
+    CHECK(!Outstanding && Sim.fifo_reads == 100 && Sim.window_restored,
+          "bad header left FIFO window selected");
+    Sim.fifo_header_xor = 0;
+    FailCompletion = 1;
+    CHECK(Rtw88HwStart(Hw, Mac) != 0, "accepted failed first completion");
+    CHECK(!Outstanding && MaxOutstanding == 2, "second transfer leaked");
+    CHECK(Rtw88HwFailedStartupPipe(Hw) == 0, "completion failure lost pipe");
+    FailCompletion = 2;
+    CHECK(Rtw88HwStart(Hw, Mac) != 0, "accepted failed second completion");
+    CHECK(!Outstanding, "queue not drained on second failure");
+    FailCompletion = 0;
+    RfAtDrain = Sim.info_at_rf_enable = MaxOutstanding = 0;
+    Sim.fail_h2c = 2;
+    Sim.hide_fifo = 3;
+    Sim.fifo_header_xor = 0x80; /* acknowledgement flag */
+    Sim.queue_busy = 2;
+    Sim.busy_reads = Sim.fifo_reads = Sim.window_restored = 0;
     CHECK(Rtw88HwStart(Hw, Mac) == 0, "start");
+    CHECK(Sim.busy_reads == 2 && Sim.fifo_reads == 4 && Sim.window_restored,
+          "transient queue or FIFO delay not handled");
+    CHECK(!Outstanding && MaxOutstanding == 2 && RfAtDrain == 2,
+          "startup did not overlap both commands with RF setup");
+    CHECK(Rtw88HwFailedStartupPipe(Hw) == -1, "stale startup failure");
     CHECK(Sim.fw_running && Sim.fw_ok, "firmware running %d ok %d",
           Sim.fw_running, Sim.fw_ok);
+    CHECK(Sim.info_at_rf_enable == 2, "firmware setup missing before RF enable");
     CHECK(Sim.reg[0x0100] != 0xea, "MAC still off");
     CHECK(!memcmp(Sim.reg + 0x0610, Mac, 6), "port 0 MAC");
     CHECK(Sim.h2c_box_writes + Sim.h2c_pkts > 0, "no H2C after start");

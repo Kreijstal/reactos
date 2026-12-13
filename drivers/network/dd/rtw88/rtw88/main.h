@@ -60,6 +60,7 @@ struct rtw_hci {
 	u32 cpwm_addr;
 
 	u8 bulkout_num;
+	bool queue_startup_h2c;
 };
 
 #define IS_CH_5G_BAND_1(channel) ((channel) >= 36 && (channel <= 48))

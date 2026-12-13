@@ -644,6 +644,9 @@ RTW88OidRequest(
 {
     PRTW88_ADAPTER Adapter = (PRTW88_ADAPTER)MiniportAdapterContext;
 
+    if (Adapter->Flags & RTW88_FLAG_HALTING)
+        return NDIS_STATUS_REQUEST_ABORTED;
+
     switch (OidRequest->RequestType)
     {
         case NdisRequestQueryInformation:

@@ -373,7 +373,7 @@ void rtw_fw_h2c_cmd_dbg(struct rtw_dev *rtwdev, u8 *h2c)
 	rtw_fw_send_h2c_command(rtwdev, h2c);
 }
 
-static void rtw_fw_send_h2c_packet(struct rtw_dev *rtwdev, u8 *h2c_pkt)
+static int rtw_fw_send_h2c_packet(struct rtw_dev *rtwdev, u8 *h2c_pkt)
 {
 	int ret;
 
@@ -384,9 +384,10 @@ static void rtw_fw_send_h2c_packet(struct rtw_dev *rtwdev, u8 *h2c_pkt)
 	if (ret)
 		rtw_err(rtwdev, "failed to send h2c packet\n");
 	rtwdev->h2c.seq++;
+	return ret;
 }
 
-void
+int
 rtw_fw_send_general_info(struct rtw_dev *rtwdev)
 {
 	struct rtw_fifo_conf *fifo = &rtwdev->fifo;
@@ -394,7 +395,7 @@ rtw_fw_send_general_info(struct rtw_dev *rtwdev)
 	u16 total_size = H2C_PKT_HDR_SIZE + 4;
 
 	if (rtw_chip_wcpu_8051(rtwdev))
-		return;
+		return 0;
 
 	rtw_h2c_pkt_set_header(h2c_pkt, H2C_PKT_GENERAL_INFO);
 
@@ -404,10 +405,10 @@ rtw_fw_send_general_info(struct rtw_dev *rtwdev)
 					fifo->rsvd_fw_txbuf_addr -
 					fifo->rsvd_boundary);
 
-	rtw_fw_send_h2c_packet(rtwdev, h2c_pkt);
+	return rtw_fw_send_h2c_packet(rtwdev, h2c_pkt);
 }
 
-void
+int
 rtw_fw_send_phydm_info(struct rtw_dev *rtwdev)
 {
 	struct rtw_hal *hal = &rtwdev->hal;
@@ -417,7 +418,7 @@ rtw_fw_send_phydm_info(struct rtw_dev *rtwdev)
 	u8 fw_rf_type = 0;
 
 	if (rtw_chip_wcpu_8051(rtwdev))
-		return;
+		return 0;
 
 	if (hal->rf_type == RF_1T1R)
 		fw_rf_type = FW_RF_1T1R;
@@ -433,7 +434,7 @@ rtw_fw_send_phydm_info(struct rtw_dev *rtwdev)
 	PHYDM_INFO_SET_RX_ANT_STATUS(h2c_pkt, hal->antenna_tx);
 	PHYDM_INFO_SET_TX_ANT_STATUS(h2c_pkt, hal->antenna_rx);
 
-	rtw_fw_send_h2c_packet(rtwdev, h2c_pkt);
+	return rtw_fw_send_h2c_packet(rtwdev, h2c_pkt);
 }
 
 void rtw_fw_do_iqk(struct rtw_dev *rtwdev, struct rtw_iqk_para *para)
@@ -828,6 +829,7 @@ static inline u8 rtw_len_to_page(unsigned int len, u16 page_size)
 int rtw_fw_write_data_rsvd_page(struct rtw_dev *rtwdev, u16 pg_addr,
 				u8 *buf, u32 size)
 {
+	const bool pcie = rtw_hci_type(rtwdev) == RTW_HCI_TYPE_PCIE;
 	u8 bckp[3];
 	u8 val;
 	u16 rsvd_pg_head;
@@ -858,7 +860,7 @@ int rtw_fw_write_data_rsvd_page(struct rtw_dev *rtwdev, u16 pg_addr,
 	rtw_write8(rtwdev, REG_BCN_CTRL,
 		   (bckp[2] & ~BIT_EN_BCN_FUNCTION) | BIT_DIS_TSF_UDT);
 
-	if (rtw_hci_type(rtwdev) == RTW_HCI_TYPE_PCIE) {
+	if (pcie) {
 		val = rtw_read8(rtwdev, REG_FWHW_TXQ_CTRL + 2);
 		bckp[1] = val;
 		val &= ~(BIT_EN_BCNQ_DL >> 16);
@@ -889,7 +891,7 @@ restore:
 	rtw_write16(rtwdev, REG_FIFOPAGE_CTRL_2,
 		    rsvd_pg_head | BIT_BCN_VALID_V1);
 	rtw_write8(rtwdev, REG_BCN_CTRL, bckp[2]);
-	if (rtw_hci_type(rtwdev) == RTW_HCI_TYPE_PCIE)
+	if (pcie)
 		rtw_write8(rtwdev, REG_FWHW_TXQ_CTRL + 2, bckp[1]);
 	rtw_write8(rtwdev, REG_CR + 1, bckp[0]);
 

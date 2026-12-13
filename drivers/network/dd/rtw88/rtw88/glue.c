@@ -49,6 +49,9 @@ struct rtw88_hw {
     unsigned int usb_speed;
     int qsel_to_ep[TX_DESC_QSEL_MAX];
     unsigned int reg_errors;
+    int failed_h2c_pipe;
+    void *startup_tx[2];
+    unsigned int startup_count;
     u64 last_watchdog_us;
     bool started;
     bool associated;
@@ -209,6 +212,78 @@ static void rtw_glue_map_queues(struct rtw88_hw *h, unsigned int pipes)
             h->qsel_to_ep[i] = (int)pipes - 1;
 }
 
+/* The 8821CU queue is a byte ring. Leave one slot unoccupied so
+ * equal pointers continue to mean empty. Both endpoints may wrap. */
+static int rtw_glue_startup_space(struct rtw_dev *rtwdev)
+{
+    struct rtw88_hw *h = rtw_glue(rtwdev);
+    unsigned int errors = h->reg_errors;
+    const u32 capacity = RSVD_PG_H2CQ_NUM << TX_PAGE_SIZE_SHIFT;
+    u32 wp, rp, space;
+    unsigned int i;
+
+    for (i = 0; i < 100; ++i)
+    {
+        wp = rtw_read32(rtwdev, REG_H2C_PKT_WRITEADDR);
+        rp = rtw_read32(rtwdev, REG_H2C_PKT_READADDR);
+        if (h->reg_errors != errors || wp == 0xeaeaeaea || rp == 0xeaeaeaea)
+            break;
+
+        wp &= 0x3ffff;
+        rp &= 0x3ffff;
+        if ((wp >= rp ? wp - rp : rp - wp) > capacity)
+            break;
+        space = wp >= rp ? capacity - (wp - rp) : rp - wp;
+        if (space > H2C_PKT_SIZE)
+            return 0;
+    }
+    rtw_err(rtwdev, "8821CU H2C queue unavailable WP=%08x RP=%08x\n", wp, rp);
+    return -EIO;
+}
+
+/* The USB completion alone cannot show whether the command reached
+ * TX RAM. Read the first word of the reserved H2C queue via the 8821C
+ * packet buffer window. Bit 7 is the optional acknowledgement flag.
+ * This runs under the startup mutex before PHY programming or traffic. */
+static int rtw_glue_verify_startup_fifo(struct rtw_dev *rtwdev)
+{
+    struct rtw88_hw *h = rtw_glue(rtwdev);
+    unsigned int errors = h->reg_errors;
+    u32 offset = rtwdev->fifo.rsvd_h2cq_addr << TX_PAGE_SIZE_SHIFT;
+    u32 addr = FIFO_DUMP_ADDR + (offset & (FIFO_PAGE_SIZE - 1));
+    u16 page = 0x780 + (offset >> FIFO_PAGE_SIZE_SHIFT);
+    u16 saved;
+    u8 clock;
+    u32 word = 0;
+    unsigned int i;
+
+    if (offset + sizeof(word) > rtwdev->chip->txff_size)
+        return -EINVAL;
+    saved = rtw_read16(rtwdev, REG_PKTBUF_DBG_CTRL);
+    clock = rtw_read8(rtwdev, REG_RCR + 2);
+    if (errors != h->reg_errors || saved == 0xeaea)
+        return -EIO;
+
+    rtw_write8(rtwdev, REG_RCR + 2, clock | (BIT_DISGCLK >> 16));
+    rtw_write16(rtwdev, REG_PKTBUF_DBG_CTRL, (saved & 0xf000) | page);
+    for (i = 0; i < 100 && errors == h->reg_errors; ++i)
+    {
+        word = rtw_read32(rtwdev, addr);
+        if ((word & 0xff7f) == ((H2C_PKT_CMD_ID << 8) | H2C_PKT_CATEGORY))
+            break;
+        udelay(5);
+    }
+    rtw_write16(rtwdev, REG_PKTBUF_DBG_CTRL, saved);
+    rtw_write8(rtwdev, REG_RCR + 2, clock);
+    if (errors != h->reg_errors || i == 100)
+    {
+        rtw_err(rtwdev, "8821CU H2C FIFO missing at %04x, header=%08x\n", offset, word);
+        return -EIO;
+    }
+    rtw_info(rtwdev, "8821CU H2C FIFO verified at %04x after %u reads\n", offset, i + 1);
+    return 0;
+}
+
 /* rtw_usb_write_data(): descriptor + payload, one bulk-out transfer. */
 static int rtw_glue_write_data(struct rtw_dev *rtwdev,
                                struct rtw_tx_pkt_info *pkt_info, u8 *buf)
@@ -235,11 +310,64 @@ static int rtw_glue_write_data(struct rtw_dev *rtwdev,
     rtw_tx_fill_tx_desc(rtwdev, pkt_info, skb);
     rtw_tx_fill_txdesc_checksum(rtwdev, pkt_info, skb->data);
 
-    ret = h->bus.BulkOutSync(h->bus.Context, ep, skb->data, skb->len) ? -EIO : 0;
+    if (rtwdev->hci.queue_startup_h2c && pkt_info->qsel == TX_DESC_QSEL_H2C &&
+        h->bus.BeginStartupTx && h->bus.FinishStartupTx)
+    {
+        void *token = NULL;
+        unsigned int attempt;
+
+        if (h->startup_count < ARRAY_SIZE(h->startup_tx) &&
+            !rtw_glue_startup_space(rtwdev))
+        {
+            /* Only retry a rejected submission. Once USB owns the request
+             * it must be drained even if FIFO verification fails. */
+            for (attempt = 0; attempt < 100; ++attempt)
+            {
+                token = h->bus.BeginStartupTx(h->bus.Context, ep, skb->data, skb->len);
+                if (token)
+                    break;
+                udelay(5);
+            }
+        }
+        ret = -EIO;
+        if (token)
+        {
+            h->startup_tx[h->startup_count++] = token;
+            ret = h->startup_count == ARRAY_SIZE(h->startup_tx) ?
+                  rtw_glue_verify_startup_fifo(rtwdev) : 0;
+        }
+    }
+    else
+        ret = h->bus.BulkOutSync(h->bus.Context, ep, skb->data, skb->len) ? -EIO : 0;
     if (ret)
+    {
+        if (pkt_info->qsel == TX_DESC_QSEL_H2C && !h->started)
+            h->failed_h2c_pipe = ep;
         rtw_err(rtwdev, "failed to do USB write, qsel %u\n", pkt_info->qsel);
+    }
 
     kfree_skb(skb);
+    return ret;
+}
+
+static int rtw_glue_finish_startup_h2c(struct rtw_dev *rtwdev)
+{
+    struct rtw88_hw *h = rtw_glue(rtwdev);
+    unsigned int i;
+    int ret = 0;
+
+    /* Drain both even when the first failed. Reset can only follow drain. */
+    for (i = 0; i < h->startup_count; ++i)
+    {
+        if (h->bus.FinishStartupTx(h->startup_tx[i]))
+        {
+            h->failed_h2c_pipe = h->qsel_to_ep[TX_DESC_QSEL_H2C];
+            rtw_err(rtwdev, "startup H2C %u failed on pipe %d\n", i, h->failed_h2c_pipe);
+            ret = -EIO;
+        }
+        h->startup_tx[i] = NULL;
+    }
+    h->startup_count = 0;
     return ret;
 }
 
@@ -366,6 +494,7 @@ static const struct rtw_hci_ops rtw_glue_hci_ops = {
 
     .write_data_rsvd_page = rtw_glue_write_data_rsvd_page,
     .write_data_h2c = rtw_glue_write_data_h2c,
+    .finish_startup_h2c = rtw_glue_finish_startup_h2c,
 };
 
 /* ===================================================================== *
@@ -691,6 +820,7 @@ int Rtw88HwStart(RTW88_HW *h, const unsigned char *MacAddress)
 
     mutex_lock(&rtwdev->mutex);
 
+    h->failed_h2c_pipe = -1;
     /* rtw_ops_start() */
     ret = rtw_core_start(rtwdev);
     if (ret)
@@ -724,6 +854,11 @@ out:
         Rtw88HwSetChannel(h, 1);
 
     return ret;
+}
+
+int Rtw88HwFailedStartupPipe(RTW88_HW *h)
+{
+    return h->failed_h2c_pipe;
 }
 
 void Rtw88HwStop(RTW88_HW *h)
