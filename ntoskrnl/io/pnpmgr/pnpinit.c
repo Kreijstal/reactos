@@ -281,6 +281,8 @@ Quickie:
     return i;
 }
 
+BOOLEAN PiTraceUsbPnp;
+
 CODE_SEG("INIT")
 NTSTATUS
 NTAPI
@@ -292,6 +294,9 @@ IopInitializePlugPlayServices(VOID)
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(L"\\REGISTRY\\MACHINE\\SYSTEM\\CURRENTCONTROLSET");
     UNICODE_STRING PnpManagerDriverName = RTL_CONSTANT_STRING(DRIVER_ROOT_NAME L"PnpManager");
     PDEVICE_OBJECT Pdo;
+
+    PiTraceUsbPnp = KeLoaderBlock && KeLoaderBlock->LoadOptions &&
+                    strstr(KeLoaderBlock->LoadOptions, "USBPNPTRACE") != NULL;
 
     /* Initialize locks and such */
     KeInitializeSpinLock(&IopDeviceTreeLock);

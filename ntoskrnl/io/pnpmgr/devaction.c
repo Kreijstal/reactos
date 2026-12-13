@@ -34,6 +34,7 @@
 
 extern ERESOURCE IopDriverLoadResource;
 extern BOOLEAN PnpSystemInit;
+extern BOOLEAN PiTraceUsbPnp;
 extern PDEVICE_NODE IopRootDeviceNode;
 extern BOOLEAN PnPBootDriversLoaded;
 extern BOOLEAN PnPBootDriversInitialized;
@@ -2962,6 +2963,17 @@ PiReallocateStartedDevice(
     }
 }
 
+static BOOLEAN
+PiIsUsbNode(_In_ PDEVICE_NODE Node)
+{
+    static const UNICODE_STRING Usb = RTL_CONSTANT_STRING(L"USB");
+    static const UNICODE_STRING Hid = RTL_CONSTANT_STRING(L"HID\\");
+
+    return RtlPrefixUnicodeString(&Usb, &Node->InstancePath, TRUE) ||
+           RtlPrefixUnicodeString(&Hid, &Node->InstancePath, TRUE) ||
+           RtlPrefixUnicodeString(&Usb, &Node->ServiceName, TRUE);
+}
+
 static
 VOID
 PiDevNodeStateMachine(
@@ -2970,6 +2982,7 @@ PiDevNodeStateMachine(
     NTSTATUS status;
     BOOLEAN doProcessAgain;
     PDEVICE_NODE currentNode = RootNode;
+    BOOLEAN traceUsb;
     PDEVICE_OBJECT referencedObject;
 
     do
@@ -2989,6 +3002,7 @@ PiDevNodeStateMachine(
             goto skipEnum;
         }
 
+        traceUsb = PiTraceUsbPnp && PiIsUsbNode(currentNode);
         switch (currentNode->State)
         {
             case DeviceNodeUnspecified: // this state is not used
@@ -3000,7 +3014,11 @@ PiDevNodeStateMachine(
                 break;
             case DeviceNodeInitialized:
                 DPRINT("DeviceNodeInitialized %wZ\n", &currentNode->InstancePath);
+                if (traceUsb)
+                    DPRINT1("USBPNP add begin %wZ %wZ\n", &currentNode->ServiceName, &currentNode->InstancePath);
                 status = PiCallDriverAddDevice(currentNode, PnPBootDriversInitialized);
+                if (traceUsb)
+                    DPRINT1("USBPNP add end %08lx %wZ\n", status, &currentNode->InstancePath);
                 // a device whose driver failed AddDevice is removed right away, as one that failed to start
                 doProcessAgain = NT_SUCCESS(status) ||
                                  currentNode->State == DeviceNodeAwaitingQueuedRemoval;
@@ -3018,7 +3036,11 @@ PiDevNodeStateMachine(
                 IopUncacheResourceHandlers(currentNode);
 
                 // send IRP_MN_START_DEVICE
-                PiIrpStartDevice(currentNode);
+                if (traceUsb)
+                    DPRINT1("USBPNP start begin %wZ %wZ\n", &currentNode->ServiceName, &currentNode->InstancePath);
+                status = PiIrpStartDevice(currentNode);
+                if (traceUsb)
+                    DPRINT1("USBPNP start end %08lx %wZ\n", status, &currentNode->InstancePath);
 
                 // skip DeviceNodeStartPending, it is probably used for an async IRP_MN_START_DEVICE
                 PiSetDevNodeState(currentNode, DeviceNodeStartCompletion);
@@ -3052,7 +3074,11 @@ PiDevNodeStateMachine(
             case DeviceNodeStartPostWork:
                 DPRINT("DeviceNodeStartPostWork %wZ\n", &currentNode->InstancePath);
                 // TODO: inspect the status
+                if (traceUsb)
+                    DPRINT1("USBPNP final begin %wZ %wZ\n", &currentNode->ServiceName, &currentNode->InstancePath);
                 status = PiStartDeviceFinal(currentNode);
+                if (traceUsb)
+                    DPRINT1("USBPNP final end %08lx %wZ\n", status, &currentNode->InstancePath);
                 doProcessAgain = TRUE;
                 break;
             case DeviceNodeStarted:
@@ -3060,7 +3086,11 @@ PiDevNodeStateMachine(
                 {
                     DPRINT("DeviceNodeStarted REENUMERATE %wZ\n", &currentNode->InstancePath);
                     currentNode->Flags &= ~DNF_REENUMERATE;
+                    if (traceUsb)
+                        DPRINT1("USBPNP enum begin %wZ %wZ\n", &currentNode->ServiceName, &currentNode->InstancePath);
                     status = PiIrpQueryDeviceRelations(currentNode, BusRelations);
+                    if (traceUsb)
+                        DPRINT1("USBPNP enum end %08lx %wZ\n", status, &currentNode->InstancePath);
 
                     // again, skip DeviceNodeEnumeratePending as with the starting sequence
                     PiSetDevNodeState(currentNode, DeviceNodeEnumerateCompletion);
