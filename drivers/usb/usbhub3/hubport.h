@@ -36,7 +36,10 @@ _Enum_is_bitflag_ enum class PortFlag : ULONG
     Usb4Host                 = 0x00000040,
 
     /* The port _DSM asks for U2 to stay off */
-    AcpiNoU2                 = 0x00000080
+    AcpiNoU2                 = 0x00000080,
+
+    /* Survives child replacement until a device enumerates successfully. */
+    ComplianceRecoveryTried  = 0x00000100
 };
 
 /* Mux bookkeeping per port */

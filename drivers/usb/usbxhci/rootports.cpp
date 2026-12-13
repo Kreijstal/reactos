@@ -111,6 +111,20 @@ XhciLinkWrite(
     return (State << XHCI_PORTSC_PLS_SHIFT) | XHCI_PORTSC_LWS;
 }
 
+/** A disconnected SuperSpeed port that can still accept an enable request. */
+static
+BOOLEAN
+XhciPortAwaitingEnable(
+    _In_ ULONG PortSc)
+{
+    const ULONG Mask = XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED |
+                       XHCI_PORTSC_OCA | XHCI_PORTSC_PR | XHCI_PORTSC_WPR |
+                       XHCI_PORTSC_CAS;
+
+    return (PortSc & Mask) == XHCI_PORTSC_PP &&
+           XhciLinkState(PortSc) == PORT_LINK_STATE_DISABLED;
+}
+
 /** Powered, connected, enabled, no pending connect change and not SS.Disabled. */
 FORCEINLINE
 BOOLEAN
@@ -1899,7 +1913,37 @@ XhciRootHub::SetUsb30LinkState(
     if (LinkState > PORT_LINK_STATE_RX_DETECT)
         return Outcome::Stall;
 
-    /* Applies to every non U0 target, not only U3 */
+    /* A disabled port cannot wake to U0. Read back the enable write before
+     * leaving it to the hub to wait for a connect change. If the controller
+     * missed the write, there will be no change to wake that wait. */
+    if (LinkState == PORT_LINK_STATE_RX_DETECT && XhciPortAwaitingEnable(ReadPortSc(P)))
+    {
+        ULONG PortSc;
+
+        for (ULONG Attempt = 0; Attempt < 2; ++Attempt)
+        {
+            if (Attempt != 0)
+                KeStallExecutionProcessor(10);
+
+            XhciSpinLockGuard Guard(&P->Lock);
+            PortSc = ReadPortSc(P);
+            if (!XhciPortAwaitingEnable(PortSc))
+                return PortSc == XhciPortGone ? Outcome::Gone : Outcome::Ok;
+
+            m_Controller->m_Registers.WritePort32(P->Number, XHCI_PORT_SC,
+                (PortSc & XHCI_PORTSC_PRESERVE) | XhciLinkWrite(LinkState));
+            PortSc = ReadPortSc(P);
+            if (!XhciPortAwaitingEnable(PortSc))
+                return PortSc == XhciPortGone ? Outcome::Gone : Outcome::Ok;
+        }
+
+        /* Link transitions are asynchronous. Avoid a hub-wide reset if the
+         * port is still disabled immediately after the second write. */
+        XhciLogPortSc("Rx.Detect pending after retry", P->Number, P->Major, PortSc);
+        return Outcome::Ok;
+    }
+
+    /* Applies to other non U0 targets, not only U3 */
     if (LinkState != PORT_LINK_STATE_U0 &&
         m_Controller->HasErrata(XhciErrata::PortWakeToU0BeforeSuspend) &&
         !NT_SUCCESS(WaitU0(P)))

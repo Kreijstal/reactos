@@ -406,6 +406,9 @@ DeviceMachine::EnumRetryOrFailHoldingAddressZero()
     if (!EnumRetriesUsedUp())
         return Delay(DsmDelayEnumRetry, &DeviceMachine::EnumRetryDelayEndedHoldingAddressZero);
 
+    if (TryComplianceRecovery())
+        return Wait(&AwaitingPort, &DeviceMachine::EnumPortOffAfterFailureHoldingAddressZero);
+
     return Wait(&DisablingPort, &DeviceMachine::EnumPortOffAfterFailureHoldingAddressZero);
 }
 

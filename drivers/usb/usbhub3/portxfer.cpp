@@ -699,6 +699,20 @@ PortMachine::SuperSpeedBlocked()
     return m_Port->m_Hub->HasFlag(HubFlag::DisableSuperSpeed);
 }
 
+BOOLEAN
+PortMachine::RecoveringCompliance()
+{
+    return m_Port->HasFlag(PortFlag::ComplianceRecoveryTried);
+}
+
+VOID
+PortMachine::LogSuperSpeedStatus()
+{
+    DPRINT1("Port %u SuperSpeed recovery: status 0x%x change 0x%x\n",
+            m_Port->Number(), m_Port->m_Current.StatusChange.PortStatus.AsUshort16,
+            m_Port->m_ChangeAccumulator);
+}
+
 /* More than five over currents, each within three seconds of the last */
 BOOLEAN
 PortMachine::OverCurrentPersists()

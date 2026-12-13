@@ -676,6 +676,36 @@ DeviceMachine::RequestSuperSpeedDisable()
     m_Device->m_Port->Post(PortEvent::DisableSuperSpeedRequest);
 }
 
+/*
+ * A warm reset can leave a root port in Compliance Mode with no connection.
+ * The ordinary disable path requests U3, which needs a working link. Give
+ * the port one SS.Disabled -> Rx.Detect cycle instead. The port machine
+ * detaches this child before disabling the link, releasing address zero.
+ */
+BOOLEAN
+DeviceMachine::TryComplianceRecovery()
+{
+    HubPort* Port = m_Device->m_Port;
+    USHORT Status = Port->m_PreviousStatus;
+
+    if (m_Device->m_EnumMessageId != HUB_ENUM_LINK_COMPLIANCE ||
+        !Port->IsUsb30() || !Port->m_Hub->IsRootHub() ||
+        Port->m_ConnectionStatus != DeviceEnumerating ||
+        Port->HasFlag(PortFlag::SupportsReattach) ||
+        Port->HasFlag(PortFlag::ComplianceRecoveryTried) ||
+        !(Status & PS_POWER_30) || HubLinkState(Status) != LINK_COMPLIANCE ||
+        (Status & (PS_CONNECTED | PS_ENABLED | PS_RESET | PS_OVER_CURRENT)))
+    {
+        return FALSE;
+    }
+
+    Port->SetFlag(PortFlag::ComplianceRecoveryTried);
+    DPRINT1("Port %u: still in Compliance Mode after warm resets, restarting SuperSpeed link\n",
+            Port->Number());
+    RequestSuperSpeedDisable();
+    return TRUE;
+}
+
 VOID
 DeviceMachine::RequestU1Timeout()
 {
