@@ -1,0 +1,50 @@
+[Version]
+Signature="$Windows NT$"
+LayoutFile=layout.inf
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%ReactOS%
+DriverVer=12/12/2026,0.1.0.0
+
+[Manufacturer]
+%NVIDIA%=NVIDIA,NTamd64
+
+[NVIDIA.NTamd64]
+%GF114%=Nouveau_Install,PCI\VEN_10DE&DEV_1200
+%GP106%=Nouveau_Install,PCI\VEN_10DE&DEV_1C03
+
+[DestinationDirs]
+MiniportFiles=12
+DisplayFiles=11
+
+[Nouveau_Install]
+CopyFiles=MiniportFiles,DisplayFiles
+AddReg=Nouveau_Settings
+
+[MiniportFiles]
+nouveau.sys
+
+[DisplayFiles]
+@NV_DISPLAY@.dll@NV_ICD_FILE@
+
+[Nouveau_Settings]
+HKR,,InstalledDisplayDrivers,0x00010000,@NV_DISPLAY@
+HKR,,VgaCompatible,0x00010001,0@NV_ICD_REG@
+
+[Nouveau_Install.Services]
+AddService=nouveau,0x00000002,Nouveau_Service
+
+[Nouveau_Service]
+DisplayName=%Service%
+ServiceType=1
+StartType=1
+ErrorControl=0
+ServiceBinary=%12%\nouveau.sys
+LoadOrderGroup=Video
+
+[Strings]
+ReactOS="ReactOS"
+NVIDIA="NVIDIA"
+GF114="GeForce GTX 560 Ti (Nouveau framebuffer)"
+GP106="GeForce GTX 1060 (Nouveau framebuffer)"
+Service="ReactOS Nouveau framebuffer"

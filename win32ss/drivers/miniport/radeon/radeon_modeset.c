@@ -422,30 +422,47 @@ RadeonSetCrtcDtdTiming(
     return RadeonExecuteTable(DeviceExtension, index, &args);
 }
 
-/* Port of atombios_overscan_setup (RMX_OFF: all zero) */
+/* Linux atombios_overscan_setup, RMX_ASPECT for a fixed-size panel. */
 static BOOLEAN
 RadeonOverscanSetup(
-    _In_ PRADEONFB_DEVICE_EXTENSION DeviceExtension)
+    _In_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
+    _In_ PRADEONFB_TIMING Source,
+    _In_ PRADEONFB_TIMING Output)
 {
     SET_CRTC_OVERSCAN_PS_ALLOCATION args;
     int index = GetIndexIntoMasterTable(COMMAND, SetCRTC_OverScan);
 
     memset(&args, 0, sizeof(args));
     args.ucCRTC = RADEON_CRTC_ID;
+    if (Source->VDisplay * Output->HDisplay > Output->VDisplay * Source->HDisplay)
+    {
+        ULONG Width = Output->VDisplay * Source->HDisplay / Source->VDisplay;
+        ULONG Border = Output->HDisplay - Width;
+        args.usOverscanLeft = cpu_to_le16(Border / 2);
+        args.usOverscanRight = cpu_to_le16(Border - Border / 2);
+    }
+    else
+    {
+        ULONG Height = Output->HDisplay * Source->VDisplay / Source->HDisplay;
+        ULONG Border = Output->VDisplay - Height;
+        args.usOverscanTop = cpu_to_le16(Border / 2);
+        args.usOverscanBottom = cpu_to_le16(Border - Border / 2);
+    }
     return RadeonExecuteTable(DeviceExtension, index, &args);
 }
 
-/* Port of atombios_scaler_setup (non-TV, RMX off => scaler disable) */
+/* Linux atombios_scaler_setup, flat panel path. */
 static BOOLEAN
 RadeonScalerSetup(
-    _In_ PRADEONFB_DEVICE_EXTENSION DeviceExtension)
+    _In_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
+    _In_ BOOLEAN Scale)
 {
     ENABLE_SCALER_PS_ALLOCATION args;
     int index = GetIndexIntoMasterTable(COMMAND, EnableScaler);
 
     memset(&args, 0, sizeof(args));
     args.ucScaler = RADEON_CRTC_ID;
-    args.ucEnable = ATOM_SCALER_DISABLE;
+    args.ucEnable = Scale ? ATOM_SCALER_EXPANSION : ATOM_SCALER_DISABLE;
     return RadeonExecuteTable(DeviceExtension, index, &args);
 }
 
@@ -787,7 +804,7 @@ union dig_encoder_control {
 	DIG_ENCODER_CONTROL_PARAMETERS_V4 v4;
 };
 
-/* Port of atombios_dig_encoder_setup2 (DCE4+ paths, non-DP) */
+/* Port of atombios_dig_encoder_setup2 (DCE4+ paths) */
 static BOOLEAN
 RadeonDigEncoderSetup(
     _In_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
@@ -848,7 +865,12 @@ RadeonDigEncoderSetup(
 
         args.v4.acConfig.ucDigSel = (UCHAR)DeviceExtension->DigEncoder;
         args.v4.ucBitPerColor = PANEL_8BIT_PER_COLOR;
-        args.v4.ucHPD_ID = 0;   /* RADEON_HPD_NONE */
+        if (DeviceExtension->EncoderMode == ATOM_ENCODER_MODE_DP)
+        {
+            args.v4.ucHPD_ID = DeviceExtension->Hpd + 1;
+            args.v4.ucLaneNum = DeviceExtension->DpLanes;
+            args.v4.acConfig.ucDPLinkRate = DeviceExtension->DpRate == 10;
+        }
         break;
     default:
         VideoPortDebugPrint(Error,
@@ -868,7 +890,7 @@ union dig_transmitter_control {
 	DIG_TRANSMITTER_CONTROL_PARAMETERS_V1_5 v5;
 };
 
-/* Port of atombios_dig_transmitter_setup2 (UNIPHY, crev 3/4/5, non-DP) */
+/* Port of atombios_dig_transmitter_setup2 (UNIPHY, crev 3/4/5) */
 static BOOLEAN
 RadeonTransmitterControl(
     _In_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
@@ -970,7 +992,17 @@ RadeonTransmitterControl(
         if (dig_encoder & 1)
             args.v4.acConfig.ucEncoderSel = 1;
 
-        args.v4.acConfig.ucRefClkSource = (UCHAR)pll_id;
+        if (Action == ATOM_TRANSMITTER_ACTION_SETUP_VSEMPH)
+        {
+            args.v4.asMode.ucLaneSel = 0;
+            args.v4.asMode.ucLaneSet = (UCHAR)PixelClockKHz;
+            args.v4.ucLaneNum = DeviceExtension->DpLanes;
+            args.v4.acConfig.fCoherentMode = 1;
+            args.v4.acConfig.ucRefClkSource = DeviceExtension->DpExtClk ?
+                ENCODER_REFCLK_SRC_EXTCLK : ENCODER_REFCLK_SRC_DCPLL;
+        }
+        else
+            args.v4.acConfig.ucRefClkSource = (UCHAR)pll_id;
 
         switch (DeviceExtension->EncoderObjId)
         {
@@ -1040,6 +1072,212 @@ RadeonTransmitterControl(
     }
 
     return RadeonExecuteTable(DeviceExtension, index, &args);
+}
+
+/* Native AUX transactions and link recovery for DCE6, based on Linux
+ * drivers/gpu/drm/radeon/atombios_dp.c. The firmware owns the PLL and
+ * panel power sequence. Only retrain an existing RBR/HBR configuration. */
+#define DP_LINK_BW_SET           0x100
+#define DP_TRAINING_PATTERN_SET  0x102
+#define DP_TRAINING_LANE0_SET    0x103
+#define DP_LANE0_1_STATUS        0x202
+#define DP_AUX_DEFER             0x20
+
+static BOOLEAN
+RadeonAux(PRADEONFB_DEVICE_EXTENSION Dev, BOOLEAN Write, ULONG Address,
+          PUCHAR Bytes, ULONG Length)
+{
+    struct atom_context *Ctx = Dev->AtomContext;
+    int Index = GetIndexIntoMasterTable(COMMAND, ProcessAuxChannelTransaction);
+    uint8_t Format, Content;
+    PUCHAR Request;
+    ULONG Attempt;
+    union {
+        PROCESS_AUX_CHANNEL_TRANSACTION_PARAMETERS_V2 Params;
+        ULONG Words[2];
+    } Args;
+
+    if (!Dev->AuxChannel || !Ctx->scratch || Ctx->scratch_size_bytes < 36 ||
+        !Length || Length > (Write ? 12U : 16U) || Address > 0xfffff ||
+        !atom_parse_cmd_header(Ctx, Index, &Format, &Content) || Format != 1)
+        return FALSE;
+
+    Request = (PUCHAR)Ctx->scratch + 4;
+    for (Attempt = 0; Attempt < 7; ++Attempt)
+    {
+        memset(&Args, 0, sizeof(Args));
+        Args.Params.lpAuxRequest = cpu_to_le16(4);
+        Args.Params.lpDataOut = cpu_to_le16(20);
+        Args.Params.ucChannelID = Dev->AuxChannel;
+        Args.Params.ucHPD_ID = Dev->Hpd;
+        Request[0] = (UCHAR)Address;
+        Request[1] = (UCHAR)(Address >> 8);
+        Request[2] = (UCHAR)((Write ? 0x80 : 0x90) | (Address >> 16));
+        Request[3] = (UCHAR)((Length - 1) | ((4 + (Write ? Length : 0)) << 4));
+        if (Write)
+            memcpy(Request + 4, Bytes, Length);
+        if (!RadeonExecuteTable(Dev, Index, &Args))
+            return FALSE;
+        if (Args.Params.ucReplyStatus == DP_AUX_DEFER)
+        {
+            udelay(400);
+            continue;
+        }
+        if (Args.Params.ucReplyStatus || (!Write && Args.Params.ucDataOutLen != Length))
+            return FALSE;
+        if (!Write)
+            memcpy(Bytes, Request + 16, Length);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOLEAN
+RadeonDpLanesReady(const UCHAR *Status, ULONG Lanes, BOOLEAN Equalize)
+{
+    ULONG Lane;
+    UCHAR Required = Equalize ? 7 : 1; /* CR done, EQ done, symbol lock */
+
+    for (Lane = 0; Lane < Lanes; ++Lane)
+        if (((Status[Lane / 2] >> (4 * (Lane % 2))) & Required) != Required)
+            return FALSE;
+    return !Equalize || (Status[2] & 1);
+}
+
+/* UNIPHY uses one voltage/pre-emphasis setting across all active lanes. */
+static UCHAR
+RadeonDpAdjust(const UCHAR *Status, ULONG Lanes)
+{
+    ULONG Lane, Swing = 0, Pre = 0;
+
+    for (Lane = 0; Lane < Lanes; ++Lane)
+    {
+        ULONG Request = Status[4 + Lane / 2] >> (4 * (Lane % 2));
+        if ((Request & 3) > Swing)
+            Swing = Request & 3;
+        if (((Request >> 2) & 3) > Pre)
+            Pre = (Request >> 2) & 3;
+    }
+    if (Pre > 3 - Swing)
+        Pre = 3 - Swing;
+    return (UCHAR)(Swing | (Pre << 3) | (Swing == 3 ? 4 : 0) |
+                   (Pre == 3 - Swing ? 0x20 : 0));
+}
+
+static BOOLEAN
+RadeonDpTrainPhase(PRADEONFB_DEVICE_EXTENSION Dev, BOOLEAN Equalize,
+                   ULONG Delay, PUCHAR Level)
+{
+    ULONG Attempt, Repeat = 0;
+    UCHAR Status[6], Levels[4], Next;
+    UCHAR Pattern = Equalize ? 2 : 1;
+    int Action = Equalize ? ATOM_ENCODER_CMD_DP_LINK_TRAINING_PATTERN2 :
+                            ATOM_ENCODER_CMD_DP_LINK_TRAINING_PATTERN1;
+
+    if (!RadeonDigEncoderSetup(Dev, Dev->NativeMode.ClockKHz, Action, 0) ||
+        !RadeonAux(Dev, TRUE, DP_TRAINING_PATTERN_SET, &Pattern, 1))
+        return FALSE;
+
+    for (Attempt = 0; Attempt < (Equalize ? 6U : 10U); ++Attempt)
+    {
+        /* SETUP_VSEMPH uses a lane byte in the clock argument union. */
+        memset(Levels, *Level, sizeof(Levels));
+        if (!RadeonTransmitterControl(Dev, *Level, ATOM_TRANSMITTER_ACTION_SETUP_VSEMPH) ||
+            !RadeonAux(Dev, TRUE, DP_TRAINING_LANE0_SET, Levels, Dev->DpLanes))
+            return FALSE;
+        udelay(Delay ? Delay : (Equalize ? 400 : 100));
+        if (!RadeonAux(Dev, FALSE, DP_LANE0_1_STATUS, Status, sizeof(Status)))
+            return FALSE;
+        if (RadeonDpLanesReady(Status, Dev->DpLanes, Equalize))
+            return TRUE;
+        if (Equalize && !RadeonDpLanesReady(Status, Dev->DpLanes, FALSE))
+            return FALSE;
+        Next = RadeonDpAdjust(Status, Dev->DpLanes);
+        Repeat = (Next == *Level) ? Repeat + 1 : 0;
+        if (!Equalize && (Repeat >= 5 || (*Level & 4)))
+            return FALSE;
+        *Level = Next;
+    }
+    return FALSE;
+}
+
+static BOOLEAN
+RadeonDpRecover(PRADEONFB_DEVICE_EXTENSION Dev)
+{
+    UCHAR Config[2], Status[6], Level = 0, Disable = 0, Interval;
+    uint8_t Format, Content;
+    ULONG Clock = Dev->NativeMode.ClockKHz;
+    BOOLEAN Ok;
+
+    /* Keep an already running stream on machines without a usable AUX
+     * route. Do not send training commands on an unverified route. */
+    if (!Dev->AuxChannel ||
+        !RadeonAux(Dev, FALSE, DP_LINK_BW_SET, Config, sizeof(Config)) ||
+        !RadeonAux(Dev, FALSE, DP_LANE0_1_STATUS, Status, sizeof(Status)))
+        return TRUE;
+
+    Dev->DpLanes = Config[1] & 0x1f;
+    Dev->DpRate = Config[0];
+    if (Dev->DpLanes != 1 && Dev->DpLanes != 2 && Dev->DpLanes != 4)
+        return FALSE;
+    if (RadeonDpLanesReady(Status, Dev->DpLanes, TRUE))
+        return TRUE;
+    if ((Dev->DpRate != 6 && Dev->DpRate != 10) ||
+        !atom_parse_cmd_header(Dev->AtomContext, GetIndexIntoMasterTable(COMMAND, DIGxEncoderControl),
+                               &Format, &Content) || Format != 1 || Content != 4 ||
+        !atom_parse_cmd_header(Dev->AtomContext, GetIndexIntoMasterTable(COMMAND, UNIPHYTransmitterControl),
+                               &Format, &Content) || Format != 1 || Content != 4 ||
+        !RadeonAux(Dev, FALSE, 0x00e, &Interval, 1) || (Interval & 0x7f) > 4)
+        return FALSE;
+
+    if (!RadeonDigEncoderSetup(Dev, Clock, ATOM_ENCODER_CMD_DP_VIDEO_OFF, 0))
+        return FALSE;
+    Ok = RadeonDigEncoderSetup(Dev, Clock, ATOM_ENCODER_CMD_DP_LINK_TRAINING_START, 0) &&
+         RadeonDpTrainPhase(Dev, FALSE, (Interval & 0x7f) * 4000, &Level) &&
+         RadeonDpTrainPhase(Dev, TRUE, (Interval & 0x7f) * 4000, &Level);
+
+    /* Always end training on both sides, including AUX timeout paths. */
+    udelay(400);
+    Ok &= RadeonAux(Dev, TRUE, DP_TRAINING_PATTERN_SET, &Disable, 1);
+    Ok &= RadeonDigEncoderSetup(Dev, Clock, ATOM_ENCODER_CMD_DP_LINK_TRAINING_COMPLETE, 0);
+    Ok &= RadeonDigEncoderSetup(Dev, Clock, ATOM_ENCODER_CMD_DP_VIDEO_ON, 0);
+    VideoPortDebugPrint(Info, "radeonfb: eDP link recovery %s (%u lanes, rate %u)\n",
+                        Ok ? "complete" : "failed", Dev->DpLanes, Dev->DpRate);
+    return Ok;
+}
+
+/* Display sleep only. Keep the memory controller and the panel link
+ * alive so a wake does not require full ASIC initialization. */
+BOOLEAN
+RadeonPanelPower(
+    _Inout_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
+    _In_ BOOLEAN On)
+{
+    BOOLEAN Lvds = DeviceExtension->EncoderMode == ATOM_ENCODER_MODE_LVDS;
+    ULONG Clock = DeviceExtension->NativeMode.ClockKHz;
+
+    if (!DeviceExtension->HasDce || !DeviceExtension->HasOutput)
+        return FALSE;
+    if (On && DeviceExtension->EncoderMode == ATOM_ENCODER_MODE_DP &&
+        !RadeonDpRecover(DeviceExtension))
+        return FALSE;
+
+    if (!On && Lvds && !RadeonTransmitterControl(DeviceExtension, Clock,
+                                                  ATOM_TRANSMITTER_ACTION_LCD_BLOFF))
+        return FALSE;
+    if (!RadeonBlankCrtc(DeviceExtension, On ? ATOM_DISABLE : ATOM_ENABLE))
+    {
+        if (!On && Lvds)
+            RadeonTransmitterControl(DeviceExtension, Clock, ATOM_TRANSMITTER_ACTION_LCD_BLON);
+        return FALSE;
+    }
+    if (On && Lvds && !RadeonTransmitterControl(DeviceExtension, Clock,
+                                                 ATOM_TRANSMITTER_ACTION_LCD_BLON))
+    {
+        RadeonBlankCrtc(DeviceExtension, ATOM_ENABLE);
+        return FALSE;
+    }
+    return TRUE;
 }
 
 /* SCANOUT SURFACE (port of dce4_crtc_do_set_base, linear XRGB8888) *********/
@@ -1139,6 +1377,83 @@ RadeonSetScanoutBase(
                    EVERGREEN_MASTER_UPDATE_MODE + RADEON_CRTC_OFFSET, 0);
 }
 
+/* Program the viewport and scaler together while CRTC updates are locked.
+ * Reapply the previous source if the firmware rejects the new geometry. */
+static BOOLEAN
+RadeonProgramSource(PRADEONFB_DEVICE_EXTENSION Dev, PRADEONFB_TIMING Source,
+                    PRADEONFB_TIMING Output)
+{
+    BOOLEAN Scale = Source->HDisplay != Output->HDisplay ||
+                    Source->VDisplay != Output->VDisplay;
+    RadeonSetScanoutBase(Dev, Source);
+    if (RadeonOverscanSetup(Dev, Source, Output) && RadeonScalerSetup(Dev, Scale))
+        return TRUE;
+
+    if (Dev->HasPanel && Dev->ModeProgrammed)
+    {
+        PRADEONFB_TIMING Old = &Dev->Timings[Dev->CurrentMode];
+        RadeonSetScanoutBase(Dev, Old);
+        RadeonOverscanSetup(Dev, Old, Output);
+        RadeonScalerSetup(Dev, Dev->CurrentMode != 0);
+    }
+    return FALSE;
+}
+
+/* DCE6 stores total minus one and counts from the beginning of sync.
+ * Active pixels extend from blank end to the following blank start. */
+static BOOLEAN
+RadeonAxisMatches(ULONG TotalReg, ULONG BlankReg, ULONG Total, ULONG Active)
+{
+    ULONG Start = BlankReg & DCE6_CRTC_TIMING_MASK;
+    ULONG End = (BlankReg >> 16) & DCE6_CRTC_TIMING_MASK;
+
+    return (TotalReg & DCE6_CRTC_TIMING_MASK) + 1 == Total &&
+           Start <= Total && Start > End && Start - End == Active;
+}
+
+/* Preserve the firmware's trained eDP link, PLL, scaler and backlight.
+ * The current scanout implementation drives CRTC0 exclusively. Check
+ * routing and timings again at mode set in case the console changed. */
+BOOLEAN
+RadeonCanKeepPanel(
+    _In_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
+    _In_ PRADEONFB_TIMING Timing)
+{
+    static const ULONG DigOffsets[] =
+    {
+        EVERGREEN_CRTC0_REGISTER_OFFSET, EVERGREEN_CRTC1_REGISTER_OFFSET,
+        EVERGREEN_CRTC2_REGISTER_OFFSET, EVERGREEN_CRTC3_REGISTER_OFFSET,
+        EVERGREEN_CRTC4_REGISTER_OFFSET, EVERGREEN_CRTC5_REGISTER_OFFSET
+    };
+    ULONG Offset, Control, Stream;
+    const ULONG Running = EVERGREEN_CRTC_MASTER_EN | DCE6_CRTC_CURRENT_MASTER_EN;
+    const ULONG Streaming = DCE6_DP_VID_STREAM_ENABLE | DCE6_DP_VID_STREAM_STATUS;
+
+    if (!DeviceExtension->HasPanel ||
+        DeviceExtension->EncoderMode != ATOM_ENCODER_MODE_DP ||
+        (ULONG)DeviceExtension->DigEncoder >= RTL_NUMBER_OF(DigOffsets) ||
+        (Timing->Flags & (RADEONFB_MODE_FLAG_INTERLACE | RADEONFB_MODE_FLAG_DBLSCAN)))
+        return FALSE;
+
+    Offset = DigOffsets[DeviceExtension->DigEncoder];
+    if (DCE6_DP_VID_STREAM_CNTL + Offset + sizeof(ULONG) > DeviceExtension->RmmioLength)
+        return FALSE;
+
+    Control = RadeonRegRead(DeviceExtension, EVERGREEN_CRTC_CONTROL);
+    Stream = RadeonRegRead(DeviceExtension, DCE6_DP_VID_STREAM_CNTL + Offset);
+    if ((Control & Running) != Running || (Stream & Streaming) != Streaming ||
+        (RadeonRegRead(DeviceExtension, DCE6_DIG_FE_CNTL + Offset) & DCE6_DIG_SOURCE_SELECT_MASK) ||
+        (RadeonRegRead(DeviceExtension, DCE6_CRTC_BLANK_CONTROL) & DCE6_CRTC_BLANK_DATA_EN))
+        return FALSE;
+
+    return RadeonAxisMatches(RadeonRegRead(DeviceExtension, DCE6_CRTC_H_TOTAL),
+                             RadeonRegRead(DeviceExtension, DCE6_CRTC_H_BLANK_START_END),
+                             Timing->HTotal, Timing->HDisplay) &&
+           RadeonAxisMatches(RadeonRegRead(DeviceExtension, DCE6_CRTC_V_TOTAL),
+                             RadeonRegRead(DeviceExtension, DCE6_CRTC_V_BLANK_START_END),
+                             Timing->VTotal, Timing->VDisplay);
+}
+
 /* MODE-SET ORCHESTRATION ****************************************************/
 
 /*
@@ -1152,8 +1467,10 @@ RadeonSetScanoutBase(
 BOOLEAN
 RadeonSetMode(
     _Inout_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
-    _In_ PRADEONFB_TIMING Timing)
+    _In_ PRADEONFB_TIMING Source)
 {
+    PRADEONFB_TIMING Timing = DeviceExtension->HasPanel ?
+                              &DeviceExtension->NativeMode : Source;
     ULONG AdjustedClock;
     ULONG DotClock, FbDiv, FracFbDiv, RefDiv, PostDiv;
     BOOLEAN Ok = TRUE;
@@ -1170,13 +1487,37 @@ RadeonSetMode(
         return FALSE;
     }
 
+    if (DeviceExtension->EncoderMode == ATOM_ENCODER_MODE_DP)
+    {
+        if (!RadeonCanKeepPanel(DeviceExtension, Timing) ||
+            !RadeonDpRecover(DeviceExtension))
+            return FALSE;
+
+        if (Source == &DeviceExtension->Timings[0] && DeviceExtension->CurrentMode == 0)
+            RadeonSetScanoutBase(DeviceExtension, Source);
+        else
+        {
+            if (!RadeonLockCrtc(DeviceExtension, ATOM_ENABLE))
+                return FALSE;
+            Ok = RadeonProgramSource(DeviceExtension, Source, Timing);
+            Ok &= RadeonLockCrtc(DeviceExtension, ATOM_DISABLE);
+            if (!Ok)
+                return FALSE;
+        }
+        VideoPortDebugPrint(Info,
+            "radeonfb: retained firmware eDP link at %lux%lu on CRTC0\n",
+            Timing->HDisplay, Timing->VDisplay);
+        return TRUE;
+    }
+
     /* One-time init: transmitter INIT (radeon_atom_encoder_init) and the
      * display engine clock (radeon_atom_disp_eng_pll_init). */
     if (!DeviceExtension->DispEngPllInitDone)
     {
-        Ok &= RadeonTransmitterControl(DeviceExtension, Timing->ClockKHz,
-                                       ATOM_TRANSMITTER_ACTION_INIT);
-        Ok &= RadeonSetDispEngPll(DeviceExtension);
+        if (!RadeonTransmitterControl(DeviceExtension, Timing->ClockKHz,
+                                      ATOM_TRANSMITTER_ACTION_INIT) ||
+            !RadeonSetDispEngPll(DeviceExtension))
+            return FALSE;
         DeviceExtension->DispEngPllInitDone = TRUE;
     }
 
@@ -1186,27 +1527,38 @@ RadeonSetMode(
         return FALSE;
 
     /* encoder prepare */
-    Ok &= RadeonSelectCrtcSource(DeviceExtension);
+    if (!RadeonSelectCrtcSource(DeviceExtension))
+        return FALSE;
 
     /* crtc prepare: disable crtc pair power gating before programming,
      * lock the double-buffered registers, then crtc dpms off */
-    Ok &= RadeonPowerGateCrtc(DeviceExtension, ATOM_DISABLE);
-    Ok &= RadeonLockCrtc(DeviceExtension, ATOM_ENABLE);
-    Ok &= RadeonBlankCrtc(DeviceExtension, ATOM_ENABLE);
-    Ok &= RadeonEnableCrtc(DeviceExtension, ATOM_DISABLE);
+    if (!RadeonPowerGateCrtc(DeviceExtension, ATOM_DISABLE) ||
+        !RadeonLockCrtc(DeviceExtension, ATOM_ENABLE))
+        return FALSE;
+    if (!RadeonBlankCrtc(DeviceExtension, ATOM_ENABLE) ||
+        !RadeonEnableCrtc(DeviceExtension, ATOM_DISABLE))
+    {
+        RadeonBlankCrtc(DeviceExtension, ATOM_DISABLE);
+        RadeonLockCrtc(DeviceExtension, ATOM_DISABLE);
+        return FALSE;
+    }
 
     /* crtc mode_set: PLL */
     RadeonComputePllAvivo(&DeviceExtension->P1Pll, AdjustedClock,
                           &DotClock, &FbDiv, &FracFbDiv, &RefDiv, &PostDiv);
-    Ok &= RadeonDisableSpreadSpectrum(DeviceExtension);
-    Ok &= RadeonProgramPll(DeviceExtension, Timing->ClockKHz,
-                           RefDiv, FbDiv, FracFbDiv, PostDiv);
+    if (!RadeonDisableSpreadSpectrum(DeviceExtension) ||
+        !RadeonProgramPll(DeviceExtension, Timing->ClockKHz,
+                          RefDiv, FbDiv, FracFbDiv, PostDiv) ||
+        !RadeonSetCrtcDtdTiming(DeviceExtension, Timing))
+    {
+        RadeonEnableCrtc(DeviceExtension, ATOM_ENABLE);
+        RadeonBlankCrtc(DeviceExtension, ATOM_DISABLE);
+        RadeonLockCrtc(DeviceExtension, ATOM_DISABLE);
+        return FALSE;
+    }
 
-    /* crtc mode_set: timing + scanout surface */
-    Ok &= RadeonSetCrtcDtdTiming(DeviceExtension, Timing);
-    RadeonSetScanoutBase(DeviceExtension, Timing);
-    Ok &= RadeonOverscanSetup(DeviceExtension);
-    Ok &= RadeonScalerSetup(DeviceExtension);
+    /* crtc mode_set: scanout surface */
+    Ok &= RadeonProgramSource(DeviceExtension, Source, Timing);
 
     /* encoder mode_set: encoder dpms off first (DCE4+: transmitter only),
      * then the progressive DATA_FORMAT quirk */

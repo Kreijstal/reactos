@@ -6,7 +6,7 @@
  *
  * A compositor and the display driver need a private channel that GDI knows
  * nothing about; the public mechanism is DrvEscape / ExtEscape with a private
- * escape code. cdd recognizes exactly two codes (our values, see cdd.h):
+ * escape code. cdd recognizes two compositor codes (see cdd.h):
  *
  *   CDD_ESCAPE_SUPPRESS_CURSOR  - LONG in: non-zero = the compositor draws the
  *       cursor, so cdd stops drawing its own cursor; zero = resume. Returns 1.
@@ -14,13 +14,14 @@
  *       zero = end it. Either way cdd presents the current frame and acks so
  *       the compositor can pace itself. Returns 1.
  *
- * Everything else is routed to the default handler (return 0 -> "not
- * supported"), exactly as if the driver had no DrvEscape at all. This is the
- * seam a future DWM plugs into; without a DWM these escapes never arrive and
- * cdd presents directly.
+ * The optional Mesa build also answers OpenGL driver queries. Other
+ * escapes return zero.
  */
 
 #include "cdd.h"
+#ifdef CDD_MESA
+#include "../rosmesa.h"
+#endif
 
 ULONG APIENTRY
 RcddEscape(
@@ -34,11 +35,20 @@ RcddEscape(
    PRCDD_PDEV ppdev;
    LONG value;
 
-   UNREFERENCED_PARAMETER(cjOut);
-   UNREFERENCED_PARAMETER(pvOut);
-
    if (pso == NULL || pso->dhpdev == NULL)
       return 0;
+
+#ifdef CDD_MESA
+   if (iEsc == OPENGL_GETINFO || iEsc == QUERYESCSUPPORT)
+   {
+      ULONG result = RosMesaEscape(pso, iEsc, cjIn, pvIn, cjOut, pvOut);
+      if (result || iEsc == OPENGL_GETINFO)
+         return result;
+   }
+#else
+   UNREFERENCED_PARAMETER(cjOut);
+   UNREFERENCED_PARAMETER(pvOut);
+#endif
 
    ppdev = (PRCDD_PDEV)pso->dhpdev;
 
