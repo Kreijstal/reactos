@@ -16,6 +16,7 @@
 #include "atom.h"           /* pulls in atom_os.h (ntddk/miniport/video) */
 #include "radeon_family.h"
 #include "radeon_regs.h"
+#include "dma.h"
 
 #define RADEONFB_TAG 'FdaR'
 
@@ -91,6 +92,7 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     USHORT VendorId;
     USHORT DeviceId;
     ULONG Family;               /* enum radeon_family */
+    RADEON_DMA_QUEUE DmaQueue;
     ULONG ChipFlags;            /* RADEONFB_IS_IGP */
 
     /* BARs */
@@ -129,6 +131,12 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     BOOLEAN HasPanel;
     RADEONFB_TIMING NativeMode;
     UCHAR LcdMisc;
+    UCHAR AuxChannel; /* zero when no usable BIOS route exists */
+    UCHAR Hpd;
+    UCHAR DpLanes;
+    UCHAR DpRate;
+    VIDEO_POWER_STATE PowerState;
+    volatile LONG DisplayBusy;
 
     /* Modes exposed to framebuf */
     RADEONFB_TIMING Timings[RADEONFB_MAX_MODES];
@@ -137,6 +145,8 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     ULONG CurrentMode;
     BOOLEAN ModeProgrammed;
 
+    PULONG Cursor;
+    BOOLEAN CursorValid;
     PVOID MappedFrameBuffer;
 } RADEONFB_DEVICE_EXTENSION, *PRADEONFB_DEVICE_EXTENSION;
 
@@ -171,6 +181,16 @@ RadeonAtomParseObjectTable(
     _Inout_ PRADEONFB_DEVICE_EXTENSION DeviceExtension);
 
 /* ATOM mode-setting (radeon_modeset.c) */
+BOOLEAN
+RadeonPanelPower(
+    _Inout_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
+    _In_ BOOLEAN On);
+
+BOOLEAN
+RadeonCanKeepPanel(
+    _In_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,
+    _In_ PRADEONFB_TIMING Timing);
+
 BOOLEAN
 RadeonSetMode(
     _Inout_ PRADEONFB_DEVICE_EXTENSION DeviceExtension,

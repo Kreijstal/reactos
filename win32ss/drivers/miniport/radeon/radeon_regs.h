@@ -79,6 +79,17 @@
 #define EVERGREEN_GRPH_Y_END                            0x6838
 #define EVERGREEN_GRPH_FLIP_CONTROL                     0x6848
 
+/* Linux evergreen_reg.h, DCE cursor plane 0 */
+#define EVERGREEN_CUR_CONTROL                           0x6998
+#define EVERGREEN_CURSOR_ARGB_ENABLE                    (1U | (2U << 8) | (4U << 24))
+#define EVERGREEN_CUR_SURFACE_ADDRESS                   0x699c
+#define EVERGREEN_CUR_SIZE                              0x69a0
+#define EVERGREEN_CUR_SURFACE_ADDRESS_HIGH              0x69a4
+#define EVERGREEN_CUR_POSITION                          0x69a8
+#define EVERGREEN_CUR_HOT_SPOT                          0x69ac
+#define EVERGREEN_CUR_UPDATE                            0x69b8
+#define EVERGREEN_CURSOR_UPDATE_LOCK                    (1U << 16)
+
 #define EVERGREEN_DATA_FORMAT                           0x6b00
 #define        EVERGREEN_INTERLEAVE_EN                  (1 << 0)
 #define EVERGREEN_DESKTOP_HEIGHT                        0x6b04
@@ -96,6 +107,21 @@
 #define EVERGREEN_CRTC_CONTROL                          0x6e70
 #define        EVERGREEN_CRTC_MASTER_EN                 (1 << 0)
 #define EVERGREEN_MASTER_UPDATE_MODE                    0x6ef8
+
+/* Linux amd/include/asic_reg/dce/dce_6_0_{d,sh_mask}.h, byte offsets */
+#define DCE6_CRTC_H_TOTAL               0x6e00
+#define DCE6_CRTC_H_BLANK_START_END     0x6e04
+#define DCE6_CRTC_V_TOTAL               0x6e1c
+#define DCE6_CRTC_V_BLANK_START_END     0x6e34
+#define DCE6_CRTC_TIMING_MASK           0x1fff
+#define DCE6_CRTC_CURRENT_MASTER_EN     (1U << 16)
+#define DCE6_CRTC_BLANK_CONTROL         0x6e74
+#define DCE6_CRTC_BLANK_DATA_EN         (1U << 8)
+#define DCE6_DIG_FE_CNTL                0x7000
+#define DCE6_DIG_SOURCE_SELECT_MASK     7U
+#define DCE6_DP_VID_STREAM_CNTL         0x730c
+#define DCE6_DP_VID_STREAM_ENABLE       (1U << 0)
+#define DCE6_DP_VID_STREAM_STATUS       (1U << 16)
 
 /* --- drivers/gpu/drm/radeon/si_reg.h --- */
 #define SI_GRPH_PIPE_CONFIG(x)                          (((x) & 0x1f) << 24)

@@ -15,6 +15,7 @@
  */
 
 #include "radeon.h"
+#include "../../displays/framebuf/cursor.h"
 
 /* Default modes (VESA DMT timings) offered when no panel is present.
  * The native panel mode replaces this list on laptop panels. */
@@ -151,33 +152,19 @@ RadeonRegWrite(
         (PULONG)(DeviceExtension->Rmmio + RADEON_MM_DATA), Value);
 }
 
-/* ATOM interpreter card_info callbacks (ports of the cail_* callbacks in
- * Linux radeon_device.c). */
-
+/* Linux radeon_device.c cail_reg_* callbacks. ATOM supplies DWORD
+ * indices, while RadeonReg* and MM_INDEX take byte offsets. Without a
+ * PCI I/O mapping the interpreter's IIO path uses the same callbacks. */
 static uint32_t
 RadeonCailRegRead(struct card_info *Card, uint32_t Reg)
 {
-    return RadeonRegRead((PRADEONFB_DEVICE_EXTENSION)Card->dev, Reg);
+    return RadeonRegRead((PRADEONFB_DEVICE_EXTENSION)Card->dev, Reg * 4);
 }
 
 static void
 RadeonCailRegWrite(struct card_info *Card, uint32_t Reg, uint32_t Value)
 {
-    RadeonRegWrite((PRADEONFB_DEVICE_EXTENSION)Card->dev, Reg, Value);
-}
-
-/* No PCI I/O BAR mapping is attempted; like Linux' no-rio_mem fallback the
- * IIO accesses are routed through MMIO (register offsets are identical). */
-static uint32_t
-RadeonCailIoRegRead(struct card_info *Card, uint32_t Reg)
-{
-    return RadeonRegRead((PRADEONFB_DEVICE_EXTENSION)Card->dev, Reg);
-}
-
-static void
-RadeonCailIoRegWrite(struct card_info *Card, uint32_t Reg, uint32_t Value)
-{
-    RadeonRegWrite((PRADEONFB_DEVICE_EXTENSION)Card->dev, Reg, Value);
+    RadeonRegWrite((PRADEONFB_DEVICE_EXTENSION)Card->dev, Reg * 4, Value);
 }
 
 /* MC indirect access, port of rv515_mc_rreg/wreg (rv515.c) - the accessor
@@ -226,6 +213,43 @@ RadeonCailPllWrite(struct card_info *Card, uint32_t Reg, uint32_t Value)
 
 /* DRIVER ENTRY **************************************************************/
 
+/* VideoPortInitialize requires a child callback for PnP detection.
+ * A legacy vendor-only probe can select the AMD host bridge first. */
+static VP_STATUS
+NTAPI
+RadeonGetVideoChildDescriptor(
+    _In_ PVOID HwDeviceExtension,
+    _In_ PVIDEO_CHILD_ENUM_INFO Info,
+    _Out_ PVIDEO_CHILD_TYPE ChildType,
+    _Out_ PUCHAR Descriptor,
+    _Out_ PULONG Uid,
+    _Out_ PULONG Unused)
+{
+    PRADEONFB_DEVICE_EXTENSION DeviceExtension = HwDeviceExtension;
+
+    if (!Info || Info->Size < sizeof(*Info) || !ChildType || !Uid || !Unused)
+        return VIDEO_ENUM_INVALID_DEVICE;
+
+    *Unused = 0;
+    if (Info->ChildIndex == DISPLAY_ADAPTER_HW_ID)
+    {
+        *ChildType = VideoChip;
+        *Uid = DISPLAY_ADAPTER_HW_ID;
+        return VIDEO_ENUM_MORE_DEVICES;
+    }
+    if (!Info->ChildIndex)
+        return VIDEO_ENUM_INVALID_DEVICE;
+    if (Info->ChildIndex != 1 || !DeviceExtension->HasOutput)
+        return VIDEO_ENUM_NO_MORE_DEVICES;
+
+    /* Expose the single selected output without inventing an EDID. */
+    if (Descriptor)
+        VideoPortZeroMemory(Descriptor, Info->ChildDescriptorSize);
+    *ChildType = Monitor;
+    *Uid = 1;
+    return VIDEO_ENUM_MORE_DEVICES;
+}
+
 ULONG
 NTAPI
 DriverEntry(
@@ -244,9 +268,7 @@ DriverEntry(
     InitData.HwResetHw = RadeonResetHw;
     InitData.HwGetPowerState = RadeonGetPowerState;
     InitData.HwSetPowerState = RadeonSetPowerState;
-    /* No interrupts, no child devices (monitor enumeration is left to the
-     * default videoprt behavior). */
-    InitData.HwGetVideoChildDescriptor = NULL;
+    InitData.HwGetVideoChildDescriptor = RadeonGetVideoChildDescriptor;
     InitData.HwDeviceExtensionSize = sizeof(RADEONFB_DEVICE_EXTENSION);
 
     return VideoPortInitialize(Context1, Context2, &InitData, NULL);
@@ -444,11 +466,35 @@ RadeonBuildModeList(
 
     if (DeviceExtension->HasPanel)
     {
-        /* Panel: expose only the native timing; the EnableScaler table is
-         * executed with SCALER_DISABLE, so non-native modes would not fill
-         * the panel. */
-        DeviceExtension->Timings[0] = DeviceExtension->NativeMode;
+        static const USHORT Sizes[][2] =
+        {
+            { 1280, 720 }, { 1024, 768 }, { 800, 600 }, { 640, 480 }
+        };
+        PRADEONFB_TIMING Native = &DeviceExtension->NativeMode;
+
+        /* Keep the native refresh and link timing. Only the source
+         * viewport and stride change when the panel scaler is used. */
+        DeviceExtension->Timings[0] = *Native;
         DeviceExtension->ModeCount = 1;
+        if (atom_parse_cmd_header(DeviceExtension->AtomContext,
+                                  GetIndexIntoMasterTable(COMMAND, EnableScaler), NULL, NULL) &&
+            atom_parse_cmd_header(DeviceExtension->AtomContext,
+                                  GetIndexIntoMasterTable(COMMAND, SetCRTC_OverScan), NULL, NULL))
+        {
+            for (i = 0; i < RTL_NUMBER_OF(Sizes) &&
+                        DeviceExtension->ModeCount < RADEONFB_MAX_MODES; ++i)
+            {
+                PRADEONFB_TIMING Source;
+                if (Sizes[i][0] > Native->HDisplay || Sizes[i][1] > Native->VDisplay ||
+                    (Sizes[i][0] == Native->HDisplay && Sizes[i][1] == Native->VDisplay))
+                    continue;
+
+                Source = &DeviceExtension->Timings[DeviceExtension->ModeCount++];
+                *Source = *Native;
+                Source->HDisplay = Sizes[i][0];
+                Source->VDisplay = Sizes[i][1];
+            }
+        }
     }
     else
     {
@@ -475,6 +521,101 @@ RadeonBuildModeList(
 
     for (i = 0; i < DeviceExtension->ModeCount; i++)
         RadeonBuildModeInfo(DeviceExtension, i);
+}
+
+/* DCE6 cursor plane, following Linux radeon_cursor.c. Keep the 64x64
+ * premultiplied ARGB image outside the framebuffer visible to GDI. */
+#define CURSOR_SIDE 64
+#define CURSOR_BYTES (CURSOR_SIDE * CURSOR_SIDE * sizeof(ULONG))
+
+static VOID
+RadeonReserveCursor(PRADEONFB_DEVICE_EXTENSION Dev)
+{
+    PHYSICAL_ADDRESS Address = Dev->FbPhysical;
+    ULONG i, Offset;
+
+    if (!Dev->HasOutput || Dev->FbMapLength <= CURSOR_BYTES)
+        return;
+
+    Offset = (Dev->FbMapLength - CURSOR_BYTES) & ~4095UL;
+    for (i = 0; i < Dev->ModeCount; ++i)
+        if (Dev->Modes[i].ScreenStride > Offset / Dev->Modes[i].VisScreenHeight)
+            return;
+
+    Address.QuadPart += Offset;
+    Dev->Cursor = VideoPortGetDeviceBase(Dev, Address, CURSOR_BYTES,
+                                          VIDEO_MEMORY_SPACE_MEMORY);
+    if (Dev->Cursor)
+    {
+        Dev->FbMapLength = Offset;
+        for (i = 0; i < Dev->ModeCount; ++i)
+            Dev->Modes[i].DriverSpecificAttributeFlags = FRAMEBUF_ARGB_CURSOR;
+    }
+}
+
+static VOID
+RadeonCursorPosition(PRADEONFB_DEVICE_EXTENSION Dev, LONG X, LONG Y, BOOLEAN Enable)
+{
+    PVIDEO_MODE_INFORMATION Mode = &Dev->Modes[Dev->CurrentMode];
+    ULONG Update, Left, Top;
+    ULONGLONG Address;
+
+    if (!Enable || X <= -CURSOR_SIDE || Y <= -CURSOR_SIDE ||
+        X >= (LONG)Mode->VisScreenWidth || Y >= (LONG)Mode->VisScreenHeight)
+    {
+        RadeonRegWrite(Dev, EVERGREEN_CUR_CONTROL, 0);
+        return;
+    }
+    Left = X < 0 ? -X : 0;
+    Top = Y < 0 ? -Y : 0;
+    Address = ((ULONGLONG)(RadeonRegRead(Dev, MC_VM_FB_LOCATION) & 0xffff) << 24) +
+              Dev->FbMapLength;
+    Update = RadeonRegRead(Dev, EVERGREEN_CUR_UPDATE);
+    RadeonRegWrite(Dev, EVERGREEN_CUR_UPDATE, Update | EVERGREEN_CURSOR_UPDATE_LOCK);
+    RadeonRegWrite(Dev, EVERGREEN_CUR_POSITION, ((X + Left) << 16) | (Y + Top));
+    RadeonRegWrite(Dev, EVERGREEN_CUR_HOT_SPOT, (Left << 16) | Top);
+    RadeonRegWrite(Dev, EVERGREEN_CUR_SIZE, ((CURSOR_SIDE - 1) << 16) | (CURSOR_SIDE - 1));
+    RadeonRegWrite(Dev, EVERGREEN_CUR_SURFACE_ADDRESS_HIGH, (ULONG)(Address >> 32));
+    RadeonRegWrite(Dev, EVERGREEN_CUR_SURFACE_ADDRESS, (ULONG)Address);
+    RadeonRegWrite(Dev, EVERGREEN_CUR_CONTROL, EVERGREEN_CURSOR_ARGB_ENABLE);
+    RadeonRegWrite(Dev, EVERGREEN_CUR_UPDATE, Update & ~EVERGREEN_CURSOR_UPDATE_LOCK);
+}
+
+static VP_STATUS
+RadeonCursorRequest(PRADEONFB_DEVICE_EXTENSION Dev, PVIDEO_REQUEST_PACKET Request)
+{
+    PVIDEO_POINTER_ATTRIBUTES Shape = Request->InputBuffer;
+    PVIDEO_POINTER_POSITION Pos = Request->InputBuffer;
+
+    if (!Dev->Cursor || !Dev->ModeProgrammed)
+        return ERROR_INVALID_FUNCTION;
+    if (Request->IoControlCode == IOCTL_VIDEO_DISABLE_POINTER)
+    {
+        RadeonCursorPosition(Dev, 0, 0, FALSE);
+        return NO_ERROR;
+    }
+    if (Request->IoControlCode == IOCTL_VIDEO_SET_POINTER_POSITION)
+    {
+        if (Request->InputBufferLength < sizeof(*Pos))
+            return ERROR_INSUFFICIENT_BUFFER;
+        if (!Dev->CursorValid)
+            return ERROR_INVALID_FUNCTION;
+        RadeonCursorPosition(Dev, Pos->Column, Pos->Row, TRUE);
+        return NO_ERROR;
+    }
+
+    if (Request->InputBufferLength < FIELD_OFFSET(VIDEO_POINTER_ATTRIBUTES, Pixels) + CURSOR_BYTES)
+        return ERROR_INSUFFICIENT_BUFFER;
+    if (Shape->Flags != VIDEO_MODE_COLOR_POINTER ||
+        Shape->Width != CURSOR_SIDE || Shape->Height != CURSOR_SIDE ||
+        Shape->WidthInBytes != CURSOR_SIDE * sizeof(ULONG))
+        return ERROR_INVALID_PARAMETER;
+
+    RadeonCursorPosition(Dev, 0, 0, FALSE);
+    WRITE_REGISTER_BUFFER_ULONG(Dev->Cursor, (PULONG)Shape->Pixels, CURSOR_SIDE * CURSOR_SIDE);
+    Dev->CursorValid = TRUE;
+    RadeonCursorPosition(Dev, Shape->Column, Shape->Row, Shape->Enable != 0);
+    return NO_ERROR;
 }
 
 VP_STATUS
@@ -543,6 +684,7 @@ RadeonFindAdapter(
 
     DeviceExtension->VendorId = PciConfig.VendorID;
     DeviceExtension->DeviceId = PciConfig.DeviceID;
+    DeviceExtension->PowerState = VideoPowerOn;
     DeviceExtension->Family = PciId->Family;
     DeviceExtension->ChipFlags = PciId->Flags;
     DeviceExtension->HasDce = (PciId->Family != CHIP_HAINAN);
@@ -618,6 +760,7 @@ RadeonFindAdapter(
         return ERROR_DEV_NOT_EXIST;
     }
 
+    RadeonReserveCursor(DeviceExtension);
     VideoPortDebugPrint(Info,
         "radeonfb: claimed 1002:%04x (family %lu%s), FB 0x%I64x/%lu KB, "
         "MMIO 0x%I64x/%lu KB, %lu mode(s)%s\n",
@@ -675,6 +818,44 @@ RadeonStartIO(
 
     switch (RequestPacket->IoControlCode)
     {
+        case IOCTL_FB_QUERY_UPLOAD:
+        case IOCTL_FB_UPLOAD:
+        {
+            RADEON_DMA_QUEUE *Q = &DeviceExtension->DmaQueue;
+            BOOLEAN Ready;
+            RequestPacket->StatusBlock->Information = 0;
+            if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
+            {
+                Status = ERROR_BUSY;
+                break;
+            }
+            ModeInfo = &DeviceExtension->Modes[DeviceExtension->CurrentMode];
+            Ready = DeviceExtension->HasDce && DeviceExtension->ModeProgrammed &&
+                    DeviceExtension->PowerState == VideoPowerOn && Q->Memory && !Q->Fault &&
+                    Q->Family == DeviceExtension->Family && Q->Width == ModeInfo->VisScreenWidth &&
+                    Q->Height == ModeInfo->VisScreenHeight && Q->Pitch == ModeInfo->ScreenStride &&
+                    ModeInfo->BitsPerPlane == 32;
+            if (RequestPacket->IoControlCode == IOCTL_FB_QUERY_UPLOAD)
+            {
+                if (!RequestPacket->OutputBuffer || RequestPacket->OutputBufferLength < sizeof(ULONG))
+                    Status = ERROR_INSUFFICIENT_BUFFER;
+                else
+                {
+                    *(PULONG)RequestPacket->OutputBuffer = Ready ? FB_MAX_PIXELS : 0;
+                    RequestPacket->StatusBlock->Information = sizeof(ULONG);
+                    Status = NO_ERROR;
+                }
+            }
+            else if (!Ready)
+                Status = ERROR_DEV_NOT_EXIST;
+            else if (RadeonDmaUpload(Q, RequestPacket->InputBuffer, RequestPacket->InputBufferLength))
+                Status = NO_ERROR;
+            else
+                Status = Q->Fault ? ERROR_DEV_NOT_EXIST : ERROR_INVALID_PARAMETER;
+            InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
+            break;
+        }
+
         case IOCTL_VIDEO_QUERY_NUM_AVAIL_MODES:
             if (RequestPacket->OutputBufferLength < sizeof(VIDEO_NUM_MODES))
             {
@@ -739,8 +920,21 @@ RadeonStartIO(
             }
             if (DeviceExtension->HasDce)
             {
-                if (!RadeonSetMode(DeviceExtension,
-                                   &DeviceExtension->Timings[RequestedMode]))
+                BOOLEAN Programmed;
+                if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
+                {
+                    Status = ERROR_BUSY;
+                    break;
+                }
+                Programmed = DeviceExtension->PowerState == VideoPowerOn &&
+                    RadeonSetMode(DeviceExtension, &DeviceExtension->Timings[RequestedMode]);
+                if (Programmed)
+                {
+                    DeviceExtension->ModeProgrammed = TRUE;
+                    DeviceExtension->CurrentMode = RequestedMode;
+                }
+                InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
+                if (!Programmed)
                 {
                     VideoPortDebugPrint(Error,
                         "radeonfb: ATOM mode-set failed for mode %lu\n",
@@ -748,9 +942,9 @@ RadeonStartIO(
                     Status = ERROR_INVALID_PARAMETER;
                     break;
                 }
-                DeviceExtension->ModeProgrammed = TRUE;
             }
-            DeviceExtension->CurrentMode = RequestedMode;
+            else
+                DeviceExtension->CurrentMode = RequestedMode;
             Status = NO_ERROR;
             break;
 
@@ -805,6 +999,18 @@ RadeonStartIO(
             DeviceExtension->MappedFrameBuffer = NULL;
             break;
 
+        case IOCTL_VIDEO_SET_POINTER_ATTR:
+        case IOCTL_VIDEO_SET_POINTER_POSITION:
+        case IOCTL_VIDEO_DISABLE_POINTER:
+            if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
+            {
+                Status = ERROR_BUSY;
+                break;
+            }
+            Status = RadeonCursorRequest(DeviceExtension, RequestPacket);
+            InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
+            break;
+
         case IOCTL_VIDEO_QUERY_POINTER_CAPABILITIES:
             if (RequestPacket->OutputBufferLength <
                 sizeof(VIDEO_POINTER_CAPABILITIES))
@@ -815,14 +1021,19 @@ RadeonStartIO(
             PointerCaps =
                 (PVIDEO_POINTER_CAPABILITIES)RequestPacket->OutputBuffer;
             VideoPortZeroMemory(PointerCaps, sizeof(*PointerCaps));
-            /* No hardware cursor - GDI falls back to software */
+            if (DeviceExtension->Cursor)
+            {
+                PointerCaps->Flags = VIDEO_MODE_COLOR_POINTER;
+                PointerCaps->MaxWidth = CURSOR_SIDE;
+                PointerCaps->MaxHeight = CURSOR_SIDE;
+            }
             RequestPacket->StatusBlock->Information =
                 sizeof(VIDEO_POINTER_CAPABILITIES);
             Status = NO_ERROR;
             break;
 
         default:
-            /* Palette/pointer/VDM passthrough intentionally unsupported;
+            /* Palette/VDM passthrough intentionally unsupported;
              * framebuf.dll copes with the rejection. */
             Status = ERROR_INVALID_FUNCTION;
             break;
@@ -853,13 +1064,15 @@ RadeonGetPowerState(
     _In_ ULONG HwId,
     _In_ PVIDEO_POWER_MANAGEMENT VideoPowerControl)
 {
-    UNREFERENCED_PARAMETER(HwDeviceExtension);
+    PRADEONFB_DEVICE_EXTENSION Dev = HwDeviceExtension;
     UNREFERENCED_PARAMETER(HwId);
 
     if (VideoPowerControl == NULL)
         return ERROR_INVALID_PARAMETER;
 
-    VideoPowerControl->PowerState = VideoPowerOn;
+    VideoPowerControl->Length = sizeof(*VideoPowerControl);
+    VideoPowerControl->DPMSVersion = 0x100;
+    VideoPowerControl->PowerState = Dev->PowerState;
     return NO_ERROR;
 }
 
@@ -870,17 +1083,27 @@ RadeonSetPowerState(
     _In_ ULONG HwId,
     _In_ PVIDEO_POWER_MANAGEMENT VideoPowerControl)
 {
-    UNREFERENCED_PARAMETER(HwDeviceExtension);
+    PRADEONFB_DEVICE_EXTENSION Dev = HwDeviceExtension;
+    VIDEO_POWER_STATE State;
+    VP_STATUS Status = NO_ERROR;
     UNREFERENCED_PARAMETER(HwId);
 
-    if (VideoPowerControl == NULL)
+    if (!VideoPowerControl || VideoPowerControl->Length != sizeof(*VideoPowerControl))
         return ERROR_INVALID_PARAMETER;
+    State = VideoPowerControl->PowerState;
+    if (State < VideoPowerOn || State > VideoPowerOff)
+        return ERROR_INVALID_FUNCTION;
+    if (InterlockedCompareExchange(&Dev->DisplayBusy, 1, 0))
+        return ERROR_BUSY;
 
-    /* Accept power-on; DPMS power-down sequencing is not wired yet. */
-    if (VideoPowerControl->PowerState == VideoPowerOn)
-        return NO_ERROR;
-
-    return ERROR_INVALID_FUNCTION;
+    /* Keep timing and link clocks running while the panel is dark. */
+    if ((Dev->PowerState == VideoPowerOn) != (State == VideoPowerOn) &&
+        (!Dev->ModeProgrammed || !RadeonPanelPower(Dev, State == VideoPowerOn)))
+        Status = ERROR_INVALID_FUNCTION;
+    if (Status == NO_ERROR)
+        Dev->PowerState = State;
+    InterlockedExchange(&Dev->DisplayBusy, 0);
+    return Status;
 }
 
 /* ATOM BRING-UP *************************************************************/
@@ -901,8 +1124,8 @@ RadeonAtomBringUp(
     CardInfo->family = DeviceExtension->Family;
     CardInfo->reg_read = RadeonCailRegRead;
     CardInfo->reg_write = RadeonCailRegWrite;
-    CardInfo->ioreg_read = RadeonCailIoRegRead;
-    CardInfo->ioreg_write = RadeonCailIoRegWrite;
+    CardInfo->ioreg_read = RadeonCailRegRead;
+    CardInfo->ioreg_write = RadeonCailRegWrite;
     CardInfo->mc_read = RadeonCailMcRead;
     CardInfo->mc_write = RadeonCailMcWrite;
     CardInfo->pll_read = RadeonCailPllRead;
@@ -952,6 +1175,24 @@ RadeonAtomBringUp(
         VideoPortDebugPrint(Error,
             "radeonfb: LCD present but no LVDS_Info table\n");
         return FALSE;
+    }
+
+    if (DeviceExtension->HasPanel)
+    {
+        PRADEONFB_TIMING Mode = &DeviceExtension->NativeMode;
+        ULONG Stride = (Mode->HDisplay * 4 + 255) & ~255UL;
+
+        if (Stride > DeviceExtension->FbMapLength / Mode->VDisplay)
+            return FALSE;
+
+        /* Never run LVDS transmitter commands against a DP link. */
+        if (DeviceExtension->EncoderMode == ATOM_ENCODER_MODE_DP &&
+            !RadeonCanKeepPanel(DeviceExtension, Mode))
+        {
+            VideoPortDebugPrint(Warn,
+                "radeonfb: no active native eDP stream on CRTC0, declining\n");
+            return FALSE;
+        }
     }
 
     return TRUE;
