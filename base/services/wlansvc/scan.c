@@ -300,10 +300,10 @@ WlanSvcDoScan(PWLANSVC_INTERFACE Iface, PDOT11_SSID pSsid)
 {
     DWORD dwResult;
     ULONG index = Iface->NwifiIndex;
-    ULONG64 luid = Iface->UpperLuid;
-    DOT11_MAC_ADDRESS mac;
-    HANDLE event = Iface->ScanCompleteEvent;
-    BOOL kicked;
+    ULONG instance = Iface->InstanceId;
+    HANDLE event;
+    DWORD start, waited = 0;
+    BOOL directed = pSsid && pSsid->uSSIDLength != 0;
 
 #ifdef WLANSVC_NATIVE
     if (Iface->UseNdisuio)
@@ -319,57 +319,73 @@ WlanSvcDoScan(PWLANSVC_INTERFACE Iface, PDOT11_SSID pSsid)
         return WlanImportScan(Iface);
     }
 #endif
-    memcpy(&mac, &Iface->MacAddress, sizeof(mac));
 
-    /*
-     * The event is auto-reset and every scan completion sets it, including
-     * the ones nobody waits for: the miniport's own scan before a connect
-     * into a cold cache, or a WlanScan whose client did not wait.  Left
-     * set, it ended the NEXT wait at once, before that scan had even begun;
-     * the ACM then found nwifi still scanning, declined, and one stale
-     * completion later did the same again -- every pass, for the rest of
-     * the boot (ASUS boot 185: Scans rising, Connects stuck, LastDecline
-     * 7 with nwifi status Scanning).  Clear it, and do not take a stray
-     * completion for ours: wait until nwifi has really left Scanning.
-     */
-    ResetEvent(event);
+    /* The ACM, the desktop and an RPC client can all request a scan
+     * while the lock is dropped. Only equivalent scans share results. */
+    if (Iface->ScanWaiters && (directed || Iface->DirectedScan))
+        return ERROR_BUSY;
 
-    dwResult = NwifiScan(index, pSsid, dot11_BSS_type_any);
-    if (dwResult != ERROR_SUCCESS && dwResult != ERROR_NOT_READY)
-        return dwResult;
-    kicked = (dwResult == ERROR_SUCCESS);
+    /* Removal can close the interface handle while we wait. */
+    if (!DuplicateHandle(GetCurrentProcess(), Iface->ScanCompleteEvent,
+                         GetCurrentProcess(), &event, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return GetLastError();
 
-    if (kicked)
+    if (!Iface->ScanWaiters)
     {
-        DWORD start = GetTickCount();
-        DWORD waited = 0;
-
-        LeaveCriticalSection(&WlanSvcLock);
-        for (;;)
+        ResetEvent(event);
+        dwResult = NwifiScan(index, pSsid, dot11_BSS_type_any);
+        if (dwResult != ERROR_SUCCESS)
         {
-            NWIFI_LINK_STATE ls;
-
-            if (WaitForSingleObject(event, WLANSVC_SCAN_TIMEOUT_MS - waited) !=
-                WAIT_OBJECT_0)
-            {
-                DPRINT1("WLANSVC: scan on ifidx %lu did not complete within %u ms\n",
-                        index, WLANSVC_SCAN_TIMEOUT_MS);
-                break;
-            }
-            if (NwifiQueryState(index, luid, &mac, &ls) != ERROR_SUCCESS ||
-                ls.Status != NwifiLinkScanning)
-                break;
-            waited = GetTickCount() - start;
-            if (waited >= WLANSVC_SCAN_TIMEOUT_MS)
-                break;
+            CloseHandle(event);
+            if (dwResult == ERROR_NOT_READY)
+                return WlanSvcRefreshBssCache(Iface);
+            return dwResult;
         }
-        EnterCriticalSection(&WlanSvcLock);
-
-        if (WlanSvcFindInterfaceByIndex(index) != Iface)
-            return ERROR_DEVICE_NOT_CONNECTED;
+        Iface->DirectedScan = directed;
     }
 
-    return WlanSvcRefreshBssCache(Iface);
+    ++Iface->ScanWaiters;
+    start = GetTickCount();
+    for (;;)
+    {
+        NWIFI_LINK_STATE ls;
+        DWORD result;
+
+        LeaveCriticalSection(&WlanSvcLock);
+        result = WaitForSingleObject(event, WLANSVC_SCAN_TIMEOUT_MS - waited);
+        dwResult = result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+        EnterCriticalSection(&WlanSvcLock);
+
+        if (WlanSvcFindInterfaceByIndex(index) != Iface || Iface->InstanceId != instance)
+        {
+            CloseHandle(event);
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+        if (result == WAIT_FAILED)
+            break;
+
+        /* A late confirmation from an earlier scan may have set the
+         * event. Reset under the same lock as the notification worker. */
+        dwResult = NwifiQueryState(index, Iface->UpperLuid, &Iface->MacAddress, &ls);
+        if (result == WAIT_OBJECT_0 && dwResult == ERROR_SUCCESS && ls.Status != NwifiLinkScanning)
+        {
+            dwResult = WlanSvcRefreshBssCache(Iface);
+            break;
+        }
+        waited = GetTickCount() - start;
+        if (result == WAIT_TIMEOUT || waited >= WLANSVC_SCAN_TIMEOUT_MS)
+        {
+            DPRINT1("WLANSVC: scan on ifidx %lu timed out after %lu ms\n", index, waited);
+            dwResult = ERROR_TIMEOUT;
+            break;
+        }
+        if (dwResult != ERROR_SUCCESS)
+            break;
+        ResetEvent(event);
+    }
+    --Iface->ScanWaiters;
+    CloseHandle(event);
+    return dwResult;
 }
 
 /* Find a stored profile targeting this BSS's SSID. */
