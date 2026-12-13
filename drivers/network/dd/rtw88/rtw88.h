@@ -295,6 +295,7 @@ VOID RTW88FreeFirmware(_In_ PRTW88_ADAPTER Adapter);
 NDIS_STATUS RTW88UsbInitialize(_In_ PRTW88_ADAPTER Adapter);
 VOID RTW88UsbShutdown(_In_ PRTW88_ADAPTER Adapter);
 extern const RTW88_BUS RTW88UsbBus;
+NTSTATUS RTW88UsbResetTxPipe(_In_ PRTW88_ADAPTER Adapter, _In_ ULONG Pipe);
 NDIS_STATUS RTW88UsbStartReceive(_In_ PRTW88_ADAPTER Adapter);
 VOID RTW88UsbStopReceive(_In_ PRTW88_ADAPTER Adapter);
 /* Hand completed bulk-in buffers, in order, to the hardware layer's

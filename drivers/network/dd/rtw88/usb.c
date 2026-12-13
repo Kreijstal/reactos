@@ -51,22 +51,12 @@ RTW88UsbSyncComplete(
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
-/*
- * Send one URB down and wait for it, at most TimeoutMs; a request that does
- * not complete in time is cancelled and waited for, so the URB and its
- * buffer are never left in the stack's hands.
- */
+/* Caller owns the event, URB and transfer buffer through RTW88UsbWait. */
 static NTSTATUS
-RTW88UsbSubmitSync(
-    _In_ PRTW88_ADAPTER Adapter,
-    _In_ PURB Urb,
-    _In_ ULONG TimeoutMs)
+RTW88UsbBegin(PRTW88_ADAPTER Adapter, PURB Urb, PKEVENT Event, PIRP *Pending)
 {
     PIRP Irp;
     PIO_STACK_LOCATION Stack;
-    KEVENT Event;
-    LARGE_INTEGER Timeout;
-    NTSTATUS Status;
 
     if (Adapter->Flags & RTW88_FLAG_SURPRISE_REMOVED)
         return STATUS_DEVICE_REMOVED;
@@ -75,22 +65,33 @@ RTW88UsbSubmitSync(
     if (Irp == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    KeInitializeEvent(Event, NotificationEvent, FALSE);
 
     Stack = IoGetNextIrpStackLocation(Irp);
     Stack->MajorFunction = IRP_MJ_INTERNAL_DEVICE_CONTROL;
     Stack->Parameters.DeviceIoControl.IoControlCode = IOCTL_INTERNAL_USB_SUBMIT_URB;
     Stack->Parameters.Others.Argument1 = Urb;
-    IoSetCompletionRoutine(Irp, RTW88UsbSyncComplete, &Event, TRUE, TRUE, TRUE);
+    IoSetCompletionRoutine(Irp, RTW88UsbSyncComplete, Event, TRUE, TRUE, TRUE);
 
     IoCallDriver(Adapter->NextDeviceObject, Irp);
 
+    *Pending = Irp;
+    return STATUS_SUCCESS;
+}
+
+/* Cancel and drain before releasing any storage, including on removal. */
+static NTSTATUS
+RTW88UsbWait(PURB Urb, PKEVENT Event, PIRP Irp, ULONG TimeoutMs)
+{
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+
     Timeout.QuadPart = -10000LL * (LONGLONG)TimeoutMs;
-    if (KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, &Timeout) ==
+    if (KeWaitForSingleObject(Event, Executive, KernelMode, FALSE, &Timeout) ==
         STATUS_TIMEOUT)
     {
         IoCancelIrp(Irp);
-        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        KeWaitForSingleObject(Event, Executive, KernelMode, FALSE, NULL);
     }
 
     Status = Irp->IoStatus.Status;
@@ -98,6 +99,18 @@ RTW88UsbSubmitSync(
         Status = STATUS_UNSUCCESSFUL;
     IoFreeIrp(Irp);
     return Status;
+}
+
+static NTSTATUS
+RTW88UsbSubmitSync(PRTW88_ADAPTER Adapter, PURB Urb, ULONG TimeoutMs)
+{
+    KEVENT Event;
+    PIRP Irp;
+    NTSTATUS Status = RTW88UsbBegin(Adapter, Urb, &Event, &Irp);
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+    return RTW88UsbWait(Urb, &Event, Irp, TimeoutMs);
 }
 
 /* ------------------------------------------------------------------ */
@@ -131,7 +144,7 @@ RTW88UsbVendorRequest(
         UsbBuildVendorRequest((PURB)&Urb,
                               URB_FUNCTION_VENDOR_DEVICE,
                               sizeof(Urb),
-                              In ? (USBD_TRANSFER_DIRECTION_IN | USBD_SHORT_TRANSFER_OK)
+                              In ? USBD_TRANSFER_DIRECTION_IN
                                  : USBD_TRANSFER_DIRECTION_OUT,
                               0,
                               RTW88_USB_CMD_REQ,
@@ -143,6 +156,10 @@ RTW88UsbVendorRequest(
                               NULL);
 
         Status = RTW88UsbSubmitSync(Adapter, (PURB)&Urb, RTW88_USB_CTRL_TIMEOUT_MS);
+        /* A short register read would mix new bytes with the preceding
+         * request in the shared bounce buffer. Retry the whole register. */
+        if (NT_SUCCESS(Status) && Urb.TransferBufferLength != Length)
+            Status = STATUS_DEVICE_DATA_ERROR;
         if (NT_SUCCESS(Status))
         {
             if (In)
@@ -219,11 +236,83 @@ RTW88UsbBulkOutSync(
     return Status;
 }
 
+/* Only during initialization, after the synchronous transfer has drained
+ * and before the chip worker can submit any data frames. */
+NTSTATUS
+RTW88UsbResetTxPipe(PRTW88_ADAPTER Adapter, ULONG Pipe)
+{
+    struct _URB_PIPE_REQUEST Urb;
+
+    if (Pipe >= Adapter->BulkOutCount)
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(&Urb, sizeof(Urb));
+    Urb.Hdr.Length = sizeof(Urb);
+    Urb.Hdr.Function = URB_FUNCTION_SYNC_RESET_PIPE_AND_CLEAR_STALL;
+    Urb.PipeHandle = Adapter->BulkOutPipe[Pipe];
+    return RTW88UsbSubmitSync(Adapter, (PURB)&Urb, RTW88_USB_BULK_TIMEOUT_MS);
+}
+
 static int
 RTW88BusBulkOutSync(void *Context, unsigned int Pipe, const void *Buffer, unsigned int Length)
 {
     return NT_SUCCESS(RTW88UsbBulkOutSync((PRTW88_ADAPTER)Context, Pipe, Buffer,
                                           Length)) ? 0 : -1;
+}
+
+/* Only the two 8821CU startup commands use this path. Keep the
+ * nonpaged packet and URB alive even when completion runs inline. */
+typedef struct _RTW88_STARTUP_TX
+{
+    KEVENT Event;
+    PIRP Irp;
+    struct _URB_BULK_OR_INTERRUPT_TRANSFER Urb;
+    UCHAR Packet[80]; /* 48-byte descriptor and 32-byte H2C */
+} RTW88_STARTUP_TX;
+
+static void *
+RTW88BeginStartupTx(void *Context, unsigned int Pipe, const void *Buffer, unsigned int Length)
+{
+    PRTW88_ADAPTER Adapter = Context;
+    RTW88_STARTUP_TX *Tx;
+    NTSTATUS Status;
+
+    if (Pipe >= Adapter->BulkOutCount || Length != sizeof(Tx->Packet) ||
+        !Adapter->BulkOutMaxPacket[Pipe] || Length % Adapter->BulkOutMaxPacket[Pipe] == 0)
+        return NULL;
+
+    Tx = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Tx), RTW88_TAG);
+    if (!Tx)
+        return NULL;
+    RtlZeroMemory(Tx, sizeof(*Tx));
+    RtlCopyMemory(Tx->Packet, Buffer, Length);
+    UsbBuildInterruptOrBulkTransferRequest((PURB)&Tx->Urb, sizeof(Tx->Urb),
+                                           Adapter->BulkOutPipe[Pipe],
+                                           Tx->Packet, NULL, Length,
+                                           USBD_TRANSFER_DIRECTION_OUT, NULL);
+    Status = RTW88UsbBegin(Adapter, (PURB)&Tx->Urb, &Tx->Event, &Tx->Irp);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Tx, RTW88_TAG);
+        return NULL;
+    }
+    return Tx;
+}
+
+static int
+RTW88FinishStartupTx(void *Token)
+{
+    RTW88_STARTUP_TX *Tx = Token;
+    NTSTATUS Status = RTW88UsbWait((PURB)&Tx->Urb, &Tx->Event, Tx->Irp,
+                                  RTW88_USB_BULK_TIMEOUT_MS);
+
+    if (NT_SUCCESS(Status) && Tx->Urb.TransferBufferLength != sizeof(Tx->Packet))
+        Status = STATUS_DEVICE_DATA_ERROR;
+    if (!NT_SUCCESS(Status))
+        DPRINT1("rtw88: startup USB completion 0x%08lx usbd 0x%08lx bytes %lu\n",
+                Status, Tx->Urb.Hdr.Status, Tx->Urb.TransferBufferLength);
+    ExFreePoolWithTag(Tx, RTW88_TAG);
+    return NT_SUCCESS(Status) ? 0 : -1;
 }
 
 const RTW88_BUS RTW88UsbBus =
@@ -232,6 +321,8 @@ const RTW88_BUS RTW88UsbBus =
     RTW88BusReadReg,
     RTW88BusWriteReg,
     RTW88BusBulkOutSync,
+    RTW88BeginStartupTx,
+    RTW88FinishStartupTx,
 };
 
 /* ------------------------------------------------------------------ */
