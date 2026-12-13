@@ -264,6 +264,7 @@ wow64win_NtUser32CallClientThreadSetupFromKernel(PVOID Arguments, ULONG Argument
     pClientInfo32->fsHooks = pClientInfo->fsHooks;
     pClientInfo32->CallbackWnd[0] = HandleToUlong(pClientInfo->CallbackWnd.hWnd);
     pClientInfo32->CallbackWnd[1] = PtrToUlong(pClientInfo->CallbackWnd.pWnd);
+    pClientInfo32->CallbackWnd[2] = PtrToUlong(pClientInfo->CallbackWnd.pActCtx);
     pClientInfo32->dwHookCurrent = pClientInfo->dwHookCurrent;
     pClientInfo32->cInDDEMLCallback = pClientInfo->cInDDEMLCallback;
     pClientInfo32->pClientThreadInfo = PtrToUlong(pClientInfo->pClientThreadInfo);

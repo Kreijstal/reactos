@@ -513,7 +513,7 @@ typedef struct _CLIENTINFO32
     ULONG  ulClientDelta;
     ULONG  phkCurrent;
     ULONG  fsHooks;
-    ULONG  CallbackWnd[2];
+    ULONG  CallbackWnd[3];
     DWORD  dwHookCurrent;
     INT    cInDDEMLCallback;
     ULONG  pClientThreadInfo;
@@ -528,7 +528,7 @@ typedef struct _CLIENTINFO32
     UCHAR  achDbcsCF[2];
     MSG32  msgDbcsCB;
     ULONG  lpdwRegisteredClasses;
-    ULONG  Win32ClientInfo3[26];
+    ULONG  Win32ClientInfo3[25];
     ULONG  ppi;
 } CLIENTINFO32, *PCLIENTINFO32;
 
