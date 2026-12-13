@@ -1227,6 +1227,33 @@ START_TEST(acceptexlengths)
     WSACleanup();
 }
 
+/* A listener drained by accept must report the full-width INVALID_SOCKET. */
+static void TestEmptyNonblockingAccept(void)
+{
+    struct sockaddr_in Address;
+    SOCKET Listener, Accepted;
+    u_long Nonblocking = 1;
+    int Error;
+
+    Listener = CreateListener(&Address);
+    if (Listener == INVALID_SOCKET)
+        return;
+
+    if (ioctlsocket(Listener, FIONBIO, &Nonblocking) == SOCKET_ERROR)
+    {
+        ok(0, "FIONBIO failed: %d\n", WSAGetLastError());
+        closesocket(Listener);
+        return;
+    }
+
+    WSASetLastError(0);
+    Accepted = accept(Listener, NULL, NULL);
+    Error = WSAGetLastError();
+    ok(Accepted == INVALID_SOCKET, "accept returned %p\n", (void *)Accepted);
+    ok(Error == WSAEWOULDBLOCK, "Expected WSAEWOULDBLOCK, got %d\n", Error);
+    closesocket(Listener);
+}
+
 START_TEST(accept)
 {
     WSADATA WsaData;
@@ -1235,6 +1262,7 @@ START_TEST(accept)
     Result = WSAStartup(MAKEWORD(2, 2), &WsaData);
     ok(Result == 0, "WSAStartup failed: %d\n", Result);
 
+    TestEmptyNonblockingAccept();
     TestConnectedNames();
     TestWSAAcceptCondition();
     TestWSAAcceptDeferReject();
