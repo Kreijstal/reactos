@@ -332,7 +332,7 @@ static BOOL search_path(const WCHAR *firstParam, WCHAR **full_path)
         }
 
         if (found) {
-            *full_path = wcsdup(thisDir);
+            *full_path = _wcsdup(thisDir);
             if (!*full_path) fatal_string_error(STRING_EXECFAIL, ERROR_OUTOFMEMORY, firstParam);
             return TRUE;
         }
@@ -419,7 +419,7 @@ static void parse_command_line( int argc, WCHAR *argv[] )
                 int len = wcslen(opts.sei.lpDirectory);
                 if (len > 1 && opts.sei.lpDirectory[len - 1] == '\"')
                 {
-                    WCHAR* lpDirectory = wcsdup(opts.sei.lpDirectory);
+                    WCHAR* lpDirectory = _wcsdup(opts.sei.lpDirectory);
                     lpDirectory[len - 1] = 0;
                     opts.sei.lpDirectory = lpDirectory + 1;
                 }
