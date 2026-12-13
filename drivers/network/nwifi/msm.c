@@ -269,6 +269,12 @@ NwifiMsmStartScan(
     NDIS_STATUS Status;
 
     NdisAcquireSpinLock(&Msm->Lock);
+    /* A rejected second OID must not roll back the outstanding scan. */
+    if (Msm->ScanInProgress)
+    {
+        NdisReleaseSpinLock(&Msm->Lock);
+        return NDIS_STATUS_MEDIA_BUSY;
+    }
     Msm->ScanInProgress = TRUE;
     /* Scanning does not change an established association state; only move to
      * Scanning when idle so a scan during connect does not stomp the FSM. */

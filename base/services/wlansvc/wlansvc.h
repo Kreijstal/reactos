@@ -171,7 +171,10 @@ typedef struct _WLANSVC_INTERFACE
     /* Scan/BSS cache. */
     LIST_ENTRY            BssListHead;
     ULONG                 BssCount;
-    /* Set by the notify worker on NwifiNotifyScanComplete (auto-reset). */
+    /* All callers sharing a broadcast scan wake on the same completion. */
+    ULONG                 InstanceId; /* Detect removal and reuse during a wait. */
+    ULONG                 ScanWaiters;
+    BOOL                  DirectedScan;
     HANDLE                ScanCompleteEvent;
 #define WLANSVC_SCAN_TIMEOUT_MS 15000
 
