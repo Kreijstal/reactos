@@ -39,6 +39,14 @@ typedef struct _COMMON_DEVICE_DATA
     DEVICE_POWER_STATE  DevicePowerState;
 } COMMON_DEVICE_DATA, *PCOMMON_DEVICE_DATA;
 
+/* Each PCI bus has its own _PRT, owned by a host PDO or a bridge filter. */
+typedef struct _ACPI_PCI_ROUTING_CACHE
+{
+    ACPI_HANDLE AcpiHandle;
+    PVOID Table;
+    ULONG Size;
+} ACPI_PCI_ROUTING_CACHE, *PACPI_PCI_ROUTING_CACHE;
+
 typedef struct _PDO_DEVICE_DATA
 {
     COMMON_DEVICE_DATA Common;
@@ -56,10 +64,7 @@ typedef struct _PDO_DEVICE_DATA
     ULONG       InterfaceRefCount;
     UNICODE_STRING InterfaceName;
 
-    /* For PCI host bridges (PNP0A03/PNP0A08): cached _PRT result. The
-     * buffer is owned by the PDO and freed in Bus_DestroyPdo. */
-    PVOID       PciRoutingTable;
-    ULONG       PciRoutingTableSize;
+    ACPI_PCI_ROUTING_CACHE Routing;
 
     /* ACPI_INTERFACE_STANDARD device notification client (e.g. cmbatt),
      * registered via RegisterForDeviceNotifications. */
@@ -111,6 +116,7 @@ typedef struct _FILTER_DEVICE_DATA
     PDEVICE_OBJECT  NextLowerDriver;
 
     IO_REMOVE_LOCK  RemoveLock;
+    ACPI_PCI_ROUTING_CACHE Routing;
 
 } FILTER_DEVICE_DATA, *PFILTER_DEVICE_DATA;
 
@@ -342,6 +348,13 @@ VOID
 Bus_InterfaceDereference (
     PVOID Context
    );
+
+/* interface.c */
+NTSTATUS
+AcpiQueryPciRoutingInterface(
+    _Inout_ PACPI_PCI_ROUTING_CACHE Routing,
+    _In_ ACPI_HANDLE Handle,
+    _In_ PIO_STACK_LOCATION IrpSp);
 
 /* filter.c */
 VOID
