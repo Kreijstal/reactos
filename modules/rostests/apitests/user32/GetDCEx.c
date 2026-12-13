@@ -241,12 +241,17 @@ Test_GetDCEx_CS_CLASSDC()
     /* Now with DCX_USESTYLE ... */
     hdc2 = GetDCEx(hwnd2, NULL, DCX_USESTYLE);
     ok(hdc2 == hdc1, "Expected the same DC, got %p\n", hdc2);
+    ok(WindowFromDC(hdc2) == hwnd2, "Class DC is still bound to the first window\n");
     ok(ReleaseDC(hwnd2, hdc2) == TRUE, "ReleaseDC failed\n");
 
     SendMessage(hwnd2, WM_USER, 0, 0);
 
-    DestroyWindow(hwnd1);
     DestroyWindow(hwnd2);
+    hdc2 = GetDCEx(hwnd1, NULL, DCX_USESTYLE);
+    ok(hdc2 == hdc1, "Class DC lost after destroying its last user\n");
+    ok(WindowFromDC(hdc2) == hwnd1, "Class DC was not rebound to the first window\n");
+    ok(ReleaseDC(hwnd1, hdc2) == TRUE, "ReleaseDC failed\n");
+    DestroyWindow(hwnd1);
     ok(UnregisterClass(pszClassName, GetModuleHandleA(0)) == TRUE,
        "UnregisterClass failed");
 }

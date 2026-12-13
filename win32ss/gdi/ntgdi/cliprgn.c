@@ -606,6 +606,11 @@ BOOL APIENTRY NtGdiPtVisible(HDC  hDC,
         return FALSE;
     }
 
+    /* A paint or clipping change can leave the cached intersection stale
+     * until the next draw. Match NtGdiRectVisible even before that draw. */
+    if (dc->fs & DC_DIRTY_RAO)
+        CLIPPING_UpdateGCRegion(dc);
+
     prgn = dc->prgnRao ? dc->prgnRao : dc->prgnVis;
 
     if (prgn)
