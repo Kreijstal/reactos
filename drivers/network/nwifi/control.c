@@ -287,6 +287,7 @@ NwifiMapNdisStatus(
         case NDIS_STATUS_BUFFER_TOO_SHORT:  return STATUS_BUFFER_TOO_SMALL;
         case NDIS_STATUS_INVALID_LENGTH:    return STATUS_INVALID_BUFFER_SIZE;
         case NDIS_STATUS_INVALID_DATA:      return STATUS_INVALID_PARAMETER;
+        case NDIS_STATUS_MEDIA_BUSY:        return STATUS_DEVICE_BUSY;
         case NDIS_STATUS_RESOURCES:         return STATUS_INSUFFICIENT_RESOURCES;
         case NDIS_STATUS_NOT_SUPPORTED:     return STATUS_NOT_SUPPORTED;
         default:                            return STATUS_UNSUCCESSFUL;

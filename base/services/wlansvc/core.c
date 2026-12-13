@@ -12,6 +12,7 @@
 #include <debug.h>
 
 LIST_ENTRY       WlanSvcInterfaceListHead;
+static ULONG     WlanSvcInterfaceSerial;
 CRITICAL_SECTION WlanSvcLock;
 static BOOL      WlanSvcInitialized = FALSE;
 
@@ -112,6 +113,7 @@ WlanSvcPopulateInterfacesLocked(VOID)
         if (!iface)
             continue;
 
+        iface->InstanceId = ++WlanSvcInterfaceSerial;
         iface->NwifiIndex = ref->InterfaceIndex;
         iface->UpperLuid = ref->UpperLuid;
         iface->MacAddress = ref->MacAddress;
@@ -139,7 +141,7 @@ WlanSvcPopulateInterfacesLocked(VOID)
         iface->LinkQuality = 0;
         iface->State = wlan_interface_state_disconnected;
         iface->RadioOn = TRUE;
-        iface->ScanCompleteEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+        iface->ScanCompleteEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
         if (iface->ScanCompleteEvent == NULL)
         {
             HeapFree(GetProcessHeap(), 0, iface);
@@ -187,6 +189,8 @@ WlanSvcPopulateInterfacesLocked(VOID)
         if (!stillPresent)
         {
             RemoveEntryList(&iface->ListEntry);
+            SetEvent(iface->ScanCompleteEvent);
+            CloseHandle(iface->ScanCompleteEvent);
             WlanSvcFlushBssList(iface);
             while (!IsListEmpty(&iface->ProfileListHead))
             {
