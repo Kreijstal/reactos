@@ -296,10 +296,15 @@ DceReleaseDC(DCE* dce, BOOL EndPaint)
       return 0;
    }
 
-   /* Restore previous visible region */
+   /* BeginPaint temporarily intersects the visible region with the update
+    * region. A CS_OWNDC or CS_CLASSDC client can keep drawing through its
+    * existing HDC immediately after EndPaint, without another GetDC call.
+    * Restore visibility without the paint clip, preserving the DC's own
+    * application clip and the usual clip ownership/cleanup below. */
    if (EndPaint)
    {
-      DceUpdateVisRgn(dce, dce->pwndOrg, dce->DCXFlags);
+      DceUpdateVisRgn(dce, dce->pwndOrg,
+                      dce->DCXFlags & ~(DCX_INTERSECTRGN | DCX_EXCLUDERGN));
    }
 
    if ((dce->DCXFlags & (DCX_INTERSECTRGN | DCX_EXCLUDERGN)) &&
@@ -523,7 +528,14 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
                 bUpdateVisRgn = FALSE;
                 break;
              }
-             else if (Dce->hDC == hDC) break;
+             else if (Dce->hDC == hDC)
+             {
+                /* The shared class DC now draws into this window. EndPaint,
+                 * WindowFromDC and visibility updates all use this binding. */
+                Dce->hwndCurrent = UserHMGetHandle(Wnd);
+                Dce->pwndOrg = Dce->pwndClip = Wnd;
+                break;
+             }
           }
           Dce = NULL; // Loop issue?
       }
@@ -717,36 +729,22 @@ DceFreeWindowDCE(PWND Window)
      {
         if (!(pDCE->DCXFlags & DCX_CACHE)) /* Owned or Class DCE */
         {
-           if (Window->pcls->style & CS_CLASSDC) /* Test Class first */
+           /* The current class style can differ from the style at creation.
+            * A class DC survives the last window it was used with and must
+            * remain available to other windows of that class, off the cache. */
+           if (Window->pcls->pdce == pDCE)
            {
-              if (pDCE->DCXFlags & (DCX_INTERSECTRGN | DCX_EXCLUDERGN)) /* Class DCE */
+              if (pDCE->DCXFlags & (DCX_INTERSECTRGN | DCX_EXCLUDERGN))
                  DceDeleteClipRgn(pDCE);
-              // Update and reset Vis Rgn and clear the dirty bit.
-              // Should release VisRgn than reset it to default.
               DceUpdateVisRgn(pDCE, Window, pDCE->DCXFlags);
-              pDCE->DCXFlags = DCX_DCEEMPTY|DCX_CACHE;
+              pDCE->DCXFlags = DCX_DCEEMPTY;
               pDCE->hwndCurrent = 0;
               pDCE->pwndOrg = pDCE->pwndClip = NULL;
-
-              TRACE("POWNED DCE going Cheap!! DCX_CACHE!! hDC-> %p \n",
-                    pDCE->hDC);
-              if (!GreSetDCOwner( pDCE->hDC, GDI_OBJ_HMGR_NONE))
-              {
-                  ERR("Fail Owner Switch hDC-> %p \n", pDCE->hDC);
-                  break;
-              }
-              /* Do not change owner so thread can clean up! */
            }
-           else if (Window->pcls->style & CS_OWNDC) /* Owned DCE */
+           else /* Owned DCE */
            {
               DceFreeDCE(pDCE, FALSE);
               continue;
-           }
-           else
-           {
-              ERR("Not POWNED or CLASSDC hwndCurrent -> %p \n",
-                  pDCE->hwndCurrent);
-              // ASSERT(FALSE); /* bug 5320 */
            }
         }
         else
