@@ -87,6 +87,13 @@ typedef struct rtl8821cu_sim
     /* H2C traffic */
     unsigned int h2c_box_writes;
     unsigned int h2c_pkts;
+    unsigned int fail_h2c;
+    unsigned int fifo_reads, hide_fifo, queue_busy, busy_reads;
+    uint16_t saved_window;
+    uint8_t saved_clock, fifo_header_xor;
+    int window_restored;
+    unsigned int startup_info, info_at_rf_enable;
+    int mac_asleep, wake_requests, ignore_wake;
     uint8_t h2c_last[64];
     uint8_t h2c_ids[SIM_MAX_H2C];
     unsigned int h2c_id_count;
