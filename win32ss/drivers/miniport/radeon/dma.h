@@ -4,17 +4,19 @@
 #include "../../displays/framebuf/upload.h"
 
 /* NI/SI linear DMA, VMID 0. Ring and fence are separate from visible VRAM. */
-#define RADEON_RING_WORDS 4096u
+#define RADEON_RING_LOG2 12u
+#define RADEON_RING_WORDS (1u << RADEON_RING_LOG2)
 typedef struct
 {
     ULONG Ring[RADEON_RING_WORDS];
     ULONG Fence;
+    ULONG Probe;
 } RADEON_DMA_MEMORY;
 
 typedef struct
 {
     volatile RADEON_DMA_MEMORY *Memory;
-    volatile ULONG *Rptr, *Wptr;
+    volatile ULONG *Rptr, *Wptr, *HdpFlush;
     ULONGLONG Surface, FenceAddress;
     ULONG Family, Width, Height, Pitch, Put, Sequence, Fault;
 } RADEON_DMA_QUEUE;
@@ -24,4 +26,5 @@ typedef struct
 int RadeonDmaBind(RADEON_DMA_QUEUE *Q, ULONG Family, volatile RADEON_DMA_MEMORY *Memory,
                   ULONGLONG RingAddress, volatile ULONG *Rptr, volatile ULONG *Wptr,
                   ULONGLONG Surface, ULONG Width, ULONG Height, ULONG Pitch, ULONG Bytes);
+int RadeonDmaProbe(RADEON_DMA_QUEUE *Q);
 int RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size);

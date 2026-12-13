@@ -46,6 +46,7 @@ typedef struct _PDEV
    BYTE PaletteShift;
    PVOID ScreenPtr;
    BOOL HasArgbCursor;
+   BOOL HasUpload;
    POINTL CursorHotSpot;
    HPALETTE DefaultPalette;
    PALETTEENTRY *PaletteEntries;

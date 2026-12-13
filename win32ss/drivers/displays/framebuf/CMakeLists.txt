@@ -5,6 +5,7 @@ list(APPEND SOURCE
     pointer.c
     screen.c
     surface.c
+    upload.c
     framebuf.h)
 
 add_library(framebuf MODULE
@@ -20,7 +21,7 @@ add_cd_file(TARGET framebuf DESTINATION reactos/system32 FOR all)
 
 # Only adapters explicitly configured for Mesa advertise the ICD.
 if(FRAMEBUF_MESA_DLL)
-    add_library(mesafb MODULE EXCLUDE_FROM_ALL ${SOURCE} upload.c mesafb.rc)
+    add_library(mesafb MODULE EXCLUDE_FROM_ALL ${SOURCE} mesafb.rc)
     target_compile_definitions(mesafb PRIVATE FRAMEBUF_MESA)
     set_module_type(mesafb kerneldll ENTRYPOINT DrvEnableDriver 12)
     target_link_libraries(mesafb libcntpr)

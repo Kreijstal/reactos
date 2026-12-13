@@ -3,6 +3,7 @@ list(APPEND SOURCE
     atom.c
     radeon.c
     dma.c
+    aruba.c
     radeon_atombios.c
     radeon_bios.c
     radeon_modeset.c

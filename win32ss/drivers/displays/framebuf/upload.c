@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Upload clipped, identity-translated 32-bit SRCCOPY spans to mesafb.
+ * Upload clipped, identity-translated 32-bit SRCCOPY spans to the miniport.
  * GDI retains responsibility for all other raster operations.
  */
 #include "framebuf.h"
@@ -12,14 +12,15 @@ DrvBitBlt(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
 {
     PPDEV Dev = (PPDEV)Dst->dhpdev;
     FB_UPLOAD *Job;
-    ULONG X, Y, Width, Height, Returned;
+    ULONG X, Y, Width, Height, Stride, Returned;
     PUCHAR Row;
 
     if (!Dev || !Src || !Origin || Mask ||
         Rop != 0xcccc || (Clip && Clip->iDComplexity != DC_TRIVIAL) ||
         (Xlate && !(Xlate->flXlate & XO_TRIVIAL)) ||
         Src->iType != STYPE_BITMAP || Src->iBitmapFormat != BMF_32BPP ||
-        Src->hdev || Dst->hsurf != Dev->hSurfEng || !Src->pvScan0 || Src->lDelta <= 0 ||
+        (Src->hdev && Src->hdev != Dst->hdev) || Src->dhpdev || Src->hsurf == Dst->hsurf ||
+        Dst->hsurf != Dev->hSurfEng || !Src->pvBits || !Src->pvScan0 || !Src->lDelta ||
         (Src->fjBitmap & (BMF_USERMEM | BMF_UMPDMEM | BMF_NOTSYSMEM)) ||
         Rect->left < 0 || Rect->top < 0 || Rect->right <= Rect->left ||
         Rect->bottom <= Rect->top || Rect->right > Dst->sizlBitmap.cx ||
@@ -29,10 +30,15 @@ DrvBitBlt(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
 
     Width = Rect->right - Rect->left;
     Height = Rect->bottom - Rect->top;
+    /* A compatible bitmap can carry the display's hdev. Require a separate
+     * system bitmap and validate the first and last row in either direction. */
+    Stride = Src->lDelta < 0 ? 0u - (ULONG)Src->lDelta : (ULONG)Src->lDelta;
     if (Width > (ULONG)(Src->sizlBitmap.cx - Origin->x) ||
         Height > (ULONG)(Src->sizlBitmap.cy - Origin->y) ||
-        (ULONG)Src->lDelta / 4 < (ULONG)Src->sizlBitmap.cx ||
-        (ULONGLONG)Src->lDelta * Src->sizlBitmap.cy > Src->cjBits)
+        Stride / 4 < (ULONG)Src->sizlBitmap.cx ||
+        (ULONGLONG)Stride * Src->sizlBitmap.cy > Src->cjBits ||
+        (PUCHAR)Src->pvScan0 != (PUCHAR)Src->pvBits +
+            (Src->lDelta < 0 ? Src->cjBits - Stride : 0))
         goto Software;
 
     Job = EngAllocMem(0, sizeof(*Job), ALLOC_TAG);
@@ -40,7 +46,10 @@ DrvBitBlt(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
         goto Software;
     for (Y = 0; Y < Height; Y++)
     {
-        Row = (PUCHAR)Src->pvScan0 + (Origin->y + Y) * Src->lDelta + (ULONG)Origin->x * 4;
+        ULONG Offset = (Origin->y + Y) * Stride;
+        if (Src->lDelta < 0)
+            Offset = Src->cjBits - Stride - Offset;
+        Row = (PUCHAR)Src->pvBits + Offset + (ULONG)Origin->x * 4;
         for (X = 0; X < Width; X += Job->Count)
         {
             Job->Count = min(Width - X, FB_MAX_PIXELS);
@@ -51,8 +60,15 @@ DrvBitBlt(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
                                    FIELD_OFFSET(FB_UPLOAD, Pixels) + Job->Count * 4,
                                    NULL, 0, &Returned))
             {
+                ULONG Limit = FB_MAX_PIXELS;
                 EngFreeMem(Job);
-                /* A timed-out DMA may still be in flight. */
+                /* Repeating SRCCOPY is safe only when the miniport confirms
+                 * that it retired the queue and no DMA is in flight. */
+                if (Dev->HasUpload &&
+                    !EngDeviceIoControl(Dev->hDriver, IOCTL_FB_QUERY_UPLOAD,
+                                        NULL, 0, &Limit, sizeof(Limit), &Returned) &&
+                    Returned == sizeof(Limit) && Limit == 0)
+                    goto Software;
                 return FALSE;
             }
         }

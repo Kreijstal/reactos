@@ -40,17 +40,16 @@ the ReactOS desktop. Look for `GL_RENDERER = softpipe` and a PASS line.
 The built-in OpenGL 1.1 driver can run the demo independently, so a
 visible animation by itself does not establish which driver loaded.
 
-The shared display driver queries each miniport for its upload limit.
-On a physical ReactOS boot the expected limit is currently zero, so GDI
-handles display copies. Run mesa-test.exe to verify ICD selection, GLSL,
-depth, readback and swap. The simulated transfer tests run separately
-from the actual display path. Their success does not confirm GPU execution.
+Run mesa-test.exe to verify ICD selection, GLSL, depth, readback and swap.
+For hardware upload confirmation, check the kernel log as described below.
 
 From the Radeon source directory run the ring tests with
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined test_dma.c -o "$TMPDIR/rdma"
 "$TMPDIR/rdma"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined test_aruba.c -o "$TMPDIR/aruba"
+"$TMPDIR/aruba"
 ```
 
 Set `TMPDIR` to a writable test directory first. The default inputs include
@@ -62,17 +61,52 @@ An optional third file supplies a 1360 × 768 source at the same stride.
 The host test checks the visible pixels and the untouched row padding
 in a simulated destination, including the split at 1,000 pixels.
 
-## DMA status
+## ASUS X550DP DMA0
 
-The NI/SI encoder emits bounded linear WRITE, FENCE and NOP packets.
-The CPU test consumes the published words, including ring wraparound,
-for Aruba, Oland and Hainan. A hardware owner must first reserve coherent
-ring and fence storage, initialize an idle DMA engine and supply its GPU
-addresses and mapped read/write pointer registers to RadeonDmaBind.
-Mode changes and power transitions must stop and drain DMA before
-releasing or rebinding those resources. There is no live binding yet.
-Never infer free VRAM from the size of the PCI aperture. A DMA timeout
-requires a reset before the storage can be reused.
+When radeonfb owns the internal panel on PCI 1002:990D with subsystem
+21AD1043, both framebuf and mesafb request hardware uploads. The Hainan
+companion and other boards stay on their existing paths. A desktop owned
+by uefifb or CDD cannot activate Radeon DMA0. Mesa Softpipe still performs
+OpenGL rendering on the CPU. The GPU copies eligible 32-bit SRCCOPY spans.
 
-Both miniports currently use CPU rendering. The upload engines handle
-pixel copies only. Neither implements a hardware 3D command stream.
+The miniport checks the assigned PCI ranges, MC and HDP mapping, firmware
+reservation, VM context and engine state. Before mapping the framebuffer
+it reserves five private pages above the cursor. Four pages hold the ring
+and the fifth holds a completion counter and test word. The GPU address
+comes from MC_VM_FB_LOCATION. The PCI address is used for CPU access only.
+
+After modesetting, the miniport checks CRTC0 and programs an empty DMA0
+ring with interrupts, indirect buffers and pointer writeback disabled.
+It flushes host writes before advancing the byte write pointer. It only
+advertises uploads after a private WRITE, FENCE and read-pointer check.
+No external caller supplies a packet or GPU address. Each request carries
+up to 1,000 inline pixels from a single row.
+
+For a hardware check, use a boot entry with kernel logging and run the
+gears check above. The first message confirms a private GPU write. The
+second confirms completion of the first real display transfer.
+
+```text
+radeonfb: Aruba DMA0 WRITE + FENCE passed
+radeonfb: Aruba DMA0 first scanout upload completed
+```
+
+A rejected probe leaves the software bitmap in place. Mode changes,
+reset, last unmap and panel power-down drain and disable the ring.
+A failed queue stays retired. If a display transfer cannot be drained,
+the driver keeps the private storage reserved and refuses to repeat the
+copy. Reboot after a hang. To bypass activation, set the DWORD
+`DisableArubaDma` to 1 in the videoport adapter key for radeonfb
+(usually `Services\radeonfb\Device0` under the current control set)
+and restart. Keep a working firmware framebuffer entry available.
+
+The host test accepts a 1366 × 768 raw frame with 5,632-byte rows via
+`"$TMPDIR/aruba" panel.raw`. It drives the display hook through a GDI
+shim and simulated registers, checking ring publication, wraparound,
+padding, rollback, rebinding and faults. Physical DMA requires a separate
+test on the ASUS.
+
+Register and packet references are Linux Radeon
+[ni_dma.c](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/ni_dma.c),
+[nid.h](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/nid.h)
+and [r600_dma.c](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/r600_dma.c).

@@ -372,6 +372,7 @@ RadeonCaptureBars(
     DeviceExtension->FbBarLength = BarLength[0];
     DeviceExtension->RmmioPhysical = BarBase[2];
     DeviceExtension->RmmioLength = BarLength[2];
+    DeviceExtension->AssignedBars = BarLength[0] != 0 && BarLength[2] != 0;
 
     /* If videoprt didn't report a length (legacy path), fall back to the
      * architectural minimum register aperture so MM_INDEX indirection
@@ -528,6 +529,91 @@ RadeonBuildModeList(
 #define CURSOR_SIDE 64
 #define CURSOR_BYTES (CURSOR_SIDE * CURSOR_SIDE * sizeof(ULONG))
 
+static VP_STATUS NTAPI
+RadeonReadDmaPolicy(PVOID Device, PVOID Context, PWSTR Name, PVOID Data, ULONG Length)
+{
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Name);
+    *(PBOOLEAN)Context = !Data || Length != sizeof(ULONG) || *(PULONG)Data != 0;
+    return NO_ERROR;
+}
+
+/* FindAdapter runs before any mapping is exposed. Reserve from the end of
+ * the capped aperture first, then allocate the cursor immediately below it.
+ * Both uncached device mappings live as long as the register mapping. */
+static VOID
+RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
+{
+    PHYSICAL_ADDRESS Address = Dev->FbPhysical;
+    ULONG Required = 0, i, Size;
+    BOOLEAN Disabled = FALSE;
+    USHORT Command;
+    const USHORT Enables = PCI_ENABLE_MEMORY_SPACE | PCI_ENABLE_BUS_MASTER;
+
+    if (!RadeonArubaBoard(Dev->Family, Dev->VendorId, Dev->DeviceId,
+                          Pci->u.type0.SubVendorID, Pci->u.type0.SubSystemID))
+        return;
+    if (!Dev->HasPanel || !Dev->HasOutput || !Dev->AtomContext || !Dev->AssignedBars)
+    {
+        DbgPrint("radeonfb: Aruba DMA0 requires a routed panel and assigned BARs\n");
+        return;
+    }
+    VideoPortGetRegistryParameters(Dev, L"DisableArubaDma", FALSE, RadeonReadDmaPolicy, &Disabled);
+    if (Disabled ||
+        VideoPortGetBusData(Dev, PCIConfiguration, Dev->PciSlot, &Command,
+                            FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command)) != sizeof(Command) ||
+        Command == 0xffff || (Command & Enables) != Enables)
+    {
+        DbgPrint("radeonfb: Aruba DMA0 disabled by registry or PCI command\n");
+        return;
+    }
+
+    for (i = 0; i < Dev->ModeCount; ++i)
+    {
+        PVIDEO_MODE_INFORMATION Mode = &Dev->Modes[i];
+        if (!Mode->VisScreenHeight || Mode->ScreenStride > Dev->FbMapLength / Mode->VisScreenHeight)
+            return;
+        Size = Mode->ScreenStride * Mode->VisScreenHeight;
+        if (Size > Required)
+            Required = Size;
+    }
+    if (!RadeonArubaPlan(&Dev->Dma, (PULONG)Dev->Rmmio, Dev->RmmioLength,
+                         Dev->FbBarLength, Dev->FbMapLength, Required + CURSOR_BYTES,
+                         Dev->Bios, Dev->BiosLength, Dev->AtomContext->data_table,
+                         GetIndexIntoMasterTable(DATA, VRAM_UsageByFirmware)))
+        return;
+    Address.QuadPart += Dev->Dma.Offset;
+    Dev->Dma.Memory = VideoPortGetDeviceBase(Dev, Address, ARUBA_DMA_BYTES, VIDEO_MEMORY_SPACE_MEMORY);
+    if (!Dev->Dma.Memory)
+    {
+        DbgPrint("radeonfb: Aruba DMA0 private mapping failed\n");
+        return;
+    }
+    Dev->FbMapLength = Dev->Dma.Offset;
+    for (i = 0; i < Dev->ModeCount; ++i)
+        Dev->Modes[i].DriverSpecificAttributeFlags = FRAMEBUF_UPLOAD;
+    VideoPortDebugPrint(Info, "radeonfb: reserved Aruba DMA0 ring at VRAM +0x%lx\n", Dev->Dma.Offset);
+}
+
+/* Called under DisplayBusy, after an upload-capable display has requested
+ * the queue. Failed activation leaves the ordinary bitmap available. */
+static VOID
+RadeonStartDma(PRADEONFB_DEVICE_EXTENSION Dev)
+{
+    PVIDEO_MODE_INFORMATION Mode = &Dev->Modes[Dev->CurrentMode];
+    if (!Dev->UploadRequested || !Dev->Dma.Memory || Dev->Dma.Blocked || Dev->Dma.Owned ||
+        !Dev->FrameBufferMaps || !Dev->ModeProgrammed || Dev->PowerState != VideoPowerOn ||
+        Mode->BitsPerPlane != 32)
+        return;
+    if (RadeonArubaStart(&Dev->Dma, Mode->VisScreenWidth, Mode->VisScreenHeight,
+                         Mode->ScreenStride, Dev->FbMapLength))
+        DbgPrint("radeonfb: Aruba DMA0 WRITE + FENCE passed, %lux%lu pitch %lu\n",
+                 Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride);
+    else
+        VideoPortDebugPrint(Warn, "radeonfb: Aruba DMA0 activation failed (blocked %d, uncertain %d)\n",
+                            Dev->Dma.Blocked, Dev->Dma.Uncertain);
+}
+
 static VOID
 RadeonReserveCursor(PRADEONFB_DEVICE_EXTENSION Dev)
 {
@@ -549,7 +635,8 @@ RadeonReserveCursor(PRADEONFB_DEVICE_EXTENSION Dev)
     {
         Dev->FbMapLength = Offset;
         for (i = 0; i < Dev->ModeCount; ++i)
-            Dev->Modes[i].DriverSpecificAttributeFlags = FRAMEBUF_ARGB_CURSOR;
+            Dev->Modes[i].DriverSpecificAttributeFlags =
+                Dev->Dma.Memory ? FRAMEBUF_UPLOAD_CURSOR : FRAMEBUF_ARGB_CURSOR;
     }
 }
 
@@ -760,6 +847,7 @@ RadeonFindAdapter(
         return ERROR_DEV_NOT_EXIST;
     }
 
+    RadeonReserveDma(DeviceExtension, &PciConfig);
     RadeonReserveCursor(DeviceExtension);
     VideoPortDebugPrint(Info,
         "radeonfb: claimed 1002:%04x (family %lu%s), FB 0x%I64x/%lu KB, "
@@ -821,7 +909,7 @@ RadeonStartIO(
         case IOCTL_FB_QUERY_UPLOAD:
         case IOCTL_FB_UPLOAD:
         {
-            RADEON_DMA_QUEUE *Q = &DeviceExtension->DmaQueue;
+            RADEON_DMA_QUEUE *Q = &DeviceExtension->Dma.Queue;
             BOOLEAN Ready;
             RequestPacket->StatusBlock->Information = 0;
             if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
@@ -830,8 +918,16 @@ RadeonStartIO(
                 break;
             }
             ModeInfo = &DeviceExtension->Modes[DeviceExtension->CurrentMode];
+            if (RequestPacket->IoControlCode == IOCTL_FB_QUERY_UPLOAD &&
+                RequestPacket->OutputBuffer && RequestPacket->OutputBufferLength >= sizeof(ULONG) &&
+                DeviceExtension->FrameBufferMaps && DeviceExtension->Dma.Memory)
+            {
+                DeviceExtension->UploadRequested = TRUE;
+                RadeonStartDma(DeviceExtension);
+            }
             Ready = DeviceExtension->HasDce && DeviceExtension->ModeProgrammed &&
-                    DeviceExtension->PowerState == VideoPowerOn && Q->Memory && !Q->Fault &&
+                    DeviceExtension->PowerState == VideoPowerOn && DeviceExtension->FrameBufferMaps &&
+                    RadeonArubaReady(&DeviceExtension->Dma) &&
                     Q->Family == DeviceExtension->Family && Q->Width == ModeInfo->VisScreenWidth &&
                     Q->Height == ModeInfo->VisScreenHeight && Q->Pitch == ModeInfo->ScreenStride &&
                     ModeInfo->BitsPerPlane == 32;
@@ -839,6 +935,8 @@ RadeonStartIO(
             {
                 if (!RequestPacket->OutputBuffer || RequestPacket->OutputBufferLength < sizeof(ULONG))
                     Status = ERROR_INSUFFICIENT_BUFFER;
+                else if (DeviceExtension->Dma.Uncertain)
+                    Status = ERROR_BUSY;
                 else
                 {
                     *(PULONG)RequestPacket->OutputBuffer = Ready ? FB_MAX_PIXELS : 0;
@@ -849,9 +947,19 @@ RadeonStartIO(
             else if (!Ready)
                 Status = ERROR_DEV_NOT_EXIST;
             else if (RadeonDmaUpload(Q, RequestPacket->InputBuffer, RequestPacket->InputBufferLength))
+            {
+                if (Q->Sequence == 2)
+                    DbgPrint("radeonfb: Aruba DMA0 first scanout upload completed\n");
                 Status = NO_ERROR;
+            }
+            else if (Q->Fault)
+            {
+                RadeonArubaStop(&DeviceExtension->Dma);
+                VideoPortDebugPrint(Error, "radeonfb: Aruba DMA0 upload fault, queue retired\n");
+                Status = ERROR_DEV_NOT_EXIST;
+            }
             else
-                Status = Q->Fault ? ERROR_DEV_NOT_EXIST : ERROR_INVALID_PARAMETER;
+                Status = ERROR_INVALID_PARAMETER;
             InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
             break;
         }
@@ -926,12 +1034,14 @@ RadeonStartIO(
                     Status = ERROR_BUSY;
                     break;
                 }
-                Programmed = DeviceExtension->PowerState == VideoPowerOn &&
+                Programmed = RadeonArubaStop(&DeviceExtension->Dma) &&
+                    DeviceExtension->PowerState == VideoPowerOn &&
                     RadeonSetMode(DeviceExtension, &DeviceExtension->Timings[RequestedMode]);
+                DeviceExtension->ModeProgrammed = Programmed;
                 if (Programmed)
                 {
-                    DeviceExtension->ModeProgrammed = TRUE;
                     DeviceExtension->CurrentMode = RequestedMode;
+                    RadeonStartDma(DeviceExtension);
                 }
                 InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
                 if (!Programmed)
@@ -949,9 +1059,14 @@ RadeonStartIO(
             break;
 
         case IOCTL_VIDEO_RESET_DEVICE:
-            /* Returning to text mode is delegated to HwResetHw/HAL; do not
-             * touch the hardware here. */
-            Status = NO_ERROR;
+            if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
+            {
+                Status = ERROR_BUSY;
+                break;
+            }
+            Status = RadeonArubaStop(&DeviceExtension->Dma) ? NO_ERROR : ERROR_BUSY;
+            DeviceExtension->ModeProgrammed = FALSE;
+            InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
             break;
 
         case IOCTL_VIDEO_MAP_VIDEO_MEMORY:
@@ -963,6 +1078,17 @@ RadeonStartIO(
             }
             VideoMemory = (PVIDEO_MEMORY)RequestPacket->InputBuffer;
             MemoryInfo = (PVIDEO_MEMORY_INFORMATION)RequestPacket->OutputBuffer;
+            if (DeviceExtension->Dma.Memory && VideoMemory->RequestedVirtualAddress)
+            {
+                /* The DMA-capable surface is a kernel-only GDI mapping. */
+                Status = ERROR_INVALID_PARAMETER;
+                break;
+            }
+            if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
+            {
+                Status = ERROR_BUSY;
+                break;
+            }
             InIoSpace = VIDEO_MEMORY_SPACE_MEMORY | VIDEO_MEMORY_SPACE_P6CACHE;
             MemoryInfo->VideoRamBase = VideoMemory->RequestedVirtualAddress;
             MemoryInfo->VideoRamLength = DeviceExtension->FbMapLength;
@@ -976,6 +1102,7 @@ RadeonStartIO(
                 MemoryInfo->FrameBufferBase = MemoryInfo->VideoRamBase;
                 MemoryInfo->FrameBufferLength = MemoryInfo->VideoRamLength;
                 DeviceExtension->MappedFrameBuffer = MemoryInfo->VideoRamBase;
+                DeviceExtension->FrameBufferMaps++;
                 RequestPacket->StatusBlock->Information =
                     sizeof(VIDEO_MEMORY_INFORMATION);
             }
@@ -984,6 +1111,7 @@ RadeonStartIO(
                 VideoPortDebugPrint(Error,
                     "radeonfb: VideoPortMapMemory failed (0x%lx)\n", Status);
             }
+            InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
             break;
 
         case IOCTL_VIDEO_UNMAP_VIDEO_MEMORY:
@@ -993,10 +1121,32 @@ RadeonStartIO(
                 break;
             }
             VideoMemory = (PVIDEO_MEMORY)RequestPacket->InputBuffer;
+            if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
+            {
+                Status = ERROR_BUSY;
+                break;
+            }
+            if (DeviceExtension->Dma.Memory &&
+                (!DeviceExtension->FrameBufferMaps ||
+                 DeviceExtension->MappedFrameBuffer != VideoMemory->RequestedVirtualAddress))
+            {
+                Status = ERROR_INVALID_PARAMETER;
+                InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
+                break;
+            }
+            if (DeviceExtension->FrameBufferMaps == 1)
+            {
+                /* The ring resides in a separate, adapter-lifetime mapping. */
+                RadeonArubaStop(&DeviceExtension->Dma);
+                DeviceExtension->UploadRequested = FALSE;
+            }
             Status = VideoPortUnmapMemory(DeviceExtension,
                                           VideoMemory->RequestedVirtualAddress,
                                           NULL);
-            DeviceExtension->MappedFrameBuffer = NULL;
+            if (Status == NO_ERROR && DeviceExtension->FrameBufferMaps &&
+                !--DeviceExtension->FrameBufferMaps)
+                DeviceExtension->MappedFrameBuffer = NULL;
+            InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
             break;
 
         case IOCTL_VIDEO_SET_POINTER_ATTR:
@@ -1050,9 +1200,15 @@ RadeonResetHw(
     _In_ ULONG Columns,
     _In_ ULONG Rows)
 {
-    UNREFERENCED_PARAMETER(DeviceExtension);
+    PRADEONFB_DEVICE_EXTENSION Dev = DeviceExtension;
     UNREFERENCED_PARAMETER(Columns);
     UNREFERENCED_PARAMETER(Rows);
+    if (!InterlockedCompareExchange(&Dev->DisplayBusy, 1, 0))
+    {
+        RadeonArubaStop(&Dev->Dma);
+        Dev->ModeProgrammed = FALSE;
+        InterlockedExchange(&Dev->DisplayBusy, 0);
+    }
     /* Let the HAL perform the INT 10h VGA reset on BIOS systems. */
     return FALSE;
 }
@@ -1097,11 +1253,15 @@ RadeonSetPowerState(
         return ERROR_BUSY;
 
     /* Keep timing and link clocks running while the panel is dark. */
-    if ((Dev->PowerState == VideoPowerOn) != (State == VideoPowerOn) &&
+    if (State != VideoPowerOn && !RadeonArubaStop(&Dev->Dma))
+        Status = ERROR_BUSY;
+    else if ((Dev->PowerState == VideoPowerOn) != (State == VideoPowerOn) &&
         (!Dev->ModeProgrammed || !RadeonPanelPower(Dev, State == VideoPowerOn)))
         Status = ERROR_INVALID_FUNCTION;
     if (Status == NO_ERROR)
         Dev->PowerState = State;
+    if (Dev->PowerState == VideoPowerOn)
+        RadeonStartDma(Dev);
     InterlockedExchange(&Dev->DisplayBusy, 0);
     return Status;
 }

@@ -35,6 +35,7 @@ RadeonDmaBind(RADEON_DMA_QUEUE *Q, ULONG Family, volatile RADEON_DMA_MEMORY *Mem
     Q->FenceAddress = RingAddress + FIELD_OFFSET(RADEON_DMA_MEMORY, Fence);
     Q->Rptr = Rptr;
     Q->Wptr = Wptr;
+    Q->HdpFlush = NULL;
     Q->Put = Q->Sequence = Q->Fault = 0;
     Q->Memory = Memory;
     return 1;
@@ -47,19 +48,10 @@ RadeonEmit(RADEON_DMA_QUEUE *Q, ULONG Word)
     Q->Put = (Q->Put + 1) & RING_MASK;
 }
 
-int
-RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size)
+static int
+RadeonDmaWrite(RADEON_DMA_QUEUE *Q, ULONGLONG Dest, const ULONG *Pixels, ULONG Count)
 {
-    ULONG Get, Count, Slots, I;
-    ULONGLONG Dest;
-
-    if (!Q || !Q->Memory || Q->Fault || !U || Size < FIELD_OFFSET(FB_UPLOAD, Pixels))
-        return 0;
-    Count = U->Count;
-    if (!Count || Count > FB_MAX_PIXELS ||
-        Size != FIELD_OFFSET(FB_UPLOAD, Pixels) + Count * sizeof(ULONG) ||
-        U->Y >= Q->Height || U->X >= Q->Width || Count > Q->Width - U->X)
-        return 0;
+    ULONG Get, Slots, I;
 
     /* Hardware pointers count bytes. Leave one word unused to distinguish
      * an empty ring from a full ring. Publish on an eight-word boundary. */
@@ -73,7 +65,6 @@ RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size)
     if (Slots > (((Get / 4) - Q->Put - 1) & RING_MASK))
         return 0;
 
-    Dest = Q->Surface + (ULONGLONG)U->Y * Q->Pitch + U->X * 4;
     if (!++Q->Sequence)
         ++Q->Sequence;
     Q->Memory->Fence = 0;
@@ -81,7 +72,7 @@ RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size)
     RadeonEmit(Q, (ULONG)Dest);
     RadeonEmit(Q, (ULONG)(Dest >> 32));
     for (I = 0; I < Count; ++I)
-        RadeonEmit(Q, U->Pixels[I]);
+        RadeonEmit(Q, Pixels[I]);
     RadeonEmit(Q, 0x60000000u);
     RadeonEmit(Q, (ULONG)Q->FenceAddress);
     RadeonEmit(Q, (ULONG)(Q->FenceAddress >> 32));
@@ -90,10 +81,14 @@ RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size)
         RadeonEmit(Q, 0xf0000000u);
     DmaBarrier();
     (void)Q->Memory->Ring[(Q->Put - 1) & RING_MASK];
+    /* A ring in local VRAM needs the host data path flushed before WPTR.
+     * See radeon_ring_commit and r600_mmio_hdp_flush. */
+    if (Q->HdpFlush)
+        DmaWrite(Q->HdpFlush, 1);
     DmaWrite(Q->Wptr, Q->Put * 4);
     for (I = 0; I < 2000; ++I)
     {
-        if (Q->Memory->Fence == Q->Sequence)
+        if (Q->Memory->Fence == Q->Sequence && DmaRead(Q->Rptr) == Q->Put * 4)
         {
             DmaBarrier();
             return 1;
@@ -103,4 +98,40 @@ RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size)
     /* A timeout never releases the allocation or replays the transfer. */
     Q->Fault = 1;
     return 0;
+}
+
+/* Exercise the exact publication and completion path before touching scanout. */
+int
+RadeonDmaProbe(RADEON_DMA_QUEUE *Q)
+{
+    const ULONG Pattern = 0x7adac0de;
+    if (!Q || !Q->Memory || Q->Fault)
+        return 0;
+    Q->Memory->Probe = ~Pattern;
+    DmaBarrier();
+    if (Q->Memory->Probe != ~Pattern ||
+        !RadeonDmaWrite(Q, Q->FenceAddress + sizeof(ULONG), &Pattern, 1) ||
+        Q->Memory->Probe != Pattern)
+    {
+        Q->Fault = 1;
+        return 0;
+    }
+    return 1;
+}
+
+int
+RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size)
+{
+    ULONG Count;
+    ULONGLONG Dest;
+
+    if (!Q || !Q->Memory || Q->Fault || !U || Size < FIELD_OFFSET(FB_UPLOAD, Pixels))
+        return 0;
+    Count = U->Count;
+    if (!Count || Count > FB_MAX_PIXELS ||
+        Size != FIELD_OFFSET(FB_UPLOAD, Pixels) + Count * sizeof(ULONG) ||
+        U->Y >= Q->Height || U->X >= Q->Width || Count > Q->Width - U->X)
+        return 0;
+    Dest = Q->Surface + (ULONGLONG)U->Y * Q->Pitch + U->X * 4;
+    return RadeonDmaWrite(Q, Dest, U->Pixels, Count);
 }
