@@ -3905,6 +3905,7 @@ DeviceMachine::CreatePdo()
     }
 
     HubChildSetPdo(Child, WdfDeviceWdmGetDeviceObject(Child->m_Pdo->m_Device));
+    Child->m_Port->ClearFlag(PortFlag::ComplianceRecoveryTried);
     Child->m_Port->m_ConnectionStatus = DeviceConnected;
     return TRUE;
 }

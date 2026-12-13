@@ -1663,6 +1663,7 @@ private:
     VOID SendAltEnumCommand();
     BOOLEAN SuperSpeedMustBeDisabled();
     VOID RequestSuperSpeedDisable();
+    BOOLEAN TryComplianceRecovery();
     VOID ReadConfigDescriptorHeader();
     VOID ReadFullConfigDescriptor();
     BOOLEAN ConfigLongerThanRead();

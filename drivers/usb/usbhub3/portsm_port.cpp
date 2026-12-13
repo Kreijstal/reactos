@@ -202,6 +202,14 @@ const PortMachine::State PortMachine::SuperSpeedOffWait =
     { NULL, "SuperSpeedOffWait", 0,
       &PortMachine::OnSuperSpeedOffWait, &PortMachine::EnterDrainingEmpty, RemovedOnly };
 
+const PortMachine::State PortMachine::SuperSpeedTraining =
+    { &Debouncing, "SuperSpeedTraining", 0,
+      &PortMachine::OnSuperSpeedTraining, &PortMachine::EnterWithPortChange, RemovedAndGone };
+
+const PortMachine::State PortMachine::SuperSpeedStatus =
+    { &Empty, "SuperSpeedStatus", 0,
+      &PortMachine::OnSuperSpeedStatus, &PortMachine::EnterPolledStatus, RemovedAndGone };
+
 const PortMachine::State PortMachine::SsLinkDisabled =
     { NULL, "SsLinkDisabled", SM_STATE_TAKES_REQUESTS | PSM_STATE_IDLE,
       &PortMachine::OnSsLinkDisabled, &PortMachine::EnterDrainingEmpty, RemovedOnly };
@@ -294,7 +302,7 @@ const PortMachine::State PortMachine::EnablingSuperSpeedOnTimer =
 
 const PortMachine::State PortMachine::ResetTimeoutStatus =
     { &Transfer, "ResetTimeoutStatus", 0,
-      &PortMachine::OnResetTimeoutStatus, &PortMachine::EnterResetTimeoutStatus, NULL };
+      &PortMachine::OnResetTimeoutStatus, &PortMachine::EnterPolledStatus, NULL };
 
 const PortMachine::State PortMachine::ArmingWake =
     { &Transfer, "ArmingWake", 0, &PortMachine::OnArmingWake, &PortMachine::EnterArmingWake, NULL };
@@ -1585,7 +1593,7 @@ PortMachine::EnterEnablingSuperSpeed()
 }
 
 SM_RESULT
-PortMachine::EnterResetTimeoutStatus()
+PortMachine::EnterPolledStatus()
 {
     return CallStatusRead(ReadNoChange);
 }
@@ -1894,9 +1902,58 @@ PortMachine::OnEnablingSuperSpeedOnTimer(
         return ResetHubThen(&EmptyHubResetWait);
 
     if (Event == PortEvent::TransferDone)
+    {
+        /* Rx.Detect can complete before the link trains. Keep the hub awake
+         * for one reconnect interval in case the connect interrupt is lost. */
+        if (RecoveringCompliance())
+        {
+            StartTimer(PsmTimerReconnect);
+            return SmTransition(&SuperSpeedTraining);
+        }
+
         return SmTransition(&Disconnected);
+    }
 
     return SmUnhandled();
+}
+
+SM_RESULT
+PortMachine::OnSuperSpeedTraining(
+    _In_ PortEvent Event)
+{
+    if (Event == PortEvent::TimerExpired)
+        return SmTransition(&SuperSpeedStatus);
+
+    /* A transition to Rx.Detect or Polling can itself signal a change.
+     * Keep the original deadline. A real connection ends the wait early. */
+    if (Event == PortEvent::ChangeConnect && !DeviceConnected())
+        return SmTransition(&SuperSpeedTraining);
+
+    return SmUnhandled();
+}
+
+SM_RESULT
+PortMachine::OnSuperSpeedStatus(
+    _In_ PortEvent Event)
+{
+    LogSuperSpeedStatus();
+    switch (Event)
+    {
+        case PortEvent::ChangeNone:
+        case PortEvent::ChangeResetDone:
+        case PortEvent::ChangeResumed:
+            return DeviceConnected() ? CheckConnection() : SmTransition(&Disconnected);
+
+        case PortEvent::ChangeResetBusy:
+            return CheckOldDevice(OldDeviceResetInProgress);
+
+        case PortEvent::ChangeLinkError:
+            /* Do not start another reset cycle for a persistent link fault. */
+            return SmTransition(&Disconnected);
+
+        default:
+            return SmUnhandled();
+    }
 }
 
 /* Status read after the reset timer fired on a 3.0 port */
@@ -1939,8 +1996,8 @@ PortMachine::OnResetTimeoutStatus(
             return CheckConnection();
 
         case PortEvent::ChangeLinkError:
-            TellDevice(PsmNoticeFailed);
             LogLinkStateError();
+            TellDevice(PsmNoticeFailed);
             DropInterruptReference();
             return SmTransition(&AttachedDisabled);
 
