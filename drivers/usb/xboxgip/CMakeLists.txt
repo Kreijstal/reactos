@@ -1,4 +1,6 @@
 
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
+
 list(APPEND SOURCE
     driver.c
     hid.c
