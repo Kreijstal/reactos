@@ -26,8 +26,8 @@
 
 static DRVFN DrvFunctionTable[] =
 {
-#ifdef FRAMEBUF_MESA
    {INDEX_DrvBitBlt, (PFN)DrvBitBlt},
+#ifdef FRAMEBUF_MESA
    {INDEX_DrvEscape, (PFN)RosMesaEscape},
 #endif
    {INDEX_DrvEnablePDEV, (PFN)DrvEnablePDEV},
