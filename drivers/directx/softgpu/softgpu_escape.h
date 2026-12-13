@@ -86,6 +86,8 @@ typedef struct _SOFTGPU_ESCAPE_DISPLAY_STATE_DATA
     unsigned long       CommitSourceWidth;  /* out: its pinned source mode       */
     unsigned long       CommitSourceHeight;
     unsigned long       ChildRelationsCount; /* out: DxgkDdiQueryChildRelations calls */
+    unsigned long       PostWidth;          /* out: firmware scanout at startup  */
+    unsigned long       PostHeight;
 } SOFTGPU_ESCAPE_DISPLAY_STATE_DATA;
 
 /*

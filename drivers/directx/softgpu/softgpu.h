@@ -150,6 +150,10 @@ typedef struct _SOFTGPU_DEVICE
     ULONG               LastBltDstWidth;
     ULONG               LastBltDstHeight;
 
+    /* Boot scanout geometry, independent of the subsequently pinned mode. */
+    ULONG               PostWidth;
+    ULONG               PostHeight;
+
     /* Currently committed display mode */
     ULONG               Width;
     ULONG               Height;
