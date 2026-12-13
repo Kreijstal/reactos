@@ -1457,6 +1457,16 @@ MmMakeSegmentResident(
                 continue;
             }
 
+            /*
+             * A thread suspending us may itself fault on one of these pages
+             * while walking our stack. Defer the suspend APC from the first
+             * wait entry until we have replaced or rolled back all of them.
+             * Raising IRQL around IoPageRead alone leaves a window when we
+             * lower it before publishing the pages.
+             */
+            if (ToReadPageBits == 0)
+                KeEnterCriticalRegion();
+
             ToReadPageBits |= 1UL << ((ChunkOffset - RangeStart) >> PAGE_SHIFT);
 
             /* Put a wait entry here */
@@ -1477,6 +1487,7 @@ MmMakeSegmentResident(
                 }
 
                 MmUnlockSectionSegment(Segment);
+                KeLeaveCriticalRegion();
                 return Status;
             }
             ASSERT(MM_IS_WAIT_PTE(MmGetPageEntrySectionSegment(Segment, &CurrentOffset)));
@@ -1535,6 +1546,7 @@ MmMakeSegmentResident(
                     ChunkOffset += PAGE_SIZE;
                 }
                 MmUnlockSectionSegment(Segment);
+                KeLeaveCriticalRegion();
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
 
@@ -1627,7 +1639,8 @@ Failed:
                     ChunkOffset += PAGE_SIZE;
                 }
                 MmUnlockSectionSegment(Segment);
-                IoFreeMdl(Mdl);;
+                IoFreeMdl(Mdl);
+                KeLeaveCriticalRegion();
                 return Status;
             }
 
@@ -1672,6 +1685,8 @@ AssignPagesToSegment:
             ToReadPageBits >>= BitSet;
             ChunkOffset += BitSet * PAGE_SIZE;
         }
+
+        KeLeaveCriticalRegion();
     }
 
     return STATUS_SUCCESS;
