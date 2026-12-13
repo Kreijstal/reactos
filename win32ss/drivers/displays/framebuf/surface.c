@@ -19,9 +19,7 @@
  */
 
 #include "framebuf.h"
-#ifdef FRAMEBUF_MESA
 #include "upload.h"
-#endif
 
 /*
  * DrvEnableSurface
@@ -46,6 +44,12 @@ DrvEnableSurface(
    VIDEO_MEMORY_INFORMATION VideoMemoryInfo;
    VIDEO_POINTER_CAPABILITIES Caps;
    ULONG ulTemp;
+#ifdef FRAMEBUF_MESA
+   /* mesafb also supports miniports which predate the mode tags. */
+   BOOL QueryUpload = TRUE;
+#else
+   BOOL QueryUpload = ppdev->HasUpload;
+#endif
 
    /*
     * Set video mode of our adapter.
@@ -93,7 +97,7 @@ DrvEnableSurface(
          break;
 
       default:
-         return NULL;
+         goto Unmap;
    }
 
    ppdev->iDitherFormat = BitmapType;
@@ -106,15 +110,14 @@ DrvEnableSurface(
                                      ppdev->ScreenPtr);
    if (hSurface == NULL)
    {
-      return NULL;
+      goto Unmap;
    }
 
    /*
     * Associate the surface with our device.
     */
 
-#ifdef FRAMEBUF_MESA
-   if (BitmapType == BMF_32BPP)
+   if (QueryUpload && BitmapType == BMF_32BPP)
    {
       ULONG Limit = 0;
       if (!EngDeviceIoControl(ppdev->hDriver, IOCTL_FB_QUERY_UPLOAD,
@@ -122,11 +125,10 @@ DrvEnableSurface(
           ulTemp == sizeof(Limit) && Limit == FB_MAX_PIXELS)
           Hooks |= HOOK_BITBLT;
    }
-#endif
    if (!EngAssociateSurface(hSurface, ppdev->hDevEng, Hooks))
    {
       EngDeleteSurface(hSurface);
-      return NULL;
+      goto Unmap;
    }
 
    ppdev->hSurfEng = hSurface;
@@ -137,6 +139,13 @@ DrvEnableSurface(
        Caps.MaxWidth == 64 && Caps.MaxHeight == 64;
 
    return hSurface;
+
+Unmap:
+   VideoMemory.RequestedVirtualAddress = ppdev->ScreenPtr;
+   EngDeviceIoControl(ppdev->hDriver, IOCTL_VIDEO_UNMAP_VIDEO_MEMORY,
+                      &VideoMemory, sizeof(VideoMemory), NULL, 0, &ulTemp);
+   ppdev->ScreenPtr = NULL;
+   return NULL;
 }
 
 /*

@@ -16,7 +16,7 @@
 #include "atom.h"           /* pulls in atom_os.h (ntddk/miniport/video) */
 #include "radeon_family.h"
 #include "radeon_regs.h"
-#include "dma.h"
+#include "aruba.h"
 
 #define RADEONFB_TAG 'FdaR'
 
@@ -92,13 +92,16 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     USHORT VendorId;
     USHORT DeviceId;
     ULONG Family;               /* enum radeon_family */
-    RADEON_DMA_QUEUE DmaQueue;
+    ARUBA_DMA Dma;
+    BOOLEAN UploadRequested;
     ULONG ChipFlags;            /* RADEONFB_IS_IGP */
 
     /* BARs */
     PHYSICAL_ADDRESS FbPhysical;    /* BAR0: VRAM aperture */
     ULONG FbBarLength;
     ULONG FbMapLength;              /* capped length handed to framebuf */
+    ULONG FrameBufferMaps;
+    BOOLEAN AssignedBars;
     PHYSICAL_ADDRESS RmmioPhysical; /* register aperture (BAR slot 2) */
     ULONG RmmioLength;
     PUCHAR Rmmio;                   /* kernel mapping of the register BAR */

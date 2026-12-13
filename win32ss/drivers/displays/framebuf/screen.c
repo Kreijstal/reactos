@@ -20,6 +20,7 @@
 
 #include "framebuf.h"
 #include "cursor.h"
+#include "upload.h"
 
 static LOGFONTW SystemFont = { 16, 7, 0, 0, 700, 0, 0, 0, ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, VARIABLE_PITCH | FF_DONTCARE, L"System" };
 static LOGFONTW AnsiVariableFont = { 12, 9, 0, 0, 400, 0, 0, 0, ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_STROKE_PRECIS, PROOF_QUALITY, VARIABLE_PITCH | FF_DONTCARE, L"MS Sans Serif" };
@@ -193,7 +194,10 @@ IntInitScreenInfo(
     */
 
    ppdev->ModeIndex = SelectedMode->ModeIndex;
-   ppdev->HasArgbCursor = SelectedMode->DriverSpecificAttributeFlags == FRAMEBUF_ARGB_CURSOR;
+   ppdev->HasArgbCursor = SelectedMode->DriverSpecificAttributeFlags == FRAMEBUF_ARGB_CURSOR ||
+                          SelectedMode->DriverSpecificAttributeFlags == FRAMEBUF_UPLOAD_CURSOR;
+   ppdev->HasUpload = SelectedMode->DriverSpecificAttributeFlags == FRAMEBUF_UPLOAD ||
+                      SelectedMode->DriverSpecificAttributeFlags == FRAMEBUF_UPLOAD_CURSOR;
    ppdev->ScreenWidth = SelectedMode->VisScreenWidth;
    ppdev->ScreenHeight = SelectedMode->VisScreenHeight;
    ppdev->ScreenDelta = SelectedMode->ScreenStride;
