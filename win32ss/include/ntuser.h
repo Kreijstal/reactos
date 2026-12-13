@@ -440,7 +440,12 @@ typedef struct _CLIENTINFO
     UCHAR achDbcsCF[2];
     MSG msgDbcsCB;
     LPDWORD lpdwRegisteredClasses;
+#ifdef _WIN64
     ULONG Win32ClientInfo3[26];
+#else
+    /* Leave TEB slot 61 for CoreMessaging after the trailing ppi. */
+    ULONG Win32ClientInfo3[25];
+#endif
 /* It's just a pointer reference not to be used w the structure in user space. */
     struct _PROCESSINFO *ppi;
 } CLIENTINFO, *PCLIENTINFO;
