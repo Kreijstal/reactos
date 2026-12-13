@@ -441,10 +441,10 @@ Bus_DestroyPdo (
         PdoData->HardwareIDs = NULL;
     }
 
-    if (PdoData->PciRoutingTable) {
-        ExFreePoolWithTag(PdoData->PciRoutingTable, 'PpcA');
-        PdoData->PciRoutingTable = NULL;
-        PdoData->PciRoutingTableSize = 0;
+    if (PdoData->Routing.Table) {
+        ExFreePoolWithTag(PdoData->Routing.Table, 'PpcA');
+        PdoData->Routing.Table = NULL;
+        PdoData->Routing.Size = 0;
     }
 
     DPRINT("\tDeleting PDO: 0x%p\n", Device);
