@@ -20,6 +20,7 @@ BOOLEAN HalpOnlyBootProcessor;
 BOOLEAN HalpPciLockSettings;
 BOOLEAN HalBootViaEfi;
 PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
+BOOLEAN HalpResetViaCf9;
 ULONG HalpInterruptControllerType;
 
 /* PRIVATE FUNCTIONS *********************************************************/
@@ -35,6 +36,18 @@ HalpGetParameters(
     {
         /* Read the command line */
         PCSTR CommandLine = LoaderBlock->LoadOptions;
+
+        /* Opt in only on machines with a known working PCI reset port. */
+        for (PCSTR Option = CommandLine; (Option = strstr(Option, "RESETCF9")); ++Option)
+        {
+            if ((Option == CommandLine || Option[-1] == ' ' || Option[-1] == '/') &&
+                (Option[8] == 0 || Option[8] == ' ' || Option[8] == '/'))
+            {
+                HalpResetViaCf9 = TRUE;
+                DPRINT1("HAL: using CF9 reset instead of EFI ResetSystem\n");
+                break;
+            }
+        }
 
 //#ifdef CONFIG_SMP // FIXME: Reenable conditional once HAL is consistently compiled for SMP mode
         /* Check whether we should only start one CPU */
