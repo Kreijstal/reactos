@@ -800,6 +800,7 @@ typedef VOID
     _In_ ULONG_PTR DataSize,
     _In_opt_ PVOID ResetData);
 extern PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
+extern BOOLEAN HalpResetViaCf9;
 extern const USHORT HalpBuildType;
 
 /* Interrupt controller this HAL drives, the PIC one being the default */

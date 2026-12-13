@@ -70,7 +70,19 @@ HalpReboot(VOID)
     /* On a UEFI boot the firmware resets the platform first, as Windows
      * does: ResetSystem() knows what this board needs, where the legacy
      * levers below may power it off instead (ASUS X550DP, bug #1401) */
-    if (HalpEfiResetSystem)
+    if (HalpResetViaCf9)
+    {
+        /* Some virtualized firmware still dereferences physical MMIO.
+         * Use the same non-power-cycling reset as KdbpWarmReset, then
+         * fall through to the normal ACPI fallback if it returns. */
+        _disable();
+        __wbinvd();
+        WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x02);
+        KeStallExecutionProcessor(10);
+        WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x06);
+        KeStallExecutionProcessor(500000);
+    }
+    else if (HalpEfiResetSystem)
     {
         _disable();
         HalpEfiResetSystem(HALP_EFI_RESET_COLD, 0, 0, NULL);
