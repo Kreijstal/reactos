@@ -537,13 +537,15 @@ MsafdUpdateConnectionContext(
 typedef VOID (*PASYNC_COMPLETION_ROUTINE)(PVOID Context, PIO_STATUS_BLOCK IoStatusBlock);
 
 FORCEINLINE
-DWORD
+INT
 MsafdReturnWithErrno(
     _In_ NTSTATUS Status,
     _Out_opt_ LPINT Errno,
     _In_ DWORD Received,
     _Out_opt_ LPDWORD ReturnedBytes)
 {
+    /* Keep SOCKET_ERROR signed so SOCKET-returning callers get the
+     * full pointer-width INVALID_SOCKET on 64-bit builds. */
     /* The byte count is only reported for a call that succeeded; a failed one
      * leaves the caller's variable alone */
     if (Errno)
