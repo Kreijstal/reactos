@@ -2541,7 +2541,15 @@ Return Value:
 
                     case SCSI_SENSE_UNIT_ATTENTION:
                     {
-                        invalidatePartitionTable = TRUE;
+                        //
+                        // A newly attached disk can report a power-on/reset
+                        // on its first READ CAPACITY. There is no old volume
+                        // to verify yet. Setting DO_VERIFY_VOLUME on the disk
+                        // here blocks ordinary reads during the first mount
+                        // of its partitions, even after the retry succeeds.
+                        //
+                        invalidatePartitionTable = (asc != SCSI_ADSENSE_BUS_RESET ||
+                                                    fdoExtension->CommonExtension.IsInitialized);
                         break;
                     }
 

@@ -248,6 +248,8 @@ public:
     static const State EmptyHubResetTimerWait;
     static const State AttachFailedWait;
     static const State SuperSpeedOffWait;
+    static const State SuperSpeedTraining;
+    static const State SuperSpeedStatus;
     static const State SsLinkDisabled;
 
     static const State Transfer;
@@ -484,6 +486,12 @@ private:
     OnSuperSpeedOffWait(
         _In_ PortEvent Event);
     SM_RESULT
+    OnSuperSpeedTraining(
+        _In_ PortEvent Event);
+    SM_RESULT
+    OnSuperSpeedStatus(
+        _In_ PortEvent Event);
+    SM_RESULT
     OnSsLinkDisabled(
         _In_ PortEvent Event);
     SM_RESULT
@@ -583,7 +591,7 @@ private:
     SM_RESULT EnterDisablingSuperSpeed();
     SM_RESULT EnterDisablingSuperSpeedOnRequest();
     SM_RESULT EnterEnablingSuperSpeed();
-    SM_RESULT EnterResetTimeoutStatus();
+    SM_RESULT EnterPolledStatus();
     SM_RESULT EnterArmingWake();
 
     /* Called frame handlers and entries, portsm_frames.cpp */
@@ -934,6 +942,8 @@ public:
     BOOLEAN NeedsDebounce();
     BOOLEAN LinkInU0();
     BOOLEAN SuperSpeedBlocked();
+    BOOLEAN RecoveringCompliance();
+    VOID LogSuperSpeedStatus();
     BOOLEAN PortPowered();
     BOOLEAN PollResetCompletion();
     BOOLEAN HubArmedForWake();
