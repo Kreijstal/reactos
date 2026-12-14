@@ -1,17 +1,361 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Native videoport miniport for firmware-initialized GF114 and GP106.
- * Leave display ownership, clocks and the graphics engine untouched.
+ * Native videoport miniport for GF114 and GP106.
+ *
+ * With a firmware (GOP) framebuffer, scan out of it and leave display
+ * ownership, clocks and the graphics engine untouched. A GF114 booted by
+ * UEFI without a GOP driver has never been POSTed: run the VBIOS devinit
+ * scripts, read EDID from each connector and drive one head per monitor,
+ * each head as its own display device (DualView).
  */
 #include "../uefifb/uefifb.h"
 #include "scanout.h"
 #include "submit.h"
+#include "nvkm/nvkm_glue.h"
+#include "edid.h"
+
+#define NV_MMIO_FULL 0x01000000 /* PROM at 0x300000, PRAMIN at 0x700000 */
+#define NV_ROM_MAX 0x20000
+
+typedef struct
+{
+    struct nvkm_device Device;
+    struct nvkm_bios Bios;
+    struct nv_disp Disp;
+    struct nv_head_cfg Cfg[2];
+    UCHAR Edid[2][EDID_BLOCK];
+    ULONG Monitors;          /* monitors with a valid EDID (child devices) */
+    ULONG Drivable;          /* digital monitors among them, Cfg[] order */
+    ULONG Heads;             /* heads we drive, 0 = firmware owns display */
+    PVOID Mmio;
+    PHYSICAL_ADDRESS Bar1;
+    ULONG Bar1Length;
+    UCHAR Rom[NV_ROM_MAX];
+} NV_HW;
 
 typedef struct
 {
     UEFIFB_DEVICE_EXTENSION Fb; /* Shared videoport callbacks expect this first. */
     ULONG Refresh, Chip;
     NV_QUEUE Queue; /* Unbound until PFIFO, GPU VM and copy objects are ready. */
+    NV_HW *Hw;      /* GF114 display/EDID state, shared by both heads */
+    ULONG Head;     /* the head this display device scans out */
 } NV_EXTENSION;
+
+static u32
+NvHwRd32(void *Ctx, u32 Addr)
+{
+    return READ_REGISTER_ULONG((PULONG)((PUCHAR)((NV_HW *)Ctx)->Mmio + Addr));
+}
+
+static void
+NvHwWr32(void *Ctx, u32 Addr, u32 Data)
+{
+    WRITE_REGISTER_ULONG((PULONG)((PUCHAR)((NV_HW *)Ctx)->Mmio + Addr), Data);
+}
+
+static u8
+NvHwRd08(void *Ctx, u32 Addr)
+{
+    return READ_REGISTER_UCHAR((PUCHAR)((NV_HW *)Ctx)->Mmio + Addr);
+}
+
+static void
+NvHwWr08(void *Ctx, u32 Addr, u8 Data)
+{
+    WRITE_REGISTER_UCHAR((PUCHAR)((NV_HW *)Ctx)->Mmio + Addr, Data);
+}
+
+static void
+NvHwDelay(void *Ctx, u32 Usec)
+{
+    UNREFERENCED_PARAMETER(Ctx);
+    /* VideoPortStallExecution() is meant for short waits: chunk it. */
+    while (Usec)
+    {
+        ULONG Step = Usec > 50 ? 50 : Usec;
+        VideoPortStallExecution(Step);
+        Usec -= Step;
+    }
+}
+
+static u64
+NvHwNsec(void *Ctx)
+{
+    UNREFERENCED_PARAMETER(Ctx);
+    return KeQueryInterruptTime() * 100;
+}
+
+static void
+NvHwLog(void *Ctx, int Level, const char *Fmt, ...)
+{
+    va_list Ap;
+    UNREFERENCED_PARAMETER(Ctx);
+    if (Level > NV_DBG_INFO)
+        return;
+    va_start(Ap, Fmt);
+    vDbgPrintExWithPrefix("nouveau: ", DPFLTR_IHVVIDEO_ID, DPFLTR_ERROR_LEVEL, Fmt, Ap);
+    va_end(Ap);
+}
+
+static const struct nvkm_hw NvHwOps = {
+    NvHwRd32, NvHwWr32, NvHwRd08, NvHwWr08, NvHwDelay, NvHwNsec, NvHwLog,
+};
+
+/* Shadow and parse the VBIOS from PROM, log what the card carries. */
+static BOOLEAN
+NvHwBios(NV_HW *Hw)
+{
+    u8 Types[4];
+    u32 Size, Count, i;
+
+    nvkm_device_setup(&Hw->Device, &NvHwOps, Hw, NV_GF114);
+    Size = nvkm_bios_shadow_prom(&Hw->Device, Hw->Rom, sizeof(Hw->Rom));
+    if (!Size || nvkm_bios_parse(&Hw->Device, &Hw->Bios, Hw->Rom, Size))
+    {
+        VideoPortDebugPrint(Error, "nouveau: no usable VBIOS in PROM (%lu bytes)\n", Size);
+        return FALSE;
+    }
+    Count = nvkm_bios_images(&Hw->Bios, Types, RTL_NUMBER_OF(Types));
+    for (i = 0; i < Count; i++)
+        VideoPortDebugPrint(Error, "nouveau: VBIOS image %lu code type %02x (%s)\n", i,
+                            Types[i], Types[i] == 0 ? "x86" : Types[i] == 3 ? "EFI" : "other");
+    return TRUE;
+}
+
+/*
+ * Read the EDID of every connector. Keep up to two monitors for the child
+ * devices, and the digital ones among them as heads to drive.
+ */
+static VOID
+NvHwMonitors(NV_HW *Hw, struct nv_connector *Out)
+{
+    struct nv_connector Conn[8];
+    NV_EDID Info;
+    int Count, i, Ret;
+
+    Hw->Monitors = Hw->Drivable = 0;
+    Count = nv_connectors(&Hw->Device, Conn, RTL_NUMBER_OF(Conn));
+    for (i = 0; i < Count && Hw->Monitors < 2; i++)
+    {
+        UCHAR *E = Hw->Edid[Hw->Monitors];
+        struct nv_mode *M = &Hw->Cfg[Hw->Drivable].mode;
+
+        Ret = nv_edid_read(&Hw->Device, Conn[i].i2c, E, EDID_BLOCK);
+        if (Ret)
+        {
+            VideoPortDebugPrint(Error, "nouveau: connector %u (DDC %u): no EDID (%d)\n",
+                                Conn[i].index, Conn[i].i2c, Ret);
+            continue;
+        }
+        if (!EdidParse(E, EDID_BLOCK, &Info))
+        {
+            VideoPortDebugPrint(Error, "nouveau: connector %u: invalid EDID\n", Conn[i].index);
+            continue;
+        }
+        Hw->Monitors++;
+        VideoPortDebugPrint(Error,
+            "nouveau: connector %u: %s%04x \"%s\" %s, preferred %lux%lu %lu kHz\n",
+            Conn[i].index, Info.Vendor, Info.Product, Info.Name,
+            Info.Digital ? "digital" : "analog", Info.Preferred.HActive,
+            Info.Preferred.VActive, Info.Preferred.Clock);
+        if (!Info.Digital || !Conn[i].has_tmds)
+        {
+            /* DAC outputs are not driven yet: report the monitor only. */
+            VideoPortDebugPrint(Error, "nouveau: connector %u: analog monitor not driven\n",
+                                Conn[i].index);
+            continue;
+        }
+        Out[Hw->Drivable] = Conn[i];
+        M->clock = Info.Preferred.Clock;
+        M->hactive = Info.Preferred.HActive;
+        M->hfront = Info.Preferred.HFront;
+        M->hsync = Info.Preferred.HSync;
+        M->hblank = Info.Preferred.HBlank;
+        M->vactive = Info.Preferred.VActive;
+        M->vfront = Info.Preferred.VFront;
+        M->vsync = Info.Preferred.VSync;
+        M->vblank = Info.Preferred.VBlank;
+        M->nhsync = !Info.Preferred.HSyncPositive;
+        M->nvsync = !Info.Preferred.VSyncPositive;
+        Hw->Drivable++;
+    }
+}
+
+/* Lay the head surfaces out in BAR1 and bring the display up. */
+static BOOLEAN
+NvHwModeset(NV_HW *Hw, const struct nv_connector *Conn, ULONG Heads)
+{
+    struct nv_head_cfg Cfg[2];
+    ULONGLONG Offset = 0;
+    ULONG i;
+    int Ret;
+
+    for (i = 0; i < Heads; i++)
+    {
+        Cfg[i] = Hw->Cfg[i];
+        Cfg[i].head = i;
+        Cfg[i].outp = Conn[i].tmds;
+        Cfg[i].pitch = (Cfg[i].mode.hactive * 4 + 0xff) & ~0xffu;
+        Cfg[i].offset = Offset;
+        Offset += ((ULONGLONG)Cfg[i].pitch * Cfg[i].mode.vactive + 0xfffff) & ~0xfffffull;
+        Hw->Cfg[i] = Cfg[i]; /* keeps the BAR1 offset */
+    }
+    Ret = nv50_disp_bringup(&Hw->Disp, &Hw->Device, Cfg, Heads, Hw->Bar1Length);
+    VideoPortDebugPrint(Error, "nouveau: modeset %lu head(s): %d (IED %lu, VPLL %lu)\n",
+                        Heads, Ret, Hw->Disp.ied_scripts, Hw->Disp.vpll_sets);
+    return Ret == 0;
+}
+
+/* Black the surfaces through BAR1 before the desktop paints them. */
+static VOID
+NvHwClear(PVOID Dev, NV_HW *Hw)
+{
+    PHYSICAL_ADDRESS Phys;
+    ULONG i, Size;
+    PVOID Va;
+
+    for (i = 0; i < Hw->Heads; i++)
+    {
+        Phys.QuadPart = Hw->Bar1.QuadPart + Hw->Cfg[i].offset;
+        Size = Hw->Cfg[i].pitch * Hw->Cfg[i].mode.vactive;
+        Va = VideoPortGetDeviceBase(Dev, Phys, Size, FALSE);
+        if (!Va)
+            continue;
+        VideoPortZeroDeviceMemory(Va, Size);
+        VideoPortFreeDeviceBase(Dev, Va);
+    }
+}
+
+static VOID
+NvConfigureHead(NV_EXTENSION *Dev, NV_HW *Hw, ULONG Head)
+{
+    LOADER_PARAMETER_FRAMEBUFFER Fb = {0};
+    const struct nv_head_cfg *Cfg = &Hw->Cfg[Head];
+    NV_MODE Mode = {0};
+
+    Fb.FrameBufferBase.QuadPart = Hw->Bar1.QuadPart + Cfg->offset;
+    Fb.FrameBufferSize = Cfg->pitch * Cfg->mode.vactive;
+    Fb.HorizontalResolution = Cfg->mode.hactive;
+    Fb.VerticalResolution = Cfg->mode.vactive;
+    Fb.PixelsPerScanLine = Cfg->pitch / 4;
+    Fb.PixelFormat = 32;
+    Fb.RedMask = 0x00ff0000;
+    Fb.GreenMask = 0x0000ff00;
+    Fb.BlueMask = 0x000000ff;
+    Fb.Reserved = 0xff000000;
+    UefiFbConfigure(&Dev->Fb, &Fb, Fb.FrameBufferSize);
+    Dev->Hw = Hw;
+    Dev->Head = Head;
+    Dev->Chip = NV_GF114;
+    Mode.Clock = Cfg->mode.clock;
+    Mode.HActive = Cfg->mode.hactive;
+    Mode.HBlank = Cfg->mode.hblank;
+    Mode.VActive = Cfg->mode.vactive;
+    Mode.VBlank = Cfg->mode.vblank;
+    Dev->Refresh = NvModeRefresh(&Mode);
+}
+
+/*
+ * No GOP framebuffer: take the display over. POST when the option ROM never
+ * ran, find the monitors, drive a head for each and expose the second head
+ * as a secondary display device.
+ */
+static VP_STATUS
+NvTakeOver(NV_EXTENSION *Dev, PHYSICAL_ADDRESS Registers, ULONGLONG Aperture,
+           ULONG Length, PVIDEO_PORT_CONFIG_INFO Config)
+{
+    struct nv_connector Conn[2];
+    NV_EXTENSION *Second;
+    NV_HW *Hw;
+    ULONG Boot;
+    int Ret;
+
+    Hw = VideoPortAllocatePool(Dev, VpNonPagedPool, sizeof(*Hw), 'vuoN');
+    if (!Hw)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    VideoPortZeroMemory(Hw, sizeof(*Hw));
+    Hw->Bar1.QuadPart = Aperture;
+    Hw->Bar1Length = Length;
+    Hw->Mmio = VideoPortGetDeviceBase(Dev, Registers, NV_MMIO_FULL, FALSE);
+    if (!Hw->Mmio)
+        goto Fail;
+    Boot = NvHwRd32(Hw, 0);
+    if (NvIdentify(0x1200, Boot) != NV_GF114 || !NvHwBios(Hw))
+        goto Fail;
+
+    VideoPortDebugPrint(Error, "nouveau: no GOP framebuffer; GPU %s (0x2240c %08lx)\n",
+                        nvkm_devinit_needs_post(&Hw->Device) ? "not POSTed" : "POSTed",
+                        NvHwRd32(Hw, 0x02240c));
+    if (nvkm_devinit_needs_post(&Hw->Device))
+    {
+        Ret = nvkm_devinit_run(&Hw->Device);
+        VideoPortDebugPrint(Error, "nouveau: devinit %d, %lu ops, POST %s\n", Ret,
+                            Hw->Device.init_ops,
+                            nvkm_devinit_needs_post(&Hw->Device) ? "incomplete" : "done");
+        if (Ret || nvkm_devinit_needs_post(&Hw->Device))
+            goto Fail;
+    }
+
+    NvHwMonitors(Hw, Conn);
+    if (!Hw->Drivable)
+    {
+        VideoPortDebugPrint(Error, "nouveau: no digital monitor found\n");
+        goto Fail;
+    }
+    Hw->Heads = Hw->Drivable;
+    if (!NvHwModeset(Hw, Conn, Hw->Heads))
+    {
+        /* Keep one picture rather than none. */
+        if (Hw->Heads < 2 || !NvHwModeset(Hw, Conn, 1))
+            goto Fail;
+        Hw->Heads = 1;
+    }
+    NvHwClear(Dev, Hw);
+    NvConfigureHead(Dev, Hw, 0);
+
+    if (Hw->Heads > 1)
+    {
+        if (VideoPortCreateSecondaryDisplay(Dev, (PVOID *)&Second, 0) == NO_ERROR)
+        {
+            NvConfigureHead(Second, Hw, 1);
+        }
+        else
+        {
+            VideoPortDebugPrint(Error, "nouveau: no secondary display device\n");
+        }
+    }
+
+    Config->NumEmulatorAccessEntries = 0;
+    Config->HardwareStateSize = 0;
+    Config->VdmPhysicalVideoMemoryAddress = Dev->Fb.FrameBufferPhysical;
+    Config->VdmPhysicalVideoMemoryLength = Dev->Fb.FrameBufferSize;
+    VideoPortDebugPrint(Error, "nouveau: PCI 10de:1200 NV%03x driving %lu head(s), %lux%lu\n",
+                        NV_GF114, Hw->Heads, Dev->Fb.ScreenWidth, Dev->Fb.ScreenHeight);
+    return NO_ERROR;
+
+Fail:
+    if (Hw->Mmio)
+        VideoPortFreeDeviceBase(Dev, Hw->Mmio);
+    VideoPortFreePool(Dev, Hw);
+    return ERROR_DEV_NOT_EXIST;
+}
+
+/* GOP path on a GF114: read the monitors' EDID without touching display. */
+static VOID
+NvProbeMonitors(NV_EXTENSION *Dev, PVOID Base)
+{
+    struct nv_connector Conn[2];
+    NV_HW *Hw = VideoPortAllocatePool(Dev, VpNonPagedPool, sizeof(*Hw), 'vuoN');
+
+    if (!Hw)
+        return;
+    VideoPortZeroMemory(Hw, sizeof(*Hw));
+    Hw->Mmio = Base;
+    if (NvHwBios(Hw))
+        NvHwMonitors(Hw, Conn);
+    Hw->Mmio = NULL;
+    Dev->Hw = Hw;
+}
 
 static ULONG
 NvRead(void *Base, ULONG Offset)
@@ -27,18 +371,20 @@ NvFind(PVOID Extension, PVOID Context, PWSTR Arguments,
     VIDEO_ACCESS_RANGE Ranges[16] = {0};
     PCI_COMMON_CONFIG Pci;
     LOADER_PARAMETER_FRAMEBUFFER Fb;
-    ULONG Slot, Index, Chip, Size, Length = 0;
+    ULONG Slot, Index, Chip, Size, Length = 0, RegLength = 0;
     ULONG *Bars = Pci.u.type0.BaseAddresses;
     PHYSICAL_ADDRESS Registers;
     ULONGLONG Aperture;
     PVOID Base;
     BOOLEAN FoundRegisters = FALSE;
     USHORT Vendor = 0x10de;
+    BOOLEAN Gop;
 
     *Again = FALSE;
     VideoPortZeroMemory(Dev, sizeof(*Dev));
-    if (Config->Length < sizeof(*Config) || !InbvGetGopFrameBufferInfo(&Fb))
+    if (Config->Length < sizeof(*Config))
         return ERROR_DEV_NOT_EXIST;
+    Gop = InbvGetGopFrameBufferInfo(&Fb);
     if (VideoPortGetAccessRanges(Dev, 0, NULL, RTL_NUMBER_OF(Ranges), Ranges,
                                  &Vendor, NULL, &Slot) != NO_ERROR ||
         VideoPortGetBusData(Dev, PCIConfiguration, Slot, &Pci, 0, sizeof(Pci)) <
@@ -67,7 +413,17 @@ NvFind(PVOID Extension, PVOID Context, PWSTR Arguments,
             Length = Range->RangeLength;
         if (Range->RangeStart.QuadPart == Registers.QuadPart &&
             Range->RangeLength >= NV_MMIO_SIZE)
+        {
             FoundRegisters = TRUE;
+            RegLength = Range->RangeLength;
+        }
+    }
+    if (!Gop)
+    {
+        if (Pci.DeviceID != 0x1200 || !FoundRegisters || RegLength < NV_MMIO_FULL ||
+            !Length)
+            return ERROR_DEV_NOT_EXIST;
+        return NvTakeOver(Dev, Registers, Aperture, Length, Config);
     }
     Size = NvSurfaceSize(Aperture, Length, Fb.FrameBufferBase.QuadPart,
                          Fb.FrameBufferSize, Fb.HorizontalResolution,
@@ -82,6 +438,8 @@ NvFind(PVOID Extension, PVOID Context, PWSTR Arguments,
     Dev->Chip = Chip;
     Dev->Refresh = NvRefresh(Base, NvRead, Chip, Fb.HorizontalResolution,
                              Fb.VerticalResolution);
+    if (Chip == NV_GF114)
+        NvProbeMonitors(Dev, Base);
     VideoPortFreeDeviceBase(Dev, Base);
     if (!Chip)
         return ERROR_DEV_NOT_EXIST;
@@ -158,16 +516,25 @@ static VP_STATUS NTAPI
 NvChild(PVOID Extension, PVIDEO_CHILD_ENUM_INFO Info, PVIDEO_CHILD_TYPE Type,
         PUCHAR Descriptor, PULONG Uid, PULONG Unused)
 {
+    NV_EXTENSION *Dev = Extension;
+    ULONG Monitors = Dev->Hw ? Dev->Hw->Monitors : 1;
+
     if (!Info || Info->Size < sizeof(*Info) || !Type || !Uid || !Unused ||
         !Info->ChildIndex)
         return VIDEO_ENUM_INVALID_DEVICE;
     *Unused = 0;
     if (Info->ChildIndex == DISPLAY_ADAPTER_HW_ID)
         *Type = VideoChip;
-    else if (Info->ChildIndex == 1)
+    else if (Info->ChildIndex >= 1 && Info->ChildIndex <= Monitors)
     {
+        /* One child per monitor, with the EDID read over its DDC bus. */
         if (Descriptor)
+        {
             VideoPortZeroMemory(Descriptor, Info->ChildDescriptorSize);
+            if (Dev->Hw && Info->ChildDescriptorSize >= EDID_BLOCK)
+                VideoPortMoveMemory(Descriptor, Dev->Hw->Edid[Info->ChildIndex - 1],
+                                    EDID_BLOCK);
+        }
         *Type = Monitor;
     }
     else
