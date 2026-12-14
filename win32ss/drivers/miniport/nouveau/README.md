@@ -5,10 +5,11 @@ in the build tree contains nouveau.sys and the UTF-16LE nouveau.inf.
 Use `-DENABLE_NOUVEAU=ON` at CMake configuration time to include them on
 test media. The default build keeps the existing display selection.
 
-The driver accepts 10de:1200 (GF114) and 10de:1c03 (GP106) with an existing
-32-bit linear framebuffer inside the assigned BAR1. Legacy boots without
-a loader-provided surface are unsupported. A matching PCI ID alone cannot
-guarantee display output. Keep a working fallback boot entry.
+The driver accepts 10de:1200 (GF114) and 10de:1c03 (GP106). When the loader
+hands over a 32-bit linear framebuffer inside the assigned BAR1, the driver
+scans out of it and leaves the display engine, clocks and graphics engine
+as the firmware set them. A matching PCI ID alone cannot guarantee display
+output. Keep a working fallback boot entry.
 
 Check the videoport log for `nouveau: PCI` and compare the reported pitch
 and refresh rate against the firmware display. Zero Hz in the log means
@@ -17,7 +18,37 @@ single-mode driver retains its 60 Hz reporting default. No timing is changed.
 Confirm the active service is nouveau before attributing a visible desktop
 to this driver.
 
-BAR0 access is read-only. Chip identification follows Linux Nouveau
+## GF114 without a GOP framebuffer
+
+A UEFI firmware without a GOP driver for the card (a legacy-only option ROM
+with CSM disabled) never runs the option ROM, so the GPU comes out of reset
+un-POSTed and no framebuffer exists. On a GF114 the driver then takes the
+display over itself, following Linux Nouveau:
+
+1. Shadow the VBIOS from PROM (BAR0 + 0x300000, with the PCI ROM shadow
+   bit at 0x088050 cleared for the read) and log each image's code type.
+2. If 0x2240c bit 1 is clear, run the VBIOS init scripts and the DCB output
+   scripts (`nvbios_post`, `nv50_devinit_init`).
+3. Read EDID over the DCB/CCB DDC buses and keep the digital monitors.
+4. Map BAR1 through a GF100 VM, set up the core EVO channel in VRAM and
+   drive one head per monitor at its preferred EDID timing. The supervisor
+   stages are polled, so no interrupt is needed.
+5. Head 0 is the primary display device, head 1 a secondary one created
+   with `VideoPortCreateSecondaryDisplay`. Each monitor's EDID is reported
+   as a child device.
+
+Expected log lines, in order: `VBIOS image 0 code type 00 (x86)`,
+`no GOP framebuffer; GPU not POSTed`, `devinit 0, ... POST done`, one
+`connector N: SAM0b43 "S24D300" digital` line per monitor,
+`modeset 2 head(s): 0` and `PCI 10de:1200 NV0ce driving 2 head(s)`.
+If two heads cannot be brought up the driver retries with one.
+
+The files in `nvkm/` are ported from Linux Nouveau (MIT licence, Red Hat
+and others; see each file) and build both into the miniport and into the
+host tests below. Only PCI resources assigned by PnP are used; BAR sizes
+are never probed.
+
+Chip identification follows Linux Nouveau
 nvkm/engine/device/base.c. GF114 uses the gt215 display implementation
 with nv50 head layout, GP106 uses gp102 with gf119 head layout.
 The default display driver is framebuf.dll. The optional mesafb.dll build
@@ -27,6 +58,17 @@ upload and engine initialization are still required for hardware submission.
 
 Run the host tests from this directory with
 `cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined test_scanout.c -o /tmp/nvscan && /tmp/nvscan`.
+The VBIOS/devinit and display tests run the nvkm port against a simulated
+GF114 (synthetic VBIOS, DDC EEPROMs holding the two Samsung S24D300 EDIDs,
+core channel and supervisor model):
+
+```sh
+for t in devinit disp; do
+    cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare \
+        -Wno-unused-function -fsanitize=address,undefined test_$t.c -o /tmp/nv$t -lm &&
+    /tmp/nv$t
+done
+```
 
 ## Optional Mesa 3D build
 
