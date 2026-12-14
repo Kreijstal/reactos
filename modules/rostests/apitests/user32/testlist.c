@@ -16,6 +16,7 @@ extern void func_DrawIconEx(void);
 extern void func_DrawText(void);
 extern void func_desktop(void);
 extern void func_EmptyClipboard(void);
+extern void func_DisplayMonitors(void);
 extern void func_EnumDisplaySettings(void);
 extern void func_GetClassInfo(void);
 extern void func_GetDCEx(void);
@@ -87,6 +88,7 @@ const struct test winetest_testlist[] =
     { "DrawText", func_DrawText },
     { "desktop", func_desktop },
     { "EmptyClipboard", func_EmptyClipboard },
+    { "DisplayMonitors", func_DisplayMonitors },
     { "EnumDisplaySettings", func_EnumDisplaySettings },
     { "GetClassInfo", func_GetClassInfo },
     { "GetDCEx", func_GetDCEx },
