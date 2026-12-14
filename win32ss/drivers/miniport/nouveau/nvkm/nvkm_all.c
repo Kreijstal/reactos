@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: MIT
+ * The nvkm port as one translation unit, for the miniport and the host tests.
+ */
+#include "bios_bit.c"
+#include "bios_conn.c"
+#include "bios_dcb.c"
+#include "bios_disp.c"
+#include "bios_gpio.c"
+#include "bios_i2c.c"
+#include "bios_image.c"
+#include "bios_init.c"
+#include "bios_M0203.c"
+#include "bios_npde.c"
+#include "bios_pcir.c"
+#include "bios_pll.c"
+#include "bios_ramcfg.c"
+#include "bios_xpio.c"
+#include "i2c_bit.c"
+#include "nvkm_base.c"
+#include "pllgt215.c"
