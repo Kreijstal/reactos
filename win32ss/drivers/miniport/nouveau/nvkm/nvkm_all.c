@@ -15,6 +15,7 @@
 #include "bios_pll.c"
 #include "bios_ramcfg.c"
 #include "bios_xpio.c"
+#include "disp_nv50.c"
 #include "i2c_bit.c"
 #include "nvkm_base.c"
 #include "pllgt215.c"
