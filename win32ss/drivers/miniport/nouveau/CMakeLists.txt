@@ -1,4 +1,6 @@
-add_library(nouveau MODULE EXCLUDE_FROM_ALL nouveau.c channel.c submit.c ../uefifb/framebuffer.c nouveau.rc)
+# nvkm/ holds MIT-licensed code ported from Linux nouveau (see each file).
+add_library(nouveau MODULE EXCLUDE_FROM_ALL nouveau.c channel.c submit.c nvkm/nvkm_all.c
+            ../uefifb/framebuffer.c nouveau.rc)
 set_module_type(nouveau kernelmodedriver)
 add_importlibs(nouveau ntoskrnl videoprt)
 target_link_libraries(nouveau libcntpr)
