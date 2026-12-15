@@ -295,6 +295,7 @@ co_IntInitializeDesktopGraphics(VOID)
     UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
     PDESKTOP pdesk;
     LONG lRet;
+    ULONG i;
 
     lRet = PDEVOBJ_lChangeDisplaySettings(NULL, NULL, NULL, &gpmdev, TRUE);
     if (lRet != DISP_CHANGE_SUCCESSFUL && !gbBaseVideo)
@@ -330,11 +331,13 @@ co_IntInitializeDesktopGraphics(VOID)
     NtGdiSelectFont(hSystemBM, NtGdiGetStockObject(SYSTEM_FONT));
     GreSetDCOwner(hSystemBM, GDI_OBJ_HMGR_PUBLIC);
 
+    /* Attach one monitor per display of the desktop. The first one is
+     * the primary display. */
+    for (i = 0; i < gpmdev->cDev; i++)
+        UserAttachMonitor((HDEV)gpmdev->dev[i].ppdev);
+
     /* Update the system metrics */
     InitMetrics();
-
-    /* Set new size of the monitor */
-    UserUpdateMonitorSize((HDEV)gpmdev->ppdevGlobal);
 
     /* Update the SERVERINFO */
     gpsi->aiSysMet[SM_CXSCREEN] = gpmdev->ppdevGlobal->gdiinfo.ulHorzRes;
@@ -359,9 +362,6 @@ co_IntInitializeDesktopGraphics(VOID)
     gpsi->ptCursor.x = gpsi->aiSysMet[SM_CXSCREEN] / 2;
     gpsi->ptCursor.y = gpsi->aiSysMet[SM_CYSCREEN] / 2;
 
-    /* Attach monitor */
-    UserAttachMonitor((HDEV)gpmdev->ppdevGlobal);
-
     /* Setup the cursor */
     co_IntLoadDefaultCursors();
 
@@ -374,23 +374,7 @@ co_IntInitializeDesktopGraphics(VOID)
     /* Show the desktop */
     pdesk = IntGetActiveDesktop();
     ASSERT(pdesk);
-    co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN], TRUE);
-
-    /* HACK: display wallpaper on all secondary displays */
-    {
-        PGRAPHICS_DEVICE pGraphicsDevice;
-        UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"DISPLAY");
-        UNICODE_STRING DisplayName;
-        HDC hdc;
-        ULONG iDevNum;
-
-        for (iDevNum = 1; (pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum)) != NULL; iDevNum++)
-        {
-            RtlInitUnicodeString(&DisplayName, pGraphicsDevice->szWinDeviceName);
-            hdc = IntGdiCreateDC(&DriverName, &DisplayName, NULL, NULL, FALSE);
-            IntPaintDesktop(hdc);
-        }
-    }
+    co_IntShowDesktop(pdesk, gpsi->aiSysMet[SM_CXVIRTUALSCREEN], gpsi->aiSysMet[SM_CYVIRTUALSCREEN], TRUE);
 
     return TRUE;
 }
