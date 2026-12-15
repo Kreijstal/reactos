@@ -19,7 +19,6 @@ BOOLEAN HalpOnlyBootProcessor;
 //#endif
 BOOLEAN HalpPciLockSettings;
 BOOLEAN HalBootViaEfi;
-ULONG HalpInterruptControllerType;
 PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
 ULONG HalpInterruptControllerType;
 
