@@ -261,6 +261,10 @@ BOOL UserSetCursorPos( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
     if (y >= rcClip.bottom) y = rcClip.bottom - 1;
     if (y < rcClip.top)     y = rcClip.top;
 
+    /* The pointer stays on a monitor; the desktop rectangle may have
+     * corners that no monitor shows */
+    UserClipPointToMonitors(&x, &y);
+
     /* Nothing to do if position did not actually change */
     if (x == gpsi->ptCursor.x && y == gpsi->ptCursor.y)
         return TRUE;
@@ -1021,10 +1025,10 @@ NtUserGetClipCursor(
     }
     else
     {
-        Rect.left = 0;
-        Rect.top = 0;
-        Rect.right = UserGetSystemMetrics(SM_CXSCREEN);
-        Rect.bottom = UserGetSystemMetrics(SM_CYSCREEN);
+        Rect.left = UserGetSystemMetrics(SM_XVIRTUALSCREEN);
+        Rect.top = UserGetSystemMetrics(SM_YVIRTUALSCREEN);
+        Rect.right = Rect.left + UserGetSystemMetrics(SM_CXVIRTUALSCREEN);
+        Rect.bottom = Rect.top + UserGetSystemMetrics(SM_CYVIRTUALSCREEN);
     }
 
     Status = MmCopyToCaller(lpRect, &Rect, sizeof(RECT));

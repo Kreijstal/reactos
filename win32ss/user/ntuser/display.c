@@ -192,9 +192,24 @@ UserRefreshDisplay(IN PPDEVOBJ ppdev)
     /* Remove mouse pointer */
     // pvOldCursor = UserSetCursor(NULL, TRUE);
 
-    /* Do the mode switch -- Use the actual same current mode */
-    ulResult = PDEVOBJ_bSwitchMode(ppdev, ppdev->pdmwDev);
-    ASSERT(ulResult);
+    if (ppdev->flFlags & PDEV_META_DEVICE)
+    {
+        ULONG i;
+
+        /* Set the current mode of every display again. The desktop surface
+         * keeps its size and shows on them when it is drawn next. */
+        for (i = 0; i < gpmdev->cDev; i++)
+        {
+            ulResult = PDEVOBJ_bSwitchMode(gpmdev->dev[i].ppdev, gpmdev->dev[i].ppdev->pdmwDev);
+            ASSERT(ulResult);
+        }
+    }
+    else
+    {
+        /* Do the mode switch -- Use the actual same current mode */
+        ulResult = PDEVOBJ_bSwitchMode(ppdev, ppdev->pdmwDev);
+        ASSERT(ulResult);
+    }
 
     /* Restore mouse pointer, no hooks called */
     // pvOldCursor = UserSetCursor(pvOldCursor, TRUE);
@@ -468,7 +483,7 @@ UserEnumCurrentDisplaySettings(
     PPDEVOBJ ppdev;
 
     /* Get the PDEV for the device */
-    ppdev = EngpGetPDEV(pustrDevice);
+    ppdev = EngpGetDisplayPDEV(pustrDevice);
     if (!ppdev)
     {
         /* No device found */
@@ -500,7 +515,7 @@ UserEnumDisplaySettings(
 
     /* Ask GDI for the GRAPHICS_DEVICE */
     pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
-    ppdev = EngpGetPDEV(pustrDevice);
+    ppdev = EngpGetDisplayPDEV(pustrDevice);
 
     if (!pGraphicsDevice || !ppdev)
     {
@@ -691,7 +706,7 @@ NtUserEnumDisplaySettings(
         }
         if (iModeNum == ENUM_CURRENT_SETTINGS)
         {
-            PPDEVOBJ ppdev = EngpGetPDEV(pustrDevice);
+            PPDEVOBJ ppdev = EngpGetDisplayPDEV(pustrDevice);
 
             if (ppdev)
             {
@@ -802,7 +817,7 @@ UserChangeDisplaySettings(
     }
 
     /* Get the PDEV */
-    ppdev = EngpGetPDEV(pustrDevice);
+    ppdev = EngpGetDisplayPDEV(pustrDevice);
     if (!ppdev)
     {
         ERR("Failed to get PDEV\n");
@@ -903,8 +918,26 @@ UserChangeDisplaySettings(
             /* Update the system metrics */
             InitMetrics();
 
-            /* Set new size of the monitor */
-            UserUpdateMonitorSize((HDEV)ppdev);
+            if (gpmdev->cDev > 1)
+            {
+                ULONG i;
+
+                /* The displays move to fit the new size, and the desktop
+                 * gets a surface of its new size */
+                MDEVOBJ_vLayout(gpmdev);
+                if (!PDEVOBJ_bSwitchMode(gpmdev->ppdevGlobal, (PDEVMODEW)gpmdev))
+                    ERR("Failed to resize the desktop surface\n");
+                for (i = 0; i < gpmdev->cDev; i++)
+                    UserUpdateMonitorSize((HDEV)gpmdev->dev[i].ppdev);
+
+                /* Update the system metrics again, for the monitors */
+                InitMetrics();
+            }
+            else
+            {
+                /* Set new size of the monitor */
+                UserUpdateMonitorSize((HDEV)ppdev);
+            }
 
             /* Update the SERVERINFO. It describes the primary display, which
              * the desktop is drawn on: taking the values of a secondary

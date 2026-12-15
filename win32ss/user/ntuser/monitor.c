@@ -247,8 +247,9 @@ UserGetMonitorOrigin(IN HDEV hDev, OUT PPOINTL pptlOrigin)
 NTSTATUS NTAPI
 UserUpdateMonitorSize(IN HDEV hDev)
 {
-	PMONITOR pMonitor;
+    PMONITOR pMonitor;
     SIZEL DeviceSize;
+    RECTL rcDisplay;
 
     /* Find monitor attached to given device */
     for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
@@ -263,14 +264,18 @@ UserUpdateMonitorSize(IN HDEV hDev)
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* Get the size of the hdev */
-    PDEVOBJ_sizl((PPDEVOBJ)hDev, &DeviceSize);
+    /* The monitor shows its display where the desktop has placed it */
+    if (!gpmdev || !MDEVOBJ_bGetDisplayRect(gpmdev, (PPDEVOBJ)hDev, &rcDisplay))
+    {
+        /* Not part of the desktop yet: the display at the origin */
+        PDEVOBJ_sizl((PPDEVOBJ)hDev, &DeviceSize);
+        rcDisplay.left = rcDisplay.top = 0;
+        rcDisplay.right = DeviceSize.cx;
+        rcDisplay.bottom = DeviceSize.cy;
+    }
 
     /* Update monitor size */
-    pMonitor->rcMonitor.left  = 0;
-    pMonitor->rcMonitor.top   = 0;
-    pMonitor->rcMonitor.right  = pMonitor->rcMonitor.left + DeviceSize.cx;
-    pMonitor->rcMonitor.bottom = pMonitor->rcMonitor.top + DeviceSize.cy;
+    pMonitor->rcMonitor = rcDisplay;
     pMonitor->rcWork = pMonitor->rcMonitor;
 
     /* Destroy monitor region... */
@@ -289,12 +294,87 @@ UserUpdateMonitorSize(IN HDEV hDev)
     if (pMonitor->hrgnMonitor)
         IntGdiSetRegionOwner(pMonitor->hrgnMonitor, GDI_OBJ_HMGR_PUBLIC);
 
-    //
-    // Should be Virtual accumulation of all the available monitors.
-    //
-    gpsi->rcScreenReal = pMonitor->rcMonitor;
+    /* The screen is all monitors */
+    UserGetVirtualScreen((PRECTL)&gpsi->rcScreenReal, NULL);
 
     return STATUS_SUCCESS;
+}
+
+/* UserGetVirtualScreen
+ *
+ * Returns the number of monitors and the rectangle that bounds them all,
+ * and whether they all have the same color format
+ */
+ULONG
+NTAPI
+UserGetVirtualScreen(OUT PRECTL prcl, OUT PBOOL pbSameFormat)
+{
+    PMONITOR pMonitor;
+    ULONG cMonitors = 0, cBitsPixel = 0;
+    BOOL bSameFormat = TRUE;
+
+    RECTL_vSetEmptyRect(prcl);
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+    {
+        PPDEVOBJ ppdev = (PPDEVOBJ)pMonitor->hDev;
+
+        if (cMonitors == 0)
+        {
+            *prcl = pMonitor->rcMonitor;
+            cBitsPixel = ppdev->gdiinfo.cBitsPixel;
+        }
+        else
+        {
+            RECTL_bUnionRect(prcl, prcl, &pMonitor->rcMonitor);
+            if (ppdev->gdiinfo.cBitsPixel != cBitsPixel)
+                bSameFormat = FALSE;
+        }
+        cMonitors++;
+    }
+
+    if (pbSameFormat)
+        *pbSameFormat = bSameFormat;
+    return cMonitors;
+}
+
+/* UserClipPointToMonitors
+ *
+ * Moves a point that is in no monitor to the nearest point of the nearest
+ * monitor. The union of monitors of different sizes is not a rectangle.
+ */
+VOID
+NTAPI
+UserClipPointToMonitors(IN OUT PLONG px, IN OUT PLONG py)
+{
+    PMONITOR pMonitor, pNearest = NULL;
+    ULONGLONG ullDistance, ullNearest = MAXULONGLONG;
+    LONG cx, cy;
+
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+    {
+        if (*px >= pMonitor->rcMonitor.left && *px < pMonitor->rcMonitor.right &&
+            *py >= pMonitor->rcMonitor.top && *py < pMonitor->rcMonitor.bottom)
+        {
+            return;
+        }
+
+        cx = (*px < pMonitor->rcMonitor.left) ? pMonitor->rcMonitor.left - *px :
+             (*px >= pMonitor->rcMonitor.right) ? *px - pMonitor->rcMonitor.right + 1 : 0;
+        cy = (*py < pMonitor->rcMonitor.top) ? pMonitor->rcMonitor.top - *py :
+             (*py >= pMonitor->rcMonitor.bottom) ? *py - pMonitor->rcMonitor.bottom + 1 : 0;
+        ullDistance = (ULONGLONG)cx * cx + (ULONGLONG)cy * cy;
+        if (ullDistance < ullNearest)
+        {
+            ullNearest = ullDistance;
+            pNearest = pMonitor;
+        }
+    }
+
+    if (pNearest)
+    {
+        *px = max(pNearest->rcMonitor.left, min(*px, pNearest->rcMonitor.right - 1));
+        *py = max(pNearest->rcMonitor.top, min(*py, pNearest->rcMonitor.bottom - 1));
+    }
 }
 
 /* IntGetMonitorsFromRect

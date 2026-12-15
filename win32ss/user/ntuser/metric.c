@@ -41,6 +41,9 @@ InitMetrics(VOID)
 {
     INT *piSysMet = gpsi->aiSysMet;
     ULONG Width, Height;
+    ULONG cMonitors;
+    RECTL rcVirtual;
+    BOOL bSameFormat;
 
     /* Note: used for the SM_CLEANBOOT metric */
     DWORD dwValue = 0;
@@ -69,10 +72,21 @@ InitMetrics(VOID)
     /* Screen sizes */
     piSysMet[SM_CXSCREEN] = Width;
     piSysMet[SM_CYSCREEN] = Height;
-    piSysMet[SM_XVIRTUALSCREEN] = 0;
-    piSysMet[SM_YVIRTUALSCREEN] = 0;
-    piSysMet[SM_CXVIRTUALSCREEN] = Width;
-    piSysMet[SM_CYVIRTUALSCREEN] = Height;
+    /* The virtual screen bounds all monitors */
+    cMonitors = UserGetVirtualScreen(&rcVirtual, &bSameFormat);
+    if (cMonitors == 0)
+    {
+        /* No monitor is attached yet: the virtual screen is the primary one */
+        rcVirtual.left = rcVirtual.top = 0;
+        rcVirtual.right = Width;
+        rcVirtual.bottom = Height;
+        cMonitors = 1;
+        bSameFormat = TRUE;
+    }
+    piSysMet[SM_XVIRTUALSCREEN] = rcVirtual.left;
+    piSysMet[SM_YVIRTUALSCREEN] = rcVirtual.top;
+    piSysMet[SM_CXVIRTUALSCREEN] = rcVirtual.right - rcVirtual.left;
+    piSysMet[SM_CYVIRTUALSCREEN] = rcVirtual.bottom - rcVirtual.top;
 
     /* NC area sizes */
     piSysMet[SM_CYCAPTION] = gspv.ncm.iCaptionHeight + 1;       // 19
@@ -168,8 +182,8 @@ InitMetrics(VOID)
     piSysMet[SM_DBCSENABLED] = NLS_MB_CODE_PAGE_TAG;
     piSysMet[SM_SHOWSOUNDS] = gspv.bShowSounds;
     piSysMet[SM_MIDEASTENABLED] = 0;
-    piSysMet[SM_CMONITORS] = 1;
-    piSysMet[SM_SAMEDISPLAYFORMAT] = 1;
+    piSysMet[SM_CMONITORS] = cMonitors;
+    piSysMet[SM_SAMEDISPLAYFORMAT] = bSameFormat;
     piSysMet[SM_IMMENABLED] = NLS_MB_CODE_PAGE_TAG;
 
     /* Reserved */
