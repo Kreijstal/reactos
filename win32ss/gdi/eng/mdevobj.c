@@ -46,7 +46,7 @@ MDEVOBJ_bDisable(
         /* Failed to disable all PDEVs. Reenable those we have disabled */
         for (j = 0; j < i; j++)
         {
-            PDEVOBJ_vEnableDisplay(pmdev->dev[i].ppdev);
+            PDEVOBJ_vEnableDisplay(pmdev->dev[j].ppdev);
         }
     }
 
@@ -65,6 +65,8 @@ MDEVOBJ_Create(
     PDEVMODEW localPdm;
     ULONG iDevNum = 0;
     ULONG dwAccelerationLevel = 0;
+    PGRAPHICS_DEVICE pPrimaryGraphicsDevice;
+    BOOL bPrimaryDone;
 
     TRACE("MDEVOBJ_Create('%wZ' '%dx%dx%d (%d Hz)')\n",
         pustrDeviceName,
@@ -82,19 +84,50 @@ MDEVOBJ_Create(
 
     pmdev->cDev = 0;
 
+    /* The whole desktop starts with the primary display, so that it is dev[0] */
+    pPrimaryGraphicsDevice = pustrDeviceName ? NULL : EngpGetPrimaryGraphicsDevice();
+    bPrimaryDone = (pPrimaryGraphicsDevice == NULL);
+
     while (TRUE)
     {
         /* Get the right graphics devices: either the specified one, or all of them (one after one) */
         if (pustrDeviceName)
+        {
             pGraphicsDevice = (iDevNum == 0) ? EngpFindGraphicsDevice(pustrDeviceName, 0) : NULL;
+            iDevNum++;
+        }
+        else if (!bPrimaryDone)
+        {
+            pGraphicsDevice = pPrimaryGraphicsDevice;
+            bPrimaryDone = TRUE;
+        }
         else
+        {
             pGraphicsDevice = EngpFindGraphicsDevice(NULL, iDevNum);
-        iDevNum++;
+            iDevNum++;
+            if (pGraphicsDevice && pGraphicsDevice == pPrimaryGraphicsDevice)
+                continue;
+        }
 
         if (!pGraphicsDevice)
         {
             TRACE("Done enumeration of graphic devices (DeviceName '%wZ' iDevNum %d)\n", pustrDeviceName, iDevNum);
             break;
+        }
+
+        if (!pustrDeviceName && pGraphicsDevice != pPrimaryGraphicsDevice)
+        {
+            BOOL bAttach, bPosition;
+            POINTL ptlPosition;
+
+            /* Like Windows, a secondary display joins the desktop unless
+             * its settings say it is detached */
+            EngpGetDisplayAttachSettings(pGraphicsDevice, &bAttach, &ptlPosition, &bPosition);
+            if (!bAttach)
+            {
+                TRACE("'%S' is not attached to the desktop\n", pGraphicsDevice->szWinDeviceName);
+                continue;
+            }
         }
 
         if (!pdm)
@@ -158,6 +191,101 @@ MDEVOBJ_Create(
 
     TRACE("Returning new MDEV %p with %d devices\n", pmdev, pmdev->cDev);
     return pmdev;
+}
+
+VOID
+MDEVOBJ_vGetDesktopSize(
+    _In_ PMDEVOBJ pmdev,
+    _Out_ PSIZEL psizl)
+{
+    ULONG i;
+
+    psizl->cx = psizl->cy = 0;
+    for (i = 0; i < pmdev->cDev; i++)
+    {
+        /* The layout keeps every display at non-negative coordinates */
+        ASSERT(pmdev->dev[i].rcl.left >= 0 && pmdev->dev[i].rcl.top >= 0);
+        psizl->cx = max(psizl->cx, pmdev->dev[i].rcl.right);
+        psizl->cy = max(psizl->cy, pmdev->dev[i].rcl.bottom);
+    }
+}
+
+BOOL
+MDEVOBJ_bGetDisplayRect(
+    _In_ PMDEVOBJ pmdev,
+    _In_ PPDEVOBJ ppdev,
+    _Out_ PRECTL prcl)
+{
+    ULONG i;
+
+    for (i = 0; i < pmdev->cDev; i++)
+    {
+        if (pmdev->dev[i].ppdev == ppdev)
+        {
+            *prcl = pmdev->dev[i].rcl;
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+VOID
+MDEVOBJ_vLayout(
+    _Inout_ PMDEVOBJ pmdev)
+{
+    ULONG i, j;
+    LONG xNext = 0;
+    SIZEL sizl;
+    POINTL ptl;
+    BOOL bAttach, bPosition;
+    RECTL rcl, rclOverlap;
+
+    for (i = 0; i < pmdev->cDev; i++)
+    {
+        PDEVOBJ_sizl(pmdev->dev[i].ppdev, &sizl);
+
+        /* The primary display is the origin of the desktop */
+        ptl.x = ptl.y = 0;
+        if (i != 0)
+        {
+            /* Use the stored position if it fits next to the displays
+             * placed so far. The desktop has no negative coordinates:
+             * its surface starts at the primary display. */
+            EngpGetDisplayAttachSettings(pmdev->dev[i].ppdev->pGraphicsDevice,
+                                         &bAttach, &ptl, &bPosition);
+            if (!bPosition || ptl.x < 0 || ptl.y < 0)
+            {
+                ptl.x = xNext;
+                ptl.y = 0;
+            }
+        }
+
+        rcl.left = ptl.x;
+        rcl.top = ptl.y;
+        rcl.right = ptl.x + sizl.cx;
+        rcl.bottom = ptl.y + sizl.cy;
+
+        for (j = 0; j < i; j++)
+        {
+            if (RECTL_bIntersectRect(&rclOverlap, &rcl, &pmdev->dev[j].rcl))
+            {
+                /* Overlapping a display placed before: go to the right */
+                rcl.left = xNext;
+                rcl.top = 0;
+                rcl.right = xNext + sizl.cx;
+                rcl.bottom = sizl.cy;
+                break;
+            }
+        }
+
+        pmdev->dev[i].rcl = rcl;
+        xNext = max(xNext, rcl.right);
+
+        TRACE("Display '%S' at (%ld,%ld)-(%ld,%ld)\n",
+              pmdev->dev[i].ppdev->pGraphicsDevice->szWinDeviceName,
+              rcl.left, rcl.top, rcl.right, rcl.bottom);
+    }
 }
 
 VOID
