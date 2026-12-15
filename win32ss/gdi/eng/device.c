@@ -460,12 +460,14 @@ EngpUpdateGraphicsDeviceList(VOID)
         }
         if (!pNewPrimaryGraphicsDevice && !gpPrimaryGraphicsDevice)
         {
-            /* Only fallback displays: prefer VgaSave, like before */
+            /* Only fallback displays: the firmware framebuffer (as Windows'
+             * Basic Display driver) comes before VgaSave, which is linked to
+             * it as its VGA device below */
             for (pGraphicsDevice = gpGraphicsDeviceFirst;
                  pGraphicsDevice;
                  pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
             {
-                if (EngpHasVgaDriver(pGraphicsDevice))
+                if (!EngpHasVgaDriver(pGraphicsDevice))
                 {
                     pNewPrimaryGraphicsDevice = pGraphicsDevice;
                     break;
@@ -481,6 +483,14 @@ EngpUpdateGraphicsDeviceList(VOID)
                 TRACE("%S replaces the fallback primary display %S\n",
                       pNewPrimaryGraphicsDevice->szNtDeviceName, gpPrimaryGraphicsDevice->szNtDeviceName);
                 gpPrimaryGraphicsDevice->StateFlags &= ~DISPLAY_DEVICE_PRIMARY_DEVICE;
+
+                /* The VGA device goes with the primary display: it is linked
+                 * to the new one below */
+                if (gpPrimaryGraphicsDevice->pVgaDevice)
+                {
+                    ASSERT(gpPrimaryGraphicsDevice->pVgaDevice == gpVgaGraphicsDevice);
+                    gpPrimaryGraphicsDevice->pVgaDevice = NULL;
+                }
             }
             pNewPrimaryGraphicsDevice->StateFlags |= DISPLAY_DEVICE_PRIMARY_DEVICE;
             gpPrimaryGraphicsDevice = pNewPrimaryGraphicsDevice;
