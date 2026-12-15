@@ -764,6 +764,11 @@ IoInitSystem(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
         return FALSE;
     }
 
+    /* A boot image that is only in part in memory has to be readable in
+     * full before any driver is loaded from the boot volume */
+    if (!_strnicmp(LoaderBlock->ArcBootDeviceName, "ramdisk(0)", 10))
+        IopWaitForRamdiskSource(LoaderBlock);
+
     /* The disk subsystem is initialized here and the SystemRoot is set too.
      * We can finally load other drivers from the boot volume. */
     PnPBootDriversInitialized = TRUE;
@@ -847,11 +852,6 @@ IoInitSystem(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
         DPRINT1("RtlAnsiStringToUnicodeString failed: %lx\n", Status);
         return FALSE;
     }
-
-    /* A boot image that is only in part in memory has to be readable in
-     * full before the first user-mode image is mapped */
-    if (!_strnicmp(LoaderBlock->ArcBootDeviceName, "ramdisk(0)", 10))
-        IopWaitForRamdiskSource(LoaderBlock);
 
     /* Load the System DLL and its entrypoints */
     Status = PsLocateSystemDll();
