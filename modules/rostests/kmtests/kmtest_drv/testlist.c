@@ -69,6 +69,7 @@ KMT_TESTFUNC Test_HalSystemInfo;
 KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoDeviceInterface;
 KMT_TESTFUNC Test_IoDeviceProperty;
+KMT_TESTFUNC Test_IoEnumerateDevices;
 KMT_TESTFUNC Test_IoEvent;
 KMT_TESTFUNC Test_IoFilesystem;
 KMT_TESTFUNC Test_IoFilesystemStress;
@@ -267,6 +268,7 @@ const KMT_TEST TestList[] =
     { "IoCreateFile",                       Test_IoCreateFile },
     { "IoDeviceInterface",                  Test_IoDeviceInterface },
     { "IoDeviceProperty",                   Test_IoDeviceProperty },
+    { "IoEnumerateDevices",                 Test_IoEnumerateDevices },
     { "IoEvent",                            Test_IoEvent },
     { "IoFilesystem",                       Test_IoFilesystem },
     { "IoFilesystemStress",                 Test_IoFilesystemStress },
