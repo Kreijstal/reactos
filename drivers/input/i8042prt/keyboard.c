@@ -847,38 +847,6 @@ i8042KbdInterruptService(
 			DeviceExtension->ComboPosition = 1;
 		else
 			DeviceExtension->ComboPosition = 0;
-
-		/* Test for TAB + key combination */
-		if (InputData->MakeCode == 0x0F)
-			DeviceExtension->TabPressed = !(InputData->Flags & KEY_BREAK);
-		else if (DeviceExtension->TabPressed)
-		{
-			DeviceExtension->TabPressed = FALSE;
-
-            /* Check which action to do */
-            if (InputData->MakeCode == 0x25)
-            {
-                /* k - Breakpoint */
-                DbgBreakPointWithStatus(DBG_STATUS_SYSRQ);
-            }
-            else if (InputData->MakeCode == 0x30)
-            {
-                /* b - Bugcheck */
-                KeBugCheck(MANUALLY_INITIATED_CRASH);
-            }
-            else
-            {
-			    /* Send request to the kernel debugger.
-			     * Unknown requests will be ignored. */
-			    KdSystemDebugControl(' soR',
-			                         (PVOID)(ULONG_PTR)InputData->MakeCode,
-			                         0,
-			                         NULL,
-			                         0,
-			                         NULL,
-			                         KernelMode);
-            }
-		}
 	}
 
 	if (i8042KbdCallIsrHook(DeviceExtension, PortStatus, Output, &ToReturn))
@@ -932,6 +900,45 @@ i8042KbdInterruptService(
 		InputData->Flags |= KEY_MAKE;
 	InputData->MakeCode = Output & 0x7f;
 	InputData->Reserved = 0;
+
+	/* The input slot can still contain an older keystroke at ISR entry.
+	 * Check the current decoded scan code after hooks and command replies
+	 * have been handled, before handing the packet to the class driver. */
+	if (PortDeviceExtension->Settings.CrashOnCtrlScroll)
+	{
+		if (InputData->Flags & (KEY_E0 | KEY_E1))
+			DeviceExtension->TabPressed = FALSE;
+		else if (InputData->MakeCode == 0x0F)
+			DeviceExtension->TabPressed = !(InputData->Flags & KEY_BREAK);
+		else if (DeviceExtension->TabPressed && !(InputData->Flags & KEY_BREAK))
+		{
+			DeviceExtension->TabPressed = FALSE;
+
+			if (InputData->MakeCode == 0x25)
+			{
+				/* An unhandled INT 3 would bugcheck at keyboard IRQL. */
+				if (KD_DEBUGGER_ENABLED && !KD_DEBUGGER_NOT_PRESENT)
+					DbgBreakPointWithStatus(DBG_STATUS_SYSRQ);
+			}
+			else if (InputData->MakeCode == 0x30)
+			{
+				/* b - Bugcheck */
+				KeBugCheck(MANUALLY_INITIATED_CRASH);
+			}
+			else
+			{
+			    /* Send request to the kernel debugger.
+			     * Unknown requests will be ignored. */
+			    KdSystemDebugControl(' soR',
+			                         (PVOID)(ULONG_PTR)InputData->MakeCode,
+			                         0,
+			                         NULL,
+			                         0,
+			                         NULL,
+			                         KernelMode);
+			}
+		}
+	}
 
 	DeviceExtension->KeyboardHook.QueueKeyboardPacket(DeviceExtension->KeyboardHook.CallContext);
 
