@@ -10,6 +10,8 @@
 #include <string.h>
 typedef uint32_t ULONG;
 typedef uint64_t ULONGLONG;
+typedef int32_t LONG;
+typedef int64_t LONGLONG;
 #define FIELD_OFFSET(T,F) offsetof(T,F)
 #define RADEON_HOST_TEST
 #define DmaRead(P) (*(P))

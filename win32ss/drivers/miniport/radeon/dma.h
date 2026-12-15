@@ -11,6 +11,7 @@ typedef struct
     ULONG Ring[RADEON_RING_WORDS];
     ULONG Fence;
     ULONG Probe;
+    ULONG Scratch[3]; /* COPY self-test: WRITE 0, COPY 0 -> 1, COPY 1 -> 2. */
 } RADEON_DMA_MEMORY;
 
 typedef struct
@@ -19,6 +20,7 @@ typedef struct
     volatile ULONG *Rptr, *Wptr, *HdpFlush;
     ULONGLONG Surface, FenceAddress;
     ULONG Family, Width, Height, Pitch, Put, Sequence, Fault;
+    ULONG CanCopy; /* Set by RadeonDmaProbe once dependent COPYs read back. */
 } RADEON_DMA_QUEUE;
 
 /* The caller owns the engine, pins coherent memory, initializes the DMA
@@ -28,3 +30,4 @@ int RadeonDmaBind(RADEON_DMA_QUEUE *Q, ULONG Family, volatile RADEON_DMA_MEMORY 
                   ULONGLONG Surface, ULONG Width, ULONG Height, ULONG Pitch, ULONG Bytes);
 int RadeonDmaProbe(RADEON_DMA_QUEUE *Q);
 int RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size);
+int RadeonDmaBlit(RADEON_DMA_QUEUE *Q, const FB_BLIT *B, ULONG Size);
