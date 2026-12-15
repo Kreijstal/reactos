@@ -15,6 +15,7 @@ list(APPEND SOURCE
     DeviceIoControl.c
     DiskLargeTransfer.c
     DnsHostnameToComputerName.c
+    DynamicTimeZone.c
     dosdev.c
     EnumSystemCodePages.c
     ExceptionFpuState.c

@@ -631,6 +631,71 @@ SetTimeZoneInformation(CONST TIME_ZONE_INFORMATION *lpTimeZoneInformation)
     return TRUE;
 }
 
+#if (_WIN32_WINNT >= _WIN32_WINNT_VISTA)
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+SetDynamicTimeZoneInformation(CONST DYNAMIC_TIME_ZONE_INFORMATION *lpTimeZoneInformation)
+{
+    static const WCHAR TzInfoKeyName[] =
+        L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation";
+    TIME_ZONE_INFORMATION TimeZoneInformation;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING KeyName, ValueName;
+    HANDLE KeyHandle;
+    DWORD Disabled;
+    SIZE_T Length;
+    NTSTATUS Status;
+
+    /* The leading members are a TIME_ZONE_INFORMATION */
+    RtlCopyMemory(&TimeZoneInformation, lpTimeZoneInformation, sizeof(TimeZoneInformation));
+    if (!SetTimeZoneInformation(&TimeZoneInformation))
+        return FALSE;
+
+    /* Remember which zone this is, for GetDynamicTimeZoneInformation */
+    RtlInitUnicodeString(&KeyName, TzInfoKeyName);
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    Status = NtOpenKey(&KeyHandle, KEY_SET_VALUE, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    for (Length = 0;
+         Length < ARRAYSIZE(lpTimeZoneInformation->TimeZoneKeyName) - 1 &&
+         lpTimeZoneInformation->TimeZoneKeyName[Length];
+         ++Length);
+    {
+        WCHAR Name[ARRAYSIZE(lpTimeZoneInformation->TimeZoneKeyName)];
+        RtlCopyMemory(Name, lpTimeZoneInformation->TimeZoneKeyName, Length * sizeof(WCHAR));
+        Name[Length] = UNICODE_NULL;
+        RtlInitUnicodeString(&ValueName, L"TimeZoneKeyName");
+        Status = NtSetValueKey(KeyHandle, &ValueName, 0, REG_SZ, Name,
+                               (ULONG)(Length + 1) * sizeof(WCHAR));
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Disabled = lpTimeZoneInformation->DynamicDaylightTimeDisabled ? 1 : 0;
+        RtlInitUnicodeString(&ValueName, L"DynamicDaylightTimeDisabled");
+        Status = NtSetValueKey(KeyHandle, &ValueName, 0, REG_DWORD, &Disabled, sizeof(Disabled));
+    }
+    NtClose(KeyHandle);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+    return TRUE;
+}
+#endif /* _WIN32_WINNT >= _WIN32_WINNT_VISTA */
+
 /*
  * @implemented
  */

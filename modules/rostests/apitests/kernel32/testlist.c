@@ -14,6 +14,7 @@ extern void func_DefaultActCtx(void);
 extern void func_DeviceIoControl(void);
 extern void func_DiskLargeTransfer(void);
 extern void func_DnsHostnameToComputerName(void);
+extern void func_DynamicTimeZone(void);
 extern void func_dosdev(void);
 extern void func_EnumSystemCodePages(void);
 extern void func_ExceptionFpuState(void);
@@ -93,6 +94,7 @@ const struct test winetest_testlist[] =
     { "DeviceIoControl",             func_DeviceIoControl },
     { "DiskLargeTransfer",           func_DiskLargeTransfer },
     { "DnsHostnameToComputerName",   func_DnsHostnameToComputerName },
+    { "DynamicTimeZone",             func_DynamicTimeZone },
     { "dosdev",                      func_dosdev },
     { "EnumSystemCodePages",         func_EnumSystemCodePages },
     { "ExceptionFpuState",           func_ExceptionFpuState },
