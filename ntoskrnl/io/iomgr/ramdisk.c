@@ -367,11 +367,15 @@ IopRamdiskSourceElapsed(
  * of it that waits holds, through CDFS, the volume-wide file resource of the
  * boot volume, which every other open and close on that volume needs too --
  * loading the drivers that bring up the disk holding the file among them, so
- * the read would wait forever. Up to here only kernel-mode images have been
- * read from the boot volume, and those have to be in memory anyway (they are
- * loaded holding MmSystemLoadLock); the first user-mode image is ntdll.dll,
- * which PsLocateSystemDll maps next. So wait for the file here, with the
- * system drivers loaded and the disks being enumerated.
+ * the read would wait forever. The disk is enumerated by the PnP worker, and
+ * from IopInitializeSystemDrivers on that same worker loads the drivers of
+ * other devices from the boot volume: loading i8042prt.sys for the keyboard,
+ * whose image was not in memory, stopped it there for good, so that a stick
+ * behind a USB hub was never enumerated. So wait for the file right after
+ * the boot volume is known, while the PnP manager still only uses the boot
+ * drivers the loader put in memory: they bring up the disk, and the file
+ * system recognizer, loaded here, brings up its file system. Its image, and
+ * that of the file system it loads, have to be in the part in memory.
  */
 CODE_SEG("INIT")
 VOID
@@ -379,6 +383,8 @@ NTAPI
 IopWaitForRamdiskSource(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
     UNICODE_STRING ObjectName = RTL_CONSTANT_STRING(DD_RAMDISK_DEVICE_NAME_U);
+    UNICODE_STRING FsRecName =
+        RTL_CONSTANT_STRING(L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Fs_Rec");
     static UNICODE_STRING FileName;
     static RAMDISK_SOURCE_STATUS Found;
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -421,6 +427,11 @@ IopWaitForRamdiskSource(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
         DPRINT1("No RAM disk driver (0x%lx): reading the rest of the boot image will wait\n", Status);
         return;
     }
+
+    /* Opening the file mounts the file system of its partition */
+    Status = ZwLoadDriver(&FsRecName);
+    if (!NT_SUCCESS(Status) && Status != STATUS_IMAGE_ALREADY_LOADED)
+        DPRINT1("Loading the file system recognizer failed: 0x%lx\n", Status);
 
     /* Is the clock interrupt alive? And how fast is the TSC? */
     StartTime = KeQueryInterruptTime();
