@@ -450,6 +450,20 @@ USBSTOR_DataCompletionRoutine(
     }
     else if (USBD_STATUS(Context->Urb.UrbHeader.Status) == USBD_STATUS(USBD_STATUS_STALL_PID))
     {
+        /* A device ends the data stage with a STALL when it has less to
+         * transfer than asked for, mostly for a command it fails. The CSW
+         * and the sense data after the reset say why. */
+        DPRINT1("Data stage of CDB %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x (LUN %u, %s %lu bytes) stalled after %lu bytes\n",
+                Context->cbw.CommandBlock[0], Context->cbw.CommandBlock[1],
+                Context->cbw.CommandBlock[2], Context->cbw.CommandBlock[3],
+                Context->cbw.CommandBlock[4], Context->cbw.CommandBlock[5],
+                Context->cbw.CommandBlock[6], Context->cbw.CommandBlock[7],
+                Context->cbw.CommandBlock[8], Context->cbw.CommandBlock[9],
+                Context->cbw.LUN,
+                (Context->cbw.Flags & 0x80) ? "in" : "out",
+                Context->cbw.DataTransferLength,
+                Context->Urb.UrbBulkOrInterruptTransfer.TransferBufferLength);
+
         ++Context->StallRetryCount;
 
         Request->SrbStatus = SRB_STATUS_DATA_OVERRUN;
