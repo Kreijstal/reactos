@@ -48,6 +48,20 @@ EngpGetDisplayDriverParameters(
     _In_ PGRAPHICS_DEVICE pGraphicsDevice,
     _Out_ PDEVMODEW pdm);
 
+/* Read how a display joins the desktop from its registry settings:
+ * - pbAttach: Attach.ToDesktop; TRUE when the value is absent
+ * - pptlPosition: Attach.RelativeX/Y; *pbPosition is FALSE when absent */
+VOID
+EngpGetDisplayAttachSettings(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _Out_ PBOOL pbAttach,
+    _Out_ PPOINTL pptlPosition,
+    _Out_ PBOOL pbPosition);
+
+/* The graphics device that holds the primary display, or NULL */
+PGRAPHICS_DEVICE
+EngpGetPrimaryGraphicsDevice(VOID);
+
 /* Read acceleration level of a graphics card from registry
  * - pGraphicsDevice: instance of the graphics card
  * - Return value: acceleration level stored in registry */
