@@ -204,6 +204,7 @@ list(APPEND KMTEST_DRV_SOURCE
     rtl/RtlRangeList.c
     win32ss/CddDisplay.c
     win32ss/InbvOwnership.c
+    win32ss/VideoPortFilterRequirements.c
     ${COMMON_SOURCE}
 
     kmtest_drv/kmtest_drv.rc)

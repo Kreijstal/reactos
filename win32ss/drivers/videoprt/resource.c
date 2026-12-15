@@ -89,7 +89,7 @@ IntVideoPortFilterResourceRequirements(
     PVIDEO_ACCESS_RANGE AccessRanges;
     ULONG AccessRangeCount, ListSize, i;
     PIO_RESOURCE_REQUIREMENTS_LIST ResList;
-    PIO_RESOURCE_REQUIREMENTS_LIST OldResList = IrpStack->Parameters.FilterResourceRequirements.IoResourceRequirementList;
+    PIO_RESOURCE_REQUIREMENTS_LIST OldResList;
     PIO_RESOURCE_DESCRIPTOR CurrentDescriptor;
     NTSTATUS Status;
 
@@ -108,6 +108,16 @@ IntVideoPortFilterResourceRequirements(
 
     /* OK, we've got the access ranges now. Let's set up the resource requirements list */
 
+    /*
+     * The drivers below may have replaced the list the PnP manager gave the
+     * stack, so the current one is the list in the IRP status, as on Windows.
+     * The PCI bus puts the interrupt line of the ACPI _PRT there, which the
+     * original list does not have.
+     */
+    OldResList = (PIO_RESOURCE_REQUIREMENTS_LIST)Irp->IoStatus.Information;
+    if (!OldResList)
+        OldResList = IrpStack->Parameters.FilterResourceRequirements.IoResourceRequirementList;
+
     if (OldResList)
     {
         /* Already one there so let's add to it */
@@ -125,6 +135,7 @@ IntVideoPortFilterResourceRequirements(
 
         CurrentDescriptor = (PIO_RESOURCE_DESCRIPTOR)((PUCHAR)ResList + OldResList->ListSize);
 
+        /* Whoever replaces the list frees the one it was handed */
         ExFreePool(OldResList);
         Irp->IoStatus.Information = 0;
     }
