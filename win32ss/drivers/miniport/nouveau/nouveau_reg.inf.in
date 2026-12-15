@@ -1,0 +1,18 @@
+; Boot-time binding for the GF114 (GTX 560 Ti). Without a CriticalDeviceDatabase
+; entry, PnP installs nouveau.inf only after win32k has built the desktop on the
+; uefifb fallback, so the GPU's own heads go unused until the next boot.
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_1200","Service",0x00000000,"nouveau"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_1200","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","ImagePath",0x00020000,"system32\drivers\nouveau.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Video","Service",0x00000000,"nouveau"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","Device Description",0x00000000,"GeForce GTX 560 Ti (Nouveau)"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","InstalledDisplayDrivers",0x00010000,"@NV_DISPLAY@"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","VgaCompatible",0x00010001,0
