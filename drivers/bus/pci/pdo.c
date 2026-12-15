@@ -1759,8 +1759,9 @@ PdoFilterResourceRequirements(
             DeviceExtension->PciDevice->PciConfig.u.type0.InterruptPin,
             SystemIrq, SystemIrq, IsLevelTriggered, IsActiveLow);
 
-    /* The PnP manager owns OldList and frees the list it gets back via
-     * Irp->IoStatus.Information; do not free OldList here. */
+    /* Whoever replaces the list frees the one it was handed, as on Windows.
+     * The PnP manager keeps the list it gets back and drops the old one. */
+    ExFreePool(OldList);
     Irp->IoStatus.Information = (ULONG_PTR)NewList;
     return STATUS_SUCCESS;
 }
