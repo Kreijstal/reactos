@@ -24,10 +24,47 @@
 #include "../rosmesa.h"
 #endif
 
+#ifdef RADEON_ARUBA_GFX_PROBE
+#include "../../miniport/radeon/aruba_test.h"
+
+static ULONG APIENTRY
+FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
+               ULONG OutputSize, PVOID Output)
+{
+   PPDEV Dev;
+   ULONG Returned = 0;
+
+   if (Escape != ARUBA_QUERY_TEST && Escape != ARUBA_QUERY_UPLOADS)
+      return RosMesaEscape(Surface, Escape, InputSize, Input, OutputSize, Output);
+
+   if (!Surface || !Surface->dhpdev || InputSize || !Output)
+      return 0;
+   Dev = (PPDEV)Surface->dhpdev;
+   if (Surface->hsurf != Dev->hSurfEng)
+      return 0;
+   if (Escape == ARUBA_QUERY_UPLOADS)
+   {
+      ULONG Count;
+      if (OutputSize != sizeof(Count))
+         return 0;
+      Count = Dev->CompletedUploads;
+      RtlCopyMemory(Output, &Count, sizeof(Count));
+      return sizeof(Count);
+   }
+   if (OutputSize != sizeof(ARUBA_TEST_RESULT) ||
+       EngDeviceIoControl(Dev->hDriver, IOCTL_ARUBA_QUERY_TEST, NULL, 0,
+                          Output, OutputSize, &Returned) || Returned != OutputSize)
+      return 0;
+   return Returned;
+}
+#endif
+
 static DRVFN DrvFunctionTable[] =
 {
    {INDEX_DrvBitBlt, (PFN)DrvBitBlt},
-#ifdef FRAMEBUF_MESA
+#ifdef RADEON_ARUBA_GFX_PROBE
+   {INDEX_DrvEscape, (PFN)FramebufEscape},
+#elif defined(FRAMEBUF_MESA)
    {INDEX_DrvEscape, (PFN)RosMesaEscape},
 #endif
    {INDEX_DrvEnablePDEV, (PFN)DrvEnablePDEV},

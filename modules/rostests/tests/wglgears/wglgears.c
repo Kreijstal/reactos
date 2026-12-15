@@ -33,6 +33,7 @@
  */
 #include <windows.h>
 #include <GL/gl.h>
+#include "../../../../win32ss/drivers/miniport/radeon/aruba_test.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -275,6 +276,8 @@ init(void)
 
 static BOOL animate = TRUE, resized = TRUE, repaint = TRUE;
 static HANDLE log_file = INVALID_HANDLE_VALUE;
+static BOOL timing;
+static LARGE_INTEGER timer_frequency;
 
 static void
 report(const char *format, ...)
@@ -357,8 +360,48 @@ verify_window(HDC dc, int width, int height, const GLubyte *rgba)
    return colored > 0 && mismatches * 20 <= samples;
 }
 
+/* Only the diagnostic run forces completion before presentation. With the
+ * normal pipeline SwapBuffers may include outstanding renderer work. */
+static double
+milliseconds(void)
+{
+   LARGE_INTEGER counter;
+   QueryPerformanceCounter(&counter);
+   return 1000.0 * counter.QuadPart / timer_frequency.QuadPart;
+}
+
+typedef struct
+{
+   double elapsed;
+   ULONG uploads;
+   BOOL counted;
+} PRESENT_TIME;
+
 static BOOL
-verify_and_swap(HDC dc, int width, int height, DWORD frame)
+present(HDC dc, PRESENT_TIME *sample)
+{
+   double start;
+   ULONG before, after;
+   BOOL ok;
+
+   if (!timing)
+      return SwapBuffers(dc);
+   sample->counted = ExtEscape(dc, ARUBA_QUERY_UPLOADS, 0, NULL,
+                               sizeof(before), (LPSTR)&before) == sizeof(before);
+   start = milliseconds();
+   ok = SwapBuffers(dc);
+   sample->elapsed = milliseconds() - start;
+   if (sample->counted) {
+      sample->counted = ExtEscape(dc, ARUBA_QUERY_UPLOADS, 0, NULL,
+                                  sizeof(after), (LPSTR)&after) == sizeof(after);
+      if (sample->counted)
+         sample->uploads = after - before;
+   }
+   return ok;
+}
+
+static BOOL
+verify_and_swap(HDC dc, int width, int height, DWORD frame, PRESENT_TIME *sample)
 {
    SIZE_T pixels = (SIZE_T)width * height, i;
    SIZE_T side = min(width, height), threshold = side * side / 100;
@@ -388,7 +431,7 @@ verify_and_swap(HDC dc, int width, int height, DWORD frame)
           frame, width, height, (DWORD)red, (DWORD)green, (DWORD)blue, hash);
    if (frame == 1) initial_hash = hash;
    ok = red > threshold && green > threshold && blue > threshold &&
-        (frame != 2 || hash != initial_hash) && SwapBuffers(dc) &&
+        (frame != 2 || hash != initial_hash) && present(dc, sample) &&
         verify_window(dc, width, height, rgba);
    free(rgba);
    return ok;
@@ -405,6 +448,8 @@ run(HWND wnd, HDC dc, DWORD limit, BOOL verify, BOOL uncapped)
    next_frame = start = previous = interval = GetTickCount();
    while (!limit || frames < limit) {
       DWORD now, elapsed;
+      double begin = 0, rendered = 0;
+      PRESENT_TIME sample = {0};
       BOOL check;
       GLenum error;
       while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -455,7 +500,13 @@ run(HWND wnd, HDC dc, DWORD limit, BOOL verify, BOOL uncapped)
       angle = rotation / 100.0f;
       previous = now;
       repaint = FALSE;
+      if (timing)
+         begin = milliseconds();
       draw();
+      if (timing) {
+         glFinish();
+         rendered = milliseconds();
+      }
       ++frames;
       error = glGetError();
       if (error != GL_NO_ERROR) {
@@ -463,9 +514,19 @@ run(HWND wnd, HDC dc, DWORD limit, BOOL verify, BOOL uncapped)
          return FALSE;
       }
       check |= verify && (frames <= 2 || frames == limit || !(frames % 600));
-      if (!(check ? verify_and_swap(dc, width, height, frames) : SwapBuffers(dc))) {
+      if (!(check ? verify_and_swap(dc, width, height, frames, &sample)
+                  : present(dc, &sample))) {
          report("FAIL frame %lu %s\n", frames, check ? "verification or swap" : "swap");
          return FALSE;
+      }
+      if (timing) {
+         double end = milliseconds();
+         if (frames <= 2 || frames == limit || end - begin >= 250.0) {
+            report("frame %lu (ms)  draw %.1f  swap %.1f  other %.1f\n",
+                   frames, rendered - begin, sample.elapsed, end - rendered - sample.elapsed);
+            if (sample.counted)
+               report("display uploads during swap: %lu\n", sample.uploads);
+         }
       }
       ++interval_frames;
       now = GetTickCount();
@@ -492,6 +553,7 @@ main(int argc, char **argv)
    RECT bounds = {0, 0, 300, 300};
    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
    DWORD limit = 0;
+   BOOL requireAruba = FALSE;
    BOOL verify = FALSE, uncapped = FALSE, info = FALSE, success = FALSE;
    HWND wnd = NULL;
    HDC dc = NULL;
@@ -503,8 +565,12 @@ main(int argc, char **argv)
    for (i = 1; i < argc; ++i) {
       if (!strcmp(argv[i], "-info"))
          info = TRUE;
+      else if (!strcmp(argv[i], "-aruba"))
+         requireAruba = TRUE;
       else if (!strcmp(argv[i], "-verify"))
          verify = TRUE;
+      else if (!strcmp(argv[i], "-timing"))
+         timing = TRUE;
       else if (!strcmp(argv[i], "-uncapped"))
          uncapped = TRUE;
       else if (!strcmp(argv[i], "-log") && i + 1 < argc)
@@ -523,9 +589,13 @@ main(int argc, char **argv)
       } else {
 usage:
          puts("wglgears [-info] [-size 128..4096] [-uncapped] [-frames N] "
-              "[-verify] [-log FILE]\nArrows rotate, A pauses, Esc exits.");
+              "[-verify] [-timing] [-aruba] [-log FILE]\nArrows rotate, A pauses, Esc exits.");
          return EXIT_FAILURE;
       }
+   }
+   if (timing && (!QueryPerformanceFrequency(&timer_frequency) || timer_frequency.QuadPart <= 0)) {
+      fputs("No performance counter available for -timing\n", stderr);
+      return EXIT_FAILURE;
    }
    if (log_name) {
       log_file = CreateFileA(log_name, GENERIC_WRITE, FILE_SHARE_READ,
@@ -537,6 +607,22 @@ usage:
    }
 
    report("wglgears starting\n");
+   if (info) {
+      DISPLAY_DEVICEA adapter;
+      DWORD index;
+
+      report("Desktop %dx%d\n", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+      for (index = 0; ; ++index) {
+         memset(&adapter, 0, sizeof(adapter));
+         adapter.cb = sizeof(adapter);
+         if (!EnumDisplayDevicesA(NULL, index, &adapter, 0))
+            break;
+         if (adapter.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) {
+            report("Primary display: %s (%s)\n", adapter.DeviceString, adapter.DeviceName);
+            break;
+         }
+      }
+   }
    wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW;
    wc.lpfnWndProc = window_proc;
    wc.hInstance = GetModuleHandleA(NULL);
@@ -557,6 +643,32 @@ usage:
    dc = GetDC(wnd);
    if (!dc)
       goto done;
+   if (requireAruba)
+   {
+      static const char *const stages[] = {
+         "no DMA0 proof", "no private VRAM", "preflight", "halt", "firmware",
+         "ring setup", "ME init", "draw", "readback", "cleanup", "PASS"
+      };
+      ARUBA_TEST_RESULT test = {0};
+      step = "Aruba CP0 probe";
+      if (ExtEscape(dc, ARUBA_QUERY_TEST, 0, NULL, sizeof(test), (LPSTR)&test) != sizeof(test) ||
+          test.Stage >= sizeof(stages) / sizeof(stages[0]))
+      {
+         report("Aruba CP0 result unavailable (requires the probe build and mesafb)\n");
+         goto done;
+      }
+      report("Aruba CP0 triangle: %s, pixels %lu, mismatches %lu\n"
+             "GRBM %08lx initial ME %08lx RLC %08lx occupied %lx RP %lu WP %lu EOP %08lx\n",
+             stages[test.Stage], test.Pixels, test.Errors, test.Grbm, test.Me, test.Rlc,
+             test.Occupied, test.Rptr, test.Wptr, test.Fence);
+      if (test.Stage == ArubaNoDma)
+         report("DMA0 unavailable: %.63s\n", test.DmaFailure);
+      if (test.ConflictRegister)
+         report("CP0 conflict at register %04lx, value %08lx\n",
+                test.ConflictRegister, test.ConflictValue);
+      if (test.Stage != ArubaPassed)
+         goto done;
+   }
    request.nSize = sizeof(request);
    request.nVersion = 1;
    request.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;

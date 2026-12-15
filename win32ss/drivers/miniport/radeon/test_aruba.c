@@ -223,6 +223,7 @@ static void Rejections(void)
     REFUSE(R(0x6804) = 2);
     REFUSE(R(0x6e70 + 0xc00) = 1);
     REFUSE(R(0x6834) = 1360);
+    assert(!strcmp(Engine.Failure, "CRTC0 scanout validation failed"));
     REFUSE(R(0x1410) = 1);
     REFUSE(R(0x2024) = 0x125f1240);
 #undef REFUSE
@@ -247,6 +248,7 @@ static void Faults(void)
     Prepare();
     Failure = NO_FENCE;
     assert(!Start() && Engine.Blocked && !Copies && Probes == 1);
+    assert(!strcmp(Engine.Failure, "private WRITE or FENCE failed"));
     assert(!memcmp(Regs, Initial, sizeof(Regs)));
     Prepare();
     Failure = STALL;
@@ -297,7 +299,8 @@ typedef struct { int32_t left, top, right, bottom; } RECTL;
 typedef struct { int32_t x, y; } POINTL;
 typedef struct { ULONG iDComplexity; } CLIPOBJ;
 typedef struct { ULONG flXlate; } XLATEOBJ;
-typedef struct { ULONG hDriver, hSurfEng, HasUpload; } *PPDEV;
+typedef struct { ULONG hDriver, hSurfEng, HasUpload, CompletedUploads; } *PPDEV;
+#define _InterlockedIncrement(P) __atomic_add_fetch((P), 1, __ATOMIC_SEQ_CST)
 typedef struct
 {
     PPDEV dhpdev;
@@ -381,6 +384,9 @@ static void Display(const char *FileName)
     Failure = LATE_RPTR;
 #define BLIT() DrvBitBlt(&Dst, &Src, NULL, NULL, NULL, &Rect, &Origin, NULL, NULL, NULL, 0xcccc)
     assert(BLIT() && Copies == 1536 && !Software);
+#ifdef RADEON_ARUBA_GFX_PROBE
+    assert(Dev->CompletedUploads == Copies);
+#endif
     for (I = 0; I < 768; ++I)
     {
         assert(!memcmp(Screen[I], Image[I], 1366 * 4));
@@ -390,15 +396,22 @@ static void Display(const char *FileName)
     assert(RadeonArubaStop(&Engine) && !RadeonArubaReady(&Engine));
     assert(!memcmp(Regs, Initial, sizeof(Regs)));
     assert(Start() && Probes == 2);
+    /* A 300x300 compatible bitmap models the default wglgears window.
+     * The per-display counter must survive a queue restart. */
+    Rect.right = Rect.bottom = 300;
+    assert(BLIT() && Copies == 1536 + 300 && !Software);
+#ifdef RADEON_ARUBA_GFX_PROBE
+    assert(Dev->CompletedUploads == Copies);
+#endif
     Src.pvScan0 = Image[767];
     Src.lDelta = -(int32_t)PITCH;
     Rect.bottom = 2;
     Rect.right = 119;
     Origin.x = 5;
-    assert(BLIT() && Copies == 1538 && !Software);
+    assert(BLIT() && Copies == 1838 && !Software);
     assert(!memcmp(Screen[1], &Image[766][5], 119 * 4));
     Src.fjBitmap = BMF_USERMEM;
-    assert(BLIT() && Software == 1 && Copies == 1538);
+    assert(BLIT() && Software == 1 && Copies == 1838);
     Src.fjBitmap = 0;
     FailUpload = 1;
     assert(!BLIT() && Software == 1);
@@ -410,15 +423,25 @@ static void Display(const char *FileName)
     assert(Start());
     Failure = STALL;
     assert(!BLIT() && Software == 2 && Engine.Uncertain);
+#ifdef RADEON_ARUBA_GFX_PROBE
+    assert(Dev->CompletedUploads == 1838);
+#endif
     assert(!Start() && !(R(0xd000) & 1));
     free(Dev);
-    puts("PASS probe, 1536 display uploads, padding, drain, restore, restart, bottom-up and fault fallback");
+    puts("PASS probe, 1536 panel and 300 window uploads, padding, drain, restore, restart, bottom-up and fault fallback");
 }
+
+#ifdef RADEON_ARUBA_GFX_PROBE
+#include "test_aruba_gfx.h"
+#endif
 
 int main(int argc, char **argv)
 {
     Rejections();
     Faults();
+#ifdef RADEON_ARUBA_GFX_PROBE
+    GraphicsTests();
+#endif
     Display(argc > 1 ? argv[1] : NULL);
     return 0;
 }
