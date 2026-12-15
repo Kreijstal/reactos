@@ -15,6 +15,10 @@ DBG_DEFAULT_CHANNEL(EngDev);
 static PGRAPHICS_DEVICE gpPrimaryGraphicsDevice;
 static PGRAPHICS_DEVICE gpVgaGraphicsDevice;
 
+/* Fallback displays that are not used because another display drives the
+ * desktop. They stay registered, so they are not opened again. */
+static PGRAPHICS_DEVICE gpDetachedGraphicsDeviceFirst = NULL;
+
 static PGRAPHICS_DEVICE gpGraphicsDeviceFirst = NULL;
 static PGRAPHICS_DEVICE gpGraphicsDeviceLast = NULL;
 static HSEMAPHORE ghsemGraphicsDeviceList;
@@ -66,12 +70,15 @@ InitDeviceImpl(VOID)
     return STATUS_SUCCESS;
 }
 
+/* Read the name of the service that drives a graphics device */
 static
 BOOLEAN
-EngpHasVgaDriver(
-    _In_ PGRAPHICS_DEVICE pGraphicsDevice)
+EngpGetServiceName(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _Out_writes_(cchServiceName) PWSTR pwszServiceName,
+    _In_ ULONG cchServiceName)
 {
-    WCHAR awcDeviceKey[256], awcServiceName[100];
+    WCHAR awcDeviceKey[256];
     PWSTR lastBkSlash;
     NTSTATUS Status;
     ULONG cbValue;
@@ -91,7 +98,7 @@ EngpHasVgaDriver(
     ZwClose(hkey);
     if (!NT_SUCCESS(Status))
     {
-        ERR("Could not read '%S' registry value: 0x%08lx\n", Status);
+        ERR("Could not read '%S' registry value: 0x%08lx\n", pGraphicsDevice->szNtDeviceName, Status);
         return FALSE;
     }
 
@@ -99,7 +106,7 @@ EngpHasVgaDriver(
     lastBkSlash = wcsrchr(awcDeviceKey, L'\\');
     if (!lastBkSlash)
     {
-        ERR("Invalid registry key '%S'\n", lastBkSlash);
+        ERR("Invalid registry key '%S'\n", awcDeviceKey);
         return FALSE;
     }
     if (!NT_SUCCESS(RtlStringCchCopyW(lastBkSlash + 1,
@@ -119,8 +126,8 @@ EngpHasVgaDriver(
     }
 
     /* Read service name */
-    cbValue = sizeof(awcServiceName);
-    Status = RegQueryValue(hkey, L"Service", REG_SZ, awcServiceName, &cbValue);
+    cbValue = cchServiceName * sizeof(WCHAR);
+    Status = RegQueryValue(hkey, L"Service", REG_SZ, pwszServiceName, &cbValue);
     ZwClose(hkey);
     if (!NT_SUCCESS(Status))
     {
@@ -128,8 +135,72 @@ EngpHasVgaDriver(
         return FALSE;
     }
 
+    return TRUE;
+}
+
+static
+BOOLEAN
+EngpHasVgaDriver(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice)
+{
+    WCHAR awcServiceName[100];
+
+    if (!EngpGetServiceName(pGraphicsDevice, awcServiceName, ARRAYSIZE(awcServiceName)))
+        return FALSE;
+
     /* Device is using VGA driver if service name is 'VGASave' (case insensitive) */
     return (_wcsicmp(awcServiceName, L"VGASave") == 0);
+}
+
+/*
+ * A fallback display is one that the system provides so that a desktop
+ * exists even without a driver for the display hardware: VgaSave on a BIOS
+ * machine, uefifb (the GOP framebuffer, or a headless surface when the
+ * firmware has none) on a UEFI one. Like VgaSave on Windows, such a device
+ * belongs to the "Video Save" load order group and is not bound to a device
+ * of a hardware bus. The VGA/VBE PnP driver shares the group, but drives a
+ * real PCI display adapter.
+ */
+static
+BOOLEAN
+EngpIsFallbackDisplay(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice)
+{
+    WCHAR awcServiceName[100], awcKey[160], awcGroup[32], awcEnumerator[16];
+    NTSTATUS Status;
+    ULONG cbValue;
+    HKEY hkey;
+
+    if (!EngpGetServiceName(pGraphicsDevice, awcServiceName, ARRAYSIZE(awcServiceName)))
+        return FALSE;
+
+    if (_wcsicmp(awcServiceName, L"VGASave") == 0)
+        return TRUE;
+
+    /* Read the load order group of the service */
+    Status = RtlStringCchPrintfW(awcKey, ARRAYSIZE(awcKey),
+                                 L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\%s",
+                                 awcServiceName);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+    Status = RegOpenKey(awcKey, &hkey);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+    cbValue = sizeof(awcGroup);
+    Status = RegQueryValue(hkey, L"Group", REG_SZ, awcGroup, &cbValue);
+    ZwClose(hkey);
+    if (!NT_SUCCESS(Status) || _wcsicmp(awcGroup, L"Video Save") != 0)
+        return FALSE;
+
+    /* A legacy device has no PDO; a detected one hangs off the root bus */
+    if (!pGraphicsDevice->PhysDeviceHandle)
+        return TRUE;
+    Status = IoGetDeviceProperty(pGraphicsDevice->PhysDeviceHandle,
+                                 DevicePropertyEnumeratorName,
+                                 sizeof(awcEnumerator),
+                                 awcEnumerator,
+                                 &cbValue);
+    return NT_SUCCESS(Status) && _wcsicmp(awcEnumerator, L"Root") == 0;
 }
 
 /*
@@ -233,6 +304,14 @@ EngpIsVideoDeviceRegistered(
         }
     }
 
+    for (pGraphicsDevice = gpDetachedGraphicsDeviceFirst;
+         pGraphicsDevice && !bFound;
+         pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
+    {
+        if (_wcsicmp(pGraphicsDevice->szNtDeviceName, pwszNtDeviceName) == 0)
+            bFound = TRUE;
+    }
+
     EngReleaseSemaphore(ghsemGraphicsDeviceList);
 
     return bFound;
@@ -328,11 +407,19 @@ EngpUpdateGraphicsDeviceList(VOID)
         /* Lock list */
         EngAcquireSemaphore(ghsemGraphicsDeviceList);
 
+        /* Base video runs on the fallback displays: bring back the detached ones */
+        while (gpDetachedGraphicsDeviceFirst)
+        {
+            pGraphicsDevice = gpDetachedGraphicsDeviceFirst;
+            gpDetachedGraphicsDeviceFirst = pGraphicsDevice->pNextGraphicsDevice;
+            EngpLinkGraphicsDevice(pGraphicsDevice);
+        }
+
         /* Remove every device from linked list, except base-video one */
         pGraphicsDevice = gpGraphicsDeviceFirst;
         while (pGraphicsDevice)
         {
-            if (!EngpHasVgaDriver(pGraphicsDevice))
+            if (!EngpIsFallbackDisplay(pGraphicsDevice))
             {
                 /* Not base-video device. Remove it */
                 pToDelete = pGraphicsDevice;
@@ -354,23 +441,47 @@ EngpUpdateGraphicsDeviceList(VOID)
         EngReleaseSemaphore(ghsemGraphicsDeviceList);
     }
 
-    /* Choose a primary device (if none already exists) */
-    if (!gpPrimaryGraphicsDevice)
+    /* Choose a primary device (if none already exists). A fallback display
+     * is only the primary one while no other display can be. Until the
+     * desktop has been created, a display that registered late still
+     * replaces a fallback primary. */
+    if (!gpPrimaryGraphicsDevice ||
+        (!gpmdev && EngpIsFallbackDisplay(gpPrimaryGraphicsDevice)))
     {
         for (pGraphicsDevice = gpGraphicsDeviceFirst;
              pGraphicsDevice;
              pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
         {
-            if (!EngpHasVgaDriver(pGraphicsDevice))
+            if (!EngpIsFallbackDisplay(pGraphicsDevice))
             {
                 pNewPrimaryGraphicsDevice = pGraphicsDevice;
                 break;
             }
         }
-        if (!pNewPrimaryGraphicsDevice)
-            pNewPrimaryGraphicsDevice = gpGraphicsDeviceFirst;
+        if (!pNewPrimaryGraphicsDevice && !gpPrimaryGraphicsDevice)
+        {
+            /* Only fallback displays: prefer VgaSave, like before */
+            for (pGraphicsDevice = gpGraphicsDeviceFirst;
+                 pGraphicsDevice;
+                 pGraphicsDevice = pGraphicsDevice->pNextGraphicsDevice)
+            {
+                if (EngpHasVgaDriver(pGraphicsDevice))
+                {
+                    pNewPrimaryGraphicsDevice = pGraphicsDevice;
+                    break;
+                }
+            }
+            if (!pNewPrimaryGraphicsDevice)
+                pNewPrimaryGraphicsDevice = gpGraphicsDeviceFirst;
+        }
         if (pNewPrimaryGraphicsDevice)
         {
+            if (gpPrimaryGraphicsDevice)
+            {
+                TRACE("%S replaces the fallback primary display %S\n",
+                      pNewPrimaryGraphicsDevice->szNtDeviceName, gpPrimaryGraphicsDevice->szNtDeviceName);
+                gpPrimaryGraphicsDevice->StateFlags &= ~DISPLAY_DEVICE_PRIMARY_DEVICE;
+            }
             pNewPrimaryGraphicsDevice->StateFlags |= DISPLAY_DEVICE_PRIMARY_DEVICE;
             gpPrimaryGraphicsDevice = pNewPrimaryGraphicsDevice;
         }
@@ -396,7 +507,46 @@ EngpUpdateGraphicsDeviceList(VOID)
         EngReleaseSemaphore(ghsemGraphicsDeviceList);
     }
 
+    /* The other fallback displays take no part in the desktop: like VgaSave
+     * on Windows, they are neither attached nor enumerated. A headless
+     * fallback surface must not show up as a phantom monitor. */
+    if (gpPrimaryGraphicsDevice)
+    {
+        PGRAPHICS_DEVICE pNext;
+
+        EngAcquireSemaphore(ghsemGraphicsDeviceList);
+        for (pGraphicsDevice = gpGraphicsDeviceFirst; pGraphicsDevice; pGraphicsDevice = pNext)
+        {
+            pNext = pGraphicsDevice->pNextGraphicsDevice;
+            if (pGraphicsDevice == gpPrimaryGraphicsDevice ||
+                !EngpIsFallbackDisplay(pGraphicsDevice))
+            {
+                continue;
+            }
+
+            TRACE("Detaching fallback display %S (%S)\n",
+                  pGraphicsDevice->szWinDeviceName, pGraphicsDevice->szNtDeviceName);
+            ASSERT(!(pGraphicsDevice->StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP));
+            EngpUnlinkGraphicsDevice(pGraphicsDevice);
+            pGraphicsDevice->pNextGraphicsDevice = gpDetachedGraphicsDeviceFirst;
+            gpDetachedGraphicsDeviceFirst = pGraphicsDevice;
+        }
+        EngReleaseSemaphore(ghsemGraphicsDeviceList);
+    }
+
     return STATUS_SUCCESS;
+}
+
+PGRAPHICS_DEVICE
+EngpGetPrimaryGraphicsDevice(VOID)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+
+    EngAcquireSemaphoreShared(ghsemGraphicsDeviceList);
+    pGraphicsDevice = gpPrimaryGraphicsDevice;
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
+
+    return pGraphicsDevice;
 }
 
 /* Open display settings registry key
@@ -483,6 +633,37 @@ EngpGetDisplayDriverParameters(
 
     ZwClose(hKey);
     return Status;
+}
+
+VOID
+EngpGetDisplayAttachSettings(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _Out_ PBOOL pbAttach,
+    _Out_ PPOINTL pptlPosition,
+    _Out_ PBOOL pbPosition)
+{
+    HKEY hKey;
+    DWORD dwAttach, dwX, dwY;
+
+    *pbAttach = TRUE;
+    *pbPosition = FALSE;
+    pptlPosition->x = pptlPosition->y = 0;
+
+    hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+    if (!hKey)
+        return;
+
+    if (RegReadDWORD(hKey, L"Attach.ToDesktop", &dwAttach))
+        *pbAttach = (dwAttach != 0);
+    if (RegReadDWORD(hKey, L"Attach.RelativeX", &dwX) &&
+        RegReadDWORD(hKey, L"Attach.RelativeY", &dwY))
+    {
+        pptlPosition->x = (LONG)dwX;
+        pptlPosition->y = (LONG)dwY;
+        *pbPosition = TRUE;
+    }
+
+    ZwClose(hKey);
 }
 
 DWORD
