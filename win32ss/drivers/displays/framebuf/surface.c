@@ -132,11 +132,16 @@ DrvEnableSurface(
    }
 
    ppdev->hSurfEng = hSurface;
-   ppdev->HasArgbCursor = ppdev->HasArgbCursor &&
+   if (ppdev->HasArgbCursor &&
        !EngDeviceIoControl(ppdev->hDriver, IOCTL_VIDEO_QUERY_POINTER_CAPABILITIES,
                            NULL, 0, &Caps, sizeof(Caps), &ulTemp) &&
        ulTemp >= sizeof(Caps) && (Caps.Flags & VIDEO_MODE_COLOR_POINTER) &&
-       Caps.MaxWidth == 64 && Caps.MaxHeight == 64;
+       Caps.MaxWidth == FRAMEBUF_CURSOR_SIDE && Caps.MaxHeight == FRAMEBUF_CURSOR_SIDE)
+   {
+      /* GreSetPointerShape holds the device lock. Keep one resident buffer
+       * per surface so an input APC never has to fault in fresh pool pages. */
+      ppdev->CursorShape = EngAllocMem(FL_NONPAGED_MEMORY, FRAMEBUF_CURSOR_BYTES, ALLOC_TAG);
+   }
 
    return hSurface;
 
@@ -166,9 +171,13 @@ DrvDisableSurface(
    VIDEO_MEMORY VideoMemory;
    PPDEV ppdev = (PPDEV)dhpdev;
 
-   if (ppdev->HasArgbCursor)
+   if (ppdev->CursorShape)
+   {
       EngDeviceIoControl(ppdev->hDriver, IOCTL_VIDEO_DISABLE_POINTER,
                          NULL, 0, NULL, 0, &ulTemp);
+      EngFreeMem(ppdev->CursorShape);
+      ppdev->CursorShape = NULL;
+   }
    EngDeleteSurface(ppdev->hSurfEng);
    ppdev->hSurfEng = NULL;
 
