@@ -46,12 +46,13 @@ BuildArgbCursor(PVIDEO_POINTER_ATTRIBUTES Shape, SURFOBJ *Mask,
       Width = Mask->sizlBitmap.cx;
       Height = Mask->sizlBitmap.cy / 2;
    }
-   if (Width <= 0 || Height <= 0 || Width > 64 || Height > 64)
+   if (Width <= 0 || Height <= 0 ||
+       Width > FRAMEBUF_CURSOR_SIDE || Height > FRAMEBUF_CURSOR_SIDE)
       return FALSE;
 
    for (Row = 0; Row < Height; ++Row)
    {
-      PULONG Dest = (PULONG)Shape->Pixels + Row * 64;
+      PULONG Dest = (PULONG)Shape->Pixels + Row * FRAMEBUF_CURSOR_SIDE;
       if (Color)
       {
          memcpy(Dest, (BYTE *)Color->pvScan0 + Row * Color->lDelta,
@@ -90,12 +91,11 @@ DrvSetPointerShape(
 {
    PPDEV Dev = (PPDEV)pso->dhpdev;
    PVIDEO_POINTER_ATTRIBUTES Shape;
-   ULONG Bytes = FIELD_OFFSET(VIDEO_POINTER_ATTRIBUTES, Pixels) + 64 * 64 * sizeof(ULONG);
    ULONG Returned;
-   ULONG Result = SPS_DECLINE;
 
-   if (!Dev || !Dev->HasArgbCursor)
-      return EngSetPointerShape(pso, psoMask, psoColor, pxlo, xHot, yHot, x, y, prcl, fl);
+   /* IntEngSetPointerShape supplies the software cursor on decline. */
+   if (!Dev || !Dev->CursorShape)
+      return SPS_DECLINE;
 
    if (!psoMask && !psoColor)
    {
@@ -104,27 +104,25 @@ DrvSetPointerShape(
       return SPS_ACCEPT_NOEXCLUDE;
    }
 
-   Shape = EngAllocMem(FL_ZERO_MEMORY, Bytes, ALLOC_TAG);
-   if (!Shape)
+   Shape = Dev->CursorShape;
+   /* Clear padding left by a larger shape, including after a failed conversion. */
+   memset(Shape, 0, FRAMEBUF_CURSOR_BYTES);
+   if (!BuildArgbCursor(Shape, psoMask, psoColor, fl))
       return SPS_DECLINE;
-   if (BuildArgbCursor(Shape, psoMask, psoColor, fl))
-   {
-      Shape->Flags = VIDEO_MODE_COLOR_POINTER;
-      Shape->Width = Shape->Height = 64;
-      Shape->WidthInBytes = 64 * sizeof(ULONG);
-      Shape->Enable = x != -1;
-      Shape->Column = (SHORT)(x - xHot);
-      Shape->Row = (SHORT)(y - yHot);
-      if (!EngDeviceIoControl(Dev->hDriver, IOCTL_VIDEO_SET_POINTER_ATTR,
-                              Shape, Bytes, NULL, 0, &Returned))
-      {
-         Dev->CursorHotSpot.x = xHot;
-         Dev->CursorHotSpot.y = yHot;
-         Result = SPS_ACCEPT_NOEXCLUDE;
-      }
-   }
-   EngFreeMem(Shape);
-   return Result;
+
+   Shape->Flags = VIDEO_MODE_COLOR_POINTER;
+   Shape->Width = Shape->Height = FRAMEBUF_CURSOR_SIDE;
+   Shape->WidthInBytes = FRAMEBUF_CURSOR_SIDE * sizeof(ULONG);
+   Shape->Enable = x != -1;
+   Shape->Column = (SHORT)(x - xHot);
+   Shape->Row = (SHORT)(y - yHot);
+   if (EngDeviceIoControl(Dev->hDriver, IOCTL_VIDEO_SET_POINTER_ATTR,
+                          Shape, FRAMEBUF_CURSOR_BYTES, NULL, 0, &Returned))
+      return SPS_DECLINE;
+
+   Dev->CursorHotSpot.x = xHot;
+   Dev->CursorHotSpot.y = yHot;
+   return SPS_ACCEPT_NOEXCLUDE;
 }
 
 VOID APIENTRY
@@ -138,7 +136,7 @@ DrvMovePointer(
    VIDEO_POINTER_POSITION Position;
    ULONG Returned;
 
-   if (!Dev || !Dev->HasArgbCursor)
+   if (!Dev || !Dev->CursorShape)
    {
       EngMovePointer(pso, x, y, prcl);
       return;

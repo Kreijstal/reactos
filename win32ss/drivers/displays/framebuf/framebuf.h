@@ -30,6 +30,10 @@
 
 //#define EXPERIMENTAL_MOUSE_CURSOR_SUPPORT
 
+#define FRAMEBUF_CURSOR_SIDE 64
+#define FRAMEBUF_CURSOR_BYTES (FIELD_OFFSET(VIDEO_POINTER_ATTRIBUTES, Pixels) + \
+                               FRAMEBUF_CURSOR_SIDE * FRAMEBUF_CURSOR_SIDE * sizeof(ULONG))
+
 typedef struct _PDEV
 {
    HANDLE hDriver;
@@ -48,6 +52,7 @@ typedef struct _PDEV
    BOOL HasArgbCursor;
    BOOL HasUpload;
    POINTL CursorHotSpot;
+   PVIDEO_POINTER_ATTRIBUTES CursorShape;
    HPALETTE DefaultPalette;
    PALETTEENTRY *PaletteEntries;
 
