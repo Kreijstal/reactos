@@ -25,4 +25,7 @@ if(ENABLE_NOUVEAU)
     set_property(TARGET nouveau PROPERTY EXCLUDE_FROM_ALL FALSE)
     add_cd_file(TARGET nouveau DESTINATION reactos/system32/drivers FOR all)
     add_cd_file(FILE ${nv_inf} TARGET nouveau_inf_files DESTINATION reactos/inf FOR all)
+    # Bind the GF114 at boot, before win32k builds the desktop (bug 1789).
+    configure_file(nouveau_reg.inf.in nouveau_reg.inf @ONLY)
+    add_registry_inf(${CMAKE_CURRENT_BINARY_DIR}/nouveau_reg.inf)
 endif()
