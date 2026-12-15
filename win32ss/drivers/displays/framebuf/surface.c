@@ -44,6 +44,7 @@ DrvEnableSurface(
    VIDEO_MEMORY_INFORMATION VideoMemoryInfo;
    VIDEO_POINTER_CAPABILITIES Caps;
    ULONG ulTemp;
+   BOOL ShadowWanted;
 #ifdef FRAMEBUF_MESA
    /* mesafb also supports miniports which predate the mode tags. */
    BOOL QueryUpload = TRUE;
@@ -129,12 +130,28 @@ DrvEnableSurface(
       if (!EngDeviceIoControl(ppdev->hDriver, IOCTL_FB_QUERY_BLIT,
                               NULL, 0, &Limit, sizeof(Limit), &ulTemp) &&
           ulTemp == sizeof(Limit) && Limit == (FB_BLIT_COPY | FB_BLIT_FILL))
-      {
           ppdev->BlitCaps = Limit;
-          Hooks |= HOOK_BITBLT;
-      }
    }
-   if (!EngAssociateSurface(hSurface, ppdev->hDevEng, Hooks))
+#ifdef FRAMEBUF_SHADOW
+   ShadowWanted = BitmapType == BMF_32BPP;
+#else
+   ShadowWanted = ppdev->BlitCaps != 0;
+#endif
+   if (ShadowWanted && ppdev->ScreenDelta > 0)
+   {
+      /* GPU moves and fills keep the framebuffer equal to a cached shadow;
+       * the uncached framebuffer is no longer read by GDI. */
+      HSURF Primary = FbShadowEnable(ppdev, ScreenSize);
+      if (Primary)
+      {
+         EngDeleteSurface(hSurface);
+         hSurface = Primary;
+         Hooks = 0;
+      }
+      else
+         ppdev->BlitCaps = 0;
+   }
+   if (!ppdev->psoShadow && !EngAssociateSurface(hSurface, ppdev->hDevEng, Hooks))
    {
       EngDeleteSurface(hSurface);
       goto Unmap;
@@ -189,6 +206,7 @@ DrvDisableSurface(
    }
    EngDeleteSurface(ppdev->hSurfEng);
    ppdev->hSurfEng = NULL;
+   FbShadowDisable(ppdev);
 
 #ifdef EXPERIMENTAL_MOUSE_CURSOR_SUPPORT
    /* Clear all mouse pointer surfaces. */
@@ -239,10 +257,12 @@ DrvAssertMode(
 	     IntSetPalette(dhpdev, ppdev->PaletteEntries, 0, 256);
       }
 
+      FbShadowAssert(ppdev, TRUE);
       return TRUE;
    }
    else
    {
+      FbShadowAssert(ppdev, FALSE);
       /*
        * Call the miniport driver to reset the device to a known state.
        */
