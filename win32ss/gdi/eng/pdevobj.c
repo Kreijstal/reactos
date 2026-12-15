@@ -550,6 +550,13 @@ PDEVOBJ_Create(
     /* FIXME! */
     ppdev->flFlags = PDEV_DISPLAY;
 
+    if (ldevtype == LDEV_DEVICE_META)
+    {
+        /* The meta device spans the desktop of the MDEV given as devmode */
+        ppdev->flFlags |= PDEV_META_DEVICE;
+        MDEVOBJ_vGetDesktopSize((PMDEVOBJ)pdm, &ppdev->szlMetaRes);
+    }
+
     /* HACK: Don't use the pointer */
     ppdev->Pointer.Exclude.right = -1;
 
@@ -652,7 +659,11 @@ PDEVOBJ_bDynamicModeChange(
         GDIINFO gdiinfo;
         DEVINFO devinfo;
         DWORD StateFlags;
+        SIZEL szlMetaRes;
     } temp;
+
+    /* Both are display devices, or both meta devices */
+    ASSERT((ppdev->flFlags & PDEV_META_DEVICE) == (ppdev2->flFlags & PDEV_META_DEVICE));
 
     /* Exchange driver functions */
     temp.pfn = ppdev->pfn;
@@ -683,10 +694,20 @@ PDEVOBJ_bDynamicModeChange(
     /* Exchange DEVMODE */
     SwitchPointer(&ppdev->pdmwDev, &ppdev2->pdmwDev);
 
-    /* Exchange state flags */
-    temp.StateFlags = ppdev->pGraphicsDevice->StateFlags;
-    ppdev->pGraphicsDevice->StateFlags = ppdev2->pGraphicsDevice->StateFlags;
-    ppdev2->pGraphicsDevice->StateFlags = temp.StateFlags;
+    if (ppdev->flFlags & PDEV_META_DEVICE)
+    {
+        /* Exchange the size of the desktop */
+        temp.szlMetaRes = ppdev->szlMetaRes;
+        ppdev->szlMetaRes = ppdev2->szlMetaRes;
+        ppdev2->szlMetaRes = temp.szlMetaRes;
+    }
+    else
+    {
+        /* Exchange state flags */
+        temp.StateFlags = ppdev->pGraphicsDevice->StateFlags;
+        ppdev->pGraphicsDevice->StateFlags = ppdev2->pGraphicsDevice->StateFlags;
+        ppdev2->pGraphicsDevice->StateFlags = temp.StateFlags;
+    }
 
     /* Notify each driver instance of its new HDEV association */
     ppdev->pfn.CompletePDEV(ppdev->dhpdev, (HDEV)ppdev);
@@ -729,8 +750,11 @@ PDEVOBJ_bSwitchMode(
         goto leave;
     }
 
-    /* 2. Create new PDEV */
-    ppdevTmp = PDEVOBJ_Create(ppdev->pGraphicsDevice, pdm, 0, LDEV_DEVICE_DISPLAY);
+    /* 2. Create new PDEV. The devmode of a meta device is its MDEV. */
+    if (ppdev->flFlags & PDEV_META_DEVICE)
+        ppdevTmp = PDEVOBJ_Create(NULL, pdm, 0, LDEV_DEVICE_META);
+    else
+        ppdevTmp = PDEVOBJ_Create(ppdev->pGraphicsDevice, pdm, 0, LDEV_DEVICE_DISPLAY);
     if (!ppdevTmp)
     {
         DPRINT1("Failed to create a new PDEV\n");
@@ -840,6 +864,26 @@ EngpGetPDEV(
     }
 
     /* Release PDEV lock */
+    EngReleaseSemaphore(ghsemPDEV);
+
+    return ppdev;
+}
+
+PPDEVOBJ
+NTAPI
+EngpGetDisplayPDEV(
+    _In_opt_ PUNICODE_STRING pustrDeviceName)
+{
+    PPDEVOBJ ppdev;
+
+    if (pustrDeviceName)
+        return EngpGetPDEV(pustrDeviceName);
+
+    /* The primary display is the first one of the desktop */
+    EngAcquireSemaphoreShared(ghsemPDEV);
+    ppdev = gpmdev ? gpmdev->dev[0].ppdev : NULL;
+    if (ppdev)
+        PDEVOBJ_vReference(ppdev);
     EngReleaseSemaphore(ghsemPDEV);
 
     return ppdev;
@@ -966,6 +1010,9 @@ PDEVOBJ_lChangeDisplaySettings(
             }
         }
 
+        /* Place the displays on the desktop */
+        MDEVOBJ_vLayout(pmdev);
+
         if (pmdev->cDev == 1)
         {
             pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
@@ -976,8 +1023,15 @@ PDEVOBJ_lChangeDisplaySettings(
             pmdev->ppdevGlobal = PDEVOBJ_Create(NULL, (PDEVMODEW)pmdev, 0, LDEV_DEVICE_META);
             if (!pmdev->ppdevGlobal)
             {
-                WARN("Failed to create meta-device. Using only first display\n");
-                PDEVOBJ_vReference(pmdev->dev[0].ppdev);
+                ULONG k;
+
+                ERR("Failed to create meta-device. Using only first display\n");
+                for (k = 1; k < pmdev->cDev; k++)
+                {
+                    pmdev->dev[k].ppdev->pGraphicsDevice->StateFlags &= ~DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+                    PDEVOBJ_vRelease(pmdev->dev[k].ppdev);
+                }
+                pmdev->cDev = 1;
                 pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
             }
         }

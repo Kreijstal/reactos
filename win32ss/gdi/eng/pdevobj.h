@@ -174,6 +174,13 @@ PDEVOBJ_vReference(
     InterlockedIncrement(&ppdev->cPdevRefs);
 }
 
+/* Like EngpGetPDEV, but no device name means the primary display instead of
+ * the whole desktop (which, with several displays, is the meta device) */
+PPDEVOBJ
+NTAPI
+EngpGetDisplayPDEV(
+    _In_opt_ PUNICODE_STRING pustrDevice);
+
 VOID
 NTAPI
 PDEVOBJ_vRelease(
