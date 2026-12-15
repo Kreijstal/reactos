@@ -20,3 +20,14 @@ if(NOT MSVC)
     # atom.c is imported near-verbatim from the Linux radeon driver
     target_compile_options(radeonfb PRIVATE -Wno-unused-function -Wno-pointer-arith)
 endif()
+
+# RADEON_ARUBA_FIRMWARE_DIR (win32ss/drivers) opts into a one-shot X550DP
+# test. Normal builds neither fetch nor embed firmware, nor touch the CP.
+if(RADEON_ARUBA_FIRMWARE_DIR)
+    if(NOT ARCH STREQUAL "amd64")
+        message(FATAL_ERROR "The Aruba graphics probe requires amd64")
+    endif()
+    include(aruba_firmware.cmake)
+    target_sources(radeonfb PRIVATE aruba_gfx.c)
+    target_compile_definitions(radeonfb PRIVATE RADEON_ARUBA_GFX_PROBE)
+endif()
