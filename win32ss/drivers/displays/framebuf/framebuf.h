@@ -51,6 +51,9 @@ typedef struct _PDEV
    PVOID ScreenPtr;
    BOOL HasArgbCursor;
    BOOL HasUpload;
+#ifdef RADEON_ARUBA_GFX_PROBE
+   volatile LONG CompletedUploads;
+#endif
    POINTL CursorHotSpot;
    PVIDEO_POINTER_ATTRIBUTES CursorShape;
    HPALETTE DefaultPalette;

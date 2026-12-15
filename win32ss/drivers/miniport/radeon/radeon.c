@@ -552,9 +552,13 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
 
     if (!RadeonArubaBoard(Dev->Family, Dev->VendorId, Dev->DeviceId,
                           Pci->u.type0.SubVendorID, Pci->u.type0.SubSystemID))
+    {
+        Dev->Dma.Failure = "unsupported board or subsystem ID";
         return;
+    }
     if (!Dev->HasPanel || !Dev->HasOutput || !Dev->AtomContext || !Dev->AssignedBars)
     {
+        Dev->Dma.Failure = !Dev->AssignedBars ? "unassigned BARs" : "panel routing or ATOM unavailable";
         DbgPrint("radeonfb: Aruba DMA0 requires a routed panel and assigned BARs\n");
         return;
     }
@@ -564,6 +568,7 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
                             FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command)) != sizeof(Command) ||
         Command == 0xffff || (Command & Enables) != Enables)
     {
+        Dev->Dma.Failure = Disabled ? "disabled by registry" : "PCI memory or bus mastering disabled";
         DbgPrint("radeonfb: Aruba DMA0 disabled by registry or PCI command\n");
         return;
     }
@@ -572,7 +577,10 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
     {
         PVIDEO_MODE_INFORMATION Mode = &Dev->Modes[i];
         if (!Mode->VisScreenHeight || Mode->ScreenStride > Dev->FbMapLength / Mode->VisScreenHeight)
+        {
+            Dev->Dma.Failure = "mode size exceeds aperture";
             return;
+        }
         Size = Mode->ScreenStride * Mode->VisScreenHeight;
         if (Size > Required)
             Required = Size;
@@ -586,10 +594,28 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
     Dev->Dma.Memory = VideoPortGetDeviceBase(Dev, Address, ARUBA_DMA_BYTES, VIDEO_MEMORY_SPACE_MEMORY);
     if (!Dev->Dma.Memory)
     {
+        Dev->Dma.Failure = "private VRAM mapping failed";
         DbgPrint("radeonfb: Aruba DMA0 private mapping failed\n");
         return;
     }
     Dev->FbMapLength = Dev->Dma.Offset;
+#ifdef RADEON_ARUBA_GFX_PROBE
+    /* The CP test never borrows visible pixels, cursor storage or DMA0
+     * pages. Reserve its own range before creating any framebuffer map. */
+    VideoPortGetRegistryParameters(Dev, L"DisableArubaGraphicsTest", FALSE,
+                                   RadeonReadDmaPolicy, &Disabled);
+    if (!Disabled && Dev->FbMapLength - Required - CURSOR_BYTES >= sizeof(ARUBA_GFX_MEMORY))
+    {
+        Dev->Graphics.Offset = Dev->FbMapLength - sizeof(ARUBA_GFX_MEMORY);
+        Address.QuadPart = Dev->FbPhysical.QuadPart + Dev->Graphics.Offset;
+        Dev->Graphics.Memory = VideoPortGetDeviceBase(Dev, Address, sizeof(ARUBA_GFX_MEMORY),
+                                                       VIDEO_MEMORY_SPACE_MEMORY);
+        if (Dev->Graphics.Memory)
+            Dev->FbMapLength = Dev->Graphics.Offset;
+    }
+    DbgPrint("radeonfb: Aruba CP0 private VRAM %s\n",
+             Dev->Graphics.Memory ? "reserved" : "unavailable or disabled");
+#endif
     for (i = 0; i < Dev->ModeCount; ++i)
         Dev->Modes[i].DriverSpecificAttributeFlags = FRAMEBUF_UPLOAD;
     VideoPortDebugPrint(Info, "radeonfb: reserved Aruba DMA0 ring at VRAM +0x%lx\n", Dev->Dma.Offset);
@@ -607,8 +633,13 @@ RadeonStartDma(PRADEONFB_DEVICE_EXTENSION Dev)
         return;
     if (RadeonArubaStart(&Dev->Dma, Mode->VisScreenWidth, Mode->VisScreenHeight,
                          Mode->ScreenStride, Dev->FbMapLength))
+    {
         DbgPrint("radeonfb: Aruba DMA0 WRITE + FENCE passed, %lux%lu pitch %lu\n",
                  Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride);
+#ifdef RADEON_ARUBA_GFX_PROBE
+        RadeonArubaGraphicsTest(&Dev->Graphics, &Dev->Dma);
+#endif
+    }
     else
         VideoPortDebugPrint(Warn, "radeonfb: Aruba DMA0 activation failed (blocked %d, uncertain %d)\n",
                             Dev->Dma.Blocked, Dev->Dma.Uncertain);
@@ -906,6 +937,36 @@ RadeonStartIO(
 
     switch (RequestPacket->IoControlCode)
     {
+#ifdef RADEON_ARUBA_GFX_PROBE
+        case IOCTL_ARUBA_QUERY_TEST:
+            RequestPacket->StatusBlock->Information = 0;
+            if (DeviceExtension->DeviceId != 0x990d)
+                break;
+            if (!RequestPacket->OutputBuffer ||
+                RequestPacket->OutputBufferLength != sizeof(ARUBA_TEST_RESULT))
+                Status = ERROR_INSUFFICIENT_BUFFER;
+            else if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
+                Status = ERROR_BUSY;
+            else
+            {
+                ARUBA_TEST_RESULT *Result = RequestPacket->OutputBuffer;
+                *Result = DeviceExtension->Graphics.Result;
+                if (Result->Stage == ArubaNoDma)
+                {
+                    const char *Reason = DeviceExtension->Dma.Failure;
+                    if (!Reason)
+                        Reason = DeviceExtension->UploadRequested ? "mode or DMA0 state unsuitable" :
+                                                                    "no 32-bit upload request";
+                    for (i = 0; i + 1 < sizeof(Result->DmaFailure) && Reason[i]; ++i)
+                        Result->DmaFailure[i] = Reason[i];
+                    Result->DmaFailure[i] = 0;
+                }
+                RequestPacket->StatusBlock->Information = sizeof(ARUBA_TEST_RESULT);
+                InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
+                Status = NO_ERROR;
+            }
+            break;
+#endif
         case IOCTL_FB_QUERY_UPLOAD:
         case IOCTL_FB_UPLOAD:
         {

@@ -15,6 +15,7 @@ Double-click the EXE, or run these examples from a command prompt.
 
 ```bat
 wglgears -info
+wglgears -info -timing -verify -frames 4
 wglgears -info -verify -frames 1800 -log "%TEMP%\gears.log"
 wglgears -size 320 -uncapped -frames 600
 ```
@@ -26,7 +27,9 @@ use. The title and console show measured frame rates every five seconds.
 
 | Option | Effect |
 | --- | --- |
-| `-info` | Print the pixel format, renderer, OpenGL version and vendor. |
+| `-info` | Print the desktop dimensions, primary display, pixel format, renderer, OpenGL version and vendor. |
+| `-timing` | Separate drawing through `glFinish` from `SwapBuffers` and other frame work. Print milliseconds for the first two frames, the last frame and any frame taking at least 250 ms. |
+| `-aruba` | Require the [X550DP miniport triangle test](../../../../win32ss/drivers/miniport/radeon/README.md#asus-x550dp-offscreen-triangle) to have passed before testing OpenGL. This does not select a renderer. |
 | `-size N` | Set the initial square client size in pixels, from 128 to 4096. |
 | `-uncapped` | Remove the application's frame limiter. |
 | `-frames N` | Exit after 2 to 10,000,000 frames. Closing early fails the run. |
@@ -47,6 +50,17 @@ The window samples use GDI `GetPixel`. On drivers that present a shadow
 surface asynchronously, that surface can be correct even if the display
 has stopped updating. For a display driver test, also watch the monitor
 or compare independent VM screenshots a few frames apart.
+
+Timing includes time spent waiting for the CPU. The other work includes
+pixel checks and reporting when verification is enabled. Message handling
+and frame pacing are outside these measurements. Use a separate run without
+`-timing` for throughput because `glFinish` forces completion on every frame.
+
+The Aruba probe build of mesafb also reports completed upload requests
+between the two samples around each timed swap. This counter covers the
+whole display, including other windows. A zero delta with a slow swap
+rules out repeated completed uploads during that interval. An unsupported
+counter leaves the upload line out.
 
 ## Build
 

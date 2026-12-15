@@ -14,6 +14,7 @@ typedef struct
     ULONG SavedControl, SavedBase, SavedPointer, SavedIb, SavedDma;
     ULONG SavedIncomplete, SavedWait;
     int Owned, Blocked, Uncertain;
+    const char *Failure; /* Static text for the last rejected DMA0 activation. */
 } ARUBA_DMA;
 
 /* The miniport serializes all access and permanently excludes the private

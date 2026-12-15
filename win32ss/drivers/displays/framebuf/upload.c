@@ -4,6 +4,9 @@
  */
 #include "framebuf.h"
 #include "upload.h"
+#if defined(RADEON_ARUBA_GFX_PROBE) && !defined(RADEON_HOST_TEST)
+#include <intrin.h>
+#endif
 
 BOOL APIENTRY
 DrvBitBlt(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
@@ -71,6 +74,9 @@ DrvBitBlt(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
                     goto Software;
                 return FALSE;
             }
+#ifdef RADEON_ARUBA_GFX_PROBE
+            _InterlockedIncrement(&Dev->CompletedUploads);
+#endif
         }
     }
     EngFreeMem(Job);

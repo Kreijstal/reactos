@@ -40,12 +40,12 @@
 #define WR(A, Off, Value) DmaWrite(REG(A, Off), (Value))
 
 static int
-ArubaReject(const char *Reason)
+ArubaReject(ARUBA_DMA *A, const char *Reason)
 {
+    if (A)
+        A->Failure = Reason;
 #ifndef RADEON_HOST_TEST
     DbgPrint("radeonfb: Aruba DMA0 disabled (%s)\n", Reason);
-#else
-    (void)Reason;
 #endif
     return 0;
 }
@@ -133,10 +133,10 @@ RadeonArubaPlan(ARUBA_DMA *A, volatile ULONG *Regs, ULONG RegBytes,
     if (!A || A->Offset || !Regs ||
         RegBytes < EVERGREEN_CRTC_CONTROL + EVERGREEN_CRTC3_REGISTER_OFFSET + 4 ||
         Mapped > Aperture || Mapped <= ARUBA_DMA_BYTES || !Required)
-        return ArubaReject("invalid resource ranges");
+        return ArubaReject(A, "invalid resource ranges");
     Offset = (Mapped - ARUBA_DMA_BYTES) & ~4095u;
     if (Offset < Required)
-        return ArubaReject("insufficient space above scanout and cursor");
+        return ArubaReject(A, "insufficient space above scanout and cursor");
     A->Regs = Regs;
     A->Location = RD(A, MC_VM_FB_LOCATION);
     A->VramBase = (ULONGLONG)(A->Location & 0xffff) << 24;
@@ -144,14 +144,15 @@ RadeonArubaPlan(ARUBA_DMA *A, volatile ULONG *Regs, ULONG RegBytes,
     A->MemSize = RD(A, CONFIG_MEMSIZE);
     Size = (ULONGLONG)A->MemSize << 20;
     if (A->Location == ~0u || End <= A->VramBase || Size > End - A->VramBase || Mapped > Size)
-        return ArubaReject("VRAM size and MC window disagree");
+        return ArubaReject(A, "VRAM size and MC window disagree");
     if (!ArubaLayout(A))
-        return ArubaReject("HDP base mismatch or VM context 0 in use");
+        return ArubaReject(A, "HDP base mismatch or VM context 0 in use");
     if (!ArubaVacant(A))
-        return ArubaReject("DMA engine already enabled or busy");
+        return ArubaReject(A, "DMA engine already enabled or busy");
     if (!ArubaFirmwareFits(Bios, Length, Master, Index, Size, Mapped))
-        return ArubaReject("invalid or overlapping ATOM VRAM reservation");
+        return ArubaReject(A, "invalid or overlapping ATOM VRAM reservation");
     A->Offset = Offset;
+    A->Failure = NULL;
     return 1;
 }
 
@@ -285,9 +286,9 @@ RadeonArubaStart(ARUBA_DMA *A, ULONG Width, ULONG Height, ULONG Pitch, ULONG Byt
         (ULONGLONG)Pitch * Height > Bytes || Bytes > A->Offset)
         return 0;
     if (!ArubaLayout(A) || !ArubaVacant(A))
-        return ArubaReject("VRAM layout or DMA ownership changed");
+        return ArubaReject(A, "VRAM layout or DMA ownership changed");
     if (!ArubaScanout(A, Width, Height, Pitch))
-        return ArubaReject("CRTC0 scanout validation failed");
+        return ArubaReject(A, "CRTC0 scanout validation failed");
 
     A->SavedControl = RD(A, DMA_RB_CNTL);
     A->SavedBase = RD(A, DMA_RB_BASE);
@@ -298,7 +299,7 @@ RadeonArubaStart(ARUBA_DMA *A, ULONG Width, ULONG Height, ULONG Pitch, ULONG Byt
     A->SavedWait = RD(A, DMA_SEM_WAIT_FAIL_TIMER_CNTL);
     if ((A->SavedControl & DMA_RB_ENABLE) || (A->SavedPointer & ~0x3fffcu) ||
         !ArubaVacant(A))
-        return ArubaReject("invalid or changing ring state");
+        return ArubaReject(A, "invalid or changing ring state");
 
     WR(A, DMA_SEM_INCOMPLETE_TIMER_CNTL, 0);
     WR(A, DMA_SEM_WAIT_FAIL_TIMER_CNTL, 0);
@@ -325,12 +326,13 @@ RadeonArubaStart(ARUBA_DMA *A, ULONG Width, ULONG Height, ULONG Pitch, ULONG Byt
         goto Failed;
     A->Owned = 1;
     if (!RadeonArubaReady(A))
-        return 0;
+        return ArubaReject(A, "DMA0 ring ownership changed");
     if (!RadeonDmaProbe(&A->Queue))
     {
         ArubaRelease(A, 1);
-        return ArubaReject("private WRITE or FENCE failed");
+        return ArubaReject(A, "private WRITE or FENCE failed");
     }
+    A->Failure = NULL;
     return 1;
 
 Failed:
@@ -338,5 +340,5 @@ Failed:
     A->Blocked = 1;
     if ((RD(A, DMA_RB_CNTL) & DMA_RB_ENABLE) || !ArubaRestore(A))
         A->Uncertain = 1;
-    return ArubaReject("ring setup readback failed");
+    return ArubaReject(A, "ring setup readback failed");
 }

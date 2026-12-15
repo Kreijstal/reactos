@@ -110,3 +110,77 @@ Register and packet references are Linux Radeon
 [ni_dma.c](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/ni_dma.c),
 [nid.h](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/nid.h)
 and [r600_dma.c](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/r600_dma.c).
+
+## ASUS X550DP offscreen triangle
+
+The experimental amd64 build runs a single draw on graphics ring CP0
+after the DMA0 self-test passes on the 990D board above. The default
+build omits the graphics test and the firmware. Keep the previous boot
+image available. A graphics reset or an MMIO access can hang the machine
+even with bounded polling. To skip just the graphics test set
+`DisableArubaGraphicsTest` to DWORD 1 in the same adapter key as
+`DisableArubaDma` before booting.
+
+Use the uncompressed `radeon/ARUBA_pfp.bin` and `radeon/ARUBA_me.bin`
+from linux-firmware. Each is 8,704 bytes. The build checks their SHA-256
+hashes in [aruba_firmware.cmake](aruba_firmware.cmake) and embeds the
+big-endian words in the miniport. No firmware is downloaded by CMake.
+With the Mesa build above configured, run from the source root
+
+```sh
+cmake -S . -B build_nt10 -DRADEON_ARUBA_FIRMWARE_DIR=/path/to/linux-firmware/radeon
+ninja -C build_nt10 radeonfb mesafb wglgears
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -DRADEON_ARUBA_GFX_PROBE -Ibuild_nt10/win32ss/drivers/miniport/radeon \
+    win32ss/drivers/miniport/radeon/test_aruba.c -o "$TMPDIR/aruba"
+"$TMPDIR/aruba"
+```
+
+Clear the option with `-DRADEON_ARUBA_FIRMWARE_DIR=` to revert. The
+host model decodes packets, checks addresses above 4 GiB, and uses a CPU
+edge function to model coverage. It also checks for lost writes, stalls,
+incorrect pixels, guard corruption and changes of ring ownership.
+Only the physical board can validate microcode and shader execution.
+
+The miniport reserves 96 KiB of private VRAM between the cursor and DMA0.
+It requires idle, unused rings and an inactive RLC. CP0 executes a fixed
+program with a vertex shader, a pixel shader and a green texture.
+The miniport waits for an end-of-pipe write, checks all 4,096 pixels
+and both guard pages, then halts the CP. It accepts either fill rule for
+the 48 pixel centers on the diagonal. After a timeout, pages remain
+reserved and a ring with outstanding work stays halted. The test uses
+neither GPU interrupts nor indirect buffers.
+
+Run `%SystemRoot%\bin\wglgears.exe -aruba -info -verify -frames 120`
+on the ReactOS desktop. The read-only query prints the last stage,
+ring pointers and completion word. If activation was rejected, look for a
+DMA0 diagnostic or the first conflicting CP register and value. A successful
+hardware test prints
+`Aruba CP0 triangle: PASS`, zero mismatches and `EOP 41525542`.
+The separate gears check still uses the selected OpenGL renderer.
+On virtual VGA or with another display driver, omit `-aruba` to run
+only the OpenGL check.
+
+The register sequence follows Linux Radeon
+[ni.c](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/ni.c).
+The fixed shaders and initial context come from
+[cayman_blit_shaders.c](https://github.com/torvalds/linux/blob/v3.7/drivers/gpu/drm/radeon/cayman_blit_shaders.c).
+
+## Mesa R600 offline capture
+
+Run these commands from this directory with the Mesa cross-build tools
+and a separate writable work directory.
+
+```sh
+mesa/build-trace.sh "$TMPDIR/aruba-trace"
+wine "$TMPDIR/aruba-trace/aruba-trace.exe"
+```
+
+This builds the Windows R600 Gallium driver and a memory-only winsys
+for one fixed 64 × 64 draw. The test checks buffer references, relocation
+indices, shader data, target layout and draw parameters before releasing
+the buffers. The executable also runs directly on ReactOS. Its addresses
+are synthetic. It has no path to a device, and a capture PASS says only
+that Mesa generated the expected commands. Hardware OpenGL still requires
+a device-backed winsys, validated submission, synchronization and WGL
+presentation. Keep Softpipe installed for desktop rendering.
