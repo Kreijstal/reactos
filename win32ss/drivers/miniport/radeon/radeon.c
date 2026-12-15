@@ -634,8 +634,9 @@ RadeonStartDma(PRADEONFB_DEVICE_EXTENSION Dev)
     if (RadeonArubaStart(&Dev->Dma, Mode->VisScreenWidth, Mode->VisScreenHeight,
                          Mode->ScreenStride, Dev->FbMapLength))
     {
-        DbgPrint("radeonfb: Aruba DMA0 WRITE + FENCE passed, %lux%lu pitch %lu\n",
-                 Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride);
+        DbgPrint("radeonfb: Aruba DMA0 WRITE + FENCE passed, %lux%lu pitch %lu, COPY %s\n",
+                 Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride,
+                 Dev->Dma.Queue.CanCopy ? "passed" : "failed");
 #ifdef RADEON_ARUBA_GFX_PROBE
         RadeonArubaGraphicsTest(&Dev->Graphics, &Dev->Dma);
 #endif
@@ -969,7 +970,11 @@ RadeonStartIO(
 #endif
         case IOCTL_FB_QUERY_UPLOAD:
         case IOCTL_FB_UPLOAD:
+        case IOCTL_FB_QUERY_BLIT:
+        case IOCTL_FB_BLIT:
         {
+            BOOLEAN Query = RequestPacket->IoControlCode == IOCTL_FB_QUERY_UPLOAD ||
+                            RequestPacket->IoControlCode == IOCTL_FB_QUERY_BLIT;
             RADEON_DMA_QUEUE *Q = &DeviceExtension->Dma.Queue;
             BOOLEAN Ready;
             RequestPacket->StatusBlock->Information = 0;
@@ -979,8 +984,7 @@ RadeonStartIO(
                 break;
             }
             ModeInfo = &DeviceExtension->Modes[DeviceExtension->CurrentMode];
-            if (RequestPacket->IoControlCode == IOCTL_FB_QUERY_UPLOAD &&
-                RequestPacket->OutputBuffer && RequestPacket->OutputBufferLength >= sizeof(ULONG) &&
+            if (Query && RequestPacket->OutputBuffer && RequestPacket->OutputBufferLength >= sizeof(ULONG) &&
                 DeviceExtension->FrameBufferMaps && DeviceExtension->Dma.Memory)
             {
                 DeviceExtension->UploadRequested = TRUE;
@@ -992,7 +996,7 @@ RadeonStartIO(
                     Q->Family == DeviceExtension->Family && Q->Width == ModeInfo->VisScreenWidth &&
                     Q->Height == ModeInfo->VisScreenHeight && Q->Pitch == ModeInfo->ScreenStride &&
                     ModeInfo->BitsPerPlane == 32;
-            if (RequestPacket->IoControlCode == IOCTL_FB_QUERY_UPLOAD)
+            if (Query)
             {
                 if (!RequestPacket->OutputBuffer || RequestPacket->OutputBufferLength < sizeof(ULONG))
                     Status = ERROR_INSUFFICIENT_BUFFER;
@@ -1000,27 +1004,48 @@ RadeonStartIO(
                     Status = ERROR_BUSY;
                 else
                 {
-                    *(PULONG)RequestPacket->OutputBuffer = Ready ? FB_MAX_PIXELS : 0;
+                    if (RequestPacket->IoControlCode == IOCTL_FB_QUERY_BLIT)
+                        *(PULONG)RequestPacket->OutputBuffer =
+                            Ready && Q->CanCopy ? FB_BLIT_COPY | FB_BLIT_FILL : 0;
+                    else
+                        *(PULONG)RequestPacket->OutputBuffer = Ready ? FB_MAX_PIXELS : 0;
                     RequestPacket->StatusBlock->Information = sizeof(ULONG);
                     Status = NO_ERROR;
                 }
             }
             else if (!Ready)
                 Status = ERROR_DEV_NOT_EXIST;
+            else if (RequestPacket->IoControlCode == IOCTL_FB_BLIT)
+            {
+                if (RadeonDmaBlit(Q, RequestPacket->InputBuffer, RequestPacket->InputBufferLength))
+                {
+                    if (!DeviceExtension->BlitReported)
+                    {
+                        DeviceExtension->BlitReported = TRUE;
+                        DbgPrint("radeonfb: Aruba DMA0 first screen blit completed\n");
+                    }
+                    Status = NO_ERROR;
+                }
+                else
+                    Status = ERROR_INVALID_PARAMETER;
+            }
             else if (RadeonDmaUpload(Q, RequestPacket->InputBuffer, RequestPacket->InputBufferLength))
             {
-                if (Q->Sequence == 2)
+                if (!DeviceExtension->UploadReported)
+                {
+                    DeviceExtension->UploadReported = TRUE;
                     DbgPrint("radeonfb: Aruba DMA0 first scanout upload completed\n");
+                }
                 Status = NO_ERROR;
-            }
-            else if (Q->Fault)
-            {
-                RadeonArubaStop(&DeviceExtension->Dma);
-                VideoPortDebugPrint(Error, "radeonfb: Aruba DMA0 upload fault, queue retired\n");
-                Status = ERROR_DEV_NOT_EXIST;
             }
             else
                 Status = ERROR_INVALID_PARAMETER;
+            if (Status == ERROR_INVALID_PARAMETER && Q->Fault)
+            {
+                RadeonArubaStop(&DeviceExtension->Dma);
+                VideoPortDebugPrint(Error, "radeonfb: Aruba DMA0 fault, queue retired\n");
+                Status = ERROR_DEV_NOT_EXIST;
+            }
             InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
             break;
         }
