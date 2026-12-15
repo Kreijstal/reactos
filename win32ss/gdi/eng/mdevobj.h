@@ -8,6 +8,7 @@ typedef struct _PDEVOBJ *PPDEVOBJ;
 typedef struct _MDEVDISPLAY
 {
     PPDEVOBJ ppdev;
+    RECTL rcl; /* Position of the display on the desktop */
 } MDEVDISPLAY, *PMDEVDISPLAY;
 
 typedef struct _MDEVOBJ
@@ -30,6 +31,26 @@ MDEVOBJ_vEnable(
 BOOL
 MDEVOBJ_bDisable(
     _Inout_ PMDEVOBJ pmdev);
+
+/* Place the displays of an MDEV on the desktop. dev[0] is the primary display
+ * and sits at (0,0); every other display keeps the position stored in its
+ * registry settings, or goes to the right of the displays placed before it. */
+VOID
+MDEVOBJ_vLayout(
+    _Inout_ PMDEVOBJ pmdev);
+
+/* Size of the desktop covered by the displays of an MDEV */
+VOID
+MDEVOBJ_vGetDesktopSize(
+    _In_ PMDEVOBJ pmdev,
+    _Out_ PSIZEL psizl);
+
+/* Position of a display of an MDEV on the desktop */
+BOOL
+MDEVOBJ_bGetDisplayRect(
+    _In_ PMDEVOBJ pmdev,
+    _In_ PPDEVOBJ ppdev,
+    _Out_ PRECTL prcl);
 
 /* Create a new MDEV:
  * - pustrDeviceName: name of the device to put in MDEV. If NULL, will put all graphics devices in MDEV
