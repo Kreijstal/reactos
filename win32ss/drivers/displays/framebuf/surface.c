@@ -124,6 +124,15 @@ DrvEnableSurface(
                               NULL, 0, &Limit, sizeof(Limit), &ulTemp) &&
           ulTemp == sizeof(Limit) && Limit == FB_MAX_PIXELS)
           Hooks |= HOOK_BITBLT;
+      Limit = 0;
+      ppdev->BlitCaps = 0;
+      if (!EngDeviceIoControl(ppdev->hDriver, IOCTL_FB_QUERY_BLIT,
+                              NULL, 0, &Limit, sizeof(Limit), &ulTemp) &&
+          ulTemp == sizeof(Limit) && Limit == (FB_BLIT_COPY | FB_BLIT_FILL))
+      {
+          ppdev->BlitCaps = Limit;
+          Hooks |= HOOK_BITBLT;
+      }
    }
    if (!EngAssociateSurface(hSurface, ppdev->hDevEng, Hooks))
    {

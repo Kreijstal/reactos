@@ -100,6 +100,7 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     ARUBA_GFX Graphics;
 #endif
     BOOLEAN UploadRequested;
+    BOOLEAN UploadReported, BlitReported;
     ULONG ChipFlags;            /* RADEONFB_IS_IGP */
 
     /* BARs */

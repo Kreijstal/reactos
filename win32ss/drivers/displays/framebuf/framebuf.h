@@ -51,6 +51,7 @@ typedef struct _PDEV
    PVOID ScreenPtr;
    BOOL HasArgbCursor;
    BOOL HasUpload;
+   ULONG BlitCaps; /* FB_BLIT_* the miniport runs on the primary. */
 #ifdef RADEON_ARUBA_GFX_PROBE
    volatile LONG CompletedUploads;
 #endif

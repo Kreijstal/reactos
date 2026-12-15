@@ -11,6 +11,8 @@
 
 typedef uint32_t ULONG;
 typedef uint64_t ULONGLONG;
+typedef int32_t LONG;
+typedef int64_t LONGLONG;
 #define FIELD_OFFSET(T,F) offsetof(T,F)
 #define RADEON_HOST_TEST
 #define DmaRead(P) (*(P))
@@ -34,8 +36,8 @@ static RADEON_DMA_MEMORY Private;
 static ULONG Regs[0x40000 / 4], Initial[0x40000 / 4];
 static ULONG Screen[768][1408];
 static unsigned char Bios[256];
-static ULONG Writes, Probes, Copies, Ignore, Failure, Flushed;
-enum { NORMAL, STALL, BAD_PROBE, NO_FENCE, LATE_RPTR, REFUSE_ENABLE };
+static ULONG Writes, Probes, Copies, Moves, Ignore, Failure, Flushed;
+enum { NORMAL, STALL, BAD_PROBE, NO_FENCE, LATE_RPTR, REFUSE_ENABLE, BAD_COPY, STALL_BLIT };
 
 static void WriteRegister(volatile ULONG *P, ULONG Value)
 {
@@ -88,46 +90,94 @@ static ULONGLONG Address(void)
     return Low | ((ULONGLONG)Take() << 32);
 }
 
+/* GPU address -> host word. Only the screen and the private pages exist. */
+static ULONG *Word(ULONGLONG Address)
+{
+    ULONGLONG Ring = FB_BASE + RING_OFFSET;
+    assert(!(Address & 3));
+    if (Address >= Ring && Address < Ring + sizeof(Private))
+        return (ULONG *)&Private + (Address - Ring) / 4;
+    assert(Address >= FB_BASE && Address < FB_BASE + sizeof(Screen));
+    return &Screen[0][0] + (Address - FB_BASE) / 4;
+}
+
+static int OnScreen(ULONGLONG Address)
+{
+    return Address >= FB_BASE && Address < FB_BASE + sizeof(Screen);
+}
+
+/* Execute published packets in order, as the engine does. A COPY whose
+ * ranges overlap has no defined result on hardware, so it fails here. */
 static void DmaDelay(void)
 {
-    ULONG Word, Count;
-    ULONGLONG Destination;
+    ULONG Header, Count, I;
+    ULONGLONG Destination, Source;
     if (Failure == STALL || R(0xd008) == R(0xd00c))
         return;
     assert(R(0xd000) == 25 && R(0xd004) == (FB_BASE + RING_OFFSET) >> 8);
-    if (!Private.Fence)
-    {
-        Word = Take();
-        assert((Word >> 16) == 0x2000);
-        Count = Word & 0xffff;
-        Destination = Address();
-        if (Destination == FB_BASE + RING_OFFSET + 16388)
-        {
-            assert(Count == 1 && Private.Probe == ~0x7adac0deu);
-            Private.Probe = Take() ^ (Failure == BAD_PROBE);
-            ++Probes;
-        }
-        else
-        {
-            ULONG X, Y;
-            assert(Probes && Destination >= FB_BASE && Destination < FB_BASE + sizeof(Screen));
-            X = (Destination - FB_BASE) % PITCH / 4;
-            Y = (Destination - FB_BASE) / PITCH;
-            assert(!(Destination & 3) && Count && Count <= 1000 && X + Count <= R(0x6834));
-            while (Count--)
-                Screen[Y][X++] = Take();
-            ++Copies;
-        }
-        assert(Take() == 0x60000000 && Address() == FB_BASE + RING_OFFSET + 16384);
-        Word = Take();
-        assert(Word);
-        if (Failure != NO_FENCE)
-            Private.Fence = Word;
-        if (Failure == LATE_RPTR && R(0xd008) != R(0xd00c))
-            return;
-    }
     while (R(0xd008) != R(0xd00c))
-        assert(Take() == 0xf0000000);
+    {
+        Header = Take();
+        Count = Header & 0xfffff;
+        switch (Header >> 20)
+        {
+        case 0x200:
+            Destination = Address();
+            assert(Count);
+            if (Destination == FB_BASE + RING_OFFSET + 16388)
+            {
+                assert(Count == 1 && Private.Probe == ~0x7adac0deu);
+                Private.Probe = Take() ^ (Failure == BAD_PROBE);
+                ++Probes;
+                break;
+            }
+            if (OnScreen(Destination))
+            {
+                ULONG X = (Destination - FB_BASE) % PITCH / 4;
+                assert(Probes && Count <= 1000 && X + Count <= R(0x6834));
+                ++Copies;
+            }
+            for (I = 0; I < Count; ++I)
+                *Word(Destination + I * 4) = Take();
+            break;
+        case 0x300:
+        {
+            ULONG DstLow = Take(), SrcLow = Take(), DstHigh = Take(), SrcHigh = Take();
+            assert(Count && DstHigh <= 0xff && SrcHigh <= 0xff);
+            Destination = DstLow | (ULONGLONG)DstHigh << 32;
+            Source = SrcLow | (ULONGLONG)SrcHigh << 32;
+            assert(Destination + Count * 4 <= Source || Source + Count * 4 <= Destination);
+            if (Failure == STALL_BLIT && OnScreen(Destination))
+            {
+                /* Hang mid-ring: consume nothing more, write no fence. */
+                R(0xd008) = (R(0xd008) + 16384 - 20) % 16384;
+                return;
+            }
+            if (OnScreen(Destination))
+            {
+                ULONG X = (Destination - FB_BASE) % PITCH / 4;
+                assert(OnScreen(Source) && X + Count <= R(0x6834) &&
+                       (Source - FB_BASE) % PITCH / 4 + Count <= R(0x6834));
+                ++Moves;
+            }
+            for (I = 0; I < Count; ++I)
+                *Word(Destination + I * 4) = *Word(Source + I * 4) ^ (Failure == BAD_COPY);
+            break;
+        }
+        case 0x600:
+            Destination = Address();
+            assert(Destination == FB_BASE + RING_OFFSET + 16384);
+            I = Take();
+            assert(I);
+            if (Failure != NO_FENCE)
+                Private.Fence = I;
+            if (Failure == LATE_RPTR && R(0xd008) != R(0xd00c))
+                return;
+            break;
+        default:
+            assert(Header == 0xf0000000);
+        }
+    }
     R(0xd034) = 1;
     R(0x0ec4) = 0;
 }
@@ -138,7 +188,7 @@ static void Reset(void)
     memset(&Private, 0, sizeof(Private));
     memset(Regs, 0, sizeof(Regs));
     memset(Bios, 0, sizeof(Bios));
-    Failure = Ignore = Writes = Probes = Copies = Flushed = 0;
+    Failure = Ignore = Writes = Probes = Copies = Moves = Flushed = 0;
     R(0x2024) = 0x124f1230;
     R(0x5428) = 512;
     R(0x2c04) = FB_BASE >> 8;
@@ -287,19 +337,29 @@ static void Faults(void)
 #define STYPE_BITMAP 0
 #define XO_TRIVIAL 1
 #define DC_TRIVIAL 0
+#define DC_RECT 1
+#define DC_COMPLEX 3
+#define CT_RECTANGLES 0
+#define CD_RIGHTDOWN 0
+#define CD_LEFTWARDS 1
+#define CD_UPWARDS 2
+#define CD_ANY 4
+#define max(X,Y) ((X) > (Y) ? (X) : (Y))
 #define CTL_CODE(Type,Func,Method,Access) (Func)
 #define EngAllocMem(Flags,Size,Tag) malloc(Size)
 #define EngFreeMem free
 #define RtlCopyMemory memcpy
 #define min(X,Y) ((X) < (Y) ? (X) : (Y))
-typedef int BOOL, BRUSHOBJ;
+typedef int BOOL;
+typedef struct { ULONG iSolidColor; } BRUSHOBJ;
 typedef ULONG ROP4;
 typedef unsigned char *PUCHAR;
-typedef struct { int32_t left, top, right, bottom; } RECTL;
+typedef FB_RECT RECTL;
 typedef struct { int32_t x, y; } POINTL;
-typedef struct { ULONG iDComplexity; } CLIPOBJ;
+/* A complex clip hands out its rectangles sorted for the requested direction. */
+typedef struct { ULONG iDComplexity; RECTL rclBounds; ULONG Count, Next, Direction; RECTL Rects[200]; } CLIPOBJ;
 typedef struct { ULONG flXlate; } XLATEOBJ;
-typedef struct { ULONG hDriver, hSurfEng, HasUpload, CompletedUploads; } *PPDEV;
+typedef struct { ULONG hDriver, hSurfEng, HasUpload, CompletedUploads, BlitCaps; } *PPDEV;
 #define _InterlockedIncrement(P) __atomic_add_fetch((P), 1, __ATOMIC_SEQ_CST)
 typedef struct
 {
@@ -313,16 +373,67 @@ typedef struct
 static ULONG Software, FailUpload;
 static BOOL SoftwareBlt(POINTL *MaskPoint, BRUSHOBJ *Brush, POINTL *BrushPoint)
 {
-    assert(!MaskPoint && !Brush && !BrushPoint);
+    (void)Brush;
+    assert(!MaskPoint && !BrushPoint);
     ++Software;
     return TRUE;
 }
+
+static int Before(const RECTL *A, const RECTL *B, ULONG Direction)
+{
+    int Up = Direction & CD_UPWARDS, Left = Direction & CD_LEFTWARDS;
+    if (A->top != B->top)
+        return Up ? A->top > B->top : A->top < B->top;
+    return Left ? A->left > B->left : A->left < B->left;
+}
+
+static ULONG CLIPOBJ_cEnumStart(CLIPOBJ *Clip, BOOL All, ULONG Type, ULONG Direction, ULONG Limit)
+{
+    ULONG I, J;
+    assert(!All && Type == CT_RECTANGLES && !Limit && Clip->iDComplexity == DC_COMPLEX);
+    Clip->Next = 0;
+    Clip->Direction = Direction;
+    if (Direction != CD_ANY)
+        for (I = 1; I < Clip->Count; ++I)
+            for (J = I; J && Before(&Clip->Rects[J], &Clip->Rects[J - 1], Direction); --J)
+            {
+                RECTL T = Clip->Rects[J];
+                Clip->Rects[J] = Clip->Rects[J - 1];
+                Clip->Rects[J - 1] = T;
+            }
+    return Clip->Count;
+}
+
+static BOOL CLIPOBJ_bEnum(CLIPOBJ *Clip, ULONG Size, ULONG *Buffer)
+{
+    ULONG Max = (Size - sizeof(ULONG)) / sizeof(RECTL), N = 0;
+    RECTL *Out = (RECTL *)(Buffer + 1);
+    while (N < Max && Clip->Next < Clip->Count)
+        Out[N++] = Clip->Rects[Clip->Next++];
+    *Buffer = N;
+    return Clip->Next < Clip->Count;
+}
 #define EngBitBlt(D,S,M,C,X,R,O,MP,B,BP,Op) SoftwareBlt(MP,B,BP)
 
-static ULONG EngDeviceIoControl(ULONG Handle, ULONG Code, FB_UPLOAD *U, ULONG Size,
+static ULONG Ioctls, FailBlitAfter;
+static ULONG EngDeviceIoControl(ULONG Handle, ULONG Code, void *U, ULONG Size,
                                 ULONG *Limit, ULONG Length, ULONG *Returned)
 {
     assert(Handle == 42);
+    ++Ioctls;
+    if (Code == IOCTL_FB_BLIT)
+    {
+        assert(!Limit && !Length);
+        if (FailBlitAfter && !--FailBlitAfter)
+            return 1;
+        if (!RadeonArubaReady(&Engine))
+            return 1;
+        if (RadeonDmaBlit(&Engine.Queue, U, Size))
+            return 0;
+        if (Engine.Queue.Fault)
+            RadeonArubaStop(&Engine);
+        return 1;
+    }
     if (Code == IOCTL_FB_QUERY_UPLOAD)
     {
         assert(Length == 4 && Limit);
@@ -431,6 +542,170 @@ static void Display(const char *FileName)
     puts("PASS probe, 1536 panel and 300 window uploads, padding, drain, restore, restart, bottom-up and fault fallback");
 }
 
+/* Screen-to-screen copies and solid fills against a CPU reference that
+ * reads every source pixel before any destination pixel changes. */
+static ULONG Old[768][1408], Want[768][1408];
+
+static void Pattern(void)
+{
+    ULONG Y, X;
+    for (Y = 0; Y < 768; ++Y)
+        for (X = 0; X < 1408; ++X)
+            Screen[Y][X] = X < 1366 ? (Y << 16 | X) ^ 0x5a000000u : 0xa5a5a5a5u;
+    memcpy(Old, Screen, sizeof(Old));
+    memcpy(Want, Screen, sizeof(Want));
+}
+
+static int Inside(const RECTL *R, LONG X, LONG Y)
+{
+    return X >= R->left && X < R->right && Y >= R->top && Y < R->bottom;
+}
+
+static void Expect(const RECTL *Rect, const CLIPOBJ *Clip, LONG Dx, LONG Dy, int Fill, ULONG Color)
+{
+    LONG X, Y;
+    ULONG I;
+    for (Y = Rect->top; Y < Rect->bottom; ++Y)
+        for (X = Rect->left; X < Rect->right; ++X)
+        {
+            int In = !Clip || Clip->iDComplexity == DC_TRIVIAL;
+            if (Clip && Clip->iDComplexity == DC_RECT)
+                In = Inside(&Clip->rclBounds, X, Y);
+            for (I = 0; Clip && Clip->iDComplexity == DC_COMPLEX && I < Clip->Count; ++I)
+                In |= Inside(&Clip->Rects[I], X, Y);
+            if (In)
+                Want[Y][X] = Fill ? Color : Old[Y + Dy][X + Dx];
+        }
+}
+
+static void Blits(void)
+{
+    static const LONG Shifts[][2] = {
+        {0, 5}, {0, -5}, {40, 0}, {-40, 0}, {8, 0}, {-8, 0}, {-300, -200}, {7, 1}, {1365, 0},
+    };
+    PPDEV Dev = calloc(1, sizeof(*Dev));
+    SURFOBJ Dst = {0};
+    BRUSHOBJ Brush = {0x00123456};
+    CLIPOBJ *Clip = calloc(1, sizeof(*Clip));
+    RECTL Rect;
+    POINTL Origin;
+    ULONG I, Before, Calls;
+    assert(Dev && Clip);
+    Dev->hDriver = 42;
+    Dev->hSurfEng = 2;
+    Dev->BlitCaps = FB_BLIT_COPY | FB_BLIT_FILL;
+    Dst.dhpdev = Dev;
+    Dst.hsurf = 2;
+    Dst.hdev = 1;
+    Dst.iBitmapFormat = BMF_32BPP;
+    Dst.sizlBitmap.cx = 1366;
+    Dst.sizlBitmap.cy = 768;
+#define COPY() DrvBitBlt(&Dst, &Dst, NULL, Clip, NULL, &Rect, &Origin, NULL, NULL, NULL, 0xcccc)
+#define FILL(R) DrvBitBlt(&Dst, NULL, NULL, Clip, NULL, &Rect, NULL, NULL, &Brush, NULL, (R))
+
+    /* A COPY that reads back wrong leaves blits off but uploads on. */
+    Prepare();
+    Failure = BAD_COPY;
+    assert(Start() && !Engine.Queue.CanCopy && RadeonArubaReady(&Engine));
+    Rect = (RECTL){0, 0, 10, 10};
+    {
+        FB_BLIT B = {FB_BLIT_FILL, 1, 0, 0, 1, {{0, 0, 10, 10}}};
+        assert(!RadeonDmaBlit(&Engine.Queue, &B, FIELD_OFFSET(FB_BLIT, Rects) + sizeof(FB_RECT)));
+    }
+    assert(RadeonArubaStop(&Engine));
+
+    Prepare();
+    assert(Start() && Engine.Queue.CanCopy && Probes == 1);
+    assert(Private.Scratch[0] == 0xc0b1e5ed && Private.Scratch[2] == 0xc0b1e5ed);
+
+    /* Fill wider than one inline packet, unclipped, then rectangle-clipped. */
+    Pattern();
+    Software = 0;
+    Rect = (RECTL){10, 20, 1210, 500};
+    Clip->iDComplexity = DC_TRIVIAL;
+    assert(FILL(0xf0f0) && !Software);
+    Expect(&Rect, Clip, 0, 0, 1, 0x00123456);
+    assert(!memcmp(Screen, Want, sizeof(Want)));
+    memcpy(Old, Screen, sizeof(Old));
+    Clip->iDComplexity = DC_RECT;
+    Clip->rclBounds = (RECTL){100, 0, 200, 700};
+    assert(FILL(0x0000) && !Software);
+    Expect(&Rect, Clip, 0, 0, 1, 0);
+    assert(!memcmp(Screen, Want, sizeof(Want)));
+    Brush.iSolidColor = 0xffffffff; /* pattern brush: GDI draws it */
+    assert(FILL(0xf0f0) && Software == 1);
+    Brush.iSolidColor = 0x00123456;
+    assert(FILL(0x5a5a) && Software == 2);
+
+    /* Overlapping moves in every direction, the whole visible width too. */
+    for (I = 0; I < sizeof(Shifts) / sizeof(Shifts[0]); ++I)
+    {
+        LONG Dx = Shifts[I][0], Dy = Shifts[I][1];
+        Pattern();
+        Rect.left = Dx < 0 ? -Dx : 0;
+        Rect.top = Dy < 0 ? -Dy : 0;
+        Rect.right = 1366 - (Dx > 0 ? Dx : 0);
+        Rect.bottom = 768 - (Dy > 0 ? Dy : 0);
+        Origin.x = Rect.left + Dx;
+        Origin.y = Rect.top + Dy;
+        Clip->iDComplexity = DC_TRIVIAL;
+        Before = Moves;
+        assert(COPY() && Software == 2 && Moves > Before);
+        Expect(&Rect, Clip, Dx, Dy, 0, 0);
+        assert(!memcmp(Screen, Want, sizeof(Want)));
+    }
+
+    /* A same-row move narrower than FB_MIN_SHIFT stays in software. */
+    Pattern();
+    Rect = (RECTL){0, 0, 600, 100};
+    Origin = (POINTL){3, 0};
+    Before = Moves;
+    assert(COPY() && Software == 3 && Moves == Before);
+    assert(!memcmp(Screen, Want, sizeof(Want)));
+    /* A source outside the surface is GDI's to handle. */
+    Origin = (POINTL){800, 0};
+    assert(COPY() && Software == 4 && Moves == Before);
+
+    /* 120 clip tiles over an overlapping move need two batches and the
+     * enumeration order; any other order reads overwritten pixels. */
+    Pattern();
+    Clip->iDComplexity = DC_COMPLEX;
+    Clip->Count = 0;
+    for (I = 0; I < 120; ++I)
+        Clip->Rects[Clip->Count++] = (RECTL){(I % 12) * 100 + 3, (I / 12) * 70 + 1,
+                                             (I % 12) * 100 + 100, (I / 12) * 70 + 70};
+    Rect = (RECTL){33, 41, 1366, 700};
+    Origin = (POINTL){0, 0};
+    Calls = Ioctls;
+    assert(COPY() && Software == 4 && Ioctls == Calls + 2);
+    Expect(&Rect, Clip, -33, -41, 0, 0);
+    assert(!memcmp(Screen, Want, sizeof(Want)));
+
+    /* A refused second batch of a copy cannot be redrawn by GDI; a fill can. */
+    Pattern();
+    FailBlitAfter = 2;
+    assert(!COPY() && Software == 4);
+    FailBlitAfter = 1;
+    assert(COPY() && Software == 5);
+    FailBlitAfter = 2;
+    Rect = (RECTL){0, 0, 1366, 768};
+    assert(FILL(0xf0f0) && Software == 6);
+    FailBlitAfter = 0;
+
+    /* A hang retires the queue and GDI draws instead. */
+    Clip->iDComplexity = DC_TRIVIAL;
+    Rect = (RECTL){0, 0, 1000, 700};
+    Origin = (POINTL){0, 10};
+    Failure = STALL_BLIT;
+    assert(COPY() && Software == 7 && !RadeonArubaReady(&Engine));
+    assert(Engine.Queue.Fault || !Engine.Queue.Memory);
+#undef COPY
+#undef FILL
+    free(Clip);
+    free(Dev);
+    puts("PASS GPU fill, overlapping moves in 9 directions, clip order across batches, refusals and hang fallback");
+}
+
 #ifdef RADEON_ARUBA_GFX_PROBE
 #include "test_aruba_gfx.h"
 #endif
@@ -443,5 +718,6 @@ int main(int argc, char **argv)
     GraphicsTests();
 #endif
     Display(argc > 1 ? argv[1] : NULL);
+    Blits();
     return 0;
 }

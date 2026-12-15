@@ -100,6 +100,20 @@ copy. Reboot after a hang. To bypass activation, set the DWORD
 (usually `Services\radeonfb\Device0` under the current control set)
 and restart. Keep a working firmware framebuffer entry available.
 
+After the WRITE probe the miniport writes a private word and copies it
+twice with linear COPY packets, each copy reading what the previous one
+wrote. If that reads back, framebuf also hooks screen-to-screen SRCCOPY
+(scrolling and window moves) and solid fills (PATCOPY with a solid brush,
+BLACKNESS). A fill writes its first row inline and copies it down. A move
+runs its rows away from the overlap, and a same-row move is split into
+chunks no wider than the shift. Moves of fewer than eight pixels within
+a row stay in software. framebuf enumerates complex clips in the
+direction of the move, sends up to 64 rectangles per request and waits
+for the fence. The miniport checks every rectangle before it queues
+anything, so a refused request is drawn by GDI. The boot log shows
+`COPY passed` or `COPY failed` after the DMA0 line, and the first GPU
+blit prints `radeonfb: Aruba DMA0 first screen blit completed`.
+
 The host test accepts a 1366 × 768 raw frame with 5,632-byte rows via
 `"$TMPDIR/aruba" panel.raw`. It drives the display hook through a GDI
 shim and simulated registers, checking ring publication, wraparound,
