@@ -3,6 +3,7 @@
  * the implementation. No display, device access or privileges required.
  */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -359,25 +360,123 @@ typedef struct { int32_t x, y; } POINTL;
 /* A complex clip hands out its rectangles sorted for the requested direction. */
 typedef struct { ULONG iDComplexity; RECTL rclBounds; ULONG Count, Next, Direction; RECTL Rects[200]; } CLIPOBJ;
 typedef struct { ULONG flXlate; } XLATEOBJ;
-typedef struct { ULONG hDriver, hSurfEng, HasUpload, CompletedUploads, BlitCaps; } *PPDEV;
-#define _InterlockedIncrement(P) __atomic_add_fetch((P), 1, __ATOMIC_SEQ_CST)
+typedef struct _SURFOBJ SURFOBJ;
 typedef struct
+{
+    ULONG hDriver, hSurfEng, HasUpload, CompletedUploads, BlitCaps, ShadowLive, FlushedRects;
+    ULONG ScreenWidth, ScreenHeight, ScreenDelta;
+    void *ScreenPtr;
+    SURFOBJ *psoShadow;
+} PDEV, *PPDEV;
+#define _InterlockedIncrement(P) __atomic_add_fetch((P), 1, __ATOMIC_SEQ_CST)
+struct _SURFOBJ
 {
     PPDEV dhpdev;
     ULONG iType, iBitmapFormat, hdev, hsurf, fjBitmap, cjBits;
     int32_t lDelta;
     struct { int32_t cx, cy; } sizlBitmap;
     void *pvBits, *pvScan0;
-} SURFOBJ;
+};
+typedef ULONG MIX, DWORD;
+typedef struct { int Unused; } COLORADJUSTMENT, BLENDOBJ, TRIVERTEX;
+typedef void *PVOID;
+typedef void VOID;
 
+/* A small 32 bpp GDI engine: SRCCOPY, PATCOPY and BLACKNESS, any clip,
+ * reading every source pixel before writing any. Surfaces without bits
+ * (the upload tests) only count the call. */
 static ULONG Software, FailUpload;
-static BOOL SoftwareBlt(POINTL *MaskPoint, BRUSHOBJ *Brush, POINTL *BrushPoint)
+/* win32k's Eng functions re-enter a hooked surface's driver, so the shadow
+ * layer must only hand them the unhooked shadow. */
+static SURFOBJ *HookedPrimary;
+static ULONG *Pixel(SURFOBJ *S, LONG X, LONG Y)
 {
-    (void)Brush;
+    return (ULONG *)((unsigned char *)S->pvScan0 + Y * S->lDelta) + X;
+}
+
+static int Covered(const RECTL *R, LONG X, LONG Y)
+{
+    return X >= R->left && X < R->right && Y >= R->top && Y < R->bottom;
+}
+
+static int InClip(const CLIPOBJ *Clip, LONG X, LONG Y)
+{
+    ULONG I;
+    if (!Clip || Clip->iDComplexity == DC_TRIVIAL)
+        return 1;
+    if (Clip->iDComplexity == DC_RECT)
+        return Covered(&Clip->rclBounds, X, Y);
+    for (I = 0; I < Clip->Count; ++I)
+        if (Covered(&Clip->Rects[I], X, Y))
+            return 1;
+    return 0;
+}
+
+static BOOL EngBitBlt(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip, XLATEOBJ *Xlate,
+                      RECTL *Rect, POINTL *Origin, POINTL *MaskPoint, BRUSHOBJ *Brush,
+                      POINTL *BrushPoint, ROP4 Rop)
+{
+    LONG W = Rect->right - Rect->left, H = Rect->bottom - Rect->top, X, Y;
+    ULONG *Tmp;
+    (void)Mask; (void)Xlate;
     assert(!MaskPoint && !BrushPoint);
+    assert(!HookedPrimary || (Dst != HookedPrimary && Src != HookedPrimary));
     ++Software;
+    if (!Dst->pvScan0)
+        return TRUE;
+    assert(Rop == 0xcccc || Rop == 0x0000 || Rop == 0xf0f0);
+    Tmp = malloc((size_t)W * H * 4);
+    assert(Tmp);
+    for (Y = 0; Y < H; ++Y)
+        for (X = 0; X < W; ++X)
+            Tmp[Y * W + X] =
+                Rop == 0xcccc ? *Pixel(Src, Origin->x + X, Origin->y + Y) :
+                Rop == 0x0000 ? 0 :
+                Brush->iSolidColor != 0xffffffff ? Brush->iSolidColor :
+                (ULONG)((X ^ Y) & 1) * 0x777777u;
+    for (Y = 0; Y < H; ++Y)
+        for (X = 0; X < W; ++X)
+            if (InClip(Clip, Rect->left + X, Rect->top + Y))
+                *Pixel(Dst, Rect->left + X, Rect->top + Y) = Tmp[Y * W + X];
+    free(Tmp);
     return TRUE;
 }
+
+static BOOL EngCopyBits(SURFOBJ *Dst, SURFOBJ *Src, CLIPOBJ *Clip, XLATEOBJ *Xlate,
+                        RECTL *Rect, POINTL *Origin)
+{
+    return EngBitBlt(Dst, Src, NULL, Clip, Xlate, Rect, Origin, NULL, NULL, NULL, 0xcccc);
+}
+
+/* Horizontal and vertical lines, end point excluded. */
+static BOOL EngLineTo(SURFOBJ *S, CLIPOBJ *Clip, BRUSHOBJ *Brush, LONG X1, LONG Y1,
+                      LONG X2, LONG Y2, RECTL *Bounds, MIX Mix)
+{
+    (void)Bounds; (void)Mix;
+    assert(X1 == X2 || Y1 == Y2);
+    assert(!HookedPrimary || S != HookedPrimary);
+    while (X1 != X2 || Y1 != Y2)
+    {
+        if (InClip(Clip, X1, Y1))
+            *Pixel(S, X1, Y1) = Brush->iSolidColor;
+        X1 += X2 > X1 ? 1 : X2 < X1 ? -1 : 0;
+        Y1 += Y2 > Y1 ? 1 : Y2 < Y1 ? -1 : 0;
+    }
+    return TRUE;
+}
+/* Not exercised: the shadow only forwards these and flushes their bounds. */
+static ULONG Unexpected;
+static BOOL UnexpectedCall(int Unused, ...)
+{
+    (void)Unused;
+    ++Unexpected;
+    return FALSE;
+}
+#define UNEXPECTED(...) UnexpectedCall(0, __VA_ARGS__)
+#define EngStretchBltROP(...) UNEXPECTED(__VA_ARGS__)
+#define EngAlphaBlend(...) UNEXPECTED(__VA_ARGS__)
+#define EngGradientFill(...) UNEXPECTED(__VA_ARGS__)
+#define EngTransparentBlt(...) UNEXPECTED(__VA_ARGS__)
 
 static int Before(const RECTL *A, const RECTL *B, ULONG Direction)
 {
@@ -413,7 +512,6 @@ static BOOL CLIPOBJ_bEnum(CLIPOBJ *Clip, ULONG Size, ULONG *Buffer)
     *Buffer = N;
     return Clip->Next < Clip->Count;
 }
-#define EngBitBlt(D,S,M,C,X,R,O,MP,B,BP,Op) SoftwareBlt(MP,B,BP)
 
 static ULONG Ioctls, FailBlitAfter;
 static ULONG EngDeviceIoControl(ULONG Handle, ULONG Code, void *U, ULONG Size,
@@ -452,6 +550,7 @@ static ULONG EngDeviceIoControl(ULONG Handle, ULONG Code, void *U, ULONG Size,
     RadeonArubaStop(&Engine);
     return 1;
 }
+#include "../../displays/framebuf/shadow.c"
 #include "../../displays/framebuf/upload.c"
 
 static void Display(const char *FileName)
@@ -542,40 +641,46 @@ static void Display(const char *FileName)
     puts("PASS probe, 1536 panel and 300 window uploads, padding, drain, restore, restart, bottom-up and fault fallback");
 }
 
-/* Screen-to-screen copies and solid fills against a CPU reference that
- * reads every source pixel before any destination pixel changes. */
-static ULONG Old[768][1408], Want[768][1408];
+/* The primary drawn through the shadow: GDI's result lands in ShadowBits,
+ * and the framebuffer (Screen, a different pitch) must equal it after every
+ * call, whether the GPU repeated the operation or the CPU copied it. */
+static ULONG Old[768][1366], Want[768][1366], ShadowBits[768][1366];
 
 static void Pattern(void)
 {
     ULONG Y, X;
     for (Y = 0; Y < 768; ++Y)
         for (X = 0; X < 1408; ++X)
+        {
             Screen[Y][X] = X < 1366 ? (Y << 16 | X) ^ 0x5a000000u : 0xa5a5a5a5u;
-    memcpy(Old, Screen, sizeof(Old));
-    memcpy(Want, Screen, sizeof(Want));
-}
-
-static int Inside(const RECTL *R, LONG X, LONG Y)
-{
-    return X >= R->left && X < R->right && Y >= R->top && Y < R->bottom;
+            if (X < 1366)
+                ShadowBits[Y][X] = Screen[Y][X];
+        }
+    memcpy(Old, ShadowBits, sizeof(Old));
+    memcpy(Want, ShadowBits, sizeof(Want));
 }
 
 static void Expect(const RECTL *Rect, const CLIPOBJ *Clip, LONG Dx, LONG Dy, int Fill, ULONG Color)
 {
     LONG X, Y;
-    ULONG I;
     for (Y = Rect->top; Y < Rect->bottom; ++Y)
         for (X = Rect->left; X < Rect->right; ++X)
-        {
-            int In = !Clip || Clip->iDComplexity == DC_TRIVIAL;
-            if (Clip && Clip->iDComplexity == DC_RECT)
-                In = Inside(&Clip->rclBounds, X, Y);
-            for (I = 0; Clip && Clip->iDComplexity == DC_COMPLEX && I < Clip->Count; ++I)
-                In |= Inside(&Clip->Rects[I], X, Y);
-            if (In)
+            if (InClip(Clip, X, Y))
                 Want[Y][X] = Fill ? Color : Old[Y + Dy][X + Dx];
-        }
+}
+
+/* Shadow equals the reference, the framebuffer equals the shadow, and the
+ * row padding beyond the visible width is untouched. */
+static void Same(void)
+{
+    ULONG Y, X;
+    assert(!memcmp(ShadowBits, Want, sizeof(Want)));
+    for (Y = 0; Y < 768; ++Y)
+    {
+        assert(!memcmp(Screen[Y], Want[Y], 1366 * 4));
+        for (X = 1366; X < 1408; ++X)
+            assert(Screen[Y][X] == 0xa5a5a5a5u);
+    }
 }
 
 static void Blits(void)
@@ -584,30 +689,55 @@ static void Blits(void)
         {0, 5}, {0, -5}, {40, 0}, {-40, 0}, {8, 0}, {-8, 0}, {-300, -200}, {7, 1}, {1365, 0},
     };
     PPDEV Dev = calloc(1, sizeof(*Dev));
-    SURFOBJ Dst = {0};
+    SURFOBJ Dst = {0}, Shadow = {0}, Memory = {0};
     BRUSHOBJ Brush = {0x00123456};
     CLIPOBJ *Clip = calloc(1, sizeof(*Clip));
+    static ULONG Bitmap[64][100];
     RECTL Rect;
     POINTL Origin;
-    ULONG I, Before, Calls;
+    ULONG I, Calls, Flushes, Packets;
     assert(Dev && Clip);
     Dev->hDriver = 42;
     Dev->hSurfEng = 2;
     Dev->BlitCaps = FB_BLIT_COPY | FB_BLIT_FILL;
-    Dst.dhpdev = Dev;
+    Dev->ScreenWidth = 1366;
+    Dev->ScreenHeight = 768;
+    Dev->ScreenDelta = PITCH;
+    Dev->ScreenPtr = Screen;
+    Dev->ShadowLive = 1;
+    Dev->psoShadow = &Shadow;
+    Shadow.dhpdev = Dst.dhpdev = Dev;
+    Shadow.hsurf = 3;
     Dst.hsurf = 2;
-    Dst.hdev = 1;
-    Dst.iBitmapFormat = BMF_32BPP;
-    Dst.sizlBitmap.cx = 1366;
-    Dst.sizlBitmap.cy = 768;
+    Shadow.hdev = Dst.hdev = 1;
+    Shadow.iBitmapFormat = Dst.iBitmapFormat = BMF_32BPP;
+    Shadow.sizlBitmap.cx = Dst.sizlBitmap.cx = 1366;
+    Shadow.sizlBitmap.cy = Dst.sizlBitmap.cy = 768;
+    Shadow.lDelta = Dst.lDelta = 1366 * 4;
+    Shadow.pvBits = Shadow.pvScan0 = Dst.pvBits = Dst.pvScan0 = ShadowBits;
+    Memory.hsurf = 7;
+    Memory.iBitmapFormat = BMF_32BPP;
+    Memory.sizlBitmap.cx = 100;
+    Memory.sizlBitmap.cy = 64;
+    Memory.lDelta = 400;
+    Memory.pvBits = Memory.pvScan0 = Bitmap;
+    for (I = 0; I < 6400; ++I)
+        Bitmap[I / 100][I % 100] = 0xb0000000u | I;
+    /* A device that is not registered stays on the upload path. */
+    assert(!FbShadowDevice(&Dst, NULL));
+    FbShadows[0] = Dev;
+    HookedPrimary = &Dst;
+    assert(FbShadowDevice(&Dst, NULL) == Dev && FbShadowDevice(&Memory, &Dst) == Dev);
+    assert(!FbShadowDevice(&Shadow, &Memory));
 #define COPY() DrvBitBlt(&Dst, &Dst, NULL, Clip, NULL, &Rect, &Origin, NULL, NULL, NULL, 0xcccc)
 #define FILL(R) DrvBitBlt(&Dst, NULL, NULL, Clip, NULL, &Rect, NULL, NULL, &Brush, NULL, (R))
+#define GPU_ONLY() assert(Dev->FlushedRects == Flushes && Moves + Copies > Packets)
+#define MARK() (Flushes = Dev->FlushedRects, Packets = Moves + Copies)
 
     /* A COPY that reads back wrong leaves blits off but uploads on. */
     Prepare();
     Failure = BAD_COPY;
     assert(Start() && !Engine.Queue.CanCopy && RadeonArubaReady(&Engine));
-    Rect = (RECTL){0, 0, 10, 10};
     {
         FB_BLIT B = {FB_BLIT_FILL, 1, 0, 0, 1, {{0, 0, 10, 10}}};
         assert(!RadeonDmaBlit(&Engine.Queue, &B, FIELD_OFFSET(FB_BLIT, Rects) + sizeof(FB_RECT)));
@@ -618,24 +748,31 @@ static void Blits(void)
     assert(Start() && Engine.Queue.CanCopy && Probes == 1);
     assert(Private.Scratch[0] == 0xc0b1e5ed && Private.Scratch[2] == 0xc0b1e5ed);
 
-    /* Fill wider than one inline packet, unclipped, then rectangle-clipped. */
+    /* Fills wider than one inline packet, unclipped and rectangle-clipped,
+     * reach the framebuffer through the GPU alone. */
     Pattern();
-    Software = 0;
     Rect = (RECTL){10, 20, 1210, 500};
     Clip->iDComplexity = DC_TRIVIAL;
-    assert(FILL(0xf0f0) && !Software);
+    MARK();
+    assert(FILL(0xf0f0));
+    GPU_ONLY();
     Expect(&Rect, Clip, 0, 0, 1, 0x00123456);
-    assert(!memcmp(Screen, Want, sizeof(Want)));
-    memcpy(Old, Screen, sizeof(Old));
+    Same();
+    memcpy(Old, ShadowBits, sizeof(Old));
     Clip->iDComplexity = DC_RECT;
     Clip->rclBounds = (RECTL){100, 0, 200, 700};
-    assert(FILL(0x0000) && !Software);
+    MARK();
+    assert(FILL(0x0000));
+    GPU_ONLY();
     Expect(&Rect, Clip, 0, 0, 1, 0);
-    assert(!memcmp(Screen, Want, sizeof(Want)));
-    Brush.iSolidColor = 0xffffffff; /* pattern brush: GDI draws it */
-    assert(FILL(0xf0f0) && Software == 1);
+    Same();
+    /* A pattern brush is drawn by GDI and copied by the CPU. */
+    Brush.iSolidColor = 0xffffffff;
+    MARK();
+    assert(FILL(0xf0f0) && Dev->FlushedRects == Flushes + 1 && Moves + Copies == Packets);
+    memcpy(Want, ShadowBits, sizeof(Want));
+    Same();
     Brush.iSolidColor = 0x00123456;
-    assert(FILL(0x5a5a) && Software == 2);
 
     /* Overlapping moves in every direction, the whole visible width too. */
     for (I = 0; I < sizeof(Shifts) / sizeof(Shifts[0]); ++I)
@@ -649,22 +786,30 @@ static void Blits(void)
         Origin.x = Rect.left + Dx;
         Origin.y = Rect.top + Dy;
         Clip->iDComplexity = DC_TRIVIAL;
-        Before = Moves;
-        assert(COPY() && Software == 2 && Moves > Before);
+        MARK();
+        assert(COPY());
+        GPU_ONLY();
         Expect(&Rect, Clip, Dx, Dy, 0, 0);
-        assert(!memcmp(Screen, Want, sizeof(Want)));
+        Same();
     }
+    /* DrvCopyBits takes the same GPU path. */
+    Pattern();
+    Rect = (RECTL){0, 100, 1366, 768};
+    Origin = (POINTL){0, 0};
+    MARK();
+    assert(DrvCopyBits(&Dst, &Dst, Clip, NULL, &Rect, &Origin));
+    GPU_ONLY();
+    Expect(&Rect, Clip, 0, -100, 0, 0);
+    Same();
 
-    /* A same-row move narrower than FB_MIN_SHIFT stays in software. */
+    /* A same-row move narrower than FB_MIN_SHIFT is copied by the CPU. */
     Pattern();
     Rect = (RECTL){0, 0, 600, 100};
     Origin = (POINTL){3, 0};
-    Before = Moves;
-    assert(COPY() && Software == 3 && Moves == Before);
-    assert(!memcmp(Screen, Want, sizeof(Want)));
-    /* A source outside the surface is GDI's to handle. */
-    Origin = (POINTL){800, 0};
-    assert(COPY() && Software == 4 && Moves == Before);
+    MARK();
+    assert(COPY() && Dev->FlushedRects == Flushes + 1 && Moves + Copies == Packets);
+    Expect(&Rect, Clip, 3, 0, 0, 0);
+    Same();
 
     /* 120 clip tiles over an overlapping move need two batches and the
      * enumeration order; any other order reads overwritten pixels. */
@@ -674,36 +819,95 @@ static void Blits(void)
     for (I = 0; I < 120; ++I)
         Clip->Rects[Clip->Count++] = (RECTL){(I % 12) * 100 + 3, (I / 12) * 70 + 1,
                                              (I % 12) * 100 + 100, (I / 12) * 70 + 70};
+    Clip->rclBounds = (RECTL){3, 1, 1200, 700};
     Rect = (RECTL){33, 41, 1366, 700};
     Origin = (POINTL){0, 0};
     Calls = Ioctls;
-    assert(COPY() && Software == 4 && Ioctls == Calls + 2);
+    MARK();
+    assert(COPY() && Ioctls == Calls + 2);
+    GPU_ONLY();
     Expect(&Rect, Clip, -33, -41, 0, 0);
-    assert(!memcmp(Screen, Want, sizeof(Want)));
+    Same();
 
-    /* A refused second batch of a copy cannot be redrawn by GDI; a fill can. */
+    /* The second batch refused after the first moved pixels: the CPU copy
+     * of the shadow repairs the framebuffer. */
     Pattern();
     FailBlitAfter = 2;
-    assert(!COPY() && Software == 4);
-    FailBlitAfter = 1;
-    assert(COPY() && Software == 5);
-    FailBlitAfter = 2;
-    Rect = (RECTL){0, 0, 1366, 768};
-    assert(FILL(0xf0f0) && Software == 6);
-    FailBlitAfter = 0;
+    MARK();
+    assert(COPY() && Dev->FlushedRects == Flushes + 1 && !FailBlitAfter);
+    Expect(&Rect, Clip, -33, -41, 0, 0);
+    Same();
 
-    /* A hang retires the queue and GDI draws instead. */
+    /* Memory to screen is copied by the CPU, without the upload queue;
+     * screen to memory reads the shadow and writes no framebuffer. */
+    Pattern();
     Clip->iDComplexity = DC_TRIVIAL;
+    Rect = (RECTL){500, 300, 600, 364};
+    Origin = (POINTL){0, 0};
+    Calls = Ioctls;
+    MARK();
+    assert(DrvBitBlt(&Dst, &Memory, NULL, Clip, NULL, &Rect, &Origin, NULL, NULL, NULL, 0xcccc));
+    assert(Ioctls == Calls && Dev->FlushedRects == Flushes + 1);
+    for (I = 0; I < 6400; ++I)
+        Want[300 + I / 100][500 + I % 100] = Bitmap[I / 100][I % 100];
+    Same();
+    Rect = (RECTL){0, 0, 100, 64};
+    Origin = (POINTL){10, 20};
+    MARK();
+    assert(DrvBitBlt(&Memory, &Dst, NULL, Clip, NULL, &Rect, &Origin, NULL, NULL, NULL, 0xcccc));
+    assert(Ioctls == Calls && Dev->FlushedRects == Flushes);
+    assert(Bitmap[0][0] == Want[20][10] && Bitmap[63][99] == Want[83][109]);
+
+    /* Lines: both end points are covered by the copy. */
+    Pattern();
+    Brush.iSolidColor = 0x00abcdef;
+    assert(DrvLineTo(&Dst, Clip, &Brush, 900, 10, 900, 400, NULL, 0));
+    assert(DrvLineTo(&Dst, Clip, &Brush, 1365, 767, 1000, 767, NULL, 0));
+    for (I = 10; I < 400; ++I)
+        Want[I][900] = 0x00abcdef;
+    for (I = 1001; I <= 1365; ++I)
+        Want[767][I] = 0x00abcdef;
+    Same();
+    Brush.iSolidColor = 0x00123456;
+
+    /* While the framebuffer belongs to someone else nothing is written;
+     * GDI keeps drawing on the shadow. */
+    Pattern();
+    Dev->ShadowLive = 0;
+    Rect = (RECTL){0, 0, 1366, 768};
+    MARK();
+    assert(FILL(0xf0f0) && Moves + Copies == Packets);
+    assert(ShadowBits[0][0] == 0x00123456 && Screen[0][0] == Old[0][0]);
+    Dev->ShadowLive = 1;
+    FbShadowFlush(Dev, &Rect, NULL);
+    Expect(&Rect, Clip, 0, 0, 1, 0x00123456);
+    Same();
+
+    /* A hang retires the queue; the CPU copy keeps the display right. */
+    Pattern();
     Rect = (RECTL){0, 0, 1000, 700};
     Origin = (POINTL){0, 10};
     Failure = STALL_BLIT;
-    assert(COPY() && Software == 7 && !RadeonArubaReady(&Engine));
-    assert(Engine.Queue.Fault || !Engine.Queue.Memory);
+    MARK();
+    assert(COPY() && Dev->FlushedRects == Flushes + 1 && !RadeonArubaReady(&Engine));
+    Expect(&Rect, Clip, 0, 10, 0, 0);
+    Same();
+    Failure = NORMAL;
+    Pattern();
+    MARK();
+    assert(FILL(0x0000) && Dev->FlushedRects == Flushes + 1);
+    Expect(&Rect, Clip, 0, 0, 1, 0);
+    Same();
+    assert(!Unexpected);
 #undef COPY
 #undef FILL
+#undef GPU_ONLY
+#undef MARK
+    FbShadows[0] = NULL;
+    HookedPrimary = NULL;
     free(Clip);
     free(Dev);
-    puts("PASS GPU fill, overlapping moves in 9 directions, clip order across batches, refusals and hang fallback");
+    puts("PASS shadow: GPU fills and moves in 9 directions, clip order over batches, CPU copy for the rest, partial-batch repair, inactive framebuffer and hang");
 }
 
 #ifdef RADEON_ARUBA_GFX_PROBE
