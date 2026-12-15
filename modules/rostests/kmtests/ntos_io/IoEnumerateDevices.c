@@ -6,6 +6,14 @@
 
 #include <kmt_test.h>
 
+/* Exported by ntoskrnl but not by every import library kmtest_drv links
+ * with (i386, NT 5.2, MSVC), so they are resolved at run time */
+typedef NTSTATUS (NTAPI *PFN_IO_CREATE_DRIVER)(PUNICODE_STRING, PDRIVER_INITIALIZE);
+typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
+
+static PFN_IO_CREATE_DRIVER pIoCreateDriver;
+static PFN_IO_DELETE_DRIVER pIoDeleteDriver;
+
 static PDRIVER_OBJECT TestDriverObject;
 static PDEVICE_OBJECT TestDeviceObject;
 static BOOLEAN CreateDevice;
@@ -48,7 +56,7 @@ TestDriver(
     else
         RtlInitUnicodeString(&Name, L"\\Driver\\KmtestEnumNoDevice");
 
-    Status = IoCreateDriver(&Name, TestDriverInit);
+    Status = pIoCreateDriver(&Name, TestDriverInit);
     ok_eq_hex(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status) || TestDriverObject == NULL)
         return;
@@ -74,12 +82,20 @@ TestDriver(
     if (TestDeviceObject != NULL)
         IoDeleteDevice(TestDeviceObject);
 
-    IoDeleteDriver(TestDriverObject);
+    pIoDeleteDriver(TestDriverObject);
     ObDereferenceObject(TestDriverObject);
 }
 
 START_TEST(IoEnumerateDevices)
 {
+    pIoCreateDriver = (PFN_IO_CREATE_DRIVER)KmtGetSystemRoutineAddress(L"IoCreateDriver");
+    pIoDeleteDriver = (PFN_IO_DELETE_DRIVER)KmtGetSystemRoutineAddress(L"IoDeleteDriver");
+    if (skip(pIoCreateDriver != NULL && pIoDeleteDriver != NULL,
+             "IoCreateDriver or IoDeleteDriver is not exported\n"))
+    {
+        return;
+    }
+
     /* A driver with no device object has an empty list, not a fault */
     TestDriver(FALSE);
     TestDriver(TRUE);
