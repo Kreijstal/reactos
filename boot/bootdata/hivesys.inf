@@ -41,6 +41,14 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1033&DEV_0
 ; devnode: LiveCD boot PnP needs this hardware-ID mapping in order to assign
 ; the network class and call ar9485's NDIS MiniportInitializeEx with the BAR
 ; and interrupt resources owned by the physical device.
+;
+; The network adapters below start at boot only when their Net class key
+; already has the Linkage that the class installer (netcfgx) writes, as in a
+; hive that has installed them before.  On a fresh hive NDIS fails AddDevice
+; with STATUS_OBJECT_NAME_NOT_FOUND, as Windows NDIS does ("Could not read
+; Bind/Export"), and the adapter starts when the desktop-time installer has
+; installed it, as it would without the entry.  An entry for a network
+; adapter therefore does not make it start earlier on the LiveCD.
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_168C&DEV_0032","Service",0x00000000,"ar9485"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_168C&DEV_0032","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
 ; Atheros AR9287 (AR9002 family), driven by the same miniport: 002D is the
@@ -52,8 +60,7 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_168C&DEV_0
 
 ; Realtek RTL8811CU / RTL8821CU USB Wi-Fi (rtw88.sys; the rtw8821cu.c IDs
 ; of Linux rtw88).  As for the AR9485 above: the mapping lets boot-time PnP
-; give the USB devnode the network class and its service without waiting
-; for the desktop-time installer.
+; give the USB devnode the network class and its service.
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0BDA&PID_2006","Service",0x00000000,"rtw88"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0BDA&PID_2006","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0BDA&PID_8731","Service",0x00000000,"rtw88"
@@ -88,7 +95,7 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2C4E&PID_0
 ; Realtek RTL8723BE PCIe Wi-Fi (rtl8723be.sys; the rtl8723be/sw.c ID of
 ; Linux rtlwifi), e.g. HP laptops' 10EC:B723 subsystem 103C:2231.  As for
 ; the AR9485 above: boot-time PnP gives the devnode the network class and
-; the service without waiting for the desktop-time installer.
+; the service.
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10EC&DEV_B723","Service",0x00000000,"rtl8723be"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10EC&DEV_B723","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
 
