@@ -52,6 +52,12 @@ typedef struct _PDEV
    BOOL HasArgbCursor;
    BOOL HasUpload;
    ULONG BlitCaps; /* FB_BLIT_* the miniport runs on the primary. */
+   HSURF hSurfShadow; /* Cached bits GDI draws into, see shadow.c */
+   SURFOBJ *psoShadow;
+   BOOL ShadowLive; /* The framebuffer is ours to update. */
+#ifdef RADEON_HOST_TEST
+   ULONG FlushedRects;
+#endif
 #ifdef RADEON_ARUBA_GFX_PROBE
    volatile LONG CompletedUploads;
 #endif
@@ -182,5 +188,26 @@ IntSetPalette(
    IN PPALETTEENTRY ppalent,
    IN ULONG iStart,
    IN ULONG cColors);
+
+/* shadow.c */
+PPDEV FbShadowDevice(SURFOBJ *A, SURFOBJ *B);
+BOOL FbShadowBitBlt(PPDEV Dev, SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
+                    XLATEOBJ *Xlate, RECTL *Rect, POINTL *Origin, POINTL *MaskPoint,
+                    BRUSHOBJ *Brush, POINTL *BrushPoint, ROP4 Rop);
+VOID FbShadowFlush(PPDEV Dev, const RECTL *Rect, CLIPOBJ *Clip);
+HSURF FbShadowEnable(PPDEV Dev, SIZEL Size);
+VOID FbShadowDisable(PPDEV Dev);
+VOID FbShadowAssert(PPDEV Dev, BOOL Enable);
+BOOL APIENTRY DrvCopyBits(SURFOBJ *, SURFOBJ *, CLIPOBJ *, XLATEOBJ *, RECTL *, POINTL *);
+BOOL APIENTRY DrvStretchBltROP(SURFOBJ *, SURFOBJ *, SURFOBJ *, CLIPOBJ *, XLATEOBJ *,
+                               COLORADJUSTMENT *, POINTL *, RECTL *, RECTL *, POINTL *,
+                               ULONG, BRUSHOBJ *, DWORD);
+BOOL APIENTRY DrvLineTo(SURFOBJ *, CLIPOBJ *, BRUSHOBJ *, LONG, LONG, LONG, LONG, RECTL *, MIX);
+BOOL APIENTRY DrvAlphaBlend(SURFOBJ *, SURFOBJ *, CLIPOBJ *, XLATEOBJ *, RECTL *, RECTL *,
+                            BLENDOBJ *);
+BOOL APIENTRY DrvGradientFill(SURFOBJ *, CLIPOBJ *, XLATEOBJ *, TRIVERTEX *, ULONG, PVOID,
+                              ULONG, RECTL *, POINTL *, ULONG);
+BOOL APIENTRY DrvTransparentBlt(SURFOBJ *, SURFOBJ *, CLIPOBJ *, XLATEOBJ *, RECTL *, RECTL *,
+                                ULONG, ULONG);
 
 #endif /* _FRAMEBUF_PCH_ */

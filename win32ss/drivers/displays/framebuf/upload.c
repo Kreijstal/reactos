@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Upload clipped, identity-translated 32-bit SRCCOPY spans to the miniport,
- * and let it copy within the primary or fill it with a solid color.
- * GDI retains responsibility for all other raster operations.
+ * Upload clipped, identity-translated 32-bit SRCCOPY spans to the miniport.
+ * GDI retains responsibility for all other raster operations. A primary
+ * drawn through a shadow (shadow.c) does not use this path.
  */
 #include "framebuf.h"
 #include "upload.h"
@@ -9,145 +9,21 @@
 #include <intrin.h>
 #endif
 
-/* Send the queued rectangles. Returns FALSE if the miniport refused them. */
-static BOOL
-FbSendBlit(PPDEV Dev, FB_BLIT *Blit)
-{
-    ULONG Returned;
-    BOOL Ok = TRUE;
-    if (Blit->Count)
-        Ok = !EngDeviceIoControl(Dev->hDriver, IOCTL_FB_BLIT, Blit,
-                                 FIELD_OFFSET(FB_BLIT, Rects) + Blit->Count * sizeof(FB_RECT),
-                                 NULL, 0, &Returned);
-    Blit->Count = 0;
-    return Ok;
-}
-
-static BOOL
-FbQueueRect(PPDEV Dev, FB_BLIT *Blit, const RECTL *Bounds, const RECTL *Part, ULONG *Batches)
-{
-    FB_RECT *Out = &Blit->Rects[Blit->Count];
-    Out->left = max(Bounds->left, Part->left);
-    Out->top = max(Bounds->top, Part->top);
-    Out->right = min(Bounds->right, Part->right);
-    Out->bottom = min(Bounds->bottom, Part->bottom);
-    if (Out->left >= Out->right || Out->top >= Out->bottom)
-        return TRUE;
-    if (++Blit->Count < FB_MAX_RECTS)
-        return TRUE;
-    ++*Batches;
-    return FbSendBlit(Dev, Blit);
-}
-
-/* Copy within the primary or fill it with a solid color on the GPU.
- * Returns 1 when drawn, 0 to fall back to GDI before anything was queued,
- * and -1 if the miniport failed a later batch of an overlapping copy. */
-static int
-FbGpuBlit(PPDEV Dev, SURFOBJ *Dst, SURFOBJ *Src, CLIPOBJ *Clip, XLATEOBJ *Xlate,
-          RECTL *Rect, POINTL *Origin, BRUSHOBJ *Brush, ROP4 Rop)
-{
-    struct { ULONG c; RECTL arcl[16]; } Enum;
-    FB_BLIT *Blit;
-    RECTL Bounds;
-    ULONG I, Batches = 0, Direction = CD_ANY;
-    BOOL More, Ok = TRUE;
-
-    if (!(Dev->BlitCaps & FB_BLIT_COPY) || Dst->hsurf != Dev->hSurfEng ||
-        Dst->iBitmapFormat != BMF_32BPP || Rect->right <= Rect->left ||
-        Rect->bottom <= Rect->top)
-        return 0;
-    Bounds.left = max(Rect->left, 0);
-    Bounds.top = max(Rect->top, 0);
-    Bounds.right = min(Rect->right, Dst->sizlBitmap.cx);
-    Bounds.bottom = min(Rect->bottom, Dst->sizlBitmap.cy);
-    if (Bounds.left >= Bounds.right || Bounds.top >= Bounds.bottom)
-        return 0;
-
-    Blit = EngAllocMem(0, sizeof(*Blit), ALLOC_TAG);
-    if (!Blit)
-        return 0;
-    Blit->Count = 0;
-    Blit->Dx = Blit->Dy = 0;
-    Blit->Color = 0;
-    if (Rop == 0xcccc)
-    {
-        /* A screen-to-screen move: scrolling and dragged windows. */
-        if (!Src || !Origin || Src->hsurf != Dst->hsurf ||
-            (Xlate && !(Xlate->flXlate & XO_TRIVIAL)))
-            goto Decline;
-        Blit->Op = FB_BLIT_COPY;
-        Blit->Dx = Origin->x - Rect->left;
-        Blit->Dy = Origin->y - Rect->top;
-        /* Refuse here whatever the miniport would refuse, so that a batch
-         * is never rejected after an earlier one already moved pixels. */
-        if ((!Blit->Dx && !Blit->Dy) ||
-            (!Blit->Dy && Blit->Dx > -(LONG)FB_MIN_SHIFT && Blit->Dx < (LONG)FB_MIN_SHIFT) ||
-            Bounds.left + Blit->Dx < 0 || Bounds.top + Blit->Dy < 0 ||
-            Bounds.right + Blit->Dx > Dst->sizlBitmap.cx ||
-            Bounds.bottom + Blit->Dy > Dst->sizlBitmap.cy)
-            goto Decline;
-        Direction = (Blit->Dy < 0 ? CD_UPWARDS : 0) | (Blit->Dx < 0 ? CD_LEFTWARDS : 0);
-    }
-    else if (Rop == 0xf0f0 && Brush && Brush->iSolidColor != 0xffffffff)
-    {
-        Blit->Op = FB_BLIT_FILL;
-        Blit->Color = Brush->iSolidColor;
-    }
-    else if (Rop == 0x0000)
-        Blit->Op = FB_BLIT_FILL;
-    else
-        goto Decline;
-
-    if (!Clip || Clip->iDComplexity == DC_TRIVIAL)
-        Ok = FbQueueRect(Dev, Blit, &Bounds, &Bounds, &Batches);
-    else if (Clip->iDComplexity == DC_RECT)
-        Ok = FbQueueRect(Dev, Blit, &Bounds, &Clip->rclBounds, &Batches);
-    else
-    {
-        CLIPOBJ_cEnumStart(Clip, FALSE, CT_RECTANGLES, Direction, 0);
-        do
-        {
-            More = CLIPOBJ_bEnum(Clip, sizeof(Enum), (ULONG *)&Enum);
-            for (I = 0; Ok && I < Enum.c; ++I)
-                Ok = FbQueueRect(Dev, Blit, &Bounds, &Enum.arcl[I], &Batches);
-        } while (Ok && More);
-    }
-    if (Ok)
-    {
-        if (Blit->Count)
-            ++Batches;
-        Ok = FbSendBlit(Dev, Blit);
-    }
-    I = Blit->Op;
-    EngFreeMem(Blit);
-    if (Ok)
-        return 1;
-    /* Repeating a fill is harmless. Repeating a copy is not once part of it
-     * moved, because its source may already be overwritten. */
-    return I == FB_BLIT_COPY && Batches > 1 ? -1 : 0;
-
-Decline:
-    EngFreeMem(Blit);
-    return 0;
-}
-
 BOOL APIENTRY
 DrvBitBlt(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
           XLATEOBJ *Xlate, RECTL *Rect, POINTL *Origin, POINTL *MaskPoint,
           BRUSHOBJ *Brush, POINTL *BrushPoint, ROP4 Rop)
 {
-    PPDEV Dev = (PPDEV)Dst->dhpdev;
+    PPDEV Dev;
     FB_UPLOAD *Job;
     ULONG X, Y, Width, Height, Stride, Returned;
     PUCHAR Row;
 
-    if (Dev && !Mask)
-    {
-        int Drawn = FbGpuBlit(Dev, Dst, Src, Clip, Xlate, Rect, Origin, Brush, Rop);
-        if (Drawn)
-            return Drawn > 0;
-    }
-
+    Dev = FbShadowDevice(Dst, Src);
+    if (Dev)
+        return FbShadowBitBlt(Dev, Dst, Src, Mask, Clip, Xlate, Rect, Origin, MaskPoint,
+                              Brush, BrushPoint, Rop);
+    Dev = (PPDEV)Dst->dhpdev;
     if (!Dev || !Src || !Origin || Mask ||
         Rop != 0xcccc || (Clip && Clip->iDComplexity != DC_TRIVIAL) ||
         (Xlate && !(Xlate->flXlate & XO_TRIVIAL)) ||

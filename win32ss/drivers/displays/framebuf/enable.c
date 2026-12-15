@@ -62,6 +62,13 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
 static DRVFN DrvFunctionTable[] =
 {
    {INDEX_DrvBitBlt, (PFN)DrvBitBlt},
+   /* Called only for a primary drawn through the shadow. */
+   {INDEX_DrvCopyBits, (PFN)DrvCopyBits},
+   {INDEX_DrvStretchBltROP, (PFN)DrvStretchBltROP},
+   {INDEX_DrvLineTo, (PFN)DrvLineTo},
+   {INDEX_DrvAlphaBlend, (PFN)DrvAlphaBlend},
+   {INDEX_DrvGradientFill, (PFN)DrvGradientFill},
+   {INDEX_DrvTransparentBlt, (PFN)DrvTransparentBlt},
 #ifdef RADEON_ARUBA_GFX_PROBE
    {INDEX_DrvEscape, (PFN)FramebufEscape},
 #elif defined(FRAMEBUF_MESA)
