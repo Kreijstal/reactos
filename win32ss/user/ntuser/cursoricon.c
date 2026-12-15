@@ -263,7 +263,11 @@ BOOL UserSetCursorPos( INT x, INT y, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
 
     /* The pointer stays on a monitor; the desktop rectangle may have
      * corners that no monitor shows */
-    UserClipPointToMonitors(&x, &y);
+    pt.x = x;
+    pt.y = y;
+    UserClipPointToMonitors(&pt.x, &pt.y);
+    x = pt.x;
+    y = pt.y;
 
     /* Nothing to do if position did not actually change */
     if (x == gpsi->ptCursor.x && y == gpsi->ptCursor.y)
