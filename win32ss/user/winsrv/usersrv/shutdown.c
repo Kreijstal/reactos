@@ -773,6 +773,14 @@ UserClientShutdown(IN PCSR_PROCESS CsrProcess,
         return result;
     }
 
+    /*
+     * A process in a system context had its windows told, but it is not
+     * terminated: the console server's generic handler sends it
+     * CTRL_SHUTDOWN_EVENT and leaves it for the Service Control Manager.
+     */
+    if (CsrProcess->ShutdownFlags & (SHUTDOWN_OTHERCONTEXT | SHUTDOWN_SYSTEMCONTEXT))
+        return CsrShutdownNonCsrProcess;
+
     /* Terminate this process */
 #if DBG
     {
