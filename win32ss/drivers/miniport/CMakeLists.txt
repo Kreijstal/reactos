@@ -22,6 +22,28 @@ function(add_framebuf_driver_inf module use_mesa)
     add_dependencies(${module} ${module}_inf_files)
 endfunction()
 
+# Registry entries that let win32k load a framebuffer display driver at the
+# first desktop, before Plug and Play installs the device INF. A Mesa-enabled
+# image must name mesafb there too, or the ICD never loads.
+function(add_framebuf_registry_inf reg_inf use_mesa)
+    if(use_mesa)
+        set(reg_source "${CMAKE_CURRENT_SOURCE_DIR}/${reg_inf}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${reg_source}")
+        file(READ "${reg_source}" reg)
+        string(REPLACE "\"InstalledDisplayDrivers\",0x00010000,\"framebuf\""
+                       "\"InstalledDisplayDrivers\",0x00010000,\"mesafb\"" reg "${reg}")
+        if(NOT reg MATCHES "\"InstalledDisplayDrivers\",0x00010000,\"mesafb\"" OR reg MATCHES "\"framebuf\"")
+            message(FATAL_ERROR "Unexpected display driver settings in ${reg_source}")
+        endif()
+        get_filename_component(name "${reg_inf}" NAME_WE)
+        set(boot_inf "${CMAKE_CURRENT_BINARY_DIR}/${name}_mesa.inf")
+        file(CONFIGURE OUTPUT "${boot_inf}" CONTENT "@reg@\n" @ONLY)
+        add_registry_inf("${boot_inf}")
+    else()
+        add_registry_inf(${reg_inf})
+    endif()
+endfunction()
+
 add_subdirectory(bochs)
 add_subdirectory(nouveau)
 add_subdirectory(radeon)
