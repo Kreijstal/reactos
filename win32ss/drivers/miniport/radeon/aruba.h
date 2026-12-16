@@ -11,6 +11,7 @@ typedef struct
     volatile RADEON_DMA_MEMORY *Memory;
     ULONGLONG VramBase;
     ULONG Offset, Location, MemSize;
+    ULONGLONG Usable; /* VRAM below the ATOM firmware reservation */
     ULONG SavedControl, SavedBase, SavedPointer, SavedIb, SavedDma;
     ULONG SavedIncomplete, SavedWait;
     int Owned, Blocked, Uncertain;

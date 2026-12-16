@@ -5,6 +5,12 @@ list(APPEND SOURCE
     dma.c
     aruba.c
     aruba_gfx.c
+    aruba_cp.c
+    radeon_drm.c
+    drm/rdrm.c
+    drm/rdrm_info.c
+    drm/evergreen_cs.c
+    drm/radeon_cs_util.c
     radeon_atombios.c
     radeon_bios.c
     radeon_modeset.c
@@ -21,5 +27,8 @@ include(firmware/firmware.cmake)
 if(NOT MSVC)
     # atom.c is imported near-verbatim from the Linux radeon driver
     target_compile_options(radeonfb PRIVATE -Wno-unused-function -Wno-pointer-arith)
+    # The tree builds with -Wno-format; this driver's DbgPrint and RcsLog
+    # formats are checked (RcsLog carries the printf attribute).
+    target_compile_options(radeonfb PRIVATE -Wformat)
 endif()
 

@@ -232,6 +232,8 @@ static void Prepare(void)
 {
     Reset();
     assert(Plan() && Engine.Offset == RING_OFFSET && !Writes);
+    /* 448 MiB firmware start less 20 KiB of driver scratch below it */
+    assert(Engine.Usable == 448 * MB - 20 * 1024);
     Engine.Memory = &Private;
 }
 
@@ -246,7 +248,7 @@ static void Rejections(void)
     assert(!RadeonArubaBoard(CHIP_HAINAN, 0x1002, 0x6660, 0x1043, 0x21ad));
     assert(!RadeonArubaBoard(CHIP_ARUBA, 0x1002, 0x990d, 0x1043, 0x21ae));
     assert(!RadeonArubaBoard(CHIP_ARUBA, 0x1002, 0x9902, 0x1043, 0x21ad));
-#define REJECT(Change) do { Reset(); Change; assert(!Plan() && !Writes && !Engine.Offset); } while (0)
+#define REJECT(Change) do { Reset(); Change; assert(!Plan() && !Writes && !Engine.Offset && !Engine.Usable); } while (0)
     REJECT(R(0x2024) = 0x122f1230);
     REJECT(R(0x2c04)++);
     REJECT(R(0x5428) = 16);
@@ -263,6 +265,10 @@ static void Rejections(void)
     REJECT(Bios[70] = 0; Bios[69] = 128); /* driver scratch overlaps */
     REJECT(Bios[67] = 2; Bios[71] = 1);   /* byte offset */
 #undef REJECT
+    /* An unset start puts firmware and scratch at the top of 512 MiB. */
+    Reset();
+    Bios[70] = 0;
+    assert(Plan() && Engine.Usable == 512 * MB - 32 * 1024 - 20 * 1024);
     Reset();
     assert(!RadeonArubaPlan(&Engine, Regs, 0x10000, CAP, CAP, 1, Bios, sizeof(Bios), 16, 2));
     assert(!RadeonArubaPlan(&Engine, Regs, sizeof(Regs), CAP - 1, CAP, 1, Bios, sizeof(Bios), 16, 2));

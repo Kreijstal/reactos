@@ -126,3 +126,19 @@ RadeonArubaCpHalt(ARUBA_CP *Cp)
     }
     return 0;
 }
+
+int
+RadeonArubaCpLayout(ULONG Window, ULONG Bar, ULONGLONG Usable, ULONG IbBytes,
+                    ULONGLONG Minimum, ULONGLONG *IbOffset,
+                    ULONGLONG *HeapStart, ULONGLONG *HeapEnd)
+{
+    ULONGLONG Start = ((ULONGLONG)Window + 4095) & ~4095ull;
+    ULONGLONG End = (Bar < Usable ? Bar : Usable) & ~4095ull;
+    IbBytes = (IbBytes + 4095) & ~4095u;
+    if (End < Start || End - Start < IbBytes + Minimum)
+        return 0;
+    *IbOffset = Start;
+    *HeapStart = Start + IbBytes;
+    *HeapEnd = End;
+    return 1;
+}

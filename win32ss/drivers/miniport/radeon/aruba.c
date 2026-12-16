@@ -65,10 +65,11 @@ ReadLE16(const unsigned char *P)
 
 /* ATOM 1.4 changed start offsets from bytes to KiB. 1.5 also reserves
  * driver scratch immediately below the firmware block. With an unset
- * start, reserve both at the top. Reject malformed or unknown tables. */
-static int
-ArubaFirmwareFits(const unsigned char *Rom, ULONG Length, ULONG Master, ULONG Index,
-                  ULONGLONG Vram, ULONG End)
+ * start, reserve both at the top. Returns where they begin, the end of
+ * the VRAM a driver may use; 0 for malformed or unknown tables. */
+static ULONGLONG
+ArubaFirmwareEnd(const unsigned char *Rom, ULONG Length, ULONG Master, ULONG Index,
+                 ULONGLONG Vram)
 {
     ULONG Size, Table, Revision, Start;
     ULONGLONG Firmware, Scratch, Limit;
@@ -94,7 +95,7 @@ ArubaFirmwareFits(const unsigned char *Rom, ULONG Length, ULONG Master, ULONG In
         return 0;
     if (!Limit)
         Limit = Vram - Firmware;
-    return (ULONGLONG)End + Scratch <= Limit;
+    return Scratch < Limit ? Limit - Scratch : 0;
 }
 
 static int
@@ -149,8 +150,12 @@ RadeonArubaPlan(ARUBA_DMA *A, volatile ULONG *Regs, ULONG RegBytes,
         return ArubaReject(A, "HDP base mismatch or VM context 0 in use");
     if (!ArubaVacant(A))
         return ArubaReject(A, "DMA engine already enabled or busy");
-    if (!ArubaFirmwareFits(Bios, Length, Master, Index, Size, Mapped))
+    A->Usable = ArubaFirmwareEnd(Bios, Length, Master, Index, Size);
+    if (Mapped > A->Usable)
+    {
+        A->Usable = 0;
         return ArubaReject(A, "invalid or overlapping ATOM VRAM reservation");
+    }
     A->Offset = Offset;
     A->Failure = NULL;
     return 1;

@@ -15,6 +15,7 @@
  */
 
 #include "radeon.h"
+#include "drm/rdrm_proto.h"
 #include "../../displays/framebuf/cursor.h"
 
 /* Service key + "\\Parameters", captured in DriverEntry. */
@@ -543,6 +544,7 @@ RadeonBuildModeList(
 typedef struct
 {
     ULONG GfxProbe;
+    ULONG Drm;
     UNICODE_STRING FirmwareDirectory;
     WCHAR Buffer[200];
 } RADEON_PARAMETERS;
@@ -551,13 +553,13 @@ static NTSTATUS NTAPI
 RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Context, PVOID Entry)
 {
     RADEON_PARAMETERS *P = Context;
-    UNREFERENCED_PARAMETER(Name);
-    if (Entry == &P->GfxProbe)
+    if (Entry == &P->GfxProbe || Entry == &P->Drm)
     {
         if (Type == REG_DWORD && Length == sizeof(ULONG))
-            P->GfxProbe = *(PULONG)Data;
+            *(PULONG)Entry = *(PULONG)Data;
         else
-            DbgPrint("radeonfb: Parameters\\GfxProbe is not a REG_DWORD, using %lu\n", P->GfxProbe);
+            DbgPrint("radeonfb: Parameters\\%ws is not a REG_DWORD, using %lu\n", Name,
+                     *(PULONG)Entry);
     }
     else if (Type == REG_SZ && Length < sizeof(P->Buffer) && Length >= sizeof(WCHAR) &&
              *(PWCHAR)Data)
@@ -572,15 +574,17 @@ RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Cont
     return STATUS_SUCCESS;
 }
 
-/* Services\radeonfb\Parameters: GfxProbe (REG_DWORD, default 1) and
+/* Services\radeonfb\Parameters: GfxProbe (REG_DWORD, default 1), Drm
+ * (REG_DWORD, default 1: keep CP0 running for Mesa after the probe) and
  * FirmwareDirectory (REG_SZ NT path, default below). Absent values and an
  * absent key keep the defaults. */
 static VOID
 RadeonQueryParameters(RADEON_PARAMETERS *P)
 {
-    RTL_QUERY_REGISTRY_TABLE Table[3];
+    RTL_QUERY_REGISTRY_TABLE Table[4];
 
     P->GfxProbe = 1;
+    P->Drm = 1;
     RtlInitUnicodeString(&P->FirmwareDirectory, L"\\SystemRoot\\System32\\drivers\\firmware\\radeon");
     if (!RadeonServiceKey.Length)
         return;
@@ -592,6 +596,9 @@ RadeonQueryParameters(RADEON_PARAMETERS *P)
     Table[1].Flags = RTL_QUERY_REGISTRY_NOEXPAND;
     Table[1].Name = L"FirmwareDirectory";
     Table[1].EntryContext = &P->FirmwareDirectory;
+    Table[2].QueryRoutine = RadeonReadParameter;
+    Table[2].Name = L"Drm";
+    Table[2].EntryContext = &P->Drm;
     RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, RadeonServiceKey.Buffer, Table, P, NULL);
 }
 
@@ -725,6 +732,7 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
      * pages. Reserve its own range before creating any framebuffer map,
      * and only once GfxProbe allows it and the microcode has loaded. */
     RadeonQueryParameters(&Parameters);
+    Dev->Graphics.Keep = Parameters.Drm != 0;
     if (RadeonArubaGraphicsPrepare(&Dev->Graphics, Parameters.GfxProbe, &Parameters.FirmwareDirectory) &&
         Dev->FbMapLength - Required - CURSOR_BYTES >= sizeof(ARUBA_GFX_MEMORY))
     {
@@ -743,6 +751,28 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
     VideoPortDebugPrint(Info, "radeonfb: reserved Aruba DMA0 ring at VRAM +0x%lx\n", Dev->Dma.Offset);
 }
 
+/* The probe left CP0 running: open the KMS subset on it for Mesa. */
+static VOID
+RadeonStartDrm(PRADEONFB_DEVICE_EXTENSION Dev)
+{
+    RADEON_DRM_SETUP Setup;
+    RADEON_DRM *Drm;
+    Setup.HwDeviceExtension = Dev;
+    Setup.FbPhysical = Dev->FbPhysical;
+    Setup.FbBarLength = Dev->FbBarLength;
+    Setup.Window = min(Dev->FbBarLength, RADEONFB_MAX_FB_MAP);
+    Setup.VramBase = Dev->Dma.VramBase;
+    Setup.Usable = Dev->Dma.Usable;
+    Setup.Cp = &Dev->Graphics.Cp;
+    Setup.DeviceId = Dev->DeviceId;
+    Setup.Family = Dev->Family;
+    Setup.GbAddrConfig = RadeonRegRead(Dev, 0x98f8); /* as the probe programmed them */
+    Setup.BackendMap = RadeonRegRead(Dev, 0x98fc);
+    Drm = RadeonDrmCreate(&Setup);
+    if (Drm)
+        InterlockedExchangePointer((PVOID *)&Dev->Drm, Drm);
+}
+
 /* Called under DisplayBusy, after an upload-capable display has requested
  * the queue. Failed activation leaves the ordinary bitmap available. */
 static VOID
@@ -759,7 +789,8 @@ RadeonStartDma(PRADEONFB_DEVICE_EXTENSION Dev)
         DbgPrint("radeonfb: Aruba DMA0 WRITE + FENCE passed, %lux%lu pitch %lu, COPY %s\n",
                  Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride,
                  Dev->Dma.Queue.CanCopy ? "passed" : "failed");
-        RadeonArubaGraphicsTest(&Dev->Graphics, &Dev->Dma);
+        if (RadeonArubaGraphicsTest(&Dev->Graphics, &Dev->Dma) && Dev->Graphics.Cp.Running)
+            RadeonStartDrm(Dev);
     }
     else
         VideoPortDebugPrint(Warn, "radeonfb: Aruba DMA0 activation failed (blocked %d, uncertain %d)\n",
@@ -1085,6 +1116,9 @@ RadeonStartIO(
                 InterlockedExchange(&DeviceExtension->DisplayBusy, 0);
                 Status = NO_ERROR;
             }
+            break;
+        case IOCTL_RADEON_DRM:
+            Status = RadeonDrmIoctl(DeviceExtension->Drm, RequestPacket);
             break;
         case IOCTL_FB_QUERY_UPLOAD:
         case IOCTL_FB_UPLOAD:
