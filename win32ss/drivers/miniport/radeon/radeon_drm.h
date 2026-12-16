@@ -1,0 +1,30 @@
+/*
+ * PROJECT:     ReactOS AMD Radeon ATOM-BIOS Framebuffer Miniport
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The miniport's side of the radeon KMS subset (radeon_drm.c).
+ *              Kept apart from radeon.h: the Linux compatibility macros of
+ *              atom_os.h and drm/rcs_compat.h do not mix.
+ * COPYRIGHT:   Copyright 2026 Kreijstal <elektrischrainbow@gmail.com>
+ */
+#pragma once
+
+typedef struct _RADEON_DRM RADEON_DRM;
+
+/* What the KMS subset needs from the adapter, once CP0 was kept running. */
+typedef struct
+{
+    PVOID HwDeviceExtension;
+    PHYSICAL_ADDRESS FbPhysical; /* BAR0 */
+    ULONG FbBarLength;
+    ULONG Window;                /* framebuffer window at the start of BAR0 */
+    ULONGLONG VramBase;          /* GPU address of VRAM offset 0 */
+    ULONGLONG Usable;            /* VRAM below the ATOM firmware reservation */
+    ARUBA_CP *Cp;                /* ring 0, without IB slots yet */
+    ULONG DeviceId, Family, GbAddrConfig, BackendMap;
+} RADEON_DRM_SETUP;
+
+/* Adds the IB slots to Cp, opens the heap past the window and registers
+ * the process-exit cleanup. NULL if the KMS subset cannot run. */
+RADEON_DRM *RadeonDrmCreate(const RADEON_DRM_SETUP *Setup);
+/* IOCTL_RADEON_DRM, in the caller's process. */
+VP_STATUS RadeonDrmIoctl(RADEON_DRM *Drm, PVIDEO_REQUEST_PACKET Request);

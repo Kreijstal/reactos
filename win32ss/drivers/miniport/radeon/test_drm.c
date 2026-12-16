@@ -1525,6 +1525,32 @@ StatsTests(void)
 }
 
 /* The submission the CP model sees, word for word. */
+/* Where the miniport puts the IB slots and the heap on the ASUS: a 256 MiB
+ * BAR, a 32 MiB framebuffer window and firmware at 448 MiB. */
+static void
+LayoutTests(void)
+{
+    const ULONGLONG MB = 1 << 20, Pool = RDRM_IB_SLOTS * RDRM_MAX_IB_DWORDS * 4;
+    ULONGLONG Ib = 1, Start = 2, End = 3;
+    CHECK(Pool == 512 * 1024);
+    CHECK(RadeonArubaCpLayout(32 * MB, 256 * MB, 448 * MB - 20 * 1024, Pool, 16 * MB, &Ib, &Start, &End));
+    CHECK(Ib == 32 * MB && Start == 32 * MB + Pool && End == 256 * MB);
+    /* Firmware inside the BAR ends the heap there, page aligned. */
+    CHECK(RadeonArubaCpLayout(32 * MB, 256 * MB, 200 * MB - 100, Pool, 16 * MB, &Ib, &Start, &End));
+    CHECK(End == 200 * MB - 4096);
+    /* An unaligned window or pool rounds up, never into the window. */
+    CHECK(RadeonArubaCpLayout(32 * MB - 1, 256 * MB, 448 * MB, Pool - 1, 0, &Ib, &Start, &End));
+    CHECK(Ib == 32 * MB && Start == 32 * MB + Pool);
+    /* Exactly the minimum fits; a page less does not and leaves the outputs. */
+    CHECK(RadeonArubaCpLayout(32 * MB, 48 * MB + Pool, 448 * MB, Pool, 16 * MB, &Ib, &Start, &End));
+    Ib = Start = End = 7;
+    CHECK(!RadeonArubaCpLayout(32 * MB, 48 * MB + Pool - 4096, 448 * MB, Pool, 16 * MB, &Ib, &Start, &End));
+    CHECK(!RadeonArubaCpLayout(32 * MB, 32 * MB, 448 * MB, Pool, 0, &Ib, &Start, &End));
+    CHECK(!RadeonArubaCpLayout(32 * MB, 256 * MB, 16 * MB, Pool, 0, &Ib, &Start, &End));
+    CHECK(Ib == 7 && Start == 7 && End == 7);
+    puts("drm: IB pool and heap layout past the window, below BAR end and firmware");
+}
+
 static void
 RingTests(void)
 {
@@ -1586,6 +1612,7 @@ main(void)
     Vram = calloc(1, VRAM_BYTES);
     CHECK(Vram);
     Pm4Tests();
+    LayoutTests();
     RingTests();
     InfoTests();
     GemTests();

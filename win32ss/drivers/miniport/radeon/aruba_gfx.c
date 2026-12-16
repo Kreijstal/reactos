@@ -57,6 +57,7 @@ C_ASSERT(ARUBA_SIDE == 64 && ARUBA_CP_DWORDS == 4096);
  * first two CP scratch registers, fenced like cayman_fence_ring_emit. */
 #define GFX_IB_FENCE 320
 #define GFX_IB_EOP 0x41524942u
+#define GFX_DRM_FENCE 384 /* the KMS subset's fence; GfxBuild zeroed it */
 #define GFX_SCRATCH0 0x8500u      /* SCRATCH_REG0; SCRATCH_REG1 follows */
 #define GFX_SCRATCH_IDLE 0xcafedeadu
 #define GFX_SCRATCH_DONE 0xdeadbeefu
@@ -696,6 +697,29 @@ GfxRestore(GFX_CONTEXT *C, GFX_SAVED *S, int Published)
     return GfxIdle(C) && GfxUnchanged(C) && GFX_RD(C, 0x86d8) == GFX_HALT;
 }
 
+/* After a PASS: the ring drained, the CP runs and the rings are still
+ * ours, so hand ring 0 to the KMS subset instead of halting it. Nothing
+ * of the probe's configuration is put back; Linux keeps it too. */
+static int
+GfxKeep(GFX_CONTEXT *C, ARUBA_CP *Cp)
+{
+    if (!GfxOwns(C) || GFX_RD(C, 0x86d8) || GFX_RD(C, 0x8020) ||
+        (GFX_RD(C, 0x8010) & GFX_ACTIVE) || GFX_RD(C, 0x8700) != C->Used)
+        return 0;
+    Cp->Regs = C->Regs;
+    Cp->Ring = C->Mem->Ring[0];
+    Cp->Fence = &C->Mem->Writeback[GFX_DRM_FENCE];
+    Cp->Ib = 0;
+    Cp->RingVa = GFX_VA(C, Ring);
+    Cp->FenceVa = GFX_VA(C, Writeback) + 4 * GFX_DRM_FENCE;
+    Cp->IbVa = 0;
+    Cp->Size = ARUBA_CP_DWORDS;
+    Cp->Slots = Cp->SlotDwords = 0;
+    Cp->Wptr = C->Used;
+    Cp->Running = 1;
+    return 1;
+}
+
 /* Publish the IB stage and wait for its fence, then for both scratch
  * registers as r600_ring_test and r600_ib_test do. This is the yes/no for
  * the GFX ring: nothing after it runs unless it passed. */
@@ -1095,6 +1119,13 @@ RadeonArubaGraphicsTest(ARUBA_GFX *G, ARUBA_DMA *A)
         GfxLog("radeonfb: Aruba CP0 failed published=%d GRBM=%08lx rptr=%lu wptr=%lu fence=%08lx\n",
                Published, GFX_RD(&C, 0x8010), GFX_RD(&C, 0x8700), GFX_RD(&C, 0xc114),
                C.Mem->Writeback[GFX_FENCE]);
+    if (Passed && G->Keep && GfxKeep(&C, &G->Cp))
+    {
+        C.Result->Stage = ArubaPassed;
+        GfxLog("radeonfb: Aruba CP0 offscreen triangle PASS, ring 0 kept running at %lu\n",
+               G->Cp.Wptr);
+        return 1;
+    }
     if (!GfxRestore(&C, &Saved, Published))
     {
         C.Result->Stage = ArubaCleanup;

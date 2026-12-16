@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 #include "aruba_test.h"
+#include "aruba_cp.h"
 
 /* All addresses are in one page-aligned, non-user-mappable VRAM reservation.
  * One fixed indirect buffer, no general GPU VAs or user-supplied shaders. */
@@ -36,8 +37,12 @@ typedef struct
     volatile ARUBA_GFX_MEMORY *Memory;
     ULONG Offset;
     int Enabled, Microcode;
+    int Keep;    /* leave CP0 running after a PASS, for the KMS subset */
     ULONG Pfp[ARUBA_UCODE_DWORDS], Me[ARUBA_UCODE_DWORDS];
     ARUBA_TEST_RESULT Result;
+    /* With Keep, a PASS hands ring 0 over here: Running, the ring and the
+     * fence dword set, no IB slots. The caller adds its IB pool. */
+    ARUBA_CP Cp;
 } ARUBA_GFX;
 
 /* Reads one firmware image into Buffer. Returns 1 with *Size set to the
@@ -48,4 +53,6 @@ int RadeonArubaReadFile(ARUBA_FIRMWARE_DIRECTORY Directory, const char *Name,
 /* Applies Parameters\GfxProbe and loads the microcode. Nonzero if the probe
  * may run; the caller then reserves its private VRAM. */
 int RadeonArubaGraphicsPrepare(ARUBA_GFX *G, ULONG Probe, ARUBA_FIRMWARE_DIRECTORY Directory);
+/* Runs the probe once. Nonzero if the triangle passed. Without Keep the CP
+ * is left halted as found; with Keep a PASS leaves it running in G->Cp. */
 int RadeonArubaGraphicsTest(ARUBA_GFX *G, ARUBA_DMA *A);

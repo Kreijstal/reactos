@@ -167,6 +167,10 @@ the probe off when set to 0. The firmware is then not read.
 `DisableArubaDma` also skips the probe, which runs only after DMA0. Private VRAM
 for the CP is reserved only once both images have loaded.
 
+The REG_DWORD `Drm` (default 1) keeps CP0 running after the probe passes,
+for the KMS subset below. With `Drm` set to 0, the probe halts CP0 and
+puts back the registers it found, as it did before the KMS subset existed.
+
 The host test reads the firmware the same way. At run time it decompresses
 `/usr/lib/firmware/radeon/ARUBA_{pfp,me}.bin.zst` (or the plain `.bin`)
 into a new directory under `$TMPDIR` and removes it afterwards. Without
@@ -287,6 +291,54 @@ the checker patches addresses, as Linux does for Evergreen without VM.
   Linux reports after `cayman_gpu_init` on ARUBA.
 - [drm/rdrm_proto.h](drm/rdrm_proto.h) is the escape protocol shared
   by the kernel, the display driver and the user-mode shim.
+
+### In the miniport
+
+After a PASS with `Drm` set, the probe hands ring 0 to
+[aruba_cp.c](aruba_cp.c) instead of halting the CP. The ring, the
+probe's other rings, its configuration and the clear-state preamble it
+sent stay in place. The fence is a dword in the probe's private writeback
+page. [radeon_drm.c](radeon_drm.c) then sets up the rest:
+
+- The IB pool is 8 slots of 64 KiB at the first page past the 32 MiB
+  framebuffer window. The kernel maps it.
+- The buffer heap runs from the end of the IB pool to the end of BAR0 or
+  the start of the ATOM firmware reservation, whichever comes first. On
+  the ASUS that is 32.5 to 256 MiB. Buffers are mapped write-combined
+  into the process that creates them, with `VideoPortMapMemory`.
+- `IOCTL_RADEON_DRM` passes one request to `drm/rdrm.c` under a mutex.
+  The owner of a request is the calling process ID. framebuf.dll forwards
+  `ExtEscape(RDRM_ESCAPE)` to the IOCTL in the caller's thread.
+- A process notify routine releases a process's buffers when its last
+  thread exits, before its address space goes. It waits for the GPU to
+  finish with them first.
+
+Without a heap of at least 16 MiB, the IB pool mapping or the notify
+routine, the subset stays off. Requests then fail with
+`ERROR_DEV_NOT_EXIST` and Mesa falls back to softpipe. The kernel log
+shows one of these lines:
+
+```text
+radeonfb: KMS subset ready, IB pool at VRAM +0x2000000, heap 0x2080000-0x10000000, GB_ADDR_CONFIG 12010001 backend map 10
+radeonfb: KMS subset off, no VRAM past the window (BAR 33554432, usable 469741568)
+```
+
+`test_radeon_drm.c` tests this glue on the host, with the kernel and
+video port calls replaced by stubs and the CP model of `test_drm.c`:
+
+```sh
+cc -std=c11 -O1 -Wall -Wextra -Werror -Wno-sign-compare -Wno-unused-parameter \
+   -Wno-unused-function -Wno-multichar -fsanitize=address,undefined -I. \
+   test_radeon_drm.c drm/rdrm.c drm/rdrm_info.c drm/evergreen_cs.c \
+   drm/radeon_cs_util.c -o "$TMPDIR/rdrm" && "$TMPDIR/rdrm"
+```
+
+It checks the handover and every refusal, which must leave the ring as
+it was. It checks the IOCTL and its lock, mappings in the calling process,
+a NOP command stream on ring 0, and cleanup on exit. Process creation,
+other processes and a second exit must leave the buffers alone.
+`test_aruba.c` checks that only a passing probe keeps CP0 running, and
+that a CP halted during the readback is not handed over.
 
 Mesa's stock winsys enables SDMA on every Evergreen chip.
 [mesa/patches/0001-radeon-winsys-dma-ring-working.patch](mesa/patches/0001-radeon-winsys-dma-ring-working.patch)

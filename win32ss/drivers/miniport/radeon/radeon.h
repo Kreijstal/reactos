@@ -18,6 +18,7 @@
 #include "radeon_regs.h"
 #include "aruba.h"
 #include "aruba_gfx.h"
+#include "radeon_drm.h"
 
 #define RADEONFB_TAG 'FdaR'
 
@@ -95,6 +96,7 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     ULONG Family;               /* enum radeon_family */
     ARUBA_DMA Dma;
     ARUBA_GFX Graphics;
+    RADEON_DRM *Drm;            /* the KMS subset, once CP0 was kept running */
     BOOLEAN UploadRequested;
     BOOLEAN UploadReported, BlitReported;
     ULONG ChipFlags;            /* RADEONFB_IS_IGP */

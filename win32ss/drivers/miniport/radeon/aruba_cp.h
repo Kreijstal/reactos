@@ -25,3 +25,11 @@ ULONG RadeonArubaCpFence(ARUBA_CP *Cp);
 void RadeonArubaCpFlush(ARUBA_CP *Cp);
 /* Nonzero if the CP is halted and the graphics blocks idle. */
 int RadeonArubaCpHalt(ARUBA_CP *Cp);
+
+/* The KMS subset lives past the framebuffer window, in VRAM the CPU still
+ * reaches through BAR0 and below the ATOM firmware reservation: IbBytes of
+ * IB slots, then the buffer heap up to *HeapEnd. All offsets are from
+ * VRAM start. Nonzero if the heap gets at least Minimum bytes. */
+int RadeonArubaCpLayout(ULONG Window, ULONG Bar, ULONGLONG Usable, ULONG IbBytes,
+                        ULONGLONG Minimum, ULONGLONG *IbOffset,
+                        ULONGLONG *HeapStart, ULONGLONG *HeapEnd);

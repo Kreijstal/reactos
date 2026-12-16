@@ -34,7 +34,8 @@ enum
     StallDraw, NoEop, BadRead, BackgroundOnly, Rectangle, CorruptPixel, Guard, Takeover, Busy,
     StaleRings,
     /* Readback diagnostics, run outside the main fault loop */
-    HdpStale, Stripes, Stray, TiledOrder, LateWrite, LinearShuffle
+    HdpStale, Stripes, Stray, TiledOrder, LateWrite, LinearShuffle,
+    LateHalt /* someone halts the CP while the readback waits */
 };
 
 #define GPU_START (FB_BASE + RING_OFFSET - 0x1d000)
@@ -433,6 +434,8 @@ static void ModelDelay(ULONG Us)
 {
     Time += Us;
     assert(Time < 80000);
+    if (Fault == LateHalt && Us == 1000)
+        R(0x86d8) = 0x14000000;
     if (LatePending && Us == 1000)
     {
         Gpu.Tiled[0] = 0xff00ff00;
@@ -693,6 +696,54 @@ static void CleanReport(const ARUBA_TEST_RESULT *T)
            T->Config[7] == 0x41);
 }
 
+/* Keep hands ring 0 over only after a PASS, running and untouched; any
+ * failure still ends in the ordinary cleanup with the CP halted. */
+static void KeepTests(void)
+{
+    static const int Faults[] = {Good, StaleRings, StallDraw, Busy, Takeover, NoEop, IbSkipped};
+    unsigned i, Count;
+    for (i = 0; i < sizeof(Faults) / sizeof(Faults[0]); ++i)
+    {
+        int Pass = Faults[i] == Good || Faults[i] == StaleRings;
+        Fault = Faults[i];
+        Fresh();
+        Test.Keep = 1;
+        assert(RadeonArubaGraphicsTest(&Test, &Engine) == Pass);
+        assert(Test.Cp.Running == Pass && (Test.Result.Stage == ArubaPassed) == Pass);
+        Count = CpWrites;
+        assert(!RadeonArubaGraphicsTest(&Test, &Engine) && CpWrites == Count);
+        if (!Pass)
+        {
+            assert((Fault == Takeover || R(0x86d8) == 0x14000000) && !Test.Cp.Regs && !Test.Cp.Size);
+            continue;
+        }
+        CleanReport(&Test.Result);
+        /* Running, the probe's rings and configuration in place, drained. */
+        assert(!R(0x86d8) && R(0xc100) == GPU_START >> 8 && R(0xc104) == 0x90b &&
+               R(0x98f8) == 0x12010001 && R(0x98fc) == 0x10 && (R(0x2f4c) & 1));
+        assert(Test.Cp.Regs == Regs && Test.Cp.Ring == Gpu.Ring[0] && Test.Cp.Size == 4096 &&
+               Test.Cp.RingVa == GPU_START && Test.Cp.Wptr == R(0x8700) &&
+               Test.Cp.Wptr == R(0xc114) && Test.Cp.Wptr > IB_END && !(Test.Cp.Wptr & 15));
+        assert(Test.Cp.Fence == &Gpu.Writeback[384] && !Gpu.Writeback[384] &&
+               Test.Cp.FenceVa == GPU_START + 0xc000 + 4 * 384);
+        /* Disjoint from the probe's own fences, rptr and scratch lines. */
+        assert(Gpu.Writeback[256] == 0x41525542 && Gpu.Writeback[320] == 0x41524942);
+        assert(!Test.Cp.Ib && !Test.Cp.IbVa && !Test.Cp.Slots && !Test.Cp.SlotDwords);
+        assert(strstr(Log, "ring 0 kept running") && !strstr(Log, "cleanup"));
+        assert(RadeonArubaReady(&Engine) && RadeonArubaStop(&Engine));
+    }
+    /* The ring is re-checked at the handover: a CP halted behind the
+     * probe's back is not handed over, and cleanup still restores. */
+    Fault = LateHalt;
+    Fresh();
+    Test.Keep = 1;
+    assert(RadeonArubaGraphicsTest(&Test, &Engine) && Test.Result.Stage == ArubaPassed);
+    assert(!Test.Cp.Running && !Test.Cp.Regs && !R(0xc100) && R(0x98fc) == 0x1234);
+    assert(RadeonArubaStop(&Engine));
+    Fault = Good;
+    puts("Aruba CP0 kept running after a PASS only; failures still halt and restore");
+}
+
 /* Each readback symptom shows up in the field meant for it. */
 static void ReadbackTests(void)
 {
@@ -911,5 +962,6 @@ static void GraphicsTests(void)
     DropRestore = 0;
     StalePreload = 0;
     ReadbackTests();
+    KeepTests();
     puts("Aruba CP0 model: PM4, firmware, ring and IB scratch, IB fence, triangle, ownership and fault paths passed");
 }
