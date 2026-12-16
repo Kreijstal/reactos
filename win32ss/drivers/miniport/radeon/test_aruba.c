@@ -364,6 +364,7 @@ typedef struct _SURFOBJ SURFOBJ;
 typedef struct
 {
     ULONG hDriver, hSurfEng, HasUpload, CompletedUploads, BlitCaps, ShadowLive, FlushedRects;
+    ULONG GpuBatches, GpuFailures;
     ULONG ScreenWidth, ScreenHeight, ScreenDelta;
     void *ScreenPtr;
     SURFOBJ *psoShadow;
@@ -695,7 +696,7 @@ static void Blits(void)
     static ULONG Bitmap[64][100];
     RECTL Rect;
     POINTL Origin;
-    ULONG I, Calls, Flushes, Packets;
+    ULONG I, Calls, Flushes, Packets, Batches, Failures;
     assert(Dev && Clip);
     Dev->hDriver = 42;
     Dev->hSurfEng = 2;
@@ -731,8 +732,10 @@ static void Blits(void)
     assert(!FbShadowDevice(&Shadow, &Memory));
 #define COPY() DrvBitBlt(&Dst, &Dst, NULL, Clip, NULL, &Rect, &Origin, NULL, NULL, NULL, 0xcccc)
 #define FILL(R) DrvBitBlt(&Dst, NULL, NULL, Clip, NULL, &Rect, NULL, NULL, &Brush, NULL, (R))
-#define GPU_ONLY() assert(Dev->FlushedRects == Flushes && Moves + Copies > Packets)
-#define MARK() (Flushes = Dev->FlushedRects, Packets = Moves + Copies)
+#define GPU_ONLY() assert(Dev->FlushedRects == Flushes && Moves + Copies > Packets && \
+                         Dev->GpuBatches > Batches && Dev->GpuFailures == Failures)
+#define MARK() (Flushes = Dev->FlushedRects, Packets = Moves + Copies, \
+                Batches = Dev->GpuBatches, Failures = Dev->GpuFailures)
 
     /* A COPY that reads back wrong leaves blits off but uploads on. */
     Prepare();
@@ -835,6 +838,7 @@ static void Blits(void)
     FailBlitAfter = 2;
     MARK();
     assert(COPY() && Dev->FlushedRects == Flushes + 1 && !FailBlitAfter);
+    assert(Dev->GpuBatches == Batches + 1 && Dev->GpuFailures == Failures + 1);
     Expect(&Rect, Clip, -33, -41, 0, 0);
     Same();
 
