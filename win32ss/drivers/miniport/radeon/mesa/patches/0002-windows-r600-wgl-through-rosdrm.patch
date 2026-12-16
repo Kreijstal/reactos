@@ -1,0 +1,307 @@
+Build Mesa's r600 driver into the Windows WGL ICD for ReactOS radeonfb
+
+Without libdrm on Windows, rosdrm (copied to src/gallium/winsys/radeon/rosdrm
+by build.sh) answers the radeon winsys's libdrm calls through the display
+driver escape. WGL tries r600 before softpipe unless LIBGL_ALWAYS_SOFTWARE is
+set; GALLIUM_DRIVER still picks one driver. r600 frames are read back and
+blitted with SetDIBitsToDevice.
+
+The winsys passed pointers to RADEON_INFO as unsigned long, which is 32 bits
+on Windows: they are uintptr_t now. Buffer import and export by handle are
+compiled out on Windows, where winsys_handle carries a HANDLE.
+
+Binärdateien a/src/compiler/nir/__pycache__/nir_algebraic.cpython-312.pyc und b/src/compiler/nir/__pycache__/nir_algebraic.cpython-312.pyc sind verschieden.
+Binärdateien a/src/compiler/nir/__pycache__/nir_intrinsics.cpython-312.pyc und b/src/compiler/nir/__pycache__/nir_intrinsics.cpython-312.pyc sind verschieden.
+Binärdateien a/src/compiler/nir/__pycache__/nir_opcodes.cpython-312.pyc und b/src/compiler/nir/__pycache__/nir_opcodes.cpython-312.pyc sind verschieden.
+Binärdateien a/src/compiler/__pycache__/builtin_types.cpython-312.pyc und b/src/compiler/__pycache__/builtin_types.cpython-312.pyc sind verschieden.
+diff -ruN a/src/gallium/drivers/r600/r600_pipe_common.c b/src/gallium/drivers/r600/r600_pipe_common.c
+--- a/src/gallium/drivers/r600/r600_pipe_common.c
++++ b/src/gallium/drivers/r600/r600_pipe_common.c
+@@ -20,7 +20,9 @@
+ #include "git_sha1.h"
+ 
+ #include <inttypes.h>
++#ifndef _WIN32
+ #include <sys/utsname.h>
++#endif
+ #include <stdlib.h>
+ 
+ #if AMD_LLVM_AVAILABLE
+@@ -1220,7 +1222,9 @@
+ 			     struct radeon_winsys *ws)
+ {
+ 	char family_name[32] = {}, kernel_version[128] = {};
++#ifndef _WIN32
+ 	struct utsname uname_data;
++#endif
+ 	const char *chip_name;
+ 
+ 	ws->query_info(ws, &rscreen->info);
+@@ -1228,9 +1232,11 @@
+ 
+ 	chip_name = r600_get_family_name(rscreen);
+ 
++#ifndef _WIN32
+ 	if (uname(&uname_data) == 0)
+ 		snprintf(kernel_version, sizeof(kernel_version),
+ 			 " / %s", uname_data.release);
++#endif
+ 
+ 	snprintf(rscreen->renderer_string, sizeof(rscreen->renderer_string),
+ 		 "%s (%sDRM %i.%i.%i%s"
+diff -ruN a/src/gallium/meson.build b/src/gallium/meson.build
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -77,6 +77,7 @@
+ else
+   driver_asahi = declare_dependency()
+ endif
++dep_rosdrm = null_dep
+ if with_gallium_r300 or with_gallium_radeonsi or with_gallium_r600
+   subdir('winsys/radeon/drm')
+ endif
+diff -ruN a/src/gallium/targets/wgl/meson.build b/src/gallium/targets/wgl/meson.build
+--- a/src/gallium/targets/wgl/meson.build
++++ b/src/gallium/targets/wgl/meson.build
+@@ -24,7 +24,7 @@
+   ],
+   dependencies : [
+     dep_ws2_32, idep_nir, idep_mesautil, driver_swrast,
+-    driver_d3d12, driver_zink, winsys_d3d12_wgl
++    driver_d3d12, driver_zink, winsys_d3d12_wgl, driver_r600, dep_rosdrm
+   ],
+   link_args : gallium_wgl_link_args,
+   name_prefix : '',
+diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
+--- a/src/gallium/targets/wgl/wgl.c
++++ b/src/gallium/targets/wgl/wgl.c
+@@ -63,6 +63,14 @@
+ #include "zink/zink_public.h"
+ #endif
+ 
++#ifdef GALLIUM_R600
++#include <io.h>
++#include "util/box.h"
++#include "winsys/radeon_winsys.h"
++#include "r600/r600_public.h"
++#include "rosdrm.h"
++#endif
++
+ #ifdef GALLIUM_LLVMPIPE
+ static bool use_llvmpipe = false;
+ #endif
+@@ -72,6 +80,9 @@
+ #ifdef GALLIUM_ZINK
+ static bool use_zink = false;
+ #endif
++#ifdef GALLIUM_R600
++static bool use_r600 = false;
++#endif
+ 
+ static const char *created_driver_name = NULL;
+ 
+@@ -101,6 +112,20 @@
+          use_zink = true;
+    }
+ #endif
++#ifdef GALLIUM_R600
++   /* ReactOS radeonfb: its KMS subset through the display driver escape. */
++   if (strcmp(driver, "r600") == 0) {
++      struct pipe_screen_config config = {0};
++      int fd = rosdrm_open();
++      if (fd >= 0) {
++         struct radeon_winsys *rw = radeon_drm_winsys_create(fd, &config, r600_screen_create);
++         close(fd);
++         screen = rw ? rw->screen : NULL;
++      }
++      if (screen)
++         use_r600 = true;
++   }
++#endif
+ #ifdef GALLIUM_SOFTPIPE
+    if (strcmp(driver, "softpipe") == 0) {
+       screen = softpipe_create_screen(winsys);
+@@ -128,6 +153,9 @@
+ #ifdef GALLIUM_ZINK
+       sw_only ? "" : "zink",
+ #endif
++#ifdef GALLIUM_R600
++      sw_only ? "" : "r600",
++#endif
+ #if defined(GALLIUM_LLVMPIPE)
+       "llvmpipe",
+ #endif
+@@ -154,6 +182,41 @@
+ }
+ 
+ 
++#ifdef GALLIUM_R600
++/* No scanout sharing with GDI: read the back buffer back and blit it. */
++static void
++r600_wgl_present(struct pipe_screen *screen, struct pipe_context *ctx,
++                 struct pipe_resource *res, HDC hDC)
++{
++   static struct pipe_context *own;
++   struct pipe_transfer *transfer;
++   struct pipe_box box;
++   BITMAPINFO bmi = {0};
++   void *map;
++
++   if (!ctx) {
++      if (!own)
++         own = screen->context_create(screen, NULL, 0);
++      ctx = own;
++   }
++   if (!ctx)
++      return;
++   u_box_2d(0, 0, res->width0, res->height0, &box);
++   map = ctx->texture_map(ctx, res, 0, PIPE_MAP_READ, &box, &transfer);
++   if (!map)
++      return;
++   bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
++   bmi.bmiHeader.biWidth = transfer->stride / 4;
++   bmi.bmiHeader.biHeight = -(LONG)res->height0;
++   bmi.bmiHeader.biPlanes = 1;
++   bmi.bmiHeader.biBitCount = 32;
++   bmi.bmiHeader.biCompression = BI_RGB;
++   SetDIBitsToDevice(hDC, 0, 0, res->width0, res->height0, 0, 0, 0, res->height0,
++                     map, &bmi, DIB_RGB_COLORS);
++   ctx->texture_unmap(ctx, transfer);
++}
++#endif
++
+ static void
+ wgl_present(struct pipe_screen *screen,
+             struct pipe_context *ctx,
+@@ -197,6 +260,13 @@
+       return;
+    }
+ #endif
++
++#ifdef GALLIUM_R600
++   if (use_r600) {
++      r600_wgl_present(screen, ctx, res, hDC);
++      return;
++   }
++#endif
+ 
+ #ifdef GALLIUM_SOFTPIPE
+    winsys = softpipe_screen(screen)->winsys,
+diff -ruN a/src/gallium/winsys/radeon/drm/meson.build b/src/gallium/winsys/radeon/drm/meson.build
+--- a/src/gallium/winsys/radeon/drm/meson.build
++++ b/src/gallium/winsys/radeon/drm/meson.build
+@@ -1,6 +1,22 @@
+ # Copyright © 2017 Dylan Baker
+ # SPDX-License-Identifier: MIT
+ 
++# Windows has no libdrm: rosdrm sends the same requests to radeonfb.sys.
++if host_machine.system() == 'windows'
++  inc_rosdrm = include_directories('../rosdrm/include', '../rosdrm')
++  librosdrm = static_library(
++    'rosdrm',
++    files('../rosdrm/rosdrm.c'),
++    include_directories : [inc_rosdrm, inc_include],
++  )
++  dep_rosdrm = declare_dependency(
++    include_directories : inc_rosdrm,
++    compile_args : '-DHAVE_ROSDRM',
++    link_with : librosdrm,
++    dependencies : cc.find_library('gdi32'),
++  )
++endif
++
+ libradeonwinsys = static_library(
+   'radeonwinsys',
+   files('radeon_drm_bo.c',
+@@ -14,5 +30,5 @@
+         'radeon_surface.h'),
+   include_directories : [inc_src, inc_include, inc_gallium, inc_gallium_aux],
+   gnu_symbol_visibility : 'hidden',
+-  dependencies : [idep_mesautil, dep_libdrm],
++  dependencies : [idep_mesautil, dep_libdrm, dep_rosdrm],
+ )
+diff -ruN a/src/gallium/winsys/radeon/drm/radeon_drm_bo.c b/src/gallium/winsys/radeon/drm/radeon_drm_bo.c
+--- a/src/gallium/winsys/radeon/drm/radeon_drm_bo.c
++++ b/src/gallium/winsys/radeon/drm/radeon_drm_bo.c
+@@ -1155,6 +1155,10 @@
+                                                       unsigned vm_alignment,
+                                                       bool is_dri_prime_linear_buffer)
+ {
++#ifdef _WIN32
++   /* No buffer sharing across processes or APIs on Windows. */
++   return NULL;
++#else
+    struct radeon_drm_winsys *ws = radeon_drm_winsys(rws);
+    struct radeon_bo *bo;
+    int r;
+@@ -1291,12 +1295,17 @@
+ fail:
+    mtx_unlock(&ws->bo_handles_mutex);
+    return NULL;
++#endif
+ }
+ 
+ static bool radeon_winsys_bo_get_handle(struct radeon_winsys *rws,
+                                         struct pb_buffer_lean *buffer,
+                                         struct winsys_handle *whandle)
+ {
++#ifdef _WIN32
++   /* No buffer sharing across processes or APIs on Windows. */
++   return false;
++#else
+    struct drm_gem_flink flink;
+    struct radeon_bo *bo = radeon_bo(buffer);
+    struct radeon_drm_winsys *ws = bo->rws;
+@@ -1332,6 +1341,7 @@
+    }
+ 
+    return true;
++#endif
+ }
+ 
+ static bool radeon_winsys_bo_is_user_ptr(struct pb_buffer_lean *buf)
+diff -ruN a/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c b/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c
+--- a/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c
++++ b/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c
+@@ -60,7 +60,7 @@
+    }
+ 
+    /* Pass through the request to the kernel. */
+-   info.value = (unsigned long)&value;
++   info.value = (uintptr_t)&value;
+    info.request = request;
+    if (drmCommandWriteRead(applier->ws->fd, DRM_RADEON_INFO,
+                            &info, sizeof(info)) != 0) {
+@@ -91,7 +91,7 @@
+ 
+    memset(&info, 0, sizeof(info));
+ 
+-   info.value = (unsigned long)out;
++   info.value = (uintptr_t)out;
+    info.request = request;
+ 
+    retval = drmCommandWriteRead(fd, DRM_RADEON_INFO, &info, sizeof(info));
+Binärdateien a/src/mapi/glapi/gen/__pycache__/apiexec.cpython-312.pyc und b/src/mapi/glapi/gen/__pycache__/apiexec.cpython-312.pyc sind verschieden.
+Binärdateien a/src/mapi/glapi/gen/__pycache__/gl_XML.cpython-312.pyc und b/src/mapi/glapi/gen/__pycache__/gl_XML.cpython-312.pyc sind verschieden.
+Binärdateien a/src/mapi/glapi/gen/__pycache__/glX_XML.cpython-312.pyc und b/src/mapi/glapi/gen/__pycache__/glX_XML.cpython-312.pyc sind verschieden.
+Binärdateien a/src/mapi/glapi/gen/__pycache__/license.cpython-312.pyc und b/src/mapi/glapi/gen/__pycache__/license.cpython-312.pyc sind verschieden.
+Binärdateien a/src/mapi/glapi/gen/__pycache__/marshal_XML.cpython-312.pyc und b/src/mapi/glapi/gen/__pycache__/marshal_XML.cpython-312.pyc sind verschieden.
+Binärdateien a/src/mapi/glapi/gen/__pycache__/static_data.cpython-312.pyc und b/src/mapi/glapi/gen/__pycache__/static_data.cpython-312.pyc sind verschieden.
+Binärdateien a/src/mapi/glapi/gen/__pycache__/typeexpr.cpython-312.pyc und b/src/mapi/glapi/gen/__pycache__/typeexpr.cpython-312.pyc sind verschieden.
+Binärdateien a/src/mesa/main/__pycache__/format_parser.cpython-312.pyc und b/src/mesa/main/__pycache__/format_parser.cpython-312.pyc sind verschieden.
+Binärdateien a/src/mesa/main/__pycache__/get_hash_params.cpython-312.pyc und b/src/mesa/main/__pycache__/get_hash_params.cpython-312.pyc sind verschieden.
+Binärdateien a/src/util/format/__pycache__/u_format_pack.cpython-312.pyc und b/src/util/format/__pycache__/u_format_pack.cpython-312.pyc sind verschieden.
+Binärdateien a/src/util/format/__pycache__/u_format_parse.cpython-312.pyc und b/src/util/format/__pycache__/u_format_parse.cpython-312.pyc sind verschieden.
+diff -ruN a/src/util/os_mman.h b/src/util/os_mman.h
+--- a/src/util/os_mman.h
++++ b/src/util/os_mman.h
+@@ -40,7 +40,7 @@
+ 
+ #include "util/detect_os.h"
+ 
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX || defined(HAVE_ROSDRM)
+ #  include <sys/mman.h>
+ #else
+ #  error Unsupported OS
+Binärdateien a/src/util/perf/__pycache__/u_trace.cpython-312.pyc und b/src/util/perf/__pycache__/u_trace.cpython-312.pyc sind verschieden.
