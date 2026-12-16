@@ -11,18 +11,18 @@ Run from the repository root in a ReactOS cross-build environment. Use a fresh b
 ```sh
 cmake -S . -B ../build-darkfire -G Ninja -DCMAKE_TOOLCHAIN_FILE=toolchain-gcc.cmake \
     -DARCH=amd64 -DREACTOS_TARGET_NT=0x502 -DENABLE_ROSTESTS=ON \
-    -DUSE_UACPI=ON -DENABLE_UMDF=ON -DENABLE_WDI=ON
+    -DUSE_UACPI=ON -DENABLE_WDI=ON
 cmake --build ../build-darkfire --target ntoskrnl ntdll win32k win32u user32 \
     acpi acpi_inf_files registry_inf wudfplatform wudfx02000 wudfhost wudfrd \
     services wdf01000 ndis netio wdiwifi netadaptercx ntdll_apitest wudf_apitest
 ```
 
-All five switches below default to OFF. For boot testing, enable one change at a time and keep a known working image available.
+UMDF is always built on amd64 and arm64. The switches below default to OFF. For boot testing, enable one change at a time and keep a known working image available.
 
 | Switch | Effect | First checks |
 | --- | --- | --- |
 | USE_UACPI | Selects the uACPI bus instead of ACPICA. Uses this fork's FreeLoader RSDP field and the downlevel path when secondary interrupt services are unavailable. | Compare PCI and ACPI enumeration, interrupt routing, battery reporting and resume with the same machine running ACPICA. |
-| ENABLE_UMDF | Builds the UMDF 2.33 framework, platform, host, reflector and driver manager in services.exe. | Run ntdll_apitest NtAlpcPort, then the wudfdm, wudflpc, wudfplatform, wudfhost, wudfpnp and wudfx02000 cases of wudf_apitest. Check shutdown and restart with a driver loaded. |
+| (always) UMDF | The UMDF 2.33 framework, platform, host, reflector and driver manager in services.exe. | Run ntdll_apitest NtAlpcPort, then the wudfdm, wudflpc, wudfplatform, wudfhost, wudfpnp and wudfx02000 cases of wudf_apitest. Check shutdown and restart with a driver loaded. |
 | ENABLE_WDI | Enables the WDI registration hook in NDIS and the demand-start WdiWifi driver. | Exercise an existing non-WDI miniport first. Then check registration, scans, association and teardown with a WDI miniport. |
 | ENABLE_WIFICX | Selects NetAdapterCx 2.6, the matching NDIS implementation, WiFiCx 1.2 and per-adapter WLAN service routing. Also enables WDI. | Follow the Wi-Fi checks below. |
 | KDUSB_PACKET | With _WINKD_=ON, selects the USB packet protocol with xHCI and EHCI fallback. | See [KDUSB](../drivers/base/kdusb/README.md). The ARM64 timer backend requires HAL PCI debugging support. Only AMD64 was cross-built. |

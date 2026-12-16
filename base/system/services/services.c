@@ -11,7 +11,7 @@
 /* INCLUDES *****************************************************************/
 
 #include "services.h"
-#ifdef ENABLE_UMDF
+#ifdef REACTOS_UMDF
 #include "wudfdm.h"
 #endif
 
@@ -461,7 +461,7 @@ wWinMain(HINSTANCE hInstance,
      */
     SetProcessShutdownParameters(480, SHUTDOWN_NORETRY);
 
-#ifdef ENABLE_UMDF
+#ifdef REACTOS_UMDF
     dwError = InitWudfDriverManager();
     if (dwError != ERROR_SUCCESS && dwError != ERROR_NOT_SUPPORTED)
         DPRINT1("SERVICES: UMDF driver manager failed to start (Error %lu)\n", dwError);
@@ -487,7 +487,7 @@ wWinMain(HINSTANCE hInstance,
     WaitForSingleObject(hScmShutdownEvent, INFINITE);
 
 done:
-#ifdef ENABLE_UMDF
+#ifdef REACTOS_UMDF
     TearDownWudfDriverManager();
 #endif
     ScmShutdownSecurity();

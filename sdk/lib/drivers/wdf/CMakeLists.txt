@@ -234,6 +234,6 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
         PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wno-reorder -Wno-invalid-offsetof -Wno-delete-non-virtual-dtor -Wno-class-memaccess -Wno-overloaded-virtual>)
 endif()
 
-if(ENABLE_UMDF)
+if(REACTOS_UMDF)
     include(umdf.cmake)
 endif()
