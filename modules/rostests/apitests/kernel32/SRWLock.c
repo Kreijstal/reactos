@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Tests for SRW locks at process exit
+ * PURPOSE:     Tests for SRW locks
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  */
 
@@ -14,9 +14,47 @@ typedef struct _TEST_SRWLOCK
 } TEST_SRWLOCK;
 
 typedef VOID (WINAPI *FN_SRWLockFunction)(TEST_SRWLOCK *);
+typedef BOOLEAN (WINAPI *FN_SRWLockTryFunction)(TEST_SRWLOCK *);
 
 static FN_SRWLockFunction pAcquireSRWLockExclusive;
 static FN_SRWLockFunction pReleaseSRWLockExclusive;
+static FN_SRWLockFunction pAcquireSRWLockShared;
+static FN_SRWLockFunction pReleaseSRWLockShared;
+static FN_SRWLockTryFunction pTryAcquireSRWLockExclusive;
+static FN_SRWLockTryFunction pTryAcquireSRWLockShared;
+
+static void Test_TryAcquireShared(void)
+{
+    TEST_SRWLOCK Lock = { NULL };
+
+    if (!pTryAcquireSRWLockShared || !pTryAcquireSRWLockExclusive)
+    {
+        skip("TryAcquireSRWLock* are not available\n");
+        return;
+    }
+
+    /* Free: taken shared, twice, and given back */
+    ok(pTryAcquireSRWLockShared(&Lock), "TryAcquireSRWLockShared failed on a free lock\n");
+    ok(pTryAcquireSRWLockShared(&Lock), "TryAcquireSRWLockShared failed on a shared lock\n");
+    ok(!pTryAcquireSRWLockExclusive(&Lock), "TryAcquireSRWLockExclusive succeeded on a shared lock\n");
+    pReleaseSRWLockShared(&Lock);
+    ok(!pTryAcquireSRWLockExclusive(&Lock), "TryAcquireSRWLockExclusive succeeded on a shared lock\n");
+    pReleaseSRWLockShared(&Lock);
+    ok(Lock.Ptr == NULL, "Lock is %p after the last shared release\n", Lock.Ptr);
+    ok(pTryAcquireSRWLockExclusive(&Lock), "TryAcquireSRWLockExclusive failed on a free lock\n");
+
+    /* Owned exclusively: no shared owner may join */
+    ok(!pTryAcquireSRWLockShared(&Lock), "TryAcquireSRWLockShared succeeded on an exclusive lock\n");
+    pReleaseSRWLockExclusive(&Lock);
+    ok(Lock.Ptr == NULL, "Lock is %p after the exclusive release\n", Lock.Ptr);
+
+    /* Mixed with the blocking acquire */
+    pAcquireSRWLockShared(&Lock);
+    ok(pTryAcquireSRWLockShared(&Lock), "TryAcquireSRWLockShared failed on a shared lock\n");
+    pReleaseSRWLockShared(&Lock);
+    pReleaseSRWLockShared(&Lock);
+    ok(Lock.Ptr == NULL, "Lock is %p after the last shared release\n", Lock.Ptr);
+}
 
 /*
  * ExitProcess terminates every other thread before it runs the
@@ -190,7 +228,12 @@ START_TEST(SRWLock)
 
     pAcquireSRWLockExclusive = (FN_SRWLockFunction)GetProcAddress(hKernel32, "AcquireSRWLockExclusive");
     pReleaseSRWLockExclusive = (FN_SRWLockFunction)GetProcAddress(hKernel32, "ReleaseSRWLockExclusive");
-    if (!pAcquireSRWLockExclusive || !pReleaseSRWLockExclusive)
+    pAcquireSRWLockShared = (FN_SRWLockFunction)GetProcAddress(hKernel32, "AcquireSRWLockShared");
+    pReleaseSRWLockShared = (FN_SRWLockFunction)GetProcAddress(hKernel32, "ReleaseSRWLockShared");
+    pTryAcquireSRWLockExclusive = (FN_SRWLockTryFunction)GetProcAddress(hKernel32, "TryAcquireSRWLockExclusive");
+    pTryAcquireSRWLockShared = (FN_SRWLockTryFunction)GetProcAddress(hKernel32, "TryAcquireSRWLockShared");
+    if (!pAcquireSRWLockExclusive || !pReleaseSRWLockExclusive ||
+        !pAcquireSRWLockShared || !pReleaseSRWLockShared)
     {
         skip("SRW locks are not available\n");
         return;
@@ -202,6 +245,8 @@ START_TEST(SRWLock)
         Child(argv[2], argv[3], argv[4]);
         return;
     }
+
+    Test_TryAcquireShared();
 
     /* Windows 8 and later wake SRW waiters by thread id, which does not wait
        for the waiter; Vista and 7 release it through a keyed event. */
