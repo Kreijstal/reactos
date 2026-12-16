@@ -386,6 +386,6 @@ if(ENABLE_MSVCP140)
     add_subdirectory(msvcp_win)
 endif()
 
-if(ENABLE_UMDF)
+if(REACTOS_UMDF)
     add_subdirectory(wudfplatform)
 endif()
