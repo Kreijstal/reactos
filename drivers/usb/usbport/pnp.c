@@ -278,7 +278,8 @@ USBPORT_IsCompanionController(IN PDEVICE_OBJECT DeviceObject,
         return Status;
     }
 
-    Parameters.Size = sizeof(PCI_DEVICE_PRESENT_INTERFACE);
+    /* The size of the parameters, the PCI driver rejects any other */
+    Parameters.Size = sizeof(Parameters);
 
     Parameters.BaseClass = PCI_CLASS_SERIAL_BUS_CTLR;
     Parameters.SubClass = PCI_SUBCLASS_SB_USB;
