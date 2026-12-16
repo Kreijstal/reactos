@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     attrib_link.c
+    certutil.c
     cmd.c
     fc.c
     robocopy.c
