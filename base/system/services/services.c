@@ -272,13 +272,20 @@ ScmWaitForLsa(VOID)
 }
 
 
+static LONG ScmShutdownStarted = FALSE;
+
 BOOL WINAPI
 ShutdownHandlerRoutine(DWORD dwCtrlType)
 {
     DPRINT1("ShutdownHandlerRoutine() called\n");
 
-    if (dwCtrlType & (CTRL_SHUTDOWN_EVENT | CTRL_LOGOFF_EVENT))
+    /* Control types are values, not bits: CTRL_SHUTDOWN_EVENT is 6 */
+    if (dwCtrlType == CTRL_SHUTDOWN_EVENT)
     {
+        /* Every shutdown pass of CSRSS tells us again: stop the services once */
+        if (InterlockedExchange(&ScmShutdownStarted, TRUE))
+            return TRUE;
+
         DPRINT1("Shutdown event received\n");
         ScmShutdown = TRUE;
 

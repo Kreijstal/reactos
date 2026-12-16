@@ -24,18 +24,75 @@ NotifyConsoleProcessForShutdown(IN PCSR_PROCESS CsrProcess,
     DPRINT1("ConsoleClientShutdown(0x%p, 0x%x) - Console process [0x%x, 0x%x]\n",
              CsrProcess, Flags, CsrProcess->ClientId.UniqueProcess, CsrProcess->ClientId.UniqueThread);
 
-    /* Send a log-off event. In reality this should be way more complex */
-    ConSrvConsoleCtrlEventTimeout(CTRL_LOGOFF_EVENT, ProcessData,
+    ULONG CtrlEvent = ((Flags & EWX_SHUTDOWN) == EWX_LOGOFF) ? CTRL_LOGOFF_EVENT
+                                                             : CTRL_SHUTDOWN_EVENT;
+
+    /* A process in a system context only hears about it: kernel32 skips
+     * its default handler, which would exit the process */
+    if (CsrProcess->ShutdownFlags & (CsrShutdownSystem | CsrShutdownOther))
+    {
+        ConSrvConsoleCtrlEventTimeout(CtrlEvent | MINLONG, ProcessData,
+                                      ShutdownSettings.WaitToKillServiceTimeout);
+        return;
+    }
+
+    ConSrvConsoleCtrlEventTimeout(CtrlEvent, ProcessData,
                                   ShutdownSettings.WaitToKillAppTimeout);
 }
 
+/*
+ * Run the process's control routine (kernel32 ConsoleControlDispatcher) for
+ * CtrlEvent and wait up to Timeout for it to finish.
+ */
+static VOID
+SendCtrlEventAndWait(IN PCSR_PROCESS CsrProcess,
+                     IN ULONG CtrlEvent,
+                     IN ULONG Timeout)
+{
+    PCONSOLE_PROCESS_DATA ProcessData = ConsoleGetPerProcessData(CsrProcess);
+    HANDLE Thread;
+
+    if (ProcessData->CtrlRoutine == NULL)
+        return;
+
+    Thread = CreateRemoteThread(CsrProcess->ProcessHandle, NULL, 0,
+                                ProcessData->CtrlRoutine,
+                                UlongToPtr(CtrlEvent), 0, NULL);
+    if (Thread == NULL)
+        return;
+
+    WaitForSingleObject(Thread, Timeout);
+    CloseHandle(Thread);
+}
+
+/*
+ * A process without a console or window. Returns TRUE if it is to be
+ * terminated.
+ *
+ * Like Windows, a process running in a system context (LocalSystem or
+ * another service account) is told CTRL_SHUTDOWN_EVENT with the high bit
+ * set, so that kernel32's default handler does not exit it, and is never
+ * terminated here: the service processes stay until the Service Control
+ * Manager, which gets the same event, stops them, and services.exe, lsass
+ * and the like run until the system turns off.
+ */
 static BOOL
 NotifyGenericProcessForShutdown(IN PCSR_PROCESS CsrProcess,
                                 IN ULONG Flags)
 {
-    /* FIXME: Implement the generic process shutdown handler */
-    UNIMPLEMENTED_ONCE;
+    if (CsrProcess->ShutdownFlags & (CsrShutdownSystem | CsrShutdownOther))
+    {
+        SendCtrlEventAndWait(CsrProcess,
+                             CTRL_SHUTDOWN_EVENT | MINLONG,
+                             ShutdownSettings.WaitToKillServiceTimeout);
+        return FALSE;
+    }
 
+    /* A user's process gets the event, then is terminated */
+    SendCtrlEventAndWait(CsrProcess,
+                         ((Flags & EWX_SHUTDOWN) == EWX_LOGOFF) ? CTRL_LOGOFF_EVENT
+                                                                : CTRL_SHUTDOWN_EVENT,
+                         ShutdownSettings.WaitToKillAppTimeout);
     return TRUE;
 }
 
