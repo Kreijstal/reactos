@@ -15,6 +15,8 @@ typedef struct
     ULONG Ib[256]; /* the self-test IB; the CP fetches it like the ring */
     ULONG Texture[ARUBA_PIXELS];
     ULONG Before[1024], Color[ARUBA_PIXELS], After[1024];
+    /* The same triangle again, 1D tiled as Linux evergreen_blit_kms did */
+    ULONG Tiled[ARUBA_PIXELS], Beyond[1024];
 } ARUBA_GFX_MEMORY;
 
 /* CP microcode is not built in. The miniport reads the linux-firmware images
