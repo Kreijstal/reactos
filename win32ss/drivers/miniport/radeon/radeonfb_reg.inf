@@ -1,0 +1,19 @@
+; AMD Radeon ATOM-BIOS Framebuffer Miniport service registration
+;
+; boot/bootdata/hivesys.inf binds the Aruba APU (1002:990D) to this service
+; through the CriticalDeviceDatabase, so win32k loads the display driver named
+; here before Plug and Play installs radeonfb.inf. A Mesa image names mesafb.
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","ImagePath",0x00020000,"system32\drivers\radeonfb.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","InstalledDisplayDrivers",0x00010000,"framebuf"
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","VgaCompatible",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","DefaultSettings.XResolution",0x00010001,1366
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","DefaultSettings.YResolution",0x00010001,768
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","DefaultSettings.BitsPerPel",0x00010001,32
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","DefaultSettings.VRefresh",0x00010001,1
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","Device Description",0x00000000,"AMD Radeon HD 7000/8000 Series (Trinity/Richland APU)"
