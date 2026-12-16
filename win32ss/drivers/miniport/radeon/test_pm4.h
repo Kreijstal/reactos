@@ -27,13 +27,15 @@
 
 enum
 {
+    PM4_DROP = -1, /* from a hook: consume the packet without its effect */
     PM4_OK, PM4_TYPE, PM4_TRUNCATED, PM4_HEADER, PM4_LENGTH, PM4_RANGE,
     PM4_ADDRESS, PM4_NESTED, PM4_FORMAT, PM4_OPCODE
 };
 
 typedef struct PM4_CP PM4_CP;
 /* Return PM4_OK to accept an opcode the model only frames, or a fault. A
- * hook also sees the generic opcodes first and may reject them. */
+ * hook also sees the generic opcodes first and may reject them, or drop
+ * them. PM4_OPCODE leaves a generic opcode to the model. */
 typedef int PM4_HOOK(PM4_CP *Cp, ULONG Op, const ULONG *P, ULONG N, int Ib);
 
 struct PM4_CP
@@ -65,6 +67,8 @@ Pm4Packet(PM4_CP *Cp, ULONG Op, const ULONG *P, ULONG N, int Ib)
     ULONG i, *Dst;
     ULONGLONG Va;
     int Status = Cp->Hook ? Cp->Hook(Cp, Op, P, N, Ib) : PM4_OPCODE;
+    if (Status == PM4_DROP)
+        return PM4_OK; /* fault injection: a lost packet */
     switch (Op)
     {
     case 0x10: /* NOP */
@@ -309,6 +313,15 @@ Pm4Wedged(ULONG Rptr)
     return Pm4Regs[PM4_RB0_RPTR / 4] == Rptr && (Pm4Regs[PM4_GRBM_STATUS / 4] & PM4_GUI_ACTIVE);
 }
 
+static int
+Pm4DropIbWrites(PM4_CP *Cp, ULONG Op, const ULONG *P, ULONG N, int Ib)
+{
+    (void)Cp;
+    (void)P;
+    (void)N;
+    return Ib && Op == 0x68 ? PM4_DROP : PM4_OPCODE;
+}
+
 static unsigned Pm4FixtureDraws[2], Pm4FixtureRelocs;
 static int
 Pm4FixtureHook(PM4_CP *Cp, ULONG Op, const ULONG *P, ULONG N, int Ib)
@@ -373,6 +386,14 @@ Pm4Tests(void)
     assert(Pm4Regs[PM4_SCRATCH_REG0 / 4] == 0xdeadbeef && Pm4Regs[PM4_SCRATCH_REG0 / 4 + 1] == 0xdeadbeef);
     assert(Pm4Vram[(PM4_FENCE - PM4_VA) / 4] == 0x51 && Cp.Mode == 1 && Cp.Syncs == 2);
     assert(!(Pm4Regs[PM4_GRBM_STATUS / 4] & PM4_GUI_ACTIVE));
+
+    /* A lost packet inside the IB: the ring still completes and fences. */
+    Pm4Reset(&Cp);
+    Cp.Hook = Pm4DropIbWrites;
+    End = Pm4LinuxIbTest(Ring, 0);
+    Pm4Regs[PM4_RB0_WPTR / 4] = End;
+    assert(!Pm4Ring(&Cp) && Pm4Regs[PM4_RB0_RPTR / 4] == End && Cp.Eops == 1);
+    assert(Pm4Regs[PM4_SCRATCH_REG0 / 4] == 0xdeadbeef && Pm4Regs[PM4_SCRATCH_REG0 / 4 + 1] == 0xcafedead);
 
     /* Wraparound, PACKET2 padding, the RPTR shadow and a 64-bit MEM_WRITE. */
     Pm4Reset(&Cp);

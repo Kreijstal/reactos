@@ -1,37 +1,54 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Included by test_aruba.c when building against the real generated firmware.
- * Decode the VRAM layout, PM4 and fence independently of the emitter. This
- * checks the inputs and models rasterization, not execution of VLIW4 code.
+ * Decode the VRAM layout, PM4 and fence independently of the emitter. The
+ * ring runs on the CP model in test_pm4.h; the hook below checks what the
+ * probe must emit. This models rasterization, not execution of VLIW4 code.
  */
 #define C_ASSERT(X) _Static_assert((X), #X)
 #define GfxRead(P) (*(P))
 #define GfxWrite(P,V) ModelWrite(P,V)
 #define GfxBarrier() DmaBarrier()
 #define GfxDelay(Us) ModelDelay(Us)
-#define GfxLog(...) ((void)0)
+#define GfxLog(...) ModelLog(__VA_ARGS__)
 static void ModelWrite(volatile ULONG *, ULONG);
 static void ModelDelay(ULONG);
+static void ModelLog(const char *Format, ...);
 #include "aruba_gfx.c"
 
 static ARUBA_GFX_MEMORY Gpu;
 static ARUBA_GFX Test;
-static unsigned CpWrites, Submitted, FlushedCp, Drew, ResetCp, Time, Pfp, Me;
-static ULONG PfpHash, MeHash, Clock[2];
+static PM4_CP Cp;
+static unsigned CpWrites, Submitted, FlushedCp, Drew, ResetCp, Time, Pfp, Me, Frozen;
+static ULONG PfpHash, MeHash, Clock[2], Mask, Sync, IbSeen, IbSyncs, StateSeen;
+static char Log[4096];
 static int Fault;
 enum
 {
     Good, IgnoreHalt, IgnoreBase, IgnoreAddress, IgnoreReset, EarlyTakeover, LostWord,
-    StaleFence, StallInit, StallDraw,
-    NoEop, BadRead, BackgroundOnly, Rectangle, CorruptPixel, Guard, Takeover, Busy
+    LostIbWord, StaleFence, StallInit, StallIb, IbSkipped, RingScratchLost, IbFenceLost,
+    StallDraw, NoEop, BadRead, BackgroundOnly, Rectangle, CorruptPixel, Guard, Takeover, Busy
 };
 
 #define GPU_START (FB_BASE + RING_OFFSET - 0x18000)
+#define IB_VA (GPU_START + 0xdc00)
+#define IB_FENCE_VA (GPU_START + 0xc500)
+#define IB_END 48u /* ME_INITIALIZE pads to 16 dwords, the IB stage to 32 more */
+#define SCRATCH0 0x8500
+#define SCRATCH1 0x8504
 static ULONG Hash(const volatile ULONG *Word, unsigned Size)
 {
     ULONG h = 2166136261u;
     while (Size--)
         h = (h ^ *Word++) * 16777619u;
     return h;
+}
+
+/* Keep the format strings only: the driver formats ULONG with %lu for the
+ * Windows LLP64 ABI, which is not the host's. */
+static void ModelLog(const char *Format, ...)
+{
+    size_t Used = strlen(Log);
+    snprintf(Log + Used, sizeof(Log) - Used, "%s", Format);
 }
 
 static void ModelWrite(volatile ULONG *P, ULONG Value)
@@ -84,13 +101,15 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
         assert(Value == 1 && !Submitted && !FlushedCp);
         if (Fault == LostWord)
             Gpu.Ring[0][120] ^= 0x1000;
+        if (Fault == LostIbWord)
+            Gpu.Ib[2] ^= 1;
         if (Fault == StaleFence)
             Gpu.Writeback[256] = 0x41525542;
         ++FlushedCp;
     }
     if (r == 0xc114 && Value)
     {
-        assert(ResetCp == 1 && FlushedCp && Submitted < 2);
+        assert(ResetCp == 1 && FlushedCp && Submitted < 3);
         assert(R(0xc1fc) == 1u << 27 && !R(0x85bc) && !R(0x85c8) && !R(0x8704));
         assert(Value < 4096 && !(Value & 15));
         assert(R(0xc100) == GPU_START >> 8 && R(0xc104) == 0x90b);
@@ -101,10 +120,14 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
         assert(R(0xc19c) == (ULONG)(GPU_START + 0xc200) && R(0xc1a0) == 0x12);
         assert(R(0x98f8) == 0x12010001 && R(0x98fc) == 0x10);
         assert(!R(0xc124) && !R(0x8540));
-        if (!Submitted)
+        /* r600_ring_test and r600_ib_test preset their scratch registers. */
+        assert(Submitted == 2 || (R(SCRATCH0) == 0xcafedead && R(SCRATCH1) == 0xcafedead));
+        if (Submitted == 0)
             assert(Value == 16 && R(0x86d8) == 0x14000000);
+        else if (Submitted == 1)
+            assert(Value == IB_END && R(0x8700) == 16 && !R(0x86d8) && !Gpu.Writeback[320]);
         else
-            assert(Value > 16 && R(0x8700) == 16 && !R(0x86d8));
+            assert(Value > IB_END && R(0x8700) == IB_END && !R(0x86d8) && IbSeen == 3);
         ++Submitted;
     }
     if (r == 0xc190 || r == 0xc1a4)
@@ -142,125 +165,154 @@ static void Rasterize(void)
     ++Drew;
 }
 
-static void Execute(void)
+/* What the probe may emit, checked packet by packet as the CP model runs it. */
+static int GfxHook(PM4_CP *Model, ULONG Op, const ULONG *p, ULONG n, int Ib)
 {
-    unsigned At = 16, End = R(0xc114), Mask = 0, Sync = 0, Done = 0;
-    const ULONG *rb = Gpu.Ring[0];
     const ULONG page = GPU_START >> 8;
-    assert(rb[16] == 0xc0004a00 && rb[17] == 0x20000000);
-    assert(Hash(rb + 18, 245) == 0xc8322f36);
-    assert(rb[263] == 0xc0004a00 && rb[264] == 0x30000000);
-    while (At < End)
+    const ULONG IbSync = 0x88900000; /* ENGINE_ME | FULL_CACHE | TC | SH */
+    (void)Model;
+    if (Ib)
     {
-        ULONG header = rb[At++], op = (header >> 8) & 255;
-        const ULONG *p = rb + At;
-        unsigned n = 1 + ((header >> 16) & 0x3fff);
-        if (header == 0x80000000)
-            continue;
-        assert(!Done && (header >> 30) == 3 && !(header & 255) && At + n <= End);
-        switch (op)
-        {
-        case 0x69:
-            assert(n > 1 && p[0] < 0x400);
-            if (p[0] == 0x217)
-            {
-                assert(n == 4 && p[1] == page + 0xd0 && p[2] == 2);
-                Mask |= 1;
-            }
-            if (p[0] == 0x210)
-            {
-                assert(n == 5 && p[1] == page + 0xd1 && p[2] == 1 && p[4] == 2);
-                Mask |= 2;
-            }
-            if (p[0] == 0x318)
-            {
-                assert(n == 16 && p[1] == page + 0x130 && p[2] == 7 && p[3] == 63);
-                assert(p[5] == 0x1000168 && p[7] == 0x003f003f);
-                Mask |= 4;
-            }
-            if (p[0] == 12 || p[0] == 0x90 || p[0] == 0x81)
-            {
-                assert(n == 3 && p[2] == 0x400040);
-                Mask |= p[0] == 12 ? 8 : p[0] == 0x90 ? 16 : 32;
-            }
-            break;
-        case 0x6d:
-            assert(n == 9);
-            if (!p[0])
-            {
-                assert(p[1] == 0xfc01c1 && p[2] == 0x1000003f);
-                assert(p[3] == page + 0xe0 && p[4] == p[3] && p[5] == 0x6880000);
-                assert(p[8] == 0x8000001a);
-                Mask |= 64;
-            }
-            else
-            {
-                assert(p[0] == 0x580 && p[1] == (ULONG)(GPU_START + 0xd200));
-                assert(p[2] == 47 && p[3] == 0x1012 && p[4] == 0x3440 && p[8] == 0xc0000000);
-                Mask |= 128;
-            }
-            break;
-        case 0x68:
-            assert(n == 2);
-            if (p[0] == 0x256)
-            {
-                assert(p[1] == 4);
-                Mask |= 256;
-            }
-            else
-                assert(p[0] == 0x17a && !p[1]);
-            break;
-        case 0x43:
-            assert(n == 4 && p[3] == 10);
-            if (p[0] == 0x8000000 && p[1] == 2 && p[2] == page + 0xd0)
-                Sync |= 1;
-            if (p[0] == 0x800000 && p[1] == 64 && p[2] == page + 0xe0)
-                Sync |= 2;
-            if (p[0] == 0x1800000 && p[1] == 1 && p[2] == page + 0xd2)
-                Sync |= 4;
-            if (p[0] == 0x2000040 && p[1] == 64 && p[2] == page + 0x130 && Drew)
-                Sync |= 8;
-            break;
-        case 0x2d:
-            assert(n == 2 && p[0] == 3 && p[1] == 2 && Mask == 511 && Sync == 7 && !Drew);
-            Rasterize();
-            break;
-        case 0x47:
-            assert(n == 5 && p[0] == 0x514 && p[1] == (ULONG)(GPU_START + 0xc400));
-            assert(p[2] == 0x20000012 && p[3] == 0x41525542 && !p[4] && Sync == 15);
-            assert(Drew == 1 && !Gpu.Writeback[256]);
-            if (Fault != NoEop)
-                Gpu.Writeback[256] = p[3];
-            ++Done;
-            break;
-        case 0x4a: case 0x12: case 0x6f: case 0x28: case 0x6e:
-        case 0x18: case 0x2a: case 0x2f:
-            break;
-        default:
-            assert(!"unexpected PM4 opcode");
-        }
-        At += n;
+        /* r600_ib_test: the IB holds one scratch write, nothing else. */
+        assert(Op == 0x68 && n == 2 && p[0] == (SCRATCH1 - 0x8000) / 4 && p[1] == 0xdeadbeef);
+        IbSeen |= 2;
+        return PM4_OPCODE;
     }
-    assert(Done == 1);
+    switch (Op)
+    {
+    case 0x44:
+        assert(n == 6 && p[0] == 1 && p[2] == 7 && p[3] == 0x10000 && Submitted == 1);
+        return PM4_OK;
+    case 0x18:
+        assert(n == 1 && p[0] == 1);
+        return PM4_OPCODE;
+    case 0x32:
+        assert(p[0] == (ULONG)IB_VA && p[1] == (ULONG)(IB_VA >> 32) && p[2] == 3);
+        assert(IbSeen == 1 && Model->Mode == 1 && Submitted == 2);
+        return Fault == IbSkipped ? PM4_DROP : PM4_OPCODE;
+    case 0x4a:
+        assert(n == 1);
+        if (p[0] == 0x20000000)
+        {
+            assert(!StateSeen && Hash(p + 1, 245) == 0xc8322f36);
+            assert(p[246] == 0xc0004a00 && p[247] == 0x30000000);
+            StateSeen = 1;
+        }
+        else
+            assert(p[0] == 0x30000000 && StateSeen == 1);
+        return PM4_OK;
+    case 0x69:
+        assert(n > 1 && p[0] < 0x400);
+        if (p[0] == 0x217)
+        {
+            assert(n == 4 && p[1] == page + 0xd0 && p[2] == 2);
+            Mask |= 1;
+        }
+        if (p[0] == 0x210)
+        {
+            assert(n == 5 && p[1] == page + 0xd1 && p[2] == 1 && p[4] == 2);
+            Mask |= 2;
+        }
+        if (p[0] == 0x318)
+        {
+            assert(n == 16 && p[1] == page + 0x130 && p[2] == 7 && p[3] == 63);
+            assert(p[5] == 0x1000168 && p[7] == 0x003f003f);
+            Mask |= 4;
+        }
+        if (p[0] == 12 || p[0] == 0x90 || p[0] == 0x81)
+        {
+            assert(n == 3 && p[2] == 0x400040);
+            Mask |= p[0] == 12 ? 8 : p[0] == 0x90 ? 16 : 32;
+        }
+        return PM4_OPCODE;
+    case 0x6d:
+        assert(n == 9);
+        if (!p[0])
+        {
+            assert(p[1] == 0xfc01c1 && p[2] == 0x1000003f);
+            assert(p[3] == page + 0xe0 && p[4] == p[3] && p[5] == 0x6880000);
+            assert(p[8] == 0x8000001a);
+            Mask |= 64;
+        }
+        else
+        {
+            assert(p[0] == 0x580 && p[1] == (ULONG)(GPU_START + 0xd200));
+            assert(p[2] == 47 && p[3] == 0x1012 && p[4] == 0x3440 && p[8] == 0xc0000000);
+            Mask |= 128;
+        }
+        return PM4_OK;
+    case 0x68:
+        assert(n == 2);
+        if (p[0] == (SCRATCH0 - 0x8000) / 4)
+        {
+            /* r600_ring_test: straight from the ring, before the IB */
+            assert(p[1] == 0xdeadbeef && !IbSeen && Submitted == 2);
+            IbSeen |= 1;
+            return Fault == RingScratchLost ? PM4_DROP : PM4_OPCODE;
+        }
+        if (p[0] == 0x256)
+        {
+            assert(p[1] == 4);
+            Mask |= 256;
+        }
+        else
+            assert(p[0] == 0x17a && !p[1]);
+        return PM4_OPCODE;
+    case 0x43:
+        assert(n == 4 && p[3] == 10);
+        if (p[0] == IbSync)
+        {
+            assert(p[1] == ~0u && !p[2] && Submitted == 2);
+            ++IbSyncs;
+        }
+        if (p[0] == 0x8000000 && p[1] == 2 && p[2] == page + 0xd0)
+            Sync |= 1;
+        if (p[0] == 0x800000 && p[1] == 64 && p[2] == page + 0xe0)
+            Sync |= 2;
+        if (p[0] == 0x1800000 && p[1] == 1 && p[2] == page + 0xd2)
+            Sync |= 4;
+        if (p[0] == 0x2000040 && p[1] == 64 && p[2] == page + 0x130 && Drew)
+            Sync |= 8;
+        return PM4_OPCODE;
+    case 0x2d:
+        assert(n == 2 && p[0] == 3 && p[1] == 2 && Mask == 511 && Sync == 7 && !Drew);
+        Rasterize();
+        return PM4_OK;
+    case 0x47:
+        assert(n == 5 && p[0] == 0x514 && p[2] == 0x20000012 && !p[4]);
+        if (p[3] == 0x41524942)
+        {
+            /* cayman_fence_ring_emit after cayman_ring_ib_execute */
+            assert(p[1] == (ULONG)IB_FENCE_VA && IbSyncs == 2 && !Gpu.Writeback[320]);
+            assert(IbSeen == (Fault == IbSkipped ? 1u : 3u) && !Drew && Submitted == 2);
+            return Fault == IbFenceLost ? PM4_DROP : PM4_OPCODE;
+        }
+        assert(p[1] == (ULONG)(GPU_START + 0xc400) && p[3] == 0x41525542 && Sync == 15);
+        assert(Drew == 1 && !Gpu.Writeback[256] && Submitted == 3);
+        return Fault == NoEop ? PM4_DROP : PM4_OPCODE;
+    case 0x12: case 0x6f: case 0x28: case 0x6e: case 0x2a: case 0x2f:
+        return PM4_OK;
+    default:
+        assert(!"unexpected PM4 opcode");
+        return PM4_OPCODE;
+    }
 }
 
 static void ModelDelay(ULONG Us)
 {
     Time += Us;
-    assert(Time < 50000);
-    if (Us != 1 || R(0x86d8) || R(0x8700) == R(0xc114))
+    assert(Time < 80000);
+    if (Us != 1 || Frozen || R(0x86d8))
         return;
-    if (Submitted == 1 && Fault != StallInit)
+    if ((Submitted == 1 && Fault == StallInit) || (Submitted == 2 && Fault == StallIb) ||
+        (Submitted == 3 && Fault == StallDraw))
+        return;
+    assert(!Pm4Ring(&Cp));
+    if (Submitted == 3 && Drew)
     {
-        assert(Gpu.Ring[0][0] == 0xc0054400 && Gpu.Ring[0][3] == 7 &&
-               Gpu.Ring[0][4] == 0x10000);
-        R(0x8700) = 16;
-    }
-    if (Submitted == 2 && !Drew && Fault != StallDraw)
-    {
-        Execute();
-        if (Fault != BadRead)
-            R(0x8700) = R(0xc114);
+        Frozen = 1;
+        if (Fault == BadRead)
+            R(0x8700) = IB_END;
         if (Fault == Takeover)
             R(0xc100) = 0x71717;
         if (Fault == Busy)
@@ -274,15 +326,25 @@ static void Fresh(void)
     assert(Start());
     memset(&Test, 0, sizeof(Test));
     memset(&Gpu, 0x55, sizeof(Gpu));
+    memset(&Cp, 0, sizeof(Cp));
+    Cp.Regs = Regs;
+    Cp.Mem = (ULONG *)&Gpu;
+    Cp.Base = GPU_START;
+    Cp.Bytes = sizeof(Gpu);
+    Cp.Hook = GfxHook;
     Test.Memory = &Gpu;
     Test.Offset = RING_OFFSET - sizeof(Gpu);
     assert(sizeof(Gpu) == 0x18000);
-    Pfp = Me = Time = Submitted = CpWrites = FlushedCp = ResetCp = Drew = 0;
+    Pfp = Me = Time = Submitted = CpWrites = FlushedCp = ResetCp = Drew = Frozen = 0;
+    Mask = Sync = IbSeen = IbSyncs = StateSeen = 0;
+    Log[0] = 0;
     Clock[0] = 0x00380000;
     Clock[1] = 0x0e000000;
     PfpHash = MeHash = 2166136261u;
     R(0x86d8) = Fault == IgnoreHalt ? 0 : 0x14000000;
     R(0x98fc) = 0x1234;
+    R(SCRATCH0) = 0x5c5c0000;
+    R(SCRATCH1) = 0x5c5c0001;
 }
 
 static void GraphicsTests(void)
@@ -312,16 +374,36 @@ static void GraphicsTests(void)
     for (Fault = Good; Fault <= Busy; ++Fault)
     {
         unsigned Count;
+        int IbFailed = Fault == StallIb || Fault == IbSkipped || Fault == RingScratchLost ||
+                       Fault == IbFenceLost;
         Fresh();
         assert(RadeonArubaGraphicsTest(&Test, &Engine) == (Fault == Good));
         assert((Test.Result.Stage == ArubaPassed) == (Fault == Good));
         Count = CpWrites;
         assert(!RadeonArubaGraphicsTest(&Test, &Engine) && CpWrites == Count);
+        /* One boot answers the IB question: exactly one verdict line once
+         * ME_INITIALIZE has run, and no draw unless it passed. */
+        if (Submitted >= 2)
+            assert(!!strstr(Log, "radeonfb: Aruba GFX IB passed\n") == !IbFailed &&
+                   !!strstr(Log, "radeonfb: Aruba GFX IB failed") == IbFailed);
+        else
+            assert(!strstr(Log, "Aruba GFX IB"));
+        if (IbFailed)
+            assert(Submitted == 2 && !Drew &&
+                   Test.Result.IbFence == (Fault == IbFenceLost || Fault == StallIb ? 0 : 0x41524942u));
+        if (Fault == IbSkipped)
+            assert(Test.Result.RingScratch == 0xdeadbeef && Test.Result.IbScratch == 0xcafedead);
+        if (Fault == RingScratchLost)
+            assert(Test.Result.RingScratch == 0xcafedead && Test.Result.IbScratch == 0xdeadbeef);
+        if (Fault == IbSkipped || Fault == RingScratchLost || Fault == IbFenceLost)
+            assert(Test.Result.Stage == ArubaIndirect);
         if (Fault == Good)
         {
             GFX_CONTEXT C = { .Mem = &Gpu, .Result = &Test.Result };
             unsigned x;
-            assert(Test.Result.Pixels == 1176 && !Test.Result.Errors);
+            assert(Test.Result.Pixels == 1176 && !Test.Result.Errors && Cp.Eops == 2 && Cp.Ibs == 1);
+            assert(Test.Result.RingScratch == 0xdeadbeef && Test.Result.IbScratch == 0xdeadbeef &&
+                   Test.Result.IbFence == 0x41524942);
             /* The other fill convention omits precisely the 48 samples
              * on the diagonal. Even there a third color is invalid. */
             for (x = 8; x < 56; ++x)
@@ -332,17 +414,19 @@ static void GraphicsTests(void)
         }
         if (Fault == Takeover || Fault == EarlyTakeover)
             assert(R(0xc100) == 0x71717);
-        else if (Fault == StallInit || Fault == StallDraw || Fault == BadRead || Fault == Busy)
+        else if (Fault == StallInit || Fault == StallIb || Fault == StallDraw ||
+                 Fault == BadRead || Fault == Busy)
             assert(Test.Result.Stage == ArubaCleanup && R(0x86d8) == 0x14000000 &&
                    R(0xc100) == GPU_START >> 8 && R(0xc114));
         else if (Fault != IgnoreHalt)
             assert(!R(0xc100) && !R(0xc180) && !R(0xc194) &&
                    R(0x98fc) == 0x1234 && R(0x86d8) == 0x14000000 &&
                    !R(0xc1fc) && !R(0x85bc) && !R(0x85c8) && !R(0x8704) &&
+                   R(SCRATCH0) == 0x5c5c0000 && R(SCRATCH1) == 0x5c5c0001 &&
                    Clock[0] == 0x380000 && Clock[1] == 0xe000000);
         if (Fault >= IgnoreHalt && Fault <= StaleFence)
             assert(!Submitted);
         assert(RadeonArubaReady(&Engine) && RadeonArubaStop(&Engine));
     }
-    puts("Aruba CP0 model: PM4, firmware, triangle, fence, ownership and fault paths passed");
+    puts("Aruba CP0 model: PM4, firmware, ring and IB scratch, IB fence, triangle, ownership and fault paths passed");
 }

@@ -16,6 +16,7 @@ enum ARUBA_TEST_STAGE
     ArubaFirmware,
     ArubaRings,
     ArubaInitialize,
+    ArubaIndirect,
     ArubaDraw,
     ArubaReadback,
     ArubaCleanup,
@@ -25,6 +26,7 @@ enum ARUBA_TEST_STAGE
 typedef struct
 {
     ULONG Stage, Grbm, Me, Rlc, Occupied, Rptr, Wptr, Fence, Pixels, Errors;
+    ULONG IbFence, RingScratch, IbScratch; /* GFX ring and IB self-test */
     ULONG ConflictRegister, ConflictValue;
     char DmaFailure[64];
 } ARUBA_TEST_RESULT;
