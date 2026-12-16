@@ -2,6 +2,7 @@
  * Host-only MMIO model. Keep the hardware offsets and units independent of
  * the implementation. No display, device access or privileges required.
  */
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -9,6 +10,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef uint32_t ULONG;
 typedef uint64_t ULONGLONG;
@@ -595,9 +597,7 @@ static void Display(const char *FileName)
     Failure = LATE_RPTR;
 #define BLIT() DrvBitBlt(&Dst, &Src, NULL, NULL, NULL, &Rect, &Origin, NULL, NULL, NULL, 0xcccc)
     assert(BLIT() && Copies == 1536 && !Software);
-#ifdef RADEON_ARUBA_GFX_PROBE
     assert(Dev->CompletedUploads == Copies);
-#endif
     for (I = 0; I < 768; ++I)
     {
         assert(!memcmp(Screen[I], Image[I], 1366 * 4));
@@ -611,9 +611,7 @@ static void Display(const char *FileName)
      * The per-display counter must survive a queue restart. */
     Rect.right = Rect.bottom = 300;
     assert(BLIT() && Copies == 1536 + 300 && !Software);
-#ifdef RADEON_ARUBA_GFX_PROBE
     assert(Dev->CompletedUploads == Copies);
-#endif
     Src.pvScan0 = Image[767];
     Src.lDelta = -(int32_t)PITCH;
     Rect.bottom = 2;
@@ -634,9 +632,7 @@ static void Display(const char *FileName)
     assert(Start());
     Failure = STALL;
     assert(!BLIT() && Software == 2 && Engine.Uncertain);
-#ifdef RADEON_ARUBA_GFX_PROBE
     assert(Dev->CompletedUploads == 1838);
-#endif
     assert(!Start() && !(R(0xd000) & 1));
     free(Dev);
     puts("PASS probe, 1536 panel and 300 window uploads, padding, drain, restore, restart, bottom-up and fault fallback");
@@ -915,18 +911,15 @@ static void Blits(void)
 }
 
 #include "test_pm4.h"
-#ifdef RADEON_ARUBA_GFX_PROBE
 #include "test_aruba_gfx.h"
-#endif
 
 int main(int argc, char **argv)
 {
     Pm4Tests();
     Rejections();
     Faults();
-#ifdef RADEON_ARUBA_GFX_PROBE
+    FirmwareTests();
     GraphicsTests();
-#endif
     Display(argc > 1 ? argv[1] : NULL);
     Blits();
     return 0;
