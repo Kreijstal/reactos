@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Included by test_aruba.c when building against the real generated firmware.
+ * Included by test_aruba.c. The CP microcode is loaded at run time, as the
+ * miniport does, from a scratch directory this test fills from the host's
+ * linux-firmware (zstd or plain); nothing is built in or committed.
  * Decode the VRAM layout, PM4 and fence independently of the emitter. The
  * ring runs on the CP model in test_pm4.h; the hook below checks what the
  * probe must emit. This models rasterization, not execution of VLIW4 code.
@@ -20,6 +22,8 @@ static ARUBA_GFX Test;
 static PM4_CP Cp;
 static unsigned CpWrites, Submitted, FlushedCp, Drew, ResetCp, Time, Pfp, Me, Frozen;
 static ULONG PfpHash, MeHash, Clock[2], Mask, Sync, IbSeen, IbSyncs, StateSeen;
+static ULONG WantPfpHash, WantMeHash;
+static ARUBA_GFX Loaded;
 static char Log[4096];
 static int Fault;
 enum
@@ -83,7 +87,7 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
     if (r == 0x8020 && Value)
     {
         assert(Value == 0x4721 && Pfp == 2176 && Me == 2176);
-        assert(PfpHash == 0x58e77b92 && MeHash == 0xf2ee0286);
+        assert(PfpHash == WantPfpHash && MeHash == WantMeHash);
         if (Fault == IgnoreReset)
             return;
         R(0xc1fc) = 0;
@@ -324,7 +328,8 @@ static void Fresh(void)
 {
     Prepare();
     assert(Start());
-    memset(&Test, 0, sizeof(Test));
+    Test = Loaded;
+    memset(&Test.Result, 0, sizeof(Test.Result));
     memset(&Gpu, 0x55, sizeof(Gpu));
     memset(&Cp, 0, sizeof(Cp));
     Cp.Regs = Regs;
@@ -345,6 +350,177 @@ static void Fresh(void)
     R(0x98fc) = 0x1234;
     R(SCRATCH0) = 0x5c5c0000;
     R(SCRATCH1) = 0x5c5c0001;
+}
+
+/* The miniport's file access, on the host file system. */
+static unsigned FileReads;
+int RadeonArubaReadFile(const char *Directory, const char *Name, void *Buffer,
+                        ULONG Capacity, ULONG *Size)
+{
+    char Path[512];
+    FILE *File;
+    long Length;
+    int Ok;
+    ++FileReads;
+    *Size = 0;
+    snprintf(Path, sizeof(Path), "%s/%s", Directory, Name);
+    File = fopen(Path, "rb");
+    if (!File)
+        return 0;
+    Ok = !fseek(File, 0, SEEK_END) && (Length = ftell(File)) >= 0 && !fseek(File, 0, SEEK_SET);
+    if (Ok)
+    {
+        size_t Want = (ULONG)Length < Capacity ? (size_t)Length : Capacity;
+        *Size = (ULONG)Length;
+        Ok = fread(Buffer, 1, Want, File) == Want;
+    }
+    fclose(File);
+    return Ok ? 1 : -1;
+}
+
+static unsigned char FwBytes[2][8704];
+static char FwDir[512];
+
+static unsigned Count(const char *Text, const char *Needle)
+{
+    unsigned n = 0;
+    for (; (Text = strstr(Text, Needle)); ++Text)
+        ++n;
+    return n;
+}
+
+/* Decompress the host's linux-firmware into memory. Without it, use a
+ * synthetic image: the loader and the CP model only see the size and words. */
+static int HostFirmware(int Engine)
+{
+    static const char *const Commands[] = {
+        "zstd -dcq /usr/lib/firmware/radeon/ARUBA_%s.bin.zst 2>/dev/null",
+        "cat /usr/lib/firmware/radeon/ARUBA_%s.bin 2>/dev/null"};
+    char Command[128];
+    unsigned i;
+    for (i = 0; i < 2; ++i)
+    {
+        FILE *Pipe;
+        size_t Got;
+        int Extra;
+        snprintf(Command, sizeof(Command), Commands[i], Engine ? "me" : "pfp");
+        Pipe = popen(Command, "r");
+        if (!Pipe)
+            continue;
+        Got = fread(FwBytes[Engine], 1, sizeof(FwBytes[Engine]), Pipe);
+        Extra = fgetc(Pipe);
+        if (pclose(Pipe) == 0 && Got == sizeof(FwBytes[Engine]) && Extra == EOF)
+            return 1;
+    }
+    for (i = 0; i < sizeof(FwBytes[Engine]); ++i)
+        FwBytes[Engine][i] = (unsigned char)(i * 37 + Engine * 101 + (i >> 8));
+    return 0;
+}
+
+static void WriteImage(const char *Name, const unsigned char *Bytes, size_t Size)
+{
+    char Path[600];
+    FILE *File;
+    snprintf(Path, sizeof(Path), "%s/%s", FwDir, Name);
+    File = fopen(Path, "wb");
+    assert(File && fwrite(Bytes, 1, Size, File) == Size && !fclose(File));
+}
+
+static void RemoveImage(const char *Name)
+{
+    char Path[600];
+    snprintf(Path, sizeof(Path), "%s/%s", FwDir, Name);
+    remove(Path);
+}
+
+static ULONG ImageHash(const unsigned char *b)
+{
+    ULONG h = 2166136261u, i;
+    for (i = 0; i < 8704; i += 4)
+        h = (h ^ ((ULONG)b[i] << 24 | (ULONG)b[i + 1] << 16 | (ULONG)b[i + 2] << 8 | b[i + 3])) * 16777619u;
+    return h;
+}
+
+/* Prepare with the given probe value; expect Ok and exactly one log line
+ * containing Line (or none if Line is NULL). The CP is never touched. */
+static void Prepare1(ULONG Probe, const char *Dir, int Ok, const char *Line, unsigned Reads)
+{
+    static ARUBA_GFX G;
+    unsigned Writes = CpWrites;
+    memset(&G, 0xee, sizeof(G));
+    memset(&G.Result, 0, sizeof(G.Result));
+    Log[0] = 0;
+    FileReads = 0;
+    assert(RadeonArubaGraphicsPrepare(&G, Probe, Dir) == Ok);
+    assert(G.Enabled == !!Probe && G.Microcode == Ok && FileReads == Reads);
+    assert(Count(Log, "radeonfb: ") == (Line ? 1u : 0u));
+    if (Line)
+        assert(strstr(Log, Line));
+    if (!Ok)
+    {
+        /* The probe stops before any register access and stays one-shot. */
+        assert(!RadeonArubaGraphicsTest(&G, &Engine) && CpWrites == Writes);
+        assert(G.Result.Stage == (Probe ? ArubaNoMicrocode : ArubaDisabled));
+        assert(!RadeonArubaGraphicsTest(&G, &Engine));
+    }
+}
+
+static void FirmwareTests(void)
+{
+    static unsigned char Odd[8705];
+    const char *Tmp = getenv("TMPDIR");
+    char Missing[600];
+    int Real = HostFirmware(0) & HostFirmware(1);
+    ULONG i;
+
+    snprintf(FwDir, sizeof(FwDir), "%s/aruba-fw-XXXXXX", Tmp && *Tmp ? Tmp : "/tmp");
+    assert(mkdtemp(FwDir));
+    snprintf(Missing, sizeof(Missing), "%s/absent", FwDir);
+    WantPfpHash = ImageHash(FwBytes[0]);
+    WantMeHash = ImageHash(FwBytes[1]);
+    if (Real)
+        assert(WantPfpHash == 0x58e77b92 && WantMeHash == 0xf2ee0286);
+    else
+        puts("linux-firmware ARUBA images unavailable: synthetic microcode");
+
+    /* GfxProbe=0 reads nothing, even with valid images present. */
+    WriteImage("ARUBA_pfp.bin", FwBytes[0], 8704);
+    WriteImage("ARUBA_me.bin", FwBytes[1], 8704);
+    Prepare1(0, FwDir, 0, "GfxProbe", 0);
+    /* Absent directory, absent PFP, absent ME: one line each, no CP access. */
+    Prepare1(1, Missing, 0, "radeonfb: Aruba CP firmware not found in %s, GFX ring disabled\n", 1);
+    RemoveImage("ARUBA_me.bin");
+    Prepare1(1, FwDir, 0, "radeonfb: Aruba CP firmware not found in %s, GFX ring disabled\n", 2);
+    RemoveImage("ARUBA_pfp.bin");
+    WriteImage("ARUBA_me.bin", FwBytes[1], 8704);
+    Prepare1(1, FwDir, 0, "radeonfb: Aruba CP firmware not found in %s, GFX ring disabled\n", 1);
+    /* Linux accepts exactly 2176 dwords. Short, long and empty are refused. */
+    memcpy(Odd, FwBytes[0], 8704);
+    WriteImage("ARUBA_pfp.bin", Odd, 8703);
+    Prepare1(1, FwDir, 0, "expected %lu, GFX ring disabled", 1);
+    WriteImage("ARUBA_pfp.bin", Odd, 8705);
+    Prepare1(1, FwDir, 0, "expected %lu, GFX ring disabled", 1);
+    WriteImage("ARUBA_pfp.bin", Odd, 0);
+    Prepare1(1, FwDir, 0, "expected %lu, GFX ring disabled", 1);
+    WriteImage("ARUBA_pfp.bin", FwBytes[0], 8704);
+    WriteImage("ARUBA_me.bin", FwBytes[1], 4352);
+    Prepare1(1, FwDir, 0, "expected %lu, GFX ring disabled", 2);
+    /* Valid images load silently as native words. */
+    WriteImage("ARUBA_me.bin", FwBytes[1], 8704);
+    Prepare1(1, FwDir, 1, NULL, 2);
+    Prepare1(7, FwDir, 1, NULL, 2);
+    Log[0] = 0;
+    assert(RadeonArubaGraphicsPrepare(&Loaded, 1, FwDir) && Loaded.Microcode && !Log[0]);
+    for (i = 0; i < ARUBA_UCODE_DWORDS; ++i)
+        assert(Loaded.Pfp[i] == ((ULONG)FwBytes[0][4 * i] << 24 | (ULONG)FwBytes[0][4 * i + 1] << 16 |
+                                 (ULONG)FwBytes[0][4 * i + 2] << 8 | FwBytes[0][4 * i + 3]) &&
+               Loaded.Me[i] == ((ULONG)FwBytes[1][4 * i] << 24 | (ULONG)FwBytes[1][4 * i + 1] << 16 |
+                                (ULONG)FwBytes[1][4 * i + 2] << 8 | FwBytes[1][4 * i + 3]));
+    RemoveImage("ARUBA_pfp.bin");
+    RemoveImage("ARUBA_me.bin");
+    assert(!rmdir(FwDir));
+    printf("Aruba CP firmware: GfxProbe off, absent, partial and wrong-size images refused; %s images loaded\n",
+           Real ? "linux-firmware" : "synthetic");
 }
 
 static void GraphicsTests(void)

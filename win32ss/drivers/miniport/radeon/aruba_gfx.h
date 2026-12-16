@@ -17,11 +17,33 @@ typedef struct
     ULONG Before[1024], Color[ARUBA_PIXELS], After[1024];
 } ARUBA_GFX_MEMORY;
 
+/* CP microcode is not built in. The miniport reads the linux-firmware images
+ * at FindAdapter. Linux ni.c requires CAYMAN_PFP_UCODE_SIZE and
+ * CAYMAN_PM4_UCODE_SIZE dwords for ARUBA: 8,704 bytes each. */
+#define ARUBA_UCODE_DWORDS 2176u
+#ifdef RADEON_HOST_TEST
+typedef const char *ARUBA_FIRMWARE_DIRECTORY;
+#define ARUBA_FIRMWARE_FORMAT "%s"
+#else
+typedef PCUNICODE_STRING ARUBA_FIRMWARE_DIRECTORY;
+#define ARUBA_FIRMWARE_FORMAT "%wZ"
+#endif
+
 typedef struct
 {
     volatile ARUBA_GFX_MEMORY *Memory;
     ULONG Offset;
+    int Enabled, Microcode;
+    ULONG Pfp[ARUBA_UCODE_DWORDS], Me[ARUBA_UCODE_DWORDS];
     ARUBA_TEST_RESULT Result;
 } ARUBA_GFX;
 
+/* Reads one firmware image into Buffer. Returns 1 with *Size set to the
+ * file size (only Capacity bytes are read), 0 if the file or directory does
+ * not exist and -1 on any other error. */
+int RadeonArubaReadFile(ARUBA_FIRMWARE_DIRECTORY Directory, const char *Name,
+                        void *Buffer, ULONG Capacity, ULONG *Size);
+/* Applies Parameters\GfxProbe and loads the microcode. Nonzero if the probe
+ * may run; the caller then reserves its private VRAM. */
+int RadeonArubaGraphicsPrepare(ARUBA_GFX *G, ULONG Probe, ARUBA_FIRMWARE_DIRECTORY Directory);
 int RadeonArubaGraphicsTest(ARUBA_GFX *G, ARUBA_DMA *A);

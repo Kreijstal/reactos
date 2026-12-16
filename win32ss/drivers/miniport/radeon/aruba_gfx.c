@@ -38,16 +38,8 @@
 #include "aruba_gfx.h"
 #include "aruba_state.h"
 
-static const ULONG ArubaPfp[] = {
-#include "aruba_pfp.inc"
-};
-static const ULONG ArubaMe[] = {
-#include "aruba_me.inc"
-};
-
 #define GFX_COUNT(a) (sizeof(a) / sizeof((a)[0]))
-C_ASSERT(GFX_COUNT(ArubaPfp) == 2176);
-C_ASSERT(GFX_COUNT(ArubaMe) == 2176);
+C_ASSERT(sizeof(((ARUBA_GFX *)0)->Pfp) == 8704 && sizeof(((ARUBA_GFX *)0)->Me) == 8704);
 C_ASSERT(GFX_COUNT(cayman_vs) <= 64 && GFX_COUNT(cayman_ps) <= 64);
 C_ASSERT(sizeof(ARUBA_GFX_MEMORY) % 4096 == 0);
 C_ASSERT(ARUBA_SIDE == 64 && ARUBA_CP_DWORDS == 4096);
@@ -82,6 +74,7 @@ typedef struct
     volatile ARUBA_GFX_MEMORY *Mem;
     ULONGLONG Base;
     ULONG Used, InitEnd, IbEnd, Checksum;
+    const ULONG *Pfp, *Me;
     ARUBA_TEST_RESULT *Result;
 } GFX_CONTEXT;
 
@@ -488,12 +481,12 @@ GfxLoad(GFX_CONTEXT *C)
 {
     ULONG i;
     GFX_WR(C, 0xc150, 0);
-    for (i = 0; i < GFX_COUNT(ArubaPfp); ++i)
-        GFX_WR(C, 0xc154, ArubaPfp[i]);
+    for (i = 0; i < ARUBA_UCODE_DWORDS; ++i)
+        GFX_WR(C, 0xc154, C->Pfp[i]);
     GFX_WR(C, 0xc150, 0);
     GFX_WR(C, 0xc15c, 0);
-    for (i = 0; i < GFX_COUNT(ArubaMe); ++i)
-        GFX_WR(C, 0xc160, ArubaMe[i]);
+    for (i = 0; i < ARUBA_UCODE_DWORDS; ++i)
+        GFX_WR(C, 0xc160, C->Me[i]);
     GFX_WR(C, 0xc150, 0);
     GFX_WR(C, 0xc15c, 0);
     GFX_WR(C, 0xc158, 0);
@@ -745,6 +738,48 @@ GfxVerify(GFX_CONTEXT *C)
     return !Errors;
 }
 
+/* The legacy linux-firmware images are big-endian dwords with no header.
+ * Linux radeon accepts exactly the expected size and nothing else. */
+static int
+GfxLoadImage(ARUBA_FIRMWARE_DIRECTORY Directory, const char *Name, ULONG *Words)
+{
+    const unsigned char *Bytes = (const unsigned char *)Words;
+    ULONG i, Size = 0;
+    int Found = RadeonArubaReadFile(Directory, Name, Words, ARUBA_UCODE_DWORDS * 4, &Size);
+    if (!Found)
+    {
+        GfxLog("radeonfb: Aruba CP firmware not found in " ARUBA_FIRMWARE_FORMAT ", GFX ring disabled\n",
+               Directory);
+        return 0;
+    }
+    if (Found < 0 || Size != ARUBA_UCODE_DWORDS * 4)
+    {
+        GfxLog("radeonfb: Aruba CP firmware %s in " ARUBA_FIRMWARE_FORMAT
+               " unreadable or %lu bytes, expected %lu, GFX ring disabled\n",
+               Name, Directory, Size, ARUBA_UCODE_DWORDS * 4);
+        return 0;
+    }
+    for (i = 0; i < ARUBA_UCODE_DWORDS; ++i, Bytes += 4)
+        Words[i] = ((ULONG)Bytes[0] << 24) | ((ULONG)Bytes[1] << 16) |
+                   ((ULONG)Bytes[2] << 8) | Bytes[3];
+    return 1;
+}
+
+int
+RadeonArubaGraphicsPrepare(ARUBA_GFX *G, ULONG Probe, ARUBA_FIRMWARE_DIRECTORY Directory)
+{
+    G->Enabled = Probe != 0;
+    G->Microcode = 0;
+    if (!G->Enabled)
+    {
+        GfxLog("radeonfb: Aruba GFX probe disabled by Parameters\\GfxProbe\n");
+        return 0;
+    }
+    G->Microcode = GfxLoadImage(Directory, "ARUBA_pfp.bin", G->Pfp) &&
+                   GfxLoadImage(Directory, "ARUBA_me.bin", G->Me);
+    return G->Microcode;
+}
+
 int
 RadeonArubaGraphicsTest(ARUBA_GFX *G, ARUBA_DMA *A)
 {
@@ -755,6 +790,14 @@ RadeonArubaGraphicsTest(ARUBA_GFX *G, ARUBA_DMA *A)
     if (!G || !A || G->Result.Stage != ArubaNoDma)
         return 0;
     C.Result = &G->Result;
+    C.Result->Stage = ArubaDisabled;
+    if (!G->Enabled)
+        return 0;
+    C.Result->Stage = ArubaNoMicrocode;
+    if (!G->Microcode)
+        return 0;
+    C.Pfp = G->Pfp;
+    C.Me = G->Me;
     C.Result->Stage = ArubaNoReservation;
     if (!G->Memory || !A->Regs || !A->Offset ||
         (G->Offset & 4095) || (A->VramBase & 4095) || A->VramBase >= (1ULL << 40) ||

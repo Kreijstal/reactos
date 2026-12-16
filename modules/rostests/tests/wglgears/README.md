@@ -56,7 +56,7 @@ pixel checks and reporting when verification is enabled. Message handling
 and frame pacing are outside these measurements. Use a separate run without
 `-timing` for throughput because `glFinish` forces completion on every frame.
 
-The Aruba probe build of mesafb also reports completed upload requests
+framebuf and mesafb also report completed upload requests
 between the two samples around each timed swap. This counter covers the
 whole display, including other windows. A zero delta with a slow swap
 rules out repeated completed uploads during that interval. An unsupported

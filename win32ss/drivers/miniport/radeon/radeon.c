@@ -17,6 +17,10 @@
 #include "radeon.h"
 #include "../../displays/framebuf/cursor.h"
 
+/* Service key + "\\Parameters", captured in DriverEntry. */
+static WCHAR RadeonServiceKeyBuffer[256];
+static UNICODE_STRING RadeonServiceKey;
+
 /* Default modes (VESA DMT timings) offered when no panel is present.
  * The native panel mode replaces this list on laptop panels. */
 static const RADEONFB_TIMING RadeonDefaultTimings[] =
@@ -270,6 +274,13 @@ DriverEntry(
     InitData.HwSetPowerState = RadeonSetPowerState;
     InitData.HwGetVideoChildDescriptor = RadeonGetVideoChildDescriptor;
     InitData.HwDeviceExtensionSize = sizeof(RADEONFB_DEVICE_EXTENSION);
+
+    /* Context2 is the service key; keep it for Parameters (RadeonQueryParameters). */
+    RadeonServiceKey.Buffer = RadeonServiceKeyBuffer;
+    RadeonServiceKey.MaximumLength = sizeof(RadeonServiceKeyBuffer);
+    if (!Context2 || !NT_SUCCESS(RtlAppendUnicodeStringToString(&RadeonServiceKey, Context2)) ||
+        !NT_SUCCESS(RtlAppendUnicodeToString(&RadeonServiceKey, L"\\Parameters")))
+        RadeonServiceKey.Length = 0;
 
     return VideoPortInitialize(Context1, Context2, &InitData, NULL);
 }
@@ -529,6 +540,116 @@ RadeonBuildModeList(
 #define CURSOR_SIDE 64
 #define CURSOR_BYTES (CURSOR_SIDE * CURSOR_SIDE * sizeof(ULONG))
 
+typedef struct
+{
+    ULONG GfxProbe;
+    UNICODE_STRING FirmwareDirectory;
+    WCHAR Buffer[200];
+} RADEON_PARAMETERS;
+
+static NTSTATUS NTAPI
+RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Context, PVOID Entry)
+{
+    RADEON_PARAMETERS *P = Context;
+    UNREFERENCED_PARAMETER(Name);
+    if (Entry == &P->GfxProbe)
+    {
+        if (Type == REG_DWORD && Length == sizeof(ULONG))
+            P->GfxProbe = *(PULONG)Data;
+        else
+            DbgPrint("radeonfb: Parameters\\GfxProbe is not a REG_DWORD, using %lu\n", P->GfxProbe);
+    }
+    else if (Type == REG_SZ && Length < sizeof(P->Buffer) && Length >= sizeof(WCHAR) &&
+             *(PWCHAR)Data)
+    {
+        RtlCopyMemory(P->Buffer, Data, Length);
+        P->Buffer[Length / sizeof(WCHAR)] = 0;
+        RtlInitUnicodeString(&P->FirmwareDirectory, P->Buffer);
+    }
+    else
+        DbgPrint("radeonfb: Parameters\\FirmwareDirectory is not a usable REG_SZ, using %wZ\n",
+                 &P->FirmwareDirectory);
+    return STATUS_SUCCESS;
+}
+
+/* Services\radeonfb\Parameters: GfxProbe (REG_DWORD, default 1) and
+ * FirmwareDirectory (REG_SZ NT path, default below). Absent values and an
+ * absent key keep the defaults. */
+static VOID
+RadeonQueryParameters(RADEON_PARAMETERS *P)
+{
+    RTL_QUERY_REGISTRY_TABLE Table[3];
+
+    P->GfxProbe = 1;
+    RtlInitUnicodeString(&P->FirmwareDirectory, L"\\SystemRoot\\System32\\drivers\\firmware\\radeon");
+    if (!RadeonServiceKey.Length)
+        return;
+    RtlZeroMemory(Table, sizeof(Table));
+    Table[0].QueryRoutine = RadeonReadParameter;
+    Table[0].Name = L"GfxProbe";
+    Table[0].EntryContext = &P->GfxProbe;
+    Table[1].QueryRoutine = RadeonReadParameter;
+    Table[1].Flags = RTL_QUERY_REGISTRY_NOEXPAND;
+    Table[1].Name = L"FirmwareDirectory";
+    Table[1].EntryContext = &P->FirmwareDirectory;
+    RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, RadeonServiceKey.Buffer, Table, P, NULL);
+}
+
+/* See aruba_gfx.h. PASSIVE_LEVEL only: FindAdapter of a system-start driver,
+ * after the boot volume is mounted. */
+int
+RadeonArubaReadFile(PCUNICODE_STRING Directory, const char *Name, void *Buffer,
+                    ULONG Capacity, ULONG *Size)
+{
+    WCHAR PathBuffer[260];
+    UNICODE_STRING Path;
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK Io;
+    FILE_STANDARD_INFORMATION Info;
+    LARGE_INTEGER Offset;
+    HANDLE File;
+    NTSTATUS Status;
+    ULONG Want;
+
+    *Size = 0;
+    Path.Buffer = PathBuffer;
+    Path.Length = 0;
+    Path.MaximumLength = sizeof(PathBuffer);
+    if (!NT_SUCCESS(RtlAppendUnicodeStringToString(&Path, Directory)) ||
+        !NT_SUCCESS(RtlAppendUnicodeToString(&Path, L"\\")))
+        return -1;
+    for (; *Name; ++Name)
+    {
+        if (Path.Length + sizeof(WCHAR) > Path.MaximumLength)
+            return -1;
+        Path.Buffer[Path.Length / sizeof(WCHAR)] = (WCHAR)*Name;
+        Path.Length += sizeof(WCHAR);
+    }
+    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateFile(&File, GENERIC_READ | SYNCHRONIZE, &Attributes, &Io, NULL,
+                          FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OPEN,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND ||
+        Status == STATUS_NO_SUCH_FILE)
+        return 0;
+    if (!NT_SUCCESS(Status))
+        return -1;
+    Status = ZwQueryInformationFile(File, &Io, &Info, sizeof(Info), FileStandardInformation);
+    if (NT_SUCCESS(Status) && Info.EndOfFile.HighPart)
+        Status = STATUS_FILE_TOO_LARGE;
+    if (NT_SUCCESS(Status))
+    {
+        *Size = Info.EndOfFile.LowPart;
+        Want = min(*Size, Capacity);
+        Offset.QuadPart = 0;
+        Status = Want ? ZwReadFile(File, NULL, NULL, NULL, &Io, Buffer, Want, &Offset, NULL) : STATUS_SUCCESS;
+        if (NT_SUCCESS(Status) && Want && Io.Information != Want)
+            Status = STATUS_END_OF_FILE;
+    }
+    ZwClose(File);
+    return NT_SUCCESS(Status) ? 1 : -1;
+}
+
 static VP_STATUS NTAPI
 RadeonReadDmaPolicy(PVOID Device, PVOID Context, PWSTR Name, PVOID Data, ULONG Length)
 {
@@ -547,6 +668,7 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
     PHYSICAL_ADDRESS Address = Dev->FbPhysical;
     ULONG Required = 0, i, Size;
     BOOLEAN Disabled = FALSE;
+    RADEON_PARAMETERS Parameters;
     USHORT Command;
     const USHORT Enables = PCI_ENABLE_MEMORY_SPACE | PCI_ENABLE_BUS_MASTER;
 
@@ -599,12 +721,12 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
         return;
     }
     Dev->FbMapLength = Dev->Dma.Offset;
-#ifdef RADEON_ARUBA_GFX_PROBE
     /* The CP test never borrows visible pixels, cursor storage or DMA0
-     * pages. Reserve its own range before creating any framebuffer map. */
-    VideoPortGetRegistryParameters(Dev, L"DisableArubaGraphicsTest", FALSE,
-                                   RadeonReadDmaPolicy, &Disabled);
-    if (!Disabled && Dev->FbMapLength - Required - CURSOR_BYTES >= sizeof(ARUBA_GFX_MEMORY))
+     * pages. Reserve its own range before creating any framebuffer map,
+     * and only once GfxProbe allows it and the microcode has loaded. */
+    RadeonQueryParameters(&Parameters);
+    if (RadeonArubaGraphicsPrepare(&Dev->Graphics, Parameters.GfxProbe, &Parameters.FirmwareDirectory) &&
+        Dev->FbMapLength - Required - CURSOR_BYTES >= sizeof(ARUBA_GFX_MEMORY))
     {
         Dev->Graphics.Offset = Dev->FbMapLength - sizeof(ARUBA_GFX_MEMORY);
         Address.QuadPart = Dev->FbPhysical.QuadPart + Dev->Graphics.Offset;
@@ -613,9 +735,9 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
         if (Dev->Graphics.Memory)
             Dev->FbMapLength = Dev->Graphics.Offset;
     }
-    DbgPrint("radeonfb: Aruba CP0 private VRAM %s\n",
-             Dev->Graphics.Memory ? "reserved" : "unavailable or disabled");
-#endif
+    if (Dev->Graphics.Microcode)
+        DbgPrint("radeonfb: Aruba CP0 private VRAM %s\n",
+                 Dev->Graphics.Memory ? "reserved" : "unavailable");
     for (i = 0; i < Dev->ModeCount; ++i)
         Dev->Modes[i].DriverSpecificAttributeFlags = FRAMEBUF_UPLOAD;
     VideoPortDebugPrint(Info, "radeonfb: reserved Aruba DMA0 ring at VRAM +0x%lx\n", Dev->Dma.Offset);
@@ -637,9 +759,7 @@ RadeonStartDma(PRADEONFB_DEVICE_EXTENSION Dev)
         DbgPrint("radeonfb: Aruba DMA0 WRITE + FENCE passed, %lux%lu pitch %lu, COPY %s\n",
                  Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride,
                  Dev->Dma.Queue.CanCopy ? "passed" : "failed");
-#ifdef RADEON_ARUBA_GFX_PROBE
         RadeonArubaGraphicsTest(&Dev->Graphics, &Dev->Dma);
-#endif
     }
     else
         VideoPortDebugPrint(Warn, "radeonfb: Aruba DMA0 activation failed (blocked %d, uncertain %d)\n",
@@ -938,7 +1058,6 @@ RadeonStartIO(
 
     switch (RequestPacket->IoControlCode)
     {
-#ifdef RADEON_ARUBA_GFX_PROBE
         case IOCTL_ARUBA_QUERY_TEST:
             RequestPacket->StatusBlock->Information = 0;
             if (DeviceExtension->DeviceId != 0x990d)
@@ -967,7 +1086,6 @@ RadeonStartIO(
                 Status = NO_ERROR;
             }
             break;
-#endif
         case IOCTL_FB_QUERY_UPLOAD:
         case IOCTL_FB_UPLOAD:
         case IOCTL_FB_QUERY_BLIT:
