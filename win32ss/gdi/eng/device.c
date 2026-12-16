@@ -1335,4 +1335,15 @@ EngDeviceIoControl(
     return Status;
 }
 
+/**
+ * @brief Marks a change of the display settings for user mode, which reads the counter from the
+ *        shared handle table (GdiEntry13) to learn that its cached displays are stale.
+ */
+VOID
+NTAPI
+EngpBumpDisplayUniqueness(VOID)
+{
+    InterlockedIncrement((LONG *)&GdiHandleTable->flDeviceUniq);
+}
+
 /* EOF */
