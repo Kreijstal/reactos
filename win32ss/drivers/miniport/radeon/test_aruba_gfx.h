@@ -9,11 +9,12 @@
 #define C_ASSERT(X) _Static_assert((X), #X)
 #define GfxRead(P) (*(P))
 #define GfxWrite(P,V) ModelWrite(P,V)
-#define GfxBarrier() DmaBarrier()
+#define GfxBarrier() ModelBarrier()
 #define GfxDelay(Us) ModelDelay(Us)
 #define GfxLog(...) ModelLog(__VA_ARGS__)
 static void ModelWrite(volatile ULONG *, ULONG);
 static void ModelDelay(ULONG);
+static void ModelBarrier(void);
 static void ModelLog(const char *Format, ...);
 #include "aruba_gfx.c"
 
@@ -30,7 +31,8 @@ enum
 {
     Good, IgnoreHalt, IgnoreBase, IgnoreAddress, IgnoreReset, EarlyTakeover, LostWord,
     LostIbWord, StaleFence, StallInit, StallIb, IbSkipped, RingScratchLost, IbFenceLost,
-    StallDraw, NoEop, BadRead, BackgroundOnly, Rectangle, CorruptPixel, Guard, Takeover, Busy
+    StallDraw, NoEop, BadRead, BackgroundOnly, Rectangle, CorruptPixel, Guard, Takeover, Busy,
+    StaleRings
 };
 
 #define GPU_START (FB_BASE + RING_OFFSET - 0x18000)
@@ -39,6 +41,43 @@ enum
 #define IB_END 48u /* ME_INITIALIZE pads to 16 dwords, the IB stage to 32 more */
 #define SCRATCH0 0x8500
 #define SCRATCH1 0x8504
+/* Ring registers as the ASUS showed them on boot 34: CP halted, GRBM idle,
+ * RLC off, yet every RB base nonzero (RB0 base fedcbaef). Base, control,
+ * read and write pointer and the read pointer address, low and high. */
+static const ULONG RingRegs[3][6] = {
+    {0xc100, 0xc104, 0x8700, 0xc114, 0xc10c, 0xc110},
+    {0xc180, 0xc184, 0x86fc, 0xc190, 0xc188, 0xc18c},
+    {0xc194, 0xc198, 0x86f8, 0xc1a4, 0xc19c, 0xc1a0}
+};
+static int StalePreload;
+static ULONG DropRestore;
+static ULONG Stale(unsigned Ring, unsigned Field)
+{
+    static const ULONG Value[6] = {0xfedcbaef, 0x08120b11, 0x00000bad, 0x00000e57, 0xdead1230, 0x5a};
+    return Value[Field] ^ Ring * 0x10;
+}
+static int StaleWrite(ULONG r, ULONG Value)
+{
+    unsigned i, j;
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < 6; ++j)
+            if (RingRegs[i][j] == r)
+                return (Fault == StaleRings || StalePreload) && Value == Stale(i, j) &&
+                       R(0x86d8) == 0x14000000;
+    return 0;
+}
+/* Another agent touching one ring register while GfxBuild fills VRAM. */
+static ULONG ChangeDuringBuild;
+static void ModelBarrier(void)
+{
+    DmaBarrier();
+    if (ChangeDuringBuild && !CpWrites)
+    {
+        R(ChangeDuringBuild) ^= 0x100;
+        ChangeDuringBuild = 0;
+    }
+}
+
 static ULONG Hash(const volatile ULONG *Word, unsigned Size)
 {
     ULONG h = 2166136261u;
@@ -58,6 +97,7 @@ static void ModelLog(const char *Format, ...)
 static void ModelWrite(volatile ULONG *P, ULONG Value)
 {
     ULONG r = (ULONG)(P - Regs) * 4;
+    int Restoring;
     ++CpWrites;
     assert((r >= 0x8000 && r < 0xc200) || r == 0x3f90 || r == 0x3f94 ||
            r == 0x3fc4 || r == 0x5480 || r == 0x8f8 || r == 0x8fc);
@@ -96,6 +136,9 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
     }
     if (r == 0xc100 && Fault == IgnoreBase)
         return;
+    /* A read pointer only takes a write while RB_RPTR_WR_ENA is set. */
+    if (r == 0x8700 || r == 0x86fc || r == 0x86f8)
+        assert(R(r == 0x8700 ? 0xc104 : r == 0x86fc ? 0xc184 : 0xc198) & (1u << 31));
     if (r == 0xc100 && Value && Fault == EarlyTakeover)
         Value = 0x71717;
     if (r == 0xc110 && Fault == IgnoreAddress)
@@ -111,7 +154,15 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
             Gpu.Writeback[256] = 0x41525542;
         ++FlushedCp;
     }
-    if (r == 0xc114 && Value)
+    /* Cleanup puts back what preflight found, with the CP halted. */
+    Restoring = StaleWrite(r, Value);
+    if (Restoring)
+    {
+        assert(Pfp == 2176 && Me == 2176);
+        if (r == DropRestore)
+            return;
+    }
+    if (r == 0xc114 && Value && !Restoring)
     {
         assert(ResetCp == 1 && FlushedCp && Submitted < 3);
         assert(R(0xc1fc) == 1u << 27 && !R(0x85bc) && !R(0x85c8) && !R(0x8704));
@@ -134,9 +185,12 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
             assert(Value > IB_END && R(0x8700) == IB_END && !R(0x86d8) && IbSeen == 3);
         ++Submitted;
     }
-    if (r == 0xc190 || r == 0xc1a4)
+    if ((r == 0xc190 || r == 0xc1a4) && !Restoring)
         assert(!Value);
     *P = Value;
+    /* Writing any RB base internally resets all three rings (ni.c). */
+    if (r == 0xc100 || r == 0xc180 || r == 0xc194)
+        R(0x8700) = R(0x86fc) = R(0x86f8) = R(0xc114) = R(0xc190) = R(0xc1a4) = 0;
 }
 
 /* Decode screen-space XY and use edge functions at pixel centers. */
@@ -350,6 +404,13 @@ static void Fresh(void)
     R(0x98fc) = 0x1234;
     R(SCRATCH0) = 0x5c5c0000;
     R(SCRATCH1) = 0x5c5c0001;
+    if (Fault == StaleRings || StalePreload)
+    {
+        unsigned i, j;
+        for (i = 0; i < 3; ++i)
+            for (j = 0; j < 6; ++j)
+                R(RingRegs[i][j]) = Stale(i, j);
+    }
 }
 
 /* The miniport's file access, on the host file system. */
@@ -525,10 +586,12 @@ static void FirmwareTests(void)
 
 static void GraphicsTests(void)
 {
+    /* Ring base and pointers are not ownership while the CP is halted and
+     * idle; RB_RPTR_WR_ENA is: someone is resetting that ring right now. */
     static const ULONG Conflicts[] = {0x3f00, 0x8010, 0x8020, 0x8540, 0xc124, 0xe44,
-                                      0xc100, 0xc180, 0xc194, 0xc190, 0x8700,
+                                      0xc104, 0xc184, 0xc198, 0x86d8,
                                       0x98f4, 0x8950, 0x1410};
-    unsigned i;
+    unsigned i, j;
     Fault = Good;
     for (i = 0; i < sizeof(Conflicts) / sizeof(Conflicts[0]); ++i)
     {
@@ -538,6 +601,20 @@ static void GraphicsTests(void)
         if (Conflicts[i] != 0x1410) /* VM changes are caught by DMA0 validation. */
             assert(Test.Result.ConflictRegister == Conflicts[i] && Test.Result.ConflictValue == ~0u);
     }
+    /* Preflight snapshots every ring register before GfxBuild and requires
+     * it unchanged after. A change in between rejects before any write. */
+    Fault = StaleRings;
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < 6; ++j)
+        {
+            Fresh();
+            ChangeDuringBuild = RingRegs[i][j];
+            assert(!RadeonArubaGraphicsTest(&Test, &Engine) && !CpWrites && !ChangeDuringBuild);
+            assert(Test.Result.Stage == ArubaPreflight && Test.Result.ConflictRegister == RingRegs[i][j] &&
+                   Test.Result.ConflictValue == (Stale(i, j) ^ 0x100));
+            assert(strstr(Log, "preflight rejected, no graphics registers written"));
+        }
+    Fault = Good;
     Fresh();
     Test.Offset -= 4096;
     assert(!RadeonArubaGraphicsTest(&Test, &Engine) && !CpWrites);
@@ -547,14 +624,15 @@ static void GraphicsTests(void)
     Fresh();
     Engine.Queue.Height = 0xffffffff;
     assert(!RadeonArubaGraphicsTest(&Test, &Engine) && !CpWrites);
-    for (Fault = Good; Fault <= Busy; ++Fault)
+    for (Fault = Good; Fault <= StaleRings; ++Fault)
     {
         unsigned Count;
         int IbFailed = Fault == StallIb || Fault == IbSkipped || Fault == RingScratchLost ||
                        Fault == IbFenceLost;
+        int Pass = Fault == Good || Fault == StaleRings;
         Fresh();
-        assert(RadeonArubaGraphicsTest(&Test, &Engine) == (Fault == Good));
-        assert((Test.Result.Stage == ArubaPassed) == (Fault == Good));
+        assert(RadeonArubaGraphicsTest(&Test, &Engine) == Pass);
+        assert((Test.Result.Stage == ArubaPassed) == Pass);
         Count = CpWrites;
         assert(!RadeonArubaGraphicsTest(&Test, &Engine) && CpWrites == Count);
         /* One boot answers the IB question: exactly one verdict line once
@@ -573,7 +651,7 @@ static void GraphicsTests(void)
             assert(Test.Result.RingScratch == 0xcafedead && Test.Result.IbScratch == 0xdeadbeef);
         if (Fault == IbSkipped || Fault == RingScratchLost || Fault == IbFenceLost)
             assert(Test.Result.Stage == ArubaIndirect);
-        if (Fault == Good)
+        if (Pass)
         {
             GFX_CONTEXT C = { .Mem = &Gpu, .Result = &Test.Result };
             unsigned x;
@@ -594,8 +672,18 @@ static void GraphicsTests(void)
                  Fault == BadRead || Fault == Busy)
             assert(Test.Result.Stage == ArubaCleanup && R(0x86d8) == 0x14000000 &&
                    R(0xc100) == GPU_START >> 8 && R(0xc114));
+        else if (Fault == StaleRings)
+        {
+            /* Cleanup leaves the ring registers exactly as found. */
+            for (i = 0; i < 3; ++i)
+                for (j = 0; j < 6; ++j)
+                    assert(R(RingRegs[i][j]) == Stale(i, j));
+            assert(Test.Result.Occupied == 7 && R(0x98fc) == 0x1234 && R(0x86d8) == 0x14000000 &&
+                   R(SCRATCH0) == 0x5c5c0000 && R(SCRATCH1) == 0x5c5c0001);
+        }
         else if (Fault != IgnoreHalt)
             assert(!R(0xc100) && !R(0xc180) && !R(0xc194) &&
+                   !R(0x8700) && !R(0x86fc) && !R(0x86f8) && !R(0xc114) && !R(0xc190) && !R(0xc1a4) &&
                    R(0x98fc) == 0x1234 && R(0x86d8) == 0x14000000 &&
                    !R(0xc1fc) && !R(0x85bc) && !R(0x85c8) && !R(0x8704) &&
                    R(SCRATCH0) == 0x5c5c0000 && R(SCRATCH1) == 0x5c5c0001 &&
@@ -604,5 +692,30 @@ static void GraphicsTests(void)
             assert(!Submitted);
         assert(RadeonArubaReady(&Engine) && RadeonArubaStop(&Engine));
     }
+    /* Early failures with stale rings: the drain check applies only to a
+     * ring the probe installed, so cleanup still completes and restores. */
+    StalePreload = 1;
+    for (Fault = IgnoreBase; Fault <= StaleFence; ++Fault)
+    {
+        if (Fault == EarlyTakeover)
+            continue;
+        Fresh();
+        assert(!RadeonArubaGraphicsTest(&Test, &Engine) && Test.Result.Stage != ArubaCleanup && !Submitted);
+        for (i = 0; i < 3; ++i)
+            for (j = 0; j < 6; ++j)
+                assert(R(RingRegs[i][j]) == Stale(i, j));
+        assert(R(0x86d8) == 0x14000000 && R(0x98fc) == 0x1234 && RadeonArubaStop(&Engine));
+    }
+    /* A restored value that does not stick leaves cleanup uncertain and
+     * names the register, but the triangle verdict is still reported. */
+    Fault = Good;
+    DropRestore = 0xc180;
+    Fresh();
+    assert(!RadeonArubaGraphicsTest(&Test, &Engine) && Test.Result.Stage == ArubaCleanup);
+    assert(Test.Result.Pixels == 1176 && !Test.Result.Errors && Test.Result.ConflictRegister == 0xc180 &&
+           Test.Result.ConflictValue == (ULONG)((GPU_START + 0x4000) >> 8));
+    assert(RadeonArubaStop(&Engine));
+    DropRestore = 0;
+    StalePreload = 0;
     puts("Aruba CP0 model: PM4, firmware, ring and IB scratch, IB fence, triangle, ownership and fault paths passed");
 }
