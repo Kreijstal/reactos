@@ -1,7 +1,9 @@
 # Radeon and Nouveau experimental Mesa display package
 
-The amd64 package shares mesafb.dll and the Mesa 25.0.7 Softpipe ICD
-rosmesa.dll between radeonfb.sys and nouveau.sys. Keep the system
+The amd64 package shares mesafb.dll and the Mesa 25.0.7 ICD rosmesa.dll
+between radeonfb.sys and nouveau.sys. Built by
+[mesa/build.sh](mesa/build.sh), the ICD also renders through the ARUBA
+GFX ring (see [OpenGL through Mesa R600](#opengl-through-mesa-r600)). Keep the system
 opengl32.dll. Each INF references only its own miniport and the two
 shared DLLs. Use radeonfb.inf on the ASUS and nouveau.inf on the GTX
 desktops. Keep the existing fallback boot entry during hardware tests.
@@ -339,6 +341,57 @@ a NOP command stream on ring 0, and cleanup on exit. Process creation,
 other processes and a second exit must leave the buffers alone.
 `test_aruba.c` checks that only a passing probe keeps CP0 running, and
 that a CP halted during the readback is not handed over.
+
+### OpenGL through Mesa R600
+
+[mesa/build.sh](mesa/build.sh) cross-builds rosmesa.dll with the R600 and
+Softpipe Gallium drivers from the pinned Mesa 25.0.7 archive and the
+patches in [mesa/patches](mesa/patches). Mesa's radeon winsys calls
+libdrm; [mesa/rosdrm/rosdrm.c](mesa/rosdrm/rosdrm.c) answers those calls
+with `ExtEscape(RDRM_ESCAPE)` on a display DC, one request per call. It
+copies the data behind the Linux structures' user pointers into the
+request, and returns Linux error numbers as errno. `mmap` hands back the
+address GEM_MMAP returned, and `munmap` releases it. WGL tries R600 first
+when STATS says the subset is ready and not lost, and uses Softpipe
+otherwise, or when `LIBGL_ALWAYS_SOFTWARE` is set. `GALLIUM_DRIVER`
+names one driver. R600 frames are read back and drawn with
+`SetDIBitsToDevice`, because the ICD cannot share a surface with GDI.
+The same DLL serves Nouveau and the other Mesa display drivers, which
+refuse the escape.
+
+```sh
+mesa/build.sh "$TMPDIR/radeon-mesa"
+DISPLAY=:10 mesa/test-wine.sh ../../../../build_nt10 "$TMPDIR/radeon-mesa/rosmesa.dll" 60
+```
+
+`test-wine.sh` runs both under Wine against
+[mesa/rosdrm/model.c](mesa/rosdrm/model.c), a DLL that answers the
+requests with `drm/rdrm.c`, the checker and `aruba_cp.c`, laid out like
+the ASUS, on the CP model of `test_pm4.h`. First
+[mesa/rosdrm/test_rosdrm.c](mesa/rosdrm/test_rosdrm.c) checks the libdrm
+calls one by one. Then [mesa/aruba-gl.c](mesa/aruba-gl.c) creates a
+context through the ReactOS opengl32.dll, draws a triangle, swaps the
+given number of frames and compares the subset's counters before and
+after. The model executes no shaders, so the pixels it reads back are not
+checked there. A run ends with:
+
+```text
+GL_RENDERER AMD ARUBA (DRM 2.50.0)
+RDRM after: ready 1 lost 0 submitted 123 rejected 0 fence 123/123 buffers 25 owners 1 ...
+PASS r600 on ARUBA: 122 command streams accepted and fenced
+rosdrm model: CS submitted 123 refused 0, fence 123/123, lost 0, IBs 123, packets 27461, draws 184, CP faults 0, checker lines 0
+```
+
+"last error 22 cmd 0x27" is RADEON_INFO_MAX_SH_PER_SE, which the winsys
+always asks for and which Linux also refuses before SI.
+
+On the ASUS, build the image with `-DENABLE_RADEON_MESA=ON` and
+`-DFRAMEBUF_MESA_DLL` naming this rosmesa.dll, and copy aruba-gl.exe
+(built by `x86_64-w64-mingw32-gcc aruba-gl.c -lopengl32 -lgdi32 -luser32`)
+to the box. `aruba-gl 300` prints the renderer, checks that the triangle
+read back is red on blue, and requires every frame's command streams to
+be accepted and fenced. It exits 2 with the counters if R600 was not
+chosen. `wglgears -info -verify` then reports the renderer it ran on.
 
 Mesa's stock winsys enables SDMA on every Evergreen chip.
 [mesa/patches/0001-radeon-winsys-dma-ring-working.patch](mesa/patches/0001-radeon-winsys-dma-ring-working.patch)
