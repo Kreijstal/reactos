@@ -263,3 +263,99 @@ access outside the private window stops the ring at that packet with
 GRBM_STATUS busy, like a CP that hangs. The packet formats follow Linux
 Radeon nid.h, ni.c and r600.c. `test_aruba.c` runs these checks in every
 build and requires the Mesa stream to frame exactly, with both draws.
+
+## Radeon KMS subset for Mesa (drm/)
+
+[drm/](drm/) is the part of the Linux radeon kernel driver that Mesa's
+R600 Gallium driver and radeon winsys use on ARUBA: RADEON_INFO, GEM
+create, close, mmap, busy, wait-idle, set-domain and tiling, and RADEON_CS.
+It has no GPU virtual memory and no GART, so Mesa emits relocations and
+the checker patches addresses, as Linux does for Evergreen without VM.
+
+- [drm/evergreen_cs.c](drm/evergreen_cs.c) is Linux v6.6
+  `evergreen_cs.c` up to `evergreen_cs_parse`, verbatim apart from the
+  changes listed in its header. The register tables
+  `drm/*_reg_safe.h` were generated with Linux's `mkregtable`.
+  [drm/radeon_cs_util.c](drm/radeon_cs_util.c) holds the helpers it
+  needs from `r600_cs.c` and `radeon_cs.c`.
+- [drm/rdrm.c](drm/rdrm.c) owns buffers per process, resolves
+  relocations, runs the checker, submits the indirect buffer on CP0
+  through [aruba_cp.c](aruba_cp.c) and tracks fences. Waits are short
+  polls. A fence that does not move for 2 s halts CP0 and marks the device
+  lost, so further CS calls return `-EDEADLK`.
+- [drm/rdrm_info.c](drm/rdrm_info.c) answers RADEON_INFO with the values
+  Linux reports after `cayman_gpu_init` on ARUBA.
+- [drm/rdrm_proto.h](drm/rdrm_proto.h) is the escape protocol shared
+  by the kernel, the display driver and the user-mode shim.
+
+Mesa's stock winsys enables SDMA on every Evergreen chip.
+[mesa/patches/0001-radeon-winsys-dma-ring-working.patch](mesa/patches/0001-radeon-winsys-dma-ring-working.patch)
+makes it ask RADEON_INFO_RING_WORKING first. radeonfb answers 0 for DMA.
+
+[mesa/capture/capture.sh](mesa/capture/capture.sh) builds pinned Mesa
+25.0.7 for Linux with a drm-shim that answers through `rdrm_info.c`.
+It runs the scenes in [mesa/capture/scenes.c](mesa/capture/scenes.c),
+which are a clear and triangle, three glxgears frames and a texture
+upload. The shim writes every submitted CS.
+[mesa/capture/streams.py](mesa/capture/streams.py) turns them into
+[mesa/aruba_streams.h](mesa/aruba_streams.h).
+
+```sh
+mesa/capture/capture.sh "$TMPDIR/r600hw"
+python3 mesa/capture/streams.py "$TMPDIR/r600hw/capture" tri gears tex > mesa/aruba_streams.h
+cc -std=c11 -O1 -Wall -Wextra -Werror -Wno-sign-compare -Wno-unused-parameter \
+   -fsanitize=address,undefined -I. test_drm.c drm/rdrm.c drm/rdrm_info.c \
+   drm/evergreen_cs.c drm/radeon_cs_util.c -o "$TMPDIR/drm" && "$TMPDIR/drm"
+python3 test_drm_fuzz.py "$TMPDIR/fuzz" > mesa/aruba_crafted.h
+python3 test_drm_mutate.py "$TMPDIR/mutate"
+```
+
+`test_drm.c` replays every captured stream through GEM_CREATE, CS, the
+ring and the CP model. An independent oracle checks each patched dword: it
+must be a relocated address that lies inside a buffer named by the
+packet's relocations. The test also sends crafted streams that must be
+refused before they reach the ring. These use forbidden or out-of-range
+registers, PACKET0 and PACKET1, privileged and unknown opcodes, and
+truncated packets. They also cover IBs that are empty or too large,
+relocations that are out of range, malformed, foreign or CPU-domain,
+VM flags, the DMA ring, and colour buffers, textures and
+SURFACE_SYNC ranges larger than their buffer. Other tests cover fences,
+IB slot reuse, closing a busy buffer, hang timeout and halt, process exit,
+and a CP that will not halt. `test_drm_mutate.py` disables each `if`
+condition in turn and checks that the test fails.
+
+The checks in `evergreen_cs.c` are too many to write by hand.
+`test_drm_fuzz.py` makes about half a million single changes to the
+captured streams: bit flips and boundary values in every IB dword, other
+buffer sizes, and other CS flags. It also changes every dword
+of the `Snippets` in `test_drm.c`. Those are valid packets and state that
+Mesa does not send on ARUBA, such as CP_DMA, COPY_DW, streamout,
+predication, indirect draws and dispatches, and stencil and 3D, mipmapped
+and MSAA textures. It builds the checker once per mutant and keeps the
+fewest changed streams that tell every killable mutant apart from the real
+checker. The result is [mesa/aruba_crafted.h](mesa/aruba_crafted.h), which
+lists the mutants no case reaches. The fuzzing found a divide by zero in
+Linux's `evergreen_cs_track_validate_cb`: a CB_COLOR*_PITCH outside its
+11-bit field wraps the surface width to 0. The port refuses such a pitch.
+
+As in Linux, shader and constant base addresses and index counts are
+relocated but not checked against the buffer size, and vertex buffer
+sizes are clamped to the buffer. Unlike Linux, a CS must set
+KEEP_TILING_FLAGS, as Mesa always does. This leaves the checker's path
+that takes tiling from each buffer unused.
+
+The mutation results are as follows.
+
+- `rdrm.c`, `rdrm_info.c` and `aruba_cp.c`: 106 of 106 mutants killed.
+- `evergreen_cs.c`: 174 of 232 killed.
+- `radeon_cs_util.c`: 13 of 23 killed.
+
+The surviving mutants fall into four groups:
+- Branches the device or this port cannot reach: the per-buffer tiling
+  path, chip family tests, `nomm` and log-only branches.
+- Packet count checks on packets that need a relocation, where a wrong
+  count also loses the relocation.
+- Checks after a format or bounds check that already refused the input.
+- Surface checks for states no captured stream comes near: 2D-tiled
+  colour buffers, linear HTILE, separate stencil and depth tile surfaces,
+  and texture alignment and mip chains.
