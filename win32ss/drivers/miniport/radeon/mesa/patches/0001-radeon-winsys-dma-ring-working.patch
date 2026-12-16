@@ -1,0 +1,19 @@
+diff --git a/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c b/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c
+index 0598183..6cc8d1d 100644
+--- a/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c
++++ b/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c
+@@ -292,9 +292,12 @@ static bool do_winsys_init(struct radeon_drm_winsys *ws)
+    ws->info.ip[AMD_IP_GFX].num_queues = 1;
+    /* Check for dma */
+    ws->info.ip[AMD_IP_SDMA].num_queues = 0;
+-   /* DMA is disabled on R700. There is IB corruption and hangs. */
++   /* DMA is disabled on R700. There is IB corruption and hangs.
++    * A kernel may also run without the DMA ring; it says so here. */
+    if (ws->info.gfx_level >= EVERGREEN) {
+-      ws->info.ip[AMD_IP_SDMA].num_queues = 1;
++      uint32_t dma = RADEON_CS_RING_DMA;
++      if (radeon_get_drm_value(ws->fd, RADEON_INFO_RING_WORKING, NULL, &dma) && dma)
++         ws->info.ip[AMD_IP_SDMA].num_queues = 1;
+    }
+ 
+    /* Check for UVD and VCE */
