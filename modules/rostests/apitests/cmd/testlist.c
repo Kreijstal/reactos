@@ -4,6 +4,7 @@
 extern void func_attrib(void);
 extern void func_attrib_link(void);
 extern void func_cd(void);
+extern void func_certutil(void);
 extern void func_copy(void);
 extern void func_del(void);
 extern void func_echo(void);
@@ -20,6 +21,7 @@ const struct test winetest_testlist[] =
     { "attrib", func_attrib },
     { "attrib_link", func_attrib_link },
     { "cd", func_cd },
+    { "certutil", func_certutil },
     { "copy", func_copy },
     { "del", func_del },
     { "echo", func_echo },
