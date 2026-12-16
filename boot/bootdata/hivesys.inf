@@ -99,6 +99,25 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2C4E&PID_0
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10EC&DEV_B723","Service",0x00000000,"rtl8723be"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10EC&DEV_B723","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
 
+; AMD Aruba APU (Trinity/Richland 1002:990D, e.g. the ASUS X550DP): radeonfb
+; at boot. Through PCI#CC_0300 vga would take it, and the desktop-time
+; installer's switch to radeonfb only applies after a restart, which a
+; LiveCD never keeps.
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1002&DEV_990D","Service",0x00000000,"radeonfb"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1002&DEV_990D","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","ImagePath",0x00020000,"system32\drivers\radeonfb.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","InstalledDisplayDrivers",0x00010000,"framebuf"
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","VgaCompatible",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","DefaultSettings.XResolution",0x00010001,1366
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","DefaultSettings.YResolution",0x00010001,768
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","DefaultSettings.BitsPerPel",0x00010001,32
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","DefaultSettings.VRefresh",0x00010001,1
+HKLM,"SYSTEM\CurrentControlSet\Services\radeonfb\Device0","Device Description",0x00000000,"AMD Radeon HD 7000/8000 Series (Trinity/Richland APU)"
+
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0C08","Service",0x00000000,"acpi"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\*PNP0C08","ClassGUID",0x00000000,"{4D36E97D-E325-11CE-BFC1-08002BE10318}"
 
