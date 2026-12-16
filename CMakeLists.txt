@@ -602,7 +602,10 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
 
     #begin with boot so reactos_cab target is defined before all other modules
     add_subdirectory(boot)
-    option(ENABLE_UMDF "Build the experimental UMDF 2 driver stack" OFF)
+    # UMDF follows the x64 26100 binaries and has no 32-bit layouts yet
+    if(ARCH STREQUAL "amd64" OR ARCH STREQUAL "arm64")
+        set(REACTOS_UMDF TRUE)
+    endif()
     option(ENABLE_WIFICX "Build WiFiCx with NetAdapterCx 2.6" OFF)
     if(ENABLE_WIFICX AND NOT (ARCH STREQUAL "amd64" OR ARCH STREQUAL "arm64"))
         message(FATAL_ERROR "NetAdapterCx 2.6 requires AMD64 or ARM64")

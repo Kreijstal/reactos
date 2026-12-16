@@ -96,6 +96,6 @@ add_subdirectory(zipfldr)
 
 add_subdirectory(wintypes)
 
-if(ENABLE_UMDF)
+if(REACTOS_UMDF)
     add_subdirectory(wudf)
 endif()
