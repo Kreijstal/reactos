@@ -47,12 +47,18 @@
 #define RTL_SRWLOCK_BITS    4
 
 /* States of the handshake that decides whether a waiter parks in the kernel
-   and, correspondingly, whether a releaser has to signal a keyed event. A
-   waiter only ever blocks after publishing RTLP_SRWLOCK_WAIT_BLOCKING, and a
-   releaser only ever signals a waiter it observed in that state, so exactly
-   one of "the waiter parks" and "the releaser signals" happens. Getting this
-   wrong in either direction is fatal: an unmatched NtReleaseKeyedEvent blocks
-   the releaser forever, and a missed signal leaves the waiter asleep. */
+   and, correspondingly, whether a releaser has to signal it. A waiter only
+   ever blocks after publishing RTLP_SRWLOCK_WAIT_BLOCKING, and a releaser only
+   ever signals a waiter it observed in that state.
+
+   Like Windows 8 and later, the NT 6.2+ build parks in NtWaitForAlertByThreadId
+   and signals with NtAlertThreadByThreadId. The alert latches and never waits
+   for its target, so a release cannot block -- not even on a waiter that
+   ExitProcess terminated while it was queued, which a DLL_PROCESS_DETACH
+   routine releasing the lock runs into. Older builds rendezvous on the keyed
+   event, as Windows Vista and 7 do. There exactly one of "the waiter parks"
+   and "the releaser signals" has to happen: an unmatched NtReleaseKeyedEvent
+   blocks the releaser forever, and a missed signal leaves the waiter asleep. */
 #define RTLP_SRWLOCK_WAIT_SPINNING  0
 #define RTLP_SRWLOCK_WAIT_BLOCKING  1
 #define RTLP_SRWLOCK_WAIT_WOKEN     2
@@ -80,6 +86,11 @@ typedef struct _RTLP_SRWLOCK_SHARED_WAKE
        keyed event to. Only ever touched for nodes whose owner is parked, and
        therefore cannot return and reclaim this storage. */
     volatile struct _RTLP_SRWLOCK_SHARED_WAKE *WakeNext;
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* The waiting thread, for NtAlertThreadByThreadId */
+    HANDLE ThreadId;
+#endif
 } volatile RTLP_SRWLOCK_SHARED_WAKE, *PRTLP_SRWLOCK_SHARED_WAKE;
 
 typedef struct _RTLP_SRWLOCK_WAITBLOCK
@@ -112,6 +123,12 @@ typedef struct _RTLP_SRWLOCK_WAITBLOCK
        exclusive wait blocks -- shared acquirers wait on their own wake node,
        and so use the WaitState in RTLP_SRWLOCK_SHARED_WAKE instead. */
     LONG WaitState;
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* The waiting thread, for NtAlertThreadByThreadId. Exclusive wait
+       blocks only, like WaitState. */
+    HANDLE ThreadId;
+#endif
 } volatile RTLP_SRWLOCK_WAITBLOCK, *PRTLP_SRWLOCK_WAITBLOCK;
 
 /* Tests whether the condition a waiter is waiting for has come true. */
@@ -168,6 +185,18 @@ RtlpSRWLockPark(IN OUT volatile LONG *WaitState,
        the timeout exists to bound the cost of ever being wrong about that. A
        missed wake then degrades to polling instead of losing the thread. */
     Timeout.QuadPart = RTLP_SRWLOCK_WAIT_TIMEOUT;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* The alert may also be a stale one, left over by an earlier wake, so a
+       return from the wait only means "test again". Go back to spinning
+       unless a releaser committed to us meanwhile; if it did, the alert it
+       sends after we are gone is just another stale one. */
+    UNREFERENCED_PARAMETER(Key);
+    Status = NtWaitForAlertByThreadId((PVOID)WaitState, &Timeout);
+    ASSERT(Status == STATUS_ALERTED || Status == STATUS_TIMEOUT);
+    InterlockedCompareExchange((PLONG)WaitState,
+                               RTLP_SRWLOCK_WAIT_SPINNING,
+                               RTLP_SRWLOCK_WAIT_BLOCKING);
+#else
     for (;;)
     {
         Status = NtWaitForKeyedEvent(NULL, Key, FALSE, &Timeout);
@@ -185,6 +214,7 @@ RtlpSRWLockPark(IN OUT volatile LONG *WaitState,
             break;
         }
     }
+#endif
 }
 
 
@@ -192,8 +222,10 @@ RtlpSRWLockPark(IN OUT volatile LONG *WaitState,
    This must be called *before* that waiter's Wake flag is set: the moment the
    flag becomes visible a spinning waiter may return, and its wait block --
    which lives on its stack -- ceases to exist. Returns TRUE if the waiter
-   parked in the kernel, in which case it cannot return, and so stays alive,
-   until the caller signals its key with NtReleaseKeyedEvent(). */
+   parked in the kernel. With the keyed event it then cannot return, and so
+   stays alive, until the caller signals its key with NtReleaseKeyedEvent().
+   An alerted waiter can (a stale alert wakes it), so on NT 6.2+ the caller
+   reads the thread id out of the block before it sets Wake. */
 static BOOLEAN
 NTAPI
 RtlpSRWLockBeginWake(IN OUT volatile LONG *WaitState)
@@ -203,6 +235,7 @@ RtlpSRWLockBeginWake(IN OUT volatile LONG *WaitState)
 }
 
 
+#if (NTDDI_VERSION < NTDDI_WIN8)
 /* Hand over every parked waiter collected on a WakeNext list. */
 static VOID
 NTAPI
@@ -223,6 +256,22 @@ RtlpSRWLockWakeParked(IN PRTLP_SRWLOCK_SHARED_WAKE ParkedList)
                                   NULL);
     }
 }
+#endif
+
+
+/* Contended acquires call this before they wait. During process shutdown
+   every thread but the one running LdrShutdownProcess is gone, so an owned
+   lock can never be released to it: like Windows 8.1 and later, terminate the
+   process rather than hang it. */
+static VOID
+NTAPI
+RtlpSRWLockCheckShutdownDeadlock(VOID)
+{
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    if (RtlDllShutdownInProgress())
+        NtTerminateProcess(NtCurrentProcess(), STATUS_THREAD_IS_TERMINATING);
+#endif
+}
 
 
 static VOID
@@ -232,8 +281,12 @@ RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
 {
     PRTLP_SRWLOCK_WAITBLOCK Next;
     PRTLP_SRWLOCK_SHARED_WAKE WakeChain, NextWake;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    HANDLE ExclusiveThreadId = NULL;
+#else
     PRTLP_SRWLOCK_SHARED_WAKE ParkedList = NULL;
     PVOID ExclusiveKey = NULL;
+#endif
     LONG_PTR NewValue;
     BOOLEAN Exclusive;
 
@@ -290,8 +343,15 @@ RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
            waiter may return and take its wait block -- and its WaitState --
            away with its stack frame. A parked waiter cannot, so it stays
            alive until we signal its key further down. */
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+        HANDLE ThreadId = FirstWaitBlock->ThreadId;
+
+        if (RtlpSRWLockBeginWake(&FirstWaitBlock->WaitState))
+            ExclusiveThreadId = ThreadId;
+#else
         if (RtlpSRWLockBeginWake(&FirstWaitBlock->WaitState))
             ExclusiveKey = (PVOID)(ULONG_PTR)FirstWaitBlock;
+#endif
 
         (void)InterlockedOr(&FirstWaitBlock->Wake,
                             TRUE);
@@ -306,6 +366,20 @@ RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
                owning thread its lock, after which the node is gone. */
             NextWake = WakeChain->Next;
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+            {
+                HANDLE ThreadId = WakeChain->ThreadId;
+                BOOLEAN Parked = RtlpSRWLockBeginWake(&WakeChain->WaitState);
+
+                (void)InterlockedOr((PLONG)&WakeChain->Wake,
+                                    TRUE);
+
+                /* The alert does not wait for its target, so unlike the
+                   keyed event it can go out under the wait block lock */
+                if (Parked)
+                    NtAlertThreadByThreadId(ThreadId);
+            }
+#else
             if (RtlpSRWLockBeginWake(&WakeChain->WaitState))
             {
                 /* A parked waiter cannot return until it is signalled, so its
@@ -317,6 +391,7 @@ RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
 
             (void)InterlockedOr((PLONG)&WakeChain->Wake,
                                 TRUE);
+#endif
 
             WakeChain = NextWake;
         } while (WakeChain != NULL);
@@ -324,6 +399,10 @@ RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
 
     (void)InterlockedExchangePointer(&SRWLock->Ptr, (PVOID)NewValue);
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    if (ExclusiveThreadId != NULL)
+        NtAlertThreadByThreadId(ExclusiveThreadId);
+#else
     /* Only now, with the wait block lock dropped, hand the parked threads
        over. NtReleaseKeyedEvent() blocks until its target actually reaches
        NtWaitForKeyedEvent(), and doing that while still holding the wait
@@ -333,6 +412,7 @@ RtlpReleaseWaitBlockLockExclusive(IN OUT PRTL_SRWLOCK SRWLock,
         (void)NtReleaseKeyedEvent(NULL, ExclusiveKey, FALSE, NULL);
 
     RtlpSRWLockWakeParked(ParkedList);
+#endif
 }
 
 
@@ -344,6 +424,9 @@ RtlpReleaseWaitBlockLockLastShared(IN OUT PRTL_SRWLOCK SRWLock,
     PRTLP_SRWLOCK_WAITBLOCK Next;
     LONG_PTR NewValue;
     BOOLEAN Parked;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    HANDLE ThreadId = FirstWaitBlock->ThreadId;
+#endif
 
     /* NOTE: We're currently in a shared lock in contended mode. */
 
@@ -380,10 +463,14 @@ RtlpReleaseWaitBlockLockLastShared(IN OUT PRTL_SRWLOCK SRWLock,
        RtlpReleaseWaitBlockLockExclusive(). */
     if (Parked)
     {
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+        NtAlertThreadByThreadId(ThreadId);
+#else
         (void)NtReleaseKeyedEvent(NULL,
                                   (PVOID)(ULONG_PTR)FirstWaitBlock,
                                   FALSE,
                                   NULL);
+#endif
     }
 }
 
@@ -587,6 +674,8 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
 
             if (CurrentValue & RTL_SRWLOCK_CONTENDED)
             {
+                RtlpSRWLockCheckShutdownDeadlock();
+
                 /* There's other waiters already, lock the wait blocks and
                    increment the shared count */
                 First = RtlpAcquireWaitBlockLock(SRWLock);
@@ -632,6 +721,9 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                     SharedWake.Next = NULL;
                     SharedWake.Wake = 0;
                     SharedWake.WaitState = RTLP_SRWLOCK_WAIT_SPINNING;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                    SharedWake.ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
+#endif
 
                     Shared->LastSharedWake = &SharedWake;
 
@@ -671,12 +763,17 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
         {
             if (CurrentValue & RTL_SRWLOCK_OWNED)
             {
+                RtlpSRWLockCheckShutdownDeadlock();
+
                 /* The resource is currently acquired exclusively */
                 if (CurrentValue & RTL_SRWLOCK_CONTENDED)
                 {
                     SharedWake.Next = NULL;
                     SharedWake.Wake = 0;
                     SharedWake.WaitState = RTLP_SRWLOCK_WAIT_SPINNING;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                    SharedWake.ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
+#endif
 
                     /* There's other waiters already, lock the wait blocks and
                        increment the shared count. If the last block in the chain
@@ -724,6 +821,9 @@ RtlAcquireSRWLockShared(IN OUT PRTL_SRWLOCK SRWLock)
                     SharedWake.Next = NULL;
                     SharedWake.Wake = 0;
                     SharedWake.WaitState = RTLP_SRWLOCK_WAIT_SPINNING;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                    SharedWake.ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
+#endif
 
                     /* We need to setup the first wait block. Currently an exclusive lock is
                        held, change the lock to contended mode. */
@@ -853,6 +953,10 @@ RtlAcquireSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
         {
             CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
 
+            /* Owned, shared or exclusively: we are going to wait */
+            if (CurrentValue & RTL_SRWLOCK_OWNED)
+                RtlpSRWLockCheckShutdownDeadlock();
+
             if (CurrentValue & RTL_SRWLOCK_SHARED)
             {
                 /* A shared lock is being held right now. We need to add a wait block! */
@@ -871,6 +975,9 @@ RtlAcquireSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
                     StackWaitBlock.Last = &StackWaitBlock;
                     StackWaitBlock.Wake = 0;
                     StackWaitBlock.WaitState = RTLP_SRWLOCK_WAIT_SPINNING;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                    StackWaitBlock.ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
+#endif
 
                     NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_SHARED | RTL_SRWLOCK_CONTENDED | RTL_SRWLOCK_OWNED;
 
@@ -901,6 +1008,9 @@ AddWaitBlock:
                         StackWaitBlock.Last = &StackWaitBlock;
                         StackWaitBlock.Wake = 0;
                         StackWaitBlock.WaitState = RTLP_SRWLOCK_WAIT_SPINNING;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                        StackWaitBlock.ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
+#endif
 
                         First = RtlpAcquireWaitBlockLock(SRWLock);
                         if (First != NULL)
@@ -928,6 +1038,9 @@ AddWaitBlock:
                         StackWaitBlock.Last = &StackWaitBlock;
                         StackWaitBlock.Wake = 0;
                         StackWaitBlock.WaitState = RTLP_SRWLOCK_WAIT_SPINNING;
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+                        StackWaitBlock.ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
+#endif
 
                         NewValue = (ULONG_PTR)&StackWaitBlock | RTL_SRWLOCK_OWNED | RTL_SRWLOCK_CONTENDED;
                         if ((LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
