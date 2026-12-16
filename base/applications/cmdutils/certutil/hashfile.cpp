@@ -49,7 +49,7 @@ BOOL hash_file(LPCWSTR Filename)
             if (bSuccess)
             {
                 BYTE rgbHash[20];
-                DWORD cbHash, n;
+                DWORD cbHash = sizeof(rgbHash), n;
 
                 if (CryptGetHashParam(hHash, HP_HASHVAL, rgbHash, &cbHash, 0))
                 {
