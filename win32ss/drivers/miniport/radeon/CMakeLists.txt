@@ -16,6 +16,7 @@ add_importlibs(radeonfb ntoskrnl videoprt)
 target_link_libraries(radeonfb libcntpr)
 add_cd_file(TARGET radeonfb DESTINATION reactos/system32/drivers FOR all)
 add_framebuf_driver_inf(radeonfb "${ENABLE_RADEON_MESA}")
+include(firmware/firmware.cmake)
 
 if(NOT MSVC)
     # atom.c is imported near-verbatim from the Linux radeon driver

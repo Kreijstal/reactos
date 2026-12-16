@@ -262,6 +262,8 @@ macro(dir_to_num dir var)
         set(${var} 83)
     elseif(${dir} STREQUAL reactos/system32/lua/ops)
         set(${var} 84)
+    elseif(${dir} STREQUAL reactos/system32/drivers/firmware/radeon)
+        set(${var} 85)
 
     elseif(${dir} STREQUAL reactos/Globalization)
         set(${var} 82)

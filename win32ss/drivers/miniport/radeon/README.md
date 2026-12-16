@@ -137,8 +137,12 @@ and [r600_dma.c](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/rad
 ## ASUS X550DP offscreen triangle
 
 After the DMA0 self-test passes on the 990D board above, radeonfb can run
-a single draw on graphics ring CP0. Every build contains the code. No
-firmware is built in or shipped, so a stock system never touches the CP.
+a single draw on graphics ring CP0. Every build contains the code.
+The microcode is not kept in the tree: `firmware/firmware.cmake` downloads
+it from linux-firmware at configure time, pinned by SHA-256, and puts it
+with AMD's license (`firmware/LICENSE.radeon`) in
+`System32\drivers\firmware\radeon` on the boot media. A build that cannot
+download it leaves it out, and the driver keeps the CP off.
 Keep the previous boot image available. A graphics reset or an MMIO
 access can hang the machine even with bounded polling.
 
