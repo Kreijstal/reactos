@@ -207,3 +207,23 @@ are synthetic. It has no path to a device, and a capture PASS says only
 that Mesa generated the expected commands. Hardware OpenGL still requires
 a device-backed winsys, validated submission, synchronization and WGL
 presentation. Keep Softpipe installed for desktop rendering.
+
+## PM4 reference stream and CP model
+
+[mesa/aruba_clear_triangle.h](mesa/aruba_clear_triangle.h) is the graphics
+command stream that unmodified Mesa 25.0.7 R600 generates for a 64 × 64
+GLES2 clear and one triangle on ARUBA 990D. It was captured on a host with
+no AMD GPU through Mesa's radeon_noop drm-shim
+(`MESA_LOADER_DRIVER_OVERRIDE=r600 RADEON_GPU_ID=ARUBA_990D`), whose CS
+ioctl was changed to write out the submitted chunks and buffers. Each PM4
+packet is decoded in a comment. The stream uses relocations instead of GPU
+virtual addresses, and the kernel appends the fence.
+
+[test_pm4.h](test_pm4.h) models CP0 for the host tests. It covers the ring
+pointers, wraparound, the read-pointer shadow, PACKET2 padding, NOP,
+MODE_CONTROL, INDIRECT_BUFFER, SET_CONFIG_REG, SET_CONTEXT_REG,
+SURFACE_SYNC, EVENT_WRITE_EOP and MEM_WRITE. A malformed packet or an
+access outside the private window stops the ring at that packet with
+GRBM_STATUS busy, like a CP that hangs. The packet formats follow Linux
+Radeon nid.h, ni.c and r600.c. `test_aruba.c` runs these checks in every
+build and requires the Mesa stream to frame exactly, with both draws.
