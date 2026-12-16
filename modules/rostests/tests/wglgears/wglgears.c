@@ -647,7 +647,7 @@ usage:
    {
       static const char *const stages[] = {
          "no DMA0 proof", "no private VRAM", "preflight", "halt", "firmware",
-         "ring setup", "ME init", "draw", "readback", "cleanup", "PASS"
+         "ring setup", "ME init", "IB", "draw", "readback", "cleanup", "PASS"
       };
       ARUBA_TEST_RESULT test = {0};
       step = "Aruba CP0 probe";
@@ -661,6 +661,8 @@ usage:
              "GRBM %08lx initial ME %08lx RLC %08lx occupied %lx RP %lu WP %lu EOP %08lx\n",
              stages[test.Stage], test.Pixels, test.Errors, test.Grbm, test.Me, test.Rlc,
              test.Occupied, test.Rptr, test.Wptr, test.Fence);
+      report("GFX IB: ring scratch %08lx, IB scratch %08lx, IB fence %08lx\n",
+             test.RingScratch, test.IbScratch, test.IbFence);
       if (test.Stage == ArubaNoDma)
          report("DMA0 unavailable: %.63s\n", test.DmaFailure);
       if (test.ConflictRegister)

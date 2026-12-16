@@ -61,6 +61,15 @@ C_ASSERT(ARUBA_SIDE == 64 && ARUBA_CP_DWORDS == 4096);
 #define GFX_GUARD 0xc3ac57e1u
 #define GFX_EOP 0x41525542u
 #define GFX_FENCE 256
+/* Ring and IB self-test, as Linux r600_ring_test and r600_ib_test on the
+ * first two CP scratch registers, fenced like cayman_fence_ring_emit. */
+#define GFX_IB_FENCE 320
+#define GFX_IB_EOP 0x41524942u
+#define GFX_SCRATCH0 0x8500u      /* SCRATCH_REG0; SCRATCH_REG1 follows */
+#define GFX_SCRATCH_IDLE 0xcafedeadu
+#define GFX_SCRATCH_DONE 0xdeadbeefu
+/* PACKET3_ENGINE_ME | FULL_CACHE_ENA | TC_ACTION_ENA | SH_ACTION_ENA */
+#define GFX_IB_SYNC ((1u << 31) | (1u << 20) | (1u << 23) | (1u << 27))
 #define GFX_HALT 0x14000000u /* CP_ME_HALT | CP_PFP_HALT */
 #define GFX_RESET 0x4721u    /* CP, PA, SPI, SH, SX and VGT only */
 /* GRBM_STATUS busy/pending bits. Exclude FIFO space, SRBM reads and CLEAN. */
@@ -72,7 +81,7 @@ typedef struct
     volatile ULONG *Regs;
     volatile ARUBA_GFX_MEMORY *Mem;
     ULONGLONG Base;
-    ULONG Used, InitEnd, Checksum;
+    ULONG Used, InitEnd, IbEnd, Checksum;
     ARUBA_TEST_RESULT *Result;
 } GFX_CONTEXT;
 
@@ -130,6 +139,56 @@ GfxScissor(GFX_CONTEXT *C, ULONG Register, ULONG Flags)
     GfxEmit(C, ARUBA_SIDE | (ARUBA_SIDE << 16));
 }
 
+/* r600_ib_test: the IB writes SCRATCH_REG1 with SET_CONFIG_REG. */
+static const ULONG GfxIb[] = {
+    PM4(0x68, 2), (GFX_SCRATCH0 + 4 - 0x8000) / 4, GFX_SCRATCH_DONE
+};
+
+static int
+GfxIbIntact(GFX_CONTEXT *C)
+{
+    ULONG i;
+    for (i = 0; i < GFX_COUNT(GfxIb); ++i)
+        if (C->Mem->Ib[i] != GfxIb[i])
+            return 0;
+    return 1;
+}
+
+/* The ring half of the self-test: write SCRATCH_REG0 straight from the
+ * ring (r600_ring_test), run the IB as cayman_ring_ib_execute does, then
+ * fence it like cayman_fence_ring_emit, without an interrupt. */
+static void
+GfxIndirectStage(GFX_CONTEXT *C)
+{
+    ULONGLONG Ib = GFX_VA(C, Ib);
+    ULONGLONG Fence = GFX_VA(C, Writeback) + 4 * GFX_IB_FENCE;
+    ULONG i;
+    GfxEmit(C, PM4(0x68, 2));
+    GfxEmit(C, (GFX_SCRATCH0 - 0x8000) / 4);
+    GfxEmit(C, GFX_SCRATCH_DONE);
+    GfxEmit(C, PM4(0x18, 1)); /* MODE_CONTROL: DX10/11 */
+    GfxEmit(C, 1);
+    GfxEmit(C, PM4(0x32, 3)); /* INDIRECT_BUFFER, VMID 0, no byte swap */
+    GfxEmit(C, (ULONG)Ib & ~3u);
+    GfxEmit(C, (ULONG)(Ib >> 32) & 0xff);
+    GfxEmit(C, GFX_COUNT(GfxIb));
+    for (i = 0; i < 2; ++i)
+    {
+        GfxEmit(C, PM4(0x43, 4)); /* SURFACE_SYNC, whole address space */
+        GfxEmit(C, GFX_IB_SYNC);
+        GfxEmit(C, ~0u);
+        GfxEmit(C, 0);
+        GfxEmit(C, 10);
+    }
+    GfxEmit(C, PM4(0x47, 5));
+    GfxEmit(C, 0x514); /* CACHE_FLUSH_AND_INV_EVENT_TS, index 5 */
+    GfxEmit(C, (ULONG)Fence);
+    GfxEmit(C, (ULONG)(Fence >> 32) | (1u << 29)); /* DATA_SEL 32-bit, INT_SEL none */
+    GfxEmit(C, GFX_IB_EOP);
+    GfxEmit(C, 0);
+    GfxPad(C);
+}
+
 static int
 GfxBuild(GFX_CONTEXT *C)
 {
@@ -173,6 +232,8 @@ GfxBuild(GFX_CONTEXT *C)
         C->Mem->Ps[i] = cayman_ps[i];
     for (i = 0; i < GFX_COUNT(Vertices); ++i)
         C->Mem->Vertices[i] = Vertices[i];
+    for (i = 0; i < GFX_COUNT(C->Mem->Ib); ++i)
+        C->Mem->Ib[i] = i < GFX_COUNT(GfxIb) ? GfxIb[i] : 0x80000000u;
     for (i = 0; i < ARUBA_PIXELS; ++i)
     {
         C->Mem->Texture[i] = GFX_INK;
@@ -185,6 +246,8 @@ GfxBuild(GFX_CONTEXT *C)
         GfxEmit(C, Init[i]);
     GfxPad(C);
     C->InitEnd = C->Used;
+    GfxIndirectStage(C);
+    C->IbEnd = C->Used;
     GfxEmit(C, PM4(0x4a, 1));
     GfxEmit(C, 2u << 28); /* begin clear state */
     for (i = 0; i < GFX_COUNT(cayman_default_state); ++i)
@@ -266,8 +329,8 @@ GfxBuild(GFX_CONTEXT *C)
     for (i = 0; i < GFX_COUNT(Vertices); ++i)
         if (C->Mem->Vertices[i] != Vertices[i])
             return 0;
-    return C->Used < ARUBA_CP_DWORDS && C->Mem->Writeback[GFX_FENCE] == 0 &&
-           C->Mem->Color[16 * ARUBA_SIDE + 16] == GFX_BG;
+    return GfxIbIntact(C) && C->Used < ARUBA_CP_DWORDS && C->Mem->Writeback[GFX_FENCE] == 0 &&
+           C->Mem->Writeback[GFX_IB_FENCE] == 0 && C->Mem->Color[16 * ARUBA_SIDE + 16] == GFX_BG;
 }
 
 /* Masked graphics-only subset of the DVST golden sequence, followed by
@@ -345,7 +408,7 @@ typedef struct
     ULONG Settings[GFX_COUNT(GfxSettings)];
     ULONG Cp[GFX_COUNT(CpSettings)];
     ULONG Control[3], Low[3], High[3];
-    ULONG Backend, Scratch, CgIndex, Cg[2];
+    ULONG Backend, Scratch, CgIndex, Cg[2], ScratchReg[2];
 } GFX_SAVED;
 
 static int
@@ -387,6 +450,8 @@ GfxSetup(GFX_CONTEXT *C, GFX_SAVED *S, ULONG Disabled)
     ULONG i, Value;
     S->Backend = GFX_RD(C, 0x98fc);
     S->Scratch = GFX_RD(C, 0x8544);
+    S->ScratchReg[0] = GFX_RD(C, GFX_SCRATCH0);
+    S->ScratchReg[1] = GFX_RD(C, GFX_SCRATCH0 + 4);
     S->CgIndex = GFX_RD(C, 0x8f8);
     for (i = 0; i < GFX_COUNT(CpSettings); ++i)
         S->Cp[i] = GFX_RD(C, CpSettings[i].Register);
@@ -461,6 +526,8 @@ GfxRings(GFX_CONTEXT *C)
         GFX_WR(C, CpSettings[i].Register, CpSettings[i].Bits);
     /* SCRATCH_UMSK stays zero, even though its base is private too. */
     GFX_WR(C, 0x8544, GFX_PAGE(C, Writeback) + 3);
+    GFX_WR(C, GFX_SCRATCH0, GFX_SCRATCH_IDLE);
+    GFX_WR(C, GFX_SCRATCH0 + 4, GFX_SCRATCH_IDLE);
     for (i = 0; i < 3; ++i)
     {
         const GFX_RB *R = &GfxRb[i];
@@ -540,6 +607,8 @@ GfxRestore(GFX_CONTEXT *C, GFX_SAVED *S, int Published)
         GFX_WR(C, R->Address + 4, S->High[i]);
     }
     GFX_WR(C, 0x8544, S->Scratch);
+    GFX_WR(C, GFX_SCRATCH0, S->ScratchReg[0]);
+    GFX_WR(C, GFX_SCRATCH0 + 4, S->ScratchReg[1]);
     for (i = 0; i < GFX_COUNT(CpSettings); ++i)
         GFX_WR(C, CpSettings[i].Register, S->Cp[i]);
     for (i = 0; i < 2; ++i)
@@ -555,6 +624,49 @@ GfxRestore(GFX_CONTEXT *C, GFX_SAVED *S, int Published)
     return GfxVacant(C) && GFX_RD(C, 0x86d8) == GFX_HALT;
 }
 
+/* Publish the IB stage and wait for its fence, then for both scratch
+ * registers as r600_ring_test and r600_ib_test do. This is the yes/no for
+ * the GFX ring: nothing after it runs unless it passed. */
+static int
+GfxIndirect(GFX_CONTEXT *C)
+{
+    ULONG i, Fence = 0, Ring = 0, Ib = 0;
+    int Passed = 0;
+    C->Result->Stage = ArubaIndirect;
+    GFX_WR(C, 0xc114, C->IbEnd);
+    if (GFX_RD(C, 0xc114) == C->IbEnd)
+    {
+        for (i = 0; i < 20000; ++i)
+        {
+            Fence = C->Mem->Writeback[GFX_IB_FENCE];
+            if (Fence == GFX_IB_EOP && GFX_RD(C, 0x8700) == C->IbEnd)
+                break;
+            GfxDelay(1);
+        }
+        for (i = 0; i < 1000; ++i)
+        {
+            Ring = GFX_RD(C, GFX_SCRATCH0);
+            Ib = GFX_RD(C, GFX_SCRATCH0 + 4);
+            if (Fence != GFX_IB_EOP || (Ring == GFX_SCRATCH_DONE && Ib == GFX_SCRATCH_DONE))
+                break;
+            GfxDelay(1);
+        }
+        GfxBarrier();
+        Passed = Fence == GFX_IB_EOP && Ring == GFX_SCRATCH_DONE && Ib == GFX_SCRATCH_DONE &&
+                 GFX_RD(C, 0x8700) == C->IbEnd && GfxOwns(C);
+    }
+    C->Result->IbFence = Fence;
+    C->Result->RingScratch = Ring;
+    C->Result->IbScratch = Ib;
+    if (Passed)
+        GfxLog("radeonfb: Aruba GFX IB passed\n");
+    else
+        GfxLog("radeonfb: Aruba GFX IB failed, ring scratch %08lx IB scratch %08lx fence %08lx "
+               "rptr %lu wptr %lu GRBM %08lx\n", Ring, Ib, Fence, GFX_RD(C, 0x8700),
+               GFX_RD(C, 0xc114), GFX_RD(C, 0x8010));
+    return Passed;
+}
+
 static int
 GfxSubmit(GFX_CONTEXT *C)
 {
@@ -566,8 +678,9 @@ GfxSubmit(GFX_CONTEXT *C)
      * processor to fetch any of them. This detects lost or aliased writes. */
     for (i = 0; i < C->Used; ++i)
         Checksum = (Checksum ^ C->Mem->Ring[0][i]) * 16777619u;
-    if (Checksum != C->Checksum || !GfxOwns(C) || GFX_RD(C, 0x86d8) != GFX_HALT ||
-        C->Mem->Writeback[GFX_FENCE])
+    if (Checksum != C->Checksum || !GfxIbIntact(C) || !GfxOwns(C) ||
+        GFX_RD(C, 0x86d8) != GFX_HALT || C->Mem->Writeback[GFX_FENCE] ||
+        C->Mem->Writeback[GFX_IB_FENCE])
         return 0;
     GFX_WR(C, 0xc114, C->InitEnd); /* CP pointers are dwords, unlike DMA0 */
     if (GFX_RD(C, 0xc114) != C->InitEnd)
@@ -581,8 +694,10 @@ GfxSubmit(GFX_CONTEXT *C)
     }
     if (i == 5000 || !GfxOwns(C))
         return 0;
-    C->Result->Stage = ArubaDraw;
     GfxLog("radeonfb: Aruba CP0 ME_INITIALIZE consumed\n");
+    if (!GfxIndirect(C))
+        return 0;
+    C->Result->Stage = ArubaDraw;
     GFX_WR(C, 0xc114, C->Used);
     if (GFX_RD(C, 0xc114) != C->Used)
         return 0;

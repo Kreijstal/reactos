@@ -166,13 +166,34 @@ incorrect pixels, guard corruption and changes of ring ownership.
 Only the physical board can validate microcode and shader execution.
 
 The miniport reserves 96 KiB of private VRAM between the cursor and DMA0.
-It requires idle, unused rings and an inactive RLC. CP0 executes a fixed
-program with a vertex shader, a pixel shader and a green texture.
-The miniport waits for an end-of-pipe write, checks all 4,096 pixels
-and both guard pages, then halts the CP. It accepts either fill rule for
-the 48 pixel centers on the diagonal. After a timeout, pages remain
-reserved and a ring with outstanding work stays halted. The test uses
-neither GPU interrupts nor indirect buffers.
+It requires idle, unused rings and an inactive RLC. After ME_INITIALIZE,
+CP0 first runs the Linux ring and IB tests. The ring writes
+`0xDEADBEEF` to SCRATCH_REG0. A three-dword indirect buffer in the
+private pages writes it to SCRATCH_REG1. An end-of-pipe fence follows.
+Both registers start at `0xCAFEDEAD`. The miniport polls the fence for
+20 ms and the registers for 1 ms. It restores them after the test. The
+boot log then shows exactly one of
+
+```text
+radeonfb: Aruba GFX IB passed
+radeonfb: Aruba GFX IB failed, ring scratch ... IB scratch ... fence ... rptr ... wptr ... GRBM ...
+```
+
+The draw runs only if the IB test passed. A failed line identifies the
+stage that broke. A ring scratch value other than `deadbeef` means the CP
+did not execute from the ring. An IB scratch value of `cafedead` with
+fence `41524942` means the CP skipped the indirect buffer. Fence zero
+means the CP stopped before the fence. The rptr value shows how far it
+read; the IB stage spans dwords 16 to 48. If work remains the rings stay
+halted and quarantined, as after any other timeout. `wglgears -aruba`
+prints the same three values.
+
+CP0 then executes a fixed program with a vertex shader, a pixel shader
+and a green texture. The miniport waits for an end-of-pipe write, checks
+all 4,096 pixels and both guard pages, then halts the CP. It accepts
+either fill rule for the 48 pixel centers on the diagonal. After a
+timeout, pages remain reserved and a ring with outstanding work stays
+halted. The test does not use GPU interrupts.
 
 Run `%SystemRoot%\bin\wglgears.exe -aruba -info -verify -frames 120`
 on the ReactOS desktop. The read-only query prints the last stage,
