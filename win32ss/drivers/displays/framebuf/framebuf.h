@@ -55,9 +55,12 @@ typedef struct _PDEV
    HSURF hSurfShadow; /* Cached bits GDI draws into, see shadow.c */
    SURFOBJ *psoShadow;
    BOOL ShadowLive; /* The framebuffer is ours to update. */
-#ifdef RADEON_HOST_TEST
+   /* What brought the framebuffer level with the shadow, for the debugger:
+    * rectangles the CPU copied, and IOCTL_FB_BLIT requests the miniport
+    * completed or refused. */
    ULONG FlushedRects;
-#endif
+   ULONG GpuBatches;
+   ULONG GpuFailures;
 #ifdef RADEON_ARUBA_GFX_PROBE
    volatile LONG CompletedUploads;
 #endif

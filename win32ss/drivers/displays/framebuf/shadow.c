@@ -86,9 +86,7 @@ FbShadowFlush(PPDEV Dev, const RECTL *Rect, CLIPOBJ *Clip)
         Src += Dev->psoShadow->lDelta;
         Dst += Dev->ScreenDelta;
     }
-#ifdef RADEON_HOST_TEST
     ++Dev->FlushedRects;
-#endif
 }
 
 /* Send the queued rectangles. Returns FALSE if the miniport refused them. */
@@ -101,6 +99,13 @@ FbSendBlit(PPDEV Dev, FB_BLIT *Blit)
         Ok = !EngDeviceIoControl(Dev->hDriver, IOCTL_FB_BLIT, Blit,
                                  FIELD_OFFSET(FB_BLIT, Rects) + Blit->Count * sizeof(FB_RECT),
                                  NULL, 0, &Returned);
+    if (Blit->Count)
+    {
+        if (Ok)
+            ++Dev->GpuBatches;
+        else
+            ++Dev->GpuFailures;
+    }
     Blit->Count = 0;
     return Ok;
 }
