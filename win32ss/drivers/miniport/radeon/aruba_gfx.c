@@ -70,18 +70,25 @@ C_ASSERT(ARUBA_SIDE == 64 && ARUBA_CP_DWORDS == 4096);
 
 typedef struct
 {
+    ULONG Base, Control, Read, Write, Address;
+} GFX_RB;
+
+/* RB base and pointers are not ownership while the CP is halted and idle:
+ * the ASUS powers up with garbage there (RB0 base fedcbaef, boot 34), and
+ * Linux cayman_cp_resume simply reprograms them. Preflight records them and
+ * cleanup puts them back, so the probe leaves the CP as it found it. */
+enum { RbBase, RbControl, RbRead, RbWrite, RbLow, RbHigh, RbFields };
+
+typedef struct
+{
     volatile ULONG *Regs;
     volatile ARUBA_GFX_MEMORY *Mem;
     ULONGLONG Base;
     ULONG Used, InitEnd, IbEnd, Checksum;
     const ULONG *Pfp, *Me;
     ARUBA_TEST_RESULT *Result;
+    ULONG Found[3][RbFields];
 } GFX_CONTEXT;
-
-typedef struct
-{
-    ULONG Base, Control, Read, Write, Address;
-} GFX_RB;
 
 /* Even writing one base resets all three rings. Require all three vacant,
  * install disjoint buffers and never publish work to the compute rings. */
@@ -400,7 +407,6 @@ typedef struct
 {
     ULONG Settings[GFX_COUNT(GfxSettings)];
     ULONG Cp[GFX_COUNT(CpSettings)];
-    ULONG Control[3], Low[3], High[3];
     ULONG Backend, Scratch, CgIndex, Cg[2], ScratchReg[2];
 } GFX_SAVED;
 
@@ -419,8 +425,29 @@ GfxBusy(GFX_CONTEXT *C, ULONG Register, ULONG Mask)
     return (Value & Mask) && GfxConflict(C, Register, Value);
 }
 
+static ULONG
+GfxRbRegister(ULONG Index, ULONG Field)
+{
+    const GFX_RB *R = &GfxRb[Index];
+    switch (Field)
+    {
+    case RbBase: return R->Base;
+    case RbControl: return R->Control;
+    case RbRead: return R->Read;
+    case RbWrite: return R->Write;
+    case RbLow: return R->Address;
+    default: return R->Address + 4;
+    }
+}
+
+/* The CP is idle and nobody is mid-way through programming a ring:
+ * ME and PFP halted exactly, no GRBM activity or soft reset, RLC off,
+ * no scratch or interrupt setup, and no RB_RPTR_WR_ENA (nid.h bit 31 of
+ * CP_RBn_CNTL). That bit is only set transiently, while a driver writes the
+ * read pointer in cayman_cp_resume (with the ME halted), so seeing it means
+ * another agent is resetting that ring right now. */
 static int
-GfxVacant(GFX_CONTEXT *C)
+GfxIdle(GFX_CONTEXT *C)
 {
     ULONG i;
     if (GfxBusy(C, 0x8010, GFX_ACTIVE) || GfxBusy(C, 0x8020, ~0u) ||
@@ -428,12 +455,37 @@ GfxVacant(GFX_CONTEXT *C)
         GfxBusy(C, 0x0e44, ~0u) || GfxBusy(C, 0x86d8, ~GFX_HALT))
         return 0;
     for (i = 0; i < 3; ++i)
-    {
-        const GFX_RB *R = &GfxRb[i];
-        if (GfxBusy(C, R->Base, ~0u) || GfxBusy(C, R->Read, ~0u) ||
-            GfxBusy(C, R->Write, ~0u) || GfxBusy(C, R->Control, 1u << 31))
+        if (GfxBusy(C, GfxRb[i].Control, 1u << 31))
             return 0;
-    }
+    return 1;
+}
+
+/* Every ring register still holds what preflight recorded. A difference
+ * means another agent programmed the CP; report the first one. */
+static int
+GfxUnchanged(GFX_CONTEXT *C)
+{
+    ULONG i, j;
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < RbFields; ++j)
+        {
+            ULONG Value = GFX_RD(C, GfxRbRegister(i, j));
+            if (Value != C->Found[i][j])
+                return !GfxConflict(C, GfxRbRegister(i, j), Value);
+        }
+    return 1;
+}
+
+/* First preflight pass: idle, then record the rings. */
+static int
+GfxVacant(GFX_CONTEXT *C)
+{
+    ULONG i, j;
+    if (!GfxIdle(C))
+        return 0;
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < RbFields; ++j)
+            C->Found[i][j] = GFX_RD(C, GfxRbRegister(i, j));
     return 1;
 }
 
@@ -448,13 +500,6 @@ GfxSetup(GFX_CONTEXT *C, GFX_SAVED *S, ULONG Disabled)
     S->CgIndex = GFX_RD(C, 0x8f8);
     for (i = 0; i < GFX_COUNT(CpSettings); ++i)
         S->Cp[i] = GFX_RD(C, CpSettings[i].Register);
-    for (i = 0; i < 3; ++i)
-    {
-        const GFX_RB *R = &GfxRb[i];
-        S->Control[i] = GFX_RD(C, R->Control);
-        S->Low[i] = GFX_RD(C, R->Address);
-        S->High[i] = GFX_RD(C, R->Address + 4);
-    }
     for (i = 0; i < GFX_COUNT(GfxSettings); ++i)
     {
         const GFX_SETTING *P = &GfxSettings[i];
@@ -577,27 +622,33 @@ GfxRestore(GFX_CONTEXT *C, GFX_SAVED *S, int Published)
     for (i = 0; i < 3; ++i)
     {
         ULONG Base = GFX_RD(C, GfxRb[i].Base);
-        if (Base && Base != GfxRingBase(C, i))
+        if (Base != C->Found[i][RbBase] && Base != GfxRingBase(C, i))
             return 0;
     }
     GFX_WR(C, 0x86d8, GFX_HALT);
     if (GFX_RD(C, 0x86d8) != GFX_HALT || GFX_RD(C, 0x8020) ||
         (GFX_RD(C, 0x8010) & GFX_ACTIVE))
         return 0;
+    /* A ring we installed must have drained. One we never reached still
+     * holds the found base, whose pointers mean nothing to anyone. */
     for (i = 0; i < 3; ++i)
-        if (GFX_RD(C, GfxRb[i].Read) != GFX_RD(C, GfxRb[i].Write))
+        if (GFX_RD(C, GfxRb[i].Base) == GfxRingBase(C, i) &&
+            GFX_RD(C, GfxRb[i].Read) != GFX_RD(C, GfxRb[i].Write))
             return 0;
+    /* Put back what preflight found, in cayman_cp_resume order: a base
+     * write resets all three rings, so the pointers follow the bases. */
     for (i = 0; i < 3; ++i)
-        GFX_WR(C, GfxRb[i].Base, 0);
+        GFX_WR(C, GfxRb[i].Base, C->Found[i][RbBase]);
     for (i = 0; i < 3; ++i)
     {
         const GFX_RB *R = &GfxRb[i];
-        GFX_WR(C, R->Control, S->Control[i] | (1u << 31));
-        GFX_WR(C, R->Read, 0);
-        GFX_WR(C, R->Write, 0);
-        GFX_WR(C, R->Control, S->Control[i]);
-        GFX_WR(C, R->Address, S->Low[i]);
-        GFX_WR(C, R->Address + 4, S->High[i]);
+        const ULONG *F = C->Found[i];
+        GFX_WR(C, R->Control, F[RbControl] | (1u << 31));
+        GFX_WR(C, R->Read, F[RbRead]);
+        GFX_WR(C, R->Write, F[RbWrite]);
+        GFX_WR(C, R->Control, F[RbControl]);
+        GFX_WR(C, R->Address, F[RbLow]);
+        GFX_WR(C, R->Address + 4, F[RbHigh]);
     }
     GFX_WR(C, 0x8544, S->Scratch);
     GFX_WR(C, GFX_SCRATCH0, S->ScratchReg[0]);
@@ -614,7 +665,7 @@ GfxRestore(GFX_CONTEXT *C, GFX_SAVED *S, int Published)
     for (i = GFX_COUNT(GfxSettings); i > 0; --i)
         GFX_WR(C, GfxSettings[i - 1].Register, S->Settings[i - 1]);
     /* The CP now contains different microcode. Leave it halted. */
-    return GfxVacant(C) && GFX_RD(C, 0x86d8) == GFX_HALT;
+    return GfxIdle(C) && GfxUnchanged(C) && GFX_RD(C, 0x86d8) == GFX_HALT;
 }
 
 /* Publish the IB stage and wait for its fence, then for both scratch
@@ -824,7 +875,7 @@ RadeonArubaGraphicsTest(ARUBA_GFX *G, ARUBA_DMA *A)
            GFX_RD(&C, 0xc100), GFX_RD(&C, 0xc180), GFX_RD(&C, 0xc194), Disabled);
     if ((Disabled == 3 && GfxConflict(&C, 0x98f4, Backends)) ||
         (((Shaders >> 16) & 15) == 15 && GfxConflict(&C, 0x8950, Shaders)) ||
-        !GfxVacant(&C) || !GfxBuild(&C) || !GfxVacant(&C))
+        !GfxVacant(&C) || !GfxBuild(&C) || !GfxIdle(&C) || !GfxUnchanged(&C))
     {
         GfxLog("radeonfb: Aruba CP0 preflight rejected, no graphics registers written\n");
         return 0;
