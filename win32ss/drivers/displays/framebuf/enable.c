@@ -24,7 +24,6 @@
 #include "../rosmesa.h"
 #endif
 
-#ifdef RADEON_ARUBA_GFX_PROBE
 #include "../../miniport/radeon/aruba_test.h"
 
 static ULONG APIENTRY
@@ -35,7 +34,11 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
    ULONG Returned = 0;
 
    if (Escape != ARUBA_QUERY_TEST && Escape != ARUBA_QUERY_UPLOADS)
+#ifdef FRAMEBUF_MESA
       return RosMesaEscape(Surface, Escape, InputSize, Input, OutputSize, Output);
+#else
+      return 0;
+#endif
 
    if (!Surface || !Surface->dhpdev || InputSize || !Output)
       return 0;
@@ -57,7 +60,6 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
       return 0;
    return Returned;
 }
-#endif
 
 static DRVFN DrvFunctionTable[] =
 {
@@ -69,11 +71,8 @@ static DRVFN DrvFunctionTable[] =
    {INDEX_DrvAlphaBlend, (PFN)DrvAlphaBlend},
    {INDEX_DrvGradientFill, (PFN)DrvGradientFill},
    {INDEX_DrvTransparentBlt, (PFN)DrvTransparentBlt},
-#ifdef RADEON_ARUBA_GFX_PROBE
+   /* The Aruba queries; other escapes go to Mesa in mesafb. */
    {INDEX_DrvEscape, (PFN)FramebufEscape},
-#elif defined(FRAMEBUF_MESA)
-   {INDEX_DrvEscape, (PFN)RosMesaEscape},
-#endif
    {INDEX_DrvEnablePDEV, (PFN)DrvEnablePDEV},
    {INDEX_DrvCompletePDEV, (PFN)DrvCompletePDEV},
    {INDEX_DrvDisablePDEV, (PFN)DrvDisablePDEV},

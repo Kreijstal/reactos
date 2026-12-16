@@ -20,23 +20,10 @@ add_importlibs(framebuf win32k)
 add_dependencies(framebuf psdk)
 add_cd_file(TARGET framebuf DESTINATION reactos/system32 FOR all)
 
-# Adapters with GPU blits always use the shadow. This also puts every other
-# 32 bpp framebuf display on it, for displays whose framebuffer reads are slow.
-option(FRAMEBUF_SHADOW "Draw every 32 bpp framebuf primary through a system-memory shadow" OFF)
-if(FRAMEBUF_SHADOW)
-    target_compile_definitions(framebuf PRIVATE FRAMEBUF_SHADOW)
-endif()
-
 # Only adapters explicitly configured for Mesa advertise the ICD.
 if(FRAMEBUF_MESA_DLL)
     add_library(mesafb MODULE EXCLUDE_FROM_ALL ${SOURCE} mesafb.rc)
     target_compile_definitions(mesafb PRIVATE FRAMEBUF_MESA)
-    if(FRAMEBUF_SHADOW)
-        target_compile_definitions(mesafb PRIVATE FRAMEBUF_SHADOW)
-    endif()
-    if(RADEON_ARUBA_FIRMWARE_DIR)
-        target_compile_definitions(mesafb PRIVATE RADEON_ARUBA_GFX_PROBE)
-    endif()
     set_module_type(mesafb kerneldll ENTRYPOINT DrvEnableDriver 12)
     target_link_libraries(mesafb libcntpr)
     add_importlibs(mesafb win32k)
