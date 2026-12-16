@@ -51,6 +51,12 @@
 #define _COMPONENT          ACPI_NAMESPACE
         ACPI_MODULE_NAME    ("nseval")
 
+/* Local prototypes */
+
+static ACPI_STATUS
+AcpiNsCopySharedReturnObject (
+    ACPI_EVALUATE_INFO      *Info);
+
 
 /*******************************************************************************
  *
@@ -248,6 +254,14 @@ AcpiNsEvaluate (
          */
         AcpiExEnterInterpreter ();
         Status = AcpiPsExecuteMethod (Info);
+        if (Status == AE_CTRL_RETURN_VALUE)
+        {
+            Status = AcpiNsCopySharedReturnObject (Info);
+            if (ACPI_SUCCESS (Status))
+            {
+                Status = AE_CTRL_RETURN_VALUE;
+            }
+        }
         AcpiExExitInterpreter ();
         break;
 
@@ -280,6 +294,10 @@ AcpiNsEvaluate (
 
         Status = AcpiExResolveNodeToValue (ACPI_CAST_INDIRECT_PTR (
             ACPI_NAMESPACE_NODE, &Info->ReturnObject), NULL);
+        if (ACPI_SUCCESS (Status))
+        {
+            Status = AcpiNsCopySharedReturnObject (Info);
+        }
         AcpiExExitInterpreter ();
 
         if (ACPI_FAILURE (Status))
@@ -348,4 +366,76 @@ Cleanup:
     ACPI_FREE (Info->FullPathname);
     Info->FullPathname = NULL;
     return_ACPI_STATUS (Status);
+}
+
+
+/*******************************************************************************
+ *
+ * FUNCTION:    AcpiNsCopySharedReturnObject
+ *
+ * PARAMETERS:  Info            - Evaluation info block. ReturnObject is the
+ *                                object returned by the method or resolved
+ *                                from the node.
+ *
+ * RETURN:      Status. On failure the return object has been released and
+ *              Info->ReturnObject is NULL.
+ *
+ * DESCRIPTION: A method that returns a named object (Return (PBIF)), and the
+ *              evaluation of a named data object, hand back the namespace
+ *              object itself with one more reference, not a copy. The
+ *              predefined name repair (AcpiNsCheckReturnValue) and the
+ *              external copy (AcpiEvaluateObject) both run after the
+ *              interpreter is released, and the repair converts package
+ *              elements in place. Another thread that stores into the same
+ *              named object meanwhile frees the objects the repair and the
+ *              copy are reading, and the repair rewrites the namespace
+ *              object itself. Give the caller a private deep copy of a
+ *              shared Package, Buffer or String instead.
+ *
+ * MUTEX:       Interpreter must be locked by the caller
+ *
+ ******************************************************************************/
+
+static ACPI_STATUS
+AcpiNsCopySharedReturnObject (
+    ACPI_EVALUATE_INFO      *Info)
+{
+    ACPI_OPERAND_OBJECT     *ReturnObject = Info->ReturnObject;
+    ACPI_OPERAND_OBJECT     *NewObject;
+    ACPI_STATUS             Status;
+
+
+    ACPI_FUNCTION_TRACE (NsCopySharedReturnObject);
+
+
+    if (!ReturnObject ||
+        (ACPI_GET_DESCRIPTOR_TYPE (ReturnObject) != ACPI_DESC_TYPE_OPERAND) ||
+        (ReturnObject->Common.ReferenceCount <= 1))
+    {
+        return_ACPI_STATUS (AE_OK);
+    }
+
+    switch (ReturnObject->Common.Type)
+    {
+    case ACPI_TYPE_PACKAGE:
+    case ACPI_TYPE_BUFFER:
+    case ACPI_TYPE_STRING:
+
+        break;
+
+    default:
+
+        return_ACPI_STATUS (AE_OK);
+    }
+
+    Status = AcpiUtCopyIobjectToIobject (ReturnObject, &NewObject, NULL);
+    AcpiUtRemoveReference (ReturnObject);
+    if (ACPI_FAILURE (Status))
+    {
+        Info->ReturnObject = NULL;
+        return_ACPI_STATUS (Status);
+    }
+
+    Info->ReturnObject = NewObject;
+    return_ACPI_STATUS (AE_OK);
 }
