@@ -44,7 +44,6 @@ DrvEnableSurface(
    VIDEO_MEMORY_INFORMATION VideoMemoryInfo;
    VIDEO_POINTER_CAPABILITIES Caps;
    ULONG ulTemp;
-   BOOL ShadowWanted;
 #ifdef FRAMEBUF_MESA
    /* mesafb also supports miniports which predate the mode tags. */
    BOOL QueryUpload = TRUE;
@@ -132,12 +131,7 @@ DrvEnableSurface(
           ulTemp == sizeof(Limit) && Limit == (FB_BLIT_COPY | FB_BLIT_FILL))
           ppdev->BlitCaps = Limit;
    }
-#ifdef FRAMEBUF_SHADOW
-   ShadowWanted = BitmapType == BMF_32BPP;
-#else
-   ShadowWanted = ppdev->BlitCaps != 0;
-#endif
-   if (ShadowWanted && ppdev->ScreenDelta > 0)
+   if (ppdev->BlitCaps && ppdev->ScreenDelta > 0)
    {
       /* GPU moves and fills keep the framebuffer equal to a cached shadow;
        * the uncached framebuffer is no longer read by GDI. */
