@@ -27,7 +27,7 @@
 #include "../../miniport/radeon/aruba_test.h"
 #include "../../miniport/radeon/drm/rdrm_proto.h"
 
-/* The radeon KMS subset for Mesa (rosdrm.dll): one request per escape,
+/* The radeon KMS subset for Mesa (rosdrm in rosmesa.dll): one request per escape,
  * passed to the miniport unchanged; it runs in the caller's process, which
  * owns the buffers it maps. Returns the reply size, 0 if refused. */
 static ULONG
