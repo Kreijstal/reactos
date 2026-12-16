@@ -61,9 +61,7 @@ typedef struct _PDEV
    ULONG FlushedRects;
    ULONG GpuBatches;
    ULONG GpuFailures;
-#ifdef RADEON_ARUBA_GFX_PROBE
-   volatile LONG CompletedUploads;
-#endif
+   volatile LONG CompletedUploads; /* ARUBA_QUERY_UPLOADS */
    POINTL CursorHotSpot;
    PVIDEO_POINTER_ATTRIBUTES CursorShape;
    HPALETTE DefaultPalette;
