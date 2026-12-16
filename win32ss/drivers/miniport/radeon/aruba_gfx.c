@@ -130,6 +130,35 @@ GfxSync(GFX_CONTEXT *C, ULONG Actions, ULONG Bytes, ULONG Page)
     GfxEmit(C, 10);
 }
 
+/* CB0: single-sample RGBA8, 64 x 64 pixels with 256 byte pitch, no
+ * mipmaps or CMASK. ARRAY_1D_TILED_THIN1 (2) with CB_COLOR0_ATTRIB 0 as in
+ * Linux evergreen_blit_kms.c set_render_target, or ARRAY_LINEAR_ALIGNED (1).
+ *
+ * A linear aligned CB needs CB_COLOR0_ATTRIB.NON_DISP_TILING_ORDER on
+ * Aruba, as Mesa r600 sets it for every linear aligned color surface
+ * (evergreen_init_color_surface and the buffer surface path). Without it
+ * (X550DP boot 36), in every row of each 32-byte group the CB wrote bytes
+ * 0-7 in place, bytes 8-15 to 24-31 and nothing visible for 16-31, while
+ * the 1D-tiled draw in the same submission was perfect. With it (boot 37)
+ * the linear target matched the triangle pixel for pixel. */
+#define GFX_NON_DISP_TILING_ORDER (1u << 4)
+static void
+GfxTarget(GFX_CONTEXT *C, ULONG Page, ULONG ArrayMode, ULONG Attrib)
+{
+    ULONG i;
+    GfxEmit(C, PM4(0x69, 16));
+    GfxEmit(C, (0x28c60 - 0x28000) / 4);
+    GfxEmit(C, Page);
+    GfxEmit(C, 7);
+    GfxEmit(C, 63);
+    GfxEmit(C, 0);
+    GfxEmit(C, (1 << 24) | (ArrayMode << 8) | (0x1a << 2));
+    GfxEmit(C, Attrib);
+    GfxEmit(C, 63 | (63 << 16));
+    for (i = 0; i < 8; ++i)
+        GfxEmit(C, 0);
+}
+
 static void
 GfxScissor(GFX_CONTEXT *C, ULONG Register, ULONG Flags)
 {
@@ -237,10 +266,10 @@ GfxBuild(GFX_CONTEXT *C)
     for (i = 0; i < ARUBA_PIXELS; ++i)
     {
         C->Mem->Texture[i] = GFX_INK;
-        C->Mem->Color[i] = GFX_BG;
+        C->Mem->Color[i] = C->Mem->Tiled[i] = GFX_BG;
     }
     for (i = 0; i < GFX_COUNT(C->Mem->Before); ++i)
-        C->Mem->Before[i] = C->Mem->After[i] = GFX_GUARD;
+        C->Mem->Before[i] = C->Mem->After[i] = C->Mem->Beyond[i] = GFX_GUARD;
 
     for (i = 0; i < GFX_COUNT(Init); ++i)
         GfxEmit(C, Init[i]);
@@ -268,8 +297,8 @@ GfxBuild(GFX_CONTEXT *C)
     GfxEmit(C, 2);
     GfxSync(C, 1u << 27, 512, GFX_PAGE(C, Vs)); /* SH */
 
-    /* SQ texture 0 and CB0 are single-sample, linear-aligned RGBA8,
-     * 64 x 64 pixels with 256 byte pitch. No tiling, mipmaps or CMASK. */
+    /* SQ texture 0 is single-sample, linear-aligned RGBA8, 64 x 64 pixels
+     * with 256 byte pitch. No tiling or mipmaps. */
     GfxSync(C, 1u << 23, sizeof(C->Mem->Texture), GFX_PAGE(C, Texture));
     GfxEmit(C, PM4(0x6d, 9));
     GfxEmit(C, 0);
@@ -282,17 +311,7 @@ GfxBuild(GFX_CONTEXT *C)
     GfxEmit(C, 0);
     GfxEmit(C, 0x8000001a);
 
-    GfxEmit(C, PM4(0x69, 16));
-    GfxEmit(C, (0x28c60 - 0x28000) / 4);
-    GfxEmit(C, GFX_PAGE(C, Color));
-    GfxEmit(C, 7);
-    GfxEmit(C, 63);
-    GfxEmit(C, 0);
-    GfxEmit(C, (1 << 24) | (1 << 8) | (0x1a << 2));
-    GfxEmit(C, 0);
-    GfxEmit(C, 63 | (63 << 16));
-    for (i = 0; i < 8; ++i)
-        GfxEmit(C, 0);
+    GfxTarget(C, GFX_PAGE(C, Color), 1, GFX_NON_DISP_TILING_ORDER);
     GfxScissor(C, 0x28030, 0);
     GfxScissor(C, 0x28240, 1u << 31);
     GfxScissor(C, 0x28204, 1u << 31);
@@ -312,6 +331,12 @@ GfxBuild(GFX_CONTEXT *C)
         GfxEmit(C, Draw[i]);
 
     GfxSync(C, (1u << 25) | (1u << 6), sizeof(C->Mem->Color), GFX_PAGE(C, Color));
+    /* Draw it again into a 1D-tiled target, the array mode Linux used for
+     * every blit. This is the target the probe is judged by. */
+    GfxTarget(C, GFX_PAGE(C, Tiled), 2, 0);
+    for (i = 0; i < GFX_COUNT(Draw); ++i)
+        GfxEmit(C, Draw[i]);
+    GfxSync(C, (1u << 25) | (1u << 6), sizeof(C->Mem->Tiled), GFX_PAGE(C, Tiled));
     GfxEmit(C, PM4(0x47, 5)); /* EVENT_WRITE_EOP, no interrupt */
     GfxEmit(C, 0x514); /* CACHE_FLUSH_AND_INV_EVENT_TS, index 5 */
     GfxEmit(C, (ULONG)Fence);
@@ -394,7 +419,10 @@ static const GFX_SETTING GfxSettings[] = {
     {0x88d4, ~0u, 16},
     {0x8b10, ~0u, 0},
     {0x8a14, ~0u, 7},          /* PA_CL_ENHANCE */
-    {0x85e8, ~0u, 0}           /* CP_COHER_CNTL2 */
+    {0x85e8, ~0u, 0},          /* CP_COHER_CNTL2 */
+    /* HDP_MISC_CNTL.HDP_FLUSH_INVALIDATE_CACHE, as cayman_gpu_init: an HDP
+     * flush must also drop what the host path cached for CPU reads. */
+    {0x2f4c, 1, 1}
 };
 
 /* CP reset can discard these values. Program them only after deassertion. */
@@ -758,35 +786,191 @@ GfxSubmit(GFX_CONTEXT *C)
     return 0;
 }
 
+/* The triangle covers pixel centers with x, y >= 8 and x + y < 63. The
+ * diagonal x + y == 63 goes through pixel centers; either edge convention
+ * may fill it, but no third color is valid anywhere. */
 static int
-GfxVerify(GFX_CONTEXT *C)
+GfxInside(ULONG x, ULONG y)
 {
-    ULONG x, y, Ink = 0, Errors = 0;
-    for (x = 0; x < GFX_COUNT(C->Mem->Before); ++x)
-        if (C->Mem->Before[x] != GFX_GUARD || C->Mem->After[x] != GFX_GUARD)
-            return 0;
+    return x >= 8 && y >= 8 && x + y < 63;
+}
+
+static int
+GfxOutside(ULONG x, ULONG y)
+{
+    return x < 8 || y < 8 || x + y > 63;
+}
+
+/* ARRAY_1D_TILED_THIN1, 32 bpp, pitch 64: 8 x 8 micro tiles of 256 bytes in
+ * row order. Within a tile, the displayable order of AMD addrlib for
+ * Evergreen: x0 x1 y0 x2 y1 y2 from the least significant bit. */
+static ULONG
+GfxTiledIndex(ULONG x, ULONG y)
+{
+    ULONG Tile = (y / 8) * (ARUBA_SIDE / 8) + x / 8;
+    ULONG Pixel = (x & 3) | ((y & 1) << 2) | (((x >> 2) & 1) << 3) | (((y >> 1) & 3) << 4);
+    return Tile * 64 + Pixel;
+}
+
+static ULONG
+GfxInk(volatile const ULONG *Surface)
+{
+    ULONG i, Ink = 0;
+    for (i = 0; i < ARUBA_PIXELS; ++i)
+        Ink += Surface[i] == GFX_INK;
+    return Ink;
+}
+
+static ULONG
+GfxDamage(volatile const ULONG *Words, ULONG Count, ULONG Expected)
+{
+    ULONG i, Damage = 0;
+    for (i = 0; i < Count; ++i)
+        Damage += Words[i] != Expected;
+    return Damage;
+}
+
+/* Everything the next boot needs to tell lost, displaced, recolored and
+ * stale pixels apart: bitmaps of ink and of anything else, the first
+ * mismatches, the commonest foreign values and per-tile counts. */
+static void
+GfxInspect(volatile const ULONG *Surface, int Tiled, ARUBA_SURFACE_REPORT *R)
+{
+    ULONG Seen[8], Times[8], Distinct = 0;
+    ULONG TileInk[64], TileOdd[64];
+    static const ARUBA_SURFACE_REPORT Empty;
+    ULONG x, y, i, j, X0 = ~0u, Y0 = ~0u, X1 = 0, Y1 = 0;
+    *R = Empty;
+    for (i = 0; i < 64; ++i)
+        TileInk[i] = TileOdd[i] = 0;
     for (y = 0; y < ARUBA_SIDE; ++y)
     {
         for (x = 0; x < ARUBA_SIDE; ++x)
         {
-            ULONG Pixel = C->Mem->Color[y * ARUBA_SIDE + x];
-            /* Only the diagonal goes through pixel centers. Allow either
-             * edge convention there, but no intermediate color. */
+            ULONG Pixel = Surface[Tiled ? GfxTiledIndex(x, y) : y * ARUBA_SIDE + x];
+            ULONG Tile = (y / 8) * 8 + x / 8;
+            ULONG Bit = 1u << (x % 32);
+            int Bad;
             if (Pixel == GFX_INK)
             {
-                ++Ink;
-                if (x < 8 || y < 8 || x + y > 63)
-                    ++Errors;
+                ++R->Pixels;
+                ++TileInk[Tile];
+                R->Ink[y][x / 32] |= Bit;
+                ++R->Phase[((x >> 2) & 1) | ((y >> 1) & 2)];
+                X0 = x < X0 ? x : X0;
+                Y0 = y < Y0 ? y : Y0;
+                X1 = x > X1 ? x : X1;
+                Y1 = y > Y1 ? y : Y1;
+                Bad = GfxOutside(x, y);
             }
-            else if (Pixel != GFX_BG || (x >= 8 && y >= 8 && x + y < 63))
-                ++Errors;
+            else if (Pixel != GFX_BG)
+            {
+                ++R->Other;
+                ++TileOdd[Tile];
+                R->Odd[y][x / 32] |= Bit;
+                for (i = 0; i < Distinct && Seen[i] != Pixel; ++i)
+                    ;
+                if (i < Distinct)
+                    ++Times[i];
+                else if (Distinct < GFX_COUNT(Seen))
+                {
+                    Seen[Distinct] = Pixel;
+                    Times[Distinct++] = 1;
+                }
+                Bad = 1;
+            }
+            else
+                Bad = GfxInside(x, y);
+            if (Bad)
+            {
+                if (R->Errors < GFX_COUNT(R->Where))
+                {
+                    R->Where[R->Errors] = x | (y << 8);
+                    R->What[R->Errors] = Pixel;
+                }
+                ++R->Errors;
+            }
         }
     }
-    C->Result->Pixels = Ink;
-    C->Result->Errors = Errors;
-    GfxLog("radeonfb: Aruba CP0 EOP, pixels %lu, mismatches %lu, inside %08lx outside %08lx\n",
-           Ink, Errors, C->Mem->Color[16 * ARUBA_SIDE + 16], C->Mem->Color[0]);
-    return !Errors;
+    R->Box = R->Pixels ? X0 | (Y0 << 8) | (X1 << 16) | (Y1 << 24) : ~0u;
+    /* Independent of the order of pixels within a tile. */
+    for (i = 0; i < 64; ++i)
+    {
+        ULONG Inside = 0, Edge = 0;
+        for (y = (i / 8) * 8; y < (i / 8) * 8 + 8; ++y)
+            for (x = (i % 8) * 8; x < (i % 8) * 8 + 8; ++x)
+            {
+                Inside += GfxInside(x, y);
+                Edge += !GfxInside(x, y) && !GfxOutside(x, y);
+            }
+        R->TileErrors += TileOdd[i];
+        if (TileInk[i] < Inside)
+            R->TileErrors += Inside - TileInk[i];
+        else if (TileInk[i] > Inside + Edge)
+            R->TileErrors += TileInk[i] - Inside - Edge;
+    }
+    for (j = 0; j < GFX_COUNT(R->Value); ++j)
+    {
+        ULONG Best = Distinct;
+        for (i = 0; i < Distinct; ++i)
+            if (Times[i] && (Best == Distinct || Times[i] > Times[Best]))
+                Best = i;
+        if (Best == Distinct)
+            break;
+        R->Value[j] = Seen[Best];
+        R->Count[j] = Times[Best];
+        Times[Best] = 0;
+    }
+}
+
+/* Reads memory only. Both targets must match the triangle pixel for pixel
+ * (boot 36 confirmed the displayable micro tile order); TileErrors stays
+ * as the order-independent cross-check. Nothing else may have changed. */
+static int
+GfxVerify(GFX_CONTEXT *C)
+{
+    ARUBA_TEST_RESULT *T = C->Result;
+    static const ULONG Linear[6][2] = {{0, 0}, {8, 8}, {12, 8}, {8, 12}, {16, 16}, {20, 20}};
+    ULONG i;
+    T->Guard = GfxDamage(C->Mem->Before, GFX_COUNT(C->Mem->Before), GFX_GUARD) +
+               GfxDamage(C->Mem->After, GFX_COUNT(C->Mem->After), GFX_GUARD) +
+               GfxDamage(C->Mem->Beyond, GFX_COUNT(C->Mem->Beyond), GFX_GUARD);
+    T->Texture = GfxDamage(C->Mem->Texture, ARUBA_PIXELS, GFX_INK);
+    GfxInspect(C->Mem->Color, 0, &T->Linear);
+    GfxInspect(C->Mem->Tiled, 1, &T->Tiled);
+    for (i = 0; i < 6; ++i)
+        T->Raw[i] = C->Mem->Color[Linear[i][1] * ARUBA_SIDE + Linear[i][0]];
+    T->Raw[6] = C->Mem->Tiled[0];
+    T->Raw[7] = C->Mem->Tiled[576];
+    T->Pixels = T->Tiled.Pixels;
+    T->Errors = T->Tiled.Errors;
+    GfxLog("radeonfb: Aruba CP0 EOP, tiled pixels %lu, mismatches %lu, tile errors %lu, other %lu\n",
+           T->Pixels, T->Errors, T->Tiled.TileErrors, T->Tiled.Other);
+    GfxLog("radeonfb: Aruba CP0 linear pixels %lu errors %lu box %08lx phase "
+           "%lu/%lu/%lu/%lu other %lu; guard %lu texture %lu\n",
+           T->Linear.Pixels, T->Linear.Errors, T->Linear.Box, T->Linear.Phase[0],
+           T->Linear.Phase[1], T->Linear.Phase[2], T->Linear.Phase[3], T->Linear.Other,
+           T->Guard, T->Texture);
+    return !T->Tiled.Errors && !T->Tiled.TileErrors && !T->Linear.Errors && !T->Linear.TileErrors &&
+           !T->Guard && !T->Texture;
+}
+
+/* Count the tiled ink once before the host path is flushed, as Linux
+ * radeon_gem_wait_idle_ioctl does (r600_mmio_hdp_flush) before the CPU
+ * reads VRAM the GPU wrote, then inspect, then count again 1 ms later.
+ * Early < Pixels means stale host reads; Late != Pixels, late writes. */
+static int
+GfxReadback(GFX_CONTEXT *C)
+{
+    int Passed;
+    C->Result->Early = GfxInk(C->Mem->Tiled);
+    GFX_WR(C, 0x5480, 1);
+    (void)GFX_RD(C, 0x5480);
+    GfxBarrier();
+    Passed = GfxVerify(C);
+    GfxDelay(1000);
+    C->Result->Late = GfxInk(C->Mem->Tiled);
+    return Passed && C->Result->Late == C->Result->Pixels;
 }
 
 /* The legacy linux-firmware images are big-endian dwords with no header.
@@ -834,9 +1018,10 @@ RadeonArubaGraphicsPrepare(ARUBA_GFX *G, ULONG Probe, ARUBA_FIRMWARE_DIRECTORY D
 int
 RadeonArubaGraphicsTest(ARUBA_GFX *G, ARUBA_DMA *A)
 {
+    static const ULONG Config[ARUBA_CONFIG_COUNT] = ARUBA_CONFIG_REGISTERS;
     GFX_CONTEXT C;
     GFX_SAVED Saved;
-    ULONG Backends, Shaders, Disabled;
+    ULONG Backends, Shaders, Disabled, i;
     int Published = 0, Passed = 0;
     if (!G || !A || G->Result.Stage != ArubaNoDma)
         return 0;
@@ -896,8 +1081,10 @@ RadeonArubaGraphicsTest(ARUBA_GFX *G, ARUBA_DMA *A)
             if (GfxSubmit(&C))
             {
                 C.Result->Stage = ArubaReadback;
-                Passed = GfxVerify(&C);
+                Passed = GfxReadback(&C);
             }
+            for (i = 0; i < ARUBA_CONFIG_COUNT; ++i)
+                C.Result->Config[i] = GFX_RD(&C, Config[i]);
         }
     }
     C.Result->Grbm = GFX_RD(&C, 0x8010);

@@ -32,10 +32,12 @@ enum
     Good, IgnoreHalt, IgnoreBase, IgnoreAddress, IgnoreReset, EarlyTakeover, LostWord,
     LostIbWord, StaleFence, StallInit, StallIb, IbSkipped, RingScratchLost, IbFenceLost,
     StallDraw, NoEop, BadRead, BackgroundOnly, Rectangle, CorruptPixel, Guard, Takeover, Busy,
-    StaleRings
+    StaleRings,
+    /* Readback diagnostics, run outside the main fault loop */
+    HdpStale, Stripes, Stray, TiledOrder, LateWrite, LinearShuffle
 };
 
-#define GPU_START (FB_BASE + RING_OFFSET - 0x18000)
+#define GPU_START (FB_BASE + RING_OFFSET - 0x1d000)
 #define IB_VA (GPU_START + 0xdc00)
 #define IB_FENCE_VA (GPU_START + 0xc500)
 #define IB_END 48u /* ME_INITIALIZE pads to 16 dwords, the IB stage to 32 more */
@@ -50,6 +52,9 @@ static const ULONG RingRegs[3][6] = {
     {0xc194, 0xc198, 0x86f8, 0xc1a4, 0xc19c, 0xc1a0}
 };
 static int StalePreload;
+/* Tiled pixels the host path has not seen yet, until the readback flush */
+static ULONG Hidden[64 * 64];
+static int LatePending;
 static ULONG DropRestore;
 static ULONG Stale(unsigned Ring, unsigned Field)
 {
@@ -100,7 +105,7 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
     int Restoring;
     ++CpWrites;
     assert((r >= 0x8000 && r < 0xc200) || r == 0x3f90 || r == 0x3f94 ||
-           r == 0x3fc4 || r == 0x5480 || r == 0x8f8 || r == 0x8fc);
+           r == 0x3fc4 || r == 0x5480 || r == 0x8f8 || r == 0x8fc || r == 0x2f4c);
     if (r == 0x86d8 && Value && Fault == IgnoreHalt)
         return;
     if (r == 0x8f8)
@@ -143,7 +148,20 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
         Value = 0x71717;
     if (r == 0xc110 && Fault == IgnoreAddress)
         return;
-    if (r == 0x5480)
+    if (r == 0x5480 && Submitted)
+    {
+        /* The readback flush, once, after both draws and the fence. The
+         * miniport set HDP_FLUSH_INVALIDATE_CACHE and nobody cleared it. */
+        unsigned i;
+        assert(Value == 1 && Submitted == 3 && Drew == 2 && FlushedCp == 1 && (R(0x2f4c) & 1));
+        assert(Gpu.Writeback[256] == 0x41525542);
+        for (i = 0; i < 64 * 64; ++i)
+            if (Hidden[i])
+                Gpu.Tiled[i] = Hidden[i];
+        ++FlushedCp;
+        LatePending = Fault == LateWrite;
+    }
+    else if (r == 0x5480)
     {
         assert(Value == 1 && !Submitted && !FlushedCp);
         if (Fault == LostWord)
@@ -193,19 +211,44 @@ static void ModelWrite(volatile ULONG *P, ULONG Value)
         R(0x8700) = R(0x86fc) = R(0x86f8) = R(0xc114) = R(0xc190) = R(0xc1a4) = 0;
 }
 
-/* Decode screen-space XY and use edge functions at pixel centers. */
+/* ARRAY_1D_TILED_THIN1 at 32 bpp and a 64 pixel pitch: 256-byte 8 x 8 micro
+ * tiles in row order, pixels within a tile in AMD's displayable order
+ * x0 x1 y0 x2 y1 y2 (or depth order x0 y0 x1 y1 x2 y2 for TiledOrder). */
+static unsigned TiledOffset(unsigned x, unsigned y)
+{
+    static const unsigned Display[6][2] = {{0, 0}, {0, 1}, {1, 0}, {0, 2}, {1, 1}, {1, 2}};
+    static const unsigned Depth[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}, {0, 2}, {1, 2}};
+    const unsigned (*Order)[2] = Fault == TiledOrder ? Depth : Display;
+    unsigned b, Pixel = 0;
+    for (b = 0; b < 6; ++b)
+        Pixel |= (((Order[b][0] ? y : x) >> Order[b][1]) & 1) << b;
+    return ((y / 8) * 8 + x / 8) * 64 + Pixel;
+}
+
+/* Decode screen-space XY and use edge functions at pixel centers. The
+ * target and its array mode come from the CB0 context the CP holds. */
 static void Rasterize(void)
 {
+    const ULONG Page = (ULONG)(GPU_START >> 8);
+    ULONG Base = Cp.Context[0x318], Info = Cp.Context[0x31c], Attrib = Cp.Context[0x31d];
+    int Tiled = Base == Page + 0x180;
+    /* Aruba needs NON_DISP_TILING_ORDER on a linear aligned CB. LinearShuffle
+     * is the hardware ignoring it. */
+    int Shuffle = !Tiled && (!(Attrib & 0x10) || Fault == LinearShuffle);
+    ULONG *Target = Tiled ? Gpu.Tiled : Gpu.Color;
     float v[12];
     unsigned x, y;
+    assert(Base == (Drew ? Page + 0x180 : Page + 0x130));
+    assert(Info == (Tiled ? 0x1000268u : 0x1000168u) && !(Attrib & ~0x10u) && !(Tiled && Attrib));
     assert(Hash(Gpu.Vs, 16) == 0xeb305cea && Hash(Gpu.Ps, 20) == 0x86f3aea1);
     memcpy(v, Gpu.Vertices, sizeof(v));
     assert(v[0] == 8 && v[1] == 8 && v[4] == 8 && v[5] == 56 && v[8] == 56 && v[9] == 8);
+    for (x = 0; x < 64 * 64; ++x)
+        assert(Target[x] == 0x5a193c72 && Gpu.Texture[x] == 0xff00ff00);
     for (y = 0; y < 64; ++y)
         for (x = 0; x < 64; ++x)
         {
-            unsigned i, j;
-            assert(Gpu.Color[64 * y + x] == 0x5a193c72 && Gpu.Texture[64 * y + x] == 0xff00ff00);
+            unsigned i, j, At = Tiled ? TiledOffset(x, y) : 64 * y + x;
             for (i = 0; i < 12; i += 4)
             {
                 j = (i + 4) % 12;
@@ -213,13 +256,30 @@ static void Rasterize(void)
                     (v[j + 1] - v[i + 1]) * (x + 0.5f - v[i]))
                     break;
             }
-            if ((i == 12 && Fault != BackgroundOnly) || Fault == Rectangle)
-                Gpu.Color[64 * y + x] = Gpu.Texture[64 * y + x];
+            if (!((i == 12 && Fault != BackgroundOnly) || Fault == Rectangle))
+                continue;
+            if (!Tiled && (x & 4) && Fault == Stripes)
+                continue;
+            /* Boot 36, linear aligned without NON_DISP: of each 32-byte
+             * group, bytes 0-7 land in place, 8-15 at 24-31, and 16-31
+             * leave no trace. */
+            if (Shuffle)
+            {
+                if (x & 4)
+                    continue;
+                At = 64 * y + (x & ~7u) + (x & 2 ? 6 : 0) + (x & 1);
+            }
+            if (Tiled && (x & 4) && Fault == HdpStale)
+                Hidden[At] = Gpu.Texture[64 * y + x];
+            else
+                Target[At] = Gpu.Texture[64 * y + x];
         }
-    if (Fault == CorruptPixel)
-        Gpu.Color[20 * 64 + 20] ^= 1;
-    if (Fault == Guard)
-        Gpu.After[0] = 0;
+    if (Tiled && Fault == CorruptPixel)
+        Gpu.Tiled[TiledOffset(20, 20)] ^= 1;
+    if (Tiled && Fault == Stray)
+        Gpu.Tiled[TiledOffset(2, 60)] = 0x12345678;
+    if (Tiled && Fault == Guard)
+        Gpu.Beyond[0] = 0;
     ++Drew;
 }
 
@@ -273,9 +333,19 @@ static int GfxHook(PM4_CP *Model, ULONG Op, const ULONG *p, ULONG n, int Ib)
         }
         if (p[0] == 0x318)
         {
-            assert(n == 16 && p[1] == page + 0x130 && p[2] == 7 && p[3] == 63);
-            assert(p[5] == 0x1000168 && p[7] == 0x003f003f);
-            Mask |= 4;
+            /* Linear aligned, then 1D tiled once the first is flushed. */
+            assert(n == 16 && p[2] == 7 && p[3] == 63 && p[7] == 0x003f003f);
+            if (!Drew)
+            {
+                /* ATTRIB is checked where it matters, in Rasterize. */
+                assert(p[1] == page + 0x130 && p[5] == 0x1000168);
+                Mask |= 4;
+            }
+            else
+            {
+                assert(Drew == 1 && Sync == 15 && p[1] == page + 0x180 && p[5] == 0x1000268 && !p[6]);
+                Mask |= 512;
+            }
         }
         if (p[0] == 12 || p[0] == 0x90 || p[0] == 0x81)
         {
@@ -329,11 +399,14 @@ static int GfxHook(PM4_CP *Model, ULONG Op, const ULONG *p, ULONG n, int Ib)
             Sync |= 2;
         if (p[0] == 0x1800000 && p[1] == 1 && p[2] == page + 0xd2)
             Sync |= 4;
-        if (p[0] == 0x2000040 && p[1] == 64 && p[2] == page + 0x130 && Drew)
+        if (p[0] == 0x2000040 && p[1] == 64 && p[2] == page + 0x130 && Drew == 1)
             Sync |= 8;
+        if (p[0] == 0x2000040 && p[1] == 64 && p[2] == page + 0x180 && Drew == 2)
+            Sync |= 16;
         return PM4_OPCODE;
     case 0x2d:
-        assert(n == 2 && p[0] == 3 && p[1] == 2 && Mask == 511 && Sync == 7 && !Drew);
+        assert(n == 2 && p[0] == 3 && p[1] == 2);
+        assert(Drew ? Drew == 1 && Mask == 1023 && Sync == 15 : Mask == 511 && Sync == 7);
         Rasterize();
         return PM4_OK;
     case 0x47:
@@ -345,8 +418,8 @@ static int GfxHook(PM4_CP *Model, ULONG Op, const ULONG *p, ULONG n, int Ib)
             assert(IbSeen == (Fault == IbSkipped ? 1u : 3u) && !Drew && Submitted == 2);
             return Fault == IbFenceLost ? PM4_DROP : PM4_OPCODE;
         }
-        assert(p[1] == (ULONG)(GPU_START + 0xc400) && p[3] == 0x41525542 && Sync == 15);
-        assert(Drew == 1 && !Gpu.Writeback[256] && Submitted == 3);
+        assert(p[1] == (ULONG)(GPU_START + 0xc400) && p[3] == 0x41525542 && Sync == 31);
+        assert(Drew == 2 && !Gpu.Writeback[256] && Submitted == 3);
         return Fault == NoEop ? PM4_DROP : PM4_OPCODE;
     case 0x12: case 0x6f: case 0x28: case 0x6e: case 0x2a: case 0x2f:
         return PM4_OK;
@@ -360,6 +433,11 @@ static void ModelDelay(ULONG Us)
 {
     Time += Us;
     assert(Time < 80000);
+    if (LatePending && Us == 1000)
+    {
+        Gpu.Tiled[0] = 0xff00ff00;
+        LatePending = 0;
+    }
     if (Us != 1 || Frozen || R(0x86d8))
         return;
     if ((Submitted == 1 && Fault == StallInit) || (Submitted == 2 && Fault == StallIb) ||
@@ -385,6 +463,8 @@ static void Fresh(void)
     Test = Loaded;
     memset(&Test.Result, 0, sizeof(Test.Result));
     memset(&Gpu, 0x55, sizeof(Gpu));
+    memset(Hidden, 0, sizeof(Hidden));
+    LatePending = 0;
     memset(&Cp, 0, sizeof(Cp));
     Cp.Regs = Regs;
     Cp.Mem = (ULONG *)&Gpu;
@@ -393,7 +473,7 @@ static void Fresh(void)
     Cp.Hook = GfxHook;
     Test.Memory = &Gpu;
     Test.Offset = RING_OFFSET - sizeof(Gpu);
-    assert(sizeof(Gpu) == 0x18000);
+    assert(sizeof(Gpu) == 0x1d000);
     Pfp = Me = Time = Submitted = CpWrites = FlushedCp = ResetCp = Drew = Frozen = 0;
     Mask = Sync = IbSeen = IbSyncs = StateSeen = 0;
     Log[0] = 0;
@@ -402,6 +482,7 @@ static void Fresh(void)
     PfpHash = MeHash = 2166136261u;
     R(0x86d8) = Fault == IgnoreHalt ? 0 : 0x14000000;
     R(0x98fc) = 0x1234;
+    R(0x2f4c) = 0x40;
     R(SCRATCH0) = 0x5c5c0000;
     R(SCRATCH1) = 0x5c5c0001;
     if (Fault == StaleRings || StalePreload)
@@ -584,6 +665,99 @@ static void FirmwareTests(void)
            Real ? "linux-firmware" : "synthetic");
 }
 
+/* A good draw, both targets, as the readback reports it. */
+static void CleanReport(const ARUBA_TEST_RESULT *T)
+{
+    static const ULONG Config[ARUBA_CONFIG_COUNT] = ARUBA_CONFIG_REGISTERS;
+    unsigned i, y, Ink = 0;
+    for (i = 0; i < 2; ++i)
+    {
+        const ARUBA_SURFACE_REPORT *S = i ? &T->Tiled : &T->Linear;
+        assert(S->Pixels == 1176 && !S->Errors && !S->TileErrors && !S->Other && !S->Value[0]);
+        assert(S->Box == 0x37370808 && !S->Count[0] && !S->Where[0]);
+        assert(S->Phase[0] + S->Phase[1] + S->Phase[2] + S->Phase[3] == 1176);
+        assert(S->Phase[1] && S->Phase[2] && S->Phase[3]);
+        for (y = 0; y < 64; ++y)
+        {
+            Ink += __builtin_popcount(S->Ink[y][0]) + __builtin_popcount(S->Ink[y][1]);
+            assert(!S->Odd[y][0] && !S->Odd[y][1]);
+        }
+        assert(S->Ink[8][0] == 0xffffff00 && S->Ink[8][1] == 0x00ffffff && !S->Ink[7][0]);
+    }
+    assert(Ink == 2 * 1176);
+    assert(T->Early == 1176 && T->Late == 1176 && !T->Guard && !T->Texture);
+    assert(T->Raw[0] == 0x5a193c72 && T->Raw[1] == 0xff00ff00 && T->Raw[4] == 0xff00ff00);
+    assert(T->Raw[6] == 0x5a193c72 && T->Raw[7] == 0xff00ff00);
+    /* Read while the probe's configuration is still installed. */
+    assert(Config[2] == 0x98fc && T->Config[2] == 0x10 && T->Config[3] == 0x12010001 &&
+           T->Config[7] == 0x41);
+}
+
+/* Each readback symptom shows up in the field meant for it. */
+static void ReadbackTests(void)
+{
+    const ARUBA_TEST_RESULT *T = &Test.Result;
+    unsigned x, y, Lost = 0, Moved = 0, Ink;
+    for (y = 8; y < 56; ++y)
+        for (x = 8; x + y <= 63; ++x)
+            Lost += !!(x & 4);
+    /* Stale host reads of the tiled target: wrong before the flush only. */
+    Fault = HdpStale;
+    Fresh();
+    assert(RadeonArubaGraphicsTest(&Test, &Engine) && T->Stage == ArubaPassed);
+    assert(T->Early == 1176 - Lost && T->Pixels == 1176);
+    /* Every second 4-pixel column lost in the linear target fails the
+     * probe; the tiled target is untouched. */
+    Fault = Stripes;
+    Fresh();
+    assert(!RadeonArubaGraphicsTest(&Test, &Engine) && T->Stage == ArubaReadback);
+    assert(T->Linear.Pixels == 1176 - Lost && !T->Linear.Phase[1] && !T->Linear.Phase[3]);
+    assert(T->Linear.Errors == Lost - 24 && T->Linear.Where[0] == (12 | 8 << 8) &&
+           T->Linear.What[0] == 0x5a193c72 && T->Linear.Ink[8][0] == 0x0f0f0f00 && !T->Linear.Other);
+    assert(T->Pixels == 1176 && !T->Errors && T->Tiled.Pixels == 1176);
+    /* The boot 36 signature: ink at x % 8 in {0,1,6,7} wherever x % 8 in
+     * {0,1} resp. {2,3} was covered, so ink leaks past the right edge. */
+    Fault = LinearShuffle;
+    Fresh();
+    assert(!RadeonArubaGraphicsTest(&Test, &Engine) && T->Stage == ArubaReadback);
+    for (y = 0; y < 64; ++y)
+        for (x = 0; x < 64; ++x)
+        {
+            unsigned p = x & 7, Want, Have = (T->Linear.Ink[y][x / 32] >> (x % 32)) & 1;
+            unsigned Base = x & ~7u, Edge = 63 - y; /* covered: 8 <= x <= Edge, 8 <= y < 56 */
+#define COVERED(X) (y >= 8 && y < 56 && (X) >= 8 && (X) <= Edge)
+            Want = (p < 2 && COVERED(x)) || (p >= 6 && COVERED(Base + p - 4));
+#undef COVERED
+            assert(Have == Want);
+            Moved += Have && x + y > 63;
+        }
+    for (y = 0, Ink = 0; y < 64; ++y)
+        Ink += __builtin_popcount(T->Linear.Ink[y][0]) + __builtin_popcount(T->Linear.Ink[y][1]);
+    assert(Ink == T->Linear.Pixels && Moved && T->Linear.Phase[0] && T->Linear.Phase[1] &&
+           !T->Linear.Other && T->Linear.Errors);
+    assert(T->Linear.Where[0] == (10 | 8 << 8));
+    assert(T->Pixels == 1176 && !T->Errors && !T->Tiled.TileErrors && !T->Guard && !T->Texture);
+    /* One foreign value outside the triangle, in the judged target. */
+    Fault = Stray;
+    Fresh();
+    assert(!RadeonArubaGraphicsTest(&Test, &Engine) && T->Stage == ArubaReadback);
+    assert(T->Pixels == 1176 && T->Errors == 1 && T->Tiled.Other == 1 && T->Tiled.TileErrors == 1);
+    assert(T->Tiled.Value[0] == 0x12345678 && T->Tiled.Count[0] == 1 && !T->Tiled.Count[1]);
+    assert(T->Tiled.Where[0] == (2 | 60 << 8) && T->Tiled.What[0] == 0x12345678);
+    assert(T->Tiled.Odd[60][0] == 4 && T->Tiled.Box == 0x37370808 && !T->Linear.Errors);
+    /* Another order within each micro tile: right tiles, wrong pixels. */
+    Fault = TiledOrder;
+    Fresh();
+    assert(!RadeonArubaGraphicsTest(&Test, &Engine) && T->Stage == ArubaReadback);
+    assert(T->Tiled.Pixels == 1176 && T->Tiled.Errors && !T->Tiled.TileErrors);
+    /* A write that lands after the report. */
+    Fault = LateWrite;
+    Fresh();
+    assert(!RadeonArubaGraphicsTest(&Test, &Engine) && T->Stage == ArubaReadback);
+    assert(T->Pixels == 1176 && !T->Errors && T->Late == 1177);
+    Fault = Good;
+}
+
 static void GraphicsTests(void)
 {
     /* Ring base and pointers are not ownership while the CP is halted and
@@ -655,16 +829,35 @@ static void GraphicsTests(void)
         {
             GFX_CONTEXT C = { .Mem = &Gpu, .Result = &Test.Result };
             unsigned x;
-            assert(Test.Result.Pixels == 1176 && !Test.Result.Errors && Cp.Eops == 2 && Cp.Ibs == 1);
-            assert(Test.Result.RingScratch == 0xdeadbeef && Test.Result.IbScratch == 0xdeadbeef &&
-                   Test.Result.IbFence == 0x41524942);
+            const ARUBA_TEST_RESULT *T = &Test.Result;
+            assert(T->Pixels == 1176 && !T->Errors && Cp.Eops == 2 && Cp.Ibs == 1);
+            assert(T->RingScratch == 0xdeadbeef && T->IbScratch == 0xdeadbeef &&
+                   T->IbFence == 0x41524942);
+            CleanReport(T);
             /* The other fill convention omits precisely the 48 samples
              * on the diagonal. Even there a third color is invalid. */
             for (x = 8; x < 56; ++x)
-                Gpu.Color[64 * (63 - x) + x] = 0x5a193c72;
-            assert(GfxVerify(&C) && Test.Result.Pixels == 1128);
-            Gpu.Color[64 * 32 + 31] = 0;
-            assert(!GfxVerify(&C) && Test.Result.Errors == 1);
+                Gpu.Tiled[TiledOffset(x, 63 - x)] = 0x5a193c72;
+            assert(GfxVerify(&C) && Test.Result.Pixels == 1128 && Test.Result.Tiled.Box == 0x36360808);
+            Gpu.Tiled[TiledOffset(31, 32)] = 0;
+            assert(!GfxVerify(&C) && Test.Result.Errors == 1 && Test.Result.Tiled.Other == 1 &&
+                   Test.Result.Tiled.Where[0] == (31 | 32 << 8) && !Test.Result.Tiled.What[0] &&
+                   Test.Result.Tiled.Odd[32][0] == 1u << 31 && Test.Result.Tiled.TileErrors == 1);
+            /* Two pixels swapped within one micro tile: the tile count
+             * still matches, the pixel check does not. */
+            Gpu.Tiled[TiledOffset(31, 32)] = 0x5a193c72;
+            x = Gpu.Tiled[35 * 64];
+            Gpu.Tiled[35 * 64] = Gpu.Tiled[35 * 64 + 63];
+            Gpu.Tiled[35 * 64 + 63] = x;
+            assert(!GfxVerify(&C) && Test.Result.Tiled.Errors == 2 && !Test.Result.Tiled.TileErrors);
+            /* The linear target is judged too. */
+            Gpu.Tiled[35 * 64 + 63] = Gpu.Tiled[35 * 64];
+            Gpu.Tiled[35 * 64] = x;
+            assert(GfxVerify(&C));
+            for (x = 0; x < 64 * 64; ++x)
+                Gpu.Color[x] = 0x5a193c72;
+            assert(!GfxVerify(&C) && Test.Result.Linear.Errors == 1128 && !Test.Result.Linear.Pixels &&
+                   !Test.Result.Errors);
         }
         if (Fault == Takeover || Fault == EarlyTakeover)
             assert(R(0xc100) == 0x71717);
@@ -684,7 +877,7 @@ static void GraphicsTests(void)
         else if (Fault != IgnoreHalt)
             assert(!R(0xc100) && !R(0xc180) && !R(0xc194) &&
                    !R(0x8700) && !R(0x86fc) && !R(0x86f8) && !R(0xc114) && !R(0xc190) && !R(0xc1a4) &&
-                   R(0x98fc) == 0x1234 && R(0x86d8) == 0x14000000 &&
+                   R(0x98fc) == 0x1234 && R(0x2f4c) == 0x40 && R(0x86d8) == 0x14000000 &&
                    !R(0xc1fc) && !R(0x85bc) && !R(0x85c8) && !R(0x8704) &&
                    R(SCRATCH0) == 0x5c5c0000 && R(SCRATCH1) == 0x5c5c0001 &&
                    Clock[0] == 0x380000 && Clock[1] == 0xe000000);
@@ -717,5 +910,6 @@ static void GraphicsTests(void)
     assert(RadeonArubaStop(&Engine));
     DropRestore = 0;
     StalePreload = 0;
+    ReadbackTests();
     puts("Aruba CP0 model: PM4, firmware, ring and IB scratch, IB fence, triangle, ownership and fault paths passed");
 }

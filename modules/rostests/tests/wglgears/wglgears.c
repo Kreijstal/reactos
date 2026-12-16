@@ -296,6 +296,73 @@ report(const char *format, ...)
       WriteFile(log_file, line, (DWORD)strlen(line), &written, NULL);
 }
 
+/* One render target of the Aruba CP0 probe: summary, then a picture.
+ * '#' ink where the triangle is, 'o' ink outside it, '-' background where
+ * ink belongs, '?' any other value, '.' background outside. Rows that are
+ * all '.' are left out. */
+static void
+report_aruba_surface(const char *name, const ARUBA_SURFACE_REPORT *s, BOOL picture)
+{
+   char row[80];
+   unsigned x, y, i;
+
+   report("%s: ink %lu, errors %lu, tile errors %lu, other %lu, phase x4/y4 %lu/%lu/%lu/%lu\n",
+          name, s->Pixels, s->Errors, s->TileErrors, s->Other,
+          s->Phase[0], s->Phase[1], s->Phase[2], s->Phase[3]);
+   if (s->Box == ~0ul)
+      report("  ink box: none\n");
+   else
+      report("  ink box: x %lu-%lu, y %lu-%lu\n", s->Box & 0xff, (s->Box >> 16) & 0xff,
+             (s->Box >> 8) & 0xff, s->Box >> 24);
+   for (i = 0; i < 3 && s->Count[i]; ++i)
+      report("  other value %08lx x %lu\n", s->Value[i], s->Count[i]);
+   for (i = 0; i < 4 && i < s->Errors; ++i)
+      report("  mismatch %u at (%lu,%lu) = %08lx\n", i, s->Where[i] & 0xff,
+             (s->Where[i] >> 8) & 0xff, s->What[i]);
+   if (!picture)
+      return;
+   report("     0         1         2         3         4         5         6\n");
+   report("     0123456789012345678901234567890123456789012345678901234567890123\n");
+   for (y = 0; y < 64; ++y)
+   {
+      BOOL interesting = FALSE;
+      for (x = 0; x < 64; ++x)
+      {
+         BOOL ink = (s->Ink[y][x / 32] >> (x % 32)) & 1;
+         BOOL odd = (s->Odd[y][x / 32] >> (x % 32)) & 1;
+         BOOL inside = x >= 8 && y >= 8 && x + y < 63;
+         BOOL outside = x < 8 || y < 8 || x + y > 63;
+         row[x] = odd ? '?' : ink ? (outside ? 'o' : '#') : inside ? '-' : '.';
+         interesting |= row[x] != '.';
+      }
+      row[64] = 0;
+      if (interesting)
+         report("  %2u %s\n", y, row);
+   }
+}
+
+/* Everything after the ring tests. A picture of each target that is not
+ * the expected triangle. Both must be right for PASS. */
+static void
+report_aruba_draw(const ARUBA_TEST_RESULT *test)
+{
+   static const char *const names[] = ARUBA_CONFIG_NAMES;
+   static const ULONG regs[] = ARUBA_CONFIG_REGISTERS;
+   unsigned i;
+
+   report("readback: tiled ink before HDP flush %lu, after %lu, 1 ms later %lu; guard %lu, texture %lu\n",
+          test->Early, test->Pixels, test->Late, test->Guard, test->Texture);
+   report("raw linear (0,0) %08lx (8,8) %08lx (12,8) %08lx (8,12) %08lx (16,16) %08lx (20,20) %08lx\n"
+          "raw tiled [0] %08lx [576] %08lx\n", test->Raw[0], test->Raw[1], test->Raw[2],
+          test->Raw[3], test->Raw[4], test->Raw[5], test->Raw[6], test->Raw[7]);
+   for (i = 0; i < ARUBA_CONFIG_COUNT; ++i)
+      report("  %04lx %-26s %08lx\n", regs[i], names[i], test->Config[i]);
+   report_aruba_surface("1D tiled target", &test->Tiled,
+                        test->Tiled.Errors || test->Tiled.TileErrors);
+   report_aruba_surface("linear aligned + NON_DISP target", &test->Linear,
+                        test->Linear.Errors != 0);
+}
+
 static LRESULT CALLBACK
 window_proc(HWND wnd, UINT message, WPARAM key, LPARAM param)
 {
@@ -657,7 +724,7 @@ usage:
          report("Aruba CP0 result unavailable (requires radeonfb on the X550DP)\n");
          goto done;
       }
-      report("Aruba CP0 triangle: %s, pixels %lu, mismatches %lu\n"
+      report("Aruba CP0 triangle: %s, tiled pixels %lu, mismatches %lu\n"
              "GRBM %08lx initial ME %08lx RLC %08lx occupied %lx RP %lu WP %lu EOP %08lx\n",
              stages[test.Stage], test.Pixels, test.Errors, test.Grbm, test.Me, test.Rlc,
              test.Occupied, test.Rptr, test.Wptr, test.Fence);
@@ -668,6 +735,8 @@ usage:
       if (test.ConflictRegister)
          report("CP0 conflict at register %04lx, value %08lx\n",
                 test.ConflictRegister, test.ConflictValue);
+      if (test.Stage >= ArubaInitialize)
+         report_aruba_draw(&test);
       if (test.Stage != ArubaPassed)
          goto done;
    }
