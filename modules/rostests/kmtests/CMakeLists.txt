@@ -104,6 +104,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoIrp.c
     ntos_io/IoResource.c
     ntos_io/IoMdl.c
+    ntos_io/IoPciDevicePresent.c
     ntos_io/IoUsbDiskStress.c
     ntos_io/IoVolume.c
     ntos_io/FatPerf.c

@@ -1326,6 +1326,8 @@ InterfacePciDevicePresentEx(
     PLIST_ENTRY CurrentBus, CurrentEntry;
     KIRQL OldIrql;
     BOOLEAN Found = FALSE;
+    BOOLEAN LocalBus, LocalDevice;
+    ULONG MyDeviceNumber;
 
     DPRINT("InterfacePciDevicePresentEx(%p %p) called\n",
            Context, Parameters);
@@ -1336,17 +1338,22 @@ InterfacePciDevicePresentEx(
     DeviceExtension = (PPDO_DEVICE_EXTENSION)((PDEVICE_OBJECT)Context)->DeviceExtension;
     MyFdoDeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceExtension->Fdo->DeviceExtension;
 
-    if (Parameters->Flags & PCI_USE_LOCAL_DEVICE)
-    {
-        return CheckPciDevice(&DeviceExtension->PciDevice->PciConfig, Parameters);
-    }
+    /*
+     * PCI_USE_LOCAL_DEVICE searches every function of the caller's device,
+     * not the caller alone, and implies PCI_USE_LOCAL_BUS. USBPORT relies on
+     * it to find the EHCI function next to an OHCI/UHCI one, which makes the
+     * latter a companion controller.
+     */
+    LocalDevice = !!(Parameters->Flags & PCI_USE_LOCAL_DEVICE);
+    LocalBus = LocalDevice || (Parameters->Flags & PCI_USE_LOCAL_BUS);
+    MyDeviceNumber = DeviceExtension->PciDevice->SlotNumber.u.bits.DeviceNumber;
 
     KeAcquireSpinLock(&DriverExtension->BusListLock, &OldIrql);
     CurrentBus = DriverExtension->BusListHead.Flink;
     while (!Found && CurrentBus != &DriverExtension->BusListHead)
     {
         FdoDeviceExtension = CONTAINING_RECORD(CurrentBus, FDO_DEVICE_EXTENSION, ListEntry);
-        if (!(Parameters->Flags & PCI_USE_LOCAL_BUS) || FdoDeviceExtension == MyFdoDeviceExtension)
+        if (!LocalBus || FdoDeviceExtension == MyFdoDeviceExtension)
         {
             KeAcquireSpinLockAtDpcLevel(&FdoDeviceExtension->DeviceListLock);
             CurrentEntry = FdoDeviceExtension->DeviceListHead.Flink;
@@ -1354,7 +1361,9 @@ InterfacePciDevicePresentEx(
             {
                 PciDevice = CONTAINING_RECORD(CurrentEntry, PCI_DEVICE, ListEntry);
 
-                if (CheckPciDevice(&PciDevice->PciConfig, Parameters))
+                if ((!LocalDevice ||
+                     PciDevice->SlotNumber.u.bits.DeviceNumber == MyDeviceNumber) &&
+                    CheckPciDevice(&PciDevice->PciConfig, Parameters))
                 {
                     DPRINT("Found the PCI device\n");
                     Found = TRUE;
