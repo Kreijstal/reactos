@@ -25,6 +25,22 @@
 #endif
 
 #include "../../miniport/radeon/aruba_test.h"
+#include "../../miniport/radeon/drm/rdrm_proto.h"
+
+/* The radeon KMS subset for Mesa (rosdrm.dll): one request per escape,
+ * passed to the miniport unchanged; it runs in the caller's process, which
+ * owns the buffers it maps. Returns the reply size, 0 if refused. */
+static ULONG
+FramebufDrm(SURFOBJ *Surface, ULONG InputSize, PVOID Input, ULONG OutputSize, PVOID Output)
+{
+   ULONG Returned = 0;
+
+   if (!Surface || !Surface->dhpdev || !Input || !InputSize || !Output || !OutputSize ||
+       EngDeviceIoControl(((PPDEV)Surface->dhpdev)->hDriver, IOCTL_RADEON_DRM, Input, InputSize,
+                          Output, OutputSize, &Returned))
+      return 0;
+   return Returned;
+}
 
 static ULONG APIENTRY
 FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
@@ -33,6 +49,8 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
    PPDEV Dev;
    ULONG Returned = 0;
 
+   if (Escape == RDRM_ESCAPE)
+      return FramebufDrm(Surface, InputSize, Input, OutputSize, Output);
    if (Escape != ARUBA_QUERY_TEST && Escape != ARUBA_QUERY_UPLOADS)
 #ifdef FRAMEBUF_MESA
       return RosMesaEscape(Surface, Escape, InputSize, Input, OutputSize, Output);
@@ -71,7 +89,7 @@ static DRVFN DrvFunctionTable[] =
    {INDEX_DrvAlphaBlend, (PFN)DrvAlphaBlend},
    {INDEX_DrvGradientFill, (PFN)DrvGradientFill},
    {INDEX_DrvTransparentBlt, (PFN)DrvTransparentBlt},
-   /* The Aruba queries; other escapes go to Mesa in mesafb. */
+   /* The Aruba queries and RDRM; other escapes go to Mesa in mesafb. */
    {INDEX_DrvEscape, (PFN)FramebufEscape},
    {INDEX_DrvEnablePDEV, (PFN)DrvEnablePDEV},
    {INDEX_DrvCompletePDEV, (PFN)DrvCompletePDEV},
