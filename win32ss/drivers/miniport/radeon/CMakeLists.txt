@@ -22,6 +22,7 @@ add_importlibs(radeonfb ntoskrnl videoprt)
 target_link_libraries(radeonfb libcntpr)
 add_cd_file(TARGET radeonfb DESTINATION reactos/system32/drivers FOR all)
 add_framebuf_driver_inf(radeonfb "${ENABLE_RADEON_MESA}")
+add_framebuf_registry_inf(radeonfb_reg.inf "${ENABLE_RADEON_MESA}")
 include(firmware/firmware.cmake)
 
 if(NOT MSVC)
