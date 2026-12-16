@@ -215,6 +215,9 @@ UserRefreshDisplay(IN PPDEVOBJ ppdev)
     // pvOldCursor = UserSetCursor(pvOldCursor, TRUE);
     // ASSERT(pvOldCursor == NULL);
 
+    /* Whatever user mode cached about the displays is stale now */
+    EngpBumpDisplayUniqueness();
+
     /* Update the system metrics */
     InitMetrics();
 
@@ -914,6 +917,9 @@ UserChangeDisplaySettings(
             ppdev->pdmwDev = newDevMode;
 
             UserUpdateFullscreen(flags);
+
+            /* Whatever user mode cached about the displays is stale now */
+            EngpBumpDisplayUniqueness();
 
             /* Update the system metrics */
             InitMetrics();

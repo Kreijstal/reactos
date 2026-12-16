@@ -58,6 +58,11 @@ EngpGetDisplayAttachSettings(
     _Out_ PPOINTL pptlPosition,
     _Out_ PBOOL pbPosition);
 
+/* Tells user mode that what it cached about the displays is stale */
+VOID
+NTAPI
+EngpBumpDisplayUniqueness(VOID);
+
 /* The graphics device that holds the primary display, or NULL */
 PGRAPHICS_DEVICE
 EngpGetPrimaryGraphicsDevice(VOID);
