@@ -11,7 +11,43 @@
 
 #include <hal.h>
 
+/* GLOBALS *******************************************************************/
+
+/* Microseconds the reset path waits on the CMOS lock before going on without it */
+#define HALP_REBOOT_LOCK_WAIT_US    1000
+
 /* PRIVATE FUNCTIONS *********************************************************/
+
+/**
+ * @brief
+ * Takes the CMOS lock for the reset path. A holder that never lets go,
+ * such as a processor that died with it, must not keep the machine up.
+ */
+static
+VOID
+HalpTakeCmosLockForReboot(VOID)
+{
+#ifdef _MINIHAL_
+    /* The boot loader runs alone, nothing else can hold the lock */
+    HalpAcquireCmosSpinLock();
+#else
+    ULONG Waited;
+    KIRQL OldIrql;
+
+    /* Callers may come in at PASSIVE_LEVEL, and the machine is going down anyway */
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+    _disable();
+
+    for (Waited = 0; Waited < HALP_REBOOT_LOCK_WAIT_US; Waited++)
+    {
+        if (KeTryToAcquireSpinLockAtDpcLevel(&HalpSystemHardwareLock))
+            return;
+
+        YieldProcessor();
+        KeStallExecutionProcessor(1);
+    }
+#endif
+}
 
 static VOID
 HalpWriteResetCommand(VOID)
@@ -96,7 +132,7 @@ HalpReboot(VOID)
     ((PUSHORT)ZeroPageMapping)[0x239] = 0x1234;
 
     /* Lock CMOS Access (and disable interrupts) */
-    HalpAcquireCmosSpinLock();
+    HalpTakeCmosLockForReboot();
 
     /* Setup control register B */
     WRITE_PORT_UCHAR((PUCHAR)0x70, 0x0B);
