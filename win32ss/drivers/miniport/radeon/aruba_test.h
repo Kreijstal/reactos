@@ -10,6 +10,8 @@
 enum ARUBA_TEST_STAGE
 {
     ArubaNoDma,
+    ArubaDisabled,     /* Parameters\GfxProbe is 0 */
+    ArubaNoMicrocode,  /* ARUBA_pfp.bin/ARUBA_me.bin missing or the wrong size */
     ArubaNoReservation,
     ArubaPreflight,
     ArubaHalt,

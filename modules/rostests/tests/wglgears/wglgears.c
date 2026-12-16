@@ -646,7 +646,7 @@ usage:
    if (requireAruba)
    {
       static const char *const stages[] = {
-         "no DMA0 proof", "no private VRAM", "preflight", "halt", "firmware",
+         "no DMA0 proof", "disabled by GfxProbe", "no CP firmware", "no private VRAM", "preflight", "halt", "firmware",
          "ring setup", "ME init", "IB", "draw", "readback", "cleanup", "PASS"
       };
       ARUBA_TEST_RESULT test = {0};
@@ -654,7 +654,7 @@ usage:
       if (ExtEscape(dc, ARUBA_QUERY_TEST, 0, NULL, sizeof(test), (LPSTR)&test) != sizeof(test) ||
           test.Stage >= sizeof(stages) / sizeof(stages[0]))
       {
-         report("Aruba CP0 result unavailable (requires the probe build and mesafb)\n");
+         report("Aruba CP0 result unavailable (requires radeonfb on the X550DP)\n");
          goto done;
       }
       report("Aruba CP0 triangle: %s, pixels %lu, mismatches %lu\n"

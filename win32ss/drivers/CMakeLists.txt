@@ -4,8 +4,6 @@ option(ENABLE_RADEON_MESA "Use the Mesa framebuffer display driver with radeonfb
 option(ENABLE_UEFIFB_MESA "Use the Mesa framebuffer display driver with UEFI GOP" OFF)
 option(ENABLE_CDD_MESA "Offer Mesa on WDDM displays without a native OpenGL ICD" OFF)
 set(FRAMEBUF_MESA_DLL "" CACHE FILEPATH "Path to the amd64 Mesa WGL rosmesa.dll")
-# Declared before displays/ so mesafb and radeonfb agree on the probe build.
-set(RADEON_ARUBA_FIRMWARE_DIR "" CACHE PATH "Directory with ARUBA_{pfp,me}.bin for the experimental X550DP draw test")
 if(NOUVEAU_MESA_DLL AND NOT FRAMEBUF_MESA_DLL)
     set(FRAMEBUF_MESA_DLL "${NOUVEAU_MESA_DLL}")
 endif()

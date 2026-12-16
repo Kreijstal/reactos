@@ -119,9 +119,9 @@ boot log shows `COPY passed` or `COPY failed` after the DMA0 line, and
 the first GPU blit prints
 `radeonfb: Aruba DMA0 first screen blit completed`.
 
-Configure with `-DFRAMEBUF_SHADOW=ON` to put every 32 bpp framebuf
-display on the shadow, without GPU blits. On QEMU's Bochs adapter this
-checks the shadow against the real win32k.
+The shadow is chosen at run time: framebuf uses it exactly when the
+miniport answers IOCTL_FB_QUERY_BLIT with COPY and FILL. There is no
+build option to force it on other displays.
 
 The host test accepts a 1366 × 768 raw frame with 5,632-byte rows via
 `"$TMPDIR/aruba" panel.raw`. It drives the display hook through a GDI
@@ -136,32 +136,43 @@ and [r600_dma.c](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/rad
 
 ## ASUS X550DP offscreen triangle
 
-The experimental amd64 build runs a single draw on graphics ring CP0
-after the DMA0 self-test passes on the 990D board above. The default
-build omits the graphics test and the firmware. Keep the previous boot
-image available. A graphics reset or an MMIO access can hang the machine
-even with bounded polling. To skip just the graphics test set
-`DisableArubaGraphicsTest` to DWORD 1 in the same adapter key as
-`DisableArubaDma` before booting.
+After the DMA0 self-test passes on the 990D board above, radeonfb can run
+a single draw on graphics ring CP0. Every build contains the code. No
+firmware is built in or shipped, so a stock system never touches the CP.
+Keep the previous boot image available. A graphics reset or an MMIO
+access can hang the machine even with bounded polling.
 
-Use the uncompressed `radeon/ARUBA_pfp.bin` and `radeon/ARUBA_me.bin`
-from linux-firmware. Each is 8,704 bytes. The build checks their SHA-256
-hashes in [aruba_firmware.cmake](aruba_firmware.cmake) and embeds the
-big-endian words in the miniport. No firmware is downloaded by CMake.
-With the Mesa build above configured, run from the source root
+The probe needs the uncompressed `ARUBA_pfp.bin` and `ARUBA_me.bin` from
+linux-firmware's `radeon/` directory. Linux ni.c requires 2,176 dwords
+for each (CAYMAN_PFP_UCODE_SIZE, CAYMAN_PM4_UCODE_SIZE), so each file must
+be exactly 8,704 bytes. FindAdapter reads both from the directory in the
+REG_SZ value `FirmwareDirectory` under
+`HKLM\SYSTEM\CurrentControlSet\Services\radeonfb\Parameters`. This is
+an NT path. The default is
+`\SystemRoot\System32\drivers\firmware\radeon`. A missing file or
+directory gives one line, and the probe is skipped:
 
-```sh
-cmake -S . -B build_nt10 -DRADEON_ARUBA_FIRMWARE_DIR=/path/to/linux-firmware/radeon
-ninja -C build_nt10 radeonfb mesafb wglgears
-cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -DRADEON_ARUBA_GFX_PROBE -Ibuild_nt10/win32ss/drivers/miniport/radeon \
-    win32ss/drivers/miniport/radeon/test_aruba.c -o "$TMPDIR/aruba"
-"$TMPDIR/aruba"
+```text
+radeonfb: Aruba CP firmware not found in \SystemRoot\System32\drivers\firmware\radeon, GFX ring disabled
 ```
 
-Clear the option with `-DRADEON_ARUBA_FIRMWARE_DIR=` to revert. The
-host model decodes packets, checks addresses above 4 GiB, and uses a CPU
-edge function to model coverage. It also checks for lost writes, stalls,
+A file of the wrong size or a read error is reported with its size and
+also disables the probe. The DMA0 copies and fills above do not use
+either file. The REG_DWORD `GfxProbe` in the same key (default 1) turns
+the probe off when set to 0. The firmware is then not read.
+`DisableArubaDma` also skips the probe, which runs only after DMA0. Private VRAM
+for the CP is reserved only once both images have loaded.
+
+The host test reads the firmware the same way. At run time it decompresses
+`/usr/lib/firmware/radeon/ARUBA_{pfp,me}.bin.zst` (or the plain `.bin`)
+into a new directory under `$TMPDIR` and removes it afterwards. Without
+those files it uses synthetic microcode. It covers `GfxProbe` 0, a missing
+directory or image, short, long and empty images, and checks the
+big-endian conversion against the linux-firmware hashes. Build and run
+it with the `test_aruba.c` command shown above, with `TMPDIR` set.
+
+The host model decodes packets, checks addresses above 4 GiB, and uses a
+CPU edge function to model coverage. It also checks for lost writes, stalls,
 incorrect pixels, guard corruption and changes of ring ownership.
 Only the physical board can validate microcode and shader execution.
 
