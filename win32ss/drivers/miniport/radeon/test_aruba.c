@@ -914,12 +914,14 @@ static void Blits(void)
     puts("PASS shadow: GPU fills and moves in 9 directions, clip order over batches, CPU copy for the rest, partial-batch repair, inactive framebuffer and hang");
 }
 
+#include "test_pm4.h"
 #ifdef RADEON_ARUBA_GFX_PROBE
 #include "test_aruba_gfx.h"
 #endif
 
 int main(int argc, char **argv)
 {
+    Pm4Tests();
     Rejections();
     Faults();
 #ifdef RADEON_ARUBA_GFX_PROBE
