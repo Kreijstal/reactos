@@ -1057,8 +1057,12 @@ PDEVOBJ_lChangeDisplaySettings(
                 ERR("Failed to create meta-device. Using only first display\n");
                 for (k = 1; k < pmdev->cDev; k++)
                 {
+                    /* The display leaves the desktop: turn it off before
+                     * its PDEV goes away */
                     pmdev->dev[k].ppdev->pGraphicsDevice->StateFlags &= ~DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+                    PDEVOBJ_bDisableDisplay(pmdev->dev[k].ppdev);
                     PDEVOBJ_vRelease(pmdev->dev[k].ppdev);
+                    pmdev->dev[k].ppdev = NULL;
                 }
                 pmdev->cDev = 1;
                 pmdev->ppdevGlobal = pmdev->dev[0].ppdev;
