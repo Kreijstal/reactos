@@ -42,8 +42,8 @@ static ULONG Screen[768][1408];
 #define HEAP_GPU (FB_BASE + 48 * MB)
 static ULONG Heap[2 << 20];
 static unsigned char Bios[256];
-static ULONG Writes, Probes, Copies, Moves, Presented, Ignore, Failure, Flushed;
-enum { NORMAL, STALL, BAD_PROBE, NO_FENCE, LATE_RPTR, REFUSE_ENABLE, BAD_COPY, STALL_BLIT };
+static ULONG Writes, Probes, Copies, Moves, Presented, Ignore, Failure, Flushed, Settling;
+enum { NORMAL, STALL, BAD_PROBE, NO_FENCE, LATE_RPTR, REFUSE_ENABLE, BAD_COPY, STALL_BLIT, SLOW_DISABLE };
 
 static void WriteRegister(volatile ULONG *P, ULONG Value)
 {
@@ -69,6 +69,14 @@ static void WriteRegister(volatile ULONG *P, ULONG Value)
         assert(!(R(0xd02c) & 0x1000001f) && !R(0xd044) && !R(0xd048));
         if (Failure == REFUSE_ENABLE)
             return;
+    }
+    if (Offset == 0xd000 && !(Value & 1) && (R(0xd000) & 1) && Failure == SLOW_DISABLE)
+    {
+        /* The X550DP's engine shows busy for a moment after the ring is
+         * disabled, empty or not (bug 1817). */
+        Settling = 3;
+        R(0xd034) = 0;
+        R(0x0ec4) = 0x20;
     }
     *P = Value;
     if (Offset == 0xd00c && (R(0xd000) & 1))
@@ -120,7 +128,13 @@ static void DmaDelay(void)
 {
     ULONG Header, Count, I;
     ULONGLONG Destination, Source;
-    if (Failure == STALL || R(0xd008) == R(0xd00c))
+    if (Settling && !--Settling)
+    {
+        R(0xd034) = 1;
+        R(0x0ec4) = 0;
+    }
+    /* No fetching from a disabled ring. */
+    if (Failure == STALL || R(0xd008) == R(0xd00c) || !(R(0xd000) & 1))
         return;
     assert(R(0xd000) == 25 && R(0xd004) == (FB_BASE + RING_OFFSET) >> 8);
     while (R(0xd008) != R(0xd00c))
@@ -203,7 +217,7 @@ static void Reset(void)
     memset(&Private, 0, sizeof(Private));
     memset(Regs, 0, sizeof(Regs));
     memset(Bios, 0, sizeof(Bios));
-    Failure = Ignore = Writes = Probes = Copies = Moves = Presented = Flushed = 0;
+    Failure = Ignore = Writes = Probes = Copies = Moves = Presented = Flushed = Settling = 0;
     R(0x2024) = 0x124f1230;
     R(0x5428) = 512;
     R(0x2c04) = FB_BASE >> 8;
@@ -348,12 +362,22 @@ static void Faults(void)
     R(0x1410) = 0;
     R(0x6834) = 1366;
     assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    /* A mode change: the engine settles after the ring is disabled, the
+     * registers go back and DMA0 starts again on the new mode. */
+    Prepare();
+    assert(Start());
+    Failure = SLOW_DISABLE;
+    assert(RadeonArubaStop(&Engine) && !Engine.Uncertain && !Engine.Blocked && !Settling);
+    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Start() && RadeonArubaStop(&Engine) && !Engine.Uncertain);
+    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    Failure = NORMAL;
     Prepare();
     assert(Start());
     R(0xd004) = 0x777777;
     Count = Writes;
     assert(!RadeonArubaReady(&Engine) && Engine.Uncertain && Count == Writes);
-    puts("PASS rejected MMIO writes, probe corruption, missing fence, hang and ownership loss");
+    puts("PASS rejected MMIO writes, probe corruption, missing fence, hang, slow disable and ownership loss");
 }
 
 /* Feed the real display hook to the real encoder via a minimal GDI shim. */

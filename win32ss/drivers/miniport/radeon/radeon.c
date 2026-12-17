@@ -1411,6 +1411,7 @@ RadeonStartIO(
         case IOCTL_VIDEO_RESET_DEVICE:
             if (InterlockedCompareExchange(&DeviceExtension->DisplayBusy, 1, 0))
             {
+                VideoPortDebugPrint(Error, "radeonfb: reset while the display is busy\n");
                 Status = ERROR_BUSY;
                 break;
             }

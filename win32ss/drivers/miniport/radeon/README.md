@@ -159,7 +159,9 @@ radeonfb: Aruba DMA0 first scanout upload completed
 ```
 
 A rejected probe leaves the software bitmap in place. Mode changes,
-reset, last unmap and panel power-down drain and disable the ring.
+reset, last unmap and panel power-down drain and disable the ring,
+then wait for the engine to go idle before the firmware's DMA0
+registers go back.
 A failed queue stays retired. If a display transfer cannot be drained,
 the driver keeps the private storage reserved and refuses to repeat the
 copy. Reboot after a hang. To bypass activation, set the DWORD
