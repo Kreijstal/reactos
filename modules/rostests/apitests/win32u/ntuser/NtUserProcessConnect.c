@@ -57,8 +57,8 @@ START_TEST(NtUserProcessConnect)
     MaximumUserModeAddress = SystemInformation.MaximumUserModeAddress;
 
     /* Verify the validity of pointers -- They must be in client space */
-    TEST(UserConnect.siClient.psi != NULL);
-    TEST(UserConnect.siClient.aheList != NULL);
+    TEST(WOW64_CAST_TO_PTR(UserConnect.siClient.psi) != NULL);
+    TEST(WOW64_CAST_TO_PTR(UserConnect.siClient.aheList) != NULL);
     // TEST(UserConnect.siClient.pDispInfo != NULL);
     TEST((ULONG_PTR)UserConnect.siClient.psi < MaximumUserModeAddress);
     TEST((ULONG_PTR)UserConnect.siClient.aheList < MaximumUserModeAddress);

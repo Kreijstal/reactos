@@ -486,15 +486,28 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
         # wow64.dll dispatches by the host's numbering (see ntoskrnl/ntdll.S).
         # A 0x502 guest on a 0x0A00 host sends NtQueryVirtualMemory to
         # NtQueryValueKey and no 32-bit process gets past LdrpInit.
+        # The rostests follow the host build too: with ENABLE_ROSTESTS the
+        # guest's 32-bit test binaries are part of the payload, so the same
+        # tests can be run as WoW64 processes.
+        if(ENABLE_ROSTESTS)
+            set(_wow64_host_rostests ON)
+        else()
+            set(_wow64_host_rostests OFF)
+        endif()
         set(_wow64_guest_nt "")
+        set(_wow64_guest_rostests "")
         if(EXISTS "${REACTOS_WOW64_GUEST_DIR}/CMakeCache.txt")
             file(STRINGS "${REACTOS_WOW64_GUEST_DIR}/CMakeCache.txt" _wow64_guest_nt
                  REGEX "^REACTOS_TARGET_NT:")
             string(REGEX REPLACE "^[^=]*=" "" _wow64_guest_nt "${_wow64_guest_nt}")
+            file(STRINGS "${REACTOS_WOW64_GUEST_DIR}/CMakeCache.txt" _wow64_guest_rostests
+                 REGEX "^ENABLE_ROSTESTS:")
+            string(REGEX REPLACE "^[^=]*=" "" _wow64_guest_rostests "${_wow64_guest_rostests}")
         endif()
-        if(NOT _wow64_guest_nt STREQUAL REACTOS_TARGET_NT)
+        if(NOT _wow64_guest_nt STREQUAL REACTOS_TARGET_NT OR
+           NOT _wow64_guest_rostests STREQUAL _wow64_host_rostests)
             message(STATUS "WoW64: configuring guest tree in ${REACTOS_WOW64_GUEST_DIR} "
-                           "(REACTOS_TARGET_NT ${REACTOS_TARGET_NT})")
+                           "(REACTOS_TARGET_NT ${REACTOS_TARGET_NT}, ENABLE_ROSTESTS ${_wow64_host_rostests})")
             # Configure the guest with the same toolchain file as this build.
             execute_process(
                 COMMAND ${_wow64_env} ${CMAKE_COMMAND}
@@ -503,6 +516,7 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
                         -DCMAKE_TOOLCHAIN_FILE=${_wow64_toolchain}
                         -DARCH=i386 -DSARCH=wow64
                         -DREACTOS_TARGET_NT=${REACTOS_TARGET_NT}
+                        -DENABLE_ROSTESTS=${_wow64_host_rostests}
                         -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
                 RESULT_VARIABLE _wow64_guest_status)
             if(NOT _wow64_guest_status EQUAL 0)
@@ -513,7 +527,8 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
             endif()
         endif()
         # Build only the user-mode payload that the packing in
-        # boot/CMakeLists.txt consumes (SysWOW64 + x86 winsxs). The guest's
+        # boot/CMakeLists.txt consumes (SysWOW64 + x86 winsxs, and with
+        # ENABLE_ROSTESTS the 32-bit tests). The guest's
         # kernel-side modules are filtered out of the payload anyway and do
         # not have to build under the WoW64-widened user-mode layouts.
         file(GLOB _wow64_guest_lsts "${REACTOS_WOW64_GUEST_DIR}/boot/livecd.*.lst")
@@ -543,6 +558,11 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
                    _wow64_name MATCHES "^kd.*\\.dll$" OR
                    _wow64_name STREQUAL "bootvid.dll" OR
                    _wow64_name STREQUAL "drvmain.sdb")
+                    continue()
+                endif()
+            elseif(_wow64_dest MATCHES "^reactos/bin/")
+                # 32-bit rostests; kernel-mode test drivers stay native-only.
+                if(_wow64_dest MATCHES "\\.sys$")
                     continue()
                 endif()
             elseif(NOT _wow64_dest MATCHES "^reactos/winsxs/")

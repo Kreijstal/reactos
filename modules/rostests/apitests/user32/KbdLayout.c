@@ -43,7 +43,7 @@ static void testLayout(
         goto Cleanup;
     }
 
-    if (!pKbdTbl->pusVSCtoVK)
+    if (!KBD_P(pKbdTbl->pusVSCtoVK))
     {
         ok(FALSE, "pusVSCtoVK table is NULL!\n");
         goto Cleanup;
@@ -60,8 +60,8 @@ static void testLayout(
     for (i = 0; i < pKbdTbl->bMaxVSCtoVK; ++i)
     {
         /* Make sure there are no Virtual Keys with zero value. */
-        if (pKbdTbl->pusVSCtoVK[i] == 0)
-            ok(FALSE, "Scan Code %u => Virtual Key %u\n", i, pKbdTbl->pusVSCtoVK[i]);
+        if (KBD_P(pKbdTbl->pusVSCtoVK)[i] == 0)
+            ok(FALSE, "Scan Code %u => Virtual Key %u\n", i, KBD_P(pKbdTbl->pusVSCtoVK)[i]);
     }
 
 Cleanup:

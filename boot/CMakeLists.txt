@@ -104,6 +104,23 @@ if((ARCH STREQUAL "amd64" OR ENABLE_FEX_ARM64EC) AND REACTOS_WOW64_GUEST_DIR)
             elseif(_wow64_cddest MATCHES "^reactos/winsxs/[^/]+$")
                 set(_wow64_cd_dest "reactos/winsxs")
                 set(_wow64_relpath "winsxs")
+            elseif(_wow64_cddest MATCHES "^reactos/bin/(.+/)?[^/]+$")
+                # The guest's 32-bit rostests (ENABLE_ROSTESTS) go to
+                # bin\wow64, next to the native ones, so the same tests run
+                # as WoW64 processes (rosautotest honours ROSAUTOTEST_DIR).
+                # Kernel-mode test drivers have no place in a 32-bit world.
+                if(_wow64_cddest MATCHES "\\.sys$")
+                    continue()
+                endif()
+                set(_wow64_sub "${CMAKE_MATCH_1}")
+                string(REGEX REPLACE "/$" "" _wow64_sub "${_wow64_sub}")
+                if(_wow64_sub)
+                    set(_wow64_cd_dest "reactos/bin/wow64/${_wow64_sub}")
+                    string(REPLACE "/" "\\" _wow64_relpath "bin/wow64/${_wow64_sub}")
+                else()
+                    set(_wow64_cd_dest "reactos/bin/wow64")
+                    set(_wow64_relpath "bin\\wow64")
+                endif()
             else()
                 continue()
             endif()

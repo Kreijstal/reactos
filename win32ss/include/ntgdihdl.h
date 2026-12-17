@@ -13,17 +13,32 @@
 
 #include <winddi.h>
 
-/* WoW64 cast macros: identity on native builds, pointer-width conversion on WoW64 */
-#ifndef WOW64_CAST_TO_PTR
+/* WoW64 cast macros: identity on native builds, pointer-width conversion on WoW64.
+ * ntuser.h defines the TO_ pair itself, so each one is guarded on its own. */
 #if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
+#ifndef WOW64_CAST_TO_PTR
 #define WOW64_CAST_TO_PTR(x) (x)
-#define WOW64_CAST_FROM_PTR(x) (x)
+#endif
+#ifndef WOW64_CAST_TO_HANDLE
 #define WOW64_CAST_TO_HANDLE(x) (x)
+#endif
+#ifndef WOW64_CAST_FROM_PTR
+#define WOW64_CAST_FROM_PTR(x) (x)
+#endif
+#ifndef WOW64_CAST_FROM_HANDLE
 #define WOW64_CAST_FROM_HANDLE(x) (x)
+#endif
 #else
+#ifndef WOW64_CAST_TO_PTR
 #define WOW64_CAST_TO_PTR(x) ((PVOID)(ULONG_PTR)(x))
-#define WOW64_CAST_FROM_PTR(x) ((UINT64)(ULONG_PTR)(x))
+#endif
+#ifndef WOW64_CAST_TO_HANDLE
 #define WOW64_CAST_TO_HANDLE(x) ((HANDLE)(ULONG_PTR)(x))
+#endif
+#ifndef WOW64_CAST_FROM_PTR
+#define WOW64_CAST_FROM_PTR(x) ((UINT64)(ULONG_PTR)(x))
+#endif
+#ifndef WOW64_CAST_FROM_HANDLE
 #define WOW64_CAST_FROM_HANDLE(x) ((UINT64)(ULONG_PTR)(x))
 #endif
 #endif
