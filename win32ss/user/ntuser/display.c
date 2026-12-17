@@ -967,8 +967,8 @@ UserpApplyRegistrySettings(
 /**
  * @brief
  * A display joins or leaves the desktop. As on Windows, a mode without a
- * size (DM_PELSWIDTH and DM_PELSHEIGHT both 0) takes a display off the
- * desktop, and a mode for a display that is not on the desktop puts it on.
+ * size (DM_PELSWIDTH and DM_PELSHEIGHT both 0) and with DM_POSITION takes a
+ * display off the desktop, and a mode for a display that is not on the desktop puts it on.
  * The registry holds which displays the desktop has (Attach.ToDesktop) and
  * where (Attach.RelativeX/Y); with CDS_NORESET, ChangeDisplaySettingsEx(NULL,
  * NULL, NULL, 0, NULL) applies that later.
@@ -1007,18 +1007,19 @@ UserpChangeDisplayAttachment(
         PDEVOBJ_vRelease(ppdev);
     }
 
-    bDetach = (pdm->dmFields & (DM_PELSWIDTH | DM_PELSHEIGHT)) == (DM_PELSWIDTH | DM_PELSHEIGHT) &&
+    /* Without DM_POSITION, a mode without a size keeps the current size */
+    bDetach = (pdm->dmFields & (DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT)) == (DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT) &&
               pdm->dmPelsWidth == 0 && pdm->dmPelsHeight == 0;
     if (bAttached && !bDetach)
         return DISP_CHANGE_SUCCESSFUL;
 
     *pbHandled = TRUE;
 
+    /* The primary display cannot leave the desktop: as on Windows, saving
+     * that succeeds, and the desktop keeps it (MDEVOBJ_Create always takes
+     * the primary display) */
     if (bDetach && bPrimary)
-    {
-        ERR("The primary display cannot leave the desktop\n");
-        return DISP_CHANGE_BADPARAM;
-    }
+        WARN("The primary display stays on the desktop\n");
 
     if (!bDetach)
     {
@@ -1093,9 +1094,14 @@ UserChangeDisplaySettings(
     //PDESKTOP pdesk;
     PDEVMODEW newDevMode = NULL;
 
-    /* Neither a display nor a mode: the registry settings of all displays */
-    if (!pustrDevice && !pdm && !(flags & (CDS_TEST | CDS_NORESET)))
+    /* No mode: the registry settings of all displays, also when a display
+     * is named (as on Windows, that is how a saved change of it applies) */
+    if (!pdm && !(flags & (CDS_TEST | CDS_NORESET)))
+    {
+        if (pustrDevice && !EngpFindGraphicsDevice(pustrDevice, 0))
+            return DISP_CHANGE_BADPARAM;
         return UserpApplyRegistrySettings(flags);
+    }
 
     /* If no DEVMODE is given, use registry settings */
     if (!pdm)
@@ -1180,6 +1186,9 @@ UserChangeDisplaySettings(
             /* Store the settings */
             RegWriteDisplaySettings(hkey, newDevMode);
             RegWriteDisplayPosition(hkey, &dm);
+
+            /* The display is on the desktop */
+            RegWriteDWORD(hkey, L"Attach.ToDesktop", 1);
 
             /* Close the registry key */
             ZwClose(hkey);
