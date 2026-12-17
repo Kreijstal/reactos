@@ -12,6 +12,11 @@
 #define NDEBUG
 #include <debug.h>
 
+/*
+ * ProcessMachine is the machine a WoW64 process emulates, and
+ * IMAGE_FILE_MACHINE_UNKNOWN for any other process (the current one too),
+ * as IsWow64Process2 reports it. NativeMachine is the kernel's.
+ */
 NTSTATUS
 NTAPI
 RtlWow64GetProcessMachines(
@@ -22,36 +27,22 @@ RtlWow64GetProcessMachines(
     NTSTATUS Status;
     ULONG_PTR Wow64Info;
 
-    /* Check if the caller wants the current process */
-    if (ProcessHandle == NtCurrentProcess())
+    Status = NtQueryInformationProcess(ProcessHandle,
+                                       ProcessWow64Information,
+                                       &Wow64Info,
+                                       sizeof(Wow64Info),
+                                       NULL);
+    if (!NT_SUCCESS(Status))
     {
-        /* Easy: process machine is current architecture */
-        *ProcessMachine  = IMAGE_FILE_MACHINE_NATIVE;
+        return Status;
     }
-    else if (SharedUserData->ImageNumberLow == IMAGE_FILE_MACHINE_AMD64)
-    {
-        /* Kernel architecture is AMD64, query whether the process is WOW64 */
-        Status = NtQueryInformationProcess(ProcessHandle,
-                                           ProcessWow64Information,
-                                           &Wow64Info,
-                                           sizeof(Wow64Info),
-                                           NULL);
-        if (!NT_SUCCESS(Status))
-        {
-            return Status;
-        }
 
-        *ProcessMachine = Wow64Info ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_AMD64;
-    }
-    else
-    {
-        /* kernel is something else, assume no WOW64 */
-        *ProcessMachine  = IMAGE_FILE_MACHINE_NATIVE;
-    }
+    /* x86 is the only machine ReactOS emulates */
+    *ProcessMachine = Wow64Info ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_UNKNOWN;
 
     if (NativeMachine != NULL)
     {
-        /* The kernel stores it's native architecture in this field */
+        /* The kernel stores its native architecture in this field */
         *NativeMachine = SharedUserData->ImageNumberLow;
     }
 
