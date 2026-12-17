@@ -15,11 +15,24 @@
  *   register state at unload; a channel's context must carry it.
  * - PFIFO: channel bind/enable, runlist, USERD PUT through BAR1, GPFIFO and
  *   push buffer fetch through the channel's VM, host methods (SET_OBJECT,
- *   semaphore release), and per class M2MF copies/pushes and the 3D
- *   CLEAR_BUFFERS of a linear colour target.
+ *   semaphore release and acquire), per class M2MF copies/pushes between
+ *   pitch and block-linear surfaces, the 3D CLEAR_BUFFERS of 32-bit colour
+ *   targets (pitch or block-linear) and 3D QUERY_GET reports. Other 3D,
+ *   2D and compute methods are stored, not executed: draws, macros and
+ *   depth clears change no pixels.
+ * - Software methods: a method on subchannel 5-7 or on one with no object
+ *   stops the PBDMA with EMPTY_SUBC; writing 0x80600008 to 0x0400c0 and
+ *   clearing the status skips it and the channel goes on from the next
+ *   method (gf100_fifo_intr_pbdma). Interrupt status is level: 0x25a0 and
+ *   0x2100 come back while 0x040108 is set.
  * - Faults: MMU faults (unit, address, reason in 0x2800+), PBDMA empty
  *   subchannel, a context load the driver did not set up, and injected
- *   ones: a hung PGRAPH, a dead FECS, a zapped PTE.
+ *   ones: a hung PGRAPH, a dead FECS, a zapped PTE, and a paused PFIFO
+ *   that leaves work queued until the test runs it.
+ *
+ * Block-linear layout: 64-byte x 8-row GOBs, (8 << y) rows per block,
+ * GOBs row-major inside; only the model itself and the GPU agree on it, the
+ * CPU never touches a tiled surface directly.
  *
  * It models the documented behaviour as Linux nouveau and envytools
  * describe it; it shares no code with gpu_gf100.c.
@@ -37,6 +50,7 @@ typedef struct {
 	int HangGr;      /* PGRAPH stops at its first method and never idles */
 	int FecsDead;    /* the HUB fuc never reports ready */
 	u64 ZapVa;       /* PTE of this VA cleared before the first clear */
+	int Paused;      /* USERD PUT does not run the channel */
 	/* VRAM write tracking: sequence of the last CPU store per page */
 	u32 Seq;
 	u32 *PageSeq;
@@ -57,14 +71,18 @@ typedef struct {
 		u32 Subc[8];
 		int CtxChecked, CtxOk, Stalled;
 		u32 SemA, SemB, SemC;
+		/* where the PBDMA stopped inside a GPFIFO entry */
+		int Resume, Skip;
+		u32 W, Hdr, Left, Op, Sub, Mthd;
 	} Ch[128];
 	u32 M2mf[0x400 / 4 * 4];
 	u32 Thr[0x4000 / 4];
-	u32 PushWords, PushOut;
+	u32 PushWords, PushOut, PushExec;
 	u64 PushDst;
 	int Hung;
 	/* results */
 	u32 Fetches, Methods, Releases, Copies, Clears, Faults, Flushes, Invalidates;
+	u32 Queries, SwMethods, Macros, Draws, Unmodeled;
 	u32 Violations;
 	char Why[512];
 	u32 DispWrites; /* writes to display registers */
@@ -426,86 +444,187 @@ GmUnorm8(u32 V)
 	return (u32)(F * 255.0f + 0.5f);
 }
 
-static void
-GmClear(u32 Chid, u64 Inst, u32 Data)
+/* Byte offset of (x bytes, y, z) in a block-linear surface of Pitch bytes
+ * and Height rows, tile mode M (NVC0_TILE_MODE_Y/Z). */
+static u64
+GmTiled(u32 M, u32 Pitch, u32 Height, u32 X, u32 Y, u32 Z)
 {
-	const u32 *T = Gm.Thr;
-	u64 Rt = (u64)T[0x800 / 4] << 32 | T[0x804 / 4], A;
-	u32 Pitch = T[0x808 / 4], H = T[0x80c / 4], Fmt = T[0x810 / 4], Tile = T[0x814 / 4];
+	u32 Bw = 64u << (M & 0xf), Bh = 8u << (M >> 4 & 0xf), Bd = 1u << (M >> 8 & 0xf);
+	u32 PerRow = (Pitch + Bw - 1) / Bw, Rows = (Height + Bh - 1) / Bh;
+	u64 Block = (u64)Bw * Bh * Bd, Idx;
+	u32 Gx = (X % Bw) / 64, Gy = (Y % Bh) / 8;
+
+	Idx = ((u64)(Z / Bd) * Rows + Y / Bh) * PerRow + X / Bw;
+	return Idx * Block + (u64)(Z % Bd) * Bw * Bh +
+	       ((u64)Gx * (Bh / 8) + Gy) * 512 + (Y % 8) * 64 + (X % 64);
+}
+
+static void
+GmClearRt(u32 Chid, u64 Inst, u32 Data, u32 Rt)
+{
+	const u32 *T = Gm.Thr, *R = &Gm.Thr[(0x800 + Rt * 0x40) / 4];
+	u64 Base = (u64)R[0] << 32 | R[1], A;
+	u32 Horiz = R[2], H = R[3], Fmt = R[4], Tile = R[5];
 	u32 Sx = T[0xff4 / 4] & 0xffff, Sw = T[0xff4 / 4] >> 16;
 	u32 Sy = T[0xff8 / 4] & 0xffff, Sh = T[0xff8 / 4] >> 16;
-	u32 Mask = T[0xf90 / 4] ? T[0x1a00 / 4] : 0, Px, x, y, Old, New;
+	u32 Mask = T[(0x1a00 + (T[0xf90 / 4] ? 0 : Rt * 4)) / 4], W, Px, Keep = 0, x, y;
+	u32 C[4];
 
-	Gm.Clears++;
-	Gm.ClearNs = Gm.S->Ns;
-	if ((Data & 0x3c) != 0x3c || (Data >> 6 & 0xf) || T[0x121c / 4] != 1 || T[0x1538 / 4] ||
-	    T[0x15d0 / 4] || !(Tile & 0x1000) || Fmt != 0xcf || T[0x1558 / 4] != 1) {
-		GmViolation("clear %x with RT_CONTROL %x ZETA %x MS %x tile %x fmt %x cond %x", Data,
-			    T[0x121c / 4], T[0x1538 / 4], T[0x15d0 / 4], Tile, Fmt, T[0x1558 / 4]);
+	C[0] = GmUnorm8(T[0xd80 / 4]);
+	C[1] = GmUnorm8(T[0xd84 / 4]);
+	C[2] = GmUnorm8(T[0xd88 / 4]);
+	C[3] = GmUnorm8(T[0xd8c / 4]);
+	switch (Fmt) {
+	case 0xcf: case 0xd0: case 0xe6: /* BGRA8, BGRA8_SRGB, BGRX8 */
+		Px = C[3] << 24 | C[0] << 16 | C[1] << 8 | C[2];
+		if (!(Data & 0x04) || !(Mask & 0x0001)) Keep |= 0x00ff0000;
+		if (!(Data & 0x10) || !(Mask & 0x0100)) Keep |= 0x000000ff;
+		break;
+	case 0xd5: case 0xd6: case 0xf9: /* RGBA8, RGBA8_SRGB, RGBX8 */
+		Px = C[3] << 24 | C[2] << 16 | C[1] << 8 | C[0];
+		if (!(Data & 0x04) || !(Mask & 0x0001)) Keep |= 0x000000ff;
+		if (!(Data & 0x10) || !(Mask & 0x0100)) Keep |= 0x00ff0000;
+		break;
+	default:
+		Gm.Unmodeled++;
 		return;
 	}
-	Px = GmUnorm8(T[0xd8c / 4]) << 24 | GmUnorm8(T[0xd80 / 4]) << 16 |
-	     GmUnorm8(T[0xd84 / 4]) << 8 | GmUnorm8(T[0xd88 / 4]);
+	if (!(Data & 0x08) || !(Mask & 0x0010)) Keep |= 0x0000ff00;
+	if (!(Data & 0x20) || !(Mask & 0x1000)) Keep |= 0xff000000;
+	W = Tile & 0x1000 ? Horiz / 4 : Horiz;
 	for (y = Sy; y < Sy + Sh && y < H; y++) {
-		for (x = Sx; x < Sx + Sw && x * 4 < Pitch; x++) {
+		for (x = Sx; x < Sx + Sw && x < W; x++) {
 			if (T[0xe00 / 4] & 1) {
 				u32 Ex = T[0xe04 / 4], Ey = T[0xe08 / 4];
 				if (x < (Ex & 0xffff) || x >= Ex >> 16 || y < (Ey & 0xffff) || y >= Ey >> 16)
 					continue;
 			}
-			if (!GmXlat(Chid, Inst, Rt + (u64)y * Pitch + x * 4, &A, 0, 1, 0x0f))
+			A = Base + (Tile & 0x1000 ? (u64)y * Horiz + x * 4 :
+				    GmTiled(Tile, W * 4, H, x * 4, y, 0));
+			if (!GmXlat(Chid, Inst, A, &A, 0, 1, 0x0f))
 				return;
-			Old = GmRd(A);
-			New = Old;
-			if (Mask & 0x0001) New = (New & ~0x00ff0000u) | (Px & 0x00ff0000u);
-			if (Mask & 0x0010) New = (New & ~0x0000ff00u) | (Px & 0x0000ff00u);
-			if (Mask & 0x0100) New = (New & ~0x000000ffu) | (Px & 0x000000ffu);
-			if (Mask & 0x1000) New = (New & ~0xff000000u) | (Px & 0xff000000u);
-			GmWr(A, New);
+			GmWr(A, (GmRd(A) & Keep) | (Px & ~Keep));
 		}
 	}
+}
+
+static void
+GmClear(u32 Chid, u64 Inst, u32 Data)
+{
+	const u32 *T = Gm.Thr;
+	u32 Rt = Data >> 6 & 0xf;
+
+	Gm.Clears++;
+	Gm.ClearNs = Gm.S->Ns;
+	if (T[0x1538 / 4] && (Data & 3))
+		Gm.Unmodeled++; /* depth/stencil: no pixels in the model */
+	if (!(Data & 0x3c))
+		return;
+	if (Rt >= (T[0x121c / 4] & 0xf) || T[0x15d0 / 4]) {
+		GmViolation("clear %x of RT %u with RT_CONTROL %x MS %x", Data, Rt, T[0x121c / 4],
+			    T[0x15d0 / 4]);
+		return;
+	}
+	if (T[0x1558 / 4] != 1) { /* COND_MODE not ALWAYS */
+		Gm.Unmodeled++;
+		return;
+	}
+	GmClearRt(Chid, Inst, Data, Rt);
+}
+
+/* A report: 4 bytes (Short) or 16 (value, 0, timestamp). */
+static int
+GmReport(u32 Chid, u64 Inst, u64 Va, u32 Value, int Short)
+{
+	u64 A;
+	if ((Va & (Short ? 3 : 15)) || !GmXlat(Chid, Inst, Va, &A, 0, 1, 0x0f))
+		return 0;
+	GmWr(A, Value);
+	if (!Short) {
+		GmWr(A + 4, 0);
+		GmWr(A + 8, (u32)Gm.S->Ns);
+		GmWr(A + 12, (u32)(Gm.S->Ns >> 32));
+	}
+	Gm.Queries++;
+	return 1;
+}
+
+/* Address of byte X of line Y of an M2MF side: In 1 for the source. */
+static u64
+GmM2mfAddr(int In, u64 Base, u32 Exec, u32 X, u32 Y)
+{
+	const u32 *M = Gm.M2mf;
+	if (Exec & (In ? 0x10 : 0x100))
+		return Base + (u64)Y * M[(In ? 0x314 : 0x318) / 4] + X;
+	if (In)
+		return Base + GmTiled(M[0x204 / 4], M[0x208 / 4], M[0x20c / 4], M[0x344 / 4] + X,
+				      M[0x348 / 4] + Y, M[0x214 / 4]);
+	return Base + GmTiled(M[0x220 / 4], M[0x224 / 4], M[0x228 / 4], M[0x34c / 4] + X,
+			      M[0x350 / 4] + Y, M[0x230 / 4]);
+}
+
+static int
+GmM2mfQuery(u32 Chid, u64 Inst, u32 Exec)
+{
+	const u32 *M = Gm.M2mf;
+	if ((Exec & 0x3000) != 0x2000)
+		return 1;
+	return GmReport(Chid, Inst, (u64)M[0x32c / 4] << 32 | M[0x330 / 4], M[0x334 / 4],
+			!!(Exec & 0x00100000));
 }
 
 static int
 GmM2mf(u32 Chid, u64 Inst, u32 Mthd, u32 Data)
 {
-	u32 *M = Gm.M2mf, Len, i;
+	u32 *M = Gm.M2mf, Len, Lines, i, l;
 	u64 In, Out, A, B;
 
-	M[Mthd / 4] = Data;
+	if (Mthd >= 0x400)
+		return GmViolation("M2MF method %x", Mthd), 0;
 	if (Mthd == 0x304) {
 		if (!Gm.PushWords)
 			return GmViolation("M2MF DATA without a push EXEC"), 0;
-		if (!GmXlat(Chid, Inst, Gm.PushDst + Gm.PushOut * 4, &A, 0, 1, 0x0f))
+		Len = M[0x31c / 4];
+		if (!GmXlat(Chid, Inst, GmM2mfAddr(0, Gm.PushDst, Gm.PushExec,
+						   (Gm.PushOut * 4) % Len, (Gm.PushOut * 4) / Len),
+			    &A, 0, 1, 0x0f))
 			return 0;
 		GmWr(A, Data);
 		Gm.PushOut++;
-		Gm.PushWords--;
+		if (!--Gm.PushWords)
+			return GmM2mfQuery(Chid, Inst, Gm.PushExec);
 		return 1;
 	}
+	M[Mthd / 4] = Data;
 	if (Mthd != 0x300)
 		return 1;
 	Out = (u64)M[0x238 / 4] << 32 | M[0x23c / 4];
 	In = (u64)M[0x30c / 4] << 32 | M[0x310 / 4];
 	Len = M[0x31c / 4];
-	if ((Data & 0x110) != 0x110 || M[0x320 / 4] != 1 || (Len & 3))
-		return GmViolation("M2MF EXEC %x lines %u length %u", Data, M[0x320 / 4], Len), 0;
+	Lines = M[0x320 / 4];
+	if (!Len || !Lines || (Len & 3) || (Data & ~0x00133111u))
+		return GmViolation("M2MF EXEC %x lines %u length %u", Data, Lines, Len), 0;
 	if (Data & 1) {
 		Gm.PushDst = Out;
-		Gm.PushWords = Len / 4;
+		Gm.PushExec = Data;
+		Gm.PushWords = Len / 4 * Lines;
 		Gm.PushOut = 0;
 		return 1;
 	}
 	Gm.Copies++;
-	for (i = 0; i < Len; i += 4) {
-		if (!GmXlat(Chid, Inst, In + i, &A, 0, 0, 0x0f) ||
-		    !GmXlat(Chid, Inst, Out + i, &B, 0, 1, 0x0f))
-			return 0;
-		GmWr(B, GmRd(A));
+	for (l = 0; l < Lines; l++) {
+		for (i = 0; i < Len; i += 4) {
+			if (!GmXlat(Chid, Inst, GmM2mfAddr(1, In, Data, i, l), &A, 0, 0, 0x0f) ||
+			    !GmXlat(Chid, Inst, GmM2mfAddr(0, Out, Data, i, l), &B, 0, 1, 0x0f))
+				return 0;
+			GmWr(B, GmRd(A));
+		}
 	}
-	return 1;
+	return GmM2mfQuery(Chid, Inst, Data);
 }
 
+/* The PBDMA stops on a method it cannot route; the status register is
+ * level and holds 0x25a0 and 0x2100 up (GmWrite). */
 static void
 GmPbdmaError(u32 Chid, u32 Stat, u32 Subc, u32 Mthd, u32 Data)
 {
@@ -516,22 +635,41 @@ GmPbdmaError(u32 Chid, u32 Stat, u32 Subc, u32 Mthd, u32 Data)
 	REG(Gm.S, 0x0025a0) |= 1;
 	REG(Gm.S, 0x002100) |= 0x20000000;
 	Gm.Ch[Chid].Stalled = 1;
+	if (Stat == 0x00800000)
+		Gm.SwMethods++;
 }
 
-/* One method; 0 stalls the channel. */
+static int
+GmIsClass(u32 Data)
+{
+	static const u32 Classes[] = GM_GR_CLASSES;
+	u32 i;
+	for (i = 0; i < 4; i++)
+		if (Classes[i] == Data)
+			return 1;
+	return 0;
+}
+
+/* One method; 0 stops the channel (Stalled: a PBDMA error the driver can
+ * skip; otherwise for good). */
 static int
 GmMethod(u32 Chid, u64 Inst, u32 Subc, u32 Mthd, u32 Data)
 {
-	static const u32 Classes[] = GM_GR_CLASSES;
-	u32 Cls, i;
+	u32 Cls;
 	u64 A;
 
 	Gm.Methods++;
+	if (Mthd >= 0x100 || Mthd == 0x0000) {
+		Cls = Gm.Ch[Chid].Subc[Subc];
+		/* Subchannels 5-7 belong to software (gf100_fifo_swmthd). */
+		if (Subc >= 5 || (Mthd && !Cls) || (!Mthd && !GmIsClass(Data))) {
+			if (Subc < 5 && !Mthd)
+				return GmViolation("SET_OBJECT %x on subchannel %u", Data, Subc), 0;
+			GmPbdmaError(Chid, 0x00800000, Subc, Mthd, Data); /* EMPTY_SUBC */
+			return 0;
+		}
+	}
 	if (Mthd == 0x0000) {
-		for (i = 0; i < 4 && Classes[i] != Data; i++)
-			;
-		if (i == 4)
-			return GmViolation("SET_OBJECT %x", Data), 0;
 		if (!GmCtxLoad(Chid, Inst))
 			return 0;
 		if (Gm.HangGr) {
@@ -550,12 +688,20 @@ GmMethod(u32 Chid, u64 Inst, u32 Subc, u32 Mthd, u32 Data)
 		case 0x14: Gm.Ch[Chid].SemB = Data; return 1;
 		case 0x18: Gm.Ch[Chid].SemC = Data; return 1;
 		case 0x1c:
+			A = (u64)(Gm.Ch[Chid].SemA & 0xff) << 32 | Gm.Ch[Chid].SemB;
+			if ((Data & 7) == 1) { /* ACQUIRE equal: the model cannot wait */
+				if ((A & 3) || !GmXlat(Chid, Inst, A, &A, 7, 0, 0x06))
+					return 0;
+				if (GmRd(A) != Gm.Ch[Chid].SemC)
+					return GmViolation("semaphore acquire of %x would block (%x)",
+							   Gm.Ch[Chid].SemC, GmRd(A)), 0;
+				return 1;
+			}
 			if ((Data & 7) != 2 || (Data & 0x01100000))
 				return GmViolation("SEMAPHORED %x: only 16-byte release with WFI", Data), 0;
 			/* WFI: waits for every engine of the channel to idle. */
 			if (Gm.Hung)
 				return 0;
-			A = (u64)(Gm.Ch[Chid].SemA & 0xff) << 32 | Gm.Ch[Chid].SemB;
 			if ((A & 0xf) || !GmXlat(Chid, Inst, A, &A, 7, 1, 0x06))
 				return 0;
 			GmWr(A + 4, 0);
@@ -564,14 +710,12 @@ GmMethod(u32 Chid, u64 Inst, u32 Subc, u32 Mthd, u32 Data)
 			GmWr(A, Gm.Ch[Chid].SemC);
 			Gm.Releases++;
 			return 1;
+		case 0x20: /* NON_STALL_INTERRUPT */
+			return 1;
 		}
 		return GmViolation("host method %x", Mthd), 0;
 	}
 	Cls = Gm.Ch[Chid].Subc[Subc];
-	if (!Cls) {
-		GmPbdmaError(Chid, 0x00800000, Subc, Mthd, Data); /* EMPTY_SUBC */
-		return 0;
-	}
 	if (Gm.Hung)
 		return 0;
 	if (Cls == 0x9039)
@@ -580,7 +724,12 @@ GmMethod(u32 Chid, u64 Inst, u32 Subc, u32 Mthd, u32 Data)
 		if (Mthd >= sizeof(Gm.Thr))
 			return GmViolation("3D method %x", Mthd), 0;
 		Gm.Thr[Mthd / 4] = Data;
-		if (Mthd == 0x19d0) {
+		if (Mthd >= 0x3800) {
+			Gm.Macros += !(Mthd & 4);
+			return 1;
+		}
+		switch (Mthd) {
+		case 0x19d0:
 			if (Gm.ZapVa) {
 				u64 Pd = (u64)GmRd(Inst + 0x204) << 32 | GmRd(Inst + 0x200);
 				u64 Pt = (u64)(GmRd(Pd + (Gm.ZapVa >> 27) * 8 + 4) & ~0xfu) << 8;
@@ -588,9 +737,20 @@ GmMethod(u32 Chid, u64 Inst, u32 Subc, u32 Mthd, u32 Data)
 			}
 			GmClear(Chid, Inst, Data);
 			return !Gm.Ch[Chid].Stalled;
+		case 0x1b0c: /* QUERY_GET */
+			if ((Data & 3) == 1) /* SYNC: wait for the value */
+				return GmViolation("QUERY_GET sync %x", Data), 0;
+			return GmReport(Chid, Inst, (u64)Gm.Thr[0x1b00 / 4] << 32 | Gm.Thr[0x1b04 / 4],
+					(Data & 0x0f800000) ? 0 : Gm.Thr[0x1b08 / 4],
+					!!(Data & 0x10000000));
+		case 0x1438: case 0x15e0: case 0x1700: case 0x1704: /* draws */
+			Gm.Draws++;
+			return 1;
 		}
 		return 1;
 	}
+	if (Mthd >= 0x4000)
+		return GmViolation("method %x of class %x", Mthd, Cls), 0;
 	return 1;
 }
 
@@ -602,7 +762,7 @@ GmRunChannel(u32 Chid)
 	u32 Get, Put, Nr, i, Listed = 0;
 
 	if (!(REG(Gm.S, 0x000200) & 0x100) || !(REG(Gm.S, 0x002200) & 1) || !(Bind & 0x80000000) ||
-	    !(En & 1) || Gm.Ch[Chid].Stalled)
+	    !(En & 1) || Gm.Ch[Chid].Stalled || Gm.Paused)
 		return;
 	for (i = 0; i < Gm.RunCount; i++)
 		Listed |= Gm.Run[i] == Chid;
@@ -620,7 +780,7 @@ GmRunChannel(u32 Chid)
 	if (Put >= Nr || Get >= Nr)
 		return GmViolation("GPFIFO GET %u PUT %u of %u", Get, Put, Nr);
 	while (Get != Put && !Gm.Ch[Chid].Stalled) {
-		u32 E0, E1, Words, w, Hdr = 0, Left = 0, Op = 0, Subc = 0, Mthd = 0;
+		u32 E0, E1, Words, w = 0, Hdr = 0, Left = 0, Op = 0, Subc = 0, Mthd = 0;
 		if (!GmXlat(Chid, Inst, Gp + Get * 8, &A, 7, 0, 0x06))
 			return;
 		GmCheckFlushed(A, "GPFIFO entry");
@@ -628,9 +788,20 @@ GmRunChannel(u32 Chid)
 		E1 = GmRd(A + 4);
 		Push = (u64)(E1 & 0xff) << 32 | (E0 & ~3u);
 		Words = E1 >> 10 & 0x1fffff;
-		Gm.Fetches++;
-		for (w = 0; w < Words; w++) {
+		if (Gm.Ch[Chid].Resume) {
+			w = Gm.Ch[Chid].W;
+			Hdr = Gm.Ch[Chid].Hdr;
+			Left = Gm.Ch[Chid].Left;
+			Op = Gm.Ch[Chid].Op;
+			Subc = Gm.Ch[Chid].Sub;
+			Mthd = Gm.Ch[Chid].Mthd;
+			Gm.Ch[Chid].Resume = 0;
+		} else {
+			Gm.Fetches++;
+		}
+		for (; w < Words; w++) {
 			u32 D;
+			int Ok;
 			if (!GmXlat(Chid, Inst, Push + w * 4, &A, 7, 0, 0x06))
 				return;
 			GmCheckFlushed(A, "push buffer");
@@ -643,19 +814,31 @@ GmRunChannel(u32 Chid)
 				Left = Hdr >> 16 & 0x1fff;
 				if (Op == 4) { /* immediate */
 					Left = 0;
-					if (!GmMethod(Chid, Inst, Subc, Mthd, Hdr >> 16 & 0x1fff))
-						return;
+					Ok = GmMethod(Chid, Inst, Subc, Mthd, Hdr >> 16 & 0x1fff);
+				} else if ((Op != 1 && Op != 3 && Op != 5) || !Left) {
+					return GmViolation("push header %08x", Hdr);
+				} else {
 					continue;
 				}
-				if ((Op != 1 && Op != 3 && Op != 5) || !Left)
-					return GmViolation("push header %08x", Hdr);
-				continue;
+			} else {
+				Ok = GmMethod(Chid, Inst, Subc, Mthd, D);
+				if (Op == 1 || (Op == 5 && Mthd == ((Hdr & 0xfff) << 2)))
+					Mthd += 4;
+				Left--;
 			}
-			if (!GmMethod(Chid, Inst, Subc, Mthd, D))
+			if (!Ok) {
+				/* A skipped method resumes after itself. */
+				if (Gm.Ch[Chid].Stalled) {
+					Gm.Ch[Chid].Resume = 1;
+					Gm.Ch[Chid].W = w + 1;
+					Gm.Ch[Chid].Hdr = Hdr;
+					Gm.Ch[Chid].Left = Left;
+					Gm.Ch[Chid].Op = Op;
+					Gm.Ch[Chid].Sub = Subc;
+					Gm.Ch[Chid].Mthd = Mthd;
+				}
 				return;
-			if (Op == 1 || (Op == 5 && Mthd == ((Hdr & 0xfff) << 2)))
-				Mthd += 4;
-			Left--;
+			}
 		}
 		if (Left)
 			return GmViolation("push packet runs past its GPFIFO entry");
@@ -736,10 +919,27 @@ GmWrite(SIM *S, u32 A, u32 D)
 		GmGrHash(A, D);
 	}
 	switch (A) {
-	/* Interrupt status: write 1 to clear. */
-	case 0x002100: case 0x00259c: case 0x0025a0: case 0x040108: case 0x400100:
+	/* Interrupt status: write 1 to clear; PBDMA status is level. */
+	case 0x002100: case 0x00259c: case 0x0025a0: case 0x040108: case 0x400100: {
+		u32 Ch = REG(S, 0x040120) & 0x7f;
 		REG(S, A) &= ~D;
+		if (A == 0x040108 && !REG(S, A) && Gm.Ch[Ch].Stalled && Gm.Ch[Ch].Skip) {
+			/* The method was skipped: the PBDMA goes on. */
+			Gm.Ch[Ch].Stalled = Gm.Ch[Ch].Skip = 0;
+			GmRunChannel(Ch);
+		}
+		if (REG(S, 0x040108))
+			REG(S, 0x0025a0) |= 1;
+		if (REG(S, 0x0025a0))
+			REG(S, 0x002100) |= 0x20000000;
 		return 1;
+	}
+	case 0x0400c0:
+		if (D == 0x80600008 && REG(S, 0x040108)) {
+			Gm.Ch[REG(S, 0x040120) & 0x7f].Skip = 1;
+			return 1;
+		}
+		return 0;
 	case 0x000200:
 		if (Pmc & ~D & 0x100)
 			GmResetFifo();
@@ -832,6 +1032,10 @@ GmWrite(SIM *S, u32 A, u32 D)
 static u32
 GmRead(SIM *S, u32 A, u32 V)
 {
+	if (A == 0x009400) /* PTIMER: nanoseconds */
+		return (u32)S->Ns;
+	if (A == 0x009410)
+		return (u32)(S->Ns >> 32);
 	if ((A == 0x4091c4 || A == 0x41a1c4)) {
 		int F = A == 0x41a1c4;
 		u32 R = Gm.Dmem[F][(Gm.DmemPtr[F] / 4) % 0x800];
