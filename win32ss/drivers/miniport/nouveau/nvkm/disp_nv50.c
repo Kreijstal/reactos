@@ -75,7 +75,7 @@
  * VRAM access through the PRAMIN window (BAR0 + 0x700000, 1 MiB)
  *****************************************************************************/
 
-static void
+void
 nv_vram_wr32(struct nv_disp *disp, u64 addr, u32 data)
 {
 	struct nvkm_device *device = disp->device;
@@ -88,7 +88,7 @@ nv_vram_wr32(struct nv_disp *disp, u64 addr, u32 data)
 	nvkm_wr32(device, 0x700000 + (u32)(addr & 0xfffff), data);
 }
 
-static u32
+u32
 nv_vram_rd32(struct nv_disp *disp, u64 addr)
 {
 	struct nvkm_device *device = disp->device;
@@ -102,7 +102,7 @@ nv_vram_rd32(struct nv_disp *disp, u64 addr)
 }
 
 /* nvkm_bar_flush(): make host writes visible to the GPU. */
-static void
+void
 nv_flush(struct nv_disp *disp)
 {
 	nvkm_wr32(disp->device, 0x070000, 0x00000001);
@@ -160,6 +160,48 @@ nv_bar1_init(struct nv_disp *disp, u64 vram, u32 size)
 
 	/* gf100_bar_bar1_init() */
 	nvkm_wr32(device, 0x001704, 0x80000000 | (u32)(inst >> 12));
+	disp->bar1_size = disp->bar1_scanout = size;
+	return 0;
+}
+
+/*
+ * Map VRAM into BAR1 above the scanout surfaces (nvkm_vmm_get +
+ * nvkm_memory_map on the BAR1 VM): PTEs for [offset, offset + size), the
+ * PTEs of any new gap cleared, the VM limit raised if needed. The surface
+ * PTEs are never touched; a range above them may be mapped again.
+ */
+int
+nv_bar1_map(struct nv_disp *disp, u32 offset, u64 vram, u32 size)
+{
+	struct nvkm_device *device = disp->device;
+	const u64 pt = disp->layout.bar1_inst + 0x1000 + 0x10000;
+	u32 i, end = offset + size;
+
+	if (!disp->bar1_size || (offset | size) & 0xfff || !size ||
+	    end < offset || end > 0x8000u << 12 || offset < disp->bar1_scanout)
+		return -EINVAL;
+	for (i = disp->bar1_size >> 12; i < offset >> 12; i++) {
+		nv_vram_wr32(disp, pt + i * 8 + 0, 0);
+		nv_vram_wr32(disp, pt + i * 8 + 4, 0);
+	}
+	for (i = 0; i < size >> 12; i++) {
+		u64 addr = vram + ((u64)i << 12);
+		nv_vram_wr32(disp, pt + ((offset >> 12) + i) * 8 + 0,
+			     (u32)(addr >> 8) | 0x00000001);
+		nv_vram_wr32(disp, pt + ((offset >> 12) + i) * 8 + 4, 0);
+	}
+	if (end > disp->bar1_size) {
+		nv_vram_wr32(disp, disp->layout.bar1_inst + 0x208, end - 1);
+		disp->bar1_size = end;
+	}
+	nv_flush(disp);
+
+	/* gf100_vmm_invalidate(PAGE_ALL | HUB_ONLY) */
+	for (i = 0; i < 2000 && !(nvkm_rd32(device, 0x100c80) & 0x00ff0000); i++)
+		udelay_dev(device, 1);
+	nvkm_wr32(device, 0x100cb8, (u32)(((disp->layout.bar1_inst + 0x1000) >> 12) << 4));
+	nvkm_wr32(device, 0x100cbc, 0x80000005);
+	nvkm_wait(device, 0x100c80, 0x00008000, 0x00008000, 2000);
 	return 0;
 }
 

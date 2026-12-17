@@ -12,7 +12,9 @@
 #include "nvkm/nvkm_host.c"
 
 #define SIM_BAR0 0x01000000u
+#ifndef SIM_VRAM
 #define SIM_VRAM (64u << 20)
+#endif
 #define SIM_DDC_PORTS 10
 
 static const u32 SimDdcReg[SIM_DDC_PORTS] = {
@@ -50,6 +52,11 @@ typedef struct SIM {
 	/* Returns nonzero when it consumed the write (no plain store). */
 	int (*OnWrite)(struct SIM *, u32 addr, u32 data);
 	u32 (*OnRead)(struct SIM *, u32 addr, u32 value);
+	/* CPU stores through BAR1, after they reached VRAM. */
+	void (*OnBar1Write)(struct SIM *, u32 offset, u64 vram, u32 data);
+	/* CPU stores into VRAM through PRAMIN. */
+	void (*OnVramWrite)(struct SIM *, u64 vram);
+	u32 Bar1Faults;
 	char Log[1 << 16];
 	size_t LogLen;
 } SIM;
@@ -218,6 +225,8 @@ SimWr32(void *Ctx, u32 Addr, u32 Data)
 		assert(Vaddr + 4 <= SIM_VRAM);
 		memcpy(&S->Vram[Vaddr], &Data, 4);
 		S->VramWrites++;
+		if (S->OnVramWrite)
+			S->OnVramWrite(S, Vaddr);
 		return;
 	}
 	if ((d = SimDdcIndex(Addr)) >= 0)
@@ -281,8 +290,77 @@ SimLog(void *Ctx, int Level, const char *Fmt, ...)
 	}
 }
 
+/* BAR1 as the GPU translates it: 0x001704 names the instance block, whose
+ * page directory (0x200) and limit (0x208) cover the aperture. 128 KiB big
+ * pages, so each PDE spans 128 MiB; only small-page tables in VRAM. */
+static int
+SimBar1Translate(SIM *S, u32 Off, u64 *Vram)
+{
+	u32 Bind = S->Reg[0x001704 / 4], Lo, Hi;
+	u64 Inst, Pd, Pt;
+
+	if (!(Bind & 0x80000000) || (S->Reg[0x100c80 / 4] & 1))
+		return 0;
+	Inst = (u64)(Bind & 0x0fffffff) << 12;
+	if (Inst + 0x1000 > SIM_VRAM)
+		return 0;
+	memcpy(&Lo, &S->Vram[Inst + 0x208], 4);
+	if (Off > Lo)
+		return 0;
+	memcpy(&Lo, &S->Vram[Inst + 0x200], 4);
+	memcpy(&Hi, &S->Vram[Inst + 0x204], 4);
+	Pd = ((u64)Hi << 32 | Lo) & ~0xfffull;
+	if (Pd + 0x10000 > SIM_VRAM)
+		return 0;
+	memcpy(&Hi, &S->Vram[Pd + (Off >> 27) * 8 + 4], 4);
+	if ((Hi & 3) != 1)
+		return 0;
+	Pt = (u64)(Hi & ~0xfu) << 8;
+	if (Pt + 0x40000 > SIM_VRAM)
+		return 0;
+	memcpy(&Lo, &S->Vram[Pt + ((Off >> 12) & 0x7fff) * 8], 4);
+	memcpy(&Hi, &S->Vram[Pt + ((Off >> 12) & 0x7fff) * 8 + 4], 4);
+	if (!(Lo & 1) || (Hi & 0x0e))
+		return 0;
+	*Vram = ((u64)(Lo >> 4) << 12 | (u64)(Hi & 0xff) << 40) + (Off & 0xfff);
+	return *Vram + 4 <= SIM_VRAM;
+}
+
+static u32
+SimBar1Rd32(void *Ctx, u32 Off)
+{
+	SIM *S = Ctx;
+	u64 V;
+	u32 D;
+	assert(Off % 4 == 0);
+	if (!SimBar1Translate(S, Off, &V)) {
+		S->Bar1Faults++;
+		return 0xffffffff;
+	}
+	memcpy(&D, &S->Vram[V], 4);
+	return D;
+}
+
+static void
+SimBar1Wr32(void *Ctx, u32 Off, u32 D)
+{
+	SIM *S = Ctx;
+	u64 V;
+	assert(Off % 4 == 0);
+	if (!SimBar1Translate(S, Off, &V)) {
+		S->Bar1Faults++;
+		return;
+	}
+	memcpy(&S->Vram[V], &D, 4);
+	if (S->OnVramWrite)
+		S->OnVramWrite(S, V);
+	if (S->OnBar1Write)
+		S->OnBar1Write(S, Off, V, D);
+}
+
 static const struct nvkm_hw SimHw = {
 	SimRd32, SimWr32, SimRd08, SimWr08, SimDelay, SimNsec, SimLog,
+	SimBar1Rd32, SimBar1Wr32,
 };
 
 static SIM *
