@@ -82,6 +82,7 @@ list(APPEND SOURCE
     UsbDiskRemoval.c
     UsbDiskVerify.c
     WideCharToMultiByte.c
+    Wow64Services.c
     WriteFile.c
     XState.c
 )
