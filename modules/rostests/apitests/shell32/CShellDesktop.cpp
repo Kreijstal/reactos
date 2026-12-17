@@ -218,6 +218,103 @@ VOID TestInitialize(_In_ IShellFolder *psf)
     ok(pidl->mkid.cb == 0, "expected empty pidl got cb = %x\n", pidl->mkid.cb);
 }
 
+static VOID
+FlushMessages(VOID)
+{
+    MSG msg;
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+    {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+static VOID
+ActivateWindow(HWND hwnd)
+{
+    HWND hwndFore = GetForegroundWindow();
+    DWORD dwForeThread = hwndFore ? GetWindowThreadProcessId(hwndFore, NULL) : 0;
+    BOOL bAttached = dwForeThread && dwForeThread != GetCurrentThreadId() &&
+                     AttachThreadInput(GetCurrentThreadId(), dwForeThread, TRUE);
+    SetForegroundWindow(hwnd);
+    if (bAttached)
+        AttachThreadInput(GetCurrentThreadId(), dwForeThread, FALSE);
+
+    /* Another thread's window becomes active when that thread gets to it */
+    for (INT i = 0; i < 20 && GetForegroundWindow() != hwnd; i++)
+    {
+        FlushMessages();
+        Sleep(50);
+    }
+    FlushMessages();
+}
+
+static BOOL
+IsWindowAbove(HWND hwndUpper, HWND hwndLower)
+{
+    for (HWND hwnd = GetWindow(hwndUpper, GW_HWNDNEXT); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT))
+    {
+        if (hwnd == hwndLower)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* The shell desktop window covers the virtual screen. It is the background:
+ * activating it must not make the taskbar treat it as a full-screen
+ * application and drop the taskbar below it. */
+static VOID
+TestDesktopWindow(VOID)
+{
+    HWND hwndShell = GetShellWindow();
+    HWND hwndTray = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (!hwndShell || !hwndTray || !IsWindowVisible(hwndTray))
+    {
+        skip("No shell desktop window or no visible taskbar\n");
+        return;
+    }
+
+    RECT rcShell, rcVirtual;
+    GetWindowRect(hwndShell, &rcShell);
+    SetRect(&rcVirtual, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    ok(EqualRect(&rcShell, &rcVirtual), "Shell window (%ld,%ld,%ld,%ld), virtual screen (%ld,%ld,%ld,%ld)\n",
+       rcShell.left, rcShell.top, rcShell.right, rcShell.bottom,
+       rcVirtual.left, rcVirtual.top, rcVirtual.right, rcVirtual.bottom);
+
+    /* The taskbar looks for a full-screen application once a second for a few
+     * seconds after a window was activated: activate a window of ours, then
+     * the shell window while it looks */
+    HWND hwndTest = CreateWindowExW(0, L"STATIC", L"CShellDesktop", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                    rcShell.left + 50, rcShell.top + 50, 200, 100, NULL, NULL, NULL, NULL);
+    ok(hwndTest != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
+    ActivateWindow(hwndTest);
+    ActivateWindow(hwndShell);
+    BOOL bShellActive = (GetForegroundWindow() == hwndShell);
+    DestroyWindow(hwndTest);
+    if (!bShellActive)
+    {
+        skip("Could not activate the shell window\n");
+        return;
+    }
+    Sleep(3000);
+    FlushMessages();
+
+    ok(IsWindowAbove(hwndTray, hwndShell), "The taskbar is below the shell window\n");
+    if (GetWindowLongPtrW(hwndTray, GWL_EXSTYLE) & WS_EX_TOPMOST)
+    {
+        for (HWND hwnd = GetTopWindow(NULL); hwnd && hwnd != hwndTray; hwnd = GetWindow(hwnd, GW_HWNDNEXT))
+        {
+            if (!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST))
+            {
+                ok(FALSE, "Non-topmost window %p is above the topmost taskbar\n", hwnd);
+                break;
+            }
+        }
+    }
+}
+
 START_TEST(CShellDesktop)
 {
     HRESULT hr;
@@ -254,4 +351,5 @@ START_TEST(CShellDesktop)
     TestDesktopFolder(psf2);
     TestCompareIDList(psf);
     TestInitialize(psf);
+    TestDesktopWindow();
 }
