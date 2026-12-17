@@ -231,7 +231,8 @@ UserSwitchMonitorDevices(IN HDEV hDev1, IN HDEV hDev2)
 
 /* UserUpdateMonitors
  *
- * Makes the monitors those of the displays of the desktop: a display that
+ * Makes the monitors those of the displays of the desktop, while the PDEVs
+ * the monitors name are still alive: a display that
  * left the desktop loses its monitor, a display that joined it gets one,
  * the first display of the desktop has the primary monitor, and every
  * monitor gets the place of its display.
@@ -243,17 +244,21 @@ UserUpdateMonitors(VOID)
     PMONITOR pMonitor, pNext;
     ULONG i;
 
-    /* Monitors of displays that are not part of the desktop any more */
+    /* A monitor shows a graphics device: it stays with the display of the
+     * desktop that has the device, even when that display got a new PDEV
+     * (a new mode), and goes away with a device that left the desktop */
     for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pNext)
     {
         pNext = pMonitor->pMonitorNext;
         for (i = 0; i < gpmdev->cDev; i++)
         {
-            if (pMonitor->hDev == (HDEV)gpmdev->dev[i].ppdev)
+            if (((PPDEVOBJ)pMonitor->hDev)->pGraphicsDevice == gpmdev->dev[i].ppdev->pGraphicsDevice)
                 break;
         }
         if (i == gpmdev->cDev)
             UserDetachMonitor(pMonitor->hDev);
+        else
+            pMonitor->hDev = (HDEV)gpmdev->dev[i].ppdev;
     }
 
     /* Displays that joined the desktop */
