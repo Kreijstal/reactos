@@ -221,13 +221,15 @@ ArubaOwnsRing(ARUBA_DMA *A)
 static int
 ArubaRelease(ARUBA_DMA *A, int ProbeOnly)
 {
-    ULONG I;
+    const char *Reason;
+    ULONG I, Settle;
     if (!A->Owned)
         return !A->Uncertain;
 
     A->Queue.Memory = NULL;
     if (A->Queue.Fault)
         A->Blocked = 1;
+    Reason = "ring taken over";
     if (!ArubaOwnsRing(A))
         goto Uncertain;
     for (I = 0; I < 2000; ++I)
@@ -236,15 +238,24 @@ ArubaRelease(ARUBA_DMA *A, int ProbeOnly)
             break;
         DmaDelay();
     }
+    Reason = "ring taken over while draining";
     if (!ArubaOwnsRing(A))
         goto Uncertain;
     WR(A, DMA_RB_CNTL, DMA_RB_SIZE);
+    Reason = "ring disable refused";
     if (RD(A, DMA_RB_CNTL) != DMA_RB_SIZE)
         goto Uncertain;
-    if (I == 2000 || !ArubaIdle(A))
+    /* With fetching off, the engine going idle is what makes the pages and
+     * registers safe to hand back, so wait for that. One read here failed
+     * every mode change on the X550DP (bug 1817): RPTR == WPTR and idle
+     * again by the time the failure was printed. */
+    for (Settle = 0; Settle < 2000 && !ArubaIdle(A); ++Settle)
+        DmaDelay();
+    if (Settle == 2000)
     {
         /* During activation the only possible outstanding writes target
          * private pages. GDI can continue using the disjoint framebuffer. */
+        Reason = "engine not idle after the ring was disabled";
         if (!ProbeOnly)
             goto Uncertain;
         A->Blocked = 1;
@@ -252,12 +263,24 @@ ArubaRelease(ARUBA_DMA *A, int ProbeOnly)
         return 1;
     }
 
+    Reason = "register restore failed";
     if (!ArubaRestore(A))
         goto Uncertain;
     A->Owned = 0;
     return 1;
 
 Uncertain:
+    A->Failure = Reason;
+#ifndef RADEON_HOST_TEST
+    DbgPrint("radeonfb: Aruba DMA0 release failed (%s): RB_CNTL %08lx BASE %08lx RPTR %08lx WPTR %08lx "
+             "STATUS %08lx SRBM_STATUS2 %08lx IB_CNTL %08lx DMA_CNTL %08lx SEM %08lx %08lx; saved %08lx %08lx "
+             "%08lx %08lx %08lx %08lx %08lx\n", Reason,
+             RD(A, DMA_RB_CNTL), RD(A, DMA_RB_BASE), RD(A, DMA_RB_RPTR), RD(A, DMA_RB_WPTR),
+             RD(A, DMA_STATUS_REG), RD(A, SRBM_STATUS2), RD(A, DMA_IB_CNTL), RD(A, DMA_CNTL),
+             RD(A, DMA_SEM_INCOMPLETE_TIMER_CNTL), RD(A, DMA_SEM_WAIT_FAIL_TIMER_CNTL),
+             A->SavedControl, A->SavedBase, A->SavedPointer, A->SavedIb, A->SavedDma,
+             A->SavedIncomplete, A->SavedWait);
+#endif
     A->Blocked = A->Uncertain = 1;
     A->Owned = 0;
     return 0;
