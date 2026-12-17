@@ -357,8 +357,11 @@ build and requires the Mesa stream to frame exactly, with both draws.
 [drm/](drm/) is the part of the Linux radeon kernel driver that Mesa's
 R600 Gallium driver and radeon winsys use on ARUBA: RADEON_INFO, GEM
 create, close, mmap, busy, wait-idle, set-domain and tiling, and RADEON_CS.
-It has no GPU virtual memory and no GART, so Mesa emits relocations and
+It has no per-process GPU virtual memory, so Mesa emits relocations and
 the checker patches addresses, as Linux does for Evergreen without VM.
+Buffers that ask for GTT only live in system pages behind the GART;
+the rest live in VRAM, and a VRAM buffer that does not fit goes to GTT,
+as `radeon_gem_object_create` retries it.
 
 - [drm/evergreen_cs.c](drm/evergreen_cs.c) is Linux v6.6
   `evergreen_cs.c` up to `evergreen_cs_parse`, verbatim apart from the
@@ -390,6 +393,21 @@ page. [radeon_drm.c](radeon_drm.c) then sets up the rest:
   the start of the ATOM firmware reservation, whichever comes first. On
   the ASUS that is 32.5 to 256 MiB. Buffers are mapped write-combined
   into the process that creates them, with `VideoPortMapMemory`.
+- The GART (`gart.c`, after Linux `cayman_pcie_gart_enable`) takes
+  516 KiB from the start of the heap: a flat 256 MiB context 0 page table
+  and the scratch page that system-aperture misses go to. The GTT sits
+  next to VRAM where `radeon_gtt_location` puts it (0xF30000000 on the
+  ASUS). It is turned on live: the system aperture first covers VRAM,
+  so scanout, the rings and DMA0 keep their physical path, and the L1 TLB
+  leaves physical mode last. A GTT buffer is cached, zeroed system pages
+  from `MmAllocatePagesForMdlEx`, entered page by page as valid, system,
+  snooped, readable and writeable, and mapped cached into its owner with
+  `MmMapLockedPagesSpecifyCache`. On close its entries go back to a dummy
+  page before the pages are freed. Before any client, a CP0 COPY_DW from
+  a GTT page and a MEM_WRITE into it must arrive; otherwise the
+  registers are put back and every buffer stays in VRAM. DMA0 checks VM
+  context 0 against the driver's own GART. `Parameters\Gart` (REG_DWORD,
+  default 1) set to 0 leaves the GART off.
 - `IOCTL_RADEON_DRM` passes one request to `drm/rdrm.c` under a mutex.
   The owner of a request is the calling process ID. framebuf.dll forwards
   `ExtEscape(RDRM_ESCAPE)` to the IOCTL in the caller's thread.
@@ -403,7 +421,9 @@ routine, the subset stays off. Requests then fail with
 shows one of these lines:
 
 ```text
-radeonfb: KMS subset ready, IB pool at VRAM +0x2000000, heap 0x2080000-0x10000000, GB_ADDR_CONFIG 12010001 backend map 10
+radeonfb: GART of 256M at 0xf30000000, table at VRAM +0x2080000
+radeonfb: KMS subset ready, IB pool at VRAM +0x2000000, heap 0x2101000-0x10000000, GTT 256M, GB_ADDR_CONFIG 12010001 backend map 10
+radeonfb: GART off, the self-test failed
 radeonfb: KMS subset off, no VRAM past the window (BAR 33554432, usable 469741568)
 ```
 
@@ -420,7 +440,21 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -Wno-sign-compare -Wno-unused-parameter \
 It checks the handover and every refusal, which must leave the ring as
 it was. It checks the IOCTL and its lock, mappings in the calling process,
 a NOP command stream on ring 0, and cleanup on exit. Process creation,
-other processes and a second exit must leave the buffers alone.
+other processes and a second exit must leave the buffers alone. For the
+GART, the CP model reaches system pages through the table the driver
+wrote: the register values, the self-test, GTT buffers in scattered pages,
+their mappings and their release are checked, and every way the GART
+cannot come up (no pages, no table mapping, a short allocation, no room,
+VRAM elsewhere, a GPU that misses the pages, a hung CP) must leave the VM
+registers and system memory as they were. `test_drm.c` runs every
+captured Mesa stream with its GTT buffers behind an identity GART.
+
+On the ASUS (boot 50, with the ntoskrnl fix that makes
+`MmAllocatePagesForMdlEx` pages map with the cache type asked for):
+glReadPixels 512x512 went from 14.8 MB/s (staging in write-combined
+VRAM) to 542 MB/s, glTexSubImage2D runs at 718 MB/s, `gl-compare`
+matches 19 of 19 scenes, `aruba-gl` passes with 1.5 MiB in GTT, and
+`wglgears -verify` has no mismatches at 59.6 FPS.
 `test_aruba.c` checks that only a passing probe keeps CP0 running, and
 that a CP halted during the readback is not handed over.
 

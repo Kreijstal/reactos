@@ -142,6 +142,7 @@ typedef struct
     unsigned long long Dwords; /* IB dwords submitted */
     unsigned int Presents;    /* PRESENT requests copied to the screen */
     unsigned int PresentRects;
+    unsigned long long GttUsed, GttSize; /* GART; GttSize 0 without one */
 } RDRM_STATS;
 
 /* PRESENT: copy screen rectangles from a linear 32-bit buffer of the

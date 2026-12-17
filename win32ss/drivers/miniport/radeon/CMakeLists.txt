@@ -7,6 +7,7 @@ list(APPEND SOURCE
     aruba_gfx.c
     aruba_cp.c
     radeon_drm.c
+    gart.c
     drm/rdrm.c
     drm/rdrm_info.c
     drm/evergreen_cs.c
@@ -19,7 +20,7 @@ list(APPEND SOURCE
 add_library(radeonfb MODULE ${SOURCE} radeonfb.rc)
 set_module_type(radeonfb kernelmodedriver)
 add_importlibs(radeonfb ntoskrnl videoprt)
-target_link_libraries(radeonfb libcntpr)
+target_link_libraries(radeonfb libcntpr ${PSEH_LIB})
 add_cd_file(TARGET radeonfb DESTINATION reactos/system32/drivers FOR all)
 add_framebuf_driver_inf(radeonfb "${ENABLE_RADEON_MESA}")
 add_framebuf_registry_inf(radeonfb_reg.inf "${ENABLE_RADEON_MESA}")

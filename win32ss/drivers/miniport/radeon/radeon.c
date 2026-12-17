@@ -543,6 +543,7 @@ typedef struct
 {
     ULONG GfxProbe;
     ULONG Drm;
+    ULONG Gart;
     UNICODE_STRING FirmwareDirectory;
     WCHAR Buffer[200];
 } RADEON_PARAMETERS;
@@ -551,7 +552,7 @@ static NTSTATUS NTAPI
 RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Context, PVOID Entry)
 {
     RADEON_PARAMETERS *P = Context;
-    if (Entry == &P->GfxProbe || Entry == &P->Drm)
+    if (Entry == &P->GfxProbe || Entry == &P->Drm || Entry == &P->Gart)
     {
         if (Type == REG_DWORD && Length == sizeof(ULONG))
             *(PULONG)Entry = *(PULONG)Data;
@@ -573,16 +574,18 @@ RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Cont
 }
 
 /* Services\radeonfb\Parameters: GfxProbe (REG_DWORD, default 1), Drm
- * (REG_DWORD, default 1: keep CP0 running for Mesa after the probe) and
+ * (REG_DWORD, default 1: keep CP0 running for Mesa after the probe), Gart
+ * (REG_DWORD, default 1: GTT buffers in system pages behind the GART) and
  * FirmwareDirectory (REG_SZ NT path, default below). Absent values and an
  * absent key keep the defaults. */
 static VOID
 RadeonQueryParameters(RADEON_PARAMETERS *P)
 {
-    RTL_QUERY_REGISTRY_TABLE Table[4];
+    RTL_QUERY_REGISTRY_TABLE Table[5];
 
     P->GfxProbe = 1;
     P->Drm = 1;
+    P->Gart = 1;
     RtlInitUnicodeString(&P->FirmwareDirectory, L"\\SystemRoot\\System32\\drivers\\firmware\\radeon");
     if (!RadeonServiceKey.Length)
         return;
@@ -597,6 +600,9 @@ RadeonQueryParameters(RADEON_PARAMETERS *P)
     Table[2].QueryRoutine = RadeonReadParameter;
     Table[2].Name = L"Drm";
     Table[2].EntryContext = &P->Drm;
+    Table[3].QueryRoutine = RadeonReadParameter;
+    Table[3].Name = L"Gart";
+    Table[3].EntryContext = &P->Gart;
     RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, RadeonServiceKey.Buffer, Table, P, NULL);
 }
 
@@ -754,6 +760,7 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
      * and only once GfxProbe allows it and the microcode has loaded. */
     RadeonQueryParameters(&Parameters);
     Dev->Graphics.Keep = Parameters.Drm != 0;
+    Dev->Gart = Parameters.Gart != 0;
     if (RadeonArubaGraphicsPrepare(&Dev->Graphics, Parameters.GfxProbe, &Parameters.FirmwareDirectory) &&
         Dev->FbMapLength - Required - CURSOR_BYTES >= sizeof(ARUBA_GFX_MEMORY))
     {
@@ -833,9 +840,14 @@ RadeonStartDrm(PRADEONFB_DEVICE_EXTENSION Dev)
     Setup.GbAddrConfig = RadeonRegRead(Dev, 0x98f8); /* as the probe programmed them */
     Setup.BackendMap = RadeonRegRead(Dev, 0x98fc);
     Setup.Present = RadeonDrmPresent;
+    Setup.Gart = Dev->Gart;
     Drm = RadeonDrmCreate(&Setup);
     if (Drm)
+    {
+        /* Under DisplayBusy: DMA0 checks VM context 0 against this. */
+        Dev->Dma.Gart = RadeonDrmGart(Drm);
         InterlockedExchangePointer((PVOID *)&Dev->Drm, Drm);
+    }
 }
 
 /* Called under DisplayBusy, after an upload-capable display has requested

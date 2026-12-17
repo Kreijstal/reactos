@@ -75,8 +75,8 @@ RdrmInfo(const RDRM_DEVICE *D, u32 Request, u64 *Value, u32 *Size)
     case RADEON_INFO_MAX_SCLK: *Value = C->MaxSclkKHz; break;
     case RADEON_INFO_VCE_FW_VERSION:
     case RADEON_INFO_VCE_FB_VERSION: *Value = 0; break;
-    case RADEON_INFO_NUM_BYTES_MOVED:
-    case RADEON_INFO_GTT_USAGE: *Value = 0; *Size = 8; break;
+    case RADEON_INFO_NUM_BYTES_MOVED: *Value = 0; *Size = 8; break;
+    case RADEON_INFO_GTT_USAGE: *Value = D->GttUsed; *Size = 8; break;
     case RADEON_INFO_VRAM_USAGE: *Value = D->Used; *Size = 8; break;
     case RADEON_INFO_ACTIVE_CU_COUNT: *Value = C->Simds; break;
     case RADEON_INFO_CURRENT_GPU_TEMP: *Value = 0; break;
