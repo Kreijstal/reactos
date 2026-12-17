@@ -191,6 +191,49 @@ TestModeChange(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOrig
 }
 
 static void
+PumpMessages(void)
+{
+    MSG msg;
+
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&msg);
+}
+
+/* A plain window at a place on the screen */
+static HWND
+CreateTestWindow(int x, int y)
+{
+    WNDCLASSW wc;
+
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hbrBackground = GetStockObject(WHITE_BRUSH);
+    wc.lpszClassName = L"MultiDisplayChange";
+    RegisterClassW(&wc);
+
+    return CreateWindowExW(0, wc.lpszClassName, L"MultiDisplayChange", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                           x, y, 200, 150, NULL, NULL, wc.hInstance, NULL);
+}
+
+/* The window lies entirely in the work area of a monitor */
+static BOOL
+IsOnMonitor(HWND hwnd)
+{
+    MONITORINFO mi;
+    RECT rc, rcInter;
+    HMONITOR hmon;
+
+    GetWindowRect(hwnd, &rc);
+    hmon = MonitorFromRect(&rc, MONITOR_DEFAULTTONULL);
+    ZeroMemory(&mi, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!hmon || !GetMonitorInfoW(hmon, &mi))
+        return FALSE;
+    return IntersectRect(&rcInter, &rc, &mi.rcWork) && EqualRect(&rcInter, &rc);
+}
+
+static void
 TestDetachAttach(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOrig)
 {
     DEVMODEW dm;
@@ -201,6 +244,17 @@ TestDetachAttach(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOr
 
     for (i = 0; i < 2; i++)
     {
+        HWND hwndPrimary, hwndSecondary;
+        RECT rcPrimary, rcSecondary, rcBefore;
+
+        /* A window on each display */
+        hwndPrimary = CreateTestWindow(100, 100);
+        hwndSecondary = CreateTestWindow(prcOrig->left + 100, prcOrig->top + 100);
+        ok(hwndPrimary && hwndSecondary, "Detach %d: CreateWindowEx failed\n", i);
+        PumpMessages();
+        GetWindowRect(hwndPrimary, &rcPrimary);
+        GetWindowRect(hwndSecondary, &rcSecondary);
+
         /* Take the display off the desktop: no size, saved, applied later (KB 308216) */
         ZeroMemory(&dm, sizeof(dm));
         dm.dmSize = sizeof(dm);
@@ -225,6 +279,22 @@ TestDetachAttach(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOr
            GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN),
            GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         CheckDesktop(1, "one display");
+
+        /* As on Windows, the window of the display that left moves onto the
+         * primary display, with its size; the other window stays */
+        PumpMessages();
+        GetWindowRect(hwndPrimary, &rcBefore);
+        ok(EqualRect(&rcBefore, &rcPrimary), "Detach %d: the window on the primary moved from %s to %s\n",
+           i, wine_dbgstr_rect(&rcPrimary), wine_dbgstr_rect(&rcBefore));
+        GetWindowRect(hwndSecondary, &rcBefore);
+        ok(IsOnMonitor(hwndSecondary), "Detach %d: the window of the display that left is at %s\n",
+           i, wine_dbgstr_rect(&rcBefore));
+        ok(rcBefore.right - rcBefore.left == rcSecondary.right - rcSecondary.left &&
+           rcBefore.bottom - rcBefore.top == rcSecondary.bottom - rcSecondary.top,
+           "Detach %d: the window of the display that left is %s, was %s\n",
+           i, wine_dbgstr_rect(&rcBefore), wine_dbgstr_rect(&rcSecondary));
+        DestroyWindow(hwndPrimary);
+        DestroyWindow(hwndSecondary);
 
         /* And put it back where it was, in its mode */
         dm = *pdmOrig;
