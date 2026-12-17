@@ -398,7 +398,8 @@ done:
 
 /*
  * The user rights that the security template of the setup (defltwk.inf on
- * workstations, defltsv.inf on servers) gives to the well-known accounts.
+ * workstations, defltsv.inf on servers) gives to the well-known accounts
+ * (SeTimeZonePrivilege as on Vista and later).
  * A new policy database gets them, so that a system installed without the
  * second stage of the setup (a live image) has them too: an administrator's
  * token has its privileges (SeShutdownPrivilege, disabled) like on Windows.
@@ -437,6 +438,7 @@ static const LSAP_DEFAULT_RIGHT LsapDefaultRightsWorkstation[] =
     { L"SeSystemProfilePrivilege", L"S-1-5-32-544" },
     { L"SeSystemTimePrivilege", L"S-1-5-32-544" },
     { L"SeTakeOwnershipPrivilege", L"S-1-5-32-544" },
+    { L"SeTimeZonePrivilege", L"S-1-5-19,S-1-5-32-544,S-1-5-32-545" },
     { L"SeUndockPrivilege", L"S-1-5-32-544,S-1-5-32-545" },
 };
 
@@ -466,6 +468,7 @@ static const LSAP_DEFAULT_RIGHT LsapDefaultRightsServer[] =
     { L"SeSystemProfilePrivilege", L"S-1-5-32-544" },
     { L"SeSystemTimePrivilege", L"S-1-5-19,S-1-5-32-544,S-1-5-32-547" },
     { L"SeTakeOwnershipPrivilege", L"S-1-5-32-544" },
+    { L"SeTimeZonePrivilege", L"S-1-5-19,S-1-5-32-544" },
     { L"SeUndockPrivilege", L"S-1-5-32-544,S-1-5-32-547" },
 };
 

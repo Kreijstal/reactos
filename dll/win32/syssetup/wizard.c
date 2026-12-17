@@ -1902,7 +1902,11 @@ SetLocalTimeZone(HWND hwnd, PSETUPDATA SetupData)
            sizeof(SYSTEMTIME));
 
     /* Set time zone information */
-    SetTimeZoneInformation(&TimeZoneInformation);
+    if (!pSetupEnablePrivilege(SE_TIME_ZONE_NAME, TRUE))
+        DPRINT1("pSetupEnablePrivilege(SE_TIME_ZONE_NAME) failed (Error %lu)\n", GetLastError());
+    if (!SetTimeZoneInformation(&TimeZoneInformation))
+        DPRINT1("SetTimeZoneInformation failed (Error %lu)\n", GetLastError());
+    pSetupEnablePrivilege(SE_TIME_ZONE_NAME, FALSE);
 }
 
 

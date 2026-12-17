@@ -610,14 +610,7 @@ SetTimeZoneInformation(CONST TIME_ZONE_INFORMATION *lpTimeZoneInformation)
     TimeZoneInformation.DaylightDate.Weekday = lpTimeZoneInformation->DaylightDate.wDayOfWeek;
     TimeZoneInformation.DaylightBias = lpTimeZoneInformation->DaylightBias;
 
-    Status = RtlSetTimeZoneInformation(&TimeZoneInformation);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("RtlSetTimeZoneInformation() failed (Status %lx)\n", Status);
-        BaseSetLastNTError(Status);
-        return FALSE;
-    }
-
+    /* The kernel checks the privilege and stores the zone in the registry */
     Status = NtSetSystemInformation(SystemCurrentTimeZoneInformation,
                                     (PVOID)&TimeZoneInformation,
                                     sizeof(RTL_TIME_ZONE_INFORMATION));

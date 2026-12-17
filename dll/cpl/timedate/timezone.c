@@ -277,6 +277,45 @@ ShowTimeZoneList(HWND hwnd)
 }
 
 
+/* Sets the time zone with SeTimeZonePrivilege enabled, as Windows requires */
+static BOOL
+SystemSetTimeZone(CONST TIME_ZONE_INFORMATION *TimeZoneInformation)
+{
+    HANDLE hToken;
+    DWORD PrevSize;
+    TOKEN_PRIVILEGES priv, previouspriv;
+    BOOL Ret = FALSE;
+
+    if (!OpenProcessToken(GetCurrentProcess(),
+                          TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                          &hToken))
+    {
+        return FALSE;
+    }
+
+    priv.PrivilegeCount = 1;
+    priv.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (LookupPrivilegeValueW(NULL, SE_TIME_ZONE_NAME, &priv.Privileges[0].Luid) &&
+        AdjustTokenPrivileges(hToken,
+                              FALSE,
+                              &priv,
+                              sizeof(previouspriv),
+                              &previouspriv,
+                              &PrevSize) &&
+        GetLastError() == ERROR_SUCCESS)
+    {
+        Ret = SetTimeZoneInformation(TimeZoneInformation);
+
+        /* Restore the previous state of the privilege */
+        if (previouspriv.PrivilegeCount > 0)
+            AdjustTokenPrivileges(hToken, FALSE, &previouspriv, 0, NULL, NULL);
+    }
+
+    CloseHandle(hToken);
+    return Ret;
+}
+
+
 static VOID
 SetLocalTimeZone(HWND hwnd)
 {
@@ -304,7 +343,7 @@ SetLocalTimeZone(HWND hwnd)
            sizeof(SYSTEMTIME));
 
     /* Set time zone information */
-    SetTimeZoneInformation(&TimeZoneInformation);
+    SystemSetTimeZone(&TimeZoneInformation);
 }
 
 
