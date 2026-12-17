@@ -7,7 +7,9 @@
  *   aruba-gl [FRAMES]
  *
  * Exit 0 only if the renderer is r600 on ARUBA, the frame read back is
- * right and every frame's command streams were accepted and fenced. With
+ * right, every frame's command streams were accepted and fenced, and the
+ * frames reached the screen through the GPU present: inside the window,
+ * and not over a window covering part of it. With
  * ROSDRM_MODEL set (Wine, host model) the counters come from the model,
  * which draws nothing, so the pixels are printed but not judged.
  */
@@ -60,10 +62,59 @@ static void
 Print(const char *When, const RDRM_STATS *S)
 {
     printf("RDRM %s: ready %u lost %u submitted %u rejected %u fence %u/%u buffers %u "
-           "owners %u vram %llu/%llu KiB dwords %llu last error %u cmd 0x%x\n", When,
-           S->Ready, S->Lost, S->Submitted, S->Rejected, S->Signaled, S->Emitted, S->Buffers,
+           "owners %u vram %llu/%llu KiB dwords %llu last error %u cmd 0x%x presents %u rects %u\n",
+           When, S->Ready, S->Lost, S->Submitted, S->Rejected, S->Signaled, S->Emitted, S->Buffers,
            S->Owners, S->VramUsed >> 10, S->VramSize >> 10, S->Dwords, S->LastError,
-           S->LastCommand);
+           S->LastCommand, S->Presents, S->PresentRects);
+}
+
+/* The screen as GDI reads it back, with GetPixel and with BitBlt into a
+ * DIB section; both must agree. */
+static COLORREF
+Screen(int X, int Y)
+{
+    BITMAPINFO Info = {{sizeof(BITMAPINFOHEADER), 1, 1, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {{0, 0, 0, 0}}};
+    HDC Dc = GetDC(NULL), Memory = CreateCompatibleDC(Dc);
+    COLORREF Pixel = Dc ? GetPixel(Dc, X, Y) : CLR_INVALID, Blitted = CLR_INVALID;
+    DWORD *Bits = NULL;
+    HBITMAP Bitmap = CreateDIBSection(Memory, &Info, DIB_RGB_COLORS, (void **)&Bits, NULL, 0);
+    if (Bitmap && Memory)
+    {
+        HGDIOBJ Old = SelectObject(Memory, Bitmap);
+        if (BitBlt(Memory, 0, 0, 1, 1, Dc, X, Y, SRCCOPY))
+        {
+            GdiFlush();
+            Blitted = RGB(*Bits >> 16 & 0xff, *Bits >> 8 & 0xff, *Bits & 0xff);
+        }
+        SelectObject(Memory, Old);
+    }
+    if (Bitmap)
+        DeleteObject(Bitmap);
+    if (Memory)
+        DeleteDC(Memory);
+    if (Dc)
+        ReleaseDC(NULL, Dc);
+    if (Pixel != Blitted)
+    {
+        printf("screen (%d, %d): GetPixel %06lx, BitBlt %06lx\n", X, Y, Pixel, Blitted);
+        return CLR_INVALID;
+    }
+    return Pixel;
+}
+
+static LRESULT CALLBACK
+CoverProc(HWND Window, UINT Message, WPARAM W, LPARAM L)
+{
+    if (Message == WM_ERASEBKGND)
+    {
+        RECT Rect;
+        HBRUSH Green = CreateSolidBrush(RGB(0, 255, 0));
+        GetClientRect(Window, &Rect);
+        FillRect((HDC)W, &Rect, Green);
+        DeleteObject(Green);
+        return 1;
+    }
+    return DefWindowProcA(Window, Message, W, L);
 }
 
 static void
@@ -86,8 +137,9 @@ main(int argc, char **argv)
 {
     int Frames = argc > 1 ? atoi(argv[1]) : 300, i, Model = getenv("ROSDRM_MODEL") != NULL;
     PIXELFORMATDESCRIPTOR Request = {0}, Actual;
-    HWND Window = CreateWindowA("STATIC", "aruba-gl", WS_POPUP | WS_VISIBLE,
-                                0, 0, 256, 256, NULL, NULL, NULL, NULL);
+    /* Topmost: the console window of this program must not cover it. */
+    HWND Window = CreateWindowExA(WS_EX_TOPMOST, "STATIC", "aruba-gl", WS_POPUP | WS_VISIBLE,
+                                  0, 0, 256, 256, NULL, NULL, NULL, NULL);
     HMODULE Client = GetModuleHandleA("opengl32.dll");
     /* The ReactOS client's own entry points, also under Wine's gdi32. */
     int (WINAPI *Choose)(HDC, const PIXELFORMATDESCRIPTOR *) =
@@ -154,8 +206,43 @@ main(int argc, char **argv)
     printf("%d frames in %.3f s: %.1f fps\n", Frames,
            (double)(End.QuadPart - Start.QuadPart) / Frequency.QuadPart,
            Frames * (double)Frequency.QuadPart / (End.QuadPart - Start.QuadPart));
+    /* The last frame (angle 3 * (Frames - 1)) is on the screen; frame 0's
+     * centre and corner are red and blue whatever the angle. */
+    Frame(0);
+    CHECK(Swap(Dc));
+    glFinish();
+    if (!Model)
+    {
+        WNDCLASSA Class = {0};
+        HWND Cover;
+        COLORREF Centre, Corner2;
+        Class.lpfnWndProc = CoverProc;
+        Class.lpszClassName = "aruba-gl-cover";
+        CHECK(RegisterClassA(&Class));
+        Centre = Screen(128, 255 - 112);
+        Corner2 = Screen(2, 253);
+        printf("screen centre %06lx corner %06lx\n", Centre, Corner2);
+        CHECK(Centre == RGB(255, 0, 0) && Corner2 == RGB(0, 0, 255));
+        /* A window over the centre: the next frame must leave it alone. */
+        Cover = CreateWindowExA(WS_EX_TOPMOST, "aruba-gl-cover", NULL, WS_POPUP | WS_VISIBLE,
+                                108, 123, 40, 40, NULL, NULL, NULL, NULL);
+        CHECK(Cover);
+        UpdateWindow(Cover);
+        GdiFlush();
+        CHECK(Screen(128, 143) == RGB(0, 255, 0));
+        Frame(0);
+        CHECK(Swap(Dc));
+        glFinish();
+        Centre = Screen(128, 143);
+        printf("covered centre %06lx, beside the cover %06lx\n", Centre, Screen(128, 170));
+        CHECK(Centre == RGB(0, 255, 0) && Screen(128, 170) == RGB(255, 0, 0));
+        CHECK(Screen(2, 253) == RGB(0, 0, 255));
+        DestroyWindow(Cover);
+    }
     CHECK(Stats(&After));
     Print("after", &After);
+    /* Every swap went to the screen on the GPU, not through a readback. */
+    CHECK(Model || After.Presents >= Before.Presents + (unsigned)Frames + 2);
     CHECK(After.Ready && !After.Lost && After.Rejected == Before.Rejected);
     CHECK(After.Submitted >= Before.Submitted + (unsigned)Frames);
     CHECK(After.Signaled == After.Emitted);

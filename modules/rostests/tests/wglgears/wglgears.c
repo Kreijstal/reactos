@@ -769,6 +769,13 @@ usage:
    step = "GL renderer";
    if (!glGetString(GL_RENDERER))
       goto done;
+   /* Uncapped means no swap interval either: WGL ICDs default to one. */
+   if (uncapped) {
+      BOOL (WINAPI *swap_interval)(int) =
+         (BOOL (WINAPI *)(int))(void *)wglGetProcAddress("wglSwapIntervalEXT");
+      if (swap_interval && !swap_interval(0))
+         report("wglSwapIntervalEXT(0) failed\n");
+   }
    if (info || verify)
       report("GL_RENDERER = %s\nGL_VERSION = %s\nGL_VENDOR = %s\n",
              glGetString(GL_RENDERER), glGetString(GL_VERSION), glGetString(GL_VENDOR));

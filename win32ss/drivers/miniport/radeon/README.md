@@ -354,10 +354,10 @@ request, and returns Linux error numbers as errno. `mmap` hands back the
 address GEM_MMAP returned, and `munmap` releases it. WGL tries R600 first
 when STATS says the subset is ready and not lost, and uses Softpipe
 otherwise, or when `LIBGL_ALWAYS_SOFTWARE` is set. `GALLIUM_DRIVER`
-names one driver. R600 frames are read back and drawn with
-`SetDIBitsToDevice`, because the ICD cannot share a surface with GDI.
-The same DLL serves Nouveau and the other Mesa display drivers, which
-refuse the escape.
+names one driver. R600 frames reach the screen on the GPU (see
+"GPU presentation" below); where that is refused, they are read back
+and drawn with `SetDIBitsToDevice`. The same DLL serves Nouveau and the
+other Mesa display drivers, which refuse the escapes.
 
 ```sh
 mesa/build.sh "$TMPDIR/radeon-mesa"
@@ -392,6 +392,57 @@ to the box. `aruba-gl 300` prints the renderer, checks that the triangle
 read back is red on blue, and requires every frame's command streams to
 be accepted and fenced. It exits 2 with the counters if R600 was not
 chosen. `wglgears -info -verify` then reports the renderer it ran on.
+
+### GPU presentation
+
+[mesa/patches/0003-windows-r600-gpu-present.patch](mesa/patches/0003-windows-r600-gpu-present.patch)
+makes a swap two GPU copies and no CPU work:
+
+1. Mesa copies the back buffer (2D tiled) into a linear buffer of the KMS
+   subset, one per back buffer and window, and flushes.
+2. `ExtEscape(RDRM_PRESENT_ESCAPE)` on the window's DC hands the display
+   driver the window, the buffer's handle, pitch and size.
+   [framebuf/present.c](../../displays/framebuf/present.c) cuts the
+   client rectangle to the window's visible rectangles and sends
+   `RDRM_CMD_PRESENT` in the caller's process. `drm/rdrm.c` checks that
+   the caller owns the buffer, that it is linear and that every rectangle
+   lies inside it, and waits for its fence. `RadeonDmaPresent` in
+   [dma.c](dma.c) copies the rows into the primary on DMA0 and waits.
+
+The display driver learns the visible rectangles from a WNDOBJ, which
+Mesa asks for once per buffer with `ExtEscape(WNDOBJ_SETUP)`, as XDDM
+OpenGL drivers do. win32k updates it under the display's device lock,
+which the present escape also holds, so a present never paints over a
+window GDI has just drawn on top. `RDRM_CMD_PRESENT` through
+`RDRM_ESCAPE` is refused: it would bypass that clip.
+
+GDI draws into framebuf's shadow, which the GPU does not write. The
+presented rectangles are listed as stale in the shadow (at most 16, else
+merged), and each hooked drawing call first copies the stale part of
+what it draws on or reads from back from the framebuffer. Reading the
+screen (`GetPixel`, `BitBlt` from the screen DC) therefore sees the
+frame.
+
+`test_drm.c` checks the request's refusals and the fence wait,
+`test_radeon_drm.c` the call into the miniport, and `test_aruba.c` the
+DMA0 copy and, through the real present.c and shadow.c on the DMA0
+model, a clipped window, retries, refusals, batches of rectangles, and
+GDI reading, moving and drawing over a presented frame. On the ASUS,
+`aruba-gl` checks the screen with `GetPixel` and `BitBlt` before and
+after a window covers part of its own, and that every swap was a GPU
+present.
+
+On the ASUS (boot 46), `wglgears -uncapped -verify` passes with no
+mismatches. `-uncapped` also sets a swap interval of 0; with Mesa's
+default interval of 1 every size runs at about 63 FPS.
+
+| wglgears -uncapped | read back + SetDIBitsToDevice | GPU present |
+|--------------------|-------------------------------|-------------|
+| 300 x 300          | 35.4 FPS                      | 516 FPS     |
+| 700 x 700          | 7.1 FPS                       | 247 FPS     |
+
+On the box, "last error 16 cmd 0x24" after a run is GEM_WAIT_IDLE answering
+EBUSY, which Mesa retries until the buffer is idle, as with Linux.
 
 Mesa's stock winsys enables SDMA on every Evergreen chip.
 [mesa/patches/0001-radeon-winsys-dma-ring-working.patch](mesa/patches/0001-radeon-winsys-dma-ring-working.patch)
