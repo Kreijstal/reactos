@@ -212,7 +212,7 @@ LPVOID FASTCALL ValidateHandleNoErr(HANDLE hObject, UINT uType)
         return NULL;
     }
 
-    ht = gSharedInfo.aheList; /* handle table */
+    ht = WOW64_CAST_TO_PTR(gSharedInfo.aheList); /* handle table */
     ASSERT(ht);
     /* ReactOS-Specific! */
     ASSERT(gSharedInfo.ulSharedDelta != 0);
@@ -229,7 +229,7 @@ LPVOID FASTCALL ValidateHandleNoErr(HANDLE hObject, UINT uType)
     if (generation != he[index].generation && generation && generation != 0xFFFF)
         return NULL;
 
-    ptr = he[index].ptr;
+    ptr = WOW64_CAST_TO_PTR(he[index].ptr);
     if (ptr)
         ptr = DesktopPtrToUser(ptr);
 
@@ -260,7 +260,7 @@ BOOL Imm32CheckImcProcess(PIMC pIMC)
     if (WOW64_CAST_TO_PTR(pIMC->head.pti) == Imm32CurrentPti())
         return TRUE;
 
-    hIMC = pIMC->head.h;
+    hIMC = WOW64_CAST_TO_HANDLE(pIMC->head.h);
     dwPID1 = (DWORD)NtUserQueryInputContext(hIMC, QIC_INPUTPROCESSID);
     dwPID2 = (DWORD_PTR)NtCurrentTeb()->ClientId.UniqueProcess;
     if (dwPID1 != dwPID2)

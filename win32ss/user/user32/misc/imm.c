@@ -154,7 +154,7 @@ BOOL WINAPI User32InitializeImmEntryTable(DWORD magic)
 static BOOL User32CanSetImeWindowToImc(HIMC hIMC, HWND hImeWnd)
 {
     PIMC pIMC = ValidateHandle(hIMC, TYPE_INPUTCONTEXT);
-    return pIMC && (!pIMC->hImeWnd || WOW64_CAST_TO_HANDLE(pIMC->hImeWnd) == hImeWnd || !ValidateHwnd(pIMC->hImeWnd));
+    return pIMC && (!pIMC->hImeWnd || WOW64_CAST_TO_HANDLE(pIMC->hImeWnd) == hImeWnd || !ValidateHwnd(WOW64_CAST_TO_HANDLE(pIMC->hImeWnd)));
 }
 
 static BOOL User32GetImeShowStatus(VOID)
