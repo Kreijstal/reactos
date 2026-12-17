@@ -75,9 +75,45 @@ NtGdiEscape(HDC  hDC,
   return ret;
 }
 
+static INT
+IntGdiExtEscape(
+   HDC    hDC,
+   IN OPTIONAL PWCHAR pDriver,
+   IN INT nDriver,
+   INT    Escape,
+   INT    InSize,
+   OPTIONAL LPSTR UnsafeInData,
+   INT    OutSize,
+   OPTIONAL LPSTR  UnsafeOutData);
+
 INT
 APIENTRY
 NtGdiExtEscape(
+   HDC    hDC,
+   IN OPTIONAL PWCHAR pDriver,
+   IN INT nDriver,
+   INT    Escape,
+   INT    InSize,
+   OPTIONAL LPSTR UnsafeInData,
+   INT    OutSize,
+   OPTIONAL LPSTR  UnsafeOutData)
+{
+   INT Result;
+
+   /* The driver calls EngCreateWnd in WNDOBJ_SETUP, which needs the user
+    * lock. Take it first, as everything that takes both does. */
+   if (Escape != WNDOBJ_SETUP)
+      return IntGdiExtEscape(hDC, pDriver, nDriver, Escape, InSize, UnsafeInData,
+                             OutSize, UnsafeOutData);
+   UserEnterExclusive();
+   Result = IntGdiExtEscape(hDC, pDriver, nDriver, Escape, InSize, UnsafeInData,
+                            OutSize, UnsafeOutData);
+   UserLeave();
+   return Result;
+}
+
+static INT
+IntGdiExtEscape(
    HDC    hDC,
    IN OPTIONAL PWCHAR pDriver,
    IN INT nDriver,

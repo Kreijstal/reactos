@@ -76,6 +76,15 @@ IntEngWndUpdateClipObj(
                 }
             }
         }
+        else
+        {
+            /* Nothing of the client is visible: an empty clip, not the last
+             * one. An empty rectangle alone would read as DC_TRIVIAL. */
+            RECTL Empty = {Window->rcClient.left, Window->rcClient.top,
+                           Window->rcClient.left, Window->rcClient.top};
+            IntEngUpdateClipRegion((XCLIPOBJ*)Clip, 1, &Empty, &Empty);
+            Clip->iDComplexity = DC_RECT;
+        }
         REGION_Delete(visRgn);
     }
     else
@@ -101,6 +110,7 @@ IntEngWindowChanged(
     _In_    FLONG flChanged)
 {
     EWNDOBJ *Clip;
+    PPDEVOBJ ppdev = NULL;
 
     ASSERT_IRQL_LESS_OR_EQUAL(PASSIVE_LEVEL);
 
@@ -108,6 +118,16 @@ IntEngWindowChanged(
     if (!Clip)
     {
         return;
+    }
+
+    /* The driver reads the WNDOBJ when it draws, under the device lock, as
+     * GDI draws on the screen; update it and tell the driver under that
+     * lock too. psoOwner may be gone after a mode change, the display's
+     * PDEV stays. The change proc may delete the WNDOBJ. */
+    if (gpmdev && gpmdev->ppdevGlobal)
+    {
+        ppdev = gpmdev->ppdevGlobal;
+        EngAcquireSemaphore(ppdev->hsemDevLock);
     }
 
     ASSERT(Clip->Hwnd == UserHMGetHandle(Window));
@@ -135,6 +155,9 @@ IntEngWindowChanged(
             IntEngWndCallChangeProc(Clip, WOC_CHANGED);
         }
     }
+
+    if (ppdev)
+        EngReleaseSemaphore(ppdev->hsemDevLock);
 }
 
 /*
