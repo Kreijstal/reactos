@@ -16,3 +16,7 @@ HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Video","Service",0x00000000,"nou
 HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","Device Description",0x00000000,"GeForce GTX 560 Ti (Nouveau)"
 HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","InstalledDisplayDrivers",0x00010000,"@NV_DISPLAY@"
 HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","VgaCompatible",0x00010001,0
+
+; PFIFO/PGRAPH bring-up and engine self-test after the modeset (1), or both
+; engines left in reset (0). The boot log reports "gpu: self-test PASS/FAIL".
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Parameters","GfxProbe",0x00010001,0x00000001
