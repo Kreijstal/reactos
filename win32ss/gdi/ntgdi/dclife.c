@@ -224,9 +224,19 @@ DC_vInitDc(
 	                      PAGE_TO_DEVICE_IDENTITY |
 	                      WORLD_TO_PAGE_IDENTITY;
 
-    /* Setup more coordinates */
+    /* Setup more coordinates. A DC on the screen has its origin at (0,0) of
+     * the screen, which is not (0,0) of a desktop surface that starts left of
+     * or above the primary display. */
     pdc->ptlDCOrig.x = 0;
     pdc->ptlDCOrig.y = 0;
+    pdc->ptlScreenOrigin.x = 0;
+    pdc->ptlScreenOrigin.y = 0;
+    if (dctype == DCTYPE_DIRECT)
+    {
+        pdc->ptlScreenOrigin = ppdev->ptlOrigin;
+        pdc->ptlDCOrig.x = -ppdev->ptlOrigin.x;
+        pdc->ptlDCOrig.y = -ppdev->ptlOrigin.y;
+    }
 	pdc->dcattr.lWindowOrgx = 0;
 	pdc->dcattr.ptlWindowOrg.x = 0;
 	pdc->dcattr.ptlWindowOrg.y = 0;
@@ -249,7 +259,10 @@ DC_vInitDc(
 	pdc->dclevel.prgnClip = NULL;
 	pdc->dclevel.prgnMeta = NULL;
     /* Allocate a Vis region */
-    pdc->prgnVis = IntSysCreateRectpRgn(0, 0, pdc->dclevel.sizl.cx, pdc->dclevel.sizl.cy);
+    pdc->prgnVis = IntSysCreateRectpRgn(-pdc->ptlDCOrig.x,
+                                        -pdc->ptlDCOrig.y,
+                                        pdc->dclevel.sizl.cx - pdc->ptlDCOrig.x,
+                                        pdc->dclevel.sizl.cy - pdc->ptlDCOrig.y);
 	ASSERT(pdc->prgnVis);
 
     /* Setup Vis Region Attribute information */
@@ -300,8 +313,8 @@ DC_vInitDc(
 	pdc->dcattr.lFillMode = 1;
 	pdc->dcattr.jStretchBltMode = 1;
 	pdc->dcattr.lStretchBltMode = 1;
-    pdc->ptlFillOrigin.x = 0;
-    pdc->ptlFillOrigin.y = 0;
+    pdc->ptlFillOrigin.x = pdc->ptlDCOrig.x;
+    pdc->ptlFillOrigin.y = pdc->ptlDCOrig.y;
 
     /* Setup drawing position */
 	pdc->dcattr.ptlCurrent.x = 0;
@@ -493,6 +506,18 @@ DC_vUpdateDC(PDC pdc)
     pdc->flGraphicsCaps = ppdev->devinfo.flGraphicsCaps;
     pdc->flGraphicsCaps2 = ppdev->devinfo.flGraphicsCaps2;
 
+    /* The DC stays at its place on the screen when the desktop surface
+     * starts somewhere else now */
+    if (pdc->ptlScreenOrigin.x != ppdev->ptlOrigin.x ||
+        pdc->ptlScreenOrigin.y != ppdev->ptlOrigin.y)
+    {
+        POINTL ptl;
+
+        DC_vGetScreenOrigin(pdc, &ptl);
+        DC_vSetScreenOrigin(pdc, ptl.x, ptl.y);
+        CLIPPING_UpdateGCRegion(pdc);
+    }
+
     /* Mark EBRUSHOBJs as dirty */
     pdc->pdcattr->ulDirty_ |= DIRTY_DEFAULT ;
 }
@@ -554,8 +579,10 @@ DC_vPrepareDCsForBlit(
     {
         EngAcquireSemaphore(pdcFirst->ppdev->hsemDevLock);
 
-        /* Update surface if needed */
-        if (pdcFirst->ppdev->pSurface != pdcFirst->dclevel.pSurface)
+        /* Update surface and origin if needed */
+        if (pdcFirst->ppdev->pSurface != pdcFirst->dclevel.pSurface ||
+            pdcFirst->ppdev->ptlOrigin.x != pdcFirst->ptlScreenOrigin.x ||
+            pdcFirst->ppdev->ptlOrigin.y != pdcFirst->ptlScreenOrigin.y)
         {
             DC_vUpdateDC(pdcFirst);
         }
@@ -585,8 +612,10 @@ DC_vPrepareDCsForBlit(
     {
         EngAcquireSemaphore(pdcSecond->ppdev->hsemDevLock);
 
-        /* Update surface if needed */
-        if (pdcSecond->ppdev->pSurface != pdcSecond->dclevel.pSurface)
+        /* Update surface and origin if needed */
+        if (pdcSecond->ppdev->pSurface != pdcSecond->dclevel.pSurface ||
+            pdcSecond->ppdev->ptlOrigin.x != pdcSecond->ptlScreenOrigin.x ||
+            pdcSecond->ppdev->ptlOrigin.y != pdcSecond->ptlScreenOrigin.y)
         {
             DC_vUpdateDC(pdcSecond);
         }

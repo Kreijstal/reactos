@@ -1011,13 +1011,12 @@ GetClientRect(HWND hWnd, LPRECT lpRect)
     }
     else
     {
+        /* Like Windows, the desktop window reports the primary monitor,
+         * whatever the virtual screen around it */
         lpRect->left = lpRect->top = 0;
-        lpRect->right = Wnd->rcClient.right;
-        lpRect->bottom = Wnd->rcClient.bottom;
-/* Do this until Init bug is fixed. This sets 640x480, see InitMetrics.
         lpRect->right = GetSystemMetrics(SM_CXSCREEN);
         lpRect->bottom = GetSystemMetrics(SM_CYSCREEN);
-*/    }
+    }
     return TRUE;
 }
 
@@ -1309,13 +1308,12 @@ GetWindowRect(HWND hWnd,
     }
     else
     {
+        /* Like Windows, the desktop window reports the primary monitor,
+         * whatever the virtual screen around it */
         lpRect->left = lpRect->top = 0;
-        lpRect->right = Wnd->rcWindow.right;
-        lpRect->bottom = Wnd->rcWindow.bottom;
-/* Do this until Init bug is fixed. This sets 640x480, see InitMetrics.
         lpRect->right = GetSystemMetrics(SM_CXSCREEN);
         lpRect->bottom = GetSystemMetrics(SM_CYSCREEN);
-*/    }
+    }
     return TRUE;
 }
 

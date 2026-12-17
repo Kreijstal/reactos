@@ -769,6 +769,25 @@ IntEngSetPointerShape(
     return ulResult;
 }
 
+/*
+ * USER gives pointer positions on the screen. The desktop surface starts at
+ * ppdev->ptlOrigin of the screen, left of or above the primary display when a
+ * display is there. (-1,-1) hides the pointer and stays as it is.
+ */
+static
+VOID
+GreScreenToSurface(
+    _In_ PPDEVOBJ ppdev,
+    _Inout_ PLONG px,
+    _Inout_ PLONG py)
+{
+    if (*px == -1 && *py == -1)
+        return;
+
+    *px -= ppdev->ptlOrigin.x;
+    *py -= ppdev->ptlOrigin.y;
+}
+
 ULONG
 NTAPI
 GreSetPointerShape(
@@ -834,6 +853,9 @@ GreSetPointerShape(
     /* We must have a valid surface in case of alpha bitmap */
     ASSERT(((fl & SPS_ALPHA) && psurfColor) || !(fl & SPS_ALPHA));
 
+    /* The position is on the screen, the driver wants it on its surface */
+    GreScreenToSurface(pdc->ppdev, &x, &y);
+
     /* Call the driver or eng function */
     ulResult = IntEngSetPointerShape(&psurf->SurfObj,
                                      psurfMask ? &psurfMask->SurfObj : NULL,
@@ -886,6 +908,9 @@ GreMovePointer(
 
     /* Acquire PDEV lock */
     EngAcquireSemaphore(pdc->ppdev->hsemDevLock);
+
+    /* The position is on the screen, the driver wants it on its surface */
+    GreScreenToSurface(pdc->ppdev, &x, &y);
 
     /* Check if we need to move it */
     if(pdc->ppdev->SafetyRemoveLevel == 0)

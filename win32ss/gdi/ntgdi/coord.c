@@ -1356,7 +1356,8 @@ GreGetDCPoint(
             break;
 
         case GdiGetDCOrg:
-            *Point = pdc->ptlDCOrig;
+            /* In screen coordinates */
+            DC_vGetScreenOrigin(pdc, Point);
             break;
 
         case GdiGetAspectRatioFilter:
@@ -1388,13 +1389,8 @@ GreSetDCOrg(
     dc = DC_LockDc(hdc);
     if (!dc) return FALSE;
 
-    /* Set DC Origin */
-    dc->ptlDCOrig.x = x;
-    dc->ptlDCOrig.y = y;
-
-    /* Recalculate Fill Origin */
-    dc->ptlFillOrigin.x = dc->dclevel.ptlBrushOrigin.x + x;
-    dc->ptlFillOrigin.y = dc->dclevel.ptlBrushOrigin.y + y;
+    /* Set DC Origin, (x,y) of the screen */
+    DC_vSetScreenOrigin(dc, x, y);
 
     /* Set DC Window Rectangle */
     if (Rect)

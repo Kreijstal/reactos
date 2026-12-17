@@ -61,6 +61,7 @@ GdiSelectVisRgn(
     PREGION prgn)
 {
     DC *dc;
+    POINTL ptl;
 
     if (!(dc = DC_LockDc(hdc)))
     {
@@ -82,8 +83,10 @@ GdiSelectVisRgn(
     ASSERT(dc->prgnVis != NULL);
     ASSERT(prgn != NULL);
 
+    /* The region is in screen coordinates; prgnVis is relative to the DC origin */
+    DC_vGetScreenOrigin(dc, &ptl);
     REGION_bCopy(dc->prgnVis, prgn);
-    REGION_bOffsetRgn(dc->prgnVis, -dc->ptlDCOrig.x, -dc->ptlDCOrig.y);
+    REGION_bOffsetRgn(dc->prgnVis, -ptl.x, -ptl.y);
 
     DC_UnlockDc(dc);
 }
@@ -141,10 +144,10 @@ IntSelectClipRgn(
                 pSurface = dc->dclevel.pSurface;
                 if (pSurface && pSurface->flags & PDEV_SURFACE)
                 {
-                   rcl.left   += dc->ppdev->ptlOrigion.x;
-                   rcl.top    += dc->ppdev->ptlOrigion.y;
-                   rcl.right  += dc->ppdev->ptlOrigion.x;
-                   rcl.bottom += dc->ppdev->ptlOrigion.y;
+                   rcl.left   += dc->ppdev->ptlOrigin.x;
+                   rcl.top    += dc->ppdev->ptlOrigin.y;
+                   rcl.right  += dc->ppdev->ptlOrigin.x;
+                   rcl.bottom += dc->ppdev->ptlOrigin.y;
                 }
             }
             //EngReleaseSemaphore(pdc->ppdev->hsemDevLock);
