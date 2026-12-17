@@ -623,6 +623,9 @@ MmFreePagesFromMdl(IN PMDL Mdl)
         Pfn1->u3.e1.EndOfAllocation = 0;
         Pfn1->u3.e1.PageLocation = StandbyPageList;
         Pfn1->u2.ShareCount = 0;
+        /* The caller's cache type ends with its use of the page: whoever
+         * takes the page next must not see write-combined RAM. */
+        Pfn1->u3.e1.CacheAttribute = MiCached;
 
         //
         // Dereference it
