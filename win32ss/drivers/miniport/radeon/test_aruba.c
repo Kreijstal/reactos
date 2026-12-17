@@ -629,7 +629,19 @@ static WNDOBJ *EngCreateWnd(SURFOBJ *Surface, HWND Hwnd, WNDOBJCHANGEPROC Change
     CreatedWindow = W;
     return W;
 }
-static void EngDeleteWnd(WNDOBJ *W) { W->Deleted = 1; }
+/* Drivers call it from escapes only; never from WOC_DELETE. */
+static inline void EngDeleteWnd(WNDOBJ *W) { W->Deleted = 1; }
+/* GDI deletes a WNDOBJ (its window goes, or the display mode changes):
+ * WOC_DELETE to the driver, which must not delete it itself, then GDI
+ * frees it. */
+static void GdiDeleteWnd(WNDOBJ *W)
+{
+    W->Change(W, WOC_DELETE);
+    assert(!W->Deleted);
+    if (CreatedWindow == W)
+        CreatedWindow = NULL;
+    free(W);
+}
 static void WNDOBJ_vSetConsumer(WNDOBJ *W, PVOID Consumer) { W->pvConsumer = Consumer; }
 static ULONG WNDOBJ_cEnumStart(WNDOBJ *W, ULONG Type, ULONG Direction, ULONG Limit)
 {
@@ -1195,8 +1207,9 @@ static void Windowed(void)
         Heap[I] = 0xd1000000u | I;
     Req = (RDRM_PRESENT_WINDOW){Hwnd, 5, 1280, 300, 200};
     assert(!FbPresent(Dev, sizeof(Req) - 1, &Req));
+    /* A window this PDEV does not track: the ICD is to set it up. */
     Req.Window = Other;
-    assert(!FbPresent(Dev, sizeof(Req), &Req));
+    assert(FbPresent(Dev, sizeof(Req), &Req) == RDRM_PRESENT_SETUP);
     Req.Window = Hwnd;
     DrmBusy = 3;
     Requests = DrmRequests;
@@ -1289,10 +1302,21 @@ static void Windowed(void)
     assert(FbPresent(Dev, sizeof(Req), &Req) && DrmRequests == Requests + 3 && DrmRectsSeen == I + 150);
     Req.Pitch = 1280;
 
-    /* The window goes away: its slot frees, the WNDOBJ is released. */
-    W->Change(W, WOC_DELETE);
-    assert(W->Deleted && !Dev->Windows[0] && !FbPresent(Dev, sizeof(Req), &Req));
-    free(W);
+    /* The display mode changes. GDI deletes the old PDEV's WNDOBJ with
+     * WOC_DELETE; the next PDEV does not track the window and says so, and
+     * presents again once the ICD has set the window up on it. */
+    GdiDeleteWnd(W);
+    Requests = DrmRequests;
+    assert(!Dev->Windows[0] && FbPresent(Dev, sizeof(Req), &Req) == RDRM_PRESENT_SETUP);
+    assert(DrmRequests == Requests);
+    assert(FbWindowSetup(Dev, &Dst, sizeof(Hwnd), &Hwnd) && Dev->Windows[0] == CreatedWindow);
+    W = CreatedWindow;
+    W->rclClient = (RECTL){0, 0, 300, 200};
+    assert(FbPresent(Dev, sizeof(Req), &Req) == 1 && DrmRequests == Requests + 1);
+
+    /* The window goes away: its slot frees and GDI frees the WNDOBJ. */
+    GdiDeleteWnd(W);
+    assert(!Dev->Windows[0] && FbPresent(Dev, sizeof(Req), &Req) == RDRM_PRESENT_SETUP);
     assert(FbWindowSetup(Dev, &Dst, sizeof(Hwnd), &Hwnd) && Dev->Windows[0] == CreatedWindow);
     FbWindowsDisable(Dev);
     assert(!Dev->Windows[0] && !CreatedWindow->pvConsumer);

@@ -730,6 +730,12 @@ PDEVOBJ_bSwitchMode(
     PSURFACE pSurface;
     BOOL retval = FALSE;
 
+    /* The driver instance of this PDEV goes away: so do the WNDOBJs it
+     * tracks, and the next one sets up the windows again. Under the user
+     * lock, which keeps new ones from being created until the switch. */
+    ASSERT(UserIsEnteredExclusive());
+    IntEngDeletePdevWndObjs(ppdev);
+
     /* Lock the PDEV */
     EngAcquireSemaphore(ppdev->hsemDevLock);
 
