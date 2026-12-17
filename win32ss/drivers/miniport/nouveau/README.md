@@ -141,6 +141,15 @@ prefixed so that rosmesa.dll can hold radeon's rosdrm too), and
 `mesa/patches/` builds the nvc0 driver into the WGL ICD next to r600 and
 softpipe. `mesa/test-nvc0-wine.sh` runs `mesa/nvc0-gl.c` under Wine
 against `mesa/nvdrm/model.c`, the same `drm/ndrm.c` on the GF114 model;
+nouveau.sys names the ICD to the stock framebuf.dll: the `OpenGLDriver`
+value of its device key (nouveau.inf and nouveau_reg.inf set `RosMesa`)
+answers `IOCTL_FB_QUERY_OPENGL`, so with `-DROSMESA_BUILD=ON` (which puts
+rosmesa.dll and its `OpenGLDrivers\RosMesa` key on the image) opengl32
+loads rosmesa.dll without mesafb or a registry override; without that key
+it draws in software. `test_opengl.c` checks the value, the answer and
+what framebuf makes of it:
+`cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined test_opengl.c -o /tmp/nvgl && /tmp/nvgl`.
+
 `nvc0-gl.exe` is also the test to run on the GTX 560 Ti. In a graphical
 session, with rosmesa.dll from `../radeon/mesa/build.sh`:
 
