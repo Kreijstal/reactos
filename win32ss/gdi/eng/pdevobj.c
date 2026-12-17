@@ -978,6 +978,28 @@ PDEVOBJ_lChangeDisplaySettings(
             goto cleanup;
         }
 
+        if (pustrDeviceName && pmdevOld)
+        {
+            PMDEVOBJ pmdevBigger;
+
+            /* The MDEV has the named display; below it also takes the other
+             * displays of the old one. Make room for all of them. */
+            pmdevBigger = ExAllocatePoolZero(PagedPool,
+                                             sizeof(MDEVOBJ) + (pmdev->cDev + pmdevOld->cDev) * sizeof(MDEVDISPLAY),
+                                             GDITAG_MDEV);
+            if (!pmdevBigger)
+            {
+                ERR("Failed to allocate memory for MDEV\n");
+                MDEVOBJ_vEnable(pmdevOld);
+                lRet = DISP_CHANGE_FAILED;
+                goto cleanup;
+            }
+
+            RtlCopyMemory(pmdevBigger, pmdev, sizeof(MDEVOBJ) + pmdev->cDev * sizeof(MDEVDISPLAY));
+            ExFreePoolWithTag(pmdev, GDITAG_MDEV);
+            pmdev = pmdevBigger;
+        }
+
         lRet = DISP_CHANGE_SUCCESSFUL;
         *ppmdevNew = pmdev;
 
@@ -1009,6 +1031,7 @@ PDEVOBJ_lChangeDisplaySettings(
                 }
                 if (j == pmdev->cDev)
                 {
+                    ASSERT(pmdev->cDev < 1 + pmdevOld->cDev);
                     PDEVOBJ_vReference(pmdevOld->dev[i].ppdev);
                     pmdev->dev[pmdev->cDev].ppdev = pmdevOld->dev[i].ppdev;
                     pmdev->cDev++;
