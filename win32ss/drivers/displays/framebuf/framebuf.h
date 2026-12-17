@@ -78,6 +78,7 @@ typedef struct _PDEV
    BOOL SoftwarePointer;
    POINTL CursorHotSpot;
    PVIDEO_POINTER_ATTRIBUTES CursorShape;
+   BOOL MonoCursor; /* The miniport takes VIDEO_MODE_MONO_POINTER too. */
    HPALETTE DefaultPalette;
    PALETTEENTRY *PaletteEntries;
 

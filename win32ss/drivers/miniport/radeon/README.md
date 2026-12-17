@@ -63,6 +63,53 @@ An optional third file supplies a 1360 × 768 source at the same stride.
 The host test checks the visible pixels and the untouched row padding
 in a simulated destination, including the split at 1,000 pixels.
 
+## Hardware pointer
+
+The DCE6 cursor plane shows framebuf's pointer, so GDI never draws it
+into the screen. Colour pointers with alpha go out as 64 × 64
+premultiplied ARGB (`CURSOR_MODE` 2). Monochrome pointers go out as
+`VIDEO_MODE_MONO_POINTER` AND and XOR masks, which
+[cursor.h](cursor.h) packs for `CURSOR_MODE` 0 (MONO): 2 bits a pixel,
+16 bytes a row, pixel x in bits 2 × (x mod 4) of byte x / 4. The code
+(AND << 1) | XOR selects `CUR_COLOR1` (black), `CUR_COLOR2` (white), the
+screen, or the screen inverted. ARGB cannot invert the screen, so
+before MONO GDI drew the I-beam and every other inverting pointer
+itself. A colour pointer without alpha is still declined and drawn by
+GDI, and GPU presentation stops while it is shown (see below).
+
+Linux names the modes but does not document the MONO layout. It was
+measured on the ASUS through the debugger, without rebooting: the
+DCP CRC (`DCP_CRC_CONTROL` 1 with line select 3, `DCP_CRC_MASK` all
+ones) changes when the cursor is switched on, and is stable between
+frames. An image written to unused cursor VRAM through `MM_INDEX` bit
+31 was shown at a 16 × 16 size. Uniform fills of 0x00, 0x55 and 0xaa
+gave the CRC of a black, white and fully transparent ARGB image. The
+fill with the first 4 bytes set changed one 16-pixel row only. A random
+image of black, white and transparent pixels matched its ARGB twin only
+with the least significant pixel first. Over a white patch written into
+the primary, code 3 gave the CRC of code 0 (black), and over a black
+patch that of code 1 (white). The plane reads its image when
+`CUR_SURFACE_ADDRESS` is written, not every frame, so radeonfb writes
+the image before the address.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined test_cursor.c -o "$TMPDIR/cursor"
+"$TMPDIR/cursor"
+```
+
+`test_cursor.c` runs framebuf's real pointer.c against cursor.h and a
+model of the plane, and compares the I-beam and the arrow, placed
+anywhere on and off the screen, with what GDI draws (screen AND mask
+XOR mask). Without MONO the I-beam must be declined.
+
+On the ASUS (boot 47) the arrow and the I-beam are MONO images in the
+cursor VRAM, read back through the debugger. `aruba-gl 600 ibeam` puts
+the I-beam over its window and passes with every swap a GPU present.
+`aruba-gl 300 color` puts a colour pointer without alpha there, which
+GDI draws; it passes with no GPU present at all, the frames reaching the
+screen through the readback path. `wglgears -uncapped -verify` and
+`gl-compare` (19 of 19) pass as on boot 46.
+
 ## ASUS X550DP DMA0
 
 When radeonfb owns the internal panel on PCI 1002:990D with subsystem
@@ -430,7 +477,10 @@ model, a clipped window, retries, refusals, batches of rectangles, and
 GDI reading, moving and drawing over a presented frame. On the ASUS,
 `aruba-gl` checks the screen with `GetPixel` and `BitBlt` before and
 after a window covers part of its own, and that every swap was a GPU
-present.
+present. While GDI draws the pointer itself (a shape the cursor plane
+declined), the present escape answers 0 and Mesa falls back to the
+readback, which GDI draws around the pointer; `aruba-gl FRAMES color`
+checks this (see [Hardware pointer](#hardware-pointer)).
 
 On the ASUS (boot 46), `wglgears -uncapped -verify` passes with no
 mismatches. `-uncapped` also sets a swap interval of 0; with Mesa's

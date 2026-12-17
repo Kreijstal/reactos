@@ -22,8 +22,47 @@
 
 #ifndef EXPERIMENTAL_MOUSE_CURSOR_SUPPORT
 
+/* Copy a monochrome shape's AND and XOR masks into the 64x64 masks of a
+ * VIDEO_MODE_MONO_POINTER shape. Padding is transparent. */
+static BOOL
+BuildMonoCursor(PVIDEO_POINTER_ATTRIBUTES Shape, SURFOBJ *Mask)
+{
+   const LONG Bytes = FRAMEBUF_CURSOR_SIDE / 8;
+   BYTE *And = Shape->Pixels, *Xor = And + FRAMEBUF_CURSOR_SIDE * Bytes;
+   LONG Width, Height, Row, Column;
+
+   if (!Mask || Mask->iBitmapFormat != BMF_1BPP || !Mask->pvScan0 ||
+       (Mask->sizlBitmap.cy & 1))
+      return FALSE;
+   Width = Mask->sizlBitmap.cx;
+   Height = Mask->sizlBitmap.cy / 2;
+   if (Width <= 0 || Height <= 0 ||
+       Width > FRAMEBUF_CURSOR_SIDE || Height > FRAMEBUF_CURSOR_SIDE)
+      return FALSE;
+
+   memset(And, 0xff, FRAMEBUF_CURSOR_SIDE * Bytes);
+   memset(Xor, 0, FRAMEBUF_CURSOR_SIDE * Bytes);
+   for (Row = 0; Row < Height; ++Row)
+   {
+      BYTE *SrcAnd = (BYTE *)Mask->pvScan0 + Row * Mask->lDelta;
+      BYTE *SrcXor = SrcAnd + Height * Mask->lDelta;
+      for (Column = 0; Column < Width; ++Column)
+      {
+         BYTE Bit = 0x80 >> (Column % 8);
+         if (!(SrcAnd[Column / 8] & Bit))
+            And[Row * Bytes + Column / 8] &= ~Bit;
+         if (SrcXor[Column / 8] & Bit)
+            Xor[Row * Bytes + Column / 8] |= Bit;
+      }
+   }
+   Shape->Flags = VIDEO_MODE_MONO_POINTER;
+   Shape->WidthInBytes = Bytes;
+   return TRUE;
+}
+
 /* Convert monochrome AND/XOR masks and 32-bit alpha cursors to a
- * padded premultiplied ARGB plane. Screen inversion needs GDI. */
+ * padded premultiplied ARGB plane. ARGB cannot invert the screen, so
+ * a monochrome shape that does needs the mono pointer or GDI. */
 static BOOL
 BuildArgbCursor(PVIDEO_POINTER_ATTRIBUTES Shape, SURFOBJ *Mask,
                 SURFOBJ *Color, FLONG Flags)
@@ -73,6 +112,8 @@ BuildArgbCursor(PVIDEO_POINTER_ATTRIBUTES Shape, SURFOBJ *Mask,
          }
       }
    }
+   Shape->Flags = VIDEO_MODE_COLOR_POINTER;
+   Shape->WidthInBytes = FRAMEBUF_CURSOR_SIDE * sizeof(ULONG);
    return TRUE;
 }
 
@@ -92,6 +133,7 @@ DrvSetPointerShape(
    PPDEV Dev = (PPDEV)pso->dhpdev;
    PVIDEO_POINTER_ATTRIBUTES Shape;
    ULONG Returned;
+   BOOL Built;
 
    /* IntEngSetPointerShape supplies the software cursor on decline. */
    if (!Dev)
@@ -111,12 +153,14 @@ DrvSetPointerShape(
    Shape = Dev->CursorShape;
    /* Clear padding left by a larger shape, including after a failed conversion. */
    memset(Shape, 0, FRAMEBUF_CURSOR_BYTES);
-   if (!BuildArgbCursor(Shape, psoMask, psoColor, fl))
+   if (!psoColor && Dev->MonoCursor)
+      Built = BuildMonoCursor(Shape, psoMask);
+   else
+      Built = BuildArgbCursor(Shape, psoMask, psoColor, fl);
+   if (!Built)
       return SPS_DECLINE;
 
-   Shape->Flags = VIDEO_MODE_COLOR_POINTER;
    Shape->Width = Shape->Height = FRAMEBUF_CURSOR_SIDE;
-   Shape->WidthInBytes = FRAMEBUF_CURSOR_SIDE * sizeof(ULONG);
    Shape->Enable = x != -1;
    Shape->Column = (SHORT)(x - xHot);
    Shape->Row = (SHORT)(y - yHot);

@@ -4,7 +4,7 @@
  * back a frame, times FRAMES more and prints radeonfb's KMS subset counters
  * before and after.
  *
- *   aruba-gl [FRAMES]
+ *   aruba-gl [FRAMES [ibeam|color]]
  *
  * Exit 0 only if the renderer is r600 on ARUBA, the frame read back is
  * right, every frame's command streams were accepted and fenced, and the
@@ -12,6 +12,12 @@
  * and not over a window covering part of it. With
  * ROSDRM_MODEL set (Wine, host model) the counters come from the model,
  * which draws nothing, so the pixels are printed but not judged.
+ *
+ * ibeam puts the I-beam pointer, which inverts the screen, over the
+ * window; the frames must still be presented on the GPU. color puts a
+ * colour pointer without alpha there, which GDI draws itself; the frames
+ * must then reach the screen without the GPU present, which would paint
+ * over that pointer.
  */
 #include <windows.h>
 #include <GL/gl.h>
@@ -117,6 +123,33 @@ CoverProc(HWND Window, UINT Message, WPARAM W, LPARAM L)
     return DefWindowProcA(Window, Message, W, L);
 }
 
+/* A 32x32 colour pointer without alpha: framebuf declines it. */
+static HCURSOR
+ColorPointer(void)
+{
+    BITMAPINFO Info = {{sizeof(BITMAPINFOHEADER), 32, -32, 1, 24, BI_RGB, 0, 0, 0, 0, 0}, {{0, 0, 0, 0}}};
+    ICONINFO Icon = {FALSE, 0, 0, NULL, NULL};
+    BYTE *Bits = NULL, Mask[32 * 4];
+    HCURSOR Pointer = NULL;
+    HDC Dc = GetDC(NULL);
+    int i;
+    Icon.hbmColor = CreateDIBSection(Dc, &Info, DIB_RGB_COLORS, (void **)&Bits, NULL, 0);
+    memset(Mask, 0, sizeof(Mask));
+    Icon.hbmMask = CreateBitmap(32, 32, 1, 1, Mask);
+    if (Icon.hbmColor && Icon.hbmMask)
+    {
+        for (i = 0; i < 32 * 32 * 3; ++i)
+            Bits[i] = (BYTE)(i % 3 == 1 ? 0xc0 : 0x40);
+        Pointer = CreateIconIndirect(&Icon);
+    }
+    if (Icon.hbmColor)
+        DeleteObject(Icon.hbmColor);
+    if (Icon.hbmMask)
+        DeleteObject(Icon.hbmMask);
+    ReleaseDC(NULL, Dc);
+    return Pointer;
+}
+
 static void
 Frame(float Angle)
 {
@@ -136,6 +169,10 @@ int
 main(int argc, char **argv)
 {
     int Frames = argc > 1 ? atoi(argv[1]) : 300, i, Model = getenv("ROSDRM_MODEL") != NULL;
+    const char *PointerName = argc > 2 ? argv[2] : "";
+    int Software = !strcmp(PointerName, "color");
+    HCURSOR Pointer = NULL;
+    MSG Message;
     PIXELFORMATDESCRIPTOR Request = {0}, Actual;
     /* Topmost: the console window of this program must not cover it. */
     HWND Window = CreateWindowExA(WS_EX_TOPMOST, "STATIC", "aruba-gl", WS_POPUP | WS_VISIBLE,
@@ -180,6 +217,19 @@ main(int argc, char **argv)
         if (Stats(&Before))
             Print("now", &Before);
         return 2;
+    }
+    if (*PointerName)
+    {
+        CHECK(Software || !strcmp(PointerName, "ibeam"));
+        Pointer = Software ? ColorPointer() : LoadCursorA(NULL, (LPCSTR)IDC_IBEAM);
+        CHECK(Pointer);
+        /* Away from the pixels read back below. */
+        SetClassLongPtrA(Window, GCLP_HCURSOR, (LONG_PTR)Pointer);
+        CHECK(SetCursorPos(200, 40));
+        while (PeekMessageA(&Message, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageA(&Message);
+        SetCursor(Pointer);
+        printf("pointer %s over the window\n", PointerName);
     }
     CHECK(Stats(&Before));
     Print("before", &Before);
@@ -241,14 +291,24 @@ main(int argc, char **argv)
     }
     CHECK(Stats(&After));
     Print("after", &After);
-    /* Every swap went to the screen on the GPU, not through a readback. */
-    CHECK(Model || After.Presents >= Before.Presents + (unsigned)Frames + 2);
+    /* Every swap went to the screen on the GPU, not through a readback,
+     * unless GDI draws the pointer. */
+    if (Software)
+        CHECK(Model || After.Presents == Before.Presents);
+    else
+        CHECK(Model || After.Presents >= Before.Presents + (unsigned)Frames + 2);
     CHECK(After.Ready && !After.Lost && After.Rejected == Before.Rejected);
     CHECK(After.Submitted >= Before.Submitted + (unsigned)Frames);
     CHECK(After.Signaled == After.Emitted);
     CHECK(wglMakeCurrent(NULL, NULL) && wglDeleteContext(Context));
     ReleaseDC(Window, Dc);
     DestroyWindow(Window);
+    if (Pointer)
+    {
+        SetCursor(LoadCursorA(NULL, (LPCSTR)IDC_ARROW));
+        if (Software)
+            DestroyCursor(Pointer);
+    }
     printf("PASS r600 on ARUBA: %u command streams accepted and fenced\n",
            After.Submitted - Before.Submitted);
     return 0;
