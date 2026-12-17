@@ -148,7 +148,10 @@ FbPresent(PPDEV Dev, ULONG InSize, PVOID In)
    ULONG I;
    BOOL More, Ok = TRUE;
 
-   if (!In || InSize != sizeof(Request) || !Dev->ShadowLive)
+   /* GDI's software pointer (an inverting shape) would be overwritten and
+    * GDI cannot exclude it around a copy it does not see: the caller then
+    * draws through GDI, which does. */
+   if (!In || InSize != sizeof(Request) || !Dev->ShadowLive || Dev->SoftwarePointer)
       return 0;
    RtlCopyMemory(&Request, In, sizeof(Request));
    for (I = 0; I < FB_MAX_WINDOWS && !Window; ++I)

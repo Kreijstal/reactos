@@ -394,7 +394,7 @@ typedef struct
     WNDOBJ *Windows[FB_MAX_WINDOWS];
     ULONGLONG WindowHandles[FB_MAX_WINDOWS];
     RECTL Stale[FB_MAX_STALE];
-    ULONG StaleCount, Presents, StaleSyncs;
+    ULONG StaleCount, Presents, StaleSyncs, SoftwarePointer;
 } PDEV, *PPDEV;
 #define _InterlockedIncrement(P) __atomic_add_fetch((P), 1, __ATOMIC_SEQ_CST)
 struct _SURFOBJ
@@ -1246,10 +1246,15 @@ static void Windowed(void)
     }
     Truth();
     Settle(Dev);
-    /* Without the framebuffer nothing is presented. */
+    /* Without the framebuffer nothing is presented, nor under GDI's
+     * software pointer. */
     Dev->ShadowLive = 0;
     assert(!FbPresent(Dev, sizeof(Req), &Req));
     Dev->ShadowLive = 1;
+    Requests = DrmRequests;
+    Dev->SoftwarePointer = 1;
+    assert(!FbPresent(Dev, sizeof(Req), &Req) && DrmRequests == Requests);
+    Dev->SoftwarePointer = 0;
 
     /* A miniport that stays busy or refuses: no stale pieces, not shown. */
     Requests = DrmRequests;

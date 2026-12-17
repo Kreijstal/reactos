@@ -73,6 +73,9 @@ typedef struct _PDEV
    ULONG StaleCount;
    ULONG Presents;
    ULONG StaleSyncs;
+   /* GDI draws the pointer (DrvSetPointerShape declined it), so the GPU
+    * must not write the screen behind GDI's back. */
+   BOOL SoftwarePointer;
    POINTL CursorHotSpot;
    PVIDEO_POINTER_ATTRIBUTES CursorShape;
    HPALETTE DefaultPalette;

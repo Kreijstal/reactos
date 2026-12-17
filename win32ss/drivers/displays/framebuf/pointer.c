@@ -94,13 +94,17 @@ DrvSetPointerShape(
    ULONG Returned;
 
    /* IntEngSetPointerShape supplies the software cursor on decline. */
-   if (!Dev || !Dev->CursorShape)
+   if (!Dev)
+      return SPS_DECLINE;
+   Dev->SoftwarePointer = TRUE;
+   if (!Dev->CursorShape)
       return SPS_DECLINE;
 
    if (!psoMask && !psoColor)
    {
       EngDeviceIoControl(Dev->hDriver, IOCTL_VIDEO_DISABLE_POINTER, NULL, 0,
                          NULL, 0, &Returned);
+      Dev->SoftwarePointer = FALSE;
       return SPS_ACCEPT_NOEXCLUDE;
    }
 
@@ -122,6 +126,7 @@ DrvSetPointerShape(
 
    Dev->CursorHotSpot.x = xHot;
    Dev->CursorHotSpot.y = yHot;
+   Dev->SoftwarePointer = FALSE;
    return SPS_ACCEPT_NOEXCLUDE;
 }
 
