@@ -300,8 +300,91 @@ MDEVOBJ_vDestroy(
         PDEVOBJ_vRelease(pmdev->dev[i].ppdev);
     }
 
-    if (pmdev->cDev > 1)
+    if ((pmdev->cDev > 1) && (pmdev->ppdevGlobal != NULL))
         PDEVOBJ_vRelease(pmdev->ppdevGlobal);
 
     ExFreePoolWithTag(pmdev, GDITAG_MDEV);
+}
+
+/** @brief How many references an MDEV holds on a PDEV, one per display and one for its meta device. */
+static
+LONG
+MDEVOBJ_lHolds(
+    _In_ PMDEVOBJ pmdev,
+    _In_ PPDEVOBJ ppdev)
+{
+    LONG lHolds = 0;
+    ULONG i;
+
+    for (i = 0; i < pmdev->cDev; i++)
+    {
+        if (pmdev->dev[i].ppdev == ppdev)
+            lHolds++;
+    }
+
+    if ((pmdev->cDev > 1) && (pmdev->ppdevGlobal == ppdev))
+        lHolds++;
+
+    return lHolds;
+}
+
+static
+VOID
+MDEVOBJ_vExchangePdevs(
+    _Inout_ PMDEVOBJ pmdev,
+    _In_ PPDEVOBJ ppdev1,
+    _In_ PPDEVOBJ ppdev2)
+{
+    ULONG i;
+
+    for (i = 0; i < pmdev->cDev; i++)
+    {
+        if (pmdev->dev[i].ppdev == ppdev1)
+            pmdev->dev[i].ppdev = ppdev2;
+        else if (pmdev->dev[i].ppdev == ppdev2)
+            pmdev->dev[i].ppdev = ppdev1;
+    }
+
+    if (pmdev->ppdevGlobal == ppdev1)
+        pmdev->ppdevGlobal = ppdev2;
+    else if (pmdev->ppdevGlobal == ppdev2)
+        pmdev->ppdevGlobal = ppdev1;
+}
+
+/**
+ * @brief
+ * Moves the desktop from one MDEV to another, whether either spans one display or several. The
+ * PDEV every DC holds stays the desktop's and takes over the driver instance of the new global
+ * PDEV; that PDEV gets the old instance. Both MDEVs then name each driver instance by the PDEV
+ * that now holds it, so the old MDEV can be destroyed with what the desktop left behind.
+ */
+VOID
+MDEVOBJ_vSwitch(
+    _Inout_ PMDEVOBJ pmdevOld,
+    _Inout_ PMDEVOBJ pmdevNew)
+{
+    PPDEVOBJ ppdevLive = pmdevOld->ppdevGlobal;
+    PPDEVOBJ ppdevNext = pmdevNew->ppdevGlobal;
+    LONG lMove, i;
+
+    ASSERT(ppdevLive != ppdevNext);
+
+    /* What the MDEVs hold on one PDEV they hold on the other afterwards */
+    lMove = MDEVOBJ_lHolds(pmdevOld, ppdevNext) + MDEVOBJ_lHolds(pmdevNew, ppdevNext) -
+            MDEVOBJ_lHolds(pmdevOld, ppdevLive) - MDEVOBJ_lHolds(pmdevNew, ppdevLive);
+
+    PDEVOBJ_vSwitchGraphicsDevice(ppdevLive, ppdevNext);
+
+    MDEVOBJ_vExchangePdevs(pmdevOld, ppdevLive, ppdevNext);
+    MDEVOBJ_vExchangePdevs(pmdevNew, ppdevLive, ppdevNext);
+
+    /* Take the new references before dropping the old ones, so neither PDEV goes away here */
+    for (i = 0; i < lMove; i++)
+        PDEVOBJ_vReference(ppdevLive);
+    for (i = 0; i < -lMove; i++)
+        PDEVOBJ_vReference(ppdevNext);
+    for (i = 0; i < lMove; i++)
+        PDEVOBJ_vRelease(ppdevNext);
+    for (i = 0; i < -lMove; i++)
+        PDEVOBJ_vRelease(ppdevLive);
 }

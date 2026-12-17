@@ -87,4 +87,10 @@ VOID
 MDEVOBJ_vDestroy(
     _Inout_ PMDEVOBJ pmdev);
 
+/* Moves the desktop from one MDEV to another; see mdevobj.c */
+VOID
+MDEVOBJ_vSwitch(
+    _Inout_ PMDEVOBJ pmdevOld,
+    _Inout_ PMDEVOBJ pmdevNew);
+
 #endif /* !__WIN32K_MDEVOBJ_H */
