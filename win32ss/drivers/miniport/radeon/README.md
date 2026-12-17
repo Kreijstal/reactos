@@ -444,6 +444,37 @@ default interval of 1 every size runs at about 63 FPS.
 On the box, "last error 16 cmd 0x24" after a run is GEM_WAIT_IDLE answering
 EBUSY, which Mesa retries until the buffer is idle, as with Linux.
 
+### R600 against Softpipe
+
+[mesa/gl-compare.c](mesa/gl-compare.c) renders a set of 128 x 128 scenes
+once with R600 and once with Softpipe, each in a child process with
+`GALLIUM_DRIVER` set, reads them back from the back buffer and compares
+them pixel by pixel. The scenes cover flat and smooth shading, lines and
+points, nearest, linear and repeating textures, other texture formats,
+sub-image updates and copies from the frame buffer, mipmaps chosen by
+level and blended between levels and generated ones, blending, depth,
+stencil, scissor, culling, polygon offset, alpha test, fog, GLSL with
+vertex and index buffers and with two samplers and `discard`, vertex
+buffers with fixed function, and a framebuffer object with a depth
+buffer. A pixel matches if each channel is within the scene's tolerance
+(lines: or a neighbour's); a scene passes with at most 0.2% unmatched
+pixels. `-keep DIR` writes both images of each scene as PPM files.
+
+```sh
+x86_64-w64-mingw32-gcc -O1 -Wall -Wextra -Werror mesa/gl-compare.c -o gl-compare.exe \
+    -lopengl32 -lgdi32 -luser32
+```
+
+On the ASUS (boot 46), all 19 scenes match, most within one step per
+channel. Two kinds of first-run differences turned out to be allowed by
+GL, and the scenes were changed so that they no longer depend on them:
+the level of detail in a perspective plane, which GL lets implementations
+approximate (R600's level boundaries curve, Softpipe's are straight), and
+which pixels a line covers. The scenes now draw mipmaps on axis-aligned
+quads with exact scales, and compare lines against neighbouring pixels.
+Run it from a writable directory (luagent's `R:\Temp`); the children's
+images go to the temporary directory.
+
 Mesa's stock winsys enables SDMA on every Evergreen chip.
 [mesa/patches/0001-radeon-winsys-dma-ring-working.patch](mesa/patches/0001-radeon-winsys-dma-ring-working.patch)
 makes it ask RADEON_INFO_RING_WORKING first. radeonfb answers 0 for DMA.
