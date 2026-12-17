@@ -15,6 +15,41 @@ memory only. This package does not implement GPU switching.
 
 ## Build and verification
 
+### The ICD from the build
+
+`-DROSMESA_BUILD=ON` builds rosmesa.dll during the ReactOS build
+([rosmesa.cmake](../../rosmesa.cmake) runs [mesa/build.sh](mesa/build.sh)
+whenever its inputs in this tree change) and puts it and its
+`OpenGLDrivers\RosMesa` key on the image. It needs bash, curl, meson,
+ninja and the x86_64-w64-mingw32 toolchain.
+
+```sh
+cmake -S . -B build_nt10 -DROSMESA_BUILD=ON
+ninja -C build_nt10 bootcd
+```
+
+The display driver stays the stock framebuf.dll. radeonfb reads the ICD
+name from the `OpenGLDriver` value of its device key (radeonfb.inf and
+radeonfb_reg.inf set `RosMesa`) and returns it through
+`IOCTL_FB_QUERY_OPENGL`
+([framebuf/opengl.h](../../displays/framebuf/opengl.h)). framebuf answers
+opengl32's `OPENGL_GETINFO` with it. Without the ICD on the image,
+opengl32 finds no `OpenGLDrivers\RosMesa` key and draws in software, as
+it does for a miniport that names no ICD. `test_opengl.c` checks the
+escapes:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined test_opengl.c -o "$TMPDIR/opengl"
+"$TMPDIR/opengl"
+```
+
+On the ASUS (boot 48, an image built this way, stock framebuf.dll)
+`wglgears -info` reports `AMD ARUBA`, and `wglgears -verify`, `aruba-gl`
+and `gl-compare` (19 of 19) pass. With the `OpenGLDrivers\RosMesa` key
+deleted, the next `wglgears` runs on `Mesa ReactOS SW Implementation`.
+
+### mesafb and a prebuilt ICD
+
 For a configured amd64 build, run these commands from the source root.
 The [Nouveau notes](../nouveau/README.md) list the Mesa build prerequisites.
 

@@ -17,6 +17,7 @@
 #include "radeon.h"
 #include "drm/rdrm_proto.h"
 #include "../../displays/framebuf/cursor.h"
+#include "../../displays/framebuf/opengl.h"
 
 /* Service key + "\\Parameters", captured in DriverEntry. */
 static WCHAR RadeonServiceKeyBuffer[256];
@@ -663,6 +664,29 @@ RadeonReadDmaPolicy(PVOID Device, PVOID Context, PWSTR Name, PVOID Data, ULONG L
     return NO_ERROR;
 }
 
+/* OpenGLDriver names the ICD (radeonfb.inf: RosMesa). A missing, empty,
+ * non-string or too long value leaves it unnamed. */
+static VP_STATUS NTAPI
+RadeonReadOpenGl(PVOID Device, PVOID Context, PWSTR Name, PVOID Data, ULONG Length)
+{
+    PWCHAR Driver = Context;
+    ULONG Chars = Length / sizeof(WCHAR), i;
+
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Name);
+    if (!Data || Chars < 2 || ((PWCHAR)Data)[Chars - 1])
+        return ERROR_INVALID_PARAMETER;
+    --Chars;
+    if (Chars >= FB_OPENGL_NAME_CHARS)
+        return ERROR_INVALID_PARAMETER;
+    for (i = 0; i < Chars; ++i)
+        if (!((PWCHAR)Data)[i])
+            return ERROR_INVALID_PARAMETER;
+    VideoPortMoveMemory(Driver, Data, Chars * sizeof(WCHAR));
+    Driver[Chars] = 0;
+    return NO_ERROR;
+}
+
 /* FindAdapter runs before any mapping is exposed. Reserve from the end of
  * the capped aperture first, then allocate the cursor immediately below it.
  * Both uncached device mappings live as long as the register mapping. */
@@ -1089,6 +1113,10 @@ RadeonFindAdapter(
 
     RadeonReserveDma(DeviceExtension, &PciConfig);
     RadeonReserveCursor(DeviceExtension);
+    C_ASSERT(sizeof(DeviceExtension->OpenGLDriver) == sizeof(FB_OPENGL_DRIVER));
+    if (VideoPortGetRegistryParameters(DeviceExtension, L"OpenGLDriver", FALSE, RadeonReadOpenGl,
+                                       DeviceExtension->OpenGLDriver) != NO_ERROR)
+        DeviceExtension->OpenGLDriver[0] = 0;
     VideoPortDebugPrint(Info,
         "radeonfb: claimed 1002:%04x (family %lu%s), FB 0x%I64x/%lu KB, "
         "MMIO 0x%I64x/%lu KB, %lu mode(s)%s\n",
@@ -1176,6 +1204,21 @@ RadeonStartIO(
             break;
         case IOCTL_RADEON_DRM:
             Status = RadeonDrmIoctl(DeviceExtension->Drm, RequestPacket);
+            break;
+        case IOCTL_FB_QUERY_OPENGL:
+            RequestPacket->StatusBlock->Information = 0;
+            if (!DeviceExtension->OpenGLDriver[0])
+                break;
+            if (!RequestPacket->OutputBuffer ||
+                RequestPacket->OutputBufferLength < sizeof(FB_OPENGL_DRIVER))
+            {
+                Status = ERROR_INSUFFICIENT_BUFFER;
+                break;
+            }
+            VideoPortMoveMemory(RequestPacket->OutputBuffer, DeviceExtension->OpenGLDriver,
+                                sizeof(FB_OPENGL_DRIVER));
+            RequestPacket->StatusBlock->Information = sizeof(FB_OPENGL_DRIVER);
+            Status = NO_ERROR;
             break;
         case IOCTL_FB_QUERY_UPLOAD:
         case IOCTL_FB_UPLOAD:
