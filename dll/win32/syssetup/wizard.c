@@ -1908,7 +1908,11 @@ SetLocalTimeZone(HWND hwnd, PSETUPDATA SetupData, BOOL AutoDaylight)
            sizeof(SYSTEMTIME));
 
     /* Set time zone information */
-    SetDynamicTimeZoneInformation(&TimeZoneInformation);
+    if (!pSetupEnablePrivilege(SE_TIME_ZONE_NAME, TRUE))
+        DPRINT1("pSetupEnablePrivilege(SE_TIME_ZONE_NAME) failed (Error %lu)\n", GetLastError());
+    if (!SetDynamicTimeZoneInformation(&TimeZoneInformation))
+        DPRINT1("SetDynamicTimeZoneInformation failed (Error %lu)\n", GetLastError());
+    pSetupEnablePrivilege(SE_TIME_ZONE_NAME, FALSE);
 }
 
 

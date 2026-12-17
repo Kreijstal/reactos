@@ -1805,6 +1805,9 @@ SepCreateSystemProcessToken(VOID)
         {SeManageVolumePrivilege, 0},
         {SeImpersonatePrivilege, SE_PRIVILEGE_ENABLED_BY_DEFAULT | SE_PRIVILEGE_ENABLED},
         {SeCreateGlobalPrivilege, SE_PRIVILEGE_ENABLED_BY_DEFAULT | SE_PRIVILEGE_ENABLED},
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+        {SeTimeZonePrivilege, SE_PRIVILEGE_ENABLED_BY_DEFAULT | SE_PRIVILEGE_ENABLED},
+#endif
     };
 
     /* Setup the object attributes */
