@@ -193,7 +193,8 @@ OpFree(void *Context, void *Pointer)
 
 static const RDRM_OPS Ops = {
     OpMap, OpUnmap, OpFence, OpSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree,
-    NULL /* no screen to present on: GDI draws the frames */
+    NULL, /* no screen to present on: GDI draws the frames */
+    NULL, NULL /* no GART: every buffer in the model's VRAM */
 };
 
 static const RDRM_CONFIG Aruba = {

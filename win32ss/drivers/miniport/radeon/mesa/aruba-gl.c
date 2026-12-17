@@ -68,10 +68,11 @@ static void
 Print(const char *When, const RDRM_STATS *S)
 {
     printf("RDRM %s: ready %u lost %u submitted %u rejected %u fence %u/%u buffers %u "
-           "owners %u vram %llu/%llu KiB dwords %llu last error %u cmd 0x%x presents %u rects %u\n",
+           "owners %u vram %llu/%llu KiB gtt %llu/%llu KiB dwords %llu last error %u cmd 0x%x "
+           "presents %u rects %u\n",
            When, S->Ready, S->Lost, S->Submitted, S->Rejected, S->Signaled, S->Emitted, S->Buffers,
-           S->Owners, S->VramUsed >> 10, S->VramSize >> 10, S->Dwords, S->LastError,
-           S->LastCommand, S->Presents, S->PresentRects);
+           S->Owners, S->VramUsed >> 10, S->VramSize >> 10, S->GttUsed >> 10, S->GttSize >> 10,
+           S->Dwords, S->LastError, S->LastCommand, S->Presents, S->PresentRects);
 }
 
 /* The screen as GDI reads it back, with GetPixel and with BitBlt into a

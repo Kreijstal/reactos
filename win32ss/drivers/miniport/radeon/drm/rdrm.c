@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Buffer objects, command submission and fences for Mesa r600, following
- * Linux v6.6 radeon_gem.c, radeon_cs.c and radeon_object.c. Every buffer
- * lives in VRAM, whatever domain Mesa asks for, at one GPU address for
- * its whole life. A command stream names buffers by relocation; the
+ * Linux v6.6 radeon_gem.c, radeon_cs.c and radeon_object.c. A buffer
+ * lives in VRAM, or, if it asks for GTT only and there is a GART, in
+ * cached system pages behind the GART, at one GPU address for its whole
+ * life. A command stream names buffers by relocation; the
  * ported evergreen_cs.c checker patches their addresses into the stream
  * and refuses anything it cannot prove stays inside them.
  */
@@ -95,16 +96,35 @@ RdrmLookup(RDRM_DEVICE *D, unsigned long long Owner, u32 Handle)
     return NULL;
 }
 
+/* The GPU address of Bo's first byte. */
+static u64
+RdrmGpuAddress(const RDRM_DEVICE *D, const RDRM_BO *Bo)
+{
+    return Bo->Gtt ? D->GttBase + (Bo->Offset - RDRM_GTT_OFFSET) : D->VramBase + Bo->Offset;
+}
+
+/* Unlink Bo and give back its range; Bound: its GTT pages too. */
 static void
-RdrmFree(RDRM_DEVICE *D, RDRM_BO *Bo)
+RdrmDrop(RDRM_DEVICE *D, RDRM_BO *Bo, int Bound)
 {
     RDRM_BO **Link = &D->Bos;
     while (*Link != Bo)
         Link = &(*Link)->Next;
     *Link = Bo->Next;
-    D->Used -= Bo->Size;
+    if (Bo->Offset >= RDRM_GTT_OFFSET)
+        D->GttUsed -= Bo->Size;
+    else
+        D->Used -= Bo->Size;
     D->Count--;
+    if (Bound)
+        OPS->GttUnbind(CTX, Bo);
     OPS->Free(CTX, Bo);
+}
+
+static void
+RdrmFree(RDRM_DEVICE *D, RDRM_BO *Bo)
+{
+    RdrmDrop(D, Bo, Bo->Gtt);
 }
 
 /* Free closed buffers the GPU is done with. */
@@ -120,16 +140,18 @@ RdrmReap(RDRM_DEVICE *D)
     }
 }
 
-/* First fit in [HeapStart, HeapEnd). */
+/* First fit in [Low, High): the VRAM heap or the GTT. */
 static RDRM_BO *
-RdrmAllocate(RDRM_DEVICE *D, u64 Size, u64 Align)
+RdrmAllocate(RDRM_DEVICE *D, u64 Size, u64 Align, u64 Low, u64 High)
 {
     RDRM_BO **Link = &D->Bos, *Bo;
-    u64 Start = D->HeapStart;
+    u64 Start = Low;
+    while (*Link && (*Link)->Offset < Low)
+        Link = &(*Link)->Next;
     for (;;)
     {
         u64 Base = (Start + Align - 1) & ~(Align - 1);
-        u64 Limit = *Link ? (*Link)->Offset : D->HeapEnd;
+        u64 Limit = *Link && (*Link)->Offset < High ? (*Link)->Offset : High;
         if (Base >= Start && Base <= Limit && Limit - Base >= Size)
         {
             Bo = OPS->Alloc(CTX, sizeof(*Bo));
@@ -140,15 +162,48 @@ RdrmAllocate(RDRM_DEVICE *D, u64 Size, u64 Align)
             Bo->Size = Size;
             Bo->Next = *Link;
             *Link = Bo;
-            D->Used += Size;
+            if (Low >= RDRM_GTT_OFFSET)
+                D->GttUsed += Size;
+            else
+                D->Used += Size;
             D->Count++;
             return Bo;
         }
-        if (!*Link)
+        if (!*Link || (*Link)->Offset >= High)
             return NULL;
         Start = (*Link)->Offset + (*Link)->Size;
         Link = &(*Link)->Next;
     }
+}
+
+/* A range in the GTT and its pages. */
+static RDRM_BO *
+RdrmAllocateGtt(RDRM_DEVICE *D, u64 Size, u64 Align)
+{
+    RDRM_BO *Bo = RdrmAllocate(D, Size, Align, RDRM_GTT_OFFSET, RDRM_GTT_OFFSET + D->GttSize);
+    if (!Bo)
+        return NULL;
+    if (!OPS->GttBind(CTX, Bo, D->GttBase + (Bo->Offset - RDRM_GTT_OFFSET)))
+    {
+        RdrmDrop(D, Bo, 0);
+        return NULL;
+    }
+    Bo->Gtt = 1;
+    return Bo;
+}
+
+/* radeon_gem_object_create: the first domain that has room. Without
+ * VRAM in the domain, GTT; a VRAM buffer that does not fit is retried
+ * in GTT. Without a GART, everything is VRAM. */
+static RDRM_BO *
+RdrmPlace(RDRM_DEVICE *D, u32 Domain, u64 Size, u64 Align)
+{
+    int Gtt = D->GttSize && Domain && !(Domain & RADEON_GEM_DOMAIN_VRAM);
+    RDRM_BO *Bo = Gtt ? RdrmAllocateGtt(D, Size, Align) :
+                        RdrmAllocate(D, Size, Align, D->HeapStart, D->HeapEnd);
+    if (!Bo && !Gtt && D->GttSize)
+        Bo = RdrmAllocateGtt(D, Size, Align);
+    return Bo;
 }
 
 static void
@@ -165,7 +220,8 @@ RdrmCreate(RDRM_DEVICE *D, unsigned long long Owner, RDRM_GEM_CREATE *A)
 {
     u64 Size = A->Size, Align = A->Alignment;
     RDRM_BO *Bo;
-    if (!Owner || !Size || Size > D->HeapEnd - D->HeapStart ||
+    if (!Owner || !Size || Size > (D->HeapEnd - D->HeapStart > D->GttSize ?
+                                   D->HeapEnd - D->HeapStart : D->GttSize) ||
         (A->InitialDomain & ~(u32)(RADEON_GEM_DOMAIN_CPU | RADEON_GEM_DOMAIN_GTT |
                                    RADEON_GEM_DOMAIN_VRAM)))
         return -RDRM_EINVAL;
@@ -176,11 +232,11 @@ RdrmCreate(RDRM_DEVICE *D, unsigned long long Owner, RDRM_GEM_CREATE *A)
         Align = PAGE;
     while (Align & (Align - 1))
         Align += Align & -Align;
-    Bo = RdrmAllocate(D, Size, Align);
+    Bo = RdrmPlace(D, A->InitialDomain, Size, Align);
     if (!Bo)
     {
         RdrmReap(D);
-        Bo = RdrmAllocate(D, Size, Align);
+        Bo = RdrmPlace(D, A->InitialDomain, Size, Align);
         if (!Bo)
             return -RDRM_ENOMEM;
     }
@@ -320,7 +376,7 @@ RdrmCs(RDRM_DEVICE *D, unsigned long long Owner, u32 *Payload, u32 Bytes, u64 *S
                 return -RDRM_EINVAL;
             }
             List[i].robj = Bo;
-            List[i].gpu_offset = D->VramBase + Bo->Offset;
+            List[i].gpu_offset = RdrmGpuAddress(D, Bo);
             List[i].tiling_flags = Bo->Tiling;
             List[i].preferred_domains = Domain;
             List[i].allowed_domains = Domain;
@@ -430,7 +486,7 @@ RdrmGemArgs(RDRM_DEVICE *D, unsigned long long Owner, u32 Command, RDRM_GEM_ARGS
         OPS->Flush(CTX);
         return 0;
     case RDRM_CMD_GEM_BUSY:
-        A->Value = RADEON_GEM_DOMAIN_VRAM;
+        A->Value = Bo->Gtt ? RADEON_GEM_DOMAIN_GTT : RADEON_GEM_DOMAIN_VRAM;
         return RdrmIdle(D, Bo) ? 0 : -RDRM_EBUSY;
     case RDRM_CMD_GEM_SET_DOMAIN:
         /* radeon_gem_set_domain: only the CPU domain waits. */
@@ -481,7 +537,7 @@ RdrmPresent(RDRM_DEVICE *D, unsigned long long Owner, const RDRM_PRESENT *P, u32
      * A wait that ends in a timeout halted the CP mid-frame instead. */
     if (!RdrmWait(D, Bo, RDRM_WAIT_US) || D->Lost)
         return D->Lost ? -RDRM_EDEADLK : -RDRM_EBUSY;
-    r = OPS->Present(CTX, D->VramBase + Bo->Offset, P, R);
+    r = OPS->Present(CTX, RdrmGpuAddress(D, Bo), P, R);
     if (!r)
     {
         ++D->Stats.Presents;
@@ -520,8 +576,9 @@ RdrmDispatch(RDRM_DEVICE *D, unsigned long long Owner, u32 Command, void *Payloa
     {
         RDRM_GEM_INFO *G = Payload;
         /* An APU has no dedicated VRAM; Mesa sizes its heaps by GART.
-         * Every domain is backed by the same carve-out. */
-        G->VramSize = G->VramVisible = G->GartSize = D->HeapEnd - D->HeapStart;
+         * Without a GART every domain is backed by the carve-out. */
+        G->VramSize = G->VramVisible = D->HeapEnd - D->HeapStart;
+        G->GartSize = D->GttSize ? D->GttSize : D->HeapEnd - D->HeapStart;
         *ReplySize = sizeof(*G);
         return 0;
     }
@@ -620,6 +677,8 @@ RdrmDispatch(RDRM_DEVICE *D, unsigned long long Owner, u32 Command, void *Payloa
         D->Stats.Owners = Owners;
         D->Stats.VramUsed = D->Used;
         D->Stats.VramSize = D->HeapEnd - D->HeapStart;
+        D->Stats.GttUsed = D->GttUsed;
+        D->Stats.GttSize = D->GttSize;
         *S = D->Stats;
         *ReplySize = sizeof(*S);
         return 0;
@@ -681,6 +740,16 @@ RdrmRelease(RDRM_DEVICE *D, unsigned long long Owner)
         OPS->Pause(CTX, 100);
     }
     RdrmReap(D);
+}
+
+void
+RdrmEnableGtt(RDRM_DEVICE *D, u64 Base, u64 Size)
+{
+    if (!D->Bos && OPS->GttBind && OPS->GttUnbind && !(Base & (PAGE - 1)))
+    {
+        D->GttBase = Base;
+        D->GttSize = Size & ~(u64)(PAGE - 1);
+    }
 }
 
 int

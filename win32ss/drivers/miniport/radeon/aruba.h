@@ -15,6 +15,7 @@ typedef struct
     ULONG SavedControl, SavedBase, SavedPointer, SavedIb, SavedDma;
     ULONG SavedIncomplete, SavedWait;
     int Owned, Blocked, Uncertain;
+    int Gart;            /* VM context 0 is the miniport's GART (radeon_drm.c) */
     const char *Failure; /* Static text for the last rejected DMA0 activation. */
 } ARUBA_DMA;
 

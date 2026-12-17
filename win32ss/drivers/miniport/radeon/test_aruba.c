@@ -333,6 +333,16 @@ static void Faults(void)
     R(0x6834) = 1360;
     assert(RadeonArubaStart(&Engine, 1360, 768, PITCH, DISPLAY_BYTES));
     assert(Probes == 2 && Engine.Queue.Width == 1360 && RadeonArubaReady(&Engine));
+    /* Context 0 is the miniport's GART once radeon_drm.c says so, and
+     * only then; losing it is as bad as gaining one. */
+    Engine.Gart = 1;
+    R(0x1410) = 0x11;
+    assert(RadeonArubaReady(&Engine));
+    R(0x1410) = 0;
+    assert(!RadeonArubaReady(&Engine) && Engine.Blocked && !Engine.Queue.Memory);
+    Engine.Gart = 0;
+    Engine.Blocked = 0;
+    assert(RadeonArubaStart(&Engine, 1360, 768, PITCH, DISPLAY_BYTES) && RadeonArubaReady(&Engine));
     R(0x1410) = 1;
     assert(!RadeonArubaReady(&Engine) && Engine.Blocked && !Engine.Queue.Memory);
     R(0x1410) = 0;
