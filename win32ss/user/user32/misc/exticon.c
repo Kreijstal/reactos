@@ -204,6 +204,7 @@ ICO_GetDefaultDataEntry(
 }
 #endif
 
+#ifndef __REACTOS__
 /**********************************************************************
  *  find_entry_default
  *
@@ -217,6 +218,7 @@ static const IMAGE_RESOURCE_DIRECTORY *find_entry_default( const IMAGE_RESOURCE_
     entry = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(dir + 1);
     return (const IMAGE_RESOURCE_DIRECTORY *)((const char *)root + entry->OffsetToDirectory);
 }
+#endif
 
 /*************************************************************************
  *				USER32_GetResourceTable
