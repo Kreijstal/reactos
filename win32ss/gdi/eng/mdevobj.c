@@ -160,6 +160,7 @@ MDEVOBJ_Create(
                 if (!pmdevBigger)
                 {
                     WARN("Failed to allocate memory for MDEV. Skipping display '%S'\n", pGraphicsDevice->szWinDeviceName);
+                    PDEVOBJ_vRelease(ppdev);
                     continue;
                 }
                 else
@@ -171,8 +172,8 @@ MDEVOBJ_Create(
                 }
             }
 
+            /* The reference PDEVOBJ_Create returned is the one the MDEV keeps */
             TRACE("Adding '%S' to MDEV %p\n", pGraphicsDevice->szWinDeviceName, pmdev);
-            PDEVOBJ_vReference(ppdev);
             pmdev->dev[pmdev->cDev].ppdev = ppdev;
             pmdev->cDev++;
         }
