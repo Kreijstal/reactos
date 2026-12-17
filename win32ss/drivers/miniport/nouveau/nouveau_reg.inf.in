@@ -20,3 +20,8 @@ HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","VgaCompatible",0x00010
 ; PFIFO/PGRAPH bring-up and engine self-test after the modeset (1), or both
 ; engines left in reset (0). The boot log reports "gpu: self-test PASS/FAIL".
 HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Parameters","GfxProbe",0x00010001,0x00000001
+
+; After a passing self-test, serve the nouveau kernel ABI subset to Mesa's nvc0
+; driver in rosmesa.dll (1), or keep the engines to the self-test (0). The boot
+; log reports "drm: ready" or why not.
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Parameters","Drm",0x00010001,0x00000001
