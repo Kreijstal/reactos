@@ -335,6 +335,10 @@ typedef struct _CM_POST_BLOCK
     LIST_ENTRY ThreadList;
     PKEVENT Event;
     PIO_STATUS_BLOCK IoStatusBlock;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    /* The 32-bit block of a WoW64 caller, see NtNotifyChangeMultipleKeys */
+    PIO_STATUS_BLOCK32 IoStatusBlock32;
+#endif
     KAPC Apc;
     KEVENT SyncEvent;
     NTSTATUS Status;
