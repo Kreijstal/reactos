@@ -10,8 +10,22 @@
 #include <pseh/pseh2.h>
 
 typedef BOOL (WINAPI *PFN_IsWow64Process2)(HANDLE, USHORT *, USHORT *);
+typedef BOOL (WINAPI *PFN_CancelIoEx)(HANDLE, LPOVERLAPPED);
+typedef BOOL (WINAPI *PFN_GetQueuedCompletionStatusEx)(HANDLE, LPOVERLAPPED_ENTRY, ULONG, PULONG, DWORD, BOOL);
 
 static BOOL IsWow64;
+
+/* kernel32 exports the NT6 I/O services only from Vista on */
+static FARPROC GetVistaExport(PCSTR Name)
+{
+    FARPROC Proc = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), Name);
+
+    if (GetNTVersion() >= _WIN32_WINNT_VISTA)
+        ok(Proc != NULL, "kernel32 does not export %s\n", Name);
+    else
+        ok(Proc == NULL, "kernel32 exports %s before Vista\n", Name);
+    return Proc;
+}
 
 /* An unmasked x87 exception reaches the handler as a float exception */
 static void Test_X87Exception(void)
@@ -175,10 +189,17 @@ static void Test_IoApc(void)
 /* CancelIoEx finds the request of a 32-bit OVERLAPPED */
 static void Test_CancelIoEx(void)
 {
+    PFN_CancelIoEx pCancelIoEx = (PFN_CancelIoEx)GetVistaExport("CancelIoEx");
     HANDLE Server, Client;
     OVERLAPPED Overlapped = { 0 };
     DWORD Buffer, Transferred = 0xdead;
     BOOL Result;
+
+    if (!pCancelIoEx)
+    {
+        skip("No CancelIoEx\n");
+        return;
+    }
 
     Server = CreateNamedPipeW(L"\\\\.\\pipe\\wow64services", PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                               PIPE_TYPE_BYTE, 1, 64, 64, 0, NULL);
@@ -193,13 +214,13 @@ static void Test_CancelIoEx(void)
     Result = ReadFile(Server, &Buffer, sizeof(Buffer), NULL, &Overlapped);
     ok(!Result && GetLastError() == ERROR_IO_PENDING, "ReadFile: %d, error %lu\n", Result, GetLastError());
 
-    ok_int(CancelIoEx(Server, &Overlapped), TRUE);
+    ok_int(pCancelIoEx(Server, &Overlapped), TRUE);
     Result = GetOverlappedResult(Server, &Overlapped, &Transferred, TRUE);
     ok(!Result && GetLastError() == ERROR_OPERATION_ABORTED,
        "GetOverlappedResult: %d, error %lu\n", Result, GetLastError());
 
     SetLastError(0xdeadbeef);
-    ok_int(CancelIoEx(Server, &Overlapped), FALSE);
+    ok_int(pCancelIoEx(Server, &Overlapped), FALSE);
     ok_long(GetLastError(), ERROR_NOT_FOUND);
 
     CloseHandle(Overlapped.hEvent);
@@ -210,9 +231,17 @@ static void Test_CancelIoEx(void)
 
 static void Test_CompletionPort(void)
 {
+    PFN_GetQueuedCompletionStatusEx pGetQueuedCompletionStatusEx =
+        (PFN_GetQueuedCompletionStatusEx)GetVistaExport("GetQueuedCompletionStatusEx");
     OVERLAPPED_ENTRY Entries[2];
     ULONG Removed = 0xdead;
     HANDLE Port;
+
+    if (!pGetQueuedCompletionStatusEx)
+    {
+        skip("No GetQueuedCompletionStatusEx\n");
+        return;
+    }
 
     Port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
     ok(Port != NULL, "CreateIoCompletionPort failed with %lu\n", GetLastError());
@@ -220,7 +249,7 @@ static void Test_CompletionPort(void)
         return;
 
     ok_int(PostQueuedCompletionStatus(Port, 7, 0x1111, (LPOVERLAPPED)0x2222), TRUE);
-    ok_int(GetQueuedCompletionStatusEx(Port, Entries, _countof(Entries), &Removed, 0, FALSE), TRUE);
+    ok_int(pGetQueuedCompletionStatusEx(Port, Entries, _countof(Entries), &Removed, 0, FALSE), TRUE);
     ok_long(Removed, 1);
     ok(Entries[0].lpCompletionKey == 0x1111, "key %Iu\n", Entries[0].lpCompletionKey);
     ok(Entries[0].lpOverlapped == (LPOVERLAPPED)0x2222, "overlapped %p\n", Entries[0].lpOverlapped);
