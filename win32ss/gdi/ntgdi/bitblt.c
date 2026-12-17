@@ -1668,13 +1668,27 @@ NtGdiGetPixel(
                               CLR_INVALID,
                               CLR_INVALID);
 
-        /* Call the copy bits function */
-        EngCopyBits(&psurfDest->SurfObj,
-                    &psurfSrc->SurfObj,
-                    NULL,
-                    &exlo.xlo,
-                    &rclDest,
-                    &ptlSrc);
+        /* Call the copy bits function. A driver that hooks CopyBits owns
+         * what its surface shows (it may draw it elsewhere first, as a
+         * shadowed framebuffer does); read through it, as Windows does. */
+        if (psurfSrc->flags & HOOK_COPYBITS)
+        {
+            GDIDEVFUNCS(&psurfSrc->SurfObj).CopyBits(&psurfDest->SurfObj,
+                                                    &psurfSrc->SurfObj,
+                                                    NULL,
+                                                    &exlo.xlo,
+                                                    &rclDest,
+                                                    &ptlSrc);
+        }
+        else
+        {
+            EngCopyBits(&psurfDest->SurfObj,
+                        &psurfSrc->SurfObj,
+                        NULL,
+                        &exlo.xlo,
+                        &rclDest,
+                        &ptlSrc);
+        }
 
         /* Cleanup the XLATEOBJ */
         EXLATEOBJ_vCleanup(&exlo);
