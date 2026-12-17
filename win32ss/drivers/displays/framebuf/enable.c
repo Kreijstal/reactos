@@ -24,6 +24,7 @@
 #include "../rosmesa.h"
 #endif
 
+#include "opengl.h"
 #include "../../miniport/radeon/aruba_test.h"
 #include "../../miniport/radeon/drm/rdrm_proto.h"
 
@@ -47,6 +48,24 @@ FramebufDrm(SURFOBJ *Surface, ULONG InputSize, PVOID Input, ULONG OutputSize, PV
                           Output, OutputSize, &Returned))
       return 0;
    return Returned;
+}
+
+C_ASSERT(sizeof(((PDEV *)0)->OpenGLDriver) == sizeof(FB_OPENGL_DRIVER));
+
+/* Miniports without the request leave the name empty: no ICD. */
+static VOID
+FbQueryOpenGl(PPDEV Dev)
+{
+   FB_OPENGL_DRIVER Driver;
+   ULONG Returned = 0;
+
+   RtlZeroMemory(&Driver, sizeof(Driver));
+   if (EngDeviceIoControl(Dev->hDriver, IOCTL_FB_QUERY_OPENGL, NULL, 0,
+                          &Driver, sizeof(Driver), &Returned) ||
+       Returned != sizeof(Driver))
+      return;
+   Driver.Name[FB_OPENGL_NAME_CHARS - 1] = 0;
+   RtlCopyMemory(Dev->OpenGLDriver, Driver.Name, sizeof(Driver.Name));
 }
 
 static ULONG APIENTRY
@@ -73,11 +92,17 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
       return 1;
    }
    if (Escape != ARUBA_QUERY_TEST && Escape != ARUBA_QUERY_UPLOADS)
+   {
+      /* The ICD the miniport names; mesafb names RosMesa for any adapter. */
+      if (Surface && Surface->dhpdev && ((PPDEV)Surface->dhpdev)->OpenGLDriver[0])
+         return FbOpenGlEscape(((PPDEV)Surface->dhpdev)->OpenGLDriver, Escape,
+                               InputSize, Input, OutputSize, Output);
 #ifdef FRAMEBUF_MESA
       return RosMesaEscape(Surface, Escape, InputSize, Input, OutputSize, Output);
 #else
       return 0;
 #endif
+   }
 
    if (!Surface || !Surface->dhpdev || InputSize || !Output)
       return 0;
@@ -225,6 +250,7 @@ DrvEnablePDEV(
    }
 
    ppdev->hDriver = hDriver;
+   FbQueryOpenGl(ppdev);
 
    if (!IntInitScreenInfo(ppdev, pdm, &GdiInfo, &DevInfo))
    {

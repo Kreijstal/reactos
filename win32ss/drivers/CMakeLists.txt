@@ -30,6 +30,8 @@ HKLM,"SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\RosMesa","Flags
     endif()
 endif()
 
+include(rosmesa.cmake)
+
 add_subdirectory(displays)
 add_subdirectory(font)
 add_subdirectory(miniport)

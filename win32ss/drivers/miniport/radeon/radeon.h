@@ -156,6 +156,7 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     PULONG Cursor;
     BOOLEAN CursorValid;
     BOOLEAN CursorMono;
+    WCHAR OpenGLDriver[64]; /* FB_OPENGL_DRIVER.Name, from the registry */
     PVOID MappedFrameBuffer;
 } RADEONFB_DEVICE_EXTENSION, *PRADEONFB_DEVICE_EXTENSION;
 

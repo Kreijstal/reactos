@@ -166,6 +166,7 @@ framebuf.dll
 
 [RadeonFb_SoftwareSettings]
 HKR,,InstalledDisplayDrivers,%REG_MULTI_SZ%,framebuf
+HKR,,OpenGLDriver,%REG_SZ%,RosMesa
 HKR,,VgaCompatible,%REG_DWORD%,0
 HKR,,DefaultSettings.VRefresh,%REG_DWORD%,1
 HKR,,DefaultSettings.BitsPerPel,%REG_DWORD%,32

@@ -79,6 +79,7 @@ typedef struct _PDEV
    POINTL CursorHotSpot;
    PVIDEO_POINTER_ATTRIBUTES CursorShape;
    BOOL MonoCursor; /* The miniport takes VIDEO_MODE_MONO_POINTER too. */
+   WCHAR OpenGLDriver[64]; /* FB_OPENGL_DRIVER from the miniport, see opengl.h */
    HPALETTE DefaultPalette;
    PALETTEENTRY *PaletteEntries;
 
