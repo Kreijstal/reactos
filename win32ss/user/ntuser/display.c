@@ -775,6 +775,185 @@ UserUpdateFullscreen(
         gpFullscreen = NULL;
 }
 
+/**
+ * @brief
+ * Updates the SERVERINFO after a mode change. It describes the primary
+ * display, which the desktop is drawn on: taking the values of a secondary
+ * display would size the desktop beyond the primary surface.
+ */
+static
+VOID
+UserpUpdateDisplayMetrics(VOID)
+{
+    PPDEVOBJ ppdevPrimary = gpmdev->ppdevGlobal;
+    TEXTMETRICW tmw;
+
+    gpsi->dmLogPixels = ppdevPrimary->gdiinfo.ulLogPixelsY;
+    gpsi->Planes      = ppdevPrimary->gdiinfo.cPlanes;
+    gpsi->BitsPixel   = ppdevPrimary->gdiinfo.cBitsPixel;
+    gpsi->BitCount    = gpsi->Planes * gpsi->BitsPixel;
+    gpsi->aiSysMet[SM_CXSCREEN] = ppdevPrimary->gdiinfo.ulHorzRes;
+    gpsi->aiSysMet[SM_CYSCREEN] = ppdevPrimary->gdiinfo.ulVertRes;
+    if (ppdevPrimary->gdiinfo.flRaster & RC_PALETTE)
+    {
+        gpsi->PUSIFlags |= PUSIF_PALETTEDISPLAY;
+    }
+    else
+    {
+        gpsi->PUSIFlags &= ~PUSIF_PALETTEDISPLAY;
+    }
+    // Font is realized and this dc was previously set to internal DC_ATTR.
+    gpsi->cxSysFontChar = IntGetCharDimensions(hSystemBM, &tmw, (DWORD*)&gpsi->cySysFontChar);
+    gpsi->tmSysFont     = tmw;
+}
+
+/**
+ * @brief
+ * Tells the windows that the display settings changed, and redraws the
+ * desktop. Also after a failed change: the display may have been left in a
+ * bad state.
+ */
+static
+VOID
+UserpBroadcastDisplayChange(
+    _In_ DWORD flags,
+    _In_ WORD OrigBC)
+{
+    ULONG_PTR ulResult;
+
+    /* Remove all cursor clipping */
+    UserClipCursor(NULL);
+
+    //pdesk = IntGetActiveDesktop();
+    //IntHideDesktop(pdesk);
+
+    /* Send WM_DISPLAYCHANGE to all toplevel windows */
+    co_IntSendMessageTimeout( HWND_BROADCAST,
+                              WM_DISPLAYCHANGE,
+                              gpsi->BitCount,
+                              MAKELONG(gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN]),
+                              SMTO_NORMAL,
+                              100,
+                              &ulResult );
+
+    ERR("BitCount New %d Orig %d ChkNew %d\n", gpsi->BitCount, OrigBC, gpmdev->ppdevGlobal->gdiinfo.cBitsPixel);
+
+    /* Not full screen and different bit count, send messages */
+    if (!(flags & CDS_FULLSCREEN) &&
+        gpsi->BitCount != OrigBC)
+    {
+        ERR("Detect settings changed.\n");
+        UserSendNotifyMessage(HWND_BROADCAST, WM_SETTINGCHANGE, 0, 0);
+        UserSendNotifyMessage(HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0);
+    }
+
+    //co_IntShowDesktop(pdesk, ppdev->gdiinfo.ulHorzRes, ppdev->gdiinfo.ulVertRes);
+
+    UserRedrawDesktop();
+}
+
+/**
+ * @brief
+ * Moves the desktop onto a new MDEV, whether either one spans a single display or several. The
+ * live PDEV stays the one every DC holds, it takes over the new MDEV's global driver instance,
+ * and the old MDEV goes away with what the desktop left behind.
+ */
+_Requires_exclusive_lock_held_(UserLock)
+static
+VOID
+UserpInstallMdev(
+    _In_ PMDEVOBJ pmdevOld,
+    _In_ PMDEVOBJ pmdevNew)
+{
+    PPDEVOBJ ppdevLive = pmdevOld->ppdevGlobal;
+    PPDEVOBJ ppdevNext = pmdevNew->ppdevGlobal;
+    ULONG i;
+
+    if (ppdevNext == ppdevLive)
+    {
+        /* The same display kept its mode, so the old desktop simply comes back */
+        MDEVOBJ_vDestroy(pmdevNew);
+        MDEVOBJ_vEnable(pmdevOld);
+        return;
+    }
+
+    TRACE("Desktop moves from %lu to %lu display(s)\n", pmdevOld->cDev, pmdevNew->cDev);
+
+    /* The driver instances of the old desktop go away or change hands: so
+     * do the WNDOBJs they track, and the new instances set the windows up
+     * again (as PDEVOBJ_bSwitchMode does for one PDEV) */
+    for (i = 0; i < pmdevOld->cDev; i++)
+        IntEngDeletePdevWndObjs(pmdevOld->dev[i].ppdev);
+    if (pmdevOld->cDev > 1)
+        IntEngDeletePdevWndObjs(ppdevLive);
+
+    MDEVOBJ_vSwitch(pmdevOld, pmdevNew);
+
+    /* The monitors stay with their displays */
+    UserSwitchMonitorDevices((HDEV)ppdevLive, (HDEV)ppdevNext);
+    EngpSetDesktopMdev(pmdevNew);
+
+    /* The monitors move onto the new displays before the old ones can go away */
+    UserUpdateMonitors();
+    MDEVOBJ_vDestroy(pmdevOld);
+
+    PDEVOBJ_vGetDeviceCaps(gpmdev->ppdevGlobal, &GdiHandleTable->DevCaps);
+}
+
+/**
+ * @brief
+ * Applies the settings the registry holds for every display, as Windows does
+ * for ChangeDisplaySettingsEx(NULL, NULL, NULL, 0, NULL): the desktop is built
+ * again from the displays attached to it, in their saved modes and places.
+ * That is how a display joins or leaves the desktop.
+ */
+_Requires_exclusive_lock_held_(UserLock)
+static
+LONG
+UserpApplyRegistrySettings(
+    _In_ DWORD flags)
+{
+    PMDEVOBJ pmdevNew = NULL;
+    PVOID pvOldCursor;
+    WORD OrigBC = gpsi->BitCount;
+    POINT pt;
+    LONG lResult;
+
+    /* Remove mouse pointer */
+    pvOldCursor = UserSetCursor(NULL, TRUE);
+
+    lResult = PDEVOBJ_lChangeDisplaySettings(NULL, NULL, gpmdev, &pmdevNew, FALSE);
+    if (lResult == DISP_CHANGE_SUCCESSFUL)
+        UserpInstallMdev(gpmdev, pmdevNew);
+    else
+        ERR("Failed to apply the registry settings: %ld\n", lResult);
+
+    /* Restore mouse pointer, no hooks called */
+    pvOldCursor = UserSetCursor(pvOldCursor, TRUE);
+    ASSERT(pvOldCursor == NULL);
+
+    if (lResult == DISP_CHANGE_SUCCESSFUL)
+    {
+        UserUpdateFullscreen(flags);
+
+        /* Whatever user mode cached about the displays is stale now */
+        EngpBumpDisplayUniqueness();
+
+        /* Update the system metrics, with the monitors */
+        InitMetrics();
+        UserpUpdateDisplayMetrics();
+
+        /* The pointer stays on the desktop when its display leaves */
+        pt = gpsi->ptCursor;
+        UserClipPointToMonitors(&pt.x, &pt.y);
+        if (pt.x != gpsi->ptCursor.x || pt.y != gpsi->ptCursor.y)
+            UserSetCursorPos(pt.x, pt.y, 0, 0, FALSE);
+    }
+
+    UserpBroadcastDisplayChange(flags, OrigBC);
+    return lResult;
+}
+
 LONG
 APIENTRY
 UserChangeDisplaySettings(
@@ -787,10 +966,14 @@ UserChangeDisplaySettings(
     LONG lResult = DISP_CHANGE_SUCCESSFUL;
     HKEY hkey;
     NTSTATUS Status;
-    PPDEVOBJ ppdev, ppdevPrimary;
+    PPDEVOBJ ppdev;
     WORD OrigBC;
     //PDESKTOP pdesk;
     PDEVMODEW newDevMode = NULL;
+
+    /* Neither a display nor a mode: the registry settings of all displays */
+    if (!pustrDevice && !pdm && !(flags & (CDS_TEST | CDS_NORESET)))
+        return UserpApplyRegistrySettings(flags);
 
     /* If no DEVMODE is given, use registry settings */
     if (!pdm)
@@ -888,7 +1071,6 @@ UserChangeDisplaySettings(
     {
         ULONG_PTR ulResult;
         PVOID pvOldCursor;
-        TEXTMETRICW tmw;
 
         /* Remove mouse pointer */
         pvOldCursor = UserSetCursor(NULL, TRUE);
@@ -948,63 +1130,14 @@ UserChangeDisplaySettings(
                 UserUpdateMonitorSize((HDEV)ppdev);
             }
 
-            /* Update the SERVERINFO. It describes the primary display, which
-             * the desktop is drawn on: taking the values of a secondary
-             * display would size the desktop beyond the primary surface. */
-            ppdevPrimary = gpmdev->ppdevGlobal;
-            gpsi->dmLogPixels = ppdevPrimary->gdiinfo.ulLogPixelsY;
-            gpsi->Planes      = ppdevPrimary->gdiinfo.cPlanes;
-            gpsi->BitsPixel   = ppdevPrimary->gdiinfo.cBitsPixel;
-            gpsi->BitCount    = gpsi->Planes * gpsi->BitsPixel;
-            gpsi->aiSysMet[SM_CXSCREEN] = ppdevPrimary->gdiinfo.ulHorzRes;
-            gpsi->aiSysMet[SM_CYSCREEN] = ppdevPrimary->gdiinfo.ulVertRes;
-            if (ppdevPrimary->gdiinfo.flRaster & RC_PALETTE)
-            {
-                gpsi->PUSIFlags |= PUSIF_PALETTEDISPLAY;
-            }
-            else
-            {
-                gpsi->PUSIFlags &= ~PUSIF_PALETTEDISPLAY;
-            }
-            // Font is realized and this dc was previously set to internal DC_ATTR.
-            gpsi->cxSysFontChar = IntGetCharDimensions(hSystemBM, &tmw, (DWORD*)&gpsi->cySysFontChar);
-            gpsi->tmSysFont     = tmw;
+            UserpUpdateDisplayMetrics();
         }
 
         /*
          * Refresh the display on success and even on failure,
          * since the display may have been messed up.
          */
-
-        /* Remove all cursor clipping */
-        UserClipCursor(NULL);
-
-        //pdesk = IntGetActiveDesktop();
-        //IntHideDesktop(pdesk);
-
-        /* Send WM_DISPLAYCHANGE to all toplevel windows */
-        co_IntSendMessageTimeout( HWND_BROADCAST,
-                                  WM_DISPLAYCHANGE,
-                                  gpsi->BitCount,
-                                  MAKELONG(gpsi->aiSysMet[SM_CXSCREEN], gpsi->aiSysMet[SM_CYSCREEN]),
-                                  SMTO_NORMAL,
-                                  100,
-                                  &ulResult );
-
-        ERR("BitCount New %d Orig %d ChkNew %d\n",gpsi->BitCount,OrigBC,ppdev->gdiinfo.cBitsPixel);
-
-        /* Not full screen and different bit count, send messages */
-        if (!(flags & CDS_FULLSCREEN) &&
-            gpsi->BitCount != OrigBC)
-        {
-            ERR("Detect settings changed.\n");
-            UserSendNotifyMessage(HWND_BROADCAST, WM_SETTINGCHANGE, 0, 0);
-            UserSendNotifyMessage(HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0);
-        }
-
-        //co_IntShowDesktop(pdesk, ppdev->gdiinfo.ulHorzRes, ppdev->gdiinfo.ulVertRes);
-
-        UserRedrawDesktop();
+        UserpBroadcastDisplayChange(flags, OrigBC);
     }
 
 leave:

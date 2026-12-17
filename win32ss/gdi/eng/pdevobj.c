@@ -647,6 +647,14 @@ SwitchPointer(
     *ppvPointer2 = pvTemp;
 }
 
+/**
+ * @brief
+ * Exchanges the driver instances of two PDEVs: whatever holds one PDEV
+ * (DCs, surfaces, the desktop) then uses the other's driver, surface and
+ * mode. Either PDEV may be a display or the meta device of a desktop across
+ * several displays; the graphics device and the desktop size go with the
+ * driver instance that drives them.
+ */
 BOOL
 NTAPI
 PDEVOBJ_bDynamicModeChange(
@@ -658,12 +666,12 @@ PDEVOBJ_bDynamicModeChange(
         DRIVER_FUNCTIONS pfn;
         GDIINFO gdiinfo;
         DEVINFO devinfo;
-        DWORD StateFlags;
-        SIZEL szlMetaRes;
+        POINTL ptl;
+        SIZEL sizl;
+        DWORD dw;
+        FLONG fl;
+        HSURF ahsurf[HS_DDI_MAX];
     } temp;
-
-    /* Both are display devices, or both meta devices */
-    ASSERT((ppdev->flFlags & PDEV_META_DEVICE) == (ppdev2->flFlags & PDEV_META_DEVICE));
 
     /* Exchange driver functions */
     temp.pfn = ppdev->pfn;
@@ -675,6 +683,10 @@ PDEVOBJ_bDynamicModeChange(
 
     /* Exchange DHPDEV */
     SwitchPointer(&ppdev->dhpdev, &ppdev2->dhpdev);
+
+    /* Exchange the palettes and the pointer functions of the drivers */
+    SwitchPointer(&ppdev->ppalSurf, &ppdev2->ppalSurf);
+    SwitchPointer(&ppdev->pfnMovePointer, &ppdev2->pfnMovePointer);
 
     /* Exchange surfaces and associate them with their new PDEV */
     SwitchPointer(&ppdev->pSurface, &ppdev2->pSurface);
@@ -694,20 +706,32 @@ PDEVOBJ_bDynamicModeChange(
     /* Exchange DEVMODE */
     SwitchPointer(&ppdev->pdmwDev, &ppdev2->pdmwDev);
 
-    if (ppdev->flFlags & PDEV_META_DEVICE)
-    {
-        /* Exchange the size of the desktop */
-        temp.szlMetaRes = ppdev->szlMetaRes;
-        ppdev->szlMetaRes = ppdev2->szlMetaRes;
-        ppdev2->szlMetaRes = temp.szlMetaRes;
-    }
-    else
-    {
-        /* Exchange state flags */
-        temp.StateFlags = ppdev->pGraphicsDevice->StateFlags;
-        ppdev->pGraphicsDevice->StateFlags = ppdev2->pGraphicsDevice->StateFlags;
-        ppdev2->pGraphicsDevice->StateFlags = temp.StateFlags;
-    }
+    /* The physical device goes with the driver instance that drives it */
+    SwitchPointer(&ppdev->pGraphicsDevice, &ppdev2->pGraphicsDevice);
+    SwitchPointer(&ppdev->hSpooler, &ppdev2->hSpooler);
+
+    temp.ptl = ppdev->ptlOrigion;
+    ppdev->ptlOrigion = ppdev2->ptlOrigion;
+    ppdev2->ptlOrigion = temp.ptl;
+
+    /* Exchange the size of the desktop */
+    temp.sizl = ppdev->szlMetaRes;
+    ppdev->szlMetaRes = ppdev2->szlMetaRes;
+    ppdev2->szlMetaRes = temp.sizl;
+
+    /* A driver may hand out hatch patterns of its own */
+    RtlCopyMemory(temp.ahsurf, ppdev->ahsurf, sizeof(temp.ahsurf));
+    RtlCopyMemory(ppdev->ahsurf, ppdev2->ahsurf, sizeof(ppdev->ahsurf));
+    RtlCopyMemory(ppdev2->ahsurf, temp.ahsurf, sizeof(ppdev2->ahsurf));
+
+    temp.dw = ppdev->dwAccelerationLevel;
+    ppdev->dwAccelerationLevel = ppdev2->dwAccelerationLevel;
+    ppdev2->dwAccelerationLevel = temp.dw;
+
+    /* Whether the driver instance spans other displays */
+    temp.fl = ppdev->flFlags & PDEV_META_DEVICE;
+    ppdev->flFlags = (ppdev->flFlags & ~PDEV_META_DEVICE) | (ppdev2->flFlags & PDEV_META_DEVICE);
+    ppdev2->flFlags = (ppdev2->flFlags & ~PDEV_META_DEVICE) | temp.fl;
 
     /* Notify each driver instance of its new HDEV association */
     ppdev->pfn.CompletePDEV(ppdev->dhpdev, (HDEV)ppdev);
@@ -717,6 +741,51 @@ PDEVOBJ_bDynamicModeChange(
     PDEVOBJ_vSwitchDirectDraw(ppdev, ppdev2);
 
     return TRUE;
+}
+
+/**
+ * @brief
+ * Moves the driver instance of another PDEV into a live PDEV, and the live
+ * one's instance out, so the DCs and surfaces that hold the live PDEV follow
+ * the desktop onto another set of displays. Either side may be the meta
+ * device of a desktop across several displays.
+ *
+ * @param[in,out] ppdev
+ * The PDEV the desktop uses.
+ *
+ * @param[in,out] ppdev2
+ * The PDEV whose driver instance the desktop takes over.
+ */
+VOID
+NTAPI
+PDEVOBJ_vSwitchGraphicsDevice(
+    _Inout_ PPDEVOBJ ppdev,
+    _Inout_ PPDEVOBJ ppdev2)
+{
+    EngAcquireSemaphore(ppdev->hsemDevLock);
+    EngAcquireSemaphore(ghsemPDEV);
+
+    PDEVOBJ_vSuspendDirectDraw(ppdev);
+    PDEVOBJ_vSuspendDirectDraw(ppdev2);
+
+    PDEVOBJ_bDynamicModeChange(ppdev, ppdev2);
+
+    PDEVOBJ_vResumeDirectDraw(ppdev);
+    PDEVOBJ_vResumeDirectDraw(ppdev2);
+
+    if (ppdev->pEDDgpl)
+    {
+        ppdev->pEDDgpl->hDev = (HDEV)ppdev;
+        ppdev->pEDDgpl->dhpdev = ppdev->dhpdev;
+    }
+    if (ppdev2->pEDDgpl)
+    {
+        ppdev2->pEDDgpl->hDev = (HDEV)ppdev2;
+        ppdev2->pEDDgpl->dhpdev = ppdev2->dhpdev;
+    }
+
+    EngReleaseSemaphore(ghsemPDEV);
+    EngReleaseSemaphore(ppdev->hsemDevLock);
 }
 
 
@@ -893,6 +962,21 @@ EngpGetDisplayPDEV(
     EngReleaseSemaphore(ghsemPDEV);
 
     return ppdev;
+}
+
+/**
+ * @brief
+ * Makes an MDEV the desktop's. Under the PDEV list lock, so that nobody looks
+ * up a display in the old MDEV once it may go away.
+ */
+VOID
+NTAPI
+EngpSetDesktopMdev(
+    _In_ PMDEVOBJ pmdev)
+{
+    EngAcquireSemaphore(ghsemPDEV);
+    gpmdev = pmdev;
+    EngReleaseSemaphore(ghsemPDEV);
 }
 
 LONG
@@ -1080,7 +1164,11 @@ PDEVOBJ_lChangeDisplaySettings(
                         break;
                 }
                 if (j == pmdev->cDev)
+                {
+                    /* The display leaves the desktop */
+                    pmdevOld->dev[i].ppdev->pGraphicsDevice->StateFlags &= ~DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
                     PDEVOBJ_bDisableDisplay(pmdevOld->dev[i].ppdev);
+                }
             }
         }
     }

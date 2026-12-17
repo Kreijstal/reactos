@@ -542,7 +542,24 @@ MultiCompletePDEV(
     _In_ DHPDEV dhpdev,
     _In_ HDEV hdev)
 {
-    ((PMULTIPDEV)dhpdev)->hdev = hdev;
+    PMULTIPDEV pmpdev = (PMULTIPDEV)dhpdev;
+    PPDEVOBJ ppdevOld = (PPDEVOBJ)pmpdev->hdev;
+    ULONG i;
+
+    /* When the desktop moves from a single display onto this instance, the
+     * PDEV of that display takes this instance and the PDEV this instance
+     * came with takes the display's: the display is that PDEV now
+     * (PDEVOBJ_bDynamicModeChange). */
+    if (ppdevOld && ppdevOld != (PPDEVOBJ)hdev)
+    {
+        for (i = 0; i < pmpdev->cDisplays; i++)
+        {
+            if (pmpdev->aDisplays[i].ppdev == (PPDEVOBJ)hdev)
+                pmpdev->aDisplays[i].ppdev = ppdevOld;
+        }
+    }
+
+    pmpdev->hdev = hdev;
 }
 
 VOID

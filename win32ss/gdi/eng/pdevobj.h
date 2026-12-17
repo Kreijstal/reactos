@@ -221,6 +221,17 @@ PDEVOBJ_bDynamicModeChange(
     _Inout_ PPDEVOBJ ppdev2);
 
 VOID
+NTAPI
+EngpSetDesktopMdev(
+    _In_ PMDEVOBJ pmdev);
+
+VOID
+NTAPI
+PDEVOBJ_vSwitchGraphicsDevice(
+    _Inout_ PPDEVOBJ ppdev,
+    _Inout_ PPDEVOBJ ppdev2);
+
+VOID
 PDEVOBJ_vEnableDisplay(
     _Inout_ PPDEVOBJ ppdev);
 

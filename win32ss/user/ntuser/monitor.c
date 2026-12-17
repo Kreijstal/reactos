@@ -209,6 +209,73 @@ UserDetachMonitor(IN HDEV hDev)
     return STATUS_SUCCESS;
 }
 
+/* UserSwitchMonitorDevices
+ *
+ * Two PDEVs exchanged their driver instances (MDEVOBJ_vSwitch): a monitor
+ * stays with the display, so it now belongs to the other PDEV.
+ */
+VOID
+NTAPI
+UserSwitchMonitorDevices(IN HDEV hDev1, IN HDEV hDev2)
+{
+    PMONITOR pMonitor;
+
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+    {
+        if (pMonitor->hDev == hDev1)
+            pMonitor->hDev = hDev2;
+        else if (pMonitor->hDev == hDev2)
+            pMonitor->hDev = hDev1;
+    }
+}
+
+/* UserUpdateMonitors
+ *
+ * Makes the monitors those of the displays of the desktop: a display that
+ * left the desktop loses its monitor, a display that joined it gets one,
+ * the first display of the desktop has the primary monitor, and every
+ * monitor gets the place of its display.
+ */
+VOID
+NTAPI
+UserUpdateMonitors(VOID)
+{
+    PMONITOR pMonitor, pNext;
+    ULONG i;
+
+    /* Monitors of displays that are not part of the desktop any more */
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pNext)
+    {
+        pNext = pMonitor->pMonitorNext;
+        for (i = 0; i < gpmdev->cDev; i++)
+        {
+            if (pMonitor->hDev == (HDEV)gpmdev->dev[i].ppdev)
+                break;
+        }
+        if (i == gpmdev->cDev)
+            UserDetachMonitor(pMonitor->hDev);
+    }
+
+    /* Displays that joined the desktop */
+    for (i = 0; i < gpmdev->cDev; i++)
+    {
+        for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+        {
+            if (pMonitor->hDev == (HDEV)gpmdev->dev[i].ppdev)
+                break;
+        }
+        if (pMonitor == NULL)
+            UserAttachMonitor((HDEV)gpmdev->dev[i].ppdev);
+    }
+
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+        pMonitor->IsPrimary = (pMonitor->hDev == (HDEV)gpmdev->dev[0].ppdev);
+
+    for (i = 0; i < gpmdev->cDev; i++)
+        UserUpdateMonitorSize((HDEV)gpmdev->dev[i].ppdev);
+}
+
+/* UserGetMonitorOrigin
 /* UserGetMonitorOrigin
  *
  * Returns the position on the desktop of the monitor attached to a device

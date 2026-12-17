@@ -26,6 +26,8 @@ typedef struct _MONITOR
 NTSTATUS NTAPI UserAttachMonitor(IN HDEV hDev);
 NTSTATUS NTAPI UserDetachMonitor(HDEV hDev);
 NTSTATUS NTAPI UserUpdateMonitorSize(IN HDEV hDev);
+VOID NTAPI UserSwitchMonitorDevices(IN HDEV hDev1, IN HDEV hDev2);
+VOID NTAPI UserUpdateMonitors(VOID);
 BOOL NTAPI UserGetMonitorOrigin(IN HDEV hDev, OUT PPOINTL pptlOrigin);
 PMONITOR NTAPI UserGetMonitorObject(IN HMONITOR);
 PMONITOR NTAPI UserGetPrimaryMonitor(VOID);
