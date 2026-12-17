@@ -2,7 +2,21 @@
 add_subdirectory(nt_0600)
 
 if(SARCH STREQUAL "wow64")
-    spec2def(ntdll.dll def/ntdllwow.spec ADD_IMPORTLIB)
+    # The WoW64 ntdll exports everything the native one does, plus the
+    # NtWow64* services; an export def/ntdllwow.spec names replaces the
+    # native one.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS def/ntdll.spec def/ntdllwow.spec)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/def/ntdll.spec" _native)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/def/ntdllwow.spec" _wow64)
+    string(REGEX MATCHALL "\n@ [^\n]*" _wow64_lines "\n${_wow64}")
+    foreach(_line ${_wow64_lines})
+        string(REGEX REPLACE "^\n@ .* ([A-Za-z0-9_]+)\\(.*$" "\\1" _name "${_line}")
+        string(REGEX REPLACE "\n@ [^\n]* ${_name}\\([^\n]*" "" _native "${_native}")
+    endforeach()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ntdll-wow64.spec"
+         CONTENT "${_native}\n${_wow64}" @ONLY)
+    file(RELATIVE_PATH _spec "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ntdll-wow64.spec")
+    spec2def(ntdll.dll ${_spec} ADD_IMPORTLIB)
 elseif(ARCH STREQUAL "arm64" AND DLL_EXPORT_VERSION GREATER_EQUAL 0xA00 AND ENABLE_FEX_ARM64EC)
     # Keep the optional emulator ABI out of standard NTDLL builds.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS def/ntdll.spec def/fex.spec)
@@ -39,6 +53,12 @@ add_library(rtl_um OBJECT
     rtl/version.c)
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     target_sources(rtl_um PRIVATE rtl/boundary.c)
+endif()
+if(ARCH STREQUAL "i386")
+    # libsupp.c reaches the 64-bit TEB through gs on WoW64; keep the helpers
+    # with it so every user of rtl_um (ntdll, rtl_unittest) links.
+    add_asm_files(rtl_um_asm wow64/gsfuncs.S)
+    target_sources(rtl_um PRIVATE ${rtl_um_asm})
 endif()
 target_link_libraries(rtl_um apisets ${PSEH_LIB})
 add_dependencies(rtl_um psdk)
@@ -81,7 +101,6 @@ else()
 endif()
 
 if(ARCH STREQUAL "i386")
-    list(APPEND ASM_SOURCE wow64/gsfuncs.S)
     list(APPEND SOURCE wow64/memory.c)
 endif()
 
