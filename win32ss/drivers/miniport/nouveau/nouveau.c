@@ -11,10 +11,17 @@
 #include "scanout.h"
 #include "submit.h"
 #include "nvkm/nvkm_glue.h"
+#include "gpu_selftest.h"
 #include "edid.h"
 
 #define NV_MMIO_FULL 0x01000000 /* PROM at 0x300000, PRAMIN at 0x700000 */
 #define NV_ROM_MAX 0x20000
+#define NV_GPU_HEAP 0x04000000ull /* 64 MiB of VRAM for engine objects, above the surfaces */
+#define NV_USERD_BYTES (NV_GPU_CHIDS * 0x1000)
+
+/* Service key + "\\Parameters", captured in DriverEntry. */
+static WCHAR NvServiceKeyBuffer[256];
+static UNICODE_STRING NvServiceKey;
 
 typedef struct
 {
@@ -29,6 +36,9 @@ typedef struct
     PVOID Mmio;
     PHYSICAL_ADDRESS Bar1;
     ULONG Bar1Length;
+    PVOID Userd;             /* CPU view of the USERD pages in BAR1 */
+    ULONG UserdBar1;         /* their BAR1 offset, above the surfaces */
+    NV_SELFTEST *Gpu;        /* engines, kept up after a passing self-test */
     UCHAR Rom[NV_ROM_MAX];
 } NV_HW;
 
@@ -97,9 +107,74 @@ NvHwLog(void *Ctx, int Level, const char *Fmt, ...)
     va_end(Ap);
 }
 
+/* BAR1 accesses: only the USERD window is mapped for the CPU. */
+static u32
+NvHwBar1Rd32(void *Ctx, u32 Offset)
+{
+    NV_HW *Hw = Ctx;
+    if (!Hw->Userd || Offset < Hw->UserdBar1 || Offset - Hw->UserdBar1 > NV_USERD_BYTES - 4)
+        return 0xffffffff;
+    return READ_REGISTER_ULONG((PULONG)((PUCHAR)Hw->Userd + (Offset - Hw->UserdBar1)));
+}
+
+static void
+NvHwBar1Wr32(void *Ctx, u32 Offset, u32 Data)
+{
+    NV_HW *Hw = Ctx;
+    if (!Hw->Userd || Offset < Hw->UserdBar1 || Offset - Hw->UserdBar1 > NV_USERD_BYTES - 4)
+        return;
+    WRITE_REGISTER_ULONG((PULONG)((PUCHAR)Hw->Userd + (Offset - Hw->UserdBar1)), Data);
+}
+
 static const struct nvkm_hw NvHwOps = {
     NvHwRd32, NvHwWr32, NvHwRd08, NvHwWr08, NvHwDelay, NvHwNsec, NvHwLog,
+    NvHwBar1Rd32, NvHwBar1Wr32,
 };
+
+typedef struct
+{
+    ULONG GfxProbe;
+} NV_PARAMETERS;
+
+static NTSTATUS NTAPI
+NvReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Context, PVOID Entry)
+{
+    UNREFERENCED_PARAMETER(Context);
+    if (Type == REG_DWORD && Length == sizeof(ULONG))
+        *(PULONG)Entry = *(PULONG)Data;
+    else
+        DbgPrint("nouveau: Parameters\\%ws is not a REG_DWORD, using %lu\n", Name,
+                 *(PULONG)Entry);
+    return STATUS_SUCCESS;
+}
+
+/* Services\nouveau\Parameters: GfxProbe (REG_DWORD, default 1) runs the
+ * PFIFO/PGRAPH bring-up and self-test after the modeset; 0 leaves both
+ * engines in reset. An absent value or key keeps the default. */
+static VOID
+NvQueryParameters(NV_PARAMETERS *P)
+{
+    RTL_QUERY_REGISTRY_TABLE Table[2];
+
+    P->GfxProbe = 1;
+    if (!NvServiceKey.Length)
+        return;
+    RtlZeroMemory(Table, sizeof(Table));
+    Table[0].QueryRoutine = NvReadParameter;
+    Table[0].Name = L"GfxProbe";
+    Table[0].EntryContext = &P->GfxProbe;
+    RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, NvServiceKey.Buffer, Table, P, NULL);
+}
+
+static void
+NvTestLog(void *Ctx, const char *Fmt, ...)
+{
+    va_list Ap;
+    UNREFERENCED_PARAMETER(Ctx);
+    va_start(Ap, Fmt);
+    vDbgPrintExWithPrefix("nouveau: ", DPFLTR_IHVVIDEO_ID, DPFLTR_ERROR_LEVEL, Fmt, Ap);
+    va_end(Ap);
+}
 
 /* Shadow and parse the VBIOS from PROM, log what the card carries. */
 static BOOLEAN
@@ -226,6 +301,55 @@ NvHwClear(PVOID Dev, NV_HW *Hw)
     }
 }
 
+/*
+ * Bring PFIFO and PGRAPH up behind the running display and prove them with
+ * the self-test (gpu_selftest.c). Any failure leaves both engines in reset
+ * and the scanout as it is; the desktop comes up either way.
+ */
+static VOID
+NvHwGpu(PVOID Dev, NV_HW *Hw)
+{
+    NV_PARAMETERS Parameters;
+    PHYSICAL_ADDRESS Phys;
+    NV_STAGE Stage;
+
+    NvQueryParameters(&Parameters);
+    if (!Parameters.GfxProbe)
+    {
+        VideoPortDebugPrint(Error, "nouveau: gpu: GfxProbe is 0, PFIFO/PGRAPH left in reset\n");
+        return;
+    }
+    Hw->UserdBar1 = (Hw->Disp.bar1_scanout + 0xfffff) & ~0xfffffu;
+    if ((ULONGLONG)Hw->UserdBar1 + NV_USERD_BYTES > Hw->Bar1Length)
+    {
+        VideoPortDebugPrint(Error, "nouveau: gpu: self-test SKIP: BAR1 %lu MiB has no room for USERD\n",
+                            Hw->Bar1Length >> 20);
+        return;
+    }
+    Phys.QuadPart = Hw->Bar1.QuadPart + Hw->UserdBar1;
+    Hw->Userd = VideoPortGetDeviceBase(Dev, Phys, NV_USERD_BYTES, FALSE);
+    Hw->Gpu = VideoPortAllocatePool(Dev, VpNonPagedPool, sizeof(*Hw->Gpu), 'vuoN');
+    if (!Hw->Userd || !Hw->Gpu)
+    {
+        VideoPortDebugPrint(Error, "nouveau: gpu: self-test SKIP: no memory\n");
+        goto Fail;
+    }
+    VideoPortDebugPrint(Error, "nouveau: gpu: self-test start: VRAM %lu MiB, heap %08lx, USERD BAR1 %08lx of %lu MiB, PMC %08lx\n",
+                        (ULONG)(Hw->Disp.vram_size >> 20), (ULONG)NV_GPU_HEAP, Hw->UserdBar1,
+                        Hw->Bar1Length >> 20, NvHwRd32(Hw, 0x000200));
+    Stage = NvSelfTest(Hw->Gpu, &Hw->Device, &Hw->Disp, NV_GPU_HEAP, Hw->UserdBar1,
+                       NvTestLog, NULL);
+    if (Stage == NvStagePass)
+        return;
+Fail:
+    if (Hw->Gpu)
+        VideoPortFreePool(Dev, Hw->Gpu);
+    Hw->Gpu = NULL;
+    if (Hw->Userd)
+        VideoPortFreeDeviceBase(Dev, Hw->Userd);
+    Hw->Userd = NULL;
+}
+
 static VOID
 NvConfigureHead(NV_EXTENSION *Dev, NV_HW *Hw, ULONG Head)
 {
@@ -311,6 +435,7 @@ NvTakeOver(NV_EXTENSION *Dev, PHYSICAL_ADDRESS Registers, ULONGLONG Aperture,
         Hw->Heads = 1;
     }
     NvHwClear(Dev, Hw);
+    NvHwGpu(Dev, Hw);
     NvConfigureHead(Dev, Hw, 0);
 
     if (Hw->Heads > 1)
@@ -557,5 +682,12 @@ DriverEntry(PVOID Context1, PVOID Context2)
     Init.HwSetPowerState = UefiFbSetPowerState;
     Init.HwGetVideoChildDescriptor = NvChild;
     Init.HwDeviceExtensionSize = sizeof(NV_EXTENSION);
+
+    /* Context2 is the service key; keep it for Parameters (NvQueryParameters). */
+    NvServiceKey.Buffer = NvServiceKeyBuffer;
+    NvServiceKey.MaximumLength = sizeof(NvServiceKeyBuffer);
+    if (!Context2 || !NT_SUCCESS(RtlAppendUnicodeStringToString(&NvServiceKey, Context2)) ||
+        !NT_SUCCESS(RtlAppendUnicodeToString(&NvServiceKey, L"\\Parameters")))
+        NvServiceKey.Length = 0;
     return VideoPortInitialize(Context1, Context2, &Init, NULL);
 }
