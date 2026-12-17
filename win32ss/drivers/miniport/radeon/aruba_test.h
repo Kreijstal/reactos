@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Read-only X550DP diagnostic. Shared by the miniport, mesafb and
+ * Read-only X550DP diagnostic. Shared by the miniport, framebuf and
  * wglgears. No pointers, firmware, packet submission or arbitrary MMIO.
  */
 #pragma once

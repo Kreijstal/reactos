@@ -20,10 +20,6 @@
 
 #include "framebuf.h"
 
-#ifdef FRAMEBUF_MESA
-#include "../rosmesa.h"
-#endif
-
 #include "opengl.h"
 #include "../../miniport/radeon/aruba_test.h"
 #include "../../miniport/radeon/drm/rdrm_proto.h"
@@ -93,15 +89,11 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
    }
    if (Escape != ARUBA_QUERY_TEST && Escape != ARUBA_QUERY_UPLOADS)
    {
-      /* The ICD the miniport names; mesafb names RosMesa for any adapter. */
+      /* The ICD the miniport names. */
       if (Surface && Surface->dhpdev && ((PPDEV)Surface->dhpdev)->OpenGLDriver[0])
          return FbOpenGlEscape(((PPDEV)Surface->dhpdev)->OpenGLDriver, Escape,
                                InputSize, Input, OutputSize, Output);
-#ifdef FRAMEBUF_MESA
-      return RosMesaEscape(Surface, Escape, InputSize, Input, OutputSize, Output);
-#else
       return 0;
-#endif
    }
 
    if (!Surface || !Surface->dhpdev || InputSize || !Output)
@@ -135,7 +127,7 @@ static DRVFN DrvFunctionTable[] =
    {INDEX_DrvAlphaBlend, (PFN)DrvAlphaBlend},
    {INDEX_DrvGradientFill, (PFN)DrvGradientFill},
    {INDEX_DrvTransparentBlt, (PFN)DrvTransparentBlt},
-   /* The Aruba queries and RDRM; other escapes go to Mesa in mesafb. */
+   /* Present, the Aruba queries and the ICD the miniport names. */
    {INDEX_DrvEscape, (PFN)FramebufEscape},
    {INDEX_DrvEnablePDEV, (PFN)DrvEnablePDEV},
    {INDEX_DrvCompletePDEV, (PFN)DrvCompletePDEV},

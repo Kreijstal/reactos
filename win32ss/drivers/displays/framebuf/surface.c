@@ -44,12 +44,7 @@ DrvEnableSurface(
    VIDEO_MEMORY_INFORMATION VideoMemoryInfo;
    VIDEO_POINTER_CAPABILITIES Caps;
    ULONG ulTemp;
-#ifdef FRAMEBUF_MESA
-   /* mesafb also supports miniports which predate the mode tags. */
-   BOOL QueryUpload = TRUE;
-#else
    BOOL QueryUpload = ppdev->HasUpload;
-#endif
 
    /*
     * Set video mode of our adapter.
