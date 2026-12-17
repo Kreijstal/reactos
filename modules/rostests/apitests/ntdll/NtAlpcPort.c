@@ -702,7 +702,7 @@ TestConnectAccept(
     ok_eq_uint(Message.Header.u1.s1.TotalLength, sizeof(PORT_MESSAGE) + 8);
     ok_eq_str((PCSTR)Message.Data, "welcome");
     ok_eq_size(Length, sizeof(PORT_MESSAGE) + 8);
-    ok(Message.Header.ClientId.UniqueThread != NULL, "Reply has no sender thread\n");
+    ok(Message.Header.ClientId.UniqueThread != 0, "Reply has no sender thread\n");
 
     if (Client)
     {
@@ -857,7 +857,7 @@ TestMessages(
 
     /* A new message must not carry a client id */
     InitTestMessage(&Message, "x", 1);
-    Message.Header.ClientId.UniqueThread = (HANDLE)(ULONG_PTR)4;
+    Message.Header.ClientId.UniqueThread = (LPC_HANDLE)(ULONG_PTR)4;
     Status = pfnSendWaitReceivePort(Client, ALPC_MSGFLG_RELEASE_MESSAGE, &Message.Header, NULL, NULL, NULL, NULL, NULL);
     ok_ntstatus(Status, STATUS_INVALID_MESSAGE);
 
@@ -1919,7 +1919,7 @@ TestOpenSender(
 
     /* The header must name the thread that is waiting */
     Wrong = Request;
-    Wrong.Header.ClientId.UniqueThread = (HANDLE)((ULONG_PTR)Wrong.Header.ClientId.UniqueThread + 4);
+    Wrong.Header.ClientId.UniqueThread = (LPC_HANDLE)((ULONG_PTR)Wrong.Header.ClientId.UniqueThread + 4);
     Status = pfnOpenSenderProcess(&Opened, ServerPort, &Wrong.Header, 0, PROCESS_QUERY_INFORMATION, &ObjectAttributes);
     ok_ntstatus(Status, STATUS_INVALID_CID);
     Status = pfnOpenSenderThread(&Opened, ServerPort, &Wrong.Header, 0, THREAD_QUERY_INFORMATION, &ObjectAttributes);
@@ -1951,7 +1951,7 @@ TestOpenSender(
         NtClose(Opened);
 
     Wrong = Request;
-    Wrong.Header.ClientId.UniqueProcess = (HANDLE)((ULONG_PTR)Wrong.Header.ClientId.UniqueProcess + 4);
+    Wrong.Header.ClientId.UniqueProcess = (LPC_HANDLE)((ULONG_PTR)Wrong.Header.ClientId.UniqueProcess + 4);
     Status = pfnOpenSenderProcess(&Opened, ServerPort, &Wrong.Header, 0, PROCESS_QUERY_INFORMATION, &ObjectAttributes);
     ok_ntstatus(Status, STATUS_ACCESS_DENIED);
 
