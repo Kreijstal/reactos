@@ -4,6 +4,7 @@
  * PURPOSE:     Kernel-Mode Test Suite MDL test
  * COPYRIGHT:   Copyright 2015,2023 Thomas Faber (thomas.faber@reactos.org)
  * COPYRIGHT:   Copyright 2017 Pierre Schweitzer (pierre@reactos.org)
+ * COPYRIGHT:   Copyright 2026 Kreijstal <elektrischrainbow@gmail.com>
  */
 
 #include <kmt_test.h>
@@ -325,8 +326,163 @@ TestMmBuildMdlForNonPagedPool(VOID)
     ExFreePoolWithTag(Page, 'Test');
 }
 
+#ifdef _M_AMD64
+/* The PTE of a mapped address through the PTE self-map (ReactOS keeps it
+ * at the fixed PTE_BASE). Returns the cache bits PWT (1), PCD (2) and
+ * PAT (4), or ~0 if the self-map does not describe the page. */
+static
+ULONG
+CacheBitsOf(PVOID Address, PFN_NUMBER Pfn)
+{
+    ULONGLONG Pte = *(volatile ULONGLONG *)(0xFFFFF68000000000ULL +
+                                            (((ULONG_PTR)Address >> 9) & 0x7FFFFFFFF8ULL));
+    if (!(Pte & 1) || ((Pte >> 12) & 0xFFFFFFFFFULL) != Pfn)
+        return ~0UL;
+    return (ULONG)(((Pte >> 3) & 3) | (((Pte >> 7) & 1) << 2));
+}
+
+/* ReactOS's encodings (MI_MAKE_PTE_NON_CACHED/WRITE_COMBINE): UC is PCD
+ * and PWT, WC is PWT alone on the WC slot of the PAT, UC without one. */
+static
+ULONG
+ExpectedCacheBits(MEMORY_CACHING_TYPE CacheType)
+{
+    int Regs[4];
+    switch (CacheType)
+    {
+    case MmNonCached: return 3;
+    case MmWriteCombined:
+        __cpuid(Regs, 1);
+        return (Regs[3] & (1 << 16)) ? 1 : 3;
+    default: return 0;
+    }
+}
+
+/* Map Mdl with CacheType in kernel and in the calling process; every page
+ * must have the PTE cache bits of that type. */
+static
+VOID
+CheckMdlMappings(PMDL Mdl, MEMORY_CACHING_TYPE CacheType, PCSTR What)
+{
+    static const char *Names[] = {"MmNonCached", "MmCached", "MmWriteCombined"};
+    PPFN_NUMBER Pages = MmGetMdlPfnArray(Mdl);
+    ULONG Count = MmGetMdlByteCount(Mdl) >> PAGE_SHIFT, i, Bits;
+    KPROCESSOR_MODE Mode;
+    PVOID Va;
+
+    for (Mode = KernelMode; Mode <= UserMode; ++Mode)
+    {
+        Va = NULL;
+        _SEH2_TRY
+        {
+            Va = MmMapLockedPagesSpecifyCache(Mdl, Mode, CacheType, NULL, FALSE, NormalPagePriority);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Va = NULL;
+        }
+        _SEH2_END;
+        ok(Va != NULL, "%s: %s %s mapping failed\n", What, Names[CacheType],
+           Mode == KernelMode ? "kernel" : "user");
+        if (!Va)
+            continue;
+        for (i = 0; i < Count; ++i)
+        {
+            Bits = CacheBitsOf((PUCHAR)Va + i * PAGE_SIZE, Pages[i]);
+            if (Bits == ~0UL)
+            {
+                skip(FALSE, "No PTE self-map at PTE_BASE\n");
+                break;
+            }
+            ok(Bits == ExpectedCacheBits(CacheType),
+               "%s: %s %s mapping, page %lu: PTE cache bits %lx, expected %lx\n", What,
+               Names[CacheType], Mode == KernelMode ? "kernel" : "user", i, Bits,
+               ExpectedCacheBits(CacheType));
+        }
+        MmUnmapLockedPages(Va, Mdl);
+    }
+}
+
+/* MmAllocatePagesForMdlEx pages map with the cache type they were asked
+ * for, in kernel and user mode; MmAllocatePagesForMdl pages are cached RAM,
+ * also when the page last belonged to a write-combined MDL. */
+static
+VOID
+TestMdlCacheTypes(VOID)
+{
+    static const MEMORY_CACHING_TYPE Types[] = {MmNonCached, MmCached, MmWriteCombined};
+    PHYSICAL_ADDRESS Low, High, Skip, At;
+    PFN_NUMBER Pfn;
+    PMDL Mdl;
+    ULONG t, Reused = 0;
+
+    Low.QuadPart = 0;
+    High.QuadPart = -1;
+    Skip.QuadPart = 0;
+    for (t = 0; t < RTL_NUMBER_OF(Types); ++t)
+    {
+        Mdl = MmAllocatePagesForMdlEx(Low, High, Skip, 4 * PAGE_SIZE, Types[t], 0);
+        ok(Mdl != NULL, "MmAllocatePagesForMdlEx %d failed\n", Types[t]);
+        if (!Mdl)
+            continue;
+        ok(MmGetMdlByteCount(Mdl) == 4 * PAGE_SIZE, "Byte count %lu\n", MmGetMdlByteCount(Mdl));
+        CheckMdlMappings(Mdl, Types[t], "Ex");
+        MmFreePagesFromMdl(Mdl);
+        ExFreePoolWithTag(Mdl, 0);
+    }
+
+    Mdl = MmAllocatePagesForMdl(Low, High, Skip, 4 * PAGE_SIZE);
+    ok(Mdl != NULL, "MmAllocatePagesForMdl failed\n");
+    if (Mdl)
+    {
+        CheckMdlMappings(Mdl, MmCached, "no type");
+        MmFreePagesFromMdl(Mdl);
+        ExFreePoolWithTag(Mdl, 0);
+    }
+
+    /* A page freed from a write-combined MDL, taken again without a type
+     * from a range of just that page (HighAddress is its last byte), then
+     * mapped cached. */
+    for (t = 0; t < RTL_NUMBER_OF(Types); ++t)
+    {
+        Mdl = MmAllocatePagesForMdlEx(Low, High, Skip, PAGE_SIZE, MmWriteCombined, 0);
+        ok(Mdl != NULL, "MmAllocatePagesForMdlEx failed\n");
+        if (!Mdl)
+            return;
+        Pfn = MmGetMdlPfnArray(Mdl)[0];
+        MmFreePagesFromMdl(Mdl);
+        ExFreePoolWithTag(Mdl, 0);
+        At.QuadPart = (LONGLONG)Pfn << PAGE_SHIFT;
+        High.QuadPart = At.QuadPart + PAGE_SIZE - 1;
+        Mdl = MmAllocatePagesForMdl(At, High, Skip, PAGE_SIZE);
+        High.QuadPart = -1;
+        if (!Mdl || MmGetMdlByteCount(Mdl) != PAGE_SIZE || MmGetMdlPfnArray(Mdl)[0] != Pfn)
+        {
+            skip(FALSE, "Page %Ix was taken before it could be reallocated\n", Pfn);
+            if (Mdl)
+            {
+                MmFreePagesFromMdl(Mdl);
+                ExFreePoolWithTag(Mdl, 0);
+            }
+            continue;
+        }
+        ++Reused;
+        CheckMdlMappings(Mdl, MmCached, "reused WC page");
+        MmFreePagesFromMdl(Mdl);
+        ExFreePoolWithTag(Mdl, 0);
+    }
+    /* Another allocation may take a page in between, but not three times. */
+    ok(Reused != 0, "A freed page could not be allocated again from a range of just that page\n");
+}
+#endif
+
 START_TEST(MmMdl)
 {
+#ifdef _M_AMD64
+    TestMdlCacheTypes();
+#else
+    skip(FALSE, "PTE cache bits are only checked on amd64\n");
+#endif
     TestMmAllocatePagesForMdl();
     TestMmAllocatePagesForMdlReserve();
     TestMmBuildMdlForNonPagedPool();
