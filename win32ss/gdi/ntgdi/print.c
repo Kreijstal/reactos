@@ -266,6 +266,12 @@ IntGdiExtEscape(
 
       EngAcquireSemaphore(ppdev->hsemDevLock);
 
+      /* A display DC from before a mode change still holds the old
+       * surface, whose driver instance is gone: give the driver the
+       * current one, as drawing does (DC_vPrepareDCsForBlit) */
+      if (pDC->dctype == DCTYPE_DIRECT && pDC->dclevel.pSurface != ppdev->pSurface)
+         DC_vUpdateDC(pDC);
+
       /* Check if we have a surface */
       psurf = pDC->dclevel.pSurface;
       if (!psurf)

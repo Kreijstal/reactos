@@ -483,8 +483,10 @@ GreSetDCOwner(HDC hdc, ULONG ulOwner)
     return TRUE;
 }
 
-static
-void
+/* A direct DC takes the current surface of its PDEV, which a display mode
+ * change replaces. The DC and the PDEV's device lock are held. */
+VOID
+FASTCALL
 DC_vUpdateDC(PDC pdc)
 {
     // PREGION VisRgn ;
