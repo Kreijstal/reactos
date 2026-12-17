@@ -1,5 +1,6 @@
 # nvkm/ holds MIT-licensed code ported from Linux nouveau (see each file).
 add_library(nouveau MODULE EXCLUDE_FROM_ALL nouveau.c channel.c submit.c gpu_selftest.c nvkm/nvkm_all.c
+            nouveau_drm.c drm/ndrm.c
             ../uefifb/framebuffer.c nouveau.rc)
 set_module_type(nouveau kernelmodedriver)
 add_importlibs(nouveau ntoskrnl videoprt)
