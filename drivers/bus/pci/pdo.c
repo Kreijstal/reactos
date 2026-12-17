@@ -428,7 +428,7 @@ PdoQueryResourceRequirements(
                 break;
 
             if (Length != 0)
-                ResCount += 2;
+                ResCount += (Base != 0) ? 2 : 1;
         }
 
         /* FIXME: Check ROM address */
@@ -450,7 +450,7 @@ PdoQueryResourceRequirements(
                 break;
 
             if (Length != 0)
-                ResCount += 2;
+                ResCount += (Base != 0) ? 2 : 1;
         }
 
         if (DeviceExtension->PciDevice->PciConfig.BaseClass == PCI_CLASS_BRIDGE_DEV)
@@ -548,10 +548,14 @@ PdoQueryResourceRequirements(
                 Descriptor->u.Memory.MinimumAddress.QuadPart = Base;
                 Descriptor->u.Memory.MaximumAddress.QuadPart = Base + Length - 1;
             }
-            Descriptor++;
+            /* A BAR that reads back zero was never programmed (a hot-added
+             * device): there is no address to prefer, the PnP manager picks
+             * one and PdoStartDevice writes it to the BAR, as on Windows */
+            if (Base != 0)
+                Descriptor++;
 
             /* Set alternative descriptor */
-            Descriptor->Option = IO_RESOURCE_ALTERNATIVE;
+            Descriptor->Option = (Base != 0) ? IO_RESOURCE_ALTERNATIVE : 0;
             if (Flags & PCI_ADDRESS_IO_SPACE)
             {
                 Descriptor->Type = CmResourceTypePort;
@@ -642,10 +646,14 @@ PdoQueryResourceRequirements(
                 Descriptor->u.Memory.MinimumAddress.QuadPart = Base;
                 Descriptor->u.Memory.MaximumAddress.QuadPart = Base + Length - 1;
             }
-            Descriptor++;
+            /* A BAR that reads back zero was never programmed (a hot-added
+             * device): there is no address to prefer, the PnP manager picks
+             * one and PdoStartDevice writes it to the BAR, as on Windows */
+            if (Base != 0)
+                Descriptor++;
 
             /* Set alternative descriptor */
-            Descriptor->Option = IO_RESOURCE_ALTERNATIVE;
+            Descriptor->Option = (Base != 0) ? IO_RESOURCE_ALTERNATIVE : 0;
             if (Flags & PCI_ADDRESS_IO_SPACE)
             {
                 Descriptor->Type = CmResourceTypePort;
@@ -882,7 +890,8 @@ PdoQueryResources(
                                    NULL))
                 break;
 
-            if (Length)
+            /* An unprogrammed BAR is no current resource */
+            if (Length != 0 && Base != 0)
                 ResCount++;
         }
 
@@ -902,7 +911,7 @@ PdoQueryResources(
                                    NULL))
                 break;
 
-            if (Length != 0)
+            if (Length != 0 && Base != 0)
                 ResCount++;
         }
 
@@ -959,9 +968,9 @@ PdoQueryResources(
                                    NULL))
                 break;
 
-            if (Length == 0)
+            if (Length == 0 || Base == 0)
             {
-                DPRINT("Unused address register\n");
+                DPRINT("Unused or unprogrammed address register\n");
                 continue;
             }
 
@@ -1022,9 +1031,9 @@ PdoQueryResources(
                                    NULL))
                 break;
 
-            if (Length == 0)
+            if (Length == 0 || Base == 0)
             {
-                DPRINT("Unused address register\n");
+                DPRINT("Unused or unprogrammed address register\n");
                 continue;
             }
 
@@ -1452,6 +1461,114 @@ PdoQueryInterface(
     return Status;
 }
 
+/*
+ * Writes the addresses the PnP manager assigned into the BARs, as Windows
+ * pci.sys does. Firmware programs the devices present at boot, but a hot-added
+ * function comes up with every BAR zero and decoding off; without this its
+ * driver maps addresses the device does not decode. Each BAR takes the next
+ * unused assigned range of its type and size, in BAR order, which is the
+ * order PdoQueryResourceRequirements asked for them in.
+ */
+static VOID
+PdoAssignBars(
+    IN PPDO_DEVICE_EXTENSION DeviceExtension,
+    IN PCM_RESOURCE_LIST RawResList)
+{
+    PCM_FULL_RESOURCE_DESCRIPTOR FullDesc;
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR Partial[PCI_TYPE0_ADDRESSES * 2];
+    BOOLEAN Used[PCI_TYPE0_ADDRESSES * 2] = { FALSE };
+    ULONG PartialCount = 0;
+    ULONG BarCount, i, ii;
+    UCHAR Bar, NextBar;
+    ULONGLONG Base, Length;
+    ULONG Flags;
+
+    switch (PCI_CONFIGURATION_TYPE(&DeviceExtension->PciDevice->PciConfig))
+    {
+        case PCI_DEVICE_TYPE: BarCount = PCI_TYPE0_ADDRESSES; break;
+        case PCI_BRIDGE_TYPE: BarCount = PCI_TYPE1_ADDRESSES; break;
+        default: return;
+    }
+
+    FullDesc = &RawResList->List[0];
+    for (i = 0; i < RawResList->Count; i++, FullDesc = CmiGetNextResourceDescriptor(FullDesc))
+    {
+        for (ii = 0; ii < FullDesc->PartialResourceList.Count; ii++)
+        {
+            PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc = &FullDesc->PartialResourceList.PartialDescriptors[ii];
+
+            if ((Desc->Type == CmResourceTypePort || Desc->Type == CmResourceTypeMemory) &&
+                PartialCount < RTL_NUMBER_OF(Partial))
+            {
+                Partial[PartialCount++] = Desc;
+            }
+        }
+    }
+
+    for (Bar = 0; Bar < BarCount; Bar = NextBar)
+    {
+        UCHAR Type;
+        ULONG Offset = FIELD_OFFSET(PCI_COMMON_CONFIG, u.type0.BaseAddresses) + Bar * sizeof(ULONG);
+
+        if (!PdoGetRangeLength(DeviceExtension, Bar, &Base, &Length, &Flags, &NextBar, NULL))
+            break;
+        if (Length == 0)
+            continue;
+
+        Type = (Flags & PCI_ADDRESS_IO_SPACE) ? CmResourceTypePort : CmResourceTypeMemory;
+        for (i = 0; i < PartialCount; i++)
+        {
+            if (!Used[i] && Partial[i]->Type == Type &&
+                (ULONGLONG)Partial[i]->u.Generic.Length == Length)
+            {
+                break;
+            }
+        }
+        if (i == PartialCount)
+        {
+            DPRINT1("PCI: %02lx:%02lx.%lx BAR%u (length 0x%I64x) got no resource\n",
+                    DeviceExtension->PciDevice->BusNumber,
+                    DeviceExtension->PciDevice->SlotNumber.u.bits.DeviceNumber,
+                    DeviceExtension->PciDevice->SlotNumber.u.bits.FunctionNumber,
+                    Bar, Length);
+            continue;
+        }
+        Used[i] = TRUE;
+
+        if (Type == CmResourceTypePort)
+            DeviceExtension->PciDevice->EnableIoSpace = TRUE;
+        else
+            DeviceExtension->PciDevice->EnableMemorySpace = TRUE;
+
+        if ((ULONGLONG)Partial[i]->u.Generic.Start.QuadPart == Base)
+            continue;
+
+        DPRINT1("PCI: %02lx:%02lx.%lx BAR%u %s 0x%I64x -> 0x%I64x (length 0x%I64x)\n",
+                DeviceExtension->PciDevice->BusNumber,
+                DeviceExtension->PciDevice->SlotNumber.u.bits.DeviceNumber,
+                DeviceExtension->PciDevice->SlotNumber.u.bits.FunctionNumber,
+                Bar, (Type == CmResourceTypePort) ? "I/O" : "memory",
+                Base, Partial[i]->u.Generic.Start.QuadPart, Length);
+
+        HalSetBusDataByOffset(PCIConfiguration,
+                              DeviceExtension->PciDevice->BusNumber,
+                              DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                              &Partial[i]->u.Generic.Start.LowPart,
+                              Offset,
+                              sizeof(ULONG));
+        if (NextBar == Bar + 2)
+        {
+            /* The upper half of a 64-bit memory BAR */
+            HalSetBusDataByOffset(PCIConfiguration,
+                                  DeviceExtension->PciDevice->BusNumber,
+                                  DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                                  &Partial[i]->u.Generic.Start.HighPart,
+                                  Offset + sizeof(ULONG),
+                                  sizeof(ULONG));
+        }
+    }
+}
+
 static NTSTATUS
 PdoStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -1471,7 +1588,8 @@ PdoStartDevice(
     if (!RawResList)
         return STATUS_SUCCESS;
 
-    /* TODO: Assign the other resources we get to the card */
+    if (!DeviceExtension->PciDevice->IsDebuggingDevice)
+        PdoAssignBars(DeviceExtension, RawResList);
 
     RawFullDesc = &RawResList->List[0];
     for (i = 0; i < RawResList->Count; i++, RawFullDesc = CmiGetNextResourceDescriptor(RawFullDesc))
