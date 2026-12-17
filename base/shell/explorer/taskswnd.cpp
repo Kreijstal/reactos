@@ -76,7 +76,9 @@ SHELL_IsRudeWindowActive(_In_ HWND hWnd)
 static BOOL
 SHELL_IsRudeWindow(_In_opt_ HMONITOR hMonitor, _In_ HWND hWnd, _In_ BOOL bDontCheckActive)
 {
-    if (!::IsWindowVisible(hWnd) || hWnd == ::GetDesktopWindow())
+    /* The shell desktop window covers every monitor, as on Windows: it is the
+     * background, not a full-screen application */
+    if (!::IsWindowVisible(hWnd) || hWnd == ::GetDesktopWindow() || hWnd == ::GetShellWindow())
         return FALSE;
 
     RECT rcMonitor;
