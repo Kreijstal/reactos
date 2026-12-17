@@ -34,8 +34,15 @@ static ULONG
 FramebufDrm(SURFOBJ *Surface, ULONG InputSize, PVOID Input, ULONG OutputSize, PVOID Output)
 {
    ULONG Returned = 0;
+   RDRM_HEADER Header;
 
-   if (!Surface || !Surface->dhpdev || !Input || !InputSize || !Output || !OutputSize ||
+   /* PRESENT writes the screen outside the window's clip: present.c only. */
+   if (!Input || InputSize < sizeof(Header))
+      return 0;
+   RtlCopyMemory(&Header, Input, sizeof(Header));
+   if (Header.Command == RDRM_CMD_PRESENT)
+      return 0;
+   if (!Surface || !Surface->dhpdev || !Output || !OutputSize ||
        EngDeviceIoControl(((PPDEV)Surface->dhpdev)->hDriver, IOCTL_RADEON_DRM, Input, InputSize,
                           Output, OutputSize, &Returned))
       return 0;
@@ -51,6 +58,20 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
 
    if (Escape == RDRM_ESCAPE)
       return FramebufDrm(Surface, InputSize, Input, OutputSize, Output);
+   if (Escape == WNDOBJ_SETUP || Escape == RDRM_PRESENT_ESCAPE)
+   {
+      INT Presented;
+      if (!Surface || !Surface->dhpdev || Surface->hsurf != ((PPDEV)Surface->dhpdev)->hSurfEng)
+         return 0;
+      Dev = (PPDEV)Surface->dhpdev;
+      if (Escape == WNDOBJ_SETUP)
+         return FbWindowSetup(Dev, Surface, InputSize, Input);
+      if (!Output || OutputSize != sizeof(Presented))
+         return 0;
+      Presented = (INT)FbPresent(Dev, InputSize, Input);
+      RtlCopyMemory(Output, &Presented, sizeof(Presented));
+      return 1;
+   }
    if (Escape != ARUBA_QUERY_TEST && Escape != ARUBA_QUERY_UPLOADS)
 #ifdef FRAMEBUF_MESA
       return RosMesaEscape(Surface, Escape, InputSize, Input, OutputSize, Output);
@@ -255,6 +276,8 @@ VOID APIENTRY
 DrvDisablePDEV(
    IN DHPDEV dhpdev)
 {
+   FbWindowsDisable((PPDEV)dhpdev);
+
    if (((PPDEV)dhpdev)->DefaultPalette)
    {
       EngDeletePalette(((PPDEV)dhpdev)->DefaultPalette);
