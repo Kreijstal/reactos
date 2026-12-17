@@ -2132,6 +2132,38 @@ IsWow64Process(IN HANDLE hProcess,
     return TRUE;
 }
 
+#if (DLL_EXPORT_VERSION >= 0xA00)
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+IsWow64Process2(IN HANDLE hProcess,
+                OUT USHORT *pProcessMachine,
+                OUT USHORT *pNativeMachine OPTIONAL)
+{
+    ULONG_PTR pbi;
+    NTSTATUS Status;
+
+    Status = NtQueryInformationProcess(hProcess,
+                                       ProcessWow64Information,
+                                       &pbi,
+                                       sizeof(pbi),
+                                       NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    /* A WoW64 process emulates x86; any other one has no process machine */
+    *pProcessMachine = pbi ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_UNKNOWN;
+    if (pNativeMachine)
+        *pNativeMachine = SharedUserData->ImageNumberLow;
+    return TRUE;
+}
+#endif
+
 /*
  * @implemented
  */
