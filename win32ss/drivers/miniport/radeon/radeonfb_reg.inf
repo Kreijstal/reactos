@@ -2,7 +2,7 @@
 ;
 ; boot/bootdata/hivesys.inf binds the Aruba APU (1002:990D) to this service
 ; through the CriticalDeviceDatabase, so win32k loads the display driver named
-; here before Plug and Play installs radeonfb.inf. A Mesa image names mesafb.
+; here before Plug and Play installs radeonfb.inf.
 ; OpenGLDriver names the ICD that framebuf reports to opengl32.
 
 [AddReg]

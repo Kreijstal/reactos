@@ -8,7 +8,7 @@ work=$(mktemp -d)
 export WINEPREFIX="$work/prefix" WINEDEBUG=-all
 trap 'rm -rf "$work"' EXIT
 cp "$build/dll/opengl/opengl32/opengl32.dll" "$work/"
-cp "$build/win32ss/drivers/rosmesa.dll" "$work/"
+cp "$build/win32ss/drivers/rosmesa-work/rosmesa.dll" "$work/"
 x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -DNV_MESA_TEST "$here/mesa-test.c" "$here/../test_submit.c" "$here/../../radeon/test_dma.c" \
     -o "$work/mesa-test.exe" -lopengl32 -lgdi32 -luser32
 cd "$work"

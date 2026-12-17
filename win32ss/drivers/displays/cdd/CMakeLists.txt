@@ -13,10 +13,6 @@ add_library(cdd MODULE
     ${SOURCE}
     cdd.rc)
 
-if(ENABLE_CDD_MESA)
-    target_compile_definitions(cdd PRIVATE CDD_MESA)
-endif()
-
 set_module_type(cdd kerneldll ENTRYPOINT RcddEnableDriver 12)
 add_pch(cdd cdd.h SOURCE)
 target_link_libraries(cdd libcntpr)

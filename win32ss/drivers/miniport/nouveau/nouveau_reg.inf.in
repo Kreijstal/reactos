@@ -14,9 +14,9 @@ HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","Type",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Video","Service",0x00000000,"nouveau"
 
 HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","Device Description",0x00000000,"GeForce GTX 560 Ti (Nouveau)"
-HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","InstalledDisplayDrivers",0x00010000,"@NV_DISPLAY@"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","InstalledDisplayDrivers",0x00010000,"framebuf"
 ; The OpenGL ICD framebuf reports to opengl32; software GL without its
-; OpenGLDrivers\RosMesa key (ROSMESA_BUILD=ON puts it on the image).
+; OpenGLDrivers\RosMesa key (an amd64 build puts it there with rosmesa.dll).
 HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","OpenGLDriver",0x00000000,"RosMesa"
 HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","VgaCompatible",0x00010001,0
 

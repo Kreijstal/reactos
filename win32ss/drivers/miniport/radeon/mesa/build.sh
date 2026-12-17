@@ -3,7 +3,7 @@
 # Cross-build rosmesa.dll, the Mesa WGL ICD with r600 for radeonfb's KMS
 # subset (through rosdrm), nvc0 for nouveau.sys's kernel ABI subset (through
 # nvdrm, nouveau/mesa) and softpipe. Usage: build.sh WORKDIR
-# The result is WORKDIR/rosmesa.dll; pass it as -DFRAMEBUF_MESA_DLL=.
+# The result is WORKDIR/rosmesa.dll; ../../../rosmesa.cmake runs this for every amd64 build.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 nv=$(cd "$here/../../nouveau" && pwd)

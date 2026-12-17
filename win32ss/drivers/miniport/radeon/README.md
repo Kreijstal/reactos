@@ -1,13 +1,12 @@
 # Radeon and Nouveau experimental Mesa display package
 
-The amd64 package shares mesafb.dll and the Mesa 25.0.7 ICD rosmesa.dll
-between radeonfb.sys and nouveau.sys. Built by
-[mesa/build.sh](mesa/build.sh), the ICD also renders through the ARUBA
-GFX ring (see [OpenGL through Mesa R600](#opengl-through-mesa-r600)). Keep the system
-opengl32.dll. Each INF references only its own miniport and the two
-shared DLLs. Use radeonfb.inf on the ASUS and nouveau.inf on the GTX
+Every amd64 image carries the Mesa 25.0.7 ICD rosmesa.dll, shared by
+radeonfb.sys, nouveau.sys, uefifb.sys and cdd.dll, with the stock
+framebuf.dll display driver. Built by [mesa/build.sh](mesa/build.sh), the
+ICD also renders through the ARUBA GFX ring (see
+[OpenGL through Mesa R600](#opengl-through-mesa-r600)). Keep the system
+opengl32.dll. Use radeonfb.inf on the ASUS and nouveau.inf on the GTX
 desktops. Keep the existing fallback boot entry during hardware tests.
-The stock framebuf configuration remains the default in the source tree.
 
 The ASUS 1002:990D Aruba APU drives the panel. Its 1002:6660 Hainan
 companion has no display engine. Hainan is tested with off-screen
@@ -17,14 +16,18 @@ memory only. This package does not implement GPU switching.
 
 ### The ICD from the build
 
-`-DROSMESA_BUILD=ON` builds rosmesa.dll during the ReactOS build
-([rosmesa.cmake](../../rosmesa.cmake) runs [mesa/build.sh](mesa/build.sh)
-whenever its inputs in this tree change) and puts it and its
-`OpenGLDrivers\RosMesa` key on the image. It needs bash, curl, meson,
-ninja and the x86_64-w64-mingw32 toolchain.
+An amd64 build makes rosmesa.dll: [rosmesa.cmake](../../rosmesa.cmake)
+downloads the Mesa archive at configure time, checked against the hash in
+[mesa/build.sh](mesa/build.sh), and runs build.sh whenever its inputs in
+this tree change. It puts the DLL and its `OpenGLDrivers\RosMesa` key on
+the image. There is no option. It needs bash, meson 1.1 or newer, ninja,
+flex, bison, patch, tar, xz, python3 with mako and yaml, and an
+x86_64-w64-mingw32 toolchain that links a Windows C++17 program. When a
+tool or the network is missing, configure warns and says why, and the
+image ships without the ICD.
 
 ```sh
-cmake -S . -B build_nt10 -DROSMESA_BUILD=ON
+cmake -S . -B build_nt10
 ninja -C build_nt10 bootcd
 ```
 
@@ -33,7 +36,9 @@ name from the `OpenGLDriver` value of its device key (radeonfb.inf and
 radeonfb_reg.inf set `RosMesa`) and returns it through
 `IOCTL_FB_QUERY_OPENGL`
 ([framebuf/opengl.h](../../displays/framebuf/opengl.h)). framebuf answers
-opengl32's `OPENGL_GETINFO` with it. Without the ICD on the image,
+opengl32's `OPENGL_GETINFO` with it. uefifb and nouveau name it the same
+way, and cdd names `RosMesa` for WDDM displays without a native ICD
+(opengl32 asks for the native ICD first). Without the ICD on the image,
 opengl32 finds no `OpenGLDrivers\RosMesa` key and draws in software, as
 it does for a miniport that names no ICD. `test_opengl.c` checks the
 escapes:
@@ -48,29 +53,7 @@ On the ASUS (boot 48, an image built this way, stock framebuf.dll)
 and `gl-compare` (19 of 19) pass. With the `OpenGLDrivers\RosMesa` key
 deleted, the next `wglgears` runs on `Mesa ReactOS SW Implementation`.
 
-### mesafb and a prebuilt ICD
-
-For a configured amd64 build, run these commands from the source root.
-The [Nouveau notes](../nouveau/README.md) list the Mesa build prerequisites.
-
-```sh
-win32ss/drivers/miniport/nouveau/mesa/build.sh "$PWD/build_nt10/mesa-work"
-cmake -S . -B build_nt10 -DENABLE_ROSTESTS=ON \
-    -DENABLE_RADEON_MESA=ON -DENABLE_UEFIFB_MESA=ON -DENABLE_CDD_MESA=ON \
-    -DFRAMEBUF_MESA_DLL="$PWD/build_nt10/mesa-work/rosmesa.dll"
-ninja -C build_nt10 radeonfb uefifb mesafb framebuf cdd opengl32 livecd_hives wglgears
-```
-
-Rebuild the LiveCD to include the new drivers, registry hives and
-[native gears demo](../../../../modules/rostests/tests/wglgears/README.md).
-The UEFI option also selects the Mesa display driver for early startup
-through the GOP service, before Plug and Play installs the device INF.
-This allows a firmware-initialized panel to use the same ICD when
-uefifb owns the display. The CDD option covers WDDM displays that have
-no OpenGL driver of their own. ReactOS queries the adapter for its native
-ICD first. Each option can be enabled independently. Turn all three
-options off and clear `FRAMEBUF_MESA_DLL` to restore the
-default configuration on a build without Nouveau.
+### Checking which driver renders
 
 Run `%SystemRoot%\bin\wglgears.exe -info -verify -frames 1800` on
 the ReactOS desktop. Look for `GL_RENDERER = softpipe` and a PASS line.
@@ -148,7 +131,7 @@ screen through the readback path. `wglgears -uncapped -verify` and
 ## ASUS X550DP DMA0
 
 When radeonfb owns the internal panel on PCI 1002:990D with subsystem
-21AD1043, both framebuf and mesafb request hardware uploads. The Hainan
+21AD1043, framebuf requests hardware uploads. The Hainan
 companion and other boards stay on their existing paths. A desktop owned
 by uefifb or CDD cannot activate Radeon DMA0. Mesa Softpipe still performs
 OpenGL rendering on the CPU. The GPU copies eligible 32-bit SRCCOPY spans.
@@ -501,8 +484,7 @@ rosdrm model: CS submitted 123 refused 0, fence 123/123, lost 0, IBs 123, packet
 "last error 22 cmd 0x27" is RADEON_INFO_MAX_SH_PER_SE, which the winsys
 always asks for and which Linux also refuses before SI.
 
-On the ASUS, build the image with `-DENABLE_RADEON_MESA=ON` and
-`-DFRAMEBUF_MESA_DLL` naming this rosmesa.dll, and copy aruba-gl.exe
+On the ASUS, boot an amd64 image (it carries rosmesa.dll), and copy aruba-gl.exe
 (built by `x86_64-w64-mingw32-gcc aruba-gl.c -lopengl32 -lgdi32 -luser32`)
 to the box. `aruba-gl 300` prints the renderer, checks that the triangle
 read back is red on blue, and requires every frame's command streams to

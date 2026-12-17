@@ -51,8 +51,8 @@ are never probed.
 Chip identification follows Linux Nouveau
 nvkm/engine/device/base.c. GF114 uses the gt215 display implementation
 with nv50 head layout, GP106 uses gp102 with gf119 head layout.
-The default display driver is framebuf.dll. The optional mesafb.dll build
-advertises the RosMesa OpenGL ICD through the XPDM OPENGL_GETINFO escape.
+The display driver is framebuf.dll; it advertises the RosMesa OpenGL ICD
+that nouveau.sys names through the XPDM OPENGL_GETINFO escape.
 Gallium Softpipe renders on the CPU and presents via GDI. GPU firmware
 upload and engine initialization are still required for hardware submission.
 
@@ -143,10 +143,10 @@ softpipe. `mesa/test-nvc0-wine.sh` runs `mesa/nvc0-gl.c` under Wine
 against `mesa/nvdrm/model.c`, the same `drm/ndrm.c` on the GF114 model;
 nouveau.sys names the ICD to the stock framebuf.dll: the `OpenGLDriver`
 value of its device key (nouveau.inf and nouveau_reg.inf set `RosMesa`)
-answers `IOCTL_FB_QUERY_OPENGL`, so with `-DROSMESA_BUILD=ON` (which puts
-rosmesa.dll and its `OpenGLDrivers\RosMesa` key on the image) opengl32
-loads rosmesa.dll without mesafb or a registry override; without that key
-it draws in software. `test_opengl.c` checks the value, the answer and
+answers `IOCTL_FB_QUERY_OPENGL`, so on an amd64 image (which carries
+rosmesa.dll and its `OpenGLDrivers\RosMesa` key, see
+[../../rosmesa.cmake](../../rosmesa.cmake)) opengl32 loads rosmesa.dll
+without a registry override; without that key it draws in software. `test_opengl.c` checks the value, the answer and
 what framebuf makes of it:
 `cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined test_opengl.c -o /tmp/nvgl && /tmp/nvgl`.
 
@@ -162,34 +162,23 @@ fenced submissions, no rejection, device not lost), nothing crashes, and
 the model reports the device not lost and no violation (the GPU never
 read a page the process changed after the kernel's last flush).
 
-## Optional Mesa 3D build
+## Mesa 3D build
 
-Use a configured amd64 ReactOS build directory. The Mesa build requires
-MinGW-w64 GCC/G++, Meson, Ninja, Python with Mako, packaging and PyYAML,
-curl, sha256sum, tar and xz. Run from the repository root.
+An amd64 ReactOS build makes rosmesa.dll and puts it on the image
+([../../rosmesa.cmake](../../rosmesa.cmake) runs `../radeon/mesa/build.sh`;
+configure warns and leaves it out when a tool or the network is missing).
+To include nouveau.sys and test the ICD under Wine, from the repository root:
 
 ```sh
-nv=win32ss/drivers/miniport/nouveau
-"$nv/mesa/build.sh" "$PWD/build_nt10/mesa-work"
-cmake -S . -B build_nt10 -DENABLE_NOUVEAU=ON -DENABLE_RADEON_MESA=ON \
-    -DFRAMEBUF_MESA_DLL="$PWD/build_nt10/mesa-work/rosmesa.dll"
-ninja -C build_nt10 nouveau radeonfb mesafb framebuf opengl32
-"$nv/mesa/test-wine.sh" build_nt10
+cmake -S . -B build_nt10 -DENABLE_NOUVEAU=ON
+ninja -C build_nt10 nouveau framebuf opengl32 rosmesa_icd
+win32ss/drivers/miniport/nouveau/mesa/test-wine.sh build_nt10
 ```
-
-The build script verifies the Mesa 25.0.7 release archive and builds the
-Windows Gallium WGL ICD. ReactOS CMake performs no downloads. The two miniports share
-mesafb.dll and rosmesa.dll. The generated nouveau.inf and radeonfb.inf
-register the same RosMesa ICD. Clear FRAMEBUF_MESA_DLL and any legacy
-NOUVEAU_MESA_DLL setting and set ENABLE_NOUVEAU, ENABLE_RADEON_MESA,
-ENABLE_UEFIFB_MESA and ENABLE_CDD_MESA to OFF to restore the normal
-media configuration. See the [Radeon notes](../radeon/README.md) for
-the optional UEFI GOP and WDDM fallback paths.
 
 Run the Wine test in an existing graphical session. It uses the built
 ReactOS opengl32.dll and a temporary registry
 preference to exercise the ICD independently of kernel drivers. On ReactOS
-install the generated nouveau.inf with its three files on a matching test
+install the generated nouveau.inf with its files on a matching test
 machine. Run mesa-test.exe without a registry override to test automatic
 selection. Expect softpipe, OpenGL 3.3 compatibility and a PASS line for
 depth, GLSL, readback, swap and context teardown. The package does not
@@ -197,7 +186,7 @@ replace the system opengl32.dll. Only 64-bit applications are covered.
 
 ## GPU command submission status
 
-The mesafb display variant queries IOCTL_FB_QUERY_UPLOAD before enabling
+framebuf queries IOCTL_FB_QUERY_UPLOAD before enabling
 HOOK_BITBLT. Only unmasked, unscaled, trivially clipped 32-bit SRCCOPY
 from a system bitmap is eligible. Other blits use EngBitBlt. IOCTL_FB_UPLOAD
 takes one bounded span of inline pixels. The miniport constructs the GPU

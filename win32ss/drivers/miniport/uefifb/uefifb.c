@@ -11,8 +11,64 @@
  */
 
 #include "uefifb.h"
+#include "../../displays/framebuf/opengl.h"
+#include "../nouveau/nouveau_opengl.h"
+
+/* The shared extension first (framebuffer.c expects it there), then the
+ * OpenGL ICD that the device key names (uefifb.inf: RosMesa). */
+typedef struct
+{
+    UEFIFB_DEVICE_EXTENSION Fb;
+    WCHAR OpenGLDriver[FB_OPENGL_NAME_CHARS];
+} UEFIFB_DRIVER_EXTENSION;
 
 /* PUBLIC AND PRIVATE FUNCTIONS ***********************************************/
+
+static VP_STATUS NTAPI
+UefiFbReadOpenGl(PVOID Device, PVOID Context, PWSTR Name, PVOID Data, ULONG Length)
+{
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Name);
+    return NvOpenGlName(Context, Data, Length) ? NO_ERROR : ERROR_INVALID_PARAMETER;
+}
+
+static VP_STATUS NTAPI
+UefiFbDriverFindAdapter(
+    _In_ PVOID HwDeviceExtension,
+    _In_ PVOID HwContext,
+    _In_ PWSTR ArgumentString,
+    _Inout_ PVIDEO_PORT_CONFIG_INFO ConfigInfo,
+    _Out_ PUCHAR Again)
+{
+    UEFIFB_DRIVER_EXTENSION *Dev = HwDeviceExtension;
+    VP_STATUS Status;
+
+    Status = UefiFbFindAdapter(&Dev->Fb, HwContext, ArgumentString, ConfigInfo, Again);
+    Dev->OpenGLDriver[0] = 0;
+    if (Status == NO_ERROR &&
+        VideoPortGetRegistryParameters(Dev, L"OpenGLDriver", FALSE, UefiFbReadOpenGl,
+                                       Dev->OpenGLDriver) != NO_ERROR)
+        Dev->OpenGLDriver[0] = 0;
+    return Status;
+}
+
+/* framebuf asks which ICD to name to opengl32 (displays/framebuf/opengl.h). */
+static BOOLEAN NTAPI
+UefiFbDriverStartIO(
+    _In_ PVOID HwDeviceExtension,
+    _In_ PVIDEO_REQUEST_PACKET RequestPacket)
+{
+    UEFIFB_DRIVER_EXTENSION *Dev = HwDeviceExtension;
+    BOOLEAN Small;
+
+    if (RequestPacket->IoControlCode != IOCTL_FB_QUERY_OPENGL)
+        return UefiFbStartIO(&Dev->Fb, RequestPacket);
+    RequestPacket->StatusBlock->Information =
+        NvOpenGlQuery(Dev->OpenGLDriver, RequestPacket->OutputBuffer,
+                      RequestPacket->OutputBufferLength, &Small);
+    RequestPacket->StatusBlock->Status = Small ? ERROR_INSUFFICIENT_BUFFER : NO_ERROR;
+    return TRUE;
+}
 
 ULONG
 NTAPI
@@ -26,9 +82,9 @@ DriverEntry(
     InitData.HwInitDataSize = sizeof(VIDEO_HW_INITIALIZATION_DATA);
     InitData.StartingDeviceNumber = 0;
     InitData.AdapterInterfaceType = Internal;
-    InitData.HwFindAdapter = UefiFbFindAdapter;
+    InitData.HwFindAdapter = UefiFbDriverFindAdapter;
     InitData.HwInitialize = UefiFbInitialize;
-    InitData.HwStartIO = UefiFbStartIO;
+    InitData.HwStartIO = UefiFbDriverStartIO;
     InitData.HwResetHw = UefiFbResetHw;
     InitData.HwGetPowerState = UefiFbGetPowerState;
     InitData.HwSetPowerState = UefiFbSetPowerState;
@@ -37,7 +93,7 @@ DriverEntry(
      * callback is needed - videoport will not try to enumerate monitors.
      */
     InitData.HwGetVideoChildDescriptor = NULL;
-    InitData.HwDeviceExtensionSize = sizeof(UEFIFB_DEVICE_EXTENSION);
+    InitData.HwDeviceExtensionSize = sizeof(UEFIFB_DRIVER_EXTENSION);
 
     return VideoPortInitialize(Context1, Context2, &InitData, NULL);
 }

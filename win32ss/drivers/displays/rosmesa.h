@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS display drivers
  * LICENSE:     GPL-2.0-or-later
- * PURPOSE:     Optional Mesa ICD discovery for software-rendered displays.
+ * PURPOSE:     The Mesa ICD that cdd names to opengl32.
  */
 
 #pragma once
