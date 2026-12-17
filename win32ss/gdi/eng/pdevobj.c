@@ -525,6 +525,7 @@ PDEVOBJ_Create(
     if (!ppdev)
     {
         ERR("failed to allocate a PDEV\n");
+        EngUnloadImage(pldev);
         return NULL;
     }
 
@@ -589,8 +590,8 @@ PDEVOBJ_Create(
     if (!PDEVOBJ_bEnablePDEV(ppdev, pdm, NULL))
     {
         ERR("Failed to enable PDEV!\n");
+        /* Releasing the last reference also unloads pldev */
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 
@@ -602,8 +603,8 @@ PDEVOBJ_Create(
     if (!pSurface)
     {
         ERR("Failed to create surface\n");
+        /* Releasing the last reference also unloads pldev */
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 
@@ -611,8 +612,8 @@ PDEVOBJ_Create(
     if (!PDEVOBJ_bEnableDirectDraw(ppdev))
     {
         ERR("Failed to enable DirectDraw\n");
+        /* Releasing the last reference also unloads pldev */
         PDEVOBJ_vRelease(ppdev);
-        EngUnloadImage(pldev);
         return NULL;
     }
 
