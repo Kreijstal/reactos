@@ -752,6 +752,49 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
 }
 
 /* The probe left CP0 running: open the KMS subset on it for Mesa. */
+/* RDRM_CMD_PRESENT: the display driver's GPU copy of a rendered window,
+ * on DMA0 like its other screen blits. */
+static int
+RadeonDrmPresent(PVOID HwDeviceExtension, ULONGLONG Source, ULONG Pitch, LONG X, LONG Y,
+                 const RDRM_RECT *Rects, ULONG Count)
+{
+    PRADEONFB_DEVICE_EXTENSION Dev = HwDeviceExtension;
+    PVIDEO_MODE_INFORMATION Mode = &Dev->Modes[Dev->CurrentMode];
+    RADEON_DMA_QUEUE *Q = &Dev->Dma.Queue;
+    FB_RECT Copy[FB_MAX_RECTS];
+    ULONG i;
+    int Result;
+
+    if (Count > FB_MAX_RECTS)
+        return -RDRM_EINVAL;
+    for (i = 0; i < Count; ++i)
+    {
+        Copy[i].left = Rects[i].Left;
+        Copy[i].top = Rects[i].Top;
+        Copy[i].right = Rects[i].Right;
+        Copy[i].bottom = Rects[i].Bottom;
+    }
+    if (InterlockedCompareExchange(&Dev->DisplayBusy, 1, 0))
+        return -RDRM_EBUSY;
+    if (!Dev->HasDce || !Dev->ModeProgrammed || Dev->PowerState != VideoPowerOn ||
+        !Dev->FrameBufferMaps || !RadeonArubaReady(&Dev->Dma) || !Q->CanCopy ||
+        Q->Width != Mode->VisScreenWidth || Q->Height != Mode->VisScreenHeight ||
+        Q->Pitch != Mode->ScreenStride || Mode->BitsPerPlane != 32)
+        Result = -RDRM_ENODEV;
+    else if (RadeonDmaPresent(Q, Source, Pitch, X, Y, Copy, Count))
+        Result = 0;
+    else if (Q->Fault)
+    {
+        RadeonArubaStop(&Dev->Dma);
+        VideoPortDebugPrint(Error, "radeonfb: Aruba DMA0 fault in a present, queue retired\n");
+        Result = -RDRM_ENODEV;
+    }
+    else
+        Result = -RDRM_EINVAL;
+    InterlockedExchange(&Dev->DisplayBusy, 0);
+    return Result;
+}
+
 static VOID
 RadeonStartDrm(PRADEONFB_DEVICE_EXTENSION Dev)
 {
@@ -768,6 +811,7 @@ RadeonStartDrm(PRADEONFB_DEVICE_EXTENSION Dev)
     Setup.Family = Dev->Family;
     Setup.GbAddrConfig = RadeonRegRead(Dev, 0x98f8); /* as the probe programmed them */
     Setup.BackendMap = RadeonRegRead(Dev, 0x98fc);
+    Setup.Present = RadeonDrmPresent;
     Drm = RadeonDrmCreate(&Setup);
     if (Drm)
         InterlockedExchangePointer((PVOID *)&Dev->Drm, Drm);

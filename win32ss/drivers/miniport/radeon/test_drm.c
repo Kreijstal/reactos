@@ -19,6 +19,7 @@
 #include <string.h>
 typedef uint32_t ULONG;
 typedef uint64_t ULONGLONG;
+typedef int32_t LONG;
 #define RADEON_HOST_TEST
 static void HostWrite(volatile ULONG *P, ULONG Value);
 static void HostDelay(ULONG Us);
@@ -331,8 +332,43 @@ OpFree(void *Context, void *Pointer)
     free(Pointer);
 }
 
+/* The screen PRESENT copies to: 64 x 48 pixels, rows of 80. */
+#define SCREEN_W 64
+#define SCREEN_H 48
+#define SCREEN_PITCH 80
+static u32 Screen[SCREEN_H * SCREEN_PITCH];
+static int PresentResult;
+static unsigned Presents;
+
+static int
+OpPresent(void *Context, u64 Source, const RDRM_PRESENT *P, const RDRM_RECT *Rects)
+{
+    u32 i;
+    int x, y;
+    (void)Context;
+    ++Presents;
+    /* The GPU must be done with the buffer. */
+    CHECK(Dev.Signaled == Dev.Emitted);
+    CHECK(Source >= VRAM_VA + HEAP_OFF && Source < VRAM_VA + VRAM_BYTES);
+    if (PresentResult)
+        return PresentResult;
+    for (i = 0; i < P->Count; ++i)
+    {
+        CHECK(Rects[i].Left >= 0 && Rects[i].Top >= 0 && Rects[i].Right <= SCREEN_W &&
+              Rects[i].Bottom <= SCREEN_H);
+        for (y = Rects[i].Top; y < Rects[i].Bottom; ++y)
+            for (x = Rects[i].Left; x < Rects[i].Right; ++x)
+            {
+                u64 At = Source - VRAM_VA + (u64)(y - P->Y) * P->Pitch + 4ull * (x - P->X);
+                CHECK(At + 4 <= VRAM_BYTES);
+                Screen[y * SCREEN_PITCH + x] = Vram[At / 4];
+            }
+    }
+    return 0;
+}
+
 static const RDRM_OPS Ops = {
-    OpMap, OpUnmap, OpFence, OpSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree
+    OpMap, OpUnmap, OpFence, OpSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree, OpPresent
 };
 
 /* A GPU that finishes everything at once and runs nothing: for streams
@@ -358,7 +394,7 @@ NoGpuSubmit(void *Context, u32 Slot, const u32 *Ib, u32 Dwords, u32 Sequence)
 }
 
 static const RDRM_OPS NoGpuOps = {
-    OpMap, OpUnmap, NoGpuFence, NoGpuSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree
+    OpMap, OpUnmap, NoGpuFence, NoGpuSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree, NULL
 };
 
 static const RDRM_CONFIG Aruba = {
@@ -1527,6 +1563,150 @@ StatsTests(void)
 /* The submission the CP model sees, word for word. */
 /* Where the miniport puts the IB slots and the heap on the ASUS: a 256 MiB
  * BAR, a 32 MiB framebuffer window and firmware at 448 MiB. */
+static int
+Present(unsigned long long Owner, u32 Handle, u32 Pitch, u32 W, u32 H, int X, int Y,
+        const RDRM_RECT *Rects, u32 Count)
+{
+    static u32 Words[(sizeof(RDRM_PRESENT) + (RDRM_MAX_PRESENT_RECTS + 1) * sizeof(RDRM_RECT)) / 4];
+    RDRM_PRESENT *P = (RDRM_PRESENT *)Words;
+    P->Handle = Handle;
+    P->Pitch = Pitch;
+    P->Width = W;
+    P->Height = H;
+    P->X = X;
+    P->Y = Y;
+    P->Count = Count;
+    P->Reserved = 0;
+    memcpy(P + 1, Rects, Count * sizeof(*Rects));
+    return Request(Owner, RDRM_CMD_PRESENT, P, sizeof(*P) + Count * sizeof(*Rects), 0);
+}
+
+/* The rectangles of a PRESENT, and nothing else, show the buffer. */
+static int
+ScreenShows(const RDRM_BO *Bo, u32 Pitch, int X, int Y, const RDRM_RECT *Rects, u32 Count)
+{
+    int x, y;
+    u32 i;
+    for (y = 0; y < SCREEN_H; ++y)
+        for (x = 0; x < SCREEN_W; ++x)
+        {
+            u32 Want = 0;
+            for (i = 0; i < Count; ++i)
+                if (x >= Rects[i].Left && x < Rects[i].Right && y >= Rects[i].Top &&
+                    y < Rects[i].Bottom)
+                    Want = Vram[(Bo->Offset + (u64)(y - Y) * Pitch + 4ull * (x - X)) / 4];
+            if (Screen[y * SCREEN_PITCH + x] != Want)
+                return 0;
+        }
+    return 1;
+}
+
+static void
+PresentTests(void)
+{
+    static STREAM_BOS B;
+    const ARUBA_STREAM *S = &ArubaStreams[0];
+    const RDRM_RECT Two[2] = {{12, 6, 30, 10}, {20, 10, 26, 30}};
+    RDRM_RECT Bad[2] = {{12, 6, 30, 10}, {20, 10, 26, 30}}, Many[RDRM_MAX_PRESENT_RECTS + 1];
+    u32 Handle, Pitch = 128, i, Unique;
+    RDRM_BO *Bo;
+    u64 Seq;
+    int r;
+
+    Fresh();
+    memset(Screen, 0, sizeof(Screen));
+    Presents = 0;
+    PresentResult = 0;
+    /* A 24 x 32 buffer at (10, 5), rows of 32 pixels, each pixel unique. */
+    Handle = Create(7, Pitch * 32, 4096, RADEON_GEM_DOMAIN_VRAM);
+    Bo = Find(Handle);
+    for (i = 0; i < Pitch * 32 / 4; ++i)
+        Vram[Bo->Offset / 4 + i] = 0x5a000000u | i;
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Two, 2) == 0);
+    CHECK(Presents == 1 && ScreenShows(Bo, Pitch, 10, 5, Two, 2));
+    CHECK(Dev.Stats.Presents == 1 && Dev.Stats.PresentRects == 2);
+
+    /* Refusals copy nothing. */
+    memset(Screen, 0, sizeof(Screen));
+    CHECK(Present(8, Handle, Pitch, 24, 32, 10, 5, Two, 2) == -RDRM_ENOENT);
+    CHECK(Present(7, Handle + 99, Pitch, 24, 32, 10, 5, Two, 2) == -RDRM_ENOENT);
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Two, 0) == -RDRM_EINVAL);
+    for (i = 0; i <= RDRM_MAX_PRESENT_RECTS; ++i)
+        Many[i] = Two[0];
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Many, RDRM_MAX_PRESENT_RECTS + 1) == -RDRM_EINVAL);
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Many, RDRM_MAX_PRESENT_RECTS) == 0);
+    memset(Screen, 0, sizeof(Screen));
+    {
+        /* Size must match Count. */
+        RDRM_PRESENT P = {Handle, Pitch, 24, 32, 10, 5, 2, 0};
+        CHECK(Request(7, RDRM_CMD_PRESENT, &P, sizeof(P), 0) == -RDRM_EINVAL);
+        CHECK(Request(7, RDRM_CMD_PRESENT, &P, sizeof(P) - 4, 0) == -RDRM_EINVAL);
+    }
+    CHECK(Present(7, Handle, 0, 24, 32, 10, 5, Two, 2) == -RDRM_EINVAL);       /* pitch */
+    CHECK(Present(7, Handle, 92, 24, 32, 10, 5, Two, 2) == -RDRM_EINVAL);      /* < 24 * 4 */
+    CHECK(Present(7, Handle, 98, 24, 32, 10, 5, Two, 2) == -RDRM_EINVAL);      /* unaligned */
+    CHECK(Present(7, Handle, Pitch, 0, 32, 10, 5, Two, 2) == -RDRM_EINVAL);
+    CHECK(Present(7, Handle, Pitch, 24, 0, 10, 5, Two, 2) == -RDRM_EINVAL);
+    CHECK(Present(7, Handle, Pitch, 24, 33, 10, 5, Two, 2) == -RDRM_EINVAL);   /* past the end */
+    CHECK(Present(7, Handle, Pitch, 32, 32, 10, 5, Two, 2) == 0);              /* exactly fits */
+    memset(Screen, 0, sizeof(Screen));
+    Bad[1].Left = 9;                                                            /* left of X */
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Bad, 2) == -RDRM_EINVAL);
+    Bad[1].Left = 20, Bad[1].Top = 4;                                           /* above Y */
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Bad, 2) == -RDRM_EINVAL);
+    Bad[1].Top = 10, Bad[1].Right = 35;                                         /* past W */
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Bad, 2) == -RDRM_EINVAL);
+    Bad[1].Right = 26, Bad[1].Bottom = 38;                                      /* past H */
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Bad, 2) == -RDRM_EINVAL);
+    Bad[1].Bottom = 10;                                                         /* empty */
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Bad, 2) == -RDRM_EINVAL);
+    Bad[1].Bottom = 30, Bad[1].Right = 20;                                      /* empty */
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Bad, 2) == -RDRM_EINVAL);
+    Bad[1].Right = 26;
+    CHECK(Present(7, Handle, Pitch, 24, 32, 0x7fffffff, 5, Bad, 2) == -RDRM_EINVAL); /* no wrap */
+    CHECK(Gem(7, RDRM_CMD_GEM_SET_TILING, Handle, RADEON_TILING_MACRO, Pitch / 4) == 0);
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Two, 2) == -RDRM_EINVAL);
+    CHECK(Gem(7, RDRM_CMD_GEM_SET_TILING, Handle, RADEON_TILING_MICRO, Pitch / 4) == 0);
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Two, 2) == -RDRM_EINVAL);
+    CHECK(Gem(7, RDRM_CMD_GEM_SET_TILING, Handle, 0, 0) == 0);
+    for (i = 0; i < SCREEN_H * SCREEN_PITCH; ++i)
+        CHECK(!Screen[i]);
+    /* The device's refusal is the reply, and nothing is counted. */
+    PresentResult = -RDRM_EBUSY;
+    Unique = Dev.Stats.Presents;
+    CHECK(Present(7, Handle, Pitch, 24, 32, 10, 5, Two, 2) == -RDRM_EBUSY);
+    CHECK(Dev.Stats.Presents == Unique);
+    PresentResult = 0;
+
+    /* A buffer the GPU is still writing: busy, copied once it is done. */
+    StreamBuffers(S, 7, &B);
+    for (i = 0; i < S->Count && (Find(B.Handle[i])->Tiling || Find(B.Handle[i])->Size < 4096); ++i)
+        ;
+    CHECK(i < S->Count);
+    Handle = B.Handle[i];
+    Bo = Find(Handle);
+    GpuMode = GPU_STALL;
+    CHECK(Replay(S, NULL, 7, &B, &Seq) == 0 && Bo->Fenced);
+    Presents = 0;
+    memset(Screen, 0, sizeof(Screen));
+    CHECK(Present(7, Handle, 96, 24, 16, 12, 6, Two, 1) == -RDRM_EBUSY && !Presents);
+    GpuMode = GPU_RUN;
+    CHECK(Present(7, Handle, 96, 24, 16, 12, 6, Two, 1) == 0 && Presents == 1);
+    CHECK(ScreenShows(Bo, 96, 12, 6, Two, 1));
+    /* A hung GPU: -EDEADLK. */
+    GpuMode = GPU_STALL;
+    CHECK(Replay(S, NULL, 7, &B, &Seq) == 0);
+    for (i = 0; i < 2000 && (r = Present(7, Handle, 96, 24, 16, 12, 6, Two, 1)) == -RDRM_EBUSY; ++i)
+        ;
+    CHECK(Dev.Lost && Present(7, Handle, 96, 24, 16, 12, 6, Two, 1) == -RDRM_EDEADLK);
+    /* A device that cannot present. */
+    Fresh();
+    RdrmInit(&Dev, &NoGpuOps, NULL, &Aruba, VRAM_VA, HEAP_OFF, VRAM_BYTES, 1);
+    Handle = Create(7, 4096, 4096, RADEON_GEM_DOMAIN_VRAM);
+    CHECK(Present(7, Handle, 96, 24, 16, 12, 6, Two, 1) == -RDRM_ENODEV);
+    puts("drm: PRESENT copies a finished linear buffer and refuses everything else");
+}
+
 static void
 LayoutTests(void)
 {
@@ -1621,6 +1801,7 @@ main(void)
     FenceTests();
     EdgeTests();
     StatsTests();
+    PresentTests();
     puts("drm: PASS");
     return 0;
 }

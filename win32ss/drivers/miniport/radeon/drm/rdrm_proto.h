@@ -46,6 +46,7 @@
 #define RDRM_CMD_GEM_CLOSE 0x101 /* DRM_IOCTL_GEM_CLOSE */
 #define RDRM_CMD_GEM_MUNMAP 0x102 /* munmap of a GEM_MMAP address */
 #define RDRM_CMD_STATS 0x103
+#define RDRM_CMD_PRESENT 0x104 /* from the display driver only */
 
 typedef struct
 {
@@ -139,7 +140,41 @@ typedef struct
     unsigned int LastError;   /* -errno of the last refused request */
     unsigned int LastCommand;
     unsigned long long Dwords; /* IB dwords submitted */
+    unsigned int Presents;    /* PRESENT requests copied to the screen */
+    unsigned int PresentRects;
 } RDRM_STATS;
+
+/* PRESENT: copy screen rectangles from a linear 32-bit buffer of the
+ * caller to the visible primary. Pixel (0, 0) of the buffer lands on
+ * screen pixel (X, Y). The rectangles, in screen pixels, lie inside both
+ * the buffer and the screen. The copy is finished when the reply comes.
+ * The display driver sends it, clipped to the window; it refuses the
+ * command from ExtEscape(RDRM_ESCAPE). */
+#define RDRM_MAX_PRESENT_RECTS 64u
+typedef struct
+{
+    int Left, Top, Right, Bottom;
+} RDRM_RECT;
+
+typedef struct
+{
+    unsigned int Handle, Pitch;  /* Pitch in bytes */
+    unsigned int Width, Height;  /* in pixels */
+    int X, Y;
+    unsigned int Count, Reserved;
+    /* RDRM_RECT Rects[Count]; */
+} RDRM_PRESENT;
+
+/* The ICD's request to the display driver: ExtEscape(RDRM_PRESENT_ESCAPE)
+ * on a DC of Window, after ExtEscape(WNDOBJ_SETUP) with the same window.
+ * The buffer's pixel (0, 0) is the top left of the client area. The
+ * reply is one int: 1 if presented, 0 if the ICD must draw it itself. */
+#define RDRM_PRESENT_ESCAPE 0x52505244u /* 'DRPR' */
+typedef struct
+{
+    unsigned long long Window;   /* HWND */
+    unsigned int Handle, Pitch, Width, Height;
+} RDRM_PRESENT_WINDOW;
 
 /* Size limits: Mesa's IB is 16K dwords; a stream may use 4096 relocations. */
 #define RDRM_MAX_IB_DWORDS 16384u
