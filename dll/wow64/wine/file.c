@@ -268,9 +268,12 @@ NTSTATUS WINAPI wow64_NtDeviceIoControlFile(UINT *args)
 
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
-    status = NtDeviceIoControlFile(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtDeviceIoControlFile(handle, event, io_apc_32to64(apc), apc_ctx,
                                     AllocIosbStorage(io32, &IosbStorage), code, in_buf, in_len, out_buf, out_len);
+    io_apc_done(apc, apc_ctx, status);
     FreeIosbStorage(IosbStorage, io32, status);
 
     return status;
@@ -313,9 +316,12 @@ NTSTATUS WINAPI wow64_NtFsControlFile(UINT *args)
 
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
-    status = NtFsControlFile(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtFsControlFile(handle, event, io_apc_32to64(apc), apc_ctx,
                               AllocIosbStorage(io32, &IosbStorage), code, in_buf, in_len, out_buf, out_len);
+    io_apc_done(apc, apc_ctx, status);
     FreeIosbStorage(IosbStorage, io32, status);
 
     return status;
@@ -341,9 +347,12 @@ NTSTATUS WINAPI wow64_NtLockFile(UINT *args)
 
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
-    status = NtLockFile(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtLockFile(handle, event, io_apc_32to64(apc), apc_ctx,
                          AllocIosbStorage(io32, &IosbStorage), offset, count, key, dont_wait, exclusive);
+    io_apc_done(apc, apc_ctx, status);
     FreeIosbStorage(IosbStorage, io32, status);
 
     return status;
@@ -367,10 +376,13 @@ NTSTATUS WINAPI wow64_NtNotifyChangeDirectoryFile(UINT *args)
 
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
-    status = NtNotifyChangeDirectoryFile(handle, event, apc_32to64(apc),
-                                          apc_param_32to64(apc, apc_param), AllocIosbStorage(io32, &IosbStorage),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtNotifyChangeDirectoryFile(handle, event, io_apc_32to64(apc),
+                                          apc_ctx, AllocIosbStorage(io32, &IosbStorage),
                                           buffer, len, filter, subtree);
+    io_apc_done(apc, apc_ctx, status);
     FreeIosbStorage(IosbStorage, io32, status);
 
     return status;
@@ -439,10 +451,13 @@ NTSTATUS WINAPI wow64_NtQueryDirectoryFile(UINT *args)
     UNICODE_STRING mask;
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
-    status = NtQueryDirectoryFile(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtQueryDirectoryFile(handle, event, io_apc_32to64(apc), apc_ctx,
                                    AllocIosbStorage(io32, &IosbStorage), buffer, len, class, single_entry,
                                    unicode_str_32to64(&mask, mask32), restart_scan);
+    io_apc_done(apc, apc_ctx, status);
     FreeIosbStorage(IosbStorage, io32, status);
 
     return status;
@@ -548,12 +563,15 @@ NTSTATUS WINAPI wow64_NtReadFile(UINT *args)
 
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
 #ifdef _M_ARM64
     Fex.NotifyReadFile(handle, buffer, len, FALSE, 0);
 #endif
-    status = NtReadFile(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtReadFile(handle, event, io_apc_32to64(apc), apc_ctx,
                          AllocIosbStorage(io32, &IosbStorage), buffer, len, offset, key);
+    io_apc_done(apc, apc_ctx, status);
 #ifdef _M_ARM64
     Fex.NotifyReadFile(handle, buffer, len, TRUE, status);
 #endif
@@ -581,9 +599,12 @@ NTSTATUS WINAPI wow64_NtReadFileScatter(UINT *args)
 
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
-    status = NtReadFileScatter(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtReadFileScatter(handle, event, io_apc_32to64(apc), apc_ctx,
                                 AllocIosbStorage(io32, &IosbStorage), segments, len, offset, key);
+    io_apc_done(apc, apc_ctx, status);
     FreeIosbStorage(IosbStorage, io32, status);
 
     return status;
@@ -601,17 +622,20 @@ NTSTATUS WINAPI wow64_NtRemoveIoCompletion(UINT *args)
     IO_STATUS_BLOCK32 *io32 = get_ptr(&args);
     LARGE_INTEGER *timeout = get_ptr(&args);
 
-    PWOW64_IOSB_STORAGE IosbStorage;
+    IO_STATUS_BLOCK io;
     PVOID key, value;
     NTSTATUS status;
 
-    status = NtRemoveIoCompletion(handle, &key, &value, AllocIosbStorage(io32, &IosbStorage), timeout);
+    /* The kernel writes the packet's status block as a 64-bit one: this is
+     * no I/O request whose 32-bit block it would fill itself. */
+    status = NtRemoveIoCompletion(handle, &key, &value, &io, timeout);
     if (!status)
     {
         *key_ptr = PtrToUlong(key);
         *value_ptr = PtrToUlong(value);
+        io32->Status = io.Status;
+        io32->Information = (ULONG)io.Information;
     }
-    FreeIosbStorage(IosbStorage, io32, status);
 
     return status;
 }
@@ -777,9 +801,12 @@ NTSTATUS WINAPI wow64_NtWriteFile(UINT *args)
 
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
-    status = NtWriteFile(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtWriteFile(handle, event, io_apc_32to64(apc), apc_ctx,
                           AllocIosbStorage(io32, &IosbStorage), buffer, len, offset, key);
+    io_apc_done(apc, apc_ctx, status);
     FreeIosbStorage(IosbStorage, io32, status);
 
     return status;
@@ -803,10 +830,83 @@ NTSTATUS WINAPI wow64_NtWriteFileGather(UINT *args)
 
     PWOW64_IOSB_STORAGE IosbStorage;
     NTSTATUS status;
+    void *apc_ctx;
 
-    status = NtWriteFileGather(handle, event, apc_32to64(apc), apc_param_32to64(apc, apc_param),
+    apc_ctx = io_apc_param_32to64(apc, apc_param, io32);
+    status = NtWriteFileGather(handle, event, io_apc_32to64(apc), apc_ctx,
                                 AllocIosbStorage(io32, &IosbStorage), segments, len, offset, key);
+    io_apc_done(apc, apc_ctx, status);
     FreeIosbStorage(IosbStorage, io32, status);
 
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtCancelIoFileEx
+ */
+NTSTATUS WINAPI wow64_NtCancelIoFileEx(UINT *args)
+{
+    HANDLE handle = get_handle(&args);
+    IO_STATUS_BLOCK32 *io_ptr = get_ptr(&args);
+    IO_STATUS_BLOCK32 *io32 = get_ptr(&args);
+
+    PWOW64_IOSB_STORAGE IosbStorage, Request;
+    PIO_STATUS_BLOCK Request64 = NULL;
+    NTSTATUS status;
+
+    /* The request is known by the 64-bit block that stands for its 32-bit
+     * one, if it is still in flight. */
+    if (io_ptr)
+    {
+        for (Request = &IosbStorageHead; Request; Request = Request->Next)
+        {
+            if (Request->StatusBlock64.Pointer == io_ptr)
+            {
+                Request64 = &Request->StatusBlock64;
+                break;
+            }
+        }
+        if (!Request64)
+            return STATUS_NOT_FOUND;
+    }
+
+    status = NtCancelIoFileEx(handle, Request64, AllocIosbStorage(io32, &IosbStorage));
+    FreeIosbStorage(IosbStorage, io32, status);
+    return status;
+}
+
+
+/**********************************************************************
+ *           wow64_NtRemoveIoCompletionEx
+ */
+NTSTATUS WINAPI wow64_NtRemoveIoCompletionEx(UINT *args)
+{
+    HANDLE handle = get_handle(&args);
+    FILE_IO_COMPLETION_INFORMATION32 *info32 = get_ptr(&args);
+    ULONG count = get_ulong(&args);
+    ULONG *written = get_ptr(&args);
+    LARGE_INTEGER *timeout = get_ptr(&args);
+    BOOLEAN alertable = get_ulong(&args);
+
+    NTSTATUS status;
+    ULONG i;
+    FILE_IO_COMPLETION_INFORMATION *info;
+
+    if (!count) return STATUS_INVALID_PARAMETER;
+
+    info = Wow64AllocateTemp(count * sizeof(*info));
+
+    status = NtRemoveIoCompletionEx(handle, info, count, written, timeout, alertable);
+    if (status == STATUS_SUCCESS)
+    {
+        for (i = 0; i < *written; i++)
+        {
+            info32[i].CompletionKey             = PtrToUlong(info[i].KeyContext);
+            info32[i].CompletionValue           = PtrToUlong(info[i].ApcContext);
+            info32[i].IoStatusBlock.Status      = info[i].IoStatusBlock.Status;
+            info32[i].IoStatusBlock.Information = (ULONG)info[i].IoStatusBlock.Information;
+        }
+    }
     return status;
 }

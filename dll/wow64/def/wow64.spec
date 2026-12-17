@@ -1,8 +1,8 @@
 @ stub Wow64AllocThreadHeap
 @ stub Wow64AllocateHeap
 @ stdcall Wow64AllocateTemp(long)
-# @ stdcall Wow64ApcRoutine(long long long ptr)
-@ stub Wow64ApcRoutine
+@ stdcall -arch=x86_64 Wow64ApcRoutine(ptr ptr ptr)
+@ stub -arch=arm64 Wow64ApcRoutine
 @ stub Wow64CheckIfNXEnabled
 @ stub Wow64EmulateAtlThunk
 @ stub Wow64FreeHeap

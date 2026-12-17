@@ -79,6 +79,7 @@ extern void func_UsbDiskQueue(void);
 extern void func_UsbDiskRemoval(void);
 extern void func_UsbDiskVerify(void);
 extern void func_WideCharToMultiByte(void);
+extern void func_Wow64Services(void);
 extern void func_XState(void);
 
 const struct test winetest_testlist[] =
@@ -160,6 +161,7 @@ const struct test winetest_testlist[] =
     { "UsbDiskRemoval",              func_UsbDiskRemoval },
     { "UsbDiskVerify",               func_UsbDiskVerify },
     { "WideCharToMultiByte",         func_WideCharToMultiByte },
+    { "Wow64Services",               func_Wow64Services },
     { "XState",                      func_XState },
     { 0, 0 }
 };

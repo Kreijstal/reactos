@@ -19,8 +19,9 @@ enum _WOW64_SYSCALL_NUMBER
 #undef SVC_
 
     /* WoW64-only services the 32-bit ntdll appends after the standard table
-     * (NtWow64* cross-bitness memory access).  Keep them in this order. */
+     * (NtWow64* cross-bitness services).  Keep them in this order. */
     NumWow64AllocateVirtualMemory64,
     NumWow64ReadVirtualMemory64,
     NumWow64WriteVirtualMemory64,
+    NumWow64GetNativeSystemInformation,
 };

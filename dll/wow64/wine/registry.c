@@ -228,9 +228,11 @@ NTSTATUS WINAPI wow64_NtNotifyChangeKey( UINT *args )
 
     IO_STATUS_BLOCK io;
     NTSTATUS status;
+    void *apc_ctx = io_apc_param_32to64( apc, apc_param, io32 );
 
-    status = NtNotifyChangeKey( handle, event, apc_32to64( apc ), apc_param_32to64( apc, apc_param ),
+    status = NtNotifyChangeKey( handle, event, io_apc_32to64( apc ), apc_ctx,
                                 iosb_32to64( &io, io32 ), filter, subtree, buffer, len, async );
+    io_apc_done( apc, apc_ctx, status );
     put_iosb( io32, &io );
     return status;
 }
@@ -257,10 +259,12 @@ NTSTATUS WINAPI wow64_NtNotifyChangeMultipleKeys( UINT *args )
     struct object_attr64 attr;
     IO_STATUS_BLOCK io;
     NTSTATUS status;
+    void *apc_ctx = io_apc_param_32to64( apc, apc_param, io32 );
 
     status = NtNotifyChangeMultipleKeys( handle, count, objattr_32to64( &attr, attr32 ), event,
-                                         apc_32to64( apc ), apc_param_32to64( apc, apc_param ),
+                                         io_apc_32to64( apc ), apc_ctx,
                                          iosb_32to64( &io, io32 ), filter, subtree, buffer, len, async );
+    io_apc_done( apc, apc_ctx, status );
     put_iosb( io32, &io );
     return status;
 }

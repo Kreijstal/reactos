@@ -66,6 +66,7 @@
     STUB_U Wow64AllocateVirtualMemory64, 7
     STUB_U Wow64ReadVirtualMemory64, 7
     STUB_U Wow64WriteVirtualMemory64, 7
+    STUB_U Wow64GetNativeSystemInformation, 4
 #endif
 
 #ifndef _M_ARM64
