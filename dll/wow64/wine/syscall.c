@@ -441,19 +441,21 @@ NTSTATUS WINAPI wow64_NtAllocateLocallyUniqueId( UINT *args )
     return NtAllocateLocallyUniqueId( luid );
 }
 
-#if (NTDDI_VERSION >= NTDDI_WIN7)
 /**********************************************************************
  *           wow64_NtAllocateReserveObject
- *
- * ntdll.spec exports NtAllocateReserveObject as -version=0x601+, and nothing
- * in Wow64SystemServiceEx() dispatches to this thunk yet, so below Windows 7
- * it is dead code that would only fail to link.
  */
 NTSTATUS WINAPI wow64_NtAllocateReserveObject( UINT *args )
 {
     ULONG *handle_ptr = get_ptr( &args );
     OBJECT_ATTRIBUTES32 *attr32 = get_ptr( &args );
     MEMORY_RESERVE_OBJECT_TYPE type = get_ulong( &args );
+#if defined(__REACTOS__) && (DLL_EXPORT_VERSION < 0x601)
+    /* ntdll exports NtAllocateReserveObject from NT 6.1 on only; no 32-bit caller can reach this */
+    (void)handle_ptr;
+    (void)attr32;
+    (void)type;
+    return STATUS_NOT_IMPLEMENTED;
+#else
     NTSTATUS status;
 
     struct object_attr64 attr;
@@ -462,8 +464,8 @@ NTSTATUS WINAPI wow64_NtAllocateReserveObject( UINT *args )
     status = NtAllocateReserveObject( &handle, objattr_32to64( &attr, attr32 ), type );
     put_handle( handle_ptr, handle );
     return status;
+#endif
 }
-#endif /* NTDDI_VERSION >= NTDDI_WIN7 */
 
 /**********************************************************************
  *           wow64_NtAllocateUuids
