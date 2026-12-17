@@ -6,6 +6,7 @@
  */
 
 #include "bochsmp.h"
+#include "../nouveau/nouveau_opengl.h"
 
 static const BOCHS_SIZE BochsAvailableResolutions[] = {
     { 640, 480 },   // VGA
@@ -440,6 +441,19 @@ BochsGetChildState(
     return TRUE;
 }
 
+static VP_STATUS NTAPI
+BochsReadOpenGl(
+    _In_ PVOID HwDeviceExtension,
+    _In_ PVOID Context,
+    _In_ PWSTR ValueName,
+    _In_ PVOID ValueData,
+    _In_ ULONG ValueLength)
+{
+    UNREFERENCED_PARAMETER(HwDeviceExtension);
+    UNREFERENCED_PARAMETER(ValueName);
+    return NvOpenGlName(Context, ValueData, ValueLength) ? NO_ERROR : ERROR_INVALID_PARAMETER;
+}
+
 CODE_SEG("PAGE")
 VP_STATUS NTAPI
 BochsFindAdapter(
@@ -504,6 +518,14 @@ BochsFindAdapter(
     VideoDebugPrint((Info, "Bochs: address 0x%x mapped to 0x%p\n",
                      DeviceExtension->IoPorts.RangeStart.LowPart,
                      DeviceExtension->IoPorts.Mapped));
+
+    /* framebuf names this ICD to opengl32 (displays/framebuf/opengl.h).
+     * The INF names none: the generic OpenGL of opengl32 draws. */
+    if (VideoPortGetRegistryParameters(DeviceExtension, L"OpenGLDriver", FALSE, BochsReadOpenGl,
+                                       DeviceExtension->OpenGLDriver) != NO_ERROR)
+    {
+        DeviceExtension->OpenGLDriver[0] = 0;
+    }
 
     return NO_ERROR;
 }
@@ -663,6 +685,17 @@ BochsStartIO(
             return BochsGetChildState(DeviceExtension,
                                       (PULONG)RequestPacket->OutputBuffer,
                                       RequestPacket->StatusBlock);
+        }
+
+        case IOCTL_FB_QUERY_OPENGL:
+        {
+            BOOLEAN Small;
+
+            RequestPacket->StatusBlock->Information =
+                NvOpenGlQuery(DeviceExtension->OpenGLDriver, RequestPacket->OutputBuffer,
+                              RequestPacket->OutputBufferLength, &Small);
+            RequestPacket->StatusBlock->Status = Small ? ERROR_INSUFFICIENT_BUFFER : NO_ERROR;
+            return TRUE;
         }
 
         default:

@@ -14,6 +14,7 @@
 #include <video.h>
 #include <devioctl.h>
 #include <section_attribs.h>
+#include "../../displays/framebuf/opengl.h"
 
 #define VBE_EDID_SIZE                        0x80
 
@@ -64,6 +65,9 @@ typedef struct
     ULONG MaxXResolution;
     ULONG MaxYResolution;
     ULONG VramSize64K;
+
+    /* The ICD that the OpenGLDriver value of the device key names, if any */
+    WCHAR OpenGLDriver[FB_OPENGL_NAME_CHARS];
 } BOCHS_DEVICE_EXTENSION, *PBOCHS_DEVICE_EXTENSION;
 
 #endif //BOCHS_H
