@@ -206,7 +206,8 @@ LDEVOBJ_vDisableDriver(
     ASSERT(pldev);
     ASSERT(pldev->cRefs == 0);
 
-    TRACE("LDEVOBJ_vDisableDriver('%wZ')\n", &pldev->pGdiDriverInfo->DriverName);
+    TRACE("LDEVOBJ_vDisableDriver('%wZ')\n",
+          pldev->pGdiDriverInfo ? &pldev->pGdiDriverInfo->DriverName : NULL);
 
     if (pldev->ldevtype == LDEV_IMAGE)
         return;
@@ -486,7 +487,13 @@ LDEVOBJ_vDereference(
 
     LDEVOBJ_vDisableDriver(pldev);
 
-    if (LDEVOBJ_bUnloadImage(pldev))
+    /* A driver built into win32k has no image to unload */
+    if (pldev->pGdiDriverInfo == NULL)
+    {
+        RemoveEntryList(&pldev->leLink);
+        LDEVOBJ_vFreeLDEV(pldev);
+    }
+    else if (LDEVOBJ_bUnloadImage(pldev))
     {
         /* Remove ldev from the list */
         RemoveEntryList(&pldev->leLink);
