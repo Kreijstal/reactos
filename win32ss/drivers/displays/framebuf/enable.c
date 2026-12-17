@@ -73,6 +73,20 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
 
    if (Escape == RDRM_ESCAPE)
       return FramebufDrm(Surface, InputSize, Input, OutputSize, Output);
+   /* The present as an ICD sends it through OPENGL_CMD: the RDRM_PRESENT_ESCAPE
+    * code, then the RDRM_PRESENT_WINDOW. On a desktop of several displays
+    * GDI gives OPENGL_CMD to the display the window is on, and every other
+    * escape to all of them. */
+   if (Escape == OPENGL_CMD && Input && InputSize == sizeof(ULONG) + sizeof(RDRM_PRESENT_WINDOW))
+   {
+      ULONG Command;
+      RtlCopyMemory(&Command, Input, sizeof(Command));
+      if (Command != RDRM_PRESENT_ESCAPE)
+         return 0;
+      Escape = RDRM_PRESENT_ESCAPE;
+      Input = (PUCHAR)Input + sizeof(Command);
+      InputSize -= sizeof(Command);
+   }
    if (Escape == WNDOBJ_SETUP || Escape == RDRM_PRESENT_ESCAPE)
    {
       INT Presented;
