@@ -12,6 +12,9 @@ DBG_DEFAULT_CHANNEL(EngWnd);
 
 INT gcountPWO = 0;
 
+/* Every WNDOBJ, for those of a PDEV that goes away. Under the user lock. */
+static LIST_ENTRY gleWndObjs = {&gleWndObjs, &gleWndObjs};
+
 /*
  * Calls the WNDOBJCHANGEPROC of the given WNDOBJ
  */
@@ -130,6 +133,75 @@ IntEngWndUpdateClipObj(
 }
 
 /*
+ * Frees a WNDOBJ and detaches it from its window. The user lock is held.
+ */
+static
+VOID
+IntEngFreeWnd(
+    _In_ EWNDOBJ *Clip)
+{
+    PWND Window;
+
+    ASSERT(UserIsEnteredExclusive());
+    Window = UserGetWindowObject(Clip->Hwnd);
+    if (Window && UserGetProp(Window, AtomWndObj, TRUE) == Clip)
+        UserRemoveProp(Window, AtomWndObj, TRUE);
+    RemoveEntryList(&Clip->leWndObjs);
+    --gcountPWO;
+    IntEngFreeClipResources((XCLIPOBJ*)Clip);
+    EngFreeMem(Clip);
+}
+
+/*
+ * GDI deletes a WNDOBJ: the driver gets WOC_DELETE, then the WNDOBJ is
+ * freed. EngDeleteWnd from the change proc does nothing. The user lock and
+ * the device lock are held.
+ */
+static
+VOID
+IntEngDeleteWnd(
+    _In_ EWNDOBJ *Clip)
+{
+    Clip->bDeleting = TRUE;
+    IntEngWndCallChangeProc(Clip, WOC_DELETE);
+    IntEngFreeWnd(Clip);
+}
+
+/*
+ * The PDEV's driver instance goes away (a display mode change): its WNDOBJs
+ * go with it, WOC_DELETE first. Windows still tracked are set up again
+ * through the next driver instance's WNDOBJ_SETUP, which EngCreateWnd would
+ * otherwise refuse for a window the driver tracks already. The user lock is
+ * held and no GDI lock.
+ */
+VOID
+FASTCALL
+IntEngDeletePdevWndObjs(
+    _In_ PPDEVOBJ ppdev)
+{
+    PLIST_ENTRY Entry, Next;
+    EWNDOBJ *Clip;
+    BOOL Locked = FALSE;
+
+    ASSERT(UserIsEnteredExclusive());
+    for (Entry = gleWndObjs.Flink; Entry != &gleWndObjs; Entry = Next)
+    {
+        Next = Entry->Flink;
+        Clip = CONTAINING_RECORD(Entry, EWNDOBJ, leWndObjs);
+        if (!Clip->psoOwner || Clip->psoOwner->hdev != (HDEV)ppdev)
+            continue;
+        if (!Locked)
+        {
+            EngAcquireSemaphore(ppdev->hsemDevLock);
+            Locked = TRUE;
+        }
+        IntEngDeleteWnd(Clip);
+    }
+    if (Locked)
+        EngReleaseSemaphore(ppdev->hsemDevLock);
+}
+
+/*
  * Updates all WNDOBJs of the given WND and calls the change-procs.
  */
 VOID
@@ -151,8 +223,8 @@ IntEngWindowChanged(
 
     /* The driver reads the WNDOBJ when it draws, under the device lock, as
      * GDI draws on the screen; update it and tell the driver under that
-     * lock too. psoOwner may be gone after a mode change, the display's
-     * PDEV stays. The change proc may delete the WNDOBJ. */
+     * lock too. A mode change deletes the WNDOBJs of the PDEV it replaces
+     * first, so psoOwner is the surface of a live PDEV. */
     if (gpmdev && gpmdev->ppdevGlobal)
     {
         ppdev = gpmdev->ppdevGlobal;
@@ -181,12 +253,17 @@ IntEngWindowChanged(
             break;
 
         case WOC_DELETE:
-            /* FIXME: Should the WNDOBJs be deleted by win32k or by the driver? */
+            /* The window goes: GDI deletes the WNDOBJ after telling the
+             * driver ("The WNDOBJ is being deleted as a result of the
+             * deletion of the window"). */
+            IntEngDeleteWnd(Clip);
+            Clip = NULL;
             break;
         }
 
         /* Call the change proc */
-        IntEngWndCallChangeProc(Clip, flChanged);
+        if (Clip)
+            IntEngWndCallChangeProc(Clip, flChanged);
 
         /* HACK: Send WOC_CHANGED after WOC_RGN_CLIENT */
         if (flChanged == WOC_RGN_CLIENT)
@@ -237,6 +314,19 @@ EngCreateWnd(
         goto Exit;
     }
 
+    /* -1 if the driver tracks the window already. One WNDOBJ per window:
+     * FIXME: tracking by several drivers (one per WNDOBJCHANGEPROC). */
+    Clip = UserGetProp(Window, AtomWndObj, TRUE);
+    if (Clip)
+    {
+        if (Clip->ChangeProc == pfn)
+            WndObjUser = (WNDOBJ *)-1;
+        else
+            FIXME("Window %p is tracked by another driver\n", hWnd);
+        Clip = NULL;
+        goto Exit;
+    }
+
     /* Create WNDOBJ */
     Clip = EngAllocMem(FL_ZERO_MEMORY, sizeof(EWNDOBJ), GDITAG_WNDOBJ);
     if (Clip == NULL)
@@ -272,6 +362,7 @@ EngCreateWnd(
 
     /* associate object with window */
     UserSetProp(Window, AtomWndObj, Clip, TRUE);
+    InsertTailList(&gleWndObjs, &Clip->leWndObjs);
     ++gcountPWO;
 
     TRACE("EngCreateWnd: SUCCESS: %p!\n", WndObjUser);
@@ -291,30 +382,16 @@ EngDeleteWnd(
     IN WNDOBJ *pwo)
 {
     EWNDOBJ* Clip = (EWNDOBJ *)pwo;//CONTAINING_RECORD(pwo, XCLIPOBJ, WndObj);
-    PWND Window;
 
     TRACE("EngDeleteWnd: pwo = 0x%p\n", pwo);
 
     UserEnterExclusive();
 
-    /* Get window object */
-    Window = UserGetWindowObject(Clip->Hwnd);
-    if (Window == NULL)
-    {
-        ERR("Couldnt get window object for WndObjInt->Hwnd!!!\n");
-    }
-    else
-    {
-        /* Remove object from window */
-        UserRemoveProp(Window, AtomWndObj, TRUE);
-    }
-    --gcountPWO;
+    /* Called from the change proc while GDI deletes it: GDI frees it. */
+    if (!Clip->bDeleting)
+        IntEngFreeWnd(Clip);
 
     UserLeave();
-
-    /* Free resources */
-    IntEngFreeClipResources((XCLIPOBJ*)Clip);
-    EngFreeMem(Clip);
 }
 
 

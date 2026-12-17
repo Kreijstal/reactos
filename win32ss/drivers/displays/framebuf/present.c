@@ -28,6 +28,8 @@ typedef struct
    RDRM_STATS Room; /* the miniport wants room for its largest reply */
 } FB_PRESENT_REQUEST;
 
+/* WOC_DELETE: the window is destroyed, or the display mode changes and
+ * this PDEV goes. GDI frees the WNDOBJ after this returns. */
 static VOID CALLBACK
 FbWindowChanged(WNDOBJ *Window, FLONG Flags)
 {
@@ -40,7 +42,6 @@ FbWindowChanged(WNDOBJ *Window, FLONG Flags)
    for (I = 0; Dev && I < FB_MAX_WINDOWS; ++I)
       if (Dev->Windows[I] == Window)
          Dev->Windows[I] = NULL;
-   EngDeleteWnd(Window);
 }
 
 /* ExtEscape(WNDOBJ_SETUP): In is the HWND as 64 bits. */
@@ -72,7 +73,8 @@ FbWindowSetup(PPDEV Dev, SURFOBJ *Surface, ULONG InSize, PVOID In)
    return 1;
 }
 
-/* The PDEV goes away; its windows' WNDOBJs stay until the windows do. */
+/* The PDEV goes away. GDI has deleted its WNDOBJs before a mode change;
+ * any left stop pointing at it. */
 VOID
 FbWindowsDisable(PPDEV Dev)
 {
@@ -135,7 +137,8 @@ FbQueuePresent(PPDEV Dev, FB_PRESENT_REQUEST *R, const RECTL *Bounds, const RECT
    return FbSendPresent(Dev, R);
 }
 
-/* ExtEscape(RDRM_PRESENT_ESCAPE). Returns 1 if the window shows the buffer. */
+/* ExtEscape(RDRM_PRESENT_ESCAPE). Returns 1 if the window shows the buffer,
+ * RDRM_PRESENT_SETUP if this PDEV does not track the window. */
 ULONG
 FbPresent(PPDEV Dev, ULONG InSize, PVOID In)
 {
@@ -157,7 +160,9 @@ FbPresent(PPDEV Dev, ULONG InSize, PVOID In)
    for (I = 0; I < FB_MAX_WINDOWS && !Window; ++I)
       if (Dev->Windows[I] && Dev->WindowHandles[I] == Request.Window)
          Window = Dev->Windows[I];
-   if (!Window || !Request.Width || !Request.Height)
+   if (!Window)
+      return RDRM_PRESENT_SETUP;
+   if (!Request.Width || !Request.Height)
       return 0;
    /* The buffer covers the client area from its top left corner. */
    Bounds.left = max(Window->rclClient.left, 0);
