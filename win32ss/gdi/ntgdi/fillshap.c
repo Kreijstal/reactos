@@ -1174,19 +1174,25 @@ NtGdiExtFloodFill(
     UINT  FillType)
 {
     PDC dc;
-#if 0
-    PDC_ATTR   pdcattr;
-#endif
-    SURFACE    *psurf;
-    EXLATEOBJ  exlo;
-    BOOL       Ret = FALSE;
-    RECTL      DestRect;
-    POINTL     Pt;
-    ULONG      ConvColor;
-    PREGION    prgn;
+    PDC_ATTR pdcattr;
+    SURFACE *psurf;
+    EXLATEOBJ exlo;
+    BOOL Ret = FALSE;
+    RECTL rclBounds, rclSurf, rclArea;
+    POINTL Pt, ptlRead;
+    ULONG ConvColor;
+    PREGION prgn;
     INTENG_ENTER_LEAVE EnterLeave;
-    SURFOBJ   *psoOutput;
-    POINTL     Translate;
+    SURFOBJ *psoRead;
+    POINTL Translate;
+    PRECTL prcl = NULL;
+    ULONG crcl = 0, i;
+    XCLIPOBJ xcoFill;
+    DWORD rop2Fg;
+    MIX mix;
+
+    if ((FillType != FLOODFILLBORDER) && (FillType != FLOODFILLSURFACE))
+        return FALSE;
 
     dc = DC_LockDc(hDC);
     if (!dc)
@@ -1201,71 +1207,95 @@ NtGdiExtFloodFill(
         goto cleanup;
     }
 
-#if 0
     pdcattr = dc->pdcattr;
-#endif
 
     Pt.x = XStart;
     Pt.y = YStart;
     IntLPtoDP(dc, (LPPOINT)&Pt, 1);
 
-    DC_vPrepareDCsForBlit(dc, &DestRect, NULL, NULL);
+    if (dc->fs & DC_DIRTY_RAO)
+        CLIPPING_UpdateGCRegion(dc);
 
+    /* The clip region is in device coordinates without the DC origin */
+    prgn = dc->prgnRao ? dc->prgnRao : dc->prgnVis;
+    ASSERT(prgn);
+    if (!REGION_PtInRegion(prgn, Pt.x, Pt.y))
+        goto cleanup;
+
+    /* Work in the part of the clip region that lies on the surface */
+    psurf = dc->dclevel.pSurface;
+    REGION_GetRgnBox(prgn, &rclBounds);
+    RECTL_vSetRect(&rclSurf,
+                   -dc->ptlDCOrig.x,
+                   -dc->ptlDCOrig.y,
+                   psurf->SurfObj.sizlBitmap.cx - dc->ptlDCOrig.x,
+                   psurf->SurfObj.sizlBitmap.cy - dc->ptlDCOrig.y);
+    if (!RECTL_bIntersectRect(&rclBounds, &rclBounds, &rclSurf) ||
+        !RECTL_bPointInRect(&rclBounds, Pt.x, Pt.y))
+    {
+        goto cleanup;
+    }
+
+    rclSurf = rclBounds;
+    RECTL_vOffsetRect(&rclSurf, dc->ptlDCOrig.x, dc->ptlDCOrig.y);
+
+    DC_vPrepareDCsForBlit(dc, &rclSurf, NULL, NULL);
     psurf = dc->dclevel.pSurface;
 
-    prgn = dc->prgnRao ? dc->prgnRao : dc->prgnVis;
-    if (prgn)
+    EXLATEOBJ_vInitialize(&exlo, &gpalRGB, psurf->ppal, 0, 0xffffff, 0);
+    ConvColor = XLATEOBJ_iXlate(&exlo.xlo, Color);
+    EXLATEOBJ_vCleanup(&exlo);
+
+    /* Find the area from the pixels; a device-managed surface is read through DrvCopyBits */
+    if (IntEngEnter(&EnterLeave, &psurf->SurfObj, &rclSurf, TRUE, &Translate, &psoRead))
     {
-        Ret = REGION_PtInRegion(prgn, Pt.x, Pt.y);
-        if (Ret)
-            REGION_GetRgnBox(prgn, (LPRECT)&DestRect);
+        ptlRead.x = dc->ptlDCOrig.x + Translate.x;
+        ptlRead.y = dc->ptlDCOrig.y + Translate.y;
+        Ret = DIB_bFloodFillArea(psoRead,
+                                 prgn,
+                                 &rclBounds,
+                                 &ptlRead,
+                                 &Pt,
+                                 ConvColor,
+                                 FillType,
+                                 &prcl,
+                                 &crcl,
+                                 &rclArea);
+        IntEngLeave(&EnterLeave);
+    }
+
+    if (Ret)
+    {
+        /* Paint the area with the brush through the driver, as FillRgn does */
+        for (i = 0; i < crcl; i++)
+            RECTL_vOffsetRect(&prcl[i], dc->ptlDCOrig.x, dc->ptlDCOrig.y);
+        RECTL_vOffsetRect(&rclArea, dc->ptlDCOrig.x, dc->ptlDCOrig.y);
+
+        if (dc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
+            IntUpdateBoundsRect(dc, &rclArea);
+
+        IntEngInitClipObj(&xcoFill);
+        IntEngUpdateClipRegion(&xcoFill, crcl, prcl, &rclArea);
+        if (xcoFill.RectCount != crcl)
+        {
+            Ret = FALSE;
+        }
         else
         {
-            DC_vFinishBlit(dc, NULL);
-            goto cleanup;
+            rop2Fg = FIXUP_ROP2(pdcattr->jROP2);
+            mix = rop2Fg | (pdcattr->jBkMode == OPAQUE ? rop2Fg : R2_NOP) << 8;
+
+            Ret = IntEngPaint(&psurf->SurfObj,
+                              (CLIPOBJ *)&xcoFill,
+                              &dc->eboFill.BrushObject,
+                              &dc->ptlFillOrigin,
+                              mix);
         }
-    }
-    else
-    {
-        RECTL_vSetRect(&DestRect, 0, 0, psurf->SurfObj.sizlBitmap.cx, psurf->SurfObj.sizlBitmap.cy);
-    }
-
-    if (dc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
-    {
-       IntUpdateBoundsRect(dc, &DestRect);
-    }
-
-    EXLATEOBJ_vInitialize(&exlo, &gpalRGB, psurf->ppal, 0, 0xffffff, 0);
-
-    /* Only solid fills are supported for now. */
-    ConvColor = XLATEOBJ_iXlate(&exlo.xlo, Color);
-    if (IntEngEnter(&EnterLeave,
-                    &psurf->SurfObj,
-                    &DestRect,
-                    FALSE,
-                    &Translate,
-                    &psoOutput))
-    {
-        DestRect.left += Translate.x;
-        DestRect.right += Translate.x;
-        DestRect.top += Translate.y;
-        DestRect.bottom += Translate.y;
-        Pt.x += Translate.x;
-        Pt.y += Translate.y;
-
-        Ret = DIB_XXBPP_FloodFillSolid(psoOutput,
-                                      &dc->eboFill.BrushObject,
-                                      &DestRect,
-                                      &Pt,
-                                      ConvColor,
-                                      FillType);
-        if (!IntEngLeave(&EnterLeave))
-            Ret = FALSE;
+        IntEngFreeClipResources(&xcoFill);
+        ExFreePoolWithTag(prcl, TAG_DIB);
     }
 
     DC_vFinishBlit(dc, NULL);
-
-    EXLATEOBJ_vCleanup(&exlo);
 
 cleanup:
     DC_UnlockDc(dc);
