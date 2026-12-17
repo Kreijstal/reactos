@@ -2199,13 +2199,40 @@ QSI_DEF(SystemCurrentTimeZoneInformation)
 
 SSI_DEF(SystemCurrentTimeZoneInformation)
 {
+    KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
+    RTL_TIME_ZONE_INFORMATION TimeZoneInformation;
+    NTSTATUS Status;
+
     /* Check user buffer's size */
     if (Size < sizeof(RTL_TIME_ZONE_INFORMATION))
     {
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
-    return ExpSetTimeZoneInformation((PRTL_TIME_ZONE_INFORMATION)Buffer);
+    /* Changing the time zone takes SeTimeZonePrivilege since Vista,
+     * SeSystemtimePrivilege before */
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    if (!SeSinglePrivilegeCheck(SeTimeZonePrivilege, PreviousMode))
+#else
+    if (!SeSinglePrivilegeCheck(SeSystemtimePrivilege, PreviousMode))
+#endif
+    {
+        return STATUS_PRIVILEGE_NOT_HELD;
+    }
+
+    /* Capture it: it is read twice (our caller probed it and handles faults) */
+    RtlCopyMemory(&TimeZoneInformation, Buffer, sizeof(TimeZoneInformation));
+
+    /* Store the zone in the registry, where ExpSetTimeZoneInformation and the
+     * next boot read it. Callers do not write it themselves (kernelbase on
+     * Windows only calls us), so a caller without the privilege changes nothing. */
+    Status = RtlSetTimeZoneInformation(&TimeZoneInformation);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    return ExpSetTimeZoneInformation(&TimeZoneInformation);
 }
 
 /* Class 102 - Dynamic Time Zone Information */

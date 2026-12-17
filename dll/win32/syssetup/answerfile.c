@@ -489,6 +489,7 @@ LiveApplyTimeZone(
     ULONG Index, cbStandardName = sizeof(StandardName), cbDaylightName = sizeof(DaylightName);
     PWSTR Suffix;
     BOOLEAN DstOff;
+    BOOL Ok;
     LONG Error;
     HKEY hKey;
 
@@ -526,11 +527,14 @@ LiveApplyTimeZone(
     TimeZoneInformation.StandardDate = Tzi.StandardDate;
     TimeZoneInformation.DaylightDate = Tzi.DaylightDate;
 
-    if (!SetTimeZoneInformation(&TimeZoneInformation))
-    {
+    if (!pSetupEnablePrivilege(SE_TIME_ZONE_NAME, TRUE))
+        DPRINT1("pSetupEnablePrivilege(SE_TIME_ZONE_NAME) failed (Error %lu)\n", GetLastError());
+    Ok = SetTimeZoneInformation(&TimeZoneInformation);
+    if (!Ok)
         DPRINT1("Cannot set the time zone '%S' (Error %lu)\n", TimeZone, GetLastError());
+    pSetupEnablePrivilege(SE_TIME_ZONE_NAME, FALSE);
+    if (!Ok)
         return;
-    }
     SetAutoDaylight(!DstOff &&
                     !(XmlSettings.DisableAutoDaylightTimeSetSpecified &&
                       XmlSettings.DisableAutoDaylightTimeSet));

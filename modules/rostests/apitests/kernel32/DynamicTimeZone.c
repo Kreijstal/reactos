@@ -43,22 +43,31 @@ START_TEST(DynamicTimeZone)
     ok(pSet != NULL && pGet != NULL, "Missing exports %p %p\n", pSet, pGet);
     if (!pSet || !pGet)
         return;
-    /* Windows needs the privilege; a token without it gets
-     * ERROR_PRIVILEGE_NOT_HELD below. */
-    EnableTimeZonePrivilege(TRUE);
-
     ZeroMemory(&Saved, sizeof(Saved));
     ok(pGet(&Saved) != TIME_ZONE_ID_INVALID, "GetDynamicTimeZoneInformation failed (%lu)\n",
        GetLastError());
 
+    /* Without SeTimeZonePrivilege enabled (Vista and later; administrators and
+     * users hold it, disabled) the zone cannot be changed, and nothing changes. */
+    ok(EnableTimeZonePrivilege(FALSE), "Cannot disable SeTimeZonePrivilege (%lu)\n", GetLastError());
+    Changed = Saved;
+    Changed.Bias = Saved.Bias + 60;
+    SetLastError(0xdeadbeef);
+    ok(!pSet(&Changed), "SetDynamicTimeZoneInformation succeeded without the privilege\n");
+    ok(GetLastError() == ERROR_PRIVILEGE_NOT_HELD, "Error %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    ok(!SetTimeZoneInformation((const TIME_ZONE_INFORMATION *)&Changed),
+       "SetTimeZoneInformation succeeded without the privilege\n");
+    ok(GetLastError() == ERROR_PRIVILEGE_NOT_HELD, "Error %lu\n", GetLastError());
+    ZeroMemory(&Read, sizeof(Read));
+    pGet(&Read);
+    ok(Read.Bias == Saved.Bias, "Bias %ld, expected %ld\n", Read.Bias, Saved.Bias);
+
+    ok(EnableTimeZonePrivilege(TRUE), "Cannot enable SeTimeZonePrivilege (%lu)\n", GetLastError());
+
     /* The same zone again succeeds and reads back unchanged. */
     SetLastError(0xdeadbeef);
     Ok = pSet(&Saved);
-    if (!Ok && GetLastError() == ERROR_PRIVILEGE_NOT_HELD)
-    {
-        skip("SeTimeZonePrivilege not held\n");
-        return;
-    }
     ok(Ok, "SetDynamicTimeZoneInformation failed (%lu)\n", GetLastError());
     ZeroMemory(&Read, sizeof(Read));
     pGet(&Read);
