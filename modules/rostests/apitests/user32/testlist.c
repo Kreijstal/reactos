@@ -39,6 +39,7 @@ extern void func_LoadImageGCC(void);
 extern void func_LookupIconIdFromDirectoryEx(void);
 extern void func_MenuUI(void);
 extern void func_MessageStateAnalyzer(void);
+extern void func_MultiDisplayChange(void);
 extern void func_MultiMonitorWindows(void);
 extern void func_NcPaintRgn(void);
 extern void func_NextDlgItem(void);
@@ -113,6 +114,7 @@ const struct test winetest_testlist[] =
     { "LookupIconIdFromDirectoryEx", func_LookupIconIdFromDirectoryEx },
     { "MenuUI", func_MenuUI },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
+    { "MultiDisplayChange", func_MultiDisplayChange },
     { "MultiMonitorWindows", func_MultiMonitorWindows },
     { "NcPaintRgn", func_NcPaintRgn },
     { "NextDlgItem", func_NextDlgItem },
