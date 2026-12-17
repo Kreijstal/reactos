@@ -47,6 +47,7 @@ NTSTATUS WINAPI wow64_NtAlertThread( UINT *args )
 }
 
 
+#if (NTDDI_VERSION >= NTDDI_WIN8) /* a Win8 service in sysfuncs.h */
 /**********************************************************************
  *           wow64_NtAlertThreadByThreadId
  */
@@ -56,6 +57,7 @@ NTSTATUS WINAPI wow64_NtAlertThreadByThreadId( UINT *args )
 
     return NtAlertThreadByThreadId( tid );
 }
+#endif
 
 
 /**********************************************************************
@@ -199,6 +201,7 @@ NTSTATUS WINAPI wow64_NtSuspendProcess( UINT *args )
 }
 
 
+#if (NTDDI_VERSION >= NTDDI_WIN8) /* a Win8 service in sysfuncs.h */
 /**********************************************************************
  *           wow64_NtWaitForAlertByThreadId
  */
@@ -209,6 +212,7 @@ NTSTATUS WINAPI wow64_NtWaitForAlertByThreadId( UINT *args )
 
     return NtWaitForAlertByThreadId( (PVOID)address, (PLARGE_INTEGER)timeout );
 }
+#endif
 
 
 /* Same layouts in both worlds */

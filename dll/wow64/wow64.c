@@ -741,7 +741,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(LoadKeyEx);
         WINE_WOW_IMPL_CASE(NotifyChangeKey);
         WINE_WOW_IMPL_CASE(NotifyChangeMultipleKeys);
+#if (NTDDI_VERSION >= NTDDI_WIN7) /* in sysfuncs.h only from Win7 */
         WINE_WOW_IMPL_CASE(OpenKeyEx);
+#endif
         WINE_WOW_IMPL_CASE(RenameKey);
         WINE_WOW_IMPL_CASE(ReplaceKey);
         WINE_WOW_IMPL_CASE(RestoreKey);
@@ -851,7 +853,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(WaitForSingleObject);
         WINE_WOW_IMPL_CASE(YieldExecution);
         WINE_WOW_IMPL_CASE(AllocateReserveObject);
+#if (NTDDI_VERSION >= 0x0A000000) /* in sysfuncs.h only for Win10 */
         WINE_WOW_IMPL_CASE(CompareObjects);
+#endif
         WINE_WOW_IMPL_CASE(QueryDirectoryObject);
         WINE_WOW_IMPL_CASE(SetEventBoostPriority);
         WINE_WOW_IMPL_CASE(SetIoCompletionEx);
@@ -859,7 +863,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         /* wine/process.c */
         WINE_WOW_IMPL_CASE(AlertResumeThread);
         WINE_WOW_IMPL_CASE(AlertThread);
+#if (NTDDI_VERSION >= NTDDI_WIN8) /* in sysfuncs.h only from Win8 */
         WINE_WOW_IMPL_CASE(AlertThreadByThreadId);
+#endif
         WINE_WOW_IMPL_CASE(AssignProcessToJobObject);
         WINE_WOW_IMPL_CASE(DebugActiveProcess);
         WINE_WOW_IMPL_CASE(FlushWriteBuffer);
@@ -873,7 +879,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(ResumeProcess);
         WINE_WOW_IMPL_CASE(SetThreadExecutionState);
         WINE_WOW_IMPL_CASE(SuspendProcess);
+#if (NTDDI_VERSION >= NTDDI_WIN8) /* in sysfuncs.h only from Win8 */
         WINE_WOW_IMPL_CASE(WaitForAlertByThreadId);
+#endif
         
         /* syscall.c */
         WINE_WOW_IMPL_CASE(AddAtom);
