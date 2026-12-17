@@ -155,7 +155,7 @@ CDesktopBrowser::~CDesktopBrowser()
 struct DESKTOP_WORK_AREAS
 {
     POINT ptOrigin; /* the virtual screen origin, where the desktop window is */
-    INT nAreas;
+    UINT nAreas;
     RECT rcAreas[LV_MAX_WORKAREAS];
 };
 
