@@ -38,8 +38,11 @@ static ARUBA_DMA Engine;
 static RADEON_DMA_MEMORY Private;
 static ULONG Regs[0x40000 / 4], Initial[0x40000 / 4];
 static ULONG Screen[768][1408];
+/* Buffers in the KMS heap, past the 32 MiB window. */
+#define HEAP_GPU (FB_BASE + 48 * MB)
+static ULONG Heap[2 << 20];
 static unsigned char Bios[256];
-static ULONG Writes, Probes, Copies, Moves, Ignore, Failure, Flushed;
+static ULONG Writes, Probes, Copies, Moves, Presented, Ignore, Failure, Flushed;
 enum { NORMAL, STALL, BAD_PROBE, NO_FENCE, LATE_RPTR, REFUSE_ENABLE, BAD_COPY, STALL_BLIT };
 
 static void WriteRegister(volatile ULONG *P, ULONG Value)
@@ -100,6 +103,8 @@ static ULONG *Word(ULONGLONG Address)
     assert(!(Address & 3));
     if (Address >= Ring && Address < Ring + sizeof(Private))
         return (ULONG *)&Private + (Address - Ring) / 4;
+    if (Address >= HEAP_GPU && Address < HEAP_GPU + sizeof(Heap))
+        return Heap + (Address - HEAP_GPU) / 4;
     assert(Address >= FB_BASE && Address < FB_BASE + sizeof(Screen));
     return &Screen[0][0] + (Address - FB_BASE) / 4;
 }
@@ -156,7 +161,14 @@ static void DmaDelay(void)
                 R(0xd008) = (R(0xd008) + 16384 - 20) % 16384;
                 return;
             }
-            if (OnScreen(Destination))
+            if (OnScreen(Destination) && !OnScreen(Source))
+            {
+                /* A present: from a heap buffer into the visible width. */
+                assert(Source >= HEAP_GPU && Source + Count * 4 <= HEAP_GPU + sizeof(Heap));
+                assert((Destination - FB_BASE) % PITCH / 4 + Count <= R(0x6834));
+                ++Presented;
+            }
+            else if (OnScreen(Destination))
             {
                 ULONG X = (Destination - FB_BASE) % PITCH / 4;
                 assert(OnScreen(Source) && X + Count <= R(0x6834) &&
@@ -191,7 +203,7 @@ static void Reset(void)
     memset(&Private, 0, sizeof(Private));
     memset(Regs, 0, sizeof(Regs));
     memset(Bios, 0, sizeof(Bios));
-    Failure = Ignore = Writes = Probes = Copies = Moves = Flushed = 0;
+    Failure = Ignore = Writes = Probes = Copies = Moves = Presented = Flushed = 0;
     R(0x2024) = 0x124f1230;
     R(0x5428) = 512;
     R(0x2c04) = FB_BASE >> 8;
@@ -369,6 +381,9 @@ typedef struct { int32_t x, y; } POINTL;
 typedef struct { ULONG iDComplexity; RECTL rclBounds; ULONG Count, Next, Direction; RECTL Rects[200]; } CLIPOBJ;
 typedef struct { ULONG flXlate; } XLATEOBJ;
 typedef struct _SURFOBJ SURFOBJ;
+#define FB_MAX_WINDOWS 16
+#define FB_MAX_STALE 16
+typedef struct _WNDOBJ WNDOBJ;
 typedef struct
 {
     ULONG hDriver, hSurfEng, HasUpload, CompletedUploads, BlitCaps, ShadowLive, FlushedRects;
@@ -376,6 +391,10 @@ typedef struct
     ULONG ScreenWidth, ScreenHeight, ScreenDelta;
     void *ScreenPtr;
     SURFOBJ *psoShadow;
+    WNDOBJ *Windows[FB_MAX_WINDOWS];
+    ULONGLONG WindowHandles[FB_MAX_WINDOWS];
+    RECTL Stale[FB_MAX_STALE];
+    ULONG StaleCount, Presents, StaleSyncs;
 } PDEV, *PPDEV;
 #define _InterlockedIncrement(P) __atomic_add_fetch((P), 1, __ATOMIC_SEQ_CST)
 struct _SURFOBJ
@@ -522,12 +541,17 @@ static BOOL CLIPOBJ_bEnum(CLIPOBJ *Clip, ULONG Size, ULONG *Buffer)
     return Clip->Next < Clip->Count;
 }
 
+#include "drm/rdrm_proto.h"
+static ULONG DrmIoctl(void *U, ULONG Size, void *Out, ULONG Length, ULONG *Returned);
 static ULONG Ioctls, FailBlitAfter;
 static ULONG EngDeviceIoControl(ULONG Handle, ULONG Code, void *U, ULONG Size,
-                                ULONG *Limit, ULONG Length, ULONG *Returned)
+                                void *Out, ULONG Length, ULONG *Returned)
 {
+    ULONG *Limit = Out;
     assert(Handle == 42);
     ++Ioctls;
+    if (Code == IOCTL_RADEON_DRM)
+        return DrmIoctl(U, Size, Limit, Length, Returned);
     if (Code == IOCTL_FB_BLIT)
     {
         assert(!Limit && !Length);
@@ -559,8 +583,91 @@ static ULONG EngDeviceIoControl(ULONG Handle, ULONG Code, void *U, ULONG Size,
     RadeonArubaStop(&Engine);
     return 1;
 }
+/* win32k's window objects, for present.c: a client rectangle and its
+ * visible part as a clip. */
+#define CALLBACK
+#define WOC_DELETE 0x20
+#define WO_RGN_CLIENT 0x2
+#define ULONG_PTR uintptr_t
+typedef void *HWND;
+typedef ULONG FLONG;
+typedef void (*WNDOBJCHANGEPROC)(WNDOBJ *, FLONG);
+struct _WNDOBJ
+{
+    CLIPOBJ coClient;
+    PVOID pvConsumer;
+    RECTL rclClient;
+    SURFOBJ *psoOwner;
+    HWND Hwnd;
+    WNDOBJCHANGEPROC Change;
+    ULONG Deleted;
+};
+static WNDOBJ *CreatedWindow;
+static ULONG FailCreate;
+static WNDOBJ *EngCreateWnd(SURFOBJ *Surface, HWND Hwnd, WNDOBJCHANGEPROC Change, FLONG Flags, int Format)
+{
+    WNDOBJ *W;
+    assert(Flags == WO_RGN_CLIENT && !Format && Surface->hsurf == 2);
+    if (FailCreate)
+        return (WNDOBJ *)-1;
+    W = calloc(1, sizeof(*W));
+    assert(W);
+    W->psoOwner = Surface;
+    W->Hwnd = Hwnd;
+    W->Change = Change;
+    W->coClient.iDComplexity = DC_TRIVIAL;
+    CreatedWindow = W;
+    return W;
+}
+static void EngDeleteWnd(WNDOBJ *W) { W->Deleted = 1; }
+static void WNDOBJ_vSetConsumer(WNDOBJ *W, PVOID Consumer) { W->pvConsumer = Consumer; }
+static ULONG WNDOBJ_cEnumStart(WNDOBJ *W, ULONG Type, ULONG Direction, ULONG Limit)
+{
+    return CLIPOBJ_cEnumStart(&W->coClient, FALSE, Type, Direction, Limit);
+}
+static BOOL WNDOBJ_bEnum(WNDOBJ *W, ULONG Size, ULONG *Buffer)
+{
+    return CLIPOBJ_bEnum(&W->coClient, Size, Buffer);
+}
+/* IOCTL_RADEON_DRM as rdrm.c and RadeonDrmPresent answer PRESENT; buffer
+ * handle 5 is HEAP_GPU. Busy answers EBUSY that many times first. */
+static ULONG DrmBusy, DrmRequests, DrmRectsSeen;
 #include "../../displays/framebuf/shadow.c"
 #include "../../displays/framebuf/upload.c"
+#include "../../displays/framebuf/present.c"
+
+static ULONG DrmIoctl(void *U, ULONG Size, void *Out, ULONG Length, ULONG *Returned)
+{
+    RDRM_HEADER *H = U;
+    RDRM_PRESENT *P = (RDRM_PRESENT *)(H + 1);
+    RDRM_RECT *R = (RDRM_RECT *)(P + 1);
+    FB_RECT Rects[RDRM_MAX_PRESENT_RECTS];
+    ULONG I;
+    assert(Out == U && Length >= Size && Size >= sizeof(*H) + sizeof(*P));
+    assert(H->Protocol == RDRM_PROTOCOL && H->Command == RDRM_CMD_PRESENT);
+    assert(H->Size == Size - sizeof(*H) && Size == sizeof(*H) + sizeof(*P) + P->Count * sizeof(*R));
+    assert(P->Count >= 1 && P->Count <= RDRM_MAX_PRESENT_RECTS);
+    ++DrmRequests;
+    *Returned = sizeof(*H);
+    if (DrmBusy)
+    {
+        --DrmBusy;
+        H->Result = -RDRM_EBUSY;
+        return 0;
+    }
+    for (I = 0; I < P->Count; ++I)
+    {
+        /* rdrm.c's bounds check: inside the buffer placed at (X, Y). */
+        assert(R[I].Left >= P->X && R[I].Top >= P->Y && R[I].Left < R[I].Right && R[I].Top < R[I].Bottom &&
+               R[I].Right <= P->X + (LONG)P->Width && R[I].Bottom <= P->Y + (LONG)P->Height);
+        Rects[I] = (FB_RECT){R[I].Left, R[I].Top, R[I].Right, R[I].Bottom};
+    }
+    DrmRectsSeen += P->Count;
+    H->Result = P->Handle != 5 ? -RDRM_ENOENT :
+                RadeonDmaPresent(&Engine.Queue, HEAP_GPU, P->Pitch, P->X, P->Y, Rects, P->Count) ?
+                0 : -RDRM_EINVAL;
+    return 0;
+}
 
 static void Display(const char *FileName)
 {
@@ -916,6 +1023,273 @@ static void Blits(void)
     puts("PASS shadow: GPU fills and moves in 9 directions, clip order over batches, CPU copy for the rest, partial-batch repair, inactive framebuffer and hang");
 }
 
+/* A rendered frame, from a heap buffer to screen rectangles on DMA0. */
+static void Presents(void)
+{
+    /* A 300 x 200 buffer, rows of 320 pixels, shown at (500, 400). */
+    const ULONG BufPitch = 1280;
+    const FB_RECT Two[2] = {{500, 400, 800, 450}, {600, 450, 650, 600}};
+    FB_RECT Bad[1];
+    ULONG I, X, Y, Rows;
+    Prepare();
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, Two, 2)); /* unbound */
+    assert(Start() && Engine.Queue.CanCopy);
+    for (I = 0; I < 320 * 200; ++I)
+        Heap[I] = 0xc3000000u | I;
+    memset(Screen, 0xa5, sizeof(Screen));
+    assert(RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, Two, 2));
+    assert(Presented == 50 + 150 && !Moves && !Engine.Queue.Fault);
+    for (Y = 0; Y < 768; ++Y)
+        for (X = 0; X < 1408; ++X)
+        {
+            ULONG Want = 0xa5a5a5a5u;
+            for (I = 0; I < 2; ++I)
+                if ((LONG)X >= Two[I].left && (LONG)X < Two[I].right &&
+                    (LONG)Y >= Two[I].top && (LONG)Y < Two[I].bottom)
+                    Want = Heap[(Y - 400) * 320 + X - 500];
+            assert(Screen[Y][X] == Want);
+        }
+    /* A full panel of rows needs several ring batches. */
+    {
+        FB_RECT All = {0, 0, 1366, 768};
+        memset(Screen, 0, sizeof(Screen));
+        Rows = Presented;
+        assert(RadeonDmaPresent(&Engine.Queue, HEAP_GPU, 1366 * 4, 0, 0, &All, 1));
+        assert(Presented == Rows + 768);
+        assert(Screen[767][1365] == Heap[767 * 1366 + 1365] && Screen[0][0] == Heap[0]);
+        assert(Screen[767][1366] == 0);
+    }
+    /* Refusals queue nothing. */
+    Rows = Presented;
+#define REFUSE(Change) do { Bad[0] = Two[0]; Change; \
+        assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, Bad, 1)); } while (0)
+    REFUSE(Bad[0].left = -1);
+    REFUSE(Bad[0].top = -1);
+    REFUSE(Bad[0].right = 1367);
+    REFUSE(Bad[0].bottom = 769);
+    REFUSE(Bad[0].right = Bad[0].left);
+    REFUSE(Bad[0].bottom = Bad[0].top);
+    REFUSE(Bad[0].left = 499);                  /* left of the buffer */
+    REFUSE(Bad[0].top = 399);                   /* above the buffer */
+#undef REFUSE
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU + 2, BufPitch, 500, 400, Two, 1));
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch + 2, 500, 400, Two, 1));
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, 0, 500, 400, Two, 1));
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, Two, 0));
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, NULL, 1));
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, Two, FB_MAX_RECTS + 1));
+    assert(!RadeonDmaPresent(&Engine.Queue, (1ull << 40), BufPitch, 500, 400, Two, 1));
+    /* A source on the screen itself, at its start and overlapping its end. */
+    assert(!RadeonDmaPresent(&Engine.Queue, FB_BASE, BufPitch, 500, 400, Two, 1));
+    assert(!RadeonDmaPresent(&Engine.Queue, FB_BASE + PITCH * 768 - 4096, BufPitch, 500, 400, Two, 1));
+    assert(Presented == Rows && !Engine.Queue.Fault);
+    /* A copy engine that read back wrong at the probe copies nothing. */
+    Engine.Queue.CanCopy = 0;
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, Two, 2));
+    Engine.Queue.CanCopy = 1;
+    /* A hang faults the queue. */
+    Failure = STALL;
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, Two, 2));
+    assert(Engine.Queue.Fault);
+    assert(!RadeonDmaPresent(&Engine.Queue, HEAP_GPU, BufPitch, 500, 400, Two, 2));
+    Failure = NORMAL;
+    puts("PASS present: heap buffer rows to screen rectangles, batches, refusals and hang");
+}
+
+/* What the framebuffer shows: Screen, visible width only. */
+static void Truth(void)
+{
+    ULONG Y;
+    for (Y = 0; Y < 768; ++Y)
+        memcpy(Want[Y], Screen[Y], 1366 * 4);
+    memcpy(Old, Want, sizeof(Old));
+}
+
+/* The shadow catches up wherever it is still stale; then both must match. */
+static void Settle(PPDEV Dev)
+{
+    RECTL All = {0, 0, 1366, 768};
+    FbStaleSync(Dev, &All, NULL);
+    assert(!Dev->StaleCount);
+    Same();
+}
+
+/* An OpenGL window shown by the GPU: WNDOBJ setup, clipped present, and
+ * GDI drawing next to, over and from what the GPU wrote. */
+static void Windowed(void)
+{
+    PPDEV Dev = calloc(1, sizeof(*Dev));
+    SURFOBJ Dst = {0}, Shadow = {0}, Memory = {0};
+    BRUSHOBJ Brush = {0x00654321};
+    CLIPOBJ *Clip = calloc(1, sizeof(*Clip));
+    static ULONG Bitmap[64][100];
+    ULONGLONG Hwnd = 0x10020, Other = 0x30040;
+    RDRM_PRESENT_WINDOW Req;
+    WNDOBJ *W;
+    RECTL Rect;
+    POINTL Origin;
+    LONG X, Y;
+    ULONG I, Requests;
+    assert(Dev && Clip);
+    Dev->hDriver = 42;
+    Dev->hSurfEng = 2;
+    Dev->ScreenWidth = 1366;
+    Dev->ScreenHeight = 768;
+    Dev->ScreenDelta = PITCH;
+    Dev->ScreenPtr = Screen;
+    Dev->ShadowLive = 1;
+    Dev->psoShadow = &Shadow;
+    Shadow.dhpdev = Dst.dhpdev = Dev;
+    Shadow.hsurf = 3;
+    Dst.hsurf = 2;
+    Shadow.hdev = Dst.hdev = 1;
+    Shadow.iBitmapFormat = Dst.iBitmapFormat = BMF_32BPP;
+    Shadow.sizlBitmap.cx = Dst.sizlBitmap.cx = 1366;
+    Shadow.sizlBitmap.cy = Dst.sizlBitmap.cy = 768;
+    Shadow.lDelta = Dst.lDelta = 1366 * 4;
+    Shadow.pvBits = Shadow.pvScan0 = Dst.pvBits = Dst.pvScan0 = ShadowBits;
+    Memory.hsurf = 7;
+    Memory.iBitmapFormat = BMF_32BPP;
+    Memory.sizlBitmap.cx = 100;
+    Memory.sizlBitmap.cy = 64;
+    Memory.lDelta = 400;
+    Memory.pvBits = Memory.pvScan0 = Bitmap;
+    FbShadows[0] = Dev;
+    HookedPrimary = &Dst;
+    Prepare();
+    assert(Start() && Engine.Queue.CanCopy);
+    Pattern();
+
+    /* Setup needs GPU blits, a 64-bit handle and a free slot. */
+    assert(!FbWindowSetup(Dev, &Dst, sizeof(Hwnd), &Hwnd));
+    Dev->BlitCaps = FB_BLIT_COPY | FB_BLIT_FILL;
+    assert(!FbWindowSetup(Dev, &Dst, 4, &Hwnd));
+    FailCreate = 1;
+    assert(!FbWindowSetup(Dev, &Dst, sizeof(Hwnd), &Hwnd) && !Dev->Windows[0]);
+    FailCreate = 0;
+    assert(FbWindowSetup(Dev, &Dst, sizeof(Hwnd), &Hwnd));
+    W = CreatedWindow;
+    assert(W->pvConsumer == Dev && W->Hwnd == (HWND)(uintptr_t)Hwnd && Dev->Windows[0] == W);
+    assert(FbWindowSetup(Dev, &Dst, sizeof(Hwnd), &Hwnd) && CreatedWindow == W);
+
+    /* A 320 x 200 client at (500, 400). Another window covers its middle,
+     * leaving three visible pieces; the buffer is 300 x 200. */
+    W->rclClient = (RECTL){500, 400, 820, 600};
+    W->coClient.iDComplexity = DC_COMPLEX;
+    W->coClient.rclBounds = W->rclClient;
+    W->coClient.Count = 3;
+    W->coClient.Rects[0] = (RECTL){500, 400, 820, 450};
+    W->coClient.Rects[1] = (RECTL){500, 450, 600, 600};
+    W->coClient.Rects[2] = (RECTL){700, 450, 820, 600};
+    for (I = 0; I < 320 * 200; ++I)
+        Heap[I] = 0xd1000000u | I;
+    Req = (RDRM_PRESENT_WINDOW){Hwnd, 5, 1280, 300, 200};
+    assert(!FbPresent(Dev, sizeof(Req) - 1, &Req));
+    Req.Window = Other;
+    assert(!FbPresent(Dev, sizeof(Req), &Req));
+    Req.Window = Hwnd;
+    DrmBusy = 3;
+    Requests = DrmRequests;
+    assert(FbPresent(Dev, sizeof(Req), &Req));
+    assert(DrmRequests == Requests + 4 && Dev->Presents == 1);
+    /* Exactly the visible pieces of the buffer, cut at its width. */
+    for (Y = 0; Y < 768; ++Y)
+        for (X = 0; X < 1366; ++X)
+        {
+            int Shown = X >= 500 && X < 800 && Y >= 400 && Y < 600 &&
+                        (Y < 450 || X < 600 || X >= 700);
+            assert(Screen[Y][X] == (Shown ? Heap[(Y - 400) * 320 + X - 500] : Old[Y][X]));
+        }
+    assert(!memcmp(ShadowBits, Old, sizeof(Old)) && Dev->StaleCount == 3);
+    Truth();
+
+    /* Reading the screen gets the GPU's pixels (GetPixel, a screenshot). */
+    Rect = (RECTL){0, 0, 100, 64};
+    Origin = (POINTL){480, 420};
+    assert(DrvCopyBits(&Memory, &Dst, NULL, NULL, &Rect, &Origin));
+    for (Y = 0; Y < 64; ++Y)
+        for (X = 0; X < 100; ++X)
+            assert(Bitmap[Y][X] == Want[420 + Y][480 + X]);
+    /* A move out of the window carries the GPU's pixels. */
+    Clip->iDComplexity = DC_TRIVIAL;
+    Rect = (RECTL){100, 100, 300, 250};
+    Origin = (POINTL){550, 380};
+    assert(DrvBitBlt(&Dst, &Dst, NULL, Clip, NULL, &Rect, &Origin, NULL, NULL, NULL, 0xcccc));
+    Expect(&Rect, Clip, 450, 280, 0, 0);
+    /* A fill over part of the window: what it leaves stays the GPU's. */
+    Rect = (RECTL){520, 500, 760, 520};
+    assert(DrvBitBlt(&Dst, NULL, NULL, Clip, NULL, &Rect, NULL, NULL, &Brush, NULL, 0xf0f0));
+    Expect(&Rect, Clip, 0, 0, 1, 0x00654321);
+    /* So does a line through it. */
+    assert(DrvLineTo(&Dst, Clip, &Brush, 510, 410, 810, 410, NULL, 0x0d));
+    Rect = (RECTL){510, 410, 810, 411};
+    Expect(&Rect, Clip, 0, 0, 1, 0x00654321);
+    assert(Dev->StaleCount && Dev->StaleSyncs);
+    Settle(Dev);
+
+    /* The next frame over the same window replaces its stale pieces. */
+    Pattern();
+    assert(FbPresent(Dev, sizeof(Req), &Req) && FbPresent(Dev, sizeof(Req), &Req));
+    assert(Dev->StaleCount == 3);
+    Truth();
+    Settle(Dev);
+    /* More pieces than the list holds become one rectangle around them. */
+    Pattern();
+    for (I = 0; I < 40; ++I)
+    {
+        RECTL Piece = {(LONG)I * 30, (LONG)I * 15, (LONG)I * 30 + 10, (LONG)I * 15 + 5};
+        for (Y = Piece.top; Y < Piece.bottom; ++Y)
+            for (X = Piece.left; X < Piece.right; ++X)
+                Screen[Y][X] = 0xe0000000u | I;
+        FbStaleAdd(Dev, &Piece);
+        assert(Dev->StaleCount <= FB_MAX_STALE);
+    }
+    Truth();
+    Settle(Dev);
+    /* Without the framebuffer nothing is presented. */
+    Dev->ShadowLive = 0;
+    assert(!FbPresent(Dev, sizeof(Req), &Req));
+    Dev->ShadowLive = 1;
+
+    /* A miniport that stays busy or refuses: no stale pieces, not shown. */
+    Requests = DrmRequests;
+    DrmBusy = FB_PRESENT_RETRIES + 5;
+    assert(!FbPresent(Dev, sizeof(Req), &Req) && DrmRequests == Requests + FB_PRESENT_RETRIES);
+    DrmBusy = 0;
+    Req.Handle = 6;
+    assert(!FbPresent(Dev, sizeof(Req), &Req) && !Dev->StaleCount);
+    Req.Handle = 5;
+    /* A window off the screen or smaller than nothing presents nothing. */
+    W->rclClient = (RECTL){1400, 0, 1700, 200};
+    Requests = DrmRequests;
+    assert(FbPresent(Dev, sizeof(Req), &Req) && DrmRequests == Requests);
+    /* Many visible pieces go out in batches of RDRM_MAX_PRESENT_RECTS. */
+    W->rclClient = (RECTL){0, 0, 300, 200};
+    W->coClient.Count = 150;
+    for (I = 0; I < 150; ++I)
+        W->coClient.Rects[I] = (RECTL){(LONG)I * 2, (LONG)I, (LONG)I * 2 + 1, (LONG)I + 1};
+    Requests = DrmRequests;
+    I = DrmRectsSeen;
+    Req.Pitch = 1200;
+    assert(FbPresent(Dev, sizeof(Req), &Req) && DrmRequests == Requests + 3 && DrmRectsSeen == I + 150);
+    Req.Pitch = 1280;
+
+    /* The window goes away: its slot frees, the WNDOBJ is released. */
+    W->Change(W, WOC_DELETE);
+    assert(W->Deleted && !Dev->Windows[0] && !FbPresent(Dev, sizeof(Req), &Req));
+    free(W);
+    assert(FbWindowSetup(Dev, &Dst, sizeof(Hwnd), &Hwnd) && Dev->Windows[0] == CreatedWindow);
+    FbWindowsDisable(Dev);
+    assert(!Dev->Windows[0] && !CreatedWindow->pvConsumer);
+    free(CreatedWindow);
+    assert(RadeonArubaStop(&Engine));
+    FbShadows[0] = NULL;
+    HookedPrimary = NULL;
+    free(Clip);
+    free(Dev);
+    puts("PASS window present: clipped GPU copy, retries, refusals, batches, and GDI reading, moving and drawing over it");
+}
+
 #include "test_pm4.h"
 #include "test_aruba_gfx.h"
 
@@ -928,5 +1302,7 @@ int main(int argc, char **argv)
     GraphicsTests();
     Display(argc > 1 ? argv[1] : NULL);
     Blits();
+    Presents();
+    Windowed();
     return 0;
 }

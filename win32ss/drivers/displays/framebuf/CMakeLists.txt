@@ -3,6 +3,7 @@ list(APPEND SOURCE
     enable.c
     palette.c
     pointer.c
+    present.c
     screen.c
     shadow.c
     surface.c

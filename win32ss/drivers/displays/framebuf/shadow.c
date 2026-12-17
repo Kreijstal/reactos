@@ -6,6 +6,12 @@
  * or, for moves and solid fills, through the same operation on the GPU.
  * The layout follows win32k's multidisp.c: an unhooked bitmap owns the
  * bits and the hooked primary that GDI sees shares them.
+ *
+ * The one exception is GPU presentation (present.c), which writes the
+ * framebuffer alone. Its rectangles are listed as stale, and every call
+ * copies the stale part of what it draws on or reads from back to the
+ * shadow first. Outside the list, shadow and framebuffer are equal, so
+ * the list may cover more than the GPU wrote.
  */
 #include "framebuf.h"
 #include "upload.h"
@@ -49,6 +55,154 @@ static SURFOBJ *
 FbDraw(PPDEV Dev, SURFOBJ *Surface)
 {
     return FbIsScreen(Dev, Surface) ? Dev->psoShadow : Surface;
+}
+
+/* Order Rect, cut it to the bounds of a non-trivial clip and the screen.
+ * FALSE if nothing is left. */
+static BOOL
+FbBounds(PPDEV Dev, const RECTL *Rect, CLIPOBJ *Clip, RECTL *Out)
+{
+    Out->left = min(Rect->left, Rect->right);
+    Out->right = max(Rect->left, Rect->right);
+    Out->top = min(Rect->top, Rect->bottom);
+    Out->bottom = max(Rect->top, Rect->bottom);
+    if (Clip && Clip->iDComplexity != DC_TRIVIAL)
+    {
+        Out->left = max(Out->left, Clip->rclBounds.left);
+        Out->top = max(Out->top, Clip->rclBounds.top);
+        Out->right = min(Out->right, Clip->rclBounds.right);
+        Out->bottom = min(Out->bottom, Clip->rclBounds.bottom);
+    }
+    Out->left = max(Out->left, 0);
+    Out->top = max(Out->top, 0);
+    Out->right = min(Out->right, (LONG)Dev->ScreenWidth);
+    Out->bottom = min(Out->bottom, (LONG)Dev->ScreenHeight);
+    return Out->left < Out->right && Out->top < Out->bottom;
+}
+
+static BOOL
+FbIntersect(const RECTL *A, const RECTL *B, RECTL *Out)
+{
+    Out->left = max(A->left, B->left);
+    Out->top = max(A->top, B->top);
+    Out->right = min(A->right, B->right);
+    Out->bottom = min(A->bottom, B->bottom);
+    return Out->left < Out->right && Out->top < Out->bottom;
+}
+
+static BOOL
+FbContains(const RECTL *Outer, const RECTL *Inner)
+{
+    return Outer->left <= Inner->left && Outer->top <= Inner->top &&
+           Outer->right >= Inner->right && Outer->bottom >= Inner->bottom;
+}
+
+/* Too many pieces: one rectangle around them all is also correct. */
+static VOID
+FbStaleMerge(PPDEV Dev, const RECTL *Extra)
+{
+    RECTL All = *Extra;
+    ULONG I;
+    for (I = 0; I < Dev->StaleCount; ++I)
+    {
+        All.left = min(All.left, Dev->Stale[I].left);
+        All.top = min(All.top, Dev->Stale[I].top);
+        All.right = max(All.right, Dev->Stale[I].right);
+        All.bottom = max(All.bottom, Dev->Stale[I].bottom);
+    }
+    Dev->Stale[0] = All;
+    Dev->StaleCount = 1;
+}
+
+/* The GPU wrote Rect of the framebuffer. */
+VOID
+FbStaleAdd(PPDEV Dev, const RECTL *Rect)
+{
+    ULONG I, Kept = 0;
+    for (I = 0; I < Dev->StaleCount; ++I)
+        if (FbContains(&Dev->Stale[I], Rect))
+            return;
+    /* The same window every frame: drop what the new rectangle covers. */
+    for (I = 0; I < Dev->StaleCount; ++I)
+        if (!FbContains(Rect, &Dev->Stale[I]))
+            Dev->Stale[Kept++] = Dev->Stale[I];
+    Dev->StaleCount = Kept;
+    if (Kept == FB_MAX_STALE)
+        FbStaleMerge(Dev, Rect);
+    else
+        Dev->Stale[Dev->StaleCount++] = *Rect;
+}
+
+/* Bring the shadow level with the framebuffer inside Rect (and the clip
+ * bounds) before GDI draws there or reads from there. */
+VOID
+FbStaleSync(PPDEV Dev, const RECTL *Rect, CLIPOBJ *Clip)
+{
+    RECTL Area, Part, Pieces[FB_MAX_STALE * 4];
+    ULONG I, Count = 0;
+    LONG Y;
+
+    if (!Dev->StaleCount || !Dev->ShadowLive || !FbBounds(Dev, Rect, Clip, &Area))
+        return;
+    for (I = 0; I < Dev->StaleCount; ++I)
+    {
+        const RECTL *S = &Dev->Stale[I];
+        if (!FbIntersect(S, &Area, &Part))
+        {
+            Pieces[Count++] = *S;
+            continue;
+        }
+        for (Y = Part.top; Y < Part.bottom; ++Y)
+            RtlCopyMemory((PUCHAR)Dev->psoShadow->pvScan0 + Y * Dev->psoShadow->lDelta + Part.left * 4,
+                          (PUCHAR)Dev->ScreenPtr + Y * (LONG)Dev->ScreenDelta + Part.left * 4,
+                          (Part.right - Part.left) * 4);
+        ++Dev->StaleSyncs;
+        /* What is left of S: the bands above and below, then beside. */
+        if (S->top < Part.top)
+            Pieces[Count++] = (RECTL){S->left, S->top, S->right, Part.top};
+        if (Part.bottom < S->bottom)
+            Pieces[Count++] = (RECTL){S->left, Part.bottom, S->right, S->bottom};
+        if (S->left < Part.left)
+            Pieces[Count++] = (RECTL){S->left, Part.top, Part.left, Part.bottom};
+        if (Part.right < S->right)
+            Pieces[Count++] = (RECTL){Part.right, Part.top, S->right, Part.bottom};
+    }
+    Dev->StaleCount = 0;
+    if (!Count)
+        return;
+    if (Count <= FB_MAX_STALE)
+    {
+        RtlCopyMemory(Dev->Stale, Pieces, Count * sizeof(RECTL));
+        Dev->StaleCount = Count;
+    }
+    else
+    {
+        RtlCopyMemory(Dev->Stale, Pieces, FB_MAX_STALE * sizeof(RECTL));
+        Dev->StaleCount = FB_MAX_STALE;
+        for (I = FB_MAX_STALE; I < Count; ++I)
+            FbStaleMerge(Dev, &Pieces[I]);
+    }
+}
+
+/* A source rectangle that starts at Origin and is as large as Rect. */
+static VOID
+FbStaleSyncSource(PPDEV Dev, SURFOBJ *Src, const POINTL *Origin, const RECTL *Rect)
+{
+    RECTL From;
+    if (!Src || !Origin || !FbIsScreen(Dev, Src))
+        return;
+    From.left = Origin->x;
+    From.top = Origin->y;
+    From.right = Origin->x + (Rect->right - Rect->left);
+    From.bottom = Origin->y + (Rect->bottom - Rect->top);
+    FbStaleSync(Dev, &From, NULL);
+}
+
+static VOID
+FbStaleSyncSurface(PPDEV Dev, SURFOBJ *Surface, const RECTL *Rect, CLIPOBJ *Clip)
+{
+    if (Surface && Rect && FbIsScreen(Dev, Surface))
+        FbStaleSync(Dev, Rect, Clip);
 }
 
 /* Copy the shadow to the framebuffer inside Rect, and inside the bounds of
@@ -211,6 +365,8 @@ FbShadowBitBlt(PPDEV Dev, SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Cl
                XLATEOBJ *Xlate, RECTL *Rect, POINTL *Origin, POINTL *MaskPoint,
                BRUSHOBJ *Brush, POINTL *BrushPoint, ROP4 Rop)
 {
+    FbStaleSyncSurface(Dev, Dst, Rect, Clip);
+    FbStaleSyncSource(Dev, Src, Origin, Rect);
     if (!EngBitBlt(FbDraw(Dev, Dst), FbDraw(Dev, Src), Mask, Clip, Xlate, Rect, Origin,
                    MaskPoint, Brush, BrushPoint, Rop))
         return FALSE;
@@ -227,6 +383,8 @@ DrvCopyBits(SURFOBJ *Dst, SURFOBJ *Src, CLIPOBJ *Clip, XLATEOBJ *Xlate,
     PPDEV Dev = FbShadowDevice(Dst, Src);
     if (!Dev)
         return EngCopyBits(Dst, Src, Clip, Xlate, Rect, Origin);
+    FbStaleSyncSurface(Dev, Dst, Rect, Clip);
+    FbStaleSyncSource(Dev, Src, Origin, Rect);
     if (!EngCopyBits(FbDraw(Dev, Dst), FbDraw(Dev, Src), Clip, Xlate, Rect, Origin))
         return FALSE;
     if (FbIsScreen(Dev, Dst) &&
@@ -245,6 +403,8 @@ DrvStretchBltROP(SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOBJ *Clip,
     if (!Dev)
         return EngStretchBltROP(Dst, Src, Mask, Clip, Xlate, Adjust, BrushOrigin,
                                 DstRect, SrcRect, MaskPoint, Mode, Brush, Rop);
+    FbStaleSyncSurface(Dev, Dst, DstRect, Clip);
+    FbStaleSyncSurface(Dev, Src, SrcRect, NULL);
     if (!EngStretchBltROP(FbDraw(Dev, Dst), FbDraw(Dev, Src), Mask, Clip, Xlate, Adjust,
                           BrushOrigin, DstRect, SrcRect, MaskPoint, Mode, Brush, Rop))
         return FALSE;
@@ -261,13 +421,14 @@ DrvLineTo(SURFOBJ *Surface, CLIPOBJ *Clip, BRUSHOBJ *Brush, LONG X1, LONG Y1,
     RECTL Changed;
     if (!Dev)
         return EngLineTo(Surface, Clip, Brush, X1, Y1, X2, Y2, Bounds, Mix);
-    if (!EngLineTo(Dev->psoShadow, Clip, Brush, X1, Y1, X2, Y2, Bounds, Mix))
-        return FALSE;
     /* Cover both end points whatever the bounds convention. */
     Changed.left = min(X1, X2);
     Changed.top = min(Y1, Y2);
     Changed.right = max(X1, X2) + 1;
     Changed.bottom = max(Y1, Y2) + 1;
+    FbStaleSync(Dev, &Changed, Clip);
+    if (!EngLineTo(Dev->psoShadow, Clip, Brush, X1, Y1, X2, Y2, Bounds, Mix))
+        return FALSE;
     FbShadowFlush(Dev, &Changed, Clip);
     return TRUE;
 }
@@ -279,6 +440,8 @@ DrvAlphaBlend(SURFOBJ *Dst, SURFOBJ *Src, CLIPOBJ *Clip, XLATEOBJ *Xlate,
     PPDEV Dev = FbShadowDevice(Dst, Src);
     if (!Dev)
         return EngAlphaBlend(Dst, Src, Clip, Xlate, DstRect, SrcRect, Blend);
+    FbStaleSyncSurface(Dev, Dst, DstRect, Clip);
+    FbStaleSyncSurface(Dev, Src, SrcRect, NULL);
     if (!EngAlphaBlend(FbDraw(Dev, Dst), FbDraw(Dev, Src), Clip, Xlate, DstRect, SrcRect, Blend))
         return FALSE;
     if (FbIsScreen(Dev, Dst))
@@ -295,6 +458,7 @@ DrvGradientFill(SURFOBJ *Surface, CLIPOBJ *Clip, XLATEOBJ *Xlate, TRIVERTEX *Ver
     if (!Dev)
         return EngGradientFill(Surface, Clip, Xlate, Vertex, Vertices, Mesh, Meshes,
                                Extents, DitherOrigin, Mode);
+    FbStaleSync(Dev, Extents, Clip);
     if (!EngGradientFill(Dev->psoShadow, Clip, Xlate, Vertex, Vertices, Mesh, Meshes,
                          Extents, DitherOrigin, Mode))
         return FALSE;
@@ -309,6 +473,8 @@ DrvTransparentBlt(SURFOBJ *Dst, SURFOBJ *Src, CLIPOBJ *Clip, XLATEOBJ *Xlate,
     PPDEV Dev = FbShadowDevice(Dst, Src);
     if (!Dev)
         return EngTransparentBlt(Dst, Src, Clip, Xlate, DstRect, SrcRect, Color, Reserved);
+    FbStaleSyncSurface(Dev, Dst, DstRect, Clip);
+    FbStaleSyncSurface(Dev, Src, SrcRect, NULL);
     if (!EngTransparentBlt(FbDraw(Dev, Dst), FbDraw(Dev, Src), Clip, Xlate, DstRect,
                            SrcRect, Color, Reserved))
         return FALSE;
@@ -388,6 +554,10 @@ FbShadowAssert(PPDEV Dev, BOOL Enable)
 
     if (!Dev->psoShadow)
         return;
+    /* Keep what the GPU presented while the framebuffer is still ours. */
+    if (!Enable)
+        FbStaleSync(Dev, &All, NULL);
+    Dev->StaleCount = 0;
     Dev->ShadowLive = Enable;
     if (!Enable)
         return;
