@@ -63,6 +63,60 @@ MmFlush(void)
         DispatchMessageW(&msg);
 }
 
+static UINT s_uShellHook;
+static HWND s_hwndWatched;
+static WPARAM s_ShellCode;
+
+static LRESULT CALLBACK
+MmShellHookProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (uMsg == s_uShellHook && (HWND)lParam == s_hwndWatched &&
+        (wParam & ~HSHELL_HIGHBIT) == HSHELL_WINDOWACTIVATED)
+    {
+        s_ShellCode = wParam;
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+/* A window that covers its monitor is a full-screen (rude) app on any monitor */
+static void
+TestFullscreen(const MONITORINFOEXW *pMon)
+{
+    const RECT *prc = &pMon->rcMonitor;
+    HWND hwndHook, hwnd;
+    DWORD dwStart;
+
+    hwndHook = CreateWindowExW(0, L"MmShellHook", L"", WS_POPUP, 0, 0, 0, 0,
+                               NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ok(hwndHook != NULL, "%ls: no shell hook window\n", pMon->szDevice);
+    if (!hwndHook)
+        return;
+    ok(RegisterShellHookWindow(hwndHook), "%ls: RegisterShellHookWindow failed\n", pMon->szDevice);
+
+    hwnd = CreateWindowExW(0, L"MmTestWindow", L"MultiMonitorWindows full screen", WS_POPUP,
+                           prc->left, prc->top, prc->right - prc->left, prc->bottom - prc->top,
+                           NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ok(hwnd != NULL, "%ls: CreateWindowEx failed\n", pMon->szDevice);
+    s_hwndWatched = hwnd;
+    s_ShellCode = 0;
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+
+    for (dwStart = GetTickCount(); GetTickCount() - dwStart < 1000 && !s_ShellCode; )
+    {
+        MmFlush();
+        Sleep(10);
+    }
+    ok(s_ShellCode == HSHELL_RUDEAPPACTIVATED, "%ls: window covering %s activated with shell code 0x%Ix\n",
+       pMon->szDevice, wine_dbgstr_rect(prc), s_ShellCode);
+
+    s_hwndWatched = NULL;
+    DestroyWindow(hwnd);
+    DeregisterShellHookWindow(hwndHook);
+    DestroyWindow(hwndHook);
+    MmFlush();
+}
+
 static void
 TestMaximize(const MONITORINFOEXW *pMon, const MONITORINFO *pPrimary)
 {
@@ -257,8 +311,17 @@ START_TEST(MultiMonitorWindows)
     wc.lpszClassName = L"MmTestWindow";
     ok(RegisterClassW(&wc) != 0, "RegisterClassW failed\n");
 
-    for (i = 0; i < List.Count; i++)
-        TestMaximize(&List.Info[i], pPrimary);
+    wc.lpfnWndProc = MmShellHookProc;
+    wc.lpszClassName = L"MmShellHook";
+    ok(RegisterClassW(&wc) != 0, "RegisterClassW failed\n");
+    s_uShellHook = RegisterWindowMessageW(L"SHELLHOOK");
 
+    for (i = 0; i < List.Count; i++)
+    {
+        TestMaximize(&List.Info[i], pPrimary);
+        TestFullscreen(&List.Info[i]);
+    }
+
+    UnregisterClassW(L"MmShellHook", GetModuleHandleW(NULL));
     UnregisterClassW(L"MmTestWindow", GetModuleHandleW(NULL));
 }
