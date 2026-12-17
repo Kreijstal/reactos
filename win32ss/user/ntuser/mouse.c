@@ -258,9 +258,13 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
         }
         else if (pmi->dwFlags & MOUSEEVENTF_VIRTUALDESK)
         {
-            /* Absolute move in virtual screen units */
-            ptCursor.x = pmi->dx * UserGetSystemMetrics(SM_CXVIRTUALSCREEN) >> 16;
-            ptCursor.y = pmi->dy * UserGetSystemMetrics(SM_CYVIRTUALSCREEN) >> 16;
+            /* Absolute move in virtual screen units: (0,0)-(65535,65535)
+             * is the whole virtual screen, which may start left of or above
+             * the primary monitor */
+            ptCursor.x = UserGetSystemMetrics(SM_XVIRTUALSCREEN) +
+                         (pmi->dx * UserGetSystemMetrics(SM_CXVIRTUALSCREEN) >> 16);
+            ptCursor.y = UserGetSystemMetrics(SM_YVIRTUALSCREEN) +
+                         (pmi->dy * UserGetSystemMetrics(SM_CYVIRTUALSCREEN) >> 16);
         }
         else
         {

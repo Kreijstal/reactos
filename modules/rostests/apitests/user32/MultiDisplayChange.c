@@ -434,6 +434,24 @@ TestNegativePosition(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *p
         ok(GetCursorPos(&pt) && pt.x == rcExpected.left + 20 && pt.y == rcExpected.top + 30,
            "%s: pointer at (%ld,%ld)\n", pszWhat, pt.x, pt.y);
 
+        /* Absolute input over the virtual desktop starts at its origin (MSDN MOUSEINPUT) */
+        {
+            INPUT in = { 0 };
+            UINT iTry;
+
+            in.type = INPUT_MOUSE;
+            in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+            ok(SendInput(1, &in, sizeof(in)) == 1, "%s: SendInput failed\n", pszWhat);
+            for (iTry = 0; iTry < 20; iTry++)
+            {
+                Sleep(25);
+                if (GetCursorPos(&pt) && pt.x == min(0, rcExpected.left) && pt.y == min(0, rcExpected.top))
+                    break;
+            }
+            ok(pt.x == min(0, rcExpected.left) && pt.y == min(0, rcExpected.top),
+               "%s: absolute (0,0) put the pointer at (%ld,%ld)\n", pszWhat, pt.x, pt.y);
+        }
+
         /* A window there draws on that display */
         hwnd = CreateWindowExW(WS_EX_TOPMOST, L"MultiDisplayChange", L"", WS_POPUP | WS_VISIBLE,
                                rcExpected.left + 100, rcExpected.top + 100, 100, 80,
