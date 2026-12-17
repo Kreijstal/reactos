@@ -21,11 +21,6 @@
 
 #include "shelldesktop.h"
 
-// Support for multiple monitors is disabled till LVM_SETWORKAREAS gets implemented
-#ifdef MULTIMONITOR_SUPPORT
-#include <atlcoll.h>
-#endif
-
 #include <dbt.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(desktop);
@@ -99,6 +94,7 @@ public:
     LRESULT OnEraseBkgnd(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSize(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
+    LRESULT OnDisplayChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnClose(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnOpenNewWindow(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
     LRESULT OnCommand(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled);
@@ -115,6 +111,7 @@ BEGIN_MSG_MAP(CBaseBar)
     MESSAGE_HANDLER(WM_SIZE, OnSize)
     MESSAGE_HANDLER(WM_SYSCOLORCHANGE, OnSettingChange)
     MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
+    MESSAGE_HANDLER(WM_DISPLAYCHANGE, OnDisplayChange)
     MESSAGE_HANDLER(WM_CLOSE, OnClose)
     MESSAGE_HANDLER(WM_EXPLORER_OPEN_NEW_WINDOW, OnOpenNewWindow)
     MESSAGE_HANDLER(WM_COMMAND, OnCommand)
@@ -155,69 +152,78 @@ CDesktopBrowser::~CDesktopBrowser()
     }
 }
 
-#ifdef MULTIMONITOR_SUPPORT
-BOOL CALLBACK MonitorEnumProc(
-  _In_ HMONITOR hMonitor,
-  _In_ HDC      hdcMonitor,
-  _In_ LPRECT   lprcMonitor,
-  _In_ LPARAM   dwData
-)
+struct DESKTOP_WORK_AREAS
 {
-    CAtlList<RECT> *list = (CAtlList<RECT>*)dwData;
-    MONITORINFO MonitorInfo;
-    MonitorInfo.cbSize = sizeof(MonitorInfo);
-    if (::GetMonitorInfoW(hMonitor, &MonitorInfo))
-    {
-        list->AddTail(MonitorInfo.rcWork);
-    }
+    POINT ptOrigin; /* the virtual screen origin, where the desktop window is */
+    INT nAreas;
+    RECT rcAreas[LV_MAX_WORKAREAS];
+};
 
-    return TRUE;
-}
-#endif
-
-HRESULT CDesktopBrowser::_Resize()
+static BOOL CALLBACK
+DesktopWorkAreaEnumProc(HMONITOR hMonitor, HDC hdcMonitor, LPRECT lprcMonitor, LPARAM dwData)
 {
-    RECT rcNewSize;
+    DESKTOP_WORK_AREAS *pAreas = (DESKTOP_WORK_AREAS *)dwData;
+    MONITORINFO MonitorInfo = { sizeof(MonitorInfo) };
 
-#ifdef MULTIMONITOR_SUPPORT
+    if (pAreas->nAreas >= _countof(pAreas->rcAreas) || !::GetMonitorInfoW(hMonitor, &MonitorInfo))
+        return TRUE;
 
-    UINT cMonitors = GetSystemMetrics(SM_CMONITORS);
-    if (cMonitors == 1)
+    RECT rcWork = MonitorInfo.rcWork;
+    ::OffsetRect(&rcWork, -pAreas->ptOrigin.x, -pAreas->ptOrigin.y);
+
+    /* The primary monitor is work area 0, where new icons go */
+    if (MonitorInfo.dwFlags & MONITORINFOF_PRIMARY)
     {
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcNewSize, 0);
+        MoveMemory(&pAreas->rcAreas[1], &pAreas->rcAreas[0], pAreas->nAreas * sizeof(RECT));
+        pAreas->rcAreas[0] = rcWork;
     }
     else
     {
-        SetRect(&rcNewSize,
-                GetSystemMetrics(SM_XVIRTUALSCREEN),
-                GetSystemMetrics(SM_YVIRTUALSCREEN),
-                GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        pAreas->rcAreas[pAreas->nAreas] = rcWork;
     }
+    pAreas->nAreas++;
+    return TRUE;
+}
 
-    ::MoveWindow(m_hWnd, rcNewSize.left, rcNewSize.top, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
-    ::MoveWindow(m_hWndShellView, 0, 0, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
+/* Like Windows, the desktop covers the whole virtual screen and its list view
+ * has one work area per monitor, the part of it not taken by app bars. */
+HRESULT CDesktopBrowser::_Resize()
+{
+    DESKTOP_WORK_AREAS Areas;
+    RECT rcDesktop;
 
-    if (cMonitors != 1)
+    rcDesktop.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    rcDesktop.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    rcDesktop.right = rcDesktop.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    rcDesktop.bottom = rcDesktop.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+    ::MoveWindow(m_hWnd, rcDesktop.left, rcDesktop.top, rcDesktop.right - rcDesktop.left, rcDesktop.bottom - rcDesktop.top, TRUE);
+    ::MoveWindow(m_hWndShellView, 0, 0, rcDesktop.right - rcDesktop.left, rcDesktop.bottom - rcDesktop.top, TRUE);
+
+    Areas.ptOrigin.x = rcDesktop.left;
+    Areas.ptOrigin.y = rcDesktop.top;
+    Areas.nAreas = 0;
+    ::EnumDisplayMonitors(NULL, NULL, DesktopWorkAreaEnumProc, (LPARAM)&Areas);
+    if (Areas.nAreas == 0)
     {
-        CAtlList<RECT> list;
-        EnumDisplayMonitors(NULL, NULL, MonitorEnumProc, (LPARAM)&list);
-        RECT* prcWorkAreas = new RECT[list.GetCount()];
-        int i = 0;
-        for (POSITION it = list.GetHeadPosition(); it; list.GetNext(it))
-            prcWorkAreas[i++] = list.GetAt(it);
-
-        HWND hwndListView = FindWindowExW(m_hWndShellView, NULL, WC_LISTVIEW, NULL);
-
-        ::SendMessageW(hwndListView, LVM_SETWORKAREAS , i, (LPARAM)prcWorkAreas);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &Areas.rcAreas[0], 0);
+        ::OffsetRect(&Areas.rcAreas[0], -rcDesktop.left, -rcDesktop.top);
+        Areas.nAreas = 1;
     }
 
-#else
-     SystemParametersInfoW(SPI_GETWORKAREA, 0, &rcNewSize, 0);
-    ::MoveWindow(m_hWnd, rcNewSize.left, rcNewSize.top, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
-    ::MoveWindow(m_hWndShellView, 0, 0, rcNewSize.right - rcNewSize.left, rcNewSize.bottom - rcNewSize.top, TRUE);
+    HWND hwndListView = FindWindowExW(m_hWndShellView, NULL, WC_LISTVIEW, NULL);
+    if (hwndListView)
+    {
+        /* The icons were added before the view had a size, so their positions
+         * say nothing. Put them on the primary monitor first: icons outside
+         * every work area go to work area 0, the others keep their area. */
+        UINT nOldAreas = 0;
+        ::SendMessageW(hwndListView, LVM_GETNUMBEROFWORKAREAS, 0, (LPARAM)&nOldAreas);
+        if (nOldAreas == 0 && Areas.nAreas > 1)
+            ::SendMessageW(hwndListView, LVM_SETWORKAREAS, 1, (LPARAM)Areas.rcAreas);
+        ::SendMessageW(hwndListView, LVM_SETWORKAREAS, Areas.nAreas, (LPARAM)Areas.rcAreas);
+    }
 
-#endif
     return S_OK;
 }
 
@@ -456,6 +462,15 @@ LRESULT CDesktopBrowser::OnSettingChange(UINT uMsg, WPARAM wParam, LPARAM lParam
         _Resize();
     }
 
+    return 0;
+}
+
+LRESULT CDesktopBrowser::OnDisplayChange(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL &bHandled)
+{
+    /* Monitors came, went or moved: span the new virtual screen */
+    if (m_hWndShellView)
+        _Resize();
+    bHandled = FALSE;
     return 0;
 }
 
