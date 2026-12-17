@@ -532,6 +532,13 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
         ASSERT(Pfn1);
         if (Pfn1->u3.e1.PageLocation != ZeroedPageList) MiZeroPhysicalPage(Page);
         Pfn1->u3.e1.PageLocation = ActiveAndValid;
+
+        //
+        // The pages are the caller's in the cache type it asked for: the
+        // mapping routines take the PFN's attribute over the one they are
+        // given, so a free page's leftover attribute must not stay.
+        //
+        if (CacheAttribute != MiNotMapped) Pfn1->u3.e1.CacheAttribute = CacheAttribute;
     }
 
     //
