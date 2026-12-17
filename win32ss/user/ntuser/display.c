@@ -924,10 +924,14 @@ UserpApplyRegistrySettings(
     _In_ DWORD flags)
 {
     PMDEVOBJ pmdevNew = NULL;
+    PMONITORRECTS pmr;
     PVOID pvOldCursor;
     WORD OrigBC = gpsi->BitCount;
     POINT pt;
     LONG lResult;
+
+    /* Where the monitors were, for the windows on them */
+    pmr = UserSnapshotMonitorRects();
 
     /* Remove mouse pointer */
     pvOldCursor = UserSetCursor(NULL, TRUE);
@@ -959,6 +963,9 @@ UserpApplyRegistrySettings(
         if (pt.x != gpsi->ptCursor.x || pt.y != gpsi->ptCursor.y)
             UserSetCursorPos(pt.x, pt.y, 0, 0, FALSE);
     }
+
+    /* Windows on a display that left or moved go with it, or onto the primary */
+    UserNormalizeWindowsToMonitors(pmr);
 
     UserpBroadcastDisplayChange(flags, OrigBC);
     return lResult;
@@ -1214,6 +1221,10 @@ UserChangeDisplaySettings(
     {
         ULONG_PTR ulResult;
         PVOID pvOldCursor;
+        PMONITORRECTS pmr;
+
+        /* Where the monitors were, for the windows on them */
+        pmr = UserSnapshotMonitorRects();
 
         /* Remove mouse pointer */
         pvOldCursor = UserSetCursor(NULL, TRUE);
@@ -1275,6 +1286,9 @@ UserChangeDisplaySettings(
 
             UserpUpdateDisplayMetrics();
         }
+
+        /* Windows on a display that changed size or moved stay on it */
+        UserNormalizeWindowsToMonitors(pmr);
 
         /*
          * Refresh the display on success and even on failure,

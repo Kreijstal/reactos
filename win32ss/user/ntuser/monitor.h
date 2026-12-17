@@ -23,6 +23,17 @@ typedef struct _MONITOR
     HDEV    hDev;
 } MONITOR, *PMONITOR;
 
+/* Where the monitors were before a display change */
+typedef struct _MONITORRECTS
+{
+    ULONG cMonitors;
+    struct
+    {
+        HMONITOR hMonitor;
+        RECT rcMonitor;
+    } amr[ANYSIZE_ARRAY];
+} MONITORRECTS, *PMONITORRECTS;
+
 NTSTATUS NTAPI UserAttachMonitor(IN HDEV hDev);
 NTSTATUS NTAPI UserDetachMonitor(HDEV hDev);
 NTSTATUS NTAPI UserUpdateMonitorSize(IN HDEV hDev);
@@ -35,6 +46,8 @@ PMONITOR NTAPI UserMonitorFromRect(PRECTL,DWORD);
 PMONITOR FASTCALL UserMonitorFromPoint(POINT,DWORD);
 ULONG NTAPI UserGetVirtualScreen(OUT PRECTL prcl, OUT PBOOL pbSameFormat);
 VOID NTAPI UserClipPointToMonitors(IN OUT PLONG px, IN OUT PLONG py);
+PMONITORRECTS NTAPI UserSnapshotMonitorRects(VOID);
+VOID NTAPI UserNormalizeWindowsToMonitors(_In_opt_ _Post_invalid_ PMONITORRECTS pmr);
 HMONITOR FASTCALL IntGetMonitorFromRect(_In_ LPCRECTL pRect, _In_ DWORD dwFlags);
 
 /* EOF */
