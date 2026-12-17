@@ -140,6 +140,11 @@ int nv_vmm_new(struct nv_gpu *, struct nv_vmm *);
 void nv_vmm_del(struct nv_gpu *, struct nv_vmm *);
 int nv_vmm_map(struct nv_gpu *, struct nv_vmm *, u64 va, u64 addr, u64 size,
 	       enum nv_target, bool priv);
+/* With a GF100 storage type (PTE kind); compressed kinds must already be
+ * their uncompressed fallback (nv_vmm_kind). */
+int nv_vmm_map_kind(struct nv_gpu *, struct nv_vmm *, u64 va, u64 addr, u64 size,
+		    enum nv_target, bool priv, u32 kind);
+int nv_vmm_kind(u32 kind);
 void nv_vmm_unmap(struct nv_gpu *, struct nv_vmm *, u64 va, u64 size);
 int nv_vmm_flush(struct nv_gpu *, struct nv_vmm *);
 /* Walk the page tables as the GPU would; false when va is not mapped. */
@@ -170,3 +175,5 @@ struct nv_gpu_fault {
 	u32 pbdma_stat, pbdma_addr, pbdma_data;
 };
 bool nv_gpu_faulted(struct nv_gpu *, struct nv_gpu_fault *);
+u32 nv_fifo_pbdma_intr(struct nv_gpu *, bool (*sw)(void *ctx, int chid, u32 subc, u32 mthd,
+						   u32 data), void *ctx, int *chid);
