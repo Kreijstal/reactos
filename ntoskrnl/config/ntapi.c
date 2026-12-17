@@ -1776,6 +1776,29 @@ NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
 
     PostBlock->Event = EventObject;
     PostBlock->IoStatusBlock = IoStatusBlock;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    /*
+     * wow64.dll passes a 64-bit block from its own stack that names the
+     * caller's 32-bit one (as for an IRP, see IopWriteAsyncUserIosb). Its
+     * stack is gone by the time an asynchronous watch completes, so take
+     * the 32-bit block now; that is the one the caller waits on.
+     */
+    PostBlock->IoStatusBlock32 = NULL;
+    if (PreviousMode != KernelMode && IoIs32bitProcess(NULL))
+    {
+        _SEH2_TRY
+        {
+            PVOID Iosb32 = IoStatusBlock->Pointer;
+
+            if (Iosb32 != NULL && (ULONG_PTR)Iosb32 <= MAXULONG)
+                PostBlock->IoStatusBlock32 = Iosb32;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        _SEH2_END;
+    }
+#endif
     PostBlock->Filter = CompletionFilter;
     PostBlock->WatchTree = WatchTree;
     PostBlock->Synchronous = !Asynchronous;

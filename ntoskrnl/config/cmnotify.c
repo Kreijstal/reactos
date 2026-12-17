@@ -95,8 +95,18 @@ CmpPostApcKernelRoutine(IN PKAPC Apc,
 
     _SEH2_TRY
     {
-        PostBlock->IoStatusBlock->Status = PostBlock->Status;
-        PostBlock->IoStatusBlock->Information = 0;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        if (PostBlock->IoStatusBlock32)
+        {
+            PostBlock->IoStatusBlock32->Status = PostBlock->Status;
+            PostBlock->IoStatusBlock32->Information = 0;
+        }
+        else
+#endif
+        {
+            PostBlock->IoStatusBlock->Status = PostBlock->Status;
+            PostBlock->IoStatusBlock->Information = 0;
+        }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -108,6 +118,10 @@ CmpPostApcKernelRoutine(IN PKAPC Apc,
 
     /* The user routine is a PIO_APC_ROUTINE */
     *SystemArgument1 = PostBlock->IoStatusBlock;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if (PostBlock->IoStatusBlock32)
+        *SystemArgument1 = PostBlock->IoStatusBlock32;
+#endif
     *SystemArgument2 = NULL;
 
     CmpFreePostBlock(PostBlock);
