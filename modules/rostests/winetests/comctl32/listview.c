@@ -5376,6 +5376,146 @@ static void test_finditem(void)
 }
 
 #if _WIN32_WINNT >= 0x0600
+#ifdef __REACTOS__
+static void get_item_pos(HWND hwnd, INT item, POINT *pt)
+{
+    BOOL ret = SendMessageA(hwnd, LVM_GETITEMPOSITION, item, (LPARAM)pt);
+    ok(ret, "item %d: LVM_GETITEMPOSITION failed\n", item);
+}
+
+static void set_item_pos(HWND hwnd, INT item, INT x, INT y)
+{
+    SendMessageA(hwnd, LVM_SETITEMPOSITION, item, MAKELPARAM(x, y));
+}
+
+static void insert_items(HWND hwnd, INT count)
+{
+    LVITEMA item;
+    char text[16];
+    INT i;
+
+    for (i = 0; i < count; i++)
+    {
+        memset(&item, 0, sizeof(item));
+        sprintf(text, "item%d", i);
+        item.mask = LVIF_TEXT;
+        item.iItem = 0x7fff;
+        item.pszText = text;
+        ok(SendMessageA(hwnd, LVM_INSERTITEMA, 0, (LPARAM)&item) != -1, "insert failed\n");
+    }
+}
+
+#define expect_item_pos(hwnd, item, X, Y) do { \
+    POINT _pt; get_item_pos(hwnd, item, &_pt); \
+    ok(_pt.x == (X) && _pt.y == (Y), "item %d: expected (%d,%d), got (%d,%d)\n", \
+       item, (int)(X), (int)(Y), (int)_pt.x, (int)_pt.y); } while (0)
+
+static void test_workareas(void)
+{
+    RECT areas[2], moved[2], many[LV_MAX_WORKAREAS + 1], get[2];
+    POINT base, pt;
+    UINT count;
+    DWORD spacing;
+    INT sx, sy, i;
+    HWND hwnd;
+
+    hwnd = CreateWindowExA(0, WC_LISTVIEWA, "foo", WS_CHILD | WS_VISIBLE | LVS_ICON,
+                           0, 0, 10, 10, hwndparent, NULL, GetModuleHandleA(NULL), NULL);
+    ok(hwnd != NULL, "failed to create a listview window\n");
+    spacing = (DWORD)SendMessageA(hwnd, LVM_GETITEMSPACING, FALSE, 0);
+    sx = LOWORD(spacing);
+    sy = HIWORD(spacing);
+    MoveWindow(hwnd, 0, 0, 12 * sx, 8 * sy, FALSE);
+
+    count = 0xdead;
+    SendMessageA(hwnd, LVM_GETNUMBEROFWORKAREAS, 0, (LPARAM)&count);
+    ok(count == 0, "expected no work areas, got %u\n", count);
+
+    insert_items(hwnd, 3);
+    get_item_pos(hwnd, 0, &base);
+    expect_item_pos(hwnd, 1, base.x + sx, base.y);
+    expect_item_pos(hwnd, 2, base.x + 2 * sx, base.y);
+
+    /* work area 0 holds four columns, work area 1 is off to the right */
+    SetRect(&areas[0], 0, 0, 4 * sx + sx / 2, 4 * sy);
+    SetRect(&areas[1], 6 * sx, sy, 10 * sx, 6 * sy);
+    SendMessageA(hwnd, LVM_SETWORKAREAS, 2, (LPARAM)areas);
+    count = 0;
+    SendMessageA(hwnd, LVM_GETNUMBEROFWORKAREAS, 0, (LPARAM)&count);
+    ok(count == 2, "expected 2 work areas, got %u\n", count);
+    memset(get, 0xcc, sizeof(get));
+    SendMessageA(hwnd, LVM_GETWORKAREAS, 2, (LPARAM)get);
+    ok(EqualRect(&get[0], &areas[0]) && EqualRect(&get[1], &areas[1]), "got %s %s\n",
+       wine_dbgstr_rect(&get[0]), wine_dbgstr_rect(&get[1]));
+    memset(get, 0xcc, sizeof(get));
+    SendMessageA(hwnd, LVM_GETWORKAREAS, 1, (LPARAM)get);
+    ok(EqualRect(&get[0], &areas[0]), "got %s\n", wine_dbgstr_rect(&get[0]));
+    ok(get[1].left == 0xcccccccc, "the second rectangle was written\n");
+    /* the icons already lie in work area 0 */
+    expect_item_pos(hwnd, 0, base.x, base.y);
+    expect_item_pos(hwnd, 2, base.x + 2 * sx, base.y);
+
+    /* arranging lays each work area out on its own */
+    set_item_pos(hwnd, 1, areas[1].left + 2 * sx + base.x, areas[1].top + sy + base.y);
+    SendMessageA(hwnd, LVM_ARRANGE, LVA_DEFAULT, 0);
+    expect_item_pos(hwnd, 0, base.x, base.y);
+    expect_item_pos(hwnd, 2, base.x + sx, base.y);
+    expect_item_pos(hwnd, 1, areas[1].left + base.x, areas[1].top + base.y);
+
+    /* a new icon takes the first free slot of work area 0 */
+    set_item_pos(hwnd, 0, base.x + sx, base.y + sy);
+    insert_items(hwnd, 1);
+    expect_item_pos(hwnd, 3, base.x, base.y);
+    insert_items(hwnd, 1);
+    expect_item_pos(hwnd, 4, base.x + 2 * sx, base.y);
+
+    /* icons follow their work area when it moves */
+    moved[0] = areas[0];
+    moved[1] = areas[1];
+    OffsetRect(&moved[1], sx, sy);
+    SendMessageA(hwnd, LVM_SETWORKAREAS, 2, (LPARAM)moved);
+    expect_item_pos(hwnd, 1, moved[1].left + base.x, moved[1].top + base.y);
+    expect_item_pos(hwnd, 0, base.x + sx, base.y + sy);
+
+    /* and stay inside work area 0 when theirs goes away */
+    SendMessageA(hwnd, LVM_SETWORKAREAS, 1, (LPARAM)moved);
+    get_item_pos(hwnd, 1, &pt);
+    ok(PtInRect(&moved[0], pt), "item 1 left work area 0: (%d,%d)\n", (int)pt.x, (int)pt.y);
+
+    /* at most LV_MAX_WORKAREAS; no array, no count or an empty first one clear them */
+    for (i = 0; i < LV_MAX_WORKAREAS + 1; i++)
+        SetRect(&many[i], i * 10, 0, i * 10 + 10, 10);
+    SendMessageA(hwnd, LVM_SETWORKAREAS, LV_MAX_WORKAREAS + 1, (LPARAM)many);
+    SendMessageA(hwnd, LVM_GETNUMBEROFWORKAREAS, 0, (LPARAM)&count);
+    ok(count == LV_MAX_WORKAREAS, "expected %u work areas, got %u\n", LV_MAX_WORKAREAS, count);
+    SendMessageA(hwnd, LVM_SETWORKAREAS, 1, 0);
+    SendMessageA(hwnd, LVM_GETNUMBEROFWORKAREAS, 0, (LPARAM)&count);
+    ok(count == 0, "expected no work areas, got %u\n", count);
+    SendMessageA(hwnd, LVM_SETWORKAREAS, 2, (LPARAM)areas);
+    SendMessageA(hwnd, LVM_SETWORKAREAS, 0, (LPARAM)areas);
+    SendMessageA(hwnd, LVM_GETNUMBEROFWORKAREAS, 0, (LPARAM)&count);
+    ok(count == 0, "expected no work areas, got %u\n", count);
+    SetRect(&moved[0], 10, 10, 10, 10);
+    SendMessageA(hwnd, LVM_SETWORKAREAS, 2, (LPARAM)moved);
+    SendMessageA(hwnd, LVM_GETNUMBEROFWORKAREAS, 0, (LPARAM)&count);
+    ok(count == 0, "expected no work areas, got %u\n", count);
+    DestroyWindow(hwnd);
+
+    /* auto-arranged: an icon put in work area 1 is arranged there */
+    hwnd = CreateWindowExA(0, WC_LISTVIEWA, "foo", WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_AUTOARRANGE,
+                           0, 0, 12 * sx, 8 * sy, hwndparent, NULL, GetModuleHandleA(NULL), NULL);
+    ok(hwnd != NULL, "failed to create a listview window\n");
+    SendMessageA(hwnd, LVM_SETWORKAREAS, 2, (LPARAM)areas);
+    insert_items(hwnd, 3);
+    get_item_pos(hwnd, 0, &base);
+    set_item_pos(hwnd, 0, areas[1].left + sx + base.x, areas[1].top + sy + base.y);
+    expect_item_pos(hwnd, 0, areas[1].left + base.x, areas[1].top + base.y);
+    expect_item_pos(hwnd, 1, base.x, base.y);
+    expect_item_pos(hwnd, 2, base.x + sx, base.y);
+    DestroyWindow(hwnd);
+}
+#endif
+
 static void test_LVS_EX_HEADERINALLVIEWS(void)
 {
     HWND hwnd, header;
@@ -6699,6 +6839,9 @@ START_TEST(listview)
     test_hittest();
     test_getviewrect();
     test_getitemposition();
+#ifdef __REACTOS__
+    test_workareas();
+#endif
     test_editbox();
     test_notifyformat();
     test_indentation();
