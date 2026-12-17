@@ -412,9 +412,9 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
         for (LookForZeroedPages = 1; LookForZeroedPages >= 0; LookForZeroedPages--)
         {
             //
-            // Scan the range you specified
+            // Scan the range you specified; HighAddress is its last byte
             //
-            for (Page = LowPage; Page < HighPage; Page++)
+            for (Page = LowPage; Page <= HighPage; Page++)
             {
                 //
                 // Get the PFN entry for this page
@@ -536,9 +536,10 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
         //
         // The pages are the caller's in the cache type it asked for: the
         // mapping routines take the PFN's attribute over the one they are
-        // given, so a free page's leftover attribute must not stay.
+        // given, so a free page's leftover attribute must not stay. Without
+        // a type (MmAllocatePagesForMdl) they are ordinary cached RAM.
         //
-        if (CacheAttribute != MiNotMapped) Pfn1->u3.e1.CacheAttribute = CacheAttribute;
+        Pfn1->u3.e1.CacheAttribute = (CacheAttribute == MiNotMapped) ? MiCached : CacheAttribute;
     }
 
     //
