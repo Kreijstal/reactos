@@ -1,0 +1,393 @@
+Build Mesa's nvc0 driver into the Windows WGL ICD for ReactOS nouveau.sys
+
+Without libdrm on Windows, nvdrm (copied to src/gallium/winsys/nouveau/nvdrm
+by build.sh) answers the nouveau winsys's libdrm calls through the display
+driver escape. Its names are its own (xf86drm.h maps libdrm's onto them), so
+the DLL can also hold radeon's rosdrm. WGL tries nouveau after r600 and
+before softpipe unless LIBGL_ALWAYS_SOFTWARE is set; GALLIUM_DRIVER still
+picks one driver. nouveau frames are read back and blitted with
+SetDIBitsToDevice.
+
+The winsys passed pointers to the kernel through unsigned long, which is 32
+bits on Windows: they are uintptr_t now. Buffer import and export, KMS
+scanout sharing and the SVM carve-out (after GP100) are compiled out on
+Windows, where winsys_handle carries a HANDLE and there is no anonymous
+mmap. The video decoders' firmware opens get O_CLOEXEC as 0.
+
+Applies after the radeon patches (radeon/mesa/patches).
+
+diff --git a/src/gallium/drivers/nouveau/meson.build b/src/gallium/drivers/nouveau/meson.build
+index 5537fe5..d8bf3a4 100644
+--- a/src/gallium/drivers/nouveau/meson.build
++++ b/src/gallium/drivers/nouveau/meson.build
+@@ -171,6 +171,7 @@ libnouveau = static_library(
+   link_with : [libnouveauwinsys],
+   dependencies : [
+     dep_libdrm,
++    dep_nvdrm,
+     idep_libnouveauwinsys,
+     idep_mesautil,
+     idep_nir_headers,
+diff --git a/src/gallium/drivers/nouveau/nouveau_screen.c b/src/gallium/drivers/nouveau/nouveau_screen.c
+index 3d6defb..b55a7a5 100644
+--- a/src/gallium/drivers/nouveau/nouveau_screen.c
++++ b/src/gallium/drivers/nouveau/nouveau_screen.c
+@@ -104,6 +104,10 @@ nouveau_screen_bo_from_handle(struct pipe_screen *pscreen,
+                               struct winsys_handle *whandle,
+                               unsigned *out_stride)
+ {
++#ifdef _WIN32
++   /* No buffer sharing across processes or APIs on Windows. */
++   return NULL;
++#else
+    struct nouveau_device *dev = nouveau_screen(pscreen)->device;
+    struct nouveau_bo *bo = NULL;
+    int ret;
+@@ -134,6 +138,7 @@ nouveau_screen_bo_from_handle(struct pipe_screen *pscreen,
+ 
+    *out_stride = whandle->stride;
+    return bo;
++#endif
+ }
+ 
+ 
+@@ -143,6 +148,10 @@ nouveau_screen_bo_get_handle(struct pipe_screen *pscreen,
+                              unsigned stride,
+                              struct winsys_handle *whandle)
+ {
++#ifdef _WIN32
++   /* No buffer sharing across processes or APIs on Windows. */
++   return false;
++#else
+    whandle->stride = stride;
+ 
+    if (whandle->type == WINSYS_HANDLE_TYPE_SHARED) {
+@@ -170,6 +179,7 @@ nouveau_screen_bo_get_handle(struct pipe_screen *pscreen,
+    } else {
+       return false;
+    }
++#endif
+ }
+ 
+ static void
+@@ -198,11 +208,16 @@ nouveau_disk_cache_create(struct nouveau_screen *screen)
+ static void*
+ reserve_vma(uintptr_t start, uint64_t reserved_size)
+ {
++#ifdef _WIN32
++   /* SVM (chipsets after GP100) needs an anonymous mapping: none here. */
++   return NULL;
++#else
+    void *reserved = os_mmap((void*)start, reserved_size, PROT_NONE,
+                             MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    if (reserved == MAP_FAILED)
+       return NULL;
+    return reserved;
++#endif
+ }
+ 
+ static void
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index 8c60110..dd4adaa 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -78,6 +78,7 @@ else
+   driver_asahi = declare_dependency()
+ endif
+ dep_rosdrm = null_dep
++dep_nvdrm = null_dep
+ if with_gallium_r300 or with_gallium_radeonsi or with_gallium_r600
+   subdir('winsys/radeon/drm')
+ endif
+diff --git a/src/gallium/targets/wgl/meson.build b/src/gallium/targets/wgl/meson.build
+index 9bb5678..e59bd39 100644
+--- a/src/gallium/targets/wgl/meson.build
++++ b/src/gallium/targets/wgl/meson.build
+@@ -24,7 +24,8 @@ libgallium_wgl = shared_library(
+   ],
+   dependencies : [
+     dep_ws2_32, idep_nir, idep_mesautil, driver_swrast,
+-    driver_d3d12, driver_zink, winsys_d3d12_wgl, driver_r600, dep_rosdrm
++    driver_d3d12, driver_zink, winsys_d3d12_wgl, driver_r600, dep_rosdrm,
++    driver_nouveau, dep_nvdrm
+   ],
+   link_args : gallium_wgl_link_args,
+   name_prefix : '',
+diff --git a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
+index e1daaa5..f12cd0a 100644
+--- a/src/gallium/targets/wgl/wgl.c
++++ b/src/gallium/targets/wgl/wgl.c
+@@ -73,6 +73,13 @@
+ #include "rdrm_proto.h"
+ #endif
+ 
++#ifdef GALLIUM_NOUVEAU
++#include <io.h>
++#include "util/box.h"
++#include "nouveau/drm/nouveau_drm_public.h"
++#include "nvdrm.h"
++#endif
++
+ #ifdef GALLIUM_LLVMPIPE
+ static bool use_llvmpipe = false;
+ #endif
+@@ -85,6 +92,9 @@ static bool use_zink = false;
+ #ifdef GALLIUM_R600
+ static bool use_r600 = false;
+ #endif
++#ifdef GALLIUM_NOUVEAU
++static bool use_nouveau = false;
++#endif
+ 
+ static const char *created_driver_name = NULL;
+ 
+@@ -128,6 +138,19 @@ wgl_screen_create_by_name(HDC hDC, const char* driver, struct sw_winsys *winsys)
+          use_r600 = true;
+    }
+ #endif
++#ifdef GALLIUM_NOUVEAU
++   /* ReactOS nouveau.sys: its kernel ABI subset through the display
++    * driver escape (NVC0 family). */
++   if (strcmp(driver, "nouveau") == 0) {
++      int fd = nvdrm_open();
++      if (fd >= 0) {
++         screen = nouveau_drm_screen_create(fd);
++         close(fd);
++      }
++      if (screen)
++         use_nouveau = true;
++   }
++#endif
+ #ifdef GALLIUM_SOFTPIPE
+    if (strcmp(driver, "softpipe") == 0) {
+       screen = softpipe_create_screen(winsys);
+@@ -158,6 +181,9 @@ wgl_screen_create(HDC hDC)
+ #ifdef GALLIUM_R600
+       sw_only ? "" : "r600",
+ #endif
++#ifdef GALLIUM_NOUVEAU
++      sw_only ? "" : "nouveau",
++#endif
+ #if defined(GALLIUM_LLVMPIPE)
+       "llvmpipe",
+ #endif
+@@ -333,6 +359,42 @@ r600_wgl_present(struct pipe_screen *screen, struct pipe_context *ctx,
+ }
+ #endif
+ 
++#ifdef GALLIUM_NOUVEAU
++/* No scanout sharing with GDI: read the back buffer back (M2MF into a
++ * mapped staging buffer) and blit it. */
++static void
++nouveau_wgl_present(struct pipe_screen *screen, struct pipe_context *ctx,
++                    struct pipe_resource *res, HDC hDC)
++{
++   static struct pipe_context *own;
++   struct pipe_transfer *transfer;
++   struct pipe_box box;
++   BITMAPINFO bmi = {0};
++   void *map;
++
++   if (!ctx) {
++      if (!own)
++         own = screen->context_create(screen, NULL, 0);
++      ctx = own;
++   }
++   if (!ctx)
++      return;
++   u_box_2d(0, 0, res->width0, res->height0, &box);
++   map = ctx->texture_map(ctx, res, 0, PIPE_MAP_READ, &box, &transfer);
++   if (!map)
++      return;
++   bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
++   bmi.bmiHeader.biWidth = transfer->stride / 4;
++   bmi.bmiHeader.biHeight = -(LONG)res->height0;
++   bmi.bmiHeader.biPlanes = 1;
++   bmi.bmiHeader.biBitCount = 32;
++   bmi.bmiHeader.biCompression = BI_RGB;
++   SetDIBitsToDevice(hDC, 0, 0, res->width0, res->height0, 0, 0, 0, res->height0,
++                     map, &bmi, DIB_RGB_COLORS);
++   ctx->texture_unmap(ctx, transfer);
++}
++#endif
++
+ static void
+ wgl_present(struct pipe_screen *screen,
+             struct pipe_context *ctx,
+@@ -384,6 +446,13 @@ wgl_present(struct pipe_screen *screen,
+    }
+ #endif
+ 
++#ifdef GALLIUM_NOUVEAU
++   if (use_nouveau) {
++      nouveau_wgl_present(screen, ctx, res, hDC);
++      return;
++   }
++#endif
++
+ #ifdef GALLIUM_SOFTPIPE
+    winsys = softpipe_screen(screen)->winsys,
+    dt = softpipe_resource(res)->dt,
+diff --git a/src/gallium/winsys/nouveau/drm/meson.build b/src/gallium/winsys/nouveau/drm/meson.build
+index 210ddb2..ff7c20f 100644
+--- a/src/gallium/winsys/nouveau/drm/meson.build
++++ b/src/gallium/winsys/nouveau/drm/meson.build
+@@ -1,6 +1,23 @@
+ # Copyright © 2017 Dylan Baker
+ # SPDX-License-Identifier: MIT
+ 
++# Windows has no libdrm: nvdrm sends the same requests to nouveau.sys.
++if host_machine.system() == 'windows'
++  inc_nvdrm = include_directories('../nvdrm/include', '../nvdrm')
++  libnvdrm = static_library(
++    'nvdrm',
++    files('../nvdrm/nvdrm.c'),
++    include_directories : [inc_nvdrm, inc_include],
++  )
++  dep_nvdrm = declare_dependency(
++    include_directories : inc_nvdrm,
++    # O_CLOEXEC: the video decoders' firmware opens, which have no use here.
++    compile_args : ['-DHAVE_NVDRM', '-DO_CLOEXEC=0'],
++    link_with : libnvdrm,
++    dependencies : cc.find_library('gdi32'),
++  )
++endif
++
+ files_libnouveauwinsys = files(
+   'nouveau.h',
+   'nouveau.c',
+@@ -23,7 +40,7 @@ libnouveauwinsys = static_library(
+     cc.get_supported_arguments('-Wno-gnu-variable-sized-type-not-at-end')
+   ],
+   gnu_symbol_visibility : 'hidden',
+-  dependencies : [dep_libdrm, idep_mesautil, idep_nvidia_headers],
++  dependencies : [dep_libdrm, dep_nvdrm, idep_mesautil, idep_nvidia_headers],
+ )
+ 
+ idep_libnouveauwinsys = declare_dependency(
+diff --git a/src/gallium/winsys/nouveau/drm/nouveau.c b/src/gallium/winsys/nouveau/drm/nouveau.c
+index 27cbdc1..4a7bf79 100644
+--- a/src/gallium/winsys/nouveau/drm/nouveau.c
++++ b/src/gallium/winsys/nouveau/drm/nouveau.c
+@@ -852,7 +852,14 @@ nouveau_bo_set_prime(struct nouveau_bo *bo, int *prime_fd)
+    struct nouveau_bo_priv *nvbo = nouveau_bo(bo);
+    int ret;
+ 
++#ifdef _WIN32
++   /* No buffer sharing across processes or APIs on Windows. */
++   (void)drm;
++   (void)prime_fd;
++   ret = -ENOSYS;
++#else
+    ret = drmPrimeHandleToFD(drm->fd, nvbo->base.handle, O_CLOEXEC, prime_fd);
++#endif
+    if (ret)
+       return ret;
+ 
+@@ -1119,7 +1126,7 @@ pushbuf_dump(struct nouveau_device *dev,
+    kpsh = krec->push;
+    for (i = 0; i < krec->nr_push; i++, kpsh++) {
+       kref = krec->buffer + kpsh->bo_index;
+-      bo = (void *)(unsigned long)kref->user_priv;
++      bo = (void *)(uintptr_t)kref->user_priv;
+       bgn = (uint32_t *)((char *)bo->map + kpsh->offset);
+       end = bgn + ((kpsh->length & 0x7fffff) /4);
+ 
+@@ -1169,11 +1176,11 @@ pushbuf_submit(struct nouveau_pushbuf *push, struct nouveau_object *chan)
+    while (krec && krec->nr_push) {
+       req.channel = channel;
+       req.nr_buffers = krec->nr_buffer;
+-      req.buffers = (uint64_t)(unsigned long)krec->buffer;
++      req.buffers = (uint64_t)(uintptr_t)krec->buffer;
+       req.nr_relocs = krec->nr_reloc;
+       req.nr_push = krec->nr_push;
+-      req.relocs = (uint64_t)(unsigned long)krec->reloc;
+-      req.push = (uint64_t)(unsigned long)krec->push;
++      req.relocs = (uint64_t)(uintptr_t)krec->reloc;
++      req.push = (uint64_t)(uintptr_t)krec->push;
+       req.suffix0 = nvpb->suffix0;
+       req.suffix1 = nvpb->suffix1;
+       req.vram_available = 0;
+@@ -1198,7 +1205,7 @@ pushbuf_submit(struct nouveau_pushbuf *push, struct nouveau_object *chan)
+ 
+       kref = krec->buffer;
+       for (i = 0; i < krec->nr_buffer; i++, kref++) {
+-         bo = (void *)(unsigned long)kref->user_priv;
++         bo = (void *)(uintptr_t)kref->user_priv;
+ 
+          info = &kref->presumed;
+          if (!info->valid) {
+@@ -1234,7 +1241,7 @@ pushbuf_flush(struct nouveau_pushbuf *push)
+ 
+    kref = krec->buffer;
+    for (i = 0; i < krec->nr_buffer; i++, kref++) {
+-      struct nouveau_bo *bo = (void *)(unsigned long)kref->user_priv;
++      struct nouveau_bo *bo = (void *)(uintptr_t)kref->user_priv;
+       ret = cli_kref_set(push->client, bo, NULL, NULL);
+       if (ret)
+          return ret;
+@@ -1306,7 +1313,7 @@ pushbuf_kref_fits(struct nouveau_pushbuf *push, struct nouveau_bo *bo, uint32_t
+       if (!(kref->valid_domains & NOUVEAU_GEM_DOMAIN_GART))
+          continue;
+ 
+-      kbo = (void *)(unsigned long)kref->user_priv;
++      kbo = (void *)(uintptr_t)kref->user_priv;
+       if (!(kref->valid_domains & NOUVEAU_GEM_DOMAIN_VRAM) ||
+           krec->vram_used + kbo->size > dev->vram_limit)
+          continue;
+@@ -1377,7 +1384,7 @@ pushbuf_kref(struct nouveau_pushbuf *push, struct nouveau_bo *bo, uint32_t flags
+          return NULL;
+ 
+       kref = &krec->buffer[krec->nr_buffer++];
+-      kref->user_priv = (unsigned long)bo;
++      kref->user_priv = (uintptr_t)bo;
+       kref->handle = bo->handle;
+       kref->valid_domains = domains;
+       kref->write_domains = domains_wr;
+@@ -1448,7 +1455,7 @@ pushbuf_refn_fail(struct nouveau_pushbuf *push, int sref, int srel)
+ 
+    kref = krec->buffer + sref;
+    while (krec->nr_buffer-- > sref) {
+-      struct nouveau_bo *bo = (void *)(unsigned long)kref->user_priv;
++      struct nouveau_bo *bo = (void *)(uintptr_t)kref->user_priv;
+       ret = cli_kref_set(push->client, bo, NULL, NULL);
+       if (ret)
+          return ret;
+@@ -1617,7 +1624,7 @@ nouveau_pushbuf_del(struct nouveau_pushbuf **ppush)
+       while ((krec = nvpb->list)) {
+          kref = krec->buffer;
+          while (krec->nr_buffer--) {
+-            unsigned long priv = kref++->user_priv;
++            uintptr_t priv = kref++->user_priv;
+             struct nouveau_bo *bo = (void *)priv;
+             cli_kref_set(nvpb->base.client, bo, NULL, NULL);
+             nouveau_bo_ref(NULL, &bo);
+diff --git a/src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c b/src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c
+index d261510..b4f15c8 100644
+--- a/src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c
++++ b/src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c
+@@ -6,7 +6,11 @@
+ #include "util/u_memory.h"
+ #include "util/u_screen.h"
+ 
++#ifdef _WIN32
++struct renderonly; /* no KMS scanout sharing on Windows */
++#else
+ #include "renderonly/renderonly.h"
++#endif
+ #include "nouveau_drm_public.h"
+ 
+ #include "nouveau/nouveau_screen.h"
+diff --git a/src/util/os_mman.h b/src/util/os_mman.h
+index 16e759d..3e2cbdb 100644
+--- a/src/util/os_mman.h
++++ b/src/util/os_mman.h
+@@ -40,7 +40,7 @@
+ 
+ #include "util/detect_os.h"
+ 
+-#if DETECT_OS_POSIX || defined(HAVE_ROSDRM)
++#if DETECT_OS_POSIX || defined(HAVE_ROSDRM) || defined(HAVE_NVDRM)
+ #  include <sys/mman.h>
+ #else
+ #  error Unsupported OS
