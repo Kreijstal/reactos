@@ -145,8 +145,8 @@ NdrmFree(NDRM_DEVICE *D, NDRM_BO *Bo)
     D->Ops->Free(D->Context, Bo);
 }
 
-/* Closed buffers go when the GPU is done with them (Linux keeps the VMA
- * until the fence signals). */
+/* Closed buffers go when the GPU is done with them and the process has
+ * unmapped them (Linux: the fence and the VMA hold a reference). */
 static void
 NdrmReap(NDRM_DEVICE *D)
 {
@@ -154,7 +154,7 @@ NdrmReap(NDRM_DEVICE *D)
     for (; Bo; Bo = Next)
     {
         Next = Bo->Next;
-        if (Bo->Closed && !NdrmBusy(Bo))
+        if (Bo->Closed && !NdrmBusy(Bo) && !Bo->Address)
         {
             NdrmUnmapAll(D, NdrmClient(D, Bo->Owner, false), Bo);
             NdrmFree(D, Bo);
@@ -234,7 +234,6 @@ NdrmInfo(const NDRM_BO *Bo, NDRM_GEM_INFO *I)
 static void
 NdrmClose(NDRM_DEVICE *D, NDRM_BO *Bo)
 {
-    NdrmCpuUnmap(D, Bo);
     Bo->Closed = true;
     NdrmReap(D);
 }
@@ -760,7 +759,8 @@ NdrmGetparam(NDRM_DEVICE *D, NDRM_GETPARAM *G)
     case 11: G->value = D->Chipset; return 0;                  /* CHIPSET_ID */
     case 12: G->value = 0; return 0;                           /* VM_VRAM_BASE */
     case 13:                                                   /* GRAPH_UNITS */
-        G->value = Gpu->gpc_nr | Gpu->tpc_total << 8 | Gpu->rop_nr << 16;
+        /* gf100_gr_units(): ROPs in the high word */
+        G->value = Gpu->gpc_nr | Gpu->tpc_total << 8 | (u64)Gpu->rop_nr << 32;
         return 0;
     case 14:                                                   /* PTIMER_TIME */
         do
@@ -938,6 +938,7 @@ NdrmDispatch(NDRM_DEVICE *D, unsigned long long Owner, u32 Command, void *Payloa
                 Bo->Address == ((NDRM_MUNMAP *)Payload)->Address)
             {
                 NdrmCpuUnmap(D, Bo);
+                NdrmReap(D);
                 return 0;
             }
         }
