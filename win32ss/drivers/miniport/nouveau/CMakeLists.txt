@@ -4,6 +4,9 @@ add_library(nouveau MODULE EXCLUDE_FROM_ALL nouveau.c channel.c submit.c nvkm/nv
 set_module_type(nouveau kernelmodedriver)
 add_importlibs(nouveau ntoskrnl videoprt)
 target_link_libraries(nouveau libcntpr)
+if(NOT MSVC)
+    target_compile_options(nouveau PRIVATE -Wformat)
+endif()
 
 set(NV_DISPLAY framebuf)
 set(NV_ICD_FILE "")

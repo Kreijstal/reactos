@@ -24,15 +24,17 @@ typedef int64_t s64;
 #include <ntdef.h>
 typedef UCHAR u8;
 typedef USHORT u16;
-typedef ULONG u32;
+/* int, not LONG: the same types as the host build and Linux, so one set
+ * of printf formats is right for both (LLP64 long is also 32 bits). */
+typedef unsigned int u32;
 typedef ULONGLONG u64;
 typedef CHAR s8;
 typedef SHORT s16;
-typedef LONG s32;
+typedef int s32;
 typedef LONGLONG s64;
 typedef UCHAR uint8_t;
 typedef USHORT uint16_t;
-typedef ULONG uint32_t;
+typedef unsigned int uint32_t;
 void *__cdecl memset(void *, int, size_t);
 void *__cdecl memcpy(void *, const void *, size_t);
 int __cdecl memcmp(const void *, const void *, size_t);
@@ -149,7 +151,11 @@ struct nvkm_hw {
 	void (*udelay)(void *ctx, u32 usec);
 	/* Monotonic nanoseconds, used for bounded register polls. */
 	u64 (*nsec)(void *ctx);
-	void (*log)(void *ctx, int level, const char *fmt, ...);
+	void (*log)(void *ctx, int level, const char *fmt, ...)
+#if defined(__GNUC__)
+		__attribute__((format(printf, 3, 4)))
+#endif
+		;
 };
 
 struct nvkm_i2c_bus {
