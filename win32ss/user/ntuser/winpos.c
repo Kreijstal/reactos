@@ -1036,7 +1036,7 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
                        POINT* MinTrack, POINT* MaxTrack)
 {
     MINMAXINFO MinMax;
-    PMONITOR monitor;
+    PMONITOR monitor, primary;
     INT xinc, yinc;
     LONG style = Window->style;
     LONG adjustedStyle;
@@ -1061,7 +1061,14 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
      * also when it is asked for while the window is minimized */
     adjustedStyle &= ~WS_MINIMIZE;
 
-    if (Window->spwndParent)
+    /* Like Windows, a top-level window is offered the maximized size and
+     * position on the primary monitor, also on a multi-monitor desktop whose
+     * desktop window is the whole virtual screen (MSDN MINMAXINFO). The values
+     * are moved to the monitor of the window after WM_GETMINMAXINFO. */
+    primary = UserGetPrimaryMonitor();
+    if (Window->spwndParent && UserIsDesktopWindow(Window->spwndParent) && primary)
+        rc = primary->rcMonitor;
+    else if (Window->spwndParent)
         IntGetClientRect(Window->spwndParent, &rc);
 
     adjust = IntGetWindowBorders(adjustedStyle, exstyle);
@@ -1106,8 +1113,18 @@ co_WinPosGetMinMaxInfo(PWND Window, POINT* MaxSize, POINT* MaxPos,
 
     co_IntSendMessage(UserHMGetHandle(Window), WM_GETMINMAXINFO, 0, (LPARAM)&MinMax);
 
-    /* if the app didn't change the values, adapt them for the current monitor */
-    if ((monitor = UserGetPrimaryMonitor()))
+    /* if the app didn't change the values, adapt them for the monitor of the
+     * window: the one of its restored position while it is minimized */
+    if (Window->spwndParent && UserIsDesktopWindow(Window->spwndParent))
+    {
+        RECTL rcPos = (style & WS_MINIMIZE) ? Window->InternalPos.NormalRect : Window->rcWindow;
+        monitor = UserMonitorFromRect(&rcPos, MONITOR_DEFAULTTOPRIMARY);
+    }
+    else
+    {
+        monitor = primary;
+    }
+    if (monitor)
     {
         RECT rc_work;
 
