@@ -411,7 +411,7 @@ TestMesaFlow(void)
 
 	assert(GetParam(7, 11, &r) == 0xce && !r);
 	assert(GetParam(7, 4, &r) == 0x1200 && !r);
-	assert(GetParam(7, 13, &r) == (2 | 8 << 8 | 4 << 16) && !r);
+	assert(GetParam(7, 13, &r) == (2 | 8 << 8 | 4ull << 32) && !r);
 	assert(GetParam(7, 9, &r) && !r);
 	assert(GetParam(7, 14, &r) && !r);
 	GetParam(7, 99, &r);
@@ -737,11 +737,22 @@ TestBusy(void)
 		assert(REQ(41, NDRM_CMD_GEM_CLOSE, Gc) == 0);
 		assert(REQ(41, NDRM_CMD_GEM_CLOSE, Gc) == -NDRM_ENOENT);
 	}
-	assert(Stats().Buffers == Buffers && Stats().Mapped == 3);
+	assert(Stats().Buffers == Buffers && Stats().Mapped == 4);
+	{
+		NDRM_MMAP M = { X.I.map_handle, 0 };
+		assert(REQ(41, NDRM_CMD_MMAP, M) == -NDRM_ENOENT);
+	}
 	Gm.Paused = 0;
 	GmRunChannel((u32)C.Chan);
 	assert(Prep(41, F.I.handle, 0) == 0 && Rd(&F, 0) == 5);
-	assert(Stats().Buffers == Buffers - 1);
+	/* Idle, but still mapped (Mesa unmaps after closing): kept. */
+	assert(Stats().Buffers == Buffers);
+	{
+		NDRM_MUNMAP Mu = { (u64)(uintptr_t)X.Cpu };
+		assert(REQ(41, NDRM_CMD_MUNMAP, Mu) == 0);
+		assert(REQ(41, NDRM_CMD_MUNMAP, Mu) == -NDRM_EINVAL);
+	}
+	assert(Stats().Buffers == Buffers - 1 && Stats().Mapped == 3);
 
 	/* A channel that stops making progress is declared hung. */
 	Gm.Paused = 1;
@@ -807,9 +818,30 @@ TestExhaustion(void)
 	printf("exhaustion: ok\n");
 }
 
+/* The BAR1 pages a CPU mapping borrows go back; the surfaces never move. */
+static void
+TestBar1(void)
+{
+	u64 V;
+	u32 Off = 0x02000000;
+
+	Up();
+	assert(nv_bar1_map(&Disp, Off, USER_HEAP + 0x5000, 0x2000) == 0);
+	assert(SimBar1Translate(S, Off + 0x1004, &V) && V == USER_HEAP + 0x6004);
+	assert(nv_bar1_unmap(&Disp, Off, 0x2000) == 0);
+	assert(!SimBar1Translate(S, Off, &V) && !SimBar1Translate(S, Off + 0x1000, &V));
+	assert(nv_bar1_unmap(&Disp, 0, 0x1000) == -EINVAL);          /* scanout */
+	assert(nv_bar1_unmap(&Disp, Off, 0x800) == -EINVAL);
+	assert(nv_bar1_unmap(&Disp, Disp.bar1_size, 0x1000) == -EINVAL); /* past the limit */
+	assert(SimBar1Translate(S, 0, &V) && V == NV_SURFACE_VRAM);
+	Down();
+	printf("bar1: ok\n");
+}
+
 int
 main(void)
 {
+	TestBar1();
 	TestMesaFlow();
 	TestRefusals();
 	TestIsolation();

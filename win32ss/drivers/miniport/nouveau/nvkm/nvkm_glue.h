@@ -62,6 +62,7 @@ int nv_connectors(struct nvkm_device *, struct nv_connector *, int max);
 
 /* Map more VRAM into BAR1 above what the display mapped (disp_nv50.c). */
 int nv_bar1_map(struct nv_disp *, u32 offset, u64 vram, u32 size);
+int nv_bar1_unmap(struct nv_disp *, u32 offset, u32 size);
 u32 nv_vram_rd32(struct nv_disp *, u64 addr);
 void nv_vram_wr32(struct nv_disp *, u64 addr, u32 data);
 void nv_flush(struct nv_disp *);
