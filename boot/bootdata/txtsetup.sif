@@ -90,7 +90,6 @@ FreeSysPartDiskSpace = 450
 [SourceDisksFiles]
 nmidebug.sys = 1,,,,,,x,4,,,,1,4
 sacdrv.sys   = 1,,,,,,x,4,,,,1,4
-acpi.sys     = 1,,,,,,x,4,,,,1,4
 ;uniata.sys   = 1,,,,,,x,4,,,,1,4
 atapi.sys    = 1,,,,,,x,4,,,,1,4
 buslogic.sys = 1,,,,,,x,4,,,,1,4
@@ -138,8 +137,7 @@ l_intl.nls   = 1,,,,,,,2,,,,1,2
 pci.sys      = 1,,,,,,x,4,,,,1,4
 scsiport.sys = 1,,,,,,,4,,,,1,4
 storport.sys = 1,,,,,,,4,,,,1,4
-stornvme.sys = 1,,,,,,x,4,,,,1,4
-storahci.sys = 1,,,,,,,4,,,,1,4
+storahci.sys = 1,,,,,,x,4,,,,1,4
 stornvme.sys = 1,,,,,,x,4,,,,1,4
 fastfat.sys  = 1,,,,,,x,4,,,,1,4
 ntfs.sys     = 1,,,,,,x,4,,,,1,4
@@ -147,6 +145,7 @@ ntfs.sys     = 1,,,,,,x,4,,,,1,4
 ramdisk.sys  = 1,,,,,,x,4,,,,1,4
 pciide.sys   = 1,,,,,,x,4,,,,1,4
 pciidex.sys  = 1,,,,,,,4,,,,1,4
+pcix.sys     = 1,,,,,,,4,,,,1,4
 pcmcia.sys   = 1,,,,,,,4,,,,1,4
 swenum.sys   = 1,,,,,,,4,,,,1,4
 ntdll.dll    = 1,,,,,,,2,,,,1,2
@@ -159,6 +158,7 @@ wdfldr.sys   = 1,,,,,,,4,,,,1,4
 wdf01000.sys = 1,,,,,,x,4,,,,1,4
 
 [SourceDisksFiles.x86]
+acpi.sys     = 1,,,,,,,4,1,,,1,4
 legide.sys   = 1,,,,,,,4,,,,1,4
 
 [SourceDisksFiles.amd64]
@@ -166,7 +166,6 @@ acpi.sys     = 1,,,,,,x,4,,,,1,4
 
 [SourceDisksFiles.arm64]
 acpi.sys     = 1,,,,,,x,4,,,,1,4
-storahci.sys = 1,,,,,,x,4,,,,1,4
 
 ;
 ; The [SystemPartitionFiles] section lists all the files
@@ -189,8 +188,6 @@ PCI\CC_0101 = pciide
 PCI\CC_0104 = pciide
 PCI\CC_0105 = pciide
 PCI\CC_0106 = pciide
-;PCI\CC_0106 = storahci
-PCI\CC_010802 = stornvme
 PCI\CC_010601 = storahci
 PCI\CC_010802 = stornvme
 PCI\VEN_1AF4&DEV_1001 = viostor
@@ -246,7 +243,6 @@ atapi = atapi.sys
 atapi = atapi.sys
 buslogic = buslogic.sys
 storahci = storahci.sys
-stornvme = stornvme.sys
 viostor = viostor.sys
 stornvme = stornvme.sys
 disk = disk.sys
