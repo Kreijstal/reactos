@@ -31,6 +31,10 @@
 /* Rectangles that a display drew on its own (see MultiStaleAdd) */
 #define MULTI_MAX_STALE 16
 
+/* Capabilities that only a single device can have: the pointer cannot move
+ * or change shape while the desktop is drawn on, and there is no panning */
+#define MULTI_SINGLE_DEVICE_CAPS (GCAPS_ASYNCCHANGE | GCAPS_ASYNCMOVE | GCAPS_PANNING)
+
 #define MULTI_HOOKS (HOOK_BITBLT | HOOK_COPYBITS | HOOK_STRETCHBLTROP | \
                      HOOK_LINETO | HOOK_ALPHABLEND | HOOK_GRADIENTFILL | \
                      HOOK_TRANSPARENTBLT)
@@ -487,6 +491,7 @@ MultiEnablePDEV(
     PMDEVOBJ pmdev = (PMDEVOBJ)pdm;
     PPDEVOBJ ppdevPrimary;
     PMULTIPDEV pmpdev;
+    FLONG flCaps = (FLONG)-1, flCaps2 = (FLONG)-1;
     ULONG i;
 
     ASSERT(pmdev->cDev > 1);
@@ -506,16 +511,23 @@ MultiEnablePDEV(
     {
         pmpdev->aDisplays[i].ppdev = pmdev->dev[i].ppdev;
         pmpdev->aDisplays[i].rcl = pmdev->dev[i].rcl;
+
+        /* The desktop can do what all of its displays can do */
+        flCaps &= pmdev->dev[i].ppdev->devinfo.flGraphicsCaps;
+        flCaps2 &= pmdev->dev[i].ppdev->devinfo.flGraphicsCaps2;
     }
     MDEVOBJ_vGetDesktopSize(pmdev, &pmpdev->szlDesktop);
 
-    /* The desktop has the capabilities and the pixel format of the primary
-     * display. GDI reports the resolution of the primary display, like
-     * Windows does; the surface covers the whole desktop. */
+    /* The desktop has the pixel format of the primary display, and the
+     * capabilities that all displays share, as on Windows. GDI reports the
+     * resolution of the primary display, like Windows does; the surface
+     * covers the whole desktop. */
     RtlCopyMemory(pdevcaps, &ppdevPrimary->gdiinfo, min(cjCaps, sizeof(GDIINFO)));
     RtlCopyMemory(pdi, &ppdevPrimary->devinfo, min(cjDevInfo, sizeof(DEVINFO)));
-    pdi->flGraphicsCaps &= ~GCAPS_PANNING;
-    pdi->flGraphicsCaps2 &= ~(GCAPS2_SYNCFLUSH | GCAPS2_SYNCTIMER);
+    pdi->flGraphicsCaps = flCaps & ~MULTI_SINGLE_DEVICE_CAPS;
+    if (ppdevPrimary->devinfo.flGraphicsCaps & GCAPS_PALMANAGED)
+        pdi->flGraphicsCaps |= GCAPS_PALMANAGED | GCAPS_COLOR_DITHER;
+    pdi->flGraphicsCaps2 = flCaps2 & ~(GCAPS2_SYNCFLUSH | GCAPS2_SYNCTIMER);
     pmpdev->iBitmapFormat = pdi->iDitherFormat;
 
     DPRINT("MultiEnablePDEV: %lu displays, desktop %ldx%ld\n",
