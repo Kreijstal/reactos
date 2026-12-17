@@ -98,6 +98,61 @@ MMU, FECS/GPCCS, PFIFO, M2MF and the 3D clear, including injected faults.
 `nvkm/gr_tables.py` regenerates `nvkm/gr_gf100_tables.h` from a Linux
 checkout.
 
+## Mesa nvc0: the nouveau kernel ABI subset
+
+After a passing self-test, `nouveau_drm.c` serves `drm/ndrm.c`, the part of
+the Linux v6.6 nouveau kernel ABI that Mesa 25.0.7's nvc0 driver uses
+(drmGetVersion 1.4.0, NVIF device/info/sclass/objects, GETPARAM, channels,
+GEM_NEW/INFO/CLOSE/CPU_PREP, mmap, GEM_PUSHBUF). Requests come from
+`rosmesa.dll` through the display driver's escape (the radeonfb transport,
+IOCTL 0x987, protocol `NVD1`).
+
+- Every process gets its own GPU address space per channel. It holds the
+  ring pages, the PGRAPH context and that process's buffers only.
+- Buffers come from VRAM above the 64 MiB kernel heap, up to 1 MiB below
+  the top. They are zeroed before use.
+- A CPU mapping borrows pages of BAR1 above USERD and is mapped
+  write-combined into the process.
+- A process's channels, buffers and mappings go when it exits.
+- After every submission a semaphore release fences the work.
+- Software methods on the GF100 software object are skipped, polled.
+
+An MMU fault, a PGRAPH error, an unhandled PBDMA error or 2 s without
+fence progress stops all further work: the device answers ENODEV until
+the next boot, and the boot log shows `drm: device lost` with the
+fault registers. The display keeps scanning out.
+
+`Services\nouveau\Parameters\Drm` (REG_DWORD, default 1) set to 0 keeps
+the engines to the self-test.
+
+`test_ndrm.c` runs Mesa's request sequence on the GF114 model to pixels
+read back through the mapping, every refusal, isolation between processes
+by handle and by GPU address, busy and closed buffers, hangs and process
+exit:
+
+```sh
+cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare \
+    -Wno-unused-function -fsanitize=address,undefined test_ndrm.c -o /tmp/nvndrm -lm &&
+/tmp/nvndrm
+```
+
+On the Mesa side, `mesa/nvdrm/` is libdrm for the nouveau winsys (names
+prefixed so that rosmesa.dll can hold radeon's rosdrm too), and
+`mesa/patches/` builds the nvc0 driver into the WGL ICD next to r600 and
+softpipe. `mesa/test-nvc0-wine.sh` runs `mesa/nvc0-gl.c` under Wine
+against `mesa/nvdrm/model.c`, the same `drm/ndrm.c` on the GF114 model;
+`nvc0-gl.exe` is also the test to run on the GTX 560 Ti. In a graphical
+session, with rosmesa.dll from `../radeon/mesa/build.sh`:
+
+```sh
+mesa/test-nvc0-wine.sh build_nt10 WORKDIR/rosmesa.dll 10
+```
+
+It passes only if nvc0-gl prints PASS (renderer NVCE, clears read back,
+fenced submissions, no rejection, device not lost), nothing crashes, and
+the model reports the device not lost and no violation (the GPU never
+read a page the process changed after the kernel's last flush).
+
 ## Optional Mesa 3D build
 
 Use a configured amd64 ReactOS build directory. The Mesa build requires
