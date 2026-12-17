@@ -77,8 +77,12 @@ typedef unsigned char bool;
 #undef MAX
 #undef MIN
 
-/* Diagnostics go to one sink; the formats are Linux's. */
-#ifdef __GNUC__
+/* Diagnostics go to one sink; the formats are Linux's. The sink is
+ * vDbgPrintEx, whose formatter takes C99 %ll, so check them as such: GCC's
+ * plain printf archetype means ms_printf on i386 MinGW, which rejects %ll. */
+#if defined(__GNUC__) && !defined(__clang__)
+void RcsLog(const char *Format, ...) __attribute__((format(gnu_printf, 1, 2)));
+#elif defined(__GNUC__)
 void RcsLog(const char *Format, ...) __attribute__((format(printf, 1, 2)));
 #else
 void RcsLog(const char *Format, ...);
