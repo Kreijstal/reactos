@@ -137,7 +137,7 @@ l_intl.nls   = 1,,,,,,,2,,,,1,2
 pci.sys      = 1,,,,,,x,4,,,,1,4
 scsiport.sys = 1,,,,,,,4,,,,1,4
 storport.sys = 1,,,,,,,4,,,,1,4
-storahci.sys = 1,,,,,,,4,,,,1,4
+storahci.sys = 1,,,,,,x,4,,,,1,4
 stornvme.sys = 1,,,,,,x,4,,,,1,4
 fastfat.sys  = 1,,,,,,x,4,,,,1,4
 ntfs.sys     = 1,,,,,,x,4,,,,1,4
@@ -166,7 +166,6 @@ acpi.sys     = 1,,,,,,x,4,,,,1,4
 
 [SourceDisksFiles.arm64]
 acpi.sys     = 1,,,,,,x,4,,,,1,4
-storahci.sys = 1,,,,,,x,4,,,,1,4
 
 ;
 ; The [SystemPartitionFiles] section lists all the files
