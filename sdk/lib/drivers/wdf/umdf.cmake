@@ -109,6 +109,11 @@ target_include_directories(wudfx02000 BEFORE
 
 target_link_libraries(wudfx02000 uuid cpprt)
 add_importlibs(wudfx02000 advapi32 rpcrt4 msvcrt kernel32 ntdll)
+# kernel32 exports the Vista thread pool, GetTickCount64 and CancelIoEx
+# only from NT6; older export versions get them from kernel32_vista
+if(DLL_EXPORT_VERSION LESS 0x600)
+    add_importlibs(wudfx02000 kernel32_vista)
+endif()
 add_cd_file(TARGET wudfx02000 DESTINATION reactos/system32 FOR all)
 
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")

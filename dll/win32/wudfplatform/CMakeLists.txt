@@ -37,5 +37,10 @@ target_include_directories(wudfplatform BEFORE
 
 target_link_libraries(wudfplatform uuid cpprt)
 add_importlibs(wudfplatform advapi32 rpcrt4 version setupapi msvcrt kernel32 ntdll)
+# kernel32 exports the Vista thread pool, GetTickCount64 and CancelIoEx
+# only from NT6; older export versions get them from kernel32_vista
+if(DLL_EXPORT_VERSION LESS 0x600)
+    add_importlibs(wudfplatform kernel32_vista)
+endif()
 add_pch(wudfplatform platformp.h guid.cpp)
 add_cd_file(TARGET wudfplatform DESTINATION reactos/system32 FOR all)

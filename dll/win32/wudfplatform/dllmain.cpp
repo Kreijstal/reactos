@@ -262,8 +262,13 @@ DllGetClassObject(
 
 }
 
-/* Exported under its C++ name, ordinal 1 */
+/* Exported under its C++ name, ordinal 1. spec2def forwards that name to
+ * this C function for GCC, but drops C++ redirections for the MS linker,
+ * which binds the export to the decorated name itself: there it has to be
+ * the C++ function. */
+#ifndef _MSC_VER
 extern "C"
+#endif
 HRESULT
 NTAPI
 GetPlatformObject(
