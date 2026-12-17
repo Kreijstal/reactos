@@ -14,14 +14,12 @@
  *       zero = end it. Either way cdd presents the current frame and acks so
  *       the compositor can pace itself. Returns 1.
  *
- * The optional Mesa build also answers OpenGL driver queries. Other
- * escapes return zero.
+ * OpenGL driver queries name the RosMesa ICD; opengl32 draws in software
+ * when the image has none. Other escapes return zero.
  */
 
 #include "cdd.h"
-#ifdef CDD_MESA
 #include "../rosmesa.h"
-#endif
 
 ULONG APIENTRY
 RcddEscape(
@@ -38,17 +36,12 @@ RcddEscape(
    if (pso == NULL || pso->dhpdev == NULL)
       return 0;
 
-#ifdef CDD_MESA
    if (iEsc == OPENGL_GETINFO || iEsc == QUERYESCSUPPORT)
    {
       ULONG result = RosMesaEscape(pso, iEsc, cjIn, pvIn, cjOut, pvOut);
       if (result || iEsc == OPENGL_GETINFO)
          return result;
    }
-#else
-   UNREFERENCED_PARAMETER(cjOut);
-   UNREFERENCED_PARAMETER(pvOut);
-#endif
 
    ppdev = (PRCDD_PDEV)pso->dhpdev;
 

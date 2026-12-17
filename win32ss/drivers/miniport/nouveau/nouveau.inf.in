@@ -25,12 +25,12 @@ AddReg=Nouveau_Settings
 nouveau.sys
 
 [DisplayFiles]
-@NV_DISPLAY@.dll@NV_ICD_FILE@
+framebuf.dll
 
 [Nouveau_Settings]
-HKR,,InstalledDisplayDrivers,0x00010000,@NV_DISPLAY@
+HKR,,InstalledDisplayDrivers,0x00010000,framebuf
 HKR,,OpenGLDriver,0x00000000,RosMesa
-HKR,,VgaCompatible,0x00010001,0@NV_ICD_REG@
+HKR,,VgaCompatible,0x00010001,0
 
 [Nouveau_Install.Services]
 AddService=nouveau,0x00000002,Nouveau_Service
