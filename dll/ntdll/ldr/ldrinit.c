@@ -727,15 +727,11 @@ LdrpInitializeThread(IN PCONTEXT Context)
 #endif
         }
         
-#ifdef ENABLE_FEX_ARM64EC
-        /* The guest simulation loop does not return. */
+        /* The 32-bit thread does not come back: do not keep the loader
+           lock, or no other thread of the process gets initialized. */
         RtlLeaveCriticalSection(&LdrpLoaderLock);
         LdrpWow64LdrpInitialize(Context);
         return;
-#else
-        LdrpWow64LdrpInitialize(Context);
-        goto Exit;
-#endif
     }
 #endif
 
