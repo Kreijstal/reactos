@@ -12,6 +12,12 @@
  * and pixel format. The displays keep their own surfaces and drivers: the
  * pointer is drawn by the display under it, a palette goes to every display,
  * and mode assertions go to every display.
+ *
+ * Escapes go to every display, but those of OpenGL and WNDOBJ_SETUP, which
+ * GDI sends to the display that the window is on (MultiFindDisplay), as
+ * Windows does. A driver may then draw in the window on its own, without
+ * GDI: what the window shows on that display is newer than the desktop
+ * surface until it is read back (MultiStaleAdd).
  */
 
 /* INCLUDES *******************************************************************/
@@ -21,6 +27,9 @@
 #include <debug.h>
 
 #define TAG_MULTI 'tluM'
+
+/* Rectangles that a display drew on its own (see MultiStaleAdd) */
+#define MULTI_MAX_STALE 16
 
 #define MULTI_HOOKS (HOOK_BITBLT | HOOK_COPYBITS | HOOK_STRETCHBLTROP | \
                      HOOK_LINETO | HOOK_ALPHABLEND | HOOK_GRADIENTFILL | \
@@ -42,6 +51,8 @@ typedef struct _MULTIPDEV
     HSURF hsurf;          /* Desktop surface handed to GDI, hooked */
     HSURF hsurfShadow;    /* The same bits, not hooked: we draw on it */
     SURFOBJ *psoShadow;
+    RECTL arclStale[MULTI_MAX_STALE]; /* Desktop coordinates, under the PDEV lock */
+    ULONG cStale;
     ULONG cDisplays;
     MULTIDISPLAY aDisplays[ANYSIZE_ARRAY];
 } MULTIPDEV, *PMULTIPDEV;
@@ -208,6 +219,238 @@ MultiUpdateDisplays(
 
         EngReleaseSemaphore(ppdev->hsemDevLock);
     }
+}
+
+/* STALE RECTANGLES ***********************************************************/
+
+static
+BOOL
+MultiContains(
+    _In_ const RECTL *prclOuter,
+    _In_ const RECTL *prclInner)
+{
+    return prclOuter->left <= prclInner->left && prclOuter->top <= prclInner->top &&
+           prclOuter->right >= prclInner->right && prclOuter->bottom >= prclInner->bottom;
+}
+
+/* Too many rectangles: one around them all is also correct */
+static
+VOID
+MultiStaleMerge(
+    _Inout_ PMULTIPDEV pmpdev,
+    _In_ const RECTL *prcl)
+{
+    RECTL rclAll = *prcl;
+    ULONG i;
+
+    for (i = 0; i < pmpdev->cStale; i++)
+        RECTL_bUnionRect(&rclAll, &rclAll, &pmpdev->arclStale[i]);
+    pmpdev->arclStale[0] = rclAll;
+    pmpdev->cStale = 1;
+}
+
+static
+VOID
+MultiStaleInsert(
+    _Inout_ PMULTIPDEV pmpdev,
+    _In_ const RECTL *prcl)
+{
+    ULONG i, cKept = 0;
+
+    for (i = 0; i < pmpdev->cStale; i++)
+    {
+        if (MultiContains(&pmpdev->arclStale[i], prcl))
+            return;
+    }
+
+    /* The same window again and again: drop what the new rectangle covers */
+    for (i = 0; i < pmpdev->cStale; i++)
+    {
+        if (!MultiContains(prcl, &pmpdev->arclStale[i]))
+            pmpdev->arclStale[cKept++] = pmpdev->arclStale[i];
+    }
+    pmpdev->cStale = cKept;
+
+    if (cKept == MULTI_MAX_STALE)
+        MultiStaleMerge(pmpdev, prcl);
+    else
+        pmpdev->arclStale[pmpdev->cStale++] = *prcl;
+}
+
+/* Copy what the displays show in prcl (desktop coordinates) to the desktop
+ * surface. Through each display's own driver: a driver with a shadow of its
+ * own brings that up to date first. */
+static
+VOID
+MultiReadBack(
+    _In_ PMULTIPDEV pmpdev,
+    _In_ const RECTL *prcl)
+{
+    RECTL rclDesktop, rclDisplay;
+    POINTL ptlSrc;
+    PPDEVOBJ ppdev;
+    PSURFACE psurfShadow, psurfDisplay;
+    EXLATEOBJ exlo;
+    BOOL bHide;
+    ULONG i;
+
+    psurfShadow = CONTAINING_RECORD(pmpdev->psoShadow, SURFACE, SurfObj);
+
+    for (i = 0; i < pmpdev->cDisplays; i++)
+    {
+        PMULTIDISPLAY pdisp = &pmpdev->aDisplays[i];
+
+        if (!RECTL_bIntersectRect(&rclDesktop, prcl, &pdisp->rcl))
+            continue;
+
+        ppdev = pdisp->ppdev;
+        EngAcquireSemaphore(ppdev->hsemDevLock);
+
+        if (!(ppdev->flFlags & PDEV_DISABLED) && ppdev->pSurface)
+        {
+            psurfDisplay = ppdev->pSurface;
+            rclDisplay = rclDesktop;
+            RECTL_vOffsetRect(&rclDisplay, -pdisp->rcl.left, -pdisp->rcl.top);
+            ptlSrc.x = rclDisplay.left;
+            ptlSrc.y = rclDisplay.top;
+
+            /* Not the software pointer that the display draws on itself */
+            bHide = pdisp->bPointer &&
+                    (ppdev->flFlags & PDEV_SOFTWARE_POINTER) &&
+                    ppdev->Pointer.Exclude.right != -1 &&
+                    ppdev->Pointer.Exclude.left < rclDisplay.right &&
+                    ppdev->Pointer.Exclude.right > rclDisplay.left &&
+                    ppdev->Pointer.Exclude.top < rclDisplay.bottom &&
+                    ppdev->Pointer.Exclude.bottom > rclDisplay.top;
+            if (bHide)
+                EngMovePointer(&psurfDisplay->SurfObj, -1, -1, NULL);
+
+            EXLATEOBJ_vInitialize(&exlo, psurfDisplay->ppal, psurfShadow->ppal, 0, 0, 0);
+            IntEngBitBlt(pmpdev->psoShadow,
+                         &psurfDisplay->SurfObj,
+                         NULL,
+                         NULL,
+                         &exlo.xlo,
+                         &rclDesktop,
+                         &ptlSrc,
+                         NULL,
+                         NULL,
+                         NULL,
+                         ROP4_SRCCOPY);
+            EXLATEOBJ_vCleanup(&exlo);
+
+            if (bHide)
+            {
+                EngMovePointer(&psurfDisplay->SurfObj,
+                               pdisp->ptlPointer.x,
+                               pdisp->ptlPointer.y,
+                               &ppdev->Pointer.Exclude);
+            }
+        }
+
+        EngReleaseSemaphore(ppdev->hsemDevLock);
+    }
+}
+
+/* Bring the desktop surface level with the displays inside prcl (and the
+ * bounds of a non-trivial clip) before GDI reads or draws there */
+static
+VOID
+MultiStaleSync(
+    _Inout_ PMULTIPDEV pmpdev,
+    _In_ const RECTL *prcl,
+    _In_opt_ CLIPOBJ *pco)
+{
+    RECTL rclArea, rclPart, arclLeft[MULTI_MAX_STALE * 4];
+    ULONG i, cLeft = 0;
+
+    if (!pmpdev->cStale)
+        return;
+
+    rclArea.left = min(prcl->left, prcl->right);
+    rclArea.right = max(prcl->left, prcl->right);
+    rclArea.top = min(prcl->top, prcl->bottom);
+    rclArea.bottom = max(prcl->top, prcl->bottom);
+    if (pco && pco->iDComplexity != DC_TRIVIAL &&
+        !RECTL_bIntersectRect(&rclArea, &rclArea, &pco->rclBounds))
+    {
+        return;
+    }
+
+    for (i = 0; i < pmpdev->cStale; i++)
+    {
+        const RECTL *prclStale = &pmpdev->arclStale[i];
+
+        if (!RECTL_bIntersectRect(&rclPart, prclStale, &rclArea))
+        {
+            arclLeft[cLeft++] = *prclStale;
+            continue;
+        }
+
+        MultiReadBack(pmpdev, &rclPart);
+
+        /* What is left of it: the bands above and below, then beside */
+        if (prclStale->top < rclPart.top)
+            RECTL_vSetRect(&arclLeft[cLeft++], prclStale->left, prclStale->top, prclStale->right, rclPart.top);
+        if (rclPart.bottom < prclStale->bottom)
+            RECTL_vSetRect(&arclLeft[cLeft++], prclStale->left, rclPart.bottom, prclStale->right, prclStale->bottom);
+        if (prclStale->left < rclPart.left)
+            RECTL_vSetRect(&arclLeft[cLeft++], prclStale->left, rclPart.top, rclPart.left, rclPart.bottom);
+        if (rclPart.right < prclStale->right)
+            RECTL_vSetRect(&arclLeft[cLeft++], rclPart.right, rclPart.top, prclStale->right, rclPart.bottom);
+    }
+
+    pmpdev->cStale = 0;
+    for (i = 0; i < cLeft; i++)
+        MultiStaleInsert(pmpdev, &arclLeft[i]);
+}
+
+static
+VOID
+MultiStaleSyncAll(
+    _Inout_ PMULTIPDEV pmpdev)
+{
+    RECTL rcl;
+
+    rcl.left = rcl.top = 0;
+    rcl.right = pmpdev->szlDesktop.cx;
+    rcl.bottom = pmpdev->szlDesktop.cy;
+    MultiStaleSync(pmpdev, &rcl, NULL);
+}
+
+/* GDI is about to draw on prcl of pso, or read from it */
+static
+VOID
+MultiSyncSurface(
+    _In_opt_ SURFOBJ *pso,
+    _In_opt_ const RECTL *prcl,
+    _In_opt_ CLIPOBJ *pco)
+{
+    PMULTIPDEV pmpdev = MultiFromSurface(pso);
+
+    if (pmpdev && prcl)
+        MultiStaleSync(pmpdev, prcl, pco);
+}
+
+/* GDI is about to read a source as large as prclTrg, from pptlSrc on */
+static
+VOID
+MultiSyncSource(
+    _In_opt_ SURFOBJ *psoSrc,
+    _In_opt_ const POINTL *pptlSrc,
+    _In_ const RECTL *prclTrg)
+{
+    PMULTIPDEV pmpdev = MultiFromSurface(psoSrc);
+    RECTL rcl;
+
+    if (!pmpdev || !pptlSrc)
+        return;
+
+    rcl.left = pptlSrc->x;
+    rcl.top = pptlSrc->y;
+    rcl.right = pptlSrc->x + abs(prclTrg->right - prclTrg->left);
+    rcl.bottom = pptlSrc->y + abs(prclTrg->bottom - prclTrg->top);
+    MultiStaleSync(pmpdev, &rcl, NULL);
 }
 
 static
@@ -391,6 +634,10 @@ MultiAssertMode(
     PPDEVOBJ ppdev;
     BOOL bResult = TRUE;
     ULONG i, j;
+
+    /* Keep what the displays drew on their own while they are still ours */
+    if (!bEnable && pmpdev->psoShadow)
+        MultiStaleSyncAll(pmpdev);
 
     for (i = 0; i < pmpdev->cDisplays; i++)
     {
@@ -604,6 +851,121 @@ MultiMovePointer(
     MultiNoExclude(prcl);
 }
 
+/* ESCAPES ********************************************************************/
+
+/* Escapes that GDI sends to the display a window is on, not to the desktop */
+static
+BOOL
+MultiIsWindowEscape(
+    _In_ ULONG iEsc)
+{
+    return iEsc == OPENGL_CMD || iEsc == OPENGL_GETINFO || iEsc == WNDOBJ_SETUP;
+}
+
+/* Every display gets the escape; the result is the last that is not zero.
+ * The window escapes go to a display, never here (MultiFindDisplay). */
+ULONG
+APIENTRY
+MultiEscape(
+    _In_ SURFOBJ *pso,
+    _In_ ULONG iEsc,
+    _In_ ULONG cjIn,
+    _In_bytecount_(cjIn) PVOID pvIn,
+    _In_ ULONG cjOut,
+    _Out_bytecap_(cjOut) PVOID pvOut)
+{
+    PMULTIPDEV pmpdev = MultiFromSurface(pso);
+    PPDEVOBJ ppdev;
+    ULONG i, ulResult = 0, ulDisplay;
+
+    /* Not for a bitmap of the desktop's format */
+    if (!pmpdev || MultiIsWindowEscape(iEsc))
+        return 0;
+
+    for (i = 0; i < pmpdev->cDisplays; i++)
+    {
+        ppdev = pmpdev->aDisplays[i].ppdev;
+        if (!ppdev->pfn.Escape)
+            continue;
+
+        EngAcquireSemaphore(ppdev->hsemDevLock);
+        if (ppdev->pSurface)
+        {
+            ulDisplay = ppdev->pfn.Escape(&ppdev->pSurface->SurfObj, iEsc, cjIn, pvIn, cjOut, pvOut);
+            if (ulDisplay)
+                ulResult = ulDisplay;
+        }
+        EngReleaseSemaphore(ppdev->hsemDevLock);
+    }
+
+    return ulResult;
+}
+
+PPDEVOBJ
+MultiFindDisplay(
+    _In_ PPDEVOBJ ppdevMeta,
+    _In_ const RECTL *prclWindow,
+    _In_opt_ PPDEVOBJ ppdevTracking)
+{
+    PMULTIPDEV pmpdev;
+    PPDEVOBJ ppdevFound = NULL;
+    RECTL rcl;
+    ULONG i, cFound = 0;
+
+    ASSERT(ppdevMeta->flFlags & PDEV_META_DEVICE);
+    pmpdev = (PMULTIPDEV)ppdevMeta->dhpdev;
+    if (!pmpdev)
+        return NULL;
+
+    /* A display that tracks the window keeps it */
+    for (i = 0; ppdevTracking && i < pmpdev->cDisplays; i++)
+    {
+        if (pmpdev->aDisplays[i].ppdev == ppdevTracking)
+            return ppdevTracking;
+    }
+
+    for (i = 0; i < pmpdev->cDisplays; i++)
+    {
+        PMULTIDISPLAY pdisp = &pmpdev->aDisplays[i];
+
+        if (MultiContains(&pdisp->rcl, prclWindow))
+            return pdisp->ppdev;
+        if (RECTL_bIntersectRect(&rcl, &pdisp->rcl, prclWindow))
+        {
+            ppdevFound = pdisp->ppdev;
+            cFound++;
+        }
+    }
+
+    /* On several displays, there is none to ask */
+    return (cFound == 1) ? ppdevFound : NULL;
+}
+
+VOID
+MultiStaleAdd(
+    _In_ PPDEVOBJ ppdevMeta,
+    _In_ PPDEVOBJ ppdevDisplay,
+    _In_ const RECTL *prcl)
+{
+    PMULTIPDEV pmpdev;
+    RECTL rcl;
+    ULONG i;
+
+    ASSERT(ppdevMeta->flFlags & PDEV_META_DEVICE);
+    pmpdev = (PMULTIPDEV)ppdevMeta->dhpdev;
+    if (!pmpdev || !pmpdev->psoShadow)
+        return;
+
+    for (i = 0; i < pmpdev->cDisplays; i++)
+    {
+        if (pmpdev->aDisplays[i].ppdev != ppdevDisplay)
+            continue;
+        if (RECTL_bIntersectRect(&rcl, prcl, &pmpdev->aDisplays[i].rcl))
+            MultiStaleInsert(pmpdev, &rcl);
+        return;
+    }
+}
+
 /* DRAWING ********************************************************************/
 
 BOOL
@@ -623,6 +985,8 @@ MultiBitBlt(
 {
     BOOL bResult;
 
+    MultiSyncSurface(psoTrg, prclTrg, pco);
+    MultiSyncSource(psoSrc, pptlSrc, prclTrg);
     bResult = EngBitBlt(MultiShadow(psoTrg), MultiShadow(psoSrc), psoMask, pco, pxlo,
                         prclTrg, pptlSrc, pptlMask, pbo, pptlBrush, rop4);
     if (bResult)
@@ -645,6 +1009,8 @@ MultiCopyBits(
 
     /* Called with our surface as the source too, when GDI copies from the
      * desktop to a bitmap of another device */
+    MultiSyncSurface(psoDest, prclDest, pco);
+    MultiSyncSource(psoSrc, pptlSrc, prclDest);
     bResult = EngCopyBits(MultiShadow(psoDest), MultiShadow(psoSrc), pco, pxlo, prclDest, pptlSrc);
     if (bResult)
         MultiUpdateTarget(psoDest, prclDest, pco);
@@ -671,6 +1037,8 @@ MultiStretchBltROP(
 {
     BOOL bResult;
 
+    MultiSyncSurface(psoTrg, prclDest, pco);
+    MultiSyncSurface(psoSrc, prclSrc, NULL);
     bResult = EngStretchBltROP(MultiShadow(psoTrg), MultiShadow(psoSrc), psoMask, pco, pxlo,
                                pca, pptlHTOrg, prclDest, prclSrc, pptlMask, iMode, pbo, rop4);
     if (bResult)
@@ -695,16 +1063,15 @@ MultiLineTo(
     RECTL rcl;
     BOOL bResult;
 
+    /* The line covers both of its ends */
+    rcl.left = min(x1, x2);
+    rcl.top = min(y1, y2);
+    rcl.right = max(x1, x2) + 1;
+    rcl.bottom = max(y1, y2) + 1;
+    MultiSyncSurface(pso, &rcl, pco);
     bResult = EngLineTo(MultiShadow(pso), pco, pbo, x1, y1, x2, y2, prclBounds, mix);
     if (bResult)
-    {
-        /* The line covers both of its ends */
-        rcl.left = min(x1, x2);
-        rcl.top = min(y1, y2);
-        rcl.right = max(x1, x2) + 1;
-        rcl.bottom = max(y1, y2) + 1;
         MultiUpdateTarget(pso, &rcl, pco);
-    }
 
     return bResult;
 }
@@ -722,6 +1089,8 @@ MultiAlphaBlend(
 {
     BOOL bResult;
 
+    MultiSyncSurface(psoDest, prclDest, pco);
+    MultiSyncSurface(psoSrc, prclSrc, NULL);
     bResult = EngAlphaBlend(MultiShadow(psoDest), MultiShadow(psoSrc), pco, pxlo,
                             prclDest, prclSrc, pBlendObj);
     if (bResult)
@@ -746,6 +1115,7 @@ MultiGradientFill(
 {
     BOOL bResult;
 
+    MultiSyncSurface(pso, prclExtents, pco);
     bResult = EngGradientFill(MultiShadow(pso), pco, pxlo, pVertex, nVertex, pMesh, nMesh,
                               prclExtents, pptlDitherOrg, ulMode);
     if (bResult)
@@ -768,6 +1138,8 @@ MultiTransparentBlt(
 {
     BOOL bResult;
 
+    MultiSyncSurface(psoDst, prclDst, pco);
+    MultiSyncSurface(psoSrc, prclSrc, NULL);
     bResult = EngTransparentBlt(MultiShadow(psoDst), MultiShadow(psoSrc), pco, pxlo,
                                 prclDst, prclSrc, iTransColor, ulReserved);
     if (bResult)
@@ -787,6 +1159,7 @@ static DRVFN gMultiDrvFn[] =
     { INDEX_DrvSetPalette,      (PFN)MultiSetPalette      },
     { INDEX_DrvSetPointerShape, (PFN)MultiSetPointerShape },
     { INDEX_DrvMovePointer,     (PFN)MultiMovePointer     },
+    { INDEX_DrvEscape,          (PFN)MultiEscape          },
     { INDEX_DrvBitBlt,          (PFN)MultiBitBlt          },
     { INDEX_DrvCopyBits,        (PFN)MultiCopyBits        },
     { INDEX_DrvStretchBltROP,   (PFN)MultiStretchBltROP   },
