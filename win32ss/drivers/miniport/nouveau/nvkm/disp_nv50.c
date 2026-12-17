@@ -205,6 +205,30 @@ nv_bar1_map(struct nv_disp *disp, u32 offset, u64 vram, u32 size)
 	return 0;
 }
 
+/* Take [offset, offset + size) out of BAR1 again; the surfaces stay. */
+int
+nv_bar1_unmap(struct nv_disp *disp, u32 offset, u32 size)
+{
+	struct nvkm_device *device = disp->device;
+	const u64 pt = disp->layout.bar1_inst + 0x1000 + 0x10000;
+	u32 i, end = offset + size;
+
+	if ((offset | size) & 0xfff || !size || end < offset || end > disp->bar1_size ||
+	    offset < disp->bar1_scanout)
+		return -EINVAL;
+	for (i = offset >> 12; i < end >> 12; i++) {
+		nv_vram_wr32(disp, pt + i * 8 + 0, 0);
+		nv_vram_wr32(disp, pt + i * 8 + 4, 0);
+	}
+	nv_flush(disp);
+	for (i = 0; i < 2000 && !(nvkm_rd32(device, 0x100c80) & 0x00ff0000); i++)
+		udelay_dev(device, 1);
+	nvkm_wr32(device, 0x100cb8, (u32)(((disp->layout.bar1_inst + 0x1000) >> 12) << 4));
+	nvkm_wr32(device, 0x100cbc, 0x80000005);
+	nvkm_wait(device, 0x100c80, 0x00008000, 0x00008000, 2000);
+	return 0;
+}
+
 /******************************************************************************
  * Display instance memory: RAMHT and context DMA objects
  *****************************************************************************/
