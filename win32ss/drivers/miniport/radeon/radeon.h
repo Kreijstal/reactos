@@ -97,6 +97,7 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     ARUBA_DMA Dma;
     ARUBA_GFX Graphics;
     RADEON_DRM *Drm;            /* the KMS subset, once CP0 was kept running */
+    BOOLEAN Gart;               /* Parameters\Gart: try the GART for the KMS subset */
     BOOLEAN UploadRequested;
     BOOLEAN UploadReported, BlitReported;
     ULONG ChipFlags;            /* RADEONFB_IS_IGP */

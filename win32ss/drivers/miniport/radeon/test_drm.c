@@ -153,6 +153,12 @@ static const struct { const u32 *Words; unsigned Dwords; unsigned short Stream; 
 #define IB_OFF 0x10000u
 #define SLOT_DWORDS RDRM_MAX_IB_DWORDS
 #define HEAP_OFF (1u << 20)
+/* With GttOn the top half of the simulated VRAM is the GTT instead: an
+ * identity GART whose pages the CP model reaches like VRAM. */
+#define GTT_VA (VRAM_VA + VRAM_BYTES / 2)
+#define GTT_BYTES (VRAM_BYTES / 2)
+static int GttOn, GttBindFails;
+static unsigned GttBinds, GttUnbinds;
 static ULONG *Vram;
 static ULONG Regs[0x10000 / 4];
 static PM4_CP Cp;
@@ -253,11 +259,14 @@ static int
 OpMap(void *Context, RDRM_BO *Bo, u64 *Address)
 {
     (void)Context;
-    CHECK(Bo->Offset >= HEAP_OFF && Bo->Offset + Bo->Size <= VRAM_BYTES);
+    if (Bo->Gtt)
+        CHECK(Bo->Backing && Bo->Offset - RDRM_GTT_OFFSET + Bo->Size <= GTT_BYTES);
+    else
+        CHECK(Bo->Offset >= HEAP_OFF && Bo->Offset + Bo->Size <= (GttOn ? VRAM_BYTES - GTT_BYTES : VRAM_BYTES));
     if (MapFails)
         return 0;
     ++Maps;
-    *Address = (u64)(uintptr_t)((char *)Vram + Bo->Offset);
+    *Address = Bo->Gtt ? (u64)(uintptr_t)Bo->Backing : (u64)(uintptr_t)((char *)Vram + Bo->Offset);
     return 1;
 }
 
@@ -265,8 +274,46 @@ static void
 OpUnmap(void *Context, RDRM_BO *Bo)
 {
     (void)Context;
-    CHECK(Bo->Address == (u64)(uintptr_t)((char *)Vram + Bo->Offset));
+    CHECK(Bo->Address == (Bo->Gtt ? (u64)(uintptr_t)Bo->Backing : (u64)(uintptr_t)((char *)Vram + Bo->Offset)));
     ++Unmaps;
+}
+
+/* The pages of a GTT buffer: its slice of the top half, zeroed. */
+static int
+OpGttBind(void *Context, RDRM_BO *Bo, u64 Address)
+{
+    (void)Context;
+    CHECK(GttOn && !Bo->Gtt && !Bo->Backing && Bo->Offset >= RDRM_GTT_OFFSET);
+    CHECK(Address == GTT_VA + (Bo->Offset - RDRM_GTT_OFFSET) && Address % 4096 == 0);
+    CHECK(Address + Bo->Size <= GTT_VA + GTT_BYTES);
+    if (GttBindFails)
+    {
+        --GttBindFails;
+        return 0;
+    }
+    Bo->Backing = (char *)Vram + (Address - VRAM_VA);
+    memset(Bo->Backing, 0, Bo->Size);
+    ++GttBinds;
+    return 1;
+}
+
+/* The GPU is done with it: poison the pages so a late use shows. */
+static void
+OpGttUnbind(void *Context, RDRM_BO *Bo)
+{
+    (void)Context;
+    CHECK(Bo->Gtt && Bo->Backing == (char *)Vram + (GTT_VA - VRAM_VA) + (Bo->Offset - RDRM_GTT_OFFSET));
+    CHECK(!Bo->Address);
+    CHECK(!Bo->Fenced || Dev.Lost || (int)(Bo->Fence - Dev.Signaled) <= 0);
+    memset(Bo->Backing, 0xcc, Bo->Size);
+    ++GttUnbinds;
+}
+
+/* The GPU address of a buffer, as the GART places it. */
+static u64
+GpuOf(const RDRM_BO *Bo)
+{
+    return Bo->Gtt ? GTT_VA + (Bo->Offset - RDRM_GTT_OFFSET) : VRAM_VA + Bo->Offset;
 }
 
 static u32
@@ -368,7 +415,8 @@ OpPresent(void *Context, u64 Source, const RDRM_PRESENT *P, const RDRM_RECT *Rec
 }
 
 static const RDRM_OPS Ops = {
-    OpMap, OpUnmap, OpFence, OpSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree, OpPresent
+    OpMap, OpUnmap, OpFence, OpSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree, OpPresent,
+    OpGttBind, OpGttUnbind
 };
 
 /* A GPU that finishes everything at once and runs nothing: for streams
@@ -394,7 +442,7 @@ NoGpuSubmit(void *Context, u32 Slot, const u32 *Ib, u32 Dwords, u32 Sequence)
 }
 
 static const RDRM_OPS NoGpuOps = {
-    OpMap, OpUnmap, NoGpuFence, NoGpuSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree, NULL
+    OpMap, OpUnmap, NoGpuFence, NoGpuSubmit, OpHalt, OpFlush, OpNow, OpPause, OpAlloc, OpFree, NULL, NULL, NULL
 };
 
 static const RDRM_CONFIG Aruba = {
@@ -485,7 +533,7 @@ OracleHook(PM4_CP *Model, ULONG Op, const ULONG *P, ULONG N, int Ib)
         {
             RDRM_BO *Bo = OracleBo(Relocs[k]);
             CHECK(Bo);
-            ULONGLONG Gpu = VRAM_VA + Bo->Offset;
+            ULONGLONG Gpu = GpuOf(Bo);
             if (New - Old == (ULONG)(Gpu >> 8))
             {
                 ULONGLONG Address = (ULONGLONG)New << 8;
@@ -575,7 +623,11 @@ Fresh(void)
     Halted = MapFails = AllocFails = 0;
     HaltWorks = WptrSticks = 1;
     Clock = 1000;
-    RdrmInit(&Dev, &Ops, NULL, &Aruba, VRAM_VA, HEAP_OFF, VRAM_BYTES, 1);
+    RdrmInit(&Dev, &Ops, NULL, &Aruba, VRAM_VA, HEAP_OFF, GttOn ? VRAM_BYTES - GTT_BYTES : VRAM_BYTES, 1);
+    if (GttOn)
+        RdrmEnableGtt(&Dev, GTT_VA, GTT_BYTES);
+    GttBinds = GttUnbinds = 0;
+    GttBindFails = 0;
 }
 
 /* One request through the escape format. */
@@ -969,6 +1021,124 @@ StreamTests(void)
     CHECK(Total >= 6 && !Dev.Bos);
     CHECK(Dev.Stats.Submitted == s && Dev.Stats.Rejected == 0);
     puts("drm: every captured Mesa stream accepted, relocated and executed");
+}
+
+/* With a GART: GTT-only buffers in the GTT, VRAM ones in VRAM, the
+ * radeon_gem_object_create fallback to GTT when VRAM is full, and every
+ * captured stream relocated against both. */
+static void
+GttTests(void)
+{
+    static STREAM_BOS B;
+    RDRM_GEM_INFO G;
+    RDRM_GEM_CREATE C;
+    RDRM_GEM_MMAP M;
+    RDRM_GEM_ARGS A;
+    RDRM_STATS St;
+    RDRM_BO *Bo;
+    u32 a, b, c, d, e;
+    unsigned s, InGtt = 0;
+    u64 Seq;
+    int r;
+
+    GttOn = 1;
+    Fresh();
+    CHECK(Dev.GttBase == GTT_VA && Dev.GttSize == GTT_BYTES);
+    CHECK(Request(1, RDRM_CMD_GEM_INFO, &G, 0, sizeof(G)) == 0);
+    CHECK(G.GartSize == GTT_BYTES && G.VramSize == VRAM_BYTES - GTT_BYTES - HEAP_OFF &&
+          G.VramVisible == G.VramSize);
+
+    a = Create(1, 5000, 0, RADEON_GEM_DOMAIN_GTT);
+    b = Create(1, 4096, 0, RADEON_GEM_DOMAIN_VRAM | RADEON_GEM_DOMAIN_GTT);
+    c = Create(1, 4096, 0, RADEON_GEM_DOMAIN_CPU);
+    CHECK(Find(a)->Gtt && Find(a)->Offset == RDRM_GTT_OFFSET && Find(a)->Size == 8192);
+    CHECK(!Find(b)->Gtt && Find(b)->Offset == HEAP_OFF);
+    CHECK(Find(c)->Gtt && Find(c)->Offset == RDRM_GTT_OFFSET + 8192);
+    CHECK(GttBinds == 2 && Dev.GttUsed == 8192 + 4096 && Dev.Used == 4096 && Dev.Count == 3);
+    CHECK(Info(RADEON_INFO_GTT_USAGE, 0, &r) == 8192 + 4096 && !r);
+    CHECK(Info(RADEON_INFO_VRAM_USAGE, 0, &r) == 4096 && !r);
+    A = (RDRM_GEM_ARGS){a, 0, 0, 0};
+    CHECK(Request(1, RDRM_CMD_GEM_BUSY, &A, sizeof(A), sizeof(A)) == 0 && A.Value == RADEON_GEM_DOMAIN_GTT);
+    A = (RDRM_GEM_ARGS){b, 0, 0, 0};
+    CHECK(Request(1, RDRM_CMD_GEM_BUSY, &A, sizeof(A), sizeof(A)) == 0 && A.Value == RADEON_GEM_DOMAIN_VRAM);
+    CHECK(Request(1, RDRM_CMD_STATS, &St, 0, sizeof(St)) == 0);
+    CHECK(St.GttUsed == 8192 + 4096 && St.GttSize == GTT_BYTES && St.VramUsed == 4096);
+
+    /* The CPU sees the pages the GPU does. */
+    M = (RDRM_GEM_MMAP){a, 0, 0, 0, 0};
+    CHECK(Request(1, RDRM_CMD_GEM_MMAP, &M, sizeof(M), sizeof(M)) == 0);
+    CHECK(M.Address == (u64)(uintptr_t)Find(a)->Backing && M.Size == 8192);
+    CHECK(Find(a)->Backing == (char *)Vram + (GTT_VA - VRAM_VA));
+
+    /* Close gives the pages back; the GTT hole is reused. */
+    CHECK(Gem(1, RDRM_CMD_GEM_CLOSE, a, 0, 0) == 0 && GttUnbinds == 1 && Unmaps && !Find(a));
+    CHECK(Dev.GttUsed == 4096);
+    d = Create(1, 4096, 0, RADEON_GEM_DOMAIN_GTT);
+    CHECK(Find(d)->Offset == RDRM_GTT_OFFSET);
+
+    /* A failed bind leaves nothing behind. */
+    GttBindFails = 2; /* the first try and the one after reaping */
+    C = (RDRM_GEM_CREATE){4096, 0, 0, RADEON_GEM_DOMAIN_GTT, 0, 0};
+    CHECK(Request(1, RDRM_CMD_GEM_CREATE, &C, sizeof(C), sizeof(C)) == -RDRM_ENOMEM);
+    CHECK(Dev.GttUsed == 8192 && Dev.Count == 3);
+
+    /* Bigger than the VRAM heap, not than the GTT: only GTT takes it. */
+    C = (RDRM_GEM_CREATE){GTT_BYTES - 4096, 0, 0, RADEON_GEM_DOMAIN_GTT, 0, 0};
+    CHECK(Request(1, RDRM_CMD_GEM_CREATE, &C, sizeof(C), sizeof(C)) == -RDRM_ENOMEM);
+    CHECK(Gem(1, RDRM_CMD_GEM_CLOSE, c, 0, 0) == 0 && Gem(1, RDRM_CMD_GEM_CLOSE, d, 0, 0) == 0);
+    C = (RDRM_GEM_CREATE){GTT_BYTES, 0, 0, RADEON_GEM_DOMAIN_GTT, 0, 0};
+    CHECK(Request(1, RDRM_CMD_GEM_CREATE, &C, sizeof(C), sizeof(C)) == 0);
+    e = C.Handle;
+    CHECK(Find(e)->Gtt && Dev.GttUsed == GTT_BYTES);
+    C = (RDRM_GEM_CREATE){GTT_BYTES + 4096, 0, 0, RADEON_GEM_DOMAIN_GTT, 0, 0};
+    CHECK(Request(1, RDRM_CMD_GEM_CREATE, &C, sizeof(C), sizeof(C)) == -RDRM_EINVAL);
+    CHECK(Gem(1, RDRM_CMD_GEM_CLOSE, e, 0, 0) == 0 && !Dev.GttUsed);
+
+    /* VRAM full: a VRAM buffer goes to GTT, as Linux retries it. */
+    C = (RDRM_GEM_CREATE){VRAM_BYTES - GTT_BYTES - HEAP_OFF - 4096, 0, 0, RADEON_GEM_DOMAIN_VRAM, 0, 0};
+    CHECK(Request(1, RDRM_CMD_GEM_CREATE, &C, sizeof(C), sizeof(C)) == 0 && !Find(C.Handle)->Gtt);
+    e = Create(1, 65536, 0, RADEON_GEM_DOMAIN_VRAM);
+    CHECK(Find(e)->Gtt && Dev.GttUsed == 65536);
+    for (Bo = Dev.Bos; Bo && Bo->Next; Bo = Bo->Next)
+        CHECK(Bo->Offset + Bo->Size <= Bo->Next->Offset);
+    RdrmRelease(&Dev, 1);
+    CHECK(!Dev.Bos && !Dev.Used && !Dev.GttUsed && GttUnbinds == GttBinds);
+
+    /* Every captured stream, its GTT buffers behind the GART. */
+    Fresh();
+    for (s = 0; s < sizeof(ArubaStreams) / sizeof(ArubaStreams[0]); ++s)
+    {
+        const ARUBA_STREAM *S = &ArubaStreams[s];
+        unsigned Patched = OraclePatched, Ibs = Cp.Ibs, i;
+        StreamBuffers(S, 7, &B);
+        for (i = 0; i < S->Count; ++i)
+        {
+            Bo = Find(B.Handle[i]);
+            CHECK(Bo->Gtt == !(S->Relocs[i].Domain & RADEON_GEM_DOMAIN_VRAM));
+            InGtt += Bo->Gtt;
+        }
+        CHECK(Replay(S, NULL, 7, &B, &Seq) == 0);
+        CHECK(Gem(7, RDRM_CMD_GEM_WAIT_IDLE, B.Handle[0], 0, 0) == 0);
+        CHECK(Cp.Ibs == Ibs + 1 && !Cp.Fault && Vram[FENCE_OFF / 4] == Seq);
+        CHECK(OraclePatched > Patched);
+        StreamFree(S, 7, &B);
+    }
+    CHECK(InGtt && !Dev.Bos && !Dev.GttUsed && GttUnbinds == GttBinds);
+    CHECK(Dev.Stats.Rejected == 0);
+
+    /* No GART without the ops, or once buffers exist. */
+    GttOn = 0;
+    Fresh();
+    Create(1, 4096, 0, RADEON_GEM_DOMAIN_GTT);
+    RdrmEnableGtt(&Dev, GTT_VA, GTT_BYTES);
+    CHECK(!Dev.GttSize && !Find(1)->Gtt);
+    RdrmRelease(&Dev, 1);
+    RdrmInit(&Dev, &NoGpuOps, NULL, &Aruba, VRAM_VA, HEAP_OFF, VRAM_BYTES, 1);
+    RdrmEnableGtt(&Dev, GTT_VA, GTT_BYTES);
+    CHECK(!Dev.GttSize);
+    Fresh();
+    printf("drm: GTT: GTT-only buffers behind the GART, VRAM overflow to GTT, %u stream buffers in GTT\n",
+           InGtt);
 }
 
 /* Run whatever the ring holds now, while the oracle still describes it. */
@@ -1797,6 +1967,7 @@ main(void)
     InfoTests();
     GemTests();
     StreamTests();
+    GttTests();
     CraftedTests();
     FenceTests();
     EdgeTests();

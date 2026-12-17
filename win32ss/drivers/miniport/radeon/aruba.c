@@ -104,7 +104,7 @@ ArubaLayout(ARUBA_DMA *A)
     return RD(A, MC_VM_FB_LOCATION) == A->Location &&
            RD(A, CONFIG_MEMSIZE) == A->MemSize &&
            RD(A, HDP_NONSURFACE_BASE) == (ULONG)(A->VramBase >> 8) &&
-           !(RD(A, VM_CONTEXT0_CNTL) & 1);
+           (RD(A, VM_CONTEXT0_CNTL) & 1) == (ULONG)!!A->Gart;
 }
 
 static int

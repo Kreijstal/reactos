@@ -14,11 +14,17 @@
 #define RDRM_PAUSE_US 20u
 
 typedef struct radeon_bo RDRM_BO;
+/* GTT buffers sort after every VRAM buffer: their Offset is this plus
+ * their offset in the GTT. */
+#define RDRM_GTT_OFFSET (1ull << 48)
+
 struct radeon_bo
 {
     RDRM_BO *Next;               /* by Offset */
     unsigned long long Owner;    /* process; 0 for none */
-    u64 Offset, Size;            /* in VRAM, page aligned */
+    u64 Offset, Size;            /* in VRAM or (Gtt) the GTT, page aligned */
+    void *Backing;               /* the GTT pages, the ops' own */
+    int Gtt;
     u64 Address;                 /* user mapping in Owner, 0 if none */
     u32 Handle, Domain, Flags, Tiling, Pitch;
     u32 Fence;                   /* last submission that referenced it */
@@ -56,6 +62,12 @@ typedef struct
      * finished writing the buffer. Returns 0 or -errno; NULL if the
      * device cannot present. */
     int (*Present)(void *Context, u64 Source, const RDRM_PRESENT *P, const RDRM_RECT *Rects);
+    /* A GTT buffer: back Bo with zeroed system pages and enter them in
+     * the GART at GPU address Address. Nonzero if done. Map and Unmap
+     * also take GTT buffers. */
+    int (*GttBind)(void *Context, RDRM_BO *Bo, u64 Address);
+    /* Take Bo's pages out of the GART and free them; the GPU is done. */
+    void (*GttUnbind)(void *Context, RDRM_BO *Bo);
 } RDRM_OPS;
 
 typedef struct
@@ -65,6 +77,8 @@ typedef struct
     RDRM_CONFIG Config;
     u64 VramBase;                /* GPU address of VRAM offset 0 */
     u64 HeapStart, HeapEnd;      /* VRAM offsets of the buffer heap */
+    u64 GttBase, GttSize;        /* GPU address and size of the GTT; 0 without */
+    u64 GttUsed;
     RDRM_BO *Bos;
     u32 NextHandle, Count;
     u64 Used;
@@ -86,6 +100,9 @@ u32 RdrmRequest(RDRM_DEVICE *D, unsigned long long Owner, void *Buffer, u32 InBy
 /* Owner is gone: wait for its work, unmap and free its buffers. Runs in
  * the owner's context. */
 void RdrmRelease(RDRM_DEVICE *D, unsigned long long Owner);
+/* Buffers that ask for GTT only go to the GART aperture at GPU address
+ * Base, through Ops->GttBind. Call once, before the first request. */
+void RdrmEnableGtt(RDRM_DEVICE *D, u64 Base, u64 Size);
 /* Stop accepting work and wait until the GPU is idle. Nonzero if idle. */
 int RdrmQuiesce(RDRM_DEVICE *D);
 /* Linux radeon tile_config from GB_ADDR_CONFIG (cayman_gpu_init). */

@@ -23,6 +23,7 @@ typedef struct
     ULONGLONG Usable;            /* VRAM below the ATOM firmware reservation */
     ARUBA_CP *Cp;                /* ring 0, without IB slots yet */
     ULONG DeviceId, Family, GbAddrConfig, BackendMap;
+    ULONG Gart;                  /* nonzero: try the GART for GTT buffers */
     /* Copy the rectangles from a finished linear buffer at GPU address
      * Source (pixel (0, 0) on screen pixel (X, Y)) to the visible primary
      * and wait. Returns 0 or -errno, in Linux numbers. */
@@ -33,5 +34,8 @@ typedef struct
 /* Adds the IB slots to Cp, opens the heap past the window and registers
  * the process-exit cleanup. NULL if the KMS subset cannot run. */
 RADEON_DRM *RadeonDrmCreate(const RADEON_DRM_SETUP *Setup);
+/* Nonzero if GTT buffers go through the GART: context 0 of the VM is on
+ * and the DMA0 checks must expect it. */
+int RadeonDrmGart(const RADEON_DRM *Drm);
 /* IOCTL_RADEON_DRM, in the caller's process. */
 VP_STATUS RadeonDrmIoctl(RADEON_DRM *Drm, PVIDEO_REQUEST_PACKET Request);
