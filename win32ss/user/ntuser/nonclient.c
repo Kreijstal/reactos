@@ -1715,11 +1715,17 @@ NC_HandleNCLButtonDblClk(PWND pWnd, WPARAM wParam, LPARAM lParam)
     case HTBOTTOM:
     {
       RECT sizingRect = pWnd->rcWindow, mouseRect;
+      PMONITOR pMonitor;
 
       if (pWnd->ExStyle & WS_EX_MDICHILD)
           break;
 
-      UserSystemParametersInfo(SPI_GETWORKAREA, 0, &mouseRect, 0);
+      /* The window spans the height of the work area of its own monitor */
+      pMonitor = UserMonitorFromRect(&sizingRect, MONITOR_DEFAULTTONEAREST);
+      if (pMonitor)
+          mouseRect = pMonitor->rcWork;
+      else
+          UserSystemParametersInfo(SPI_GETWORKAREA, 0, &mouseRect, 0);
 
       co_WinPosSetWindowPos(pWnd,
                             NULL,
