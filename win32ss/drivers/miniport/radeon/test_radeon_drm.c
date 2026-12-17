@@ -198,6 +198,28 @@ static RADEON_DRM_SETUP Setup;
 static STATUS_BLOCK Status;
 static VIDEO_REQUEST_PACKET Vrp;
 
+/* The miniport's present, as RadeonStartDrm passes it. */
+static ULONGLONG PresentSource;
+static ULONG PresentPitch, PresentCount;
+static LONG PresentX, PresentY;
+static RDRM_RECT PresentFirst;
+static PVOID PresentContext;
+static int PresentReturns;
+
+static int
+TestPresent(PVOID HwDeviceExtension, ULONGLONG Source, ULONG Pitch, LONG X, LONG Y,
+            const RDRM_RECT *Rects, ULONG Count)
+{
+    PresentContext = HwDeviceExtension;
+    PresentSource = Source;
+    PresentPitch = Pitch;
+    PresentX = X;
+    PresentY = Y;
+    PresentCount = Count;
+    PresentFirst = Rects[0];
+    return PresentReturns;
+}
+
 /* As the CP0 probe hands ring 0 over: running, no IB slots. */
 static void
 Handover(void)
@@ -371,6 +393,32 @@ IoctlTests(void)
         while (Ioctl(Drm, RDRM_CMD_GEM_WAIT_IDLE, &A, sizeof(A), &Result) == -RDRM_EBUSY)
             ;
         CHECK(Drm->Device.Signaled == Signaled + 1 && Drm->Device.Stats.Submitted == 1);
+    }
+    /* PRESENT reaches the miniport with the buffer's GPU address; without
+     * a miniport present it is refused. */
+    {
+        u32 Request[(sizeof(RDRM_PRESENT) + sizeof(RDRM_RECT)) / 4];
+        RDRM_PRESENT *P = (RDRM_PRESENT *)Request;
+        RDRM_RECT R = {110, 220, 130, 240};
+        P->Handle = Handle;
+        P->Pitch = 4096;
+        P->Width = 64;
+        P->Height = 64;
+        P->X = 100;
+        P->Y = 200;
+        P->Count = 1;
+        P->Reserved = 0;
+        memcpy(P + 1, &R, sizeof(R));
+        CHECK(Ioctl(Drm, RDRM_CMD_PRESENT, Request, sizeof(Request), &Result) == -RDRM_ENODEV);
+        Drm->Setup.Present = TestPresent;
+        PresentReturns = 0;
+        CHECK(Ioctl(Drm, RDRM_CMD_PRESENT, Request, sizeof(Request), &Result) == 0);
+        CHECK(PresentContext == &Pid && PresentSource == VRAM_VA + Drm->Device.HeapStart &&
+              PresentPitch == 4096 && PresentX == 100 && PresentY == 200 && PresentCount == 1 &&
+              !memcmp(&PresentFirst, &R, sizeof(R)));
+        PresentReturns = -RDRM_EBUSY;
+        CHECK(Ioctl(Drm, RDRM_CMD_PRESENT, Request, sizeof(Request), &Result) == -RDRM_EBUSY);
+        CHECK(Drm->Device.Stats.Presents == 1);
     }
 
     /* Exits: process creation, another process and a second exit do

@@ -31,3 +31,5 @@ int RadeonDmaBind(RADEON_DMA_QUEUE *Q, ULONG Family, volatile RADEON_DMA_MEMORY 
 int RadeonDmaProbe(RADEON_DMA_QUEUE *Q);
 int RadeonDmaUpload(RADEON_DMA_QUEUE *Q, const FB_UPLOAD *U, ULONG Size);
 int RadeonDmaBlit(RADEON_DMA_QUEUE *Q, const FB_BLIT *B, ULONG Size);
+int RadeonDmaPresent(RADEON_DMA_QUEUE *Q, ULONGLONG Source, ULONG Pitch, LONG X, LONG Y,
+                     const FB_RECT *Rects, ULONG Count);

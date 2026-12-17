@@ -145,8 +145,19 @@ DrmFree(void *Context, void *Pointer)
         ExFreePoolWithTag(Pointer, RADEON_DRM_TAG);
 }
 
+static int
+DrmPresent(void *Context, u64 Source, const RDRM_PRESENT *P, const RDRM_RECT *Rects)
+{
+    RADEON_DRM *Drm = Context;
+    if (!Drm->Setup.Present)
+        return -RDRM_ENODEV;
+    return Drm->Setup.Present(Drm->Setup.HwDeviceExtension, Source, P->Pitch, P->X, P->Y,
+                              Rects, P->Count);
+}
+
 static const RDRM_OPS RadeonDrmOps = {
-    DrmMap, DrmUnmap, DrmFence, DrmSubmit, DrmHalt, DrmFlush, DrmNow, DrmPause, DrmAlloc, DrmFree
+    DrmMap, DrmUnmap, DrmFence, DrmSubmit, DrmHalt, DrmFlush, DrmNow, DrmPause, DrmAlloc, DrmFree,
+    DrmPresent
 };
 
 /* Linux unmaps and frees a dead process's buffers when its DRM file

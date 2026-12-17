@@ -8,6 +8,8 @@
  */
 #pragma once
 
+#include "drm/rdrm_proto.h"
+
 typedef struct _RADEON_DRM RADEON_DRM;
 
 /* What the KMS subset needs from the adapter, once CP0 was kept running. */
@@ -21,6 +23,11 @@ typedef struct
     ULONGLONG Usable;            /* VRAM below the ATOM firmware reservation */
     ARUBA_CP *Cp;                /* ring 0, without IB slots yet */
     ULONG DeviceId, Family, GbAddrConfig, BackendMap;
+    /* Copy the rectangles from a finished linear buffer at GPU address
+     * Source (pixel (0, 0) on screen pixel (X, Y)) to the visible primary
+     * and wait. Returns 0 or -errno, in Linux numbers. */
+    int (*Present)(PVOID HwDeviceExtension, ULONGLONG Source, ULONG Pitch, LONG X, LONG Y,
+                   const RDRM_RECT *Rects, ULONG Count);
 } RADEON_DRM_SETUP;
 
 /* Adds the IB slots to Cp, opens the heap past the window and registers

@@ -51,6 +51,11 @@ typedef struct
     void (*Pause)(void *Context, u32 Microseconds);
     void *(*Alloc)(void *Context, u64 Bytes);
     void (*Free)(void *Context, void *Pointer);
+    /* Copy the rectangles of P to the screen from Source, the GPU address
+     * of the buffer's pixel (0, 0), and wait until done. The GPU has
+     * finished writing the buffer. Returns 0 or -errno; NULL if the
+     * device cannot present. */
+    int (*Present)(void *Context, u64 Source, const RDRM_PRESENT *P, const RDRM_RECT *Rects);
 } RDRM_OPS;
 
 typedef struct

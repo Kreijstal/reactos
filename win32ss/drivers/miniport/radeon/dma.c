@@ -324,3 +324,50 @@ RadeonDmaBlit(RADEON_DMA_QUEUE *Q, const FB_BLIT *B, ULONG Size)
             return 0;
     return RadeonDmaPublish(Q, BLIT_BUDGET);
 }
+
+/* Copy screen rectangles from a linear 32-bit buffer outside the screen,
+ * whose pixel (0, 0) is at GPU address Source and lands on screen pixel
+ * (X, Y), and wait for the copy. Nothing is queued unless every rectangle
+ * lies inside the screen and its source outside it. */
+int
+RadeonDmaPresent(RADEON_DMA_QUEUE *Q, ULONGLONG Source, ULONG Pitch, LONG X, LONG Y,
+                 const FB_RECT *Rects, ULONG Count)
+{
+    ULONGLONG ScreenEnd;
+    ULONG I, Row, Pending = 0;
+
+    if (!Q || !Q->Memory || Q->Fault || !Q->CanCopy || !Rects || !Count ||
+        Count > FB_MAX_RECTS || (Source & 3) || !Pitch || (Pitch & 3) || Source >= GPU_LIMIT)
+        return 0;
+    ScreenEnd = Q->Surface + (ULONGLONG)Q->Pitch * Q->Height;
+    for (I = 0; I < Count; ++I)
+    {
+        const FB_RECT *R = &Rects[I];
+        ULONGLONG First, Last;
+        if (R->left < 0 || R->top < 0 || R->right <= R->left || R->bottom <= R->top ||
+            (ULONG)R->right > Q->Width || (ULONG)R->bottom > Q->Height ||
+            R->left < X || R->top < Y)
+            return 0;
+        /* The source span of the rectangle, first byte to last. */
+        First = Source + (ULONGLONG)(R->top - Y) * Pitch + (ULONGLONG)(R->left - X) * 4;
+        Last = Source + (ULONGLONG)(R->bottom - 1 - Y) * Pitch + (ULONGLONG)(R->right - X) * 4;
+        if (Last > GPU_LIMIT || Last <= First || (First < ScreenEnd && Q->Surface < Last))
+            return 0;
+    }
+    /* Start on a drained ring; RadeonDmaRoom relies on it. */
+    if (RadeonDmaFree(Q) != RING_MASK)
+        return 0;
+    for (I = 0; I < Count; ++I)
+    {
+        const FB_RECT *R = &Rects[I];
+        ULONG W = R->right - R->left;
+        for (Row = R->top; Row < (ULONG)R->bottom; ++Row)
+        {
+            if (!RadeonDmaRoom(Q, 5, &Pending))
+                return 0;
+            RadeonEmitCopy(Q, Q->Surface + (ULONGLONG)Row * Q->Pitch + (ULONG)R->left * 4,
+                           Source + (ULONGLONG)(Row - Y) * Pitch + (ULONGLONG)(R->left - X) * 4, W);
+        }
+    }
+    return RadeonDmaPublish(Q, BLIT_BUDGET);
+}

@@ -451,6 +451,45 @@ RdrmGemArgs(RDRM_DEVICE *D, unsigned long long Owner, u32 Command, RDRM_GEM_ARGS
     return -RDRM_EINVAL;
 }
 
+/* Copy a finished linear buffer of the caller to the screen. */
+static int
+RdrmPresent(RDRM_DEVICE *D, unsigned long long Owner, const RDRM_PRESENT *P, u32 Size)
+{
+    const RDRM_RECT *R = (const RDRM_RECT *)(P + 1);
+    RDRM_BO *Bo;
+    u32 i;
+    int r;
+    if (Size < sizeof(*P) || !P->Count || P->Count > RDRM_MAX_PRESENT_RECTS ||
+        Size != sizeof(*P) + P->Count * sizeof(*R))
+        return -RDRM_EINVAL;
+    if (!OPS->Present)
+        return -RDRM_ENODEV;
+    Bo = RdrmLookup(D, Owner, P->Handle);
+    if (!Bo)
+        return -RDRM_ENOENT;
+    if (!P->Width || !P->Height || (P->Pitch & 3) || P->Pitch / 4 < P->Width ||
+        (u64)P->Pitch * (P->Height - 1) + 4ull * P->Width > Bo->Size ||
+        (Bo->Tiling & (RADEON_TILING_MACRO | RADEON_TILING_MICRO)))
+        return -RDRM_EINVAL;
+    for (i = 0; i < P->Count; ++i)
+        if (R[i].Left >= R[i].Right || R[i].Top >= R[i].Bottom ||
+            (long long)R[i].Left < P->X || (long long)R[i].Top < P->Y ||
+            (long long)R[i].Right > (long long)P->X + P->Width ||
+            (long long)R[i].Bottom > (long long)P->Y + P->Height)
+            return -RDRM_EINVAL;
+    /* The rendering that wrote it has to be done; the fence flushed CB.
+     * A wait that ends in a timeout halted the CP mid-frame instead. */
+    if (!RdrmWait(D, Bo, RDRM_WAIT_US) || D->Lost)
+        return D->Lost ? -RDRM_EDEADLK : -RDRM_EBUSY;
+    r = OPS->Present(CTX, D->VramBase + Bo->Offset, P, R);
+    if (!r)
+    {
+        ++D->Stats.Presents;
+        D->Stats.PresentRects += P->Count;
+    }
+    return r;
+}
+
 static int
 RdrmDispatch(RDRM_DEVICE *D, unsigned long long Owner, u32 Command, void *Payload,
              u32 Size, u32 *ReplySize)
@@ -587,6 +626,8 @@ RdrmDispatch(RDRM_DEVICE *D, unsigned long long Owner, u32 Command, void *Payloa
     }
     case RDRM_CMD_GEM_VA:
         return -25; /* -ENOTTY: no VM manager */
+    case RDRM_CMD_PRESENT:
+        return RdrmPresent(D, Owner, Payload, Size);
     }
     /* GEM_USERPTR: unsupported, as before Linux 3.18 (Mesa wants -EACCES
      * to use it). Everything else is unknown. */
