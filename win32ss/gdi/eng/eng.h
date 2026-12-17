@@ -35,6 +35,11 @@ IntEngWindowChanged(
     _In_ struct _WND *Window,
     _In_ FLONG flChanged);
 
+VOID
+FASTCALL
+IntEngDeletePdevWndObjs(
+    _In_ struct _PDEVOBJ *ppdev);
+
 ULONGLONG
 APIENTRY
 EngGetTickCount(

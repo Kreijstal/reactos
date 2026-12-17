@@ -169,8 +169,12 @@ typedef struct
 /* The ICD's request to the display driver: ExtEscape(RDRM_PRESENT_ESCAPE)
  * on a DC of Window, after ExtEscape(WNDOBJ_SETUP) with the same window.
  * The buffer's pixel (0, 0) is the top left of the client area. The
- * reply is one int: 1 if presented, 0 if the ICD must draw it itself. */
+ * reply is one int: 1 if presented, 0 if the ICD must draw it itself,
+ * RDRM_PRESENT_SETUP if the display driver does not track the window (the
+ * display mode changed since WNDOBJ_SETUP, or it never was): the ICD sets
+ * it up again and asks again. */
 #define RDRM_PRESENT_ESCAPE 0x52505244u /* 'DRPR' */
+#define RDRM_PRESENT_SETUP 2
 typedef struct
 {
     unsigned long long Window;   /* HWND */

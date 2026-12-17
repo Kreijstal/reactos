@@ -4,7 +4,9 @@ The back buffer is copied on the GPU into a linear buffer of radeonfb's KMS
 subset, and ExtEscape(RDRM_PRESENT_ESCAPE) has the display driver copy that
 buffer into the visible part of the window on the screen, again on the GPU,
 before it returns. The display driver tracks the window's clip with a
-WNDOBJ, which ExtEscape(WNDOBJ_SETUP) creates once per buffer. Where either
+WNDOBJ, which ExtEscape(WNDOBJ_SETUP) creates once per buffer, and again
+when the display driver answers that it no longer tracks the window (after
+a display mode change). Where either
 escape fails (another display driver, Wine, a format other than 32 bpp
 BGRA), frames are read back and blitted as before.
 
@@ -24,7 +26,7 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
  #endif
  
  #ifdef GALLIUM_LLVMPIPE
-@@ -183,7 +185,119 @@
+@@ -183,7 +185,137 @@
  
  
  #ifdef GALLIUM_R600
@@ -49,6 +51,13 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 +
 +static struct r600_wgl_linear r600_wgl_linear[R600_WGL_LINEAR_SLOTS];
 +static unsigned r600_wgl_linear_next;
++
++static bool
++r600_wgl_setup_window(HDC hDC, HWND window)
++{
++   unsigned long long hwnd = (uintptr_t)window;
++   return ExtEscape(hDC, WNDOBJ_SETUP, sizeof(hwnd), (LPCSTR)&hwnd, 0, NULL) > 0;
++}
 +
 +static struct r600_wgl_linear *
 +r600_wgl_get_linear(struct pipe_screen *screen, struct pipe_context *ctx,
@@ -84,11 +93,8 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 +      return NULL;
 +   /* The display driver tracks the window's clip from now on. Under
 +    * another display driver (or Wine) this fails, once per buffer. */
-+   {
-+      unsigned long long hwnd = (uintptr_t)window;
-+      if (ExtEscape(hDC, WNDOBJ_SETUP, sizeof(hwnd), (LPCSTR)&hwnd, 0, NULL) <= 0)
-+         return NULL;
-+   }
++   if (!r600_wgl_setup_window(hDC, window))
++      return NULL;
 +   memset(&templ, 0, sizeof(templ));
 +   templ.target = PIPE_TEXTURE_2D;
 +   templ.format = res->format;
@@ -137,15 +143,29 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 +   request.Pitch = slot->stride;
 +   request.Width = res->width0;
 +   request.Height = res->height0;
-+   return ExtEscape(hDC, RDRM_PRESENT_ESCAPE, sizeof(request), (LPCSTR)&request,
-+                    sizeof(presented), (LPSTR)&presented) > 0 && presented == 1;
++   if (ExtEscape(hDC, RDRM_PRESENT_ESCAPE, sizeof(request), (LPCSTR)&request,
++                 sizeof(presented), (LPSTR)&presented) <= 0)
++      return false;
++   /* The display mode changed: the new display driver instance does not
++    * know the window yet. Set it up again; if it refuses, this buffer
++    * goes the readback way from now on. */
++   if (presented == RDRM_PRESENT_SETUP) {
++      if (!r600_wgl_setup_window(hDC, window)) {
++         pipe_resource_reference(&slot->linear, NULL);
++         return false;
++      }
++      if (ExtEscape(hDC, RDRM_PRESENT_ESCAPE, sizeof(request), (LPCSTR)&request,
++                    sizeof(presented), (LPSTR)&presented) <= 0)
++         return false;
++   }
++   return presented == 1;
 +}
 +
 +/* Without GPU presentation: read the back buffer back and blit it. */
  static void
  r600_wgl_present(struct pipe_screen *screen, struct pipe_context *ctx,
                   struct pipe_resource *res, HDC hDC)
-@@ -201,6 +315,8 @@
+@@ -201,6 +333,8 @@
     }
     if (!ctx)
        return;

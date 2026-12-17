@@ -4,7 +4,7 @@
  * back a frame, times FRAMES more and prints radeonfb's KMS subset counters
  * before and after.
  *
- *   aruba-gl [FRAMES [ibeam|color]]
+ *   aruba-gl [FRAMES [ibeam|color|modes [CYCLES]]]
  *
  * Exit 0 only if the renderer is r600 on ARUBA, the frame read back is
  * right, every frame's command streams were accepted and fenced, and the
@@ -18,6 +18,12 @@
  * colour pointer without alpha there, which GDI draws itself; the frames
  * must then reach the screen without the GPU present, which would paint
  * over that pointer.
+ *
+ * modes switches the display to another mode with the same depth and back,
+ * CYCLES times (3), drawing between the switches: the frames must reach
+ * the screen through the GPU present in every mode, without restarting,
+ * and win32k must hold one WNDOBJ for the window throughout (pool tag
+ * Gwnd) and none once it is destroyed.
  */
 #include <windows.h>
 #include <GL/gl.h>
@@ -31,6 +37,68 @@
     return 1; } } while (0)
 
 typedef unsigned int (*MODEL_REQUEST)(void *, unsigned int, unsigned int);
+
+/* win32k's WNDOBJs in use: allocations less frees of pool tag Gwnd, from
+ * NtQuerySystemInformation(SystemPoolTagInformation). -1 if unknown. */
+typedef struct
+{
+    ULONG Tag;
+    ULONG PagedAllocs, PagedFrees;
+    SIZE_T PagedUsed;
+    ULONG NonPagedAllocs, NonPagedFrees;
+    SIZE_T NonPagedUsed;
+} POOL_TAG;
+typedef LONG (WINAPI *QUERY_SYSTEM)(ULONG, PVOID, ULONG, PULONG);
+
+static long
+WndObjs(void)
+{
+    QUERY_SYSTEM Query = (QUERY_SYSTEM)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"),
+                                                              "NtQuerySystemInformation");
+    ULONG Size = 1 << 16, Returned = 0, i;
+    ULONG *Info = NULL;
+    long Count = -1;
+    while (Query)
+    {
+        Info = realloc(Info, Size);
+        if (!Info)
+            return -1;
+        LONG Status = Query(22 /* SystemPoolTagInformation */, Info, Size, &Returned);
+        if (Status == (LONG)0xC0000004 /* STATUS_INFO_LENGTH_MISMATCH */ && Size < (1u << 24))
+        {
+            Size *= 2;
+            continue;
+        }
+        if (Status >= 0)
+        {
+            POOL_TAG *Tags = (POOL_TAG *)(Info + (sizeof(SIZE_T) / sizeof(ULONG)));
+            Count = 0;
+            for (i = 0; i < Info[0]; ++i)
+                if (!memcmp(&Tags[i].Tag, "Gwnd", 4))
+                    Count += (long)(Tags[i].PagedAllocs - Tags[i].PagedFrees) +
+                             (long)(Tags[i].NonPagedAllocs - Tags[i].NonPagedFrees);
+        }
+        break;
+    }
+    free(Info);
+    return Count;
+}
+
+/* Another mode at the depth of the current one, at least 640 x 480. */
+static int
+OtherMode(const DEVMODEA *Current, DEVMODEA *Other)
+{
+    DWORD i;
+    memset(Other, 0, sizeof(*Other));
+    Other->dmSize = sizeof(*Other);
+    for (i = 0; EnumDisplaySettingsA(NULL, i, Other); ++i)
+        if (Other->dmBitsPerPel == Current->dmBitsPerPel && Other->dmPelsWidth >= 640 &&
+            Other->dmPelsHeight >= 480 &&
+            (Other->dmPelsWidth != Current->dmPelsWidth ||
+             Other->dmPelsHeight != Current->dmPelsHeight))
+            return 1;
+    return 0;
+}
 
 /* The counters, through the same escape rosdrm uses (or the model). */
 static int
@@ -172,6 +240,8 @@ main(int argc, char **argv)
     int Frames = argc > 1 ? atoi(argv[1]) : 300, i, Model = getenv("ROSDRM_MODEL") != NULL;
     const char *PointerName = argc > 2 ? argv[2] : "";
     int Software = !strcmp(PointerName, "color");
+    int Modes = !strcmp(PointerName, "modes"), Cycles = argc > 3 ? atoi(argv[3]) : 3;
+    long WndObjsBefore = Modes ? WndObjs() : 0;
     HCURSOR Pointer = NULL;
     MSG Message;
     PIXELFORMATDESCRIPTOR Request = {0}, Actual;
@@ -219,7 +289,7 @@ main(int argc, char **argv)
             Print("now", &Before);
         return 2;
     }
-    if (*PointerName)
+    if (*PointerName && !Modes)
     {
         CHECK(Software || !strcmp(PointerName, "ibeam"));
         Pointer = Software ? ColorPointer() : LoadCursorA(NULL, (LPCSTR)IDC_IBEAM);
@@ -290,6 +360,43 @@ main(int argc, char **argv)
         CHECK(Screen(2, 253) == RGB(0, 0, 255));
         DestroyWindow(Cover);
     }
+    if (Modes && !Model)
+    {
+        DEVMODEA Current = {0}, Other;
+        int Cycle, Step;
+        printf("WNDOBJs before the window %ld, with it %ld\n", WndObjsBefore, WndObjs());
+        CHECK(WndObjsBefore >= 0 && WndObjs() == WndObjsBefore + 1);
+        Current.dmSize = sizeof(Current);
+        CHECK(EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &Current));
+        CHECK(OtherMode(&Current, &Other));
+        for (Cycle = 0; Cycle < Cycles; ++Cycle)
+            for (Step = 0; Step < 2; ++Step)
+            {
+                DEVMODEA *Mode = Step ? &Current : &Other;
+                RDRM_STATS Was;
+                CHECK(ChangeDisplaySettingsA(Mode, 0) == DISP_CHANGE_SUCCESSFUL);
+                while (PeekMessageA(&Message, NULL, 0, 0, PM_REMOVE))
+                    DispatchMessageA(&Message);
+                Sleep(300);
+                CHECK(Stats(&Was));
+                for (i = 0; i < 60; ++i)
+                {
+                    Frame(i * 3.0f);
+                    CHECK(Swap(Dc));
+                }
+                Frame(0);
+                CHECK(Swap(Dc));
+                glFinish();
+                CHECK(Stats(&After));
+                printf("mode %lux%lu: presents +%u, screen centre %06lx corner %06lx, WNDOBJs %ld\n",
+                       Mode->dmPelsWidth, Mode->dmPelsHeight, After.Presents - Was.Presents,
+                       Screen(128, 255 - 112), Screen(2, 253), WndObjs());
+                CHECK(After.Presents >= Was.Presents + 61);
+                CHECK(Screen(128, 255 - 112) == RGB(255, 0, 0) && Screen(2, 253) == RGB(0, 0, 255));
+                CHECK(WndObjs() == WndObjsBefore + 1);
+            }
+        Frames += Cycles * 2 * 61;
+    }
     CHECK(Stats(&After));
     Print("after", &After);
     /* Every swap went to the screen on the GPU, not through a readback,
@@ -304,6 +411,11 @@ main(int argc, char **argv)
     CHECK(wglMakeCurrent(NULL, NULL) && wglDeleteContext(Context));
     ReleaseDC(Window, Dc);
     DestroyWindow(Window);
+    if (Modes && !Model)
+    {
+        printf("WNDOBJs after the window %ld\n", WndObjs());
+        CHECK(WndObjs() == WndObjsBefore);
+    }
     if (Pointer)
     {
         SetCursor(LoadCursorA(NULL, (LPCSTR)IDC_ARROW));

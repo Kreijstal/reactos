@@ -187,6 +187,8 @@ UserRefreshDisplay(IN PPDEVOBJ ppdev)
     if (!ppdev)
         return;
 
+    /* A mode switch is done under the user lock, as by ChangeDisplaySettings */
+    UserEnterExclusive();
     PDEVOBJ_vReference(ppdev);
 
     /* Remove mouse pointer */
@@ -228,6 +230,7 @@ UserRefreshDisplay(IN PPDEVOBJ ppdev)
     UserRedrawDesktop();
 
     PDEVOBJ_vRelease(ppdev);
+    UserLeave();
 }
 
 NTSTATUS

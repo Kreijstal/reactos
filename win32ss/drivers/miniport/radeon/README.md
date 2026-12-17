@@ -514,6 +514,14 @@ which the present escape also holds, so a present never paints over a
 window GDI has just drawn on top. `RDRM_CMD_PRESENT` through
 `RDRM_ESCAPE` is refused: it would bypass that clip.
 
+A WNDOBJ belongs to one PDEV. When the window is destroyed, or a mode
+change replaces the PDEV, win32k sends `WOC_DELETE` to the driver and
+frees the WNDOBJ itself. The present escape of the next PDEV then
+answers `RDRM_PRESENT_SETUP` for the window it does not know, and Mesa
+sets the window up again and presents, without a restart. `aruba-gl N
+modes` checks this across mode changes, with the count of win32k's
+WNDOBJs (pool tag `Gwnd`).
+
 GDI draws into framebuf's shadow, which the GPU does not write. The
 presented rectangles are listed as stale in the shadow (at most 16, else
 merged), and each hooked drawing call first copies the stale part of
