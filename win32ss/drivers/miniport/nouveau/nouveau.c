@@ -15,6 +15,8 @@
 #include "nouveau_drm.h"
 #include "drm/ndrm_proto.h"
 #include "edid.h"
+#include "../../displays/framebuf/opengl.h"
+#include "nouveau_opengl.h"
 
 #define NV_MMIO_FULL 0x01000000 /* PROM at 0x300000, PRAMIN at 0x700000 */
 #define NV_ROM_MAX 0x20000
@@ -52,6 +54,7 @@ typedef struct
     NV_QUEUE Queue; /* Unbound until PFIFO, GPU VM and copy objects are ready. */
     NV_HW *Hw;      /* GF114 display/EDID state, shared by both heads */
     ULONG Head;     /* the head this display device scans out */
+    WCHAR OpenGLDriver[FB_OPENGL_NAME_CHARS]; /* the ICD, from OpenGLDriver */
 } NV_EXTENSION;
 
 static u32
@@ -470,6 +473,9 @@ NvTakeOver(NV_EXTENSION *Dev, PHYSICAL_ADDRESS Registers, ULONGLONG Aperture,
         if (VideoPortCreateSecondaryDisplay(Dev, (PVOID *)&Second, 0) == NO_ERROR)
         {
             NvConfigureHead(Second, Hw, 1);
+            /* One adapter, one ICD. */
+            VideoPortMoveMemory(Second->OpenGLDriver, Dev->OpenGLDriver,
+                                sizeof(Second->OpenGLDriver));
         }
         else
         {
@@ -515,6 +521,16 @@ NvRead(void *Base, ULONG Offset)
     return READ_REGISTER_ULONG((PULONG)((PUCHAR)Base + Offset));
 }
 
+/* OpenGLDriver (REG_SZ) of the device key names the ICD (nouveau.inf:
+ * RosMesa); anything else names none and GL stays in software. */
+static VP_STATUS NTAPI
+NvReadOpenGl(PVOID Device, PVOID Context, PWSTR Name, PVOID Data, ULONG Length)
+{
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Name);
+    return NvOpenGlName(Context, Data, Length) ? NO_ERROR : ERROR_INVALID_PARAMETER;
+}
+
 static VP_STATUS NTAPI
 NvFind(PVOID Extension, PVOID Context, PWSTR Arguments,
        PVIDEO_PORT_CONFIG_INFO Config, PUCHAR Again)
@@ -536,6 +552,9 @@ NvFind(PVOID Extension, PVOID Context, PWSTR Arguments,
     VideoPortZeroMemory(Dev, sizeof(*Dev));
     if (Config->Length < sizeof(*Config))
         return ERROR_DEV_NOT_EXIST;
+    if (VideoPortGetRegistryParameters(Dev, L"OpenGLDriver", FALSE, NvReadOpenGl,
+                                       Dev->OpenGLDriver) != NO_ERROR)
+        Dev->OpenGLDriver[0] = 0;
     Gop = InbvGetGopFrameBufferInfo(&Fb);
     if (VideoPortGetAccessRanges(Dev, 0, NULL, RTL_NUMBER_OF(Ranges), Ranges,
                                  &Vendor, NULL, &Slot) != NO_ERROR ||
@@ -631,6 +650,15 @@ NvStartIO(PVOID Extension, PVIDEO_REQUEST_PACKET Request)
     if (Request->IoControlCode == IOCTL_NOUVEAU_DRM)
     {
         Request->StatusBlock->Status = NvDrmIoctl(Dev->Hw ? Dev->Hw->Drm : NULL, Request);
+        return TRUE;
+    }
+    if (Request->IoControlCode == IOCTL_FB_QUERY_OPENGL)
+    {
+        BOOLEAN Small;
+        Request->StatusBlock->Information =
+            NvOpenGlQuery(Dev->OpenGLDriver, Request->OutputBuffer,
+                          Request->OutputBufferLength, &Small);
+        Request->StatusBlock->Status = Small ? ERROR_INSUFFICIENT_BUFFER : NO_ERROR;
         return TRUE;
     }
     if (Request->IoControlCode != IOCTL_FB_QUERY_UPLOAD &&
