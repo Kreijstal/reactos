@@ -90,6 +90,9 @@ nv_ffs(u32 v)
 #ifndef ENXIO
 #define ENXIO 6
 #endif
+#ifndef EAGAIN
+#define EAGAIN 11
+#endif
 #ifndef ENOMEM
 #define ENOMEM 12
 #endif
@@ -101,6 +104,9 @@ nv_ffs(u32 v)
 #endif
 #ifndef EINVAL
 #define EINVAL 22
+#endif
+#ifndef ENOSPC
+#define ENOSPC 28
 #endif
 #ifndef ERANGE
 #define ERANGE 34
@@ -156,6 +162,10 @@ struct nvkm_hw {
 		__attribute__((format(printf, 3, 4)))
 #endif
 		;
+	/* CPU access through BAR1 (byte offset into the aperture), used for
+	 * the USERD pages PFIFO watches. NULL where BAR1 is not mapped. */
+	u32 (*bar1_rd32)(void *ctx, u32 offset);
+	void (*bar1_wr32)(void *ctx, u32 offset, u32 data);
 };
 
 struct nvkm_i2c_bus {
