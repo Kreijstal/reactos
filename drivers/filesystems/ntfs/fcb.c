@@ -1359,6 +1359,11 @@ NtfsAttachFCBToFileObject(PNTFS_VCB Vcb,
     newCCB->Identifier.Type = NTFS_TYPE_CCB;
     newCCB->Identifier.Size = sizeof(NTFS_TYPE_CCB);
 
+    /* The file object belongs to this volume's VPB, as FatSetFileObject does
+     * it. The I/O manager routes the file object's requests through it (the
+     * device's VPB is another one once the volume is dismounted) and drops
+     * the VPB reference the open took when the file object is closed. */
+    FileObject->Vpb = Vcb->Vpb;
     FileObject->SectionObjectPointer = NtfsFCBIsDirectory(Fcb) ? NULL : &Fcb->SectionObjectPointers;
     FileObject->FsContext = Fcb;
     FileObject->FsContext2 = newCCB;

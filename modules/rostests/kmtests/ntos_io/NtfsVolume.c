@@ -351,6 +351,12 @@ START_TEST(NtfsVolumeControl)
     {
         Status = NtfsKmtFsctl(Volume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, NULL);
         ok_eq_hex(Status, STATUS_SUCCESS);
+        /* The handle still reaches the dismounted volume, which it may unlock
+         * (chkdsk and format do this before closing it) */
+        Status = NtfsKmtFsctl(Volume, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, NULL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        Status = NtfsKmtFsctl(Volume, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, NULL);
+        ok_eq_hex(Status, STATUS_NOT_LOCKED);
     }
     ZwClose(Volume);
 
