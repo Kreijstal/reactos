@@ -29,6 +29,7 @@ nouveau.sys
 
 [Nouveau_Settings]
 HKR,,InstalledDisplayDrivers,0x00010000,@NV_DISPLAY@
+HKR,,OpenGLDriver,0x00000000,RosMesa
 HKR,,VgaCompatible,0x00010001,0@NV_ICD_REG@
 
 [Nouveau_Install.Services]
