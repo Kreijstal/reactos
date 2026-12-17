@@ -161,6 +161,7 @@ DrvEnableSurface(
       /* GreSetPointerShape holds the device lock. Keep one resident buffer
        * per surface so an input APC never has to fault in fresh pool pages. */
       ppdev->CursorShape = EngAllocMem(FL_NONPAGED_MEMORY, FRAMEBUF_CURSOR_BYTES, ALLOC_TAG);
+      ppdev->MonoCursor = (Caps.Flags & VIDEO_MODE_MONO_POINTER) != 0;
    }
 
    return hSurface;

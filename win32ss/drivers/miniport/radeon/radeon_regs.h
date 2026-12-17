@@ -82,11 +82,14 @@
 /* Linux evergreen_reg.h, DCE cursor plane 0 */
 #define EVERGREEN_CUR_CONTROL                           0x6998
 #define EVERGREEN_CURSOR_ARGB_ENABLE                    (1U | (2U << 8) | (4U << 24))
+#define EVERGREEN_CURSOR_MONO_ENABLE                    (1U | (0U << 8) | (4U << 24))
 #define EVERGREEN_CUR_SURFACE_ADDRESS                   0x699c
 #define EVERGREEN_CUR_SIZE                              0x69a0
 #define EVERGREEN_CUR_SURFACE_ADDRESS_HIGH              0x69a4
 #define EVERGREEN_CUR_POSITION                          0x69a8
 #define EVERGREEN_CUR_HOT_SPOT                          0x69ac
+#define EVERGREEN_CUR_COLOR1                            0x69b0
+#define EVERGREEN_CUR_COLOR2                            0x69b4
 #define EVERGREEN_CUR_UPDATE                            0x69b8
 #define EVERGREEN_CURSOR_UPDATE_LOCK                    (1U << 16)
 

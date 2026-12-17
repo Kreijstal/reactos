@@ -536,10 +536,7 @@ RadeonBuildModeList(
         RadeonBuildModeInfo(DeviceExtension, i);
 }
 
-/* DCE6 cursor plane, following Linux radeon_cursor.c. Keep the 64x64
- * premultiplied ARGB image outside the framebuffer visible to GDI. */
-#define CURSOR_SIDE 64
-#define CURSOR_BYTES (CURSOR_SIDE * CURSOR_SIDE * sizeof(ULONG))
+#include "cursor.h"
 
 typedef struct
 {
@@ -891,7 +888,13 @@ RadeonCursorPosition(PRADEONFB_DEVICE_EXTENSION Dev, LONG X, LONG Y, BOOLEAN Ena
     RadeonRegWrite(Dev, EVERGREEN_CUR_SIZE, ((CURSOR_SIDE - 1) << 16) | (CURSOR_SIDE - 1));
     RadeonRegWrite(Dev, EVERGREEN_CUR_SURFACE_ADDRESS_HIGH, (ULONG)(Address >> 32));
     RadeonRegWrite(Dev, EVERGREEN_CUR_SURFACE_ADDRESS, (ULONG)Address);
-    RadeonRegWrite(Dev, EVERGREEN_CUR_CONTROL, EVERGREEN_CURSOR_ARGB_ENABLE);
+    if (Dev->CursorMono)
+    {
+        RadeonRegWrite(Dev, EVERGREEN_CUR_COLOR1, 0);
+        RadeonRegWrite(Dev, EVERGREEN_CUR_COLOR2, 0xffffff);
+    }
+    RadeonRegWrite(Dev, EVERGREEN_CUR_CONTROL,
+                   Dev->CursorMono ? EVERGREEN_CURSOR_MONO_ENABLE : EVERGREEN_CURSOR_ARGB_ENABLE);
     RadeonRegWrite(Dev, EVERGREEN_CUR_UPDATE, Update & ~EVERGREEN_CURSOR_UPDATE_LOCK);
 }
 
@@ -900,6 +903,8 @@ RadeonCursorRequest(PRADEONFB_DEVICE_EXTENSION Dev, PVIDEO_REQUEST_PACKET Reques
 {
     PVIDEO_POINTER_ATTRIBUTES Shape = Request->InputBuffer;
     PVIDEO_POINTER_POSITION Pos = Request->InputBuffer;
+    ULONG Mono[CURSOR_MONO_BYTES / sizeof(ULONG)];
+    int Mode;
 
     if (!Dev->Cursor || !Dev->ModeProgrammed)
         return ERROR_INVALID_FUNCTION;
@@ -918,15 +923,23 @@ RadeonCursorRequest(PRADEONFB_DEVICE_EXTENSION Dev, PVIDEO_REQUEST_PACKET Reques
         return NO_ERROR;
     }
 
-    if (Request->InputBufferLength < FIELD_OFFSET(VIDEO_POINTER_ATTRIBUTES, Pixels) + CURSOR_BYTES)
-        return ERROR_INSUFFICIENT_BUFFER;
-    if (Shape->Flags != VIDEO_MODE_COLOR_POINTER ||
-        Shape->Width != CURSOR_SIDE || Shape->Height != CURSOR_SIDE ||
-        Shape->WidthInBytes != CURSOR_SIDE * sizeof(ULONG))
+    Mode = RadeonCursorMode(Shape, Request->InputBufferLength);
+    if (Mode < 0)
         return ERROR_INVALID_PARAMETER;
 
+    /* The cursor fetches its image when the surface address is written,
+     * which RadeonCursorPosition does after the copy. */
     RadeonCursorPosition(Dev, 0, 0, FALSE);
-    WRITE_REGISTER_BUFFER_ULONG(Dev->Cursor, (PULONG)Shape->Pixels, CURSOR_SIDE * CURSOR_SIDE);
+    if (Mode == CURSOR_MODE_MONO)
+    {
+        RadeonMonoCursor((UCHAR *)Mono, Shape->Pixels);
+        WRITE_REGISTER_BUFFER_ULONG(Dev->Cursor, Mono, CURSOR_MONO_BYTES / sizeof(ULONG));
+    }
+    else
+    {
+        WRITE_REGISTER_BUFFER_ULONG(Dev->Cursor, (PULONG)Shape->Pixels, CURSOR_SIDE * CURSOR_SIDE);
+    }
+    Dev->CursorMono = Mode == CURSOR_MODE_MONO;
     Dev->CursorValid = TRUE;
     RadeonCursorPosition(Dev, Shape->Column, Shape->Row, Shape->Enable != 0);
     return NO_ERROR;
@@ -1455,7 +1468,7 @@ RadeonStartIO(
             VideoPortZeroMemory(PointerCaps, sizeof(*PointerCaps));
             if (DeviceExtension->Cursor)
             {
-                PointerCaps->Flags = VIDEO_MODE_COLOR_POINTER;
+                PointerCaps->Flags = VIDEO_MODE_COLOR_POINTER | VIDEO_MODE_MONO_POINTER;
                 PointerCaps->MaxWidth = CURSOR_SIDE;
                 PointerCaps->MaxHeight = CURSOR_SIDE;
             }

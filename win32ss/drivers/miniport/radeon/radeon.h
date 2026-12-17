@@ -155,6 +155,7 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
 
     PULONG Cursor;
     BOOLEAN CursorValid;
+    BOOLEAN CursorMono;
     PVOID MappedFrameBuffer;
 } RADEONFB_DEVICE_EXTENSION, *PRADEONFB_DEVICE_EXTENSION;
 
