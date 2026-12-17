@@ -17,6 +17,7 @@ add_library(wow64 MODULE
     wine/system.c
     wine/syscall.c
     wine/sync.c
+    wine/process.c
     wine/virtual.c
     ros_wow64_private.h
     entrypoint.h
