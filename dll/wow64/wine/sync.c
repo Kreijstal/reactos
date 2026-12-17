@@ -1617,7 +1617,18 @@ NTSTATUS WINAPI wow64_NtSetIoCompletionEx( UINT *args )
     NTSTATUS status = get_ulong( &args );
     SIZE_T count = get_ulong( &args );
 
+#if defined(__REACTOS__) && (DLL_EXPORT_VERSION < 0x601)
+    /* ntdll exports NtSetIoCompletionEx from NT 6.1 on only; no 32-bit caller can reach this */
+    (void)completion_handle;
+    (void)completion_reserve_handle;
+    (void)key;
+    (void)value;
+    (void)status;
+    (void)count;
+    return STATUS_NOT_IMPLEMENTED;
+#else
     return NtSetIoCompletionEx( completion_handle, completion_reserve_handle, key, value, status, count );
+#endif
 }
 
 

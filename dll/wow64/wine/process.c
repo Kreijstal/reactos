@@ -224,7 +224,13 @@ NTSTATUS WINAPI wow64_NtGetCurrentProcessorNumberEx( UINT *args )
 {
     PROCESSOR_NUMBER *number = get_ptr( &args );
 
+#if defined(__REACTOS__) && (DLL_EXPORT_VERSION < 0xA00)
+    /* ntdll exports NtGetCurrentProcessorNumberEx from NT 10 on only; no 32-bit caller can reach this */
+    (void)number;
+    return STATUS_NOT_IMPLEMENTED;
+#else
     return NtGetCurrentProcessorNumberEx( number );
+#endif
 }
 
 
