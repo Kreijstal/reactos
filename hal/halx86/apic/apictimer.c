@@ -45,7 +45,7 @@ static
 BOOLEAN
 ApicTimerIsClock(VOID)
 {
-    return HalpApicTimerClockProcessor == (LONG)KeGetCurrentProcessorNumber();
+    return HalpApicTimerClockProcessor == (LONG)KeGetCurrentPrcb()->Number;
 }
 
 /* PRIVATE FUNCTIONS *********************************************************/
@@ -274,7 +274,7 @@ HalpStartApicTimerClock(
 
     /* Take the timer from profiling */
     HalStopProfileInterrupt(ProfileTime);
-    HalpApicTimerClockProcessor = KeGetCurrentProcessorNumber();
+    HalpApicTimerClockProcessor = KeGetCurrentPrcb()->Number;
 
     /* Periodic, divided by 1, on the clock vector */
     LvtEntry.Long = 0;

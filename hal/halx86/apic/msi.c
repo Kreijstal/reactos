@@ -72,7 +72,7 @@ HalpGetLocalApicIdForProcessor(
     _In_ ULONG ProcessorNumber,
     _Out_ PULONG ApicId)
 {
-    if (ProcessorNumber == KeGetCurrentProcessorNumber())
+    if (ProcessorNumber == KeGetCurrentPrcb()->Number)
     {
         *ApicId = ApicRead(APIC_ID) >> 24;
         return STATUS_SUCCESS;
@@ -99,7 +99,7 @@ HalpGetProcessorForLocalApicId(
 
     if (ApicId == (ApicRead(APIC_ID) >> 24))
     {
-        *ProcessorNumber = KeGetCurrentProcessorNumber();
+        *ProcessorNumber = KeGetCurrentPrcb()->Number;
         return STATUS_SUCCESS;
     }
 
@@ -314,7 +314,11 @@ NTSTATUS
 NTAPI
 HalpAllocateMessageTarget(
     _In_ PDEVICE_OBJECT Owner,
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    _In_ PGROUP_AFFINITY ProcessorSet,
+#else
     _In_ KAFFINITY ProcessorSet,
+#endif
     _In_ ULONG NumberOfIdtEntries,
     _In_ KINTERRUPT_MODE Mode,
     _In_ BOOLEAN ShareVector,
@@ -329,7 +333,11 @@ HalpAllocateMessageTarget(
     UNREFERENCED_PARAMETER(Mode);
     UNREFERENCED_PARAMETER(ShareVector);
 
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    if ((ProcessorSet == NULL) || (ProcessorSet->Mask == 0) || (NumberOfIdtEntries == 0))
+#else
     if ((ProcessorSet == 0) || (NumberOfIdtEntries == 0))
+#endif
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -358,7 +366,11 @@ NTAPI
 HalpFreeMessageTarget(
     _In_ PDEVICE_OBJECT Owner,
     _In_ ULONG Vector,
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    _In_ PGROUP_AFFINITY ProcessorSet)
+#else
     _In_ KAFFINITY ProcessorSet)
+#endif
 {
     UNREFERENCED_PARAMETER(Owner);
     UNREFERENCED_PARAMETER(ProcessorSet);

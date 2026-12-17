@@ -494,6 +494,28 @@ HalFreeHardwareCounters(
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief
+ * Reports the caching type a physical range has to be mapped with. Nothing
+ * tracks the firmware's memory types yet, so every range is reported uncached.
+ */
+NTSTATUS
+NTAPI
+HalGetMemoryCachingRequirements(
+    _In_ PHYSICAL_ADDRESS BaseAddress,
+    _In_ SIZE_T Length,
+    _Out_ MEMORY_CACHING_TYPE *CacheType)
+{
+    UNREFERENCED_PARAMETER(BaseAddress);
+    UNREFERENCED_PARAMETER(Length);
+
+    if (CacheType == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    *CacheType = MmNonCached;
+    return STATUS_SUCCESS;
+}
+
 /*
  * The firmware variable routines need EFI runtime services, which the HAL
  * does not have. Requests are validated when booted through EFI and then
