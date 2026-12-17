@@ -190,21 +190,28 @@ ArubaRingBase(ARUBA_DMA *A)
     return (ULONG)((A->VramBase + A->Offset) >> 8);
 }
 
+/* Hand back the firmware's DMA0 registers, but leave its interrupt enables
+ * off, as Linux cayman_dma_stop does after cayman_dma_resume cleared them:
+ * nothing services DMA0 interrupts, and CTXEMPTY_INT_ENABLE on an engine
+ * that has run a ring latches an interrupt that keeps DMA_IDLE clear until
+ * a soft reset. Each later start then refused the engine as busy, so DMA0
+ * died at the first mode change (bug 1817, the X550DP). */
 static int
 ArubaRestore(ARUBA_DMA *A)
 {
+    ULONG Dma = A->SavedDma & ~DMA_INT_AND_SWAP;
     WR(A, DMA_RB_BASE, A->SavedBase);
     WR(A, DMA_RB_RPTR, A->SavedPointer);
     WR(A, DMA_RB_WPTR, A->SavedPointer);
     WR(A, DMA_IB_CNTL, A->SavedIb);
-    WR(A, DMA_CNTL, A->SavedDma);
+    WR(A, DMA_CNTL, Dma);
     WR(A, DMA_SEM_INCOMPLETE_TIMER_CNTL, A->SavedIncomplete);
     WR(A, DMA_SEM_WAIT_FAIL_TIMER_CNTL, A->SavedWait);
     WR(A, DMA_RB_CNTL, A->SavedControl);
     return RD(A, DMA_RB_CNTL) == A->SavedControl &&
            RD(A, DMA_RB_BASE) == A->SavedBase &&
            RD(A, DMA_RB_RPTR) == A->SavedPointer && RD(A, DMA_RB_WPTR) == A->SavedPointer &&
-           RD(A, DMA_IB_CNTL) == A->SavedIb && RD(A, DMA_CNTL) == A->SavedDma &&
+           RD(A, DMA_IB_CNTL) == A->SavedIb && RD(A, DMA_CNTL) == Dma &&
            RD(A, DMA_SEM_INCOMPLETE_TIMER_CNTL) == A->SavedIncomplete &&
            RD(A, DMA_SEM_WAIT_FAIL_TIMER_CNTL) == A->SavedWait;
 }

@@ -42,7 +42,7 @@ static ULONG Screen[768][1408];
 #define HEAP_GPU (FB_BASE + 48 * MB)
 static ULONG Heap[2 << 20];
 static unsigned char Bios[256];
-static ULONG Writes, Probes, Copies, Moves, Presented, Ignore, Failure, Flushed, Settling;
+static ULONG Writes, Probes, Copies, Moves, Presented, Ignore, Failure, Flushed, Settling, Ran, Latched;
 enum { NORMAL, STALL, BAD_PROBE, NO_FENCE, LATE_RPTR, REFUSE_ENABLE, BAD_COPY, STALL_BLIT, SLOW_DISABLE };
 
 static void WriteRegister(volatile ULONG *P, ULONG Value)
@@ -77,6 +77,14 @@ static void WriteRegister(volatile ULONG *P, ULONG Value)
         Settling = 3;
         R(0xd034) = 0;
         R(0x0ec4) = 0x20;
+    }
+    if (Offset == 0xd02c && (Value & 0x10000000) && Ran)
+    {
+        /* Context-empty interrupts on for an engine that has run a ring:
+         * the interrupt nobody acknowledges keeps DMA_STATUS busy until a
+         * soft reset (bug 1817, the X550DP after every mode change). */
+        Latched = 1;
+        R(0xd034) = 0;
     }
     *P = Value;
     if (Offset == 0xd00c && (R(0xd000) & 1))
@@ -128,7 +136,7 @@ static void DmaDelay(void)
 {
     ULONG Header, Count, I;
     ULONGLONG Destination, Source;
-    if (Settling && !--Settling)
+    if (Settling && !--Settling && !Latched)
     {
         R(0xd034) = 1;
         R(0x0ec4) = 0;
@@ -137,6 +145,7 @@ static void DmaDelay(void)
     if (Failure == STALL || R(0xd008) == R(0xd00c) || !(R(0xd000) & 1))
         return;
     assert(R(0xd000) == 25 && R(0xd004) == (FB_BASE + RING_OFFSET) >> 8);
+    Ran = 1;
     while (R(0xd008) != R(0xd00c))
     {
         Header = Take();
@@ -207,7 +216,7 @@ static void DmaDelay(void)
             assert(Header == 0xf0000000);
         }
     }
-    R(0xd034) = 1;
+    R(0xd034) = !Latched;
     R(0x0ec4) = 0;
 }
 
@@ -217,7 +226,7 @@ static void Reset(void)
     memset(&Private, 0, sizeof(Private));
     memset(Regs, 0, sizeof(Regs));
     memset(Bios, 0, sizeof(Bios));
-    Failure = Ignore = Writes = Probes = Copies = Moves = Presented = Flushed = Settling = 0;
+    Failure = Ignore = Writes = Probes = Copies = Moves = Presented = Flushed = Settling = Ran = Latched = 0;
     R(0x2024) = 0x124f1230;
     R(0x5428) = 512;
     R(0x2c04) = FB_BASE >> 8;
@@ -246,6 +255,17 @@ static void Reset(void)
     Bios[70] = 7; /* start at 448 MiB */
     Bios[72] = 32;
     Bios[74] = 20;
+}
+
+/* The firmware's DMA0 registers are back, its interrupt enables off: no
+ * handler for them exists (Linux cayman_dma_resume clears them too). */
+static int Restored(void)
+{
+    ULONG Want = Initial[0xd02c / 4] & ~0x1000001fu, Ok;
+    Initial[0xd02c / 4] = Want;
+    Ok = !memcmp(Regs, Initial, sizeof(Regs));
+    Initial[0xd02c / 4] = 0x1000041f;
+    return Ok;
 }
 
 static int Plan(void)
@@ -321,20 +341,20 @@ static void Faults(void)
     Prepare();
     Ignore = 0xd004;
     assert(!Start() && Engine.Blocked && !Probes && !Engine.Queue.Memory);
-    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Restored());
     Prepare();
     Failure = REFUSE_ENABLE;
     assert(!Start() && Engine.Blocked && !Probes && !Engine.Queue.Memory);
-    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Restored());
     Prepare();
     Failure = BAD_PROBE;
     assert(!Start() && Engine.Blocked && !Copies && Probes == 1);
-    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Restored());
     Prepare();
     Failure = NO_FENCE;
     assert(!Start() && Engine.Blocked && !Copies && Probes == 1);
     assert(!strcmp(Engine.Failure, "private WRITE or FENCE failed"));
-    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Restored());
     Prepare();
     Failure = STALL;
     assert(!Start() && Engine.Blocked && !Engine.Uncertain && !Probes);
@@ -361,17 +381,21 @@ static void Faults(void)
     assert(!RadeonArubaReady(&Engine) && Engine.Blocked && !Engine.Queue.Memory);
     R(0x1410) = 0;
     R(0x6834) = 1366;
-    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Restored());
     /* A mode change: the engine settles after the ring is disabled, the
      * registers go back and DMA0 starts again on the new mode. */
     Prepare();
     assert(Start());
     Failure = SLOW_DISABLE;
     assert(RadeonArubaStop(&Engine) && !Engine.Uncertain && !Engine.Blocked && !Settling);
-    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Restored());
     assert(Start() && RadeonArubaStop(&Engine) && !Engine.Uncertain);
-    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Restored());
+    /* Handing back must not leave the engine busy for the next owner:
+     * framebuf stops and starts DMA0 twice per mode change. */
     Failure = NORMAL;
+    assert(Start() && RadeonArubaStop(&Engine) && Start() && !Latched);
+    assert(RadeonArubaStop(&Engine) && Restored() && !Latched);
     Prepare();
     assert(Start());
     R(0xd004) = 0x777777;
@@ -764,7 +788,7 @@ static void Display(const char *FileName)
             assert(Screen[I][J] == 0xa5a5a5a5);
     }
     assert(RadeonArubaStop(&Engine) && !RadeonArubaReady(&Engine));
-    assert(!memcmp(Regs, Initial, sizeof(Regs)));
+    assert(Restored());
     assert(Start() && Probes == 2);
     /* A 300x300 compatible bitmap models the default wglgears window.
      * The per-display counter must survive a queue restart. */
@@ -786,7 +810,7 @@ static void Display(const char *FileName)
     FailUpload = 0;
     Failure = NO_FENCE;
     assert(BLIT() && Software == 2 && Engine.Blocked && !Engine.Uncertain);
-    assert(!Start() && !memcmp(Regs, Initial, sizeof(Regs)));
+    assert(!Start() && Restored());
     Prepare();
     assert(Start());
     Failure = STALL;
