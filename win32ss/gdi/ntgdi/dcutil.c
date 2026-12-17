@@ -345,11 +345,54 @@ IntIsPrimarySurface(SURFOBJ *SurfObj)
 }
 #endif
 
+/*
+ * A DC on the desktop surface is in screen coordinates: ptlDCOrig is where
+ * its origin is on the surface, and the surface starts at ppdev->ptlOrigin
+ * of the screen, left of or above the primary display when a display is
+ * there. Sets the origin of a DC to the screen position (x,y).
+ */
+VOID
+FASTCALL
+DC_vSetScreenOrigin(
+    _Inout_ PDC pdc,
+    _In_ LONG x,
+    _In_ LONG y)
+{
+    POINTL ptl;
+
+    /* Only a DC on the surface of the PDEV is on the screen */
+    if (pdc->dctype == DCTYPE_DIRECT)
+        pdc->ptlScreenOrigin = pdc->ppdev->ptlOrigin;
+    else
+        pdc->ptlScreenOrigin.x = pdc->ptlScreenOrigin.y = 0;
+    ptl.x = x - pdc->ptlScreenOrigin.x;
+    ptl.y = y - pdc->ptlScreenOrigin.y;
+
+    /* The clip region is built with the DC origin */
+    if (ptl.x != pdc->ptlDCOrig.x || ptl.y != pdc->ptlDCOrig.y)
+        pdc->fs |= DC_DIRTY_RAO;
+    pdc->ptlDCOrig = ptl;
+
+    /* Recalculate Fill Origin */
+    pdc->ptlFillOrigin.x = pdc->dclevel.ptlBrushOrigin.x + pdc->ptlDCOrig.x;
+    pdc->ptlFillOrigin.y = pdc->dclevel.ptlBrushOrigin.y + pdc->ptlDCOrig.y;
+}
+
+/* Where the origin of a DC is on the screen */
+VOID
+FASTCALL
+DC_vGetScreenOrigin(
+    _In_ PDC pdc,
+    _Out_ PPOINTL pptl)
+{
+    pptl->x = pdc->ptlDCOrig.x + pdc->ptlScreenOrigin.x;
+    pptl->y = pdc->ptlDCOrig.y + pdc->ptlScreenOrigin.y;
+}
+
 BOOL
 FASTCALL
 IntSetDefaultRegion(PDC pdc)
 {
-    PSURFACE pSurface;
     PREGION prgn;
     RECTL rclWnd, rclClip;
 
@@ -361,19 +404,9 @@ IntSetDefaultRegion(PDC pdc)
     rclWnd.bottom = pdc->dclevel.sizl.cy;
     rclClip = rclWnd;
 
-    //EngAcquireSemaphoreShared(pdc->ppdev->hsemDevLock);
-    if (pdc->ppdev->flFlags & PDEV_META_DEVICE)
-    {
-        pSurface = pdc->dclevel.pSurface;
-        if (pSurface && pSurface->flags & PDEV_SURFACE)
-        {
-            rclClip.left   += pdc->ppdev->ptlOrigion.x;
-            rclClip.top    += pdc->ppdev->ptlOrigion.y;
-            rclClip.right  += pdc->ppdev->ptlOrigion.x;
-            rclClip.bottom += pdc->ppdev->ptlOrigion.y;
-        }
-    }
-    //EngReleaseSemaphore(pdc->ppdev->hsemDevLock);
+    /* A DC on the screen: the surface starts at ppdev->ptlOrigin of it */
+    if (pdc->dctype == DCTYPE_DIRECT)
+        RECTL_vOffsetRect(&rclClip, pdc->ppdev->ptlOrigin.x, pdc->ppdev->ptlOrigin.y);
 
     prgn = pdc->prgnVis;
 
@@ -396,12 +429,10 @@ IntSetDefaultRegion(PDC pdc)
 
     if (prgn)
     {
-        pdc->ptlDCOrig.x = 0;
-        pdc->ptlDCOrig.y = 0;
+        /* The DC covers the surface, its origin is (0,0) of the screen */
+        DC_vSetScreenOrigin(pdc, 0, 0);
         pdc->erclWindow = rclWnd;
-        pdc->erclClip = rclClip;
-        /* Might be an InitDC or DCE... */
-        pdc->ptlFillOrigin = pdc->dcattr.ptlBrushOrigin;
+        pdc->erclClip = rclWnd;
         return TRUE;
     }
     // No Vis use the Default System Region.

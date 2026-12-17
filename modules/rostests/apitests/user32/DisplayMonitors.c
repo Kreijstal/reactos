@@ -216,12 +216,14 @@ START_TEST(DisplayMonitors)
        rc.left, rc.top, rc.right, rc.bottom,
        rcUnion.left, rcUnion.top, rcUnion.right, rcUnion.bottom);
 
-    /* The desktop window covers the virtual screen */
+    /* Like Windows, the desktop window reports the primary monitor, not the
+     * virtual screen (winetest user32 sysparams.c test_dpi_mapping) */
     ok(GetWindowRect(GetDesktopWindow(), &rc), "GetWindowRect failed\n");
-    ok(EqualRect(&rc, &rcUnion),
-       "Desktop window (%ld,%ld)-(%ld,%ld), union of monitors (%ld,%ld)-(%ld,%ld)\n",
+    ok(rc.left == 0 && rc.top == 0 &&
+       rc.right == GetSystemMetrics(SM_CXSCREEN) && rc.bottom == GetSystemMetrics(SM_CYSCREEN),
+       "Desktop window (%ld,%ld)-(%ld,%ld), primary monitor %dx%d\n",
        rc.left, rc.top, rc.right, rc.bottom,
-       rcUnion.left, rcUnion.top, rcUnion.right, rcUnion.bottom);
+       GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
 
     /* Nothing is outside of the virtual screen */
     pt.x = rcUnion.right + 100;

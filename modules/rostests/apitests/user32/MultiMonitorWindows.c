@@ -224,8 +224,12 @@ TestVirtualScreen(const MM_MONITORS *pList)
     ok(EqualRect(&rc, &rcUnion), "Cursor clip (%ld,%ld)-(%ld,%ld) is not the virtual screen\n",
        rc.left, rc.top, rc.right, rc.bottom);
 
+    /* Like Windows, the desktop window reports the primary monitor, not the
+     * virtual screen (winetest user32 sysparams.c test_dpi_mapping) */
     GetWindowRect(GetDesktopWindow(), &rc);
-    ok(EqualRect(&rc, &rcUnion), "Desktop window (%ld,%ld)-(%ld,%ld) is not the virtual screen\n",
+    ok(rc.left == 0 && rc.top == 0 &&
+       rc.right == GetSystemMetrics(SM_CXSCREEN) && rc.bottom == GetSystemMetrics(SM_CYSCREEN),
+       "Desktop window (%ld,%ld)-(%ld,%ld) is not the primary monitor\n",
        rc.left, rc.top, rc.right, rc.bottom);
 }
 

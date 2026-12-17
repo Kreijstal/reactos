@@ -242,20 +242,20 @@ MDEVOBJ_vLayout(
     BOOL bAttach, bPosition;
     RECTL rcl, rclOverlap;
 
+    /* Place the displays in screen coordinates: the primary display at (0,0),
+     * the others anywhere around it, as on Windows */
     for (i = 0; i < pmdev->cDev; i++)
     {
         PDEVOBJ_sizl(pmdev->dev[i].ppdev, &sizl);
 
-        /* The primary display is the origin of the desktop */
         ptl.x = ptl.y = 0;
         if (i != 0)
         {
-            /* Use the stored position if it fits next to the displays
-             * placed so far. The desktop has no negative coordinates:
-             * its surface starts at the primary display. */
+            /* Use the stored position if it does not overlap the
+             * displays placed so far */
             EngpGetDisplayAttachSettings(pmdev->dev[i].ppdev->pGraphicsDevice,
                                          &bAttach, &ptl, &bPosition);
-            if (!bPosition || ptl.x < 0 || ptl.y < 0)
+            if (!bPosition)
             {
                 ptl.x = xNext;
                 ptl.y = 0;
@@ -282,11 +282,30 @@ MDEVOBJ_vLayout(
 
         pmdev->dev[i].rcl = rcl;
         xNext = max(xNext, rcl.right);
-
-        TRACE("Display '%S' at (%ld,%ld)-(%ld,%ld)\n",
-              pmdev->dev[i].ppdev->pGraphicsDevice->szWinDeviceName,
-              rcl.left, rcl.top, rcl.right, rcl.bottom);
     }
+
+    /* The desktop surface starts at the top left of the displays: that is
+     * where (0,0) of the surface is on the screen, left of or above the
+     * primary display when a display is there */
+    pmdev->ptlOrigin.x = pmdev->ptlOrigin.y = 0;
+    for (i = 0; i < pmdev->cDev; i++)
+    {
+        pmdev->ptlOrigin.x = min(pmdev->ptlOrigin.x, pmdev->dev[i].rcl.left);
+        pmdev->ptlOrigin.y = min(pmdev->ptlOrigin.y, pmdev->dev[i].rcl.top);
+    }
+
+    for (i = 0; i < pmdev->cDev; i++)
+    {
+        RECTL_vOffsetRect(&pmdev->dev[i].rcl, -pmdev->ptlOrigin.x, -pmdev->ptlOrigin.y);
+
+        TRACE("Display '%S' at (%ld,%ld)-(%ld,%ld) of the desktop surface\n",
+              pmdev->dev[i].ppdev->pGraphicsDevice->szWinDeviceName,
+              pmdev->dev[i].rcl.left, pmdev->dev[i].rcl.top,
+              pmdev->dev[i].rcl.right, pmdev->dev[i].rcl.bottom);
+    }
+
+    TRACE("The desktop surface starts at (%ld,%ld) of the screen\n",
+          pmdev->ptlOrigin.x, pmdev->ptlOrigin.y);
 }
 
 VOID

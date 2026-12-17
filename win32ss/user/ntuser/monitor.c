@@ -344,6 +344,11 @@ UserUpdateMonitorSize(IN HDEV hDev)
         rcDisplay.right = DeviceSize.cx;
         rcDisplay.bottom = DeviceSize.cy;
     }
+    else
+    {
+        /* The desktop surface starts at ptlOrigin of the screen */
+        RECTL_vOffsetRect(&rcDisplay, gpmdev->ptlOrigin.x, gpmdev->ptlOrigin.y);
+    }
 
     /* Update monitor size */
     pMonitor->rcMonitor = rcDisplay;

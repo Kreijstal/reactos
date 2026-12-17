@@ -112,6 +112,7 @@ typedef struct _DC
   HDC         hdcPrev;
   RECTL       erclClip;
   POINTL      ptlDCOrig;
+  POINTL      ptlScreenOrigin; /* ppdev->ptlOrigin that ptlDCOrig was set for */
   RECTL       erclWindow;
   RECTL       erclBounds;
   RECTL       erclBoundsApp;
@@ -174,6 +175,8 @@ COLORREF FASTCALL  IntGdiSetTextColor(HDC hDC, COLORREF color);
 UINT FASTCALL IntGdiSetTextAlign(HDC  hDC, UINT  Mode);
 VOID FASTCALL DCU_SetDcUndeletable(HDC);
 BOOL FASTCALL IntSetDefaultRegion(PDC);
+VOID FASTCALL DC_vSetScreenOrigin(_Inout_ PDC pdc, _In_ LONG x, _In_ LONG y);
+VOID FASTCALL DC_vGetScreenOrigin(_In_ PDC pdc, _Out_ PPOINTL pptl);
 ULONG TranslateCOLORREF(PDC pdc, COLORREF crColor);
 int FASTCALL GreSetStretchBltMode(HDC hdc, int iStretchMode);
 int FASTCALL GreGetBkMode(HDC);

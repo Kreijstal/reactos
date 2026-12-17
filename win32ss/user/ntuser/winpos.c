@@ -2158,8 +2158,18 @@ co_WinPosSetWindowPos(
    OldWindowRect = Window->rcWindow;
    OldClientRect = Window->rcClient;
 
-   if (NewClientRect.left != OldClientRect.left ||
-       NewClientRect.top  != OldClientRect.top)
+   if ((NewClientRect.left != OldClientRect.left ||
+        NewClientRect.top  != OldClientRect.top) &&
+       UserIsDesktopWindow(Window))
+   {
+      /* The desktop window follows the virtual screen, which starts left of
+       * or above the primary monitor when a monitor is there. Top-level
+       * windows are in screen coordinates (the desktop's origin is (0,0) of
+       * the screen, see IntMapWindowPoints): they stay where they are. */
+      PosChanged = TRUE;
+   }
+   else if (NewClientRect.left != OldClientRect.left ||
+            NewClientRect.top  != OldClientRect.top)
    {
       // Move child window if their parent is moved. Keep Child window relative to Parent...
       WinPosInternalMoveWindow(Window,
@@ -2604,7 +2614,7 @@ co_WinPosSetWindowPos(
       msg.wParam = UserGetMouseButtonsState();
       msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
       msg.pt = gpsi->ptCursor;
-      co_MsqInsertMouseMessage(&msg, 0, 0, TRUE);
+      co_MsqInsertMouseMessage(&msg, 0, 0, FALSE); /* Not input: no WH_MOUSE_LL */
    }
 
    return TRUE;
