@@ -39,6 +39,7 @@ list(APPEND SOURCE
     LookupIconIdFromDirectoryEx.c
     MenuUI.c
     MessageStateAnalyzer.c
+    MultiMonitorWindows.c
     NcPaintRgn.c
     NextDlgItem.c
     PrivateExtractIcons.c
