@@ -55,6 +55,7 @@ void EnterApc32(PVOID pEnterCtx,
                 PTEB NativeTeb,
                 PVOID CpuArea);
 void KiWow64SystemCall32(void);
+ULONG Wow64CallFunction32(ULONG Function, PULONG Arguments, ULONG Count);
 __declspec(dllexport) void WINAPI Wow64LdrpInitialize(PCONTEXT pContext);
 
 /* The x87 state in the FSAVE layout of a 32-bit CONTEXT's FloatSave,
@@ -720,6 +721,8 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(UnlockFile);
         WINE_WOW_IMPL_CASE(WriteFile);
         WINE_WOW_IMPL_CASE(WriteFileGather);
+        WINE_WOW_IMPL_CASE(CancelIoFileEx);
+        WINE_WOW_IMPL_CASE(RemoveIoCompletionEx);
         
         /* registry.c */
         WINE_WOW_IMPL_CASE(QuerySystemInformation);
@@ -732,6 +735,19 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(EnumerateKey);
         WINE_WOW_IMPL_CASE(EnumerateValueKey);
         WINE_WOW_IMPL_CASE(SetValueKey);
+        WINE_WOW_IMPL_CASE(FlushKey);
+        WINE_WOW_IMPL_CASE(LoadKey);
+        WINE_WOW_IMPL_CASE(LoadKey2);
+        WINE_WOW_IMPL_CASE(LoadKeyEx);
+        WINE_WOW_IMPL_CASE(NotifyChangeKey);
+        WINE_WOW_IMPL_CASE(NotifyChangeMultipleKeys);
+        WINE_WOW_IMPL_CASE(OpenKeyEx);
+        WINE_WOW_IMPL_CASE(RenameKey);
+        WINE_WOW_IMPL_CASE(ReplaceKey);
+        WINE_WOW_IMPL_CASE(RestoreKey);
+        WINE_WOW_IMPL_CASE(SaveKey);
+        WINE_WOW_IMPL_CASE(SetInformationKey);
+        WINE_WOW_IMPL_CASE(UnloadKey);
 
         /* security.c */
         WINE_WOW_IMPL_CASE(AccessCheck);
@@ -834,6 +850,30 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(WaitForMultipleObjects);
         WINE_WOW_IMPL_CASE(WaitForSingleObject);
         WINE_WOW_IMPL_CASE(YieldExecution);
+        WINE_WOW_IMPL_CASE(AllocateReserveObject);
+        WINE_WOW_IMPL_CASE(CompareObjects);
+        WINE_WOW_IMPL_CASE(QueryDirectoryObject);
+        WINE_WOW_IMPL_CASE(SetEventBoostPriority);
+        WINE_WOW_IMPL_CASE(SetIoCompletionEx);
+
+        /* wine/process.c */
+        WINE_WOW_IMPL_CASE(AlertResumeThread);
+        WINE_WOW_IMPL_CASE(AlertThread);
+        WINE_WOW_IMPL_CASE(AlertThreadByThreadId);
+        WINE_WOW_IMPL_CASE(AssignProcessToJobObject);
+        WINE_WOW_IMPL_CASE(DebugActiveProcess);
+        WINE_WOW_IMPL_CASE(FlushWriteBuffer);
+        WINE_WOW_IMPL_CASE(GetCurrentProcessorNumberEx);
+        WINE_WOW_IMPL_CASE(GetNextProcess);
+        WINE_WOW_IMPL_CASE(GetNextThread);
+        WINE_WOW_IMPL_CASE(ImpersonateThread);
+        WINE_WOW_IMPL_CASE(IsProcessInJob);
+        WINE_WOW_IMPL_CASE(QueueApcThread);
+        WINE_WOW_IMPL_CASE(RemoveProcessDebug);
+        WINE_WOW_IMPL_CASE(ResumeProcess);
+        WINE_WOW_IMPL_CASE(SetThreadExecutionState);
+        WINE_WOW_IMPL_CASE(SuspendProcess);
+        WINE_WOW_IMPL_CASE(WaitForAlertByThreadId);
         
         /* syscall.c */
         WINE_WOW_IMPL_CASE(AddAtom);
@@ -869,6 +909,7 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(Wow64AllocateVirtualMemory64);
         WINE_WOW_IMPL_CASE(Wow64ReadVirtualMemory64);
         WINE_WOW_IMPL_CASE(Wow64WriteVirtualMemory64);
+        WINE_WOW_IMPL_CASE(Wow64GetNativeSystemInformation);
         WINE_WOW_IMPL_CASE(ReadVirtualMemory);
         WINE_WOW_IMPL_CASE(ResetWriteWatch);
 #if (NTDDI_VERSION >= 0x0A000000) /* in sysfuncs.h only for Win10 */
@@ -1578,6 +1619,49 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
     return frame.status;
 }
 
+/*
+ * Run a 32-bit APC routine. The thread is in an alertable wait inside a
+ * system call, whose temporary thunk data must survive the system calls the
+ * routine makes in turn.
+ */
+static
+VOID
+Wow64CallApc32(ULONG Routine, ULONG Arg1, ULONG Arg2, ULONG Arg3)
+{
+    PVOID TempList = NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST];
+    ULONG Args[3];
+
+    Args[0] = Arg1;
+    Args[1] = Arg2;
+    Args[2] = Arg3;
+
+    NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = NULL;
+    Wow64CallFunction32(Routine, Args, 3);
+    Wow64FreeTempData();
+    NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = TempList;
+}
+
+/* The native routine of a plain 32-bit APC, see apc_32to64() */
+VOID
+NTAPI
+Wow64ApcRoutine(ULONG_PTR Arg1, ULONG_PTR Arg2, ULONG_PTR Arg3)
+{
+    Wow64CallApc32((ULONG)(Arg1 >> 32), (ULONG)Arg1, (ULONG)Arg2, (ULONG)Arg3);
+}
+
+/* The native routine of a 32-bit I/O APC, see io_apc_32to64() */
+VOID
+NTAPI
+Wow64IoApcRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBlock, ULONG Reserved)
+{
+    PWOW64_IO_APC Apc = Context;
+    WOW64_IO_APC Copy = *Apc;
+
+    UNREFERENCED_PARAMETER(IoStatusBlock);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Apc);
+    Wow64CallApc32(Copy.Routine, Copy.Context, Copy.IoStatusBlock, Reserved);
+}
+
 static
 VOID
 SetupNls(PPEB Peb, 
@@ -1618,6 +1702,7 @@ Wow64CheckSystemCallNumbers(PVOID NtDll32Base)
         { RTL_CONSTANT_STRING("NtYieldExecution"), NumYieldExecution },
         /* Appended by ntoskrnl/ntdll.S after the whole table */
         { RTL_CONSTANT_STRING("NtWow64ReadVirtualMemory64"), NumWow64ReadVirtualMemory64 },
+        { RTL_CONSTANT_STRING("NtWow64GetNativeSystemInformation"), NumWow64GetNativeSystemInformation },
     };
     NTSTATUS Status;
     PUCHAR Code;
@@ -1698,6 +1783,14 @@ Wow64InitProcess(PCONTEXT pContext)
     }
 
     NtHeaders = (IMAGE_NT_HEADERS32 *)RtlImageNtHeader(Peb->ImageBaseAddress);
+
+    /* As on Windows, an image that is not large address aware gets the low
+       2 GB only. ZeroBits above 32 is an address mask (see get_zero_bits). */
+    if (NtHeaders && (NtHeaders->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE))
+        highest_user_address = 0xFFFEFFFF;
+    else
+        highest_user_address = 0x7FFEFFFF;
+    default_zero_bits = highest_user_address | 0x7FFFFFFF;
 
     Status = LdrLoadDll(NULL, 0, &NtDll32Str, &NtDll32);
     if (!NT_SUCCESS(Status))
@@ -1933,14 +2026,11 @@ Wow64InitThread(PCONTEXT pContext)
 
     WowTeb->ProcessEnvironmentBlock = PtrToUlong(WowPeb);
 
-    /* CMTEB GDT entry's fields are set on thread context switches, make sure
-       correct values are loaded before executing. First trigger a context switch
-       so the kernel updates the CMTEB GDT entry base to point to our TEB32,
-       THEN load FS so it picks up the correct base from the GDT. */
-    while(NtYieldExecution() == STATUS_NO_YIELD_PERFORMED);
-
-    /* Now load FS - the GDT CMTEB entry has the correct TEB32 base */
+    /* The kernel points this CPU's CMTEB GDT entry at our TEB32 whenever it
+       switches the thread in (KiSwapContextResume), so it is right already:
+       load FS from it. */
     SetupFs(0x0053);
+    ASSERT(__readfsdword(FIELD_OFFSET(NT_TIB32, Self)) == PtrToUlong(WowTeb));
     DPRINT1("WOW64: FS loaded with selector 0x53, TEB32=%p\n", WowTeb);
 
     /* Initialize WOW64 TLS entries in the 64-bit TEB */

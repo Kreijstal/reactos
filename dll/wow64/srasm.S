@@ -61,6 +61,73 @@ SetupFs:
     ret
 
 /*
+ * ULONG Wow64CallFunction32(ULONG Function, PULONG Arguments, ULONG Count)
+ *
+ * Calls 32-bit code that returns normally (an APC routine), on the current
+ * stack, which is below 4 GB like every WoW64 thread stack. The 32-bit code
+ * clobbers rbx/rbp/rsi/rdi (their upper halves too) and xmm6/xmm7; r12-r15
+ * survive compat mode, so r14 keeps the 64-bit frame.
+ */
+PUBLIC Wow64CallFunction32
+Wow64CallFunction32:
+    push rbp
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 40
+    movdqu [rsp], xmm6
+    movdqu [rsp + 16], xmm7
+    mov r14, rsp
+
+    /* Copy the arguments to a 16-byte aligned 32-bit frame */
+    mov r12d, ecx
+    mov ecx, r8d
+    shl rcx, 2
+    sub rsp, rcx
+    and rsp, -16
+    mov rsi, rdx
+    mov rdi, rsp
+    cld
+    rep movsb
+
+    /* 32-bit return address, then the far return frame into the function */
+    lea rax, [rip + Wow64CallFunction32Return32]
+    sub rsp, 4
+    mov dword ptr [rsp], eax
+    sub rsp, 8
+    mov dword ptr [rsp], r12d
+    mov dword ptr [rsp + 4], HEX(23)
+    .byte HEX(0CB)                      /* retf -> CS=0x23, EIP=Function */
+
+Wow64CallFunction32Return32:
+    /* 32-bit (CS=0x23): eax = return value */
+    .byte HEX(6A), HEX(33)              /* push 0x33 */
+    .byte HEX(0E8), 0, 0, 0, 0          /* call $+5 */
+Wow64CallFunction32Fixup:
+    .byte HEX(81), HEX(04), HEX(24)     /* add dword ptr [esp], (Return64 - Fixup) */
+    .long Wow64CallFunction32Return64 - Wow64CallFunction32Fixup
+    .byte HEX(0CB)                      /* retf -> CS=0x33 */
+
+Wow64CallFunction32Return64:
+    mov rsp, r14
+    movdqu xmm6, [rsp]
+    movdqu xmm7, [rsp + 16]
+    add rsp, 40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    pop rbp
+    ret
+
+/*
  * KiWow64SystemCall32 - 32-bit -> 64-bit system-call thunk ("heaven's gate").
  *
  * The 32-bit guest ntdll syscall stub (built with BUILD_WOW6432) does:

@@ -818,8 +818,6 @@ NTSTATUS WINAPI wow64_NtPulseEvent( UINT *args )
     return NtPulseEvent( handle, prev_state );
 }
 
-/* FIXME */
-#ifndef __REACTOS__
 /**********************************************************************
  *           wow64_NtQueryDirectoryObject
  */
@@ -835,7 +833,7 @@ NTSTATUS WINAPI wow64_NtQueryDirectoryObject( UINT *args )
     ULONG retsize;
 
     NTSTATUS status;
-    DIRECTORY_BASIC_INFORMATION *info;
+    OBJECT_DIRECTORY_INFORMATION *info;
     ULONG size = size32 + 2 * sizeof(*info) - 2 * sizeof(*info32);
 
     info = Wow64AllocateTemp( size );
@@ -847,12 +845,12 @@ NTSTATUS WINAPI wow64_NtQueryDirectoryObject( UINT *args )
         used_count = 0;
         used_size = sizeof(*info32);  /* "null terminator" entry */
         for (count = 0;
-             sizeof(*info) * (count + 1) <= validsize && info[count].ObjectName.MaximumLength;
+             sizeof(*info) * (count + 1) <= validsize && info[count].Name.MaximumLength;
              count++)
         {
             unsigned int entry_size = sizeof(*info32) +
-                                      info[count].ObjectName.MaximumLength +
-                                      info[count].ObjectTypeName.MaximumLength;
+                                      info[count].Name.MaximumLength +
+                                      info[count].TypeName.MaximumLength;
 
             if (used_size + entry_size <= size32)
             {
@@ -863,7 +861,7 @@ NTSTATUS WINAPI wow64_NtQueryDirectoryObject( UINT *args )
 
         if (used_count != count)
         {
-            ERR( "64bit dir list (%u+%lu bytes, %u entries) truncated for 32bit buffer (%u+%lu bytes, %u entries)\n",
+            DPRINT1( "64bit dir list (%u+%lu bytes, %u entries) truncated for 32bit buffer (%u+%lu bytes, %u entries)\n",
                  validsize, size - validsize, count, used_size, size32 - min( size32, used_size ), used_count );
 
             if (!status) status = STATUS_MORE_ENTRIES;
@@ -879,16 +877,16 @@ NTSTATUS WINAPI wow64_NtQueryDirectoryObject( UINT *args )
         for (i = 0; i < used_count; i++)
         {
             info32[i].ObjectName.Buffer = PtrToUlong( (char *)info32 + strpool_head );
-            info32[i].ObjectName.Length = info[i].ObjectName.Length;
-            info32[i].ObjectName.MaximumLength = info[i].ObjectName.MaximumLength;
-            memcpy( (char *)info32 + strpool_head, info[i].ObjectName.Buffer, info[i].ObjectName.MaximumLength );
-            strpool_head += info[i].ObjectName.MaximumLength;
+            info32[i].ObjectName.Length = info[i].Name.Length;
+            info32[i].ObjectName.MaximumLength = info[i].Name.MaximumLength;
+            memcpy( (char *)info32 + strpool_head, info[i].Name.Buffer, info[i].Name.MaximumLength );
+            strpool_head += info[i].Name.MaximumLength;
 
             info32[i].ObjectTypeName.Buffer = PtrToUlong( (char *)info32 + strpool_head );
-            info32[i].ObjectTypeName.Length = info[i].ObjectTypeName.Length;
-            info32[i].ObjectTypeName.MaximumLength = info[i].ObjectTypeName.MaximumLength;
-            memcpy( (char *)info32 + strpool_head, info[i].ObjectTypeName.Buffer, info[i].ObjectTypeName.MaximumLength );
-            strpool_head += info[i].ObjectTypeName.MaximumLength;
+            info32[i].ObjectTypeName.Length = info[i].TypeName.Length;
+            info32[i].ObjectTypeName.MaximumLength = info[i].TypeName.MaximumLength;
+            memcpy( (char *)info32 + strpool_head, info[i].TypeName.Buffer, info[i].TypeName.MaximumLength );
+            strpool_head += info[i].TypeName.MaximumLength;
         }
 
         if (size32 >= sizeof(*info32))
@@ -902,7 +900,6 @@ NTSTATUS WINAPI wow64_NtQueryDirectoryObject( UINT *args )
         *retlen = 0;
     return status;
 }
-#endif
 
 
 /**********************************************************************
@@ -936,6 +933,12 @@ NTSTATUS WINAPI wow64_NtQueryInformationJobObject( UINT *args )
     switch (class)
     {
     case JobObjectBasicAccountingInformation:   /* JOBOBJECT_BASIC_ACCOUNTING_INFORMATION */
+#ifdef __REACTOS__
+    /* Same layout in both worlds */
+    case JobObjectBasicAndIoAccountingInformation:
+    case JobObjectBasicUIRestrictions:
+    case JobObjectEndOfJobTimeInformation:
+#endif
         return NtQueryInformationJobObject( handle, class, ptr, len, retlen );
 
     case JobObjectBasicLimitInformation:   /* JOBOBJECT_BASIC_LIMIT_INFORMATION */
@@ -1502,8 +1505,14 @@ NTSTATUS WINAPI wow64_NtSetInformationJobObject( UINT *args )
         else return STATUS_INVALID_PARAMETER;
 
     case JobObjectBasicUIRestrictions:
+#ifdef __REACTOS__
+    /* Same layout in both worlds */
+    case JobObjectEndOfJobTimeInformation:
+        return NtSetInformationJobObject( handle, class, ptr, len );
+#else
         FIXME( "unsupported class JobObjectBasicUIRestrictions\n" );
         return STATUS_SUCCESS;
+#endif
 
     case JobObjectAssociateCompletionPortInformation:   /* JOBOBJECT_ASSOCIATE_COMPLETION_PORT */
         if (len == sizeof(JOBOBJECT_ASSOCIATE_COMPLETION_PORT32))
@@ -1585,7 +1594,17 @@ NTSTATUS WINAPI wow64_NtSetIoCompletion( UINT *args )
 }
 
 
-#ifndef __REACTOS__
+/**********************************************************************
+ *           wow64_NtSetEventBoostPriority
+ */
+NTSTATUS WINAPI wow64_NtSetEventBoostPriority( UINT *args )
+{
+    HANDLE handle = get_handle( &args );
+
+    return NtSetEventBoostPriority( handle );
+}
+
+
 /**********************************************************************
  *           wow64_NtSetIoCompletionEx
  */
@@ -1600,7 +1619,6 @@ NTSTATUS WINAPI wow64_NtSetIoCompletionEx( UINT *args )
 
     return NtSetIoCompletionEx( completion_handle, completion_reserve_handle, key, value, status, count );
 }
-#endif
 
 
 /**********************************************************************

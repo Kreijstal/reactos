@@ -362,8 +362,11 @@ RedirectPath(const WOW64_PATH_REDIRECTION* Redirection,
     if (ObjectName->Length < From.Length)
         return FALSE;
 
-    /* Check for case-insensitive prefix match */
+    /* Check for case-insensitive prefix match of whole path components */
     if (_wcsnicmp(ObjectName->Buffer, From.Buffer, From.Length / sizeof(WCHAR)) != 0)
+        return FALSE;
+    if (ObjectName->Length > From.Length &&
+        ObjectName->Buffer[From.Length / sizeof(WCHAR)] != L'\\')
         return FALSE;
 
     /* Match found - expand the To pattern */
@@ -397,14 +400,70 @@ RedirectPath(const WOW64_PATH_REDIRECTION* Redirection,
     return TRUE;
 }
 
+/* Does the path start with the given path, as whole components? */
+static BOOLEAN PathHasPrefix(PCUNICODE_STRING Path, PCUNICODE_STRING Prefix)
+{
+    if (Path->Length < Prefix->Length ||
+        _wcsnicmp(Path->Buffer, Prefix->Buffer, Prefix->Length / sizeof(WCHAR)) != 0)
+        return FALSE;
+    return Path->Length == Prefix->Length ||
+           Path->Buffer[Prefix->Length / sizeof(WCHAR)] == L'\\';
+}
+
 static BOOLEAN GetFileRedirect(OBJECT_ATTRIBUTES* attr)
 {
+    /* What stays in System32 for 32-bit processes too, as on Windows */
+    static const PCWSTR NoRedirect[] =
+    {
+        L"\\catroot", L"\\catroot2", L"\\driverstore",
+        L"\\drivers\\etc", L"\\logfiles", L"\\spool"
+    };
+    static const WOW64_PATH_REDIRECTION Sysnative =
+    {
+        RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\Sysnative"),
+        RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\System32")
+    };
+    static const UNICODE_STRING System32 = RTL_CONSTANT_STRING(L"\\??\\%SystemRoot%\\system32");
+
+    if (!attr || !attr->ObjectName || !attr->ObjectName->Buffer)
+    {
+        return FALSE;
+    }
+
+    /* Sysnative names the real System32 to a 32-bit process */
+    if (RedirectPath(&Sysnative, attr))
+    {
+        return TRUE;
+    }
+
     /* The guest's Wow64DisableWow64FsRedirection stores non-zero here */
     if (PtrToUlong(NtCurrentTeb()->TlsSlots[WOW64_TLS_FILESYSREDIR]) != 0)
     {
         return FALSE;
     }
-    
+
+    {
+        WCHAR Buffer[MAX_PATH];
+        UNICODE_STRING Expanded, Rest;
+        size_t i;
+
+        RtlInitEmptyUnicodeString(&Expanded, Buffer, sizeof(Buffer));
+        if (NT_SUCCESS(RtlExpandEnvironmentStrings_U(NULL, (PUNICODE_STRING)&System32, &Expanded, NULL)) &&
+            PathHasPrefix(attr->ObjectName, &Expanded))
+        {
+            Rest.Buffer = attr->ObjectName->Buffer + Expanded.Length / sizeof(WCHAR);
+            Rest.Length = Rest.MaximumLength = attr->ObjectName->Length - Expanded.Length;
+            for (i = 0; i < sizeof(NoRedirect) / sizeof(*NoRedirect); i++)
+            {
+                UNICODE_STRING Exempt;
+
+                RtlInitUnicodeString(&Exempt, NoRedirect[i]);
+                if (PathHasPrefix(&Rest, &Exempt))
+                    return FALSE;
+            }
+        }
+    }
+
     static const WOW64_PATH_REDIRECTION Redirections[] = 
     {
     /* TODO: system directory shouldn't be hardcoded here */
@@ -419,11 +478,6 @@ static BOOLEAN GetFileRedirect(OBJECT_ATTRIBUTES* attr)
     };
     
     size_t i;
-
-    if (!attr || !attr->ObjectName || !attr->ObjectName->Buffer)
-    {
-        return FALSE;
-    }
 
     for (i = 0; i < sizeof(Redirections) / sizeof(*Redirections); i++)
     {
@@ -457,16 +511,39 @@ typedef struct _INITIAL_TEB32
 
 typedef IO_STATUS_BLOCK32 *PIO_STATUS_BLOCK32;
 
+/*
+ * 32-bit APCs. The native APC routine is one of the two below; they run
+ * the 32-bit routine on the thread when the native APC is delivered, i.e.
+ * inside the alertable system call the 32-bit code is waiting in.
+ *
+ * A plain APC (NtQueueApcThread, NtSetTimer) keeps Windows' encoding of the
+ * 32-bit routine in the high half of the first argument. An I/O APC is
+ * called with the address of the IO_STATUS_BLOCK as its second argument,
+ * which must be the caller's 32-bit block, so its context is a WOW64_IO_APC
+ * that the routine frees once it has run.
+ */
+#ifndef _M_ARM64
+VOID NTAPI Wow64ApcRoutine(ULONG_PTR Arg1, ULONG_PTR Arg2, ULONG_PTR Arg3);
+VOID NTAPI Wow64IoApcRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBlock, ULONG Reserved);
+#endif
+
+typedef struct _WOW64_IO_APC
+{
+    ULONG Routine;
+    ULONG Context;
+    ULONG IoStatusBlock;
+} WOW64_IO_APC, *PWOW64_IO_APC;
+
 static inline void *
 apc_32to64(ULONG func)
 {
-    /* UNIMPLEMENTED */
+#ifndef _M_ARM64
+    return func ? (void *)Wow64ApcRoutine : NULL;
+#else
     if (func)
-    {
         DPRINT1("Warning: WOW64 APCs are unimplemented\n");
-    }
-    
     return NULL;
+#endif
 }
 
 static inline void *
@@ -477,6 +554,45 @@ apc_param_32to64(ULONG func, ULONG context)
     return (void *)(ULONG_PTR)(((ULONG64)func << 32) | context);
 }
 
+static inline PIO_APC_ROUTINE
+io_apc_32to64(ULONG func)
+{
+#ifndef _M_ARM64
+    return func ? Wow64IoApcRoutine : NULL;
+#else
+    if (func)
+        DPRINT1("Warning: WOW64 APCs are unimplemented\n");
+    return NULL;
+#endif
+}
+
+/* Without a routine the context is the 32-bit caller's own (an I/O
+ * completion port value, say) and passes through unchanged. */
+static inline void *
+io_apc_param_32to64(ULONG func, ULONG context, const void *io32)
+{
+    PWOW64_IO_APC Apc;
+
+    if (!func)
+        return ULongToPtr(context);
+
+    Apc = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*Apc));
+    if (!Apc)
+        RtlRaiseStatus(STATUS_NO_MEMORY);
+    Apc->Routine = func;
+    Apc->Context = context;
+    Apc->IoStatusBlock = PtrToUlong(io32);
+    return Apc;
+}
+
+/* A call that fails with an error status queues no APC. */
+static inline void
+io_apc_done(ULONG func, void *param, NTSTATUS status)
+{
+    if (func && NT_ERROR(status))
+        RtlFreeHeap(RtlGetProcessHeap(), 0, param);
+}
+
 static inline IO_STATUS_BLOCK *iosb_32to64( IO_STATUS_BLOCK *io, IO_STATUS_BLOCK32 *io32 )
 {
     if (!io32) return NULL;
@@ -484,9 +600,18 @@ static inline IO_STATUS_BLOCK *iosb_32to64( IO_STATUS_BLOCK *io, IO_STATUS_BLOCK
     return io;
 }
 
+/*
+ * A call that completes synchronously fills the 64-bit block, so copy it.
+ * One that goes asynchronous leaves it alone and has the kernel fill the
+ * 32-bit block it names later on.
+ */
 static inline void put_iosb( IO_STATUS_BLOCK32 *io32, const IO_STATUS_BLOCK *io )
 {
-
+    if (io32 && io->Pointer != io32)
+    {
+        io32->Status = io->Status;
+        io32->Information = (ULONG)io->Information;
+    }
 }
 
 static BOOL is_process_wow64( HANDLE handle )

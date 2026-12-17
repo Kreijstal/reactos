@@ -59,7 +59,8 @@ static void put_system_basic_information( SYSTEM_BASIC_INFORMATION32 *info32,
     info32->MmHighestPhysicalPage        = info->HighestPhysicalPageNumber;
     info32->AllocationGranularity        = info->AllocationGranularity;
     info32->LowestUserAddress            = (ULONG)info->MinimumUserModeAddress;
-    info32->HighestUserAddress           = (ULONG)info->MaximumUserModeAddress;
+    /* The 32-bit address space, 2 GB unless the image is large address aware */
+    info32->HighestUserAddress           = (ULONG)min( info->MaximumUserModeAddress, highest_user_address );
     info32->ActiveProcessorsAffinityMask = info->ActiveProcessorsAffinityMask;
     info32->NumberOfProcessors           = info->NumberOfProcessors;
 #endif
@@ -1008,7 +1009,6 @@ NTSTATUS WINAPI wow64_NtUnloadDriver( UINT *args )
     return NtUnloadDriver( unicode_str_32to64( &str, str32 ));
 }
 
-#ifndef __REACTOS__
 /**********************************************************************
  *           wow64_NtWow64GetNativeSystemInformation
  */
@@ -1036,8 +1036,24 @@ NTSTATUS WINAPI wow64_NtWow64GetNativeSystemInformation( UINT *args )
         else status = STATUS_INFO_LENGTH_MISMATCH;
         if (retlen) *retlen = sizeof(SYSTEM_BASIC_INFORMATION32);
         return status;
+#ifdef __REACTOS__
+    case SystemProcessorInformation:
+    case SystemEmulationProcessorInformation:
+    {
+        /* The native record is longer than the 32-bit one, see
+         * wow64_NtQuerySystemInformation; it has no pointers. */
+        SYSTEM_PROCESSOR_INFORMATION info;
+        ULONG copy = min( len, (ULONG)sizeof(info) );
+
+        status = NtQuerySystemInformation( class, &info, sizeof(info), NULL );
+        if (!status) memcpy( ptr, &info, copy );
+        if (retlen) *retlen = copy;
+        return status;
+    }
+#else
     case SystemCpuInformation:
     case SystemEmulationProcessorInformation:
+#endif
     case SystemNativeBasicInformation:
         return NtQuerySystemInformation( class, ptr, len, retlen );
 
@@ -1045,4 +1061,3 @@ NTSTATUS WINAPI wow64_NtWow64GetNativeSystemInformation( UINT *args )
         return STATUS_INVALID_INFO_CLASS;
     }
 }
-#endif
