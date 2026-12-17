@@ -3004,7 +3004,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
     msg.wParam = UserGetMouseButtonsState();
     msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
     msg.pt = gpsi->ptCursor;
-    co_MsqInsertMouseMessage(&msg, 0, 0, TRUE);
+    co_MsqInsertMouseMessage(&msg, 0, 0, FALSE); /* Not input: no WH_MOUSE_LL */
 
    IntNotifyWinEvent(EVENT_OBJECT_DESTROY, Window, OBJID_WINDOW, CHILDID_SELF, 0);
 

@@ -197,8 +197,57 @@ void Test_DesktopAccess()
     //ok(curPoint.x ==  initialPoint.x && curPoint.y ==  initialPoint.y, "Mouse position changed\n");
 }
 
+static int synthetic_ll_calls;
+
+static LRESULT CALLBACK SyntheticLLHookProc(int nCode, WPARAM wParam, LPARAM lParam)
+{
+    synthetic_ll_calls++;
+    return CallNextHookEx(NULL, nCode, wParam, lParam);
+}
+
+/* The mouse move that the system generates when the window under the pointer
+ * changes is not input: low-level hooks do not see it. */
+void Test_SyntheticMouseMove()
+{
+    HHOOK hHookLL;
+    HWND hwnd;
+    MSG msg;
+
+    hwnd = CreateWindowExA(WS_EX_TOPMOST, "MouseInputTestClass", "SyntheticMove", WS_POPUP,
+                           0, 0, 200, 200, NULL, NULL, GetModuleHandleA(NULL), NULL);
+    ok(hwnd != NULL, "CreateWindowEx failed (%lu)\n", GetLastError());
+    if (!hwnd)
+        return;
+    ok(SetCursorPos(100, 100), "SetCursorPos failed\n");
+    while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+
+    hHookLL = SetWindowsHookEx(WH_MOUSE_LL, SyntheticLLHookProc, GetModuleHandleA(NULL), 0);
+    ok(hHookLL != NULL, "failed to set hook\n");
+    synthetic_ll_calls = 0;
+
+    /* The pointer enters the window, then leaves it */
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+    ok(synthetic_ll_calls == 0, "WH_MOUSE_LL called %d times on show\n", synthetic_ll_calls);
+    SetWindowPos(hwnd, NULL, 300, 300, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+    ok(synthetic_ll_calls == 0, "WH_MOUSE_LL called %d times on move\n", synthetic_ll_calls);
+    SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    DestroyWindow(hwnd);
+    while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+    ok(synthetic_ll_calls == 0, "WH_MOUSE_LL called %d times on destroy\n", synthetic_ll_calls);
+
+    /* Input still reaches the hook */
+    mouse_event(MOUSEEVENTF_MOVE, 2, 2, 0, 0);
+    while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+    ok(synthetic_ll_calls == 1, "WH_MOUSE_LL called %d times for input\n", synthetic_ll_calls);
+
+    UnhookWindowsHookEx(hHookLL);
+}
+
 START_TEST(SetCursorPos)
 {
     Test_DesktopAccess();
     Test_SetCursorPos();
+    Test_SyntheticMouseMove();
 }
