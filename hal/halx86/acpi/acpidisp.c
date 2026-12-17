@@ -685,7 +685,7 @@ HalpAcpiSleepHandler(
     Flags = __readeflags();
     _disable();
     EntryIrql = KeGetCurrentIrql();
-    Processor = KeGetCurrentProcessorNumber();
+    Processor = KeGetCurrentPrcb()->Number;
 
     if (Processor != 0)
     {

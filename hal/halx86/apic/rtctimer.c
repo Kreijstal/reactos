@@ -456,7 +456,7 @@ HalpSwitchClockToApicTimer(VOID)
         CpuInfo[0] = 0;
 
     DbgPrint("HAL: the clock interrupt now comes from the local APIC timer of processor %lu%s\n",
-             KeGetCurrentProcessorNumber(),
+             (ULONG)KeGetCurrentPrcb()->Number,
              (CpuInfo[0] & 4) ? "" : " (no ARAT: it may stop while the processor idles)");
     return TRUE;
 }
