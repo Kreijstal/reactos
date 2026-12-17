@@ -101,10 +101,18 @@ CheckDesktop(UINT cMonitors, const char *pszWhat)
             GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
             GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN));
 
-    /* The desktop window covers the virtual screen */
+    /* As on Windows, the desktop window reports the primary monitor, not the
+     * virtual screen (winetest user32 sysparams.c test_dpi_mapping) */
     GetWindowRect(GetDesktopWindow(), &rc);
-    ok(EqualRect(&rc, &rcVirtual), "%s: desktop window %s, virtual screen %s\n",
+    ok(rc.left == 0 && rc.top == 0 &&
+       rc.right == GetSystemMetrics(SM_CXSCREEN) && rc.bottom == GetSystemMetrics(SM_CYSCREEN),
+       "%s: desktop window %s, virtual screen %s\n",
        pszWhat, wine_dbgstr_rect(&rc), wine_dbgstr_rect(&rcVirtual));
+
+    /* The virtual screen covers the primary monitor */
+    ok(rcVirtual.left <= 0 && rcVirtual.top <= 0 &&
+       rcVirtual.right >= GetSystemMetrics(SM_CXSCREEN) && rcVirtual.bottom >= GetSystemMetrics(SM_CYSCREEN),
+       "%s: virtual screen %s\n", pszWhat, wine_dbgstr_rect(&rcVirtual));
 
     /* The screen DC reports the primary display */
     hdc = GetDC(NULL);
@@ -199,9 +207,8 @@ PumpMessages(void)
         DispatchMessageW(&msg);
 }
 
-/* A plain window at a place on the screen */
-static HWND
-CreateTestWindow(int x, int y)
+static void
+RegisterTestClass(void)
 {
     WNDCLASSW wc;
 
@@ -211,9 +218,15 @@ CreateTestWindow(int x, int y)
     wc.hbrBackground = GetStockObject(WHITE_BRUSH);
     wc.lpszClassName = L"MultiDisplayChange";
     RegisterClassW(&wc);
+}
 
-    return CreateWindowExW(0, wc.lpszClassName, L"MultiDisplayChange", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                           x, y, 200, 150, NULL, NULL, wc.hInstance, NULL);
+/* A plain window at a place on the screen */
+static HWND
+CreateTestWindow(int x, int y)
+{
+    RegisterTestClass();
+    return CreateWindowExW(0, L"MultiDisplayChange", L"MultiDisplayChange", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                           x, y, 200, 150, NULL, NULL, GetModuleHandleW(NULL), NULL);
 }
 
 /* The window lies entirely in the work area of a monitor */
@@ -321,6 +334,144 @@ TestDetachAttach(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOr
     }
 }
 
+/* Moves a display to a place on the screen, through the registry as Windows does */
+static LONG
+MoveDisplay(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, LONG x, LONG y)
+{
+    DEVMODEW dm;
+    LONG lRet;
+
+    dm = *pdmOrig;
+    dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+    dm.dmPosition.x = x;
+    dm.dmPosition.y = y;
+    lRet = ChangeDisplaySettingsExW(pszSecondary, &dm, NULL, CDS_UPDATEREGISTRY | CDS_NORESET, NULL);
+    if (lRet != DISP_CHANGE_SUCCESSFUL)
+        return lRet;
+    return ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+}
+
+/* What is drawn on the screen at a point shows on the display at its own coordinates */
+static void
+CheckDisplayPixel(PCWSTR pszDevice, int xScreen, int yScreen, int xDisplay, int yDisplay, const char *pszWhat)
+{
+    HDC hdcScreen = GetDC(NULL), hdcDisplay = CreateDCW(NULL, pszDevice, NULL, NULL);
+    COLORREF cr = RGB(0x65, 0x43, 0x21), crOld, crRead;
+
+    ok(hdcDisplay != NULL, "%s: CreateDC(%ls) failed\n", pszWhat, pszDevice);
+    if (hdcScreen && hdcDisplay)
+    {
+        crOld = GetPixel(hdcScreen, xScreen, yScreen);
+        SetPixel(hdcScreen, xScreen, yScreen, cr);
+        crRead = GetPixel(hdcDisplay, xDisplay, yDisplay);
+        ok(crRead == cr, "%s: screen (%d,%d) is 0x%06lx on '%ls' (%d,%d), expected 0x%06lx\n",
+           pszWhat, xScreen, yScreen, crRead, pszDevice, xDisplay, yDisplay, cr);
+        SetPixel(hdcScreen, xScreen, yScreen, crOld);
+    }
+    if (hdcDisplay)
+        DeleteDC(hdcDisplay);
+    if (hdcScreen)
+        ReleaseDC(NULL, hdcScreen);
+}
+
+/* A display left of or above the primary one: the virtual screen starts at
+ * negative coordinates, the primary display stays at (0,0) */
+static void
+TestNegativePosition(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOrig)
+{
+    static const struct { int cx, cy; const char *pszWhere; } aPlaces[] =
+    {
+        { -1,  0, "left of the primary" },
+        {  0, -1, "above the primary" },
+        { -1, -1, "left of and above the primary" },
+    };
+    LONG cx = (LONG)pdmOrig->dmPelsWidth, cy = (LONG)pdmOrig->dmPelsHeight;
+    static const POINT pt0 = { 0, 0 };
+    RECT rc, rcExpected, rcWnd;
+    UINT cMonitors, i;
+    LONG lRet;
+    POINT pt;
+    HWND hwnd;
+
+    MONITORINFOEXW miPrimary;
+
+    /* The primary display */
+    ZeroMemory(&miPrimary, sizeof(miPrimary));
+    miPrimary.cbSize = sizeof(miPrimary);
+    ok(GetMonitorInfoW(MonitorFromPoint(pt0, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&miPrimary),
+       "GetMonitorInfo failed\n");
+    RegisterTestClass();
+
+    for (i = 0; i < ARRAYSIZE(aPlaces); i++)
+    {
+        const char *pszWhat = aPlaces[i].pszWhere;
+
+        SetRect(&rcExpected, aPlaces[i].cx * cx, aPlaces[i].cy * cy,
+                aPlaces[i].cx * cx + cx, aPlaces[i].cy * cy + cy);
+
+        lRet = MoveDisplay(pszSecondary, pdmOrig, rcExpected.left, rcExpected.top);
+        ok(lRet == DISP_CHANGE_SUCCESSFUL, "%s: moving the display returned %ld\n", pszWhat, lRet);
+
+        ok(FindMonitor(pszSecondary, &rc, &cMonitors), "%s: no monitor for '%ls'\n", pszWhat, pszSecondary);
+        ok(cMonitors == 2, "%s: %u monitors\n", pszWhat, cMonitors);
+        ok(EqualRect(&rc, &rcExpected), "%s: monitor %s, expected %s\n",
+           pszWhat, wine_dbgstr_rect(&rc), wine_dbgstr_rect(&rcExpected));
+        ok(FindMonitor(miPrimary.szDevice, &rc, NULL) && rc.left == 0 && rc.top == 0,
+           "%s: primary monitor %s\n", pszWhat, wine_dbgstr_rect(&rc));
+        ok(GetSystemMetrics(SM_XVIRTUALSCREEN) == min(0, rcExpected.left) &&
+           GetSystemMetrics(SM_YVIRTUALSCREEN) == min(0, rcExpected.top),
+           "%s: virtual screen at (%d,%d)\n", pszWhat,
+           GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        CheckDesktop(2, pszWhat);
+
+        /* The screen DC is in screen coordinates: (0,0) is the primary display */
+        CheckDisplayPixel(miPrimary.szDevice, 10, 10, 10, 10, pszWhat);
+        CheckDisplayPixel(pszSecondary, rcExpected.left + 10, rcExpected.top + 10, 10, 10, pszWhat);
+        CheckScreenPixel(rcExpected.left + 10, rcExpected.top + 10, pszWhat);
+
+        /* The pointer goes there */
+        ok(SetCursorPos(rcExpected.left + 20, rcExpected.top + 30), "%s: SetCursorPos failed\n", pszWhat);
+        ok(GetCursorPos(&pt) && pt.x == rcExpected.left + 20 && pt.y == rcExpected.top + 30,
+           "%s: pointer at (%ld,%ld)\n", pszWhat, pt.x, pt.y);
+
+        /* A window there draws on that display */
+        hwnd = CreateWindowExW(WS_EX_TOPMOST, L"MultiDisplayChange", L"", WS_POPUP | WS_VISIBLE,
+                               rcExpected.left + 100, rcExpected.top + 100, 100, 80,
+                               NULL, NULL, GetModuleHandleW(NULL), NULL);
+        ok(hwnd != NULL, "%s: CreateWindowEx failed\n", pszWhat);
+        if (hwnd)
+        {
+            HDC hdc, hdcDisplay;
+            RECT rcFill = { 0, 0, 100, 80 };
+            HBRUSH hbr = CreateSolidBrush(RGB(0x11, 0x99, 0x55));
+            COLORREF cr;
+
+            PumpMessages();
+            GetWindowRect(hwnd, &rcWnd);
+            ok(rcWnd.left == rcExpected.left + 100 && rcWnd.top == rcExpected.top + 100,
+               "%s: window at %s\n", pszWhat, wine_dbgstr_rect(&rcWnd));
+            hdc = GetDC(hwnd);
+            FillRect(hdc, &rcFill, hbr);
+            ReleaseDC(hwnd, hdc);
+            hdcDisplay = CreateDCW(NULL, pszSecondary, NULL, NULL);
+            cr = GetPixel(hdcDisplay, 150, 140);
+            ok(cr == RGB(0x11, 0x99, 0x55), "%s: the window shows 0x%06lx on '%ls'\n", pszWhat, cr, pszSecondary);
+            DeleteDC(hdcDisplay);
+            DeleteObject(hbr);
+            DestroyWindow(hwnd);
+        }
+    }
+
+    /* And back */
+    lRet = MoveDisplay(pszSecondary, pdmOrig, prcOrig->left, prcOrig->top);
+    ok(lRet == DISP_CHANGE_SUCCESSFUL, "Restoring the place returned %ld\n", lRet);
+    ok(FindMonitor(pszSecondary, &rc, NULL) && EqualRect(&rc, prcOrig), "Restored monitor %s, expected %s\n",
+       wine_dbgstr_rect(&rc), wine_dbgstr_rect(prcOrig));
+    ok(GetSystemMetrics(SM_XVIRTUALSCREEN) == 0 && GetSystemMetrics(SM_YVIRTUALSCREEN) == 0,
+       "Restored virtual screen at (%d,%d)\n", GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+    CheckDesktop(2, "restored");
+}
+
 START_TEST(MultiDisplayChange)
 {
     DISPLAY_DEVICEW dd;
@@ -360,4 +511,5 @@ START_TEST(MultiDisplayChange)
     CheckDesktop(2, "at start");
     TestModeChange(szSecondary, &dmOrig, &rcOrig);
     TestDetachAttach(szSecondary, &dmOrig, &rcOrig);
+    TestNegativePosition(szSecondary, &dmOrig, &rcOrig);
 }

@@ -763,8 +763,12 @@ NtGdiGetRandomRgn(
             ret = IntGdiCombineRgn(prgnDest, prgnSrc, 0, RGN_COPY) == ERROR ? -1 : 1;
             if ((ret == 1) && (iCode == SYSRGN))
             {
+                POINTL ptl;
+
                 /// \todo FIXME This is not really correct, since we already modified the region
-                ret = REGION_bOffsetRgn(prgnDest, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y);
+                /* SYSRGN is in screen coordinates */
+                DC_vGetScreenOrigin(pdc, &ptl);
+                ret = REGION_bOffsetRgn(prgnDest, ptl.x, ptl.y);
             }
             REGION_UnlockRgn(prgnDest);
         }

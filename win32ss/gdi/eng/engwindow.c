@@ -47,8 +47,9 @@ IntEngWndCallChangeProc(
 }
 
 /*
- * Where the display of a WNDOBJ is on the desktop. A WNDOBJ is in the
- * coordinates of its display, as on Windows without WO_RGN_DESKTOP_COORD.
+ * Where the surface of a WNDOBJ is on the screen. A WNDOBJ is in the
+ * coordinates of its display, as on Windows without WO_RGN_DESKTOP_COORD,
+ * or of the desktop surface, which starts at gpmdev->ptlOrigin of the screen.
  */
 static
 VOID
@@ -59,11 +60,15 @@ IntEngWndGetDisplayOrigin(
     RECTL rclDisplay;
 
     pptlOrigin->x = pptlOrigin->y = 0;
-    if (Clip->psoOwner && gpmdev && gpmdev->cDev > 1 &&
-        MDEVOBJ_bGetDisplayRect(gpmdev, (PPDEVOBJ)Clip->psoOwner->hdev, &rclDisplay))
+    if (gpmdev && gpmdev->cDev > 1)
     {
-        pptlOrigin->x = rclDisplay.left;
-        pptlOrigin->y = rclDisplay.top;
+        *pptlOrigin = gpmdev->ptlOrigin;
+        if (Clip->psoOwner &&
+            MDEVOBJ_bGetDisplayRect(gpmdev, (PPDEVOBJ)Clip->psoOwner->hdev, &rclDisplay))
+        {
+            pptlOrigin->x += rclDisplay.left;
+            pptlOrigin->y += rclDisplay.top;
+        }
     }
 }
 

@@ -144,28 +144,53 @@ DceAllocDCE(PWND Window OPTIONAL, DCE_TYPE Type)
   return(pDce);
 }
 
+/*
+ * The rectangle of a window DC and where its origin is on the screen. The
+ * coordinates of the desktop window are screen coordinates (see
+ * IntMapWindowPoints), even when the virtual screen starts left of or above
+ * the primary display: its DCs have their origin at (0,0), as GetDC(NULL)
+ * on Windows.
+ */
+static VOID
+DceGetDrawable(PWND Window OPTIONAL,
+               ULONG Flags,
+               PRECTL prect,
+               PPOINTL pptOrigin)
+{
+  RECTL_vSetEmptyRect(prect);
+  if (Window)
+  {
+      if (Flags & DCX_WINDOW)
+      {
+         *prect = Window->rcWindow;
+      }
+      else
+      {
+         *prect = Window->rcClient;
+      }
+  }
+
+  pptOrigin->x = prect->left;
+  pptOrigin->y = prect->top;
+  if (Window && UserIsDesktopWindow(Window))
+  {
+      pptOrigin->x = pptOrigin->y = 0;
+  }
+}
+
 static VOID APIENTRY
 DceSetDrawable( PWND Window OPTIONAL,
                 HDC hDC,
                 ULONG Flags,
                 BOOL SetClipOrigin)
 {
-  RECTL rect = {0,0,0,0};
+  RECTL rect;
+  POINTL ptOrigin;
 
-  if (Window)
-  {
-      if (Flags & DCX_WINDOW)
-      {
-         rect = Window->rcWindow;
-      }
-      else
-      {
-         rect = Window->rcClient;
-      }
-  }
+  DceGetDrawable(Window, Flags, &rect, &ptOrigin);
 
   /* Set DC Origin and Window Rectangle */
-  GreSetDCOrg( hDC, rect.left, rect.top, &rect);
+  GreSetDCOrg( hDC, ptOrigin.x, ptOrigin.y, &rect);
 }
 
 
@@ -868,22 +893,16 @@ DceResetActiveDCEs(PWND Window)
          }
          if (Window == CurrentWindow || IntIsChildWindow(Window, CurrentWindow))
          {
-            if (pDCE->DCXFlags & DCX_WINDOW)
-            {
-               DeltaX = CurrentWindow->rcWindow.left - dc->ptlDCOrig.x;
-               DeltaY = CurrentWindow->rcWindow.top - dc->ptlDCOrig.y;
-               dc->ptlDCOrig.x = CurrentWindow->rcWindow.left;
-               dc->ptlDCOrig.y = CurrentWindow->rcWindow.top;
-               dc->erclWindow = CurrentWindow->rcWindow;
-            }
-            else
-            {
-               DeltaX = CurrentWindow->rcClient.left - dc->ptlDCOrig.x;
-               DeltaY = CurrentWindow->rcClient.top - dc->ptlDCOrig.y;
-               dc->ptlDCOrig.x = CurrentWindow->rcClient.left;
-               dc->ptlDCOrig.y = CurrentWindow->rcClient.top;
-               dc->erclWindow = CurrentWindow->rcClient;
-            }
+            RECTL rect;
+            POINTL ptOrigin, ptOld;
+
+            /* The origin is on the screen (see DceGetDrawable) */
+            DceGetDrawable(CurrentWindow, pDCE->DCXFlags, &rect, &ptOrigin);
+            DC_vGetScreenOrigin(dc, &ptOld);
+            DeltaX = ptOrigin.x - ptOld.x;
+            DeltaY = ptOrigin.y - ptOld.y;
+            DC_vSetScreenOrigin(dc, ptOrigin.x, ptOrigin.y);
+            dc->erclWindow = rect;
 
             /* The clipping region is relative to the DC origin and moves with it */
             if (NULL != dc->dclevel.prgnClip)

@@ -80,7 +80,7 @@ NtGdiEscape(HDC  hDC,
 typedef struct _ESCAPE_WINDOW
 {
    PPDEVOBJ ppdevTracking; /* Referenced: the display whose WNDOBJ tracks it */
-   RECTL rclClient;        /* Desktop coordinates */
+   RECTL rclClient;        /* Desktop surface coordinates */
    BOOL bWindow;
 } ESCAPE_WINDOW, *PESCAPE_WINDOW;
 
@@ -120,6 +120,7 @@ IntGetEscapeWindow(
 
    pWindow->bWindow = TRUE;
    pWindow->rclClient = Window->rcClient;
+   RECTL_vOffsetRect(&pWindow->rclClient, -gpmdev->ptlOrigin.x, -gpmdev->ptlOrigin.y);
    Clip = UserGetProp(Window, AtomWndObj, TRUE);
    if (Clip && Clip->psoOwner && Clip->psoOwner->hdev)
    {
@@ -279,6 +280,7 @@ IntGdiExtEscape(
       /* A DC on the desktop: where its window is on the desktop */
       bDirect = (pDC->dctype == DCTYPE_DIRECT && psurf == ppdev->pSurface);
       rclWindow = pDC->erclWindow;
+      RECTL_vOffsetRect(&rclWindow, -ppdev->ptlOrigin.x, -ppdev->ptlOrigin.y);
 
       /* We're done with the DC */
       DC_UnlockDc(pDC);

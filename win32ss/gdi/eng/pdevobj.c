@@ -556,6 +556,7 @@ PDEVOBJ_Create(
         /* The meta device spans the desktop of the MDEV given as devmode */
         ppdev->flFlags |= PDEV_META_DEVICE;
         MDEVOBJ_vGetDesktopSize((PMDEVOBJ)pdm, &ppdev->szlMetaRes);
+        ppdev->ptlOrigin = ((PMDEVOBJ)pdm)->ptlOrigin;
     }
 
     /* HACK: Don't use the pointer */
@@ -711,9 +712,9 @@ PDEVOBJ_bDynamicModeChange(
     SwitchPointer(&ppdev->pGraphicsDevice, &ppdev2->pGraphicsDevice);
     SwitchPointer(&ppdev->hSpooler, &ppdev2->hSpooler);
 
-    temp.ptl = ppdev->ptlOrigion;
-    ppdev->ptlOrigion = ppdev2->ptlOrigion;
-    ppdev2->ptlOrigion = temp.ptl;
+    temp.ptl = ppdev->ptlOrigin;
+    ppdev->ptlOrigin = ppdev2->ptlOrigin;
+    ppdev2->ptlOrigin = temp.ptl;
 
     /* Exchange the size of the desktop */
     temp.sizl = ppdev->szlMetaRes;

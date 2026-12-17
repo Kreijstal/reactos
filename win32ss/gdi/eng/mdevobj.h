@@ -8,13 +8,14 @@ typedef struct _PDEVOBJ *PPDEVOBJ;
 typedef struct _MDEVDISPLAY
 {
     PPDEVOBJ ppdev;
-    RECTL rcl; /* Position of the display on the desktop */
+    RECTL rcl; /* Position of the display on the desktop surface */
 } MDEVDISPLAY, *PMDEVDISPLAY;
 
 typedef struct _MDEVOBJ
 {
     ULONG cDev;
     PPDEVOBJ ppdevGlobal;
+    POINTL ptlOrigin; /* Where (0,0) of the desktop surface is on the screen */
     MDEVDISPLAY dev[0];
 } MDEVOBJ, *PMDEVOBJ;
 
@@ -33,8 +34,11 @@ MDEVOBJ_bDisable(
     _Inout_ PMDEVOBJ pmdev);
 
 /* Place the displays of an MDEV on the desktop. dev[0] is the primary display
- * and sits at (0,0); every other display keeps the position stored in its
- * registry settings, or goes to the right of the displays placed before it. */
+ * and sits at (0,0) of the screen; every other display keeps the position
+ * stored in its registry settings, which may be left of or above it, or goes
+ * to the right of the displays placed before it. The desktop surface starts
+ * at the top left display: ptlOrigin is that place on the screen, and every
+ * dev[].rcl is relative to it. */
 VOID
 MDEVOBJ_vLayout(
     _Inout_ PMDEVOBJ pmdev);
@@ -45,7 +49,8 @@ MDEVOBJ_vGetDesktopSize(
     _In_ PMDEVOBJ pmdev,
     _Out_ PSIZEL psizl);
 
-/* Position of a display of an MDEV on the desktop */
+/* Position of a display of an MDEV on the desktop surface; add ptlOrigin for
+ * its place on the screen */
 BOOL
 MDEVOBJ_bGetDisplayRect(
     _In_ PMDEVOBJ pmdev,
