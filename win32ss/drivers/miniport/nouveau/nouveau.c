@@ -12,6 +12,8 @@
 #include "submit.h"
 #include "nvkm/nvkm_glue.h"
 #include "gpu_selftest.h"
+#include "nouveau_drm.h"
+#include "drm/ndrm_proto.h"
 #include "edid.h"
 
 #define NV_MMIO_FULL 0x01000000 /* PROM at 0x300000, PRAMIN at 0x700000 */
@@ -39,6 +41,7 @@ typedef struct
     PVOID Userd;             /* CPU view of the USERD pages in BAR1 */
     ULONG UserdBar1;         /* their BAR1 offset, above the surfaces */
     NV_SELFTEST *Gpu;        /* engines, kept up after a passing self-test */
+    NV_DRM *Drm;             /* the kernel ABI subset for Mesa, on Gpu */
     UCHAR Rom[NV_ROM_MAX];
 } NV_HW;
 
@@ -134,6 +137,7 @@ static const struct nvkm_hw NvHwOps = {
 typedef struct
 {
     ULONG GfxProbe;
+    ULONG Drm;
 } NV_PARAMETERS;
 
 static NTSTATUS NTAPI
@@ -150,19 +154,25 @@ NvReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Context,
 
 /* Services\nouveau\Parameters: GfxProbe (REG_DWORD, default 1) runs the
  * PFIFO/PGRAPH bring-up and self-test after the modeset; 0 leaves both
- * engines in reset. An absent value or key keeps the default. */
+ * engines in reset. Drm (REG_DWORD, default 1) then serves the nouveau
+ * kernel ABI subset to Mesa (nouveau_drm.c); 0 keeps the engines to the
+ * self-test. An absent value or key keeps the default. */
 static VOID
 NvQueryParameters(NV_PARAMETERS *P)
 {
-    RTL_QUERY_REGISTRY_TABLE Table[2];
+    RTL_QUERY_REGISTRY_TABLE Table[3];
 
     P->GfxProbe = 1;
+    P->Drm = 1;
     if (!NvServiceKey.Length)
         return;
     RtlZeroMemory(Table, sizeof(Table));
     Table[0].QueryRoutine = NvReadParameter;
     Table[0].Name = L"GfxProbe";
     Table[0].EntryContext = &P->GfxProbe;
+    Table[1].QueryRoutine = NvReadParameter;
+    Table[1].Name = L"Drm";
+    Table[1].EntryContext = &P->Drm;
     RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, NvServiceKey.Buffer, Table, P, NULL);
 }
 
@@ -340,7 +350,24 @@ NvHwGpu(PVOID Dev, NV_HW *Hw)
     Stage = NvSelfTest(Hw->Gpu, &Hw->Device, &Hw->Disp, NV_GPU_HEAP, Hw->UserdBar1,
                        NvTestLog, NULL);
     if (Stage == NvStagePass)
+    {
+        NV_DRM_SETUP Setup;
+        if (!Parameters.Drm)
+        {
+            VideoPortDebugPrint(Error, "nouveau: drm: Drm is 0, no kernel ABI for Mesa\n");
+            return;
+        }
+        VideoPortZeroMemory(&Setup, sizeof(Setup));
+        Setup.HwDeviceExtension = Dev;
+        Setup.Gpu = &Hw->Gpu->Gpu;
+        Setup.Bar1 = Hw->Bar1;
+        Setup.Bar1Length = Hw->Bar1Length;
+        Setup.Bar1Start = (Hw->UserdBar1 + NV_USERD_BYTES + 0xfffff) & ~0xfffffu;
+        Setup.DeviceId = 0x1200;
+        Setup.HeapStart = NV_GPU_HEAP + NV_HEAP_PAGES * 0x1000ull;
+        Hw->Drm = NvDrmCreate(&Setup);
         return;
+    }
 Fail:
     if (Hw->Gpu)
         VideoPortFreePool(Dev, Hw->Gpu);
@@ -601,6 +628,11 @@ NvStartIO(PVOID Extension, PVIDEO_REQUEST_PACKET Request)
     BOOLEAN Ready;
     VP_STATUS Status;
 
+    if (Request->IoControlCode == IOCTL_NOUVEAU_DRM)
+    {
+        Request->StatusBlock->Status = NvDrmIoctl(Dev->Hw ? Dev->Hw->Drm : NULL, Request);
+        return TRUE;
+    }
     if (Request->IoControlCode != IOCTL_FB_QUERY_UPLOAD &&
         Request->IoControlCode != IOCTL_FB_UPLOAD)
         return UefiFbStartIO(Extension, Request);
