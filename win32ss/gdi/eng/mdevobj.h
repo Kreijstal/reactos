@@ -52,6 +52,27 @@ MDEVOBJ_bGetDisplayRect(
     _In_ PPDEVOBJ ppdev,
     _Out_ PRECTL prcl);
 
+/* The display that GDI sends the OpenGL escapes and WNDOBJ_SETUP of a window
+ * to, as Windows does: the display whose WNDOBJ tracks the window already
+ * (ppdevTracking), else the only display that the window rectangle
+ * prclWindow (desktop coordinates) is on. NULL if it is on several. The
+ * meta PDEV holds the display PDEV; the caller holds the meta PDEV. */
+PPDEVOBJ
+MultiFindDisplay(
+    _In_ PPDEVOBJ ppdevMeta,
+    _In_ const RECTL *prclWindow,
+    _In_opt_ PPDEVOBJ ppdevTracking);
+
+/* A display drew prcl (desktop coordinates) on its own, without GDI, as an
+ * OpenGL driver draws in its windows: the desktop surface of the meta PDEV
+ * reads it back before GDI next draws there or reads from there. Under the
+ * lock of the meta PDEV. */
+VOID
+MultiStaleAdd(
+    _In_ PPDEVOBJ ppdevMeta,
+    _In_ PPDEVOBJ ppdevDisplay,
+    _In_ const RECTL *prcl);
+
 /* Create a new MDEV:
  * - pustrDeviceName: name of the device to put in MDEV. If NULL, will put all graphics devices in MDEV
  * - pdm: settings associated to pustrDeviceName. Unused if pustrDeviceName is NULL.
