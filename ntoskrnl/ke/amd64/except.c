@@ -789,6 +789,48 @@ KiPageFaultIrqlNotLessOrEqual(
                      TrapFrame);
 }
 
+/*
+ * x87 floating point error (#MF). The faulting state is still live in the
+ * FPU, as nothing saves it before the trap. Classify the first unmasked
+ * pending exception like the i386 NPX handler does; the status word keeps
+ * the pending bits, so the handler sees them in its CONTEXT.
+ */
+NTSTATUS
+NTAPI
+KiFloatingErrorFaultHandler(
+    IN PKTRAP_FRAME TrapFrame)
+{
+    DECLSPEC_ALIGN(16) XMM_SAVE_AREA32 Live;
+    ULONG Error;
+
+    _fxsave(&Live);
+
+    /* The exceptions the control word does not mask */
+    Error = Live.StatusWord & ~Live.ControlWord &
+            (FSW_INVALID_OPERATION | FSW_DENORMAL | FSW_ZERO_DIVIDE |
+             FSW_OVERFLOW | FSW_UNDERFLOW | FSW_PRECISION);
+
+    if (Error & FSW_INVALID_OPERATION)
+    {
+        /* A stack fault sets the invalid operation bit too */
+        return (Live.StatusWord & FSW_STACK_FAULT) ? STATUS_FLOAT_STACK_CHECK :
+                                                     STATUS_FLOAT_INVALID_OPERATION;
+    }
+    if (Error & FSW_ZERO_DIVIDE)
+        return STATUS_FLOAT_DIVIDE_BY_ZERO;
+    if (Error & FSW_DENORMAL)
+        return STATUS_FLOAT_INVALID_OPERATION;
+    if (Error & FSW_OVERFLOW)
+        return STATUS_FLOAT_OVERFLOW;
+    if (Error & FSW_UNDERFLOW)
+        return STATUS_FLOAT_UNDERFLOW;
+    if (Error & FSW_PRECISION)
+        return STATUS_FLOAT_INEXACT_RESULT;
+
+    /* A #MF with no unmasked exception pending */
+    KeBugCheckWithTf(TRAP_CAUSE_UNKNOWN, 1, Live.StatusWord, 0, 0, TrapFrame);
+}
+
 NTSTATUS
 NTAPI
 KiXmmExceptionHandler(

@@ -20,6 +20,7 @@ EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
 EXTERN KiStackFaultHandler:PROC
 EXTERN KiXmmExceptionHandler:PROC
+EXTERN KiFloatingErrorFaultHandler:PROC
 EXTERN KiDeliverApc:PROC
 #if DBG
 EXTERN KiReportApcStateLeak:PROC
@@ -569,8 +570,15 @@ FUNC KiFloatingErrorFault
     /* Push pseudo error code */
     EnterTrap TF_SAVE_ALL
 
-    UNIMPLEMENTED KiFloatingErrorFault
-    int 3
+    /* Call the C handler */
+    mov rcx, rbp
+    call KiFloatingErrorFaultHandler
+
+    /* Dispatch the exception with the status word; fnstsw does not wait */
+    mov ecx, eax
+    fnstsw ax
+    movzx r8d, ax
+    DispatchException ecx, 2, 0, r8, 0
 
     /* Return */
     ExitTrap TF_SAVE_ALL
