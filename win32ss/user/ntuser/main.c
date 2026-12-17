@@ -485,7 +485,7 @@ UserDeleteW32Thread(PTHREADINFO pti)
       msg.wParam = UserGetMouseButtonsState();
       msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
       msg.pt = gpsi->ptCursor;
-      co_MsqInsertMouseMessage(&msg, 0, 0, TRUE);
+      co_MsqInsertMouseMessage(&msg, 0, 0, FALSE); /* Not input: no WH_MOUSE_LL */
    }
 }
 
