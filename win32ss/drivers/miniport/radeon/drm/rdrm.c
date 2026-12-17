@@ -231,7 +231,7 @@ RdrmCreate(RDRM_DEVICE *D, unsigned long long Owner, RDRM_GEM_CREATE *A)
     if (Align < PAGE)
         Align = PAGE;
     while (Align & (Align - 1))
-        Align += Align & -Align;
+        Align += Align & (~Align + 1); /* the lowest set bit */
     Bo = RdrmPlace(D, A->InitialDomain, Size, Align);
     if (!Bo)
     {
