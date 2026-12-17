@@ -63,12 +63,40 @@ GF114 (synthetic VBIOS, DDC EEPROMs holding the two Samsung S24D300 EDIDs,
 core channel and supervisor model):
 
 ```sh
-for t in devinit disp; do
+for t in devinit disp gpu; do
     cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare \
         -Wno-unused-function -fsanitize=address,undefined test_$t.c -o /tmp/nv$t -lm &&
     /tmp/nv$t
 done
 ```
+
+## GF114 engines: PFIFO, PGRAPH and the self-test
+
+After the modeset, the GF114 takeover path brings up PFIFO and PGRAPH
+(`nvkm/gpu_gf100.c`, ported from Linux v6.6 nouveau) and runs
+`gpu_selftest.c` on one kernel channel. PGRAPH runs nouveau's own
+open-source context-switch microcode (`nvkm/fuc/`, MIT, Red Hat). No
+NVIDIA firmware is used. Kernel objects live in a 64 MiB VRAM heap at
+64 MiB. USERD is mapped into BAR1 above the scanout surfaces. Everything
+is polled, so no interrupt is enabled.
+
+The test stages, in order, are fence (host semaphore), GR objects
+(FERMI_A and M2MF bound, context loaded), an M2MF copy of 4 KiB, and a
+3D clear of a 64x64 target with guard pixels. Each result is read back
+from VRAM. On success the engines stay up and the log shows
+`gpu: self-test PASS: ...`. On failure the driver logs
+`gpu: self-test FAIL at <stage>` and the register snapshot lines
+`gpu: PMC`, `gpu: PGRAPH`, and `gpu: MMU fault`/`gpu: PBDMA` when they
+apply. It then resets both engines and logs `gpu: teardown: ...`. The
+display keeps scanning out in every case.
+
+`Services\nouveau\Parameters\GfxProbe` (REG_DWORD, default 1) set to 0
+skips the bring-up and leaves both engines in reset.
+
+`test_gpu.c` runs the bring-up against `test_gpusim.h`, a model of the
+MMU, FECS/GPCCS, PFIFO, M2MF and the 3D clear, including injected faults.
+`nvkm/gr_tables.py` regenerates `nvkm/gr_gf100_tables.h` from a Linux
+checkout.
 
 ## Optional Mesa 3D build
 
