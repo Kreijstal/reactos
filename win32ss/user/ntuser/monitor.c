@@ -281,7 +281,6 @@ UserUpdateMonitors(VOID)
 }
 
 /* UserGetMonitorOrigin
-/* UserGetMonitorOrigin
  *
  * Returns the position on the desktop of the monitor attached to a device
  */
@@ -447,6 +446,160 @@ UserClipPointToMonitors(IN OUT PLONG px, IN OUT PLONG py)
         *px = max(pNearest->rcMonitor.left, min(*px, pNearest->rcMonitor.right - 1));
         *py = max(pNearest->rcMonitor.top, min(*py, pNearest->rcMonitor.bottom - 1));
     }
+}
+
+/* UserSnapshotMonitorRects
+ *
+ * Remembers where the monitors are, before a display change moves or
+ * removes them (Windows: SnapshotMonitorRects). Free the snapshot with
+ * UserNormalizeWindowsToMonitors.
+ */
+PMONITORRECTS
+NTAPI
+UserSnapshotMonitorRects(VOID)
+{
+    PMONITOR pMonitor;
+    PMONITORRECTS pmr;
+    ULONG cMonitors = 0;
+
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+        cMonitors++;
+
+    pmr = ExAllocatePoolWithTag(PagedPool,
+                                FIELD_OFFSET(MONITORRECTS, amr[cMonitors]),
+                                USERTAG_MONITORRECTS);
+    if (!pmr)
+        return NULL;
+
+    pmr->cMonitors = 0;
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+    {
+        pmr->amr[pmr->cMonitors].hMonitor = UserHMGetHandle(pMonitor);
+        pmr->amr[pmr->cMonitors].rcMonitor = pMonitor->rcMonitor;
+        pmr->cMonitors++;
+    }
+
+    return pmr;
+}
+
+static
+PMONITOR
+UserpFindMonitor(
+    _In_ HMONITOR hMonitor)
+{
+    PMONITOR pMonitor;
+
+    for (pMonitor = gMonitorList; pMonitor != NULL; pMonitor = pMonitor->pMonitorNext)
+    {
+        if (UserHMGetHandle(pMonitor) == hMonitor)
+            break;
+    }
+
+    return pMonitor;
+}
+
+/* UserNormalizeWindowsToMonitors
+ *
+ * After a display change, moves the top-level windows whose monitor moved,
+ * changed its size or went away, as Windows does (xxxDesktopRecalc,
+ * NormalizeRect): a window keeps its place relative to its monitor, or goes
+ * to the primary monitor when its monitor left the desktop, and is kept in
+ * the work area of that monitor. Windows on monitors that did not change
+ * stay where they are, even when they lie across several monitors.
+ */
+VOID
+NTAPI
+UserNormalizeWindowsToMonitors(
+    _In_opt_ _Post_invalid_ PMONITORRECTS pmr)
+{
+    PWND pwndDesktop, pwnd;
+    PMONITOR pMonitor;
+    HWND *phwnd, *phwndList;
+    RECT rcWnd, rcOld, rcWork, rcInter;
+    LONGLONG llArea, llBest;
+    ULONG i, iBest;
+    LONG dx, dy;
+
+    if (!pmr)
+        return;
+
+    pwndDesktop = UserGetDesktopWindow();
+    phwndList = pwndDesktop ? IntWinListChildren(pwndDesktop) : NULL;
+    if (!phwndList)
+        goto Cleanup;
+
+    for (phwnd = phwndList; *phwnd; phwnd++)
+    {
+        pwnd = UserGetWindowObject(*phwnd);
+        if (!pwnd || !(pwnd->style & WS_VISIBLE) || (pwnd->style & WS_MINIMIZE))
+            continue;
+
+        /* The monitor the window was on: where most of it was */
+        rcWnd = pwnd->rcWindow;
+        iBest = MAXULONG;
+        llBest = 0;
+        for (i = 0; i < pmr->cMonitors; i++)
+        {
+            if (!RECTL_bIntersectRect(&rcInter, &rcWnd, &pmr->amr[i].rcMonitor))
+                continue;
+            llArea = (LONGLONG)(rcInter.right - rcInter.left) * (rcInter.bottom - rcInter.top);
+            if (llArea > llBest)
+            {
+                llBest = llArea;
+                iBest = i;
+            }
+        }
+        if (iBest == MAXULONG)
+            continue;
+
+        rcOld = pmr->amr[iBest].rcMonitor;
+        pMonitor = UserpFindMonitor(pmr->amr[iBest].hMonitor);
+        if (pMonitor && RtlEqualMemory(&pMonitor->rcMonitor, &rcOld, sizeof(RECT)))
+            continue;
+
+        /* A monitor that left the desktop hands its windows to the primary one */
+        if (!pMonitor)
+            pMonitor = UserGetPrimaryMonitor();
+        if (!pMonitor)
+            break;
+
+        /* Same place relative to the monitor, and inside its work area */
+        RECTL_vOffsetRect(&rcWnd, pMonitor->rcMonitor.left - rcOld.left, pMonitor->rcMonitor.top - rcOld.top);
+        rcWork = pMonitor->rcWork;
+        dx = (rcWnd.right > rcWork.right) ? rcWork.right - rcWnd.right : 0;
+        dy = (rcWnd.bottom > rcWork.bottom) ? rcWork.bottom - rcWnd.bottom : 0;
+        RECTL_vOffsetRect(&rcWnd, dx, dy);
+        dx = (rcWnd.left < rcWork.left) ? rcWork.left - rcWnd.left : 0;
+        dy = (rcWnd.top < rcWork.top) ? rcWork.top - rcWnd.top : 0;
+        RECTL_vOffsetRect(&rcWnd, dx, dy);
+
+        if (rcWnd.left == pwnd->rcWindow.left && rcWnd.top == pwnd->rcWindow.top)
+            continue;
+
+        TRACE("Window %p moves from (%ld,%ld) to (%ld,%ld)\n", *phwnd,
+              pwnd->rcWindow.left, pwnd->rcWindow.top, rcWnd.left, rcWnd.top);
+
+        /* The thread of the window moves it, as Windows posts the recalc to it */
+        if (pwnd->head.pti == PsGetCurrentThreadWin32Thread())
+        {
+            USER_REFERENCE_ENTRY Ref;
+
+            UserRefObjectCo(pwnd, &Ref);
+            co_WinPosSetWindowPos(pwnd, NULL, rcWnd.left, rcWnd.top, 0, 0,
+                                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            UserDerefObjectCo(pwnd);
+        }
+        else
+        {
+            co_WinPosSetWindowPos(pwnd, NULL, rcWnd.left, rcWnd.top, 0, 0,
+                                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+    }
+
+    ExFreePoolWithTag(phwndList, USERTAG_WINDOWLIST);
+
+Cleanup:
+    ExFreePoolWithTag(pmr, USERTAG_MONITORRECTS);
 }
 
 /* IntGetMonitorsFromRect
