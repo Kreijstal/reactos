@@ -34,6 +34,9 @@
 #define FRAMEBUF_CURSOR_BYTES (FIELD_OFFSET(VIDEO_POINTER_ATTRIBUTES, Pixels) + \
                                FRAMEBUF_CURSOR_SIDE * FRAMEBUF_CURSOR_SIDE * sizeof(ULONG))
 
+#define FB_MAX_WINDOWS 16
+#define FB_MAX_STALE 16
+
 typedef struct _PDEV
 {
    HANDLE hDriver;
@@ -62,6 +65,14 @@ typedef struct _PDEV
    ULONG GpuBatches;
    ULONG GpuFailures;
    volatile LONG CompletedUploads; /* ARUBA_QUERY_UPLOADS */
+   /* OpenGL windows presented on the GPU, see present.c. Stale holds
+    * framebuffer rectangles the GPU wrote and the shadow lacks. */
+   WNDOBJ *Windows[FB_MAX_WINDOWS];
+   ULONGLONG WindowHandles[FB_MAX_WINDOWS];
+   RECTL Stale[FB_MAX_STALE];
+   ULONG StaleCount;
+   ULONG Presents;
+   ULONG StaleSyncs;
    POINTL CursorHotSpot;
    PVIDEO_POINTER_ATTRIBUTES CursorShape;
    HPALETTE DefaultPalette;
@@ -198,6 +209,11 @@ BOOL FbShadowBitBlt(PPDEV Dev, SURFOBJ *Dst, SURFOBJ *Src, SURFOBJ *Mask, CLIPOB
 VOID FbShadowFlush(PPDEV Dev, const RECTL *Rect, CLIPOBJ *Clip);
 HSURF FbShadowEnable(PPDEV Dev, SIZEL Size);
 VOID FbShadowDisable(PPDEV Dev);
+VOID FbStaleAdd(PPDEV Dev, const RECTL *Rect);
+VOID FbStaleSync(PPDEV Dev, const RECTL *Rect, CLIPOBJ *Clip);
+ULONG FbWindowSetup(PPDEV Dev, SURFOBJ *Surface, ULONG InSize, PVOID In);
+VOID FbWindowsDisable(PPDEV Dev);
+ULONG FbPresent(PPDEV Dev, ULONG InSize, PVOID In);
 VOID FbShadowAssert(PPDEV Dev, BOOL Enable);
 BOOL APIENTRY DrvCopyBits(SURFOBJ *, SURFOBJ *, CLIPOBJ *, XLATEOBJ *, RECTL *, POINTL *);
 BOOL APIENTRY DrvStretchBltROP(SURFOBJ *, SURFOBJ *, SURFOBJ *, CLIPOBJ *, XLATEOBJ *,
