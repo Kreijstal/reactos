@@ -874,6 +874,7 @@ DceResetActiveDCEs(PWND Window)
                DeltaY = CurrentWindow->rcWindow.top - dc->ptlDCOrig.y;
                dc->ptlDCOrig.x = CurrentWindow->rcWindow.left;
                dc->ptlDCOrig.y = CurrentWindow->rcWindow.top;
+               dc->erclWindow = CurrentWindow->rcWindow;
             }
             else
             {
@@ -881,6 +882,7 @@ DceResetActiveDCEs(PWND Window)
                DeltaY = CurrentWindow->rcClient.top - dc->ptlDCOrig.y;
                dc->ptlDCOrig.x = CurrentWindow->rcClient.left;
                dc->ptlDCOrig.y = CurrentWindow->rcClient.top;
+               dc->erclWindow = CurrentWindow->rcClient;
             }
 
             /* The clipping region is relative to the DC origin and moves with it */
