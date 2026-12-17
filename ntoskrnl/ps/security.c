@@ -131,7 +131,7 @@ PspWriteTebImpersonationInfo(IN PETHREAD Thread,
         return STATUS_SUCCESS;
 
     /* The TEB lives in the target's address space, which is not ours when a broker sets another process' thread token */
-    Process = Thread->ThreadsProcess;
+    Process = THREAD_TO_PROCESS(Thread);
     if (CurrentThread->Tcb.ApcState.Process != &Process->Pcb)
     {
         KeStackAttachProcess(&Process->Pcb, &ApcState);
