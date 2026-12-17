@@ -279,6 +279,71 @@ static HANDLE log_file = INVALID_HANDLE_VALUE;
 static BOOL timing;
 static LARGE_INTEGER timer_frequency;
 
+static void report(const char *format, ...);
+
+/* -monitor N puts the window in the middle of monitor N (in the order
+ * EnumDisplayMonitors gives them); -move takes it to the next monitor
+ * halfway through the frames. */
+typedef struct
+{
+   int wanted, count;
+   RECT rect;
+   RECT first;
+} MONITOR_SEARCH;
+
+static BOOL CALLBACK
+find_monitor(HMONITOR monitor, HDC dc, LPRECT rect, LPARAM param)
+{
+   MONITOR_SEARCH *search = (MONITOR_SEARCH *)param;
+   (void)monitor;
+   (void)dc;
+   if (!search->count)
+      search->first = *rect;
+   if (search->count++ == search->wanted)
+      search->rect = *rect;
+   return TRUE;
+}
+
+/* The monitor, or the first one if there are not that many */
+static RECT
+monitor_rect(int index)
+{
+   MONITOR_SEARCH search = {0};
+   search.wanted = index;
+   search.rect.right = -1;
+   EnumDisplayMonitors(NULL, NULL, find_monitor, (LPARAM)&search);
+   if (search.rect.right == -1)
+      return search.first;
+   return search.rect;
+}
+
+static int
+monitor_count(void)
+{
+   MONITOR_SEARCH search = {0};
+   search.wanted = -1;
+   EnumDisplayMonitors(NULL, NULL, find_monitor, (LPARAM)&search);
+   return search.count;
+}
+
+static void
+center_on_monitor(HWND wnd, int index)
+{
+   RECT monitor = monitor_rect(index), window;
+   int w, h;
+   GetWindowRect(wnd, &window);
+   w = window.right - window.left;
+   h = window.bottom - window.top;
+   SetWindowPos(wnd, NULL, (monitor.left + monitor.right - w) / 2,
+                (monitor.top + monitor.bottom - h) / 2, 0, 0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+   report("window on monitor %d (%ld,%ld)-(%ld,%ld)\n", index,
+          monitor.left, monitor.top, monitor.right, monitor.bottom);
+}
+
+static int start_monitor = -1;
+static BOOL move_window;
+
 static void
 report(const char *format, ...)
 {
@@ -581,6 +646,13 @@ run(HWND wnd, HDC dc, DWORD limit, BOOL verify, BOOL uncapped)
          return FALSE;
       }
       check |= verify && (frames <= 2 || frames == limit || !(frames % 600));
+      /* Show it on the next monitor and check it there */
+      if (move_window && limit && frames == limit / 2) {
+         center_on_monitor(wnd, ((start_monitor < 0 ? 0 : start_monitor) + 1) % monitor_count());
+         repaint = TRUE;
+         check |= verify;
+      }
+      check |= verify && move_window && limit && frames == limit / 2 + 1;
       if (!(check ? verify_and_swap(dc, width, height, frames, &sample)
                   : present(dc, &sample))) {
          report("FAIL frame %lu %s\n", frames, check ? "verification or swap" : "swap");
@@ -620,7 +692,7 @@ main(int argc, char **argv)
    RECT bounds = {0, 0, 300, 300};
    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
    DWORD limit = 0;
-   BOOL requireAruba = FALSE;
+   BOOL requireAruba = FALSE, requireIcd = FALSE;
    BOOL verify = FALSE, uncapped = FALSE, info = FALSE, success = FALSE;
    HWND wnd = NULL;
    HDC dc = NULL;
@@ -640,6 +712,16 @@ main(int argc, char **argv)
          timing = TRUE;
       else if (!strcmp(argv[i], "-uncapped"))
          uncapped = TRUE;
+      else if (!strcmp(argv[i], "-icd"))
+         requireIcd = TRUE;
+      else if (!strcmp(argv[i], "-move"))
+         move_window = TRUE;
+      else if (!strcmp(argv[i], "-monitor") && i + 1 < argc) {
+         char *end;
+         start_monitor = strtol(argv[++i], &end, 10);
+         if (*end || start_monitor < 0 || start_monitor > 15)
+            goto usage;
+      }
       else if (!strcmp(argv[i], "-log") && i + 1 < argc)
          log_name = argv[++i];
       else if (!strcmp(argv[i], "-frames") && i + 1 < argc) {
@@ -656,7 +738,8 @@ main(int argc, char **argv)
       } else {
 usage:
          puts("wglgears [-info] [-size 128..4096] [-uncapped] [-frames N] "
-              "[-verify] [-timing] [-aruba] [-log FILE]\nArrows rotate, A pauses, Esc exits.");
+              "[-verify] [-timing] [-aruba] [-log FILE] [-monitor N] [-move] [-icd]\n"
+              "Arrows rotate, A pauses, Esc exits.");
          return EXIT_FAILURE;
       }
    }
@@ -706,6 +789,8 @@ usage:
                        w, h, NULL, NULL, wc.hInstance, NULL);
    if (!wnd)
       goto done;
+   if (start_monitor >= 0)
+      center_on_monitor(wnd, start_monitor);
    step = "GetDC";
    dc = GetDC(wnd);
    if (!dc)
@@ -756,6 +841,10 @@ usage:
    if (info || verify)
       report("pixel format %d, color %u, depth %u, flags 0x%lx\n",
              format, actual.cColorBits, actual.cDepthBits, actual.dwFlags);
+   /* An ICD of the display draws, not the generic OpenGL of opengl32 */
+   step = "ICD pixel format";
+   if (requireIcd && (actual.dwFlags & PFD_GENERIC_FORMAT))
+      goto done;
    step = "SetPixelFormat";
    if (!SetPixelFormat(dc, format, &actual))
       goto done;
