@@ -356,8 +356,7 @@ HalpGetMessageRoutingInfo(
     return STATUS_SUCCESS;
 }
 
-#endif /* _M_ARM64 */
-
+/* halx86 implements this one and the ones below */
 NTSTATUS
 NTAPI
 HalGetMemoryCachingRequirements(
@@ -374,9 +373,6 @@ HalGetMemoryCachingRequirements(
     *CacheType = MmNonCached;
     return STATUS_SUCCESS;
 }
-
-#if defined(_M_ARM64)
-/* halx86 implements these */
 
 NTSTATUS
 NTAPI

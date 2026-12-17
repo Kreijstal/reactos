@@ -1474,7 +1474,7 @@ HalEnableSystemInterrupt(
 
         /* Add this processor to the destination of the entry */
         ASSERT(HalpIoApicInputProcessors[Index] != 0);
-        Processors = HalpIoApicInputProcessors[Index] | AFFINITY_MASK(KeGetCurrentProcessorNumber());
+        Processors = HalpIoApicInputProcessors[Index] | AFFINITY_MASK(KeGetCurrentPrcb()->Number);
         HalpIoApicInputProcessors[Index] = Processors;
         ReDirReg.Destination = HalpGetLogicalDestination(Processors);
         ApicWriteIORedirectionEntry(Index, ReDirReg);
@@ -1486,7 +1486,7 @@ HalEnableSystemInterrupt(
     }
 
     /* Set up the redirection entry, for this processor only so far */
-    Processors = AFFINITY_MASK(KeGetCurrentProcessorNumber());
+    Processors = AFFINITY_MASK(KeGetCurrentPrcb()->Number);
     HalpIoApicInputProcessors[Index] = Processors;
     ReDirReg.Vector = Vector;
     ReDirReg.MessageType = APIC_MT_LowestPriority;
@@ -1531,7 +1531,7 @@ HalDisableSystemInterrupt(
     {
         /* Take this processor out of the destination, the others keep the input */
         Flags = HalpAcquireIoApicPolicyLock();
-        Processors = HalpIoApicInputProcessors[Index] & ~AFFINITY_MASK(KeGetCurrentProcessorNumber());
+        Processors = HalpIoApicInputProcessors[Index] & ~AFFINITY_MASK(KeGetCurrentPrcb()->Number);
         HalpIoApicInputProcessors[Index] = Processors;
 
         ReDirReg = ApicReadIORedirectionEntry(Index);
