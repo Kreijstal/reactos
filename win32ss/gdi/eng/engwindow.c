@@ -44,6 +44,27 @@ IntEngWndCallChangeProc(
 }
 
 /*
+ * Where the display of a WNDOBJ is on the desktop. A WNDOBJ is in the
+ * coordinates of its display, as on Windows without WO_RGN_DESKTOP_COORD.
+ */
+static
+VOID
+IntEngWndGetDisplayOrigin(
+    _In_ EWNDOBJ *Clip,
+    _Out_ PPOINTL pptlOrigin)
+{
+    RECTL rclDisplay;
+
+    pptlOrigin->x = pptlOrigin->y = 0;
+    if (Clip->psoOwner && gpmdev && gpmdev->cDev > 1 &&
+        MDEVOBJ_bGetDisplayRect(gpmdev, (PPDEVOBJ)Clip->psoOwner->hdev, &rclDisplay))
+    {
+        pptlOrigin->x = rclDisplay.left;
+        pptlOrigin->y = rclDisplay.top;
+    }
+}
+
+/*
  * Fills the CLIPOBJ and client rect of the WNDOBJ with the data from the given WND
  */
 BOOLEAN
@@ -53,10 +74,18 @@ IntEngWndUpdateClipObj(
     PWND Window)
 {
     PREGION visRgn;
+    POINTL ptlOrigin;
+    RECTL rclClient;
 
     TRACE("IntEngWndUpdateClipObj\n");
 
+    IntEngWndGetDisplayOrigin(Clip, &ptlOrigin);
+    rclClient = Window->rcClient;
+    RECTL_vOffsetRect(&rclClient, -ptlOrigin.x, -ptlOrigin.y);
+
     visRgn = VIS_ComputeVisibleRegion(Window, TRUE, TRUE, TRUE);
+    if (visRgn != NULL && (ptlOrigin.x || ptlOrigin.y))
+        REGION_bOffsetRgn(visRgn, -ptlOrigin.x, -ptlOrigin.y);
     if (visRgn != NULL)
     {
         if (visRgn->rdh.nCount > 0)
@@ -80,8 +109,8 @@ IntEngWndUpdateClipObj(
         {
             /* Nothing of the client is visible: an empty clip, not the last
              * one. An empty rectangle alone would read as DC_TRIVIAL. */
-            RECTL Empty = {Window->rcClient.left, Window->rcClient.top,
-                           Window->rcClient.left, Window->rcClient.top};
+            RECTL Empty = {rclClient.left, rclClient.top,
+                           rclClient.left, rclClient.top};
             IntEngUpdateClipRegion((XCLIPOBJ*)Clip, 1, &Empty, &Empty);
             Clip->iDComplexity = DC_RECT;
         }
@@ -90,11 +119,11 @@ IntEngWndUpdateClipObj(
     else
     {
         /* Fall back to client rect */
-        IntEngUpdateClipRegion((XCLIPOBJ*)Clip, 1, &Window->rcClient, &Window->rcClient);
+        IntEngUpdateClipRegion((XCLIPOBJ*)Clip, 1, &rclClient, &rclClient);
     }
 
     /* Update the WNDOBJ */
-    Clip->rclClient = Window->rcClient;
+    Clip->rclClient = rclClient;
     Clip->iUniq++;
 
     return TRUE;
@@ -110,7 +139,7 @@ IntEngWindowChanged(
     _In_    FLONG flChanged)
 {
     EWNDOBJ *Clip;
-    PPDEVOBJ ppdev = NULL;
+    PPDEVOBJ ppdev = NULL, ppdevDisplay = NULL;
 
     ASSERT_IRQL_LESS_OR_EQUAL(PASSIVE_LEVEL);
 
@@ -128,6 +157,16 @@ IntEngWindowChanged(
     {
         ppdev = gpmdev->ppdevGlobal;
         EngAcquireSemaphore(ppdev->hsemDevLock);
+    }
+
+    /* On a desktop of several displays, the driver of the display that the
+     * WNDOBJ belongs to draws under its own lock, after the desktop's */
+    if (ppdev && (ppdev->flFlags & PDEV_META_DEVICE) && Clip->psoOwner &&
+        Clip->psoOwner->hdev && (PPDEVOBJ)Clip->psoOwner->hdev != ppdev)
+    {
+        ppdevDisplay = (PPDEVOBJ)Clip->psoOwner->hdev;
+        PDEVOBJ_vReference(ppdevDisplay);
+        EngAcquireSemaphore(ppdevDisplay->hsemDevLock);
     }
 
     ASSERT(Clip->Hwnd == UserHMGetHandle(Window));
@@ -156,6 +195,11 @@ IntEngWindowChanged(
         }
     }
 
+    if (ppdevDisplay)
+    {
+        EngReleaseSemaphore(ppdevDisplay->hsemDevLock);
+        PDEVOBJ_vRelease(ppdevDisplay);
+    }
     if (ppdev)
         EngReleaseSemaphore(ppdev->hsemDevLock);
 }
@@ -202,7 +246,8 @@ EngCreateWnd(
     }
     IntEngInitClipObj((XCLIPOBJ*)Clip);
 
-    /* Fill the clipobj */
+    /* Fill the clipobj, in the coordinates of the display of pso */
+    Clip->psoOwner = pso;
     if (!IntEngWndUpdateClipObj(Clip, Window))
     {
         EngFreeMem(Clip);

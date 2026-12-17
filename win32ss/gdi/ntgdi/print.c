@@ -75,6 +75,15 @@ NtGdiEscape(HDC  hDC,
   return ret;
 }
 
+/* What GDI needs of the window of a DC on a desktop of several displays to
+ * send its escapes where Windows does (see MultiFindDisplay) */
+typedef struct _ESCAPE_WINDOW
+{
+   PPDEVOBJ ppdevTracking; /* Referenced: the display whose WNDOBJ tracks it */
+   RECTL rclClient;        /* Desktop coordinates */
+   BOOL bWindow;
+} ESCAPE_WINDOW, *PESCAPE_WINDOW;
+
 static INT
 IntGdiExtEscape(
    HDC    hDC,
@@ -84,7 +93,40 @@ IntGdiExtEscape(
    INT    InSize,
    OPTIONAL LPSTR UnsafeInData,
    INT    OutSize,
-   OPTIONAL LPSTR  UnsafeOutData);
+   OPTIONAL LPSTR  UnsafeOutData,
+   _In_opt_ PESCAPE_WINDOW pWindow);
+
+/* The window of a DC and the display that tracks it. Under the user lock. */
+static VOID
+IntGetEscapeWindow(
+   _In_ HDC hDC,
+   _Out_ PESCAPE_WINDOW pWindow)
+{
+   PWND Window;
+   EWNDOBJ *Clip;
+   HWND hWnd;
+
+   RtlZeroMemory(pWindow, sizeof(*pWindow));
+   if (!hDC || !gpmdev || !gpmdev->ppdevGlobal ||
+       !(gpmdev->ppdevGlobal->flFlags & PDEV_META_DEVICE))
+   {
+      return;
+   }
+
+   hWnd = IntWindowFromDC(hDC);
+   Window = hWnd ? UserGetWindowObject(hWnd) : NULL;
+   if (!Window || Window == UserGetDesktopWindow())
+      return;
+
+   pWindow->bWindow = TRUE;
+   pWindow->rclClient = Window->rcClient;
+   Clip = UserGetProp(Window, AtomWndObj, TRUE);
+   if (Clip && Clip->psoOwner && Clip->psoOwner->hdev)
+   {
+      pWindow->ppdevTracking = (PPDEVOBJ)Clip->psoOwner->hdev;
+      PDEVOBJ_vReference(pWindow->ppdevTracking);
+   }
+}
 
 INT
 APIENTRY
@@ -98,18 +140,58 @@ NtGdiExtEscape(
    INT    OutSize,
    OPTIONAL LPSTR  UnsafeOutData)
 {
+   ESCAPE_WINDOW Window;
    INT Result;
 
    /* The driver calls EngCreateWnd in WNDOBJ_SETUP, which needs the user
-    * lock. Take it first, as everything that takes both does. */
+    * lock. Take it first, as everything that takes both does. Other
+    * escapes need it only to find the window. */
    if (Escape != WNDOBJ_SETUP)
-      return IntGdiExtEscape(hDC, pDriver, nDriver, Escape, InSize, UnsafeInData,
-                             OutSize, UnsafeOutData);
-   UserEnterExclusive();
-   Result = IntGdiExtEscape(hDC, pDriver, nDriver, Escape, InSize, UnsafeInData,
-                            OutSize, UnsafeOutData);
-   UserLeave();
+   {
+      UserEnterShared();
+      IntGetEscapeWindow(hDC, &Window);
+      UserLeave();
+      Result = IntGdiExtEscape(hDC, pDriver, nDriver, Escape, InSize, UnsafeInData,
+                               OutSize, UnsafeOutData, &Window);
+   }
+   else
+   {
+      UserEnterExclusive();
+      IntGetEscapeWindow(hDC, &Window);
+      Result = IntGdiExtEscape(hDC, pDriver, nDriver, Escape, InSize, UnsafeInData,
+                               OutSize, UnsafeOutData, &Window);
+      UserLeave();
+   }
+
+   if (Window.ppdevTracking)
+      PDEVOBJ_vRelease(Window.ppdevTracking);
    return Result;
+}
+
+/* The escapes that go to the display a window is on (iOpenGLExtEscape and
+ * iWndObjSetupExtEscape of Windows), and QUERYESCSUPPORT of the OpenGL ones */
+static BOOL
+IntIsWindowEscape(
+   _In_ INT Escape,
+   _In_ INT InSize,
+   _In_opt_ PVOID SafeInData)
+{
+   ULONG Query;
+
+   if (Escape == OPENGL_CMD || Escape == OPENGL_GETINFO || Escape == WNDOBJ_SETUP)
+      return TRUE;
+   if (Escape != QUERYESCSUPPORT || InSize < (INT)sizeof(Query) || !SafeInData)
+      return FALSE;
+   RtlCopyMemory(&Query, SafeInData, sizeof(Query));
+   return Query == OPENGL_CMD || Query == OPENGL_GETINFO;
+}
+
+/* Escapes that only ask the driver something: it draws nothing for them */
+static BOOL
+IntIsQueryEscape(
+   _In_ INT Escape)
+{
+   return Escape == QUERYESCSUPPORT || Escape == OPENGL_GETINFO || Escape == WNDOBJ_SETUP;
 }
 
 static INT
@@ -121,14 +203,17 @@ IntGdiExtEscape(
    INT    InSize,
    OPTIONAL LPSTR UnsafeInData,
    INT    OutSize,
-   OPTIONAL LPSTR  UnsafeOutData)
+   OPTIONAL LPSTR  UnsafeOutData,
+   _In_opt_ PESCAPE_WINDOW pWindow)
 {
    LPVOID   SafeInData = NULL;
    LPVOID   SafeOutData = NULL;
    NTSTATUS Status = STATUS_SUCCESS;
-   INT      Result;
-   PPDEVOBJ ppdev;
+   INT      Result = 0;
+   PPDEVOBJ ppdev, ppdevDisplay = NULL;
    PSURFACE psurf;
+   RECTL    rclWindow;
+   BOOL     bDirect = FALSE;
 
    /* Validate input parameters */
    if ((InSize < 0) || (OutSize < 0) || (UnsafeInData == NULL && InSize != 0))
@@ -191,15 +276,12 @@ IntGdiExtEscape(
       }
       SURFACE_ShareLockByPointer(psurf);
 
+      /* A DC on the desktop: where its window is on the desktop */
+      bDirect = (pDC->dctype == DCTYPE_DIRECT && psurf == ppdev->pSurface);
+      rclWindow = pDC->erclWindow;
+
       /* We're done with the DC */
       DC_UnlockDc(pDC);
-   }
-
-   /* See if we actually have a driver function to call */
-   if (ppdev->DriverFunctions.Escape == NULL)
-   {
-      Result = 0;
-      goto Exit;
    }
 
    if (InSize)
@@ -249,14 +331,55 @@ IntGdiExtEscape(
       }
    }
 
-   /* Finally call the driver */
-   Result = ppdev->DriverFunctions.Escape(
-         &psurf->SurfObj,
-         Escape,
-         InSize,
-         SafeInData,
-         OutSize,
-         SafeOutData);
+   /* On a desktop of several displays, the OpenGL escapes and WNDOBJ_SETUP
+    * of a window go to the display it is on, with that display's surface,
+    * as Windows does. Those of a window on several displays, of the whole
+    * screen or of a bitmap go to the desktop, which answers none of them;
+    * all other escapes go to the desktop, which gives them to every display. */
+   if ((ppdev->flFlags & PDEV_META_DEVICE) && bDirect &&
+       IntIsWindowEscape(Escape, InSize, SafeInData))
+   {
+      if (!pWindow || !pWindow->bWindow)
+         RECTL_vSetRect(&rclWindow, 0, 0, ppdev->szlMetaRes.cx, ppdev->szlMetaRes.cy);
+      ppdevDisplay = MultiFindDisplay(ppdev, &rclWindow, pWindow ? pWindow->ppdevTracking : NULL);
+   }
+
+   if (ppdevDisplay)
+   {
+      /* The meta PDEV holds its displays; we hold the meta PDEV */
+      EngAcquireSemaphore(ppdevDisplay->hsemDevLock);
+      if (ppdevDisplay->pfn.Escape && ppdevDisplay->pSurface &&
+          !(ppdevDisplay->flFlags & PDEV_DISABLED))
+      {
+         Result = ppdevDisplay->pfn.Escape(&ppdevDisplay->pSurface->SurfObj,
+                                           Escape,
+                                           InSize,
+                                           SafeInData,
+                                           OutSize,
+                                           SafeOutData);
+      }
+      EngReleaseSemaphore(ppdevDisplay->hsemDevLock);
+   }
+   else if (ppdev->DriverFunctions.Escape)
+   {
+      /* Finally call the driver */
+      Result = ppdev->DriverFunctions.Escape(
+            &psurf->SurfObj,
+            Escape,
+            InSize,
+            SafeInData,
+            OutSize,
+            SafeOutData);
+   }
+
+   /* The display that tracks the window may have drawn in it on its own.
+    * The desktop surface reads that back before GDI uses it. */
+   if ((ppdev->flFlags & PDEV_META_DEVICE) && bDirect && pWindow &&
+       pWindow->ppdevTracking && !IntIsQueryEscape(Escape) &&
+       (!ppdevDisplay || ppdevDisplay == pWindow->ppdevTracking))
+   {
+      MultiStaleAdd(ppdev, pWindow->ppdevTracking, &pWindow->rclClient);
+   }
 
    if (OutSize != 0 && UnsafeOutData != NULL && SafeOutData != NULL)
    {
