@@ -317,6 +317,11 @@ ExitToLongMode:
     /* Save current stack pointer */
     mov word ptr ds:[stack16], sp
 
+    /* Load the GDT. The BIOS call we return from may have loaded its own
+     * (SeaBIOS' VGA BIOS for bochs-display enters 32-bit mode for INT 10h),
+     * and the far jump below takes LMODE_CS from the current GDT. */
+    lgdt lXdtPrefix ds:[gdtptr]
+
     /* Set PAE and PGE: 10100000b */
     mov eax, cr4
     or eax, HEX(00A0)
