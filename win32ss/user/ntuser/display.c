@@ -26,9 +26,19 @@ RegWriteDisplaySettings(HKEY hkey, PDEVMODEW pdm)
     RegWriteDWORD(hkey, L"DefaultSettings.YPanning", pdm->dmPanningHeight);
     RegWriteDWORD(hkey, L"DefaultSettings.Orientation", pdm->dmDisplayOrientation);
     RegWriteDWORD(hkey, L"DefaultSettings.FixedOutput", pdm->dmDisplayFixedOutput);
-    RegWriteDWORD(hkey, L"Attach.RelativeX", pdm->dmPosition.x);
-    RegWriteDWORD(hkey, L"Attach.RelativeY", pdm->dmPosition.y);
-//    RegWriteDWORD(hkey, L"Attach.ToDesktop, pdm->dmBitsPerPel", pdm->);
+}
+
+/* Where the caller puts a display on the desktop, if it says so. The mode
+ * found for its devmode has no position. */
+static
+VOID
+RegWriteDisplayPosition(HKEY hkey, const DEVMODEW *pdm)
+{
+    if (pdm->dmFields & DM_POSITION)
+    {
+        RegWriteDWORD(hkey, L"Attach.RelativeX", pdm->dmPosition.x);
+        RegWriteDWORD(hkey, L"Attach.RelativeY", pdm->dmPosition.y);
+    }
 }
 
 VOID
@@ -954,6 +964,118 @@ UserpApplyRegistrySettings(
     return lResult;
 }
 
+/**
+ * @brief
+ * A display joins or leaves the desktop. As on Windows, a mode without a
+ * size (DM_PELSWIDTH and DM_PELSHEIGHT both 0) takes a display off the
+ * desktop, and a mode for a display that is not on the desktop puts it on.
+ * The registry holds which displays the desktop has (Attach.ToDesktop) and
+ * where (Attach.RelativeX/Y); with CDS_NORESET, ChangeDisplaySettingsEx(NULL,
+ * NULL, NULL, 0, NULL) applies that later.
+ *
+ * @param[out] pbHandled
+ * FALSE when the request is a mode change of a display on the desktop.
+ */
+_Requires_exclusive_lock_held_(UserLock)
+static
+LONG
+UserpChangeDisplayAttachment(
+    _In_ PUNICODE_STRING pustrDevice,
+    _In_ PDEVMODEW pdm,
+    _In_ DWORD flags,
+    _Out_ PBOOL pbHandled)
+{
+    PGRAPHICS_DEVICE pGraphicsDevice;
+    PPDEVOBJ ppdev;
+    PDEVMODEW pdmNew = NULL;
+    BOOL bDetach, bAttached, bPrimary = FALSE;
+    LONG lResult = DISP_CHANGE_SUCCESSFUL;
+    NTSTATUS Status;
+    HKEY hkey;
+
+    *pbHandled = FALSE;
+
+    pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
+    if (!pGraphicsDevice)
+        return DISP_CHANGE_BADPARAM;
+
+    ppdev = EngpGetPDEV(pustrDevice);
+    bAttached = (ppdev != NULL);
+    if (ppdev)
+    {
+        bPrimary = (ppdev == gpmdev->dev[0].ppdev);
+        PDEVOBJ_vRelease(ppdev);
+    }
+
+    bDetach = (pdm->dmFields & (DM_PELSWIDTH | DM_PELSHEIGHT)) == (DM_PELSWIDTH | DM_PELSHEIGHT) &&
+              pdm->dmPelsWidth == 0 && pdm->dmPelsHeight == 0;
+    if (bAttached && !bDetach)
+        return DISP_CHANGE_SUCCESSFUL;
+
+    *pbHandled = TRUE;
+
+    if (bDetach && bPrimary)
+    {
+        ERR("The primary display cannot leave the desktop\n");
+        return DISP_CHANGE_BADPARAM;
+    }
+
+    if (!bDetach)
+    {
+        if ((pdm->dmFields & (DM_PELSWIDTH | DM_PELSHEIGHT)) != (DM_PELSWIDTH | DM_PELSHEIGHT))
+        {
+            ERR("Devmode doesn't specify the resolution.\n");
+            return DISP_CHANGE_BADMODE;
+        }
+
+        if (!LDEVOBJ_bProbeAndCaptureDevmode(pGraphicsDevice, pdm, &pdmNew, FALSE))
+        {
+            ERR("Could not find a matching DEVMODE\n");
+            return DISP_CHANGE_BADMODE;
+        }
+    }
+
+    if (flags & CDS_TEST)
+        goto leave;
+
+    if (flags & CDS_UPDATEREGISTRY)
+    {
+        Status = UserOpenDisplaySettingsKey(&hkey, pustrDevice, flags & CDS_GLOBAL);
+        if (NT_SUCCESS(Status))
+        {
+            if (pdmNew)
+            {
+                RegWriteDisplaySettings(hkey, pdmNew);
+                RegWriteDisplayPosition(hkey, pdm);
+            }
+            RegWriteDWORD(hkey, L"Attach.ToDesktop", !bDetach);
+            ZwClose(hkey);
+        }
+        else
+        {
+            ERR("Could not open registry key\n");
+            lResult = DISP_CHANGE_NOTUPDATED;
+            goto leave;
+        }
+    }
+    else if (!(flags & CDS_NORESET))
+    {
+        /* MDEVOBJ_Create takes the displays and their places from the registry */
+        FIXME("'%wZ' %s the desktop only with CDS_UPDATEREGISTRY\n",
+              pustrDevice, bDetach ? "leaves" : "joins");
+        lResult = DISP_CHANGE_FAILED;
+        goto leave;
+    }
+
+    if (!(flags & CDS_NORESET))
+        lResult = UserpApplyRegistrySettings(flags);
+
+leave:
+    if (pdmNew)
+        ExFreePoolWithTag(pdmNew, GDITAG_DEVMODE);
+    return lResult;
+}
+
 LONG
 APIENTRY
 UserChangeDisplaySettings(
@@ -993,6 +1115,17 @@ UserChangeDisplaySettings(
     else
     {
         dm = *pdm;
+    }
+
+    /* A display that joins or leaves the desktop */
+    if (pustrDevice)
+    {
+        BOOL bHandled;
+
+        lResult = UserpChangeDisplayAttachment(pustrDevice, &dm, flags, &bHandled);
+        if (bHandled)
+            return lResult;
+        lResult = DISP_CHANGE_SUCCESSFUL;
     }
 
     /* Save original bit count */
@@ -1046,6 +1179,7 @@ UserChangeDisplaySettings(
         {
             /* Store the settings */
             RegWriteDisplaySettings(hkey, newDevMode);
+            RegWriteDisplayPosition(hkey, &dm);
 
             /* Close the registry key */
             ZwClose(hkey);
