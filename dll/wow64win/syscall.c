@@ -193,6 +193,10 @@ static VOID InitServiceTable(VOID)
     IMPLEMENT_SERVICE(UserInternalGetWindowText);
     IMPLEMENT_SERVICE(GdiSetPixel);
     IMPLEMENT_SERVICE(GdiGetPixel);
+    IMPLEMENT_SERVICE(GdiExtEscape);
+    IMPLEMENT_SERVICE(GdiDescribePixelFormat);
+    IMPLEMENT_SERVICE(GdiSetPixelFormat);
+    IMPLEMENT_SERVICE(GdiSwapBuffers);
     IMPLEMENT_SERVICE(GdiExtFloodFill);
     IMPLEMENT_SERVICE(GdiTransparentBlt);
     IMPLEMENT_SERVICE(UserDrawIconEx);
