@@ -505,8 +505,23 @@ MultiEnablePDEV(
     pmpdev->cDisplays = pmdev->cDev;
     for (i = 0; i < pmdev->cDev; i++)
     {
-        pmpdev->aDisplays[i].ppdev = pmdev->dev[i].ppdev;
+        PPDEVOBJ ppdev = pmdev->dev[i].ppdev;
+
+        pmpdev->aDisplays[i].ppdev = ppdev;
         pmpdev->aDisplays[i].rcl = pmdev->dev[i].rcl;
+
+        /* A display can still show the pointer of the desktop it was on
+         * before. Count it as the pointer's, so that the first move of the
+         * pointer takes it off: a software pointer left there would put
+         * back what was under it then over whatever is drawn later. */
+        EngAcquireSemaphore(ppdev->hsemDevLock);
+        if ((ppdev->flFlags & (PDEV_HARDWARE_POINTER | PDEV_SOFTWARE_POINTER)) &&
+            ppdev->Pointer.ptlPos.x != -1)
+        {
+            pmpdev->aDisplays[i].bPointer = TRUE;
+            pmpdev->aDisplays[i].ptlPointer = ppdev->Pointer.ptlPos;
+        }
+        EngReleaseSemaphore(ppdev->hsemDevLock);
 
         /* The desktop can do what all of its displays can do */
         flCaps &= pmdev->dev[i].ppdev->devinfo.flGraphicsCaps;
