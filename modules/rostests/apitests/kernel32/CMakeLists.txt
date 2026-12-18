@@ -13,6 +13,7 @@ list(APPEND SOURCE
     CdRomMedia.c
     DefaultActCtx.c
     DeviceIoControl.c
+    DiskFlush.c
     DiskLargeTransfer.c
     DnsHostnameToComputerName.c
     DynamicTimeZone.c

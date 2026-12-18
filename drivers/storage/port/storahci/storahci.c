@@ -1032,11 +1032,31 @@ AhciHwStartIo (
                     case SCSIOP_WRITE:
                         Srb->SrbStatus = DeviceRequestReadWrite(AdapterExtension, Srb, cdb);
                         break;
+                    case SCSIOP_SYNCHRONIZE_CACHE:
+                    case SCSIOP_SYNCHRONIZE_CACHE16:
+                        Srb->SrbStatus = DeviceFlushCache(AdapterExtension, Srb);
+                        break;
                     default:
                         AhciDebugPrint("\tOperationCode: %d\n", cdb->CDB10.OperationCode);
                         Srb->SrbStatus = SRB_STATUS_INVALID_REQUEST;
                         break;
                 }
+            }
+            break;
+        case SRB_FUNCTION_FLUSH:
+        case SRB_FUNCTION_SHUTDOWN:
+            {
+                // disk.sys sends these after SYNCHRONIZE CACHE when the
+                // system flushes or shuts down. Write the device's cache back
+                // like for SYNCHRONIZE CACHE; an ATAPI device has nothing to
+                // write back.
+                if (AdapterExtension->PortExtension[Srb->PathId].DeviceParams.DeviceType == AHCI_DEVICE_TYPE_ATAPI)
+                {
+                    Srb->SrbStatus = SRB_STATUS_SUCCESS;
+                    break;
+                }
+
+                Srb->SrbStatus = DeviceFlushCache(AdapterExtension, Srb);
             }
             break;
         default:
@@ -2268,6 +2288,12 @@ InquiryCompletion (
                 IdentifyDeviceData->UserAddressableSectors;
         }
 
+        // FLUSH CACHE EXT is the 48-bit feature set's flush; a device without
+        // it takes FLUSH CACHE, which every ATA device implements.
+        PortExtension->DeviceParams.FlushCacheExt =
+            PortExtension->DeviceParams.Lba48BitMode &&
+            IdentifyDeviceData->CommandSetSupport.FlushCacheExt;
+
         AhciDebugPrint("\tATA Device LBA48=%u MaxLba=0x%I64x\n",
                        PortExtension->DeviceParams.Lba48BitMode,
                        PortExtension->DeviceParams.MaxLba.QuadPart);
@@ -2716,6 +2742,65 @@ DeviceRequestComplete (
 
     return SRB_STATUS_SUCCESS;
 }// -- DeviceRequestComplete();
+
+/**
+ * @name DeviceFlushCache
+ * @implemented
+ *
+ * Write the device's volatile cache back to the medium: SCSIOP_SYNCHRONIZE_CACHE
+ * and SRB_FUNCTION_FLUSH/SHUTDOWN become ATA FLUSH CACHE (EXT), a non-data
+ * command.
+ *
+ * @param AdapterExtension
+ * @param Srb
+ *
+ * @return
+ * return STOR status for DeviceFlushCache
+ */
+UCHAR
+DeviceFlushCache (
+    __in PAHCI_ADAPTER_EXTENSION AdapterExtension,
+    __in PSCSI_REQUEST_BLOCK Srb
+    )
+{
+    PAHCI_SRB_EXTENSION SrbExtension;
+    PAHCI_PORT_EXTENSION PortExtension;
+
+    AhciDebugPrint("DeviceFlushCache()\n");
+
+    NT_ASSERT(IsPortValid(AdapterExtension, Srb->PathId));
+
+    SrbExtension = GetSrbExtension(Srb);
+    PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
+
+    NT_ASSERT(PortExtension->DeviceParams.DeviceType != AHCI_DEVICE_TYPE_ATAPI);
+
+    SrbExtension->AtaFunction = ATA_FUNCTION_ATA_COMMAND;
+    SrbExtension->Flags = 0;
+    SrbExtension->CompletionRoutine = NULL;
+    SrbExtension->pSgl = NULL;
+
+    if (PortExtension->DeviceParams.FlushCacheExt)
+    {
+        SrbExtension->Flags |= ATA_FLAGS_48BIT_COMMAND;
+        SrbExtension->CommandReg = IDE_COMMAND_FLUSH_CACHE_EXT;
+    }
+    else
+    {
+        SrbExtension->CommandReg = IDE_COMMAND_FLUSH_CACHE;
+    }
+
+    AhciZeroMemory((PCHAR)&SrbExtension->FeaturesLow,
+                   FIELD_OFFSET(AHCI_SRB_EXTENSION, SectorCountHigh) -
+                   FIELD_OFFSET(AHCI_SRB_EXTENSION, FeaturesLow) +
+                   sizeof(SrbExtension->SectorCountHigh));
+    SrbExtension->Device = 0xA0;
+
+    Srb->DataTransferLength = 0;
+    Srb->ScsiStatus = SCSISTAT_GOOD;
+
+    return SRB_STATUS_PENDING;
+}// -- DeviceFlushCache();
 
 /**
  * @name DeviceReportLuns
