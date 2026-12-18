@@ -531,9 +531,7 @@ UserEnumDisplaySettings(
 
     /* Ask GDI for the GRAPHICS_DEVICE */
     pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
-    ppdev = EngpGetDisplayPDEV(pustrDevice);
-
-    if (!pGraphicsDevice || !ppdev)
+    if (!pGraphicsDevice)
     {
         /* No device found */
         ERR("No device found!\n");
@@ -541,10 +539,15 @@ UserEnumDisplaySettings(
     }
 
     /* let's politely ask the driver for an updated mode list,
-       just in case there's something new in there (vbox) */
-
-    PDEVOBJ_vRefreshModeList(ppdev);
-    PDEVOBJ_vRelease(ppdev);
+       just in case there's something new in there (vbox). A display
+       that is not on the desktop has no PDEV: as on Windows, its modes
+       are still the ones of its device */
+    ppdev = EngpGetDisplayPDEV(pustrDevice);
+    if (ppdev)
+    {
+        PDEVOBJ_vRefreshModeList(ppdev);
+        PDEVOBJ_vRelease(ppdev);
+    }
 
     iFoundMode = 0;
     for (i = 0; i < pGraphicsDevice->cDevModes; i++)
@@ -702,6 +705,16 @@ NtUserEnumDisplaySettings(
     {
         /* Get the current settings */
         Status = UserEnumCurrentDisplaySettings(pustrDevice, &pdm);
+        if (!NT_SUCCESS(Status) && pustrDevice && EngpFindGraphicsDevice(pustrDevice, 0))
+        {
+            /* As on Windows, a display that is not on the desktop has a
+             * current mode without a size, at its saved place */
+            Status = UserEnumRegistryDisplaySettings(pustrDevice, &dmReg);
+            pdm = &dmReg;
+            pdm->dmSize = sizeof(DEVMODEW);
+            pdm->dmPelsWidth = pdm->dmPelsHeight = 0;
+            pdm->dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT | DM_POSITION;
+        }
     }
     else
     {
@@ -719,6 +732,11 @@ NtUserEnumDisplaySettings(
         {
             dmOut.dmFields |= DM_DISPLAYORIENTATION;
             dmOut.dmDisplayOrientation = DMDO_DEFAULT;
+        }
+        if (!(dmOut.dmFields & DM_DISPLAYFIXEDOUTPUT))
+        {
+            dmOut.dmFields |= DM_DISPLAYFIXEDOUTPUT;
+            dmOut.dmDisplayFixedOutput = DMDFO_DEFAULT;
         }
         if (iModeNum == ENUM_CURRENT_SETTINGS)
         {
@@ -1055,6 +1073,14 @@ UserpChangeDisplayAttachment(
             if (pdmNew)
             {
                 RegWriteDisplaySettings(hkey, pdmNew);
+                RegWriteDisplayPosition(hkey, pdm);
+            }
+            else if (!bPrimary)
+            {
+                /* As on Windows, a display off the desktop has a mode
+                 * without a size, at the place it was given */
+                RegWriteDWORD(hkey, L"DefaultSettings.XResolution", 0);
+                RegWriteDWORD(hkey, L"DefaultSettings.YResolution", 0);
                 RegWriteDisplayPosition(hkey, pdm);
             }
             RegWriteDWORD(hkey, L"Attach.ToDesktop", !bDetach);
