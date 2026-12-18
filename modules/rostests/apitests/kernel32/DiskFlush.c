@@ -48,6 +48,10 @@ TestDisk(HANDLE Disk, PCWSTR Name)
 
     ok(Sync.Spt.ScsiStatus == 0, "%ls: SYNCHRONIZE CACHE ScsiStatus 0x%x, sense %x/%02x/%02x\n",
        Name, Sync.Spt.ScsiStatus, Sync.Sense[2] & 0x0F, Sync.Sense[12], Sync.Sense[13]);
+
+    /* The raw volume on the disk passes IRP_MJ_FLUSH_BUFFERS down to the disk */
+    Ret = FlushFileBuffers(Disk);
+    ok(Ret, "%ls: FlushFileBuffers failed with %lu\n", Name, GetLastError());
 }
 
 START_TEST(DiskFlush)
