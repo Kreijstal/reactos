@@ -2403,6 +2403,7 @@ CmUnloadKey(
     PHHIVE Hive;
     PCMHIVE CmHive;
     HCELL_INDEX Cell;
+    PCM_KEY_NODE ParentNode;
 
     DPRINT("CmUnloadKey(%p, %lx)\n", Kcb, Flags);
 
@@ -2485,6 +2486,16 @@ CmUnloadKey(
 
     /* Clean up information we have on the subkey */
     CmpCleanUpSubKeyInfo(Kcb->ParentKcb);
+
+    /* The parent lost the link: its cached name maximum follows its node,
+       which drops to 0 with its last subkey, as in CmDeleteKey */
+    ParentNode = (PCM_KEY_NODE)HvGetCell(Kcb->ParentKcb->KeyHive,
+                                         Kcb->ParentKcb->KeyCell);
+    if (ParentNode)
+    {
+        Kcb->ParentKcb->KcbMaxNameLen = (USHORT)ParentNode->MaxNameLen;
+        HvReleaseCell(Kcb->ParentKcb->KeyHive, Kcb->ParentKcb->KeyCell);
+    }
 
     /* Set the KCB in delete mode and remove it */
     Kcb->Delete = TRUE;
