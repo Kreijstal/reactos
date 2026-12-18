@@ -190,6 +190,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_po/PoFx.c
     ntos_po/PoFxCallbacks.c
     ntos_po/PoPowerSettingCallback.c
+    ntos_po/PoSetPowerState.c
     ntos_po/PoShutdownReset.c
     ntos_po/PoShutdownResetUsb.c
     ntos_po/PoSysButtonEvent.c
