@@ -669,8 +669,16 @@ START_TEST(NtfsWatchRemove)
     PIO_STACK_LOCATION Stack;
     KEVENT Event;
     NTSTATUS Status;
+    WCHAR Drive;
+    NTFS_KMT_VOLUME_DISK Disk;
+    BOOLEAN Removed = FALSE;
 
-    if (!NtfsKmtFindVolume(Root, NULL)) return;
+    if (!NtfsKmtFindVolume(Root, &Drive)) return;
+    /* The removal below reaches the storage stack too; the volume is given
+     * back at the end for the tests that follow */
+    Status = NtfsKmtGetVolumeDisk(Drive, &Disk);
+    ok(NT_SUCCESS(Status), "Cannot find the disk of %c: (%lx)\n", (CHAR)Drive, Status);
+    if (!NT_SUCCESS(Status)) return;
     A = OpenDirectory(Root, FALSE); B = OpenDirectory(Root, FALSE);
     if (A == NULL || B == NULL) goto CleanupRemove;
     check_status(StartNotify(A, FILE_NOTIFY_CHANGE_FILE_NAME, TRUE, 1024, FALSE, &One), STATUS_PENDING);
@@ -695,6 +703,7 @@ START_TEST(NtfsWatchRemove)
             KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
         check_status(Irp->IoStatus.Status, STATUS_SUCCESS);
         IoFreeIrp(Irp);
+        Removed = TRUE;
         WaitNotify(One, STATUS_NOTIFY_CLEANUP);
         WaitNotify(Two, STATUS_NOTIFY_CLEANUP);
     }
@@ -705,4 +714,6 @@ CleanupRemove:
     FreeNotify(One); FreeNotify(Two);
     if (B != NULL) check_status(ZwClose(B), STATUS_SUCCESS);
     if (A != NULL) check_status(ZwClose(A), STATUS_SUCCESS);
+    if (Removed)
+        ok(NtfsKmtReplugVolume(&Disk), "The NTFS volume is gone after the removal test\n");
 }
