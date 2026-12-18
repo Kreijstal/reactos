@@ -334,6 +334,23 @@ START_TEST(rsym)
         deinit_sym();
     }
 
+#ifdef _WIN64
+    /* A module loaded above 4 GB keeps the upper half of its symbol addresses */
+    if (init_sym(FALSE))
+    {
+        const DWORD64 HighBase = 0x180000000ULL;
+
+        BaseAddress = SymLoadModule64(proc(), NULL, szDllName, NULL, HighBase, 0);
+        ok_ulonglong(BaseAddress, HighBase);
+        /* (SymFromAddr is not checked here: the module's absolute linker
+         * symbols lie below this base and answer the lookups before it) */
+        if (BaseAddress == HighBase)
+            test_SymFromName(proc(), BaseAddress);
+
+        deinit_sym();
+    }
+#endif
+
 #ifdef _M_IX86
     hMod = LoadLibraryA(szDllName);
     if (hMod)
