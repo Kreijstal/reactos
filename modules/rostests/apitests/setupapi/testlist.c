@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AcpiBusInformation(void);
 extern void func_CM_Get_Device_Interface_List(void);
 extern void func_CM_MapCrToWin32Err(void);
 extern void func_devclass(void);
@@ -20,6 +21,7 @@ extern void func_SwDevice(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AcpiBusInformation", func_AcpiBusInformation },
     { "CM_Get_Device_Interface_List", func_CM_Get_Device_Interface_List },
     { "CM_MapCrToWin32Err", func_CM_MapCrToWin32Err },
     { "devclass", func_devclass },
