@@ -453,8 +453,9 @@ BOOL ParseAsn(PBYTE pRoot, PBYTE pData, DWORD dwSize, PWSTR wszPrefix, BOOL fPri
 }
 
 
-BOOL asn_dump(LPCWSTR Filename)
+BOOL asn_dump(LPCWSTR Filename, LPCWSTR Arg)
 {
+    UNREFERENCED_PARAMETER(Arg);
     HANDLE hFile = CreateFileW(Filename, GENERIC_READ, FILE_SHARE_READ, NULL,
                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
 
