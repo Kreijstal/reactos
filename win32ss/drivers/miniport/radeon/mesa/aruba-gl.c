@@ -4,7 +4,7 @@
  * back a frame, times FRAMES more and prints radeonfb's KMS subset counters
  * before and after.
  *
- *   aruba-gl [FRAMES [ibeam|color|modes [CYCLES]]]
+ *   aruba-gl [FRAMES [ibeam|color|beside|modes [CYCLES]]]
  *
  * Exit 0 only if the renderer is r600 on ARUBA, the frame read back is
  * right, every frame's command streams were accepted and fenced, and the
@@ -18,6 +18,11 @@
  * colour pointer without alpha there, which GDI draws itself; the frames
  * must then reach the screen without the GPU present, which would paint
  * over that pointer.
+ *
+ * beside puts that colour pointer over a window next to the OpenGL one:
+ * GDI's pointer is not over the OpenGL window, so its frames must still be
+ * presented on the GPU. Then the pointer moves over the OpenGL window,
+ * where frames must not be presented, and back, where they must again.
  *
  * modes switches the display to another mode with the same depth and back,
  * CYCLES times (3), drawing between the switches: the frames must reach
@@ -219,6 +224,21 @@ ColorPointer(void)
     return Pointer;
 }
 
+/* Put the pointer at (X, Y) and give it the shape of the window there. */
+static int
+MovePointer(int X, int Y, HCURSOR Pointer)
+{
+    MSG Message;
+    POINT At;
+    if (!SetCursorPos(X, Y))
+        return 0;
+    Sleep(100);
+    while (PeekMessageA(&Message, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageA(&Message);
+    SetCursor(Pointer);
+    return GetCursorPos(&At) && At.x == X && At.y == Y;
+}
+
 static void
 Frame(float Angle)
 {
@@ -239,10 +259,12 @@ main(int argc, char **argv)
 {
     int Frames = argc > 1 ? atoi(argv[1]) : 300, i, Model = getenv("ROSDRM_MODEL") != NULL;
     const char *PointerName = argc > 2 ? argv[2] : "";
-    int Software = !strcmp(PointerName, "color");
+    int Beside = !strcmp(PointerName, "beside");
+    int Software = Beside || !strcmp(PointerName, "color");
     int Modes = !strcmp(PointerName, "modes"), Cycles = argc > 3 ? atoi(argv[3]) : 3;
     long WndObjsBefore = Modes ? WndObjs() : 0;
     HCURSOR Pointer = NULL;
+    HWND Next = NULL;
     MSG Message;
     PIXELFORMATDESCRIPTOR Request = {0}, Actual;
     /* Topmost: the console window of this program must not cover it. */
@@ -294,13 +316,17 @@ main(int argc, char **argv)
         CHECK(Software || !strcmp(PointerName, "ibeam"));
         Pointer = Software ? ColorPointer() : LoadCursorA(NULL, (LPCSTR)IDC_IBEAM);
         CHECK(Pointer);
-        /* Away from the pixels read back below. */
+        /* Away from the pixels read back below, or over a window of the
+         * same class beside this one. */
         SetClassLongPtrA(Window, GCLP_HCURSOR, (LONG_PTR)Pointer);
-        CHECK(SetCursorPos(200, 40));
-        while (PeekMessageA(&Message, NULL, 0, 0, PM_REMOVE))
-            DispatchMessageA(&Message);
-        SetCursor(Pointer);
-        printf("pointer %s over the window\n", PointerName);
+        if (Beside)
+        {
+            Next = CreateWindowExA(WS_EX_TOPMOST, "STATIC", "aruba-gl beside", WS_POPUP | WS_VISIBLE,
+                                   400, 300, 64, 64, NULL, NULL, NULL, NULL);
+            CHECK(Next);
+        }
+        CHECK(MovePointer(Beside ? 432 : 200, Beside ? 332 : 40, Pointer));
+        printf("pointer %s %s the window\n", Software ? "colour" : "I-beam", Beside ? "beside" : "over");
     }
     CHECK(Stats(&Before));
     Print("before", &Before);
@@ -400,17 +426,41 @@ main(int argc, char **argv)
     CHECK(Stats(&After));
     Print("after", &After);
     /* Every swap went to the screen on the GPU, not through a readback,
-     * unless GDI draws the pointer. */
-    if (Software)
+     * unless GDI draws the pointer over the window. */
+    if (Software && !Beside)
         CHECK(Model || After.Presents == Before.Presents);
     else
         CHECK(Model || After.Presents >= Before.Presents + (unsigned)Frames + 2);
     CHECK(After.Ready && !After.Lost && After.Rejected == Before.Rejected);
     CHECK(After.Submitted >= Before.Submitted + (unsigned)Frames);
     CHECK(After.Signaled == After.Emitted);
+    if (Beside && !Model)
+    {
+        /* GDI tells the driver when its pointer comes over the window
+         * (WOC_SPRITE_OVERLAP) and when it leaves (WOC_SPRITE_NO_OVERLAP). */
+        int Step;
+        for (Step = 0; Step < 2; ++Step)
+        {
+            RDRM_STATS Was;
+            CHECK(MovePointer(Step ? 432 : 200, Step ? 332 : 40, Pointer));
+            CHECK(Stats(&Was));
+            for (i = 0; i < 30; ++i)
+            {
+                Frame(i * 3.0f);
+                CHECK(Swap(Dc));
+            }
+            glFinish();
+            CHECK(Stats(&After));
+            printf("pointer %s the window: presents +%u\n", Step ? "beside" : "over",
+                   After.Presents - Was.Presents);
+            CHECK(Step ? After.Presents >= Was.Presents + 30 : After.Presents == Was.Presents);
+        }
+    }
     CHECK(wglMakeCurrent(NULL, NULL) && wglDeleteContext(Context));
     ReleaseDC(Window, Dc);
     DestroyWindow(Window);
+    if (Next)
+        DestroyWindow(Next);
     if (Modes && !Model)
     {
         printf("WNDOBJs after the window %ld\n", WndObjs());

@@ -452,7 +452,8 @@ typedef struct
     WNDOBJ *Windows[FB_MAX_WINDOWS];
     ULONGLONG WindowHandles[FB_MAX_WINDOWS];
     RECTL Stale[FB_MAX_STALE];
-    ULONG StaleCount, Presents, StaleSyncs, SoftwarePointer;
+    ULONG StaleCount, Presents, StaleSyncs;
+    BOOL WindowSprites[FB_MAX_WINDOWS];
 } PDEV, *PPDEV;
 #define _InterlockedIncrement(P) __atomic_add_fetch((P), 1, __ATOMIC_SEQ_CST)
 struct _SURFOBJ
@@ -646,6 +647,9 @@ static ULONG EngDeviceIoControl(ULONG Handle, ULONG Code, void *U, ULONG Size,
 #define CALLBACK
 #define WOC_DELETE 0x20
 #define WO_RGN_CLIENT 0x2
+#define WO_SPRITE_NOTIFY 0x80
+#define WOC_SPRITE_OVERLAP 0x80
+#define WOC_SPRITE_NO_OVERLAP 0x100
 #define ULONG_PTR uintptr_t
 typedef void *HWND;
 typedef ULONG FLONG;
@@ -665,7 +669,7 @@ static ULONG FailCreate;
 static WNDOBJ *EngCreateWnd(SURFOBJ *Surface, HWND Hwnd, WNDOBJCHANGEPROC Change, FLONG Flags, int Format)
 {
     WNDOBJ *W;
-    assert(Flags == WO_RGN_CLIENT && !Format && Surface->hsurf == 2);
+    assert(Flags == (WO_RGN_CLIENT | WO_SPRITE_NOTIFY) && !Format && Surface->hsurf == 2);
     if (FailCreate)
         return (WNDOBJ *)-1;
     W = calloc(1, sizeof(*W));
@@ -1317,15 +1321,22 @@ static void Windowed(void)
     }
     Truth();
     Settle(Dev);
-    /* Without the framebuffer nothing is presented, nor under GDI's
-     * software pointer. */
+    /* Without the framebuffer nothing is presented. */
     Dev->ShadowLive = 0;
     assert(!FbPresent(Dev, sizeof(Req), &Req));
     Dev->ShadowLive = 1;
+    /* Nor while a sprite (GDI's software pointer) is over the window: the
+     * copy would overwrite it, and GDI excludes it from what it draws. GDI
+     * says so with WOC_SPRITE_OVERLAP, as Windows does for WO_SPRITE_NOTIFY;
+     * a sprite elsewhere does not stop the window's presents. */
     Requests = DrmRequests;
-    Dev->SoftwarePointer = 1;
+    W->Change(W, WOC_SPRITE_OVERLAP);
     assert(!FbPresent(Dev, sizeof(Req), &Req) && DrmRequests == Requests);
-    Dev->SoftwarePointer = 0;
+    W->Change(W, WOC_SPRITE_NO_OVERLAP);
+    Pattern();
+    assert(FbPresent(Dev, sizeof(Req), &Req) && DrmRequests == Requests + 1);
+    Truth();
+    Settle(Dev);
 
     /* A miniport that stays busy or refuses: no stale pieces, not shown. */
     Requests = DrmRequests;

@@ -8,6 +8,13 @@
  * win32k updates it and calls FbWindowChanged under the device lock, which
  * the escape also holds, so the clip matches what GDI has drawn.
  *
+ * GDI draws a pointer the miniport cannot show (a colour one without
+ * alpha, say) into the screen itself, as a sprite, and keeps it out of what
+ * it draws. A GPU copy would overwrite it. WO_SPRITE_NOTIFY has GDI say,
+ * under the device lock, when a sprite comes over a window and when none is
+ * left, as on Windows; such a window is not presented and the ICD draws the
+ * frame through GDI instead.
+ *
  * The GPU writes the framebuffer, not the shadow. Those rectangles are
  * stale in the shadow until GDI next draws there or reads from there; see
  * FbStaleSync in shadow.c.
@@ -29,19 +36,26 @@ typedef struct
 } FB_PRESENT_REQUEST;
 
 /* WOC_DELETE: the window is destroyed, or the display mode changes and
- * this PDEV goes. GDI frees the WNDOBJ after this returns. */
+ * this PDEV goes. GDI frees the WNDOBJ after this returns.
+ * WOC_SPRITE_OVERLAP / WOC_SPRITE_NO_OVERLAP: a sprite came over the
+ * window's visible part, or the last one left it. */
 static VOID CALLBACK
 FbWindowChanged(WNDOBJ *Window, FLONG Flags)
 {
    PPDEV Dev;
    ULONG I;
 
-   if (!Window || !(Flags & WOC_DELETE))
+   if (!Window || !(Flags & (WOC_DELETE | WOC_SPRITE_OVERLAP | WOC_SPRITE_NO_OVERLAP)))
       return;
    Dev = Window->pvConsumer;
    for (I = 0; Dev && I < FB_MAX_WINDOWS; ++I)
-      if (Dev->Windows[I] == Window)
+   {
+      if (Dev->Windows[I] != Window)
+         continue;
+      if (Flags & WOC_DELETE)
          Dev->Windows[I] = NULL;
+      Dev->WindowSprites[I] = (Flags & WOC_SPRITE_OVERLAP) != 0;
+   }
 }
 
 /* ExtEscape(WNDOBJ_SETUP): In is the HWND as 64 bits. */
@@ -64,11 +78,14 @@ FbWindowSetup(PPDEV Dev, SURFOBJ *Surface, ULONG InSize, PVOID In)
    }
    if (Free == FB_MAX_WINDOWS)
       return 0;
-   Window = EngCreateWnd(Surface, (HWND)(ULONG_PTR)Handle, FbWindowChanged, WO_RGN_CLIENT, 0);
+   Window = EngCreateWnd(Surface, (HWND)(ULONG_PTR)Handle, FbWindowChanged,
+                         WO_RGN_CLIENT | WO_SPRITE_NOTIFY, 0);
    if (!Window || Window == (WNDOBJ *)-1)
       return 0;
    Dev->Windows[Free] = Window;
    Dev->WindowHandles[Free] = Handle;
+   Dev->WindowSprites[Free] = FALSE;
+   /* GDI sends the window's state, a sprite over it included, from here. */
    WNDOBJ_vSetConsumer(Window, Dev);
    return 1;
 }
@@ -145,23 +162,25 @@ FbPresent(PPDEV Dev, ULONG InSize, PVOID In)
    struct { ULONG c; RECTL arcl[16]; } Enum;
    RDRM_PRESENT_WINDOW Request;
    FB_PRESENT_REQUEST *R;
-   WNDOBJ *Window = NULL;
+   WNDOBJ *Window;
    CLIPOBJ *Clip;
    RECTL Bounds;
    ULONG I;
    BOOL More, Ok = TRUE;
 
-   /* GDI's software pointer (an inverting shape) would be overwritten and
-    * GDI cannot exclude it around a copy it does not see: the caller then
-    * draws through GDI, which does. */
-   if (!In || InSize != sizeof(Request) || !Dev->ShadowLive || Dev->SoftwarePointer)
+   if (!In || InSize != sizeof(Request) || !Dev->ShadowLive)
       return 0;
    RtlCopyMemory(&Request, In, sizeof(Request));
-   for (I = 0; I < FB_MAX_WINDOWS && !Window; ++I)
+   for (I = 0; I < FB_MAX_WINDOWS; ++I)
       if (Dev->Windows[I] && Dev->WindowHandles[I] == Request.Window)
-         Window = Dev->Windows[I];
-   if (!Window)
+         break;
+   if (I == FB_MAX_WINDOWS)
       return RDRM_PRESENT_SETUP;
+   /* A sprite is over the window: the caller draws through GDI, which
+    * keeps it. */
+   if (Dev->WindowSprites[I])
+      return 0;
+   Window = Dev->Windows[I];
    if (!Request.Width || !Request.Height)
       return 0;
    /* The buffer covers the client area from its top left corner. */
