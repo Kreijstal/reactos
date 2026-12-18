@@ -378,14 +378,24 @@ UserEnumDisplayDevices(
                      * which we already have obtained above,
                      * concatenated with the unique driver registry key */
 
+                    PWSTR pszDriverKey;
+
                     RtlStringCbCatW(pdispdev->DeviceID, sizeof(pdispdev->DeviceID), L"\\");
 
-                    dwLength = wcslen(pdispdev->DeviceID) + 1;
+                    pszDriverKey = pdispdev->DeviceID + wcslen(pdispdev->DeviceID);
                     Status = IoGetDeviceProperty(pdo,
                                                  DevicePropertyDriverKeyName,
-                                                 (ARRAYSIZE(pdispdev->DeviceID) - dwLength) * sizeof(WCHAR),
-                                                 pdispdev->DeviceID + dwLength - 1,
+                                                 (ULONG)((pdispdev->DeviceID + ARRAYSIZE(pdispdev->DeviceID) - pszDriverKey) * sizeof(WCHAR)),
+                                                 pszDriverKey,
                                                  &dwLength);
+
+                    /* As on Windows, the key of a monitor is its driver key */
+                    if (NT_SUCCESS(Status))
+                    {
+                        RtlStringCbCopyW(pdispdev->DeviceKey, sizeof(pdispdev->DeviceKey),
+                                         L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\");
+                        RtlStringCbCatW(pdispdev->DeviceKey, sizeof(pdispdev->DeviceKey), pszDriverKey);
+                    }
                 }
 
                 TRACE("Hardware ID: %ls\n", pdispdev->DeviceID);
@@ -583,14 +593,13 @@ UserOpenDisplaySettingsKey(
     IN PUNICODE_STRING pustrDevice,
     IN BOOL bGlobal)
 {
+    PGRAPHICS_DEVICE pGraphicsDevice;
     HKEY hkey;
-    DISPLAY_DEVICEW dispdev;
-    NTSTATUS Status;
 
-    /* Get device info */
-    Status = UserEnumDisplayDevices(pustrDevice, 0, &dispdev, 0);
-    if (!NT_SUCCESS(Status))
-        return Status;
+    /* The key of the adapter, not of its monitor */
+    pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
+    if (!pGraphicsDevice)
+        return STATUS_UNSUCCESSFUL;
 
     if (bGlobal)
     {
@@ -598,13 +607,13 @@ UserOpenDisplaySettingsKey(
     }
 
     /* Open the registry key */
-    Status = RegOpenKey(dispdev.DeviceKey, &hkey);
-    if (!NT_SUCCESS(Status))
-        return Status;
+    hkey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
+    if (!hkey)
+        return STATUS_UNSUCCESSFUL;
 
     *phkey = hkey;
 
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
