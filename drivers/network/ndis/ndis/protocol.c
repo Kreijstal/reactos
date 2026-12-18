@@ -1162,6 +1162,7 @@ NdisRegisterProtocol(
 {
   PPROTOCOL_BINDING Protocol;
   NTSTATUS NtStatus;
+  NDIS_STATUS BindStatus;
   UINT MinSize;
   PNET_PNP_EVENT PnPEvent;
 
@@ -1230,7 +1231,10 @@ NdisRegisterProtocol(
 
   *NdisProtocolHandle = Protocol;
 
-  ndisBindMiniportsToProtocol(Status, Protocol);
+  /* The protocol is registered whatever its BindAdapter handler makes of the
+   * adapters it is offered: declining all of them is a normal outcome, as on
+   * Windows, and so is running out of resources while binding one */
+  ndisBindMiniportsToProtocol(&BindStatus, Protocol);
 
   /* Should we only send this if ndisBindMiniportsToProtocol succeeds? */
   PnPEvent = ProSetupPnPEvent(NetEventBindsComplete, NULL, 0);
@@ -1249,18 +1253,8 @@ NdisRegisterProtocol(
       ExFreePool(PnPEvent);
   }
 
-  if (*Status != NDIS_STATUS_SUCCESS && !IsListEmpty(&Protocol->AdapterListHead))
-  {
-      *Status = NDIS_STATUS_SUCCESS;
-  }
-
-  if (*Status == NDIS_STATUS_SUCCESS) {
-      ExInterlockedInsertTailList(&ProtocolListHead, &Protocol->ListEntry, &ProtocolListLock);
-  } else {
-      NDIS_DbgPrint(MIN_TRACE, ("Binding failed (%x)\n", *Status));
-      ExFreePool(Protocol);
-      *NdisProtocolHandle = NULL;
-  }
+  ExInterlockedInsertTailList(&ProtocolListHead, &Protocol->ListEntry, &ProtocolListLock);
+  *Status = NDIS_STATUS_SUCCESS;
 }
 
 /*
