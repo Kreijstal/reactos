@@ -25,42 +25,44 @@
 #include "arm64/fex.h"
 #endif
 
-/* StatusBlock64->Pointer is cleared by the kernel when doing async IO */
+/*
+ * The 64-bit IO_STATUS_BLOCK passed for a 32-bit one. Pointer holds the
+ * 32-bit block. The kernel then either fills the 32-bit block itself (I/O
+ * completion in this 32-bit process, see IopWriteAsyncUserIosb: it clears
+ * Pointer and leaves Information alone) or writes the 64-bit block (a result
+ * the service stores directly). Status overlays Pointer, so a zero Pointer
+ * cannot tell the two apart, nor say whether the storage is free:
+ * Information keeps WOW64_IOSB_UNWRITTEN until the kernel writes the 64-bit
+ * block, and State says who owns the storage.
+ */
+#define WOW64_IOSB_UNWRITTEN (~(ULONG_PTR)0)
+
+#define IOSB_FREE    0  /* unused */
+#define IOSB_CALL    1  /* a system call has it */
+#define IOSB_PENDING 2  /* the I/O is in flight; free once Pointer is cleared */
+
 typedef struct _WOW64_IOSB_STORAGE
 {
     IO_STATUS_BLOCK StatusBlock64;
+    LONG State;
     struct _WOW64_IOSB_STORAGE* Next;
 } WOW64_IOSB_STORAGE, *PWOW64_IOSB_STORAGE;
 
 static LONG IosbStorageChainSize = 1; 
-static WOW64_IOSB_STORAGE IosbStorageHead = { {0, 0}, NULL };
+static WOW64_IOSB_STORAGE IosbStorageHead = { {{0}, 0}, IOSB_FREE, NULL };
 
+/* Take the storage if nobody has it, or its pending I/O has completed */
 static
-PIO_STATUS_BLOCK
-AppendIosbStorage(PWOW64_IOSB_STORAGE Current, 
-                  PIO_STATUS_BLOCK32 StatusBlock32,
-                  PWOW64_IOSB_STORAGE* Result)
+BOOLEAN
+ClaimIosbStorage(PWOW64_IOSB_STORAGE Storage)
 {
-    LONG Size;
-    PWOW64_IOSB_STORAGE NewBlock = RtlAllocateHeap(RtlGetProcessHeap(), 
-                                                   0,
-                                                   sizeof(*NewBlock));
-    
-    NewBlock->StatusBlock64.Pointer = StatusBlock32;
-    NewBlock->Next = NULL;
-    
-    while (InterlockedCompareExchangePointer((PVOID volatile *)&Current->Next,
-                                             NewBlock, 
-                                             NULL) != NULL)
-    {
-        Current = Current->Next;
-    }
-    
-    Size = InterlockedIncrement(&IosbStorageChainSize);
-    DPRINT1("Appended IOSB Storage %p, chain length: %ld\n", NewBlock, Size);
-    
-    *Result = NewBlock;
-    return &NewBlock->StatusBlock64;
+    if (InterlockedCompareExchange(&Storage->State, IOSB_CALL, IOSB_FREE) == IOSB_FREE)
+        return TRUE;
+
+    return (Storage->State == IOSB_PENDING &&
+            Storage->StatusBlock64.Pointer == NULL &&
+            Storage->StatusBlock64.Information == WOW64_IOSB_UNWRITTEN &&
+            InterlockedCompareExchange(&Storage->State, IOSB_CALL, IOSB_PENDING) == IOSB_PENDING);
 }
 
 static
@@ -68,25 +70,45 @@ PIO_STATUS_BLOCK
 AllocIosbStorage(PIO_STATUS_BLOCK32 StatusBlock32,
                  PWOW64_IOSB_STORAGE* Result)
 {
-    PWOW64_IOSB_STORAGE Current = &IosbStorageHead;
-    
-    while (TRUE)
-    {
-        if (InterlockedCompareExchangePointer(&Current->StatusBlock64.Pointer,
-                                              StatusBlock32,
-                                              NULL) == NULL)
-        {
-            *Result = Current;
-            return &Current->StatusBlock64;
-        }
+    PWOW64_IOSB_STORAGE Current = &IosbStorageHead, NewBlock;
+    LONG Size;
 
+    *Result = NULL;
+
+    /* No block: the service fails as it does for a 64-bit caller */
+    if (!StatusBlock32)
+        return NULL;
+
+    while (!ClaimIosbStorage(Current))
+    {
         if (Current->Next == NULL)
         {
-            return AppendIosbStorage(Current, StatusBlock32, Result);
+            NewBlock = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*NewBlock));
+            if (!NewBlock)
+                return NULL;
+            NewBlock->State = IOSB_CALL;
+            NewBlock->Next = NULL;
+
+            while (InterlockedCompareExchangePointer((PVOID volatile *)&Current->Next,
+                                                     NewBlock,
+                                                     NULL) != NULL)
+            {
+                Current = Current->Next;
+            }
+
+            Size = InterlockedIncrement(&IosbStorageChainSize);
+            DPRINT("Appended IOSB Storage %p, chain length: %ld\n", NewBlock, Size);
+            Current = NewBlock;
+            break;
         }
-        
+
         Current = Current->Next;
     }
+
+    Current->StatusBlock64.Pointer = StatusBlock32;
+    Current->StatusBlock64.Information = WOW64_IOSB_UNWRITTEN;
+    *Result = Current;
+    return &Current->StatusBlock64;
 }
 
 static
@@ -95,14 +117,23 @@ FreeIosbStorage(PWOW64_IOSB_STORAGE Storage,
                 PIO_STATUS_BLOCK32 StatusBlock32,
                 NTSTATUS Status)
 {
-    if (Status != STATUS_PENDING && Storage->StatusBlock64.Pointer != NULL)
+    if (!Storage)
+        return;
+
+    if (Status == STATUS_PENDING)
     {
-        StatusBlock32->Information = Storage->StatusBlock64.Information;
-        StatusBlock32->Status = Storage->StatusBlock64.Status;
-        
-        Storage->StatusBlock64.Pointer = NULL;
-        return; 
+        /* The I/O completion fills the 32-bit block and clears Pointer */
+        InterlockedExchange(&Storage->State, IOSB_PENDING);
+        return;
     }
+
+    if (Storage->StatusBlock64.Information != WOW64_IOSB_UNWRITTEN)
+    {
+        /* The kernel wrote the 64-bit block (any status, STATUS_SUCCESS too) */
+        StatusBlock32->Information = (ULONG)Storage->StatusBlock64.Information;
+        StatusBlock32->Status = Storage->StatusBlock64.Status;
+    }
+    InterlockedExchange(&Storage->State, IOSB_FREE);
 }
 
 /**********************************************************************
@@ -861,7 +892,8 @@ NTSTATUS WINAPI wow64_NtCancelIoFileEx(UINT *args)
     {
         for (Request = &IosbStorageHead; Request; Request = Request->Next)
         {
-            if (Request->StatusBlock64.Pointer == io_ptr)
+            if (Request->State != IOSB_FREE &&
+                Request->StatusBlock64.Pointer == io_ptr)
             {
                 Request64 = &Request->StatusBlock64;
                 break;
