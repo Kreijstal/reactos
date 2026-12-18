@@ -48,7 +48,8 @@ EngpGetDisplayDriverParameters(
     _In_ PGRAPHICS_DEVICE pGraphicsDevice,
     _Out_ PDEVMODEW pdm);
 
-/* Read how a display joins the desktop from its registry settings:
+/* Read how a display joins the desktop: from what ChangeDisplaySettingsEx
+ * set without the registry, else from its registry settings:
  * - pbAttach: Attach.ToDesktop; TRUE when the value is absent
  * - pptlPosition: Attach.RelativeX/Y; *pbPosition is FALSE when absent */
 VOID
@@ -57,6 +58,18 @@ EngpGetDisplayAttachSettings(
     _Out_ PBOOL pbAttach,
     _Out_ PPOINTL pptlPosition,
     _Out_ PBOOL pbPosition);
+
+/* A display joins (pdm, the mode it is captured from) or leaves (NULL) the
+ * desktop until its registry settings apply again */
+VOID
+EngpSetDisplayAttachOverride(
+    _Inout_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_opt_ PDEVMODEW pdm);
+
+/* The registry settings of the display (NULL: of every display) apply again */
+VOID
+EngpClearDisplayAttachOverrides(
+    _In_opt_ PGRAPHICS_DEVICE pGraphicsDevice);
 
 /* Tells user mode that what it cached about the displays is stale */
 VOID

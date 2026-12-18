@@ -334,6 +334,57 @@ TestDetachAttach(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOr
     }
 }
 
+/* A display leaves and joins the desktop without the registry: the change
+ * applies at once and lasts until the registry settings apply again */
+static void
+TestDynamicDetachAttach(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOrig)
+{
+    DEVMODEW dm;
+    RECT rc;
+    UINT cMonitors;
+    LONG lRet;
+
+    /* Leaves now */
+    ZeroMemory(&dm, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+    lRet = ChangeDisplaySettingsExW(pszSecondary, &dm, NULL, 0, NULL);
+    ok(lRet == DISP_CHANGE_SUCCESSFUL, "Dynamic detach: ChangeDisplaySettingsEx returned %ld\n", lRet);
+    ok(!FindMonitor(pszSecondary, NULL, &cMonitors), "Dynamic detach: '%ls' still has a monitor\n", pszSecondary);
+    ok(cMonitors == 1, "Dynamic detach: %u monitors\n", cMonitors);
+    ok(!(GetDeviceStateFlags(pszSecondary) & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP),
+       "Dynamic detach: '%ls' is still attached (flags 0x%lx)\n", pszSecondary, GetDeviceStateFlags(pszSecondary));
+    CheckDesktop(1, "dynamic detach");
+
+    /* The registry still has it on the desktop: applying it brings it back */
+    lRet = ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+    ok(lRet == DISP_CHANGE_SUCCESSFUL, "Registry after dynamic detach: applying returned %ld\n", lRet);
+    ok(FindMonitor(pszSecondary, &rc, &cMonitors), "Registry after dynamic detach: no monitor for '%ls'\n", pszSecondary);
+    ok(cMonitors == 2, "Registry after dynamic detach: %u monitors\n", cMonitors);
+    ok(EqualRect(&rc, prcOrig), "Registry after dynamic detach: monitor %s, expected %s\n",
+       wine_dbgstr_rect(&rc), wine_dbgstr_rect(prcOrig));
+
+    /* Leaves, then joins now, in a mode and at a place of its own */
+    lRet = ChangeDisplaySettingsExW(pszSecondary, &dm, NULL, 0, NULL);
+    ok(lRet == DISP_CHANGE_SUCCESSFUL, "Dynamic detach 2: ChangeDisplaySettingsEx returned %ld\n", lRet);
+    ok(!FindMonitor(pszSecondary, NULL, &cMonitors) && cMonitors == 1, "Dynamic detach 2: %u monitors\n", cMonitors);
+
+    dm = *pdmOrig;
+    dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+    dm.dmPosition.x = prcOrig->left;
+    dm.dmPosition.y = prcOrig->top;
+    lRet = ChangeDisplaySettingsExW(pszSecondary, &dm, NULL, 0, NULL);
+    ok(lRet == DISP_CHANGE_SUCCESSFUL, "Dynamic attach: ChangeDisplaySettingsEx returned %ld\n", lRet);
+    ok(FindMonitor(pszSecondary, &rc, &cMonitors), "Dynamic attach: no monitor for '%ls'\n", pszSecondary);
+    ok(cMonitors == 2, "Dynamic attach: %u monitors\n", cMonitors);
+    ok(EqualRect(&rc, prcOrig), "Dynamic attach: monitor %s, expected %s\n",
+       wine_dbgstr_rect(&rc), wine_dbgstr_rect(prcOrig));
+    ok(GetDeviceStateFlags(pszSecondary) & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP,
+       "Dynamic attach: '%ls' is not attached (flags 0x%lx)\n", pszSecondary, GetDeviceStateFlags(pszSecondary));
+    CheckDesktop(2, "dynamic attach");
+    CheckScreenPixel(rc.left + 10, rc.top + 10, "secondary after joining dynamically");
+}
+
 /* Moves a display to a place on the screen, through the registry as Windows does */
 static LONG
 MoveDisplay(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, LONG x, LONG y)
@@ -529,5 +580,6 @@ START_TEST(MultiDisplayChange)
     CheckDesktop(2, "at start");
     TestModeChange(szSecondary, &dmOrig, &rcOrig);
     TestDetachAttach(szSecondary, &dmOrig, &rcOrig);
+    TestDynamicDetachAttach(szSecondary, &dmOrig, &rcOrig);
     TestNegativePosition(szSecondary, &dmOrig, &rcOrig);
 }

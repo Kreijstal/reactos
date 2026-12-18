@@ -55,6 +55,9 @@ EngpFreeGraphicsDevice(
     if (pGraphicsDevice->pDiplayDrivers)
         ExFreePoolWithTag(pGraphicsDevice->pDiplayDrivers, GDITAG_DRVSUP);
 
+    if (pGraphicsDevice->pdmAttach)
+        ExFreePoolWithTag(pGraphicsDevice->pdmAttach, GDITAG_DEVMODE);
+
     ExFreePoolWithTag(pGraphicsDevice, GDITAG_GDEVICE);
 }
 
@@ -659,6 +662,14 @@ EngpGetDisplayAttachSettings(
     *pbPosition = FALSE;
     pptlPosition->x = pptlPosition->y = 0;
 
+    if (pGraphicsDevice->bAttachOverride)
+    {
+        *pbAttach = (pGraphicsDevice->pdmAttach != NULL);
+        *pptlPosition = pGraphicsDevice->ptlAttach;
+        *pbPosition = *pbAttach;
+        return;
+    }
+
     hKey = EngpGetRegistryHandleFromDeviceMap(pGraphicsDevice);
     if (!hKey)
         return;
@@ -674,6 +685,47 @@ EngpGetDisplayAttachSettings(
     }
 
     ZwClose(hKey);
+}
+
+VOID
+EngpSetDisplayAttachOverride(
+    _Inout_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_opt_ PDEVMODEW pdm)
+{
+    PDEVMODEW pdmCopy = NULL;
+
+    if (pdm)
+    {
+        pdmCopy = ExAllocatePoolWithTag(PagedPool, pdm->dmSize + pdm->dmDriverExtra, GDITAG_DEVMODE);
+        if (pdmCopy)
+            RtlCopyMemory(pdmCopy, pdm, pdm->dmSize + pdm->dmDriverExtra);
+    }
+
+    EngpClearDisplayAttachOverrides(pGraphicsDevice);
+    pGraphicsDevice->bAttachOverride = (pdm == NULL || pdmCopy != NULL);
+    pGraphicsDevice->pdmAttach = pdmCopy;
+    pGraphicsDevice->ptlAttach.x = pdm ? pdm->dmPosition.x : 0;
+    pGraphicsDevice->ptlAttach.y = pdm ? pdm->dmPosition.y : 0;
+}
+
+VOID
+EngpClearDisplayAttachOverrides(
+    _In_opt_ PGRAPHICS_DEVICE pGraphicsDevice)
+{
+    PGRAPHICS_DEVICE pDevice;
+
+    EngAcquireSemaphoreShared(ghsemGraphicsDeviceList);
+    for (pDevice = pGraphicsDevice ? pGraphicsDevice : gpGraphicsDeviceFirst;
+         pDevice;
+         pDevice = pGraphicsDevice ? NULL : pDevice->pNextGraphicsDevice)
+    {
+        /* The fields are the user lock's, the list is the semaphore's */
+        if (pDevice->pdmAttach)
+            ExFreePoolWithTag(pDevice->pdmAttach, GDITAG_DEVMODE);
+        pDevice->pdmAttach = NULL;
+        pDevice->bAttachOverride = FALSE;
+    }
+    EngReleaseSemaphore(ghsemGraphicsDeviceList);
 }
 
 DWORD
