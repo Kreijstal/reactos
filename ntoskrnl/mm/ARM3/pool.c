@@ -960,7 +960,7 @@ MiFreePoolPages(IN PVOID StartingVa)
     PMMFREE_POOL_ENTRY FreeEntry, NextEntry, LastEntry;
     ULONG i, End;
     ULONG_PTR Offset;
-    BOOLEAN Charged;
+    BOOLEAN Charged, Valid;
 
     //
     // Handle paged pool
@@ -974,6 +974,28 @@ MiFreePoolPages(IN PVOID StartingVa)
         Offset = (ULONG_PTR)StartingVa - (ULONG_PTR)MmPagedPoolStart;
         i = (ULONG)(Offset >> PAGE_SHIFT);
         End = i;
+
+        //
+        // The block must be the start of an allocation: its page allocated, and
+        // the page before it either free or the end of another allocation.
+        // Anything else is a double free or a pointer into the middle of an
+        // allocation, which Windows bugchecks right here. The neighbour's bits
+        // belong to whoever allocates or frees it, so read them under the lock
+        //
+        KeAcquireGuardedMutex(&MmPagedPoolMutex);
+        Valid = RtlTestBit(MmPagedPoolInfo.PagedPoolAllocationMap, i) &&
+                ((i == 0) ||
+                 !RtlTestBit(MmPagedPoolInfo.PagedPoolAllocationMap, i - 1) ||
+                 RtlTestBit(MmPagedPoolInfo.EndOfPagedPoolBitmap, i - 1));
+        KeReleaseGuardedMutex(&MmPagedPoolMutex);
+        if (!Valid)
+        {
+            KeBugCheckEx(BAD_POOL_CALLER,
+                         0x50,
+                         (ULONG_PTR)StartingVa,
+                         i,
+                         MmSizeOfPagedPoolInBytes);
+        }
 
         //
         // Now use the end bitmap to scan until we find a set bit, meaning that
@@ -1042,6 +1064,20 @@ MiFreePoolPages(IN PVOID StartingVa)
     //
     StartPte = PointerPte = MiAddressToPte(StartingVa);
     StartPfn = Pfn1 = MiGetPfnEntry(PointerPte->u.Hard.PageFrameNumber);
+
+    //
+    // Freeing a page that does not start an allocation is a double free or a
+    // pointer into the middle of an allocation, which Windows bugchecks here
+    //
+    if (Pfn1->u3.e1.StartOfAllocation == 0)
+    {
+        KeBugCheckEx(BAD_POOL_CALLER,
+                     0x41,
+                     (ULONG_PTR)StartingVa,
+                     PointerPte->u.Hard.PageFrameNumber,
+                     MmHighestPhysicalPage);
+    }
+
     if ((Pfn1->u3.e1.EndOfAllocation == 1) &&
         (ExQueryDepthSList(&MiNonPagedPoolSListHead) < MiNonPagedPoolSListMaximum))
     {
