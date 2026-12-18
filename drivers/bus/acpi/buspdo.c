@@ -2107,11 +2107,10 @@ Return Value:
       return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    busInfo->BusTypeGuid = GUID_ACPI_INTERFACE_STANDARD;
-
-    busInfo->LegacyBusType = InternalPowerBus;
-
-    busInfo->BusNumber = 0; //fixme
+    /* Like acpi.sys of Windows: the ACPI bus type, bus number 0 */
+    busInfo->BusTypeGuid = GUID_BUS_TYPE_ACPI;
+    busInfo->LegacyBusType = ACPIBus;
+    busInfo->BusNumber = 0;
 
     Irp->IoStatus.Information = (ULONG_PTR)busInfo;
 
