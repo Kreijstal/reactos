@@ -12,12 +12,15 @@
 
 #include "fbtusb.h"
 #include "fbtpwr.h"
+#include "fbtqpwr.h"
 #include "fbtpnp.h"
 #include "fbtdev.h"
 #include "fbtrwr.h"
 #include "fbtwmi.h"
 
 #include "fbtusr.h"
+
+C_ASSERT(PowerSystemShutdown == FBT_POWER_SYSTEM_SHUTDOWN);
 
 // Handle power events
 NTSTATUS NTAPI FreeBT_DispatchPower(IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp)
@@ -203,8 +206,11 @@ NTSTATUS NTAPI HandleSystemQueryPower(IN PDEVICE_OBJECT DeviceObject, IN PIRP Ir
                          systemState - 1,
                          deviceExtension->SysPower - 1));
 
-    // Fail a query for a power state incompatible with waking up the system
-    if ((deviceExtension->WaitWakeEnable) && (systemState > deviceExtension->DeviceCapabilities.SystemWake))
+    // Fail a query for a sleep state incompatible with waking up the system;
+    // never a query for shutdown, which no driver may fail (fbtqpwr.h)
+    if (FreeBT_MustFailSystemQuery(deviceExtension->WaitWakeEnable,
+                                   systemState,
+                                   deviceExtension->DeviceCapabilities.SystemWake))
     {
         FreeBT_DbgPrint(1, ("FBTUSB: HandleSystemQueryPower: Query for an incompatible system power state\n"));
 
