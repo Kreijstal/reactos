@@ -352,7 +352,11 @@ TestAttributeExtents(PCWSTR Root)
     Status = NtfsKmtQueryStandard(File, &Standard);
     ok_eq_hex(Status, STATUS_SUCCESS);
     ok_eq_longlong(Standard.EndOfFile.QuadPart, (LONGLONG)Grown * ClusterSize);
-    ok_eq_longlong(Standard.AllocationSize.QuadPart, (LONGLONG)Grown * ClusterSize);
+    /* While it is open a growing file may keep clusters reserved past its
+     * end, as Windows' NTFS does (truncated when the last handle goes) */
+    ok(Standard.AllocationSize.QuadPart >= (LONGLONG)Grown * ClusterSize &&
+       Standard.AllocationSize.QuadPart % ClusterSize == 0,
+       "AllocationSize %I64d for %lu clusters\n", Standard.AllocationSize.QuadPart, Grown);
     CheckClusters(File, Buffer, ClusterSize, Grown, "grown");
 
     /* Opened again, the file finds every extent through its attribute list */
