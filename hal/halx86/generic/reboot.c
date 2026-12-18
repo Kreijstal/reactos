@@ -179,9 +179,15 @@ HalReturnToFirmware(
     /* Check what kind of action this is */
     switch (Action)
     {
+        /* Power off through ACPI S5 first, as the Windows HAL does. It
+         * returns only when the firmware gave no S5 values or the write did
+         * not take, and then the machine resets like for the others. */
+        case HalPowerDownRoutine:
+            HalpPowerOffMachine();
+            /* Fall through */
+
         /* All recognized actions */
         case HalHaltRoutine:
-        case HalPowerDownRoutine:
         case HalRestartRoutine:
         case HalRebootRoutine:
         {
