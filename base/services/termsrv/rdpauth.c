@@ -148,23 +148,80 @@ TermSrvAuthDecide(
     _In_ const TERMSRV_AUTH_CONFIG *Config,
     _In_ const TERMSRV_AUTH_EVIDENCE *Evidence)
 {
+    BOOL Verified;
+
     if (Config->AllowUnauthenticated)
         return TermSrvAuthShowDesktop;
+
+    Verified = Evidence->CredentialsSupplied &&
+               Evidence->LogonSucceeded &&
+               Evidence->RemoteLogonAllowed;
+
+    /* Nobody is logged on at a console that runs Setup (the LiveCD): its
+     * desktop is no user's, so the verified credentials of a user allowed to
+     * log on remotely are enough. Winlogon has no logon screen there, so
+     * anybody else -- and everybody under "always prompt for password",
+     * which would need that screen -- is told so and disconnected instead
+     * of being left waiting for a lock that never comes. */
+    if (Evidence->ConsoleRunsSetup)
+    {
+        if (Verified && !Config->PromptForPassword)
+            return TermSrvAuthShowDesktop;
+        return TermSrvAuthRefuse;
+    }
 
     /* "Always prompt for password": the client's credentials never log on
      * by themselves, the user types them into the logon screen. */
     if (Config->PromptForPassword)
         return TermSrvAuthShowLogonScreen;
 
-    if (Evidence->CredentialsSupplied &&
-        Evidence->LogonSucceeded &&
-        Evidence->RemoteLogonAllowed &&
-        Evidence->ConsoleUserMatches)
-    {
+    if (Verified && Evidence->ConsoleUserMatches)
         return TermSrvAuthShowDesktop;
-    }
 
     return TermSrvAuthShowLogonScreen;
+}
+
+ULONG
+TermSrvAuthRefusalReason(
+    _In_ const TERMSRV_AUTH_EVIDENCE *Evidence)
+{
+    /* A valid account without the remote logon right is told it lacks the
+     * privilege; missing or wrong credentials only that it was denied. */
+    if (Evidence->CredentialsSupplied &&
+        Evidence->LogonSucceeded &&
+        !Evidence->RemoteLogonAllowed)
+    {
+        return TERMSRV_AUTH_ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES;
+    }
+
+    return TERMSRV_AUTH_ERRINFO_SERVER_DENIED_CONNECTION;
+}
+
+BOOL
+TermSrvAuthSetupKeyRunsSetup(
+    _In_opt_ HKEY SetupKey)
+{
+    DWORD SetupType;
+
+    /* Winlogon's own test (GetSetupType): a missing or malformed value is 0. */
+    return TermSrvAuthQueryDword(SetupKey, L"SetupType", &SetupType) && SetupType != 0;
+}
+
+BOOL
+TermSrvAuthConsoleRunsSetup(VOID)
+{
+    HKEY SetupKey;
+    BOOL RunsSetup;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, TERMSRV_AUTH_SETUP_KEY, 0,
+                      KEY_QUERY_VALUE, &SetupKey) != ERROR_SUCCESS)
+    {
+        return FALSE;
+    }
+
+    RunsSetup = TermSrvAuthSetupKeyRunsSetup(SetupKey);
+    RegCloseKey(SetupKey);
+    return RunsSetup;
 }
 
 static BOOL

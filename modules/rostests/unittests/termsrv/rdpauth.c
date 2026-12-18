@@ -208,9 +208,10 @@ TestDecide(VOID)
     ULONG Desktops = 0;
 
     TermSrvAuthReadConfig(NULL, NULL, NULL, &Config);
+    ZeroMemory(&Evidence, sizeof(Evidence));
 
     /* Only verified credentials of the console user, who may log on
-     * remotely, show the desktop. */
+     * remotely, show the desktop; nothing else is refused. */
     for (Bits = 0; Bits < 16; Bits++)
     {
         Evidence.CredentialsSupplied = (Bits & 1) != 0;
@@ -221,6 +222,11 @@ TestDecide(VOID)
         {
             Desktops++;
             ok(Bits == 15, "Evidence 0x%lx showed the desktop\n", Bits);
+        }
+        else
+        {
+            ok(TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthShowLogonScreen,
+               "Evidence 0x%lx was refused\n", Bits);
         }
     }
     ok(Desktops == 1, "%lu evidence sets showed the desktop\n", Desktops);
@@ -234,6 +240,84 @@ TestDecide(VOID)
     Config.AllowUnauthenticated = TRUE;
     ok(TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthShowDesktop,
        "Opt-in unauthenticated access did not show the desktop\n");
+}
+
+/* The LiveCD (and GUI setup): Winlogon runs the Setup command line as
+ * LocalSystem, nobody is logged on and there is no logon screen to lock to. */
+static VOID
+TestSetupConsole(VOID)
+{
+    TERMSRV_AUTH_CONFIG Config;
+    TERMSRV_AUTH_EVIDENCE Evidence;
+    HKEY Root;
+    ULONG Bits;
+
+    TermSrvAuthReadConfig(NULL, NULL, NULL, &Config);
+    ZeroMemory(&Evidence, sizeof(Evidence));
+    Evidence.ConsoleRunsSetup = TRUE;
+
+    /* The console user cannot match (the shell is LocalSystem's), so
+     * verified credentials of a remote user are enough; anything less is
+     * refused instead of shown a logon screen that does not exist. */
+    for (Bits = 0; Bits < 16; Bits++)
+    {
+        TERMSRV_AUTH_DECISION Decision;
+
+        Evidence.CredentialsSupplied = (Bits & 1) != 0;
+        Evidence.LogonSucceeded = (Bits & 2) != 0;
+        Evidence.RemoteLogonAllowed = (Bits & 4) != 0;
+        Evidence.ConsoleUserMatches = (Bits & 8) != 0;
+        Decision = TermSrvAuthDecide(&Config, &Evidence);
+        if ((Bits & 7) == 7)
+            ok(Decision == TermSrvAuthShowDesktop, "Evidence 0x%lx: decision %d\n", Bits, Decision);
+        else
+            ok(Decision == TermSrvAuthRefuse, "Evidence 0x%lx: decision %d\n", Bits, Decision);
+    }
+
+    /* "Always prompt for password" needs the logon screen. */
+    Evidence.ConsoleUserMatches = FALSE;
+    Config.PromptForPassword = TRUE;
+    ok(TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthRefuse,
+       "fPromptForPassword on a Setup console was not refused\n");
+    Config.PromptForPassword = FALSE;
+
+    Config.AllowUnauthenticated = TRUE;
+    ZeroMemory(&Evidence, sizeof(Evidence));
+    Evidence.ConsoleRunsSetup = TRUE;
+    ok(TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthShowDesktop,
+       "Opt-in unauthenticated access refused on a Setup console\n");
+
+    /* Why: a valid account without the right, or anything else. */
+    Evidence.CredentialsSupplied = TRUE;
+    Evidence.LogonSucceeded = TRUE;
+    ok(TermSrvAuthRefusalReason(&Evidence) == TERMSRV_AUTH_ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES,
+       "Reason 0x%lx for a user without the remote logon right\n", TermSrvAuthRefusalReason(&Evidence));
+    Evidence.LogonSucceeded = FALSE;
+    ok(TermSrvAuthRefusalReason(&Evidence) == TERMSRV_AUTH_ERRINFO_SERVER_DENIED_CONNECTION,
+       "Reason 0x%lx for wrong credentials\n", TermSrvAuthRefusalReason(&Evidence));
+    Evidence.CredentialsSupplied = FALSE;
+    ok(TermSrvAuthRefusalReason(&Evidence) == TERMSRV_AUTH_ERRINFO_SERVER_DENIED_CONNECTION,
+       "Reason 0x%lx without credentials\n", TermSrvAuthRefusalReason(&Evidence));
+
+    /* Winlogon's test of SYSTEM\Setup: SetupType nonzero, as a REG_DWORD. */
+    ok(!TermSrvAuthSetupKeyRunsSetup(NULL), "Missing key runs Setup\n");
+    DeleteTestKey();
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, TEST_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Root, NULL) != ERROR_SUCCESS)
+    {
+        skip("Cannot create %S\n", TEST_KEY);
+        return;
+    }
+    ok(!TermSrvAuthSetupKeyRunsSetup(Root), "Missing SetupType runs Setup\n");
+    SetDword(Root, L"SetupType", 0);
+    ok(!TermSrvAuthSetupKeyRunsSetup(Root), "SetupType 0 runs Setup\n");
+    SetDword(Root, L"SetupType", 1);
+    ok(TermSrvAuthSetupKeyRunsSetup(Root), "SetupType 1 (LiveCD) does not run Setup\n");
+    SetDword(Root, L"SetupType", 2);
+    ok(TermSrvAuthSetupKeyRunsSetup(Root), "SetupType 2 does not run Setup\n");
+    RegSetValueExW(Root, L"SetupType", 0, REG_SZ, (const BYTE *)L"1", sizeof(L"1"));
+    ok(!TermSrvAuthSetupKeyRunsSetup(Root), "REG_SZ SetupType runs Setup\n");
+    RegCloseKey(Root);
+    DeleteTestKey();
 }
 
 static VOID
@@ -273,5 +357,6 @@ START_TEST(RdpAuth)
     TestConfig();
     TestSelectProtocol();
     TestDecide();
+    TestSetupConsole();
     TestCheckCredentials();
 }
