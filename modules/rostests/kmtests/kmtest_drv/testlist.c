@@ -80,6 +80,9 @@ KMT_TESTFUNC Test_IoResource;
 KMT_TESTFUNC Test_IoMdl;
 KMT_TESTFUNC Test_IoPciBridgeBarCheck;
 KMT_TESTFUNC Test_IoPciBridgeBarClear;
+KMT_TESTFUNC Test_IoPciBridgeClose;
+KMT_TESTFUNC Test_IoPciBridgeReopened;
+KMT_TESTFUNC Test_IoPciBridgeReserved;
 KMT_TESTFUNC Test_IoPciDevicePresent;
 KMT_TESTFUNC Test_IoUsbDiskStress;
 KMT_TESTFUNC Test_IoVolume;
@@ -284,6 +287,9 @@ const KMT_TEST TestList[] =
     { "IoMdl",                              Test_IoMdl },
     { "-IoPciBridgeBarCheck",               Test_IoPciBridgeBarCheck },
     { "-IoPciBridgeBarClear",               Test_IoPciBridgeBarClear },
+    { "-IoPciBridgeClose",                  Test_IoPciBridgeClose },
+    { "-IoPciBridgeReopened",               Test_IoPciBridgeReopened },
+    { "-IoPciBridgeReserved",               Test_IoPciBridgeReserved },
     { "IoPciDevicePresent",                 Test_IoPciDevicePresent },
     { "IoUsbDiskStress",                    Test_IoUsbDiskStress },
     { "IoVolume",                           Test_IoVolume },

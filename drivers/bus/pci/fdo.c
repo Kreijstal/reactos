@@ -10,6 +10,7 @@
 #include "pci.h"
 
 #include <acpiioct.h>
+#include <wdmguid.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -735,103 +736,6 @@ Quit:
     ExFreePoolWithTag(Output, TAG_PCI);
 }
 
-static
-VOID
-PciFdoAddBridgeWindow(
-    _Inout_ PFDO_DEVICE_EXTENSION FdoExtension,
-    _In_ UCHAR Type,
-    _In_ BOOLEAN Prefetchable,
-    _In_ ULONGLONG Start,
-    _In_ ULONGLONG End)
-{
-    PPCI_BUS_WINDOW Window;
-
-    /* A base above its limit: the bridge forwards nothing of this kind */
-    if (Start > End)
-        return;
-
-    if (FdoExtension->WindowCount >= PCI_MAX_BUS_WINDOWS)
-        return;
-
-    Window = &FdoExtension->Windows[FdoExtension->WindowCount++];
-    Window->Type = Type;
-    Window->Prefetchable = Prefetchable;
-    Window->Start = Start;
-    Window->End = End;
-    DPRINT1("PCI: bus %lu %s window 0x%I64x-0x%I64x (bridge)\n",
-            FdoExtension->BusNumber,
-            (Type == CmResourceTypePort) ? "I/O" : (Prefetchable ? "prefetchable memory" : "memory"),
-            Start, End);
-}
-
-/*
- * The secondary bus of a PCI-to-PCI bridge gets what the bridge forwards to
- * it: its I/O, memory and prefetchable memory windows (PCI-to-PCI Bridge
- * Architecture 1.2, 3.2.5.6-3.2.5.10), as programmed by the firmware. Windows'
- * pci.sys arbitrates the children of a bridge inside the same windows.
- */
-static
-VOID
-PciFdoQueryBridgeWindows(
-    _Inout_ PFDO_DEVICE_EXTENSION FdoExtension,
-    _In_ PDEVICE_OBJECT DeviceObject)
-{
-    PPDO_DEVICE_EXTENSION BridgeExtension;
-    PCI_COMMON_CONFIG Config;
-    ULONGLONG Start, End;
-    ULONG Size;
-
-    PAGED_CODE();
-
-    /* Only the PDO of a bridge on another of our buses is ours */
-    if (FdoExtension->Pdo == NULL ||
-        FdoExtension->Pdo->DriverObject != DeviceObject->DriverObject)
-    {
-        return;
-    }
-
-    BridgeExtension = FdoExtension->Pdo->DeviceExtension;
-    ASSERT(!BridgeExtension->Common.IsFDO);
-
-    Size = HalGetBusDataByOffset(PCIConfiguration,
-                                 BridgeExtension->PciDevice->BusNumber,
-                                 BridgeExtension->PciDevice->SlotNumber.u.AsULONG,
-                                 &Config,
-                                 0,
-                                 PCI_COMMON_HDR_LENGTH);
-    if (Size != PCI_COMMON_HDR_LENGTH ||
-        PCI_CONFIGURATION_TYPE(&Config) != PCI_BRIDGE_TYPE)
-    {
-        return;
-    }
-
-    /* I/O: address bits 15:12 in the upper nibbles, 32-bit decode adds the
-     * upper 16 bits */
-    Start = (Config.u.type1.IOBase & 0xF0) << 8;
-    End = ((Config.u.type1.IOLimit & 0xF0) << 8) | 0xFFF;
-    if ((Config.u.type1.IOBase & 0x0F) == 1)
-    {
-        Start |= (ULONGLONG)Config.u.type1.IOBaseUpper16 << 16;
-        End |= (ULONGLONG)Config.u.type1.IOLimitUpper16 << 16;
-    }
-    PciFdoAddBridgeWindow(FdoExtension, CmResourceTypePort, FALSE, Start, End);
-
-    /* Memory: address bits 31:20 */
-    Start = (ULONGLONG)(Config.u.type1.MemoryBase & 0xFFF0) << 16;
-    End = ((ULONGLONG)(Config.u.type1.MemoryLimit & 0xFFF0) << 16) | 0xFFFFF;
-    PciFdoAddBridgeWindow(FdoExtension, CmResourceTypeMemory, FALSE, Start, End);
-
-    /* Prefetchable memory: 64-bit decode adds the upper 32 bits */
-    Start = (ULONGLONG)(Config.u.type1.PrefetchBase & 0xFFF0) << 16;
-    End = ((ULONGLONG)(Config.u.type1.PrefetchLimit & 0xFFF0) << 16) | 0xFFFFF;
-    if ((Config.u.type1.PrefetchBase & 0x0F) == 1)
-    {
-        Start |= (ULONGLONG)Config.u.type1.PrefetchBaseUpper32 << 32;
-        End |= (ULONGLONG)Config.u.type1.PrefetchLimitUpper32 << 32;
-    }
-    PciFdoAddBridgeWindow(FdoExtension, CmResourceTypeMemory, TRUE, Start, End);
-}
-
 static NTSTATUS
 FdoStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -841,6 +745,7 @@ FdoStartDevice(
     PCM_RESOURCE_LIST AllocatedResources;
     PCM_PARTIAL_RESOURCE_DESCRIPTOR ResourceDescriptor;
     ULONG FoundBusNumber = FALSE;
+    NTSTATUS Status;
     ULONG i;
 
     DPRINT("Called\n");
@@ -894,9 +799,19 @@ FdoStartDevice(
         DPRINT1("PCI: No bus resources, defaulting root bus to 0\n");
     }
 
-    PciFdoQueryWindows(DeviceExtension);
-    if (DeviceExtension->WindowCount == 0)
-        PciFdoQueryBridgeWindows(DeviceExtension, DeviceObject);
+    if (DeviceExtension->Pdo != NULL &&
+        DeviceExtension->Pdo->DriverObject == DeviceObject->DriverObject)
+    {
+        /* The secondary bus of one of our bridges: its children are placed
+         * inside the windows the bridge was given */
+        Status = PciInitializeBusArbiters(DeviceExtension, AllocatedResources);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    else
+    {
+        PciFdoQueryWindows(DeviceExtension);
+    }
 
     InitializeListHead(&DeviceExtension->DeviceListHead);
     KeInitializeSpinLock(&DeviceExtension->DeviceListLock);
@@ -913,6 +828,55 @@ FdoStartDevice(
   return STATUS_SUCCESS;
 }
 
+
+/*
+ * The bus goes away: the PnP manager removed its children before it, and as
+ * on Windows their bus driver deletes their PDOs now, the PnP manager does
+ * not send them anything more.
+ */
+static
+VOID
+FdoRemoveDevice(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PFDO_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PPDO_DEVICE_EXTENSION PdoExtension;
+    PPCI_DEVICE Device;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    PAGED_CODE();
+
+    if (DeviceExtension->State != dsStarted)
+        return;
+
+    KeAcquireSpinLock(&DriverExtension->BusListLock, &OldIrql);
+    RemoveEntryList(&DeviceExtension->ListEntry);
+    KeReleaseSpinLock(&DriverExtension->BusListLock, OldIrql);
+
+    PciDeleteBusArbiters(DeviceExtension);
+
+    while (!IsListEmpty(&DeviceExtension->DeviceListHead))
+    {
+        Entry = RemoveHeadList(&DeviceExtension->DeviceListHead);
+        Device = CONTAINING_RECORD(Entry, PCI_DEVICE, ListEntry);
+        if (Device->Pdo != NULL)
+        {
+            PdoExtension = Device->Pdo->DeviceExtension;
+            RtlFreeUnicodeString(&PdoExtension->DeviceID);
+            RtlFreeUnicodeString(&PdoExtension->InstanceID);
+            RtlFreeUnicodeString(&PdoExtension->HardwareIDs);
+            RtlFreeUnicodeString(&PdoExtension->CompatibleIDs);
+            RtlFreeUnicodeString(&PdoExtension->DeviceDescription);
+            RtlFreeUnicodeString(&PdoExtension->DeviceLocation);
+            PdoExtension->PciDevice = NULL;
+            IoDeleteDevice(Device->Pdo);
+        }
+        ExFreePoolWithTag(Device, TAG_PCI);
+    }
+    DeviceExtension->DeviceListCount = 0;
+    DeviceExtension->State = dsRemoved;
+}
 
 /*** PUBLIC ******************************************************************/
 
@@ -1020,16 +984,30 @@ FdoPnpControl(
         case IRP_MN_FILTER_RESOURCE_REQUIREMENTS:
             break;
 
-        case IRP_MN_REMOVE_DEVICE:
-            /* Detach the device object from the device stack */
-            IoDetachDevice(DeviceExtension->Ldo);
-
-            /* Delete the device object */
-            IoDeleteDevice(DeviceObject);
-
-            /* Return success */
-            Status = STATUS_SUCCESS;
+        case IRP_MN_QUERY_INTERFACE:
+            if (IsEqualGUID(IrpSp->Parameters.QueryInterface.InterfaceType,
+                            &GUID_ARBITER_INTERFACE_STANDARD))
+            {
+                /* The arbiters are of this bus, not of the device below */
+                Status = PciQueryArbiterInterface(DeviceExtension, IrpSp);
+                Irp->IoStatus.Status = Status;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return Status;
+            }
             break;
+
+        case IRP_MN_REMOVE_DEVICE:
+            FdoRemoveDevice(DeviceObject);
+
+            /* The device below removes itself */
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            IoSkipCurrentIrpStackLocation(Irp);
+            Status = IoCallDriver(DeviceExtension->Ldo, Irp);
+
+            /* Detach the device object from the device stack and delete it */
+            IoDetachDevice(DeviceExtension->Ldo);
+            IoDeleteDevice(DeviceObject);
+            return Status;
 
         case IRP_MN_QUERY_CAPABILITIES:
         case IRP_MN_QUERY_PNP_DEVICE_STATE:
