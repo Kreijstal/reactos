@@ -188,6 +188,7 @@ do { \
     InterlockedIncrement((volatile LONG*)(&(ppi)->RefCount))
 
 VOID UserDeleteW32Process(_Pre_notnull_ __drv_freesMem(Mem) PPROCESSINFO);
+NTSTATUS UserPrepareProcessInfo(_In_ PEPROCESS Process);
 
 #define IntDereferenceProcessInfo(ppi) \
 do { \

@@ -2181,6 +2181,10 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
       return STATUS_SUCCESS;
    }
 
+   /* A thread that sleeps until it gets input is idle (WaitForInputIdle),
+      as on Windows (xxxSleepThread) */
+   IdlePing();
+
    UserLeaveCo();
 
    ZwYieldExecution(); // Let someone else run!

@@ -136,39 +136,70 @@ UserDeleteW32Process(
     ExFreePoolWithTag(ppiCurrent, USERTAG_PROCESSINFO);
 }
 
+/* Signalled while the main thread of the process waits for input */
+static
+NTSTATUS
+UserCreateInputIdleEvent(
+    _Inout_ PPROCESSINFO ppi)
+{
+    PKEVENT Event;
+
+    Event = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Event), USERTAG_EVENT);
+    if (!Event)
+        return STATUS_NO_MEMORY;
+
+    KeInitializeEvent(Event, NotificationEvent, FALSE);
+    ppi->InputIdleEvent = Event;
+    return STATUS_SUCCESS;
+}
+
+/*
+ * CSRSS tells about a GUI process when it is created (NtUserNotifyProcessCreate):
+ * its process info exists from then on, as on Windows, so that WaitForInputIdle
+ * waits for the process to go idle the first time even before it has called
+ * into win32k. InitProcessCallback completes it.
+ */
+NTSTATUS
+UserPrepareProcessInfo(
+    _In_ PEPROCESS Process)
+{
+    PPROCESSINFO ppi;
+    NTSTATUS Status;
+
+    Status = AllocW32Process(Process, &ppi);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (ppi->W32PF_flags & W32PF_INITIALIZED)
+        return STATUS_SUCCESS;
+
+    InitializeListHead(&ppi->DriverObjListHead);
+    ExInitializeFastMutex(&ppi->DriverObjListLock);
+    ppi->peProcess = Process;
+    ppi->W32Pid = HandleToUlong(PsGetProcessId(Process));
+
+    if (!ppi->InputIdleEvent)
+        return UserCreateInputIdleEvent(ppi);
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 UserProcessCreate(PEPROCESS Process)
 {
     PPROCESSINFO ppiCurrent = PsGetProcessWin32Process(Process);
+    NTSTATUS Status;
     ASSERT(ppiCurrent);
 
     InitializeListHead(&ppiCurrent->DriverObjListHead);
     ExInitializeFastMutex(&ppiCurrent->DriverObjListLock);
 
+    /* CSRSS may have made it when the process was created */
+    if (!ppiCurrent->InputIdleEvent)
     {
-        PKEVENT Event;
-
-        /* Allocate memory for the event structure */
-        Event = ExAllocatePoolWithTag(NonPagedPool,
-                                      sizeof(*Event),
-                                      USERTAG_EVENT);
-        if (Event)
-        {
-            /* Initialize the kernel event */
-            KeInitializeEvent(Event,
-                              SynchronizationEvent,
-                              FALSE);
-        }
-        else
-        {
-            /* Out of memory */
-            DPRINT("CreateEvent() failed\n");
-            KeBugCheck(0);
-        }
-
-        /* Set the event */
-        ppiCurrent->InputIdleEvent = Event;
-        KeInitializeEvent(ppiCurrent->InputIdleEvent, NotificationEvent, FALSE);
+        Status = UserCreateInputIdleEvent(ppiCurrent);
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
 
     ppiCurrent->peProcess = Process;
@@ -258,17 +289,15 @@ InitProcessCallback(PEPROCESS Process)
     PPROCESSINFO ppiCurrent;
     PVOID KernelMapping = NULL, UserMapping = NULL;
 
-    /* We might be called with an already allocated win32 process */
+    /* We might be called with an already initialized win32 process */
     ppiCurrent = PsGetProcessWin32Process(Process);
-    if (ppiCurrent != NULL)
+    if (ppiCurrent != NULL && (ppiCurrent->W32PF_flags & W32PF_INITIALIZED))
     {
         /* There is no more to do for us (this is a success code!) */
         return STATUS_ALREADY_WIN32;
     }
-    // if (ppiCurrent->W32PF_flags & W32PF_PROCESSCONNECTED)
-        // return STATUS_ALREADY_WIN32;
 
-    /* Allocate a new Win32 process info */
+    /* Allocate a new Win32 process info, unless CSRSS prepared one */
     Status = AllocW32Process(Process, &ppiCurrent);
     if (!NT_SUCCESS(Status))
     {
@@ -325,6 +354,7 @@ InitProcessCallback(PEPROCESS Process)
         goto error;
     }
 
+    ppiCurrent->W32PF_flags |= W32PF_INITIALIZED;
     return STATUS_SUCCESS;
 
 error:
@@ -346,6 +376,15 @@ ExitProcessCallback(PEPROCESS Process)
 
     TRACE_CH(UserProcess, "Destroying ppi 0x%p\n", ppiCurrent);
     ppiCurrent->W32PF_flags |= W32PF_TERMINATED;
+
+    /* Prepared by CSRSS, but the process never connected to win32k */
+    if (!(ppiCurrent->W32PF_flags & W32PF_PROCESSCONNECTED))
+    {
+        PsSetProcessWin32Process(Process, NULL, ppiCurrent);
+        ppiCurrent->peProcess = NULL;
+        IntDereferenceProcessInfo(ppiCurrent);
+        return STATUS_SUCCESS;
+    }
 
     /* Leave the job we were restricted by, if any */
     IntJobDisconnectProcess(ppiCurrent);
@@ -914,6 +953,10 @@ ExitThreadCallback(PETHREAD Thread)
 
     /* Remove it from the list */
     *ppti = ptiCurrent->ptiSibling;
+
+    /* The next thread that goes idle is the one WaitForInputIdle watches */
+    if (ppiCurrent->ptiMainThread == ptiCurrent)
+        ppiCurrent->ptiMainThread = NULL;
 
     if (!UserAssignmentUnlock((PVOID*)&(ptiCurrent->KeyboardLayout)))
         ptiCurrent->pClientInfo->hKL = NULL;
