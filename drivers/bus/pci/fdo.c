@@ -110,10 +110,15 @@ FdoLocateChildDevice(
     {
         CurrentDevice = CONTAINING_RECORD(CurrentEntry, PCI_DEVICE, ListEntry);
 
-        /* If both vendor ID and device ID match, it is the same device */
-        if ((PciConfig->VendorID == CurrentDevice->PciConfig.VendorID) &&
-            (PciConfig->DeviceID == CurrentDevice->PciConfig.DeviceID) &&
-            (SlotNumber.u.AsULONG == CurrentDevice->SlotNumber.u.AsULONG))
+        /*
+         * If both vendor ID and device ID match, it is the same device. The
+         * IDs of the debugging device are hidden (see FdoEnumerateDevices):
+         * it is the device in its slot.
+         */
+        if ((SlotNumber.u.AsULONG == CurrentDevice->SlotNumber.u.AsULONG) &&
+            (CurrentDevice->IsDebuggingDevice ||
+             ((PciConfig->VendorID == CurrentDevice->PciConfig.VendorID) &&
+              (PciConfig->DeviceID == CurrentDevice->PciConfig.DeviceID))))
         {
             *Device = CurrentDevice;
             DPRINT("Done\n");
@@ -229,12 +234,24 @@ FdoEnumerateDevices(
     ULONG FunctionNumber;
     ULONG Size;
     NTSTATUS Status;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
 
     DPRINT("Called\n");
 
     DeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 
     DeviceExtension->DeviceListCount = 0;
+
+    /* What this scan does not find again is gone */
+    KeAcquireSpinLock(&DeviceExtension->DeviceListLock, &OldIrql);
+    for (Entry = DeviceExtension->DeviceListHead.Flink;
+         Entry != &DeviceExtension->DeviceListHead;
+         Entry = Entry->Flink)
+    {
+        CONTAINING_RECORD(Entry, PCI_DEVICE, ListEntry)->Present = FALSE;
+    }
+    KeReleaseSpinLock(&DeviceExtension->DeviceListLock, OldIrql);
 
     /* Enumerate devices on the PCI bus */
     SlotNumber.u.AsULONG = 0;
@@ -333,7 +350,11 @@ FdoEnumerateDevices(
                     &DeviceExtension->DeviceListLock);
             }
 
-            DeviceExtension->DeviceListCount++;
+            if (!Device->Present)
+            {
+                Device->Present = TRUE;
+                DeviceExtension->DeviceListCount++;
+            }
 
             /* Skip to next device if the current one is not a multifunction device */
             if ((FunctionNumber == 0) &&
@@ -343,6 +364,22 @@ FdoEnumerateDevices(
             }
         }
     }
+
+    /* A device that is gone before it ever got a PDO is simply forgotten */
+    KeAcquireSpinLock(&DeviceExtension->DeviceListLock, &OldIrql);
+    for (Entry = DeviceExtension->DeviceListHead.Flink;
+         Entry != &DeviceExtension->DeviceListHead;
+         )
+    {
+        Device = CONTAINING_RECORD(Entry, PCI_DEVICE, ListEntry);
+        Entry = Entry->Flink;
+        if (!Device->Present && Device->Pdo == NULL)
+        {
+            RemoveEntryList(&Device->ListEntry);
+            ExFreePoolWithTag(Device, TAG_PCI);
+        }
+    }
+    KeReleaseSpinLock(&DeviceExtension->DeviceListLock, OldIrql);
 
     DPRINT("Done\n");
 
@@ -388,8 +425,8 @@ FdoQueryBusRelations(
         DPRINT1("FIXME: leaking old bus relations\n");
     }
 
-    Size = sizeof(DEVICE_RELATIONS) +
-           sizeof(Relations->Objects) * (DeviceExtension->DeviceListCount - 1);
+    Size = FIELD_OFFSET(DEVICE_RELATIONS, Objects) +
+           sizeof(Relations->Objects[0]) * max(DeviceExtension->DeviceListCount, 1);
     Relations = ExAllocatePoolWithTag(PagedPool, Size, TAG_PCI);
     if (!Relations)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -401,6 +438,13 @@ FdoQueryBusRelations(
     while (CurrentEntry != &DeviceExtension->DeviceListHead)
     {
         Device = CONTAINING_RECORD(CurrentEntry, PCI_DEVICE, ListEntry);
+
+        /* A device that is gone is not reported: the PnP manager removes it */
+        if (!Device->Present)
+        {
+            CurrentEntry = CurrentEntry->Flink;
+            continue;
+        }
 
         PdoDeviceExtension = NULL;
 

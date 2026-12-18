@@ -36,6 +36,9 @@ typedef struct _PCI_DEVICE
     BOOLEAN EnableBusMaster;
     // Whether the device is owned by the KD
     BOOLEAN IsDebuggingDevice;
+    // Found by the last scan of the bus; a device that is gone is not
+    // reported any more, and its PDO is deleted when it gets removed
+    BOOLEAN Present;
 } PCI_DEVICE, *PPCI_DEVICE;
 
 

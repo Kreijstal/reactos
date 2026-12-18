@@ -23,6 +23,11 @@
 
 #define TAG_ACPI_FILTER 'FpcA'
 
+/* The PDO has been deleted by its driver (ndk iotypes.h) */
+#ifndef DOE_DELETE_PENDING
+#define DOE_DELETE_PENDING 0x2
+#endif
+
 /* GLOBALS ********************************************************************/
 
 /* Every filter we have attached, by the ACPI node of its device */
@@ -210,14 +215,11 @@ ACPIDetectFilterDevices(
 }
 
 /**
- * @brief Asks the PnP manager to enumerate again the device whose ACPI node is
- * AcpiHandle, if it is a device we filter (e.g. a PCI-to-PCI bridge, after a
- * device was hot-added behind it).
- *
- * @return TRUE if AcpiHandle is the node of a filtered device.
+ * @brief Returns the (referenced) PDO that the filter of the ACPI node
+ * AcpiHandle is attached to, or NULL if we do not filter a device of that node.
  */
-BOOLEAN
-ACPIFilterInvalidateRelations(
+PDEVICE_OBJECT
+ACPIFilterGetPdo(
     _In_ ACPI_HANDLE AcpiHandle)
 {
     PFILTER_DEVICE_DATA FilterData;
@@ -238,6 +240,60 @@ ACPIFilterInvalidateRelations(
     }
     KeReleaseSpinLock(&ACPIFilterListLock, OldIrql);
 
+    return Pdo;
+}
+
+/**
+ * @brief Asks the PnP manager to eject the device whose ACPI node is
+ * AcpiHandle, if it is a device we filter (a PCI device in a hot-plug slot).
+ *
+ * @return TRUE if AcpiHandle is the node of a filtered device.
+ */
+BOOLEAN
+ACPIFilterRequestEject(
+    _In_ ACPI_HANDLE AcpiHandle)
+{
+    PFILTER_DEVICE_DATA FilterData;
+    PDEVICE_OBJECT Pdo = NULL;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&ACPIFilterListLock, &OldIrql);
+    for (Entry = ACPIFilterList.Flink; Entry != &ACPIFilterList; Entry = Entry->Flink)
+    {
+        FilterData = CONTAINING_RECORD(Entry, FILTER_DEVICE_DATA, Link);
+        if (FilterData->AcpiHandle == AcpiHandle)
+        {
+            FilterData->EjectPending = TRUE;
+            Pdo = FilterData->PhysicalDeviceObject;
+            ObReferenceObject(Pdo);
+            break;
+        }
+    }
+    KeReleaseSpinLock(&ACPIFilterListLock, OldIrql);
+
+    if (Pdo == NULL)
+        return FALSE;
+
+    DPRINT1("ACPI: eject PDO %p\n", Pdo);
+    IoRequestDeviceEject(Pdo);
+    ObDereferenceObject(Pdo);
+    return TRUE;
+}
+
+/**
+ * @brief Asks the PnP manager to enumerate again the device whose ACPI node is
+ * AcpiHandle, if it is a device we filter (e.g. a PCI-to-PCI bridge, after a
+ * device was hot-added behind it).
+ *
+ * @return TRUE if AcpiHandle is the node of a filtered device.
+ */
+BOOLEAN
+ACPIFilterInvalidateRelations(
+    _In_ ACPI_HANDLE AcpiHandle)
+{
+    PDEVICE_OBJECT Pdo = ACPIFilterGetPdo(AcpiHandle);
+
     if (Pdo == NULL)
         return FALSE;
 
@@ -245,6 +301,63 @@ ACPIFilterInvalidateRelations(
     IoInvalidateDeviceRelations(Pdo, BusRelations);
     ObDereferenceObject(Pdo);
     return TRUE;
+}
+
+/**
+ * @brief Ejects the device of the ACPI node AcpiHandle: _EJ0(1), on IRP_MN_EJECT.
+ */
+NTSTATUS
+ACPIEjectDevice(
+    _In_ ACPI_HANDLE AcpiHandle)
+{
+    ACPI_OBJECT Arg;
+    ACPI_OBJECT_LIST Args = { 1, &Arg };
+    ACPI_HANDLE Ej0;
+    ACPI_STATUS AcpiStatus;
+
+    PAGED_CODE();
+
+    if (ACPI_FAILURE(AcpiGetHandle(AcpiHandle, "_EJ0", &Ej0)))
+        return STATUS_NOT_SUPPORTED;
+
+    Arg.Type = ACPI_TYPE_INTEGER;
+    Arg.Integer.Value = 1;
+    AcpiStatus = AcpiEvaluateObject(AcpiHandle, "_EJ0", &Args, NULL);
+    if (ACPI_FAILURE(AcpiStatus))
+    {
+        DPRINT1("_EJ0 of node %p failed: 0x%x\n", AcpiHandle, AcpiStatus);
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    DPRINT1("ACPI: node %p ejected\n", AcpiHandle);
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief What the ACPI node of a device adds to the capabilities its bus
+ * driver reports: a device with _EJ0 can be ejected, and is removable unless
+ * its _RMV says it is not.
+ */
+static
+VOID
+ACPIFilterQueryCapabilities(
+    _In_ ACPI_HANDLE AcpiHandle,
+    _Inout_ PDEVICE_CAPABILITIES Capabilities)
+{
+    ACPI_HANDLE Handle;
+    unsigned long long Rmv;
+
+    if (ACPI_SUCCESS(AcpiGetHandle(AcpiHandle, "_EJ0", &Handle)))
+    {
+        Capabilities->EjectSupported = TRUE;
+        Capabilities->Removable = TRUE;
+    }
+
+    if (ACPI_SUCCESS(AcpiGetHandle(AcpiHandle, "_RMV", &Handle)) &&
+        ACPI_SUCCESS(acpi_evaluate_integer(AcpiHandle, "_RMV", NULL, &Rmv)))
+    {
+        Capabilities->Removable = (Rmv != 0);
+    }
 }
 
 NTSTATUS
@@ -317,19 +430,40 @@ ACPIFilterDispatchPnp(
             return Status;
         }
 
+        case IRP_MN_CANCEL_REMOVE_DEVICE:
+            /* The eject was vetoed */
+            FilterData->EjectPending = FALSE;
+            break;
+
         case IRP_MN_REMOVE_DEVICE:
         {
             KIRQL OldIrql;
+            PDEVICE_OBJECT Pdo = FilterData->PhysicalDeviceObject;
 
-            /* Wait for all outstanding requests, then go away with the stack */
+            IoSkipCurrentIrpStackLocation(Irp);
+            Status = IoCallDriver(FilterData->NextLowerDriver, Irp);
+
+            /*
+             * The device is being ejected: IRP_MN_EJECT, on which _EJ0 runs,
+             * comes after its removal, so we stay with its PDO, which its bus
+             * driver keeps as the device is still there. We go with the PDO
+             * once its bus driver deletes it (the second removal, once the
+             * bus no longer reports the device). The PnP manager references
+             * the PDO across the IRP.
+             */
+            if (FilterData->EjectPending &&
+                !(Pdo->DeviceObjectExtension->ExtensionFlags & DOE_DELETE_PENDING))
+            {
+                IoReleaseRemoveLock(&FilterData->RemoveLock, Irp);
+                return Status;
+            }
+
+            /* Wait for all outstanding requests, then go away with the PDO */
             IoReleaseRemoveLockAndWait(&FilterData->RemoveLock, Irp);
 
             KeAcquireSpinLock(&ACPIFilterListLock, &OldIrql);
             RemoveEntryList(&FilterData->Link);
             KeReleaseSpinLock(&ACPIFilterListLock, OldIrql);
-
-            IoSkipCurrentIrpStackLocation(Irp);
-            Status = IoCallDriver(FilterData->NextLowerDriver, Irp);
 
             if (FilterData->Routing.Table)
                 ExFreePoolWithTag(FilterData->Routing.Table, 'PpcA');
@@ -358,6 +492,36 @@ ACPIFilterDispatchPnp(
                                         FilterData->AcpiHandle,
                                         DeviceRelations);
             }
+
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            IoReleaseRemoveLock(&FilterData->RemoveLock, Irp);
+            return Status;
+        }
+
+        case IRP_MN_QUERY_CAPABILITIES:
+        {
+            /* The bus driver of the device fills them in, we add ours */
+            Status = Bus_SendIrpSynchronously(FilterData->NextLowerDriver, Irp);
+            if (NT_SUCCESS(Status))
+            {
+                ACPIFilterQueryCapabilities(FilterData->AcpiHandle,
+                                            IoStack->Parameters.DeviceCapabilities.Capabilities);
+            }
+
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            IoReleaseRemoveLock(&FilterData->RemoveLock, Irp);
+            return Status;
+        }
+
+        case IRP_MN_EJECT:
+        {
+            /*
+             * The device is removed already; its bus driver sees the IRP
+             * first, then the slot is ejected (QEMU takes the device away)
+             */
+            Bus_SendIrpSynchronously(FilterData->NextLowerDriver, Irp);
+            Status = ACPIEjectDevice(FilterData->AcpiHandle);
+            Irp->IoStatus.Status = Status;
 
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             IoReleaseRemoveLock(&FilterData->RemoveLock, Irp);
