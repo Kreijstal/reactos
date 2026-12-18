@@ -1349,10 +1349,13 @@
 @ stdcall WinExec(str long)
 @ stdcall Wow64DisableWow64FsRedirection(ptr)
 @ stdcall Wow64EnableWow64FsRedirection(long)
-@ stub -version=0x600+ Wow64GetThreadContext
+@ stdcall -version=0x600+ -arch=x86_64 Wow64GetThreadContext(ptr ptr)
+@ stub -version=0x600+ -arch=!x86_64 Wow64GetThreadContext
 @ stdcall Wow64RevertWow64FsRedirection(ptr)
-@ stub -version=0x600+ Wow64SetThreadContext
-@ stub -version=0x600+ Wow64SuspendThread
+@ stdcall -version=0x600+ -arch=x86_64 Wow64SetThreadContext(ptr ptr)
+@ stub -version=0x600+ -arch=!x86_64 Wow64SetThreadContext
+@ stdcall -version=0x600+ -arch=x86_64 Wow64SuspendThread(ptr)
+@ stub -version=0x600+ -arch=!x86_64 Wow64SuspendThread
 @ stdcall WriteConsoleA(long ptr long ptr ptr)
 @ stdcall WriteConsoleInputA(long ptr long ptr)
 @ stdcall WriteConsoleInputVDMA(long long long long)
