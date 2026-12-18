@@ -47,6 +47,7 @@
 /* 802.11 frame layout shared by the transmit path and the MLME. */
 #include "dot11frame.h"
 #include "linkmon.h"
+#include "nfcal.h"
 #include "tkiprx.h"
 #include <reactos/nwifi_sae.h>
 #include "chipcmd.h"
@@ -411,6 +412,15 @@ typedef struct _AR9485_ADAPTER
      */
     AR9485_LINKMON          LinkMon;
 
+    /*
+     * Noise-floor history (nfcal.h) and when the last long calibration ran.
+     * The hardware context is re-zeroed by every bring-up, so the history
+     * that ath9k keeps in ah->caldata lives here.  Only the chip worker
+     * touches it.
+     */
+    AR9485_NFCAL            NfCal;
+    ULONG64                 LastLongCal;
+
     /* Shadow of the hardware key cache. */
     BOOLEAN                 PairwiseKeyValid;
     /* Next CCMP packet number for the pairwise key.  ath9k hardware does
@@ -495,6 +505,8 @@ void ar9485_hw_set_txstatus_ring(void *hwctx, u32 ts_paddr_start,
 /* Chip facts the context learned at init (ath9k/hw_info.h). */
 bool ar9485_hw_query_info(void *hwctx, PAR9485_HW_INFO info);
 void ar9485_hw_set_serialize_lock(void *hwctx, KSPIN_LOCK *lock);
+/* ath9k/hw_calib.c: one long noise-floor calibration pass (nfcal.h). */
+bool ar9485_hw_nfcal_periodic(void *hwctx, PAR9485_NFCAL cal);
 
 NDIS_STATUS AR9485InitializeReceiver(_In_ PAR9485_ADAPTER Adapter);
 VOID AR9485ShutdownReceiver(_In_ PAR9485_ADAPTER Adapter);
