@@ -1501,7 +1501,7 @@ wow64_NtQueryInformationThread(UINT* pArgs)
 
     ULONG RetLen = 0;
     NTSTATUS Status;
-    
+
     switch (InfoClass)
     {
         case ThreadBasicInformation:
@@ -1509,23 +1509,22 @@ wow64_NtQueryInformationThread(UINT* pArgs)
             THREAD_BASIC_INFORMATION BasicInfo;
             PTHREAD_BASIC_INFORMATION32 pBasicInfo32 = pThreadInfo32;
 
-            if (uInfoLength32 < sizeof(*pBasicInfo32))
-            {
-                return STATUS_BUFFER_TOO_SMALL;
-            }
+            /* A fixed-size class takes exactly its 32-bit size and a ULONG-aligned
+               buffer, checked in that order as natively */
+            if (uInfoLength32 != sizeof(*pBasicInfo32))
+                return STATUS_INFO_LENGTH_MISMATCH;
+            if ((ULONG_PTR)pThreadInfo32 & (sizeof(ULONG) - 1))
+                return STATUS_DATATYPE_MISALIGNMENT;
 
             Status = NtQueryInformationThread(hThread,
                                               InfoClass,
                                               &BasicInfo,
                                               sizeof(BasicInfo),
                                               &RetLen);
-
             if (!NT_SUCCESS(Status))
-            {
                 return Status;
-            }
 
-            pBasicInfo32->AffinityMask = BasicInfo.AffinityMask;
+            pBasicInfo32->AffinityMask = (ULONG)BasicInfo.AffinityMask;
             pBasicInfo32->BasePriority = BasicInfo.BasePriority;
             pBasicInfo32->ClientId.UniqueProcess =
                 HandleToUlong(BasicInfo.ClientId.UniqueProcess);
@@ -1533,24 +1532,122 @@ wow64_NtQueryInformationThread(UINT* pArgs)
                 HandleToUlong(BasicInfo.ClientId.UniqueThread);
             pBasicInfo32->ExitStatus = BasicInfo.ExitStatus;
             pBasicInfo32->Priority = BasicInfo.Priority;
-            /* FIXME */
-            pBasicInfo32->TebBaseAddress =
-                ROUND_TO_PAGES((ULONG_PTR)((PTEB)BasicInfo.TebBaseAddress + 1));
+            /* The 32-bit TEB follows the native one (TEB64 + 0x2000) */
+            pBasicInfo32->TebBaseAddress = BasicInfo.TebBaseAddress ?
+                ROUND_TO_PAGES((ULONG_PTR)((PTEB)BasicInfo.TebBaseAddress + 1)) : 0;
 
             if (pRetLen32 != NULL)
-            {
                 *pRetLen32 = sizeof(*pBasicInfo32);
-            }
-            
             return Status;
         }
-        case ThreadAmILastThread:
+
+        /* Classes whose data has the same layout for 32 and 64-bit callers */
+        case ThreadTimes:                   /* KERNEL_USER_TIMES */
+        case ThreadPerformanceCount:        /* LARGE_INTEGER */
+        case ThreadAmILastThread:           /* ULONG */
+        case ThreadIsIoPending:             /* ULONG */
+        case ThreadPriorityBoost:           /* ULONG */
+        case ThreadHideFromDebugger:        /* BOOLEAN */
+        case ThreadBreakOnTermination:      /* ULONG */
+        case ThreadIsTerminated:            /* ULONG */
+        case ThreadIoPriority:              /* IO_PRIORITY_HINT */
+        case ThreadPagePriority:            /* ULONG */
+        case ThreadActualBasePriority:      /* LONG */
+        case ThreadSuspendCount:            /* ULONG */
+        case ThreadIdealProcessorEx:        /* PROCESSOR_NUMBER */
+        case ThreadCycleTime:               /* THREAD_CYCLE_TIME_INFORMATION */
+        case ThreadHeterogeneousCpuPolicy:  /* KHETERO_CPU_POLICY */
+        case ThreadDynamicCodePolicyInfo:   /* ULONG */
+        case ThreadExplicitCaseSensitivity: /* ULONG */
+        case ThreadSubsystemInformation:    /* SUBSYSTEM_INFORMATION_TYPE */
             return NtQueryInformationThread(hThread,
                                             InfoClass,
                                             pThreadInfo32,
                                             uInfoLength32,
                                             pRetLen32);
-        /* TODO */
+
+        /* A pointer-sized value */
+        case ThreadQuerySetWin32StartAddress:
+        {
+            ULONG_PTR Data;
+
+            if (uInfoLength32 != sizeof(ULONG))
+                return STATUS_INFO_LENGTH_MISMATCH;
+            if ((ULONG_PTR)pThreadInfo32 & (sizeof(ULONG) - 1))
+                return STATUS_DATATYPE_MISALIGNMENT;
+
+            Status = NtQueryInformationThread(hThread, InfoClass, &Data, sizeof(Data), NULL);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
+            *(PULONG)pThreadInfo32 = (ULONG)Data;
+            if (pRetLen32 != NULL)
+                *pRetLen32 = sizeof(ULONG);
+            return Status;
+        }
+
+        /* GROUP_AFFINITY with a 32-bit KAFFINITY */
+        case ThreadGroupInformation:
+        case ThreadActualGroupAffinity:
+        {
+            GROUP_AFFINITY Affinity;
+            GROUP_AFFINITY32 *pAffinity32 = pThreadInfo32;
+
+            if (uInfoLength32 != sizeof(*pAffinity32))
+                return STATUS_INFO_LENGTH_MISMATCH;
+            if ((ULONG_PTR)pThreadInfo32 & (sizeof(ULONG) - 1))
+                return STATUS_DATATYPE_MISALIGNMENT;
+
+            Status = NtQueryInformationThread(hThread, InfoClass, &Affinity, sizeof(Affinity), NULL);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
+            RtlZeroMemory(pAffinity32, sizeof(*pAffinity32));
+            pAffinity32->Mask = (ULONG)Affinity.Mask;
+            pAffinity32->Group = Affinity.Group;
+            if (pRetLen32 != NULL)
+                *pRetLen32 = sizeof(*pAffinity32);
+            return Status;
+        }
+
+        /* THREAD_NAME_INFORMATION: a UNICODE_STRING followed by its text */
+        case ThreadNameInformation:
+        {
+            PTHREAD_NAME_INFORMATION pName;
+            THREAD_NAME_INFORMATION32 *pName32 = pThreadInfo32;
+            ULONG Size;
+
+            if (uInfoLength32 >= sizeof(*pName32))
+            {
+                Size = sizeof(*pName) + uInfoLength32 - sizeof(*pName32);
+                pName = Wow64AllocateTemp(Size);
+                if (pName == NULL)
+                    return STATUS_NO_MEMORY;
+
+                Status = NtQueryInformationThread(hThread, InfoClass, pName, Size, &RetLen);
+                if (NT_SUCCESS(Status))
+                {
+                    pName32->ThreadName.Length = pName->ThreadName.Length;
+                    pName32->ThreadName.MaximumLength = pName->ThreadName.MaximumLength;
+                    pName32->ThreadName.Buffer = PtrToUlong(pName32 + 1);
+                    RtlCopyMemory(pName32 + 1, pName + 1, pName->ThreadName.MaximumLength);
+                }
+            }
+            else
+            {
+                Status = NtQueryInformationThread(hThread, InfoClass, NULL, 0, &RetLen);
+            }
+
+            if (pRetLen32 != NULL &&
+                (NT_SUCCESS(Status) || Status == STATUS_BUFFER_TOO_SMALL))
+            {
+                *pRetLen32 = RetLen - sizeof(*pName) + sizeof(*pName32);
+            }
+            return Status;
+        }
+
+        default:
+            break;
     }
 
     DPRINT1("Invalid class %X given to %s, investigate.\n", InfoClass, __func__);
