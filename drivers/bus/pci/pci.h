@@ -79,6 +79,19 @@ typedef struct _PDO_DEVICE_EXTENSION
     LONG References;
 } PDO_DEVICE_EXTENSION, *PPDO_DEVICE_EXTENSION;
 
+/* An address range a bus forwards to its children (a _CRS producer window
+ * of an ACPI host bridge) */
+typedef struct _PCI_BUS_WINDOW
+{
+    // CmResourceTypePort or CmResourceTypeMemory
+    UCHAR Type;
+    // First and last bus address of the window
+    ULONGLONG Start;
+    ULONGLONG End;
+} PCI_BUS_WINDOW, *PPCI_BUS_WINDOW;
+
+#define PCI_MAX_BUS_WINDOWS 16
+
 /* Functional Device Object device extension for the PCI driver device object */
 typedef struct _FDO_DEVICE_EXTENSION
 {
@@ -103,6 +116,10 @@ typedef struct _FDO_DEVICE_EXTENSION
     REACTOS_PCI_ROUTING_INTERFACE Routing;
     BOOLEAN RoutingValid;
     BOOLEAN RoutingQueried;
+    // Windows the bus forwards; no window known (WindowCount 0) leaves the
+    // children's ranges bounded only by their BAR type
+    ULONG WindowCount;
+    PCI_BUS_WINDOW Windows[PCI_MAX_BUS_WINDOWS];
 } FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
 

@@ -9,6 +9,8 @@
 
 #include "pci.h"
 
+#include <acpiioct.h>
+
 #define NDEBUG
 #include <debug.h>
 
@@ -532,6 +534,206 @@ FdoQueryBusRelations(
 }
 
 
+/* Adds one producer address range of a _CRS large resource descriptor */
+static
+VOID
+PciFdoAddWindow(
+    _Inout_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ UCHAR AddressSpaceType,
+    _In_ UCHAR GeneralFlags,
+    _In_ ULONGLONG Minimum,
+    _In_ ULONGLONG Maximum,
+    _In_ ULONGLONG Length)
+{
+    PPCI_BUS_WINDOW Window;
+
+    /* Bit 0 of the general flags: 0 = this device produces (forwards) the range */
+    if (GeneralFlags & 1)
+        return;
+
+    /* 0 = memory, 1 = I/O; bus numbers are not BAR ranges */
+    if (AddressSpaceType > 1)
+        return;
+
+    if (Length == 0 || Maximum < Minimum)
+        return;
+
+    /* A window holds Length bytes from Minimum; a template whose fixed
+     * maximum is set uses Maximum too, take the tighter of the two */
+    if (Minimum + Length - 1 < Maximum)
+        Maximum = Minimum + Length - 1;
+
+    if (FdoExtension->WindowCount >= PCI_MAX_BUS_WINDOWS)
+    {
+        DPRINT1("PCI: bus %lu has more than %u windows, ignoring 0x%I64x-0x%I64x\n",
+                FdoExtension->BusNumber, PCI_MAX_BUS_WINDOWS, Minimum, Maximum);
+        return;
+    }
+
+    Window = &FdoExtension->Windows[FdoExtension->WindowCount++];
+    Window->Type = (AddressSpaceType == 1) ? CmResourceTypePort : CmResourceTypeMemory;
+    Window->Start = Minimum;
+    Window->End = Maximum;
+    DPRINT1("PCI: bus %lu %s window 0x%I64x-0x%I64x\n",
+            FdoExtension->BusNumber,
+            (AddressSpaceType == 1) ? "I/O" : "memory",
+            Minimum, Maximum);
+}
+
+static
+ULONGLONG
+PciReadLe(
+    _In_reads_bytes_(Size) const UCHAR *Data,
+    _In_ ULONG Size)
+{
+    ULONGLONG Value = 0;
+
+    while (Size--)
+        Value = (Value << 8) | Data[Size];
+
+    return Value;
+}
+
+/*
+ * Reads the windows a host bridge forwards to its bus: the producer address
+ * space descriptors of its _CRS, which the ACPI driver below evaluates.
+ * Windows' pci.sys arbitrates the root bus children inside the same ranges,
+ * which it receives from ACPI as the root bus' resources. A bus without an
+ * ACPI _CRS (a bridge) keeps no windows.
+ */
+static
+VOID
+PciFdoQueryWindows(
+    _Inout_ PFDO_DEVICE_EXTENSION FdoExtension)
+{
+    ACPI_EVAL_INPUT_BUFFER Input;
+    PACPI_EVAL_OUTPUT_BUFFER Output;
+    PACPI_METHOD_ARGUMENT Argument;
+    IO_STATUS_BLOCK IoStatus;
+    const ULONG OutputSize = PAGE_SIZE;
+    const UCHAR *Data;
+    ULONG Offset, Size, DescriptorLength;
+    KEVENT Event;
+    NTSTATUS Status;
+    PIRP Irp;
+    UCHAR Tag;
+
+    PAGED_CODE();
+
+    FdoExtension->WindowCount = 0;
+
+    Output = ExAllocatePoolZero(PagedPool, OutputSize, TAG_PCI);
+    if (Output == NULL)
+        return;
+
+    RtlZeroMemory(&Input, sizeof(Input));
+    Input.Signature = ACPI_EVAL_INPUT_BUFFER_SIGNATURE;
+    Input.MethodNameAsUlong = 'SRC_';
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Irp = IoBuildDeviceIoControlRequest(IOCTL_ACPI_EVAL_METHOD,
+                                        FdoExtension->Ldo,
+                                        &Input,
+                                        sizeof(Input),
+                                        Output,
+                                        OutputSize,
+                                        FALSE,
+                                        &Event,
+                                        &IoStatus);
+    if (Irp == NULL)
+        goto Quit;
+
+    Status = IoCallDriver(FdoExtension->Ldo, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+
+    if (!NT_SUCCESS(Status) ||
+        Output->Signature != ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE ||
+        Output->Count < 1)
+    {
+        DPRINT("PCI: no _CRS for bus %lu (0x%lx)\n", FdoExtension->BusNumber, Status);
+        goto Quit;
+    }
+
+    Argument = &Output->Argument[0];
+    if (Argument->Type != ACPI_METHOD_ARGUMENT_BUFFER ||
+        FIELD_OFFSET(ACPI_EVAL_OUTPUT_BUFFER, Argument[0].Data) + Argument->DataLength > OutputSize)
+    {
+        DPRINT1("PCI: _CRS of bus %lu is not a buffer\n", FdoExtension->BusNumber);
+        goto Quit;
+    }
+
+    /* Walk the resource template (ACPI 6.5, 6.4 Resource Data Types) */
+    Data = Argument->Data;
+    Size = Argument->DataLength;
+    for (Offset = 0; Offset < Size; Offset += DescriptorLength)
+    {
+        Tag = Data[Offset];
+        if (!(Tag & 0x80))
+        {
+            /* Small descriptor: no windows here, stop at the end tag */
+            if (((Tag >> 3) & 0x0F) == 0x0F)
+                break;
+            DescriptorLength = 1 + (Tag & 0x07);
+            continue;
+        }
+
+        if (Offset + 3 > Size)
+            break;
+        DescriptorLength = 3 + (ULONG)PciReadLe(&Data[Offset + 1], 2);
+        if (Offset + DescriptorLength > Size)
+            break;
+
+        switch (Tag & 0x7F)
+        {
+            case 0x07: /* DWord Address Space */
+                if (DescriptorLength < 26)
+                    break;
+                PciFdoAddWindow(FdoExtension, Data[Offset + 3], Data[Offset + 4],
+                                PciReadLe(&Data[Offset + 10], 4) + PciReadLe(&Data[Offset + 18], 4),
+                                PciReadLe(&Data[Offset + 14], 4) + PciReadLe(&Data[Offset + 18], 4),
+                                PciReadLe(&Data[Offset + 22], 4));
+                break;
+
+            case 0x08: /* Word Address Space */
+                if (DescriptorLength < 16)
+                    break;
+                PciFdoAddWindow(FdoExtension, Data[Offset + 3], Data[Offset + 4],
+                                PciReadLe(&Data[Offset + 8], 2) + PciReadLe(&Data[Offset + 12], 2),
+                                PciReadLe(&Data[Offset + 10], 2) + PciReadLe(&Data[Offset + 12], 2),
+                                PciReadLe(&Data[Offset + 14], 2));
+                break;
+
+            case 0x0A: /* QWord Address Space */
+                if (DescriptorLength < 46)
+                    break;
+                PciFdoAddWindow(FdoExtension, Data[Offset + 3], Data[Offset + 4],
+                                PciReadLe(&Data[Offset + 14], 8) + PciReadLe(&Data[Offset + 30], 8),
+                                PciReadLe(&Data[Offset + 22], 8) + PciReadLe(&Data[Offset + 30], 8),
+                                PciReadLe(&Data[Offset + 38], 8));
+                break;
+
+            case 0x0B: /* Extended Address Space */
+                if (DescriptorLength < 56)
+                    break;
+                PciFdoAddWindow(FdoExtension, Data[Offset + 3], Data[Offset + 4],
+                                PciReadLe(&Data[Offset + 16], 8) + PciReadLe(&Data[Offset + 32], 8),
+                                PciReadLe(&Data[Offset + 24], 8) + PciReadLe(&Data[Offset + 32], 8),
+                                PciReadLe(&Data[Offset + 40], 8));
+                break;
+
+            default:
+                break;
+        }
+    }
+
+Quit:
+    ExFreePoolWithTag(Output, TAG_PCI);
+}
+
 static NTSTATUS
 FdoStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -593,6 +795,8 @@ FdoStartDevice(
     {
         DPRINT1("PCI: No bus resources, defaulting root bus to 0\n");
     }
+
+    PciFdoQueryWindows(DeviceExtension);
 
     InitializeListHead(&DeviceExtension->DeviceListHead);
     KeInitializeSpinLock(&DeviceExtension->DeviceListLock);

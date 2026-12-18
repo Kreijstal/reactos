@@ -373,6 +373,112 @@ PdoGetRangeLength(PPDO_DEVICE_EXTENSION DeviceExtension,
 }
 
 
+static VOID
+PdoFillBarRange(
+    _Out_ PIO_RESOURCE_DESCRIPTOR Descriptor,
+    _In_ UCHAR Option,
+    _In_ ULONG Flags,
+    _In_ ULONGLONG Length,
+    _In_ ULONGLONG Minimum,
+    _In_ ULONGLONG Maximum)
+{
+    Descriptor->Option = Option;
+    Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
+    if (Flags & PCI_ADDRESS_IO_SPACE)
+    {
+        Descriptor->Type = CmResourceTypePort;
+        Descriptor->Flags = CM_RESOURCE_PORT_IO |
+                            CM_RESOURCE_PORT_16_BIT_DECODE |
+                            CM_RESOURCE_PORT_POSITIVE_DECODE;
+        Descriptor->u.Port.Length = (ULONG)Length;
+        Descriptor->u.Port.Alignment = (ULONG)Length;
+        Descriptor->u.Port.MinimumAddress.QuadPart = Minimum;
+        Descriptor->u.Port.MaximumAddress.QuadPart = Maximum;
+    }
+    else
+    {
+        Descriptor->Type = CmResourceTypeMemory;
+        Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
+                            ((Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
+        Descriptor->u.Memory.Length = (ULONG)Length;
+        Descriptor->u.Memory.Alignment = (ULONG)Length;
+        Descriptor->u.Memory.MinimumAddress.QuadPart = Minimum;
+        Descriptor->u.Memory.MaximumAddress.QuadPart = Maximum;
+    }
+}
+
+/*
+ * Describes where a BAR may be placed: inside the windows its bus forwards
+ * (the _CRS producer ranges of the host bridge), one alternative per window
+ * that can hold it, the way Windows' pci.sys arbiters only hand out ranges
+ * from the windows of the bus. Memory BARs stay out of the legacy windows
+ * below 1 MB. A bus with no window of the BAR's type (no ACPI _CRS) leaves
+ * the BAR bounded by its type only. With Descriptor NULL, only counts.
+ */
+static ULONG
+PdoAddBarRanges(
+    _In_ PPDO_DEVICE_EXTENSION DeviceExtension,
+    _Out_writes_opt_(return) PIO_RESOURCE_DESCRIPTOR Descriptor,
+    _In_ UCHAR FirstOption,
+    _In_ ULONG Flags,
+    _In_ ULONGLONG Length,
+    _In_ ULONGLONG MaximumAddress)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceExtension->Fdo->DeviceExtension;
+    UCHAR Type = (Flags & PCI_ADDRESS_IO_SPACE) ? CmResourceTypePort : CmResourceTypeMemory;
+    PPCI_BUS_WINDOW Window, FirstOfType = NULL;
+    ULONGLONG Start, End;
+    ULONG Count = 0;
+    ULONG i;
+
+    for (i = 0; i < FdoExtension->WindowCount; i++)
+    {
+        Window = &FdoExtension->Windows[i];
+        if (Window->Type != Type)
+            continue;
+        if (Type == CmResourceTypeMemory && Window->End < 0x100000)
+            continue;
+        if (FirstOfType == NULL)
+            FirstOfType = Window;
+
+        /* BARs are naturally aligned: Length is a power of two */
+        Start = (Window->Start + Length - 1) & ~(Length - 1);
+        End = min(Window->End, MaximumAddress);
+        if (Start < Window->Start || Start > End || End - Start < Length - 1)
+            continue;
+
+        if (Descriptor != NULL)
+        {
+            PdoFillBarRange(&Descriptor[Count],
+                            (Count == 0) ? FirstOption : IO_RESOURCE_ALTERNATIVE,
+                            Flags, Length, Window->Start, End);
+        }
+        Count++;
+    }
+
+    if (Count != 0)
+        return Count;
+
+    if (FirstOfType != NULL)
+    {
+        /* No window can hold it: on Windows the arbiter finds no range and
+         * the device does not start, so ask for one the window cannot give */
+        DPRINT1("PCI: no %s window of bus %lu holds 0x%I64x bytes\n",
+                (Type == CmResourceTypePort) ? "I/O" : "memory",
+                FdoExtension->BusNumber, Length);
+        if (Descriptor != NULL)
+        {
+            PdoFillBarRange(Descriptor, FirstOption, Flags, Length,
+                            FirstOfType->Start, FirstOfType->End);
+        }
+        return 1;
+    }
+
+    if (Descriptor != NULL)
+        PdoFillBarRange(Descriptor, FirstOption, Flags, Length, 0, MaximumAddress);
+    return 1;
+}
+
 static NTSTATUS
 PdoQueryResourceRequirements(
     IN PDEVICE_OBJECT DeviceObject,
@@ -424,11 +530,12 @@ PdoQueryResourceRequirements(
                                    &Length,
                                    &Flags,
                                    &Bar,
-                                   NULL))
+                                   &MaximumAddress))
                 break;
 
             if (Length != 0)
-                ResCount += (Base != 0) ? 2 : 1;
+                ResCount += ((Base != 0) ? 1 : 0) +
+                            PdoAddBarRanges(DeviceExtension, NULL, 0, Flags, Length, MaximumAddress);
         }
 
         /* FIXME: Check ROM address */
@@ -446,11 +553,12 @@ PdoQueryResourceRequirements(
                                    &Length,
                                    &Flags,
                                    &Bar,
-                                   NULL))
+                                   &MaximumAddress))
                 break;
 
             if (Length != 0)
-                ResCount += (Base != 0) ? 2 : 1;
+                ResCount += ((Base != 0) ? 1 : 0) +
+                            PdoAddBarRanges(DeviceExtension, NULL, 0, Flags, Length, MaximumAddress);
         }
 
         if (DeviceExtension->PciDevice->PciConfig.BaseClass == PCI_CLASS_BRIDGE_DEV)
@@ -541,7 +649,7 @@ PdoQueryResourceRequirements(
                 Descriptor->Type = CmResourceTypeMemory;
                 Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
                 Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
-                    (Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0;
+                    ((Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
 
                 Descriptor->u.Memory.Length = Length;
                 Descriptor->u.Memory.Alignment = 1;
@@ -554,34 +662,13 @@ PdoQueryResourceRequirements(
             if (Base != 0)
                 Descriptor++;
 
-            /* Set alternative descriptor */
-            Descriptor->Option = (Base != 0) ? IO_RESOURCE_ALTERNATIVE : 0;
-            if (Flags & PCI_ADDRESS_IO_SPACE)
-            {
-                Descriptor->Type = CmResourceTypePort;
-                Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
-                Descriptor->Flags = CM_RESOURCE_PORT_IO |
-                                    CM_RESOURCE_PORT_16_BIT_DECODE |
-                                    CM_RESOURCE_PORT_POSITIVE_DECODE;
-
-                Descriptor->u.Port.Length = Length;
-                Descriptor->u.Port.Alignment = Length;
-                Descriptor->u.Port.MinimumAddress.QuadPart = 0;
-                Descriptor->u.Port.MaximumAddress.QuadPart = MaximumAddress;
-            }
-            else
-            {
-                Descriptor->Type = CmResourceTypeMemory;
-                Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
-                Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
-                    (Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0;
-
-                Descriptor->u.Memory.Length = Length;
-                Descriptor->u.Memory.Alignment = Length;
-                Descriptor->u.Port.MinimumAddress.QuadPart = 0;
-                Descriptor->u.Port.MaximumAddress.QuadPart = MaximumAddress;
-            }
-            Descriptor++;
+            /* Set alternative descriptors */
+            Descriptor += PdoAddBarRanges(DeviceExtension,
+                                          Descriptor,
+                                          (Base != 0) ? IO_RESOURCE_ALTERNATIVE : 0,
+                                          Flags,
+                                          Length,
+                                          MaximumAddress);
         }
 
         /* FIXME: Check ROM address */
@@ -639,7 +726,7 @@ PdoQueryResourceRequirements(
                 Descriptor->Type = CmResourceTypeMemory;
                 Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
                 Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
-                    (Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0;
+                    ((Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
 
                 Descriptor->u.Memory.Length = Length;
                 Descriptor->u.Memory.Alignment = 1;
@@ -652,34 +739,13 @@ PdoQueryResourceRequirements(
             if (Base != 0)
                 Descriptor++;
 
-            /* Set alternative descriptor */
-            Descriptor->Option = (Base != 0) ? IO_RESOURCE_ALTERNATIVE : 0;
-            if (Flags & PCI_ADDRESS_IO_SPACE)
-            {
-                Descriptor->Type = CmResourceTypePort;
-                Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
-                Descriptor->Flags = CM_RESOURCE_PORT_IO |
-                                    CM_RESOURCE_PORT_16_BIT_DECODE |
-                                    CM_RESOURCE_PORT_POSITIVE_DECODE;
-
-                Descriptor->u.Port.Length = Length;
-                Descriptor->u.Port.Alignment = Length;
-                Descriptor->u.Port.MinimumAddress.QuadPart = 0;
-                Descriptor->u.Port.MaximumAddress.QuadPart = MaximumAddress;
-            }
-            else
-            {
-                Descriptor->Type = CmResourceTypeMemory;
-                Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
-                Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
-                    (Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0;
-
-                Descriptor->u.Memory.Length = Length;
-                Descriptor->u.Memory.Alignment = Length;
-                Descriptor->u.Port.MinimumAddress.QuadPart = 0;
-                Descriptor->u.Port.MaximumAddress.QuadPart = MaximumAddress;
-            }
-            Descriptor++;
+            /* Set alternative descriptors */
+            Descriptor += PdoAddBarRanges(DeviceExtension,
+                                          Descriptor,
+                                          (Base != 0) ? IO_RESOURCE_ALTERNATIVE : 0,
+                                          Flags,
+                                          Length,
+                                          MaximumAddress);
         }
 
         if (DeviceExtension->PciDevice->PciConfig.BaseClass == PCI_CLASS_BRIDGE_DEV)
@@ -992,7 +1058,7 @@ PdoQueryResources(
                 Descriptor->Type = CmResourceTypeMemory;
                 Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
                 Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
-                    (Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0;
+                    ((Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
                 Descriptor->u.Memory.Start.QuadPart = (ULONGLONG)Base;
                 Descriptor->u.Memory.Length = Length;
 
@@ -1055,7 +1121,7 @@ PdoQueryResources(
                 Descriptor->Type = CmResourceTypeMemory;
                 Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
                 Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
-                    (Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0;
+                    ((Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
                 Descriptor->u.Memory.Start.QuadPart = (ULONGLONG)Base;
                 Descriptor->u.Memory.Length = Length;
 
