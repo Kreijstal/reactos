@@ -773,7 +773,7 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
     }
 }
 
-#ifndef __REACTOS__
+#if !defined(__REACTOS__) || (NTDDI_VERSION >= NTDDI_WIN7) /* in sysfuncs.h from Win7 */
 /**********************************************************************
  *           wow64_NtQuerySystemInformationEx
  */
@@ -793,18 +793,34 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformationEx( UINT *args )
     {
     case SystemProcessorIdleCycleTimeInformation:
         return NtQuerySystemInformationEx( class, query, query_len, ptr, len, retlen );
+#ifdef __REACTOS__
+    case (SYSTEM_INFORMATION_CLASS)107: /* SystemLogicalProcessorInformationEx */
+#else
     case SystemLogicalProcessorInformationEx:  /* SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX */
+#endif
     {
         SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX32 *ex32, *info32 = ptr;
         SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *ex, *info;
         ULONG size, size32, pos = 0, pos32 = 0;
 
         if (!query || query_len < sizeof(LONG)) return STATUS_INVALID_PARAMETER;
+#ifdef __REACTOS__
+        {
+            /* The input is the LOGICAL_PROCESSOR_RELATIONSHIP, the same on both sides */
+            LOGICAL_PROCESSOR_RELATIONSHIP relationship = *(LOGICAL_PROCESSOR_RELATIONSHIP *)query;
+
+            status = NtQuerySystemInformationEx( class, &relationship, sizeof(relationship), NULL, 0, &size );
+            if (status != STATUS_INFO_LENGTH_MISMATCH) return status;
+            info = Wow64AllocateTemp( size );
+            status = NtQuerySystemInformationEx( class, &relationship, sizeof(relationship), info, size, &size );
+        }
+#else
         handle = LongToHandle( *(LONG *)query );
         status = NtQuerySystemInformationEx( class, &handle, sizeof(handle), NULL, 0, &size );
         if (status != STATUS_INFO_LENGTH_MISMATCH) return status;
         info = Wow64AllocateTemp( size );
         status = NtQuerySystemInformationEx( class, &handle, sizeof(handle), info, size, &size );
+#endif
         if (!status)
         {
             for (pos = pos32 = 0; pos < size; pos += ex->Size, pos32 += size32)

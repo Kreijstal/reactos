@@ -574,6 +574,64 @@ static void Test_ThreadContext(void)
     CloseHandle(Thread);
 }
 
+typedef NTSTATUS (NTAPI *PFN_NtQuerySystemInformationEx)(ULONG, PVOID, ULONG, PVOID, ULONG, PULONG);
+
+/* The processor relationships come in this process' own layout */
+static void Test_LogicalProcessorInformationEx(void)
+{
+    PFN_NtQuerySystemInformationEx pNtQuerySystemInformationEx;
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *Entry;
+    LOGICAL_PROCESSOR_RELATIONSHIP Relationship = RelationAll;
+    ULONG Length = 0, Offset, Cores = 0, Groups = 0;
+    NTSTATUS Status;
+    PUCHAR Buffer;
+
+    pNtQuerySystemInformationEx = (PFN_NtQuerySystemInformationEx)
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformationEx");
+    if (!pNtQuerySystemInformationEx)
+    {
+        skip("No NtQuerySystemInformationEx\n");
+        return;
+    }
+
+    Status = pNtQuerySystemInformationEx(107, &Relationship, sizeof(Relationship), NULL, 0, &Length);
+    ok(Status == STATUS_INFO_LENGTH_MISMATCH, "Status 0x%lx\n", Status);
+    if (Status != STATUS_INFO_LENGTH_MISMATCH || !Length)
+        return;
+    Buffer = HeapAlloc(GetProcessHeap(), 0, Length);
+    if (!Buffer)
+        return;
+    Status = pNtQuerySystemInformationEx(107, &Relationship, sizeof(Relationship), Buffer, Length, &Length);
+    ok(Status == STATUS_SUCCESS, "Status 0x%lx\n", Status);
+    for (Offset = 0; NT_SUCCESS(Status) && Offset < Length; Offset += Entry->Size)
+    {
+        Entry = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(Buffer + Offset);
+        if (!Entry->Size)
+        {
+            ok(0, "Entry at %lu has no size\n", Offset);
+            break;
+        }
+        if (Entry->Relationship == RelationProcessorCore)
+        {
+            Cores++;
+            ok(Entry->Size == FIELD_OFFSET(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+                                           Processor.GroupMask[Entry->Processor.GroupCount]),
+               "Core entry size %lu for %u groups\n", Entry->Size, Entry->Processor.GroupCount);
+            ok(Entry->Processor.GroupMask[0].Mask != 0, "Core without processors\n");
+        }
+        else if (Entry->Relationship == RelationGroup)
+        {
+            Groups++;
+            ok(Entry->Group.ActiveGroupCount == 1, "%u active groups\n", Entry->Group.ActiveGroupCount);
+            ok(Entry->Group.GroupInfo[0].ActiveProcessorCount != 0, "No active processors\n");
+        }
+    }
+    ok(Offset == Length, "Entries end at %lu of %lu\n", Offset, Length);
+    ok(Cores != 0, "No processor cores\n");
+    ok(Groups == 1, "%lu groups\n", Groups);
+    HeapFree(GetProcessHeap(), 0, Buffer);
+}
+
 typedef DWORD (WINAPI *PFN_WaitForInputIdle)(HANDLE, DWORD);
 typedef HWND (WINAPI *PFN_FindWindowExW)(HWND, HWND, LPCWSTR, LPCWSTR);
 typedef DWORD (WINAPI *PFN_GetWindowThreadProcessId)(HWND, LPDWORD);
@@ -678,6 +736,7 @@ START_TEST(Wow64Services)
     Test_RegistryView();
     Test_Environment();
     Test_ThreadContext();
+    Test_LogicalProcessorInformationEx();
     Test_GuiChild(L"notepad.exe");
     Test_GuiChild(L"wordpad.exe");
     Test_Jobs();
