@@ -58,9 +58,8 @@ add_registry_inf(
     hivesys.inf
     hivebcd.inf)
 
-if(ARCH STREQUAL "arm64")
-    add_registry_inf(hivesys_arm64.inf)
-endif()
+# hivesys_<arch>.inf is added by create_registry_hives, after every other
+# registry INF, so the architecture's overrides are not undone by them
 
 # Service Pack (CSDVersion) value, generated from REACTOS_TARGET_CSDVERSION so
 # it is configurable per target at CMake time instead of being hardcoded.
