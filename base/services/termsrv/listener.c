@@ -4158,10 +4158,41 @@ TermSrvRunActiveLoop(
  * user, "always prompt for password" -- gets the secure desktop, where the
  * user has to log on or unlock through Winlogon. The console is locked
  * before the first frame so an unauthenticated client never sees the
- * desktop. */
+ * desktop. A console that runs Setup (the LiveCD) has no user and no logon
+ * screen: verified credentials of a remote user get its desktop, anybody
+ * else is told why and disconnected. */
+/* Tells a client that cannot be given a session why (the licensing step
+ * completes first: clients take the Set Error Info PDU while they wait for
+ * Demand Active). The caller then closes the connection. */
+static VOID
+TermSrvRefuseClient(
+    _In_ SOCKET Client,
+    _In_ ULONG ErrorInfo)
+{
+    UCHAR Body[4];
+    UCHAR Reply[64];
+    SIZE_T BytesWritten;
+
+    if (TermSrvWriteLicenseValidClientPacket(Reply, sizeof(Reply), &BytesWritten) &&
+        TermSrvSendPacket(Client, Reply, BytesWritten))
+    {
+        TermSrvWriteLe32(Body, ErrorInfo);
+        if (TermSrvWriteShareDataPacket(Reply,
+                                        sizeof(Reply),
+                                        TERMSRV_RDP_DATA_TYPE_SET_ERROR_INFO,
+                                        Body,
+                                        sizeof(Body),
+                                        &BytesWritten))
+        {
+            TermSrvSendPacket(Client, Reply, BytesWritten);
+        }
+    }
+}
+
 static BOOL
 TermSrvAuthorizeClient(
     _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
+    _In_ SOCKET Client,
     _Inout_ TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD *ClientInfo,
     _In_ const TERMSRV_AUTH_CONFIG *Config)
 {
@@ -4189,18 +4220,27 @@ TermSrvAuthorizeClient(
     ZeroMemory(&Evidence, sizeof(Evidence));
     if (!Config->AllowUnauthenticated && !Config->PromptForPassword)
         TermSrvAuthCheckCredentials(InfoPacket, &Evidence);
+    Evidence.ConsoleRunsSetup = TermSrvAuthConsoleRunsSetup();
 
     Decision = TermSrvAuthDecide(Config, &Evidence);
-    DPRINT1("termsrv: client '%S' credentials=%d logon=%d remote=%d console=%d -> %s\n",
+    DPRINT1("termsrv: client '%S' credentials=%d logon=%d remote=%d console=%d setup=%d -> %s\n",
             InfoPacket->UserName,
             Evidence.CredentialsSupplied,
             Evidence.LogonSucceeded,
             Evidence.RemoteLogonAllowed,
             Evidence.ConsoleUserMatches,
-            Decision == TermSrvAuthShowDesktop ? "desktop" : "logon screen");
+            Evidence.ConsoleRunsSetup,
+            Decision == TermSrvAuthShowDesktop ? "desktop" :
+            Decision == TermSrvAuthRefuse ? "refused" : "logon screen");
 
     SecureZeroMemory(InfoPacket, sizeof(*InfoPacket));
     HeapFree(GetProcessHeap(), 0, InfoPacket);
+
+    if (Decision == TermSrvAuthRefuse)
+    {
+        TermSrvRefuseClient(Client, TermSrvAuthRefusalReason(&Evidence));
+        return FALSE;
+    }
 
     if (Decision == TermSrvAuthShowDesktop)
     {
@@ -4257,7 +4297,7 @@ TermSrvConsumeOptionalClientInfoAndCliprdrPacket(
         return FALSE;
     }
 
-    if (!TermSrvAuthorizeClient(Context, &ClientInfo, Config))
+    if (!TermSrvAuthorizeClient(Context, Client, &ClientInfo, Config))
         return FALSE;
 
     if (Context->Peer.State == TermSrvRdpStateChannelsJoined)

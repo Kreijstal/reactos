@@ -49,13 +49,22 @@ typedef struct _TERMSRV_AUTH_EVIDENCE
     BOOL LogonSucceeded;        /* LogonUser accepted them */
     BOOL RemoteLogonAllowed;    /* Administrators or Remote Desktop Users */
     BOOL ConsoleUserMatches;    /* the unlocked console belongs to that user */
+    BOOL ConsoleRunsSetup;      /* nobody is logged on at the console: Winlogon
+                                 * runs Setup or the LiveCD shell there and has
+                                 * no logon screen it could show */
 } TERMSRV_AUTH_EVIDENCE;
 
 typedef enum _TERMSRV_AUTH_DECISION
 {
     TermSrvAuthShowLogonScreen = 0,
-    TermSrvAuthShowDesktop
+    TermSrvAuthShowDesktop,
+    TermSrvAuthRefuse           /* no logon screen to show: disconnect */
 } TERMSRV_AUTH_DECISION;
+
+/* Set Error Info PDU reasons (MS-RDPBCGR 2.2.5.1.1) for a refused client. */
+#define TERMSRV_AUTH_ERRINFO_SERVER_DENIED_CONNECTION 0x00000007
+#define TERMSRV_AUTH_ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES 0x00000009
+#define TERMSRV_AUTH_SETUP_KEY L"SYSTEM\\Setup"
 
 /* Fills Config from the given keys; each key may be NULL (value missing).
  * Policy values override the server/winstation ones, as on Windows. A
@@ -93,6 +102,22 @@ VOID
 TermSrvAuthCheckCredentials(
     _In_ const TERMSRV_RDPBCGR_INFO_PACKET *InfoPacket,
     _Out_ TERMSRV_AUTH_EVIDENCE *Evidence);
+
+/* TRUE when SetupType under the given SYSTEM\Setup key is nonzero: Winlogon
+ * then runs the Setup command line (the LiveCD shell, or GUI setup) as
+ * LocalSystem instead of logging anybody on, and cannot lock the console. */
+BOOL
+TermSrvAuthSetupKeyRunsSetup(
+    _In_opt_ HKEY SetupKey);
+
+/* TermSrvAuthSetupKeyRunsSetup for HKLM\SYSTEM\Setup. */
+BOOL
+TermSrvAuthConsoleRunsSetup(VOID);
+
+/* The Set Error Info reason that tells a refused client why. */
+ULONG
+TermSrvAuthRefusalReason(
+    _In_ const TERMSRV_AUTH_EVIDENCE *Evidence);
 
 /* TRUE when the input desktop of WinSta0 is the user's "Default" desktop,
  * that is, the console is logged on and not locked. */
