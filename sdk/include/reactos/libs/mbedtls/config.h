@@ -2956,7 +2956,7 @@
  *
  * This module is required for SSL/TLS server support.
  */
-//#define MBEDTLS_SSL_SRV_C /* swyter: we don't need anything server-related */
+#define MBEDTLS_SSL_SRV_C /* TLS servers through schannel AcceptSecurityContext */
 
 /**
  * \def MBEDTLS_SSL_TLS_C
