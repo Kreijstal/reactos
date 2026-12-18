@@ -850,12 +850,11 @@ static void Test_GuiChild(PCWSTR Program)
         return;
     }
 
-    /* A wait result, not a status: a 32-bit caller reaches win32k too.
-       FIXME: 0 on Windows; ReactOS fails while the child has no
-       PROCESSINFO yet (bug 1858). */
+    /* A wait result, not a status: a 32-bit caller reaches win32k too. The
+       child has not called into win32k yet, but CSRSS made it a GUI process
+       when it was created: the wait ends when it first waits for input. */
     Wait = pWaitForInputIdle(pi.hProcess, 30000);
-    ok(Wait == 0 || Wait == WAIT_TIMEOUT || Wait == WAIT_FAILED,
-       "%ls: WaitForInputIdle returned 0x%lx\n", Program, Wait);
+    ok(Wait == 0, "%ls: WaitForInputIdle returned 0x%lx (error %lu)\n", Program, Wait, GetLastError());
 
     /* Its window may follow the first idle a little later */
     for (i = 0; i < 100 && !Visible; i++)
