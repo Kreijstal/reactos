@@ -967,9 +967,7 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(ApphelpCacheControl);
         WINE_WOW_IMPL_CASE(SuspendThread);
         WINE_WOW_IMPL_CASE(GetContextThread);
-#ifdef _M_ARM64
         WINE_WOW_IMPL_CASE(SetContextThread);
-#endif
 
         case NumTerminateThread:
         {
@@ -1326,6 +1324,24 @@ wow64_NtGetContextThread(UINT *pArgs)
                                     pContext32,
                                     sizeof(*pContext32),
                                     NULL);
+}
+
+/*
+ * The other way round: the kernel sets the registers of 32-bit code, or of a
+ * thread in a system call, its CPU area, which KiWow64SystemCall32 loads when
+ * the call returns.
+ */
+NTSTATUS
+NTAPI
+wow64_NtSetContextThread(UINT *pArgs)
+{
+    HANDLE hThread = get_handle(&pArgs);
+    PI386_CONTEXT pContext32 = get_ptr(&pArgs);
+
+    return NtSetInformationThread(hThread,
+                                  ThreadWow64Context,
+                                  pContext32,
+                                  sizeof(*pContext32));
 }
 
 #endif

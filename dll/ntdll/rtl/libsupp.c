@@ -1276,6 +1276,21 @@ RtlWow64SetThreadContext(
                                   ThreadContext,
                                   sizeof(*ThreadContext));
 }
+
+/*
+ * @implemented
+ */
+NTSYSAPI
+NTSTATUS
+NTAPI
+RtlWow64SuspendThread(
+    _In_ HANDLE ThreadHandle,
+    _Out_opt_ PULONG PreviousSuspendCount)
+{
+    /* The thread's 32-bit state is in its CPU area while it is in 64-bit
+       code, so it may stop anywhere */
+    return NtSuspendThread(ThreadHandle, PreviousSuspendCount);
+}
 #endif /* _M_AMD64 */
 
 /*
