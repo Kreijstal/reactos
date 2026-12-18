@@ -40,6 +40,11 @@ FASTCALL
 IntEngDeletePdevWndObjs(
     _In_ struct _PDEVOBJ *ppdev);
 
+VOID
+FASTCALL
+IntEngWndSpriteMoved(
+    _In_ struct _PDEVOBJ *ppdev);
+
 ULONGLONG
 APIENTRY
 EngGetTickCount(

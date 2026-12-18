@@ -12,9 +12,6 @@ DBG_DEFAULT_CHANNEL(EngWnd);
 
 INT gcountPWO = 0;
 
-/* Every WNDOBJ, for those of a PDEV that goes away. Under the user lock. */
-static LIST_ENTRY gleWndObjs = {&gleWndObjs, &gleWndObjs};
-
 /*
  * Calls the WNDOBJCHANGEPROC of the given WNDOBJ
  */
@@ -44,6 +41,86 @@ IntEngWndCallChangeProc(
         Clip->ChangeProc(NULL, flChanged);
     else
         Clip->ChangeProc((WNDOBJ *)Clip, flChanged);
+}
+
+/*
+ * The PDEV whose surface a WNDOBJ is on, which keeps it in leWndObjs.
+ */
+static
+PPDEVOBJ
+IntEngWndPdev(
+    _In_ EWNDOBJ *Clip)
+{
+    ASSERT(Clip->psoOwner && Clip->psoOwner->hdev);
+    return (PPDEVOBJ)Clip->psoOwner->hdev;
+}
+
+/*
+ * Does the sprite of GDI's software pointer cover a visible part of the
+ * WNDOBJ? Both are in the coordinates of the PDEV's surface.
+ */
+static
+BOOL
+IntEngWndSpriteOverlaps(
+    _In_ EWNDOBJ *Clip,
+    _In_ PPDEVOBJ ppdev)
+{
+    const RECTL *prclSprite = &ppdev->Pointer.rclSprite;
+    RECTL rcl;
+    ULONG i;
+
+    if (RECTL_bIsEmptyRect(prclSprite))
+        return FALSE;
+    if (Clip->iDComplexity == DC_TRIVIAL)
+        return RECTL_bIntersectRect(&rcl, prclSprite, &Clip->rclClient);
+    for (i = 0; i < Clip->RectCount; i++)
+    {
+        if (RECTL_bIntersectRect(&rcl, prclSprite, &Clip->Rects[i]))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * The visible part of a WNDOBJ or the sprite moved: tell a driver that
+ * asked for WO_SPRITE_NOTIFY when a sprite comes over the window
+ * (WOC_SPRITE_OVERLAP) and when none is left (WOC_SPRITE_NO_OVERLAP), so
+ * that it does not draw over GDI's software pointer behind GDI's back. The
+ * PDEV's device lock is held, which the driver holds when it draws.
+ */
+static
+VOID
+IntEngWndUpdateSprite(
+    _In_ EWNDOBJ *Clip,
+    _In_ PPDEVOBJ ppdev)
+{
+    BOOL bOverlap;
+
+    ASSERT(EngIsSemaphoreOwnedByCurrentThread(ppdev->hsemDevLock));
+    bOverlap = IntEngWndSpriteOverlaps(Clip, ppdev);
+    if (bOverlap == Clip->bSpriteOverlap)
+        return;
+    Clip->bSpriteOverlap = bOverlap;
+    IntEngWndCallChangeProc(Clip, bOverlap ? WOC_SPRITE_OVERLAP : WOC_SPRITE_NO_OVERLAP);
+}
+
+/*
+ * GDI's software pointer of the PDEV was shown, moved or hidden: update the
+ * WNDOBJs on its surface. The device lock is held.
+ */
+VOID
+FASTCALL
+IntEngWndSpriteMoved(
+    _In_ PPDEVOBJ ppdev)
+{
+    PLIST_ENTRY Entry, Next;
+
+    ASSERT(EngIsSemaphoreOwnedByCurrentThread(ppdev->hsemDevLock));
+    for (Entry = ppdev->leWndObjs.Flink; Entry != &ppdev->leWndObjs; Entry = Next)
+    {
+        Next = Entry->Flink;
+        IntEngWndUpdateSprite(CONTAINING_RECORD(Entry, EWNDOBJ, leWndObjs), ppdev);
+    }
 }
 
 /*
@@ -146,12 +223,15 @@ IntEngFreeWnd(
     _In_ EWNDOBJ *Clip)
 {
     PWND Window;
+    PPDEVOBJ ppdev = IntEngWndPdev(Clip);
 
     ASSERT(UserIsEnteredExclusive());
     Window = UserGetWindowObject(Clip->Hwnd);
     if (Window && UserGetProp(Window, AtomWndObj, TRUE) == Clip)
         UserRemoveProp(Window, AtomWndObj, TRUE);
+    EngAcquireSemaphore(ppdev->hsemDevLock);
     RemoveEntryList(&Clip->leWndObjs);
+    EngReleaseSemaphore(ppdev->hsemDevLock);
     --gcountPWO;
     IntEngFreeClipResources((XCLIPOBJ*)Clip);
     EngFreeMem(Clip);
@@ -184,26 +264,11 @@ FASTCALL
 IntEngDeletePdevWndObjs(
     _In_ PPDEVOBJ ppdev)
 {
-    PLIST_ENTRY Entry, Next;
-    EWNDOBJ *Clip;
-    BOOL Locked = FALSE;
-
     ASSERT(UserIsEnteredExclusive());
-    for (Entry = gleWndObjs.Flink; Entry != &gleWndObjs; Entry = Next)
-    {
-        Next = Entry->Flink;
-        Clip = CONTAINING_RECORD(Entry, EWNDOBJ, leWndObjs);
-        if (!Clip->psoOwner || Clip->psoOwner->hdev != (HDEV)ppdev)
-            continue;
-        if (!Locked)
-        {
-            EngAcquireSemaphore(ppdev->hsemDevLock);
-            Locked = TRUE;
-        }
-        IntEngDeleteWnd(Clip);
-    }
-    if (Locked)
-        EngReleaseSemaphore(ppdev->hsemDevLock);
+    EngAcquireSemaphore(ppdev->hsemDevLock);
+    while (!IsListEmpty(&ppdev->leWndObjs))
+        IntEngDeleteWnd(CONTAINING_RECORD(ppdev->leWndObjs.Flink, EWNDOBJ, leWndObjs));
+    EngReleaseSemaphore(ppdev->hsemDevLock);
 }
 
 /*
@@ -274,6 +339,9 @@ IntEngWindowChanged(
         if (flChanged == WOC_RGN_CLIENT)
         {
             IntEngWndCallChangeProc(Clip, WOC_CHANGED);
+
+            /* The window may have moved under the pointer or away from it */
+            IntEngWndUpdateSprite(Clip, IntEngWndPdev(Clip));
         }
     }
 
@@ -301,10 +369,13 @@ EngCreateWnd(
     EWNDOBJ *Clip = NULL;
     WNDOBJ *WndObjUser = NULL;
     PWND Window;
+    PPDEVOBJ ppdev;
 
     TRACE("EngCreateWnd: pso = 0x%p, hwnd = 0x%p, pfn = 0x%p, fl = 0x%lx, pixfmt = %d\n",
             pso, hWnd, pfn, fl, iPixelFormat);
 
+    ASSERT(pso && pso->hdev);
+    ppdev = (PPDEVOBJ)pso->hdev;
     UserEnterExclusive();
 
     if (fl & (WO_RGN_WINDOW | WO_RGN_DESKTOP_COORD | WO_RGN_UPDATE_ALL))
@@ -367,7 +438,12 @@ EngCreateWnd(
 
     /* associate object with window */
     UserSetProp(Window, AtomWndObj, Clip, TRUE);
-    InsertTailList(&gleWndObjs, &Clip->leWndObjs);
+    EngAcquireSemaphore(ppdev->hsemDevLock);
+    InsertTailList(&ppdev->leWndObjs, &Clip->leWndObjs);
+    /* A sprite over the window already: the driver hears of it with the
+     * rest of the window's state (WNDOBJ_vSetConsumer) */
+    Clip->bSpriteOverlap = IntEngWndSpriteOverlaps(Clip, ppdev);
+    EngReleaseSemaphore(ppdev->hsemDevLock);
     ++gcountPWO;
 
     TRACE("EngCreateWnd: SUCCESS: %p!\n", WndObjUser);
@@ -463,6 +539,8 @@ WNDOBJ_vSetConsumer(
         IntEngWndCallChangeProc(Clip, WOC_RGN_CLIENT);
         IntEngWndCallChangeProc(Clip, WOC_CHANGED);
         IntEngWndCallChangeProc(Clip, WOC_DRAWN);
+        if (Clip->bSpriteOverlap)
+            IntEngWndCallChangeProc(Clip, WOC_SPRITE_OVERLAP);
     }
 }
 

@@ -69,6 +69,7 @@ PDEVOBJ_AllocPDEV(VOID)
         return NULL;
 
     RtlZeroMemory(ppdev, sizeof(PDEVOBJ));
+    InitializeListHead(&ppdev->leWndObjs);
 
     ppdev->hsemDevLock = EngCreateSemaphore();
     if (ppdev->hsemDevLock == NULL)
@@ -92,6 +93,7 @@ VOID
 PDEVOBJ_vDeletePDEV(
     PPDEVOBJ ppdev)
 {
+    ASSERT(IsListEmpty(&ppdev->leWndObjs));
     EngDeleteSemaphore(ppdev->hsemDevLock);
     if (ppdev->pdmwDev)
         ExFreePoolWithTag(ppdev->pdmwDev, GDITAG_DEVMODE);
