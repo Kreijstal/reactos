@@ -59,6 +59,11 @@ EngpGetDisplayAttachSettings(
     _Out_ PPOINTL pptlPosition,
     _Out_ PBOOL pbPosition);
 
+/* The settings key of an adapter (named in HARDWARE\DEVICEMAP\VIDEO), NULL if none */
+HKEY
+EngpGetRegistryHandleFromDeviceMap(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice);
+
 /* A display joins (pdm, the mode it is captured from) or leaves (NULL) the
  * desktop until its registry settings apply again */
 VOID

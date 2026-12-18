@@ -564,7 +564,7 @@ EngpGetPrimaryGraphicsDevice(VOID)
 
 /* Open display settings registry key
  * Returns NULL in case of error. */
-static HKEY
+HKEY
 EngpGetRegistryHandleFromDeviceMap(
     _In_ PGRAPHICS_DEVICE pGraphicsDevice)
 {
