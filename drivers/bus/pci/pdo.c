@@ -2249,9 +2249,11 @@ PdoProgramBridgeWindows(
      * status in between is write-1-to-clear */
     if (Config.u.type1.IOBase == Old.u.type1.IOBase &&
         Config.u.type1.IOLimit == Old.u.type1.IOLimit &&
-        RtlEqualMemory(&Config.u.type1.MemoryBase, &Old.u.type1.MemoryBase,
-                       FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.CapabilitiesPtr) -
-                       FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.MemoryBase)))
+        RtlCompareMemory(&Config.u.type1.MemoryBase, &Old.u.type1.MemoryBase,
+                         FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.CapabilitiesPtr) -
+                         FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.MemoryBase)) ==
+            FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.CapabilitiesPtr) -
+            FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.MemoryBase))
     {
         return;
     }
