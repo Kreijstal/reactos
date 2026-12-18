@@ -267,7 +267,7 @@ NdisWdfStartAdapter(
     Ext->Initialized = TRUE;
 
     /* Same steps as a started PnP miniport (Ndis6DispatchPnp) */
-    Ndis6ImSeedTcpipRegistry(&Adapter->NdisMiniportBlock.MiniportName);
+    Ndis6ImSeedTcpipRegistry(&Adapter->NdisMiniportBlock.MiniportName, TRUE);
     Ndis6CallMiniportRestartEx(Adapter);
     Ndis6BindAllProtocolsToAdapter(Adapter);
     Ndis6AttachFiltersToAdapter(Adapter);

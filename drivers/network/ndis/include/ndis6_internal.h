@@ -331,7 +331,8 @@ Ndis6CreateNetCxAdapter(
 
 VOID
 Ndis6ImSeedTcpipRegistry(
-    _In_ PCUNICODE_STRING       DeviceName);
+    _In_ PCUNICODE_STRING       DeviceName,
+    _In_ BOOLEAN                CreateClassKey);
 
 /* 60wdf.c */
 VOID
