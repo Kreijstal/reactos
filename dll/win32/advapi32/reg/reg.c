@@ -84,6 +84,11 @@ is_perf_key(HKEY hKey)
            HandleToUlong(hKey) == HandleToUlong(HKEY_PERFORMANCE_NLSTEXT);
 }
 
+#ifndef _ADVAPI32_VISTA_
+static DWORD query_perf_names(DWORD *type, void *data, DWORD *ret_size, BOOL unicode);
+static DWORD query_perf_help(DWORD *type, void *data, DWORD *ret_size, BOOL unicode);
+#endif
+
 static NTSTATUS OpenClassesRootKey(PHANDLE KeyHandle);
 static NTSTATUS OpenLocalMachineKey (PHANDLE KeyHandle);
 static NTSTATUS OpenUsersKey (PHANDLE KeyHandle);
@@ -1123,6 +1128,9 @@ RegCreateKeyExA(
     UNICODE_STRING ClassString;
     DWORD ErrorCode;
 
+    if (!phkResult)
+        return ERROR_BADKEY;
+
     RtlInitEmptyUnicodeString(&ClassString, NULL, 0);
     RtlInitEmptyUnicodeString(&SubKeyString, NULL, 0);
 
@@ -1190,6 +1198,9 @@ RegCreateKeyExW(
     NTSTATUS Status;
 
     TRACE("RegCreateKeyExW() called\n");
+
+    if (!phkResult)
+        return ERROR_BADKEY;
 
     /* get the real parent key */
     Status = MapDefaultKey(&ParentKey,
@@ -1260,6 +1271,9 @@ RegCreateKeyA(HKEY hKey,
               LPCSTR lpSubKey,
               PHKEY phkResult)
 {
+    if (!phkResult)
+        return ERROR_INVALID_PARAMETER;
+
     return RegCreateKeyExA(hKey,
                            lpSubKey,
                            0,
@@ -1282,6 +1296,9 @@ RegCreateKeyW(HKEY hKey,
               LPCWSTR lpSubKey,
               PHKEY phkResult)
 {
+    if (!phkResult)
+        return ERROR_INVALID_PARAMETER;
+
     return RegCreateKeyExW(hKey,
                            lpSubKey,
                            0,
@@ -1805,6 +1822,10 @@ RegDeleteTreeW(HKEY hKey,
     }
 
     hSubKey = KeyHandle;
+
+    /* An empty subkey is the key itself, which is emptied, not deleted */
+    if (lpszSubKey && !*lpszSubKey)
+        lpszSubKey = NULL;
 
     if(lpszSubKey)
     {
@@ -3380,6 +3401,11 @@ RegLoadKeyW(HKEY hKey,
         return ERROR_INVALID_HANDLE;
     }
 
+    if (!lpFile || !*lpFile)
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
     Status = MapDefaultKey(&KeyHandle,
                            hKey);
     if (!NT_SUCCESS(Status))
@@ -3719,6 +3745,10 @@ RegOpenKeyExA(
     TRACE("RegOpenKeyExA hKey 0x%x lpSubKey %s ulOptions 0x%x samDesired 0x%x phkResult %p\n",
           hKey, lpSubKey, ulOptions, samDesired, phkResult);
 
+    /* Unlike RegOpenKeyExW, Windows leaves *phkResult alone here */
+    if (!hKey && lpSubKey && phkResult)
+        return ERROR_INVALID_HANDLE;
+
     if (lpSubKey)
     {
         if (!RtlCreateUnicodeStringFromAsciiz(&SubKeyString, lpSubKey))
@@ -3762,8 +3792,10 @@ RegOpenKeyExW(HKEY hKey,
         return ERROR_INVALID_PARAMETER;
     }
 
-    if (!hKey && lpSubKey && phkResult)
+    if (!hKey && lpSubKey)
     {
+        /* Windows clears the handle it fails to return */
+        *phkResult = NULL;
         return ERROR_INVALID_HANDLE;
     }
 
@@ -3777,6 +3809,11 @@ RegOpenKeyExW(HKEY hKey,
         *phkResult = hKey;
         return ERROR_SUCCESS;
     }
+
+    /* NT allows a leading backslash for HKEY_CLASSES_ROOT: "\\" alone opens
+       a new handle to it */
+    if (hKey == HKEY_CLASSES_ROOT && *lpSubKey == L'\\')
+        lpSubKey++;
 
     Status = MapDefaultKey(&KeyHandle, hKey);
     if (!NT_SUCCESS(Status))
@@ -4102,6 +4139,38 @@ RegQueryInfoKeyW(HKEY hKey,
     if ((lpClass) && (!lpcClass))
     {
         return ERROR_INVALID_PARAMETER;
+    }
+
+    if (is_perf_key(hKey))
+    {
+        /* A performance pseudo key has no subkeys and two values, "Counter"
+           and "Help", as on Windows */
+        DWORD cbNames = 0, cbHelp = 0;
+
+        query_perf_names(NULL, NULL, &cbNames, TRUE);
+        query_perf_help(NULL, NULL, &cbHelp, TRUE);
+
+        if (lpClass && *lpcClass)
+            lpClass[0] = UNICODE_NULL;
+        if (lpcClass)
+            *lpcClass = 0;
+        if (lpcSubKeys)
+            *lpcSubKeys = 0;
+        if (lpcMaxSubKeyLen)
+            *lpcMaxSubKeyLen = 0;
+        if (lpcMaxClassLen)
+            *lpcMaxClassLen = 0;
+        if (lpcValues)
+            *lpcValues = 2;
+        if (lpcMaxValueNameLen)
+            *lpcMaxValueNameLen = sizeof("Counter") - 1;
+        if (lpcMaxValueLen)
+            *lpcMaxValueLen = max(cbNames, cbHelp);
+        if (lpcbSecurityDescriptor)
+            *lpcbSecurityDescriptor = 0;
+        if (lpftLastWriteTime)
+            RtlZeroMemory(lpftLastWriteTime, sizeof(*lpftLastWriteTime));
+        return ERROR_SUCCESS;
     }
 
     Status = MapDefaultKey(&KeyHandle,
@@ -5017,6 +5086,56 @@ LSTATUS WINAPI RegQueryValueW( HKEY hkey, LPCWSTR name, LPWSTR data, LPLONG coun
         ret = ERROR_SUCCESS;
     }
     return ret;
+}
+
+
+/************************************************************************
+ *  RegRenameKey
+ *
+ * Renames hKey, or its subkey lpSubKeyName, to lpNewKeyName (a name, not a
+ * path), in place.
+ *
+ * @implemented
+ */
+LSTATUS WINAPI
+RegRenameKey(
+    _In_ HKEY hKey,
+    _In_opt_ LPCWSTR lpSubKeyName,
+    _In_ LPCWSTR lpNewKeyName)
+{
+    UNICODE_STRING NewName;
+    HANDLE KeyHandle;
+    HKEY SubKey = NULL;
+    NTSTATUS Status;
+    LONG ErrorCode;
+
+    TRACE("RegRenameKey(%p, %S, %S)\n", hKey, lpSubKeyName, lpNewKeyName);
+
+    if (!lpSubKeyName && !lpNewKeyName)
+        return ERROR_INVALID_PARAMETER;
+
+    Status = MapDefaultKey(&KeyHandle, hKey);
+    if (!NT_SUCCESS(Status))
+        return RtlNtStatusToDosError(Status);
+
+    if (lpSubKeyName)
+    {
+        ErrorCode = RegOpenKeyExW(KeyHandle, lpSubKeyName, 0, KEY_WRITE, &SubKey);
+        if (ErrorCode != ERROR_SUCCESS)
+            goto Quit;
+    }
+
+    /* NtRenameKey refuses an empty name */
+    RtlInitUnicodeString(&NewName, lpNewKeyName);
+    Status = NtRenameKey(SubKey ? (HANDLE)SubKey : KeyHandle, &NewName);
+    ErrorCode = RtlNtStatusToDosError(Status);
+
+    if (SubKey)
+        RegCloseKey(SubKey);
+
+Quit:
+    ClosePredefKey(KeyHandle);
+    return ErrorCode;
 }
 
 
