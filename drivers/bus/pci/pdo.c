@@ -436,6 +436,10 @@ PdoAddBarRanges(
         Window = &FdoExtension->Windows[i];
         if (Window->Type != Type)
             continue;
+        /* A bridge may prefetch from its prefetchable window: no place for
+         * a register BAR that has side effects on reads */
+        if (Window->Prefetchable && !(Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE))
+            continue;
         if (Type == CmResourceTypeMemory && Window->End < 0x100000)
             continue;
         if (FirstOfType == NULL)

@@ -104,6 +104,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoIrp.c
     ntos_io/IoResource.c
     ntos_io/IoMdl.c
+    ntos_io/IoPciBridgeWindows.c
     ntos_io/IoPciDevicePresent.c
     ntos_io/IoUsbDiskStress.c
     ntos_io/IoVolume.c
@@ -306,6 +307,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/IoDeviceFailedAdd_user.c
     ntos_io/IoDeviceObject_user.c
     ntos_io/IoDeviceRestart_user.c
+    ntos_io/IoPciBridgeWindows_user.c
     ntos_io/IoReadWrite_user.c
     ntos_io/IoRemovedChild_user.c
     ntos_io/NtfsDirIndex_user.c

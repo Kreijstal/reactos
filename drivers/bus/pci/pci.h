@@ -80,11 +80,13 @@ typedef struct _PDO_DEVICE_EXTENSION
 } PDO_DEVICE_EXTENSION, *PPDO_DEVICE_EXTENSION;
 
 /* An address range a bus forwards to its children (a _CRS producer window
- * of an ACPI host bridge) */
+ * of an ACPI host bridge, or a window of a PCI-to-PCI bridge) */
 typedef struct _PCI_BUS_WINDOW
 {
     // CmResourceTypePort or CmResourceTypeMemory
     UCHAR Type;
+    // The prefetchable memory window of a bridge, for prefetchable BARs only
+    BOOLEAN Prefetchable;
     // First and last bus address of the window
     ULONGLONG Start;
     ULONGLONG End;
