@@ -193,6 +193,12 @@ NTAPI
 EngpGetDisplayPDEV(
     _In_opt_ PUNICODE_STRING pustrDevice);
 
+/* The meta PDEV of the desktop that a display PDEV is part of, referenced */
+PPDEVOBJ
+NTAPI
+EngpGetDesktopMetaPDEV(
+    _In_ PPDEVOBJ ppdevDisplay);
+
 VOID
 NTAPI
 PDEVOBJ_vRelease(
