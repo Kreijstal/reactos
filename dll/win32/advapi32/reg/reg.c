@@ -3456,6 +3456,8 @@ Cleanup:
 }
 
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+
 /************************************************************************
  *  RegLoadAppKeyW
  *
@@ -3575,6 +3577,8 @@ RegLoadAppKeyA(LPCSTR lpFile,
     RtlFreeUnicodeString(&FileName);
     return ErrorCode;
 }
+
+#endif /* DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA */
 
 
 /************************************************************************
