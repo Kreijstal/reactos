@@ -862,6 +862,7 @@ bool ar9485_hw_phy_bringup(_Inout_ struct ath_hw *ah, _In_ u16 channel_mhz)
     ah->txchainmask = 1;
     ah->caps.rx_chainmask = 1;
     ah->caps.tx_chainmask = 1;
+    ar9003_hw_set_nf_limits(ah);
 
     /* Latched by __ath9k_hw_init() upstream; AR_WA is unreadable while
      * the chip sleeps, so every reset replays this copy. */

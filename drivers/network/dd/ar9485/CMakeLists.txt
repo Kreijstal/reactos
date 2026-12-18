@@ -102,6 +102,7 @@ list(APPEND SOURCE
     ath9k/hw_eeprom.c
     ath9k/hw_reset.c
     ath9k/hw_board.c
+    ath9k/hw_calib.c
     ath9k/hw_calib_tx.c
     ath9k/hw_txpower.c
     ath9k/hw_ar9002.c
@@ -109,6 +110,7 @@ list(APPEND SOURCE
     ar9485.h
     dot11frame.h
     linkmon.h
+    nfcal.h
     linux-compat.h
     ath9k/ath_reg.h
     ath9k/reg.h

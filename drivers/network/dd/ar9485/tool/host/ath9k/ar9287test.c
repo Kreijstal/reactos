@@ -66,6 +66,16 @@ static ULONG SrevValue;
 static ULONG EepromStatus;
 static unsigned WriteCount[BAR_LEN / 4];
 
+/* The AR9300-family AGC control register (AR9003_PHY_AGC_CONTROL).  Its
+ * noise-floor bit clears at once unless NfHold says the measurement is
+ * still running; the low 9 bits of every AR_PHY_CCA_0 write are logged,
+ * since the value the baseband was given is overwritten right after. */
+#define AR9003_AGC      0xa2c4
+#define AR_PHY_CCA_0    0x9e1c      /* ar9003_phy.h; clashes with ar9002_phy.h */
+static int NfHold;
+static int CcaLog[64];
+static int CcaLogCount;
+
 #define REG(off) Bar[(off) / 4]
 
 static ULONG Offset(volatile ULONG *Address)
@@ -105,6 +115,13 @@ void HostRegWrite(volatile ULONG *Address, ULONG Value)
          * complete instantly. */
         Value &= ~(AR_PHY_AGC_CONTROL_CAL | AR_PHY_AGC_CONTROL_NF);
     }
+    if (Off == AR9003_AGC && !NfHold)
+        Value &= ~(AR_PHY_AGC_CONTROL_CAL | AR_PHY_AGC_CONTROL_NF);
+    if (Off == AR_PHY_CCA_0 && CcaLogCount < 64)
+    {
+        int v = Value & 0x1ff;
+        CcaLog[CcaLogCount++] = ((v & 0x100) ? v - 0x200 : v) / 2;
+    }
     *Address = Value;
 }
 
@@ -121,6 +138,8 @@ static void ResetChip(ULONG Srev)
     memset(Bar, 0, sizeof(Bar));
     memset(WriteCount, 0, sizeof(WriteCount));
     SrevValue = Srev;
+    NfHold = 0;
+    CcaLogCount = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -524,6 +543,114 @@ static void TestDescriptors(void)
           "control/status bits");
 }
 
+/* ------------------------------------------------------------------ */
+/*  The AR9300-family long noise-floor calibration (#338)              */
+/* ------------------------------------------------------------------ */
+
+/* What the baseband measured: AR_PHY_CCA_0's minCCApwr field, 9-bit
+ * two's complement at bit 20. */
+static void SetMeasuredNf(int Nf)
+{
+    REG(AR_PHY_CCA_0) = (REG(AR_PHY_CCA_0) & ~0x1ff00000u) |
+                        (((ULONG)Nf & 0x1ff) << 20);
+}
+
+/* One pass; returns the value the baseband was loaded with, or 1 if no
+ * load happened. */
+static int NfPass(PAR9485_NFCAL Cal, int Nf)
+{
+    SetMeasuredNf(Nf);
+    CcaLogCount = 0;
+    CHECK(ar9485_hw_nfcal_periodic(Ctx, Cal), "periodic pass refused");
+    if (CcaLogCount == 0)
+        return 1;
+    /* Loaded value first, then the uncapped -50 for the next measurement. */
+    CHECK(CcaLogCount == 2 && CcaLog[1] == -50, "CCA writes %d, last %d",
+          CcaLogCount, CcaLog[CcaLogCount - 1]);
+    return CcaLog[0];
+}
+
+static void TestNoiseFloorCalibration(void)
+{
+    struct ath_hw *ah = Ctx;
+    AR9485_NFCAL Cal;
+    ULONG Agc;
+    int Loaded, i;
+    static const int Seq[] = { -100, -112, -96, -108, -104 };
+
+    memset(&Cal, 0, sizeof(Cal));
+
+    /* An AR9485 brought up on channel 1, the way ar9485_hw_phy_bringup()
+     * leaves the context. */
+    ResetChip(0);
+    ar9485_hw_attach(ah, Bar, BAR_LEN, 0x0032, AR_SREV_VERSION_9485, 1);
+    ah->channel_store.channel = 2412;
+    ah->curchan = &ah->channel_store;
+    ah->rxchainmask = 1;
+    ar9003_hw_set_nf_limits(ah);
+    CHECK(ah->nf_2g.max == -60 && ah->nf_2g.min == -125 &&
+          ah->nf_2g.nominal == -110, "AR9300 2 GHz NF limits");
+
+    /* The measurement is still running: nothing read, nothing loaded. */
+    REG(AR9003_AGC) = AR_PHY_AGC_CONTROL_NF | AR_PHY_AGC_CONTROL_ENABLE_NF;
+    NfHold = 1;
+    CHECK(NfPass(&Cal, -90) == 1, "loaded while the measurement ran");
+    CHECK(Cal.Pending == 1 && Cal.Loads == 0, "pending %u loads %u",
+          Cal.Pending, Cal.Loads);
+    CHECK(Cal.ChannelMHz == 2412 && Cal.Hist[0].Priv == -110,
+          "history not started on the channel at the nominal NF");
+    NfHold = 0;
+    REG(AR9003_AGC) = AR_PHY_AGC_CONTROL_ENABLE_NF;
+
+    /* The first FILTER_WINDOW readings are loaded as measured. */
+    for (i = 0; i < 5; i++)
+    {
+        Loaded = NfPass(&Cal, Seq[i]);
+        CHECK(Loaded == Seq[i], "reading %d: loaded %d, measured %d",
+              i, Loaded, Seq[i]);
+    }
+
+    /* Then the median of the last five: a loud reading (-70) replaces the
+     * oldest (-100), and -70 -96 -104 -108 -112 loads -104, not -70. */
+    Loaded = NfPass(&Cal, -70);
+    CHECK(Loaded == -104, "median after a spike: %d", Loaded);
+    CHECK(Cal.LastReading == -70 && Cal.LastLoaded == -104,
+          "last read %d loaded %d", Cal.LastReading, Cal.LastLoaded);
+
+    /* After a load the next measurement is started without letting the
+     * baseband adopt it (ath9k_hw_start_nfcal(ah, false)). */
+    Agc = REG(AR9003_AGC);
+    CHECK((Agc & AR_PHY_AGC_CONTROL_ENABLE_NF) &&
+          (Agc & AR_PHY_AGC_CONTROL_NO_UPDATE_NF), "AGC control 0x%x", Agc);
+
+    /* Sanitising: above the maximum is capped, below the minimum is
+     * replaced by the nominal value. */
+    NfPass(&Cal, -40);
+    CHECK(Cal.LastReading == -60, "-40 sanitised to %d", Cal.LastReading);
+    NfPass(&Cal, -127);
+    CHECK(Cal.LastReading == -110, "-127 sanitised to %d", Cal.LastReading);
+
+    /* A new channel starts its history over. */
+    ah->channel_store.channel = 2437;
+    Loaded = NfPass(&Cal, -99);
+    CHECK(Loaded == -99 && Cal.ChannelMHz == 2437 && Cal.Hist[0].Invalid == 4,
+          "new channel: loaded %d invalid %u", Loaded, Cal.Hist[0].Invalid);
+
+    /* The load never completes: no -50 over it, counted as a timeout. */
+    NfHold = 1;
+    SetMeasuredNf(-101);
+    REG(AR9003_AGC) = AR_PHY_AGC_CONTROL_ENABLE_NF;     /* measurement done */
+    CcaLogCount = 0;
+    i = Cal.LoadTimeouts;
+    ar9485_hw_nfcal_periodic(Ctx, &Cal);
+    CHECK(Cal.LoadTimeouts == (unsigned)i + 1 && CcaLogCount == 1,
+          "timeouts %u, CCA writes %d", Cal.LoadTimeouts, CcaLogCount);
+    NfHold = 0;
+
+    CHECK(Cal.Runs == 11 && Cal.Loads == 9, "runs %u loads %u",
+          Cal.Runs, Cal.Loads);
+}
+
 /* ar9287test -eeprom FILE [open]: write the synthetic EEPROM -- the image
  * the checks above validate, closed-loop unless "open" -- as the 0x400
  * little-endian words the AR_EEPROM_STATUS_DATA window serves, for the
@@ -558,6 +685,7 @@ int main(int argc, char **argv)
     TestChannels();
     TestTxPowerAndBoard();
     TestDescriptors();
+    TestNoiseFloorCalibration();
 
     printf("ar9287test: %d checks, %d failures (%llu us of simulated stall)\n",
            Checks, Failures, HostStalledMicroseconds);

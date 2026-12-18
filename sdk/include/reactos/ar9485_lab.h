@@ -256,7 +256,7 @@ typedef struct _AR9485LAB_INFO
 #define IOCTL_AR9485LAB_READ_LOG \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x905, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-#define AR9485LAB_LINK_STATUS_VERSION   1
+#define AR9485LAB_LINK_STATUS_VERSION   2
 
 typedef struct _AR9485LAB_LINK_STATUS
 {
@@ -302,6 +302,13 @@ typedef struct _AR9485LAB_LINK_STATUS
     ULONG LinksLost;
     ULONG LastLostReason;       /* AR9485_LINKMON_LOST_* */
     ULONG PeerDisconnects;      /* deauth/disassoc from the AP */
+    /* Long noise-floor calibration (nfcal.h), since load.  dBm, chain 0. */
+    ULONG NfCalRuns;
+    ULONG NfCalPending;         /* measurement still running at the pass */
+    ULONG NfCalLoads;
+    ULONG NfCalLoadTimeouts;
+    LONG NfLastReading;
+    LONG NfLastLoaded;
 } AR9485LAB_LINK_STATUS, *PAR9485LAB_LINK_STATUS;
 
 #define AR9485LAB_INFO_CLAIMED          0x00000001

@@ -24,6 +24,7 @@
 #include "reg.h"
 #include "ar9003_eeprom_min.h"
 #include "eeprom_ar9287.h"
+#include "../nfcal.h"
 #include "hw_info.h"
 
 /* Neither baseband register map is included here: ar9002_phy.h and
@@ -504,6 +505,12 @@ bool ar9002_hw_context_init(struct ath_hw *ah);
 bool ar9002_hw_phy_bringup(struct ath_hw *ah, u16 channel_mhz);
 bool ar9002_hw_get_macaddr(struct ath_hw *ah, u8 *mac);
 bool ar9287_hw_eeprom_restore(struct ath_hw *ah);  /* eeprom_ar9287.c */
+
+/* hw_calib.c: the AR9300-family noise-floor limits and CCA registers, and
+ * one periodic (long) noise-floor calibration pass over the miniport's
+ * history (../nfcal.h). */
+void ar9003_hw_set_nf_limits(struct ath_hw *ah);
+bool ar9485_hw_nfcal_periodic(_Inout_ void *hwctx, _Inout_ PAR9485_NFCAL cal);
 
 /* Fill *info from an initialised context (hw_reset.c). */
 bool ar9485_hw_query_info(_In_ void *hwctx, _Out_ PAR9485_HW_INFO info);

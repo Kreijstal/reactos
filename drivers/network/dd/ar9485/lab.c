@@ -641,6 +641,12 @@ LabFillLinkStatus(_Out_ PAR9485LAB_LINK_STATUS S)
     S->LinksLost = M->LinksLost;
     S->LastLostReason = M->LastLostReason;
     S->PeerDisconnects = A->PeerDisconnects;
+    S->NfCalRuns = A->NfCal.Runs;
+    S->NfCalPending = A->NfCal.Pending;
+    S->NfCalLoads = A->NfCal.Loads;
+    S->NfCalLoadTimeouts = A->NfCal.LoadTimeouts;
+    S->NfLastReading = A->NfCal.LastReading;
+    S->NfLastLoaded = A->NfCal.LastLoaded;
 }
 
 static NTSTATUS

@@ -264,6 +264,9 @@ PrintLinkStatus(void)
     Emit("GTK installs=%lu slots=0x%lx last_id=%lu rx_unknown_id=%lu\n",
          S.GroupKeyInstalls, S.GroupKeyMask, S.LastGroupKeyId,
          S.RxGroupUnknownKeyId);
+    Emit("NFCAL runs=%lu pending=%lu loads=%lu timeouts=%lu read=%ld loaded=%ld\n",
+         S.NfCalRuns, S.NfCalPending, S.NfCalLoads, S.NfCalLoadTimeouts,
+         S.NfLastReading, S.NfLastLoaded);
     return 0;
 }
 

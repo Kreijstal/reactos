@@ -1574,6 +1574,9 @@ AR9485DoConnect(_In_ PAR9485_ADAPTER Adapter)
      * the traffic-indication map. */
     AR9485WriteAssociationId(Adapter);
     AR9485LinkMonReset(&Adapter->LinkMon, KeQueryInterruptTime());
+    /* The bring-up just measured the noise floor; the first long
+     * calibration reads it one interval from now. */
+    Adapter->LastLongCal = KeQueryInterruptTime();
     Adapter->MlmeState = AR9485MlmeAssociated;
 
     DPRINT1("AR9485: associated with %02x:%02x:%02x:%02x:%02x:%02x, AID %u\n",
@@ -1683,6 +1686,37 @@ AR9485MonitorLink(_In_ PAR9485_ADAPTER Adapter)
     }
 }
 
+/*
+ * ath_ani_calibrate()'s long calibration, while associated: every
+ * AR9485_NF_LONGCAL_MS, read the noise floor the baseband measured, load
+ * the median of the recent ones and start the next measurement
+ * (ath9k/hw_calib.c).  Without it the CCA threshold stays what the join
+ * measured for as long as the link lives (#338).
+ */
+static VOID
+AR9485LongCalibration(_In_ PAR9485_ADAPTER Adapter)
+{
+    PAR9485_NFCAL Cal = &Adapter->NfCal;
+    ULONG64 Now = KeQueryInterruptTime();
+    ULONG Timeouts = Cal->LoadTimeouts;
+
+    if (Now - Adapter->LastLongCal < (ULONG64)AR9485_NF_LONGCAL_MS * 10000ULL)
+        return;
+    Adapter->LastLongCal = Now;
+
+    if (!ar9485_hw_nfcal_periodic(Adapter->HwContext, Cal))
+        return;
+
+    /* One line per ~10 minutes, plus every load that timed out. */
+    if (Cal->LoadTimeouts != Timeouts || (Cal->Runs % 20) == 1)
+    {
+        DPRINT1("AR9485: nfcal #%u: read %d loaded %d dBm (loads %u, pending %u, "
+                "timeouts %u)\n",
+                Cal->Runs, Cal->LastReading, Cal->LastLoaded, Cal->Loads,
+                Cal->Pending, Cal->LoadTimeouts);
+    }
+}
+
 /* ================================================================== *
  *  The chip worker
  * ================================================================== */
@@ -1785,6 +1819,8 @@ AR9485ChipWorker(_In_ PVOID Context)
             else if (Adapter->MlmeState == AR9485MlmeAssociated)
             {
                 AR9485MonitorLink(Adapter);
+                if (Adapter->MlmeState == AR9485MlmeAssociated)
+                    AR9485LongCalibration(Adapter);
             }
         }
 
