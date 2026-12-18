@@ -79,7 +79,7 @@ copy(TCHAR source[MAX_PATH],
             NULL, OPEN_EXISTING, 0, NULL);
         if (hFileSrc == INVALID_HANDLE_VALUE)
         {
-            ConOutResPrintf(STRING_COPY_ERROR1, source);
+            ConErrResPrintf(STRING_COPY_ERROR1, source);
             nErrorLevel = 1;
             return 0;
         }
@@ -106,7 +106,7 @@ copy(TCHAR source[MAX_PATH],
         NULL, OPEN_EXISTING, 0, NULL);
     if (hFileSrc == INVALID_HANDLE_VALUE)
     {
-        ConOutResPrintf(STRING_COPY_ERROR1, source);
+        ConErrResPrintf(STRING_COPY_ERROR1, source);
         nErrorLevel = 1;
         return 0;
     }
@@ -195,7 +195,7 @@ copy(TCHAR source[MAX_PATH],
     if (hFileDest == INVALID_HANDLE_VALUE)
     {
         CloseHandle (hFileSrc);
-        ConOutResPuts(STRING_ERROR_PATH_NOT_FOUND);
+        ConErrResPuts(STRING_ERROR_PATH_NOT_FOUND);
         nErrorLevel = 1;
         return 0;
     }
@@ -206,7 +206,7 @@ copy(TCHAR source[MAX_PATH],
     {
         CloseHandle (hFileDest);
         CloseHandle (hFileSrc);
-        ConOutResPuts(STRING_ERROR_OUT_OF_MEMORY);
+        ConErrResPuts(STRING_ERROR_OUT_OF_MEMORY);
         nErrorLevel = 1;
         return 0;
     }
@@ -231,7 +231,7 @@ copy(TCHAR source[MAX_PATH],
         WriteFile (hFileDest, buffer, dwRead, &dwWritten, NULL);
         if (dwWritten != dwRead || CheckCtrlBreak(BREAK_INPUT))
         {
-            ConOutResPuts(STRING_COPY_ERROR3);
+            ConErrResPuts(STRING_COPY_ERROR3);
 
             VirtualFree (buffer, 0, MEM_RELEASE);
             CloseHandle (hFileDest);
@@ -710,7 +710,7 @@ INT cmd_copy(LPTSTR param)
         if ((szSrcPath[1] == _T(':')) && (szSrcPath[2] == _T('\0')))
         {
             ConOutPrintf(_T("%s\n"), szSrcPath);
-            ConOutFormatMessage(ERROR_FILE_NOT_FOUND, szSrcPath);
+            ConErrFormatMessage(ERROR_FILE_NOT_FOUND, szSrcPath);
             nErrorLevel = 1;
             break;
         }
@@ -751,7 +751,7 @@ INT cmd_copy(LPTSTR param)
             if (bMultipleSource)
                 ConOutPrintf(_T("%s\n"), szSrcPath);
 
-            ConOutFormatMessage(GetLastError(), szSrcPath);
+            ConErrFormatMessage(GetLastError(), szSrcPath);
             freep(arg);
             nErrorLevel = 1;
             return 1;
@@ -796,7 +796,7 @@ INT cmd_copy(LPTSTR param)
                 !IsExistingDirectory(tmpDestPath))
             {
                 FindClose(hFile);
-                ConOutFormatMessage(GetLastError(), szSrcPath);
+                ConErrFormatMessage(GetLastError(), szSrcPath);
                 freep(arg);
                 nErrorLevel = 1;
                 return 1;
@@ -834,7 +834,7 @@ INT cmd_copy(LPTSTR param)
             /* Check to see if the file is the same file */
             if (!bTouch && !_tcscmp(tmpSrcPath, tmpDestPath))
             {
-                ConOutResPrintf(STRING_COPY_ERROR2);
+                ConErrResPrintf(STRING_COPY_ERROR2);
 
                 nErrorLevel = 1;
                 break;
@@ -860,8 +860,8 @@ INT cmd_copy(LPTSTR param)
             else
             {
                 /* print out the error message */
-                ConOutResPrintf(STRING_COPY_ERROR3);
-                ConOutFormatMessage (GetLastError(), szSrcPath);
+                ConErrResPrintf(STRING_COPY_ERROR3);
+                ConErrFormatMessage (GetLastError(), szSrcPath);
                 nErrorLevel = 1;
             }
 
