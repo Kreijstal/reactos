@@ -72,11 +72,10 @@ IntGdiPolygon(PDC    dc,
             DestRect.bottom   = max(DestRect.bottom, Points[CurrentPoint].y);
         }
 
-        if (pdcattr->ulDirty_ & (DIRTY_FILL | DC_BRUSH_DIRTY))
-            DC_vUpdateFillBrush(dc);
-
-        if (pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
-            DC_vUpdateLineBrush(dc);
+        /* Lock the device and take the surface it has now, which a
+         * display DC from before a mode change does not hold yet; this
+         * also realizes the brushes for it */
+        DC_vPrepareDCsForBlit(dc, &DestRect, NULL, NULL);
 
         /* Special locking order to avoid lock-ups */
         pbrFill = dc->dclevel.pbrFill;
@@ -85,6 +84,7 @@ IntGdiPolygon(PDC    dc,
         if (psurf == NULL)
         {
             /* Memory DC without a bitmap selected, nothing to do. */
+            DC_vFinishBlit(dc, NULL);
             return TRUE;
         }
 
@@ -172,6 +172,8 @@ IntGdiPolygon(PDC    dc,
                 }
             }
         }
+
+        DC_vFinishBlit(dc, NULL);
     }
 
     return ret;
@@ -525,12 +527,7 @@ NtGdiPolyPolyDraw( IN HDC hDC,
     switch (iFunc)
     {
         case GdiPolyPolygon:
-            /* Polygon is the only worker here that expects its caller to
-             * bracket direct-surface access. The line and Bezier workers
-             * prepare their own draw interval. */
-            DC_vPrepareDCsForBlit(dc, NULL, NULL, NULL);
             Ret = IntGdiPolyPolygon(dc, SafePoints, SafeCounts, Count);
-            DC_vFinishBlit(dc, NULL);
             break;
         case GdiPolyPolyLine:
             Ret = IntGdiPolyPolyline(dc, SafePoints, SafeCounts, Count);
