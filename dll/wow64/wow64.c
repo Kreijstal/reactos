@@ -24,8 +24,6 @@ typedef MEMORY_BASIC_INFORMATION32 *PMEMORY_BASIC_INFORMATION32;
 
 #ifndef _M_ARM64
 /* PEB Data */
-static USHORT UnicodeCopy[2048]; /* ??? */
-static UCHAR AnsiCopy[65536], OemCopy[65536]; /* ??? */
 static ULONG_PTR FixmeProcessHeaps[100]; /* FIXME */
 static BYTE UnicodeData[8192]; /* ??? */
 
@@ -1749,20 +1747,6 @@ Wow64IoApcRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBlock, ULONG Reserved)
     RtlFreeHeap(RtlGetProcessHeap(), 0, Apc);
     Wow64CallApc32(Copy.Routine, Copy.Context, Copy.IoStatusBlock, Reserved);
 }
-
-static
-VOID
-SetupNls(PPEB Peb, 
-         PPEB32 WowPeb)
-{
-    /* CHECKME */
-    WowPeb->OemCodePageData = PtrToUlong(&OemCopy);
-    WowPeb->AnsiCodePageData = PtrToUlong(&AnsiCopy);
-    WowPeb->UnicodeCaseTableData = PtrToUlong(&UnicodeCopy);
-    RtlCopyMemory(&OemCopy, Peb->OemCodePageData, sizeof(OemCopy));
-    RtlCopyMemory(&AnsiCopy, Peb->AnsiCodePageData, sizeof(AnsiCopy));
-    RtlCopyMemory(&UnicodeCopy, Peb->UnicodeCaseTableData, sizeof(UnicodeCopy));
-}
 #endif
 
 /*
@@ -1940,8 +1924,7 @@ Wow64InitProcess(PCONTEXT pContext)
     WowPeb->NumberOfProcessors = Peb->NumberOfProcessors;
     
     /* Set up codepage translation data */
-#ifdef _M_ARM64
-    /* MmCreatePeb maps the read-only tables in the guest address range. */
+    /* MmCreatePeb maps the read-only tables in the 32-bit address range. */
     if ((ULONG_PTR)Peb->OemCodePageData > MAXULONG ||
         (ULONG_PTR)Peb->AnsiCodePageData > MAXULONG ||
         (ULONG_PTR)Peb->UnicodeCaseTableData > MAXULONG)
@@ -1949,9 +1932,6 @@ Wow64InitProcess(PCONTEXT pContext)
     WowPeb->OemCodePageData = PtrToUlong(Peb->OemCodePageData);
     WowPeb->AnsiCodePageData = PtrToUlong(Peb->AnsiCodePageData);
     WowPeb->UnicodeCaseTableData = PtrToUlong(Peb->UnicodeCaseTableData);
-#else
-    SetupNls(Peb, WowPeb);
-#endif
     
 #ifndef _M_ARM64
     /* Change image path name */
