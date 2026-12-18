@@ -92,3 +92,111 @@ LogicalToPhysicalPoint(
     UNIMPLEMENTED;
     return TRUE;
 }
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+PhysicalToLogicalPoint(
+    _In_ HWND hwnd,
+    _Inout_ POINT *point)
+{
+    /* ReactOS does not virtualize the DPI: logical and physical are the same */
+    UNREFERENCED_PARAMETER(hwnd);
+    UNREFERENCED_PARAMETER(point);
+    return TRUE;
+}
+
+/* MulDiv, which is kernel32's and user32_vista does not import */
+static
+LONG
+ScaleCoordinate(
+    _In_ LONG Value,
+    _In_ UINT To,
+    _In_ UINT From)
+{
+    LONGLONG Result = (LONGLONG)Value * To;
+
+    Result += (Result >= 0) ? (LONGLONG)(From / 2) : -(LONGLONG)(From / 2);
+    return (LONG)(Result / (LONGLONG)From);
+}
+
+/* The DPI of the monitor of a window, the physical one */
+static
+UINT
+GetWindowMonitorDpi(
+    _In_ HWND hwnd)
+{
+    UINT x, y;
+
+    if (!GetDpiForMonitorInternal(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), 0, &x, &y))
+        return GetDpiForSystem();
+    return y;
+}
+
+static
+BOOL
+PointInWindowRect(
+    _In_ HWND hwnd,
+    _In_ const POINT *point)
+{
+    RECT rect;
+
+    /* Windows checks the point against the window rect as the thread sees it,
+     * edges included */
+    if (!GetWindowRect(hwnd, &rect))
+        return FALSE;
+    return point->x >= rect.left && point->y >= rect.top &&
+           point->x <= rect.right && point->y <= rect.bottom;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+LogicalToPhysicalPointForPerMonitorDPI(
+    _In_ HWND hwnd,
+    _Inout_ POINT *point)
+{
+    UINT WindowDpi, MonitorDpi;
+
+    if (!PointInWindowRect(hwnd, point))
+        return FALSE;
+
+    WindowDpi = GetDpiForWindow(hwnd);
+    MonitorDpi = GetWindowMonitorDpi(hwnd);
+    if (WindowDpi != 0 && MonitorDpi != 0 && WindowDpi != MonitorDpi)
+    {
+        point->x = ScaleCoordinate(point->x, MonitorDpi, WindowDpi);
+        point->y = ScaleCoordinate(point->y, MonitorDpi, WindowDpi);
+    }
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+PhysicalToLogicalPointForPerMonitorDPI(
+    _In_ HWND hwnd,
+    _Inout_ POINT *point)
+{
+    UINT WindowDpi, MonitorDpi;
+
+    /* Windows checks against the physical window rect; without DPI
+     * virtualization that is the one GetWindowRect returns */
+    if (!PointInWindowRect(hwnd, point))
+        return FALSE;
+
+    WindowDpi = GetDpiForWindow(hwnd);
+    MonitorDpi = GetWindowMonitorDpi(hwnd);
+    if (WindowDpi != 0 && MonitorDpi != 0 && WindowDpi != MonitorDpi)
+    {
+        point->x = ScaleCoordinate(point->x, WindowDpi, MonitorDpi);
+        point->y = ScaleCoordinate(point->y, WindowDpi, MonitorDpi);
+    }
+    return TRUE;
+}
