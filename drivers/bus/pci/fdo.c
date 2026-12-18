@@ -1095,8 +1095,9 @@ FdoPnpControl(
             break;
 
         case IRP_MN_QUERY_INTERFACE:
-            if (IsEqualGUID(IrpSp->Parameters.QueryInterface.InterfaceType,
-                            &GUID_ARBITER_INTERFACE_STANDARD))
+            if (RtlCompareMemory(IrpSp->Parameters.QueryInterface.InterfaceType,
+                                 &GUID_ARBITER_INTERFACE_STANDARD,
+                                 sizeof(GUID)) == sizeof(GUID))
             {
                 /* The arbiters are of this bus, not of the device below */
                 Status = PciQueryArbiterInterface(DeviceExtension, IrpSp);
