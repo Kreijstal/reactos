@@ -911,6 +911,8 @@ MiniLocateDevice(
 
     KeAcquireSpinLock(&AdapterListLock, &OldIrql);
     {
+        PLOGICAL_ADAPTER Native80211 = NULL;
+
         CurrentEntry = AdapterListHead.Flink;
 
         while (CurrentEntry != &AdapterListHead)
@@ -925,12 +927,22 @@ MiniLocateDevice(
              * right now and I'd rather use a working API than reimplement it here */
             if (RtlCompareUnicodeString(AdapterName, &Adapter->NdisMiniportBlock.MiniportName, TRUE) == 0)
             {
-                break;
+                /* A native 802.11 miniport shares its name with the 802.3
+                 * instance nwifi presents above it (Ndis6CreateImInstance),
+                 * as the Native Wi-Fi filter does on Windows: whoever opens
+                 * the adapter by name gets the 802.3 one. */
+                if (Adapter->NdisMiniportBlock.MediaType != NdisMediumNative802_11)
+                    break;
+                if (Native80211 == NULL)
+                    Native80211 = Adapter;
             }
 
             Adapter = NULL;
             CurrentEntry = CurrentEntry->Flink;
         }
+
+        if (Adapter == NULL)
+            Adapter = Native80211;
     }
     KeReleaseSpinLock(&AdapterListLock, OldIrql);
 

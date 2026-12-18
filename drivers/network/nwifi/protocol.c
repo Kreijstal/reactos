@@ -317,6 +317,8 @@ NwifiBindAdapterEx(
         }
         RtlCopyMemory(Adapter->LowerDeviceNameStore.Buffer,
                       BindParameters->AdapterName->Buffer, NameBytes);
+        /* NdisIMInitializeDeviceInstanceEx takes it as a C string too */
+        Adapter->LowerDeviceNameStore.Buffer[NameBytes / sizeof(WCHAR)] = UNICODE_NULL;
         Adapter->LowerDeviceNameStore.Length = (USHORT)NameBytes;
         Adapter->LowerDeviceNameStore.MaximumLength = (USHORT)(NameBytes + sizeof(WCHAR));
         Adapter->LowerDeviceName = &Adapter->LowerDeviceNameStore;
@@ -449,22 +451,25 @@ NwifiBindAdapterEx(
     NdisReleaseSpinLock(&gNwifi.AdapterLock);
 
 #ifndef NWIFI_NDIS26
-    /* Create the paired upper virtual miniport; NDIS responds by calling
+    /*
+     * Create the paired upper virtual miniport; NDIS responds by calling
      * NwifiMiniportInitializeEx, which recovers this NWIFI_ADAPTER via
-     * NdisIMGetDeviceContext. */
+     * NdisIMGetDeviceContext.  The upper miniport takes the lower adapter's own name,
+     * \Device\{NetCfgInstanceId}: on Windows the Native Wi-Fi filter sits
+     * inside the miniport's stack, so the interface protocols bind keeps
+     * the adapter's identity -- its connection name, its Tcpip interface
+     * key, one per NIC.  NDIS leaves the device object name with the lower
+     * adapter and hands the 802.3 instance to whoever opens the name.
+     */
+    if (Adapter->LowerDeviceName != NULL)
     {
-        /*
-         * The upper miniport needs a device name distinct from the lower
-         * adapter's FDO.  A fixed GUID name lets the registry pre-bind tcpip
-         * to it (one instance; another dot11 NIC would need a distinct GUID).
-         */
-        static const WCHAR NwifiUpperName[] =
-            L"\\Device\\{B1D2C3E4-5F6A-4B8C-9D0E-02524F535731}";
-        NDIS_STRING UpperName;
-        RtlInitUnicodeString(&UpperName, NwifiUpperName);
         Status = NdisIMInitializeDeviceInstanceEx(gNwifi.MiniportDriverHandle,
-                                                  &UpperName,
+                                                  Adapter->LowerDeviceName,
                                                   (NDIS_HANDLE)Adapter);
+    }
+    else
+    {
+        Status = NDIS_STATUS_ADAPTER_NOT_FOUND;
     }
     if (Status != NDIS_STATUS_SUCCESS)
     {

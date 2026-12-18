@@ -767,7 +767,7 @@ Ndis6DispatchPnp(
                 {
                     extern VOID Ndis6BindAllProtocolsToAdapter(PLOGICAL_ADAPTER);
                     extern VOID Ndis6AttachFiltersToAdapter(PLOGICAL_ADAPTER);
-                    extern VOID Ndis6ImSeedTcpipRegistry(PCUNICODE_STRING);
+                    extern VOID Ndis6ImSeedTcpipRegistry(PCUNICODE_STRING, BOOLEAN);
                     extern NDIS_STATUS Ndis6CallMiniportRestartEx(PLOGICAL_ADAPTER);
                     extern VOID ndisRebindAllProtocols(VOID);
 
@@ -785,8 +785,12 @@ Ndis6DispatchPnp(
                      * NdisIMInitializeDeviceInstanceEx. */
                     if (!(Ext != NULL && Ext->GeneralAttrsValid &&
                           Ext->GeneralAttrs.MediaType == NdisMediumNative802_11))
+                        /* The class key is the device's own, written by
+                         * the class installer (Ndis6ReadExportName read the
+                         * name from it): seed only Tcpip's side, so the
+                         * NetCfgInstanceId stays unique. */
                         Ndis6ImSeedTcpipRegistry(
-                            &Adapter->NdisMiniportBlock.MiniportName);
+                            &Adapter->NdisMiniportBlock.MiniportName, FALSE);
 
                     Ndis6CallMiniportRestartEx(Adapter);
 
