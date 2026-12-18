@@ -541,6 +541,71 @@ TestNegativePosition(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *p
     CheckDesktop(2, "restored");
 }
 
+/* A display on the desktop moves now to the place given, without the registry.
+ * As on Windows (user32_winetest monitor), it then touches the primary
+ * display and does not overlap it, moving the least it can to get there. */
+static void
+TestDynamicPosition(PCWSTR pszSecondary, const DEVMODEW *pdmOrig, const RECT *prcOrig)
+{
+    LONG cx = (LONG)pdmOrig->dmPelsWidth, cy = (LONG)pdmOrig->dmPelsHeight, cxPrimary;
+    static const POINT pt0 = { 0, 0 };
+    MONITORINFO miPrimary;
+    DEVMODEW dm;
+    RECT rc;
+    UINT i;
+    LONG lRet;
+    struct { LONG x, y, xExpected, yExpected; const char *pszWhat; } aPlaces[13];
+
+    ZeroMemory(&miPrimary, sizeof(miPrimary));
+    miPrimary.cbSize = sizeof(miPrimary);
+    ok(GetMonitorInfoW(MonitorFromPoint(pt0, MONITOR_DEFAULTTOPRIMARY), &miPrimary), "GetMonitorInfo failed\n");
+    cxPrimary = miPrimary.rcMonitor.right;
+
+#define PLACE(n, x_, y_, xe, ye, what) \
+    aPlaces[n].x = (x_); aPlaces[n].y = (y_); aPlaces[n].xExpected = (xe); aPlaces[n].yExpected = (ye); aPlaces[n].pszWhat = (what)
+    PLACE(0, cxPrimary / 2, miPrimary.rcMonitor.bottom, cxPrimary / 2, miPrimary.rcMonitor.bottom, "below, x offset");
+    PLACE(1, -cx, miPrimary.rcMonitor.bottom / 2, -cx, miPrimary.rcMonitor.bottom / 2, "left, y offset");
+    PLACE(2, cxPrimary / 2, -cy, cxPrimary / 2, -cy, "above, x offset");
+    PLACE(3, cxPrimary, miPrimary.rcMonitor.bottom / 2, cxPrimary, miPrimary.rcMonitor.bottom / 2, "right, y offset");
+    PLACE(4, 0, miPrimary.rcMonitor.bottom, 0, miPrimary.rcMonitor.bottom, "below");
+    PLACE(5, -cx, 0, -cx, 0, "left");
+    PLACE(6, 0, -cy, 0, -cy, "above");
+    PLACE(7, cxPrimary, 0, cxPrimary, 0, "right");
+    PLACE(8, -cx + 1, 0, -cx, 0, "overlapping on the left");
+    PLACE(9, cxPrimary + 1, 0, cxPrimary, 0, "with a gap on the right");
+    PLACE(10, cxPrimary - 1, 0, cxPrimary, 0, "overlapping on the right");
+    PLACE(11, -cx, -cy, -cx, -cy, "corner to corner");
+    PLACE(12, -cx - 10, -cy - 10, -cx, -cy, "off the corner");
+#undef PLACE
+
+    for (i = 0; i < ARRAYSIZE(aPlaces); i++)
+    {
+        dm = *pdmOrig;
+        dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+        dm.dmPosition.x = aPlaces[i].x;
+        dm.dmPosition.y = aPlaces[i].y;
+        lRet = ChangeDisplaySettingsExW(pszSecondary, &dm, NULL, CDS_RESET, NULL);
+        ok(lRet == DISP_CHANGE_SUCCESSFUL, "%s: ChangeDisplaySettingsEx returned %ld\n", aPlaces[i].pszWhat, lRet);
+
+        ZeroMemory(&dm, sizeof(dm));
+        dm.dmSize = sizeof(dm);
+        ok(EnumDisplaySettingsW(pszSecondary, ENUM_CURRENT_SETTINGS, &dm), "%s: no current mode\n", aPlaces[i].pszWhat);
+        ok(dm.dmPosition.x == aPlaces[i].xExpected && dm.dmPosition.y == aPlaces[i].yExpected,
+           "%s: at (%ld,%ld), expected (%ld,%ld)\n", aPlaces[i].pszWhat, dm.dmPosition.x, dm.dmPosition.y,
+           aPlaces[i].xExpected, aPlaces[i].yExpected);
+        SetRect(&rc, 0, 0, 0, 0);
+        ok(FindMonitor(pszSecondary, &rc, NULL) && rc.left == aPlaces[i].xExpected && rc.top == aPlaces[i].yExpected,
+           "%s: monitor %s\n", aPlaces[i].pszWhat, wine_dbgstr_rect(&rc));
+    }
+
+    /* The registry did not change: applying it puts the display back */
+    lRet = ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+    ok(lRet == DISP_CHANGE_SUCCESSFUL, "Applying the registry returned %ld\n", lRet);
+    ok(FindMonitor(pszSecondary, &rc, NULL) && EqualRect(&rc, prcOrig), "Back to monitor %s, expected %s\n",
+       wine_dbgstr_rect(&rc), wine_dbgstr_rect(prcOrig));
+    CheckDesktop(2, "dynamic position");
+}
+
 START_TEST(MultiDisplayChange)
 {
     DISPLAY_DEVICEW dd;
@@ -582,4 +647,5 @@ START_TEST(MultiDisplayChange)
     TestDetachAttach(szSecondary, &dmOrig, &rcOrig);
     TestDynamicDetachAttach(szSecondary, &dmOrig, &rcOrig);
     TestNegativePosition(szSecondary, &dmOrig, &rcOrig);
+    TestDynamicPosition(szSecondary, &dmOrig, &rcOrig);
 }
