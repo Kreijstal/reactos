@@ -779,8 +779,9 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
         }
 #endif
 
-#if defined(_M_ARM64) && defined(BUILD_WOW64_ENABLED)
-        /* Use the trusted image section metadata before sizing the PEB/TEB pair. */
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        /* Use the trusted image section metadata before sizing the PEB/TEB pair
+           and mapping the NLS tables, which a WoW64 process needs below 2 GB. */
         if (SectionObject->u.Flags.Image &&
             ((PMM_IMAGE_SECTION_OBJECT)SectionObject->Segment)->ImageInformation.Machine ==
             IMAGE_FILE_MACHINE_I386)
