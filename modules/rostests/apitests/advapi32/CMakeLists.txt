@@ -15,6 +15,7 @@ list(APPEND SOURCE
     RegCreateKeyEx.c
     RegEnumKey.c
     RegEnumValueW.c
+    RegLoadAppKey.c
     RegOpenKeyExW.c
     RegQueryInfoKey.c
     RegQueryValueExW.c

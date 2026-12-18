@@ -1913,6 +1913,23 @@ CmpBuildHashStackAndLookupCache(
     return Status;
 }
 
+/*
+ * An application hive (RegLoadAppKey) is only reached from user mode through
+ * a key of it, never by name from outside it (\REGISTRY\A\...): as on Windows
+ * that is access denied.
+ */
+FORCEINLINE
+BOOLEAN
+CmpIsAppHiveEnteredByName(
+    _In_ PHHIVE StartHive,
+    _In_ PHHIVE Hive,
+    _In_ KPROCESSOR_MODE AccessMode)
+{
+    return (AccessMode != KernelMode) &&
+           (Hive != StartHive) &&
+           (((PCMHIVE)Hive)->Flags & CM_CMHIVE_FLAG_APP_HIVE);
+}
+
 NTSTATUS
 NTAPI
 CmpParseKey(IN PVOID ParseObject,
@@ -1940,6 +1957,7 @@ CmpParseKey(IN PVOID ParseObject,
     PULONG LockedKcbs;
     BOOLEAN IsKeyCached = FALSE;
     BOOLEAN Result, Last;
+    PHHIVE StartHive;
     PAGED_CODE();
 
     /* Loop path separators at the end */
@@ -1969,6 +1987,9 @@ CmpParseKey(IN PVOID ParseObject,
 
     /* Sanity check */
     ASSERT(Kcb != NULL);
+
+    /* The hive the name is relative to */
+    StartHive = Kcb->KeyHive;
 
     /* Fail if the key was marked as deleted */
     if (Kcb->Delete)
@@ -2148,6 +2169,12 @@ CmpParseKey(IN PVOID ParseObject,
                         }
 
 KeyCachedOpenNow:
+                        if (CmpIsAppHiveEnteredByName(StartHive, Hive, AccessMode))
+                        {
+                            Status = STATUS_ACCESS_DENIED;
+                            break;
+                        }
+
                         /* Do the open */
                         Status = CmpDoOpen(Hive,
                                            Cell,
@@ -2242,6 +2269,11 @@ KeyCachedOpenNow:
                             /* Creating keys in the master hive is not allowed */
                             Status = STATUS_INVALID_PARAMETER;
                         }
+                        else if (CmpIsAppHiveEnteredByName(StartHive, Hive, AccessMode))
+                        {
+                            Status = STATUS_ACCESS_DENIED;
+                            break;
+                        }
                         else
                         {
                             /* Do the create */
@@ -2333,6 +2365,12 @@ KeyCachedOpenNow:
                     Status = STATUS_INSUFFICIENT_RESOURCES;
                     break;
                 }
+            }
+
+            if (CmpIsAppHiveEnteredByName(StartHive, Hive, AccessMode))
+            {
+                Status = STATUS_ACCESS_DENIED;
+                break;
             }
 
             /* Do the open */

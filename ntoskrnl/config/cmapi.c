@@ -2179,6 +2179,101 @@ CmFlushKey(IN PCM_KEY_CONTROL_BLOCK Kcb,
     return Status;
 }
 
+/*
+ * An application hive (RegLoadAppKey) of the file is loaded already: give a
+ * key of its root, as Windows shares the hive. Unless it, or the new load, is
+ * private to a process (REG_PROCESS_PRIVATE): such a hive is not loaded twice.
+ */
+static
+NTSTATUS
+CmpOpenLoadedAppHive(
+    _In_ PCUNICODE_STRING FileName,
+    _In_ ULONG Flags,
+    _Out_ PCM_KEY_BODY *KeyBody)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    UNICODE_STRING RootPath = {0};
+    PLIST_ENTRY NextEntry;
+    PCMHIVE Hive;
+    HANDLE Handle;
+    NTSTATUS Status = STATUS_OBJECT_NAME_NOT_FOUND;
+
+    *KeyBody = NULL;
+
+    CmpLockRegistry();
+    ExAcquirePushLockShared(&CmpHiveListHeadLock);
+
+    for (NextEntry = CmpHiveListHead.Flink;
+         NextEntry != &CmpHiveListHead;
+         NextEntry = NextEntry->Flink)
+    {
+        Hive = CONTAINING_RECORD(NextEntry, CMHIVE, HiveList);
+
+        if (!(Hive->Flags & CM_CMHIVE_FLAG_APP_HIVE) ||
+            (Hive->Hive.HiveFlags & HIVE_IS_UNLOADING) ||
+            !Hive->HiveRootPath.Buffer ||
+            !RtlEqualUnicodeString(&Hive->FileFullPath, FileName, TRUE))
+        {
+            continue;
+        }
+
+        if ((Hive->Flags & CM_CMHIVE_FLAG_PROCESS_PRIVATE) ||
+            (Flags & REG_PROCESS_PRIVATE))
+        {
+            Status = STATUS_SHARING_VIOLATION;
+            break;
+        }
+
+        RootPath.Buffer = ExAllocatePoolWithTag(PagedPool,
+                                                Hive->HiveRootPath.Length,
+                                                TAG_CM);
+        if (!RootPath.Buffer)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+        RootPath.MaximumLength = Hive->HiveRootPath.Length;
+        RtlCopyUnicodeString(&RootPath, &Hive->HiveRootPath);
+        Status = STATUS_SUCCESS;
+        break;
+    }
+
+    ExReleasePushLockShared(&CmpHiveListHeadLock);
+    CmpUnlockRegistry();
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The hive may go before we get there: then it is loaded anew */
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &RootPath,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    Status = ObOpenObjectByName(&ObjectAttributes,
+                                CmpKeyObjectType,
+                                KernelMode,
+                                NULL,
+                                KEY_READ,
+                                NULL,
+                                &Handle);
+    ExFreePoolWithTag(RootPath.Buffer, TAG_CM);
+    if (!NT_SUCCESS(Status))
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    Status = ObReferenceObjectByHandle(Handle,
+                                       0,
+                                       CmpKeyObjectType,
+                                       KernelMode,
+                                       (PVOID*)KeyBody,
+                                       NULL);
+    ObCloseHandle(Handle, KernelMode);
+    if (!NT_SUCCESS(Status))
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
@@ -2196,6 +2291,15 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
     CM_PARSE_CONTEXT ParseContext;
 
     if (LoadedKeyBody) *LoadedKeyBody = NULL;
+
+    /* An application hive of a file loaded as one already is shared */
+    if ((Flags & REG_APP_HIVE) && LoadedKeyBody && !SourceFile->RootDirectory &&
+        SourceFile->ObjectName)
+    {
+        Status = CmpOpenLoadedAppHive(SourceFile->ObjectName, Flags, LoadedKeyBody);
+        if (Status != STATUS_OBJECT_NAME_NOT_FOUND)
+            return Status;
+    }
 
     /* Check if we have a trust key */
     if (KeyBody)
@@ -2297,6 +2401,10 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
 
     /* An application hive is unloaded with the last key of it that is closed */
     if (Flags & REG_APP_HIVE) CmHive->Flags |= CM_CMHIVE_FLAG_APP_HIVE;
+
+    /* A process-private one cannot be loaded again while it is loaded */
+    if ((Flags & REG_APP_HIVE) && (Flags & REG_PROCESS_PRIVATE))
+        CmHive->Flags |= CM_CMHIVE_FLAG_PROCESS_PRIVATE;
 
     /* Link the hive */
     Status = CmpLinkHiveToMaster(TargetKey->ObjectName,
