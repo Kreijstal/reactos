@@ -27,6 +27,10 @@
 #define CERT_REVOCATION_PARA_HAS_EXTRA_FIELDS
 #include "wincrypt.h"
 #include "wininet.h"
+#include "winternl.h"
+#include "inaddr.h"
+#include "in6addr.h"
+#include "ip2string.h"
 #include "wine/debug.h"
 #include "crypt32_private.h"
 
@@ -3142,12 +3146,36 @@ static BOOL WINAPI verify_basic_constraints_policy(LPCSTR szPolicyOID,
     return TRUE;
 }
 
+/* A server name that is an IP address, in the binary form an iPAddress
+ * alternative name has: 4 bytes for IPv4, 16 for IPv6. Returns the length,
+ * 0 for a name that is not an address. */
+static DWORD server_name_to_ip_address(LPCWSTR server_name, BYTE *address)
+{
+    IN_ADDR v4;
+    IN6_ADDR v6;
+    LPCWSTR end;
+
+    if (!RtlIpv4StringToAddressW(server_name, TRUE, &end, &v4) && !*end)
+    {
+        memcpy(address, &v4, sizeof(v4));
+        return sizeof(v4);
+    }
+    if (!RtlIpv6StringToAddressW(server_name, &end, &v6) && !*end)
+    {
+        memcpy(address, &v6, sizeof(v6));
+        return sizeof(v6);
+    }
+    return 0;
+}
+
 static BOOL match_dns_to_subject_alt_name(const CERT_EXTENSION *ext,
  LPCWSTR server_name)
 {
     BOOL matches = FALSE;
     CERT_ALT_NAME_INFO *subjectName;
     DWORD size;
+    BYTE ip[16];
+    DWORD ip_len = server_name_to_ip_address(server_name, ip);
 
     TRACE_(chain)("%s\n", debugstr_w(server_name));
     /* This could be spoofed by the embedded NULL vulnerability, since the
@@ -3171,7 +3199,18 @@ static BOOL match_dns_to_subject_alt_name(const CERT_EXTENSION *ext,
          */
         for (i = 0; !matches && i < subjectName->cAltEntry; i++)
         {
+            /* A server name that is an address matches an iPAddress name
+             * holding that address (RFC 2818, section 3.1) */
             if (subjectName->rgAltEntry[i].dwAltNameChoice ==
+             CERT_ALT_NAME_IP_ADDRESS)
+            {
+                if (ip_len &&
+                 subjectName->rgAltEntry[i].IPAddress.cbData == ip_len &&
+                 !memcmp(subjectName->rgAltEntry[i].IPAddress.pbData, ip,
+                 ip_len))
+                    matches = TRUE;
+            }
+            else if (subjectName->rgAltEntry[i].dwAltNameChoice ==
              CERT_ALT_NAME_DNS_NAME)
             {
                 TRACE_(chain)("dNSName: %s\n", debugstr_w(
