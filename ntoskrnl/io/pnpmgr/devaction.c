@@ -2187,34 +2187,6 @@ IopCancelRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
 
 static
 VOID
-IopCancelRemoveChildDevices(PDEVICE_NODE ParentDeviceNode)
-{
-    PDEVICE_NODE ChildDeviceNode, NextDeviceNode;
-    KIRQL OldIrql;
-
-    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-    ChildDeviceNode = ParentDeviceNode->Child;
-    while (ChildDeviceNode != NULL)
-    {
-        NextDeviceNode = ChildDeviceNode->Sibling;
-        KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
-
-        /* Skipped by IopQueryRemoveChildDevices */
-        if (ChildDeviceNode->State != DeviceNodeRemoved &&
-            ChildDeviceNode->State != DeviceNodeRemovePendingCloses)
-        {
-            IopCancelPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject);
-        }
-
-        ChildDeviceNode = NextDeviceNode;
-
-        KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-    }
-    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
-}
-
-static
-VOID
 IopCancelRemoveDeviceRelations(PDEVICE_RELATIONS DeviceRelations)
 {
     /* This function DOES dereference the device objects in all cases */
