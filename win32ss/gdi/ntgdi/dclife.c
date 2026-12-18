@@ -524,6 +524,40 @@ DC_vUpdateDC(PDC pdc)
     pdc->pdcattr->ulDirty_ |= DIRTY_DEFAULT ;
 }
 
+/* Lock and update one DC of a blit */
+static
+VOID
+DC_vPrepareDCForBlit(
+    PDC pdc,
+    const RECT* prc)
+{
+    if (pdc->dctype == DCTYPE_DIRECT)
+    {
+        EngAcquireSemaphore(pdc->ppdev->hsemDevLock);
+
+        /* Update surface and origin if needed */
+        if (pdc->ppdev->pSurface != pdc->dclevel.pSurface ||
+            pdc->ppdev->ptlOrigin.x != pdc->ptlScreenOrigin.x ||
+            pdc->ppdev->ptlOrigin.y != pdc->ptlScreenOrigin.y)
+        {
+            DC_vUpdateDC(pdc);
+        }
+
+        if (!prc)
+            prc = &pdc->erclClip;
+
+        MouseSafetyOnDrawStart(pdc->ppdev,
+                               prc->left,
+                               prc->top,
+                               prc->right,
+                               prc->bottom) ;
+    }
+
+#if DBG
+    pdc->fs |= DC_PREPARED;
+#endif
+}
+
 /* Prepare a blit for up to 2 DCs */
 /* rc1 and rc2 are the rectangles where we want to draw or
  * from where we take pixels. */
@@ -537,14 +571,6 @@ DC_vPrepareDCsForBlit(
 {
     PDC pdcFirst, pdcSecond;
     const RECT *prcFirst, *prcSecond;
-
-    /* Update brushes */
-    if (pdcDest->pdcattr->ulDirty_ & (DIRTY_FILL | DC_BRUSH_DIRTY))
-        DC_vUpdateFillBrush(pdcDest);
-    if (pdcDest->pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
-        DC_vUpdateLineBrush(pdcDest);
-    if(pdcDest->pdcattr->ulDirty_ & DIRTY_TEXT)
-        DC_vUpdateTextBrush(pdcDest);
 
     /* Lock them in good order */
     if (pdcSrc)
@@ -576,67 +602,20 @@ DC_vPrepareDCsForBlit(
     if (pdcDest->fs & DC_DIRTY_RAO)
         CLIPPING_UpdateGCRegion(pdcDest);
 
-    /* Lock and update first DC */
-    if (pdcFirst->dctype == DCTYPE_DIRECT)
-    {
-        EngAcquireSemaphore(pdcFirst->ppdev->hsemDevLock);
+    /* Lock and update the DCs */
+    DC_vPrepareDCForBlit(pdcFirst, prcFirst);
+    if (pdcSecond)
+        DC_vPrepareDCForBlit(pdcSecond, prcSecond);
 
-        /* Update surface and origin if needed */
-        if (pdcFirst->ppdev->pSurface != pdcFirst->dclevel.pSurface ||
-            pdcFirst->ppdev->ptlOrigin.x != pdcFirst->ptlScreenOrigin.x ||
-            pdcFirst->ppdev->ptlOrigin.y != pdcFirst->ptlScreenOrigin.y)
-        {
-            DC_vUpdateDC(pdcFirst);
-        }
-    }
-
-    if (pdcFirst->dctype == DCTYPE_DIRECT)
-    {
-        if (!prcFirst)
-            prcFirst = &pdcFirst->erclClip;
-
-        MouseSafetyOnDrawStart(pdcFirst->ppdev,
-                               prcFirst->left,
-                               prcFirst->top,
-                               prcFirst->right,
-                               prcFirst->bottom) ;
-    }
-
-#if DBG
-    pdcFirst->fs |= DC_PREPARED;
-#endif
-
-    if (!pdcSecond)
-        return;
-
-    /* Lock and update second DC */
-    if (pdcSecond->dctype == DCTYPE_DIRECT)
-    {
-        EngAcquireSemaphore(pdcSecond->ppdev->hsemDevLock);
-
-        /* Update surface and origin if needed */
-        if (pdcSecond->ppdev->pSurface != pdcSecond->dclevel.pSurface ||
-            pdcSecond->ppdev->ptlOrigin.x != pdcSecond->ptlScreenOrigin.x ||
-            pdcSecond->ppdev->ptlOrigin.y != pdcSecond->ptlScreenOrigin.y)
-        {
-            DC_vUpdateDC(pdcSecond);
-        }
-    }
-
-    if (pdcSecond->dctype == DCTYPE_DIRECT)
-    {
-        if (!prcSecond)
-            prcSecond = &pdcSecond->erclClip;
-        MouseSafetyOnDrawStart(pdcSecond->ppdev,
-                               prcSecond->left,
-                               prcSecond->top,
-                               prcSecond->right,
-                               prcSecond->bottom) ;
-    }
-
-#if DBG
-    pdcSecond->fs |= DC_PREPARED;
-#endif
+    /* Update brushes, for the surface the destination has now: a direct DC
+     * from before a display mode change gets the new one above, and a brush
+     * realized for the old one would draw in its format */
+    if (pdcDest->pdcattr->ulDirty_ & (DIRTY_FILL | DC_BRUSH_DIRTY))
+        DC_vUpdateFillBrush(pdcDest);
+    if (pdcDest->pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
+        DC_vUpdateLineBrush(pdcDest);
+    if(pdcDest->pdcattr->ulDirty_ & DIRTY_TEXT)
+        DC_vUpdateTextBrush(pdcDest);
 }
 
 /* Finishes a blit for one or two DCs */
