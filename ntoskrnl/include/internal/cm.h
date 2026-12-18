@@ -62,6 +62,7 @@
 // CMHIVE Flags
 //
 #define CM_CMHIVE_FLAG_APP_HIVE                         0x00010000
+#define CM_CMHIVE_FLAG_PROCESS_PRIVATE                  0x00020000
 
 //
 // CM_KEY_BODY Types
