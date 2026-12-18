@@ -322,6 +322,7 @@ done:
 static NTSTATUS
 Fat32WriteRootDirectory(IN HANDLE FileHandle,
                         IN PFAT32_BOOT_SECTOR BootSector,
+                        IN BOOLEAN HasLabel,
                         IN OUT PFORMAT_CONTEXT Context)
 {
     IO_STATUS_BLOCK IoStatusBlock;
@@ -340,6 +341,8 @@ Fat32WriteRootDirectory(IN HANDLE FileHandle,
 
     /* Zero the buffer */
     RtlZeroMemory(Buffer, BootSector->SectorsPerCluster * BootSector->BytesPerSector);
+    if (HasLabel)
+        FatFillVolumeLabelEntry(BootSector->VolumeLabel, Buffer);
 
     DPRINT("BootSector->ReservedSectors = %lu\n", BootSector->ReservedSectors);
     DPRINT("BootSector->FATSectors32 = %lu\n", BootSector->FATSectors32);
@@ -392,7 +395,7 @@ Fat32Format(IN HANDLE FileHandle,
             IN OUT PFORMAT_CONTEXT Context)
 {
     FAT32_BOOT_SECTOR BootSector;
-    OEM_STRING VolumeLabel;
+    BOOLEAN HasLabel;
     ULONG TmpVal1;
     ULONG TmpVal2;
     NTSTATUS Status;
@@ -453,18 +456,7 @@ Fat32Format(IN HANDLE FileHandle,
     BootSector.Drive = (DiskGeometry->MediaType == FixedMedia) ? 0x80 : 0x00;
     BootSector.ExtBootSignature = 0x29;
     BootSector.VolumeID = CalcVolumeSerialNumber();
-    if ((Label == NULL) || (Label->Buffer == NULL))
-    {
-        memcpy(&BootSector.VolumeLabel[0], "NO NAME    ", 11);
-    }
-    else
-    {
-        RtlUnicodeStringToOemString(&VolumeLabel, Label, TRUE);
-        RtlFillMemory(&BootSector.VolumeLabel[0], 11, ' ');
-        memcpy(&BootSector.VolumeLabel[0], VolumeLabel.Buffer,
-               VolumeLabel.Length < 11 ? VolumeLabel.Length : 11);
-        RtlFreeOemString(&VolumeLabel);
-    }
+    HasLabel = FatSetBootSectorLabel(Label, &BootSector.VolumeLabel[0]);
 
     memcpy(&BootSector.SysType[0], "FAT32   ", 8);
 
@@ -551,6 +543,7 @@ Fat32Format(IN HANDLE FileHandle,
 
     Status = Fat32WriteRootDirectory(FileHandle,
                                      &BootSector,
+                                     HasLabel,
                                      Context);
     if (!NT_SUCCESS(Status))
     {
