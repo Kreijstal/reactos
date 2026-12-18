@@ -9,8 +9,12 @@
 
 /* These two files deliberately survive the test. A host reader can verify the
  * data and resident metadata on the throwaway disk after system_powerdown,
- * without mounting it. There is no explicit flush before the shutdown IRP. */
-START_TEST(NtfsShutdown)
+ * without mounting it. There is no explicit flush before the shutdown IRP.
+ * A shutdown is final: like FastFat, NTFS unregisters itself and mounts no
+ * volume after it. The removal tests (NtfsRemove, NtfsSurpriseRemove,
+ * NtfsWatchRemove...) mount their volume again, so this one is named to come
+ * after every other Ntfs test in the sorted list. */
+START_TEST(NtfsZShutdown)
 {
     WCHAR Root[MAX_PATH], Path[MAX_PATH];
     HANDLE Handle;
