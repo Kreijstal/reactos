@@ -116,6 +116,30 @@ typedef struct _INIFILE_MAPPING
     ULONG Reserved;
 } INIFILE_MAPPING, *PINIFILE_MAPPING;
 
+#ifdef USE_LPC6432
+/* The native SYSTEM_BASIC_INFORMATION the 64-bit server fills in */
+typedef struct _LPC_SYSTEM_BASIC_INFORMATION
+{
+    ULONG Reserved;
+    ULONG TimerResolution;
+    ULONG PageSize;
+    ULONG NumberOfPhysicalPages;
+    ULONG LowestPhysicalPageNumber;
+    ULONG HighestPhysicalPageNumber;
+    ULONG AllocationGranularity;
+    ULONG Padding;
+    LPC_ULONG_PTR MinimumUserModeAddress;
+    LPC_ULONG_PTR MaximumUserModeAddress;
+    LPC_ULONG_PTR ActiveProcessorsAffinityMask;
+    CCHAR NumberOfProcessors;
+    UCHAR Padding2[7];
+} LPC_SYSTEM_BASIC_INFORMATION;
+C_ASSERT(FIELD_OFFSET(LPC_SYSTEM_BASIC_INFORMATION, MinimumUserModeAddress) == 0x20);
+C_ASSERT(sizeof(LPC_SYSTEM_BASIC_INFORMATION) == 0x40);
+#else
+typedef SYSTEM_BASIC_INFORMATION LPC_SYSTEM_BASIC_INFORMATION;
+#endif
+
 typedef struct _BASE_STATIC_SERVER_DATA
 {
     LPC_UNICODE_STRING WindowsDirectory;
@@ -130,8 +154,7 @@ typedef struct _BASE_STATIC_SERVER_DATA
 #ifdef USE_LPC6432
     ULONG Padding;
 #endif
-    /* FIXME: WOW64 */
-    SYSTEM_BASIC_INFORMATION SysInfo;
+    LPC_SYSTEM_BASIC_INFORMATION SysInfo;
     SYSTEM_TIMEOFDAY_INFORMATION TimeOfDay;
     LPC_PVOID IniFileMapping;
     NLS_USER_INFO NlsUserInfo;

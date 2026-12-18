@@ -1358,12 +1358,28 @@ GlobalMemoryStatusEx(LPMEMORYSTATUSEX lpBuffer)
     lpBuffer->ullAvailPageFile *= PageSize;
 
     /* Now calculate the total virtual space */
-    lpBuffer->ullTotalVirtual = (WOW64_READ_PTR_FIELD(BaseStaticServerData,
-                                                      BASE_STATIC_SERVER_DATA,
-                                                      SysInfo.MaximumUserModeAddress) -
-                                 WOW64_READ_PTR_FIELD(BaseStaticServerData,
-                                                      BASE_STATIC_SERVER_DATA,
-                                                      SysInfo.MinimumUserModeAddress)) + 1;
+#ifdef BUILD_WOW6432
+    {
+        /* Ours, not the native one the server saw: 2 GB unless the image
+           is large address aware, as WoW64 reports it */
+        SYSTEM_BASIC_INFORMATION BasicInfo;
+
+        Status = NtQuerySystemInformation(SystemBasicInformation,
+                                          &BasicInfo,
+                                          sizeof(BasicInfo),
+                                          NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            BaseSetLastNTError(Status);
+            return FALSE;
+        }
+        lpBuffer->ullTotalVirtual = (ULONGLONG)(BasicInfo.MaximumUserModeAddress -
+                                                BasicInfo.MinimumUserModeAddress) + 1;
+    }
+#else
+    lpBuffer->ullTotalVirtual = (BaseStaticServerData->SysInfo.MaximumUserModeAddress -
+                                 BaseStaticServerData->SysInfo.MinimumUserModeAddress) + 1;
+#endif
 
     /* And finally the available virtual space */
     lpBuffer->ullAvailVirtual = lpBuffer->ullTotalVirtual - VmCounters.VirtualSize;
