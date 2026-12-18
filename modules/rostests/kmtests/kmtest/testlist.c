@@ -29,6 +29,7 @@ KMT_TESTFUNC Test_IoDeviceFailedAdd;
 KMT_TESTFUNC Test_IoDeviceObject;
 KMT_TESTFUNC Test_IoDeviceRestart;
 KMT_TESTFUNC Test_IoPciBridgeWindows;
+KMT_TESTFUNC Test_IoPciHotplug;
 KMT_TESTFUNC Test_IoReadWrite;
 KMT_TESTFUNC Test_IoRemovedChild;
 KMT_TESTFUNC Test_Kmdf133;
@@ -111,6 +112,7 @@ const KMT_TEST TestList[] =
     { "IoDeviceObject",               Test_IoDeviceObject },
     { "IoDeviceRestart",              Test_IoDeviceRestart },
     { "IoPciBridgeWindows",           Test_IoPciBridgeWindows },
+    { "IoPciHotplug",                 Test_IoPciHotplug },
     { "IoReadWrite",                  Test_IoReadWrite },
     { "IoRemovedChild",               Test_IoRemovedChild },
     { "Kmdf133",                      Test_Kmdf133 },

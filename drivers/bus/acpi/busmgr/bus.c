@@ -645,6 +645,53 @@ acpi_bus_walk (
                              Notification Handling
    -------------------------------------------------------------------------- */
 
+/*
+ * Asks the PnP manager to enumerate again the devices of the nearest device
+ * at or above handle (above it only, without Self) that has a device object:
+ * one of our PDOs (a PCI host bridge), a device we filter (a PCI-to-PCI
+ * bridge), or else the ACPI bus itself. This is how the Windows ACPI driver
+ * handles Device Check (the parent finds the device) and Bus Check (the
+ * device finds its children).
+ */
+static void
+acpi_bus_invalidate_relations (ACPI_HANDLE handle, BOOLEAN Self)
+{
+	ACPI_HANDLE current = handle, parent;
+	PLIST_ENTRY entry;
+
+	if (!AcpiFdo)
+		return;
+
+	if (!Self && ACPI_FAILURE(AcpiGetParent(current, &current)))
+		current = NULL;
+
+	while (current && current != ACPI_ROOT_OBJECT) {
+		for (entry = AcpiFdo->ListOfPDOs.Flink;
+		     entry != &AcpiFdo->ListOfPDOs;
+		     entry = entry->Flink)
+		{
+			PPDO_DEVICE_DATA pdoData =
+				CONTAINING_RECORD(entry, PDO_DEVICE_DATA, Link);
+
+			if (pdoData->AcpiHandle == current) {
+				DPRINT1("ACPI hot-plug: rescan PDO %p\n", pdoData->Common.Self);
+				IoInvalidateDeviceRelations(pdoData->Common.Self,
+				                            BusRelations);
+				return;
+			}
+		}
+
+		if (ACPIFilterInvalidateRelations(current))
+			return;
+
+		if (ACPI_FAILURE(AcpiGetParent(current, &parent)))
+			break;
+		current = parent;
+	}
+
+	IoInvalidateDeviceRelations(AcpiFdo->UnderlyingPDO, BusRelations);
+}
+
 static void
 acpi_bus_check_device (ACPI_HANDLE handle)
 {
@@ -677,38 +724,14 @@ acpi_bus_check_device (ACPI_HANDLE handle)
 		 * QEMU PCI hot-plug fires Notify(slot, 1) without changing the
 		 * slot device's _STA: the slot is reported "present, enabled"
 		 * before and after, but the function attached underneath is
-		 * new. Walk our PDO list and invalidate BusRelations on every
-		 * PCI host bridge PDO (PNP0A03/PNP0A08); PnP re-issues
-		 * IRP_MN_QUERY_DEVICE_RELATIONS to pci.sys, which rescans
-		 * config space and surfaces the newly-arrived function.
+		 * new. As on Windows, the device that has to be enumerated
+		 * again is the bus the slot is on: the host bridge, or the
+		 * PCI-to-PCI bridge behind which the slot is.
 		 */
-		if (device->status.present && AcpiFdo) {
-			PLIST_ENTRY entry;
-			for (entry = AcpiFdo->ListOfPDOs.Flink;
-			     entry != &AcpiFdo->ListOfPDOs;
-			     entry = entry->Flink)
-			{
-				PPDO_DEVICE_DATA pdoData =
-					CONTAINING_RECORD(entry, PDO_DEVICE_DATA, Link);
-				struct acpi_device *cur;
-
-				if (!pdoData->AcpiHandle) continue;
-				if (acpi_bus_get_device(pdoData->AcpiHandle, &cur)) continue;
-				if (!cur || !cur->flags.hardware_id) continue;
-
-				if (!strcmp(cur->pnp.hardware_id, "PNP0A03") ||
-				    !strcmp(cur->pnp.hardware_id, "PNP0A08"))
-				{
-					DPRINT1("ACPI hot-plug: rescan PCI PDO %p (%s)\n",
-					        pdoData->Common.Self, cur->pnp.hardware_id);
-					IoInvalidateDeviceRelations(pdoData->Common.Self,
-					                            BusRelations);
-				}
-			}
-		}
+		if (device->status.present)
+			acpi_bus_invalidate_relations(handle, FALSE);
 		return;
 	}
-
 
 	/*
 	 * Device Insertion/Removal
@@ -726,6 +749,8 @@ acpi_bus_check_device (ACPI_HANDLE handle)
 			IoInvalidateDeviceRelations(AcpiFdo->UnderlyingPDO,
 			                            BusRelations);
 		}
+		/* A device of another bus driver (PCI) is found by its parent */
+		acpi_bus_invalidate_relations(handle, FALSE);
 	}
 	else if (!(device->status.present) && (old_status.present)) {
 		DPRINT1("Device removal detected for [%s]\n", device->pnp.bus_id);
@@ -757,6 +782,8 @@ acpi_bus_check_scope (ACPI_HANDLE handle)
 			IoInvalidateDeviceRelations(AcpiFdo->UnderlyingPDO,
 			                            BusRelations);
 		}
+		/* The bus itself is enumerated again, e.g. a PCI bridge */
+		acpi_bus_invalidate_relations(handle, TRUE);
 	}
 }
 

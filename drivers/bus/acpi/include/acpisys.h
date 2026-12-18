@@ -118,6 +118,9 @@ typedef struct _FILTER_DEVICE_DATA
     IO_REMOVE_LOCK  RemoveLock;
     ACPI_PCI_ROUTING_CACHE Routing;
 
+    // Entry in the list of filters, see ACPIFilterInvalidateRelations
+    LIST_ENTRY      Link;
+
 } FILTER_DEVICE_DATA, *PFILTER_DEVICE_DATA;
 
 #define FDO_FROM_PDO(pdoData) \
@@ -362,6 +365,10 @@ ACPIDetectFilterDevices(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ ACPI_HANDLE ParentHandle,
     _In_ PDEVICE_RELATIONS DeviceRelations);
+
+BOOLEAN
+ACPIFilterInvalidateRelations(
+    _In_ ACPI_HANDLE AcpiHandle);
 
 NTSTATUS
 ACPIFilterDispatchPnp(

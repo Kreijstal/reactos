@@ -23,6 +23,12 @@
 
 #define TAG_ACPI_FILTER 'FpcA'
 
+/* GLOBALS ********************************************************************/
+
+/* Every filter we have attached, by the ACPI node of its device */
+static LIST_ENTRY ACPIFilterList = { &ACPIFilterList, &ACPIFilterList };
+static KSPIN_LOCK ACPIFilterListLock;
+
 /* FUNCTIONS ******************************************************************/
 
 static
@@ -134,6 +140,8 @@ ACPIBuildFilter(
     Filter->Flags |= LowerDevice->Flags & (DO_POWER_PAGABLE | DO_DIRECT_IO | DO_BUFFERED_IO);
     Filter->Flags &= ~DO_DEVICE_INITIALIZING;
 
+    ExInterlockedInsertTailList(&ACPIFilterList, &FilterData->Link, &ACPIFilterListLock);
+
     if (!ACPI_SUCCESS(AcpiGetName(AcpiHandle, ACPI_FULL_PATHNAME, &PathBuffer)))
         strcpy(PathName, "?");
 
@@ -199,6 +207,44 @@ ACPIDetectFilterDevices(
 
         ACPIBuildFilter(DriverObject, Pdo, ChildHandle, Capabilities.Address);
     }
+}
+
+/**
+ * @brief Asks the PnP manager to enumerate again the device whose ACPI node is
+ * AcpiHandle, if it is a device we filter (e.g. a PCI-to-PCI bridge, after a
+ * device was hot-added behind it).
+ *
+ * @return TRUE if AcpiHandle is the node of a filtered device.
+ */
+BOOLEAN
+ACPIFilterInvalidateRelations(
+    _In_ ACPI_HANDLE AcpiHandle)
+{
+    PFILTER_DEVICE_DATA FilterData;
+    PDEVICE_OBJECT Pdo = NULL;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&ACPIFilterListLock, &OldIrql);
+    for (Entry = ACPIFilterList.Flink; Entry != &ACPIFilterList; Entry = Entry->Flink)
+    {
+        FilterData = CONTAINING_RECORD(Entry, FILTER_DEVICE_DATA, Link);
+        if (FilterData->AcpiHandle == AcpiHandle)
+        {
+            Pdo = FilterData->PhysicalDeviceObject;
+            ObReferenceObject(Pdo);
+            break;
+        }
+    }
+    KeReleaseSpinLock(&ACPIFilterListLock, OldIrql);
+
+    if (Pdo == NULL)
+        return FALSE;
+
+    DPRINT1("ACPI: enumerate again the devices of PDO %p\n", Pdo);
+    IoInvalidateDeviceRelations(Pdo, BusRelations);
+    ObDereferenceObject(Pdo);
+    return TRUE;
 }
 
 NTSTATUS
@@ -273,8 +319,14 @@ ACPIFilterDispatchPnp(
 
         case IRP_MN_REMOVE_DEVICE:
         {
+            KIRQL OldIrql;
+
             /* Wait for all outstanding requests, then go away with the stack */
             IoReleaseRemoveLockAndWait(&FilterData->RemoveLock, Irp);
+
+            KeAcquireSpinLock(&ACPIFilterListLock, &OldIrql);
+            RemoveEntryList(&FilterData->Link);
+            KeReleaseSpinLock(&ACPIFilterListLock, OldIrql);
 
             IoSkipCurrentIrpStackLocation(Irp);
             Status = IoCallDriver(FilterData->NextLowerDriver, Irp);
