@@ -244,3 +244,51 @@ START_TEST(IoPciBridgeWindows)
 
     KmtRunKernelTest("IoPciBridgeReopened");
 }
+
+/*
+ * A network adapter hot-added behind a bridge (QEMU, with the ACPI PCI
+ * hot-plug of i440fx: device_add e1000,bus=br1,... once this test has begun)
+ * is found and starts in the bridge's windows: the ACPI notification of its
+ * slot has to make the bus behind the bridge be enumerated again, not only
+ * the root bus (bug 1861).
+ */
+START_TEST(IoPciHotplug)
+{
+    WCHAR InstanceId[MAX_DEVICE_ID_LEN];
+    BOOLEAN BridgeFound, AdapterFound;
+    DEVINST DevInst, Bridge = 0, Adapters[4];
+    ULONG i, Before, AdapterCount;
+
+    for (i = 0; i < 300; i++)
+    {
+        FindAdapterBehindBridge(&BridgeFound, &AdapterFound, &DevInst, InstanceId,
+                                &Bridge, Adapters, &Before);
+        if (BridgeFound)
+            break;
+        Sleep(100);
+    }
+    if (!BridgeFound)
+    {
+        skip(FALSE, "No PCI-to-PCI bridge\n");
+        return;
+    }
+    trace("%lu adapters behind the bridge, waiting for one to be hot-added\n", Before);
+
+    AdapterCount = Before;
+    /* Within the time kmtcdrunner gives a test */
+    for (i = 0; i < 600 && AdapterCount <= Before; i++)
+    {
+        Sleep(100);
+        FindAdapterBehindBridge(&BridgeFound, &AdapterFound, &DevInst, InstanceId,
+                                NULL, Adapters, &AdapterCount);
+    }
+    ok(AdapterCount == Before + 1, "%lu adapters behind the bridge after the hot-add, expected %lu\n",
+       AdapterCount, Before + 1);
+    if (AdapterCount <= Before || !AdapterFound)
+        return;
+
+    trace("Hot-added %S\n", InstanceId);
+    ok(WaitStarted(DevInst, TRUE, 300), "The hot-added adapter did not start\n");
+
+    KmtRunKernelTest("IoPciBridgeBarCheck");
+}
