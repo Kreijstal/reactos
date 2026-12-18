@@ -111,6 +111,9 @@ typedef struct _FDO_DEVICE_EXTENSION
     KSPIN_LOCK DeviceListLock;
     // Lower device object
     PDEVICE_OBJECT Ldo;
+    // Physical device object of the bus: ACPI's for a root bus, ours for
+    // the secondary bus of a PCI-to-PCI bridge
+    PDEVICE_OBJECT Pdo;
     // ACPI _PRT routing service exported by the parent ACPI host bridge PDO,
     // queried lazily and cached.  Valid only when RoutingValid is TRUE.
     REACTOS_PCI_ROUTING_INTERFACE Routing;
