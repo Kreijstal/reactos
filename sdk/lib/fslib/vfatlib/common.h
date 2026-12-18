@@ -14,6 +14,16 @@
 ULONG GetShiftCount(IN ULONG Value);
 ULONG CalcVolumeSerialNumber(VOID);
 
+BOOLEAN
+FatSetBootSectorLabel(
+    IN PUNICODE_STRING Label,
+    OUT PUCHAR VolumeLabel);
+
+VOID
+FatFillVolumeLabelEntry(
+    IN PUCHAR VolumeLabel,
+    OUT PUCHAR Entry);
+
 NTSTATUS
 FatWipeSectors(
     IN HANDLE FileHandle,
