@@ -42,6 +42,53 @@ static struct
     uint32_t Handle;
 } Maps[ROSDRM_MAPS];
 
+/* One request through ExtEscape(RDRM_ESCAPE) on Dc. Returns the bytes the
+ * display driver wrote back, 0 if it did not answer. */
+static unsigned int
+RosdrmEscape(HDC Dc, void *Buffer, unsigned int InBytes, unsigned int Capacity)
+{
+    int r = ExtEscape(Dc, RDRM_ESCAPE, (int)InBytes, (LPCSTR)Buffer, (int)Capacity,
+                      (LPSTR)Buffer);
+    return r > 0 ? (unsigned int)r : 0;
+}
+
+/* The DC of the display radeonfb drives. CreateDC("DISPLAY") would be the
+ * desktop, which on a desktop of several displays gives every escape but
+ * the OpenGL ones to every display: each request would reach every head.
+ * The first display on the desktop whose driver answers RDRM_CMD_VERSION. */
+static HDC
+RosdrmOpenDisplay(void)
+{
+    DISPLAY_DEVICEA Device;
+    DWORD i;
+
+    for (i = 0;; ++i)
+    {
+        /* radeonfb wants room for its largest fixed reply. */
+        unsigned char Buffer[sizeof(RDRM_HEADER) + sizeof(RDRM_STATS)];
+        RDRM_HEADER H = {RDRM_PROTOCOL, RDRM_CMD_VERSION, 0, 0};
+        HDC Dc;
+
+        memset(&Device, 0, sizeof(Device));
+        Device.cb = sizeof(Device);
+        if (!EnumDisplayDevicesA(NULL, i, &Device, 0))
+            return NULL;
+        if (!(Device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+            continue;
+        Dc = CreateDCA(Device.DeviceName, NULL, NULL, NULL);
+        if (!Dc)
+            continue;
+        memcpy(Buffer, &H, sizeof(H));
+        if (RosdrmEscape(Dc, Buffer, sizeof(H), sizeof(Buffer)) >= sizeof(H))
+        {
+            memcpy(&H, Buffer, sizeof(H));
+            if (H.Protocol == RDRM_PROTOCOL && !H.Result)
+                return Dc;
+        }
+        DeleteDC(Dc);
+    }
+}
+
 static BOOL CALLBACK
 RosdrmInit(PINIT_ONCE InitOnce, PVOID Parameter, PVOID *Context)
 {
@@ -56,7 +103,7 @@ RosdrmInit(PINIT_ONCE InitOnce, PVOID Parameter, PVOID *Context)
             Model = (ROSDRM_MODEL_REQUEST)(void *)GetProcAddress(Dll, "RosdrmModelRequest");
     }
     else
-        Display = CreateDCA("DISPLAY", NULL, NULL, NULL);
+        Display = RosdrmOpenDisplay();
     return TRUE;
 }
 
@@ -101,11 +148,7 @@ RosdrmRequest(uint32_t Command, void *Payload, uint32_t Size, uint32_t Reply)
     if (Model)
         Out = Model(Buffer, sizeof(H) + Size, Capacity);
     else if (Display)
-    {
-        int r = ExtEscape(Display, RDRM_ESCAPE, (int)(sizeof(H) + Size), (LPCSTR)Buffer,
-                          (int)Capacity, (LPSTR)Buffer);
-        Out = r > 0 ? (unsigned int)r : 0;
-    }
+        Out = RosdrmEscape(Display, Buffer, sizeof(H) + Size, Capacity);
     if (Out < sizeof(H))
     {
         free(Buffer);

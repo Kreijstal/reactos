@@ -21,6 +21,8 @@ $cc -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -shared -I"$rad
     "$radeon/drm/evergreen_cs.c" "$radeon/drm/radeon_cs_util.c"
 $cc -I"$here/rosdrm/include" -I"$radeon/drm" -I"$mesa/include" -o "$work/test_rosdrm.exe" \
     "$here/rosdrm/test_rosdrm.c" "$here/rosdrm/rosdrm.c" -lgdi32
+$cc -I"$here/rosdrm/include" -I"$radeon/drm" -I"$mesa/include" -o "$work/test_display.exe" \
+    "$here/rosdrm/test_display.c" "$here/rosdrm/rosdrm.c"
 $cc "$here/aruba-gl.c" -o "$work/aruba-gl.exe" -lopengl32 -lgdi32 -luser32
 cd "$work"
 wineboot -u
@@ -34,6 +36,7 @@ wine reg add 'HKCU\Software\ReactOS\OpenGL' /ve /d RosMesa /f
 echo "work $work"
 status=0
 ROSDRM_MODEL=rdrmmodel.dll wine test_rosdrm.exe || status=$?
+[[ $status = 0 ]] && { wine test_display.exe || status=$?; }
 [[ $status = 0 ]] && { WINEDLLOVERRIDES=opengl32=n ROSDRM_MODEL=rdrmmodel.dll wine aruba-gl.exe "$frames" || status=$?; }
 wineserver -w
 exit $status
