@@ -1,9 +1,11 @@
 Present r600 frames on the GPU through radeonfb's display driver
 
 The back buffer is copied on the GPU into a linear buffer of radeonfb's KMS
-subset, and ExtEscape(RDRM_PRESENT_ESCAPE) has the display driver copy that
-buffer into the visible part of the window on the screen, again on the GPU,
-before it returns. The display driver tracks the window's clip with a
+subset, and ExtEscape(OPENGL_CMD) with the RDRM_PRESENT_ESCAPE request has
+the display driver copy that buffer into the visible part of the window on
+the screen, again on the GPU, before it returns. GDI gives OPENGL_CMD to the
+display the window is on; on a desktop of several displays any other escape
+goes to every display. The display driver tracks the window's clip with a
 WNDOBJ, which ExtEscape(WNDOBJ_SETUP) creates once per buffer, and again
 when the display driver answers that it no longer tracks the window (after
 a display mode change). Where either
@@ -14,8 +16,8 @@ The winsys hands out the KMS handle of a buffer on Windows for this; other
 handle types stay unsupported.
 
 diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
---- a/src/gallium/targets/wgl/wgl.c	2026-12-17 00:34:46.622833271 +0100
-+++ b/src/gallium/targets/wgl/wgl.c	2026-12-17 00:35:30.557619153 +0100
+--- a/src/gallium/targets/wgl/wgl.c	2026-12-18 09:09:39.533383053 +0100
++++ b/src/gallium/targets/wgl/wgl.c	2026-12-18 09:09:51.710605996 +0100
 @@ -68,7 +68,9 @@
  #include "util/box.h"
  #include "winsys/radeon_winsys.h"
@@ -26,7 +28,7 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
  #endif
  
  #ifdef GALLIUM_LLVMPIPE
-@@ -183,7 +185,137 @@
+@@ -183,7 +185,153 @@
  
  
  #ifdef GALLIUM_R600
@@ -35,10 +37,15 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 + * radeonfb's KMS subset, and the display driver has the GPU copy that into
 + * the window's visible part of the screen (RDRM_PRESENT_ESCAPE), with the
 + * window clip it tracks through a WNDOBJ (WNDOBJ_SETUP). One linear buffer
-+ * per back buffer; a few windows at a time. */
++ * per back buffer; a few windows at a time.
++ * The present goes as OPENGL_CMD, which GDI gives to the display the window
++ * is on; on a desktop of several displays any other escape goes to all. */
 +#define R600_WGL_LINEAR_SLOTS 4
 +#ifndef WNDOBJ_SETUP
 +#define WNDOBJ_SETUP 4354 /* winddi.h */
++#endif
++#ifndef OPENGL_CMD
++#define OPENGL_CMD 4352 /* wingdi.h */
 +#endif
 +
 +struct r600_wgl_linear {
@@ -119,6 +126,19 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 +   return slot;
 +}
 +
++/* OPENGL_CMD in: the RDRM_PRESENT_ESCAPE code, then the request. */
++static int
++r600_wgl_present_escape(HDC hDC, const RDRM_PRESENT_WINDOW *request, int *presented)
++{
++   unsigned char in[sizeof(uint32_t) + sizeof(*request)];
++   uint32_t command = RDRM_PRESENT_ESCAPE;
++
++   memcpy(in, &command, sizeof(command));
++   memcpy(in + sizeof(command), request, sizeof(*request));
++   return ExtEscape(hDC, OPENGL_CMD, sizeof(in), (LPCSTR)in,
++                    sizeof(*presented), (LPSTR)presented);
++}
++
 +static bool
 +r600_wgl_gpu_present(struct pipe_screen *screen, struct pipe_context *ctx,
 +                     struct pipe_resource *res, HDC hDC)
@@ -143,8 +163,7 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 +   request.Pitch = slot->stride;
 +   request.Width = res->width0;
 +   request.Height = res->height0;
-+   if (ExtEscape(hDC, RDRM_PRESENT_ESCAPE, sizeof(request), (LPCSTR)&request,
-+                 sizeof(presented), (LPSTR)&presented) <= 0)
++   if (r600_wgl_present_escape(hDC, &request, &presented) <= 0)
 +      return false;
 +   /* The display mode changed: the new display driver instance does not
 +    * know the window yet. Set it up again; if it refuses, this buffer
@@ -154,8 +173,7 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 +         pipe_resource_reference(&slot->linear, NULL);
 +         return false;
 +      }
-+      if (ExtEscape(hDC, RDRM_PRESENT_ESCAPE, sizeof(request), (LPCSTR)&request,
-+                    sizeof(presented), (LPSTR)&presented) <= 0)
++      if (r600_wgl_present_escape(hDC, &request, &presented) <= 0)
 +         return false;
 +   }
 +   return presented == 1;
@@ -165,7 +183,7 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
  static void
  r600_wgl_present(struct pipe_screen *screen, struct pipe_context *ctx,
                   struct pipe_resource *res, HDC hDC)
-@@ -201,6 +333,8 @@
+@@ -201,6 +349,8 @@
     }
     if (!ctx)
        return;
@@ -175,8 +193,8 @@ diff -ruN a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
     map = ctx->texture_map(ctx, res, 0, PIPE_MAP_READ, &box, &transfer);
     if (!map)
 diff -ruN a/src/gallium/winsys/radeon/drm/radeon_drm_bo.c b/src/gallium/winsys/radeon/drm/radeon_drm_bo.c
---- a/src/gallium/winsys/radeon/drm/radeon_drm_bo.c	2026-12-17 00:34:46.623833289 +0100
-+++ b/src/gallium/winsys/radeon/drm/radeon_drm_bo.c	2026-12-17 00:35:18.440402400 +0100
+--- a/src/gallium/winsys/radeon/drm/radeon_drm_bo.c	2026-12-18 09:09:39.535383090 +0100
++++ b/src/gallium/winsys/radeon/drm/radeon_drm_bo.c	2026-12-18 09:09:39.664385451 +0100
 @@ -1303,8 +1303,15 @@
                                          struct winsys_handle *whandle)
  {
