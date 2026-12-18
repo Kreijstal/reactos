@@ -267,6 +267,12 @@ PrintLinkStatus(void)
     Emit("NFCAL runs=%lu pending=%lu loads=%lu timeouts=%lu read=%ld loaded=%ld\n",
          S.NfCalRuns, S.NfCalPending, S.NfCalLoads, S.NfCalLoadTimeouts,
          S.NfLastReading, S.NfLastLoaded);
+    Emit("ANI ofdm=%lu cck=%lu polls=%lu ofdm_errs=%lu cck_errs=%lu raises=%lu/%lu "
+         "lowers=%lu lneg=%lu rate=%lu/%lu rssi=%ld\n",
+         S.AniOfdmLevel, S.AniCckLevel, S.AniPolls, S.AniOfdmErrs,
+         S.AniCckErrs, S.AniOfdmRaises, S.AniCckRaises, S.AniLowers,
+         S.AniListenNegative, S.AniLastOfdmRate, S.AniLastCckRate,
+         S.AniBeaconRssi);
     return 0;
 }
 
