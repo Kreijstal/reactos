@@ -687,7 +687,15 @@ NtGdiGetNearestColor(
         return CLR_INVALID;
     }
 
-    /// FIXME: shouldn't dereference pSurface while the PDEV is not locked
+    /* The surface of a display DC is the one its PDEV has now, under the
+     * device lock: a DC from before a mode change takes the new one */
+    if (dc->dctype == DCTYPE_DIRECT)
+    {
+        EngAcquireSemaphore(dc->ppdev->hsemDevLock);
+        if (dc->dclevel.pSurface != dc->ppdev->pSurface)
+            DC_vUpdateDC(dc);
+    }
+
     if(dc->dclevel.pSurface == NULL)
         ppal = gppalMono;
     else
@@ -709,6 +717,8 @@ NtGdiGetNearestColor(
     EXLATEOBJ_vCleanup(&exlo);
 
     /* We're done */
+    if (dc->dctype == DCTYPE_DIRECT)
+        EngReleaseSemaphore(dc->ppdev->hsemDevLock);
     DC_UnlockDc(dc);
 
    return nearest;
