@@ -227,6 +227,54 @@ test_IcmpSendEcho2Ex(void)
     IcmpCloseHandle(hIcmp);
 }
 
+/* IP_FLAG_DF: an echo that does not fit the path MTU is not sent but answered
+ * IP_PACKET_TOO_BIG ("Packet needs to be fragmented but DF set"); one that fits
+ * is answered as usual */
+static
+void
+test_IcmpSendEchoDontFragment(void)
+{
+    HANDLE hIcmp;
+    IP_OPTION_INFORMATION Options;
+    IPAddr Local, Gateway;
+    PVOID SendData, Reply;
+    DWORD SendSize = 4000, ReplySize, nReplies;
+
+    if (!GetLocalAndGateway(&Local, &Gateway))
+    {
+        skip("No adapter with an IPv4 address and a gateway\n");
+        return;
+    }
+    hIcmp = IcmpCreateFile();
+    if (hIcmp == INVALID_HANDLE_VALUE)
+    {
+        skip("IcmpCreateFile failed unexpectedly: %lu\n", GetLastError());
+        return;
+    }
+    ReplySize = sizeof(ICMP_ECHO_REPLY) + SendSize + 8 + 2 * sizeof(PVOID);
+    SendData = calloc(1, SendSize);
+    Reply = malloc(ReplySize);
+
+    ZeroMemory(&Options, sizeof(Options));
+    Options.Ttl = 128;
+    Options.Flags = IP_FLAG_DF;
+
+    SetLastError(0xDEADBEEF);
+    nReplies = IcmpSendEcho(hIcmp, Gateway, SendData, (WORD)SendSize, &Options, Reply, ReplySize, 3000);
+    ok(nReplies == 0, "DF %lu bytes: %lu replies\n", SendSize, nReplies);
+    ok(GetLastError() == IP_PACKET_TOO_BIG, "DF %lu bytes: error %lu\n", SendSize, GetLastError());
+    ok(((PICMP_ECHO_REPLY)Reply)->Status == IP_PACKET_TOO_BIG, "DF %lu bytes: status %lu\n",
+       SendSize, ((PICMP_ECHO_REPLY)Reply)->Status);
+
+    SetLastError(0xDEADBEEF);
+    nReplies = IcmpSendEcho(hIcmp, Gateway, SendData, 32, &Options, Reply, ReplySize, 5000);
+    ok(nReplies == 1, "DF 32 bytes: %lu replies, error %lu\n", nReplies, GetLastError());
+
+    free(Reply);
+    free(SendData);
+    IcmpCloseHandle(hIcmp);
+}
+
 START_TEST(icmp)
 {
     test_IcmpCreateFile();
@@ -234,4 +282,5 @@ START_TEST(icmp)
     test_IcmpCloseHandle();
     test_IcmpSendEcho();
     test_IcmpSendEcho2Ex();
+    test_IcmpSendEchoDontFragment();
 }
