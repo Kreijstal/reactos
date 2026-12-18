@@ -9,6 +9,7 @@
 #include <apitest.h>
 
 extern void func_DsRoleGetPrimaryDomainInformation(void);
+extern void func_NetScheduleJobEnum(void);
 extern void func_NetShare(void);
 extern void func_NetUserAdd(void);
 extern void func_NetUserDel(void);
@@ -17,6 +18,7 @@ extern void func_SharedSvcHost(void);
 const struct test winetest_testlist[] =
 {
     { "DsRoleGetPrimaryDomainInformation", func_DsRoleGetPrimaryDomainInformation },
+    { "NetScheduleJobEnum", func_NetScheduleJobEnum },
     { "NetShare", func_NetShare },
     { "NetUserAdd", func_NetUserAdd },
     { "NetUserDel", func_NetUserDel },

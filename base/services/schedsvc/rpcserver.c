@@ -267,43 +267,43 @@ NetrJobEnum(
     TRACE("dwEntriesToRead: %lu\n", dwEntriesToRead);
     TRACE("dwRequiredSize: %lu\n", dwRequiredSize);
 
-    if (PreferedMaximumLength != ULONG_MAX)
-        dwRequiredSize = PreferedMaximumLength;
-
-    TRACE("Allocating dwRequiredSize: %lu\n", dwRequiredSize);
-    pEnum = midl_user_allocate(dwRequiredSize);
+    /* The server stub frees every embedded pointer by itself, so each Command
+     * is a block of its own, not a part of the array's */
+    pEnum = midl_user_allocate(max(dwEntriesToRead, 1) * sizeof(AT_ENUM));
     if (pEnum == NULL)
     {
         dwError = ERROR_OUTOFMEMORY;
         goto done;
     }
 
-    pString = (PWSTR)((ULONG_PTR)pEnum + dwEntriesToRead * sizeof(AT_ENUM));
-
     dwEntriesRead = 0;
     dwIndex = 0;
     JobEntry = JobListHead.Flink;
-    while (JobEntry != &JobListHead)
+    while (JobEntry != &JobListHead && dwEntriesRead < dwEntriesToRead)
     {
         CurrentJob = CONTAINING_RECORD(JobEntry, JOB, JobEntry);
 
         if (dwIndex >= dwStartIndex)
         {
-            pEnum[dwIndex].JobId = CurrentJob->JobId;
-            pEnum[dwIndex].JobTime = CurrentJob->JobTime;
-            pEnum[dwIndex].DaysOfMonth = CurrentJob->DaysOfMonth;
-            pEnum[dwIndex].DaysOfWeek = CurrentJob->DaysOfWeek;
-            pEnum[dwIndex].Flags = CurrentJob->Flags;
-            pEnum[dwIndex].Command = pString;
+            pString = midl_user_allocate((wcslen(CurrentJob->Command) + 1) * sizeof(WCHAR));
+            if (pString == NULL)
+            {
+                while (dwEntriesRead > 0)
+                    midl_user_free(pEnum[--dwEntriesRead].Command);
+                midl_user_free(pEnum);
+                dwError = ERROR_OUTOFMEMORY;
+                goto done;
+            }
             wcscpy(pString, CurrentJob->Command);
 
-            pString = (PWSTR)((ULONG_PTR)pString + (wcslen(CurrentJob->Command) + 1) * sizeof(WCHAR));
-
+            pEnum[dwEntriesRead].JobId = CurrentJob->JobId;
+            pEnum[dwEntriesRead].JobTime = CurrentJob->JobTime;
+            pEnum[dwEntriesRead].DaysOfMonth = CurrentJob->DaysOfMonth;
+            pEnum[dwEntriesRead].DaysOfWeek = CurrentJob->DaysOfWeek;
+            pEnum[dwEntriesRead].Flags = CurrentJob->Flags;
+            pEnum[dwEntriesRead].Command = pString;
             dwEntriesRead++;
         }
-
-        if (dwEntriesRead == dwEntriesToRead)
-            break;
 
         /* Next job */
         JobEntry = JobEntry->Flink;
