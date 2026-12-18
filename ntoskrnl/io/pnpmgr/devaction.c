@@ -482,7 +482,11 @@ PiAttachFilterDriversCallback(
     // the driver was not probably loaded, try to load
     if (!NT_SUCCESS(Status))
     {
-        if (loadDrivers || (PnPBootDriversLoaded && startType == BootLoad))
+        /* Like Windows, no driver image is read from the boot volume before
+         * it is ready (PnPBootDriversInitialized), not even a boot-start one
+         * the loader did not load: the device is retried by the enumeration
+         * IopInitializeSystemDrivers starts with. */
+        if (loadDrivers)
         {
             Status = IopLoadDriver(serviceHandle, &DriverObject);
         }
