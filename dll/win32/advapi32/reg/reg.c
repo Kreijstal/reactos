@@ -51,6 +51,14 @@ RegCreateKeyTransactedW(HKEY Key, LPCWSTR SubKey, DWORD Reserved,
 #define HeapAlloc RtlAllocateHeap
 #define HeapFree RtlFreeHeap
 
+/* RegGetValue takes these whatever NT version advapi32 targets;
+ * winreg.h declares them only for Windows 10 targets. */
+#ifndef RRF_WOW64_MASK
+#define RRF_SUBKEY_WOW6464KEY 0x00010000
+#define RRF_SUBKEY_WOW6432KEY 0x00020000
+#define RRF_WOW64_MASK        0x00030000
+#endif
+
 /* GLOBALS ******************************************************************/
 
 static RTL_CRITICAL_SECTION HandleTableCS;
