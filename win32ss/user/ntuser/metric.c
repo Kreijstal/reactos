@@ -106,7 +106,7 @@ InitMetrics(VOID)
     piSysMet[SM_CXFRAME] = piSysMet[SM_CXDLGFRAME] + gspv.ncm.iBorderWidth; // 4
     piSysMet[SM_CYFRAME] = piSysMet[SM_CYDLGFRAME] + gspv.ncm.iBorderWidth; // 4
 #if (_WIN32_WINNT >= 0x0600)
-    piSysMet[SM_CXPADDEDBORDER] = 0;
+    piSysMet[SM_CXPADDEDBORDER] = gspv.ncm.iPaddedBorderWidth;
 #endif
 
     /* Window sizes */
