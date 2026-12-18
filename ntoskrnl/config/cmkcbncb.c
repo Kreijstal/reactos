@@ -1051,11 +1051,19 @@ EnlistKeyBodyWithKCB(IN PCM_KEY_BODY KeyBody,
 {
     ULONG i;
 
+    PCMHIVE CmHive;
+
     /* Sanity check */
     ASSERT(KeyBody->KeyControlBlock != NULL);
 
     /* Initialize the list entry */
     InitializeListHead(&KeyBody->KeyBodyList);
+
+    /* An application hive lives as long as a key of it is open */
+    CmHive = (PCMHIVE)KeyBody->KeyControlBlock->KeyHive;
+    KeyBody->InAppHive = BooleanFlagOn(CmHive->Flags, CM_CMHIVE_FLAG_APP_HIVE);
+    if (KeyBody->InAppHive)
+        InterlockedIncrement(&CmHive->AppHiveKeyBodies);
 
     /* Check if we can use the parent KCB array */
     for (i = 0; i < 4; i++)

@@ -377,6 +377,8 @@ typedef struct _CMHIVE
 #if (NTDDI_VERSION < NTDDI_VISTA) && defined(__REACTOS__)
     UNICODE_STRING HiveRootPath;
 #endif
+    /* Key bodies open in an application hive: it is unloaded with the last */
+    LONG AppHiveKeyBodies;
 } CMHIVE, *PCMHIVE;
 
 typedef struct _HV_HIVE_CELL_PAIR

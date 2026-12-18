@@ -59,6 +59,11 @@
 #define CM_KCB_READ_ONLY_KEY                            0x80
 
 //
+// CMHIVE Flags
+//
+#define CM_CMHIVE_FLAG_APP_HIVE                         0x00010000
+
+//
 // CM_KEY_BODY Types
 //
 #define CM_KEY_BODY_TYPE                                0x6B793032  // 'ky02'
@@ -241,6 +246,9 @@ typedef struct _CM_KEY_BODY
 
     /* ReactOS specific -- boolean flag to avoid recursive locking of the KCB */
     BOOLEAN KcbLocked;
+
+    /* ReactOS specific -- counted in CMHIVE::AppHiveKeyBodies */
+    BOOLEAN InAppHive;
 } CM_KEY_BODY, *PCM_KEY_BODY;
 
 //
@@ -1427,6 +1435,11 @@ CmLoadKey(
     IN PCM_KEY_BODY KeyBody,
     OUT PCM_KEY_BODY *LoadedKeyBody OPTIONAL
 );
+
+VOID
+NTAPI
+CmpQueueAppHiveUnload(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb);
 
 NTSTATUS
 NTAPI
