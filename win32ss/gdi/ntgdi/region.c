@@ -2172,10 +2172,10 @@ REGION_bXformRgn(
         /* Initialize the xform object */
         XFORMOBJ_vInit(&xo, pmx);
 
-        /* Apply the xform to the rects in the buffer */
+        /* Apply the xform to the corners in the buffer, 4 for every rect */
         if (!XFORMOBJ_bApplyXform(&xo,
                                   XF_LTOL,
-                                  prgn->rdh.nCount * 2,
+                                  prgn->rdh.nCount * 4,
                                   ppt,
                                   ppt))
         {
