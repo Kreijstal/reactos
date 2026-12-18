@@ -1989,7 +1989,7 @@ EnterKdbg:;
             ExceptionRecord && ExceptionRecord->NumberParameters >= 2)
         {
             KdbpEntryBanner("Memory at 0x%p could not be accessed\n",
-                            (PVOID)ExceptionRecord->ExceptionInformation[1]);
+                            (PVOID)(ULONG_PTR)ExceptionRecord->ExceptionInformation[1]);
         }
     }
 
