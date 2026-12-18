@@ -240,16 +240,111 @@ MDEVOBJ_bGetDisplayRect(
     return FALSE;
 }
 
+/* Whether a display at prcl overlaps one of the first cPlaced displays, or touches one */
+static
+BOOL
+MDEVOBJ_bOverlaps(
+    _In_ PMDEVOBJ pmdev,
+    _In_ ULONG cPlaced,
+    _In_ const RECTL *prcl,
+    _Out_opt_ PBOOL pbTouches)
+{
+    ULONG j;
+    RECTL rclOverlap;
+
+    if (pbTouches)
+        *pbTouches = FALSE;
+
+    for (j = 0; j < cPlaced; j++)
+    {
+        const RECTL *prclPlaced = &pmdev->dev[j].rcl;
+
+        if (RECTL_bIntersectRect(&rclOverlap, prcl, prclPlaced))
+            return TRUE;
+
+        /* Sharing a piece of an edge, or a corner */
+        if (pbTouches &&
+            (((prcl->right == prclPlaced->left || prcl->left == prclPlaced->right) &&
+              prcl->top <= prclPlaced->bottom && prcl->bottom >= prclPlaced->top) ||
+             ((prcl->bottom == prclPlaced->top || prcl->top == prclPlaced->bottom) &&
+              prcl->left <= prclPlaced->right && prcl->right >= prclPlaced->left)))
+        {
+            *pbTouches = TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/* Moves display i, wanted at prcl, the least to touch the displays placed
+ * before it without overlapping them */
+static
+VOID
+MDEVOBJ_vPlaceNextTo(
+    _In_ PMDEVOBJ pmdev,
+    _In_ ULONG i,
+    _Inout_ RECTL *prcl)
+{
+    LONG cx = prcl->right - prcl->left, cy = prcl->bottom - prcl->top;
+    LONGLONG llBest = MAXLONGLONG, llDistance;
+    RECTL rclBest = *prcl, rcl;
+    BOOL bTouches;
+    ULONG j, iSide;
+
+    if (!MDEVOBJ_bOverlaps(pmdev, i, prcl, &bTouches) && bTouches)
+        return;
+
+    /* Next to each side of each display placed, as close as it gets to where it was wanted */
+    for (j = 0; j < i; j++)
+    {
+        const RECTL *prclPlaced = &pmdev->dev[j].rcl;
+
+        for (iSide = 0; iSide < 4; iSide++)
+        {
+            switch (iSide)
+            {
+                case 0: /* Left */
+                case 1: /* Right */
+                    rcl.left = (iSide == 0) ? prclPlaced->left - cx : prclPlaced->right;
+                    rcl.top = min(max(prcl->top, prclPlaced->top - cy), prclPlaced->bottom);
+                    break;
+                case 2: /* Above */
+                default: /* Below */
+                    rcl.top = (iSide == 2) ? prclPlaced->top - cy : prclPlaced->bottom;
+                    rcl.left = min(max(prcl->left, prclPlaced->left - cx), prclPlaced->right);
+                    break;
+            }
+            rcl.right = rcl.left + cx;
+            rcl.bottom = rcl.top + cy;
+
+            if (MDEVOBJ_bOverlaps(pmdev, i, &rcl, NULL))
+                continue;
+
+            llDistance = (LONGLONG)(rcl.left - prcl->left) * (rcl.left - prcl->left) +
+                         (LONGLONG)(rcl.top - prcl->top) * (rcl.top - prcl->top);
+            if (llDistance < llBest)
+            {
+                llBest = llDistance;
+                rclBest = rcl;
+            }
+        }
+    }
+
+    /* There is always room right of everything placed */
+    ASSERT(llBest != MAXLONGLONG);
+    *prcl = rclBest;
+}
+
 VOID
 MDEVOBJ_vLayout(
     _Inout_ PMDEVOBJ pmdev)
 {
-    ULONG i, j;
+    ULONG i;
     LONG xNext = 0;
     SIZEL sizl;
     POINTL ptl;
     BOOL bAttach, bPosition;
-    RECTL rcl, rclOverlap;
+    RECTL rcl;
 
     /* Place the displays in screen coordinates: the primary display at (0,0),
      * the others anywhere around it, as on Windows */
@@ -260,8 +355,7 @@ MDEVOBJ_vLayout(
         ptl.x = ptl.y = 0;
         if (i != 0)
         {
-            /* Use the stored position if it does not overlap the
-             * displays placed so far */
+            /* The place given to it, or right of the others */
             EngpGetDisplayAttachSettings(pmdev->dev[i].ppdev->pGraphicsDevice,
                                          &bAttach, &ptl, &bPosition);
             if (!bPosition)
@@ -276,18 +370,10 @@ MDEVOBJ_vLayout(
         rcl.right = ptl.x + sizl.cx;
         rcl.bottom = ptl.y + sizl.cy;
 
-        for (j = 0; j < i; j++)
-        {
-            if (RECTL_bIntersectRect(&rclOverlap, &rcl, &pmdev->dev[j].rcl))
-            {
-                /* Overlapping a display placed before: go to the right */
-                rcl.left = xNext;
-                rcl.top = 0;
-                rcl.right = xNext + sizl.cx;
-                rcl.bottom = sizl.cy;
-                break;
-            }
-        }
+        /* As on Windows, a display touches the ones placed before it, and
+         * does not overlap them: it moves the least it can to get there */
+        if (i != 0)
+            MDEVOBJ_vPlaceNextTo(pmdev, i, &rcl);
 
         pmdev->dev[i].rcl = rcl;
         xNext = max(xNext, rcl.right);

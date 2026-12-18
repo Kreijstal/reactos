@@ -1243,6 +1243,46 @@ UserChangeDisplaySettings(
         }
     }
 
+    /* A display other than the primary one goes to the place given. As on
+     * Windows, without the registry that lasts until its settings apply again */
+    if (pustrDevice && ppdev != gpmdev->dev[0].ppdev)
+    {
+        PGRAPHICS_DEVICE pGraphicsDevice = ppdev->pGraphicsDevice;
+        POINTL ptlCurrent;
+
+        if (flags & CDS_UPDATEREGISTRY)
+        {
+            if (!(flags & CDS_NORESET))
+                EngpClearDisplayAttachOverrides(pGraphicsDevice);
+        }
+        else if (!(flags & CDS_NORESET) &&
+                 ((dm.dmFields & DM_POSITION) || pGraphicsDevice->bAttachOverride))
+        {
+            PDEVMODEW pdmPlace;
+
+            /* The mode it is in from now on, at the place given or where the
+             * override already put it */
+            pdmPlace = ExAllocatePoolWithTag(PagedPool, newDevMode->dmSize + newDevMode->dmDriverExtra,
+                                             GDITAG_DEVMODE);
+            if (pdmPlace)
+            {
+                RtlCopyMemory(pdmPlace, newDevMode, newDevMode->dmSize + newDevMode->dmDriverExtra);
+                pdmPlace->dmFields |= DM_POSITION;
+                pdmPlace->dmPosition = (dm.dmFields & DM_POSITION) ? dm.dmPosition : pGraphicsDevice->ptlAttach;
+                EngpSetDisplayAttachOverride(pGraphicsDevice, pdmPlace);
+                ExFreePoolWithTag(pdmPlace, GDITAG_DEVMODE);
+            }
+
+            /* Moving it is a change, also in the same mode */
+            if ((dm.dmFields & DM_POSITION) &&
+                (!UserGetMonitorOrigin((HDEV)ppdev, &ptlCurrent) ||
+                 ptlCurrent.x != dm.dmPosition.x || ptlCurrent.y != dm.dmPosition.y))
+            {
+                flags |= CDS_RESET;
+            }
+        }
+    }
+
     /* Check if DEVMODE matches the current mode */
     if (newDevMode->dmSize == ppdev->pdmwDev->dmSize &&
         RtlCompareMemory(newDevMode, ppdev->pdmwDev, newDevMode->dmSize) == newDevMode->dmSize &&
