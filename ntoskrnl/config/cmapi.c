@@ -2295,6 +2295,9 @@ CmLoadKey(IN POBJECT_ATTRIBUTES TargetKey,
     /* Set flag */
     if (Flags & REG_NO_LAZY_FLUSH) CmHive->Hive.HiveFlags |= HIVE_NOLAZYFLUSH;
 
+    /* An application hive is unloaded with the last key of it that is closed */
+    if (Flags & REG_APP_HIVE) CmHive->Flags |= CM_CMHIVE_FLAG_APP_HIVE;
+
     /* Link the hive */
     Status = CmpLinkHiveToMaster(TargetKey->ObjectName,
                                  TargetKey->RootDirectory,

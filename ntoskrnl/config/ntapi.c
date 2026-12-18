@@ -1227,21 +1227,22 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
     KPROCESSOR_MODE PreviousMode = ExGetPreviousMode();
     OBJECT_ATTRIBUTES CapturedTargetKey;
     OBJECT_ATTRIBUTES CapturedSourceFile;
-    OBJECT_ATTRIBUTES AppHiveTarget;
     UNICODE_STRING TargetKeyName, SourceFileName;
-    UNICODE_STRING AppHiveName;
-    WCHAR AppHiveNameBuffer[64];
     HANDLE KmTargetKeyRootDir = NULL, KmSourceFileRootDir = NULL;
     HANDLE AppHiveHandle = NULL;
     PCM_KEY_BODY KeyBody = NULL;
     PCM_KEY_BODY LoadedKeyBody = NULL;
-    POBJECT_ATTRIBUTES LoadTarget = &CapturedTargetKey;
     BOOLEAN AppHive = BooleanFlagOn(Flags, REG_APP_HIVE);
 
     PAGED_CODE();
 
-    /* Validate flags */
-    if (Flags & ~(REG_NO_LAZY_FLUSH | REG_APP_HIVE))
+    /* Validate flags. An application hive (RegLoadAppKey) may be private to
+       the process, and be loaded without impersonation fallback: it is only
+       reachable through the handle returned anyway. */
+    if (Flags & ~(REG_NO_LAZY_FLUSH | REG_APP_HIVE | REG_PROCESS_PRIVATE |
+                  REG_NO_IMPERSONATION_FALLBACK))
+        return STATUS_INVALID_PARAMETER;
+    if (!AppHive && (Flags & (REG_PROCESS_PRIVATE | REG_NO_IMPERSONATION_FALLBACK)))
         return STATUS_INVALID_PARAMETER;
 
     if ((!AppHive && RootHandle) || (AppHive && !RootHandle))
@@ -1250,8 +1251,9 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
     if (Event)
         return STATUS_INVALID_PARAMETER_5;
 
-    /* Validate privilege */
-    if (!SeSinglePrivilegeCheck(SeRestorePrivilege, PreviousMode))
+    /* Validate privilege: anyone may load an application hive, under
+       \REGISTRY\A, from a file it can open */
+    if (!AppHive && !SeSinglePrivilegeCheck(SeRestorePrivilege, PreviousMode))
     {
         DPRINT1("Restore Privilege missing!\n");
         return STATUS_PRIVILEGE_NOT_HELD;
@@ -1351,28 +1353,10 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
                                            NULL);
     }
 
-    if (AppHive)
-    {
-        Status = RtlStringCbPrintfW(AppHiveNameBuffer,
-                                   sizeof(AppHiveNameBuffer),
-                                   L"\\Registry\\User\\AppHive_%p_%p",
-                                   PsGetCurrentProcessId(),
-                                   PsGetCurrentThreadId());
-        if (!NT_SUCCESS(Status))
-            goto Cleanup;
-
-        RtlInitUnicodeString(&AppHiveName, AppHiveNameBuffer);
-        AppHiveTarget = CapturedTargetKey;
-        AppHiveTarget.RootDirectory = NULL;
-        AppHiveTarget.ObjectName = &AppHiveName;
-        AppHiveTarget.Attributes |= OBJ_KERNEL_HANDLE;
-        LoadTarget = &AppHiveTarget;
-    }
-
     /* Call the internal API */
-    Status = CmLoadKey(LoadTarget,
+    Status = CmLoadKey(&CapturedTargetKey,
                        &CapturedSourceFile,
-                       Flags & ~REG_APP_HIVE,
+                       Flags,
                        KeyBody,
                        AppHive ? &LoadedKeyBody : NULL);
 
@@ -1405,6 +1389,9 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
             }
             _SEH2_END;
         }
+
+        /* The hive lives as long as a key of it is open: the handle */
+        ObDereferenceObject(LoadedKeyBody);
     }
 
     /* Dereference the trust key, if any */
@@ -2421,6 +2408,13 @@ NtUnloadKey2(IN POBJECT_ATTRIBUTES TargetKey,
     if (KeyBody->KeyControlBlock->ExtFlags & CM_KCB_READ_ONLY_KEY)
     {
         /* Return appropriate status */
+        Status = STATUS_ACCESS_DENIED;
+        goto Quit;
+    }
+
+    /* An application hive goes with the last key of it that is closed */
+    if (((PCMHIVE)KeyBody->KeyControlBlock->KeyHive)->Flags & CM_CMHIVE_FLAG_APP_HIVE)
+    {
         Status = STATUS_ACCESS_DENIED;
         goto Quit;
     }

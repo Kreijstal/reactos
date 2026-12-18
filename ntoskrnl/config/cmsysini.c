@@ -257,6 +257,81 @@ CmpLinkKeyToHive(
     return TRUE;
 }
 
+typedef struct _CMP_APP_HIVE_UNLOAD
+{
+    WORK_QUEUE_ITEM WorkItem;
+    PCM_KEY_CONTROL_BLOCK RootKcb;
+} CMP_APP_HIVE_UNLOAD, *PCMP_APP_HIVE_UNLOAD;
+
+static
+VOID
+NTAPI
+CmpAppHiveUnloadWorker(
+    _In_ PVOID Parameter)
+{
+    PCMP_APP_HIVE_UNLOAD Unload = Parameter;
+    PCM_KEY_CONTROL_BLOCK Kcb = Unload->RootKcb;
+    NTSTATUS Status = STATUS_CANNOT_DELETE;
+
+    ExFreePoolWithTag(Unload, TAG_CM);
+
+    CmpLockRegistryExclusive();
+    ExAcquirePushLockExclusive(&CmpLoadHiveLock);
+
+    /* Unless a key of it was opened again, or it is gone already. Note that
+       CmUnloadKey() unlocks the registry only on success. */
+    if (!Kcb->Delete && ((PCMHIVE)Kcb->KeyHive)->AppHiveKeyBodies == 0)
+        Status = CmUnloadKey(Kcb, 0);
+
+    if (!NT_SUCCESS(Status))
+    {
+        ExReleasePushLockExclusive(&CmpLoadHiveLock);
+        CmpUnlockRegistry();
+    }
+
+    CmpLockRegistry();
+    CmpDelayDerefKeyControlBlock(Kcb);
+    CmpUnlockRegistry();
+}
+
+/*
+ * The last key of an application hive (RegLoadAppKey) was closed: unload
+ * the hive, as Windows does. Called with the registry locked, while the KCB
+ * of the key is still referenced.
+ */
+VOID
+NTAPI
+CmpQueueAppHiveUnload(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb)
+{
+    PCMP_APP_HIVE_UNLOAD Unload;
+    PHHIVE Hive = Kcb->KeyHive;
+
+    /* The root key of the hive: the key of a hive cell is under it */
+    while (Kcb->KeyCell != Hive->BaseBlock->RootCell)
+    {
+        Kcb = Kcb->ParentKcb;
+        ASSERT(Kcb && Kcb->KeyHive == Hive);
+    }
+
+    Unload = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Unload), TAG_CM);
+    if (!Unload)
+    {
+        DPRINT1("No memory to unload the application hive %p\n", Hive);
+        return;
+    }
+
+    if (!CmpReferenceKeyControlBlock(Kcb))
+    {
+        ExFreePoolWithTag(Unload, TAG_CM);
+        return;
+    }
+
+    Unload->RootKcb = Kcb;
+    ExInitializeWorkItem(&Unload->WorkItem, CmpAppHiveUnloadWorker, Unload);
+    ExQueueWorkItem(&Unload->WorkItem, DelayedWorkQueue);
+}
+
 VOID
 NTAPI
 CmpDeleteKeyObject(PVOID DeletedObject)
@@ -298,6 +373,13 @@ CmpDeleteKeyObject(PVOID DeletedObject)
         {
             /* Delist the key */
             DelistKeyBodyFromKCB(KeyBody, KeyBody->KcbLocked);
+
+            /* The last key of an application hive unloads it */
+            if (KeyBody->InAppHive &&
+                InterlockedDecrement(&((PCMHIVE)Kcb->KeyHive)->AppHiveKeyBodies) == 0)
+            {
+                CmpQueueAppHiveUnload(Kcb);
+            }
 
             /* Dereference the KCB */
             CmpDelayDerefKeyControlBlock(Kcb);
@@ -2008,6 +2090,33 @@ CmInitSystem1(VOID)
     }
 
     /* Keep the key, and with it its KCB, for the lifetime of the system */
+    Status = CmpKeepMasterKey(KeyHandle);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Bugcheck */
+        KeBugCheckEx(CONFIG_INITIALIZATION_FAILED, 1, 6, Status, 0);
+    }
+
+    /* Create '\Registry\A', where application hives (RegLoadAppKey) load */
+    RtlInitUnicodeString(&KeyName, L"\\REGISTRY\\A");
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               SecurityDescriptor);
+    Status = NtCreateKey(&KeyHandle,
+                         KEY_READ | KEY_WRITE,
+                         &ObjectAttributes,
+                         0,
+                         NULL,
+                         0,
+                         NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Bugcheck */
+        KeBugCheckEx(CONFIG_INITIALIZATION_FAILED, 1, 6, Status, 0);
+    }
+
     Status = CmpKeepMasterKey(KeyHandle);
     if (!NT_SUCCESS(Status))
     {

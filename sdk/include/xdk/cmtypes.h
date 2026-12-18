@@ -115,6 +115,12 @@ typedef int CM_RESOURCE_TYPE;
 #define REG_HIVE_NO_RM                  (0x00000100L)
 #define REG_HIVE_SINGLE_LOG             (0x00000200L)
 #define REG_BOOT_HIVE                   (0x00000400L)
+#define REG_LOAD_HIVE_OPEN_HANDLE       (0x00000800L)
+#define REG_FLUSH_HIVE_FILE_GROWTH      (0x00001000L)
+#define REG_OPEN_READ_ONLY              (0x00002000L)
+#define REG_IMMUTABLE                   (0x00004000L)
+#define REG_NO_IMPERSONATION_FALLBACK   (0x00008000L)
+#define REG_APP_HIVE_OPEN_READ_ONLY     (REG_OPEN_READ_ONLY)
 
 /* Unload Flags */
 #define REG_FORCE_UNLOAD            1
