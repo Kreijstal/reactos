@@ -35,9 +35,10 @@ IsWow64(HANDLE Process)
  * ExpectedExit.
  */
 static VOID
-RunChild(
+RunChildEx(
     _In_ PCWSTR Name,
     _In_ PCWSTR CommandLine,
+    _In_ DWORD CreationFlags,
     _In_ BOOL ExpectWow64,
     _In_ PCSTR Expected,
     _In_ DWORD ExpectedExit)
@@ -63,7 +64,7 @@ RunChild(
     si.hStdError = WritePipe;
 
     StringCchCopyW(Command, _countof(Command), CommandLine);
-    Success = CreateProcessW(NULL, Command, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    Success = CreateProcessW(NULL, Command, NULL, NULL, TRUE, CreationFlags, NULL, NULL, &si, &pi);
     ok(Success, "%ls: CreateProcessW(%ls) failed: %lu\n", Name, CommandLine, GetLastError());
     CloseHandle(WritePipe);
     if (!Success)
@@ -97,6 +98,17 @@ RunChild(
 
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+}
+
+static VOID
+RunChild(
+    _In_ PCWSTR Name,
+    _In_ PCWSTR CommandLine,
+    _In_ BOOL ExpectWow64,
+    _In_ PCSTR Expected,
+    _In_ DWORD ExpectedExit)
+{
+    RunChildEx(Name, CommandLine, 0, ExpectWow64, Expected, ExpectedExit);
 }
 
 /*
@@ -291,4 +303,17 @@ START_TEST(CreateProcessWow64)
 
     if (Redirected && pWow64RevertWow64FsRedirection)
         pWow64RevertWow64FsRedirection(OldRedirection);
+
+    /* With the redirection on, Sysnative names the native System32 */
+    StringCchPrintfW(Command, _countof(Command),
+                     L"\"%ls\\Sysnative\\cmd.exe\" /c echo via-sysnative& exit 5", WinDir);
+    RunChild(L"32->Sysnative", Command, FALSE, "via-sysnative", 5);
+
+    /* The special console handles reach a native child as they are */
+    StringCchPrintfW(Command, _countof(Command),
+                     L"\"%ls\\Sysnative\\cmd.exe\" /c echo no-window& exit 3", WinDir);
+    RunChildEx(L"32->64 no window", Command, CREATE_NO_WINDOW, FALSE, "no-window", 3);
+    StringCchPrintfW(Command, _countof(Command),
+                     L"\"%ls\\Sysnative\\cmd.exe\" /c echo detached& exit 2", WinDir);
+    RunChildEx(L"32->64 detached", Command, DETACHED_PROCESS, FALSE, "detached", 2);
 }

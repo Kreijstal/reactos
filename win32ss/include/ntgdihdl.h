@@ -39,7 +39,7 @@
 #define WOW64_CAST_FROM_PTR(x) ((UINT64)(ULONG_PTR)(x))
 #endif
 #ifndef WOW64_CAST_FROM_HANDLE
-#define WOW64_CAST_FROM_HANDLE(x) ((UINT64)(ULONG_PTR)(x))
+#define WOW64_CAST_FROM_HANDLE(x) ((UINT64)((LONG_PTR)(x)))
 #endif
 #endif
 
