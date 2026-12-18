@@ -474,14 +474,23 @@ AR9485TransmitFrameInternal(
     if (KeyIndex != AR9485_KEY_NONE)
     {
         /*
-         * Only the pairwise CCMP key is ever used on transmit.  The caller
-         * has already written the 8-byte CCMP header (PN + ExtIV) after the
-         * MAC header -- the MAC encrypts with the PN it finds there and does
-         * not generate one -- and the MIC is appended by the MAC, so it
-         * counts towards the on-air length but not towards what DMA reads.
+         * Only the pairwise key is ever used on transmit.  The caller has
+         * already written the IV (CCMP header, or TKIP IV + ExtIV and the
+         * Michael MIC) -- the MAC encrypts with the PN/TSC it finds there and
+         * does not generate one.  What the MAC appends (the CCMP MIC, the
+         * TKIP ICV) counts towards the on-air length but not towards what
+         * DMA reads.
          */
-        EncryptType = AR_ENCR_TYPE_AES;
-        FrameLength += DOT11_CCMP_MIC_LEN;
+        if (Adapter->PairwiseCipher == DOT11_CIPHER_ALGO_TKIP)
+        {
+            EncryptType = AR_ENCR_TYPE_TKIP;
+            FrameLength += AR9485_TKIP_ICV_LEN;
+        }
+        else
+        {
+            EncryptType = AR_ENCR_TYPE_AES;
+            FrameLength += DOT11_CCMP_MIC_LEN;
+        }
     }
 
     if (BufferLength > AR9485_TX_FRAME_SIZE || FrameLength > AR_FrameLen)
@@ -893,15 +902,29 @@ AR9485SendNetBufferLists(
         if (Length < DOT11_MAC_HEADER_LEN)
             goto Reject;
 
-        /* Leave room for the CCMP header the MAC inserts, so the shift
-         * below never runs off the end of the staging buffer. */
-        if (Length + DOT11_CCMP_HEADER_LEN > sizeof(Frame))
+        /* Leave room for what is inserted below (the CCMP header, or the
+         * TKIP IV and Michael MIC), so it never runs off the end of the
+         * staging buffer. */
+        if (Length + AR9485_TKIP_IV_LEN + AR9485_TKIP_MIC_LEN > sizeof(Frame))
             goto Reject;
         if (AR9485LinearizeNetBuffer(NetBuffer, Frame, sizeof(Frame)) != Length)
             goto Reject;
 
         if (Adapter->PairwiseKeyValid &&
+            Adapter->PairwiseCipher == DOT11_CIPHER_ALGO_TKIP &&
             !AR9485FrameIsExempt(Adapter, Current, Frame, Length))
+        {
+            /* The TSC shares the PN counter: 48 bits, per key, reset on
+             * install, and only one of the two ciphers is ever in use. */
+            ULONG64 Tsc = (ULONG64)InterlockedIncrement64((LONG64 *)&Adapter->PairwisePn) - 1;
+
+            Length = AR9485TkipTxEncap(Frame, Length, DOT11_MAC_HEADER_LEN,
+                                       Tsc, Adapter->PairwiseTxMic);
+            Frame[1] |= DOT11_FC1_PROTECTED;
+            KeyIndex = AR9485_KEY_PAIRWISE;
+        }
+        else if (Adapter->PairwiseKeyValid &&
+                 !AR9485FrameIsExempt(Adapter, Current, Frame, Length))
         {
             /* Open the CCMP header gap between the MAC header and the
              * payload and fill it in software.  ath9k hardware never

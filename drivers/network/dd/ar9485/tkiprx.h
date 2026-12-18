@@ -1,8 +1,9 @@
 /*
  * PROJECT:     ReactOS Atheros AR9485 Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
- * PURPOSE:     TKIP receive post-processing the AR9300 MAC leaves to
- *              software: the Michael MIC over a group-keyed frame.
+ * PURPOSE:     TKIP work the AR9300 MAC leaves to software: the Michael
+ *              MIC over a received group-keyed frame, and the IV and
+ *              Michael MIC of a transmitted pairwise frame.
  *
  * The hardware key search for a station's group key is a transmitter-address
  * match against the key cache, and a STA group entry is written with an
@@ -178,6 +179,29 @@ AR9485MichaelMic(const AR9485_TKIP_U8 *Key,
  * ================================================================== */
 
 /*
+ * ieee80211_get_DA/_SA: the address that is not the BSSID depends on the DS
+ * bits.  A station in an infrastructure BSS receives FromDS frames, where
+ * Address1 is the DA and Address3 the SA, and sends ToDS frames, where
+ * Address3 is the DA and Address2 the SA.
+ */
+static __inline void
+AR9485TkipFrameDaSa(const AR9485_TKIP_U8 *Frame,
+                    const AR9485_TKIP_U8 **Da,
+                    const AR9485_TKIP_U8 **Sa)
+{
+    if (Frame[1] & AR9485_TKIP_FC1_TODS)
+        *Da = Frame + 16;                       /* Address3 */
+    else
+        *Da = Frame + 4;                        /* Address1 */
+
+    if (Frame[1] & AR9485_TKIP_FC1_FROMDS)
+        *Sa = (Frame[1] & AR9485_TKIP_FC1_TODS) ? Frame + 24 /* Address4 */
+                                                : Frame + 16 /* Address3 */;
+    else
+        *Sa = Frame + 10;                       /* Address2 */
+}
+
+/*
  * Verify the Michael MIC of one decrypted TKIP MPDU.
  *
  *   Frame     the whole MPDU, MAC header first, exactly as the MAC handed it
@@ -210,19 +234,7 @@ AR9485TkipRxCheckMic(const AR9485_TKIP_U8 *Frame,
     if (Length <= HeaderLen + AR9485_TKIP_IV_LEN + AR9485_TKIP_TRAILER_LEN)
         return AR9485_TKIPRX_SHORT;
 
-    /* ieee80211_get_DA/_SA: the address that is not the BSSID depends on the
-     * DS bits.  A station in an infrastructure BSS receives FromDS frames,
-     * where Address1 is the DA and Address3 the SA. */
-    if (Frame[1] & AR9485_TKIP_FC1_TODS)
-        Da = Frame + 16;                        /* Address3 */
-    else
-        Da = Frame + 4;                         /* Address1 */
-
-    if (Frame[1] & AR9485_TKIP_FC1_FROMDS)
-        Sa = (Frame[1] & AR9485_TKIP_FC1_TODS) ? Frame + 24 /* Address4 */
-                                               : Frame + 16 /* Address3 */;
-    else
-        Sa = Frame + 10;                        /* Address2 */
+    AR9485TkipFrameDaSa(Frame, &Da, &Sa);
 
     /* michael_mic(): the priority octet is the QoS TID, or zero. */
     if ((Frame[0] & 0x0c) == 0x08 && (Frame[0] & 0x80) && HeaderLen >= 26)
@@ -374,6 +386,67 @@ AR9485TkipRxKeyId(const AR9485_TKIP_U8 *Frame, AR9485_TKIP_U32 Length,
     if (Length <= HeaderLen + 3)
         return 0;
     return (AR9485_TKIP_U32)(Frame[HeaderLen + 3] >> 6);
+}
+
+/* ================================================================== *
+ *  Transmit
+ * ================================================================== */
+
+/*
+ * Turn an unprotected MPDU into a pairwise TKIP one, in place, the way
+ * mac80211 does for ath9k (IEEE80211_KEY_FLAG_GENERATE_IV and _MMIC: the
+ * MAC does the RC4 and the ICV, never the IV or the Michael MIC).
+ *
+ *   Frame     [header HeaderLen][MSDU payload], with room for
+ *             AR9485_TKIP_IV_LEN + AR9485_TKIP_MIC_LEN more bytes.
+ *   Tsc       the 48-bit TKIP sequence counter of this frame.
+ *   TxMicKey  the Michael key this station transmits with.  For the
+ *             pairwise key that is PTK TK[24..31] (the supplicant's TX MIC
+ *             key, the authenticator's RX key).
+ *
+ * Result: [header][IV+ExtIV 8][payload][MIC 8], the new length.  The 4-byte
+ * ICV is appended by the MAC and is not part of it.
+ *
+ * IV layout (802.11-2012 11.4.2.1.1): TSC1, WEPSeed1 = (TSC1 | 0x20) & 0x7f,
+ * TSC0, KeyID << 6 | ExtIV, TSC2..TSC5.  A CCMP header in its place puts
+ * TSC0 where the receiver reads TSC1 and is discarded as a replay or an ICV
+ * failure.
+ */
+static __inline AR9485_TKIP_U32
+AR9485TkipTxEncap(AR9485_TKIP_U8 *Frame,
+                  AR9485_TKIP_U32 Length,
+                  AR9485_TKIP_U32 HeaderLen,
+                  unsigned long long Tsc,
+                  const AR9485_TKIP_U8 *TxMicKey)
+{
+    const AR9485_TKIP_U8 *Da, *Sa;
+    AR9485_TKIP_U8 Priority = 0;
+    AR9485_TKIP_U8 *Iv = Frame + HeaderLen;
+    AR9485_TKIP_U32 PayloadLen = Length - HeaderLen;
+    AR9485_TKIP_U32 i;
+
+    /* Make room for the IV; copy from the end, the ranges overlap. */
+    for (i = PayloadLen; i > 0; --i)
+        Iv[AR9485_TKIP_IV_LEN + i - 1] = Iv[i - 1];
+
+    Iv[0] = (AR9485_TKIP_U8)(Tsc >> 8);
+    Iv[1] = (AR9485_TKIP_U8)(((Tsc >> 8) | 0x20) & 0x7f);
+    Iv[2] = (AR9485_TKIP_U8)Tsc;
+    Iv[3] = 0x20;                               /* ExtIV, key ID 0 */
+    Iv[4] = (AR9485_TKIP_U8)(Tsc >> 16);
+    Iv[5] = (AR9485_TKIP_U8)(Tsc >> 24);
+    Iv[6] = (AR9485_TKIP_U8)(Tsc >> 32);
+    Iv[7] = (AR9485_TKIP_U8)(Tsc >> 40);
+
+    AR9485TkipFrameDaSa(Frame, &Da, &Sa);
+    if ((Frame[0] & 0x0c) == 0x08 && (Frame[0] & 0x80) && HeaderLen >= 26)
+        Priority = (AR9485_TKIP_U8)(Frame[HeaderLen - 2] & 0x0f);
+
+    AR9485MichaelMic(TxMicKey, Da, Sa, Priority,
+                     Iv + AR9485_TKIP_IV_LEN, PayloadLen,
+                     Iv + AR9485_TKIP_IV_LEN + PayloadLen);
+
+    return Length + AR9485_TKIP_IV_LEN + AR9485_TKIP_MIC_LEN;
 }
 
 #endif /* _AR9485_TKIPRX_H_ */

@@ -301,6 +301,8 @@ AR9485SetCipherKey(
         if (Index == AR9485_KEY_PAIRWISE)
         {
             Adapter->PairwiseKeyValid = FALSE;
+            Adapter->PairwiseCipher = DOT11_CIPHER_ALGO_NONE;
+            RtlSecureZeroMemory(Adapter->PairwiseTxMic, sizeof(Adapter->PairwiseTxMic));
             Adapter->MgmtTkValid = FALSE;
             RtlSecureZeroMemory(Adapter->MgmtTk, sizeof(Adapter->MgmtTk));
         }
@@ -389,6 +391,8 @@ AR9485SetCipherKey(
 
         if (Index != AR9485_KEY_PAIRWISE)
             AR9485TkipGroupMicSet(&Adapter->GroupRxMic, Index, RxMic);
+        else
+            NdisMoveMemory(Adapter->PairwiseTxMic, TxMic, sizeof(Adapter->PairwiseTxMic));
 
         AR9485_WRITE_REG(Adapter, AR_KEYTABLE_KEY0(MicIndex), AR9485ReadLe32(RxMic + 0));
         AR9485_WRITE_REG(Adapter, AR_KEYTABLE_KEY1(MicIndex), AR9485ReadLe16(MicTx + 2));
@@ -421,6 +425,7 @@ AR9485SetCipherKey(
     if (Index == AR9485_KEY_PAIRWISE)
     {
         Adapter->PairwisePn = 1;
+        Adapter->PairwiseCipher = CipherAlgorithm;
         Adapter->PairwiseKeyValid = TRUE;
         /* 802.11w: protected management frames use the same TK. */
         Adapter->MgmtTkValid = FALSE;

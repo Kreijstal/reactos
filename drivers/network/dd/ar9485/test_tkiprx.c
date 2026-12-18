@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS Atheros AR9485 Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
- * PURPOSE:     Host unit test for the group-TKIP receive path in tkiprx.h.
+ * PURPOSE:     Host unit test for the TKIP paths in tkiprx.h.
  *
  * Not built by CMake.  Build and run on the host:
  *     gcc -std=c99 -Wall -Wextra -o test_tkiprx test_tkiprx.c && ./test_tkiprx
@@ -541,6 +541,57 @@ static void TestMacHeaderLength(void)
           AR9485RxStripCipher(Frame, 24 + 8 + 12, 24, 8, 12) == 0);
 }
 
+/*
+ * #339: a pairwise TKIP frame of ours.  The transmit path used to write a
+ * CCMP header (PN0 PN1 0 ExtIV PN2..PN5) and no Michael MIC whatever the
+ * pairwise cipher was; a TKIP receiver reads TSC1 from byte 0 and checks a
+ * MIC that is not there.  ToDS frame STA -> AP: Address1 BSSID, Address2 SA,
+ * Address3 DA.
+ */
+static void TestPairwiseTx(void)
+{
+    static const unsigned char Bssid[6] = { 0xc8, 0x0e, 0x14, 0xe4, 0x03, 0xbb };
+    static const unsigned char Sta[6]   = { 0x6c, 0x71, 0xd9, 0x68, 0x9c, 0x6d };
+    static const unsigned char Dest[6]  = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    static const unsigned char TxMic[8] = { 0xd5, 0x5e, 0x10, 0x04, 0x3e, 0x7d, 0xb1, 0x6a };
+    static const unsigned char Msdu[]   = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00, 0x08, 0x00,
+                                            0x45, 0x00, 0x00, 0x1c, 0xde, 0xad, 0xbe, 0xef, 0x01 };
+    static const unsigned char Iv[8]    = { 0x55, 0x75, 0x66, 0x20, 0x44, 0x33, 0x22, 0x11 };
+    unsigned char Frame[128], Mic[8];
+    unsigned Length;
+
+    printf("\n== pairwise TKIP transmit ==\n");
+    memset(Frame, 0, sizeof(Frame));
+    Frame[0] = 0x08;                    /* data */
+    Frame[1] = 0x01;                    /* ToDS */
+    memcpy(Frame + 4, Bssid, 6);
+    memcpy(Frame + 10, Sta, 6);
+    memcpy(Frame + 16, Dest, 6);
+    memcpy(Frame + 24, Msdu, sizeof(Msdu));
+
+    Length = AR9485TkipTxEncap(Frame, 24 + sizeof(Msdu), 24,
+                               0x112233445566ULL, TxMic);
+    PrintHex("IV ", Frame + 24, 8);
+
+    Check("length = header + IV + MSDU + MIC",
+          Length == 24 + 8 + sizeof(Msdu) + 8);
+    Check("IV is TSC1, (TSC1|0x20)&0x7f, TSC0, ExtIV|key 0, TSC2..TSC5",
+          memcmp(Frame + 24, Iv, 8) == 0);
+    Check("the MSDU follows the IV unchanged",
+          memcmp(Frame + 32, Msdu, sizeof(Msdu)) == 0);
+
+    /* DA = Address3, SA = Address2 for ToDS, priority 0 (not QoS). */
+    AR9485MichaelMic(TxMic, Dest, Sta, 0, Msdu, sizeof(Msdu), Mic);
+    Check("MIC over DA(Address3) SA(Address2) follows the MSDU",
+          memcmp(Frame + 32 + sizeof(Msdu), Mic, 8) == 0);
+
+    /* The AP checks it with the same key (its RX key = our TX key). */
+    memset(Frame + Length, 0, AR9485_TKIP_ICV_LEN);
+    Check("the receive-side check accepts the frame",
+          AR9485TkipRxCheckMic(Frame, Length + AR9485_TKIP_ICV_LEN, 24,
+                               TxMic, 0) == AR9485_TKIPRX_OK);
+}
+
 int main(void)
 {
     TestMichaelVectors();
@@ -548,6 +599,7 @@ int main(void)
     TestDirectionsAndPriority();
     TestGroupRekey();
     TestMacHeaderLength();
+    TestPairwiseTx();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
