@@ -401,7 +401,35 @@ void Test_GetSystemMetrics()
 
 }
 
+/* SM_CXPADDEDBORDER is the iPaddedBorderWidth of the non-client metrics */
+static void
+TestPaddedBorder(void)
+{
+    NONCLIENTMETRICSW Saved, Ncm;
+
+    Saved.cbSize = sizeof(Saved);
+    if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(Saved), &Saved, 0))
+    {
+        skip("SPI_GETNONCLIENTMETRICS failed: %lu\n", GetLastError());
+        return;
+    }
+    ok(GetSystemMetrics(SM_CXPADDEDBORDER) == Saved.iPaddedBorderWidth,
+       "SM_CXPADDEDBORDER %d, iPaddedBorderWidth %d\n",
+       GetSystemMetrics(SM_CXPADDEDBORDER), Saved.iPaddedBorderWidth);
+
+    Ncm = Saved;
+    Ncm.iPaddedBorderWidth = Saved.iPaddedBorderWidth + 3;
+    ok(SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Ncm), &Ncm, 0),
+       "SPI_SETNONCLIENTMETRICS failed: %lu\n", GetLastError());
+    ok(GetSystemMetrics(SM_CXPADDEDBORDER) == Ncm.iPaddedBorderWidth,
+       "after the change: SM_CXPADDEDBORDER %d, expected %d\n",
+       GetSystemMetrics(SM_CXPADDEDBORDER), Ncm.iPaddedBorderWidth);
+
+    SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Saved), &Saved, 0);
+}
+
 START_TEST(GetSystemMetrics)
 {
     Test_GetSystemMetrics();
+    TestPaddedBorder();
 }
