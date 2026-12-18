@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     DsRoleGetPrimaryDomainInformation.c
+    NetScheduleJobEnum.c
     NetShare.c
     NetUserAdd.c
     NetUserDel.c
