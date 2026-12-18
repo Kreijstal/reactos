@@ -362,6 +362,7 @@ DispEchoRequest(
     PICMP_PACKET_CONTEXT SendContext;
     LARGE_INTEGER RequestTimeout;
     UINT8 SavedTtl;
+    BOOLEAN DontFragment;
     BOOLEAN Finish;
     KIRQL OldIrql;
 
@@ -449,6 +450,8 @@ DispEchoRequest(
     /* Without options (IcmpSendEcho(..., RequestOptions = NULL, ...)) the
      * echo goes out with the default TTL: Ttl is zero then */
     SavedTtl = Request->HasOptions ? Request->Ttl : 128;
+    /* IP_FLAG_DF in the request options: the echo may not be fragmented */
+    DontFragment = Request->HasOptions && (Request->Flags & IP_FLAG_DF);
     RequestTimeout.QuadPart = (-1LL) * 10 * 1000 * Request->Timeout;
 
     // setting up the context; the reply buffer overlays the request
@@ -467,6 +470,7 @@ DispEchoRequest(
 
     LockObject(AddrFile);
     AddrFile->Options.TTL = SavedTtl;
+    AddrFile->Options.DF = DontFragment;
     UnlockObject(AddrFile);
 
     /* A reply can arrive as soon as the request is sent */
@@ -498,6 +502,18 @@ DispEchoRequest(
 
         IoFreeWorkItem(SendContext->FinishWorker);
         ExFreePoolWithTag(SendContext, OUT_DATA_TAG);
+
+        /* An echo that may not be fragmented and does not fit the path is
+         * not sent; the request is answered IP_PACKET_TOO_BIG */
+        if (Status == STATUS_BUFFER_TOO_SMALL)
+        {
+            PICMP_ECHO_REPLY Reply = (PICMP_ECHO_REPLY)Irp->AssociatedIrp.SystemBuffer;
+
+            Reply->Address = RemoteAddressTa.Address[0].Address[0].in_addr;
+            Reply->Status = IP_PACKET_TOO_BIG;
+            Irp->IoStatus.Information = sizeof(*Reply);
+            return STATUS_SUCCESS;
+        }
         return Status;
     }
 
