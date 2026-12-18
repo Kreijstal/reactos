@@ -607,6 +607,24 @@ DC_vPrepareDCsForBlit(
     if (pdcSecond)
         DC_vPrepareDCForBlit(pdcSecond, prcSecond);
 
+    /* A DC of one display of a desktop of several draws past the desktop
+     * surface: DC_vFinishBlit tells the desktop. gpmdev is only a hint here,
+     * MultiDisplayDrawn looks it up under the PDEV list lock. */
+    RECTL_vSetEmptyRect(&pdcDest->rclDisplayDrawn);
+    if (pdcDest->dctype == DCTYPE_DIRECT &&
+        !(pdcDest->ppdev->flFlags & PDEV_META_DEVICE) &&
+        gpmdev && gpmdev->cDev > 1)
+    {
+        RECTL rcl = pdcDest->erclClip;
+
+        if (rcDest)
+        {
+            rcl = *(const RECTL *)rcDest;
+            RECTL_vMakeWellOrdered(&rcl);
+        }
+        RECTL_bIntersectRect(&pdcDest->rclDisplayDrawn, &rcl, &pdcDest->erclClip);
+    }
+
     /* Update brushes, for the surface the destination has now: a direct DC
      * from before a display mode change gets the new one above, and a brush
      * realized for the old one would draw in its format */
@@ -616,6 +634,19 @@ DC_vPrepareDCsForBlit(
         DC_vUpdateLineBrush(pdcDest);
     if(pdcDest->pdcattr->ulDirty_ & DIRTY_TEXT)
         DC_vUpdateTextBrush(pdcDest);
+}
+
+/* What a blit drew through a DC of one display goes to the desktop surface */
+static
+VOID
+DC_vDisplayDrawn(
+    _Inout_ PDC pdc)
+{
+    if (RECTL_bIsEmptyRect(&pdc->rclDisplayDrawn))
+        return;
+
+    MultiDisplayDrawn(pdc->ppdev, &pdc->rclDisplayDrawn);
+    RECTL_vSetEmptyRect(&pdc->rclDisplayDrawn);
 }
 
 /* Finishes a blit for one or two DCs */
@@ -643,6 +674,11 @@ DC_vFinishBlit(PDC pdc1, PDC pdc2)
         pdc2->fs &= ~DC_PREPARED;
 #endif
     }
+
+    /* With the device locks released: the desktop's comes first */
+    DC_vDisplayDrawn(pdc1);
+    if (pdc2)
+        DC_vDisplayDrawn(pdc2);
 }
 
 HDC
