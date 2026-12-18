@@ -2838,6 +2838,12 @@ NtfsUpdateDuplicatedInformation(PDEVICE_EXTENSION Vcb,
 
     StdInfo = GetStandardInformationFromRecord(Vcb, FileRecord);
     FileName = GetBestFileNameFromRecord(Vcb, FileRecord);
+
+    /* A file whose last name went while other handles keep it open (a POSIX
+     * delete) is in no directory: the record is the only copy left */
+    if (StdInfo != NULL && FileName == NULL && FileRecord->LinkCount == 0)
+        return UpdateFileRecord(Vcb, MFTIndex, FileRecord);
+
     if (StdInfo == NULL || FileName == NULL)
     {
         DPRINT1("Record %I64u is missing $STANDARD_INFORMATION or $FILE_NAME\n", MFTIndex);
