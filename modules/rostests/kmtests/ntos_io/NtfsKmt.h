@@ -222,3 +222,24 @@ NtfsKmtJoin(
     _In_ SIZE_T OutChars,
     _In_ PCWSTR Dir,
     _In_ PCWSTR Name);
+
+/* Where a volume lives, read while the volume is still there. */
+typedef struct _NTFS_KMT_VOLUME_DISK
+{
+    ULONG DiskNumber;
+    ULONG PartitionNumber;
+} NTFS_KMT_VOLUME_DISK, *PNTFS_KMT_VOLUME_DISK;
+typedef const NTFS_KMT_VOLUME_DISK *PCNTFS_KMT_VOLUME_DISK;
+
+NTSTATUS
+NtfsKmtGetVolumeDisk(
+    _In_ WCHAR DriveLetter,
+    _Out_ PNTFS_KMT_VOLUME_DISK Disk);
+
+/* After a test removed the volume behind the PnP manager's back: take its
+ * MBR partition out of the disk layout and put it back, so that the volume
+ * is mounted again for the tests that follow. TRUE once an NTFS volume is
+ * found again. */
+BOOLEAN
+NtfsKmtReplugVolume(
+    _In_ PCNTFS_KMT_VOLUME_DISK Disk);
