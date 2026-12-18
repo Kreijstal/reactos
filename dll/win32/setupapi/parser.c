@@ -2208,6 +2208,18 @@ SetupGetInfFileListW(
     /* Fill file filter buffer */
     if (DirectoryPath)
     {
+        DWORD Attributes;
+
+        /* An empty path is not the INF directory, and a file is not a directory */
+        if (!*DirectoryPath)
+            goto cleanup;
+        Attributes = GetFileAttributesW(DirectoryPath);
+        if (Attributes != INVALID_FILE_ATTRIBUTES && !(Attributes & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            SetLastError(ERROR_DIRECTORY);
+            goto cleanup;
+        }
+
         strcpyW(pFullFileName, DirectoryPath);
         if (*pFullFileName && pFullFileName[strlenW(pFullFileName) - 1] != '\\')
             strcatW(pFullFileName, BackSlash);
@@ -2228,30 +2240,41 @@ SetupGetInfFileListW(
     hSearch = FindFirstFileW(pFullFileName, &wfdFileInfo);
     if (hSearch == INVALID_HANDLE_VALUE)
     {
+        /* No directory or no file: an empty list, with the error of the search */
         TRACE("No file returned by %s\n", debugstr_w(pFullFileName));
+        if (GetLastError() == ERROR_DIRECTORY)
+            goto cleanup;
+        if (RequiredSize)
+            *RequiredSize = 1;
+        if (ReturnBuffer)
+            *ReturnBuffer = UNICODE_NULL;
+        ret = TRUE;
         goto cleanup;
     }
 
     do
     {
         HINF hInf;
+        DWORD FileStyle;
 
-        strcpyW(pFileName, wfdFileInfo.cFileName);
-        hInf = SetupOpenInfFileW(
-            pFullFileName,
-            NULL, /* Inf class */
-            InfStyle,
-            NULL /* Error line */);
-        if (hInf == INVALID_HANDLE_VALUE)
-        {
-            if (GetLastError() == ERROR_CLASS_MISMATCH)
-            {
-                /* InfStyle was not correct. Skip this file */
-                continue;
-            }
-            TRACE("Invalid .inf file %s\n", debugstr_w(pFullFileName));
+        if (wfdFileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
             continue;
+
+        /* A file that opens as a Windows 95/NT INF is INF_STYLE_WIN4, any
+         * other *.inf file is INF_STYLE_OLDNT */
+        strcpyW(pFileName, wfdFileInfo.cFileName);
+        hInf = SetupOpenInfFileW(pFullFileName, NULL, INF_STYLE_WIN4, NULL);
+        if (hInf != INVALID_HANDLE_VALUE)
+        {
+            FileStyle = INF_STYLE_WIN4;
+            SetupCloseInfFile(hInf);
         }
+        else
+        {
+            FileStyle = INF_STYLE_OLDNT;
+        }
+        if (!(InfStyle & FileStyle))
+            continue;
 
         len = strlenW(wfdFileInfo.cFileName) + 1;
         requiredSize += (DWORD)len;
@@ -2260,7 +2283,6 @@ SetupGetInfFileListW(
             strcpyW(pBuffer, wfdFileInfo.cFileName);
             pBuffer = &pBuffer[len];
         }
-        SetupCloseInfFile(hInf);
     } while (FindNextFileW(hSearch, &wfdFileInfo));
     FindClose(hSearch);
 
@@ -2268,6 +2290,11 @@ SetupGetInfFileListW(
     if (requiredSize <= ReturnBufferSize)
     {
         *pBuffer = '\0';
+        ret = TRUE;
+    }
+    else if (ReturnBuffer == NULL)
+    {
+        /* Only the size was asked for */
         ret = TRUE;
     }
     else
