@@ -934,6 +934,67 @@ LegacyUnbindAdapter(
     *Status = NDIS_STATUS_SUCCESS;
 }
 
+static LONG DeclineOffers;
+
+/* A protocol that declines every adapter it is offered */
+static
+VOID
+NTAPI
+DeclineBindAdapter(
+    _Out_ PNDIS_STATUS Status,
+    _In_ NDIS_HANDLE BindContext,
+    _In_ PNDIS_STRING DeviceName,
+    _In_ PVOID SystemSpecific1,
+    _In_ PVOID SystemSpecific2)
+{
+    UNREFERENCED_PARAMETER(BindContext);
+    UNREFERENCED_PARAMETER(DeviceName);
+    UNREFERENCED_PARAMETER(SystemSpecific1);
+    UNREFERENCED_PARAMETER(SystemSpecific2);
+    InterlockedIncrement(&DeclineOffers);
+    *Status = NDIS_STATUS_NOT_ACCEPTED;
+}
+
+/* Declining every adapter does not fail the registration */
+static
+VOID
+LegacyDeclineAll(VOID)
+{
+    NDIS_PROTOCOL_CHARACTERISTICS Characteristics;
+    NDIS_STRING Name = RTL_CONSTANT_STRING(L"KmtNetCxDecline");
+    NDIS_HANDLE Handle = NULL;
+    NDIS_STATUS Status;
+
+    RtlZeroMemory(&Characteristics, sizeof(Characteristics));
+    Characteristics.MajorNdisVersion = 4;
+    Characteristics.MinorNdisVersion = 0;
+    Characteristics.Name = Name;
+    Characteristics.OpenAdapterCompleteHandler = LegacyOpenAdapterComplete;
+    Characteristics.CloseAdapterCompleteHandler = LegacyStatusOnly;
+    Characteristics.SendCompleteHandler = LegacySendComplete;
+    Characteristics.TransferDataCompleteHandler = LegacyTransferDataComplete;
+    Characteristics.ResetCompleteHandler = LegacyStatusOnly;
+    Characteristics.RequestCompleteHandler = LegacyRequestComplete;
+    Characteristics.ReceiveHandler = LegacyReceive;
+    Characteristics.ReceiveCompleteHandler = LegacyBindingOnly;
+    Characteristics.StatusHandler = LegacyStatus;
+    Characteristics.StatusCompleteHandler = LegacyBindingOnly;
+    Characteristics.BindAdapterHandler = DeclineBindAdapter;
+    Characteristics.UnbindAdapterHandler = LegacyUnbindAdapter;
+
+    DeclineOffers = 0;
+    Status = NDIS_STATUS_FAILURE;
+    NdisRegisterProtocol(&Status, &Handle, &Characteristics, sizeof(Characteristics));
+    ok_eq_hex(Status, NDIS_STATUS_SUCCESS);
+    ok(Handle != NULL, "No protocol handle\n");
+    ok(DeclineOffers >= 1, "No adapter was offered\n");
+    if (Status != NDIS_STATUS_SUCCESS || Handle == NULL)
+        return;
+
+    NdisDeregisterProtocol(&Status, Handle);
+    ok_eq_hex(Status, NDIS_STATUS_SUCCESS);
+}
+
 static
 NDIS_STATUS
 NTAPI
@@ -1057,6 +1118,8 @@ LegacyRunTest(VOID)
         return;
     NdisAllocateBufferPool(&Status, &LegacyBufferPool, LEGACY_FRAMES);
     ok_eq_hex(Status, NDIS_STATUS_SUCCESS);
+
+    LegacyDeclineAll();
 
     RtlZeroMemory(&Characteristics, sizeof(Characteristics));
     Characteristics.MajorNdisVersion = 4;
