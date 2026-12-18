@@ -137,6 +137,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/NtfsStreams.c
     ntos_io/NtfsUsn.c
     ntos_io/NtfsVolume.c
+    ntos_io/UsbEhciResume.c
     ntos_io/UsbStorageRead.c
     ntos_kd/KdLoadSymbolsFrozen.c
     ntos_kd/KdSystemDebugControl.c

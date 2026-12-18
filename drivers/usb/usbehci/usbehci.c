@@ -1529,7 +1529,10 @@ EHCI_ResumeController(IN PVOID ehciExtension)
 
     OperationalRegs = EhciExtension->OperationalRegs;
 
-    RoutingControl = EhciExtension->PortRoutingControl;
+    /* CONFIGFLAG reads 0 when the controller lost its power during the
+       suspend (EHCI 1.0, 2.3.8): the ports are routed to the companion
+       controllers again and the controller has to be restarted */
+    RoutingControl = READ_REGISTER_ULONG(&OperationalRegs->ConfigFlag);
 
     if (!(RoutingControl & EHCI_CONFIG_FLAG_CONFIGURED))
     {
