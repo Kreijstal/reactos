@@ -261,7 +261,7 @@ SampRemoveMemberFromAllAliases(IN PSAM_DB_OBJECT DomainObject,
                                         &MembersKey);
                 if (NT_SUCCESS(Status))
                 {
-                    Status = SampRegDeleteValue(AliasKey,
+                    Status = SampRegDeleteValue(MembersKey,
                                                 MemberSidString);
 
                     SampRegCloseKey(&MembersKey);
