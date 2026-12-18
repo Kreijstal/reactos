@@ -170,6 +170,7 @@ PciAddDevice(
     RtlZeroMemory(DeviceExtension, sizeof(FDO_DEVICE_EXTENSION));
 
     DeviceExtension->Common.IsFDO = TRUE;
+    DeviceExtension->Pdo = PhysicalDeviceObject;
 
     DeviceExtension->Ldo = IoAttachDeviceToDeviceStack(Fdo,
                                                        PhysicalDeviceObject);

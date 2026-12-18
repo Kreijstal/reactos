@@ -772,6 +772,59 @@ PdoQueryResourceRequirements(
 }
 
 
+/*
+ * Routes an interrupt pin of a device on the bus of FdoExtension: through the
+ * _PRT of the bus (ACPI's host bridge, or ACPI's filter of a bridge that has
+ * one). A PCI-to-PCI bridge without a _PRT delivers the INTx of its secondary
+ * bus on its own pins, rotated by the device number (PCI-to-PCI Bridge
+ * Architecture 1.2, 9.1), so the pin is routed again on the primary bus as
+ * the bridge's, as Windows does.
+ */
+static NTSTATUS
+PciRouteInterrupt(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ ULONG BusNumber,
+    _In_ PCI_SLOT_NUMBER SlotNumber,
+    _In_ UCHAR Pin,
+    _Out_ PULONG SystemIrq,
+    _Out_ PBOOLEAN IsLevelTriggered,
+    _Out_ PBOOLEAN IsActiveLow)
+{
+    PPDO_DEVICE_EXTENSION BridgeExtension;
+    NTSTATUS Status;
+
+    Status = PciFdoAcquireRoutingInterface(FdoExtension);
+    if (NT_SUCCESS(Status) && FdoExtension->RoutingValid)
+    {
+        return FdoExtension->Routing.RouteInterrupt(FdoExtension->Routing.Context,
+                                                    BusNumber,
+                                                    SlotNumber.u.bits.DeviceNumber,
+                                                    SlotNumber.u.bits.FunctionNumber,
+                                                    Pin,
+                                                    SystemIrq,
+                                                    IsLevelTriggered,
+                                                    IsActiveLow);
+    }
+    if (Status != STATUS_NOT_SUPPORTED)
+        return Status;
+
+    /* Not the secondary bus of one of our bridges: nothing routes it */
+    if (FdoExtension->Pdo == NULL || FdoExtension->Pdo->DriverObject != DriverObject)
+        return STATUS_NOT_SUPPORTED;
+
+    BridgeExtension = FdoExtension->Pdo->DeviceExtension;
+    Pin = (UCHAR)(((Pin - 1 + SlotNumber.u.bits.DeviceNumber) % 4) + 1);
+    return PciRouteInterrupt(BridgeExtension->Fdo->DeviceExtension,
+                             DriverObject,
+                             BridgeExtension->PciDevice->BusNumber,
+                             BridgeExtension->PciDevice->SlotNumber,
+                             Pin,
+                             SystemIrq,
+                             IsLevelTriggered,
+                             IsActiveLow);
+}
+
 static NTSTATUS
 PdoGetInterruptRoute(
     IN PPDO_DEVICE_EXTENSION DeviceExtension,
@@ -779,34 +832,26 @@ PdoGetInterruptRoute(
     OUT PBOOLEAN IsLevelTriggered,
     OUT PBOOLEAN IsActiveLow)
 {
-    PFDO_DEVICE_EXTENSION FdoExtension;
     PPCI_COMMON_CONFIG PciConfig;
     NTSTATUS Status;
 
     PciConfig = &DeviceExtension->PciDevice->PciConfig;
     if (PCI_CONFIGURATION_TYPE(PciConfig) != PCI_DEVICE_TYPE ||
-        PciConfig->u.type0.InterruptPin == 0)
+        PciConfig->u.type0.InterruptPin == 0 ||
+        PciConfig->u.type0.InterruptPin > 4)
     {
         return STATUS_NOT_SUPPORTED;
     }
 
-    FdoExtension = (PFDO_DEVICE_EXTENSION)DeviceExtension->Fdo->DeviceExtension;
-    Status = PciFdoAcquireRoutingInterface(FdoExtension);
-    if (!NT_SUCCESS(Status))
-        return Status;
-    if (!FdoExtension->RoutingValid)
-        return STATUS_NOT_SUPPORTED;
-
-    Status = FdoExtension->Routing.RouteInterrupt(
-        FdoExtension->Routing.Context,
-        DeviceExtension->PciDevice->BusNumber,
-        DeviceExtension->PciDevice->SlotNumber.u.bits.DeviceNumber,
-        DeviceExtension->PciDevice->SlotNumber.u.bits.FunctionNumber,
-        PciConfig->u.type0.InterruptPin,
-        SystemIrq,
-        IsLevelTriggered,
-        IsActiveLow);
-    if (!NT_SUCCESS(Status))
+    Status = PciRouteInterrupt(DeviceExtension->Fdo->DeviceExtension,
+                               DeviceExtension->Fdo->DriverObject,
+                               DeviceExtension->PciDevice->BusNumber,
+                               DeviceExtension->PciDevice->SlotNumber,
+                               PciConfig->u.type0.InterruptPin,
+                               SystemIrq,
+                               IsLevelTriggered,
+                               IsActiveLow);
+    if (!NT_SUCCESS(Status) && Status != STATUS_NOT_SUPPORTED)
     {
         DPRINT1("PCI: _PRT lookup for %02lx:%02lx.%lx pin %u failed (0x%lx)\n",
                 DeviceExtension->PciDevice->BusNumber,
@@ -814,10 +859,9 @@ PdoGetInterruptRoute(
                 DeviceExtension->PciDevice->SlotNumber.u.bits.FunctionNumber,
                 PciConfig->u.type0.InterruptPin,
                 Status);
-        return Status;
     }
 
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 
