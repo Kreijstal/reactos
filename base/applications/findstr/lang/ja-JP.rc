@@ -10,4 +10,6 @@ BEGIN
     /V  文字列を含まない行を出力します"
     IDS_NO_SUCH_FILE "FINDSTR: %s: そのようなファイルはありません\n"
     IDS_CANNOT_OPEN "FINDSTR: %s: ファイルが開けません\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

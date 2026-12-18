@@ -1,295 +1,423 @@
-/* findstr.c */
-
-/* Copyright (C) 1994-2002, Jim Hall <jhall@freedos.org> */
-
-/* Adapted for ReactOS -Edited for Findstr.exe K'Williams */
-
 /*
-   This program is free software; you can redistribute it and/or modify
-   it under the terms of the GNU General Public License as published by
-   the Free Software Foundation; either version 2 of the License, or
-   (at your option) any later version.
-
-   This program is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-   GNU General Public License for more details.
-
-   You should have received a copy of the GNU General Public License along
-   with this program; if not, write to the Free Software Foundation, Inc.,
-   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
-*/
-
-
-/* This program locates a string in a text file and prints those lines
- * that contain the string.  Multiple files are clearly separated.
+ * PROJECT:     ReactOS FindStr Command
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Searches for strings in files
+ * COPYRIGHT:   Copyright 2012 Qian Hong
+ *              Copyright 2023 Zhiyi Zhang for CodeWeavers
+ *              (option parsing and regular expressions, from Wine's findstr)
  */
 
 #include <stdio.h>
 #include <stdlib.h>
-//#include <string.h>
-//#include <ctype.h>
+#include <string.h>
+#include <ctype.h>
+#include <io.h>
+#include <fcntl.h>
 #include <windef.h>
 #include <winbase.h>
+#include <winnls.h>
 #include <winuser.h>
-//#include <io.h>
-#include <dos.h>
 
 #include "resource.h"
 
-/* Symbol definition */
-#define MAX_STR 1024
+#define MAXSTRING 8192
 
-
-/* This function prints out all lines containing a substring.  There are some
- * conditions that may be passed to the function.
- *
- * RETURN: If the string was found at least once, returns 1.
- * If the string was not found at all, returns 0.
- */
-int
-find_str (char *sz, FILE *p, int invert_search,
-          int count_lines, int number_output, int ignore_case, int at_start, int literal_search,
-		  int at_end, int reg_express, int exact_match, int sub_dirs, int only_fname)
+typedef struct _FINDSTR_STRING
 {
-  int i, length;
-  long line_number = 0, total_lines = 0;
-  char *c, temp_str[MAX_STR], this_line[MAX_STR];
+    char *String;
+    struct _FINDSTR_STRING *Next;
+} FINDSTR_STRING;
 
-  /* Convert to upper if needed */
-  if (ignore_case)
-    {
-      length = strlen (sz);
-      for (i = 0; i < length; i++)
-	sz[i] = toupper (sz[i]);
-    }
+typedef struct _FINDSTR_OPTIONS
+{
+    FINDSTR_STRING *Strings;
+    BOOL CaseSensitive;
+    BOOL RegularExpression;
+    BOOL AtStart;           /* /B */
+    BOOL AtEnd;             /* /E */
+    BOOL WholeLine;         /* /X */
+    BOOL Invert;            /* /V */
+    BOOL LineNumbers;       /* /N */
+    BOOL OnlyFileNames;     /* /M */
+} FINDSTR_OPTIONS;
 
-  /* Scan the file until EOF */
-  while (fgets (temp_str, MAX_STR, p) != NULL)
-    {
-      /* Remove the trailing newline */
-      length = strlen (temp_str);
-      if (temp_str[length-1] == '\n')
-	{
-	  temp_str[length-1] = '\0';
-	}
+static int __cdecl findstr_error(UINT Id, ...)
+{
+    WCHAR Format[MAXSTRING];
+    va_list Args;
+    int Ret;
 
-      /* Increment number of lines */
-      line_number++;
-      strcpy (this_line, temp_str);
-
-      /* Convert to upper if needed */
-      if (ignore_case)
-	{
-	  for (i = 0; i < length; i++)
-	    {
-	      temp_str[i] = toupper (temp_str[i]);
-	    }
-	}
-
-      /* Locate the substring */
-
-      /* strstr() returns a pointer to the first occurrence in the
-       string of the substring */
-      c = strstr (temp_str, sz);
-
-      if ( ((invert_search) ? (c == NULL) : (c != NULL)) )
-	{
-	  if (!count_lines)
-	    {
-	      if (number_output)
-		printf ("%ld:", line_number);
-
-	      /* Print the line of text */
-	      puts (this_line);
-	    }
-
-	  total_lines++;
-	} /* long if */
-    } /* while fgets */
-
-  if (count_lines)
-    {
-      /* Just show num. lines that contain the string */
-      printf ("%ld\n", total_lines);
-    }
-
-
- /* RETURN: If the string was found at least once, returns 1.
-  * If the string was not found at all, returns 0.
-  */
-  return (total_lines > 0 ? 1 : 0);
+    LoadStringW(GetModuleHandleW(NULL), Id, Format, ARRAYSIZE(Format));
+    va_start(Args, Id);
+    Ret = vfwprintf(stderr, Format, Args);
+    va_end(Args);
+    return Ret;
 }
 
-/* Show usage */
-void
-usage (void)
+static char *strdupWA(const WCHAR *Src)
 {
-	TCHAR lpUsage[4096];
-
-	LoadString( GetModuleHandle(NULL), IDS_USAGE, (LPTSTR)lpUsage, 4096);
-	CharToOem(lpUsage, lpUsage);
-	printf( lpUsage );
+    int Length = WideCharToMultiByte(GetOEMCP(), 0, Src, -1, NULL, 0, NULL, NULL);
+    char *Dst = malloc(Length);
+    if (Dst)
+        WideCharToMultiByte(GetOEMCP(), 0, Src, -1, Dst, Length, NULL, NULL);
+    return Dst;
 }
 
-
-/* Main program */
-int
-main (int argc, char **argv)
+static BOOL add_string(FINDSTR_STRING **Head, const WCHAR *String)
 {
-  char *opt, *needle = NULL;
-  int ret = 0;
-  TCHAR lpMessage[4096];
+    FINDSTR_STRING *New, **Ptr;
 
-  int invert_search = 0;		/* flag to invert the search */
-  int count_lines = 0;			/* flag to whether/not count lines */
-  int number_output = 0;		/* flag to print line numbers */
-  int ignore_case = 0;			/* flag to be case insensitive */
-  int at_start = 0;				/* flag to Match if at the beginning of a line. */
-  int at_end = 0;	        	/* flag to Match if at the beginning of a line. */
-  int reg_express = 0;		   /* flag to use/not use regular expressions */
-  int exact_match = 0;			/* flag to be exact match */
-  int sub_dirs= 0;				/* this and all subdirectories */
-  int only_fname= 0;			/* print only the name of the file*/
-  int literal_search=0;
-
-  FILE *pfile;				/* file pointer */
-  int hfind;				/* search handle */
-  struct _finddata_t finddata;		/* _findfirst, filenext block */
-
-  /* Scan the command line */
-  while ((--argc) && (needle == NULL))
+    New = calloc(1, sizeof(*New));
+    if (!New)
+        return FALSE;
+    New->String = strdupWA(String);
+    if (!New->String)
     {
-      if (*(opt = *++argv) == '/')
+        free(New);
+        return FALSE;
+    }
+    for (Ptr = Head; *Ptr; Ptr = &(*Ptr)->Next)
+        ;
+    *Ptr = New;
+    return TRUE;
+}
+
+static inline BOOL match_char(char c1, char c2, BOOL CaseSensitive)
+{
+    if (CaseSensitive)
+        return c1 == c2;
+    return tolower((unsigned char)c1) == tolower((unsigned char)c2);
+}
+
+/* Literal match of Sub at Str; with AnchorEnd it must also end the line */
+static BOOL match_literal_here(const char *Str, const char *Sub, BOOL AnchorEnd, BOOL CaseSensitive)
+{
+    while (*Sub)
+    {
+        if (!*Str || !match_char(*Str, *Sub, CaseSensitive))
+            return FALSE;
+        Str++;
+        Sub++;
+    }
+    return !AnchorEnd || !*Str;
+}
+
+static inline BOOL is_op(char c, const char *RegExp, UINT Pos)
+{
+    if (!Pos)
+        return (*RegExp == c);
+    return (RegExp[Pos] == c && RegExp[Pos - 1] != '\\');
+}
+
+static BOOL match_star(char, const char *, const char *, UINT, BOOL, BOOL);
+
+/* The line ends at '\0' when /E or /X stripped it, else at its newline */
+static inline BOOL at_line_end(const char *Str, BOOL AnchorEnd)
+{
+    if (AnchorEnd)
+        return !*Str;
+    return (Str[0] == '\n' || (Str[0] == '\r' && Str[1] == '\n'));
+}
+
+static BOOL match_here(const char *Str, const char *RegExp, UINT Pos, BOOL AnchorEnd, BOOL CaseSensitive)
+{
+    if (RegExp[Pos] == '\\' && RegExp[Pos + 1])
+        Pos++;
+    if (!RegExp[Pos])
+        return !AnchorEnd || !*Str;
+    if (is_op('*', RegExp, Pos + 1))
+        return match_star(RegExp[Pos], Str, RegExp, Pos + 2, AnchorEnd, CaseSensitive);
+    if (is_op('$', RegExp, Pos) && !RegExp[Pos + 1])
+        return at_line_end(Str, AnchorEnd);
+    if (*Str && (is_op('.', RegExp, Pos) || match_char(*Str, RegExp[Pos], CaseSensitive)))
+        return match_here(Str + 1, RegExp, Pos + 1, AnchorEnd, CaseSensitive);
+    return FALSE;
+}
+
+static BOOL match_star(char c, const char *Str, const char *RegExp, UINT Pos, BOOL AnchorEnd, BOOL CaseSensitive)
+{
+    do
+    {
+        if (match_here(Str, RegExp, Pos, AnchorEnd, CaseSensitive))
+            return TRUE;
+    } while (*Str && (match_char(*Str++, c, CaseSensitive) || c == '.'));
+    return FALSE;
+}
+
+static BOOL match_string(const char *Line, const char *String, const FINDSTR_OPTIONS *Options)
+{
+    BOOL AnchorStart = Options->AtStart || Options->WholeLine;
+    BOOL AnchorEnd = Options->AtEnd || Options->WholeLine;
+    const char *Str = Line;
+
+    if (!Options->RegularExpression)
+    {
+        do
         {
-          switch (opt[1])
-	    {
-	      case 'b':
-	      case 'B':		/* Matches pattern if at the beginning of a line */
-	        at_start = 1;
-	        break;
+            if (match_literal_here(Str, String, AnchorEnd, Options->CaseSensitive))
+                return TRUE;
+        } while (!AnchorStart && *Str++);
+        return FALSE;
+    }
 
-	      //case 'c':
-	      //case 'C':		/* Literal? */
-	      //  literal_search = 1;
-	      //  break;
+    if (String[0] == '\\' && String[1] == '<')
+        return match_here(Str, String, 2, AnchorEnd, Options->CaseSensitive);
+    if (String[0] == '^')
+        return match_here(Str, String, 1, AnchorEnd, Options->CaseSensitive);
+    do
+    {
+        if (match_here(Str, String, 0, AnchorEnd, Options->CaseSensitive))
+            return TRUE;
+    } while (!AnchorStart && *Str++);
+    return FALSE;
+}
 
-	      case 'e':
-	      case 'E':		/* matches pattern if at end of line */
-	        at_end = 1;
-	        break;
+static BOOL match_line(const char *Line, const FINDSTR_OPTIONS *Options)
+{
+    char Content[MAXSTRING];
+    const char *Subject = Line;
+    const FINDSTR_STRING *String;
 
-	      case 'i':
-	      case 'I':		/* Ignore */
-	        ignore_case = 1;
-	        break;
+    if (Options->AtEnd || Options->WholeLine)
+    {
+        /* The end of the line is before its line break */
+        size_t Length = strlen(Line);
+        if (Length && Line[Length - 1] == '\n')
+            Length--;
+        if (Length && Line[Length - 1] == '\r')
+            Length--;
+        memcpy(Content, Line, Length);
+        Content[Length] = '\0';
+        Subject = Content;
+    }
 
-	      case 'm':
-	      case 'M':		/* only filename */
-	        only_fname = 1;
-	        break;
+    for (String = Options->Strings; String; String = String->Next)
+    {
+        if (match_string(Subject, String->String, Options))
+            return TRUE;
+    }
+    return FALSE;
+}
 
-	      case 'n':
-	      case 'N':		/* Number */
-	        number_output = 1;
-	        break;
+/* Returns TRUE if a line was printed */
+static BOOL search_file(FILE *File, const char *Prefix, const FINDSTR_OPTIONS *Options)
+{
+    char Line[MAXSTRING];
+    ULONG LineNumber = 0;
+    BOOL Found = FALSE;
 
-	      case 'r':
-	      case 'R':		/* search strings as regular expressions */
-	        reg_express = 1;
-	        break;
+    while (fgets(Line, ARRAYSIZE(Line), File))
+    {
+        LineNumber++;
+        if (match_line(Line, Options) == Options->Invert)
+            continue;
 
-	      case 's':
-	      case 'S':		/* search files in child directory too*/
-	        sub_dirs = 1;
-	        break;
-
-	      case 'v':
-	      case 'V':		/* Not with */
-	        invert_search = 1;
-	        break;
-
-	      case 'x':
-	      case 'X':		/* exact match */
-	        exact_match = 1;
-	        break;
-
-	      default:
-	        usage ();
-	        exit (2);		/* syntax error .. return error 2 */
-	        break;
-	    }
+        Found = TRUE;
+        if (Options->OnlyFileNames)
+        {
+            printf("%s\r\n", Prefix ? Prefix : "(standard input)");
+            break;
         }
-      else
+        if (Prefix)
+            printf("%s:", Prefix);
+        if (Options->LineNumbers)
+            printf("%lu:", LineNumber);
+        printf("%s", Line);
+        if (File == stdin && Line[0] && Line[strlen(Line) - 1] != '\n')
+            printf("\r\n");
+    }
+    return Found;
+}
+
+/* Searches the files that Spec names; returns FALSE if none could be opened */
+static BOOL search_spec(const WCHAR *Spec, BOOL ShowNames, const FINDSTR_OPTIONS *Options, BOOL *Found)
+{
+    WCHAR Path[MAX_PATH];
+    WIN32_FIND_DATAW FindData;
+    HANDLE hFind;
+    const WCHAR *FileName;
+    size_t DirLength;
+    BOOL Opened = FALSE;
+
+    FileName = max(wcsrchr(Spec, L'\\'), wcsrchr(Spec, L'/'));
+    if (!FileName)
+        FileName = wcschr(Spec, L':');
+    DirLength = FileName ? (size_t)(FileName - Spec + 1) : 0;
+
+    hFind = FindFirstFileW(Spec, &FindData);
+    if (hFind == INVALID_HANDLE_VALUE)
+    {
+        findstr_error(IDS_CANNOT_OPEN, Spec);
+        return FALSE;
+    }
+    do
+    {
+        FILE *File;
+        char *Prefix;
+
+        if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        if (DirLength + wcslen(FindData.cFileName) >= ARRAYSIZE(Path))
+            continue;
+        memcpy(Path, Spec, DirLength * sizeof(WCHAR));
+        wcscpy(Path + DirLength, FindData.cFileName);
+
+        File = _wfopen(Path, L"rb");
+        if (!File)
         {
-          /* Get the string */
-	  if (needle == NULL)
-	    {
-              /* Assign the string to find */
-              needle = *argv;
-	    }
-	}
+            findstr_error(IDS_CANNOT_OPEN, Path);
+            continue;
+        }
+        Opened = TRUE;
+        Prefix = (ShowNames || Options->OnlyFileNames) ? strdupWA(Path) : NULL;
+        if (search_file(File, Prefix, Options))
+            *Found = TRUE;
+        free(Prefix);
+        fclose(File);
+    } while (FindNextFileW(hFind, &FindData));
+    FindClose(hFind);
+    return Opened;
+}
+
+int wmain(int argc, WCHAR *argv[])
+{
+    FINDSTR_OPTIONS Options = { NULL, TRUE, TRUE };
+    FINDSTR_STRING *String;
+    BOOL HasString = FALSE, Found = FALSE, ShowNames;
+    int FirstFile = 0, FileCount = 0, Ret = 1, i, j;
+
+    if (argc == 1)
+    {
+        findstr_error(IDS_BAD_COMMAND_LINE);
+        return 2;
     }
 
-  /* Check for search string */
-  if (needle == NULL)
+    for (i = 1; i < argc; i++)
     {
-      /* No string? */
-      usage ();
-      exit (1);
-    }
-
-  /* Scan the files for the string */
-  if (argc == 0)
-    {
-      ret = find_str (needle, stdin, invert_search, count_lines,
-                      number_output, ignore_case, at_start, literal_search, at_end, reg_express, exact_match,
-					  sub_dirs, only_fname);
-    }
-
-  while (--argc >= 0)
-    {
-      hfind = _findfirst (*++argv, &finddata);
-      if (hfind < 0)
-	{
-	  /* We were not able to find a file. Display a message and
-	     set the exit status. */
-	  LoadString( GetModuleHandle(NULL), IDS_NO_SUCH_FILE, (LPTSTR)lpMessage, 4096);
-	  CharToOem(lpMessage, lpMessage);
-	  fprintf (stderr, lpMessage, *argv);//
-	}
-      else
+        if (argv[i][0] == L'/')
         {
-          /* repeat find next file to match the filemask */
-	  do
+            if (argv[i][1] == L'\0')
             {
-              /* We have found a file, so try to open it */
-	      if ((pfile = fopen (finddata.name, "r")) != NULL)
-	        {
-	          printf ("---------------- %s\n", finddata.name);
-	          ret = find_str (needle, pfile, invert_search, count_lines,
-                      number_output, ignore_case, at_start, literal_search, at_end, reg_express, exact_match,
-					  sub_dirs, only_fname);
-	          fclose (pfile);
-	        }
- 	      else
-	        {
-	          LoadString(GetModuleHandle(NULL), IDS_CANNOT_OPEN, (LPTSTR)lpMessage, 4096);
-	          CharToOem(lpMessage, lpMessage);
-	          fprintf (stderr, lpMessage,
-		           finddata.name);
+                findstr_error(IDS_BAD_COMMAND_LINE);
+                Ret = 2;
+                goto Done;
+            }
+
+            for (j = 1; argv[i][j] != L'\0'; j++)
+            {
+                switch (towupper(argv[i][j]))
+                {
+                    case L'?':
+                    {
+                        WCHAR Usage[4096];
+                        LoadStringW(GetModuleHandleW(NULL), IDS_USAGE, Usage, ARRAYSIZE(Usage));
+                        wprintf(L"%s\n", Usage);
+                        Ret = 0;
+                        goto Done;
+                    }
+                    case L'C':
+                        if (argv[i][j + 1] == L':')
+                        {
+                            /* /C:string is one search string, spaces included */
+                            WCHAR *Ptr = argv[i] + j + 2, *Start;
+                            if (*Ptr == L'"')
+                                Ptr++;
+                            Start = Ptr;
+                            while (*Ptr != L'"' && *Ptr != L'\0')
+                                Ptr++;
+                            *Ptr = L'\0';
+                            j = (int)(Ptr - argv[i]) - 1;
+                            if (!add_string(&Options.Strings, Start))
+                                goto NoMemory;
+                            HasString = TRUE;
+                        }
+                        break;
+                    case L'I': Options.CaseSensitive = FALSE; break;
+                    case L'L': Options.RegularExpression = FALSE; break;
+                    case L'R': Options.RegularExpression = TRUE; break;
+                    case L'B': Options.AtStart = TRUE; break;
+                    case L'E': Options.AtEnd = TRUE; break;
+                    case L'X': Options.WholeLine = TRUE; break;
+                    case L'V': Options.Invert = TRUE; break;
+                    case L'N': Options.LineNumbers = TRUE; break;
+                    case L'M': Options.OnlyFileNames = TRUE; break;
+                    default:
+                        findstr_error(IDS_IGNORED, argv[i][j]);
+                        break;
                 }
-	    }
-          while (_findnext(hfind, &finddata) > 0);
+            }
         }
-      _findclose(hfind);
-    } /* for each argv */
+        else if (!HasString)
+        {
+            /* A plain argument is a list of search strings separated by spaces */
+            WCHAR *Ptr = argv[i];
+            while (*Ptr)
+            {
+                WCHAR *Start;
+                while (*Ptr == L' ')
+                    Ptr++;
+                if (!*Ptr)
+                    break;
+                Start = Ptr;
+                while (*Ptr && *Ptr != L' ')
+                    Ptr++;
+                if (*Ptr)
+                    *Ptr++ = L'\0';
+                if (!add_string(&Options.Strings, Start))
+                    goto NoMemory;
+                HasString = TRUE;
+            }
+        }
+        else
+        {
+            if (!FirstFile)
+                FirstFile = i;
+            FileCount++;
+        }
+    }
 
- /* RETURN: If the string was found at least once, returns 0.
-  * If the string was not found at all, returns 1.
-  * (Note that find_str.c returns the exact opposite values.)
-  */
-  exit ( (ret ? 0 : 1) );
+    if (!HasString)
+    {
+        findstr_error(IDS_BAD_COMMAND_LINE);
+        Ret = 2;
+        goto Done;
+    }
+
+    _setmode(_fileno(stdout), _O_BINARY);
+
+    if (!FileCount)
+    {
+        _setmode(_fileno(stdin), _O_BINARY);
+        Found = search_file(stdin, NULL, &Options);
+    }
+    else
+    {
+        /* Each line found is preceded by its file name when more than one
+         * file may be searched */
+        ShowNames = (FileCount > 1);
+        for (i = FirstFile; i < argc; i++)
+        {
+            if (argv[i][0] != L'/' && wcspbrk(argv[i], L"*?"))
+                ShowNames = TRUE;
+        }
+        for (i = FirstFile; i < argc; i++)
+        {
+            if (argv[i][0] == L'/')
+                continue;
+            search_spec(argv[i], ShowNames, &Options, &Found);
+        }
+    }
+    Ret = Found ? 0 : 1;
+    goto Done;
+
+NoMemory:
+    Ret = 2;
+Done:
+    while ((String = Options.Strings) != NULL)
+    {
+        Options.Strings = String->Next;
+        free(String->String);
+        free(String);
+    }
+    return Ret;
 }
-
-

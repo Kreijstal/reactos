@@ -10,4 +10,6 @@ BEGIN
     /I  Поиск без учета регистра символов."
     IDS_NO_SUCH_FILE "FINDSTR: %s: Файл не существует.\n"
     IDS_CANNOT_OPEN "FINDSTR: %s: Невозможно открыть файл.\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END
