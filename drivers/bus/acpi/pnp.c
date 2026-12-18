@@ -110,12 +110,15 @@ Bus_FDO_PnP (
     case IRP_MN_QUERY_STOP_DEVICE:
 
         //
-        // The PnP manager is trying to stop the device
-        // for resource rebalancing.
+        // The PnP manager is trying to stop the device for resource
+        // rebalancing. The bus cannot give its namespace and fixed hardware
+        // back and take them again, and it has no stop handler, so it must
+        // refuse here: a driver that succeeds the query may not fail the
+        // IRP_MN_STOP_DEVICE that follows.
         //
-        SET_NEW_PNP_STATE(DeviceData->Common, StopPending);
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        break;
+        Irp->IoStatus.Status = status = STATUS_UNSUCCESSFUL;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return status;
 
     case IRP_MN_CANCEL_STOP_DEVICE:
 
