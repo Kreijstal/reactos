@@ -2,12 +2,21 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Cross-build rosmesa.dll, the Mesa WGL ICD with r600 for radeonfb's KMS
 # subset (through rosdrm), nvc0 for nouveau.sys's kernel ABI subset (through
-# nvdrm, nouveau/mesa) and softpipe. Usage: build.sh WORKDIR
-# The result is WORKDIR/rosmesa.dll; ../../../rosmesa.cmake runs this for every amd64 build.
+# nvdrm, nouveau/mesa) and softpipe. Usage: build.sh WORKDIR [TRIPLET]
+# TRIPLET is the mingw-w64 target, x86_64-w64-mingw32 (the default) or
+# i686-w64-mingw32 for the 32-bit ICD of WoW64 processes.
+# The result is WORKDIR/rosmesa.dll; ../../../rosmesa.cmake runs this for every
+# amd64 build and for its WoW64 guest.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 nv=$(cd "$here/../../nouveau" && pwd)
 mkdir -p "${1:?pass a work directory outside the source tree}"
+triplet=${2:-x86_64-w64-mingw32}
+case $triplet in
+x86_64-w64-mingw32) cpu=x86_64 ;;
+i686-w64-mingw32) cpu=x86 ;;
+*) echo "build.sh: unknown target $triplet" >&2; exit 1 ;;
+esac
 cd "$1"
 version=25.0.7
 archive=mesa-$version.tar.xz
@@ -38,11 +47,19 @@ nvdrm=$src/src/gallium/winsys/nouveau/nvdrm
 mkdir -p "$nvdrm"
 cp -r "$nv/mesa/nvdrm/include" "$nv/mesa/nvdrm/nvdrm.c" "$nv/drm/ndrm_proto.h" "$nvdrm/"
 
-meson setup --reconfigure build "$src" --cross-file "$here/../../nouveau/mesa/mingw.ini" \
+# nouveau/mesa/mingw.ini, retargeted for i686.
+cross=$nv/mesa/mingw.ini
+if [[ $cpu != x86_64 ]]; then
+    sed -e "s/x86_64-w64-mingw32-/$triplet-/" \
+        -e "s/^cpu_family = .*/cpu_family = '$cpu'/" -e "s/^cpu = .*/cpu = '${triplet%%-*}'/" \
+        "$cross" > cross.ini
+    cross=$PWD/cross.ini
+fi
+meson setup --reconfigure build "$src" --cross-file "$cross" \
     --wrap-mode=nofallback --buildtype=release -Doptimization=1 \
     -Dplatforms=windows -Dgallium-drivers=softpipe,r600,nouveau -Dgallium-wgl-dll-name=rosmesa \
     -Dvulkan-drivers= -Dllvm=disabled -Dzlib=disabled -Dzstd=disabled \
     -Dexpat=disabled -Degl=disabled -Dglx=disabled -Dgles1=disabled \
     -Dgles2=disabled -Dgbm=disabled -Dbuild-tests=false
 ninja -C build -j "${JOBS:-8}" src/gallium/targets/wgl/rosmesa.dll
-x86_64-w64-mingw32-strip --strip-unneeded -o rosmesa.dll build/src/gallium/targets/wgl/rosmesa.dll
+"$triplet-strip" --strip-unneeded -o rosmesa.dll build/src/gallium/targets/wgl/rosmesa.dll
