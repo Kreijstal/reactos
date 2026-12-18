@@ -134,6 +134,51 @@ static void Test_FsRedirection(void)
        "System32\\drivers\\etc: attributes %#lx, error %lu\n", Attributes, GetLastError());
 }
 
+/* The path the loader gives a module loaded as Name */
+static void ok_module_dir_(int Line, HMODULE Module, PCWSTR Name, PCWSTR Directory)
+{
+    WCHAR Path[MAX_PATH], Expected[MAX_PATH];
+
+    ok_(__FILE__, Line)(Module != NULL, "%ls not loaded: %lu\n", Name, GetLastError());
+    if (!Module)
+        return;
+    StringCchPrintfW(Expected, _countof(Expected), L"%ls\\%ls", Directory, Name);
+    ok_(__FILE__, Line)(GetModuleFileNameW(Module, Path, _countof(Path)) != 0,
+                        "GetModuleFileNameW failed: %lu\n", GetLastError());
+    ok_(__FILE__, Line)(!_wcsicmp(Path, Expected), "%ls is %ls, expected %ls\n", Name, Path, Expected);
+}
+#define ok_module_dir(Module, Name, Directory) ok_module_dir_(__LINE__, Module, Name, Directory)
+
+/*
+ * The 32-bit system DLLs are named by their SysWOW64 path, however they were
+ * found: through the search path, KnownDlls or an explicit System32 path.
+ */
+static void Test_ModulePaths(void)
+{
+    WCHAR SystemDir[MAX_PATH], ModuleDir[MAX_PATH], Explicit[MAX_PATH];
+    HMODULE Module;
+
+    GetSystemDirectoryW(SystemDir, _countof(SystemDir));
+    if (IsWow64)
+        GetSystemWow64DirectoryW(ModuleDir, _countof(ModuleDir));
+    else
+        StringCchCopyW(ModuleDir, _countof(ModuleDir), SystemDir);
+
+    ok_module_dir(GetModuleHandleW(L"ntdll.dll"), L"ntdll.dll", ModuleDir);
+    ok_module_dir(GetModuleHandleW(L"kernel32.dll"), L"kernel32.dll", ModuleDir);
+
+    Module = LoadLibraryW(L"version.dll");
+    ok_module_dir(Module, L"version.dll", ModuleDir);
+    if (Module)
+        FreeLibrary(Module);
+
+    StringCchPrintfW(Explicit, _countof(Explicit), L"%ls\\msimg32.dll", SystemDir);
+    Module = LoadLibraryW(Explicit);
+    ok_module_dir(Module, L"msimg32.dll", ModuleDir);
+    if (Module)
+        FreeLibrary(Module);
+}
+
 static DWORD ApcCount;
 
 static VOID NTAPI CountApc(ULONG_PTR Parameter)
@@ -463,6 +508,7 @@ START_TEST(Wow64Services)
     Test_X87Exception();
     Test_Machines();
     Test_FsRedirection();
+    Test_ModulePaths();
     Test_Apc();
     Test_IoApc();
     Test_CancelIoEx();

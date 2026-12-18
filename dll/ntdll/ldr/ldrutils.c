@@ -678,6 +678,56 @@ Exit:
     return Status;
 }
 
+#ifdef BUILD_WOW6432
+/*
+ * In a WoW64 process the file system redirector serves %SystemRoot%\System32
+ * from %SystemRoot%\SysWOW64, and Windows names the 32-bit DLLs it loads from
+ * there by their real place: GetModuleFileName(kernel32) is
+ * ...\SysWOW64\kernel32.dll. The directories the redirector exempts keep
+ * their System32 name.
+ */
+static
+VOID
+LdrpWow64NameSystemDll(
+    _Inout_ PUNICODE_STRING FullDllName)
+{
+    static const PCWSTR Exempt[] =
+    {
+        L"catroot\\", L"catroot2\\", L"driverstore\\", L"drivers\\etc\\",
+        L"hostdriverstore\\", L"logfiles\\", L"spool\\",
+    };
+    UNICODE_STRING Root, Prefix, Rest;
+    WCHAR Buffer[MAX_PATH];
+    ULONG i;
+
+    RtlInitUnicodeString(&Root, SharedUserData->NtSystemRoot);
+    Prefix.Buffer = Buffer;
+    Prefix.Length = 0;
+    Prefix.MaximumLength = sizeof(Buffer);
+    if (!NT_SUCCESS(RtlAppendUnicodeStringToString(&Prefix, &Root)) ||
+        !NT_SUCCESS(RtlAppendUnicodeToString(&Prefix, L"\\System32\\")))
+    {
+        return;
+    }
+    if (!RtlPrefixUnicodeString(&Prefix, FullDllName, TRUE))
+        return;
+
+    Rest.Buffer = FullDllName->Buffer + Prefix.Length / sizeof(WCHAR);
+    Rest.Length = Rest.MaximumLength = FullDllName->Length - Prefix.Length;
+    for (i = 0; i < RTL_NUMBER_OF(Exempt); i++)
+    {
+        UNICODE_STRING Dir;
+
+        RtlInitUnicodeString(&Dir, Exempt[i]);
+        if (RtlPrefixUnicodeString(&Dir, &Rest, TRUE))
+            return;
+    }
+
+    /* "System32" and "SysWOW64" have the same length */
+    RtlCopyMemory(FullDllName->Buffer + Root.Length / sizeof(WCHAR) + 1, L"SysWOW64", 8 * sizeof(WCHAR));
+}
+#endif
+
 /* NOTE: This function is totally b0rked and doesn't handle the parameters/functionality it should */
 BOOLEAN
 NTAPI
@@ -716,6 +766,9 @@ LdrpResolveDllName(PWSTR DllPath,
     /* Construct full DLL name */
     FullDllName->Length = Length;
     FullDllName->MaximumLength = FullDllName->Length + sizeof(UNICODE_NULL);
+#ifdef BUILD_WOW6432
+    LdrpWow64NameSystemDll(FullDllName);
+#endif
 
     /* Allocate a new buffer */
     NameBuffer = RtlAllocateHeap(LdrpHeap, 0, FullDllName->MaximumLength);
