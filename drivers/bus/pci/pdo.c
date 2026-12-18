@@ -194,22 +194,20 @@ PdoQueryCapabilities(
     return STATUS_SUCCESS;
 }
 
+/* Reads a BAR and what it reads back after all ones were written to it */
 static BOOLEAN
-PdoReadPciBar(PPDO_DEVICE_EXTENSION DeviceExtension,
-              ULONG Offset,
-              PULONG OriginalValue,
-              PULONG NewValue)
+PciReadBar(
+    _In_ ULONG Bus,
+    _In_ ULONG Slot,
+    _In_ ULONG Offset,
+    _Out_ PULONG OriginalValue,
+    _Out_ PULONG NewValue)
 {
     ULONG Size;
     ULONG AllOnes;
 
     /* Read the original value */
-    Size = HalGetBusDataByOffset(PCIConfiguration,
-                                 DeviceExtension->PciDevice->BusNumber,
-                                 DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
-                                 OriginalValue,
-                                 Offset,
-                                 sizeof(ULONG));
+    Size = HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, OriginalValue, Offset, sizeof(ULONG));
     if (Size != sizeof(ULONG))
     {
         DPRINT1("Wrong size %lu\n", Size);
@@ -218,12 +216,7 @@ PdoReadPciBar(PPDO_DEVICE_EXTENSION DeviceExtension,
 
     /* Write all ones to determine which bits are held to zero */
     AllOnes = MAXULONG;
-    Size = HalSetBusDataByOffset(PCIConfiguration,
-                                 DeviceExtension->PciDevice->BusNumber,
-                                 DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
-                                 &AllOnes,
-                                 Offset,
-                                 sizeof(ULONG));
+    Size = HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &AllOnes, Offset, sizeof(ULONG));
     if (Size != sizeof(ULONG))
     {
         DPRINT1("Wrong size %lu\n", Size);
@@ -231,12 +224,7 @@ PdoReadPciBar(PPDO_DEVICE_EXTENSION DeviceExtension,
     }
 
     /* Get the range length */
-    Size = HalGetBusDataByOffset(PCIConfiguration,
-                                 DeviceExtension->PciDevice->BusNumber,
-                                 DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
-                                 NewValue,
-                                 Offset,
-                                 sizeof(ULONG));
+    Size = HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, NewValue, Offset, sizeof(ULONG));
     if (Size != sizeof(ULONG))
     {
         DPRINT1("Wrong size %lu\n", Size);
@@ -244,12 +232,7 @@ PdoReadPciBar(PPDO_DEVICE_EXTENSION DeviceExtension,
     }
 
     /* Restore original value */
-    Size = HalSetBusDataByOffset(PCIConfiguration,
-                                 DeviceExtension->PciDevice->BusNumber,
-                                 DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
-                                 OriginalValue,
-                                 Offset,
-                                 sizeof(ULONG));
+    Size = HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, OriginalValue, Offset, sizeof(ULONG));
     if (Size != sizeof(ULONG))
     {
         DPRINT1("Wrong size %lu\n", Size);
@@ -257,6 +240,19 @@ PdoReadPciBar(PPDO_DEVICE_EXTENSION DeviceExtension,
     }
 
     return TRUE;
+}
+
+static BOOLEAN
+PdoReadPciBar(PPDO_DEVICE_EXTENSION DeviceExtension,
+              ULONG Offset,
+              PULONG OriginalValue,
+              PULONG NewValue)
+{
+    return PciReadBar(DeviceExtension->PciDevice->BusNumber,
+                      DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                      Offset,
+                      OriginalValue,
+                      NewValue);
 }
 
 static BOOLEAN
@@ -373,59 +369,69 @@ PdoGetRangeLength(PPDO_DEVICE_EXTENSION DeviceExtension,
 }
 
 
+/* A BAR or bridge window requirement: Template with the address range filled in */
 static VOID
-PdoFillBarRange(
+PdoFillRange(
     _Out_ PIO_RESOURCE_DESCRIPTOR Descriptor,
+    _In_ const IO_RESOURCE_DESCRIPTOR *Template,
     _In_ UCHAR Option,
-    _In_ ULONG Flags,
-    _In_ ULONGLONG Length,
     _In_ ULONGLONG Minimum,
     _In_ ULONGLONG Maximum)
 {
+    *Descriptor = *Template;
     Descriptor->Option = Option;
-    Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
+    Descriptor->u.Generic.MinimumAddress.QuadPart = Minimum;
+    Descriptor->u.Generic.MaximumAddress.QuadPart = Maximum;
+}
+
+/* The requirement template of a BAR of Length bytes, aligned on its size */
+static VOID
+PdoBarTemplate(
+    _Out_ PIO_RESOURCE_DESCRIPTOR Template,
+    _In_ ULONG Flags,
+    _In_ ULONGLONG Length)
+{
+    RtlZeroMemory(Template, sizeof(*Template));
+    Template->ShareDisposition = CmResourceShareDeviceExclusive;
     if (Flags & PCI_ADDRESS_IO_SPACE)
     {
-        Descriptor->Type = CmResourceTypePort;
-        Descriptor->Flags = CM_RESOURCE_PORT_IO |
-                            CM_RESOURCE_PORT_16_BIT_DECODE |
-                            CM_RESOURCE_PORT_POSITIVE_DECODE;
-        Descriptor->u.Port.Length = (ULONG)Length;
-        Descriptor->u.Port.Alignment = (ULONG)Length;
-        Descriptor->u.Port.MinimumAddress.QuadPart = Minimum;
-        Descriptor->u.Port.MaximumAddress.QuadPart = Maximum;
+        Template->Type = CmResourceTypePort;
+        Template->Flags = CM_RESOURCE_PORT_IO |
+                          CM_RESOURCE_PORT_16_BIT_DECODE |
+                          CM_RESOURCE_PORT_POSITIVE_DECODE;
     }
     else
     {
-        Descriptor->Type = CmResourceTypeMemory;
-        Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
-                            ((Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
-        Descriptor->u.Memory.Length = (ULONG)Length;
-        Descriptor->u.Memory.Alignment = (ULONG)Length;
-        Descriptor->u.Memory.MinimumAddress.QuadPart = Minimum;
-        Descriptor->u.Memory.MaximumAddress.QuadPart = Maximum;
+        Template->Type = CmResourceTypeMemory;
+        Template->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
+                          ((Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
     }
+    Template->u.Generic.Length = (ULONG)Length;
+    Template->u.Generic.Alignment = (ULONG)Length;
 }
 
 /*
- * Describes where a BAR may be placed: inside the windows its bus forwards
- * (the _CRS producer ranges of the host bridge), one alternative per window
- * that can hold it, the way Windows' pci.sys arbiters only hand out ranges
- * from the windows of the bus. Memory BARs stay out of the legacy windows
- * below 1 MB. A bus with no window of the BAR's type (no ACPI _CRS) leaves
- * the BAR bounded by its type only. With Descriptor NULL, only counts.
+ * Describes where a BAR or a bridge window may be placed: inside the windows
+ * its bus forwards (the _CRS producer ranges of the host bridge, or the
+ * windows the bridge to the bus was given), one alternative per window that
+ * can hold it, the way Windows' pci.sys arbiters only hand out ranges from
+ * the windows of the bus. Memory stays out of the legacy windows below 1 MB.
+ * A bus with no window of the type (no ACPI _CRS) leaves the range bounded by
+ * MaximumAddress only. With Descriptor NULL, only counts.
  */
 static ULONG
-PdoAddBarRanges(
+PdoAddRanges(
     _In_ PPDO_DEVICE_EXTENSION DeviceExtension,
     _Out_writes_opt_(return) PIO_RESOURCE_DESCRIPTOR Descriptor,
     _In_ UCHAR FirstOption,
-    _In_ ULONG Flags,
-    _In_ ULONGLONG Length,
+    _In_ const IO_RESOURCE_DESCRIPTOR *Template,
     _In_ ULONGLONG MaximumAddress)
 {
     PFDO_DEVICE_EXTENSION FdoExtension = DeviceExtension->Fdo->DeviceExtension;
-    UCHAR Type = (Flags & PCI_ADDRESS_IO_SPACE) ? CmResourceTypePort : CmResourceTypeMemory;
+    ULONGLONG Length = Template->u.Generic.Length;
+    ULONGLONG Alignment = Template->u.Generic.Alignment;
+    BOOLEAN Prefetchable = (Template->Type == CmResourceTypeMemory) &&
+                           (Template->Flags & CM_RESOURCE_MEMORY_PREFETCHABLE);
     PPCI_BUS_WINDOW Window, FirstOfType = NULL;
     ULONGLONG Start, End;
     ULONG Count = 0;
@@ -434,28 +440,28 @@ PdoAddBarRanges(
     for (i = 0; i < FdoExtension->WindowCount; i++)
     {
         Window = &FdoExtension->Windows[i];
-        if (Window->Type != Type)
+        if (Window->Type != Template->Type)
             continue;
         /* A bridge may prefetch from its prefetchable window: no place for
          * a register BAR that has side effects on reads */
-        if (Window->Prefetchable && !(Flags & PCI_ADDRESS_MEMORY_PREFETCHABLE))
+        if (Window->Prefetchable && !Prefetchable)
             continue;
-        if (Type == CmResourceTypeMemory && Window->End < 0x100000)
+        if (Template->Type == CmResourceTypeMemory && Window->End < 0x100000)
             continue;
         if (FirstOfType == NULL)
             FirstOfType = Window;
 
-        /* BARs are naturally aligned: Length is a power of two */
-        Start = (Window->Start + Length - 1) & ~(Length - 1);
+        /* Alignment is a power of two */
+        Start = (Window->Start + Alignment - 1) & ~(Alignment - 1);
         End = min(Window->End, MaximumAddress);
         if (Start < Window->Start || Start > End || End - Start < Length - 1)
             continue;
 
         if (Descriptor != NULL)
         {
-            PdoFillBarRange(&Descriptor[Count],
-                            (Count == 0) ? FirstOption : IO_RESOURCE_ALTERNATIVE,
-                            Flags, Length, Window->Start, End);
+            PdoFillRange(&Descriptor[Count], Template,
+                         (Count == 0) ? FirstOption : IO_RESOURCE_ALTERNATIVE,
+                         Window->Start, End);
         }
         Count++;
     }
@@ -468,19 +474,426 @@ PdoAddBarRanges(
         /* No window can hold it: on Windows the arbiter finds no range and
          * the device does not start, so ask for one the window cannot give */
         DPRINT1("PCI: no %s window of bus %lu holds 0x%I64x bytes\n",
-                (Type == CmResourceTypePort) ? "I/O" : "memory",
+                (Template->Type == CmResourceTypePort) ? "I/O" : "memory",
                 FdoExtension->BusNumber, Length);
         if (Descriptor != NULL)
-        {
-            PdoFillBarRange(Descriptor, FirstOption, Flags, Length,
-                            FirstOfType->Start, FirstOfType->End);
-        }
+            PdoFillRange(Descriptor, Template, FirstOption, FirstOfType->Start, FirstOfType->End);
         return 1;
     }
 
     if (Descriptor != NULL)
-        PdoFillBarRange(Descriptor, FirstOption, Flags, Length, 0, MaximumAddress);
+        PdoFillRange(Descriptor, Template, FirstOption, 0, MaximumAddress);
     return 1;
+}
+
+static ULONG
+PdoAddBarRanges(
+    _In_ PPDO_DEVICE_EXTENSION DeviceExtension,
+    _Out_writes_opt_(return) PIO_RESOURCE_DESCRIPTOR Descriptor,
+    _In_ UCHAR FirstOption,
+    _In_ ULONG Flags,
+    _In_ ULONGLONG Length,
+    _In_ ULONGLONG MaximumAddress)
+{
+    IO_RESOURCE_DESCRIPTOR Template;
+
+    PdoBarTemplate(&Template, Flags, Length);
+    return PdoAddRanges(DeviceExtension, Descriptor, FirstOption, &Template, MaximumAddress);
+}
+
+/* BRIDGE WINDOWS ************************************************************/
+
+#define PCI_WINDOW_IO           0
+#define PCI_WINDOW_MEMORY       1
+#define PCI_WINDOW_PREFETCHABLE 2
+#define PCI_WINDOW_COUNT        3
+
+/* What the windows of a PCI-to-PCI bridge are programmed to forward
+ * (PCI-to-PCI Bridge Architecture 1.2, 3.2.5.6-3.2.5.10) */
+typedef struct _PCI_BRIDGE_WINDOWS
+{
+    // The bridge implements the window
+    BOOLEAN Implemented[PCI_WINDOW_COUNT];
+    // The window is programmed: a base not above its limit, and not left at 0
+    BOOLEAN Open[PCI_WINDOW_COUNT];
+    ULONGLONG Start[PCI_WINDOW_COUNT];
+    ULONGLONG End[PCI_WINDOW_COUNT];
+    // The highest address the window registers can hold
+    ULONGLONG Maximum[PCI_WINDOW_COUNT];
+} PCI_BRIDGE_WINDOWS, *PPCI_BRIDGE_WINDOWS;
+
+/*
+ * Reads the windows of the bridge at Bus/Slot. A window left at base 0 by
+ * firmware is not taken as programmed, the way Windows' pci.sys ignores it.
+ * Whether a closed I/O or prefetchable window exists at all is found out by
+ * writing its base, which keeps it closed.
+ */
+static VOID
+PciGetBridgeWindows(
+    _In_ ULONG Bus,
+    _In_ ULONG Slot,
+    _In_ PPCI_COMMON_CONFIG Config,
+    _Out_ PPCI_BRIDGE_WINDOWS Windows)
+{
+    ULONGLONG Start, End;
+    UCHAR Byte;
+    USHORT Word;
+    ULONG i;
+
+    RtlZeroMemory(Windows, sizeof(*Windows));
+
+    /* I/O: address bits 15:12 in the upper nibbles, 32-bit decode adds the upper 16 bits */
+    Start = (Config->u.type1.IOBase & 0xF0) << 8;
+    End = ((Config->u.type1.IOLimit & 0xF0) << 8) | 0xFFF;
+    Windows->Maximum[PCI_WINDOW_IO] = 0xFFFF;
+    if ((Config->u.type1.IOBase & 0x0F) == 1)
+    {
+        Start |= (ULONGLONG)Config->u.type1.IOBaseUpper16 << 16;
+        End |= (ULONGLONG)Config->u.type1.IOLimitUpper16 << 16;
+        Windows->Maximum[PCI_WINDOW_IO] = 0xFFFFFFFF;
+    }
+    Windows->Start[PCI_WINDOW_IO] = Start;
+    Windows->End[PCI_WINDOW_IO] = End;
+    Windows->Implemented[PCI_WINDOW_IO] = (Config->u.type1.IOBase | Config->u.type1.IOLimit) != 0;
+    if (!Windows->Implemented[PCI_WINDOW_IO])
+    {
+        Byte = 0xF0;
+        HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Byte,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.IOBase), sizeof(Byte));
+        HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, &Byte,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.IOBase), sizeof(Byte));
+        Windows->Implemented[PCI_WINDOW_IO] = (Byte & 0xF0) != 0;
+        HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Config->u.type1.IOBase,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.IOBase), sizeof(UCHAR));
+    }
+
+    /* Memory, address bits 31:20; every bridge has it */
+    Windows->Start[PCI_WINDOW_MEMORY] = (ULONGLONG)(Config->u.type1.MemoryBase & 0xFFF0) << 16;
+    Windows->End[PCI_WINDOW_MEMORY] = ((ULONGLONG)(Config->u.type1.MemoryLimit & 0xFFF0) << 16) | 0xFFFFF;
+    Windows->Maximum[PCI_WINDOW_MEMORY] = 0xFFFFFFFF;
+    Windows->Implemented[PCI_WINDOW_MEMORY] = TRUE;
+
+    /* Prefetchable memory: 64-bit decode adds the upper 32 bits */
+    Start = (ULONGLONG)(Config->u.type1.PrefetchBase & 0xFFF0) << 16;
+    End = ((ULONGLONG)(Config->u.type1.PrefetchLimit & 0xFFF0) << 16) | 0xFFFFF;
+    Windows->Maximum[PCI_WINDOW_PREFETCHABLE] = 0xFFFFFFFF;
+    if ((Config->u.type1.PrefetchBase & 0x0F) == 1)
+    {
+        Start |= (ULONGLONG)Config->u.type1.PrefetchBaseUpper32 << 32;
+        End |= (ULONGLONG)Config->u.type1.PrefetchLimitUpper32 << 32;
+        Windows->Maximum[PCI_WINDOW_PREFETCHABLE] = 0xFFFFFFFFFFFFFFFFULL;
+    }
+    Windows->Start[PCI_WINDOW_PREFETCHABLE] = Start;
+    Windows->End[PCI_WINDOW_PREFETCHABLE] = End;
+    Windows->Implemented[PCI_WINDOW_PREFETCHABLE] =
+        (Config->u.type1.PrefetchBase | Config->u.type1.PrefetchLimit) != 0;
+    if (!Windows->Implemented[PCI_WINDOW_PREFETCHABLE])
+    {
+        Word = 0xFFF0;
+        HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Word,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.PrefetchBase), sizeof(Word));
+        HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, &Word,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.PrefetchBase), sizeof(Word));
+        Windows->Implemented[PCI_WINDOW_PREFETCHABLE] = (Word & 0xFFF0) != 0;
+        HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Config->u.type1.PrefetchBase,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.PrefetchBase), sizeof(USHORT));
+    }
+
+    for (i = 0; i < PCI_WINDOW_COUNT; i++)
+    {
+        Windows->Open[i] = Windows->Implemented[i] &&
+                           Windows->Start[i] != 0 &&
+                           Windows->Start[i] <= Windows->End[i];
+    }
+}
+
+/* What the devices behind a bridge need of each window */
+typedef struct _PCI_WINDOW_NEEDS
+{
+    ULONGLONG Length[PCI_WINDOW_COUNT];
+    ULONGLONG Alignment[PCI_WINDOW_COUNT];
+} PCI_WINDOW_NEEDS, *PPCI_WINDOW_NEEDS;
+
+static VOID
+PciAddNeed(
+    _Inout_ PPCI_WINDOW_NEEDS Needs,
+    _In_ ULONG Window,
+    _In_ ULONGLONG Length,
+    _In_ ULONGLONG Alignment)
+{
+    Needs->Length[Window] += Length;
+    Needs->Alignment[Window] = max(Needs->Alignment[Window], Alignment);
+}
+
+static VOID
+PciComputeWindowNeeds(
+    _In_ ULONG Bus,
+    _In_ BOOLEAN IsaBit,
+    _In_ BOOLEAN HasPrefetchable,
+    _In_ ULONG Depth,
+    _Out_ PPCI_WINDOW_NEEDS Needs);
+
+/* Rounds what a bridge needs up to the granularity of its windows */
+static VOID
+PciRoundWindowNeeds(
+    _Inout_ PPCI_WINDOW_NEEDS Needs,
+    _In_ BOOLEAN IsaBit)
+{
+    ULONG i;
+
+    /* With the ISA enable bit only 256 ports of each 1K are forwarded */
+    if (IsaBit && Needs->Length[PCI_WINDOW_IO] != 0)
+        Needs->Length[PCI_WINDOW_IO] = ((Needs->Length[PCI_WINDOW_IO] + 0xFF) & ~0xFFULL) * 4;
+
+    for (i = 0; i < PCI_WINDOW_COUNT; i++)
+    {
+        ULONGLONG Granularity = (i == PCI_WINDOW_IO) ? 0x1000 : 0x100000;
+
+        if (Needs->Length[i] == 0)
+            continue;
+        Needs->Alignment[i] = max(Needs->Alignment[i], Granularity);
+        Needs->Length[i] = (Needs->Length[i] + Granularity - 1) & ~(Granularity - 1);
+    }
+}
+
+/* Adds the BARs of the function at Bus/Slot to Needs */
+static VOID
+PciAddFunctionNeeds(
+    _In_ ULONG Bus,
+    _In_ PCI_SLOT_NUMBER Slot,
+    _In_ PPCI_COMMON_CONFIG Config,
+    _In_ BOOLEAN HasPrefetchable,
+    _In_ ULONG Depth,
+    _Inout_ PPCI_WINDOW_NEEDS Needs)
+{
+    union { struct { ULONG Low, High; }; ULONGLONG Value; } Original, Mask;
+    PCI_BRIDGE_WINDOWS Windows;
+    PCI_WINDOW_NEEDS Behind;
+    ULONG BarCount, Bar, Window;
+    ULONGLONG Length;
+
+    switch (PCI_CONFIGURATION_TYPE(Config))
+    {
+        case PCI_DEVICE_TYPE: BarCount = PCI_TYPE0_ADDRESSES; break;
+        case PCI_BRIDGE_TYPE: BarCount = PCI_TYPE1_ADDRESSES; break;
+        default: return;
+    }
+
+    for (Bar = 0; Bar < BarCount; Bar++)
+    {
+        Original.Value = Mask.Value = 0;
+        if (!PciReadBar(Bus, Slot.u.AsULONG, 0x10 + Bar * 4, &Original.Low, &Mask.Low) ||
+            Mask.Low == 0)
+        {
+            continue;
+        }
+
+        if (Original.Low & PCI_ADDRESS_IO_SPACE)
+        {
+            Mask.Value &= PCI_ADDRESS_IO_ADDRESS_MASK & 0xFFFF;
+            Window = PCI_WINDOW_IO;
+        }
+        else
+        {
+            if ((Original.Low & PCI_ADDRESS_MEMORY_TYPE_MASK) == PCI_TYPE_64BIT && Bar + 1 < BarCount)
+            {
+                Bar++;
+                PciReadBar(Bus, Slot.u.AsULONG, 0x10 + Bar * 4, &Original.High, &Mask.High);
+            }
+            else
+            {
+                Mask.High = MAXULONG;
+            }
+            Window = (HasPrefetchable && (Original.Low & PCI_ADDRESS_MEMORY_PREFETCHABLE))
+                     ? PCI_WINDOW_PREFETCHABLE : PCI_WINDOW_MEMORY;
+            Mask.Value &= PCI_ADDRESS_MEMORY_ADDRESS_MASK_64;
+        }
+
+        Length = Mask.Value & ~(Mask.Value - 1);
+        if (Length != 0)
+            PciAddNeed(Needs, Window, Length, Length);
+    }
+
+    /* A bridge behind: its windows, as programmed or as its devices need them */
+    if (PCI_CONFIGURATION_TYPE(Config) != PCI_BRIDGE_TYPE || Depth >= 8)
+        return;
+
+    PciGetBridgeWindows(Bus, Slot.u.AsULONG, Config, &Windows);
+    if (Config->u.type1.SecondaryBus > Bus)
+    {
+        PciComputeWindowNeeds(Config->u.type1.SecondaryBus,
+                              (Config->u.type1.BridgeControl & PCI_ENABLE_BRIDGE_ISA) != 0,
+                              Windows.Implemented[PCI_WINDOW_PREFETCHABLE],
+                              Depth + 1,
+                              &Behind);
+    }
+    else
+    {
+        RtlZeroMemory(&Behind, sizeof(Behind));
+    }
+
+    for (Window = 0; Window < PCI_WINDOW_COUNT; Window++)
+    {
+        ULONG Target = (Window == PCI_WINDOW_PREFETCHABLE && !HasPrefetchable) ? PCI_WINDOW_MEMORY : Window;
+
+        if (Windows.Open[Window])
+        {
+            Length = Windows.End[Window] - Windows.Start[Window] + 1;
+            PciAddNeed(Needs, Target, max(Length, Behind.Length[Window]),
+                       max(Behind.Alignment[Window], (Window == PCI_WINDOW_IO) ? 0x1000 : 0x100000));
+        }
+        else if (Behind.Length[Window] != 0)
+        {
+            PciAddNeed(Needs, Target, Behind.Length[Window], Behind.Alignment[Window]);
+        }
+    }
+}
+
+/* What the devices on Bus need of the windows of the bridge to it */
+static VOID
+PciComputeWindowNeeds(
+    _In_ ULONG Bus,
+    _In_ BOOLEAN IsaBit,
+    _In_ BOOLEAN HasPrefetchable,
+    _In_ ULONG Depth,
+    _Out_ PPCI_WINDOW_NEEDS Needs)
+{
+    PCI_COMMON_CONFIG Config;
+    PCI_SLOT_NUMBER Slot;
+    ULONG Device, Function;
+
+    RtlZeroMemory(Needs, sizeof(*Needs));
+
+    Slot.u.AsULONG = 0;
+    for (Device = 0; Device < PCI_MAX_DEVICES; Device++)
+    {
+        Slot.u.bits.DeviceNumber = Device;
+        for (Function = 0; Function < PCI_MAX_FUNCTION; Function++)
+        {
+            Slot.u.bits.FunctionNumber = Function;
+            if (HalGetBusData(PCIConfiguration, Bus, Slot.u.AsULONG, &Config,
+                              PCI_COMMON_HDR_LENGTH) != PCI_COMMON_HDR_LENGTH ||
+                Config.VendorID == PCI_INVALID_VENDORID || Config.VendorID == 0)
+            {
+                if (Function == 0)
+                    break;
+                continue;
+            }
+
+            PciAddFunctionNeeds(Bus, Slot, &Config, HasPrefetchable, Depth, Needs);
+
+            if (Function == 0 && !(Config.HeaderType & PCI_MULTIFUNCTION))
+                break;
+        }
+    }
+
+    PciRoundWindowNeeds(Needs, IsaBit);
+}
+
+/* The requirement template of window Window of a bridge */
+static VOID
+PdoWindowTemplate(
+    _Out_ PIO_RESOURCE_DESCRIPTOR Template,
+    _In_ ULONG Window,
+    _In_ ULONGLONG Length,
+    _In_ ULONGLONG Alignment)
+{
+    RtlZeroMemory(Template, sizeof(*Template));
+    Template->ShareDisposition = CmResourceShareDeviceExclusive;
+    if (Window == PCI_WINDOW_IO)
+    {
+        Template->Type = CmResourceTypePort;
+        Template->Flags = CM_RESOURCE_PORT_IO |
+                          CM_RESOURCE_PORT_WINDOW_DECODE |
+                          CM_RESOURCE_PORT_POSITIVE_DECODE;
+    }
+    else
+    {
+        Template->Type = CmResourceTypeMemory;
+        Template->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
+                          CM_RESOURCE_MEMORY_WINDOW_DECODE |
+                          ((Window == PCI_WINDOW_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
+    }
+    Template->u.Generic.Length = (ULONG)Length;
+    Template->u.Generic.Alignment = (ULONG)Alignment;
+}
+
+/*
+ * The windows of a bridge, as resources the bridge asks its parent for, like
+ * the BARs of a device: the current window is preferred, and the window may
+ * move anywhere in the parent's ranges, at its granularity, with room for
+ * everything behind the bridge. A window the firmware did not program is
+ * sized for the devices behind the bridge, as Windows' pci.sys does. With
+ * Descriptor NULL, only counts.
+ */
+static ULONG
+PdoAddBridgeWindows(
+    _In_ PPDO_DEVICE_EXTENSION DeviceExtension,
+    _In_ PPCI_COMMON_CONFIG Config,
+    _Out_writes_opt_(return) PIO_RESOURCE_DESCRIPTOR Descriptor)
+{
+    PCI_BRIDGE_WINDOWS Windows;
+    PCI_WINDOW_NEEDS Needs;
+    IO_RESOURCE_DESCRIPTOR Template;
+    ULONGLONG Length;
+    ULONG Count = 0, Window, Added;
+
+    PciGetBridgeWindows(DeviceExtension->PciDevice->BusNumber,
+                        DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                        Config,
+                        &Windows);
+
+    if (Config->u.type1.SecondaryBus > DeviceExtension->PciDevice->BusNumber)
+    {
+        PciComputeWindowNeeds(Config->u.type1.SecondaryBus,
+                              (Config->u.type1.BridgeControl & PCI_ENABLE_BRIDGE_ISA) != 0,
+                              Windows.Implemented[PCI_WINDOW_PREFETCHABLE],
+                              0,
+                              &Needs);
+    }
+    else
+    {
+        RtlZeroMemory(&Needs, sizeof(Needs));
+    }
+
+    for (Window = 0; Window < PCI_WINDOW_COUNT; Window++)
+    {
+        if (!Windows.Implemented[Window])
+            continue;
+
+        if (Windows.Open[Window])
+        {
+            Length = Windows.End[Window] - Windows.Start[Window] + 1;
+            if (Descriptor != NULL)
+            {
+                PdoWindowTemplate(&Template, Window, Length, 1);
+                PdoFillRange(&Descriptor[Count], &Template, IO_RESOURCE_PREFERRED,
+                             Windows.Start[Window], Windows.End[Window]);
+            }
+            Count++;
+            Length = max(Length, Needs.Length[Window]);
+        }
+        else if (Needs.Length[Window] != 0)
+        {
+            Length = Needs.Length[Window];
+        }
+        else
+        {
+            /* Nothing behind the bridge needs it: it stays closed */
+            continue;
+        }
+
+        PdoWindowTemplate(&Template, Window, Length,
+                          max(Needs.Alignment[Window], (Window == PCI_WINDOW_IO) ? 0x1000 : 0x100000));
+        Added = PdoAddRanges(DeviceExtension,
+                             Descriptor ? &Descriptor[Count] : NULL,
+                             Windows.Open[Window] ? IO_RESOURCE_ALTERNATIVE : 0,
+                             &Template,
+                             Windows.Maximum[Window]);
+        Count += Added;
+    }
+
+    return Count;
 }
 
 static NTSTATUS
@@ -566,7 +979,7 @@ PdoQueryResourceRequirements(
         }
 
         if (DeviceExtension->PciDevice->PciConfig.BaseClass == PCI_CLASS_BRIDGE_DEV)
-            ResCount++;
+            ResCount += 1 + PdoAddBridgeWindows(DeviceExtension, &PciConfig, NULL);
     }
     else if (PCI_CONFIGURATION_TYPE(&PciConfig) == PCI_CARDBUS_BRIDGE_TYPE)
     {
@@ -754,6 +1167,9 @@ PdoQueryResourceRequirements(
 
         if (DeviceExtension->PciDevice->PciConfig.BaseClass == PCI_CLASS_BRIDGE_DEV)
         {
+            /* The windows to the secondary bus */
+            Descriptor += PdoAddBridgeWindows(DeviceExtension, &PciConfig, Descriptor);
+
             Descriptor->Option = 0; /* Required */
             Descriptor->Type = CmResourceTypeBusNumber;
             Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
@@ -921,6 +1337,8 @@ PdoQueryResources(
 #endif
     BOOLEAN HasInterrupt = FALSE;
     BOOLEAN IsLevelTriggered = TRUE;
+    PCI_BRIDGE_WINDOWS BridgeWindows;
+    ULONG Window;
 
     DPRINT("PdoQueryResources() called\n");
 
@@ -1030,7 +1448,18 @@ PdoQueryResources(
         }
 
         if (DeviceExtension->PciDevice->PciConfig.BaseClass == PCI_CLASS_BRIDGE_DEV)
+        {
+            PciGetBridgeWindows(DeviceExtension->PciDevice->BusNumber,
+                                DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
+                                &PciConfig,
+                                &BridgeWindows);
+            for (Window = 0; Window < PCI_WINDOW_COUNT; Window++)
+            {
+                if (BridgeWindows.Open[Window])
+                    ResCount++;
+            }
             ResCount++;
+        }
     }
     else if (PCI_CONFIGURATION_TYPE(&PciConfig) == PCI_CARDBUS_BRIDGE_TYPE)
     {
@@ -1182,6 +1611,39 @@ PdoQueryResources(
 
         if (DeviceExtension->PciDevice->PciConfig.BaseClass == PCI_CLASS_BRIDGE_DEV)
         {
+            /* The windows the firmware programmed, so that nothing else on
+             * the parent bus gets placed inside them */
+            for (Window = 0; Window < PCI_WINDOW_COUNT; Window++)
+            {
+                if (!BridgeWindows.Open[Window])
+                    continue;
+
+                Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
+                if (Window == PCI_WINDOW_IO)
+                {
+                    Descriptor->Type = CmResourceTypePort;
+                    Descriptor->Flags = CM_RESOURCE_PORT_IO |
+                                        CM_RESOURCE_PORT_WINDOW_DECODE |
+                                        CM_RESOURCE_PORT_POSITIVE_DECODE;
+                    Descriptor->u.Port.Start.QuadPart = BridgeWindows.Start[Window];
+                    Descriptor->u.Port.Length = (ULONG)(BridgeWindows.End[Window] -
+                                                        BridgeWindows.Start[Window] + 1);
+                    DeviceExtension->PciDevice->EnableIoSpace = TRUE;
+                }
+                else
+                {
+                    Descriptor->Type = CmResourceTypeMemory;
+                    Descriptor->Flags = CM_RESOURCE_MEMORY_READ_WRITE |
+                                        CM_RESOURCE_MEMORY_WINDOW_DECODE |
+                                        ((Window == PCI_WINDOW_PREFETCHABLE) ? CM_RESOURCE_MEMORY_PREFETCHABLE : 0);
+                    Descriptor->u.Memory.Start.QuadPart = BridgeWindows.Start[Window];
+                    Descriptor->u.Memory.Length = (ULONG)(BridgeWindows.End[Window] -
+                                                          BridgeWindows.Start[Window] + 1);
+                    DeviceExtension->PciDevice->EnableMemorySpace = TRUE;
+                }
+                Descriptor++;
+            }
+
             Descriptor->Type = CmResourceTypeBusNumber;
             Descriptor->ShareDisposition = CmResourceShareDeviceExclusive;
 
@@ -1611,6 +2073,13 @@ PdoAssignBars(
         {
             PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc = &FullDesc->PartialResourceList.PartialDescriptors[ii];
 
+            /* The windows of a bridge are not BARs, see PdoProgramBridgeWindows */
+            if ((Desc->Type == CmResourceTypePort && (Desc->Flags & CM_RESOURCE_PORT_WINDOW_DECODE)) ||
+                (Desc->Type == CmResourceTypeMemory && (Desc->Flags & CM_RESOURCE_MEMORY_WINDOW_DECODE)))
+            {
+                continue;
+            }
+
             if ((Desc->Type == CmResourceTypePort || Desc->Type == CmResourceTypeMemory) &&
                 PartialCount < RTL_NUMBER_OF(Partial))
             {
@@ -1683,6 +2152,132 @@ PdoAssignBars(
     }
 }
 
+/*
+ * Programs the windows of a bridge with what the PnP manager assigned, and
+ * closes the ones it was given nothing for (base above limit). The windows
+ * are closed while they move, as Windows' pci.sys does.
+ */
+static VOID
+PdoProgramBridgeWindows(
+    IN PPDO_DEVICE_EXTENSION DeviceExtension,
+    IN PCM_RESOURCE_LIST RawResList)
+{
+    ULONG Bus = DeviceExtension->PciDevice->BusNumber;
+    ULONG Slot = DeviceExtension->PciDevice->SlotNumber.u.AsULONG;
+    PCM_FULL_RESOURCE_DESCRIPTOR FullDesc;
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR Desc;
+    PCI_COMMON_CONFIG Config, Old;
+    BOOLEAN Assigned[PCI_WINDOW_COUNT] = { FALSE };
+    ULONGLONG Start[PCI_WINDOW_COUNT], End[PCI_WINDOW_COUNT];
+    ULONG i, ii, Window;
+    USHORT Command;
+
+    if (HalGetBusData(PCIConfiguration, Bus, Slot, &Config, PCI_COMMON_HDR_LENGTH) != PCI_COMMON_HDR_LENGTH)
+        return;
+    Old = Config;
+
+    FullDesc = &RawResList->List[0];
+    for (i = 0; i < RawResList->Count; i++, FullDesc = CmiGetNextResourceDescriptor(FullDesc))
+    {
+        for (ii = 0; ii < FullDesc->PartialResourceList.Count; ii++)
+        {
+            Desc = &FullDesc->PartialResourceList.PartialDescriptors[ii];
+            if (Desc->Type == CmResourceTypePort && (Desc->Flags & CM_RESOURCE_PORT_WINDOW_DECODE))
+                Window = PCI_WINDOW_IO;
+            else if (Desc->Type == CmResourceTypeMemory && (Desc->Flags & CM_RESOURCE_MEMORY_WINDOW_DECODE))
+                Window = (Desc->Flags & CM_RESOURCE_MEMORY_PREFETCHABLE) ? PCI_WINDOW_PREFETCHABLE : PCI_WINDOW_MEMORY;
+            else
+                continue;
+
+            if (Desc->u.Generic.Length == 0)
+                continue;
+            Assigned[Window] = TRUE;
+            Start[Window] = Desc->u.Generic.Start.QuadPart;
+            End[Window] = Start[Window] + Desc->u.Generic.Length - 1;
+        }
+    }
+
+    /* I/O: a closed window has its base above its limit */
+    if (Assigned[PCI_WINDOW_IO])
+    {
+        Config.u.type1.IOBase = (Config.u.type1.IOBase & 0x0F) | (UCHAR)((Start[PCI_WINDOW_IO] >> 8) & 0xF0);
+        Config.u.type1.IOLimit = (Config.u.type1.IOLimit & 0x0F) | (UCHAR)((End[PCI_WINDOW_IO] >> 8) & 0xF0);
+        Config.u.type1.IOBaseUpper16 = (USHORT)(Start[PCI_WINDOW_IO] >> 16);
+        Config.u.type1.IOLimitUpper16 = (USHORT)(End[PCI_WINDOW_IO] >> 16);
+        DeviceExtension->PciDevice->EnableIoSpace = TRUE;
+    }
+    else
+    {
+        Config.u.type1.IOBase = (Config.u.type1.IOBase & 0x0F) | 0xF0;
+        Config.u.type1.IOLimit &= 0x0F;
+        Config.u.type1.IOBaseUpper16 = 0;
+        Config.u.type1.IOLimitUpper16 = 0;
+    }
+
+    if (Assigned[PCI_WINDOW_MEMORY])
+    {
+        Config.u.type1.MemoryBase = (USHORT)(Start[PCI_WINDOW_MEMORY] >> 16) & 0xFFF0;
+        Config.u.type1.MemoryLimit = (USHORT)(End[PCI_WINDOW_MEMORY] >> 16) & 0xFFF0;
+        DeviceExtension->PciDevice->EnableMemorySpace = TRUE;
+    }
+    else
+    {
+        Config.u.type1.MemoryBase = 0xFFF0;
+        Config.u.type1.MemoryLimit = 0;
+    }
+
+    if (Assigned[PCI_WINDOW_PREFETCHABLE])
+    {
+        Config.u.type1.PrefetchBase = (Config.u.type1.PrefetchBase & 0x0F) |
+                                      ((USHORT)(Start[PCI_WINDOW_PREFETCHABLE] >> 16) & 0xFFF0);
+        Config.u.type1.PrefetchLimit = (Config.u.type1.PrefetchLimit & 0x0F) |
+                                       ((USHORT)(End[PCI_WINDOW_PREFETCHABLE] >> 16) & 0xFFF0);
+        Config.u.type1.PrefetchBaseUpper32 = (ULONG)(Start[PCI_WINDOW_PREFETCHABLE] >> 32);
+        Config.u.type1.PrefetchLimitUpper32 = (ULONG)(End[PCI_WINDOW_PREFETCHABLE] >> 32);
+        DeviceExtension->PciDevice->EnableMemorySpace = TRUE;
+    }
+    else
+    {
+        Config.u.type1.PrefetchBase = (Config.u.type1.PrefetchBase & 0x0F) | 0xFFF0;
+        Config.u.type1.PrefetchLimit &= 0x0F;
+        Config.u.type1.PrefetchBaseUpper32 = 0;
+        Config.u.type1.PrefetchLimitUpper32 = 0;
+    }
+
+    /* The window registers: I/O base and limit (0x1C), then the memory base
+     * (0x20) up to the upper 16 bits of the I/O limit (0x33); the secondary
+     * status in between is write-1-to-clear */
+    if (Config.u.type1.IOBase == Old.u.type1.IOBase &&
+        Config.u.type1.IOLimit == Old.u.type1.IOLimit &&
+        RtlEqualMemory(&Config.u.type1.MemoryBase, &Old.u.type1.MemoryBase,
+                       FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.CapabilitiesPtr) -
+                       FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.MemoryBase)))
+    {
+        return;
+    }
+
+    DPRINT1("PCI: %02lx:%02lx.%lx windows I/O %s0x%I64x-0x%I64x, memory %s0x%I64x-0x%I64x, "
+            "prefetchable %s0x%I64x-0x%I64x\n",
+            Bus, DeviceExtension->PciDevice->SlotNumber.u.bits.DeviceNumber,
+            DeviceExtension->PciDevice->SlotNumber.u.bits.FunctionNumber,
+            Assigned[0] ? "" : "closed ", Assigned[0] ? Start[0] : 0, Assigned[0] ? End[0] : 0,
+            Assigned[1] ? "" : "closed ", Assigned[1] ? Start[1] : 0, Assigned[1] ? End[1] : 0,
+            Assigned[2] ? "" : "closed ", Assigned[2] ? Start[2] : 0, Assigned[2] ? End[2] : 0);
+
+    /* Stop forwarding while the windows move */
+    Command = Old.Command & ~(PCI_ENABLE_IO_SPACE | PCI_ENABLE_MEMORY_SPACE);
+    HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Command,
+                          FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+    HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Config.u.type1.IOBase,
+                          FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.IOBase), 2 * sizeof(UCHAR));
+    HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Config.u.type1.MemoryBase,
+                          FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.MemoryBase),
+                          FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.CapabilitiesPtr) -
+                          FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.MemoryBase));
+    HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Old.Command,
+                          FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+}
+
 static NTSTATUS
 PdoStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -1704,6 +2299,15 @@ PdoStartDevice(
 
     if (!DeviceExtension->PciDevice->IsDebuggingDevice)
         PdoAssignBars(DeviceExtension, RawResList);
+
+    if (PCI_CONFIGURATION_TYPE(&DeviceExtension->PciDevice->PciConfig) == PCI_BRIDGE_TYPE &&
+        DeviceExtension->PciDevice->PciConfig.BaseClass == PCI_CLASS_BRIDGE_DEV)
+    {
+        PdoProgramBridgeWindows(DeviceExtension, RawResList);
+
+        /* A bridge forwards the transactions of the devices behind it */
+        DeviceExtension->PciDevice->EnableBusMaster = TRUE;
+    }
 
     RawFullDesc = &RawResList->List[0];
     for (i = 0; i < RawResList->Count; i++, RawFullDesc = CmiGetNextResourceDescriptor(RawFullDesc))

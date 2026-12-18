@@ -17,6 +17,12 @@
  * -device pci-bridge,id=br1,chassis_nr=1 -device e1000,bus=br1,addr=1,...
  * It is disabled, its BARs are cleared as on a hot-added device, it is
  * enabled again and has to come back with its BARs in the bridge's windows.
+ *
+ * Then the bridge's windows: it has to hold them as its resources, and with
+ * the windows closed and its ISA enable set (an rtl8139 behind it as well,
+ * -device rtl8139,bus=br1,addr=2,...), pci.sys has to give it windows that
+ * hold both adapters, and place their I/O where the bridge forwards it
+ * (bug 1860).
  */
 
 #include <kmt_test.h>
@@ -50,15 +56,45 @@ HasCompatibleId(
     return FALSE;
 }
 
-/* Looks for a PCI-to-PCI bridge and a network adapter behind one; the
- * adapter need not have a driver yet */
+/* Whether one of the hardware IDs of a PCI device starts with Prefix */
+static
+BOOLEAN
+HasHardwareId(
+    _In_ HDEVINFO DevInfo,
+    _In_ PSP_DEVINFO_DATA DevInfoData,
+    _In_ PCWSTR Prefix)
+{
+    WCHAR Ids[512];
+    PCWSTR Id;
+    DWORD Type;
+
+    ZeroMemory(Ids, sizeof(Ids));
+    if (!SetupDiGetDeviceRegistryPropertyW(DevInfo, DevInfoData, SPDRP_HARDWAREID, &Type,
+                                           (PBYTE)Ids, sizeof(Ids) - 2 * sizeof(WCHAR), NULL))
+    {
+        return FALSE;
+    }
+    for (Id = Ids; *Id; Id += wcslen(Id) + 1)
+    {
+        if (_wcsnicmp(Id, Prefix, wcslen(Prefix)) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Looks for a PCI-to-PCI bridge and the e1000 network adapter behind one;
+ * the adapter need not have a driver yet. Also counts the network adapters
+ * behind a bridge */
 static
 VOID
 FindAdapterBehindBridge(
     _Out_ PBOOLEAN BridgeFound,
     _Out_ PBOOLEAN AdapterFound,
     _Out_ PDEVINST DevInst,
-    _Out_writes_(MAX_DEVICE_ID_LEN) PWSTR InstanceId)
+    _Out_writes_(MAX_DEVICE_ID_LEN) PWSTR InstanceId,
+    _Out_opt_ PDEVINST BridgeDevInst,
+    _Out_opt_ PDEVINST Adapters,
+    _Out_opt_ PULONG AdapterCount)
 {
     SP_DEVINFO_DATA DevInfoData;
     HDEVINFO DevInfo;
@@ -66,6 +102,8 @@ FindAdapterBehindBridge(
 
     *BridgeFound = FALSE;
     *AdapterFound = FALSE;
+    if (AdapterCount)
+        *AdapterCount = 0;
 
     DevInfo = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     ok(DevInfo != INVALID_HANDLE_VALUE, "SetupDiGetClassDevsW failed with %lu\n", GetLastError());
@@ -78,9 +116,11 @@ FindAdapterBehindBridge(
         if (HasCompatibleId(DevInfo, &DevInfoData, L"PCI\\CC_0604"))
         {
             *BridgeFound = TRUE;
+            if (BridgeDevInst)
+                *BridgeDevInst = DevInfoData.DevInst;
             continue;
         }
-        if (*AdapterFound || !HasCompatibleId(DevInfo, &DevInfoData, L"PCI\\CC_02"))
+        if (!HasCompatibleId(DevInfo, &DevInfoData, L"PCI\\CC_02"))
             continue;
         if (!SetupDiGetDeviceRegistryPropertyW(DevInfo, &DevInfoData, SPDRP_BUSNUMBER, &Type,
                                                (PBYTE)&Bus, sizeof(Bus), NULL) ||
@@ -88,6 +128,10 @@ FindAdapterBehindBridge(
         {
             continue;
         }
+        if (AdapterCount && *AdapterCount < 4)
+            Adapters[(*AdapterCount)++] = DevInfoData.DevInst;
+        if (*AdapterFound || !HasHardwareId(DevInfo, &DevInfoData, L"PCI\\VEN_8086&DEV_100E"))
+            continue;
         if (CM_Get_Device_IDW(DevInfoData.DevInst, InstanceId, MAX_DEVICE_ID_LEN, 0) != CR_SUCCESS)
             continue;
 
@@ -125,14 +169,15 @@ START_TEST(IoPciBridgeWindows)
 {
     WCHAR InstanceId[MAX_DEVICE_ID_LEN];
     BOOLEAN BridgeFound, AdapterFound;
-    DEVINST DevInst;
+    DEVINST DevInst, Bridge = 0, Adapters[4];
     CONFIGRET Cr;
-    ULONG i;
+    ULONG i, AdapterCount;
 
     /* The devices behind a bridge come after the bridge has started */
     for (i = 0; i < 300; i++)
     {
-        FindAdapterBehindBridge(&BridgeFound, &AdapterFound, &DevInst, InstanceId);
+        FindAdapterBehindBridge(&BridgeFound, &AdapterFound, &DevInst, InstanceId,
+                                &Bridge, NULL, NULL);
         if (!BridgeFound || AdapterFound)
             break;
         Sleep(100);
@@ -160,4 +205,42 @@ START_TEST(IoPciBridgeWindows)
     ok(WaitStarted(DevInst, TRUE, 100), "Adapter not started again\n");
 
     KmtRunKernelTest("IoPciBridgeBarCheck");
+
+    /* The bridge keeps its windows to itself */
+    KmtRunKernelTest("IoPciBridgeReserved");
+
+    /*
+     * A bridge whose windows nobody programmed, with the ISA enable set and
+     * two adapters behind it, both with an I/O BAR (e.g. QEMU e1000 and
+     * rtl8139 behind the pci-bridge): pci.sys has to open windows for them.
+     */
+    ok(Bridge != 0, "No bridge\n");
+    if (!Bridge)
+        return;
+    Cr = CM_Disable_DevNode(Bridge, 0);
+    ok_eq_ulong(Cr, CR_SUCCESS);
+    if (Cr != CR_SUCCESS)
+        return;
+    ok(WaitStarted(Bridge, FALSE, 100), "Bridge still started\n");
+
+    KmtRunKernelTest("IoPciBridgeClose");
+
+    Cr = CM_Enable_DevNode(Bridge, 0);
+    ok_eq_ulong(Cr, CR_SUCCESS);
+    ok(WaitStarted(Bridge, TRUE, 100), "Bridge not started again\n");
+
+    /* Its children are found again and start in the new windows */
+    for (i = 0; i < 300; i++)
+    {
+        FindAdapterBehindBridge(&BridgeFound, &AdapterFound, &DevInst, InstanceId,
+                                NULL, Adapters, &AdapterCount);
+        if (AdapterCount >= 2)
+            break;
+        Sleep(100);
+    }
+    ok(AdapterCount >= 2, "%lu adapters behind the bridge again, the test needs two\n", AdapterCount);
+    for (i = 0; i < AdapterCount; i++)
+        ok(WaitStarted(Adapters[i], TRUE, 300), "Adapter %lu behind the bridge did not start\n", i);
+
+    KmtRunKernelTest("IoPciBridgeReopened");
 }
