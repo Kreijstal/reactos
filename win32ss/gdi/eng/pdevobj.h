@@ -40,6 +40,11 @@ typedef struct _GDIPOINTER /* should stay private to ENG? No, part of PDEVOBJ ak
      does not. It stays while drawing excludes the pointer for a moment. */
   RECTL    rclSprite;
 
+  /* Where the pointer's hot spot is on the surface, (-1,-1) if hidden: what
+     GDI last gave the driver, or would have while a drawing excluded the
+     pointer. Drawing puts the pointer back there when it ends. */
+  POINTL   ptlPos;
+
   /* Public pointer information */
   RECTL    Exclude; /* Required publicly for SPS_ACCEPT_EXCLUDE */
 } GDIPOINTER, *PGDIPOINTER;

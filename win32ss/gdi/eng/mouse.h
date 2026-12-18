@@ -16,6 +16,14 @@ NTAPI
 MouseSafetyOnDrawEnd(
     _Inout_ PPDEVOBJ ppdev);
 
+_Requires_lock_held_(*ppdev->hsemDevLock)
+VOID
+NTAPI
+IntMovePointer(
+    _Inout_ PPDEVOBJ ppdev,
+    _In_ LONG x,
+    _In_ LONG y);
+
 ULONG
 NTAPI
 IntEngSetPointerShape(

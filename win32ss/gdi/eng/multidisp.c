@@ -127,13 +127,7 @@ MultiMovePointerOn(
     _In_ LONG x,
     _In_ LONG y)
 {
-    PPDEVOBJ ppdev = pdisp->ppdev;
-    SURFOBJ *pso = &ppdev->pSurface->SurfObj;
-
-    if (ppdev->flFlags & PDEV_HARDWARE_POINTER)
-        ppdev->pfnMovePointer(pso, x, y, &ppdev->Pointer.Exclude);
-    else if (ppdev->flFlags & PDEV_SOFTWARE_POINTER)
-        EngMovePointer(pso, x, y, &ppdev->Pointer.Exclude);
+    IntMovePointer(pdisp->ppdev, x, y);
 }
 
 /* Show what the desktop surface holds in prcl on the displays under it */

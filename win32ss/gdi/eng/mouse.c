@@ -32,6 +32,31 @@ EngSetPointerTag(
 }
 
 /*
+ * GDI moves the pointer of ppdev to (x, y) on its surface, (-1, -1) hides
+ * it. While a drawing excludes the pointer, the position is kept and the
+ * pointer goes there when the drawing ends.
+ */
+_Requires_lock_held_(*ppdev->hsemDevLock)
+VOID
+NTAPI
+IntMovePointer(
+    _Inout_ PPDEVOBJ ppdev,
+    _In_ LONG x,
+    _In_ LONG y)
+{
+    ppdev->Pointer.ptlPos.x = x;
+    ppdev->Pointer.ptlPos.y = y;
+
+    if (ppdev->SafetyRemoveLevel != 0)
+        return;
+
+    if (ppdev->flFlags & PDEV_HARDWARE_POINTER)
+        ppdev->pfnMovePointer(&ppdev->pSurface->SurfObj, x, y, &ppdev->Pointer.Exclude);
+    else if (ppdev->flFlags & PDEV_SOFTWARE_POINTER)
+        EngMovePointer(&ppdev->pSurface->SurfObj, x, y, &ppdev->Pointer.Exclude);
+}
+
+/*
  * FUNCTION: Notify the mouse driver that drawing is about to begin in
  * a rectangle on a particular surface.
  */
@@ -119,18 +144,11 @@ MouseSafetyOnDrawEnd(
         return FALSE;
     }
 
-    if (ppdev->flFlags & PDEV_HARDWARE_POINTER)
-        ppdev->pfnMovePointer(&ppdev->pSurface->SurfObj,
-                              gpsi->ptCursor.x,
-                              gpsi->ptCursor.y,
-                              &pgp->Exclude);
-    else if (ppdev->flFlags & PDEV_SOFTWARE_POINTER)
-        EngMovePointer(&ppdev->pSurface->SurfObj,
-                       gpsi->ptCursor.x,
-                       gpsi->ptCursor.y,
-                       &pgp->Exclude);
-
+    /* Where the pointer is now on this surface: the screen position would
+     * be wrong for a desktop that does not start at the screen origin and
+     * for each display of a desktop of several */
     ppdev->SafetyRemoveLevel = 0;
+    IntMovePointer(ppdev, pgp->ptlPos.x, pgp->ptlPos.y);
 
     return TRUE;
 }
@@ -739,6 +757,9 @@ IntEngSetPointerShape(
 
     pfnSetPointerShape = GDIDEVFUNCS(pso).SetPointerShape;
 
+    ppdev->Pointer.ptlPos.x = x;
+    ppdev->Pointer.ptlPos.y = y;
+
     if (pfnSetPointerShape)
     {
         /* Drivers expect to get an XLATEOBJ */
@@ -932,7 +953,6 @@ GreMovePointer(
     _In_ LONG y)
 {
     PDC pdc;
-    PRECTL prcl;
 
     /* Lock the DC */
     pdc = DC_LockDc(hdc);
@@ -949,24 +969,16 @@ GreMovePointer(
     /* The position is on the screen, the driver wants it on its surface */
     GreScreenToSurface(pdc->ppdev, &x, &y);
 
-    /* Check if we need to move it */
-    if(pdc->ppdev->SafetyRemoveLevel == 0)
+    /* Send new position of the hot spot of the pointer (will likely redraw cursor) */
+    IntMovePointer(pdc->ppdev, x, y);
+
+    /* If panning device, and we're not hiding the cursor, notify cursor's current position.
+     * (driver may already have been called if it also supports hardware pointers) */
+    if (pdc->ppdev->SafetyRemoveLevel == 0 &&
+        pdc->ppdev->devinfo.flGraphicsCaps & GCAPS_PANNING && y >= 0)
     {
         SURFOBJ* pso = &pdc->ppdev->pSurface->SurfObj;
-
-        /* Store the cursor exclude position in the PDEV */
-        prcl = &pdc->ppdev->Pointer.Exclude;
-
-        /* Send new position of the hot spot of the pointer (will likely redraw cursor) */
-        if (pdc->ppdev->flFlags & PDEV_HARDWARE_POINTER)
-            pdc->ppdev->pfnMovePointer(pso, x, y, prcl);
-        else if (pdc->ppdev->flFlags & PDEV_SOFTWARE_POINTER)
-            EngMovePointer(pso, x, y, prcl);
-
-        /* If panning device, and we're not hiding the cursor, notify cursor's current position.
-         * (driver may already have been called if it also supports hardware pointers) */
-        if (pdc->ppdev->devinfo.flGraphicsCaps & GCAPS_PANNING && y >= 0)
-            pdc->ppdev->pfnMovePointer(pso, x, y - pso->sizlBitmap.cy, NULL);
+        pdc->ppdev->pfnMovePointer(pso, x, y - pso->sizlBitmap.cy, NULL);
     }
 
     /* Release PDEV lock */
