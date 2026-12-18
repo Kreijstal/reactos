@@ -347,8 +347,8 @@ MiUnlinkPageFromList(IN PMMPFN Pfn)
         ListHead->Flink = OldFlink;
     }
 
-    /* ReactOS Hack */
-    Pfn->OriginalPte.u.Long = 0;
+    /* OriginalPte stays: a standby or modified page taken back by a fault
+     * still needs it, for its protection and what its PTE reverts to */
 
     /* We are not on a list anymore */
     Pfn->u1.Flink = Pfn->u2.Blink = 0;
