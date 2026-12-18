@@ -1931,6 +1931,30 @@ PiSetDeviceStackRemovePending(
 }
 
 /**
+ * @brief      Makes what is left of a removed device stack usable again
+ *
+ * IRP_MN_REMOVE_DEVICE of a device that is still there leaves its PDO, and a
+ * bus filter that goes with the PDO (ACPI over a PCI device), for when the
+ * device starts again. They get a new stack above them, which may be opened.
+ */
+static
+VOID
+PiClearDeviceStackRemoved(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PDEVICE_OBJECT Current;
+    KIRQL OldIrql;
+
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (Current = DeviceObject; Current != NULL; Current = Current->AttachedDevice)
+    {
+        ASSERT(!(IoGetDevObjExtension(Current)->ExtensionFlags & DOE_DELETE_PENDING));
+        IoGetDevObjExtension(Current)->ExtensionFlags &= ~(DOE_REMOVE_PENDING | DOE_REMOVE_PROCESSED);
+    }
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
+}
+
+/**
  * @brief      Called by the I/O manager when the last open of a device object is gone
  *
  * A surprise-removed device gets its IRP_MN_REMOVE_DEVICE only once all handles
@@ -2642,12 +2666,14 @@ PiRestartDevNode(
     _In_ PDEVICE_NODE DeviceNode)
 {
     PDEVICE_OBJECT DeviceObject = DeviceNode->PhysicalDeviceObject;
-    KIRQL OldIrql;
 
     ASSERT(DeviceNode->State == DeviceNodeRemoved);
     ASSERT(!(DeviceNode->Flags & DNF_DEVICE_GONE));
-    /* IRP_MN_REMOVE_DEVICE took the device objects above the PDO, and the children */
-    ASSERT(DeviceObject->AttachedDevice == NULL);
+    /*
+     * IRP_MN_REMOVE_DEVICE took the function driver and the filters above the
+     * PDO, and the children. A bus filter (ACPI over a PCI device) may stay
+     * with the PDO of a device that is still there.
+     */
     ASSERT(DeviceNode->Child == NULL);
     ASSERT(!(IoGetDevObjExtension(DeviceObject)->ExtensionFlags & DOE_DELETE_PENDING));
 
@@ -2657,9 +2683,7 @@ PiRestartDevNode(
     ObReferenceObject(DeviceObject);
 
     /* The PDO gets a new stack, which may be opened */
-    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
-    IoGetDevObjExtension(DeviceObject)->ExtensionFlags &= ~(DOE_REMOVE_PENDING | DOE_REMOVE_PROCESSED);
-    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
+    PiClearDeviceStackRemoved(DeviceObject);
 
     /* The resources of the previous start were released with its removal */
     if (DeviceNode->ResourceList)
@@ -2718,6 +2742,34 @@ PiClearDevNodeProblemOnRequest(
                     DeviceNode->Problem, &DeviceNode->InstancePath, DeviceNode->State);
             return STATUS_INVALID_DEVICE_STATE;
     }
+}
+
+/**
+ * @brief      Lets the bus driver of a removed device that is now gone delete its PDO
+ *
+ * A device that was removed while it was still there (ejected, disabled,
+ * query-removed) has had its IRP_MN_REMOVE_DEVICE, and its bus driver kept the
+ * PDO. Once the bus no longer reports it, the PnP manager sends the PDO a
+ * second IRP_MN_REMOVE_DEVICE, on which the bus driver deletes it; the device
+ * node goes with the PDO. The device tree let go of the PDO at the first one.
+ */
+static
+VOID
+PiRemoveGoneDevice(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PDEVICE_OBJECT DeviceObject = DeviceNode->PhysicalDeviceObject;
+
+    ASSERT(DeviceNode->State == DeviceNodeRemoved);
+    ASSERT(DeviceNode->Flags & DNF_DEVICE_GONE);
+    ASSERT(DeviceNode->Child == NULL);
+
+    DPRINT("%wZ is gone\n", &DeviceNode->InstancePath);
+
+    /* The device node may be freed with the PDO from here on */
+    ObReferenceObject(DeviceObject);
+    PiIrpSendRemoveCheckVpb(DeviceObject, IRP_MN_REMOVE_DEVICE);
+    ObDereferenceObject(DeviceObject);
 }
 
 static
@@ -2799,13 +2851,17 @@ PiEnumerateDevice(
     ExFreePool(DeviceRelations);
 
     // time to remove non-reported devices
-    for (PDEVICE_NODE child = DeviceNode->Child; child != NULL; child = child->Sibling)
+    for (PDEVICE_NODE child = DeviceNode->Child, next; child != NULL; child = next)
     {
+        next = child->Sibling;
         if (!(child->Flags & (DNF_ENUMERATED|DNF_DEVICE_GONE)))
         {
             // this flag indicates that this is a surprise removal
             child->Flags |= DNF_DEVICE_GONE;
-            PiSetDevNodeState(child, DeviceNodeAwaitingQueuedRemoval);
+            if (child->State == DeviceNodeRemoved)
+                PiRemoveGoneDevice(child);
+            else
+                PiSetDevNodeState(child, DeviceNodeAwaitingQueuedRemoval);
         }
     }
 
@@ -2828,6 +2884,71 @@ IopSendEject(IN PDEVICE_OBJECT DeviceObject)
     return IopSynchronousCall(DeviceObject, &Stack, &Dummy);
 }
 
+/**
+ * @brief      Ejects a device on behalf of its bus (IoRequestDeviceEject)
+ *
+ * As on Windows: the device and the devices below it are query-removed (a
+ * driver or an open handle vetoes the eject), removed, and the device gets
+ * IRP_MN_EJECT if it can eject itself (ACPI runs the _EJ0 of its slot). The
+ * device stays held for eject (CM_PROB_HELD_FOR_EJECT) until its bus no longer
+ * reports it: its parent is enumerated again, and the bus driver deletes the
+ * PDO of a device that is gone on the second IRP_MN_REMOVE_DEVICE.
+ */
+static
+NTSTATUS
+PiEjectDevice(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PDEVICE_OBJECT DeviceObject = DeviceNode->PhysicalDeviceObject;
+    DEVICE_CAPABILITIES Capabilities;
+    NTSTATUS Status;
+
+    /* Its bus has forgotten it already */
+    if (DeviceNode->Flags & DNF_DEVICE_GONE)
+        return STATUS_NO_SUCH_DEVICE;
+
+    IopQueueTargetDeviceEvent(&GUID_DEVICE_KERNEL_INITIATED_EJECT,
+                              &DeviceNode->InstancePath);
+
+    Status = IopQueryDeviceCapabilities(DeviceNode, &Capabilities);
+    if (!NT_SUCCESS(Status))
+        goto Vetoed;
+
+    Status = PiQueryRemoveDevice(DeviceNode, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Eject of %wZ vetoed: 0x%lx\n", &DeviceNode->InstancePath, Status);
+        goto Vetoed;
+    }
+    ASSERT(DeviceNode->State == DeviceNodeRemoved);
+
+    /* Not to be started again while it is (being) taken away */
+    if (!(DeviceNode->Flags & DNF_HAS_PROBLEM))
+        PiSetDevNodeProblem(DeviceNode, CM_PROB_HELD_FOR_EJECT);
+
+    if (Capabilities.EjectSupported)
+    {
+        Status = IopSendEject(DeviceObject);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("IRP_MN_EJECT for %wZ failed: 0x%lx\n", &DeviceNode->InstancePath, Status);
+            goto Vetoed;
+        }
+    }
+
+    IopQueueTargetDeviceEvent(&GUID_DEVICE_EJECT, &DeviceNode->InstancePath);
+
+    /* Its bus finds out that it is gone */
+    if (DeviceNode->Parent)
+        IoInvalidateDeviceRelations(DeviceNode->Parent->PhysicalDeviceObject, BusRelations);
+
+    return STATUS_SUCCESS;
+
+Vetoed:
+    IopQueueTargetDeviceEvent(&GUID_DEVICE_EJECT_VETOED, &DeviceNode->InstancePath);
+    return Status;
+}
+
 /*
  * @implemented
  */
@@ -2835,85 +2956,8 @@ VOID
 NTAPI
 IoRequestDeviceEject(IN PDEVICE_OBJECT PhysicalDeviceObject)
 {
-    PDEVICE_NODE DeviceNode = IopGetDeviceNode(PhysicalDeviceObject);
-    PDEVICE_RELATIONS DeviceRelations;
-    IO_STATUS_BLOCK IoStatusBlock;
-    IO_STACK_LOCATION Stack;
-    DEVICE_CAPABILITIES Capabilities;
-    NTSTATUS Status;
-
-    IopQueueTargetDeviceEvent(&GUID_DEVICE_KERNEL_INITIATED_EJECT,
-                              &DeviceNode->InstancePath);
-
-    if (IopQueryDeviceCapabilities(DeviceNode, &Capabilities) != STATUS_SUCCESS)
-    {
-        goto cleanup;
-    }
-
-    Stack.Parameters.QueryDeviceRelations.Type = EjectionRelations;
-
-    Status = IopInitiatePnpIrp(PhysicalDeviceObject,
-                               &IoStatusBlock,
-                               IRP_MN_QUERY_DEVICE_RELATIONS,
-                               &Stack);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT("IopInitiatePnpIrp() failed with status 0x%08lx\n", Status);
-        DeviceRelations = NULL;
-    }
-    else
-    {
-        DeviceRelations = (PDEVICE_RELATIONS)IoStatusBlock.Information;
-    }
-
-    if (DeviceRelations)
-    {
-        Status = IopQueryRemoveDeviceRelations(DeviceRelations, FALSE);
-        if (!NT_SUCCESS(Status))
-            goto cleanup;
-    }
-
-    Status = IopQueryRemoveChildDevices(DeviceNode, FALSE);
-    if (!NT_SUCCESS(Status))
-    {
-        if (DeviceRelations)
-            IopCancelRemoveDeviceRelations(DeviceRelations);
-        goto cleanup;
-    }
-
-    if (IopPrepareDeviceForRemoval(PhysicalDeviceObject, FALSE) != STATUS_SUCCESS)
-    {
-        if (DeviceRelations)
-            IopCancelRemoveDeviceRelations(DeviceRelations);
-        IopCancelRemoveChildDevices(DeviceNode);
-        goto cleanup;
-    }
-
-    if (DeviceRelations)
-        IopSendRemoveDeviceRelations(DeviceRelations);
-    IopSendRemoveChildDevices(DeviceNode);
-
-    DeviceNode->Problem = CM_PROB_HELD_FOR_EJECT;
-    if (Capabilities.EjectSupported)
-    {
-        if (IopSendEject(PhysicalDeviceObject) != STATUS_SUCCESS)
-        {
-            goto cleanup;
-        }
-    }
-    else
-    {
-        // DeviceNode->Flags |= DNF_DISABLED;
-    }
-
-    IopQueueTargetDeviceEvent(&GUID_DEVICE_EJECT,
-                              &DeviceNode->InstancePath);
-
-    return;
-
-cleanup:
-    IopQueueTargetDeviceEvent(&GUID_DEVICE_EJECT_VETOED,
-                              &DeviceNode->InstancePath);
+    /* Callable at DISPATCH_LEVEL: the PnP manager ejects the device later */
+    PiQueueDeviceAction(PhysicalDeviceObject, PiActionEjectDevice, NULL, NULL);
 }
 
 static
@@ -3258,6 +3302,8 @@ ActionToStr(
             return "PiActionClearProblem";
         case PiActionAssignResources:
             return "PiActionAssignResources";
+        case PiActionEjectDevice:
+            return "PiActionEjectDevice";
         default:
             return "(request unknown)";
     }
@@ -3324,8 +3370,7 @@ PipDeviceActionWorker(
                 if (deviceNode->State == DeviceNodeRemoved)
                 {
                     /* The PDO may get a new stack */
-                    IoGetDevObjExtension(Request->DeviceObject)->ExtensionFlags &=
-                        ~(DOE_REMOVE_PENDING | DOE_REMOVE_PROCESSED);
+                    PiClearDeviceStackRemoved(Request->DeviceObject);
                     deviceNode->State = DeviceNodeUninitialized;
                 }
                 status = STATUS_SUCCESS;
@@ -3407,6 +3452,10 @@ PipDeviceActionWorker(
 
             case PiActionClearProblem:
                 status = PiClearDevNodeProblemOnRequest(deviceNode);
+                break;
+
+            case PiActionEjectDevice:
+                status = PiEjectDevice(deviceNode);
                 break;
 
             default:
