@@ -651,6 +651,208 @@ static void TestNoiseFloorCalibration(void)
           Cal.Runs, Cal.Loads);
 }
 
+/* ------------------------------------------------------------------ */
+/*  The AR9300-family adaptive noise immunity (#338)                   */
+/* ------------------------------------------------------------------ */
+
+/* ar9003_phy.h, spelled out here because the AR9002 map is included. */
+#define A3_TIMING5      0x9810      /* CYCPWR_THR1 bits 7:1 */
+#define A3_FIND_SIG_LOW 0x9820      /* FIRSTEP_LOW bits 11:6 */
+#define A3_SFCORR       0x9824
+#define A3_SFCORR_LOW   0x9828
+#define A3_SFCORR_EXT   0x982c
+#define A3_EXT_CCA      0x9830      /* EXT_CYCPWR_THR1 bits 15:9 */
+#define A3_FIND_SIG     0x9e10      /* FIRSTEP bits 17:12 */
+
+static ULONG Field(ULONG Off, ULONG Mask, int Shift)
+{
+    return (REG(Off) & Mask) >> Shift;
+}
+
+#define FIRSTEP()       Field(A3_FIND_SIG, 0x0003f000, 12)
+#define FIRSTEP_LOW()   Field(A3_FIND_SIG_LOW, 0x00000fc0, 6)
+#define CYCPWR()        Field(A3_TIMING5, 0x000000fe, 1)
+#define CYCPWR_EXT()    Field(A3_EXT_CCA, 0x0000fe00, 9)
+#define M1_THRESH()     Field(A3_SFCORR, 0x00fe0000, 17)
+#define M2_THRESH()     Field(A3_SFCORR, 0x7f000000, 24)
+#define M2COUNT()       Field(A3_SFCORR, 0x0000001f, 0)
+#define M2COUNT_LOW()   Field(A3_SFCORR_LOW, 0x00003f00, 8)
+#define SELF_CORR_LOW() Field(A3_SFCORR_LOW, 0x00000001, 0)
+#define EXT_M2_LOW()    Field(A3_SFCORR_EXT, 0x0fe00000, 21)
+
+/* What the initvals leave in the detector registers, with a neighbour bit
+ * set in each so a read-modify-write that clobbers it shows. */
+static void SeedAniIni(void)
+{
+    REG(A3_FIND_SIG) = (8u << 12) | 0x1;
+    REG(A3_FIND_SIG_LOW) = (10u << 6) | 0x1;
+    REG(A3_TIMING5) = (10u << 1) | 0x1;
+    REG(A3_EXT_CCA) = (12u << 9) | 0x1;
+    REG(A3_SFCORR) = (0x60u << 24) | (0x50u << 17) | 0x10;
+    REG(A3_SFCORR_LOW) = (0x40u << 21) | (0x30u << 14) | (0x20u << 8) | 0x1;
+    REG(A3_SFCORR_EXT) = (0x55u << 21) | (0x44u << 14) | (0x33u << 7) | 0x22;
+}
+
+/* One ANI poll after Ms of listening with the given PHY timing errors. */
+static void AniPoll(PAR9485_ANI Ani, ULONG Ms, ULONG Ofdm, ULONG Cck)
+{
+    REG(0x80f8) = Ms * 44000;           /* AR_CCCNT: 44 MHz MAC clock */
+    REG(0x80f0) = 0;                    /* AR_RFCNT */
+    REG(0x80ec) = 0;                    /* AR_TFCNT */
+    REG(0x812c) = Ofdm;                 /* AR_PHY_ERR_1 */
+    REG(0x8134) = Cck;                  /* AR_PHY_ERR_2 */
+    ar9485_hw_ani_monitor(Ctx, Ani);
+    CHECK(REG(0x812c) == 0 && REG(0x8134) == 0 && REG(0x80f8) == 0,
+          "counters not zeroed after the read");
+}
+
+static void TestAdaptiveNoiseImmunity(void)
+{
+    struct ath_hw *ah = Ctx;
+    AR9485_ANI Ani;
+    int i;
+
+    /* The beacon RSSI filter (common.c ath9k_cmn_process_rssi). */
+    memset(&Ani, 0, sizeof(Ani));
+    AR9485AniInit(&Ani);
+    AR9485AniOnBeacon(&Ani, 30);
+    CHECK(Ani.BeaconRssi == 30, "first beacon %d", Ani.BeaconRssi);
+    AR9485AniOnBeacon(&Ani, 60);
+    CHECK(Ani.BeaconRssi == 33, "filtered beacon %d", Ani.BeaconRssi);
+    AR9485AniOnBeacon(&Ani, -30);
+    CHECK(Ani.BeaconRssi == 33, "sub-threshold beacon moved it to %d",
+          Ani.BeaconRssi);
+
+    /* An AR9485 just brought up on channel 1. */
+    ResetChip(0);
+    ar9485_hw_attach(ah, Bar, BAR_LEN, 0x0032, AR_SREV_VERSION_9485, 1);
+    ah->channel_store.channel = 2412;
+    ah->curchan = &ah->channel_store;
+    SeedAniIni();
+    REG(AR_MIBC) = AR_MIBC_FMC | AR_MIBC_CMC;
+    memset(&Ani, 0, sizeof(Ani));
+    AR9485AniInit(&Ani);
+    for (i = 0; i < 20; i++)
+        AR9485AniOnBeacon(&Ani, 50);    /* close to the AP */
+    CHECK(Ani.BeaconRssi == 50, "beacon rssi %d", Ani.BeaconRssi);
+
+    CHECK(ar9485_hw_ani_start(Ctx, &Ani), "ANI start refused");
+    CHECK(Ani.Started && Ani.OfdmLevel == 3 && Ani.CckLevel == 2,
+          "start levels ofdm %u cck %u", Ani.OfdmLevel, Ani.CckLevel);
+    CHECK(FIRSTEP() == 8 && FIRSTEP_LOW() == 10 && CYCPWR() == 10 &&
+          CYCPWR_EXT() == 12 && M1_THRESH() == 0x50 && SELF_CORR_LOW() == 1,
+          "default levels changed the INI values");
+    CHECK(REG(AR_MIBC) == 0 && REG(0x8130) == 0x00020000 &&
+          REG(0x8138) == 0x02000000, "MIB counters not enabled: mibc %lx",
+          (unsigned long)REG(AR_MIBC));
+
+    /* 5000 OFDM timing errors/s, over the 3500 trigger: one level up --
+     * spur immunity 4 (cycpwr +2), FIR step 3 (+2). */
+    AniPoll(&Ani, 1000, 5000, 0);
+    CHECK(Ani.OfdmLevel == 4 && Ani.OfdmRaises == 1, "ofdm level %u",
+          Ani.OfdmLevel);
+    CHECK(CYCPWR() == 12 && CYCPWR_EXT() == 14 && FIRSTEP() == 10 &&
+          FIRSTEP_LOW() == 12, "level 4: cycpwr %lu/%lu firstep %lu/%lu",
+          (unsigned long)CYCPWR(), (unsigned long)CYCPWR_EXT(),
+          (unsigned long)FIRSTEP(), (unsigned long)FIRSTEP_LOW());
+    CHECK((REG(A3_FIND_SIG) & 1) && (REG(A3_TIMING5) & 1) &&
+          (REG(A3_EXT_CCA) & 1) && (REG(A3_FIND_SIG_LOW) & 1),
+          "read-modify-write clobbered a neighbour bit");
+    CHECK(Ani.OfdmTrigLow == 900 && Ani.OfdmTrigHigh == 3500,
+          "trigger pair %u/%u", Ani.OfdmTrigLow, Ani.OfdmTrigHigh);
+
+    /* Under 300 ms of listening nothing is judged; the counts add up
+     * across polls (each read zeroes the counters). */
+    AniPoll(&Ani, 200, 1000, 0);
+    CHECK(Ani.OfdmLevel == 4 && Ani.ListenTime == 200 &&
+          Ani.OfdmPhyErrCount == 1000, "short period judged: lvl %u lt %u",
+          Ani.OfdmLevel, Ani.ListenTime);
+    AniPoll(&Ani, 200, 1000, 0);            /* 2000 in 400 ms = 5000/s */
+    CHECK(Ani.OfdmLevel == 5 && Ani.ListenTime == 0, "accumulated: lvl %u",
+          Ani.OfdmLevel);
+
+    /* Up to the top: level 9 turns weak-signal detection off with a strong
+     * beacon -- the correlator thresholds go to their "off" values. */
+    for (i = 0; i < 5; i++)
+        AniPoll(&Ani, 1000, 5000, 0);
+    CHECK(Ani.OfdmLevel == 9 && Ani.OfdmRaises == 6, "top: lvl %u raises %u",
+          Ani.OfdmLevel, Ani.OfdmRaises);
+    CHECK(CYCPWR() == 18 && FIRSTEP() == 20 && FIRSTEP_LOW() == 20,
+          "level 9: cycpwr %lu firstep %lu/%lu (clamped at 20)",
+          (unsigned long)CYCPWR(), (unsigned long)FIRSTEP(),
+          (unsigned long)FIRSTEP_LOW());
+    CHECK(!Ani.WeakSig && M1_THRESH() == 127 && M2_THRESH() == 127 &&
+          M2COUNT() == 31 && M2COUNT_LOW() == 63 && EXT_M2_LOW() == 127 &&
+          SELF_CORR_LOW() == 0, "weak signal still on at level 9");
+
+    /* Quiet again: one of OFDM/CCK per turn.  The last raise left the turn
+     * with CCK, which goes 2 -> 1 without touching the FIR step (OFDM's
+     * is higher); then OFDM 9 -> 8 re-enables weak-signal detection. */
+    AniPoll(&Ani, 1000, 100, 50);
+    CHECK(Ani.CckLevel == 1 && Ani.OfdmLevel == 9 && FIRSTEP() == 20,
+          "first lower: cck %u ofdm %u", Ani.CckLevel, Ani.OfdmLevel);
+    AniPoll(&Ani, 1000, 100, 50);
+    CHECK(Ani.OfdmLevel == 8 && Ani.WeakSig && M1_THRESH() == 0x50 &&
+          M2_THRESH() == 0x60 && M2COUNT() == 0x10 &&
+          M2COUNT_LOW() == 0x20 && EXT_M2_LOW() == 0x55 &&
+          SELF_CORR_LOW() == 1 && FIRSTEP() == 18,
+          "second lower: ofdm %u weak %u m1 %lx firstep %lu", Ani.OfdmLevel,
+          Ani.WeakSig, (unsigned long)M1_THRESH(), (unsigned long)FIRSTEP());
+    CHECK(Ani.Lowers == 2, "lowers %u", Ani.Lowers);
+
+    /* Between the triggers nothing changes and the period keeps running
+     * (upstream returns without the restart). */
+    AniPoll(&Ani, 1000, 2000, 0);
+    CHECK(Ani.OfdmLevel == 8 && Ani.CckLevel == 1 && Ani.ListenTime == 1000,
+          "mid-band moved: ofdm %u cck %u lt %u", Ani.OfdmLevel, Ani.CckLevel,
+          Ani.ListenTime);
+
+    /* A period the receiver spent entirely receiving: no listen time, the
+     * period restarts. */
+    REG(0x80f0) = 44000;
+    REG(0x80f8) = 1000;
+    ar9485_hw_ani_monitor(Ctx, &Ani);
+    CHECK(Ani.ListenNegative == 1 && Ani.ListenTime == 0,
+          "negative listen time %u", Ani.ListenNegative);
+
+    /* A weak beacon keeps weak-signal detection on even at level 9. */
+    for (i = 0; i < 60; i++)
+        AR9485AniOnBeacon(&Ani, 20);
+    AniPoll(&Ani, 1000, 5000, 0);
+    CHECK(Ani.OfdmLevel == 9 && Ani.WeakSig && SELF_CORR_LOW() == 1,
+          "weak beacon: level %u weak %u", Ani.OfdmLevel, Ani.WeakSig);
+
+    /* CCK errors: 700/s over the 600 trigger.  Level 2's FIR step (2) is
+     * below OFDM's (8), so the register keeps OFDM's. */
+    AniPoll(&Ani, 1000, 0, 700);
+    CHECK(Ani.CckLevel == 2 && Ani.CckRaises == 1 && FIRSTEP() == 20,
+          "cck raise: %u", Ani.CckLevel);
+
+    /* A new bring-up (initvals rewritten): the levels carry over and are
+     * applied relative to the fresh INI values. */
+    SeedAniIni();
+    CHECK(ar9485_hw_ani_start(Ctx, &Ani), "restart refused");
+    CHECK(Ani.OfdmLevel == 9 && Ani.CckLevel == 2 && CYCPWR() == 18 &&
+          FIRSTEP() == 20, "history not restored: ofdm %u cycpwr %lu",
+          Ani.OfdmLevel, (unsigned long)CYCPWR());
+
+    /* Under the INI default the levels are raised back to it. */
+    Ani.OfdmLevel = 0;
+    Ani.CckLevel = 0;
+    SeedAniIni();
+    CHECK(ar9485_hw_ani_start(Ctx, &Ani), "restart refused");
+    CHECK(Ani.OfdmLevel == 3 && Ani.CckLevel == 2 && CYCPWR() == 10 &&
+          FIRSTEP() == 8, "below default after start: %u/%u",
+          Ani.OfdmLevel, Ani.CckLevel);
+
+    /* No ANI for the AR9002 family. */
+    ResetChip(MakeSrev(2, 1));
+    ar9485_hw_attach(ah, Bar, BAR_LEN, 0x002d, AR_SREV_VERSION_9287, 2);
+    ah->curchan = &ah->channel_store;
+    CHECK(!ar9485_hw_ani_start(Ctx, &Ani) && !Ani.Started,
+          "AR9287 got AR9300 ANI");
+}
+
 /* ar9287test -eeprom FILE [open]: write the synthetic EEPROM -- the image
  * the checks above validate, closed-loop unless "open" -- as the 0x400
  * little-endian words the AR_EEPROM_STATUS_DATA window serves, for the
@@ -686,6 +888,7 @@ int main(int argc, char **argv)
     TestTxPowerAndBoard();
     TestDescriptors();
     TestNoiseFloorCalibration();
+    TestAdaptiveNoiseImmunity();
 
     printf("ar9287test: %d checks, %d failures (%llu us of simulated stall)\n",
            Checks, Failures, HostStalledMicroseconds);

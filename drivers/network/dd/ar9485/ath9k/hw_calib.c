@@ -12,7 +12,8 @@
  *              Still not ported, and why: the periodic RX I/Q and
  *              temperature-compensation entries of ar9003_hw_calibrate()'s
  *              cal list (the AR9485 runs its TX I/Q cal inside the AGC
- *              calibration at every bring-up, hw_calib_tx.c), and ANI.
+ *              calibration at every bring-up, hw_calib_tx.c).  ANI is in
+ *              hw_ani.c.
  */
 
 #include "hw_min.h"

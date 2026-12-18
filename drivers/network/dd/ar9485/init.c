@@ -81,6 +81,7 @@ AR9485MiniportInitializeEx(
     }
 
     NdisZeroMemory(Adapter, sizeof(*Adapter));
+    AR9485AniInit(&Adapter->Ani);
     Adapter->MiniportAdapterHandle    = NdisMiniportHandle;
     Adapter->NdisMiniportDriverHandle = g_NdisMiniportDriverHandle;
 

@@ -256,7 +256,7 @@ typedef struct _AR9485LAB_INFO
 #define IOCTL_AR9485LAB_READ_LOG \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x905, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
-#define AR9485LAB_LINK_STATUS_VERSION   2
+#define AR9485LAB_LINK_STATUS_VERSION   3
 
 typedef struct _AR9485LAB_LINK_STATUS
 {
@@ -309,6 +309,21 @@ typedef struct _AR9485LAB_LINK_STATUS
     ULONG NfCalLoadTimeouts;
     LONG NfLastReading;
     LONG NfLastLoaded;
+    /* Adaptive noise immunity (ani.h): the levels now, the PHY timing
+     * errors and level moves since load, the rates the last judgement saw
+     * (errors/s) and the averaged beacon RSSI (dB over the noise floor). */
+    ULONG AniOfdmLevel;
+    ULONG AniCckLevel;
+    ULONG AniPolls;
+    ULONG AniOfdmErrs;
+    ULONG AniCckErrs;
+    ULONG AniOfdmRaises;
+    ULONG AniCckRaises;
+    ULONG AniLowers;
+    ULONG AniListenNegative;
+    ULONG AniLastOfdmRate;
+    ULONG AniLastCckRate;
+    LONG AniBeaconRssi;
 } AR9485LAB_LINK_STATUS, *PAR9485LAB_LINK_STATUS;
 
 #define AR9485LAB_INFO_CLAIMED          0x00000001

@@ -330,9 +330,10 @@ static VOID IndicateDataFrame(PAR9485_ADAPTER Adapter, PUCHAR Frame,
 }
 
 static VOID DispatchFrame(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
-                          ULONG Frequency, LONG Rssi, ULONG Rate,
+                          ULONG Frequency, ULONG RssiCombined, ULONG Rate,
                           ULONG Status11)
 {
+    LONG Rssi = RssiToDbm(RssiCombined);
     UCHAR Type = Frame[0] & DOT11_FC0_TYPE_MASK;
     UCHAR Subtype = Frame[0] & DOT11_FC0_SUBTYPE_MASK;
 
@@ -346,12 +347,18 @@ static VOID DispatchFrame(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
         {
             RememberBss(Adapter, Frame, Length, Frequency, Rssi);
 
-            /* Feed the connection monitor while the beacon is our own
-             * BSS's. */
+            /* Feed the connection monitor while the frame is our own BSS's,
+             * and ANI's beacon RSSI (dB over the noise floor,
+             * ath9k_cmn_process_rssi) from its beacons. */
             if (Adapter->MlmeState == AR9485MlmeAssociated &&
                 RtlCompareMemory(Frame + 16, Adapter->Bssid, DOT11_ADDR_LEN) ==
                     DOT11_ADDR_LEN)
+            {
                 AR9485LinkMonOnBeacon(&Adapter->LinkMon, KeQueryInterruptTime());
+                if (Subtype == DOT11_FC0_SUBTYPE_BEACON &&
+                    RssiCombined != AR9485_RSSI_BAD)
+                    AR9485AniOnBeacon(&Adapter->Ani, (CHAR)RssiCombined);
+            }
         }
 
         AR9485MlmeReceiveManagement(Adapter, Frame, Length);
@@ -645,8 +652,7 @@ static VOID ProcessRxFrame(PAR9485_ADAPTER Adapter, PUCHAR FrameBase,
         Length <= MaxLength)
     {
         DispatchFrame(Adapter, FrameBase, Length - DOT11_FCS_LEN, Frequency,
-                      RssiToDbm(MS(S5, AR_RxRSSICombined)),
-                      MS(S1, AR_RxRate), S11);
+                      MS(S5, AR_RxRSSICombined), MS(S1, AR_RxRate), S11);
     }
     else if (!(S11 & AR_RxFrameOK))
     {
