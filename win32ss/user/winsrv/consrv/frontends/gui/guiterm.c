@@ -39,6 +39,7 @@ typedef struct _GUI_INIT_INFO
     HICON hIcon;
     HICON hIconSm;
     BOOLEAN IsWindowVisible;
+    BOOLEAN InputThreadStarted; // Set by a new console input thread that is ready
     GUI_CONSOLE_INFO TermInfo;
 } GUI_INIT_INFO, *PGUI_INIT_INFO;
 
@@ -56,6 +57,50 @@ static BOOL ConsInitialized = FALSE;
  * equally unsynchronised and would otherwise build its list twice.
  */
 static RTL_CRITICAL_SECTION ConsInitLock;
+
+/*
+ * One console input thread serves all the console windows of a desktop, and
+ * goes away when it serves none.  A console being created looks the thread
+ * up through its desktop (NtUserConsoleControl) and later posts it
+ * PM_CREATE_CONSOLE; a console going away posts PM_DESTROY_CONSOLE.  When
+ * the last console of a desktop went while another one was being created on
+ * it (a process that starts a child with a new console and exits at once),
+ * the thread quit between the lookup and the post, and the new console
+ * waited for its window for good.
+ *
+ * So the thread counts the consoles that looked it up (Users), not the
+ * windows it made: a lookup takes a reference under ConsInputThreadLock, the
+ * thread drops one for each PM_DESTROY_CONSOLE, and it unregisters itself
+ * from its desktop, under the same lock, only when the count is zero.
+ */
+typedef struct _GUI_INPUT_THREAD
+{
+    LIST_ENTRY ListEntry;
+    ULONG_PTR ThreadId;
+    ULONG Users;
+} GUI_INPUT_THREAD, *PGUI_INPUT_THREAD;
+
+static RTL_CRITICAL_SECTION ConsInputThreadLock;
+static LIST_ENTRY ConsInputThreadList;
+
+/* Caller holds ConsInputThreadLock */
+static PGUI_INPUT_THREAD
+GuiFindInputThread(IN ULONG_PTR ThreadId)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = ConsInputThreadList.Flink;
+         Entry != &ConsInputThreadList;
+         Entry = Entry->Flink)
+    {
+        PGUI_INPUT_THREAD InputThread =
+            CONTAINING_RECORD(Entry, GUI_INPUT_THREAD, ListEntry);
+
+        if (InputThread->ThreadId == ThreadId)
+            return InputThread;
+    }
+    return NULL;
+}
 
 extern HICON   ghDefaultIcon;
 extern HICON   ghDefaultIconSm;
@@ -123,8 +168,7 @@ GuiConsoleInputThread(PVOID Param)
     DESKTOP_CONSOLE_THREAD DesktopConsoleThreadInfo;
     ULONG_PTR InputThreadId = HandleToUlong(NtCurrentTeb()->ClientId.UniqueThread);
     HANDLE hThread = NULL;
-
-    LONG WindowCount = 0;
+    BOOLEAN Unregistered = FALSE;
     MSG msg;
 
     /*
@@ -150,7 +194,9 @@ GuiConsoleInputThread(PVOID Param)
     if (!SetThreadDesktop(DesktopConsoleThreadInfo.DesktopHandle)) goto Quit;
 
     /* The thread has been initialized, set the event */
+    GuiInitInfo->InputThreadStarted = TRUE;
     NtSetEvent(GuiInitInfo->GuiThreadStartupEvent, NULL);
+    GuiInitInfo = NULL; // Our creator owns it again
     Status = STATUS_SUCCESS;
 
     while (GetMessageW(&msg, NULL, 0, 0))
@@ -180,13 +226,13 @@ GuiConsoleInputThread(PVOID Param)
                                             (PVOID)GuiData);
                 if (NewWindow == NULL)
                 {
+                    /* GuiInitFrontEnd waits for the window; it finds none */
                     DPRINT1("Failed to create a new console window\n");
+                    NtSetEvent(GuiData->hGuiInitEvent, NULL);
                     continue;
                 }
 
                 ASSERT(NewWindow == GuiData->hWindow);
-
-                _InterlockedIncrement(&WindowCount);
 
                 //
                 // FIXME: TODO: Move everything there into conwnd.c!OnNcCreate()
@@ -229,30 +275,48 @@ GuiConsoleInputThread(PVOID Param)
 
             case PM_DESTROY_CONSOLE:
             {
+                /* lParam is NULL for a console that never got as far as
+                 * PM_CREATE_CONSOLE (GuiUnloadFrontEnd) */
                 PGUI_CONSOLE_DATA GuiData = (PGUI_CONSOLE_DATA)msg.lParam;
-                MSG TempMsg;
+                PGUI_INPUT_THREAD InputThread;
+                BOOLEAN LastUser;
 
                 /* Exit the full screen mode if it was already set */
                 // LeaveFullScreen(GuiData);
 
                 /*
-                 * Window creation is done using a PostMessage(), so it's possible
-                 * that the window that we want to destroy doesn't exist yet.
-                 * So first empty the message queue.
+                 * PM_CREATE_CONSOLE of this console has been handled: its
+                 * creator waits for it before anybody can destroy it.  Other
+                 * consoles' requests may be queued behind us; they stay there.
                  */
-                while (PeekMessageW(&TempMsg, NULL, 0, 0, PM_REMOVE))
+                if (GuiData != NULL)
                 {
-                    DispatchMessageW(&TempMsg);
+                    if (GuiData->hWindow != NULL)
+                        DestroyWindow(GuiData->hWindow);
+
+                    NtSetEvent(GuiData->hGuiTermEvent, NULL);
                 }
 
-                if (GuiData->hWindow == NULL) continue;
-
-                DestroyWindow(GuiData->hWindow);
-
-                NtSetEvent(GuiData->hGuiTermEvent, NULL);
-
-                if (_InterlockedDecrement(&WindowCount) == 0)
+                /* Drop the reference this console took in GuiInit */
+                RtlEnterCriticalSection(&ConsInputThreadLock);
+                InputThread = GuiFindInputThread(InputThreadId);
+                ASSERT(InputThread != NULL && InputThread->Users > 0);
+                LastUser = (--InputThread->Users == 0);
+                if (LastUser)
                 {
+                    /* Nobody can look us up any more, nor post to us */
+                    DesktopConsoleThreadInfo.ThreadId = 0;
+                    NtUserConsoleControl(ConsoleCtrlDesktopConsoleThread,
+                                         &DesktopConsoleThreadInfo,
+                                         sizeof(DesktopConsoleThreadInfo));
+                    RemoveEntryList(&InputThread->ListEntry);
+                    Unregistered = TRUE;
+                }
+                RtlLeaveCriticalSection(&ConsInputThreadLock);
+
+                if (LastUser)
+                {
+                    ConsoleFreeHeap(InputThread);
                     DPRINT("CONSRV: Going to quit the Input Thread 0x%p\n", InputThreadId);
                     goto Quit;
                 }
@@ -268,12 +332,30 @@ GuiConsoleInputThread(PVOID Param)
 Quit:
     DPRINT("CONSRV: Quit the Input Thread 0x%p, Status = 0x%08lx\n", InputThreadId, Status);
 
+    /* Our creator waits for our start, holding ConsInputThreadLock */
+    if (GuiInitInfo != NULL)
+    {
+        GuiInitInfo->InputThreadStarted = FALSE;
+        NtSetEvent(GuiInitInfo->GuiThreadStartupEvent, NULL);
+    }
+
     /* Remove this console input thread from this desktop */
-    // DesktopConsoleThreadInfo.DesktopHandle;
-    DesktopConsoleThreadInfo.ThreadId = 0;
-    NtUserConsoleControl(ConsoleCtrlDesktopConsoleThread,
-                         &DesktopConsoleThreadInfo,
-                         sizeof(DesktopConsoleThreadInfo));
+    if (!Unregistered)
+    {
+        PGUI_INPUT_THREAD InputThread;
+
+        RtlEnterCriticalSection(&ConsInputThreadLock);
+        DesktopConsoleThreadInfo.ThreadId = 0;
+        NtUserConsoleControl(ConsoleCtrlDesktopConsoleThread,
+                             &DesktopConsoleThreadInfo,
+                             sizeof(DesktopConsoleThreadInfo));
+        InputThread = GuiFindInputThread(InputThreadId);
+        if (InputThread != NULL)
+            RemoveEntryList(&InputThread->ListEntry);
+        RtlLeaveCriticalSection(&ConsInputThreadLock);
+        if (InputThread != NULL)
+            ConsoleFreeHeap(InputThread);
+    }
 
     /* Close the duplicated desktop handle */
     CloseDesktop(DesktopConsoleThreadInfo.DesktopHandle); // NtUserCloseDesktop
@@ -299,6 +381,7 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
         IN OUT PGUI_INIT_INFO GuiInitInfo)
 {
     BOOL Success = TRUE;
+    PGUI_INPUT_THREAD NewInputThread = NULL;
     UNICODE_STRING DesktopPath;
     DESKTOP_CONSOLE_THREAD DesktopConsoleThreadInfo;
     HWINSTA hWinSta;
@@ -363,7 +446,10 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
     /*
      * We need to see whether we need to create a
      * new console input thread for this desktop.
+     * The lookup and the reference it takes are one step for the input
+     * thread, which decides to quit under the same lock.
      */
+    RtlEnterCriticalSection(&ConsInputThreadLock);
     DesktopConsoleThreadInfo.DesktopHandle = hDesk;
     DesktopConsoleThreadInfo.ThreadId = (ULONG_PTR)INVALID_HANDLE_VALUE; // Special value to say we just want to retrieve the thread ID.
     NtUserConsoleControl(ConsoleCtrlDesktopConsoleThread,
@@ -383,13 +469,24 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
     /* If we already have a console input thread on this desktop... */
     if (DesktopConsoleThreadInfo.ThreadId != 0)
     {
+        PGUI_INPUT_THREAD InputThread;
+
         /* ... just use it... */
         DPRINT("Using input thread InputThreadId = 0x%p\n", DesktopConsoleThreadInfo.ThreadId);
+        InputThread = GuiFindInputThread(DesktopConsoleThreadInfo.ThreadId);
+        ASSERT(InputThread != NULL);
+        InputThread->Users++;
         GuiInitInfo->InputThreadId = DesktopConsoleThreadInfo.ThreadId;
         goto Quit;
     }
 
     /* ... otherwise create a new one. */
+    NewInputThread = ConsoleAllocHeap(0, sizeof(*NewInputThread));
+    if (NewInputThread == NULL)
+    {
+        Success = FALSE;
+        goto Quit;
+    }
 
     /* Initialize a startup event for the thread to signal it */
     Status = NtCreateEvent(&GuiInitInfo->GuiThreadStartupEvent, EVENT_ALL_ACCESS,
@@ -462,8 +559,17 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
     /* No need to close hInputThread, this is done by CSR automatically */
 
     /* Wait for the thread to finish its initialization, and close the startup event */
+    GuiInitInfo->InputThreadStarted = FALSE;
     NtWaitForSingleObject(GuiInitInfo->GuiThreadStartupEvent, FALSE, NULL);
     NtClose(GuiInitInfo->GuiThreadStartupEvent);
+
+    if (!GuiInitInfo->InputThreadStarted)
+    {
+        /* The thread closed its duplicated desktop handle and quit */
+        DPRINT1("CONSRV: The graphics console thread failed to start.\n");
+        Success = FALSE;
+        goto Quit;
+    }
 
     /*
      * Save the input thread ID for later use, and restore the original handles.
@@ -475,7 +581,17 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
 
     /* Here GuiInitInfo contains again original handles */
 
+    /* The new thread starts with our console as its user */
+    NewInputThread->ThreadId = GuiInitInfo->InputThreadId;
+    NewInputThread->Users = 1;
+    InsertTailList(&ConsInputThreadList, &NewInputThread->ListEntry);
+    NewInputThread = NULL;
+
 Quit:
+    RtlLeaveCriticalSection(&ConsInputThreadLock);
+    if (NewInputThread != NULL)
+        ConsoleFreeHeap(NewInputThread);
+
     if (!Success)
     {
         /*
@@ -1235,6 +1351,8 @@ VOID NTAPI
 GuiInitFrontEndSupport(VOID)
 {
     RtlInitializeCriticalSection(&ConsInitLock);
+    RtlInitializeCriticalSection(&ConsInputThreadLock);
+    InitializeListHead(&ConsInputThreadList);
 }
 
 NTSTATUS NTAPI
@@ -1373,7 +1491,17 @@ GuiUnloadFrontEnd(IN OUT PFRONTEND FrontEnd)
     if (FrontEnd == NULL) return STATUS_INVALID_PARAMETER;
 
     if (FrontEnd->Context ) GuiDeinitFrontEnd(FrontEnd);
-    if (FrontEnd->Context2) ConsoleFreeHeap(FrontEnd->Context2);
+    if (FrontEnd->Context2)
+    {
+        PGUI_INIT_INFO GuiInitInfo = FrontEnd->Context2;
+
+        /* GuiInit succeeded but no terminal was made: give back what it
+         * took, the reference on the input thread and the handles. */
+        PostThreadMessageW(GuiInitInfo->InputThreadId, PM_DESTROY_CONSOLE, 0, 0);
+        CloseDesktop(GuiInitInfo->Desktop); // NtUserCloseDesktop
+        CloseWindowStation(GuiInitInfo->WinSta); // NtUserCloseWindowStation
+        ConsoleFreeHeap(GuiInitInfo);
+    }
 
     return STATUS_SUCCESS;
 }
