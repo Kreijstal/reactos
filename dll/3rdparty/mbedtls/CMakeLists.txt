@@ -71,7 +71,7 @@ list(APPEND SOURCE
     ssl_ciphersuites.c
     ssl_cli.c
     #ssl_cookie.c
-    #ssl_srv.c
+    ssl_srv.c
     #ssl_ticket.c
     ssl_tls.c
     #threading.c
