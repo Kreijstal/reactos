@@ -331,6 +331,7 @@ static VOID InitServiceTable(VOID)
     IMPLEMENT_SERVICE(GdiGetGlyphOutline);
     IMPLEMENT_SERVICE(GdiGetRegionData);
     IMPLEMENT_SERVICE(UserWaitMessage);
+    IMPLEMENT_SERVICE(UserWaitForInputIdle);
     IMPLEMENT_SERVICE(GdiOffsetRgn);
     IMPLEMENT_SERVICE(UserGetUpdateRect);
     IMPLEMENT_SERVICE(GdiCombineRgn);

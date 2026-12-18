@@ -911,6 +911,18 @@ wow64_NtUserWaitMessage(UINT *pArgs)
     return NtUserWaitMessage();
 }
 
+/* Returns the wait result (0, WAIT_TIMEOUT, WAIT_FAILED), not a status */
+NTSTATUS
+WINAPI
+wow64_NtUserWaitForInputIdle(UINT *pArgs)
+{
+    HANDLE hProcess = get_handle(&pArgs);
+    DWORD dwMilliseconds = get_ulong(&pArgs);
+    BOOL bSharedWow = get_ulong(&pArgs);
+
+    return (NTSTATUS)NtUserWaitForInputIdle(hProcess, dwMilliseconds, bSharedWow);
+}
+
 BOOL
 NTAPI
 wow64_NtUserGetUpdateRgn(UINT *pArgs)

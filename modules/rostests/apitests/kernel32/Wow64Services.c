@@ -485,6 +485,78 @@ static void Test_Environment(void)
     }
 }
 
+typedef DWORD (WINAPI *PFN_WaitForInputIdle)(HANDLE, DWORD);
+typedef HWND (WINAPI *PFN_FindWindowExW)(HWND, HWND, LPCWSTR, LPCWSTR);
+typedef DWORD (WINAPI *PFN_GetWindowThreadProcessId)(HWND, LPDWORD);
+typedef BOOL (WINAPI *PFN_IsWindowVisible)(HWND);
+
+/* A GUI program of our bitness gets to its message loop and shows its window */
+static void Test_GuiChild(PCWSTR Program)
+{
+    HMODULE User32 = LoadLibraryW(L"user32.dll");
+    PFN_WaitForInputIdle pWaitForInputIdle;
+    PFN_FindWindowExW pFindWindowExW;
+    PFN_GetWindowThreadProcessId pGetWindowThreadProcessId;
+    PFN_IsWindowVisible pIsWindowVisible;
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    WCHAR Path[MAX_PATH];
+    DWORD Wait, Pid, i;
+    HWND Window = NULL;
+    ULONG Visible = 0;
+
+    if (!User32)
+    {
+        skip("No user32\n");
+        return;
+    }
+    pWaitForInputIdle = (PFN_WaitForInputIdle)GetProcAddress(User32, "WaitForInputIdle");
+    pFindWindowExW = (PFN_FindWindowExW)GetProcAddress(User32, "FindWindowExW");
+    pGetWindowThreadProcessId = (PFN_GetWindowThreadProcessId)GetProcAddress(User32, "GetWindowThreadProcessId");
+    pIsWindowVisible = (PFN_IsWindowVisible)GetProcAddress(User32, "IsWindowVisible");
+
+    GetSystemDirectoryW(Path, _countof(Path));
+    StringCchCatW(Path, _countof(Path), L"\\");
+    StringCchCatW(Path, _countof(Path), Program);
+    if (GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES)
+    {
+        skip("No %ls\n", Path);
+        return;
+    }
+    if (!CreateProcessW(Path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+        ok(0, "CreateProcess(%ls) failed: %lu\n", Path, GetLastError());
+        return;
+    }
+
+    /* A wait result, not a status: a 32-bit caller reaches win32k too.
+       FIXME: 0 on Windows; ReactOS fails while the child has no
+       PROCESSINFO yet (bug 1858). */
+    Wait = pWaitForInputIdle(pi.hProcess, 30000);
+    ok(Wait == 0 || Wait == WAIT_TIMEOUT || Wait == WAIT_FAILED,
+       "%ls: WaitForInputIdle returned 0x%lx\n", Program, Wait);
+
+    /* Its window may follow the first idle a little later */
+    for (i = 0; i < 100 && !Visible; i++)
+    {
+        while ((Window = pFindWindowExW(NULL, Window, NULL, NULL)) != NULL)
+        {
+            pGetWindowThreadProcessId(Window, &Pid);
+            if (Pid == pi.dwProcessId && pIsWindowVisible(Window))
+                Visible++;
+        }
+        if (!Visible)
+            Sleep(100);
+    }
+    ok(Visible != 0, "%ls shows no window\n", Program);
+    ok(WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT, "%ls exited\n", Program);
+
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 5000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 static void Test_Jobs(void)
 {
     HANDLE Job;
@@ -516,5 +588,7 @@ START_TEST(Wow64Services)
     Test_RegistryNotify();
     Test_RegistryView();
     Test_Environment();
+    Test_GuiChild(L"notepad.exe");
+    Test_GuiChild(L"wordpad.exe");
     Test_Jobs();
 }
