@@ -3237,6 +3237,127 @@ Cleanup:
 
 
 /************************************************************************
+ *  RegLoadAppKeyW
+ *
+ * Loads the hive file, created if it does not exist, as an application hive
+ * under \REGISTRY\A, with a random name: it is only reachable through the
+ * handle returned, and the system unloads it when the last key of it is
+ * closed. No privilege is needed, as on Windows.
+ *
+ * @implemented
+ */
+LSTATUS WINAPI
+RegLoadAppKeyW(LPCWSTR lpFile,
+               PHKEY phkResult,
+               REGSAM samDesired,
+               DWORD dwOptions,
+               DWORD Reserved)
+{
+    static const WCHAR AppHivesRoot[] = L"\\REGISTRY\\A\\";
+    OBJECT_ATTRIBUTES FileObjectAttributes;
+    OBJECT_ATTRIBUTES KeyObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING FileName;
+    UNICODE_STRING KeyName;
+    UNICODE_STRING GuidString;
+    GUID Guid;
+    ULONG Seed;
+    ULONG Flags;
+    ULONG i;
+    NTSTATUS Status;
+
+    if (Reserved || (dwOptions & ~(REG_PROCESS_APPKEY | REG_USE_CURRENT_SECURITY_CONTEXT)))
+        return ERROR_INVALID_PARAMETER;
+
+    /* A random name under \REGISTRY\A */
+    Seed = NtGetTickCount();
+    for (i = 0; i < sizeof(Guid) / sizeof(USHORT); i++)
+        ((PUSHORT)&Guid)[i] = (USHORT)RtlRandomEx(&Seed);
+    Status = RtlStringFromGUID(&Guid, &GuidString);
+    if (!NT_SUCCESS(Status))
+        return RtlNtStatusToDosError(Status);
+
+    KeyName.Length = 0;
+    KeyName.MaximumLength = sizeof(AppHivesRoot) + GuidString.Length;
+    KeyName.Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, KeyName.MaximumLength);
+    if (!KeyName.Buffer)
+    {
+        RtlFreeUnicodeString(&GuidString);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    RtlAppendUnicodeToString(&KeyName, AppHivesRoot);
+    RtlAppendUnicodeStringToString(&KeyName, &GuidString);
+    RtlFreeUnicodeString(&GuidString);
+
+    if (!RtlDosPathNameToNtPathName_U(lpFile, &FileName, NULL, NULL))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, KeyName.Buffer);
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    InitializeObjectAttributes(&KeyObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    InitializeObjectAttributes(&FileObjectAttributes,
+                               &FileName,
+                               OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+
+    Flags = REG_APP_HIVE;
+    if (dwOptions & REG_PROCESS_APPKEY)
+        Flags |= REG_PROCESS_PRIVATE;
+    if (dwOptions & REG_USE_CURRENT_SECURITY_CONTEXT)
+        Flags |= REG_NO_IMPERSONATION_FALLBACK;
+
+    Status = NtLoadKeyEx(&KeyObjectAttributes,
+                         &FileObjectAttributes,
+                         Flags,
+                         NULL,
+                         NULL,
+                         samDesired,
+                         (PHANDLE)phkResult,
+                         &IoStatusBlock);
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, FileName.Buffer);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, KeyName.Buffer);
+
+    if (!NT_SUCCESS(Status))
+        return RtlNtStatusToDosError(Status);
+
+    return ERROR_SUCCESS;
+}
+
+
+/************************************************************************
+ *  RegLoadAppKeyA
+ *
+ * @implemented
+ */
+LSTATUS WINAPI
+RegLoadAppKeyA(LPCSTR lpFile,
+               PHKEY phkResult,
+               REGSAM samDesired,
+               DWORD dwOptions,
+               DWORD Reserved)
+{
+    UNICODE_STRING FileName;
+    LSTATUS ErrorCode;
+
+    if (!RtlCreateUnicodeStringFromAsciiz(&FileName, lpFile))
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    ErrorCode = RegLoadAppKeyW(FileName.Buffer, phkResult, samDesired,
+                               dwOptions, Reserved);
+
+    RtlFreeUnicodeString(&FileName);
+    return ErrorCode;
+}
+
+
+/************************************************************************
  *  RegNotifyChangeKeyValue
  *
  * @unimplemented

@@ -252,6 +252,10 @@ LSTATUS WINAPI RegLoadKeyA(_In_ HKEY, _In_opt_ LPCSTR, _In_ LPCSTR);
 LSTATUS WINAPI RegLoadKeyW(_In_ HKEY, _In_opt_ LPCWSTR, _In_ LPCWSTR);
 
 #if (_WIN32_WINNT >= 0x0600)
+/* RegLoadAppKey options */
+#define REG_PROCESS_APPKEY                  0x00000001
+#define REG_USE_CURRENT_SECURITY_CONTEXT    0x00000002
+
 LSTATUS
 WINAPI
 RegLoadAppKeyA(
