@@ -197,8 +197,11 @@ static FCRET BinaryFileCompare(FILECOMPARE *pFC)
             ret = NoDifference();
     } while (0);
 
-    UnmapViewOfFile(pb0);
-    UnmapViewOfFile(pb1);
+    /* The compare loop unmaps every pair of views it finished with */
+    if (pb0)
+        UnmapViewOfFile(pb0);
+    if (pb1)
+        UnmapViewOfFile(pb1);
     CloseHandle(hMapping0);
     CloseHandle(hMapping1);
     CloseHandle(hFile0);
