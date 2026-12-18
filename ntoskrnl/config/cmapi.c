@@ -2397,6 +2397,33 @@ CmpUnlinkHiveFromMaster(IN PCMHIVE CmHive,
     return TRUE;
 }
 
+/* The keys open on a KCB (its key bodies) */
+static
+ULONG
+CmpCountKeyBodies(
+    _In_ PCM_KEY_CONTROL_BLOCK Kcb)
+{
+    PLIST_ENTRY NextEntry;
+    ULONG i, Count = 0;
+
+    CMP_ASSERT_EXCLUSIVE_REGISTRY_LOCK();
+
+    for (i = 0; i < RTL_NUMBER_OF(Kcb->KeyBodyArray); i++)
+    {
+        if (Kcb->KeyBodyArray[i])
+            Count++;
+    }
+
+    for (NextEntry = Kcb->KeyBodyListHead.Flink;
+         NextEntry != &Kcb->KeyBodyListHead;
+         NextEntry = NextEntry->Flink)
+    {
+        Count++;
+    }
+
+    return Count;
+}
+
 NTSTATUS
 NTAPI
 CmUnloadKey(
@@ -2444,9 +2471,13 @@ CmUnloadKey(
     {
         if (Flags != REG_FORCE_UNLOAD)
         {
-            if (CmpEnumerateOpenSubKeys(Kcb, TRUE, FALSE) != 0)
+            /* A key of the root itself is open too, as on Windows: beyond
+               the one of the caller (NtUnloadKey; an application hive goes
+               when it has no key open at all) */
+            if (CmpEnumerateOpenSubKeys(Kcb, TRUE, FALSE) != 0 ||
+                CmpCountKeyBodies(Kcb) > 1)
             {
-                /* There are open subkeys but we don't force hive unloading, fail */
+                /* There are open keys but we don't force hive unloading, fail */
                 Hive->HiveFlags &= ~HIVE_IS_UNLOADING;
                 return STATUS_CANNOT_DELETE;
             }

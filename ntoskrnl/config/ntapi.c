@@ -1358,7 +1358,7 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
                        &CapturedSourceFile,
                        Flags,
                        KeyBody,
-                       AppHive ? &LoadedKeyBody : NULL);
+                       &LoadedKeyBody);
 
     if (NT_SUCCESS(Status) && AppHive)
     {
@@ -1389,10 +1389,13 @@ NtLoadKeyEx(IN POBJECT_ATTRIBUTES TargetKey,
             }
             _SEH2_END;
         }
-
-        /* The hive lives as long as a key of it is open: the handle */
-        ObDereferenceObject(LoadedKeyBody);
     }
+
+    /* Nothing keeps the root key of the hive open behind the caller's back:
+       the hive stays linked, and an application hive lives as long as a key
+       of it is open (the handle). An open key would make NtUnloadKey fail. */
+    if (LoadedKeyBody)
+        ObDereferenceObject(LoadedKeyBody);
 
     /* Dereference the trust key, if any */
     if (KeyBody) ObDereferenceObject(KeyBody);
