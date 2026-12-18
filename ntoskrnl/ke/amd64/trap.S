@@ -929,6 +929,9 @@ PUBLIC KiSystemCallEntry64
     mov rax, gs:[PcUserRsp]
     mov [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_Rsp], rax
 
+    /* A system call frame: returns with sysret unless a context is set on it */
+    mov byte ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_ExceptionActive], KEXCEPTION_ACTIVE_SERVICE_FRAME
+
     /* Set sane segments */
     mov ax, (KGDT64_R3_DATA or RPL_MASK)
     mov ds, ax
@@ -1060,6 +1063,11 @@ DeliverUserModeApc:
     call KiInitiateUserApc
 
 NoUserModeApcPending:
+    /* A context set on the thread (KiSetTrapContext) needs all of its
+       volatile registers, which only IRET restores */
+    cmp byte ptr [rsp + MAX_SYSCALL_PARAM_SIZE + KTRAP_FRAME_ExceptionActive], KEXCEPTION_ACTIVE_SERVICE_FRAME
+    jne .InstrumentationCallbackReturn
+
     /* SYSRET consumes RCX as RIP, so instrumentation callbacks need IRET. */
     mov rcx, gs:[PcCurrentThread]
     mov rdx, [rcx + EtInstrumentationCallback]
