@@ -485,6 +485,95 @@ static void Test_Environment(void)
     }
 }
 
+static HANDLE ContextEvent;
+static volatile LONG SpinStop;
+
+static DWORD WINAPI WaitingThread(PVOID Param)
+{
+    return WaitForSingleObject(ContextEvent, INFINITE);
+}
+
+static DWORD WINAPI SpinningThread(PVOID Param)
+{
+    while (!SpinStop)
+        ;
+    return 0;
+}
+
+static BOOL InModule(HMODULE Module, ULONG_PTR Address)
+{
+    PIMAGE_NT_HEADERS Nt = RtlImageNtHeader(Module);
+
+    return Nt && Address >= (ULONG_PTR)Module &&
+           Address < (ULONG_PTR)Module + Nt->OptionalHeader.SizeOfImage;
+}
+
+/* The context of a thread stopped in a system call and in its own code */
+static void Test_ThreadContext(void)
+{
+    HMODULE Ntdll = GetModuleHandleW(L"ntdll.dll");
+    HMODULE Exe = GetModuleHandleW(NULL);
+    CONTEXT Context;
+    HANDLE Thread;
+    ULONG_PTR Pc;
+    DWORD Cs;
+
+#if defined(_M_IX86)
+    Cs = IsWow64 ? 0x23 : 0x1b;
+#elif defined(_M_AMD64)
+    Cs = 0x33;
+#else
+    skip("No segment registers\n");
+    return;
+#endif
+
+    ContextEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(ContextEvent != NULL, "CreateEvent failed: %lu\n", GetLastError());
+    Thread = CreateThread(NULL, 0, WaitingThread, NULL, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!ContextEvent || !Thread)
+        return;
+    Sleep(200);
+    ok_int(SuspendThread(Thread), 0);
+    ZeroMemory(&Context, sizeof(Context));
+    Context.ContextFlags = CONTEXT_FULL;
+    ok_int(GetThreadContext(Thread, &Context), TRUE);
+#if defined(_M_IX86)
+    Pc = Context.Eip;
+#else
+    Pc = Context.Rip;
+#endif
+    ok(Context.SegCs == Cs, "waiting: SegCs 0x%lx, expected 0x%lx\n", (ULONG)Context.SegCs, Cs);
+    ok(InModule(Ntdll, Pc), "waiting: pc %p is not in ntdll %p\n", (PVOID)Pc, Ntdll);
+    ResumeThread(Thread);
+    SetEvent(ContextEvent);
+    ok_int(WaitForSingleObject(Thread, 5000), WAIT_OBJECT_0);
+    CloseHandle(Thread);
+    CloseHandle(ContextEvent);
+
+    SpinStop = 0;
+    Thread = CreateThread(NULL, 0, SpinningThread, NULL, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!Thread)
+        return;
+    Sleep(200);
+    ok_int(SuspendThread(Thread), 0);
+    ZeroMemory(&Context, sizeof(Context));
+    Context.ContextFlags = CONTEXT_FULL;
+    ok_int(GetThreadContext(Thread, &Context), TRUE);
+#if defined(_M_IX86)
+    Pc = Context.Eip;
+#else
+    Pc = Context.Rip;
+#endif
+    ok(Context.SegCs == Cs, "spinning: SegCs 0x%lx, expected 0x%lx\n", (ULONG)Context.SegCs, Cs);
+    ok(InModule(Exe, Pc), "spinning: pc %p is not in the test %p\n", (PVOID)Pc, Exe);
+    SpinStop = 1;
+    ResumeThread(Thread);
+    ok_int(WaitForSingleObject(Thread, 5000), WAIT_OBJECT_0);
+    CloseHandle(Thread);
+}
+
 typedef DWORD (WINAPI *PFN_WaitForInputIdle)(HANDLE, DWORD);
 typedef HWND (WINAPI *PFN_FindWindowExW)(HWND, HWND, LPCWSTR, LPCWSTR);
 typedef DWORD (WINAPI *PFN_GetWindowThreadProcessId)(HWND, LPDWORD);
@@ -588,6 +677,7 @@ START_TEST(Wow64Services)
     Test_RegistryNotify();
     Test_RegistryView();
     Test_Environment();
+    Test_ThreadContext();
     Test_GuiChild(L"notepad.exe");
     Test_GuiChild(L"wordpad.exe");
     Test_Jobs();

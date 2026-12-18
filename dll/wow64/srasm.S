@@ -156,6 +156,40 @@ KiWow64ScFixup:
 KiWow64ScLand64:
     /* 64-bit (CS=0x33): rax=ServiceNumber, rdx=pArgs, rsp=&(guest return addr) */
     mov r10, rsp                        /* original 32-bit stack pointer (scratch) */
+
+    /*
+     * Record the 32-bit state in the thread's CPU area (WOW64_CPU_AREA,
+     * TEB->TlsSlots[WOW64_TLS_CPURESERVED]): while the call runs, that is the
+     * context GetThreadContext reports, as on Windows. Eip/Esp are those after
+     * the guest's return: the system call stub in ntdll.
+     */
+    mov r11, qword ptr gs:[HEX(30)]     /* native TEB */
+    mov r11, qword ptr [r11 + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
+    test r11, r11
+    jz KiWow64ScSaved
+    mov dword ptr [r11 + 4 + HEX(9C)], edi
+    mov dword ptr [r11 + 4 + HEX(A0)], esi
+    mov dword ptr [r11 + 4 + HEX(A4)], ebx
+    mov dword ptr [r11 + 4 + HEX(A8)], edx
+    mov dword ptr [r11 + 4 + HEX(AC)], ecx
+    mov dword ptr [r11 + 4 + HEX(B0)], eax
+    mov dword ptr [r11 + 4 + HEX(B4)], ebp
+    mov r9d, dword ptr [r10]
+    mov dword ptr [r11 + 4 + HEX(B8)], r9d      /* Eip */
+    lea r9d, [r10 + 4]
+    mov dword ptr [r11 + 4 + HEX(C4)], r9d      /* Esp */
+    pushfq
+    pop r9
+    mov dword ptr [r11 + 4 + HEX(C0)], r9d      /* EFlags */
+    mov dword ptr [r11 + 4 + HEX(BC)], HEX(23)  /* SegCs */
+    mov dword ptr [r11 + 4 + HEX(C8)], HEX(2B)  /* SegSs */
+    mov dword ptr [r11 + 4 + HEX(98)], HEX(2B)  /* SegDs */
+    mov dword ptr [r11 + 4 + HEX(94)], HEX(2B)  /* SegEs */
+    mov dword ptr [r11 + 4 + HEX(90)], HEX(53)  /* SegFs */
+    mov dword ptr [r11 + 4 + HEX(8C)], HEX(2B)  /* SegGs */
+    /* CONTEXT_i386 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS */
+    mov dword ptr [r11 + 4], HEX(10007)
+KiWow64ScSaved:
     mov ecx, eax                        /* rcx = ServiceNumber (zero-extended) */
     and rsp, -16                        /* 16-byte align for the x64 ABI */
     sub rsp, 48                         /* 32 home/shadow + 16 for our own save slot */
