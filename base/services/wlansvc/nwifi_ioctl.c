@@ -11,6 +11,7 @@
  */
 
 #include "precomp.h"
+#include "scanresult.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -334,9 +335,18 @@ NwifiDispatchNotification(const NWIFI_NOTIFICATION *pNotif)
         case NwifiNotifyScanComplete:
             if (iface != NULL)
             {
+                unsigned int reason;
+
                 WlanSvcRefreshBssCache(iface);
+                iface->LastScanStatus = (ULONG)pNotif->StatusCode;
                 SetEvent(iface->ScanCompleteEvent);
-                WlanSvcIndicateAcm(iface, wlan_notification_acm_scan_complete);
+                /* A scan the miniport failed (e.g. MEDIA_BUSY while it
+                 * joins) is a scan_fail with its reason, as on Windows. */
+                if (WlanSvcScanFailed((unsigned int)pNotif->StatusCode, &reason))
+                    WlanSvcIndicateAcmReason(iface, wlan_notification_acm_scan_fail,
+                                             reason);
+                else
+                    WlanSvcIndicateAcm(iface, wlan_notification_acm_scan_complete);
             }
             break;
 

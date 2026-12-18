@@ -176,6 +176,8 @@ typedef struct _WLANSVC_INTERFACE
     ULONG                 ScanWaiters;
     BOOL                  DirectedScan;
     HANDLE                ScanCompleteEvent;
+    /* NDIS status of the last scan nwifi completed (scanresult.h). */
+    ULONG                 LastScanStatus;
 #define WLANSVC_SCAN_TIMEOUT_MS 15000
 
     /* Profile store. */
@@ -313,6 +315,8 @@ VOID  WlanSvcStoreSaveOrder(PWLANSVC_INTERFACE Iface);
 
 /* notify.c */
 VOID WlanSvcIndicateAcm(PWLANSVC_INTERFACE Iface, DWORD NotificationCode);
+VOID WlanSvcIndicateAcmReason(PWLANSVC_INTERFACE Iface, DWORD NotificationCode,
+                              WLAN_REASON_CODE Reason);
 VOID WlanSvcIndicateConnection(PWLANSVC_INTERFACE Iface, DWORD NotificationCode,
                                WLAN_CONNECTION_MODE Mode, LPCWSTR ProfileName,
                                WLAN_REASON_CODE Reason);

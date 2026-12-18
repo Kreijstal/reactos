@@ -82,6 +82,18 @@ WlanSvcIndicateAcm(PWLANSVC_INTERFACE Iface, DWORD NotificationCode)
                      NULL, 0);
 }
 
+/* An ACM notification whose pData is a WLAN_REASON_CODE (scan_fail). */
+VOID
+WlanSvcIndicateAcmReason(PWLANSVC_INTERFACE Iface,
+                         DWORD NotificationCode,
+                         WLAN_REASON_CODE Reason)
+{
+    WlanSvcBroadcast(WLAN_NOTIFICATION_SOURCE_ACM,
+                     NotificationCode,
+                     &Iface->InterfaceGuid,
+                     &Reason, sizeof(Reason));
+}
+
 VOID
 WlanSvcIndicateConnection(PWLANSVC_INTERFACE Iface,
                           DWORD NotificationCode,

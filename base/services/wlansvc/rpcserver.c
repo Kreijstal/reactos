@@ -7,6 +7,7 @@
  */
 
 #include "precomp.h"
+#include "scanresult.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -420,6 +421,7 @@ DWORD _RpcScan(
 {
     PWLANSVC_INTERFACE iface;
     DWORD dwResult;
+    unsigned int reason;
 
     UNREFERENCED_PARAMETER(pIeData);
 
@@ -444,10 +446,13 @@ DWORD _RpcScan(
     /* WlanSvcDoScan() waited for the miniport's scan-complete and refreshed
      * the cache, so the client that wakes on this indication enumerates THIS
      * scan (boot 66/83: it used to see the previous, often empty, cache). */
-    if (dwResult == ERROR_SUCCESS)
-        WlanSvcIndicateAcm(iface, wlan_notification_acm_scan_complete);
+    if (dwResult != ERROR_SUCCESS)
+        WlanSvcIndicateAcmReason(iface, wlan_notification_acm_scan_fail,
+                                 WLANSVC_REASON_SCAN_CALL_FAIL);
+    else if (WlanSvcScanFailed(iface->LastScanStatus, &reason))
+        WlanSvcIndicateAcmReason(iface, wlan_notification_acm_scan_fail, reason);
     else
-        WlanSvcIndicateAcm(iface, wlan_notification_acm_scan_fail);
+        WlanSvcIndicateAcm(iface, wlan_notification_acm_scan_complete);
 
     LeaveCriticalSection(&WlanSvcLock);
     return dwResult;
