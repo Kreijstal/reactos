@@ -4178,7 +4178,10 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
                 case WM_RBUTTONDOWN:
                      if (!(wFlags & TPM_RIGHTBUTTON))
                      {
-                        if ( msg.message == WM_RBUTTONDBLCLK ) fInsideMenuLoop = FALSE; // Must exit or loop forever!
+                        /* A right click outside the menus dismisses them and is left in
+                         * the queue for the window under the pointer; on a menu it is ignored. */
+                        if (msg.message == WM_RBUTTONDBLCLK || !pmMouse)
+                           fInsideMenuLoop = FALSE; // Must exit or loop forever!
                         break;
                      }
                     /* fall through */

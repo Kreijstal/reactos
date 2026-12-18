@@ -1519,6 +1519,27 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
 
     TRACE("Got mouse message for %p, hittest: 0x%x\n", msg->hwnd, hittest);
 
+    /* The input was routed to this queue (e.g. by a capture that is gone now),
+     * but the window under the pointer belongs to another queue: move the click
+     * to that queue instead of losing it. */
+    if (pwndMsg != NULL &&
+        pwndMsg->head.pti->MessageQueue != MessageQueue &&
+        msg->message != WM_MOUSEMOVE &&
+        ((first == 0 && last == 0) || (msg->message >= first && msg->message <= last)))
+    {
+        PTHREADINFO ptiTarget = pwndMsg->head.pti;
+
+        if (ptiTarget != ptiTarget->MessageQueue->ptiMouse &&
+            ptiTarget->MessageQueue->cThreads > 1)
+        {
+            ptiTarget = ptiTarget->MessageQueue->ptiMouse;
+        }
+        msg->hwnd = UserHMGetHandle(pwndMsg);
+        MsqPostMessage(ptiTarget, msg, TRUE, QS_MOUSEBUTTON, 0, ExtraInfo);
+        *RemoveMessages = TRUE;
+        return FALSE;
+    }
+
     // Null window or not the same "Hardware" message queue.
     if (pwndMsg == NULL || pwndMsg->head.pti->MessageQueue != MessageQueue)
     {
