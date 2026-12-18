@@ -280,7 +280,9 @@ START_TEST(NtfsEject)
 
 /* Like NtfsShutdown, this leaves fixtures for an offline host reader. A
  * forced REMOVE must flush while the device is still available, even without
- * an earlier QUERY_REMOVE. There is no explicit flush in this entry. */
+ * an earlier QUERY_REMOVE. There is no explicit flush in this entry. The
+ * volume is given back (mounted again) at the end for the tests that follow;
+ * the fixtures stay on the disk. */
 START_TEST(NtfsRemove)
 {
     WCHAR Root[MAX_PATH], Path[MAX_PATH], Drive;
@@ -290,8 +292,13 @@ START_TEST(NtfsRemove)
     const ULONG Size = 256 * 1024 + 123;
     ULONG_PTR Transferred;
     NTSTATUS Status;
+    NTFS_KMT_VOLUME_DISK Disk;
 
     if (!NtfsKmtFindVolume(Root, &Drive))
+        return;
+    Status = NtfsKmtGetVolumeDisk(Drive, &Disk);
+    ok(NT_SUCCESS(Status), "Cannot find the disk of %c: (%lx)\n", (CHAR)Drive, Status);
+    if (!NT_SUCCESS(Status))
         return;
     Device = ReferenceVolume(Drive, NULL);
     if (Device == NULL)
@@ -328,4 +335,5 @@ START_TEST(NtfsRemove)
     ok_eq_hex(Status, STATUS_SUCCESS);
     NtfsKmtFree(Buffer);
     ObDereferenceObject(Device);
+    ok(NtfsKmtReplugVolume(&Disk), "The NTFS volume is gone after the removal test\n");
 }
