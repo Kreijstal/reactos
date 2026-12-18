@@ -2727,9 +2727,11 @@ PdoPnpControl(
 
         case IRP_MN_START_DEVICE:
             Status = PdoStartDevice(DeviceObject, Irp, IrpSp);
+            ((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->Started = NT_SUCCESS(Status);
             break;
 
         case IRP_MN_REMOVE_DEVICE:
+            ((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->Started = FALSE;
             if (PdoRemoveDevice(DeviceObject))
             {
                 /* The device is gone and so is its PDO */
@@ -2741,12 +2743,16 @@ PdoPnpControl(
             Status = STATUS_SUCCESS;
             break;
 
+        case IRP_MN_STOP_DEVICE:
+        case IRP_MN_SURPRISE_REMOVAL:
+            ((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->Started = FALSE;
+            Status = STATUS_SUCCESS;
+            break;
+
         case IRP_MN_QUERY_STOP_DEVICE:
         case IRP_MN_CANCEL_STOP_DEVICE:
-        case IRP_MN_STOP_DEVICE:
         case IRP_MN_QUERY_REMOVE_DEVICE:
         case IRP_MN_CANCEL_REMOVE_DEVICE:
-        case IRP_MN_SURPRISE_REMOVAL:
             Status = STATUS_SUCCESS;
             break;
 

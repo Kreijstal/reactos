@@ -2960,6 +2960,68 @@ IoRequestDeviceEject(IN PDEVICE_OBJECT PhysicalDeviceObject)
     PiQueueDeviceAction(PhysicalDeviceObject, PiActionEjectDevice, NULL, NULL);
 }
 
+/**
+ * @brief      Rebalances the bus of a device that found no room for its resources
+ *
+ * A device hot-added behind a bridge may need a range the bridge does not
+ * forward (QEMU's PCIe root ports have no I/O window unless the firmware gave
+ * them one). As on Windows, the PnP manager then stops the bus device, asks it
+ * for its resource requirements again (pci.sys sizes the windows of a bridge
+ * for the devices behind it), gives it new resources and starts it again; the
+ * device is then assigned resources once more. The bus driver vetoes the stop
+ * if that cannot be done (a root bus, a bus with started devices), and the
+ * device keeps its problem. Once per device.
+ */
+VOID
+PiRequestParentRebalance(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PDEVICE_NODE Parent = DeviceNode->Parent;
+
+    if (Parent == NULL || Parent == IopRootDeviceNode ||
+        (DeviceNode->Flags & DNF_NEEDS_REBALANCE) ||
+        Parent->State != DeviceNodeStarted ||
+        (Parent->Flags & (DNF_HAS_PROBLEM | DNF_RESOURCE_REQUIREMENTS_CHANGED | DNF_LOCKED_FOR_REBALANCE)))
+    {
+        return;
+    }
+
+    DPRINT1("Rebalancing %wZ for %wZ\n", &Parent->InstancePath, &DeviceNode->InstancePath);
+
+    /* Tried once for this device; its problem is cleared when its bus restarts */
+    DeviceNode->Flags |= DNF_NEEDS_REBALANCE;
+
+    /* A stopped rebalance of the bus, see PiDevNodeStateMachine */
+    Parent->Flags &= ~DNF_NON_STOPPED_REBALANCE;
+    Parent->Flags |= DNF_RESOURCE_REQUIREMENTS_CHANGED | DNF_LOCKED_FOR_REBALANCE;
+    PiQueueDeviceAction(Parent->PhysicalDeviceObject, PiActionEnumDeviceTree, NULL, NULL);
+}
+
+/* The bus of devices that waited for its rebalance has started again */
+static
+VOID
+PiRebalanceDone(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PDEVICE_NODE Child;
+    KIRQL OldIrql;
+
+    DeviceNode->Flags &= ~DNF_LOCKED_FOR_REBALANCE;
+
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+    for (Child = DeviceNode->Child; Child != NULL; Child = Child->Sibling)
+    {
+        if (Child->State == DeviceNodeDriversAdded &&
+            (Child->Flags & DNF_NEEDS_REBALANCE) &&
+            (Child->Flags & DNF_HAS_PROBLEM) &&
+            Child->Problem == CM_PROB_NORMAL_CONFLICT)
+        {
+            PiClearDevNodeProblem(Child);
+        }
+    }
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+}
+
 static
 VOID
 PiFakeResourceRebalance(
@@ -3128,6 +3190,10 @@ PiDevNodeStateMachine(
                     // the legacy bus of a started bus can take the boot configs held for it
                     IopReserveLegacyBusBootConfigs(currentNode);
 
+                    // restarted by a rebalance: its children try again
+                    if (currentNode->Flags & DNF_LOCKED_FOR_REBALANCE)
+                        PiRebalanceDone(currentNode);
+
                     PiSetDevNodeState(currentNode, DeviceNodeStartPostWork);
                 }
                 break;
@@ -3183,7 +3249,11 @@ PiDevNodeStateMachine(
                 }
                 else
                 {
+                    /* Vetoed: it keeps its resources, and is not asked again */
                     PiIrpCancelStopDevice(currentNode);
+                    currentNode->Flags &= ~(DNF_RESOURCE_REQUIREMENTS_CHANGED |
+                                            DNF_NON_STOPPED_REBALANCE |
+                                            DNF_LOCKED_FOR_REBALANCE);
                     PiSetDevNodeState(currentNode, DeviceNodeStarted);
                 }
                 doProcessAgain = TRUE;

@@ -846,8 +846,14 @@ FdoStartDevice(
     if (DeviceExtension->Pdo != NULL &&
         DeviceExtension->Pdo->DriverObject == DeviceObject->DriverObject)
     {
-        /* The secondary bus of one of our bridges: its children are placed
-         * inside the windows the bridge was given */
+        /*
+         * The secondary bus of one of our bridges: its children are placed
+         * inside the windows the bridge was given. Started again after a
+         * stop (a rebalance), the bridge may have other windows: the PnP
+         * manager let go of the arbiters before the start, and none of the
+         * children holds resources (see FdoQueryStopDevice).
+         */
+        PciDeleteBusArbiters(DeviceExtension);
         Status = PciInitializeBusArbiters(DeviceExtension, AllocatedResources);
         if (!NT_SUCCESS(Status))
             return Status;
@@ -857,15 +863,21 @@ FdoStartDevice(
         PciFdoQueryWindows(DeviceExtension);
     }
 
-    InitializeListHead(&DeviceExtension->DeviceListHead);
-    KeInitializeSpinLock(&DeviceExtension->DeviceListLock);
-    DeviceExtension->DeviceListCount = 0;
     DeviceExtension->State = dsStarted;
 
-    ExInterlockedInsertTailList(
-        &DriverExtension->BusListHead,
-        &DeviceExtension->ListEntry,
-        &DriverExtension->BusListLock);
+    /* The devices found on the bus stay across a stop */
+    if (!DeviceExtension->Initialized)
+    {
+        InitializeListHead(&DeviceExtension->DeviceListHead);
+        KeInitializeSpinLock(&DeviceExtension->DeviceListLock);
+        DeviceExtension->DeviceListCount = 0;
+
+        ExInterlockedInsertTailList(
+            &DriverExtension->BusListHead,
+            &DeviceExtension->ListEntry,
+            &DriverExtension->BusListLock);
+        DeviceExtension->Initialized = TRUE;
+    }
 
   Irp->IoStatus.Information = 0;
 
@@ -891,7 +903,7 @@ FdoRemoveDevice(
 
     PAGED_CODE();
 
-    if (DeviceExtension->State != dsStarted)
+    if (!DeviceExtension->Initialized)
         return;
 
     KeAcquireSpinLock(&DriverExtension->BusListLock, &OldIrql);
@@ -920,6 +932,51 @@ FdoRemoveDevice(
     }
     DeviceExtension->DeviceListCount = 0;
     DeviceExtension->State = dsRemoved;
+    DeviceExtension->Initialized = FALSE;
+}
+
+/*
+ * IRP_MN_QUERY_STOP_DEVICE: the PnP manager stops a bridge to give it other
+ * windows (a rebalance, for a device hot-added behind it that does not fit in
+ * the windows it has). As Windows' pci.sys, a root bus, whose ranges are
+ * fixed, cannot be stopped. Neither can a bus with a started child: it would
+ * decode outside the windows the bridge gets.
+ */
+static
+NTSTATUS
+FdoQueryStopDevice(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PFDO_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PPCI_DEVICE Device;
+    PLIST_ENTRY Entry;
+    NTSTATUS Status = STATUS_SUCCESS;
+    KIRQL OldIrql;
+
+    if (DeviceExtension->Pdo == NULL ||
+        DeviceExtension->Pdo->DriverObject != DeviceObject->DriverObject)
+    {
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    KeAcquireSpinLock(&DeviceExtension->DeviceListLock, &OldIrql);
+    for (Entry = DeviceExtension->DeviceListHead.Flink;
+         Entry != &DeviceExtension->DeviceListHead;
+         Entry = Entry->Flink)
+    {
+        Device = CONTAINING_RECORD(Entry, PCI_DEVICE, ListEntry);
+        if (Device->Pdo != NULL &&
+            ((PPDO_DEVICE_EXTENSION)Device->Pdo->DeviceExtension)->Started)
+        {
+            Status = STATUS_UNSUCCESSFUL;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&DeviceExtension->DeviceListLock, OldIrql);
+
+    DPRINT1("PCI: bus %lu %s be stopped\n", DeviceExtension->BusNumber,
+            NT_SUCCESS(Status) ? "can" : "cannot");
+    return Status;
 }
 
 /*** PUBLIC ******************************************************************/
@@ -1010,14 +1067,23 @@ FdoPnpControl(
             return Status;
 
         case IRP_MN_QUERY_STOP_DEVICE:
-            /* We don't support stopping yet */
-            Status = STATUS_UNSUCCESSFUL;
-            Irp->IoStatus.Status = Status;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return Status;
+            Status = FdoQueryStopDevice(DeviceObject);
+            if (!NT_SUCCESS(Status))
+            {
+                Irp->IoStatus.Status = Status;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return Status;
+            }
+            break;
+
+        case IRP_MN_CANCEL_STOP_DEVICE:
+            Status = STATUS_SUCCESS;
+            break;
 
         case IRP_MN_STOP_DEVICE:
-            /* We can't fail this one so we fail the QUERY_STOP request that precedes it */
+            /* Started again with the new windows of the bridge */
+            DeviceExtension->State = dsStopped;
+            Status = STATUS_SUCCESS;
             break;
 #if 0
         case IRP_MN_SURPRISE_REMOVAL:
