@@ -1574,6 +1574,7 @@ AR9485DoConnect(_In_ PAR9485_ADAPTER Adapter)
      * the traffic-indication map. */
     AR9485WriteAssociationId(Adapter);
     AR9485LinkMonReset(&Adapter->LinkMon, KeQueryInterruptTime());
+    AR9485RxDupReset(&Adapter->RxDup);
     /* The bring-up just measured the noise floor; the first long
      * calibration reads it one interval from now. */
     Adapter->LastLongCal = KeQueryInterruptTime();

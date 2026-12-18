@@ -659,6 +659,7 @@ LabFillLinkStatus(_Out_ PAR9485LAB_LINK_STATUS S)
     S->AniLastOfdmRate = A->Ani.LastOfdmRate;
     S->AniLastCckRate = A->Ani.LastCckRate;
     S->AniBeaconRssi = A->Ani.BeaconRssi;
+    S->RxDropDuplicate = A->RxDup.Dropped;
 }
 
 static NTSTATUS

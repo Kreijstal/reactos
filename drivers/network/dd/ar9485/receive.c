@@ -361,6 +361,14 @@ static VOID DispatchFrame(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
             }
         }
 
+        /* A management frame the AP retransmitted (a deauthentication, an
+         * action frame) is acted on once. */
+        if (Adapter->MlmeState == AR9485MlmeAssociated &&
+            RtlCompareMemory(Frame + 10, Adapter->Bssid, DOT11_ADDR_LEN) ==
+                DOT11_ADDR_LEN &&
+            AR9485RxDupIsDuplicate(&Adapter->RxDup, Frame, Length))
+            return;
+
         AR9485MlmeReceiveManagement(Adapter, Frame, Length);
         return;
     }
@@ -373,6 +381,12 @@ static VOID DispatchFrame(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
         return;
     if (RtlCompareMemory(Frame + 10, Adapter->Bssid, DOT11_ADDR_LEN) !=
         DOT11_ADDR_LEN)
+        return;
+
+    /* The AP sends a frame again, Retry set and Sequence Control unchanged,
+     * whenever our ACK is lost; the MAC hands us every copy.  Without this
+     * tcpip answered one ping up to four times (boot 64, rxdup.h). */
+    if (AR9485RxDupIsDuplicate(&Adapter->RxDup, Frame, Length))
         return;
 
     /* Only plain data frames carry a payload nwifi can translate.  A

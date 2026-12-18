@@ -50,6 +50,7 @@
 #include "nfcal.h"
 #include "ani.h"
 #include "tkiprx.h"
+#include "rxdup.h"
 #include <reactos/nwifi_sae.h>
 #include "chipcmd.h"
 #include "ath9k/hw_info.h"
@@ -412,6 +413,13 @@ typedef struct _AR9485_ADAPTER
      * covers both.  Only the chip worker touches it.
      */
     AR9485_LINKMON          LinkMon;
+
+    /*
+     * Last Sequence Control seen from the AP per TID (rxdup.h), so a frame
+     * it retransmits because our ACK was lost reaches NDIS once.  Reset at
+     * every association.  Only the chip worker touches it.
+     */
+    AR9485_RXDUP            RxDup;
 
     /*
      * Noise-floor history (nfcal.h) and when the last long calibration ran.

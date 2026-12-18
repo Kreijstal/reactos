@@ -257,10 +257,10 @@ PrintLinkStatus(void)
     Emit("TX ok=%I64u fail=%I64u pending=%lu\n",
          S.TxFrameCount, S.TxFailureCount, S.TxPending);
     Emit("RX frames=%I64u uc=%I64u mc=%I64u bc=%I64u err=%I64u crypto=%I64u "
-         "michael_drop=%lu grp_mic_ok=%lu\n",
+         "michael_drop=%lu grp_mic_ok=%lu dup_drop=%lu\n",
          S.RxFrameCount, S.RxUnicastCount, S.RxMulticastCount,
          S.RxBroadcastCount, S.RxErrorCount, S.RxCryptoErrorCount,
-         S.RxDropMichael, S.RxGroupMicOkCount);
+         S.RxDropMichael, S.RxGroupMicOkCount, S.RxDropDuplicate);
     Emit("GTK installs=%lu slots=0x%lx last_id=%lu rx_unknown_id=%lu\n",
          S.GroupKeyInstalls, S.GroupKeyMask, S.LastGroupKeyId,
          S.RxGroupUnknownKeyId);
