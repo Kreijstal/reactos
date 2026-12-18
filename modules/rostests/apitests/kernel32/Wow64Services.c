@@ -9,6 +9,8 @@
 #include "precomp.h"
 #include <pseh/pseh2.h>
 #include <ndk/cmfuncs.h>
+#include <ndk/iofuncs.h>
+#include <ndk/obfuncs.h>
 
 typedef BOOL (WINAPI *PFN_IsWow64Process2)(HANDLE, USHORT *, USHORT *);
 typedef BOOL (WINAPI *PFN_CancelIoEx)(HANDLE, LPOVERLAPPED);
@@ -724,6 +726,50 @@ static void Test_GuiChild(PCWSTR Program)
     CloseHandle(pi.hProcess);
 }
 
+/* A service that writes the IO_STATUS_BLOCK itself fills it, success too */
+static void Test_IoStatusBlock(void)
+{
+    WCHAR Dir[MAX_PATH], Path[MAX_PATH];
+    UNICODE_STRING NtPath;
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK Iosb;
+    HANDLE File;
+    NTSTATUS Status;
+
+    GetTempPathW(_countof(Dir), Dir);
+    if (!GetTempFileNameW(Dir, L"wio", 0, Path))
+    {
+        skip("GetTempFileName failed: %lu\n", GetLastError());
+        return;
+    }
+    DeleteFileW(Path);
+    if (!RtlDosPathNameToNtPathName_U(Path, &NtPath, NULL, NULL))
+    {
+        skip("No NT path for %ls\n", Path);
+        return;
+    }
+    InitializeObjectAttributes(&Attributes, &NtPath, OBJ_CASE_INSENSITIVE, NULL, NULL);
+
+    memset(&Iosb, 0xCC, sizeof(Iosb));
+    Status = NtCreateFile(&File, GENERIC_WRITE | DELETE | SYNCHRONIZE, &Attributes, &Iosb, NULL,
+                          FILE_ATTRIBUTE_NORMAL, 0, FILE_CREATE,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE,
+                          NULL, 0);
+    ok(Status == STATUS_SUCCESS, "NtCreateFile returned 0x%lx\n", Status);
+    ok(Iosb.Status == STATUS_SUCCESS, "Iosb.Status 0x%lx\n", Iosb.Status);
+    ok(Iosb.Information == FILE_CREATED, "Iosb.Information 0x%Ix\n", Iosb.Information);
+    if (NT_SUCCESS(Status))
+    {
+        memset(&Iosb, 0xCC, sizeof(Iosb));
+        Status = NtFlushBuffersFile(File, &Iosb);
+        ok(Status == STATUS_SUCCESS, "NtFlushBuffersFile returned 0x%lx\n", Status);
+        ok(Iosb.Status == STATUS_SUCCESS, "Flush Iosb.Status 0x%lx\n", Iosb.Status);
+        ok(Iosb.Information == 0, "Flush Iosb.Information 0x%Ix\n", Iosb.Information);
+        NtClose(File);
+    }
+    RtlFreeUnicodeString(&NtPath);
+}
+
 static void Test_Jobs(void)
 {
     HANDLE Job;
@@ -758,6 +804,7 @@ START_TEST(Wow64Services)
     Test_ThreadContext();
     Test_LogicalProcessorInformationEx();
     Test_MemoryStatus();
+    Test_IoStatusBlock();
     Test_GuiChild(L"notepad.exe");
     Test_GuiChild(L"wordpad.exe");
     Test_Jobs();
