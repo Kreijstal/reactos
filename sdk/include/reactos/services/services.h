@@ -34,13 +34,19 @@
 #define SCM_SHUTDOWN_EVENT      L"SvcctrlShutdownEvent"
 #define SCM_SHUTDOWN_DONE_EVENT L"SvcctrlShutdownDoneEvent"
 
+/*
+ * The packet has the same layout for 32-bit and 64-bit service processes: the
+ * status handle is the SCM's RPC_SERVICE_STATUS_HANDLE index, and the argument
+ * vector at dwArgumentsOffset is dwArgumentsCount DWORD offsets, relative to
+ * the vector, of the strings that follow it.
+ */
 typedef struct _SCM_CONTROL_PACKET
 {
     DWORD dwSize;
     DWORD dwControl;
     DWORD dwArgumentsCount;
     DWORD dwServiceTag;
-    SERVICE_STATUS_HANDLE hServiceStatus;
+    DWORD hServiceStatus;
     DWORD dwServiceNameOffset;
     DWORD dwArgumentsOffset;
 } SCM_CONTROL_PACKET, *PSCM_CONTROL_PACKET;

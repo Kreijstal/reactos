@@ -683,6 +683,43 @@ ScmGetServiceEntryByName(LPCWSTR lpServiceName)
 }
 
 
+/*
+ * The status handle a service process reports with. dwResumeCount is unique
+ * per service record and never 0, and it fits the handle of a 32-bit service
+ * process as well as that of a 64-bit one.
+ */
+RPC_SERVICE_STATUS_HANDLE
+ScmGetServiceStatusHandle(PSERVICE lpService)
+{
+    return lpService->dwResumeCount;
+}
+
+
+PSERVICE
+ScmGetServiceEntryByStatusHandle(RPC_SERVICE_STATUS_HANDLE hServiceStatus)
+{
+    PLIST_ENTRY ServiceEntry;
+    PSERVICE CurrentService;
+
+    if (hServiceStatus == 0)
+        return NULL;
+
+    for (ServiceEntry = ServiceListHead.Flink;
+         ServiceEntry != &ServiceListHead;
+         ServiceEntry = ServiceEntry->Flink)
+    {
+        CurrentService = CONTAINING_RECORD(ServiceEntry,
+                                           SERVICE,
+                                           ServiceListEntry);
+        if (CurrentService->dwResumeCount == hServiceStatus)
+            return CurrentService;
+    }
+
+    DPRINT1("No service has status handle %lu\n", hServiceStatus);
+    return NULL;
+}
+
+
 PSERVICE
 ScmGetServiceEntryByDisplayName(LPCWSTR lpDisplayName)
 {
@@ -1497,7 +1534,7 @@ ScmControlServiceEx(
     _In_ HANDLE hControlPipe,
     _In_ PCWSTR pServiceName,
     _In_ DWORD dwControl,
-    _In_ SERVICE_STATUS_HANDLE hServiceStatus,
+    _In_ RPC_SERVICE_STATUS_HANDLE hServiceStatus,
     _In_opt_ DWORD dwServiceTag,
     _In_opt_ DWORD argc,
     _In_reads_opt_(argc) const PCWSTR* argv)
@@ -1525,8 +1562,8 @@ ScmControlServiceEx(
      */
     if (argc > 0 && argv != NULL)
     {
-        PacketSize = ALIGN_UP(PacketSize, PWSTR);
-        PacketSize += (argc * sizeof(PWSTR));
+        PacketSize = ALIGN_UP(PacketSize, DWORD);
+        PacketSize += (argc * sizeof(DWORD));
 
         DPRINT("Argc: %lu\n", argc);
         for (i = 0; i < argc; i++)
@@ -1557,11 +1594,12 @@ ScmControlServiceEx(
     /* Copy the argument vector */
     if (argc > 0 && argv != NULL)
     {
-        PWSTR *pOffPtr, pArgPtr;
+        PDWORD pOffPtr;
+        PWSTR pArgPtr;
 
         Ptr += wcslen(pServiceName) + 1;
-        pOffPtr = (PWSTR*)ALIGN_UP_POINTER(Ptr, PWSTR);
-        pArgPtr = (PWSTR)((ULONG_PTR)pOffPtr + argc * sizeof(PWSTR));
+        pOffPtr = (PDWORD)ALIGN_UP_POINTER(Ptr, DWORD);
+        pArgPtr = (PWSTR)((ULONG_PTR)pOffPtr + argc * sizeof(DWORD));
 
         ControlPacket->dwArgumentsCount  = argc;
         ControlPacket->dwArgumentsOffset = (DWORD)((ULONG_PTR)pOffPtr - (ULONG_PTR)ControlPacket);
@@ -1572,8 +1610,8 @@ ScmControlServiceEx(
         for (i = 0; i < argc; i++)
         {
             wcscpy(pArgPtr, argv[i]);
-            pOffPtr[i] = (PWSTR)((ULONG_PTR)pArgPtr - (ULONG_PTR)pOffPtr);
-            DPRINT("offset[%lu]: %p\n", i, pOffPtr[i]);
+            pOffPtr[i] = (DWORD)((ULONG_PTR)pArgPtr - (ULONG_PTR)pOffPtr);
+            DPRINT("offset[%lu]: %lu\n", i, pOffPtr[i]);
             pArgPtr += wcslen(argv[i]) + 1;
         }
     }
@@ -1597,7 +1635,7 @@ ScmControlService(
     _In_ HANDLE hControlPipe,
     _In_ PCWSTR pServiceName,
     _In_ DWORD dwControl,
-    _In_ SERVICE_STATUS_HANDLE hServiceStatus)
+    _In_ RPC_SERVICE_STATUS_HANDLE hServiceStatus)
 {
     DWORD dwError = ERROR_SUCCESS;
     PSCM_CONTROL_PACKET ControlPacket;
@@ -2033,7 +2071,7 @@ ScmSendStartControl(
                                     Service->lpServiceName,
                                     (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
                                         ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
-                                    (SERVICE_STATUS_HANDLE)Service,
+                                    ScmGetServiceStatusHandle(Service),
                                     Service->dwServiceTag,
                                     argc,
                                     argv);
@@ -2549,7 +2587,7 @@ ScmAutoShutdownServices(VOID)
         ScmControlService(Targets[Index].hControlPipe,
                           Targets[Index].Service->lpServiceName,
                           SERVICE_CONTROL_SHUTDOWN,
-                          (SERVICE_STATUS_HANDLE)Targets[Index].Service);
+                          ScmGetServiceStatusHandle(Targets[Index].Service));
     }
 
     /* Give the services the largest wait hint they asked for, within limits */
