@@ -387,6 +387,14 @@ NtUserHardErrorControl(
     return 0;
 }
 
+/*
+ * CSRSS (basesrv) tells about every process it is told to create. The flags
+ * are those kernel32 tags the process handle with: 2 for a GUI application,
+ * 1 for start feedback (a GUI parent); 8 is a WOW one. As on Windows the
+ * process info of such a process exists from now on, before the process
+ * calls into win32k itself, so that WaitForInputIdle waits for it to go
+ * idle instead of failing.
+ */
 BOOL
 NTAPI
 NtUserNotifyProcessCreate(
@@ -395,9 +403,33 @@ NtUserNotifyProcessCreate(
     ULONG  dwUnknown,
     ULONG  CreateFlags)
 {
-    // STUB;
-    TRACE("NtUserNotifyProcessCreate is UNIMPLEMENTED\n");
-    return FALSE;
+    PEPROCESS Process;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    UserEnterExclusive();
+
+    if (PsGetCurrentProcess() != gpepCSRSS)
+    {
+        Status = STATUS_ACCESS_DENIED;
+    }
+    else if (CreateFlags & 0xb)
+    {
+        Status = PsLookupProcessByProcessId(NewProcessId, &Process);
+        if (NT_SUCCESS(Status))
+        {
+            Status = UserPrepareProcessInfo(Process);
+            ObDereferenceObject(Process);
+        }
+    }
+
+    UserLeave();
+
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastNtError(Status);
+        return FALSE;
+    }
+    return TRUE;
 }
 
 NTSTATUS

@@ -611,7 +611,14 @@ IdlePing(VOID)
    }
 
    TRACE("IdlePing ppi %p\n", ppi);
-   if ( ppi && ppi->InputIdleEvent )
+   if (!ppi || !pti)
+      return;
+
+   /* As on Windows, the process is idle when its main thread is: the first
+      one that waits for input */
+   if (!ppi->ptiMainThread)
+      ppi->ptiMainThread = pti;
+   if (ppi->ptiMainThread == pti && ppi->InputIdleEvent)
    {
       TRACE("InputIdleEvent\n");
       KeSetEvent( ppi->InputIdleEvent, IO_NO_INCREMENT, FALSE);
@@ -622,9 +629,15 @@ VOID FASTCALL
 IdlePong(VOID)
 {
    PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
+   PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
 
    TRACE("IdlePong ppi %p\n", ppi);
-   if ( ppi && ppi->InputIdleEvent )
+   if (!ppi || !pti)
+      return;
+
+   if (!ppi->ptiMainThread)
+      ppi->ptiMainThread = pti;
+   if (ppi->ptiMainThread == pti && ppi->InputIdleEvent)
    {
       KeClearEvent(ppi->InputIdleEvent);
    }
@@ -3165,12 +3178,21 @@ NtUserWaitForInputIdle( IN HANDLE hProcess,
     W32Process = (PPROCESSINFO)Process->Win32Process;
 
     if ( PsGetProcessExitProcessCalled(Process) ||
-         !W32Process ||
          pti->ppi == W32Process)
     {
         ObDereferenceObject(Process);
         UserLeave();
         EngSetLastError(ERROR_INVALID_PARAMETER);
+        return WAIT_FAILED;
+    }
+
+    /* Not a GUI process: CSRSS prepares the process info of one when it is
+       created (NtUserNotifyProcessCreate) */
+    if (!W32Process)
+    {
+        ObDereferenceObject(Process);
+        UserLeave();
+        EngSetLastError(ERROR_NOT_GUI_PROCESS);
         return WAIT_FAILED;
     }
 
