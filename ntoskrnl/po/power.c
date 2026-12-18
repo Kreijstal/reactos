@@ -828,7 +828,12 @@ PoRequestPowerIrp(
 }
 
 /*
- * @unimplemented
+ * @implemented
+ *
+ * Records the power state a driver put its device in and returns the state it
+ * had before. As on Windows, the system state lives in bits 0-3 and the device
+ * state in bits 4-7 of the device object extension's PowerFlags, both starting
+ * out unspecified.
  */
 POWER_STATE
 NTAPI
@@ -836,14 +841,34 @@ PoSetPowerState(IN PDEVICE_OBJECT DeviceObject,
                 IN POWER_STATE_TYPE Type,
                 IN POWER_STATE State)
 {
-    POWER_STATE ps;
+    PEXTENDED_DEVOBJ_EXTENSION DeviceExtension;
+    POWER_STATE OldState;
+    KIRQL OldIrql;
 
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
+    ASSERT((Type == SystemPowerState) || (Type == DevicePowerState));
 
-    ps.SystemState = PowerSystemWorking;  // Fully on
-    ps.DeviceState = PowerDeviceD0;       // Fully on
+    DeviceExtension = IoGetDevObjExtension(DeviceObject);
+    OldState.SystemState = PowerSystemUnspecified;
 
-    return ps;
+    KeAcquireSpinLock(&PopDopeGlobalLock, &OldIrql);
+    if (Type == SystemPowerState)
+    {
+        ASSERT(State.SystemState < PowerSystemMaximum);
+        OldState.SystemState = DeviceExtension->PowerFlags & 0xF;
+        DeviceExtension->PowerFlags = (DeviceExtension->PowerFlags & ~0xF) |
+                                      (State.SystemState & 0xF);
+    }
+    else
+    {
+        ASSERT(State.DeviceState < PowerDeviceMaximum);
+        OldState.DeviceState = (DeviceExtension->PowerFlags >> 4) & 0xF;
+        DeviceExtension->PowerFlags = (DeviceExtension->PowerFlags & ~0xF0) |
+                                      ((State.DeviceState & 0xF) << 4);
+    }
+    KeReleaseSpinLock(&PopDopeGlobalLock, OldIrql);
+
+    return OldState;
 }
 
 /*

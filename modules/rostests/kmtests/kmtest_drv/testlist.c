@@ -178,6 +178,7 @@ KMT_TESTFUNC Test_ObTypes;
 KMT_TESTFUNC Test_PoFx;
 KMT_TESTFUNC Test_PoFxCallbacks;
 KMT_TESTFUNC Test_PoPowerSettingCallback;
+KMT_TESTFUNC Test_PoSetPowerState;
 KMT_TESTFUNC Test_PoShutdownReset;
 KMT_TESTFUNC Test_PoShutdownResetUsb;
 KMT_TESTFUNC Test_PoLidDisplayState;
@@ -385,6 +386,7 @@ const KMT_TEST TestList[] =
     { "PoFx",                               Test_PoFx },
     { "PoFxCallbacks",                      Test_PoFxCallbacks },
     { "PoPowerSettingCallback",             Test_PoPowerSettingCallback },
+    { "PoSetPowerState",                    Test_PoSetPowerState },
     { "PoShutdownReset",                    Test_PoShutdownReset },
     { "PoShutdownResetUsb",                 Test_PoShutdownResetUsb },
     { "PoLidDisplayState",                  Test_PoLidDisplayState },
