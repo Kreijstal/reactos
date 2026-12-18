@@ -18,4 +18,6 @@ BEGIN
     /V  Виведення рядків, які не містять заданий рядок"
     IDS_NO_SUCH_FILE "FIND: %s: Файл не існує\n"
     IDS_CANNOT_OPEN "FIND: %s: Неможливо відкрити файл\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

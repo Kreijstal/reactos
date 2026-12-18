@@ -10,4 +10,6 @@ BEGIN
     /V  Trüki read, mis ei sisalda stringi"
     IDS_NO_SUCH_FILE "FINDSTR: %s: Sellist faili ei leitud\n"
     IDS_CANNOT_OPEN "FINDSTR: %s: Ei saa faili avada\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

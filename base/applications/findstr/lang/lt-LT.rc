@@ -19,4 +19,6 @@ BEGIN
     /V  Spausdinti eilutes, kuriose nėra ieškomo teksto"
     IDS_NO_SUCH_FILE "FIND: %s: Tokios bylos nėra\n"
     IDS_CANNOT_OPEN "FIND: %s: Nepavyko atverti bylos\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

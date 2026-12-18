@@ -18,4 +18,6 @@ BEGIN
     /V  Wyświetla te linie, które nie zawierają szukanego ciągu znaków"
     IDS_NO_SUCH_FILE "FIND: %s: Plik nie został znaleziony\n"
     IDS_CANNOT_OPEN "FIND: %s: Nie można otworzyć pliku\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

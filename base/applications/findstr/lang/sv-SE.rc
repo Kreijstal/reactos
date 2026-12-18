@@ -10,4 +10,6 @@ BEGIN
     /V  Skriver ut rader som inte innehåller strängen"
     IDS_NO_SUCH_FILE "FIND: %s: Ingen sorts fil\n"
     IDS_CANNOT_OPEN "FIND: %s: Kan inte öppna filen\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

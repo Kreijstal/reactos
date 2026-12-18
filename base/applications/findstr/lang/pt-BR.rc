@@ -10,4 +10,6 @@ BEGIN
     /V  Exibe todas as linhas que NÃO contêm a seqüência especificada."
     IDS_NO_SUCH_FILE "FIND: %s: Arquivo não encontrado\n"
     IDS_CANNOT_OPEN "FIND: %s: Não foi possível abrir o arquivo\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

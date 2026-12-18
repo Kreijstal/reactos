@@ -10,4 +10,6 @@ BEGIN
     /V  Zeigt alle Zeilen an, die die Zeichenfolge NICHT enhalten."
     IDS_NO_SUCH_FILE "Datei %s nicht gefunden\n"
     IDS_CANNOT_OPEN "Datei %s kann nicht geöffnet werden.\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

@@ -10,4 +10,6 @@ BEGIN
     /V  Skriv linjer som ikke inneholder en streng"
     IDS_NO_SUCH_FILE "FINN: %s: Ingen filer\n"
     IDS_CANNOT_OPEN "FINN: %s: Kan ikke åpne filen\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

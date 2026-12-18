@@ -10,4 +10,6 @@ BEGIN
     /V  Извеждане на редовете, НЕсъдържащи низа."
     IDS_NO_SUCH_FILE "FIND: %s: Няма такъв файл\n"
     IDS_CANNOT_OPEN "FIND: %s: Отварянето на файла е невъзможно\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

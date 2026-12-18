@@ -14,4 +14,6 @@ BEGIN
     /V  Zobrazí všetky riadky, ktoré neobsahujú hľadaný reťazec."
     IDS_NO_SUCH_FILE "FIND: Súbor %s sa nenašiel.\n"
     IDS_CANNOT_OPEN "FIND: Súbor %s sa nedá otvoriť.\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

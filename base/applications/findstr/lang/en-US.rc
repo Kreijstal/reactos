@@ -2,12 +2,22 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 STRINGTABLE
 BEGIN
-    IDS_USAGE "FINDSTR: Prints all lines of a file that contain a string.\n\n\
-  FIND [ /C ] [ /I ] [ /N ] [ /V ] ""string"" [ file... ]\n\
-    /C  Count the number of lines that contain string\n\
-    /I  Ignore case\n\
-    /N  Number the displayed lines, starting at 1\n\
-    /V  Print lines that do not contain the string"
+    IDS_USAGE "Searches for strings in files.\n\n\
+FINDSTR [/B] [/E] [/L] [/R] [/I] [/X] [/V] [/N] [/M] [/C:string] [strings] [files]\n\n\
+  /B         Matches pattern if at the beginning of a line.\n\
+  /E         Matches pattern if at the end of a line.\n\
+  /L         Uses search strings literally.\n\
+  /R         Uses search strings as regular expressions (default).\n\
+  /I         Specifies that the search is not to be case-sensitive.\n\
+  /X         Prints lines that match exactly.\n\
+  /V         Prints only lines that do not contain a match.\n\
+  /N         Prints the line number before each line that matches.\n\
+  /M         Prints only the file name if a file contains a match.\n\
+  /C:string  Uses specified string as a literal search string.\n\
+  strings    Text to be searched for, separated by spaces.\n\
+  files      Files to be searched; wildcards are allowed."
     IDS_NO_SUCH_FILE "FINDSTR: %s: No such file\n"
-    IDS_CANNOT_OPEN "FINDSTR: %s: Cannot open file\n"
+    IDS_CANNOT_OPEN "FINDSTR: Cannot open %s\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END
