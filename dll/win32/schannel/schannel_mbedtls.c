@@ -48,6 +48,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(schannel);
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/md_internal.h>
 #include <mbedtls/ssl_internal.h>
+#include <mbedtls/x509_crt.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/rsa.h>
 
 #define ROS_SCHAN_IS_BLOCKING(read_len)          ((read_len & 0xFFF00000) == 0xCCC00000)
 #define ROS_SCHAN_IS_BLOCKING_MARSHALL(read_len) ((read_len & 0x000FFFFF) |  0xCCC00000)
@@ -79,6 +82,13 @@ typedef struct
     mbedtls_ecp_group_id     ecdh_group; /* curve of the (EC)DH exchange, kept past the handshake */
     const char             **alpn_list;  /* NULL-terminated ALPN protocol names offered, owned */
 } MBEDTLS_SESSION, *PMBEDTLS_SESSION;
+
+/* Inbound credentials: the server certificate and its private key */
+typedef struct
+{
+    mbedtls_x509_crt   cert;
+    mbedtls_pk_context key;
+} MBEDTLS_SERVER_CREDENTIALS;
 
 /* custom `net_recv` callback adapter, mbedTLS uses it in mbedtls_ssl_read for
    pulling data from the underlying win32 net stack */
@@ -212,7 +222,9 @@ BOOL schan_imp_create_session(schan_imp_session *session, schan_credentials *cre
 
     WARN("MBEDTLS init conf\n");
     mbedtls_ssl_config_init(&s->conf);
-    mbedtls_ssl_config_defaults(&s->conf, MBEDTLS_SSL_IS_CLIENT,
+    /* The endpoint picks the defaults too (a server gets its DHE group) */
+    mbedtls_ssl_config_defaults(&s->conf, (cred->credential_use & SECPKG_CRED_INBOUND) ? MBEDTLS_SSL_IS_SERVER :
+                                                                                         MBEDTLS_SSL_IS_CLIENT,
                                           MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
 
     TRACE("MBEDTLS set BIO callbacks\n");
@@ -230,6 +242,19 @@ BOOL schan_imp_create_session(schan_imp_session *session, schan_credentials *cre
 
     TRACE("MBEDTLS set dbg\n");
     mbedtls_ssl_conf_dbg(&s->conf, schan_imp_debug, stdout);
+
+    if (cred->credential_use & SECPKG_CRED_INBOUND)
+    {
+        MBEDTLS_SERVER_CREDENTIALS *server = cred->credentials;
+
+        if (!server || mbedtls_ssl_conf_own_cert(&s->conf, &server->cert, &server->key) != 0)
+        {
+            ERR("No usable server certificate\n");
+            schan_imp_dispose_session((schan_imp_session)s);
+            *session = NULL;
+            return FALSE;
+        }
+    }
 
     TRACE("MBEDTLS setup\n");
     mbedtls_ssl_setup(&s->ssl, &s->conf);
@@ -342,10 +367,12 @@ static unsigned int schannel_get_kx_key_size(const mbedtls_ssl_context *ssl, con
 {
     const mbedtls_ssl_ciphersuite_t *ssl_ciphersuite = mbedtls_ssl_ciphersuite_from_id(ciphersuite_id);
 
-    /* if we are the server take ca_chain, if we are the client take the proper x509 peer certificate */
-    const mbedtls_x509_crt *server_cert = (conf->endpoint == MBEDTLS_SSL_IS_SERVER) ? conf->ca_chain : mbedtls_ssl_get_peer_cert(ssl);
+    /* the server certificate: our own on the server side, the peer's on the client side */
+    const mbedtls_x509_crt *server_cert = (conf->endpoint == MBEDTLS_SSL_IS_SERVER) ?
+                                          (conf->key_cert ? conf->key_cert->cert : NULL) :
+                                          mbedtls_ssl_get_peer_cert(ssl);
 
-    if (ssl_ciphersuite->key_exchange != MBEDTLS_KEY_EXCHANGE_NONE)
+    if (ssl_ciphersuite->key_exchange != MBEDTLS_KEY_EXCHANGE_NONE && server_cert)
         return mbedtls_pk_get_len(&(server_cert->pk));
 
     TRACE("MBEDTLS schannel_get_kx_key_size: Unknown kx %#x, returning 0\n", ssl_ciphersuite->key_exchange);
@@ -924,18 +951,144 @@ SECURITY_STATUS schan_imp_recv(schan_imp_session session, void *buffer,
     return SEC_E_OK;
 }
 
-BOOL schan_imp_allocate_certificate_credentials(schan_credentials *c)
+/* Copies a little-endian CryptoAPI integer into a big-endian buffer */
+static void schan_reverse_copy(unsigned char *dst, const BYTE *src, DWORD len)
 {
-    TRACE("MBEDTLS schan_imp_allocate_certificate_credentials %p %p %d\n", c, c->credentials, c->credential_use);
+    DWORD i;
 
-    /* in our case credentials aren't really used for anything, so just stub them */
+    for (i = 0; i < len; i++)
+        dst[i] = src[len - 1 - i];
+}
+
+/* Loads the RSA private key of a certificate into an mbedTLS key. CryptoAPI
+ * hands it out as a PRIVATEKEYBLOB: BLOBHEADER, RSAPUBKEY, then modulus,
+ * prime1, prime2, exponent1, exponent2, coefficient and the private exponent,
+ * little-endian; so the key has to be exportable. */
+static BOOL schan_load_private_key(const CERT_CONTEXT *cert, mbedtls_pk_context *key)
+{
+    HCRYPTPROV prov;
+    HCRYPTKEY hkey = 0;
+    DWORD spec, size = 0, bytes, half;
+    BOOL free_prov, ret = FALSE;
+    BYTE *blob = NULL;
+    unsigned char *be = NULL;
+    const RSAPUBKEY *rsa;
+    const BYTE *n, *p, *q, *d;
+    unsigned char e[4];
+
+    if (!CryptAcquireCertificatePrivateKey(cert, CRYPT_ACQUIRE_SILENT_FLAG, NULL, &prov, &spec, &free_prov))
+    {
+        ERR("No private key for the certificate (%#lx)\n", GetLastError());
+        return FALSE;
+    }
+
+    if (!CryptGetUserKey(prov, spec, &hkey) ||
+        !CryptExportKey(hkey, 0, PRIVATEKEYBLOB, 0, NULL, &size) ||
+        size < sizeof(BLOBHEADER) + sizeof(RSAPUBKEY) ||
+        !(blob = HeapAlloc(GetProcessHeap(), 0, size)) ||
+        !CryptExportKey(hkey, 0, PRIVATEKEYBLOB, 0, blob, &size))
+    {
+        ERR("Cannot export the private key (%#lx); it must be exportable\n", GetLastError());
+        goto done;
+    }
+
+    rsa = (const RSAPUBKEY *)(blob + sizeof(BLOBHEADER));
+    bytes = rsa->bitlen / 8;
+    half = (rsa->bitlen + 15) / 16;
+    if (((const BLOBHEADER *)blob)->bType != PRIVATEKEYBLOB || rsa->magic != 0x32415352 /* RSA2 */ ||
+        !bytes || size < sizeof(BLOBHEADER) + sizeof(RSAPUBKEY) + 2 * bytes + 5 * half)
+    {
+        ERR("Not an RSA private key blob\n");
+        goto done;
+    }
+
+    n = (const BYTE *)(rsa + 1);
+    p = n + bytes;
+    q = p + half;
+    d = q + 4 * half;  /* past prime2, exponent1, exponent2, coefficient */
+
+    be = HeapAlloc(GetProcessHeap(), 0, 2 * bytes + 2 * half);
+    if (!be) goto done;
+    schan_reverse_copy(be, n, bytes);
+    schan_reverse_copy(be + bytes, p, half);
+    schan_reverse_copy(be + bytes + half, q, half);
+    schan_reverse_copy(be + bytes + 2 * half, d, bytes);
+    e[0] = (unsigned char)(rsa->pubexp >> 24);
+    e[1] = (unsigned char)(rsa->pubexp >> 16);
+    e[2] = (unsigned char)(rsa->pubexp >> 8);
+    e[3] = (unsigned char)rsa->pubexp;
+
+    if (mbedtls_pk_setup(key, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA)) != 0 ||
+        mbedtls_rsa_import_raw(mbedtls_pk_rsa(*key), be, bytes, be + bytes, half,
+                               be + bytes + half, half, be + bytes + 2 * half, bytes, e, sizeof(e)) != 0 ||
+        mbedtls_rsa_complete(mbedtls_pk_rsa(*key)) != 0)
+    {
+        ERR("mbedTLS rejected the private key\n");
+        goto done;
+    }
+    ret = TRUE;
+
+done:
+    if (be)
+    {
+        SecureZeroMemory(be, 2 * bytes + 2 * half);
+        HeapFree(GetProcessHeap(), 0, be);
+    }
+    if (blob)
+    {
+        SecureZeroMemory(blob, size);
+        HeapFree(GetProcessHeap(), 0, blob);
+    }
+    if (hkey) CryptDestroyKey(hkey);
+    if (free_prov) CryptReleaseContext(prov, 0);
+    return ret;
+}
+
+BOOL schan_imp_allocate_certificate_credentials(schan_credentials *c, const CERT_CONTEXT *cert)
+{
+    MBEDTLS_SERVER_CREDENTIALS *server;
+
+    TRACE("MBEDTLS schan_imp_allocate_certificate_credentials %p %p %d\n", c, cert, c->credential_use);
+
+    /* client certificates are not supported, a client needs no credentials */
     c->credentials = NULL;
+    if (!(c->credential_use & SECPKG_CRED_INBOUND))
+        return TRUE;
+    if (!cert)
+        return FALSE;
+
+    server = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*server));
+    if (!server)
+        return FALSE;
+    mbedtls_x509_crt_init(&server->cert);
+    mbedtls_pk_init(&server->key);
+
+    if (mbedtls_x509_crt_parse_der(&server->cert, cert->pbCertEncoded, cert->cbCertEncoded) != 0 ||
+        !schan_load_private_key(cert, &server->key))
+    {
+        ERR("Cannot use the server certificate\n");
+        mbedtls_pk_free(&server->key);
+        mbedtls_x509_crt_free(&server->cert);
+        HeapFree(GetProcessHeap(), 0, server);
+        return FALSE;
+    }
+
+    c->credentials = server;
     return TRUE;
 }
 
 void schan_imp_free_certificate_credentials(schan_credentials *c)
 {
+    MBEDTLS_SERVER_CREDENTIALS *server = c->credentials;
+
     TRACE("MBEDTLS schan_imp_free_certificate_credentials %p %p %d\n", c, c->credentials, c->credential_use);
+
+    if (!server)
+        return;
+    mbedtls_pk_free(&server->key);
+    mbedtls_x509_crt_free(&server->cert);
+    HeapFree(GetProcessHeap(), 0, server);
+    c->credentials = NULL;
 }
 
 BOOL schan_imp_init(void)
