@@ -76,7 +76,7 @@ static int use_raw_address(const char* name)
 }
 
 
-BOOL rsym_parse(struct module* module, unsigned long load_offset,
+BOOL rsym_parse(struct module* module, ULONG_PTR load_offset,
                  const void* rsym_ptr, int rsymlen)
 {
     const ROSSYM_HEADER* RosSymHeader;
@@ -109,7 +109,7 @@ BOOL rsym_parse(struct module* module, unsigned long load_offset,
 
     for (Entry = First; Entry != Last; Entry++)
     {
-        ULONG Address = load_offset + Entry->Address;
+        ULONG_PTR Address = load_offset + Entry->Address;
         if (!Entry->FileOffset)
         {
             rsym_func_entry_t* func = sparse_array_find(&func_table, Entry->FunctionOffset);
