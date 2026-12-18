@@ -632,6 +632,26 @@ static void Test_LogicalProcessorInformationEx(void)
     HeapFree(GetProcessHeap(), 0, Buffer);
 }
 
+/* The virtual memory a process has is its own address space */
+static void Test_MemoryStatus(void)
+{
+    MEMORYSTATUSEX Status = { sizeof(Status) };
+    SYSTEM_INFO Info;
+    ULONGLONG Expected;
+
+    GetSystemInfo(&Info);
+    Expected = (ULONG_PTR)Info.lpMaximumApplicationAddress -
+               (ULONG_PTR)Info.lpMinimumApplicationAddress + 1;
+    ok_int(GlobalMemoryStatusEx(&Status), TRUE);
+    ok(Status.ullTotalVirtual == Expected, "TotalVirtual 0x%I64x, expected 0x%I64x\n",
+       Status.ullTotalVirtual, Expected);
+    ok(Status.ullAvailVirtual <= Status.ullTotalVirtual, "AvailVirtual 0x%I64x\n", Status.ullAvailVirtual);
+#ifndef _WIN64
+    if (!(RtlImageNtHeader(GetModuleHandleW(NULL))->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE))
+        ok(Status.ullTotalVirtual == 0x7FFE0000, "TotalVirtual 0x%I64x\n", Status.ullTotalVirtual);
+#endif
+}
+
 typedef DWORD (WINAPI *PFN_WaitForInputIdle)(HANDLE, DWORD);
 typedef HWND (WINAPI *PFN_FindWindowExW)(HWND, HWND, LPCWSTR, LPCWSTR);
 typedef DWORD (WINAPI *PFN_GetWindowThreadProcessId)(HWND, LPDWORD);
@@ -737,6 +757,7 @@ START_TEST(Wow64Services)
     Test_Environment();
     Test_ThreadContext();
     Test_LogicalProcessorInformationEx();
+    Test_MemoryStatus();
     Test_GuiChild(L"notepad.exe");
     Test_GuiChild(L"wordpad.exe");
     Test_Jobs();
