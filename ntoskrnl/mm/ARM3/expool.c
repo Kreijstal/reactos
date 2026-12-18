@@ -1732,7 +1732,7 @@ ExpReallocateBigPageTable(
         }
 
         /* Recalculate the hash due to the new table size */
-        Hash = ExpComputePartialHashForAddress(OldTable[i].Va) % HashMask;
+        Hash = ExpComputePartialHashForAddress(OldTable[i].Va) & HashMask;
 
         /* Find the location in the new table */
         while (!((ULONG_PTR)NewTable[Hash].Va & POOL_BIG_TABLE_ENTRY_FREE))
@@ -2808,13 +2808,8 @@ ExFreePoolWithTag(IN PVOID P,
         PoolType = MmDeterminePoolType(P);
         ExpCheckPoolIrqlLevel(PoolType, 0, P);
         Tag = ExpFindAndRemoveTagBigPages(P, &PageCount, PoolType);
-        if (!Tag)
-        {
-            DPRINT1("We do not know the size of this allocation. This is not yet supported\n");
-            ASSERT(Tag == ' GIB');
-            PageCount = 1; // We are going to lie! This might screw up accounting?
-        }
-        else if (Tag & PROTECTED_POOL)
+        ASSERT((PageCount != 0) || (Tag == ' GIB'));
+        if (Tag & PROTECTED_POOL)
         {
             Tag &= ~PROTECTED_POOL;
         }
@@ -2831,12 +2826,6 @@ ExFreePoolWithTag(IN PVOID P,
                 KeBugCheckEx(BAD_POOL_CALLER, 0x0A, (ULONG_PTR)P, Tag, TagToFree);
 #endif
         }
-
-        //
-        // We have our tag and our page count, so we can go ahead and remove this
-        // tracker now
-        //
-        ExpRemovePoolTracker(Tag, PageCount << PAGE_SHIFT, PoolType);
 
         //
         // Check if any of the debug flags are enabled
@@ -2861,18 +2850,27 @@ ExFreePoolWithTag(IN PVOID P,
         }
 
         //
-        // Update counters
+        // Do the real free now. Mm bugchecks a block that is not the start of
+        // an allocation (double free). A block the table does not know was
+        // allocated while its tag could not be inserted (the generic "BIG"
+        // tag): its size is what Mm frees
         //
+        RealPageCount = MiFreePoolPages(P);
+        if (PageCount == 0)
+        {
+            PageCount = RealPageCount;
+        }
+        ASSERT(RealPageCount == PageCount);
+
+        //
+        // We have our tag and our page count, so remove the tracker and update
+        // the counters
+        //
+        ExpRemovePoolTracker(Tag, PageCount << PAGE_SHIFT, PoolType);
         PoolDesc = PoolVector[PoolType];
         InterlockedIncrement((PLONG)&PoolDesc->RunningDeAllocs);
         InterlockedExchangeAddSizeT(&PoolDesc->TotalBytes,
                                     -(LONG_PTR)(PageCount << PAGE_SHIFT));
-
-        //
-        // Do the real free now and update the last counter with the big page count
-        //
-        RealPageCount = MiFreePoolPages(P);
-        ASSERT(RealPageCount == PageCount);
         InterlockedExchangeAdd((PLONG)&PoolDesc->TotalBigPages,
                                -(LONG)RealPageCount);
         return;
