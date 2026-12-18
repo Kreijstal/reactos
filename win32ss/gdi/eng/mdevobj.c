@@ -66,7 +66,7 @@ MDEVOBJ_Create(
     ULONG iDevNum = 0;
     ULONG dwAccelerationLevel = 0;
     PGRAPHICS_DEVICE pPrimaryGraphicsDevice;
-    BOOL bPrimaryDone;
+    BOOL bPrimaryDone, bProbed;
 
     TRACE("MDEVOBJ_Create('%wZ' '%dx%dx%d (%d Hz)')\n",
         pustrDeviceName,
@@ -130,18 +130,27 @@ MDEVOBJ_Create(
             }
         }
 
-        if (!pdm)
-        {
-            /* No settings requested. Provide nothing and LDEVOBJ_bProbeAndCaptureDevmode
-             * will read default settings from registry */
-            RtlZeroMemory(&dmDefault, sizeof(dmDefault));
-            dmDefault.dmSize = sizeof(dmDefault);
-        }
-
         dwAccelerationLevel = EngpGetDisplayDriverAccelerationLevel(pGraphicsDevice);
 
+        if (!pdm && pGraphicsDevice->pdmAttach)
+        {
+            /* The mode it joined the desktop in, not the registry's */
+            bProbed = LDEVOBJ_bProbeAndCaptureDevmode(pGraphicsDevice, pGraphicsDevice->pdmAttach, &localPdm, FALSE);
+        }
+        else
+        {
+            if (!pdm)
+            {
+                /* No settings requested. Provide nothing and LDEVOBJ_bProbeAndCaptureDevmode
+                 * will read default settings from registry */
+                RtlZeroMemory(&dmDefault, sizeof(dmDefault));
+                dmDefault.dmSize = sizeof(dmDefault);
+            }
+            bProbed = LDEVOBJ_bProbeAndCaptureDevmode(pGraphicsDevice, pdm ? pdm : &dmDefault, &localPdm, !pdm);
+        }
+
         /* Get or create a PDEV for these settings */
-        if (LDEVOBJ_bProbeAndCaptureDevmode(pGraphicsDevice, pdm ? pdm : &dmDefault, &localPdm, !pdm))
+        if (bProbed)
         {
             ppdev = PDEVOBJ_Create(pGraphicsDevice, localPdm, dwAccelerationLevel, LDEV_DEVICE_DISPLAY);
         }

@@ -976,9 +976,10 @@ UserpApplyRegistrySettings(
  * A display joins or leaves the desktop. As on Windows, a mode without a
  * size (DM_PELSWIDTH and DM_PELSHEIGHT both 0) and with DM_POSITION takes a
  * display off the desktop, and a mode for a display that is not on the desktop puts it on.
- * The registry holds which displays the desktop has (Attach.ToDesktop) and
- * where (Attach.RelativeX/Y); with CDS_NORESET, ChangeDisplaySettingsEx(NULL,
- * NULL, NULL, 0, NULL) applies that later.
+ * With CDS_UPDATEREGISTRY the registry holds it (Attach.ToDesktop, and the
+ * place in Attach.RelativeX/Y), and with CDS_NORESET ChangeDisplaySettingsEx(NULL,
+ * NULL, NULL, 0, NULL) applies that later. Without, the change applies now
+ * and lasts until the registry settings apply again.
  *
  * @param[out] pbHandled
  * FALSE when the request is a mode change of a display on the desktop.
@@ -1068,12 +1069,19 @@ UserpChangeDisplayAttachment(
     }
     else if (!(flags & CDS_NORESET))
     {
-        /* MDEVOBJ_Create takes the displays and their places from the registry */
-        FIXME("'%wZ' %s the desktop only with CDS_UPDATEREGISTRY\n",
-              pustrDevice, bDetach ? "leaves" : "joins");
-        lResult = DISP_CHANGE_FAILED;
-        goto leave;
+        /* As on Windows, the display joins or leaves the desktop until the
+         * registry settings apply again */
+        if (pdmNew)
+        {
+            pdmNew->dmFields |= DM_POSITION;
+            pdmNew->dmPosition = (pdm->dmFields & DM_POSITION) ? pdm->dmPosition : (POINTL){0, 0};
+        }
+        EngpSetDisplayAttachOverride(pGraphicsDevice, pdmNew);
     }
+
+    /* The registry settings apply to this display again */
+    if (flags & CDS_UPDATEREGISTRY)
+        EngpClearDisplayAttachOverrides(pGraphicsDevice);
 
     if (!(flags & CDS_NORESET))
         lResult = UserpApplyRegistrySettings(flags);
@@ -1107,6 +1115,8 @@ UserChangeDisplaySettings(
     {
         if (pustrDevice && !EngpFindGraphicsDevice(pustrDevice, 0))
             return DISP_CHANGE_BADPARAM;
+        /* What changed without the registry is undone */
+        EngpClearDisplayAttachOverrides(NULL);
         return UserpApplyRegistrySettings(flags);
     }
 

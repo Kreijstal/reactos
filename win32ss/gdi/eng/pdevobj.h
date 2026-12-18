@@ -84,6 +84,12 @@ typedef struct _GRAPHICS_DEVICE
     PVIDEO_MONITOR_DEVICE pvMonDev;
     PFILE_OBJECT     FileObject;
     DWORD            ProtocolType;
+    /* How the display is on the desktop when that is not what its registry
+     * settings say: ChangeDisplaySettingsEx without CDS_UPDATEREGISTRY made
+     * it join (with pdmAttach, at ptlAttach) or leave (no pdmAttach) */
+    BOOL             bAttachOverride;
+    PDEVMODEW        pdmAttach;
+    POINTL           ptlAttach;
 } GRAPHICS_DEVICE, *PGRAPHICS_DEVICE;
 
 typedef struct _PDEVOBJ
