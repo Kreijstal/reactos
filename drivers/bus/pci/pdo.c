@@ -2612,6 +2612,45 @@ PdoFilterResourceRequirements(
 }
 
 
+/*
+ * IRP_MN_REMOVE_DEVICE: the PDO of a device that the last scan of its bus did
+ * not find any more goes away, as on Windows; the PDO of a device that is
+ * still there (disabled, failed) is kept for when it starts again. Returns
+ * TRUE if the caller is to delete the PDO.
+ */
+static BOOLEAN
+PdoRemoveDevice(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PPDO_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    PFDO_DEVICE_EXTENSION FdoExtension;
+    PPCI_DEVICE Device = DeviceExtension->PciDevice;
+    KIRQL OldIrql;
+
+    if (Device == NULL || Device->Present)
+        return FALSE;
+
+    FdoExtension = DeviceExtension->Fdo->DeviceExtension;
+    KeAcquireSpinLock(&FdoExtension->DeviceListLock, &OldIrql);
+    RemoveEntryList(&Device->ListEntry);
+    KeReleaseSpinLock(&FdoExtension->DeviceListLock, OldIrql);
+
+    DPRINT1("PCI: %02lx:%02x.%x is gone\n",
+            Device->BusNumber,
+            Device->SlotNumber.u.bits.DeviceNumber,
+            Device->SlotNumber.u.bits.FunctionNumber);
+
+    RtlFreeUnicodeString(&DeviceExtension->DeviceID);
+    RtlFreeUnicodeString(&DeviceExtension->InstanceID);
+    RtlFreeUnicodeString(&DeviceExtension->HardwareIDs);
+    RtlFreeUnicodeString(&DeviceExtension->CompatibleIDs);
+    RtlFreeUnicodeString(&DeviceExtension->DeviceDescription);
+    RtlFreeUnicodeString(&DeviceExtension->DeviceLocation);
+    DeviceExtension->PciDevice = NULL;
+    ExFreePoolWithTag(Device, TAG_PCI);
+    return TRUE;
+}
+
 /*** PUBLIC ******************************************************************/
 
 NTSTATUS
@@ -2690,12 +2729,23 @@ PdoPnpControl(
             Status = PdoStartDevice(DeviceObject, Irp, IrpSp);
             break;
 
+        case IRP_MN_REMOVE_DEVICE:
+            if (PdoRemoveDevice(DeviceObject))
+            {
+                /* The device is gone and so is its PDO */
+                Irp->IoStatus.Status = STATUS_SUCCESS;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                IoDeleteDevice(DeviceObject);
+                return STATUS_SUCCESS;
+            }
+            Status = STATUS_SUCCESS;
+            break;
+
         case IRP_MN_QUERY_STOP_DEVICE:
         case IRP_MN_CANCEL_STOP_DEVICE:
         case IRP_MN_STOP_DEVICE:
         case IRP_MN_QUERY_REMOVE_DEVICE:
         case IRP_MN_CANCEL_REMOVE_DEVICE:
-        case IRP_MN_REMOVE_DEVICE:
         case IRP_MN_SURPRISE_REMOVAL:
             Status = STATUS_SUCCESS;
             break;

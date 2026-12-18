@@ -251,13 +251,20 @@ START_TEST(IoPciBridgeWindows)
  * is found and starts in the bridge's windows: the ACPI notification of its
  * slot has to make the bus behind the bridge be enumerated again, not only
  * the root bus (bug 1861).
+ *
+ * Then it is hot-removed (device_del hpnic once its BARs are assigned): QEMU
+ * sends an eject request to its slot and waits for the OS to run the slot's
+ * _EJ0. As on Windows, the PnP manager removes the adapter and ejects it
+ * (ACPI, which makes its slot ejectable and removable, runs _EJ0), and the
+ * device is gone once pci.sys no longer finds it (bug 1862).
  */
 START_TEST(IoPciHotplug)
 {
     WCHAR InstanceId[MAX_DEVICE_ID_LEN];
     BOOLEAN BridgeFound, AdapterFound;
     DEVINST DevInst, Bridge = 0, Adapters[4];
-    ULONG i, Before, AdapterCount;
+    ULONG i, Before, AdapterCount, Capabilities, Size;
+    CONFIGRET Cr;
 
     for (i = 0; i < 300; i++)
     {
@@ -291,4 +298,26 @@ START_TEST(IoPciHotplug)
     ok(WaitStarted(DevInst, TRUE, 300), "The hot-added adapter did not start\n");
 
     KmtRunKernelTest("IoPciBridgeBarCheck");
+
+    /* Its slot has _EJ0 */
+    Capabilities = 0;
+    Size = sizeof(Capabilities);
+    Cr = CM_Get_DevNode_Registry_PropertyW(DevInst, CM_DRP_CAPABILITIES, NULL,
+                                           &Capabilities, &Size, 0);
+    ok(Cr == CR_SUCCESS, "CM_DRP_CAPABILITIES: cr %lu\n", Cr);
+    ok((Capabilities & (CM_DEVCAP_EJECTSUPPORTED | CM_DEVCAP_REMOVABLE)) ==
+       (CM_DEVCAP_EJECTSUPPORTED | CM_DEVCAP_REMOVABLE),
+       "Capabilities 0x%lx, expected eject supported and removable\n", Capabilities);
+
+    trace("Waiting for the adapter to be hot-removed\n");
+    for (i = 0; i < 450 && AdapterCount > Before; i++)
+    {
+        Sleep(100);
+        FindAdapterBehindBridge(&BridgeFound, &AdapterFound, &DevInst, InstanceId,
+                                NULL, Adapters, &AdapterCount);
+    }
+    ok(AdapterCount == Before, "%lu adapters behind the bridge after the hot-remove, expected %lu\n",
+       AdapterCount, Before);
+    Cr = CM_Locate_DevNodeW(&DevInst, InstanceId, CM_LOCATE_DEVNODE_NORMAL);
+    ok(Cr == CR_NO_SUCH_DEVNODE, "Locating the removed adapter: cr %lu, expected CR_NO_SUCH_DEVNODE\n", Cr);
 }

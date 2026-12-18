@@ -213,6 +213,12 @@ Bus_PDO_PnP (
         status = STATUS_SUCCESS;
         break;
 
+    case IRP_MN_EJECT:
+        /* The device is removed already; its node is ejected */
+        status = DeviceData->AcpiHandle ? ACPIEjectDevice(DeviceData->AcpiHandle)
+                                        : STATUS_NOT_SUPPORTED;
+        break;
+
     case IRP_MN_QUERY_REMOVE_DEVICE:
         SET_NEW_PNP_STATE(DeviceData->Common, RemovalPending);
         status = STATUS_SUCCESS;

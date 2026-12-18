@@ -118,6 +118,10 @@ typedef struct _FILTER_DEVICE_DATA
     IO_REMOVE_LOCK  RemoveLock;
     ACPI_PCI_ROUTING_CACHE Routing;
 
+    // The firmware asked for the device to be ejected (Notify 3): the filter
+    // stays with the PDO across its removal, for IRP_MN_EJECT
+    BOOLEAN         EjectPending;
+
     // Entry in the list of filters, see ACPIFilterInvalidateRelations
     LIST_ENTRY      Link;
 
@@ -365,6 +369,18 @@ ACPIDetectFilterDevices(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ ACPI_HANDLE ParentHandle,
     _In_ PDEVICE_RELATIONS DeviceRelations);
+
+PDEVICE_OBJECT
+ACPIFilterGetPdo(
+    _In_ ACPI_HANDLE AcpiHandle);
+
+BOOLEAN
+ACPIFilterRequestEject(
+    _In_ ACPI_HANDLE AcpiHandle);
+
+NTSTATUS
+ACPIEjectDevice(
+    _In_ ACPI_HANDLE AcpiHandle);
 
 BOOLEAN
 ACPIFilterInvalidateRelations(

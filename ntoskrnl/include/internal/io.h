@@ -537,6 +537,7 @@ typedef enum _DEVICE_ACTION
     PiActionRemovePendingCloses,
     PiActionClearProblem,
     PiActionAssignResources,
+    PiActionEjectDevice,
 } DEVICE_ACTION;
 
 //

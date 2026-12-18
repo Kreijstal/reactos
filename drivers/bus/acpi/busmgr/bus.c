@@ -692,6 +692,35 @@ acpi_bus_invalidate_relations (ACPI_HANDLE handle, BOOLEAN Self)
 	IoInvalidateDeviceRelations(AcpiFdo->UnderlyingPDO, BusRelations);
 }
 
+/*
+ * The PnP manager ejects the device of an ACPI node: one of our PDOs, or the
+ * PDO (of another bus driver, PCI) that we filter.
+ */
+static void
+acpi_bus_request_eject (ACPI_HANDLE handle)
+{
+	PLIST_ENTRY entry;
+
+	if (AcpiFdo) {
+		for (entry = AcpiFdo->ListOfPDOs.Flink;
+		     entry != &AcpiFdo->ListOfPDOs;
+		     entry = entry->Flink)
+		{
+			PPDO_DEVICE_DATA pdoData =
+				CONTAINING_RECORD(entry, PDO_DEVICE_DATA, Link);
+
+			if (pdoData->AcpiHandle == handle) {
+				DPRINT1("ACPI: eject PDO %p\n", pdoData->Common.Self);
+				IoRequestDeviceEject(pdoData->Common.Self);
+				return;
+			}
+		}
+	}
+
+	if (!ACPIFilterRequestEject(handle))
+		DPRINT1("ACPI: no device to eject for handle %p\n", handle);
+}
+
 static void
 acpi_bus_check_device (ACPI_HANDLE handle)
 {
@@ -844,7 +873,13 @@ acpi_bus_notify (
 	case ACPI_NOTIFY_EJECT_REQUEST:
 		DPRINT1("Received EJECT REQUEST notification for device [%s]\n",
 			device ? device->pnp.bus_id : "n/a");
-		/* TBD */
+		/*
+		 * As the Windows ACPI driver does: the PnP manager ejects the
+		 * device of the node (query-remove, remove, IRP_MN_EJECT, on
+		 * which _EJ0 runs). QEMU's PCI hot-unplug (device_del) waits for
+		 * that _EJ0.
+		 */
+		acpi_bus_request_eject(handle);
 		break;
 
 	case ACPI_NOTIFY_DEVICE_CHECK_LIGHT:
