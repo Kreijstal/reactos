@@ -2565,7 +2565,12 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     FullPath.MaximumLength = sizeof(StringBuffer);
     RtlInitUnicodeString(&NtSystemRoot, SharedUserData->NtSystemRoot);
     RtlAppendUnicodeStringToString(&FullPath, &NtSystemRoot);
+#ifdef BUILD_WOW6432
+    /* The 32-bit ntdll is the one in SysWOW64 */
+    RtlAppendUnicodeToString(&FullPath, L"\\SysWOW64\\");
+#else
     RtlAppendUnicodeToString(&FullPath, L"\\System32\\");
+#endif
 
     /* Open the Known DLLs directory */
     RtlInitUnicodeString(&KnownDllString, L"\\KnownDlls");
