@@ -418,6 +418,11 @@ typedef struct _AR9485_ADAPTER
      * so the stack fills it); the MAC only encrypts with the PN it finds in
      * the frame.  48 bits, per key, starts over when the key is installed. */
     ULONG64                 PairwisePn;
+    /* Cipher of the installed pairwise key (CCMP or TKIP) and, for TKIP,
+     * the Michael key this station transmits with (PTK TK[24..31]): the MAC
+     * leaves the TKIP IV and MIC to software as it does the CCMP header. */
+    ULONG                   PairwiseCipher;
+    UCHAR                   PairwiseTxMic[8];
     BOOLEAN                 GroupKeyValid;      /* GroupKeyMask != 0 */
     UCHAR                   GroupKeyId;
     /* RX Michael keys of the group TKIP keys, one per key ID: the hardware
