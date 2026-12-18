@@ -560,7 +560,8 @@ SetThreadContext(IN HANDLE hThread,
     return TRUE;
 }
 
-#ifdef _WIN64
+/* The ntdll services are NT6+ x64 exports, as are these */
+#if defined(_WIN64) && (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
 /*
  * The 32-bit context of a thread of a WoW64 process
  *
@@ -625,7 +626,7 @@ Wow64SuspendThread(
 
     return PreviousSuspendCount;
 }
-#endif /* _WIN64 */
+#endif /* _WIN64 && DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA */
 
 /*
  * @implemented
