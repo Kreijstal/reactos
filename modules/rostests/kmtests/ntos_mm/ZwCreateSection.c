@@ -293,7 +293,9 @@ SimpleErrorChecks(HANDLE FileHandleReadOnly, HANDLE FileHandleWriteOnly, HANDLE 
     OBJECT_ATTRIBUTES InvalidObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
     FILE_STANDARD_INFORMATION FileStandardInfo;
+    SECTION_BASIC_INFORMATION SectionInfo;
     LARGE_INTEGER MaximumSize;
+    LONGLONG ImageSize = 0;
     UNICODE_STRING SectReadOnly = RTL_CONSTANT_STRING(L"\\BaseNamedObjects\\KmtTestReadSect");
     UNICODE_STRING SectWriteOnly = RTL_CONSTANT_STRING(L"\\BaseNamedObjects\\KmtTestWriteSect");
     UNICODE_STRING InvalidObjectString = RTL_CONSTANT_STRING(L"THIS/IS/INVALID");
@@ -423,20 +425,50 @@ SimpleErrorChecks(HANDLE FileHandleReadOnly, HANDLE FileHandleWriteOnly, HANDLE 
     CREATE_SECTION(Section, SECTION_ALL_ACCESS, &InvalidObjectAttributes, MaximumSize, PAGE_READONLY, SEC_COMMIT, FileHandleExecuteOnly, STATUS_OBJECT_PATH_SYNTAX_BAD, IGNORE);
 
     //MaximumSize
-    Status = ZwQueryInformationFile(FileHandleExecuteOnly, &IoStatusBlock, &FileStandardInfo, sizeof(FILE_STANDARD_INFORMATION), FileStandardInformation);
-    if (!skip(NT_SUCCESS(Status), "Cannot query file information\n"))
+    /* An image section is as large as the image (SizeOfImage, page-rounded),
+     * not as the file: a caller may ask for any size up to that, and anything
+     * larger is STATUS_SECTION_TOO_BIG (see kernel32_winetest loader). The
+     * file can be larger than its image (a symbol table or other data after
+     * the last section), so the file size alone does not decide the result. */
+    MaximumSize.QuadPart = 0;
+    Status = ZwCreateSection(&Section, SECTION_ALL_ACCESS, NULL, &MaximumSize, PAGE_EXECUTE_READ, SEC_IMAGE, FileHandleExecuteOnly);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
     {
+        Status = ZwQuerySection(Section, SectionBasicInformation, &SectionInfo, sizeof(SectionInfo), NULL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+            ImageSize = SectionInfo.Size.QuadPart;
+        ZwClose(Section);
+        Section = NULL;
+    }
+    Status = ZwQueryInformationFile(FileHandleExecuteOnly, &IoStatusBlock, &FileStandardInfo, sizeof(FILE_STANDARD_INFORMATION), FileStandardInformation);
+    if (!skip(NT_SUCCESS(Status) && ImageSize != 0, "Cannot query file or image size\n"))
+    {
+        ok((ImageSize & (PAGE_SIZE - 1)) == 0, "Image section size 0x%I64x is not page aligned\n", ImageSize);
+
         //as big as file
         MaximumSize = FileStandardInfo.EndOfFile;
-        CREATE_SECTION(Section, SECTION_ALL_ACCESS, NULL, MaximumSize, PAGE_EXECUTE_READ, SEC_IMAGE, FileHandleExecuteOnly, STATUS_SUCCESS, STATUS_SUCCESS);
+        CREATE_SECTION(Section, SECTION_ALL_ACCESS, NULL, MaximumSize, PAGE_EXECUTE_READ, SEC_IMAGE, FileHandleExecuteOnly,
+                       (MaximumSize.QuadPart <= ImageSize) ? STATUS_SUCCESS : STATUS_SECTION_TOO_BIG, STATUS_SUCCESS);
 
         //less than file
         MaximumSize.QuadPart = FileStandardInfo.EndOfFile.QuadPart - 2;
-        CREATE_SECTION(Section, SECTION_ALL_ACCESS, NULL, MaximumSize, PAGE_EXECUTE_READ, SEC_IMAGE, FileHandleExecuteOnly, STATUS_SUCCESS, STATUS_SUCCESS);
+        CREATE_SECTION(Section, SECTION_ALL_ACCESS, NULL, MaximumSize, PAGE_EXECUTE_READ, SEC_IMAGE, FileHandleExecuteOnly,
+                       (MaximumSize.QuadPart <= ImageSize) ? STATUS_SUCCESS : STATUS_SECTION_TOO_BIG, STATUS_SUCCESS);
 
         //larger than file
         MaximumSize.QuadPart = FileStandardInfo.EndOfFile.QuadPart + 2;
+        CREATE_SECTION(Section, SECTION_ALL_ACCESS, NULL, MaximumSize, PAGE_EXECUTE_READ, SEC_IMAGE, FileHandleExecuteOnly,
+                       (MaximumSize.QuadPart <= ImageSize) ? STATUS_SUCCESS : STATUS_SECTION_TOO_BIG, STATUS_SUCCESS);
+
+        //as big as image
+        MaximumSize.QuadPart = ImageSize;
         CREATE_SECTION(Section, SECTION_ALL_ACCESS, NULL, MaximumSize, PAGE_EXECUTE_READ, SEC_IMAGE, FileHandleExecuteOnly, STATUS_SUCCESS, STATUS_SUCCESS);
+
+        //one byte larger than image
+        MaximumSize.QuadPart = ImageSize + 1;
+        CREATE_SECTION(Section, SECTION_ALL_ACCESS, NULL, MaximumSize, PAGE_EXECUTE_READ, SEC_IMAGE, FileHandleExecuteOnly, STATUS_SECTION_TOO_BIG, IGNORE);
 
         //0
         MaximumSize.QuadPart = 0;
