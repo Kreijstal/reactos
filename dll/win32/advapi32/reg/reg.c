@@ -1925,52 +1925,407 @@ RegEnableReflectionKey(IN HKEY hBase)
 
 
 /******************************************************************************
- * RegpApplyRestrictions   [internal]
+ * RegpGetValueTerminate   [internal]
  *
- * Helper function for RegGetValueA/W.
+ * RegGetValue: make sure the string read in a REG_SZ (or a REG_EXPAND_SZ that
+ * is not expanded) is terminated, as Windows does. cbBuffer is the size of the
+ * caller's buffer. With no buffer, the size returned grows by a character,
+ * for the terminator the data might lack.
  */
-static VOID
-RegpApplyRestrictions(DWORD dwFlags,
-                      DWORD dwType,
-                      DWORD cbData,
-                      PLONG ret)
+static LONG
+RegpGetValueTerminate(
+    _Inout_opt_ PVOID pvData,
+    _Inout_ LPDWORD pcbData,
+    _In_ DWORD cbBuffer,
+    _In_ LONG Ret,
+    _In_ BOOLEAN Ansi)
 {
-    /* Check if the type is restricted by the passed flags */
-    if (*ret == ERROR_SUCCESS || *ret == ERROR_MORE_DATA)
+    DWORD cbChar = Ansi ? sizeof(CHAR) : sizeof(WCHAR);
+    DWORD cchBuffer, cchData, cbData, cbTotal, cchAdd = 0;
+
+    if (Ret != ERROR_SUCCESS)
     {
-        DWORD dwMask = 0;
-
-        switch (dwType)
-        {
-        case REG_NONE: dwMask = RRF_RT_REG_NONE; break;
-        case REG_SZ: dwMask = RRF_RT_REG_SZ; break;
-        case REG_EXPAND_SZ: dwMask = RRF_RT_REG_EXPAND_SZ; break;
-        case REG_MULTI_SZ: dwMask = RRF_RT_REG_MULTI_SZ; break;
-        case REG_BINARY: dwMask = RRF_RT_REG_BINARY; break;
-        case REG_DWORD: dwMask = RRF_RT_REG_DWORD; break;
-        case REG_QWORD: dwMask = RRF_RT_REG_QWORD; break;
-        }
-
-        if (dwFlags & dwMask)
-        {
-            /* Type is not restricted, check for size mismatch */
-            if (dwType == REG_BINARY)
-            {
-                DWORD cbExpect = 0;
-
-                if ((dwFlags & RRF_RT_ANY) == RRF_RT_DWORD)
-                    cbExpect = 4;
-                else if ((dwFlags & RRF_RT_ANY) == RRF_RT_QWORD)
-                    cbExpect = 8;
-
-                if (cbExpect && cbData != cbExpect)
-                    *ret = ERROR_DATATYPE_MISMATCH;
-            }
-        }
-        else *ret = ERROR_UNSUPPORTED_TYPE;
+        if (Ret == ERROR_MORE_DATA)
+            *pcbData += cbChar;
+        return Ret;
     }
+
+    if (!pvData)
+    {
+        *pcbData += cbChar;
+        return ERROR_SUCCESS;
+    }
+
+    cchBuffer = cbBuffer / cbChar;
+    cbData = *pcbData;
+    cchData = cbData / cbChar;
+
+    if (cchData == 0 ||
+        (Ansi ? ((PCHAR)pvData)[cchData - 1] : ((PWCHAR)pvData)[cchData - 1]) != 0)
+    {
+        cchAdd = 1;
+        if (cchData + 1 > cchBuffer || cchData + 1 < cchData)
+            Ret = ERROR_MORE_DATA;
+        else if (Ansi)
+            ((PCHAR)pvData)[cchData] = 0;
+        else
+            ((PWCHAR)pvData)[cchData] = 0;
+    }
+
+    cbTotal = (cchData + cchAdd) * cbChar;
+    *pcbData = max(cbData, cbTotal);
+    return Ret;
 }
 
+/******************************************************************************
+ * RegpGetValueTerminateMulti   [internal]
+ *
+ * As RegpGetValueTerminate, for a REG_MULTI_SZ: two terminators.
+ */
+static LONG
+RegpGetValueTerminateMulti(
+    _Inout_opt_ PVOID pvData,
+    _Inout_ LPDWORD pcbData,
+    _In_ DWORD cbBuffer,
+    _In_ LONG Ret,
+    _In_ BOOLEAN Ansi)
+{
+    DWORD cbChar = Ansi ? sizeof(CHAR) : sizeof(WCHAR);
+    DWORD cchBuffer, cchData, cbTotal, cchAdd = 2, i;
+    BOOLEAN Last, BeforeLast;
+
+    if (Ret != ERROR_SUCCESS)
+    {
+        if (Ret == ERROR_MORE_DATA)
+            *pcbData += 2 * cbChar;
+        return Ret;
+    }
+
+    if (!pvData)
+    {
+        *pcbData += 2 * cbChar;
+        return ERROR_SUCCESS;
+    }
+
+    cchBuffer = cbBuffer / cbChar;
+    cchData = *pcbData / cbChar;
+
+    if (cchData >= 2)
+    {
+        if (Ansi)
+        {
+            Last = ((PCHAR)pvData)[cchData - 1] != 0;
+            BeforeLast = ((PCHAR)pvData)[cchData - 2] != 0;
+        }
+        else
+        {
+            Last = ((PWCHAR)pvData)[cchData - 1] != 0;
+            BeforeLast = ((PWCHAR)pvData)[cchData - 2] != 0;
+        }
+        cchAdd = BeforeLast ? (Last ? 2 : 1) : (Last ? 1 : 0);
+    }
+    else if (cchData == 1 &&
+             (Ansi ? ((PCHAR)pvData)[0] : ((PWCHAR)pvData)[0]) == 0)
+    {
+        cchAdd = 1;
+    }
+
+    if (cchData + cchAdd > cchBuffer || cchData + cchAdd < cchData)
+    {
+        Ret = ERROR_MORE_DATA;
+    }
+    else
+    {
+        for (i = 0; i < cchAdd; i++)
+        {
+            if (Ansi)
+                ((PCHAR)pvData)[cchData + i] = 0;
+            else
+                ((PWCHAR)pvData)[cchData + i] = 0;
+        }
+    }
+
+    cbTotal = (cchData + cchAdd) * cbChar;
+    *pcbData = max(*pcbData, cbTotal);
+    return Ret;
+}
+
+/******************************************************************************
+ * RegpGetValueExpandInPlace   [internal]
+ *
+ * Expands the terminated string in Buffer into Buffer itself (cchBuffer
+ * characters). *pcchResult receives what ExpandEnvironmentStrings returned.
+ */
+static LONG
+RegpGetValueExpandInPlace(
+    _Inout_ PVOID Buffer,
+    _In_ DWORD cchBuffer,
+    _Inout_ LPDWORD pcchResult,
+    _In_ BOOLEAN Ansi)
+{
+    SIZE_T cbSource;
+    PVOID Source;
+    DWORD cch;
+    LONG Ret;
+
+    cbSource = Ansi ? (strlen(Buffer) + 1) : ((wcslen(Buffer) + 1) * sizeof(WCHAR));
+    Source = RtlAllocateHeap(RtlGetProcessHeap(), 0, cbSource);
+    if (!Source)
+        return ERROR_OUTOFMEMORY;
+    RtlCopyMemory(Source, Buffer, cbSource);
+
+    if (Ansi)
+        cch = ExpandEnvironmentStringsA(Source, Buffer, cchBuffer);
+    else
+        cch = ExpandEnvironmentStringsW(Source, Buffer, cchBuffer);
+    *pcchResult = cch;
+
+    if (cch == 0)
+        Ret = GetLastError();
+    else
+        Ret = (cchBuffer < cch) ? ERROR_MORE_DATA : ERROR_SUCCESS;
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Source);
+    return Ret;
+}
+
+/******************************************************************************
+ * RegpGetValueExpand   [internal]
+ *
+ * RegGetValue: expand a REG_EXPAND_SZ, as Windows does. The size returned is
+ * the larger of the expanded and the stored string, and without a buffer it
+ * is what ExpandEnvironmentStrings asks for.
+ */
+static LONG
+RegpGetValueExpand(
+    _In_ HKEY hKey,
+    _In_opt_ LPCVOID lpValue,
+    _In_ LPDWORD pdwType,
+    _Inout_opt_ PVOID pvData,
+    _Inout_ LPDWORD pcbData,
+    _In_ DWORD cbBuffer,
+    _In_ LONG Ret,
+    _In_ BOOLEAN Ansi)
+{
+    DWORD cbChar = Ansi ? sizeof(CHAR) : sizeof(WCHAR);
+    DWORD cbSource, cbAllocated, cbDest, cbRead, cbResult, cchResult, dwType;
+    PVOID Source, Temp;
+
+    if (Ret == ERROR_SUCCESS && pvData)
+    {
+        /* The raw string is in the caller's buffer: expand it there */
+        Ret = RegpGetValueTerminate(pvData, pcbData, cbBuffer, ERROR_SUCCESS, Ansi);
+        if (Ret == ERROR_SUCCESS)
+        {
+            cbDest = cbBuffer;
+            cbSource = *pcbData;
+        }
+        else
+        {
+            cbDest = 0;
+            cbSource = (Ret == ERROR_MORE_DATA) ? *pcbData : 0;
+        }
+        Source = pvData;
+    }
+    else
+    {
+        /* No buffer, or it was too small: read the value again */
+        cbDest = 0;
+        cbSource = (Ret == ERROR_SUCCESS || Ret == ERROR_MORE_DATA) ? *pcbData + cbChar : 0;
+        Source = NULL;
+    }
+
+    if (cbSource && !cbDest)
+    {
+        cbAllocated = cbSource;
+        Temp = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, cbAllocated);
+        if (!Temp)
+            return ERROR_NOT_ENOUGH_MEMORY;
+
+        cbRead = cbAllocated;
+        if (Source)
+        {
+            /* The string was read whole, only its terminator did not fit */
+            RtlCopyMemory(Temp, Source, cbAllocated - cbChar);
+        }
+        else
+        {
+            if (Ansi)
+                Ret = RegQueryValueExA(hKey, lpValue, NULL, &dwType, Temp, &cbRead);
+            else
+                Ret = RegQueryValueExW(hKey, lpValue, NULL, &dwType, Temp, &cbRead);
+
+            if (Ret == ERROR_SUCCESS && dwType == *pdwType)
+                Ret = RegpGetValueTerminate(Temp, &cbRead, cbAllocated, ERROR_SUCCESS, Ansi);
+            else
+                Ret = ERROR_CAN_NOT_COMPLETE;
+
+            if (Ret != ERROR_SUCCESS)
+            {
+                /* It changed under us */
+                RtlFreeHeap(RtlGetProcessHeap(), 0, Temp);
+                return ERROR_CAN_NOT_COMPLETE;
+            }
+        }
+
+        cbSource = cbRead;
+        cbDest = cbAllocated;
+        Source = Temp;
+    }
+
+    if (!cbDest)
+        return Ret;
+
+    cchResult = cbSource / cbChar;
+    Ret = RegpGetValueExpandInPlace(Source, cbDest / cbChar, &cchResult, Ansi);
+
+    cbResult = max(cchResult * cbChar, cbSource);
+    *pcbData = cbResult;
+
+    if (Ret != ERROR_SUCCESS)
+    {
+        /* Without a buffer the size is all that was asked for */
+        if (Ret == ERROR_MORE_DATA && !pvData)
+            Ret = ERROR_SUCCESS;
+    }
+    else if (pvData && cbResult > cbBuffer)
+    {
+        Ret = ERROR_MORE_DATA;
+    }
+    else if (pvData && Source != pvData)
+    {
+        /* Windows leaves the caller's buffer untouched here (the stored
+           string did not fit but the expanded one does) while it returns
+           success: give the caller the string it was told it got. */
+        RtlCopyMemory(pvData, Source, cchResult * cbChar);
+    }
+
+    if (Source != pvData)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Source);
+
+    return Ret;
+}
+
+/******************************************************************************
+ * RegpGetValue   [internal]
+ *
+ * RegGetValueA/W, as Windows' kernelbase does them.
+ */
+static LONG
+RegpGetValue(
+    _In_ HKEY hKey,
+    _In_opt_ LPCVOID lpSubKey,
+    _In_opt_ LPCVOID lpValue,
+    _In_ DWORD dwFlags,
+    _Out_opt_ LPDWORD pdwType,
+    _Out_opt_ PVOID pvData,
+    _Inout_opt_ LPDWORD pcbData,
+    _In_ BOOLEAN Ansi)
+{
+    DWORD cbBuffer = (pvData && pcbData) ? *pcbData : 0;
+    DWORD dwWow64 = dwFlags & RRF_WOW64_MASK;
+    DWORD dwType = REG_NONE, cbLocal = 0;
+    LPDWORD pdwTypeUsed = pdwType ? pdwType : &dwType;
+    LPDWORD pcbUsed = pcbData ? pcbData : &cbLocal;
+    HKEY hSubKey = NULL;
+    REGSAM samDesired;
+    LONG Ret;
+
+    if (!hKey || !(dwFlags & RRF_RT_ANY) || (pvData && !pcbData) ||
+        (dwWow64 & (dwWow64 - 1)))
+    {
+        Ret = ERROR_INVALID_PARAMETER;
+        goto Quit;
+    }
+
+    if (lpSubKey && (Ansi ? *(LPCSTR)lpSubKey : *(LPCWSTR)lpSubKey))
+    {
+        samDesired = KEY_QUERY_VALUE;
+        if (dwFlags & RRF_SUBKEY_WOW6464KEY)
+            samDesired |= KEY_WOW64_64KEY;
+        else if (dwFlags & RRF_SUBKEY_WOW6432KEY)
+            samDesired |= KEY_WOW64_32KEY;
+
+        if (Ansi)
+            Ret = RegOpenKeyExA(hKey, lpSubKey, 0, samDesired, &hSubKey);
+        else
+            Ret = RegOpenKeyExW(hKey, lpSubKey, 0, samDesired, &hSubKey);
+        if (Ret != ERROR_SUCCESS)
+            goto Quit;
+        hKey = hSubKey;
+    }
+
+    if (Ansi)
+        Ret = RegQueryValueExA(hKey, lpValue, NULL, pdwTypeUsed, pvData, pcbUsed);
+    else
+        Ret = RegQueryValueExW(hKey, lpValue, NULL, pdwTypeUsed, pvData, pcbUsed);
+
+    switch (*pdwTypeUsed)
+    {
+        case REG_SZ:
+            if (pcbData)
+                Ret = RegpGetValueTerminate(pvData, pcbData, cbBuffer, Ret, Ansi);
+            break;
+
+        case REG_EXPAND_SZ:
+            if (pcbData)
+            {
+                if (dwFlags & RRF_NOEXPAND)
+                    Ret = RegpGetValueTerminate(pvData, pcbData, cbBuffer, Ret, Ansi);
+                else
+                    Ret = RegpGetValueExpand(hKey, lpValue, pdwTypeUsed, pvData,
+                                             pcbData, cbBuffer, Ret, Ansi);
+            }
+            if (!(dwFlags & RRF_NOEXPAND))
+                *pdwTypeUsed = REG_SZ;
+            break;
+
+        case REG_MULTI_SZ:
+            if (pcbData)
+                Ret = RegpGetValueTerminateMulti(pvData, pcbData, cbBuffer, Ret, Ansi);
+            break;
+    }
+
+    if (hSubKey)
+        RegCloseKey(hSubKey);
+
+    /* Restrict the type, on the type after expansion */
+    if (Ret == ERROR_SUCCESS || Ret == ERROR_MORE_DATA)
+    {
+        DWORD dwRestrict = dwFlags & RRF_RT_ANY;
+        BOOL Allowed;
+
+        switch (*pdwTypeUsed)
+        {
+            case REG_NONE:      Allowed = !!(dwFlags & RRF_RT_REG_NONE); break;
+            case REG_SZ:        Allowed = !!(dwFlags & RRF_RT_REG_SZ); break;
+            case REG_EXPAND_SZ: Allowed = !!(dwFlags & RRF_RT_REG_EXPAND_SZ); break;
+            case REG_DWORD:     Allowed = !!(dwFlags & RRF_RT_REG_DWORD); break;
+            case REG_MULTI_SZ:  Allowed = !!(dwFlags & RRF_RT_REG_MULTI_SZ); break;
+            case REG_QWORD:     Allowed = !!(dwFlags & RRF_RT_REG_QWORD); break;
+            case REG_BINARY:
+                Allowed = !!(dwFlags & RRF_RT_REG_BINARY);
+                /* A binary value may stand for a DWORD or a QWORD up to its size */
+                if (Allowed &&
+                    ((dwRestrict == RRF_RT_QWORD && *pcbUsed > sizeof(ULONGLONG)) ||
+                     (dwRestrict == RRF_RT_DWORD && *pcbUsed > sizeof(DWORD))))
+                {
+                    Ret = ERROR_DATATYPE_MISMATCH;
+                }
+                break;
+            default:            Allowed = (dwRestrict == RRF_RT_ANY); break;
+        }
+
+        if (!Allowed)
+            Ret = ERROR_UNSUPPORTED_TYPE;
+    }
+
+Quit:
+    if (Ret != ERROR_SUCCESS && (dwFlags & RRF_ZEROONFAILURE) && cbBuffer)
+        ZeroMemory(pvData, cbBuffer);
+
+    return Ret;
+}
 
 /******************************************************************************
  * RegGetValueW   [ADVAPI32.@]
@@ -1996,10 +2351,10 @@ RegpApplyRestrictions(DWORD dwFlags,
  * NOTES
  *  - Unless RRF_NOEXPAND is specified, REG_EXPAND_SZ values are automatically
  *    expanded and pdwType is set to REG_SZ instead.
- *  - Restrictions are applied after expanding, using RRF_RT_REG_EXPAND_SZ
- *    without RRF_NOEXPAND is thus not allowed.
- *    An exception is the case where RRF_RT_ANY is specified, because then
- *    RRF_NOEXPAND is allowed.
+ *  - Restrictions are applied after expanding, so RRF_RT_REG_EXPAND_SZ
+ *    without RRF_NOEXPAND gets ERROR_UNSUPPORTED_TYPE, as on Windows 8+.
+ *  - Strings are always returned terminated, and the sizes follow what
+ *    Windows returns (see RegpGetValueTerminate and RegpGetValueExpand).
  */
 LSTATUS WINAPI
 RegGetValueW(HKEY hKey,
@@ -2010,95 +2365,11 @@ RegGetValueW(HKEY hKey,
              PVOID pvData,
              LPDWORD pcbData)
 {
-    DWORD dwType, cbData = pcbData ? *pcbData : 0;
-    PVOID pvBuf = NULL;
-    LONG ret;
-
     TRACE("(%p,%s,%s,%ld,%p,%p,%p=%ld)\n",
           hKey, debugstr_w(pszSubKey), debugstr_w(pszValue), dwFlags, pdwType,
-          pvData, pcbData, cbData);
+          pvData, pcbData, pcbData ? *pcbData : 0);
 
-    if (pvData && !pcbData)
-        return ERROR_INVALID_PARAMETER;
-    if ((dwFlags & RRF_RT_REG_EXPAND_SZ) && !(dwFlags & RRF_NOEXPAND) &&
-            ((dwFlags & RRF_RT_ANY) != RRF_RT_ANY))
-        return ERROR_INVALID_PARAMETER;
-
-    if (pszSubKey && pszSubKey[0])
-    {
-        ret = RegOpenKeyExW(hKey, pszSubKey, 0, KEY_QUERY_VALUE, &hKey);
-        if (ret != ERROR_SUCCESS) return ret;
-    }
-
-    ret = RegQueryValueExW(hKey, pszValue, NULL, &dwType, pvData, &cbData);
-
-    /* If we are going to expand we need to read in the whole the value even
-     * if the passed buffer was too small as the expanded string might be
-     * smaller than the unexpanded one and could fit into cbData bytes. */
-    if ((ret == ERROR_SUCCESS || ret == ERROR_MORE_DATA) &&
-        dwType == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND))
-    {
-        do
-        {
-            HeapFree(GetProcessHeap(), 0, pvBuf);
-
-            pvBuf = HeapAlloc(GetProcessHeap(), 0, cbData);
-            if (!pvBuf)
-            {
-                ret = ERROR_NOT_ENOUGH_MEMORY;
-                break;
-            }
-
-            if (ret == ERROR_MORE_DATA || !pvData)
-                ret = RegQueryValueExW(hKey, pszValue, NULL,
-                                       &dwType, pvBuf, &cbData);
-            else
-            {
-                /* Even if cbData was large enough we have to copy the
-                 * string since ExpandEnvironmentStrings can't handle
-                 * overlapping buffers. */
-                CopyMemory(pvBuf, pvData, cbData);
-            }
-
-            /* Both the type or the value itself could have been modified in
-             * between so we have to keep retrying until the buffer is large
-             * enough or we no longer have to expand the value. */
-        }
-        while (dwType == REG_EXPAND_SZ && ret == ERROR_MORE_DATA);
-
-        if (ret == ERROR_SUCCESS)
-        {
-            /* Recheck dwType in case it changed since the first call */
-            if (dwType == REG_EXPAND_SZ)
-            {
-                cbData = ExpandEnvironmentStringsW(pvBuf, pvData,
-                                                   pcbData ? *pcbData : 0) * sizeof(WCHAR);
-                dwType = REG_SZ;
-                if (pvData && pcbData && cbData > *pcbData)
-                    ret = ERROR_MORE_DATA;
-            }
-            else if (pvData)
-                CopyMemory(pvData, pvBuf, *pcbData);
-        }
-
-        HeapFree(GetProcessHeap(), 0, pvBuf);
-    }
-
-    if (pszSubKey && pszSubKey[0])
-        RegCloseKey(hKey);
-
-    RegpApplyRestrictions(dwFlags, dwType, cbData, &ret);
-
-    if (pvData && ret != ERROR_SUCCESS && (dwFlags & RRF_ZEROONFAILURE))
-        ZeroMemory(pvData, *pcbData);
-
-    if (pdwType)
-        *pdwType = dwType;
-
-    if (pcbData)
-        *pcbData = cbData;
-
-    return ret;
+    return RegpGetValue(hKey, pszSubKey, pszValue, dwFlags, pdwType, pvData, pcbData, FALSE);
 }
 
 
@@ -2116,90 +2387,11 @@ RegGetValueA(HKEY hKey,
              PVOID pvData,
              LPDWORD pcbData)
 {
-    DWORD dwType, cbData = pcbData ? *pcbData : 0;
-    PVOID pvBuf = NULL;
-    LONG ret;
-
     TRACE("(%p,%s,%s,%ld,%p,%p,%p=%ld)\n",
           hKey, pszSubKey, pszValue, dwFlags, pdwType, pvData, pcbData,
-          cbData);
+          pcbData ? *pcbData : 0);
 
-    if (pvData && !pcbData)
-        return ERROR_INVALID_PARAMETER;
-    if ((dwFlags & RRF_RT_REG_EXPAND_SZ) && !(dwFlags & RRF_NOEXPAND) &&
-            ((dwFlags & RRF_RT_ANY) != RRF_RT_ANY))
-        return ERROR_INVALID_PARAMETER;
-
-    if (pszSubKey && pszSubKey[0])
-    {
-        ret = RegOpenKeyExA(hKey, pszSubKey, 0, KEY_QUERY_VALUE, &hKey);
-        if (ret != ERROR_SUCCESS) return ret;
-    }
-
-    ret = RegQueryValueExA(hKey, pszValue, NULL, &dwType, pvData, &cbData);
-
-    /* If we are going to expand we need to read in the whole the value even
-     * if the passed buffer was too small as the expanded string might be
-     * smaller than the unexpanded one and could fit into cbData bytes. */
-    if ((ret == ERROR_SUCCESS || ret == ERROR_MORE_DATA) &&
-        (dwType == REG_EXPAND_SZ && !(dwFlags & RRF_NOEXPAND)))
-    {
-        do {
-            HeapFree(GetProcessHeap(), 0, pvBuf);
-
-            pvBuf = HeapAlloc(GetProcessHeap(), 0, cbData);
-            if (!pvBuf)
-            {
-                ret = ERROR_NOT_ENOUGH_MEMORY;
-                break;
-            }
-
-            if (ret == ERROR_MORE_DATA || !pvData)
-                ret = RegQueryValueExA(hKey, pszValue, NULL,
-                                       &dwType, pvBuf, &cbData);
-            else
-            {
-                /* Even if cbData was large enough we have to copy the
-                 * string since ExpandEnvironmentStrings can't handle
-                 * overlapping buffers. */
-                CopyMemory(pvBuf, pvData, cbData);
-            }
-
-            /* Both the type or the value itself could have been modified in
-             * between so we have to keep retrying until the buffer is large
-             * enough or we no longer have to expand the value. */
-        } while (dwType == REG_EXPAND_SZ && ret == ERROR_MORE_DATA);
-
-        if (ret == ERROR_SUCCESS)
-        {
-            /* Recheck dwType in case it changed since the first call */
-            if (dwType == REG_EXPAND_SZ)
-            {
-                cbData = ExpandEnvironmentStringsA(pvBuf, pvData,
-                                                   pcbData ? *pcbData : 0);
-                dwType = REG_SZ;
-                if(pvData && pcbData && cbData > *pcbData)
-                    ret = ERROR_MORE_DATA;
-            }
-            else if (pvData)
-                CopyMemory(pvData, pvBuf, *pcbData);
-        }
-
-        HeapFree(GetProcessHeap(), 0, pvBuf);
-    }
-
-    if (pszSubKey && pszSubKey[0])
-        RegCloseKey(hKey);
-
-    RegpApplyRestrictions(dwFlags, dwType, cbData, &ret);
-
-    if (pvData && ret != ERROR_SUCCESS && (dwFlags & RRF_ZEROONFAILURE))
-        ZeroMemory(pvData, *pcbData);
-
-    if (pdwType) *pdwType = dwType;
-    if (pcbData) *pcbData = cbData;
-
-    return ret;
+    return RegpGetValue(hKey, pszSubKey, pszValue, dwFlags, pdwType, pvData, pcbData, TRUE);
 }
 
 #endif // _ADVAPI32_VISTA_
