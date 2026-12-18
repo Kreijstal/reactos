@@ -71,7 +71,14 @@ typedef struct _FREELDR_MEMORY_DESCRIPTOR
 // large page lookup tables. 64GB is sufficient for typical VMs/hardware.
 //#define MM_MAX_PAGE        0xFFFFFFFFF /* 36 bits for the PFN */
 #define MM_MAX_PAGE        0xFFFFFF
+#ifdef UEFIBOOT
+/* UEFI runs the loader on the firmware's identity map of all memory
+ * (UEFI spec 2.3.4), and winldr maps every loader descriptor up to
+ * MM_MAX_PAGE for the kernel, so allocations need not stay low. */
+#define MM_MAX_PAGE_LOADER MM_MAX_PAGE
+#else
 #define MM_MAX_PAGE_LOADER 0x40000 /* amd64 freeldr initially maps 1 GB */
+#endif
 
 #define MM_SIZE_TO_PAGES(a)  \
     ( ((a) >> MM_PAGE_SHIFT) + ((a) & MM_PAGE_MASK ? 1 : 0) )
