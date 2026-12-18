@@ -6,6 +6,9 @@ PROJECT(WIN32SS)
 
 if(NOT SARCH STREQUAL "wow64")
     add_subdirectory(drivers)
+else()
+    # The 32-bit Mesa ICD for SysWOW64
+    include(drivers/rosmesa.cmake)
 endif()
 
 if(USE_DIBLIB)

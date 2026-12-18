@@ -5,7 +5,9 @@
 # microcode is fetched (miniport/radeon/firmware/firmware.cmake): the archive
 # is downloaded here at configure time and checked against build.sh's hash.
 # Without the host tools or the network the image ships without it, and
-# opengl32 draws in software.
+# opengl32 draws in software. The WoW64 guest (ARCH i386, SARCH wow64) makes
+# the 32-bit one, for SysWOW64: win32ss includes this file for it, as it
+# skips the drivers directory.
 #
 # Display drivers name their ICD themselves: a miniport returns the
 # OpenGLDriver value of its device key through IOCTL_FB_QUERY_OPENGL and
@@ -14,11 +16,11 @@
 # OpenGLDrivers\RosMesa key on the image.
 
 # Why rosmesa.dll cannot be built here, or empty if it can.
-function(rosmesa_missing _out _work)
+function(rosmesa_missing _out _work _triplet)
     set(${_out} "" PARENT_SCOPE)
     foreach(_tool bash meson ninja patch tar xz sha256sum flex bison python3
-                  x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++ x86_64-w64-mingw32-ar
-                  x86_64-w64-mingw32-strip x86_64-w64-mingw32-windres)
+                  ${_triplet}-gcc ${_triplet}-g++ ${_triplet}-ar
+                  ${_triplet}-strip ${_triplet}-windres)
         find_program(_rosmesa_found ${_tool})
         set(_rosmesa_tool ${_rosmesa_found})
         unset(_rosmesa_found CACHE)
@@ -40,7 +42,7 @@ function(rosmesa_missing _out _work)
                 set(${_out} "Mesa needs the python3 modules mako and yaml" PARENT_SCOPE)
                 return()
             endif()
-        elseif(_tool STREQUAL "x86_64-w64-mingw32-g++")
+        elseif(_tool STREQUAL "${_triplet}-g++")
             # A cross compiler without the mingw-w64 runtime fails here, not
             # an hour into the build.
             file(MAKE_DIRECTORY ${_work})
@@ -52,7 +54,7 @@ function(rosmesa_missing _out _work)
                             RESULT_VARIABLE _result OUTPUT_QUIET ERROR_VARIABLE _error)
             file(REMOVE ${_work}/probe.cpp ${_work}/probe.exe)
             if(NOT _result EQUAL 0)
-                set(${_out} "x86_64-w64-mingw32-g++ cannot build a Windows C++17 program" PARENT_SCOPE)
+                set(${_out} "${_triplet}-g++ cannot build a Windows C++17 program" PARENT_SCOPE)
                 return()
             endif()
         endif()
@@ -60,10 +62,16 @@ function(rosmesa_missing _out _work)
 endfunction()
 
 set(_rosmesa_build FALSE)
+set(_rosmesa_triplet "")
 if(ARCH STREQUAL "amd64")
-    set(_rosmesa_src ${CMAKE_CURRENT_SOURCE_DIR}/miniport/radeon/mesa)
+    set(_rosmesa_triplet x86_64-w64-mingw32)
+elseif(ARCH STREQUAL "i386" AND SARCH STREQUAL "wow64")
+    set(_rosmesa_triplet i686-w64-mingw32)
+endif()
+if(_rosmesa_triplet)
+    set(_rosmesa_src ${CMAKE_CURRENT_LIST_DIR}/miniport/radeon/mesa)
     set(_rosmesa_work ${CMAKE_CURRENT_BINARY_DIR}/rosmesa-work)
-    rosmesa_missing(_rosmesa_why ${_rosmesa_work})
+    rosmesa_missing(_rosmesa_why ${_rosmesa_work} ${_rosmesa_triplet})
     if(NOT _rosmesa_why)
         # The archive and its hash are build.sh's.
         file(STRINGS ${_rosmesa_src}/build.sh _version REGEX "^version=")
@@ -105,7 +113,7 @@ if(ARCH STREQUAL "amd64")
 endif()
 
 if(_rosmesa_build)
-    set(_rosmesa_nv ${CMAKE_CURRENT_SOURCE_DIR}/miniport/nouveau)
+    set(_rosmesa_nv ${CMAKE_CURRENT_LIST_DIR}/miniport/nouveau)
     # Mesa itself is pinned by build.sh; these are the inputs from this tree.
     file(GLOB_RECURSE _rosmesa_inputs CONFIGURE_DEPENDS
          ${_rosmesa_src}/build.sh
@@ -116,12 +124,12 @@ if(_rosmesa_build)
          ${_rosmesa_nv}/mesa/nvdrm/nvdrm.c
          ${_rosmesa_nv}/mesa/nvdrm/include/*)
     list(APPEND _rosmesa_inputs
-         ${CMAKE_CURRENT_SOURCE_DIR}/miniport/radeon/drm/rdrm_proto.h
+         ${CMAKE_CURRENT_LIST_DIR}/miniport/radeon/drm/rdrm_proto.h
          ${_rosmesa_nv}/drm/ndrm_proto.h
          ${_rosmesa_nv}/mesa/mingw.ini)
     add_custom_command(
         OUTPUT ${_rosmesa_work}/rosmesa.dll
-        COMMAND bash ${_rosmesa_src}/build.sh ${_rosmesa_work}
+        COMMAND bash ${_rosmesa_src}/build.sh ${_rosmesa_work} ${_rosmesa_triplet}
         DEPENDS ${_rosmesa_inputs}
         COMMENT "Building the Mesa ICD rosmesa.dll"
         USES_TERMINAL)
@@ -129,6 +137,8 @@ if(_rosmesa_build)
     add_cd_file(TARGET rosmesa_icd FILE ${_rosmesa_work}/rosmesa.dll
                 DESTINATION reactos/system32 FOR all)
 
+    # 32-bit processes read the key in their registry view, which setup
+    # copies from this one (syssetup InitializeWow64Registry).
     set(_rosmesa_reg ${CMAKE_CURRENT_BINARY_DIR}/rosmesa_icd_reg.inf)
     file(WRITE ${_rosmesa_reg} [=[
 [AddReg]
