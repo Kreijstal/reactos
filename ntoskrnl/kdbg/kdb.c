@@ -1983,15 +1983,13 @@ EnterKdbg:;
         KdbpEntryBanner("\nEntered debugger on %s-chance exception (Exception Code: 0x%x) (%s)\n",
                   FirstChance ? "first" : "last", ExceptionCode, ExceptionString);
 
+        /* The faulting address the trap recorded: CR2 itself may already
+         * belong to a later page fault taken while dispatching this one */
         if (ExceptionCode == STATUS_ACCESS_VIOLATION &&
-            ExceptionRecord && ExceptionRecord->NumberParameters != 0)
+            ExceptionRecord && ExceptionRecord->NumberParameters >= 2)
         {
-#if defined(_M_ARM64)
-            ULONG_PTR TrapCr2 = ExceptionRecord->ExceptionInformation[1];
-#else
-            ULONG_PTR TrapCr2 = __readcr2();
-#endif
-            KdbpEntryBanner("Memory at 0x%p could not be accessed\n", TrapCr2);
+            KdbpEntryBanner("Memory at 0x%p could not be accessed\n",
+                            (PVOID)ExceptionRecord->ExceptionInformation[1]);
         }
     }
 
