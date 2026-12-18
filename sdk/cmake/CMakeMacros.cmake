@@ -951,6 +951,13 @@ function(create_registry_hives)
     # Get the list of inf files
     get_property(_inf_files GLOBAL PROPERTY REGISTRY_INF_LIST)
 
+    # The architecture's overrides of the system hive come after every
+    # component's own registry INF, whatever directory added it, so they win
+    # over the generic values (a driver's *_reg.inf is added after boot/)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/boot/bootdata/hivesys_${ARCH}.inf")
+        list(APPEND _inf_files "${CMAKE_SOURCE_DIR}/boot/bootdata/hivesys_${ARCH}.inf")
+    endif()
+
     # The registry settings of the image configuration come last, so they
     # override the stock values (see sdk/cmake/image_config.cmake)
     reactos_image_registry_inf(_image_inf)
