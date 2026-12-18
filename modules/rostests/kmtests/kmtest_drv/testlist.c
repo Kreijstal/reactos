@@ -58,6 +58,7 @@ KMT_TESTFUNC Test_HalScatterGatherReuse;
 #endif
 #if defined(_M_IX86) || defined(_M_AMD64)
 KMT_TESTFUNC Test_HalPortIo;
+KMT_TESTFUNC Test_HalPowerDown;
 KMT_TESTFUNC Test_HalRealTimeClock;
 KMT_TESTFUNC Test_HalAdapterChannel;
 KMT_TESTFUNC Test_HalAcpiInterrupts;
@@ -267,6 +268,7 @@ const KMT_TEST TestList[] =
 #endif
 #if defined(_M_IX86) || defined(_M_AMD64)
     { "HalPortIo",                          Test_HalPortIo },
+    { "-HalPowerDown",                      Test_HalPowerDown }, // Powers the machine off by design
     { "HalRealTimeClock",                   Test_HalRealTimeClock },
     { "HalAdapterChannel",                  Test_HalAdapterChannel },
     { "HalAcpiInterrupts",                  Test_HalAcpiInterrupts },
