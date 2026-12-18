@@ -137,6 +137,35 @@ MouseSafetyOnDrawEnd(
 
 /* SOFTWARE MOUSE POINTER IMPLEMENTATION **************************************/
 
+/*
+ * GDI draws the pointer at (x, y) on the surface as a sprite from now on,
+ * or not at all for x == -1. WNDOBJs whose drivers draw on the screen
+ * themselves (WO_SPRITE_NOTIFY) learn whether it is over them. Hiding the
+ * pointer around a drawing (MouseSafetyOnDrawStart) does not move it.
+ */
+static
+VOID
+IntSetPointerSprite(
+    _Inout_ PDEVOBJ *ppdev,
+    _In_ LONG x,
+    _In_ LONG y)
+{
+    GDIPOINTER *pgp = &ppdev->Pointer;
+    RECTL rcl = {0, 0, 0, 0};
+
+    if (x != -1 && pgp->psurfSave)
+    {
+        rcl.left = x - pgp->HotSpot.x;
+        rcl.top = y - pgp->HotSpot.y;
+        rcl.right = rcl.left + pgp->Size.cx;
+        rcl.bottom = rcl.top + pgp->Size.cy;
+    }
+    if (RtlEqualMemory(&rcl, &pgp->rclSprite, sizeof(rcl)))
+        return;
+    pgp->rclSprite = rcl;
+    IntEngWndSpriteMoved(ppdev);
+}
+
 VOID
 NTAPI
 IntHideMousePointer(
@@ -589,6 +618,7 @@ EngSetPointerShape(
     if (psoMask == NULL && psoColor == NULL)
     {
         /* We're done */
+        IntSetPointerSprite(ppdev, -1, -1);
         return SPS_ACCEPT_NOEXCLUDE;
     }
 
@@ -601,6 +631,7 @@ EngSetPointerShape(
     pgp->HotSpot.y = yHot;
     pgp->Size = sizel;
     pgp->flags = fl;
+    IntSetPointerSprite(ppdev, x, y);
 
     if (x != -1)
     {
@@ -663,6 +694,11 @@ EngMovePointer(
 
     ppdev->ptlPointer.x = x;
     ppdev->ptlPointer.y = y;
+
+    /* With prcl, the pointer moves; without, a drawing hides it for a
+     * moment (MouseSafetyOnDrawStart) and puts it back */
+    if (prcl != NULL)
+        IntSetPointerSprite(ppdev, x, y);
 
     if (x != -1)
     {
@@ -747,6 +783,7 @@ IntEngSetPointerShape(
     {
         /* Disable software pointer */
         EngMovePointer(pso, -1, -1, NULL);
+        IntSetPointerSprite(ppdev, -1, -1);
     }
 
     if (!bHardwarePointer && ppdev->flFlags & PDEV_HARDWARE_POINTER)

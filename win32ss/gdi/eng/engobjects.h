@@ -102,8 +102,9 @@ typedef struct _EWNDOBJ
     WNDOBJCHANGEPROC  ChangeProc;
     FLONG             Flags;
     int               PixelFormat;
-    LIST_ENTRY        leWndObjs;    /* gleWndObjs, under the user lock */
+    LIST_ENTRY        leWndObjs;    /* the owner PDEV's leWndObjs */
     BOOL              bDeleting;    /* GDI frees it after WOC_DELETE */
+    BOOL              bSpriteOverlap; /* a sprite is over the visible part */
 } EWNDOBJ, *PEWNDOBJ;
 
 
