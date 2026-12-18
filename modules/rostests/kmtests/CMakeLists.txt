@@ -223,6 +223,7 @@ if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
     list(APPEND KMTEST_DRV_SOURCE
         ${KMTEST_DRV_ASM}
         hal/HalPortIo.c
+        hal/HalPowerDown.c
         hal/HalRealTimeClock.c
         hal/HalAdapterChannel.c
         hal/HalAcpiInterrupts.c
