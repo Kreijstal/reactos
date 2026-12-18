@@ -96,6 +96,7 @@ KMT_TESTFUNC Test_KeIdleStandby;
 KMT_TESTFUNC Test_KeDeviceQueue;
 KMT_TESTFUNC Test_KeDpc;
 KMT_TESTFUNC Test_KeEvent;
+KMT_TESTFUNC Test_KmtRaise;
 KMT_TESTFUNC Test_KeFloatPointState;
 KMT_TESTFUNC Test_KeFreezeIrql;
 KMT_TESTFUNC Test_KeGuardedMutex;
@@ -320,6 +321,7 @@ const KMT_TEST TestList[] =
     { "KeSystemAffinityCallers",            Test_KeSystemAffinityCallers },
     { "KeTimer",                            Test_KeTimer },
     { "KeTimerTableStress",                 Test_KeTimerTableStress },
+    { "-KmtRaise",                          Test_KmtRaise },
     { "-KernelType",                        Test_KernelType },
     { "MmForceSectionClosed",               Test_MmForceSectionClosed },
     { "MmCygwinSectionStress",              Test_MmCygwinSectionStress },

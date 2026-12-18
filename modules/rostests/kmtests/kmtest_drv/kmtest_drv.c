@@ -388,8 +388,6 @@ DriverIoControl(
 
                 if (!RtlCompareString(&TestName, &EntryName, FALSE))
                 {
-                    PKMT_DEVICE_EXTENSION DevExt = DeviceObject->DeviceExtension;
-
                     KIRQL StartIrql = KeGetCurrentIrql();
                     BOOLEAN StartApcsDisabled = KeAreApcsDisabled();
                     DPRINT1("DriverIoControl. Starting test %Z\n", &EntryName);
@@ -409,8 +407,9 @@ DriverIoControl(
                                 &EntryName, ExceptionCode,
                                 StartIrql, KeGetCurrentIrql(),
                                 StartApcsDisabled, KeAreApcsDisabled());
-                        if (DevExt->ResultBuffer)
-                            InterlockedIncrement(&DevExt->ResultBuffer->Failures);
+                        /* Report it as a failed test, in the log as well
+                         * as in the count: the log is what a runner reads */
+                        ok(0, "Test %s raised 0x%08lx\n", EntryName.Buffer, ExceptionCode);
                     }
                     _SEH2_END;
                     if (KeGetCurrentIrql() > StartIrql)
@@ -737,4 +736,12 @@ KmtCleanUsermodeCallbacks(VOID)
     }
 
     ExReleaseFastMutex(&WorkList.Lock);
+}
+
+/* Not run by default: checks that a test which raises is reported as failed
+ * (one "Test failed" line, from the driver's exception handler) */
+VOID
+Test_KmtRaise(VOID)
+{
+    ExRaiseStatus(STATUS_UNSUCCESSFUL);
 }
