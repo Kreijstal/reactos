@@ -6,8 +6,15 @@
 #include <ntstrsafe.h>
 #include <reactos/drivers/acpi/pci_routing.h>
 #include <reactos/hal/acpi_pci.h>
+#include <ndk/rtltypes.h>
+#include <arbiter.h>
 
 #define TAG_PCI '0ICP'
+
+/* Bridge control register (PCI-to-PCI Bridge Architecture 1.2, 3.2.5.18) */
+#ifndef PCI_ENABLE_BRIDGE_ISA
+#define PCI_ENABLE_BRIDGE_ISA 0x0004
+#endif
 
 typedef struct _PCI_DEVICE
 {
@@ -94,6 +101,14 @@ typedef struct _PCI_BUS_WINDOW
 
 #define PCI_MAX_BUS_WINDOWS 16
 
+/* The I/O or memory arbiter of the secondary bus of a PCI-to-PCI bridge */
+typedef struct _PCI_BUS_ARBITER
+{
+    ARBITER_INSTANCE Instance;
+    BOOLEAN Initialized;
+    LONG References;
+} PCI_BUS_ARBITER, *PPCI_BUS_ARBITER;
+
 /* Functional Device Object device extension for the PCI driver device object */
 typedef struct _FDO_DEVICE_EXTENSION
 {
@@ -125,6 +140,13 @@ typedef struct _FDO_DEVICE_EXTENSION
     // children's ranges bounded only by their BAR type
     ULONG WindowCount;
     PCI_BUS_WINDOW Windows[PCI_MAX_BUS_WINDOWS];
+    // The bridge to this bus forwards only the first 256 ports of each 1K
+    // (ISA enable of its bridge control register)
+    BOOLEAN IsaBit;
+    // Arbiters of the ranges the bridge to this bus forwards; a root bus
+    // has none, its children are arbitrated by the parents of the host bridge
+    PCI_BUS_ARBITER PortArbiter;
+    PCI_BUS_ARBITER MemoryArbiter;
 } FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
 
@@ -170,6 +192,22 @@ NTSTATUS
 FdoPowerControl(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp);
+
+/* arbiter.c */
+
+NTSTATUS
+PciInitializeBusArbiters(
+    _Inout_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PCM_RESOURCE_LIST StartResources);
+
+VOID
+PciDeleteBusArbiters(
+    _Inout_ PFDO_DEVICE_EXTENSION FdoExtension);
+
+NTSTATUS
+PciQueryArbiterInterface(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PIO_STACK_LOCATION IrpSp);
 
 /* pci.c */
 
