@@ -732,6 +732,20 @@ START_TEST(copy)
         CloseHandle(hDst);
     }
 
+    /* Errors go to the standard error: a missing source is reported there,
+     * so that "copy ... >nul" still shows why nothing was copied */
+    {
+        TEST_ENTRY Missing = { __LINE__, 1 };
+
+        sprintf(CommandLine, "cmd /c copy /y \"%s\\nosuch.txt\" \"%s\"", Dir, Dst);
+        Missing.cmdline = CommandLine;
+        Missing.bStdOutput = TRISTATE;
+        Missing.bStdError = TRUE;
+        Missing.ErrorContains = "cannot find";
+        Missing.OutputNotContains = "cannot find";
+        DoTestEntry(&Missing);
+    }
+
     DeleteFileA(Dst);
     DeleteFileA(Src);
     RemoveDirectoryA(Dir);
