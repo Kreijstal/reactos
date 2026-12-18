@@ -1505,6 +1505,7 @@ NtGdiSetPixel(
     PEBRUSHOBJ pebo;
     ULONG ulDirty;
     EXLATEOBJ exlo;
+    RECTL rcDst;
 
     /* Lock the DC */
     pdc = DC_LockDc(hdc);
@@ -1521,21 +1522,21 @@ NtGdiSetPixel(
         return CLR_INVALID;
     }
 
+    RECTL_vSetRect(&rcDst, x, y, x+1, y+1);
+    IntLPtoDP(pdc, (LPPOINT)&rcDst, 2);
+    rcDst.left   += pdc->ptlDCOrig.x;
+    rcDst.top    += pdc->ptlDCOrig.y;
+    rcDst.right  += pdc->ptlDCOrig.x;
+    rcDst.bottom += pdc->ptlDCOrig.y;
+
     if (pdc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
     {
-       RECTL rcDst;
-
-       RECTL_vSetRect(&rcDst, x, y, x+1, y+1);
-
-       IntLPtoDP(pdc, (LPPOINT)&rcDst, 2);
-
-       rcDst.left   += pdc->ptlDCOrig.x;
-       rcDst.top    += pdc->ptlDCOrig.y;
-       rcDst.right  += pdc->ptlDCOrig.x;
-       rcDst.bottom += pdc->ptlDCOrig.y;
-
        IntUpdateBoundsRect(pdc, &rcDst);
     }
+
+    /* The color goes to the surface the DC has now: a display DC from
+     * before a mode change takes the new one, in the new format */
+    DC_vPrepareDCsForBlit(pdc, &rcDst, NULL, NULL);
 
     /* Translate the color to the target format */
     iSolidColor = TranslateCOLORREF(pdc, crColor);
@@ -1557,7 +1558,6 @@ NtGdiSetPixel(
     EBRUSHOBJ_iSetSolidColor(pebo, iOldColor);
     pdc->pdcattr->ulDirty_ = ulDirty;
 
-    /// FIXME: we shouldn't dereference pSurface while the PDEV is not locked!
     /* Initialize an XLATEOBJ from the target surface to RGB without using BkColor */
     EXLATEOBJ_vInitialize(&exlo,
                           pdc->dclevel.pSurface->ppal,
@@ -1572,7 +1572,8 @@ NtGdiSetPixel(
     /* Cleanup and return the target format color */
     EXLATEOBJ_vCleanup(&exlo);
 
-    /* Unlock the DC */
+    /* Unlock the device and the DC */
+    DC_vFinishBlit(pdc, NULL);
     DC_UnlockDc(pdc);
 
     /* Return the new RGB color or CLR_INVALID (-1) on failure */
