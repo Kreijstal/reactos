@@ -176,6 +176,55 @@ TestExceptions(VOID)
     ok(Code == STATUS_ACCESS_VIOLATION, "Access violation caught 0x%lx\n", Code);
 }
 
+/*
+ * A 32-bit process sees PROCESSOR_ARCHITECTURE=x86 and the (x86) Program
+ * Files; its children get the values of their own bitness.
+ */
+static VOID
+RunEnvironmentChild(
+    _In_ PCWSTR Name,
+    _In_ PCWSTR Cmd,
+    _In_ BOOL ChildWow64)
+{
+    WCHAR Command[MAX_PATH * 3], Arch[64], ProgramFiles[MAX_PATH];
+    CHAR Expected[MAX_PATH + 80];
+    PCWSTR ArchName, ProgramFilesName;
+
+    if (ChildWow64)
+    {
+        ArchName = NULL;
+        ProgramFilesName = L"ProgramFiles(x86)";
+    }
+    else
+    {
+        ArchName = IsWow64(GetCurrentProcess()) ? L"PROCESSOR_ARCHITEW6432" : L"PROCESSOR_ARCHITECTURE";
+        ProgramFilesName = L"ProgramW6432";
+    }
+
+    if (ArchName)
+    {
+        if (!GetEnvironmentVariableW(ArchName, Arch, _countof(Arch)))
+        {
+            ok(0, "%ls: no %ls\n", Name, ArchName);
+            return;
+        }
+    }
+    else
+    {
+        StringCchCopyW(Arch, _countof(Arch), L"x86");
+    }
+    if (!GetEnvironmentVariableW(ProgramFilesName, ProgramFiles, _countof(ProgramFiles)))
+    {
+        ok(0, "%ls: no %ls\n", Name, ProgramFilesName);
+        return;
+    }
+
+    StringCchPrintfA(Expected, _countof(Expected), "env:%ls#%ls#", Arch, ProgramFiles);
+    StringCchPrintfW(Command, _countof(Command),
+                     L"\"%ls\" /c echo env:%%PROCESSOR_ARCHITECTURE%%#%%ProgramFiles%%#", Cmd);
+    RunChild(Name, Command, ChildWow64, Expected, 0);
+}
+
 START_TEST(CreateProcessWow64)
 {
     HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -211,6 +260,8 @@ START_TEST(CreateProcessWow64)
         RunChild(L"32->32", Command, TRUE, "from-32-to-32", 6);
         StringCchPrintfW(Command, _countof(Command), L"\"%ls\" /c echo from-32-to-64& exit 4", Cmd64);
         RunChild(L"32->64", Command, FALSE, "from-32-to-64", 4);
+        RunEnvironmentChild(L"32->32 environment", Cmd32, TRUE);
+        RunEnvironmentChild(L"32->64 environment", Cmd64, FALSE);
     }
     else
     {
@@ -225,6 +276,7 @@ START_TEST(CreateProcessWow64)
         trace("64-bit parent, 32-bit cmd parent %ls\n", Cmd32);
         StringCchPrintfW(Command, _countof(Command), L"\"%ls\" /c echo wow64-own& exit 7", Cmd32);
         RunChild(L"64->32", Command, TRUE, "wow64-own", 7);
+        RunEnvironmentChild(L"64->32 environment", Cmd32, TRUE);
         StringCchPrintfW(Command, _countof(Command),
                          L"\"%ls\" /c \"\"%ls\" /c echo from-32-to-32& exit 6\"", Cmd32, Cmd32);
         RunChild(L"64->32->32", Command, TRUE, "from-32-to-32", 6);

@@ -8,6 +8,7 @@
 
 #include "precomp.h"
 #include <pseh/pseh2.h>
+#include <ndk/cmfuncs.h>
 
 typedef BOOL (WINAPI *PFN_IsWow64Process2)(HANDLE, USHORT *, USHORT *);
 typedef BOOL (WINAPI *PFN_CancelIoEx)(HANDLE, LPOVERLAPPED);
@@ -282,6 +283,163 @@ static void Test_RegistryNotify(void)
     RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Wow64ServicesTest");
 }
 
+/* The full NT name of a key */
+static BOOL GetKeyPath(HKEY Key, PWSTR Path, SIZE_T Chars)
+{
+    BYTE Buffer[sizeof(KEY_NAME_INFORMATION) + 512 * sizeof(WCHAR)];
+    PKEY_NAME_INFORMATION Info = (PKEY_NAME_INFORMATION)Buffer;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Status = NtQueryKey(Key, KeyNameInformation, Info, sizeof(Buffer), &Length);
+    ok(NT_SUCCESS(Status), "NtQueryKey failed: 0x%lx\n", Status);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+    StringCchCopyNW(Path, Chars, Info->Name, Info->NameLength / sizeof(WCHAR));
+    return TRUE;
+}
+
+/* Open HKLM\SubKey with Access and check the key it resolves to */
+#define ok_key_path(SubKey, Access, Expected) ok_key_path_(__LINE__, SubKey, Access, Expected)
+static void ok_key_path_(int Line, PCWSTR SubKey, REGSAM Access, PCWSTR Expected)
+{
+    WCHAR Path[600];
+    HKEY Key;
+    LONG Error;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, SubKey, 0, KEY_READ | Access, &Key);
+    ok_(__FILE__, Line)(Error == ERROR_SUCCESS, "RegOpenKeyExW(%ls, %#lx) failed: %ld\n", SubKey, Access, Error);
+    if (Error)
+        return;
+    if (GetKeyPath(Key, Path, _countof(Path)))
+    {
+        ok_(__FILE__, Line)(!_wcsicmp(Path, Expected), "%ls with %#lx opened %ls, expected %ls\n",
+                            SubKey, Access, Path, Expected);
+    }
+    RegCloseKey(Key);
+}
+
+/*
+ * The 32-bit registry view: HKLM\Software and the COM class keys are
+ * redirected to Wow6432Node, the shared keys are not. A 32-bit process opens
+ * it by default, a 64-bit one with KEY_WOW64_32KEY.
+ */
+static void Test_RegistryView(void)
+{
+    REGSAM View32 = IsWow64 ? 0 : KEY_WOW64_32KEY;
+    WCHAR ProgramFiles32[MAX_PATH], ProgramFiles64[MAX_PATH], ProgramW6432[MAX_PATH];
+    DWORD Size;
+    HKEY Key;
+    LONG Error;
+
+#ifndef _WIN64
+    if (!IsWow64)
+    {
+        skip("No 32-bit registry view on a 32-bit system\n");
+        return;
+    }
+#endif
+
+    ok_key_path(L"Software", View32, L"\\REGISTRY\\MACHINE\\SOFTWARE\\Wow6432Node");
+    ok_key_path(L"Software", KEY_WOW64_64KEY, L"\\REGISTRY\\MACHINE\\SOFTWARE");
+    ok_key_path(L"Software\\Microsoft", View32, L"\\REGISTRY\\MACHINE\\SOFTWARE\\Wow6432Node\\Microsoft");
+    ok_key_path(L"Software\\Wow6432Node\\Microsoft", View32,
+                L"\\REGISTRY\\MACHINE\\SOFTWARE\\Wow6432Node\\Microsoft");
+    ok_key_path(L"Software\\Classes\\CLSID", View32,
+                L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\Wow6432Node\\CLSID");
+    ok_key_path(L"Software\\Classes\\CLSID", KEY_WOW64_64KEY, L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\CLSID");
+    /* Shared keys */
+    ok_key_path(L"Software\\Classes", View32, L"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes");
+    ok_key_path(L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", View32,
+                L"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
+    ok_key_path(L"System", View32, L"\\REGISTRY\\MACHINE\\SYSTEM");
+
+    /* A key created in the 32-bit view lives in Wow6432Node */
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Wow64RegistryViewTest", 0, NULL, 0,
+                            KEY_ALL_ACCESS | View32, NULL, &Key, NULL);
+    ok_long(Error, ERROR_SUCCESS);
+    if (!Error)
+    {
+        RegCloseKey(Key);
+        Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Wow64RegistryViewTest", 0,
+                              KEY_READ | KEY_WOW64_64KEY, &Key);
+        ok_long(Error, ERROR_FILE_NOT_FOUND);
+        if (!Error)
+            RegCloseKey(Key);
+        ok_key_path(L"Software\\Wow6432Node\\Wow64RegistryViewTest", KEY_WOW64_64KEY,
+                    L"\\REGISTRY\\MACHINE\\SOFTWARE\\Wow6432Node\\Wow64RegistryViewTest");
+        ok_long(RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"Software\\Wow6432Node\\Wow64RegistryViewTest"),
+                ERROR_SUCCESS);
+    }
+
+    /* Each view has its own ProgramFilesDir */
+    ProgramFiles32[0] = ProgramFiles64[0] = ProgramW6432[0] = UNICODE_NULL;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion", 0,
+                       KEY_READ | View32, &Key))
+    {
+        Size = sizeof(ProgramFiles32);
+        ok_long(RegQueryValueExW(Key, L"ProgramFilesDir", NULL, NULL, (PBYTE)ProgramFiles32, &Size),
+                ERROR_SUCCESS);
+        RegCloseKey(Key);
+    }
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion", 0,
+                       KEY_READ | KEY_WOW64_64KEY, &Key))
+    {
+        Size = sizeof(ProgramFiles64);
+        ok_long(RegQueryValueExW(Key, L"ProgramFilesDir", NULL, NULL, (PBYTE)ProgramFiles64, &Size),
+                ERROR_SUCCESS);
+        Size = sizeof(ProgramW6432);
+        ok_long(RegQueryValueExW(Key, L"ProgramW6432Dir", NULL, NULL, (PBYTE)ProgramW6432, &Size),
+                ERROR_SUCCESS);
+        RegCloseKey(Key);
+    }
+    ok(wcsstr(ProgramFiles32, L" (x86)") != NULL, "32-bit ProgramFilesDir '%ls'\n", ProgramFiles32);
+    ok(wcsstr(ProgramFiles64, L" (x86)") == NULL, "64-bit ProgramFilesDir '%ls'\n", ProgramFiles64);
+    ok(!_wcsicmp(ProgramW6432, ProgramFiles64), "ProgramW6432Dir '%ls'\n", ProgramW6432);
+}
+
+/* The Program Files variables of the process' own bitness */
+static void Test_Environment(void)
+{
+    WCHAR Arch[64], ProgramFiles[MAX_PATH], ProgramFilesX86[MAX_PATH], ProgramW6432[MAX_PATH];
+    WCHAR CommonFiles[MAX_PATH], CommonFilesX86[MAX_PATH], CommonW6432[MAX_PATH];
+
+#ifndef _WIN64
+    if (!IsWow64)
+    {
+        skip("No WoW64 environment on a 32-bit system\n");
+        return;
+    }
+#endif
+
+    ok(GetEnvironmentVariableW(L"PROCESSOR_ARCHITECTURE", Arch, _countof(Arch)) != 0, "No PROCESSOR_ARCHITECTURE\n");
+    ok(GetEnvironmentVariableW(L"ProgramFiles", ProgramFiles, _countof(ProgramFiles)) != 0, "No ProgramFiles\n");
+    ok(GetEnvironmentVariableW(L"ProgramFiles(x86)", ProgramFilesX86, _countof(ProgramFilesX86)) != 0,
+       "No ProgramFiles(x86)\n");
+    ok(GetEnvironmentVariableW(L"ProgramW6432", ProgramW6432, _countof(ProgramW6432)) != 0, "No ProgramW6432\n");
+    ok(GetEnvironmentVariableW(L"CommonProgramFiles", CommonFiles, _countof(CommonFiles)) != 0,
+       "No CommonProgramFiles\n");
+    ok(GetEnvironmentVariableW(L"CommonProgramFiles(x86)", CommonFilesX86, _countof(CommonFilesX86)) != 0,
+       "No CommonProgramFiles(x86)\n");
+    ok(GetEnvironmentVariableW(L"CommonProgramW6432", CommonW6432, _countof(CommonW6432)) != 0,
+       "No CommonProgramW6432\n");
+
+    ok(wcsstr(ProgramFilesX86, L" (x86)") != NULL, "ProgramFiles(x86) '%ls'\n", ProgramFilesX86);
+    ok(wcsstr(ProgramW6432, L" (x86)") == NULL, "ProgramW6432 '%ls'\n", ProgramW6432);
+    if (IsWow64)
+    {
+        ok(!wcscmp(Arch, L"x86"), "PROCESSOR_ARCHITECTURE '%ls'\n", Arch);
+        ok(!_wcsicmp(ProgramFiles, ProgramFilesX86), "ProgramFiles '%ls', (x86) '%ls'\n", ProgramFiles, ProgramFilesX86);
+        ok(!_wcsicmp(CommonFiles, CommonFilesX86), "CommonProgramFiles '%ls', (x86) '%ls'\n", CommonFiles, CommonFilesX86);
+    }
+    else
+    {
+        ok(wcscmp(Arch, L"x86") != 0, "PROCESSOR_ARCHITECTURE '%ls'\n", Arch);
+        ok(!_wcsicmp(ProgramFiles, ProgramW6432), "ProgramFiles '%ls', W6432 '%ls'\n", ProgramFiles, ProgramW6432);
+        ok(!_wcsicmp(CommonFiles, CommonW6432), "CommonProgramFiles '%ls', W6432 '%ls'\n", CommonFiles, CommonW6432);
+    }
+}
+
 static void Test_Jobs(void)
 {
     HANDLE Job;
@@ -310,5 +468,7 @@ START_TEST(Wow64Services)
     Test_CancelIoEx();
     Test_CompletionPort();
     Test_RegistryNotify();
+    Test_RegistryView();
+    Test_Environment();
     Test_Jobs();
 }

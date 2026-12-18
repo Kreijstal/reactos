@@ -35,6 +35,22 @@ WINE_DEFAULT_DEBUG_CHANNEL(wow);
 
 #ifdef __REACTOS__
 #include "ros_wow64_private.h"
+#include <wow64reg.h>
+
+/*
+ * The registry view a 32-bit process sees: HKLM\Software and the COM class
+ * keys are redirected to Wow6432Node unless KEY_WOW64_64KEY asks otherwise.
+ */
+static OBJECT_ATTRIBUTES *key_objattr_32to64( struct object_attr64 *out, const OBJECT_ATTRIBUTES32 *in,
+                                              ACCESS_MASK access, OBJECT_ATTRIBUTES *redirected,
+                                              UNICODE_STRING *name )
+{
+    OBJECT_ATTRIBUTES *attr = objattr_32to64( out, in );
+
+    RtlZeroMemory( name, sizeof(*name) );
+    if (attr && Wow64RegRedirectKey( attr, access, TRUE, redirected, name )) return redirected;
+    return attr;
+}
 #endif
 
 /**********************************************************************
@@ -54,10 +70,20 @@ NTSTATUS WINAPI wow64_NtCreateKey( UINT *args )
     UNICODE_STRING class;
     HANDLE handle = 0;
     NTSTATUS status;
+#ifdef __REACTOS__
+    OBJECT_ATTRIBUTES redirected;
+    UNICODE_STRING name;
+#endif
 
     *handle_ptr = 0;
+#ifdef __REACTOS__
+    status = NtCreateKey( &handle, access, key_objattr_32to64( &attr, attr32, access, &redirected, &name ),
+                          index, unicode_str_32to64( &class, class32 ), options, dispos );
+    Wow64RegFreeRedirection( &name );
+#else
     status = NtCreateKey( &handle, access, objattr_32to64( &attr, attr32 ), index,
                           unicode_str_32to64( &class, class32 ), options, dispos );
+#endif
     put_handle( handle_ptr, handle );
     return status;
 }
@@ -282,9 +308,18 @@ NTSTATUS WINAPI wow64_NtOpenKey( UINT *args )
     struct object_attr64 attr;
     HANDLE handle = 0;
     NTSTATUS status;
+#ifdef __REACTOS__
+    OBJECT_ATTRIBUTES redirected;
+    UNICODE_STRING name;
+#endif
 
     *handle_ptr = 0;
+#ifdef __REACTOS__
+    status = NtOpenKey( &handle, access, key_objattr_32to64( &attr, attr32, access, &redirected, &name ));
+    Wow64RegFreeRedirection( &name );
+#else
     status = NtOpenKey( &handle, access, objattr_32to64( &attr, attr32 ));
+#endif
     put_handle( handle_ptr, handle );
     return status;
 }
@@ -307,9 +342,13 @@ NTSTATUS WINAPI wow64_NtOpenKeyEx( UINT *args )
     struct object_attr64 attr;
     HANDLE handle = 0;
     NTSTATUS status;
+    OBJECT_ATTRIBUTES redirected;
+    UNICODE_STRING name;
 
     *handle_ptr = 0;
-    status = NtOpenKeyEx( &handle, access, objattr_32to64( &attr, attr32 ), options );
+    status = NtOpenKeyEx( &handle, access, key_objattr_32to64( &attr, attr32, access, &redirected, &name ),
+                          options );
+    Wow64RegFreeRedirection( &name );
     put_handle( handle_ptr, handle );
     return status;
 }

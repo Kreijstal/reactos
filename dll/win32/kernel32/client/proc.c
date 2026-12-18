@@ -689,6 +689,118 @@ DestroyProcessParameters64(IN PRTL_USER_PROCESS_PARAMETERS64 ProcessParameters)
 #endif
 
 
+#ifdef BUILD_WOW6432
+/* Is "NAME=..." the entry Entry? */
+static
+BOOLEAN
+BasepIsEnvironmentEntry(IN PCWSTR Entry,
+                        IN PCWSTR Name)
+{
+    SIZE_T Length = wcslen(Name);
+    return !_wcsnicmp(Entry, Name, Length) && Entry[Length] == L'=';
+}
+
+/* The value of Name in an environment block, or NULL */
+static
+PCWSTR
+BasepGetEnvironmentEntry(IN PCWSTR Environment,
+                         IN PCWSTR Name)
+{
+    for (; *Environment; Environment += wcslen(Environment) + 1)
+    {
+        if (BasepIsEnvironmentEntry(Environment, Name))
+            return Environment + wcslen(Name) + 1;
+    }
+    return NULL;
+}
+
+/*
+ * wow64.dll gave this 32-bit process the 32-bit forms of a few variables and
+ * kept the native values in companions (PROCESSOR_ARCHITEW6432, ProgramW6432,
+ * CommonProgramW6432). Undo that for a child, as Windows does: a 64-bit child
+ * sees PROCESSOR_ARCHITECTURE=AMD64 and the 64-bit Program Files.
+ */
+static
+PWCHAR
+BasepWow64NativeEnvironment(IN PCWSTR Environment)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        PCWSTR NativeName;
+    } Pairs[] =
+    {
+        { L"PROCESSOR_ARCHITECTURE", L"PROCESSOR_ARCHITEW6432" },
+        { L"ProgramFiles",           L"ProgramW6432" },
+        { L"CommonProgramFiles",     L"CommonProgramW6432" },
+    };
+    PCWSTR Values[ARRAYSIZE(Pairs)];
+    PCWSTR Scan;
+    PWCHAR Native, Out;
+    SIZE_T Chars = 1;
+    ULONG i;
+    BOOLEAN Any = FALSE;
+
+    for (i = 0; i < ARRAYSIZE(Pairs); i++)
+    {
+        Values[i] = BasepGetEnvironmentEntry(Environment, Pairs[i].NativeName);
+        if (Values[i])
+        {
+            Any = TRUE;
+            Chars += wcslen(Pairs[i].Name) + 1 + wcslen(Values[i]) + 1;
+        }
+    }
+    if (!Any)
+        return NULL;
+
+    for (Scan = Environment; *Scan; Scan += wcslen(Scan) + 1)
+        Chars += wcslen(Scan) + 1;
+
+    Native = RtlAllocateHeap(RtlGetProcessHeap(), 0, Chars * sizeof(WCHAR));
+    if (!Native)
+        return NULL;
+
+    Out = Native;
+    for (Scan = Environment; *Scan; Scan += wcslen(Scan) + 1)
+    {
+        SIZE_T Length = wcslen(Scan) + 1;
+
+        /* PROCESSOR_ARCHITEW6432 only exists in a 32-bit process */
+        if (BasepIsEnvironmentEntry(Scan, Pairs[0].NativeName))
+            continue;
+
+        for (i = 0; i < ARRAYSIZE(Pairs); i++)
+        {
+            if (Values[i] && BasepIsEnvironmentEntry(Scan, Pairs[i].Name))
+                break;
+        }
+        if (i < ARRAYSIZE(Pairs))
+            continue;
+
+        RtlCopyMemory(Out, Scan, Length * sizeof(WCHAR));
+        Out += Length;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Pairs); i++)
+    {
+        SIZE_T Length;
+
+        if (!Values[i])
+            continue;
+        Length = wcslen(Pairs[i].Name);
+        RtlCopyMemory(Out, Pairs[i].Name, Length * sizeof(WCHAR));
+        Out += Length;
+        *Out++ = L'=';
+        Length = wcslen(Values[i]) + 1;
+        RtlCopyMemory(Out, Values[i], Length * sizeof(WCHAR));
+        Out += Length;
+    }
+    *Out = UNICODE_NULL;
+
+    return Native;
+}
+#endif /* BUILD_WOW6432 */
+
 BOOLEAN
 WINAPI
 BasePushProcessParameters(IN ULONG ParameterFlags,
@@ -849,6 +961,13 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     ScanChar = lpEnvironment;
     if (lpEnvironment)
     {
+#ifdef BUILD_WOW6432
+        /* The child gets the native environment; wow64.dll derives the
+         * 32-bit one again if the child is a 32-bit process too. */
+        PWCHAR NativeEnvironment = BasepWow64NativeEnvironment(lpEnvironment);
+        if (NativeEnvironment) ScanChar = lpEnvironment = NativeEnvironment;
+#endif
+
         /* Find the environment size */
         while (*ScanChar++) while (*ScanChar++);
         EnviroSize = (ULONG)((ULONG_PTR)ScanChar - (ULONG_PTR)lpEnvironment);
@@ -862,14 +981,20 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
                                          &Size,
                                          MEM_COMMIT,
                                          PAGE_READWRITE);
-        if (!NT_SUCCESS(Status)) goto FailPath;
 
         /* Write the Environment Block */
-        Status = NtWriteVirtualMemory(ProcessHandle,
-                                      WOW64_CAST_TO_PTR(ProcessParameters->Environment),
-                                      lpEnvironment,
-                                      EnviroSize,
-                                      NULL);
+        if (NT_SUCCESS(Status))
+        {
+            Status = NtWriteVirtualMemory(ProcessHandle,
+                                          WOW64_CAST_TO_PTR(ProcessParameters->Environment),
+                                          lpEnvironment,
+                                          EnviroSize,
+                                          NULL);
+        }
+
+#ifdef BUILD_WOW6432
+        if (NativeEnvironment) RtlFreeHeap(RtlGetProcessHeap(), 0, NativeEnvironment);
+#endif
 
         /* No longer need the PEB lock anymore */
         if (HavePebLock)
