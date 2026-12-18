@@ -60,6 +60,7 @@ list(APPEND SOURCE
     GetTextMetrics.c
     LPtoDP.c
     MaskBlt.c
+    MultiDisplayDC.c
     NtGdiAddFontResource.c
     OffsetClipRgn.c
     OffsetRgn.c

@@ -17,7 +17,9 @@
  * GDI sends to the display that the window is on (MultiFindDisplay), as
  * Windows does. A driver may then draw in the window on its own, without
  * GDI: what the window shows on that display is newer than the desktop
- * surface until it is read back (MultiStaleAdd).
+ * surface until it is read back (MultiStaleAdd). So is what GDI draws
+ * through a DC of one display (CreateDC("\\\\.\\DISPLAY2")), which goes to
+ * that display's PDEV and not through the desktop (MultiDisplayDrawn).
  */
 
 /* INCLUDES *******************************************************************/
@@ -987,6 +989,41 @@ MultiStaleAdd(
             MultiStaleInsert(pmpdev, &rcl);
         return;
     }
+}
+
+VOID
+MultiDisplayDrawn(
+    _In_ PPDEVOBJ ppdevDisplay,
+    _In_ const RECTL *prcl)
+{
+    PPDEVOBJ ppdevMeta;
+    PMULTIPDEV pmpdev;
+    RECTL rcl;
+    ULONG i;
+
+    ppdevMeta = EngpGetDesktopMetaPDEV(ppdevDisplay);
+    if (!ppdevMeta)
+        return;
+
+    EngAcquireSemaphore(ppdevMeta->hsemDevLock);
+    pmpdev = (PMULTIPDEV)ppdevMeta->dhpdev;
+    for (i = 0; pmpdev && pmpdev->psoShadow && i < pmpdev->cDisplays; i++)
+    {
+        PMULTIDISPLAY pdisp = &pmpdev->aDisplays[i];
+
+        if (pdisp->ppdev != ppdevDisplay)
+            continue;
+
+        /* To desktop coordinates */
+        rcl = *prcl;
+        RECTL_vOffsetRect(&rcl, pdisp->rcl.left, pdisp->rcl.top);
+        if (RECTL_bIntersectRect(&rcl, &rcl, &pdisp->rcl))
+            MultiStaleInsert(pmpdev, &rcl);
+        break;
+    }
+    EngReleaseSemaphore(ppdevMeta->hsemDevLock);
+
+    PDEVOBJ_vRelease(ppdevMeta);
 }
 
 /* DRAWING ********************************************************************/

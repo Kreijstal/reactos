@@ -115,6 +115,7 @@ typedef struct _DC
   POINTL      ptlScreenOrigin; /* ppdev->ptlOrigin that ptlDCOrig was set for */
   RECTL       erclWindow;
   RECTL       erclBounds;
+  RECTL       rclDisplayDrawn; /* What a blit through a DC of one display of several draws (DC_vPrepareDCsForBlit) */
   RECTL       erclBoundsApp;
   PREGION     prgnAPI;
   _Notnull_ PREGION     prgnVis; /* Visible region (must never be 0) */

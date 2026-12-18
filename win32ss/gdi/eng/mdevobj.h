@@ -78,6 +78,14 @@ MultiStaleAdd(
     _In_ PPDEVOBJ ppdevDisplay,
     _In_ const RECTL *prcl);
 
+/* GDI drew prcl (display coordinates) through a DC of a display of a desktop
+ * of several displays, not through the desktop: the desktop surface reads it
+ * back before GDI next draws there or reads from there. Without any lock. */
+VOID
+MultiDisplayDrawn(
+    _In_ PPDEVOBJ ppdevDisplay,
+    _In_ const RECTL *prcl);
+
 /* Create a new MDEV:
  * - pustrDeviceName: name of the device to put in MDEV. If NULL, will put all graphics devices in MDEV
  * - pdm: settings associated to pustrDeviceName. Unused if pustrDeviceName is NULL.

@@ -59,6 +59,7 @@ extern void func_GetTextFace(void);
 extern void func_GetTextMetrics(void);
 extern void func_LPtoDP(void);
 extern void func_MaskBlt(void);
+extern void func_MultiDisplayDC(void);
 extern void func_NtGdiAddFontResource(void);
 extern void func_OffsetClipRgn(void);
 extern void func_OffsetRgn(void);
@@ -140,6 +141,7 @@ const struct test winetest_testlist[] =
     { "GetTextFace", func_GetTextFace },
     { "LPtoDP", func_LPtoDP },
     { "MaskBlt", func_MaskBlt },
+    { "MultiDisplayDC", func_MultiDisplayDC },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
     { "OffsetClipRgn", func_OffsetClipRgn },
     { "OffsetRgn", func_OffsetRgn },

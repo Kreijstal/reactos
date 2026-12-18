@@ -968,6 +968,36 @@ EngpGetDisplayPDEV(
     return ppdev;
 }
 
+/* The meta PDEV of the desktop that ppdevDisplay is one of the displays of,
+ * referenced, or NULL if the desktop is not on several displays or the
+ * display is not one of them */
+PPDEVOBJ
+NTAPI
+EngpGetDesktopMetaPDEV(
+    _In_ PPDEVOBJ ppdevDisplay)
+{
+    PPDEVOBJ ppdevMeta = NULL;
+    ULONG i;
+
+    EngAcquireSemaphoreShared(ghsemPDEV);
+    if (gpmdev && gpmdev->cDev > 1 && gpmdev->ppdevGlobal &&
+        (gpmdev->ppdevGlobal->flFlags & PDEV_META_DEVICE))
+    {
+        for (i = 0; i < gpmdev->cDev; i++)
+        {
+            if (gpmdev->dev[i].ppdev == ppdevDisplay)
+            {
+                ppdevMeta = gpmdev->ppdevGlobal;
+                PDEVOBJ_vReference(ppdevMeta);
+                break;
+            }
+        }
+    }
+    EngReleaseSemaphore(ghsemPDEV);
+
+    return ppdevMeta;
+}
+
 /**
  * @brief
  * Makes an MDEV the desktop's. Under the PDEV list lock, so that nobody looks
