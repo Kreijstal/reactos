@@ -290,7 +290,9 @@ C_ASSERT(sizeof(CONTEXT64) == sizeof(CONTEXT));
 #define WOW64_CAST_TO_HANDLE(H) ((HANDLE)(ULONG_PTR)(H))
 #endif
 #define WOW64_CAST_FROM_PTR(Ptr) ((UINT64)((ULONG_PTR)(Ptr)))
-#define WOW64_CAST_FROM_HANDLE(H) ((UINT64)((ULONG_PTR)(H)))
+/* Sign-extended, as WoW64 does: the pseudo handles (-1 the current process,
+ * INVALID_HANDLE_VALUE, the console's -1/-2/-3) stay what they are */
+#define WOW64_CAST_FROM_HANDLE(H) ((UINT64)((LONG_PTR)(H)))
 
 #define NtCurrentPeb64() ((PPEB64)(((ULONG_PTR)NtCurrentPeb()) - ALIGN_UP_BY(sizeof(PEB64), PAGE_SIZE)))
 #define NtCurrentTeb64() ((PTEB64)(((ULONG_PTR)NtCurrentTeb()) - ALIGN_UP_BY(sizeof(TEB64), PAGE_SIZE)))
