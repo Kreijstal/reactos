@@ -123,30 +123,6 @@ Wow64FsaveToFxsave(XMM_SAVE_AREA32 *Fpux,
     }
 }
 
-/* The native flags for the parts a 32-bit CONTEXT's flags select */
-ULONG
-Wow64ContextFlags32To64(ULONG ContextFlags32)
-{
-    ULONG ContextFlags = CONTEXT_AMD64;
-
-    if ((ContextFlags32 & WOW64_CONTEXT_CONTROL) == WOW64_CONTEXT_CONTROL)
-        ContextFlags |= CONTEXT_CONTROL;
-    if ((ContextFlags32 & WOW64_CONTEXT_INTEGER) == WOW64_CONTEXT_INTEGER)
-        ContextFlags |= CONTEXT_INTEGER;
-    if ((ContextFlags32 & WOW64_CONTEXT_SEGMENTS) == WOW64_CONTEXT_SEGMENTS)
-        ContextFlags |= CONTEXT_SEGMENTS;
-    if ((ContextFlags32 & WOW64_CONTEXT_DEBUG_REGISTERS) == WOW64_CONTEXT_DEBUG_REGISTERS)
-        ContextFlags |= CONTEXT_DEBUG_REGISTERS;
-    /* The native FXSAVE area holds both the x87 and the SSE state */
-    if (((ContextFlags32 & WOW64_CONTEXT_FLOATING_POINT) == WOW64_CONTEXT_FLOATING_POINT) ||
-        ((ContextFlags32 & WOW64_CONTEXT_EXTENDED_REGISTERS) == WOW64_CONTEXT_EXTENDED_REGISTERS))
-    {
-        ContextFlags |= CONTEXT_FLOATING_POINT;
-    }
-
-    return ContextFlags;
-}
-
 /*
  * Build the native context of 32-bit code from its 32-bit context. Only
  * the floating point state the 32-bit context carries is taken over: the
@@ -1001,6 +977,16 @@ Wow64DispatchSystemService(ULONG syscallNum,
             
 #ifdef _M_ARM64
             Fex.ThreadTerm(hThread ? hThread : NtCurrentThread(), uCode);
+#else
+            /* The thread ends here: free its CPU area */
+            if (!hThread || hThread == NtCurrentThread())
+            {
+                PVOID Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
+
+                NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED] = NULL;
+                if (Cpu)
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, Cpu);
+            }
 #endif
             status = NtTerminateThread(hThread, uCode);
             break;
@@ -1319,33 +1305,24 @@ wow64_NtSuspendThread(UINT* pArgs)
 }
 
 #ifndef _M_ARM64
+/*
+ * A 32-bit caller gets the 32-bit context of a 32-bit thread: the one it runs
+ * with, or while it is in a system call, the one it left (the kernel reads
+ * that from the thread's CPU area), as on Windows.
+ */
 NTSTATUS
 NTAPI
 wow64_NtGetContextThread(UINT *pArgs)
 {
-    CONTEXT Context64;
-    PI386_CONTEXT pContext32;
-    NTSTATUS Status;
-    
-    ULONG ContextFlags32;
-
     HANDLE hThread = get_handle(&pArgs);
-    pContext32 = get_ptr(&pArgs);
+    PI386_CONTEXT pContext32 = get_ptr(&pArgs);
 
-    ContextFlags32 = pContext32->ContextFlags;
-    RtlZeroMemory(&Context64, sizeof(Context64));
-    Context64.ContextFlags = Wow64ContextFlags32To64(ContextFlags32);
-
-    Status = NtGetContextThread(hThread, &Context64);
-    if (!NT_SUCCESS(Status))
-    {
-        return Status;
-    }
-
-    Wow64CopyContext64To32(pContext32, &Context64);
-    /* The caller gets the parts it asked for */
-    pContext32->ContextFlags = ContextFlags32;
-    return STATUS_SUCCESS;
+    C_ASSERT(sizeof(I386_CONTEXT) == sizeof(WOW64_CONTEXT));
+    return NtQueryInformationThread(hThread,
+                                    ThreadWow64Context,
+                                    pContext32,
+                                    sizeof(*pContext32),
+                                    NULL);
 }
 
 #endif
@@ -1608,6 +1585,34 @@ wow64_NtSetInformationThread(UINT* pArgs)
     }
 }
 
+/*
+ * The 32-bit state the thread's current system call left, see srasm.S.
+ * On ARM64 the CPU area belongs to the FEX emulator.
+ */
+static
+VOID
+Wow64SaveCpuContext(PI386_CONTEXT Context)
+{
+#ifndef _M_ARM64
+    PWOW64_CPU_AREA Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
+
+    if (Cpu)
+        RtlCopyMemory(Context, &Cpu->Context, sizeof(*Context));
+#endif
+}
+
+static
+VOID
+Wow64RestoreCpuContext(const I386_CONTEXT *Context)
+{
+#ifndef _M_ARM64
+    PWOW64_CPU_AREA Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
+
+    if (Cpu)
+        RtlCopyMemory(&Cpu->Context, Context, sizeof(*Context));
+#endif
+}
+
 BOOL
 WINAPI
 DllMain(HANDLE hDll,
@@ -1635,7 +1640,12 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
 {    
     USER_CALLBACK_FRAME frame;
     ULONG Args64[2];
+    I386_CONTEXT Saved32;
     
+    /* The callback's own system calls overwrite the 32-bit state this
+       thread's system call left; it is still in that call afterwards */
+    Wow64SaveCpuContext(&Saved32);
+
     Args64[0] = PtrToUlong(pArgs);
     Args64[1] = nArgLen;
     
@@ -1671,6 +1681,7 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
    
     NtCurrentTeb()->TlsSlots[WOW64_TLS_USERCALLBACKDATA] = frame.prev_frame;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = frame.temp_list;
+    Wow64RestoreCpuContext(&Saved32);
     return frame.status;
 }
 
@@ -1685,7 +1696,9 @@ Wow64CallApc32(ULONG Routine, ULONG Arg1, ULONG Arg2, ULONG Arg3)
 {
     PVOID TempList = NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST];
     ULONG Args[3];
+    I386_CONTEXT Saved32;
 
+    Wow64SaveCpuContext(&Saved32);
     Args[0] = Arg1;
     Args[1] = Arg2;
     Args[2] = Arg3;
@@ -1694,6 +1707,7 @@ Wow64CallApc32(ULONG Routine, ULONG Arg1, ULONG Arg2, ULONG Arg3)
     Wow64CallFunction32(Routine, Args, 3);
     Wow64FreeTempData();
     NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = TempList;
+    Wow64RestoreCpuContext(&Saved32);
 }
 
 /* The native routine of a plain 32-bit APC, see apc_32to64() */
@@ -2044,6 +2058,7 @@ Wow64InitThread(PCONTEXT pContext)
     PTEB32 WowTeb = NULL;
     PPEB32 WowPeb = NULL;
     PTEB Teb = NtCurrentTeb();
+    PWOW64_CPU_AREA Cpu;
 
     /* The kernel puts the TEB32 on the first page after the native TEB */
     WowTeb = PS_GET_TEB32_FROM_TEB(Teb);
@@ -2087,6 +2102,13 @@ Wow64InitThread(PCONTEXT pContext)
     SetupFs(0x0053);
     ASSERT(__readfsdword(FIELD_OFFSET(NT_TIB32, Self)) == PtrToUlong(WowTeb));
     DPRINT1("WOW64: FS loaded with selector 0x53, TEB32=%p\n", WowTeb);
+
+    /* The CPU area GetThreadContext reads the 32-bit state from */
+    Cpu = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Cpu));
+    ASSERT(Cpu);
+    if (Cpu)
+        Cpu->Machine = IMAGE_FILE_MACHINE_I386;
+    NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED] = Cpu;
 
     /* Initialize WOW64 TLS entries in the 64-bit TEB */
     NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = NULL;
