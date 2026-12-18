@@ -10,10 +10,41 @@
 #include <stdlib.h>
 
 
-BOOL hash_file(LPCWSTR Filename)
+static const struct
+{
+    LPCWSTR Name;
+    ALG_ID AlgId;
+} HashAlgorithms[] = {
+    { L"MD2", CALG_MD2 },
+    { L"MD4", CALG_MD4 },
+    { L"MD5", CALG_MD5 },
+    { L"SHA1", CALG_SHA1 },
+    { L"SHA256", CALG_SHA_256 },
+    { L"SHA384", CALG_SHA_384 },
+    { L"SHA512", CALG_SHA_512 },
+};
+
+BOOL hash_file(LPCWSTR Filename, LPCWSTR Algorithm)
 {
     HCRYPTPROV hProv;
     BOOL bSuccess = FALSE;
+    size_t Alg = 3; /* SHA1 when no algorithm is given */
+
+    if (Algorithm)
+    {
+        for (Alg = 0; Alg < RTL_NUMBER_OF(HashAlgorithms); ++Alg)
+        {
+            if (!_wcsicmp(HashAlgorithms[Alg].Name, Algorithm))
+                break;
+        }
+
+        if (Alg == RTL_NUMBER_OF(HashAlgorithms))
+        {
+            ConPrintf(StdOut, L"CertUtil: -hashfile command FAILED: 0x%08x (NTE_BAD_ALGID)\n", NTE_BAD_ALGID);
+            ConPrintf(StdOut, L"CertUtil: Invalid algorithm specified.\n");
+            return bSuccess;
+        }
+    }
 
     HANDLE hFile = CreateFileW(Filename, GENERIC_READ, FILE_SHARE_READ, NULL,
                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
@@ -24,11 +55,12 @@ BOOL hash_file(LPCWSTR Filename)
         return bSuccess;
     }
 
-    if (CryptAcquireContextW(&hProv, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT))
+    /* The AES provider has the SHA-2 hashes too */
+    if (CryptAcquireContextW(&hProv, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
     {
         HCRYPTHASH hHash;
 
-        if (CryptCreateHash(hProv, CALG_SHA1, 0, 0, &hHash))
+        if (CryptCreateHash(hProv, HashAlgorithms[Alg].AlgId, 0, 0, &hHash))
         {
             BYTE Buffer[2048];
             DWORD cbRead;
@@ -48,12 +80,12 @@ BOOL hash_file(LPCWSTR Filename)
 
             if (bSuccess)
             {
-                BYTE rgbHash[20];
+                BYTE rgbHash[64];
                 DWORD cbHash = sizeof(rgbHash), n;
 
                 if (CryptGetHashParam(hHash, HP_HASHVAL, rgbHash, &cbHash, 0))
                 {
-                    ConPrintf(StdOut, L"SHA1 hash of %s:\n", Filename);
+                    ConPrintf(StdOut, L"%s hash of %s:\n", HashAlgorithms[Alg].Name, Filename);
                     for (n = 0; n < cbHash; ++n)
                     {
                         ConPrintf(StdOut, L"%02x", rgbHash[n]);
