@@ -574,6 +574,10 @@ VOID
 NTAPI
 IopClearResourceConflictProblems(VOID);
 
+VOID
+PiRequestParentRebalance(
+    _In_ PDEVICE_NODE DeviceNode);
+
 BOOLEAN
 NTAPI
 IopReallocateDeviceResources(
