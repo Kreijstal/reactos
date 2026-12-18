@@ -2584,14 +2584,15 @@ static
 VOID
 ShowItemError(
     HWND hwndDlg,
-    DWORD LastError)
+    DWORD LastError,
+    BOOL Unattended)
 {
     LPWSTR ErrorMessage = NULL;
     WCHAR UnknownError[84];
     WCHAR Title[64];
 
     if (FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM,
-                       NULL, LastError, 0, ErrorMessage, 0, NULL) == 0)
+                       NULL, LastError, 0, (LPWSTR)&ErrorMessage, 0, NULL) == 0)
     {
         if (LoadStringW(hDllInstance, IDS_UNKNOWN_ERROR,
                         UnknownError,
@@ -2604,7 +2605,12 @@ ShowItemError(
         ErrorMessage = UnknownError;
     }
 
-    if (ErrorMessage != NULL)
+    /* An unattended setup has nobody to click the message away: log it */
+    if (ErrorMessage != NULL && Unattended)
+    {
+        LogItem(L"Error", ErrorMessage);
+    }
+    else if (ErrorMessage != NULL)
     {
         if (LoadStringW(hDllInstance, IDS_REACTOS_SETUP,
                         Title, ARRAYSIZE(Title)) == 0)
@@ -2627,7 +2633,8 @@ static
 VOID
 ShowStepError(
     HWND hwndDlg,
-    PREGISTRATIONNOTIFY RegistrationNotify)
+    PREGISTRATIONNOTIFY RegistrationNotify,
+    BOOL Unattended)
 {
     WCHAR ErrorMessage[128];
     WCHAR Title[64];
@@ -2648,7 +2655,15 @@ ShowStepError(
                        NULL);
     }
 
-    if (ErrorMessage[0] != L'\0')
+    /* An unattended setup has nobody to click the message away: log it,
+     * as Windows setup logs registration failures and goes on */
+    if (ErrorMessage[0] != L'\0' && Unattended)
+    {
+        LogItem(L"Error", L"%s: %s",
+                RegistrationNotify->CurrentItem ? RegistrationNotify->CurrentItem : L"",
+                ErrorMessage);
+    }
+    else if (ErrorMessage[0] != L'\0')
     {
         if (LoadStringW(hDllInstance, IDS_REACTOS_SETUP,
                         Title, ARRAYSIZE(Title)) == 0)
@@ -2745,7 +2760,7 @@ ProcessPageDlgProc(HWND hwndDlg,
             else
             {
                 SendDlgItemMessage(hwndDlg, IDC_CHECK1 + wParam, STM_SETIMAGE, IMAGE_ICON, (LPARAM)s_hCrossIcon);
-                ShowItemError(hwndDlg, (DWORD)lParam);
+                ShowItemError(hwndDlg, (DWORD)lParam, SetupData->UnattendSetup);
             }
             break;
 
@@ -2762,7 +2777,7 @@ ProcessPageDlgProc(HWND hwndDlg,
             SendDlgItemMessage(hwndDlg, IDC_PROCESSPROGRESS, PBM_SETPOS, RegistrationNotify->Progress, 0);
             if (RegistrationNotify->LastError != ERROR_SUCCESS)
             {
-                ShowStepError(hwndDlg, RegistrationNotify);
+                ShowStepError(hwndDlg, RegistrationNotify, SetupData->UnattendSetup);
             }
             break;
 

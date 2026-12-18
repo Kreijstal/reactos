@@ -757,14 +757,29 @@ RegisterTypeLibraries(
             SendMessage(pItemsData->hwndDlg, PM_STEP_START, 0, (LPARAM)pNotify);
         }
 
+        /* A library that cannot be loaded is reported through the step like
+         * a DLL that cannot be registered, and setup goes on */
         hmod = LoadLibraryW(szPath);
         if (hmod == NULL)
         {
-            FatalError("LoadLibraryW failed\n");
-            continue;
-        }
+            DWORD Error = GetLastError();
 
-        __wine_register_resources(hmod);
+            LogItem(L"Error", L"LoadLibraryW(%s) failed: %lu", szPath, Error);
+            if (pNotify)
+            {
+                pNotify->MessageID = IDS_LOADLIBRARY_FAILED;
+                pNotify->LastError = Error;
+            }
+        }
+        else
+        {
+            __wine_register_resources(hmod);
+            if (pNotify)
+            {
+                pNotify->MessageID = 0;
+                pNotify->LastError = ERROR_SUCCESS;
+            }
+        }
 
         if (pItemsData && pNotify)
         {
