@@ -3248,7 +3248,10 @@ RegNotifyChangeKeyValue(HKEY hKey,
                         HANDLE hEvent,
                         BOOL fAsynchronous)
 {
-    IO_STATUS_BLOCK IoStatusBlock;
+    /* An asynchronous request completes after we return: the kernel writes
+       its I/O status then, so it cannot be on our stack. Windows passes a
+       global one too; nobody reads it. */
+    static IO_STATUS_BLOCK IoStatusBlock;
     HANDLE KeyHandle;
     NTSTATUS Status;
     LONG ErrorCode = ERROR_SUCCESS;
