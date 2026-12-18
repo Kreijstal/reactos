@@ -188,7 +188,9 @@ Ndis6ImAppendBind(_In_ PCWSTR Device)
 }
 
 VOID
-Ndis6ImSeedTcpipRegistry(_In_ PCUNICODE_STRING DeviceName)
+Ndis6ImSeedTcpipRegistry(
+    _In_ PCUNICODE_STRING DeviceName,
+    _In_ BOOLEAN CreateClassKey)
 {
     static const WCHAR ClassBase[] =
         L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\";
@@ -211,23 +213,26 @@ Ndis6ImSeedTcpipRegistry(_In_ PCUNICODE_STRING DeviceName)
     RtlCopyMemory(Guid, &DeviceName->Buffer[gstart], glen * sizeof(WCHAR));
     Guid[glen] = L'\0';
 
-    RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls%04X", ClassBase,
-                        InterlockedIncrement(&InstanceSeq));
-    Key = Ndis6ImOpenKey(Path);
-    if (Key != NULL)
+    if (CreateClassKey)
     {
-        Ndis6ImSetSz(Key, L"DriverDesc", REG_SZ, L"ReactOS NDIS Virtual Miniport");
-        Ndis6ImSetSz(Key, L"NetCfgInstanceId", REG_SZ, Guid);
-        ZwClose(Key);
-    }
-    RtlStringCchCatW(Path, RTL_NUMBER_OF(Path), L"\\Linkage");
-    Key = Ndis6ImOpenKey(Path);
-    if (Key != NULL)
-    {
-        Ndis6ImSetSz(Key, L"RootDevice", REG_SZ, Guid);
-        Ndis6ImSetSz(Key, L"Export", REG_SZ, DeviceName->Buffer);
-        Ndis6ImSetSz(Key, L"UpperBind", REG_SZ, L"Tcpip");
-        ZwClose(Key);
+        RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls%04X", ClassBase,
+                            InterlockedIncrement(&InstanceSeq));
+        Key = Ndis6ImOpenKey(Path);
+        if (Key != NULL)
+        {
+            Ndis6ImSetSz(Key, L"DriverDesc", REG_SZ, L"ReactOS NDIS Virtual Miniport");
+            Ndis6ImSetSz(Key, L"NetCfgInstanceId", REG_SZ, Guid);
+            ZwClose(Key);
+        }
+        RtlStringCchCatW(Path, RTL_NUMBER_OF(Path), L"\\Linkage");
+        Key = Ndis6ImOpenKey(Path);
+        if (Key != NULL)
+        {
+            Ndis6ImSetSz(Key, L"RootDevice", REG_SZ, Guid);
+            Ndis6ImSetSz(Key, L"Export", REG_SZ, DeviceName->Buffer);
+            Ndis6ImSetSz(Key, L"UpperBind", REG_SZ, L"Tcpip");
+            ZwClose(Key);
+        }
     }
 
     RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls%ls", IfBase, Guid);
@@ -1107,7 +1112,8 @@ Ndis6CreateImInstance(
     _In_  PNDIS6_DRIVER_BLOCK DriverBlock,
     _In_  PCUNICODE_STRING    DeviceName,
     _In_  NDIS_HANDLE         DeviceContext,
-    _Out_ PLOGICAL_ADAPTER*   AdapterOut)
+    _Out_ PLOGICAL_ADAPTER*   AdapterOut,
+    _Out_ PBOOLEAN            SharesLowerName)
 {
     PLOGICAL_ADAPTER    Adapter;
     PNDIS6_ADAPTER_EXT  Ext;
@@ -1123,6 +1129,7 @@ Ndis6CreateImInstance(
         return NDIS_STATUS_INVALID_PARAMETER;
 
     *AdapterOut = NULL;
+    *SharesLowerName = FALSE;
 
     /* Duplicate the supplied (NUL-terminated) device name for the FDO. */
     if (!RtlCreateUnicodeString(&AdapterName, DeviceName->Buffer))
@@ -1131,6 +1138,20 @@ Ndis6CreateImInstance(
     Status = IoCreateDevice(DriverBlock->DriverObject, sizeof(LOGICAL_ADAPTER),
                             &AdapterName, FILE_DEVICE_PHYSICAL_NETCARD, 0, FALSE,
                             &Fdo);
+    if (Status == STATUS_OBJECT_NAME_COLLISION && MiniLocateDevice(&AdapterName) != NULL)
+    {
+        /* The instance takes over the name of the adapter below it: nwifi
+         * presents a native 802.11 miniport to protocols as 802.3 under the
+         * miniport's own NetCfgInstanceId, as the Native Wi-Fi filter does on
+         * Windows, so the interface keeps the adapter's identity (connection
+         * name, Tcpip interface key).  The device object name stays with the
+         * adapter below; MiniLocateDevice prefers this instance by medium. */
+        Status = IoCreateDevice(DriverBlock->DriverObject, sizeof(LOGICAL_ADAPTER),
+                                NULL, FILE_DEVICE_PHYSICAL_NETCARD, 0, FALSE,
+                                &Fdo);
+        if (NT_SUCCESS(Status))
+            *SharesLowerName = TRUE;
+    }
     if (!NT_SUCCESS(Status))
     {
         Ndis6FreeAdapterName(&AdapterName);
@@ -1378,13 +1399,16 @@ Ndis6InitializeImDeviceInstance(
     PLOGICAL_ADAPTER   Adapter = NULL;
     PNDIS6_ADAPTER_EXT Ext;
     NDIS_STATUS        Status;
+    BOOLEAN            SharesLowerName;
     extern VOID Ndis6BindAllProtocolsToAdapter(PLOGICAL_ADAPTER);
 
-    Status = Ndis6CreateImInstance(DriverBlock, DeviceName, DeviceContext, &Adapter);
+    Status = Ndis6CreateImInstance(DriverBlock, DeviceName, DeviceContext, &Adapter,
+                                   &SharesLowerName);
     if (Status != NDIS_STATUS_SUCCESS)
         return Status;
 
-    Ndis6ImSeedTcpipRegistry(DeviceName);
+    /* An instance under the adapter's own name has its class key already */
+    Ndis6ImSeedTcpipRegistry(DeviceName, !SharesLowerName);
 
     Status = Ndis6CallMiniportInitializeEx(Adapter);
     if (Status != NDIS_STATUS_SUCCESS)
