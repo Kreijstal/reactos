@@ -25,6 +25,7 @@
 #include "ar9003_eeprom_min.h"
 #include "eeprom_ar9287.h"
 #include "../nfcal.h"
+#include "../ani.h"
 #include "hw_info.h"
 
 /* Neither baseband register map is included here: ar9002_phy.h and
@@ -511,6 +512,10 @@ bool ar9287_hw_eeprom_restore(struct ath_hw *ah);  /* eeprom_ar9287.c */
  * history (../nfcal.h). */
 void ar9003_hw_set_nf_limits(struct ath_hw *ah);
 bool ar9485_hw_nfcal_periodic(_Inout_ void *hwctx, _Inout_ PAR9485_NFCAL cal);
+
+/* hw_ani.c: adaptive noise immunity over the miniport's levels (../ani.h). */
+bool ar9485_hw_ani_start(_Inout_ void *hwctx, _Inout_ PAR9485_ANI ani);
+void ar9485_hw_ani_monitor(_Inout_ void *hwctx, _Inout_ PAR9485_ANI ani);
 
 /* Fill *info from an initialised context (hw_reset.c). */
 bool ar9485_hw_query_info(_In_ void *hwctx, _Out_ PAR9485_HW_INFO info);

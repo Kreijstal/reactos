@@ -48,6 +48,7 @@
 #include "dot11frame.h"
 #include "linkmon.h"
 #include "nfcal.h"
+#include "ani.h"
 #include "tkiprx.h"
 #include <reactos/nwifi_sae.h>
 #include "chipcmd.h"
@@ -421,6 +422,15 @@ typedef struct _AR9485_ADAPTER
     AR9485_NFCAL            NfCal;
     ULONG64                 LastLongCal;
 
+    /*
+     * Adaptive noise immunity levels (ani.h) and when ANI last polled.  Like
+     * the NF history they outlive the bring-ups that zero the hardware
+     * context.  The chip worker owns them; the receive path only feeds the
+     * beacon RSSI.
+     */
+    AR9485_ANI              Ani;
+    ULONG64                 LastAniPoll;
+
     /* Shadow of the hardware key cache. */
     BOOLEAN                 PairwiseKeyValid;
     /* Next CCMP packet number for the pairwise key.  ath9k hardware does
@@ -507,6 +517,9 @@ bool ar9485_hw_query_info(void *hwctx, PAR9485_HW_INFO info);
 void ar9485_hw_set_serialize_lock(void *hwctx, KSPIN_LOCK *lock);
 /* ath9k/hw_calib.c: one long noise-floor calibration pass (nfcal.h). */
 bool ar9485_hw_nfcal_periodic(void *hwctx, PAR9485_NFCAL cal);
+/* ath9k/hw_ani.c: adaptive noise immunity (ani.h). */
+bool ar9485_hw_ani_start(void *hwctx, PAR9485_ANI ani);
+void ar9485_hw_ani_monitor(void *hwctx, PAR9485_ANI ani);
 
 NDIS_STATUS AR9485InitializeReceiver(_In_ PAR9485_ADAPTER Adapter);
 VOID AR9485ShutdownReceiver(_In_ PAR9485_ADAPTER Adapter);

@@ -1577,6 +1577,10 @@ AR9485DoConnect(_In_ PAR9485_ADAPTER Adapter)
     /* The bring-up just measured the noise floor; the first long
      * calibration reads it one interval from now. */
     Adapter->LastLongCal = KeQueryInterruptTime();
+    /* ath9k_hw_startpcureceive(): the MIB counters and the immunity levels
+     * for the link, over the initvals the join's bring-up just wrote. */
+    ar9485_hw_ani_start(Adapter->HwContext, &Adapter->Ani);
+    Adapter->LastAniPoll = Adapter->LastLongCal;
     Adapter->MlmeState = AR9485MlmeAssociated;
 
     DPRINT1("AR9485: associated with %02x:%02x:%02x:%02x:%02x:%02x, AID %u\n",
@@ -1717,6 +1721,34 @@ AR9485LongCalibration(_In_ PAR9485_ADAPTER Adapter)
     }
 }
 
+/*
+ * ath_ani_calibrate()'s ANI check, while associated: every
+ * AR9485_ANI_POLL_MS, read the OFDM/CCK timing-error counters and move the
+ * immunity level (ath9k/hw_ani.c).  Without it the detector thresholds stay
+ * the initvals' quiet-channel ones however noisy the air is (#338).
+ */
+static VOID
+AR9485AniPoll(_In_ PAR9485_ADAPTER Adapter)
+{
+    PAR9485_ANI Ani = &Adapter->Ani;
+    ULONG64 Now = KeQueryInterruptTime();
+    UCHAR Ofdm = Ani->OfdmLevel, Cck = Ani->CckLevel;
+
+    if (Now - Adapter->LastAniPoll < (ULONG64)AR9485_ANI_POLL_MS * 10000ULL)
+        return;
+    Adapter->LastAniPoll = Now;
+
+    ar9485_hw_ani_monitor(Adapter->HwContext, Ani);
+
+    if (Ani->OfdmLevel != Ofdm || Ani->CckLevel != Cck)
+    {
+        DPRINT1("AR9485: ani ofdm %u->%u cck %u->%u (ofdm %u/s cck %u/s, "
+                "beacon rssi %d)\n",
+                Ofdm, Ani->OfdmLevel, Cck, Ani->CckLevel,
+                Ani->LastOfdmRate, Ani->LastCckRate, Ani->BeaconRssi);
+    }
+}
+
 /* ================================================================== *
  *  The chip worker
  * ================================================================== */
@@ -1820,7 +1852,10 @@ AR9485ChipWorker(_In_ PVOID Context)
             {
                 AR9485MonitorLink(Adapter);
                 if (Adapter->MlmeState == AR9485MlmeAssociated)
+                {
                     AR9485LongCalibration(Adapter);
+                    AR9485AniPoll(Adapter);
+                }
             }
         }
 

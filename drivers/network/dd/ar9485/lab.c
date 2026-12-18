@@ -647,6 +647,18 @@ LabFillLinkStatus(_Out_ PAR9485LAB_LINK_STATUS S)
     S->NfCalLoadTimeouts = A->NfCal.LoadTimeouts;
     S->NfLastReading = A->NfCal.LastReading;
     S->NfLastLoaded = A->NfCal.LastLoaded;
+    S->AniOfdmLevel = A->Ani.OfdmLevel;
+    S->AniCckLevel = A->Ani.CckLevel;
+    S->AniPolls = A->Ani.Polls;
+    S->AniOfdmErrs = A->Ani.OfdmErrs;
+    S->AniCckErrs = A->Ani.CckErrs;
+    S->AniOfdmRaises = A->Ani.OfdmRaises;
+    S->AniCckRaises = A->Ani.CckRaises;
+    S->AniLowers = A->Ani.Lowers;
+    S->AniListenNegative = A->Ani.ListenNegative;
+    S->AniLastOfdmRate = A->Ani.LastOfdmRate;
+    S->AniLastCckRate = A->Ani.LastCckRate;
+    S->AniBeaconRssi = A->Ani.BeaconRssi;
 }
 
 static NTSTATUS
