@@ -1315,7 +1315,7 @@
 @ stdcall -version=0x600+ -arch=x86_64 RtlWow64GetThreadContext(ptr ptr)
 @ stdcall -stub -version=0x600+ -arch=x86_64 RtlWow64LogMessageInEventLogger(long long long)
 @ stdcall -version=0x600+ -arch=x86_64 RtlWow64SetThreadContext(ptr ptr)
-@ stdcall -stub -version=0x600+ -arch=x86_64 RtlWow64SuspendThread(long long)
+@ stdcall -version=0x600+ -arch=x86_64 RtlWow64SuspendThread(ptr ptr)
 @ stdcall RtlWriteMemoryStream(ptr ptr long ptr)
 @ stdcall RtlWriteRegistryValue(long ptr ptr long ptr long)
 @ stdcall RtlZeroHeap(ptr long)

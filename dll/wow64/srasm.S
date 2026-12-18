@@ -198,6 +198,20 @@ KiWow64ScSaved:
                                            (and by the syscall inside it, which uses r10) */
     call Wow64SystemServiceEx           /* eax = NTSTATUS */
     mov rsp, [rsp + 40]                 /* restore the 32-bit stack pointer */
+
+    /*
+     * A context set for this thread while it was in the call (SetThreadContext,
+     * the kernel's ThreadWow64Context) is in the CPU area with
+     * WOW64_CPURESERVED_FLAG_RESET_STATE: go on with that instead, as on
+     * Windows.
+     */
+    mov r11, qword ptr gs:[HEX(30)]     /* native TEB */
+    mov r11, qword ptr [r11 + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
+    test r11, r11
+    jz KiWow64ScReturn
+    test word ptr [r11], 1              /* Flags & RESET_STATE */
+    jnz KiWow64ScReset
+KiWow64ScReturn:
     lea r11, [rip + KiWow64ScBack32]
     sub rsp, 8                          /* scratch far-return frame below guest ret */
     mov dword ptr [rsp], r11d           /* offset: KiWow64ScBack32 (below 4 GB) */
@@ -206,5 +220,31 @@ KiWow64ScSaved:
 KiWow64ScBack32:
     /* 32-bit (CS=0x23): eax=NTSTATUS, [esp]=guest return addr */
     .byte HEX(0C3)                      /* ret -> back to the 32-bit caller */
+
+KiWow64ScReset:
+    /* 64-bit, rsp = the 32-bit stack pointer, r11 = the CPU area */
+    and word ptr [r11], HEX(0FFFE)
+    test dword ptr [r11 + 4], HEX(20)   /* CONTEXT_EXTENDED_REGISTERS */
+    jz KiWow64ScResetInteger
+    and dword ptr [r11 + 4], HEX(0FFFFFFDF)
+    fxrstor [r11 + 4 + HEX(CC)]         /* ExtendedRegisters, 16-byte aligned */
+KiWow64ScResetInteger:
+    /* iretq frame into 32-bit code at the new Eip/Esp/EFlags */
+    push HEX(2B)                        /* SS */
+    mov eax, dword ptr [r11 + 4 + HEX(C4)]
+    push rax                            /* Esp */
+    mov eax, dword ptr [r11 + 4 + HEX(C0)]
+    push rax                            /* EFlags */
+    push HEX(23)                        /* CS */
+    mov eax, dword ptr [r11 + 4 + HEX(B8)]
+    push rax                            /* Eip */
+    mov edi, dword ptr [r11 + 4 + HEX(9C)]
+    mov esi, dword ptr [r11 + 4 + HEX(A0)]
+    mov ebx, dword ptr [r11 + 4 + HEX(A4)]
+    mov edx, dword ptr [r11 + 4 + HEX(A8)]
+    mov ecx, dword ptr [r11 + 4 + HEX(AC)]
+    mov ebp, dword ptr [r11 + 4 + HEX(B4)]
+    mov eax, dword ptr [r11 + 4 + HEX(B0)]
+    iretq
 
 END

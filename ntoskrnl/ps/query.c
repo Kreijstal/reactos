@@ -3201,8 +3201,9 @@ PspWow64ContextToContext(
         Context->ContextFlags |= CONTEXT_CONTROL;
         Context->Rip = Wow64Context->Eip;
         Context->Rsp = Wow64Context->Esp;
-        Context->SegCs = Wow64Context->SegCs;
-        Context->SegSs = Wow64Context->SegSs;
+        /* 32-bit code runs with these selectors only */
+        Context->SegCs = KGDT64_R3_CMCODE | RPL_MASK;
+        Context->SegSs = KGDT64_R3_DATA | RPL_MASK;
         Context->EFlags = Wow64Context->EFlags;
     }
 
@@ -3335,7 +3336,101 @@ PspGetWow64SavedContext(
         Wow64Context->SegGs = Saved.SegGs;
     }
 
+    /* A floating point state set while in the call, not loaded yet */
+    if ((Saved.ContextFlags & WOW64_CONTEXT_EXTENDED_REGISTERS) == WOW64_CONTEXT_EXTENDED_REGISTERS)
+    {
+        if (Wow64Flags & (WOW64_CONTEXT_FLOATING_POINT & 0xffff))
+            PspFxSaveToWow64Fpu(&Wow64Context->FloatSave, (PXMM_SAVE_AREA32)Saved.ExtendedRegisters);
+        if (Wow64Flags & (WOW64_CONTEXT_EXTENDED_REGISTERS & 0xffff))
+            RtlCopyMemory(Wow64Context->ExtendedRegisters, Saved.ExtendedRegisters,
+                          sizeof(Saved.ExtendedRegisters));
+    }
+
     return TRUE;
+}
+
+/* WOW64_CPURESERVED.Flags: the 32-bit context in the CPU area was changed */
+#define PSP_WOW64_CPURESERVED_FLAG_RESET_STATE 1
+
+/*
+ * Set the 32-bit state of a WoW64 thread that is in 64-bit code (a system
+ * call): it goes to the thread's CPU area with the RESET_STATE flag, and
+ * KiWow64SystemCall32 (wow64.dll) loads it when the call returns, as on
+ * Windows. FxSave, if given, is the new x87/SSE state. Returns FALSE if the
+ * thread has no CPU area yet: it has not run any 32-bit code.
+ */
+static BOOLEAN
+PspSetWow64SavedContext(
+    _In_ PETHREAD Thread,
+    _In_ const WOW64_CONTEXT *Wow64Context,
+    _In_opt_ const XMM_SAVE_AREA32 *FxSave)
+{
+    struct
+    {
+        USHORT Flags;
+        USHORT Machine;
+        WOW64_CONTEXT Context;
+    } *CpuArea;
+    ULONG Flags = Wow64Context->ContextFlags & 0xffff;
+    PTEB Teb = Thread->Tcb.Teb;
+    KAPC_STATE ApcState;
+    BOOLEAN Done = FALSE;
+
+    if (!Teb)
+        return FALSE;
+
+    KeStackAttachProcess(&THREAD_TO_PROCESS(Thread)->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        ProbeForRead(&Teb->TlsSlots[1], sizeof(PVOID), sizeof(PVOID));
+        CpuArea = Teb->TlsSlots[1];
+        if (CpuArea)
+        {
+            ProbeForWrite(CpuArea, sizeof(*CpuArea), sizeof(ULONG));
+            if (CpuArea->Machine == IMAGE_FILE_MACHINE_I386 &&
+                (CpuArea->Context.ContextFlags & WOW64_CONTEXT_i386) == WOW64_CONTEXT_i386)
+            {
+                if (Flags & WOW64_CONTEXT_CONTROL)
+                {
+                    CpuArea->Context.Eip = Wow64Context->Eip;
+                    CpuArea->Context.Esp = Wow64Context->Esp;
+                    CpuArea->Context.Ebp = Wow64Context->Ebp;
+                    CpuArea->Context.EFlags = (Wow64Context->EFlags & EFLAGS_USER_SANITIZE) |
+                                              EFLAGS_INTERRUPT_MASK;
+                }
+
+                if (Flags & WOW64_CONTEXT_INTEGER)
+                {
+                    CpuArea->Context.Eax = Wow64Context->Eax;
+                    CpuArea->Context.Ebx = Wow64Context->Ebx;
+                    CpuArea->Context.Ecx = Wow64Context->Ecx;
+                    CpuArea->Context.Edx = Wow64Context->Edx;
+                    CpuArea->Context.Esi = Wow64Context->Esi;
+                    CpuArea->Context.Edi = Wow64Context->Edi;
+                    CpuArea->Context.Ebp = Wow64Context->Ebp;
+                }
+
+                /* The selectors of 32-bit code are fixed (CS 0x23, FS 0x53...) */
+
+                if (FxSave)
+                {
+                    RtlCopyMemory(CpuArea->Context.ExtendedRegisters, FxSave, sizeof(*FxSave));
+                    CpuArea->Context.ContextFlags |= WOW64_CONTEXT_EXTENDED_REGISTERS;
+                }
+
+                CpuArea->Flags |= PSP_WOW64_CPURESERVED_FLAG_RESET_STATE;
+                Done = TRUE;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Done = FALSE;
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+
+    return Done;
 }
 
 static VOID
@@ -3523,22 +3618,42 @@ NtSetInformationThread(
             else
             {
                 RtlZeroMemory(&NativeContext, sizeof(NativeContext));
-                NativeContext.ContextFlags = CONTEXT_CONTROL;
+                NativeContext.ContextFlags = CONTEXT_CONTROL | CONTEXT_FLOATING_POINT;
                 Status = PspGetContextThreadInternal(Thread,
                                                      &NativeContext,
                                                      KernelMode,
                                                      UserMode);
                 if (NT_SUCCESS(Status))
                 {
+                    PXMM_SAVE_AREA32 FxSave = NULL;
+
                     PspWow64ContextToContext(&Context, &Wow64Context);
+
+                    /* The x87 part alone replaces that of the current state */
+                    if ((Wow64Context.ContextFlags & WOW64_CONTEXT_EXTENDED_REGISTERS) ==
+                        WOW64_CONTEXT_EXTENDED_REGISTERS)
+                    {
+                        FxSave = &Context.FltSave;
+                    }
+                    else if ((Wow64Context.ContextFlags & WOW64_CONTEXT_FLOATING_POINT) ==
+                             WOW64_CONTEXT_FLOATING_POINT)
+                    {
+                        FxSave = &Context.FltSave;
+                        RtlCopyMemory(FxSave, &NativeContext.FltSave, sizeof(*FxSave));
+                        PspWow64FpuToFxSave(FxSave, &Wow64Context.FloatSave);
+                    }
+
                     if (NativeContext.SegCs == (KGDT64_R3_CODE | RPL_MASK))
                     {
+                        /* In 64-bit code: the thread is in a system call. Its
+                           32-bit state is in the CPU area until the call returns.
+                           Without one it has not run 32-bit code yet. */
+                        PspSetWow64SavedContext(Thread, &Wow64Context, FxSave);
                         Context.ContextFlags &= CONTEXT_AMD64 |
                                                 CONTEXT_DEBUG_REGISTERS;
                     }
 
-                    if ((Context.ContextFlags & CONTEXT_DEBUG_REGISTERS) ==
-                        CONTEXT_DEBUG_REGISTERS)
+                    if (Context.ContextFlags & ~CONTEXT_AMD64)
                         Status = PspSetContextThreadInternal(Thread,
                                                             &Context,
                                                             KernelMode,

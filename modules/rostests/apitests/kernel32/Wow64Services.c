@@ -576,6 +576,158 @@ static void Test_ThreadContext(void)
     CloseHandle(Thread);
 }
 
+static volatile ULONG_PTR SetContextValue;
+
+/* The new Eip of a thread: the value comes in ecx (rcx on amd64) */
+static void __fastcall SetContextTarget(ULONG_PTR Value)
+{
+    SetContextValue = Value;
+    ExitThread((DWORD)Value);
+}
+
+/* Send a suspended thread to SetContextTarget(Value) on a stack below its own */
+static void SetContextToTarget(HANDLE Thread, ULONG_PTR Value, PCSTR What)
+{
+    CONTEXT Context;
+
+    ZeroMemory(&Context, sizeof(Context));
+    Context.ContextFlags = CONTEXT_FULL;
+    ok(GetThreadContext(Thread, &Context), "%s: GetThreadContext failed: %lu\n", What, GetLastError());
+#if defined(_M_IX86)
+    Context.Eip = (ULONG_PTR)SetContextTarget;
+    Context.Ecx = Value;
+    Context.Esp = ((Context.Esp - 0x400) & ~15) - sizeof(PVOID);
+#elif defined(_M_AMD64)
+    Context.Rip = (ULONG_PTR)SetContextTarget;
+    Context.Rcx = Value;
+    Context.Rsp = ((Context.Rsp - 0x400) & ~15) - sizeof(PVOID);
+#endif
+    ok(SetThreadContext(Thread, &Context), "%s: SetThreadContext failed: %lu\n", What, GetLastError());
+}
+
+/* The registers of a thread in a system call and in its own code are set */
+static void Test_SetThreadContext(void)
+{
+    CONTEXT Context;
+    HANDLE Thread;
+    DWORD Code;
+
+#if !defined(_M_IX86) && !defined(_M_AMD64)
+    skip("No x86 context\n");
+    return;
+#endif
+
+    /* Waiting: the new context takes over when the wait ends */
+    SetContextValue = 0;
+    ContextEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Thread = CreateThread(NULL, 0, WaitingThread, NULL, 0, NULL);
+    ok(ContextEvent && Thread, "CreateEvent/CreateThread failed: %lu\n", GetLastError());
+    if (!ContextEvent || !Thread)
+        return;
+    Sleep(200);
+    ok_int(SuspendThread(Thread), 0);
+    SetContextToTarget(Thread, 0x1234, "waiting");
+
+    /* A second read gives what was set */
+    ZeroMemory(&Context, sizeof(Context));
+    Context.ContextFlags = CONTEXT_FULL;
+    ok_int(GetThreadContext(Thread, &Context), TRUE);
+#if defined(_M_IX86)
+    ok(Context.Eip == (ULONG_PTR)SetContextTarget, "waiting: Eip %lx\n", Context.Eip);
+    ok(Context.Ecx == 0x1234, "waiting: Ecx %lx\n", Context.Ecx);
+#elif defined(_M_AMD64)
+    ok(Context.Rip == (ULONG_PTR)SetContextTarget, "waiting: Rip %p\n", (PVOID)Context.Rip);
+    ok(Context.Rcx == 0x1234, "waiting: Rcx %p\n", (PVOID)Context.Rcx);
+#endif
+    ResumeThread(Thread);
+    SetEvent(ContextEvent);
+    ok_int(WaitForSingleObject(Thread, 5000), WAIT_OBJECT_0);
+    ok(GetExitCodeThread(Thread, &Code) && Code == 0x1234, "waiting: exit code 0x%lx\n", Code);
+    ok(SetContextValue == 0x1234, "waiting: value 0x%lx\n", (ULONG)SetContextValue);
+    CloseHandle(Thread);
+    CloseHandle(ContextEvent);
+
+    /* Running its own code */
+    SetContextValue = 0;
+    SpinStop = 0;
+    Thread = CreateThread(NULL, 0, SpinningThread, NULL, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!Thread)
+        return;
+    Sleep(200);
+    ok_int(SuspendThread(Thread), 0);
+    SetContextToTarget(Thread, 0x5678, "spinning");
+    ResumeThread(Thread);
+    if (WaitForSingleObject(Thread, 5000) != WAIT_OBJECT_0)
+    {
+        ok(0, "spinning: the thread did not take the new context\n");
+        SpinStop = 1;
+        WaitForSingleObject(Thread, 5000);
+    }
+    ok(GetExitCodeThread(Thread, &Code) && Code == 0x5678, "spinning: exit code 0x%lx\n", Code);
+    ok(SetContextValue == 0x5678, "spinning: value 0x%lx\n", (ULONG)SetContextValue);
+    CloseHandle(Thread);
+}
+
+/*
+ * A 64-bit process sets the 32-bit context of a thread of a 32-bit process
+ * that is in a system call (Wow64SetThreadContext): it reads back what it set.
+ */
+typedef BOOL (WINAPI *PFN_Wow64ThreadContext)(HANDLE, PWOW64_CONTEXT);
+typedef DWORD (WINAPI *PFN_Wow64SuspendThread)(HANDLE);
+static void Test_Wow64SetThreadContext(void)
+{
+#ifdef _WIN64
+    PFN_Wow64ThreadContext pWow64GetThreadContext =
+        (PFN_Wow64ThreadContext)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "Wow64GetThreadContext");
+    PFN_Wow64ThreadContext pWow64SetThreadContext =
+        (PFN_Wow64ThreadContext)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "Wow64SetThreadContext");
+    PFN_Wow64SuspendThread pWow64SuspendThread =
+        (PFN_Wow64SuspendThread)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "Wow64SuspendThread");
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    WOW64_CONTEXT Context;
+    WCHAR Path[MAX_PATH];
+    ULONG Eip;
+
+    if (!pWow64GetThreadContext || !pWow64SetThreadContext || !pWow64SuspendThread)
+    {
+        ok(GetNTVersion() < _WIN32_WINNT_VISTA, "No Wow64Get/SetThreadContext\n");
+        return;
+    }
+    GetSystemWow64DirectoryW(Path, _countof(Path));
+    StringCchCatW(Path, _countof(Path), L"\\cmd.exe");
+    /* Waits for console input in a system call */
+    if (!CreateProcessW(Path, NULL, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi))
+    {
+        ok(0, "CreateProcess(%ls) failed: %lu\n", Path, GetLastError());
+        return;
+    }
+    Sleep(2000);
+    ok(pWow64SuspendThread(pi.hThread) != (DWORD)-1, "Wow64SuspendThread failed: %lu\n", GetLastError());
+    ZeroMemory(&Context, sizeof(Context));
+    Context.ContextFlags = WOW64_CONTEXT_FULL;
+    ok(pWow64GetThreadContext(pi.hThread, &Context), "Wow64GetThreadContext failed: %lu\n", GetLastError());
+    ok(Context.SegCs == 0x23, "SegCs 0x%lx\n", Context.SegCs);
+    Eip = Context.Eip;
+    Context.Eip = Eip + 1;
+    Context.Ebx = 0x12345678;
+    Context.Esi = 0x9abcdef0;
+    ok(pWow64SetThreadContext(pi.hThread, &Context), "Wow64SetThreadContext failed: %lu\n", GetLastError());
+    ZeroMemory(&Context, sizeof(Context));
+    Context.ContextFlags = WOW64_CONTEXT_FULL;
+    ok(pWow64GetThreadContext(pi.hThread, &Context), "Wow64GetThreadContext failed: %lu\n", GetLastError());
+    ok(Context.Eip == Eip + 1, "Eip 0x%lx, expected 0x%lx\n", Context.Eip, Eip + 1);
+    ok(Context.Ebx == 0x12345678, "Ebx 0x%lx\n", Context.Ebx);
+    ok(Context.Esi == 0x9abcdef0, "Esi 0x%lx\n", Context.Esi);
+
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 5000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+#endif
+}
+
 typedef NTSTATUS (NTAPI *PFN_NtQuerySystemInformationEx)(ULONG, PVOID, ULONG, PVOID, ULONG, PULONG);
 
 /* The processor relationships come in this process' own layout */
@@ -802,6 +954,8 @@ START_TEST(Wow64Services)
     Test_RegistryView();
     Test_Environment();
     Test_ThreadContext();
+    Test_SetThreadContext();
+    Test_Wow64SetThreadContext();
     Test_LogicalProcessorInformationEx();
     Test_MemoryStatus();
     Test_IoStatusBlock();

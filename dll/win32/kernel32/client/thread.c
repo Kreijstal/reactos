@@ -560,6 +560,73 @@ SetThreadContext(IN HANDLE hThread,
     return TRUE;
 }
 
+#ifdef _WIN64
+/*
+ * The 32-bit context of a thread of a WoW64 process
+ *
+ * @implemented
+ */
+BOOL
+WINAPI
+Wow64GetThreadContext(
+    _In_ HANDLE hThread,
+    _Inout_ PWOW64_CONTEXT lpContext)
+{
+    NTSTATUS Status;
+
+    Status = RtlWow64GetThreadContext(hThread, lpContext);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+BOOL
+WINAPI
+Wow64SetThreadContext(
+    _In_ HANDLE hThread,
+    _In_ CONST WOW64_CONTEXT *lpContext)
+{
+    NTSTATUS Status;
+
+    Status = RtlWow64SetThreadContext(hThread, (PWOW64_CONTEXT)lpContext);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * @implemented
+ */
+DWORD
+WINAPI
+Wow64SuspendThread(
+    _In_ HANDLE hThread)
+{
+    ULONG PreviousSuspendCount;
+    NTSTATUS Status;
+
+    Status = RtlWow64SuspendThread(hThread, &PreviousSuspendCount);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return -1;
+    }
+
+    return PreviousSuspendCount;
+}
+#endif /* _WIN64 */
+
 /*
  * @implemented
  */
