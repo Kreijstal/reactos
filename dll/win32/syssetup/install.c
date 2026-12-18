@@ -1499,6 +1499,205 @@ HotkeyThread(LPVOID Parameter)
 }
 
 
+#ifdef _WIN64
+/*
+ * The 32-bit counterparts of the Program Files locations: "<dir> (x86)" and
+ * its "Common Files", as on 64-bit Windows.
+ */
+static
+VOID
+GetProgramFilesX86Paths(
+    _In_ PCWSTR ProgramFilesDir,
+    _In_ PCWSTR CommonFilesDir,
+    _Out_writes_(MAX_PATH) PWSTR ProgramFilesX86Dir,
+    _Out_writes_(MAX_PATH) PWSTR CommonFilesX86Dir)
+{
+    SIZE_T Length = wcslen(ProgramFilesDir);
+
+    StringCchPrintfW(ProgramFilesX86Dir, MAX_PATH, L"%s (x86)", ProgramFilesDir);
+
+    /* CommonFilesDir is ProgramFilesDir\<Common Files> */
+    if (!_wcsnicmp(CommonFilesDir, ProgramFilesDir, Length) && CommonFilesDir[Length] == L'\\')
+        StringCchPrintfW(CommonFilesX86Dir, MAX_PATH, L"%s%s", ProgramFilesX86Dir, &CommonFilesDir[Length]);
+    else
+        StringCchPrintfW(CommonFilesX86Dir, MAX_PATH, L"%s (x86)", CommonFilesDir);
+}
+
+static
+VOID
+SetStringValue(
+    _In_ HKEY hKey,
+    _In_ PCWSTR Name,
+    _In_ PCWSTR Value)
+{
+    LONG Error = RegSetValueExW(hKey, Name, 0, REG_SZ, (const BYTE *)Value,
+                                (wcslen(Value) + 1) * sizeof(WCHAR));
+    if (Error != ERROR_SUCCESS)
+        DPRINT1("Setting %S failed: %ld\n", Name, Error);
+}
+
+/*
+ * Both registry views of ...\CurrentVersion carry the locations of both Program
+ * Files trees; userenv turns them into %ProgramFiles(x86)%, %ProgramW6432% etc.
+ */
+static
+VOID
+InitializeWow64ProgramFilesValues(
+    _In_ HKEY hKey,
+    _In_ PCWSTR ProgramFilesDir,
+    _In_ PCWSTR CommonFilesDir)
+{
+    WCHAR ProgramFilesX86Dir[MAX_PATH], CommonFilesX86Dir[MAX_PATH];
+
+    GetProgramFilesX86Paths(ProgramFilesDir, CommonFilesDir, ProgramFilesX86Dir, CommonFilesX86Dir);
+    SetStringValue(hKey, L"ProgramFilesDir (x86)", ProgramFilesX86Dir);
+    SetStringValue(hKey, L"CommonFilesDir (x86)", CommonFilesX86Dir);
+    SetStringValue(hKey, L"ProgramW6432Dir", ProgramFilesDir);
+    SetStringValue(hKey, L"CommonW6432Dir", CommonFilesDir);
+}
+
+static
+BOOL
+IsSameKey(
+    _In_ HKEY hKey1,
+    _In_ HKEY hKey2)
+{
+    BYTE Buffer1[sizeof(KEY_NAME_INFORMATION) + 512 * sizeof(WCHAR)];
+    BYTE Buffer2[sizeof(KEY_NAME_INFORMATION) + 512 * sizeof(WCHAR)];
+    PKEY_NAME_INFORMATION Name1 = (PKEY_NAME_INFORMATION)Buffer1;
+    PKEY_NAME_INFORMATION Name2 = (PKEY_NAME_INFORMATION)Buffer2;
+    ULONG Length;
+
+    if (!NT_SUCCESS(NtQueryKey(hKey1, KeyNameInformation, Name1, sizeof(Buffer1), &Length)) ||
+        !NT_SUCCESS(NtQueryKey(hKey2, KeyNameInformation, Name2, sizeof(Buffer2), &Length)))
+    {
+        return FALSE;
+    }
+
+    return Name1->NameLength == Name2->NameLength &&
+           !_wcsnicmp(Name1->Name, Name2->Name, Name1->NameLength / sizeof(WCHAR));
+}
+
+/*
+ * Copy HKLM\<Path> from the 64-bit registry view to the 32-bit view. The
+ * redirector picks the target: a shared key opens as itself and is skipped,
+ * except Software and Software\Classes, whose children may be redirected.
+ */
+static
+VOID
+CopyKeyToWow64View(
+    _In_ PWSTR Path,
+    _In_ SIZE_T PathSize,
+    _In_ BOOL Recurse)
+{
+    HKEY hSource, hTarget;
+    DWORD Index, NameLength, DataLength, Type;
+    SIZE_T Length = wcslen(Path);
+    PBYTE Data;
+    PWSTR Name;
+    BOOL Same;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_READ | KEY_WOW64_64KEY, &hSource) != ERROR_SUCCESS)
+        return;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, Path, 0, NULL, 0, KEY_ALL_ACCESS | KEY_WOW64_32KEY,
+                        NULL, &hTarget, NULL) != ERROR_SUCCESS)
+    {
+        RegCloseKey(hSource);
+        return;
+    }
+
+    Same = IsSameKey(hSource, hTarget);
+    if (Same && !Recurse)
+        goto Quit;
+
+    Name = HeapAlloc(GetProcessHeap(), 0, 32768 * sizeof(WCHAR));
+    Data = HeapAlloc(GetProcessHeap(), 0, 65536);
+    if (!Name || !Data)
+        goto Free;
+
+    for (Index = 0; !Same; Index++)
+    {
+        NameLength = 32768;
+        DataLength = 65536;
+        if (RegEnumValueW(hSource, Index, Name, &NameLength, NULL, &Type, Data, &DataLength) != ERROR_SUCCESS)
+            break;
+        RegSetValueExW(hTarget, Name, 0, Type, Data, DataLength);
+    }
+
+    for (Index = 0; ; Index++)
+    {
+        NameLength = 256;
+        if (RegEnumKeyExW(hSource, Index, Name, &NameLength, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        /* Wow6432Node is the 32-bit view itself */
+        if (!_wcsicmp(Name, L"Wow6432Node"))
+            continue;
+        if (FAILED(StringCchPrintfW(Path + Length, PathSize - Length, L"\\%s", Name)))
+            continue;
+        /* Below Software only Software\Classes holds more redirection points */
+        CopyKeyToWow64View(Path, PathSize, !_wcsicmp(Path, L"SOFTWARE\\Classes"));
+        Path[Length] = UNICODE_NULL;
+    }
+
+Free:
+    if (Name)
+        HeapFree(GetProcessHeap(), 0, Name);
+    if (Data)
+        HeapFree(GetProcessHeap(), 0, Data);
+Quit:
+    RegCloseKey(hTarget);
+    RegCloseKey(hSource);
+}
+
+/*
+ * Give 32-bit programs their registry view: Windows setup registers every
+ * component in both views. Run after the components are registered.
+ */
+static
+VOID
+InitializeWow64Registry(VOID)
+{
+    WCHAR Path[1024] = L"SOFTWARE";
+    WCHAR ProgramFilesDir[MAX_PATH], CommonFilesDir[MAX_PATH];
+    WCHAR ProgramFilesX86Dir[MAX_PATH], CommonFilesX86Dir[MAX_PATH];
+    DWORD Length;
+    HKEY hKey;
+
+    CopyKeyToWow64View(Path, ARRAYSIZE(Path), TRUE);
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0,
+                      KEY_READ | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    Length = sizeof(ProgramFilesDir);
+    if (RegQueryValueExW(hKey, L"ProgramFilesDir", NULL, NULL, (PBYTE)ProgramFilesDir, &Length) != ERROR_SUCCESS)
+        ProgramFilesDir[0] = UNICODE_NULL;
+    Length = sizeof(CommonFilesDir);
+    if (RegQueryValueExW(hKey, L"CommonFilesDir", NULL, NULL, (PBYTE)CommonFilesDir, &Length) != ERROR_SUCCESS)
+        CommonFilesDir[0] = UNICODE_NULL;
+    RegCloseKey(hKey);
+    if (!ProgramFilesDir[0] || !CommonFilesDir[0])
+        return;
+
+    /* In the 32-bit view, ProgramFilesDir is the (x86) one */
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0, NULL, 0,
+                        KEY_SET_VALUE | KEY_WOW64_32KEY, NULL, &hKey, NULL) != ERROR_SUCCESS)
+    {
+        return;
+    }
+    GetProgramFilesX86Paths(ProgramFilesDir, CommonFilesDir, ProgramFilesX86Dir, CommonFilesX86Dir);
+    SetStringValue(hKey, L"ProgramFilesDir", ProgramFilesX86Dir);
+    SetStringValue(hKey, L"CommonFilesDir", CommonFilesX86Dir);
+    InitializeWow64ProgramFilesValues(hKey, ProgramFilesDir, CommonFilesDir);
+    RegCloseKey(hKey);
+
+    // FIXME: Security!
+    CreateDirectoryW(ProgramFilesX86Dir, NULL);
+    CreateDirectoryW(CommonFilesX86Dir, NULL);
+}
+#endif /* _WIN64 */
+
 static
 BOOL
 InitializeProgramFilesDir(VOID)
@@ -1585,6 +1784,11 @@ InitializeProgramFilesDir(VOID)
     {
         DPRINT1("Warning: %lu\n", Error);
     }
+
+#ifdef _WIN64
+    /* The 64-bit view also names the 32-bit and the 64-bit locations */
+    InitializeWow64ProgramFilesValues(hKey, szProgramFilesDirPath, szCommonFilesDirPath);
+#endif
 
     RegCloseKey(hKey);
 
@@ -1889,6 +2093,10 @@ InstallReactOS(VOID)
     }
 
     InstallWizard();
+
+#ifdef _WIN64
+    InitializeWow64Registry();
+#endif
 
     SetAutoAdminLogon();
 

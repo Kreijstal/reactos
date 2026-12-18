@@ -32,7 +32,7 @@
 static
 BOOL
 SetUserEnvironmentVariable(PWSTR* Environment,
-                           LPWSTR lpName,
+                           LPCWSTR lpName,
                            LPWSTR lpValue,
                            BOOL bExpand)
 {
@@ -601,34 +601,38 @@ CreateEnvironmentBlock(OUT LPVOID *lpEnvironment,
                            &hKey);
     if (lError == ERROR_SUCCESS)
     {
-        Length = sizeof(szValue);
-        lError = RegQueryValueExW(hKey,
-                                  L"ProgramFilesDir",
-                                  NULL,
-                                  &dwType,
-                                  (LPBYTE)szValue,
-                                  &Length);
-        if (lError == ERROR_SUCCESS)
+        /* The (x86) and W6432 entries exist only on 64-bit systems */
+        static const struct
         {
-            SetUserEnvironmentVariable(Environment,
-                                       L"ProgramFiles",
-                                       szValue,
-                                       FALSE);
-        }
+            PCWSTR ValueName;
+            PCWSTR VariableName;
+        } ProgramFilesVariables[] =
+        {
+            { L"ProgramFilesDir",       L"ProgramFiles" },
+            { L"CommonFilesDir",        L"CommonProgramFiles" },
+            { L"ProgramFilesDir (x86)", L"ProgramFiles(x86)" },
+            { L"CommonFilesDir (x86)",  L"CommonProgramFiles(x86)" },
+            { L"ProgramW6432Dir",       L"ProgramW6432" },
+            { L"CommonW6432Dir",        L"CommonProgramW6432" },
+        };
+        ULONG i;
 
-        Length = sizeof(szValue);
-        lError = RegQueryValueExW(hKey,
-                                  L"CommonFilesDir",
-                                  NULL,
-                                  &dwType,
-                                  (LPBYTE)szValue,
-                                  &Length);
-        if (lError == ERROR_SUCCESS)
+        for (i = 0; i < ARRAYSIZE(ProgramFilesVariables); i++)
         {
-            SetUserEnvironmentVariable(Environment,
-                                       L"CommonProgramFiles",
-                                       szValue,
-                                       FALSE);
+            Length = sizeof(szValue);
+            lError = RegQueryValueExW(hKey,
+                                      ProgramFilesVariables[i].ValueName,
+                                      NULL,
+                                      &dwType,
+                                      (LPBYTE)szValue,
+                                      &Length);
+            if (lError == ERROR_SUCCESS)
+            {
+                SetUserEnvironmentVariable(Environment,
+                                           ProgramFilesVariables[i].VariableName,
+                                           szValue,
+                                           FALSE);
+            }
         }
 
         RegCloseKey(hKey);

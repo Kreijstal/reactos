@@ -65,7 +65,7 @@ add_library(win32_registry STATIC
 )
 
 add_dependencies(win32_registry advapi32_rpc_headers)
-target_link_libraries(win32_registry ${PSEH_LIB})
+target_link_libraries(win32_registry wow64reg ${PSEH_LIB})
 target_compile_definitions(win32_registry PRIVATE _KERNEL32_ UNICODE _UNICODE)
 
 add_library(advapi32 MODULE

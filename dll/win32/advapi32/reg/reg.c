@@ -21,6 +21,10 @@
 
 #include "reg.h"
 
+#ifdef _WIN64
+#include <wow64reg.h>
+#endif
+
 WINE_DEFAULT_DEBUG_CHANNEL(reg);
 
 /* DEFINES ******************************************************************/
@@ -90,6 +94,43 @@ __inline static int is_string( DWORD type )
 {
     return (type == REG_SZ) || (type == REG_EXPAND_SZ) || (type == REG_MULTI_SZ);
 }
+
+/*
+ * KEY_WOW64_32KEY in a 64-bit process opens the 32-bit registry view. In a
+ * 32-bit process wow64.dll redirects, since it sees every key the process opens.
+ */
+static inline
+POBJECT_ATTRIBUTES
+RegpRedirectKey(
+    _In_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_ REGSAM samDesired,
+    _Out_ POBJECT_ATTRIBUTES Redirected,
+    _Out_ PUNICODE_STRING Name)
+{
+    /* Nothing to free unless a redirection fills it in */
+    RtlZeroMemory(Name, sizeof(*Name));
+
+#ifdef _WIN64
+    if ((samDesired & KEY_WOW64_32KEY) &&
+        Wow64RegRedirectKey(ObjectAttributes, samDesired, FALSE, Redirected, Name))
+    {
+        return Redirected;
+    }
+#else
+    UNREFERENCED_PARAMETER(Redirected);
+#endif
+    return ObjectAttributes;
+}
+
+static inline
+VOID
+RegpFreeRedirection(
+    _Inout_ PUNICODE_STRING Name)
+{
+    if (Name->Buffer)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Name->Buffer);
+}
+
 
 /************************************************************************
  *  RegInitDefaultHandles
@@ -1003,7 +1044,7 @@ CreateNestedKey(PHKEY KeyHandle,
         LocalKeyName.Length = (USHORT)wcslen(LocalKeyName.Buffer) * sizeof(WCHAR);
 
         Status = NtCreateKey(&LocalKeyHandle,
-                             KEY_CREATE_SUB_KEY,
+                             KEY_CREATE_SUB_KEY | (samDesired & KEY_WOW64_RES),
                              &LocalObjectAttributes,
                              0,
                              NULL,
@@ -1042,7 +1083,7 @@ CreateNestedKey(PHKEY KeyHandle,
         }
 
         Status = NtCreateKey(&LocalKeyHandle,
-                             KEY_CREATE_SUB_KEY,
+                             KEY_CREATE_SUB_KEY | (samDesired & KEY_WOW64_RES),
                              &LocalObjectAttributes,
                              0,
                              NULL,
@@ -1140,7 +1181,8 @@ RegCreateKeyExW(
 {
     UNICODE_STRING SubKeyString;
     UNICODE_STRING ClassString;
-    OBJECT_ATTRIBUTES ObjectAttributes;
+    OBJECT_ATTRIBUTES ObjectAttributes, RedirectedAttributes;
+    UNICODE_STRING RedirectedName;
     HANDLE ParentKey;
     ULONG Attributes = OBJ_CASE_INSENSITIVE;
     NTSTATUS Status;
@@ -1186,11 +1228,13 @@ RegCreateKeyExW(
                                (HANDLE)ParentKey,
                                lpSecurityAttributes ? (PSECURITY_DESCRIPTOR)lpSecurityAttributes->lpSecurityDescriptor : NULL);
     Status = CreateNestedKey(phkResult,
-                             &ObjectAttributes,
+                             RegpRedirectKey(&ObjectAttributes, samDesired,
+                                             &RedirectedAttributes, &RedirectedName),
                              (lpClass == NULL)? NULL : &ClassString,
                              dwOptions,
                              samDesired,
                              lpdwDisposition);
+    RegpFreeRedirection(&RedirectedName);
 
     ClosePredefKey(ParentKey);
 
@@ -1323,8 +1367,8 @@ RegDeleteKeyExW(
     _In_ REGSAM samDesired,
     _In_ DWORD Reserved)
 {
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    UNICODE_STRING SubKeyName;
+    OBJECT_ATTRIBUTES ObjectAttributes, RedirectedAttributes;
+    UNICODE_STRING SubKeyName, RedirectedName;
     HANDLE ParentKey;
     HANDLE TargetKey;
     NTSTATUS Status;
@@ -1350,22 +1394,18 @@ RegDeleteKeyExW(
         return ErrorCode;
     }
 
-    if (samDesired & KEY_WOW64_32KEY)
-        ERR("Wow64 not yet supported!\n");
-
-    if (samDesired & KEY_WOW64_64KEY)
-        ERR("Wow64 not yet supported!\n");
-
-
     RtlInitUnicodeString(&SubKeyName, lpSubKey);
     InitializeObjectAttributes(&ObjectAttributes,
                                &SubKeyName,
                                OBJ_CASE_INSENSITIVE,
                                ParentKey,
                                NULL);
+    /* samDesired selects the registry view of the key to delete */
     Status = NtOpenKey(&TargetKey,
-                       DELETE,
-                       &ObjectAttributes);
+                       DELETE | (samDesired & KEY_WOW64_RES),
+                       RegpRedirectKey(&ObjectAttributes, samDesired,
+                                       &RedirectedAttributes, &RedirectedName));
+    RegpFreeRedirection(&RedirectedName);
     if (!NT_SUCCESS(Status))
     {
         goto Cleanup;
@@ -3389,8 +3429,8 @@ RegOpenKeyExW(HKEY hKey,
               REGSAM samDesired,
               PHKEY phkResult)
 {
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    UNICODE_STRING SubKeyString;
+    OBJECT_ATTRIBUTES ObjectAttributes, RedirectedAttributes;
+    UNICODE_STRING SubKeyString, RedirectedName;
     HANDLE KeyHandle;
     NTSTATUS Status;
     ULONG Attributes = OBJ_CASE_INSENSITIVE;
@@ -3470,7 +3510,9 @@ RegOpenKeyExW(HKEY hKey,
 
     Status = NtOpenKey((PHANDLE)phkResult,
                        samDesired,
-                       &ObjectAttributes);
+                       RegpRedirectKey(&ObjectAttributes, samDesired,
+                                       &RedirectedAttributes, &RedirectedName));
+    RegpFreeRedirection(&RedirectedName);
 
 Exit:
 

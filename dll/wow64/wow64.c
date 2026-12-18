@@ -297,6 +297,30 @@ static inline BOOLEAN wow64_env_name_is( const WCHAR *entry, const WCHAR *name )
     return *entry == L'=';
 }
 
+/* The value of NAME in an environment block, or NULL. */
+static const WCHAR *wow64_env_get( const WCHAR *env, const WCHAR *name )
+{
+    if (!env) return NULL;
+    for (; *env; env += wcslen( env ) + 1)
+    {
+        if (wow64_env_name_is( env, name )) return env + wcslen( name ) + 1;
+    }
+    return NULL;
+}
+
+/* Append "NAME=VALUE" to an environment block being built. */
+static WCHAR *wow64_env_put( WCHAR *out, const WCHAR *name, const WCHAR *value )
+{
+    SIZE_T len = wcslen( name );
+
+    memcpy( out, name, len * sizeof(WCHAR) );
+    out += len;
+    *out++ = L'=';
+    len = wcslen( value ) + 1;
+    memcpy( out, value, len * sizeof(WCHAR) );
+    return out + len;
+}
+
 static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
 {
     RTL_USER_PROCESS_PARAMETERS32 *wow64_params = NULL;
@@ -354,24 +378,37 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
      * Build a private, low-4GB copy of the environment block for the 32-bit
      * process.  The native (64-bit) block may live above 4GB (PtrToUlong would
      * truncate it) and must not be mutated for the 64-bit side.  While copying,
-     * apply the WoW64 architecture overrides so a 32-bit process sees
-     * PROCESSOR_ARCHITECTURE=x86 and PROCESSOR_ARCHITEW6432=AMD64, matching
-     * Windows.  wow64.dll only runs inside a WoW64 process, so native 64-bit
-     * processes never reach this and keep PROCESSOR_ARCHITECTURE=AMD64 with no
-     * PROCESSOR_ARCHITEW6432.
+     * apply the WoW64 overrides a 32-bit process sees on Windows:
+     * PROCESSOR_ARCHITECTURE=x86 plus PROCESSOR_ARCHITEW6432=AMD64, and the
+     * 32-bit Program Files locations in ProgramFiles and CommonProgramFiles
+     * (ProgramW6432/CommonProgramW6432 keep the 64-bit ones).  wow64.dll only
+     * runs inside a WoW64 process, so native 64-bit processes never reach this.
+     * A 32-bit parent hands its children the native form back (kernel32).
      */
     {
-        static const WCHAR ArchEntry[]   = L"PROCESSOR_ARCHITECTURE=x86";
 #ifdef _M_ARM64
         static const WCHAR Arch64Entry[] = L"PROCESSOR_ARCHITEW6432=ARM64";
 #else
         static const WCHAR Arch64Entry[] = L"PROCESSOR_ARCHITEW6432=AMD64";
 #endif
+        struct
+        {
+            const WCHAR *name;
+            const WCHAR *value;
+            BOOLEAN done;
+        } overrides[3];
         WCHAR *envSrc = params->Environment;
         WCHAR *envDst = NULL;
         WCHAR *out;
-        SIZE_T srcChars = 1, envSize;
-        BOOLEAN archDone = FALSE;
+        SIZE_T srcChars = 1, envSize, extraChars;
+        ULONG i;
+
+        overrides[0].name = L"PROCESSOR_ARCHITECTURE";
+        overrides[0].value = L"x86";
+        overrides[1].name = L"ProgramFiles";
+        overrides[1].value = wow64_env_get( envSrc, L"ProgramFiles(x86)" );
+        overrides[2].name = L"CommonProgramFiles";
+        overrides[2].value = wow64_env_get( envSrc, L"CommonProgramFiles(x86)" );
 
         if (envSrc)
         {
@@ -380,11 +417,15 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
             srcChars = (SIZE_T)(p - envSrc) + 1;   /* incl. final terminating NUL */
         }
 
-        /* Room for the source plus our two (possibly added) arch entries. */
-        envSize = (srcChars
-                   + sizeof(ArchEntry) / sizeof(WCHAR)
-                   + sizeof(Arch64Entry) / sizeof(WCHAR)
-                   + 1) * sizeof(WCHAR);
+        extraChars = sizeof(Arch64Entry) / sizeof(WCHAR);
+        for (i = 0; i < ARRAYSIZE(overrides); i++)
+        {
+            overrides[i].done = FALSE;
+            if (overrides[i].value)
+                extraChars += wcslen( overrides[i].name ) + 1 + wcslen( overrides[i].value ) + 1;
+        }
+
+        envSize = (srcChars + extraChars + 1) * sizeof(WCHAR);
         status = NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&envDst, 32, &envSize,
                                           MEM_COMMIT, PAGE_READWRITE );
         if (!NT_SUCCESS(status)) return NULL;
@@ -396,11 +437,17 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
             while (*p)
             {
                 SIZE_T len = wcslen( p );
-                if (wow64_env_name_is( p, L"PROCESSOR_ARCHITECTURE" ))
+
+                for (i = 0; i < ARRAYSIZE(overrides); i++)
                 {
-                    memcpy( out, ArchEntry, sizeof(ArchEntry) );        /* incl. NUL */
-                    out += sizeof(ArchEntry) / sizeof(WCHAR);
-                    archDone = TRUE;
+                    if (overrides[i].value && wow64_env_name_is( p, overrides[i].name )) break;
+                }
+
+                if (i < ARRAYSIZE(overrides))
+                {
+                    if (!overrides[i].done)
+                        out = wow64_env_put( out, overrides[i].name, overrides[i].value );
+                    overrides[i].done = TRUE;
                 }
                 else if (wow64_env_name_is( p, L"PROCESSOR_ARCHITEW6432" ))
                 {
@@ -414,10 +461,10 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
                 p += len + 1;
             }
         }
-        if (!archDone)
+        for (i = 0; i < ARRAYSIZE(overrides); i++)
         {
-            memcpy( out, ArchEntry, sizeof(ArchEntry) );
-            out += sizeof(ArchEntry) / sizeof(WCHAR);
+            if (overrides[i].value && !overrides[i].done)
+                out = wow64_env_put( out, overrides[i].name, overrides[i].value );
         }
         memcpy( out, Arch64Entry, sizeof(Arch64Entry) );
         out += sizeof(Arch64Entry) / sizeof(WCHAR);
