@@ -4461,6 +4461,13 @@ IopFinishResourceRequest(
         DPRINT1("Failed to assign resources for %wZ (Status 0x%08lx)\n",
                 &DeviceNode->InstancePath, Request->Status);
         IopSetResourceProblem(DeviceNode, Request->Status);
+
+        /* Its bus may get room for it with other resources of its own */
+        if ((DeviceNode->Flags & DNF_HAS_PROBLEM) &&
+            DeviceNode->Problem == CM_PROB_NORMAL_CONFLICT)
+        {
+            PiRequestParentRebalance(DeviceNode);
+        }
         return;
     }
 

@@ -87,6 +87,9 @@ typedef struct _PDO_DEVICE_EXTENSION
     UNICODE_STRING DeviceLocation;
     // Number of interfaces references
     LONG References;
+    // Started and not stopped or removed since: it decodes the resources
+    // it was started with
+    BOOLEAN Started;
 } PDO_DEVICE_EXTENSION, *PPDO_DEVICE_EXTENSION;
 
 /* An address range a bus forwards to its children (a _CRS producer window
@@ -150,6 +153,9 @@ typedef struct _FDO_DEVICE_EXTENSION
     // has none, its children are arbitrated by the parents of the host bridge
     PCI_BUS_ARBITER PortArbiter;
     PCI_BUS_ARBITER MemoryArbiter;
+    // Started once: the device list and the bus list entry stay across a
+    // stop, when the bus is started again with other windows
+    BOOLEAN Initialized;
 } FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
 
