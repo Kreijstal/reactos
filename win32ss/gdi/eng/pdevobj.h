@@ -36,6 +36,10 @@ typedef struct _GDIPOINTER /* should stay private to ENG? No, part of PDEVOBJ ak
   SURFACE  *psurfTemp; /* Scratch surface used to compose the pointer off-screen */
   FLONG    flags;
 
+  /* Where GDI draws the pointer as a sprite, on the surface; empty if it
+     does not. It stays while drawing excludes the pointer for a moment. */
+  RECTL    rclSprite;
+
   /* Public pointer information */
   RECTL    Exclude; /* Required publicly for SPS_ACCEPT_EXCLUDE */
 } GDIPOINTER, *PGDIPOINTER;
@@ -147,6 +151,9 @@ typedef struct _PDEVOBJ
                               0 for not removed */
     UINT SafetyRemoveCount;
     struct _EDD_DIRECTDRAW_GLOBAL * pEDDgpl;
+    /* The EWNDOBJs on this PDEV's surface, changed under the user lock and
+     * hsemDevLock. A mode change deletes them first, so they stay with it. */
+    LIST_ENTRY leWndObjs;
 } PDEVOBJ, *PPDEVOBJ;
 
 /* Function prototypes ********************************************************/
