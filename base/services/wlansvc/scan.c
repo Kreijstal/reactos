@@ -333,6 +333,7 @@ WlanSvcDoScan(PWLANSVC_INTERFACE Iface, PDOT11_SSID pSsid)
     if (!Iface->ScanWaiters)
     {
         ResetEvent(event);
+        Iface->LastScanStatus = 0;
         dwResult = NwifiScan(index, pSsid, dot11_BSS_type_any);
         if (dwResult != ERROR_SUCCESS)
         {
