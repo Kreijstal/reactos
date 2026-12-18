@@ -1341,6 +1341,11 @@ StartUserinit(VOID)
     return TRUE;
 }
 
+static BOOL InitializeProgramFilesDir(VOID);
+#ifdef _WIN64
+static VOID InitializeWow64Registry(VOID);
+#endif
+
 static
 DWORD
 InstallLiveCD(VOID)
@@ -1396,6 +1401,15 @@ InstallLiveCD(VOID)
     /* Registration above runs in native syssetup.  Publish the x86 Gecko path
      * only afterwards, before the WOW64 browser is launched. */
     ConfigureLiveGecko();
+
+    /* The Program Files of the medium, as an installed system names its own */
+    if (!InitializeProgramFilesDir())
+        DPRINT1("LiveCD has no Program Files location\n");
+
+#ifdef _WIN64
+    /* The 32-bit registry view, as an installed system has it */
+    InitializeWow64Registry();
+#endif
 
     /* Plugins on the boot medium and on other media, once the components
      * they may rely on are registered and before the shell starts */
