@@ -18,4 +18,6 @@ BEGIN
     /V  Tipărește rândurile ce nu conțin șirul."
     IDS_NO_SUCH_FILE "FINDSTR: Fișierul «%s» nu există!\n"
     IDS_CANNOT_OPEN "FINDSTR: Fișierul «%s» nu poate fi deschis!\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

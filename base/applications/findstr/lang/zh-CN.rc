@@ -10,4 +10,6 @@ BEGIN
     /V  输出不包含该指定字符串的行"
     IDS_NO_SUCH_FILE "FINDSTR: %s: 没有这个文件\n"
     IDS_CANNOT_OPEN "FINDSTR: %s: 无法打开文件\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

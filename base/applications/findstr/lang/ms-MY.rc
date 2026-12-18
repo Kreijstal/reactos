@@ -12,4 +12,6 @@ BEGIN
     /V  Cetakan garisan yang tidak mengandungi rentetan"
     IDS_NO_SUCH_FILE "FINDSTR: %s: Tiada fail tersebut\n"
     IDS_CANNOT_OPEN "FINDSTR: %s: Tidak dapat membuka fail\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

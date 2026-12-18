@@ -12,4 +12,6 @@ BEGIN
     /V  Diziyi içermeyen satırları yazdırır"
     IDS_NO_SUCH_FILE "FINDSTR: %s: Böyle bir dosya yok\n"
     IDS_CANNOT_OPEN "FINDSTR: %s: Dosya açılamıyor\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END

@@ -13,4 +13,6 @@ BEGIN
     /V  Muestra las líneas que no contienen la cadena de caracteres."
     IDS_NO_SUCH_FILE "FIND: %s: No se encontró el archivo\n"
     IDS_CANNOT_OPEN "FIND: %s: No se pudo abrir el arvhivo\n"
+    IDS_BAD_COMMAND_LINE "FINDSTR: Bad command line\n"
+    IDS_IGNORED "FINDSTR: /%c ignored\n"
 END
