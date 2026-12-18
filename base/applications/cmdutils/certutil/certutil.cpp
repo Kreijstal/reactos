@@ -14,13 +14,14 @@
 typedef struct
 {
     LPCWSTR Name;
-    BOOL (*pfn)(LPCWSTR Filename);
+    BOOL (*pfn)(LPCWSTR Filename, LPCWSTR Arg);
+    int MaxArgs;
 } Verb;
 
 
 Verb verbs[] = {
-    { L"hashfile", hash_file },
-    { L"asn", asn_dump },
+    { L"hashfile", hash_file, 2 }, /* InFile [HashAlgorithm] */
+    { L"asn", asn_dump, 1 },
 };
 
 static void print_usage()
@@ -75,9 +76,12 @@ int wmain(int argc, WCHAR *argv[])
 
         if (verb)
         {
-            if (argc != 3)
+            if (argc - n - 1 < 1 || argc - n - 1 > verb->MaxArgs)
             {
-                ConPrintf(StdOut, L"CertUtil: -%s expected 1 argument, got %d\n", verb->Name, argc - 2);
+                if (verb->MaxArgs == 1)
+                    ConPrintf(StdOut, L"CertUtil: -%s expected 1 argument, got %d\n", verb->Name, argc - n - 1);
+                else
+                    ConPrintf(StdOut, L"CertUtil: -%s expected 1 to %d arguments, got %d\n", verb->Name, verb->MaxArgs, argc - n - 1);
                 return EXIT_FAILURE;
             }
 
@@ -87,7 +91,7 @@ int wmain(int argc, WCHAR *argv[])
                 return EXIT_SUCCESS;
             }
 
-            if (!verb->pfn(argv[n+1]))
+            if (!verb->pfn(argv[n+1], n + 2 < argc ? argv[n+2] : NULL))
             {
                 /* The verb prints the failure */
                 return EXIT_FAILURE;
