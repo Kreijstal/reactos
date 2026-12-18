@@ -1298,6 +1298,11 @@ UserChangeDisplaySettings(
         !(flags & CDS_RESET))
     {
         ERR("DEVMODE matches, nothing to do\n");
+
+        /* As on Windows, the call is still the most recent change: with
+         * CDS_FULLSCREEN, the registry settings apply again when its process exits */
+        if (!(flags & CDS_NORESET))
+            UserUpdateFullscreen(flags);
         goto leave;
     }
 
