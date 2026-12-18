@@ -155,7 +155,7 @@ KMT_TESTFUNC Test_NtfsEject;
 KMT_TESTFUNC Test_NtfsRemove;
 KMT_TESTFUNC Test_NtfsPnp;
 KMT_TESTFUNC Test_NtfsSurpriseRemove;
-KMT_TESTFUNC Test_NtfsShutdown;
+KMT_TESTFUNC Test_NtfsZShutdown;
 KMT_TESTFUNC Test_NtfsSparse;
 KMT_TESTFUNC Test_NtfsStreams;
 KMT_TESTFUNC Test_NtfsUsn;
@@ -357,7 +357,7 @@ const KMT_TEST TestList[] =
     { "NtfsRemove",                          Test_NtfsRemove },
     { "NtfsPnp",                             Test_NtfsPnp },
     { "NtfsSurpriseRemove",                  Test_NtfsSurpriseRemove },
-    { "NtfsShutdown",                        Test_NtfsShutdown },
+    { "NtfsZShutdown",                       Test_NtfsZShutdown },
     { "NtfsSparse",                          Test_NtfsSparse },
     { "NtfsStreams",                         Test_NtfsStreams },
     { "NtfsUsn",                             Test_NtfsUsn },
