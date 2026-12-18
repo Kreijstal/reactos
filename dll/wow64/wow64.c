@@ -749,6 +749,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         
         /* registry.c */
         WINE_WOW_IMPL_CASE(QuerySystemInformation);
+#if (NTDDI_VERSION >= NTDDI_WIN7) /* in sysfuncs.h only from Win7 */
+        WINE_WOW_IMPL_CASE(QuerySystemInformationEx);
+#endif
         WINE_WOW_IMPL_CASE(OpenKey);
         WINE_WOW_IMPL_CASE(QueryValueKey);
         WINE_WOW_IMPL_CASE(QueryKey);
