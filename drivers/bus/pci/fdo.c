@@ -572,6 +572,7 @@ PciFdoAddWindow(
 
     Window = &FdoExtension->Windows[FdoExtension->WindowCount++];
     Window->Type = (AddressSpaceType == 1) ? CmResourceTypePort : CmResourceTypeMemory;
+    Window->Prefetchable = FALSE;
     Window->Start = Minimum;
     Window->End = Maximum;
     DPRINT1("PCI: bus %lu %s window 0x%I64x-0x%I64x\n",
@@ -599,7 +600,7 @@ PciReadLe(
  * space descriptors of its _CRS, which the ACPI driver below evaluates.
  * Windows' pci.sys arbitrates the root bus children inside the same ranges,
  * which it receives from ACPI as the root bus' resources. A bus without an
- * ACPI _CRS (a bridge) keeps no windows.
+ * ACPI _CRS keeps no windows, see PciFdoQueryBridgeWindows for a bridge.
  */
 static
 VOID
@@ -734,6 +735,103 @@ Quit:
     ExFreePoolWithTag(Output, TAG_PCI);
 }
 
+static
+VOID
+PciFdoAddBridgeWindow(
+    _Inout_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ UCHAR Type,
+    _In_ BOOLEAN Prefetchable,
+    _In_ ULONGLONG Start,
+    _In_ ULONGLONG End)
+{
+    PPCI_BUS_WINDOW Window;
+
+    /* A base above its limit: the bridge forwards nothing of this kind */
+    if (Start > End)
+        return;
+
+    if (FdoExtension->WindowCount >= PCI_MAX_BUS_WINDOWS)
+        return;
+
+    Window = &FdoExtension->Windows[FdoExtension->WindowCount++];
+    Window->Type = Type;
+    Window->Prefetchable = Prefetchable;
+    Window->Start = Start;
+    Window->End = End;
+    DPRINT1("PCI: bus %lu %s window 0x%I64x-0x%I64x (bridge)\n",
+            FdoExtension->BusNumber,
+            (Type == CmResourceTypePort) ? "I/O" : (Prefetchable ? "prefetchable memory" : "memory"),
+            Start, End);
+}
+
+/*
+ * The secondary bus of a PCI-to-PCI bridge gets what the bridge forwards to
+ * it: its I/O, memory and prefetchable memory windows (PCI-to-PCI Bridge
+ * Architecture 1.2, 3.2.5.6-3.2.5.10), as programmed by the firmware. Windows'
+ * pci.sys arbitrates the children of a bridge inside the same windows.
+ */
+static
+VOID
+PciFdoQueryBridgeWindows(
+    _Inout_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PPDO_DEVICE_EXTENSION BridgeExtension;
+    PCI_COMMON_CONFIG Config;
+    ULONGLONG Start, End;
+    ULONG Size;
+
+    PAGED_CODE();
+
+    /* Only the PDO of a bridge on another of our buses is ours */
+    if (FdoExtension->Pdo == NULL ||
+        FdoExtension->Pdo->DriverObject != DeviceObject->DriverObject)
+    {
+        return;
+    }
+
+    BridgeExtension = FdoExtension->Pdo->DeviceExtension;
+    ASSERT(!BridgeExtension->Common.IsFDO);
+
+    Size = HalGetBusDataByOffset(PCIConfiguration,
+                                 BridgeExtension->PciDevice->BusNumber,
+                                 BridgeExtension->PciDevice->SlotNumber.u.AsULONG,
+                                 &Config,
+                                 0,
+                                 PCI_COMMON_HDR_LENGTH);
+    if (Size != PCI_COMMON_HDR_LENGTH ||
+        PCI_CONFIGURATION_TYPE(&Config) != PCI_BRIDGE_TYPE)
+    {
+        return;
+    }
+
+    /* I/O: address bits 15:12 in the upper nibbles, 32-bit decode adds the
+     * upper 16 bits */
+    Start = (Config.u.type1.IOBase & 0xF0) << 8;
+    End = ((Config.u.type1.IOLimit & 0xF0) << 8) | 0xFFF;
+    if ((Config.u.type1.IOBase & 0x0F) == 1)
+    {
+        Start |= (ULONGLONG)Config.u.type1.IOBaseUpper16 << 16;
+        End |= (ULONGLONG)Config.u.type1.IOLimitUpper16 << 16;
+    }
+    PciFdoAddBridgeWindow(FdoExtension, CmResourceTypePort, FALSE, Start, End);
+
+    /* Memory: address bits 31:20 */
+    Start = (ULONGLONG)(Config.u.type1.MemoryBase & 0xFFF0) << 16;
+    End = ((ULONGLONG)(Config.u.type1.MemoryLimit & 0xFFF0) << 16) | 0xFFFFF;
+    PciFdoAddBridgeWindow(FdoExtension, CmResourceTypeMemory, FALSE, Start, End);
+
+    /* Prefetchable memory: 64-bit decode adds the upper 32 bits */
+    Start = (ULONGLONG)(Config.u.type1.PrefetchBase & 0xFFF0) << 16;
+    End = ((ULONGLONG)(Config.u.type1.PrefetchLimit & 0xFFF0) << 16) | 0xFFFFF;
+    if ((Config.u.type1.PrefetchBase & 0x0F) == 1)
+    {
+        Start |= (ULONGLONG)Config.u.type1.PrefetchBaseUpper32 << 32;
+        End |= (ULONGLONG)Config.u.type1.PrefetchLimitUpper32 << 32;
+    }
+    PciFdoAddBridgeWindow(FdoExtension, CmResourceTypeMemory, TRUE, Start, End);
+}
+
 static NTSTATUS
 FdoStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -797,6 +895,8 @@ FdoStartDevice(
     }
 
     PciFdoQueryWindows(DeviceExtension);
+    if (DeviceExtension->WindowCount == 0)
+        PciFdoQueryBridgeWindows(DeviceExtension, DeviceObject);
 
     InitializeListHead(&DeviceExtension->DeviceListHead);
     KeInitializeSpinLock(&DeviceExtension->DeviceListLock);

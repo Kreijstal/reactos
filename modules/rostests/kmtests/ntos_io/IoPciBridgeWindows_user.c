@@ -1,0 +1,163 @@
+/*
+ * PROJECT:     ReactOS kernel-mode tests
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     BARs behind a PCI-to-PCI bridge, user-mode test
+ * COPYRIGHT:   Copyright 2026 Kreijstal <rainb@tfwno.gf>
+ */
+
+/*
+ * A bridge forwards to its secondary bus only the I/O and memory ranges of
+ * its windows. A device behind it whose BARs the PnP manager has to place
+ * (a hot-added one, or one the firmware left unprogrammed) must get them
+ * inside those windows, as Windows' pci.sys arbitrates them; pci.sys
+ * offered the whole address space instead, and the BARs landed where the
+ * bridge does not forward them (bug 1838).
+ *
+ * Needs a PCI network adapter behind a bridge, e.g. QEMU
+ * -device pci-bridge,id=br1,chassis_nr=1 -device e1000,bus=br1,addr=1,...
+ * It is disabled, its BARs are cleared as on a hot-added device, it is
+ * enabled again and has to come back with its BARs in the bridge's windows.
+ */
+
+#include <kmt_test.h>
+#include <winuser.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
+
+/* Whether one of the compatible IDs of a PCI device starts with Prefix */
+static
+BOOLEAN
+HasCompatibleId(
+    _In_ HDEVINFO DevInfo,
+    _In_ PSP_DEVINFO_DATA DevInfoData,
+    _In_ PCWSTR Prefix)
+{
+    WCHAR Ids[512];
+    PCWSTR Id;
+    DWORD Type;
+
+    ZeroMemory(Ids, sizeof(Ids));
+    if (!SetupDiGetDeviceRegistryPropertyW(DevInfo, DevInfoData, SPDRP_COMPATIBLEIDS, &Type,
+                                           (PBYTE)Ids, sizeof(Ids) - 2 * sizeof(WCHAR), NULL))
+    {
+        return FALSE;
+    }
+    for (Id = Ids; *Id; Id += wcslen(Id) + 1)
+    {
+        if (_wcsnicmp(Id, Prefix, wcslen(Prefix)) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Looks for a PCI-to-PCI bridge and a network adapter behind one; the
+ * adapter need not have a driver yet */
+static
+VOID
+FindAdapterBehindBridge(
+    _Out_ PBOOLEAN BridgeFound,
+    _Out_ PBOOLEAN AdapterFound,
+    _Out_ PDEVINST DevInst,
+    _Out_writes_(MAX_DEVICE_ID_LEN) PWSTR InstanceId)
+{
+    SP_DEVINFO_DATA DevInfoData;
+    HDEVINFO DevInfo;
+    DWORD Bus, Type, i;
+
+    *BridgeFound = FALSE;
+    *AdapterFound = FALSE;
+
+    DevInfo = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    ok(DevInfo != INVALID_HANDLE_VALUE, "SetupDiGetClassDevsW failed with %lu\n", GetLastError());
+    if (DevInfo == INVALID_HANDLE_VALUE)
+        return;
+
+    DevInfoData.cbSize = sizeof(DevInfoData);
+    for (i = 0; SetupDiEnumDeviceInfo(DevInfo, i, &DevInfoData); i++)
+    {
+        if (HasCompatibleId(DevInfo, &DevInfoData, L"PCI\\CC_0604"))
+        {
+            *BridgeFound = TRUE;
+            continue;
+        }
+        if (*AdapterFound || !HasCompatibleId(DevInfo, &DevInfoData, L"PCI\\CC_02"))
+            continue;
+        if (!SetupDiGetDeviceRegistryPropertyW(DevInfo, &DevInfoData, SPDRP_BUSNUMBER, &Type,
+                                               (PBYTE)&Bus, sizeof(Bus), NULL) ||
+            Bus == 0)
+        {
+            continue;
+        }
+        if (CM_Get_Device_IDW(DevInfoData.DevInst, InstanceId, MAX_DEVICE_ID_LEN, 0) != CR_SUCCESS)
+            continue;
+
+        *DevInst = DevInfoData.DevInst;
+        *AdapterFound = TRUE;
+    }
+    SetupDiDestroyDeviceInfoList(DevInfo);
+}
+
+static
+BOOLEAN
+WaitStarted(
+    _In_ DEVINST DevInst,
+    _In_ BOOLEAN Started,
+    _In_ ULONG Tries)
+{
+    ULONG Status = 0, Problem = 0, i;
+    CONFIGRET Cr = CR_SUCCESS;
+
+    for (i = 0; i < Tries; i++)
+    {
+        Cr = CM_Get_DevNode_Status(&Status, &Problem, DevInst, 0);
+        if (Started ? (Cr == CR_SUCCESS && (Status & DN_STARTED))
+                    : (Cr != CR_SUCCESS || !(Status & DN_STARTED)))
+        {
+            return TRUE;
+        }
+        Sleep(100);
+    }
+    trace("Device status: cr %lu, status 0x%lx, problem %lu\n", Cr, Status, Problem);
+    return FALSE;
+}
+
+START_TEST(IoPciBridgeWindows)
+{
+    WCHAR InstanceId[MAX_DEVICE_ID_LEN];
+    BOOLEAN BridgeFound, AdapterFound;
+    DEVINST DevInst;
+    CONFIGRET Cr;
+    ULONG i;
+
+    /* The devices behind a bridge come after the bridge has started */
+    for (i = 0; i < 300; i++)
+    {
+        FindAdapterBehindBridge(&BridgeFound, &AdapterFound, &DevInst, InstanceId);
+        if (!BridgeFound || AdapterFound)
+            break;
+        Sleep(100);
+    }
+    if (!AdapterFound)
+    {
+        skip(FALSE, "No PCI network adapter behind a bridge\n");
+        return;
+    }
+    trace("Adapter %S\n", InstanceId);
+
+    /* Installed and started; its interrupt comes through the bridge */
+    ok(WaitStarted(DevInst, TRUE, 600), "The adapter behind the bridge did not start\n");
+
+    Cr = CM_Disable_DevNode(DevInst, 0);
+    ok_eq_ulong(Cr, CR_SUCCESS);
+    if (Cr != CR_SUCCESS)
+        return;
+    ok(WaitStarted(DevInst, FALSE, 100), "Adapter still started\n");
+
+    KmtRunKernelTest("IoPciBridgeBarClear");
+
+    Cr = CM_Enable_DevNode(DevInst, 0);
+    ok_eq_ulong(Cr, CR_SUCCESS);
+    ok(WaitStarted(DevInst, TRUE, 100), "Adapter not started again\n");
+
+    KmtRunKernelTest("IoPciBridgeBarCheck");
+}
