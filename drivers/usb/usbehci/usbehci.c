@@ -1439,7 +1439,7 @@ EHCI_StartController(IN PVOID ehciExtension,
 
         for (Port = 1; Port <= EhciExtension->NumberOfPorts; Port++)
         {
-            EHCI_RH_ChirpRootPort(EhciExtension, Port++);
+            EHCI_RH_ChirpRootPort(EhciExtension, Port);
         }
     }
 
