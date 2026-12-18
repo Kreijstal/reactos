@@ -3252,6 +3252,92 @@ PspWow64ContextToContext(
     }
 }
 
+/*
+ * The 32-bit state a WoW64 thread left when it entered 64-bit code (a system
+ * call): wow64.dll keeps it in the thread's CPU area, TEB TlsSlots[1]
+ * (WOW64_TLS_CPURESERVED): WOW64_CPURESERVED { USHORT Flags; USHORT Machine; }
+ * followed by the WOW64_CONTEXT. Copies the control, integer and segment
+ * registers the caller asked for.
+ */
+static BOOLEAN
+PspGetWow64SavedContext(
+    _In_ PETHREAD Thread,
+    _Inout_ PWOW64_CONTEXT Wow64Context,
+    _In_ ULONG Wow64Flags)
+{
+    struct
+    {
+        USHORT Flags;
+        USHORT Machine;
+        WOW64_CONTEXT Context;
+    } *CpuArea;
+    WOW64_CONTEXT Saved;
+    PTEB Teb = Thread->Tcb.Teb;
+    KAPC_STATE ApcState;
+    BOOLEAN Found = FALSE;
+
+    if (!Teb)
+        return FALSE;
+
+    KeStackAttachProcess(&THREAD_TO_PROCESS(Thread)->Pcb, &ApcState);
+    _SEH2_TRY
+    {
+        ProbeForRead(&Teb->TlsSlots[1], sizeof(PVOID), sizeof(PVOID));
+        CpuArea = Teb->TlsSlots[1];
+        if (CpuArea)
+        {
+            ProbeForRead(CpuArea, sizeof(*CpuArea), sizeof(ULONG));
+            if (CpuArea->Machine == IMAGE_FILE_MACHINE_I386)
+            {
+                RtlCopyMemory(&Saved, &CpuArea->Context, sizeof(Saved));
+                Found = TRUE;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Found = FALSE;
+    }
+    _SEH2_END;
+    KeUnstackDetachProcess(&ApcState);
+
+    /* Nothing saved yet: the thread has not made a system call */
+    if (!Found || (Saved.ContextFlags & WOW64_CONTEXT_i386) != WOW64_CONTEXT_i386)
+        return FALSE;
+
+    Wow64Flags &= 0xffff;
+    if (Wow64Flags & WOW64_CONTEXT_CONTROL)
+    {
+        Wow64Context->Eip = Saved.Eip;
+        Wow64Context->Esp = Saved.Esp;
+        Wow64Context->Ebp = Saved.Ebp;
+        Wow64Context->SegCs = Saved.SegCs;
+        Wow64Context->SegSs = Saved.SegSs;
+        Wow64Context->EFlags = Saved.EFlags;
+    }
+
+    if (Wow64Flags & WOW64_CONTEXT_INTEGER)
+    {
+        Wow64Context->Ebp = Saved.Ebp;
+        Wow64Context->Eax = Saved.Eax;
+        Wow64Context->Ebx = Saved.Ebx;
+        Wow64Context->Ecx = Saved.Ecx;
+        Wow64Context->Edx = Saved.Edx;
+        Wow64Context->Esi = Saved.Esi;
+        Wow64Context->Edi = Saved.Edi;
+    }
+
+    if (Wow64Flags & WOW64_CONTEXT_SEGMENTS)
+    {
+        Wow64Context->SegDs = Saved.SegDs;
+        Wow64Context->SegEs = Saved.SegEs;
+        Wow64Context->SegFs = Saved.SegFs;
+        Wow64Context->SegGs = Saved.SegGs;
+    }
+
+    return TRUE;
+}
+
 static VOID
 PspContextToWow64Context(
     _Out_ PWOW64_CONTEXT Wow64Context,
@@ -4418,7 +4504,12 @@ NtQueryInformationThread(
                 if (NT_SUCCESS(Status))
                 {
                     PspContextToWow64Context(&Wow64Context, &Context, Wow64Flags);
-                    if (Context.SegCs == (KGDT64_R3_CODE | RPL_MASK))
+                    if (Context.SegCs == (KGDT64_R3_CODE | RPL_MASK) &&
+                        PspGetWow64SavedContext(Thread, &Wow64Context, Wow64Flags))
+                    {
+                        /* In a system call: the 32-bit state it left */
+                    }
+                    else if (Context.SegCs == (KGDT64_R3_CODE | RPL_MASK))
                     {
                         if (Wow64Flags & WOW64_CONTEXT_CONTROL)
                         {

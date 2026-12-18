@@ -320,6 +320,23 @@ typedef struct _I386_CONTEXT
     UCHAR ExtendedRegisters[512];
 } I386_CONTEXT, *PI386_CONTEXT;
 C_ASSERT(sizeof(I386_CONTEXT) == 716);
+
+/*
+ * The thread's CPU area, TEB TlsSlots[WOW64_TLS_CPURESERVED]: Windows'
+ * WOW64_CPURESERVED followed by the 32-bit context. While the thread runs
+ * 64-bit code (a system call), Context holds the 32-bit state it left, which
+ * the kernel reports for ThreadWow64Context (GetThreadContext).
+ * KiWow64SystemCall32 (srasm.S) fills it at the offsets asserted here.
+ */
+typedef struct _WOW64_CPU_AREA
+{
+    USHORT Flags;
+    USHORT Machine;
+    I386_CONTEXT Context;
+} WOW64_CPU_AREA, *PWOW64_CPU_AREA;
+C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context) == 4);
+C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context.Edi) == 4 + 0x9C);
+C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context.Esp) == 4 + 0xC4);
 #include "poppack.h"
 
 typedef struct _WOW64_PATH_REDIRECTION
@@ -864,5 +881,3 @@ VOID
 Wow64CopyContext64To32(PI386_CONTEXT pContext32,
                        PCONTEXT pContext);
 
-ULONG
-Wow64ContextFlags32To64(ULONG ContextFlags32);
