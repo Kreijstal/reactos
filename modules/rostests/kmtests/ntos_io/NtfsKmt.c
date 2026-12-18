@@ -8,6 +8,8 @@
 
 #include <kmt_test.h>
 #include "NtfsKmt.h"
+#include <ntddstor.h>
+#include <ntdddisk.h>
 
 PVOID
 NtfsKmtAlloc(
@@ -668,4 +670,141 @@ NtfsKmtIsZero(
             return FALSE;
     }
     return TRUE;
+}
+
+NTSTATUS
+NtfsKmtGetVolumeDisk(
+    _In_ WCHAR DriveLetter,
+    _Out_ PNTFS_KMT_VOLUME_DISK Disk)
+{
+    STORAGE_DEVICE_NUMBER Number;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Volume;
+    NTSTATUS Status;
+
+    RtlZeroMemory(Disk, sizeof(*Disk));
+    Status = NtfsKmtOpenVolume(DriveLetter, GENERIC_READ, &Volume);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = ZwDeviceIoControlFile(Volume, NULL, NULL, NULL, &IoStatus,
+                                   IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                                   NULL, 0, &Number, sizeof(Number));
+    ZwClose(Volume);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Disk->DiskNumber = Number.DeviceNumber;
+    Disk->PartitionNumber = Number.PartitionNumber;
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+NtfsKmtLayoutIoctl(
+    _In_ HANDLE DiskHandle,
+    _In_ ULONG IoControlCode,
+    _Inout_updates_bytes_(Size) PDRIVE_LAYOUT_INFORMATION_EX Layout,
+    _In_ ULONG Size)
+{
+    IO_STATUS_BLOCK IoStatus;
+
+    if (IoControlCode == IOCTL_DISK_SET_DRIVE_LAYOUT_EX)
+        return ZwDeviceIoControlFile(DiskHandle, NULL, NULL, NULL, &IoStatus,
+                                     IoControlCode, Layout, Size, NULL, 0);
+    return ZwDeviceIoControlFile(DiskHandle, NULL, NULL, NULL, &IoStatus,
+                                 IoControlCode, NULL, 0, Layout, Size);
+}
+
+/* Takes the partition out of the disk layout and puts it back, the way a
+ * disk that is unplugged and plugged in again goes: the partition device is
+ * removed by the PnP manager and created anew, and its volume is mounted
+ * again (under whatever drive letter the mount manager gives it). This is
+ * how a test that sent a removal straight to the file system gives the
+ * volume back: such a removal also reaches the storage stack below, which
+ * then refuses the volume until the PnP manager has really removed it. */
+BOOLEAN
+NtfsKmtReplugVolume(
+    _In_ PCNTFS_KMT_VOLUME_DISK Disk)
+{
+    const ULONG Size = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry[128]);
+    PDRIVE_LAYOUT_INFORMATION_EX Layout;
+    PARTITION_INFORMATION_EX Saved;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    UNICODE_STRING Name;
+    WCHAR Path[64];
+    WCHAR Root[MAX_PATH];
+    LARGE_INTEGER Delay;
+    HANDLE DiskHandle;
+    NTSTATUS Status;
+    ULONG Index, Try;
+    BOOLEAN Found = FALSE;
+
+    Layout = NtfsKmtAlloc(Size);
+    if (Layout == NULL)
+        return FALSE;
+
+    RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"\\Device\\Harddisk%lu\\Partition0", Disk->DiskNumber);
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwOpenFile(&DiskHandle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &ObjectAttributes, &IoStatus,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    ok(NT_SUCCESS(Status), "Opening %ls failed with %lx\n", Path, Status);
+    if (!NT_SUCCESS(Status))
+    {
+        NtfsKmtFree(Layout);
+        return FALSE;
+    }
+
+    Status = NtfsKmtLayoutIoctl(DiskHandle, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, Layout, Size);
+    ok(NT_SUCCESS(Status), "IOCTL_DISK_GET_DRIVE_LAYOUT_EX failed with %lx\n", Status);
+    if (NT_SUCCESS(Status) && Layout->PartitionStyle == PARTITION_STYLE_MBR)
+    {
+        for (Index = 0; Index < Layout->PartitionCount; Index++)
+        {
+            if (Layout->PartitionEntry[Index].PartitionNumber == Disk->PartitionNumber)
+            {
+                Found = TRUE;
+                break;
+            }
+        }
+    }
+    ok(Found, "Partition %lu of disk %lu not found in an MBR layout\n", Disk->PartitionNumber, Disk->DiskNumber);
+
+    if (Found)
+    {
+        /* Unplug: the partition goes out of the layout */
+        Saved = Layout->PartitionEntry[Index];
+        Layout->PartitionEntry[Index].Mbr.PartitionType = PARTITION_ENTRY_UNUSED;
+        Layout->PartitionEntry[Index].RewritePartition = TRUE;
+        Status = NtfsKmtLayoutIoctl(DiskHandle, IOCTL_DISK_SET_DRIVE_LAYOUT_EX, Layout, Size);
+        ok(NT_SUCCESS(Status), "Removing the partition failed with %lx\n", Status);
+
+        /* Plug in again: the same partition comes back */
+        Status = NtfsKmtLayoutIoctl(DiskHandle, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, Layout, Size);
+        ok(NT_SUCCESS(Status), "IOCTL_DISK_GET_DRIVE_LAYOUT_EX failed with %lx\n", Status);
+        if (NT_SUCCESS(Status) && Index < Layout->PartitionCount)
+        {
+            Layout->PartitionEntry[Index] = Saved;
+            Layout->PartitionEntry[Index].RewritePartition = TRUE;
+            Status = NtfsKmtLayoutIoctl(DiskHandle, IOCTL_DISK_SET_DRIVE_LAYOUT_EX, Layout, Size);
+            ok(NT_SUCCESS(Status), "Restoring the partition failed with %lx\n", Status);
+        }
+        Found = NT_SUCCESS(Status);
+    }
+    ZwClose(DiskHandle);
+    NtfsKmtFree(Layout);
+    if (!Found)
+        return FALSE;
+
+    /* The PnP manager starts the new partition device and the mount manager
+     * gives it a drive letter asynchronously */
+    Delay.QuadPart = -2500000LL; /* 250 ms */
+    for (Try = 0; Try < 120; Try++)
+    {
+        if (NtfsKmtFindVolume(Root, NULL))
+            return TRUE;
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+    ok(FALSE, "The NTFS volume did not come back after re-plugging its partition\n");
+    return FALSE;
 }

@@ -392,7 +392,7 @@ RemovalCompletion(PDEVICE_OBJECT Device, PIRP Irp, PVOID Context)
 
 START_TEST(NtfsLockRemove)
 {
-    WCHAR Root[MAX_PATH], Path[MAX_PATH];
+    WCHAR Root[MAX_PATH], Path[MAX_PATH], Drive;
     HANDLE A = NULL, B = NULL;
     PLOCK_REQUEST Pending = NULL;
     PDEVICE_OBJECT Device;
@@ -401,8 +401,16 @@ START_TEST(NtfsLockRemove)
     PIO_STACK_LOCATION Stack;
     KEVENT Event;
     NTSTATUS Status;
+    NTFS_KMT_VOLUME_DISK Disk;
+    BOOLEAN Removed = FALSE;
 
-    if (!NtfsKmtFindVolume(Root, NULL))
+    if (!NtfsKmtFindVolume(Root, &Drive))
+        return;
+    /* The removal below reaches the storage stack too; the volume is given
+     * back at the end for the tests that follow */
+    Status = NtfsKmtGetVolumeDisk(Drive, &Disk);
+    ok(NT_SUCCESS(Status), "Cannot find the disk of %c: (%lx)\n", (CHAR)Drive, Status);
+    if (!NT_SUCCESS(Status))
         return;
     NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Root, L"KMT_NTFS_LOCK_REMOVE.bin");
     Status = NtfsKmtCreateFileWithData(Path, "lock removal", 12);
@@ -438,6 +446,7 @@ START_TEST(NtfsLockRemove)
             KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
         check_status(Irp->IoStatus.Status, STATUS_SUCCESS);
         IoFreeIrp(Irp);
+        Removed = TRUE;
         if (Pending != NULL)
         {
             check_status(FinishLock(Pending), STATUS_DEVICE_REMOVED);
@@ -453,4 +462,6 @@ CleanupRemove:
     }
     if (B != NULL) check_status(ZwClose(B), STATUS_SUCCESS);
     if (A != NULL) check_status(ZwClose(A), STATUS_SUCCESS);
+    if (Removed)
+        ok(NtfsKmtReplugVolume(&Disk), "The NTFS volume is gone after the removal test\n");
 }
