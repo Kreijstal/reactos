@@ -7,6 +7,7 @@
 
 #include "nwifi.h"
 #include <reactos/nwifi_sae.h>
+#include "scanconfirm.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -730,11 +731,7 @@ NwifiMsmIndicateStatus(
         {
             /* This indication may be at DISPATCH_LEVEL; harvesting the BSS
              * list is a blocking OID, so defer it to the scan work item. */
-            NDIS_STATUS ScanStatus = NDIS_STATUS_SUCCESS;
-            if (Buffer != NULL && BufferSize >= sizeof(DOT11_STATUS_INDICATION))
-            {
-                ScanStatus = ((PDOT11_STATUS_INDICATION)Buffer)->ndisStatus;
-            }
+            NDIS_STATUS ScanStatus = NwifiScanConfirmStatus(Buffer, BufferSize);
 
             NdisAcquireSpinLock(&Msm->Lock);
             Msm->LastScanStatus = ScanStatus;
