@@ -69,13 +69,12 @@ typedef struct _PDEV
     * framebuffer rectangles the GPU wrote and the shadow lacks. */
    WNDOBJ *Windows[FB_MAX_WINDOWS];
    ULONGLONG WindowHandles[FB_MAX_WINDOWS];
+   /* A sprite (GDI's software pointer) is over the window, see present.c. */
+   BOOL WindowSprites[FB_MAX_WINDOWS];
    RECTL Stale[FB_MAX_STALE];
    ULONG StaleCount;
    ULONG Presents;
    ULONG StaleSyncs;
-   /* GDI draws the pointer (DrvSetPointerShape declined it), so the GPU
-    * must not write the screen behind GDI's back. */
-   BOOL SoftwarePointer;
    POINTL CursorHotSpot;
    PVIDEO_POINTER_ATTRIBUTES CursorShape;
    BOOL MonoCursor; /* The miniport takes VIDEO_MODE_MONO_POINTER too. */

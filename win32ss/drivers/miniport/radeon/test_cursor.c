@@ -53,7 +53,7 @@ typedef struct { int Unused; } XLATEOBJ;
 typedef struct
 {
     ULONG hDriver;
-    BOOL SoftwarePointer, MonoCursor;
+    BOOL MonoCursor;
     POINTL CursorHotSpot;
     PVIDEO_POINTER_ATTRIBUTES CursorShape;
 } PDEV, *PPDEV;
@@ -234,7 +234,7 @@ static const char *const Arrow[] = {
 int
 main(void)
 {
-    PDEV Dev = { 42, FALSE, FALSE, { 0, 0 }, NULL };
+    PDEV Dev = { 42, FALSE, { 0, 0 }, NULL };
     SURFOBJ Primary = { &Dev, BMF_32BPP, 0, { SCREEN, SCREEN }, NULL };
     MASK Beam, Pointer;
     ULONG Argb[16 * 16], X, Y, Result;
@@ -252,16 +252,16 @@ main(void)
     /* Without the mono pointer, the inverting I-beam stays with GDI and
      * the arrow goes out as ARGB. */
     Result = DrvSetPointerShape(&Primary, &Beam.Surface, NULL, NULL, 4, 3, 30, 40, NULL, 0);
-    assert(Result == SPS_DECLINE && Dev.SoftwarePointer);
+    assert(Result == SPS_DECLINE);
     Result = DrvSetPointerShape(&Primary, &Pointer.Surface, NULL, NULL, 0, 0, 20, 25, NULL, 0);
-    assert(Result == SPS_ACCEPT_NOEXCLUDE && !Dev.SoftwarePointer);
+    assert(Result == SPS_ACCEPT_NOEXCLUDE);
     assert(CursorMode == CURSOR_MODE_ARGB && CursorOn && CompareMono(&Pointer, 20, 25) == 0);
 
     /* With it, both go to the cursor plane and look as GDI draws them,
      * inverted pixels and padding included, at any position. */
     Dev.MonoCursor = TRUE;
     Result = DrvSetPointerShape(&Primary, &Beam.Surface, NULL, NULL, 4, 3, 30, 40, NULL, 0);
-    assert(Result == SPS_ACCEPT_NOEXCLUDE && !Dev.SoftwarePointer);
+    assert(Result == SPS_ACCEPT_NOEXCLUDE);
     assert(CursorMode == CURSOR_MODE_MONO && CursorOn);
     assert(CompareMono(&Beam, 26, 37) == 0);
     DrvMovePointer(&Primary, 2, 1, NULL);
@@ -281,7 +281,7 @@ main(void)
     assert(Result == SPS_ACCEPT_NOEXCLUDE && CursorMode == CURSOR_MODE_ARGB);
     assert(Shown(10, 10) == Screen[10][10] && Shown(11, 10) == 0x102030);
     Result = DrvSetPointerShape(&Primary, &Beam.Surface, &Color, NULL, 0, 0, 10, 10, NULL, 0);
-    assert(Result == SPS_DECLINE && Dev.SoftwarePointer);
+    assert(Result == SPS_DECLINE);
 
     /* The miniport refuses shapes it would misread. */
     Rejected = 0;
