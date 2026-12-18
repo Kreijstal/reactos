@@ -401,6 +401,7 @@ void Test_GetSystemMetrics()
 
 }
 
+#if (WINVER >= 0x0600)
 /* SM_CXPADDEDBORDER is the iPaddedBorderWidth of the non-client metrics */
 static void
 TestPaddedBorder(void)
@@ -427,9 +428,12 @@ TestPaddedBorder(void)
 
     SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(Saved), &Saved, 0);
 }
+#endif
 
 START_TEST(GetSystemMetrics)
 {
     Test_GetSystemMetrics();
+#if (WINVER >= 0x0600)
     TestPaddedBorder();
+#endif
 }
