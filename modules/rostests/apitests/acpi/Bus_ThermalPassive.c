@@ -1,0 +1,80 @@
+/*
+ * PROJECT:     ReactOS API Tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Unit Tests for the ACPI passive cooling policy (acpi!thermal.c)
+ * COPYRIGHT:   Copyright 2026 ReactOS Team
+ */
+
+#include <apitest.h>
+
+#include "../../../../drivers/bus/acpi/busmgr/thermal_passive.h"
+
+/* 102.0 C, _TC1 = 2, _TC2 = 10, _TSP = 10 s, DUTY_WIDTH = 3: the ASUS X550DP THRM zone */
+#define PSV     (2732 + 1020)
+#define TSP     (100 * 1000000ULL)
+#define STEPS   8
+
+static
+VOID
+Step(
+    PACPI_THERMAL_PASSIVE_POLICY Policy,
+    LONG Temp,
+    ULONGLONG Now,
+    ULONG ExpectResult,
+    LONG ExpectPerformance,
+    ULONG ExpectDuty,
+    BOOLEAN ExpectEngaged)
+{
+    ULONG Result = AcpiThermalPassiveUpdate(Policy, Temp, Now);
+
+    ok(Result == ExpectResult, "T %ld: result 0x%lx, expected 0x%lx\n", Temp, Result, ExpectResult);
+    ok(Policy->Performance == ExpectPerformance, "T %ld: performance %ld, expected %ld\n",
+       Temp, Policy->Performance, ExpectPerformance);
+    ok(Policy->Duty == ExpectDuty, "T %ld: duty %lu, expected %lu\n", Temp, Policy->Duty, ExpectDuty);
+    ok(Policy->Engaged == ExpectEngaged, "T %ld: engaged %u, expected %u\n",
+       Temp, Policy->Engaged, ExpectEngaged);
+}
+
+START_TEST(Bus_ThermalPassive)
+{
+    ACPI_THERMAL_PASSIVE_POLICY Policy;
+    ULONGLONG Now = 5000;
+
+    AcpiThermalPassiveInit(&Policy, PSV, 2, 10, TSP, STEPS);
+
+    /* Below _PSV nothing happens */
+    Step(&Policy, PSV - 1, Now, 0, 100, 0, FALSE);
+
+    /* Reaching _PSV starts cooling and evaluates at once: dP = 0 */
+    Step(&Policy, PSV, Now, ACPI_THERMAL_PASSIVE_ENGAGED, 100, 0, TRUE);
+
+    /* Hotter, but before _TSP has passed: no evaluation */
+    Step(&Policy, PSV + 30, Now + TSP - 1, 0, 100, 0, TRUE);
+
+    /* +1.5 K over one _TSP: dP = 2 * 1.5 + 10 * 1.5 = 18% -> 82%, 6/8 */
+    Now += TSP;
+    Step(&Policy, PSV + 15, Now, ACPI_THERMAL_PASSIVE_DUTY, 82, 6, TRUE);
+
+    /* +2.5 K: dP = 2 * 1.0 + 10 * 2.5 = 27% -> 55%, 4/8 */
+    Now += TSP;
+    Step(&Policy, PSV + 25, Now, ACPI_THERMAL_PASSIVE_DUTY, 55, 4, TRUE);
+
+    /* A large overshoot is clamped to one duty step (12%), never to 0 */
+    Now += TSP;
+    Step(&Policy, PSV + 100, Now, ACPI_THERMAL_PASSIVE_DUTY, 12, 1, TRUE);
+
+    /* Cooling down below _PSV: dP = 2 * -15 + 10 * -5 = -80% -> 92%, 7/8 */
+    Now += TSP;
+    Step(&Policy, PSV - 50, Now, ACPI_THERMAL_PASSIVE_DUTY, 92, 7, TRUE);
+
+    /* Steady below _PSV: dP = -50% -> 100%, throttling released */
+    Now += TSP;
+    Step(&Policy, PSV - 50, Now, ACPI_THERMAL_PASSIVE_DUTY | ACPI_THERMAL_PASSIVE_RELEASED, 100, 0, FALSE);
+
+    /* Released: below _PSV stays idle even when the sample time comes */
+    Now += TSP;
+    Step(&Policy, PSV - 10, Now, 0, 100, 0, FALSE);
+
+    /* At 100% but still at _PSV: stays engaged, unthrottled */
+    Step(&Policy, PSV, Now, ACPI_THERMAL_PASSIVE_ENGAGED, 100, 0, TRUE);
+}
