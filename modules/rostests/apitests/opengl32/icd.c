@@ -175,6 +175,106 @@ Cleanup:
     DestroyWindow(hwnd);
 }
 
+/* opengl32 reads the override once per process: each case gets its own */
+static void
+RunChild(const char *Mode)
+{
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    char **argv, CommandLine[MAX_PATH + 32];
+
+    winetest_get_mainargs(&argv);
+    sprintf(CommandLine, "\"%s\" icd %s", argv[0], Mode);
+    if (CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+        winetest_wait_child_process(pi.hProcess);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    else
+    {
+        ok(0, "Cannot start the child (%lu)\n", GetLastError());
+    }
+}
+
+/*
+ * The Bochs display of QEMU and Bochs has no GPU. Like uefifb it names
+ * RosMesa, which draws with softpipe there: a real OpenGL 3.3 for what
+ * needs more than the generic 1.1 (wined3d, and so Direct3D).
+ */
+static void
+Test_BochsDisplay(void)
+{
+    DISPLAY_DEVICEW Device = { sizeof(Device) };
+    PIXELFORMATDESCRIPTOR pfd = {0};
+    DWORD Query = 0; /* OPENGL_GETINFO_DRVNAME */
+    OPENGL_INFO Info = {0};
+    const char *Version;
+    int Major = 0, Minor = 0, Format;
+    HGLRC hglrc;
+    HKEY hKey;
+    HWND hwnd;
+    HDC hdc;
+
+    if (!EnumDisplayDevicesW(NULL, 0, &Device, 0) ||
+        !wcsstr(Device.DeviceID, L"VEN_1234&DEV_1111"))
+    {
+        skip("The first display is not a Bochs one ('%ls')\n", Device.DeviceID);
+        return;
+    }
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, OverrideKey, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegCloseKey(hKey);
+        skip("The ICD override is set\n");
+        return;
+    }
+
+    hwnd = CreateWindowExW(0, L"STATIC", L"icd", WS_POPUP | WS_VISIBLE, 100, 100, 64, 64,
+                           NULL, NULL, NULL, NULL);
+    ok(hwnd != NULL, "CreateWindowExW failed (%lu)\n", GetLastError());
+    if (!hwnd)
+        return;
+    hdc = GetDC(hwnd);
+
+    ok(ExtEscape(hdc, OPENGL_GETINFO, sizeof(Query), (LPCSTR)&Query, sizeof(Info), (LPSTR)&Info) > 0,
+       "OPENGL_GETINFO failed\n");
+    ok(!wcscmp(Info.DriverName, L"RosMesa"), "The display names ICD '%ls', not RosMesa\n",
+       Info.DriverName);
+
+    pfd.nSize = sizeof(pfd);
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 24;
+    Format = ChoosePixelFormat(hdc, &pfd);
+    if (Format > 0 && SetPixelFormat(hdc, Format, &pfd) && (hglrc = wglCreateContext(hdc)) != NULL)
+    {
+        if (wglMakeCurrent(hdc, hglrc))
+        {
+            Version = (const char *)glGetString(GL_VERSION);
+            trace("GL_VERSION '%s', GL_RENDERER '%s'\n", Version ? Version : "(null)",
+                  (const char *)glGetString(GL_RENDERER));
+            if (Version)
+                sscanf(Version, "%d.%d", &Major, &Minor);
+            ok(Major > 3 || (Major == 3 && Minor >= 3), "OpenGL %d.%d, not 3.3 or newer\n",
+               Major, Minor);
+            wglMakeCurrent(NULL, NULL);
+        }
+        else
+        {
+            ok(0, "wglMakeCurrent failed (%lu)\n", GetLastError());
+        }
+        wglDeleteContext(hglrc);
+    }
+    else
+    {
+        ok(0, "No OpenGL context (%lu)\n", GetLastError());
+    }
+
+    ReleaseDC(hwnd, hdc);
+    DestroyWindow(hwnd);
+}
+
 /*
  * The override is read by the first OpenGL call of a process. When that is
  * also the first use of HKEY_LOCAL_MACHINE in the process, the HKLM handle
@@ -239,9 +339,6 @@ Test_OverrideFirstHklmUse(void)
 {
     static const WCHAR RosMesaKey[] =
         L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\OpenGLDrivers\\RosMesa";
-    STARTUPINFOA si = { sizeof(si) };
-    PROCESS_INFORMATION pi;
-    char **argv, CommandLine[MAX_PATH + 32];
     HKEY hKey;
     LONG Error;
 
@@ -267,19 +364,8 @@ Test_OverrideFirstHklmUse(void)
     RegCloseKey(hKey);
     ok(Error == ERROR_SUCCESS, "RegSetValueExW returned %ld\n", Error);
 
-    winetest_get_mainargs(&argv);
-    sprintf(CommandLine, "\"%s\" icd override", argv[0]);
-    if (Error == ERROR_SUCCESS &&
-        CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
-    {
-        winetest_wait_child_process(pi.hProcess);
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    }
-    else
-    {
-        ok(0, "Cannot start the child (%lu)\n", GetLastError());
-    }
+    if (Error == ERROR_SUCCESS)
+        RunChild("override");
 
     RegDeleteKeyW(HKEY_CURRENT_USER, OverrideKey);
 }
@@ -288,11 +374,15 @@ START_TEST(icd)
 {
     char **argv;
 
-    if (winetest_get_mainargs(&argv) >= 3 && !strcmp(argv[2], "override"))
+    if (winetest_get_mainargs(&argv) >= 3)
     {
-        Test_OverrideChild();
+        if (!strcmp(argv[2], "override"))
+            Test_OverrideChild();
+        else if (!strcmp(argv[2], "bochs"))
+            Test_BochsDisplay();
         return;
     }
+    RunChild("bochs");
     Test_DriverIcd();
     Test_OverrideFirstHklmUse();
 }

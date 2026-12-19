@@ -9,14 +9,19 @@ HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp","Type",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Video","Service",0x00000000,"bochsmp"
 
+; The OpenGL ICD framebuf names to opengl32: RosMesa draws with softpipe on
+; this GPU-less display; software GL without its OpenGLDrivers\RosMesa key,
+; which an amd64 build puts there with rosmesa.dll.
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device0","Device Description",0x00000000,"Bochs Graphics Adapter"
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device0","InstalledDisplayDrivers",0x00010000,"framebuf"
+HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device0","OpenGLDriver",0x00000000,"RosMesa"
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device0","VgaCompatible",0x00010001,0
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device0","DefaultSettings.XResolution",0x00010001,800
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device0","DefaultSettings.YResolution",0x00010001,600
 
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device1","Device Description",0x00000000,"Bochs Graphics Adapter"
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device1","InstalledDisplayDrivers",0x00010000,"framebuf"
+HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device1","OpenGLDriver",0x00000000,"RosMesa"
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device1","VgaCompatible",0x00010001,0
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device1","DefaultSettings.XResolution",0x00010001,800
 HKLM,"SYSTEM\CurrentControlSet\Services\bochsmp\Device1","DefaultSettings.YResolution",0x00010001,600
