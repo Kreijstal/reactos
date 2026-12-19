@@ -494,11 +494,17 @@ BaseCreateStack(
     /* Update the stack position */
     Stack += StackReserve - StackCommit;
 
-    /* Check if we can add a guard page */
-    if (StackReserve >= StackCommit + PageSize)
+    /* Check if we can add the guard region: Windows x64 RtlCreateUserStack
+     * uses three pages, x86 keeps a single guard page */
+#ifdef _WIN64
+    GuardPageSize = 3 * PageSize;
+#else
+    GuardPageSize = PageSize;
+#endif
+    if (StackReserve >= StackCommit + GuardPageSize)
     {
-        Stack -= PageSize;
-        StackCommit += PageSize;
+        Stack -= GuardPageSize;
+        StackCommit += GuardPageSize;
         UseGuard = TRUE;
     }
     else
@@ -527,7 +533,6 @@ BaseCreateStack(
     /* Create a guard page if needed */
     if (UseGuard)
     {
-        GuardPageSize = PageSize;
         Status = NtProtectVirtualMemory(hProcess,
                                         (PVOID*)&Stack,
                                         &GuardPageSize,
