@@ -850,6 +850,7 @@ USBH_PdoPower(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
               IN UCHAR Minor)
 {
     NTSTATUS Status = Irp->IoStatus.Status;
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
 
     DPRINT_PWR("USBH_FdoPower: PortExtension - %p, Irp - %p, Minor - %X\n",
                PortExtension,
@@ -870,11 +871,28 @@ USBH_PdoPower(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
 
       case IRP_MN_SET_POWER:
           DPRINT_PWR("USBHUB_PdoPower: IRP_MN_SET_POWER\n");
+
+          /* The bus driver owns the PDO's power state and must not fail a
+           * set: a power IRP starts as STATUS_NOT_SUPPORTED, and leaving it
+           * failed every D-IRP of every function driver on this hub, e.g.
+           * the S5 D3 of FBTUSB and usbccgp at each restart (#1875) */
+          if (IoStack->Parameters.Power.Type == DevicePowerState)
+          {
+              PortExtension->CurrentPowerState.DeviceState =
+                  IoStack->Parameters.Power.State.DeviceState;
+
+              PoSetPowerState(PortExtension->Common.SelfDevice,
+                              DevicePowerState,
+                              IoStack->Parameters.Power.State);
+          }
+
+          Status = STATUS_SUCCESS;
           PoStartNextPowerIrp(Irp);
           break;
 
       case IRP_MN_QUERY_POWER:
           DPRINT_PWR("USBHUB_PdoPower: IRP_MN_QUERY_POWER\n");
+          Status = STATUS_SUCCESS;
           PoStartNextPowerIrp(Irp);
           break;
 
