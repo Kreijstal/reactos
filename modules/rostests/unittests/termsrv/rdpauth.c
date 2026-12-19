@@ -182,21 +182,56 @@ TestConfig(VOID)
 static VOID
 TestSelectProtocol(VOID)
 {
+    static const struct
+    {
+        DWORD SecurityLayer;
+        BOOL UserAuthentication;
+        ULONG Requested;
+        ULONG Available;
+        BOOL Accepted;
+        ULONG Result;   /* the selected protocol, or the failure code */
+    } Tests[] =
+    {
+        /* Negotiate: the strongest protocol both sides have */
+        { 1, FALSE, 0x0, 0x3, TRUE, 0x0 },
+        { 1, FALSE, 0x1, 0x3, TRUE, 0x1 },
+        { 1, FALSE, 0x3, 0x3, TRUE, 0x2 },
+        { 1, FALSE, 0xb, 0x3, TRUE, 0x2 },
+        { 1, FALSE, 0xb, 0x1, TRUE, 0x1 },
+        { 1, FALSE, 0xb, 0x0, TRUE, 0x0 },
+        { 1, FALSE, 0x2, 0x1, TRUE, 0x0 },
+        /* RDP Security Layer */
+        { 0, FALSE, 0xb, 0x3, TRUE, 0x0 },
+        /* SSL: no standard RDP security */
+        { 2, FALSE, 0x1, 0x1, TRUE, 0x1 },
+        { 2, FALSE, 0x3, 0x3, TRUE, 0x2 },
+        { 2, FALSE, 0x0, 0x3, FALSE, TERMSRV_AUTH_SSL_REQUIRED_BY_SERVER },
+        { 2, FALSE, 0x1, 0x0, FALSE, TERMSRV_AUTH_SSL_CERT_NOT_ON_SERVER },
+        /* Network Level Authentication required */
+        { 1, TRUE, 0x3, 0x3, TRUE, 0x2 },
+        { 2, TRUE, 0xb, 0x3, TRUE, 0x2 },
+        { 1, TRUE, 0x1, 0x3, FALSE, TERMSRV_AUTH_HYBRID_REQUIRED_BY_SERVER },
+        { 1, TRUE, 0x3, 0x1, FALSE, TERMSRV_AUTH_HYBRID_REQUIRED_BY_SERVER },
+        { 0, TRUE, 0x0, 0x3, FALSE, TERMSRV_AUTH_HYBRID_REQUIRED_BY_SERVER },
+    };
     TERMSRV_AUTH_CONFIG Config;
-    ULONG Selected, Failure;
+    ULONG Selected, Failure, i;
+    BOOL Accepted;
 
     TermSrvAuthReadConfig(NULL, NULL, NULL, &Config);
-    ok(TermSrvAuthSelectProtocol(&Config, 0x0000000b, &Selected, &Failure), "Default config refused\n");
-    ok(Selected == TermSrvRdpBcgrProtocolStandard, "Selected 0x%lx\n", Selected);
-
-    Config.UserAuthentication = TRUE;
-    ok(!TermSrvAuthSelectProtocol(&Config, 0x00000003, &Selected, &Failure), "NLA-required config accepted\n");
-    ok(Failure == TERMSRV_AUTH_HYBRID_REQUIRED_BY_SERVER, "Failure 0x%lx\n", Failure);
-
-    Config.UserAuthentication = FALSE;
-    Config.SecurityLayer = TERMSRV_AUTH_SECURITY_LAYER_TLS;
-    ok(!TermSrvAuthSelectProtocol(&Config, 0x00000000, &Selected, &Failure), "TLS-required config accepted\n");
-    ok(Failure == TERMSRV_AUTH_SSL_REQUIRED_BY_SERVER, "Failure 0x%lx\n", Failure);
+    for (i = 0; i < ARRAYSIZE(Tests); i++)
+    {
+        Config.SecurityLayer = Tests[i].SecurityLayer;
+        Config.UserAuthentication = Tests[i].UserAuthentication;
+        Selected = Failure = 0xdead;
+        Accepted = TermSrvAuthSelectProtocol(&Config, Tests[i].Requested, Tests[i].Available,
+                                             &Selected, &Failure);
+        ok(Accepted == Tests[i].Accepted, "%lu: accepted %d\n", i, Accepted);
+        if (Accepted)
+            ok(Selected == Tests[i].Result, "%lu: selected 0x%lx\n", i, Selected);
+        else
+            ok(Failure == Tests[i].Result, "%lu: failure 0x%lx\n", i, Failure);
+    }
 }
 
 static VOID

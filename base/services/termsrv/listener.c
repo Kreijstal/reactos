@@ -9,6 +9,7 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <stdio.h>
+#include <strsafe.h>
 #include <debug.h>
 
 #include "cliprdr.h"
@@ -16,6 +17,7 @@
 #include "rdpauth.h"
 #include "rdpbcgr.h"
 #include "rdpcrypt.h"
+#include "rdptls.h"
 #include "termsrv.h"
 
 #define TERMSRV_LISTEN_ENV_NAME L"REACTOS_TERMSRV_LISTEN"
@@ -94,6 +96,15 @@ static TERMSRV_RDP_CRYPT *g_TermSrvActiveCrypt = NULL;
  * waiting to be accepted (see TermSrvRunActiveLoop). */
 static SOCKET g_TermSrvListenSocket = INVALID_SOCKET;
 
+/* The active connection's TLS layer once Enhanced RDP Security (TLS or
+ * CredSSP) is negotiated: every byte after the X.224 Connection Confirm
+ * goes through it. NULL for standard RDP security. */
+static TERMSRV_TLS *g_TermSrvActiveTls = NULL;
+
+/* The server certificate, found or made when TLS is first offered. */
+static PCCERT_CONTEXT g_TermSrvCertificate = NULL;
+static BOOL g_TermSrvCertificateLookedUp = FALSE;
+
 /* TRUE once the client random has been exchanged and server output must carry
  * a basic security header (empty, since ENCRYPTION_LEVEL_LOW leaves the
  * server-to-client direction unencrypted). */
@@ -128,6 +139,15 @@ typedef struct _TERMSRV_CLIENT_CONTEXT
 {
     TERMSRV_RDP_PEER Peer;
     TERMSRV_RDP_CRYPT Crypt;
+    /* Negotiated in the X.224 exchange; with TLS or CredSSP (Enhanced RDP
+     * Security) standard RDP encryption is off and Tls carries the stream. */
+    ULONG RequestedProtocols;
+    ULONG SelectedProtocol;
+    BOOL EnhancedSecurity;
+    TERMSRV_TLS *Tls;
+    /* Network Level Authentication: the credentials CredSSP delegated, which
+     * take the place of those of the Client Info PDU */
+    PCSSP_CREDENTIALS NlaCredentials;
     TERMSRV_CLIPRDR_CHANNEL CliprdrChannel;
     TERMSRV_CLIPRDR_WIN32_BACKEND CliprdrWin32;
     TERMSRV_CLIPRDR_BACKEND CliprdrBackend;
@@ -585,6 +605,25 @@ TermSrvSetNonBlocking(
     return ioctlsocket(Socket, FIONBIO, &NonBlocking);
 }
 
+/* recv() on the connection: through TLS once it is up. */
+static INT
+TermSrvSocketReceive(
+    _In_ SOCKET Client,
+    _Out_writes_bytes_to_(Length, return) UCHAR *Buffer,
+    _In_ INT Length)
+{
+    if (g_TermSrvActiveTls != NULL)
+        return TermSrvTlsReceive(g_TermSrvActiveTls, Client, Buffer, Length);
+    return recv(Client, (char *)Buffer, Length, 0);
+}
+
+/* Data TLS has decrypted or buffered, which select() cannot see. */
+static BOOL
+TermSrvSocketPending(VOID)
+{
+    return g_TermSrvActiveTls != NULL && TermSrvTlsPending(g_TermSrvActiveTls);
+}
+
 static INT
 TermSrvReceiveWithTimeout(
     _In_ SOCKET Client,
@@ -598,7 +637,7 @@ TermSrvReceiveWithTimeout(
     INT SelectResult;
     ULONG Waited;
 
-    Received = recv(Client, (char *)Buffer, BufferLength, 0);
+    Received = TermSrvSocketReceive(Client, Buffer, BufferLength);
     if (Received != SOCKET_ERROR || WSAGetLastError() != WSAEWOULDBLOCK)
         return Received;
 
@@ -619,7 +658,12 @@ TermSrvReceiveWithTimeout(
         if (SelectResult == SOCKET_ERROR)
             return SOCKET_ERROR;
         if (SelectResult > 0 && FD_ISSET(Client, &ReadSet))
-            return recv(Client, (char *)Buffer, BufferLength, 0);
+        {
+            /* A partial TLS record would block: keep waiting for the rest. */
+            Received = TermSrvSocketReceive(Client, Buffer, BufferLength);
+            if (Received != SOCKET_ERROR || WSAGetLastError() != WSAEWOULDBLOCK)
+                return Received;
+        }
     }
 
     return 0;
@@ -659,6 +703,16 @@ TermSrvSendPacket(
     _In_ SIZE_T Length)
 {
     SIZE_T TotalSent = 0;
+
+    if (g_TermSrvActiveTls != NULL)
+    {
+        if (!TermSrvTlsSend(g_TermSrvActiveTls, Client, Buffer, Length))
+        {
+            TermSrvLogFailure("TLS send failed");
+            return FALSE;
+        }
+        return TRUE;
+    }
 
     while (TotalSent < Length)
     {
@@ -981,7 +1035,9 @@ TermSrvBuildMcsConnectResponsePayload(
     _Out_writes_bytes_(BufferLength) UCHAR *Buffer,
     _In_ SIZE_T BufferLength,
     _In_opt_ const TERMSRV_RDPBCGR_STATIC_CHANNEL_LIST *ChannelList,
-    _In_ const TERMSRV_RDP_CRYPT *Crypt)
+    _In_ const TERMSRV_RDP_CRYPT *Crypt,
+    _In_ ULONG RequestedProtocols,
+    _In_ BOOL EnhancedSecurity)
 {
     /*
      * BER MCS Connect-Response wrapping a T.124 ConferenceCreateResponse. All
@@ -1011,7 +1067,9 @@ TermSrvBuildMcsConnectResponsePayload(
         0x2a, 0x14, 0x76, 0x0a, 0x01, 0x01, 0x00,
         0x01, 0xc0, 0x00, 'M', 'c', 'D', 'n'
     };
-    static const UCHAR ScCore[] =
+    /* clientRequestedProtocols (offset 8) echoes the RDP_NEG_REQ: clients
+     * compare it with what they sent to detect a downgrade. */
+    UCHAR ScCore[] =
     {
         0x01, 0x0c, 0x10, 0x00,
         0x04, 0x00, 0x08, 0x00,
@@ -1035,9 +1093,28 @@ TermSrvBuildMcsConnectResponsePayload(
     SIZE_T McsLen;
     SIZE_T Total;
 
-    ScSecurityLen = TermSrvCryptBuildServerSecurityBlock(ScSecurity,
-                                                         sizeof(ScSecurity),
-                                                         Crypt);
+    ScCore[8] = (UCHAR)RequestedProtocols;
+    ScCore[9] = (UCHAR)(RequestedProtocols >> 8);
+    ScCore[10] = (UCHAR)(RequestedProtocols >> 16);
+    ScCore[11] = (UCHAR)(RequestedProtocols >> 24);
+
+    if (EnhancedSecurity)
+    {
+        /* TLS protects the connection: no standard RDP encryption, so
+         * ENCRYPTION_METHOD_NONE and ENCRYPTION_LEVEL_NONE, no random and no
+         * certificate (MS-RDPBCGR 2.2.1.4.3). */
+        ZeroMemory(ScSecurity, 12);
+        ScSecurity[0] = 0x02;
+        ScSecurity[1] = 0x0c;
+        ScSecurity[2] = 12;
+        ScSecurityLen = 12;
+    }
+    else
+    {
+        ScSecurityLen = TermSrvCryptBuildServerSecurityBlock(ScSecurity,
+                                                             sizeof(ScSecurity),
+                                                             Crypt);
+    }
     if (ScSecurityLen == 0)
         return 0;
 
@@ -4037,9 +4114,14 @@ TermSrvRunActiveLoop(
         if (g_TermSrvListenSocket != INVALID_SOCKET)
             FD_SET(g_TermSrvListenSocket, &ReadSet);
         Timeout.tv_sec = 0;
-        Timeout.tv_usec = TERMSRV_FRAME_INTERVAL_MS * 1000;
+        Timeout.tv_usec = TermSrvSocketPending() ? 0 : TERMSRV_FRAME_INTERVAL_MS * 1000;
 
         SelectResult = select(0, &ReadSet, NULL, NULL, &Timeout);
+        if (SelectResult != SOCKET_ERROR && TermSrvSocketPending() && !FD_ISSET(Client, &ReadSet))
+        {
+            FD_SET(Client, &ReadSet);
+            SelectResult++;
+        }
         if (SelectResult == 0)
             continue;
 
@@ -4082,10 +4164,9 @@ TermSrvRunActiveLoop(
             return FALSE;
         }
 
-        Received = recv(Client,
-                        (char *)&Buffer[PendingLength],
-                        BufferLength - PendingLength,
-                        0);
+        Received = TermSrvSocketReceive(Client,
+                                        &Buffer[PendingLength],
+                                        BufferLength - PendingLength);
         if (Received == 0)
             return TRUE;
 
@@ -4215,6 +4296,18 @@ TermSrvAuthorizeClient(
         TermSrvLogRdpBcgrFailure("client info packet parse", Result);
         HeapFree(GetProcessHeap(), 0, InfoPacket);
         return FALSE;
+    }
+
+    /* With Network Level Authentication the user is the one CredSSP
+     * authenticated, whatever the Client Info PDU says (clients send no
+     * password there then) */
+    if (Context->NlaCredentials != NULL)
+    {
+        PCSSP_CREDENTIALS Nla = Context->NlaCredentials;
+
+        StringCchCopyNW(InfoPacket->UserName, ARRAYSIZE(InfoPacket->UserName), Nla->User, Nla->UserLength);
+        StringCchCopyNW(InfoPacket->Domain, ARRAYSIZE(InfoPacket->Domain), Nla->Domain, Nla->DomainLength);
+        StringCchCopyNW(InfoPacket->Password, ARRAYSIZE(InfoPacket->Password), Nla->Password, Nla->PasswordLength);
     }
 
     ZeroMemory(&Evidence, sizeof(Evidence));
@@ -4517,7 +4610,9 @@ TermSrvRunEarlyMcsPhase(
         }
     }
 
-    if (!HaveSecurityExchange && InitialClientInfoReceived <= 0)
+    /* With TLS or CredSSP there is no Security Exchange PDU: the Client Info
+     * PDU comes next (TermSrvConsumeOptionalClientInfoAndCliprdrPacket). */
+    if (!HaveSecurityExchange && InitialClientInfoReceived <= 0 && !Context->EnhancedSecurity)
     {
         if (!TermSrvReceiveTpkt(Client, StopEvent, Buffer, BufferLength, &Received, &Context->Crypt))
             return FALSE;
@@ -4563,6 +4658,44 @@ TermSrvRunEarlyMcsPhase(
     }
 
     return TRUE;
+}
+
+/* The security protocols this server can provide: TLS and CredSSP once it
+ * has a certificate (looked up, or made, the first time a client asks). */
+static ULONG
+TermSrvAvailableProtocols(
+    _In_ ULONG RequestedProtocols)
+{
+    HKEY WinStationKey;
+
+    /* A self-signed certificate expires: make the next one when it does. */
+    if (g_TermSrvCertificate != NULL &&
+        CertVerifyTimeValidity(NULL, g_TermSrvCertificate->pCertInfo) != 0)
+    {
+        CertFreeCertificateContext(g_TermSrvCertificate);
+        g_TermSrvCertificate = NULL;
+        g_TermSrvCertificateLookedUp = FALSE;
+    }
+
+    if (!g_TermSrvCertificateLookedUp &&
+        (RequestedProtocols & (TermSrvRdpBcgrProtocolSsl | TermSrvRdpBcgrProtocolCredSsp)) != 0)
+    {
+        g_TermSrvCertificateLookedUp = TRUE;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, TERMSRV_AUTH_WINSTATION_KEY, 0,
+                          KEY_QUERY_VALUE, &WinStationKey) != ERROR_SUCCESS)
+        {
+            WinStationKey = NULL;
+        }
+        g_TermSrvCertificate = TermSrvTlsGetServerCertificate(WinStationKey);
+        if (WinStationKey != NULL)
+            RegCloseKey(WinStationKey);
+        if (g_TermSrvCertificate == NULL)
+            DPRINT1("termsrv: no server certificate, TLS is not available\n");
+    }
+
+    /* CredSSP runs over TLS: it needs the certificate as well */
+    return g_TermSrvCertificate != NULL ?
+           (TermSrvRdpBcgrProtocolSsl | TermSrvRdpBcgrProtocolCredSsp) : 0;
 }
 
 static VOID
@@ -4614,11 +4747,16 @@ TermSrvHandleClient(
             ULONG FailureCode;
             BOOL ProtocolAccepted;
 
+            Context.RequestedProtocols = Request.HasNegotiation ? Request.Negotiation.Protocols : 0;
             ProtocolAccepted = TermSrvAuthSelectProtocol(Config,
-                                                         Request.HasNegotiation ?
-                                                             Request.Negotiation.Protocols : 0,
+                                                         Context.RequestedProtocols,
+                                                         TermSrvAvailableProtocols(Context.RequestedProtocols),
                                                          &SelectedProtocol,
                                                          &FailureCode);
+            DPRINT1("termsrv: client requested protocols 0x%lx, %s 0x%lx\n",
+                    Context.RequestedProtocols,
+                    ProtocolAccepted ? "selected" : "refused with",
+                    ProtocolAccepted ? SelectedProtocol : FailureCode);
             /* A legacy client without RDP_NEG_REQ cannot be told why. */
             if (!ProtocolAccepted && !Request.HasNegotiation)
                 goto Cleanup;
@@ -4647,6 +4785,39 @@ TermSrvHandleClient(
 
             if (!TermSrvSendPacket(Client, Reply, ReplyLength) || !ProtocolAccepted)
                 goto Cleanup;
+
+            /* Enhanced RDP Security: the TLS handshake follows the X.224
+             * Connection Confirm, everything after it is inside TLS. */
+            Context.SelectedProtocol = SelectedProtocol;
+            if (SelectedProtocol != TermSrvRdpBcgrProtocolStandard)
+            {
+                Context.Tls = HeapAlloc(GetProcessHeap(), 0, sizeof(*Context.Tls));
+                if (Context.Tls == NULL ||
+                    !TermSrvTlsAccept(Context.Tls,
+                                      g_TermSrvCertificate,
+                                      SelectedProtocol == TermSrvRdpBcgrProtocolCredSsp,
+                                      Client,
+                                      StopEvent,
+                                      TERMSRV_HANDSHAKE_TIMEOUT_MS))
+                {
+                    TermSrvLogFailure(SelectedProtocol == TermSrvRdpBcgrProtocolCredSsp ?
+                                      "CredSSP handshake failed" : "TLS handshake failed");
+                    goto Cleanup;
+                }
+                if (SelectedProtocol == TermSrvRdpBcgrProtocolCredSsp)
+                {
+                    Context.NlaCredentials = TermSrvTlsGetCredentials(Context.Tls);
+                    if (Context.NlaCredentials == NULL)
+                    {
+                        TermSrvLogFailure("CredSSP gave no credentials");
+                        goto Cleanup;
+                    }
+                }
+                g_TermSrvActiveTls = Context.Tls;
+                Context.EnhancedSecurity = TRUE;
+                DPRINT1("termsrv: %s established\n",
+                        SelectedProtocol == TermSrvRdpBcgrProtocolCredSsp ? "CredSSP" : "TLS");
+            }
             TermSrvAdvancePeer(&Context,
                                "X224 cookie=mstshash=wire",
                                "X224 session transition");
@@ -4675,7 +4846,9 @@ TermSrvHandleClient(
                     ConnectResponsePayload,
                     sizeof(ConnectResponsePayload),
                     HaveStaticChannelList ? &StaticChannelList : NULL,
-                    &Context.Crypt);
+                    &Context.Crypt,
+                    Context.RequestedProtocols,
+                    Context.EnhancedSecurity);
                 if (ConnectResponsePayloadLength == 0)
                     goto Cleanup;
 
@@ -4714,6 +4887,14 @@ TermSrvHandleClient(
 
 Cleanup:
     g_TermSrvActiveCrypt = NULL;
+    g_TermSrvActiveTls = NULL;
+    if (Context.NlaCredentials != NULL)
+        TermSrvTlsFreeCredentials(Context.NlaCredentials);
+    if (Context.Tls != NULL)
+    {
+        TermSrvTlsClose(Context.Tls);
+        HeapFree(GetProcessHeap(), 0, Context.Tls);
+    }
     TermSrvCliprdrWin32BackendClose(&Context.CliprdrWin32);
     TermSrvPumpMessages();
     HeapFree(GetProcessHeap(), 0, Context.PreviousFrame);

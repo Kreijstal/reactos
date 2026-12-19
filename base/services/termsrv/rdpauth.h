@@ -30,6 +30,7 @@
 
 /* RDP_NEG_FAILURE failureCode values (MS-RDPBCGR 2.2.1.2.2). */
 #define TERMSRV_AUTH_SSL_REQUIRED_BY_SERVER 0x00000001
+#define TERMSRV_AUTH_SSL_CERT_NOT_ON_SERVER 0x00000003
 #define TERMSRV_AUTH_HYBRID_REQUIRED_BY_SERVER 0x00000005
 
 typedef struct _TERMSRV_AUTH_CONFIG
@@ -81,13 +82,17 @@ VOID
 TermSrvAuthLoadConfig(
     _Out_ TERMSRV_AUTH_CONFIG *Config);
 
-/* Picks the security protocol for a Connection Request. Returns FALSE when the
- * configuration needs a protocol this server cannot provide (TLS, CredSSP);
- * *FailureCode is then the RDP_NEG_FAILURE code to send. */
+/* Picks the security protocol for a Connection Request from those the client
+ * requested and the server can provide (AvailableProtocols: PROTOCOL_SSL
+ * once it has a certificate, PROTOCOL_HYBRID with CredSSP), like Windows
+ * does for its SecurityLayer and UserAuthentication settings: the strongest
+ * one both sides have. Returns FALSE when the configuration requires what
+ * the client did not offer; *FailureCode is then the RDP_NEG_FAILURE code. */
 BOOL
 TermSrvAuthSelectProtocol(
     _In_ const TERMSRV_AUTH_CONFIG *Config,
     _In_ ULONG RequestedProtocols,
+    _In_ ULONG AvailableProtocols,
     _Out_ ULONG *SelectedProtocol,
     _Out_ ULONG *FailureCode);
 
