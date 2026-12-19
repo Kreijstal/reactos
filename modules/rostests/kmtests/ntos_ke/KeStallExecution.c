@@ -26,7 +26,7 @@ CheckStallOnProcessor(
     _In_ CCHAR Processor)
 {
     LARGE_INTEGER Frequency, CounterStart, CounterEnd;
-    ULONGLONG CounterUs;
+    ULONGLONG CounterUs, InterruptStart, InterruptEnd, InterruptUs;
     KIRQL OldIrql;
 
     KeSetSystemAffinityThread(AFFINITY_MASK(Processor));
@@ -35,9 +35,11 @@ CheckStallOnProcessor(
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
     ok_eq_ulong(KeGetCurrentProcessorNumber(), (ULONG)Processor);
 
+    InterruptStart = KeQueryInterruptTime();
     CounterStart = KeQueryPerformanceCounter(&Frequency);
     KeStallExecutionProcessor(STALL_US);
     CounterEnd = KeQueryPerformanceCounter(NULL);
+    InterruptEnd = KeQueryInterruptTime();
 
     KeLowerIrql(OldIrql);
     KeRevertToUserAffinityThread();
@@ -48,6 +50,18 @@ CheckStallOnProcessor(
     ok(CounterUs >= (ULONGLONG)STALL_US * MIN_PERCENT / 100,
        "Processor %d: a %lu us stall took %I64u us by the performance counter\n",
        Processor, (ULONG)STALL_US, CounterUs);
+
+    /*
+     * The clock keeps running while one processor spins at DISPATCH_LEVEL:
+     * the clock interrupt goes to another processor (or interrupts this one).
+     * Allow one clock tick of granularity at each end.
+     */
+    InterruptUs = (InterruptEnd - InterruptStart) / 10;
+    trace("Processor %d: interrupt time %I64u us, performance counter %I64u us\n",
+          Processor, InterruptUs, CounterUs);
+    ok(InterruptUs + 2 * 15625 >= CounterUs * MIN_PERCENT / 100,
+       "Processor %d: interrupt time advanced %I64u us during a %I64u us stall\n",
+       Processor, InterruptUs, CounterUs);
 }
 
 START_TEST(KeStallExecution)
