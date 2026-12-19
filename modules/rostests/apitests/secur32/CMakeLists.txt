@@ -1,5 +1,6 @@
 list(APPEND SOURCE
     CredSsp.c
+    CredSspServer.c
     NtlmClient.c
     NtlmServer.c
     S4ULogon.c
