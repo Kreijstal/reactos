@@ -3,6 +3,7 @@ add_subdirectory(makeimg)
 list(APPEND SOURCE
     AttachThreadInput.c
     ../include/msgtrace.c
+    CallbackUnwind.c
     CharFuncs.c
     CloseWindow.c
     ConsoleDesktop.c
