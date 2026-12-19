@@ -335,6 +335,19 @@ Quit:
     /* Our creator waits for our start, holding ConsInputThreadLock */
     if (GuiInitInfo != NULL)
     {
+        /*
+         * We may have registered ourselves on the desktop already. Undo it
+         * before our creator lets go of the lock: the next console looked
+         * up through the desktop would find a thread that is not in the
+         * list. Nobody else touches the registration meanwhile, as the
+         * creator holds the lock and we are not in the list.
+         */
+        DesktopConsoleThreadInfo.ThreadId = 0;
+        NtUserConsoleControl(ConsoleCtrlDesktopConsoleThread,
+                             &DesktopConsoleThreadInfo,
+                             sizeof(DesktopConsoleThreadInfo));
+        Unregistered = TRUE;
+
         GuiInitInfo->InputThreadStarted = FALSE;
         NtSetEvent(GuiInitInfo->GuiThreadStartupEvent, NULL);
     }
