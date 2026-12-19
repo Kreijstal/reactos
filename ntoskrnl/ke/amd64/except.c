@@ -565,6 +565,8 @@ KiIsPrivilegedInstruction(PUCHAR Ip, BOOLEAN Wow64)
          return FALSE;
     }
 
+    /* Windows' decode tables (KiOpOneByteTable, KiOpTwoByteTable): the
+       entries handled by KiOp_Priv that apply to any fault (#GP or #UD) */
     switch (Ip[0])
     {
         case 0x6C: // INSB
@@ -586,6 +588,10 @@ KiIsPrivilegedInstruction(PUCHAR Ip, BOOLEAN Wow64)
 
         case 0x0F:
         {
+            UCHAR Mod = Ip[2] >> 6;
+            UCHAR Reg = (Ip[2] >> 3) & 0x7;
+            UCHAR Rm = Ip[2] & 0x7;
+
             switch (Ip[1])
             {
                 case 0x06: // CLTS
@@ -597,74 +603,23 @@ KiIsPrivilegedInstruction(PUCHAR Ip, BOOLEAN Wow64)
                 case 0x22: // MOV XXX, CR
                 case 0x23: // MOV YYY, DR
                 case 0x30: // WRMSR
+                case 0x31: // RDTSC (CR4.TSD)
                 case 0x32: // RDMSR
                 case 0x33: // RDPMC
                 case 0x35: // SYSEXIT
-                case 0x78: // VMREAD
-                case 0x79: // VMWRITE
                     return TRUE;
 
                 case 0x00:
-                {
-                    /* Check MODRM Reg field */
-                    switch ((Ip[2] >> 3) & 0x7)
-                    {
-                        case 2: // LLDT
-                        case 3: // LTR
-                            return TRUE;
-                    }
-                    break;
-                }
+                    /* LLDT, LTR */
+                    return (Reg == 2) || (Reg == 3);
 
                 case 0x01:
-                {
-                    switch (Ip[2])
-                    {
-                        case 0xC1: // VMCALL
-                        case 0xC2: // VMLAUNCH
-                        case 0xC3: // VMRESUME
-                        case 0xC4: // VMXOFF
-                        case 0xC8: // MONITOR
-                        case 0xC9: // MWAIT
-                        case 0xD1: // XSETBV
-                        case 0xF8: // SWAPGS
-                            return TRUE;
-                    }
-
-                    /* Check MODRM Reg field */
-                    switch ((Ip[2] >> 3) & 0x7)
-                    {
-                        case 2: // LGDT
-                        case 3: // LIDT
-                        case 6: // LMSW
-                        case 7: // INVLPG / SWAPGS / RDTSCP
-                            return TRUE;
-                    }
-                    break;
-                }
-
-                case 0x38:
-                {
-                    switch (Ip[2])
-                    {
-                        case 0x80: // INVEPT
-                        case 0x81: // INVVPID
-                            return TRUE;
-                    }
-                    break;
-                }
-
-                case 0xC7:
-                {
-                    /* Check MODRM Reg field */
-                    switch ((Ip[2] >> 3) & 0x7)
-                    {
-                        case 0x06: // VMPTRLD, VMCLEAR, VMXON
-                        case 0x07: // VMPTRST
-                            return TRUE;
-                    }
-                    break;
-                }
+                    /* LGDT, LIDT, INVLPG (memory forms), LMSW, SWAPGS */
+                    if (((Reg == 2) || (Reg == 3) || (Reg == 7)) && (Mod != 3))
+                        return TRUE;
+                    if (Reg == 6)
+                        return TRUE;
+                    return (Reg == 7) && (Mod == 3) && (Rm == 0);
             }
 
             break;
@@ -711,11 +666,11 @@ KiGeneralProtectionFaultUserMode(
 }
 
 /*
- * #UD. The CPU checks the LOCK prefix before the privilege level, so a
- * privileged instruction with a LOCK prefix (LOCK HLT) faults with #UD and not
- * with #GP. Windows x64 reports it from user mode as a privileged instruction,
- * like the unprefixed one; any other invalid opcode, a LOCK prefix on an
- * unprivileged instruction included, is an illegal instruction.
+ * #UD. Windows x64 decodes a user-mode #UD with the same tables as a #GP
+ * (KiPreprocessFault -> KiOpDecode): a privileged instruction is reported as
+ * one whichever fault it raised. LOCK HLT raises #UD (the CPU checks the LOCK
+ * prefix first), and so does SYSEXIT in long mode on AMD. Anything else is an
+ * illegal instruction.
  */
 NTSTATUS
 NTAPI
@@ -725,36 +680,14 @@ KiInvalidOpcodeFaultHandler(
     BOOLEAN Wow64 = TrapFrame->SegCs == (KGDT64_R3_CMCODE | RPL_MASK);
     PUCHAR Ip = (PUCHAR)TrapFrame->Rip;
     NTSTATUS Status = STATUS_ILLEGAL_INSTRUCTION;
-    BOOLEAN Locked = FALSE;
-    ULONG i;
 
     if (!(TrapFrame->SegCs & 3))
         return STATUS_ILLEGAL_INSTRUCTION;
 
     _SEH2_TRY
     {
-        ProbeForRead(Ip, 16, 1);
-
-        /* Look for a LOCK among the legacy and REX prefixes */
-        for (i = 0; i < 15; i++)
-        {
-            if (Ip[i] == 0xF0)
-            {
-                Locked = TRUE;
-                continue;
-            }
-            if ((!Wow64 && (Ip[i] >= 0x40) && (Ip[i] <= 0x4F)) ||
-                (Ip[i] == 0x26) || (Ip[i] == 0x2E) || (Ip[i] == 0x36) ||
-                (Ip[i] == 0x3E) || (Ip[i] == 0x64) || (Ip[i] == 0x65) ||
-                (Ip[i] == 0x66) || (Ip[i] == 0x67) || (Ip[i] == 0xF2) ||
-                (Ip[i] == 0xF3))
-            {
-                continue;
-            }
-            break;
-        }
-
-        if (Locked && KiIsPrivilegedInstruction(Ip, Wow64))
+        ProbeForRead(Ip, 64, 1);
+        if (KiIsPrivilegedInstruction(Ip, Wow64))
             Status = STATUS_PRIVILEGED_INSTRUCTION;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
