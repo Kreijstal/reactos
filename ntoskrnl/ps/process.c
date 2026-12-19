@@ -2481,7 +2481,11 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
         ULONG_PTR StackTop;
         SIZE_T StackReserve = ImageInformation.MaximumStackSize;
         SIZE_T StackCommit = ImageInformation.CommittedStackSize;
+#ifdef _WIN64
+        SIZE_T GuardPageSize = 3 * PAGE_SIZE; /* Like PspSetupUserStack on x64 */
+#else
         SIZE_T GuardPageSize = PAGE_SIZE;
+#endif
         BOOLEAN UseGuard;
 
         /* Ensure reasonable defaults */
@@ -2515,13 +2519,13 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
         StackTop = (ULONG_PTR)StackBase + StackReserve;
 
         /*
-         * Add a guard page if there's room. The guard page is included in the
-         * total commit so the usable committed area stays at StackCommit bytes.
+         * Add the guard region if there's room. The guard region is included in
+         * the total commit so the usable committed area stays at StackCommit bytes.
          */
-        UseGuard = (StackReserve >= StackCommit + PAGE_SIZE);
+        UseGuard = (StackReserve >= StackCommit + GuardPageSize);
         if (UseGuard)
         {
-            StackCommit += PAGE_SIZE;
+            StackCommit += GuardPageSize;
         }
 
         /* Commit from (StackTop - StackCommit) up to StackTop */
@@ -2565,7 +2569,7 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
          */
         if (UseGuard)
         {
-            InitialTeb.StackLimit = (PVOID)(StackTop - StackCommit + PAGE_SIZE);
+            InitialTeb.StackLimit = (PVOID)(StackTop - StackCommit + GuardPageSize);
         }
         else
         {
