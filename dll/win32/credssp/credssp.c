@@ -1,8 +1,8 @@
 /*
  * PROJECT:     ReactOS Credential Security Support Provider
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     CredSSP client (MS-CSSP): TLS through Schannel, then the
- *              TSRequest exchange authenticated with SPNEGO/NTLM
+ * PURPOSE:     CredSSP (MS-CSSP), client and server: TLS through Schannel,
+ *              then the TSRequest exchange authenticated with SPNEGO/NTLM
  * COPYRIGHT:   Copyright 2026 Kreijstal
  */
 
@@ -17,6 +17,7 @@
 #include <security.h>
 #include <schannel.h>
 #include <credssp.h>
+#include <reactos/credsspsrv.h>
 
 #include <wine/debug.h>
 WINE_DEFAULT_DEBUG_CHANNEL(credssp);
@@ -41,6 +42,9 @@ static const char ServerClientHashMagic[] = "CredSSP Server-To-Client Binding Ha
 typedef struct _CSSP_CRED
 {
     CredHandle Tls;
+    BOOL Server;
+    BYTE *PublicKey;        /* server: SubjectPublicKey of its certificate */
+    ULONG PublicKeyLength;
     BOOL HaveIdentity;
     WCHAR *User;
     WCHAR *Domain;
@@ -54,7 +58,8 @@ typedef enum _CSSP_STATE
 {
     CsspTls,            /* Schannel handshake */
     CsspNego,           /* SPNEGO tokens in TSRequest.negoTokens */
-    CsspPubKeyAuth,     /* waiting for the server's pubKeyAuth */
+    CsspPubKeyAuth,     /* waiting for the server's pubKeyAuth (server: the client's) */
+    CsspAuthInfo,       /* server: waiting for the client's credentials */
     CsspDone,
     CsspFailed
 } CSSP_STATE;
@@ -80,6 +85,10 @@ typedef struct _CSSP_CONTEXT
     ULONG PeerVersion;
     BYTE *Rx;               /* decrypted TLS data not yet parsed */
     ULONG RxLength;
+    BOOL Server;
+    BOOL HaveClientNonce;   /* server: the nonce came with the client's TSRequest */
+    PCSSP_CREDENTIALS Delegated;    /* server: the client's credentials */
+    ULONG DelegatedSize;
 } CSSP_CONTEXT, *PCSSP_CONTEXT;
 
 typedef struct _BLOB_BUILDER
@@ -233,6 +242,26 @@ DerAppendInteger(BLOB_BUILDER *Out, BYTE ContextTag, ULONG Value)
     DerAppendWrapped(Out, ContextTag, &Int);
 }
 
+/* A signed 32-bit INTEGER (an NTSTATUS), minimal two's complement */
+static VOID
+DerAppendSignedInteger(BLOB_BUILDER *Out, BYTE ContextTag, LONG Value)
+{
+    BLOB_BUILDER Int = { 0 };
+    BYTE Bytes[4];
+    ULONG i;
+
+    for (i = 0; i < 4; i++)
+        Bytes[i] = (BYTE)((ULONG)Value >> (24 - i * 8));
+    i = 0;
+    while (i < 3 && ((Bytes[i] == 0x00 && !(Bytes[i + 1] & 0x80)) ||
+                     (Bytes[i] == 0xFF && (Bytes[i + 1] & 0x80))))
+    {
+        i++;
+    }
+    DerAppendTlv(&Int, 0x02, Bytes + i, 4 - i);
+    DerAppendWrapped(Out, ContextTag, &Int);
+}
+
 static VOID
 DerAppendOctets(BLOB_BUILDER *Out, BYTE ContextTag, const BYTE *Data, ULONG Length)
 {
@@ -321,10 +350,14 @@ typedef struct _TS_REQUEST
     LONG Version;
     const BYTE *NegoToken;
     ULONG NegoTokenLength;
+    const BYTE *AuthInfo;
+    ULONG AuthInfoLength;
     const BYTE *PubKeyAuth;
     ULONG PubKeyAuthLength;
     BOOL HaveErrorCode;
     LONG ErrorCode;
+    const BYTE *ClientNonce;
+    ULONG ClientNonceLength;
 } TS_REQUEST;
 
 static BOOL
@@ -364,6 +397,11 @@ ParseTsRequest(const BYTE *Data, ULONG Length, TS_REQUEST *Req)
                     return FALSE;
                 break;
 
+            case 0xA2:
+                if (!DerReadOctets(Content, ContentLength, &Req->AuthInfo, &Req->AuthInfoLength))
+                    return FALSE;
+                break;
+
             case 0xA3:
                 if (!DerReadOctets(Content, ContentLength, &Req->PubKeyAuth, &Req->PubKeyAuthLength))
                     return FALSE;
@@ -375,8 +413,13 @@ ParseTsRequest(const BYTE *Data, ULONG Length, TS_REQUEST *Req)
                 Req->HaveErrorCode = TRUE;
                 break;
 
+            case 0xA5:
+                if (!DerReadOctets(Content, ContentLength, &Req->ClientNonce, &Req->ClientNonceLength))
+                    return FALSE;
+                break;
+
             default:
-                /* authInfo and clientNonce are not sent by servers; skip what we do not know */
+                /* skip what we do not know */
                 break;
         }
     }
@@ -609,6 +652,10 @@ TlsDecrypt(PCSSP_CONTEXT Ctx, const BYTE *Data, ULONG Length, ULONG *Consumed)
             Status = SEC_E_INSUFFICIENT_MEMORY;
             break;
         }
+        /* The records after a complete TSRequest belong to the caller: the
+         * peer may send its first application data right behind it */
+        if (DerCompleteLength(Rx.Data, Rx.Length))
+            break;
     }
 
     Ctx->Rx = Rx.Data;
@@ -983,6 +1030,328 @@ HandleTsRequest(PCSSP_CONTEXT Ctx, const TS_REQUEST *Req, BLOB_BUILDER *Out)
 }
 
 /* ----------------------------------------------------------------------- */
+/* Server side                                                             */
+
+/* NTSTATUS for TSRequest.errorCode (version 3+) */
+static LONG
+ErrorCodeFromStatus(SECURITY_STATUS Status)
+{
+    switch (Status)
+    {
+        case SEC_E_LOGON_DENIED:
+            return STATUS_LOGON_FAILURE;
+        default:
+            return (LONG)Status;
+    }
+}
+
+/* TSRequest { version, errorCode } telling the client why it failed */
+static VOID
+BuildErrorTsRequest(PCSSP_CONTEXT Ctx, SECURITY_STATUS Failure, BLOB_BUILDER *Out)
+{
+    BLOB_BUILDER Fields = { 0 }, Msg = { 0 };
+
+    if (Ctx->PeerVersion < 3 || Ctx->State < CsspNego)
+        return;
+    DerAppendInteger(&Fields, 0xA0, CSSP_VERSION);
+    DerAppendSignedInteger(&Fields, 0xA4, ErrorCodeFromStatus(Failure));
+    DerAppendWrapped(&Msg, 0x30, &Fields);
+    if (!Msg.Failed)
+        TlsEncrypt(Ctx, Msg.Data, Msg.Length, Out);
+    BlobFree(&Msg);
+}
+
+/* The client's pubKeyAuth: proof that it authenticated over this TLS channel */
+static SECURITY_STATUS
+VerifyClientPubKeyAuth(PCSSP_CONTEXT Ctx, const BYTE *Data, ULONG Length)
+{
+    PCSSP_CRED Cred = Ctx->Cred;
+    SECURITY_STATUS Status;
+    BYTE *Plain, Hash[32];
+    ULONG PlainLength;
+    BOOL Match;
+
+    Status = NegoDecrypt(Ctx, Data, Length, &Plain, &PlainLength);
+    if (Status != SEC_E_OK)
+        return Status;
+
+    if (Ctx->PeerVersion >= 5)
+    {
+        if (!Ctx->HaveClientNonce ||
+            !Sha256((const BYTE *)ClientServerHashMagic, sizeof(ClientServerHashMagic),
+                    Ctx->Nonce, sizeof(Ctx->Nonce), Cred->PublicKey, Cred->PublicKeyLength, Hash))
+        {
+            CsspFree(Plain);
+            return SEC_E_INVALID_TOKEN;
+        }
+        Match = (PlainLength == sizeof(Hash) && !memcmp(Plain, Hash, sizeof(Hash)));
+    }
+    else
+    {
+        Match = (PlainLength == Cred->PublicKeyLength &&
+                 !memcmp(Plain, Cred->PublicKey, PlainLength));
+    }
+    CsspFree(Plain);
+
+    if (!Match)
+    {
+        ERR("the client's pubKeyAuth does not match the certificate\n");
+        return SEC_E_MESSAGE_ALTERED;
+    }
+    return SEC_E_OK;
+}
+
+/* The server's pubKeyAuth: hash (version 5+) or the key with its first byte incremented */
+static SECURITY_STATUS
+BuildServerPubKeyAuth(PCSSP_CONTEXT Ctx, BLOB_BUILDER *Out)
+{
+    PCSSP_CRED Cred = Ctx->Cred;
+    SECURITY_STATUS Status;
+    BYTE Hash[32], *Key;
+
+    if (Ctx->PeerVersion >= 5)
+    {
+        if (!Sha256((const BYTE *)ServerClientHashMagic, sizeof(ServerClientHashMagic),
+                    Ctx->Nonce, sizeof(Ctx->Nonce), Cred->PublicKey, Cred->PublicKeyLength, Hash))
+        {
+            return SEC_E_INTERNAL_ERROR;
+        }
+        return NegoEncrypt(Ctx, Hash, sizeof(Hash), Out);
+    }
+
+    Key = CsspAlloc(Cred->PublicKeyLength);
+    if (!Key)
+        return SEC_E_INSUFFICIENT_MEMORY;
+    memcpy(Key, Cred->PublicKey, Cred->PublicKeyLength);
+    Key[0]++;
+    Status = NegoEncrypt(Ctx, Key, Cred->PublicKeyLength, Out);
+    CsspFree(Key);
+    return Status;
+}
+
+/* An OCTET STRING field of a SEQUENCE, as UTF-16 */
+static BOOL
+ReadUtf16Field(const BYTE *Content, ULONG Length, const BYTE **Data, ULONG *Chars)
+{
+    ULONG Bytes;
+
+    if (!DerReadOctets(Content, Length, Data, &Bytes) || (Bytes & 1))
+        return FALSE;
+    *Chars = Bytes / sizeof(WCHAR);
+    return TRUE;
+}
+
+/* TSCredentials { credType [0] 1, credentials [1] TSPasswordCreds } */
+static SECURITY_STATUS
+ParseTsCredentials(PCSSP_CONTEXT Ctx, const BYTE *Data, ULONG Length)
+{
+    const BYTE *p, *End, *Content, *Inner, *InnerEnd, *Field[3] = { NULL, NULL, NULL };
+    ULONG ContentLength, InnerLength, Chars[3] = { 0, 0, 0 }, Size, i;
+    LONG CredType = 0;
+    const BYTE *Creds = NULL;
+    ULONG CredsLength = 0;
+    PCSSP_CREDENTIALS Out;
+    BYTE Tag;
+    WCHAR *w;
+
+    if (!DerRead(Data, Data + Length, &Tag, &p, &ContentLength) || Tag != 0x30)
+        return SEC_E_INVALID_TOKEN;
+    for (End = p + ContentLength; p < End; )
+    {
+        p = DerRead(p, End, &Tag, &Content, &ContentLength);
+        if (!p)
+            return SEC_E_INVALID_TOKEN;
+        if (Tag == 0xA0 && !DerReadInteger(Content, ContentLength, &CredType))
+            return SEC_E_INVALID_TOKEN;
+        if (Tag == 0xA1 && !DerReadOctets(Content, ContentLength, &Creds, &CredsLength))
+            return SEC_E_INVALID_TOKEN;
+    }
+    if (CredType != 1 || !Creds)
+    {
+        FIXME("credential type %ld is not supported\n", CredType);
+        return SEC_E_UNKNOWN_CREDENTIALS;
+    }
+
+    /* TSPasswordCreds { domainName [0], userName [1], password [2] } */
+    if (!DerRead(Creds, Creds + CredsLength, &Tag, &Inner, &InnerLength) || Tag != 0x30)
+        return SEC_E_INVALID_TOKEN;
+    for (InnerEnd = Inner + InnerLength; Inner < InnerEnd; )
+    {
+        Inner = DerRead(Inner, InnerEnd, &Tag, &Content, &ContentLength);
+        if (!Inner)
+            return SEC_E_INVALID_TOKEN;
+        if (Tag >= 0xA0 && Tag <= 0xA2 &&
+            !ReadUtf16Field(Content, ContentLength, &Field[Tag - 0xA0], &Chars[Tag - 0xA0]))
+        {
+            return SEC_E_INVALID_TOKEN;
+        }
+    }
+
+    Size = sizeof(*Out) + (Chars[0] + Chars[1] + Chars[2] + 3) * sizeof(WCHAR);
+    Out = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
+    if (!Out)
+        return SEC_E_INSUFFICIENT_MEMORY;
+    w = (WCHAR *)(Out + 1);
+    for (i = 0; i < 3; i++)
+    {
+        ULONG j;
+        PWSTR *Str = (i == 0) ? &Out->Domain : (i == 1) ? &Out->User : &Out->Password;
+
+        *Str = w;
+        for (j = 0; j < Chars[i]; j++)
+            w[j] = (WCHAR)(Field[i][j * 2] | (Field[i][j * 2 + 1] << 8));
+        w[Chars[i]] = UNICODE_NULL;
+        w += Chars[i] + 1;
+    }
+    Out->DomainLength = Chars[0];
+    Out->UserLength = Chars[1];
+    Out->PasswordLength = Chars[2];
+    Ctx->Delegated = Out;
+    Ctx->DelegatedSize = Size;
+    return SEC_E_OK;
+}
+
+/* One complete TSRequest from the client */
+static SECURITY_STATUS
+HandleClientTsRequest(PCSSP_CONTEXT Ctx, const TS_REQUEST *Req, BLOB_BUILDER *Out)
+{
+    SECURITY_STATUS Status;
+    BLOB_BUILDER Msg = { 0 }, PubKeyAuth = { 0 };
+    BYTE *Plain;
+    ULONG PlainLength;
+
+    if (Req->Version <= 0)
+        return SEC_E_INVALID_TOKEN;
+    Ctx->PeerVersion = (ULONG)Req->Version;
+    if (Req->HaveErrorCode)
+    {
+        ERR("the client failed: 0x%08lx\n", Req->ErrorCode);
+        return MapErrorCode(Req->ErrorCode);
+    }
+    if (Req->ClientNonce)
+    {
+        if (Req->ClientNonceLength != sizeof(Ctx->Nonce))
+            return SEC_E_INVALID_TOKEN;
+        memcpy(Ctx->Nonce, Req->ClientNonce, sizeof(Ctx->Nonce));
+        Ctx->HaveClientNonce = TRUE;
+    }
+
+    if (Ctx->State == CsspNego)
+    {
+        SecBuffer InBuf, OutBuf;
+        SecBufferDesc InDesc, OutDesc;
+        ULONG Attrs;
+        TimeStamp Expiry;
+
+        if (!Req->NegoToken)
+            return SEC_E_INVALID_TOKEN;
+        if (!Ctx->HaveNegoCred)
+        {
+            Status = AcquireCredentialsHandleW(NULL, (SEC_WCHAR *)L"Negotiate", SECPKG_CRED_INBOUND,
+                                               NULL, NULL, NULL, NULL, &Ctx->NegoCred, &Expiry);
+            if (Status != SEC_E_OK)
+                return Status;
+            Ctx->HaveNegoCred = TRUE;
+        }
+
+        InBuf.BufferType = SECBUFFER_TOKEN;
+        InBuf.cbBuffer = Req->NegoTokenLength;
+        InBuf.pvBuffer = (PVOID)Req->NegoToken;
+        InDesc.ulVersion = SECBUFFER_VERSION;
+        InDesc.cBuffers = 1;
+        InDesc.pBuffers = &InBuf;
+        OutBuf.BufferType = SECBUFFER_TOKEN;
+        OutBuf.cbBuffer = 0;
+        OutBuf.pvBuffer = NULL;
+        OutDesc.ulVersion = SECBUFFER_VERSION;
+        OutDesc.cBuffers = 1;
+        OutDesc.pBuffers = &OutBuf;
+
+        Status = AcceptSecurityContext(&Ctx->NegoCred, Ctx->HaveNego ? &Ctx->Nego : NULL, &InDesc,
+                                       ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_MUTUAL_AUTH |
+                                       ASC_REQ_CONFIDENTIALITY | ASC_REQ_INTEGRITY |
+                                       ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT |
+                                       ASC_REQ_CONNECTION | ASC_REQ_DELEGATE,
+                                       SECURITY_NATIVE_DREP, &Ctx->Nego, &OutDesc, &Attrs, &Expiry);
+        if (Status == SEC_E_OK || Status == SEC_I_CONTINUE_NEEDED)
+            Ctx->HaveNego = TRUE;
+        if (Status != SEC_E_OK && Status != SEC_I_CONTINUE_NEEDED)
+        {
+            WARN("SPNEGO AcceptSecurityContext failed 0x%lx\n", Status);
+            FreeContextBuffer(OutBuf.pvBuffer);
+            return Status;
+        }
+
+        if (Status == SEC_E_OK)
+        {
+            /* Authenticated: the client binds it to the TLS channel with pubKeyAuth,
+             * in this TSRequest (NTLM) or the next one */
+            Ctx->State = CsspPubKeyAuth;
+            if (Req->PubKeyAuth)
+            {
+                Status = VerifyClientPubKeyAuth(Ctx, Req->PubKeyAuth, Req->PubKeyAuthLength);
+                if (Status == SEC_E_OK)
+                    Status = BuildServerPubKeyAuth(Ctx, &PubKeyAuth);
+                if (Status == SEC_E_OK)
+                    Ctx->State = CsspAuthInfo;
+            }
+        }
+        else
+        {
+            Status = SEC_E_OK;
+        }
+        if (Status == SEC_E_OK)
+        {
+            Status = BuildTsRequest(Ctx, OutBuf.cbBuffer ? OutBuf.pvBuffer : NULL, OutBuf.cbBuffer,
+                                    NULL, 0, PubKeyAuth.Length ? PubKeyAuth.Data : NULL, PubKeyAuth.Length,
+                                    FALSE, &Msg);
+        }
+        FreeContextBuffer(OutBuf.pvBuffer);
+        BlobFree(&PubKeyAuth);
+        if (Status == SEC_E_OK)
+            Status = TlsEncrypt(Ctx, Msg.Data, Msg.Length, Out);
+        BlobFree(&Msg);
+        return Status == SEC_E_OK ? SEC_I_CONTINUE_NEEDED : Status;
+    }
+
+    if (Ctx->State == CsspPubKeyAuth)
+    {
+        if (!Req->PubKeyAuth)
+            return SEC_E_INVALID_TOKEN;
+        Status = VerifyClientPubKeyAuth(Ctx, Req->PubKeyAuth, Req->PubKeyAuthLength);
+        if (Status == SEC_E_OK)
+            Status = BuildServerPubKeyAuth(Ctx, &PubKeyAuth);
+        if (Status == SEC_E_OK)
+            Status = BuildTsRequest(Ctx, NULL, 0, NULL, 0, PubKeyAuth.Data, PubKeyAuth.Length, FALSE, &Msg);
+        BlobFree(&PubKeyAuth);
+        if (Status == SEC_E_OK)
+            Status = TlsEncrypt(Ctx, Msg.Data, Msg.Length, Out);
+        BlobFree(&Msg);
+        if (Status != SEC_E_OK)
+            return Status;
+        Ctx->State = CsspAuthInfo;
+        return SEC_I_CONTINUE_NEEDED;
+    }
+
+    if (Ctx->State == CsspAuthInfo)
+    {
+        if (!Req->AuthInfo)
+            return SEC_E_INVALID_TOKEN;
+        Status = NegoDecrypt(Ctx, Req->AuthInfo, Req->AuthInfoLength, &Plain, &PlainLength);
+        if (Status != SEC_E_OK)
+            return Status;
+        Status = ParseTsCredentials(Ctx, Plain, PlainLength);
+        CsspFreeSecret(Plain, PlainLength);
+        if (Status != SEC_E_OK)
+            return Status;
+        Ctx->State = CsspDone;
+        return SEC_E_OK;
+    }
+
+    return SEC_E_INVALID_TOKEN;
+}
+
+/* ----------------------------------------------------------------------- */
 /* SSPI entry points                                                       */
 
 static SecPkgInfoW CsspPackageInfo =
@@ -1056,6 +1425,7 @@ FreeCred(PCSSP_CRED Cred)
         return;
     if (SecIsValidHandle(&Cred->Tls))
         FreeCredentialsHandle(&Cred->Tls);
+    CsspFree(Cred->PublicKey);
     CsspFree(Cred->User);
     CsspFree(Cred->Domain);
     CsspFreeSecret(Cred->Password, (Cred->PasswordLength + 1) * sizeof(WCHAR));
@@ -1079,15 +1449,52 @@ SpAcquireCredentialsHandleW(SEC_WCHAR *pszPrincipal, SEC_WCHAR *pszPackage,
 
     if (!phCredential)
         return SEC_E_INVALID_HANDLE;
-    if (fCredentialUse != SECPKG_CRED_OUTBOUND)
-    {
-        FIXME("only the client side is implemented\n");
+    if (fCredentialUse != SECPKG_CRED_OUTBOUND && fCredentialUse != SECPKG_CRED_INBOUND)
         return SEC_E_UNSUPPORTED_FUNCTION;
-    }
     if (!CredsspCred)
         return SEC_E_NO_CREDENTIALS;
     if (CredsspCred->Type == CredsspCredEx)
         CredsspCred = &((PCREDSSP_CRED_EX)pAuthData)->Cred;
+
+    if (fCredentialUse == SECPKG_CRED_INBOUND)
+    {
+        PSCHANNEL_CRED Tls = CredsspCred->pSchannelCred;
+        PCERT_PUBLIC_KEY_INFO KeyInfo;
+
+        /* The server: Schannel credentials with its certificate, whose
+         * public key pubKeyAuth proves; the users are checked by SPNEGO */
+        if ((CredsspCred->Type != CredsspSchannelCreds && CredsspCred->Type != CredsspSubmitBufferBoth &&
+             CredsspCred->Type != CredsspSubmitBufferBothOld) ||
+            !Tls || Tls->cCreds < 1 || !Tls->paCred || !Tls->paCred[0])
+        {
+            return SEC_E_NO_CREDENTIALS;
+        }
+        Cred = CsspAlloc(sizeof(*Cred));
+        if (!Cred)
+            return SEC_E_INSUFFICIENT_MEMORY;
+        SecInvalidateHandle(&Cred->Tls);
+        Cred->Server = TRUE;
+        KeyInfo = &Tls->paCred[0]->pCertInfo->SubjectPublicKeyInfo;
+        Cred->PublicKeyLength = KeyInfo->PublicKey.cbData;
+        Cred->PublicKey = CsspAlloc(Cred->PublicKeyLength);
+        if (!Cred->PublicKey)
+        {
+            FreeCred(Cred);
+            return SEC_E_INSUFFICIENT_MEMORY;
+        }
+        memcpy(Cred->PublicKey, KeyInfo->PublicKey.pbData, Cred->PublicKeyLength);
+        Status = AcquireCredentialsHandleW(NULL, (SEC_WCHAR *)UNISP_NAME_W, SECPKG_CRED_INBOUND, NULL,
+                                           Tls, NULL, NULL, &Cred->Tls, ptsExpiry);
+        if (Status != SEC_E_OK)
+        {
+            SecInvalidateHandle(&Cred->Tls);
+            FreeCred(Cred);
+            return Status;
+        }
+        phCredential->dwLower = (ULONG_PTR)Cred;
+        phCredential->dwUpper = 0;
+        return SEC_E_OK;
+    }
 
     /*
      * Like Windows 8.1: CredsspSubmitBufferBoth carries optional SCHANNEL_CRED
@@ -1187,6 +1594,11 @@ FreeContext(PCSSP_CONTEXT Ctx)
     CsspFree(Ctx->HostName);
     CsspFree(Ctx->PublicKey);
     CsspFreeSecret(Ctx->Rx, Ctx->RxLength);
+    if (Ctx->Delegated)
+    {
+        SecureZeroMemory(Ctx->Delegated, Ctx->DelegatedSize);
+        HeapFree(GetProcessHeap(), 0, Ctx->Delegated);
+    }
     CsspFree(Ctx);
 }
 
@@ -1428,6 +1840,184 @@ SpInitializeSecurityContextW(PCredHandle phCredential, PCtxtHandle phContext,
     return Status;
 }
 
+/* Decrypts the TLS records of the input and handles the client's TSRequest
+ * once it is complete; the input left over goes back as SECBUFFER_EXTRA */
+static SECURITY_STATUS
+ServerTsRequestStep(PCSSP_CONTEXT Ctx, PSecBufferDesc pInput, BLOB_BUILDER *Out)
+{
+    SECURITY_STATUS Status;
+    ULONG Consumed = 0, Total, Left;
+    TS_REQUEST Req;
+    int InIndex = FindBuffer(pInput, SECBUFFER_TOKEN);
+
+    if (InIndex < 0)
+        return SEC_E_INVALID_TOKEN;
+    Status = TlsDecrypt(Ctx, pInput->pBuffers[InIndex].pvBuffer,
+                        pInput->pBuffers[InIndex].cbBuffer, &Consumed);
+    if (Status != SEC_E_OK)
+        return Status;
+
+    if (pInput->cBuffers > (ULONG)InIndex + 1)
+    {
+        PSecBuffer Extra = &pInput->pBuffers[InIndex + 1];
+
+        Left = pInput->pBuffers[InIndex].cbBuffer - Consumed;
+        Extra->BufferType = Left ? SECBUFFER_EXTRA : SECBUFFER_EMPTY;
+        Extra->cbBuffer = Left;
+    }
+
+    Total = DerCompleteLength(Ctx->Rx, Ctx->RxLength);
+    if (!Total)
+        return SEC_I_CONTINUE_NEEDED;   /* the TSRequest goes on in the next record */
+    if (!ParseTsRequest(Ctx->Rx, Total, &Req))
+    {
+        ERR("malformed TSRequest\n");
+        return SEC_E_INVALID_TOKEN;
+    }
+    Status = HandleClientTsRequest(Ctx, &Req, Out);
+    if (Ctx->State == CsspDone || Status != SEC_I_CONTINUE_NEEDED)
+    {
+        CsspFreeSecret(Ctx->Rx, Ctx->RxLength);
+        Ctx->Rx = NULL;
+        Ctx->RxLength = 0;
+    }
+    else
+    {
+        memmove(Ctx->Rx, Ctx->Rx + Total, Ctx->RxLength - Total);
+        Ctx->RxLength -= Total;
+    }
+    return Status;
+}
+
+SECURITY_STATUS SEC_ENTRY
+SpAcceptSecurityContext(PCredHandle phCredential, PCtxtHandle phContext,
+                        PSecBufferDesc pInput, ULONG fContextReq, ULONG TargetDataRep,
+                        PCtxtHandle phNewContext, PSecBufferDesc pOutput,
+                        ULONG *pfContextAttr, PTimeStamp ptsExpiry)
+{
+    PCSSP_CONTEXT Ctx;
+    SECURITY_STATUS Status;
+    BLOB_BUILDER Out = { 0 };
+
+    TRACE("(%p %p 0x%lx %p %p)\n", phCredential, phContext, fContextReq, pInput, pOutput);
+
+    if (!phContext)
+    {
+        if (!phCredential || !phCredential->dwLower || !phNewContext ||
+            !((PCSSP_CRED)phCredential->dwLower)->Server)
+        {
+            return SEC_E_INVALID_HANDLE;
+        }
+        Ctx = CsspAlloc(sizeof(*Ctx));
+        if (!Ctx)
+            return SEC_E_INSUFFICIENT_MEMORY;
+        Ctx->Cred = (PCSSP_CRED)phCredential->dwLower;
+        Ctx->ContextReq = fContextReq;
+        Ctx->State = CsspTls;
+        Ctx->Server = TRUE;
+        phNewContext->dwLower = (ULONG_PTR)Ctx;
+        phNewContext->dwUpper = 0;
+    }
+    else
+    {
+        Ctx = (PCSSP_CONTEXT)phContext->dwLower;
+        if (!Ctx || !Ctx->Server)
+            return SEC_E_INVALID_HANDLE;
+        if (phNewContext)
+            *phNewContext = *phContext;
+    }
+
+    switch (Ctx->State)
+    {
+        case CsspTls:
+        {
+            SecBuffer OutBuf;
+            SecBufferDesc OutDesc;
+            ULONG Attrs;
+
+            OutBuf.BufferType = SECBUFFER_TOKEN;
+            OutBuf.cbBuffer = 0;
+            OutBuf.pvBuffer = NULL;
+            OutDesc.ulVersion = SECBUFFER_VERSION;
+            OutDesc.cBuffers = 1;
+            OutDesc.pBuffers = &OutBuf;
+
+            Status = AcceptSecurityContext(&Ctx->Cred->Tls, Ctx->HaveTls ? &Ctx->Tls : NULL, pInput,
+                                           ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_CONFIDENTIALITY |
+                                           ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT |
+                                           ASC_REQ_STREAM | ASC_REQ_EXTENDED_ERROR,
+                                           0, &Ctx->Tls, &OutDesc, &Attrs, ptsExpiry);
+            if (Status == SEC_I_CONTINUE_NEEDED || Status == SEC_E_OK)
+            {
+                Ctx->HaveTls = TRUE;
+                Ctx->TlsAttributes = Attrs;
+            }
+            if (OutBuf.pvBuffer)
+            {
+                BlobAppend(&Out, OutBuf.pvBuffer, OutBuf.cbBuffer);
+                FreeContextBuffer(OutBuf.pvBuffer);
+            }
+            if (Status == SEC_E_OK)
+            {
+                /* TLS is up: the client's TSRequests come next */
+                Status = QueryContextAttributesW(&Ctx->Tls, SECPKG_ATTR_STREAM_SIZES, &Ctx->TlsSizes);
+                if (Status == SEC_E_OK)
+                {
+                    Ctx->State = CsspNego;
+                    Status = SEC_I_CONTINUE_NEEDED;
+                }
+            }
+            break;
+        }
+
+        case CsspNego:
+        case CsspPubKeyAuth:
+        case CsspAuthInfo:
+            Status = ServerTsRequestStep(Ctx, pInput, &Out);
+            break;
+
+        default:
+            Status = SEC_E_INVALID_HANDLE;
+            break;
+    }
+
+    if (Status != SEC_E_OK && Status != SEC_I_CONTINUE_NEEDED && Status != SEC_E_INCOMPLETE_MESSAGE)
+    {
+        /* Tell the client why, then fail */
+        BlobFree(&Out);
+        BuildErrorTsRequest(Ctx, Status, &Out);
+        if (Out.Length && HandOut(pOutput, fContextReq, &Out) != SEC_E_OK)
+            Out.Length = 0;
+        Ctx->State = CsspFailed;
+    }
+    else if (Status != SEC_E_INCOMPLETE_MESSAGE)
+    {
+        SECURITY_STATUS HandStatus = HandOut(pOutput, fContextReq, &Out);
+        if (HandStatus != SEC_E_OK)
+            Status = HandStatus;
+    }
+    else
+    {
+        int Index = FindBuffer(pOutput, SECBUFFER_TOKEN);
+        if (Index >= 0)
+            pOutput->pBuffers[Index].cbBuffer = 0;
+    }
+    BlobFree(&Out);
+
+    if (pfContextAttr)
+        *pfContextAttr = ContextAttributes(Ctx, fContextReq);
+
+    if (!phContext && Status != SEC_E_OK && Status != SEC_I_CONTINUE_NEEDED &&
+        Status != SEC_E_INCOMPLETE_MESSAGE)
+    {
+        FreeContext(Ctx);
+        phNewContext->dwLower = 0;
+    }
+
+    TRACE("returning 0x%lx\n", Status);
+    return Status;
+}
+
 SECURITY_STATUS SEC_ENTRY
 SpDeleteSecurityContext(PCtxtHandle phContext)
 {
@@ -1453,10 +2043,43 @@ SpQueryContextAttributesW(PCtxtHandle phContext, ULONG ulAttribute, PVOID pBuffe
         return SpEnumerateSecurityPackagesW(&Count, &Info->PackageInfo);
     }
 
+    if (ulAttribute == SECPKG_ATTR_REACTOS_CREDSSP_CREDENTIALS)
+    {
+        PCSSP_CREDENTIALS Copy;
+        ULONG_PTR Delta;
+
+        if (!Ctx->Server || Ctx->State != CsspDone || !Ctx->Delegated)
+            return SEC_E_INVALID_HANDLE;
+        Copy = HeapAlloc(GetProcessHeap(), 0, Ctx->DelegatedSize);
+        if (!Copy)
+            return SEC_E_INSUFFICIENT_MEMORY;
+        memcpy(Copy, Ctx->Delegated, Ctx->DelegatedSize);
+        Delta = (ULONG_PTR)Copy - (ULONG_PTR)Ctx->Delegated;
+        Copy->User = (PWSTR)((ULONG_PTR)Copy->User + Delta);
+        Copy->Domain = (PWSTR)((ULONG_PTR)Copy->Domain + Delta);
+        Copy->Password = (PWSTR)((ULONG_PTR)Copy->Password + Delta);
+        *(PCSSP_CREDENTIALS *)pBuffer = Copy;
+        return SEC_E_OK;
+    }
+
     /* The established context is the TLS channel */
     if (!Ctx->HaveTls)
         return SEC_E_INVALID_HANDLE;
     return QueryContextAttributesW(&Ctx->Tls, ulAttribute, pBuffer);
+}
+
+/* The user the server authenticated: the token of the SPNEGO context */
+SECURITY_STATUS SEC_ENTRY
+SpQuerySecurityContextToken(PCtxtHandle phContext, HANDLE *phToken)
+{
+    PCSSP_CONTEXT Ctx;
+
+    if (!phContext || !(Ctx = (PCSSP_CONTEXT)phContext->dwLower) || !Ctx->Server || !Ctx->HaveNego ||
+        Ctx->State < CsspAuthInfo || Ctx->State == CsspFailed)
+    {
+        return SEC_E_INVALID_HANDLE;
+    }
+    return QuerySecurityContextToken(&Ctx->Nego, phToken);
 }
 
 SECURITY_STATUS SEC_ENTRY
@@ -1508,7 +2131,7 @@ static SecurityFunctionTableW CsspFunctionTableW =
     SpFreeCredentialsHandle,
     NULL,                               /* Reserved2 */
     SpInitializeSecurityContextW,
-    NULL,                               /* AcceptSecurityContext */
+    SpAcceptSecurityContext,
     NULL,                               /* CompleteAuthToken */
     SpDeleteSecurityContext,
     SpApplyControlToken,
@@ -1525,7 +2148,7 @@ static SecurityFunctionTableW CsspFunctionTableW =
     NULL,                               /* ImportSecurityContextW */
     NULL,                               /* AddCredentialsW */
     NULL,                               /* Reserved8 */
-    NULL,                               /* QuerySecurityContextToken */
+    SpQuerySecurityContextToken,
     SpEncryptMessage,
     SpDecryptMessage,
     NULL,                               /* SetContextAttributesW */
