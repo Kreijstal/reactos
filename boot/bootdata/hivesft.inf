@@ -187,6 +187,7 @@ HKLM,"SOFTWARE\Microsoft\DirectPlay\Service Providers\Serial Connection For Dire
 ; NetSH
 HKLM,"SOFTWARE\Microsoft\NetSh",,0x00000012
 HKLM,"SOFTWARE\Microsoft\NetSh","2",0x00000002,"ifmon.dll"
+HKLM,"SOFTWARE\Microsoft\NetSh","wlancfg",0x00000002,"wlancfg.dll"
 
 ; RPC
 HKLM,"SOFTWARE\Microsoft\Rpc",,0x00000012
