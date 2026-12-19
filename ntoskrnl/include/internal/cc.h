@@ -197,6 +197,10 @@ typedef struct _ROS_SHARED_CACHE_MAP
     BOOLEAN PinAccess;
     KSPIN_LOCK CacheMapLock;
     KGUARDED_MUTEX FlushCacheLock;
+    /* View the lazy writer is writing (BcbSpinLock); pinning it waits for
+     * WriteBehindDone. */
+    struct _ROS_VACB *WriteBehindVacb;
+    KEVENT WriteBehindDone;
 #if DBG
     BOOLEAN Trace; /* enable extra trace output for this cache map and it's VACBs */
 #endif
@@ -234,6 +238,9 @@ typedef struct _ROS_VACB
     volatile ULONG ReferenceCount;
     /* Pointer to the shared cache map for the file which this view maps data for. */
     PROS_SHARED_CACHE_MAP SharedCacheMap;
+    /* Pins and repins of BCBs in this view (SharedCacheMap->BcbSpinLock).
+     * The lazy writer leaves a view alone while one is held. */
+    ULONG PinHolds;
     /* Pointer to the next VACB in a chain. */
 } ROS_VACB, *PROS_VACB;
 
