@@ -19,6 +19,7 @@
 #include "aruba.h"
 #include "aruba_gfx.h"
 #include "aruba_dpm.h"
+#include "aruba_gating.h"
 #include "radeon_drm.h"
 
 #define RADEONFB_TAG 'FdaR'
@@ -102,6 +103,8 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     ARUBA_DPM Dpm;              /* SCLK DPM, parsed at FindAdapter */
     BOOLEAN DpmParsed;          /* tables parsed and Parameters\DisableDpm unset */
     BOOLEAN DpmTried;           /* RadeonStartDpm ran (once per boot) */
+    ARUBA_GATING Gating;        /* GFX clock and power gating, RLC microcode loaded at FindAdapter */
+    BOOLEAN GatingTried;        /* RadeonStartGating ran (once per boot) */
     BOOLEAN UploadRequested;
     BOOLEAN UploadReported, BlitReported;
     ULONG ChipFlags;            /* RADEONFB_IS_IGP */

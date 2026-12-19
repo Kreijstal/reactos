@@ -545,6 +545,7 @@ typedef struct
     ULONG Drm;
     ULONG Gart;
     ULONG DisableDpm;
+    ULONG DisableGfxCg, DisableGfxPg;
     UNICODE_STRING FirmwareDirectory;
     WCHAR Buffer[200];
 } RADEON_PARAMETERS;
@@ -553,7 +554,8 @@ static NTSTATUS NTAPI
 RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Context, PVOID Entry)
 {
     RADEON_PARAMETERS *P = Context;
-    if (Entry == &P->GfxProbe || Entry == &P->Drm || Entry == &P->Gart || Entry == &P->DisableDpm)
+    if (Entry == &P->GfxProbe || Entry == &P->Drm || Entry == &P->Gart || Entry == &P->DisableDpm ||
+        Entry == &P->DisableGfxCg || Entry == &P->DisableGfxPg)
     {
         if (Type == REG_DWORD && Length == sizeof(ULONG))
             *(PULONG)Entry = *(PULONG)Data;
@@ -578,17 +580,21 @@ RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Cont
  * (REG_DWORD, default 1: keep CP0 running for Mesa after the probe), Gart
  * (REG_DWORD, default 1: GTT buffers in system pages behind the GART),
  * DisableDpm (REG_DWORD, default 0: 1 keeps the engine clock at the boot
- * state instead of starting SCLK DPM) and FirmwareDirectory (REG_SZ NT path, default below). Absent values and an
- * absent key keep the defaults. */
+ * state instead of starting SCLK DPM), DisableGfxCg and DisableGfxPg
+ * (REG_DWORD, default 0: 1 leaves GFX clock or power gating off; with both
+ * the RLC is not started) and FirmwareDirectory (REG_SZ NT path, default
+ * below). Absent values and an absent key keep the defaults. */
 static VOID
 RadeonQueryParameters(RADEON_PARAMETERS *P)
 {
-    RTL_QUERY_REGISTRY_TABLE Table[6];
+    RTL_QUERY_REGISTRY_TABLE Table[8];
 
     P->GfxProbe = 1;
     P->Drm = 1;
     P->Gart = 1;
     P->DisableDpm = 0;
+    P->DisableGfxCg = 0;
+    P->DisableGfxPg = 0;
     RtlInitUnicodeString(&P->FirmwareDirectory, L"\\SystemRoot\\System32\\drivers\\firmware\\radeon");
     if (!RadeonServiceKey.Length)
         return;
@@ -609,6 +615,12 @@ RadeonQueryParameters(RADEON_PARAMETERS *P)
     Table[4].QueryRoutine = RadeonReadParameter;
     Table[4].Name = L"DisableDpm";
     Table[4].EntryContext = &P->DisableDpm;
+    Table[5].QueryRoutine = RadeonReadParameter;
+    Table[5].Name = L"DisableGfxCg";
+    Table[5].EntryContext = &P->DisableGfxCg;
+    Table[6].QueryRoutine = RadeonReadParameter;
+    Table[6].Name = L"DisableGfxPg";
+    Table[6].EntryContext = &P->DisableGfxPg;
     RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, RadeonServiceKey.Buffer, Table, P, NULL);
 }
 
@@ -699,6 +711,31 @@ RadeonReadOpenGl(PVOID Device, PVOID Context, PWSTR Name, PVOID Data, ULONG Leng
     return NO_ERROR;
 }
 
+/* GFX gating (aruba_gating.c) needs the RLC microcode and its two blocks
+ * in private VRAM, below the CP0 probe's. Only with the probe's memory:
+ * gating starts only on a running CP0, which it tests the block on. */
+static VOID
+RadeonPrepareGating(PRADEONFB_DEVICE_EXTENSION Dev, RADEON_PARAMETERS *P, ULONG Required)
+{
+    ARUBA_GATING *G = &Dev->Gating;
+    PHYSICAL_ADDRESS Address;
+    ULONG Offset;
+
+    G->WantCg = P->DisableGfxCg == 0;
+    G->WantPg = P->DisableGfxPg == 0;
+    if (!Dev->Graphics.Memory || (!G->WantCg && !G->WantPg) ||
+        !RadeonArubaGatingLoad(G, &P->FirmwareDirectory) ||
+        Dev->FbMapLength - Required - CURSOR_BYTES < sizeof(ARUBA_RLC_MEMORY))
+        return;
+    Offset = Dev->FbMapLength - sizeof(ARUBA_RLC_MEMORY);
+    Address.QuadPart = Dev->FbPhysical.QuadPart + Offset;
+    G->Memory = VideoPortGetDeviceBase(Dev, Address, sizeof(ARUBA_RLC_MEMORY), VIDEO_MEMORY_SPACE_MEMORY);
+    if (!G->Memory)
+        return;
+    G->MemoryVa = Dev->Dma.VramBase + Offset;
+    Dev->FbMapLength = Offset;
+}
+
 /* FindAdapter runs before any mapping is exposed. Reserve from the end of
  * the capped aperture first, then allocate the cursor immediately below it.
  * Both uncached device mappings live as long as the register mapping. */
@@ -780,6 +817,7 @@ RadeonReserveDma(PRADEONFB_DEVICE_EXTENSION Dev, PPCI_COMMON_CONFIG Pci)
     if (Dev->Graphics.Microcode)
         DbgPrint("radeonfb: Aruba CP0 private VRAM %s\n",
                  Dev->Graphics.Memory ? "reserved" : "unavailable");
+    RadeonPrepareGating(Dev, &Parameters, Required);
     for (i = 0; i < Dev->ModeCount; ++i)
         Dev->Modes[i].DriverSpecificAttributeFlags = FRAMEBUF_UPLOAD;
     VideoPortDebugPrint(Info, "radeonfb: reserved Aruba DMA0 ring at VRAM +0x%lx\n", Dev->Dma.Offset);
@@ -955,12 +993,56 @@ RadeonStartDpm(PRADEONFB_DEVICE_EXTENSION Dev)
              Sclk[3], Vid[3], Sclk[4], Vid[4], D->BootSclk * 10, D->Response);
 }
 
+/* GFX clock and power gating (aruba_gating.c), once, after SCLK DPM and
+ * before the KMS subset gets CP0. The ring test is a fence on CP0: the
+ * end-of-pipe event needs the GFX block, so it signals only if the RLC
+ * woke the block up. 100 ms per test. */
+static int
+RadeonGatingRingTest(PVOID Context)
+{
+    PRADEONFB_DEVICE_EXTENSION Dev = Context;
+    ARUBA_CP *Cp = &Dev->Graphics.Cp;
+    ULONG Sequence = RadeonArubaCpFence(Cp) + 1, i;
+
+    if (!RadeonArubaCpPing(Cp, Sequence))
+        return 0;
+    for (i = 0; i < 100000 && RadeonArubaCpFence(Cp) != Sequence; i += 10)
+        VideoPortStallExecution(10);
+    return RadeonArubaCpFence(Cp) == Sequence;
+}
+
+static VOID
+RadeonStartGating(PRADEONFB_DEVICE_EXTENSION Dev)
+{
+    ARUBA_GATING_IO Io;
+    ARUBA_GATING *G = &Dev->Gating;
+
+    if (Dev->GatingTried)
+        return;
+    Dev->GatingTried = TRUE;
+    G->DpmOn = Dev->Dpm.Enabled;
+    G->RingUp = Dev->Graphics.Cp.Running;
+    G->DeviceId = Dev->DeviceId;
+    G->Xclk = Dev->P1Pll.ReferenceFreq;
+    Io.Context = Dev;
+    Io.Read = RadeonDpmRead;
+    Io.Write = RadeonDpmWrite;
+    Io.Delay = RadeonDpmDelay;
+    Io.EngineDivider = RadeonDpmEngineDivider;
+    Io.RingTest = RadeonGatingRingTest;
+    RadeonArubaGatingStart(G, &Io);
+    /* A ring the undo did not bring back is no use to the KMS subset */
+    if (G->RingDead)
+        RadeonArubaCpHalt(&Dev->Graphics.Cp);
+}
+
 /* Called under DisplayBusy, after an upload-capable display has requested
  * the queue. Failed activation leaves the ordinary bitmap available. */
 static VOID
 RadeonStartDma(PRADEONFB_DEVICE_EXTENSION Dev)
 {
     PVIDEO_MODE_INFORMATION Mode = &Dev->Modes[Dev->CurrentMode];
+    BOOLEAN Kept = FALSE;
     if (!Dev->UploadRequested || !Dev->Dma.Memory || Dev->Dma.Blocked || Dev->Dma.Owned ||
         !Dev->FrameBufferMaps || !Dev->ModeProgrammed || Dev->PowerState != VideoPowerOn ||
         Mode->BitsPerPlane != 32)
@@ -971,14 +1053,17 @@ RadeonStartDma(PRADEONFB_DEVICE_EXTENSION Dev)
         DbgPrint("radeonfb: Aruba DMA0 WRITE + FENCE passed, %lux%lu pitch %lu, COPY %s\n",
                  Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride,
                  Dev->Dma.Queue.CanCopy ? "passed" : "failed");
-        if (RadeonArubaGraphicsTest(&Dev->Graphics, &Dev->Dma) && Dev->Graphics.Cp.Running)
-            RadeonStartDrm(Dev);
+        Kept = RadeonArubaGraphicsTest(&Dev->Graphics, &Dev->Dma) && Dev->Graphics.Cp.Running;
     }
     else
         VideoPortDebugPrint(Warn, "radeonfb: Aruba DMA0 activation failed (blocked %d, uncertain %d)\n",
                             Dev->Dma.Blocked, Dev->Dma.Uncertain);
-    /* Once the CP0 probe is done, with or without DMA0 */
+    /* Once the CP0 probe is done, with or without DMA0. Gating tests CP0
+     * while it is still the miniport's alone. */
     RadeonStartDpm(Dev);
+    RadeonStartGating(Dev);
+    if (Kept && Dev->Graphics.Cp.Running)
+        RadeonStartDrm(Dev);
 }
 
 static VOID

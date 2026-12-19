@@ -21,6 +21,8 @@ typedef struct
 /* Copies Ib to Slot and queues it with a fence that writes Sequence.
  * Nonzero if the CP was given the work. */
 int RadeonArubaCpSubmit(ARUBA_CP *Cp, ULONG Slot, const ULONG *Ib, ULONG Dwords, ULONG Sequence);
+/* Queues only a fence that writes Sequence. Nonzero if the CP was given it. */
+int RadeonArubaCpPing(ARUBA_CP *Cp, ULONG Sequence);
 ULONG RadeonArubaCpFence(ARUBA_CP *Cp);
 void RadeonArubaCpFlush(ARUBA_CP *Cp);
 /* Nonzero if the CP is halted and the graphics blocks idle. */

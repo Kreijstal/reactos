@@ -213,8 +213,8 @@ Once the CP0 probe has run (the end of the first DMA0 activation), it
 starts SCLK DPM through the SMC mailbox. It programs the boot level, the
 voltage change time, the activity monitor, thermal throttling at the HTC
 limit and the DPM interval, then sets the state's levels and lets the SMU
-choose among them. BAPM stays off. Clock and power gating, UVD/VCE
-clocks and thermal interrupts are not done. Dividers come from ATOM
+choose among them. BAPM stays off. UVD/VCE clocks and thermal interrupts
+are not done; clock and power gating follow below. Dividers come from ATOM
 ComputeMemoryEnginePLL (format 4) and VIDs from the sys-info SCLK table.
 Linux programs no deep-sleep dividers on Trinity (see
 `DpmSleepDivider`), so neither does the miniport.
@@ -240,6 +240,56 @@ MMIO and SMC spaces. It compares the writes with values worked out by
 hand from Linux, and checks that each failure leaves every register as
 it was. Built with `-DARUBA_DPM_STUB` against a stub, it fails.
 
+## ARUBA GFX clock and power gating
+
+[aruba_gating.c](aruba_gating.c) ports what Linux does for Trinity with
+its defaults: GFX clock gating and GFX power gating on, medium-grain clock
+gating and dynamic MGPG off. It runs once, after SCLK DPM and before the
+KMS subset gets CP0, and only with SCLK DPM on and CP0 kept running by the
+probe. It loads `ARUBA_rlc.bin` into the RLC and starts it the way
+`evergreen_rlc_resume` does, with the save/restore list
+(`tn_rlc_save_restore_register_list`) and the clear state
+([clearstate_cayman.h](clearstate_cayman.h)) that `sumo_rlc_init` builds,
+in 12 KiB of private VRAM below the CP0 probe's. Then, under the SMU
+mutex, it programs `sumo_gfx_clockgating_initialize` and
+`trinity_gfx_powergating_initialize` and sets `DYN_GFX_CLK_OFF_EN` and
+`DYN_PWR_DOWN_EN` in `SCLK_PWRMGT_CNTL`. CG_CGTT_LOCAL_0/1,
+CGTS_SM_CTRL_REG, SMU_S_PG_CNTL and PM_I_CNTL_1 belong to the parts Linux
+leaves off and are not written.
+
+CP0 is tested with a fence before the RLC starts, after it starts, and
+three times after 10 ms of idle with gating on: the end-of-pipe event
+needs the GFX block, so each test shows the RLC woke it up. Any failure
+turns gating off again, stops the RLC and restores every register it
+changed; a ring that still does not answer is halted and the KMS subset
+stays off. One line in the kernel log gives the result:
+
+```text
+radeonfb: Aruba GFX gating on (RLC running), CG on PG on, ring 3/3 after idle, RLC_CNTL 00000181 SCLK_PWRMGT_CNTL 022f3886 CG_PG_CTRL 0000c350 CG_GIT c350076c
+```
+
+A missing or wrong-sized `ARUBA_rlc.bin` (6,144 bytes,
+ARUBA_RLC_UCODE_SIZE) is reported at FindAdapter instead, and nothing is
+gated. `firmware/firmware.cmake` fetches it with the CP microcode. The
+DWORDs `DisableGfxCg` and `DisableGfxPg` set to 1 under
+`Services\radeonfb\Parameters` leave either part off; with both, the RLC
+is not started.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined test_aruba_gating.c -o "$TMPDIR/gating"
+"$TMPDIR/gating"
+```
+
+The test runs the start on a model of the MMIO and SMC spaces and of the
+RLC. The model gates the block when it has been idle with power gating
+armed, saving the listed registers through the save/restore block and
+losing them. Only a running RLC with the loaded microcode brings them back
+and replays the clear state from the addresses in its header. The test
+compares the writes with values worked out by hand from Linux, and checks
+that every failure, including a missing or wrong-sized file, leaves the
+registers as they were. Built with `-DARUBA_GATING_STUB` against a stub,
+it fails.
+
 ## ASUS X550DP offscreen triangle
 
 After the DMA0 self-test passes on the 990D board above, radeonfb can run
@@ -253,7 +303,8 @@ Keep the previous boot image available. A graphics reset or an MMIO
 access can hang the machine even with bounded polling.
 
 The probe needs the uncompressed `ARUBA_pfp.bin` and `ARUBA_me.bin` from
-linux-firmware's `radeon/` directory. Linux ni.c requires 2,176 dwords
+linux-firmware's `radeon/` directory (`ARUBA_rlc.bin`, in the same
+directory, is for the GFX gating above). Linux ni.c requires 2,176 dwords
 for each (CAYMAN_PFP_UCODE_SIZE, CAYMAN_PM4_UCODE_SIZE), so each file must
 be exactly 8,704 bytes. FindAdapter reads both from the directory in the
 REG_SZ value `FirmwareDirectory` under
