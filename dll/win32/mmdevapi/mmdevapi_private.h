@@ -34,6 +34,11 @@ static inline HRESULT mmdevapi_SetThreadDescription(HANDLE thread, PCWSTR descri
 #define SetThreadDescription mmdevapi_SetThreadDescription
 #endif
 
+#ifdef __REACTOS__
+/* msvcrt exports only the underscored name */
+#define wcsdup _wcsdup
+#endif
+
 #include <endpointvolume.h>
 #include <spatialaudioclient.h>
 #include <winternl.h>
