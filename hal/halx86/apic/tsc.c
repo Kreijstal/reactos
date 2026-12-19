@@ -386,7 +386,22 @@ HalCalibratePerformanceCounter(
     IN volatile PLONG Count,
     IN ULONGLONG NewCount)
 {
-    UNIMPLEMENTED;
-    ASSERT(FALSE);
+    ULONG_PTR Flags;
+
+    /*
+     * Every processor calls this at the same time (from an IPI), *Count being
+     * the number of processors. Meet the others, then all set the counter
+     * (the TSC) to the same value.
+     */
+    Flags = __readeflags();
+    _disable();
+
+    _InterlockedDecrement(Count);
+    while (*Count != 0)
+        YieldProcessor();
+
+    __writemsr(MSR_RDTSC, NewCount);
+
+    __writeeflags(Flags);
 }
 
