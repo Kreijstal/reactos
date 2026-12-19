@@ -2211,16 +2211,20 @@ IntPaintDesktop(HDC hDC)
         INT mode_old;
         PDC pdc;
 
+        /* The text goes in the primary work area (screen coordinates) */
         if (!UserSystemParametersInfo(SPI_GETWORKAREA, 0, &Rect, 0))
         {
             Rect.left = Rect.top = 0;
             Rect.right  = UserGetSystemMetrics(SM_CXSCREEN);
             Rect.bottom = UserGetSystemMetrics(SM_CYSCREEN);
         }
-        else
-        {
-            RECTL_vOffsetRect(&Rect, -Rect.left, -Rect.top);
-        }
+
+        /*
+         * The DC origin is the desktop window's origin, i.e. the top-left
+         * corner of the virtual screen, which is left of / above the primary
+         * monitor when another display is there: convert screen -> desktop.
+         */
+        RECTL_vOffsetRect(&Rect, -WndDesktop->rcClient.left, -WndDesktop->rcClient.top);
 
         /*
          * Set up the fonts (otherwise use default ones)
@@ -2314,7 +2318,7 @@ IntPaintDesktop(HDC hDC)
                     if (hFont2) NtGdiSelectFont(hDC, hFont2);
                 }
                 /* The total height must not exceed the screen height */
-                TotalHeight = min(TotalHeight, Rect.bottom);
+                TotalHeight = min(TotalHeight, Rect.bottom - Rect.top);
 
                 /* Display the strings */
                 if (hFont1) NtGdiSelectFont(hDC, hFont1);
