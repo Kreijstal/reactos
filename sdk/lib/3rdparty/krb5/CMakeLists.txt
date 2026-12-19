@@ -508,11 +508,17 @@ add_dependencies(krb5 psdk)
 # open, close, fileno, ... come from the CRT under their POSIX names
 target_link_libraries(krb5 oldnames)
 if(MSVC)
-    # Unused locals in code for other platforms; the warnings that are
-    # real bugs (C4013, C4133, C4312, ...) stay errors
+    # Imported code, built with -w on GCC. Silence what MIT krb5 does on
+    # purpose: unused locals in code for other platforms (C4101, C4189),
+    # const tables passed through void * (C4090), "void (*)()" plugin
+    # pointers (C4113), size_t narrowed into DER/UTF-16 fields (C4267),
+    # mixed ASN.1 enum flags (C5287) and its own IS_HIGH_SURROGATE (C4005).
+    # The warnings that are real bugs (C4013, C4133, C4312, ...) stay errors
     remove_target_compile_option(krb5 "/we4101")
     remove_target_compile_option(krb5 "/we4189")
-    target_compile_options(krb5 PRIVATE /wd4101 /wd4189)
+    remove_target_compile_option(krb5 "/we4090")
+    remove_target_compile_option(krb5 "/we4113")
+    target_compile_options(krb5 PRIVATE /wd4101 /wd4189 /wd4090 /wd4113 /wd4267 /wd5287 /wd4005)
 else()
     target_compile_options(krb5 PRIVATE -w)
 endif()
