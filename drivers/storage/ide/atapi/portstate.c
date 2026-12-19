@@ -64,8 +64,18 @@ AtaPortQueueEvent(
         }
 
         /* Error recovery, save any commands pending on this port */
-        PortData->Worker.PausedSlotsBitmap |= PortData->ActiveSlotsBitmap;
-        PortData->ActiveSlotsBitmap = 0;
+        if (PortData->ActiveSlotsBitmap)
+        {
+            PortData->Worker.PausedSlotsBitmap |= PortData->ActiveSlotsBitmap;
+            PortData->ActiveSlotsBitmap = 0;
+
+            /*
+             * A paused slot no longer keeps the port busy. The port thread
+             * may already be waiting for the port to become idle
+             * (AtaPortWaitForIdle), and no request completes to tell it so.
+             */
+            KeInsertQueueDpc(&PortData->Worker.IdleDpc, NULL, NULL);
+        }
 
         PortData->AbortChannel(PortData->ChannelContext, !!(Action & ACTION_PORT_RESET));
     }
@@ -985,6 +995,29 @@ AtaPortWorkerSignalDpc(
     UNREFERENCED_PARAMETER(SystemArgument2);
 
     AtaPortSignalWorkerThread(PortData);
+}
+
+VOID
+NTAPI
+AtaPortIdleCheckDpc(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    PATAPORT_PORT_DATA PortData = DeferredContext;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    KeAcquireSpinLockAtDpcLevel(&PortData->QueueLock);
+    if ((PortData->QueueFlags & PORT_QUEUE_FLAG_SIGNAL_STOP) && AtaPortQueueEmpty(PortData))
+    {
+        PortData->QueueFlags &= ~PORT_QUEUE_FLAG_SIGNAL_STOP;
+        KeSetEvent(&PortData->QueueStoppedEvent, 0, FALSE);
+    }
+    KeReleaseSpinLockFromDpcLevel(&PortData->QueueLock);
 }
 
 DECLSPEC_NOINLINE_FROM_PAGED
