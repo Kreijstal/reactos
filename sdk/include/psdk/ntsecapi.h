@@ -615,6 +615,15 @@ typedef struct _KERB_QUERY_TKT_CACHE_EX3_RESPONSE
     KERB_TICKET_CACHE_INFO_EX3 Tickets[ANYSIZE_ARRAY];
 } KERB_QUERY_TKT_CACHE_EX3_RESPONSE, *PKERB_QUERY_TKT_CACHE_EX3_RESPONSE;
 
+#ifndef __SECHANDLE_DEFINED__
+#define __SECHANDLE_DEFINED__
+typedef struct _SecHandle
+{
+    ULONG_PTR dwLower;
+    ULONG_PTR dwUpper;
+} SecHandle, *PSecHandle;
+#endif
+
 typedef struct _KERB_RETRIEVE_TKT_REQUEST
 {
     KERB_PROTOCOL_MESSAGE_TYPE MessageType;
