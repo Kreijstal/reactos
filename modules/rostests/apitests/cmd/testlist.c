@@ -10,6 +10,7 @@ extern void func_del(void);
 extern void func_echo(void);
 extern void func_exit(void);
 extern void func_fc(void);
+extern void func_net_user(void);
 extern void func_pushd(void);
 extern void func_quote(void);
 extern void func_ren(void);
@@ -27,6 +28,7 @@ const struct test winetest_testlist[] =
     { "echo", func_echo },
     { "exit", func_exit },
     { "fc", func_fc },
+    { "net_user", func_net_user },
     { "pushd", func_pushd },
     { "quote", func_quote },
     { "ren", func_ren },
