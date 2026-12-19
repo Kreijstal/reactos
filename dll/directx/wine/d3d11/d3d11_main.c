@@ -104,6 +104,35 @@ HRESULT WINAPI D3D11CoreRegisterLayers(void)
     return S_OK;
 }
 
+#ifdef __REACTOS__
+/* WARP is the Microsoft Basic Render Driver adapter, a software one. */
+static HRESULT d3d11_get_warp_adapter(IDXGIFactory *factory, IDXGIAdapter **adapter)
+{
+    DXGI_ADAPTER_DESC1 desc;
+    IDXGIAdapter1 *adapter1;
+    IDXGIAdapter *candidate;
+    unsigned int i;
+
+    for (i = 0; IDXGIFactory_EnumAdapters(factory, i, &candidate) == S_OK; ++i)
+    {
+        if (SUCCEEDED(IDXGIAdapter_QueryInterface(candidate, &IID_IDXGIAdapter1, (void **)&adapter1)))
+        {
+            HRESULT hr = IDXGIAdapter1_GetDesc1(adapter1, &desc);
+
+            IDXGIAdapter1_Release(adapter1);
+            if (SUCCEEDED(hr) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+            {
+                *adapter = candidate;
+                return S_OK;
+            }
+        }
+        IDXGIAdapter_Release(candidate);
+    }
+
+    return DXGI_ERROR_NOT_FOUND;
+}
+#endif
+
 HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapter, UINT flags,
         const D3D_FEATURE_LEVEL *feature_levels, UINT levels, ID3D11Device **device)
 {
@@ -192,6 +221,10 @@ static HRESULT d3d11_create_device(IDXGIAdapter *adapter, D3D_DRIVER_TYPE driver
         switch(driver_type)
         {
             case D3D_DRIVER_TYPE_WARP:
+#ifdef __REACTOS__
+                if (SUCCEEDED(hr = d3d11_get_warp_adapter(factory, &adapter)))
+                    break;
+#endif
                 FIXME("WARP driver not implemented, falling back to hardware.\n");
             case D3D_DRIVER_TYPE_HARDWARE:
             {
