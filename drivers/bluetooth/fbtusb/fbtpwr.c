@@ -301,7 +301,12 @@ NTSTATUS NTAPI HandleDeviceQueryPower(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                          deviceState - 1,
                          deviceExtension->DevPower - 1));
 
-    if (deviceExtension->WaitWakeEnable && deviceState > deviceExtension->DeviceCapabilities.DeviceWake)
+    // Fail a query for a device state the device cannot wake from, except
+    // for the D-IRP of a shutdown, which no driver may fail (fbtqpwr.h)
+    if (FreeBT_MustFailDeviceQuery(deviceExtension->WaitWakeEnable,
+                                   deviceExtension->DIrpForSysPower,
+                                   deviceState,
+                                   deviceExtension->DeviceCapabilities.DeviceWake))
     {
         PoStartNextPowerIrp(Irp);
         Irp->IoStatus.Status = ntStatus = STATUS_INVALID_DEVICE_STATE;
@@ -431,6 +436,7 @@ VOID NTAPI SendDeviceIrp(IN PDEVICE_OBJECT DeviceObject, IN PIRP SIrp )
     {
         powerContext->DeviceObject = DeviceObject;
         powerContext->SIrp = SIrp;
+        deviceExtension->DIrpForSysPower = systemState;
 
         // in win2k PoRequestPowerIrp can take fdo or pdo.
         ntStatus = PoRequestPowerIrp(
@@ -445,6 +451,7 @@ VOID NTAPI SendDeviceIrp(IN PDEVICE_OBJECT DeviceObject, IN PIRP SIrp )
 
     if (!NT_SUCCESS(ntStatus))
     {
+        deviceExtension->DIrpForSysPower = PowerSystemWorking;
         if (powerContext)
         {
             ExFreePool(powerContext);
@@ -484,6 +491,7 @@ VOID NTAPI DevPoCompletionRoutine(
 
     FreeBT_DbgPrint(3, ("FBTUSB: DevPoCompletionRoutine: Entered\n"));
 
+    deviceExtension->DIrpForSysPower = PowerSystemWorking;
     sIrp->IoStatus.Status = IoStatus->Status;
     PoStartNextPowerIrp(sIrp);
     sIrp->IoStatus.Information = 0;
