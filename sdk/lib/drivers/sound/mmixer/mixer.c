@@ -865,8 +865,12 @@ MMixerInitialize(
     {
         MixerData = (LPMIXER_DATA)CONTAINING_RECORD(Entry, MIXER_DATA, Entry);
 
-        /* now handle alternative mixer types */
-        MMixerHandleAlternativeMixers(MixerContext, MixerList, MixerData, MixerData->Topology);
+        /* a filter whose topology could not be built was skipped above */
+        if (MixerData->Topology)
+        {
+            /* now handle alternative mixer types */
+            MMixerHandleAlternativeMixers(MixerContext, MixerList, MixerData, MixerData->Topology);
+        }
         Entry = Entry->Flink;
     }
 
