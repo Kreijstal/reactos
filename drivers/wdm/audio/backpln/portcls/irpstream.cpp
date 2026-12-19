@@ -45,7 +45,12 @@ public:
     CIrpQueue(IUnknown *OuterUnknown){}
     virtual ~CIrpQueue(){}
 
+    static VOID NTAPI CancelRoutine(IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp);
+
 protected:
+
+    VOID QueueIrp(IN PIRP Irp);
+    VOID ArmCurrentIrp();
 
     PKSPIN_CONNECT m_ConnectDetails;
     PKSPIN_DESCRIPTOR m_Descriptor;
@@ -64,6 +69,7 @@ protected:
 
     ULONG m_CurrentOffset;
     PIRP m_Irp;
+    BOOLEAN m_IrpCancelable;
 };
 
 typedef struct
@@ -82,6 +88,104 @@ typedef struct
 }KSSTREAM_DATA, *PKSSTREAM_DATA;
 
 #define STREAM_DATA_OFFSET   (0)
+/* DriverContext[1] holds the KS queue lock, [3] the KS property item */
+#define IRP_QUEUE_OFFSET     (2)
+
+static
+VOID
+FreeStreamData(
+    IN PIRP Irp,
+    IN ULONG TagSupportEnabled)
+{
+    PKSSTREAM_DATA StreamData = (PKSSTREAM_DATA)Irp->Tail.Overlay.DriverContext[STREAM_DATA_OFFSET];
+    PMDL Mdl = Irp->MdlAddress;
+    ULONG Index;
+
+    for (Index = 0; Index < StreamData->StreamHeaderCount; Index++)
+    {
+        MmUnmapLockedPages(StreamData->Data[Index], Mdl);
+        Mdl = Mdl->Next;
+    }
+
+    FreeItem(StreamData->Data, TAG_PORTCLASS);
+    if (TagSupportEnabled)
+        FreeItem(StreamData->Tags, TAG_PORTCLASS);
+    FreeItem(StreamData, TAG_PORTCLASS);
+    Irp->Tail.Overlay.DriverContext[STREAM_DATA_OFFSET] = NULL;
+}
+
+/*
+ * Cancels a queued irp, or the partially played one while the stream
+ * is not consuming it (paused, or between two service passes)
+ */
+VOID
+NTAPI
+CIrpQueue::CancelRoutine(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp)
+{
+    CIrpQueue *This = (CIrpQueue*)Irp->Tail.Overlay.DriverContext[IRP_QUEUE_OFFSET];
+
+    KeAcquireSpinLockAtDpcLevel(&This->m_IrpListLock);
+    IoReleaseCancelSpinLock(DISPATCH_LEVEL);
+
+    if (Irp == This->m_Irp)
+    {
+        ASSERT(This->m_IrpCancelable);
+        This->m_Irp = NULL;
+        This->m_IrpCancelable = FALSE;
+        This->m_CurrentOffset = 0;
+    }
+    else
+    {
+        RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
+    }
+
+    KeReleaseSpinLock(&This->m_IrpListLock, Irp->CancelIrql);
+
+    FreeStreamData(Irp, This->m_TagSupportEnabled);
+    Irp->IoStatus.Status = STATUS_CANCELLED;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
+VOID
+CIrpQueue::QueueIrp(
+    IN PIRP Irp)
+{
+    Irp->Tail.Overlay.DriverContext[IRP_QUEUE_OFFSET] = (PVOID)this;
+    KsAddIrpToCancelableQueue(&m_IrpList, &m_IrpListLock, Irp, KsListEntryTail, CancelRoutine);
+}
+
+/* Hand the partially played irp back to the cancel machinery */
+VOID
+CIrpQueue::ArmCurrentIrp()
+{
+    PIRP Irp = NULL;
+    KIRQL OldLevel;
+
+    KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
+    m_Irp->Tail.Overlay.DriverContext[IRP_QUEUE_OFFSET] = (PVOID)this;
+    IoSetCancelRoutine(m_Irp, CancelRoutine);
+    m_IrpCancelable = TRUE;
+    if (m_Irp->Cancel && IoSetCancelRoutine(m_Irp, NULL))
+    {
+        /* it was cancelled while being played */
+        Irp = m_Irp;
+        m_Irp = NULL;
+        m_IrpCancelable = FALSE;
+        m_CurrentOffset = 0;
+    }
+    KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+
+    if (Irp)
+    {
+        FreeStreamData(Irp, m_TagSupportEnabled);
+        Irp->IoStatus.Status = STATUS_CANCELLED;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    }
+}
 
 NTSTATUS
 NTAPI
@@ -285,7 +389,7 @@ CIrpQueue::AddMapping(
     IoMarkIrpPending(Irp);
 
     // add irp to cancelable queue
-    KsAddIrpToCancelableQueue(&m_IrpList, &m_IrpListLock, Irp, KsListEntryTail, NULL);
+    QueueIrp(Irp);
 
     // done
     return STATUS_SUCCESS;
@@ -300,29 +404,30 @@ CIrpQueue::GetMapping(
     PIRP Irp;
     ULONG Offset;
     PKSSTREAM_DATA StreamData;
+    KIRQL OldLevel;
+
+    KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
 
     // check if there is an irp in the partially processed
     if (m_Irp)
     {
-        // use last irp
-        if (m_Irp->Cancel == FALSE)
+        // take the last irp back from the cancel machinery; if that fails,
+        // its cancel routine owns it and is waiting for the lock
+        if (!m_IrpCancelable || IoSetCancelRoutine(m_Irp, NULL))
         {
+            m_IrpCancelable = FALSE;
             Irp = m_Irp;
             Offset = m_CurrentOffset;
         }
         else
         {
-            // irp has been cancelled
-            m_Irp->IoStatus.Status = STATUS_CANCELLED;
-            IoCompleteRequest(m_Irp, IO_NO_INCREMENT);
-            m_Irp = Irp = NULL;
-            m_CurrentOffset = 0;
+            Irp = NULL;
         }
     }
     else
     {
         // get a fresh new irp from the queue
-        m_Irp = Irp = KsRemoveIrpFromCancelableQueue(&m_IrpList, &m_IrpListLock, KsListEntryHead, KsAcquireAndRemoveOnlySingleItem);
+        m_Irp = Irp = RemoveHeadList_IRP(&m_IrpList);
         m_CurrentOffset = Offset = 0;
 
         if (m_Irp)
@@ -334,6 +439,8 @@ CIrpQueue::GetMapping(
             m_CurStreamHeader = (PKSSTREAM_HEADER)m_Irp->AssociatedIrp.SystemBuffer;
         }
     }
+
+    KeReleaseSpinLock(&m_IrpListLock, OldLevel);
 
     if (!Irp)
     {
@@ -376,11 +483,12 @@ CIrpQueue::UpdateMapping(
     PKSSTREAM_DATA StreamData;
     ULONG Size;
     PIO_STACK_LOCATION IoStack;
-    ULONG Index;
-    PMDL Mdl;
+    PIRP Irp;
+    KIRQL OldLevel;
 
     // sanity check
     ASSERT(m_Irp);
+    ASSERT(!m_IrpCancelable);
 
     // get stream data
     StreamData = (PKSSTREAM_DATA)m_Irp->Tail.Overlay.DriverContext[STREAM_DATA_OFFSET];
@@ -422,69 +530,45 @@ CIrpQueue::UpdateMapping(
             // reset offset
             m_CurrentOffset = 0;
 
-            // done
+            // the irp waits for the next service pass
+            ArmCurrentIrp();
             return;
         }
 
-        //
         // all stream buffers have been played
+        Irp = m_Irp;
+        KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
+        m_Irp = NULL;
+        m_CurrentOffset = 0;
+        KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+
         // check if this is a looped buffer
-        //
         if (m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING)
         {
             // looped streaming repeat the buffers untill
             // the caller decides to stop the streams
-
-            // re-insert irp
-            KsAddIrpToCancelableQueue(&m_IrpList, &m_IrpListLock, m_Irp, KsListEntryTail, NULL);
-
-            // clear current irp
-            m_Irp = NULL;
-
-            // reset offset
-            m_CurrentOffset = 0;
-
-            // done
+            QueueIrp(Irp);
             return;
         }
 
-        Mdl = m_Irp->MdlAddress;
-        for(Index = 0; Index < StreamData->StreamHeaderCount; Index++)
-        {
-            MmUnmapLockedPages(StreamData->Data[Index], Mdl);
-            Mdl = Mdl->Next;
-        }
-
-        // free stream data array
-        FreeItem(StreamData->Data, TAG_PORTCLASS);
-
-        if (m_TagSupportEnabled)
-        {
-            // free tag array
-            FreeItem(StreamData->Tags, TAG_PORTCLASS);
-        }
-
-        // free stream data
-        FreeItem(StreamData, TAG_PORTCLASS);
+        FreeStreamData(Irp, m_TagSupportEnabled);
 
         // get io stack
-        IoStack = IoGetCurrentIrpStackLocation(m_Irp);
+        IoStack = IoGetCurrentIrpStackLocation(Irp);
 
         // store operation status
-        m_Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Status = STATUS_SUCCESS;
 
         // store operation length
-        m_Irp->IoStatus.Information = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+        Irp->IoStatus.Information = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
 
         // complete the request
-        IoCompleteRequest(m_Irp, IO_SOUND_INCREMENT);
-
-        // remove irp as it is complete
-        m_Irp = NULL;
-
-        // reset offset
-        m_CurrentOffset = 0;
+        IoCompleteRequest(Irp, IO_SOUND_INCREMENT);
+        return;
     }
+
+    // the irp waits for the next service pass
+    ArmCurrentIrp();
 }
 
 ULONG
@@ -561,16 +645,23 @@ BOOL
 NTAPI
 CIrpQueue::CancelBuffers()
 {
-    //TODO: own cancel routine
+    PIRP Irp = NULL;
+    KIRQL OldLevel;
 
-    // is there an active irp
-    if (m_Irp)
+    // take the active irp, unless its cancel routine already owns it
+    KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
+    if (m_Irp && (!m_IrpCancelable || IoSetCancelRoutine(m_Irp, NULL)))
     {
-        // re-insert it to cancelable queue
-        KsAddIrpToCancelableQueue(&m_IrpList, &m_IrpListLock, m_Irp, KsListEntryTail, NULL);
-        //set it to zero
+        Irp = m_Irp;
         m_Irp = NULL;
+        m_IrpCancelable = FALSE;
+        m_CurrentOffset = 0;
     }
+    KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+
+    // re-insert it to cancelable queue
+    if (Irp)
+        QueueIrp(Irp);
 
     // cancel all irps
     KsCancelIo(&m_IrpList, &m_IrpListLock);
@@ -780,7 +871,7 @@ CIrpQueue::ReleaseMappingWithTag(
             KeReleaseSpinLock(&m_IrpListLock, OldLevel);
 
             // re-insert irp
-            KsAddIrpToCancelableQueue(&m_IrpList, &m_IrpListLock, Irp, KsListEntryTail, NULL);
+            QueueIrp(Irp);
 
             // done
             return STATUS_SUCCESS;
