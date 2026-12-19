@@ -895,8 +895,12 @@ static BOOL CRYPT_AcquirePrivateKeyFromProvInfo(PCCERT_CONTEXT pCert, DWORD dwFl
     }
     if (ret)
     {
+        /* The key lives where the provider info says: a machine key set
+         * (CRYPT_MACHINE_KEYSET) is not looked up among the user's keys. */
         ret = CryptAcquireContextW(phCryptProv, info->pwszContainerName,
-         info->pwszProvName, info->dwProvType, (dwFlags & CRYPT_ACQUIRE_SILENT_FLAG) ? CRYPT_SILENT : 0);
+         info->pwszProvName, info->dwProvType,
+         (info->dwFlags & (CRYPT_MACHINE_KEYSET | CRYPT_SILENT)) |
+         ((dwFlags & CRYPT_ACQUIRE_SILENT_FLAG) ? CRYPT_SILENT : 0));
         if (ret)
         {
             DWORD i;
