@@ -18,18 +18,28 @@ const GUID KSCATEGORY_WDMAUD   = {0x3E227E76L, 0x690D, 0x11D2, {0x81, 0x61, 0x00
 IO_WORKITEM_ROUTINE WdmAudInitWorkerRoutine;
 IO_TIMER_ROUTINE WdmAudTimerRoutine;
 
+/*
+ * Opens sysaudio and (re)builds the device lists when its device count
+ * changed. The first open and the rescan timer both get here, and each must
+ * see the work of the other completed, so it runs under one lock. That lock
+ * is a mutex object, not a guarded mutex: the work does synchronous I/O,
+ * whose completion needs special kernel APCs.
+ */
+static
 VOID
-NTAPI
-WdmAudInitWorkerRoutine(
-    IN PDEVICE_OBJECT DeviceObject,
-    IN PVOID Context)
+WdmAudInitialize(
+    IN PDEVICE_OBJECT DeviceObject)
 {
     NTSTATUS Status;
     PWDMAUD_DEVICE_EXTENSION DeviceExtension;
     ULONG DeviceCount;
 
+    PAGED_CODE();
+
     /* get device extension */
     DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+
+    KeWaitForSingleObject(&DeviceExtension->InitializationLock, Executive, KernelMode, FALSE, NULL);
 
 
     if (DeviceExtension->FileObject == NULL)
@@ -39,6 +49,7 @@ WdmAudInitWorkerRoutine(
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("WdmAudOpenSysAudioDevices failed with %x\n", Status);
+            KeReleaseMutex(&DeviceExtension->InitializationLock, FALSE);
             return;
         }
     }
@@ -62,6 +73,19 @@ WdmAudInitWorkerRoutine(
 
     /* signal completion */
     KeSetEvent(&DeviceExtension->InitializationCompletionEvent, IO_NO_INCREMENT, FALSE);
+
+    KeReleaseMutex(&DeviceExtension->InitializationLock, FALSE);
+}
+
+VOID
+NTAPI
+WdmAudInitWorkerRoutine(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PVOID Context)
+{
+    PWDMAUD_DEVICE_EXTENSION DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+
+    WdmAudInitialize(DeviceObject);
 
     /* reset work item status indicator */
     InterlockedDecrement((volatile long *)&DeviceExtension->WorkItemActive);
@@ -145,6 +169,9 @@ WdmaudAddDevice(
     /* initialization completion event */
     KeInitializeEvent(&DeviceExtension->InitializationCompletionEvent, NotificationEvent, FALSE);
 
+    /* serializes the first open with the rescan timer */
+    KeInitializeMutex(&DeviceExtension->InitializationLock, 0);
+
     /* initialize timer */
     IoInitializeTimer(DeviceObject, WdmAudTimerRoutine, (PVOID)WdmAudTimerRoutine);
 
@@ -223,11 +250,8 @@ WdmAudCreate(
     }
 #endif
 
-    if (DeviceExtension->FileObject == NULL)
-    {
-        /* initialize */
-        WdmAudInitWorkerRoutine(DeviceObject, NULL);
-    }
+    /* initialize, or wait for the rescan timer to finish doing so */
+    WdmAudInitialize(DeviceObject);
 
 
     Status = WdmAudOpenSysaudio(DeviceObject, &pClient);
