@@ -376,10 +376,12 @@ KdbSymInit(
 #endif
 
         /* Check the command line for LOADSYMBOLS, NOLOADSYMBOLS,
-         * LOADSYMBOLS={YES|NO}, NOLOADSYMBOLS={YES|NO} */
-        ASSERT(KeLoaderBlock);
-        CommandLine = KeLoaderBlock->LoadOptions;
-        while (*CommandLine)
+         * LOADSYMBOLS={YES|NO}, NOLOADSYMBOLS={YES|NO}. There is none when
+         * the debugger is enabled late, by a bugcheck on a system booted
+         * without one (KdEnableDebuggerWithLock -> KdInitSystem(0, NULL)):
+         * the loader block is gone by then. */
+        CommandLine = (KeLoaderBlock ? KeLoaderBlock->LoadOptions : NULL);
+        while (CommandLine && *CommandLine)
         {
             /* Skip any whitespace */
             while (isspace(*CommandLine))
