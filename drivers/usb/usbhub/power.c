@@ -1029,7 +1029,12 @@ USBH_PdoArmRemoteWakeup(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
                             : URB_FUNCTION_CLEAR_FEATURE_TO_DEVICE;
     Urb->FeatureSelector = USB_FEATURE_REMOTE_WAKEUP;
 
-    Status = USBH_FdoSyncSubmitUrb(PortExtension->Common.SelfDevice, (PURB)Urb);
+    /* The request is for the device on the port, so it goes down the port
+     * PDO's own stack, which stamps the URB with the device's handle. The
+     * hub FDO helper would read the PDO extension as a hub extension and
+     * send the URB to a garbage LowerDevice (bug check 0x7E at the first
+     * shutdown with a wait-wake pended by FBTUSB). */
+    Status = USBH_SyncSubmitUrb(PortExtension->Common.SelfDevice, (PURB)Urb);
 
     ExFreePoolWithTag(Urb, USB_HUB_TAG);
 
