@@ -4268,6 +4268,49 @@ TermSrvRefuseClient(
             TermSrvSendPacket(Client, Reply, BytesWritten);
         }
     }
+
+    /* Then disconnect as Windows does (MS-RDPBCGR 1.3.1.4.2): an MCS
+     * Disconnect Provider Ultimatum, reason rn-provider-initiated. Clients
+     * report the error info on it; a bare TCP close is "socket closed". */
+    {
+        static const UCHAR Ultimatum[] =
+        {
+            0x03, 0x00, 0x00, 0x09,     /* TPKT */
+            0x02, 0xf0, 0x80,           /* X.224 Data TPDU */
+            0x20, 0x80                  /* DPUm, rn-provider-initiated */
+        };
+
+        TermSrvSendPacket(Client, Ultimatum, sizeof(Ultimatum));
+    }
+}
+
+/* Closes the connection gracefully: the client reads everything that was
+ * sent (the Set Error Info PDU above all) before it sees the end of the
+ * stream, instead of a reset that may drop it. */
+static VOID
+TermSrvCloseClientSocket(
+    _In_ SOCKET Client)
+{
+    UCHAR Discard[512];
+    DWORD Start = GetTickCount();
+    fd_set ReadSet;
+    TIMEVAL Timeout;
+
+    if (shutdown(Client, SD_SEND) == 0)
+    {
+        while (GetTickCount() - Start < 2000)
+        {
+            FD_ZERO(&ReadSet);
+            FD_SET(Client, &ReadSet);
+            Timeout.tv_sec = 0;
+            Timeout.tv_usec = 100 * 1000;
+            if (select(0, &ReadSet, NULL, NULL, &Timeout) == SOCKET_ERROR)
+                break;
+            if (FD_ISSET(Client, &ReadSet) && recv(Client, (char *)Discard, sizeof(Discard), 0) <= 0)
+                break;
+        }
+    }
+    closesocket(Client);
 }
 
 static BOOL
@@ -4899,7 +4942,7 @@ Cleanup:
     TermSrvPumpMessages();
     HeapFree(GetProcessHeap(), 0, Context.PreviousFrame);
     TermSrvCloseRdpCaptureApi(&Context);
-    closesocket(Client);
+    TermSrvCloseClientSocket(Client);
 }
 
 static SOCKET
