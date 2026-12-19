@@ -1208,6 +1208,13 @@ static enum wined3d_gl_vendor wined3d_guess_gl_vendor(const struct wined3d_gl_in
 
 static enum wined3d_pci_vendor wined3d_guess_card_vendor(const char *gl_vendor_string, const char *gl_renderer)
 {
+#ifdef __REACTOS__
+    /* A rasterizer on the CPU (RosMesa on a display without a GPU) is what
+     * Windows has WARP for: the Microsoft Basic Render Driver. */
+    if (!strncmp(gl_renderer, "softpipe", 8) || !strncmp(gl_renderer, "llvmpipe", 8))
+        return HW_VENDOR_MICROSOFT;
+#endif
+
     if (strstr(gl_vendor_string, "NVIDIA")
             || strstr(gl_vendor_string, "Nouveau")
             || strstr(gl_vendor_string, "nouveau"))
@@ -1986,6 +1993,11 @@ static enum wined3d_pci_device wined3d_guess_card(enum wined3d_feature_level fea
 
     enum wined3d_pci_device device;
     unsigned int i;
+
+#ifdef __REACTOS__
+    if (*card_vendor == HW_VENDOR_MICROSOFT)
+        return CARD_MICROSOFT_BASIC_RENDER;
+#endif
 
     for (i = 0; i < ARRAY_SIZE(card_vendor_table); ++i)
     {

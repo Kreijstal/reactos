@@ -439,9 +439,37 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumAdapterByLuid(IWineDXGIFactory
 static HRESULT STDMETHODCALLTYPE dxgi_factory_EnumWarpAdapter(IWineDXGIFactory *iface,
         REFIID iid, void **adapter)
 {
+#ifdef __REACTOS__
+    /* WARP is the Microsoft Basic Render Driver adapter, a software one */
+    DXGI_ADAPTER_DESC1 desc;
+    IDXGIAdapter1 *adapter1;
+    unsigned int i;
+    HRESULT hr;
+
+    TRACE("iface %p, iid %s, adapter %p.\n", iface, debugstr_guid(iid), adapter);
+
+    if (!adapter)
+        return DXGI_ERROR_INVALID_CALL;
+    *adapter = NULL;
+
+    for (i = 0; dxgi_factory_EnumAdapters1(iface, i, &adapter1) == S_OK; ++i)
+    {
+        if (SUCCEEDED(IDXGIAdapter1_GetDesc1(adapter1, &desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+        {
+            hr = IDXGIAdapter1_QueryInterface(adapter1, iid, adapter);
+            IDXGIAdapter1_Release(adapter1);
+            return hr;
+        }
+        IDXGIAdapter1_Release(adapter1);
+    }
+
+    FIXME("No software adapter, WARP is not implemented.\n");
+    return E_NOTIMPL;
+#else
     FIXME("iface %p, iid %s, adapter %p stub!\n", iface, debugstr_guid(iid), adapter);
 
     return E_NOTIMPL;
+#endif
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_factory_CheckFeatureSupport(IWineDXGIFactory *iface,
