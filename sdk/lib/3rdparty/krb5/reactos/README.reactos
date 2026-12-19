@@ -22,4 +22,11 @@ ReactOS changes to upstream files are marked with __REACTOS__:
                                lowercase shlobj.h
   include/win-mac.h,           no strtok_s/strerror_s (msvcrt has them
   util/support/strerror_r.c    only from NT 6.0 on)
+  include/win-mac.h            int socket address lengths, lstat = stat
+
+Type fixes for MSVC's /we warnings, unmarked (they are bugs upstream too):
+  lib/krb5/os/localaddr.c      getsockname given (int *) size, not &size
+  lib/krb5/os/sendto_kdc.c     Winsock char * / u_long * option casts
+  lib/gssapi/mechglue/g_initialize.c  DWORD key length, void ** casts
+  util/support/plugins.c       void (**)(void) function pointer arrays
 Files not built: CCAPI/KCM/keyring/DIR ccaches, read_pwd.c (dialog UI).

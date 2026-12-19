@@ -1366,7 +1366,7 @@ getRegKeyModTime(HKEY hBaseKey, const char *keyPath)
 		return 0;
 	}
 	do {
-		int subKeyNameSize=sizeof(subKeyName)/sizeof(subKeyName[0]);
+		DWORD subKeyNameSize=sizeof(subKeyName)/sizeof(subKeyName[0]);
 		if ((rc = RegEnumKeyEx(hConfigKey, iSubKey++, subKeyName,
 				       &subKeyNameSize, NULL, NULL, NULL,
 				       &keyLastWriteTime)) != ERROR_SUCCESS) {
@@ -1455,14 +1455,14 @@ loadConfigFromRegistry(HKEY hBaseKey, const char *keyPath)
 			/* TODO: log registry error */
 			continue;
 		}
-		getRegKeyValue(hConfigKey, oidStr, "OID", &oid, &oidLen);
+		getRegKeyValue(hConfigKey, oidStr, "OID", (void **)&oid, &oidLen);
 		getRegKeyValue(hConfigKey, oidStr, "Shared Library",
-			       &sharedLib, &sharedLibLen);
-		getRegKeyValue(hConfigKey, oidStr, "Kernel Module", &kernMod,
+			       (void **)&sharedLib, &sharedLibLen);
+		getRegKeyValue(hConfigKey, oidStr, "Kernel Module", (void **)&kernMod,
 			       &kernModLen);
-		getRegKeyValue(hConfigKey, oidStr, "Options", &modOptions,
+		getRegKeyValue(hConfigKey, oidStr, "Options", (void **)&modOptions,
 			       &modOptionsLen);
-		getRegKeyValue(hConfigKey, oidStr, "Type", &modType,
+		getRegKeyValue(hConfigKey, oidStr, "Type", (void **)&modType,
 			       &modTypeLen);
 		addConfigEntry(oidStr, oid, sharedLib, kernMod, modOptions,
 			       modType);

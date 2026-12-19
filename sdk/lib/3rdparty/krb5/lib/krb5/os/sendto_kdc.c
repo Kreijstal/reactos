@@ -886,9 +886,9 @@ start_connection(krb5_context context, struct conn_state *state,
         return -1;              /* try other hosts */
     set_cloexec_fd(fd);
     /* Make it non-blocking.  */
-    ioctlsocket(fd, FIONBIO, (const void *) &one);
+    ioctlsocket(fd, FIONBIO, (u_long *) &one);
     if (state->addr.transport == TCP) {
-        setsockopt(fd, SOL_SOCKET, SO_LINGER, &lopt, sizeof(lopt));
+        setsockopt(fd, SOL_SOCKET, SO_LINGER, (const char *) &lopt, sizeof(lopt));
         TRACE_SENDTO_KDC_TCP_CONNECT(context, &state->addr);
     }
 
@@ -1048,7 +1048,7 @@ get_so_error(int fd)
 
     sockerr = 0;
     sockerrlen = sizeof(sockerr);
-    e = getsockopt(fd, SOL_SOCKET, SO_ERROR, &sockerr, &sockerrlen);
+    e = getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *) &sockerr, &sockerrlen);
     if (e != 0) {
         /* What to do now?  */
         e = SOCKET_ERRNO;
