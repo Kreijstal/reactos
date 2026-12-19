@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_CrashControl(void);
 extern void func_CreateService(void);
 extern void func_DuplicateTokenEx(void);
 extern void func_EventRegister(void);
@@ -29,6 +30,7 @@ extern void func_ServiceNetwork(void);
 
 const struct test winetest_testlist[] =
 {
+    { "CrashControl", func_CrashControl },
     { "CreateService", func_CreateService },
     { "DuplicateTokenEx", func_DuplicateTokenEx },
     { "EventRegister", func_EventRegister },

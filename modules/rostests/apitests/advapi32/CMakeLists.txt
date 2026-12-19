@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    CrashControl.c
     CreateService.c
     DuplicateTokenEx.c
     EventRegister.c
