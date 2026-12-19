@@ -16,6 +16,8 @@ add_definitions(
     -DGSS_DLL_FILE
     -DKRB5_DLL_FILE
     -D_CRT_SECURE_NO_WARNINGS
+    -D_DLL
+    -D__USE_CRTIMP
     -D_CRT_NONSTDC_NO_DEPRECATE)
 
 include_directories(
@@ -464,6 +466,7 @@ list(APPEND SOURCE
     reactos/krb5_err.c
     reactos/kv5m_err.c
     reactos/prof_err.c
+    reactos/win_glue.c
     util/et/com_err.c
     util/et/error_message.c
     util/et/et_name.c
@@ -478,15 +481,20 @@ list(APPEND SOURCE
     util/support/dir_filenames.c
     util/support/errors.c
     util/support/fake-addrinfo.c
+    util/support/fnmatch.c
+    util/support/gettimeofday.c
     util/support/gmt_mktime.c
     util/support/hashtab.c
     util/support/hex.c
     util/support/init-addrinfo.c
     util/support/json.c
+    util/support/mkstemp.c
+    util/support/printf.c
     util/support/k5buf.c
     util/support/path.c
     util/support/plugins.c
     util/support/strerror_r.c
+    util/support/strlcpy.c
     util/support/threads.c
     util/support/utf8.c
     util/support/utf8_conv.c
@@ -494,7 +502,7 @@ list(APPEND SOURCE
     )
 
 add_library(krb5 ${SOURCE})
-target_include_directories(krb5 INTERFACE reactos include)
+target_include_directories(krb5 INTERFACE reactos include util/et)
 add_dependencies(krb5 psdk)
 if(NOT MSVC)
     target_compile_options(krb5 PRIVATE -w)
