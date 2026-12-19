@@ -138,6 +138,7 @@ KMT_TESTFUNC Test_NtfsCompression;
 KMT_TESTFUNC Test_NtfsCreateSemantics;
 KMT_TESTFUNC Test_NtfsDataPath;
 KMT_TESTFUNC Test_NtfsDeletedMapped;
+KMT_TESTFUNC Test_NtfsDeleteInUse;
 KMT_TESTFUNC Test_NtfsEa;
 KMT_TESTFUNC Test_NtfsFsctl;
 KMT_TESTFUNC Test_NtfsInfoClasses;
@@ -352,6 +353,7 @@ const KMT_TEST TestList[] =
     { "NtfsCreateSemantics",                 Test_NtfsCreateSemantics },
     { "NtfsDataPath",                        Test_NtfsDataPath },
     { "NtfsDeletedMapped",                   Test_NtfsDeletedMapped },
+    { "NtfsDeleteInUse",                     Test_NtfsDeleteInUse },
     { "NtfsEa",                              Test_NtfsEa },
     { "NtfsFsctl",                           Test_NtfsFsctl },
     { "NtfsInfoClasses",                     Test_NtfsInfoClasses },
