@@ -534,6 +534,7 @@ static BOOL ntlm_GetCachedCredential(const SEC_WCHAR *pszTargetName, PCREDENTIAL
 }
 
 #ifdef __REACTOS__
+#include <ntsecapi.h>
 #include "../ntlmcli.h"
 
 #define NTLM_NATIVE_MAX_TOKEN 2888
@@ -606,6 +607,13 @@ static void ntlm_NativeFreeHandshake(PNegoHelper helper)
 static void ntlm_NativeFreeHelper(PNegoHelper helper)
 {
     ntlm_NativeFreeHandshake(helper);
+    HeapFree(GetProcessHeap(), 0, helper->chal_msg);
+    helper->chal_msg = NULL;
+    if (helper->token)
+    {
+        CloseHandle(helper->token);
+        helper->token = NULL;
+    }
     cleanup_helper(helper);
 }
 
@@ -811,6 +819,301 @@ static SECURITY_STATUS ntlm_NativeInitializeSecurityContextW(
 end:
     SecureZeroMemory(token, NTLM_NATIVE_MAX_TOKEN);
     HeapFree(GetProcessHeap(), 0, token);
+    return ret;
+}
+
+/* The LSA checks the response with the user's password, as for a network
+ * logon to a file server, and returns the session base key and the token. */
+static SECURITY_STATUS ntlm_NativeNetworkLogon(PNegoHelper helper,
+    const NTLMSRV_AUTHENTICATE *auth, BYTE *session_base_key)
+{
+    static HANDLE lsa_handle;
+    static ULONG package_id;
+    PMSV1_0_LM20_LOGON logon;
+    PMSV1_0_LM20_LOGON_PROFILE profile = NULL;
+    LSA_STRING origin, name;
+    LSA_OPERATIONAL_MODE mode;
+    TOKEN_SOURCE source;
+    QUOTA_LIMITS quotas;
+    LUID logon_id;
+    ULONG profile_len = 0, size;
+    NTSTATUS status, sub_status = STATUS_SUCCESS;
+    HANDLE handle;
+    PBYTE p;
+
+    if (!lsa_handle)
+    {
+        RtlInitAnsiString((PANSI_STRING)&origin, "NTLM Security Package");
+        status = LsaRegisterLogonProcess(&origin, &handle, &mode);
+        if (!NT_SUCCESS(status))
+            status = LsaConnectUntrusted(&handle);
+        if (!NT_SUCCESS(status))
+            return SEC_E_INTERNAL_ERROR;
+        RtlInitAnsiString((PANSI_STRING)&name, MSV1_0_PACKAGE_NAME);
+        status = LsaLookupAuthenticationPackage(handle, &name, &package_id);
+        if (!NT_SUCCESS(status))
+        {
+            LsaDeregisterLogonProcess(handle);
+            return SEC_E_INTERNAL_ERROR;
+        }
+        if (InterlockedCompareExchangePointer(&lsa_handle, handle, NULL) != NULL)
+            LsaDeregisterLogonProcess(handle);
+    }
+
+    size = sizeof(*logon) + (auth->UserLength + auth->DomainLength + auth->WorkstationLength) * sizeof(WCHAR) +
+           auth->NtLength + auth->LmLength;
+    logon = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+    if (!logon)
+        return SEC_E_INSUFFICIENT_MEMORY;
+
+    logon->MessageType = MsV1_0NetworkLogon;
+    p = (PBYTE)(logon + 1);
+#define PUT_STRING(field, str, len) \
+    logon->field.Buffer = (PWSTR)p; \
+    logon->field.Length = logon->field.MaximumLength = (USHORT)((len) * sizeof(WCHAR)); \
+    memcpy(p, (str), (len) * sizeof(WCHAR)); \
+    p += (len) * sizeof(WCHAR)
+    PUT_STRING(LogonDomainName, auth->Domain, auth->DomainLength);
+    PUT_STRING(UserName, auth->User, auth->UserLength);
+    PUT_STRING(Workstation, auth->Workstation, auth->WorkstationLength);
+#undef PUT_STRING
+    memcpy(logon->ChallengeToClient, helper->server_challenge, MSV1_0_CHALLENGE_LENGTH);
+    logon->CaseSensitiveChallengeResponse.Buffer = (PCHAR)p;
+    logon->CaseSensitiveChallengeResponse.Length = (USHORT)auth->NtLength;
+    logon->CaseSensitiveChallengeResponse.MaximumLength = (USHORT)auth->NtLength;
+    memcpy(p, auth->NtResponse, auth->NtLength);
+    p += auth->NtLength;
+    logon->CaseInsensitiveChallengeResponse.Buffer = (PCHAR)p;
+    logon->CaseInsensitiveChallengeResponse.Length = (USHORT)auth->LmLength;
+    logon->CaseInsensitiveChallengeResponse.MaximumLength = (USHORT)auth->LmLength;
+    memcpy(p, auth->LmResponse, auth->LmLength);
+    p += auth->LmLength;
+    logon->ParameterControl = MSV1_0_ALLOW_SERVER_TRUST_ACCOUNT |
+                              MSV1_0_ALLOW_WORKSTATION_TRUST_ACCOUNT;
+    /* NTLMv1 with extended session security: the LM field holds the client challenge */
+    if (auth->NtLength == 24 && (auth->Flags & NTLMSSP_NEGOTIATE_NTLM2))
+        logon->ParameterControl |= MSV1_0_USE_CLIENT_CHALLENGE;
+
+    RtlInitAnsiString((PANSI_STRING)&origin, "NTLM Security Package");
+    memcpy(source.SourceName, "NtLmSsp ", TOKEN_SOURCE_LENGTH);
+    AllocateLocallyUniqueId(&source.SourceIdentifier);
+
+    status = LsaLogonUser(lsa_handle, &origin, Network, package_id, logon, (ULONG)(p - (PBYTE)logon),
+                          NULL, &source, (PVOID *)&profile, &profile_len, &logon_id,
+                          &helper->token, &quotas, &sub_status);
+    SecureZeroMemory(logon, size);
+    HeapFree(GetProcessHeap(), 0, logon);
+    if (!NT_SUCCESS(status))
+    {
+        TRACE("network logon of %s failed: 0x%08lx/0x%08lx\n", debugstr_w(auth->User), status, sub_status);
+        helper->token = NULL;
+        return SEC_E_LOGON_DENIED;
+    }
+
+    if (!profile || profile_len < sizeof(*profile) || profile->MessageType != MsV1_0Lm20LogonProfile)
+    {
+        if (profile)
+            LsaFreeReturnBuffer(profile);
+        return SEC_E_INTERNAL_ERROR;
+    }
+    memcpy(session_base_key, profile->UserSessionKey, MSV1_0_USER_SESSION_KEY_LENGTH);
+    SecureZeroMemory(profile, profile_len);
+    LsaFreeReturnBuffer(profile);
+    return SEC_E_OK;
+}
+
+static ULONG ntlm_NativeAcceptAttributes(ULONG fContextReq, ULONG neg_flags)
+{
+    ULONG attr = 0;
+
+    if (fContextReq & ASC_REQ_CONNECTION)
+        attr |= ASC_RET_CONNECTION;
+    if (fContextReq & ASC_REQ_EXTENDED_ERROR)
+        attr |= ASC_RET_EXTENDED_ERROR;
+    if (fContextReq & ASC_REQ_ALLOCATE_MEMORY)
+        attr |= ASC_RET_ALLOCATED_MEMORY;
+    if (neg_flags & NTLMSSP_NEGOTIATE_SIGN)
+    {
+        attr |= ASC_RET_INTEGRITY;
+        attr |= fContextReq & (ASC_REQ_REPLAY_DETECT | ASC_REQ_SEQUENCE_DETECT);
+    }
+    if (neg_flags & NTLMSSP_NEGOTIATE_SEAL)
+        attr |= ASC_RET_CONFIDENTIALITY;
+    if (neg_flags & NTLMSSP_NEGOTIATE_DATAGRAM_STYLE)
+        attr |= ASC_RET_DATAGRAM;
+
+    return attr;
+}
+
+static SECURITY_STATUS ntlm_NativeAcceptSecurityContext(
+ PCredHandle phCredential, PCtxtHandle phContext, PSecBufferDesc pInput,
+ ULONG fContextReq, PCtxtHandle phNewContext, PSecBufferDesc pOutput,
+ ULONG *pfContextAttr)
+{
+    SECURITY_STATUS ret;
+    PNtlmCredentials ntlm_cred;
+    PNegoHelper helper;
+    NTLMSRV_AUTHENTICATE *auth = NULL;
+    BYTE session_base_key[16];
+    PBYTE token = NULL, in;
+    ULONG token_len = 0, in_len;
+    int token_idx = -1, input_idx;
+    BOOL first = (phContext == NULL);
+
+    if (!pInput || (input_idx = ntlm_GetTokenBufferIndex(pInput)) == -1 ||
+        !pInput->pBuffers[input_idx].pvBuffer)
+        return SEC_E_INVALID_TOKEN;
+    in = pInput->pBuffers[input_idx].pvBuffer;
+    in_len = pInput->pBuffers[input_idx].cbBuffer;
+
+    if (first)
+    {
+        if (!phCredential || !(ntlm_cred = (PNtlmCredentials)phCredential->dwLower) ||
+            ntlm_cred->mode != NTLM_SERVER)
+            return SEC_E_INVALID_HANDLE;
+        if (!pOutput || (token_idx = ntlm_GetTokenBufferIndex(pOutput)) == -1)
+            return SEC_E_BUFFER_TOO_SMALL;
+
+        token = HeapAlloc(GetProcessHeap(), 0, NTLM_NATIVE_MAX_TOKEN);
+        helper = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*helper));
+        if (!token || !helper)
+        {
+            HeapFree(GetProcessHeap(), 0, helper);
+            ret = SEC_E_INSUFFICIENT_MEMORY;
+            goto end;
+        }
+        helper->mode = NTLM_SERVER;
+        helper->pipe_in = -1;
+        helper->pipe_out = -1;
+
+        if (!RtlGenRandom(helper->server_challenge, sizeof(helper->server_challenge)))
+        {
+            ntlm_NativeFreeHelper(helper);
+            ret = SEC_E_INTERNAL_ERROR;
+            goto end;
+        }
+        token_len = NTLM_NATIVE_MAX_TOKEN;
+        ret = NtlmSrvBuildChallenge(in, in_len, helper->server_challenge, token, &token_len,
+                                    &helper->neg_flags);
+        if (ret == SEC_I_CONTINUE_NEEDED)
+        {
+            /* The MIC covers the NEGOTIATE_MESSAGE and the CHALLENGE_MESSAGE */
+            helper->nego_msg = HeapAlloc(GetProcessHeap(), 0, in_len);
+            helper->chal_msg = HeapAlloc(GetProcessHeap(), 0, token_len);
+            if (!helper->nego_msg || !helper->chal_msg)
+                ret = SEC_E_INSUFFICIENT_MEMORY;
+            else
+            {
+                memcpy(helper->nego_msg, in, in_len);
+                helper->nego_len = in_len;
+                memcpy(helper->chal_msg, token, token_len);
+                helper->chal_len = token_len;
+            }
+        }
+        if (ret == SEC_I_CONTINUE_NEEDED)
+        {
+            if (fContextReq & ASC_REQ_ALLOCATE_MEMORY)
+            {
+                pOutput->pBuffers[token_idx].pvBuffer = HeapAlloc(GetProcessHeap(), 0, token_len);
+                if (!pOutput->pBuffers[token_idx].pvBuffer)
+                    ret = SEC_E_INSUFFICIENT_MEMORY;
+            }
+            else if (!pOutput->pBuffers[token_idx].pvBuffer ||
+                     pOutput->pBuffers[token_idx].cbBuffer < token_len)
+            {
+                ret = SEC_E_BUFFER_TOO_SMALL;
+            }
+        }
+        if (ret != SEC_I_CONTINUE_NEEDED)
+        {
+            ntlm_NativeFreeHelper(helper);
+            goto end;
+        }
+        memcpy(pOutput->pBuffers[token_idx].pvBuffer, token, token_len);
+        pOutput->pBuffers[token_idx].cbBuffer = token_len;
+    }
+    else
+    {
+        helper = (PNegoHelper)phContext->dwLower;
+        if (!helper || helper->mode != NTLM_SERVER || !helper->chal_msg)
+            return SEC_E_INVALID_HANDLE;
+
+        auth = HeapAlloc(GetProcessHeap(), 0, sizeof(*auth));
+        if (!auth)
+            return SEC_E_INSUFFICIENT_MEMORY;
+        ret = NtlmSrvParseAuthenticate(in, in_len, helper->neg_flags, auth);
+        if (ret != SEC_E_OK)
+            goto end;
+        if (auth->Anonymous)
+        {
+            /* No anonymous NTLM sessions */
+            ret = SEC_E_LOGON_DENIED;
+            goto end;
+        }
+
+        ret = ntlm_NativeNetworkLogon(helper, auth, session_base_key);
+        if (ret != SEC_E_OK)
+            goto end;
+
+        helper->session_key = HeapAlloc(GetProcessHeap(), 0, 16);
+        if (!helper->session_key)
+        {
+            ret = SEC_E_INSUFFICIENT_MEMORY;
+            goto end;
+        }
+        ret = NtlmSrvFinishAuthenticate(auth, helper->server_challenge, session_base_key,
+                                        helper->nego_msg, helper->nego_len,
+                                        helper->chal_msg, helper->chal_len,
+                                        in, in_len, helper->session_key);
+        SecureZeroMemory(session_base_key, sizeof(session_base_key));
+        if (ret != SEC_E_OK)
+        {
+            CloseHandle(helper->token);
+            helper->token = NULL;
+            goto end;
+        }
+
+        /* The flags the client settled on, within what was offered */
+        helper->neg_flags &= auth->Flags | NTLMSSP_NEGOTIATE_TARGET_INFO;
+
+        /* The keys of the session security (MS-NLMP 3.4) */
+        helper->crypt.ntlm.a4i = SECUR32_arc4Alloc();
+        SECUR32_arc4Init(helper->crypt.ntlm.a4i, helper->session_key, 16);
+        helper->crypt.ntlm.seq_num = 0;
+        SECUR32_CreateNTLM2SubKeys(helper);
+        helper->crypt.ntlm2.send_a4i = SECUR32_arc4Alloc();
+        helper->crypt.ntlm2.recv_a4i = SECUR32_arc4Alloc();
+        SECUR32_arc4Init(helper->crypt.ntlm2.send_a4i, helper->crypt.ntlm2.send_seal_key, 16);
+        SECUR32_arc4Init(helper->crypt.ntlm2.recv_a4i, helper->crypt.ntlm2.recv_seal_key, 16);
+        helper->crypt.ntlm2.send_seq_no = 0;
+        helper->crypt.ntlm2.recv_seq_no = 0;
+
+        HeapFree(GetProcessHeap(), 0, helper->nego_msg);
+        helper->nego_msg = NULL;
+        HeapFree(GetProcessHeap(), 0, helper->chal_msg);
+        helper->chal_msg = NULL;
+
+        /* Nothing more to send */
+        if (pOutput && (token_idx = ntlm_GetTokenBufferIndex(pOutput)) != -1)
+            pOutput->pBuffers[token_idx].cbBuffer = 0;
+    }
+
+    phNewContext->dwUpper = ntlm_NativeAcceptAttributes(fContextReq, helper->neg_flags);
+    phNewContext->dwLower = (ULONG_PTR)helper;
+    if (pfContextAttr)
+        *pfContextAttr = phNewContext->dwUpper;
+
+end:
+    if (auth)
+    {
+        SecureZeroMemory(auth, sizeof(*auth));
+        HeapFree(GetProcessHeap(), 0, auth);
+    }
+    if (token)
+    {
+        SecureZeroMemory(token, NTLM_NATIVE_MAX_TOKEN);
+        HeapFree(GetProcessHeap(), 0, token);
+    }
     return ret;
 }
 #endif /* __REACTOS__ */
@@ -1387,6 +1690,12 @@ SECURITY_STATUS SEC_ENTRY ntlm_AcceptSecurityContext(
      fContextReq, TargetDataRep, phNewContext, pOutput, pfContextAttr,
      ptsExpiry);
 
+#ifdef __REACTOS__
+    /* ReactOS has no ntlm_auth: check the messages here, the password in the LSA */
+    return ntlm_NativeAcceptSecurityContext(phCredential, phContext, pInput, fContextReq,
+                                            phNewContext, pOutput, pfContextAttr);
+#endif
+
     buffer = HeapAlloc(GetProcessHeap(), 0, sizeof(char) * NTLM_MAX_BUF);
     bin    = HeapAlloc(GetProcessHeap(),0, sizeof(BYTE) * NTLM_MAX_BUF);
 
@@ -1836,11 +2145,39 @@ SECURITY_STATUS SEC_ENTRY ntlm_QueryContextAttributesA(PCtxtHandle phContext,
 /***********************************************************************
  *              ImpersonateSecurityContext
  */
+#ifdef __REACTOS__
+/***********************************************************************
+ *              QuerySecurityContextToken
+ */
+static SECURITY_STATUS SEC_ENTRY ntlm_QuerySecurityContextToken(PCtxtHandle phContext, HANDLE *phToken)
+{
+    PNegoHelper helper;
+
+    TRACE("%p %p\n", phContext, phToken);
+    if (!phContext || !(helper = (PNegoHelper)phContext->dwLower))
+        return SEC_E_INVALID_HANDLE;
+    if (!phToken)
+        return SEC_E_INVALID_PARAMETER;
+    if (!helper->token)
+        return SEC_E_NO_IMPERSONATION;
+    return DuplicateHandle(GetCurrentProcess(), helper->token, GetCurrentProcess(), phToken,
+                           0, FALSE, DUPLICATE_SAME_ACCESS) ? SEC_E_OK : SEC_E_INTERNAL_ERROR;
+}
+#endif
+
 static SECURITY_STATUS SEC_ENTRY ntlm_ImpersonateSecurityContext(PCtxtHandle phContext)
 {
     SECURITY_STATUS ret;
 
     TRACE("%p\n", phContext);
+#ifdef __REACTOS__
+    if (phContext && phContext->dwLower &&
+        ((PNegoHelper)phContext->dwLower)->token)
+    {
+        return SetThreadToken(NULL, ((PNegoHelper)phContext->dwLower)->token) ?
+               SEC_E_OK : SEC_E_NO_IMPERSONATION;
+    }
+#endif
     if (phContext)
     {
         ret = SEC_E_UNSUPPORTED_FUNCTION;
@@ -2292,7 +2629,11 @@ static const SecurityFunctionTableA ntlmTableA = {
     NULL,   /* ImportSecurityContextA */
     NULL,   /* AddCredentialsA */
     NULL,   /* Reserved8 */
+#ifdef __REACTOS__
+    ntlm_QuerySecurityContextToken,     /* QuerySecurityContextToken */
+#else
     NULL,   /* QuerySecurityContextToken */
+#endif
     ntlm_EncryptMessage,                /* EncryptMessage */
     ntlm_DecryptMessage,                /* DecryptMessage */
     NULL,   /* SetContextAttributesA */
@@ -2323,7 +2664,11 @@ static const SecurityFunctionTableW ntlmTableW = {
     NULL,   /* ImportSecurityContextW */
     NULL,   /* AddCredentialsW */
     NULL,   /* Reserved8 */
+#ifdef __REACTOS__
+    ntlm_QuerySecurityContextToken,     /* QuerySecurityContextToken */
+#else
     NULL,   /* QuerySecurityContextToken */
+#endif
     ntlm_EncryptMessage,                /* EncryptMessage */
     ntlm_DecryptMessage,                /* DecryptMessage */
     NULL,   /* SetContextAttributesW */
