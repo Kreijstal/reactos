@@ -68,6 +68,20 @@ NtfsCloseStreamEdit(PDEVICE_EXTENSION Vcb,
         ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Edit->FileRecord);
 }
 
+/* A change of the runs can move the stream out of the base record (see
+ * NtfsStoreMappingPairs): the edit follows it to the record holding it now */
+static
+NTSTATUS
+NtfsFollowStreamEdit(PDEVICE_EXTENSION Vcb,
+                     PNTFS_STREAM_EDIT Edit)
+{
+    if ((Edit->Context->FileMFTIndex & NTFS_MFT_MASK) == Edit->Holder->MFTRecordNumber)
+        return STATUS_SUCCESS;
+
+    ASSERT(Edit->Holder == Edit->FileRecord);
+    return NtfsResolveAttributeHolder(Vcb, Edit->Context, Edit->FileRecord, &Edit->Holder, &Edit->Offset);
+}
+
 /**
 * @name NtfsMarkSparse
 *
@@ -152,7 +166,7 @@ NtfsSetSparse(PDEVICE_EXTENSION Vcb,
         {
             Status = NtfsMakeAttributeSparse(Vcb, Edit.Context, Edit.Offset, Edit.Holder);
             if (NT_SUCCESS(Status))
-                Status = UpdateFileRecord(Vcb, Edit.Context->FileMFTIndex & NTFS_MFT_MASK, Edit.Holder);
+                Status = NtfsCommitAttributeContext(Vcb, Edit.Context, Edit.Holder);
         }
     }
 
@@ -247,9 +261,13 @@ NtfsSetZeroData(PDEVICE_EXTENSION Vcb,
                                                    FirstUnit / Vcb->NtfsInfo.BytesPerCluster,
                                                    (LastUnit - FirstUnit) / Vcb->NtfsInfo.BytesPerCluster);
                 if (NT_SUCCESS(Status))
-                    Status = UpdateFileRecord(Vcb, Edit.Context->FileMFTIndex & NTFS_MFT_MASK, Edit.Holder);
+                    Status = NtfsCommitAttributeContext(Vcb, Edit.Context, Edit.Holder);
+                if (NT_SUCCESS(Status))
+                    Status = NtfsFollowStreamEdit(Vcb, &Edit);
                 if (NT_SUCCESS(Status))
                     Status = NtfsZeroRange(Vcb, &Edit, Start, min(FirstUnit, End));
+                if (NT_SUCCESS(Status))
+                    Status = NtfsFollowStreamEdit(Vcb, &Edit);
                 if (NT_SUCCESS(Status))
                     Status = NtfsZeroRange(Vcb, &Edit, max(LastUnit, Start), End);
             }
