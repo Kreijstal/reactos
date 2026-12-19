@@ -21,21 +21,7 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#include <stdarg.h>
-#include <stdlib.h>
-#include "ntstatus.h"
-#include "windef.h"
-#include "winbase.h"
-#include "winnls.h"
-#include "rpc.h"
-#include "sspi.h"
-#include "ntsecapi.h"
-#include "ntsecpkg.h"
-#include "winternl.h"
-
-#include "wine/list.h"
-#include "wine/debug.h"
-#include "unixlib.h"
+#include "kerberos.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(kerberos);
 
@@ -482,9 +468,9 @@ static NTSTATUS NTAPI kerberos_SpGetInfo(SecPkgInfoW *info)
 static char *get_str_unixcp( const UNICODE_STRING *str )
 {
     char *ret;
-    int len = WideCharToMultiByte( CP_UNIXCP, 0, str->Buffer, str->Length / sizeof(WCHAR), NULL, 0, NULL, NULL );
+    int len = WideCharToMultiByte( CP_UTF8, 0, str->Buffer, str->Length / sizeof(WCHAR), NULL, 0, NULL, NULL );
     if (!(ret = malloc( len + 1 ))) return NULL;
-    WideCharToMultiByte( CP_UNIXCP, 0, str->Buffer, str->Length / sizeof(WCHAR), ret, len, NULL, NULL );
+    WideCharToMultiByte( CP_UTF8, 0, str->Buffer, str->Length / sizeof(WCHAR), ret, len, NULL, NULL );
     ret[len] = 0;
     return ret;
 }
@@ -494,13 +480,13 @@ static char *get_username_unixcp( const WCHAR *user, ULONG user_len, const WCHAR
     int len_user, len_domain;
     char *ret;
 
-    len_user = WideCharToMultiByte( CP_UNIXCP, 0, user, user_len, NULL, 0, NULL, NULL );
-    len_domain = WideCharToMultiByte( CP_UNIXCP, 0, domain, domain_len, NULL, 0, NULL, NULL );
+    len_user = WideCharToMultiByte( CP_UTF8, 0, user, user_len, NULL, 0, NULL, NULL );
+    len_domain = WideCharToMultiByte( CP_UTF8, 0, domain, domain_len, NULL, 0, NULL, NULL );
     if (!(ret = malloc( len_user + len_domain + 2 ))) return NULL;
 
-    WideCharToMultiByte( CP_UNIXCP, 0, user, user_len, ret, len_user, NULL, NULL );
+    WideCharToMultiByte( CP_UTF8, 0, user, user_len, ret, len_user, NULL, NULL );
     ret[len_user] = '@';
-    WideCharToMultiByte( CP_UNIXCP, 0, domain, domain_len, ret + len_user + 1, len_domain, NULL, NULL );
+    WideCharToMultiByte( CP_UTF8, 0, domain, domain_len, ret + len_user + 1, len_domain, NULL, NULL );
     ret[len_user + len_domain + 1] = 0;
     return ret;
 }
@@ -510,9 +496,9 @@ static char *get_password_unixcp( const WCHAR *passwd, ULONG passwd_len )
     int len;
     char *ret;
 
-    len = WideCharToMultiByte( CP_UNIXCP, WC_NO_BEST_FIT_CHARS, passwd, passwd_len, NULL, 0, NULL, NULL );
+    len = WideCharToMultiByte( CP_UTF8, WC_NO_BEST_FIT_CHARS, passwd, passwd_len, NULL, 0, NULL, NULL );
     if (!(ret = malloc( len + 1 ))) return NULL;
-    WideCharToMultiByte( CP_UNIXCP, 0, passwd, passwd_len, ret, len, NULL, NULL );
+    WideCharToMultiByte( CP_UTF8, 0, passwd, passwd_len, ret, len, NULL, NULL );
     ret[len] = 0;
     return ret;
 }
@@ -991,7 +977,6 @@ static NTSTATUS NTAPI kerberos_SpQueryContextAttributes( LSA_SEC_HANDLE context,
     X(SECPKG_ATTR_DCE_INFO);
     X(SECPKG_ATTR_KEY_INFO);
     X(SECPKG_ATTR_LIFESPAN);
-    X(SECPKG_ATTR_NAMES);
     X(SECPKG_ATTR_NATIVE_NAMES);
     X(SECPKG_ATTR_PACKAGE_INFO);
     X(SECPKG_ATTR_PASSWORD_EXPIRY);
@@ -1029,6 +1014,24 @@ static NTSTATUS NTAPI kerberos_SpQueryContextAttributes( LSA_SEC_HANDLE context,
             return lsa_funcs->CopyToClientBuffer( NULL, sizeof(key32), buffer, &key32 );
         }
         return lsa_funcs->CopyToClientBuffer( NULL, sizeof(key), buffer, &key );
+    }
+    case SECPKG_ATTR_NAMES:
+    {
+        /* ReactOS */
+        SecPkgContext_NamesW names;
+        struct query_context_attributes_params params = { context_handle->handle, attribute, &names };
+        WCHAR *client_name;
+        ULONG size;
+        NTSTATUS status;
+
+        if ((status = KRB5_CALL( query_context_attributes, &params ))) return status;
+        size = (wcslen( names.sUserName ) + 1) * sizeof(WCHAR);
+        status = lsa_funcs->AllocateClientBuffer( NULL, size, (void **)&client_name );
+        if (!status) status = lsa_funcs->CopyToClientBuffer( NULL, size, client_name, names.sUserName );
+        free( names.sUserName );
+        if (status) return status;
+        names.sUserName = client_name;
+        return lsa_funcs->CopyToClientBuffer( NULL, sizeof(names), buffer, &names );
     }
     case SECPKG_ATTR_SIZES:
     {
@@ -1362,25 +1365,4 @@ NTSTATUS NTAPI SpUserModeInitialize(ULONG lsa_version, PULONG package_version,
     *table = &kerberos_user_table;
     *table_count = 1;
     return STATUS_SUCCESS;
-}
-
-BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, void *reserved )
-{
-    TRACE( "%p, %lu, %p\n", hinst, reason, reserved );
-
-    switch (reason)
-    {
-    case DLL_PROCESS_ATTACH:
-        DisableThreadLibraryCalls( hinst );
-        if (__wine_init_unix_call())
-        {
-            ERR( "no Kerberos support\n" );
-            return FALSE;
-        }
-        break;
-
-    case DLL_PROCESS_DETACH:
-        break;
-    }
-    return TRUE;
 }
