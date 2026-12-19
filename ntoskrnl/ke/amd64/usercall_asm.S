@@ -51,7 +51,13 @@ PUBLIC KiCallUserMode
 
 
 /*!
- * \brief Exits to user mode, restores only rsp and rip, zeroes the rest.
+ * \brief Exits to user mode, restores rsp, rip and rbp, zeroes the rest.
+ *
+ * Like Windows, the callback dispatcher gets the frame pointer of the
+ * caller of the system call from the trap frame. User mode unwinds a
+ * callback through the machine frame of KiUserCallbackDispatcher, which
+ * restores only rip and rsp: a caller that addresses its frame through rbp
+ * can be unwound only if rbp still holds its frame.
  *
  * \todo Merge this with KiCallUserMode + KiUserModeCallout and skip the trap frame.
  *
@@ -106,6 +112,9 @@ KiUserCallbackExit:
 
     /* Disable interrupts for return */
     cli
+
+    /* Give the dispatcher the frame pointer of the caller of the system call */
+    mov rbp, [rsp + KTRAP_FRAME_Rbp]
 
     /* Prepare user mode return address (rcx) and eflags (r11) for sysret */
     mov rcx, qword ptr KeUserCallbackDispatcher[rip]
