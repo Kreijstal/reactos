@@ -197,8 +197,8 @@ typedef struct _ROS_SHARED_CACHE_MAP
     BOOLEAN PinAccess;
     KSPIN_LOCK CacheMapLock;
     KGUARDED_MUTEX FlushCacheLock;
-    /* View the lazy writer is writing (BcbSpinLock); pinning it waits for
-     * WriteBehindDone. */
+    /* View the lazy writer or an explicit flush is writing (BcbSpinLock);
+     * pinning it waits for WriteBehindDone. */
     struct _ROS_VACB *WriteBehindVacb;
     KEVENT WriteBehindDone;
 #if DBG
@@ -412,6 +412,16 @@ CcMdlWriteComplete2(
     IN PLARGE_INTEGER FileOffset,
     IN PMDL MdlChain
 );
+
+BOOLEAN
+CcRosGateVacbForFlush(
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _In_ PROS_VACB Vacb);
+
+VOID
+CcRosUngateVacbForFlush(
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _In_ PROS_VACB Vacb);
 
 NTSTATUS
 CcRosFlushVacb(

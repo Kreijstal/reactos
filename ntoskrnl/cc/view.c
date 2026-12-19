@@ -566,7 +566,7 @@ CcRosFlushDirtyPages (
             KIRQL BcbIrql;
 
             KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &BcbIrql);
-            if (current->PinHolds == 0)
+            if (current->PinHolds == 0 && SharedCacheMap->WriteBehindVacb == NULL)
             {
                 SharedCacheMap->WriteBehindVacb = current;
                 KeClearEvent(&SharedCacheMap->WriteBehindDone);
@@ -887,15 +887,16 @@ CcRosLookupVacb (
 }
 
 /*
- * Returns, referenced, the first dirty VACB that overlaps [FileOffset, End),
- * or NULL. The VACB list is sorted by file offset.
+ * Returns, referenced, the first (dirty, if DirtyOnly) VACB that overlaps
+ * [FileOffset, End), or NULL. The VACB list is sorted by file offset.
  */
 static
 PROS_VACB
-CcRosLookupNextDirtyVacb (
+CcRosLookupNextVacb (
     PROS_SHARED_CACHE_MAP SharedCacheMap,
     LONGLONG FileOffset,
-    LONGLONG End)
+    LONGLONG End,
+    BOOLEAN DirtyOnly)
 {
     PLIST_ENTRY current_entry;
     PROS_VACB current, Found = NULL;
@@ -911,7 +912,8 @@ CcRosLookupNextDirtyVacb (
         current = CONTAINING_RECORD(current_entry, ROS_VACB, CacheMapVacbListEntry);
         if (current->FileOffset.QuadPart >= End)
             break;
-        if (current->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY > FileOffset && current->Dirty)
+        if (current->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY > FileOffset &&
+            (current->Dirty || !DirtyOnly))
         {
             CcRosVacbIncRefCount(current);
             Found = current;
@@ -1500,13 +1502,18 @@ CcFlushCache (
      */
     while (FlushStart < FlushEnd)
     {
-        PROS_VACB vacb = CcRosLookupNextDirtyVacb(SharedCacheMap, FlushStart, FlushEnd);
+        PROS_VACB vacb = CcRosLookupNextVacb(SharedCacheMap, FlushStart, FlushEnd, TRUE);
         IO_STATUS_BLOCK VacbIosb = { 0 };
+        BOOLEAN Gated;
 
         if (vacb == NULL)
             break;
 
+        /* Wait for the pinners of the view, as Windows waits for the BCBs */
+        Gated = CcRosGateVacbForFlush(SharedCacheMap, vacb);
         Status = CcRosFlushVacb(vacb, &VacbIosb);
+        if (Gated)
+            CcRosUngateVacbForFlush(SharedCacheMap, vacb);
         FlushStart = vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY;
         CcRosReleaseVacb(SharedCacheMap, vacb, FALSE, FALSE);
         if (!NT_SUCCESS(Status))
@@ -1523,16 +1530,53 @@ CcFlushCache (
         LONGLONG MmLength;
 
         MmOffset.QuadPart = FileOffset ? FileOffset->QuadPart : 0;
-        MmLength = FlushEnd - MmOffset.QuadPart;
-        while (MmLength > 0 && NT_SUCCESS(Status))
+        while (MmOffset.QuadPart < FlushEnd && NT_SUCCESS(Status))
         {
-            ULONG Chunk = (ULONG)min(MmLength, (LONGLONG)(MAXULONG & ~(PAGE_SIZE - 1)));
+            PROS_VACB vacb = NULL;
+            LONGLONG MmEnd = FlushEnd;
+            BOOLEAN Gated = FALSE;
 
-            Status = MmFlushSegment(SectionObjectPointers, &MmOffset, Chunk, &MmIosb);
-            if (NT_SUCCESS(Status) && IoStatus)
-                IoStatus->Information += MmIosb.Information;
-            MmOffset.QuadPart += Chunk;
-            MmLength -= Chunk;
+            /* In a pinned stream, write a view's pages only while no one
+               has a BCB of it pinned (see above); where there is no view
+               there is no pin */
+            if (SharedCacheMap->PinAccess)
+            {
+                vacb = CcRosLookupNextVacb(SharedCacheMap, MmOffset.QuadPart, FlushEnd, FALSE);
+                if (vacb != NULL)
+                {
+                    if (vacb->FileOffset.QuadPart > MmOffset.QuadPart)
+                    {
+                        /* The gap before it first */
+                        MmEnd = vacb->FileOffset.QuadPart;
+                        CcRosReleaseVacb(SharedCacheMap, vacb, FALSE, FALSE);
+                        vacb = NULL;
+                    }
+                    else
+                    {
+                        MmEnd = min(FlushEnd, vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY);
+                        Gated = CcRosGateVacbForFlush(SharedCacheMap, vacb);
+                    }
+                }
+            }
+
+            MmLength = MmEnd - MmOffset.QuadPart;
+            while (MmLength > 0 && NT_SUCCESS(Status))
+            {
+                ULONG Chunk = (ULONG)min(MmLength, (LONGLONG)(MAXULONG & ~(PAGE_SIZE - 1)));
+
+                Status = MmFlushSegment(SectionObjectPointers, &MmOffset, Chunk, &MmIosb);
+                if (NT_SUCCESS(Status) && IoStatus)
+                    IoStatus->Information += MmIosb.Information;
+                MmOffset.QuadPart += Chunk;
+                MmLength -= Chunk;
+            }
+
+            if (vacb != NULL)
+            {
+                if (Gated)
+                    CcRosUngateVacbForFlush(SharedCacheMap, vacb);
+                CcRosReleaseVacb(SharedCacheMap, vacb, FALSE, FALSE);
+            }
         }
 
         /* Update VDL */
