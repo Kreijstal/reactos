@@ -729,6 +729,12 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
                              TRUE,
                              &(NtfsGlobalData->CacheMgrCallbacks),
                              Fcb);
+
+        /* Every file's data goes through this stream, as well as the
+         * metadata, so the lazy writer has to write it behind: the log
+         * records of a page reach the disk first (NtfsReadWriteVolume).
+         * ReactOS's Cc turns write-behind off for a stream with pin access. */
+        CcSetAdditionalCacheAttributes(Vcb->StreamFileObject, FALSE, FALSE);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {

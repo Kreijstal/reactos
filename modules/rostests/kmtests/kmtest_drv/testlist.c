@@ -142,6 +142,7 @@ KMT_TESTFUNC Test_NtfsEa;
 KMT_TESTFUNC Test_NtfsFsctl;
 KMT_TESTFUNC Test_NtfsInfoClasses;
 KMT_TESTFUNC Test_NtfsLockRemove;
+KMT_TESTFUNC Test_NtfsLazyWrite;
 KMT_TESTFUNC Test_NtfsLocks;
 KMT_TESTFUNC Test_NtfsMappedDirty;
 KMT_TESTFUNC Test_NtfsModWrite;
@@ -354,6 +355,7 @@ const KMT_TEST TestList[] =
     { "NtfsFsctl",                           Test_NtfsFsctl },
     { "NtfsInfoClasses",                     Test_NtfsInfoClasses },
     { "NtfsLockRemove",                      Test_NtfsLockRemove },
+    { "NtfsLazyWrite",                       Test_NtfsLazyWrite },
     { "NtfsLocks",                           Test_NtfsLocks },
     { "NtfsMappedDirty",                     Test_NtfsMappedDirty },
     { "NtfsModWrite",                        Test_NtfsModWrite },
