@@ -1234,8 +1234,18 @@ IntVideoPortDispatchFdoPnp(
             break;
 
         default:
-            Status = Irp->IoStatus.Status;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            /* The bus driver answers what the function driver does not
+             * (capabilities, IDs, interfaces, device state) */
+            if (DeviceExtension->NextDeviceObject != NULL)
+            {
+                IoSkipCurrentIrpStackLocation(Irp);
+                Status = IoCallDriver(DeviceExtension->NextDeviceObject, Irp);
+            }
+            else
+            {
+                Status = Irp->IoStatus.Status;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            }
             break;
     }
 
