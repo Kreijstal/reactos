@@ -182,15 +182,14 @@ TermSrvAuthDecide(
 
     /* Nobody is logged on at a console that runs Setup (the LiveCD): its
      * desktop is no user's, so the verified credentials of a user allowed to
-     * log on remotely are enough. Winlogon has no logon screen there, so
-     * anybody else -- and everybody under "always prompt for password",
-     * which would need that screen -- is told so and disconnected instead
-     * of being left waiting for a lock that never comes. */
+     * log on remotely are enough. Anybody else -- and everybody under
+     * "always prompt for password" -- gets the logon screen Winlogon shows
+     * there on request, which returns to the desktop only for such a user. */
     if (Evidence->ConsoleRunsSetup)
     {
         if (Verified && !Config->PromptForPassword)
             return TermSrvAuthShowDesktop;
-        return TermSrvAuthRefuse;
+        return TermSrvAuthShowLogonScreen;
     }
 
     /* "Always prompt for password": the client's credentials never log on

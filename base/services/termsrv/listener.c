@@ -4366,17 +4366,10 @@ TermSrvAuthorizeClient(
             Evidence.RemoteLogonAllowed,
             Evidence.ConsoleUserMatches,
             Evidence.ConsoleRunsSetup,
-            Decision == TermSrvAuthShowDesktop ? "desktop" :
-            Decision == TermSrvAuthRefuse ? "refused" : "logon screen");
+            Decision == TermSrvAuthShowDesktop ? "desktop" : "logon screen");
 
     SecureZeroMemory(InfoPacket, sizeof(*InfoPacket));
     HeapFree(GetProcessHeap(), 0, InfoPacket);
-
-    if (Decision == TermSrvAuthRefuse)
-    {
-        TermSrvRefuseClient(Client, TermSrvAuthRefusalReason(&Evidence));
-        return FALSE;
-    }
 
     if (Decision == TermSrvAuthShowDesktop)
     {
@@ -4390,6 +4383,7 @@ TermSrvAuthorizeClient(
     if (!TermSrvAuthSecureConsole())
     {
         TermSrvLogFailure("refusing client: the console could not be locked");
+        TermSrvRefuseClient(Client, TermSrvAuthRefusalReason(&Evidence));
         return FALSE;
     }
 

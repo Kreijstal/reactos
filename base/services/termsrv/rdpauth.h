@@ -51,18 +51,17 @@ typedef struct _TERMSRV_AUTH_EVIDENCE
     BOOL RemoteLogonAllowed;    /* Administrators or Remote Desktop Users */
     BOOL ConsoleUserMatches;    /* the unlocked console belongs to that user */
     BOOL ConsoleRunsSetup;      /* nobody is logged on at the console: Winlogon
-                                 * runs Setup or the LiveCD shell there and has
-                                 * no logon screen it could show */
+                                 * runs Setup or the LiveCD shell there */
 } TERMSRV_AUTH_EVIDENCE;
 
 typedef enum _TERMSRV_AUTH_DECISION
 {
     TermSrvAuthShowLogonScreen = 0,
-    TermSrvAuthShowDesktop,
-    TermSrvAuthRefuse           /* no logon screen to show: disconnect */
+    TermSrvAuthShowDesktop
 } TERMSRV_AUTH_DECISION;
 
-/* Set Error Info PDU reasons (MS-RDPBCGR 2.2.5.1.1) for a refused client. */
+/* Set Error Info PDU reasons (MS-RDPBCGR 2.2.5.1.1) for a refused client
+ * (the logon screen could not be shown). */
 #define TERMSRV_AUTH_ERRINFO_SERVER_DENIED_CONNECTION 0x00000007
 #define TERMSRV_AUTH_ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES 0x00000009
 #define TERMSRV_AUTH_SETUP_KEY L"SYSTEM\\Setup"

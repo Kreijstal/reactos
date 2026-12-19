@@ -278,7 +278,7 @@ TestDecide(VOID)
 }
 
 /* The LiveCD (and GUI setup): Winlogon runs the Setup command line as
- * LocalSystem, nobody is logged on and there is no logon screen to lock to. */
+ * LocalSystem and nobody is logged on; locking shows its logon screen. */
 static VOID
 TestSetupConsole(VOID)
 {
@@ -292,8 +292,8 @@ TestSetupConsole(VOID)
     Evidence.ConsoleRunsSetup = TRUE;
 
     /* The console user cannot match (the shell is LocalSystem's), so
-     * verified credentials of a remote user are enough; anything less is
-     * refused instead of shown a logon screen that does not exist. */
+     * verified credentials of a remote user are enough; anything less gets
+     * the logon screen, never the desktop. */
     for (Bits = 0; Bits < 16; Bits++)
     {
         TERMSRV_AUTH_DECISION Decision;
@@ -306,14 +306,15 @@ TestSetupConsole(VOID)
         if ((Bits & 7) == 7)
             ok(Decision == TermSrvAuthShowDesktop, "Evidence 0x%lx: decision %d\n", Bits, Decision);
         else
-            ok(Decision == TermSrvAuthRefuse, "Evidence 0x%lx: decision %d\n", Bits, Decision);
+            ok(Decision == TermSrvAuthShowLogonScreen, "Evidence 0x%lx: decision %d\n", Bits, Decision);
     }
 
     /* "Always prompt for password" needs the logon screen. */
     Evidence.ConsoleUserMatches = FALSE;
     Config.PromptForPassword = TRUE;
-    ok(TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthRefuse,
-       "fPromptForPassword on a Setup console was not refused\n");
+    Evidence.CredentialsSupplied = Evidence.LogonSucceeded = Evidence.RemoteLogonAllowed = TRUE;
+    ok(TermSrvAuthDecide(&Config, &Evidence) == TermSrvAuthShowLogonScreen,
+       "fPromptForPassword on a Setup console did not show the logon screen\n");
     Config.PromptForPassword = FALSE;
 
     Config.AllowUnauthenticated = TRUE;
