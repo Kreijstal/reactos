@@ -165,6 +165,198 @@ PdoQueryBusInformation(
 }
 
 
+/* Reads the PMC register of the device's Power Management capability;
+ * FALSE when the device has none */
+static BOOLEAN
+PciReadPowerCapability(
+    _In_ PPCI_DEVICE PciDevice,
+    _Out_ PPCI_PMC Pmc)
+{
+    PCI_CAPABILITIES_HEADER Header;
+    PCI_PM_CAPABILITY PmCapability;
+    UCHAR Offset;
+    ULONG Count;
+
+    if (!(PciDevice->PciConfig.Status & PCI_STATUS_CAPABILITIES_LIST))
+        return FALSE;
+
+    switch (PCI_CONFIGURATION_TYPE(&PciDevice->PciConfig))
+    {
+        case PCI_DEVICE_TYPE:
+            Offset = PciDevice->PciConfig.u.type0.CapabilitiesPtr;
+            break;
+        case PCI_BRIDGE_TYPE:
+            Offset = PciDevice->PciConfig.u.type1.CapabilitiesPtr;
+            break;
+        case PCI_CARDBUS_BRIDGE_TYPE:
+            Offset = PciDevice->PciConfig.u.type2.CapabilitiesPtr;
+            break;
+        default:
+            return FALSE;
+    }
+
+    /* At most 48 capabilities fit behind the header; a longer list loops */
+    for (Count = 0; Count < 48 && Offset >= PCI_COMMON_HDR_LENGTH; Count++)
+    {
+        Offset &= ~3;
+        if (HalGetBusDataByOffset(PCIConfiguration,
+                                  PciDevice->BusNumber,
+                                  PciDevice->SlotNumber.u.AsULONG,
+                                  &Header,
+                                  Offset,
+                                  sizeof(Header)) != sizeof(Header))
+        {
+            return FALSE;
+        }
+
+        if (Header.CapabilityID == PCI_CAPABILITY_ID_POWER_MANAGEMENT)
+        {
+            if (HalGetBusDataByOffset(PCIConfiguration,
+                                      PciDevice->BusNumber,
+                                      PciDevice->SlotNumber.u.AsULONG,
+                                      &PmCapability,
+                                      Offset,
+                                      sizeof(PmCapability)) != sizeof(PmCapability))
+            {
+                return FALSE;
+            }
+
+            *Pmc = PmCapability.PMC.Capabilities;
+            return TRUE;
+        }
+
+        Offset = Header.Next;
+    }
+
+    return FALSE;
+}
+
+/* Sends IRP_MN_QUERY_CAPABILITIES to the top of the stack of DeviceObject */
+static NTSTATUS
+PciQueryParentCapabilities(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Out_ PDEVICE_CAPABILITIES Capabilities)
+{
+    PDEVICE_OBJECT TopDevice;
+    IO_STATUS_BLOCK IoStatus;
+    PIO_STACK_LOCATION IrpSp;
+    KEVENT Event;
+    NTSTATUS Status;
+    PIRP Irp;
+
+    PAGED_CODE();
+
+    RtlZeroMemory(Capabilities, sizeof(*Capabilities));
+    Capabilities->Size = sizeof(*Capabilities);
+    Capabilities->Version = 1;
+    Capabilities->Address = MAXULONG;
+    Capabilities->UINumber = MAXULONG;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    TopDevice = IoGetAttachedDeviceReference(DeviceObject);
+
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_PNP, TopDevice, NULL, 0, NULL,
+                                       &Event, &IoStatus);
+    if (Irp == NULL)
+    {
+        ObDereferenceObject(TopDevice);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Irp->IoStatus.Information = 0;
+
+    IrpSp = IoGetNextIrpStackLocation(Irp);
+    IrpSp->MajorFunction = IRP_MJ_PNP;
+    IrpSp->MinorFunction = IRP_MN_QUERY_CAPABILITIES;
+    IrpSp->Parameters.DeviceCapabilities.Capabilities = Capabilities;
+
+    Status = IoCallDriver(TopDevice, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+
+    ObDereferenceObject(TopDevice);
+    return Status;
+}
+
+/*
+ * The S->D mapping of a PCI device is the one of its bus (the ACPI host
+ * bridge, or the PCI-to-PCI bridge above it), lowered to the D-states the
+ * device supports, as Windows' pci.sys computes it.  A bus that maps no state
+ * for S0 or S5 gets D0 and D3: a device is never left without one for them,
+ * and its function driver reads the D-IRP for a shutdown from this mapping.
+ */
+static VOID
+PciQueryPowerCapabilities(
+    _In_ PPDO_DEVICE_EXTENSION DeviceExtension,
+    _Inout_ PDEVICE_CAPABILITIES DeviceCapabilities)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = DeviceExtension->Fdo->DeviceExtension;
+    DEVICE_CAPABILITIES ParentCapabilities;
+    DEVICE_POWER_STATE State;
+    SYSTEM_POWER_STATE SystemState;
+    BOOLEAN HasPowerCapability;
+    PCI_PMC Pmc;
+    NTSTATUS Status;
+
+    Status = PciQueryParentCapabilities(FdoExtension->Pdo, &ParentCapabilities);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("PCI: parent capabilities query failed (0x%lx)\n", Status);
+        RtlZeroMemory(ParentCapabilities.DeviceState, sizeof(ParentCapabilities.DeviceState));
+    }
+
+    if (ParentCapabilities.DeviceState[PowerSystemWorking] == PowerDeviceUnspecified)
+        ParentCapabilities.DeviceState[PowerSystemWorking] = PowerDeviceD0;
+    if (ParentCapabilities.DeviceState[PowerSystemShutdown] == PowerDeviceUnspecified)
+        ParentCapabilities.DeviceState[PowerSystemShutdown] = PowerDeviceD3;
+
+    HasPowerCapability = PciReadPowerCapability(DeviceExtension->PciDevice, &Pmc);
+    if (!HasPowerCapability)
+    {
+        /* Only D0 and D3: the bus's mapping as it is */
+        RtlZeroMemory(&Pmc, sizeof(Pmc));
+        RtlCopyMemory(DeviceCapabilities->DeviceState,
+                      ParentCapabilities.DeviceState,
+                      sizeof(DeviceCapabilities->DeviceState));
+    }
+
+    DeviceCapabilities->DeviceD1 = Pmc.Support.D1;
+    DeviceCapabilities->DeviceD2 = Pmc.Support.D2;
+    DeviceCapabilities->WakeFromD0 = Pmc.Support.PMED0;
+    DeviceCapabilities->WakeFromD1 = Pmc.Support.PMED1;
+    DeviceCapabilities->WakeFromD2 = Pmc.Support.PMED2;
+    DeviceCapabilities->WakeFromD3 = Pmc.Support.PMED3Hot;
+
+    /* Waking the system needs a wake path through the bus (ACPI _PRW) that
+     * is not reported here: no SystemWake/DeviceWake */
+    DeviceCapabilities->SystemWake = PowerSystemUnspecified;
+    DeviceCapabilities->DeviceWake = PowerDeviceUnspecified;
+
+    if (!HasPowerCapability)
+        return;
+
+    for (SystemState = PowerSystemWorking; SystemState < PowerSystemMaximum; SystemState++)
+    {
+        State = ParentCapabilities.DeviceState[SystemState];
+
+        /* A state the device does not support falls to the next deeper one */
+        if (State == PowerDeviceD1 && !Pmc.Support.D1)
+            State = PowerDeviceD2;
+        if (State == PowerDeviceD2 && !Pmc.Support.D2)
+            State = PowerDeviceD3;
+
+        DeviceCapabilities->DeviceState[SystemState] = State;
+    }
+
+    DeviceCapabilities->D1Latency = 0;
+    DeviceCapabilities->D2Latency = 2;
+    DeviceCapabilities->D3Latency = 100;
+}
+
 static NTSTATUS
 PdoQueryCapabilities(
     IN PDEVICE_OBJECT DeviceObject,
@@ -190,6 +382,8 @@ PdoQueryCapabilities(
     DeviceCapabilities->UniqueID = FALSE;
     DeviceCapabilities->Address = ((DeviceNumber << 16) & 0xFFFF0000) + (FunctionNumber & 0xFFFF);
     DeviceCapabilities->UINumber = MAXULONG; /* FIXME */
+
+    PciQueryPowerCapabilities(DeviceExtension, DeviceCapabilities);
 
     return STATUS_SUCCESS;
 }

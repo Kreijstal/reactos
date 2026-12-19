@@ -6,6 +6,7 @@ extern void func_AcpiBusInformation(void);
 extern void func_CM_Get_Device_Interface_List(void);
 extern void func_CM_MapCrToWin32Err(void);
 extern void func_devclass(void);
+extern void func_DevicePowerData(void);
 extern void func_DevQuery(void);
 extern void func_InfCacheRefresh(void);
 extern void func_ProfileItems(void);
@@ -25,6 +26,7 @@ const struct test winetest_testlist[] =
     { "CM_Get_Device_Interface_List", func_CM_Get_Device_Interface_List },
     { "CM_MapCrToWin32Err", func_CM_MapCrToWin32Err },
     { "devclass", func_devclass },
+    { "DevicePowerData", func_DevicePowerData },
     { "DevQuery", func_DevQuery },
     { "InfCacheRefresh", func_InfCacheRefresh },
     { "ProfileItems", func_ProfileItems },
