@@ -194,6 +194,7 @@ typedef struct __BUS_DEVICE_ENTRY__
     LIST_ENTRY DeviceInterfaceList;
     LIST_ENTRY IrpPendingList;
     PDEVICE_OBJECT PDO;
+    BOOLEAN PDOCreating;
     DEVICE_STATE DeviceState;
     GUID DeviceGuid;
     LPWSTR PDODeviceName;

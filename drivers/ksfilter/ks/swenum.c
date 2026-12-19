@@ -716,18 +716,31 @@ KspDoReparseForIrp(
 
 VOID
 KspCompletePendingIrps(
+    IN PBUS_ENUM_DEVICE_EXTENSION BusDeviceExtension,
     IN PBUS_DEVICE_ENTRY DeviceEntry,
     IN OUT NTSTATUS ResultCode)
 {
     PLIST_ENTRY Entry;
+    LIST_ENTRY IrpList;
     PIRP Irp;
     NTSTATUS Status;
+    KIRQL OldLevel;
+
+    /* take the pending irps; creates queue more under the lock meanwhile */
+    InitializeListHead(&IrpList);
+    KeAcquireSpinLock(&BusDeviceExtension->Lock, &OldLevel);
+    while (!IsListEmpty(&DeviceEntry->IrpPendingList))
+    {
+        Entry = RemoveHeadList(&DeviceEntry->IrpPendingList);
+        InsertTailList(&IrpList, Entry);
+    }
+    KeReleaseSpinLock(&BusDeviceExtension->Lock, OldLevel);
 
     /* go through list */
-    while(!IsListEmpty(&DeviceEntry->IrpPendingList))
+    while(!IsListEmpty(&IrpList))
     {
         /* get first entry */
-        Entry = RemoveHeadList(&DeviceEntry->IrpPendingList);
+        Entry = RemoveHeadList(&IrpList);
 
         /* get irp */
         Irp = (PIRP)CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
@@ -1245,7 +1258,7 @@ KspBusWorkerRoutine(
                 KeReleaseSpinLock(&BusDeviceExtension->Lock, OldLevel);
 
                 /* found pending irps */
-                KspCompletePendingIrps(DeviceEntry, STATUS_REPARSE);
+                KspCompletePendingIrps(BusDeviceExtension, DeviceEntry, STATUS_REPARSE);
 
                 /* re-acquire lock */
                 KeAcquireSpinLock(&BusDeviceExtension->Lock, &OldLevel);
@@ -1907,8 +1920,8 @@ KsServiceBusEnumCreateRequest(
     //PCOMMON_DEVICE_EXTENSION ChildDeviceExtension;
     NTSTATUS Status;
     LARGE_INTEGER Time;
-
-    /* FIXME: locks */
+    KIRQL OldLevel;
+    BOOLEAN CreatePDO;
 
     /* get device extension */
     DeviceExtension = (PDEV_EXTENSION)DeviceObject->DeviceExtension;
@@ -1959,11 +1972,19 @@ KsServiceBusEnumCreateRequest(
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
 
+    /*
+     * Concurrent opens of a device not created yet all get here: one of
+     * them creates the PDO, the others wait with it for the device start.
+     */
+    KeAcquireSpinLock(&BusDeviceExtension->Lock, &OldLevel);
+
     /*  is there a pdo yet */
     if (DeviceEntry->PDO)
     {
         if (DeviceEntry->DeviceState == Started)
         {
+            KeReleaseSpinLock(&BusDeviceExtension->Lock, OldLevel);
+
             /* issue reparse */
             Status =  KspDoReparseForIrp(Irp, DeviceEntry);
             DPRINT("REPARSE Irp %p '%wZ'\n", Irp, &IoStack->FileObject->FileName);
@@ -1978,6 +1999,7 @@ KsServiceBusEnumCreateRequest(
 
         /* insert into irp pending list */
         InsertTailList(&DeviceEntry->IrpPendingList, &Irp->Tail.Overlay.ListEntry);
+        KeReleaseSpinLock(&BusDeviceExtension->Lock, OldLevel);
 
         Time.QuadPart = Int32x32To64(1500, -10000);
         DbgPrint("PENDING Irp %p %wZ DeviceState %d\n", Irp, &IoStack->FileObject->FileName, DeviceEntry->DeviceState);
@@ -1992,22 +2014,35 @@ KsServiceBusEnumCreateRequest(
     }
     else
     {
-        /* time to create PDO */
-        Status = KspCreatePDO(BusDeviceExtension, DeviceEntry, &DeviceEntry->PDO);
-
-        if (!NT_SUCCESS(Status))
-        {
-            /* failed to create PDO */
-            DPRINT1("KsServiceBusEnumCreateRequest failed to create PDO with %x\n", Status);
-            return Status;
-        }
-        DPRINT("PENDING CREATE Irp %p %wZ\n", Irp, &IoStack->FileObject->FileName);
-
         /* delay processing until pnp is finished with enumeration */
         IoMarkIrpPending(Irp);
 
         /* insert into irp pending list */
         InsertTailList(&DeviceEntry->IrpPendingList, &Irp->Tail.Overlay.ListEntry);
+
+        /* is another open creating the PDO */
+        CreatePDO = !DeviceEntry->PDOCreating;
+        DeviceEntry->PDOCreating = TRUE;
+        KeReleaseSpinLock(&BusDeviceExtension->Lock, OldLevel);
+
+        if (!CreatePDO)
+            return STATUS_PENDING;
+
+        /* time to create PDO */
+        Status = KspCreatePDO(BusDeviceExtension, DeviceEntry, &DeviceEntry->PDO);
+
+        KeAcquireSpinLock(&BusDeviceExtension->Lock, &OldLevel);
+        DeviceEntry->PDOCreating = FALSE;
+        KeReleaseSpinLock(&BusDeviceExtension->Lock, OldLevel);
+
+        if (!NT_SUCCESS(Status))
+        {
+            /* failed to create PDO, fail everyone waiting for it */
+            DPRINT1("KsServiceBusEnumCreateRequest failed to create PDO with %x\n", Status);
+            KspCompletePendingIrps(BusDeviceExtension, DeviceEntry, Status);
+            return STATUS_PENDING;
+        }
+        DPRINT("PENDING CREATE Irp %p %wZ\n", Irp, &IoStack->FileObject->FileName);
 
         /* invalidate device relations */
         IoInvalidateDeviceRelations(BusDeviceExtension->PhysicalDeviceObject, BusRelations);
@@ -2108,7 +2143,7 @@ KsServiceBusEnumPnpRequest(
             DeviceEntry->DeviceState = NotStarted;
 
             /* complete pending irps */
-            KspCompletePendingIrps(DeviceEntry, STATUS_DEVICE_REMOVED);
+            KspCompletePendingIrps(BusDeviceExtension, DeviceEntry, STATUS_DEVICE_REMOVED);
 
             /* done */
             Status = STATUS_SUCCESS;
@@ -2135,7 +2170,7 @@ KsServiceBusEnumPnpRequest(
             if (NT_SUCCESS(Status))
             {
                 /* complete pending irps*/
-                KspCompletePendingIrps(ChildDeviceExtension->DeviceEntry, STATUS_REPARSE);
+                KspCompletePendingIrps(BusDeviceExtension, ChildDeviceExtension->DeviceEntry, STATUS_REPARSE);
             }
 
             /* set time out */
