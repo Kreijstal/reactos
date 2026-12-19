@@ -839,6 +839,18 @@ KiAddProfileEvent(
     ULONG Pc
 );
 
+BOOLEAN
+NTAPI
+KiIsFastFail(
+    _In_ PEXCEPTION_RECORD ExceptionRecord
+);
+
+VOID
+NTAPI
+KiHandleUserFastFail(
+    _In_ PEXCEPTION_RECORD ExceptionRecord
+);
+
 VOID
 NTAPI
 KiDispatchException(

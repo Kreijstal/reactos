@@ -85,6 +85,61 @@ KiContinue(IN PCONTEXT Context,
     return Status;
 }
 
+/* An exception raised by __fastfail (int 29h, KiRaiseSecurityCheckFailure) */
+BOOLEAN
+NTAPI
+KiIsFastFail(
+    _In_ PEXCEPTION_RECORD ExceptionRecord)
+{
+    BOOLEAN FastFail = FALSE;
+
+    if (ExceptionRecord->ExceptionCode != STATUS_STACK_BUFFER_OVERRUN ||
+        !(ExceptionRecord->ExceptionFlags & EXCEPTION_NONCONTINUABLE) ||
+        ExceptionRecord->NumberParameters != 1)
+    {
+        return FALSE;
+    }
+
+    /* NtRaiseException can raise the same record: check for the instruction */
+    _SEH2_TRY
+    {
+        PUCHAR Ip = ExceptionRecord->ExceptionAddress;
+
+        ProbeForRead(Ip, 2, 1);
+        FastFail = (Ip[0] == 0xCD && Ip[1] == 0x29);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        FastFail = FALSE;
+    }
+    _SEH2_END;
+
+    return FastFail;
+}
+
+/*
+ * A user-mode __fastfail is never dispatched to the process' own handlers,
+ * neither vectored nor SEH nor the top-level filter, and it cannot be
+ * continued: a user-mode debugger sees it as a second chance, then the
+ * process ends with STATUS_STACK_BUFFER_OVERRUN. It is not sent to the
+ * exception port either (csrss would end the process with STATUS_ABANDONED,
+ * and a "handled" reply would run the int 29h again).
+ */
+VOID
+NTAPI
+KiHandleUserFastFail(
+    _In_ PEXCEPTION_RECORD ExceptionRecord)
+{
+    if (!KiIsFastFail(ExceptionRecord))
+        return;
+
+    DbgkForwardException(ExceptionRecord, TRUE, TRUE);
+    ZwTerminateProcess(NtCurrentProcess(), STATUS_STACK_BUFFER_OVERRUN);
+
+    /* Terminating the current process does not return */
+    ASSERT(FALSE);
+}
+
 NTSTATUS
 NTAPI
 KiRaiseException(
