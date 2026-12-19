@@ -5435,6 +5435,42 @@ MiPurgeImageSegment(PMM_SECTION_SEGMENT Segment)
 /*
  * @implemented
  */
+/*
+ * Like Windows (MmFlushImageSection with MmFlushForDelete), a file cannot be
+ * deleted while a section object other than the cache manager's own, or a
+ * user view, exists on its data: the pages of such a mapping could be written
+ * back after the file system has given the file's clusters to another file.
+ */
+static
+BOOLEAN
+MiDataSectionInUse(
+    _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer)
+{
+    PMM_SECTION_SEGMENT Segment;
+    PCONTROL_AREA ControlArea;
+    BOOLEAN InUse;
+    KIRQL OldIrql;
+
+    Segment = MiGrabDataSection(SectionObjectPointer);
+    if (!Segment)
+    {
+        OldIrql = MiAcquirePfnLock();
+        ControlArea = SectionObjectPointer->DataSectionObject;
+        InUse = ControlArea != NULL && MiIsArm3DataSectionObject(ControlArea) &&
+                (ControlArea->NumberOfUserReferences != 0 || ControlArea->u.Flags.BeingCreated);
+        MiReleasePfnLock(OldIrql);
+        return InUse;
+    }
+
+    MmLockSectionSegment(Segment);
+    InUse = Segment->UserMapCount != 0 ||
+            !(Segment->SectionCount == 0 ||
+              (Segment->SectionCount == 1 && SectionObjectPointer->SharedCacheMap != NULL));
+    MmUnlockSectionSegment(Segment);
+    MmDereferenceSegment(Segment);
+    return InUse;
+}
+
 BOOLEAN NTAPI
 MmFlushImageSection (IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
                      IN MMFLUSH_TYPE FlushType)
@@ -5443,10 +5479,11 @@ MmFlushImageSection (IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
     {
         case MmFlushForDelete:
         {
-            /*
-             * FIXME: Check for outstanding write probes on Data section.
-             * How do we do that ?
-             */
+            if (MiDataSectionInUse(SectionObjectPointer))
+            {
+                DPRINT("Denying. The data section is in use\n");
+                return FALSE;
+            }
         }
         /* Fall-through */
         case MmFlushForWrite:
@@ -5582,13 +5619,14 @@ MmForceSectionClosed(IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
         return TRUE;
     }
 
-    /* Image section: reuse MmFlushImageSection.  It accepts MmFlushForDelete
-     * and either purges everything (returning TRUE and clearing
-     * ImageSectionObject) or refuses with FALSE when SectionCount/MapCount
-     * say there's still a live mapping. */
+    /* Image section: reuse MmFlushImageSection. It either purges everything
+     * (returning TRUE and clearing ImageSectionObject) or refuses with FALSE
+     * when SectionCount/MapCount say there's still a live mapping. The data
+     * section is dealt with below, so MmFlushForDelete's check of it is not
+     * wanted here. */
     if (SectionObjectPointer->ImageSectionObject != NULL)
     {
-        ImageOk = MmFlushImageSection(SectionObjectPointer, MmFlushForDelete);
+        ImageOk = MmFlushImageSection(SectionObjectPointer, MmFlushForWrite);
         if (!ImageOk && DelayClose)
         {
             /* Caller permits deferral; the legacy section code will

@@ -117,6 +117,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/NtfsCreateSemantics.c
     ntos_io/NtfsDataPath.c
     ntos_io/NtfsDeletedMapped.c
+    ntos_io/NtfsDeleteInUse.c
     ntos_io/NtfsEa.c
     ntos_io/NtfsFsctl.c
     ntos_io/NtfsInfoClasses.c
