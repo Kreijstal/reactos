@@ -367,8 +367,9 @@ InterpretCommand(
         }
     }
 
-    /* Done */
-    return ERROR_SUCCESS;
+    /* Done: a command that was the last argument ran without passing
+     * through STATE_DONE, so its result is still in dwError. */
+    return dwError;
 }
 
 
