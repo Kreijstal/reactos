@@ -203,6 +203,43 @@ Register and packet references are Linux Radeon
 [nid.h](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/nid.h)
 and [r600_dma.c](https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/radeon/r600_dma.c).
 
+## ARUBA engine clock (SCLK DPM)
+
+[aruba_dpm.c](aruba_dpm.c) ports the SCLK DPM of Linux trinity_dpm.c.
+At FindAdapter the miniport reads IntegratedSystemInfo v1.7 and the PPLib
+PowerPlayInfo from the VBIOS. It takes the first UI_PERFORMANCE state,
+the one Linux sets by default, and applies Linux's adjust rules to it.
+Once the CP0 probe has run (the end of the first DMA0 activation), it
+starts SCLK DPM through the SMC mailbox. It programs the boot level, the
+voltage change time, the activity monitor, thermal throttling at the HTC
+limit and the DPM interval, then sets the state's levels and lets the SMU
+choose among them. BAPM stays off. Clock and power gating, UVD/VCE
+clocks and thermal interrupts are not done. Dividers come from ATOM
+ComputeMemoryEnginePLL (format 4) and VIDs from the sys-info SCLK table.
+Linux programs no deep-sleep dividers on Trinity (see
+`DpmSleepDivider`), so neither does the miniport.
+
+One line in the kernel log gives the result:
+
+```text
+radeonfb: Aruba DPM on (SMU running), state 2 of 3, 4 levels kHz/vid 200000/0x48 300000/0x40 400000/0x38 497000/0x30 0/0x00, boot 300000, SMC resp 0x1
+```
+
+Any parse error, SMU refusal or timeout restores every register it
+changed, stops DPM if it had started, and logs `off` with the reason.
+The engine clock then stays at the boot state. Set the DWORD
+`DisableDpm` to 1 under `Services\radeonfb\Parameters` to skip DPM.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined test_aruba_dpm.c -o "$TMPDIR/dpm"
+"$TMPDIR/dpm"
+```
+
+The test builds a synthetic VBIOS and runs the enable on a model of the
+MMIO and SMC spaces. It compares the writes with values worked out by
+hand from Linux, and checks that each failure leaves every register as
+it was. Built with `-DARUBA_DPM_STUB` against a stub, it fails.
+
 ## ASUS X550DP offscreen triangle
 
 After the DMA0 self-test passes on the 990D board above, radeonfb can run

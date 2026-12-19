@@ -544,6 +544,7 @@ typedef struct
     ULONG GfxProbe;
     ULONG Drm;
     ULONG Gart;
+    ULONG DisableDpm;
     UNICODE_STRING FirmwareDirectory;
     WCHAR Buffer[200];
 } RADEON_PARAMETERS;
@@ -552,7 +553,7 @@ static NTSTATUS NTAPI
 RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Context, PVOID Entry)
 {
     RADEON_PARAMETERS *P = Context;
-    if (Entry == &P->GfxProbe || Entry == &P->Drm || Entry == &P->Gart)
+    if (Entry == &P->GfxProbe || Entry == &P->Drm || Entry == &P->Gart || Entry == &P->DisableDpm)
     {
         if (Type == REG_DWORD && Length == sizeof(ULONG))
             *(PULONG)Entry = *(PULONG)Data;
@@ -575,17 +576,19 @@ RadeonReadParameter(PWSTR Name, ULONG Type, PVOID Data, ULONG Length, PVOID Cont
 
 /* Services\radeonfb\Parameters: GfxProbe (REG_DWORD, default 1), Drm
  * (REG_DWORD, default 1: keep CP0 running for Mesa after the probe), Gart
- * (REG_DWORD, default 1: GTT buffers in system pages behind the GART) and
- * FirmwareDirectory (REG_SZ NT path, default below). Absent values and an
+ * (REG_DWORD, default 1: GTT buffers in system pages behind the GART),
+ * DisableDpm (REG_DWORD, default 0: 1 keeps the engine clock at the boot
+ * state instead of starting SCLK DPM) and FirmwareDirectory (REG_SZ NT path, default below). Absent values and an
  * absent key keep the defaults. */
 static VOID
 RadeonQueryParameters(RADEON_PARAMETERS *P)
 {
-    RTL_QUERY_REGISTRY_TABLE Table[5];
+    RTL_QUERY_REGISTRY_TABLE Table[6];
 
     P->GfxProbe = 1;
     P->Drm = 1;
     P->Gart = 1;
+    P->DisableDpm = 0;
     RtlInitUnicodeString(&P->FirmwareDirectory, L"\\SystemRoot\\System32\\drivers\\firmware\\radeon");
     if (!RadeonServiceKey.Length)
         return;
@@ -603,6 +606,9 @@ RadeonQueryParameters(RADEON_PARAMETERS *P)
     Table[3].QueryRoutine = RadeonReadParameter;
     Table[3].Name = L"Gart";
     Table[3].EntryContext = &P->Gart;
+    Table[4].QueryRoutine = RadeonReadParameter;
+    Table[4].Name = L"DisableDpm";
+    Table[4].EntryContext = &P->DisableDpm;
     RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, RadeonServiceKey.Buffer, Table, P, NULL);
 }
 
@@ -850,6 +856,105 @@ RadeonStartDrm(PRADEONFB_DEVICE_EXTENSION Dev)
     }
 }
 
+/* SCLK DPM (aruba_dpm.c). The tables are parsed at FindAdapter; the SMU
+ * is started once, after the CP0 probe, from RadeonStartDma. */
+static ULONG
+RadeonDpmRead(PVOID Context, ULONG Offset)
+{
+    PRADEONFB_DEVICE_EXTENSION Dev = Context;
+    if (Offset > Dev->RmmioLength - 4)
+        return ~0u;
+    return READ_REGISTER_ULONG((PULONG)(Dev->Rmmio + Offset));
+}
+
+static VOID
+RadeonDpmWrite(PVOID Context, ULONG Offset, ULONG Value)
+{
+    PRADEONFB_DEVICE_EXTENSION Dev = Context;
+    if (Offset <= Dev->RmmioLength - 4)
+        WRITE_REGISTER_ULONG((PULONG)(Dev->Rmmio + Offset), Value);
+}
+
+static VOID
+RadeonDpmDelay(PVOID Context, ULONG Microseconds)
+{
+    UNREFERENCED_PARAMETER(Context);
+    VideoPortStallExecution(Microseconds);
+}
+
+/* radeon_atom_get_clock_dividers, ComputeMemoryEnginePLL format 4 (fusion):
+ * the clock in, the post divider in the top byte out. */
+static int
+RadeonDpmEngineDivider(PVOID Context, ULONG Sclk, ULONG *PostDivider)
+{
+    PRADEONFB_DEVICE_EXTENSION Dev = Context;
+    int Index = GetIndexIntoMasterTable(COMMAND, ComputeMemoryEnginePLL);
+    uint32_t Args[8];
+    u8 Frev, Crev;
+
+    if (!atom_parse_cmd_header(Dev->AtomContext, Index, &Frev, &Crev) || Crev != 4)
+        return 0;
+    RtlZeroMemory(Args, sizeof(Args));
+    Args[0] = Sclk & 0xffffff;
+    if (atom_execute_table(Dev->AtomContext, Index, Args))
+        return 0;
+    *PostDivider = Args[0] >> 24;
+    return 1;
+}
+
+static VOID
+RadeonPrepareDpm(PRADEONFB_DEVICE_EXTENSION Dev)
+{
+    RADEON_PARAMETERS Parameters;
+
+    if (Dev->Family != CHIP_ARUBA || !Dev->AtomContext || !Dev->Bios)
+        return;
+    RadeonQueryParameters(&Parameters);
+    if (Parameters.DisableDpm)
+    {
+        DbgPrint("radeonfb: Aruba DPM off (Parameters\\DisableDpm), engine clock stays at the boot state\n");
+        return;
+    }
+    RtlZeroMemory(&Dev->Dpm, sizeof(Dev->Dpm));
+    Dev->Dpm.Xclk = Dev->P1Pll.ReferenceFreq;
+    if (!RadeonArubaDpmParse(&Dev->Dpm, Dev->Bios, Dev->BiosLength, Dev->AtomContext->data_table))
+    {
+        DbgPrint("radeonfb: Aruba DPM off (%s), engine clock stays at the boot state\n",
+                 Dev->Dpm.Failure);
+        return;
+    }
+    Dev->DpmParsed = TRUE;
+}
+
+static VOID
+RadeonStartDpm(PRADEONFB_DEVICE_EXTENSION Dev)
+{
+    ARUBA_DPM_IO Io;
+    ARUBA_DPM *D = &Dev->Dpm;
+    ULONG i, Sclk[ARUBA_DPM_LEVELS], Vid[ARUBA_DPM_LEVELS];
+    int Up;
+
+    if (!Dev->DpmParsed || Dev->DpmTried)
+        return;
+    Dev->DpmTried = TRUE;
+    Io.Context = Dev;
+    Io.Read = RadeonDpmRead;
+    Io.Write = RadeonDpmWrite;
+    Io.Delay = RadeonDpmDelay;
+    Io.EngineDivider = RadeonDpmEngineDivider;
+    Up = RadeonArubaDpmStart(D, &Io);
+    for (i = 0; i < ARUBA_DPM_LEVELS; i++)
+    {
+        Sclk[i] = i < D->Current.Levels ? D->Current.Level[i].Sclk * 10 : 0;
+        Vid[i] = i < D->Current.Levels ? D->Vid[i] : 0;
+    }
+    DbgPrint("radeonfb: Aruba DPM %s (%s), state %ld of %lu, %lu levels kHz/vid "
+             "%lu/0x%02lx %lu/0x%02lx %lu/0x%02lx %lu/0x%02lx %lu/0x%02lx, boot %lu, SMC resp 0x%lx\n",
+             Up ? "on" : "off", Up ? "SMU running" : D->Failure, D->Picked, D->States,
+             D->Current.Levels, Sclk[0], Vid[0], Sclk[1], Vid[1], Sclk[2], Vid[2],
+             Sclk[3], Vid[3], Sclk[4], Vid[4], D->BootSclk * 10, D->Response);
+}
+
 /* Called under DisplayBusy, after an upload-capable display has requested
  * the queue. Failed activation leaves the ordinary bitmap available. */
 static VOID
@@ -872,6 +977,8 @@ RadeonStartDma(PRADEONFB_DEVICE_EXTENSION Dev)
     else
         VideoPortDebugPrint(Warn, "radeonfb: Aruba DMA0 activation failed (blocked %d, uncertain %d)\n",
                             Dev->Dma.Blocked, Dev->Dma.Uncertain);
+    /* Once the CP0 probe is done, with or without DMA0 */
+    RadeonStartDpm(Dev);
 }
 
 static VOID
@@ -1124,6 +1231,7 @@ RadeonFindAdapter(
     }
 
     RadeonReserveDma(DeviceExtension, &PciConfig);
+    RadeonPrepareDpm(DeviceExtension);
     RadeonReserveCursor(DeviceExtension);
     C_ASSERT(sizeof(DeviceExtension->OpenGLDriver) == sizeof(FB_OPENGL_DRIVER));
     if (VideoPortGetRegistryParameters(DeviceExtension, L"OpenGLDriver", FALSE, RadeonReadOpenGl,
