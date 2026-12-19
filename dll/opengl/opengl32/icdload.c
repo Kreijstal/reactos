@@ -422,6 +422,7 @@ struct ICD_Data* IntGetIcdData(HDC hdc)
 
         dwInput = sizeof(CustomDrvInfo.DriverName);
         ret = RegQueryValueExW(CustomKey, L"", 0, &dwValueType, (LPBYTE)CustomDrvInfo.DriverName, &dwInput);
+        /* Closed once: a second close could hit a handle reused since */
         RegCloseKey(CustomKey);
 
         if((ret != ERROR_SUCCESS) || (dwValueType != REG_SZ) || !wcslen(CustomDrvInfo.DriverName))
@@ -439,26 +440,29 @@ struct ICD_Data* IntGetIcdData(HDC hdc)
         if(ret != ERROR_SUCCESS)
             goto custom_end;
 
-        ret = RegOpenKeyExW(OglKey, CustomDrvInfo.DriverName, 0, KEY_READ, &OglKey);
+        ret = RegOpenKeyExW(OglKey, CustomDrvInfo.DriverName, 0, KEY_READ, &DrvKey);
+        RegCloseKey(OglKey);
         if(ret != ERROR_SUCCESS)
             goto custom_end;
 
         dwInput = sizeof(CustomDrvInfo.Version);
-        ret = RegQueryValueExW(OglKey, L"Version", 0, &dwValueType, (LPBYTE)&CustomDrvInfo.Version, &dwInput);
+        ret = RegQueryValueExW(DrvKey, L"Version", 0, &dwValueType, (LPBYTE)&CustomDrvInfo.Version, &dwInput);
         if((ret != ERROR_SUCCESS) || (dwValueType != REG_DWORD))
+        {
+            RegCloseKey(DrvKey);
             goto custom_end;
+        }
 
-        dwInput = sizeof(DriverVersion);
-        ret = RegQueryValueExW(OglKey, L"DriverVersion", 0, &dwValueType, (LPBYTE)&CustomDrvInfo.DriverVersion, &dwInput);
+        dwInput = sizeof(CustomDrvInfo.DriverVersion);
+        ret = RegQueryValueExW(DrvKey, L"DriverVersion", 0, &dwValueType, (LPBYTE)&CustomDrvInfo.DriverVersion, &dwInput);
+        RegCloseKey(DrvKey);
         CustomDriverState = OGL_CD_CUSTOM_ICD;
 
         /* Always announce the fact that we're overriding the default driver */
         ERR("Overriding the default OGL ICD with %S\n", CustomDrvInfo.DriverName);
 
 custom_end:
-        if(OglKey)
-            RegCloseKey(OglKey);
-        RegCloseKey(CustomKey);
+        ;
     }
 
     /* If there's a custom ICD or ROSSWI was requested use it, otherwise proceed as usual */
