@@ -661,8 +661,16 @@ PVOID
 NTAPI
 RtlEncodePointer(IN PVOID Pointer)
 {
+    /* The process cookie never changes: like Windows, user mode asks the
+       kernel once. The vectored exception handlers decode their pointers
+       with it on every exception without a system call. */
+    static ULONG CachedCookie;
+    static LONG CookieCached;
     ULONG Cookie;
     NTSTATUS Status;
+
+    if (InterlockedCompareExchange(&CookieCached, 1, 1) == 1)
+        return (PVOID)((ULONG_PTR)Pointer ^ CachedCookie);
 
     Status = ZwQueryInformationProcess(NtCurrentProcess(),
                                        ProcessCookie,
@@ -673,6 +681,13 @@ RtlEncodePointer(IN PVOID Pointer)
     {
         DPRINT1("Failed to receive the process cookie! Status: 0x%lx\n", Status);
         return Pointer;
+    }
+
+    /* Kernel mode shares this code for every process: never cache there */
+    if (RtlpGetMode() == UserMode)
+    {
+        CachedCookie = Cookie;
+        InterlockedExchange(&CookieCached, 1);
     }
 
     return (PVOID)((ULONG_PTR)Pointer ^ Cookie);
