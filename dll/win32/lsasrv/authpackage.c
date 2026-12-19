@@ -50,6 +50,31 @@ typedef NTSTATUS (NTAPI *PLSA_COPY_TO_CLIENT_BUFFER)(PLSA_CLIENT_REQUEST, ULONG,
 typedef NTSTATUS (NTAPI *PLSA_COPY_FROM_CLIENT_BUFFER)(PLSA_CLIENT_REQUEST,
  ULONG, PVOID, PVOID);
 
+typedef struct _SECPKG_CLIENT_INFO
+{
+    LUID LogonId;
+    ULONG ProcessID;
+    ULONG ThreadID;
+    BOOLEAN HasTcbPrivilege;
+    BOOLEAN Impersonating;
+    BOOLEAN Restricted;
+} SECPKG_CLIENT_INFO, *PSECPKG_CLIENT_INFO;
+
+typedef struct _SECPKG_CALL_INFO
+{
+    ULONG ProcessId;
+    ULONG ThreadId;
+    ULONG Attributes;
+    ULONG CallCount;
+} SECPKG_CALL_INFO, *PSECPKG_CALL_INFO;
+
+#define SECPKG_CALL_WOWCLIENT 0x00000040
+
+typedef NTSTATUS (NTAPI *PLSA_GET_CLIENT_INFO)(PSECPKG_CLIENT_INFO);
+typedef BOOLEAN (NTAPI *PLSA_GET_CALL_INFO)(PSECPKG_CALL_INFO);
+
+/* The head of LSA_SECPKG_FUNCTION_TABLE: what Windows hands to every
+ * package, LSA_DISPATCH_TABLE being its first eleven members */
 typedef struct LSA_DISPATCH_TABLE
 {
     PLSA_CREATE_LOGON_SESSION CreateLogonSession;
@@ -63,6 +88,20 @@ typedef struct LSA_DISPATCH_TABLE
     PLSA_FREE_CLIENT_BUFFER FreeClientBuffer;
     PLSA_COPY_TO_CLIENT_BUFFER CopyToClientBuffer;
     PLSA_COPY_FROM_CLIENT_BUFFER CopyFromClientBuffer;
+    PVOID ImpersonateClient;
+    PVOID UnloadPackage;
+    PVOID DuplicateHandle;
+    PVOID SaveSupplementalCredentials;
+    PVOID CreateThread;
+    PLSA_GET_CLIENT_INFO GetClientInfo;
+    PVOID RegisterNotification;
+    PVOID CancelNotification;
+    PVOID MapBuffer;
+    PVOID CreateToken;
+    PVOID AuditLogon;
+    PVOID CallPackage;
+    PLSA_FREE_LSA_HEAP FreeReturnBuffer;
+    PLSA_GET_CALL_INFO GetCallInfo;
 } LSA_DISPATCH_TABLE, *PLSA_DISPATCH_TABLE;
 
 
@@ -162,6 +201,11 @@ SamrGetAliasMembership(
 static LIST_ENTRY PackageListHead;
 static ULONG PackageId;
 static LSA_DISPATCH_TABLE DispatchTable;
+
+/* The client of the package call in progress (the LSA port is served by
+ * one thread) */
+static PLSAP_LOGON_CONTEXT CurrentLogonContext;
+static CLIENT_ID CurrentClientId;
 
 #define CONST_LUID(x1, x2) {x1, x2}
 static const LUID SeChangeNotifyPrivilege = CONST_LUID(SE_CHANGE_NOTIFY_PRIVILEGE, 0);
@@ -470,6 +514,95 @@ LsapCopyFromClientBuffer(IN PLSA_CLIENT_REQUEST ClientRequest,
 }
 
 
+static
+NTSTATUS
+NTAPI
+LsapGetClientInfo(
+    _Out_ PSECPKG_CLIENT_INFO ClientInfo)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    TOKEN_STATISTICS Statistics;
+    HANDLE ThreadHandle, TokenHandle = NULL;
+    ULONG Length;
+    NTSTATUS Status;
+
+    if (CurrentLogonContext == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(ClientInfo, sizeof(*ClientInfo));
+    ClientInfo->ProcessID = HandleToUlong(CurrentClientId.UniqueProcess);
+    ClientInfo->ThreadID = HandleToUlong(CurrentClientId.UniqueThread);
+    ClientInfo->HasTcbPrivilege = (BOOLEAN)CurrentLogonContext->TrustedCaller;
+
+    /* The identity is the impersonation token of the calling thread, if any */
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    Status = NtOpenThread(&ThreadHandle,
+                          THREAD_QUERY_INFORMATION,
+                          &ObjectAttributes,
+                          &CurrentClientId);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtOpenThreadToken(ThreadHandle, TOKEN_QUERY, TRUE, &TokenHandle);
+        NtClose(ThreadHandle);
+        if (NT_SUCCESS(Status))
+            ClientInfo->Impersonating = TRUE;
+        else
+            TokenHandle = NULL;
+    }
+    if (TokenHandle == NULL)
+    {
+        Status = NtOpenProcessToken(CurrentLogonContext->ClientProcessHandle,
+                                    TOKEN_QUERY,
+                                    &TokenHandle);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    Status = NtQueryInformationToken(TokenHandle,
+                                     TokenStatistics,
+                                     &Statistics,
+                                     sizeof(Statistics),
+                                     &Length);
+    NtClose(TokenHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    ClientInfo->LogonId = Statistics.AuthenticationId;
+    return STATUS_SUCCESS;
+}
+
+
+static
+BOOLEAN
+NTAPI
+LsapGetCallInfo(
+    _Out_ PSECPKG_CALL_INFO CallInfo)
+{
+#ifdef _WIN64
+    ULONG_PTR Wow64 = 0;
+#endif
+
+    RtlZeroMemory(CallInfo, sizeof(*CallInfo));
+    if (CurrentLogonContext == NULL)
+        return FALSE;
+
+    CallInfo->ProcessId = HandleToUlong(CurrentClientId.UniqueProcess);
+    CallInfo->ThreadId = HandleToUlong(CurrentClientId.UniqueThread);
+    CallInfo->CallCount = 1;
+#ifdef _WIN64
+    if (NT_SUCCESS(NtQueryInformationProcess(CurrentLogonContext->ClientProcessHandle,
+                                             ProcessWow64Information,
+                                             &Wow64,
+                                             sizeof(Wow64),
+                                             NULL)) && Wow64 != 0)
+    {
+        CallInfo->Attributes |= SECPKG_CALL_WOWCLIENT;
+    }
+#endif
+    return TRUE;
+}
+
+
 NTSTATUS
 LsapInitAuthPackages(VOID)
 {
@@ -494,6 +627,9 @@ LsapInitAuthPackages(VOID)
     DispatchTable.FreeClientBuffer = &LsapFreeClientBuffer;
     DispatchTable.CopyToClientBuffer = &LsapCopyToClientBuffer;
     DispatchTable.CopyFromClientBuffer = &LsapCopyFromClientBuffer;
+    DispatchTable.GetClientInfo = &LsapGetClientInfo;
+    DispatchTable.FreeReturnBuffer = &LsapFreeHeap;
+    DispatchTable.GetCallInfo = &LsapGetCallInfo;
 
     /* Add registered authentication packages */
     Status = RtlQueryRegistryValues(RTL_REGISTRY_CONTROL,
@@ -604,6 +740,9 @@ LsapCallAuthenticationPackage(PLSA_API_MSG RequestMsg,
         }
     }
 
+    CurrentLogonContext = LogonContext;
+    CurrentClientId = RequestMsg->h.ClientId;
+
     if (LogonContext->TrustedCaller)
         Status = Package->LsaApCallPackage((PLSA_CLIENT_REQUEST)LogonContext,
                                            LocalBuffer,
@@ -620,6 +759,7 @@ LsapCallAuthenticationPackage(PLSA_API_MSG RequestMsg,
                                                     &RequestMsg->CallAuthenticationPackage.Reply.ProtocolReturnBuffer,
                                                     &RequestMsg->CallAuthenticationPackage.Reply.ReturnBufferLength,
                                                     &RequestMsg->CallAuthenticationPackage.Reply.ProtocolStatus);
+    CurrentLogonContext = NULL;
     if (!NT_SUCCESS(Status))
     {
         TRACE("Package->LsaApCallPackage() failed (Status 0x%08lx)\n", Status);
@@ -1496,6 +1636,9 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
         TRACE("GroupCount: %lu\n", LocalGroups->GroupCount);
     }
 
+    CurrentLogonContext = LogonContext;
+    CurrentClientId = RequestMsg->h.ClientId;
+
     if (Package->LsaApLogonUserEx2 != NULL)
     {
         Status = Package->LsaApLogonUserEx2((PLSA_CLIENT_REQUEST)LogonContext,
@@ -1548,6 +1691,8 @@ LsapLogonUser(PLSA_API_MSG RequestMsg,
                                          &AccountName,
                                          &AuthenticatingAuthority);
     }
+
+    CurrentLogonContext = NULL;
 
     if (!NT_SUCCESS(Status))
     {
