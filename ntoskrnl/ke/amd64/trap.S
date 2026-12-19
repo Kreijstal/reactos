@@ -199,8 +199,9 @@ FUNC KiDivideErrorFault
     /* Dispatch the exception */
     DispatchException STATUS_INTEGER_DIVIDE_BY_ZERO, 0, 0, 0, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -226,8 +227,9 @@ KiDebugTrapOrFaultKMode:
     /* Dispatch the exception */
     DispatchException STATUS_SINGLE_STEP, 0, 0, 0, 0
 
-    /* Return */
-    ExitTrap (TF_SAVE_ALL or TF_DEBUG)
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_DEBUG or TF_CHECKUSERAPC)
 ENDFUNC
 
 EXTERN KiNmiInterruptHandler:PROC
@@ -276,8 +278,9 @@ KiBreakpointTrapKMode:
     /* Dispatch the exception */
     DispatchException STATUS_BREAKPOINT, 3, BREAKPOINT_BREAK, 0, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -292,8 +295,9 @@ FUNC KiOverflowTrap
     /* Dispatch the exception */
     DispatchException STATUS_INTEGER_OVERFLOW, 3, 0, 0, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -316,8 +320,9 @@ KiBoundFaultUserMode:
     /* Dispatch the exception */
     DispatchException STATUS_ARRAY_BOUNDS_EXCEEDED, 0, 0, 0, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -341,8 +346,9 @@ KiInvalidOpcodeKernel:
     /* Dispatch the exception */
     DispatchException STATUS_ILLEGAL_INSTRUCTION, 0, 0, 0, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -363,8 +369,9 @@ FUNC KiNpxNotAvailableFault
     DispatchException eax, 3, 0, 0, 0
 
 KiNpxNotAvailableFaultExit:
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -434,8 +441,9 @@ FUNC KiStackFault
        exactly as the #GP path does. */
     DispatchException eax, 2, 0, -1, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -466,8 +474,9 @@ DispatchAccessViolation:
     DispatchException eax, 2, 0, -1, 0
 
 KiGpfExit:
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -584,8 +593,9 @@ FUNC KiFloatingErrorFault
     movzx r8d, ax
     DispatchException ecx, 2, 0, r8, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -631,8 +641,9 @@ FUNC KiXmmException
     // FIXME: STATUS_FLOAT_MULTIPLE_TRAPS / STATUS_FLOAT_MULTIPLE_FAULTS
 
 KiXmmExit:
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -649,8 +660,9 @@ FUNC KiRaiseAssertion
     /* Dispatch the exception */
     DispatchException STATUS_ASSERTION_FAILURE, 0, 0, 0, 0
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
@@ -700,8 +712,9 @@ FUNC KiDebugServiceTrap
     /* Dispatch the exception (Params = service, buffer, legth) */
     DispatchException STATUS_BREAKPOINT, 3, [rbp+KTRAP_FRAME_Rax], [rbp+KTRAP_FRAME_Rcx], [rbp+KTRAP_FRAME_Rdx]
 
-    /* Return */
-    ExitTrap TF_SAVE_ALL
+    /* Return, delivering pending user APCs like KiExceptionExit */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 
