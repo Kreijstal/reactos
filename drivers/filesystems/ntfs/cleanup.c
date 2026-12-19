@@ -398,6 +398,10 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
                                  (Fcb->Stream[0] != UNICODE_NULL) ? USN_REASON_STREAM_CHANGE :
                                  (Fcb->LinkCount > 1) ? USN_REASON_HARD_LINK_CHANGE : USN_REASON_FILE_DELETE);
 
+                /* A view can still page through this FCB once the runs are
+                 * gone; it must look them up again (NtfsReadFcbFileRecord) */
+                NtfsInvalidateCachedDataContext(Fcb);
+
                 if (Fcb->Stream[0] != UNICODE_NULL)
                 {
                     Status = NtfsDeleteStream(DeviceExt, Fcb->MFTIndex, Fcb->Stream);

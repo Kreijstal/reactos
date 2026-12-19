@@ -142,6 +142,36 @@ NtfsReadWriteVolume(PDEVICE_EXTENSION DeviceExt,
 }
 
 /*
+ * An FCB stands for a file, which a file record holds only while the record
+ * is in use with the sequence number the FCB was opened with. A section can
+ * keep the FCB of a deleted file and page through it after the record has
+ * been freed and given to a new file: its write-back would land in the new
+ * file's clusters at the same offsets. Like Windows, where the deleted file's
+ * stream has no size and no allocation left, such I/O reaches nothing.
+ */
+static
+NTSTATUS
+NtfsReadFcbFileRecord(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PNTFS_FCB Fcb,
+    _Out_ PFILE_RECORD_HEADER FileRecord)
+{
+    NTSTATUS Status;
+
+    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    if (NT_SUCCESS(Status) &&
+        (!(FileRecord->Flags & FRH_IN_USE) || FileRecord->SequenceNumber != Fcb->SequenceNumber))
+    {
+        DPRINT("File record %I64u no longer holds '%wS' (flags 0x%x, sequence %u, opened as %u)\n",
+               Fcb->MFTIndex, Fcb->PathName, FileRecord->Flags, FileRecord->SequenceNumber,
+               Fcb->SequenceNumber);
+        Status = STATUS_FILE_DELETED;
+    }
+
+    return Status;
+}
+
+/*
  * FUNCTION: Reads data from a file
  */
 static
@@ -210,7 +240,13 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
-        Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+        Status = NtfsReadFcbFileRecord(DeviceExt, Fcb, FileRecord);
+        if (Status == STATUS_FILE_DELETED && (IrpFlags & IRP_PAGING_IO))
+        {
+            /* A deleted file's view reads past its end, as zeros */
+            ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+            return STATUS_END_OF_FILE;
+        }
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Can't find record!\n");
@@ -890,7 +926,15 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
 
     // read the FILE_RECORD_HEADER from the drive (or cache)
     DPRINT("Reading file record...\n");
-    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    Status = NtfsReadFcbFileRecord(DeviceExt, Fcb, FileRecord);
+    if (Status == STATUS_FILE_DELETED && (IrpFlags & IRP_PAGING_IO))
+    {
+        /* The write-back of a deleted file's view: its clusters are gone, and
+         * so is the data. As far as Mm is concerned the pages are written. */
+        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+        *LengthWritten = Length;
+        return STATUS_SUCCESS;
+    }
     if (!NT_SUCCESS(Status))
     {
         // We couldn't get the file's record. Free the memory and return the error
@@ -1484,6 +1528,18 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
     else if (!ExAcquireResourceExclusiveLite(Resource, BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
     {
         return STATUS_CANT_WAIT;
+    }
+
+    /* Like Windows, a paging write from the end of the file on writes
+     * nothing: Mm flushes whole pages, and the pages of a file deleted under
+     * its view (cleanup leaves it no size) have nowhere to go */
+    if ((Irp->Flags & IRP_PAGING_IO) &&
+        !(Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM)) &&
+        ByteOffset.QuadPart >= Fcb->RFCB.FileSize.QuadPart)
+    {
+        ExReleaseResourceLite(Resource);
+        Irp->IoStatus.Information = Length;
+        return STATUS_SUCCESS;
     }
 
     UseDataCache = !(Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM)) &&
