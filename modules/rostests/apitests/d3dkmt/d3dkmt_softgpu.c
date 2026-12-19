@@ -33,6 +33,12 @@
  *    value LidTest: its output is an internal panel) and
  *    SOFTGPU_ESCAPE_LID_STATE reports what dxgkrnl did about it.
  *
+ * D3DKMTRender plays a user-mode driver: softgpu's DxgkDdiRender turns
+ * SOFTGPU_UCMD_FILL commands into DMA packets the CPU "GPU" runs, so what
+ * lands in the allocation shows that dxgkrnl did Render, Patch (the
+ * allocation's address), SubmitCommand and the fence wait, and
+ * re-entered DxgkDdiRender when the DMA buffer filled up.
+ *
  * Other adapters do not know the escapes; the tests skip there.
  */
 
@@ -617,6 +623,215 @@ Test_Escape(void)
     pfnDestroyContext(&Destroy);
 }
 
+/* Words Test_Render checks after its first fills, and fills of its multipass render. */
+#define RENDER_WORDS        64
+#define RENDER_MULTIPASS    600     /* > the 256 patch locations of a DMA buffer */
+
+static void
+AddFill(SOFTGPU_UCMD_FILL_DATA *Cmd, unsigned long Offset, unsigned long Size,
+        unsigned long Value)
+{
+    memset(Cmd, 0, sizeof(*Cmd));
+    Cmd->Opcode = SOFTGPU_UCMD_FILL;
+    Cmd->AllocationIndex = 0;
+    Cmd->Offset = Offset;
+    Cmd->Size = Size;
+    Cmd->Value = Value;
+}
+
+/* Locks hAllocation and zeroes its first Count words (Clear) or copies them to Words. */
+static BOOL
+AccessAllocation(D3DKMT_HANDLE hAllocation, ULONG *Words, UINT Count, BOOL Clear)
+{
+    PFN_D3DKMTLock pfnLock = (PFN_D3DKMTLock)LoadD3DKMTProc("D3DKMTLock");
+    PFN_D3DKMTUnlock pfnUnlock = (PFN_D3DKMTUnlock)LoadD3DKMTProc("D3DKMTUnlock");
+    D3DKMT_LOCK Lock;
+    D3DKMT_UNLOCK Unlock;
+    NTSTATUS Status;
+
+    if (!pfnLock || !pfnUnlock)
+        return FALSE;
+    memset(&Lock, 0, sizeof(Lock));
+    Lock.hDevice = g_hDevice;
+    Lock.hAllocation = hAllocation;
+    Status = pfnLock(&Lock);
+    ok(Status == STATUS_SUCCESS && Lock.pData != NULL,
+       "Lock returned 0x%08lx, %p\n", Status, Lock.pData);
+    if (!NT_SUCCESS(Status) || !Lock.pData)
+        return FALSE;
+    if (Clear)
+        memset(Lock.pData, 0, Count * sizeof(ULONG));
+    else
+        memcpy(Words, Lock.pData, Count * sizeof(ULONG));
+    memset(&Unlock, 0, sizeof(Unlock));
+    Unlock.hDevice = g_hDevice;
+    Unlock.NumAllocations = 1;
+    Unlock.phAllocations = &hAllocation;
+    pfnUnlock(&Unlock);
+    return TRUE;
+}
+
+static NTSTATUS
+SubmitFills(D3DKMT_CREATECONTEXT *Ctx, D3DKMT_HANDLE hAllocation, UINT Count)
+{
+    PFN_D3DKMTRender pfnRender = (PFN_D3DKMTRender)LoadD3DKMTProc("D3DKMTRender");
+    D3DKMT_RENDER Render;
+    NTSTATUS Status;
+
+    Ctx->pAllocationList[0].hAllocation = hAllocation;
+    Ctx->pAllocationList[0].Value = 0;
+    Ctx->pAllocationList[0].WriteOperation = 1;
+
+    memset(&Render, 0, sizeof(Render));
+    Render.hContext = Ctx->hContext;
+    Render.CommandLength = Count * sizeof(SOFTGPU_UCMD_FILL_DATA);
+    Render.AllocationCount = 1;
+    Status = pfnRender(&Render);
+    if (NT_SUCCESS(Status))
+    {
+        /* The next submission goes to what Render handed back. */
+        ok(Render.pNewCommandBuffer != NULL && Render.pNewAllocationList != NULL,
+           "Render returned command buffer %p, allocation list %p\n",
+           Render.pNewCommandBuffer, Render.pNewAllocationList);
+        if (Render.pNewCommandBuffer && Render.pNewAllocationList)
+        {
+            Ctx->pCommandBuffer = Render.pNewCommandBuffer;
+            Ctx->CommandBufferSize = Render.NewCommandBufferSize;
+            Ctx->pAllocationList = Render.pNewAllocationList;
+            Ctx->AllocationListSize = Render.NewAllocationListSize;
+        }
+    }
+    return Status;
+}
+
+static void
+Test_Render(BOOL HasVram)
+{
+    PFN_D3DKMTCreateContext pfnCreateContext =
+        (PFN_D3DKMTCreateContext)LoadD3DKMTProc("D3DKMTCreateContext");
+    PFN_D3DKMTDestroyContext pfnDestroyContext =
+        (PFN_D3DKMTDestroyContext)LoadD3DKMTProc("D3DKMTDestroyContext");
+    PFN_D3DKMTCreateAllocation pfnCreateAllocation =
+        (PFN_D3DKMTCreateAllocation)LoadD3DKMTProc("D3DKMTCreateAllocation");
+    PFN_D3DKMTDestroyAllocation pfnDestroyAllocation =
+        (PFN_D3DKMTDestroyAllocation)LoadD3DKMTProc("D3DKMTDestroyAllocation");
+    D3DKMT_CREATECONTEXT Ctx;
+    D3DKMT_DESTROYCONTEXT DestroyCtx;
+    D3DKMT_CREATEALLOCATION CreateAlloc;
+    D3DKMT_DESTROYALLOCATION DestroyAlloc;
+    D3DDDI_ALLOCATIONINFO AllocInfo;
+    UCHAR AllocPrivate[32];    /* opaque to softgpu: a one-page allocation */
+    SOFTGPU_UCMD_FILL_DATA *Cmd;
+    ULONG Words[RENDER_MULTIPASS];
+    D3DKMT_HANDLE hAllocation;
+    NTSTATUS Status;
+    UINT i;
+
+    if (!HasVram)
+    {
+        skip("softgpu has no VRAM: its DMA buffers do not run\n");
+        return;
+    }
+    if (!pfnCreateContext || !pfnDestroyContext || !pfnCreateAllocation ||
+        !pfnDestroyAllocation || !LoadD3DKMTProc("D3DKMTRender"))
+    {
+        skip("D3DKMT render entry points are missing\n");
+        return;
+    }
+
+    memset(&Ctx, 0, sizeof(Ctx));
+    Ctx.hDevice = g_hDevice;
+    Ctx.EngineAffinity = 1;
+    Status = pfnCreateContext(&Ctx);
+    ok(Status == STATUS_SUCCESS && Ctx.hContext, "CreateContext returned 0x%08lx\n", Status);
+    if (!NT_SUCCESS(Status) || !Ctx.hContext)
+        return;
+    ok(Ctx.CommandBufferSize >= RENDER_MULTIPASS * sizeof(*Cmd) &&
+       Ctx.AllocationListSize >= 1,
+       "context buffers: %u command bytes, %u allocations\n",
+       Ctx.CommandBufferSize, Ctx.AllocationListSize);
+    if (Ctx.CommandBufferSize < RENDER_MULTIPASS * sizeof(*Cmd) || Ctx.AllocationListSize < 1)
+        goto DestroyContext;
+
+    memset(AllocPrivate, 0, sizeof(AllocPrivate));
+    memset(&AllocInfo, 0, sizeof(AllocInfo));
+    AllocInfo.pPrivateDriverData = AllocPrivate;
+    AllocInfo.PrivateDriverDataSize = sizeof(AllocPrivate);
+    memset(&CreateAlloc, 0, sizeof(CreateAlloc));
+    CreateAlloc.hDevice = g_hDevice;
+    CreateAlloc.NumAllocations = 1;
+    CreateAlloc.pAllocationInfo = &AllocInfo;
+    Status = pfnCreateAllocation(&CreateAlloc);
+    ok(Status == STATUS_SUCCESS && AllocInfo.hAllocation,
+       "CreateAllocation returned 0x%08lx\n", Status);
+    if (!NT_SUCCESS(Status) || !AllocInfo.hAllocation)
+        goto DestroyContext;
+    hAllocation = AllocInfo.hAllocation;
+
+    if (!AccessAllocation(hAllocation, Words, RENDER_MULTIPASS, TRUE))
+        goto DestroyAllocation;
+
+    /* Two fills: words 4..11 and word 16 */
+    Cmd = (SOFTGPU_UCMD_FILL_DATA *)Ctx.pCommandBuffer;
+    AddFill(&Cmd[0], 4 * sizeof(ULONG), 8 * sizeof(ULONG), 0xC0FFEE01);
+    AddFill(&Cmd[1], 16 * sizeof(ULONG), sizeof(ULONG), 0xDEADBEEF);
+    Status = SubmitFills(&Ctx, hAllocation, 2);
+    ok(Status == STATUS_SUCCESS, "Render of 2 fills returned 0x%08lx\n", Status);
+    if (NT_SUCCESS(Status) && AccessAllocation(hAllocation, Words, RENDER_WORDS, FALSE))
+    {
+        for (i = 0; i < RENDER_WORDS; i++)
+        {
+            ULONG Expect = (i >= 4 && i < 12) ? 0xC0FFEE01 : (i == 16) ? 0xDEADBEEF : 0;
+
+            ok(Words[i] == Expect, "word %u is 0x%08lx, expected 0x%08lx\n",
+               i, Words[i], Expect);
+        }
+    }
+
+    /* More fills than one DMA buffer has patch locations for: multipass */
+    Cmd = (SOFTGPU_UCMD_FILL_DATA *)Ctx.pCommandBuffer;
+    for (i = 0; i < RENDER_MULTIPASS; i++)
+        AddFill(&Cmd[i], i * sizeof(ULONG), sizeof(ULONG), 0x5A000000 | i);
+    Status = SubmitFills(&Ctx, hAllocation, RENDER_MULTIPASS);
+    ok(Status == STATUS_SUCCESS, "Render of %u fills returned 0x%08lx\n",
+       RENDER_MULTIPASS, Status);
+    if (NT_SUCCESS(Status) && AccessAllocation(hAllocation, Words, RENDER_MULTIPASS, FALSE))
+    {
+        for (i = 0; i < RENDER_MULTIPASS; i++)
+        {
+            if (Words[i] != (0x5A000000 | i))
+            {
+                ok(0, "word %u is 0x%08lx after the multipass render\n", i, Words[i]);
+                break;
+            }
+        }
+    }
+
+    /* The miniport refuses a command it does not know; nothing runs */
+    Cmd = (SOFTGPU_UCMD_FILL_DATA *)Ctx.pCommandBuffer;
+    AddFill(&Cmd[0], 0, sizeof(ULONG), 0x11111111);
+    Cmd[0].Opcode = 0;
+    Status = SubmitFills(&Ctx, hAllocation, 1);
+    ok(Status == STATUS_ILLEGAL_INSTRUCTION, "Render of a bad command returned 0x%08lx\n", Status);
+
+    /* Counts past what the context handed out */
+    Status = SubmitFills(&Ctx, hAllocation, Ctx.CommandBufferSize / sizeof(*Cmd) + 1);
+    ok(Status == STATUS_INVALID_PARAMETER, "Render past the command buffer returned 0x%08lx\n",
+       Status);
+
+DestroyAllocation:
+    memset(&DestroyAlloc, 0, sizeof(DestroyAlloc));
+    DestroyAlloc.hDevice = g_hDevice;
+    DestroyAlloc.AllocationCount = 1;
+    DestroyAlloc.phAllocationList = &hAllocation;
+    Status = pfnDestroyAllocation(&DestroyAlloc);
+    ok(Status == STATUS_SUCCESS, "DestroyAllocation returned 0x%08lx\n", Status);
+DestroyContext:
+    memset(&DestroyCtx, 0, sizeof(DestroyCtx));
+    DestroyCtx.hContext = Ctx.hContext;
+    pfnDestroyContext(&DestroyCtx);
+}
+
 /* The kernel adapter behind the primary display (D3DKMTOpenAdapterFromHdc
  * reaches dxgkrnl; the GDI display name may be opened in user mode only). */
 static D3DKMT_HANDLE
@@ -663,6 +878,7 @@ START_TEST(softgpu)
         Test_SegmentSize();
         Test_DirtyRectPresent(Probe.HasVram);
         Test_TimedOperation();
+        Test_Render(Probe.HasVram);
     }
 
     DestroyTestDevice(g_hDevice);
