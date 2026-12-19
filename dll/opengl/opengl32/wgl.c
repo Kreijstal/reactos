@@ -706,10 +706,32 @@ BOOL WINAPI wglMakeCurrent(HDC hdc, HGLRC hglrc)
         if(InterlockedCompareExchange(&ctx->thread_id, thread_id, 0) != 0)
         {
             /* Already current for a thread. Maybe it's us ? */
-            release_dc_data(dc_data);
             if(ctx->thread_id != thread_id)
+            {
+                release_dc_data(dc_data);
                 SetLastError(ERROR_BUSY);
-            return (ctx->thread_id == thread_id);
+                return FALSE;
+            }
+
+            /* It is ours. On the same DC there is nothing to do... */
+            if(IntGetCurrentDC() == hdc)
+            {
+                release_dc_data(dc_data);
+                return TRUE;
+            }
+
+            /*
+             * ...but on another DC it draws to that DC from now on, as on
+             * Windows: wined3d makes one context current on the window of
+             * each swap chain in turn. Unset it from the old DC and set it
+             * again below, keeping it claimed for this thread.
+             */
+            ASSERT(old_ctx == ctx);
+            if(ctx->icd_data)
+                ctx->icd_data->DrvReleaseContext(ctx->dhglrc);
+            else
+                sw_ReleaseContext(ctx->dhglrc);
+            old_ctx = NULL;
         }
 
         if(old_ctx)
