@@ -520,7 +520,7 @@ BochsFindAdapter(
                      DeviceExtension->IoPorts.Mapped));
 
     /* framebuf names this ICD to opengl32 (displays/framebuf/opengl.h).
-     * The INF names none: the generic OpenGL of opengl32 draws. */
+     * The INF names RosMesa, which draws with softpipe here. */
     if (VideoPortGetRegistryParameters(DeviceExtension, L"OpenGLDriver", FALSE, BochsReadOpenGl,
                                        DeviceExtension->OpenGLDriver) != NO_ERROR)
     {
