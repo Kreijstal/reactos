@@ -18,7 +18,7 @@ typedef struct _ACPI_THERMAL_PASSIVE_POLICY
     ULONGLONG Tsp;          /* _TSP, 100ns units */
     ULONG Steps;            /* duty cycle steps, 1 << FADT DUTY_WIDTH */
     LONG Performance;       /* percent of full clock allowed, 100 = unthrottled */
-    LONG LastTemp;          /* T(n-1), deciKelvin */
+    LONG LastTemp;          /* T(n-1): the previous reading, deciKelvin, 0 = none */
     ULONGLONG NextSample;   /* interrupt time of the next evaluation */
     ULONG Duty;             /* duty value in effect, 0 = throttling off */
     BOOLEAN Engaged;
@@ -54,6 +54,11 @@ AcpiThermalPassiveInit(
  *
  *   dP [%] = _TC1 * (Tn - Tn-1) + _TC2 * (Tn - Tt),   Tt = _PSV, in Kelvin
  *
+ * Tn-1 is the reading before: on engaging, the last one below _PSV, so a
+ * zone still heating up is throttled at once instead of a whole _TSP later
+ * (with _TSP 10 s and _CRT one degree above _PSV, a full load is past _CRT
+ * by then).
+ *
  * The performance is clamped to [one duty step, 100] and rounded down to a
  * duty step, never up.  Cooling ends when the performance is back at 100%
  * and the zone is below _PSV.
@@ -72,11 +77,15 @@ AcpiThermalPassiveUpdate(
     if (!Policy->Engaged)
     {
         if (Temp < Policy->Psv)
+        {
+            Policy->LastTemp = Temp;
             return 0;
+        }
 
         Policy->Engaged = TRUE;
         Policy->Performance = 100;
-        Policy->LastTemp = Temp;
+        if (!Policy->LastTemp)
+            Policy->LastTemp = Temp;
         Policy->NextSample = Now;
         Result |= ACPI_THERMAL_PASSIVE_ENGAGED;
     }

@@ -43,9 +43,11 @@ START_TEST(Bus_ThermalPassive)
     AcpiThermalPassiveInit(&Policy, PSV, 2, 10, TSP, STEPS);
 
     /* Below _PSV nothing happens */
-    Step(&Policy, PSV - 1, Now, 0, 100, 0, FALSE);
+    Step(&Policy, PSV - 10, Now, 0, 100, 0, FALSE);
+    Step(&Policy, PSV - 3, Now, 0, 100, 0, FALSE);
 
-    /* Reaching _PSV starts cooling and evaluates at once: dP = 0 */
+    /* Reaching _PSV starts cooling and evaluates at once against the reading
+     * before (0.3 K lower): dP = 2 * 0.3 + 10 * 0 = 0% (rounded down) */
     Step(&Policy, PSV, Now, ACPI_THERMAL_PASSIVE_ENGAGED, 100, 0, TRUE);
 
     /* Hotter, but before _TSP has passed: no evaluation */
@@ -75,6 +77,18 @@ START_TEST(Bus_ThermalPassive)
     Now += TSP;
     Step(&Policy, PSV - 10, Now, 0, 100, 0, FALSE);
 
-    /* At 100% but still at _PSV: stays engaged, unthrottled */
-    Step(&Policy, PSV, Now, ACPI_THERMAL_PASSIVE_ENGAGED, 100, 0, TRUE);
+    /* Back at _PSV from 1 K below: engaged again, and the rise counts:
+     * dP = 2 * 1.0 + 10 * 0 = 2% -> 98%, 7/8 */
+    Step(&Policy, PSV, Now, ACPI_THERMAL_PASSIVE_ENGAGED | ACPI_THERMAL_PASSIVE_DUTY, 98, 7, TRUE);
+
+    /* A zone that reaches _PSV while heating up (the ASUS X550DP under load,
+     * 1 K per poll) is throttled on the reading that engages: dP = 2 * 1.0 +
+     * 10 * 0 = 2% -> 98%, 7/8 */
+    AcpiThermalPassiveInit(&Policy, PSV, 2, 10, TSP, STEPS);
+    Step(&Policy, PSV - 10, Now, 0, 100, 0, FALSE);
+    Step(&Policy, PSV, Now, ACPI_THERMAL_PASSIVE_ENGAGED | ACPI_THERMAL_PASSIVE_DUTY, 98, 7, TRUE);
+
+    /* 1 K over _PSV one _TSP later: dP = 2 * 1.0 + 10 * 1.0 = 12% -> 86%, 6/8 */
+    Now += TSP;
+    Step(&Policy, PSV + 10, Now, ACPI_THERMAL_PASSIVE_DUTY, 86, 6, TRUE);
 }
