@@ -56,11 +56,12 @@
  * SUCH DAMAGE.
  */
 
+#ifdef _WIN32
+#include <winsock2.h> /* ReactOS: struct timeval before k5-platform.h declares us */
+#endif
 #include "k5-platform.h"
 
 #ifdef _WIN32
-
-#include <winsock2.h>
 
 int
 krb5int_gettimeofday (struct timeval *tp, void *ignore)
@@ -74,11 +75,11 @@ krb5int_gettimeofday (struct timeval *tp, void *ignore)
     li.HighPart = ft.dwHighDateTime;
     ull = li.QuadPart;
 
-    ull -= 116444736000000000i64;
-    ull /= 10i64;               /* ull is now in microseconds */
+    ull -= 116444736000000000ULL;
+    ull /= 10ULL;               /* ull is now in microseconds */
 
-    tp->tv_usec = (long)(ull % 1000000i64);
-    tp->tv_sec  = (long)(ull / 1000000i64);
+    tp->tv_usec = (long)(ull % 1000000ULL);
+    tp->tv_sec  = (long)(ull / 1000000ULL);
 
     return 0;
 }
