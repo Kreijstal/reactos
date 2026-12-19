@@ -1906,7 +1906,7 @@ NtfsMoveClusters(PDEVICE_EXTENSION DeviceExt,
         Status = NtfsStoreMappingPairs(DeviceExt, Context, AttrOffset, Holder,
                                        Context->pRecord->NonResident.HighestVCN + 1);
     if (NT_SUCCESS(Status))
-        Status = UpdateFileRecord(DeviceExt, Context->FileMFTIndex & NTFS_MFT_MASK, Holder);
+        Status = NtfsCommitAttributeContext(DeviceExt, Context, Holder);
 
     /* Only once the file maps the new clusters do the old ones go */
     if (NT_SUCCESS(Status))

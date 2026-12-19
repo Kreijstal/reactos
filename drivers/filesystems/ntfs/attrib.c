@@ -3627,6 +3627,98 @@ NtfsStoreMappingPairsEx(PNTFS_VCB Vcb,
     return NtfsStoreAttributeExtents(Vcb, AttrContext, FileRecord, AttrOffset, BaseRecord, VcnCount, Written);
 }
 
+/**
+* @name NtfsGetAttributeRecord
+*
+* The record holding the attribute of AttrContext, to change it: FileRecord, at *AttrOffset,
+* or, once a store moved the attribute out of the base record FileRecord, the extension
+* record holding it now, read into a buffer, with *AttrOffset set to its place there.
+* NtfsPutAttributeRecord() writes that one and gives it back: the caller writes FileRecord.
+*/
+static
+NTSTATUS
+NtfsGetAttributeRecord(PNTFS_VCB Vcb,
+                       PNTFS_ATTR_CONTEXT AttrContext,
+                       PFILE_RECORD_HEADER FileRecord,
+                       PULONG AttrOffset,
+                       PFILE_RECORD_HEADER *Holder)
+{
+    if ((AttrContext->FileMFTIndex & NTFS_MFT_MASK) == FileRecord->MFTRecordNumber)
+    {
+        *Holder = FileRecord;
+        return STATUS_SUCCESS;
+    }
+
+    ASSERT(FileRecord->BaseFileRecord == 0);
+    return NtfsResolveAttributeHolder(Vcb, AttrContext, FileRecord, Holder, AttrOffset);
+}
+
+static
+NTSTATUS
+NtfsPutAttributeRecord(PNTFS_VCB Vcb,
+                       PFILE_RECORD_HEADER FileRecord,
+                       PFILE_RECORD_HEADER Holder,
+                       NTSTATUS Status)
+{
+    if (Holder != FileRecord)
+    {
+        if (NT_SUCCESS(Status))
+            Status = UpdateFileRecord(Vcb, Holder->MFTRecordNumber, Holder);
+        NtfsReleaseAttributeHolder(Vcb, FileRecord, Holder);
+    }
+
+    return Status;
+}
+
+/**
+* @name NtfsStoreRuns
+*
+* NtfsStoreMappingPairs() of the attribute at AttrOffset in Holder, the record that
+* NtfsGetAttributeRecord() gave for FileRecord. Runs that don't fit the base record move the
+* attribute to an extension record of its own, where it can be split into extents, as AddRun
+* does: both records are written then, and the context names the new one.
+*/
+static
+NTSTATUS
+NtfsStoreRuns(PNTFS_VCB Vcb,
+              PNTFS_ATTR_CONTEXT AttrContext,
+              ULONG AttrOffset,
+              PFILE_RECORD_HEADER Holder,
+              PFILE_RECORD_HEADER FileRecord,
+              ULONGLONG VcnCount)
+{
+    PFILE_RECORD_HEADER Child;
+    BOOLEAN Written;
+    NTSTATUS Status;
+
+    Status = NtfsStoreMappingPairsEx(Vcb, AttrContext, AttrOffset, Holder,
+                                     (Holder != FileRecord) ? FileRecord : NULL, VcnCount, &Written);
+    if (Status != STATUS_DISK_FULL || Holder->BaseFileRecord != 0 || !NtfsAttributeCanHaveExtents(AttrContext))
+        return Status;
+
+    Status = NtfsMoveAttributeToExtension(Vcb, AttrContext, Holder, AttrOffset, &Child, &AttrOffset);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtfsStoreMappingPairsEx(Vcb, AttrContext, AttrOffset, Child, Holder, VcnCount, &Written);
+    if (NT_SUCCESS(Status) && !Written)
+        Status = UpdateFileRecord(Vcb, AttrContext->FileMFTIndex & NTFS_MFT_MASK, Child);
+    ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Child);
+
+    return Status;
+}
+
+/**
+* @name NtfsStoreMappingPairs
+* @implemented
+*
+* Writes VcnCount clusters of the runs of AttrContext's MCB into the attribute; see
+* NtfsStoreMappingPairsEx(). FileRecord is the record the attribute was found in, which the
+* caller writes back. When the runs outgrow a base record, the attribute moves out of it into
+* an extension record (see NtfsStoreRuns()): the context then names another record than
+* FileRecord, and the caller commits with NtfsCommitAttributeContext(). A store on a context
+* that moved already finds the attribute where it is now.
+*/
 NTSTATUS
 NtfsStoreMappingPairs(PNTFS_VCB Vcb,
                       PNTFS_ATTR_CONTEXT AttrContext,
@@ -3634,9 +3726,15 @@ NtfsStoreMappingPairs(PNTFS_VCB Vcb,
                       PFILE_RECORD_HEADER FileRecord,
                       ULONGLONG VcnCount)
 {
-    BOOLEAN Written;
+    PFILE_RECORD_HEADER Holder;
+    NTSTATUS Status;
 
-    return NtfsStoreMappingPairsEx(Vcb, AttrContext, AttrOffset, FileRecord, NULL, VcnCount, &Written);
+    Status = NtfsGetAttributeRecord(Vcb, AttrContext, FileRecord, &AttrOffset, &Holder);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtfsStoreRuns(Vcb, AttrContext, AttrOffset, Holder, FileRecord, VcnCount);
+    return NtfsPutAttributeRecord(Vcb, FileRecord, Holder, Status);
 }
 
 /**
@@ -3657,8 +3755,9 @@ NtfsSetAttributeUnits(PNTFS_VCB Vcb,
 {
     const ULONG ShortHeader = FIELD_OFFSET(NTFS_ATTR_RECORD, NonResident.CompressedSize);
     const ULONG LongHeader = sizeof(NTFS_ATTR_RECORD);
-    PNTFS_ATTR_RECORD Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttrOffset);
-    ULONG OldLength = Destination->Length;
+    PFILE_RECORD_HEADER Holder, Child;
+    PNTFS_ATTR_RECORD Destination;
+    ULONG OldLength;
     ULONGLONG Allocated = 0, Clusters;
     LONGLONG Vbn, Lbn, Count;
     ULONG i;
@@ -3667,29 +3766,47 @@ NtfsSetAttributeUnits(PNTFS_VCB Vcb,
     ASSERT(AttrContext->pRecord->IsNonResident);
     ASSERT(Flag == NTFS_ATTR_SPARSE || Flag == NTFS_ATTR_COMPRESSED_LZNT1);
 
+    Status = NtfsGetAttributeRecord(Vcb, AttrContext, FileRecord, &AttrOffset, &Holder);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)Holder + AttrOffset);
+    OldLength = Destination->Length;
+
     /* An attribute that has units already has the long header */
     if (!(Destination->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE)))
     {
         ASSERT(Destination->NonResident.MappingPairsOffset >= ShortHeader);
 
-        Status = NtfsResizeAttributeRecord(Vcb, AttrContext, AttrOffset, FileRecord, OldLength + (LongHeader - ShortHeader));
-        if (Status == STATUS_DISK_FULL && FileRecord->BaseFileRecord != 0 && NtfsAttributeCanHaveExtents(AttrContext))
+        Status = NtfsResizeAttributeRecord(Vcb, AttrContext, AttrOffset, Holder, OldLength + (LongHeader - ShortHeader));
+        if (Status == STATUS_DISK_FULL && Holder->BaseFileRecord == 0 && NtfsAttributeCanHaveExtents(AttrContext))
+        {
+            /* A full base record: the attribute moves to an extension record of its own,
+             * as when its runs outgrow it */
+            ASSERT(Holder == FileRecord);
+            Status = NtfsMoveAttributeToExtension(Vcb, AttrContext, Holder, AttrOffset, &Child, &AttrOffset);
+            if (!NT_SUCCESS(Status))
+                return Status;
+            Holder = Child;
+            Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)Holder + AttrOffset);
+            Status = NtfsResizeAttributeRecord(Vcb, AttrContext, AttrOffset, Holder, OldLength + (LongHeader - ShortHeader));
+        }
+        if (Status == STATUS_DISK_FULL && Holder->BaseFileRecord != 0 && NtfsAttributeCanHaveExtents(AttrContext))
         {
             /* Its runs fill the extension record. They give way to the longer header,
              * and the store spreads them over the extents again: the MCB has them all. */
             OldLength = ALIGN_UP_BY(Destination->NonResident.MappingPairsOffset + 1, ATTR_RECORD_ALIGNMENT);
-            Status = NtfsResizeAttributeRecord(Vcb, AttrContext, AttrOffset, FileRecord, OldLength);
+            Status = NtfsResizeAttributeRecord(Vcb, AttrContext, AttrOffset, Holder, OldLength);
             if (NT_SUCCESS(Status))
             {
                 RtlZeroMemory((PUCHAR)Destination + Destination->NonResident.MappingPairsOffset,
                               OldLength - Destination->NonResident.MappingPairsOffset);
                 Destination->NonResident.HighestVCN = -1;
-                Status = NtfsResizeAttributeRecord(Vcb, AttrContext, AttrOffset, FileRecord,
+                Status = NtfsResizeAttributeRecord(Vcb, AttrContext, AttrOffset, Holder,
                                                    OldLength + (LongHeader - ShortHeader));
             }
         }
         if (!NT_SUCCESS(Status))
-            return Status;
+            return NtfsPutAttributeRecord(Vcb, FileRecord, Holder, Status);
 
         /* The name and runs move behind the longer header */
         RtlMoveMemory((PUCHAR)Destination + LongHeader, (PUCHAR)Destination + ShortHeader, OldLength - ShortHeader);
@@ -3710,8 +3827,9 @@ NtfsSetAttributeUnits(PNTFS_VCB Vcb,
     RtlCopyMemory(AttrContext->pRecord, Destination, Destination->Length);
 
     Clusters = Destination->NonResident.AllocatedSize / Vcb->NtfsInfo.BytesPerCluster;
-    return NtfsStoreMappingPairs(Vcb, AttrContext, AttrOffset, FileRecord,
-                                 ALIGN_UP_BY(Clusters, NtfsSparseUnitClusters(AttrContext)));
+    Status = NtfsStoreRuns(Vcb, AttrContext, AttrOffset, Holder, FileRecord,
+                           ALIGN_UP_BY(Clusters, NtfsSparseUnitClusters(AttrContext)));
+    return NtfsPutAttributeRecord(Vcb, FileRecord, Holder, Status);
 }
 
 /**
@@ -3821,14 +3939,20 @@ NtfsAllocateSparseRange(PNTFS_VCB Vcb,
                         ULONGLONG StartVcn,
                         ULONGLONG VcnCount)
 {
-    PNTFS_ATTR_RECORD Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttrOffset);
+    PFILE_RECORD_HEADER Holder;
+    PNTFS_ATTR_RECORD Destination;
     ULONGLONG TotalVcns = AttrContext->pRecord->NonResident.HighestVCN + 1;
     ULONGLONG Vcn = StartVcn, End = StartVcn + VcnCount;
     ULONG Desired = 0;
     BOOLEAN Changed = FALSE;
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status;
 
     ASSERT(End <= TotalVcns);
+
+    Status = NtfsGetAttributeRecord(Vcb, AttrContext, FileRecord, &AttrOffset, &Holder);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)Holder + AttrOffset);
 
     while (Vcn < End && NT_SUCCESS(Status))
     {
@@ -3872,12 +3996,12 @@ NtfsAllocateSparseRange(PNTFS_VCB Vcb,
 
     if (Changed)
     {
-        NTSTATUS StoreStatus = NtfsStoreMappingPairs(Vcb, AttrContext, AttrOffset, FileRecord, TotalVcns);
+        NTSTATUS StoreStatus = NtfsStoreRuns(Vcb, AttrContext, AttrOffset, Holder, FileRecord, TotalVcns);
         if (NT_SUCCESS(Status))
             Status = StoreStatus;
     }
 
-    return Status;
+    return NtfsPutAttributeRecord(Vcb, FileRecord, Holder, Status);
 }
 
 /* A range remains allocated until its new mapping is committed. A caller
@@ -3899,13 +4023,14 @@ NtfsDeallocateSparseRangeEx(PDEVICE_EXTENSION Vcb,
         ULONG Count;
     } NTFS_RELEASED_RUN;
     NTFS_RELEASED_RUN *Runs;
-    PNTFS_ATTR_RECORD Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)FileRecord + AttrOffset);
+    PFILE_RECORD_HEADER Holder;
+    PNTFS_ATTR_RECORD Destination;
     ULONGLONG TotalVcns = AttrContext->pRecord->NonResident.HighestVCN + 1;
     ULONGLONG Vcn = StartVcn, End;
     ULONG Capacity, Count = 0, i;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    ASSERT(Destination->Flags & (NTFS_ATTR_SPARSE | NTFS_ATTR_COMPRESSION_MASK));
+    ASSERT(AttrContext->pRecord->Flags & (NTFS_ATTR_SPARSE | NTFS_ATTR_COMPRESSION_MASK));
     if (StartVcn >= TotalVcns || VcnCount == 0)
         return STATUS_SUCCESS;
     End = StartVcn + min(VcnCount, TotalVcns - StartVcn);
@@ -3916,6 +4041,14 @@ NtfsDeallocateSparseRangeEx(PDEVICE_EXTENSION Vcb,
     Runs = ExAllocatePoolWithTag(NonPagedPool, Capacity * sizeof(*Runs), TAG_NTFS);
     if (Runs == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
+    Status = NtfsGetAttributeRecord(Vcb, AttrContext, FileRecord, &AttrOffset, &Holder);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Runs, TAG_NTFS);
+        return Status;
+    }
+    Destination = (PNTFS_ATTR_RECORD)((ULONG_PTR)Holder + AttrOffset);
+    ASSERT(Destination->Flags & (NTFS_ATTR_SPARSE | NTFS_ATTR_COMPRESSION_MASK));
 
     while (Vcn < End)
     {
@@ -3941,9 +4074,9 @@ NtfsDeallocateSparseRangeEx(PDEVICE_EXTENSION Vcb,
 
     if (Count != 0)
     {
-        Status = NtfsStoreMappingPairs(Vcb, AttrContext, AttrOffset, FileRecord, TotalVcns);
+        Status = NtfsStoreRuns(Vcb, AttrContext, AttrOffset, Holder, FileRecord, TotalVcns);
         if (NT_SUCCESS(Status))
-            Status = NtfsCommitAttributeContext(Vcb, AttrContext, FileRecord);
+            Status = NtfsCommitAttributeContext(Vcb, AttrContext, Holder);
         if (NT_SUCCESS(Status) && Barrier != NULL)
             Status = Barrier(Vcb);
         if (NT_SUCCESS(Status))
@@ -3970,6 +4103,7 @@ NtfsDeallocateSparseRangeEx(PDEVICE_EXTENSION Vcb,
             KeLeaveCriticalRegion();
         }
     }
+    NtfsReleaseAttributeHolder(Vcb, FileRecord, Holder);
     ExFreePoolWithTag(Runs, TAG_NTFS);
     return Status;
 }

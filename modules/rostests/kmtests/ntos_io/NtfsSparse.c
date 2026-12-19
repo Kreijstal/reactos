@@ -361,6 +361,88 @@ TestSparse(
     ZwClose(Handle);
 }
 
+/* Punching a hole in every other unit of a contiguous sparse file doubles its runs each
+ * time, until they no longer fit the base record: the stream then moves to an extension
+ * record (and is split into extents there), as when a write adds runs. */
+static
+VOID
+TestManyHoles(
+    _In_ PCWSTR Dir)
+{
+    const ULONG Units = 600;
+    const ULONG Chunk = 256 * KB;
+    WCHAR Path[MAX_PATH];
+    PFILE_ALLOCATED_RANGE_BUFFER Ranges;
+    FILE_STANDARD_INFORMATION Standard;
+    HANDLE Handle;
+    NTSTATUS Status;
+    ULONGLONG Offset;
+    ULONG i, Count, Failed = 0;
+    NTSTATUS FirstFailure = STATUS_SUCCESS;
+
+    NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Dir, L"holes.bin");
+    Status = NtfsKmtCreate(&Handle, NULL, Path, GENERIC_READ | GENERIC_WRITE, 0,
+                           FILE_SHARE_READ, FILE_CREATE, FILE_NON_DIRECTORY_FILE,
+                           NULL, 0, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    Status = NtfsKmtFsctl(Handle, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    for (Offset = 0; Offset < Units * UNIT; Offset += Chunk)
+        WritePattern(Handle, Offset, Chunk, 21);
+
+    for (i = 1; i < Units; i += 2)
+    {
+        Status = ZeroData(Handle, i * UNIT, (i + 1) * UNIT);
+        if (!NT_SUCCESS(Status) && Failed++ == 0)
+        {
+            FirstFailure = Status;
+            trace("FSCTL_SET_ZERO_DATA of unit %lu failed with 0x%lx\n", i, Status);
+        }
+    }
+    ok(Failed == 0, "%lu of %lu holes failed, the first with 0x%lx\n", Failed, Units / 2, FirstFailure);
+
+    Status = NtfsKmtQueryStandard(Handle, &Standard);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok_eq_longlong(Standard.EndOfFile.QuadPart, (LONGLONG)(Units * UNIT));
+        ok_eq_longlong(Standard.AllocationSize.QuadPart, (LONGLONG)((Units / 2) * UNIT));
+    }
+    ZwClose(Handle);
+
+    /* All of it is on the disk */
+    Status = NtfsKmtOpen(&Handle, Path, GENERIC_READ, FILE_NON_DIRECTORY_FILE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    Ranges = NtfsKmtAlloc(Units * sizeof(*Ranges));
+    if (Ranges != NULL)
+    {
+        Status = QueryRanges(Handle, 0, Units * UNIT, Ranges, Units, &Count);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok_eq_ulong(Count, Units / 2);
+        for (i = 0; i < Count; i++)
+        {
+            if (Ranges[i].FileOffset.QuadPart != (LONGLONG)(2 * i * UNIT) ||
+                Ranges[i].Length.QuadPart != (LONGLONG)UNIT)
+            {
+                ok(FALSE, "range %lu is [%I64d,+%I64d)\n", i, Ranges[i].FileOffset.QuadPart,
+                   Ranges[i].Length.QuadPart);
+                break;
+            }
+        }
+        NtfsKmtFree(Ranges);
+    }
+    for (i = 0; i < Units; i += 75)
+        CheckRead(Handle, i * UNIT, (ULONG)UNIT, 21, (i & 1) != 0, "unit after holes");
+    CheckRead(Handle, (Units - 2) * UNIT, (ULONG)UNIT, 21, FALSE, "last data unit");
+    CheckRead(Handle, (Units - 1) * UNIT, (ULONG)UNIT, 0, TRUE, "last hole");
+    ZwClose(Handle);
+}
+
 START_TEST(NtfsSparse)
 {
     WCHAR Root[MAX_PATH];
@@ -392,6 +474,7 @@ START_TEST(NtfsSparse)
 
     TestNonSparseRanges(Dir);
     TestSparse(Dir);
+    TestManyHoles(Dir);
 
     Status = NtfsKmtDeleteTree(Dir);
     ok_eq_hex(Status, STATUS_SUCCESS);

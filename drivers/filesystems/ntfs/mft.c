@@ -2316,6 +2316,10 @@ NtfsFillHolesForWrite(PDEVICE_EXTENSION Vcb,
     if (Vcn >= EndVcn)
         return STATUS_SUCCESS;
 
+    /* A store earlier in this operation can have moved the stream out of the base record */
+    if (Holder != NULL && Holder->MFTRecordNumber != (Context->FileMFTIndex & NTFS_MFT_MASK))
+        Holder = NULL;
+
     if (Holder == NULL)
     {
         Holder = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
@@ -2345,7 +2349,7 @@ NtfsFillHolesForWrite(PDEVICE_EXTENSION Vcb,
         Status = NtfsAllocateSparseRange(Vcb, Context, AttrOffset, Holder, StartVcn, EndVcn - StartVcn);
 
     if (NT_SUCCESS(Status))
-        Status = UpdateFileRecord(Vcb, Context->FileMFTIndex & NTFS_MFT_MASK, Holder);
+        Status = NtfsCommitAttributeContext(Vcb, Context, Holder);
 
     if (Holder != FileRecord)
         ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Holder);

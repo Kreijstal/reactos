@@ -146,9 +146,13 @@ NtfsExtendBadClusters(PDEVICE_EXTENSION Vcb, ULONG NewClusterCount)
         Status = NtfsStoreMappingPairs(Vcb, Context, Offset, Holder, NewClusterCount);
         if (NT_SUCCESS(Status))
         {
-            Attribute = (PNTFS_ATTR_RECORD)((PUCHAR)Holder + Offset);
-            Attribute->NonResident.DataSize = (ULONGLONG)NewClusterCount * Vcb->NtfsInfo.BytesPerCluster;
-            Context->pRecord->NonResident.DataSize = Attribute->NonResident.DataSize;
+            /* The store can have moved it out of the base record: the commit follows */
+            Context->pRecord->NonResident.DataSize = (ULONGLONG)NewClusterCount * Vcb->NtfsInfo.BytesPerCluster;
+            if ((Context->FileMFTIndex & NTFS_MFT_MASK) == Holder->MFTRecordNumber)
+            {
+                Attribute = (PNTFS_ATTR_RECORD)((PUCHAR)Holder + Offset);
+                Attribute->NonResident.DataSize = Context->pRecord->NonResident.DataSize;
+            }
             Status = NtfsCommitAttributeContext(Vcb, Context, Holder);
         }
     }
