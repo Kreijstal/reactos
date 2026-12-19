@@ -233,6 +233,23 @@ TestSparse(
     if (NT_SUCCESS(Status))
         ok_eq_longlong(Compression.CompressedFileSize.QuadPart, (LONGLONG)(2 * UNIT));
 
+    /* Like Windows, the allocation size of a sparse stream is what it really has,
+     * not the size of its runs, holes included */
+    {
+        FILE_STANDARD_INFORMATION Standard;
+        FILE_NETWORK_OPEN_INFORMATION NetworkOpen;
+
+        Status = NtfsKmtQueryStandard(Handle, &Standard);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+            ok_eq_longlong(Standard.AllocationSize.QuadPart, (LONGLONG)(2 * UNIT));
+        Status = NtfsKmtQueryInfo(Handle, &NetworkOpen, sizeof(NetworkOpen),
+                                  FileNetworkOpenInformation, NULL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+            ok_eq_longlong(NetworkOpen.AllocationSize.QuadPart, (LONGLONG)(2 * UNIT));
+    }
+
     /* A write that starts inside allocated data and runs into the hole
      * (test_sparse_cross_hole): the untouched prefix survives, the written
      * bytes land at their own offset, the rest of the hole stays zero. */

@@ -355,6 +355,17 @@ AttributeAllocatedLength(PNTFS_ATTR_RECORD AttrRecord)
 }
 
 
+/* What a stream has allocated as Windows reports it (TotalAllocated): the clusters a sparse
+ * or compressed one really has, holes not counted, otherwise its allocation */
+ULONGLONG
+AttributeTotalAllocated(PNTFS_ATTR_RECORD AttrRecord)
+{
+    if (AttrRecord->IsNonResident && (AttrRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE)))
+        return AttrRecord->NonResident.CompressedSize;
+    return AttributeAllocatedLength(AttrRecord);
+}
+
+
 ULONGLONG
 AttributeDataLength(PNTFS_ATTR_RECORD AttrRecord)
 {
@@ -371,6 +382,7 @@ NtfsGetDataSizes(PDEVICE_EXTENSION Vcb,
                  ULONG StreamLength,
                  PULONGLONG DataSize,
                  PULONGLONG AllocatedSize,
+                 PULONGLONG TotalAllocated,
                  PULONGLONG ValidDataLength)
 {
     FIND_ATTR_CONTXT Context;
@@ -396,6 +408,8 @@ NtfsGetDataSizes(PDEVICE_EXTENSION Vcb,
                     *DataSize = Size;
                 if (AllocatedSize != NULL)
                     *AllocatedSize = AttributeAllocatedLength(Attribute);
+                if (TotalAllocated != NULL)
+                    *TotalAllocated = AttributeTotalAllocated(Attribute);
                 if (ValidDataLength != NULL)
                     *ValidDataLength = Attribute->IsNonResident ?
                                        min(Size, Attribute->NonResident.InitializedSize) : Size;
@@ -419,6 +433,8 @@ NtfsGetDataSizes(PDEVICE_EXTENSION Vcb,
                 *DataSize = Size;
             if (AllocatedSize != NULL)
                 *AllocatedSize = AttributeAllocatedLength(DataContext->pRecord);
+            if (TotalAllocated != NULL)
+                *TotalAllocated = AttributeTotalAllocated(DataContext->pRecord);
             if (ValidDataLength != NULL)
                 *ValidDataLength = DataContext->pRecord->IsNonResident ?
                                    min(Size, DataContext->pRecord->NonResident.InitializedSize) : Size;
