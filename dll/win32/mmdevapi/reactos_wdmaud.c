@@ -96,10 +96,12 @@ static WCHAR wdmaud_path[MAX_PATH];
 
 static const GUID wdmaud_category = {STATIC_KSCATEGORY_WDMAUD};
 
-static const GUID reactos_mmdevapi_guid_seed =
-{
-    0x524f5357, 0x444d, 0x4155, {0x44, 0x2d, 0x4d, 0x4d, 0x44, 0x45, 0x56, 0x00}
-};
+/* The endpoint GUID of wave device N is the DirectSound device GUID of N,
+   as on Windows, where both name the same endpoint */
+static const GUID reactos_render_guid_base =
+    {0xbd6dd71a, 0x3deb, 0x11d1, {0xb1, 0x71, 0x00, 0xc0, 0x4f, 0xc2, 0x00, 0x00}};
+static const GUID reactos_capture_guid_base =
+    {0xbd6dd71b, 0x3deb, 0x11d1, {0xb1, 0x71, 0x00, 0xc0, 0x4f, 0xc2, 0x00, 0x00}};
 
 static struct reactos_stream *stream_from_handle(stream_handle handle)
 {
@@ -245,38 +247,27 @@ static void WINAPI reactos_get_device_guid(EDataFlow flow, const char *name, GUI
     DWORD index = 0;
     EDataFlow parsed_flow = flow;
 
-    *guid = reactos_mmdevapi_guid_seed;
-
     if (!parse_device_name(name, &parsed_flow, &index))
         parsed_flow = flow;
 
-    guid->Data3 = parsed_flow == eCapture ? 0x4341 : 0x5245;
-    guid->Data4[5] = (BYTE)((index >> 8) & 0xff);
-    guid->Data4[6] = (BYTE)(index & 0xff);
-    guid->Data4[7] = parsed_flow == eCapture ? 1 : 0;
+    *guid = parsed_flow == eCapture ? reactos_capture_guid_base : reactos_render_guid_base;
+    guid->Data4[7] = (BYTE)index;
 }
 
 static BOOL WINAPI reactos_get_device_name_from_guid(GUID *guid, char **name, EDataFlow *flow)
 {
+    GUID base = *guid;
     DWORD index;
 
-    if (guid->Data1 != reactos_mmdevapi_guid_seed.Data1 ||
-        guid->Data2 != reactos_mmdevapi_guid_seed.Data2 ||
-        guid->Data4[0] != reactos_mmdevapi_guid_seed.Data4[0] ||
-        guid->Data4[1] != reactos_mmdevapi_guid_seed.Data4[1] ||
-        guid->Data4[2] != reactos_mmdevapi_guid_seed.Data4[2] ||
-        guid->Data4[3] != reactos_mmdevapi_guid_seed.Data4[3] ||
-        guid->Data4[4] != reactos_mmdevapi_guid_seed.Data4[4])
-        return FALSE;
-
-    if (guid->Data3 == 0x4341 || guid->Data4[7] == 1)
+    base.Data4[7] = 0;
+    if (IsEqualGUID(&base, &reactos_capture_guid_base))
         *flow = eCapture;
-    else if (guid->Data3 == 0x5245 || guid->Data4[7] == 0)
+    else if (IsEqualGUID(&base, &reactos_render_guid_base))
         *flow = eRender;
     else
         return FALSE;
 
-    index = ((DWORD)guid->Data4[5] << 8) | guid->Data4[6];
+    index = guid->Data4[7];
 
     *name = malloc(32);
     if (!*name)
