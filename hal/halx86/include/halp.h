@@ -310,7 +310,6 @@ HalpReleasePciDeviceForDebugging(
     IN OUT PDEBUG_DEVICE_DESCRIPTOR PciDevice
 );
 
-CODE_SEG("INIT")
 ULONG
 NTAPI
 HalpGetPciDataByOffset(
@@ -321,7 +320,6 @@ HalpGetPciDataByOffset(
     _In_ ULONG Length
 );
 
-CODE_SEG("INIT")
 ULONG
 NTAPI
 HalpSetPciDataByOffset(

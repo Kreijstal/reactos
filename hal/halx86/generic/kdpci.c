@@ -579,7 +579,8 @@ HalpSetupPciDeviceForDebugging(
     return STATUS_SUCCESS;
 }
 extern BOOLEAN HalpPCIConfigInitialized;
-CODE_SEG("INIT")
+/* The debugger transports call this long after boot (controller reinit after a power
+ * transition): it stays resident, like the HAL's other KD accessors */
 ULONG
 NTAPI
 HalpGetPciDataByOffset(
@@ -610,7 +611,6 @@ HalpGetPciDataByOffset(
     }
 }
 
-CODE_SEG("INIT")
 ULONG
 NTAPI
 HalpSetPciDataByOffset(
