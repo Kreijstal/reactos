@@ -7,10 +7,15 @@
 
 /* ARUBA_RLC_UCODE_SIZE: ARUBA_rlc.bin is 6,144 bytes of big-endian dwords */
 #define ARUBA_RLC_UCODE_DWORDS 1536u
-#define ARUBA_GATING_SAVED 20u
+#define ARUBA_GATING_SAVED 24u
 #define ARUBA_GATING_TIMEOUT 100000u /* RADEON_MAX_USEC_TIMEOUT */
 #define ARUBA_GATING_ROUNDS 3u       /* ring tests after the enable */
 #define ARUBA_GATING_IDLE 10000u     /* us of idle before each */
+
+/* Stages, each followed by its ring tests */
+#define ARUBA_GATING_STAGE_RLC 1
+#define ARUBA_GATING_STAGE_CG 2
+#define ARUBA_GATING_STAGE_PG 3
 
 /* VRAM the RLC reads (sumo_rlc_init): the save/restore list, which it also
  * saves into, and the clear state. Each starts on a page, so it is 256-byte
@@ -47,25 +52,30 @@ typedef struct
     ULONG DeviceId;         /* PCI device ID: SIMDs per SE (cayman_gpu_init) */
     ULONG Xclk;             /* reference clock, 10 kHz (r600_get_xclk) */
     ULONG Timeout;          /* SMU mutex polls of 1 us; 0 for the default */
-    ULONG Rounds, Idle;     /* ring tests after the enable, us idle before each */
+    ULONG Rounds, Idle;     /* ring tests per stage, us idle before each */
 
     /* Result */
     int RlcRunning, CgOn, PgOn;
     int RingDead;           /* CP0 failed and the undo did not bring it back */
-    ULONG RingPassed;       /* ring tests passed after an idle with gating on */
-    const char *Failure;    /* static text; NULL on success */
+    ULONG RingPassed;       /* ring tests passed after an idle, all stages */
+    const char *Failure;    /* static text; NULL if every wanted stage passed */
+    int Stage;              /* last ARUBA_GATING_STAGE_* whose ring tests passed */
+    int FailedStage;        /* the stage that failed, 0 if none */
 
     ULONG SavedCount;
     ULONG SavedOffset[ARUBA_GATING_SAVED], SavedValue[ARUBA_GATING_SAVED];
-    UCHAR SavedSmc[ARUBA_GATING_SAVED];
+    UCHAR SavedSmc[ARUBA_GATING_SAVED], SavedStage[ARUBA_GATING_SAVED];
 } ARUBA_GATING;
 
 /* Reads ARUBA_rlc.bin from Directory into G->Ucode (r600_init_microcode
  * size rule). On failure prints the one result line and sets Reported. */
 int RadeonArubaGatingLoad(ARUBA_GATING *G, ARUBA_FIRMWARE_DIRECTORY Directory);
 
-/* sumo_rlc_init and evergreen_rlc_resume, then trinity_dpm_late_enable's
- * clock and power gating, then Rounds ring tests after an idle. Any
- * failure puts back every register it changed and stops the RLC. Prints
- * one result line unless Load already did. Nonzero if gating is on. */
+/* In stages, each followed by Rounds ring tests after an idle: the RLC
+ * (sumo_rlc_init, evergreen_rlc_resume, ring 0 context interrupts), then
+ * trinity_dpm_late_enable's clock gating, then its power gating. A failed
+ * CG or PG stage is switched off and its registers put back, keeping the
+ * earlier stages; a failed RLC stage, or a ring that stays dead, undoes
+ * everything and stops the RLC. Prints one result line unless Load
+ * already did. Nonzero if CG or PG is on. */
 int RadeonArubaGatingStart(ARUBA_GATING *G, const ARUBA_GATING_IO *Io);
