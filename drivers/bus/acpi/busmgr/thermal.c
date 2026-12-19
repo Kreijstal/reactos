@@ -39,8 +39,8 @@
  *     Windows does the same; without it a laptop whose firmware leaves
  *     thermal control to the OS runs into its embedded controller's
  *     emergency power cut under sustained load (ASUS X550DP, bug 1570).
- *   - Critical shutdown (_CRT/_HOT) is only reported, never acted upon:
- *     mis-reading a trip point must never be able to shut the machine down.
+ *   - Reaching _CRT on two consecutive readings starts a critical
+ *     shutdown, as Windows does; _HOT is only recorded.
  *   - Everything runs on one dedicated PASSIVE_LEVEL system thread, so AML
  *     evaluation (which on real hardware means EC transactions that can take
  *     hundreds of milliseconds) never blocks a PnP or notify path.
@@ -50,6 +50,8 @@
  */
 
 #include <precomp.h>
+
+#include "thermal_passive.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -88,6 +90,13 @@ ACPI_MODULE_NAME		("acpi_thermal")
 #define ACPI_THERMAL_MIN_VALID		2000	/* -73.2 C */
 #define ACPI_THERMAL_MAX_VALID		4732	/* 200.0 C */
 
+/*
+ * ntoskrnl exports no Zw form of it.  From this system thread the previous
+ * mode is KernelMode, so no privilege is needed.  ShutdownPowerOff is 2.
+ */
+NTSYSAPI NTSTATUS NTAPI NtShutdownSystem(_In_ ULONG Action);
+#define ACPI_THERMAL_SHUTDOWN_POWER_OFF	2
+
 /* P_CNT (the first register of a processor's P_BLK): THT_EN, ACPI 4.7.3.5.1 */
 #define ACPI_THERMAL_PCNT_THT_EN	0x10
 
@@ -125,23 +134,12 @@ struct acpi_thermal_trip {
 	BOOLEAN			engaged;
 };
 
-/*
- * Passive cooling state of a zone.  performance is the share of full clock
- * the _PSL processors may use, in percent; 100 means "not throttled".
- */
+/* Passive cooling of a zone: the policy and the P_CNTs it drives */
 struct acpi_thermal_passive {
-	unsigned long long	temperature;	/* _PSV, deciKelvin */
-	LONG			tc1;		/* _TC1 */
-	LONG			tc2;		/* _TC2 */
-	ULONGLONG		tsp;		/* _TSP, 100ns units */
+	ACPI_THERMAL_PASSIVE_POLICY policy;
 	ULONG			pblk[ACPI_THERMAL_MAX_PBLK];
 	UINT32			pblk_count;
-	LONG			performance;
-	ULONG			duty;		/* duty value last written, 0 = off */
-	unsigned long long	last_temp;	/* T(n-1) of the equation */
-	ULONGLONG		next_sample;	/* interrupt time */
 	BOOLEAN			valid;
-	BOOLEAN			engaged;
 };
 
 struct acpi_thermal_zone {
@@ -159,7 +157,7 @@ struct acpi_thermal_zone {
 	volatile LONG		trips_dirty;	/* Notify(0x81) asked for a re-read */
 	BOOLEAN			temperature_valid;
 	BOOLEAN			read_failed;	/* _TMP failure already logged */
-	BOOLEAN			critical_logged;
+	UCHAR			critical_count;	/* consecutive readings >= _CRT */
 	BOOLEAN			notify_installed;
 	char			name[5];
 };
@@ -539,13 +537,15 @@ acpi_thermal_get_passive (
 {
 	struct acpi_thermal_passive *p = &tz->passive;
 	struct acpi_handle_list	list;
-	unsigned long long	value;
+	unsigned long long	psv, value;
+	LONG			tc1, tc2;
+	ULONGLONG		tsp;
 	UINT32			i, j;
 
 	p->valid = FALSE;
 	p->pblk_count = 0;
 
-	if (!acpi_thermal_get_temp(tz->handle, "_PSV", &p->temperature))
+	if (!acpi_thermal_get_temp(tz->handle, "_PSV", &psv))
 		return FALSE;
 
 	/* The duty field must not reach THT_EN (bit 4) */
@@ -556,15 +556,15 @@ acpi_thermal_get_passive (
 	/* _TC1, _TC2 and _TSP are required alongside _PSV */
 	if (ACPI_FAILURE(acpi_evaluate_integer(tz->handle, "_TC1", NULL, &value)))
 		return FALSE;
-	p->tc1 = (LONG)value;
+	tc1 = (LONG)value;
 	if (ACPI_FAILURE(acpi_evaluate_integer(tz->handle, "_TC2", NULL, &value)))
 		return FALSE;
-	p->tc2 = (LONG)value;
+	tc2 = (LONG)value;
 	if (ACPI_FAILURE(acpi_evaluate_integer(tz->handle, "_TSP", NULL, &value)) ||
 	    !value)
 		return FALSE;
 	/* deciseconds -> 100ns */
-	p->tsp = (ULONGLONG)((value > 0xFFFF) ? 0xFFFF : value) * 1000000ULL;
+	tsp = (ULONGLONG)((value > 0xFFFF) ? 0xFFFF : value) * 1000000ULL;
 
 	RtlZeroMemory(&list, sizeof(list));
 	if (ACPI_FAILURE(acpi_evaluate_reference(tz->handle, "_PSL", NULL, &list)))
@@ -600,7 +600,8 @@ acpi_thermal_get_passive (
 	if (!p->pblk_count)
 		return FALSE;
 
-	p->performance = 100;
+	AcpiThermalPassiveInit(&p->policy, (LONG)psv, tc1, tc2, tsp,
+		1UL << AcpiGbl_FADT.DutyWidth);
 	p->valid = TRUE;
 	return TRUE;
 }
@@ -631,87 +632,39 @@ acpi_thermal_set_duty (
 			WRITE_PORT_ULONG(port, value | ACPI_THERMAL_PCNT_THT_EN);
 		}
 	}
-
-	p->duty = (duty < steps) ? duty : 0;
 }
 
-/*
- * The ACPI passive cooling equation, evaluated once per _TSP while the zone
- * is at or above _PSV or still throttled:
- *
- *   dP [%] = _TC1 * (Tn - Tn-1) + _TC2 * (Tn - Tt)
- *
- * with Tt = _PSV and temperatures in Kelvin.  Throttling ends once the
- * performance is back at 100% and the zone is below _PSV.
- */
 static void
 acpi_thermal_passive (
 	struct acpi_thermal_zone *tz,
 	unsigned long long	temp)
 {
 	struct acpi_thermal_passive *p = &tz->passive;
-	ULONG			steps = 1UL << AcpiGbl_FADT.DutyWidth;
-	ULONGLONG		now = KeQueryInterruptTime();
-	LONG			delta, performance;
-	ULONG			duty;
+	ULONG			result;
 
-	if (!p->engaged) {
-		if (temp < p->temperature)
-			return;
+	result = AcpiThermalPassiveUpdate(&p->policy, (LONG)temp,
+		KeQueryInterruptTime());
 
-		p->engaged = TRUE;
-		p->performance = 100;
-		p->last_temp = temp;
-		p->next_sample = now;
-
+	if (result & ACPI_THERMAL_PASSIVE_ENGAGED)
 		DPRINT1("ACPI thermal: [%s] %ld.%ldC >= _PSV (%ld.%ldC), passive cooling ON\n",
 			tz->name,
 			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
-			acpi_thermal_celsius(p->temperature),
-			acpi_thermal_celsius_frac(p->temperature));
+			acpi_thermal_celsius(p->policy.Psv),
+			acpi_thermal_celsius_frac(p->policy.Psv));
+
+	if (result & ACPI_THERMAL_PASSIVE_DUTY) {
+		acpi_thermal_set_duty(p, p->policy.Duty);
+		DPRINT1("ACPI thermal: [%s] %ld.%ldC, processors at %lu/%lu clock\n",
+			tz->name,
+			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
+			p->policy.Duty ? p->policy.Duty : p->policy.Steps,
+			p->policy.Steps);
 	}
 
-	if (now < p->next_sample)
-		return;
-	p->next_sample = now + p->tsp;
-
-	/* deciKelvin in, percent out */
-	delta = (p->tc1 * ((LONG)temp - (LONG)p->last_temp) +
-		 p->tc2 * ((LONG)temp - (LONG)p->temperature)) / 10;
-	p->last_temp = temp;
-
-	performance = p->performance - delta;
-	if (performance > 100)
-		performance = 100;
-	else if (performance < (LONG)(100 / steps))
-		performance = (LONG)(100 / steps);
-	p->performance = performance;
-
-	if (performance == 100 && temp < p->temperature) {
-		if (p->duty)
-			acpi_thermal_set_duty(p, 0);
-		p->engaged = FALSE;
-
+	if (result & ACPI_THERMAL_PASSIVE_RELEASED)
 		DPRINT1("ACPI thermal: [%s] %ld.%ldC < _PSV, passive cooling OFF\n",
 			tz->name,
 			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp));
-		return;
-	}
-
-	/* Round down: never run faster than the equation allows */
-	duty = (ULONG)performance * steps / 100;
-	if (!duty)
-		duty = 1;
-	if (duty >= steps)
-		duty = 0;
-
-	if (duty != p->duty) {
-		acpi_thermal_set_duty(p, duty);
-		DPRINT1("ACPI thermal: [%s] %ld.%ldC, processors throttled to %lu/%lu\n",
-			tz->name,
-			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
-			duty ? duty : steps, steps);
-	}
 }
 
 /* --------------------------------------------------------------------------
@@ -728,9 +681,9 @@ acpi_thermal_check (
 
 	if (InterlockedExchange(&tz->trips_dirty, 0)) {
 		acpi_thermal_get_trip_points(tz, FALSE);
-		if (tz->passive.valid)
-			acpi_thermal_get_temp(tz->handle, "_PSV",
-				&tz->passive.temperature);
+		if (tz->passive.valid &&
+		    acpi_thermal_get_temp(tz->handle, "_PSV", &temp))
+			tz->passive.policy.Psv = (LONG)temp;
 		DPRINT1("ACPI thermal: [%s] trip points re-read, %u active\n",
 			tz->name, tz->active_count);
 	}
@@ -758,20 +711,30 @@ acpi_thermal_check (
 	tz->temperature_valid = TRUE;
 
 	/*
-	 * Report a crossing of _CRT once.  We deliberately do NOT shut the
-	 * machine down: a mis-parsed trip point must not be able to power
-	 * off a working system, and the hardware THERMTRIP is the real
-	 * last line of defence.
+	 * _CRT: shut down the way Windows does at a critical trip point, a
+	 * critical power action (no application is asked, volumes are still
+	 * flushed and dismounted) straight to power-off.  Past _CRT the
+	 * platform is entitled to cut power by itself (the X550DP's EC does
+	 * at about 105 C), which loses whatever the file systems had not
+	 * written.  Two consecutive readings are required so a single bogus
+	 * _TMP inside the validity window cannot power off a working system.
 	 */
-	if (tz->critical && temp >= tz->critical && !tz->critical_logged) {
-		tz->critical_logged = TRUE;
-		DPRINT1("ACPI thermal: [%s] CRITICAL temperature %ld.%ldC reached (_CRT %ldC)\n",
-			tz->name,
-			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
-			acpi_thermal_celsius(tz->critical));
+	if (tz->critical && temp >= tz->critical) {
+		if (++tz->critical_count == 1) {
+			DPRINT1("ACPI thermal: [%s] CRITICAL temperature %ld.%ldC reached (_CRT %ldC)\n",
+				tz->name,
+				acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
+				acpi_thermal_celsius(tz->critical));
+		}
+		else if (tz->critical_count == 2) {
+			DPRINT1("ACPI thermal: [%s] still %ld.%ldC >= _CRT, critical shutdown\n",
+				tz->name,
+				acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp));
+			NtShutdownSystem(ACPI_THERMAL_SHUTDOWN_POWER_OFF);
+		}
 	}
-	else if (tz->critical && temp < tz->critical) {
-		tz->critical_logged = FALSE;
+	else {
+		tz->critical_count = 0;
 	}
 
 	if (tz->passive.valid)
@@ -987,7 +950,7 @@ acpi_thermal_add (
 	DPRINT1("ACPI thermal: [%s] %u active trip(s), poll %lums, "
 		"_PSV %ldC (%u P_BLK) _HOT %ldC _CRT %ldC\n",
 		tz->name, tz->active_count, tz->poll_ms,
-		tz->passive.valid ? acpi_thermal_celsius(tz->passive.temperature) : -1,
+		tz->passive.valid ? acpi_thermal_celsius(tz->passive.policy.Psv) : -1,
 		tz->passive.pblk_count,
 		tz->hot ? acpi_thermal_celsius(tz->hot) : -1,
 		tz->critical ? acpi_thermal_celsius(tz->critical) : -1);
@@ -1081,7 +1044,7 @@ acpi_thermal_exit (void)
 	for (tz = acpi_thermal_zones; tz; tz = tz_next) {
 		tz_next = tz->next;
 		/* Unlike a fan, a throttled processor is never the safe state */
-		if (tz->passive.duty)
+		if (tz->passive.policy.Duty)
 			acpi_thermal_set_duty(&tz->passive, 0);
 		if (tz->notify_installed)
 			AcpiRemoveNotifyHandler(tz->handle, ACPI_DEVICE_NOTIFY,

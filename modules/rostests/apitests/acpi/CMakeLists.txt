@@ -4,6 +4,7 @@ include_directories(${REACTOS_SOURCE_DIR}/drivers/bus/acpi/acpica/include)
 list(APPEND SOURCE
     Bus_PDO_EvalMethod.c
     Bus_PDO_QueryResourceRequirements.c
+    Bus_ThermalPassive.c
 )
 
 add_executable(acpi_apitest ${SOURCE})
