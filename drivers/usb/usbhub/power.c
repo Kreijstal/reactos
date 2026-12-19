@@ -279,8 +279,23 @@ USBH_HubQueuePortWakeIrps(IN PUSBHUB_FDO_EXTENSION HubExtension,
 
             if (WakeIrp)
             {
-                DPRINT1("USBH_HubQueuePortWakeIrps: UNIMPLEMENTED. FIXME\n");
-                DbgBreakPoint();
+                PortExtension->PortPdoFlags &= ~USBHUB_PDO_FLAG_WAIT_WAKE;
+
+                if (IoSetCancelRoutine(WakeIrp, NULL))
+                {
+                    InsertTailList(ListIrps, &WakeIrp->Tail.Overlay.ListEntry);
+                }
+                else
+                {
+                    /* USBH_PdoWaitWakeCancel owns it now and, seeing it
+                     * taken, completes it without the pending count */
+                    if (!InterlockedDecrement(&HubExtension->PendingRequestCount))
+                    {
+                        KeSetEvent(&HubExtension->PendingRequestEvent,
+                                   EVENT_INCREMENT,
+                                   FALSE);
+                    }
+                }
             }
         }
     }
@@ -298,8 +313,10 @@ USBH_HubCompleteQueuedPortWakeIrps(IN PUSBHUB_FDO_EXTENSION HubExtension,
 
     while (!IsListEmpty(ListIrps))
     {
-        DPRINT1("USBH_HubCompleteQueuedPortWakeIrps: UNIMPLEMENTED. FIXME\n");
-        DbgBreakPoint();
+        PLIST_ENTRY Entry = RemoveHeadList(ListIrps);
+        PIRP WakeIrp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+
+        USBH_CompletePowerIrp(HubExtension, WakeIrp, NtStatus);
     }
 }
 
@@ -397,8 +414,10 @@ USBH_FdoWWIrpIoCompletion(IN PDEVICE_OBJECT DeviceObject,
 
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("USBH_FdoWWIrpIoCompletion: DbgBreakPoint() \n");
-        DbgBreakPoint();
+        /* The parent will not wake the hub (cancelled, or the controller
+         * cannot wake): no child on this hub can wake either */
+        DPRINT("USBH_FdoWWIrpIoCompletion: wake failed %lX\n", Status);
+        USBH_HubCompletePortWakeIrps(HubExtension, Status);
     }
     else
     {
@@ -843,6 +862,186 @@ USBH_FdoPower(IN PUSBHUB_FDO_EXTENSION HubExtension,
     return Status;
 }
 
+/* Cancels the hub's own wait-wake once no child on it waits for a wake */
+static
+VOID
+USBH_HubCancelWakeIfUnused(IN PUSBHUB_FDO_EXTENSION HubExtension)
+{
+    PDEVICE_OBJECT PortDevice;
+    PUSBHUB_PORT_PDO_EXTENSION PortExtension;
+    USHORT Port;
+    PIRP WakeIrp;
+    KIRQL OldIrql;
+
+    IoAcquireCancelSpinLock(&OldIrql);
+
+    for (Port = 0; Port < HubExtension->HubDescriptor->bNumberOfPorts; ++Port)
+    {
+        PortDevice = HubExtension->PortData[Port].DeviceObject;
+
+        if (PortDevice)
+        {
+            PortExtension = PortDevice->DeviceExtension;
+
+            if (PortExtension->PdoWaitWakeIrp)
+            {
+                IoReleaseCancelSpinLock(OldIrql);
+                return;
+            }
+        }
+    }
+
+    IoReleaseCancelSpinLock(OldIrql);
+
+    WakeIrp = InterlockedExchangePointer((PVOID *)&HubExtension->PendingWakeIrp, NULL);
+
+    if (WakeIrp)
+    {
+        USBH_HubCancelWakeIrp(HubExtension, WakeIrp);
+    }
+}
+
+static
+VOID
+NTAPI
+USBH_PdoWaitWakeCancel(IN PDEVICE_OBJECT Device,
+                       IN PIRP Irp)
+{
+    PUSBHUB_PORT_PDO_EXTENSION PortExtension = Device->DeviceExtension;
+    PUSBHUB_FDO_EXTENSION HubExtension = Irp->Tail.Overlay.DriverContext[0];
+
+    DPRINT("USBH_PdoWaitWakeCancel: Device - %p, Irp - %p\n", Device, Irp);
+
+    if (PortExtension->PdoWaitWakeIrp == Irp)
+    {
+        PortExtension->PdoWaitWakeIrp = NULL;
+        PortExtension->PortPdoFlags &= ~USBHUB_PDO_FLAG_WAIT_WAKE;
+        IoReleaseCancelSpinLock(Irp->CancelIrql);
+
+        USBH_CompletePowerIrp(HubExtension, Irp, STATUS_CANCELLED);
+        USBH_HubCancelWakeIfUnused(HubExtension);
+        return;
+    }
+
+    /* Whoever took it off the port already dropped the pending count */
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+
+    PoStartNextPowerIrp(Irp);
+    Irp->IoStatus.Status = STATUS_CANCELLED;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
+/*
+ * IRP_MN_WAIT_WAKE on a port PDO, as the Windows hub driver does it: only a
+ * device whose configuration has remote wakeup can wake, and only one wake
+ * IRP can wait per device. The IRP pends on the port and the hub arms its
+ * own wake on its parent; the hub completes the port's IRP when that wake
+ * fires (USBH_FdoPoRequestD0Completion) or fails.
+ */
+static
+NTSTATUS
+USBH_PdoWaitWake(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
+                 IN PIRP Irp)
+{
+    PUSBHUB_FDO_EXTENSION HubExtension = PortExtension->HubExtension;
+    KIRQL OldIrql;
+
+    if (!HubExtension ||
+        PortExtension->PortPdoFlags & USBHUB_PDO_FLAG_DELETE_PENDING ||
+        PortExtension->CurrentPowerState.DeviceState != PowerDeviceD0)
+    {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+
+    if (!(PortExtension->PortPdoFlags & USBHUB_PDO_FLAG_REMOTE_WAKEUP))
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    IoAcquireCancelSpinLock(&OldIrql);
+
+    if (PortExtension->PdoWaitWakeIrp)
+    {
+        IoReleaseCancelSpinLock(OldIrql);
+        return STATUS_DEVICE_BUSY;
+    }
+
+    Irp->Tail.Overlay.DriverContext[0] = HubExtension;
+    IoSetCancelRoutine(Irp, USBH_PdoWaitWakeCancel);
+
+    if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
+    {
+        IoReleaseCancelSpinLock(OldIrql);
+        return STATUS_CANCELLED;
+    }
+
+    InterlockedIncrement(&HubExtension->PendingRequestCount);
+    IoMarkIrpPending(Irp);
+    PortExtension->PdoWaitWakeIrp = Irp;
+    PortExtension->PortPdoFlags |= USBHUB_PDO_FLAG_WAIT_WAKE;
+
+    IoReleaseCancelSpinLock(OldIrql);
+
+    /* The device can only wake us through the hub: arm the hub too */
+    if (!(HubExtension->HubFlags & USBHUB_FDO_FLAG_PENDING_WAKE_IRP))
+    {
+        USBH_FdoSubmitWaitWakeIrp(HubExtension);
+    }
+
+    return STATUS_PENDING;
+}
+
+/*
+ * A device with a pending wait-wake has DEVICE_REMOTE_WAKEUP set before it
+ * leaves D0 and cleared again when it returns (USB 2.0 9.4.1, 9.4.9).
+ */
+static
+VOID
+USBH_PdoArmRemoteWakeup(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
+                        IN DEVICE_POWER_STATE NewState)
+{
+    struct _URB_CONTROL_FEATURE_REQUEST *Urb;
+    BOOLEAN Arm;
+    NTSTATUS Status;
+
+    if (NewState == PowerDeviceD0)
+    {
+        if (!(PortExtension->PortPdoFlags & USBHUB_PDO_FLAG_REMOTE_WAKEUP_ARMED))
+            return;
+        Arm = FALSE;
+    }
+    else
+    {
+        if (!(PortExtension->PortPdoFlags & USBHUB_PDO_FLAG_WAIT_WAKE) ||
+            PortExtension->PortPdoFlags & USBHUB_PDO_FLAG_REMOTE_WAKEUP_ARMED ||
+            PortExtension->CurrentPowerState.DeviceState != PowerDeviceD0)
+            return;
+        Arm = TRUE;
+    }
+
+    Urb = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Urb), USB_HUB_TAG);
+    if (!Urb)
+        return;
+
+    RtlZeroMemory(Urb, sizeof(*Urb));
+    Urb->Hdr.Length = sizeof(*Urb);
+    Urb->Hdr.Function = Arm ? URB_FUNCTION_SET_FEATURE_TO_DEVICE
+                            : URB_FUNCTION_CLEAR_FEATURE_TO_DEVICE;
+    Urb->FeatureSelector = USB_FEATURE_REMOTE_WAKEUP;
+
+    Status = USBH_FdoSyncSubmitUrb(PortExtension->Common.SelfDevice, (PURB)Urb);
+
+    ExFreePoolWithTag(Urb, USB_HUB_TAG);
+
+    DPRINT("USBH_PdoArmRemoteWakeup: Port %x, Arm %x, Status %lX\n",
+           PortExtension->PortNumber, Arm, Status);
+
+    if (Arm && NT_SUCCESS(Status))
+        PortExtension->PortPdoFlags |= USBHUB_PDO_FLAG_REMOTE_WAKEUP_ARMED;
+    else if (!Arm)
+        PortExtension->PortPdoFlags &= ~USBHUB_PDO_FLAG_REMOTE_WAKEUP_ARMED;
+}
+
 NTSTATUS
 NTAPI
 USBH_PdoPower(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
@@ -861,6 +1060,11 @@ USBH_PdoPower(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
     {
       case IRP_MN_WAIT_WAKE:
           DPRINT_PWR("USBHUB_PdoPower: IRP_MN_WAIT_WAKE\n");
+          Status = USBH_PdoWaitWake(PortExtension, Irp);
+          if (Status == STATUS_PENDING)
+          {
+              return Status;
+          }
           PoStartNextPowerIrp(Irp);
           break;
 
@@ -878,6 +1082,9 @@ USBH_PdoPower(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
            * the S5 D3 of FBTUSB and usbccgp at each restart (#1875) */
           if (IoStack->Parameters.Power.Type == DevicePowerState)
           {
+              USBH_PdoArmRemoteWakeup(PortExtension,
+                                      IoStack->Parameters.Power.State.DeviceState);
+
               PortExtension->CurrentPowerState.DeviceState =
                   IoStack->Parameters.Power.State.DeviceState;
 
