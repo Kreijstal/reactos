@@ -360,6 +360,37 @@ i8042ConnectMouseInterrupt(
     if (DirqlMax == PortDeviceExtension->MouseInterrupt.Dirql)
         PortDeviceExtension->HighestDIRQLInterrupt = PortDeviceExtension->MouseInterrupt.Object;
 
+    /*
+     * Both ISRs take the same spinlock, so both must run at the same
+     * SynchronizeIrql. A keyboard started before the mouse was connected at
+     * its own DIRQL; the mouse ISR could then interrupt the keyboard ISR on
+     * the same processor while it holds the lock. Reconnect the keyboard at
+     * the common SynchronizeIrql.
+     */
+    if ((PortDeviceExtension->Flags & KEYBOARD_INITIALIZED) &&
+        PortDeviceExtension->KeyboardInterrupt.Object &&
+        PortDeviceExtension->KeyboardInterrupt.Dirql < DirqlMax)
+    {
+        PI8042_KEYBOARD_EXTENSION KeyboardExtension = PortDeviceExtension->KeyboardExtension;
+
+        IoDisconnectInterrupt(PortDeviceExtension->KeyboardInterrupt.Object);
+        PortDeviceExtension->KeyboardInterrupt.Object = NULL;
+
+        Status = IoConnectInterrupt(
+            &PortDeviceExtension->KeyboardInterrupt.Object,
+            i8042KbdInterruptService,
+            KeyboardExtension, &PortDeviceExtension->SpinLock,
+            PortDeviceExtension->KeyboardInterrupt.Vector, PortDeviceExtension->KeyboardInterrupt.Dirql, DirqlMax,
+            PortDeviceExtension->KeyboardInterrupt.InterruptMode, PortDeviceExtension->KeyboardInterrupt.ShareInterrupt,
+            PortDeviceExtension->KeyboardInterrupt.Affinity, FALSE);
+        if (!NT_SUCCESS(Status))
+        {
+            WARN_(I8042PRT, "Reconnecting the keyboard interrupt failed with status 0x%08x\n", Status);
+            PortDeviceExtension->KeyboardInterrupt.Object = NULL;
+            PortDeviceExtension->Flags &= ~KEYBOARD_INITIALIZED;
+        }
+    }
+
     PortDeviceExtension->Flags |= MOUSE_INITIALIZED;
     Status = STATUS_SUCCESS;
 
