@@ -35,6 +35,22 @@
 
 #if defined(_WIN32)
 
+#ifdef __REACTOS__
+
+/* ReactOS: msvcrt's strerror uses a per-thread buffer, and its strerror_s
+ * is not there before NT 6.0 */
+int
+k5_strerror_r(int errnum, char *buf, size_t buflen)
+{
+    if (strlcpy(buf, strerror(errnum), buflen) >= buflen) {
+        errno = ERANGE;
+        return -1;
+    }
+    return 0;
+}
+
+#else
+
 /* Implement strerror_r in terms of strerror_s. */
 int
 k5_strerror_r(int errnum, char *buf, size_t buflen)
@@ -48,6 +64,8 @@ k5_strerror_r(int errnum, char *buf, size_t buflen)
     }
     return 0;
 }
+
+#endif /* __REACTOS__ */
 
 #elif !defined(HAVE_STRERROR_R)
 

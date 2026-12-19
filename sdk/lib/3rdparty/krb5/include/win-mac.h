@@ -223,7 +223,13 @@ typedef _W64 int         ssize_t;
 #endif
 
 /* Windows has its own name for reentrant strtok. */
+#ifdef __REACTOS__
+/* ReactOS: msvcrt exports strtok_s/strerror_s only from NT 6.0 on */
+char *krb5int_strtok_r(char *str, const char *delim, char **context);
+#define strtok_r krb5int_strtok_r
+#else
 #define strtok_r strtok_s
+#endif
 
 HINSTANCE get_lib_instance(void);
 
