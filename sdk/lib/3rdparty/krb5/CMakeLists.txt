@@ -466,6 +466,7 @@ list(APPEND SOURCE
     reactos/krb5_err.c
     reactos/kv5m_err.c
     reactos/prof_err.c
+    reactos/rc_memory.c
     reactos/win_glue.c
     util/et/com_err.c
     util/et/error_message.c

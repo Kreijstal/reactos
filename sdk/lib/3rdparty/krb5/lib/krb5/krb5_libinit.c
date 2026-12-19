@@ -11,6 +11,10 @@
 #include "cc-int.h"
 #include "kt-int.h"
 #include "os-proto.h"
+#ifdef __REACTOS__
+int krb5int_rc_memory_initialize(void);
+void krb5int_rc_memory_finalize(void);
+#endif
 
 /*
  * Initialize the Kerberos v5 library.
@@ -50,6 +54,11 @@ int krb5int_lib_init(void)
     err = k5_mutex_finish_init(&krb5int_us_time_mutex);
     if (err)
         return err;
+#ifdef __REACTOS__
+    err = krb5int_rc_memory_initialize();
+    if (err)
+        return err;
+#endif
 
     return 0;
 }
@@ -78,6 +87,9 @@ void krb5int_lib_fini(void)
 #endif
 
     k5_mutex_destroy(&krb5int_us_time_mutex);
+#ifdef __REACTOS__
+    krb5int_rc_memory_finalize();
+#endif
 
     krb5int_cc_finalize();
 #ifndef LEAN_CLIENT
