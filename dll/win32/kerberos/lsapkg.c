@@ -51,9 +51,12 @@ static CRITICAL_SECTION KerbLock;
 typedef struct _KERB_HANDLE
 {
     struct list Entry;
-    LSA_SEC_HANDLE Handle;
+    LSA_SEC_HANDLE Handle;      /* what the front end holds */
+    LSA_SEC_HANDLE Package;     /* the package's handle; 0 while deferred */
     ULONG ProcessId;
     BOOL IsContext;
+    BOOL Deferred;              /* default credentials not acquired yet */
+    ULONG CredentialUse;
     WCHAR Realm[256];
 } KERB_HANDLE;
 
@@ -408,7 +411,7 @@ KerbAddHandle(LSA_SEC_HANDLE Handle, BOOL IsContext, const WCHAR *Realm)
         return TRUE;
     if (!(Entry = calloc(1, sizeof(*Entry))))
         return FALSE;
-    Entry->Handle = Handle;
+    Entry->Handle = Entry->Package = Handle;
     Entry->IsContext = IsContext;
     Entry->ProcessId = KerbCall.ProcessId;
     if (Realm)
@@ -431,6 +434,7 @@ typedef struct _KERB_SSP_CALL
     const KERB_SSP_REQUEST *Request;
     ULONG RequestLength;
     SecBuffer InBuffers[KERB_SSP_MAX_BUFFERS];
+    PVOID InBytes[KERB_SSP_MAX_BUFFERS];    /* what InBuffers had before the call */
     SecBufferDesc InDesc;
     UNICODE_STRING Target;
     SEC_WINNT_AUTH_IDENTITY_W Identity;
@@ -485,7 +489,7 @@ KerbGetBuffers(KERB_SSP_CALL *Call)
             return SEC_E_INVALID_TOKEN;
         Call->InBuffers[i].BufferType = Buffer->BufferType;
         Call->InBuffers[i].cbBuffer = Buffer->Length;
-        Call->InBuffers[i].pvBuffer = malloc(max(Buffer->Length, 1));
+        Call->InBuffers[i].pvBuffer = Call->InBytes[i] = malloc(max(Buffer->Length, 1));
         if (!Call->InBuffers[i].pvBuffer)
             return SEC_E_INSUFFICIENT_MEMORY;
         memcpy(Call->InBuffers[i].pvBuffer, Bytes, Buffer->Length);
@@ -501,8 +505,9 @@ KerbFreeBuffers(KERB_SSP_CALL *Call)
 {
     ULONG i;
 
-    for (i = 0; i < Call->InDesc.cBuffers; i++)
-        free(Call->InBuffers[i].pvBuffer);
+    /* not InBuffers: unsealing a stream points its data buffer into it */
+    for (i = 0; i < KERB_SSP_MAX_BUFFERS; i++)
+        free(Call->InBytes[i]);
 }
 
 static NTSTATUS
@@ -621,6 +626,24 @@ KerbSspAcquire(KERB_SSP_CALL *Call)
     Status = KerbTable->SpAcquireCredentialsHandle(Call->Target.Length ? &Call->Target : NULL,
                                                    Request->Flags, &KerbCall.LogonId, AuthData,
                                                    NULL, NULL, &Credential, &Expiry);
+    if (Status == SEC_E_NO_CREDENTIALS && !Request->HaveIdentity && !Call->Target.Length &&
+        (Request->Flags & SECPKG_CRED_OUTBOUND))
+    {
+        KERB_HANDLE *Entry;
+
+        /* As on Windows, the logon session's credentials can be acquired
+         * before it has a TGT: they are looked for when first used */
+        if (!(Entry = calloc(1, sizeof(*Entry))))
+            return SEC_E_INSUFFICIENT_MEMORY;
+        Entry->Handle = (LSA_SEC_HANDLE)Entry;
+        Entry->ProcessId = KerbCall.ProcessId;
+        Entry->Deferred = TRUE;
+        Entry->CredentialUse = Request->Flags;
+        list_add_tail(&KerbHandles, &Entry->Entry);
+        Call->Response.Credential = Entry->Handle;
+        Call->Response.Expiry = MAXLONGLONG;
+        return SEC_E_OK;
+    }
     if (Status == SEC_E_OK)
     {
         if (!KerbAddHandle(Credential, FALSE, KerbCall.RealmHint))
@@ -634,6 +657,22 @@ KerbSspAcquire(KERB_SSP_CALL *Call)
     return Status;
 }
 
+/* The default credentials of a deferred handle */
+static NTSTATUS
+KerbResolveCredential(KERB_HANDLE *Credential)
+{
+    TimeStamp Expiry;
+    NTSTATUS Status;
+
+    if (!Credential->Deferred)
+        return SEC_E_OK;
+    Status = KerbTable->SpAcquireCredentialsHandle(NULL, Credential->CredentialUse, &KerbCall.LogonId, NULL,
+                                                   NULL, NULL, &Credential->Package, &Expiry);
+    if (Status == SEC_E_OK)
+        Credential->Deferred = FALSE;
+    return Status;
+}
+
 static NTSTATUS
 KerbSspFree(KERB_SSP_CALL *Call)
 {
@@ -642,7 +681,7 @@ KerbSspFree(KERB_SSP_CALL *Call)
 
     if (!Handle)
         return SEC_E_INVALID_HANDLE;
-    Status = KerbTable->FreeCredentialsHandle(Handle->Handle);
+    Status = Handle->Deferred ? SEC_E_OK : KerbTable->FreeCredentialsHandle(Handle->Package);
     KerbRemoveHandle(Handle);
     return Status;
 }
@@ -666,6 +705,8 @@ KerbSspContext(KERB_SSP_CALL *Call, BOOL Accept)
         return SEC_E_INVALID_HANDLE;
     if (!KerbGetString(Call, &Request->Target, &Call->Target))
         return SEC_E_INVALID_TOKEN;
+    if (Credential && (Status = KerbResolveCredential(Credential)) != SEC_E_OK)
+        return Status;
     if ((Status = KerbGetBuffers(Call)) != SEC_E_OK)
         return Status;
     if (Credential && Credential->Realm[0])
@@ -682,13 +723,13 @@ KerbSspContext(KERB_SSP_CALL *Call, BOOL Accept)
     OutDesc.pBuffers = &OutBuffer;
 
     if (Accept)
-        Status = KerbTable->AcceptLsaModeContext(Credential ? Credential->Handle : 0,
+        Status = KerbTable->AcceptLsaModeContext(Credential ? Credential->Package : 0,
                                                  Context ? Context->Handle : 0,
                                                  Call->InDesc.cBuffers ? &Call->InDesc : NULL,
                                                  ContextReq, SECURITY_NATIVE_DREP, &NewContext,
                                                  &OutDesc, &Attributes, &Expiry, &Mapped, &ContextData);
     else
-        Status = KerbTable->InitLsaModeContext(Credential ? Credential->Handle : 0,
+        Status = KerbTable->InitLsaModeContext(Credential ? Credential->Package : 0,
                                                Context ? Context->Handle : 0,
                                                Call->Target.Length ? &Call->Target : NULL,
                                                ContextReq, SECURITY_NATIVE_DREP,
