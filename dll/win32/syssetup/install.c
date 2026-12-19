@@ -126,6 +126,14 @@ CreateLiveTempRamDisk(VOID)
     }
     DPRINT1("LiveCD temp RAM disk ready at R:\\Temp\n");
 
+    /* The event logs of the LiveCD live on the RAM disk (see livecd.inf) */
+    if (!CreateDirectoryW(L"R:\\System32", NULL) ||
+        !CreateDirectoryW(L"R:\\System32\\winevt", NULL) ||
+        !CreateDirectoryW(L"R:\\System32\\winevt\\Logs", NULL))
+    {
+        DPRINT1("Cannot create the LiveCD event log directory (Error %lu)\n", GetLastError());
+    }
+
     /* The desktop of the LiveCD user is an empty folder on the read-only
      * boot medium (the shared items are in the Public desktop): like the
      * writable X: drive of Windows PE, keep it on the RAM disk instead,
@@ -1373,6 +1381,9 @@ InstallLiveCD(VOID)
 
     if (!CreateLiveTempRamDisk())
         DPRINT1("LiveCD is continuing without a writable temporary directory\n");
+
+    /* The event logs are on the RAM disk, so the service starts only now */
+    SetupStartService(L"EventLog", FALSE);
 
     /* Answer file settings come before the network starts with the
      * computer name, and before the shell runs the logon commands */

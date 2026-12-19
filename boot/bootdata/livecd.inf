@@ -18,6 +18,14 @@ HKCU,"Keyboard Layout\Toggle","Hotkey",0x00000000,"1"
 HKCU,"Keyboard Layout\Toggle","Language Hotkey",0x00000000,"1"
 HKCU,"Keyboard Layout\Toggle","Layout Hotkey",0x00000000,"2"
 
+; Event log: the system root is the read-only boot medium. Like the writable
+; X: of Windows PE (X:\Windows\System32\winevt\Logs), keep the logs on the
+; RAM disk; syssetup starts the service once the RAM disk exists.
+HKLM,"SYSTEM\CurrentControlSet\Services\EventLog","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\EventLog\Application","File",0x00020000,"R:\System32\winevt\Logs\AppEvent.Evt"
+HKLM,"SYSTEM\CurrentControlSet\Services\EventLog\Security","File",0x00020000,"R:\System32\winevt\Logs\SecEvent.Evt"
+HKLM,"SYSTEM\CurrentControlSet\Services\EventLog\System","File",0x00020000,"R:\System32\winevt\Logs\SysEvent.Evt"
+
 ; Cdrom class driver
 HKLM,"SYSTEM\CurrentControlSet\Services\Cdrom","Start",0x00010001,0x00000000
 
