@@ -30,6 +30,7 @@ ULONG g_CpuFeatures;
 
 #define CPU_FEATURE_VMX 0x01
 #define CPU_FEATURE_HV 0x02
+#define CPU_FEATURE_HYPERV 0x04
 
 typedef void (*PFUNC)(void);
 
@@ -43,6 +44,7 @@ typedef void (*PFUNC)(void);
 
 #define FL_VMX 0x20
 #define FL_HV 0x40
+#define FL_HYPERV 0x80
 
 #define FL_PRIV 0x100
 #define FL_ACC 0x200
@@ -114,6 +116,29 @@ DetermineCpuFeatures(void)
     if (CpuInfo[2] & (1 << 31)) Features |= CPU_FEATURE_HV;
     trace("CPUID 1: 0x%x, 0x%x, 0x%x, 0x%x\n", CpuInfo[0], CpuInfo[1], CpuInfo[2], CpuInfo[3]);
 
+    /* A VMX instruction in a guest exits to the hypervisor, which decides
+       what the guest sees. VMCALL is a hypercall under any of them. For the
+       others, Hyper-V gives an access violation, while KVM without nested
+       VMX for the guest injects #UD, an illegal instruction, like bare metal
+       outside VMX operation. */
+    if (Features & CPU_FEATURE_HV)
+    {
+        union
+        {
+            INT Ints[3];
+            CHAR String[13];
+        } HvVendor;
+
+        __cpuid(CpuInfo, 0x40000000);
+        HvVendor.Ints[0] = CpuInfo[1];
+        HvVendor.Ints[1] = CpuInfo[2];
+        HvVendor.Ints[2] = CpuInfo[3];
+        HvVendor.String[12] = 0;
+        trace("Hypervisor: %s\n", HvVendor.String);
+        if (strcmp(HvVendor.String, "Microsoft Hv") == 0)
+            Features |= CPU_FEATURE_HYPERV;
+    }
+
     g_CpuFeatures = Features;
 }
 
@@ -144,16 +169,16 @@ TEST_ENTRY TestEntries[] =
     { __LINE__, { 0x0F, 0x32, 0xC3 }, 0, FL_ANY | FL_PRIV }, // RDMSR
     { __LINE__, { 0x0F, 0x33, 0xC3 }, 0, FL_ANY | FL_PRIV }, // RDPMC
     { __LINE__, { 0x0F, 0x35, 0xC3 }, 0, FL_ANY | FL_PRIV }, // SYSEXIT
-    { __LINE__, { 0x0F, 0x78, 0xC8, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC }, // VMREAD EAX, ECX
-    { __LINE__, { 0x0F, 0x79, 0xC1, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC }, // VMWRITE EAX, ECX
+    { __LINE__, { 0x0F, 0x78, 0xC8, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC }, // VMREAD EAX, ECX
+    { __LINE__, { 0x0F, 0x79, 0xC1, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC }, // VMWRITE EAX, ECX
     { __LINE__, { 0x0F, 0x00, 0x10, 0xC3 }, 0, FL_ANY | FL_PRIV },  // LLDT WORD PTR [EAX]
     { __LINE__, { 0x0F, 0x00, 0x50, 0x00, 0xC3 }, 0, FL_ANY | FL_PRIV },  // LLDT WORD PTR [EAX + 0x00]
     { __LINE__, { 0x0F, 0x00, 0x18, 0xC3 }, 0, FL_ANY | FL_PRIV },  // LTR WORD PTR [EAX]
     { __LINE__, { 0x0F, 0x00, 0x58, 0x00, 0xC3 }, 0, FL_ANY | FL_PRIV },  // LTR WORD PTR [EAX + 0x00]
     { __LINE__, { 0x0F, 0x01, 0xC1, 0xC3 }, 0, FL_INTEL | FL_HV },  // VMCALL
-    { __LINE__, { 0x0F, 0x01, 0xC2, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC },  // VMLAUNCH
-    { __LINE__, { 0x0F, 0x01, 0xC3, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC },  // VMRESUME
-    { __LINE__, { 0x0F, 0x01, 0xC4, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC },  // VMXOFF
+    { __LINE__, { 0x0F, 0x01, 0xC2, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC },  // VMLAUNCH
+    { __LINE__, { 0x0F, 0x01, 0xC3, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC },  // VMRESUME
+    { __LINE__, { 0x0F, 0x01, 0xC4, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC },  // VMXOFF
     { __LINE__, { 0x0F, 0x01, 0xC8, 0xC3 }, 0, FL_INVALID },  // MONITOR
     { __LINE__, { 0x0F, 0x01, 0xC9, 0xC3 }, 0, FL_INVALID },  // MWAIT
     // { __LINE__, { 0x0F, 0x01, 0xD1, 0xC3 }, 0, FL_ANY | FL_PRIV },  // XSETBV FIXME: privileged or access violation?
@@ -166,10 +191,10 @@ TEST_ENTRY TestEntries[] =
 #ifdef _M_AMD64 // Gives access violation on Test WHS for some reason
     { __LINE__, { 0x0F, 0x01, 0x38, 0xC3 }, 0, FL_ANY | FL_PRIV },  // INVLPG [EAX]
 #endif
-    { __LINE__, { 0x66, 0x0F, 0x38, 0x80, 0x01, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC }, // INVEPT EAX,OWORD PTR [ECX]
-    { __LINE__, { 0x66, 0x0F, 0x38, 0x81, 0x01, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC }, // INVVPID EAX,OWORD PTR [ECX]
-    { __LINE__, { 0x0F, 0xC7, 0x31, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC }, // VMPTRLD QWORD PTR [ECX]
-    { __LINE__, { 0x66, 0x0F, 0xC7, 0x31, 0xC3 }, 0, FL_INTEL | FL_HV | FL_ACC }, // VMCLEAR QWORD PTR [ECX]
+    { __LINE__, { 0x66, 0x0F, 0x38, 0x80, 0x01, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC }, // INVEPT EAX,OWORD PTR [ECX]
+    { __LINE__, { 0x66, 0x0F, 0x38, 0x81, 0x01, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC }, // INVVPID EAX,OWORD PTR [ECX]
+    { __LINE__, { 0x0F, 0xC7, 0x31, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC }, // VMPTRLD QWORD PTR [ECX]
+    { __LINE__, { 0x66, 0x0F, 0xC7, 0x31, 0xC3 }, 0, FL_INTEL | FL_HYPERV | FL_ACC }, // VMCLEAR QWORD PTR [ECX]
     { __LINE__, { 0xF3, 0x0F, 0xC7, 0x31, 0xC3 }, 0, FL_INVALID }, // VMXON QWORD PTR [ECX]
     { __LINE__, { 0x0F, 0xC7, 0xE0, 0xC3 }, 0, FL_INVALID }, // VMPTRST
 
@@ -249,7 +274,8 @@ void Test_SingleInstruction(
         ExpectedStatus = STATUS_ILLEGAL_INSTRUCTION;
     }
     else if (((Flags & FL_VMX) && !(g_CpuFeatures & CPU_FEATURE_VMX)) ||
-             ((Flags & FL_HV) && !(g_CpuFeatures & CPU_FEATURE_HV)))
+             ((Flags & FL_HV) && !(g_CpuFeatures & CPU_FEATURE_HV)) ||
+             ((Flags & FL_HYPERV) && !(g_CpuFeatures & CPU_FEATURE_HYPERV)))
     {
         ExpectedStatus = STATUS_ILLEGAL_INSTRUCTION;
     }
