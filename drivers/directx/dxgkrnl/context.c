@@ -432,6 +432,7 @@ DxgkpDestroyContextNoLock(
 
     Adapter = Context->Device->Adapter;
 
+    DxgkKmRenderRelease(Adapter, Context);
     DxgkpFreeContextUserBuffers(Context);
 
     DXGKRNL_TRACE("DxgkpDestroyContextNoLock: Context %p hMiniport %p\n",
@@ -853,6 +854,7 @@ DxgkCreateContext(
         }
 
         Context->hMiniportContext = CreateContextArg.hContext;
+        Context->ContextInfo = CreateContextArg.ContextInfo;
 
         DXGKRNL_TRACE("DxgkCreateContext: miniport ctx %p "
                       "DmaBufferSize=%u AllocationListSize=%u "

@@ -4,7 +4,7 @@
  * PURPOSE:     GPU command buffer / DMA submission
  * COPYRIGHT:   Copyright 2024-2026 ReactOS WDDM Team
  *
- * DxgkRender — command buffer submission (stub for DOD, future dxgmms1).
+ * DxgkRender — command buffer submission (DxgkDdiRender path in kmpresent.c).
  * DxgkPresent — present surface to display via the present queue.
  *
  * The present path validates parameters, builds a DXGKRNL_PRESENT_ENTRY
@@ -128,50 +128,49 @@ NTAPI
 DxgkRender(
     _Inout_ D3DKMT_RENDER *pRender)
 {
+    PDXGKRNL_ADAPTER Adapter = NULL;
     PDXGKRNL_CONTEXT Context;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     PAGED_CODE();
 
     if (pRender == NULL)
         return STATUS_INVALID_PARAMETER;
 
-    {
-        PDXGKRNL_ADAPTER Adapter = NULL;
+    if (pRender->hContext == 0)
+        return STATUS_INVALID_HANDLE;
 
-        if (pRender->hContext == 0)
-            return STATUS_INVALID_HANDLE;
-
-        Context = DxgkLookupContextByHandle(pRender->hContext,
-                                            &Adapter,
-                                            NULL);
-        if (Context == NULL || Adapter == NULL)
-            return STATUS_INVALID_HANDLE;
-
-        if ((Adapter->MiniportContext == NULL ||
-             !Adapter->MiniportContext->IsDisplayOnlyDriver) &&
-            pRender->CommandLength != 0)
-        {
-            return STATUS_NOT_SUPPORTED;
-        }
-    }
+    Context = DxgkLookupContextByHandle(pRender->hContext, &Adapter, NULL);
+    if (Context == NULL || Adapter == NULL)
+        return STATUS_INVALID_HANDLE;
 
     if (pRender->Flags.RenderKm || pRender->Flags.RenderKmReadback)
-    {
         return STATUS_NOT_SUPPORTED;
-    }
 
-    DXGKRNL_TRACE("DxgkRender: hDevice=0x%X hContext=0x%X CmdBufSize=%u\n",
-                  pRender->hDevice,
+    DXGKRNL_TRACE("DxgkRender: hContext=0x%X CmdBufSize=%u alloc=%u patch=%u\n",
                   pRender->hContext,
-                  pRender->CommandLength);
+                  pRender->CommandLength,
+                  pRender->AllocationCount,
+                  pRender->PatchLocationCount);
 
     /*
-     * Nothing is submitted (display-only adapters have no command stream;
-     * see the NOT_SUPPORTED above for the rest).  Like Windows, hand the
-     * user-mode driver the buffers for its next submission: the context's
-     * own, which nothing references once this returns.
-     *
-     * TODO (Priority 3): Route through dxgmms1 scheduler for real GPU work.
+     * A display-only adapter has no command stream: nothing is submitted.
+     * A full WDDM adapter translates the command buffer through
+     * DxgkDdiRender and runs it (kmpresent.c).
+     */
+    if (Adapter->MiniportContext != NULL &&
+        !Adapter->MiniportContext->IsDisplayOnlyDriver &&
+        pRender->CommandLength != 0)
+    {
+        Status = DxgkKmRender(Adapter, Context, pRender);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    /*
+     * Like Windows, hand the user-mode driver the buffers for its next
+     * submission: the context's own, which nothing references once the
+     * submission above has completed.
      */
     pRender->pNewCommandBuffer = Context->pCommandBuffer;
     pRender->NewCommandBufferSize = Context->CommandBufferSize;
@@ -179,6 +178,7 @@ DxgkRender(
     pRender->NewAllocationListSize = Context->AllocationListSize;
     pRender->pNewPatchLocationList = Context->pPatchLocationList;
     pRender->NewPatchLocationListSize = Context->PatchLocationListSize;
+    pRender->QueuedBufferCount = 0;
 
     return STATUS_SUCCESS;
 }

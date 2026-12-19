@@ -850,6 +850,14 @@ struct _DXGKRNL_CONTEXT
     UINT                        PatchLocationListSize;
 
     /*
+     * What DxgkDdiCreateContext reported, and the kernel DMA buffer and
+     * lists D3DKMTRender submits through (kmpresent.c, created on the
+     * first render).
+     */
+    DXGK_CONTEXTINFO            ContextInfo;
+    PVOID                       KmRender;
+
+    /*
      * Linkage in Device->ContextListHead.
      * Protected by Device->DeviceMutex.
      */
@@ -1759,6 +1767,19 @@ NTSTATUS
 DxgkKmPresentShadow(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_ const RECT      *DirtyRect);
+
+/* D3DKMTRender on a full WDDM adapter: Render, Patch, SubmitCommand. */
+NTSTATUS
+DxgkKmRender(
+    _In_    PDXGKRNL_ADAPTER Adapter,
+    _In_    PDXGKRNL_CONTEXT Context,
+    _Inout_ D3DKMT_RENDER   *pRender);
+
+/* Frees what DxgkKmRender kept for Context; before DxgkDdiDestroyContext. */
+VOID
+DxgkKmRenderRelease(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKRNL_CONTEXT Context);
 
 /*
  * D3DKMT stubs.

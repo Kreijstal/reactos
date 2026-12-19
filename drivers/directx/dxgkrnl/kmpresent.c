@@ -91,6 +91,9 @@ typedef struct _DXGK_KM_PRESENT
     /* Serialises Patch + SubmitCommand so fences reach the node in order. */
     FAST_MUTEX                  SubmitMutex;
 
+    /* Serialises D3DKMTRender submissions (each waits for its fence). */
+    FAST_MUTEX                  RenderMutex;
+
     /* Paging: one paging buffer, one operation at a time. */
     FAST_MUTEX                  PagingMutex;
     DXGKVMM_KERNEL_BUFFER       PagingBuffer;
@@ -100,6 +103,7 @@ typedef struct _DXGK_KM_PRESENT
     BOOLEAN                     PagingBufferReady;
     BOOLEAN                     PagingBroken;
     LONG                        PagingLogCount;
+    LONG                        RenderLogCount;
 
     /*
      * A fence that never retired leaves its buffers owned by the GPU: they
@@ -131,6 +135,25 @@ typedef struct _DXGK_KM_PRESENT
     LONG                        DeferredCount;
     ULONG                       ConsecutiveDeferrals;
 } DXGK_KM_PRESENT, *PDXGK_KM_PRESENT;
+
+/*
+ * Kernel side of a user context (DXGKRNL_CONTEXT.KmRender): the GPU DMA
+ * buffer DxgkDdiRender writes into, and the kernel copies of what the
+ * user-mode driver hands to D3DKMTRender.
+ */
+typedef struct _DXGK_KM_RENDER
+{
+    DXGKVMM_KERNEL_BUFFER       Dma;
+    PVOID                       DmaPrivate;
+    UINT                        DmaPrivateSize;
+    D3DDDI_PATCHLOCATIONLIST   *PatchOut;
+    UINT                        PatchOutSize;
+    PVOID                       Command;
+    D3DDDI_ALLOCATIONLIST      *UserAllocationList;
+    DXGK_ALLOCATIONLIST        *AllocationList;
+    HANDLE                     *OpenList;
+    D3DDDI_PATCHLOCATIONLIST   *PatchIn;
+} DXGK_KM_RENDER, *PDXGK_KM_RENDER;
 
 /* HELPERS ********************************************************************/
 
@@ -273,16 +296,25 @@ DxgkpKmWaitFence(
     return STATUS_IO_TIMEOUT;
 }
 
+/* What a DMA buffer carries: selects the Patch/SubmitCommand flags. */
+typedef enum _DXGK_KM_SUBMIT_KIND
+{
+    DxgkKmSubmitRender,
+    DxgkKmSubmitPaging,
+    DxgkKmSubmitPresent
+} DXGK_KM_SUBMIT_KIND;
+
 /*
- * Patch + SubmitCommand of one DMA buffer on Ctx.  Windows patches every
- * buffer (paging buffers with Flags.Paging) and submits at DISPATCH_LEVEL
- * (DXGKDDI_SUBMITCOMMAND is _IRQL_requires_(DISPATCH_LEVEL)).
+ * Patch + SubmitCommand of one DMA buffer on the miniport context hContext.
+ * Windows patches every buffer (paging buffers with Flags.Paging) and
+ * submits at DISPATCH_LEVEL (DXGKDDI_SUBMITCOMMAND is
+ * _IRQL_requires_(DISPATCH_LEVEL)).
  */
 static NTSTATUS
 DxgkpKmSubmit(
     _In_  PDXGKRNL_ADAPTER             Adapter,
     _In_  PDXGK_KM_PRESENT             Km,
-    _In_  PDXGK_KM_CONTEXT             Ctx,
+    _In_  HANDLE                       hContext,
     _In_  PDXGKVMM_KERNEL_BUFFER       Dma,
     _In_  UINT                         DmaUsed,
     _In_opt_ PVOID                     Private,
@@ -293,11 +325,14 @@ DxgkpKmSubmit(
     _In_opt_ CONST D3DDDI_PATCHLOCATIONLIST *PatchList,
     _In_  UINT                         PatchListSize,
     _In_  UINT                         PatchCount,
-    _In_  BOOLEAN                      Paging,
+    _In_  DXGK_KM_SUBMIT_KIND          Kind,
     _Out_ PULONG                       OutFence)
 {
+    static const PCSTR KindName[] = { "render", "paging", "present" };
     DXGKARG_PATCH PatchArgs;
     DXGKARG_SUBMITCOMMAND SubmitArgs;
+    BOOLEAN Paging = (Kind == DxgkKmSubmitPaging);
+    BOOLEAN Present = (Kind == DxgkKmSubmitPresent);
     ULONG Fence;
     KIRQL OldIrql;
     NTSTATUS Status;
@@ -311,7 +346,7 @@ DxgkpKmSubmit(
     Fence = DxgkAllocateSubmissionFenceId(Adapter);
 
     RtlZeroMemory(&PatchArgs, sizeof(PatchArgs));
-    PatchArgs.hContext = Ctx->Context.hMiniportContext;
+    PatchArgs.hContext = hContext;
     PatchArgs.DmaBufferSegmentId = Dma->SegmentId;
     PatchArgs.DmaBufferPhysicalAddress = Dma->GpuAddress;
     PatchArgs.pDmaBuffer = Dma->CpuVa;
@@ -331,7 +366,7 @@ DxgkpKmSubmit(
     PatchArgs.SubmissionFenceId = Fence;
     PatchArgs.Flags.Value = 0;
     PatchArgs.Flags.Paging = Paging ? 1 : 0;
-    PatchArgs.Flags.Present = Paging ? 0 : 1;
+    PatchArgs.Flags.Present = Present ? 1 : 0;
     PatchArgs.EngineOrdinal = 0;
 
     Status = Adapter->MiniportContext->InitData.s.DxgkDdiPatch(
@@ -341,12 +376,12 @@ DxgkpKmSubmit(
     {
         DxgkpKmUnlock(&Km->SubmitMutex);
         DXGKRNL_WARN("KmPresent: DxgkDdiPatch(%s) failed 0x%08lX\n",
-                     Paging ? "paging" : "present", Status);
+                     KindName[Kind], Status);
         return Status;
     }
 
     RtlZeroMemory(&SubmitArgs, sizeof(SubmitArgs));
-    SubmitArgs.hContext = Ctx->Context.hMiniportContext;
+    SubmitArgs.hContext = hContext;
     SubmitArgs.DmaBufferSegmentId = Dma->SegmentId;
     SubmitArgs.DmaBufferPhysicalAddress = Dma->GpuAddress;
     SubmitArgs.DmaBufferSize = (UINT)Dma->Size;
@@ -361,7 +396,7 @@ DxgkpKmSubmit(
     SubmitArgs.FlipInterval = D3DDDI_FLIPINTERVAL_IMMEDIATE;
     SubmitArgs.Flags.Value = 0;
     SubmitArgs.Flags.Paging = Paging ? 1 : 0;
-    SubmitArgs.Flags.Present = Paging ? 0 : 1;
+    SubmitArgs.Flags.Present = Present ? 1 : 0;
     SubmitArgs.EngineOrdinal = 0;
     SubmitArgs.NodeOrdinal = 0;
 
@@ -376,7 +411,7 @@ DxgkpKmSubmit(
     if (!NT_SUCCESS(Status))
     {
         DXGKRNL_WARN("KmPresent: DxgkDdiSubmitCommand(%s) failed 0x%08lX\n",
-                     Paging ? "paging" : "present", Status);
+                     KindName[Kind], Status);
         return Status;
     }
 
@@ -599,9 +634,11 @@ DxgkKmExecutePagingOperation(
         }
         else
         {
-            Status = DxgkpKmSubmit(Adapter, Km, &Km->System, &Km->PagingBuffer,
+            Status = DxgkpKmSubmit(Adapter, Km, Km->System.Context.hMiniportContext,
+                                   &Km->PagingBuffer,
                                    Used, Km->PagingPrivate, Km->PagingPrivateSize,
-                                   PrivateUsed, NULL, 0, NULL, 0, 0, TRUE, &Fence);
+                                   PrivateUsed, NULL, 0, NULL, 0, 0,
+                                   DxgkKmSubmitPaging, &Fence);
             if (NT_SUCCESS(Status))
             {
                 Status = DxgkpKmWaitFence(Adapter, Km, Fence, "paging");
@@ -657,6 +694,7 @@ DxgkKmPresentInitialize(
         return;
 
     ExInitializeFastMutex(&Km->SubmitMutex);
+    ExInitializeFastMutex(&Km->RenderMutex);
     ExInitializeFastMutex(&Km->PagingMutex);
 
     Km->BootstrapScratch = ExAllocatePoolZero(NonPagedPool,
@@ -760,7 +798,8 @@ DxgkKmPresentInitialize(
 static NTSTATUS
 DxgkpKmOpenAllocation(
     _In_  PDXGKRNL_ADAPTER    Adapter,
-    _In_  PDXGK_KM_PRESENT    Km,
+    _In_  HANDLE              hMiniportDevice,
+    _In_  BOOLEAN             Create,
     _In_  PDXGKVMM_ALLOCATION Allocation,
     _In_opt_ PVOID            ResourcePrivate,
     _In_  UINT                ResourcePrivateSize,
@@ -776,8 +815,8 @@ DxgkpKmOpenAllocation(
 
     /*
      * As after DxgkDdiCreateAllocation in Windows: the allocation is opened
-     * on the device that uses it with Create set, and with the private
-     * data it was created with.
+     * on the device that uses it, with Create set on the device that
+     * created it, and with the private data it was created with.
      */
     RtlZeroMemory(&OpenInfo, sizeof(OpenInfo));
     OpenInfo.hAllocation = Allocation->Handle;
@@ -790,10 +829,10 @@ DxgkpKmOpenAllocation(
     OpenArgs.pPrivateDriverData = ResourcePrivate;
     OpenArgs.PrivateDriverSize = ResourcePrivateSize;
     OpenArgs.Flags.Value = 0;
-    OpenArgs.Flags.Create = 1;
+    OpenArgs.Flags.Create = Create ? 1 : 0;
 
     Status = Adapter->MiniportContext->InitData.s.DxgkDdiOpenAllocation(
-        Km->Gdi.Device.hMiniportDevice,
+        hMiniportDevice,
         &OpenArgs);
     if (NT_SUCCESS(Status) && OpenInfo.hDeviceSpecificAllocation == NULL)
         Status = STATUS_INVALID_HANDLE;
@@ -805,7 +844,7 @@ DxgkpKmOpenAllocation(
 static VOID
 DxgkpKmCloseAllocation(
     _In_ PDXGKRNL_ADAPTER Adapter,
-    _In_ PDXGK_KM_PRESENT Km,
+    _In_ HANDLE           hMiniportDevice,
     _Inout_ PHANDLE       OpenHandle)
 {
     DXGKARG_CLOSEALLOCATION CloseArgs;
@@ -820,7 +859,7 @@ DxgkpKmCloseAllocation(
     CloseArgs.NumAllocations = 1;
     CloseArgs.pOpenHandleList = OpenHandle;
     Adapter->MiniportContext->InitData.s.DxgkDdiCloseAllocation(
-        Km->Gdi.Device.hMiniportDevice,
+        hMiniportDevice,
         &CloseArgs);
     *OpenHandle = NULL;
 }
@@ -973,13 +1012,15 @@ DxgkpKmPrepareSurfaces(
         return Status;
 
     PrimaryResource = Km->Primary->Resource;
-    Status = DxgkpKmOpenAllocation(Adapter, Km, Km->Primary,
+    Status = DxgkpKmOpenAllocation(Adapter, Km->Gdi.Device.hMiniportDevice, TRUE,
+                                   Km->Primary,
                                    PrimaryResource ? PrimaryResource->ResourcePrivateDriverData : NULL,
                                    PrimaryResource ? PrimaryResource->ResourcePrivateDriverDataSize : 0,
                                    &Km->PrimaryOpen);
     if (NT_SUCCESS(Status))
     {
-        Status = DxgkpKmOpenAllocation(Adapter, Km, Km->Shadow,
+        Status = DxgkpKmOpenAllocation(Adapter, Km->Gdi.Device.hMiniportDevice, TRUE,
+                                       Km->Shadow,
                                        Km->ShadowResourcePrivate,
                                        Km->ShadowResourcePrivateSize,
                                        &Km->ShadowOpen);
@@ -1119,11 +1160,12 @@ DxgkpKmSubmitBlt(
     DxgkpKmFillAllocationEntry(&AllocationList[DXGK_PRESENT_DESTINATION_INDEX],
                                Km->PrimaryOpen, Km->Primary, TRUE);
 
-    Status = DxgkpKmSubmit(Adapter, Km, &Km->Gdi, &Km->Gdi.Dma, DmaUsed,
+    Status = DxgkpKmSubmit(Adapter, Km, Km->Gdi.Context.hMiniportContext,
+                           &Km->Gdi.Dma, DmaUsed,
                            Km->Gdi.DmaPrivate, Km->Gdi.DmaPrivateSize, PrivateUsed,
                            AllocationList, RTL_NUMBER_OF(AllocationList),
                            Km->Gdi.PatchList, Km->Gdi.PatchListSize, PatchCount,
-                           FALSE, OutFence);
+                           DxgkKmSubmitPresent, OutFence);
     if (Log && NT_SUCCESS(Status))
         DXGKRNL_WARN("KmPresent: Blt submitted, fence %lu\n", *OutFence);
     return Status;
@@ -1339,6 +1381,367 @@ DxgkKmPresentShadow(
     return STATUS_SUCCESS;
 }
 
+/* RENDER *********************************************************************/
+
+/* DxgkDdiRender rounds one command buffer may take (MultipassOffset). */
+#define DXGK_KM_RENDER_MAX_PASSES   64
+
+static VOID
+DxgkpKmRenderFree(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ _Post_invalid_ PDXGK_KM_RENDER Render)
+{
+    PAGED_CODE();
+
+    if (Render->Dma.Size != 0)
+        DxgkVidMmFreeKernelBuffer(Adapter, &Render->Dma);
+    if (Render->DmaPrivate != NULL)
+        ExFreePoolWithTag(Render->DmaPrivate, TAG_DXGK_KMPRESENT);
+    if (Render->PatchOut != NULL)
+        ExFreePoolWithTag(Render->PatchOut, TAG_DXGK_KMPRESENT);
+    if (Render->Command != NULL)
+        ExFreePoolWithTag(Render->Command, TAG_DXGK_KMPRESENT);
+    if (Render->UserAllocationList != NULL)
+        ExFreePoolWithTag(Render->UserAllocationList, TAG_DXGK_KMPRESENT);
+    if (Render->AllocationList != NULL)
+        ExFreePoolWithTag(Render->AllocationList, TAG_DXGK_KMPRESENT);
+    if (Render->OpenList != NULL)
+        ExFreePoolWithTag(Render->OpenList, TAG_DXGK_KMPRESENT);
+    if (Render->PatchIn != NULL)
+        ExFreePoolWithTag(Render->PatchIn, TAG_DXGK_KMPRESENT);
+    ExFreePoolWithTag(Render, TAG_DXGK_KMPRESENT);
+}
+
+static PVOID
+DxgkpKmRenderAllocate(
+    _In_ SIZE_T Count,
+    _In_ SIZE_T Size,
+    _Inout_ NTSTATUS *Status)
+{
+    PVOID Buffer;
+
+    if (Count == 0 || !NT_SUCCESS(*Status))
+        return NULL;
+
+    Buffer = ExAllocatePoolZero(NonPagedPool, Count * Size, TAG_DXGK_KMPRESENT);
+    if (Buffer == NULL)
+        *Status = STATUS_INSUFFICIENT_RESOURCES;
+    return Buffer;
+}
+
+/*
+ * The GPU DMA buffer of a user context, in the segments and of the size the
+ * miniport asked for in DxgkDdiCreateContext, and the kernel copies of the
+ * user-mode command buffer and lists, sized like the ones handed out.
+ */
+static NTSTATUS
+DxgkpKmRenderCreate(
+    _In_  PDXGKRNL_ADAPTER Adapter,
+    _In_  PDXGKRNL_CONTEXT Context,
+    _Out_ PDXGK_KM_RENDER *OutRender)
+{
+    const DXGK_CONTEXTINFO *Info = &Context->ContextInfo;
+    PDXGK_KM_RENDER Render;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    *OutRender = NULL;
+
+    if (Info->DmaBufferSize == 0)
+        return STATUS_NOT_SUPPORTED;
+
+    Render = ExAllocatePoolZero(NonPagedPool, sizeof(*Render), TAG_DXGK_KMPRESENT);
+    if (Render == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Render->DmaPrivateSize = Info->DmaBufferPrivateDataSize;
+    Render->DmaPrivate = DxgkpKmRenderAllocate(Render->DmaPrivateSize, 1, &Status);
+    Render->PatchOutSize = Info->PatchLocationListSize;
+    Render->PatchOut = DxgkpKmRenderAllocate(Render->PatchOutSize,
+                                             sizeof(*Render->PatchOut), &Status);
+    Render->Command = DxgkpKmRenderAllocate(Context->CommandBufferSize, 1, &Status);
+    Render->UserAllocationList = DxgkpKmRenderAllocate(Context->AllocationListSize,
+                                                       sizeof(*Render->UserAllocationList),
+                                                       &Status);
+    Render->AllocationList = DxgkpKmRenderAllocate(Context->AllocationListSize,
+                                                   sizeof(*Render->AllocationList),
+                                                   &Status);
+    Render->OpenList = DxgkpKmRenderAllocate(Context->AllocationListSize,
+                                             sizeof(*Render->OpenList), &Status);
+    Render->PatchIn = DxgkpKmRenderAllocate(Context->PatchLocationListSize,
+                                            sizeof(*Render->PatchIn), &Status);
+    if (NT_SUCCESS(Status))
+    {
+        Status = DxgkVidMmAllocateKernelBuffer(Adapter,
+                                               Info->DmaBufferSegmentSet,
+                                               Info->DmaBufferSize,
+                                               &Render->Dma);
+    }
+
+    DXGKRNL_WARN("KmRender: context %p DMA buffer seg=%u gpu=0x%I64x size=0x%x "
+                 "priv=0x%x patch=%u -> 0x%08lX\n",
+                 Context, Render->Dma.SegmentId, Render->Dma.GpuAddress.QuadPart,
+                 Info->DmaBufferSize, Info->DmaBufferPrivateDataSize,
+                 Info->PatchLocationListSize, Status);
+    if (!NT_SUCCESS(Status))
+    {
+        DxgkpKmRenderFree(Adapter, Render);
+        return Status;
+    }
+
+    *OutRender = Render;
+    return STATUS_SUCCESS;
+}
+
+/*
+ * D3DKMTRender on a full WDDM adapter, as Windows does it: the command
+ * buffer and lists the user-mode driver filled in Context's buffers are
+ * copied in, the allocation list is made resident and opened on the
+ * device, DxgkDdiRender translates the command buffer into the context's
+ * DMA buffer (looping on STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER), and
+ * each DMA buffer is patched, submitted and waited on.  Waiting keeps one
+ * DMA buffer per context; the GPU scheduler of Windows queues instead.
+ */
+NTSTATUS
+DxgkKmRender(
+    _In_    PDXGKRNL_ADAPTER Adapter,
+    _In_    PDXGKRNL_CONTEXT Context,
+    _Inout_ D3DKMT_RENDER   *pRender)
+{
+    PDXGK_KM_PRESENT Km = (PDXGK_KM_PRESENT)Adapter->KmPresent;
+    PDXGKRNL_MINIPORT_CONTEXT Miniport = Adapter->MiniportContext;
+    HANDLE hMiniportDevice = Context->Device->hMiniportDevice;
+    UINT AllocationCount = pRender->AllocationCount;
+    UINT PatchCount = pRender->PatchLocationCount;
+    UINT CommandLength = pRender->CommandLength;
+    DXGKARG_RENDER RenderArgs;
+    PDXGK_KM_RENDER Render;
+    UINT DmaUsed, PrivateUsed, PatchUsed;
+    UINT Opened = 0, Pass, i;
+    ULONG Fence = 0;
+    LONG LogSeq;
+    BOOLEAN Multipass;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (Km == NULL ||
+        Miniport->InitData.s.DxgkDdiRender == NULL ||
+        Miniport->InitData.s.DxgkDdiOpenAllocation == NULL ||
+        Miniport->InitData.s.DxgkDdiCloseAllocation == NULL)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    /* A fence that never retired: the GPU still owns what it was given. */
+    if (Km->GpuOwnsBuffers)
+        return STATUS_DEVICE_NOT_READY;
+
+    /* The buffers are user memory of the process that created the context. */
+    if (Context->OwnerProcess != PsGetCurrentProcess())
+        return STATUS_ACCESS_DENIED;
+
+    if (pRender->CommandOffset > Context->CommandBufferSize ||
+        CommandLength > Context->CommandBufferSize - pRender->CommandOffset ||
+        AllocationCount > Context->AllocationListSize ||
+        PatchCount > Context->PatchLocationListSize)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    DxgkpKmLock(&Km->RenderMutex);
+
+    Render = (PDXGK_KM_RENDER)Context->KmRender;
+    if (Render == NULL)
+    {
+        Status = DxgkpKmRenderCreate(Adapter, Context, &Render);
+        if (!NT_SUCCESS(Status))
+            goto Unlock;
+        Context->KmRender = Render;
+    }
+
+    Status = STATUS_SUCCESS;
+    _SEH2_TRY
+    {
+        RtlCopyMemory(Render->Command,
+                      (PUCHAR)Context->pCommandBuffer + pRender->CommandOffset,
+                      CommandLength);
+        RtlCopyMemory(Render->UserAllocationList,
+                      Context->pAllocationList,
+                      AllocationCount * sizeof(*Render->UserAllocationList));
+        RtlCopyMemory(Render->PatchIn,
+                      Context->pPatchLocationList,
+                      PatchCount * sizeof(*Render->PatchIn));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        goto Unlock;
+
+    /* The allocation list: resident, opened on this device, with addresses. */
+    for (i = 0; i < AllocationCount; i++)
+    {
+        PDXGKVMM_ALLOCATION Allocation;
+        PDXGKVMM_RESOURCE Resource;
+
+        Allocation = DxgkVidMmHandleToAllocation(
+            (HANDLE)(ULONG_PTR)Render->UserAllocationList[i].hAllocation);
+        if (Allocation == NULL || Allocation->Adapter != Adapter)
+        {
+            Status = STATUS_INVALID_HANDLE;
+            goto Close;
+        }
+
+        Render->OpenList[i] = NULL;
+        if (Allocation->MiniportHandle != NULL)
+        {
+            if (!Allocation->Resident)
+            {
+                Status = DxgkVidMmMakeResident(Allocation, Adapter);
+                if (!NT_SUCCESS(Status))
+                    goto Close;
+            }
+
+            Resource = Allocation->Resource;
+            Status = DxgkpKmOpenAllocation(Adapter, hMiniportDevice,
+                                           Allocation->Device == Context->Device,
+                                           Allocation,
+                                           Resource ? Resource->ResourcePrivateDriverData : NULL,
+                                           Resource ? Resource->ResourcePrivateDriverDataSize : 0,
+                                           &Render->OpenList[i]);
+            if (!NT_SUCCESS(Status))
+                goto Close;
+        }
+        Opened = i + 1;
+
+        DxgkpKmFillAllocationEntry(&Render->AllocationList[i],
+                                   Render->OpenList[i],
+                                   Allocation,
+                                   Render->UserAllocationList[i].WriteOperation != 0);
+    }
+
+    RtlZeroMemory(&RenderArgs, sizeof(RenderArgs));
+    for (Pass = 0; ; Pass++)
+    {
+        RenderArgs.pCommand = Render->Command;
+        RenderArgs.CommandLength = CommandLength;
+        RenderArgs.pDmaBuffer = Render->Dma.CpuVa;
+        RenderArgs.DmaSize = (UINT)Render->Dma.Size;
+        RenderArgs.pDmaBufferPrivateData = Render->DmaPrivate;
+        RenderArgs.DmaBufferPrivateDataSize = Render->DmaPrivateSize;
+        RenderArgs.pAllocationList = Render->AllocationList;
+        RenderArgs.AllocationListSize = AllocationCount;
+        RenderArgs.pPatchLocationListIn = Render->PatchIn;
+        RenderArgs.PatchLocationListInSize = PatchCount;
+        RenderArgs.pPatchLocationListOut = Render->PatchOut;
+        RenderArgs.PatchLocationListOutSize = Render->PatchOutSize;
+        /* MultipassOffset is the miniport's progress; it comes back as it left. */
+        RenderArgs.DmaBufferSegmentId = Render->Dma.SegmentId;
+        RenderArgs.DmaBufferPhysicalAddress = Render->Dma.GpuAddress;
+
+        Status = Miniport->InitData.s.DxgkDdiRender(Context->hMiniportContext,
+                                                    &RenderArgs);
+        Multipass = (Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);
+        if (!NT_SUCCESS(Status) && !Multipass)
+        {
+            DXGKRNL_WARN("KmRender: DxgkDdiRender(%u bytes, %u allocations, "
+                         "%u patches) failed 0x%08lX\n",
+                         CommandLength, AllocationCount, PatchCount, Status);
+            break;
+        }
+
+        DmaUsed = (UINT)((PUCHAR)RenderArgs.pDmaBuffer - (PUCHAR)Render->Dma.CpuVa);
+        PrivateUsed = (UINT)((PUCHAR)RenderArgs.pDmaBufferPrivateData -
+                             (PUCHAR)Render->DmaPrivate);
+        PatchUsed = (UINT)(RenderArgs.pPatchLocationListOut - Render->PatchOut);
+        if (DmaUsed > Render->Dma.Size ||
+            PrivateUsed > Render->DmaPrivateSize ||
+            PatchUsed > Render->PatchOutSize)
+        {
+            DXGKRNL_WARN("KmRender: DxgkDdiRender wrote past its buffers "
+                         "(dma %u/%Iu, private %u/%u, patch %u/%u)\n",
+                         DmaUsed, Render->Dma.Size, PrivateUsed,
+                         Render->DmaPrivateSize, PatchUsed, Render->PatchOutSize);
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+
+        LogSeq = InterlockedIncrement(&Km->RenderLogCount);
+        if (LogSeq <= DXGK_KM_LOG_LIMIT)
+        {
+            DXGKRNL_WARN("KmRender: pass %u: %u command bytes -> %u DMA bytes, "
+                         "%u allocations, %u patches%s\n",
+                         Pass, CommandLength, DmaUsed, AllocationCount, PatchUsed,
+                         Multipass ? " (DMA buffer full)" : "");
+        }
+
+        Status = STATUS_SUCCESS;
+        if (DmaUsed != 0 && !pRender->Flags.NullRendering)
+        {
+            Status = DxgkpKmSubmit(Adapter, Km, Context->hMiniportContext,
+                                   &Render->Dma, DmaUsed,
+                                   Render->DmaPrivate, Render->DmaPrivateSize,
+                                   PrivateUsed,
+                                   Render->AllocationList, AllocationCount,
+                                   Render->PatchOut, Render->PatchOutSize, PatchUsed,
+                                   DxgkKmSubmitRender, &Fence);
+            if (NT_SUCCESS(Status))
+                Status = DxgkpKmWaitFence(Adapter, Km, Fence, "render");
+            if (!NT_SUCCESS(Status))
+                break;
+        }
+
+        if (!Multipass)
+            break;
+
+        /* A full DMA buffer that took nothing would loop forever. */
+        if (DmaUsed == 0 || Pass + 1 >= DXGK_KM_RENDER_MAX_PASSES)
+        {
+            DXGKRNL_WARN("KmRender: DxgkDdiRender makes no progress "
+                         "(pass %u, %u DMA bytes)\n", Pass, DmaUsed);
+            Status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+            break;
+        }
+    }
+
+Close:
+    for (i = 0; i < Opened; i++)
+        DxgkpKmCloseAllocation(Adapter, hMiniportDevice, &Render->OpenList[i]);
+
+Unlock:
+    DxgkpKmUnlock(&Km->RenderMutex);
+    return Status;
+}
+
+VOID
+DxgkKmRenderRelease(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ PDXGKRNL_CONTEXT Context)
+{
+    PDXGK_KM_PRESENT Km = (PDXGK_KM_PRESENT)Adapter->KmPresent;
+    PDXGK_KM_RENDER Render = (PDXGK_KM_RENDER)Context->KmRender;
+
+    PAGED_CODE();
+
+    if (Render == NULL)
+        return;
+    Context->KmRender = NULL;
+
+    /* Buffers the GPU may still read stay allocated (see GpuOwnsBuffers). */
+    if (Km != NULL && Km->GpuOwnsBuffers)
+    {
+        DXGKRNL_WARN("KmRender: context %p destroyed after a lost fence; "
+                     "leaking its DMA buffer\n", Context);
+        return;
+    }
+
+    DxgkpKmRenderFree(Adapter, Render);
+}
+
 /* TEARDOWN *******************************************************************/
 
 VOID
@@ -1361,8 +1764,8 @@ DxgkKmPresentTeardown(
     }
     Km->InflightFence = 0;
 
-    DxgkpKmCloseAllocation(Adapter, Km, &Km->ShadowOpen);
-    DxgkpKmCloseAllocation(Adapter, Km, &Km->PrimaryOpen);
+    DxgkpKmCloseAllocation(Adapter, Km->Gdi.Device.hMiniportDevice, &Km->ShadowOpen);
+    DxgkpKmCloseAllocation(Adapter, Km->Gdi.Device.hMiniportDevice, &Km->PrimaryOpen);
 
     if (Km->ShadowAllocationHandle != NULL && !Km->GpuOwnsBuffers)
     {

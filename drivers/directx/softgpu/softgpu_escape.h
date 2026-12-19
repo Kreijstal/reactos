@@ -160,3 +160,21 @@ typedef struct _SOFTGPU_ESCAPE_ECHO_DATA
     unsigned long       DataSize;       /* out: PrivateDriverDataSize           */
     unsigned long       Reserved;
 } SOFTGPU_ESCAPE_ECHO_DATA;
+
+/*
+ * The D3DKMTRender command buffer softgpu's DxgkDdiRender understands, so a
+ * test can play the user-mode driver.  SOFTGPU_UCMD_FILL fills Size bytes
+ * of allocation AllocationIndex (of the render's allocation list) from
+ * Offset with the 32-bit Value; Offset and Size are multiples of 4.
+ */
+#define SOFTGPU_UCMD_FILL                   0x4C494655UL    /* 'UFIL' */
+
+typedef struct _SOFTGPU_UCMD_FILL_DATA
+{
+    unsigned long       Opcode;         /* SOFTGPU_UCMD_FILL                    */
+    unsigned long       AllocationIndex;
+    unsigned long       Offset;
+    unsigned long       Size;
+    unsigned long       Value;
+    unsigned long       Reserved;
+} SOFTGPU_UCMD_FILL_DATA;

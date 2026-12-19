@@ -22,6 +22,7 @@
  */
 
 #include "softgpu.h"
+#include "softgpu_escape.h"
 
 /* Bochs DISPI (QEMU -vga std) */
 #define VBE_DISPI_IOPORT_INDEX      0x01CE
@@ -493,6 +494,26 @@ SoftGpuExecuteBlt(
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS
+SoftGpuExecuteFill(
+    _In_ PSOFTGPU_DEVICE                Device,
+    _In_ CONST SOFTGPU_CMD_FILL_PACKET *Packet)
+{
+    PULONG Dst;
+    ULONG i;
+
+    if (Packet->Length % sizeof(ULONG) != 0)
+        return STATUS_INVALID_PARAMETER;
+
+    Dst = (PULONG)SoftGpuGpuToCpu(Device, Packet->DstAddress, Packet->Length);
+    if (Dst == NULL)
+        return STATUS_INVALID_PARAMETER;
+
+    for (i = 0; i < Packet->Length / sizeof(ULONG); i++)
+        Dst[i] = Packet->Value;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 SoftGpuExecuteDmaBuffer(
     _In_ PSOFTGPU_DEVICE              Device,
@@ -523,7 +544,7 @@ SoftGpuExecuteDmaBuffer(
     {
         const SOFTGPU_CMD_BLT_PACKET *Packet = (const SOFTGPU_CMD_BLT_PACKET *)Cursor;
 
-        if (Packet->Size < FIELD_OFFSET(SOFTGPU_CMD_BLT_PACKET, Rects) ||
+        if (Packet->Size < 2 * sizeof(ULONG) ||
             Packet->Size > (SIZE_T)(End - Cursor))
         {
             Status = STATUS_INVALID_PARAMETER;
@@ -533,10 +554,18 @@ SoftGpuExecuteDmaBuffer(
         switch (Packet->Opcode)
         {
             case SOFTGPU_CMD_BLT:
-                if (Packet->Size < FIELD_OFFSET(SOFTGPU_CMD_BLT_PACKET, Rects[Packet->NumRects]))
+                if (Packet->Size < FIELD_OFFSET(SOFTGPU_CMD_BLT_PACKET, Rects) ||
+                    Packet->Size < FIELD_OFFSET(SOFTGPU_CMD_BLT_PACKET, Rects[Packet->NumRects]))
                     Status = STATUS_INVALID_PARAMETER;
                 else
                     Status = SoftGpuExecuteBlt(Device, Packet);
+                break;
+
+            case SOFTGPU_CMD_FILL:
+                if (Packet->Size != sizeof(SOFTGPU_CMD_FILL_PACKET))
+                    Status = STATUS_INVALID_PARAMETER;
+                else
+                    Status = SoftGpuExecuteFill(Device, (const SOFTGPU_CMD_FILL_PACKET *)Cursor);
                 break;
 
             default:
@@ -552,4 +581,91 @@ SoftGpuExecuteDmaBuffer(
                 Submit->SubmissionFenceId, (SIZE_T)(Cursor - Buffer), Status);
     }
     return Status;
+}
+
+/*
+ * DxgkDdiRender: translates the SOFTGPU_UCMD_* command buffer of a
+ * D3DKMTRender into DMA packets, with a patch location for each address.
+ * MultipassOffset is the command buffer offset reached when the DMA buffer
+ * or the patch location list is full.
+ */
+NTSTATUS
+APIENTRY
+SoftGpuDdiRender(
+    _In_    PVOID           hContext,
+    _Inout_ PDXGKARG_RENDER Render)
+{
+    PSOFTGPU_CONTEXT Ctx = (PSOFTGPU_CONTEXT)hContext;
+    const UCHAR *Command;
+    PUCHAR Dma, DmaStart, DmaEnd;
+    D3DDDI_PATCHLOCATIONLIST *Patch, *PatchEnd;
+    UINT Offset;
+
+    if (Ctx == NULL || Ctx->Magic != SOFTGPU_CONTEXT_MAGIC || Render == NULL ||
+        Render->CommandLength % sizeof(SOFTGPU_UCMD_FILL_DATA) != 0 ||
+        Render->MultipassOffset > Render->CommandLength)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Command = (const UCHAR *)Render->pCommand;
+    DmaStart = (PUCHAR)Render->pDmaBuffer;
+    Dma = DmaStart;
+    DmaEnd = DmaStart + Render->DmaSize;
+    Patch = Render->pPatchLocationListOut;
+    PatchEnd = Patch + Render->PatchLocationListOutSize;
+
+    for (Offset = Render->MultipassOffset;
+         Offset < Render->CommandLength;
+         Offset += sizeof(SOFTGPU_UCMD_FILL_DATA))
+    {
+        SOFTGPU_UCMD_FILL_DATA Fill;
+        SOFTGPU_CMD_FILL_PACKET Packet;
+        const SOFTGPU_ALLOC *Alloc;
+
+        RtlCopyMemory(&Fill, Command + Offset, sizeof(Fill));
+        if (Fill.Opcode != SOFTGPU_UCMD_FILL ||
+            Fill.AllocationIndex >= Render->AllocationListSize ||
+            Fill.Offset % sizeof(ULONG) != 0 || Fill.Size % sizeof(ULONG) != 0)
+        {
+            return STATUS_ILLEGAL_INSTRUCTION;
+        }
+
+        Alloc = (const SOFTGPU_ALLOC *)
+            Render->pAllocationList[Fill.AllocationIndex].hDeviceSpecificAllocation;
+        if (Alloc == NULL || Alloc->Magic != SOFTGPU_ALLOC_MAGIC ||
+            Fill.Offset > Alloc->Size || Fill.Size > Alloc->Size - Fill.Offset)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        if ((SIZE_T)(DmaEnd - Dma) < sizeof(Packet) || Patch >= PatchEnd)
+        {
+            Render->MultipassOffset = Offset;
+            Render->pDmaBuffer = Dma;
+            Render->pPatchLocationListOut = Patch;
+            return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+        }
+
+        RtlZeroMemory(&Packet, sizeof(Packet));
+        Packet.Opcode = SOFTGPU_CMD_FILL;
+        Packet.Size = sizeof(Packet);
+        Packet.Length = Fill.Size;
+        Packet.Value = Fill.Value;
+        RtlCopyMemory(Dma, &Packet, sizeof(Packet));
+
+        RtlZeroMemory(Patch, sizeof(*Patch));
+        Patch->AllocationIndex = Fill.AllocationIndex;
+        Patch->PatchOffset = (UINT)(Dma - DmaStart) +
+                             FIELD_OFFSET(SOFTGPU_CMD_FILL_PACKET, DstAddress);
+        Patch->AllocationOffset = Fill.Offset;
+
+        Dma += sizeof(Packet);
+        Patch++;
+    }
+
+    Render->MultipassOffset = Render->CommandLength;
+    Render->pDmaBuffer = Dma;
+    Render->pPatchLocationListOut = Patch;
+    return STATUS_SUCCESS;
 }

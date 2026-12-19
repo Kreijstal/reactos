@@ -179,6 +179,7 @@ DriverEntry(
     InitData.DxgkDdiOpenAllocation                  = SoftGpuDdiOpenAllocation;
     InitData.DxgkDdiCloseAllocation                 = SoftGpuDdiCloseAllocation;
     InitData.DxgkDdiPresent                         = SoftGpuDdiPresent;
+    InitData.DxgkDdiRender                          = SoftGpuDdiRender;
     InitData.DxgkDdiEscape                          = SoftGpuDdiEscape;
     InitData.DxgkDdiDestroyContext                  = SoftGpuDdiDestroyContext;
 
