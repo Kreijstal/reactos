@@ -8,10 +8,12 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AudioEndpoints(void);
 extern void func_waveOutVolume(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AudioEndpoints", func_AudioEndpoints },
     { "waveOutVolume", func_waveOutVolume },
 
     { 0, 0 }
