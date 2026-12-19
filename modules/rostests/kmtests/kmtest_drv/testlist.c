@@ -63,6 +63,7 @@ KMT_TESTFUNC Test_HalRealTimeClock;
 KMT_TESTFUNC Test_HalAdapterChannel;
 KMT_TESTFUNC Test_HalAcpiInterrupts;
 KMT_TESTFUNC Test_HalInterruptRouting;
+KMT_TESTFUNC Test_HalKdPciData;
 KMT_TESTFUNC Test_HalScatterGather;
 KMT_TESTFUNC Test_HalScatterGatherLong;
 #endif
@@ -273,6 +274,7 @@ const KMT_TEST TestList[] =
     { "HalAdapterChannel",                  Test_HalAdapterChannel },
     { "HalAcpiInterrupts",                  Test_HalAcpiInterrupts },
     { "HalInterruptRouting",                Test_HalInterruptRouting },
+    { "HalKdPciData",                       Test_HalKdPciData },
     { "HalScatterGather",                   Test_HalScatterGather },
     { "HalScatterGatherLong",               Test_HalScatterGatherLong },
 #endif
