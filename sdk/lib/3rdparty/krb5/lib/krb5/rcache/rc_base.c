@@ -21,7 +21,13 @@ struct typelist {
 };
 static struct typelist none = { &k5_rc_none_ops, 0 };
 static struct typelist file2 = { &k5_rc_file2_ops, &none };
+#ifdef __REACTOS__
+/* ReactOS: the default replay cache lives in memory, as on Windows */
+static struct typelist memory = { &k5_rc_memory_ops, &file2 };
+static struct typelist dfl = { &k5_rc_dfl_ops, &memory };
+#else
 static struct typelist dfl = { &k5_rc_dfl_ops, &file2 };
+#endif
 static struct typelist *typehead = &dfl;
 
 krb5_error_code
@@ -64,7 +70,11 @@ k5_rc_default(krb5_context context, krb5_rcache *rc_out)
     }
 
     /* Resolve the default type with no residual. */
+#ifdef __REACTOS__
+    return k5_rc_resolve(context, "memory:", rc_out);
+#else
     return k5_rc_resolve(context, "dfl:", rc_out);
+#endif
 }
 
 

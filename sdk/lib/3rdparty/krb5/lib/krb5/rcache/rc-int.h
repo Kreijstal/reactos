@@ -48,6 +48,11 @@ struct krb5_rc_st {
 extern const krb5_rc_ops k5_rc_dfl_ops;
 extern const krb5_rc_ops k5_rc_file2_ops;
 extern const krb5_rc_ops k5_rc_none_ops;
+#ifdef __REACTOS__
+extern const krb5_rc_ops k5_rc_memory_ops;
+int krb5int_rc_memory_initialize(void);
+void krb5int_rc_memory_finalize(void);
+#endif
 
 /* Check and store a replay record in an open (but not locked) file descriptor,
  * using the file2 format.  fd is assumed to be at offset 0. */
