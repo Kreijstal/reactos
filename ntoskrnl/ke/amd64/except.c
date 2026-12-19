@@ -710,6 +710,62 @@ KiGeneralProtectionFaultUserMode(
     return Status;
 }
 
+/*
+ * #UD. The CPU checks the LOCK prefix before the privilege level, so a
+ * privileged instruction with a LOCK prefix (LOCK HLT) faults with #UD and not
+ * with #GP. Windows x64 reports it from user mode as a privileged instruction,
+ * like the unprefixed one; any other invalid opcode, a LOCK prefix on an
+ * unprivileged instruction included, is an illegal instruction.
+ */
+NTSTATUS
+NTAPI
+KiInvalidOpcodeFaultHandler(
+    _In_ PKTRAP_FRAME TrapFrame)
+{
+    BOOLEAN Wow64 = TrapFrame->SegCs == (KGDT64_R3_CMCODE | RPL_MASK);
+    PUCHAR Ip = (PUCHAR)TrapFrame->Rip;
+    NTSTATUS Status = STATUS_ILLEGAL_INSTRUCTION;
+    BOOLEAN Locked = FALSE;
+    ULONG i;
+
+    if (!(TrapFrame->SegCs & 3))
+        return STATUS_ILLEGAL_INSTRUCTION;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(Ip, 16, 1);
+
+        /* Look for a LOCK among the legacy and REX prefixes */
+        for (i = 0; i < 15; i++)
+        {
+            if (Ip[i] == 0xF0)
+            {
+                Locked = TRUE;
+                continue;
+            }
+            if ((!Wow64 && (Ip[i] >= 0x40) && (Ip[i] <= 0x4F)) ||
+                (Ip[i] == 0x26) || (Ip[i] == 0x2E) || (Ip[i] == 0x36) ||
+                (Ip[i] == 0x3E) || (Ip[i] == 0x64) || (Ip[i] == 0x65) ||
+                (Ip[i] == 0x66) || (Ip[i] == 0x67) || (Ip[i] == 0xF2) ||
+                (Ip[i] == 0xF3))
+            {
+                continue;
+            }
+            break;
+        }
+
+        if (Locked && KiIsPrivilegedInstruction(Ip, Wow64))
+            Status = STATUS_PRIVILEGED_INSTRUCTION;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_ILLEGAL_INSTRUCTION;
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 KiGeneralProtectionFaultHandler(

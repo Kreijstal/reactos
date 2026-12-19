@@ -19,6 +19,7 @@ EXTERN KiSystemFatalException:PROC
 EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
 EXTERN KiStackFaultHandler:PROC
+EXTERN KiInvalidOpcodeFaultHandler:PROC
 EXTERN KiXmmExceptionHandler:PROC
 EXTERN KiFloatingErrorFaultHandler:PROC
 EXTERN KiDeliverApc:PROC
@@ -334,17 +335,13 @@ FUNC KiInvalidOpcodeFault
     /* Enable interrupts */
     sti
 
-    /* Check if the frame was from kernelmode */
-    test word ptr [rbp + KTRAP_FRAME_SegCs], 3
-    jz KiInvalidOpcodeKernel
-
-    // FIXME: handle STATUS_INVALID_LOCK_SEQUENCE
-
-KiInvalidOpcodeKernel:
-    /* Kernel mode fault */
+    /* Classify the fault: a locked privileged instruction is reported as
+       privileged, anything else as illegal */
+    mov rcx, rbp
+    call KiInvalidOpcodeFaultHandler
 
     /* Dispatch the exception */
-    DispatchException STATUS_ILLEGAL_INSTRUCTION, 0, 0, 0, 0
+    DispatchException eax, 0, 0, 0, 0
 
     /* Return, delivering pending user APCs like KiExceptionExit */
     cli
