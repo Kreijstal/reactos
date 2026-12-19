@@ -67,6 +67,7 @@ typedef struct
     PIO_WORKITEM WorkItem;
     KEVENT InitializationCompletionEvent;
     ULONG WorkItemActive;
+    KMUTEX InitializationLock;
 
     PDEVICE_OBJECT NextDeviceObject;
 }WDMAUD_DEVICE_EXTENSION, *PWDMAUD_DEVICE_EXTENSION;
