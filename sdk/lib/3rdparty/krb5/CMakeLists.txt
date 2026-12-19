@@ -505,6 +505,14 @@ list(APPEND SOURCE
 add_library(krb5 ${SOURCE})
 target_include_directories(krb5 INTERFACE reactos include util/et)
 add_dependencies(krb5 psdk)
-if(NOT MSVC)
+# open, close, fileno, ... come from the CRT under their POSIX names
+target_link_libraries(krb5 oldnames)
+if(MSVC)
+    # Unused locals in code for other platforms; the warnings that are
+    # real bugs (C4013, C4133, C4312, ...) stay errors
+    remove_target_compile_option(krb5 "/we4101")
+    remove_target_compile_option(krb5 "/we4189")
+    target_compile_options(krb5 PRIVATE /wd4101 /wd4189)
+else()
     target_compile_options(krb5 PRIVATE -w)
 endif()

@@ -224,6 +224,12 @@ typedef _W64 int         ssize_t;
 
 /* Windows has its own name for reentrant strtok. */
 #ifdef __REACTOS__
+/* ReactOS: no symbolic links to follow in the CRT's stat */
+#define lstat stat
+#define S_ISLNK(m) 0
+#endif
+
+#ifdef __REACTOS__
 /* ReactOS: msvcrt exports strtok_s/strerror_s only from NT 6.0 on */
 char *krb5int_strtok_r(char *str, const char *delim, char **context);
 #define strtok_r krb5int_strtok_r
@@ -233,7 +239,12 @@ char *krb5int_strtok_r(char *str, const char *delim, char **context);
 
 HINSTANCE get_lib_instance(void);
 
+#ifdef __REACTOS__
+/* ReactOS: Winsock's getsockname/getpeername take an int length */
+#define GETSOCKNAME_ARG3_TYPE   int
+#else
 #define GETSOCKNAME_ARG3_TYPE   size_t
+#endif
 #define GETPEERNAME_ARG3_TYPE   GETSOCKNAME_ARG3_TYPE
 
 #endif /* !RES_ONLY */

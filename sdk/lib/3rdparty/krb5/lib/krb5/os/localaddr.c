@@ -1440,7 +1440,7 @@ static struct hostent *local_addr_fallback_kludge()
     if (err == SOCKET_ERROR)
         return NULL;
 
-    err = getsockname(sock, (LPSOCKADDR) &addr, (int *) size);
+    err = getsockname(sock, (LPSOCKADDR) &addr, &size); /* ReactOS: was (int *) size */
     if (err == SOCKET_ERROR)
         return NULL;
 
