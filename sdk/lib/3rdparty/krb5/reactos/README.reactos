@@ -20,4 +20,6 @@ ReactOS changes to upstream files are marked with __REACTOS__:
                                (reactos/rc_memory.c), as Windows keeps it
   lib/krb5/os/init_os_ctx.c    registry-backed default profile hook,
                                lowercase shlobj.h
+  include/win-mac.h,           no strtok_s/strerror_s (msvcrt has them
+  util/support/strerror_r.c    only from NT 6.0 on)
 Files not built: CCAPI/KCM/keyring/DIR ccaches, read_pwd.c (dialog UI).

@@ -19,6 +19,26 @@ void krb5_win_ccdll_load(krb5_context context)
 {
 }
 
+/* strtok_r, as msvcrt has strtok_s only from NT 6.0 on */
+char *krb5int_strtok_r(char *str, const char *delim, char **context)
+{
+    char *end;
+
+    if (!str)
+        str = *context;
+    str += strspn(str, delim);
+    if (!*str)
+    {
+        *context = str;
+        return NULL;
+    }
+    end = str + strcspn(str, delim);
+    if (*end)
+        *end++ = 0;
+    *context = end;
+    return str;
+}
+
 /* The module the library is linked into */
 HINSTANCE get_lib_instance(void)
 {
