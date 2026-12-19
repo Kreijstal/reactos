@@ -44,9 +44,10 @@
  *   - Everything runs on one dedicated PASSIVE_LEVEL system thread, so AML
  *     evaluation (which on real hardware means EC transactions that can take
  *     hundreds of milliseconds) never blocks a PnP or notify path.
- *   - If a machine has no thermal zones, no _ACx trip points or no usable
- *     fans (the QEMU i440fx/q35 case), nothing at all is started and the
- *     driver stays completely silent past one boot-time summary line.
+ *   - A zone is polled if it has an active trip, passive cooling or _CRT.
+ *     If no zone has any (the QEMU i440fx/q35 case: no zones at all),
+ *     nothing at all is started and the driver stays completely silent
+ *     past one boot-time summary line.
  */
 
 #include <precomp.h>
@@ -173,6 +174,7 @@ static struct acpi_thermal_fan	*acpi_thermal_fans;
 static UINT32			acpi_thermal_zone_count;	/* zones seen */
 static UINT32			acpi_thermal_trip_count;	/* usable _ACx trips */
 static UINT32			acpi_thermal_passive_count;	/* zones with passive cooling */
+static UINT32			acpi_thermal_critical_count;	/* zones with _CRT */
 static ULONG			acpi_thermal_poll_ms = ACPI_THERMAL_DEFAULT_POLL_MS;
 
 static KEVENT			acpi_thermal_wake;
@@ -719,22 +721,20 @@ acpi_thermal_check (
 	 * written.  Two consecutive readings are required so a single bogus
 	 * _TMP inside the validity window cannot power off a working system.
 	 */
-	if (tz->critical && temp >= tz->critical) {
-		if (++tz->critical_count == 1) {
-			DPRINT1("ACPI thermal: [%s] CRITICAL temperature %ld.%ldC reached (_CRT %ldC)\n",
-				tz->name,
-				acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
-				acpi_thermal_celsius(tz->critical));
-		}
-		else if (tz->critical_count == 2) {
-			DPRINT1("ACPI thermal: [%s] still %ld.%ldC >= _CRT, critical shutdown\n",
-				tz->name,
-				acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp));
-			NtShutdownSystem(ACPI_THERMAL_SHUTDOWN_POWER_OFF);
-		}
-	}
-	else {
-		tz->critical_count = 0;
+	switch (AcpiThermalCriticalUpdate(&tz->critical_count,
+			(LONG)tz->critical, (LONG)temp)) {
+	case ACPI_THERMAL_CRITICAL_REACHED:
+		DPRINT1("ACPI thermal: [%s] CRITICAL temperature %ld.%ldC reached (_CRT %ldC)\n",
+			tz->name,
+			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
+			acpi_thermal_celsius(tz->critical));
+		break;
+	case ACPI_THERMAL_CRITICAL_SHUTDOWN:
+		DPRINT1("ACPI thermal: [%s] still %ld.%ldC >= _CRT, critical shutdown\n",
+			tz->name,
+			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp));
+		NtShutdownSystem(ACPI_THERMAL_SHUTDOWN_POWER_OFF);
+		break;
 	}
 
 	if (tz->passive.valid)
@@ -892,7 +892,7 @@ acpi_thermal_add (
 	sprintf(acpi_device_name(device), "%s", ACPI_THERMAL_DEVICE_NAME);
 	sprintf(acpi_device_class(device), "%s", ACPI_THERMAL_CLASS);
 
-	/* Reference trip points - reported only, never acted upon. */
+	/* _CRT is acted upon (critical shutdown); _HOT is only recorded. */
 	if (acpi_thermal_get_temp(tz->handle, "_CRT", &value))
 		tz->critical = value;
 	if (acpi_thermal_get_temp(tz->handle, "_HOT", &value))
@@ -915,12 +915,13 @@ acpi_thermal_add (
 
 	acpi_thermal_get_trip_points(tz, TRUE);
 
-	if (!tz->active_count && !tz->passive.valid) {
+	if (!AcpiThermalZoneMonitored(tz->active_count, tz->passive.valid,
+			(LONG)tz->critical)) {
 		/*
-		 * A zone with no usable _ACx/_ALx pair and no passive cooling
-		 * gives us nothing to drive.  Not an error and not worth a release-build line -
-		 * the boot summary already reports it as a zone we do not
-		 * count trip points for.
+		 * A zone with no usable _ACx/_ALx pair, no passive cooling and
+		 * no _CRT gives us nothing to act on.  Not an error and not
+		 * worth a release-build line - the boot summary already
+		 * reports it as a zone we do not count trip points for.
 		 */
 		DPRINT("ACPI thermal: [%s] no usable trip points, ignored\n",
 			tz->name);
@@ -943,6 +944,8 @@ acpi_thermal_add (
 	acpi_thermal_trip_count += tz->active_count;
 	if (tz->passive.valid)
 		acpi_thermal_passive_count++;
+	if (tz->critical)
+		acpi_thermal_critical_count++;
 
 	if (tz->poll_ms < acpi_thermal_poll_ms)
 		acpi_thermal_poll_ms = tz->poll_ms;
@@ -999,11 +1002,11 @@ acpi_thermal_init (void)
 	 * no thermal zones (QEMU i440fx/q35) this is all that ever appears
 	 * and nothing further is started.
 	 */
-	DPRINT1("ACPI thermal: %u zones, %u active trip points, %u passive\n",
+	DPRINT1("ACPI thermal: %u zones, %u active trip points, %u passive, %u critical\n",
 		acpi_thermal_zone_count, acpi_thermal_trip_count,
-		acpi_thermal_passive_count);
+		acpi_thermal_passive_count, acpi_thermal_critical_count);
 
-	if (!acpi_thermal_trip_count && !acpi_thermal_passive_count)
+	if (!acpi_thermal_zones)
 		return_VALUE(0);
 
 	InitializeObjectAttributes(&attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
@@ -1066,6 +1069,7 @@ acpi_thermal_exit (void)
 	acpi_thermal_zone_count = 0;
 	acpi_thermal_trip_count = 0;
 	acpi_thermal_passive_count = 0;
+	acpi_thermal_critical_count = 0;
 	acpi_thermal_poll_ms = ACPI_THERMAL_DEFAULT_POLL_MS;
 
 	return_VOID;

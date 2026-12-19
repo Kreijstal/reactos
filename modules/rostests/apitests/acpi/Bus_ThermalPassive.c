@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Unit Tests for the ACPI passive cooling policy (acpi!thermal.c)
+ * PURPOSE:     Unit Tests for the ACPI thermal zone policy (acpi!thermal.c)
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  */
 
@@ -33,6 +33,43 @@ Step(
     ok(Policy->Duty == ExpectDuty, "T %ld: duty %lu, expected %lu\n", Temp, Policy->Duty, ExpectDuty);
     ok(Policy->Engaged == ExpectEngaged, "T %ld: engaged %u, expected %u\n",
        Temp, Policy->Engaged, ExpectEngaged);
+}
+
+/* 103.0 C: the ASUS X550DP THRM _CRT */
+#define CRT     (2732 + 1030)
+
+static
+VOID
+Test_Critical(VOID)
+{
+    UCHAR Count = 0;
+
+    /* What is polled: a zone with only _CRT is (QEMU with a _CRT-only SSDT
+     * zone never shut down before), a zone with nothing to act on is not */
+    ok(AcpiThermalZoneMonitored(0, FALSE, CRT), "a _CRT-only zone is not monitored\n");
+    ok(AcpiThermalZoneMonitored(1, FALSE, 0), "a zone with an active trip is not monitored\n");
+    ok(AcpiThermalZoneMonitored(0, TRUE, 0), "a passive zone is not monitored\n");
+    ok(!AcpiThermalZoneMonitored(0, FALSE, 0), "a zone with no trip point is monitored\n");
+
+    /* Below _CRT nothing happens */
+    ok(AcpiThermalCriticalUpdate(&Count, CRT, CRT - 1) == 0, "below _CRT acted on\n");
+    ok(Count == 0, "count %u below _CRT\n", Count);
+
+    /* One reading at _CRT is reported, the second in a row shuts down */
+    ok(AcpiThermalCriticalUpdate(&Count, CRT, CRT) == ACPI_THERMAL_CRITICAL_REACHED, "first reading at _CRT\n");
+    ok(AcpiThermalCriticalUpdate(&Count, CRT, CRT + 5) == ACPI_THERMAL_CRITICAL_SHUTDOWN, "second reading at _CRT\n");
+    ok(AcpiThermalCriticalUpdate(&Count, CRT, CRT + 5) == ACPI_THERMAL_CRITICAL_SHUTDOWN, "third reading at _CRT\n");
+
+    /* A single spike between normal readings never shuts down */
+    ok(AcpiThermalCriticalUpdate(&Count, CRT, CRT - 100) == 0, "back below _CRT acted on\n");
+    ok(AcpiThermalCriticalUpdate(&Count, CRT, CRT + 1) == ACPI_THERMAL_CRITICAL_REACHED, "spike\n");
+    ok(AcpiThermalCriticalUpdate(&Count, CRT, CRT - 100) == 0, "after spike acted on\n");
+    ok(AcpiThermalCriticalUpdate(&Count, CRT, CRT + 1) == ACPI_THERMAL_CRITICAL_REACHED, "second spike\n");
+
+    /* No _CRT: never */
+    Count = 0;
+    ok(AcpiThermalCriticalUpdate(&Count, 0, 4000) == 0, "no _CRT acted on\n");
+    ok(AcpiThermalCriticalUpdate(&Count, 0, 4000) == 0, "no _CRT acted on twice\n");
 }
 
 START_TEST(Bus_ThermalPassive)
@@ -91,4 +128,6 @@ START_TEST(Bus_ThermalPassive)
     /* 1 K over _PSV one _TSP later: dP = 2 * 1.0 + 10 * 1.0 = 12% -> 86%, 6/8 */
     Now += TSP;
     Step(&Policy, PSV + 10, Now, ACPI_THERMAL_PASSIVE_DUTY, 86, 6, TRUE);
+
+    Test_Critical();
 }

@@ -1,7 +1,8 @@
 /*
  * PROJECT:     ReactOS ACPI bus driver
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     ACPI passive cooling policy (the _TC1/_TC2/_TSP equation)
+ * PURPOSE:     ACPI thermal zone policy: passive cooling (the _TC1/_TC2/_TSP
+ *              equation) and the _CRT critical trip
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  *
  * Kept free of I/O and kernel calls so acpi_apitest can drive it with known
@@ -129,4 +130,51 @@ AcpiThermalPassiveUpdate(
     }
 
     return Result;
+}
+
+/*
+ * A zone is worth monitoring if it has anything the OS acts on: an active
+ * trip point, passive cooling, or a critical trip. A zone with only _CRT
+ * (common on desktops and in virtual machines) must still be polled, or the
+ * critical shutdown never happens.
+ */
+static
+BOOLEAN
+AcpiThermalZoneMonitored(
+    _In_ ULONG ActiveCount,
+    _In_ BOOLEAN Passive,
+    _In_ LONG Crt)
+{
+    return ActiveCount != 0 || Passive || Crt > 0;
+}
+
+/* AcpiThermalCriticalUpdate results */
+#define ACPI_THERMAL_CRITICAL_REACHED   0x1  /* first reading at or above _CRT */
+#define ACPI_THERMAL_CRITICAL_SHUTDOWN  0x2  /* second in a row: shut down now */
+
+/*
+ * _CRT: two consecutive readings at or above it start the critical shutdown,
+ * so one bogus _TMP cannot power off a working machine. Count is the number
+ * of consecutive readings at or above _CRT so far; Crt 0 = no _CRT.
+ */
+static
+ULONG
+AcpiThermalCriticalUpdate(
+    _Inout_ PUCHAR Count,
+    _In_ LONG Crt,
+    _In_ LONG Temp)
+{
+    if (Crt <= 0 || Temp < Crt)
+    {
+        *Count = 0;
+        return 0;
+    }
+
+    if (*Count < 2)
+        (*Count)++;
+
+    if (*Count == 1)
+        return ACPI_THERMAL_CRITICAL_REACHED;
+
+    return ACPI_THERMAL_CRITICAL_SHUTDOWN;
 }
