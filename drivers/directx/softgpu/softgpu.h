@@ -318,6 +318,18 @@ typedef struct _SOFTGPU_CMD_BLT_PACKET
     RECT        Rects[ANYSIZE_ARRAY];   /* destination coordinates */
 } SOFTGPU_CMD_BLT_PACKET, *PSOFTGPU_CMD_BLT_PACKET;
 
+/* What DxgkDdiRender makes of SOFTGPU_UCMD_FILL (softgpu_escape.h). */
+#define SOFTGPU_CMD_FILL        0x4C494653UL    /* 'SFIL' */
+
+typedef struct _SOFTGPU_CMD_FILL_PACKET
+{
+    ULONG       Opcode;
+    ULONG       Size;           /* sizeof(SOFTGPU_CMD_FILL_PACKET) */
+    ULONGLONG   DstAddress;     /* patched: allocation + offset */
+    ULONG       Length;         /* bytes, a multiple of 4       */
+    ULONG       Value;
+} SOFTGPU_CMD_FILL_PACKET, *PSOFTGPU_CMD_FILL_PACKET;
+
 
 /* =========================================================================
  * SOFTGPU_CONTEXT — per-context miniport context
@@ -587,6 +599,12 @@ NTSTATUS
 SoftGpuExecuteDmaBuffer(
     _In_ PSOFTGPU_DEVICE              Device,
     _In_ CONST DXGKARG_SUBMITCOMMAND *SubmitCommand);
+
+NTSTATUS
+APIENTRY
+SoftGpuDdiRender(
+    _In_    PVOID           hContext,
+    _Inout_ PDXGKARG_RENDER Render);
 
 NTSTATUS
 SoftGpuDisplayScanout(
