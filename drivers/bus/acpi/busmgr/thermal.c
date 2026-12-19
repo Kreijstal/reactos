@@ -1,8 +1,9 @@
 /*
- *  thermal.c - ACPI Thermal Zone Driver (active cooling only)
+ *  thermal.c - ACPI Thermal Zone Driver (active and passive cooling)
  *
- *  Minimal active-cooling ("turn the fans on when it gets hot") support for
- *  the ReactOS ACPI bus manager, modeled after the Linux ACPI thermal driver
+ *  Active cooling ("turn the fans on when it gets hot") and passive cooling
+ *  (throttle the processors of _PSL above _PSV) for the ReactOS ACPI bus
+ *  manager, modeled after the Linux ACPI thermal driver
  *  (drivers/acpi/thermal.c):
  *
  *  Copyright (C) 2004 Luming Yu <luming.yu@intel.com>
@@ -29,10 +30,17 @@
  *
  *  Deliberately limited scope:
  *
- *   - Only *active* cooling (_ACx/_ALx -> fan power resources) is driven.
- *     Passive cooling (_PSV/_TC1/_TC2/_TSP throttling) and critical shutdown
- *     (_CRT/_HOT) are only reported, never acted upon: mis-reading a trip
- *     point must never be able to shut the machine down or throttle it.
+ *   - Active cooling (_ACx/_ALx -> fan power resources) is driven.
+ *   - Passive cooling is driven as the ACPI specification describes it
+ *     ("Passive Cooling", the _TC1/_TC2 equation sampled every _TSP): once
+ *     _TMP reaches _PSV the processors listed in _PSL are clock-throttled
+ *     through the duty cycle field of their P_CNT register (FADT DUTY_OFFSET
+ *     /DUTY_WIDTH), and released again once the zone is back below _PSV.
+ *     Windows does the same; without it a laptop whose firmware leaves
+ *     thermal control to the OS runs into its embedded controller's
+ *     emergency power cut under sustained load (ASUS X550DP, bug 1570).
+ *   - Critical shutdown (_CRT/_HOT) is only reported, never acted upon:
+ *     mis-reading a trip point must never be able to shut the machine down.
  *   - Everything runs on one dedicated PASSIVE_LEVEL system thread, so AML
  *     evaluation (which on real hardware means EC transactions that can take
  *     hundreds of milliseconds) never blocks a PnP or notify path.
@@ -80,6 +88,12 @@ ACPI_MODULE_NAME		("acpi_thermal")
 #define ACPI_THERMAL_MIN_VALID		2000	/* -73.2 C */
 #define ACPI_THERMAL_MAX_VALID		4732	/* 200.0 C */
 
+/* P_CNT (the first register of a processor's P_BLK): THT_EN, ACPI 4.7.3.5.1 */
+#define ACPI_THERMAL_PCNT_THT_EN	0x10
+
+/* Distinct P_BLKs one _PSL can throttle (processors often share one) */
+#define ACPI_THERMAL_MAX_PBLK		ACPI_MAX_HANDLES
+
 /* --------------------------------------------------------------------------
                                   Structures
    -------------------------------------------------------------------------- */
@@ -111,6 +125,25 @@ struct acpi_thermal_trip {
 	BOOLEAN			engaged;
 };
 
+/*
+ * Passive cooling state of a zone.  performance is the share of full clock
+ * the _PSL processors may use, in percent; 100 means "not throttled".
+ */
+struct acpi_thermal_passive {
+	unsigned long long	temperature;	/* _PSV, deciKelvin */
+	LONG			tc1;		/* _TC1 */
+	LONG			tc2;		/* _TC2 */
+	ULONGLONG		tsp;		/* _TSP, 100ns units */
+	ULONG			pblk[ACPI_THERMAL_MAX_PBLK];
+	UINT32			pblk_count;
+	LONG			performance;
+	ULONG			duty;		/* duty value last written, 0 = off */
+	unsigned long long	last_temp;	/* T(n-1) of the equation */
+	ULONGLONG		next_sample;	/* interrupt time */
+	BOOLEAN			valid;
+	BOOLEAN			engaged;
+};
+
 struct acpi_thermal_zone {
 	struct acpi_thermal_zone *next;
 	ACPI_HANDLE		handle;
@@ -120,7 +153,7 @@ struct acpi_thermal_zone {
 	ULONG			poll_ms;
 	unsigned long long	critical;	/* _CRT, 0 if absent */
 	unsigned long long	hot;		/* _HOT, 0 if absent */
-	unsigned long long	passive;	/* _PSV, 0 if absent */
+	struct acpi_thermal_passive passive;
 	unsigned long long	temperature;	/* last valid _TMP */
 	LONG			logged_temp;	/* last logged _TMP, -1 = none */
 	volatile LONG		trips_dirty;	/* Notify(0x81) asked for a re-read */
@@ -141,6 +174,7 @@ static struct acpi_thermal_zone	*acpi_thermal_zones;
 static struct acpi_thermal_fan	*acpi_thermal_fans;
 static UINT32			acpi_thermal_zone_count;	/* zones seen */
 static UINT32			acpi_thermal_trip_count;	/* usable _ACx trips */
+static UINT32			acpi_thermal_passive_count;	/* zones with passive cooling */
 static ULONG			acpi_thermal_poll_ms = ACPI_THERMAL_DEFAULT_POLL_MS;
 
 static KEVENT			acpi_thermal_wake;
@@ -491,6 +525,196 @@ acpi_thermal_disengage (
 }
 
 /* --------------------------------------------------------------------------
+                               Passive Cooling
+   -------------------------------------------------------------------------- */
+
+/*
+ * Collect the P_BLKs of the processors in _PSL.  Returns FALSE if there is
+ * nothing this driver can throttle: no _PSL, no Processor object with a
+ * P_BLK, or a FADT without a usable duty cycle field.
+ */
+static BOOLEAN
+acpi_thermal_get_passive (
+	struct acpi_thermal_zone *tz)
+{
+	struct acpi_thermal_passive *p = &tz->passive;
+	struct acpi_handle_list	list;
+	unsigned long long	value;
+	UINT32			i, j;
+
+	p->valid = FALSE;
+	p->pblk_count = 0;
+
+	if (!acpi_thermal_get_temp(tz->handle, "_PSV", &p->temperature))
+		return FALSE;
+
+	/* The duty field must not reach THT_EN (bit 4) */
+	if (!AcpiGbl_FADT.DutyWidth ||
+	    AcpiGbl_FADT.DutyOffset + AcpiGbl_FADT.DutyWidth > 4)
+		return FALSE;
+
+	/* _TC1, _TC2 and _TSP are required alongside _PSV */
+	if (ACPI_FAILURE(acpi_evaluate_integer(tz->handle, "_TC1", NULL, &value)))
+		return FALSE;
+	p->tc1 = (LONG)value;
+	if (ACPI_FAILURE(acpi_evaluate_integer(tz->handle, "_TC2", NULL, &value)))
+		return FALSE;
+	p->tc2 = (LONG)value;
+	if (ACPI_FAILURE(acpi_evaluate_integer(tz->handle, "_TSP", NULL, &value)) ||
+	    !value)
+		return FALSE;
+	/* deciseconds -> 100ns */
+	p->tsp = (ULONGLONG)((value > 0xFFFF) ? 0xFFFF : value) * 1000000ULL;
+
+	RtlZeroMemory(&list, sizeof(list));
+	if (ACPI_FAILURE(acpi_evaluate_reference(tz->handle, "_PSL", NULL, &list)))
+		return FALSE;
+
+	for (i = 0; i < list.count && i < ACPI_MAX_HANDLES; i++) {
+		ACPI_BUFFER	buffer = { ACPI_ALLOCATE_BUFFER, NULL };
+		ACPI_OBJECT	*object;
+		ULONG		pblk;
+
+		if (ACPI_FAILURE(AcpiEvaluateObject(list.handles[i], NULL, NULL, &buffer)))
+			continue;
+
+		object = buffer.Pointer;
+		if (object->Type != ACPI_TYPE_PROCESSOR ||
+		    !object->Processor.PblkAddress ||
+		    object->Processor.PblkLength < 4) {
+			ACPI_FREE(buffer.Pointer);
+			continue;
+		}
+
+		pblk = object->Processor.PblkAddress;
+		ACPI_FREE(buffer.Pointer);
+
+		for (j = 0; j < p->pblk_count; j++) {
+			if (p->pblk[j] == pblk)
+				break;
+		}
+		if (j == p->pblk_count && p->pblk_count < ACPI_THERMAL_MAX_PBLK)
+			p->pblk[p->pblk_count++] = pblk;
+	}
+
+	if (!p->pblk_count)
+		return FALSE;
+
+	p->performance = 100;
+	p->valid = TRUE;
+	return TRUE;
+}
+
+/*
+ * Program the duty cycle into every P_CNT.  THT_EN must be clear while the
+ * duty value changes (ACPI 8.1.1, "Processor Clock Throttling").
+ */
+static void
+acpi_thermal_set_duty (
+	struct acpi_thermal_passive *p,
+	ULONG			duty)
+{
+	ULONG			steps = 1UL << AcpiGbl_FADT.DutyWidth;
+	ULONG			mask = (steps - 1) << AcpiGbl_FADT.DutyOffset;
+	ULONG			value;
+	UINT32			i;
+
+	for (i = 0; i < p->pblk_count; i++) {
+		PULONG port = (PULONG)(ULONG_PTR)p->pblk[i];
+
+		value = READ_PORT_ULONG(port) & ~ACPI_THERMAL_PCNT_THT_EN;
+		WRITE_PORT_ULONG(port, value);
+
+		if (duty && duty < steps) {
+			value = (value & ~mask) | (duty << AcpiGbl_FADT.DutyOffset);
+			WRITE_PORT_ULONG(port, value);
+			WRITE_PORT_ULONG(port, value | ACPI_THERMAL_PCNT_THT_EN);
+		}
+	}
+
+	p->duty = (duty < steps) ? duty : 0;
+}
+
+/*
+ * The ACPI passive cooling equation, evaluated once per _TSP while the zone
+ * is at or above _PSV or still throttled:
+ *
+ *   dP [%] = _TC1 * (Tn - Tn-1) + _TC2 * (Tn - Tt)
+ *
+ * with Tt = _PSV and temperatures in Kelvin.  Throttling ends once the
+ * performance is back at 100% and the zone is below _PSV.
+ */
+static void
+acpi_thermal_passive (
+	struct acpi_thermal_zone *tz,
+	unsigned long long	temp)
+{
+	struct acpi_thermal_passive *p = &tz->passive;
+	ULONG			steps = 1UL << AcpiGbl_FADT.DutyWidth;
+	ULONGLONG		now = KeQueryInterruptTime();
+	LONG			delta, performance;
+	ULONG			duty;
+
+	if (!p->engaged) {
+		if (temp < p->temperature)
+			return;
+
+		p->engaged = TRUE;
+		p->performance = 100;
+		p->last_temp = temp;
+		p->next_sample = now;
+
+		DPRINT1("ACPI thermal: [%s] %ld.%ldC >= _PSV (%ld.%ldC), passive cooling ON\n",
+			tz->name,
+			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
+			acpi_thermal_celsius(p->temperature),
+			acpi_thermal_celsius_frac(p->temperature));
+	}
+
+	if (now < p->next_sample)
+		return;
+	p->next_sample = now + p->tsp;
+
+	/* deciKelvin in, percent out */
+	delta = (p->tc1 * ((LONG)temp - (LONG)p->last_temp) +
+		 p->tc2 * ((LONG)temp - (LONG)p->temperature)) / 10;
+	p->last_temp = temp;
+
+	performance = p->performance - delta;
+	if (performance > 100)
+		performance = 100;
+	else if (performance < (LONG)(100 / steps))
+		performance = (LONG)(100 / steps);
+	p->performance = performance;
+
+	if (performance == 100 && temp < p->temperature) {
+		if (p->duty)
+			acpi_thermal_set_duty(p, 0);
+		p->engaged = FALSE;
+
+		DPRINT1("ACPI thermal: [%s] %ld.%ldC < _PSV, passive cooling OFF\n",
+			tz->name,
+			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp));
+		return;
+	}
+
+	/* Round down: never run faster than the equation allows */
+	duty = (ULONG)performance * steps / 100;
+	if (!duty)
+		duty = 1;
+	if (duty >= steps)
+		duty = 0;
+
+	if (duty != p->duty) {
+		acpi_thermal_set_duty(p, duty);
+		DPRINT1("ACPI thermal: [%s] %ld.%ldC, processors throttled to %lu/%lu\n",
+			tz->name,
+			acpi_thermal_celsius(temp), acpi_thermal_celsius_frac(temp),
+			duty ? duty : steps, steps);
+	}
+}
+
+/* --------------------------------------------------------------------------
                                 Evaluation Pass
    -------------------------------------------------------------------------- */
 
@@ -504,6 +728,9 @@ acpi_thermal_check (
 
 	if (InterlockedExchange(&tz->trips_dirty, 0)) {
 		acpi_thermal_get_trip_points(tz, FALSE);
+		if (tz->passive.valid)
+			acpi_thermal_get_temp(tz->handle, "_PSV",
+				&tz->passive.temperature);
 		DPRINT1("ACPI thermal: [%s] trip points re-read, %u active\n",
 			tz->name, tz->active_count);
 	}
@@ -546,6 +773,9 @@ acpi_thermal_check (
 	else if (tz->critical && temp < tz->critical) {
 		tz->critical_logged = FALSE;
 	}
+
+	if (tz->passive.valid)
+		acpi_thermal_passive(tz, temp);
 
 	for (i = 0; i < ACPI_THERMAL_MAX_ACTIVE; i++) {
 		struct acpi_thermal_trip *trip = &tz->active[i];
@@ -704,8 +934,8 @@ acpi_thermal_add (
 		tz->critical = value;
 	if (acpi_thermal_get_temp(tz->handle, "_HOT", &value))
 		tz->hot = value;
-	if (acpi_thermal_get_temp(tz->handle, "_PSV", &value))
-		tz->passive = value;
+
+	acpi_thermal_get_passive(tz);
 
 	/* _TZP is a polling period in deciseconds; 0 means "event driven". */
 	status = acpi_evaluate_integer(tz->handle, "_TZP", NULL, &value);
@@ -722,14 +952,14 @@ acpi_thermal_add (
 
 	acpi_thermal_get_trip_points(tz, TRUE);
 
-	if (!tz->active_count) {
+	if (!tz->active_count && !tz->passive.valid) {
 		/*
-		 * A zone with no usable _ACx/_ALx pair gives us nothing to
-		 * drive.  Not an error and not worth a release-build line -
+		 * A zone with no usable _ACx/_ALx pair and no passive cooling
+		 * gives us nothing to drive.  Not an error and not worth a release-build line -
 		 * the boot summary already reports it as a zone we do not
 		 * count trip points for.
 		 */
-		DPRINT("ACPI thermal: [%s] no usable active trip points, ignored\n",
+		DPRINT("ACPI thermal: [%s] no usable trip points, ignored\n",
 			tz->name);
 		ExFreePoolWithTag(tz, ACPI_THERMAL_TAG);
 		return_VALUE(-19);
@@ -748,14 +978,17 @@ acpi_thermal_add (
 	tz->next = acpi_thermal_zones;
 	acpi_thermal_zones = tz;
 	acpi_thermal_trip_count += tz->active_count;
+	if (tz->passive.valid)
+		acpi_thermal_passive_count++;
 
 	if (tz->poll_ms < acpi_thermal_poll_ms)
 		acpi_thermal_poll_ms = tz->poll_ms;
 
 	DPRINT1("ACPI thermal: [%s] %u active trip(s), poll %lums, "
-		"_PSV %ldC _HOT %ldC _CRT %ldC\n",
+		"_PSV %ldC (%u P_BLK) _HOT %ldC _CRT %ldC\n",
 		tz->name, tz->active_count, tz->poll_ms,
-		tz->passive ? acpi_thermal_celsius(tz->passive) : -1,
+		tz->passive.valid ? acpi_thermal_celsius(tz->passive.temperature) : -1,
+		tz->passive.pblk_count,
 		tz->hot ? acpi_thermal_celsius(tz->hot) : -1,
 		tz->critical ? acpi_thermal_celsius(tz->critical) : -1);
 
@@ -803,10 +1036,11 @@ acpi_thermal_init (void)
 	 * no thermal zones (QEMU i440fx/q35) this is all that ever appears
 	 * and nothing further is started.
 	 */
-	DPRINT1("ACPI thermal: %u zones, %u active trip points\n",
-		acpi_thermal_zone_count, acpi_thermal_trip_count);
+	DPRINT1("ACPI thermal: %u zones, %u active trip points, %u passive\n",
+		acpi_thermal_zone_count, acpi_thermal_trip_count,
+		acpi_thermal_passive_count);
 
-	if (!acpi_thermal_trip_count)
+	if (!acpi_thermal_trip_count && !acpi_thermal_passive_count)
 		return_VALUE(0);
 
 	InitializeObjectAttributes(&attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
@@ -846,6 +1080,9 @@ acpi_thermal_exit (void)
 
 	for (tz = acpi_thermal_zones; tz; tz = tz_next) {
 		tz_next = tz->next;
+		/* Unlike a fan, a throttled processor is never the safe state */
+		if (tz->passive.duty)
+			acpi_thermal_set_duty(&tz->passive, 0);
 		if (tz->notify_installed)
 			AcpiRemoveNotifyHandler(tz->handle, ACPI_DEVICE_NOTIFY,
 				acpi_thermal_notify);
@@ -865,6 +1102,7 @@ acpi_thermal_exit (void)
 
 	acpi_thermal_zone_count = 0;
 	acpi_thermal_trip_count = 0;
+	acpi_thermal_passive_count = 0;
 	acpi_thermal_poll_ms = ACPI_THERMAL_DEFAULT_POLL_MS;
 
 	return_VOID;
