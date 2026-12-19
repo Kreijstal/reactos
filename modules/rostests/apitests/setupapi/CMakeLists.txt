@@ -5,6 +5,7 @@ list(APPEND SOURCE
     CM_MapCrToWin32Err.c
     SetupCopyOEMInf.c
     devclass.c
+    DevicePowerData.c
     DevQuery.c
     InfCacheRefresh.c
     ProfileItems.c
