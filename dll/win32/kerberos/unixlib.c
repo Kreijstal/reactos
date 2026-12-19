@@ -511,8 +511,11 @@ done:
 
 /* ReactOS: an acceptor has no keytab, only its account's password. Put the
  * keys of its usual enctypes, salted the default way, in a MEMORY keytab:
- * with no acceptor name krb5_rd_req tries every key in it. */
-static NTSTATUS init_keytab( const char *user_at_domain, const char *password, char **ktname )
+ * with no acceptor name krb5_rd_req tries every key in it. A MEMORY keytab
+ * goes away with its last handle, so the caller closes *ret_keytab once the
+ * acceptor credential holds its own; it then lives as long as that. */
+static NTSTATUS init_keytab( const char *user_at_domain, const char *password, char **ktname,
+                             krb5_context *ret_ctx, krb5_keytab *ret_keytab )
 {
     static const krb5_enctype enctypes[] =
     {
@@ -531,6 +534,8 @@ static NTSTATUS init_keytab( const char *user_at_domain, const char *password, c
     unsigned int i;
 
     *ktname = NULL;
+    *ret_ctx = NULL;
+    *ret_keytab = NULL;
     if ((err = krb5_init_context( &ctx ))) return krb5_error_to_status( err );
     if ((err = krb5_parse_name_flags( ctx, user_at_domain, 0, &principal ))) goto done;
     if ((err = krb5_principal2salt( ctx, principal, &salt ))) goto done;
@@ -552,10 +557,15 @@ static NTSTATUS init_keytab( const char *user_at_domain, const char *password, c
     if (!(*ktname = strdup( name ))) err = ENOMEM;
 
 done:
-    /* FIXME: MEMORY keytabs live as long as lsass: krb5 cannot destroy them */
-    if (keytab) krb5_kt_close( ctx, keytab );
     krb5_free_data_contents( ctx, &salt );
     if (principal) krb5_free_principal( ctx, principal );
+    if (!err)
+    {
+        *ret_ctx = ctx;
+        *ret_keytab = keytab;
+        return STATUS_SUCCESS;
+    }
+    if (keytab) krb5_kt_close( ctx, keytab );
     krb5_free_context( ctx );
     return krb5_error_to_status( err );
 }
@@ -598,6 +608,8 @@ static NTSTATUS acquire_credentials_handle( void *args )
     gss_key_value_element_desc store_elements[2];
     gss_key_value_set_desc store = { 0, store_elements };
     char *ccname = NULL, *ktname = NULL;
+    krb5_context kt_ctx = NULL;
+    krb5_keytab keytab = NULL;
     NTSTATUS status;
 
     switch (params->credential_use)
@@ -627,7 +639,7 @@ static NTSTATUS acquire_credentials_handle( void *args )
         }
         if (cred_usage != GSS_C_INITIATE)
         {
-            if ((status = init_keytab( params->username, params->password, &ktname ))) goto done;
+            if ((status = init_keytab( params->username, params->password, &ktname, &kt_ctx, &keytab ))) goto done;
             store_elements[store.count].key = "keytab";
             store_elements[store.count++].value = ktname;
         }
@@ -652,6 +664,8 @@ static NTSTATUS acquire_credentials_handle( void *args )
     if (name != GSS_C_NO_NAME) gss_release_name( &minor_status, &name );
     status = status_gss_to_sspi( ret );
 done:
+    if (keytab) krb5_kt_close( kt_ctx, keytab );
+    if (kt_ctx) krb5_free_context( kt_ctx );
     free( ccname );
     free( ktname );
     return status;
