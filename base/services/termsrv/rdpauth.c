@@ -117,26 +117,49 @@ BOOL
 TermSrvAuthSelectProtocol(
     _In_ const TERMSRV_AUTH_CONFIG *Config,
     _In_ ULONG RequestedProtocols,
+    _In_ ULONG AvailableProtocols,
     _Out_ ULONG *SelectedProtocol,
     _Out_ ULONG *FailureCode)
 {
-    UNREFERENCED_PARAMETER(RequestedProtocols);
+    ULONG Usable = RequestedProtocols & AvailableProtocols;
 
     *SelectedProtocol = TermSrvRdpBcgrProtocolStandard;
     *FailureCode = 0;
 
-    /* Only standard RDP security is implemented. A configuration that
-     * requires Network Level Authentication or TLS refuses every client, the
-     * way Windows refuses a client that cannot do what it requires. */
+    /* Network Level Authentication required: CredSSP or nothing. */
     if (Config->UserAuthentication)
     {
+        if (Usable & TermSrvRdpBcgrProtocolCredSsp)
+        {
+            *SelectedProtocol = TermSrvRdpBcgrProtocolCredSsp;
+            return TRUE;
+        }
         *FailureCode = TERMSRV_AUTH_HYBRID_REQUIRED_BY_SERVER;
         return FALSE;
     }
 
+    /* "RDP Security Layer": standard RDP security whatever the client asks. */
+    if (Config->SecurityLayer == TERMSRV_AUTH_SECURITY_LAYER_RDP)
+        return TRUE;
+
+    if (Usable & TermSrvRdpBcgrProtocolCredSsp)
+    {
+        *SelectedProtocol = TermSrvRdpBcgrProtocolCredSsp;
+        return TRUE;
+    }
+    if (Usable & TermSrvRdpBcgrProtocolSsl)
+    {
+        *SelectedProtocol = TermSrvRdpBcgrProtocolSsl;
+        return TRUE;
+    }
+
+    /* "Negotiate" falls back to standard RDP security, "SSL (TLS 1.0)"
+     * does not. */
     if (Config->SecurityLayer >= TERMSRV_AUTH_SECURITY_LAYER_TLS)
     {
-        *FailureCode = TERMSRV_AUTH_SSL_REQUIRED_BY_SERVER;
+        *FailureCode = (AvailableProtocols & TermSrvRdpBcgrProtocolSsl) ?
+                       TERMSRV_AUTH_SSL_REQUIRED_BY_SERVER :
+                       TERMSRV_AUTH_SSL_CERT_NOT_ON_SERVER;
         return FALSE;
     }
 
