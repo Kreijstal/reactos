@@ -995,6 +995,7 @@ extern int krb5int_mkstemp(char *);
 #endif
 
 #ifndef HAVE_GETTIMEOFDAY
+struct timeval;
 extern int krb5int_gettimeofday(struct timeval *tp, void *ignore);
 #define gettimeofday krb5int_gettimeofday
 #endif
