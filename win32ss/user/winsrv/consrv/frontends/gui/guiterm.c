@@ -534,6 +534,11 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
 
     /* Here GuiInitInfo contains duplicated handles */
 
+    /*
+     * The thread may start and say so before we get to wait for it:
+     * this is set before it runs, not after it is resumed.
+     */
+    GuiInitInfo->InputThreadStarted = FALSE;
     Status = RtlCreateUserThread(NtCurrentProcess(),
                                  NULL,
                                  TRUE, // Start the thread in suspended state
@@ -572,7 +577,6 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
     /* No need to close hInputThread, this is done by CSR automatically */
 
     /* Wait for the thread to finish its initialization, and close the startup event */
-    GuiInitInfo->InputThreadStarted = FALSE;
     NtWaitForSingleObject(GuiInitInfo->GuiThreadStartupEvent, FALSE, NULL);
     NtClose(GuiInitInfo->GuiThreadStartupEvent);
 
