@@ -10,8 +10,12 @@ HKLM,"SYSTEM\CurrentControlSet\Services\TermService","Type",0x00010001,0x0000001
 ; As on Windows, Remote Desktop is off until fDenyTSConnections is set to 0.
 HKLM,"SYSTEM\CurrentControlSet\Control\Terminal Server","fDenyTSConnections",0x00010001,0x00000001
 
-; Only standard RDP security is implemented: SecurityLayer 2 (TLS) or
-; UserAuthentication 1 (Network Level Authentication) refuse every client.
+; As on Windows: SecurityLayer 0 = standard RDP security only, 1 = negotiate
+; (CredSSP or TLS when the client offers them), 2 = TLS or CredSSP required;
+; UserAuthentication 1 = Network Level Authentication (CredSSP) required.
+; The TLS certificate is SSLCertificateSHA1Hash (a certificate of the local
+; machine's My store) if set, else a self-signed one made at first use and
+; kept in the local machine's "Remote Desktop" store.
 ; Credentials are checked against local accounts; anything else gets the
 ; Winlogon logon screen. ReactOSAllowUnauthenticated (not set here, 0 when
 ; missing) = 1 hands the console to any client without credentials: tests only.
