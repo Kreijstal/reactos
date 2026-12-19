@@ -10,12 +10,14 @@
 
 extern void func_AudioClientKill(void);
 extern void func_AudioEndpoints(void);
+extern void func_AudioFirstOpen(void);
 extern void func_waveOutVolume(void);
 
 const struct test winetest_testlist[] =
 {
     { "AudioClientKill", func_AudioClientKill },
     { "AudioEndpoints", func_AudioEndpoints },
+    { "AudioFirstOpen", func_AudioFirstOpen },
     { "waveOutVolume", func_waveOutVolume },
 
     { 0, 0 }
