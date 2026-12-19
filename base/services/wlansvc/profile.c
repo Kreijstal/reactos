@@ -425,6 +425,9 @@ WlanSvcSetProfile(PWLANSVC_INTERFACE Iface,
     WlanSvcStoreSaveOrder(Iface);
 
     WlanSvcIndicateAcm(Iface, wlan_notification_acm_profile_change);
+    /* A disconnected interface may have a network to connect to now. */
+    if (prof->AutoConnect)
+        WlanSvcAcmKick();
     return ERROR_SUCCESS;
 }
 

@@ -1408,6 +1408,7 @@ WlanNativeConnect(PWLANSVC_INTERFACE Iface, PWLAN_CONNECTION_PARAMETERS Params)
     }
 
     Iface->UserDisconnected = FALSE;
+    Iface->ConnectRequested = TRUE;
     Iface->LastConnectTick = GetTickCount();
     Iface->State = wlan_interface_state_associating;
     WlanSvcIndicateAcm(Iface, wlan_notification_acm_connection_start);

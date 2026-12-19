@@ -198,7 +198,9 @@ typedef struct _WLANSVC_INTERFACE
     WCHAR                 ConnectedProfile[WLAN_MAX_NAME_LENGTH];
     /* Set by WlanDisconnect, cleared by WlanConnect: keeps the ACM off. */
     BOOL                  UserDisconnected;
-    /* GetTickCount() of the last connect request, for the ACM's back-off. */
+    /* GetTickCount() of the last connect request, for the ACM's back-off;
+     * meaningful once ConnectRequested is set. */
+    BOOL                  ConnectRequested;
     DWORD                 LastConnectTick;
     /* A profile connect that has not come up yet: AttemptProfile names it
      * until the connection completes or the ACM finds the link down. */
