@@ -42,6 +42,19 @@ WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
 #define REACTOS_DEFAULT_PERIOD 100000
 #define REACTOS_MIN_PERIOD 30000
 #define REACTOS_DEFAULT_BUFFER_FRAMES 4096
+#define REACTOS_RENDER_SLOTS 24
+
+/* One write to the pin. The device consumes the writes in order and
+   completes each when it has played it, roughly 100 ms after it was
+   queued, so it takes many periods in flight to keep it fed. */
+struct render_slot
+{
+    WDMAUD_DEVICE_INFO info;
+    OVERLAPPED overlapped;
+    BYTE *data;
+    UINT32 frames;
+    BOOL pending;
+};
 
 struct reactos_stream
 {
@@ -66,6 +79,16 @@ struct reactos_stream
     UINT32 buffer_alloc_frames;
     BOOL capture_locked;
     BOOL started;
+    /* Render: released frames wait in the ring until the feeder takes them
+       for the pin, as the audio engine takes one period at a time out of a
+       client buffer on Windows. padding = queued: what the engine has not
+       taken yet. */
+    BYTE *ring;
+    UINT32 ring_read;
+    UINT32 queued;
+    UINT32 inflight;
+    HANDLE wake_event;
+    struct render_slot slots[REACTOS_RENDER_SLOTS];
 };
 
 static HANDLE wdmaud_handle = INVALID_HANDLE_VALUE;
@@ -727,6 +750,142 @@ void reactos_audio_driver_deinit(void)
     close_wdmaud();
 }
 
+static HRESULT alloc_render_queue(struct reactos_stream *stream)
+{
+    UINT32 i;
+
+    stream->ring = calloc(stream->buffer_frames, stream->frame_size);
+    stream->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!stream->ring || !stream->wake_event)
+        return E_OUTOFMEMORY;
+
+    for (i = 0; i < REACTOS_RENDER_SLOTS; i++)
+    {
+        stream->slots[i].data = malloc(stream->period_frames * stream->frame_size);
+        stream->slots[i].overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!stream->slots[i].data || !stream->slots[i].overlapped.hEvent)
+            return E_OUTOFMEMORY;
+    }
+    return S_OK;
+}
+
+static void free_render_queue(struct reactos_stream *stream)
+{
+    UINT32 i;
+
+    for (i = 0; i < REACTOS_RENDER_SLOTS; i++)
+    {
+        free(stream->slots[i].data);
+        if (stream->slots[i].overlapped.hEvent)
+            CloseHandle(stream->slots[i].overlapped.hEvent);
+    }
+    if (stream->wake_event)
+        CloseHandle(stream->wake_event);
+    free(stream->ring);
+}
+
+/* Called with the lock held: hand the oldest queued frames to a free slot */
+static void submit_render_slot(struct reactos_stream *stream, struct render_slot *slot)
+{
+    UINT32 frames = min(stream->queued, stream->period_frames);
+    UINT32 first = min(frames, stream->buffer_frames - stream->ring_read);
+    DWORD transferred;
+
+    memcpy(slot->data, stream->ring + stream->ring_read * stream->frame_size, first * stream->frame_size);
+    if (first < frames)
+        memcpy(slot->data + first * stream->frame_size, stream->ring, (frames - first) * stream->frame_size);
+    stream->ring_read = (stream->ring_read + frames) % stream->buffer_frames;
+    stream->queued -= frames;
+
+    ZeroMemory(&slot->info, sizeof(slot->info));
+    slot->info.Header.Size = sizeof(slot->info);
+    slot->info.Header.FrameExtent = frames * stream->frame_size;
+    slot->info.Header.DataUsed = frames * stream->frame_size;
+    slot->info.Header.Data = slot->data;
+    slot->info.Header.PresentationTime.Numerator = 1;
+    slot->info.Header.PresentationTime.Denominator = 1;
+    slot->info.DeviceType = stream->type;
+    slot->info.DeviceIndex = stream->index;
+    slot->info.hDevice = stream->pin;
+    ResetEvent(slot->overlapped.hEvent);
+
+    if (!WriteFile(stream->io_handle, &slot->info, sizeof(slot->info), &transferred, &slot->overlapped) &&
+        GetLastError() != ERROR_IO_PENDING)
+    {
+        WARN("WriteFile(WDMAUD) failed for render stream, error %lu.\n", GetLastError());
+        stream->padding = stream->queued;
+        return;
+    }
+
+    slot->frames = frames;
+    slot->pending = TRUE;
+    stream->inflight += frames;
+}
+
+/* The render feeder runs on the client's timer thread from the first Start until the stream is released */
+static void reactos_render_timer_loop(struct reactos_stream *stream)
+{
+    HANDLE handles[REACTOS_RENDER_SLOTS + 1];
+    UINT32 i, count;
+    DWORD transferred;
+
+    for (;;)
+    {
+        EnterCriticalSection(&stream->lock);
+        if (stream->closing)
+        {
+            LeaveCriticalSection(&stream->lock);
+            break;
+        }
+        if (stream->started)
+        {
+            for (i = 0; i < REACTOS_RENDER_SLOTS && stream->queued; i++)
+            {
+                if (!stream->slots[i].pending)
+                    submit_render_slot(stream, &stream->slots[i]);
+            }
+        }
+        count = 0;
+        handles[count++] = stream->wake_event;
+        for (i = 0; i < REACTOS_RENDER_SLOTS; i++)
+        {
+            if (stream->slots[i].pending)
+                handles[count++] = stream->slots[i].overlapped.hEvent;
+        }
+        LeaveCriticalSection(&stream->lock);
+
+        WaitForMultipleObjects(count, handles, FALSE, 10);
+
+        EnterCriticalSection(&stream->lock);
+        for (i = 0; i < REACTOS_RENDER_SLOTS; i++)
+        {
+            struct render_slot *slot = &stream->slots[i];
+
+            if (!slot->pending || WaitForSingleObject(slot->overlapped.hEvent, 0) != WAIT_OBJECT_0)
+                continue;
+            GetOverlappedResult(stream->io_handle, &slot->overlapped, &transferred, FALSE);
+            slot->pending = FALSE;
+            stream->inflight -= slot->frames;
+            stream->position += slot->frames;
+        }
+        stream->padding = stream->queued;
+        if (stream->started && stream->event)
+            SetEvent(stream->event);
+        LeaveCriticalSection(&stream->lock);
+    }
+
+    /* Released: take back what the pin still holds */
+    for (i = 0; i < REACTOS_RENDER_SLOTS; i++)
+    {
+        if (stream->slots[i].pending)
+        {
+            CancelIoEx(stream->io_handle, &stream->slots[i].overlapped);
+            GetOverlappedResult(stream->io_handle, &stream->slots[i].overlapped, &transferred, TRUE);
+            stream->slots[i].pending = FALSE;
+        }
+    }
+}
+
 static NTSTATUS reactos_create_stream(struct create_stream_params *params)
 {
     struct reactos_stream *stream;
@@ -777,8 +936,19 @@ static NTSTATUS reactos_create_stream(struct create_stream_params *params)
     if (!stream->buffer_frames)
         stream->buffer_frames = REACTOS_DEFAULT_BUFFER_FRAMES;
 
+    if (flow == eRender && FAILED(hr = alloc_render_queue(stream)))
+    {
+        free_render_queue(stream);
+        DeleteCriticalSection(&stream->lock);
+        CloseHandle(stream->stop_event);
+        free(stream);
+        params->result = hr;
+        return STATUS_SUCCESS;
+    }
+
     if (FAILED(hr = open_stream_pin(stream)))
     {
+        free_render_queue(stream);
         DeleteCriticalSection(&stream->lock);
         CloseHandle(stream->stop_event);
         free(stream);
@@ -804,6 +974,8 @@ static NTSTATUS reactos_release_stream(struct release_stream_params *params)
 
     InterlockedExchange(&stream->closing, 1);
     stream->started = FALSE;
+    if (stream->wake_event)
+        SetEvent(stream->wake_event);
     if (stream->stop_event)
         SetEvent(stream->stop_event);
     if (stream->event)
@@ -820,6 +992,7 @@ static NTSTATUS reactos_release_stream(struct release_stream_params *params)
     if (stream->stop_event)
         CloseHandle(stream->stop_event);
     DeleteCriticalSection(&stream->lock);
+    free_render_queue(stream);
     free(stream->buffer);
     free(stream);
     params->result = S_OK;
@@ -845,6 +1018,8 @@ static NTSTATUS reactos_start(struct start_params *params)
         stream->capture_locked = FALSE;
         stream->started = TRUE;
         LeaveCriticalSection(&stream->lock);
+        if (stream->wake_event)
+            SetEvent(stream->wake_event);
         if (stream->event)
             SetEvent(stream->event);
     }
@@ -883,6 +1058,23 @@ static NTSTATUS reactos_reset(struct reset_params *params)
     }
 
     reset_stream_pin(stream);
+    if (stream->flow == eRender)
+    {
+        DWORD start = GetTickCount();
+
+        /* The reset completes the writes the pin held; the feeder accounts for them */
+        EnterCriticalSection(&stream->lock);
+        stream->queued = 0;
+        stream->ring_read = 0;
+        while (stream->inflight && GetTickCount() - start < 500)
+        {
+            LeaveCriticalSection(&stream->lock);
+            SetEvent(stream->wake_event);
+            Sleep(1);
+            EnterCriticalSection(&stream->lock);
+        }
+        LeaveCriticalSection(&stream->lock);
+    }
     EnterCriticalSection(&stream->lock);
     stream->padding = 0;
     stream->capture_frames = 0;
@@ -904,9 +1096,18 @@ static NTSTATUS reactos_get_render_buffer(struct get_render_buffer_params *param
         return STATUS_SUCCESS;
     }
 
-    if (!params->frames || params->frames > stream->buffer_frames)
+    EnterCriticalSection(&stream->lock);
+    if (params->frames > stream->buffer_frames - stream->queued)
     {
+        LeaveCriticalSection(&stream->lock);
         params->result = AUDCLNT_E_BUFFER_TOO_LARGE;
+        return STATUS_SUCCESS;
+    }
+    LeaveCriticalSection(&stream->lock);
+    if (!params->frames)
+    {
+        *params->data = NULL;
+        params->result = S_OK;
         return STATUS_SUCCESS;
     }
 
@@ -943,22 +1144,26 @@ static NTSTATUS reactos_release_render_buffer(struct release_render_buffer_param
 
     if (params->written_frames)
     {
-        UINT32 used;
-        UINT32 bytes = params->written_frames * stream->frame_size;
+        UINT32 frames = params->written_frames, write, first;
 
-        if (!stream_io_wait(stream, FALSE, stream->buffer, bytes, &used))
+        EnterCriticalSection(&stream->lock);
+        if (frames > stream->buffer_frames - stream->queued)
         {
-            WARN("WriteFile(WDMAUD) failed for render stream, error %lu.\n", GetLastError());
-            params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+            LeaveCriticalSection(&stream->lock);
+            params->result = AUDCLNT_E_INVALID_SIZE;
             return STATUS_SUCCESS;
         }
-
-        stream->position += used / stream->frame_size;
+        write = (stream->ring_read + stream->queued) % stream->buffer_frames;
+        first = min(frames, stream->buffer_frames - write);
+        memcpy(stream->ring + write * stream->frame_size, stream->buffer, first * stream->frame_size);
+        if (first < frames)
+            memcpy(stream->ring, stream->buffer + first * stream->frame_size, (frames - first) * stream->frame_size);
+        stream->queued += frames;
+        stream->padding = stream->queued;
+        LeaveCriticalSection(&stream->lock);
+        SetEvent(stream->wake_event);
     }
 
-    stream->padding = 0;
-    if (stream->event)
-        SetEvent(stream->event);
     params->result = S_OK;
     return STATUS_SUCCESS;
 }
@@ -1187,7 +1392,9 @@ static NTSTATUS reactos_get_current_padding(struct get_current_padding_params *p
         return STATUS_SUCCESS;
     }
 
+    EnterCriticalSection(&stream->lock);
     *params->padding = stream->padding;
+    LeaveCriticalSection(&stream->lock);
     params->result = S_OK;
     return STATUS_SUCCESS;
 }
@@ -1234,7 +1441,14 @@ static NTSTATUS reactos_get_position(struct get_position_params *params)
         return STATUS_SUCCESS;
     }
 
-    *params->pos = query_stream_position(stream);
+    if (stream->flow == eRender)
+    {
+        EnterCriticalSection(&stream->lock);
+        *params->pos = stream->position;
+        LeaveCriticalSection(&stream->lock);
+    }
+    else
+        *params->pos = query_stream_position(stream);
     if (params->qpctime)
         *params->qpctime = GetTickCount() * 10000ULL;
     params->result = S_OK;
@@ -1318,6 +1532,12 @@ NTSTATUS reactos_mmdevapi_call(unsigned int code, void *args)
             if (stream && stream->flow == eCapture)
             {
                 reactos_capture_timer_loop(stream);
+                return STATUS_SUCCESS;
+            }
+
+            if (stream && stream->flow == eRender)
+            {
+                reactos_render_timer_loop(stream);
                 return STATUS_SUCCESS;
             }
 
