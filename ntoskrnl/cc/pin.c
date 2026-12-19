@@ -68,6 +68,51 @@ CcpFindBcb(
 }
 
 /*
+ * Called with the BcbSpinLock held, before pinning in Vacb. If the lazy
+ * writer is writing that view, wait for it (the lock is dropped meanwhile and
+ * TRUE returned: the caller looks again) or, if the caller cannot wait, return
+ * FALSE with WaitFailed set.
+ */
+static
+BOOLEAN
+CcpWaitForWriteBehind(
+    IN PROS_SHARED_CACHE_MAP SharedCacheMap,
+    IN PROS_VACB Vacb,
+    IN BOOLEAN Wait,
+    IN OUT PKIRQL OldIrql,
+    OUT PBOOLEAN WaitFailed)
+{
+    *WaitFailed = FALSE;
+    if (SharedCacheMap->WriteBehindVacb != Vacb)
+        return FALSE;
+
+    if (!Wait)
+    {
+        *WaitFailed = TRUE;
+        return FALSE;
+    }
+
+    KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, *OldIrql);
+    KeWaitForSingleObject(&SharedCacheMap->WriteBehindDone, Executive, KernelMode, FALSE, NULL);
+    KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
+    return TRUE;
+}
+
+static
+VOID
+CcpReleasePinHold(
+    IN PROS_SHARED_CACHE_MAP SharedCacheMap,
+    IN PROS_VACB Vacb)
+{
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
+    ASSERT(Vacb->PinHolds != 0);
+    Vacb->PinHolds--;
+    KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
+}
+
+/*
  * Make the data a pinner modified eligible for write-behind.
  *
  * Callers of CcSetDirtyPinnedData may mark a BCB dirty BEFORE they modify the
@@ -173,6 +218,22 @@ CcpGetAppropriateBcb(
 
     KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
 
+    if (ToPin)
+    {
+        BOOLEAN WaitFailed;
+
+        while (CcpWaitForWriteBehind(SharedCacheMap, Vacb, BooleanFlagOn(PinFlags, PIN_WAIT),
+                                     &OldIrql, &WaitFailed));
+        if (WaitFailed)
+        {
+            /* The caller releases the VACB */
+            KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
+            ExDeleteResourceLite(&iBcb->Lock);
+            ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
+            return NULL;
+        }
+    }
+
     /* Check if we raced with another BCB creation */
     DupBcb = CcpFindBcb(SharedCacheMap, FileOffset, Length, ToPin);
     /* Yes, and we've lost */
@@ -180,6 +241,8 @@ CcpGetAppropriateBcb(
     {
         /* We will return that BCB */
         ++DupBcb->RefCount;
+        if (ToPin)
+            DupBcb->Vacb->PinHolds++;
         Result = TRUE;
         KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
 
@@ -201,6 +264,7 @@ CcpGetAppropriateBcb(
             }
             else
             {
+                CcpReleasePinHold(SharedCacheMap, DupBcb->Vacb);
                 CcpDereferenceBcb(SharedCacheMap, DupBcb);
                 DupBcb = NULL;
             }
@@ -238,6 +302,7 @@ CcpGetAppropriateBcb(
             ASSERT(Result);
 
             iBcb->ResourceThreadId = ExGetCurrentResourceThread();
+            Vacb->PinHolds++;
         }
 
         InsertTailList(&SharedCacheMap->BcbList, &iBcb->BcbEntry);
@@ -262,6 +327,7 @@ CcpPinData(
     ULONG VacbOffset;
     NTSTATUS Status;
     _SEH2_VOLATILE BOOLEAN Result;
+    BOOLEAN WaitFailed = FALSE;
 
     VacbOffset = (ULONG)(FileOffset->QuadPart % VACB_MAPPING_GRANULARITY);
 
@@ -273,13 +339,29 @@ CcpPinData(
     }
 
     KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
-    NewBcb = CcpFindBcb(SharedCacheMap, FileOffset, Length, TRUE);
+    for (;;)
+    {
+        NewBcb = CcpFindBcb(SharedCacheMap, FileOffset, Length, TRUE);
+        if (NewBcb == NULL ||
+            !CcpWaitForWriteBehind(SharedCacheMap, NewBcb->Vacb, BooleanFlagOn(Flags, PIN_WAIT),
+                                   &OldIrql, &WaitFailed))
+        {
+            break;
+        }
+    }
+
+    if (NewBcb != NULL && WaitFailed)
+    {
+        KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
+        return FALSE;
+    }
 
     if (NewBcb != NULL)
     {
         BOOLEAN Result;
 
         ++NewBcb->RefCount;
+        NewBcb->Vacb->PinHolds++;
         KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
 
         if (BooleanFlagOn(Flags, PIN_EXCLUSIVE))
@@ -289,6 +371,7 @@ CcpPinData(
 
         if (!Result)
         {
+            CcpReleasePinHold(SharedCacheMap, NewBcb->Vacb);
             CcpDereferenceBcb(SharedCacheMap, NewBcb);
             return FALSE;
         }
@@ -668,6 +751,7 @@ CcUnpinDataForThread (
 
         ExReleaseResourceForThreadLite(&iBcb->Lock, ResourceThreadId);
         iBcb->PinCount--;
+        CcpReleasePinHold(SharedCacheMap, iBcb->Vacb);
 
         if (iBcb->PinCount == 0)
         {
@@ -688,9 +772,17 @@ CcRepinBcb (
 {
     PINTERNAL_BCB iBcb = CONTAINING_RECORD(Bcb, INTERNAL_BCB, PFCB);
 
+    PROS_SHARED_CACHE_MAP SharedCacheMap = iBcb->Vacb->SharedCacheMap;
+    KIRQL OldIrql;
+
     CCTRACE(CC_API_DEBUG, "Bcb=%p\n", Bcb);
 
+    /* A repinned BCB stays pinned, for the lazy writer, until
+     * CcUnpinRepinnedBcb */
+    KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
     iBcb->RefCount++;
+    iBcb->Vacb->PinHolds++;
+    KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
 }
 
 /*
@@ -730,8 +822,13 @@ CcUnpinRepinnedBcb (
     }
 
     KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
+    ASSERT(iBcb->Vacb->PinHolds != 0);
+    iBcb->Vacb->PinHolds--;
     if (--iBcb->RefCount == 0)
     {
+        /* Pins never unpinned go with it */
+        ASSERT(iBcb->Vacb->PinHolds >= iBcb->PinCount);
+        iBcb->Vacb->PinHolds -= iBcb->PinCount;
         RemoveEntryList(&iBcb->BcbEntry);
         KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
 

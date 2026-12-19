@@ -165,11 +165,10 @@ ULONG
 BrokenLinks(
     _In_reads_bytes_(FatBytes) const ULONG *Fat,
     _In_ ULONG FatBytes,
-    _In_ ULONG ClusterSize,
+    _In_ ULONG Clusters,
     _In_ PRETRIEVAL_POINTERS_BUFFER Runs)
 {
     LONGLONG Vcn = Runs->StartingVcn.QuadPart;
-    ULONG Clusters = FILE_BYTES / ClusterSize;
     ULONG i, Broken = 0, Previous = 0;
 
     for (i = 0; i < Runs->ExtentCount && Vcn < Clusters; i++)
@@ -358,7 +357,7 @@ TestLazyWrite(
             ok_eq_hex(Status, STATUS_SUCCESS);
             if (!NT_SUCCESS(Status))
                 goto Cleanup;
-            Broken = BrokenLinks(Fat, FatBytes, ClusterSize, &Runs.Header);
+            Broken = BrokenLinks(Fat, FatBytes, FILE_BYTES / ClusterSize, &Runs.Header);
         }
         if (RtlEqualMemory(OnDisk, Data, FILE_BYTES) && Broken == 0)
         {
@@ -393,7 +392,7 @@ TestLazyWrite(
             Status = ZwReadFile(DiskHandle, NULL, NULL, NULL, &FatIoStatus, Fat, FatBytes, &FatOffset, NULL);
             ok_eq_hex(Status, STATUS_SUCCESS);
             if (NT_SUCCESS(Status))
-                ok_eq_ulong(BrokenLinks(Fat, FatBytes, ClusterSize, &Runs.Header), 0UL);
+                ok_eq_ulong(BrokenLinks(Fat, FatBytes, FILE_BYTES / ClusterSize, &Runs.Header), 0UL);
         }
     }
 
@@ -416,4 +415,165 @@ START_TEST(NtfsLazyWrite)
 START_TEST(FatLazyWrite)
 {
     TestLazyWrite(TRUE);
+}
+
+/*
+ * Many files written one after the other, as setup copies them, while the
+ * lazy writer writes the FAT behind: once the volume is flushed, the FAT on
+ * the disk must hold every file's chain.
+ */
+#define CHAIN_FILES     300
+
+static
+ULONG
+ChainFileSize(
+    _In_ ULONG Index)
+{
+    return ((Index * 7919) % 48 + 1) * 4096 + (Index % 3) * 1000;
+}
+
+START_TEST(FatLazyWriteChains)
+{
+    WCHAR Root[MAX_PATH], Dir[MAX_PATH], Path[MAX_PATH], Name[32], DiskPath[64], Letter;
+    NTFS_KMT_VOLUME_DISK Disk;
+    UNICODE_STRING DiskName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    FILE_FS_SIZE_INFORMATION SizeInfo;
+    STARTING_VCN_INPUT_BUFFER StartVcn;
+    struct
+    {
+        RETRIEVAL_POINTERS_BUFFER Header;
+        LARGE_INTEGER More[63];
+    } Runs;
+    HANDLE File, DiskHandle = NULL, Volume;
+    PUCHAR Data = NULL;
+    PULONG Fat = NULL;
+    LONGLONG PartitionStart, FatStart, DataStart;
+    LARGE_INTEGER Offset;
+    ULONG FatBytes, ClusterSize = 0, Index, Done, Size, Chunk, Broken, BrokenFiles = 0, FirstBroken = MAXULONG;
+    NTSTATUS Status;
+
+    if (!FindFatVolume(Root, &Letter))
+        return;
+    Status = NtfsKmtGetVolumeDisk(Letter, &Disk);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    Status = NtfsKmtPrepareDirectory(Root, L"KMT_LAZY_CHAINS", Dir);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    RtlStringCchPrintfW(DiskPath, RTL_NUMBER_OF(DiskPath), L"\\Device\\Harddisk%lu\\Partition0", Disk.DiskNumber);
+    RtlInitUnicodeString(&DiskName, DiskPath);
+    InitializeObjectAttributes(&ObjectAttributes, &DiskName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwOpenFile(&DiskHandle, GENERIC_READ | SYNCHRONIZE, &ObjectAttributes, &IoStatus,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        DiskHandle = NULL;
+        goto Cleanup;
+    }
+    Status = PartitionOffset(DiskHandle, Disk.PartitionNumber, &PartitionStart);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    Status = FatLayout(DiskHandle, PartitionStart, &FatStart, &FatBytes, &DataStart);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    Fat = NtfsKmtAlloc(FatBytes);
+    Data = NtfsKmtAlloc(CHUNK_BYTES);
+    ok(Fat != NULL && Data != NULL, "Out of memory\n");
+    if (Fat == NULL || Data == NULL)
+        goto Cleanup;
+    NtfsKmtFillPattern(Data, CHUNK_BYTES, SEED, 0);
+
+    for (Index = 0; Index < CHAIN_FILES; Index++)
+    {
+        RtlStringCchPrintfW(Name, RTL_NUMBER_OF(Name), L"f%03lu.bin", Index);
+        NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Dir, Name);
+        Status = NtfsKmtCreate(&File, NULL, Path, GENERIC_READ | GENERIC_WRITE, FILE_ATTRIBUTE_NORMAL,
+                               FILE_SHARE_READ, FILE_CREATE, FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY,
+                               NULL, 0, NULL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+        Size = ChainFileSize(Index);
+        for (Done = 0; Done < Size && NT_SUCCESS(Status); Done += Chunk)
+        {
+            Chunk = min(CHUNK_BYTES, Size - Done);
+            Status = NtfsKmtWrite(File, Done, Data, Chunk, NULL);
+        }
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (Index == 0)
+        {
+            Status = ZwQueryVolumeInformationFile(File, &IoStatus, &SizeInfo, sizeof(SizeInfo), FileFsSizeInformation);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            ClusterSize = SizeInfo.SectorsPerAllocationUnit * SizeInfo.BytesPerSector;
+        }
+        ZwClose(File);
+    }
+
+    /* Everything the FAT says in memory goes to the disk now */
+    Status = NtfsKmtOpenVolume(Letter, GENERIC_READ | GENERIC_WRITE, &Volume);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    Status = NtfsKmtFlush(Volume);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ZwClose(Volume);
+
+    Offset.QuadPart = FatStart;
+    Status = ZwReadFile(DiskHandle, NULL, NULL, NULL, &IoStatus, Fat, FatBytes, &Offset, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status) || ClusterSize == 0)
+        goto Cleanup;
+
+    for (Index = 0; Index < CHAIN_FILES; Index++)
+    {
+        RtlStringCchPrintfW(Name, RTL_NUMBER_OF(Name), L"f%03lu.bin", Index);
+        NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Dir, Name);
+        Status = NtfsKmtOpen(&File, Path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_NON_DIRECTORY_FILE);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (!NT_SUCCESS(Status))
+            continue;
+        StartVcn.StartingVcn.QuadPart = 0;
+        RtlZeroMemory(&Runs, sizeof(Runs));
+        Status = NtfsKmtFsctl(File, FSCTL_GET_RETRIEVAL_POINTERS, &StartVcn, sizeof(StartVcn),
+                              &Runs, sizeof(Runs), NULL);
+        ZwClose(File);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (!NT_SUCCESS(Status))
+            continue;
+        Size = ChainFileSize(Index);
+        Broken = BrokenLinks(Fat, FatBytes, (Size + ClusterSize - 1) / ClusterSize, &Runs.Header);
+        if (Broken)
+        {
+            if (FirstBroken == MAXULONG)
+                FirstBroken = Index;
+            BrokenFiles++;
+            ULONG First = (ULONG)Runs.Header.Extents[0].Lcn.QuadPart + 2;
+            ULONG Fat2Entry = 0;
+            LARGE_INTEGER Fat2Offset;
+
+            /* Does the second FAT have it? */
+            Fat2Offset.QuadPart = FatStart + FatBytes + (First * 4 & ~511);
+            if (NT_SUCCESS(ZwReadFile(DiskHandle, NULL, NULL, NULL, &IoStatus, Data, 512, &Fat2Offset, NULL)))
+                Fat2Entry = ((PULONG)Data)[(First * 4 & 511) / 4];
+            trace("f%03lu.bin: %lu FAT links wrong on the disk (first cluster %lu, FAT offset 0x%lx, FAT1 0x%lx FAT2 0x%lx)\n",
+                  Index, Broken, First, (ULONG)(FatStart - PartitionStart) + First * 4, Fat[First], Fat2Entry);
+        }
+    }
+    ok(BrokenFiles == 0, "%lu of %u files have a broken chain on the disk after a flush (first f%03lu.bin)\n",
+       BrokenFiles, CHAIN_FILES, FirstBroken);
+
+Cleanup:
+    if (DiskHandle)
+        ZwClose(DiskHandle);
+    NtfsKmtFree(Data);
+    NtfsKmtFree(Fat);
+    NtfsKmtDeleteTree(Dir);
 }
