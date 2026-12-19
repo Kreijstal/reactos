@@ -77,7 +77,7 @@ krb5_vset_error_message(krb5_context ctx, krb5_error_code code,
 #endif
 }
 
-void KRB5_CALLCONV
+void KRB5_CALLCONV_C
 krb5_prepend_error_message(krb5_context ctx, krb5_error_code code,
                            const char *fmt, ...)
 {
@@ -95,7 +95,7 @@ krb5_vprepend_error_message(krb5_context ctx, krb5_error_code code,
     krb5_wrap_error_message(ctx, code, code, fmt, ap);
 }
 
-void KRB5_CALLCONV
+void KRB5_CALLCONV_C
 krb5_wrap_error_message(krb5_context ctx, krb5_error_code old_code,
                         krb5_error_code code, const char *fmt, ...)
 {
