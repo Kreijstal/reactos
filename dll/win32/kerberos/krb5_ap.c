@@ -427,6 +427,9 @@ static NTSTATUS NTAPI kerberos_LsaApCallPackageUntrusted(PLSA_CLIENT_REQUEST req
                 break;
             }
             status = KRB5_CALL( query_ticket_cache, &params );
+#ifdef __REACTOS__
+            if (status == STATUS_SUCCESS) resp->MessageType = KerbQueryTicketCacheExMessage;
+#endif
             if (status == STATUS_SUCCESS) status = copy_to_client_ex( req, resp, out_buf, *out_buf_len );
             free( resp );
             if (status != STATUS_BUFFER_TOO_SMALL) break;
@@ -496,7 +499,7 @@ static char *get_password_unixcp( const WCHAR *passwd, ULONG passwd_len )
     int len;
     char *ret;
 
-    len = WideCharToMultiByte( CP_UTF8, WC_NO_BEST_FIT_CHARS, passwd, passwd_len, NULL, 0, NULL, NULL );
+    len = WideCharToMultiByte( CP_UTF8, 0, passwd, passwd_len, NULL, 0, NULL, NULL ); /* ReactOS: CP_UTF8 takes no WC_NO_BEST_FIT_CHARS */
     if (!(ret = malloc( len + 1 ))) return NULL;
     WideCharToMultiByte( CP_UTF8, 0, passwd, passwd_len, ret, len, NULL, NULL );
     ret[len] = 0;
@@ -1276,7 +1279,20 @@ static NTSTATUS NTAPI kerberos_SpSealMessage( LSA_SEC_HANDLE context, ULONG qual
     params.token = message->pBuffers[token_idx].pvBuffer;
     params.qop = quality_of_protection;
 
+#ifdef __REACTOS__
+    {
+        NTSTATUS status = KRB5_CALL( seal_message, &params );
+        int padding_idx;
+
+        /* the token holds the whole trailer: as on Windows with AES, no
+         * padding follows the data */
+        if (status == SEC_E_OK && (padding_idx = get_buffer_index( message, SECBUFFER_PADDING )) != -1)
+            message->pBuffers[padding_idx].cbBuffer = 0;
+        return status;
+    }
+#else
     return KRB5_CALL( seal_message, &params );
+#endif
 }
 
 static NTSTATUS NTAPI kerberos_SpUnsealMessage( LSA_SEC_HANDLE context, SecBufferDesc *message,
