@@ -39,6 +39,66 @@
 /* FUNCTIONS ****************************************************************/
 
 /*
+ * Whether a boot sector describes a volume this driver mounts. Mount reads the
+ * boot sector twice (recognition, then the volume data); a format can rewrite
+ * it in between, so both reads are checked.
+ */
+static
+BOOLEAN
+NtfsIsBootSectorNtfs(PBOOT_SECTOR BootSector)
+{
+    ULONG ClusterSize, k;
+
+    /*
+     * Check values of different fields. If those fields have not expected
+     * values, we fail, to avoid mounting partitions that Windows won't mount.
+     */
+
+    /* OEMID: this field must be NTFS */
+    if (RtlCompareMemory(BootSector->OEMID, "NTFS    ", 8) != 8)
+    {
+        DPRINT1("Failed with NTFS-identifier: [%.8s]\n", BootSector->OEMID);
+        return FALSE;
+    }
+
+    /* Unused0: this field must be COMPLETELY null */
+    for (k = 0; k < 7; k++)
+    {
+        if (BootSector->BPB.Unused0[k] != 0)
+        {
+            DPRINT1("Failed in field Unused0: [%.7s]\n", BootSector->BPB.Unused0);
+            return FALSE;
+        }
+    }
+
+    /* Unused3: this field must be COMPLETELY null */
+    for (k = 0; k < 4; k++)
+    {
+        if (BootSector->BPB.Unused3[k] != 0)
+        {
+            DPRINT1("Failed in field Unused3: [%.4s]\n", BootSector->BPB.Unused3);
+            return FALSE;
+        }
+    }
+
+    /* Check cluster size: a power of two from 512 bytes to 2 MiB (Windows 10
+     * 1709 and later format clusters over 64 KiB) */
+    ClusterSize = BootSector->BPB.BytesPerSector *
+                  NtfsDecodeSectorsPerCluster(BootSector->BPB.SectorsPerCluster);
+    if (ClusterSize < 512 || ClusterSize > NTFS_MAX_CLUSTER_SIZE ||
+        (ClusterSize & (ClusterSize - 1)) != 0)
+    {
+        DPRINT1("Cluster size failed: %hu, %hu, %hu\n",
+                BootSector->BPB.BytesPerSector,
+                BootSector->BPB.SectorsPerCluster,
+                ClusterSize);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
  * FUNCTION: Tests if the device contains a filesystem that can be mounted
  *           by this fsd.
  */
@@ -47,7 +107,7 @@ NTSTATUS
 NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
 {
     DISK_GEOMETRY DiskGeometry;
-    ULONG ClusterSize, Size, k;
+    ULONG Size;
     PBOOT_SECTOR BootSector;
     NTSTATUS Status;
 
@@ -91,55 +151,8 @@ NtfsHasFileSystem(PDEVICE_OBJECT DeviceToMount)
         goto ByeBye;
     }
 
-    /*
-     * Check values of different fields. If those fields have not expected
-     * values, we fail, to avoid mounting partitions that Windows won't mount.
-     */
-
-    /* OEMID: this field must be NTFS */
-    if (RtlCompareMemory(BootSector->OEMID, "NTFS    ", 8) != 8)
-    {
-        DPRINT1("Failed with NTFS-identifier: [%.8s]\n", BootSector->OEMID);
+    if (!NtfsIsBootSectorNtfs(BootSector))
         Status = STATUS_UNRECOGNIZED_VOLUME;
-        goto ByeBye;
-    }
-
-    /* Unused0: this field must be COMPLETELY null */
-    for (k = 0; k < 7; k++)
-    {
-        if (BootSector->BPB.Unused0[k] != 0)
-        {
-            DPRINT1("Failed in field Unused0: [%.7s]\n", BootSector->BPB.Unused0);
-            Status = STATUS_UNRECOGNIZED_VOLUME;
-            goto ByeBye;
-        }
-    }
-
-    /* Unused3: this field must be COMPLETELY null */
-    for (k = 0; k < 4; k++)
-    {
-        if (BootSector->BPB.Unused3[k] != 0)
-        {
-            DPRINT1("Failed in field Unused3: [%.4s]\n", BootSector->BPB.Unused3);
-            Status = STATUS_UNRECOGNIZED_VOLUME;
-            goto ByeBye;
-        }
-    }
-
-    /* Check cluster size: a power of two from 512 bytes to 2 MiB (Windows 10
-     * 1709 and later format clusters over 64 KiB) */
-    ClusterSize = BootSector->BPB.BytesPerSector *
-                  NtfsDecodeSectorsPerCluster(BootSector->BPB.SectorsPerCluster);
-    if (ClusterSize < 512 || ClusterSize > NTFS_MAX_CLUSTER_SIZE ||
-        (ClusterSize & (ClusterSize - 1)) != 0)
-    {
-        DPRINT1("Cluster size failed: %hu, %hu, %hu\n",
-                BootSector->BPB.BytesPerSector,
-                BootSector->BPB.SectorsPerCluster,
-                ClusterSize);
-        Status = STATUS_UNRECOGNIZED_VOLUME;
-        goto ByeBye;
-    }
 
 ByeBye:
     ExFreePool(BootSector);
@@ -222,6 +235,12 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     {
         ExFreePool(BootSector);
         return Status;
+    }
+
+    if (!NtfsIsBootSectorNtfs(BootSector))
+    {
+        ExFreePool(BootSector);
+        return STATUS_UNRECOGNIZED_VOLUME;
     }
 
     /* Read data from the bootsector */
