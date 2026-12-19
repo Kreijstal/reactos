@@ -74,6 +74,7 @@ list(APPEND SOURCE
     TerminateProcess.c
     ThreadProcessor.c
     Toolhelp.c
+    TrapExitApc.c
     FileRecordRace.c
     TimeSlice.c
     TunnelCache.c

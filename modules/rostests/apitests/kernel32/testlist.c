@@ -71,6 +71,7 @@ extern void func_SystemFirmware(void);
 extern void func_TerminateProcess(void);
 extern void func_ThreadProcessor(void);
 extern void func_Toolhelp(void);
+extern void func_TrapExitApc(void);
 extern void func_FileRecordRace(void);
 extern void func_TimeSlice(void);
 extern void func_TunnelCache(void);
@@ -155,6 +156,7 @@ const struct test winetest_testlist[] =
     { "TerminateProcess",            func_TerminateProcess },
     { "ThreadProcessor",             func_ThreadProcessor },
     { "Toolhelp",                    func_Toolhelp },
+    { "TrapExitApc",                 func_TrapExitApc },
     { "FileRecordRace",              func_FileRecordRace },
     { "TimeSlice",                   func_TimeSlice },
     { "TunnelCache",                 func_TunnelCache },
