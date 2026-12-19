@@ -388,6 +388,7 @@ CcRosFlushDirtyPages (
     KIRQL OldIrql;
     BOOLEAN FlushAll = (Target == MAXULONG);
     BOOLEAN ProgressMade = FALSE;
+    BOOLEAN WriteBehindGate;
     ULONGLONG PassStart;
     ULONG Deferred = 0;
 
@@ -549,8 +550,58 @@ CcRosFlushDirtyPages (
             continue;
         }
 
+        /*
+         * Like Windows' write-behind, do not write a view of a pinned stream
+         * while a BCB in it is pinned or repinned: the pinner may not be done
+         * with its change, and the file system may account for what it marks
+         * dirty itself. fastfat adds a FAT sector to its DirtyFatMcb before
+         * it changes the entry and takes it off after a volume-file write; a
+         * write between the two writes the old entry (in the first FAT only,
+         * if the change lands between the two copies' I/O) and then forgets
+         * the sector: lost FAT links. Pinners of the view wait for the write.
+         */
+        WriteBehindGate = FALSE;
+        if (CalledFromLazy && SharedCacheMap->PinAccess)
+        {
+            KIRQL BcbIrql;
+
+            KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &BcbIrql);
+            if (current->PinHolds == 0)
+            {
+                SharedCacheMap->WriteBehindVacb = current;
+                KeClearEvent(&SharedCacheMap->WriteBehindDone);
+                WriteBehindGate = TRUE;
+            }
+            KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, BcbIrql);
+
+            if (!WriteBehindGate)
+            {
+                /* Still dirty: a later scan takes it */
+                SharedCacheMap->Callbacks->ReleaseFromLazyWrite(SharedCacheMap->LazyWriteContext);
+                CcRosVacbDecRefCount(current);
+                OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+                SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_IN_LAZYWRITE;
+
+                if (--SharedCacheMap->OpenCount == 0)
+                    CcRosDeleteFileCache(SharedCacheMap->FileObject, SharedCacheMap, &OldIrql);
+
+                current_entry = DirtyVacbListHead.Flink;
+                continue;
+            }
+        }
+
         IO_STATUS_BLOCK Iosb;
         Status = CcRosFlushVacb(current, &Iosb);
+
+        if (WriteBehindGate)
+        {
+            KIRQL BcbIrql;
+
+            KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &BcbIrql);
+            SharedCacheMap->WriteBehindVacb = NULL;
+            KeSetEvent(&SharedCacheMap->WriteBehindDone, IO_NO_INCREMENT, FALSE);
+            KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, BcbIrql);
+        }
 
         SharedCacheMap->Callbacks->ReleaseFromLazyWrite(SharedCacheMap->LazyWriteContext);
 
@@ -1059,6 +1110,7 @@ CcRosCreateVacb (
     current->Dirty = FALSE;
     current->PageOut = FALSE;
     current->FlushPass = 0;
+    current->PinHolds = 0;
     current->FileOffset.QuadPart = ROUND_DOWN(FileOffset, VACB_MAPPING_GRANULARITY);
     current->SharedCacheMap = SharedCacheMap;
     current->MappedCount = 0;
@@ -1599,6 +1651,7 @@ CcRosInitializeFileCache (
         InitializeListHead(&SharedCacheMap->CacheMapVacbListHead);
         InitializeListHead(&SharedCacheMap->BcbList);
         KeInitializeGuardedMutex(&SharedCacheMap->FlushCacheLock);
+        KeInitializeEvent(&SharedCacheMap->WriteBehindDone, NotificationEvent, TRUE);
 
         SharedCacheMap->Flags = SHARED_CACHE_MAP_IN_CREATION;
 
