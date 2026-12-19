@@ -257,15 +257,26 @@ mutex, it programs `sumo_gfx_clockgating_initialize` and
 CGTS_SM_CTRL_REG, SMU_S_PG_CNTL and PM_I_CNTL_1 belong to the parts Linux
 leaves off and are not written.
 
-CP0 is tested with a fence before the RLC starts, after it starts, and
-three times after 10 ms of idle with gating on: the end-of-pipe event
-needs the GFX block, so each test shows the RLC woke it up. Any failure
-turns gating off again, stops the RLC and restores every register it
-changed; a ring that still does not answer is halted and the KMS subset
-stays off. One line in the kernel log gives the result:
+After the RLC starts, ring 0's CP_INT_CNTL gets `CNTX_BUSY_INT_ENABLE`
+and `CNTX_EMPTY_INT_ENABLE`. Linux sets them whenever it starts the CP,
+even with the IH disabled (`evergreen_disable_interrupt_state`); the
+miniport has no interrupt handler, so it requires the IH to be off. The
+first build without them passed its ring tests with the RLC running but
+lost CP0 after the first idle with CG and PG on.
+
+The enable goes in three stages: the RLC, then clock gating, then power
+gating. Each is followed by three fences on CP0, each after 10 ms of idle;
+the end-of-pipe event needs the GFX block, so each one shows the block
+came back. A CG or PG stage that fails is switched off and its registers
+put back, keeping the stages before it; a failed RLC stage, or a CP0 that
+still does not answer, turns everything off, stops the RLC and restores
+every register. A ring that stays dead is halted and the KMS subset stays
+off. `ARUBA_GATING.Stage` holds the last stage that passed and
+`FailedStage` the one that failed (1 RLC, 2 CG, 3 PG). One line in the
+kernel log gives the result:
 
 ```text
-radeonfb: Aruba GFX gating on (RLC running), CG on PG on, ring 3/3 after idle, RLC_CNTL 00000181 SCLK_PWRMGT_CNTL 022f3886 CG_PG_CTRL 0000c350 CG_GIT c350076c
+radeonfb: Aruba GFX gating on (all stages passed), RLC on CG on PG on, stage 3 failed 0, 9 ring tests passed, RLC_CNTL 00000181 SCLK_PWRMGT_CNTL 022f3886 CG_PG_CTRL 0000c350 CG_GIT c350076c
 ```
 
 A missing or wrong-sized `ARUBA_rlc.bin` (6,144 bytes,
@@ -283,8 +294,11 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined test_aruba_gating
 The test runs the start on a model of the MMIO and SMC spaces and of the
 RLC. The model gates the block when it has been idle with power gating
 armed, saving the listed registers through the save/restore block and
-losing them. Only a running RLC with the loaded microcode brings them back
-and replays the clear state from the addresses in its header. The test
+losing them, and stops its clocks when only clock gating is armed. Only
+ring 0's context busy/empty signal to a running RLC with the loaded
+microcode wakes it; the RLC then brings the registers back and replays the
+clear state from the addresses in its header. Each stage's failure and
+undo is checked. The test
 compares the writes with values worked out by hand from Linux, and checks
 that every failure, including a missing or wrong-sized file, leaves the
 registers as they were. Built with `-DARUBA_GATING_STUB` against a stub,

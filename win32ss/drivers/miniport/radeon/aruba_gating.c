@@ -7,10 +7,15 @@
  * the Linux defaults for Trinity, so CG_CGTT_LOCAL_0/1, CGTS_SM_CTRL_REG,
  * SMU_S_PG_CNTL and PM_I_CNTL_1 are not written.
  *
+ * The enable goes in stages, RLC, CG, PG, each followed by ring tests, so
+ * a stage that stops CP0 is switched off alone.
+ *
  * Ported from Linux drivers/gpu/drm/radeon/evergreen.c (sumo_rlc_init,
- * evergreen_rlc_resume, evergreen_rlc_start), r600.c (r600_rlc_stop),
- * ni.c (tn_rlc_save_restore_register_list, the ARUBA SIMD counts of
- * cayman_gpu_init), trinity_dpm.c (trinity_enable_clock_power_gating,
+ * evergreen_rlc_resume, evergreen_rlc_start, the ring 0 context
+ * interrupt enables of evergreen_disable_interrupt_state), r600.c
+ * (r600_rlc_stop, the order of r600_irq_init), ni.c
+ * (cayman_cp_int_cntl_setup, tn_rlc_save_restore_register_list, the ARUBA
+ * SIMD counts of cayman_gpu_init), trinity_dpm.c (trinity_enable_clock_power_gating,
  * trinity_disable_clock_power_gating and the functions they call),
  * sumo_dpm.c (sumo_gfx_clockgating_initialize), trinity_smc.c (the SMU
  * mutex) and r600_dpm.c (r600_calculate_u_and_p), with register
@@ -82,6 +87,15 @@
 #define TN_RLC_LB_INIT_SIMD_MASK 0x3fe4u
 #define TN_RLC_LB_ALWAYS_ACTIVE_SIMD_MASK 0x3fe8u
 #define TN_RLC_LB_PARAMS 0x3fecu
+#define SRBM_GFX_CNTL 0x0e44u      /* RINGID in bits 1:0 */
+#define RINGID_MASK 3u
+#define CP_INT_CNTL 0xc124u        /* of the ring SRBM_GFX_CNTL selects */
+#define CNTX_BUSY_INT_ENABLE (1u << 19)
+#define CNTX_EMPTY_INT_ENABLE (1u << 20)
+#define IH_RB_CNTL 0x3e00u
+#define IH_RB_ENABLE (1u << 0)
+#define IH_CNTL 0x3e18u
+#define ENABLE_INTR (1u << 0)
 
 /* SMC space */
 #define GFX_POWER_GATING_CNTL 0x1f38cu
@@ -284,85 +298,34 @@ GateClearState(volatile ULONG *Dst, ULONGLONG Va, int Check)
     return 1;
 }
 
-/* Saving and restoring what the start touches */
+/* Saving and restoring what each stage touches. Entries are appended per
+ * stage, so undoing the last stage pops the tail. */
 
 static void
-GateSave(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, int Smc, ULONG Offset)
+GateSave(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, int Stage, int Smc, ULONG Offset)
 {
     ULONG n = G->SavedCount;
     if (n >= ARUBA_GATING_SAVED)
         return;
     G->SavedOffset[n] = Offset;
     G->SavedSmc[n] = (UCHAR)Smc;
+    G->SavedStage[n] = (UCHAR)Stage;
     G->SavedValue[n] = Smc ? SmcRead(Io, Offset) : GateRead(Io, Offset);
     G->SavedCount = n + 1;
 }
 
+/* Puts back the entries of Stage, or of every stage for 0. Of
+ * SCLK_PWRMGT_CNTL, which the SMU and DPM own, only the gating bits of
+ * that stage go back. */
 static void
-GateSaveAll(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
+GateRestore(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, int Stage)
 {
-    static const ULONG Mmio[] = {RLC_CNTL, RLC_HB_CNTL, TN_RLC_SAVE_AND_RESTORE_BASE,
-                                 TN_RLC_LB_CNTR_MAX, TN_RLC_LB_CNTR_INIT,
-                                 TN_RLC_CLEAR_STATE_RESTORE_BASE, RLC_UCODE_ADDR, RLC_MC_CNTL,
-                                 RLC_UCODE_CNTL, TN_RLC_LB_INIT_SIMD_MASK,
-                                 TN_RLC_LB_ALWAYS_ACTIVE_SIMD_MASK, TN_RLC_LB_PARAMS,
-                                 CG_GIT, CG_GCOOR, CG_PG_CTRL, SCLK_PWRMGT_CNTL};
-    static const ULONG Smc[] = {GFX_POWER_GATING_CNTL, SMU_SCRATCH_A};
-    ULONG i;
-    G->SavedCount = 0;
-    for (i = 0; i < GATE_COUNT(Mmio); i++)
-        GateSave(G, Io, GATE_MMIO, Mmio[i]);
-    for (i = 0; i < GATE_COUNT(Smc); i++)
-        GateSave(G, Io, GATE_SMC, Smc[i]);
-}
-
-/* The result line */
-static int
-GateReport(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, const char *Why)
-{
-    G->Failure = Why;
-    GatingLog("radeonfb: Aruba GFX gating %s (%s), CG %s PG %s, ring %lu/%lu after idle%s, "
-              "RLC_CNTL %08lx SCLK_PWRMGT_CNTL %08lx CG_PG_CTRL %08lx CG_GIT %08lx\n",
-              Why ? "off" : "on", Why ? Why : "RLC running", G->CgOn ? "on" : "off",
-              G->PgOn ? "on" : "off", (unsigned long)G->RingPassed,
-              (unsigned long)(G->Rounds ? G->Rounds : ARUBA_GATING_ROUNDS),
-              G->RingDead ? ", CP0 dead after the undo" : "",
-              (unsigned long)GateRead(Io, RLC_CNTL), (unsigned long)GateRead(Io, SCLK_PWRMGT_CNTL),
-              (unsigned long)GateRead(Io, CG_PG_CTRL), (unsigned long)GateRead(Io, CG_GIT));
-    return Why == NULL;
-}
-
-/* trinity_disable_clock_power_gating and r600_rlc_stop, then every saved
- * register as it was. Of SCLK_PWRMGT_CNTL, which the SMU and DPM own,
- * only the three gating bits go back. Then one ring test. */
-static int
-GateUndo(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, const char *Why)
-{
-    const ULONG Bits = DYN_PWR_DOWN_EN | DYN_GFX_CLK_OFF_EN | GFX_CLK_FORCE_ON;
-    ULONG i;
-
-    SmuAcquire(G, Io);
-    if (G->PgOn)
+    ULONG i, Bits;
+    while (G->SavedCount && (!Stage || G->SavedStage[G->SavedCount - 1] == Stage))
     {
-        GateMask(Io, SCLK_PWRMGT_CNTL, 0, ~DYN_PWR_DOWN_EN);
-        (void)GateRead(Io, GB_ADDR_CONFIG);
-        G->PgOn = 0;
-    }
-    if (G->CgOn)
-    {
-        GateMask(Io, SCLK_PWRMGT_CNTL, 0, ~DYN_GFX_CLK_OFF_EN);
-        GateMask(Io, SCLK_PWRMGT_CNTL, GFX_CLK_FORCE_ON, ~GFX_CLK_FORCE_ON);
-        GateMask(Io, SCLK_PWRMGT_CNTL, 0, ~GFX_CLK_FORCE_ON);
-        (void)GateRead(Io, GB_ADDR_CONFIG);
-        G->CgOn = 0;
-    }
-    if (G->RlcRunning)
-    {
-        GateWrite(Io, RLC_CNTL, 0);
-        G->RlcRunning = 0;
-    }
-    for (i = G->SavedCount; i-- > 0;)
-    {
+        i = --G->SavedCount;
+        Bits = G->SavedStage[i] == ARUBA_GATING_STAGE_PG ? DYN_PWR_DOWN_EN
+                                                          : DYN_GFX_CLK_OFF_EN | GFX_CLK_FORCE_ON;
         if (G->SavedSmc[i])
             SmcWrite(Io, G->SavedOffset[i], G->SavedValue[i]);
         else if (G->SavedOffset[i] == SCLK_PWRMGT_CNTL)
@@ -370,9 +333,102 @@ GateUndo(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, const char *Why)
         else
             GateWrite(Io, G->SavedOffset[i], G->SavedValue[i]);
     }
+}
+
+/* The result line */
+static int
+GateReport(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, const char *Why)
+{
+    int On = G->CgOn || G->PgOn;
+    G->Failure = Why;
+    GatingLog("radeonfb: Aruba GFX gating %s (%s), RLC %s CG %s PG %s, stage %d failed %d, "
+              "%lu ring tests passed%s, RLC_CNTL %08lx SCLK_PWRMGT_CNTL %08lx CG_PG_CTRL %08lx "
+              "CG_GIT %08lx\n",
+              On ? "on" : "off", Why ? Why : "all stages passed", G->RlcRunning ? "on" : "off",
+              G->CgOn ? "on" : "off", G->PgOn ? "on" : "off", G->Stage, G->FailedStage,
+              (unsigned long)G->RingPassed, G->RingDead ? ", CP0 dead after the undo" : "",
+              (unsigned long)GateRead(Io, RLC_CNTL), (unsigned long)GateRead(Io, SCLK_PWRMGT_CNTL),
+              (unsigned long)GateRead(Io, CG_PG_CTRL), (unsigned long)GateRead(Io, CG_GIT));
+    return On;
+}
+
+/* trinity_gfx_powergating_enable(false) */
+static void
+GatePgOff(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
+{
+    if (!G->PgOn)
+        return;
+    GateMask(Io, SCLK_PWRMGT_CNTL, 0, ~DYN_PWR_DOWN_EN);
+    (void)GateRead(Io, GB_ADDR_CONFIG);
+    G->PgOn = 0;
+}
+
+/* trinity_gfx_clockgating_enable(false) */
+static void
+GateCgOff(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
+{
+    if (!G->CgOn)
+        return;
+    GateMask(Io, SCLK_PWRMGT_CNTL, 0, ~DYN_GFX_CLK_OFF_EN);
+    GateMask(Io, SCLK_PWRMGT_CNTL, GFX_CLK_FORCE_ON, ~GFX_CLK_FORCE_ON);
+    GateMask(Io, SCLK_PWRMGT_CNTL, 0, ~GFX_CLK_FORCE_ON);
+    (void)GateRead(Io, GB_ADDR_CONFIG);
+    G->CgOn = 0;
+}
+
+/* trinity_disable_clock_power_gating and r600_rlc_stop, then every saved
+ * register as it was, then one ring test. */
+static int
+GateUndo(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, int Failed, const char *Why)
+{
+    if (!G->FailedStage)
+        G->FailedStage = Failed;
+    SmuAcquire(G, Io);
+    GatePgOff(G, Io);
+    GateCgOff(G, Io);
+    if (G->RlcRunning)
+    {
+        GateWrite(Io, RLC_CNTL, 0);
+        G->RlcRunning = 0;
+    }
+    GateRestore(G, Io, 0);
     SmuRelease(Io);
     G->RingDead = !Io->RingTest(Io->Context);
     return GateReport(G, Io, Why);
+}
+
+/* A CG or PG stage failed: switch off that one and keep the earlier
+ * stages, unless CP0 still does not answer; then everything goes. */
+static int
+GateUndoStage(ARUBA_GATING *G, const ARUBA_GATING_IO *Io, int Stage, const char *Why)
+{
+    G->FailedStage = Stage;
+    SmuAcquire(G, Io);
+    if (Stage == ARUBA_GATING_STAGE_PG)
+        GatePgOff(G, Io);
+    else
+        GateCgOff(G, Io);
+    GateRestore(G, Io, Stage);
+    SmuRelease(Io);
+    if (!Io->RingTest(Io->Context))
+        return GateUndo(G, Io, Stage, Why);
+    return GateReport(G, Io, Why);
+}
+
+/* Rounds of: idle long enough for the SMU to gate the block, then a
+ * fence on CP0, which only signals once the block runs again. */
+static int
+GateRounds(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
+{
+    ULONG i, Rounds = G->Rounds ? G->Rounds : ARUBA_GATING_ROUNDS;
+    for (i = 0; i < Rounds; i++)
+    {
+        Io->Delay(Io->Context, G->Idle ? G->Idle : ARUBA_GATING_IDLE);
+        if (!Io->RingTest(Io->Context))
+            return 0;
+        G->RingPassed++;
+    }
+    return 1;
 }
 
 /* evergreen_rlc_resume for CHIP_ARUBA */
@@ -410,56 +466,93 @@ GateRlcResume(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
     /* evergreen_rlc_start for an IGP */
     GateWrite(Io, RLC_CNTL, RLC_ENABLE | GFX_POWER_GATING_ENABLE | GFX_POWER_GATING_SRC);
     G->RlcRunning = 1;
-    return (GateRead(Io, RLC_CNTL) & RLC_ENABLE) != 0;
+    if (!(GateRead(Io, RLC_CNTL) & RLC_ENABLE))
+        return 0;
+    /* r600_irq_init then forces the "all disabled" interrupt state, which
+     * on Cayman and later still has CNTX_BUSY_INT_ENABLE and
+     * CNTX_EMPTY_INT_ENABLE on ring 0 (evergreen_disable_interrupt_state,
+     * and evergreen_irq_set sets them too). With the IH off nothing is
+     * delivered; the CP's context busy/empty signal is what lets the RLC
+     * wake a gated block. SRBM_GFX_CNTL already selects ring 0. */
+    GateWrite(Io, CP_INT_CNTL, CNTX_BUSY_INT_ENABLE | CNTX_EMPTY_INT_ENABLE);
+    return 1;
 }
 
-/* trinity_enable_clock_power_gating with gfx CG and gfx PG, under the SMU
- * mutex as trinity_dpm_late_enable takes it */
+/* The RLC stage: what evergreen_rlc_resume and the interrupt setup of
+ * r600_irq_init touch. */
+static void
+GateSaveRlc(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
+{
+    static const ULONG Mmio[] = {RLC_CNTL, RLC_HB_CNTL, TN_RLC_SAVE_AND_RESTORE_BASE,
+                                 TN_RLC_LB_CNTR_MAX, TN_RLC_LB_CNTR_INIT,
+                                 TN_RLC_CLEAR_STATE_RESTORE_BASE, RLC_UCODE_ADDR, RLC_MC_CNTL,
+                                 RLC_UCODE_CNTL, TN_RLC_LB_INIT_SIMD_MASK,
+                                 TN_RLC_LB_ALWAYS_ACTIVE_SIMD_MASK, TN_RLC_LB_PARAMS};
+    ULONG i, Srbm;
+    G->SavedCount = 0;
+    GateSave(G, Io, ARUBA_GATING_STAGE_RLC, GATE_MMIO, SRBM_GFX_CNTL);
+    Srbm = G->SavedValue[0];
+    GateWrite(Io, SRBM_GFX_CNTL, Srbm & ~RINGID_MASK); /* RINGID(0), cayman_cp_int_cntl_setup */
+    GateSave(G, Io, ARUBA_GATING_STAGE_RLC, GATE_MMIO, CP_INT_CNTL);
+    for (i = 0; i < GATE_COUNT(Mmio); i++)
+        GateSave(G, Io, ARUBA_GATING_STAGE_RLC, GATE_MMIO, Mmio[i]);
+}
+
+/* trinity_enable_clock_power_gating, its gfx CG part, under the SMU mutex
+ * as trinity_dpm_late_enable takes it */
 static const char *
-GateEnable(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
+GateCg(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
+{
+    ULONG p, u;
+
+    if (!SmuAcquire(G, Io))
+        return "SMU mutex not granted";
+    GateSave(G, Io, ARUBA_GATING_STAGE_CG, GATE_MMIO, CG_GIT);
+    GateSave(G, Io, ARUBA_GATING_STAGE_CG, GATE_MMIO, CG_GCOOR);
+    GateSave(G, Io, ARUBA_GATING_STAGE_CG, GATE_MMIO, SCLK_PWRMGT_CNTL);
+    /* sumo_gfx_clockgating_initialize: sumo_program_git, sumo_program_grsd */
+    GateUandP(SUMO_GICST_DFLT, G->Xclk, 16, &p, &u);
+    GateMask(Io, CG_GIT, p, ~CG_GICST_MASK);
+    GateUandP(1, G->Xclk, 14, &p, &u);
+    GateWrite(Io, CG_GCOOR, (256u * 25 / 100) | (p << 9) | (u << 23)); /* PHC, SDC, SU */
+    /* trinity_gfx_clockgating_enable */
+    GateMask(Io, SCLK_PWRMGT_CNTL, DYN_GFX_CLK_OFF_EN, ~DYN_GFX_CLK_OFF_EN);
+    G->CgOn = 1;
+    SmuRelease(Io);
+    return NULL;
+}
+
+/* Its gfx PG part */
+static const char *
+GatePg(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
 {
     ULONG p, u, Div, Value;
 
     if (!SmuAcquire(G, Io))
         return "SMU mutex not granted";
-    if (G->WantCg)
+    GateSave(G, Io, ARUBA_GATING_STAGE_PG, GATE_SMC, GFX_POWER_GATING_CNTL);
+    GateSave(G, Io, ARUBA_GATING_STAGE_PG, GATE_SMC, SMU_SCRATCH_A);
+    GateSave(G, Io, ARUBA_GATING_STAGE_PG, GATE_MMIO, CG_PG_CTRL);
+    GateSave(G, Io, ARUBA_GATING_STAGE_PG, GATE_MMIO, CG_GIT);
+    GateSave(G, Io, ARUBA_GATING_STAGE_PG, GATE_MMIO, SCLK_PWRMGT_CNTL);
+    /* trinity_gfx_powergating_initialize. Linux skips the rest of it if
+     * the 250 MHz divider fails; here the stage fails. override_dynamic_mgpg
+     * is false, so HW_REV does not matter. */
+    if (!Io->EngineDivider(Io->Context, 25000, &Div) || Div > 0xff)
     {
-        /* sumo_gfx_clockgating_initialize: sumo_program_git, sumo_program_grsd */
-        GateUandP(SUMO_GICST_DFLT, G->Xclk, 16, &p, &u);
-        GateMask(Io, CG_GIT, p, ~CG_GICST_MASK);
-        GateUandP(1, G->Xclk, 14, &p, &u);
-        GateWrite(Io, CG_GCOOR, (256u * 25 / 100) | (p << 9) | (u << 23)); /* PHC, SDC, SU */
+        SmuRelease(Io);
+        return "ComputeMemoryEnginePLL failed";
     }
-    if (G->WantPg)
-    {
-        /* trinity_gfx_powergating_initialize. Linux skips the rest of it if
-         * the 250 MHz divider fails; here gating stops. override_dynamic_mgpg
-         * is false, so HW_REV does not matter. */
-        if (!Io->EngineDivider(Io->Context, 25000, &Div) || Div > 0xff)
-        {
-            SmuRelease(Io);
-            return "ComputeMemoryEnginePLL failed";
-        }
-        Value = SmcRead(Io, GFX_POWER_GATING_CNTL) & ~(SSSD_MASK | PDS_DIV_MASK);
-        SmcWrite(Io, GFX_POWER_GATING_CNTL, Value | (1u << 8) | Div); /* SSSD(1), PDS_DIV */
-        GateUandP(500, G->Xclk, 16, &p, &u);
-        GateWrite(Io, CG_PG_CTRL, (p & 0xffff) | (u << 16)); /* SP, SU */
-        GateMask(Io, CG_GIT, p << 16, ~CG_GIPOT_MASK);       /* CG_GIPOTS */
-    }
-    if (G->WantCg)
-    {
-        /* trinity_gfx_clockgating_enable */
-        GateMask(Io, SCLK_PWRMGT_CNTL, DYN_GFX_CLK_OFF_EN, ~DYN_GFX_CLK_OFF_EN);
-        G->CgOn = 1;
-    }
-    if (G->WantPg)
-    {
-        /* trinity_gfx_powergating_enable */
-        if (SmcRead(Io, CC_SMU_TST_EFUSE1_MISC) & RB_BACKEND_DISABLE_MASK)
-            SmcWrite(Io, SMU_SCRATCH_A, SmcRead(Io, SMU_SCRATCH_A) | 0x01);
-        GateMask(Io, SCLK_PWRMGT_CNTL, DYN_PWR_DOWN_EN, ~DYN_PWR_DOWN_EN);
-        G->PgOn = 1;
-    }
+    Value = SmcRead(Io, GFX_POWER_GATING_CNTL) & ~(SSSD_MASK | PDS_DIV_MASK);
+    SmcWrite(Io, GFX_POWER_GATING_CNTL, Value | (1u << 8) | Div); /* SSSD(1), PDS_DIV */
+    GateUandP(500, G->Xclk, 16, &p, &u);
+    GateWrite(Io, CG_PG_CTRL, (p & 0xffff) | (u << 16)); /* SP, SU */
+    GateMask(Io, CG_GIT, p << 16, ~CG_GIPOT_MASK);       /* CG_GIPOTS */
+    /* trinity_gfx_powergating_enable */
+    if (SmcRead(Io, CC_SMU_TST_EFUSE1_MISC) & RB_BACKEND_DISABLE_MASK)
+        SmcWrite(Io, SMU_SCRATCH_A, SmcRead(Io, SMU_SCRATCH_A) | 0x01);
+    GateMask(Io, SCLK_PWRMGT_CNTL, DYN_PWR_DOWN_EN, ~DYN_PWR_DOWN_EN);
+    G->PgOn = 1;
     SmuRelease(Io);
     return NULL;
 }
@@ -499,12 +592,12 @@ RadeonArubaGatingLoad(ARUBA_GATING *G, ARUBA_FIRMWARE_DIRECTORY Directory)
 int
 RadeonArubaGatingStart(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
 {
-    ULONG i, Rounds = G->Rounds ? G->Rounds : ARUBA_GATING_ROUNDS;
-    ULONG Idle = G->Idle ? G->Idle : ARUBA_GATING_IDLE, Sclk;
+    ULONG Sclk;
     const char *Why;
 
     G->RlcRunning = G->CgOn = G->PgOn = G->RingDead = 0;
     G->RingPassed = G->SavedCount = 0;
+    G->Stage = G->FailedStage = 0;
     G->Failure = NULL;
     if (G->Reported)
         return 0;
@@ -522,6 +615,10 @@ RadeonArubaGatingStart(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
         return GateReport(G, Io, "no reference clock");
     if (GateRead(Io, RLC_CNTL) != 0)
         return GateReport(G, Io, "RLC already running");
+    /* r600_irq_init disables the IH before the RLC; the miniport has no
+     * interrupt handler, so the context interrupts must go nowhere */
+    if ((GateRead(Io, IH_RB_CNTL) & IH_RB_ENABLE) || (GateRead(Io, IH_CNTL) & ENABLE_INTR))
+        return GateReport(G, Io, "IH enabled");
     Sclk = GateRead(Io, SCLK_PWRMGT_CNTL);
     if (!(Sclk & DYNAMIC_PM_EN))
         return GateReport(G, Io, "SCLK DPM not running");
@@ -537,25 +634,38 @@ RadeonArubaGatingStart(ARUBA_GATING *G, const ARUBA_GATING_IO *Io)
         !GateClearState(G->Memory->ClearState, G->MemoryVa + FIELD_OFFSET(ARUBA_RLC_MEMORY, ClearState), 1))
         return GateReport(G, Io, "RLC buffers did not read back");
 
-    GateSaveAll(G, Io);
+    /* Stage 1: the RLC. If CP0 stops answering here, everything goes. */
+    GateSaveRlc(G, Io);
     /* The blocks went through the BAR: flush HDP before the RLC reads them,
      * as aruba_cp.c does for the ring. */
     GateWrite(Io, HDP_MEM_COHERENCY_FLUSH_CNTL, 1);
     (void)GateRead(Io, HDP_MEM_COHERENCY_FLUSH_CNTL);
     if (!GateRlcResume(G, Io))
-        return GateUndo(G, Io, "RLC did not start");
-    if (!Io->RingTest(Io->Context))
-        return GateUndo(G, Io, "CP0 ring did not answer with the RLC running");
-    Why = GateEnable(G, Io);
-    if (Why)
-        return GateUndo(G, Io, Why);
-    /* Let the SMU gate the idle block, then wake it with work */
-    for (i = 0; i < Rounds; i++)
+        return GateUndo(G, Io, ARUBA_GATING_STAGE_RLC, "RLC did not start");
+    if (!GateRounds(G, Io))
+        return GateUndo(G, Io, ARUBA_GATING_STAGE_RLC, "CP0 ring did not answer with the RLC running");
+    G->Stage = ARUBA_GATING_STAGE_RLC;
+
+    /* Stage 2: clock gating. Stage 3: power gating. A failure switches off
+     * that stage only. Linux initializes both before enabling either; the
+     * initializations only set timers. */
+    if (G->WantCg)
     {
-        Io->Delay(Io->Context, Idle);
-        if (!Io->RingTest(Io->Context))
-            return GateUndo(G, Io, "CP0 ring did not answer after an idle");
-        G->RingPassed++;
+        Why = GateCg(G, Io);
+        if (!Why && !GateRounds(G, Io))
+            Why = "CP0 ring did not answer after an idle with CG on";
+        if (Why)
+            return GateUndoStage(G, Io, ARUBA_GATING_STAGE_CG, Why);
+        G->Stage = ARUBA_GATING_STAGE_CG;
+    }
+    if (G->WantPg)
+    {
+        Why = GatePg(G, Io);
+        if (!Why && !GateRounds(G, Io))
+            Why = "CP0 ring did not answer after an idle with PG on";
+        if (Why)
+            return GateUndoStage(G, Io, ARUBA_GATING_STAGE_PG, Why);
+        G->Stage = ARUBA_GATING_STAGE_PG;
     }
     return GateReport(G, Io, NULL);
 }

@@ -7,10 +7,13 @@
  *
  * The model powers the GFX block down once power gating is armed and it
  * has been idle, saving the registers the save/restore block lists into
- * the save slots of that block and clobbering them. A ring test wakes it:
- * only a running RLC restores the slots, and replays the clear state from
- * the addresses in its header. A ring test passes only if every register
- * came back.
+ * the save slots of that block and clobbering them; with only clock gating
+ * armed it stops the clocks. A ring test wakes it only through the CP's
+ * context busy/empty signal (CP_INT_CNTL of ring 0, which Linux always
+ * sets) to a running RLC, which restores the slots and replays the clear
+ * state from the addresses in its header. A ring test passes only if
+ * every register came back. The stages and their undo are checked one by
+ * one.
  *
  *   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
  *      test_aruba_gating.c -o "$TMPDIR/gating" && "$TMPDIR/gating"
@@ -113,8 +116,9 @@ static ARUBA_RLC_MEMORY Memory;
 static ULONG RlcRam[ARUBA_RLC_UCODE_DWORDS], RlcAddr;
 static ULONG Ucode[ARUBA_RLC_UCODE_DWORDS]; /* what the RLC must hold */
 /* GFX power: what went down, what came back */
-static int Powered;
-static ULONG IdleUs, PowerDowns, PowerUps, BadWakes;
+static int Powered, ClockOff;
+static ULONG IdleUs, PowerDowns, PowerUps, BadWakes, ClockOffs;
+static ULONG CpInt[4], InitialCpInt[4]; /* CP_INT_CNTL per SRBM_GFX_CNTL ring */
 static ULONG TruthReg[256], TruthValue[256], TruthCount;
 static ULONG CsExtents, CsDwords, CsBad;
 /* Fault injection */
@@ -184,6 +188,13 @@ static void PowerDown(void)
     ++PowerDowns;
 }
 
+/* The RLC hears that the CP has work only through ring 0's context
+ * busy/empty interrupt enables. */
+static int WakeSignal(void)
+{
+    return (Mmio[0x3f00 / 4] & 1) && (CpInt[0] & (3u << 19)) == (3u << 19);
+}
+
 /* Only a running RLC with the right microcode brings the block back: it
  * restores the save slots, then replays the clear state. */
 static int PowerUp(void)
@@ -249,6 +260,7 @@ static ULONG ModelRead(void *Context, ULONG Offset)
     case 0x204: return SmcGet(Mmio[0x200 / 4]);
     case 0x220: return DenyMutex ? 0 : Mmio[0x220 / 4];
     case 0x3f00: return RlcStuck ? 0 : Mmio[0x3f00 / 4];
+    case 0xc124: return CpInt[Mmio[0xe44 / 4] & 3];
     default: return Mmio[Offset / 4];
     }
 }
@@ -268,10 +280,18 @@ static void ModelWrite(void *Context, ULONG Offset, ULONG Value)
         RlcAddr = Value;
     if (Offset == 0x3f30 && RlcAddr < ARUBA_RLC_UCODE_DWORDS)
         RlcRam[RlcAddr] = Value;
+    if (Offset == 0xc124)
+    {
+        CpInt[Mmio[0xe44 / 4] & 3] = Value;
+        return;
+    }
     Mmio[Offset / 4] = Value;
-    /* Clearing DYN_PWR_DOWN_EN powers the block up */
+    /* Clearing DYN_PWR_DOWN_EN powers the block up, clearing
+     * DYN_GFX_CLK_OFF_EN or forcing the clocks starts them */
     if (Offset == 0x678 && !(Value & 4) && !Powered)
         PowerUp();
+    if (Offset == 0x678 && (!(Value & 0x80) || (Value & 0x100)))
+        ClockOff = 0;
 }
 
 static void ModelDelay(void *Context, ULONG Us)
@@ -280,6 +300,11 @@ static void ModelDelay(void *Context, ULONG Us)
     IdleUs += Us;
     if (Powered && PgArmed() && IdleUs >= 500)
         PowerDown();
+    else if (Powered && !ClockOff && (Mmio[0x678 / 4] & 0x80) && IdleUs >= 500)
+    {
+        ClockOff = 1;
+        ++ClockOffs;
+    }
 }
 
 /* ComputeMemoryEnginePLL stand-in, as test_aruba_dpm.c: VCO 3.6 GHz */
@@ -299,8 +324,12 @@ static int ModelRing(void *Context)
     ++RingCalls;
     if (RingCalls == FailRingAt || (FailRingFrom && RingCalls >= FailRingFrom))
         Ok = 0;
+    else if ((!Powered || ClockOff) && !WakeSignal())
+        Ok = 0;
     else if (!Powered)
         Ok = PowerUp();
+    if (Ok)
+        ClockOff = 0;
     if (Ok)
         IdleUs = 0;
     Record('R', 0, (ULONG)Ok);
@@ -318,6 +347,7 @@ static void Snapshot(void)
     memcpy(InitialSmcAddr, SmcAddr, sizeof(SmcAddr));
     memcpy(InitialSmcValue, SmcValue, sizeof(SmcValue));
     InitialSmcCount = SmcCount;
+    memcpy(InitialCpInt, CpInt, sizeof(CpInt));
 }
 
 /* The X550DP values where measured (SCLK_PWRMGT_CNTL with DPM on, RLC_CNTL,
@@ -331,7 +361,11 @@ static void ResetModel(void)
     memset(RlcRam, 0, sizeof(RlcRam));
     SmcCount = Events = Reads = RlcAddr = 0;
     Powered = 1;
-    IdleUs = PowerDowns = PowerUps = BadWakes = TruthCount = 0;
+    ClockOff = 0;
+    IdleUs = PowerDowns = PowerUps = BadWakes = TruthCount = ClockOffs = 0;
+    memset(CpInt, 0, sizeof(CpInt));
+    CpInt[1] = 0x00000011; /* rings 1 and 2 must be left alone */
+    CpInt[2] = 0x00000022;
     CsExtents = CsDwords = CsBad = 0;
     DenyMutex = RlcStuck = FailDivider = FailRingAt = FailRingFrom = RingCalls = 0;
     LogCount = 0;
@@ -347,6 +381,9 @@ static void ResetModel(void)
     Mmio[0x6e0 / 4] = 0;
     Mmio[0x8950 / 4] = 0x00000001; /* no SIMD disabled */
     Mmio[0x98f8 / 4] = 0x12010001;
+    Mmio[0xe44 / 4] = 0;            /* SRBM_GFX_CNTL: ring 0, as the probe leaves it */
+    Mmio[0x3e00 / 4] = 0x00000010;  /* IH ring and interrupts off */
+    Mmio[0x3e18 / 4] = 0x00101000;
     SmcSet(0x1f38c, 0x00ff12ff);
     SmcSet(0xe000101c, 0);
     SmcSet(0xe0003024, 0x40);
@@ -354,7 +391,7 @@ static void ResetModel(void)
 }
 
 /* Everything as before, except the SMC index, the HDP flush trigger and
- * the RLC microcode data port, and the block powered. */
+ * the RLC microcode data port, and the block powered and clocked. */
 static int Unchanged(void)
 {
     ULONG i;
@@ -371,7 +408,13 @@ static int Unchanged(void)
                    SmcGet(InitialSmcAddr[i]), InitialSmcValue[i]);
             return 0;
         }
-    return Powered;
+    for (i = 0; i < 4; i++)
+        if (CpInt[i] != InitialCpInt[i])
+        {
+            printf("  CP_INT_CNTL ring %u = 0x%08x, was 0x%08x\n", i, CpInt[i], InitialCpInt[i]);
+            return 0;
+        }
+    return Powered && !ClockOff;
 }
 
 static ULONG Count(char Kind, ULONG Offset)
@@ -451,14 +494,18 @@ static int SameTrace(void)
  * evergreen_rlc_resume: 990D has 4 SIMDs per SE, all present, so the load
  * balancer is set; bases VA >> 8 and (VA + 0x1000) >> 8; RLC_CNTL
  * RLC_ENABLE | GFX_POWER_GATING_ENABLE | GFX_POWER_GATING_SRC = 0x181.
+ * r600_irq_init -> evergreen_disable_interrupt_state: ring 0 (RINGID 0 in
+ * SRBM_GFX_CNTL) CP_INT_CNTL = CNTX_BUSY_INT_ENABLE | CNTX_EMPTY_INT_ENABLE
+ * = 0x00180000.
  * sumo_program_git: u_and_p(19, 10000, 16) -> p 1900 = 0x76c.
  * sumo_program_grsd: u_and_p(1, 10000, 14) -> p 100, u 0:
  *   PHC(64) | SDC(100) = 0x40 | 0xc800.
+ * trinity_gfx_clockgating_enable: SCLK_PWRMGT_CNTL | DYN_GFX_CLK_OFF_EN.
  * trinity_gfx_powergating_initialize: 250 MHz post divider 58 = 0x3a,
  *   SSSD(1) | PDS_DIV(0x3a) = 0x13a; u_and_p(500, 10000, 16) -> p 50000
  *   = 0xc350, u 0: CG_PG_CTRL 0xc350, CG_GIPOT 0xc350 in the high half.
- * trinity_gfx_clockgating_enable: SCLK_PWRMGT_CNTL | DYN_GFX_CLK_OFF_EN.
- * trinity_gfx_powergating_enable: efuse 0, so only | DYN_PWR_DOWN_EN. */
+ * trinity_gfx_powergating_enable: efuse 0, so only | DYN_PWR_DOWN_EN.
+ * Each stage is followed by three idles and ring tests. */
 static void Enable(void)
 {
     ARUBA_GATING G;
@@ -468,10 +515,12 @@ static void Enable(void)
     Setup(&G);
     CHECK(G.Ucode[0] == Word(0) && G.Ucode[1535] == Word(1535) && !strcmp(FileName, "ARUBA_rlc.bin"));
     CHECK(RadeonArubaGatingStart(&G, &Io));
-    CHECK(!G.Failure && G.RlcRunning && G.CgOn && G.PgOn && !G.RingDead && G.RingPassed == 3);
+    CHECK(!G.Failure && G.RlcRunning && G.CgOn && G.PgOn && !G.RingDead && G.RingPassed == 9);
+    CHECK(G.Stage == ARUBA_GATING_STAGE_PG && G.FailedStage == 0 && G.SavedCount == 22);
 
     ExpectedCount = 0;
     Expect('R', 0, 1);
+    Expect('M', 0xe44, 0);
     Expect('M', 0x5480, 1);
     Expect('M', 0x3f00, 0);
     Expect('M', 0x3f0c, 0);
@@ -491,26 +540,33 @@ static void Enable(void)
     }
     Expect('M', 0x3f2c, 0);
     Expect('M', 0x3f00, 0x181);
-    Expect('R', 0, 1);
+    Expect('M', 0xc124, 0x00180000);
+    for (i = 0; i < 3; i++)
+        Expect('R', 0, 1);
     Expect('M', 0x220, 1);
     Expect('M', 0x6d8, 0xabcd076c);
     Expect('M', 0x68c, 0x0000c840);
+    Expect('M', 0x678, 0x022f3882);
+    Expect('M', 0x220, 0);
+    for (i = 0; i < 3; i++)
+        Expect('R', 0, 1);
+    Expect('M', 0x220, 1);
     Expect('S', 0x1f38c, 0x00ff013a);
     Expect('M', 0x6e0, 0x0000c350);
     Expect('M', 0x6d8, 0xc350076c);
-    Expect('M', 0x678, 0x022f3882);
     Expect('M', 0x678, 0x022f3886);
     Expect('M', 0x220, 0);
-    Expect('R', 0, 1);
-    Expect('R', 0, 1);
-    Expect('R', 0, 1);
+    for (i = 0; i < 3; i++)
+        Expect('R', 0, 1);
     CHECK(SameTrace());
 
-    /* Each idle gated the block and each ring test brought it back whole,
-     * with the 9 clear-state extents (1,004 registers) of clearstate_cayman.h */
-    CHECK(PowerDowns == 3 && PowerUps == 3 && BadWakes == 0 && CsBad == 0);
+    /* The CG idles stopped the clocks, the PG idles gated the block, and
+     * each ring test brought it back whole, with the 9 clear-state extents
+     * (1,004 registers) of clearstate_cayman.h */
+    CHECK(ClockOffs == 3 && PowerDowns == 3 && PowerUps == 3 && BadWakes == 0 && CsBad == 0);
     CHECK(TruthCount == 122 && CsExtents == 9 && CsDwords == 1004);
     CHECK(!memcmp(RlcRam, Ucode, sizeof(Ucode)));
+    CHECK(CpInt[0] == 0x00180000 && CpInt[1] == 0x11 && CpInt[2] == 0x22 && Mmio[0xe44 / 4] == 0);
     /* sumo_rlc_init blocks */
     CHECK(Memory.SaveRestore[0] == 0x263c263f && Memory.SaveRestore[3] == 0x260e260d);
     CHECK(Memory.SaveRestore[180] == 0x200b260c && Memory.SaveRestore[183] == 0);
@@ -521,26 +577,27 @@ static void Enable(void)
     CHECK(Mmio[0x3f00 / 4] == 0x181 && Mmio[0x678 / 4] == 0x022f3886 && Mmio[0x220 / 4] == 0);
     CHECK(SmcGet(0xe0003024) == 0x40 && Mmio[0x3f2c / 4] == 0);
     CHECK(LogCount == 1);
-    CHECK(!strcmp(LastLog, "radeonfb: Aruba GFX gating on (RLC running), CG on PG on, ring 3/3 after "
-                           "idle, RLC_CNTL 00000181 SCLK_PWRMGT_CNTL 022f3886 CG_PG_CTRL 0000c350 "
-                           "CG_GIT c350076c\n"));
+    CHECK(!strcmp(LastLog, "radeonfb: Aruba GFX gating on (all stages passed), RLC on CG on PG on, "
+                           "stage 3 failed 0, 9 ring tests passed, RLC_CNTL 00000181 "
+                           "SCLK_PWRMGT_CNTL 022f3886 CG_PG_CTRL 0000c350 CG_GIT c350076c\n"));
 
     /* Clock gating alone: no power gating writes, the block never gated */
     ResetModel();
     Setup(&G);
     G.WantPg = 0;
-    CHECK(RadeonArubaGatingStart(&G, &Io) && G.CgOn && !G.PgOn && G.RingPassed == 3);
+    CHECK(RadeonArubaGatingStart(&G, &Io) && G.CgOn && !G.PgOn && G.RingPassed == 6);
+    CHECK(G.Stage == ARUBA_GATING_STAGE_CG && !G.FailedStage && !G.Failure);
     CHECK(Count('S', 0x1f38c) == 0 && Count('M', 0x6e0) == 0 && Count('M', 0x6d8) == 1);
-    CHECK(Mmio[0x678 / 4] == 0x022f3882 && Mmio[0x3f00 / 4] == 0x181 && PowerDowns == 0);
-    CHECK(LogCount == 1 && strstr(LastLog, "gating on (RLC running), CG on PG off"));
+    CHECK(Mmio[0x678 / 4] == 0x022f3882 && Mmio[0x3f00 / 4] == 0x181 && PowerDowns == 0 && ClockOffs == 3);
+    CHECK(LogCount == 1 && strstr(LastLog, "gating on (all stages passed), RLC on CG on PG off"));
 
     /* Power gating alone */
     ResetModel();
     Setup(&G);
     G.WantCg = 0;
-    CHECK(RadeonArubaGatingStart(&G, &Io) && !G.CgOn && G.PgOn && PowerDowns == 3);
+    CHECK(RadeonArubaGatingStart(&G, &Io) && !G.CgOn && G.PgOn && PowerDowns == 3 && G.RingPassed == 6);
     CHECK(Count('M', 0x68c) == 0 && Count('M', 0x6d8) == 1 && Mmio[0x6d8 / 4] == 0xc3501234);
-    CHECK(Mmio[0x678 / 4] == 0x022f3806);
+    CHECK(Mmio[0x678 / 4] == 0x022f3806 && G.Stage == ARUBA_GATING_STAGE_PG);
 
     /* A 200 MHz reference: CG_PG_CTRL gets SU 1 (u_and_p(500, 20000, 16):
      * i_c 100000 >> 16 = 1, so u 1 and p 100000 / 4 = 0x61a8); sumo_program_git
@@ -581,7 +638,27 @@ static void Enable(void)
     CHECK(RadeonArubaGatingStart(&G, &Io) && Count('M', 0x3fe8) == 1);
 }
 
-/* Each failure leaves every register as it was and prints one line. */
+/* Three SCLK_PWRMGT_CNTL writes in a row somewhere in the trace */
+static int Sclk678(ULONG A, ULONG B, ULONG C)
+{
+    ULONG i;
+    for (i = 0; i + 2 < Events; i++)
+        if (Trace[i].Offset == 0x678 && Trace[i].Value == A && Trace[i + 1].Offset == 0x678 &&
+            Trace[i + 1].Value == B && Trace[i + 2].Offset == 0x678 && Trace[i + 2].Value == C)
+            return 1;
+    return 0;
+}
+
+/* With the RLC running and nothing gated: the registers as they were but
+ * for the RLC stage's, which hold what the RLC stage wrote. */
+static int RlcOnly(void)
+{
+    return Mmio[0x3f00 / 4] == 0x181 && CpInt[0] == 0x00180000 && Mmio[0x678 / 4] == 0x022f3802 &&
+           Mmio[0x6d8 / 4] == 0xabcd1234 && Mmio[0x68c / 4] == 0x5555aaaa && Mmio[0x6e0 / 4] == 0 &&
+           SmcGet(0x1f38c) == 0x00ff12ff && SmcGet(0xe0003024) == 0x40 && Powered && !ClockOff;
+}
+
+/* Each failure leaves every register it undid as it was and prints one line. */
 static void Failures(void)
 {
     static const ULONG Bad[] = {0, 6143, 6145, 12288};
@@ -611,6 +688,7 @@ static void Failures(void)
         G.MemoryVa = Early[i].Va;
         CHECK(!RadeonArubaGatingStart(&G, &Io) && G.Failure && !strcmp(G.Failure, Early[i].Why));
         CHECK(Events == 0 && Unchanged() && LogCount == 1 && strstr(LastLog, "gating off ("));
+        CHECK(G.Stage == 0 && G.FailedStage == 0);
     }
     /* What the registers say */
     {
@@ -619,6 +697,8 @@ static void Failures(void)
             {0x678, 0x022f3882, "gating already on"},
             {0x678, 0x022f3806, "gating already on"},
             {0x678, 0x020f3802, "SCLK DPM not running"},
+            {0x3e00, 0x00000011, "IH enabled"},
+            {0x3e18, 0x00101001, "IH enabled"},
         };
         for (i = 0; i < sizeof(Found) / sizeof(Found[0]); i++)
         {
@@ -636,50 +716,89 @@ static void Failures(void)
     CHECK(!RadeonArubaGatingStart(&G, &Io) && Events == 1 && Unchanged() && LogCount == 1);
     CHECK(!strcmp(G.Failure, "CP0 ring did not answer before gating"));
 
-    /* Undone after writes */
-    ResetModel();
-    Setup(&G);
-    DenyMutex = 1;
-    CHECK(!RadeonArubaGatingStart(&G, &Io) && !strcmp(G.Failure, "SMU mutex not granted"));
-    CHECK(Unchanged() && !G.RlcRunning && !G.RingDead && LogCount == 1);
-
-    ResetModel();
-    Setup(&G);
-    FailDivider = 1;
-    CHECK(!RadeonArubaGatingStart(&G, &Io) && !strcmp(G.Failure, "ComputeMemoryEnginePLL failed"));
-    CHECK(Unchanged() && LogCount == 1);
-
+    /* The RLC stage fails: everything undone */
     ResetModel();
     Setup(&G);
     RlcStuck = 1;
     CHECK(!RadeonArubaGatingStart(&G, &Io) && !strcmp(G.Failure, "RLC did not start"));
-    CHECK(Unchanged() && LogCount == 1);
-
-    ResetModel();
-    Setup(&G);
-    FailRingAt = 2;
-    CHECK(!RadeonArubaGatingStart(&G, &Io) &&
-          !strcmp(G.Failure, "CP0 ring did not answer with the RLC running"));
-    CHECK(Unchanged() && !G.RingDead && LogCount == 1);
-
-    for (i = 3; i <= 5; i++) /* after each idle; the block is gated then */
+    CHECK(Unchanged() && LogCount == 1 && G.Stage == 0 && G.FailedStage == ARUBA_GATING_STAGE_RLC);
+    for (i = 2; i <= 4; i++)
     {
         ResetModel();
         Setup(&G);
         FailRingAt = i;
         CHECK(!RadeonArubaGatingStart(&G, &Io) &&
-              !strcmp(G.Failure, "CP0 ring did not answer after an idle"));
-        CHECK(Unchanged() && !G.RingDead && G.RingPassed == i - 3 && LogCount == 1);
-        CHECK(Events && Trace[Events - 1].Kind == 'R' && Trace[Events - 1].Value == 1);
-        CHECK(strstr(LastLog, "gating off (CP0 ring did not answer after an idle), CG off PG off") != NULL);
+              !strcmp(G.Failure, "CP0 ring did not answer with the RLC running"));
+        CHECK(Unchanged() && !G.RingDead && !G.RlcRunning && LogCount == 1);
+        CHECK(G.Stage == 0 && G.FailedStage == ARUBA_GATING_STAGE_RLC && G.SavedCount == 0);
     }
 
-    /* A ring that stays dead: still put back, and said so */
+    /* The CG stage fails: CG undone, the RLC kept, PG not tried */
+    for (i = 5; i <= 7; i++)
+    {
+        ResetModel();
+        Setup(&G);
+        FailRingAt = i;
+        CHECK(!RadeonArubaGatingStart(&G, &Io) &&
+              !strcmp(G.Failure, "CP0 ring did not answer after an idle with CG on"));
+        CHECK(RlcOnly() && G.RlcRunning && !G.CgOn && !G.PgOn && !G.RingDead && LogCount == 1);
+        CHECK(G.Stage == ARUBA_GATING_STAGE_RLC && G.FailedStage == ARUBA_GATING_STAGE_CG);
+        CHECK(G.SavedCount == 14 && G.RingPassed == i - 2 && Count('S', 0x1f38c) == 0);
+        CHECK(Sclk678(0x022f3802, 0x022f3902, 0x022f3802)); /* trinity_gfx_clockgating_enable(false) */
+        CHECK(Events && Trace[Events - 1].Kind == 'R' && Trace[Events - 1].Value == 1);
+        CHECK(strstr(LastLog, "gating off (CP0 ring did not answer after an idle with CG on), RLC on "
+                              "CG off PG off, stage 1 failed 2") != NULL);
+    }
     ResetModel();
     Setup(&G);
-    FailRingFrom = 3;
+    DenyMutex = 1;
+    CHECK(!RadeonArubaGatingStart(&G, &Io) && !strcmp(G.Failure, "SMU mutex not granted"));
+    CHECK(RlcOnly() && G.FailedStage == ARUBA_GATING_STAGE_CG && LogCount == 1);
+    CHECK(Mmio[0x220 / 4] == 0);
+
+    /* The PG stage fails: PG undone, CG and the RLC kept */
+    for (i = 8; i <= 10; i++)
+    {
+        ResetModel();
+        Setup(&G);
+        FailRingAt = i;
+        CHECK(RadeonArubaGatingStart(&G, &Io) &&
+              !strcmp(G.Failure, "CP0 ring did not answer after an idle with PG on"));
+        CHECK(G.RlcRunning && G.CgOn && !G.PgOn && !G.RingDead && LogCount == 1);
+        CHECK(G.Stage == ARUBA_GATING_STAGE_CG && G.FailedStage == ARUBA_GATING_STAGE_PG);
+        CHECK(Mmio[0x678 / 4] == 0x022f3882 && Mmio[0x6d8 / 4] == 0xabcd076c && Mmio[0x6e0 / 4] == 0);
+        CHECK(SmcGet(0x1f38c) == 0x00ff12ff && SmcGet(0xe0003024) == 0x40 && Powered);
+        CHECK(G.SavedCount == 17);
+        CHECK(strstr(LastLog, "gating on (CP0 ring did not answer after an idle with PG on), RLC on "
+                              "CG on PG off, stage 2 failed 3") != NULL);
+    }
+    ResetModel();
+    Setup(&G);
+    FailDivider = 1;
+    CHECK(RadeonArubaGatingStart(&G, &Io) && !strcmp(G.Failure, "ComputeMemoryEnginePLL failed"));
+    CHECK(G.CgOn && !G.PgOn && G.FailedStage == ARUBA_GATING_STAGE_PG && SmcGet(0x1f38c) == 0x00ff12ff);
+    CHECK(Mmio[0x678 / 4] == 0x022f3882 && Mmio[0x220 / 4] == 0 && LogCount == 1);
+    /* PG alone fails: back to the RLC alone */
+    ResetModel();
+    Setup(&G);
+    G.WantCg = 0;
+    FailRingAt = 5;
+    CHECK(!RadeonArubaGatingStart(&G, &Io) && RlcOnly() && G.FailedStage == ARUBA_GATING_STAGE_PG);
+
+    /* The stage undo does not bring CP0 back: everything goes */
+    ResetModel();
+    Setup(&G);
+    FailRingAt = 8;
+    FailRingFrom = 9;
     CHECK(!RadeonArubaGatingStart(&G, &Io) && G.RingDead && Unchanged() && LogCount == 1);
+    CHECK(!G.RlcRunning && !G.CgOn && G.Stage == ARUBA_GATING_STAGE_CG &&
+          G.FailedStage == ARUBA_GATING_STAGE_PG && G.SavedCount == 0);
     CHECK(strstr(LastLog, ", CP0 dead after the undo,") != NULL);
+    /* A ring that stays dead from the RLC stage on */
+    ResetModel();
+    Setup(&G);
+    FailRingFrom = 2;
+    CHECK(!RadeonArubaGatingStart(&G, &Io) && G.RingDead && Unchanged() && LogCount == 1);
 
     /* Firmware: missing, unreadable, the wrong size. One line at Load;
      * Start then touches nothing and says nothing. */
@@ -701,8 +820,22 @@ static void Failures(void)
     CHECK(strstr(LastLog, "12288 bytes, expected 6144") != NULL);
 }
 
+/* Where KD finds the result fields (amd64 and this host agree on the
+ * layout: 4-byte ULONG and int, 8-byte pointers and ULONGLONG) */
+static void Layout(void)
+{
+    printf("ARUBA_GATING: size 0x%zx, RlcRunning +0x%zx CgOn +0x%zx PgOn +0x%zx RingDead +0x%zx "
+           "RingPassed +0x%zx Failure +0x%zx Stage +0x%zx FailedStage +0x%zx SavedCount +0x%zx\n",
+           sizeof(ARUBA_GATING), offsetof(ARUBA_GATING, RlcRunning), offsetof(ARUBA_GATING, CgOn),
+           offsetof(ARUBA_GATING, PgOn), offsetof(ARUBA_GATING, RingDead),
+           offsetof(ARUBA_GATING, RingPassed), offsetof(ARUBA_GATING, Failure),
+           offsetof(ARUBA_GATING, Stage), offsetof(ARUBA_GATING, FailedStage),
+           offsetof(ARUBA_GATING, SavedCount));
+}
+
 int main(void)
 {
+    Layout();
     Enable();
     Failures();
     printf("aruba_gating: %u passed, %u failed\n", Passed, Failed);
