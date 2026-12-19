@@ -362,6 +362,7 @@ USBH_FdoSyncSubmitUrb(IN PDEVICE_OBJECT FdoDevice,
            Urb);
 
     HubExtension = FdoDevice->DeviceExtension;
+    ASSERT(HubExtension->Common.ExtensionType == USBH_EXTENSION_TYPE_HUB);
     return USBH_SyncSubmitUrb(HubExtension->LowerDevice, Urb);
 }
 
