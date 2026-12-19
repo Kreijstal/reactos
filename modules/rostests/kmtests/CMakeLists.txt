@@ -302,6 +302,7 @@ list(APPEND KMTEST_SOURCE
     ntos_ex/ExTimerResolution_user.c
     ntos_cc/CcCopyRead_user.c
     ntos_cc/CcCopyWrite_user.c
+    ntos_cc/CcFlushPinned_user.c
     ntos_cc/CcLazyWriteRace_user.c
     ntos_cc/CcLazyWriteRefuse_user.c
     ntos_cc/CcMapData_user.c

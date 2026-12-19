@@ -47,6 +47,20 @@ target_compile_definitions(cclazywriterace_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET cclazywriterace_drv)
 
 #
+# CcFlushPinned
+#
+list(APPEND CCFLUSHPINNED_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    CcFlushPinned_drv.c)
+
+add_library(ccflushpinned_drv MODULE ${CCFLUSHPINNED_DRV_SOURCE})
+set_module_type(ccflushpinned_drv kernelmodedriver)
+target_link_libraries(ccflushpinned_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(ccflushpinned_drv ntoskrnl hal)
+target_compile_definitions(ccflushpinned_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET ccflushpinned_drv)
+
+#
 # CcPinnedDirty
 #
 list(APPEND CCPINNEDDIRTY_DRV_SOURCE

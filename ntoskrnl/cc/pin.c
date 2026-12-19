@@ -100,6 +100,101 @@ CcpWaitForWriteBehind(
 
 static
 VOID
+CcpDereferenceBcb(
+    IN PROS_SHARED_CACHE_MAP SharedCacheMap,
+    IN PINTERNAL_BCB Bcb);
+
+/*
+ * An explicit flush of a view of a pinned stream. Windows' CcFlushCache
+ * acquires the resource of each dirty BCB before it writes it, so it waits
+ * for a pinner that has not made its change yet (fastfat puts a FAT sector in
+ * its DirtyFatMcb before it changes the entry, and its volume-file write takes
+ * the sector off after writing it: a write in between loses the change).
+ * Wait until no other thread has a BCB of the view pinned, then keep new pins
+ * of the view waiting, as for the lazy writer, until
+ * CcRosUngateVacbForFlush. A repinned BCB is done with its change and is not
+ * waited for, nor is a pin the flushing thread holds itself. Returns FALSE
+ * if the stream is not pinned, and nothing is to be undone.
+ */
+BOOLEAN
+CcRosGateVacbForFlush(
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _In_ PROS_VACB Vacb)
+{
+    PLIST_ENTRY Entry;
+    PINTERNAL_BCB Bcb;
+    KIRQL OldIrql;
+
+    if (!SharedCacheMap->PinAccess)
+        return FALSE;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+
+    KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
+    for (;;)
+    {
+        /* The lazy writer is writing a view of this stream */
+        if (SharedCacheMap->WriteBehindVacb != NULL)
+        {
+            KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
+            KeWaitForSingleObject(&SharedCacheMap->WriteBehindDone, Executive, KernelMode, FALSE, NULL);
+            KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
+            continue;
+        }
+
+        Bcb = NULL;
+        for (Entry = SharedCacheMap->BcbList.Flink;
+             Entry != &SharedCacheMap->BcbList;
+             Entry = Entry->Flink)
+        {
+            PINTERNAL_BCB Candidate = CONTAINING_RECORD(Entry, INTERNAL_BCB, BcbEntry);
+
+            if (Candidate->Vacb == Vacb && Candidate->PinCount != 0 &&
+                !ExIsResourceAcquiredSharedLite(&Candidate->Lock))
+            {
+                Bcb = Candidate;
+                break;
+            }
+        }
+
+        if (Bcb == NULL)
+        {
+            SharedCacheMap->WriteBehindVacb = Vacb;
+            KeClearEvent(&SharedCacheMap->WriteBehindDone);
+            KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
+            return TRUE;
+        }
+
+        /* Wait for its pinner to unpin */
+        ++Bcb->RefCount;
+        KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
+
+        KeEnterCriticalRegion();
+        ExAcquireResourceExclusiveLite(&Bcb->Lock, TRUE);
+        ExReleaseResourceLite(&Bcb->Lock);
+        KeLeaveCriticalRegion();
+
+        CcpDereferenceBcb(SharedCacheMap, Bcb);
+        KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
+    }
+}
+
+VOID
+CcRosUngateVacbForFlush(
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
+    _In_ PROS_VACB Vacb)
+{
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
+    ASSERT(SharedCacheMap->WriteBehindVacb == Vacb);
+    SharedCacheMap->WriteBehindVacb = NULL;
+    KeSetEvent(&SharedCacheMap->WriteBehindDone, IO_NO_INCREMENT, FALSE);
+    KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
+}
+
+static
+VOID
 CcpReleasePinHold(
     IN PROS_SHARED_CACHE_MAP SharedCacheMap,
     IN PROS_VACB Vacb)

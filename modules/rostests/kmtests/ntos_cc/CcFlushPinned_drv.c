@@ -1,0 +1,418 @@
+/*
+ * PROJECT:     ReactOS kernel-mode tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Test driver: an explicit CcFlushCache waits for a pinned BCB
+ * COPYRIGHT:   Copyright 2026 ReactOS Team
+ *
+ * fastfat changes the FAT like this: pin the sector, add it to its
+ * DirtyFatMcb, mark the BCB dirty, change the entry, unpin. Its volume-file
+ * paging write writes the DirtyFatMcb runs to every FAT copy and then takes
+ * them off. A write of the sector between "add to DirtyFatMcb" and "change"
+ * writes the old entry and forgets the sector: the change is never written.
+ * Windows' CcFlushCache acquires the BCB resource of each dirty BCB it writes,
+ * so it waits for the pinner to unpin.
+ *
+ * This driver models the volume file: a dirty flag stands for the
+ * DirtyFatMcb run of page 0, and its paging write copies byte 0 to two "FAT
+ * copies" (with a pause in between, as two I/Os) only while the flag is set,
+ * then clears it. The test dirties the page once, pins it again, sets the
+ * flag and marks the BCB dirty, then has another thread run CcFlushCache
+ * before it changes byte 0 and unpins. Both FAT copies must end up with the
+ * change.
+ */
+
+#include <kmt_test.h>
+
+#define NDEBUG
+#include <debug.h>
+
+#define OLD_BYTE   0xBA
+#define FIRST_BYTE 0x11
+#define NEW_BYTE   0x5A
+
+typedef struct _TEST_FCB
+{
+    FSRTL_ADVANCED_FCB_HEADER Header;
+    SECTION_OBJECT_POINTERS SectionObjectPointers;
+    FAST_MUTEX HeaderMutex;
+} TEST_FCB, *PTEST_FCB;
+
+static KMT_IRP_HANDLER TestIrpHandler;
+static FAST_IO_DISPATCH TestFastIoDispatch;
+
+/* The "DirtyFatMcb" run of page 0 and the two FAT copies on "disk" */
+static volatile BOOLEAN SectorDirty = FALSE;
+static UCHAR Fat1Byte = OLD_BYTE;
+static UCHAR Fat2Byte = OLD_BYTE;
+static volatile LONG DiskWrites = 0;
+
+static
+BOOLEAN
+NTAPI
+FastIoRead(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ ULONG Length,
+    _In_ BOOLEAN Wait,
+    _In_ ULONG LockKey,
+    _Out_ PVOID Buffer,
+    _Out_ PIO_STATUS_BLOCK IoStatus,
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    IoStatus->Status = STATUS_NOT_SUPPORTED;
+    return FALSE;
+}
+
+static
+BOOLEAN
+NTAPI
+FastIoWrite(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ ULONG Length,
+    _In_ BOOLEAN Wait,
+    _In_ ULONG LockKey,
+    _Out_ PVOID Buffer,
+    _Out_ PIO_STATUS_BLOCK IoStatus,
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    IoStatus->Status = STATUS_NOT_SUPPORTED;
+    return FALSE;
+}
+
+NTSTATUS
+TestEntry(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PCUNICODE_STRING RegistryPath,
+    _Out_ PCWSTR *DeviceName,
+    _Inout_ INT *Flags)
+{
+    PAGED_CODE();
+
+    UNREFERENCED_PARAMETER(RegistryPath);
+
+    *DeviceName = L"CcFlushPinned";
+    *Flags = TESTENTRY_NO_EXCLUSIVE_DEVICE |
+             TESTENTRY_BUFFERED_IO_DEVICE |
+             TESTENTRY_NO_READONLY_DEVICE;
+
+    KmtRegisterIrpHandler(IRP_MJ_CLEANUP, NULL, TestIrpHandler);
+    KmtRegisterIrpHandler(IRP_MJ_CREATE, NULL, TestIrpHandler);
+    KmtRegisterIrpHandler(IRP_MJ_READ, NULL, TestIrpHandler);
+    KmtRegisterIrpHandler(IRP_MJ_WRITE, NULL, TestIrpHandler);
+
+    TestFastIoDispatch.FastIoRead = FastIoRead;
+    TestFastIoDispatch.FastIoWrite = FastIoWrite;
+    DriverObject->FastIoDispatch = &TestFastIoDispatch;
+
+    return STATUS_SUCCESS;
+}
+
+VOID
+TestUnload(
+    _In_ PDRIVER_OBJECT DriverObject)
+{
+    PAGED_CODE();
+}
+
+static
+BOOLEAN
+NTAPI
+AcquireForLazyWrite(
+    _In_ PVOID Context,
+    _In_ BOOLEAN Wait)
+{
+    return TRUE;
+}
+
+static
+VOID
+NTAPI
+ReleaseFromLazyWrite(
+    _In_ PVOID Context)
+{
+}
+
+static
+BOOLEAN
+NTAPI
+AcquireForReadAhead(
+    _In_ PVOID Context,
+    _In_ BOOLEAN Wait)
+{
+    return TRUE;
+}
+
+static
+VOID
+NTAPI
+ReleaseFromReadAhead(
+    _In_ PVOID Context)
+{
+}
+
+static CACHE_MANAGER_CALLBACKS Callbacks = {
+    AcquireForLazyWrite,
+    ReleaseFromLazyWrite,
+    AcquireForReadAhead,
+    ReleaseFromReadAhead,
+};
+
+/* Another thread flushes the volume file explicitly */
+static
+VOID
+NTAPI
+FlusherRoutine(
+    _In_ PVOID Context)
+{
+    PTEST_FCB Fcb = Context;
+    IO_STATUS_BLOCK IoStatus;
+
+    CcFlushCache(&Fcb->SectionObjectPointers, NULL, 0, &IoStatus);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* Pin page 0 and mark it dirty the way fastfat does, before changing it */
+static
+BOOLEAN
+PinForChange(
+    _In_ PFILE_OBJECT FileObject,
+    _Out_ PVOID *Bcb,
+    _Out_ PUCHAR *Buffer)
+{
+    LARGE_INTEGER Offset = RTL_CONSTANT_LARGE_INTEGER(0LL);
+    BOOLEAN Ret = FALSE;
+
+    _SEH2_TRY
+    {
+        Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_WAIT, Bcb, (PVOID *)Buffer);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Ret = FALSE;
+    }
+    _SEH2_END;
+    ok_bool_true(Ret, "CcPinRead");
+    if (!Ret)
+        return FALSE;
+
+    SectorDirty = TRUE;
+    CcSetDirtyPinnedData(*Bcb, NULL);
+    return TRUE;
+}
+
+static
+VOID
+TestFlushWhilePinned(
+    _In_ PFILE_OBJECT FileObject)
+{
+    PTEST_FCB Fcb = FileObject->FsContext;
+    LARGE_INTEGER Timeout;
+    IO_STATUS_BLOCK IoStatus;
+    PKTHREAD Flusher;
+    PVOID Bcb;
+    PUCHAR Buffer;
+    BOOLEAN FlushedWhilePinned;
+
+    /* An earlier change leaves the page dirty */
+    if (!PinForChange(FileObject, &Bcb, &Buffer))
+        return;
+    ok_eq_hex(Buffer[0], OLD_BYTE);
+    Buffer[1] = FIRST_BYTE;
+    CcUnpinData(Bcb);
+
+    /* The next change: pinned, in the DirtyFatMcb, not made yet */
+    if (!PinForChange(FileObject, &Bcb, &Buffer))
+        return;
+
+    /* The flusher runs this driver's code: wait for its thread object (the
+       driver may be unloaded as soon as this test returns). Windows holds the
+       flush off until the unpin: do not wait for it forever. */
+    Flusher = KmtStartThread(FlusherRoutine, Fcb);
+    if (!Flusher)
+    {
+        CcUnpinData(Bcb);
+        return;
+    }
+    Timeout.QuadPart = -2 * 1000 * 1000 * 10LL;
+    FlushedWhilePinned = (KeWaitForSingleObject(Flusher, Executive, KernelMode,
+                                                FALSE, &Timeout) == STATUS_SUCCESS);
+    ok(!FlushedWhilePinned, "CcFlushCache wrote the page while a BCB in it was pinned\n");
+    trace("disk writes while pinned: %ld\n", DiskWrites);
+
+    Buffer[0] = NEW_BYTE;
+    CcUnpinData(Bcb);
+
+    KmtFinishThread(Flusher, NULL);
+
+    /* Write back what is still dirty */
+    CcFlushCache(&Fcb->SectionObjectPointers, NULL, 0, &IoStatus);
+    ok_eq_hex(IoStatus.Status, STATUS_SUCCESS);
+
+    ok(DiskWrites > 0, "No write-back at all\n");
+    ok(!SectorDirty, "The DirtyFatMcb run was never written\n");
+    ok(Fat1Byte == NEW_BYTE, "First FAT copy has 0x%x, expected 0x%x: the change was lost\n",
+       Fat1Byte, NEW_BYTE);
+    ok(Fat2Byte == NEW_BYTE, "Second FAT copy has 0x%x, expected 0x%x: the change was lost\n",
+       Fat2Byte, NEW_BYTE);
+}
+
+static
+PVOID
+MapAndLockUserBuffer(
+    _In_ _Out_ PIRP Irp,
+    _In_ ULONG BufferLength)
+{
+    PMDL Mdl;
+
+    if (Irp->MdlAddress == NULL)
+    {
+        Mdl = IoAllocateMdl(Irp->UserBuffer, BufferLength, FALSE, FALSE, Irp);
+        if (Mdl == NULL)
+        {
+            return NULL;
+        }
+
+        _SEH2_TRY
+        {
+            MmProbeAndLockPages(Mdl, Irp->RequestorMode, IoWriteAccess);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            IoFreeMdl(Mdl);
+            Irp->MdlAddress = NULL;
+            _SEH2_YIELD(return NULL);
+        }
+        _SEH2_END;
+    }
+
+    return MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+}
+
+static
+NTSTATUS
+TestIrpHandler(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IoStack)
+{
+    LARGE_INTEGER Zero = RTL_CONSTANT_LARGE_INTEGER(0LL);
+    NTSTATUS Status;
+    PTEST_FCB Fcb;
+    CACHE_UNINITIALIZE_EVENT CacheUninitEvent;
+
+    PAGED_CODE();
+
+    DPRINT("IRP %x/%x\n", IoStack->MajorFunction, IoStack->MinorFunction);
+
+    Status = STATUS_NOT_SUPPORTED;
+    Irp->IoStatus.Information = 0;
+
+    if (IoStack->MajorFunction == IRP_MJ_CREATE)
+    {
+        ok_irql(PASSIVE_LEVEL);
+
+        Fcb = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Fcb), 'PfcC');
+        RtlZeroMemory(Fcb, sizeof(*Fcb));
+        ExInitializeFastMutex(&Fcb->HeaderMutex);
+        FsRtlSetupAdvancedHeader(&Fcb->Header, &Fcb->HeaderMutex);
+
+        Fcb->Header.AllocationSize.QuadPart = PAGE_SIZE;
+        Fcb->Header.FileSize.QuadPart = PAGE_SIZE;
+        Fcb->Header.ValidDataLength.QuadPart = PAGE_SIZE;
+        Fcb->Header.IsFastIoPossible = FastIoIsNotPossible;
+        IoStack->FileObject->FsContext = Fcb;
+        IoStack->FileObject->SectionObjectPointer = &Fcb->SectionObjectPointers;
+
+        CcInitializeCacheMap(IoStack->FileObject,
+                             (PCC_FILE_SIZES)&Fcb->Header.AllocationSize,
+                             TRUE, &Callbacks, NULL);
+
+        Irp->IoStatus.Information = FILE_OPENED;
+        Status = STATUS_SUCCESS;
+    }
+    else if (IoStack->MajorFunction == IRP_MJ_READ)
+    {
+        ULONG Length;
+        PVOID Buffer;
+
+        Length = IoStack->Parameters.Read.Length;
+        ok(BooleanFlagOn(Irp->Flags, IRP_NOCACHE), "IRP not coming from Cc!\n");
+
+        Buffer = MapAndLockUserBuffer(Irp, Length);
+        ok(Buffer != NULL, "Null pointer!\n");
+        if (Buffer != NULL)
+            RtlFillMemory(Buffer, Length, OLD_BYTE);
+
+        Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = Length;
+    }
+    else if (IoStack->MajorFunction == IRP_MJ_WRITE)
+    {
+        ULONG Length;
+        PUCHAR Buffer;
+
+        Length = IoStack->Parameters.Write.Length;
+
+        if (!FlagOn(Irp->Flags, IRP_NOCACHE))
+        {
+            /* The user-mode part's write is the trigger for the test.  Pin
+             * and unpin the way a file system does: inside a critical
+             * region (BCBs are resources). */
+            ok_irql(PASSIVE_LEVEL);
+            FsRtlEnterFileSystem();
+            TestFlushWhilePinned(IoStack->FileObject);
+            FsRtlExitFileSystem();
+            Irp->IoStatus.Information = Length;
+            Status = STATUS_SUCCESS;
+        }
+        else
+        {
+            /* The volume-file paging write: write the DirtyFatMcb run to
+               both FAT copies, as two I/Os, then take it off */
+            Buffer = MapAndLockUserBuffer(Irp, Length);
+            ok(Buffer != NULL, "Null pointer!\n");
+            if (Buffer != NULL && IoStack->Parameters.Write.ByteOffset.QuadPart == 0)
+            {
+                InterlockedIncrement(&DiskWrites);
+                if (SectorDirty)
+                {
+                    LARGE_INTEGER Pause;
+
+                    Fat1Byte = Buffer[0];
+                    Pause.QuadPart = -50 * 1000 * 10LL;
+                    KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+                    Fat2Byte = Buffer[0];
+                    SectorDirty = FALSE;
+                }
+            }
+            Status = STATUS_SUCCESS;
+            Irp->IoStatus.Information = Length;
+        }
+    }
+    else if (IoStack->MajorFunction == IRP_MJ_CLEANUP)
+    {
+        ok_irql(PASSIVE_LEVEL);
+        KeInitializeEvent(&CacheUninitEvent.Event, NotificationEvent, FALSE);
+        CcUninitializeCacheMap(IoStack->FileObject, &Zero, &CacheUninitEvent);
+        KeWaitForSingleObject(&CacheUninitEvent.Event, Executive, KernelMode, FALSE, NULL);
+        Fcb = IoStack->FileObject->FsContext;
+        ExFreePoolWithTag(Fcb, 'PfcC');
+        IoStack->FileObject->FsContext = NULL;
+        Status = STATUS_SUCCESS;
+    }
+
+    if (Status == STATUS_PENDING)
+    {
+        IoMarkIrpPending(Irp);
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        Status = STATUS_PENDING;
+    }
+    else
+    {
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    }
+
+    return Status;
+}
