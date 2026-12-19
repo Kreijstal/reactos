@@ -112,9 +112,8 @@ DevUpgrd_Files = 10, win9xmig\DevUpgrd
 WDMDriver_Files = 10, win9xmig\DevUpgrd\AC97WDM ; Replace "AC97WDM" with your favorite vendor related name
 
 [ac97]
-;;This inf is intended for use by IHV. So, it's going to be used as from OEM distributed disk
-;;This is why AlsoInstall got used instead if Needs & Include
-AlsoInstall=KS.Registration(ks.inf), WDMAUDIO.Registration(wdmaudio.inf)
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
 CopyFiles=ac97.CopyList, DevUpgrd_Files, WDMDriver_Files
 AddReg=ac97.AddReg,ac97_NAMES.AddReg,ac97_OEM.AddReg,DevUpgrd_AddReg
 KnownRegEntries=AC97.KnownRegEntries
