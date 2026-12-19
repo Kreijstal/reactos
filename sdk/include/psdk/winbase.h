@@ -2823,6 +2823,10 @@ QueryDosDeviceA(
   _In_ DWORD ucchMax);
 
 DWORD WINAPI QueryDosDeviceW(LPCWSTR,LPWSTR,DWORD);
+#if (_WIN32_WINNT >= 0x0600)
+BOOL WINAPI QueryFullProcessImageNameA(HANDLE,DWORD,LPSTR,PDWORD);
+BOOL WINAPI QueryFullProcessImageNameW(HANDLE,DWORD,LPWSTR,PDWORD);
+#endif
 #if (_WIN32_WINNT >= 0x0501)
 BOOL WINAPI QueryMemoryResourceNotification(HANDLE,PBOOL);
 #endif
@@ -3588,6 +3592,9 @@ typedef PCACTCTXW PCACTCTX;
 #define OutputDebugString OutputDebugStringW
 #define PrivilegedServiceAuditAlarm PrivilegedServiceAuditAlarmW
 #define QueryDosDevice QueryDosDeviceW
+#if (_WIN32_WINNT >= 0x0600)
+#define QueryFullProcessImageName QueryFullProcessImageNameW
+#endif
 #define ReadEventLog ReadEventLogW
 #define RegisterEventSource RegisterEventSourceW
 #define RemoveDirectory RemoveDirectoryW
