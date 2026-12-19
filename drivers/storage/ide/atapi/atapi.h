@@ -285,6 +285,7 @@ typedef struct _ATA_WORKER_CONTEXT
     ULONG StateLoopCount;
 #endif
     KDPC Dpc;
+    KDPC IdleDpc;
     PATA_DEVICE_REQUEST FailedRequest;
     PATA_DEVICE_REQUEST OldRequest;
     KEVENT CompletionEvent;
@@ -877,6 +878,7 @@ AtaPdoCreateDevice(
 
 KSTART_ROUTINE AtaPortWorkerThread;
 KDEFERRED_ROUTINE AtaPortWorkerSignalDpc;
+KDEFERRED_ROUTINE AtaPortIdleCheckDpc;
 REQUEST_COMPLETION_ROUTINE AtaPortCompleteInternalRequest;
 PORT_NOTIFICATION AtaPortNotification;
 

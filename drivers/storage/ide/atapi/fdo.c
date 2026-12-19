@@ -320,6 +320,7 @@ AtaFdoStartDevice(
     KeInitializeEvent(&PortData->QueueStoppedEvent, NotificationEvent, FALSE);
 
     KeInitializeDpc(&PortData->Worker.Dpc, AtaPortWorkerSignalDpc, PortData);
+    KeInitializeDpc(&PortData->Worker.IdleDpc, AtaPortIdleCheckDpc, PortData);
     KeInitializeDpc(&PortData->Worker.NotificationDpc, AtaStorageNotificationlDpc, PortData);
     KeInitializeSpinLock(&PortData->Worker.Lock);
     KeInitializeEvent(&PortData->Worker.EnumerationEvent, NotificationEvent, FALSE);
