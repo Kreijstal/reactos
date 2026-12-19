@@ -47,6 +47,11 @@ typedef struct _NegoHelper {
     ULONG user_len;
     ULONG domain_len;
     ULONG password_len;
+    /* Native NTLM server state: the challenge sent, then the user's token */
+    BYTE *chal_msg;
+    ULONG chal_len;
+    BYTE server_challenge[8];
+    HANDLE token;
 #endif
     struct {
         struct {
