@@ -326,6 +326,11 @@ static const struct driver_version_information driver_version_table[] =
     /* VMware */
     {DRIVER_VMWARE,             DRIVER_MODEL_NT5X,  "vm3dum.dll",       1, 1134},
 
+#ifdef __REACTOS__
+    /* Microsoft: WARP, what Windows renders with when no display driver can */
+    {DRIVER_MICROSOFT_BASIC_RENDER, DRIVER_MODEL_GENERIC, "d3d10warp.dll", 0, 0},
+#endif
+
     /* Wine */
     {DRIVER_WINE,               DRIVER_MODEL_GENERIC, "wined3d.dll",    0,    0},
 };
@@ -576,6 +581,11 @@ static const struct wined3d_gpu_description gpu_description_table[] =
 
     /* Red Hat */
     {HW_VENDOR_REDHAT,     CARD_REDHAT_VIRGL,              "Red Hat VirtIO GPU",                                        DRIVER_REDHAT_VIRGL,  1024},
+
+#ifdef __REACTOS__
+    /* Microsoft */
+    {HW_VENDOR_MICROSOFT,  CARD_MICROSOFT_BASIC_RENDER,    "Microsoft Basic Render Driver",                             DRIVER_MICROSOFT_BASIC_RENDER, 256},
+#endif
 
     /* VMware */
     {HW_VENDOR_VMWARE,     CARD_VMWARE_SVGA3D,             "VMware SVGA 3D (Microsoft Corporation - WDDM)",             DRIVER_VMWARE,        1024},

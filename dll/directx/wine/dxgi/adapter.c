@@ -187,6 +187,15 @@ static HRESULT dxgi_adapter_get_desc(struct dxgi_adapter *adapter, DXGI_ADAPTER_
     desc->SharedSystemMemory = adapter_id.shared_system_memory;
     desc->AdapterLuid = adapter_id.adapter_luid;
     desc->Flags = 0;
+#ifdef __REACTOS__
+    /* The Microsoft Basic Render Driver (WARP) is software, and has no
+     * memory of its own */
+    if (desc->VendorId == 0x1414 && desc->DeviceId == 0x008c)
+    {
+        desc->Flags = DXGI_ADAPTER_FLAG_SOFTWARE;
+        desc->DedicatedVideoMemory = 0;
+    }
+#endif
     desc->GraphicsPreemptionGranularity = 0; /* FIXME */
     desc->ComputePreemptionGranularity = 0; /* FIXME */
 
