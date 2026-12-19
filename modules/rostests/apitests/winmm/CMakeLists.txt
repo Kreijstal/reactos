@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    AudioClientKill.c
     AudioEndpoints.c
     waveOutVolume.c)
 

@@ -607,13 +607,14 @@ CPortPinWavePci::Close(
 {
     NTSTATUS Status;
 
-    if (m_Format)
+    if (m_ServiceGroup)
     {
-        // free format
-        FreeItem(m_Format, TAG_PORTCLASS);
+        // remove member from service group; this waits for a service pass
+        // in progress, so none can reach the irp queue freed below
+        m_ServiceGroup->RemoveMember(PSERVICESINK(this));
 
-        // format is freed
-        m_Format = NULL;
+        // do not release service group, it is released by the miniport object
+        m_ServiceGroup = NULL;
     }
 
     if (m_IrpQueue)
@@ -628,13 +629,13 @@ CPortPinWavePci::Close(
         m_IrpQueue = NULL;
     }
 
-    if (m_ServiceGroup)
+    if (m_Format)
     {
-        // remove member from service group
-        m_ServiceGroup->RemoveMember(PSERVICESINK(this));
+        // free format
+        FreeItem(m_Format, TAG_PORTCLASS);
 
-        // do not release service group, it is released by the miniport object
-        m_ServiceGroup = NULL;
+        // format is freed
+        m_Format = NULL;
     }
 
     if (m_Stream)
