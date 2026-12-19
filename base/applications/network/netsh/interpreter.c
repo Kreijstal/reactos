@@ -389,7 +389,8 @@ InterpretCommand(
     if ((pLocalArgVector != NULL) && (pLocalArgVector != argv))
         HeapFree(GetProcessHeap(), 0, pLocalArgVector);
 
-    /* Done */
+    /* Done: a command that was the last argument ran without passing
+     * through STATE_DONE, so its result is still in dwError. */
     return dwError;
 }
 
