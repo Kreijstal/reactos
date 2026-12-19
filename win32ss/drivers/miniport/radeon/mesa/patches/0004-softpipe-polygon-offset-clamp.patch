@@ -1,0 +1,18 @@
+softpipe: advertise polygon offset clamp
+
+softpipe leaves polygon offset to draw's offset stage, which applies the
+rasterizer's offset_clamp already (draw_pipe_offset.c). Say so with the cap,
+so the state tracker exposes ARB_polygon_offset_clamp: wined3d needs it for
+Direct3D 10 and up, and stops at feature level 9_3 without it.
+
+--- a/src/gallium/drivers/softpipe/sp_screen.c	2026-12-19 11:56:19.530040693 +0100
++++ b/src/gallium/drivers/softpipe/sp_screen.c	2026-12-19 11:56:19.640042788 +0100
+@@ -257,6 +257,8 @@
+    caps->query_pipeline_statistics = true;
+    caps->texture_mirror_clamp = true;
+    caps->texture_mirror_clamp_to_edge = true;
++   /* draw's offset stage applies rasterizer offset_clamp */
++   caps->polygon_offset_clamp = true;
+    caps->texture_swizzle = true;
+    caps->max_texture_2d_size = 1 << (SP_MAX_TEXTURE_2D_LEVELS - 1);
+    caps->max_texture_3d_levels = SP_MAX_TEXTURE_3D_LEVELS;

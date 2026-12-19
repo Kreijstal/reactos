@@ -67,7 +67,9 @@ CheckDevice(D3D_DRIVER_TYPE Type, const char *What, BOOL MustBeBasicRender)
     if (FAILED(hr))
         return;
     trace("%s: feature level 0x%x\n", What, Level);
-    ok(Level >= D3D_FEATURE_LEVEL_9_1, "%s: feature level 0x%x\n", What, Level);
+    /* WARP is Direct3D 10 and up; Direct3D 10 is what ANGLE needs */
+    ok(Level >= (MustBeBasicRender ? D3D_FEATURE_LEVEL_10_0 : D3D_FEATURE_LEVEL_9_1),
+       "%s: feature level 0x%x\n", What, Level);
     hr = ID3D11Device_QueryInterface(Device, &IID_IDXGIDevice, (void **)&DxgiDevice);
     ok(hr == S_OK, "%s: QueryInterface(IDXGIDevice) returned 0x%lx\n", What, hr);
     if (SUCCEEDED(hr))
