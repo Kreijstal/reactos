@@ -9,6 +9,8 @@
 
 #pragma once
 
+/* Like the Windows SDK: nothing to do after winsock2.h */
+#ifndef _WINSOCKAPI_
 #define _WINSOCKAPI_
 
 #ifndef _INC_WINDOWS
@@ -902,3 +904,5 @@ GetAcceptExSockaddrs(
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* _WINSOCKAPI_ */
