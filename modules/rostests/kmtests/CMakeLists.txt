@@ -126,6 +126,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/NtfsLocks.c
     ntos_io/NtfsMappedDirty.c
     ntos_io/NtfsModWrite.c
+    ntos_io/NtfsMountRace.c
     ntos_io/NtfsNotify.c
     ntos_io/NtfsLogFile.c
     ntos_io/NtfsLogReplay.c
