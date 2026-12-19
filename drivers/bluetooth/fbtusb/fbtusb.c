@@ -228,6 +228,7 @@ NTSTATUS NTAPI FreeBT_AddDevice(IN PDRIVER_OBJECT DriverObject, IN PDEVICE_OBJEC
     // PoSetPowerState.
     deviceExtension->DevPower = PowerDeviceD0;
     deviceExtension->SysPower = PowerSystemWorking;
+    deviceExtension->DIrpForSysPower = PowerSystemWorking;
 
     state.DeviceState = PowerDeviceD0;
     PoSetPowerState(deviceObject, DevicePowerState, state);

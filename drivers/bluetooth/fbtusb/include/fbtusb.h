@@ -174,6 +174,10 @@ typedef struct _DEVICE_EXTENSION
     // current device power state
     DEVICE_POWER_STATE DevPower;
 
+    // system state of the S-IRP whose D-IRP is in flight (SendDeviceIrp),
+    // PowerSystemWorking when no S-IRP is being served
+    SYSTEM_POWER_STATE DIrpForSysPower;
+
     // Pending I/O queue state
     QUEUE_STATE QueueState;
 
