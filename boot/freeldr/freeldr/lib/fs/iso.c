@@ -68,7 +68,8 @@ static BOOLEAN IsoSearchDirectoryBufferForFile(PVOID DirectoryBuffer, ULONG Dire
     PDIR_RECORD    Record;
     ULONG        Offset;
     ULONG i;
-    CHAR Name[32];
+    /* FileIdLength is a byte: an ISO 9660:1999 (level 4) name has up to 207 characters */
+    CHAR Name[256];
 
     TRACE("IsoSearchDirectoryBufferForFile() DirectoryBuffer = 0x%x DirectoryLength = %d FileName = %s\n", DirectoryBuffer, DirectoryLength, FileName);
 
@@ -100,6 +101,10 @@ static BOOLEAN IsoSearchDirectoryBufferForFile(PVOID DirectoryBuffer, ULONG Dire
         {
             for (i = 0; i < Record->FileIdLength && Record->FileId[i] != ';'; i++)
                 Name[i] = Record->FileId[i];
+            /* An ISO 9660 file identifier always carries the separator: "SYSTEM.;1"
+             * is the file SYSTEM, without an extension, as CDFS reads it */
+            if (i > 0 && Name[i - 1] == '.')
+                i--;
             Name[i] = ANSI_NULL;
             TRACE("Name '%s'\n", Name);
 
