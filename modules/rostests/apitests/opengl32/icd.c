@@ -19,6 +19,7 @@
 #include <windows.h>
 #include <wingdi.h>
 #include <GL/gl.h>
+#include <stdio.h>
 
 #include "wine/test.h"
 
@@ -174,7 +175,124 @@ Cleanup:
     DestroyWindow(hwnd);
 }
 
+/*
+ * The override is read by the first OpenGL call of a process. When that is
+ * also the first use of HKEY_LOCAL_MACHINE in the process, the HKLM handle
+ * advapi32 opens then must survive it: opengl32 used to close the override
+ * key twice, the second time closing whatever handle had taken its value,
+ * which was HKLM's. Then the ICD was not found and nothing in the process
+ * could open an HKLM key any more. A child process does exactly that.
+ */
+static void
+Test_OverrideChild(void)
+{
+    PIXELFORMATDESCRIPTOR pfd = {0};
+    const char *Vendor = NULL;
+    HGLRC hglrc;
+    HWND hwnd;
+    HDC hdc;
+    HKEY hKey;
+    LONG Error;
+    int Format;
+
+    hwnd = CreateWindowExW(0, L"STATIC", L"icd", WS_POPUP | WS_VISIBLE, 100, 100, 64, 64,
+                           NULL, NULL, NULL, NULL);
+    ok(hwnd != NULL, "CreateWindowExW failed (%lu)\n", GetLastError());
+    if (!hwnd)
+        return;
+    hdc = GetDC(hwnd);
+    pfd.nSize = sizeof(pfd);
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 24;
+    Format = ChoosePixelFormat(hdc, &pfd);
+    ok(Format > 0, "ChoosePixelFormat failed (%lu)\n", GetLastError());
+    if (Format > 0 && SetPixelFormat(hdc, Format, &pfd) && (hglrc = wglCreateContext(hdc)) != NULL)
+    {
+        if (wglMakeCurrent(hdc, hglrc))
+        {
+            Vendor = (const char *)glGetString(GL_VENDOR);
+            trace("GL_VENDOR '%s'\n", Vendor ? Vendor : "(null)");
+            ok(Vendor && strcmp(Vendor, GenericVendor) != 0,
+               "The generic implementation draws, not the override\n");
+            wglMakeCurrent(NULL, NULL);
+        }
+        wglDeleteContext(hglrc);
+    }
+    else
+    {
+        ok(0, "No OpenGL context (%lu)\n", GetLastError());
+    }
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE", 0, KEY_READ, &hKey);
+    ok(Error == ERROR_SUCCESS, "HKEY_LOCAL_MACHINE is gone: RegOpenKeyExW returned %ld\n", Error);
+    if (Error == ERROR_SUCCESS)
+        RegCloseKey(hKey);
+
+    ReleaseDC(hwnd, hdc);
+    DestroyWindow(hwnd);
+}
+
+static void
+Test_OverrideFirstHklmUse(void)
+{
+    static const WCHAR RosMesaKey[] =
+        L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\OpenGLDrivers\\RosMesa";
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    char **argv, CommandLine[MAX_PATH + 32];
+    HKEY hKey;
+    LONG Error;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, RosMesaKey, 0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS)
+    {
+        skip("There is no RosMesa ICD\n");
+        return;
+    }
+    RegCloseKey(hKey);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, OverrideKey, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        RegCloseKey(hKey);
+        skip("The ICD override is set already\n");
+        return;
+    }
+
+    Error = RegCreateKeyExW(HKEY_CURRENT_USER, OverrideKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
+                            &hKey, NULL);
+    ok(Error == ERROR_SUCCESS, "RegCreateKeyExW(%ls) returned %ld\n", OverrideKey, Error);
+    if (Error != ERROR_SUCCESS)
+        return;
+    Error = RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE *)L"RosMesa", sizeof(L"RosMesa"));
+    RegCloseKey(hKey);
+    ok(Error == ERROR_SUCCESS, "RegSetValueExW returned %ld\n", Error);
+
+    winetest_get_mainargs(&argv);
+    sprintf(CommandLine, "\"%s\" icd override", argv[0]);
+    if (Error == ERROR_SUCCESS &&
+        CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+        winetest_wait_child_process(pi.hProcess);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    else
+    {
+        ok(0, "Cannot start the child (%lu)\n", GetLastError());
+    }
+
+    RegDeleteKeyW(HKEY_CURRENT_USER, OverrideKey);
+}
+
 START_TEST(icd)
 {
+    char **argv;
+
+    if (winetest_get_mainargs(&argv) >= 3 && !strcmp(argv[2], "override"))
+    {
+        Test_OverrideChild();
+        return;
+    }
     Test_DriverIcd();
+    Test_OverrideFirstHklmUse();
 }
