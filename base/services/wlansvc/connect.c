@@ -127,6 +127,7 @@ WlanSvcConnect(PWLANSVC_INTERFACE Iface, const PWLAN_CONNECTION_PARAMETERS pPara
         return ERROR_INVALID_PARAMETER;
 
     Iface->UserDisconnected = FALSE;
+    Iface->ConnectRequested = TRUE;
     Iface->LastConnectTick = GetTickCount();
     WlanSvcIndicateAcm(Iface, wlan_notification_acm_connection_start);
 

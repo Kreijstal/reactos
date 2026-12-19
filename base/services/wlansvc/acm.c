@@ -14,6 +14,10 @@
  * interface the client disconnected through WlanDisconnect stays down until
  * the next WlanConnect.
  *
+ * The interfaces are evaluated when the service starts, when one arrives or
+ * drops, and when an auto-connect profile is added, as Windows does at once;
+ * otherwise once a minute.
+ *
  * The work runs on its own thread: WlanSvcDoScan waits for the scan-complete
  * event the notify worker sets, so it cannot run on the notify worker.
  */
@@ -136,7 +140,10 @@ WlanSvcAcmDecline(PWLANSVC_INTERFACE Iface, PDWORD NwifiStatus)
         return ACM_DECLINE_USER;
     if (Iface->State != wlan_interface_state_disconnected)
         return ACM_DECLINE_NOT_DOWN;
-    if (GetTickCount() - Iface->LastConnectTick < WLANSVC_ACM_CONNECT_GRACE_MS)
+    /* Before the first connect request there is no request to wait for:
+     * early in boot the tick count itself is below the grace. */
+    if (Iface->ConnectRequested &&
+        GetTickCount() - Iface->LastConnectTick < WLANSVC_ACM_CONNECT_GRACE_MS)
         return ACM_DECLINE_GRACE;
     if (!WlanSvcAcmHasAutoProfile(Iface))
         return ACM_DECLINE_NO_AUTO_PROFILE;
@@ -402,7 +409,9 @@ WlanSvcAcmStart(VOID)
     if (WlanSvcAcmThread != NULL)
         return;
 
-    WlanSvcAcmEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    /* Signalled: the interfaces the service found at startup are
+     * evaluated at once, not a retry tick later. */
+    WlanSvcAcmEvent = CreateEventW(NULL, FALSE, TRUE, NULL);
     if (WlanSvcAcmEvent == NULL)
         return;
 
