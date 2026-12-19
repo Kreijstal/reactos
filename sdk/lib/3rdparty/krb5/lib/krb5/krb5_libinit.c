@@ -2,7 +2,7 @@
 
 #include "k5-int.h"
 
-#if defined(_WIN32) || defined(USE_CCAPI)
+#if (defined(_WIN32) && !defined(__REACTOS__)) || defined(USE_CCAPI) /* ReactOS: no CCAPI */
 #include "stdcc.h"
 #endif
 
@@ -84,7 +84,7 @@ void krb5int_lib_fini(void)
     krb5int_kt_finalize();
 #endif /* LEAN_CLIENT */
 
-#if defined(_WIN32) || defined(USE_CCAPI)
+#if (defined(_WIN32) && !defined(__REACTOS__)) || defined(USE_CCAPI)
     krb5_stdcc_shutdown();
 #endif
 

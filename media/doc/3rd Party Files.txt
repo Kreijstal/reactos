@@ -272,6 +272,12 @@ Used Version: git commit 8765259
 License: "Public Domain"
 URL: https://github.com/win-iconv/win-iconv
 
+Title: MIT Kerberos 5
+Path: sdk/lib/3rdparty/krb5
+Used Version: 1.21.3 (subset; ReactOS changes are marked __REACTOS__)
+License: MIT (https://spdx.org/licenses/MIT.html), see NOTICE
+URL: https://web.mit.edu/kerberos/, https://github.com/krb5/krb5
+
 Title: LibXML
 Path: sdk/lib/3rdparty/libxml2
 Used Version: 2.10.3

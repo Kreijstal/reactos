@@ -33,7 +33,7 @@
 
 #if defined(_WIN32)
 #include <winsock.h>
-#include <Shlobj.h>
+#include <shlobj.h> /* ReactOS: case-sensitive hosts */
 
 static krb5_error_code
 get_from_windows_dir(
@@ -411,6 +411,12 @@ os_init_paths(krb5_context ctx, krb5_boolean kdc)
     return retval;
 }
 
+#ifdef __REACTOS__
+/* ReactOS: kerberos.dll supplies a registry-backed profile for contexts
+ * created without one, instead of krb5.ini files */
+profile_t krb5int_reactos_default_profile = NULL;
+#endif
+
 krb5_error_code
 k5_os_init_context(krb5_context ctx, profile_t profile, krb5_flags flags)
 {
@@ -432,6 +438,10 @@ k5_os_init_context(krb5_context ctx, profile_t profile, krb5_flags flags)
     ctx->preauth_context = NULL;
 
     /* Use the profile we were handed, or create one from config files. */
+#ifdef __REACTOS__
+    if (!profile)
+        profile = krb5int_reactos_default_profile;
+#endif
     if (profile)
         retval = profile_copy(profile, &ctx->profile);
     else
