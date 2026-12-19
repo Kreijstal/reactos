@@ -149,6 +149,7 @@ KMT_TESTFUNC Test_FatLazyWriteChains;
 KMT_TESTFUNC Test_NtfsLocks;
 KMT_TESTFUNC Test_NtfsMappedDirty;
 KMT_TESTFUNC Test_NtfsModWrite;
+KMT_TESTFUNC Test_NtfsMountRace;
 KMT_TESTFUNC Test_NtfsAllocation;
 KMT_TESTFUNC Test_NtfsTimes;
 KMT_TESTFUNC Test_NtfsRename;
@@ -365,6 +366,7 @@ const KMT_TEST TestList[] =
     { "NtfsLocks",                           Test_NtfsLocks },
     { "NtfsMappedDirty",                     Test_NtfsMappedDirty },
     { "NtfsModWrite",                        Test_NtfsModWrite },
+    { "NtfsMountRace",                       Test_NtfsMountRace },
     { "NtfsAllocation",                      Test_NtfsAllocation },
     { "NtfsTimes",                           Test_NtfsTimes },
     { "NtfsRename",                          Test_NtfsRename },
