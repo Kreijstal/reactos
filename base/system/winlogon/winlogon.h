@@ -257,6 +257,9 @@ typedef struct _WLSESSION
     DWORD Options;
     WLX_MPR_NOTIFY_INFO MprNotifyInfo;
     PWLX_PROFILE_V2_0 Profile;
+
+    /* The console runs Setup and shows the logon screen to a remote client */
+    BOOL SetupConsoleLocked;
 } WLSESSION, *PWLSESSION;
 
 typedef enum _NOTIFICATION_TYPE

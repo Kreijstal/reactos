@@ -20,6 +20,7 @@
 #include <userenv.h>
 #include <ndk/setypes.h>
 #include <ndk/sefuncs.h>
+#include <ntsecapi.h>
 
 /* GLOBALS ******************************************************************/
 
@@ -1528,6 +1529,171 @@ HandleMessageBeep(
     return PlayEventSound(Session, EventName);
 }
 
+/* Whether the user holds SeRemoteInteractiveLogonRight, directly or through
+ * one of its groups, and not SeDenyRemoteInteractiveLogonRight */
+static
+BOOL
+HasRemoteLogonRight(
+    _In_ HANDLE Token)
+{
+    static const UNICODE_STRING AllowRight = RTL_CONSTANT_STRING(L"SeRemoteInteractiveLogonRight");
+    static const UNICODE_STRING DenyRight = RTL_CONSTANT_STRING(L"SeDenyRemoteInteractiveLogonRight");
+    LSA_OBJECT_ATTRIBUTES ObjectAttributes;
+    LSA_HANDLE Policy;
+    PTOKEN_USER User = NULL;
+    PTOKEN_GROUPS Groups = NULL;
+    PLSA_UNICODE_STRING Rights;
+    ULONG RightCount, i, j;
+    DWORD Size = 0;
+    BOOL Allowed = FALSE, Denied = FALSE;
+    PSID Sid;
+
+    GetTokenInformation(Token, TokenUser, NULL, 0, &Size);
+    User = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (User == NULL || !GetTokenInformation(Token, TokenUser, User, Size, &Size))
+        goto Quit;
+    Size = 0;
+    GetTokenInformation(Token, TokenGroups, NULL, 0, &Size);
+    Groups = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (Groups == NULL || !GetTokenInformation(Token, TokenGroups, Groups, Size, &Size))
+        goto Quit;
+
+    ZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
+    if (LsaOpenPolicy(NULL, &ObjectAttributes, POLICY_LOOKUP_NAMES, &Policy) != STATUS_SUCCESS)
+        goto Quit;
+
+    /* The groups, then the user itself */
+    for (i = 0; i <= Groups->GroupCount; i++)
+    {
+        if (i == Groups->GroupCount)
+        {
+            Sid = User->User.Sid;
+        }
+        else
+        {
+            if (!(Groups->Groups[i].Attributes & SE_GROUP_ENABLED))
+                continue;
+            Sid = Groups->Groups[i].Sid;
+        }
+
+        if (LsaEnumerateAccountRights(Policy, Sid, &Rights, &RightCount) != STATUS_SUCCESS)
+            continue;
+        for (j = 0; j < RightCount; j++)
+        {
+            if (RtlEqualUnicodeString((PUNICODE_STRING)&Rights[j], &AllowRight, TRUE))
+                Allowed = TRUE;
+            else if (RtlEqualUnicodeString((PUNICODE_STRING)&Rights[j], &DenyRight, TRUE))
+                Denied = TRUE;
+        }
+        LsaFreeMemory(Rights);
+    }
+    LsaClose(Policy);
+
+Quit:
+    if (Groups != NULL)
+        HeapFree(GetProcessHeap(), 0, Groups);
+    if (User != NULL)
+        HeapFree(GetProcessHeap(), 0, User);
+    return Allowed && !Denied;
+}
+
+/* Blank passwords are only for console logons (LimitBlankPasswordUse) */
+static
+BOOL
+BlankPasswordsLimited(VOID)
+{
+    DWORD Limit = 1, Size = sizeof(Limit);
+
+    RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Lsa",
+                 L"LimitBlankPasswordUse", RRF_RT_REG_DWORD, NULL, &Limit, &Size);
+    return Limit != 0;
+}
+
+/*
+ * On the LiveCD (and during GUI Setup) nobody is logged on: the Setup
+ * program's shell runs as LocalSystem on the application desktop and
+ * Winlogon stays in STATE_INIT. Terminal Services locks the console for a
+ * Remote Desktop client that came without verified credentials, as it does
+ * when a user is logged on. Show the logon screen on the secure desktop, as
+ * the Winlogon of a Remote Desktop session does, and give the application
+ * desktop back only to a user who may log on remotely. The logon proves who
+ * is at the screen; the Setup shell stays and no user shell is started.
+ */
+static
+VOID
+LockSetupConsole(
+    IN OUT PWLSESSION Session)
+{
+    WLX_MPR_NOTIFY_INFO MprNotifyInfo;
+    PWLX_PROFILE_V2_0 Profile;
+    HANDLE Token;
+    LUID LogonId;
+    DWORD Options, Action, Error;
+    WCHAR Message[256];
+
+    /* More lock requests come while the logon screen is up */
+    if (Session->SetupConsoleLocked)
+        return;
+    Session->SetupConsoleLocked = TRUE;
+    SwitchDesktop(Session->WinlogonDesktop);
+
+    for (;;)
+    {
+        ZeroMemory(&MprNotifyInfo, sizeof(MprNotifyInfo));
+        Profile = NULL;
+        Token = NULL;
+        Options = 0;
+
+        Action = (DWORD)Session->Gina.Functions.WlxLoggedOutSAS(Session->Gina.Context,
+                                                                 WLX_SAS_TYPE_CTRL_ALT_DEL,
+                                                                 &LogonId,
+                                                                 NULL,
+                                                                 &Options,
+                                                                 &Token,
+                                                                 &MprNotifyInfo,
+                                                                 (PVOID*)&Profile);
+        Error = ERROR_LOGON_FAILURE;
+        if (Action == WLX_SAS_ACTION_LOGON)
+        {
+            if ((MprNotifyInfo.pszPassword == NULL || MprNotifyInfo.pszPassword[0] == UNICODE_NULL) &&
+                BlankPasswordsLimited())
+            {
+                Error = ERROR_ACCOUNT_RESTRICTION;
+            }
+            else if (!HasRemoteLogonRight(Token))
+            {
+                Error = ERROR_LOGON_TYPE_NOT_GRANTED;
+            }
+            else
+            {
+                Error = ERROR_SUCCESS;
+            }
+            CloseHandle(Token);
+        }
+        if (Profile != NULL)
+        {
+            FreeWlxProfileInfo(Profile);
+            LocalFree(Profile);
+        }
+        FreeWlxMprInfo(&MprNotifyInfo);
+
+        if (Error == ERROR_SUCCESS)
+            break;
+
+        /* Cancel and shut down only show the logon screen again */
+        if (Action == WLX_SAS_ACTION_LOGON &&
+            FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
+                           Error, 0, Message, ARRAYSIZE(Message), NULL))
+        {
+            MessageBoxW(NULL, Message, NULL, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+        }
+    }
+
+    TRACE("WL: remote logon verified, back to the Setup desktop\n");
+    SwitchDesktop(Session->ApplicationDesktop);
+    Session->SetupConsoleLocked = FALSE;
+}
+
 static
 LRESULT
 CALLBACK
@@ -1635,6 +1801,11 @@ SASWindowProc(
 #endif
                 case LN_LOCK_WORKSTATION:
                 {
+                    if (Session->LogonState == STATE_INIT && GetSetupType() != 0)
+                    {
+                        LockSetupConsole(Session);
+                        break;
+                    }
                     DoGenericAction(Session, WLX_SAS_ACTION_LOCK_WKSTA);
                     break;
                 }
