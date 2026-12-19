@@ -990,7 +990,7 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
     AllocatedSize = 0;
     ValidDataLength = 0;
     Status = NtfsGetDataSizes(Vcb, Record, (Stream ? Stream : L""), (Stream ? (ULONG)wcslen(Stream) : 0),
-                              &Size, &AllocatedSize, &ValidDataLength);
+                              &Size, &AllocatedSize, NULL, &ValidDataLength);
     if (!NT_SUCCESS(Status))
     {
         if (!(Record->Flags & FRH_DIRECTORY) || (Stream != NULL && Stream[0] != UNICODE_NULL))

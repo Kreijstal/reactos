@@ -45,7 +45,7 @@ NtfsGetFileSize(PDEVICE_EXTENSION DeviceExt,
     ULONGLONG Allocated = 0ULL;
 
     (VOID)NtfsGetDataSizes(DeviceExt, FileRecord, Stream, StreamLength,
-                           &Size, &Allocated, NULL);
+                           &Size, &Allocated, NULL, NULL);
 
     if (AllocatedSize != NULL) *AllocatedSize = Allocated;
 
@@ -113,7 +113,11 @@ NtfsFillDirEntryFixedPart(
     Info->LastWriteTime.QuadPart = StdInfo->LastWriteTime;
     Info->ChangeTime.QuadPart = StdInfo->ChangeTime;
     NtfsFileFlagsToAttributes(FileName->FileAttributes | StdInfo->FileAttribute, &Info->FileAttributes);
-    Info->EndOfFile.QuadPart = NtfsGetFileSize(DeviceExt, FileRecord, L"", 0, (PULONGLONG)&Info->AllocationSize.QuadPart);
+    /* A sparse or compressed file reports the clusters it has, like Windows */
+    Info->EndOfFile.QuadPart = 0;
+    Info->AllocationSize.QuadPart = 0;
+    (VOID)NtfsGetDataSizes(DeviceExt, FileRecord, L"", 0, (PULONGLONG)&Info->EndOfFile.QuadPart, NULL,
+                           (PULONGLONG)&Info->AllocationSize.QuadPart, NULL);
 
     /* The file reference, as FileInternalInformation reports it */
     FileId.QuadPart = MFTIndex | ((ULONGLONG)FileRecord->SequenceNumber << 48);

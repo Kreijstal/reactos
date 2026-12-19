@@ -2141,6 +2141,9 @@ SetResidentAttributeDataLength(PDEVICE_EXTENSION Vcb,
 ULONGLONG
 AttributeAllocatedLength(PNTFS_ATTR_RECORD AttrRecord);
 
+ULONGLONG
+AttributeTotalAllocated(PNTFS_ATTR_RECORD AttrRecord);
+
 BOOLEAN
 CompareFileName(PDEVICE_EXTENSION Vcb,
                 PUNICODE_STRING FileName,
@@ -2322,6 +2325,7 @@ NtfsGetDataSizes(PDEVICE_EXTENSION Vcb,
                  ULONG StreamLength,
                  PULONGLONG DataSize,
                  PULONGLONG AllocatedSize,
+                 PULONGLONG TotalAllocated,
                  PULONGLONG ValidDataLength);
 
 #define NTFS_DIR_ENUM_CACHE_DEPTH 2

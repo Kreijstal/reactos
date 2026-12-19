@@ -35,6 +35,41 @@
 
 /* FUNCTIONS ****************************************************************/
 
+/**
+* @name NtfsGetReportedAllocation
+*
+* The allocation size a query reports for the stream of Fcb. Like Windows (TotalAllocated),
+* a sparse or compressed stream reports the clusters it really has, not the size of its
+* runs: Cc keeps using the latter (RFCB.AllocationSize).
+*/
+static
+LONGLONG
+NtfsGetReportedAllocation(PNTFS_FCB Fcb)
+{
+    PDEVICE_EXTENSION Vcb = Fcb->Vcb;
+    PFILE_RECORD_HEADER FileRecord;
+    ULONGLONG Total;
+
+    if (NtfsFCBIsDirectory(Fcb) ||
+        !(Fcb->Entry.FileAttributes & (NTFS_FILE_TYPE_SPARSE | NTFS_FILE_TYPE_COMPRESSED)))
+    {
+        return Fcb->RFCB.AllocationSize.QuadPart;
+    }
+
+    FileRecord = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+    if (FileRecord == NULL)
+        return Fcb->RFCB.AllocationSize.QuadPart;
+    if (!NT_SUCCESS(ReadFileRecord(Vcb, Fcb->MFTIndex, FileRecord)) ||
+        !NT_SUCCESS(NtfsGetDataSizes(Vcb, FileRecord, Fcb->Stream, (ULONG)wcslen(Fcb->Stream),
+                                     NULL, NULL, &Total, NULL)))
+    {
+        Total = Fcb->RFCB.AllocationSize.QuadPart;
+    }
+    ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
+
+    return (LONGLONG)Total;
+}
+
 /*
  * FUNCTION: Retrieve the standard file information
  */
@@ -59,7 +94,7 @@ NtfsGetStandardInformation(PNTFS_FCB Fcb,
     RtlZeroMemory(StandardInfo,
                   sizeof(FILE_STANDARD_INFORMATION));
 
-    StandardInfo->AllocationSize = Fcb->RFCB.AllocationSize;
+    StandardInfo->AllocationSize.QuadPart = NtfsGetReportedAllocation(Fcb);
     StandardInfo->EndOfFile = Fcb->RFCB.FileSize;
     StandardInfo->NumberOfLinks = Fcb->LinkCount;
     StandardInfo->DeletePending = BooleanFlagOn(Fcb->Flags, FCB_DELETE_PENDING);
@@ -382,7 +417,7 @@ NtfsGetNetworkOpenInformation(PNTFS_FCB Fcb,
     NetworkInfo->ChangeTime = Basic.ChangeTime;
     NetworkInfo->FileAttributes = Basic.FileAttributes;
     NetworkInfo->EndOfFile = Fcb->RFCB.FileSize;
-    NetworkInfo->AllocationSize = Fcb->RFCB.AllocationSize;
+    NetworkInfo->AllocationSize.QuadPart = NtfsGetReportedAllocation(Fcb);
 
     *BufferLength -= sizeof(FILE_NETWORK_OPEN_INFORMATION);
     return STATUS_SUCCESS;
@@ -415,7 +450,7 @@ NtfsAppendStreamEntry(PFILE_STREAM_INFORMATION StreamInfo,
     CurrentInfo->NextEntryOffset = 0;
     CurrentInfo->StreamNameLength = StreamNameLength;
     CurrentInfo->StreamSize.QuadPart = AttributeDataLength(Attribute);
-    CurrentInfo->StreamAllocationSize.QuadPart = AttributeAllocatedLength(Attribute);
+    CurrentInfo->StreamAllocationSize.QuadPart = AttributeTotalAllocated(Attribute);
     CurrentInfo->StreamName[0] = L':';
     RtlCopyMemory(&CurrentInfo->StreamName[1], (PWCHAR)((ULONG_PTR)Attribute + Attribute->NameOffset), NameBytes);
     RtlCopyMemory(&CurrentInfo->StreamName[1 + Attribute->NameLength], DataSuffix, sizeof(DataSuffix) - sizeof(UNICODE_NULL));
