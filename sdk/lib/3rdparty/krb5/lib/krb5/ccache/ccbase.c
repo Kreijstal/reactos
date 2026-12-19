@@ -44,7 +44,7 @@ extern const krb5_cc_ops krb5_mcc_ops;
 
 #define NEXT NULL
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(__REACTOS__) /* ReactOS: no MSLSA cache inside lsass */
 extern const krb5_cc_ops krb5_lcc_ops;
 static struct krb5_cc_typelist cc_lcc_entry = { &krb5_lcc_ops, NEXT };
 #undef NEXT
