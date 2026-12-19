@@ -40,6 +40,7 @@ EXTERN KeReleaseSpinLockFromDpcLevel:PROC
 MACRO(DispatchException, Status, Number, P1, P2, P3)
     mov eax, Status
     mov edx, Number
+    xor r8d, r8d
     mov r9, P1
     mov r10, P2
     mov r11, P3
@@ -90,7 +91,8 @@ KiInterruptDispatchTemplate:
     call qword ptr KiInterruptDispatchTemplate[rip - KINTERRUPT_DispatchCode + KINTERRUPT_DispatchAddress]
 
 
-// rbp = TrapFrame, eax = ExceptionCode, edx = NumParams, r9,r10,r11 = params
+// rbp = TrapFrame, eax = ExceptionCode, edx = NumParams, r8d = ExceptionFlags,
+// r9,r10,r11 = params
 FUNC InternalDispatchException
 
     /* Allocate stack space for EXCEPTION_RECORD and KEXCEPTION_FRAME */
@@ -101,8 +103,8 @@ FUNC InternalDispatchException
     /* Set up EXCEPTION_RECORD */
     lea rcx, [rsp + KEXCEPTION_FRAME_LENGTH]
     mov [rcx + EXCEPTION_RECORD_ExceptionCode], eax
+    mov [rcx + EXCEPTION_RECORD_ExceptionFlags], r8d
     xor rax, rax
-    mov [rcx + EXCEPTION_RECORD_ExceptionFlags], eax
     mov [rcx + EXCEPTION_RECORD_ExceptionRecord], rax
     mov rax, [rbp + KTRAP_FRAME_Rip]
     /* Point ExceptionAddress at the INT3 opcode, but only for a real
@@ -543,6 +545,7 @@ InPageException:
     mov r11d, eax // Param3 = Status
     mov eax, STATUS_IN_PAGE_ERROR // ExceptionCode
     mov edx, 3    // ParamCount
+    xor r8d, r8d  // ExceptionFlags
     call InternalDispatchException
     jmp PageFaultReturn
 
@@ -553,6 +556,7 @@ AccessViolation:
 SpecialCode:
     /* Setup a normal page fault exception */
     mov edx, 2   // ParamCount
+    xor r8d, r8d // ExceptionFlags
     call InternalDispatchException
 
 PageFaultReturn:
@@ -647,6 +651,41 @@ FUNC KiRaiseAssertion
 
     /* Return */
     ExitTrap TF_SAVE_ALL
+ENDFUNC
+
+
+/*
+ * int 29h: __fastfail. From user mode it is raised as a noncontinuable
+ * STATUS_STACK_BUFFER_OVERRUN with the fail code as its parameter, which
+ * KiDispatchException never hands to the process' own handlers. From kernel
+ * mode it is bug check KERNEL_SECURITY_CHECK_FAILURE.
+ */
+PUBLIC KiRaiseSecurityCheckFailure
+FUNC KiRaiseSecurityCheckFailure
+    /* No error code */
+    EnterTrap TF_SAVE_ALL
+
+    /* Decrement RIP to point to the INT29 instruction (2 bytes, not 1 like INT3) */
+    sub qword ptr [rbp + KTRAP_FRAME_Rip], 2
+
+    test byte ptr [rbp + KTRAP_FRAME_SegCs], 1
+    jnz KiRaiseSecurityCheckFailureUser
+
+    mov rcx, rbp
+    call KiSecurityCheckFailureBugCheck
+
+KiRaiseSecurityCheckFailureUser:
+    mov eax, STATUS_STACK_BUFFER_OVERRUN
+    mov edx, 1
+    mov r8d, EXCEPTION_NONCONTINUABLE
+    mov r9, [rbp + KTRAP_FRAME_Rcx]
+    xor r10, r10
+    xor r11, r11
+    call InternalDispatchException
+
+    /* Return (only if a debugger changed the context), delivering user APCs */
+    cli
+    ExitTrap (TF_SAVE_ALL or TF_CHECKUSERAPC)
 ENDFUNC
 
 

@@ -902,6 +902,9 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
     }
     else
     {
+        /* __fastfail (int 29h) ends the process here */
+        KiHandleUserFastFail(ExceptionRecord);
+
         /* User mode exception, was it first-chance? */
         if (FirstChance)
         {

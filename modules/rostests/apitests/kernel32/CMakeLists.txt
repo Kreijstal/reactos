@@ -54,6 +54,7 @@ list(APPEND SOURCE
     MultiByteToWideChar.c
     NewThreadContext.c
     ObjectLabel.c
+    CrashHelperPipe.c
     Pipes.c
     PrivateNamespace.c
     PrivMoveFileIdentityW.c
