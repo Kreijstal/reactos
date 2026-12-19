@@ -206,6 +206,10 @@ static BOOL WINAPI init_driver(INIT_ONCE *once, void *param, void **context)
 #endif
 }
 
+#ifdef __REACTOS__
+static HINSTANCE instance;
+#endif
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 {
     TRACE("(0x%p, %ld, %p)\n", hinstDLL, fdwReason, lpvReserved);
@@ -213,6 +217,9 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
     switch (fdwReason)
     {
         case DLL_PROCESS_ATTACH:
+#ifdef __REACTOS__
+            instance = hinstDLL;
+#endif
             DisableThreadLibraryCalls(hinstDLL);
             break;
         case DLL_PROCESS_DETACH:
@@ -241,6 +248,18 @@ HRESULT WINAPI DllCanUnloadNow(void)
     return S_FALSE;
 }
 
+#ifdef __REACTOS__
+/* Register MMDeviceEnumerator from mmdevapi_classes.rgs, as syssetup does at installation */
+HRESULT WINAPI DllRegisterServer(void)
+{
+    return __wine_register_resources(instance);
+}
+
+HRESULT WINAPI DllUnregisterServer(void)
+{
+    return __wine_unregister_resources(instance);
+}
+#else
 HRESULT WINAPI DllRegisterServer(void)
 {
     return S_OK;
@@ -250,6 +269,7 @@ HRESULT WINAPI DllUnregisterServer(void)
 {
     return S_OK;
 }
+#endif
 
 typedef HRESULT (*FnCreateInstance)(REFIID riid, LPVOID *ppobj);
 
