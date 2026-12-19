@@ -975,7 +975,8 @@ function(create_registry_hives)
         get_filename_component(_file_name ${_file} NAME_WE)
         # Generated INFs live under the binary dir; source INFs under the source
         # dir. Compute the converted-file subdir relative to whichever applies.
-        if(_file MATCHES "^${CMAKE_BINARY_DIR}")
+        string(FIND "${_file}" "${CMAKE_BINARY_DIR}/" _in_binary_dir)
+        if(_in_binary_dir EQUAL 0)
             file(RELATIVE_PATH _subdir ${CMAKE_BINARY_DIR} ${_file})
         else()
             file(RELATIVE_PATH _subdir ${CMAKE_SOURCE_DIR} ${_file})
