@@ -581,15 +581,37 @@ TestReturnValues()
     ok(ErrorCode == ERROR_SUCCESS, "Failed to restore registry key DhcpDomainName %d\n", ErrorCode);
 }
 
+/* The fully qualified name is "host.domain", or "host" without a domain */
+static
+VOID
+TestFullyQualifiedName(VOID)
+{
+    WCHAR Host[128], Domain[128], Expected[260], Name[260];
+    DWORD HostSize = RTL_NUMBER_OF(Host), DomainSize = RTL_NUMBER_OF(Domain), Size = RTL_NUMBER_OF(Name);
+
+    ok(GetComputerNameExW(ComputerNameDnsHostname, Host, &HostSize), "No host name\n");
+    ok(GetComputerNameExW(ComputerNameDnsDomain, Domain, &DomainSize), "No domain\n");
+    StringCchCopyW(Expected, RTL_NUMBER_OF(Expected), Host);
+    if (Domain[0] != UNICODE_NULL)
+    {
+        StringCchCatW(Expected, RTL_NUMBER_OF(Expected), L".");
+        StringCchCatW(Expected, RTL_NUMBER_OF(Expected), Domain);
+    }
+    ok(GetComputerNameExW(ComputerNameDnsFullyQualified, Name, &Size), "No fully qualified name\n");
+    ok(!wcscmp(Name, Expected), "Fully qualified name '%ls', expected '%ls'\n", Name, Expected);
+    ok(Size == wcslen(Expected), "Size %lu, expected %Iu\n", Size, wcslen(Expected));
+}
+
 START_TEST(GetComputerNameEx)
 {
     TestGetComputerNameEx(ComputerNameNetBIOS);
     TestGetComputerNameEx(ComputerNameDnsHostname);
     TestGetComputerNameEx(ComputerNameDnsDomain);
-    //TestGetComputerNameEx(ComputerNameDnsFullyQualified);
+    TestGetComputerNameEx(ComputerNameDnsFullyQualified);
     TestGetComputerNameEx(ComputerNamePhysicalNetBIOS);
     TestGetComputerNameEx(ComputerNamePhysicalDnsHostname);
     TestGetComputerNameEx(ComputerNamePhysicalDnsDomain);
-    //TestGetComputerNameEx(ComputerNamePhysicalDnsFullyQualified);
+    TestGetComputerNameEx(ComputerNamePhysicalDnsFullyQualified);
+    TestFullyQualifiedName();
     TestReturnValues();
 }
