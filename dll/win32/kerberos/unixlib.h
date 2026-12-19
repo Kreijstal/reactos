@@ -19,7 +19,9 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#include "wine/unixlib.h"
+#pragma once
+
+/* ReactOS: the "Unix" side is MIT krb5 linked into kerberos.dll itself */
 
 #define KERBEROS_MAX_BUF 48000
 
@@ -157,4 +159,5 @@ enum unix_funcs
     unix_funcs_count,
 };
 
-#define KRB5_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
+NTSTATUS krb5_unix_call( enum unix_funcs code, void *params );
+#define KRB5_CALL( func, params ) krb5_unix_call( unix_ ## func, params )

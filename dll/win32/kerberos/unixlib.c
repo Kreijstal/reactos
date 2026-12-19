@@ -21,26 +21,16 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#if 0
-#pragma makedep unix
-#endif
+/* ReactOS: MIT krb5 is linked into kerberos.dll, the "Unix" calls are
+ * plain function calls inside lsass */
 
-#include "config.h"
+#include "kerberos.h"
 
-#include <stdarg.h>
-#include <sys/types.h>
+#include <stdio.h>
 #include <krb5/krb5.h>
 #include <gssapi/gssapi.h>
 #include <gssapi/gssapi_ext.h>
-
-#include "ntstatus.h"
-#include "windef.h"
-#include "winternl.h"
-#include "winbase.h"
-#include "rpc.h"
-#include "sspi.h"
-#include "ntsecapi.h"
-#include "ntsecpkg.h"
+#include <gssapi/gssapi_krb5.h>
 
 #include "wine/debug.h"
 #include "unixlib.h"
@@ -52,7 +42,41 @@ static NTSTATUS krb5_error_to_status( krb5_error_code err )
     switch (err)
     {
     case 0:  return STATUS_SUCCESS;
-    default: return STATUS_UNSUCCESSFUL; /* FIXME */
+    /* ReactOS: what Windows' Kerberos package returns for these */
+    case KRB5KDC_ERR_PREAUTH_FAILED:
+    case KRB5KRB_AP_ERR_BAD_INTEGRITY:
+    case KRB5KDC_ERR_C_PRINCIPAL_UNKNOWN:
+    case KRB5_PREAUTH_FAILED:
+        return SEC_E_LOGON_DENIED;
+    case KRB5KDC_ERR_KEY_EXP:
+        return STATUS_PASSWORD_EXPIRED;
+    case KRB5KDC_ERR_CLIENT_REVOKED:
+        return STATUS_ACCOUNT_DISABLED;
+    case KRB5KDC_ERR_S_PRINCIPAL_UNKNOWN:
+        return SEC_E_TARGET_UNKNOWN;
+    case KRB5_KDC_UNREACH:
+    case KRB5_REALM_UNKNOWN:
+    case KRB5_REALM_CANT_RESOLVE:
+    case KRB5_CONFIG_NODEFREALM:
+        return SEC_E_NO_AUTHENTICATING_AUTHORITY;
+    case KRB5KRB_AP_ERR_SKEW:
+        return SEC_E_TIME_SKEW;
+    case KRB5_FCC_NOFILE:
+    case KRB5_CC_NOTFOUND:
+    case KRB5_CC_END:
+        return SEC_E_NO_CREDENTIALS;
+    case KRB5KDC_ERR_ETYPE_NOSUPP:
+    case KRB5_BAD_ENCTYPE:
+        return SEC_E_ETYPE_NOT_SUPP;
+    case KRB5KRB_AP_ERR_TKT_EXPIRED:
+        return SEC_E_CONTEXT_EXPIRED;
+    case KRB5KRB_AP_ERR_NOKEY:
+    case KRB5KRB_AP_ERR_BADKEYVER:
+    case KRB5KRB_AP_ERR_MODIFIED:
+        return SEC_E_DECRYPT_FAILURE;
+    default:
+        TRACE( "krb5 error %d\n", err );
+        return SEC_E_INTERNAL_ERROR;
     }
 }
 
@@ -68,7 +92,7 @@ static void utf8_to_wstr( UNICODE_STRING *strW, const char *src )
     ULONG dstlen, srclen = strlen( src ) + 1;
 
     strW->Buffer = malloc( srclen * sizeof(WCHAR) );
-    RtlUTF8ToUnicodeN( strW->Buffer, srclen * sizeof(WCHAR), &dstlen, src, srclen );
+    dstlen = MultiByteToWideChar( CP_UTF8, 0, src, srclen, strW->Buffer, srclen ) * sizeof(WCHAR);
     strW->MaximumLength = dstlen;
     strW->Length = dstlen - sizeof(WCHAR);
 }
@@ -237,33 +261,26 @@ static NTSTATUS kerberos_fill_ticket_list( struct ticket_list *list )
     NTSTATUS status = STATUS_SUCCESS;
     krb5_error_code err;
     krb5_context ctx;
-    krb5_cccol_cursor cursor = NULL;
     krb5_ccache cache;
+    krb5_principal princ;
 
+    /* ReactOS: every MEMORY ccache in lsass belongs to some logon session;
+     * list only the caller's (the default one) */
     if ((err = krb5_init_context( &ctx ))) return krb5_error_to_status( err );
-    if ((err = krb5_cccol_cursor_new( ctx, &cursor )))
+    if ((err = krb5_cc_default( ctx, &cache )))
     {
         status = krb5_error_to_status( err );
         goto done;
     }
-
-    for (;;)
+    if (!krb5_cc_get_principal( ctx, cache, &princ ))
     {
-        if ((err = krb5_cccol_cursor_next( ctx, cursor, &cache )))
-        {
-            status = krb5_error_to_status( err );
-            goto done;
-        }
-        if (!cache) break;
-
+        krb5_free_principal( ctx, princ );
         status = copy_tickets_from_cache( ctx, cache, list );
-        krb5_cc_close( ctx, cache );
-        if (status != STATUS_SUCCESS) goto done;
     }
+    krb5_cc_close( ctx, cache );
 
 done:
-    if (cursor) krb5_cccol_cursor_free( ctx, &cursor );
-    if (ctx) krb5_free_context( ctx );
+    krb5_free_context( ctx );
 
     return status;
 }
@@ -441,27 +458,48 @@ static NTSTATUS accept_context( void *args )
     return status_gss_to_sspi( ret );
 }
 
-static NTSTATUS init_creds( const char *user_at_domain, const char *password )
+/* ReactOS: get a TGT with the password. It goes into the logon session's
+ * cache (the default one) when that holds no other client, otherwise into a
+ * cache of its own; *ccname receives the cache to build the credential on. */
+static NTSTATUS init_creds( const char *user_at_domain, const char *password, char **ccname )
 {
     krb5_context ctx;
-    krb5_principal principal = NULL;
+    krb5_principal principal = NULL, cache_princ = NULL;
     krb5_get_init_creds_opt *options = NULL;
     krb5_ccache cache = NULL;
     krb5_creds creds;
     krb5_error_code err;
+    char *name;
 
+    *ccname = NULL;
     if (!user_at_domain) return STATUS_SUCCESS;
     if ((err = krb5_init_context( &ctx ))) return krb5_error_to_status( err );
     if ((err = krb5_parse_name_flags( ctx, user_at_domain, 0, &principal ))) goto done;
     if ((err = krb5_cc_default( ctx, &cache ))) goto done;
+    if (!krb5_cc_get_principal( ctx, cache, &cache_princ ))
+    {
+        if (!krb5_principal_compare( ctx, cache_princ, principal ))
+        {
+            krb5_cc_close( ctx, cache );
+            cache = NULL;
+            if ((err = krb5_cc_new_unique( ctx, "MEMORY", NULL, &cache ))) goto done;
+        }
+        krb5_free_principal( ctx, cache_princ );
+    }
     if ((err = krb5_get_init_creds_opt_alloc( ctx, &options ))) goto done;
-    if ((err = krb5_get_init_creds_opt_set_out_ccache( ctx, options, cache ))) goto done;
-    if ((err = krb5_get_init_creds_password( ctx, &creds, principal, password, 0, NULL, 0, NULL, 0 ))) goto done;
-    if ((err = krb5_cc_initialize( ctx, cache, principal ))) goto done;
-    if ((err = krb5_cc_store_cred( ctx, cache, &creds ))) goto done;
-
-    TRACE( "success\n" );
+    if ((err = krb5_get_init_creds_password( ctx, &creds, principal, password, 0, NULL, 0, NULL, options ))) goto done;
+    if (!(err = krb5_cc_initialize( ctx, cache, principal )))
+        err = krb5_cc_store_cred( ctx, cache, &creds );
     krb5_free_cred_contents( ctx, &creds );
+    if (err) goto done;
+
+    if (!(err = krb5_cc_get_full_name( ctx, cache, &name )))
+    {
+        *ccname = strdup( name );
+        krb5_free_string( ctx, name );
+        if (!*ccname) err = ENOMEM;
+    }
+    TRACE( "TGT for %s in %s\n", debugstr_a(user_at_domain), debugstr_a(*ccname) );
 
 done:
     if (cache) krb5_cc_close( ctx, cache );
@@ -471,14 +509,80 @@ done:
     return krb5_error_to_status( err );
 }
 
+/* ReactOS: an acceptor has no keytab, only its account's password. Put the
+ * keys of its usual enctypes, salted the default way, in a MEMORY keytab:
+ * with no acceptor name krb5_rd_req tries every key in it. */
+static NTSTATUS init_keytab( const char *user_at_domain, const char *password, char **ktname )
+{
+    static const krb5_enctype enctypes[] =
+    {
+        ENCTYPE_AES256_CTS_HMAC_SHA1_96,
+        ENCTYPE_AES128_CTS_HMAC_SHA1_96,
+        ENCTYPE_ARCFOUR_HMAC,
+    };
+    static LONG keytab_id;
+    krb5_context ctx;
+    krb5_principal principal = NULL;
+    krb5_keytab keytab = NULL;
+    krb5_keytab_entry entry;
+    krb5_data salt = { 0 }, pwd;
+    krb5_error_code err;
+    char name[64];
+    unsigned int i;
+
+    *ktname = NULL;
+    if ((err = krb5_init_context( &ctx ))) return krb5_error_to_status( err );
+    if ((err = krb5_parse_name_flags( ctx, user_at_domain, 0, &principal ))) goto done;
+    if ((err = krb5_principal2salt( ctx, principal, &salt ))) goto done;
+    sprintf( name, "MEMORY:kerberos_acceptor_%ld", InterlockedIncrement( &keytab_id ) );
+    if ((err = krb5_kt_resolve( ctx, name, &keytab ))) goto done;
+
+    pwd.data = (char *)password;
+    pwd.length = strlen( password );
+    for (i = 0; i < ARRAYSIZE(enctypes); i++)
+    {
+        memset( &entry, 0, sizeof(entry) );
+        entry.principal = principal;
+        entry.vno = 0;
+        if (krb5_c_string_to_key( ctx, enctypes[i], &pwd, &salt, &entry.key )) continue;
+        err = krb5_kt_add_entry( ctx, keytab, &entry );
+        krb5_free_keyblock_contents( ctx, &entry.key );
+        if (err) goto done;
+    }
+    if (!(*ktname = strdup( name ))) err = ENOMEM;
+
+done:
+    /* FIXME: MEMORY keytabs live as long as lsass: krb5 cannot destroy them */
+    if (keytab) krb5_kt_close( ctx, keytab );
+    krb5_free_data_contents( ctx, &salt );
+    if (principal) krb5_free_principal( ctx, principal );
+    krb5_free_context( ctx );
+    return krb5_error_to_status( err );
+}
+
 static NTSTATUS import_name( const char *src, gss_name_t *dst )
 {
     OM_uint32 ret, minor_status;
     gss_buffer_desc buf;
 
+    gss_OID type = GSS_C_NO_OID;
+    char *hostbased = NULL, *slash;
+
+    /* ReactOS: an SPN without a realm ("HTTP/web.example.com") names a
+     * host-based service: let krb5 find the host's realm or use referrals,
+     * as Windows does, instead of assuming the default realm */
+    if (!strchr( src, '@' ) && (slash = strchr( src, '/' )) && !strchr( slash + 1, '/' ) &&
+        (hostbased = strdup( src )))
+    {
+        hostbased[slash - src] = '@';
+        type = GSS_C_NT_HOSTBASED_SERVICE;
+        src = hostbased;
+    }
+
     buf.length = strlen( src );
     buf.value  = (void *)src;
-    ret = gss_import_name( &minor_status, &buf, GSS_C_NO_OID, dst );
+    ret = gss_import_name( &minor_status, &buf, type, dst );
+    free( hostbased );
     TRACE( "gss_import_name returned %#x minor status %#x\n", ret, minor_status );
     if (GSS_ERROR( ret )) trace_gss_status( ret, minor_status );
     return status_gss_to_sspi( ret );
@@ -491,6 +595,9 @@ static NTSTATUS acquire_credentials_handle( void *args )
     gss_name_t name = GSS_C_NO_NAME;
     gss_cred_usage_t cred_usage;
     gss_cred_id_t cred_handle;
+    gss_key_value_element_desc store_elements[2];
+    gss_key_value_set_desc store = { 0, store_elements };
+    char *ccname = NULL, *ktname = NULL;
     NTSTATUS status;
 
     switch (params->credential_use)
@@ -501,7 +608,6 @@ static NTSTATUS acquire_credentials_handle( void *args )
 
     case SECPKG_CRED_BOTH:
     case SECPKG_CRED_OUTBOUND:
-        if ((status = init_creds( params->username, params->password )) != STATUS_SUCCESS) return status;
         cred_usage = params->credential_use == SECPKG_CRED_OUTBOUND ? GSS_C_INITIATE : GSS_C_BOTH;
         break;
 
@@ -509,10 +615,32 @@ static NTSTATUS acquire_credentials_handle( void *args )
         return SEC_E_UNKNOWN_CREDENTIALS;
     }
 
-    if (params->principal && (status = import_name( params->principal, &name ))) return status;
+    /* ReactOS: explicit credentials give a TGT for initiating and the
+     * password-derived keys for accepting */
+    if (params->username && params->password)
+    {
+        if (cred_usage != GSS_C_ACCEPT)
+        {
+            if ((status = init_creds( params->username, params->password, &ccname ))) return status;
+            store_elements[store.count].key = "ccache";
+            store_elements[store.count++].value = ccname;
+        }
+        if (cred_usage != GSS_C_INITIATE)
+        {
+            if ((status = init_keytab( params->username, params->password, &ktname ))) goto done;
+            store_elements[store.count].key = "keytab";
+            store_elements[store.count++].value = ktname;
+        }
+    }
 
-    ret = gss_acquire_cred( &minor_status, name, GSS_C_INDEFINITE, GSS_C_NULL_OID_SET, cred_usage, &cred_handle,
-                             NULL, &expiry_time );
+    if (params->principal && (status = import_name( params->principal, &name ))) goto done;
+
+    if (store.count)
+        ret = gss_acquire_cred_from( &minor_status, name, GSS_C_INDEFINITE, GSS_C_NULL_OID_SET, cred_usage,
+                                     &store, &cred_handle, NULL, &expiry_time );
+    else
+        ret = gss_acquire_cred( &minor_status, name, GSS_C_INDEFINITE, GSS_C_NULL_OID_SET, cred_usage,
+                                &cred_handle, NULL, &expiry_time );
     TRACE( "gss_acquire_cred returned %#x minor status %#x\n", ret, minor_status );
     if (GSS_ERROR( ret )) trace_gss_status( ret, minor_status );
     if (ret == GSS_S_COMPLETE)
@@ -522,7 +650,11 @@ static NTSTATUS acquire_credentials_handle( void *args )
     }
 
     if (name != GSS_C_NO_NAME) gss_release_name( &minor_status, &name );
-    return status_gss_to_sspi( ret );
+    status = status_gss_to_sspi( ret );
+done:
+    free( ccname );
+    free( ktname );
+    return status;
 }
 
 static NTSTATUS delete_context( void *args )
@@ -660,6 +792,12 @@ static NTSTATUS initialize_context( void *args )
                                  &expiry_time );
     TRACE( "gss_init_sec_context returned %#x minor status %#x ret_flags %#x\n", ret, minor_status, ret_flags );
     if (GSS_ERROR( ret )) trace_gss_status( ret, minor_status );
+    /* ReactOS: Negotiate falls back to NTLM on these, so report them */
+    if (GSS_ERROR( ret ) && minor_status && krb5_error_to_status( minor_status ) != SEC_E_INTERNAL_ERROR)
+    {
+        if (target != GSS_C_NO_NAME) gss_release_name( &minor_status, &target );
+        return krb5_error_to_status( minor_status );
+    }
     if (ret == GSS_S_COMPLETE || ret == GSS_S_CONTINUE_NEEDED)
     {
         if (output_token.length > *params->output_token_length) /* FIXME: check if larger buffer exists */
@@ -756,6 +894,33 @@ static NTSTATUS query_context_attributes( void *args )
 
         return get_session_key( ctx, key );
     }
+    case SECPKG_ATTR_NAMES:
+    {
+        /* ReactOS: the client principal, on both sides of the context */
+        SecPkgContext_NamesW *names = (SecPkgContext_NamesW *)params->buf;
+        gss_ctx_id_t ctx = ctxhandle_sspi_to_gss( params->context );
+        gss_name_t src = GSS_C_NO_NAME;
+        gss_buffer_desc buf;
+        OM_uint32 ret, minor_status;
+        int len;
+
+        ret = gss_inquire_context( &minor_status, ctx, &src, NULL, NULL, NULL, NULL, NULL, NULL );
+        if (ret != GSS_S_COMPLETE) return status_gss_to_sspi( ret );
+        ret = gss_display_name( &minor_status, src, &buf, NULL );
+        gss_release_name( &minor_status, &src );
+        if (ret != GSS_S_COMPLETE) return status_gss_to_sspi( ret );
+
+        len = MultiByteToWideChar( CP_UTF8, 0, buf.value, buf.length, NULL, 0 );
+        if (!(names->sUserName = malloc( (len + 1) * sizeof(WCHAR) )))
+        {
+            gss_release_buffer( &minor_status, &buf );
+            return SEC_E_INSUFFICIENT_MEMORY;
+        }
+        MultiByteToWideChar( CP_UTF8, 0, buf.value, buf.length, names->sUserName, len );
+        names->sUserName[len] = 0;
+        gss_release_buffer( &minor_status, &buf );
+        return SEC_E_OK;
+    }
     case SECPKG_ATTR_SIZES:
     {
         SecPkgContext_Sizes *sizes = (SecPkgContext_Sizes *)params->buf;
@@ -823,6 +988,12 @@ static NTSTATUS seal_message_vector( gss_ctx_id_t ctx, const struct seal_message
     if (GSS_ERROR( ret )) trace_gss_status( ret, minor_status );
     if (ret == GSS_S_COMPLETE)
     {
+        /* ReactOS: the caller sized the token buffer from cbSecurityTrailer */
+        if (iov[3].buffer.length > *params->token_length)
+        {
+            gss_release_iov_buffer( &minor_status, iov, 4 );
+            return SEC_E_BUFFER_TOO_SMALL;
+        }
         memcpy( params->token, iov[3].buffer.value, iov[3].buffer.length );
         *params->token_length = iov[3].buffer.length;
         gss_release_iov_buffer( &minor_status, iov, 4 );
@@ -831,45 +1002,6 @@ static NTSTATUS seal_message_vector( gss_ctx_id_t ctx, const struct seal_message
     return status_gss_to_sspi( ret );
 }
 
-static NTSTATUS seal_message_no_vector( gss_ctx_id_t ctx, const struct seal_message_params *params )
-{
-    gss_buffer_desc input, output;
-    OM_uint32 ret, minor_status;
-    int conf_flag, conf_state;
-
-    if (!params->qop)
-        conf_flag = 1; /* confidentiality + integrity */
-    else if (params->qop == SECQOP_WRAP_NO_ENCRYPT)
-        conf_flag = 0; /* only integrity */
-    else
-    {
-        FIXME( "QOP %#x not supported\n", params->qop );
-        return SEC_E_UNSUPPORTED_FUNCTION;
-    }
-
-    input.length = params->data_length;
-    input.value  = params->data;
-
-    ret = gss_wrap( &minor_status, ctx, conf_flag, GSS_C_QOP_DEFAULT, &input, &conf_state, &output );
-    TRACE( "gss_wrap returned %#x minor status %#x\n", ret, minor_status );
-    if (GSS_ERROR( ret )) trace_gss_status( ret, minor_status );
-    if (ret == GSS_S_COMPLETE)
-    {
-        unsigned len_data = params->data_length, len_token = *params->token_length;
-        if (len_token < output.length - len_data)
-        {
-            TRACE( "buffer too small %lu > %u\n", (SIZE_T)output.length - len_data, len_token );
-            gss_release_buffer( &minor_status, &output );
-            return SEC_E_BUFFER_TOO_SMALL;
-        }
-        memcpy( params->data, output.value, len_data );
-        memcpy( params->token, (char *)output.value + len_data, output.length - len_data );
-        *params->token_length = output.length - len_data;
-        gss_release_buffer( &minor_status, &output );
-    }
-
-    return status_gss_to_sspi( ret );
-}
 
 static NTSTATUS seal_message( void *args )
 {
@@ -880,8 +1012,10 @@ static NTSTATUS seal_message( void *args )
     if (params->qop != SECQOP_WRAP_NO_ENCRYPT && !(flags & GSS_C_CONF_FLAG))
         return SEC_E_UNSUPPORTED_FUNCTION;
 
-    if (flags & GSS_C_DCE_STYLE) return seal_message_vector( ctx, params );
-    return seal_message_no_vector( ctx, params );
+    /* ReactOS: like Windows, the token buffer holds the token header (the
+     * rotated trailer included) and the data is sealed in place, whatever
+     * the style; joined they are a plain RFC 4121/1964 wrap token */
+    return seal_message_vector( ctx, params );
 }
 
 static NTSTATUS unseal_message_vector( gss_ctx_id_t ctx, struct unseal_message_params *params )
@@ -940,52 +1074,13 @@ static NTSTATUS unseal_message_vector( gss_ctx_id_t ctx, struct unseal_message_p
     return status_gss_to_sspi( ret );
 }
 
-static NTSTATUS unseal_message_no_vector( gss_ctx_id_t ctx, const struct unseal_message_params *params )
-{
-    gss_buffer_desc input, output;
-    OM_uint32 ret, minor_status;
-    int conf_state;
-
-    if (params->stream_length)
-    {
-        input.length = params->stream_length;
-        input.value = params->stream;
-    }
-    else
-    {
-        input.length = *params->data_length + params->token_length;
-        if (!(input.value = malloc( input.length ))) return STATUS_NO_MEMORY;
-        memcpy( input.value, *params->data, *params->data_length );
-        memcpy( (char *)input.value + *params->data_length, params->token, params->token_length );
-    }
-
-    ret = gss_unwrap( &minor_status, ctx, &input, &output, &conf_state, NULL );
-    if (input.value != params->stream) free( input.value );
-    TRACE( "gss_unwrap returned %#x minor status %#x\n", ret, minor_status );
-    if (GSS_ERROR( ret )) trace_gss_status( ret, minor_status );
-    if (ret == GSS_S_COMPLETE)
-    {
-        if (params->qop) *params->qop = (conf_state ? 0 : SECQOP_WRAP_NO_ENCRYPT);
-        if (params->stream_length)
-        {
-            memcpy( params->stream, output.value, output.length );
-            *params->data = params->stream;
-            *params->data_length = output.length;
-        }
-        else memcpy( *params->data, output.value, output.length );
-        gss_release_buffer( &minor_status, &output );
-    }
-
-    return status_gss_to_sspi( ret );
-}
 
 static NTSTATUS unseal_message( void *args )
 {
     struct unseal_message_params *params = args;
     gss_ctx_id_t ctx = ctxhandle_sspi_to_gss( params->context );
 
-    if (is_dce_style_context( ctx )) return unseal_message_vector( ctx, params );
-    return unseal_message_no_vector( ctx, params );
+    return unseal_message_vector( ctx, params );
 }
 
 static NTSTATUS verify_signature( void *args )
@@ -1008,7 +1103,7 @@ static NTSTATUS verify_signature( void *args )
     return status_gss_to_sspi( ret );
 }
 
-const unixlib_entry_t __wine_unix_call_funcs[] =
+static NTSTATUS (*const krb5_funcs[])( void * ) =
 {
     accept_context,
     acquire_credentials_handle,
@@ -1025,390 +1120,9 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     verify_signature,
 };
 
-C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
+C_ASSERT( sizeof(krb5_funcs) / sizeof(krb5_funcs[0]) == unix_funcs_count );
 
-#ifdef _WIN64
-
-typedef ULONG PTR32;
-
-static NTSTATUS wow64_accept_context( void *args )
+NTSTATUS krb5_unix_call( enum unix_funcs code, void *params )
 {
-    struct
-    {
-        UINT64 credential;
-        UINT64 context;
-        PTR32 input_token;
-        ULONG input_token_length;
-        PTR32 new_context;
-        PTR32 output_token;
-        PTR32 output_token_length;
-        PTR32 context_attr;
-        PTR32 expiry;
-    } const *params32 = args;
-    struct accept_context_params params =
-    {
-        params32->credential,
-        params32->context,
-        ULongToPtr(params32->input_token),
-        params32->input_token_length,
-        ULongToPtr(params32->new_context),
-        ULongToPtr(params32->output_token),
-        ULongToPtr(params32->output_token_length),
-        ULongToPtr(params32->context_attr),
-        ULongToPtr(params32->expiry),
-    };
-    return accept_context( &params );
+    return krb5_funcs[code]( params );
 }
-
-static NTSTATUS wow64_acquire_credentials_handle( void *args )
-{
-    struct
-    {
-        PTR32 principal;
-        ULONG credential_use;
-        PTR32 username;
-        PTR32 password;
-        PTR32 credential;
-        PTR32 expiry;
-    } const *params32 = args;
-    struct acquire_credentials_handle_params params =
-    {
-        ULongToPtr(params32->principal),
-        params32->credential_use,
-        ULongToPtr(params32->username),
-        ULongToPtr(params32->password),
-        ULongToPtr(params32->credential),
-        ULongToPtr(params32->expiry),
-    };
-    return acquire_credentials_handle( &params );
-}
-
-static NTSTATUS wow64_delete_context( void *args )
-{
-    struct
-    {
-        UINT64 context;
-    } const *params32 = args;
-    struct delete_context_params params =
-    {
-        params32->context,
-    };
-    return delete_context( &params );
-}
-
-static NTSTATUS wow64_export_context( void *args )
-{
-    struct
-    {
-        PTR32 context;
-        PTR32 buf;
-        PTR32 size;
-    } const *params32 = args;
-    struct export_context_params params =
-    {
-        ULongToPtr(params32->context),
-        ULongToPtr(params32->buf),
-        ULongToPtr(params32->size),
-    };
-    return export_context( &params );
-}
-
-static NTSTATUS wow64_free_credentials_handle( void *args )
-{
-    struct
-    {
-        UINT64 credential;
-    } const *params32 = args;
-    struct free_credentials_handle_params params =
-    {
-        params32->credential,
-    };
-    return free_credentials_handle( &params );
-}
-
-static NTSTATUS wow64_initialize_context( void *args )
-{
-    struct
-    {
-        UINT64 credential;
-        UINT64 context;
-        PTR32 target_name;
-        ULONG context_req;
-        PTR32 input_token;
-        ULONG input_token_length;
-        PTR32 output_token;
-        PTR32 output_token_length;
-        PTR32 new_context;
-        PTR32 context_attr;
-        PTR32 expiry;
-    } const *params32 = args;
-    struct initialize_context_params params =
-    {
-        params32->credential,
-        params32->context,
-        ULongToPtr(params32->target_name),
-        params32->context_req,
-        ULongToPtr(params32->input_token),
-        params32->input_token_length,
-        ULongToPtr(params32->output_token),
-        ULongToPtr(params32->output_token_length),
-        ULongToPtr(params32->new_context),
-        ULongToPtr(params32->context_attr),
-        ULongToPtr(params32->expiry),
-    };
-    return initialize_context( &params );
-}
-
-static NTSTATUS wow64_import_context( void *args )
-{
-    struct
-    {
-        PTR32 buf;
-        ULONG size;
-        PTR32 context;
-    } const *params32 = args;
-    struct import_context_params params =
-    {
-        ULongToPtr(params32->buf),
-        params32->size,
-        ULongToPtr(params32->context),
-    };
-    return import_context( &params );
-}
-
-static NTSTATUS wow64_make_signature( void *args )
-{
-    struct
-    {
-        UINT64 context;
-        PTR32 data;
-        ULONG data_length;
-        PTR32 token;
-        PTR32 token_length;
-    } const *params32 = args;
-    struct make_signature_params params =
-    {
-        params32->context,
-        ULongToPtr(params32->data),
-        params32->data_length,
-        ULongToPtr(params32->token),
-        ULongToPtr(params32->token_length),
-    };
-    return make_signature( &params );
-}
-
-struct SecPkgContext_SessionKey32
-{
-    ULONG SessionKeyLength;
-    PTR32 SessionKey;
-};
-
-static NTSTATUS wow64_query_context_attributes( void *args )
-{
-    struct
-    {
-        UINT64 context;
-        ULONG attr;
-        PTR32 buf;
-    } const *params32 = args;
-    struct query_context_attributes_params params =
-    {
-        params32->context,
-        params32->attr,
-        ULongToPtr(params32->buf),
-    };
-    SecPkgContext_SessionKey key;
-
-    if (params.attr == SECPKG_ATTR_SESSION_KEY)
-    {
-        struct SecPkgContext_SessionKey32 *key32 = (struct SecPkgContext_SessionKey32 *)params.buf;
-
-        key.SessionKeyLength = key32->SessionKeyLength;
-        key.SessionKey = ULongToPtr(key32->SessionKey);
-        params.buf = &key;
-    }
-
-    return query_context_attributes( &params );
-}
-
-struct KERB_TICKET_CACHE_INFO_EX32
-{
-    UNICODE_STRING32 ClientName;
-    UNICODE_STRING32 ClientRealm;
-    UNICODE_STRING32 ServerName;
-    UNICODE_STRING32 ServerRealm;
-    LARGE_INTEGER StartTime;
-    LARGE_INTEGER EndTime;
-    LARGE_INTEGER RenewTime;
-    LONG EncryptionType;
-    ULONG TicketFlags;
-};
-
-struct KERB_QUERY_TKT_CACHE_EX_RESPONSE32
-{
-    KERB_PROTOCOL_MESSAGE_TYPE MessageType;
-    ULONG CountOfTickets;
-    struct KERB_TICKET_CACHE_INFO_EX32 Tickets[ANYSIZE_ARRAY];
-};
-
-static void copy_ticket_ustr_64to32( const UNICODE_STRING *str, UNICODE_STRING32 *str32, ULONG *client_str )
-{
-    str32->Length = str->Length;
-    str32->MaximumLength = str->MaximumLength;
-    str32->Buffer = *client_str;
-    memcpy( ULongToPtr(str32->Buffer), str->Buffer, str->MaximumLength );
-    *client_str += str->MaximumLength;
-}
-
-static NTSTATUS copy_tickets_to_client32( struct ticket_list *list, struct KERB_QUERY_TKT_CACHE_EX_RESPONSE32 *resp,
-        ULONG *out_size )
-{
-    ULONG i, size, size_fixed;
-    ULONG client_str;
-
-    size = size_fixed = offsetof( struct KERB_QUERY_TKT_CACHE_EX_RESPONSE32, Tickets[list->count] );
-    for (i = 0; i < list->count; i++)
-    {
-        size += list->tickets[i].ServerRealm.MaximumLength;
-        size += list->tickets[i].ServerName.MaximumLength;
-    }
-    if (!resp || size > *out_size)
-    {
-        *out_size = size;
-        return STATUS_BUFFER_TOO_SMALL;
-    }
-    *out_size = size;
-
-    resp->MessageType = KerbQueryTicketCacheMessage;
-    resp->CountOfTickets = list->count;
-    client_str = PtrToUlong(resp) + size_fixed;
-
-    for (i = 0; i < list->count; i++)
-    {
-        copy_ticket_ustr_64to32( &list->tickets[i].ServerName, &resp->Tickets[i].ServerName, &client_str );
-        copy_ticket_ustr_64to32( &list->tickets[i].ServerRealm, &resp->Tickets[i].ServerRealm, &client_str );
-        resp->Tickets[i].StartTime = list->tickets[i].StartTime;
-        resp->Tickets[i].EndTime = list->tickets[i].EndTime;
-        resp->Tickets[i].RenewTime = list->tickets[i].RenewTime;
-        resp->Tickets[i].EncryptionType = list->tickets[i].EncryptionType;
-        resp->Tickets[i].TicketFlags = list->tickets[i].TicketFlags;
-    }
-    return STATUS_SUCCESS;
-}
-
-static NTSTATUS wow64_query_ticket_cache( void *args )
-{
-    struct
-    {
-        PTR32 resp;
-        PTR32 out_size;
-    } const *params32 = args;
-    struct ticket_list list = { 0 };
-    NTSTATUS status;
-
-    status = kerberos_fill_ticket_list( &list );
-    if (status == STATUS_SUCCESS)
-        status = copy_tickets_to_client32( &list, ULongToPtr(params32->resp), ULongToPtr(params32->out_size) );
-
-    free_tickets_in_list( &list );
-    return status;
-
-}
-
-static NTSTATUS wow64_seal_message( void *args )
-{
-    struct
-    {
-        UINT64 context;
-        PTR32 data;
-        ULONG data_length;
-        PTR32 token;
-        PTR32 token_length;
-    } const *params32 = args;
-    struct seal_message_params params =
-    {
-        params32->context,
-        ULongToPtr(params32->data),
-        params32->data_length,
-        ULongToPtr(params32->token),
-        ULongToPtr(params32->token_length),
-    };
-    return seal_message( &params );
-}
-
-static NTSTATUS wow64_unseal_message( void *args )
-{
-    BYTE *data;
-    struct
-    {
-        UINT64 context;
-        PTR32 stream;
-        ULONG stream_length;
-        PTR32 data;
-        PTR32 data_length;
-        PTR32 token;
-        ULONG token_length;
-        PTR32 qop;
-    } const *params32 = args;
-    struct unseal_message_params params =
-    {
-        params32->context,
-        ULongToPtr(params32->stream),
-        params32->stream_length,
-        &data,
-        ULongToPtr(params32->data_length),
-        ULongToPtr(params32->token),
-        params32->token_length,
-        ULongToPtr(params32->qop),
-    };
-    NTSTATUS ret;
-
-    data = ULongToPtr(*(PTR32*)ULongToPtr(params32->data));
-    ret = unseal_message( &params );
-    *(PTR32*)ULongToPtr(params32->data) = PtrToUlong( data );
-    return ret;
-}
-
-static NTSTATUS wow64_verify_signature( void *args )
-{
-    struct
-    {
-        UINT64 context;
-        PTR32 data;
-        ULONG data_length;
-        PTR32 token;
-        ULONG token_length;
-        PTR32 qop;
-    } const *params32 = args;
-    struct verify_signature_params params =
-    {
-        params32->context,
-        ULongToPtr(params32->data),
-        params32->data_length,
-        ULongToPtr(params32->token),
-        params32->token_length,
-        ULongToPtr(params32->qop),
-    };
-    return verify_signature( &params );
-}
-
-const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
-{
-    wow64_accept_context,
-    wow64_acquire_credentials_handle,
-    wow64_delete_context,
-    wow64_export_context,
-    wow64_free_credentials_handle,
-    wow64_import_context,
-    wow64_initialize_context,
-    wow64_make_signature,
-    wow64_query_context_attributes,
-    wow64_query_ticket_cache,
-    wow64_seal_message,
-    wow64_unseal_message,
-    wow64_verify_signature,
-};
-
-C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
-
-#endif /* _WIN64 */
