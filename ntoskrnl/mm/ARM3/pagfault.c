@@ -53,20 +53,16 @@ MiFlushSingleTbWorker(
 #endif
 
 /*
- * Minimum amount of committed stack the kernel keeps available below the
- * point where it raises STATUS_STACK_OVERFLOW, reserved for the user-mode
- * exception dispatcher. On amd64 a single __except after a stack overflow
- * runs KiUserExceptionDispatcher -> RtlDispatchException -> RtlpUnwindInternal
- * (find handler) -> language handler -> RtlUnwindEx -> RtlpUnwindInternal
- * (unwind); each RtlpUnwindInternal frame alone holds two full CONTEXT
- * structures (~1.2 KB each on amd64) and the chain nests, so a few KB are
- * needed. x86 needs far less. This mirrors the per-thread stack guarantee
- * Windows keeps for stack-overflow recovery (see RtlSetThreadStackGuarantee).
+ * Size of the guard region kept below the committed part of a user stack.
+ * Windows x64 keeps three guard pages (MiCheckForUserStackOverflow and
+ * RtlCreateUserStack both use 3 * PAGE_SIZE), so code that probes the stack
+ * in 8 KB strides -- as x86inc.asm does on Win64 (dav1d, x264, FFmpeg) --
+ * always lands on a guard page. x86 keeps a single guard page.
  */
 #ifdef _WIN64
-#define MI_STACK_OVERFLOW_GUARANTEE (4 * PAGE_SIZE)
+#define MI_USER_STACK_GUARD_SIZE (3 * PAGE_SIZE)
 #else
-#define MI_STACK_OVERFLOW_GUARANTEE PAGE_SIZE
+#define MI_USER_STACK_GUARD_SIZE PAGE_SIZE
 #endif
 
 static
@@ -79,6 +75,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     PTEB Teb = CurrentThread->Tcb.Teb;
     PVOID StackBase, DeallocationStack, NextStackAddress;
     SIZE_T GuaranteedSize, RegionSize;
+    ULONG OldProtect;
     NTSTATUS Status;
 
     /* Do we own the address space lock? */
@@ -100,18 +97,17 @@ MiCheckForUserStackOverflow(IN PVOID Address,
 
     /* Read the current settings */
     StackBase = Teb->NtTib.StackBase;
-    DeallocationStack = Teb->DeallocationStack;
-    GuaranteedSize = Teb->GuaranteedStackBytes;
+    DeallocationStack = PAGE_ALIGN(Teb->DeallocationStack);
+    GuaranteedSize = ROUND_TO_PAGES(Teb->GuaranteedStackBytes);
     DPRINT("Handling guard page fault with Stacks Addresses 0x%p and 0x%p, guarantee: %lx\n",
             StackBase, DeallocationStack, GuaranteedSize);
 
-    /* Honor a per-thread stack guarantee if one was set, but never reserve
-     * less than the minimum the user-mode exception dispatcher needs. */
-    if (GuaranteedSize < MI_STACK_OVERFLOW_GUARANTEE)
-        GuaranteedSize = MI_STACK_OVERFLOW_GUARANTEE;
-
-    /* Round the guarantee up to a page boundary */
-    GuaranteedSize = ROUND_TO_PAGES(GuaranteedSize);
+    /* The guard region covers the stack guarantee plus one page, and is never
+     * smaller than the default guard region */
+    if (GuaranteedSize)
+        GuaranteedSize += PAGE_SIZE;
+    if (GuaranteedSize < MI_USER_STACK_GUARD_SIZE)
+        GuaranteedSize = MI_USER_STACK_GUARD_SIZE;
 
     /* Does this faulting stack address actually exist in the stack? */
     if ((Address >= StackBase) || (Address < DeallocationStack))
@@ -122,21 +118,11 @@ MiCheckForUserStackOverflow(IN PVOID Address,
         return STATUS_GUARD_PAGE_VIOLATION;
     }
 
-    /* The new guard page goes one page below the faulting page */
-    NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - PAGE_SIZE);
-
-    /* Do we still have room to move the guard page down while keeping the
-     * committed "stack guarantee" region reserved for the stack-overflow
-     * exception dispatcher, plus a hard guard page below it down to
-     * DeallocationStack? If continuing to grow would eat into that guarantee,
-     * raise the overflow now -- while the faulting page is still above the
-     * guarantee region -- so KiUserExceptionDispatcher and the user-mode
-     * handler run in the clean guarantee region rather than the few bytes
-     * left in the last user-consumed page. */
-    if ((ULONG_PTR)NextStackAddress < (ULONG_PTR)DeallocationStack + GuaranteedSize + PAGE_SIZE)
+    /* The new guard region goes right below the faulting page */
+    NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - GuaranteedSize);
+    if (NextStackAddress <= DeallocationStack)
     {
-        /* This is a real stack overflow. Commit the guarantee region, right
-         * above the final hard guard page, so the handler has room to run. */
+        /* This is a real stack overflow */
         DPRINT1("Stack overflow for %.16s at %p (DeallocationStack %p)\n",
                 PsGetCurrentProcess()->ImageFileName, Address, DeallocationStack);
 #if defined(_M_AMD64)
@@ -164,80 +150,62 @@ MiCheckForUserStackOverflow(IN PVOID Address,
             _SEH2_END;
         }
 #endif
-        NextStackAddress = (PVOID)((ULONG_PTR)PAGE_ALIGN(DeallocationStack) + PAGE_SIZE);
+        /* Turn what is left of the guard region above the hard guard page
+         * into ordinary stack, so the exception handler has room to run */
+        NextStackAddress = (PVOID)((ULONG_PTR)DeallocationStack + PAGE_SIZE);
         RegionSize = GuaranteedSize;
-
-        /* Allocate the memory */
-        Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
-                                         &NextStackAddress,
-                                         0,
-                                         &RegionSize,
-                                         MEM_COMMIT,
-                                         PAGE_READWRITE);
-        if (NT_SUCCESS(Status))
-        {
-            /* Success! */
-            Teb->NtTib.StackLimit = NextStackAddress;
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-            /* Update WOW64 32-bit TEB stack limit */
-            if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
-            {
-                PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-            }
-#endif
-        }
-        else
-        {
-            DPRINT1("Failed to allocate memory\n");
-        }
-
-        return STATUS_STACK_OVERFLOW;
+        goto Overflow;
     }
 
     /* Don't handle this flag yet */
     ASSERT((PsGetCurrentProcess()->Peb->NtGlobalFlag & FLG_DISABLE_STACK_EXTENSION) == 0);
 
-    /* The faulting page (already un-guarded by the caller) becomes the lowest
-     * committed page of the stack */
-    Teb->NtTib.StackLimit = PAGE_ALIGN(Address);
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    /* Update WOW64 32-bit TEB stack limit */
-    if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
-    {
-        PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-    }
-#endif
-
-    /* Now move the guard page down by one page */
-    RegionSize = PAGE_SIZE;
+    /* Commit the new guard region */
+    RegionSize = GuaranteedSize;
     Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
                                      &NextStackAddress,
                                      0,
                                      &RegionSize,
                                      MEM_COMMIT,
                                      PAGE_READWRITE | PAGE_GUARD);
-    if ((NT_SUCCESS(Status) || (Status == STATUS_ALREADY_COMMITTED)))
+    if (NT_SUCCESS(Status))
     {
-        /* We did it! */
+        /* The faulting page (already un-guarded by the caller) becomes the
+         * lowest committed page of the stack */
+        Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress + RegionSize);
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        /* Update WOW64 32-bit TEB stack limit */
+        if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
+        {
+            PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
+        }
+#endif
+
         DPRINT("Guard page handled successfully for %p\n", Address);
         return STATUS_PAGE_FAULT_GUARD_PAGE;
     }
 
     /*
-     * The guard page cannot move down: the page below is not reserved, or the
-     * commit limit is reached. Both are legal runtime states, and the stack
-     * cannot grow any more: this is a stack overflow. Like Windows, point the
-     * stack limit at the guarantee region below the faulting page (never below
-     * the hard guard page at the bottom of the stack) and raise the overflow.
+     * The guard region cannot move down: the pages below are not reserved, or
+     * the commit limit is reached. Both are legal runtime states, and the
+     * stack cannot grow any more: this is a stack overflow. Like Windows, the
+     * stack limit goes to the bottom of the would-be guard region minus its
+     * hard guard page.
      */
     DPRINT1("Guard page failure for %.16s at %p: %lx\n",
             PsGetCurrentProcess()->ImageFileName, Address, Status);
-    if ((ULONG_PTR)PAGE_ALIGN(Address) - (ULONG_PTR)DeallocationStack >= GuaranteedSize + PAGE_SIZE)
-        Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)PAGE_ALIGN(Address) - GuaranteedSize);
-    else
-        Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)PAGE_ALIGN(DeallocationStack) + PAGE_SIZE);
+    NextStackAddress = (PVOID)((ULONG_PTR)NextStackAddress + PAGE_SIZE);
+    RegionSize = GuaranteedSize - PAGE_SIZE;
+
+Overflow:
+    /* Drop the guard attribute from whatever of that range is committed */
+    ZwProtectVirtualMemory(NtCurrentProcess(),
+                           &NextStackAddress,
+                           &RegionSize,
+                           PAGE_READWRITE,
+                           &OldProtect);
+    Teb->NtTib.StackLimit = NextStackAddress;
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     /* Update WOW64 32-bit TEB stack limit */

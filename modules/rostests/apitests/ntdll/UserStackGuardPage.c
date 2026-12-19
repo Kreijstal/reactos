@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test the user stack guard page when the next page cannot be committed
+ * PURPOSE:     Test the user stack guard page
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  */
 
@@ -205,7 +205,106 @@ TestGuardPageCannotMove(VOID)
     ok_ntstatus(Status, STATUS_SUCCESS);
 }
 
+#ifdef _WIN64
+/*
+ * Windows x64 keeps a three-page guard region below the committed stack,
+ * both for a new thread stack and after each stack extension. Code that
+ * probes the stack in 8 KB strides (x86inc.asm on Win64: dav1d, x264,
+ * FFmpeg) relies on it.
+ */
+#define GUARD_REGION_SIZE (3 * PAGE_SIZE)
+#define PROBE_STRIDE      0x2000
+#define PROBE_COUNT       32
+
+typedef struct _PROBE_TEST
+{
+    MEMORY_BASIC_INFORMATION InitialGuard;
+    MEMORY_BASIC_INFORMATION InitialBelowGuard;
+    NTSTATUS ProbeCode;
+    ULONG Probes;
+    MEMORY_BASIC_INFORMATION GuardAfterProbe;
+    MEMORY_BASIC_INFORMATION BelowGuardAfterProbe;
+    PVOID StackLimitAfterProbe;
+    PVOID LowestProbe;
+} PROBE_TEST, *PPROBE_TEST;
+
+static
+DWORD
+WINAPI
+ProbeThread(
+    _In_ PVOID Parameter)
+{
+    PPROBE_TEST Test = Parameter;
+    PTEB Teb = NtCurrentTeb();
+    volatile UCHAR *Top = (volatile UCHAR *)&Test;
+    ULONG i;
+
+    /* The guard region lies right below the stack limit */
+    VirtualQuery((PUCHAR)Teb->NtTib.StackLimit - GUARD_REGION_SIZE, &Test->InitialGuard, sizeof(Test->InitialGuard));
+    VirtualQuery((PUCHAR)Teb->NtTib.StackLimit - GUARD_REGION_SIZE - 1, &Test->InitialBelowGuard, sizeof(Test->InitialBelowGuard));
+
+    Test->ProbeCode = STATUS_SUCCESS;
+    _SEH2_TRY
+    {
+        /* Probe below the stack pointer, 8 KB at a time */
+        for (i = 1; i <= PROBE_COUNT; i++)
+        {
+            Test->LowestProbe = (PVOID)(Top - i * PROBE_STRIDE);
+            (void)*(Top - i * PROBE_STRIDE);
+            Test->Probes = i;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Test->ProbeCode = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    Test->StackLimitAfterProbe = Teb->NtTib.StackLimit;
+    VirtualQuery((PUCHAR)Teb->NtTib.StackLimit - GUARD_REGION_SIZE, &Test->GuardAfterProbe, sizeof(Test->GuardAfterProbe));
+    VirtualQuery((PUCHAR)Teb->NtTib.StackLimit - GUARD_REGION_SIZE - 1, &Test->BelowGuardAfterProbe, sizeof(Test->BelowGuardAfterProbe));
+    return 0;
+}
+
+static
+VOID
+TestGuardRegionStride(VOID)
+{
+    PROBE_TEST Test;
+    HANDLE Thread;
+
+    RtlZeroMemory(&Test, sizeof(Test));
+    Thread = CreateThread(NULL, 1024 * 1024, ProbeThread, &Test, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!Thread)
+        return;
+    WaitForSingleObject(Thread, INFINITE);
+    CloseHandle(Thread);
+
+    /* A new thread starts with the whole guard region */
+    ok_hex(Test.InitialGuard.State, MEM_COMMIT);
+    ok_hex(Test.InitialGuard.Protect, PAGE_READWRITE | PAGE_GUARD);
+    ok_size_t(Test.InitialGuard.RegionSize, GUARD_REGION_SIZE);
+    ok_hex(Test.InitialBelowGuard.State, MEM_RESERVE);
+
+    /* Every 8 KB probe lands on a guard page and extends the stack */
+    ok_hex(Test.ProbeCode, STATUS_SUCCESS);
+    ok_long(Test.Probes, PROBE_COUNT);
+    ok((ULONG_PTR)Test.StackLimitAfterProbe <= ((ULONG_PTR)Test.LowestProbe & ~(ULONG_PTR)(PAGE_SIZE - 1)),
+       "StackLimit %p above the lowest probe %p\n", Test.StackLimitAfterProbe, Test.LowestProbe);
+
+    /* The extended stack keeps the whole guard region below it */
+    ok_hex(Test.GuardAfterProbe.State, MEM_COMMIT);
+    ok_hex(Test.GuardAfterProbe.Protect, PAGE_READWRITE | PAGE_GUARD);
+    ok_size_t(Test.GuardAfterProbe.RegionSize, GUARD_REGION_SIZE);
+    ok_hex(Test.BelowGuardAfterProbe.State, MEM_RESERVE);
+}
+#endif /* _WIN64 */
+
 START_TEST(UserStackGuardPage)
 {
     TestGuardPageCannotMove();
+#ifdef _WIN64
+    TestGuardRegionStride();
+#endif
 }
