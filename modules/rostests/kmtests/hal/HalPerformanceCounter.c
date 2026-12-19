@@ -9,6 +9,32 @@
 
 #define ROUNDS 200
 
+/* Exported by the HAL, not declared in the DDK */
+NTHALAPI
+VOID
+NTAPI
+HalCalibratePerformanceCounter(
+    _In_ volatile PLONG Count,
+    _In_ ULONGLONG NewCount);
+
+typedef struct _CALIBRATE_CONTEXT
+{
+    volatile LONG Count;
+    ULONGLONG NewCount;
+} CALIBRATE_CONTEXT, *PCALIBRATE_CONTEXT;
+
+static
+ULONG_PTR
+NTAPI
+CalibrateWorker(
+    _In_ ULONG_PTR Argument)
+{
+    PCALIBRATE_CONTEXT Context = (PCALIBRATE_CONTEXT)Argument;
+
+    HalCalibratePerformanceCounter((PLONG)&Context->Count, Context->NewCount);
+    return 0;
+}
+
 /*
  * The performance counter is one clock for the whole system: a time taken on
  * one processor and compared with one taken on another (an ICMP echo sent on
@@ -33,6 +59,25 @@ START_TEST(HalPerformanceCounter)
 
     Processors = (ULONG)KeNumberProcessors;
     trace("%lu processors, frequency %I64d\n", Processors, Frequency.QuadPart);
+
+    /*
+     * The kernel recalibrates the counter by calling HalCalibratePerformanceCounter
+     * on every processor at once with the processor count: afterwards every
+     * processor's counter continues from NewCount (checked by the sweep below).
+     */
+    {
+        CALIBRATE_CONTEXT Context;
+
+        Context.Count = (LONG)Processors;
+        Context.NewCount = (ULONGLONG)KeQueryPerformanceCounter(NULL).QuadPart;
+        KeIpiGenericCall(CalibrateWorker, (ULONG_PTR)&Context);
+        Counter = KeQueryPerformanceCounter(NULL);
+        ok(Context.Count == 0, "Count = %ld\n", Context.Count);
+        ok((ULONGLONG)Counter.QuadPart >= Context.NewCount &&
+           (ULONGLONG)Counter.QuadPart - Context.NewCount < (ULONGLONG)Frequency.QuadPart,
+           "Counter %I64d after calibrating to %I64u\n", Counter.QuadPart, Context.NewCount);
+        Previous = Counter;
+    }
 
     for (Round = 0; Round < ROUNDS; Round++)
     {
