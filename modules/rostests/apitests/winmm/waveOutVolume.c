@@ -202,7 +202,22 @@ START_TEST(waveOutVolume)
     }
 
     for (i = 0; i < Count; i++)
+    {
+        WAVEOUTCAPSW Caps;
+        MMRESULT Result;
+
+        /* Like Windows' wdmaud, every device says it has volume control, per channel */
+        Result = waveOutGetDevCapsW(i, &Caps, sizeof(Caps));
+        ok_int(Result, MMSYSERR_NOERROR);
+        if (Result == MMSYSERR_NOERROR)
+        {
+            ok((Caps.dwSupport & (WAVECAPS_VOLUME | WAVECAPS_LRVOLUME)) == (WAVECAPS_VOLUME | WAVECAPS_LRVOLUME),
+               "Device %u dwSupport is 0x%lx\n", i, Caps.dwSupport);
+            ok(Caps.dwSupport & WAVECAPS_SAMPLEACCURATE, "Device %u dwSupport is 0x%lx\n", i, Caps.dwSupport);
+        }
+
         TestWaveOutVolumeRoundTrip(i);
+    }
 
     Count = mixerGetNumDevs();
     for (i = 0; i < Count; i++)

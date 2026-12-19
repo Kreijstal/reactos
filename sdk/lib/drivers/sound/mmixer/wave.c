@@ -398,6 +398,9 @@ MMixerInitializeWaveInfo(
         WaveInfo->u.OutCaps.wMid = MM_MICROSOFT;
         WaveInfo->u.OutCaps.wPid = MM_PID_UNMAPPED;
         WaveInfo->u.OutCaps.vDriverVersion = 1;
+        /* Like Windows: the volume of every stream is set per channel (waveOutSetVolume),
+         * and its position counts samples */
+        WaveInfo->u.OutCaps.dwSupport = WAVECAPS_VOLUME | WAVECAPS_LRVOLUME | WAVECAPS_SAMPLEACCURATE;
     }
 
     /* get audio pin data ranges */
