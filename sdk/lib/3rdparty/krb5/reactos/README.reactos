@@ -15,7 +15,9 @@ same release (compile_et, util/gen-map.pl, cat):
 ReactOS changes to upstream files are marked with __REACTOS__:
   include/win-mac.h            C99 snprintf/localtime_r helpers, '/' includes
   lib/krb5/ccache/ccbase.c     no MSLSA ccache (we are the LSA)
-  lib/krb5/krb5_libinit.c      no CCAPI
+  lib/krb5/krb5_libinit.c      no CCAPI, in-memory replay cache setup
+  lib/krb5/rcache/rc_base.c    in-memory replay cache by default
+                               (reactos/rc_memory.c), as Windows keeps it
   lib/krb5/os/init_os_ctx.c    registry-backed default profile hook,
                                lowercase shlobj.h
 Files not built: CCAPI/KCM/keyring/DIR ccaches, read_pwd.c (dialog UI).
