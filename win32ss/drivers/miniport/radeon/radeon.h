@@ -18,6 +18,7 @@
 #include "radeon_regs.h"
 #include "aruba.h"
 #include "aruba_gfx.h"
+#include "aruba_dpm.h"
 #include "radeon_drm.h"
 
 #define RADEONFB_TAG 'FdaR'
@@ -98,6 +99,9 @@ typedef struct _RADEONFB_DEVICE_EXTENSION
     ARUBA_GFX Graphics;
     RADEON_DRM *Drm;            /* the KMS subset, once CP0 was kept running */
     BOOLEAN Gart;               /* Parameters\Gart: try the GART for the KMS subset */
+    ARUBA_DPM Dpm;              /* SCLK DPM, parsed at FindAdapter */
+    BOOLEAN DpmParsed;          /* tables parsed and Parameters\DisableDpm unset */
+    BOOLEAN DpmTried;           /* RadeonStartDpm ran (once per boot) */
     BOOLEAN UploadRequested;
     BOOLEAN UploadReported, BlitReported;
     ULONG ChipFlags;            /* RADEONFB_IS_IGP */
