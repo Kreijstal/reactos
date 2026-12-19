@@ -120,6 +120,7 @@ list(APPEND SOURCE
     RtlDosPathNameToNtPathName_U.c
     RtlDosSearchPath_U.c
     RtlDosSearchPath_Ustr.c
+    RtlEncodePointer.c
     RtlFirstFreeAce.c
     RtlFls.c
     RtlGenerate8dot3Name.c
