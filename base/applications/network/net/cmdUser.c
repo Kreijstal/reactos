@@ -1162,6 +1162,39 @@ PrintUserStatus(
 }
 
 
+/*
+ * Put a new local account into the builtin Users alias, as Windows' net user
+ * /add does: neither NetUserAdd nor SAM adds that membership.
+ */
+static
+NET_API_STATUS
+AddUserToUsersAlias(
+    LPWSTR lpUserName)
+{
+    BYTE SidBuffer[SECURITY_MAX_SID_SIZE];
+    WCHAR szAliasName[GNLEN + 1];
+    WCHAR szDomainName[DNLEN + 1];
+    DWORD cbSid = sizeof(SidBuffer);
+    DWORD cchAliasName = ARRAYSIZE(szAliasName);
+    DWORD cchDomainName = ARRAYSIZE(szDomainName);
+    SID_NAME_USE Use;
+    LOCALGROUP_MEMBERS_INFO_3 Member;
+
+    /* The alias name is localized: look it up by its SID */
+    if (!CreateWellKnownSid(WinBuiltinUsersSid, NULL, SidBuffer, &cbSid) ||
+        !LookupAccountSidW(NULL, SidBuffer,
+                           szAliasName, &cchAliasName,
+                           szDomainName, &cchDomainName,
+                           &Use))
+    {
+        return GetLastError();
+    }
+
+    Member.lgrmi3_domainandname = lpUserName;
+    return NetLocalGroupAddMembers(NULL, szAliasName, 3, (LPBYTE)&Member, 1);
+}
+
+
 INT
 cmdUser(
     INT argc,
@@ -1452,6 +1485,18 @@ cmdUser(
                             4,
                             (LPBYTE)pUserInfo,
                             NULL);
+        if (Status == NERR_Success)
+        {
+            Status = AddUserToUsersAlias(lpUserName);
+            if (Status != NERR_Success)
+            {
+                /* The account stays, but say it is not in Users */
+                PrintErrorMessage(Status);
+                PrintMessageString(3774);
+                result = 2;
+                goto done;
+            }
+        }
     }
     else if (bDelete)
     {
