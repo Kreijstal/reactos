@@ -36,6 +36,7 @@ AddReg = Bochs_SoftwareSettings
 
 [Bochs_SoftwareSettings]
 HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, framebuf
+HKR,, OpenGLDriver,            %REG_SZ%,       RosMesa
 HKR,, VgaCompatible,           %REG_DWORD%,    0
 
 [Bochs.Services]
@@ -55,6 +56,7 @@ LoadOrderGroup = Video
 ReactOS = "ReactOS Project"
 Bochs = "Bochs"
 
+REG_SZ         = 0x00000000
 REG_MULTI_SZ   = 0x00010000
 REG_DWORD      = 0x00010001
 
