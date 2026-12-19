@@ -7,6 +7,7 @@ list(APPEND SOURCE
     aruba_gfx.c
     aruba_cp.c
     aruba_dpm.c
+    aruba_gating.c
     radeon_drm.c
     gart.c
     drm/rdrm.c

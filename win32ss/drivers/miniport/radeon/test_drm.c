@@ -1937,21 +1937,41 @@ RingTests(void)
     GpuStep();
     CHECK(RadeonArubaCpFence(&Ring) == 0x1234 && !Cp.Fault && Cp.Eops == 1 && Cp.Ibs == 1);
     CHECK(Regs[(0x8000 + 4 * 0x140) / 4] == 0xdeadbeef);
+    /* A fence alone (aruba_gating.c's ring test): the fence part of the
+     * submission, padded the same way. */
+    Start = Ring.Wptr;
+    CHECK(RadeonArubaCpPing(&Ring, 0x1235));
+    CHECK(Ring.Wptr == ((Start + ARUBA_CP_SUBMIT_DWORDS) & 4095) && Regs[PM4_RB0_WPTR / 4] == Ring.Wptr);
+    {
+        static const ULONG Want[11] = {0xc0034300u, 0x88900000u, ~0u, 0, 10,
+                                       0xc0044700u, 0x514, 0, 0, 0x1235, 0};
+        for (i = 0; i < 11; ++i)
+        {
+            ULONG W = Vram[RING_OFF / 4 + ((Start + i) & 4095)], E = Want[i];
+            if (i == 7) E = (ULONG)(VRAM_VA + FENCE_OFF);
+            if (i == 8) E = (ULONG)((VRAM_VA + FENCE_OFF) >> 32) | (1u << 29);
+            CHECK(W == E);
+        }
+        for (; i < ARUBA_CP_SUBMIT_DWORDS; ++i)
+            CHECK(Vram[RING_OFF / 4 + ((Start + i) & 4095)] == 0x80000000u);
+    }
+    GpuStep();
+    CHECK(RadeonArubaCpFence(&Ring) == 0x1235 && !Cp.Fault && Cp.Eops == 2 && Cp.Ibs == 1);
     /* Refusals: a bad slot, an oversized IB, a full ring, a stopped ring. */
     CHECK(!RadeonArubaCpSubmit(&Ring, RDRM_IB_SLOTS, Ib, 8, 1));
     CHECK(!RadeonArubaCpSubmit(&Ring, 0, Ib, SLOT_DWORDS + 1, 1));
     CHECK(!RadeonArubaCpSubmit(&Ring, 0, Ib, 0, 1));
     Regs[PM4_RB0_RPTR / 4] = (Ring.Wptr + 16) & 4095;
-    CHECK(!RadeonArubaCpSubmit(&Ring, 0, Ib, 8, 1));
+    CHECK(!RadeonArubaCpSubmit(&Ring, 0, Ib, 8, 1) && !RadeonArubaCpPing(&Ring, 1));
     Regs[PM4_RB0_RPTR / 4] = Ring.Wptr;
     Ring.Running = 0;
-    CHECK(!RadeonArubaCpSubmit(&Ring, 0, Ib, 8, 1));
+    CHECK(!RadeonArubaCpSubmit(&Ring, 0, Ib, 8, 1) && !RadeonArubaCpPing(&Ring, 1));
     /* Halt: ME halted, blocks reset, idle. */
     Ring.Running = 1;
     Regs[0x8010 / 4] = PM4_GUI_ACTIVE;
     CHECK(RadeonArubaCpHalt(&Ring) && !Ring.Running && Regs[0x86d8 / 4] == 0x14000000u);
     CHECK(Regs[0x8020 / 4] == 0 && !(Regs[0x8010 / 4] & PM4_GUI_ACTIVE));
-    puts("drm: CP0 submission emits cayman_ring_ib_execute and the fence");
+    puts("drm: CP0 submission emits cayman_ring_ib_execute and the fence, a ping the fence alone");
 }
 
 #ifndef TEST_DRM_NO_MAIN
