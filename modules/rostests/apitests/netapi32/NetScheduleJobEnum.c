@@ -60,6 +60,9 @@ START_TEST(NetScheduleJobEnum)
                     continue;
                 ok(!Seen[j], "Job %lu returned twice\n", JobIds[j]);
                 Seen[j] = TRUE;
+                ok(Buffer[i].Command != NULL && wcscmp(Buffer[i].Command, Commands[j]) == 0,
+                   "Job %lu command is %S, expected %S\n", JobIds[j],
+                   Buffer[i].Command ? Buffer[i].Command : L"(null)", Commands[j]);
             }
         }
         if (Buffer)
@@ -68,6 +71,48 @@ START_TEST(NetScheduleJobEnum)
 
     for (j = 0; j < TEST_JOBS; j++)
         ok(Seen[j], "Job %lu (%S) was not enumerated\n", JobIds[j], Commands[j]);
+
+    /* All of them in one call */
+    Buffer = NULL;
+    Read = Total = 0;
+    Resume = 0;
+    Status = NetScheduleJobEnum(NULL, (LPBYTE *)&Buffer, MAX_PREFERRED_LENGTH, &Read, &Total, &Resume);
+    ok(Status == NERR_Success, "NetScheduleJobEnum returned %lu\n", Status);
+    if (Status == NERR_Success)
+    {
+        ok(Read >= TEST_JOBS, "Read %lu entries\n", Read);
+        for (i = 0; i < Read; i++)
+        {
+            for (j = 0; j < TEST_JOBS; j++)
+            {
+                if (Buffer[i].JobId != JobIds[j])
+                    continue;
+                ok(Buffer[i].Command != NULL && wcscmp(Buffer[i].Command, Commands[j]) == 0,
+                   "Job %lu command is %S, expected %S\n", JobIds[j],
+                   Buffer[i].Command ? Buffer[i].Command : L"(null)", Commands[j]);
+            }
+        }
+    }
+    if (Buffer)
+        NetApiBufferFree(Buffer);
+
+    /* One job by its id */
+    for (j = 0; j < TEST_JOBS; j++)
+    {
+        PAT_INFO JobInfo = NULL;
+
+        Status = NetScheduleJobGetInfo(NULL, JobIds[j], (LPBYTE *)&JobInfo);
+        ok(Status == NERR_Success, "NetScheduleJobGetInfo(%lu) returned %lu\n", JobIds[j], Status);
+        if (Status == NERR_Success && JobInfo != NULL)
+        {
+            ok(JobInfo->Command != NULL && wcscmp(JobInfo->Command, Commands[j]) == 0,
+               "Job %lu command is %S, expected %S\n", JobIds[j],
+               JobInfo->Command ? JobInfo->Command : L"(null)", Commands[j]);
+            ok(JobInfo->JobTime == 23 * 3600 * 1000, "Job %lu time is %Iu\n", JobIds[j], JobInfo->JobTime);
+        }
+        if (JobInfo)
+            NetApiBufferFree(JobInfo);
+    }
 
 Cleanup:
     for (i = 0; i < TEST_JOBS; i++)
