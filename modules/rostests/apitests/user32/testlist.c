@@ -5,6 +5,7 @@
 extern void func_AttachThreadInput(void);
 extern void func_CallbackUnwind(void);
 extern void func_CharFuncs(void);
+extern void func_ClipboardBitmap(void);
 extern void func_CloseWindow(void);
 extern void func_ConsoleDesktop(void);
 extern void func_CopyImage(void);
@@ -82,6 +83,7 @@ const struct test winetest_testlist[] =
     { "AttachThreadInput", func_AttachThreadInput },
     { "CallbackUnwind", func_CallbackUnwind },
     { "CharFuncs", func_CharFuncs },
+    { "ClipboardBitmap", func_ClipboardBitmap },
     { "CloseWindow", func_CloseWindow },
     { "ConsoleDesktop", func_ConsoleDesktop },
     { "CopyImage", func_CopyImage },

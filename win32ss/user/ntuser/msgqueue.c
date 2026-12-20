@@ -2018,6 +2018,18 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
          ListHead = ListHead->Flink;
          continue;
       }
+
+      /* Keyboard processing keeps the message number. Skip unrelated keys
+       * before running hooks or changing the queue's modifier state. A peek
+       * for WM_CHAR must not apply a later Ctrl release to the current key. */
+      if (IS_KBD_MESSAGE(CurrentMessage->Msg.message) &&
+          (MsgFilterLow || MsgFilterHigh) &&
+          (CurrentMessage->Msg.message < MsgFilterLow ||
+           CurrentMessage->Msg.message > MsgFilterHigh))
+      {
+         ListHead = ListHead->Flink;
+         continue;
+      }
 /*
  MSDN:
  1: any window that belongs to the current thread, and any messages on the current thread's message queue whose hwnd value is NULL.
@@ -2031,6 +2043,7 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
             ( CurrentMessage->QS_Flags & QSflags ) )
       {
          PLIST_ENTRY NextEntry;
+         BOOL RemoveCurrent = Remove;
          idSave = MessageQueue->idSysPeek;
          MessageQueue->idSysPeek = (ULONG_PTR)CurrentMessage;
 
@@ -2041,8 +2054,9 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
          NotForUs = FALSE;
 
-         UpdateKeyStateFromMsg(MessageQueue, &msg);
-         AcceptMessage = co_IntProcessHardwareMessage(&msg, &Remove, &NotForUs, ExtraInfo, MsgFilterLow, MsgFilterHigh);
+         if (Remove || !IS_KBD_MESSAGE(msg.message))
+            UpdateKeyStateFromMsg(MessageQueue, &msg);
+         AcceptMessage = co_IntProcessHardwareMessage(&msg, &RemoveCurrent, &NotForUs, ExtraInfo, MsgFilterLow, MsgFilterHigh);
 
          /* co_IntProcessHardwareMessage may re-enter and drop the win32k lock
           * (e.g. the IME key callback in co_IntImmProcessKey), during which the
@@ -2064,8 +2078,12 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
              }
          }
 
-         if (Remove)
+         if (RemoveCurrent)
          {
+             /* A keyboard hook can consume a PM_NOREMOVE message. Use the
+              * original key here, before left/right modifiers are folded. */
+             if (!Remove && IS_KBD_MESSAGE(CurrentMessage->Msg.message))
+                UpdateKeyStateFromMsg(MessageQueue, &CurrentMessage->Msg);
              if (CurrentMessage->pti != NULL && (MessageQueue->idSysPeek == (ULONG_PTR)CurrentMessage))
              {
                 /* Destruction unlinks CurrentMessage; NextEntry was captured above. */

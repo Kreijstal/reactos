@@ -769,6 +769,7 @@ SnapWindow(HWND hWnd)
     HDC hdc = NULL, hdcMem;
     SETCLIPBDATA scd;
     INT cx, cy;
+    BOOL bCaptured;
     PWND pWnd = NULL;
 
     TRACE("SnapWindow(%p)\n", hWnd);
@@ -793,6 +794,8 @@ SnapWindow(HWND hWnd)
 
     cx = pWnd->rcWindow.right - pWnd->rcWindow.left;
     cy = pWnd->rcWindow.bottom - pWnd->rcWindow.top;
+    if (cx <= 0 || cy <= 0)
+        goto cleanup;
 
     hbm = NtGdiCreateCompatibleBitmap(hdc, cx, cy);
     if (!hbm)
@@ -809,17 +812,18 @@ SnapWindow(HWND hWnd)
     }
 
     hbmOld = NtGdiSelectBitmap(hdcMem, hbm);
-    NtGdiBitBlt(hdcMem, 0, 0, cx, cy, hdc, 0, 0, SRCCOPY, CLR_INVALID, 0);
-    NtGdiSelectBitmap(hdcMem, hbmOld);
+    bCaptured = hbmOld && NtGdiBitBlt(hdcMem, 0, 0, cx, cy, hdc, 0, 0,
+                                     SRCCOPY, CLR_INVALID, 0);
+    if (hbmOld)
+        NtGdiSelectBitmap(hdcMem, hbmOld);
     IntGdiDeleteDC(hdcMem, FALSE);
 
-    /* Save snapshot in clipboard */
-    if (UserOpenClipboard(NULL))
+    /* Preserve the previous clipboard contents if the capture failed. */
+    if (bCaptured && UserOpenClipboard(NULL))
     {
-        UserEmptyClipboard();
         scd.fIncSerialNumber = TRUE;
         scd.fGlobalHandle = FALSE;
-        if (UserSetClipboardData(CF_BITMAP, hbm, &scd))
+        if (UserEmptyClipboard() && UserSetClipboardData(CF_BITMAP, hbm, &scd))
         {
             /* Bitmap is managed by system now */
             hbm = NULL;
