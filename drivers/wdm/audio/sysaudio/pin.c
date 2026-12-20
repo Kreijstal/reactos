@@ -19,7 +19,6 @@ Pin_fnDeviceIoControl(
 {
     PDISPATCH_CONTEXT Context;
     NTSTATUS Status;
-    ULONG BytesReturned;
     PFILE_OBJECT FileObject = NULL;
     PIO_STACK_LOCATION IoStack;
 
@@ -45,26 +44,19 @@ Pin_fnDeviceIoControl(
         return Status;
     }
 
-    /* Re-dispatch the request to the real target pin */
-    Status = KsSynchronousIoControlDevice(FileObject, KernelMode, IoStack->Parameters.DeviceIoControl.IoControlCode,
-                                          IoStack->Parameters.DeviceIoControl.Type3InputBuffer,
-                                          IoStack->Parameters.DeviceIoControl.InputBufferLength,
-                                          Irp->UserBuffer,
-                                          IoStack->Parameters.DeviceIoControl.OutputBufferLength,
-                                          &BytesReturned);
-    /* release file object */
-    ObDereferenceObject(FileObject);
+    /*
+     * Pass the request itself on: the pin probes its buffers against the
+     * mode of whoever sent it, and a stream write completes when it played,
+     * not while this thread waits for it.
+     */
+    IoSkipCurrentIrpStackLocation(Irp);
+    IoGetNextIrpStackLocation(Irp)->FileObject = FileObject;
+    Status = IoCallDriver(IoGetRelatedDeviceObject(FileObject), Irp);
 
-    /* Save status and information */
-    Irp->IoStatus.Information = BytesReturned;
-    Irp->IoStatus.Status = Status;
-    /* Complete the irp */
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    /* Done */
+    /* the pin handle keeps the file object alive while this pin is open */
+    ObDereferenceObject(FileObject);
     return Status;
 }
-
-
 
 NTSTATUS
 NTAPI
@@ -85,13 +77,6 @@ Pin_fnWrite(
 
     /* Sanity check */
     ASSERT(Context);
-
-    if (Context->hMixerPin)
-    {
-        // FIXME
-        // call kmixer to convert stream
-        UNIMPLEMENTED;
-    }
 
     /* acquire real pin file object */
     Status = ObReferenceObjectByHandle(Context->Handle, GENERIC_WRITE, *IoFileObjectType, KernelMode, (PVOID*)&FileObject, NULL);
@@ -147,9 +132,9 @@ Pin_fnClose(
         ZwClose(Context->Handle);
     }
 
-    if (Context->hMixerPin)
+    if (Context->Graph)
     {
-        ZwClose(Context->hMixerPin);
+        ReleaseMixerGraph((PSYSAUDIODEVEXT)DeviceObject->DeviceExtension, Context->Graph);
     }
 
     FreeItem(Context);
@@ -174,90 +159,259 @@ static KSDISPATCH_TABLE PinTable =
     KsDispatchFastWriteFailure,
 };
 
+static
 NTSTATUS
-SetMixerInputOutputFormat(
-    IN PFILE_OBJECT FileObject,
-    IN PKSDATAFORMAT InputFormat,
-    IN PKSDATAFORMAT OutputFormat)
+GetPinProperty(
+    IN PKSAUDIO_DEVICE_ENTRY DeviceEntry,
+    IN ULONG PinId,
+    IN ULONG PropertyId,
+    OUT PULONG Value)
 {
     KSP_PIN PinRequest;
     ULONG BytesReturned;
+
+    PinRequest.PinId = PinId;
+    PinRequest.Reserved = 0;
+    PinRequest.Property.Set = KSPROPSETID_Pin;
+    PinRequest.Property.Flags = KSPROPERTY_TYPE_GET;
+    PinRequest.Property.Id = PropertyId;
+    return KsSynchronousIoControlDevice(DeviceEntry->FileObject, KernelMode, IOCTL_KS_PROPERTY, &PinRequest,
+                                        sizeof(KSP_PIN), Value, sizeof(ULONG), &BytesReturned);
+}
+
+/* Streams rendered to a device pin in a wave format are mixed by kmixer */
+static
+BOOLEAN
+IsMixedPin(
+    IN PKSAUDIO_DEVICE_ENTRY DeviceEntry,
+    IN PKSPIN_CONNECT Connect)
+{
+    PKSDATAFORMAT_WAVEFORMATEX Format = (PKSDATAFORMAT_WAVEFORMATEX)(Connect + 1);
+    ULONG DataFlow, Communication;
+
+    if (Connect->PinToHandle ||
+        Format->DataFormat.FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEX) ||
+        !IsEqualGUIDAligned(&Format->DataFormat.MajorFormat, &KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(&Format->DataFormat.Specifier, &KSDATAFORMAT_SPECIFIER_WAVEFORMATEX) ||
+        (Format->WaveFormatEx.wFormatTag != WAVE_FORMAT_PCM &&
+         Format->WaveFormatEx.wFormatTag != WAVE_FORMAT_IEEE_FLOAT &&
+         Format->WaveFormatEx.wFormatTag != WAVE_FORMAT_EXTENSIBLE))
+    {
+        return FALSE;
+    }
+
+    if (!NT_SUCCESS(GetPinProperty(DeviceEntry, Connect->PinId, KSPROPERTY_PIN_DATAFLOW, &DataFlow)) ||
+        !NT_SUCCESS(GetPinProperty(DeviceEntry, Connect->PinId, KSPROPERTY_PIN_COMMUNICATION, &Communication)))
+    {
+        return FALSE;
+    }
+    return DataFlow == KSPIN_DATAFLOW_IN && (Communication & KSPIN_COMMUNICATION_SINK);
+}
+
+/* Open a kmixer instance through its interface, which has swenum create the device */
+static
+NTSTATUS
+OpenMixer(
+    OUT PHANDLE Handle,
+    OUT PFILE_OBJECT *FileObject)
+{
+    static const GUID MixerCategory = {STATIC_KSCATEGORY_MIXER};
+    UNICODE_STRING Name;
+    PWSTR Links, Link;
     NTSTATUS Status;
 
-    /* re-using pin */
-    PinRequest.Property.Set = KSPROPSETID_Connection;
-    PinRequest.Property.Flags = KSPROPERTY_TYPE_SET;
-    PinRequest.Property.Id = KSPROPERTY_CONNECTION_DATAFORMAT;
-
-    /* set the input format */
-    PinRequest.PinId = 0;
-    DPRINT("InputFormat %p Size %u WaveFormatSize %u DataFormat %u WaveEx %u\n", InputFormat, InputFormat->FormatSize, sizeof(KSDATAFORMAT_WAVEFORMATEX), sizeof(KSDATAFORMAT), sizeof(WAVEFORMATEX));
-    Status = KsSynchronousIoControlDevice(FileObject, KernelMode, IOCTL_KS_PROPERTY,
-                                          (PVOID)&PinRequest,
-                                           sizeof(KSP_PIN),
-                                          (PVOID)InputFormat,
-                                           InputFormat->FormatSize,
-                                          &BytesReturned);
+    Status = IoGetDeviceInterfaces(&MixerCategory, NULL, 0, &Links);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* set the the output format */
-    PinRequest.PinId = 1;
-    DPRINT("OutputFormat %p Size %u WaveFormatSize %u DataFormat %u WaveEx %u\n", OutputFormat, OutputFormat->FormatSize, sizeof(KSDATAFORMAT_WAVEFORMATEX), sizeof(KSDATAFORMAT), sizeof(WAVEFORMATEX));
-    Status = KsSynchronousIoControlDevice(FileObject, KernelMode, IOCTL_KS_PROPERTY,
-                                          (PVOID)&PinRequest,
-                                           sizeof(KSP_PIN),
-                                          (PVOID)OutputFormat,
-                                           OutputFormat->FormatSize,
-                                          &BytesReturned);
+    Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    for (Link = Links; *Link && !NT_SUCCESS(Status); Link += wcslen(Link) + 1)
+    {
+        RtlInitUnicodeString(&Name, Link);
+        Status = OpenDevice(&Name, Handle, FileObject);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("Opening kmixer at %wZ failed with %x\n", &Name, Status);
+    }
+    ExFreePool(Links);
     return Status;
 }
 
-
-NTSTATUS
-CreateMixerPinAndSetFormat(
-    IN HANDLE KMixerHandle,
-    IN KSPIN_CONNECT *PinConnect,
-    IN PKSDATAFORMAT InputFormat,
-    IN PKSDATAFORMAT OutputFormat,
-    OUT PHANDLE MixerPinHandle)
+static
+VOID
+CloseMixerGraph(
+    IN PMIXER_GRAPH Graph)
 {
+    /* the source pin stops feeding the device pin before that closes */
+    if (Graph->MixerSource)
+        ZwClose(Graph->MixerSource);
+    if (Graph->DevicePin)
+        ZwClose(Graph->DevicePin);
+    if (Graph->MixerFileObject)
+        ObDereferenceObject(Graph->MixerFileObject);
+    if (Graph->Mixer)
+        ZwClose(Graph->Mixer);
+    FreeItem(Graph);
+}
+
+/* Open the device pin in the format kmixer mixes to, and kmixer in front of it */
+static
+NTSTATUS
+OpenMixerGraph(
+    IN PKSAUDIO_DEVICE_ENTRY DeviceEntry,
+    IN PKSPIN_CONNECT ClientConnect,
+    OUT PMIXER_GRAPH *Result)
+{
+    static const ULONG Rates[] = { 48000, 44100 };
+    PKSDATAFORMAT_WAVEFORMATEX Format;
+    PKSPIN_CONNECT Connect;
+    PMIXER_GRAPH Graph;
     NTSTATUS Status;
-    HANDLE PinHandle;
-    PFILE_OBJECT FileObject = NULL;
+    ULONG Index;
 
-    Status = KsCreatePin(KMixerHandle, PinConnect, GENERIC_READ | GENERIC_WRITE, &PinHandle);
-
-    if (!NT_SUCCESS(Status))
+    Graph = AllocateItem(NonPagedPool, sizeof(MIXER_GRAPH));
+    Connect = AllocateItem(NonPagedPool, sizeof(KSPIN_CONNECT) + sizeof(KSDATAFORMAT_WAVEFORMATEX));
+    if (!Graph || !Connect)
     {
-        DPRINT1("Failed to create Mixer Pin with %x\n", Status);
-        return STATUS_UNSUCCESSFUL;
+        if (Graph)
+            FreeItem(Graph);
+        if (Connect)
+            FreeItem(Connect);
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    Status = ObReferenceObjectByHandle(PinHandle,
-                                       GENERIC_READ | GENERIC_WRITE,
-                                       *IoFileObjectType, KernelMode, (PVOID*)&FileObject, NULL);
+    Graph->AudioEntry = DeviceEntry;
+    Graph->PinId = ClientConnect->PinId;
+    Graph->References = 1;
 
+    /* 16-bit stereo, at the first rate the device pin takes */
+    RtlMoveMemory(Connect, ClientConnect, sizeof(KSPIN_CONNECT));
+    Format = (PKSDATAFORMAT_WAVEFORMATEX)(Connect + 1);
+    Format->DataFormat.FormatSize = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+    Format->DataFormat.Flags = 0;
+    Format->DataFormat.Reserved = 0;
+    Format->DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+    Format->DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    Format->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+    Format->WaveFormatEx.wFormatTag = WAVE_FORMAT_PCM;
+    Format->WaveFormatEx.nChannels = 2;
+    Format->WaveFormatEx.wBitsPerSample = 16;
+    Format->WaveFormatEx.nBlockAlign = 4;
+    Format->WaveFormatEx.cbSize = 0;
+
+    Status = STATUS_NO_MATCH;
+    for (Index = 0; Index < ARRAYSIZE(Rates) && !NT_SUCCESS(Status); Index++)
+    {
+        Format->WaveFormatEx.nSamplesPerSec = Rates[Index];
+        Format->WaveFormatEx.nAvgBytesPerSec = Rates[Index] * 4;
+        Format->DataFormat.SampleSize = 4;
+        Status = KsCreatePin(DeviceEntry->Handle, Connect, GENERIC_READ | GENERIC_WRITE, &Graph->DevicePin);
+        { KSPIN_CINSTANCES I = {0}; GetPinInstanceCount(DeviceEntry, &I, Connect);
+          DPRINT1("MIXDBG rate %u status %x inst %u/%u iface %x medium %x prio %x\n", Rates[Index], Status, I.CurrentCount, I.PossibleCount, Connect->Interface.Id, Connect->Medium.Id, Connect->Priority.PriorityClass); }
+    }
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("Failed to get file object with %x\n", Status);
-        return STATUS_UNSUCCESSFUL;
+        DPRINT1("The device pin %u takes no mix format: %x\n", ClientConnect->PinId, Status);
+        goto cleanup;
     }
 
-    Status = SetMixerInputOutputFormat(FileObject, InputFormat, OutputFormat);
+    Status = OpenMixer(&Graph->Mixer, &Graph->MixerFileObject);
     if (!NT_SUCCESS(Status))
     {
-        ObDereferenceObject(FileObject);
-        ZwClose(PinHandle);
+        DPRINT1("Opening kmixer failed with %x\n", Status);
+        goto cleanup;
+    }
+
+    /* the source pin writes to the device pin */
+    Connect->PinId = 1;
+    Connect->PinToHandle = Graph->DevicePin;
+    Status = KsCreatePin(Graph->Mixer, Connect, GENERIC_READ | GENERIC_WRITE, &Graph->MixerSource);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("Creating the kmixer source pin failed with %x\n", Status);
+        goto cleanup;
+    }
+
+    FreeItem(Connect);
+    DPRINT1("MIXDBG graph %p opened pin %u rate %u\n", Graph, Graph->PinId, Format->WaveFormatEx.nSamplesPerSec);
+    *Result = Graph;
+    return STATUS_SUCCESS;
+
+cleanup:
+    FreeItem(Connect);
+    CloseMixerGraph(Graph);
+    return Status;
+}
+
+VOID
+ReleaseMixerGraph(
+    IN PSYSAUDIODEVEXT DeviceExtension,
+    IN PMIXER_GRAPH Graph)
+{
+    KeWaitForSingleObject(&DeviceExtension->MixerGraphLock, Executive, KernelMode, FALSE, NULL);
+    DPRINT1("MIXDBG graph %p release refs %ld\n", Graph, Graph->References);
+    if (InterlockedDecrement(&Graph->References) == 0)
+        RemoveEntryList(&Graph->Entry);
+    else
+        Graph = NULL;
+    KeReleaseMutex(&DeviceExtension->MixerGraphLock, FALSE);
+
+    if (Graph)
+        CloseMixerGraph(Graph);
+}
+
+/* Give the client a kmixer pin feeding the shared device pin */
+static
+NTSTATUS
+CreateMixedPin(
+    IN PKSAUDIO_DEVICE_ENTRY DeviceEntry,
+    IN PKSPIN_CONNECT Connect,
+    IN PDISPATCH_CONTEXT DispatchContext,
+    IN PSYSAUDIODEVEXT DeviceExtension)
+{
+    PMIXER_GRAPH Graph = NULL;
+    PLIST_ENTRY Entry;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG PinId = Connect->PinId;
+
+    KeWaitForSingleObject(&DeviceExtension->MixerGraphLock, Executive, KernelMode, FALSE, NULL);
+    for (Entry = DeviceExtension->MixerGraphList.Flink; Entry != &DeviceExtension->MixerGraphList; Entry = Entry->Flink)
+    {
+        Graph = CONTAINING_RECORD(Entry, MIXER_GRAPH, Entry);
+        if (Graph->AudioEntry == DeviceEntry && Graph->PinId == PinId)
+        {
+            Graph->References++;
+            break;
+        }
+        Graph = NULL;
+    }
+    if (!Graph)
+    {
+        Status = OpenMixerGraph(DeviceEntry, Connect, &Graph);
+        if (NT_SUCCESS(Status))
+            InsertTailList(&DeviceExtension->MixerGraphList, &Graph->Entry);
+    }
+    KeReleaseMutex(&DeviceExtension->MixerGraphLock, FALSE);
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* the client's stream comes in on a sink pin in its own format */
+    Connect->PinId = 0;
+    Status = KsCreatePin(Graph->Mixer, Connect, GENERIC_READ | GENERIC_WRITE, &DispatchContext->Handle);
+    Connect->PinId = PinId;
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("kmixer takes no stream in this format: %x\n", Status);
+        ReleaseMixerGraph(DeviceExtension, Graph);
         return Status;
     }
 
-    ObDereferenceObject(FileObject);
-
-    *MixerPinHandle = PinHandle;
-     return Status;
+    DPRINT1("MIXDBG graph %p sink %p refs %ld\n", Graph, DispatchContext->Handle, Graph->References);
+    DispatchContext->Graph = Graph;
+    DispatchContext->PinId = PinId;
+    DispatchContext->AudioEntry = DeviceEntry;
+    return STATUS_SUCCESS;
 }
-
 
 NTSTATUS
 NTAPI
@@ -269,12 +423,14 @@ InstantiatePins(
 {
     NTSTATUS Status;
     HANDLE RealPinHandle;
-    PKSDATAFORMAT_WAVEFORMATEX InputFormat;
-    PKSDATAFORMAT_WAVEFORMATEX OutputFormat = NULL;
-    PKSPIN_CONNECT MixerPinConnect = NULL;
     KSPIN_CINSTANCES PinInstances;
 
     DPRINT("InstantiatePins entered\n");
+
+    DPRINT1("MIXDBG create pin %u mixed %u pid %p\n", Connect->PinId, IsMixedPin(DeviceEntry, Connect), PsGetCurrentProcessId());
+    /* several clients render to one device pin through kmixer, as on Windows */
+    if (IsMixedPin(DeviceEntry, Connect))
+        return CreateMixedPin(DeviceEntry, Connect, DispatchContext, DeviceExtension);
 
     /* query instance count */
     Status = GetPinInstanceCount(DeviceEntry, &PinInstances, Connect);
@@ -285,107 +441,25 @@ InstantiatePins(
     }
 
     /* can be the pin be instantiated */
-    if (PinInstances.PossibleCount == 0)
+    if (PinInstances.PossibleCount == 0 || PinInstances.CurrentCount == PinInstances.PossibleCount)
     {
-        /* caller wanted to open an instance-less pin */
         return STATUS_UNSUCCESSFUL;
     }
-
-    /* has the maximum instance count been exceeded */
-    if (PinInstances.CurrentCount == PinInstances.PossibleCount)
-    {
-        /* FIXME pin already exists
-         * and kmixer infrastructure is not implemented
-         */
-        return STATUS_UNSUCCESSFUL;
-    }
-
-    /* Fetch input format */
-    InputFormat = (PKSDATAFORMAT_WAVEFORMATEX)(Connect + 1);
 
     /* Let's try to create the audio irp pin */
     Status = KsCreatePin(DeviceEntry->Handle, Connect, GENERIC_READ | GENERIC_WRITE, &RealPinHandle);
-
     if (!NT_SUCCESS(Status))
     {
-        /* FIXME disable kmixer
-         */
         return STATUS_UNSUCCESSFUL;
     }
-#if 0
-    if (!NT_SUCCESS(Status))
-    {
-        /* the audio irp pin didnt accept the input format
-         * let's compute a compatible format
-         */
-        MixerPinConnect = AllocateItem(NonPagedPool, sizeof(KSPIN_CONNECT) + sizeof(KSDATAFORMAT_WAVEFORMATEX));
-        if (!MixerPinConnect)
-        {
-            /* not enough memory */
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-
-        /* Zero pin connect */
-        RtlZeroMemory(MixerPinConnect, sizeof(KSPIN_CONNECT) + sizeof(KSDATAFORMAT_WAVEFORMATEX));
-
-        /* Copy initial connect details */
-        RtlMoveMemory(MixerPinConnect, Connect, sizeof(KSPIN_CONNECT));
-
-
-        OutputFormat = (PKSDATAFORMAT_WAVEFORMATEX)(MixerPinConnect + 1);
-
-        Status = ComputeCompatibleFormat(DeviceEntry, Connect->PinId, InputFormat, OutputFormat);
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("ComputeCompatibleFormat failed with %x\n", Status);
-            FreeItem(MixerPinConnect);
-            return Status;
-        }
-
-        /* Retry with Mixer format */
-        Status = KsCreatePin(DeviceEntry->Handle, MixerPinConnect, GENERIC_READ | GENERIC_WRITE, &RealPinHandle);
-        if (!NT_SUCCESS(Status))
-        {
-           /* This should not fail */
-            DPRINT1("KsCreatePin failed with %x\n", Status);
-            DPRINT1(" InputFormat: SampleRate %u Bits %u Channels %u\n", InputFormat->WaveFormatEx.nSamplesPerSec, InputFormat->WaveFormatEx.wBitsPerSample, InputFormat->WaveFormatEx.nChannels);
-            DPRINT1("OutputFormat: SampleRate %u Bits %u Channels %u\n", OutputFormat->WaveFormatEx.nSamplesPerSec, OutputFormat->WaveFormatEx.wBitsPerSample, OutputFormat->WaveFormatEx.nChannels);
-
-            FreeItem(MixerPinConnect);
-            return Status;
-        }
-    }
-#endif
-
-    //DeviceEntry->Pins[Connect->PinId].References = 0;
 
     /* initialize dispatch context */
     DispatchContext->Handle = RealPinHandle;
     DispatchContext->PinId = Connect->PinId;
     DispatchContext->AudioEntry = DeviceEntry;
 
-
     DPRINT("RealPinHandle %p\n", RealPinHandle);
-
-    /* Do we need to transform the audio stream */
-    if (OutputFormat != NULL)
-    {
-        /* Now create the mixer pin */
-        Status = CreateMixerPinAndSetFormat(DeviceExtension->KMixerHandle,
-                                            MixerPinConnect,
-                                            (PKSDATAFORMAT)InputFormat,
-                                            (PKSDATAFORMAT)OutputFormat,
-                                            &DispatchContext->hMixerPin);
-
-        /* check for success */
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("Failed to create Mixer Pin with %x\n", Status);
-            FreeItem(MixerPinConnect);
-        }
-    }
-    /* done */
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -499,6 +573,7 @@ DispatchCreateSysAudioPin(
 
     /* now instantiate the pins */
     Status = InstantiatePins(DeviceEntry, Connect, DispatchContext, (PSYSAUDIODEVEXT)DeviceObject->DeviceExtension);
+    FreeItem(Connect);
     if (!NT_SUCCESS(Status))
     {
         /* failed */
