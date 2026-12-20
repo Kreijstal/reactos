@@ -757,7 +757,6 @@ Sink_fnClose(
     LIST_ENTRY Cancelled;
     KIRQL OldLevel;
 
-    DPRINT1("MIXDBG sink close %p\n", Sink);
     InitializeListHead(&Cancelled);
     KeAcquireSpinLock(&Sink->Filter->Lock, &OldLevel);
     RemoveEntryList(&Sink->Entry);
@@ -800,7 +799,6 @@ Source_fnClose(
     ULONG Index;
     KIRQL OldLevel;
 
-    DPRINT1("MIXDBG source close %p\n", Source);
     InterlockedExchange(&Source->Stop, TRUE);
     KeSetEvent(&Source->Wake, IO_NO_INCREMENT, FALSE);
     KeWaitForSingleObject(Source->Thread, Executive, KernelMode, FALSE, NULL);
