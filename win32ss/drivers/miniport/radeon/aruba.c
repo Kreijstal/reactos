@@ -258,6 +258,9 @@ ArubaRelease(ARUBA_DMA *A, int ProbeOnly)
      * again by the time the failure was printed. */
     for (Settle = 0; Settle < 2000 && !ArubaIdle(A); ++Settle)
         DmaDelay();
+#ifndef RADEON_HOST_TEST
+    DbgPrint("radeonfb: Aruba DMA0 release: drain %lu polls, settle %lu polls\n", I, Settle);
+#endif
     if (Settle == 2000)
     {
         /* During activation the only possible outstanding writes target
