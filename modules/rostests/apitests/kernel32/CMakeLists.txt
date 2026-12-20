@@ -84,11 +84,16 @@ list(APPEND SOURCE
     UsbDiskQueue.c
     UsbDiskRemoval.c
     UsbDiskVerify.c
+    VirtualAlloc2.c
     WideCharToMultiByte.c
     Wow64Services.c
     WriteFile.c
     XState.c
 )
+
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    list(APPEND SOURCE PseudoConsole.c)
+endif()
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)

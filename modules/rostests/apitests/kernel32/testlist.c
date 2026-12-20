@@ -7,6 +7,9 @@ extern void func_CdRomMedia(void);
 extern void func_ConditionVariable(void);
 extern void func_ConsoleCP(void);
 extern void func_ConsoleCtrlHandler(void);
+#if DLL_EXPORT_VERSION >= 0x0A00
+extern void func_PseudoConsole(void);
+#endif
 extern void func_CreateProcess(void);
 extern void func_CreateProcessDos(void);
 extern void func_CreateProcessWow64(void);
@@ -81,6 +84,7 @@ extern void func_UsbDiskDescriptor(void);
 extern void func_UsbDiskQueue(void);
 extern void func_UsbDiskRemoval(void);
 extern void func_UsbDiskVerify(void);
+extern void func_VirtualAlloc2(void);
 extern void func_WideCharToMultiByte(void);
 extern void func_Wow64Services(void);
 extern void func_XState(void);
@@ -92,6 +96,9 @@ const struct test winetest_testlist[] =
     { "ConditionVariable",           func_ConditionVariable },
     { "ConsoleCP",                   func_ConsoleCP },
     { "ConsoleCtrlHandler",          func_ConsoleCtrlHandler },
+#if DLL_EXPORT_VERSION >= 0x0A00
+    { "PseudoConsole",               func_PseudoConsole },
+#endif
     { "CreateProcess",               func_CreateProcess },
     { "CreateProcessDos",            func_CreateProcessDos },
     { "CreateProcessWow64",          func_CreateProcessWow64 },
@@ -166,6 +173,7 @@ const struct test winetest_testlist[] =
     { "UsbDiskQueue",                func_UsbDiskQueue },
     { "UsbDiskRemoval",              func_UsbDiskRemoval },
     { "UsbDiskVerify",               func_UsbDiskVerify },
+    { "VirtualAlloc2",               func_VirtualAlloc2 },
     { "WideCharToMultiByte",         func_WideCharToMultiByte },
     { "Wow64Services",               func_Wow64Services },
     { "XState",                      func_XState },
