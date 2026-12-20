@@ -300,6 +300,11 @@ TestUdpChain(void)
     PUCHAR SendRegion = NULL, ReceiveRegion = NULL;
     PMDL SendChain = NULL, ReceiveChain = NULL;
     PIRP SendIrp = NULL, ReceiveIrp = NULL;
+    PIRP NextIrp = NULL;
+    PMDL NextMdl = NULL;
+    KEVENT NextEvent;
+    TA_IP_ADDRESS NextAddress;
+    TDI_CONNECTION_INFORMATION NextInfo = {0}, NextReturn = {0};
     KEVENT SendEvent, ReceiveEvent;
     TA_IP_ADDRESS ReceiverAddress, FromAddress;
     TDI_CONNECTION_INFORMATION SendInfo, ReceiveInfo, ReturnInfo;
@@ -325,6 +330,18 @@ TestUdpChain(void)
         ok(0, "Out of memory\n");
         goto Cleanup;
     }
+
+    /* A second reader waits on the same address. Give it its own buffer
+     * in the unused tail of the receive region. */
+    NextIrp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
+    NextMdl = IoAllocateMdl(ReceiveRegion + REGION_SIZE - DATA_LENGTH,
+                            DATA_LENGTH, FALSE, FALSE, NULL);
+    if (!NextIrp || !NextMdl)
+    {
+        ok(0, "Out of memory\n");
+        goto Cleanup;
+    }
+    MmBuildMdlForNonPagedPool(NextMdl);
 
     /* Round 0: a chain to a chain.  Round 1: a datagram larger than the
      * chain it is received into, which takes what fits. */
@@ -390,6 +407,17 @@ TestUdpChain(void)
             KeWaitForSingleObject(&ReceiveEvent, Executive, KernelMode, FALSE, NULL);
             goto Cleanup;
         }
+        if (Round == 0)
+        {
+            KeInitializeEvent(&NextEvent, NotificationEvent, FALSE);
+            NextReturn.RemoteAddressLength = sizeof(NextAddress);
+            NextReturn.RemoteAddress = &NextAddress;
+            TdiBuildReceiveDatagram(NextIrp, DeviceObject, ReceiverFile, NULL, NULL,
+                                    NextMdl, DATA_LENGTH, &NextInfo, &NextReturn, TDI_RECEIVE_NORMAL);
+            IoSetCompletionRoutine(NextIrp, IrpCompletionRoutine, &NextEvent, TRUE, TRUE, TRUE);
+            Status = IoCallDriver(DeviceObject, NextIrp);
+            ok_eq_hex(Status, STATUS_PENDING);
+        }
         FillAddress(&ReceiverAddress, TEST_MDL_CHAIN_UDP_RECEIVER_PORT);
         RtlZeroMemory(&SendInfo, sizeof(SendInfo));
         SendInfo.RemoteAddressLength = sizeof(ReceiverAddress);
@@ -412,6 +440,25 @@ TestUdpChain(void)
         CheckReceiveRegion(ReceiveRegion, SendPieces, Expected);
         ok(SendRegion[0] == 'A', "The send wrote its buffer\n");
 
+        if (Round == 0)
+        {
+            /* The first datagram must not satisfy both requests. Send a
+             * different payload and check which one the second reader got. */
+            ok(!KeReadStateEvent(&NextEvent), "One datagram completed two receives\n");
+            SendRegion[0] = 'Z';
+            KeClearEvent(&SendEvent);
+            IoReuseIrp(SendIrp, STATUS_SUCCESS);
+            TdiBuildSendDatagram(SendIrp, DeviceObject, SenderFile, NULL, NULL,
+                                 SendChain, DATA_LENGTH, &SendInfo);
+            IoSetCompletionRoutine(SendIrp, IrpCompletionRoutine, &SendEvent, TRUE, TRUE, TRUE);
+            Status = CallAndWait(DeviceObject, SendIrp, &SendEvent);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            Status = WaitForIrp(NextIrp, &NextEvent);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            ok_eq_ulong(NextIrp->IoStatus.Information, DATA_LENGTH);
+            ok(ReceiveRegion[REGION_SIZE - DATA_LENGTH] == 'Z', "Wrong datagram for second receive\n");
+        }
+
         ReceiveIrp->MdlAddress = NULL;
         IoFreeIrp(ReceiveIrp);
         ReceiveIrp = NULL;
@@ -425,6 +472,12 @@ TestUdpChain(void)
     }
 
 Cleanup:
+    if (NextIrp)
+    {
+        NextIrp->MdlAddress = NULL;
+        IoFreeIrp(NextIrp);
+    }
+    FreeChain(NextMdl);
     if (ReceiveIrp)
     {
         ReceiveIrp->MdlAddress = NULL;
@@ -465,7 +518,8 @@ TestTcpChain(void)
     TA_IP_ADDRESS ServerAddress, ReturnAddress;
     TDI_CONNECTION_INFORMATION RequestInfo, ReturnInfo;
 
-    Status = OpenAddress(L"\\Device\\Tcp", TEST_MDL_CHAIN_TCP_CLIENT_PORT, &AddressHandle, &AddressFile);
+    /* A previous run's connection can still be in TIME_WAIT. */
+    Status = OpenAddress(L"\\Device\\Tcp", 0, &AddressHandle, &AddressFile);
     ok_eq_hex(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
         return;

@@ -108,8 +108,7 @@ DGDeliverData(
 
     if (!IsListEmpty(&AddrFile->ReceiveQueue))
     {
-        PLIST_ENTRY CurrentEntry;
-        PDATAGRAM_RECEIVE_REQUEST Current = NULL;
+        PDATAGRAM_RECEIVE_REQUEST Current;
         PTA_IP_ADDRESS RTAIPAddress;
         static volatile LONG MatchCount = 0;
         LONG mc = InterlockedIncrement(&MatchCount);
@@ -120,63 +119,50 @@ DGDeliverData(
                      AddrFile->Address.Address.IPv4Address,
                      DstAddress->Address.IPv4Address);
 
-        /* Search receive request list to find a match */
-        CurrentEntry = AddrFile->ReceiveQueue.Flink;
-        while (CurrentEntry != &AddrFile->ReceiveQueue)
+        /* A datagram satisfies one pending receive on this address file.
+         * Completion can cancel or replace other requests while unlocked.
+         * Never resume a queue walk from a link saved across that call. */
+        if (DstPort != AddrFile->Port ||
+            (!AddrIsEqual(DstAddress, &AddrFile->Address) &&
+             !AddrIsUnspecified(&AddrFile->Address) &&
+             !AddrIsUnspecified(DstAddress)))
         {
-            Current = CONTAINING_RECORD(CurrentEntry, DATAGRAM_RECEIVE_REQUEST, ListEntry);
-            CurrentEntry = CurrentEntry->Flink;
-            if (DstPort == AddrFile->Port &&
-               (AddrIsEqual(DstAddress, &AddrFile->Address) ||
-                AddrIsUnspecified(&AddrFile->Address) ||
-                AddrIsUnspecified(DstAddress)))
-            {
-                if (mc <= 10)
-                    DPRINT("TCPIP-DG: delivering to matched recv request %p buf=%p sz=%lu\n",
-                             Current, Current->Buffer, Current->BufferSize);
-
-                /* Remove the request from the queue */
-                RemoveEntryList(&Current->ListEntry);
-
-                TI_DbgPrint(MAX_TRACE, ("Suitable receive request found.\n"));
-
-                TI_DbgPrint(MAX_TRACE,
-                           ("Target Buffer: %x, Source Buffer: %x, Size %d\n",
-                            Current->Buffer, DataBuffer, DataSize));
-
-                /* Copy the data into the chain provided by the user, all of
-                 * it: BufferSize is no more than the chain holds */
-                BytesTaken = CopyBufferToBufferChain(Current->Buffer, 0, DataBuffer,
-                                                     MIN(Current->BufferSize, DataSize));
-                ASSERT(BytesTaken == MIN(Current->BufferSize, DataSize));
-
-                RTAIPAddress = (PTA_IP_ADDRESS)Current->ReturnInfo->RemoteAddress;
-                RTAIPAddress->TAAddressCount = 1;
-                RTAIPAddress->Address->AddressType = TDI_ADDRESS_TYPE_IP;
-                RTAIPAddress->Address->AddressLength = TDI_ADDRESS_LENGTH_IP;
-                RTAIPAddress->Address->Address->sin_port = SrcPort;
-                RTAIPAddress->Address->Address->in_addr = SrcAddress->Address.IPv4Address;
-                RtlZeroMemory(RTAIPAddress->Address->Address->sin_zero, 8);
-
-                TI_DbgPrint(MAX_TRACE, ("(A: %08x) Addr %08x Port %04x\n",
-                            RTAIPAddress,
-                            SrcAddress->Address.IPv4Address, SrcPort));
-
-                ReferenceObject(AddrFile);
-                UnlockObject(AddrFile);
-
-                /* Complete the receive request */
-                if (Current->BufferSize < DataSize)
-                    Current->Complete(Current->Context, STATUS_BUFFER_OVERFLOW, Current->BufferSize);
-                else
-                    Current->Complete(Current->Context, STATUS_SUCCESS, DataSize);
-
-                LockObject(AddrFile);
-                DereferenceObject(AddrFile);
-            }
+            UnlockObject(AddrFile);
+            return;
         }
 
+        Current = CONTAINING_RECORD(RemoveHeadList(&AddrFile->ReceiveQueue),
+                                    DATAGRAM_RECEIVE_REQUEST, ListEntry);
         UnlockObject(AddrFile);
+
+        TI_DbgPrint(MAX_TRACE, ("Suitable receive request found.\n"));
+
+        TI_DbgPrint(MAX_TRACE,
+                   ("Target Buffer: %x, Source Buffer: %x, Size %d\n",
+                    Current->Buffer, DataBuffer, DataSize));
+
+        /* Copy the data into the chain provided by the user, all of
+         * it: BufferSize is no more than the chain holds */
+        BytesTaken = CopyBufferToBufferChain(Current->Buffer, 0, DataBuffer,
+                                             MIN(Current->BufferSize, DataSize));
+        ASSERT(BytesTaken == MIN(Current->BufferSize, DataSize));
+
+        RTAIPAddress = (PTA_IP_ADDRESS)Current->ReturnInfo->RemoteAddress;
+        RTAIPAddress->TAAddressCount = 1;
+        RTAIPAddress->Address->AddressType = TDI_ADDRESS_TYPE_IP;
+        RTAIPAddress->Address->AddressLength = TDI_ADDRESS_LENGTH_IP;
+        RTAIPAddress->Address->Address->sin_port = SrcPort;
+        RTAIPAddress->Address->Address->in_addr = SrcAddress->Address.IPv4Address;
+        RtlZeroMemory(RTAIPAddress->Address->Address->sin_zero, 8);
+
+        TI_DbgPrint(MAX_TRACE, ("(A: %08x) Addr %08x Port %04x\n",
+                    RTAIPAddress,
+                    SrcAddress->Address.IPv4Address, SrcPort));
+
+        if (Current->BufferSize < DataSize)
+            Current->Complete(Current->Context, STATUS_BUFFER_OVERFLOW, Current->BufferSize);
+        else
+            Current->Complete(Current->Context, STATUS_SUCCESS, DataSize);
     }
     else if (AddrFile->RegisteredReceiveDatagramHandler)
     {
