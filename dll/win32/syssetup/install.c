@@ -48,6 +48,55 @@ LiveTempFormatCallback(CALLBACKCOMMAND Command, ULONG Modifier, PVOID Argument)
     return TRUE;
 }
 
+/* The live system's default profile is also its interactive profile. Copy
+ * the template before publishing the new path so userenv and applications
+ * that use USERPROFILE see the same writable tree as the shell. */
+static BOOL
+CreateLiveUserProfile(VOID)
+{
+    static const WCHAR ProfilePath[] = L"R:\\Users\\Default";
+    static const WCHAR DesktopPath[] = L"R:\\Users\\Default\\Desktop";
+    static const WCHAR DocumentsPath[] = L"R:\\Users\\Default\\Documents";
+    WCHAR Source[MAX_PATH];
+    DWORD Length = ARRAYSIZE(Source);
+    HKEY Key;
+    LONG Error;
+
+    if (!GetDefaultUserProfileDirectoryW(Source, &Length) ||
+        !CreateDirectoryW(L"R:\\Users", NULL) ||
+        !CreateDirectoryW(ProfilePath, NULL) ||
+        !CopyProfileDirectoryW(Source, ProfilePath, 0) ||
+        (!CreateDirectoryW(DesktopPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) ||
+        (!CreateDirectoryW(DocumentsPath, NULL) && GetLastError() != ERROR_ALREADY_EXISTS))
+    {
+        return FALSE;
+    }
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList",
+                          0, KEY_SET_VALUE, &Key);
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+    Error = RegSetValueExW(Key, L"Default", 0, REG_EXPAND_SZ,
+                           (const BYTE *)ProfilePath, sizeof(ProfilePath));
+    RegCloseKey(Key);
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+
+    SetEnvironmentVariableW(L"USERPROFILE", ProfilePath);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
+                      0, KEY_SET_VALUE, &Key) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(Key, L"Desktop", 0, REG_EXPAND_SZ,
+                       (const BYTE *)DesktopPath, sizeof(DesktopPath));
+        RegSetValueExW(Key, L"Personal", 0, REG_EXPAND_SZ,
+                       (const BYTE *)DocumentsPath, sizeof(DocumentsPath));
+        RegCloseKey(Key);
+    }
+    return TRUE;
+}
+
 static BOOL
 CreateLiveTempRamDisk(VOID)
 {
@@ -62,7 +111,6 @@ CreateLiveTempRamDisk(VOID)
     HKEY hKey;
     DWORD Attempts;
     const WCHAR TempPath[] = L"R:\\Temp";
-    const WCHAR DesktopPath[] = L"R:\\Users\\Default\\Desktop";
 
     RtlInitUnicodeString(&DeviceName, L"\\Device\\Ramdisk");
     InitializeObjectAttributes(&ObjectAttributes, &DeviceName,
@@ -134,24 +182,8 @@ CreateLiveTempRamDisk(VOID)
         DPRINT1("Cannot create the LiveCD event log directory (Error %lu)\n", GetLastError());
     }
 
-    /* The desktop of the LiveCD user is an empty folder on the read-only
-     * boot medium (the shared items are in the Public desktop): like the
-     * writable X: drive of Windows PE, keep it on the RAM disk instead,
-     * so that files and shortcuts can be put on the desktop. */
-    if (CreateDirectoryW(L"R:\\Users", NULL) &&
-        CreateDirectoryW(L"R:\\Users\\Default", NULL) &&
-        CreateDirectoryW(DesktopPath, NULL) &&
-        RegOpenKeyExW(HKEY_CURRENT_USER,
-                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
-                      0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
-    {
-        RegSetValueExW(hKey, L"Desktop", 0, REG_EXPAND_SZ, (const BYTE*)DesktopPath, sizeof(DesktopPath));
-        RegCloseKey(hKey);
-    }
-    else
-    {
-        DPRINT1("LiveCD desktop stays read-only (Error %lu)\n", GetLastError());
-    }
+    if (!CreateLiveUserProfile())
+        DPRINT1("Cannot create the writable LiveCD user profile\n");
     return TRUE;
 }
 
