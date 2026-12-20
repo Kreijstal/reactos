@@ -8,6 +8,7 @@
  */
 
 #include <win32k.h>
+#include <ntglass.h>
 
 DBG_DEFAULT_CHANNEL(UserMisc);
 
@@ -831,6 +832,9 @@ NtUserCallHwndParam(
 
     switch (Routine)
     {
+        case HWNDPARAM_ROUTINE_ROS_SETGLASS:
+            return UserSetGlass(hWnd, (PVOID)Param);
+
         case HWNDPARAM_ROUTINE_KILLSYSTEMTIMER:
         {
             DWORD ret;

@@ -3,6 +3,11 @@
 extern ATOM AtomMessage;
 extern ATOM AtomWndObj; /* WNDOBJ list */
 extern ATOM AtomLayer;
+extern ATOM AtomGlass;
+BOOL FASTCALL UserSetGlass(HWND hwnd, PVOID Info);
+VOID FASTCALL UserDiscardGlass(PWND Window, BOOL Destroy);
+BOOL FASTCALL UserBeginGlass(PWND Window, HDC hdc);
+VOID FASTCALL UserEndGlass(PWND Window, HDC hdc);
 extern ATOM AtomFlashWndState;
 extern BOOL g_bWindowSnapEnabled;
 

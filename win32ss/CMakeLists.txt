@@ -132,6 +132,7 @@ list(APPEND SOURCE
     user/ntuser/ghost.c
     user/ntuser/guicheck.c
     user/ntuser/hook.c
+    user/ntuser/glass.c
     user/ntuser/hotkey.c
     user/ntuser/ime.c
     user/ntuser/input.c

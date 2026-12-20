@@ -37,6 +37,22 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
 
+#ifdef __REACTOS__
+#include <ntglass.h>
+
+DWORD NTAPI NtUserCallHwndParam(HWND, DWORD_PTR, DWORD);
+
+static HRESULT set_glass(HWND hwnd, const ROS_GLASS_INFO *info)
+{
+    if (!NtUserCallHwndParam(hwnd, (DWORD_PTR)info, HWNDPARAM_ROUTINE_ROS_SETGLASS))
+    {
+        DWORD error = GetLastError();
+        return error ? HRESULT_FROM_WIN32(error) : E_FAIL;
+    }
+    return S_OK;
+}
+#endif
+
 
 /**********************************************************************
  *           DwmIsCompositionEnabled         (DWMAPI.@)
@@ -107,9 +123,22 @@ HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
  */
 HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
 {
+#ifdef __REACTOS__
+    ROS_GLASS_INFO info = {0};
+
+    if (!margins)
+        return E_INVALIDARG;
+    info.Flags = ROS_GLASS_FRAME;
+    info.Left = margins->cxLeftWidth;
+    info.Right = margins->cxRightWidth;
+    info.Top = margins->cyTopHeight;
+    info.Bottom = margins->cyBottomHeight;
+    return set_glass(hwnd, &info);
+#else
     FIXME("(%p, %p) stub\n", hwnd, margins);
 
     return S_OK;
+#endif
 }
 
 /**********************************************************************
@@ -213,9 +242,26 @@ HRESULT WINAPI DwmGetGraphicsStreamTransformHint(UINT uIndex, MilMatrix3x2D *pTr
  */
 HRESULT WINAPI DwmEnableBlurBehindWindow(HWND hWnd, const DWM_BLURBEHIND *pBlurBuf)
 {
+#ifdef __REACTOS__
+    ROS_GLASS_INFO info = {0};
+
+    if (!pBlurBuf || (pBlurBuf->dwFlags & ~(DWM_BB_ENABLE | DWM_BB_BLURREGION |
+                                            DWM_BB_TRANSITIONONMAXIMIZED)))
+        return E_INVALIDARG;
+
+    info.Flags = pBlurBuf->dwFlags;
+    if (info.Flags & DWM_BB_ENABLE)
+        info.Enable = pBlurBuf->fEnable;
+    if (info.Flags & DWM_BB_BLURREGION)
+        info.Region = HandleToUlong(pBlurBuf->hRgnBlur);
+    if (info.Flags & DWM_BB_TRANSITIONONMAXIMIZED)
+        info.Transition = pBlurBuf->fTransitionOnMaximized;
+    return set_glass(hWnd, &info);
+#else
     FIXME("%p %p\n", hWnd, pBlurBuf);
 
     return E_NOTIMPL;
+#endif
 }
 
 /**********************************************************************

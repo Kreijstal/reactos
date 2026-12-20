@@ -109,6 +109,7 @@ DceAllocDCE(PWND Window OPTIONAL, DCE_TYPE Type)
   pDce->hrgnClipPublic = NULL;
   pDce->hrgnSavedVis = NULL;
   pDce->ppiOwner = NULL;
+  pDce->Glass = FALSE;
 
   InsertTailList(&LEDce, &pDce->List);
 
@@ -319,6 +320,12 @@ DceReleaseDC(DCE* dce, BOOL EndPaint)
    if (DCX_DCEBUSY != (dce->DCXFlags & (DCX_INDESTROY | DCX_DCEEMPTY | DCX_DCEBUSY)))
    {
       return 0;
+   }
+
+   if (dce->Glass)
+   {
+      UserEndGlass(dce->pwndOrg, dce->hDC);
+      dce->Glass = FALSE;
    }
 
    /* BeginPaint temporarily intersects the visible region with the update
@@ -672,6 +679,10 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
       Dce->ptiOwner = NULL;
       Dce->ppiOwner = ppi;
    }
+
+   if (Wnd && (Wnd->ExStyle2 & WS_EX2_LAYEREDFORDWM) &&
+       (Flags & (DCX_CACHE | DCX_WINDOW | DCX_PARENTCLIP)) == DCX_CACHE)
+       Dce->Glass = UserBeginGlass(Wnd, Dce->hDC);
 
    return(Dce->hDC);
 }
