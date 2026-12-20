@@ -572,6 +572,9 @@ ConDllInitialize(IN ULONG Reason,
     PRTL_USER_PROCESS_PARAMETERS Parameters = NtCurrentPeb()->ProcessParameters;
     BOOLEAN InServerProcess = FALSE;
     CONSRV_API_CONNECTINFO ConnectInfo;
+#if DLL_EXPORT_VERSION >= 0x0A00
+    HANDLE PtyReference = NULL;
+#endif
 
     if (Reason != DLL_PROCESS_ATTACH)
     {
@@ -620,6 +623,16 @@ ConDllInitialize(IN ULONG Reason,
     /*
      * Handle the special flags given to us by BasePushProcessParameters.
      */
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (Parameters->ConsoleHandle == HANDLE_PSEUDOCONSOLE)
+    {
+        PtyReference = ULongToHandle(Parameters->ConsoleFlags & ~1u);
+        Parameters->ConsoleFlags &= 1;
+        Parameters->ConsoleHandle = NULL;
+        ConnectInfo.IsConsoleApp = FALSE;
+    }
+    else
+#endif
     if (Parameters->ConsoleHandle == HANDLE_DETACHED_PROCESS)
     {
         /* No console to create */
@@ -738,9 +751,23 @@ ConDllInitialize(IN ULONG Reason,
                         &ConnectInfo,
                         &InServerProcess))
     {
+#if DLL_EXPORT_VERSION >= 0x0A00
+        if (PtyReference) NtClose(PtyReference);
+#endif
         // DPRINT1("Failed to connect to the Console Server (Status %lx)\n", Status);
         return FALSE;
     }
+
+#if DLL_EXPORT_VERSION >= 0x0A00
+    /* Attach through CSRSS only after the client connection exists. */
+    if (PtyReference)
+    {
+        DWORD Host = BasepGetPtyHost(PtyReference);
+        BOOL Attached = Host && !InServerProcess && AttachConsole(Host);
+        NtClose(PtyReference);
+        return Attached != FALSE;
+    }
+#endif
 
     /* If we are not doing server-to-server init and if this is a console app... */
     if (!InServerProcess && ConnectInfo.IsConsoleApp)

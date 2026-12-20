@@ -38,6 +38,12 @@ if(ARCH STREQUAL "amd64" AND _WINKD_ AND DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00
 else()
     set(KDNET_SETUP_LINE "; kdnet.dll is available in AMD64 NT10 WinKD builds")
 endif()
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    # ConDrv is shipped outside reactos.cab. Setup must copy it explicitly.
+    set(CONDRV_SETUP_LINE "condrv.sys   = 1,,,,,,,4,,,,1,4")
+else()
+    set(CONDRV_SETUP_LINE "")
+endif()
 if(_WINKD_ AND (ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64"))
     set(KDUSB_SETUP_LINE "kdusb.dll    = 1,,,,,,,2,,,,1,2")
 else()
@@ -57,6 +63,10 @@ add_registry_inf(
     hivesft.inf
     hivesys.inf
     hivebcd.inf)
+
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    add_registry_inf(condrv.inf)
+endif()
 
 # hivesys_<arch>.inf is added by create_registry_hives, after every other
 # registry INF, so the architecture's overrides are not undone by them

@@ -1,0 +1,9 @@
+[Version]
+Signature = "$Windows NT$"
+
+[AddReg]
+; Headless consoles (Windows 10 and later)
+HKLM,"SYSTEM\CurrentControlSet\Services\ConDrv","Type",0x00010001,1
+HKLM,"SYSTEM\CurrentControlSet\Services\ConDrv","Start",0x00010001,1
+HKLM,"SYSTEM\CurrentControlSet\Services\ConDrv","ErrorControl",0x00010001,1
+HKLM,"SYSTEM\CurrentControlSet\Services\ConDrv","ImagePath",0x00020000,"system32\drivers\condrv.sys"
