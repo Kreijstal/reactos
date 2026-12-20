@@ -3944,6 +3944,25 @@ NtFlushInstructionCache(_In_ HANDLE ProcessHandle,
     return STATUS_SUCCESS;
 }
 
+/*
+ * PAGE_TARGETS_INVALID (allocate) and PAGE_TARGETS_NO_UPDATE (protect)
+ * are the same bit. They describe the CFG call target bitmap, not PTE
+ * access rights. ReactOS processes currently run without CFG, so there is
+ * no bitmap to update. Leave invalid combinations for the normal checks.
+ */
+static ULONG
+MiPageAccessProtection(ULONG Protect)
+{
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+    if (Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                   PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))
+    {
+        Protect &= ~PAGE_TARGETS_INVALID;
+    }
+#endif
+    return Protect;
+}
+
 NTSTATUS
 NTAPI
 NtProtectVirtualMemory(IN HANDLE ProcessHandle,
@@ -3967,6 +3986,7 @@ NtProtectVirtualMemory(IN HANDLE ProcessHandle,
     //
     // Check for valid protection flags
     //
+    NewAccessProtection = MiPageAccessProtection(NewAccessProtection);
     Protection = NewAccessProtection & ~(PAGE_GUARD|PAGE_NOCACHE);
     if (Protection != PAGE_NOACCESS &&
         Protection != PAGE_READONLY &&
@@ -5648,6 +5668,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     }
 
     /* Calculate the protection mask and make sure it's valid */
+    Protect = MiPageAccessProtection(Protect);
     ProtectionMask = MiMakeProtectionMask(Protect);
     if (ProtectionMask == MM_INVALID_PROTECTION)
     {

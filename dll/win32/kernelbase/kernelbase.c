@@ -15,6 +15,7 @@
 
 #define NTOS_MODE_USER
 #include <ndk/kefuncs.h>
+#include <ndk/mmfuncs.h>
 #include <ndk/rtlfuncs.h>
 
 NTSYSAPI NTSTATUS WINAPI RtlWow64GetProcessMachines(HANDLE Process,
@@ -99,29 +100,46 @@ BOOL WINAPI IsWow64Process2(HANDLE Process, USHORT *ProcessMachine,
 /*
  * @implemented
  *
- * Cygwin uses VirtualAlloc2 only when wincap.has_extended_mem_api() is true,
- * which it is not for the major-version-6 caps profile that ReactOS reports.
- * msys-2.0.dll uses the same probe but degrades to plain VirtualAlloc when
- * the extended path returns NULL.  Forwarding to VirtualAllocEx without
- * honoring the MEM_EXTENDED_PARAMETER list is therefore both correct (the
- * documented behaviour when the parameters are unsupported) and sufficient
- * for the runtimes in question.
+ * The memory manager must apply address limits and alignment while it
+ * searches for the free range. A misaligned success breaks callers that
+ * use the low bits of the reservation address for pointer compression.
  */
 LPVOID WINAPI VirtualAlloc2(HANDLE Process,
                             PVOID BaseAddress,
                             SIZE_T Size,
                             ULONG AllocationType,
                             ULONG PageProtection,
-                            PVOID /* MEM_EXTENDED_PARAMETER* */ ExtendedParameters,
+                            PMEM_EXTENDED_PARAMETER ExtendedParameters,
                             ULONG ParameterCount)
 {
-    (void)ExtendedParameters;
-    (void)ParameterCount;
+#if DLL_EXPORT_VERSION >= 0xA00
+    NTSTATUS Status;
+#endif
 
     if (Process == NULL)
         Process = GetCurrentProcess();
 
+#if DLL_EXPORT_VERSION >= 0xA00
+    Status = NtAllocateVirtualMemoryEx(Process, &BaseAddress, &Size,
+                                       AllocationType, PageProtection,
+                                       ExtendedParameters, ParameterCount);
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastError(RtlNtStatusToDosError(Status));
+        return NULL;
+    }
+
+    return BaseAddress;
+#else
+    UNREFERENCED_PARAMETER(ExtendedParameters);
+    if (ParameterCount)
+    {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return NULL;
+    }
+
     return VirtualAllocEx(Process, BaseAddress, Size, AllocationType, PageProtection);
+#endif
 }
 
 /*
