@@ -305,8 +305,6 @@ OpenMixerGraph(
         Format->WaveFormatEx.nAvgBytesPerSec = Rates[Index] * 4;
         Format->DataFormat.SampleSize = 4;
         Status = KsCreatePin(DeviceEntry->Handle, Connect, GENERIC_READ | GENERIC_WRITE, &Graph->DevicePin);
-        { KSPIN_CINSTANCES I = {0}; GetPinInstanceCount(DeviceEntry, &I, Connect);
-          DPRINT1("MIXDBG rate %u status %x inst %u/%u iface %x medium %x prio %x\n", Rates[Index], Status, I.CurrentCount, I.PossibleCount, Connect->Interface.Id, Connect->Medium.Id, Connect->Priority.PriorityClass); }
     }
     if (!NT_SUCCESS(Status))
     {
@@ -332,7 +330,6 @@ OpenMixerGraph(
     }
 
     FreeItem(Connect);
-    DPRINT1("MIXDBG graph %p opened pin %u rate %u\n", Graph, Graph->PinId, Format->WaveFormatEx.nSamplesPerSec);
     *Result = Graph;
     return STATUS_SUCCESS;
 
@@ -348,7 +345,6 @@ ReleaseMixerGraph(
     IN PMIXER_GRAPH Graph)
 {
     KeWaitForSingleObject(&DeviceExtension->MixerGraphLock, Executive, KernelMode, FALSE, NULL);
-    DPRINT1("MIXDBG graph %p release refs %ld\n", Graph, Graph->References);
     if (InterlockedDecrement(&Graph->References) == 0)
         RemoveEntryList(&Graph->Entry);
     else
@@ -406,7 +402,6 @@ CreateMixedPin(
         return Status;
     }
 
-    DPRINT1("MIXDBG graph %p sink %p refs %ld\n", Graph, DispatchContext->Handle, Graph->References);
     DispatchContext->Graph = Graph;
     DispatchContext->PinId = PinId;
     DispatchContext->AudioEntry = DeviceEntry;
@@ -427,7 +422,6 @@ InstantiatePins(
 
     DPRINT("InstantiatePins entered\n");
 
-    DPRINT1("MIXDBG create pin %u mixed %u pid %p\n", Connect->PinId, IsMixedPin(DeviceEntry, Connect), PsGetCurrentProcessId());
     /* several clients render to one device pin through kmixer, as on Windows */
     if (IsMixedPin(DeviceEntry, Connect))
         return CreateMixedPin(DeviceEntry, Connect, DispatchContext, DeviceExtension);
