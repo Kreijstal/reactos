@@ -817,6 +817,9 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
                           IN LPSTARTUPINFOW StartupInfo,
                           IN DWORD CreationFlags,
                           IN BOOL InheritHandles,
+#if DLL_EXPORT_VERSION >= 0x0A00
+                          IN HANDLE PtyReference,
+#endif
                           IN ULONG ImageSubsystem,
                           IN PVOID AppCompatData,
                           IN ULONG AppCompatDataSize)
@@ -1029,6 +1032,21 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     }
 
     /* Use Special Flags for ConDllInitialize in Kernel32 */
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (PtyReference)
+    {
+        HANDLE RemoteReference;
+        Status = NtDuplicateObject(NtCurrentProcess(), PtyReference, ProcessHandle,
+                                   &RemoteReference, 0, 0, DUPLICATE_SAME_ACCESS);
+        if (!NT_SUCCESS(Status)) goto FailPath;
+        /* Pass only this reference to the child, even if ordinary handle
+         * inheritance is off. ConsoleFlags bit 0 is the process group flag. */
+        ProcessParameters->ConsoleHandle = WOW64_CAST_FROM_HANDLE(HANDLE_PSEUDOCONSOLE);
+        ProcessParameters->ConsoleFlags = HandleToULong(RemoteReference);
+        ProcessParameters->WindowFlags &= ~STARTF_USESTDHANDLES;
+    }
+    else
+#endif
     if (CreationFlags & DETACHED_PROCESS)
     {
         ProcessParameters->ConsoleHandle = WOW64_CAST_FROM_HANDLE(HANDLE_DETACHED_PROCESS);
@@ -1073,7 +1091,12 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
     if ((CreationFlags & CREATE_NEW_PROCESS_GROUP) &&
         (!(CreationFlags & CREATE_NEW_CONSOLE)))
     {
-        ProcessParameters->ConsoleFlags = 1;
+#if DLL_EXPORT_VERSION >= 0x0A00
+        if (PtyReference)
+            ProcessParameters->ConsoleFlags |= 1;
+        else
+#endif
+            ProcessParameters->ConsoleFlags = 1;
     }
 
     /* Check if there's a .local file present */
@@ -2574,6 +2597,9 @@ CreateProcessInternalW(IN HANDLE hUserToken,
     IO_STATUS_BLOCK IoStatusBlock;
     CLIENT_ID ClientId;
     ULONG NoWindow, StackSize, ErrorCode, Flags;
+#if DLL_EXPORT_VERSION >= 0x0A00
+    HANDLE PtyReference = NULL;
+#endif
     SIZE_T RegionSize;
     USHORT ImageMachine;
     ULONG ParameterFlags, PrivilegeValue, HardErrorMode, ErrorResponse;
@@ -4209,6 +4235,19 @@ StartScan:
         PHANDLE Parent = BasepFindProcThreadAttribute(((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList,
                                                       PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
                                                       &ValueSize);
+#if DLL_EXPORT_VERSION >= 0x0A00
+        PVOID Pty = BasepFindProcThreadAttribute(((LPSTARTUPINFOEXW)lpStartupInfo)->lpAttributeList,
+                                                 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, &ValueSize);
+        if (Pty)
+        {
+            PtyReference = BasepGetPtyReference(Pty);
+            if (!PtyReference)
+            {
+                Result = FALSE;
+                goto Quickie;
+            }
+        }
+#endif
         if (Parent)
         {
             ParentProcess = *Parent;
@@ -4539,6 +4578,9 @@ StartScan:
                                        &StartupInfo,
                                        dwCreationFlags | NoWindow,
                                        bInheritHandles,
+#if DLL_EXPORT_VERSION >= 0x0A00
+                                       PtyReference,
+#endif
                                        IsWowApp ? IMAGE_SUBSYSTEM_WINDOWS_GUI: 0,
                                        AppCompatData,
                                        AppCompatDataSize);
@@ -4555,6 +4597,9 @@ StartScan:
 
     /* Non-VDM console applications usually inherit handles unless specified */
     if (!(VdmBinaryType) &&
+#if DLL_EXPORT_VERSION >= 0x0A00
+        !PtyReference &&
+#endif
         !(bInheritHandles) &&
         !(StartupInfo.dwFlags & STARTF_USESTDHANDLES) &&
         !(dwCreationFlags & (CREATE_NO_WINDOW |
@@ -5271,6 +5316,10 @@ UpdateProcThreadAttribute(IN OUT LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList,
     }
 
     Error = BaseValidateProcThreadAttribute(Attribute, cbSize);
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (Attribute == PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE && !lpValue)
+        Error = ERROR_INVALID_PARAMETER;
+#endif
     if (Error != ERROR_SUCCESS)
     {
         SetLastError(Error);

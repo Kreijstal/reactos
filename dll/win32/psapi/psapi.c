@@ -950,6 +950,48 @@ GetModuleFileNameExW(HANDLE hProcess,
     DWORD Len;
     LDR_DATA_TABLE_ENTRY Module;
 
+#if DLL_EXPORT_VERSION >= 0x0A00
+    /* A console launcher queries the executable before the child has run
+     * LdrInitializeThunk. The image file is already known to the kernel,
+     * even if the child is suspended or we cannot read its address space. */
+    if (!hModule)
+    {
+        struct
+        {
+            UNICODE_STRING Name;
+            WCHAR Buffer[MAX_PATH];
+        } Local;
+        PUNICODE_STRING Name = &Local.Name;
+        NTSTATUS Status;
+        ULONG Required = 0;
+
+        if (!nSize || !lpFilename)
+        {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        Status = NtQueryInformationProcess(hProcess, ProcessImageFileNameWin32,
+                                           Name, sizeof(Local), &Required);
+        if (Status == STATUS_INFO_LENGTH_MISMATCH && Required > sizeof(Local))
+        {
+            Name = LocalAlloc(LMEM_FIXED, Required);
+            if (!Name) return 0;
+            Status = NtQueryInformationProcess(hProcess, ProcessImageFileNameWin32,
+                                               Name, Required, NULL);
+        }
+        Len = 0;
+        if (NT_SUCCESS(Status))
+        {
+            Len = Name->Length / sizeof(WCHAR);
+            RtlCopyMemory(lpFilename, Name->Buffer, min(Len, nSize - 1) * sizeof(WCHAR));
+            lpFilename[min(Len, nSize - 1)] = UNICODE_NULL;
+        }
+        if (Name != &Local.Name) LocalFree(Name);
+        if (!NT_SUCCESS(Status)) SetLastError(RtlNtStatusToDosError(Status));
+        return min(Len, nSize);
+    }
+#endif
+
     /* Get the matching module */
     if (!FindModule(hProcess, hModule, &Module))
     {

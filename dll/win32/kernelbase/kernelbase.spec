@@ -1,4 +1,7 @@
 @ stdcall QueryInterruptTime(ptr)
+@ stdcall -version=0xA00+ CreatePseudoConsole(long ptr ptr long ptr) kernel32.CreatePseudoConsole
+@ stdcall -version=0xA00+ ResizePseudoConsole(ptr long) kernel32.ResizePseudoConsole
+@ stdcall -version=0xA00+ ClosePseudoConsole(ptr) kernel32.ClosePseudoConsole
 @ stdcall QueryInterruptTimePrecise(ptr)
 @ stdcall QueryUnbiasedInterruptTime(ptr)
 @ stdcall QueryUnbiasedInterruptTimePrecise(ptr)

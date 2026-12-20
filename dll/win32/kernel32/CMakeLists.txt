@@ -126,6 +126,10 @@ elseif(ARCH STREQUAL "arm64")
         client/arm64/fiber.c)
 endif()
 
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    list(APPEND SOURCE client/console/pty.c)
+endif()
+
 add_asm_files(kernel32_asm ${ASM_SOURCE})
 add_library(kernel32 MODULE
     ${SOURCE}

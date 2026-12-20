@@ -13,6 +13,11 @@
 #define HANDLE_DETACHED_PROCESS     (HANDLE)-1
 #define HANDLE_CREATE_NEW_CONSOLE   (HANDLE)-2
 #define HANDLE_CREATE_NO_WINDOW     (HANDLE)-3
+#if DLL_EXPORT_VERSION >= 0x0A00
+#define HANDLE_PSEUDOCONSOLE        (HANDLE)-4
+HANDLE BasepGetPtyReference(PVOID Pty);
+DWORD BasepGetPtyHost(HANDLE Reference);
+#endif
 
 
 /* FUNCTION PROTOTYPES ********************************************************/

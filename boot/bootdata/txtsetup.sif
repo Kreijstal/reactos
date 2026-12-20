@@ -152,6 +152,7 @@ ntdll.dll    = 1,,,,,,,2,,,,1,2
 wmilib.sys   = 1,,,,,,,4,,,,1,4
 cng.sys      = 1,,,,,,,4,,,,1,4
 ksecdd.sys   = 1,,,,,,,4,,,,1,4
+@CONDRV_SETUP_LINE@
 mountmgr.sys = 1,,,,,,x,4,,,,1,4
 partmgr.sys  = 1,,,,,,x,4,,,,1,4
 wdfldr.sys   = 1,,,,,,,4,,,,1,4
