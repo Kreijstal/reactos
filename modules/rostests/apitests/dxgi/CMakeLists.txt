@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    multisample.c
     present.c
     warp.c)
 
