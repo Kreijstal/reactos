@@ -1,0 +1,811 @@
+softpipe: multisampling (2, 4 and 8 samples)
+
+softpipe had no multisample surfaces. It took the state tracker's "fake MSAA"
+path, so GL_MAX_SAMPLES was 1, and Direct3D on top of it (wined3d) reported no
+multisample quality levels at all. Feature level 10_1 requires 4x on RGBA8 and
+BGRA8 render targets, and ANGLE asks for none of its sample counts without
+D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET. Skia then finds no renderable
+RGBA8 and Chromium cannot make a surface.
+
+- A multisampled resource keeps the samples of a pixel in as many slices of
+  its image: slice layer * samples + sample. The tile caches map every slice,
+  and a quad addresses the slice of its sample.
+- setup rasterizes each primitive once per sample of the framebuffer, moved by
+  (0.5, 0.5) minus the sample position (the standard D3D/Vulkan patterns), into
+  that sample's slice. Shading is per sample. The sample mask is honoured, and
+  without multisample rasterization all samples take the pixel center.
+- Blits from or to multisampled resources run on the CPU: a resolve averages
+  the samples (integer formats, depth and stencil take sample 0), and a blit
+  between equal sample counts copies each sample. resource_copy_region and the
+  clears cover all samples.
+- TXF on a 2D_MSAA target fetches the sample from its slice, so
+  texture_multisample is real now and GL stays at 3.3.
+- get_sample_position returns the positions used.
+
+diff -ruN a/src/gallium/drivers/softpipe/sp_clear.c b/src/gallium/drivers/softpipe/sp_clear.c
+--- a/src/gallium/drivers/softpipe/sp_clear.c	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_clear.c	2026-12-19 17:04:50.547902662 +0100
+@@ -40,6 +40,7 @@
+ #include "sp_screen.h"
+ #include "sp_query.h"
+ #include "sp_tile_cache.h"
++#include "sp_surface.h"
+ 
+ 
+ /**
+@@ -79,7 +80,10 @@
+        util_format_is_depth_and_stencil(zsbuf->texture->format) &&
+        zs_buffers != PIPE_CLEAR_DEPTHSTENCIL) {
+       /* Clearing only depth or stencil in a combined depth-stencil buffer. */
+-      util_clear_depth_stencil(pipe, zsbuf, zs_buffers, depth, stencil,
++      struct pipe_surface samples;
++
++      util_clear_depth_stencil(pipe, sp_surface_samples(zsbuf, &samples),
++                               zs_buffers, depth, stencil,
+                                0, 0, zsbuf->width, zsbuf->height);
+    }
+    else if (zs_buffers) {
+diff -ruN a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
+--- a/src/gallium/drivers/softpipe/sp_context.c	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_context.c	2026-12-19 17:04:50.547902662 +0100
+@@ -53,6 +53,7 @@
+ #include "sp_screen.h"
+ #include "sp_tex_sample.h"
+ #include "sp_image.h"
++#include "sp_setup.h"
+ 
+ #include "nir.h"
+ 
+@@ -168,6 +169,15 @@
+ 
+ 
+ static void
++softpipe_get_sample_position(struct pipe_context *pipe,
++                             unsigned sample_count, unsigned sample_index,
++                             float *out_value)
++{
++   sp_get_sample_position(sample_count, sample_index, out_value);
++}
++
++
++static void
+ softpipe_render_condition(struct pipe_context *pipe,
+                           struct pipe_query *query,
+                           bool condition,
+@@ -231,6 +241,8 @@
+    softpipe->pipe.texture_barrier = softpipe_texture_barrier;
+    softpipe->pipe.memory_barrier = softpipe_memory_barrier;
+    softpipe->pipe.render_condition = softpipe_render_condition;
++   softpipe->pipe.get_sample_position = softpipe_get_sample_position;
++   softpipe->sample_mask = ~0u;
+    
+    /*
+     * Alloc caches for accessing drawing surfaces and textures.
+diff -ruN a/src/gallium/drivers/softpipe/sp_context.h b/src/gallium/drivers/softpipe/sp_context.h
+--- a/src/gallium/drivers/softpipe/sp_context.h	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_context.h	2026-12-19 16:58:08.798499625 +0100
+@@ -71,6 +71,7 @@
+    struct pipe_blend_color blend_color;
+    struct pipe_blend_color blend_color_clamped;
+    struct pipe_stencil_ref stencil_ref;
++   unsigned sample_mask;
+    struct pipe_clip_state clip;
+    struct pipe_resource *constants[PIPE_SHADER_TYPES][PIPE_MAX_CONSTANT_BUFFERS];
+    struct pipe_framebuffer_state framebuffer;
+diff -ruN a/src/gallium/drivers/softpipe/sp_screen.c b/src/gallium/drivers/softpipe/sp_screen.c
+--- a/src/gallium/drivers/softpipe/sp_screen.c	2026-12-19 17:05:31.893666352 +0100
++++ b/src/gallium/drivers/softpipe/sp_screen.c	2026-12-19 17:05:31.901666499 +0100
+@@ -169,8 +169,19 @@
+ 
+    format_desc = util_format_description(format);
+ 
+-   if (sample_count > 1)
+-      return false;
++   if (sample_count > 1) {
++      /* Multisampled surfaces are rendered to, resolved and fetched from
++       * (texture_multisample), not shown or used as images.
++       */
++      if (sample_count != 2 && sample_count != 4 && sample_count != 8)
++         return false;
++      if (target != PIPE_TEXTURE_2D && target != PIPE_TEXTURE_2D_ARRAY &&
++          target != PIPE_TEXTURE_RECT)
++         return false;
++      if (bind & (PIPE_BIND_SHADER_IMAGE | PIPE_BIND_DISPLAY_TARGET |
++                  PIPE_BIND_SCANOUT | PIPE_BIND_SHARED | PIPE_BIND_LINEAR))
++         return false;
++   }
+ 
+    if (bind & (PIPE_BIND_DISPLAY_TARGET |
+                PIPE_BIND_SCANOUT |
+@@ -322,7 +333,7 @@
+    caps->vs_window_space_position = true;
+    caps->fs_fine_derivative = true;
+    caps->sampler_view_target = true;
+-   caps->fake_sw_msaa = true;
++   caps->texture_multisample = true;
+    caps->min_texture_gather_offset = -32;
+    caps->max_texture_gather_offset = 31;
+    caps->draw_indirect = true;
+diff -ruN a/src/gallium/drivers/softpipe/sp_setup.c b/src/gallium/drivers/softpipe/sp_setup.c
+--- a/src/gallium/drivers/softpipe/sp_setup.c	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_setup.c	2026-12-19 17:09:53.449502386 +0100
+@@ -41,6 +41,7 @@
+ #include "draw/draw_context.h"
+ #include "pipe/p_shader_tokens.h"
+ #include "util/u_math.h"
++#include "util/u_framebuffer.h"
+ #include "util/u_memory.h"
+ 
+ 
+@@ -114,6 +115,18 @@
+ 
+    unsigned cull_face;		/* which faces cull */
+    unsigned nr_vertex_attrs;
++
++   /* Multisampling: each primitive is rasterized once per sample, moved so
++    * that the sample position falls on the pixel center, into its own slice
++    * of the surfaces (see sp_tile_cache_set_surface).
++    */
++   unsigned nr_samples;          /**< of the framebuffer, at least 1 */
++   unsigned sample;              /**< sample being rasterized */
++   unsigned sample_mask;         /**< samples to rasterize */
++   unsigned first_sample;        /**< first one of sample_mask */
++   float sample_shift[8][2];     /**< for up to 8 samples */
++   unsigned vertex_size;         /**< bytes */
++   float vcopy[3][PIPE_MAX_SHADER_OUTPUTS][4];
+ };
+ 
+ 
+@@ -743,11 +756,11 @@
+ /**
+  * Do setup for triangle rasterization, then render the triangle.
+  */
+-void
+-sp_setup_tri(struct setup_context *setup,
+-             const float (*v0)[4],
+-             const float (*v1)[4],
+-             const float (*v2)[4])
++static void
++setup_tri_sample(struct setup_context *setup,
++                 const float (*v0)[4],
++                 const float (*v1)[4],
++                 const float (*v2)[4])
+ {
+    float det;
+    uint layer = 0;
+@@ -789,7 +802,7 @@
+       layer = *(unsigned *)setup->vprovoke[setup->softpipe->layer_slot];
+       layer = MIN2(layer, setup->max_layer);
+    }
+-   setup->quad[0].input.layer = layer;
++   setup->quad[0].input.layer = layer * setup->nr_samples + setup->sample;
+ 
+    if (setup->softpipe->viewport_index_slot > 0) {
+       unsigned *udata = (unsigned*)v0[setup->softpipe->viewport_index_slot];
+@@ -814,7 +827,8 @@
+ 
+    flush_spans( setup );
+ 
+-   if (setup->softpipe->active_statistics_queries) {
++   if (setup->softpipe->active_statistics_queries &&
++       setup->sample == setup->first_sample) {
+       setup->softpipe->pipeline_statistics.c_primitives++;
+    }
+ 
+@@ -994,10 +1008,10 @@
+  * Single-pixel width, no stipple, etc.  We rely on the 'draw' module
+  * to handle stippling and wide lines.
+  */
+-void
+-sp_setup_line(struct setup_context *setup,
+-              const float (*v0)[4],
+-              const float (*v1)[4])
++static void
++setup_line_sample(struct setup_context *setup,
++                  const float (*v0)[4],
++                  const float (*v1)[4])
+ {
+    int x0 = (int) v0[0][0];
+    int x1 = (int) v1[0][0];
+@@ -1056,7 +1070,7 @@
+       layer = *(unsigned *)setup->vprovoke[setup->softpipe->layer_slot];
+       layer = MIN2(layer, setup->max_layer);
+    }
+-   setup->quad[0].input.layer = layer;
++   setup->quad[0].input.layer = layer * setup->nr_samples + setup->sample;
+ 
+    if (setup->softpipe->viewport_index_slot > 0) {
+       unsigned *udata = (unsigned*)setup->vprovoke[setup->softpipe->viewport_index_slot];
+@@ -1138,9 +1152,9 @@
+  * Round or square points...
+  * XXX could optimize a lot for 1-pixel points.
+  */
+-void
+-sp_setup_point(struct setup_context *setup,
+-               const float (*v0)[4])
++static void
++setup_point_sample(struct setup_context *setup,
++                   const float (*v0)[4])
+ {
+    struct softpipe_context *softpipe = setup->softpipe;
+    const struct tgsi_shader_info *fsInfo = &setup->softpipe->fs_variant->info;
+@@ -1173,7 +1187,7 @@
+       layer = *(unsigned *)v0[setup->softpipe->layer_slot];
+       layer = MIN2(layer, setup->max_layer);
+    }
+-   setup->quad[0].input.layer = layer;
++   setup->quad[0].input.layer = layer * setup->nr_samples + setup->sample;
+ 
+    if (setup->softpipe->viewport_index_slot > 0) {
+       unsigned *udata = (unsigned*)v0[setup->softpipe->viewport_index_slot];
+@@ -1359,6 +1373,79 @@
+ 
+ 
+ /**
++ * A copy of vertex v moved by the shift of the sample being rasterized.
++ */
++static const float (*
++shift_vertex(struct setup_context *setup, unsigned i, const float (*v)[4]))[4]
++{
++   float (*copy)[4] = setup->vcopy[i];
++
++   memcpy(copy, v, setup->vertex_size);
++   copy[0][0] += setup->sample_shift[setup->sample][0];
++   copy[0][1] += setup->sample_shift[setup->sample][1];
++   return (const float (*)[4])copy;
++}
++
++
++/**
++ * Rasterize a triangle into each sample of the framebuffer.
++ */
++void
++sp_setup_tri(struct setup_context *setup,
++             const float (*v0)[4],
++             const float (*v1)[4],
++             const float (*v2)[4])
++{
++   if (setup->nr_samples == 1) {
++      setup->sample = 0;
++      setup_tri_sample(setup, v0, v1, v2);
++   }
++   else {
++      for (setup->sample = 0; setup->sample < setup->nr_samples; setup->sample++) {
++         if (setup->sample_mask & (1u << setup->sample))
++            setup_tri_sample(setup, shift_vertex(setup, 0, v0),
++                             shift_vertex(setup, 1, v1),
++                             shift_vertex(setup, 2, v2));
++      }
++   }
++}
++
++
++void
++sp_setup_line(struct setup_context *setup,
++              const float (*v0)[4],
++              const float (*v1)[4])
++{
++   if (setup->nr_samples == 1) {
++      setup->sample = 0;
++      setup_line_sample(setup, v0, v1);
++      return;
++   }
++   for (setup->sample = 0; setup->sample < setup->nr_samples; setup->sample++) {
++      if (setup->sample_mask & (1u << setup->sample))
++         setup_line_sample(setup, shift_vertex(setup, 0, v0),
++                           shift_vertex(setup, 1, v1));
++   }
++}
++
++
++void
++sp_setup_point(struct setup_context *setup,
++               const float (*v0)[4])
++{
++   if (setup->nr_samples == 1) {
++      setup->sample = 0;
++      setup_point_sample(setup, v0);
++      return;
++   }
++   for (setup->sample = 0; setup->sample < setup->nr_samples; setup->sample++) {
++      if (setup->sample_mask & (1u << setup->sample))
++         setup_point_sample(setup, shift_vertex(setup, 0, v0));
++   }
++}
++
++
++/**
+  * Called by vbuf code just before we start buffering primitives.
+  */
+ void
+@@ -1401,6 +1488,25 @@
+ 
+    setup->max_layer = max_layer;
+ 
++   /* The sample at position p of a pixel is covered when the pixel center
++    * is, in the primitive moved by (0.5, 0.5) - p.  Without multisample
++    * rasterization every sample takes the coverage of the pixel center.
++    */
++   setup->nr_samples = util_framebuffer_get_num_samples(&sp->framebuffer);
++   setup->sample_mask = setup->nr_samples > 1 ? sp->sample_mask : ~0u;
++   setup->first_sample = setup->sample_mask ? ffs(setup->sample_mask) - 1 : 0;
++   setup->vertex_size = softpipe_get_vbuf_vertex_info(sp)->size * sizeof(float);
++   assert(setup->vertex_size <= sizeof(setup->vcopy[0]));
++   for (i = 0; i < (int)setup->nr_samples && setup->nr_samples > 1; i++) {
++      float pos[2];
++
++      sp_get_sample_position(setup->nr_samples, i, pos);
++      if (!sp->rasterizer->multisample)
++         pos[0] = pos[1] = 0.5f;
++      setup->sample_shift[i][0] = 0.5f - pos[0];
++      setup->sample_shift[i][1] = 0.5f - pos[1];
++   }
++
+    sp->quad.first->begin( sp->quad.first );
+ 
+    if (sp->reduced_api_prim == MESA_PRIM_TRIANGLES &&
+diff -ruN a/src/gallium/drivers/softpipe/sp_setup.h b/src/gallium/drivers/softpipe/sp_setup.h
+--- a/src/gallium/drivers/softpipe/sp_setup.h	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_setup.h	2026-12-19 16:57:57.568293301 +0100
+@@ -64,6 +64,29 @@
+ sp_setup_point( struct setup_context *setup,
+              const float (*v0)[4] );
+ 
++/**
++ * Standard sample positions (those of Direct3D and Vulkan) within a pixel,
++ * in 1/16 of a pixel, for 2, 4 and 8 samples.
++ */
++static inline void
++sp_get_sample_position(unsigned sample_count, unsigned index, float out[2])
++{
++   static const uint8_t pos2[2][2] = { {12, 12}, {4, 4} };
++   static const uint8_t pos4[4][2] = { {6, 2}, {14, 6}, {2, 10}, {10, 14} };
++   static const uint8_t pos8[8][2] = { {9, 5}, {7, 11}, {13, 9}, {5, 3},
++                                       {3, 13}, {1, 7}, {11, 15}, {15, 1} };
++   const uint8_t *pos;
++
++   switch (sample_count) {
++   case 2: pos = pos2[index % 2]; break;
++   case 4: pos = pos4[index % 4]; break;
++   case 8: pos = pos8[index % 8]; break;
++   default: out[0] = out[1] = 0.5f; return;
++   }
++   out[0] = pos[0] / 16.0f;
++   out[1] = pos[1] / 16.0f;
++}
++
+ static inline unsigned
+ sp_clamp_viewport_idx(int idx)
+ {
+diff -ruN a/src/gallium/drivers/softpipe/sp_state_blend.c b/src/gallium/drivers/softpipe/sp_state_blend.c
+--- a/src/gallium/drivers/softpipe/sp_state_blend.c	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_state_blend.c	2026-12-19 17:04:50.547902662 +0100
+@@ -128,6 +128,7 @@
+ softpipe_set_sample_mask(struct pipe_context *pipe,
+                          unsigned sample_mask)
+ {
++   softpipe_context(pipe)->sample_mask = sample_mask;
+ }
+ 
+ 
+diff -ruN a/src/gallium/drivers/softpipe/sp_surface.c b/src/gallium/drivers/softpipe/sp_surface.c
+--- a/src/gallium/drivers/softpipe/sp_surface.c	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_surface.c	2026-12-19 17:04:50.547902662 +0100
+@@ -30,6 +30,196 @@
+ #include "sp_context.h"
+ #include "sp_surface.h"
+ #include "sp_query.h"
++#include "sp_texture.h"
++#include "util/u_inlines.h"
++#include "util/u_memory.h"
++
++/**
++ * Map the slices of all samples of layer z of a resource.
++ */
++static uint8_t *
++sp_map_samples(struct pipe_context *pipe, struct pipe_resource *res,
++               unsigned level, unsigned z, unsigned usage,
++               struct pipe_transfer **transfer)
++{
++   const unsigned samples = sp_resource_samples(res);
++   struct pipe_box box;
++
++   u_box_3d(0, 0, z * samples, u_minify(res->width0, level),
++            u_minify(res->height0, level), samples, &box);
++   return pipe->texture_map(pipe, res, level, usage, &box, transfer);
++}
++
++
++/**
++ * Source coordinate of destination coordinate d (both pixel indices) for a
++ * blit from [s0, s0 + sn) to [d0, d0 + dn), sizes possibly negative.
++ */
++static int
++sp_blit_src_coord(int d, int d0, int dn, int s0, int sn)
++{
++   float t = (d + 0.5f - (dn < 0 ? d0 + dn : d0)) / abs(dn);
++
++   if ((dn < 0) != (sn < 0))
++      t = 1.0f - t;
++   return (int)floorf((sn < 0 ? s0 + sn : s0) + t * abs(sn));
++}
++
++
++/**
++ * Blits from or to multisampled resources, on the CPU: a resolve averages
++ * the samples of a pixel (integer formats take sample 0, as do depth and
++ * stencil), a copy between resources of the same sample count copies each
++ * sample, and a single-sampled source is copied into every sample.
++ */
++static void
++sp_blit_multisample(struct pipe_context *pipe,
++                    const struct pipe_blit_info *info)
++{
++   struct pipe_resource *src = info->src.resource;
++   struct pipe_resource *dst = info->dst.resource;
++   const unsigned src_samples = sp_resource_samples(src);
++   const unsigned dst_samples = sp_resource_samples(dst);
++   const enum pipe_format src_format = info->src.format;
++   const enum pipe_format dst_format = info->dst.format;
++   const struct util_format_description *src_desc = util_format_description(src_format);
++   const struct util_format_description *dst_desc = util_format_description(dst_format);
++   const bool is_zs = util_format_is_depth_or_stencil(dst_format);
++   const bool average = src_samples > 1 && dst_samples == 1 && !is_zs &&
++                        !util_format_is_pure_integer(src_format);
++   const unsigned src_bpp = util_format_get_blocksize(src_format);
++   const unsigned dst_bpp = util_format_get_blocksize(dst_format);
++   const int dx0 = MIN2(info->dst.box.x, info->dst.box.x + info->dst.box.width);
++   const int dy0 = MIN2(info->dst.box.y, info->dst.box.y + info->dst.box.height);
++   const int dx1 = MAX2(info->dst.box.x, info->dst.box.x + info->dst.box.width);
++   const int dy1 = MAX2(info->dst.box.y, info->dst.box.y + info->dst.box.height);
++   int layer;
++
++   if (src_samples > 1 && dst_samples > 1 && src_samples != dst_samples) {
++      debug_printf("softpipe: blit between %u and %u samples unsupported\n",
++                   src_samples, dst_samples);
++      return;
++   }
++   if (src_desc->block.width != 1 || src_desc->block.height != 1 ||
++       dst_desc->block.width != 1 || dst_desc->block.height != 1) {
++      debug_printf("softpipe: multisample blit of compressed format\n");
++      return;
++   }
++
++   for (layer = 0; layer < info->dst.box.depth; layer++) {
++      const unsigned src_z = info->src.box.z +
++         layer * info->src.box.depth / info->dst.box.depth;
++      struct pipe_transfer *src_transfer, *dst_transfer;
++      uint8_t *src_map, *dst_map;
++      int x, y;
++      unsigned s;
++
++      src_map = sp_map_samples(pipe, src, info->src.level, src_z,
++                               PIPE_MAP_READ, &src_transfer);
++      dst_map = sp_map_samples(pipe, dst, info->dst.level,
++                               info->dst.box.z + layer,
++                               PIPE_MAP_READ_WRITE, &dst_transfer);
++      if (!src_map || !dst_map) {
++         if (src_map)
++            pipe->texture_unmap(pipe, src_transfer);
++         if (dst_map)
++            pipe->texture_unmap(pipe, dst_transfer);
++         return;
++      }
++
++      for (y = MAX2(dy0, 0); y < dy1 && y < (int)dst_transfer->box.height; y++) {
++         const int sy = sp_blit_src_coord(y, info->dst.box.y, info->dst.box.height,
++                                          info->src.box.y, info->src.box.height);
++
++         if (sy < 0 || sy >= (int)src_transfer->box.height)
++            continue;
++         if (info->scissor_enable &&
++             (y < (int)info->scissor.miny || y >= (int)info->scissor.maxy))
++            continue;
++
++         for (x = MAX2(dx0, 0); x < dx1 && x < (int)dst_transfer->box.width; x++) {
++            const int sx = sp_blit_src_coord(x, info->dst.box.x, info->dst.box.width,
++                                             info->src.box.x, info->src.box.width);
++
++            if (sx < 0 || sx >= (int)src_transfer->box.width)
++               continue;
++            if (info->scissor_enable &&
++                (x < (int)info->scissor.minx || x >= (int)info->scissor.maxx))
++               continue;
++
++            for (s = 0; s < dst_samples; s++) {
++               const unsigned ss = src_samples == dst_samples ? s : 0;
++               const uint8_t *sp = src_map + ss * src_transfer->layer_stride +
++                                   sy * src_transfer->stride + sx * src_bpp;
++               uint8_t *dp = dst_map + s * dst_transfer->layer_stride +
++                             y * dst_transfer->stride + x * dst_bpp;
++
++               if (is_zs) {
++                  if ((info->mask & PIPE_MASK_ZS) == PIPE_MASK_ZS &&
++                      src_format == dst_format) {
++                     memcpy(dp, sp, dst_bpp);
++                     continue;
++                  }
++                  if ((info->mask & PIPE_MASK_Z) &&
++                      util_format_has_depth(src_desc) &&
++                      util_format_has_depth(dst_desc)) {
++                     float z;
++
++                     util_format_unpack_z_float(src_format, &z, sp, 1);
++                     util_format_pack_z_float(dst_format, dp, &z, 1);
++                  }
++                  if ((info->mask & PIPE_MASK_S) &&
++                      util_format_has_stencil(src_desc) &&
++                      util_format_has_stencil(dst_desc)) {
++                     uint8_t stencil;
++
++                     util_format_unpack_s_8uint(src_format, &stencil, sp, 1);
++                     util_format_pack_s_8uint(dst_format, dp, &stencil, 1);
++                  }
++                  continue;
++               }
++
++               {
++                  union { float f[4]; uint32_t u[4]; } texel, old;
++                  unsigned c;
++
++                  if (average) {
++                     float sum[4] = { 0 };
++
++                     for (c = 0; c < src_samples; c++) {
++                        unsigned k;
++
++                        util_format_unpack_rgba(src_format, texel.f,
++                                                src_map + c * src_transfer->layer_stride +
++                                                sy * src_transfer->stride + sx * src_bpp, 1);
++                        for (k = 0; k < 4; k++)
++                           sum[k] += texel.f[k];
++                     }
++                     for (c = 0; c < 4; c++)
++                        texel.f[c] = sum[c] / src_samples;
++                  }
++                  else {
++                     util_format_unpack_rgba(src_format, texel.f, sp, 1);
++                  }
++
++                  if ((info->mask & PIPE_MASK_RGBA) != PIPE_MASK_RGBA) {
++                     util_format_unpack_rgba(dst_format, old.f, dp, 1);
++                     for (c = 0; c < 4; c++) {
++                        if (!(info->mask & (PIPE_MASK_R << c)))
++                           texel.u[c] = old.u[c];
++                     }
++                  }
++                  util_format_pack_rgba(dst_format, dp, texel.f, 1);
++               }
++            }
++         }
++      }
++
++      pipe->texture_unmap(pipe, src_transfer);
++      pipe->texture_unmap(pipe, dst_transfer);
++   }
++}
++
+ 
+ static void sp_blit(struct pipe_context *pipe,
+                     const struct pipe_blit_info *info)
+@@ -39,11 +229,9 @@
+    if (info->render_condition_enable && !softpipe_check_render_cond(sp))
+       return;
+ 
+-   if (info->src.resource->nr_samples > 1 &&
+-       info->dst.resource->nr_samples <= 1 &&
+-       !util_format_is_depth_or_stencil(info->src.resource->format) &&
+-       !util_format_is_pure_integer(info->src.resource->format)) {
+-      debug_printf("softpipe: color resolve unimplemented\n");
++   if (info->src.resource->nr_samples > 1 ||
++       info->dst.resource->nr_samples > 1) {
++      sp_blit_multisample(pipe, info);
+       return;
+    }
+ 
+@@ -102,11 +290,12 @@
+                              bool render_condition_enabled)
+ {
+    struct softpipe_context *softpipe = softpipe_context(pipe);
++   struct pipe_surface samples;
+ 
+    if (render_condition_enabled && !softpipe_check_render_cond(softpipe))
+       return;
+ 
+-   util_clear_render_target(pipe, dst, color,
++   util_clear_render_target(pipe, sp_surface_samples(dst, &samples), color,
+                             dstx, dsty, width, height);
+ }
+ 
+@@ -122,20 +311,45 @@
+                              bool render_condition_enabled)
+ {
+    struct softpipe_context *softpipe = softpipe_context(pipe);
++   struct pipe_surface samples;
+ 
+    if (render_condition_enabled && !softpipe_check_render_cond(softpipe))
+       return;
+ 
+-   util_clear_depth_stencil(pipe, dst, clear_flags,
++   util_clear_depth_stencil(pipe, sp_surface_samples(dst, &samples), clear_flags,
+                             depth, stencil,
+                             dstx, dsty, width, height);
+ }
+ 
+ 
++/**
++ * Copies between multisampled resources copy all their samples.
++ */
++static void
++sp_resource_copy_region(struct pipe_context *pipe,
++                        struct pipe_resource *dst, unsigned dst_level,
++                        unsigned dstx, unsigned dsty, unsigned dstz,
++                        struct pipe_resource *src, unsigned src_level,
++                        const struct pipe_box *src_box)
++{
++   const unsigned samples = sp_resource_samples(src);
++   struct pipe_box box = *src_box;
++
++   if (samples != sp_resource_samples(dst)) {
++      debug_printf("softpipe: copy between different sample counts\n");
++      return;
++   }
++   box.z *= samples;
++   box.depth *= samples;
++   util_resource_copy_region(pipe, dst, dst_level, dstx, dsty, dstz * samples,
++                             src, src_level, &box);
++}
++
++
+ void
+ sp_init_surface_functions(struct softpipe_context *sp)
+ {
+-   sp->pipe.resource_copy_region = util_resource_copy_region;
++   sp->pipe.resource_copy_region = sp_resource_copy_region;
+    sp->pipe.clear_render_target = softpipe_clear_render_target;
+    sp->pipe.clear_depth_stencil = softpipe_clear_depth_stencil;
+    sp->pipe.blit = sp_blit;
+diff -ruN a/src/gallium/drivers/softpipe/sp_surface.h b/src/gallium/drivers/softpipe/sp_surface.h
+--- a/src/gallium/drivers/softpipe/sp_surface.h	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_surface.h	2026-12-19 16:59:14.009698512 +0100
+@@ -35,6 +35,25 @@
+ struct softpipe_context;
+ 
+ 
++#include "sp_texture.h"
++
++/**
++ * A surface covering the slices of all samples of the layers of surface ps,
++ * built in *tmp when ps is multisampled.
++ */
++static inline struct pipe_surface *
++sp_surface_samples(struct pipe_surface *ps, struct pipe_surface *tmp)
++{
++   const unsigned samples = sp_resource_samples(ps->texture);
++
++   if (samples == 1)
++      return ps;
++   *tmp = *ps;
++   tmp->u.tex.first_layer = ps->u.tex.first_layer * samples;
++   tmp->u.tex.last_layer = ps->u.tex.last_layer * samples + samples - 1;
++   return tmp;
++}
++
+ extern void
+ sp_init_surface_functions(struct softpipe_context *sp);
+ 
+diff -ruN a/src/gallium/drivers/softpipe/sp_tex_sample.c b/src/gallium/drivers/softpipe/sp_tex_sample.c
+--- a/src/gallium/drivers/softpipe/sp_tex_sample.c	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_tex_sample.c	2026-12-19 17:04:50.547902662 +0100
+@@ -3379,7 +3379,30 @@
+    addr.value = 0;
+    addr.bits.level = level;
+ 
+-   switch (sp_sview->base.target) {
++   if (texture->nr_samples > 1) {
++      /* TXF on a 2D_MSAA target: lod is the sample, and the samples of a
++       * layer are its slices layer * samples + sample (sp_texture.h).
++       */
++      const int samples = texture->nr_samples;
++
++      addr.bits.level = sp_sview->base.u.tex.first_level;
++      for (j = 0; j < TGSI_QUAD_SIZE; j++) {
++         const int x = CLAMP(v_i[j] + offset[0], 0, (int)texture->width0 - 1);
++         const int y = CLAMP(v_j[j] + offset[1], 0, (int)texture->height0 - 1);
++         const int layer = sp_sview->base.target == PIPE_TEXTURE_2D_ARRAY ?
++            CLAMP(v_k[j], sp_sview->base.u.tex.first_layer,
++                  sp_sview->base.u.tex.last_layer) :
++            sp_sview->base.u.tex.first_layer;
++         const int sample = CLAMP(lod[j], 0, samples - 1);
++
++         tx = get_texel_3d_no_border(sp_sview, addr, x, y,
++                                     layer * samples + sample);
++         for (c = 0; c < 4; c++) {
++            rgba[c][j] = tx[c];
++         }
++      }
++   }
++   else switch (sp_sview->base.target) {
+    case PIPE_BUFFER:
+       elem_size = util_format_get_blocksize(sp_sview->base.format);
+       first_element = sp_sview->base.u.buf.offset / elem_size;
+diff -ruN a/src/gallium/drivers/softpipe/sp_texture.c b/src/gallium/drivers/softpipe/sp_texture.c
+--- a/src/gallium/drivers/softpipe/sp_texture.c	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_texture.c	2026-12-19 17:04:50.547902662 +0100
+@@ -74,7 +74,7 @@
+       if (pt->target == PIPE_TEXTURE_3D)
+          slices = depth;
+       else
+-         slices = pt->array_size;
++         slices = pt->array_size * sp_resource_samples(pt);
+ 
+       spr->stride[level] = util_format_get_stride(pt->format, width);
+ 
+@@ -376,7 +376,11 @@
+    }
+    else {
+       assert(box->y + box->height <= (int) u_minify(resource->height0, level));
+-      if (resource->target == PIPE_TEXTURE_2D_ARRAY) {
++      if (resource->nr_samples > 1) {
++         assert(box->z + box->depth <=
++                (int) (resource->array_size * sp_resource_samples(resource)));
++      }
++      else if (resource->target == PIPE_TEXTURE_2D_ARRAY) {
+          assert(box->z + box->depth <= (int) resource->array_size);
+       }
+       else if (resource->target == PIPE_TEXTURE_CUBE) {
+diff -ruN a/src/gallium/drivers/softpipe/sp_texture.h b/src/gallium/drivers/softpipe/sp_texture.h
+--- a/src/gallium/drivers/softpipe/sp_texture.h	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_texture.h	2026-12-19 16:58:23.382767634 +0100
+@@ -81,6 +81,18 @@
+ 
+ 
+ /** cast wrappers */
++/**
++ * A multisampled resource keeps the samples of a pixel in as many slices:
++ * slice layer * samples + sample of its image. Mapping one maps the slice
++ * box->z.
++ */
++static inline unsigned
++sp_resource_samples(const struct pipe_resource *pt)
++{
++   return pt->nr_samples > 1 ? pt->nr_samples : 1;
++}
++
++
+ static inline struct softpipe_resource *
+ softpipe_resource(struct pipe_resource *pt)
+ {
+diff -ruN a/src/gallium/drivers/softpipe/sp_tile_cache.c b/src/gallium/drivers/softpipe/sp_tile_cache.c
+--- a/src/gallium/drivers/softpipe/sp_tile_cache.c	2025-05-28 17:20:23.000000000 +0200
++++ b/src/gallium/drivers/softpipe/sp_tile_cache.c	2026-12-19 17:04:50.547902662 +0100
+@@ -36,6 +36,7 @@
+ #include "util/format/u_format.h"
+ #include "util/u_memory.h"
+ #include "util/u_tile.h"
++#include "sp_texture.h"
+ #include "sp_tile_cache.h"
+ 
+ static struct softpipe_cached_tile *
+@@ -190,7 +191,10 @@
+    tc->surface = ps;
+ 
+    if (ps) {
+-      tc->num_maps = ps->u.tex.last_layer - ps->u.tex.first_layer + 1;
++      /* All samples of each layer: quads address slice layer * samples + sample. */
++      const unsigned samples = sp_resource_samples(ps->texture);
++
++      tc->num_maps = (ps->u.tex.last_layer - ps->u.tex.first_layer + 1) * samples;
+       tc->transfer = CALLOC(tc->num_maps, sizeof(struct pipe_transfer *));
+       tc->transfer_map = CALLOC(tc->num_maps, sizeof(void *));
+ 
+@@ -200,7 +204,8 @@
+       if (ps->texture->target != PIPE_BUFFER) {
+          for (i = 0; i < tc->num_maps; i++) {
+             tc->transfer_map[i] = pipe_texture_map(pipe, ps->texture,
+-                                                    ps->u.tex.level, ps->u.tex.first_layer + i,
++                                                    ps->u.tex.level,
++                                                    ps->u.tex.first_layer * samples + i,
+                                                     PIPE_MAP_READ_WRITE |
+                                                     PIPE_MAP_UNSYNCHRONIZED,
+                                                     0, 0, ps->width, ps->height,
