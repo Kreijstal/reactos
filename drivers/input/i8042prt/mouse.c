@@ -270,6 +270,8 @@ i8042MouDpcRoutine(
 	ULONG MouseInBufferCopy;
 	KIRQL Irql;
 	LARGE_INTEGER Timeout;
+	MOUSE_INPUT_DATA Wheel = {0};
+	LONG Delay = 0;
 
 	UNREFERENCED_PARAMETER(Dpc);
 	UNREFERENCED_PARAMETER(SystemArgument1);
@@ -313,21 +315,43 @@ i8042MouDpcRoutine(
 			;/* nothing, don't want a warning */
 	}
 
-	/* Should be unlikely */
-	if (!DeviceExtension->MouseComplete)
+	if (!DeviceExtension->MouseComplete && DeviceExtension->MouseType != Elantech)
 		return;
 
 	Irql = KeAcquireInterruptSpinLock(PortDeviceExtension->HighestDIRQLInterrupt);
 
+	/* A released pad can wake this DPC without a hardware interrupt.
+	 * Never arm a kernel timer from the ISR at device IRQL. */
+	if (DeviceExtension->MouseType == Elantech)
+		Delay = ElantechScrollTick(DeviceExtension, &Wheel);
+
+	MouseInBufferCopy = DeviceExtension->MouseComplete ? DeviceExtension->MouseInBuffer : 0;
 	DeviceExtension->MouseComplete = FALSE;
-	MouseInBufferCopy = DeviceExtension->MouseInBuffer;
 
 	KeReleaseInterruptSpinLock(PortDeviceExtension->HighestDIRQLInterrupt, Irql);
+
+	if (Delay)
+	{
+		Timeout.QuadPart = -Delay;
+		KeAcquireSpinLockAtDpcLevel(&DeviceExtension->ScrollTimerLock);
+		if (!DeviceExtension->ScrollStopping)
+			KeSetTimer(&DeviceExtension->ScrollTimer, Timeout, &DeviceExtension->DpcMouse);
+		KeReleaseSpinLockFromDpcLevel(&DeviceExtension->ScrollTimerLock);
+	}
 
 	TRACE_(I8042PRT, "Send a mouse packet\n");
 
 	if (!DeviceExtension->MouseData.ClassService)
 		return;
+
+	if (!MouseInBufferCopy)
+	{
+		if (Wheel.ButtonFlags)
+			(*(PSERVICE_CALLBACK_ROUTINE)DeviceExtension->MouseData.ClassService)(
+				DeviceExtension->MouseData.ClassDeviceObject,
+				&Wheel, &Wheel + 1, &MouseTransferred);
+		return;
+	}
 
 	INFO_(I8042PRT, "Sending %lu mouse move(s)\n", MouseInBufferCopy);
 	(*(PSERVICE_CALLBACK_ROUTINE)DeviceExtension->MouseData.ClassService)(
@@ -459,6 +483,8 @@ i8042MouInternalDeviceControl(
 				i8042DpcRoutineMouseTimeout,
 				DeviceExtension);
 			KeInitializeTimer(&DeviceExtension->TimerMouseTimeout);
+			KeInitializeTimer(&DeviceExtension->ScrollTimer);
+			KeInitializeSpinLock(&DeviceExtension->ScrollTimerLock);
 			DeviceExtension->Common.PortDeviceExtension->MouseExtension = DeviceExtension;
 			DeviceExtension->Common.PortDeviceExtension->Flags |= MOUSE_CONNECTED;
 
@@ -733,6 +759,12 @@ i8042MouResetIsr(
 					DeviceExtension->MouseAttributes.MouseIdentifier =
 						MOUSE_I8042_HARDWARE;
 			}
+			if (Value == 0 && DeviceExtension->ElantechHint &&
+			    !DeviceExtension->ElantechData.Failed)
+			{
+				ElantechKnock(DeviceExtension);
+				return TRUE;
+			}
 			DeviceExtension->MouseResetState++;
 			DeviceExtension->MouseHook.IsrWritePort(DeviceExtension->MouseHook.CallContext, 0xE8);
 			return TRUE;
@@ -772,19 +804,10 @@ i8042MouResetIsr(
 			 * with its signature. Without this check it would be
 			 * misdetected as a 3-button Logitech PS2++ mouse below.
 			 */
-			if (ElantechIsKnockResponse(DeviceExtension->MouseLogiBuffer))
+			if (!DeviceExtension->ElantechData.Failed &&
+			    ElantechIsKnockResponse(DeviceExtension->MouseLogiBuffer))
 			{
-				if (!DeviceExtension->ElantechData.Failed)
-				{
-					ElantechStartDetection(DeviceExtension);
-					return TRUE;
-				}
-				/* A previous Elantech init attempt failed: the
-				 * device is not a Logitech, so run the plain
-				 * wheel mouse detection instead.
-				 */
-				DeviceExtension->MouseResetState = EnableWheel;
-				i8042MouResetIsr(DeviceExtension, Status, Value);
+				ElantechStartDetection(DeviceExtension);
 				return TRUE;
 			}
 			/* Now MouseLogiBuffer is a set of info. If the second
@@ -793,7 +816,8 @@ i8042MouResetIsr(
 			 * is the number of buttons, bit 7 of the first byte tells
 			 * if it understands special E7 commands, the rest is an ID.
 			 */
-			if (DeviceExtension->MouseLogiBuffer[1])
+			if (DeviceExtension->MouseLogiBuffer[1] &&
+			    !DeviceExtension->ElantechHint && !DeviceExtension->ElantechData.Failed)
 			{
 				DeviceExtension->MouseAttributes.NumberOfButtons =
 					DeviceExtension->MouseLogiBuffer[1];

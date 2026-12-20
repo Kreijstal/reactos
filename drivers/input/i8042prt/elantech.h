@@ -82,11 +82,14 @@
 
 typedef enum _ELANTECH_INIT_PHASE
 {
+    ElantechPhaseKnock,
     ElantechPhaseFwVersion,
     ElantechPhaseCapabilities,
     ElantechPhaseSample,
+    ElantechPhaseRange,
     ElantechPhaseSetAbsolute,
-    ElantechPhaseReadBack
+    ElantechPhaseReadBack,
+    ElantechPhaseEnable
 } ELANTECH_INIT_PHASE;
 
 typedef struct _ELANTECH_EXTENSION
@@ -110,6 +113,7 @@ typedef struct _ELANTECH_EXTENSION
     UCHAR Seq[ELANTECH_SEQ_MAX];
     UCHAR SeqLength;
     UCHAR SeqAcked;
+    UCHAR Resends;
     UCHAR ResponseLength;
     UCHAR ResponseIndex;
     UCHAR Response[3];
@@ -138,6 +142,17 @@ typedef struct _ELANTECH_EXTENSION
     ULONG SingleFingerReports;
     LONG DeltaDivisor;
     LONG ScrollThreshold;
+    LONG EdgeStart;
+    BOOLEAN EdgeScroll;
+    BOOLEAN V3HeadValid;
+    ULONG TwoFingerReports;
+    ULONG WheelReports;
+
+    /* A short fling is armed only by recent, consecutive wheel steps. */
+    ULONGLONG LastStepTime;
+    LONG LastStep;
+    LONG Fling;
+    ULONGLONG FlingDue;
 
     /* v3 two-finger head packet cache / v4 per-finger tracking */
     LONG FingerX[ETP_MAX_FINGERS];

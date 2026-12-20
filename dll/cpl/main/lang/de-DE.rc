@@ -126,6 +126,31 @@ BEGIN
     ICON IDI_MOUSE_POINTER, IDC_ICON_SHOW_POINTER, 15, 170, 15, 15
 END
 
+IDD_PAGE_TOUCHPAD DIALOGEX 0, 0, 246, 228
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "Touchpad"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    GROUPBOX "Vertikaler Bildlauf", -1, 5, 5, 236, 89
+    AUTOCHECKBOX "Mit &zwei Fingern scrollen", IDC_PAD_TWO_FINGER, 15, 20, 215, 12, WS_TABSTOP
+    AUTOCHECKBOX "Mit einem Finger am &rechten Rand scrollen", IDC_PAD_EDGE, 15, 37, 215, 12, WS_TABSTOP
+    AUTOCHECKBOX "&Natürlicher Bildlauf (Inhalt folgt den Fingern)", IDC_PAD_NATURAL, 15, 54, 215, 12, WS_TABSTOP
+    AUTOCHECKBOX "Nach dem &Wischen kurz weiterscrollen", IDC_PAD_INERTIA, 15, 71, 215, 12, WS_TABSTOP
+    GROUPBOX "Bildlaufgeschwindigkeit", -1, 5, 100, 236, 47
+    LTEXT "Langsam", -1, 15, 119, 36, 10
+    CONTROL "", IDC_PAD_SPEED, TRACKBAR_CLASS, TBS_AUTOTICKS | WS_TABSTOP, 54, 114, 137, 25
+    RTEXT "Schnell", -1, 192, 119, 38, 10
+    GROUPBOX "Touchpad-Aktivität", -1, 5, 154, 236, 60
+    LTEXT "", IDC_PAD_STATUS, 15, 170, 214, 36
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PAD_STATUS "Elantech v%lu, Firmware %06lX\r\nZwei-Finger-Meldungen  %lu       Mausrad  %lu"
+    IDS_PAD_FALLBACK "Einfacher PS/2-Modus. Touchpad-Gesten sind nicht verfügbar."
+    IDS_PAD_SAVE_ERROR "Touchpad-Einstellungen konnten nicht übernommen werden. Überprüfen Sie Ihre Berechtigungen."
+END
+
 IDD_PAGE_WHEEL DIALOGEX 0, 0, 246, 228
 STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
 CAPTION "Rad"

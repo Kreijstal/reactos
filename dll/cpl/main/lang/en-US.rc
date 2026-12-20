@@ -124,6 +124,31 @@ BEGIN
     ICON IDI_MOUSE_POINTER, IDC_ICON_SHOW_POINTER, 18, 183, 15, 15
 END
 
+IDD_PAGE_TOUCHPAD DIALOGEX 0, 0, 246, 228
+STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
+CAPTION "Touchpad"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    GROUPBOX "Vertical scrolling", -1, 5, 5, 236, 89
+    AUTOCHECKBOX "Scroll with &two fingers", IDC_PAD_TWO_FINGER, 15, 20, 215, 12, WS_TABSTOP
+    AUTOCHECKBOX "Scroll with one finger along the &right edge", IDC_PAD_EDGE, 15, 37, 215, 12, WS_TABSTOP
+    AUTOCHECKBOX "&Natural scrolling (content follows your fingers)", IDC_PAD_NATURAL, 15, 54, 215, 12, WS_TABSTOP
+    AUTOCHECKBOX "&Keep scrolling briefly after a swipe", IDC_PAD_INERTIA, 15, 71, 215, 12, WS_TABSTOP
+    GROUPBOX "Scrolling speed", -1, 5, 100, 236, 47
+    LTEXT "Slow", -1, 15, 119, 36, 10
+    CONTROL "", IDC_PAD_SPEED, TRACKBAR_CLASS, TBS_AUTOTICKS | WS_TABSTOP, 54, 114, 137, 25
+    RTEXT "Fast", -1, 192, 119, 38, 10
+    GROUPBOX "Touchpad activity", -1, 5, 154, 236, 60
+    LTEXT "", IDC_PAD_STATUS, 15, 170, 214, 36
+END
+
+STRINGTABLE
+BEGIN
+    IDS_PAD_STATUS "Elantech v%lu, firmware %06lX\r\nTwo-finger reports  %lu       Wheel events  %lu"
+    IDS_PAD_FALLBACK "Basic PS/2 mode. Touchpad gestures are unavailable."
+    IDS_PAD_SAVE_ERROR "Could not apply the touchpad settings. Check your permissions and try again."
+END
+
 IDD_PAGE_WHEEL DIALOGEX 0, 0, 246, 228
 STYLE DS_SHELLFONT | WS_CHILD | WS_CAPTION
 CAPTION "Wheel"
