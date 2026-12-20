@@ -26,6 +26,7 @@ typedef struct tagDCE
     HRGN         hrgnClipPublic;
     HRGN         hrgnSavedVis;
     DWORD        DCXFlags;
+    BOOL         Glass;
     PTHREADINFO  ptiOwner;
     PPROCESSINFO ppiOwner;
     struct _MONITOR* pMonitor;

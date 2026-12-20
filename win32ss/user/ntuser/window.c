@@ -743,6 +743,7 @@ LRESULT co_UserFreeWindow(PWND Window,
 
    if (Window->PropListItems)
    {
+      UserDiscardGlass(Window, TRUE);
       IntDestroyWindowSmallIcon2(Window);
       UserRemoveWindowProps(Window);
       TRACE("Window->PropListItems %lu\n",Window->PropListItems);

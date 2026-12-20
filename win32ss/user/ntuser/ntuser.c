@@ -19,6 +19,7 @@ ERESOURCE UserLock;
 ATOM AtomMessage;       // Window Message atom.
 ATOM AtomWndObj;        // Window Object atom.
 ATOM AtomLayer;         // Window Layer atom.
+ATOM AtomGlass;
 ATOM AtomFlashWndState; // Window Flash State atom.
 ATOM AtomDDETrack;      // Window DDE Tracking atom.
 ATOM AtomQOS;           // Window DDE Quality of Service atom.
@@ -68,6 +69,7 @@ InitUserAtoms(VOID)
     NtAddAtom(L"SysWNDO", 14, &AtomWndObj);
 
     AtomLayer = IntAddGlobalAtom(L"SysLayer", TRUE);
+    AtomGlass = IntAddGlobalAtom(L"SysGlass", TRUE);
     AtomFlashWndState = IntAddGlobalAtom(L"FlashWState", TRUE);
 
     return STATUS_SUCCESS;

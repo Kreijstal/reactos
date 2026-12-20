@@ -2158,6 +2158,11 @@ co_WinPosSetWindowPos(
    OldWindowRect = Window->rcWindow;
    OldClientRect = Window->rcClient;
 
+   if ((Window->ExStyle2 & WS_EX2_LAYEREDFORDWM) &&
+       ((WinPos.flags & SWP_HIDEWINDOW) ||
+        !RtlEqualMemory(&OldClientRect, &NewClientRect, sizeof(RECTL))))
+       UserDiscardGlass(Window, FALSE);
+
    if ((NewClientRect.left != OldClientRect.left ||
         NewClientRect.top  != OldClientRect.top) &&
        UserIsDesktopWindow(Window))
