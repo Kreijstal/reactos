@@ -59,24 +59,13 @@ fail_single(PCUNICODE_STRING Apiset)
 }
 
 static void
-test_version_host(void)
+test_host(const UNICODE_STRING *Names, DWORD NameCount, PCWSTR Dll,
+          const char *const *Exports, DWORD ExportCount)
 {
-    static const UNICODE_STRING Names[] = {
-        RTL_CONSTANT_STRING(L"api-ms-win-core-version-l1-1-0.dll"),
-        RTL_CONSTANT_STRING(L"api-ms-win-core-version-l1-1-1.dll"),
-        RTL_CONSTANT_STRING(L"api-ms-win-core-versionansi-l1-1-0.dll"),
-        RTL_CONSTANT_STRING(L"api-ms-win-core-versionansi-l1-1-1.dll"),
-    };
-    static const char *Exports[] = {
-        "GetFileVersionInfoA", "GetFileVersionInfoW",
-        "GetFileVersionInfoExA", "GetFileVersionInfoExW",
-        "GetFileVersionInfoSizeA", "GetFileVersionInfoSizeW",
-        "GetFileVersionInfoSizeExA", "GetFileVersionInfoSizeExW",
-        "VerQueryValueA", "VerQueryValueW",
-    };
-    UNICODE_STRING Version = RTL_CONSTANT_STRING(L"version.dll");
+    UNICODE_STRING Expected;
+    RtlInitUnicodeString(&Expected, Dll);
 
-    for (DWORD i = 0; i < RTL_NUMBER_OF(Names); ++i)
+    for (DWORD i = 0; i < NameCount; ++i)
     {
         BOOLEAN Resolved = FALSE;
         UNICODE_STRING Host = {0};
@@ -92,14 +81,14 @@ test_version_host(void)
             winetest_pop_context();
             continue;
         }
-        ok(RtlEqualUnicodeString(&Host, &Version, TRUE), "Unexpected host %S\n", Host.Buffer);
+        ok(RtlEqualUnicodeString(&Host, &Expected, TRUE), "Unexpected host %S\n", Host.Buffer);
 
-        /* Check the selected host really provides the version API imports. */
+        /* Verify that the selected host provides the imported functions. */
         Module = LoadLibraryW(Host.Buffer);
         ok(Module != NULL, "Failed to load %S: %lu\n", Host.Buffer, GetLastError());
         if (Module)
         {
-            for (DWORD j = 0; j < RTL_NUMBER_OF(Exports); ++j)
+            for (DWORD j = 0; j < ExportCount; ++j)
                 ok(GetProcAddress(Module, Exports[j]) != NULL,
                    "%S does not export %s\n", Host.Buffer, Exports[j]);
             FreeLibrary(Module);
@@ -108,10 +97,40 @@ test_version_host(void)
     }
 }
 
+static void
+test_hosts(void)
+{
+    static const UNICODE_STRING VersionNames[] = {
+        RTL_CONSTANT_STRING(L"api-ms-win-core-version-l1-1-0.dll"),
+        RTL_CONSTANT_STRING(L"api-ms-win-core-version-l1-1-1.dll"),
+        RTL_CONSTANT_STRING(L"api-ms-win-core-versionansi-l1-1-0.dll"),
+        RTL_CONSTANT_STRING(L"api-ms-win-core-versionansi-l1-1-1.dll"),
+    };
+    static const char *VersionExports[] = {
+        "GetFileVersionInfoA", "GetFileVersionInfoW",
+        "GetFileVersionInfoExA", "GetFileVersionInfoExW",
+        "GetFileVersionInfoSizeA", "GetFileVersionInfoSizeW",
+        "GetFileVersionInfoSizeExA", "GetFileVersionInfoSizeExW",
+        "VerQueryValueA", "VerQueryValueW",
+    };
+    static const UNICODE_STRING AdvapiNames[] = {
+        RTL_CONSTANT_STRING(L"api-ms-win-service-management-l1-1-0.dll"),
+        RTL_CONSTANT_STRING(L"api-MS-Win-Security-SDDL-L1-1-0"),
+    };
+    static const char *AdvapiExports[] = {
+        "OpenSCManagerW", "ConvertStringSidToSidW",
+        "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+    };
+
+    test_host(VersionNames, RTL_NUMBER_OF(VersionNames), L"version.dll",
+              VersionExports, RTL_NUMBER_OF(VersionExports));
+    test_host(AdvapiNames, RTL_NUMBER_OF(AdvapiNames), L"advapi32.dll",
+              AdvapiExports, RTL_NUMBER_OF(AdvapiExports));
+}
 
 START_TEST(apisets)
 {
-    test_version_host();
+    test_hosts();
 
     // Ensure we can find some manually selected ones (both with and without extension):
     UNICODE_STRING Console1 = RTL_CONSTANT_STRING(L"api-MS-Win-Core-Console-L1-1-0.dll");
