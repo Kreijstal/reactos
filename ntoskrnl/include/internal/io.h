@@ -1726,6 +1726,7 @@ extern POBJECT_TYPE _IoFileObjectType;
 extern HAL_DISPATCH _HalDispatchTable;
 extern LIST_ENTRY IopErrorLogListHead;
 extern ULONG IopAutoReboot;
+extern ULONG IopAutoRebootDelay;
 extern ULONG IopNumTriageDumpDataBlocks;
 extern PVOID IopTriageDumpDataBlocks[64];
 extern IO_BUS_TYPE_GUID_LIST PnpBusTypeGuidList;
