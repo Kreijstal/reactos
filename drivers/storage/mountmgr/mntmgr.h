@@ -455,6 +455,12 @@ QueryPointsFromMemory(
 
 /* symlink.c */
 NTSTATUS
+CreateStringWithGlobal(
+    IN PUNICODE_STRING DosName,
+    OUT PUNICODE_STRING GlobalString
+);
+
+NTSTATUS
 GlobalCreateSymbolicLink(
     IN PUNICODE_STRING DosName,
     IN PUNICODE_STRING DeviceName

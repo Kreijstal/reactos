@@ -272,6 +272,22 @@ CreateNewDriveLetterName(OUT PUNICODE_STRING DriveLetter,
         {
             return Status;
         }
+        /* Boot drivers may have created their suggested letter before
+         * announcing the volume. Adopt it only if the global target matches. */
+        if (Status == STATUS_OBJECT_NAME_COLLISION)
+        {
+            WCHAR TargetBuffer[MAX_PATH];
+            UNICODE_STRING GlobalName, Target;
+
+            RtlInitEmptyUnicodeString(&Target, TargetBuffer, sizeof(TargetBuffer));
+            if (NT_SUCCESS(CreateStringWithGlobal(DriveLetter, &GlobalName)))
+            {
+                Status = MountMgrQuerySymbolicLink(&GlobalName, &Target);
+                FreePool(GlobalName.Buffer);
+                if (NT_SUCCESS(Status) && RtlEqualUnicodeString(DeviceName, &Target, TRUE))
+                    return STATUS_SUCCESS;
+            }
+        }
     }
 
     /* If caller didn't provide a letter, let's find one for him */

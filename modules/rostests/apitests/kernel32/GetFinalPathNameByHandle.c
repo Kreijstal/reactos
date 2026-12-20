@@ -154,25 +154,31 @@ static void Test_File(void)
     ok_eq_wstr(Buffer, ExpectedString);
     ok_err(0);
 
-    /* Expected string for VOLUME_NAME_NT (2):
-       L"\\Device\\HarddiskVolume1\\ReactOS\\bin\\kernel32_apitest.exe" */
-    ExpectedStringLength = wcslen(L"\\Device\\HarddiskVolume*\\") +
-                           wcslen(VolumeRelativePath);
+    /* A drive can map to a RAM disk or to a volume with a multi-digit
+     * number. Check the complete NT path against the drive's actual target. */
+    VolumeBuffer[2] = UNICODE_NULL;
+    Result = QueryDosDeviceW(VolumeBuffer, ExpectedString, ARRAYSIZE(ExpectedString));
+    ok(Result != 0, "QueryDosDeviceW failed: %lu\n", GetLastError());
+    if (!Result || FAILED(StringCchCatW(ExpectedString, ARRAYSIZE(ExpectedString),
+                                        VolumeRelativePath - 1)))
+    {
+        CloseHandle(hFile);
+        return;
+    }
+    ExpectedStringLength = wcslen(ExpectedString);
 
     SetLastError(0xdeadbeef);
     memset(Buffer, 0xCC, sizeof(Buffer));
     Result = pGetFinalPathNameByHandleW(hFile, Buffer, ARRAYSIZE(Buffer), VOLUME_NAME_NT);
     ok_eq_ulong(Result, ExpectedStringLength);
-    ok_int(wcsncmp(Buffer, L"\\Device\\HarddiskVolume", 22), 0);
-    ok_int(wcscmp(Buffer + 24, VolumeRelativePath), 0);
+    ok_eq_wstr(Buffer, ExpectedString);
     ok_err(0xdeadbeef);
 
     SetLastError(0xdeadbeef);
     memset(Buffer, 0xCC, sizeof(Buffer));
     Result = pGetFinalPathNameByHandleW(hFile, Buffer, ARRAYSIZE(Buffer), VOLUME_NAME_NT | FILE_NAME_OPENED);
     ok_eq_ulong(Result, ExpectedStringLength);
-    ok_int(wcsncmp(Buffer, L"\\Device\\HarddiskVolume", 22), 0);
-    ok_int(wcscmp(Buffer + 24, VolumeRelativePath), 0);
+    ok_eq_wstr(Buffer, ExpectedString);
     ok_err(0xdeadbeef);
 
     /* Expected string for VOLUME_NAME_NONE:
