@@ -141,6 +141,12 @@ IopCreateArcNames(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
          * It won't reset boot device finding status as well.
          */
     }
+    else if (_stricmp(LoaderBlock->ArcBootDeviceName, "ramdisk(0)") == 0)
+    {
+        /* IopStartRamdisk already created this ARC link. Keep mapping physical
+         * disks, but avoid waiting on a sector read from each optical drive. */
+        FoundBoot = TRUE;
+    }
 
     /* Loop every disk and try to find boot disk */
     Status = IopCreateArcNamesDisk(LoaderBlock, SingleDisk, &FoundBoot);
@@ -405,10 +411,8 @@ IopCreateArcNamesCd(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     }
 
     /* No Cd holds the boot device. A Cd that could not be read (an empty
-     * drive answers STATUS_NO_MEDIA_IN_DEVICE) is no reason to fail: the
-     * boot device may be a ramdisk, which IopStartRamdisk() already named,
-     * or a device that has not arrived yet, which IopMarkBootPartition()
-     * waits for. */
+     * drive answers STATUS_NO_MEDIA_IN_DEVICE) is no reason to fail.
+     * IopMarkBootPartition waits for a boot device that has yet to arrive. */
     Status = STATUS_SUCCESS;
 
 Cleanup:
