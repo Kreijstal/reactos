@@ -315,6 +315,80 @@ TestDesktopWindow(VOID)
     }
 }
 
+static BOOL
+WaitForTaskbar(HWND hwndTray, HWND hwndOther, BOOL bFullScreen)
+{
+    for (INT i = 0; i < 80; ++i)
+    {
+        FlushMessages();
+        if (bFullScreen ? IsWindowAbove(hwndOther, hwndTray)
+                        : (IsWindowAbove(hwndTray, hwndOther) &&
+                           (GetWindowLongPtrW(hwndTray, GWL_EXSTYLE) & WS_EX_TOPMOST)))
+        {
+            return TRUE;
+        }
+        Sleep(50);
+    }
+    return FALSE;
+}
+
+static VOID
+TestFullScreenTaskbar(VOID)
+{
+    HWND hwndTray = FindWindowW(L"Shell_TrayWnd", NULL);
+    HWND hwndShell = GetShellWindow();
+    if (!hwndShell || !IsWindowVisible(hwndTray) ||
+        !(GetWindowLongPtrW(hwndTray, GWL_EXSTYLE) & WS_EX_TOPMOST))
+    {
+        skip("Requires a visible always-on-top taskbar\n");
+        return;
+    }
+
+    MONITORINFO mi = { sizeof(mi) };
+    if (!GetMonitorInfoW(MonitorFromWindow(hwndTray, MONITOR_DEFAULTTOPRIMARY), &mi))
+    {
+        ok(FALSE, "Cannot query taskbar monitor: %lu\n", GetLastError());
+        return;
+    }
+    const RECT& rc = mi.rcMonitor;
+    for (INT i = 0; i < 3; ++i)
+    {
+        HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"STATIC", L"Full-screen taskbar test",
+                                    WS_POPUP | WS_VISIBLE, rc.left, rc.top,
+                                    rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, NULL, NULL);
+        ok(hwnd != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
+        if (!hwnd)
+            return;
+
+        ActivateWindow(hwnd);
+        if (GetForegroundWindow() != hwnd)
+        {
+            DestroyWindow(hwnd);
+            skip("Could not activate full-screen window\n");
+            return;
+        }
+        ok(WaitForTaskbar(hwndTray, hwnd, TRUE), "Taskbar still covers the full-screen window\n");
+        ok(IsWindowAbove(hwndTray, hwndShell), "Taskbar dropped below the desktop (%d)\n", i);
+        if (i == 0)
+        {
+            /* A browser can leave full screen without changing the active window. */
+            BOOL ret = SetWindowPos(hwnd, NULL, rc.left + 50, rc.top + 50, 200, 100,
+                                    SWP_NOZORDER | SWP_NOACTIVATE);
+            ok(ret, "SetWindowPos failed: %lu\n", GetLastError());
+            ok(WaitForTaskbar(hwndTray, hwnd, FALSE), "Taskbar did not recover after resize\n");
+            ok(GetForegroundWindow() == hwnd, "Taskbar took focus on full-screen exit\n");
+        }
+        else if (i == 1)
+        {
+            ShowWindow(hwnd, SW_MINIMIZE);
+            ok(WaitForTaskbar(hwndTray, hwndShell, FALSE), "Taskbar did not recover on minimize\n");
+        }
+        /* The last iteration closes the window directly from full screen. */
+        DestroyWindow(hwnd);
+        ok(WaitForTaskbar(hwndTray, hwndShell, FALSE), "Taskbar did not recover on close (%d)\n", i);
+    }
+}
+
 START_TEST(CShellDesktop)
 {
     HRESULT hr;
@@ -352,4 +426,5 @@ START_TEST(CShellDesktop)
     TestCompareIDList(psf);
     TestInitialize(psf);
     TestDesktopWindow();
+    TestFullScreenTaskbar();
 }
