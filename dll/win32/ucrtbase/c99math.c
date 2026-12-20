@@ -6,6 +6,8 @@
  *              Copyright 2005-2020 Rich Felker, et al.
  */
 
+#include <errno.h>
+#include <limits.h>
 #include <stdint.h>
 #include <float.h>
 #include <fenv.h>
@@ -13,6 +15,13 @@
 #include <math.h>
 #ifdef _M_AMD64
 #include <xmmintrin.h>
+#endif
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable:4163 4164)
+#pragma function(lrint, lrintf, rint, rintf)
+#pragma warning(pop)
 #endif
 
 /* The status flags the C99 interfaces deal with, as _statusfp reports them */
@@ -226,10 +235,10 @@ double __cdecl rint(double x)
 
     if (e >= 0x3ff + 52)
         return x;
-    if (s)
-        y = x - 0x1p52 + 0x1p52;
-    else
-        y = x + 0x1p52 - 0x1p52;
+    /* Round at the declared precision even when x87 keeps intermediates
+     * in extended precision. */
+    y = s ? x - 0x1p52 : x + 0x1p52;
+    y = s ? y + 0x1p52 : y - 0x1p52;
     if (y == 0)
         return s ? -0.0 : 0.0;
     return y;
@@ -244,10 +253,8 @@ float __cdecl rintf(float x)
 
     if (e >= 0x7f + 23)
         return x;
-    if (s)
-        y = x - 0x1p23f + 0x1p23f;
-    else
-        y = x + 0x1p23f - 0x1p23f;
+    y = s ? x - 0x1p23f : x + 0x1p23f;
+    y = s ? y + 0x1p23f : y - 0x1p23f;
     if (y == 0)
         return s ? -0.0f : 0.0f;
     return y;
@@ -272,6 +279,28 @@ float __cdecl nearbyintf(float x)
     if (!Inexact)
         feclearexcept(FE_INEXACT);
     return x;
+}
+
+/* Windows long is 32 bits even on Win64. Check the rounded value in
+ * double precision since (float)LONG_MAX rounds up to 2^31. */
+static long rounded_to_long(double value)
+{
+    if (value >= LONG_MIN && value <= LONG_MAX)
+        return (long)value;
+
+    errno = EDOM;
+    feraiseexcept(FE_INVALID);
+    return 0;
+}
+
+long __cdecl lrint(double x)
+{
+    return rounded_to_long(rint(x));
+}
+
+long __cdecl lrintf(float x)
+{
+    return rounded_to_long(rintf(x));
 }
 
 long long __cdecl llrint(double x)

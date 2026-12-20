@@ -24,6 +24,10 @@ add_library(ucrtbase SHARED
 
 if(NOT MSVC)
     target_compile_options(ucrtbase PRIVATE -Wno-builtin-declaration-mismatch)
+    # GCC's inline rint rounds the magnitude before restoring the sign.
+    # Use our implementations so directed rounding also works for negatives.
+    set_source_files_properties(c99math.c PROPERTIES
+        COMPILE_OPTIONS "-fno-builtin-rint;-fno-builtin-rintf")
 endif()
 
 if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
