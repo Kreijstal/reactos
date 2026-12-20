@@ -3,6 +3,7 @@ list(APPEND SOURCE
     AudioClientKill.c
     AudioEndpoints.c
     AudioFirstOpen.c
+    AudioMixing.c
     MixerLibrary.c
     waveOutVolume.c)
 

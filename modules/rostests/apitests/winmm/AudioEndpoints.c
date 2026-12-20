@@ -15,6 +15,8 @@
 #include <initguid.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <ks.h>
+#include <ksmedia.h>
 
 static UINT CountEndpoints(IMMDeviceEnumerator *Enumerator, EDataFlow Flow)
 {
@@ -33,13 +35,15 @@ static UINT CountEndpoints(IMMDeviceEnumerator *Enumerator, EDataFlow Flow)
 }
 
 /* Play one buffer of silence through the default render endpoint in shared mode */
-static void TestRenderStream(IMMDeviceEnumerator *Enumerator)
+static void TestRenderStream(IMMDeviceEnumerator *Enumerator, BOOL FloatSamples)
 {
+    static const GUID FloatSubtype = { STATIC_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT };
     IAudioRenderClient *Render;
     IAudioClient *Client;
-    WAVEFORMATEX *Format;
+    WAVEFORMATEX *Format, *Mix, *Closest = NULL;
+    WAVEFORMATEXTENSIBLE FloatFormat = {0};
     IMMDevice *Device;
-    UINT32 Frames, Padding;
+    UINT32 Frames = 0, Padding = 0;
     BYTE *Data;
     HRESULT hr;
 
@@ -52,12 +56,36 @@ static void TestRenderStream(IMMDeviceEnumerator *Enumerator)
     ok(hr == S_OK, "Activate(IAudioClient) returned 0x%lx\n", hr);
     if (SUCCEEDED(hr))
     {
-        hr = IAudioClient_GetMixFormat(Client, &Format);
+        hr = IAudioClient_GetMixFormat(Client, &Mix);
         ok(hr == S_OK, "GetMixFormat returned 0x%lx\n", hr);
         if (SUCCEEDED(hr))
         {
+            Format = Mix;
             ok(Format->nChannels > 0 && Format->nSamplesPerSec > 0, "mix format %u channels %lu Hz\n",
                Format->nChannels, Format->nSamplesPerSec);
+
+            if (FloatSamples)
+            {
+                if (Mix->nChannels > 2)
+                {
+                    skip("Shared float conversion test needs mono or stereo\n");
+                    goto Cleanup;
+                }
+                Format = &FloatFormat.Format;
+                Format->wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+                Format->nSamplesPerSec = Mix->nSamplesPerSec;
+                Format->nChannels = Mix->nChannels;
+                Format->wBitsPerSample = 32;
+                Format->nBlockAlign = Mix->nChannels * sizeof(float);
+                Format->nAvgBytesPerSec = Format->nSamplesPerSec * Format->nBlockAlign;
+                Format->cbSize = sizeof(FloatFormat) - sizeof(*Format);
+                FloatFormat.Samples.wValidBitsPerSample = 32;
+                FloatFormat.dwChannelMask = Mix->nChannels == 1 ? KSAUDIO_SPEAKER_MONO : KSAUDIO_SPEAKER_STEREO;
+                FloatFormat.SubFormat = FloatSubtype;
+                hr = IAudioClient_IsFormatSupported(Client, AUDCLNT_SHAREMODE_SHARED, Format, &Closest);
+                ok(hr == S_OK, "Shared float format returned 0x%lx\n", hr);
+                CoTaskMemFree(Closest);
+            }
 
             hr = IAudioClient_Initialize(Client, AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, Format, NULL);
             ok(hr == S_OK, "Initialize returned 0x%lx\n", hr);
@@ -73,7 +101,11 @@ static void TestRenderStream(IMMDeviceEnumerator *Enumerator)
                     ok(hr == S_OK, "GetBuffer returned 0x%lx\n", hr);
                     if (SUCCEEDED(hr))
                     {
-                        hr = IAudioRenderClient_ReleaseBuffer(Render, Frames / 2, AUDCLNT_BUFFERFLAGS_SILENT);
+                        /* Pass real samples to exercise conversion without playing a tone. */
+                        if (FloatSamples && Frames / 2)
+                            ZeroMemory(Data, Frames / 2 * Format->nBlockAlign);
+                        hr = IAudioRenderClient_ReleaseBuffer(Render, Frames / 2,
+                                                             FloatSamples ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
                         ok(hr == S_OK, "ReleaseBuffer returned 0x%lx\n", hr);
                     }
                     hr = IAudioClient_Start(Client);
@@ -87,7 +119,8 @@ static void TestRenderStream(IMMDeviceEnumerator *Enumerator)
                     IAudioRenderClient_Release(Render);
                 }
             }
-            CoTaskMemFree(Format);
+Cleanup:
+            CoTaskMemFree(Mix);
         }
         IAudioClient_Release(Client);
     }
@@ -124,7 +157,8 @@ START_TEST(AudioEndpoints)
     else
     {
         ok(CountEndpoints(Enumerator, eRender) > 0, "%u wave output devices but no active render endpoint\n", WaveOut);
-        TestRenderStream(Enumerator);
+        TestRenderStream(Enumerator, FALSE);
+        TestRenderStream(Enumerator, TRUE);
     }
 
     if (WaveIn == 0)

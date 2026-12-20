@@ -180,6 +180,10 @@ SysAudio_AddDevice(
     /* Initialize the ks audio device list */
     InitializeListHead(&DeviceExtension->KsAudioDeviceList);
 
+    /* initialize the shared render pins */
+    KeInitializeMutex(&DeviceExtension->MixerGraphLock, 0);
+    InitializeListHead(&DeviceExtension->MixerGraphList);
+
     /* Allocate kernel streaming device header */
     Status = SysAudioAllocateDeviceHeader(DeviceExtension);
     if (!NT_SUCCESS(Status))

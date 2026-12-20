@@ -34,6 +34,8 @@ typedef struct
 
     PFILE_OBJECT KMixerFileObject;                      // mixer file object
     HANDLE KMixerHandle;                                // mixer file handle
+    KMUTEX MixerGraphLock;                              // guards MixerGraphList
+    LIST_ENTRY MixerGraphList;                          // render pins shared through kmixer
 
 }SYSAUDIODEVEXT, *PSYSAUDIODEVEXT;
 
@@ -50,8 +52,25 @@ typedef struct
     ULONG PinId;                                         // pin id of device
     PKSAUDIO_DEVICE_ENTRY AudioEntry;                 // pointer to audio device entry
 
-    HANDLE hMixerPin;                                    // handle to mixer pin
+    struct _MIXER_GRAPH *Graph;                          // kmixer graph the pin is mixed in, if any
 }DISPATCH_CONTEXT, *PDISPATCH_CONTEXT;
+
+//
+// struct MIXER_GRAPH
+//
+// A render pin of a device opened once and fed by a kmixer instance;
+// each client stream is a pin of that instance
+typedef struct _MIXER_GRAPH
+{
+    LIST_ENTRY Entry;                                    // entry in MixerGraphList
+    PKSAUDIO_DEVICE_ENTRY AudioEntry;                    // device of the pin
+    ULONG PinId;                                         // device pin it renders to
+    LONG References;                                     // client streams using it
+    HANDLE DevicePin;                                    // the device pin
+    HANDLE Mixer;                                        // the kmixer instance
+    PFILE_OBJECT MixerFileObject;
+    HANDLE MixerSource;                                  // kmixer pin feeding the device pin
+}MIXER_GRAPH, *PMIXER_GRAPH;
 
 NTSTATUS
 SysAudioAllocateDeviceHeader(
@@ -109,6 +128,11 @@ ComputeCompatibleFormat(
     IN ULONG PinId,
     IN PKSDATAFORMAT_WAVEFORMATEX ClientFormat,
     OUT PKSDATAFORMAT_WAVEFORMATEX MixerFormat);
+
+VOID
+ReleaseMixerGraph(
+    IN PSYSAUDIODEVEXT DeviceExtension,
+    IN PMIXER_GRAPH Graph);
 
 PVOID
 AllocateItem(

@@ -69,6 +69,7 @@ struct reactos_stream
     HANDLE stop_event;
     CRITICAL_SECTION lock;
     WAVEFORMATEX format;
+    UINT32 client_frame_size;
     UINT32 frame_size;
     UINT32 buffer_frames;
     UINT32 period_frames;
@@ -489,7 +490,7 @@ static BOOL is_pcm_format(const WAVEFORMATEX *fmt)
     return IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM);
 }
 
-static HRESULT validate_format(const char *device, EDataFlow flow, const WAVEFORMATEX *fmt)
+static HRESULT validate_pcm_format(const char *device, EDataFlow flow, const WAVEFORMATEX *fmt)
 {
     WDMAUD_DEVICE_INFO caps;
     WAVEFORMATEXTENSIBLE mix;
@@ -497,9 +498,6 @@ static HRESULT validate_format(const char *device, EDataFlow flow, const WAVEFOR
     EDataFlow parsed_flow = flow;
     UINT block_align;
     WORD cap_channels;
-
-    if (!is_pcm_format(fmt))
-        return AUDCLNT_E_UNSUPPORTED_FORMAT;
 
     if (!fmt->nChannels ||
         !fmt->nSamplesPerSec || fmt->nSamplesPerSec > 192000 ||
@@ -541,14 +539,51 @@ static HRESULT validate_format(const char *device, EDataFlow flow, const WAVEFOR
     return S_OK;
 }
 
-static void normalize_wdmaud_format(WAVEFORMATEX *dst, const WAVEFORMATEX *src)
+/* The shared engine can convert float samples to a PCM16 pin at the same
+ * rate and channel layout. Use the same negotiation for queries and opens. */
+static HRESULT get_pin_format(const char *device, EDataFlow flow, AUDCLNT_SHAREMODE share,
+                              const WAVEFORMATEX *src, WAVEFORMATEX *dst)
 {
-    *dst = *src;
+    const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *)src;
+    HRESULT hr;
 
-    if (src->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+    if (is_pcm_format(src))
+    {
+        if (FAILED(hr = validate_pcm_format(device, flow, src)))
+            return hr;
+        *dst = *src;
+    }
+    else
+    {
+        if (!src || flow != eRender || share != AUDCLNT_SHAREMODE_SHARED ||
+            !src->nChannels || src->nChannels > 2 || !src->nSamplesPerSec ||
+            src->nSamplesPerSec > 192000 || src->wBitsPerSample != 32 ||
+            src->nBlockAlign != src->nChannels * sizeof(float) ||
+            src->nAvgBytesPerSec != src->nSamplesPerSec * src->nBlockAlign)
+            return AUDCLNT_E_UNSUPPORTED_FORMAT;
+
+        if (src->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+        {
+            if (src->cbSize < sizeof(*ext) - sizeof(*src) ||
+                !IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) ||
+                ext->Samples.wValidBitsPerSample != 32 ||
+                (ext->dwChannelMask && ext->dwChannelMask != channel_mask_from_count(src->nChannels)))
+                return AUDCLNT_E_UNSUPPORTED_FORMAT;
+        }
+        else if (src->wFormatTag != WAVE_FORMAT_IEEE_FLOAT)
+            return AUDCLNT_E_UNSUPPORTED_FORMAT;
+
+        *dst = *src;
         dst->wFormatTag = WAVE_FORMAT_PCM;
-
+        dst->wBitsPerSample = 16;
+        dst->nBlockAlign = src->nChannels * sizeof(SHORT);
+        dst->nAvgBytesPerSec = dst->nSamplesPerSec * dst->nBlockAlign;
+        if (FAILED(hr = validate_pcm_format(device, flow, dst)))
+            return hr;
+    }
+    dst->wFormatTag = WAVE_FORMAT_PCM;
     dst->cbSize = 0;
+    return S_OK;
 }
 
 static void close_stream_pin(struct reactos_stream *stream);
@@ -880,6 +915,7 @@ static void reactos_render_timer_loop(struct reactos_stream *stream)
 static NTSTATUS reactos_create_stream(struct create_stream_params *params)
 {
     struct reactos_stream *stream;
+    WAVEFORMATEX pin_format;
     EDataFlow flow;
     DWORD index;
     HRESULT hr;
@@ -890,7 +926,7 @@ static NTSTATUS reactos_create_stream(struct create_stream_params *params)
         return STATUS_SUCCESS;
     }
 
-    if (FAILED(hr = validate_format(params->device, params->flow, params->fmt)))
+    if (FAILED(hr = get_pin_format(params->device, flow, params->share, params->fmt, &pin_format)))
     {
         params->result = hr;
         return STATUS_SUCCESS;
@@ -917,9 +953,11 @@ static NTSTATUS reactos_create_stream(struct create_stream_params *params)
         return STATUS_SUCCESS;
     }
     InitializeCriticalSection(&stream->lock);
-    normalize_wdmaud_format(&stream->format, params->fmt);
-    stream->frame_size = params->fmt->nBlockAlign;
-    stream->period_frames = (params->fmt->nSamplesPerSec * REACTOS_DEFAULT_PERIOD) / 10000000;
+    stream->format = pin_format;
+    stream->client_frame_size = params->fmt->nBlockAlign;
+    stream->frame_size = pin_format.nBlockAlign;
+    /* 48000 * 100000 already overflows a 32-bit DWORD. */
+    stream->period_frames = (UINT32)((UINT64)params->fmt->nSamplesPerSec * REACTOS_DEFAULT_PERIOD / 10000000);
     if (!stream->period_frames)
         stream->period_frames = 1;
     stream->buffer_frames = (UINT32)max(REACTOS_DEFAULT_BUFFER_FRAMES,
@@ -1102,7 +1140,7 @@ static NTSTATUS reactos_get_render_buffer(struct get_render_buffer_params *param
         return STATUS_SUCCESS;
     }
 
-    bytes = params->frames * stream->frame_size;
+    bytes = (size_t)params->frames * stream->client_frame_size;
     if (stream->buffer_alloc_frames < params->frames)
     {
         BYTE *buffer = realloc(stream->buffer, bytes);
@@ -1120,6 +1158,33 @@ static NTSTATUS reactos_get_render_buffer(struct get_render_buffer_params *param
     return STATUS_SUCCESS;
 }
 
+/* Convert on the way into the ring. The feeder only handles native frames. */
+static void copy_render_frames(const struct reactos_stream *stream, BYTE *dst,
+                               const BYTE *src, UINT32 frames, DWORD flags)
+{
+    size_t bytes = (size_t)frames * stream->frame_size;
+
+    if (flags & AUDCLNT_BUFFERFLAGS_SILENT)
+        memset(dst, 0, bytes);
+    else if (stream->client_frame_size == stream->frame_size)
+        memcpy(dst, src, bytes);
+    else
+    {
+        const float *in = (const float *)src;
+        SHORT *out = (SHORT *)dst;
+        size_t i;
+
+        for (i = 0; i < bytes / sizeof(*out); ++i)
+        {
+            float s = in[i];
+            if (s != s) out[i] = 0;
+            else if (s >= 1.0f) out[i] = 32767;
+            else if (s <= -1.0f) out[i] = -32768;
+            else out[i] = (SHORT)(s * 32768.0f);
+        }
+    }
+}
+
 static NTSTATUS reactos_release_render_buffer(struct release_render_buffer_params *params)
 {
     struct reactos_stream *stream = stream_from_handle(params->stream);
@@ -1130,15 +1195,12 @@ static NTSTATUS reactos_release_render_buffer(struct release_render_buffer_param
         return STATUS_SUCCESS;
     }
 
-    if (params->flags & AUDCLNT_BUFFERFLAGS_SILENT)
-        ZeroMemory(stream->buffer, params->written_frames * stream->frame_size);
-
     if (params->written_frames)
     {
         UINT32 frames = params->written_frames, write, first;
 
         EnterCriticalSection(&stream->lock);
-        if (frames > stream->buffer_frames - stream->queued)
+        if (frames > stream->buffer_alloc_frames || frames > stream->buffer_frames - stream->queued)
         {
             LeaveCriticalSection(&stream->lock);
             params->result = AUDCLNT_E_INVALID_SIZE;
@@ -1146,9 +1208,11 @@ static NTSTATUS reactos_release_render_buffer(struct release_render_buffer_param
         }
         write = (stream->ring_read + stream->queued) % stream->buffer_frames;
         first = min(frames, stream->buffer_frames - write);
-        memcpy(stream->ring + write * stream->frame_size, stream->buffer, first * stream->frame_size);
+        copy_render_frames(stream, stream->ring + write * stream->frame_size,
+                           stream->buffer, first, params->flags);
         if (first < frames)
-            memcpy(stream->ring, stream->buffer + first * stream->frame_size, (frames - first) * stream->frame_size);
+            copy_render_frames(stream, stream->ring, stream->buffer + first * stream->client_frame_size,
+                               frames - first, params->flags);
         stream->queued += frames;
         stream->padding = stream->queued;
         LeaveCriticalSection(&stream->lock);
@@ -1315,7 +1379,8 @@ static void reactos_capture_timer_loop(struct reactos_stream *stream)
 
 static NTSTATUS reactos_is_format_supported(struct is_format_supported_params *params)
 {
-    HRESULT hr = validate_format(params->device, params->flow, params->fmt_in);
+    WAVEFORMATEX pin_format;
+    HRESULT hr = get_pin_format(params->device, params->flow, params->share, params->fmt_in, &pin_format);
 
     if (SUCCEEDED(hr))
     {

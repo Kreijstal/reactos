@@ -11,6 +11,7 @@
 extern void func_AudioClientKill(void);
 extern void func_AudioEndpoints(void);
 extern void func_AudioFirstOpen(void);
+extern void func_AudioMixing(void);
 extern void func_MixerLibrary(void);
 extern void func_waveOutVolume(void);
 
@@ -19,6 +20,7 @@ const struct test winetest_testlist[] =
     { "AudioClientKill", func_AudioClientKill },
     { "AudioEndpoints", func_AudioEndpoints },
     { "AudioFirstOpen", func_AudioFirstOpen },
+    { "AudioMixing", func_AudioMixing },
     { "MixerLibrary", func_MixerLibrary },
     { "waveOutVolume", func_waveOutVolume },
 
