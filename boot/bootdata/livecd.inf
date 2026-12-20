@@ -7,6 +7,17 @@ HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"
 
 [AddReg]
 
+; Leave the stop code visible for a minute on live media before restarting.
+HKLM,"SYSTEM\CurrentControlSet\Control\CrashControl","AutoRebootDelay",0x00010001,60
+
+; A live session has only one logon. WDMAUDIO.inf can queue its RunOnce
+; commands after the shell has already processed them. Give SWENUM the
+; same device, filter and interface keys on its first bus scan.
+; KMixer, SysAudio and WDMAud (see WDMAUDIO.inf, DeviceRegistration).
+HKLM,"SYSTEM\CurrentControlSet\Services\swenum\Devices\{b7eafdc0-a680-11d0-96d8-00aa0051e51d}\{9b365890-165f-11d0-a195-0020afd156e4}\{AD809C00-7B88-11D0-A5D6-28DB04C10000}",,0x00000010
+HKLM,"SYSTEM\CurrentControlSet\Services\swenum\Devices\{a7c7a5b0-5af3-11d1-9ced-00a024bf0407}\{9b365890-165f-11d0-a195-0020afd156e4}\{A7C7A5B1-5AF3-11D1-9CED-00A024BF0407}",,0x00000010
+HKLM,"SYSTEM\CurrentControlSet\Services\swenum\Devices\{cd171de3-69e5-11d2-b56d-0000f8754380}\{9b365890-165f-11d0-a195-0020afd156e4}\{3E227E76-690D-11D2-8161-0000F8775BF1}",,0x00000010
+
 ; Input Methods
 HKCU,"Control Panel\Input Method","EnableHexNumpad",0x00000000,"1"
 

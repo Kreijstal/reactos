@@ -1154,6 +1154,19 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
     /* Check if we have to reboot */
     if (Reboot)
     {
+        /* Optional CrashControl delay in seconds. Other processors are
+         * frozen and timer interrupts may no longer be delivered. */
+        ULONG Seconds = min(IopAutoRebootDelay, 300);
+        if (Seconds)
+        {
+            ULONG Tick;
+
+            sprintf(AnsiName, "\r\nRestarting in %lu seconds.\r\n", Seconds);
+            InbvDisplayString(AnsiName);
+            for (Tick = 0; Tick < Seconds * 10; ++Tick)
+                KeStallExecutionProcessor(100000);
+        }
+
         /* Unload symbols */
         DbgUnLoadImageSymbols(NULL, (PVOID)MAXULONG_PTR, 0);
         HalReturnToFirmware(HalRebootRoutine);
