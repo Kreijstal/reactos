@@ -17,6 +17,9 @@ REDIRECT_APISETS = {
     'api-ms-win-core-version-l1-1-1.dll': 'version.dll',
     'api-ms-win-core-versionansi-l1-1-0.dll': 'version.dll',
     'api-ms-win-core-versionansi-l1-1-1.dll': 'version.dll',
+    # ReactOS implements the service manager and SDDL exports in advapi32.
+    'api-ms-win-security-sddl-l1-1-0.dll': 'advapi32.dll',
+    'api-ms-win-service-management-l1-1-0.dll': 'advapi32.dll',
 }
 
 REDIRECT_HOSTS = {
