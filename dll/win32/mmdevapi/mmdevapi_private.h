@@ -35,8 +35,9 @@ static inline HRESULT mmdevapi_SetThreadDescription(HANDLE thread, PCWSTR descri
 #endif
 
 #ifdef __REACTOS__
-/* msvcrt exports only the underscored name */
+/* Use the CRT exports directly even when oldnames is unavailable. */
 #define wcsdup _wcsdup
+#define wcsnicmp _wcsnicmp
 #endif
 
 #include <endpointvolume.h>
