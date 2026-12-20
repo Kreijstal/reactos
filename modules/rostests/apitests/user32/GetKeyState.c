@@ -97,12 +97,61 @@ static HWND CreateTestWindow()
 	return hWndTest;
 }
 
+static void Test_FilteredPeek(HWND hwnd)
+{
+    INPUT input[4] = {0};
+    MSG msg;
+    UINT i;
+
+    if (GetFocus() != hwnd || (GetAsyncKeyState(VK_CONTROL) & 0x8000))
+    {
+        skip("Need keyboard focus and a released Ctrl key\n");
+        return;
+    }
+
+    /* A busy application can have the entire shortcut queued before it
+     * translates the first key. Character peeks must not process Ctrl-up. */
+    for (i = 0; i < ARRAYSIZE(input); i++)
+    {
+        input[i].type = INPUT_KEYBOARD;
+        input[i].ki.wVk = (i == 0 || i == 3) ? VK_LCONTROL : 'V';
+        input[i].ki.dwFlags = (i >= 2) ? KEYEVENTF_KEYUP : 0;
+    }
+    ok(SendInput(ARRAYSIZE(input), input, sizeof(INPUT)) == ARRAYSIZE(input),
+       "SendInput failed, error %lu\n", GetLastError());
+    ok(PeekMessageW(&msg, hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE) &&
+       msg.wParam == VK_CONTROL, "Expected Ctrl down\n");
+    ok(!(GetKeyState(VK_CONTROL) & 0x8000), "Peek consumed Ctrl down\n");
+    ok(PeekMessageW(&msg, hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE) &&
+       msg.wParam == VK_CONTROL, "Expected Ctrl down\n");
+    ok(GetKeyState(VK_CONTROL) & 0x8000, "Ctrl should be down\n");
+    ok(!PeekMessageW(&msg, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE), "Unexpected character\n");
+    ok(GetKeyState(VK_CONTROL) & 0x8000, "Filtered peek released Ctrl\n");
+    if (PeekMessageW(&msg, hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE) && msg.wParam == 'V')
+    {
+        BOOL gotChar;
+
+        ok(GetKeyState(VK_CONTROL) & 0x8000, "Ctrl lost at V down\n");
+        TranslateMessage(&msg);
+        gotChar = PeekMessageW(&msg, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE);
+        ok(gotChar && msg.wParam == 0x16,
+           "Expected Ctrl+V, got %#Ix\n", msg.wParam);
+    }
+    else
+        ok(FALSE, "Expected V down\n");
+
+    while (PeekMessageW(&msg, hwnd, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE))
+        ;
+    ok(!(GetKeyState(VK_CONTROL) & 0x8000), "Ctrl stuck after release\n");
+}
+
 void Test_GetKeyState()
 {
 	HWND hwnd;
     MSG msg;
 
 	hwnd = CreateTestWindow();
+    Test_FilteredPeek(hwnd);
 
 	hKbdHook = SetWindowsHookEx(WH_KEYBOARD, KeyboardProc, GetModuleHandleA( NULL ), 0);
 	hKbdLLHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, GetModuleHandleA( NULL ), 0);

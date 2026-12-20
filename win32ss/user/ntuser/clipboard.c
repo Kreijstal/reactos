@@ -237,14 +237,101 @@ IntSynthesizeDib(
                                    pbmi->bmiHeader.biSizeImage,
                                    cjInfoSize);
 
-    /* Add the clipboard data */
-    IntAddFormatedData(pWinStaObj, CF_DIB, hMem, TRUE, TRUE);
-
     /* Release the extra reference (UserCreateObject added 2 references) */
     UserDereferenceObject(pClipboardData);
+    if (iResult != abs(pbmi->bmiHeader.biHeight) ||
+        !IntAddFormatedData(pWinStaObj, CF_DIB, hMem, TRUE, FALSE))
+    {
+        UserDeleteObject(hMem, TYPE_CLIPDATA);
+    }
 
 cleanup:
     UserReleaseDC(NULL, hdc, FALSE);
+}
+
+/* CF_DIB and CF_DIBV5 share the palette and pixel array. The three
+ * BI_BITFIELDS masks follow a BITMAPINFOHEADER but are part of a V5
+ * header. Convert on demand so Print Screen only stores one packed DIB
+ * until a client actually reads the other format. */
+static VOID
+IntConvertClipboardDib(PCLIP pSrc, PCLIP pDst)
+{
+    PCLIPBOARDDATA src, dst;
+    PBITMAPINFOHEADER header;
+    PBITMAPV5HEADER v5;
+    DWORD srcSize, dstSize, maskSize, colors, payload;
+    ULONGLONG stride;
+    HANDLE hMem;
+
+    if (!pSrc->fGlobalHandle)
+        return;
+    src = UserGetObject(gHandleTable, pSrc->hData, TYPE_CLIPDATA);
+    if (!src || src->cbData < sizeof(BITMAPINFOHEADER))
+        return;
+
+    header = (PBITMAPINFOHEADER)src->Data;
+    if ((header->biSize != sizeof(BITMAPINFOHEADER) &&
+         header->biSize != sizeof(BITMAPV4HEADER) &&
+         header->biSize != sizeof(BITMAPV5HEADER)) ||
+        header->biWidth <= 0 || !header->biHeight || header->biHeight == MINLONG ||
+        header->biPlanes != 1 ||
+        (header->biCompression != BI_RGB && header->biCompression != BI_BITFIELDS))
+        return;
+
+    switch (header->biBitCount)
+    {
+        case 1: case 4: case 8: case 24:
+            if (header->biCompression != BI_RGB)
+                return;
+            break;
+        case 16: case 32:
+            break;
+        default:
+            return;
+    }
+
+    maskSize = header->biCompression == BI_BITFIELDS ? 3 * sizeof(DWORD) : 0;
+    srcSize = max(header->biSize, sizeof(BITMAPINFOHEADER) + maskSize);
+    dstSize = pDst->fmt == CF_DIBV5 ? sizeof(BITMAPV5HEADER) :
+                                      sizeof(BITMAPINFOHEADER) + maskSize;
+    if (srcSize > src->cbData)
+        return;
+
+    /* Check the packed layout against the actual allocation, including
+     * scanline padding. biSizeImage can be zero for uncompressed images. */
+    payload = src->cbData - srcSize;
+    colors = header->biClrUsed;
+    if (!colors && header->biBitCount <= 8)
+        colors = 1u << header->biBitCount;
+    stride = (((ULONGLONG)header->biWidth * header->biBitCount + 31) / 32) * 4;
+    if (colors > payload / sizeof(RGBQUAD) ||
+        stride * abs(header->biHeight) > payload - colors * sizeof(RGBQUAD) ||
+        payload > MAXULONG - sizeof(CLIPBOARDDATA) - dstSize)
+        return;
+
+    dst = UserCreateObject(gHandleTable, NULL, NULL, &hMem, TYPE_CLIPDATA,
+                           sizeof(CLIPBOARDDATA) + dstSize + payload);
+    if (!dst)
+        return;
+    dst->cbData = dstSize + payload;
+    memcpy(dst->Data, src->Data, min(srcSize, dstSize));
+    if (pDst->fmt == CF_DIBV5)
+    {
+        v5 = (PBITMAPV5HEADER)dst->Data;
+        v5->bV5Size = sizeof(*v5);
+        if (header->biSize == sizeof(BITMAPINFOHEADER))
+            v5->bV5CSType = LCS_sRGB;
+        if (header->biSize < sizeof(*v5))
+            v5->bV5Intent = LCS_GM_IMAGES;
+    }
+    else
+    {
+        ((PBITMAPINFOHEADER)dst->Data)->biSize = sizeof(BITMAPINFOHEADER);
+    }
+    memcpy(dst->Data + dstSize, src->Data + srcSize, payload);
+    pDst->hData = hMem;
+    pDst->fGlobalHandle = TRUE;
+    UserDereferenceObject(dst);
 }
 
 static VOID WINAPI
@@ -260,8 +347,7 @@ IntSynthesizeBitmap(PWINSTATION_OBJECT pWinStaObj, PCLIP pBmEl)
     TRACE("IntSynthesizeBitmap(%p, %p)\n", pWinStaObj, pBmEl);
 
     pDibEl = IntGetFormatElement(pWinStaObj, CF_DIB);
-    ASSERT(pDibEl && !IS_DATA_SYNTHESIZED(pDibEl));
-    if (!pDibEl->fGlobalHandle)
+    if (!pDibEl || !pDibEl->fGlobalHandle)
         return;
 
     pMemObj = (PCLIPBOARDDATA)UserGetObject(gHandleTable, pDibEl->hData, TYPE_CLIPDATA);
@@ -270,14 +356,19 @@ IntSynthesizeBitmap(PWINSTATION_OBJECT pWinStaObj, PCLIP pBmEl)
 
     pBmi = (BITMAPINFO*)pMemObj->Data;
 
-    if (pMemObj->cbData < sizeof(DWORD) && pMemObj->cbData < pBmi->bmiHeader.biSize)
+    if (pMemObj->cbData < sizeof(DWORD) ||
+        (pBmi->bmiHeader.biSize != sizeof(BITMAPCOREHEADER) &&
+         pBmi->bmiHeader.biSize < sizeof(BITMAPINFOHEADER)) ||
+        pMemObj->cbData < pBmi->bmiHeader.biSize)
+        goto cleanup;
+
+    Offset = DIB_BitmapInfoSize(pBmi, DIB_RGB_COLORS);
+    if (Offset >= pMemObj->cbData)
         goto cleanup;
 
     pConvertedBmi = DIB_ConvertBitmapInfo(pBmi, DIB_RGB_COLORS);
     if (!pConvertedBmi)
         goto cleanup;
-
-    Offset = DIB_BitmapInfoSize(pBmi, DIB_RGB_COLORS);
 
     hdc = UserGetDCEx(NULL, NULL, DCX_USESTYLE);
     if (!hdc)
@@ -311,7 +402,8 @@ cleanup:
 static VOID NTAPI
 IntAddSynthesizedFormats(PWINSTATION_OBJECT pWinStaObj)
 {
-    BOOL bHaveText, bHaveUniText, bHaveOemText, bHaveLocale, bHaveBm, bHaveDib, bHaveMFP, bHaveEMF;
+    BOOL bHaveText, bHaveUniText, bHaveOemText, bHaveLocale, bHaveMFP, bHaveEMF;
+    BOOL bHaveBm, bHaveDib, bHaveDibV5;
 
     bHaveText = IntIsFormatAvailable(pWinStaObj, CF_TEXT);
     bHaveOemText = IntIsFormatAvailable(pWinStaObj, CF_OEMTEXT);
@@ -319,6 +411,7 @@ IntAddSynthesizedFormats(PWINSTATION_OBJECT pWinStaObj)
     bHaveLocale = IntIsFormatAvailable(pWinStaObj, CF_LOCALE);
     bHaveBm = IntIsFormatAvailable(pWinStaObj, CF_BITMAP);
     bHaveDib = IntIsFormatAvailable(pWinStaObj, CF_DIB);
+    bHaveDibV5 = IntIsFormatAvailable(pWinStaObj, CF_DIBV5);
     bHaveMFP = IntIsFormatAvailable(pWinStaObj, CF_METAFILEPICT);
     bHaveEMF = IntIsFormatAvailable(pWinStaObj, CF_ENHMETAFILE);
 
@@ -354,7 +447,7 @@ IntAddSynthesizedFormats(PWINSTATION_OBJECT pWinStaObj)
         IntAddFormatedData(pWinStaObj, CF_UNICODETEXT, DATA_SYNTH_USER, FALSE, TRUE);
 
     /* Add CF_BITMAP. Note: it is synthesized on demand */
-    if (!bHaveBm && bHaveDib)
+    if (!bHaveBm && (bHaveDib || bHaveDibV5))
         IntAddFormatedData(pWinStaObj, CF_BITMAP, DATA_SYNTH_KRNL, FALSE, TRUE);
 
     /* Add CF_ENHMETAFILE. Note: it is synthesized in gdi32.dll */
@@ -365,10 +458,17 @@ IntAddSynthesizedFormats(PWINSTATION_OBJECT pWinStaObj)
     if (bHaveEMF && !bHaveMFP)
         IntAddFormatedData(pWinStaObj, CF_METAFILEPICT, DATA_SYNTH_USER, FALSE, TRUE);
 
-    /* Note: We need to render the DIB or DIBV5 format as soon as possible
-       because palette information may change */
-    if (!bHaveDib && bHaveBm)
-        IntSynthesizeDib(pWinStaObj, IntGetFormatElement(pWinStaObj, CF_BITMAP)->hData);
+    if (!bHaveDib && (bHaveBm || bHaveDibV5))
+    {
+        PCLIP pBitmap = IntGetFormatElement(pWinStaObj, CF_BITMAP);
+        /* Capture the bitmap's palette before it can change. */
+        if (pBitmap && !IS_DATA_SYNTHESIZED(pBitmap) && !IS_DATA_DELAYED(pBitmap))
+            IntSynthesizeDib(pWinStaObj, pBitmap->hData);
+        else
+            IntAddFormatedData(pWinStaObj, CF_DIB, DATA_SYNTH_KRNL, FALSE, TRUE);
+    }
+    if (!bHaveDibV5 && IntIsFormatAvailable(pWinStaObj, CF_DIB))
+        IntAddFormatedData(pWinStaObj, CF_DIBV5, DATA_SYNTH_KRNL, FALSE, TRUE);
 }
 
 VOID NTAPI
@@ -1039,7 +1139,8 @@ NtUserGetClipboardData(UINT fmt, PGETCLIPBDATA pgcd)
 
     TRACE("NtUserGetClipboardData(%x, %p)\n", fmt, pgcd);
 
-    UserEnterShared();
+    /* Rendering and caching synthesized formats modify the clipboard. */
+    UserEnterExclusive();
 
     pWinStaObj = IntGetWinStaForCbAccess();
     if (!pWinStaObj)
@@ -1058,8 +1159,7 @@ NtUserGetClipboardData(UINT fmt, PGETCLIPBDATA pgcd)
 
     if (IS_DATA_SYNTHESIZED(pElement))
     {
-        /* Note: Data is synthesized in usermode */
-        /* TODO: Add more formats */
+        /* Text and metafiles are converted in user mode. */
         switch (fmt)
         {
             case CF_UNICODETEXT:
@@ -1080,8 +1180,23 @@ NtUserGetClipboardData(UINT fmt, PGETCLIPBDATA pgcd)
                 break;
 
             case CF_BITMAP:
-                IntSynthesizeBitmap(pWinStaObj, pElement);
+            case CF_DIB:
+            case CF_DIBV5:
+            {
+                static const UINT formats[] = { CF_DIB, CF_DIBV5, CF_BITMAP };
+                UINT i;
+
+                /* Request delayed rendering only for the format supplied
+                 * by the owner. The other formats are derived from it. */
+                for (i = 0; i < ARRAYSIZE(formats); ++i)
+                {
+                    uSourceFmt = formats[i];
+                    pElement = IntGetFormatElement(pWinStaObj, uSourceFmt);
+                    if (pElement && !IS_DATA_SYNTHESIZED(pElement))
+                        break;
+                }
                 break;
+            }
 
             case CF_METAFILEPICT:
                 uSourceFmt = CF_ENHMETAFILE;
@@ -1109,8 +1224,37 @@ NtUserGetClipboardData(UINT fmt, PGETCLIPBDATA pgcd)
         pElement = IntGetFormatElement(pWinStaObj, uSourceFmt);
     }
 
-    if (!pElement || IS_DATA_DELAYED(pElement))
+    if (!pElement || IS_DATA_DELAYED(pElement) || IS_DATA_SYNTHESIZED(pElement))
         goto cleanup;
+
+    if (fmt != uSourceFmt && (fmt == CF_BITMAP || fmt == CF_DIB || fmt == CF_DIBV5))
+    {
+        PCLIP pDib = IntGetFormatElement(pWinStaObj, CF_DIB);
+        if (!pDib)
+            goto cleanup;
+        if (IS_DATA_SYNTHESIZED(pDib))
+        {
+            if (uSourceFmt == CF_BITMAP)
+                IntSynthesizeDib(pWinStaObj, pElement->hData);
+            else
+                IntConvertClipboardDib(pElement, pDib);
+        }
+        if (!pDib->fGlobalHandle)
+            goto cleanup;
+
+        pElement = IntGetFormatElement(pWinStaObj, fmt);
+        if (!pElement || IS_DATA_DELAYED(pElement))
+            goto cleanup;
+        if (IS_DATA_SYNTHESIZED(pElement))
+        {
+            if (fmt == CF_BITMAP)
+                IntSynthesizeBitmap(pWinStaObj, pElement);
+            else if (fmt == CF_DIBV5)
+                IntConvertClipboardDib(pDib, pElement);
+            if (IS_DATA_SYNTHESIZED(pElement))
+                goto cleanup;
+        }
+    }
 
     _SEH2_TRY
     {

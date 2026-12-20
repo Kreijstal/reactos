@@ -5,6 +5,7 @@ list(APPEND SOURCE
     ../include/msgtrace.c
     CallbackUnwind.c
     CharFuncs.c
+    ClipboardBitmap.c
     CloseWindow.c
     ConsoleDesktop.c
     CopyImage.c
