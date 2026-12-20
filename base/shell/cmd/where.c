@@ -86,6 +86,7 @@ BOOL
 SearchForExecutableSingle (LPCTSTR pFileName, LPTSTR pFullName, LPTSTR pPathExt, LPTSTR pDirectory)
 {
     TCHAR  szPathBuffer[CMDLINE_LENGTH], *pszPathEnd;
+    LPCTSTR Leaf;
     LPTSTR s,f;
     /* initialize full name buffer */
     *pFullName = _T('\0');
@@ -103,7 +104,13 @@ SearchForExecutableSingle (LPCTSTR pFileName, LPTSTR pFullName, LPTSTR pPathExt,
     _tcscpy(pszPathEnd, pFileName);
     pszPathEnd += _tcslen(pszPathEnd);
 
-    if (IsExistingFile (szPathBuffer))
+    /* A bare command can have both a Unix script and a Windows launcher
+     * in the same directory. Only an explicit extension takes precedence
+     * over PATHEXT. Dots in the directory name do not count. */
+    Leaf = pszPathEnd;
+    while (Leaf > szPathBuffer && Leaf[-1] != _T('\\') && Leaf[-1] != _T('/'))
+        --Leaf;
+    if (_tcschr(Leaf, _T('.')) && IsExistingFile(szPathBuffer))
     {
         TRACE ("Found: \'%s\'\n", debugstr_aw(szPathBuffer));
         GetFullPathName(szPathBuffer, MAX_PATH, pFullName, NULL);
