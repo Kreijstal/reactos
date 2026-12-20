@@ -1766,6 +1766,106 @@ RamdiskDeviceControl(IN PDEVICE_OBJECT DeviceObject,
         /* Check what the request is */
         switch (IoStackLocation->Parameters.DeviceIoControl.IoControlCode)
         {
+            case IOCTL_MOUNTDEV_QUERY_SUGGESTED_LINK_NAME:
+            {
+                PMOUNTDEV_SUGGESTED_LINK_NAME Link = Irp->AssociatedIrp.SystemBuffer;
+                ULONG Length = IoStackLocation->Parameters.DeviceIoControl.OutputBufferLength;
+                WCHAR Letter[] = L"\\DosDevices\\A:";
+
+                if (!DriveExtension->DriveLetter)
+                    break;
+                if (Length < sizeof(*Link))
+                {
+                    Status = STATUS_BUFFER_TOO_SMALL;
+                    break;
+                }
+
+                RtlZeroMemory(Link, sizeof(*Link));
+                Link->NameLength = sizeof(Letter) - sizeof(WCHAR);
+                Information = FIELD_OFFSET(MOUNTDEV_SUGGESTED_LINK_NAME, Name) + Link->NameLength;
+                if (Length < Information)
+                {
+                    Information = sizeof(*Link);
+                    Status = STATUS_BUFFER_OVERFLOW;
+                    break;
+                }
+
+                Letter[ARRAYSIZE(Letter) - 3] = DriveExtension->DriveLetter;
+                RtlCopyMemory(Link->Name, Letter, Link->NameLength);
+                Status = STATUS_SUCCESS;
+                break;
+            }
+
+            case IOCTL_MOUNTDEV_QUERY_DEVICE_NAME:
+            {
+                static const UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"\\Device\\Ramdisk");
+                PMOUNTDEV_NAME Name = Irp->AssociatedIrp.SystemBuffer;
+                ULONG Length = IoStackLocation->Parameters.DeviceIoControl.OutputBufferLength;
+
+                if (Length < sizeof(*Name))
+                {
+                    Status = STATUS_BUFFER_TOO_SMALL;
+                    break;
+                }
+
+                /* PnP replaces DriveDeviceName with the interface path.
+                 * The mount manager needs the name passed to IoCreateDevice. */
+                RtlZeroMemory(Name, sizeof(*Name));
+                Name->NameLength = Prefix.Length + DriveExtension->GuidString.Length;
+                Information = FIELD_OFFSET(MOUNTDEV_NAME, Name) + Name->NameLength;
+                if (Length < Information)
+                {
+                    Information = sizeof(*Name);
+                    Status = STATUS_BUFFER_OVERFLOW;
+                    break;
+                }
+
+                RtlCopyMemory(Name->Name, Prefix.Buffer, Prefix.Length);
+                RtlCopyMemory((PUCHAR)Name->Name + Prefix.Length,
+                              DriveExtension->GuidString.Buffer,
+                              DriveExtension->GuidString.Length);
+                Status = STATUS_SUCCESS;
+                break;
+            }
+
+            case IOCTL_MOUNTDEV_QUERY_UNIQUE_ID:
+            {
+                PMOUNTDEV_UNIQUE_ID Id = Irp->AssociatedIrp.SystemBuffer;
+                ULONG Length = IoStackLocation->Parameters.DeviceIoControl.OutputBufferLength;
+
+                if (Length < sizeof(*Id))
+                {
+                    Status = STATUS_BUFFER_TOO_SMALL;
+                    break;
+                }
+                RtlZeroMemory(Id, sizeof(*Id));
+                Id->UniqueIdLength = sizeof(DriveExtension->DiskGuid);
+                Information = FIELD_OFFSET(MOUNTDEV_UNIQUE_ID, UniqueId) + Id->UniqueIdLength;
+                if (Length < Information)
+                {
+                    Information = sizeof(*Id);
+                    Status = STATUS_BUFFER_OVERFLOW;
+                    break;
+                }
+                RtlCopyMemory(Id->UniqueId, &DriveExtension->DiskGuid, Id->UniqueIdLength);
+                Status = STATUS_SUCCESS;
+                break;
+            }
+
+            case IOCTL_MOUNTDEV_QUERY_STABLE_GUID:
+            {
+                PMOUNTDEV_STABLE_GUID Guid = Irp->AssociatedIrp.SystemBuffer;
+                if (IoStackLocation->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*Guid))
+                {
+                    Status = STATUS_BUFFER_TOO_SMALL;
+                    break;
+                }
+                Guid->StableGuid = DriveExtension->DiskGuid;
+                Information = sizeof(*Guid);
+                Status = STATUS_SUCCESS;
+                break;
+            }
+
             case IOCTL_DISK_CHECK_VERIFY:
             case IOCTL_STORAGE_CHECK_VERIFY:
             case IOCTL_STORAGE_CHECK_VERIFY2:
@@ -1929,8 +2029,6 @@ RamdiskDeviceControl(IN PDEVICE_OBJECT DeviceObject,
             case IOCTL_DISK_GET_DRIVE_LAYOUT:
             case IOCTL_SCSI_MINIPORT:
             case IOCTL_STORAGE_QUERY_PROPERTY:
-            case IOCTL_MOUNTDEV_QUERY_UNIQUE_ID:
-            case IOCTL_MOUNTDEV_QUERY_STABLE_GUID:
             case IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS:
             case IOCTL_VOLUME_SET_GPT_ATTRIBUTES:
             case IOCTL_VOLUME_OFFLINE:

@@ -14,6 +14,36 @@
 
 // Note: The wine implementation is broken and cannot be used.
 
+/* A drive letter can be a direct DOS device link without a mount-manager
+ * record. This includes the boot and temporary disks created by ramdisk.sys.
+ * Match the complete device name so a directory alias cannot change the path. */
+static NTSTATUS
+QueryDosDriveForNtDeviceName(
+    _In_ PCUNICODE_STRING DeviceName,
+    _Inout_ PUNICODE_STRING DosVolumeName)
+{
+    DWORD Drives = GetLogicalDrives();
+    WCHAR Root[] = L"\\\\?\\A:\\";
+    WCHAR Drive[] = L"A:";
+    WCHAR Target[MAX_PATH];
+    UNICODE_STRING Name;
+
+    for (; Drives; Drives >>= 1, ++Drive[0])
+    {
+        if (!(Drives & 1) || !QueryDosDeviceW(Drive, Target, ARRAYSIZE(Target)))
+            continue;
+
+        RtlInitUnicodeString(&Name, Target);
+        if (RtlEqualUnicodeString(DeviceName, &Name, TRUE))
+        {
+            Root[4] = Drive[0];
+            return RtlAppendUnicodeToString(DosVolumeName, Root);
+        }
+    }
+
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
 static
 NTSTATUS
 QueryDosVolumeNameForNtDeviceName(
@@ -279,6 +309,16 @@ GetFinalPathNameByHandleW(
     /* Query the DOS volume name */
     RtlInitEmptyUnicodeString(&VolumeName, VolumeBuffer, sizeof(VolumeBuffer));
     Status = QueryDosVolumeNameForNtDeviceName(&DeviceName, &VolumeName);
+    if (VolumeType == VOLUME_NAME_DOS &&
+        (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_INVALID_DEVICE_REQUEST))
+    {
+        NTSTATUS DriveStatus = QueryDosDriveForNtDeviceName(&DeviceName, &VolumeName);
+        if (NT_SUCCESS(DriveStatus))
+        {
+            Status = DriveStatus;
+            SetLastError(ERROR_SUCCESS);
+        }
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("QueryDosVolumeNameForNtDeviceName failed: %lx\n", Status);
