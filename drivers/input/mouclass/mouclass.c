@@ -13,6 +13,7 @@
 #include <kbdmou.h>
 #include <hidclass.h>
 #include <poclass.h>
+#include <reactos/drivers/touchpad.h>
 #include <pseh/pseh2.h>
 #include <debug.h>
 
@@ -158,6 +159,9 @@ ClassDeviceControl(
             break;
         }
 
+        /* Touchpad settings address a specific port, never the aggregate class device. */
+        case IOCTL_MOUSE_QUERY_TOUCHPAD:
+        case IOCTL_MOUSE_RELOAD_TOUCHPAD:
         /* Every IOCTL HID, except IOCTL_HID_GET_INPUT_REPORT/IOCTL_HID_SET_OUTPUT_REPORT */
         case IOCTL_GET_PHYSICAL_DESCRIPTOR:
         case IOCTL_HID_FLUSH_QUEUE:

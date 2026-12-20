@@ -4,6 +4,7 @@
 #include <ntifs.h>
 #include <kbdmou.h>
 #include <ntdd8042.h>
+#include <reactos/drivers/touchpad.h>
 
 #include "elantech.h"
 
@@ -40,6 +41,7 @@ typedef struct _I8042_SETTINGS
 	ULONG ResendIterations;                /* done */
 	ULONG SampleRate;
 	ULONG CrashOnCtrlScroll;               /* done */
+	ULONG TouchpadScroll;
 } I8042_SETTINGS, *PI8042_SETTINGS;
 
 typedef enum _MOUSE_TIMEOUT_STATE
@@ -199,6 +201,10 @@ typedef struct _I8042_MOUSE_EXTENSION
 
 	UCHAR MouseLogiBuffer[3];
 	I8042_MOUSE_TYPE MouseType;
+	BOOLEAN ElantechHint;
+	KTIMER ScrollTimer;
+	KSPIN_LOCK ScrollTimerLock;
+	BOOLEAN ScrollStopping;
 
 	ELANTECH_EXTENSION ElantechData;
 } I8042_MOUSE_EXTENSION;
@@ -368,6 +374,7 @@ i8042MouInitialize(
 	IN PI8042_MOUSE_EXTENSION DeviceExtension);
 
 DRIVER_DISPATCH i8042MouInternalDeviceControl;
+DRIVER_DISPATCH ElantechDeviceControl;
 
 KSERVICE_ROUTINE i8042MouInterruptService;
 
@@ -383,6 +390,16 @@ _Dispatch_type_(IRP_MJ_PNP)
 DRIVER_DISPATCH i8042Pnp;
 
 /* elantech.c */
+
+ULONG
+ElantechReadOptions(VOID);
+
+VOID
+ElantechKnock(IN PI8042_MOUSE_EXTENSION DeviceExtension);
+
+LONG
+ElantechScrollTick(IN PI8042_MOUSE_EXTENSION DeviceExtension,
+                    OUT PMOUSE_INPUT_DATA Wheel);
 
 BOOLEAN
 ElantechIsKnockResponse(

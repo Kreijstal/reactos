@@ -64,4 +64,7 @@ PropSheetAddPage(HPROPSHEETPAGE hpage, LPARAM lParam);
 LONG APIENTRY
 MouseApplet(HWND hwnd, UINT uMsg, LPARAM wParam, LPARAM lParam);
 
+HANDLE
+AddTouchpadPage(PROPSHEETHEADER *Header);
+
 #endif /* _MAIN_H */

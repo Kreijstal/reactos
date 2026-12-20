@@ -400,6 +400,8 @@ i8042DeviceControl(
 	{
 		case Keyboard:
 			return i8042KbdDeviceControl(DeviceObject, Irp);
+		case Mouse:
+			return ElantechDeviceControl(DeviceObject, Irp);
 		default:
 			Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
 			IoCompleteRequest(Irp, IO_NO_INCREMENT);

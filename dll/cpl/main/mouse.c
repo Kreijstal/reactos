@@ -1831,6 +1831,7 @@ MouseApplet(HWND hwnd, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
     HPROPSHEETPAGE hpsp[MAX_CPL_PAGES];
     PROPSHEETHEADER psh;
     HPSXA hpsxa;
+    HANDLE Touchpad;
     UINT i;
     INT nPage = 0;
     LONG ret;
@@ -1871,6 +1872,8 @@ MouseApplet(HWND hwnd, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
         InitPropSheetPage(&psh, PropPages[i].idDlg, PropPages[i].DlgProc);
     }
 
+    Touchpad = AddTouchpadPage(&psh);
+
     if (hpsxa != NULL)
         SHAddFromPropSheetExtArray(hpsxa, PropSheetAddPage, (LPARAM)&psh);
 
@@ -1878,6 +1881,9 @@ MouseApplet(HWND hwnd, UINT uMsg, LPARAM lParam1, LPARAM lParam2)
         psh.nStartPage = nPage;
 
     ret = (LONG)(PropertySheet(&psh) != -1);
+
+    if (Touchpad != INVALID_HANDLE_VALUE)
+        CloseHandle(Touchpad);
 
     if (hpsxa != NULL)
         SHDestroyPropSheetExtArray(hpsxa);

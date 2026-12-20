@@ -320,6 +320,8 @@ i8042ConnectMouseInterrupt(
     PPORT_DEVICE_EXTENSION PortDeviceExtension;
     KIRQL DirqlMax;
     NTSTATUS Status;
+    WCHAR Ids[128] = {0};
+    ULONG Length;
 
     TRACE_(I8042PRT, "i8042ConnectMouseInterrupt()\n");
 
@@ -328,6 +330,16 @@ i8042ConnectMouseInterrupt(
         return Status;
 
     PortDeviceExtension = DeviceExtension->Common.PortDeviceExtension;
+    /* A vendor ID is only a reason to try the full handshake. The pad
+     * must still answer the knock and pass firmware validation. */
+    if (NT_SUCCESS(IoGetDeviceProperty(DeviceExtension->Common.Pdo,
+                                       DevicePropertyHardwareID,
+                                       sizeof(Ids), Ids, &Length)))
+    {
+        DeviceExtension->ElantechHint = !_wcsnicmp(Ids, L"ACPI\\ETD", 8) ||
+                                        !_wcsnicmp(Ids, L"*ETD", 4);
+    }
+    PortDeviceExtension->Settings.TouchpadScroll = ElantechReadOptions();
     DirqlMax = MAX(
         PortDeviceExtension->KeyboardInterrupt.Dirql,
         PortDeviceExtension->MouseInterrupt.Dirql);
@@ -702,6 +714,18 @@ i8042RemoveDevice(
 
     DriverExtension = (PI8042_DRIVER_EXTENSION)IoGetDriverObjectExtension(DeviceObject->DriverObject, DeviceObject->DriverObject);
     DeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+
+    if (DeviceExtension->Type == Mouse &&
+        (DeviceExtension->PortDeviceExtension->Flags & MOUSE_CONNECTED) &&
+        ((PI8042_MOUSE_EXTENSION)DeviceExtension)->MouseType == Elantech)
+    {
+        PI8042_MOUSE_EXTENSION MouseExtension = (PI8042_MOUSE_EXTENSION)DeviceExtension;
+        KeAcquireSpinLock(&MouseExtension->ScrollTimerLock, &OldIrql);
+        MouseExtension->ScrollStopping = TRUE;
+        KeCancelTimer(&MouseExtension->ScrollTimer);
+        KeReleaseSpinLock(&MouseExtension->ScrollTimerLock, OldIrql);
+        KeFlushQueuedDpcs();
+    }
 
     KeAcquireSpinLock(&DriverExtension->DeviceListLock, &OldIrql);
     RemoveEntryList(&DeviceExtension->ListEntry);

@@ -12,17 +12,19 @@
  * ReactOS has no absolute-pointer/HID-touchpad input stack, so absolute
  * mode packets are translated into relative MOUSE_INPUT_DATA events:
  * - one finger moves the cursor (relative deltas)
- * - a two finger vertical drag emits mouse wheel events
+ * - two-finger drags and optional right-edge drags emit wheel events
  * - physical button bits are passed through on every packet
  *
- * Everything here runs at DIRQL from the mouse interrupt service routine.
+ * The command and packet handlers run at DIRQL. Settings are read at
+ * PASSIVE_LEVEL and the mouse DPC services the optional scroll timer.
  */
 
 /* INCLUDES ****************************************************************/
 
+#ifndef ELANTECH_HOST_TEST
 #include "i8042prt.h"
-
 #include <debug.h>
+#endif
 
 /* INIT COMMAND ENGINE *****************************************************/
 
@@ -44,6 +46,7 @@ ElantechSeqStart(
 	Etd->Phase = Phase;
 	Etd->SeqLength = 0;
 	Etd->SeqAcked = 0;
+	Etd->Resends = 0;
 	Etd->ResponseLength = 0;
 	Etd->ResponseIndex = 0;
 }
@@ -192,6 +195,37 @@ ElantechSeqSend(
 }
 
 /* DETECTION / INIT ********************************************************/
+
+/* Some pads require the disable preceding the three scaling commands.
+ * Use the complete sequence from Linux elantech_detect on ACPI ETD devices.
+ * Do not change the generic PS/2 or Logitech probe on unrelated devices. */
+VOID
+ElantechKnock(
+	IN PI8042_MOUSE_EXTENSION DeviceExtension)
+{
+	PELANTECH_EXTENSION Etd = &DeviceExtension->ElantechData;
+
+	ElantechSeqStart(DeviceExtension, ElantechPhaseKnock);
+	ElantechSeqPush(Etd, 0xF6); /* set defaults */
+	ElantechSeqPush(Etd, 0xF5); /* disable reporting */
+	ElantechSeqPush(Etd, PSMOUSE_CMD_SETSCALE11);
+	ElantechSeqPush(Etd, PSMOUSE_CMD_SETSCALE11);
+	ElantechSeqPush(Etd, PSMOUSE_CMD_SETSCALE11);
+	ElantechSeqPush(Etd, PSMOUSE_CMD_GETINFO);
+	Etd->ResponseLength = 3;
+	DeviceExtension->MouseResetState = ELANTECH_INIT_SUBSTATE;
+	ElantechSeqSend(DeviceExtension);
+}
+
+/* If the extended knock was rejected, still try the port driver's
+ * original E8 00 E6 E6 E6 E9 sequence once, without restarting reset. */
+static VOID
+ElantechLegacyProbe(IN PI8042_MOUSE_EXTENSION DeviceExtension)
+{
+	DeviceExtension->MouseResetState = ExpectingSetResolutionDefaultACK;
+	DeviceExtension->MouseHook.IsrWritePort(
+		DeviceExtension->MouseHook.CallContext, PSMOUSE_CMD_SETRES);
+}
 
 /* elantech_detect(): the answer to the magic knock */
 BOOLEAN
@@ -360,31 +394,17 @@ ElantechFallback(
 		MOU_CMD_RESET);
 }
 
-/*
- * All Elantech specific work is done; the touchpad is in absolute mode.
- * Hand control back to the generic reset machine tail which programs the
- * sample rate and resolution and finally enables data reporting (F4).
- */
+/* Enable reporting directly. A generic Set Sample Rate can undo register
+ * 0x07 on v4 pads (e.g. firmware 0x381f17), losing absolute reporting. */
 static VOID
 ElantechInitDone(
 	IN PI8042_MOUSE_EXTENSION DeviceExtension)
 {
 	PELANTECH_EXTENSION Etd = &DeviceExtension->ElantechData;
 
-	Etd->PacketIndex = 0;
-
-	DeviceExtension->MouseAttributes.MouseIdentifier =
-		WHEELMOUSE_I8042_HARDWARE;
-	DeviceExtension->MouseAttributes.NumberOfButtons =
-		Etd->HasMiddleButton ? 3 : 2;
-
-	DPRINT1("Elantech touchpad in absolute mode (%u byte packets)\n",
-		Etd->PacketSize);
-
-	DeviceExtension->MouseResetState = ExpectingSetSamplingRateACK;
-	DeviceExtension->MouseHook.IsrWritePort(
-		DeviceExtension->MouseHook.CallContext,
-		0xF3);
+	ElantechSeqStart(DeviceExtension, ElantechPhaseEnable);
+	ElantechSeqPush(Etd, MOU_ENAB);
+	ElantechSeqSend(DeviceExtension);
 }
 
 static VOID
@@ -420,6 +440,45 @@ ElantechStartSetAbsolute(
 	ElantechInitDone(DeviceExtension);
 }
 
+/* Rightmost 8% of the actual sensor width. Range discovery follows
+ * elantech_query_info. Never guess a strip if the range is unusable. */
+static LONG
+ElantechEdgeStart(IN PELANTECH_EXTENSION Etd)
+{
+	LONG Width;
+
+	if (Etd->HwVersion == 1)
+		Width = 576;
+	else if (Etd->HwVersion >= 3)
+		Width = ((Etd->Response[0] & 0x0F) << 8) | Etd->Response[1];
+	else
+	{
+		LONG Skip = Etd->FwVersion > 0x020800 && Etd->FwVersion < 0x020900 ? 1 : 2;
+		switch (Etd->FwVersion)
+		{
+			case 0x020030:
+			case 0x020800:
+			case 0x020b00:
+				Width = 1152;
+				break;
+			case 0x040216:
+				Width = 819;
+				break;
+			case 0x040215:
+			case 0x040219:
+				Width = 900;
+				break;
+			default:
+				if ((Etd->FwVersion >> 16) == 0x14 && (Etd->Response[1] & 0x10))
+					Width = (Etd->Capabilities[1] - Skip) * Etd->Samples[1] / 2;
+				else
+					Width = (Etd->Capabilities[1] - Skip) * 64;
+				break;
+		}
+	}
+	return Width >= 256 && Width <= 4095 ? Width * 92 / 100 : 0;
+}
+
 static VOID
 ElantechPhaseComplete(
 	IN PI8042_MOUSE_EXTENSION DeviceExtension)
@@ -428,6 +487,13 @@ ElantechPhaseComplete(
 
 	switch (Etd->Phase)
 	{
+		case ElantechPhaseKnock:
+			if (ElantechIsKnockResponse(Etd->Response))
+				ElantechStartDetection(DeviceExtension);
+			else
+				ElantechLegacyProbe(DeviceExtension);
+			return;
+
 		case ElantechPhaseFwVersion:
 			/*
 			 * Check that the reported firmware version is sane;
@@ -455,8 +521,6 @@ ElantechPhaseComplete(
 			DPRINT1("Elantech touchpad: hw version %u, fw version 0x%06lx\n",
 				Etd->HwVersion, Etd->FwVersion);
 
-			DeviceExtension->MouseType = Elantech;
-
 			ElantechSeqStart(DeviceExtension, ElantechPhaseCapabilities);
 			ElantechSeqPushQuery(Etd, ETP_CAPABILITIES_QUERY);
 			ElantechSeqSend(DeviceExtension);
@@ -481,6 +545,7 @@ ElantechPhaseComplete(
 				return;
 			}
 
+			Etd->EdgeStart = ElantechEdgeStart(Etd);
 			ElantechStartSetAbsolute(DeviceExtension);
 			return;
 
@@ -500,6 +565,16 @@ ElantechPhaseComplete(
 				return;
 			}
 
+			if (Etd->HwVersion >= 3 || (Etd->FwVersion >> 16) == 0x14)
+			{
+				ElantechSeqStart(DeviceExtension, ElantechPhaseRange);
+				ElantechSeqPushQuery(Etd, ETP_FW_ID_QUERY);
+				ElantechSeqSend(DeviceExtension);
+				return;
+			}
+			/* Fall through */
+		case ElantechPhaseRange:
+			Etd->EdgeStart = ElantechEdgeStart(Etd);
 			ElantechStartSetAbsolute(DeviceExtension);
 			return;
 
@@ -517,6 +592,17 @@ ElantechPhaseComplete(
 				return;
 			}
 			ElantechInitDone(DeviceExtension);
+			return;
+
+		case ElantechPhaseEnable:
+			DeviceExtension->MouseAttributes.MouseIdentifier = WHEELMOUSE_I8042_HARDWARE;
+			DeviceExtension->MouseAttributes.NumberOfButtons = Etd->HasMiddleButton ? 3 : 2;
+			DeviceExtension->MouseType = Elantech;
+			DeviceExtension->MouseState = MouseIdle;
+			DeviceExtension->MouseTimeoutState = TimeoutCancel;
+			DeviceExtension->Common.PortDeviceExtension->Flags |= MOUSE_PRESENT;
+			DPRINT1("Elantech touchpad in absolute mode (%u byte packets), edge %ld\n",
+				Etd->PacketSize, Etd->EdgeStart);
 			return;
 	}
 }
@@ -558,12 +644,30 @@ ElantechInitIsr(
 
 	if (Etd->SeqAcked < Etd->SeqLength)
 	{
+		if (Value == MOUSE_NACK && Etd->Resends++ < 2)
+		{
+			DeviceExtension->MouseHook.IsrWritePort(
+				DeviceExtension->MouseHook.CallContext, Etd->Seq[Etd->SeqAcked]);
+			return TRUE;
+		}
 		if (Value != MOUSE_ACK)
 		{
+			if (Etd->Phase == ElantechPhaseKnock)
+			{
+				ElantechLegacyProbe(DeviceExtension);
+				return TRUE;
+			}
+			if (Etd->Phase == ElantechPhaseRange)
+			{
+				/* Edge scrolling is optional. Keep two-finger support. */
+				ElantechStartSetAbsolute(DeviceExtension);
+				return TRUE;
+			}
 			ElantechFallback(DeviceExtension, "command not ACKed");
 			return TRUE;
 		}
 
+		Etd->Resends = 0;
 		Etd->SeqAcked++;
 		if (Etd->SeqAcked < Etd->SeqLength)
 		{
@@ -625,6 +729,7 @@ ElantechQueueEvent(
 
 	if (WheelUnits != 0)
 	{
+		DeviceExtension->ElantechData.WheelReports++;
 		MouseInput->RawButtons |= MOUSE_WHEEL;
 		MouseInput->ButtonData = (USHORT)(WheelUnits * WHEEL_DELTA);
 	}
@@ -634,8 +739,83 @@ ElantechQueueEvent(
 		MOUSE_LEFT_BUTTON_DOWN |
 		MOUSE_RIGHT_BUTTON_DOWN |
 		MOUSE_MIDDLE_BUTTON_DOWN);
+	/* A release that arms inertia still needs to wake the mouse DPC. */
+	if (!LastX && !LastY && !MouseInput->ButtonFlags &&
+	    !DeviceExtension->ElantechData.FlingDue)
+		return;
 	DeviceExtension->MouseHook.QueueMousePacket(
 		DeviceExtension->MouseHook.CallContext);
+}
+
+/* Interrupt time is in 100 ns units. Only a quick succession of wheel
+ * steps can start a fling. Limit it to three progressively slower steps. */
+#define ETP_FLING_WINDOW  (80 * 10000)
+#define ETP_FLING_FIRST   (35 * 10000)
+
+static VOID
+ElantechStopScroll(PELANTECH_EXTENSION Etd)
+{
+	Etd->FlingDue = 0;
+	Etd->Fling = Etd->LastStep = Etd->ScrollAccum = 0;
+}
+
+/* Called under the interrupt lock. Return the delay to the next tick.
+ * The mouse DPC delivers synthetic steps only when the hardware queue
+ * is empty. A new contact can cancel an outstanding timer at any time. */
+LONG
+ElantechScrollTick(PI8042_MOUSE_EXTENSION DeviceExtension, PMOUSE_INPUT_DATA Wheel)
+{
+	PELANTECH_EXTENSION Etd = &DeviceExtension->ElantechData;
+	ULONGLONG Now;
+	LONG Step, Delay;
+
+	if (!Etd->FlingDue)
+		return 0;
+
+	Now = KeQueryInterruptTime();
+	if (Now < Etd->FlingDue)
+		return (LONG)(Etd->FlingDue - Now);
+	if (Now - Etd->FlingDue > ETP_FLING_WINDOW || DeviceExtension->MouseComplete)
+	{
+		ElantechStopScroll(Etd);
+		return 0;
+	}
+
+	Step = Etd->Fling > 0 ? 1 : -1;
+	Wheel->ButtonFlags = MOUSE_WHEEL;
+	Wheel->ButtonData = (USHORT)(Step * WHEEL_DELTA);
+	Etd->WheelReports++;
+	Etd->Fling -= Step;
+	Delay = Etd->Fling ? (110 - 25 * Step * Etd->Fling) * 10000 : 0;
+	Etd->FlingDue = Delay ? Now + Delay : 0;
+	return Delay;
+}
+
+static LONG
+ElantechScroll(PELANTECH_EXTENSION Etd, LONG Y, ULONG Options)
+{
+	LONG Speed = Options >> TOUCHPAD_SPEED_SHIFT;
+	LONG Wheel;
+	ULONGLONG Now;
+
+	/* Speed 5 reproduces the original units per notch. Keep fractional
+	 * motion so slow swipes and a reversal near the threshold work. */
+	Etd->ScrollAccum += (Etd->LastY - Y) * Speed;
+	Wheel = Etd->ScrollAccum / (Etd->ScrollThreshold * TOUCHPAD_SPEED_DEFAULT);
+	Etd->ScrollAccum -= Wheel * Etd->ScrollThreshold * TOUCHPAD_SPEED_DEFAULT;
+	if (Options & TOUCHPAD_NATURAL)
+		Wheel = -Wheel;
+	if (Wheel && (Options & TOUCHPAD_INERTIA))
+	{
+		LONG Direction = Wheel > 0 ? 1 : -1;
+		Now = KeQueryInterruptTime();
+		Etd->Fling = (Etd->LastStep == Direction && Now - Etd->LastStepTime <= ETP_FLING_WINDOW)
+		             ? 3 * Direction : 0;
+		Etd->LastStep = Direction;
+		Etd->LastStepTime = Now;
+	}
+	/* Limit unusually large jumps to eight wheel notches per report. */
+	return max(-8, min(8, Wheel));
 }
 
 /*
@@ -652,14 +832,40 @@ ElantechReport(
 	IN UCHAR ButtonByte)
 {
 	PELANTECH_EXTENSION Etd = &DeviceExtension->ElantechData;
+	ULONG Options = DeviceExtension->Common.PortDeviceExtension->Settings.TouchpadScroll;
 	LONG Dx = 0, Dy = 0, Wheel = 0;
 	BOOLEAN Clickpad;
 
 	Clickpad = (Etd->HwVersion >= 3) &&
 	           ELANTECH_FW_IS_BUTTONPAD(Etd->FwVersion);
 
+	if (Fingers == 2)
+		Etd->TwoFingerReports++;
+
+	if (ButtonByte || Fingers > 2 || (Fingers && Etd->FlingDue))
+	{
+		ElantechStopScroll(Etd);
+		Etd->EdgeScroll = FALSE;
+	}
+
 	if (Fingers != Etd->LastFingers)
 	{
+		/* Latch the strip only at touchdown. Crossing into it during
+		 * pointer travel or leaving one finger behind must not scroll. */
+		Etd->EdgeScroll = Fingers == 1 && Etd->LastFingers == 0 &&
+		                  !ButtonByte && (Options & TOUCHPAD_RIGHT_EDGE) &&
+		                  Etd->EdgeStart && X >= Etd->EdgeStart;
+		if (!Fingers && Etd->Fling)
+		{
+			ULONGLONG Now = KeQueryInterruptTime();
+			if (Now - Etd->LastStepTime <= ETP_FLING_WINDOW)
+				Etd->FlingDue = Now + ETP_FLING_FIRST;
+			else
+				ElantechStopScroll(Etd);
+		}
+		else if (Fingers && !(Etd->LastFingers == 2 && Fingers == 1))
+			ElantechStopScroll(Etd);
+
 		/*
 		 * Finger count edge: reset the reference position and
 		 * suppress motion for this packet (jitter filter).
@@ -673,8 +879,16 @@ ElantechReport(
 		if (Fingers != 1)
 			Etd->SingleFingerReports = 0;
 	}
+	else if (!ButtonByte && ((Fingers == 2 && (Options & TOUCHPAD_TWO_FINGER)) ||
+	                         Etd->EdgeScroll))
+	{
+		Wheel = ElantechScroll(Etd, Y, Options);
+		Etd->LastX = X;
+		Etd->LastY = Y;
+	}
 	else if (Fingers == 1)
 	{
+		ElantechStopScroll(Etd);
 		if (Etd->JumpyCursor && Etd->SingleFingerReports < 2)
 		{
 			/*
@@ -697,18 +911,9 @@ ElantechReport(
 			Etd->AccumY -= Dy * Etd->DeltaDivisor;
 		}
 	}
-	else if (Fingers == 2)
-	{
-		/* Two finger vertical drag scrolls, fingers up = wheel up */
-		Etd->ScrollAccum += Etd->LastY - Y;
-		Etd->LastX = X;
-		Etd->LastY = Y;
-		Wheel = Etd->ScrollAccum / Etd->ScrollThreshold;
-		Etd->ScrollAccum -= Wheel * Etd->ScrollThreshold;
-	}
 	else
 	{
-		/* 0 or 3+ fingers: only track the position */
+		/* No pointer motion for multi-finger packets. */
 		Etd->LastX = X;
 		Etd->LastY = Y;
 	}
@@ -910,6 +1115,7 @@ ElantechReportTrackpoint(
 			Y = (LONG)((Packet[2] ^ 0x80) << 1) - (LONG)Packet[5];
 
 			/* Positive Y is already downwards here */
+			ElantechStopScroll(Etd);
 			ElantechQueueEvent(DeviceExtension, X, Y, 0,
 			                   Packet[0] & 0x07, FALSE);
 			break;
@@ -1005,8 +1211,11 @@ ElantechProcessPacketV2(
 		 * byte 1: ax7 ax6 ax5 ax4 ax3 ax2 ax1 ax0
 		 * byte 2: ay7 ay6 ay5 ay4 ay3 ay2 ay1 ay0
 		 */
-		X = (LONG)(((((ULONG)Packet[0] & 0x10) << 4) | Packet[1]) << 2);
-		Y = -(LONG)(((((ULONG)Packet[0] & 0x20) << 3) | Packet[2]) << 2);
+		/* Both contacts have quarter resolution. Use their midpoint. */
+		X = ((((Packet[0] & 0x10) << 4) | Packet[1]) +
+		     (((Packet[3] & 0x10) << 4) | Packet[4])) * 2;
+		Y = -((((Packet[0] & 0x20) << 3) | Packet[2]) +
+		      (((Packet[3] & 0x20) << 3) | Packet[5])) * 2;
 	}
 	else if (Fingers != 0)
 	{
@@ -1036,6 +1245,8 @@ ElantechProcessPacketV3(
 	LONG X = 0, Y = 0;
 
 	PacketType = ElantechPacketCheckV3(Etd);
+	if (PacketType != ELANTECH_PACKET_V3_TAIL || (Packet[0] >> 6) != 2)
+		Etd->V3HeadValid = FALSE;
 	switch (PacketType)
 	{
 		case ELANTECH_PACKET_UNKNOWN:
@@ -1064,12 +1275,15 @@ ElantechProcessPacketV3(
 			Etd->FingerX[0] = ((Packet[1] & 0x0F) << 8) | Packet[2];
 			Etd->FingerY[0] =
 				-(LONG)(((Packet[4] & 0x0F) << 8) | Packet[5]);
+			Etd->V3HeadValid = TRUE;
 			return;
 		}
 
-		/* ELANTECH_PACKET_V3_TAIL: report using the first finger */
-		X = Etd->FingerX[0];
-		Y = Etd->FingerY[0];
+		if (!Etd->V3HeadValid)
+			return;
+		Etd->V3HeadValid = FALSE;
+		X = (Etd->FingerX[0] + (((Packet[1] & 0x0F) << 8) | Packet[2])) / 2;
+		Y = (Etd->FingerY[0] - (((Packet[4] & 0x0F) << 8) | Packet[5])) / 2;
 	}
 	else if (Fingers != 0)
 	{
@@ -1088,7 +1302,6 @@ ElantechReportV4State(
 	PELANTECH_EXTENSION Etd = &DeviceExtension->ElantechData;
 	UCHAR ButtonMask;
 	ULONG Fingers = 0;
-	ULONG Primary = ETP_MAX_FINGERS;
 	ULONG i;
 	LONG X = 0, Y = 0;
 
@@ -1097,20 +1310,35 @@ ElantechReportV4State(
 		if (Etd->FingerBitmap & (1ul << i))
 		{
 			Fingers++;
-			if (Primary == ETP_MAX_FINGERS)
-				Primary = i;
+			X += Etd->FingerX[i];
+			Y += Etd->FingerY[i];
 		}
 	}
 
-	if (Primary != ETP_MAX_FINGERS)
+	if (Fingers == 2)
 	{
-		X = Etd->FingerX[Primary];
-		Y = Etd->FingerY[Primary];
+		X /= 2;
+		Y /= 2;
 	}
 
 	ButtonMask = Etd->HasMiddleButton ? 0x07 : 0x03;
 	ElantechReport(DeviceExtension, Fingers, X, Y,
 	               Etd->Packet[0] & ButtonMask);
+}
+
+/* Motion packets are relative between 12-bit absolute reports. Bound
+ * accumulated deltas even if a release or a new head was lost. */
+static VOID
+ElantechMoveV4(PELANTECH_EXTENSION Etd, LONG Id, PUCHAR Delta, LONG Weight)
+{
+	LONG X, Y;
+
+	if (Id < 0 || Id >= ETP_MAX_FINGERS || !(Etd->FingerBitmap & (1ul << Id)))
+		return;
+	X = Etd->FingerX[Id] + (SCHAR)Delta[0] * Weight;
+	Y = Etd->FingerY[Id] - (SCHAR)Delta[1] * Weight;
+	Etd->FingerX[Id] = max(0, min(4095, X));
+	Etd->FingerY[Id] = max(-4095, min(0, Y));
 }
 
 /* elantech_report_absolute_v4() */
@@ -1129,8 +1357,10 @@ ElantechProcessPacketV4(
 			return;
 
 		case ELANTECH_PACKET_V4_STATUS:
-			/* New finger bitmap (process_packet_status_v4) */
-			Etd->FingerBitmap = Packet[1] & 0x1F;
+			/* Status releases slots. A newly announced finger has no
+			 * valid coordinates until its head arrives. Including it
+			 * here would scroll from zero or a previous contact. */
+			Etd->FingerBitmap &= Packet[1] & 0x1F;
 			ElantechReportV4State(DeviceExtension);
 			return;
 
@@ -1156,15 +1386,9 @@ ElantechProcessPacketV4(
 			Sid = (LONG)((Packet[3] & 0xE0) >> 5) - 1;
 			Weight = (Packet[0] & 0x10) ? ETP_WEIGHT_VALUE : 1;
 
-			Etd->FingerX[Id] += (LONG)(SCHAR)Packet[1] * Weight;
-			/* FingerY is negated raw, same delta sign as Linux */
-			Etd->FingerY[Id] -= (LONG)(SCHAR)Packet[2] * Weight;
-
-			if (Sid >= 0 && Sid < ETP_MAX_FINGERS)
-			{
-				Etd->FingerX[Sid] += (LONG)(SCHAR)Packet[4] * Weight;
-				Etd->FingerY[Sid] -= (LONG)(SCHAR)Packet[5] * Weight;
-			}
+			ElantechMoveV4(Etd, Id, Packet + 1, Weight);
+			if (Sid != Id)
+				ElantechMoveV4(Etd, Sid, Packet + 4, Weight);
 			ElantechReportV4State(DeviceExtension);
 			return;
 

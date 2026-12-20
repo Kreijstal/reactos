@@ -31,6 +31,7 @@
 #define IDD_KEYBSPEED            106
 #define IDD_CURSOR_SCHEME_SAVEAS 107
 #define IDD_CLICK_LOCK           108
+#define IDD_PAGE_TOUCHPAD        109
 
 /* Strings */
 #define IDS_CPLNAME_1        1000
@@ -61,6 +62,9 @@
 #define IDS_OVERWRITE_TITLE  1037
 #define IDS_OVERWRITE_TEXT   1038
 #define IDS_ANIMATE_CURSOR   1039
+#define IDS_PAD_STATUS       1040
+#define IDS_PAD_FALLBACK     1041
+#define IDS_PAD_SAVE_ERROR   1042
 
 #define IDC_SWAP_MOUSE_BUTTONS        2000
 #define IDC_SLIDER_DOUBLE_CLICK_SPEED 2001
@@ -105,3 +109,9 @@
 #define IDC_TEXT_CURSOR_BLINK         2056
 #define IDC_TEXT_TRAIL_SHORT          2057
 #define IDC_TEXT_TRAIL_LONG           2058
+#define IDC_PAD_TWO_FINGER            2060
+#define IDC_PAD_EDGE                  2061
+#define IDC_PAD_NATURAL               2062
+#define IDC_PAD_INERTIA               2063
+#define IDC_PAD_SPEED                 2064
+#define IDC_PAD_STATUS                2065

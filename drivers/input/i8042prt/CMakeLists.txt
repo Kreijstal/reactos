@@ -11,6 +11,7 @@ list(APPEND SOURCE
     ps2pp.c
     readwrite.c
     registry.c
+    touchpad.c
     i8042prt.h)
 
 add_library(i8042prt MODULE
