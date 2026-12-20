@@ -14,6 +14,7 @@
 #include <winreg.h>
 #include <winsvc.h>
 #include <ntddndis.h>
+#include <stdio.h>
 
 #include <ndk/exfuncs.h>
 #include <ntsecapi.h>
@@ -25,12 +26,88 @@
 
 /* FUNCTIONS ****************************************************************/
 
+/* Network adapters: the setup class of every NDIS miniport */
+#define NET_CLASS_KEY L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}"
+
+static BOOLEAN
+queryAdapterMac(PCWSTR NetCfgInstanceId, UCHAR * MacAddress)
+{
+    WCHAR DeviceName[MAX_PATH];
+    HANDLE Adapter;
+    NDIS_OID Oid;
+    UCHAR Address[16];
+    DWORD Returned;
+    BOOL Ret;
+    ULONG i;
+
+    /* NDIS names each miniport \Device\{NetCfgInstanceId} */
+    if (_snwprintf(DeviceName, ARRAYSIZE(DeviceName), L"\\\\?\\GLOBALROOT\\Device\\%s", NetCfgInstanceId) < 0)
+        return FALSE;
+    DeviceName[ARRAYSIZE(DeviceName) - 1] = UNICODE_NULL;
+
+    Adapter = CreateFileW(DeviceName, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Adapter == INVALID_HANDLE_VALUE)
+        return FALSE;
+
+    /* The burnt-in address first, the current one if the miniport lacks it */
+    Oid = OID_802_3_PERMANENT_ADDRESS;
+    Ret = DeviceIoControl(Adapter, IOCTL_NDIS_QUERY_GLOBAL_STATS, &Oid, sizeof(Oid),
+                          Address, sizeof(Address), &Returned, NULL);
+    if (!Ret || Returned != SEED_BUFFER_SIZE)
+    {
+        Oid = OID_802_3_CURRENT_ADDRESS;
+        Ret = DeviceIoControl(Adapter, IOCTL_NDIS_QUERY_GLOBAL_STATS, &Oid, sizeof(Oid),
+                              Address, sizeof(Address), &Returned, NULL);
+    }
+    CloseHandle(Adapter);
+    if (!Ret || Returned != SEED_BUFFER_SIZE)
+        return FALSE;
+
+    /* A unicast address only: a multicast one cannot name a node */
+    if (Address[0] & 0x01)
+        return FALSE;
+    for (i = 0; i < SEED_BUFFER_SIZE; i++)
+    {
+        if (Address[i] != 0)
+        {
+            RtlCopyMemory(MacAddress, Address, SEED_BUFFER_SIZE);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static BOOLEAN
 getMacAddress(UCHAR * MacAddress)
 {
-    /* FIXME: query NDIS for all the interfaces */
-    UNIMPLEMENTED;
-    return FALSE;
+    HKEY ClassKey, AdapterKey;
+    WCHAR SubKeyName[16], NetCfgInstanceId[64];
+    DWORD Index, Size, Type;
+    BOOLEAN Found = FALSE;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, NET_CLASS_KEY, 0, KEY_ENUMERATE_SUB_KEYS, &ClassKey) != ERROR_SUCCESS)
+        return FALSE;
+
+    /* The first Ethernet adapter that reports a unicast address names the node */
+    for (Index = 0; !Found; Index++)
+    {
+        Size = ARRAYSIZE(SubKeyName);
+        if (RegEnumKeyExW(ClassKey, Index, SubKeyName, &Size, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+            break;
+        if (RegOpenKeyExW(ClassKey, SubKeyName, 0, KEY_QUERY_VALUE, &AdapterKey) != ERROR_SUCCESS)
+            continue;
+        Size = sizeof(NetCfgInstanceId) - sizeof(WCHAR);
+        if (RegQueryValueExW(AdapterKey, L"NetCfgInstanceId", NULL, &Type, (PBYTE)NetCfgInstanceId, &Size) == ERROR_SUCCESS &&
+            Type == REG_SZ)
+        {
+            NetCfgInstanceId[Size / sizeof(WCHAR)] = UNICODE_NULL;
+            Found = queryAdapterMac(NetCfgInstanceId, MacAddress);
+        }
+        RegCloseKey(AdapterKey);
+    }
+
+    RegCloseKey(ClassKey);
+    return Found;
 }
 
 static VOID
@@ -127,13 +204,23 @@ CookupNodeId(UCHAR * NodeId)
 
 VOID DealWithDeviceEvent(VOID)
 {
+    static BOOLEAN SeededFromMac;
     NTSTATUS Status;
     UCHAR UuidSeed[SEED_BUFFER_SIZE];
 
-    /* First, try to get a multicast MAC address */
-    if (!getMacAddress(UuidSeed))
+    /* A node named by an adapter stays; a generated one is replaced as soon
+     * as an adapter arrives (this runs again on every network device arrival) */
+    if (SeededFromMac)
+        return;
+
+    /* First, try to get a MAC address */
+    if (getMacAddress(UuidSeed))
     {
-        DPRINT1("Failed finding a proper MAC address, will generate seed\n");
+        SeededFromMac = TRUE;
+    }
+    else
+    {
+        DPRINT("No network adapter address yet, will generate seed\n");
         CookupNodeId(UuidSeed);
     }
 
@@ -142,5 +229,6 @@ VOID DealWithDeviceEvent(VOID)
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtSetUuidSeed failed with status: %lx\n", Status);
+        SeededFromMac = FALSE;
     }
 }

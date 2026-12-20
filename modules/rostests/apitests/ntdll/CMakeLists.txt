@@ -51,6 +51,7 @@ list(APPEND SOURCE
     NtAccessCheckByTypeResultList.c
     NtAdjustGroupsToken.c
     NtAdjustPrivilegesToken.c
+    NtAllocateUuids.c
     NtAllocateVirtualMemory.c
     NtAlpcPort.c
     NtApphelpCacheControl.c
@@ -153,6 +154,7 @@ list(APPEND SOURCE
     RtlQueryEnvironmentVariable.c
     RtlQueryEnvironmentVariable_U.c
     RtlQueryTimeZoneInfo.c
+    RtlQueueWorkItem.c
     RtlReAllocateHeap.c
     RtlRemovePrivileges.c
     RtlRetrieveNtUserPfn.c

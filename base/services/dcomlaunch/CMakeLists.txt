@@ -7,5 +7,5 @@ add_library(dcomlaunch MODULE
     ${CMAKE_CURRENT_BINARY_DIR}/dcomlaunch.def)
 
 set_module_type(dcomlaunch win32dll UNICODE)
-add_importlibs(dcomlaunch advapi32 msvcrt kernel32 ntdll)
+add_importlibs(dcomlaunch advapi32 user32 msvcrt kernel32 ntdll)
 add_cd_file(TARGET dcomlaunch DESTINATION reactos/system32 FOR all)

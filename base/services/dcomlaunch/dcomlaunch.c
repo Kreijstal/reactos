@@ -15,6 +15,10 @@
 #include <winbase.h>
 #include <winreg.h>
 #include <winsvc.h>
+#include <winuser.h>
+#include <dbt.h>
+#include <initguid.h>
+#include <ndisguid.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -26,6 +30,9 @@ static WCHAR ServiceName[] = L"dcomlaunch";
 static SERVICE_STATUS_HANDLE ServiceStatusHandle;
 static SERVICE_STATUS ServiceStatus;
 static HANDLE ShutdownEvent;
+static CRITICAL_SECTION SeedLock;
+
+VOID DealWithDeviceEvent(VOID);
 
 /* FUNCTIONS *****************************************************************/
 
@@ -83,6 +90,16 @@ ServiceControlHandler(DWORD dwControl,
                              &ServiceStatus);
             return ERROR_SUCCESS;
 
+        case SERVICE_CONTROL_DEVICEEVENT:
+            /* A network adapter arrived: name the UUID node after it */
+            if (dwEventType == DBT_DEVICEARRIVAL)
+            {
+                EnterCriticalSection(&SeedLock);
+                DealWithDeviceEvent();
+                LeaveCriticalSection(&SeedLock);
+            }
+            return ERROR_SUCCESS;
+
         case SERVICE_CONTROL_SHUTDOWN:
             DPRINT1("  SERVICE_CONTROL_SHUTDOWN received\n");
             SetEvent(ShutdownEvent);
@@ -95,11 +112,12 @@ ServiceControlHandler(DWORD dwControl,
     }
 }
 
-VOID DealWithDeviceEvent();
-
 VOID WINAPI
 ServiceMain(DWORD argc, LPTSTR *argv)
 {
+    DEV_BROADCAST_DEVICEINTERFACE_W NotificationFilter;
+    HDEVNOTIFY DeviceNotification;
+
     UNREFERENCED_PARAMETER(argc);
     UNREFERENCED_PARAMETER(argv);
 
@@ -116,11 +134,27 @@ ServiceMain(DWORD argc, LPTSTR *argv)
 
     ShutdownEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
 
+    /* Seed from the adapters present now, and again when one arrives */
+    InitializeCriticalSection(&SeedLock);
+    ZeroMemory(&NotificationFilter, sizeof(NotificationFilter));
+    NotificationFilter.dbcc_size = sizeof(NotificationFilter);
+    NotificationFilter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    NotificationFilter.dbcc_classguid = GUID_DEVINTERFACE_NET;
+    DeviceNotification = RegisterDeviceNotificationW(ServiceStatusHandle,
+                                                     &NotificationFilter,
+                                                     DEVICE_NOTIFY_SERVICE_HANDLE);
+    if (!DeviceNotification)
+        DPRINT1("RegisterDeviceNotificationW() failed! (Error %lu)\n", GetLastError());
+
+    EnterCriticalSection(&SeedLock);
     DealWithDeviceEvent();
+    LeaveCriticalSection(&SeedLock);
 
     UpdateServiceStatus(SERVICE_RUNNING);
 
     WaitForSingleObject(ShutdownEvent, INFINITE);
+    if (DeviceNotification)
+        UnregisterDeviceNotification(DeviceNotification);
     CloseHandle(ShutdownEvent);
 
     UpdateServiceStatus(SERVICE_STOPPED);
