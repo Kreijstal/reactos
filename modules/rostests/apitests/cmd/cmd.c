@@ -769,6 +769,49 @@ START_TEST(vol)
         DoTestEntry(&Entries[i]);
 }
 
+START_TEST(pathext)
+{
+    static const char Batch[] = "@echo launcher-ok\r\n";
+    CHAR Temp[MAX_PATH], Dir[MAX_PATH], Script[MAX_PATH + 12], Cmd[MAX_PATH + 16];
+    CHAR CommandLine[MAX_PATH + 64];
+    TEST_ENTRY Entry = {__LINE__, 0, CommandLine, TRUE, FALSE, "launcher-ok\r\n"};
+    DWORD Written, Length;
+    HANDLE File;
+
+    Length = GetTempPathA(ARRAYSIZE(Temp), Temp);
+    if (!Length || Length >= ARRAYSIZE(Temp) ||
+        !GetTempFileNameA(Temp, "ext", 0, Dir) ||
+        !DeleteFileA(Dir) || !CreateDirectoryA(Dir, NULL))
+    {
+        skip("Cannot create test directory, error %lu\n", GetLastError());
+        return;
+    }
+
+    sprintf(Script, "%s\\launcher", Dir);
+    sprintf(Cmd, "%s.cmd", Script);
+    File = CreateFileA(Cmd, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File != INVALID_HANDLE_VALUE)
+    {
+        ok(WriteFile(File, Batch, sizeof(Batch) - 1, &Written, NULL) &&
+           Written == sizeof(Batch) - 1, "Failed to write launcher\n");
+        CloseHandle(File);
+        ok(CreateTestFile(Script, FILE_ATTRIBUTE_NORMAL), "Failed to create extensionless file\n");
+        sprintf(CommandLine, "cmd /d /c \"%s\"", Script);
+        DoTestEntry(&Entry);
+        sprintf(CommandLine, "cmd /d /c \"%s\"", Cmd);
+        Entry.line = __LINE__;
+        DoTestEntry(&Entry);
+        DeleteFileA(Script);
+        DeleteFileA(Cmd);
+    }
+    else
+    {
+        skip("Cannot create launcher, error %lu\n", GetLastError());
+    }
+
+    RemoveDirectoryA(Dir);
+}
+
 START_TEST(del)
 {
     CHAR TempPath[MAX_PATH], Dir[MAX_PATH], Path[MAX_PATH];
