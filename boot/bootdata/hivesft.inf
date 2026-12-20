@@ -3,7 +3,8 @@ Signature = "$Windows NT$"
 
 [AddReg]
 
-; WinRT in-memory data writer and buffer activation.
+; WinRT property value, in-memory data writer and buffer activation.
+HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Foundation.PropertyValue","DllPath",0x00020000,"%SystemRoot%\system32\wintypes.dll"
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.Streams.DataWriter","DllPath",0x00020000,"%SystemRoot%\system32\wintypes.dll"
 HKLM,"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.Streams.Buffer","DllPath",0x00020000,"%SystemRoot%\system32\wintypes.dll"
 

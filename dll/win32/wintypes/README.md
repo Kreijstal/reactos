@@ -1,5 +1,12 @@
-WinRT in-memory streams
-======================
+WinRT property values and in-memory streams
+==========================================
+
+The Windows.Foundation.PropertyValue factory is adapted from Wine's
+dlls/wintypes/main.c at 1134f5fac4f. ReactOS registers it alongside the
+stream classes. It boxes primitive values, strings and arrays. Array getters
+return caller-owned copies allocated with CoTaskMemAlloc. The PropertyValue
+API test exercises activation, typed references and data ownership.
+Inspectable arrays and some metadata methods remain unimplemented.
 
 The DataWriter and Buffer implementations are adapted from Wine's wintypes
 module at commit 51103f6de49 (storage.c and buffer.c). Original LGPL copyright
