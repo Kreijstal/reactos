@@ -106,7 +106,7 @@ _ACRTIMP int __cdecl fesetround(_In_ int _Round);
                 int    _Except_Val;
                 double _Num;
                 double _Denom;
-            } const _Table[] =
+            } const volatile _Table[] =
             {  // Raise exception by evaluating num / denom:
                 {FE_INVALID,   0.0,    0.0    },
                 {FE_DIVBYZERO, 1.0,    0.0    },
@@ -115,8 +115,9 @@ _ACRTIMP int __cdecl fesetround(_In_ int _Round);
                 {FE_INEXACT,   2.0,    3.0    }
             };
 
-            double _Ans = 0.0;
-            (void) _Ans; // Suppress set-but-not-used warnings. _Ans is not "used" in the traditional static-analysis sense, but it is needed to trigger a floating point exception below.
+            // Compilers that ignore the MSVC optimize pragma must still
+            // evaluate the division at run time, even with constant flags.
+            volatile double _Ans;
             size_t _Index;
 
             if ((_Except &= FE_ALL_EXCEPT) == 0)
@@ -130,6 +131,7 @@ _ACRTIMP int __cdecl fesetround(_In_ int _Round);
                 if ((_Except & _Table[_Index]._Except_Val) != 0)
                 {
                     _Ans = _Table[_Index]._Num / _Table[_Index]._Denom;
+                    (void)_Ans;
 
                     // x87 exceptions are raised immediately before execution of the
                     // next floating point instruction.  If we're using /arch:IA32,

@@ -9,6 +9,11 @@
 #define _CRTBLD // we don't want inline roundf!
 #endif
 #include "math_helpers.h"
+#ifdef TEST_UCRTBASE
+#include <errno.h>
+#include <fenv.h>
+#include <limits.h>
+#endif
 
 static TESTENTRY_DBL s_round_tests[] =
 {
@@ -125,8 +130,67 @@ void Test_roundf(void)
     }
 }
 
+#ifdef TEST_UCRTBASE
+static void Test_lrint(void)
+{
+    static const struct
+    {
+        int mode;
+        long positive, negative, tie;
+    } cases[] = {
+        { FE_TONEAREST,  2, -2, 4 },
+        { FE_TOWARDZERO, 2, -2, 3 },
+        { FE_UPWARD,     3, -2, 4 },
+        { FE_DOWNWARD,   2, -3, 3 },
+    };
+    HMODULE crt = GetModuleHandleA(TEST_DLL_NAME);
+    /* Exercise the exports even when the compiler has lrint intrinsics. */
+    long (__cdecl *p_lrint)(double) = (void *)GetProcAddress(crt, "lrint");
+    long (__cdecl *p_lrintf)(float) = (void *)GetProcAddress(crt, "lrintf");
+    fenv_t saved;
+    unsigned int i;
+
+    ok(p_lrint && p_lrintf, "Missing lrint or lrintf export\n");
+    if (!p_lrint || !p_lrintf)
+        return;
+
+    feholdexcept(&saved);
+    for (i = 0; i < _countof(cases); ++i)
+    {
+        winetest_push_context("mode %#x", cases[i].mode);
+        ok_int(fesetround(cases[i].mode), 0);
+        ok_long(p_lrint(2.5), cases[i].positive);
+        ok_long(p_lrint(-2.5), cases[i].negative);
+        ok_long(p_lrint(3.5), cases[i].tie);
+        ok_long(p_lrintf(2.5f), cases[i].positive);
+        ok_long(p_lrintf(-2.5f), cases[i].negative);
+        ok_long(p_lrintf(3.5f), cases[i].tie);
+        winetest_pop_context();
+    }
+
+    fesetround(FE_TONEAREST);
+    ok_long(p_lrint(LONG_MAX), LONG_MAX);
+    ok_long(p_lrintf((float)LONG_MIN), LONG_MIN);
+    ok_long(p_lrintf(-0.0f), 0);
+    feclearexcept(FE_ALL_EXCEPT);
+    errno = 0;
+    ok_long(p_lrintf(2147483648.0f), 0);
+    ok_int(errno, EDOM);
+    ok_int(fetestexcept(FE_INVALID), FE_INVALID);
+    feclearexcept(FE_ALL_EXCEPT);
+    errno = 0;
+    ok_long(p_lrint(-2147483649.0), 0);
+    ok_int(errno, EDOM);
+    ok_int(fetestexcept(FE_INVALID), FE_INVALID);
+    fesetenv(&saved);
+}
+#endif
+
 START_TEST(round)
 {
     Test_round();
     Test_roundf();
+#ifdef TEST_UCRTBASE
+    Test_lrint();
+#endif
 }
