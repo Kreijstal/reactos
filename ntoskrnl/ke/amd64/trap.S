@@ -16,6 +16,7 @@ EXTERN KeBugCheckWithTf:PROC
 EXTERN MmAccessFault:PROC
 EXTERN KiPageFaultIrqlNotLessOrEqual:PROC
 EXTERN KiSystemFatalException:PROC
+EXTERN KiSecurityCheckFailureBugCheck:PROC
 EXTERN KiNpxNotAvailableFaultHandler:PROC
 EXTERN KiGeneralProtectionFaultHandler:PROC
 EXTERN KiStackFaultHandler:PROC
