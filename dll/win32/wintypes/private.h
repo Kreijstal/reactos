@@ -30,6 +30,7 @@
 #define WIDL_using_Windows_Foundation
 #define WIDL_using_Windows_Storage_Streams
 #include <windows.storage.streams.h>
+extern IActivationFactory *property_value_activation_factory;
 extern IActivationFactory *data_writer_activation_factory;
 extern IActivationFactory *buffer_activation_factory;
 

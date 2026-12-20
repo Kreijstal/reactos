@@ -1,6 +1,6 @@
 spec2def(wintypes.dll wintypes.spec ADD_IMPORTLIB)
 include_directories(${REACTOS_SOURCE_DIR}/sdk/include/wine)
-add_library(wintypes MODULE main.c storage.c buffer.c ${CMAKE_CURRENT_BINARY_DIR}/wintypes.def)
+add_library(wintypes MODULE main.c storage.c buffer.c propertyvalue.c ${CMAKE_CURRENT_BINARY_DIR}/wintypes.def)
 set_module_type(wintypes win32dll)
 target_link_libraries(wintypes wine)
 add_importlibs(wintypes combase ole32 msvcrt kernel32 ntdll)
