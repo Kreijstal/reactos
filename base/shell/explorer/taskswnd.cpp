@@ -415,6 +415,9 @@ class CTaskSwitchWnd :
     BOOL m_IsDestroying;
 
     INT m_nRudeAppValidationCounter;
+    HWND m_hwndRude;
+    RECT m_rcRude;
+    BOOL m_bTrayCovered;
 
     SIZE m_ButtonSize;
 
@@ -437,7 +440,10 @@ public:
         m_ImageList(NULL),
         m_IsGroupingEnabled(FALSE),
         m_IsDestroying(FALSE),
-        m_nRudeAppValidationCounter(0)
+        m_nRudeAppValidationCounter(0),
+        m_hwndRude(NULL),
+        m_rcRude(),
+        m_bTrayCovered(FALSE)
     {
         ZeroMemory(&m_ButtonSize, sizeof(m_ButtonSize));
         m_uHardErrorMsg = RegisterWindowMessageW(L"HardError");
@@ -1952,6 +1958,8 @@ public:
         const RECT *pRect;
         HMONITOR hTargetMonitor;
         ITrayWindow *pTray;
+        HMONITOR hTrayMonitor;
+        BOOL bTrayCovered;
     } FULLSCREENDATA, *PFULLSCREENDATA;
 
     // Notify ABN_FULLSCREENAPP for each monitor
@@ -1970,16 +1978,28 @@ public:
         }
 
         // Notify ABN_FULLSCREENAPP to appbars
+        if (pData->hTrayMonitor == hMonitor)
+            pData->bTrayCovered = bFullOpening;
         pData->pTray->NotifyFullScreenToAppBars(hMonitor, bFullOpening);
         return TRUE;
     }
 
     void HandleFullScreenApp(_In_opt_ HWND hwndRude)
     {
+        RECT rc = {};
+        if (hwndRude && !::GetWindowRect(hwndRude, &rc))
+            hwndRude = NULL;
+        if (hwndRude == m_hwndRude && (!hwndRude || ::EqualRect(&rc, &m_rcRude)))
+            return;
+
+        HWND hwndTray = m_Tray->GetHWND();
+        m_hwndRude = hwndRude;
+        m_rcRude = rc;
+
         // Notify ABN_FULLSCREENAPP for every monitor
-        RECT rc;
-        FULLSCREENDATA Data = { NULL, NULL, NULL };
-        if (hwndRude && ::GetWindowRect(hwndRude, &rc))
+        FULLSCREENDATA Data = {};
+        Data.hTrayMonitor = ::MonitorFromWindow(hwndTray, MONITOR_DEFAULTTONEAREST);
+        if (hwndRude)
         {
             Data.pRect = &rc;
             Data.hTargetMonitor = ::MonitorFromWindow(hwndRude, MONITOR_DEFAULTTONULL);
@@ -1987,18 +2007,20 @@ public:
         Data.pTray = m_Tray;
         ::EnumDisplayMonitors(NULL, NULL, FullScreenEnumProc, (LPARAM)&Data);
 
-        if (hwndRude)
+        // Yield only to the full-screen window. HWND_BOTTOM would put the
+        // taskbar underneath the shell desktop even after the app goes away.
+        const UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if (Data.bTrayCovered)
         {
-            // Make the taskbar bottom
-            UINT uFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-            HWND hwndTray = m_Tray->GetHWND();
-            ::SetWindowPos(hwndTray, HWND_BOTTOM, 0, 0, 0, 0, uFlags);
-
-            // Switch to the rude app if necessary
-            DWORD exstyle = (DWORD)::GetWindowLongPtrW(hwndRude, GWL_EXSTYLE);
-            if (!(exstyle & WS_EX_TOPMOST) && !SHELL_IsRudeWindowActive(hwndRude))
-                ::SwitchToThisWindow(hwndRude, TRUE);
+            HWND after = (::GetWindowLongPtrW(hwndRude, GWL_EXSTYLE) & WS_EX_TOPMOST) ?
+                         HWND_NOTOPMOST : hwndRude;
+            ::SetWindowPos(hwndTray, after, 0, 0, 0, 0, flags);
         }
+        else if (m_bTrayCovered && g_TaskbarSettings.sr.AlwaysOnTop)
+        {
+            ::SetWindowPos(hwndTray, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+        m_bTrayCovered = Data.bTrayCovered;
     }
 
     HWND FindRudeApp(_In_opt_ HWND hwndFirstCheck)
@@ -2038,10 +2060,9 @@ public:
     // HSHELL_WINDOWDESTROYED
     void OnWindowDestroyed(_In_ HWND hwndTarget)
     {
-        if (!FindTaskItem(hwndTarget))
-            return;
-        HWND hwndRude = FindRudeApp(hwndTarget);
-        HandleFullScreenApp(hwndRude);
+        // The dying window can still be visible during HSHELL_WINDOWDESTROYED.
+        if (hwndTarget == m_hwndRude)
+            HandleFullScreenApp(NULL);
     }
 
     LRESULT OnEraseBackground(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
@@ -2272,15 +2293,13 @@ public:
 #endif
             case TIMER_ID_VALIDATE_RUDE_APP:
             {
-                // Real activation of rude app might take some time after HSHELL_...ACTIVATED.
-                // Wait up to 5 seconds with validating the rude app at each second.
-                HWND hwndRude = FindRudeApp(NULL);
-                HandleFullScreenApp(hwndRude);
-
-                KillTimer(wParam);
-                ++m_nRudeAppValidationCounter;
-                if (m_nRudeAppValidationCounter < VALIDATE_RUDE_MAX_COUNT && !hwndRude)
-                    SetTimer(wParam, VALIDATE_RUDE_INTERVAL, NULL);
+                // Leaving full screen can resize the same foreground window
+                // without another activation. Keep checking while it covers us.
+                HandleFullScreenApp(FindRudeApp(::GetForegroundWindow()));
+                if (m_hwndRude)
+                    m_nRudeAppValidationCounter = 0;
+                else if (++m_nRudeAppValidationCounter >= VALIDATE_RUDE_MAX_COUNT)
+                    KillTimer(wParam);
                 break;
             }
             default:
