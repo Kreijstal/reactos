@@ -285,19 +285,14 @@ MiInsertVadEx(
     /* Get the current process */
     CurrentProcess = PsGetCurrentProcess();
 
-    /* Acquire the address creation lock and make sure the process is alive */
-    #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ExAcquirePushLockExclusive(&CurrentProcess->AddressCreationLock);
-#else
-    KeAcquireGuardedMutex(&CurrentProcess->AddressCreationLock);
-#endif
+    /*
+     * Defer suspension throughout the VAD search and insertion. A thread
+     * sampling our context may need this same lock to handle a page fault.
+     */
+    MmLockAddressSpace(&CurrentProcess->Vm);
     if (CurrentProcess->VmDeleted)
     {
-        #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
-#else
-    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
-#endif
+        MmUnlockAddressSpace(&CurrentProcess->Vm);
         DPRINT1("The process is dying\n");
         return STATUS_PROCESS_IS_TERMINATING;
     }
@@ -338,11 +333,7 @@ MiInsertVadEx(
             (StartingAddress < LowestAddress))
         {
             DPRINT1("Not enough free space to insert this VAD node!\n");
-            #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
-#else
-    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
-#endif
+            MmUnlockAddressSpace(&CurrentProcess->Vm);
             return STATUS_NO_MEMORY;
         }
 
@@ -371,11 +362,7 @@ MiInsertVadEx(
               (EndingAddress < _1MB)))
         {
             DPRINT("Given address is below the lowest user address\n");
-            #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
-#else
-    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
-#endif
+            MmUnlockAddressSpace(&CurrentProcess->Vm);
             return STATUS_CONFLICTING_ADDRESSES;
         }
 
@@ -387,11 +374,7 @@ MiInsertVadEx(
         if (Result == TableFoundNode)
         {
             DPRINT("Given address conflicts with existing node\n");
-            #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
-#else
-    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
-#endif
+            MmUnlockAddressSpace(&CurrentProcess->Vm);
             return STATUS_CONFLICTING_ADDRESSES;
         }
     }
@@ -422,7 +405,6 @@ MiInsertVadEx(
 
     /* Lock the working set */
     CurrentThread = PsGetCurrentThread();
-    KeEnterGuardedRegion();
     MiLockProcessWorkingSetUnsafe(CurrentProcess, CurrentThread);
 
     /* Insert the VAD */
@@ -431,7 +413,6 @@ MiInsertVadEx(
 
     /* Release the working set */
     MiUnlockProcessWorkingSetUnsafe(CurrentProcess, CurrentThread);
-    KeLeaveGuardedRegion();
 
     /* Update the process' virtual size, and peak virtual size */
     CurrentProcess->VirtualSize += ViewSize;
@@ -441,11 +422,7 @@ MiInsertVadEx(
     }
 
     /* Unlock the address space */
-    #if (NTDDI_VERSION >= NTDDI_LONGHORN)
-    ExReleasePushLockExclusive(&CurrentProcess->AddressCreationLock);
-#else
-    KeReleaseGuardedMutex(&CurrentProcess->AddressCreationLock);
-#endif
+    MmUnlockAddressSpace(&CurrentProcess->Vm);
 
     *BaseAddress = StartingAddress;
     return STATUS_SUCCESS;
