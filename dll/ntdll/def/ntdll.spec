@@ -936,6 +936,7 @@
 @ stdcall RtlGetSecurityDescriptorRMControl(ptr ptr)
 @ stdcall RtlGetSetBootStatusData(ptr long long ptr long long)
 @ stdcall -version=0x600+ RtlGetSystemPreferredUILanguages(long ptr ptr ptr ptr)
+@ stdcall -ret64 -version=0x602+ RtlGetSystemTimePrecise()
 @ stdcall RtlGetThreadErrorMode()
 @ stdcall -stub -version=0x600+ RtlGetThreadLangIdByIndex(long long ptr ptr)
 @ stdcall -version=0x600+ RtlGetThreadPreferredUILanguages(long long ptr ptr)
