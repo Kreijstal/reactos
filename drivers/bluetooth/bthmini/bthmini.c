@@ -289,6 +289,7 @@ BthMiniThread(
         BthL2capTick(Dev);
         BthRfcommTick(Dev);
         BthSdpClientTick(Dev);
+        BthVideoTick(Dev);
         BthTdiProcess(Dev);
         Wait = BthComProcess(Dev);
         BthMiniWaitWork(Dev, max(Wait, 1));
@@ -414,6 +415,7 @@ BthMiniEvtD0Exit(
     BthMiniFlushRx(Dev);
     BthBrbFlush(Dev);
     BthL2capFlush(Dev);
+    BthVideoTick(Dev);
     BthSdpClientFlush(Dev);
     BthTdiRadioStopping(Dev);
     BthRadioFreeRemotes(Dev);

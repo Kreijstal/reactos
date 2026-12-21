@@ -6,6 +6,7 @@
  */
 
 #include "private.h"
+#include <ntstrsafe.h>
 
 PVOID
 __cdecl
@@ -59,6 +60,29 @@ CBthA2dpAdapter::QueryInterface(REFIID InterfaceId, PVOID *Interface)
     return STATUS_NOINTERFACE;
 }
 
+/* MMixer reads the KSCATEGORY_AUDIO interface's Device Parameters. Set
+ * the names before PortCls enables the interfaces so even two identical
+ * headsets can be selected independently by a waveOut client. */
+static VOID
+BthA2dpNameEndpoint(PDEVICE_OBJECT Pdo, PCWSTR Reference, ULONGLONG Address)
+{
+    UNICODE_STRING Ref, Link, Value = RTL_CONSTANT_STRING(L"FriendlyName");
+    WCHAR Name[32];
+    HANDLE Key;
+
+    if (!NT_SUCCESS(RtlStringCchPrintfW(Name, RTL_NUMBER_OF(Name), L"Bluetooth A2DP %012I64X", Address)))
+        return;
+    RtlInitUnicodeString(&Ref, Reference);
+    if (!NT_SUCCESS(IoRegisterDeviceInterface(Pdo, &KSCATEGORY_AUDIO, &Ref, &Link)))
+        return;
+    if (NT_SUCCESS(IoOpenDeviceInterfaceRegistryKey(&Link, KEY_SET_VALUE, &Key)))
+    {
+        ZwSetValueKey(Key, &Value, 0, REG_SZ, Name, (ULONG)((wcslen(Name) + 1) * sizeof(WCHAR)));
+        ZwClose(Key);
+    }
+    RtlFreeUnicodeString(&Link);
+}
+
 NTSTATUS
 CBthA2dpAdapter::Initialize(PDEVICE_OBJECT DeviceObject)
 {
@@ -68,7 +92,13 @@ CBthA2dpAdapter::Initialize(PDEVICE_OBJECT DeviceObject)
     Status = PcGetPhysicalDeviceObject(DeviceObject, &PhysicalDevice);
     if (!NT_SUCCESS(Status))
         return Status;
-    return A2dpCreate(PhysicalDevice, &m_Context);
+    Status = A2dpCreate(PhysicalDevice, &m_Context);
+    if (NT_SUCCESS(Status))
+    {
+        BthA2dpNameEndpoint(PhysicalDevice, L"Wave", A2dpGetAddress(m_Context));
+        BthA2dpNameEndpoint(PhysicalDevice, L"Topology", A2dpGetAddress(m_Context));
+    }
+    return Status;
 }
 
 VOID

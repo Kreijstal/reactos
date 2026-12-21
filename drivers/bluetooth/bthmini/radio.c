@@ -6,6 +6,7 @@
  */
 
 #include "bthmini.h"
+#include <bthvolume.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -540,6 +541,7 @@ BthRadioFileClosed(
 {
     PLIST_ENTRY Entry;
 
+    BthVideoFileClosed(Dev, FileObject);
     for (Entry = Dev->DiscoveryOwners.Flink; Entry != &Dev->DiscoveryOwners; Entry = Entry->Flink)
     {
         PBTHMINI_DISCOVERY_OWNER Owner = CONTAINING_RECORD(Entry, BTHMINI_DISCOVERY_OWNER, Link);
@@ -647,6 +649,44 @@ BthRadioRemoveRecord(
     return BthSdpRemoveRecord(Dev, (ULONG)*Handle);
 }
 
+static NTSTATUS
+BthRadioNotifyProfile(PBTHMINI_DEVICE Dev, WDFREQUEST Request, BOOLEAN Pan)
+{
+    PBTHMINI_REMOTE Remote;
+    PCALLBACK_OBJECT Object;
+    BOOLEAN Delivered = FALSE;
+    union
+    {
+        PBTHMINI_MEDIA Media;
+        PBTHMINI_PAN Pan;
+        PVOID Data;
+    } Input;
+    ULONG Index;
+    NTSTATUS Status;
+
+    Status = WdfRequestRetrieveInputBuffer(Request, Pan ? sizeof(*Input.Pan) : sizeof(*Input.Media),
+                                           &Input.Data, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (!Pan)
+    {
+        if (Input.Media->State > 2)
+            return STATUS_INVALID_PARAMETER;
+        for (Index = 0; Index < RTL_NUMBER_OF(Input.Media->Length); Index++)
+            if (Input.Media->Length[Index] > sizeof(Input.Media->Text[Index]))
+                return STATUS_INVALID_PARAMETER;
+    }
+    Remote = BthRadioFindRemote(Dev, Pan ? Input.Pan->Address : Input.Media->Address);
+    if (!Remote || !(Remote->Flags & BDIF_PAIRED))
+        return STATUS_DEVICE_NOT_CONNECTED;
+    Status = BthOpenProfileCallback(Pan ? BTH_PAN_CALLBACK : BTH_MEDIA_CALLBACK, &Object);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    ExNotifyCallback(Object, Input.Data, &Delivered);
+    ObDereferenceObject(Object);
+    return Delivered ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+}
+
 VOID
 BthRadioDeviceControl(
     _In_ PBTHMINI_DEVICE Dev,
@@ -721,6 +761,22 @@ BthRadioDeviceControl(
 
         case IOCTL_BTHMINI_SET_LOCAL_SERVICE:
             Status = BthEnumSetLocalService(Dev, Request);
+            break;
+
+        case IOCTL_BTHMINI_VIDEO:
+            Status = BthVideoControl(Dev, Request, &Information);
+            break;
+
+        case IOCTL_BTHMINI_SET_MEDIA:
+        case IOCTL_BTHMINI_SET_PAN:
+            Status = BthRadioNotifyProfile(Dev, Request,
+                                           Parameters.Parameters.DeviceIoControl.IoControlCode == IOCTL_BTHMINI_SET_PAN);
+            break;
+
+        case IOCTL_BTHMINI_GET_RFCOMM_PORT:
+            Status = BthComResolveService(Dev, Request);
+            if (Status == STATUS_PENDING)
+                return;
             break;
 
         case IOCTL_WINEBTH_RADIO_SET_FLAG:

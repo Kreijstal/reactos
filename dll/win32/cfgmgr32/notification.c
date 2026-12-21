@@ -10,7 +10,7 @@
 #include <winreg.h>
 #include <cfgmgr32.h>
 
-#ifdef LIBERNT_BLUETOOTH
+#ifdef BLUETOOTH
 CONFIGRET RegisterPairingNotification(HANDLE Device, PVOID Context,
                                       PCM_NOTIFY_CALLBACK Callback, PHCMNOTIFICATION Result);
 CONFIGRET UnregisterPairingNotification(HCMNOTIFICATION Handle);
@@ -32,7 +32,7 @@ CM_Register_Notification(
         return CR_INVALID_DATA;
     if (pFilter->FilterType == CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE && pFilter->Flags)
         return CR_INVALID_FLAG;
-#ifdef LIBERNT_BLUETOOTH
+#ifdef BLUETOOTH
     if (pFilter->FilterType == CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE)
         return RegisterPairingNotification(pFilter->u.DeviceHandle.hTarget, pContext,
                                            pCallback, pNotifyContext);
@@ -49,7 +49,7 @@ CM_Unregister_Notification(
 {
     if (!NotifyContext)
         return CR_INVALID_POINTER;
-#ifdef LIBERNT_BLUETOOTH
+#ifdef BLUETOOTH
     return UnregisterPairingNotification(NotifyContext);
 #else
     return CR_INVALID_DATA;

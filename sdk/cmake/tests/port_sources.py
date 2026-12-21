@@ -47,7 +47,7 @@ endif()
 
     def test_disabled_installed_and_override(self):
         offline = "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
-        self.configure(offline, "-DLIBERNT_BLUETOOTH=ON", "-DLIBERNT_EXFAT=ON", "-DLIBERNT_EXT4=ON")
+        self.configure(offline, "-DBLUETOOTH=ON", "-DLIBERNT_EXFAT=ON", "-DLIBERNT_EXT4=ON")
         prefix = self.root / "prefix"
         installed = prefix / "share/sample"
         installed.mkdir(parents=True)

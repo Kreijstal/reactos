@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
  */
 
-#include <ntddk.h>
+#include <ntifs.h>
 #include <bthdef.h>
 #include <bthioctl.h>
 #include <bthddi.h>
@@ -164,6 +164,7 @@ struct _A2DP_CONTEXT
     ULONG FrameSamples;
     USHORT Sequence;
     ULONG Timestamp;
+    ULONG Ssrc;
     ULONGLONG RetryAfter;
     ULONGLONG IdleSince;
     ULONG ConnectAttempts;
@@ -178,7 +179,6 @@ struct _A2DP_CONTEXT
     volatile BOOLEAN Running;
     LARGE_INTEGER QpcFrequency;
     LONGLONG StartQpc;
-    ULONGLONG BaseBytes;
     ULONGLONG EncodedSamples;
     ULONGLONG PositionBytes;
     PKEVENT NotificationEvent;
@@ -1342,10 +1342,10 @@ A2dpFlushPacket(
             Packet[5] = (UCHAR)(Context->PacketTimestamp >> 16);
             Packet[6] = (UCHAR)(Context->PacketTimestamp >> 8);
             Packet[7] = (UCHAR)Context->PacketTimestamp;
-            Packet[8] = 0;
-            Packet[9] = 0;
-            Packet[10] = 0;
-            Packet[11] = 1;
+            Packet[8] = (UCHAR)(Context->Ssrc >> 24);
+            Packet[9] = (UCHAR)(Context->Ssrc >> 16);
+            Packet[10] = (UCHAR)(Context->Ssrc >> 8);
+            Packet[11] = (UCHAR)Context->Ssrc;
             Packet[12] = (UCHAR)Context->PacketFrames;
             RtlCopyMemory(Packet + A2DP_RTP_HEADER + 1, Context->Packet, Context->PacketLength);
             Context->Profile.BthReuseBrb(&Transfer->Brb, BRB_L2CA_ACL_TRANSFER);
@@ -1447,28 +1447,55 @@ A2dpPump(
     _In_ PA2DP_CONTEXT Context)
 {
     LARGE_INTEGER Now;
-    ULONGLONG Due, Previous, Current;
+    ULONGLONG Due, Previous, Current, Offset;
+    LONGLONG Start;
+    ULONG WaitMs;
     KIRQL OldIrql;
 
-    if (!Context->Running || !Context->Buffer || !Context->FrameSamples)
+    KeAcquireSpinLock(&Context->Lock, &OldIrql);
+    if (!Context->Running || !Context->Buffer || !Context->FrameSamples ||
+        Context->State != A2DP_STATE_STREAMING)
+    {
+        Context->StartQpc = 0;
+        KeReleaseSpinLock(&Context->Lock, OldIrql);
         return 100;
+    }
+
+    // Negotiating AVDTP can take longer than the entire PCM ring. Start
+    // the sample clock only once the transport is ready. After a delayed
+    // wake, rebase it instead of encoding multiple laps of stale samples.
     Now = KeQueryPerformanceCounter(NULL);
-    Due = (ULONGLONG)(Now.QuadPart - Context->StartQpc) * BTHA2DP_SAMPLE_RATE / (ULONGLONG)Context->QpcFrequency.QuadPart;
+    Due = Context->StartQpc ? (ULONGLONG)(Now.QuadPart - Context->StartQpc) * BTHA2DP_SAMPLE_RATE /
+                              (ULONGLONG)Context->QpcFrequency.QuadPart : 0;
+    if (!Context->StartQpc || Due < Context->EncodedSamples ||
+        Due - Context->EncodedSamples > Context->BufferSize / (2 * BTHA2DP_BLOCK_ALIGN))
+    {
+        Context->StartQpc = Now.QuadPart;
+        Context->EncodedSamples = Due = 0;
+    }
+    Start = Context->StartQpc;
     while (Context->EncodedSamples + Context->FrameSamples <= Due)
     {
-        ULONGLONG Offset = Context->BaseBytes + Context->EncodedSamples * BTHA2DP_BLOCK_ALIGN;
+        Offset = Context->PositionBytes;
+        KeReleaseSpinLock(&Context->Lock, OldIrql);
 
         A2dpEncodeFrame(Context, Offset);
+        KeAcquireSpinLock(&Context->Lock, &OldIrql);
+        if (!Context->Running || !Context->Buffer || Context->StartQpc != Start)
+        {
+            KeReleaseSpinLock(&Context->Lock, OldIrql);
+            return 1;
+        }
         Context->EncodedSamples += Context->FrameSamples;
         Previous = Offset / Context->PeriodBytes;
         Current = (Offset + Context->FrameSamples * BTHA2DP_BLOCK_ALIGN) / Context->PeriodBytes;
-        KeAcquireSpinLock(&Context->Lock, &OldIrql);
         Context->PositionBytes = Offset + Context->FrameSamples * BTHA2DP_BLOCK_ALIGN;
         if (Current != Previous && Context->NotificationEvent)
             KeSetEvent(Context->NotificationEvent, IO_NO_INCREMENT, FALSE);
-        KeReleaseSpinLock(&Context->Lock, OldIrql);
     }
-    return (ULONG)max(1, (Context->EncodedSamples + Context->FrameSamples - Due) * 1000 / BTHA2DP_SAMPLE_RATE);
+    WaitMs = (ULONG)((Context->EncodedSamples + Context->FrameSamples - Due) * 1000 / BTHA2DP_SAMPLE_RATE);
+    KeReleaseSpinLock(&Context->Lock, OldIrql);
+    return max(1, WaitMs);
 }
 
 static
@@ -1588,6 +1615,14 @@ A2dpRegister(
     if (!NT_SUCCESS(Status))
         return Status;
     Context->Address = DeviceInfo.address;
+    /* Each sink owns a separate RTP session, including its initial clock. */
+    {
+        ULONG Seed = KeQueryPerformanceCounter(NULL).LowPart ^
+                     (ULONG)Context->Address ^ (ULONG)(Context->Address >> 32);
+        Context->Ssrc = RtlRandomEx(&Seed);
+        Context->Sequence = (USHORT)RtlRandomEx(&Seed);
+        Context->Timestamp = RtlRandomEx(&Seed);
+    }
 
     Context->Profile.BthInitializeBrb(&Brb, BRB_REGISTER_PSM);
     Brb.BrbPsm.Psm = PSM_AVDTP;
@@ -1637,6 +1672,12 @@ A2dpUnregister(
     }
 }
 
+ULONGLONG
+A2dpGetAddress(_In_ PA2DP_CONTEXT Context)
+{
+    return Context->Address;
+}
+
 NTSTATUS
 A2dpCreate(
     _In_ PDEVICE_OBJECT PhysicalDevice,
@@ -1676,8 +1717,8 @@ A2dpCreate(
         Context->HaveProfile = TRUE;
         Status = A2dpRegister(Context);
     }
-    if (NT_SUCCESS(Status) && NT_SUCCESS(BthOpenVolumeCallback(BTH_VOLUME_SET_CALLBACK, &Context->VolumeSetCallback)) &&
-        NT_SUCCESS(BthOpenVolumeCallback(BTH_VOLUME_STATE_CALLBACK, &Context->VolumeStateCallback)))
+    if (NT_SUCCESS(Status) && NT_SUCCESS(BthOpenProfileCallback(BTH_VOLUME_SET_CALLBACK, &Context->VolumeSetCallback)) &&
+        NT_SUCCESS(BthOpenProfileCallback(BTH_VOLUME_STATE_CALLBACK, &Context->VolumeStateCallback)))
     {
         Context->VolumeStateRegistration = ExRegisterCallback(Context->VolumeStateCallback, A2dpVolumeState, Context);
     }
@@ -1795,7 +1836,7 @@ A2dpAttachBuffer(
     Context->BufferSize = Size;
     Context->PeriodBytes = Size / NotificationCount;
     Context->PositionBytes = 0;
-    Context->BaseBytes = 0;
+    Context->StartQpc = 0;
     Context->EncodedSamples = 0;
     KeReleaseSpinLock(&Context->Lock, OldIrql);
     return STATUS_SUCCESS;
@@ -1824,12 +1865,8 @@ A2dpSetRunning(
     KIRQL OldIrql;
 
     KeAcquireSpinLock(&Context->Lock, &OldIrql);
-    if (Running && !Context->Running)
-    {
-        Context->BaseBytes = Context->PositionBytes;
-        Context->EncodedSamples = 0;
-        Context->StartQpc = KeQueryPerformanceCounter(NULL).QuadPart;
-    }
+    if (Running != Context->Running)
+        Context->StartQpc = 0;
     if (!Running && Reset)
         Context->PositionBytes = 0;
     Context->Running = Running;

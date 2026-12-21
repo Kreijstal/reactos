@@ -125,6 +125,7 @@ typedef struct _BTHMINI_ATT_OP
 {
     LIST_ENTRY Link;
     BTHMINI_ATT_OP_TYPE Type;
+    ULONG Protection;
     WDFREQUEST Request;
     USHORT Handle;
     USHORT Offset;
@@ -240,6 +241,7 @@ struct _BTHMINI_GATT
     PBTHMINI_GATT_EVENT Events;
     ULONG EventSequence;
     WDFQUEUE Waiters;
+    ULONGLONG WaitDeadline;
     WDFDEVICE DevicePdo;
     LIST_ENTRY ServicePdos;
 };
@@ -1596,6 +1598,15 @@ BthGattDiscoveryResponse(
     BthGattDiscoverStep(Dev, Remote);
 }
 
+static BOOLEAN
+BthGattLinkAllowed(PBTHMINI_REMOTE Remote, ULONG Flags)
+{
+    if ((Flags & (BTHLE_GATT_REQUIRE_ENCRYPTION | BTHLE_GATT_REQUIRE_AUTHENTICATION)) &&
+        !Remote->LeEncrypted)
+        return FALSE;
+    return !(Flags & BTHLE_GATT_REQUIRE_AUTHENTICATION) || Remote->LeKeyAuthenticated;
+}
+
 static
 VOID
 BthGattStartOp(
@@ -1603,8 +1614,18 @@ BthGattStartOp(
     _In_ PBTHMINI_REMOTE Remote,
     _In_ PBTHMINI_ATT_OP Op)
 {
-    UCHAR Pdu[3 + GATT_MAX_VALUE];
+    /* A Prepare Write also carries a two-byte offset, even if the
+     * negotiated MTU can fit the entire attribute in a single packet. */
+    UCHAR Pdu[5 + GATT_MAX_VALUE];
     PBTHMINI_GATT Gatt = Remote->Gatt;
+
+    // A queued operation can outlive the connection on which it arrived.
+    if (!BthGattLinkAllowed(Remote, Op->Protection))
+    {
+        Gatt->Current = NULL;
+        BthGattCompleteOp(Op, STATUS_ACCESS_DENIED);
+        return;
+    }
 
     switch (Op->Type)
     {
@@ -1815,7 +1836,8 @@ BthGattQueue(
     _In_opt_ WDFREQUEST Request,
     _In_ USHORT Handle,
     _In_reads_bytes_opt_(Length) const UCHAR *Data,
-    _In_ ULONG Length)
+    _In_ ULONG Length,
+    _In_ ULONG Protection)
 {
     PBTHMINI_GATT Gatt = BthGattGet(Remote);
     PBTHMINI_ATT_OP Op;
@@ -1829,6 +1851,7 @@ BthGattQueue(
     if (!Op)
         return STATUS_INSUFFICIENT_RESOURCES;
     Op->Type = Type == AttOpPrepareWrite ? AttOpWrite : Type;
+    Op->Protection = Protection;
     Op->Prepare = Type == AttOpPrepareWrite;
     Op->Request = Request;
     Op->Handle = Handle;
@@ -1901,14 +1924,20 @@ BthGattFlushWaiters(
 
     if (!Gatt->Waiters)
         return;
+    Gatt->WaitDeadline = 0;
     while (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(Gatt->Waiters, &Request)))
     {
         PBTHLE_GATT_NOTIFICATION Notification;
 
         if (NT_SUCCESS(Status) &&
-            NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof(*Notification), (PVOID *)&Notification, NULL)) &&
-            BthGattFillNotification(Gatt, Notification))
+            NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof(*Notification), (PVOID *)&Notification, NULL)))
         {
+            if (!BthGattFillNotification(Gatt, Notification))
+            {
+                /* An idle reader must be able to unregister on a synchronous handle. */
+                Notification->Handle = 0;
+                Notification->Size = 0;
+            }
             WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof(*Notification));
             continue;
         }
@@ -2391,6 +2420,8 @@ BthGattTick(
 
         if (!Gatt)
             continue;
+        if (Gatt->WaitDeadline && Now >= Gatt->WaitDeadline)
+            BthGattFlushWaiters(Gatt, STATUS_SUCCESS);
         if (Gatt->PendingOpcode && Now >= Gatt->Deadline)
         {
             DPRINT1("BTHMINI: ATT request 0x%02x to %012I64x timed out\n", Gatt->PendingOpcode, Remote->Address);
@@ -2488,7 +2519,7 @@ BthGattInternal(
                 return STATUS_INVALID_PARAMETER;
             if (!Gatt->Buffer || !Gatt->Length)
                 return STATUS_INVALID_PARAMETER;
-            return BthGattQueue(Dev, Remote, AttOpRead, Request, Gatt->Handle, NULL, min(Gatt->Length, GATT_MAX_VALUE));
+            return BthGattQueue(Dev, Remote, AttOpRead, Request, Gatt->Handle, NULL, min(Gatt->Length, GATT_MAX_VALUE), 0);
 
         case BthMiniGattWrite:
         case BthMiniGattWriteWithoutResponse:
@@ -2497,7 +2528,7 @@ BthGattInternal(
             if (Gatt->Length && !Gatt->Buffer)
                 return STATUS_INVALID_PARAMETER;
             return BthGattQueue(Dev, Remote, Gatt->Operation == BthMiniGattWrite ? AttOpWrite : AttOpWriteCommand,
-                                Request, Gatt->Handle, Gatt->Buffer, Gatt->Length);
+                                Request, Gatt->Handle, Gatt->Buffer, Gatt->Length, 0);
 
         case BthMiniGattSubscribe:
         {
@@ -2540,7 +2571,7 @@ BthGattInternal(
             if (!Cccd)
                 return STATUS_SUCCESS;
             BthGattPut16(Value, Characteristic->Info.IsNotifiable ? GATT_CCCD_NOTIFY : GATT_CCCD_INDICATE);
-            return BthGattQueue(Dev, Remote, AttOpWrite, Request, Cccd, Value, sizeof(Value));
+            return BthGattQueue(Dev, Remote, AttOpWrite, Request, Cccd, Value, sizeof(Value), 0);
         }
 
         default:
@@ -2635,7 +2666,7 @@ BthGattUserControl(
             BTHMINI_GATT_READ_VALUE *Params;
             PBTHMINI_GATT_CHARACTERISTIC Characteristic = NULL;
             PBTHMINI_GATT_VALUE Value;
-            ULONG Needed;
+            ULONG Needed, Protection;
 
             if (!ServiceHandle)
                 return STATUS_INVALID_DEVICE_REQUEST;
@@ -2657,9 +2688,18 @@ BthGattUserControl(
                 return STATUS_NOT_FOUND;
             if (!Characteristic->Info.IsReadable)
                 return STATUS_PRIVILEGE_NOT_HELD;
+            Protection = (Params->Encrypted ? BTHLE_GATT_REQUIRE_ENCRYPTION : 0) |
+                         (Params->Authenticated ? BTHLE_GATT_REQUIRE_AUTHENTICATION : 0);
+            if (Params->FromDevice && Params->FromCache)
+                return STATUS_INVALID_PARAMETER;
             Value = BthGattFindValue(Gatt, Characteristic->Info.CharacteristicValueHandle);
+            if (!Value && Params->FromCache)
+                return STATUS_NOT_FOUND;
             if (Params->FromDevice || !Value)
-                return BthGattQueue(Dev, Remote, AttOpRead, Request, Characteristic->Info.CharacteristicValueHandle, NULL, 0);
+                return BthGattQueue(Dev, Remote, AttOpRead, Request, Characteristic->Info.CharacteristicValueHandle,
+                                    NULL, 0, Protection);
+            if (!BthGattLinkAllowed(Remote, Protection))
+                return STATUS_ACCESS_DENIED;
             Needed = FIELD_OFFSET(BTHMINI_GATT_READ_VALUE, Buffer[Value->Length]);
             Params->Size = Value->Length;
             if (OutputLength < Needed)
@@ -2782,11 +2822,15 @@ BthGattUserControl(
                     return STATUS_NOT_SUPPORTED;
                 return BthGattQueue(Dev, Remote, (Params->Flags & BTHLE_GATT_WRITE_WITHOUT_RESPONSE) ? AttOpWriteCommand :
                                                  (Params->Flags & BTHLE_GATT_WRITE_PREPARE) ? AttOpPrepareWrite : AttOpWrite,
-                                    Request, Params->Handle, Params->Data, Params->Size);
+                                    Request, Params->Handle, Params->Data, Params->Size, Params->Flags);
             }
             Value = BthGattFindValue(Gatt, Params->Handle);
-            if ((Params->Flags & BTHLE_GATT_READ_FROM_DEVICE) || (!Value && !(Params->Flags & BTHLE_GATT_READ_FROM_CACHE)))
-                return BthGattQueue(Dev, Remote, AttOpRead, Request, Params->Handle, NULL, 0);
+            if (!Value && (Params->Flags & BTHLE_GATT_READ_FROM_CACHE))
+                return STATUS_NOT_FOUND;
+            if ((Params->Flags & BTHLE_GATT_READ_FROM_DEVICE) || !Value)
+                return BthGattQueue(Dev, Remote, AttOpRead, Request, Params->Handle, NULL, 0, Params->Flags);
+            if (!BthGattLinkAllowed(Remote, Params->Flags))
+                return STATUS_ACCESS_DENIED;
             Status = WdfRequestRetrieveOutputBuffer(Request, FIELD_OFFSET(BTHLE_GATT_VALUE, Data), (PVOID *)&Params,
                                                     &OutputLength);
             if (!NT_SUCCESS(Status))
@@ -2813,13 +2857,16 @@ BthGattUserControl(
             if (!NT_SUCCESS(Status))
                 return STATUS_INVALID_USER_BUFFER;
             Commit = Params->Commit ? 1 : 0;
-            return BthGattQueue(Dev, Remote, AttOpExecute, Request, 0, &Commit, 1);
+            return BthGattQueue(Dev, Remote, AttOpExecute, Request, 0, &Commit, 1, 0);
         }
 
         case IOCTL_BTHLE_GATT_WAIT_NOTIFICATION:
         {
             PBTHLE_GATT_NOTIFICATION Params;
 
+            Status = WdfRequestRetrieveInputBuffer(Request, sizeof(*Params), (PVOID *)&Params, NULL);
+            if (!NT_SUCCESS(Status))
+                return STATUS_INVALID_USER_BUFFER;
             Status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*Params), (PVOID *)&Params, NULL);
             if (!NT_SUCCESS(Status))
                 return STATUS_INVALID_USER_BUFFER;
@@ -2828,6 +2875,9 @@ BthGattUserControl(
                 Gatt->Events = ExAllocatePoolZero(NonPagedPool, GATT_EVENT_RING * sizeof(BTHMINI_GATT_EVENT), BTHMINI_TAG);
                 if (!Gatt->Events)
                     return STATUS_INSUFFICIENT_RESOURCES;
+                /* Sequence zero asks for the initial cursor. Never return zero
+                 * as that cursor or the client spins until the first update. */
+                Gatt->EventSequence = 1;
             }
             if (BthGattFillNotification(Gatt, Params))
             {
@@ -2851,6 +2901,8 @@ BthGattUserControl(
                 }
             }
             Status = WdfRequestForwardToIoQueue(Request, Gatt->Waiters);
+            if (NT_SUCCESS(Status) && !Gatt->WaitDeadline)
+                Gatt->WaitDeadline = BthGattNowMs() + 250;
             return NT_SUCCESS(Status) ? STATUS_PENDING : Status;
         }
 
@@ -2932,7 +2984,28 @@ BthGattControl(
     }
     if (!Gatt->Discovered || Gatt->Phase != GattIdle)
     {
-        Status = BthGattQueue(Dev, Remote, AttOpDatabase, Request, 0, NULL, 0);
+        /* Resolving an uncached database also initiates ATT traffic. A
+         * cache-only read must fail before the discovery is queued. */
+        if (Parameters.Type == WdfRequestTypeDeviceControl)
+        {
+            ULONG Code = Parameters.Parameters.DeviceIoControl.IoControlCode;
+            PBTHMINI_GATT_READ_VALUE Characteristic;
+            PBTHLE_GATT_VALUE Descriptor;
+
+            if ((Code == IOCTL_WINEBTH_GATT_SERVICE_READ_CHARACTERISITIC_VALUE &&
+                 NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof(*Characteristic),
+                                                          (PVOID *)&Characteristic, NULL)) &&
+                 Characteristic->FromCache) ||
+                (Code == IOCTL_BTHLE_GATT_READ_VALUE &&
+                 NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, FIELD_OFFSET(BTHLE_GATT_VALUE, Data),
+                                                          (PVOID *)&Descriptor, NULL)) &&
+                 (Descriptor->Flags & BTHLE_GATT_READ_FROM_CACHE)))
+            {
+                WdfRequestComplete(Request, STATUS_NOT_FOUND);
+                return;
+            }
+        }
+        Status = BthGattQueue(Dev, Remote, AttOpDatabase, Request, 0, NULL, 0, 0);
         if (!NT_SUCCESS(Status))
             WdfRequestComplete(Request, Status);
         return;

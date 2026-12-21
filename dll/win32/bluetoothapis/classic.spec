@@ -31,19 +31,19 @@
 @ stub BluetoothFindProtocolEntryClose
 @ stdcall BluetoothFindRadioClose(ptr)
 @ stub BluetoothFindServiceClose
-@ stub BluetoothGATTAbortReliableWrite
-@ stub BluetoothGATTBeginReliableWrite
-@ stub BluetoothGATTEndReliableWrite
-@ stub BluetoothGATTGetCharacteristicValue
-@ stub BluetoothGATTGetCharacteristics
-@ stub BluetoothGATTGetDescriptorValue
-@ stub BluetoothGATTGetDescriptors
-@ stub BluetoothGATTGetIncludedServices
-@ stub BluetoothGATTGetServices
-@ stub BluetoothGATTRegisterEvent
-@ stub BluetoothGATTSetCharacteristicValue
-@ stub BluetoothGATTSetDescriptorValue
-@ stub BluetoothGATTUnregisterEvent
+@ stdcall BluetoothGATTAbortReliableWrite(ptr int64 long)
+@ stdcall BluetoothGATTBeginReliableWrite(ptr ptr long)
+@ stdcall BluetoothGATTEndReliableWrite(ptr int64 long)
+@ stdcall BluetoothGATTGetCharacteristicValue(ptr ptr long ptr ptr long)
+@ stdcall BluetoothGATTGetCharacteristics(ptr ptr long ptr ptr long)
+@ stdcall BluetoothGATTGetDescriptorValue(ptr ptr long ptr ptr long)
+@ stdcall BluetoothGATTGetDescriptors(ptr ptr long ptr ptr long)
+@ stdcall BluetoothGATTGetIncludedServices(ptr ptr long ptr ptr long)
+@ stdcall BluetoothGATTGetServices(ptr long ptr ptr long)
+@ stdcall BluetoothGATTRegisterEvent(ptr long ptr ptr ptr ptr long)
+@ stdcall BluetoothGATTSetCharacteristicValue(ptr ptr ptr int64 long)
+@ stdcall BluetoothGATTSetDescriptorValue(ptr ptr ptr long)
+@ stdcall BluetoothGATTUnregisterEvent(ptr long)
 @ stdcall BluetoothGetDeviceInfo(ptr long)
 @ stub BluetoothGetLocalServiceInfo
 @ stdcall BluetoothGetRadioInfo(ptr ptr)

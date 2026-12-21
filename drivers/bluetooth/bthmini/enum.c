@@ -29,7 +29,8 @@ static const USHORT BthEnumProfiles[] =
 {
     BTH_HID_UUID16,
     AudioSinkServiceClassID_UUID16,
-    AVRemoteControlServiceClassID_UUID16
+    AVRemoteControlServiceClassID_UUID16,
+    0x1116 /* Network Access Point */
 };
 
 typedef struct _BTHMINI_DISCOVERY

@@ -256,6 +256,15 @@ BthUsbEvtD0Entry(
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(PreviousState);
+    /* AR3012 firmware uses the ACL OUT endpoint. The final request can
+     * disconnect this USB instance, so do this before posting HCI reads. */
+    if (Dev->Ar3012Pipe)
+    {
+        Status = BthUsbAr3012Initialize(Dev);
+        if (!NT_SUCCESS(Status) || Dev->Ar3012Reenumerating)
+            return Status;
+    }
+
     Dev->IntelBootloader = Dev->VendorId == 0x8087 && Dev->ProductId == 0x0033;
     Dev->IntelDownloadComplete = FALSE;
     Dev->IntelBootComplete = FALSE;
@@ -285,6 +294,9 @@ BthUsbEvtD0Exit(
     PBTHUSB_DEVICE Dev = BthUsbGetDevice(Device);
 
     UNREFERENCED_PARAMETER(TargetState);
+    if (Dev->Ar3012Reenumerating)
+        return STATUS_SUCCESS;
+
     Dev->Ready = FALSE;
     BthUsbStopIo(Dev);
     KeSetEvent(&Dev->EventArrived, IO_NO_INCREMENT, FALSE);

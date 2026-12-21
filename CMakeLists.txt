@@ -630,6 +630,16 @@ Enable this if the module uses typeid or dynamic_cast. You will probably need to
     if(ENABLE_WIFICX AND NOT (ARCH STREQUAL "amd64" OR ARCH STREQUAL "arm64"))
         message(FATAL_ERROR "NetAdapterCx 2.6 requires AMD64 or ARM64")
     endif()
+
+    # Migrate old caches before configuring the Bluetooth DLLs and drivers.
+    set(_bluetooth_default OFF)
+    if(DEFINED LIBERNT_BLUETOOTH)
+        set(_bluetooth_default "${LIBERNT_BLUETOOTH}")
+        unset(LIBERNT_BLUETOOTH CACHE)
+    endif()
+    option(BLUETOOTH "Build the Bluetooth USB, radio, Classic and LE profiles (OFF selects FreeBT)" "${_bluetooth_default}")
+    unset(_bluetooth_default)
+
     add_subdirectory(base)
     add_subdirectory(dll)
     if(ENABLE_FEX_ARM64EC)

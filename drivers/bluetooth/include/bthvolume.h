@@ -19,7 +19,7 @@ typedef struct _BTH_ABSOLUTE_VOLUME
 } BTH_ABSOLUTE_VOLUME, *PBTH_ABSOLUTE_VOLUME;
 
 static __inline NTSTATUS
-BthOpenVolumeCallback(
+BthOpenProfileCallback(
     _In_ PCWSTR Name,
     _Out_ PCALLBACK_OBJECT *Callback)
 {

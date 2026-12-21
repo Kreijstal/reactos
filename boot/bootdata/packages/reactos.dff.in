@@ -105,6 +105,7 @@ Signature = "$Windows NT$"
 83 = system32\lua
 84 = system32\lua\ops
 85 = system32\drivers\firmware\radeon
+86 = system32\drivers\ar3k
 
 82 = Globalization
 83 = Globalization\Sorting
