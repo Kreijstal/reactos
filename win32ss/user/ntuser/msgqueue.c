@@ -372,8 +372,11 @@ IntMsqSetWakeMask(DWORD WakeMask)
 // Win32Thread->pEventQueueServer; IntMsqSetWakeMask returns Win32Thread->hEventQueueClient
    MessageEventHandle = Win32Thread->hEventQueueClient;
 
-   if (Win32Thread->pcti)
+   if (Win32Thread->pcti && MessageEventHandle)
    {
+      /* MsgWaitForMultipleObjectsEx waits outside win32k. Let MsqIsHung
+       * distinguish that input wait from a thread stuck in application code. */
+      Win32Thread->pcti->fsWakeMask = LOWORD(WakeMask);
       if ( (Win32Thread->pcti->fsChangeBits & LOWORD(WakeMask)) ||
            ( (dwFlags & MWMO_INPUTAVAILABLE) && (Win32Thread->pcti->fsWakeBits & LOWORD(WakeMask)) ) )
       {
@@ -396,6 +399,7 @@ IntMsqClearWakeMask(VOID)
    Win32Thread = PsGetCurrentThreadWin32Thread();
    if (Win32Thread == NULL || Win32Thread->MessageQueue == NULL)
       return FALSE;
+   Win32Thread->pcti->fsWakeMask = 0;
    // Very hacky, but that is what they do.
    Win32Thread->pcti->fsWakeBits = 0;
 
@@ -2190,8 +2194,7 @@ MsqPeekMessage(IN PTHREADINFO pti,
 }
 
 NTSTATUS FASTCALL
-co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
-                         UINT MsgFilterMin, UINT MsgFilterMax)
+co_MsqWaitForNewMessages(PTHREADINFO pti, WORD WakeMask)
 {
    NTSTATUS ret = STATUS_SUCCESS;
 
@@ -2224,6 +2227,8 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
       as on Windows (xxxSleepThread) */
    IdlePing();
 
+   /* Publish the input wait only while the thread is actually idle. */
+   pti->pcti->fsWakeMask = WakeMask;
    UserLeaveCo();
 
    ZwYieldExecution(); // Let someone else run!
@@ -2234,6 +2239,7 @@ co_MsqWaitForNewMessages(PTHREADINFO pti, PWND WndFilter,
                                 FALSE,
                                 NULL );
    UserEnterCo();
+   pti->pcti->fsWakeMask = 0;
 
    /* Completions that woke the thread are handled even if the wake mask leaves out posted messages */
    co_UserCmDrainThreadCompletions(pti);

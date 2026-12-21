@@ -1223,6 +1223,7 @@ co_IntWaitMessage( PWND Window,
     NTSTATUS Status = STATUS_SUCCESS;
     MSG Msg;
     LONG_PTR ExtraInfo = 0;
+    WORD WakeMask = GetWakeMask(MsgFilterMin, MsgFilterMax);
 
     pti = PsGetCurrentThreadWin32Thread();
 
@@ -1232,7 +1233,7 @@ co_IntWaitMessage( PWND Window,
                                  Window,
                                  MsgFilterMin,
                                  MsgFilterMax,
-                                 MAKELONG( PM_NOREMOVE, GetWakeMask( MsgFilterMin, MsgFilterMax)),
+                                 MAKELONG(PM_NOREMOVE, WakeMask),
                                  &ExtraInfo,
                                  TRUE ) )   // act like GetMessage.
         {
@@ -1240,10 +1241,7 @@ co_IntWaitMessage( PWND Window,
         }
 
         /* Nothing found. Wait for new messages. */
-        Status = co_MsqWaitForNewMessages( pti,
-                                           Window,
-                                           MsgFilterMin,
-                                           MsgFilterMax);
+        Status = co_MsqWaitForNewMessages(pti, WakeMask);
         if (!NT_SUCCESS(Status))
         {
             SetLastNtError(Status);
@@ -1353,10 +1351,7 @@ co_IntGetPeekMessage( PMSG pMsg,
 
         if ( bGMSG )
         {
-            Status = co_MsqWaitForNewMessages( pti,
-                                               Window,
-                                               MsgFilterMin,
-                                               MsgFilterMax);
+            Status = co_MsqWaitForNewMessages(pti, HIWORD(RemoveMsg));
            if ( !NT_SUCCESS(Status) ||
                 Status == STATUS_USER_APC ||
                 Status == STATUS_TIMEOUT )
