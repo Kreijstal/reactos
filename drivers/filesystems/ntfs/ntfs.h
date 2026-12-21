@@ -1142,6 +1142,12 @@ GetBestFileNameFromRecord(PDEVICE_EXTENSION Vcb,
                           PFILE_RECORD_HEADER FileRecord);
 
 NTSTATUS
+NtfsGetFileNameHolder(PDEVICE_EXTENSION Vcb,
+                      PFILE_RECORD_HEADER BaseRecord,
+                      PFILE_RECORD_HEADER *Holder,
+                      PFILENAME_ATTRIBUTE *FileName);
+
+NTSTATUS
 FindFirstAttributeListItem(PFIND_ATTR_CONTXT Context,
                            PNTFS_ATTRIBUTE_LIST_ITEM *Item);
 

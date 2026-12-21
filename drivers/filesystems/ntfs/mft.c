@@ -2848,6 +2848,7 @@ NtfsUpdateDuplicatedInformation(PDEVICE_EXTENSION Vcb,
     NTFS_FILENAME_UPDATE Update;
     PSTANDARD_INFORMATION StdInfo;
     PFILENAME_ATTRIBUTE FileName;
+    PFILE_RECORD_HEADER Holder;
     UNICODE_STRING Name;
     ULONGLONG ParentMFTIndex;
     ULONG DirFlag;
@@ -2857,18 +2858,15 @@ NtfsUpdateDuplicatedInformation(PDEVICE_EXTENSION Vcb,
         return STATUS_SUCCESS;
 
     StdInfo = GetStandardInformationFromRecord(Vcb, FileRecord);
-    FileName = GetBestFileNameFromRecord(Vcb, FileRecord);
+    if (!StdInfo)
+        return STATUS_FILE_CORRUPT_ERROR;
 
-    /* A file whose last name went while other handles keep it open (a POSIX
-     * delete) is in no directory: the record is the only copy left */
-    if (StdInfo != NULL && FileName == NULL && FileRecord->LinkCount == 0)
+    Status = NtfsGetFileNameHolder(Vcb, FileRecord, &Holder, &FileName);
+    /* A POSIX unlink can leave a nameless file open. */
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND && FileRecord->LinkCount == 0)
         return UpdateFileRecord(Vcb, MFTIndex, FileRecord);
-
-    if (StdInfo == NULL || FileName == NULL)
-    {
-        DPRINT1("Record %I64u is missing $STANDARD_INFORMATION or $FILE_NAME\n", MFTIndex);
-        return STATUS_INVALID_PARAMETER;
-    }
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     DirFlag = (FileRecord->Flags & FRH_DIRECTORY) ? NTFS_FILE_TYPE_DIRECTORY : 0;
 
@@ -2904,23 +2902,18 @@ NtfsUpdateDuplicatedInformation(PDEVICE_EXTENSION Vcb,
         FileName->AllocatedSize = Update.AllocatedSize;
     }
 
-    /* Persist the $FILE_NAME just modified. Callers have no reason to write the record again,
-     * and leaving it unwritten would let the copy in the parent index disagree with it. */
     Status = UpdateFileRecord(Vcb, MFTIndex, FileRecord);
-    if (!NT_SUCCESS(Status))
+    if (NT_SUCCESS(Status) && Holder != FileRecord)
+        Status = UpdateFileRecord(Vcb, Holder->MFTRecordNumber, Holder);
+    if (NT_SUCCESS(Status))
     {
-        DPRINT1("Failed to write file record %I64u (Status %lx)\n", MFTIndex, Status);
-        return Status;
+        ParentMFTIndex = FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
+        Name.Buffer = FileName->Name;
+        Name.Length = Name.MaximumLength = FileName->NameLength * sizeof(WCHAR);
+        Status = UpdateFileNameRecord(Vcb, ParentMFTIndex, &Name, FALSE, &Update, CaseSensitive);
     }
-
-    /* Now the parent's index entry, which carries the same values */
-    ParentMFTIndex = FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
-
-    Name.Buffer = FileName->Name;
-    Name.Length = FileName->NameLength * sizeof(WCHAR);
-    Name.MaximumLength = Name.Length;
-
-    return UpdateFileNameRecord(Vcb, ParentMFTIndex, &Name, FALSE, &Update, CaseSensitive);
+    NtfsReleaseAttributeHolder(Vcb, FileRecord, Holder);
+    return Status;
 }
 
 /**

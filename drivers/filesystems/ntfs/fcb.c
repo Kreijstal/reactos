@@ -904,29 +904,25 @@ NtfsOpenRootFCB(PNTFS_VCB Vcb)
 }
 
 
-NTSTATUS
-NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
+static NTSTATUS
+NtfsMakeFCBFromFileName(PNTFS_VCB Vcb,
                         PNTFS_FCB DirectoryFCB,
                         PUNICODE_STRING Name,
                         PCWSTR Stream,
                         PFILE_RECORD_HEADER Record,
                         ULONGLONG MFTIndex,
-                        PNTFS_FCB * fileFCB)
+                        PFILE_RECORD_HEADER NameRecord,
+                        PFILENAME_ATTRIBUTE FileName,
+                        PNTFS_FCB *fileFCB)
 {
     NTSTATUS Status;
     PWCHAR pathName;
-    PFILENAME_ATTRIBUTE FileName, LongName, DosName;
+    PFILENAME_ATTRIBUTE LongName, DosName;
     PSTANDARD_INFORMATION StdInfo;
     PNTFS_FCB rcFCB;
     ULONGLONG Size, AllocatedSize, ValidDataLength;
 
     DPRINT("NtfsMakeFCBFromDirEntry(%p, %p, %wZ, %p, %p, %p)\n", Vcb, DirectoryFCB, Name, Stream, Record, fileFCB);
-
-    FileName = GetBestFileNameFromRecord(Vcb, Record);
-    if (!FileName)
-    {
-        return STATUS_OBJECT_NAME_NOT_FOUND; // Not sure that's the best here
-    }
 
     /* Name->Buffer is NUL-terminated and goes on past Name->Length with the
      * stream part, if any, which is part of the FCB's path */
@@ -936,8 +932,8 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
         PWSTR Colon = wcschr(Name->Buffer, L':');
         if (Colon != NULL)
             BaseName.Length = (Colon - Name->Buffer) * sizeof(WCHAR);
-        LongName = GetFileNameFromRecord(Vcb, Record, NTFS_FILE_NAME_WIN32);
-        DosName = LongName ? NtfsGetDosNameFromRecord(Vcb, Record, LongName) : NULL;
+        LongName = GetFileNameFromRecord(Vcb, NameRecord, NTFS_FILE_NAME_WIN32);
+        DosName = LongName ? NtfsGetDosNameFromRecord(Vcb, NameRecord, LongName) : NULL;
         /* The FCB is named by the long name as it is on the disk, whichever case
          * the name was given in, and also when it was opened by its DOS name */
         if ((DosName && (DosName->DirectoryFileReferenceNumber & NTFS_MFT_MASK) == DirectoryFCB->MFTIndex &&
@@ -1044,6 +1040,30 @@ NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
     *fileFCB = rcFCB;
 
     return STATUS_SUCCESS;
+}
+
+
+NTSTATUS
+NtfsMakeFCBFromDirEntry(PNTFS_VCB Vcb,
+                        PNTFS_FCB DirectoryFCB,
+                        PUNICODE_STRING Name,
+                        PCWSTR Stream,
+                        PFILE_RECORD_HEADER Record,
+                        ULONGLONG MFTIndex,
+                        PNTFS_FCB * fileFCB)
+{
+    PFILE_RECORD_HEADER Holder;
+    PFILENAME_ATTRIBUTE FileName;
+    NTSTATUS Status;
+
+    Status = NtfsGetFileNameHolder(Vcb, Record, &Holder, &FileName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtfsMakeFCBFromFileName(Vcb, DirectoryFCB, Name, Stream, Record,
+                                     MFTIndex, Holder, FileName, fileFCB);
+    NtfsReleaseAttributeHolder(Vcb, Record, Holder);
+    return Status;
 }
 
 

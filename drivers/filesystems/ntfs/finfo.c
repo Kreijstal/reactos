@@ -1137,7 +1137,6 @@ NtfsSetEndOfFile(PNTFS_FCB Fcb,
     PNTFS_ATTR_CONTEXT DataContext;
     ULONG AttributeOffset;
     NTSTATUS Status = STATUS_SUCCESS;
-    PFILENAME_ATTRIBUTE FileNameAttribute;
     LONGLONG ValidDataLength = Fcb->RFCB.ValidDataLength.QuadPart;
 
     /* A non-sparse stream's allocation is represented by ULONG cluster
@@ -1295,18 +1294,6 @@ NtfsSetEndOfFile(PNTFS_FCB Fcb,
         NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
         ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
         return Status;
-    }
-
-    // now we need to update this file's size in every directory index entry that references it
-    // TODO: expand to work with every filename / hardlink stored in the file record.
-    FileNameAttribute = GetBestFileNameFromRecord(Fcb->Vcb, FileRecord);
-    if (FileNameAttribute == NULL)
-    {
-        DPRINT1("Unable to find FileName attribute associated with file!\n");
-        ReleaseAttributeContext(DataContext);
-        NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
-        return STATUS_INVALID_PARAMETER;
     }
 
     Status = NtfsUpdateDuplicatedInformation(Fcb->Vcb,

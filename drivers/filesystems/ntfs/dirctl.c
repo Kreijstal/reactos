@@ -96,6 +96,7 @@ NtfsFillDirEntryFixedPart(
     _In_ FILE_INFORMATION_CLASS FileInformationClass,
     _In_ PFILE_RECORD_HEADER FileRecord,
     _In_ ULONGLONG MFTIndex,
+    _In_ PFILE_RECORD_HEADER NameRecord,
     _In_ PFILENAME_ATTRIBUTE FileName,
     _In_ BOOLEAN ReportShortName,
     _Out_ PVOID Buffer)
@@ -130,7 +131,7 @@ NtfsFillDirEntryFixedPart(
     }
 
     /* A short name is only reported for a real entry, not for "." or "..". */
-    ShortName = ReportShortName ? NtfsGetDosNameFromRecord(DeviceExt, FileRecord, FileName) : NULL;
+    ShortName = ReportShortName ? NtfsGetDosNameFromRecord(DeviceExt, NameRecord, FileName) : NULL;
     if (ShortName != NULL && ShortName->NameType == NTFS_FILE_NAME_DOS)
     {
         PFILE_BOTH_DIR_INFORMATION Both = Buffer;
@@ -156,8 +157,7 @@ NtfsFillDirEntryFixedPart(
 * Describes one file as an entry of a directory information class.
 *
 * @param OverrideName
-* The name to report: the one the index entry holds, or "." or "..". NULL reports the
-* file's best name.
+* The name from the directory index, or "." or "..".
 *
 * @param Written
 * Receives the bytes of Buffer the entry takes, name included.
@@ -186,9 +186,7 @@ NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
                            BOOLEAN IsDotEntry)
 {
     ULONG NameOffset = NtfsDirEntryNameOffset(FileInformationClass);
-    PFILENAME_ATTRIBUTE FileName;
-    PCWSTR NameBuffer;
-    ULONG Length;
+    ULONG Length = OverrideName->Length;
     ULONG BytesToCopy;
 
     *Written = 0;
@@ -198,24 +196,6 @@ NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
 
     if (BufferLength < NameOffset)
         return STATUS_BUFFER_OVERFLOW;
-
-    FileName = GetBestFileNameFromRecord(DeviceExt, FileRecord);
-    if (FileName == NULL)
-    {
-        DPRINT1("No name information for file ID: %#I64x\n", MFTIndex);
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    }
-
-    if (OverrideName != NULL)
-    {
-        NameBuffer = OverrideName->Buffer;
-        Length = OverrideName->Length;
-    }
-    else
-    {
-        NameBuffer = FileName->Name;
-        Length = FileName->NameLength * sizeof(WCHAR);
-    }
 
     if (!First && BufferLength < NameOffset + Length)
         return STATUS_BUFFER_OVERFLOW;
@@ -228,13 +208,20 @@ NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
     }
     else
     {
+        PFILENAME_ATTRIBUTE FileName;
+        PFILE_RECORD_HEADER Holder;
+        NTSTATUS Status = NtfsGetFileNameHolder(DeviceExt, FileRecord, &Holder, &FileName);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
         NtfsFillDirEntryFixedPart(DeviceExt, FileInformationClass, FileRecord, MFTIndex,
-                                  FileName, !IsDotEntry, Buffer);
+                                  Holder, FileName, !IsDotEntry, Buffer);
+        NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
         ((PFILE_DIRECTORY_INFORMATION)Buffer)->FileNameLength = Length;
     }
 
     BytesToCopy = min(Length, BufferLength - NameOffset);
-    RtlCopyMemory((PUCHAR)Buffer + NameOffset, NameBuffer, BytesToCopy);
+    RtlCopyMemory((PUCHAR)Buffer + NameOffset, OverrideName->Buffer, BytesToCopy);
     *Written = NameOffset + BytesToCopy;
 
     if (BytesToCopy < Length)
@@ -338,10 +325,11 @@ NtfsGetParentMftIndex(PDEVICE_EXTENSION DeviceExt,
 
     if (NT_SUCCESS(ReadFileRecord(DeviceExt, MFTIndex, FileRecord)))
     {
-        FileName = GetBestFileNameFromRecord(DeviceExt, FileRecord);
-        if (FileName != NULL)
+        PFILE_RECORD_HEADER Holder;
+        if (NT_SUCCESS(NtfsGetFileNameHolder(DeviceExt, FileRecord, &Holder, &FileName)))
         {
             Parent = FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
+            NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
         }
     }
 
@@ -591,7 +579,7 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
                                                     Buffer0 == NULL,
                                                     FALSE);
 
-                if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_INVALID_INFO_CLASS)
+                if (!NT_SUCCESS(Status))
                 {
                     break;
                 }
