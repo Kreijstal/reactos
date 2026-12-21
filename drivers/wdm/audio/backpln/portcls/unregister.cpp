@@ -54,64 +54,68 @@ CUnregisterSubdevice::UnregisterSubdevice(
     IN PDEVICE_OBJECT  DeviceObject,
     IN PUNKNOWN  Unknown)
 {
-    PPCLASS_DEVICE_EXTENSION DeviceExtension;
-    PLIST_ENTRY Entry;
-    PSYMBOLICLINK_ENTRY SymLinkEntry;
-    PSUBDEVICE_DESCRIPTOR SubDeviceDescriptor;
     ISubdevice *SubDevice;
-    ULONG Index;
     NTSTATUS Status;
 
     PC_ASSERT_IRQL_EQUAL(PASSIVE_LEVEL);
+    if (!DeviceObject || !Unknown)
+        return STATUS_INVALID_PARAMETER;
 
-    DeviceExtension = (PPCLASS_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-    PC_ASSERT(DeviceExtension);
-
-    // look up our undocumented interface
     Status = Unknown->QueryInterface(IID_ISubdevice, (LPVOID*)&SubDevice);
     if (!NT_SUCCESS(Status))
-    {
-        DPRINT("No ISubdevice interface\n");
-        // the provided port driver doesnt support ISubdevice
         return STATUS_INVALID_PARAMETER;
-    }
 
-    Status = SubDevice->GetDescriptor(&SubDeviceDescriptor);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT("Failed to retrieve subdevice descriptor %x\n", Status);
-        // the provided port driver doesnt support ISubdevice
-        return STATUS_INVALID_PARAMETER;
-    }
+    Status = PcDetachSubdevices(DeviceObject, SubDevice);
+    SubDevice->Release();
+    return Status;
+}
 
-    // loop our create items and disable the create handler
-    for(Index = 0; Index < DeviceExtension->MaxSubDevices; Index++)
+// An explicit unregister matches the port by identity. Stop and failed
+// starts detach all ports, including a partially registered adapter.
+NTSTATUS
+PcDetachSubdevices(PDEVICE_OBJECT DeviceObject, ISubdevice *Match)
+{
+    PPCLASS_DEVICE_EXTENSION Ext = (PPCLASS_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    NTSTATUS Status = Match ? STATUS_NOT_FOUND : STATUS_SUCCESS;
+
+    for (ULONG Index = 0; Index < Ext->MaxSubDevices; ++Index)
     {
-        if (!RtlCompareUnicodeString(&SubDeviceDescriptor->RefString, &DeviceExtension->CreateItems[Index].ObjectClass, TRUE))
+        PKSOBJECT_CREATE_ITEM Item = &Ext->CreateItems[Index];
+        PSUBDEVICE_DESCRIPTOR Descriptor;
+        ISubdevice *Port;
+
+        KeWaitForSingleObject(&Ext->CreateLock, Executive, KernelMode, FALSE, NULL);
+        Port = (ISubdevice*)Item->Context;
+        if (Item->Create != PcCreateItemDispatch || !Port || (Match && Port != Match))
         {
-            DeviceExtension->CreateItems[Index].Create = NULL;
-            RtlInitUnicodeString(&DeviceExtension->CreateItems[Index].ObjectClass, NULL);
-            break;
+            KeReleaseMutex(&Ext->CreateLock, FALSE);
+            continue;
         }
+        Item->Create = NULL;
+        Item->Context = NULL;
+        RtlInitUnicodeString(&Item->ObjectClass, NULL);
+        KeReleaseMutex(&Ext->CreateLock, FALSE);
+
+        // Disable the links outside the lock. A notification can open an
+        // interface synchronously, including another port on this adapter.
+        Status = Port->GetDescriptor(&Descriptor);
+        if (NT_SUCCESS(Status))
+        {
+            while (!IsListEmpty(&Descriptor->SymbolicLinkList))
+            {
+                PLIST_ENTRY Entry = RemoveHeadList(&Descriptor->SymbolicLinkList);
+                PSYMBOLICLINK_ENTRY Link = CONTAINING_RECORD(Entry, SYMBOLICLINK_ENTRY, Entry);
+
+                IoSetDeviceInterfaceState(&Link->SymbolicLink, FALSE);
+                RtlFreeUnicodeString(&Link->SymbolicLink);
+                FreeItem(Link, TAG_PORTCLASS);
+            }
+        }
+        Port->Release();
+        if (Match)
+            break;
     }
-
-    // now unregister device interfaces
-    while(!IsListEmpty(&SubDeviceDescriptor->SymbolicLinkList))
-    {
-        // remove entry
-        Entry = RemoveHeadList(&SubDeviceDescriptor->SymbolicLinkList);
-        // get symlink entry
-        SymLinkEntry = (PSYMBOLICLINK_ENTRY)CONTAINING_RECORD(Entry, SYMBOLICLINK_ENTRY, Entry);
-
-        // unregister device interface
-        IoSetDeviceInterfaceState(&SymLinkEntry->SymbolicLink, FALSE);
-        // free symbolic link
-        RtlFreeUnicodeString(&SymLinkEntry->SymbolicLink);
-        // free sym entry
-        FreeItem(SymLinkEntry, TAG_PORTCLASS);
-    }
-
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 NTSTATUS
