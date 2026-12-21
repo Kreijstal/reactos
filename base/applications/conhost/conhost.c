@@ -9,6 +9,13 @@
 #include <stdio.h>
 #include <wchar.h>
 
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+#ifndef ENABLE_VIRTUAL_TERMINAL_INPUT
+#define ENABLE_VIRTUAL_TERMINAL_INPUT 0x0200
+#endif
+
 static HANDLE Input, Output, ConsoleIn, ConsoleOut, FinishOutput;
 static CRITICAL_SECTION ScreenLock;
 static LONG Generation;
@@ -147,7 +154,7 @@ wWinMain(HINSTANCE Instance, HINSTANCE Previous, PWSTR CmdLine, int Show)
     HANDLE Server = NULL, Signal = NULL, Reader, Writer, Control;
     COORD Size = {0, 0};
     BOOL Headless = FALSE;
-    DWORD Bytes, HasReference, Pids[2];
+    DWORD Bytes, HasReference, Pids[2], Mode;
     int i;
 
     for (i = 1; i < __argc; ++i)
@@ -183,6 +190,10 @@ wWinMain(HINSTANCE Instance, HINSTANCE Previous, PWSTR CmdLine, int Show)
     ConsoleOut = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              NULL, OPEN_EXISTING, 0, NULL);
     if (ConsoleIn == INVALID_HANDLE_VALUE || ConsoleOut == INVALID_HANDLE_VALUE) return ERROR_INVALID_HANDLE;
+    /* A pseudoconsole accepts both Win32 screen operations and VT output.
+     * Interpret the latter before sampling the shared screen buffer. */
+    if (GetConsoleMode(ConsoleOut, &Mode))
+        SetConsoleMode(ConsoleOut, Mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
     InitializeCriticalSection(&ScreenLock);
     if (!Resize(Size)) return ERROR_INVALID_PARAMETER;
 
@@ -300,7 +311,7 @@ InputThread(void *Param)
 {
     BYTE Buffer[512], Ch;
     char Sequence[32], Utf8[4];
-    DWORD Bytes, i;
+    DWORD Bytes, i, Mode;
     unsigned int Pending = 0, Have = 0, Esc = 0, Length = 0;
     BOOL CR = FALSE;
     WCHAR Wide[2];
@@ -308,6 +319,7 @@ InputThread(void *Param)
 
     while (ReadFile(Input, Buffer, sizeof(Buffer), &Bytes, NULL) && Bytes)
     {
+        BOOL VtInput = GetConsoleMode(ConsoleIn, &Mode) && (Mode & ENABLE_VIRTUAL_TERMINAL_INPUT);
         for (i = 0; i < Bytes; ++i)
         {
             Ch = Buffer[i];
@@ -339,7 +351,7 @@ InputThread(void *Param)
                 Character(0xfffd);
                 Pending = Have = 0;
             }
-            if (Ch == 0x1b) { Esc = 1; continue; }
+            if (Ch == 0x1b && !VtInput) { Esc = 1; continue; }
             if (Ch == '\n' && CR) { CR = FALSE; continue; }
             CR = Ch == '\r';
             if (Ch < 128) { Character(Ch); continue; }

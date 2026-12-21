@@ -363,6 +363,9 @@ ConDrvSetConsoleMode(IN PCONSOLE Console,
                                       ENABLE_MOUSE_INPUT )
 #define CONSOLE_VALID_OUTPUT_MODES  ( ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT )
 
+    ULONG InputModes = CONSOLE_VALID_INPUT_MODES;
+    ULONG OutputModes = CONSOLE_VALID_OUTPUT_MODES;
+
     NTSTATUS Status = STATUS_SUCCESS;
 
     if (Console == NULL || Object == NULL)
@@ -371,18 +374,24 @@ ConDrvSetConsoleMode(IN PCONSOLE Console,
     /* Validity check */
     ASSERT(Console == Object->Console);
 
+#if DLL_EXPORT_VERSION >= 0x0A00
+    InputModes |= ENABLE_VIRTUAL_TERMINAL_INPUT;
+    if (Object->Type == TEXTMODE_BUFFER)
+        OutputModes |= ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN;
+#endif
+
     if (INPUT_BUFFER == Object->Type)
     {
         PCONSOLE_INPUT_BUFFER InputBuffer = (PCONSOLE_INPUT_BUFFER)Object;
 
         /* Only the presence of valid mode flags is allowed */
-        if (ConsoleMode & ~CONSOLE_VALID_INPUT_MODES)
+        if (ConsoleMode & ~InputModes)
         {
             Status = STATUS_INVALID_PARAMETER;
         }
         else
         {
-            InputBuffer->Mode = (ConsoleMode & CONSOLE_VALID_INPUT_MODES);
+            InputBuffer->Mode = ConsoleMode;
         }
     }
     else if (TEXTMODE_BUFFER == Object->Type || GRAPHICS_BUFFER == Object->Type)
@@ -390,13 +399,26 @@ ConDrvSetConsoleMode(IN PCONSOLE Console,
         PCONSOLE_SCREEN_BUFFER Buffer = (PCONSOLE_SCREEN_BUFFER)Object;
 
         /* Only the presence of valid mode flags is allowed */
-        if (ConsoleMode & ~CONSOLE_VALID_OUTPUT_MODES)
+        if (ConsoleMode & ~OutputModes)
         {
             Status = STATUS_INVALID_PARAMETER;
         }
         else
         {
-            Buffer->Mode = (ConsoleMode & CONSOLE_VALID_OUTPUT_MODES);
+#if DLL_EXPORT_VERSION >= 0x0A00
+            if (Object->Type == TEXTMODE_BUFFER)
+            {
+                PTEXTMODE_SCREEN_BUFFER Text = (PTEXTMODE_SCREEN_BUFFER)Buffer;
+                if ((Buffer->Mode ^ ConsoleMode) & (ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+                {
+                    RtlZeroMemory(&Text->Vt, sizeof(Text->Vt));
+                    Text->Vt.DefaultAttr = Text->ScreenDefaultAttrib;
+                }
+                if ((Buffer->Mode ^ ConsoleMode) & (ENABLE_WRAP_AT_EOL_OUTPUT | DISABLE_NEWLINE_AUTO_RETURN))
+                    Text->Vt.WrapPending = FALSE;
+            }
+#endif
+            Buffer->Mode = ConsoleMode;
         }
     }
     else

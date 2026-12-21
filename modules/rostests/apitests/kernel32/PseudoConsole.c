@@ -1,18 +1,70 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "precomp.h"
 
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#define DISABLE_NEWLINE_AUTO_RETURN 0x0008
+#endif
+
+static DWORD
+CheckVtOutput(HANDLE Output)
+{
+    static const WCHAR Begin[] = L"\033[2;5H\033[3";
+    static const WCHAR End[] = L"1mX\033[0m\033]0;title\033\\";
+    static const WCHAR Last[] = L"\033[3;80HZ\033[0m";
+    COORD Position = {4, 1};
+    CONSOLE_SCREEN_BUFFER_INFO Info;
+    DWORD Mode, Written, OriginalCP;
+    WORD Attr;
+    WCHAR Ch;
+
+    if (!GetConsoleMode(Output, &Mode) ||
+        !SetConsoleMode(Output, ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT |
+                                ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN))
+        return 10;
+
+    /* A control sequence split between writes must not occupy screen cells. */
+    if (!WriteConsoleW(Output, Begin, ARRAYSIZE(Begin) - 1, &Written, NULL) ||
+        !WriteConsoleW(Output, End, ARRAYSIZE(End) - 1, &Written, NULL) ||
+        !GetConsoleScreenBufferInfo(Output, &Info) ||
+        Info.dwCursorPosition.X != 5 || Info.dwCursorPosition.Y != 1)
+        return 11;
+    if (!ReadConsoleOutputCharacterW(Output, &Ch, 1, Position, &Written) || Written != 1 || Ch != L'X' ||
+        !ReadConsoleOutputAttribute(Output, &Attr, 1, Position, &Written) || Written != 1 ||
+        (Attr & 7) != FOREGROUND_RED)
+        return 12;
+
+    /* Last column wrap is pending until the next printable character.
+     * WriteConsoleA reports bytes consumed, but advances by decoded cells. */
+    if (!WriteConsoleW(Output, Last, ARRAYSIZE(Last) - 1, &Written, NULL) ||
+        !GetConsoleScreenBufferInfo(Output, &Info) ||
+        Info.dwCursorPosition.X != 79 || Info.dwCursorPosition.Y != 2)
+        return 13;
+    OriginalCP = GetConsoleOutputCP();
+    if (!SetConsoleOutputCP(CP_UTF8) ||
+        !WriteConsoleA(Output, "\xce\xa9", 2, &Written, NULL) || Written != 2 ||
+        !GetConsoleScreenBufferInfo(Output, &Info) ||
+        Info.dwCursorPosition.X != 1 || Info.dwCursorPosition.Y != 3)
+        return 14;
+    if (!SetConsoleOutputCP(OriginalCP) || !SetConsoleMode(Output, Mode))
+        return 15;
+    return 0;
+}
+
 static DWORD
 PtyChild(VOID)
 {
     HANDLE Input = GetStdHandle(STD_INPUT_HANDLE), Output = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO Info;
-    DWORD Count, Mode, Start;
+    DWORD Count, Mode, Start, Error;
     WCHAR Line[32];
 
     if (!GetConsoleMode(Input, &Mode) || !GetConsoleMode(Output, &Mode) ||
         !GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &Mode)) return 1;
     if (!GetConsoleScreenBufferInfo(Output, &Info) ||
         Info.dwSize.X != 80 || Info.dwSize.Y != 25) return 2;
+    Error = CheckVtOutput(Output);
+    if (Error) return Error;
     if (!WriteConsoleW(Output, L"PTY_READY\r\n", 11, &Count, NULL)) return 3;
     if (!ReadConsoleW(Input, Line, ARRAYSIZE(Line), &Count, NULL) ||
         Count < 6 || wcsncmp(Line, L"hello", 5)) return 4;

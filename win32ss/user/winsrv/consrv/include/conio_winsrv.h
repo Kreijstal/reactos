@@ -213,6 +213,12 @@ ConioProcessInputEvent(PCONSRV_CONSOLE Console,
 /* conoutput.c */
 PCHAR_INFO ConioCoordToPointer(PTEXTMODE_SCREEN_BUFFER Buff, ULONG X, ULONG Y);
 
+/* frontends/vt.c */
+#if DLL_EXPORT_VERSION >= 0x0A00
+BOOLEAN ConioVtProcess(PCONSRV_CONSOLE Console, PTEXTMODE_SCREEN_BUFFER Buff,
+                       WCHAR Ch, PSMALL_RECT Dirty);
+#endif
+
 /* terminal.c */
 VOID ConioDrawConsole(PCONSRV_CONSOLE Console);
 
