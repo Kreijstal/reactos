@@ -140,6 +140,9 @@ typedef struct _ADDRESS_FILE {
     PVOID Context;                        /* Delete request context */
     DATAGRAM_SEND_ROUTINE Send;           /* Routine to send a datagram */
     LIST_ENTRY ReceiveQueue;              /* List of outstanding receive requests */
+    LIST_ENTRY PendingDatagrams;          /* Arrived during a UDP completion */
+    ULONG PendingDatagramBytes;
+    BOOLEAN DeliveringDatagram;
     LIST_ENTRY TransmitQueue;             /* List of outstanding transmit requests */
     struct _CONNECTION_ENDPOINT *Connection;
     /* Associated connection or NULL if no associated connection exist */

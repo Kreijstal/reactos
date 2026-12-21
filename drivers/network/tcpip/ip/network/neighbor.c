@@ -555,7 +555,16 @@ PNEIGHBOR_CACHE_ENTRY NBFindOrCreateNeighbor(
   if (NCE == NULL)
     {
         TI_DbgPrint(MID_TRACE,("BCAST: %s\n", A2S(&Interface->Broadcast)));
-        if( AddrIsEqual(Address, &Interface->Broadcast) ||
+        if (Address->Type == IP_ADDRESS_V4 && Interface->AddressLength == 6 &&
+            (DN2H(Address->Address.IPv4Address) & 0xFFFFFF00) == 0xE0000000)
+        {
+            /* IPv4 local control block (224.0.0.0/24), including mDNS.
+             * Map directly to Ethernet per RFC 1112, without ARP. */
+            UCHAR Group[6] = {0x01, 0x00, 0x5E, 0, 0, 0};
+            Group[5] = (UCHAR)DN2H(Address->Address.IPv4Address);
+            NCE = NBAddNeighbor(Interface, Address, Group, sizeof(Group), NUD_PERMANENT, 0);
+        }
+        else if( AddrIsEqual(Address, &Interface->Broadcast) ||
             Address->Address.IPv4Address == IP_BCASTADDR_IPv4 ||
             AddrIsUnspecified(Address) ||
             (Interface != Loopback && Interface->AddressLength == 0) ) {

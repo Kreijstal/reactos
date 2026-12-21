@@ -54,6 +54,41 @@ BOOLEAN DGRemoveIRP(
     return Found;
 }
 
+typedef struct _DG_PENDING
+{
+    LIST_ENTRY Entry;
+    IP_ADDRESS Source;
+    USHORT Port;
+    UINT Size;
+    UCHAR Data[1];
+} DG_PENDING;
+
+/* AFD posts one datagram IRP and replaces it from its completion. A
+ * second LAN worker can arrive after the IRP was removed but before
+ * the replacement is visible. Buffer only during that interval. The
+ * worker with the outstanding completion owns draining this queue. */
+static VOID
+DGQueueDuringCompletion(PADDRESS_FILE File, PIP_ADDRESS Source, USHORT Port,
+                        PVOID Data, UINT Size)
+{
+    DG_PENDING *Packet;
+    UINT Charge;
+    if (Size > 65535)
+        return;
+    Charge = sizeof(*Packet) + Size;
+    if (File->PendingDatagramBytes + Charge > 128 * 1024)
+        return;
+    Packet = ExAllocatePoolWithTag(NonPagedPool, Charge, 'qDgD');
+    if (!Packet)
+        return;
+    Packet->Source = *Source;
+    Packet->Port = Port;
+    Packet->Size = Size;
+    RtlCopyMemory(Packet->Data, Data, Size);
+    InsertTailList(&File->PendingDatagrams, &Packet->Entry);
+    File->PendingDatagramBytes += Charge;
+}
+
 VOID
 DGDeliverData(
     PADDRESS_FILE AddrFile,
@@ -106,10 +141,13 @@ DGDeliverData(
     else
         DataBuffer = IPPacket->Header;
 
-    if (!IsListEmpty(&AddrFile->ReceiveQueue))
+    if (!IsListEmpty(&AddrFile->ReceiveQueue) || AddrFile->DeliveringDatagram)
     {
         PDATAGRAM_RECEIVE_REQUEST Current;
         PTA_IP_ADDRESS RTAIPAddress;
+        DG_PENDING *Packet = NULL;
+        BOOLEAN Serialize = AddrFile->Protocol == IPPROTO_UDP && !AddrFile->Raw &&
+                            !AddrFile->RegisteredReceiveDatagramHandler;
         static volatile LONG MatchCount = 0;
         LONG mc = InterlockedIncrement(&MatchCount);
 
@@ -131,6 +169,14 @@ DGDeliverData(
             return;
         }
 
+        if (AddrFile->DeliveringDatagram)
+        {
+            DGQueueDuringCompletion(AddrFile, SrcAddress, SrcPort, DataBuffer, DataSize);
+            UnlockObject(AddrFile);
+            return;
+        }
+        AddrFile->DeliveringDatagram = Serialize;
+Deliver:
         Current = CONTAINING_RECORD(RemoveHeadList(&AddrFile->ReceiveQueue),
                                     DATAGRAM_RECEIVE_REQUEST, ListEntry);
         UnlockObject(AddrFile);
@@ -163,6 +209,31 @@ DGDeliverData(
             Current->Complete(Current->Context, STATUS_BUFFER_OVERFLOW, Current->BufferSize);
         else
             Current->Complete(Current->Context, STATUS_SUCCESS, DataSize);
+
+        if (Serialize)
+        {
+            if (Packet)
+                ExFreePoolWithTag(Packet, 'qDgD');
+            LockObject(AddrFile);
+            while (!IsListEmpty(&AddrFile->PendingDatagrams))
+            {
+                Packet = CONTAINING_RECORD(RemoveHeadList(&AddrFile->PendingDatagrams),
+                                           DG_PENDING, Entry);
+                AddrFile->PendingDatagramBytes -= sizeof(*Packet) + Packet->Size;
+                if (!IsListEmpty(&AddrFile->ReceiveQueue))
+                {
+                    SrcAddress = &Packet->Source;
+                    SrcPort = Packet->Port;
+                    DataBuffer = Packet->Data;
+                    DataSize = Packet->Size;
+                    goto Deliver;
+                }
+                /* The listener closed or declined to post another read. */
+                ExFreePoolWithTag(Packet, 'qDgD');
+            }
+            AddrFile->DeliveringDatagram = FALSE;
+            UnlockObject(AddrFile);
+        }
     }
     else if (AddrFile->RegisteredReceiveDatagramHandler)
     {

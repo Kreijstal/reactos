@@ -608,6 +608,9 @@ NTSTATUS FileOpenAddress(
 
   /* Initialize receive and transmit queues */
   InitializeListHead(&AddrFile->ReceiveQueue);
+  InitializeListHead(&AddrFile->PendingDatagrams);
+  AddrFile->PendingDatagramBytes = 0;
+  AddrFile->DeliveringDatagram = FALSE;
   InitializeListHead(&AddrFile->TransmitQueue);
 
   /* Initialize spin lock that protects the address file object */

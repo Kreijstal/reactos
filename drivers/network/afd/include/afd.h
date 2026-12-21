@@ -264,6 +264,8 @@ typedef struct _AFD_FCB {
     UINT OnConnectSendBufferSize;
     LIST_ENTRY PendingIrpList[MAX_FUNCTIONS];
     LIST_ENTRY DatagramList;
+    ULONG DatagramQueueLimit;
+    ULONG DatagramQueueBytes;
     LIST_ENTRY PendingConnections;
 } AFD_FCB, *PAFD_FCB;
 
