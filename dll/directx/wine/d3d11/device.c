@@ -3847,9 +3847,14 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateBuffer(ID3D11Device2 *iface,
     if (FAILED(hr = d3d_buffer_create(device, desc, data, &object)))
         return hr;
 
-    *buffer = &object->ID3D11Buffer_iface;
+    if (buffer)
+    {
+        *buffer = &object->ID3D11Buffer_iface;
+        return S_OK;
+    }
 
-    return S_OK;
+    ID3D11Buffer_Release(&object->ID3D11Buffer_iface);
+    return S_FALSE;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture1D(ID3D11Device2 *iface,
@@ -3864,9 +3869,14 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture1D(ID3D11Device2 *ifa
     if (FAILED(hr = d3d_texture1d_create(device, desc, data, &object)))
         return hr;
 
-    *texture = &object->ID3D11Texture1D_iface;
+    if (texture)
+    {
+        *texture = &object->ID3D11Texture1D_iface;
+        return S_OK;
+    }
 
-    return S_OK;
+    ID3D11Texture1D_Release(&object->ID3D11Texture1D_iface);
+    return S_FALSE;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture2D(ID3D11Device2 *iface,
@@ -3881,9 +3891,14 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture2D(ID3D11Device2 *ifa
     if (FAILED(hr = d3d_texture2d_create(device, desc, NULL, data, &object)))
         return hr;
 
-    *texture = &object->ID3D11Texture2D_iface;
+    if (texture)
+    {
+        *texture = &object->ID3D11Texture2D_iface;
+        return S_OK;
+    }
 
-    return S_OK;
+    ID3D11Texture2D_Release(&object->ID3D11Texture2D_iface);
+    return S_FALSE;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture3D(ID3D11Device2 *iface,
@@ -3898,9 +3913,14 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateTexture3D(ID3D11Device2 *ifa
     if (FAILED(hr = d3d_texture3d_create(device, desc, data, &object)))
         return hr;
 
-    *texture = &object->ID3D11Texture3D_iface;
+    if (texture)
+    {
+        *texture = &object->ID3D11Texture3D_iface;
+        return S_OK;
+    }
 
-    return S_OK;
+    ID3D11Texture3D_Release(&object->ID3D11Texture3D_iface);
+    return S_FALSE;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CreateShaderResourceView(ID3D11Device2 *iface,

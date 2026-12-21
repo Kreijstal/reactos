@@ -825,21 +825,27 @@ static UINT STDMETHODCALLTYPE d3d11_swapchain_GetCurrentBackBufferIndex(IDXGISwa
     return 0;
 }
 
-static HRESULT STDMETHODCALLTYPE d3d11_swapchain_CheckColorSpaceSupport(IDXGISwapChain4 *iface,
+/* Both presentation paths currently use full-range SDR RGB. */
+static HRESULT STDMETHODCALLTYPE dxgi_swapchain_CheckColorSpaceSupport(IDXGISwapChain4 *iface,
         DXGI_COLOR_SPACE_TYPE colour_space, UINT *colour_space_support)
 {
-    FIXME("iface %p, colour_space %#x, colour_space_support %p stub!\n",
+    TRACE("iface %p, colour_space %#x, colour_space_support %p.\n",
             iface, colour_space, colour_space_support);
 
-    return E_NOTIMPL;
+    if (!colour_space_support)
+        return E_INVALIDARG;
+
+    *colour_space_support = colour_space == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+            ? DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT : 0;
+    return S_OK;
 }
 
-static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetColorSpace1(IDXGISwapChain4 *iface,
+static HRESULT STDMETHODCALLTYPE dxgi_swapchain_SetColorSpace1(IDXGISwapChain4 *iface,
         DXGI_COLOR_SPACE_TYPE colour_space)
 {
-    FIXME("iface %p, colour_space %#x stub!\n", iface, colour_space);
+    TRACE("iface %p, colour_space %#x.\n", iface, colour_space);
 
-    return E_NOTIMPL;
+    return colour_space == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ? S_OK : E_INVALIDARG;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_ResizeBuffers1(IDXGISwapChain4 *iface,
@@ -855,9 +861,13 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_ResizeBuffers1(IDXGISwapChain4 
 
 /* IDXGISwapChain4 methods */
 
-static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetHDRMetaData(IDXGISwapChain4 *iface,
+static HRESULT STDMETHODCALLTYPE dxgi_swapchain_SetHDRMetaData(IDXGISwapChain4 *iface,
         DXGI_HDR_METADATA_TYPE type, UINT size, void *metadata)
 {
+    /* An SDR swapchain never has HDR metadata to clear. */
+    if (type == DXGI_HDR_METADATA_TYPE_NONE)
+        return size ? E_INVALIDARG : S_OK;
+
     FIXME("iface %p, type %#x, size %#x, metadata %p stub!\n", iface, type, size, metadata);
 
     return E_NOTIMPL;
@@ -909,11 +919,11 @@ static const struct IDXGISwapChain4Vtbl d3d11_swapchain_vtbl =
     d3d11_swapchain_GetMatrixTransform,
     /* IDXGISwapChain3 methods */
     d3d11_swapchain_GetCurrentBackBufferIndex,
-    d3d11_swapchain_CheckColorSpaceSupport,
-    d3d11_swapchain_SetColorSpace1,
+    dxgi_swapchain_CheckColorSpaceSupport,
+    dxgi_swapchain_SetColorSpace1,
     d3d11_swapchain_ResizeBuffers1,
     /* IDXGISwapChain4 methods */
-    d3d11_swapchain_SetHDRMetaData,
+    dxgi_swapchain_SetHDRMetaData,
 };
 
 static void STDMETHODCALLTYPE d3d11_swapchain_wined3d_object_released(void *parent)
@@ -2958,38 +2968,6 @@ static UINT STDMETHODCALLTYPE d3d12_swapchain_GetCurrentBackBufferIndex(IDXGISwa
     return swapchain->current_buffer_index;
 }
 
-static HRESULT STDMETHODCALLTYPE d3d12_swapchain_CheckColorSpaceSupport(IDXGISwapChain4 *iface,
-        DXGI_COLOR_SPACE_TYPE colour_space, UINT *colour_space_support)
-{
-    UINT support_flags = 0;
-
-    FIXME("iface %p, colour_space %#x, colour_space_support %p semi-stub!\n",
-            iface, colour_space, colour_space_support);
-
-    if (!colour_space_support)
-        return E_INVALIDARG;
-
-    if (colour_space == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)
-      support_flags |= DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT;
-
-    *colour_space_support = support_flags;
-    return S_OK;
-}
-
-static HRESULT STDMETHODCALLTYPE d3d12_swapchain_SetColorSpace1(IDXGISwapChain4 *iface,
-        DXGI_COLOR_SPACE_TYPE colour_space)
-{
-    FIXME("iface %p, colour_space %#x semi-stub!\n", iface, colour_space);
-
-    if (colour_space != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)
-    {
-        WARN("Colour space %u not supported.\n", colour_space);
-        return E_INVALIDARG;
-    }
-
-    return S_OK;
-}
-
 static HRESULT STDMETHODCALLTYPE d3d12_swapchain_ResizeBuffers1(IDXGISwapChain4 *iface,
         UINT buffer_count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
         const UINT *node_mask, IUnknown * const *present_queue)
@@ -3014,16 +2992,6 @@ static HRESULT STDMETHODCALLTYPE d3d12_swapchain_ResizeBuffers1(IDXGISwapChain4 
     }
 
     return d3d12_swapchain_resize_buffers(swapchain, buffer_count, width, height, format, flags);
-}
-
-/* IDXGISwapChain4 methods */
-
-static HRESULT STDMETHODCALLTYPE d3d12_swapchain_SetHDRMetaData(IDXGISwapChain4 *iface,
-        DXGI_HDR_METADATA_TYPE type, UINT size, void *metadata)
-{
-    FIXME("iface %p, type %#x, size %#x, metadata %p stub!\n", iface, type, size, metadata);
-
-    return E_NOTIMPL;
 }
 
 static const struct IDXGISwapChain4Vtbl d3d12_swapchain_vtbl =
@@ -3072,11 +3040,11 @@ static const struct IDXGISwapChain4Vtbl d3d12_swapchain_vtbl =
     d3d12_swapchain_GetMatrixTransform,
     /* IDXGISwapChain3 methods */
     d3d12_swapchain_GetCurrentBackBufferIndex,
-    d3d12_swapchain_CheckColorSpaceSupport,
-    d3d12_swapchain_SetColorSpace1,
+    dxgi_swapchain_CheckColorSpaceSupport,
+    dxgi_swapchain_SetColorSpace1,
     d3d12_swapchain_ResizeBuffers1,
     /* IDXGISwapChain4 methods */
-    d3d12_swapchain_SetHDRMetaData,
+    dxgi_swapchain_SetHDRMetaData,
 };
 
 static BOOL init_vk_funcs(struct dxgi_vk_funcs *dxgi, VkInstance vk_instance, VkDevice vk_device)
