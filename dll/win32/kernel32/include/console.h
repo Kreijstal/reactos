@@ -17,7 +17,25 @@
 #define HANDLE_PSEUDOCONSOLE        (HANDLE)-4
 HANDLE BasepGetPtyReference(PVOID Pty);
 DWORD BasepGetPtyHost(HANDLE Reference);
+BOOL BasepInitPtyHandles(VOID);
+HANDLE BasepResolvePtyHandle(HANDLE Handle);
+
+/* Keep the CSRSS console signature in bits 0..1. Bits 2..3 select
+ * one of the three initial slots and bits 4..27 hold the NT handle
+ * index (aligned handles have two zero low bits). */
+#define BASE_PTY_TAG          0x40000000u
+#define BASE_PTY_EVENT_MASK   0x0ffffff0u
+#define BASE_PTY_SLOT_MASK    0x0000000fu
+#define BasepIsPtyHandle(h) \
+    (((ULONG_PTR)(h) & ~(ULONG_PTR)(BASE_PTY_EVENT_MASK | 0xcu)) == (BASE_PTY_TAG | 3))
+#define BasepPtyEvent(h) ULongToHandle((HandleToULong(h) & BASE_PTY_EVENT_MASK) >> 2)
+#define BasepPtyHandle(event, slot) \
+    ULongToHandle(BASE_PTY_TAG | (HandleToULong(event) << 2) | (HandleToULong(slot) & BASE_PTY_SLOT_MASK))
+#else
+#define BasepResolvePtyHandle(h) (h)
 #endif
+
+#define TO_LPC_CONSOLE_HANDLE(h) TO_LPC_HANDLE(BasepResolvePtyHandle(h))
 
 
 /* FUNCTION PROTOTYPES ********************************************************/

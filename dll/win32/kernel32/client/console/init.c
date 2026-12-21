@@ -765,7 +765,7 @@ ConDllInitialize(IN ULONG Reason,
         DWORD Host = BasepGetPtyHost(PtyReference);
         BOOL Attached = Host && !InServerProcess && AttachConsole(Host);
         NtClose(PtyReference);
-        return Attached != FALSE;
+        return Attached && BasepInitPtyHandles();
     }
 #endif
 

@@ -131,6 +131,7 @@ typedef struct _CONSRV_CONSOLE
 
 /******************************* Process support ******************************/
     LIST_ENTRY ProcessList;         /* List of processes owning the console. The first one is the so-called "Console Leader Process" */
+    PCONSOLE_PROCESS_DATA PtyHost;  /* Headless host, excluded from its clients' process lists */
     PCONSOLE_PROCESS_DATA NotifiedLastCloseProcess; /* Pointer to the unique process that needs to be notified when the console leader process is killed */
     BOOLEAN NotifyLastClose;        /* TRUE if the console should send a control event when the console leader process is killed */
     BOOLEAN HasFocus;               /* TRUE if the console has focus (is in the foreground) */

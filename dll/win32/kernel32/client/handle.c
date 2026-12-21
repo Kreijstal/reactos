@@ -30,6 +30,19 @@ TranslateStdHandle(IN HANDLE hHandle)
     return hHandle;
 }
 
+/* Handle flags and lifetime belong to the independently duplicated
+ * object, while console I/O uses the current process's CSRSS table. */
+static HANDLE
+BasepObjectHandle(HANDLE Handle)
+{
+    Handle = TranslateStdHandle(Handle);
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (BasepIsPtyHandle(Handle))
+        return BasepPtyEvent(Handle);
+#endif
+    return Handle;
+}
+
 /* PUBLIC FUNCTIONS ***********************************************************/
 
 /*
@@ -45,7 +58,7 @@ GetHandleInformation(IN HANDLE hObject,
     NTSTATUS Status;
     DWORD Flags;
 
-    hObject = TranslateStdHandle(hObject);
+    hObject = BasepObjectHandle(hObject);
 
     if (IsConsoleHandle(hObject))
     {
@@ -83,7 +96,7 @@ SetHandleInformation(IN HANDLE hObject,
     ULONG BytesWritten;
     NTSTATUS Status;
 
-    hObject = TranslateStdHandle(hObject);
+    hObject = BasepObjectHandle(hObject);
 
     if (IsConsoleHandle(hObject))
     {
@@ -130,7 +143,7 @@ CloseHandle(IN HANDLE hObject)
 {
     NTSTATUS Status;
 
-    hObject = TranslateStdHandle(hObject);
+    hObject = BasepObjectHandle(hObject);
 
     if (IsConsoleHandle(hObject)) return CloseConsoleHandle(hObject);
 
@@ -158,6 +171,51 @@ DuplicateHandle(IN HANDLE hSourceProcessHandle,
     HANDLE hTargetHandle;
 
     hSourceHandle = TranslateStdHandle(hSourceHandle);
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (BasepIsPtyHandle(hSourceHandle))
+    {
+        if (!(dwOptions & DUPLICATE_SAME_ACCESS))
+        {
+            /* The event carries identity, not console access rights. Let
+             * CSRSS create a restricted local copy when requested. */
+            if (hSourceProcessHandle != NtCurrentProcess() ||
+                hTargetProcessHandle != NtCurrentProcess())
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return FALSE;
+            }
+            hTargetHandle = DuplicateConsoleHandle(BasepResolvePtyHandle(hSourceHandle),
+                                                   dwDesiredAccess, bInheritHandle,
+                                                   dwOptions & ~DUPLICATE_CLOSE_SOURCE);
+            if (dwOptions & DUPLICATE_CLOSE_SOURCE) CloseHandle(hSourceHandle);
+            if (hTargetHandle == INVALID_HANDLE_VALUE) return FALSE;
+        }
+        else
+        {
+            Status = NtDuplicateObject(hSourceProcessHandle, BasepPtyEvent(hSourceHandle),
+                                       hTargetProcessHandle, &hTargetHandle, 0,
+                                       bInheritHandle ? OBJ_INHERIT : 0, dwOptions);
+            if (!NT_SUCCESS(Status))
+            {
+                BaseSetLastNTError(Status);
+                return FALSE;
+            }
+            /* A close-only operation does not create a target handle. */
+            if (!hTargetProcessHandle)
+                return TRUE;
+            if ((ULONG_PTR)hTargetHandle > (BASE_PTY_EVENT_MASK >> 2))
+            {
+                NtDuplicateObject(hTargetProcessHandle, hTargetHandle, NULL, NULL,
+                                  0, 0, DUPLICATE_CLOSE_SOURCE);
+                SetLastError(ERROR_TOO_MANY_OPEN_FILES);
+                return FALSE;
+            }
+            hTargetHandle = BasepPtyHandle(hTargetHandle, hSourceHandle);
+        }
+        if (lpTargetHandle) *lpTargetHandle = hTargetHandle;
+        return TRUE;
+    }
+#endif
 
     if ((IsConsoleHandle(hSourceHandle)) &&
         ((hSourceHandle != NtCurrentProcess()) &&

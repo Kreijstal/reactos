@@ -11,6 +11,7 @@
 /* INCLUDES *******************************************************************/
 
 #include "consrv.h"
+#include <drivers/condrv/pty.h>
 
 /* This is for COM usage */
 #define COBJMACROS
@@ -724,6 +725,7 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     /* Initialize process support */
     // InitProcessSupport(Console);
     InitializeListHead(&Console->ProcessList);
+    Console->PtyHost = NULL;
     Console->NotifiedLastCloseProcess = NULL;
     Console->NotifyLastClose = FALSE;
     Console->HasFocus = FALSE;
@@ -1076,6 +1078,11 @@ ConSrvAllocateConsole(
     /* Return the console handle to the caller */
     ConsoleInitInfo->ConsoleStartInfo->ConsoleHandle = ProcessData->ConsoleHandle;
 
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (ConsoleInitInfo->ConsoleStartInfo->dwStartupFlags & PTY_HOST_STARTUP_FLAG)
+        Console->PtyHost = ProcessData;
+#endif
+
     /*
      * Insert the process into the processes list of the console,
      * and set its foreground priority.
@@ -1258,6 +1265,8 @@ ConSrvRemoveConsole(
 
     /* Remove the process from the console's list of processes */
     RemoveEntryList(&ProcessData->ConsoleLink);
+    if (Console->PtyHost == ProcessData)
+        Console->PtyHost = NULL;
 
     /* Check whether the console should send a last close notification */
     if (Console->NotifyLastClose)
@@ -1388,6 +1397,11 @@ ConSrvGetConsoleProcessList(IN PCONSRV_CONSOLE Console,
          current_entry = current_entry->Flink)
     {
         current = CONTAINING_RECORD(current_entry, CONSOLE_PROCESS_DATA, ConsoleLink);
+        /* Our headless host uses the console APIs to service its clients.
+         * Keep its own view intact for the last-client check. A client
+         * handing off the PTY to the host would keep its pipes alive. */
+        if (current == Console->PtyHost && current->Process != CsrGetClientThread()->Process)
+            continue;
         if (++(*ProcessIdsTotal) <= MaxIdListItems)
         {
             *ProcessIdsList++ = HandleToUlong(current->Process->ClientId.UniqueProcess);

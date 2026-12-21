@@ -401,7 +401,7 @@ ConsoleMenuControl(HANDLE hConsoleOutput,
     PCONSOLE_MENUCONTROL MenuControlRequest = &ApiMessage.Data.MenuControlRequest;
 
     MenuControlRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    MenuControlRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    MenuControlRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     MenuControlRequest->CmdIdLow      = dwCmdIdLow;
     MenuControlRequest->CmdIdHigh     = dwCmdIdHigh;
     MenuControlRequest->MenuHandle    = TO_LPC_HANDLE(NULL);
@@ -437,6 +437,17 @@ DuplicateConsoleHandle(HANDLE hConsole,
         return INVALID_HANDLE_VALUE;
     }
 
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (BasepIsPtyHandle(hConsole))
+    {
+        HANDLE Copy;
+        if (DuplicateHandle(NtCurrentProcess(), hConsole, NtCurrentProcess(), &Copy,
+                            dwDesiredAccess, bInheritHandle, dwOptions))
+            return Copy;
+        return INVALID_HANDLE_VALUE;
+    }
+#endif
+
     DuplicateHandleRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
     DuplicateHandleRequest->SourceHandle  = TO_LPC_HANDLE(hConsole);
     DuplicateHandleRequest->DesiredAccess = dwDesiredAccess;
@@ -468,6 +479,11 @@ GetConsoleHandleInformation(IN HANDLE hHandle,
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETHANDLEINFO GetHandleInfoRequest = &ApiMessage.Data.GetHandleInfoRequest;
 
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (BasepIsPtyHandle(hHandle))
+        return GetHandleInformation(hHandle, lpdwFlags);
+#endif
+
     GetHandleInfoRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
     GetHandleInfoRequest->Handle        = TO_LPC_HANDLE(hHandle);
 
@@ -498,6 +514,11 @@ SetConsoleHandleInformation(IN HANDLE hHandle,
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_SETHANDLEINFO SetHandleInfoRequest = &ApiMessage.Data.SetHandleInfoRequest;
+
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (BasepIsPtyHandle(hHandle))
+        return SetHandleInformation(hHandle, dwMask, dwFlags);
+#endif
 
     SetHandleInfoRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
     SetHandleInfoRequest->Handle        = TO_LPC_HANDLE(hHandle);
@@ -568,7 +589,7 @@ GetConsoleFontInfo(IN HANDLE hConsoleOutput,
     PCSR_CAPTURE_BUFFER CaptureBuffer;
 
     GetFontInfoRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    GetFontInfoRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    GetFontInfoRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     GetFontInfoRequest->MaximumWindow = bMaximumWindow;
     GetFontInfoRequest->NumFonts      = nFontCount;
 
@@ -618,7 +639,7 @@ GetConsoleFontSize(IN HANDLE hConsoleOutput,
     COORD Empty = {0, 0};
 
     GetFontSizeRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    GetFontSizeRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    GetFontSizeRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     GetFontSizeRequest->FontIndex     = nFont;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -656,7 +677,7 @@ GetConsoleHardwareState(HANDLE hConsoleOutput,
     }
 
     HardwareStateRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    HardwareStateRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    HardwareStateRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
@@ -699,7 +720,7 @@ GetCurrentConsoleFont(IN HANDLE hConsoleOutput,
     PCONSOLE_GETCURRENTFONT GetCurrentFontRequest = &ApiMessage.Data.GetCurrentFontRequest;
 
     GetCurrentFontRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    GetCurrentFontRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    GetCurrentFontRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     GetCurrentFontRequest->MaximumWindow = bMaximumWindow;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -766,7 +787,7 @@ InvalidateConsoleDIBits(IN HANDLE hConsoleOutput,
     }
 
     InvalidateDIBitsRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    InvalidateDIBitsRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    InvalidateDIBitsRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     InvalidateDIBitsRequest->Region        = *lpRect;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -852,7 +873,7 @@ SetConsoleCursor(HANDLE  hConsoleOutput,
     PCONSOLE_SETCURSOR SetCursorRequest = &ApiMessage.Data.SetCursorRequest;
 
     SetCursorRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetCursorRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetCursorRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     SetCursorRequest->CursorHandle  = TO_LPC_HANDLE(hCursor);
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -882,7 +903,7 @@ SetConsoleDisplayMode(HANDLE hConsoleOutput,
     PCONSOLE_SETDISPLAYMODE SetDisplayModeRequest = &ApiMessage.Data.SetDisplayModeRequest;
 
     SetDisplayModeRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetDisplayModeRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetDisplayModeRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     SetDisplayModeRequest->DisplayMode   = dwFlags; // ModeFlags ; dwModeFlags
     SetDisplayModeRequest->NewSBDim.X    = 0;
     SetDisplayModeRequest->NewSBDim.Y    = 0;
@@ -919,7 +940,7 @@ SetConsoleFont(IN HANDLE hConsoleOutput,
     PCONSOLE_SETFONT SetFontRequest = &ApiMessage.Data.SetFontRequest;
 
     SetFontRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetFontRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetFontRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     SetFontRequest->FontIndex     = nFont;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -951,7 +972,7 @@ SetConsoleHardwareState(HANDLE hConsoleOutput,
     DPRINT1("SetConsoleHardwareState(%lu, %lu) UNIMPLEMENTED!\n", Flags, State);
 
     HardwareStateRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    HardwareStateRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    HardwareStateRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     HardwareStateRequest->Flags         = Flags;
     HardwareStateRequest->State         = State;
 
@@ -1048,7 +1069,7 @@ SetConsolePalette(HANDLE hConsoleOutput,
     PCONSOLE_SETPALETTE SetPaletteRequest = &ApiMessage.Data.SetPaletteRequest;
 
     SetPaletteRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetPaletteRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetPaletteRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     SetPaletteRequest->PaletteHandle = (LPC_PTRTYPE(HPALETTE))hPalette;
     SetPaletteRequest->Usage         = dwUsage;
 
@@ -1079,7 +1100,7 @@ ShowConsoleCursor(HANDLE hConsoleOutput,
     PCONSOLE_SHOWCURSOR ShowCursorRequest = &ApiMessage.Data.ShowCursorRequest;
 
     ShowCursorRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    ShowCursorRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    ShowCursorRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     ShowCursorRequest->Show          = bShow;
     ShowCursorRequest->RefCount      = 0;
 
@@ -1115,7 +1136,7 @@ VerifyConsoleIoHandle(HANDLE hIoHandle)
     PCONSOLE_VERIFYHANDLE VerifyHandleRequest = &ApiMessage.Data.VerifyHandleRequest;
 
     VerifyHandleRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    VerifyHandleRequest->Handle        = TO_LPC_HANDLE(hIoHandle);
+    VerifyHandleRequest->Handle        = TO_LPC_CONSOLE_HANDLE(hIoHandle);
     VerifyHandleRequest->IsValid       = FALSE;
 
     /* If the process is not attached to a console, return invalid handle */
@@ -1145,6 +1166,11 @@ CloseConsoleHandle(HANDLE hHandle)
 {
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_CLOSEHANDLE CloseHandleRequest = &ApiMessage.Data.CloseHandleRequest;
+
+#if DLL_EXPORT_VERSION >= 0x0A00
+    if (BasepIsPtyHandle(hHandle))
+        return CloseHandle(hHandle);
+#endif
 
     CloseHandleRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
     CloseHandleRequest->Handle        = TO_LPC_HANDLE(hHandle);
@@ -1512,7 +1538,7 @@ GetConsoleScreenBufferInfo(HANDLE hConsoleOutput,
     }
 
     ScreenBufferInfoRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    ScreenBufferInfoRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    ScreenBufferInfoRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
@@ -1550,7 +1576,7 @@ SetConsoleCursorPosition(HANDLE hConsoleOutput,
     PCONSOLE_SETCURSORPOSITION SetCursorPositionRequest = &ApiMessage.Data.SetCursorPositionRequest;
 
     SetCursorPositionRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetCursorPositionRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetCursorPositionRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     SetCursorPositionRequest->Position      = dwCursorPosition;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -1585,7 +1611,7 @@ GetConsoleMode(HANDLE hConsoleHandle,
     }
 
     ConsoleModeRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    ConsoleModeRequest->Handle        = TO_LPC_HANDLE(hConsoleHandle);
+    ConsoleModeRequest->Handle        = TO_LPC_CONSOLE_HANDLE(hConsoleHandle);
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
@@ -1616,7 +1642,7 @@ SetConsoleMode(HANDLE hConsoleHandle,
     PCONSOLE_GETSETCONSOLEMODE ConsoleModeRequest = &ApiMessage.Data.ConsoleModeRequest;
 
     ConsoleModeRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    ConsoleModeRequest->Handle        = TO_LPC_HANDLE(hConsoleHandle);
+    ConsoleModeRequest->Handle        = TO_LPC_CONSOLE_HANDLE(hConsoleHandle);
     ConsoleModeRequest->Mode          = dwMode;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -1645,7 +1671,7 @@ GetNumberOfConsoleInputEvents(HANDLE hConsoleInput,
     PCONSOLE_GETNUMINPUTEVENTS GetNumInputEventsRequest = &ApiMessage.Data.GetNumInputEventsRequest;
 
     GetNumInputEventsRequest->ConsoleHandle  = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    GetNumInputEventsRequest->InputHandle    = TO_LPC_HANDLE(hConsoleInput);
+    GetNumInputEventsRequest->InputHandle    = TO_LPC_CONSOLE_HANDLE(hConsoleInput);
     GetNumInputEventsRequest->NumberOfEvents = 0;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -1682,7 +1708,7 @@ GetLargestConsoleWindowSize(HANDLE hConsoleOutput)
     PCONSOLE_GETLARGESTWINDOWSIZE GetLargestWindowSizeRequest = &ApiMessage.Data.GetLargestWindowSizeRequest;
 
     GetLargestWindowSizeRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    GetLargestWindowSizeRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    GetLargestWindowSizeRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     GetLargestWindowSizeRequest->Size.X = 0;
     GetLargestWindowSizeRequest->Size.Y = 0;
 
@@ -1722,7 +1748,7 @@ GetConsoleCursorInfo(HANDLE hConsoleOutput,
     }
 
     CursorInfoRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    CursorInfoRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    CursorInfoRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
@@ -1752,7 +1778,7 @@ SetConsoleCursorInfo(HANDLE hConsoleOutput,
     PCONSOLE_GETSETCURSORINFO CursorInfoRequest = &ApiMessage.Data.CursorInfoRequest;
 
     CursorInfoRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    CursorInfoRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    CursorInfoRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     CursorInfoRequest->Info          = *lpConsoleCursorInfo;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -1808,7 +1834,7 @@ SetConsoleActiveScreenBuffer(HANDLE hConsoleOutput)
     PCONSOLE_SETACTIVESCREENBUFFER SetScreenBufferRequest = &ApiMessage.Data.SetScreenBufferRequest;
 
     SetScreenBufferRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetScreenBufferRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetScreenBufferRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
@@ -1836,7 +1862,7 @@ FlushConsoleInputBuffer(HANDLE hConsoleInput)
     PCONSOLE_FLUSHINPUTBUFFER FlushInputBufferRequest = &ApiMessage.Data.FlushInputBufferRequest;
 
     FlushInputBufferRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    FlushInputBufferRequest->InputHandle   = TO_LPC_HANDLE(hConsoleInput);
+    FlushInputBufferRequest->InputHandle   = TO_LPC_CONSOLE_HANDLE(hConsoleInput);
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
                         NULL,
@@ -1865,7 +1891,7 @@ SetConsoleScreenBufferSize(HANDLE hConsoleOutput,
     PCONSOLE_SETSCREENBUFFERSIZE SetScreenBufferSizeRequest = &ApiMessage.Data.SetScreenBufferSizeRequest;
 
     SetScreenBufferSizeRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetScreenBufferSizeRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetScreenBufferSizeRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     SetScreenBufferSizeRequest->Size          = dwSize;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
@@ -1895,7 +1921,7 @@ IntScrollConsoleScreenBuffer(HANDLE hConsoleOutput,
     PCONSOLE_SCROLLSCREENBUFFER ScrollScreenBufferRequest = &ApiMessage.Data.ScrollScreenBufferRequest;
 
     ScrollScreenBufferRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    ScrollScreenBufferRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    ScrollScreenBufferRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     ScrollScreenBufferRequest->ScrollRectangle = *lpScrollRectangle;
 
     if (lpClipRectangle != NULL)
@@ -1987,7 +2013,7 @@ SetConsoleWindowInfo(HANDLE hConsoleOutput,
     }
 
     SetWindowInfoRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetWindowInfoRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetWindowInfoRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     SetWindowInfoRequest->Absolute      = bAbsolute;
     SetWindowInfoRequest->WindowRect    = *lpConsoleWindow;
 
@@ -2018,7 +2044,7 @@ SetConsoleTextAttribute(HANDLE hConsoleOutput,
     PCONSOLE_SETTEXTATTRIB SetTextAttribRequest = &ApiMessage.Data.SetTextAttribRequest;
 
     SetTextAttribRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    SetTextAttribRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    SetTextAttribRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     SetTextAttribRequest->Attributes    = wAttributes;
 
     CsrClientCallServer((PCSR_API_MESSAGE)&ApiMessage,
