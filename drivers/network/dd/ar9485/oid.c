@@ -81,9 +81,9 @@ AR9485Query(_In_ PAR9485_ADAPTER Adapter, _In_ PNDIS_OID_REQUEST Req)
             return AR9485WriteToOutBuffer(Req, &U32, sizeof(U32));
 
         case OID_GEN_LINK_SPEED:
-            /* In 100 bps units; 0 == unknown / disconnected.  11 Mbit is
-             * what the data path actually asks the hardware for. */
-            U32 = (Adapter->MlmeState == AR9485MlmeAssociated) ? 110000 : 0;
+            /* OID_GEN_LINK_SPEED is in 100 bps units. */
+            U32 = Adapter->P2pAuthorized ? 60000 :
+                  (Adapter->MlmeState == AR9485MlmeAssociated) ? 110000 : 0;
             return AR9485WriteToOutBuffer(Req, &U32, sizeof(U32));
 
         case OID_GEN_TRANSMIT_BUFFER_SPACE:
@@ -114,7 +114,7 @@ AR9485Query(_In_ PAR9485_ADAPTER Adapter, _In_ PNDIS_OID_REQUEST Req)
             return AR9485WriteToOutBuffer(Req, &U32, sizeof(U32));
 
         case OID_GEN_MEDIA_CONNECT_STATUS:
-            U32 = (Adapter->MlmeState == AR9485MlmeAssociated)
+            U32 = (Adapter->P2pAuthorized || Adapter->MlmeState == AR9485MlmeAssociated)
                       ? MediaConnectStateConnected
                       : MediaConnectStateDisconnected;
             return AR9485WriteToOutBuffer(Req, &U32, sizeof(U32));
@@ -218,6 +218,9 @@ AR9485Query(_In_ PAR9485_ADAPTER Adapter, _In_ PNDIS_OID_REQUEST Req)
             Capability.uNumOfRXBuffers = AR9485_RX_BUFFER_COUNT;
             Capability.uOpModeCapability =
                 DOT11_OPERATION_MODE_EXTENSIBLE_STATION;
+            if (Adapter->P2pCapable)
+                Capability.uOpModeCapability |= DOT11_OPERATION_MODE_WFD_DEVICE |
+                    DOT11_OPERATION_MODE_WFD_CLIENT | DOT11_OPERATION_MODE_WFD_GROUP_OWNER;
             return AR9485WriteToOutBuffer(Req,
                                           &Capability,
                                           sizeof(Capability));
@@ -653,7 +656,22 @@ AR9485OidRequest(
             return AR9485Query(Adapter, OidRequest);
 
         case NdisRequestSetInformation:
-            return AR9485Set(Adapter, OidRequest);
+        {
+            NDIS_STATUS Status;
+            LONG Users;
+            /* The same worker that retunes the radio performs the role
+             * transitions. Never program station keys over a Direct group. */
+            do
+            {
+                Users = Adapter->RadioUsers;
+                if (Users < 0)
+                    return NDIS_STATUS_MEDIA_BUSY;
+            } while (InterlockedCompareExchange(&Adapter->RadioUsers, Users + 1,
+                                                Users) != Users);
+            Status = AR9485Set(Adapter, OidRequest);
+            InterlockedDecrement(&Adapter->RadioUsers);
+            return Status;
+        }
 
         default:
             return NDIS_STATUS_NOT_SUPPORTED;

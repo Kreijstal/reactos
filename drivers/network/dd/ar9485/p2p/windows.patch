@@ -1,0 +1,132 @@
+--- a/src/utils/includes.h
++++ b/src/utils/includes.h
+@@ -16,4 +16,9 @@
+ /* Include possible build time configuration before including anything else */
+ #include "build_config.h"
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#undef interface
++#undef small
++#undef ERROR
+ 
+ #include <stdlib.h>
+--- a/src/utils/ip_addr.c
++++ b/src/utils/ip_addr.c
+@@ -36,4 +36,10 @@
+ int hostapd_parse_ip_addr(const char *txt, struct hostapd_ip_addr *addr)
+ {
++#ifdef CONFIG_NATIVE_WINDOWS
++	if (inet_pton(AF_INET, txt, &addr->u.v4) == 1) {
++		addr->af = AF_INET;
++		return 0;
++	}
++#endif
+ #ifndef CONFIG_NATIVE_WINDOWS
+ 	if (inet_aton(txt, &addr->u.v4)) {
+--- a/src/ap/ap_config.c
++++ b/src/ap/ap_config.c
+@@ -16,5 +16,5 @@
+ #include "common/ieee802_1x_defs.h"
+ #include "common/eapol_common.h"
+-#include "common/dhcp.h"
++#define DHCP_SERVER_PORT 67
+ #include "common/sae.h"
+ #include "eap_common/eap_wsc_common.h"
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -10,5 +10,4 @@
+ #include "utils/includes.h"
+ 
+-#ifndef CONFIG_NATIVE_WINDOWS
+ 
+ #include "utils/common.h"
+@@ -10797,3 +10796,2 @@
+ }
+ 
+-#endif /* CONFIG_NATIVE_WINDOWS */
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -12,5 +12,4 @@
+ #include "utils/includes.h"
+ 
+-#ifndef CONFIG_NATIVE_WINDOWS
+ 
+ #include "utils/common.h"
+@@ -3401,3 +3400,2 @@
+ }
+ 
+-#endif /* CONFIG_NATIVE_WINDOWS */
+--- a/src/tls/libtommath.c
++++ b/src/tls/libtommath.c
+@@ -62,5 +62,6 @@
+ #define  OPT_CAST(x)
+ 
+-#ifdef __x86_64__
++/* Win64 is LLP64. Use the portable 32-bit unsigned long implementation. */
++#if defined(__x86_64__) && !defined(_WIN64)
+ typedef unsigned long mp_digit;
+ typedef unsigned long mp_word __attribute__((mode(TI)));
+--- a/src/l2_packet/l2_packet_none.c
++++ b/src/l2_packet/l2_packet_none.c
+@@ -38,13 +38,6 @@
+ 		   const u8 *buf, size_t len)
+ {
+-	if (l2 == NULL)
+-		return -1;
+-
+-	/*
+-	 * TODO: Send frame (may need different implementation depending on
+-	 * whether l2->l2_hdr is set).
+-	 */
+-
+-	return 0;
++	/* AR9485 uses the driver control port for all EAPOL. */
++	return -1;
+ }
+ 
+@@ -80,4 +73,5 @@
+ 	l2->rx_callback_ctx = rx_callback_ctx;
+ 	l2->l2_hdr = l2_hdr;
++	if (own_addr) os_memcpy(l2->own_addr, own_addr, ETH_ALEN);
+ 
+ 	/*
+--- a/wpa_supplicant/ctrl_iface_named_pipe.c
++++ b/wpa_supplicant/ctrl_iface_named_pipe.c
+@@ -814,5 +814,5 @@
+ 	priv->global = global;
+ 
+-	if (global_open_pipe(priv) < 0) {
++	if (global->params.ctrl_interface && global_open_pipe(priv) < 0) {
+ 		os_free(priv);
+ 		return NULL;
+--- a/src/drivers/drivers.mak
++++ b/src/drivers/drivers.mak
+@@ -78,4 +78,8 @@
+ endif
+ 
++ifdef CONFIG_DRIVER_AR9485
++DRV_CFLAGS += -DCONFIG_DRIVER_AR9485
++DRV_OBJS += ../src/drivers/driver_ar9485.o
++endif
+ ifdef CONFIG_DRIVER_NONE
+ DRV_CFLAGS += -DCONFIG_DRIVER_NONE
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -7952,4 +7952,7 @@
+ extern const struct wpa_driver_ops wpa_driver_roboswitch_ops;
+ #endif /* CONFIG_DRIVER_ROBOSWITCH */
++#ifdef CONFIG_DRIVER_AR9485
++extern const struct wpa_driver_ops wpa_driver_ar9485_ops; /* driver_ar9485.c */
++#endif /* CONFIG_DRIVER_AR9485 */
+ #ifdef CONFIG_DRIVER_NONE
+ extern const struct wpa_driver_ops wpa_driver_none_ops; /* driver_none.c */
+--- a/src/drivers/drivers.c
++++ b/src/drivers/drivers.c
+@@ -41,4 +41,7 @@
+ 	&wpa_driver_roboswitch_ops,
+ #endif /* CONFIG_DRIVER_ROBOSWITCH */
++#ifdef CONFIG_DRIVER_AR9485
++	&wpa_driver_ar9485_ops,
++#endif /* CONFIG_DRIVER_AR9485 */
+ #ifdef CONFIG_DRIVER_NONE
+ 	&wpa_driver_none_ops,

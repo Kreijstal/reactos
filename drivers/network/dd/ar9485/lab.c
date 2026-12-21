@@ -667,7 +667,7 @@ LabClaim(_In_ PFILE_OBJECT FileObject)
 {
     if (gLab.Owner == FileObject)
         return STATUS_SUCCESS;
-    if (gLab.Owner != NULL)
+    if (gLab.Owner != NULL || (gLab.Adapter && gLab.Adapter->RadioUsers < 0))
         return STATUS_DEVICE_BUSY;
 
     /* Set the owner BEFORE draining, so AR9485StartScan refuses the next
@@ -698,6 +698,12 @@ LabClaim(_In_ PFILE_OBJECT FileObject)
         }
     }
 
+    /* A Direct open may have won the race before Owner was published. */
+    if (gLab.Adapter && gLab.Adapter->RadioUsers < 0)
+    {
+        gLab.Owner = NULL;
+        return STATUS_DEVICE_BUSY;
+    }
     DPRINT1("AR9485: lab claimed the chip\n");
     return STATUS_SUCCESS;
 }

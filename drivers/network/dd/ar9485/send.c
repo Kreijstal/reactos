@@ -421,13 +421,13 @@ AR9485SubmitDescriptor(
     Desc->ctl11 = Ctl11;
     Desc->ctl12 = Ctl12;
 
-    /* Two rate series: the requested rate, then 1 Mbit CCK as the floor.
+    /* Two rate series: requested rate then 6 Mbit OFDM for Direct or 1 Mbit CCK.
      * AR_DurUpdateEna lets the MAC compute the duration field itself. */
     Desc->ctl13 = SM(4, AR_XmitDataTries0) |
                   SM(4, AR_XmitDataTries1) |
                   AR_DurUpdateEna;
     Desc->ctl14 = SM(RateCode, AR_XmitRate0) |
-                  SM(AR9485_RATE_1M, AR_XmitRate1);
+                  SM(Adapter->P2p ? AR9485_RATE_6M : AR9485_RATE_1M, AR_XmitRate1);
     Desc->ctl17 = SM(EncryptType, AR_EncrType);
     /* Every rate series names the transmit chain (ar9003_set_txdesc:
      * set11nChainSel).  Left at 0 the MAC hands OFDM frames to the PHY with
@@ -458,7 +458,8 @@ AR9485TransmitFrameInternal(
     _In_ ULONG RateCode,
     _In_ BOOLEAN NoAck,
     _In_opt_ PNET_BUFFER_LIST Nbl,
-    _In_ BOOLEAN Probe)
+    _In_ BOOLEAN Probe,
+    _In_ ULONG Cookie)
 {
     PAR9485_TX_SLOT Slot;
     ULONG BufferLength, FrameLength, EncryptType = AR_ENCR_TYPE_CLEAR;
@@ -474,7 +475,7 @@ AR9485TransmitFrameInternal(
     if (KeyIndex != AR9485_KEY_NONE)
     {
         /*
-         * Only the pairwise key is ever used on transmit.  The caller has
+         * A station uses its pairwise key, a GO can also use its GTK. The caller has
          * already written the IV (CCMP header, or TKIP IV + ExtIV and the
          * Michael MIC) -- the MAC encrypts with the PN/TSC it finds there and
          * does not generate one.  What the MAC appends (the CCMP MIC, the
@@ -528,6 +529,7 @@ AR9485TransmitFrameInternal(
     Slot->Nbl = Nbl;
     Slot->InUse = TRUE;
     Slot->Probe = Probe;
+    Slot->P2pCookie = Cookie;
 
     AR9485SubmitDescriptor(Adapter, Slot, BufferLength, FrameLength,
                            KeyIndex, EncryptType, RateCode, NoAck);
@@ -550,7 +552,17 @@ AR9485TransmitFrame(
     _In_opt_ PNET_BUFFER_LIST Nbl)
 {
     return AR9485TransmitFrameInternal(Adapter, Frame, Length, KeyIndex,
-                                       RateCode, NoAck, Nbl, FALSE);
+                                       RateCode, NoAck, Nbl, FALSE, 0);
+}
+
+NDIS_STATUS
+AR9485P2pTransmit(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
+                  ULONG KeyIndex, ULONG Cookie, PNET_BUFFER_LIST Nbl)
+{
+    /* P2P uses OFDM even for discovery. */
+    return AR9485TransmitFrameInternal(Adapter, Frame, Length, KeyIndex,
+                                       AR9485_RATE_6M, !!(Frame[4] & 1), Nbl,
+                                       FALSE, Cookie);
 }
 
 /*
@@ -569,7 +581,7 @@ AR9485TransmitNullData(_In_ PAR9485_ADAPTER Adapter)
                                  Adapter->CurrentMacAddress);
     return AR9485TransmitFrameInternal(Adapter, Frame, Length,
                                        AR9485_KEY_NONE, AR9485_RATE_1M,
-                                       FALSE, NULL, TRUE);
+                                       FALSE, NULL, TRUE, 0);
 }
 
 /*
@@ -596,6 +608,12 @@ AR9485RetireSlot(
     {
         Adapter->TxFailureCount++;
         DPRINT("AR9485: TX failed status 0x%08lx\n", Status3);
+    }
+
+    if (Slot->P2pCookie)
+    {
+        AR9485P2pTxResult(Adapter, Slot->P2pCookie, !!(Status3 & AR_FrmXmitOK));
+        Slot->P2pCookie = 0;
     }
 
     /* Everything this station sends is addressed to the AP, so an
@@ -894,8 +912,7 @@ AR9485SendNetBufferLists(
          * the NBL only after the last of them; nothing above us builds one,
          * so reject it rather than transmit a truncated frame.
          */
-        if (Adapter->MlmeState != AR9485MlmeAssociated ||
-            NetBuffer == NULL || NET_BUFFER_NEXT_NB(NetBuffer) != NULL)
+        if (NetBuffer == NULL || NET_BUFFER_NEXT_NB(NetBuffer) != NULL)
             goto Reject;
 
         Length = NET_BUFFER_DATA_LENGTH(NetBuffer);
@@ -908,6 +925,17 @@ AR9485SendNetBufferLists(
         if (Length + AR9485_TKIP_IV_LEN + AR9485_TKIP_MIC_LEN > sizeof(Frame))
             goto Reject;
         if (AR9485LinearizeNetBuffer(NetBuffer, Frame, sizeof(Frame)) != Length)
+            goto Reject;
+
+        if (Adapter->P2p)
+        {
+            Status = AR9485P2pSend(Adapter, Frame, Length, Current);
+            if (Status != NDIS_STATUS_SUCCESS)
+                goto Reject;
+            Current = Next;
+            continue;
+        }
+        if (Adapter->MlmeState != AR9485MlmeAssociated)
             goto Reject;
 
         if (Adapter->PairwiseKeyValid &&

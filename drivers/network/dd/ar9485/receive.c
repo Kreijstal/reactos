@@ -163,7 +163,7 @@ static VOID AR9002ArmReceiver(PAR9485_ADAPTER Adapter, ULONG Filter)
 VOID AR9485ArmReceiver(PAR9485_ADAPTER Adapter)
 {
     ULONG i;
-    ULONG Filter = Adapter->ScanInProgress ? RX_FILTER_SCAN : RX_FILTER_STATION;
+    ULONG Filter = (Adapter->ScanInProgress || Adapter->P2p) ? RX_FILTER_SCAN : RX_FILTER_STATION;
 
     if (Adapter->Ar9002)
     {
@@ -339,6 +339,14 @@ static VOID DispatchFrame(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
 
     if (Length < DOT11_MAC_HEADER_LEN || Length > AR9485_MAX_RX_FRAME)
         return;
+
+    if (Adapter->P2p)
+    {
+        Length = AR9485P2pReceive(Adapter, Frame, Length, Rssi, Status11);
+        if (Length)
+            IndicateDataFrame(Adapter, Frame, Length, Rssi, Rate);
+        return;
+    }
 
     if (Type == DOT11_FC0_TYPE_MGMT)
     {

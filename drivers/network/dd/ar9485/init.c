@@ -245,6 +245,8 @@ PhyStart:
     AR9485ProgramMacState(Adapter);
     AR9485ArmReceiver(Adapter);
 
+    Adapter->CurrentOperationMode = DOT11_OPERATION_MODE_EXTENSIBLE_STATION;
+    KeInitializeSpinLock(&Adapter->P2pLock);
     Status = AR9485StartChipWorker(Adapter);
     if (Status != NDIS_STATUS_SUCCESS)
     {
@@ -264,6 +266,7 @@ PhyStart:
     /* Publish the adapter to the bring-up lab only now: everything it hands a
      * script -- BAR mapping, RX pool, hw context -- has to be valid first. */
     AR9485LabAttachAdapter(Adapter);
+    AR9485P2pAttach(Adapter);
 
     return NDIS_STATUS_SUCCESS;
 
@@ -300,6 +303,7 @@ AR9485MiniportHaltEx(
         return;
 
     DPRINT1("AR9485: MiniportHaltEx\n");
+    AR9485P2pDetach(Adapter);
     InterlockedOr(&Adapter->Flags, AR9485_FLAG_HALTING);
 
     /* The chip worker touches the BAR, the DMA rings and the adapter itself,
