@@ -144,6 +144,7 @@ typedef struct _K32_WER_REGISTRATION
     BOOLEAN RestartRegistered;
     BOOLEAN RecoveryRegistered;
     DWORD RestartFlags;
+    DWORD ReportingFlags;
     APPLICATION_RECOVERY_CALLBACK RecoveryCallback;
     PVOID RecoveryParameter;
     DWORD PingInterval;
@@ -251,6 +252,51 @@ K32ReadWerRegistration(
 
     Registration->CommandLine[RESTART_MAX_CMD_LINE - 1] = UNICODE_NULL;
     return S_OK;
+}
+
+/*
+ * @implemented
+ */
+HRESULT
+WINAPI
+WerGetFlags(_In_ HANDLE hProcess, _Out_ PDWORD pdwFlags)
+{
+    K32_WER_REGISTRATION Registration;
+    HRESULT hr;
+
+    if (!pdwFlags)
+        return E_INVALIDARG;
+
+    hr = K32ReadWerRegistration(hProcess, &Registration);
+    if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND))
+    {
+        /* Process defaults apply until the first registration. */
+        *pdwFlags = 0;
+        return S_OK;
+    }
+    if (FAILED(hr))
+        return hr;
+
+    *pdwFlags = Registration.ReportingFlags;
+    return S_OK;
+}
+
+/*
+ * @implemented
+ */
+HRESULT
+WINAPI
+WerSetFlags(_In_ DWORD dwFlags)
+{
+    PK32_WER_REGISTRATION Registration;
+
+    RtlAcquirePebLock();
+    Registration = K32GetWerRegistration(TRUE);
+    if (Registration)
+        Registration->ReportingFlags = dwFlags;
+    RtlReleasePebLock();
+
+    return Registration ? S_OK : E_OUTOFMEMORY;
 }
 
 /*
