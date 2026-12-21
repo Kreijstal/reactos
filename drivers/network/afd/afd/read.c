@@ -523,6 +523,7 @@ SatisfyPacketRecvRequest( PAFD_FCB FCB, PIRP Irp,
     if (!(RecvReq->TdiFlags & TDI_RECEIVE_PEEK))
     {
         FCB->Recv.Content -= DatagramRecv->Len;
+        FCB->DatagramQueueBytes -= sizeof(*DatagramRecv) + DatagramRecv->Len;
         ExFreePoolWithTag(DatagramRecv->Address, TAG_AFD_TRANSPORT_ADDRESS);
         ExFreePoolWithTag(DatagramRecv, TAG_AFD_STORED_DATAGRAM);
     }
@@ -781,6 +782,13 @@ PacketSocketRecvComplete(
         return STATUS_FILE_CLOSED;
     }
 
+    /* A full datagram queue must not permanently stop the transport.
+     * Drop new arrivals until a reader drains the backlog. Charge a
+     * header even for zero-length packets. FIONREAD counts payload only. */
+    if (FCB->DatagramQueueBytes >= FCB->DatagramQueueLimit &&
+        !IsListEmpty(&FCB->DatagramList))
+        goto Rearm;
+
     DatagramRecv = ExAllocatePoolWithTag(NonPagedPool,
                                          DGSize,
                                          TAG_AFD_STORED_DATAGRAM);
@@ -809,6 +817,7 @@ PacketSocketRecvComplete(
         return Status;
     } else {
         FCB->Recv.Content += DatagramRecv->Len;
+        FCB->DatagramQueueBytes += DGSize;
         InsertTailList( &FCB->DatagramList, &DatagramRecv->ListEntry );
     }
 
@@ -858,7 +867,8 @@ PacketSocketRecvComplete(
     } else
         FCB->PollState &= ~AFD_EVENT_RECEIVE;
 
-    if( NT_SUCCESS(Irp->IoStatus.Status) && FCB->Recv.Content < FCB->Recv.Size ) {
+Rearm:
+    if (!FCB->TdiReceiveClosed && FCB->SharedData.State != SOCKET_STATE_CLOSED) {
         /* Now relaunch the datagram request */
         Status = TdiReceiveDatagram
             ( &FCB->ReceiveIrp.InFlightRequest,

@@ -396,6 +396,8 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestinationOnInterface(PIP_ADDRESS Destinat
      * Note that an interface without an address (netmask 0.0.0.0) treats every
      * destination as on-link, which is what a DHCP client needs */
     if (AddrIsUnspecified(Destination) ||
+        (Destination->Type == IP_ADDRESS_V4 &&
+         (DN2H(Destination->Address.IPv4Address) & 0xFFFFFF00) == 0xE0000000) ||
         Destination->Address.IPv4Address == IP_BCASTADDR_IPv4 ||
         AddrIsEqual(Destination, &Interface->Broadcast) ||
         IsOnLinkInterface(Destination, Interface))

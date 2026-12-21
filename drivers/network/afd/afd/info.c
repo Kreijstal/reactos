@@ -125,6 +125,16 @@ AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 FCB->OobInline = InfoReq->Information.Boolean;
                 break;
             case AFD_INFO_RECEIVE_WINDOW_SIZE:
+                /* The transport always writes into the same sized window.
+                 * SO_RCVBUF sets a separate budget for queued datagrams. */
+                if (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
+                {
+                    FCB->DatagramQueueLimit = min(max(InfoReq->Information.Ulong,
+                                                      FCB->Recv.Size), 1024UL * 1024);
+                    Status = STATUS_SUCCESS;
+                    break;
+                }
+                /* Fall through for streams. */
             case AFD_INFO_SEND_WINDOW_SIZE:
                 /* Taken on a connected or a connectionless socket, refused on
                  * any other, and the window keeps its size: what

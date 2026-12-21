@@ -442,6 +442,8 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     }
 
     InitializeListHead( &FCB->DatagramList );
+    FCB->DatagramQueueLimit = FCB->Recv.Size;
+    FCB->DatagramQueueBytes = 0;
     InitializeListHead( &FCB->PendingConnections );
 
     AFD_DbgPrint(MID_TRACE,("%p: Checking command channel\n", FCB));
