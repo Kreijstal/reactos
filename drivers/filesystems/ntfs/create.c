@@ -374,7 +374,7 @@ NtfsMoonWalkID(PDEVICE_EXTENSION DeviceExt,
                PUNICODE_STRING OutPath)
 {
     NTSTATUS Status;
-    PFILE_RECORD_HEADER MftRecord;
+    PFILE_RECORD_HEADER MftRecord, Holder;
     PFILENAME_ATTRIBUTE FileName;
     PWCHAR FullPath;
     ULONG WritePosition;
@@ -411,8 +411,8 @@ NtfsMoonWalkID(PDEVICE_EXTENSION DeviceExt,
             break;
         }
 
-        FileName = GetBestFileNameFromRecord(DeviceExt, MftRecord);
-        if (FileName == NULL)
+        Status = NtfsGetFileNameHolder(DeviceExt, MftRecord, &Holder, &FileName);
+        if (!NT_SUCCESS(Status))
         {
             DPRINT1("$FILE_NAME attribute not found for %I64x\n", Id);
             Status = STATUS_OBJECT_PATH_NOT_FOUND;
@@ -421,6 +421,7 @@ NtfsMoonWalkID(PDEVICE_EXTENSION DeviceExt,
 
         if (WritePosition < FileName->NameLength + 1U)
         {
+            NtfsReleaseAttributeHolder(DeviceExt, MftRecord, Holder);
             Status = STATUS_OBJECT_NAME_INVALID;
             break;
         }
@@ -431,6 +432,7 @@ NtfsMoonWalkID(PDEVICE_EXTENSION DeviceExt,
         FullPath[WritePosition] = L'\\';
 
         Id = FileName->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
+        NtfsReleaseAttributeHolder(DeviceExt, MftRecord, Holder);
         if (Id == NTFS_FILE_ROOT)
             break;
     }

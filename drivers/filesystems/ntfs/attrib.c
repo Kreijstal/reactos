@@ -4724,36 +4724,61 @@ NtfsDumpFileAttributes(PDEVICE_EXTENSION Vcb,
     FindCloseAttribute(&Context);
 }
 
+/* $FILE_NAME is always resident in its containing record. Looking for a
+ * particular namespace must not read the $ATTRIBUTE_LIST on every pass.
+ * An attribute-list entry identifies the name by instance instead. */
+static PFILENAME_ATTRIBUTE
+NtfsFindResidentName(PDEVICE_EXTENSION Vcb,
+                     PFILE_RECORD_HEADER Record,
+                     UCHAR NameType,
+                     PNTFS_ATTRIBUTE_LIST_ITEM Item)
+{
+    ULONG Position = Record->AttributeOffset;
+
+    if (Record->BytesInUse > Vcb->NtfsInfo.BytesPerFileRecord ||
+        Position < FIELD_OFFSET(FILE_RECORD_HEADER, Padding))
+        return NULL;
+
+    while (Position < Record->BytesInUse &&
+           Record->BytesInUse - Position >= FIELD_OFFSET(NTFS_ATTR_RECORD, Resident))
+    {
+        PNTFS_ATTR_RECORD Attr = (PNTFS_ATTR_RECORD)((PUCHAR)Record + Position);
+        PFILENAME_ATTRIBUTE Name;
+
+        if (Attr->Type == AttributeEnd || Attr->Length < FIELD_OFFSET(NTFS_ATTR_RECORD, Resident) ||
+            Attr->Length > Record->BytesInUse - Position)
+            break;
+        Position += Attr->Length;
+        if (Attr->Type != AttributeFileName || (Item && Attr->Instance != Item->Instance))
+            continue;
+
+        if (Attr->IsNonResident || Attr->Length < RTL_SIZEOF_THROUGH_FIELD(NTFS_ATTR_RECORD, Resident) ||
+            Attr->Resident.ValueOffset < RTL_SIZEOF_THROUGH_FIELD(NTFS_ATTR_RECORD, Resident) ||
+            Attr->Resident.ValueOffset > Attr->Length ||
+            Attr->Resident.ValueLength > Attr->Length - Attr->Resident.ValueOffset ||
+            Attr->Resident.ValueLength < FIELD_OFFSET(FILENAME_ATTRIBUTE, Name))
+            break;
+        Name = (PFILENAME_ATTRIBUTE)((PUCHAR)Attr + Attr->Resident.ValueOffset);
+        if (!Name->NameLength || Name->NameType > NTFS_FILE_NAME_WIN32_AND_DOS ||
+            (Name->NameType == NTFS_FILE_NAME_DOS && Name->NameLength > 12) ||
+            FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + Name->NameLength * sizeof(WCHAR) >
+            Attr->Resident.ValueLength)
+            break;
+
+        if (Item || Name->NameType == NameType ||
+            (Name->NameType == NTFS_FILE_NAME_WIN32_AND_DOS &&
+             (NameType == NTFS_FILE_NAME_WIN32 || NameType == NTFS_FILE_NAME_DOS)))
+            return Name;
+    }
+    return NULL;
+}
+
 PFILENAME_ATTRIBUTE
 GetFileNameFromRecord(PDEVICE_EXTENSION Vcb,
                       PFILE_RECORD_HEADER FileRecord,
                       UCHAR NameType)
 {
-    FIND_ATTR_CONTXT Context;
-    PNTFS_ATTR_RECORD Attribute;
-    PFILENAME_ATTRIBUTE Name;
-    NTSTATUS Status;
-
-    Status = FindFirstAttribute(&Context, Vcb, FileRecord, FALSE, &Attribute);
-    while (NT_SUCCESS(Status))
-    {
-        if (Attribute->Type == AttributeFileName)
-        {
-            Name = (PFILENAME_ATTRIBUTE)((ULONG_PTR)Attribute + Attribute->Resident.ValueOffset);
-            if (Name->NameType == NameType ||
-                (Name->NameType == NTFS_FILE_NAME_WIN32_AND_DOS && NameType == NTFS_FILE_NAME_WIN32) ||
-                (Name->NameType == NTFS_FILE_NAME_WIN32_AND_DOS && NameType == NTFS_FILE_NAME_DOS))
-            {
-                FindCloseAttribute(&Context);
-                return Name;
-            }
-        }
-
-        Status = FindNextAttribute(&Context, &Attribute);
-    }
-
-    FindCloseAttribute(&Context);
-    return NULL;
+    return NtfsFindResidentName(Vcb, FileRecord, NameType, NULL);
 }
 
 PFILENAME_ATTRIBUTE
@@ -4956,6 +4981,80 @@ GetBestFileNameFromRecord(PDEVICE_EXTENSION Vcb,
     }
 
     return FileName;
+}
+
+/* A resident $FILE_NAME can live in an extension record even when the
+ * entire $DATA fits in the base record. Keep the containing record alive
+ * for as long as the name is used. Release it with NtfsReleaseAttributeHolder. */
+NTSTATUS
+NtfsGetFileNameHolder(PDEVICE_EXTENSION Vcb,
+                      PFILE_RECORD_HEADER BaseRecord,
+                      PFILE_RECORD_HEADER *Holder,
+                      PFILENAME_ATTRIBUTE *FileName)
+{
+    PNTFS_ATTRIBUTE_LIST_ITEM List, Item;
+    PFILE_RECORD_HEADER Extension = NULL;
+    ULONG Length, Offset;
+    NTSTATUS Status;
+
+    *Holder = BaseRecord;
+    *FileName = GetBestFileNameFromRecord(Vcb, BaseRecord);
+    if (*FileName != NULL)
+        return STATUS_SUCCESS;
+
+    Status = NtfsReadAttributeList(Vcb, BaseRecord, &List, &Length);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    for (Offset = 0; Offset < Length; Offset += Item->Length)
+    {
+        Item = (PNTFS_ATTRIBUTE_LIST_ITEM)((PUCHAR)List + Offset);
+        if (Length - Offset < NTFS_LIST_ENTRY_NAME_OFFSET ||
+            Item->Length < NTFS_LIST_ENTRY_NAME_OFFSET || Item->Length > Length - Offset)
+        {
+            Status = STATUS_FILE_CORRUPT_ERROR;
+            break;
+        }
+        if (Item->Type != AttributeFileName)
+            continue;
+        if (Item->NameLength || Item->StartingVCN ||
+            (Item->MFTIndex & NTFS_MFT_MASK) == BaseRecord->MFTRecordNumber)
+        {
+            Status = STATUS_FILE_CORRUPT_ERROR;
+            break;
+        }
+
+        Extension = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+        if (Extension == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+        Status = ReadFileRecord(Vcb, Item->MFTIndex & NTFS_MFT_MASK, Extension);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        /* Never use a stale list entry to read or update an unrelated file. */
+        Status = STATUS_FILE_CORRUPT_ERROR;
+        if (!(Extension->Flags & FRH_IN_USE) ||
+            NtfsRecordReference(Extension) != Item->MFTIndex ||
+            Extension->BaseFileRecord != NtfsRecordReference(BaseRecord))
+            break;
+
+        *FileName = NtfsFindResidentName(Vcb, Extension, 0, Item);
+        if (*FileName != NULL)
+        {
+            *Holder = Extension;
+            Status = STATUS_SUCCESS;
+        }
+        break;
+    }
+
+    if (Extension && !NT_SUCCESS(Status))
+        ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Extension);
+    ExFreePoolWithTag(List, TAG_NTFS);
+    return Status;
 }
 
 /* EOF */
