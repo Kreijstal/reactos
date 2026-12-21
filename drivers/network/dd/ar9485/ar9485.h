@@ -161,6 +161,7 @@ typedef struct _AR9485_TX_SLOT
     BOOLEAN                 InUse;
     /* A connection-monitor null-data probe: its status feeds linkmon. */
     BOOLEAN                 Probe;
+    ULONG                   P2pCookie;
 } AR9485_TX_SLOT, *PAR9485_TX_SLOT;
 
 typedef enum _AR9485_MLME_STATE
@@ -239,6 +240,14 @@ typedef struct _AR9485_ADAPTER
     BOOLEAN                 PhyUp;
     USHORT                  CurrentChannelMHz;
     ULONG                   CurrentOperationMode;
+    /* The Direct control file takes exclusive ownership while disconnected.
+     * A negative count blocks station OIDs, positive counts are OID writers. */
+    volatile LONG           RadioUsers;
+    KSPIN_LOCK              P2pLock;
+    struct ar_radio        *P2p;
+    PVOID volatile          P2pRequest;
+    BOOLEAN                 P2pCapable;
+    volatile BOOLEAN        P2pAuthorized;
 
     AR9485_RX_BUFFER        RxBuffers[AR9485_RX_BUFFER_COUNT];
     ULONG                   RxBufferCount;
@@ -583,6 +592,19 @@ NDIS_STATUS AR9485SetCipherKey(_In_ PAR9485_ADAPTER Adapter,
                                _In_ ULONG KeyLength,
                                _In_reads_bytes_opt_(DOT11_ADDR_LEN) PUCHAR MacAddress);
 VOID AR9485IndicateLinkState(_In_ PAR9485_ADAPTER Adapter, _In_ BOOLEAN Connected);
+
+/* p2p/radio.c */
+VOID AR9485P2pInitialize(VOID);
+VOID AR9485P2pAttach(PAR9485_ADAPTER Adapter);
+VOID AR9485P2pDetach(PAR9485_ADAPTER Adapter);
+VOID AR9485P2pService(PAR9485_ADAPTER Adapter);
+VOID AR9485P2pTxResult(PAR9485_ADAPTER Adapter, ULONG Cookie, BOOLEAN Ack);
+NDIS_STATUS AR9485P2pSend(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
+                          PNET_BUFFER_LIST Nbl);
+ULONG AR9485P2pReceive(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
+                       LONG Rssi, ULONG Status);
+NDIS_STATUS AR9485P2pTransmit(PAR9485_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
+                              ULONG KeyIndex, ULONG Cookie, PNET_BUFFER_LIST Nbl);
 
 /* driver.c */
 extern NDIS_HANDLE g_NdisMiniportDriverHandle;

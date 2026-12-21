@@ -177,9 +177,16 @@ AR9485ProgramMacState(_In_ PAR9485_ADAPTER Adapter)
 
     /* Station address.  Without it the MAC has no identity to match against
      * for ACK generation, so nothing we send is ever acknowledged. */
+    /* ath9k_hw_set_operating_mode clears the ad-hoc indication for
+     * both station and AP. Only the group owner enables AP ACK handling. */
+    if (Adapter->P2p)
+        AR9485_WRITE_REG(Adapter, AR_CFG, AR9485_READ_REG(Adapter, AR_CFG) &
+                         ~AR_CFG_AP_ADHOC_INDICATION);
     AR9485_WRITE_REG(Adapter, AR_STA_ID0, AR9485ReadLe32(Mac));
     AR9485_WRITE_REG(Adapter, AR_STA_ID1,
                      (ULONG)AR9485ReadLe16(Mac + 4) |
+                     (Adapter->CurrentOperationMode == DOT11_OPERATION_MODE_WFD_GROUP_OWNER ?
+                      AR_STA_ID1_STA_AP : 0) |
                      AR_STA_ID1_RTS_USE_DEF |
                      AR_STA_ID1_CRPT_MIC_ENABLE |
                      AR_STA_ID1_MCAST_KSRCH |
@@ -489,10 +496,10 @@ AR9485IndicateLinkState(_In_ PAR9485_ADAPTER Adapter, _In_ BOOLEAN Connected)
     LinkState.MediaConnectState = Connected ? MediaConnectStateConnected
                                             : MediaConnectStateDisconnected;
     LinkState.MediaDuplexState = MediaDuplexStateFull;
-    /* In 100 bps units.  11 Mbit is what the data path actually asks the
-     * hardware for, so report that rather than a headline number. */
-    LinkState.XmitLinkSpeed = Connected ? 110000ULL : NDIS_LINK_SPEED_UNKNOWN;
-    LinkState.RcvLinkSpeed  = Connected ? 110000ULL : NDIS_LINK_SPEED_UNKNOWN;
+    /* NDIS_LINK_STATE reports bps. Direct uses the basic OFDM rate. */
+    LinkState.XmitLinkSpeed = Connected ? (Adapter->P2pAuthorized ? 6000000ULL : 11000000ULL)
+                                        : NDIS_LINK_SPEED_UNKNOWN;
+    LinkState.RcvLinkSpeed = LinkState.XmitLinkSpeed;
     LinkState.PauseFunctions = NdisPauseFunctionsUnsupported;
 
     AR9485IndicateStatus(Adapter, NDIS_STATUS_LINK_STATE,
@@ -1765,7 +1772,7 @@ AR9485ChipWorker(_In_ PVOID Context)
     {
         LARGE_INTEGER Interval;
         LONG Command;
-        ULONG PollMs = (Adapter->MlmeState == AR9485MlmeIdle)
+        ULONG PollMs = (!Adapter->P2p && Adapter->MlmeState == AR9485MlmeIdle)
                            ? AR9485_POLL_IDLE_MS : AR9485_POLL_ACTIVE_MS;
 
         Interval.QuadPart = -10000LL * (LONGLONG)PollMs;
@@ -1781,11 +1788,15 @@ AR9485ChipWorker(_In_ PVOID Context)
          * loop from resetting the PHY underneath a running script.
          */
         if (AR9485LabOwnsChip())
+        {
+            AR9485P2pService(Adapter);
             continue;
+        }
 
         InterlockedExchange(&Adapter->ChipBusy, 1);
         KeClearEvent(&Adapter->ChipIdleEvent);
 
+        AR9485P2pService(Adapter);
         if (!AR9485LabOwnsChip() && !(Adapter->Flags & AR9485_FLAG_HALTING))
         {
             /* A disconnect first: the OID handler dropped any connect that

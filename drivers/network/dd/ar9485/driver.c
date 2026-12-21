@@ -27,6 +27,7 @@ DriverEntry(
 
     DPRINT1("AR9485: DriverEntry, NDIS 6.%u\n", NDIS_MINIPORT_MINOR_VERSION);
 
+    AR9485P2pInitialize();
     NdisZeroMemory(&MiniportChars, sizeof(MiniportChars));
 
     MiniportChars.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_DRIVER_CHARACTERISTICS;

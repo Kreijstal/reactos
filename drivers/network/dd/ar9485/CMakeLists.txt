@@ -91,6 +91,7 @@ add_definitions(
 
 list(APPEND SOURCE
     driver.c
+    p2p/radio.c
     init.c
     interrupt.c
     oid.c
@@ -145,3 +146,21 @@ target_link_libraries(ar9485 rsna_supplicant)
 add_importlibs(ar9485 ndis ntoskrnl hal)
 add_cd_file(TARGET ar9485 DESTINATION reactos/system32/drivers FOR all)
 add_driver_inf(ar9485 netar9485.inf)
+
+# Use a caller-supplied, pinned source archive. A standard offline build
+# never downloads dependencies or starts an alternate WLAN manager.
+set(AR9485_WPA_SOURCE "" CACHE FILEPATH "wpa_supplicant-2.12.2.tar.gz for AR9485 Wi-Fi Direct")
+if(AR9485_WPA_SOURCE)
+    if(NOT ARCH STREQUAL "amd64" OR NOT CMAKE_HOST_UNIX)
+        message(FATAL_ERROR "AR9485_WPA_SOURCE needs an amd64 target and a Unix MinGW-w64 build host")
+    endif()
+    set(direct_dir "${CMAKE_CURRENT_BINARY_DIR}/direct")
+    set(direct_files "${direct_dir}/ar9485wpa.exe" "${direct_dir}/ar9485wpa.txt" "${direct_dir}/ar9485.conf")
+    add_custom_command(OUTPUT ${direct_files}
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/p2p/build-supplicant.sh" "${AR9485_WPA_SOURCE}" "${direct_dir}"
+        DEPENDS "${AR9485_WPA_SOURCE}" p2p/build-supplicant.sh p2p/windows.patch p2p/supplicant.config
+                p2p/ar9485.conf p2p/driver_ar9485.c p2p/transport.h p2p/frames.h p2p/address.h p2p/lease.h
+        VERBATIM)
+    add_custom_target(ar9485_wpa DEPENDS ${direct_files})
+    add_cd_file(FILE ${direct_files} TARGET ar9485_wpa DESTINATION reactos/system32 FOR all)
+endif()
