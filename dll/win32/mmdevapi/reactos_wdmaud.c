@@ -32,6 +32,7 @@
 #include "wine/debug.h"
 
 #include "mmdevapi_private.h"
+#include "loopback.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
 
@@ -90,6 +91,8 @@ struct reactos_stream
     UINT32 inflight;
     HANDLE wake_event;
     struct render_slot slots[REACTOS_RENDER_SLOTS];
+    struct monitor_stream monitor;
+    BOOL shared;
 };
 
 static HANDLE wdmaud_handle = INVALID_HANDLE_VALUE;
@@ -843,6 +846,8 @@ static void submit_render_slot(struct reactos_stream *stream, struct render_slot
         return;
     }
 
+    if (stream->shared)
+        monitor_submit(&stream->monitor, stream->index, &stream->format, slot->data, frames);
     slot->frames = frames;
     slot->pending = TRUE;
     stream->inflight += frames;
@@ -915,18 +920,32 @@ static void reactos_render_timer_loop(struct reactos_stream *stream)
 static NTSTATUS reactos_create_stream(struct create_stream_params *params)
 {
     struct reactos_stream *stream;
+    BOOL loopback = !!(params->flags & AUDCLNT_STREAMFLAGS_LOOPBACK);
     WAVEFORMATEX pin_format;
     EDataFlow flow;
     DWORD index;
     HRESULT hr;
 
-    if (!parse_device_name(params->device, &flow, &index) || flow != params->flow)
+    if (!parse_device_name(params->device, &flow, &index) ||
+        (loopback ? flow != eRender || params->flow != eCapture : flow != params->flow))
     {
         params->result = AUDCLNT_E_DEVICE_INVALIDATED;
         return STATUS_SUCCESS;
     }
 
-    if (FAILED(hr = get_pin_format(params->device, flow, params->share, params->fmt, &pin_format)))
+    if (loopback)
+    {
+        if (params->share != AUDCLNT_SHAREMODE_SHARED || !is_pcm_format(params->fmt) ||
+            params->fmt->nChannels != 2 || params->fmt->nSamplesPerSec != 48000 ||
+            params->fmt->wBitsPerSample != 16 || params->fmt->nBlockAlign != 4)
+        {
+            params->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
+            return STATUS_SUCCESS;
+        }
+        pin_format = *params->fmt;
+        flow = eCapture;
+    }
+    else if (FAILED(hr = get_pin_format(params->device, flow, params->share, params->fmt, &pin_format)))
     {
         params->result = hr;
         return STATUS_SUCCESS;
@@ -940,6 +959,8 @@ static NTSTATUS reactos_create_stream(struct create_stream_params *params)
     }
 
     stream->magic = REACTOS_MMDEV_MAGIC;
+    stream->monitor.capture = loopback;
+    stream->shared = params->share == AUDCLNT_SHAREMODE_SHARED;
     stream->flow = flow;
     stream->type = device_type_from_flow(flow);
     stream->index = index;
@@ -975,7 +996,7 @@ static NTSTATUS reactos_create_stream(struct create_stream_params *params)
         return STATUS_SUCCESS;
     }
 
-    if (FAILED(hr = open_stream_pin(stream)))
+    if (!loopback && FAILED(hr = open_stream_pin(stream)))
     {
         free_render_queue(stream);
         DeleteCriticalSection(&stream->lock);
@@ -1016,6 +1037,7 @@ static NTSTATUS reactos_release_stream(struct release_stream_params *params)
     }
 
     set_stream_state(stream, KSSTATE_STOP);
+    monitor_close(&stream->monitor);
     close_stream_pin(stream);
     stream->magic = 0;
     if (stream->stop_event)
@@ -1038,6 +1060,11 @@ static NTSTATUS reactos_start(struct start_params *params)
         return STATUS_SUCCESS;
     }
 
+    if (stream->monitor.capture && !stream->monitor.buffer && !monitor_open(&stream->monitor, stream->index))
+    {
+        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        return STATUS_SUCCESS;
+    }
     params->result = set_stream_state(stream, KSSTATE_RUN);
     if (SUCCEEDED(params->result))
     {
@@ -1067,6 +1094,7 @@ static NTSTATUS reactos_stop(struct stop_params *params)
 
     EnterCriticalSection(&stream->lock);
     stream->started = FALSE;
+    monitor_close(&stream->monitor);
     LeaveCriticalSection(&stream->lock);
     if (stream->stop_event)
         SetEvent(stream->stop_event);
@@ -1223,6 +1251,32 @@ static NTSTATUS reactos_release_render_buffer(struct release_render_buffer_param
     return STATUS_SUCCESS;
 }
 
+/* WASAPI timestamps use the performance counter's epoch and 100 ns units.
+ * Split off whole seconds before scaling to avoid overflowing on long uptimes. */
+static UINT64 qpc_time_100ns(void)
+{
+    LARGE_INTEGER counter, frequency;
+    UINT64 ticks, hz;
+
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0 ||
+        !QueryPerformanceCounter(&counter))
+        return 0;
+
+    ticks = counter.QuadPart;
+    hz = frequency.QuadPart;
+    return ticks / hz * 10000000ULL + ticks % hz * 10000000ULL / hz;
+}
+
+static HRESULT ensure_stream_buffer(struct reactos_stream *stream, UINT32 frames);
+
+static void poll_loopback(struct reactos_stream *stream)
+{
+    if (stream->monitor.capture && stream->started && !stream->capture_locked && !stream->capture_frames &&
+        SUCCEEDED(ensure_stream_buffer(stream, MONITOR_PERIOD)) &&
+        monitor_read(&stream->monitor, (SHORT *)stream->buffer))
+        stream->padding = stream->capture_frames = MONITOR_PERIOD;
+}
+
 static NTSTATUS reactos_get_capture_buffer(struct get_capture_buffer_params *params)
 {
     struct reactos_stream *stream = stream_from_handle(params->stream);
@@ -1236,12 +1290,8 @@ static NTSTATUS reactos_get_capture_buffer(struct get_capture_buffer_params *par
     *params->data = NULL;
     *params->frames = 0;
     *params->flags = 0;
-    if (params->devpos)
-        *params->devpos = stream->position;
-    if (params->qpcpos)
-        *params->qpcpos = GetTickCount() * 10000ULL;
-
     EnterCriticalSection(&stream->lock);
+    poll_loopback(stream);
     if (stream->capture_locked)
     {
         LeaveCriticalSection(&stream->lock);
@@ -1260,6 +1310,10 @@ static NTSTATUS reactos_get_capture_buffer(struct get_capture_buffer_params *par
     stream->padding = stream->capture_frames;
     *params->data = stream->buffer;
     *params->frames = stream->capture_frames;
+    if (params->devpos)
+        *params->devpos = stream->position;
+    if (params->qpcpos)
+        *params->qpcpos = qpc_time_100ns();
     LeaveCriticalSection(&stream->lock);
     params->result = S_OK;
     return STATUS_SUCCESS;
@@ -1466,6 +1520,7 @@ static NTSTATUS reactos_get_next_packet_size(struct get_next_packet_size_params 
     }
 
     EnterCriticalSection(&stream->lock);
+    poll_loopback(stream);
     *params->frames = stream->capture_frames;
     LeaveCriticalSection(&stream->lock);
     params->result = S_OK;
@@ -1501,12 +1556,16 @@ static NTSTATUS reactos_get_position(struct get_position_params *params)
     {
         EnterCriticalSection(&stream->lock);
         *params->pos = stream->position;
+        if (params->qpctime)
+            *params->qpctime = qpc_time_100ns();
         LeaveCriticalSection(&stream->lock);
     }
     else
+    {
         *params->pos = query_stream_position(stream);
-    if (params->qpctime)
-        *params->qpctime = GetTickCount() * 10000ULL;
+        if (params->qpctime)
+            *params->qpctime = qpc_time_100ns();
+    }
     params->result = S_OK;
     return STATUS_SUCCESS;
 }
@@ -1585,6 +1644,22 @@ NTSTATUS reactos_mmdevapi_call(unsigned int code, void *args)
             struct timer_loop_params *params = args;
             struct reactos_stream *stream = stream_from_handle(params->stream);
 
+            if (stream && stream->monitor.capture)
+            {
+                while (!stream->closing)
+                {
+                    EnterCriticalSection(&stream->lock);
+                    if (stream->event && stream->started)
+                    {
+                        poll_loopback(stream);
+                        if (stream->capture_frames)
+                            SetEvent(stream->event);
+                    }
+                    LeaveCriticalSection(&stream->lock);
+                    Sleep(5);
+                }
+                return STATUS_SUCCESS;
+            }
             if (stream && stream->flow == eCapture)
             {
                 reactos_capture_timer_loop(stream);
@@ -1625,7 +1700,15 @@ NTSTATUS reactos_mmdevapi_call(unsigned int code, void *args)
         case get_loopback_capture_device:
         {
             struct get_loopback_capture_device_params *params = args;
-            params->result = E_NOTIMPL;
+            UINT32 len = strlen(params->device) + 1;
+            if (!params->ret_device || params->ret_device_len < len)
+                params->result = STATUS_BUFFER_TOO_SMALL;
+            else
+            {
+                memcpy(params->ret_device, params->device, len);
+                params->result = S_OK;
+            }
+            params->ret_device_len = len;
             return STATUS_SUCCESS;
         }
 
