@@ -1361,6 +1361,20 @@ RtlGetTickCount(VOID)
     return KiTickCountToMs(TickCount);
 }
 
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN8)
+LONGLONG
+NTAPI
+RtlGetSystemTimePrecise(VOID)
+{
+    /*
+     * Return UTC in 100 ns units, as in GetSystemTimePreciseAsFileTime.
+     * The kernel does not yet publish a QPC baseline for interpolation
+     * between system clock updates.
+     */
+    return KiReadSystemTime(&SharedUserData->SystemTime).QuadPart;
+}
+#endif
+
 #if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
 
 /*
