@@ -406,6 +406,7 @@ typedef struct
     IAdapterPowerManagement * AdapterPowerManagement;
     ULONG MaxSubDevices;
     KSOBJECT_CREATE_ITEM * CreateItems;
+    KMUTEX CreateLock;
 
     IResourceList* resources;
 
@@ -416,6 +417,9 @@ typedef struct
     SYSTEM_POWER_STATE  SystemPowerState;
 
 } PCLASS_DEVICE_EXTENSION, *PPCLASS_DEVICE_EXTENSION;
+
+NTSTATUS
+PcDetachSubdevices(PDEVICE_OBJECT DeviceObject, ISubdevice *Match);
 
 
 typedef struct

@@ -134,6 +134,7 @@ PcAddAdapterDevice(
 
     // store max subdevice count
     portcls_ext->MaxSubDevices = MaxObjects;
+    KeInitializeMutex(&portcls_ext->CreateLock, 0);
     // store the physical device object
     portcls_ext->PhysicalDeviceObject = PhysicalDeviceObject;
     // set up the start device function
@@ -256,8 +257,13 @@ PcRegisterSubdevice(
         return STATUS_UNSUCCESSFUL;
     }
 
-    // add an create item to the device header
+    // KS stores an unreferenced context pointer in our create item.
+    // Transfer the QueryInterface reference to that item on success.
+    KeWaitForSingleObject(&DeviceExt->CreateLock, Executive, KernelMode, FALSE, NULL);
     Status = KsAddObjectCreateItemToDeviceHeader(DeviceExt->KsDeviceHeader, PcCreateItemDispatch, (PVOID)SubDevice, Name, NULL);
+    if (NT_SUCCESS(Status))
+        SubDevice->AddRef(); // local reference while publishing the interfaces
+    KeReleaseMutex(&DeviceExt->CreateLock, FALSE);
     if (!NT_SUCCESS(Status))
     {
         // failed to attach

@@ -80,17 +80,17 @@ CPortFilterWaveRT::NewIrpTarget(
         return STATUS_UNSUCCESSFUL;
     }
 
-    if (m_Pins[ConnectDetails->PinId] && m_Descriptor->Factory.Instances[ConnectDetails->PinId].CurrentPinInstanceCount)
-    {
-        // release existing instance
-        PC_ASSERT(0);
-        m_Pins[ConnectDetails->PinId]->Close(DeviceObject, NULL);
-    }
+    // Reserve the instance before creating the stream. Never close another
+    // caller's active pin to satisfy a second open.
+    PLONG Instances = (PLONG)&m_Descriptor->Factory.Instances[ConnectDetails->PinId].CurrentPinInstanceCount;
+    if (InterlockedCompareExchange(Instances, 1, 0))
+        return STATUS_DEVICE_BUSY;
 
     // now create the pin
     Status = NewPortPinWaveRT(&Pin);
     if (!NT_SUCCESS(Status))
     {
+        InterlockedDecrement(Instances);
         return Status;
     }
 
@@ -99,6 +99,7 @@ CPortFilterWaveRT::NewIrpTarget(
     if (!NT_SUCCESS(Status))
     {
         Pin->Release();
+        InterlockedDecrement(Instances);
         return Status;
     }
 
@@ -112,9 +113,6 @@ CPortFilterWaveRT::NewIrpTarget(
 
     // store result
     *OutTarget = (IIrpTarget*)Pin;
-
-    // increment current instance count
-    m_Descriptor->Factory.Instances[ConnectDetails->PinId].CurrentPinInstanceCount++;
 
     return Status;
 }

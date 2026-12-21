@@ -116,6 +116,7 @@ CPortWaveRT::QueryInterface(
     UNICODE_STRING GuidString;
 
     if (IsEqualGUIDAligned(refiid, IID_IPortWaveRT) ||
+        IsEqualGUIDAligned(refiid, IID_IPort) ||
         IsEqualGUIDAligned(refiid, IID_IUnknown))
     {
         *Output = PVOID(PPORTWAVERT(this));

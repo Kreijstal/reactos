@@ -6,6 +6,7 @@
  * PROGRAMMER:      Johannes Anderwald
  */
 
+#include <ntifs.h>
 #include "private.hpp"
 
 #define NDEBUG
@@ -17,7 +18,12 @@ public:
     STDMETHODIMP QueryInterface( REFIID InterfaceId, PVOID* Interface);
 
     IMP_IPortPinWaveRT;
-    CPortPinWaveRT(IUnknown *OuterUnknown){}
+    CPortPinWaveRT(IUnknown *OuterUnknown)
+    {
+        KeInitializeMutex(&m_RenderLock, 0);
+        KeInitializeEvent(&m_Wake, SynchronizationEvent, FALSE);
+        m_Reset = KSRESET_END;
+    }
     virtual ~CPortPinWaveRT(){}
 
 protected:
@@ -30,7 +36,7 @@ protected:
     PPORTWAVERTSTREAM m_PortStream;
     KSSTATE m_State;
     PKSDATAFORMAT m_Format;
-    KSPIN_CONNECT * m_ConnectDetails;
+    ULONG m_PinId;
 
     PVOID m_CommonBuffer;
     ULONG m_CommonBufferSize;
@@ -40,29 +46,26 @@ protected:
 
     BOOL m_Capture;
 
-    ULONG m_TotalPackets;
-    ULONG m_PreCompleted;
-    ULONG m_PostCompleted;
-
-    ULONGLONG m_Delay;
+    KMUTEX m_RenderLock;
+    KEVENT m_Wake;
+    HANDLE m_Thread;
+    volatile LONG m_Stopping;
+    KSRESET m_Reset;
+    ULONG m_ReadyBytes;
+    ULONG m_LastPlay;
+    KSAUDIO_POSITION m_Position;
 
     MEMORY_CACHING_TYPE m_CacheType;
     PMDL m_Mdl;
 
     NTSTATUS NTAPI HandleKsProperty(IN PIRP Irp);
     NTSTATUS NTAPI HandleKsStream(IN PIRP Irp);
-    VOID NTAPI SetStreamState(IN KSSTATE State);
-    friend VOID NTAPI SetStreamWorkerRoutine(IN PDEVICE_OBJECT  DeviceObject, IN PVOID  Context);
-    friend VOID NTAPI CloseStreamRoutine(IN PDEVICE_OBJECT  DeviceObject, IN PVOID Context);
+    VOID ResetBuffer();
+    VOID Render();
+    static VOID NTAPI RenderThread(PVOID Context);
+    VOID ReleaseStream();
 
 };
-
-typedef struct
-{
-    CPortPinWaveRT *Pin;
-    PIO_WORKITEM WorkItem;
-    KSSTATE State;
-}SETSTREAM_CONTEXT, *PSETSTREAM_CONTEXT;
 
 //==================================================================================================================================
 
@@ -125,6 +128,23 @@ CPortPinWaveRT::HandleKsProperty(
 
     Property = (PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
 
+    if (IsEqualGUIDAligned(Property->Set, KSPROPSETID_Audio) &&
+        Property->Id == KSPROPERTY_AUDIO_POSITION && (Property->Flags & KSPROPERTY_TYPE_GET))
+    {
+        Status = STATUS_BUFFER_TOO_SMALL;
+        if (IoStack->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(m_Position))
+        {
+            KeWaitForSingleObject(&m_RenderLock, Executive, KernelMode, FALSE, NULL);
+            *(PKSAUDIO_POSITION)Irp->UserBuffer = m_Position;
+            KeReleaseMutex(&m_RenderLock, FALSE);
+            Status = STATUS_SUCCESS;
+        }
+        Irp->IoStatus.Information = sizeof(m_Position);
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+
     if (IsEqualGUIDAligned(Property->Set, KSPROPSETID_Connection))
     {
         if (Property->Id == KSPROPERTY_CONNECTION_STATE)
@@ -146,13 +166,21 @@ CPortPinWaveRT::HandleKsProperty(
 
                 if (m_Stream)
                 {
-                    Status = m_Stream->SetState(*State);
+                    KSSTATE Requested = *State;
+                    KeWaitForSingleObject(&m_RenderLock, Executive, KernelMode, FALSE, NULL);
+                    if (Requested == KSSTATE_RUN && m_State != KSSTATE_RUN && !m_Capture)
+                        Render();
+                    Status = m_Stream->SetState(Requested);
 
                     DPRINT("Setting state %u %x\n", *State, Status);
                     if (NT_SUCCESS(Status))
                     {
-                        m_State = *State;
+                        m_State = Requested;
+                        if (Requested == KSSTATE_STOP)
+                            ResetBuffer();
                     }
+                    KeReleaseMutex(&m_RenderLock, FALSE);
+                    KeSetEvent(&m_Wake, IO_NO_INCREMENT, FALSE);
                 }
                 Irp->IoStatus.Status = Status;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -173,7 +201,17 @@ CPortPinWaveRT::HandleKsProperty(
             if (Property->Flags & KSPROPERTY_TYPE_SET)
             {
                 PKSDATAFORMAT NewDataFormat;
-                if (!RtlCompareMemory(DataFormat, m_Format, DataFormat->FormatSize))
+                if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*DataFormat) ||
+                    DataFormat->FormatSize < sizeof(*DataFormat) ||
+                    DataFormat->FormatSize > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
+                {
+                    Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+                    Irp->IoStatus.Information = 0;
+                    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                    return STATUS_INVALID_PARAMETER;
+                }
+                if (DataFormat->FormatSize == m_Format->FormatSize &&
+                    RtlEqualMemory(DataFormat, m_Format, DataFormat->FormatSize))
                 {
                     Irp->IoStatus.Information = DataFormat->FormatSize;
                     Irp->IoStatus.Status = STATUS_SUCCESS;
@@ -219,6 +257,7 @@ CPortPinWaveRT::HandleKsProperty(
                         return STATUS_SUCCESS;
                     }
                 }
+                FreeItem(NewDataFormat, TAG_PORTCLASS);
                 DPRINT("Failed to set format\n");
                 Irp->IoStatus.Information = 0;
                 Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
@@ -262,14 +301,96 @@ CPortPinWaveRT::HandleKsProperty(
     return STATUS_NOT_IMPLEMENTED;
 }
 
+VOID
+CPortPinWaveRT::ResetBuffer()
+{
+    m_IrpQueue->CancelBuffers();
+    m_ReadyBytes = m_LastPlay = 0;
+    RtlZeroMemory(&m_Position, sizeof(m_Position));
+    if (!m_Capture)
+        RtlZeroMemory(m_CommonBuffer, m_CommonBufferSize);
+}
+
+// Legacy KS clients write packets instead of mapping a WaveRT ring. Keep
+// the unread interval intact and clear played samples to silence on underrun.
+VOID
+CPortPinWaveRT::Render()
+{
+    KSAUDIO_POSITION Position;
+    PUCHAR Ring = (PUCHAR)m_CommonBuffer;
+    ULONG Play, Consumed, First;
+
+    if (m_Reset != KSRESET_END || !NT_SUCCESS(m_Stream->GetPosition(&Position)))
+        return;
+    Play = (ULONG)(Position.PlayOffset % m_CommonBufferSize);
+    Consumed = Play >= m_LastPlay ? Play - m_LastPlay : m_CommonBufferSize - m_LastPlay + Play;
+    First = min(Consumed, m_CommonBufferSize - m_LastPlay);
+    RtlZeroMemory(Ring + m_LastPlay, First);
+    RtlZeroMemory(Ring, Consumed - First);
+    Consumed = min(Consumed, m_ReadyBytes);
+    m_ReadyBytes -= Consumed;
+    m_Position.PlayOffset += Consumed;
+    m_LastPlay = Play;
+
+    while (m_ReadyBytes < m_CommonBufferSize)
+    {
+        ULONG Offset = (Play + m_ReadyBytes) % m_CommonBufferSize;
+        ULONG Count = min(m_CommonBufferSize - Offset, m_CommonBufferSize - m_ReadyBytes);
+        ULONG Available;
+        PUCHAR Source;
+        if (!NT_SUCCESS(m_IrpQueue->GetMapping(&Source, &Available)))
+            break;
+        Count = min(Count, Available);
+        RtlCopyMemory(Ring + Offset, Source, Count);
+        m_ReadyBytes += Count;
+        m_IrpQueue->UpdateMapping(Count);
+        if (!Count)
+            break;
+    }
+}
+
+VOID NTAPI
+CPortPinWaveRT::RenderThread(PVOID Context)
+{
+    CPortPinWaveRT *Pin = (CPortPinWaveRT*)Context;
+    LARGE_INTEGER Interval;
+    Interval.QuadPart = -100000; // 10 ms
+    while (!Pin->m_Stopping)
+    {
+        KeWaitForSingleObject(&Pin->m_RenderLock, Executive, KernelMode, FALSE, NULL);
+        BOOLEAN Running = Pin->m_State == KSSTATE_RUN && Pin->m_Reset == KSRESET_END;
+        if (Running)
+            Pin->Render();
+        KeReleaseMutex(&Pin->m_RenderLock, FALSE);
+        KeWaitForSingleObject(&Pin->m_Wake, Executive, KernelMode, FALSE, Running ? &Interval : NULL);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
 NTSTATUS
 NTAPI
-CPortPinWaveRT::HandleKsStream(
-    IN PIRP Irp)
+CPortPinWaveRT::HandleKsStream(IN PIRP Irp)
 {
-    DPRINT("IPortPinWaveRT_HandleKsStream entered State %u Stream %p is UNIMPLEMENTED\n", m_State, m_Stream);
-
-    return STATUS_PENDING;
+    NTSTATUS Status = STATUS_NOT_SUPPORTED;
+    ULONG Data;
+    if (!m_Capture && IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_WRITE_STREAM)
+    {
+        KeWaitForSingleObject(&m_RenderLock, Executive, KernelMode, FALSE, NULL);
+        Status = (m_Reset == KSRESET_END && !m_Stopping) ?
+            m_IrpQueue->AddMapping(Irp, &Data) : STATUS_DEVICE_NOT_READY;
+        if (NT_SUCCESS(Status))
+            m_Position.WriteOffset += Data;
+        KeReleaseMutex(&m_RenderLock, FALSE);
+        if (NT_SUCCESS(Status))
+        {
+            KeSetEvent(&m_Wake, IO_NO_INCREMENT, FALSE);
+            return STATUS_PENDING;
+        }
+    }
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return Status;
 }
 
 NTSTATUS
@@ -308,9 +429,23 @@ CPortPinWaveRT::DeviceIoControl(
             return KsDefaultDeviceIoCompletion(DeviceObject, Irp);
 
         case IOCTL_KS_RESET_STATE:
-            /* FIXME UNIMPLEMENTED */
-            UNIMPLEMENTED_ONCE;
-            break;
+        {
+            KSRESET Reset;
+            NTSTATUS Status = KsAcquireResetValue(Irp, &Reset);
+            if (NT_SUCCESS(Status))
+            {
+                KeWaitForSingleObject(&m_RenderLock, Executive, KernelMode, FALSE, NULL);
+                m_Reset = Reset;
+                if (Reset == KSRESET_BEGIN)
+                    ResetBuffer();
+                KeReleaseMutex(&m_RenderLock, FALSE);
+                KeSetEvent(&m_Wake, IO_NO_INCREMENT, FALSE);
+            }
+            Irp->IoStatus.Information = 0;
+            Irp->IoStatus.Status = Status;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return Status;
+        }
 
         case IOCTL_KS_WRITE_STREAM:
         case IOCTL_KS_READ_STREAM:
@@ -355,69 +490,47 @@ CPortPinWaveRT::Flush(
 }
 
 VOID
-NTAPI
-CloseStreamRoutine(
-    IN PDEVICE_OBJECT  DeviceObject,
-    IN PVOID Context)
+CPortPinWaveRT::ReleaseStream()
 {
-    PMINIPORTWAVERTSTREAM Stream;
-    NTSTATUS Status;
-    ISubdevice *ISubDevice;
-    PSUBDEVICE_DESCRIPTOR Descriptor;
-    CPortPinWaveRT * This;
-    PCLOSESTREAM_CONTEXT Ctx = (PCLOSESTREAM_CONTEXT)Context;
-
-    This = (CPortPinWaveRT*)Ctx->Pin;
-
-    if (This->m_Stream)
+    InterlockedExchange(&m_Stopping, TRUE);
+    if (m_Thread)
     {
-        if (This->m_State != KSSTATE_STOP)
-        {
-            This->m_Stream->SetState(KSSTATE_STOP);
-            KeStallExecutionProcessor(10);
-        }
+        KeSetEvent(&m_Wake, IO_NO_INCREMENT, FALSE);
+        ZwWaitForSingleObject(m_Thread, FALSE, NULL);
+        ZwClose(m_Thread);
+        m_Thread = NULL;
     }
 
-    Status = This->m_Port->QueryInterface(IID_ISubdevice, (PVOID*)&ISubDevice);
-    if (NT_SUCCESS(Status))
+    if (m_Stream && m_State != KSSTATE_STOP)
+        m_Stream->SetState(KSSTATE_STOP);
+    if (m_IrpQueue)
     {
-        Status = ISubDevice->GetDescriptor(&Descriptor);
-        if (NT_SUCCESS(Status))
-        {
-            Descriptor->Factory.Instances[This->m_ConnectDetails->PinId].CurrentPinInstanceCount--;
-        }
-        ISubDevice->Release();
+        m_IrpQueue->CancelBuffers();
+        m_IrpQueue->Release();
+        m_IrpQueue = NULL;
     }
-
-    if (This->m_Format)
+    if (m_Mdl)
     {
-        FreeItem(This->m_Format, TAG_PORTCLASS);
-        This->m_Format = NULL;
+        m_Stream->FreeAudioBuffer(m_Mdl, m_CommonBufferSize);
+        m_Mdl = NULL;
     }
-
-    if (This->m_IrpQueue)
+    if (m_Stream)
     {
-        This->m_IrpQueue->Release();
+        m_Stream->Release();
+        m_Stream = NULL;
     }
-
-    // complete the irp
-    Ctx->Irp->IoStatus.Information = 0;
-    Ctx->Irp->IoStatus.Status = STATUS_SUCCESS;
-    IoCompleteRequest(Ctx->Irp, IO_NO_INCREMENT);
-
-    // free the work item
-    IoFreeWorkItem(Ctx->WorkItem);
-
-    // free work item ctx
-    FreeItem(Ctx, TAG_PORTCLASS);
-
-    if (This->m_Stream)
+    if (m_PortStream)
     {
-        Stream = This->m_Stream;
-        This->m_Stream = NULL;
-        DPRINT("Closing stream at Irql %u\n", KeGetCurrentIrql());
-        Stream->Release();
+        m_PortStream->Release();
+        m_PortStream = NULL;
     }
+    if (m_Format)
+    {
+        FreeItem(m_Format, TAG_PORTCLASS);
+        m_Format = NULL;
+    }
+    m_Filter->Release();
+    m_Port->Release();
 }
 
 NTSTATUS
@@ -426,53 +539,23 @@ CPortPinWaveRT::Close(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp)
 {
-    PCLOSESTREAM_CONTEXT Ctx;
+    PSUBDEVICE_DESCRIPTOR Descriptor;
+    ISubdevice *SubDevice;
 
-    if (m_Stream)
+    // IRP_MJ_CLOSE runs at PASSIVE_LEVEL. Drain and release the stream
+    // before allowing another open against this pin.
+    NTSTATUS Status = m_Port->QueryInterface(IID_ISubdevice, (PVOID*)&SubDevice);
+    ReleaseStream();
+    if (NT_SUCCESS(Status))
     {
-        Ctx = (PCLOSESTREAM_CONTEXT)AllocateItem(NonPagedPool, sizeof(CLOSESTREAM_CONTEXT), TAG_PORTCLASS);
-        if (!Ctx)
-        {
-            DPRINT("Failed to allocate stream context\n");
-            goto cleanup;
-        }
-
-        Ctx->WorkItem = IoAllocateWorkItem(DeviceObject);
-        if (!Ctx->WorkItem)
-        {
-            DPRINT("Failed to allocate work item\n");
-            goto cleanup;
-        }
-
-        Ctx->Irp = Irp;
-        Ctx->Pin = this;
-
-        IoMarkIrpPending(Irp);
-        Irp->IoStatus.Information = 0;
-        Irp->IoStatus.Status = STATUS_PENDING;
-
-        // defer work item
-        IoQueueWorkItem(Ctx->WorkItem, CloseStreamRoutine, DelayedWorkQueue, (PVOID)Ctx);
-        // Return result
-        return STATUS_PENDING;
+        if (NT_SUCCESS(SubDevice->GetDescriptor(&Descriptor)))
+            InterlockedDecrement((PLONG)&Descriptor->Factory.Instances[m_PinId].CurrentPinInstanceCount);
+        SubDevice->Release();
     }
-
     Irp->IoStatus.Information = 0;
     Irp->IoStatus.Status = STATUS_SUCCESS;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
     return STATUS_SUCCESS;
-
-cleanup:
-
-    if (Ctx)
-        FreeItem(Ctx, TAG_PORTCLASS);
-
-    Irp->IoStatus.Information = 0;
-    Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_UNSUCCESSFUL;
-
 }
 
 NTSTATUS
@@ -550,7 +633,7 @@ CPortPinWaveRT::Init(
 {
     NTSTATUS Status;
     PKSDATAFORMAT DataFormat;
-    BOOLEAN Capture;
+    OBJECT_ATTRIBUTES Attributes;
     KSRTAUDIO_HWLATENCY Latency;
 
     Port->AddRef();
@@ -559,7 +642,7 @@ CPortPinWaveRT::Init(
     m_Port = Port;
     m_Filter = Filter;
     m_KsPinDescriptor = KsPinDescriptor;
-    m_ConnectDetails = ConnectDetails;
+    m_PinId = ConnectDetails->PinId;
     m_Miniport = GetWaveRTMiniport(Port);
 
     DataFormat = (PKSDATAFORMAT)(ConnectDetails + 1);
@@ -568,7 +651,10 @@ CPortPinWaveRT::Init(
 
     m_Format = (PKSDATAFORMAT)AllocateItem(NonPagedPool, DataFormat->FormatSize, TAG_PORTCLASS);
     if (!m_Format)
-        return STATUS_INSUFFICIENT_RESOURCES;
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto cleanup;
+    }
 
     RtlMoveMemory(m_Format, DataFormat, DataFormat->FormatSize);
 
@@ -592,77 +678,64 @@ CPortPinWaveRT::Init(
 
     if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_IN)
     {
-        Capture = FALSE;
+        m_Capture = FALSE;
     }
     else if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_OUT)
     {
-        Capture = TRUE;
+        m_Capture = TRUE;
     }
     else
     {
         DPRINT("Unexpected Communication %u DataFlow %u\n", KsPinDescriptor->Communication, KsPinDescriptor->DataFlow);
-        KeBugCheck(0);
-        while(TRUE);
+        Status = STATUS_INVALID_PARAMETER;
+        goto cleanup;
     }
 
-    Status = m_Miniport->NewStream(&m_Stream, m_PortStream, ConnectDetails->PinId, Capture, m_Format);
+    Status = m_Miniport->NewStream(&m_Stream, m_PortStream, ConnectDetails->PinId, m_Capture, m_Format);
     DPRINT("CPortPinWaveRT::Init Status %x\n", Status);
 
     if (!NT_SUCCESS(Status))
         goto cleanup;
 
     m_Stream->GetHWLatency(&Latency);
-    // delay of 10 millisec
-    m_Delay = Int32x32To64(10, -10000);
-
-    Status = m_Stream->AllocateAudioBuffer(16384 * 11, &m_Mdl, &m_CommonBufferSize, &m_CommonBufferOffset, &m_CacheType);
+    Status = m_Stream->AllocateAudioBuffer(16384, &m_Mdl, &m_CommonBufferSize, &m_CommonBufferOffset, &m_CacheType);
     if (!NT_SUCCESS(Status))
+        goto cleanup;
+    if (!m_Mdl || !m_CommonBufferSize || m_CommonBufferOffset > MmGetMdlByteCount(m_Mdl) ||
+        m_CommonBufferSize > MmGetMdlByteCount(m_Mdl) - m_CommonBufferOffset)
     {
-        DPRINT("AllocateAudioBuffer failed with %x\n", Status);
+        Status = STATUS_INVALID_BUFFER_SIZE;
         goto cleanup;
     }
 
     m_CommonBuffer = MmGetSystemAddressForMdlSafe(m_Mdl, NormalPagePriority);
     if (!m_CommonBuffer)
     {
-        DPRINT("Failed to get system address %x\n", Status);
-        IoFreeMdl(m_Mdl);
-        m_Mdl = NULL;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
         goto cleanup;
     }
+    m_CommonBuffer = (PUCHAR)m_CommonBuffer + m_CommonBufferOffset;
 
-    DPRINT("Setting state to acquire %x\n", m_Stream->SetState(KSSTATE_ACQUIRE));
-    DPRINT("Setting state to pause %x\n", m_Stream->SetState(KSSTATE_PAUSE));
+    Status = m_Stream->SetState(KSSTATE_ACQUIRE);
+    if (!NT_SUCCESS(Status))
+        goto cleanup;
+    m_State = KSSTATE_ACQUIRE;
+    Status = m_Stream->SetState(KSSTATE_PAUSE);
+    if (!NT_SUCCESS(Status))
+        goto cleanup;
     m_State = KSSTATE_PAUSE;
+    if (!m_Capture)
+    {
+        RtlZeroMemory(m_CommonBuffer, m_CommonBufferSize);
+        InitializeObjectAttributes(&Attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+        Status = PsCreateSystemThread(&m_Thread, SYNCHRONIZE, &Attributes, NULL, NULL, RenderThread, this);
+        if (!NT_SUCCESS(Status))
+            goto cleanup;
+    }
     return STATUS_SUCCESS;
 
 cleanup:
-    if (m_IrpQueue)
-    {
-        m_IrpQueue->Release();
-        m_IrpQueue = NULL;
-    }
-
-    if (m_Format)
-    {
-        FreeItem(m_Format, TAG_PORTCLASS);
-        m_Format = NULL;
-    }
-
-    if (m_Stream)
-    {
-        m_Stream->Release();
-        m_Stream = NULL;
-    }
-    else
-    {
-        if (m_PortStream)
-        {
-            m_PortStream->Release();
-            m_PortStream = NULL;
-        }
-
-    }
+    ReleaseStream();
     return Status;
 }
 

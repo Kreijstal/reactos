@@ -26,9 +26,19 @@ PortClsCreate(
     IN  PDEVICE_OBJECT DeviceObject,
     IN  PIRP Irp)
 {
+    PPCLASS_DEVICE_EXTENSION DeviceExt = (PPCLASS_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    NTSTATUS Status;
+
     DPRINT("PortClsCreate called\n");
 
-    return KsDispatchIrp(DeviceObject, Irp);
+    // Only top-level opens look up a port in the adapter's create table.
+    if (IoGetCurrentIrpStackLocation(Irp)->FileObject->RelatedFileObject)
+        return KsDispatchIrp(DeviceObject, Irp);
+
+    KeWaitForSingleObject(&DeviceExt->CreateLock, Executive, KernelMode, FALSE, NULL);
+    Status = KsDispatchIrp(DeviceObject, Irp);
+    KeReleaseMutex(&DeviceExt->CreateLock, FALSE);
+    return Status;
 }
 
 NTSTATUS
@@ -93,6 +103,8 @@ PortClsPnp(
             if (!NT_SUCCESS(Status))
             {
                 DPRINT("StartDevice returned a failure code [0x%8x]\n", Status);
+                PcDetachSubdevices(DeviceObject, NULL);
+                resource_list->Release();
                 Irp->IoStatus.Status = Status;
                 IoCompleteRequest(Irp, IO_NO_INCREMENT);
                 return Status;
@@ -113,9 +125,11 @@ PortClsPnp(
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
 
+        case IRP_MN_STOP_DEVICE:
+        case IRP_MN_SURPRISE_REMOVAL:
         case IRP_MN_REMOVE_DEVICE:
             // Clean up
-            DPRINT("IRP_MN_REMOVE_DEVICE\n");
+            PcDetachSubdevices(DeviceObject, NULL);
 
             // sanity check
             PC_ASSERT(DeviceExt);
