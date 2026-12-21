@@ -1,0 +1,21 @@
+add_executable(roscast main.c picture.c)
+if(BLUETOOTH)
+    target_sources(roscast PRIVATE vdp.c h263.c)
+    target_compile_definitions(roscast PRIVATE CAST_VDP)
+    target_include_directories(roscast BEFORE PRIVATE
+        "${REACTOS_SOURCE_DIR}/dll/win32/bluetoothapis/classic"
+        "${REACTOS_SOURCE_DIR}/drivers/bluetooth/libernt/include")
+    add_importlibs(roscast bluetoothapis)
+endif()
+if(MIRACAST)
+    add_subdirectory("${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/h264bsd" h264bsd)
+    target_link_libraries(roscast h264bsd uuid)
+    target_sources(roscast PRIVATE wfd.c rtsp.c mux.c h264.c audio.c demux.c receiver.c discovery.c
+        mdns.c direct.c hdcp.c)
+    target_compile_definitions(roscast PRIVATE CAST_WFD)
+    target_include_directories(roscast SYSTEM PRIVATE "${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/minih264")
+    add_importlibs(roscast ws2_32 rpcrt4 iphlpapi ole32 winmm)
+endif()
+set_module_type(roscast win32cui)
+add_importlibs(roscast user32 gdi32 kernel32 msvcrt)
+add_cd_file(TARGET roscast DESTINATION reactos/system32 FOR all)
