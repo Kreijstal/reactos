@@ -121,6 +121,26 @@ typedef struct _TEXTMODE_BUFFER_INFO
     BOOLEAN IsCursorVisible;
 } TEXTMODE_BUFFER_INFO, *PTEXTMODE_BUFFER_INFO;
 
+#if DLL_EXPORT_VERSION >= 0x0A00
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#define DISABLE_NEWLINE_AUTO_RETURN        0x0008
+#endif
+#ifndef ENABLE_VIRTUAL_TERMINAL_INPUT
+#define ENABLE_VIRTUAL_TERMINAL_INPUT      0x0200
+#endif
+
+/* A control sequence can span WriteConsole calls and CSRSS capture buffers. */
+typedef struct _CONSOLE_VT_STATE
+{
+    USHORT Params[16];
+    USHORT DefaultAttr;
+    COORD SavedCursor;
+    BYTE State, Count;
+    BOOLEAN Private, WrapPending, NoWrap;
+} CONSOLE_VT_STATE;
+#endif
+
 typedef struct _TEXTMODE_SCREEN_BUFFER
 {
     CONSOLE_SCREEN_BUFFER;      /* Screen buffer base class - MUST BE IN FIRST PLACE */
@@ -130,6 +150,9 @@ typedef struct _TEXTMODE_SCREEN_BUFFER
 
     USHORT ScreenDefaultAttrib; /* Default screen char attribute */
     USHORT PopupDefaultAttrib;  /* Default popup char attribute */
+#if DLL_EXPORT_VERSION >= 0x0A00
+    CONSOLE_VT_STATE Vt;
+#endif
 } TEXTMODE_SCREEN_BUFFER, *PTEXTMODE_SCREEN_BUFFER;
 
 

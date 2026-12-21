@@ -463,6 +463,9 @@ ConioResizeBuffer(PCONSOLE Console,
     ConsoleFreeHeap(OldBuffer);
     ScreenBuffer->ScreenBufferSize = ScreenBuffer->OldScreenBufferSize = Size;
     ScreenBuffer->VirtualY = 0;
+#if DLL_EXPORT_VERSION >= 0x0A00
+    ScreenBuffer->Vt.WrapPending = FALSE;
+#endif
 
     /* Ensure the cursor and the view are within the buffer */
     ScreenBuffer->CursorPosition.X = min(ScreenBuffer->CursorPosition.X, Size.X - 1);
@@ -770,7 +773,7 @@ ConDrvWriteConsole(IN PCONSOLE Console,
     NTSTATUS Status = STATUS_SUCCESS;
     PWCHAR Buffer = NULL;
     ULONG Written = 0;
-    ULONG Length;
+    ULONG Length = NumCharsToWrite;
 
     if (Console == NULL || ScreenBuffer == NULL /* || StringBuffer == NULL */)
         return STATUS_INVALID_PARAMETER;
@@ -793,13 +796,15 @@ ConDrvWriteConsole(IN PCONSOLE Console,
                                      (PCHAR)StringBuffer,
                                      NumCharsToWrite,
                                      NULL, 0);
+        if (!Length && NumCharsToWrite)
+            return STATUS_NO_UNICODE_TRANSLATION;
         Buffer = ConsoleAllocHeap(0, Length * sizeof(WCHAR));
         if (Buffer)
         {
-            MultiByteToWideChar(Console->OutputCodePage, 0,
-                                (PCHAR)StringBuffer,
-                                NumCharsToWrite,
-                                (PWCHAR)Buffer, Length);
+            if (Length && !MultiByteToWideChar(Console->OutputCodePage, 0,
+                                               (PCHAR)StringBuffer, NumCharsToWrite,
+                                               Buffer, Length))
+                Status = STATUS_NO_UNICODE_TRANSLATION;
         }
         else
         {
@@ -815,7 +820,7 @@ ConDrvWriteConsole(IN PCONSOLE Console,
             Status = TermWriteStream(Console,
                                      ScreenBuffer,
                                      Buffer,
-                                     NumCharsToWrite,
+                                     Length,
                                      TRUE);
             if (NT_SUCCESS(Status))
             {

@@ -496,7 +496,7 @@ ConioNextLine(PTEXTMODE_SCREEN_BUFFER Buff, PSMALL_RECT UpdateRect, PUINT Scroll
     }
     UpdateRect->Left = 0;
     UpdateRect->Right = Buff->ScreenBufferSize.X - 1;
-    UpdateRect->Bottom = Buff->CursorPosition.Y;
+    UpdateRect->Bottom = max(UpdateRect->Bottom, Buff->CursorPosition.Y);
 }
 
 static NTSTATUS
@@ -536,6 +536,21 @@ ConioWriteConsole(PFRONTEND FrontEnd,
          */
         if (Buff->Mode & ENABLE_PROCESSED_OUTPUT)
         {
+#if DLL_EXPORT_VERSION >= 0x0A00
+            if ((Buff->Mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) &&
+                ConioVtProcess(Console, Buff, Buffer[i], &UpdateRect))
+                continue;
+
+            if (Buff->Vt.WrapPending && Buffer[i] != L'\a')
+            {
+                Buff->Vt.WrapPending = FALSE;
+                if (Buffer[i] >= L' ')
+                {
+                    Buff->CursorPosition.X = CursorStartX = 0;
+                    ConioNextLine(Buff, &UpdateRect, &ScrolledLines);
+                }
+            }
+#endif
             /* --- CR --- */
             if (Buffer[i] == L'\r')
             {
@@ -548,7 +563,10 @@ ConioWriteConsole(PFRONTEND FrontEnd,
             /* --- LF --- */
             else if (Buffer[i] == L'\n')
             {
-                Buff->CursorPosition.X = 0; // TODO: Make this behaviour optional!
+#if DLL_EXPORT_VERSION >= 0x0A00
+                if (!(Buff->Mode & DISABLE_NEWLINE_AUTO_RETURN))
+#endif
+                    Buff->CursorPosition.X = 0;
                 CursorStartX = Buff->CursorPosition.X;
                 ConioNextLine(Buff, &UpdateRect, &ScrolledLines);
                 continue;
@@ -808,6 +826,15 @@ ConioWriteConsole(PFRONTEND FrontEnd,
 
         if (Buff->CursorPosition.X >= Buff->ScreenBufferSize.X)
         {
+#if DLL_EXPORT_VERSION >= 0x0A00
+            if ((Buff->Mode & ENABLE_PROCESSED_OUTPUT) &&
+                ((Buff->Mode & DISABLE_NEWLINE_AUTO_RETURN) || Buff->Vt.NoWrap))
+            {
+                Buff->CursorPosition.X--;
+                Buff->Vt.WrapPending = !Buff->Vt.NoWrap && (Buff->Mode & ENABLE_WRAP_AT_EOL_OUTPUT);
+            }
+            else
+#endif
             if (Buff->Mode & ENABLE_WRAP_AT_EOL_OUTPUT)
             {
                 /* Wrapping mode: Go to next line */
