@@ -101,6 +101,9 @@ struct winebth_gatt_service_read_characterisitic_value_params
     BTH_LE_UUID uuid;
     UINT16 handle;
     unsigned int from_device : 1;
+    unsigned int from_cache : 1;
+    unsigned int encrypted : 1;
+    unsigned int authenticated : 1;
     ULONG size;
     BYTE buf[1];
 };

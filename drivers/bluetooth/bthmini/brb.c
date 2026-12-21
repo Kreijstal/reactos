@@ -322,7 +322,7 @@ BthBrbChannelOpened(
     Open->OutResults.Params.Flags = CFG_MTU;
     Open->OutResults.Params.Mtu = Channel->RemoteMtu;
     Open->InResults.Params.Flags = CFG_MTU;
-    Open->InResults.Params.Mtu = L2CAP_LOCAL_MTU;
+    Open->InResults.Params.Mtu = L2CAP_RECEIVE_MTU(Channel->Psm);
     BthBrbComplete(Request, (PBRB)Open, STATUS_SUCCESS);
 }
 

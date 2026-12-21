@@ -26,6 +26,55 @@ typedef struct _BTHUSB_WRITE
 static IO_COMPLETION_ROUTINE BthUsbReadComplete;
 static IO_COMPLETION_ROUTINE BthUsbWriteComplete;
 
+NTSTATUS
+BthUsbReadFirmware(
+    _In_ PCWSTR Name,
+    _In_ ULONG MaxLength,
+    _Out_ PUCHAR *Buffer,
+    _Out_ PULONG Length)
+{
+    UNICODE_STRING Path;
+    OBJECT_ATTRIBUTES Attributes;
+    IO_STATUS_BLOCK IoStatus;
+    FILE_STANDARD_INFORMATION Info;
+    HANDLE File;
+    NTSTATUS Status;
+
+    *Buffer = NULL;
+    *Length = 0;
+    RtlInitUnicodeString(&Path, Name);
+    InitializeObjectAttributes(&Attributes, &Path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateFile(&File, GENERIC_READ | SYNCHRONIZE, &Attributes, &IoStatus, NULL,
+                          FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OPEN,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("BTHUSB: firmware %wZ could not be opened: 0x%08lx\n", &Path, Status);
+        return Status;
+    }
+    Status = ZwQueryInformationFile(File, &IoStatus, &Info, sizeof(Info), FileStandardInformation);
+    if (NT_SUCCESS(Status) && (Info.EndOfFile.QuadPart <= 0 || Info.EndOfFile.QuadPart > MaxLength))
+        Status = STATUS_INVALID_IMAGE_FORMAT;
+    if (NT_SUCCESS(Status))
+    {
+        *Length = (ULONG)Info.EndOfFile.QuadPart;
+        *Buffer = ExAllocatePoolWithTag(PagedPool, *Length, BTHUSB_TAG);
+        if (!*Buffer) Status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwReadFile(File, NULL, NULL, NULL, &IoStatus, *Buffer, *Length, NULL, NULL);
+        if (NT_SUCCESS(Status) && IoStatus.Information != *Length) Status = STATUS_END_OF_FILE;
+    }
+    ZwClose(File);
+    if (!NT_SUCCESS(Status) && *Buffer)
+    {
+        ExFreePoolWithTag(*Buffer, BTHUSB_TAG);
+        *Buffer = NULL;
+    }
+    return Status;
+}
+
 static
 NTSTATUS
 BthUsbSubmitUrbSync(
@@ -83,6 +132,7 @@ BthUsbConfigure(
     PUSBD_INTERFACE_LIST_ENTRY Interfaces;
     PUSB_CONFIGURATION_DESCRIPTOR Config;
     ULONG Returned, Index, Pipe, Count;
+    BOOLEAN Ar3012;
     NTSTATUS Status;
     PURB Urb;
 
@@ -91,6 +141,7 @@ BthUsbConfigure(
         return NT_SUCCESS(Status) ? STATUS_DEVICE_DATA_ERROR : Status;
     Dev->VendorId = DeviceDescriptor.idVendor;
     Dev->ProductId = DeviceDescriptor.idProduct;
+    Ar3012 = BthUsbIsAr3012(Dev->VendorId, Dev->ProductId, DeviceDescriptor.bcdDevice);
 
     Status = BthUsbGetDescriptor(Dev, USB_CONFIGURATION_DESCRIPTOR_TYPE, &Header, sizeof(Header), &Returned);
     if (!NT_SUCCESS(Status) || Returned < sizeof(Header) || Header.wTotalLength < sizeof(Header) ||
@@ -135,7 +186,7 @@ BthUsbConfigure(
         PUSBD_INTERFACE_INFORMATION Info = Interfaces[Index].Interface;
 
         for (Pipe = 0; Pipe < Info->NumberOfPipes; Pipe++)
-            Info->Pipes[Pipe].MaximumTransferSize = BTHUSB_ACL_READ_SIZE;
+            Info->Pipes[Pipe].MaximumTransferSize = Ar3012 ? BTHUSB_AR3012_BLOCK_SIZE : BTHUSB_ACL_READ_SIZE;
     }
 
     Status = BthUsbSubmitUrbSync(Dev, Urb);
@@ -151,6 +202,11 @@ BthUsbConfigure(
                 PUSBD_PIPE_INFORMATION Endpoint = &Info->Pipes[Pipe];
                 BOOLEAN In = USB_ENDPOINT_DIRECTION_IN(Endpoint->EndpointAddress);
 
+                if (Ar3012 && Info->InterfaceNumber == 0 && Endpoint->PipeType == UsbdPipeTypeBulk &&
+                    Endpoint->EndpointAddress == 0x02)
+                {
+                    Dev->Ar3012Pipe = Endpoint->PipeHandle;
+                }
                 if (Endpoint->PipeType == UsbdPipeTypeInterrupt && In && !Dev->EventPipe)
                 {
                     Dev->EventPipe = Endpoint->PipeHandle;
@@ -209,6 +265,8 @@ BthUsbUnconfigure(
     Dev->ConfigurationDescriptor = NULL;
     Dev->ConfigurationHandle = NULL;
     Dev->EventPipe = Dev->AclInPipe = Dev->AclOutPipe = NULL;
+    Dev->Ar3012Pipe = NULL;
+    Dev->Ar3012Reenumerating = FALSE;
 }
 
 static

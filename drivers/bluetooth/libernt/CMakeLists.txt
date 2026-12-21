@@ -31,21 +31,45 @@ endforeach()
 target_link_libraries(btha2dp btha2dp_sbc)
 add_importlibs(btha2dp portcls ntoskrnl hal)
 
-bt_driver(bthusb kmdfdriver bthusb.c intel.c usb.c)
+bt_driver(bthusb kmdfdriver ar3012.c bthusb.c intel.c usb.c)
 set(firmware "${sdk}/lib/drivers/rtkbtfw")
 target_sources(bthusb PRIVATE "${firmware}/rtkbtfw.c")
 target_include_directories(bthusb PRIVATE "${firmware}")
 add_importlibs(bthusb ntoskrnl hal usbd)
 
+set(AR3012_FIRMWARE_DIR "" CACHE PATH "Local ar3k directory containing uncompressed AR3012 DFU files")
+if(AR3012_FIRMWARE_DIR)
+    file(GLOB ar3012_images LIST_DIRECTORIES false CONFIGURE_DEPENDS
+        "${AR3012_FIRMWARE_DIR}/AthrBT_0x????????.dfu"
+        "${AR3012_FIRMWARE_DIR}/ramps_0x????????_??.dfu")
+    if(NOT ar3012_images)
+        message(FATAL_ERROR "No AR3012 DFU files in ${AR3012_FIRMWARE_DIR}")
+    endif()
+    add_cd_file(FILE ${ar3012_images} DESTINATION reactos/system32/drivers/ar3k FOR all)
+endif()
+
 bt_driver(bthmini kmdfdriver bthmini.c brb.c comport.c conn.c enum.c gatt.c le.c
-    hci.c l2cap.c radio.c rfcomm.c sdp.c sdpclient.c smp.c tdi.c)
+    hci.c l2cap.c radio.c rfcomm.c sdp.c sdpclient.c smp.c tdi.c vdp.c)
 set(rsna "${sdk}/lib/drivers/rsna_supplicant")
 target_sources(bthmini PRIVATE sddl.c "${rsna}/rsna_p256.c"
     "${rsna}/rsna_aes.c" "${rsna}/rsna_cmac.c")
 target_include_directories(bthmini PRIVATE "${rsna}")
 add_importlibs(bthmini ntoskrnl hal cng)
 
-foreach(inf "${bt}/btha2dp/btha2dp.inf" "${CMAKE_CURRENT_SOURCE_DIR}/bth.inf")
+bt_driver(bthpan kernelmodedriver bthpan.c)
+target_compile_definitions(bthpan PRIVATE NDIS50_MINIPORT NDIS_MINIPORT_DRIVER NDIS_LEGACY_MINIPORT=1
+    _WIN32_WINNT=0x603 NTDDI_VERSION=0x06030000)
+add_importlibs(bthpan ndis ntoskrnl hal)
+
+set(profile_infs "${bt}/btha2dp/btha2dp.inf" "${bt}/bthpan/bthpan.inf" "${CMAKE_CURRENT_SOURCE_DIR}/bth.inf")
+foreach(profile hidbth hidbthle hidavrcp)
+    bt_driver(${profile} kernelmodedriver ${profile}.c)
+    target_compile_definitions(${profile} PRIVATE _WIN32_WINNT=0x603 NTDDI_VERSION=0x06030000)
+    add_importlibs(${profile} hidclass ntoskrnl hal)
+    list(APPEND profile_infs "${bt}/${profile}/${profile}.inf")
+endforeach()
+
+foreach(inf IN LISTS profile_infs)
     get_filename_component(name "${inf}" NAME)
     utf16le_convert("${inf}" "${CMAKE_CURRENT_BINARY_DIR}/${name}")
     list(APPEND bt_infs "${CMAKE_CURRENT_BINARY_DIR}/${name}")

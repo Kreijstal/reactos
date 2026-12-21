@@ -93,6 +93,9 @@ typedef struct _BTHMINI_GATT_READ_VALUE
     BTH_LE_UUID Uuid;
     USHORT Handle;
     ULONG FromDevice : 1;
+    ULONG FromCache : 1;
+    ULONG Encrypted : 1;
+    ULONG Authenticated : 1;
     ULONG Size;
     UCHAR Buffer[ANYSIZE_ARRAY];
 } BTHMINI_GATT_READ_VALUE, *PBTHMINI_GATT_READ_VALUE;
@@ -186,6 +189,8 @@ typedef struct _BTHMINI_GATT_READ_VALUE
 #define L2CAP_PSM_RFCOMM                0x0003
 #define L2CAP_DEFAULT_MTU               672
 #define L2CAP_LOCAL_MTU                 1013
+#define L2CAP_PSM_BNEP                  0x000f
+#define L2CAP_RECEIVE_MTU(psm)          ((psm) == L2CAP_PSM_BNEP ? 1691 : L2CAP_LOCAL_MTU)
 #define L2CAP_MAX_FRAME                 0xFFFF
 
 #define LMP_FEATURE(Features, Byte, Bit)    (((Features) >> ((Byte) * 8 + (Bit))) & 1)
@@ -567,11 +572,14 @@ struct _BTHMINI_DEVICE
     volatile BOOLEAN AuthForwarding;
 
     LIST_ENTRY Channels;
+    struct _BTHMINI_VIDEO *Video;
     LIST_ENTRY Sessions;
     LIST_ENTRY RfcommServers;
     LIST_ENTRY ComPorts;
     LIST_ENTRY AclQueue;
     LIST_ENTRY LeAclQueue;
+    ULONG AclQueued;
+    ULONG LeAclQueued;
     USHORT LeCredits;
     USHORT NextCid;
     UCHAR SignalId;
@@ -657,6 +665,10 @@ PBTHMINI_REMOTE
 BthRadioGetRemote(
     _In_ PBTHMINI_DEVICE Dev,
     _In_ BTH_ADDR Address);
+
+NTSTATUS BthVideoControl(PBTHMINI_DEVICE Dev, WDFREQUEST Request, PULONG_PTR Information);
+VOID BthVideoTick(PBTHMINI_DEVICE Dev);
+VOID BthVideoFileClosed(PBTHMINI_DEVICE Dev, WDFFILEOBJECT FileObject);
 
 VOID
 BthRadioFileClosed(
@@ -1010,6 +1022,11 @@ BthRfcommTick(
 ULONG
 BthComProcess(
     _In_ PBTHMINI_DEVICE Dev);
+
+NTSTATUS
+BthComResolveService(
+    _In_ PBTHMINI_DEVICE Dev,
+    _In_ WDFREQUEST Request);
 
 NTSTATUS
 BthComSetIncoming(

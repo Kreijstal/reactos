@@ -24,6 +24,7 @@
 #define BTHUSB_MAX_QUEUED_PACKETS   64
 #define BTHUSB_COMMAND_TIMEOUT_MS   3000
 #define BTHUSB_MAX_READ_FAILURES    8
+#define BTHUSB_AR3012_BLOCK_SIZE    4096
 
 #define BTHUSB_PDO_COMPATIBLE_ID    L"MS_BTHX_BTHMINI"
 
@@ -80,6 +81,8 @@ typedef struct _BTHUSB_DEVICE
     USBD_PIPE_HANDLE EventPipe;
     USBD_PIPE_HANDLE AclInPipe;
     USBD_PIPE_HANDLE AclOutPipe;
+    USBD_PIPE_HANDLE Ar3012Pipe;
+    BOOLEAN Ar3012Reenumerating;
     ULONG EventPacketSize;
 
     BTHUSB_READ Reads[BthUsbRxKinds][BTHUSB_READS_PER_PIPE];
@@ -120,6 +123,23 @@ BthUsbConfigure(
 
 VOID
 BthUsbUnconfigure(
+    _In_ PBTHUSB_DEVICE Dev);
+
+NTSTATUS
+BthUsbReadFirmware(
+    _In_ PCWSTR Name,
+    _In_ ULONG MaxLength,
+    _Out_ PUCHAR *Buffer,
+    _Out_ PULONG Length);
+
+BOOLEAN
+BthUsbIsAr3012(
+    _In_ USHORT Vendor,
+    _In_ USHORT Product,
+    _In_ USHORT Revision);
+
+NTSTATUS
+BthUsbAr3012Initialize(
     _In_ PBTHUSB_DEVICE Dev);
 
 NTSTATUS

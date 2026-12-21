@@ -23,6 +23,9 @@ extern "C" {
 
 typedef struct _A2DP_CONTEXT A2DP_CONTEXT, *PA2DP_CONTEXT;
 
+ULONGLONG
+A2dpGetAddress(_In_ PA2DP_CONTEXT Context);
+
 NTSTATUS
 A2dpCreate(
     _In_ PDEVICE_OBJECT PhysicalDevice,

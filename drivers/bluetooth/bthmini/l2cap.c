@@ -75,6 +75,7 @@ BthAclKick(
         USHORT Handle = BthGet16(Packet->Data) & 0x0FFF;
         PBTHMINI_REMOTE Remote = BthRadioFindHandle(Dev, Handle);
 
+        Dev->AclQueued--;
         if (Remote && NT_SUCCESS(BthMiniSendPacket(Dev, HciPacketAclData, Packet->Data, Packet->Length)))
         {
             Dev->AclCredits--;
@@ -87,6 +88,7 @@ BthAclKick(
         PBTHMINI_ACL_PACKET Packet = CONTAINING_RECORD(RemoveHeadList(&Dev->LeAclQueue), BTHMINI_ACL_PACKET, Link);
         PBTHMINI_REMOTE Remote = BthLeFindHandle(Dev, BthGet16(Packet->Data) & 0x0FFF);
 
+        Dev->LeAclQueued--;
         if (Remote && NT_SUCCESS(BthMiniSendPacket(Dev, HciPacketAclData, Packet->Data, Packet->Length)))
         {
             if (Dev->LePackets)
@@ -110,9 +112,20 @@ BthAclQueueFrame(
 {
     ULONG Offset = 0, Mtu = Le && Dev->LePackets ? Dev->LeMtu : Dev->AclMtu;
     UCHAR Start = Le ? ACL_PB_START_NON_FLUSHABLE : ACL_PB_START;
+    PLIST_ENTRY Queue = Le ? &Dev->LeAclQueue : &Dev->AclQueue;
+    PULONG Queued = Le ? &Dev->LeAclQueued : &Dev->AclQueued;
+    ULONG Fragments;
+    LIST_ENTRY Pending;
 
     if (!Mtu)
         return STATUS_INVALID_DEVICE_STATE;
+    /* A stalled controller can stop returning credits while PAN and
+     * audio writers keep submitting data. Bound nonpaged allocations
+     * and enqueue a complete L2CAP frame or none of its fragments. */
+    Fragments = (Length + Mtu - 1) / Mtu;
+    if (*Queued + Fragments > 512)
+        return STATUS_DEVICE_BUSY;
+    InitializeListHead(&Pending);
     while (Offset < Length)
     {
         ULONG Chunk = min(Length - Offset, Mtu);
@@ -120,14 +133,24 @@ BthAclQueueFrame(
 
         Packet = ExAllocatePoolWithTag(NonPagedPool, FIELD_OFFSET(BTHMINI_ACL_PACKET, Data[4 + Chunk]), BTHMINI_TAG);
         if (!Packet)
+        {
+            while (!IsListEmpty(&Pending))
+                ExFreePoolWithTag(CONTAINING_RECORD(RemoveHeadList(&Pending), BTHMINI_ACL_PACKET, Link), BTHMINI_TAG);
             return STATUS_INSUFFICIENT_RESOURCES;
+        }
         BthPut16(Packet->Data, (USHORT)(Handle | ((Offset ? ACL_PB_CONTINUING : Start) << 12)));
         BthPut16(Packet->Data + 2, (USHORT)Chunk);
         RtlCopyMemory(Packet->Data + 4, Frame + Offset, Chunk);
         Packet->Length = 4 + Chunk;
-        InsertTailList(Le ? &Dev->LeAclQueue : &Dev->AclQueue, &Packet->Link);
+        InsertTailList(&Pending, &Packet->Link);
         Offset += Chunk;
     }
+    while (!IsListEmpty(&Pending))
+    {
+        PLIST_ENTRY Entry = RemoveHeadList(&Pending);
+        InsertTailList(Queue, Entry);
+    }
+    *Queued += Fragments;
     BthAclKick(Dev);
     return STATUS_SUCCESS;
 }
@@ -286,7 +309,7 @@ BthL2capSendConfiguration(
     BthPut16(Request + 2, 0);
     Request[4] = L2CAP_OPTION_MTU;
     Request[5] = 2;
-    BthPut16(Request + 6, L2CAP_LOCAL_MTU);
+    BthPut16(Request + 6, L2CAP_RECEIVE_MTU(Channel->Psm));
     Channel->Deadline = BthNowMs() + L2CAP_SIGNAL_TIMEOUT_MS;
     BthL2capSignal(Dev, Channel->Remote, L2CAP_CONFIGURATION_REQUEST, Channel->Identifier, Request, sizeof(Request));
 }
@@ -300,6 +323,7 @@ BthL2capConfigured(
     if (Channel->State != BthChannelConfig || !Channel->LocalConfigured || !Channel->RemoteConfigured)
         return;
     Channel->State = BthChannelOpen;
+    Channel->Deadline = 0;
     DPRINT("BTHMINI: L2CAP PSM 0x%04x open, CID 0x%04x -> 0x%04x, MTU %u\n",
             Channel->Psm, Channel->LocalCid, Channel->RemoteCid, Channel->RemoteMtu);
     if (Channel->Callbacks->Opened)
@@ -846,6 +870,7 @@ BthL2capLeLinkDown(
         Next = Entry->Flink;
         if ((BthGet16(Packet->Data) & 0x0FFF) == Remote->LeHandle)
         {
+            Dev->LeAclQueued--;
             RemoveEntryList(&Packet->Link);
             ExFreePoolWithTag(Packet, BTHMINI_TAG);
         }
@@ -991,6 +1016,7 @@ BthL2capLinkChanged(
             Next = Entry->Flink;
             if ((BthGet16(Packet->Data) & 0x0FFF) == Remote->Handle)
             {
+                Dev->AclQueued--;
                 RemoveEntryList(&Packet->Link);
                 ExFreePoolWithTag(Packet, BTHMINI_TAG);
             }
@@ -1013,7 +1039,7 @@ BthL2capTick(
         PBTHMINI_CHANNEL Channel = CONTAINING_RECORD(Entry, BTHMINI_CHANNEL, Link);
 
         Entry = Entry->Flink;
-        if (Channel->State != BthChannelOpen && Now >= Channel->Deadline)
+        if ((Channel->State != BthChannelOpen || Channel->Deadline) && Now >= Channel->Deadline)
         {
             DPRINT1("BTHMINI: L2CAP PSM 0x%04x timed out in state %u\n", Channel->Psm, Channel->State);
             if (Channel->State == BthChannelWaitSecurity || Channel->State == BthChannelWaitAccept)
@@ -1035,6 +1061,7 @@ BthL2capFlush(
         ExFreePoolWithTag(CONTAINING_RECORD(RemoveHeadList(&Dev->AclQueue), BTHMINI_ACL_PACKET, Link), BTHMINI_TAG);
     while (!IsListEmpty(&Dev->LeAclQueue))
         ExFreePoolWithTag(CONTAINING_RECORD(RemoveHeadList(&Dev->LeAclQueue), BTHMINI_ACL_PACKET, Link), BTHMINI_TAG);
+    Dev->AclQueued = Dev->LeAclQueued = 0;
     for (Entry = Dev->Remotes.Flink; Entry != &Dev->Remotes; Entry = Entry->Flink)
     {
         PBTHMINI_REMOTE Remote = CONTAINING_RECORD(Entry, BTHMINI_REMOTE, Link);

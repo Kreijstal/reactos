@@ -729,7 +729,7 @@ BthComFind(
     {
         PBTHMINI_COMPORT Port = CONTAINING_RECORD(Entry, BTHMINI_COMPORT, Link);
 
-        if (Port->Address == Address && Port->ServerChannel == ServerChannel)
+        if (!Port->Incoming && !Port->Removed && Port->Address == Address && Port->ServerChannel == ServerChannel)
             return Port;
     }
     return NULL;
@@ -885,18 +885,27 @@ NTSTATUS
 BthComCreatePort(
     _In_ PBTHMINI_DEVICE Dev,
     _In_ PBTHMINI_REMOTE Remote,
-    _In_ UCHAR ServerChannel)
+    _In_ UCHAR ServerChannel,
+    _Out_ PULONG Number)
 {
     PBTHMINI_COMPORT Port;
     NTSTATUS Status;
 
-    if (BthComFind(Dev, Remote->Address, ServerChannel))
-        return STATUS_SUCCESS;
-    Status = BthComCreateObject(Dev, Remote->Address, ServerChannel, FALSE, 0, &Port);
-    if (NT_SUCCESS(Status))
+    if (!ServerChannel || ServerChannel > 30)
+        return STATUS_INVALID_NETWORK_RESPONSE;
+    if (!(Remote->Flags & BDIF_PAIRED))
+        return STATUS_ACCESS_DENIED;
+    Port = BthComFind(Dev, Remote->Address, ServerChannel);
+    if (!Port)
+    {
+        Status = BthComCreateObject(Dev, Remote->Address, ServerChannel, FALSE, 0, &Port);
+        if (!NT_SUCCESS(Status))
+            return Status;
         DPRINT("BTHMINI: COM%lu is the serial port of %012I64x channel %u\n", Port->PortNumber, Remote->Address,
                 ServerChannel);
-    return Status;
+    }
+    *Number = Port->PortNumber;
+    return STATUS_SUCCESS;
 }
 
 static const BTHMINI_DLC_CALLBACKS BthComDetachedCallbacks = { NULL, NULL, NULL, NULL };
@@ -1057,16 +1066,49 @@ BthComSdpDone(
     _In_ NTSTATUS Status,
     _In_ UCHAR RfcommChannel)
 {
-    UNREFERENCED_PARAMETER(Context);
-    if (!NT_SUCCESS(Status))
+    WDFREQUEST Request = Context;
+    ULONG Number;
+    PULONG Output;
+
+    if (NT_SUCCESS(Status))
+        Status = BthComCreatePort(Dev, Remote, RfcommChannel, &Number);
+    if (Request)
     {
-        if (Status != STATUS_NOT_FOUND)
-            DPRINT1("BTHMINI: serial port service lookup on %012I64x failed 0x%08lx\n", Remote->Address, Status);
-        return;
+        if (NT_SUCCESS(Status))
+        {
+            Status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*Output), (PVOID *)&Output, NULL);
+            if (NT_SUCCESS(Status))
+                *Output = Number;
+        }
+        WdfRequestCompleteWithInformation(Request, Status, NT_SUCCESS(Status) ? sizeof(Number) : 0);
     }
-    Status = BthComCreatePort(Dev, Remote, RfcommChannel);
-    if (!NT_SUCCESS(Status))
+    else if (!NT_SUCCESS(Status) && Status != STATUS_NOT_FOUND)
         DPRINT1("BTHMINI: serial port for %012I64x not created 0x%08lx\n", Remote->Address, Status);
+}
+
+NTSTATUS
+BthComResolveService(
+    _In_ PBTHMINI_DEVICE Dev,
+    _In_ WDFREQUEST Request)
+{
+    PBTHMINI_RFCOMM_SERVICE Service;
+    PBTHMINI_REMOTE Remote;
+    PVOID Output;
+    NTSTATUS Status;
+
+    Status = WdfRequestRetrieveInputBuffer(Request, sizeof(*Service), (PVOID *)&Service, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = WdfRequestRetrieveOutputBuffer(Request, sizeof(ULONG), &Output, NULL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (!Service->ServiceClass || !Service->Address || (Service->Address >> 48))
+        return STATUS_INVALID_PARAMETER;
+    Remote = BthRadioFindRemote(Dev, Service->Address);
+    if (!Remote || !(Remote->Flags & BDIF_PAIRED))
+        return STATUS_DEVICE_NOT_CONNECTED;
+    Status = BthSdpQueryRfcommChannel(Dev, Remote, Service->ServiceClass, BthComSdpDone, Request);
+    return NT_SUCCESS(Status) ? STATUS_PENDING : Status;
 }
 
 VOID

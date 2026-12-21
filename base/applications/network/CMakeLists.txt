@@ -1,5 +1,8 @@
 
 add_subdirectory(arp)
+if(BLUETOOTH)
+    add_subdirectory(btprofile)
+endif()
 add_subdirectory(dwnl)
 add_subdirectory(finger)
 add_subdirectory(ftp)

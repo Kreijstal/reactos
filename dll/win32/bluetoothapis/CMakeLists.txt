@@ -1,6 +1,7 @@
-if(LIBERNT_BLUETOOTH)
+if(BLUETOOTH)
     spec2def(bluetoothapis.dll classic.spec ADD_IMPORTLIB)
-    set(SOURCE notifications.c classic/main.c classic/sdp.c classic/service.c classic/bluetoothapis.rc)
+    set(SOURCE notifications.c classic/main.c classic/gatt.c classic/gattio.c
+        classic/sdp.c classic/service.c classic/bluetoothapis.rc)
     remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
     add_definitions(-D_WIN32_WINNT=0xA00 -D__WINESRC__)
     set(bt_headers "${REACTOS_SOURCE_DIR}/drivers/bluetooth/libernt/include")
@@ -19,7 +20,7 @@ endif()
 add_library(bluetoothapis MODULE ${SOURCE}
     ${CMAKE_CURRENT_BINARY_DIR}/bluetoothapis_stubs.c
     ${CMAKE_CURRENT_BINARY_DIR}/bluetoothapis.def)
-if(LIBERNT_BLUETOOTH)
+if(BLUETOOTH)
     set_module_type(bluetoothapis win32dll)
     add_importlibs(bluetoothapis cfgmgr32 user32 advapi32)
     if(DLL_EXPORT_VERSION LESS 0x600)

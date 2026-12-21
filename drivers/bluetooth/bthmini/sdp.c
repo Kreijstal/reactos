@@ -279,6 +279,9 @@ BthSdpClientOpened(
 
     if (NT_SUCCESS(Status))
     {
+        /* Bound the whole query including continuation PDUs. A silent
+         * server must not pin the RFCOMM lookup request indefinitely. */
+        Channel->Deadline = KeQueryInterruptTime() / 10000 + 15000;
         BthSdpSendQuery(Dev, Query, NULL, 0);
         return;
     }
