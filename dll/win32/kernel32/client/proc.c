@@ -1072,17 +1072,23 @@ BasePushProcessParameters(IN ULONG ParameterFlags,
             if ((InheritHandles) ||
                 (IsConsoleHandle(Peb->ProcessParameters->StandardInput)))
             {
-                ProcessParameters->StandardInput = WOW64_CAST_FROM_HANDLE(Peb->ProcessParameters->StandardInput);
+                ProcessParameters->StandardInput = WOW64_CAST_FROM_HANDLE(
+                    InheritHandles ? Peb->ProcessParameters->StandardInput :
+                                     BasepResolvePtyHandle(Peb->ProcessParameters->StandardInput));
             }
             if ((InheritHandles) ||
                 (IsConsoleHandle(Peb->ProcessParameters->StandardOutput)))
             {
-                ProcessParameters->StandardOutput = WOW64_CAST_FROM_HANDLE(Peb->ProcessParameters->StandardOutput);
+                ProcessParameters->StandardOutput = WOW64_CAST_FROM_HANDLE(
+                    InheritHandles ? Peb->ProcessParameters->StandardOutput :
+                                     BasepResolvePtyHandle(Peb->ProcessParameters->StandardOutput));
             }
             if ((InheritHandles) ||
                 (IsConsoleHandle(Peb->ProcessParameters->StandardError)))
             {
-                ProcessParameters->StandardError = WOW64_CAST_FROM_HANDLE(Peb->ProcessParameters->StandardError);
+                ProcessParameters->StandardError = WOW64_CAST_FROM_HANDLE(
+                    InheritHandles ? Peb->ProcessParameters->StandardError :
+                                     BasepResolvePtyHandle(Peb->ProcessParameters->StandardError));
             }
         }
     }

@@ -51,18 +51,52 @@ CheckVtOutput(HANDLE Output)
     return 0;
 }
 
+/* MSYS2 transfers the helper's standard handles before joining its PTY.
+ * Round-trip them through the parent, which is outside this console. */
+static BOOL
+CheckPtyTransfer(DWORD ParentId, HANDLE Handle)
+{
+    HANDLE Parent, Remote, Local;
+    DWORD Mode, Flags;
+    BOOL Success;
+
+    Parent = OpenProcess(PROCESS_DUP_HANDLE, FALSE, ParentId);
+    if (!Parent)
+        return FALSE;
+    Success = DuplicateHandle(GetCurrentProcess(), Handle, Parent, &Remote,
+                              0, TRUE, DUPLICATE_SAME_ACCESS);
+    if (Success)
+        Success = DuplicateHandle(Parent, Remote, GetCurrentProcess(), &Local,
+                                  0, FALSE, DUPLICATE_CLOSE_SOURCE | DUPLICATE_SAME_ACCESS);
+    CloseHandle(Parent);
+    if (!Success)
+        return FALSE;
+    Success = GetHandleInformation(Local, &Flags) && !(Flags & HANDLE_FLAG_INHERIT) &&
+              GetConsoleMode(Local, &Mode);
+    return CloseHandle(Local) && Success && GetConsoleMode(Handle, &Mode);
+}
+
 static DWORD
-PtyChild(VOID)
+PtyChild(DWORD ParentId)
 {
     HANDLE Input = GetStdHandle(STD_INPUT_HANDLE), Output = GetStdHandle(STD_OUTPUT_HANDLE);
     CONSOLE_SCREEN_BUFFER_INFO Info;
-    DWORD Count, Mode, Start, Error;
+    DWORD Count, Mode, Start, Error, Clients[2];
     WCHAR Line[32];
 
     if (!GetConsoleMode(Input, &Mode) || !GetConsoleMode(Output, &Mode) ||
         !GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &Mode)) return 1;
     if (!GetConsoleScreenBufferInfo(Output, &Info) ||
         Info.dwSize.X != 80 || Info.dwSize.Y != 25) return 2;
+    /* The idle client and this child are the only candidates for a PTY
+     * handoff. Including the host makes it hold its own reference open. */
+    if (GetConsoleProcessList(Clients, 1) != 2 ||
+        GetConsoleProcessList(Clients, ARRAYSIZE(Clients)) != 2 ||
+        Clients[0] == Clients[1] ||
+        (Clients[0] != GetCurrentProcessId() && Clients[1] != GetCurrentProcessId()))
+        return 19;
+    if (!CheckPtyTransfer(ParentId, Input)) return 16;
+    if (!CheckPtyTransfer(ParentId, Output)) return 17;
     Error = CheckVtOutput(Output);
     if (Error) return Error;
     if (!WriteConsoleW(Output, L"PTY_READY\r\n", 11, &Count, NULL)) return 3;
@@ -124,7 +158,8 @@ START_TEST(PseudoConsole)
 
     if (winetest_get_mainargs(&Argv) >= 3)
     {
-        if (!strcmp(Argv[2], "child")) ExitProcess(PtyChild());
+        if (!strcmp(Argv[2], "child"))
+            ExitProcess(Argv[3] ? PtyChild(strtoul(Argv[3], NULL, 10)) : 18);
         if (!strcmp(Argv[2], "idle"))
         {
             if (!WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), L"PTY_IDLE\r\n", 10, &Written, NULL))
@@ -182,7 +217,7 @@ START_TEST(PseudoConsole)
     Success = WaitForText(Reader, "PTY_IDLE");
     ok(Success, "The idle client did not attach\n");
 
-    StringCchPrintfW(Command, ARRAYSIZE(Command), L"\"%ls\" PseudoConsole child", Path);
+    StringCchPrintfW(Command, ARRAYSIZE(Command), L"\"%ls\" PseudoConsole child %lu", Path, GetCurrentProcessId());
     Success = CreateProcessW(Path, Command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
                              NULL, NULL, &Startup.StartupInfo, &Process);
     ok(Success, "CreateProcess error %lu\n", GetLastError());

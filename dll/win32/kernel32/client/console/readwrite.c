@@ -49,7 +49,7 @@ IntReadConsole(IN HANDLE hConsoleInput,
 
     /* Set up the data to send to the Console Server */
     ReadConsoleRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    ReadConsoleRequest->InputHandle   = TO_LPC_HANDLE(hConsoleInput);
+    ReadConsoleRequest->InputHandle   = TO_LPC_CONSOLE_HANDLE(hConsoleInput);
     ReadConsoleRequest->Unicode       = bUnicode;
 
     /*
@@ -259,7 +259,7 @@ IntGetConsoleInput(IN HANDLE hConsoleInput,
 
     /* Set up the data to send to the Console Server */
     GetInputRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    GetInputRequest->InputHandle   = TO_LPC_HANDLE(hConsoleInput);
+    GetInputRequest->InputHandle   = TO_LPC_CONSOLE_HANDLE(hConsoleInput);
     GetInputRequest->NumRecords    = nLength;
     GetInputRequest->Flags         = wFlags;
     GetInputRequest->Unicode       = bUnicode;
@@ -354,7 +354,7 @@ IntReadConsoleOutput(IN HANDLE hConsoleOutput,
 
     /* Set up the data to send to the Console Server */
     ReadOutputRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    ReadOutputRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    ReadOutputRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     ReadOutputRequest->Unicode       = bUnicode;
 
     /* Update lpReadRegion */
@@ -498,7 +498,7 @@ IntReadConsoleOutputCode(IN HANDLE hConsoleOutput,
 
     /* Set up the data to send to the Console Server */
     ReadOutputCodeRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    ReadOutputCodeRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    ReadOutputCodeRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     ReadOutputCodeRequest->Coord         = dwReadCoord;
     ReadOutputCodeRequest->NumCodes      = nLength;
 
@@ -611,7 +611,7 @@ IntWriteConsole(IN HANDLE hConsoleOutput,
 
     /* Set up the data to send to the Console Server */
     WriteConsoleRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    WriteConsoleRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    WriteConsoleRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     WriteConsoleRequest->Unicode       = bUnicode;
 
     /* Those members are unused by the client, on Windows */
@@ -722,7 +722,7 @@ IntWriteConsoleInput(IN HANDLE hConsoleInput,
 
     /* Set up the data to send to the Console Server */
     WriteInputRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    WriteInputRequest->InputHandle   = TO_LPC_HANDLE(hConsoleInput);
+    WriteInputRequest->InputHandle   = TO_LPC_CONSOLE_HANDLE(hConsoleInput);
     WriteInputRequest->NumRecords    = nLength;
     WriteInputRequest->Unicode       = bUnicode;
     WriteInputRequest->AppendToEnd   = bAppendToEnd;
@@ -823,7 +823,7 @@ IntWriteConsoleOutput(IN HANDLE hConsoleOutput,
 
     /* Set up the data to send to the Console Server */
     WriteOutputRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    WriteOutputRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    WriteOutputRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     WriteOutputRequest->Unicode       = bUnicode;
 
     /* Update lpWriteRegion */
@@ -1002,7 +1002,7 @@ IntWriteConsoleOutputCode(IN HANDLE hConsoleOutput,
 
     /* Set up the data to send to the Console Server */
     WriteOutputCodeRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    WriteOutputCodeRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    WriteOutputCodeRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     WriteOutputCodeRequest->Coord         = dwWriteCoord;
     WriteOutputCodeRequest->NumCodes      = nLength;
 
@@ -1123,7 +1123,7 @@ IntFillConsoleOutputCode(IN HANDLE hConsoleOutput,
 
     /* Set up the data to send to the Console Server */
     FillOutputRequest->ConsoleHandle = TO_LPC_HANDLE(NtCurrentPeb()->ProcessParameters->ConsoleHandle);
-    FillOutputRequest->OutputHandle  = TO_LPC_HANDLE(hConsoleOutput);
+    FillOutputRequest->OutputHandle  = TO_LPC_CONSOLE_HANDLE(hConsoleOutput);
     FillOutputRequest->WriteCoord    = dwWriteCoord;
     FillOutputRequest->CodeType = CodeType;
     FillOutputRequest->Code     = Code;

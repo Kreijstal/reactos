@@ -17,6 +17,56 @@ typedef struct _BASE_PSEUDO_CONSOLE
     HANDLE Process;
 } BASE_PSEUDO_CONSOLE;
 
+/* The three standard handles in a newly attached console are private
+ * CSRSS table indices. A PTY owner (e.g. MSYS2) can duplicate them from
+ * a helper before attaching, then let that helper exit. Give each slot
+ * its own inheritable reference to the shared input event, so the object
+ * manager enforces PROCESS_DUP_HANDLE and manages the copies' lifetimes. */
+BOOL
+BasepInitPtyHandles(VOID)
+{
+    PRTL_USER_PROCESS_PARAMETERS Params = NtCurrentPeb()->ProcessParameters;
+    HANDLE Slots[] = {Params->StandardInput, Params->StandardOutput, Params->StandardError};
+    HANDLE Events[ARRAYSIZE(Slots)];
+    NTSTATUS Status;
+    ULONG i;
+
+    for (i = 0; i < ARRAYSIZE(Slots); ++i)
+    {
+        if (!IsConsoleHandle(Slots[i]) || (ULONG_PTR)Slots[i] > BASE_PTY_SLOT_MASK)
+            goto Fail;
+        Status = NtDuplicateObject(NtCurrentProcess(), GetConsoleInputWaitHandle(),
+                                   NtCurrentProcess(), &Events[i], SYNCHRONIZE, OBJ_INHERIT, 0);
+        if (!NT_SUCCESS(Status))
+            goto Fail;
+        if ((ULONG_PTR)Events[i] > (BASE_PTY_EVENT_MASK >> 2))
+        {
+            NtClose(Events[i]);
+            goto Fail;
+        }
+    }
+    Params->StandardInput = BasepPtyHandle(Events[0], Slots[0]);
+    Params->StandardOutput = BasepPtyHandle(Events[1], Slots[1]);
+    Params->StandardError = BasepPtyHandle(Events[2], Slots[2]);
+    return TRUE;
+
+Fail:
+    while (i) NtClose(Events[--i]);
+    return FALSE;
+}
+
+/* Only resolve a transferred slot in the console that created it. The
+ * event remains unique across detach, reattach and console ID reuse. */
+HANDLE
+BasepResolvePtyHandle(HANDLE Handle)
+{
+    if (!BasepIsPtyHandle(Handle))
+        return Handle;
+    if (!NT_SUCCESS(NtCompareObjects(BasepPtyEvent(Handle), GetConsoleInputWaitHandle())))
+        return INVALID_HANDLE_VALUE;
+    return ULongToHandle(HandleToULong(Handle) & BASE_PTY_SLOT_MASK);
+}
+
 static BOOL
 ValidPtySize(COORD Size)
 {
@@ -166,7 +216,7 @@ CreatePseudoConsole(COORD Size, HANDLE Input, HANDLE Output, DWORD Flags, PVOID 
     }
 
     Startup.StartupInfo.cb = sizeof(Startup);
-    Startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    Startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW | PTY_HOST_STARTUP_FLAG;
     Startup.StartupInfo.hStdInput = Inherited[1];
     Startup.StartupInfo.hStdOutput = Startup.StartupInfo.hStdError = Inherited[2];
     Startup.StartupInfo.wShowWindow = SW_HIDE;
