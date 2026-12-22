@@ -37,6 +37,7 @@ PERESOURCE gpDeviceInfoListMutex = NULL;
 
 static DWORD gNumberOfKeyboards = 0;
 static DWORD LastInputTick = 0;
+static BOOL gbMonitorOff = FALSE;
 static PKEVENT gDeviceListChangedEvent;
 
 /* FUNCTIONS *****************************************************************/
@@ -64,6 +65,44 @@ IntLastInputTick(BOOL bUpdate)
         }
     }
     return LastInputTick;
+}
+
+/*
+ * IntSetMonitorPower
+ *
+ * Asks the driver of every display to turn its monitor on or off. A driver
+ * without power management just refuses. The user lock serializes the callers.
+ */
+VOID FASTCALL
+IntSetMonitorPower(_In_ BOOL bOn)
+{
+    VIDEO_POWER_MANAGEMENT Power;
+    DWORD cbReturned;
+    ULONG i;
+
+    ASSERT(UserIsEnteredExclusive());
+
+    if (gbMonitorOff == !bOn || !gpmdev)
+        return;
+
+    for (i = 0; i < gpmdev->cDev; i++)
+    {
+        PPDEVOBJ ppdev = gpmdev->dev[i].ppdev;
+
+        if (!ppdev->pGraphicsDevice || !ppdev->pGraphicsDevice->DeviceObject)
+            continue;
+        RtlZeroMemory(&Power, sizeof(Power));
+        Power.Length = sizeof(Power);
+        Power.PowerState = bOn ? VideoPowerOn : VideoPowerOff;
+        if (EngDeviceIoControl((HANDLE)ppdev->pGraphicsDevice->DeviceObject,
+                               IOCTL_VIDEO_SET_POWER_MANAGEMENT,
+                               &Power, sizeof(Power), NULL, 0, &cbReturned) != ERROR_SUCCESS)
+        {
+            TRACE("Display %lu has no power management\n", i);
+        }
+    }
+
+    gbMonitorOff = !bOn;
 }
 
 /*
@@ -281,6 +320,7 @@ RITReadApc(
 
             /* Process data */
             UserEnterExclusive();
+            IntSetMonitorPower(TRUE);
             UserProcessKeyboardInput(DeviceInfo, &DeviceInfo->Keyboard.Data);
             UserLeave();
         }
@@ -293,6 +333,7 @@ RITReadApc(
 
             /* Process data */
             UserEnterExclusive();
+            IntSetMonitorPower(TRUE);
             UserProcessMouseInput(DeviceInfo, &DeviceInfo->Mouse.Data);
             UserLeave();
         }

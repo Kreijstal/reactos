@@ -166,6 +166,11 @@ DefWndHandleSysCommand(PWND pWnd, WPARAM wParam, LPARAM lParam)
         UserPostMessage(hwndSAS, WM_LOGONNOTIFY, LN_START_SCREENSAVE, 0); // always lParam 0 == not Secure
         break;
 
+      case SC_MONITORPOWER:
+        /* -1: on, 1: low power, 2: off. Input turns the monitors on again. */
+        IntSetMonitorPower((INT)lParam < 0);
+        break;
+
       case SC_HOTKEY:
         {
            USER_REFERENCE_ENTRY Ref;

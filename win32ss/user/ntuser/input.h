@@ -90,6 +90,7 @@ BOOL FASTCALL IntBlockInput(PTHREADINFO W32Thread, BOOL BlockIt);
 NTSTATUS FASTCALL UserAttachThreadInput(PTHREADINFO,PTHREADINFO,BOOL);
 BOOL FASTCALL IsRemoveAttachThread(PTHREADINFO);
 VOID FASTCALL DoTheScreenSaver(VOID);
+VOID FASTCALL IntSetMonitorPower(_In_ BOOL bOn);
 #define ThreadHasInputAccess(W32Thread) (TRUE)
 
 /* Keyboard */
