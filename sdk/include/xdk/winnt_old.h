@@ -4961,33 +4961,6 @@ typedef struct _TP_CALLBACK_ENVIRON_V1 {
 } TP_CALLBACK_ENVIRON_V1, TP_CALLBACK_ENVIRON, *PTP_CALLBACK_ENVIRON;
 #endif /* (_WIN32_WINNT >= _WIN32_WINNT_WIN7) */
 
-#if (_WIN32_WINNT >= _WIN32_WINNT_WIN8) || defined(__REACTOS__)
-typedef enum _PROCESS_MITIGATION_POLICY
-{
-    ProcessDEPPolicy,
-    ProcessASLRPolicy,
-    ProcessDynamicCodePolicy,
-    ProcessStrictHandleCheckPolicy,
-    ProcessSystemCallDisablePolicy,
-    ProcessMitigationOptionsMask,
-    ProcessExtensionPointDisablePolicy,
-    ProcessControlFlowGuardPolicy,
-    ProcessSignaturePolicy,
-    ProcessFontDisablePolicy,
-    ProcessImageLoadPolicy,
-    ProcessSystemCallFilterPolicy,
-    ProcessPayloadRestrictionPolicy,
-    ProcessChildProcessPolicy,
-    ProcessSideChannelIsolationPolicy,
-    ProcessUserShadowStackPolicy,
-    ProcessRedirectionTrustPolicy,
-    ProcessUserPointerAuthPolicy,
-    ProcessSEHOPPolicy,
-    ProcessActivationContextTrustPolicy,
-    MaxProcessMitigationPolicy
-} PROCESS_MITIGATION_POLICY, *PPROCESS_MITIGATION_POLICY;
-#endif /* (_WIN32_WINNT >= _WIN32_WINNT_WIN8) || defined(__REACTOS__) */
-
 #ifdef __WINESRC__
 # define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #endif
