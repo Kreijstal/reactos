@@ -47,12 +47,10 @@ endif()
 if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND NOT MSVC)
     add_subdirectory(rtl8723be)
 endif()
-# iwlwifi is an NDIS 6.20 native-802.11 miniport for Intel Wireless PCIe
-# parts; same NT 6.0+ gating as e1000e.  Off by default: Phase 1a stops
-# after identifying the part and validating its firmware, so binding it
-# would only produce a failed device plus a diagnostic log.  See
-# ENABLE_IWLWIFI in sdk/cmake/config.cmake.
-if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND ENABLE_IWLWIFI)
+# iwlwifi is an NDIS 6.20 native-802.11 miniport for Intel Wireless PCIe parts;
+# same NT 6.0+ gating as e1000e.  Tested on an AX211.  Its firmware is
+# downloaded by boot/bootdata/packages/CMakeLists.txt.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536)
     add_subdirectory(iwlwifi)
 endif()
 # vwifi fabricates scan results and must never appear as detected hardware.

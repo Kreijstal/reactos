@@ -62,22 +62,29 @@ endif()
 # therefore not an optional extra - without it the NIC does nothing at all.
 #
 # Fetched from linux-firmware at configure time and pinned by SHA-256,
-# exactly like DOWNLOAD_WINE_GECKO above.  Nothing is committed to this
+# like the Gecko MSI above.  Nothing is committed to this
 # tree.  Intel's linux-firmware licence permits verbatim binary
 # redistribution, so shipping what we download is fine; pinning the hash
 # is what makes the download reproducible rather than "whatever is on the
 # server today".
 #
 # NOTE ON THE PATH: linux-firmware moved these blobs out of the repository
-# root into intel/iwlwifi/ - the old root-level URLs now 404.
+# root into intel/iwlwifi/ - the old root-level URLs now 404.  The URL names
+# a release: on main, Intel replaces blobs under the same name.
+#
+# A blob that cannot be downloaded is left out with a warning: only the parts
+# that need it do not start.
 #
 # One .ucode per (MAC, RF) pair at the newest API revision this driver
 # claims in hw/devices.c, plus a .pnvm for every part flagged
 # IWL_CFG_NEEDS_PNVM.  iwlwifi walks DOWN from UcodeApiMax, so a
 # missing newest blob is not fatal as long as an older one is present.
-if(DOWNLOAD_IWLWIFI_UCODE)
+# The drivers are added after this directory; this is the condition of
+# drivers/network/dd/CMakeLists.txt.
+math(EXPR _iwlwifi_nt "${REACTOS_TARGET_NT}")
+if(_iwlwifi_nt GREATER_EQUAL 1536)
     set(_iwlwifi_base
-        "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/intel/iwlwifi")
+        "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20260916/intel/iwlwifi")
     set(_iwlwifi_dir "${CMAKE_CURRENT_BINARY_DIR}/downloads/iwlwifi")
 
     # filename|sha256 - "|" and not ";", because CMake would flatten a
@@ -116,21 +123,26 @@ if(DOWNLOAD_IWLWIFI_UCODE)
         string(REGEX MATCH "[^|]+$"  _iwlwifi_sha  "${_iwlwifi_entry}")
         set(_iwlwifi_path "${_iwlwifi_dir}/${_iwlwifi_name}")
 
-        if(NOT EXISTS "${_iwlwifi_path}")
+        set(_iwlwifi_have "")
+        if(EXISTS "${_iwlwifi_path}")
+            file(SHA256 "${_iwlwifi_path}" _iwlwifi_have)
+        endif()
+        if(NOT _iwlwifi_have STREQUAL _iwlwifi_sha)
             message(STATUS "Downloading Intel Wireless firmware ${_iwlwifi_name}")
+            # EXPECTED_HASH would make a failed download a configure error.
             file(DOWNLOAD
                 "${_iwlwifi_base}/${_iwlwifi_name}"
                 "${_iwlwifi_path}"
-                EXPECTED_HASH SHA256=${_iwlwifi_sha}
-                TLS_VERIFY ON
-                SHOW_PROGRESS)
-        else()
-            file(SHA256 "${_iwlwifi_path}" _iwlwifi_cached_sha)
-            if(NOT _iwlwifi_cached_sha STREQUAL "${_iwlwifi_sha}")
-                message(FATAL_ERROR
-                    "Cached ${_iwlwifi_name} has an unexpected SHA-256. "
-                    "Delete ${_iwlwifi_path} and re-configure.")
-            endif()
+                TIMEOUT 120
+                STATUS _iwlwifi_status
+                TLS_VERIFY ON)
+            file(SHA256 "${_iwlwifi_path}" _iwlwifi_have)
+        endif()
+        if(NOT _iwlwifi_have STREQUAL _iwlwifi_sha)
+            file(REMOVE "${_iwlwifi_path}")
+            message(WARNING "The image has no ${_iwlwifi_name}: the download failed "
+                            "or is not the pinned file (${_iwlwifi_status})")
+            continue()
         endif()
 
         # Into reactos.cab, so the blob reaches an installed system and not
@@ -141,12 +153,6 @@ if(DOWNLOAD_IWLWIFI_UCODE)
                     DESTINATION "reactos/system32/drivers"
                     FOR all)
     endforeach()
-
-    if(NOT ENABLE_IWLWIFI)
-        message(STATUS
-            "DOWNLOAD_IWLWIFI_UCODE is on but ENABLE_IWLWIFI is off: "
-            "the firmware will be packaged with no driver to consume it.")
-    endif()
 endif()
 
 # Wine Gecko belongs to the mshtml group: an image without MSHTML does not

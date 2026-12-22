@@ -129,20 +129,6 @@ option(ENABLE_VWIFI_TEST_ADAPTER
        "Build and package the software-only virtual Wi-Fi test adapter"
        OFF)
 
-# The AX211 path has a functional Native Wi-Fi data path, but the wider PCI-ID
-# table has not been validated on equivalent hardware.  Keep the driver an
-# explicit opt-in until that coverage is broad enough for release images.
-option(ENABLE_IWLWIFI
-       "Build and package the Intel Wireless (iwlwifi) miniport"
-       OFF)
-
-# The firmware blobs are ~15 MiB and are fetched from linux-firmware at
-# configure time, pinned by SHA-256, the same way DOWNLOAD_WINE_GECKO
-# fetches the Gecko MSI.  Nothing is committed to this tree.
-option(DOWNLOAD_IWLWIFI_UCODE
-       "Download and package the pinned Intel Wireless firmware blobs"
-       OFF)
-
 # rospoke is a bring-up instrument, not a component of the OS.  It maps any
 # physical address, allocates DMA buffers and reads/writes PCI config space on
 # behalf of whoever can open its device -- that is unrestricted kernel access
