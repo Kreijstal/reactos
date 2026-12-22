@@ -12,6 +12,7 @@ list(APPEND SOURCE
     SetupDiCreateDeviceInfo.c
     SetupDiDeviceProperty.c
     SetupDiInstallClassExA.c
+    SetupDiInstallDevice.c
     SetupDiGetActualModelsSection.c
     SetupInstallServicesFromInfSectionEx.c
     ServiceStartDelete.c
