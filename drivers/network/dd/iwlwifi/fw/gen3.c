@@ -1196,9 +1196,11 @@ IwlSwitchToDataQueue(_In_ PIWL_ADAPTER Adapter)
     return TRUE;
 }
 
+/* The frame is at Frame, or in NetBuffer */
 BOOLEAN
 IwlTransmitFrame(_In_ PIWL_ADAPTER Adapter,
-                 _In_reads_bytes_(FrameLength) const UCHAR *Frame,
+                 _In_reads_bytes_opt_(FrameLength) const UCHAR *Frame,
+                 _In_opt_ PNET_BUFFER NetBuffer,
                  _In_ USHORT FrameLength,
                  _In_ BOOLEAN Encrypt,
                  _Out_opt_ PUSHORT RxBefore)
@@ -1246,7 +1248,16 @@ IwlTransmitFrame(_In_ PIWL_ADAPTER Adapter,
     /* Header length is encoded in 16-bit words at bit 8.  Linux emits
      * 0x0c00 for every ordinary 24-byte management header. */
     Tx->OffloadAssist = (24 / 2) << 8;
-    NdisMoveMemory(Tx + 1, Frame, FrameLength);
+    /* Copies only what is not in one piece */
+    if (NetBuffer != NULL)
+        Frame = NdisGetDataBuffer(NetBuffer, FrameLength, Tx + 1, 1, 0);
+    if (Frame == NULL)
+    {
+        NdisReleaseSpinLock(&Adapter->TxLock);
+        return FALSE;
+    }
+    if (Frame != (const UCHAR *)(Tx + 1))
+        NdisMoveMemory(Tx + 1, Frame, FrameLength);
 
     NdisMoveMemory(First, Data, 20);
     /* Linux's gen2 transport makes TB2 contain the remainder of TX_CMD plus
@@ -1292,7 +1303,7 @@ IwlTransmitAuthentication(_In_ PIWL_ADAPTER Adapter, _In_ PIWL_BSS Bss,
     NdisMoveMemory(Auth.Bssid, Bss->Bssid, 6);
     Auth.Algorithm = 0;
     Auth.Transaction = 1;
-    Sent = IwlTransmitFrame(Adapter, (const UCHAR *)&Auth,
+    Sent = IwlTransmitFrame(Adapter, (const UCHAR *)&Auth, NULL,
                             sizeof(Auth), FALSE, RxBefore);
     if (Sent)
         DPRINT1("iwlwifi: transmitted open-auth request on queue %u\n",
@@ -1334,7 +1345,7 @@ IwlTransmitAssociationRequest(_In_ PIWL_ADAPTER Adapter, _In_ PIWL_BSS Bss,
         Ie += Length;
     }
     FrameLength = (USHORT)(Cursor - Frame);
-    if (!IwlTransmitFrame(Adapter, Frame, FrameLength, FALSE, RxBefore))
+    if (!IwlTransmitFrame(Adapter, Frame, NULL, FrameLength, FALSE, RxBefore))
         return FALSE;
     DPRINT1("iwlwifi: transmitted association request (%u bytes) on "
             "queue %u\n", FrameLength, Adapter->TxQueueId);
