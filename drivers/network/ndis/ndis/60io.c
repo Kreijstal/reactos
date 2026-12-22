@@ -271,8 +271,8 @@ NdisMDeregisterScatterGatherDma(
  *  NDIS wrappers over BUS_INTERFACE_STANDARD. The miniport could also
  *  do its own IRP_MN_QUERY_INTERFACE dance, but these helpers are the
  *  idiomatic way to read/write PCI config space from an NDIS 6 driver.
- *  We query the bus interface lazily on first use and cache it on the
- *  adapter extension.
+ *  We query the bus interface lazily on first use and keep it in the
+ *  adapter extension: it accesses the one device it was queried from.
  * ============================================================================ */
 
 static BUS_INTERFACE_STANDARD*
@@ -284,19 +284,14 @@ Ndis6IoGetBusInterface(
     PIRP            Irp;
     PIO_STACK_LOCATION Stack;
     NTSTATUS        Status;
-    static BUS_INTERFACE_STANDARD CachedBusInterface;
-    static BOOLEAN                CachedValid = FALSE;
-
-    /* Simple per-adapter cache. For multi-adapter workloads the cache
-     * would need to move onto Ext — this is a static for now because
-     * the e1000e-only test path has a single adapter. */
-    if (CachedValid)
-        return &CachedBusInterface;
 
     if (Ext == NULL || Ext->PhysicalDeviceObject == NULL)
         return NULL;
 
-    RtlZeroMemory(&CachedBusInterface, sizeof(CachedBusInterface));
+    if (Ext->BusInterfaceValid)
+        return &Ext->BusInterface;
+
+    RtlZeroMemory(&Ext->BusInterface, sizeof(Ext->BusInterface));
 
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Irp = IoBuildSynchronousFsdRequest(
@@ -312,7 +307,7 @@ Ndis6IoGetBusInterface(
     Stack->Parameters.QueryInterface.InterfaceType        = &GUID_BUS_INTERFACE_STANDARD;
     Stack->Parameters.QueryInterface.Size                 = sizeof(BUS_INTERFACE_STANDARD);
     Stack->Parameters.QueryInterface.Version              = 1;
-    Stack->Parameters.QueryInterface.Interface            = (PINTERFACE)&CachedBusInterface;
+    Stack->Parameters.QueryInterface.Interface            = (PINTERFACE)&Ext->BusInterface;
     Stack->Parameters.QueryInterface.InterfaceSpecificData = NULL;
 
     Status = IoCallDriver(Ext->PhysicalDeviceObject, Irp);
@@ -322,11 +317,11 @@ Ndis6IoGetBusInterface(
         Status = IoStatus.Status;
     }
 
-    if (!NT_SUCCESS(Status) || CachedBusInterface.GetBusData == NULL)
+    if (!NT_SUCCESS(Status) || Ext->BusInterface.GetBusData == NULL)
         return NULL;
 
-    CachedValid = TRUE;
-    return &CachedBusInterface;
+    Ext->BusInterfaceValid = TRUE;
+    return &Ext->BusInterface;
 }
 
 ULONG

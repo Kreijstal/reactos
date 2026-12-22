@@ -1228,10 +1228,15 @@ typedef struct _NDIS_MINIPORT_ADAPTER_OFFLOAD_ATTRIBUTES {
  * NdisMGetBusData Compatibility
  * ============================================================================ */
 
-#ifndef NdisMGetBusData
-#define NdisMGetBusData(Handle, WhichSpace, Offset, Buffer, Length) \
-    HalGetBusDataByOffset(PCIConfiguration, 0, 0, Buffer, Offset, Length)
-#endif
+/* ndis.sys exports it, but ndis.h does not declare it */
+ULONG
+NTAPI
+NdisMGetBusData(
+    _In_ NDIS_HANDLE NdisMiniportHandle,
+    _In_ ULONG WhichSpace,
+    _In_ ULONG Offset,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length);
 
 /* ============================================================================
  * NDIS 6.x Scatter-Gather DMA Constants
