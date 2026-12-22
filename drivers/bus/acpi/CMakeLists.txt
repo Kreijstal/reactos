@@ -205,6 +205,7 @@ list(APPEND ACPI_SOURCE
 
 add_library(acpi MODULE
     ${ACPI_SOURCE}
+    msi.c
     acpi.rc)
 
 set_module_type(acpi kernelmodedriver)

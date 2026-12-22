@@ -1108,6 +1108,24 @@ PdoAddBridgeWindows(
     return Count;
 }
 
+/* Checks if the bus, or one of the bridges above it, belongs to ACPI */
+static BOOLEAN
+PciIsBelowAcpi(
+    _In_ PDEVICE_OBJECT Fdo)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = Fdo->DeviceExtension;
+
+    while (!NT_SUCCESS(PciFdoAcquireRoutingInterface(FdoExtension)))
+    {
+        if (FdoExtension->Pdo == NULL || FdoExtension->Pdo->DriverObject != Fdo->DriverObject)
+            return FALSE;
+
+        FdoExtension = ((PPDO_DEVICE_EXTENSION)FdoExtension->Pdo->DeviceExtension)->Fdo->DeviceExtension;
+    }
+
+    return TRUE;
+}
+
 static NTSTATUS
 PdoQueryResourceRequirements(
     IN PDEVICE_OBJECT DeviceObject,
@@ -1396,6 +1414,14 @@ PdoQueryResourceRequirements(
     else if (PCI_CONFIGURATION_TYPE(&PciConfig) == PCI_CARDBUS_BRIDGE_TYPE)
     {
         /* FIXME: Add Cardbus bridge resources */
+    }
+
+    /* Only the ACPI bus gives messages their vectors, and the debugger polls */
+    if (PCI_CONFIGURATION_TYPE(&PciConfig) == PCI_DEVICE_TYPE &&
+        !DeviceExtension->PciDevice->IsDebuggingDevice &&
+        PciIsBelowAcpi(DeviceExtension->Fdo))
+    {
+        PciMsiAddRequirements(DeviceObject, &ResourceList);
     }
 
     Irp->IoStatus.Information = (ULONG_PTR)ResourceList;
@@ -2532,7 +2558,8 @@ PdoStartDevice(
                but only one is allowed and it must be the last one in the list! */
             RawPartialDesc = &RawFullDesc->PartialResourceList.PartialDescriptors[ii];
 
-            if (RawPartialDesc->Type == CmResourceTypeInterrupt)
+            if (RawPartialDesc->Type == CmResourceTypeInterrupt &&
+                !(RawPartialDesc->Flags & CM_RESOURCE_INTERRUPT_MESSAGE))
             {
                 DPRINT("Assigning IRQ %u to PCI device 0x%x on bus 0x%x\n",
                         RawPartialDesc->u.Interrupt.Vector,
@@ -2600,6 +2627,14 @@ PdoStartDevice(
     else
     {
         DBGPRINT("None\n");
+    }
+
+    if (PCI_CONFIGURATION_TYPE(&DeviceExtension->PciDevice->PciConfig) == PCI_DEVICE_TYPE &&
+        !DeviceExtension->PciDevice->IsDebuggingDevice)
+    {
+        return PciMsiStart(DeviceObject,
+                           RawResList,
+                           IrpSp->Parameters.StartDevice.AllocatedResourcesTranslated);
     }
 
     return STATUS_SUCCESS;
@@ -2785,8 +2820,11 @@ PdoFilterResourceRequirements(
         for (j = 0; j < AltList->Count; j++)
         {
             Descriptor = &AltList->Descriptors[j];
-            if (Descriptor->Type != CmResourceTypeInterrupt)
+            if (Descriptor->Type != CmResourceTypeInterrupt ||
+                (Descriptor->Flags & CM_RESOURCE_INTERRUPT_MESSAGE))
+            {
                 continue;
+            }
 
             Descriptor->ShareDisposition = CmResourceShareShared;
             Descriptor->Flags = IsLevelTriggered ? CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE
@@ -2863,6 +2901,15 @@ PdoRemoveDevice(
     DeviceExtension->PciDevice = NULL;
     ExFreePoolWithTag(Device, TAG_PCI);
     return TRUE;
+}
+
+/* A device that signals no messages keeps its configuration as it is */
+static VOID
+PdoStopMessages(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    if (((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->Messages != NULL)
+        PciMsiStop(DeviceObject);
 }
 
 /*** PUBLIC ******************************************************************/
@@ -2946,6 +2993,7 @@ PdoPnpControl(
 
         case IRP_MN_REMOVE_DEVICE:
             ((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->Started = FALSE;
+            PdoStopMessages(DeviceObject);
             if (PdoRemoveDevice(DeviceObject))
             {
                 /* The device is gone and so is its PDO */
@@ -2960,6 +3008,7 @@ PdoPnpControl(
         case IRP_MN_STOP_DEVICE:
         case IRP_MN_SURPRISE_REMOVAL:
             ((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->Started = FALSE;
+            PdoStopMessages(DeviceObject);
             Status = STATUS_SUCCESS;
             break;
 
@@ -3028,8 +3077,16 @@ PdoPowerControl(
 
     switch (IrpSp->MinorFunction)
     {
-        case IRP_MN_QUERY_POWER:
         case IRP_MN_SET_POWER:
+            if (IrpSp->Parameters.Power.Type == DevicePowerState &&
+                IrpSp->Parameters.Power.State.DeviceState == PowerDeviceD0)
+            {
+                PciMsiPowerUp(DeviceObject);
+            }
+            Status = STATUS_SUCCESS;
+            break;
+
+        case IRP_MN_QUERY_POWER:
             Status = STATUS_SUCCESS;
             break;
     }

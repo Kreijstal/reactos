@@ -1,4 +1,5 @@
 #include "precomp.h"
+#include "msi.h"
 
 #include <poclass.h>
 
@@ -913,6 +914,8 @@ DriverEntry (
     KeInitializeSpinLock(&ACPIButtonLock);
     InitializeListHead(&ACPIButtonIrpList);
     KeInitializeDpc(&ACPIButtonDpc, ACPIButtonDpcRoutine, NULL);
+
+    AcpiInitializeMessages();
 
     return STATUS_SUCCESS;
 }
