@@ -103,6 +103,9 @@ typedef struct _NDIS6_ADAPTER_EXT
 
     /* PnP devnode this adapter is bound to. */
     PDEVICE_OBJECT                  PhysicalDeviceObject;
+    /* PCI configuration of the device, queried on first use (60io.c) */
+    BUS_INTERFACE_STANDARD BusInterface;
+    BOOLEAN BusInterfaceValid;
     PDEVICE_OBJECT                  FunctionalDeviceObject;
 
     /* Hardware resources extracted from IRP_MN_START_DEVICE. */
