@@ -727,7 +727,7 @@ StorPortExtendedFunction(
     PVOID* AllocatedPoolPointer;
     PVOID PoolPointer;
 
-    DPRINT1("StorPortExtendedFunction(%d %p ...)\n",
+    DPRINT("StorPortExtendedFunction(%d %p ...)\n",
             FunctionCode, HwDeviceExtension);
 
     va_start(va, HwDeviceExtension);
@@ -875,6 +875,37 @@ StorPortExtendedFunction(
             break;
         }
 
+        case ExtFunctionAcquireMSISpinLock:
+        case ExtFunctionReleaseMSISpinLock:
+        {
+            /* Hold off the interrupt routine of a single message */
+            ULONG MessageId = va_arg(va, ULONG);
+            PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
+            PKINTERRUPT Interrupt;
+
+            if (!FdoExtension->MessageInterrupts ||
+                MessageId >= FdoExtension->MessageInfo->MessageCount)
+            {
+                Status = STOR_STATUS_INVALID_PARAMETER;
+                break;
+            }
+
+            Interrupt = FdoExtension->MessageInfo->MessageInfo[MessageId].InterruptObject;
+            if (FunctionCode == ExtFunctionAcquireMSISpinLock)
+            {
+                PULONG OldIrql = va_arg(va, PULONG);
+
+                *OldIrql = KeAcquireInterruptSpinLock(Interrupt);
+            }
+            else
+            {
+                KeReleaseInterruptSpinLock(Interrupt, (KIRQL)va_arg(va, ULONG));
+            }
+
+            Status = STOR_STATUS_SUCCESS;
+            break;
+        }
+
         case ExtFunctionGetMessageInterruptInformation:
         {
             /* Describe one of the message interrupts connected for the adapter */
@@ -909,7 +940,7 @@ StorPortExtendedFunction(
             InterruptInfo->MessageData = Entry->MessageData;
             InterruptInfo->MessageAddress = Entry->MessageAddress;
             InterruptInfo->InterruptVector = Entry->Vector;
-            InterruptInfo->InterruptLevel = FdoExtension->MessageInfo->UnifiedIrql;
+            InterruptInfo->InterruptLevel = Entry->Irql;
             InterruptInfo->InterruptMode = Entry->Mode;
 
             Status = STOR_STATUS_SUCCESS;

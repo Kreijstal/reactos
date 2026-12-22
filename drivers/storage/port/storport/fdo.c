@@ -264,6 +264,7 @@ PortFdoConnectMessageInterrupt(
 {
     IO_CONNECT_INTERRUPT_PARAMETERS Parameters;
     NTSTATUS Status;
+    ULONG Index;
 
     RtlZeroMemory(&Parameters, sizeof(Parameters));
 
@@ -295,7 +296,14 @@ PortFdoConnectMessageInterrupt(
     }
 
     DeviceExtension->MessageInterrupts = TRUE;
-    DeviceExtension->InterruptIrql = DeviceExtension->MessageInfo->UnifiedIrql;
+
+    /* The messages were not connected with a common lock, so they have no unified IRQL */
+    DeviceExtension->InterruptIrql = DISPATCH_LEVEL + 1;
+    for (Index = 0; Index < DeviceExtension->MessageInfo->MessageCount; Index++)
+    {
+        DeviceExtension->InterruptIrql = max(DeviceExtension->InterruptIrql,
+                                             DeviceExtension->MessageInfo->MessageInfo[Index].Irql);
+    }
 
     /* The synchronization helpers work on a single interrupt object */
     if (DeviceExtension->MessageInfo->MessageCount > 0)
