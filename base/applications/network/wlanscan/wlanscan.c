@@ -414,7 +414,12 @@ wmain(int argc, WCHAR *argv[])
     }
 
     if (pIfList->dwNumberOfItems == 0)
+    {
         wprintf(L"No wireless interfaces present.\n");
+        WlanFreeMemory(pIfList);
+        WlanCloseHandle(hClient, NULL);
+        return 1;
+    }
 
     for (i = 0; i < pIfList->dwNumberOfItems; i++)
     {
