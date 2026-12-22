@@ -198,10 +198,7 @@ list(APPEND SOURCE_VISTA
     runonce.c
     slist.c
     srw.c
-    threadpool.c
     timezone.c
-    unicode_vista.c
-    utf8.c
     waitaddr.c
     wow64.c
     xstate.c)
