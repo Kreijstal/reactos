@@ -27,8 +27,6 @@
 #include <debug.h>
 DEBUG_CHANNEL(profile);
 
-#define wcsicmp _wcsicmp
-#define wcsnicmp _wcsnicmp
 /* kernel32's own exports are forwarders to ntdll */
 #define EnterCriticalSection RtlEnterCriticalSection
 #define LeaveCriticalSection RtlLeaveCriticalSection
