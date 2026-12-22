@@ -1,0 +1,117 @@
+; Intel HD Graphics Miniport
+;
+; Binds the intelfb video port miniport (native mode setting, 2D acceleration,
+; generic framebuf.dll display driver) to the Gen8 GPUs of Broadwell CPUs, such
+; as the HD Graphics 5500 (8086:1616).
+
+[Version]
+Signature="$Windows NT$"
+LayoutFile=layout.inf
+Class=Display
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider=%ReactOS%
+DriverVer=12/22/2026,1.0.0.0
+
+[DestinationDirs]
+DefaultDestDir=12
+IntelFb.Miniport_CopyFiles=12
+IntelFb.Display_CopyFiles=11
+
+[Manufacturer]
+%Intel%=Intel,NTx86,NTamd64
+
+[Intel.NTx86]
+%IntelFb.Desc1602%=IntelFb_Install,PCI\VEN_8086&DEV_1602
+%IntelFb.Desc1606%=IntelFb_Install,PCI\VEN_8086&DEV_1606
+%IntelFb.Desc160A%=IntelFb_Install,PCI\VEN_8086&DEV_160A
+%IntelFb.Desc160B%=IntelFb_Install,PCI\VEN_8086&DEV_160B
+%IntelFb.Desc160D%=IntelFb_Install,PCI\VEN_8086&DEV_160D
+%IntelFb.Desc160E%=IntelFb_Install,PCI\VEN_8086&DEV_160E
+%IntelFb.Desc1612%=IntelFb_Install,PCI\VEN_8086&DEV_1612
+%IntelFb.Desc1616%=IntelFb_Install,PCI\VEN_8086&DEV_1616
+%IntelFb.Desc161A%=IntelFb_Install,PCI\VEN_8086&DEV_161A
+%IntelFb.Desc161B%=IntelFb_Install,PCI\VEN_8086&DEV_161B
+%IntelFb.Desc161D%=IntelFb_Install,PCI\VEN_8086&DEV_161D
+%IntelFb.Desc161E%=IntelFb_Install,PCI\VEN_8086&DEV_161E
+%IntelFb.Desc1622%=IntelFb_Install,PCI\VEN_8086&DEV_1622
+%IntelFb.Desc1626%=IntelFb_Install,PCI\VEN_8086&DEV_1626
+%IntelFb.Desc162A%=IntelFb_Install,PCI\VEN_8086&DEV_162A
+%IntelFb.Desc162B%=IntelFb_Install,PCI\VEN_8086&DEV_162B
+%IntelFb.Desc162D%=IntelFb_Install,PCI\VEN_8086&DEV_162D
+%IntelFb.Desc162E%=IntelFb_Install,PCI\VEN_8086&DEV_162E
+
+[Intel.NTamd64]
+%IntelFb.Desc1602%=IntelFb_Install,PCI\VEN_8086&DEV_1602
+%IntelFb.Desc1606%=IntelFb_Install,PCI\VEN_8086&DEV_1606
+%IntelFb.Desc160A%=IntelFb_Install,PCI\VEN_8086&DEV_160A
+%IntelFb.Desc160B%=IntelFb_Install,PCI\VEN_8086&DEV_160B
+%IntelFb.Desc160D%=IntelFb_Install,PCI\VEN_8086&DEV_160D
+%IntelFb.Desc160E%=IntelFb_Install,PCI\VEN_8086&DEV_160E
+%IntelFb.Desc1612%=IntelFb_Install,PCI\VEN_8086&DEV_1612
+%IntelFb.Desc1616%=IntelFb_Install,PCI\VEN_8086&DEV_1616
+%IntelFb.Desc161A%=IntelFb_Install,PCI\VEN_8086&DEV_161A
+%IntelFb.Desc161B%=IntelFb_Install,PCI\VEN_8086&DEV_161B
+%IntelFb.Desc161D%=IntelFb_Install,PCI\VEN_8086&DEV_161D
+%IntelFb.Desc161E%=IntelFb_Install,PCI\VEN_8086&DEV_161E
+%IntelFb.Desc1622%=IntelFb_Install,PCI\VEN_8086&DEV_1622
+%IntelFb.Desc1626%=IntelFb_Install,PCI\VEN_8086&DEV_1626
+%IntelFb.Desc162A%=IntelFb_Install,PCI\VEN_8086&DEV_162A
+%IntelFb.Desc162B%=IntelFb_Install,PCI\VEN_8086&DEV_162B
+%IntelFb.Desc162D%=IntelFb_Install,PCI\VEN_8086&DEV_162D
+%IntelFb.Desc162E%=IntelFb_Install,PCI\VEN_8086&DEV_162E
+
+[IntelFb_Install]
+CopyFiles=IntelFb.Miniport_CopyFiles,IntelFb.Display_CopyFiles
+AddReg=IntelFb_SoftwareSettings
+
+[IntelFb.Miniport_CopyFiles]
+intelfb.sys
+
+[IntelFb.Display_CopyFiles]
+framebuf.dll
+
+[IntelFb_SoftwareSettings]
+HKR,,InstalledDisplayDrivers,%REG_MULTI_SZ%,framebuf
+HKR,,OpenGLDriver,%REG_SZ%,RosMesa
+HKR,,VgaCompatible,%REG_DWORD%,0
+HKR,,DefaultSettings.VRefresh,%REG_DWORD%,1
+HKR,,DefaultSettings.BitsPerPel,%REG_DWORD%,32
+HKR,,DefaultSettings.XResolution,%REG_DWORD%,1366
+HKR,,DefaultSettings.YResolution,%REG_DWORD%,768
+
+[IntelFb_Install.Services]
+AddService=intelfb,0x00000002,IntelFb_Service
+
+[IntelFb_Service]
+DisplayName=%IntelFb.ServiceDesc%
+ServiceType=1
+StartType=1
+ErrorControl=0
+ServiceBinary=%12%\intelfb.sys
+LoadOrderGroup=Video
+
+[Strings]
+ReactOS="ReactOS"
+Intel="Intel Corporation"
+IntelFb.Desc1602="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc1606="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc160A="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc160B="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc160D="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc160E="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc1612="Intel(R) HD Graphics 5600 (Broadwell)"
+IntelFb.Desc1616="Intel(R) HD Graphics 5500 (Broadwell)"
+IntelFb.Desc161A="Intel(R) HD Graphics P5700 (Broadwell)"
+IntelFb.Desc161B="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc161D="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc161E="Intel(R) HD Graphics 5300 (Broadwell)"
+IntelFb.Desc1622="Intel(R) Iris Pro Graphics 6200 (Broadwell)"
+IntelFb.Desc1626="Intel(R) HD Graphics 6000 (Broadwell)"
+IntelFb.Desc162A="Intel(R) Iris Pro Graphics P6300 (Broadwell)"
+IntelFb.Desc162B="Intel(R) Iris Graphics 6100 (Broadwell)"
+IntelFb.Desc162D="Intel(R) HD Graphics (Broadwell)"
+IntelFb.Desc162E="Intel(R) HD Graphics (Broadwell)"
+IntelFb.ServiceDesc="ReactOS Intel HD Graphics Miniport"
+REG_MULTI_SZ=0x00010000
+REG_DWORD=0x00010001
+REG_SZ=0x00000000

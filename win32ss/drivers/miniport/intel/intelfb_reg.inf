@@ -1,0 +1,21 @@
+; Intel HD Graphics Miniport service registration
+;
+; boot/bootdata/hivesys.inf binds the Broadwell-U GT2 (8086:1616) to this service
+; through the CriticalDeviceDatabase, so win32k loads the display driver named
+; here before Plug and Play installs intelfb.inf.
+; OpenGLDriver names the ICD that framebuf reports to opengl32.
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb","Start",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb","ImagePath",0x00020000,"system32\drivers\intelfb.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb\Device0","InstalledDisplayDrivers",0x00010000,"framebuf"
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb\Device0","OpenGLDriver",0x00000000,"RosMesa"
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb\Device0","VgaCompatible",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb\Device0","DefaultSettings.XResolution",0x00010001,1366
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb\Device0","DefaultSettings.YResolution",0x00010001,768
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb\Device0","DefaultSettings.BitsPerPel",0x00010001,32
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb\Device0","DefaultSettings.VRefresh",0x00010001,1
+HKLM,"SYSTEM\CurrentControlSet\Services\intelfb\Device0","Device Description",0x00000000,"Intel(R) HD Graphics 5500 (Broadwell)"

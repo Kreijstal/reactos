@@ -1,5 +1,6 @@
 
 add_subdirectory(bochs)
+add_subdirectory(intel)
 add_subdirectory(nouveau)
 add_subdirectory(radeon)
 add_subdirectory(vbe)
