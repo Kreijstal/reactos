@@ -149,6 +149,15 @@ typedef struct _IWL_ADAPTER
     volatile LONG           DataPathReady;
     NDIS_HANDLE             RxNblPool;
     NDIS_HANDLE             RxPollTimer;
+    USHORT                  TxReadIndex;    /* the first slot the device still uses */
+    ULONG                   TxFull;         /* frames dropped for want of a slot */
+    LONG                    ReceiveBusy;    /* the receive ring has a reader */
+    BOOLEAN                 MsiX;           /* interrupts through MSI-X */
+    LONG                    InterruptCount;
+    LONG                    ErrorCause;     /* of a firmware or hardware error */
+    BOOLEAN                 ErrorReported;
+    ULONG                   LmacErrorTable; /* in the memory of the device */
+    ULONG                   UmacErrorTable;
     PIWL_DMA_BLOCK          RxBuffers;
     ULONG                   RxBufferCount;
     ULONG                   RxTransferWriteIndex;
@@ -162,7 +171,7 @@ typedef struct _IWL_ADAPTER
     IWL_DMA_BLOCK           TxQueueData;
     IWL_DMA_BLOCK           TxByteCount;
     USHORT                  TxQueueId;
-    USHORT                  TxWriteIndex;
+    USHORT                  TxWriteIndex;   /* not limited to the size of the ring */
     BOOLEAN                 TxQueueValid;
     NDIS_SPIN_LOCK          TxLock;
     UCHAR                   CommandResponse[IWL_GEN3_RX_BUFFER_SIZE];
@@ -248,6 +257,12 @@ FORCEINLINE ULONG
 IwlRead32(_In_ PIWL_ADAPTER Adapter, _In_ ULONG Offset)
 {
     return READ_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset));
+}
+
+FORCEINLINE VOID
+IwlWrite8(_In_ PIWL_ADAPTER Adapter, _In_ ULONG Offset, _In_ UCHAR Value)
+{
+    WRITE_REGISTER_UCHAR((PUCHAR)Adapter->IoBase + Offset, Value);
 }
 
 FORCEINLINE VOID
@@ -429,6 +444,23 @@ IwlMiniportShutdownEx(
 /* interrupt.c                                                         */
 /* ------------------------------------------------------------------ */
 
+/* What interrupts: received packets and responses, the start of the firmware and
+ * errors, in CSR_INT and in the MSI-X cause registers. */
+#define IWL_CSR_CAUSES \
+    (CSR_INT_BIT_ALIVE | CSR_INT_BIT_FH_RX | CSR_INT_BIT_SW_RX | \
+     CSR_INT_BIT_HW_ERR | CSR_INT_BIT_SW_ERR)
+#define IWL_MSIX_FH_CAUSES \
+    (MSIX_FH_INT_CAUSES_Q0 | MSIX_FH_INT_CAUSES_FH_ERR)
+#define IWL_MSIX_HW_CAUSES \
+    (MSIX_HW_INT_CAUSES_REG_ALIVE | MSIX_HW_INT_CAUSES_REG_SW_ERR | \
+     MSIX_HW_INT_CAUSES_REG_HW_ERR)
+
+VOID
+IwlConfigureInterrupts(_In_ PIWL_ADAPTER Adapter);
+
+VOID
+IwlEnableInterrupts(_In_ PIWL_ADAPTER Adapter);
+
 NDIS_STATUS
 IwlRegisterInterrupt(_In_ PIWL_ADAPTER Adapter);
 
@@ -453,6 +485,28 @@ IwlDisableInterruptHandler(_In_ NDIS_HANDLE MiniportInterruptContext);
 
 VOID NTAPI
 IwlEnableInterruptHandler(_In_ NDIS_HANDLE MiniportInterruptContext);
+
+/* Where the device writes the next receive completion. This and the index of the
+ * reader wrap with the ring. */
+#define IWL_RX_NEXT(Index) (((Index) + 1) & (IWL_GEN3_RX_QUEUE_SIZE - 1))
+
+FORCEINLINE
+USHORT
+IwlReceiveProduced(_In_ PIWL_ADAPTER Adapter)
+{
+    return *(volatile USHORT *)Adapter->RxStatus.VirtualAddress &
+           (IWL_GEN3_RX_QUEUE_SIZE - 1);
+}
+
+BOOLEAN
+IwlAcquireReceive(_In_ PIWL_ADAPTER Adapter);
+
+VOID
+IwlReleaseReceive(_In_ PIWL_ADAPTER Adapter);
+
+VOID
+IwlIndicatePacket(_In_ PIWL_ADAPTER Adapter, _In_ PVOID RxPacket,
+                  _In_ BOOLEAN AtDispatchLevel);
 
 VOID
 IwlProcessReceiveCompletions(_In_ PIWL_ADAPTER Adapter,

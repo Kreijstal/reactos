@@ -414,6 +414,10 @@ IwlMiniportShutdownEx(
     /* Leave the device quiet across the reboot rather than mid-DMA. */
     if (Adapter != NULL && Adapter->IoBase != NULL)
     {
+        DPRINT1("iwlwifi: %ld interrupts, %lu frames dropped with a full transmit queue\n",
+                Adapter->InterruptCount, Adapter->TxFull);
+        InterlockedOr(&Adapter->Flags, IWL_FLAG_HALTING);
+        InterlockedExchange(&Adapter->DataPathReady, 0);
         IwlDisableInterrupts(Adapter);
         IwlApmStop(Adapter);
     }
