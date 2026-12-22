@@ -1044,17 +1044,19 @@ Ndis6DispatchPower(
         Ndis6NotifyMiniportDevicePnPEvent(
             Ext, NdisDevicePnPEventPowerProfileChanged);
 
-        /* An initialized USB miniport can still be servicing bulk requests
-         * at S5. Stop it while the hub can still complete those requests,
-         * then sequence D3 after the lower stack has received S5. */
+        /* Every initialized miniport is told about a shutdown, to leave its
+         * device quiet: it must not go on with DMA while the power goes off.
+         * An USB miniport can still be servicing bulk requests at S5. Stop it
+         * while the hub can still complete those requests, then sequence D3
+         * after the lower stack has received S5. */
         if (Stack->Parameters.Power.State.SystemState == PowerSystemShutdown &&
-            Adapter->NdisMiniportBlock.BusType == NdisInterfaceUSB &&
             Ext->Initialized && Ext->PhysicalDeviceObject && Ext->DriverBlock &&
             Ext->MiniportAdapterContext && Ext->DriverBlock->Characteristics.ShutdownHandlerEx)
         {
             Ext->DriverBlock->Characteristics.ShutdownHandlerEx(
                 Ext->MiniportAdapterContext, NdisShutdownPowerOff);
-            return UsbForwardShutdownIrp(LowerDevice, Ext->PhysicalDeviceObject, Irp);
+            if (Adapter->NdisMiniportBlock.BusType == NdisInterfaceUSB)
+                return UsbForwardShutdownIrp(LowerDevice, Ext->PhysicalDeviceObject, Irp);
         }
     }
 
