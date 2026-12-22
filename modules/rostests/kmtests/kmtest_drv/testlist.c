@@ -115,6 +115,7 @@ KMT_TESTFUNC Test_KeStallExecution;
 KMT_TESTFUNC Test_KeSystemAffinityCallers;
 KMT_TESTFUNC Test_KeTimer;
 KMT_TESTFUNC Test_KeTimerTableStress;
+KMT_TESTFUNC Test_KeUnexpectedInterrupt;
 KMT_TESTFUNC Test_KernelType;
 KMT_TESTFUNC Test_MmForceSectionClosed;
 KMT_TESTFUNC Test_MmCygwinSectionStress;
@@ -331,6 +332,7 @@ const KMT_TEST TestList[] =
     { "KeSystemAffinityCallers",            Test_KeSystemAffinityCallers },
     { "KeTimer",                            Test_KeTimer },
     { "KeTimerTableStress",                 Test_KeTimerTableStress },
+    { "KeUnexpectedInterrupt",              Test_KeUnexpectedInterrupt },
     { "-KmtRaise",                          Test_KmtRaise },
     { "-KernelType",                        Test_KernelType },
     { "MmForceSectionClosed",               Test_MmForceSectionClosed },
