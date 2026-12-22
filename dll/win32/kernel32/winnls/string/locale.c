@@ -616,9 +616,13 @@ INT WINAPI LoadStringW( HINSTANCE instance, UINT resource_id,
     /* Use loword (incremented by 1) as resourceid */
     hrsrc = FindResourceW( instance, MAKEINTRESOURCEW((LOWORD(resource_id) >> 4) + 1),
                            (LPWSTR)RT_STRING );
-    if (!hrsrc) return 0;
-    hmem = LoadResource( instance, hrsrc );
-    if (!hmem) return 0;
+    hmem = hrsrc ? LoadResource( instance, hrsrc ) : NULL;
+    if (!hmem)
+    {
+        /* Windows leaves an empty string */
+        if (buflen > 0) buffer[0] = 0;
+        return 0;
+    }
 
     p = LockResource(hmem);
     string_num = resource_id & 0x000f;
@@ -640,10 +644,8 @@ INT WINAPI LoadStringW( HINSTANCE instance, UINT resource_id,
 	memcpy(buffer, p + 1, i * sizeof (WCHAR));
         buffer[i] = 0;
     } else {
-	if (buflen > 1) {
-            buffer[0] = 0;
-	    return 0;
-	}
+        buffer[0] = 0;
+        return 0;
     }
 
     TRACE("%s loaded !\n", debugstr_w(buffer));
