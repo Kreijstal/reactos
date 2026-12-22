@@ -1,7 +1,7 @@
 
-## Temp HACK: Must match VER_PRODUCT(MAJOR|MINOR)VERSION used by ntoskrnl,
-## until they match consistently with NTDDI_VERSION and DLL_EXPORT_VERSION.
-set(BOOTVID_EXPORTS_VERSION 0x502)
+## Must match VER_PRODUCT(MAJOR|MINOR)VERSION used by ntoskrnl: they are
+## derived from the same target version.
+set(BOOTVID_EXPORTS_VERSION ${REACTOS_TARGET_NT})
 add_definitions(-DBOOTVID_EXPORTS_VERSION=${BOOTVID_EXPORTS_VERSION})
 
 function(add_bootvid _target _configfile)
