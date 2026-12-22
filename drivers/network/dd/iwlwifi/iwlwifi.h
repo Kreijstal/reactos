@@ -374,7 +374,8 @@ IwlStartConnect(_In_ PIWL_ADAPTER Adapter);
 BOOLEAN
 IwlTransmitFrame(
     _In_ PIWL_ADAPTER Adapter,
-    _In_reads_bytes_(FrameLength) const UCHAR *Frame,
+    _In_reads_bytes_opt_(FrameLength) const UCHAR *Frame,
+    _In_opt_ PNET_BUFFER NetBuffer,
     _In_ USHORT FrameLength,
     _In_ BOOLEAN Encrypt,
     _Out_opt_ PUSHORT RxBefore);

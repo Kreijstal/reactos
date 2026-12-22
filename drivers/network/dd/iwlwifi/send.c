@@ -34,16 +34,17 @@ IwlSendNetBufferLists(
         PDOT11_EXTSTA_SEND_CONTEXT Context;
         PUCHAR Frame;
         ULONG Length;
-        UCHAR Storage[IWL_GEN3_RX_BUFFER_SIZE];
+        UCHAR Storage[32];
         BOOLEAN Encrypt = TRUE;
 
         NET_BUFFER_LIST_STATUS(Current) = NDIS_STATUS_FAILURE;
         if (Nb == NULL || NET_BUFFER_NEXT_NB(Nb) != NULL)
             continue;
         Length = NET_BUFFER_DATA_LENGTH(Nb);
-        if (Length < 24 || Length > sizeof(Storage))
+        if (Length < 24 || Length > IWL_GEN3_RX_BUFFER_SIZE)
             continue;
-        Frame = NdisGetDataBuffer(Nb, Length, Storage, 1, 0);
+        /* The 802.11 header, and the EtherType after LLC and SNAP */
+        Frame = NdisGetDataBuffer(Nb, min(Length, sizeof(Storage)), Storage, 1, 0);
         if (Frame == NULL)
             continue;
         Context = (PDOT11_EXTSTA_SEND_CONTEXT)
@@ -56,7 +57,7 @@ IwlSendNetBufferLists(
          * context while forwarding a protocol NBL to the lower miniport. */
         if (Length >= 32 && Frame[30] == 0x88 && Frame[31] == 0x8e)
             Encrypt = FALSE;
-        if (IwlTransmitFrame(Adapter, Frame, (USHORT)Length, Encrypt, NULL))
+        if (IwlTransmitFrame(Adapter, NULL, Nb, (USHORT)Length, Encrypt, NULL))
         {
             NET_BUFFER_LIST_STATUS(Current) = NDIS_STATUS_SUCCESS;
             if (!Encrypt)
