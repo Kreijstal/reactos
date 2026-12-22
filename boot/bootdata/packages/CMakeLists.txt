@@ -164,6 +164,26 @@ else()
     set(WINE_GECKO_DFF_ENTRY "; Wine Gecko: left out with the mshtml group by the image configuration")
 endif()
 
+# Every number of [Directories] must name one directory, the one that dir_to_num()
+# gives it to. Otherwise setup silently puts the files in the other directory.
+file(STRINGS reactos.dff.in _dff_dirs REGEX "^[0-9]+ = ")
+set(_dff_numbers)
+foreach(_dff_line ${_dff_dirs})
+    string(REGEX MATCH "^([0-9]+) = (.*)$" _ "${_dff_line}")
+    set(_dff_number ${CMAKE_MATCH_1})
+    string(REPLACE "\\" "/" _dff_dir "reactos/${CMAKE_MATCH_2}")
+    if(_dff_number IN_LIST _dff_numbers)
+        message(FATAL_ERROR "reactos.dff.in: directory number ${_dff_number} is used twice (${_dff_dir})")
+    endif()
+    list(APPEND _dff_numbers ${_dff_number})
+    if(NOT _dff_number EQUAL 1)
+        dir_to_num(${_dff_dir} _dff_expected)
+        if(NOT _dff_expected EQUAL _dff_number)
+            message(FATAL_ERROR "${_dff_dir} is ${_dff_number} in reactos.dff.in, but ${_dff_expected} in dir_to_num()")
+        endif()
+    endif()
+endforeach()
+
 configure_file(reactos.dff.in reactos.dff.static @ONLY)
 
 # reactos.dff is the concatenation of two files:
