@@ -51,16 +51,36 @@
 #define CSR_AUTO_FUNC_BOOT_ENA      (1 << 1)
 
 #define HBUS_BASE                   0x400
+#define HBUS_TARG_MEM_RADDR         (HBUS_BASE + 0x00c)
+#define HBUS_TARG_MEM_RDAT          (HBUS_BASE + 0x01c)
 #define HBUS_TARG_PRPH_WADDR        (HBUS_BASE + 0x044)
+#define HBUS_TARG_PRPH_RADDR        (HBUS_BASE + 0x048)
 #define HBUS_TARG_PRPH_WDAT         (HBUS_BASE + 0x04c)
+#define HBUS_TARG_PRPH_RDAT         (HBUS_BASE + 0x050)
 #define HBUS_TARG_WRPTR             (HBUS_BASE + 0x060)
 #define UREG_CPU_INIT_RUN           0x00a05c44
+#define UREG_CHICK                  0x00a05c00
+#define UREG_CHICK_MSI_ENABLE       (1 << 24)
+#define UREG_CHICK_MSIX_ENABLE      (1 << 25)
 #define AX210_UMAC_PRPH_OFFSET      0x00300000
 #define UREG_DOORBELL_TO_ISR6       0x00a05c04
 #define UREG_DOORBELL_TO_ISR6_PNVM  (1 << 20)
 #define CSR_LTR_LAST_MSG            0x0dc
+#define CSR_MSIX_FH_INT_CAUSES_AD   0x2800
+#define CSR_MSIX_FH_INT_MASK_AD     0x2804
 #define CSR_MSIX_HW_INT_CAUSES_AD   0x2808
+#define CSR_MSIX_HW_INT_MASK_AD     0x280c
+#define CSR_MSIX_AUTOMASK_ST_AD     0x2810
+#define CSR_MSIX_RX_IVAR_AD_REG     0x2880
+#define CSR_MSIX_IVAR_AD_REG        0x2890
+#define MSIX_NON_AUTO_CLEAR_CAUSE   0x80
+#define MSIX_FH_INT_CAUSES_Q0       (1 << 0)
+#define MSIX_FH_INT_CAUSES_FH_ERR   (1 << 21)
+#define MSIX_HW_INT_CAUSES_REG_ALIVE     (1 << 0)
 #define MSIX_HW_INT_CAUSES_REG_IML  (1 << 1)
+#define MSIX_HW_INT_CAUSES_REG_SW_ERR_BZ (1 << 5)
+#define MSIX_HW_INT_CAUSES_REG_SW_ERR    (1 << 25)
+#define MSIX_HW_INT_CAUSES_REG_HW_ERR    (1 << 29)
 #define RFH_Q0_FRBDCB_WIDX_TRG      0x1c80
 #define CSR_MAC_ADDR0_OTP           0x380
 #define CSR_MAC_ADDR1_OTP           0x384

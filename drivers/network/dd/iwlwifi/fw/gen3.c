@@ -361,6 +361,10 @@ typedef struct _IWL_CONTEXT_INFO_GEN3
 #define IWL_FIRST_TB_STRIDE              64
 #define IWL_COMMAND_DATA_STRIDE          4096
 
+/* IWL_TX_COMMAND_GEN3.Flags */
+#define IWL_TX_FLAGS_ENCRYPT_DIS          (1 << 1)
+#define IWL_TX_FLAGS_HIGH_PRI             (1 << 2)
+
 C_ASSERT(sizeof(IWL_SCAN_REQ_UMAC_V17) == 1940);
 C_ASSERT(sizeof(IWL_MAC_CONFIG_V2) == 52);
 C_ASSERT(sizeof(IWL_LINK_CONFIG_V2) == 208);
@@ -412,20 +416,31 @@ IwlSendCommand(
     ULONG Slot, i, Total, FirstLength;
     PUCHAR First, Data;
     IWL_TFH_TFD *Tfd;
-    USHORT Before, After;
+    USHORT Before, Cursor;
+    BOOLEAN DataPath, Owner;
     IWL_RX_COMPLETION_DESC *Completion;
     IWL_RX_PACKET *MatchedResponse = NULL;
 
     Total = 8 + PayloadLength;
     if (Total > IWL_COMMAND_DATA_STRIDE)
         return NULL;
+    /* Keep the receive path off the ring until the response is here.  A command
+     * that is sent from a receive indication runs inside that path already. */
+    Owner = IwlAcquireReceive(Adapter);
+    while (!Owner && KeGetCurrentIrql() == PASSIVE_LEVEL)
+    {
+        NdisMSleep(1000);
+        Owner = IwlAcquireReceive(Adapter);
+    }
+    DataPath = InterlockedCompareExchange(&Adapter->DataPathReady, 0, 0) != 0;
     Slot = Adapter->CommandWriteIndex & (IWL_GEN3_CMD_QUEUE_SIZE - 1);
     First = (PUCHAR)Adapter->CommandFirstTb.VirtualAddress +
             Slot * IWL_FIRST_TB_STRIDE;
     Data = (PUCHAR)Adapter->CommandData.VirtualAddress +
            Slot * IWL_COMMAND_DATA_STRIDE;
     Tfd = &((IWL_TFH_TFD *)Adapter->CommandRing.VirtualAddress)[Slot];
-    Before = *(volatile USHORT *)Adapter->RxStatus.VirtualAddress;
+    Before = DataPath ? Adapter->RxReadIndex :
+             IwlReceiveProduced(Adapter);
     if (RxBefore != NULL)
         *RxBefore = Before;
     NdisZeroMemory(First, IWL_FIRST_TB_STRIDE);
@@ -459,24 +474,31 @@ IwlSendCommand(
     Adapter->CommandWriteIndex = (Slot + 1) &
                                  (IWL_GEN3_CMD_QUEUE_SIZE - 1);
     IwlWrite32(Adapter, HBUS_TARG_WRPTR, Adapter->CommandWriteIndex);
-    for (i = 0; i < 500; i++)
-    {
-        if (*(volatile USHORT *)Adapter->RxStatus.VirtualAddress != Before)
-            break;
-        if (KeGetCurrentIrql() == PASSIVE_LEVEL)
-            NdisMSleep(1000);
-        else
-            NdisStallExecution(10);
-    }
-    After = *(volatile USHORT *)Adapter->RxStatus.VirtualAddress;
     Completion = (IWL_RX_COMPLETION_DESC *)
         Adapter->RxCompletionRing.VirtualAddress;
-    for (i = Before; i < After; i++)
+    /* Notifications and data can come before the response */
+    for (i = 0, Cursor = Before; i < 500; )
     {
-        USHORT Rbid = Completion[i & (IWL_GEN3_RX_QUEUE_SIZE - 1)].Rbid;
+        USHORT Rbid;
         IWL_RX_PACKET *Packet;
         ULONG PacketLength;
         BOOLEAN Matched;
+
+        if (Cursor == IwlReceiveProduced(Adapter))
+        {
+            if (MatchedResponse != NULL)
+                break;
+            i++;
+            if (KeGetCurrentIrql() == PASSIVE_LEVEL)
+                NdisMSleep(1000);
+            else
+                NdisStallExecution(10);
+            continue;
+        }
+        Rbid = Completion[Cursor & (IWL_GEN3_RX_QUEUE_SIZE - 1)].Rbid;
+        Cursor = IWL_RX_NEXT(Cursor);
+        if (DataPath)
+            Adapter->RxReadIndex = Cursor;
         if (Rbid == 0 || Rbid > Adapter->RxBufferCount)
             continue;
         Packet = (IWL_RX_PACKET *)Adapter->RxBuffers[Rbid - 1].VirtualAddress;
@@ -490,16 +512,20 @@ IwlSendCommand(
                            PacketLength + sizeof(ULONG));
             MatchedResponse = (IWL_RX_PACKET *)Adapter->CommandResponse;
         }
+        else if (DataPath)
+        {
+            IwlIndicatePacket(Adapter, Packet, KeGetCurrentIrql() >= DISPATCH_LEVEL);
+        }
         IwlRecycleRxBuffer(Adapter, Rbid);
     }
-    if (InterlockedCompareExchange(&Adapter->DataPathReady, 0, 0))
-        Adapter->RxReadIndex = After;
+    if (Owner)
+        IwlReleaseReceive(Adapter);
     if (MatchedResponse != NULL)
     {
         return MatchedResponse;
     }
     DPRINT1("iwlwifi: command %02x.%02x v%u timed out/mismatched "
-            "(RX %u -> %u)\n", Group, Opcode, Version, Before, After);
+            "(RX %u -> %u)\n", Group, Opcode, Version, Before, Cursor);
     return NULL;
 }
 
@@ -700,7 +726,7 @@ IwlRunPassiveScan(_In_ PIWL_ADAPTER Adapter)
     Cursor = Before;
     for (i = 0; i < 1500; i++)
     {
-        After = *(volatile USHORT *)Adapter->RxStatus.VirtualAddress;
+        After = IwlReceiveProduced(Adapter);
         while (Cursor != After)
         {
             USHORT Rbid = Completion[Cursor &
@@ -730,12 +756,12 @@ IwlRunPassiveScan(_In_ PIWL_ADAPTER Adapter)
                 }
                 IwlRecycleRxBuffer(Adapter, Rbid);
             }
-            Cursor++;
+            Cursor = IWL_RX_NEXT(Cursor);
         }
         NdisMSleep(10000);
     }
     DPRINT1("iwlwifi: passive scan timed out, RX closed=%u\n",
-            *(volatile USHORT *)Adapter->RxStatus.VirtualAddress);
+            IwlReceiveProduced(Adapter));
     return NDIS_STATUS_FAILURE;
 }
 
@@ -1132,8 +1158,8 @@ IwlAllocateTxQueue(_In_ PIWL_ADAPTER Adapter, _In_ UCHAR Tid)
         return FALSE;
     }
     Adapter->TxQueueId = QueueResponse->QueueNumber;
-    Adapter->TxWriteIndex = QueueResponse->WritePointer &
-                            (IWL_GEN3_TX_QUEUE_SIZE - 1);
+    Adapter->TxWriteIndex = QueueResponse->WritePointer;
+    Adapter->TxReadIndex = Adapter->TxWriteIndex & (IWL_GEN3_TX_QUEUE_SIZE - 1);
     Adapter->TxQueueValid = TRUE;
     DPRINT1("iwlwifi: TX queue %u TID %u flags=%x starts at %u\n",
             Adapter->TxQueueId, Tid, QueueResponse->Flags,
@@ -1188,9 +1214,16 @@ IwlTransmitFrame(_In_ PIWL_ADAPTER Adapter,
         4 + sizeof(*Tx) + FrameLength > IWL_COMMAND_DATA_STRIDE)
         return FALSE;
     if (RxBefore != NULL)
-        *RxBefore = *(volatile USHORT *)Adapter->RxStatus.VirtualAddress;
+        *RxBefore = IwlReceiveProduced(Adapter);
     NdisAcquireSpinLock(&Adapter->TxLock);
     Slot = Adapter->TxWriteIndex & (IWL_GEN3_TX_QUEUE_SIZE - 1);
+    /* The responses to TX_CMD free the slots (IwlCompleteTransmit) */
+    if (((Slot + 2) & (IWL_GEN3_TX_QUEUE_SIZE - 1)) == Adapter->TxReadIndex)
+    {
+        Adapter->TxFull++;
+        NdisReleaseSpinLock(&Adapter->TxLock);
+        return FALSE;
+    }
     First = (PUCHAR)Adapter->TxQueueFirstTb.VirtualAddress +
             Slot * IWL_FIRST_TB_STRIDE;
     Data = (PUCHAR)Adapter->TxQueueData.VirtualAddress +
@@ -1206,7 +1239,10 @@ IwlTransmitFrame(_In_ PIWL_ADAPTER Adapter,
         (USHORT)((Adapter->TxQueueId << 8) | Slot);
     Tx = (IWL_TX_COMMAND_GEN3 *)(Data + 4);
     Tx->Length = FrameLength;
-    Tx->Flags = (Encrypt ? 0 : (1 << 1)) | (1 << 2);
+    /* Management frames and the handshake have high priority, which also makes
+     * the firmware send them at the lowest rate.  It selects the rate of data
+     * frames itself. */
+    Tx->Flags = Encrypt ? 0 : (IWL_TX_FLAGS_ENCRYPT_DIS | IWL_TX_FLAGS_HIGH_PRI);
     /* Header length is encoded in 16-bit words at bit 8.  Linux emits
      * 0x0c00 for every ordinary 24-byte management header. */
     Tx->OffloadAssist = (24 / 2) << 8;
@@ -1232,8 +1268,9 @@ IwlTransmitFrame(_In_ PIWL_ADAPTER Adapter,
     ByteCount = (volatile USHORT *)Adapter->TxByteCount.VirtualAddress;
     ByteCount[Slot] = FrameLength; /* AX210 byte units, one TFD chunk */
     KeMemoryBarrier();
-    Adapter->TxWriteIndex = (USHORT)((Slot + 1) &
-                                     (IWL_GEN3_TX_QUEUE_SIZE - 1));
+    /* The pointer counts on beyond the size of the ring, to 65536, as the
+     * firmware does. It fails under load if the pointer starts over earlier. */
+    Adapter->TxWriteIndex++;
     IwlWrite32(Adapter, HBUS_TARG_WRPTR,
                ((ULONG)Adapter->TxQueueId << 16) |
                Adapter->TxWriteIndex);
@@ -1315,7 +1352,7 @@ IwlWaitAuthenticationResponse(_In_ PIWL_ADAPTER Adapter,
 
     for (Wait = 0; Wait < 100; Wait++)
     {
-        USHORT After = *(volatile USHORT *)Adapter->RxStatus.VirtualAddress;
+        USHORT After = IwlReceiveProduced(Adapter);
         while (Cursor != After)
         {
             USHORT Rbid = Completion[Cursor &
@@ -1354,7 +1391,7 @@ IwlWaitAuthenticationResponse(_In_ PIWL_ADAPTER Adapter,
                             Packet->Group, PacketLength, Packet->Sequence);
                 IwlRecycleRxBuffer(Adapter, Rbid);
             }
-            Cursor++;
+            Cursor = IWL_RX_NEXT(Cursor);
         }
         NdisMSleep(10000);
     }
@@ -1372,7 +1409,7 @@ IwlWaitAssociationResponse(_In_ PIWL_ADAPTER Adapter, _In_ PIWL_BSS Bss,
 
     for (Wait = 0; Wait < 100; Wait++)
     {
-        USHORT After = *(volatile USHORT *)Adapter->RxStatus.VirtualAddress;
+        USHORT After = IwlReceiveProduced(Adapter);
         while (Cursor != After)
         {
             USHORT Rbid = Completion[Cursor &
@@ -1409,7 +1446,7 @@ IwlWaitAssociationResponse(_In_ PIWL_ADAPTER Adapter, _In_ PIWL_BSS Bss,
                             Packet->Sequence);
                 IwlRecycleRxBuffer(Adapter, Rbid);
             }
-            Cursor++;
+            Cursor = IWL_RX_NEXT(Cursor);
         }
         NdisMSleep(10000);
     }
@@ -1493,7 +1530,7 @@ IwlConnectWorker(_In_ PVOID Context, _In_ NDIS_HANDLE WorkItem)
                 IwlSwitchToDataQueue(Adapter))
             {
                 Adapter->RxReadIndex =
-                    *(volatile USHORT *)Adapter->RxStatus.VirtualAddress;
+                    IwlReceiveProduced(Adapter);
                 InterlockedExchange(&Adapter->DataPathReady, 1);
                 if (Adapter->RxPollTimer != NULL)
                 {
@@ -1683,7 +1720,7 @@ IwlSendNvmGetInfo(_In_ PIWL_ADAPTER Adapter)
          Slot * IWL_FIRST_TB_STRIDE);
     IWL_TFH_TFD *Tfd = &((IWL_TFH_TFD *)
         Adapter->CommandRing.VirtualAddress)[Slot];
-    USHORT Before = *(volatile USHORT *)Adapter->RxStatus.VirtualAddress;
+    USHORT Before = IwlReceiveProduced(Adapter);
     ULONG i;
 
     NdisZeroMemory(Command, IWL_FIRST_TB_STRIDE);
@@ -1703,13 +1740,13 @@ IwlSendNvmGetInfo(_In_ PIWL_ADAPTER Adapter)
 
     for (i = 0; i < 500; i++)
     {
-        if (*(volatile USHORT *)Adapter->RxStatus.VirtualAddress != Before)
+        if (IwlReceiveProduced(Adapter) != Before)
             break;
         NdisMSleep(1000);
     }
     DPRINT1("iwlwifi: NVM_GET_INFO command: RX closed %u -> %u\n", Before,
-            *(volatile USHORT *)Adapter->RxStatus.VirtualAddress);
-    if (*(volatile USHORT *)Adapter->RxStatus.VirtualAddress != Before)
+            IwlReceiveProduced(Adapter));
+    if (IwlReceiveProduced(Adapter) != Before)
     {
         IWL_RX_COMPLETION_DESC *Completion =
             (IWL_RX_COMPLETION_DESC *)Adapter->RxCompletionRing.VirtualAddress;
@@ -1999,10 +2036,8 @@ IwlGen3StartFirmware(_In_ PIWL_ADAPTER Adapter)
     /* Publish all coherent contents before permitting device DMA. */
     KeMemoryBarrier();
     IwlWrite32(Adapter, CSR_INT, 0xffffffff);
-    IwlWrite32(Adapter, CSR_INT_MASK,
-               CSR_INT_BIT_ALIVE | CSR_INT_BIT_FH_RX |
-               CSR_INT_BIT_SW_RX | CSR_INT_BIT_HW_ERR |
-               CSR_INT_BIT_SW_ERR);
+    IwlConfigureInterrupts(Adapter);
+    IwlEnableInterrupts(Adapter);
     IwlWrite32(Adapter, CSR_CTXT_INFO_ADDR,
                Adapter->ContextInfo.PhysicalAddress.LowPart);
     IwlWrite32(Adapter, CSR_CTXT_INFO_ADDR + 4,
@@ -2042,25 +2077,23 @@ IwlGen3StartFirmware(_In_ PIWL_ADAPTER Adapter)
             Adapter->ContextInfo.PhysicalAddress.QuadPart);
     for (i = 0; i < 500 && !Adapter->FirmwareAlive; i++)
     {
-        ULONG Cause = IwlRead32(Adapter, CSR_INT);
-        if (Cause & CSR_INT_BIT_ALIVE)
+        ULONG Register = Adapter->MsiX ? CSR_MSIX_HW_INT_CAUSES_AD : CSR_INT;
+        ULONG Cause;
+
+        NdisMSleep(10000);
+        Cause = IwlRead32(Adapter, Register);
+        /* The same bit in both registers.  A cause that is still there after
+         * another tick was not seen by the ISR. */
+        if (!Adapter->FirmwareAlive && (Cause & CSR_INT_BIT_ALIVE))
         {
+            NdisMSleep(10000);
+            if (Adapter->FirmwareAlive)
+                break;
             Adapter->LastInterruptCause |= Cause;
             InterlockedExchange(&Adapter->FirmwareAlive, 1);
-            /* The ALIVE edge means firmware has configured RFH.  Publish
-             * the prefilled default queue exactly as gen2's ALIVE ISR
-             * calls iwl_pcie_rxmq_restock(): 4095 entries rounds down to
-             * the required multiple-of-eight write index, 4088. */
-            KeMemoryBarrier();
-            IwlWrite32(Adapter, RFH_Q0_FRBDCB_WIDX_TRG,
-                       (IWL_GEN3_RX_QUEUE_SIZE - 1) & ~7UL);
-            IwlWrite32(Adapter, CSR_INT, Cause);
-            DPRINT1("iwlwifi: ALIVE observed by CSR fallback; IRQ line "
-                    "was not delivered (mask=0x%08x)\n",
-                    IwlRead32(Adapter, CSR_INT_MASK));
-            break;
+            IwlWrite32(Adapter, Register, CSR_INT_BIT_ALIVE);
+            DPRINT1("iwlwifi: ALIVE without an interrupt\n");
         }
-        NdisMSleep(10000);
     }
     if (!Adapter->FirmwareAlive)
     {
@@ -2069,15 +2102,23 @@ IwlGen3StartFirmware(_In_ PIWL_ADAPTER Adapter)
                 Adapter->LastInterruptCause);
         return NDIS_STATUS_HARD_ERRORS;
     }
-    DPRINT1("iwlwifi: firmware reported ALIVE\n");
+    /* The ALIVE edge means firmware has configured RFH.  Publish the prefilled
+     * default queue exactly as gen2's ALIVE ISR calls iwl_pcie_rxmq_restock():
+     * 4095 entries rounds down to the required multiple-of-eight write index,
+     * 4088. */
+    KeMemoryBarrier();
+    IwlWrite32(Adapter, RFH_Q0_FRBDCB_WIDX_TRG,
+               (IWL_GEN3_RX_QUEUE_SIZE - 1) & ~7UL);
+    DPRINT1("iwlwifi: firmware reported ALIVE, %ld interrupt(s)\n",
+            Adapter->InterruptCount);
     DPRINT1("iwlwifi: command versions: NVM_GET_INFO=%u SCAN_CFG=%u "
             "SCAN_REQ_UMAC=%u\n",
             IwlFwLookupCommandVersion(Adapter->FwParsed, 0x0c, 0x02, 99),
             IwlFwLookupCommandVersion(Adapter->FwParsed, 0x01, 0x0c, 99),
             IwlFwLookupCommandVersion(Adapter->FwParsed, 0x01, 0x0d, 99));
-    for (i = 0; i < 100 && *(volatile USHORT *)Adapter->RxStatus.VirtualAddress == 0; i++)
+    for (i = 0; i < 100 && IwlReceiveProduced(Adapter) == 0; i++)
         NdisMSleep(1000);
-    if (*(volatile USHORT *)Adapter->RxStatus.VirtualAddress != 0)
+    if (IwlReceiveProduced(Adapter) != 0)
     {
         IWL_RX_COMPLETION_DESC *Completion =
             (IWL_RX_COMPLETION_DESC *)Adapter->RxCompletionRing.VirtualAddress;
@@ -2088,7 +2129,7 @@ IwlGen3StartFirmware(_In_ PIWL_ADAPTER Adapter)
                 Adapter->RxBuffers[Rbid - 1].VirtualAddress;
             DPRINT1("iwlwifi: first RX notification: closed=%u rbid=%u "
                     "len=%lu cmd=0x%02x group=0x%02x seq=0x%04x\n",
-                    *(volatile USHORT *)Adapter->RxStatus.VirtualAddress,
+                    IwlReceiveProduced(Adapter),
                     Rbid, Packet->LengthAndFlags & 0x3fff,
                     Packet->Command, Packet->Group, Packet->Sequence);
             if ((Packet->LengthAndFlags & 0x3fff) ==
@@ -2102,6 +2143,9 @@ IwlGen3StartFirmware(_In_ PIWL_ADAPTER Adapter)
                 Adapter->FirmwareSkuId[1] = Alive->SkuId[1];
                 Adapter->FirmwareSkuId[2] = Alive->SkuId[2];
                 Adapter->FirmwareSkuValid = (Alive->Status == 0xcafe);
+                /* iwl_lmac_debug_addrs of the first LMAC, and that of the UMAC */
+                Adapter->LmacErrorTable = *(UNALIGNED ULONG *)(Packet->Data + 20);
+                Adapter->UmacErrorTable = *(UNALIGNED ULONG *)(Packet->Data + 108);
                 DPRINT1("iwlwifi: ALIVE v6 status=0x%04x SKU "
                         "%08x-%08x-%08x\n", Alive->Status,
                         Alive->SkuId[0], Alive->SkuId[1], Alive->SkuId[2]);
@@ -2138,8 +2182,7 @@ IwlGen3StartFirmware(_In_ PIWL_ADAPTER Adapter)
                         Adapter->PnvmDescriptor.PhysicalAddress.QuadPart;
                     Scratch->PnvmSize = Total;
                     KeMemoryBarrier();
-                    Before = *(volatile USHORT *)
-                        Adapter->RxStatus.VirtualAddress;
+                    Before = IwlReceiveProduced(Adapter);
                     IwlWrite32(Adapter, HBUS_TARG_PRPH_WADDR,
                         ((UREG_DOORBELL_TO_ISR6 + AX210_UMAC_PRPH_OFFSET) &
                          0x00ffffff) | (3UL << 24));
@@ -2147,18 +2190,16 @@ IwlGen3StartFirmware(_In_ PIWL_ADAPTER Adapter)
                                UREG_DOORBELL_TO_ISR6_PNVM);
                     for (Index = 0; Index < 500; Index++)
                     {
-                        if (*(volatile USHORT *)Adapter->RxStatus.VirtualAddress !=
+                        if (IwlReceiveProduced(Adapter) !=
                             Before)
                             break;
                         NdisMSleep(1000);
                     }
                     DPRINT1("iwlwifi: PNVM doorbell: RX closed %lu -> %u\n",
-                            Before, *(volatile USHORT *)
-                            Adapter->RxStatus.VirtualAddress);
+                            Before, IwlReceiveProduced(Adapter));
                     IwlReadCsrMac(Adapter);
                     for (Index = Before;
-                         Index < *(volatile USHORT *)
-                                     Adapter->RxStatus.VirtualAddress;
+                         Index < IwlReceiveProduced(Adapter);
                          Index++)
                     {
                         USHORT NewRbid = Completion[Index &
