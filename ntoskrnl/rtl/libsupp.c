@@ -896,3 +896,46 @@ RtlpLookupDynamicFunctionEntry(
 #endif
 
 /* EOF */
+
+/*
+ * The locale code of the RTL (wine/locale.c) guards its tables with SRW locks.
+ * Those of srw.c wait by thread ID and look at the loader and the TEB, which
+ * only user mode has. A push lock has the same size and the same initial value.
+ */
+C_ASSERT(sizeof(RTL_SRWLOCK) == sizeof(EX_PUSH_LOCK));
+
+VOID
+NTAPI
+RtlAcquireSRWLockExclusive(
+    _Inout_ PRTL_SRWLOCK SRWLock)
+{
+    KeEnterCriticalRegion();
+    ExAcquirePushLockExclusive((PEX_PUSH_LOCK)SRWLock);
+}
+
+VOID
+NTAPI
+RtlReleaseSRWLockExclusive(
+    _Inout_ PRTL_SRWLOCK SRWLock)
+{
+    ExReleasePushLockExclusive((PEX_PUSH_LOCK)SRWLock);
+    KeLeaveCriticalRegion();
+}
+
+VOID
+NTAPI
+RtlAcquireSRWLockShared(
+    _Inout_ PRTL_SRWLOCK SRWLock)
+{
+    KeEnterCriticalRegion();
+    ExAcquirePushLockShared((PEX_PUSH_LOCK)SRWLock);
+}
+
+VOID
+NTAPI
+RtlReleaseSRWLockShared(
+    _Inout_ PRTL_SRWLOCK SRWLock)
+{
+    ExReleasePushLockShared((PEX_PUSH_LOCK)SRWLock);
+    KeLeaveCriticalRegion();
+}
