@@ -10,7 +10,7 @@ list(APPEND SOURCE
 
 add_library(intelfb MODULE ${SOURCE} intelfb.rc)
 set_module_type(intelfb kernelmodedriver)
-add_importlibs(intelfb ntoskrnl videoprt)
+add_importlibs(intelfb ntoskrnl hal videoprt)
 target_link_libraries(intelfb libcntpr)
 add_cd_file(TARGET intelfb DESTINATION reactos/system32/drivers FOR all)
 add_driver_inf(intelfb intelfb.inf)
