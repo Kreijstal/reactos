@@ -78,7 +78,15 @@ typedef struct _VIDEO_PORT_DRIVER_EXTENSION
 typedef struct _VIDEO_PORT_COMMON_EXTENSION
 {
     BOOLEAN Fdo;
+    BOOLEAN Lcd;
 } VIDEO_PORT_COMMON_EXTENSION, *PVIDEO_PORT_COMMON_EXTENSION;
+
+/* The \\.\LCD device, for the brightness of the built-in panel */
+typedef struct _VIDEO_PORT_LCD_EXTENSION
+{
+    VIDEO_PORT_COMMON_EXTENSION Common;
+    PDEVICE_OBJECT AdapterDeviceObject;
+} VIDEO_PORT_LCD_EXTENSION, *PVIDEO_PORT_LCD_EXTENSION;
 
 typedef struct _VIDEO_PORT_DEVICE_EXTENSTION
 {

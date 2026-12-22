@@ -613,7 +613,8 @@ IntelfbStartIO(PVOID Extension, PVIDEO_REQUEST_PACKET Packet)
                 Status = ERROR_INVALID_FUNCTION;
             else if (Packet->InputBufferLength < sizeof(*New))
                 Status = ERROR_INSUFFICIENT_BUFFER;
-            else if (New->ucDisplayPolicy > DISPLAYPOLICY_BOTH || New->ucACBrightness > 100)
+            else if (New->ucDisplayPolicy > DISPLAYPOLICY_BOTH || New->ucACBrightness > 100 ||
+                     New->ucDCBrightness > 100)
                 Status = ERROR_INVALID_PARAMETER;
             else
             {
