@@ -798,7 +798,7 @@ ExpGetNlsFilePath(
             RtlInitUnicodeString(FileName, L"\\SystemRoot\\System32\\normidna.nls");
             break;
         default:
-            return STATUS_INVALID_PARAMETER_1;
+            return STATUS_OBJECT_NAME_NOT_FOUND;
         }
         break;
     default:
