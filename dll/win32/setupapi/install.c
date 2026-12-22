@@ -36,6 +36,7 @@ static const WCHAR InfDirectory[] = {'i','n','f','\\',0};
 static const WCHAR OemFileMask[] = {'o','e','m','*','.','i','n','f',0};
 static const WCHAR OemFileSpecification[] = {'o','e','m','%','l','u','.','i','n','f',0};
 static const WCHAR DotLnk[] = {'.','l','n','k',0};
+static const WCHAR DotHW[] = {'.','H','W',0};
 static const WCHAR DotServices[]  = {'.','S','e','r','v','i','c','e','s',0};
 
 static const WCHAR DependenciesKey[] = {'D','e','p','e','n','d','e','n','c','i','e','s',0};
@@ -73,6 +74,7 @@ struct files_callback_info
 struct registry_callback_info
 {
     HKEY default_root;
+    HKEY enum_root; /* for the device properties of a .HW section, or NULL */
     BOOL delete;
 };
 
@@ -427,6 +429,29 @@ static BOOL do_reg_operation( HKEY hkey, const WCHAR *value, INFCONTEXT *context
 
 
 /***********************************************************************
+ *            is_device_property
+ *
+ * The values that a .HW section sets as properties of the device, in its enum
+ * key, when they have no subkey. All others go to its Device Parameters.
+ */
+static BOOL is_device_property( PCWSTR value )
+{
+    static const PCWSTR properties[] =
+    {
+        L"DeviceDesc", L"HardwareID", L"CompatibleIDs", L"Service", L"Class", L"ClassGUID",
+        L"Driver", L"ConfigFlags", L"Mfg", L"FriendlyName", L"LocationInformation",
+        L"Capabilities", L"UINumber", L"UpperFilters", L"LowerFilters", L"Security",
+        L"DeviceType", L"Exclusive", L"DeviceCharacteristics", L"UINumberDescFormat",
+        L"RemovalPolicy"
+    };
+    unsigned int i;
+
+    for (i = 0; i < sizeof(properties) / sizeof(properties[0]); i++)
+        if (!strcmpiW( value, properties[i] )) return TRUE;
+    return FALSE;
+}
+
+/***********************************************************************
  *            registry_callback
  *
  * Called once for each AddReg and DelReg entry in a given section.
@@ -486,6 +511,15 @@ static BOOL registry_callback( HINF hinf, PCWSTR field, void *arg )
             continue;
         if (!(root_key = get_root_key( buffer, info->default_root )))
             continue;
+
+        /* a device property */
+        if (info->enum_root && root_key == info->default_root &&
+            (!SetupGetStringFieldW( &context, 2, buffer, sizeof(buffer)/sizeof(WCHAR), NULL ) || !*buffer) &&
+            SetupGetStringFieldW( &context, 3, buffer, sizeof(buffer)/sizeof(WCHAR), NULL ) &&
+            is_device_property( buffer ))
+        {
+            root_key = info->enum_root;
+        }
 
         /* get key */
         if (!SetupGetStringFieldW( &context, 2, buffer, sizeof(buffer)/sizeof(WCHAR), NULL ))
@@ -1542,14 +1576,28 @@ BOOL WINAPI SetupInstallFromInfSectionW( HWND owner, HINF hinf, PCWSTR section, 
     if (flags & SPINST_REGISTRY)
     {
         struct registry_callback_info info;
+        SIZE_T length = strlenW( section );
+        BOOL ret;
 
         info.default_root = key_root;
+        info.enum_root = NULL;
+        if (devinfo_data && length > strlenW( DotHW ) &&
+            !strcmpiW( section + length - strlenW( DotHW ), DotHW ))
+        {
+            info.enum_root = SETUPDI_OpenDevKey( ((struct DeviceInfoSet *)devinfo)->HKLM,
+                                                 (struct DeviceInfo *)devinfo_data->Reserved,
+                                                 KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_CREATE_SUB_KEY );
+            if (info.enum_root == INVALID_HANDLE_VALUE)
+                return FALSE;
+        }
         info.delete = TRUE;
-        if (!iterate_section_fields( hinf, section, DelReg, registry_callback, &info ))
-            return FALSE;
+        ret = iterate_section_fields( hinf, section, DelReg, registry_callback, &info );
         info.delete = FALSE;
-        if (!iterate_section_fields( hinf, section, AddReg, registry_callback, &info ))
-            return FALSE;
+        if (ret)
+            ret = iterate_section_fields( hinf, section, AddReg, registry_callback, &info );
+        if (info.enum_root)
+            RegCloseKey( info.enum_root );
+        if (!ret) return FALSE;
     }
     if (flags & SPINST_BITREG)
     {

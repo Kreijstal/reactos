@@ -6027,12 +6027,13 @@ SetupDiInstallDevice(
     if (GetLastError() == ERROR_SUCCESS_REBOOT_REQUIRED)
         RebootRequired = TRUE;
 
-    /* Open device registry key */
-    hKey = SETUPDI_OpenDevKey(((struct DeviceInfoSet *)DeviceInfoSet)->HKLM, (struct DeviceInfo *)DeviceInfoData->Reserved, KEY_SET_VALUE);
+    /* Install .HW section. It is relative to the hardware key of the device,
+     * its Device Parameters; SetupInstallFromInfSection() puts the device
+     * properties of the section in the enum key */
+    hKey = SetupDiCreateDevRegKeyW(DeviceInfoSet, DeviceInfoData, DICS_FLAG_GLOBAL, 0,
+                                   DIREG_DEV, NULL, NULL);
     if (hKey == INVALID_HANDLE_VALUE)
         goto cleanup;
-
-    /* Install .HW section */
     DoAction = 0;
     if (!(InstallParams.FlagsEx & DI_FLAGSEX_NO_DRVREG_MODIFY))
         DoAction |= SPINST_REGISTRY;
@@ -6044,8 +6045,12 @@ SetupDiInstallDevice(
         DeviceInfoSet, DeviceInfoData);
     if (!Result)
         goto cleanup;
+    RegCloseKey(hKey);
 
     /* Write information to enum key */
+    hKey = SETUPDI_OpenDevKey(((struct DeviceInfoSet *)DeviceInfoSet)->HKLM, (struct DeviceInfo *)DeviceInfoData->Reserved, KEY_SET_VALUE);
+    if (hKey == INVALID_HANDLE_VALUE)
+        goto cleanup;
     TRACE("Write information to enum key\n");
     TRACE("Class           : '%s'\n", debugstr_w(ClassName));
     TRACE("ClassGUID       : '%s'\n", debugstr_w(lpFullGuidString));

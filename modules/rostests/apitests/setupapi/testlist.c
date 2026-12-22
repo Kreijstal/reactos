@@ -15,6 +15,7 @@ extern void func_SetupDiCreateDeviceInfo(void);
 extern void func_SetupDiDeviceProperty(void);
 extern void func_SetupDiGetActualModelsSection(void);
 extern void func_SetupDiInstallClassExA(void);
+extern void func_SetupDiInstallDevice(void);
 extern void func_SetupInstallServicesFromInfSectionEx(void);
 extern void func_ServiceStartDelete(void);
 extern void func_StorageControllers(void);
@@ -35,6 +36,7 @@ const struct test winetest_testlist[] =
     { "SetupDiDeviceProperty", func_SetupDiDeviceProperty },
     { "SetupDiGetActualModelsSection", func_SetupDiGetActualModelsSection },
     { "SetupDiInstallClassExA", func_SetupDiInstallClassExA },
+    { "SetupDiInstallDevice", func_SetupDiInstallDevice },
     { "SetupInstallServicesFromInfSectionEx", func_SetupInstallServicesFromInfSectionEx },
     { "ServiceStartDelete", func_ServiceStartDelete },
     { "StorageControllers", func_StorageControllers },
