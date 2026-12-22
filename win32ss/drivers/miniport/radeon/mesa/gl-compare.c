@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Does R600 on ARUBA draw what Softpipe draws? Renders a set of OpenGL
+ * Does a GPU driver draw what Softpipe draws? Renders a set of OpenGL
  * scenes once with each Gallium driver, in a child process per driver
  * (GALLIUM_DRIVER), reads every scene back from the back buffer and
  * compares the two pixel by pixel.
  *
- *   gl-compare [-scene NAME] [-keep DIR]
+ *   gl-compare [-driver r600|iris|nouveau] [-scene NAME] [-keep DIR]
  *
  * Scenes cover flat and smooth shading, textures (nearest, linear,
  * repeat), mipmaps, blending, depth, stencil, a GLSL program, vertex and
@@ -909,7 +909,7 @@ Distance(const GLubyte *A, const GLubyte *B, unsigned Pixel, int Reach)
 int
 main(int argc, char **argv)
 {
-    const char *Only = NULL, *Keep = NULL, *Out = NULL;
+    const char *Only = NULL, *Keep = NULL, *Out = NULL, *Driver = "r600", *Name;
     char Self[MAX_PATH], Temp[MAX_PATH], Hw[MAX_PATH], Sw[MAX_PATH], Text[2][256];
     GLubyte *Images[2];
     unsigned I, Failed = 0, Compared = 0;
@@ -923,29 +923,33 @@ main(int argc, char **argv)
             Only = argv[++A];
         else if (!strcmp(argv[A], "-keep") && A + 1 < argc)
             Keep = argv[++A];
+        else if (!strcmp(argv[A], "-driver") && A + 1 < argc)
+            Driver = argv[++A];
         else
         {
-            puts("gl-compare [-scene NAME] [-keep DIR]");
+            puts("gl-compare [-driver r600|iris|nouveau] [-scene NAME] [-keep DIR]");
             return 2;
         }
+    /* What GL_RENDERER contains */
+    Name = !strcmp(Driver, "iris") ? "Intel" : !strcmp(Driver, "nouveau") ? "NV" : "ARUBA";
     if (Out)
         return Render(Out, Only) ? 0 : 1;
 
     if (!GetModuleFileNameA(NULL, Self, sizeof(Self)) || !GetTempPathA(sizeof(Temp), Temp))
         return 1;
-    snprintf(Hw, sizeof(Hw), "%sgl-compare-r600.bin", Temp);
+    snprintf(Hw, sizeof(Hw), "%sgl-compare-%s.bin", Temp, Driver);
     snprintf(Sw, sizeof(Sw), "%sgl-compare-softpipe.bin", Temp);
-    if (!RunChild(Self, "r600", Hw, Only) || !RunChild(Self, "softpipe", Sw, Only))
+    if (!RunChild(Self, Driver, Hw, Only) || !RunChild(Self, "softpipe", Sw, Only))
     {
         fprintf(stderr, "gl-compare: a renderer process failed\n");
         return 1;
     }
     Renderer(Hw, Text[0], sizeof(Text[0]));
     Renderer(Sw, Text[1], sizeof(Text[1]));
-    printf("r600 child: %s\nsoftpipe child: %s\n", Text[0], Text[1]);
-    if (!strstr(Text[0], "ARUBA") || !strstr(Text[1], "softpipe"))
+    printf("%s child: %s\nsoftpipe child: %s\n", Driver, Text[0], Text[1]);
+    if (!strstr(Text[0], Name) || !strstr(Text[1], "softpipe"))
     {
-        fprintf(stderr, "gl-compare: the children did not run on R600 and Softpipe\n");
+        fprintf(stderr, "gl-compare: the children did not run on %s and softpipe\n", Driver);
         return 1;
     }
     Images[0] = Load(Hw);
@@ -980,13 +984,13 @@ main(int argc, char **argv)
         if (Bad)
         {
             unsigned At = 4 * (FirstY * SIDE + FirstX);
-            printf(", first at (%u, %u): r600 %02x%02x%02x softpipe %02x%02x%02x", FirstX, FirstY,
-                   P[At], P[At + 1], P[At + 2], Q[At], Q[At + 1], Q[At + 2]);
+            printf(", first at (%u, %u): %s %02x%02x%02x softpipe %02x%02x%02x", FirstX, FirstY,
+                   Driver, P[At], P[At + 1], P[At + 2], Q[At], Q[At + 1], Q[At + 2]);
         }
         putchar('\n');
         if (Keep)
         {
-            WritePpm(Keep, "r600", Scenes[I].Name, P);
+            WritePpm(Keep, Driver, Scenes[I].Name, P);
             WritePpm(Keep, "softpipe", Scenes[I].Name, Q);
         }
     }
