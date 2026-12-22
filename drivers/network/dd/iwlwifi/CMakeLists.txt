@@ -1,16 +1,11 @@
 #
 # iwlwifi - Intel Wireless PCIe NDIS 6.20 miniport
 #
-# This remains opt-in while hardware coverage is limited.  The implemented
-# AX211 path loads firmware/PNVM, scans, associates, installs CCMP/TKIP keys,
-# and carries an 802.11 data path through the Native Wi-Fi translation layer.
-# Other PCI IDs in the identification table have not received equivalent
-# hardware validation, so release images should enable it deliberately:
-#
-#   -DENABLE_IWLWIFI=ON              build and package the driver
-#   -DDOWNLOAD_IWLWIFI_UCODE=ON      fetch the pinned firmware blobs
-#
-# Flip the default when the data path lands.
+# The driver loads firmware/PNVM, scans, associates, installs CCMP/TKIP keys, and
+# carries an 802.11 data path through the Native Wi-Fi translation layer.  This
+# is tested on an AX211; other PCI IDs in the identification table have not
+# received equivalent hardware validation.  The firmware is downloaded by
+# boot/bootdata/packages/CMakeLists.txt.
 #
 # fw/ucode_parse.c is deliberately free of NDIS, the DDK and the CRT so the
 # same file can be built for the host by fw/harness/ucode_parse_test.c and
