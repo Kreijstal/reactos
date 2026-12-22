@@ -1,0 +1,30 @@
+; Boot-time binding for the GF114 (GTX 560 Ti). Without a CriticalDeviceDatabase
+; entry, PnP installs nouveau.inf only after win32k has built the desktop on the
+; uefifb fallback, so the GPU's own heads go unused until the next boot.
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_1200","Service",0x00000000,"nouveau"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10DE&DEV_1200","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","ImagePath",0x00020000,"system32\drivers\nouveau.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Video","Service",0x00000000,"nouveau"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","Device Description",0x00000000,"GeForce GTX 560 Ti (Nouveau)"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","InstalledDisplayDrivers",0x00010000,"framebuf"
+; The OpenGL ICD framebuf reports to opengl32; software GL without its
+; OpenGLDrivers\RosMesa key (an amd64 build puts it there with rosmesa.dll).
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","OpenGLDriver",0x00000000,"RosMesa"
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Device0","VgaCompatible",0x00010001,0
+
+; PFIFO/PGRAPH bring-up and engine self-test after the modeset (1), or both
+; engines left in reset (0). The boot log reports "gpu: self-test PASS/FAIL".
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Parameters","GfxProbe",0x00010001,0x00000001
+
+; After a passing self-test, serve the nouveau kernel ABI subset to Mesa's nvc0
+; driver in rosmesa.dll (1), or keep the engines to the self-test (0). The boot
+; log reports "drm: ready" or why not.
+HKLM,"SYSTEM\CurrentControlSet\Services\nouveau\Parameters","Drm",0x00010001,0x00000001

@@ -1,0 +1,144 @@
+LIBRARY msvcrt.dll
+
+EXPORTS
+access==_access
+chdir==_chdir
+chmod==_chmod
+chsize==_chsize
+close==_close
+creat==_creat
+cwait==_cwait
+daylight==_daylight
+dup==_dup
+dup2==_dup2
+ecvt==_ecvt
+eof==_eof
+execl==_execl
+execle==_execle
+execlp==_execlp
+execlpe==_execlpe
+execv==_execv
+execve==_execve
+execvp==_execvp
+execvpe==_execvpe
+fcvt==_fcvt
+fdopen==_fdopen
+fgetchar==_fgetchar
+fgetwchar==_fgetwchar
+filelength==_filelength
+fileno==_fileno
+fpreset==_fpreset
+fputchar==_fputchar
+fputwchar==_fputwchar
+fstat==_fstat
+ftime==_ftime
+gcvt==_gcvt
+getch==_getch
+getche==_getche
+getcwd==_getcwd
+getpid==_getpid
+getw==_getw
+heapwalk==_heapwalk
+isascii==__isascii
+isatty==_isatty
+itoa==_itoa
+kbhit==_kbhit
+lfind==_lfind
+lsearch==_lsearch
+lseek==_lseek
+ltoa==_ltoa
+memccpy==_memccpy
+memicmp==_memicmp
+mkdir==_mkdir
+mktemp==_mktemp
+open==_open
+pclose==_pclose
+popen==_popen
+putch==_putch
+putenv==_putenv
+putw==_putw
+read==_read
+rmdir==_rmdir
+rmtmp==_rmtmp
+searchenv==_searchenv
+setmode==_setmode
+snprintf==_snprintf
+sopen==_sopen
+spawnl==_spawnl
+spawnle==_spawnle
+spawnlp==_spawnlp
+spawnlpe==_spawnlpe
+spawnv==_spawnv
+spawnve==_spawnve
+spawnvp==_spawnvp
+spawnvpe==_spawnvpe
+stat==_stat
+strcmpi==_strcmpi
+strdup==_strdup
+stricmp==_stricmp
+stricoll==_stricoll
+strlwr==_strlwr
+strnicmp==_strnicmp
+strnset==_strnset
+strrev==_strrev
+strset==_strset
+strupr==_strupr
+swab==_swab
+tell==_tell
+tempnam==_tempnam
+timezone==_timezone
+tzname==_tzname
+tzset==_tzset
+umask==_umask
+ungetch==_ungetch
+unlink==_unlink
+utime==_utime
+wcsdup==_wcsdup
+wcsicmp==_wcsicmp
+wcsicoll==_wcsicoll
+wcslwr==_wcslwr
+wcsnicmp==_wcsnicmp
+wcsnset==_wcsnset
+wcsrev==_wcsrev
+wcsset==_wcsset
+wcsupr==_wcsupr
+wpopen==_wpopen
+write==_write
+; non-ANSI functions declared in math.h
+j0==_j0
+j1==_j1
+jn==_jn
+y0==_y0
+y1==_y1
+yn==_yn
+chgsign==_chgsign
+scalb==_scalb
+finite==_finite
+fpclass==_fpclass
+; C99 functions
+cabs==_cabs
+hypot==_hypot
+logb==_logb
+nextafter==_nextafter
+; POSIX large-file aliases pulled in by mingw-w64 GCC 16.x libstdc++ and
+; libmingwex.  basic_file.cc and ext/stdio_sync_filebuf.h unconditionally
+; call lseek64 / fstat64 / fseeko64 / ftello64 instead of the Microsoft
+; _lseeki64 / _fstati64 / _fseeki64 / _ftelli64 names earlier libstdc++
+; versions used.  msvcrt.dll already exports the underlying MS-CRT entry
+; points, so these are pure name aliases.
+lseek64==_lseeki64
+fstat64==_fstati64
+fseeko64==_fseeki64
+ftello64==_ftelli64
+; Same story, other time_t flavour: mingw-w64's <sys/stat.h> redirects the
+; POSIX stat/fstat/wstat to a fixed-size variant chosen from _FILE_OFFSET_BITS
+; and _USE_32BIT_TIME_T, and a toolchain built with 32-bit time_t asks for the
+; *32i64 names instead of the *64 ones above.  struct _stat32i64 (32-bit
+; time_t, 64-bit st_size) is exactly msvcrt's struct _stati64, so these too are
+; pure name aliases.
+fstat32i64==_fstati64
+stat32i64==_stati64
+wstat32i64==_wstati64
+; New-in-mingw-w64 16.x: libmingwex's _assert.o references an msvcrt entry
+; point with the __msvcrt_ prefix.  Same signature as _assert().
+__msvcrt_assert==_assert

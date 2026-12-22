@@ -1,0 +1,210 @@
+
+# Version is set individually for rtl / rtl_vista
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
+
+add_definitions(
+    -D_NTOSKRNL_
+    -DNO_RTL_INLINES
+    -D_NTSYSTEM_
+    -D_NTDLLBUILD_
+    -DNTDDI_VERSION=${REACTOS_TARGET_NTDDI})
+
+if (CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    # Enable this again. CORE-17637
+    add_compile_options(-Wunused-result)
+
+    add_compile_options(-Wno-incompatible-pointer-types)
+    add_compile_options(-Wno-missing-braces)
+endif()
+
+list(APPEND RTL_WINE_SOURCE
+    actctx.c
+    timerqueue.c
+    threadpool.c
+)
+list(APPEND RTL_WINE_SOURCE_VISTA
+    product.c
+    threadpool.c
+)
+set_source_files_properties(threadpool.c PROPERTIES COMPILE_DEFINITIONS __WINESRC__)
+
+if(MSVC)
+    # Silence warning C4267: 'initializing': conversion from 'size_t' to 'const int', possible loss of data
+    set_source_files_properties(${RTL_WINE_SOURCE} PROPERTIES COMPILE_OPTIONS "/wd4267")
+endif()
+
+list(APPEND SOURCE
+    ${RTL_WINE_SOURCE}
+    wine_debug.c
+    access.c
+    acl.c
+    alpcattr.c
+    appverifier.c
+    assert.c
+    atom.c
+    avltable.c
+    bitmap.c
+    bootdata.c
+    compress.c
+    crc32.c
+    critical.c
+    dbgbuffer.c
+    debug.c
+    dos8dot3.c
+    encode.c
+    env.c
+    error.c
+    exception.c
+    fls.c
+    generictable.c
+    handle.c
+    heap.c
+    heapdbg.c
+    heaplfh.c
+    heappage.c
+    heapuser.c
+    image.c
+    interlck.c
+    largeint.c
+    locale.c
+    luid.c
+    memres.c
+    memstream.c
+    message.c
+    network.c
+    nls.c
+    path.c
+    ppb.c
+    prefix.c
+    priv.c
+    process.c
+    processor.c
+    propvar.c
+    random.c
+    rangelist.c
+    registry.c
+    res.c
+    resource.c
+    rxact.c
+    sd.c
+    security.c
+    sid.c
+    slist.c
+    splaytree.c
+    sysvol.c
+    thread.c
+    time.c
+    timezone.c
+    trace.c
+    unicode.c
+    unicodeprefix.c
+    vectoreh.c
+    version.c
+    wait.c
+    workitem.c
+    rtl.h)
+
+set(NORM_NLS_FILES
+    normidna
+    normnfc
+    normnfd
+    normnfkc
+    normnfkd)
+
+foreach(NORM_NLS ${NORM_NLS_FILES})
+    set(NORM_NLS_C ${CMAKE_CURRENT_BINARY_DIR}/${NORM_NLS}.c)
+    set(NORM_NLS_H ${CMAKE_CURRENT_BINARY_DIR}/${NORM_NLS}.h)
+    add_custom_command(
+        OUTPUT ${NORM_NLS_C} ${NORM_NLS_H}
+        COMMAND native-bin2c
+            ${REACTOS_SOURCE_DIR}/media/nls/${NORM_NLS}.nls
+            ${NORM_NLS_C}
+            ${NORM_NLS_H}
+            BIN
+            Rtlp${NORM_NLS}
+        DEPENDS native-bin2c ${REACTOS_SOURCE_DIR}/media/nls/${NORM_NLS}.nls)
+    list(APPEND SOURCE ${NORM_NLS_C})
+endforeach()
+
+if(ARCH STREQUAL "i386")
+    list(APPEND ASM_SOURCE
+        i386/debug_asm.S
+        i386/except_asm.s
+        i386/interlck.S
+        i386/rtlmem.s
+        i386/rtlswap.S
+        i386/res_asm.s)
+    list(APPEND SOURCE
+        i386/except.c
+        i386/thread.c)
+elseif(ARCH STREQUAL "amd64")
+    list(APPEND ASM_SOURCE
+        amd64/debug_asm.S
+        amd64/except_asm.S
+        amd64/slist.S
+        amd64/unwind-asm.s)
+    list(APPEND SOURCE
+        bitmap64.c
+        byteswap.c
+        amd64/dynfntbl.c
+        amd64/except.c
+        amd64/unwind.c
+        amd64/stubs.c
+        mem.c)
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        # RtlRestoreContext restores the XSTATE of a context with XRSTOR.
+        # Clang gets the target feature from the intrinsic's attribute; an
+        # option would make the source mismatch the precompiled header.
+        set_source_files_properties(amd64/unwind.c PROPERTIES COMPILE_OPTIONS "-mxsave")
+    endif()
+elseif(ARCH STREQUAL "arm")
+    list(APPEND ASM_SOURCE arm/debug_asm.S)
+    list(APPEND SOURCE
+        arm/except.c
+        byteswap.c
+        mem.c)
+elseif(ARCH STREQUAL "arm64")
+    list(APPEND ASM_SOURCE
+        arm64/context_asm.S
+        arm64/debug_asm.S
+        arm64/slist.S
+        arm64/unwind_asm.S)
+    list(APPEND SOURCE
+        arm64/except.c
+        arm64/stubs.c
+        arm64/unwind.c
+        byteswap.c
+        mem.c)
+endif()
+
+add_asm_files(rtl_asm ${ASM_SOURCE})
+add_library(rtl ${SOURCE} ${rtl_asm})
+target_compile_definitions(rtl PRIVATE _WIN32_WINNT=0x502)
+target_link_libraries(rtl PRIVATE pseh)
+add_pch(rtl rtl.h SOURCE)
+add_dependencies(rtl psdk asm)
+
+add_asm_files(rtl_vista_asm ntuserdisp.s)
+list(APPEND SOURCE_VISTA
+    ${rtl_vista_asm}
+    ${RTL_WINE_SOURCE_VISTA}
+    condvar.c
+    locale.c
+    name.c
+    ntuserpfn.c
+    processor.c
+    runonce.c
+    slist.c
+    srw.c
+    threadpool.c
+    unicode_vista.c
+    utf8.c
+    waitaddr.c
+    wow64.c
+    xstate.c)
+
+add_library(rtl_vista ${SOURCE_VISTA})
+target_compile_definitions(rtl_vista PRIVATE _WIN32_WINNT=0x600)
+add_pch(rtl_vista rtl_vista.h SOURCE_VISTA)
+add_dependencies(rtl_vista psdk)
+target_link_libraries(rtl_vista PRIVATE pseh)

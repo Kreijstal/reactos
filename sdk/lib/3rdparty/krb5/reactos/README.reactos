@@ -1,0 +1,32 @@
+Generated files for the MIT krb5 1.21.3 import.
+
+The MIT Windows build (nmake) generates these from the .et/.hin sources;
+they are platform independent and were produced by a host build of the
+same release (compile_et, util/gen-map.pl, cat):
+
+  krb5/krb5.h       include/krb5/krb5.hin + the error table headers
+  profile.h         util/profile/profile.hin + prof_err.h
+  gssapi/*.h        lib/gssapi/{generic,krb5} headers
+  *_err.[ch]        compile_et output for the .et files
+  errmap.h, error_map.h  lib/gssapi generated error maps
+  osconf.h          include/osconf.hin (copied, as on Windows)
+  autoconf.h        include/win-mac.h (as on Windows)
+
+ReactOS changes to upstream files are marked with __REACTOS__:
+  include/win-mac.h            C99 snprintf/localtime_r helpers, '/' includes
+  lib/krb5/ccache/ccbase.c     no MSLSA ccache (we are the LSA)
+  lib/krb5/krb5_libinit.c      no CCAPI, in-memory replay cache setup
+  lib/krb5/rcache/rc_base.c    in-memory replay cache by default
+                               (reactos/rc_memory.c), as Windows keeps it
+  lib/krb5/os/init_os_ctx.c    registry-backed default profile hook,
+                               lowercase shlobj.h
+  include/win-mac.h,           no strtok_s/strerror_s (msvcrt has them
+  util/support/strerror_r.c    only from NT 6.0 on)
+  include/win-mac.h            int socket address lengths, lstat = stat
+
+Type fixes for MSVC's /we warnings, unmarked (they are bugs upstream too):
+  lib/krb5/os/localaddr.c      getsockname given (int *) size, not &size
+  lib/krb5/os/sendto_kdc.c     Winsock char * / u_long * option casts
+  lib/gssapi/mechglue/g_initialize.c  DWORD key length, void ** casts
+  util/support/plugins.c       void (**)(void) function pointer arrays
+Files not built: CCAPI/KCM/keyring/DIR ccaches, read_pwd.c (dialog UI).

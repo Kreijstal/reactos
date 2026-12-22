@@ -1,0 +1,31 @@
+
+include_directories(
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl
+    ${CMAKE_CURRENT_BINARY_DIR})
+
+add_rpc_files(server ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/winreg.idl)
+
+list(APPEND SOURCE
+    environment.c
+    notify.c
+    rpcserver.c
+    sas.c
+    screensaver.c
+    security.c
+    setup.c
+    shutdown.c
+    winlogon.c
+    wlx.c
+    winlogon.h
+    ${CMAKE_CURRENT_BINARY_DIR}/winreg_s.c)
+
+add_rc_deps(winlogon.rc ${CMAKE_CURRENT_SOURCE_DIR}/res/winlogon.ico)
+add_executable(winlogon ${SOURCE} winlogon.rc)
+target_link_libraries(winlogon wine ${PSEH_LIB})
+set_module_type(winlogon win32gui)
+# Without the Windows GUI subsystem Winlogon runs headless and must not load
+# user32 (nor mpr, which needs it)
+add_delay_importlibs(winlogon user32 mpr)
+add_importlibs(winlogon advapi32 userenv secur32 rpcrt4 msvcrt kernel32 ntdll)
+add_pch(winlogon winlogon.h SOURCE)
+add_cd_file(TARGET winlogon DESTINATION reactos/system32 FOR all)

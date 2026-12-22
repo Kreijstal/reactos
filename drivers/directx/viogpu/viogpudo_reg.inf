@@ -1,0 +1,29 @@
+; Service + CriticalDeviceDatabase registration for the GENUINE Red Hat
+; VirtIO GPU WDDM Display-Only Driver (viogpudo.sys), used AS-IS from
+; virtio-win.
+;
+; PnP binds it to the QEMU virtio-gpu PCI device (VEN_1AF4&DEV_1050, modern;
+; DEV_1000 transitional) via the CriticalDeviceDatabase. It takes the CDDB
+; binding from the native XPDM virtgpu miniport, which stays reachable through
+; its INF. dxgkrnl loads it as a WDDM DOD miniport.
+
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1050","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1050","Service",0x00000000,"viogpudo"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1000&SUBSYS_00101AF4","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_1AF4&DEV_1000&SUBSYS_00101AF4","Service",0x00000000,"viogpudo"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo","ImagePath",0x00020000,"system32\drivers\viogpudo.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo","Tag",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo\Video","Service",0x00000000,"viogpudo"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo\Device0","Device Description",0x00000000,"Red Hat VirtIO GPU DOD"
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo\Device0","DefaultSettings.BitsPerPel",0x00010001,0x00000020
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo\Device0","DefaultSettings.XResolution",0x00010001,0x00000400
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo\Device0","DefaultSettings.YResolution",0x00010001,0x00000300
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo\Device0","DefaultSettings.VRefresh",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\viogpudo\Device0","VgaCompatible",0x00010001,0x00000000

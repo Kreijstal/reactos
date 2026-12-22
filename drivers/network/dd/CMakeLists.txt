@@ -1,0 +1,71 @@
+
+add_subdirectory(dc21x4)
+add_subdirectory(e1000)
+# e1000e is the NDIS 6.20 PCIe variant; only built at NT 6.0 (Vista) or
+# later because it depends on NET_BUFFER_LIST datapath and the NDIS 6 stub
+# exports in drivers/network/ndis/ndis/60stubs.c. Below Vista the legacy
+# e1000 (NDIS 5.0) driver covers the same hardware family.
+math(EXPR _E1000E_NT_NUM "${REACTOS_TARGET_NT} + 0")
+if(_E1000E_NT_NUM GREATER_EQUAL 1536)
+    add_subdirectory(e1000e)
+endif()
+if(ENABLE_VMXNET3 AND _E1000E_NT_NUM GREATER_EQUAL 1537)
+    add_subdirectory(vmxnet3)
+endif()
+add_subdirectory(ne2000)
+add_subdirectory(netkvm)
+if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
+    add_subdirectory(nvnet)
+endif()
+add_subdirectory(pcnet)
+add_subdirectory(rtl8139)
+add_subdirectory(rtl8168)
+# rp1gem is the Gigabit Ethernet miniport for the RP1 southbridge on the
+# Raspberry Pi 5; ARM64-only silicon. hivesys_arm64.inf registers it as a
+# boot-start service, so the binary must be present on every ARM64 image or
+# the boot loader aborts with "Cannot load boot driver".
+if(ARCH STREQUAL "arm64")
+    add_subdirectory(rp1gem)
+endif()
+# ar9485 is an NDIS 6.20 native-802.11 miniport - same NT 6.0+ gating as e1000e.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536)
+    add_subdirectory(ar9485)
+endif()
+# rtw88 is an NDIS 6.20 native-802.11 miniport for the Realtek RTL8811CU/
+# RTL8821CU USB adapters, on the Linux rtw88 hardware layer; same NT 6.0+
+# gating as e1000e.  It shares ar9485's header-only station helpers.
+# The Linux hardware layer is GNU C (statement expressions, __typeof__,
+# __builtin_*) and rtw_compat.h keeps it that way rather than rewriting
+# upstream code, so it is built by GCC and Clang only.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND NOT MSVC)
+    add_subdirectory(rtw88)
+endif()
+# rtl8723be is an NDIS 6.20 native-802.11 miniport for the Realtek RTL8723BE
+# PCIe adapter, on the Linux rtlwifi hardware layer; same NT 6.0+ gating as
+# e1000e, and GCC/Clang only for the same reason as rtw88, whose Linux
+# primitives (rtw_compat.h) and station it builds on.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND NOT MSVC)
+    add_subdirectory(rtl8723be)
+endif()
+# iwlwifi is an NDIS 6.20 native-802.11 miniport for Intel Wireless PCIe
+# parts; same NT 6.0+ gating as e1000e.  Off by default: Phase 1a stops
+# after identifying the part and validating its firmware, so binding it
+# would only produce a failed device plus a diagnostic log.  See
+# ENABLE_IWLWIFI in sdk/cmake/config.cmake.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND ENABLE_IWLWIFI)
+    add_subdirectory(iwlwifi)
+endif()
+# vwifi fabricates scan results and must never appear as detected hardware.
+# Keep it available for explicit WLAN-stack tests, but do not package it in
+# normal hardware or LiveCD builds.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND ENABLE_VWIFI_TEST_ADAPTER)
+    add_subdirectory(vwifi)
+endif()
+# kdnetshare lets the OS use the NIC the kernel debugger owns, so a machine
+# with a single adapter no longer has to choose between KDNET and a network.
+# NDIS 6.20, same NT 6.0+ gate; inert unless /KDNETSHARE is passed at boot.
+# It links the KdNetShare* exports of the WinKD kdcom/kdnet transports, which
+# the KDBG-only kdrosdbg build of kdcom.dll does not provide.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND _WINKD_)
+    add_subdirectory(kdnetshare)
+endif()

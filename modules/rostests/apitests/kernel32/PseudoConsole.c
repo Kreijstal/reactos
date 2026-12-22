@@ -1,0 +1,276 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "precomp.h"
+
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#define DISABLE_NEWLINE_AUTO_RETURN 0x0008
+#endif
+
+static DWORD
+CheckVtOutput(HANDLE Output)
+{
+    static const WCHAR Begin[] = L"\033[2;5H\033[3";
+    static const WCHAR End[] = L"1mX\033[0m\033]0;title\033\\";
+    static const WCHAR Last[] = L"\033[3;80HZ\033[0m";
+    COORD Position = {4, 1};
+    CONSOLE_SCREEN_BUFFER_INFO Info;
+    DWORD Mode, Written, OriginalCP;
+    WORD Attr;
+    WCHAR Ch;
+
+    if (!GetConsoleMode(Output, &Mode) ||
+        !SetConsoleMode(Output, ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT |
+                                ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN))
+        return 10;
+
+    /* A control sequence split between writes must not occupy screen cells. */
+    if (!WriteConsoleW(Output, Begin, ARRAYSIZE(Begin) - 1, &Written, NULL) ||
+        !WriteConsoleW(Output, End, ARRAYSIZE(End) - 1, &Written, NULL) ||
+        !GetConsoleScreenBufferInfo(Output, &Info) ||
+        Info.dwCursorPosition.X != 5 || Info.dwCursorPosition.Y != 1)
+        return 11;
+    if (!ReadConsoleOutputCharacterW(Output, &Ch, 1, Position, &Written) || Written != 1 || Ch != L'X' ||
+        !ReadConsoleOutputAttribute(Output, &Attr, 1, Position, &Written) || Written != 1 ||
+        (Attr & 7) != FOREGROUND_RED)
+        return 12;
+
+    /* Last column wrap is pending until the next printable character.
+     * WriteConsoleA reports bytes consumed, but advances by decoded cells. */
+    if (!WriteConsoleW(Output, Last, ARRAYSIZE(Last) - 1, &Written, NULL) ||
+        !GetConsoleScreenBufferInfo(Output, &Info) ||
+        Info.dwCursorPosition.X != 79 || Info.dwCursorPosition.Y != 2)
+        return 13;
+    OriginalCP = GetConsoleOutputCP();
+    if (!SetConsoleOutputCP(CP_UTF8) ||
+        !WriteConsoleA(Output, "\xce\xa9", 2, &Written, NULL) || Written != 2 ||
+        !GetConsoleScreenBufferInfo(Output, &Info) ||
+        Info.dwCursorPosition.X != 1 || Info.dwCursorPosition.Y != 3)
+        return 14;
+    if (!SetConsoleOutputCP(OriginalCP) || !SetConsoleMode(Output, Mode))
+        return 15;
+    return 0;
+}
+
+/* MSYS2 transfers the helper's standard handles before joining its PTY.
+ * Round-trip them through the parent, which is outside this console. */
+static BOOL
+CheckPtyTransfer(DWORD ParentId, HANDLE Handle)
+{
+    HANDLE Parent, Remote, Local;
+    DWORD Mode, Flags;
+    BOOL Success;
+
+    Parent = OpenProcess(PROCESS_DUP_HANDLE, FALSE, ParentId);
+    if (!Parent)
+        return FALSE;
+    Success = DuplicateHandle(GetCurrentProcess(), Handle, Parent, &Remote,
+                              0, TRUE, DUPLICATE_SAME_ACCESS);
+    if (Success)
+        Success = DuplicateHandle(Parent, Remote, GetCurrentProcess(), &Local,
+                                  0, FALSE, DUPLICATE_CLOSE_SOURCE | DUPLICATE_SAME_ACCESS);
+    CloseHandle(Parent);
+    if (!Success)
+        return FALSE;
+    Success = GetHandleInformation(Local, &Flags) && !(Flags & HANDLE_FLAG_INHERIT) &&
+              GetConsoleMode(Local, &Mode);
+    return CloseHandle(Local) && Success && GetConsoleMode(Handle, &Mode);
+}
+
+static DWORD
+PtyChild(DWORD ParentId)
+{
+    HANDLE Input = GetStdHandle(STD_INPUT_HANDLE), Output = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO Info;
+    DWORD Count, Mode, Start, Error, Clients[2];
+    WCHAR Line[32];
+
+    if (!GetConsoleMode(Input, &Mode) || !GetConsoleMode(Output, &Mode) ||
+        !GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &Mode)) return 1;
+    if (!GetConsoleScreenBufferInfo(Output, &Info) ||
+        Info.dwSize.X != 80 || Info.dwSize.Y != 25) return 2;
+    /* The idle client and this child are the only candidates for a PTY
+     * handoff. Including the host makes it hold its own reference open. */
+    if (GetConsoleProcessList(Clients, 1) != 2 ||
+        GetConsoleProcessList(Clients, ARRAYSIZE(Clients)) != 2 ||
+        Clients[0] == Clients[1] ||
+        (Clients[0] != GetCurrentProcessId() && Clients[1] != GetCurrentProcessId()))
+        return 19;
+    if (!CheckPtyTransfer(ParentId, Input)) return 16;
+    if (!CheckPtyTransfer(ParentId, Output)) return 17;
+    Error = CheckVtOutput(Output);
+    if (Error) return Error;
+    if (!WriteConsoleW(Output, L"PTY_READY\r\n", 11, &Count, NULL)) return 3;
+    if (!ReadConsoleW(Input, Line, ARRAYSIZE(Line), &Count, NULL) ||
+        Count < 6 || wcsncmp(Line, L"hello", 5)) return 4;
+    Start = GetTickCount();
+    do
+    {
+        if (!GetConsoleScreenBufferInfo(Output, &Info)) return 5;
+        if (Info.dwSize.X == 90 && Info.dwSize.Y == 30) break;
+        Sleep(20);
+    } while (GetTickCount() - Start < 5000);
+    if (Info.dwSize.X != 90 || Info.dwSize.Y != 30) return 6;
+    if (!WriteConsoleW(Output, L"PTY_DONE_\x03a9\r\n", 12, &Count, NULL)) return 7;
+    return 0;
+}
+
+static BOOL
+WaitForText(HANDLE Pipe, const char *Text)
+{
+    char Buffer[8192];
+    DWORD Start = GetTickCount(), Size = 0, Available, Count;
+    do
+    {
+        if (!PeekNamedPipe(Pipe, NULL, 0, NULL, &Available, NULL)) break;
+        if (!Available) { Sleep(20); continue; }
+        if (!ReadFile(Pipe, Buffer + Size, min(Available, sizeof(Buffer) - 1 - Size), &Count, NULL) ||
+            !Count) break;
+        Size += Count;
+        Buffer[Size] = 0;
+        if (strstr(Buffer, Text)) return TRUE;
+        if (Size == sizeof(Buffer) - 1)
+        {
+            memmove(Buffer, Buffer + Size - 32, 32);
+            Size = 32;
+        }
+    } while (GetTickCount() - Start < 5000);
+    return FALSE;
+}
+
+START_TEST(PseudoConsole)
+{
+    HMODULE Kernel = GetModuleHandleW(L"kernel32.dll");
+    HRESULT (WINAPI *CreatePty)(COORD, HANDLE, HANDLE, DWORD, PVOID *);
+    HRESULT (WINAPI *ResizePty)(PVOID, COORD);
+    VOID (WINAPI *ClosePty)(PVOID);
+    DWORD (WINAPI *GetImagePath)(HANDLE, HMODULE, LPWSTR, DWORD);
+    char **Argv;
+    HANDLE In = NULL, Out = NULL, Writer = NULL, Reader = NULL;
+    PVOID Pty = NULL;
+    COORD Invalid = {0, 25}, Size = {80, 25}, NewSize = {90, 30};
+    STARTUPINFOEXW Startup = {0};
+    PROCESS_INFORMATION Process, Idle = {0};
+    WCHAR Path[MAX_PATH], Command[MAX_PATH + 48], ChildPath[MAX_PATH];
+    SIZE_T Bytes = 0;
+    DWORD Written, ExitCode, Wait;
+    BOOL Success;
+    HRESULT hr;
+
+    if (winetest_get_mainargs(&Argv) >= 3)
+    {
+        if (!strcmp(Argv[2], "child"))
+            ExitProcess(Argv[3] ? PtyChild(strtoul(Argv[3], NULL, 10)) : 18);
+        if (!strcmp(Argv[2], "idle"))
+        {
+            if (!WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), L"PTY_IDLE\r\n", 10, &Written, NULL))
+                ExitProcess(4);
+            Sleep(30000);
+            ExitProcess(8);
+        }
+    }
+
+    CreatePty = (void *)GetProcAddress(Kernel, "CreatePseudoConsole");
+    ResizePty = (void *)GetProcAddress(Kernel, "ResizePseudoConsole");
+    ClosePty = (void *)GetProcAddress(Kernel, "ClosePseudoConsole");
+    if (!CreatePty || !ResizePty || !ClosePty)
+    {
+        win_skip("ConPTY is unavailable\n");
+        return;
+    }
+    Success = CreatePipe(&In, &Writer, NULL, 0) && CreatePipe(&Reader, &Out, NULL, 0);
+    ok(Success, "CreatePipe error %lu\n", GetLastError());
+    if (!Success) goto Done;
+    hr = CreatePty(Invalid, In, Out, 0, &Pty);
+    ok_hex(hr, E_INVALIDARG);
+    hr = CreatePty(Size, NULL, NULL, 0, &Pty);
+    ok_hex(hr, E_INVALIDARG);
+    hr = CreatePty(Size, In, Out, 0, &Pty);
+    ok_hex(hr, S_OK);
+    if (FAILED(hr)) goto Done;
+    CloseHandle(In);
+    CloseHandle(Out);
+    In = Out = NULL;
+    hr = ResizePty(NULL, Size);
+    ok_hex(hr, E_INVALIDARG);
+
+    Startup.StartupInfo.cb = sizeof(Startup);
+    InitializeProcThreadAttributeList(NULL, 1, 0, &Bytes);
+    Startup.lpAttributeList = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Bytes);
+    if (!Startup.lpAttributeList) goto Done;
+    Success = InitializeProcThreadAttributeList(Startup.lpAttributeList, 1, 0, &Bytes);
+    ok(Success, "InitializeProcThreadAttributeList error %lu\n", GetLastError());
+    if (!Success) goto Done;
+    Success = UpdateProcThreadAttribute(Startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                        Pty, sizeof(Pty), NULL, NULL);
+    ok(Success, "UpdateProcThreadAttribute error %lu\n", GetLastError());
+    if (!Success) goto Done;
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    Startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+
+    /* Keep a client attached while the interactive client runs and exits. */
+    StringCchPrintfW(Command, ARRAYSIZE(Command), L"\"%ls\" PseudoConsole idle", Path);
+    Success = CreateProcessW(Path, Command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
+                             NULL, NULL, &Startup.StartupInfo, &Idle);
+    ok(Success, "Cannot start the idle client, error %lu\n", GetLastError());
+    if (!Success) goto Done;
+    CloseHandle(Idle.hThread);
+    Success = WaitForText(Reader, "PTY_IDLE");
+    ok(Success, "The idle client did not attach\n");
+
+    StringCchPrintfW(Command, ARRAYSIZE(Command), L"\"%ls\" PseudoConsole child %lu", Path, GetCurrentProcessId());
+    Success = CreateProcessW(Path, Command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                             NULL, NULL, &Startup.StartupInfo, &Process);
+    ok(Success, "CreateProcess error %lu\n", GetLastError());
+    if (!Success) goto Done;
+    /* Terminal queries the executable name before the loader necessarily
+     * has a module list. Keep the primary thread suspended to force this. */
+    GetImagePath = (void *)GetProcAddress(Kernel, "K32GetModuleFileNameExW");
+    ok(!!GetImagePath, "Missing K32GetModuleFileNameExW\n");
+    if (GetImagePath)
+    {
+        DWORD Length = GetImagePath(Process.hProcess, NULL, ChildPath, ARRAYSIZE(ChildPath));
+        ok(Length && !lstrcmpiW(Path, ChildPath), "Cannot query suspended client name, error %lu\n",
+           GetLastError());
+        Length = GetImagePath(Process.hProcess, NULL, ChildPath, 4);
+        ok(Length == 4 && ChildPath[3] == 0, "Incorrect truncated process name, length %lu\n", Length);
+    }
+    ResumeThread(Process.hThread);
+    CloseHandle(Process.hThread);
+    Success = WaitForText(Reader, "PTY_READY");
+    ok(Success, "Did not receive the child's console output\n");
+    hr = ResizePty(Pty, NewSize);
+    ok_hex(hr, S_OK);
+    Success = WriteFile(Writer, "hello\r", 6, &Written, NULL);
+    ok(Success && Written == 6, "Pipe write failed\n");
+    Wait = WaitForSingleObject(Process.hProcess, 5000);
+    ok_hex(Wait, WAIT_OBJECT_0);
+    GetExitCodeProcess(Process.hProcess, &ExitCode);
+    ok_int(ExitCode, 0);
+    if (Wait == WAIT_TIMEOUT) TerminateProcess(Process.hProcess, 9);
+    CloseHandle(Process.hProcess);
+
+    /* Close immediately after exit. The final output should still be
+     * readable and the idle client should get a close event. */
+    ClosePty(Pty);
+    Pty = NULL;
+    Success = WaitForText(Reader, "PTY_DONE_\xce\xa9");
+    ok(Success, "No UTF-8 reply from the resized console after close\n");
+Done:
+    if (Startup.lpAttributeList)
+    {
+        DeleteProcThreadAttributeList(Startup.lpAttributeList);
+        HeapFree(GetProcessHeap(), 0, Startup.lpAttributeList);
+    }
+    if (Pty) ClosePty(Pty);
+    if (Idle.hProcess)
+    {
+        Wait = WaitForSingleObject(Idle.hProcess, 5000);
+        ok_hex(Wait, WAIT_OBJECT_0);
+        if (Wait == WAIT_TIMEOUT) TerminateProcess(Idle.hProcess, 9);
+        CloseHandle(Idle.hProcess);
+    }
+    if (In) CloseHandle(In);
+    if (Out) CloseHandle(Out);
+    if (Reader) CloseHandle(Reader);
+    if (Writer) CloseHandle(Writer);
+}

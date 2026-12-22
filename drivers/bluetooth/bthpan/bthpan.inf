@@ -1,0 +1,45 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+[Version]
+Signature = "$Windows NT$"
+Class = Net
+ClassGUID = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider = %ReactOS%
+DriverVer = 12/21/2026,1.0.0.0
+
+[Manufacturer]
+%ReactOS% = ReactOS
+
+[ReactOS]
+%Device% = Pan.ndi,BTHENUM\{00001116-0000-1000-8000-00805f9b34fb}
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Pan.ndi.NT]
+Characteristics = 0x1
+BusType = 0
+CopyFiles = Pan.Files
+AddReg = Pan.Reg
+
+[Pan.Files]
+bthpan.sys
+
+[Pan.Reg]
+HKR,Ndi,Service,0,"bthpan"
+HKR,Ndi\Interfaces,UpperRange,0,"ndis5"
+HKR,Ndi\Interfaces,LowerRange,0,"ethernet"
+
+[Pan.ndi.NT.Services]
+AddService = bthpan,0x00000002,Pan.Service
+
+[Pan.Service]
+DisplayName = %Device%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\bthpan.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+ReactOS = "ReactOS Project"
+Device = "Bluetooth Personal Area Network"

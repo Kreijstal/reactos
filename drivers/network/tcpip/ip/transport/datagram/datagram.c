@@ -1,0 +1,414 @@
+/*
+ * COPYRIGHT:   See COPYING in the top level directory
+ * PROJECT:     ReactOS TCP/IP protocol driver
+ * FILE:        transport/datagram/datagram.c
+ * PURPOSE:     Routines for sending and receiving datagrams
+ * PROGRAMMERS: Casper S. Hornstrup (chorns@users.sourceforge.net)
+ * REVISIONS:
+ *   CSH 01/08-2000 Created
+ */
+
+#include "precomp.h"
+
+/* Silence the TCPIP-* trace prints below by default; comment out the
+ * "#define NDEBUG" to re-enable. */
+#define NDEBUG
+#undef UNIMPLEMENTED
+#include <reactos/debug.h>
+
+BOOLEAN DGRemoveIRP(
+    PADDRESS_FILE AddrFile,
+    PIRP Irp)
+{
+    PLIST_ENTRY ListEntry;
+    PDATAGRAM_RECEIVE_REQUEST ReceiveRequest;
+    BOOLEAN Found = FALSE;
+
+    TI_DbgPrint(MAX_TRACE, ("Called (Cancel IRP %08x for file %08x).\n",
+                            Irp, AddrFile));
+
+    LockObject(AddrFile);
+
+    for( ListEntry = AddrFile->ReceiveQueue.Flink;
+         ListEntry != &AddrFile->ReceiveQueue;
+         ListEntry = ListEntry->Flink )
+    {
+        ReceiveRequest = CONTAINING_RECORD
+            (ListEntry, DATAGRAM_RECEIVE_REQUEST, ListEntry);
+
+        TI_DbgPrint(MAX_TRACE, ("Request: %08x?\n", ReceiveRequest));
+
+        if (ReceiveRequest->Irp == Irp)
+        {
+            RemoveEntryList(&ReceiveRequest->ListEntry);
+            ExFreePoolWithTag(ReceiveRequest, DATAGRAM_RECV_TAG);
+            Found = TRUE;
+            break;
+        }
+    }
+
+    UnlockObject(AddrFile);
+
+    TI_DbgPrint(MAX_TRACE, ("Done.\n"));
+
+    return Found;
+}
+
+typedef struct _DG_PENDING
+{
+    LIST_ENTRY Entry;
+    IP_ADDRESS Source;
+    USHORT Port;
+    UINT Size;
+    UCHAR Data[1];
+} DG_PENDING;
+
+/* AFD posts one datagram IRP and replaces it from its completion. A
+ * second LAN worker can arrive after the IRP was removed but before
+ * the replacement is visible. Buffer only during that interval. The
+ * worker with the outstanding completion owns draining this queue. */
+static VOID
+DGQueueDuringCompletion(PADDRESS_FILE File, PIP_ADDRESS Source, USHORT Port,
+                        PVOID Data, UINT Size)
+{
+    DG_PENDING *Packet;
+    UINT Charge;
+    if (Size > 65535)
+        return;
+    Charge = sizeof(*Packet) + Size;
+    if (File->PendingDatagramBytes + Charge > 128 * 1024)
+        return;
+    Packet = ExAllocatePoolWithTag(NonPagedPool, Charge, 'qDgD');
+    if (!Packet)
+        return;
+    Packet->Source = *Source;
+    Packet->Port = Port;
+    Packet->Size = Size;
+    RtlCopyMemory(Packet->Data, Data, Size);
+    InsertTailList(&File->PendingDatagrams, &Packet->Entry);
+    File->PendingDatagramBytes += Charge;
+}
+
+VOID
+DGDeliverData(
+    PADDRESS_FILE AddrFile,
+    PIP_ADDRESS SrcAddress,
+    PIP_ADDRESS DstAddress,
+    USHORT SrcPort,
+    USHORT DstPort,
+    PIP_PACKET IPPacket,
+    UINT DataSize)
+/*
+ * FUNCTION: Delivers datagram data to a user
+ * ARGUMENTS:
+ *     AddrFile = Address file to deliver data to
+ *     Address  = Remote address the packet came from
+ *     IPPacket = Pointer to IP packet to deliver
+ *     DataSize = Number of bytes in data area
+ *                (incl. IP header for raw IP file objects)
+ * NOTES:
+ *     If there is a receive request, then we copy the data to the
+ *     buffer supplied by the user and complete the receive request.
+ *     If no suitable receive request exists, then we call the event
+ *     handler if it exists, otherwise we drop the packet.
+ */
+{
+    LONG AddressLength;
+    PVOID SourceAddress;
+    ULONG BytesTaken;
+    NTSTATUS Status;
+    PVOID DataBuffer;
+
+    TI_DbgPrint(MIN_TRACE, ("Called.\n"));
+
+    LockObject(AddrFile);
+
+    {
+        static volatile LONG DgCount = 0;
+        LONG dc = InterlockedIncrement(&DgCount);
+        if (dc <= 10)
+            DPRINT("TCPIP-DG: DGDeliverData #%ld AddrFile=%p RecvQueueEmpty=%d Handler=%p Registered=%d\n",
+                     dc, AddrFile,
+                     IsListEmpty(&AddrFile->ReceiveQueue),
+                     AddrFile->ReceiveDatagramHandler,
+                     AddrFile->RegisteredReceiveDatagramHandler);
+    }
+
+    /* A raw socket receives the IP header with the data, whatever
+     * IP_HDRINCL says: that option is about what it sends */
+    if (AddrFile->Protocol == IPPROTO_UDP && !AddrFile->Raw)
+        DataBuffer = IPPacket->Data;
+    else
+        DataBuffer = IPPacket->Header;
+
+    if (!IsListEmpty(&AddrFile->ReceiveQueue) || AddrFile->DeliveringDatagram)
+    {
+        PDATAGRAM_RECEIVE_REQUEST Current;
+        PTA_IP_ADDRESS RTAIPAddress;
+        DG_PENDING *Packet = NULL;
+        BOOLEAN Serialize = AddrFile->Protocol == IPPROTO_UDP && !AddrFile->Raw &&
+                            !AddrFile->RegisteredReceiveDatagramHandler;
+        static volatile LONG MatchCount = 0;
+        LONG mc = InterlockedIncrement(&MatchCount);
+
+        if (mc <= 10)
+            DPRINT("TCPIP-DG: queue scan AfPort=%u DstPort=%u AfAddr=0x%08x DstAddr=0x%08x\n",
+                     WN2H(AddrFile->Port), WN2H(DstPort),
+                     AddrFile->Address.Address.IPv4Address,
+                     DstAddress->Address.IPv4Address);
+
+        /* A datagram satisfies one pending receive on this address file.
+         * Completion can cancel or replace other requests while unlocked.
+         * Never resume a queue walk from a link saved across that call. */
+        if (DstPort != AddrFile->Port ||
+            (!AddrIsEqual(DstAddress, &AddrFile->Address) &&
+             !AddrIsUnspecified(&AddrFile->Address) &&
+             !AddrIsUnspecified(DstAddress)))
+        {
+            UnlockObject(AddrFile);
+            return;
+        }
+
+        if (AddrFile->DeliveringDatagram)
+        {
+            DGQueueDuringCompletion(AddrFile, SrcAddress, SrcPort, DataBuffer, DataSize);
+            UnlockObject(AddrFile);
+            return;
+        }
+        AddrFile->DeliveringDatagram = Serialize;
+Deliver:
+        Current = CONTAINING_RECORD(RemoveHeadList(&AddrFile->ReceiveQueue),
+                                    DATAGRAM_RECEIVE_REQUEST, ListEntry);
+        UnlockObject(AddrFile);
+
+        TI_DbgPrint(MAX_TRACE, ("Suitable receive request found.\n"));
+
+        TI_DbgPrint(MAX_TRACE,
+                   ("Target Buffer: %x, Source Buffer: %x, Size %d\n",
+                    Current->Buffer, DataBuffer, DataSize));
+
+        /* Copy the data into the chain provided by the user, all of
+         * it: BufferSize is no more than the chain holds */
+        BytesTaken = CopyBufferToBufferChain(Current->Buffer, 0, DataBuffer,
+                                             MIN(Current->BufferSize, DataSize));
+        ASSERT(BytesTaken == MIN(Current->BufferSize, DataSize));
+
+        RTAIPAddress = (PTA_IP_ADDRESS)Current->ReturnInfo->RemoteAddress;
+        RTAIPAddress->TAAddressCount = 1;
+        RTAIPAddress->Address->AddressType = TDI_ADDRESS_TYPE_IP;
+        RTAIPAddress->Address->AddressLength = TDI_ADDRESS_LENGTH_IP;
+        RTAIPAddress->Address->Address->sin_port = SrcPort;
+        RTAIPAddress->Address->Address->in_addr = SrcAddress->Address.IPv4Address;
+        RtlZeroMemory(RTAIPAddress->Address->Address->sin_zero, 8);
+
+        TI_DbgPrint(MAX_TRACE, ("(A: %08x) Addr %08x Port %04x\n",
+                    RTAIPAddress,
+                    SrcAddress->Address.IPv4Address, SrcPort));
+
+        if (Current->BufferSize < DataSize)
+            Current->Complete(Current->Context, STATUS_BUFFER_OVERFLOW, Current->BufferSize);
+        else
+            Current->Complete(Current->Context, STATUS_SUCCESS, DataSize);
+
+        if (Serialize)
+        {
+            if (Packet)
+                ExFreePoolWithTag(Packet, 'qDgD');
+            LockObject(AddrFile);
+            while (!IsListEmpty(&AddrFile->PendingDatagrams))
+            {
+                Packet = CONTAINING_RECORD(RemoveHeadList(&AddrFile->PendingDatagrams),
+                                           DG_PENDING, Entry);
+                AddrFile->PendingDatagramBytes -= sizeof(*Packet) + Packet->Size;
+                if (!IsListEmpty(&AddrFile->ReceiveQueue))
+                {
+                    SrcAddress = &Packet->Source;
+                    SrcPort = Packet->Port;
+                    DataBuffer = Packet->Data;
+                    DataSize = Packet->Size;
+                    goto Deliver;
+                }
+                /* The listener closed or declined to post another read. */
+                ExFreePoolWithTag(Packet, 'qDgD');
+            }
+            AddrFile->DeliveringDatagram = FALSE;
+            UnlockObject(AddrFile);
+        }
+    }
+    else if (AddrFile->RegisteredReceiveDatagramHandler)
+    {
+        PTDI_IND_RECEIVE_DATAGRAM ReceiveHandler = AddrFile->ReceiveDatagramHandler;
+        PVOID HandlerContext = AddrFile->ReceiveDatagramHandlerContext;
+        PVOID OptionsData = NULL;
+        INT32 OptionsSize = 0;
+        union
+        {
+            TA_IP_ADDRESS Ip4;
+            TA_IP6_ADDRESS Ip6;
+        } Source;
+
+        TI_DbgPrint(MAX_TRACE, ("Calling receive event handler.\n"));
+
+        /* TDI passes the source as a TRANSPORT_ADDRESS, port included */
+        RtlZeroMemory(&Source, sizeof(Source));
+        SourceAddress = &Source;
+        if (SrcAddress->Type == IP_ADDRESS_V4)
+        {
+            Source.Ip4.TAAddressCount = 1;
+            Source.Ip4.Address[0].AddressLength = TDI_ADDRESS_LENGTH_IP;
+            Source.Ip4.Address[0].AddressType = TDI_ADDRESS_TYPE_IP;
+            Source.Ip4.Address[0].Address[0].sin_port = SrcPort;
+            Source.Ip4.Address[0].Address[0].in_addr = SrcAddress->Address.IPv4Address;
+            AddressLength = sizeof(Source.Ip4);
+            OptionsSize = IPPacket->HeaderSize - sizeof(IPv4_HEADER);
+            if (OptionsSize > 0)
+            {
+                OptionsData = (PUCHAR)IPPacket->Header + sizeof(IPv4_HEADER);
+            }
+        }
+        else /* (Address->Type == IP_ADDRESS_V6) */
+        {
+            Source.Ip6.TAAddressCount = 1;
+            Source.Ip6.Address[0].AddressLength = TDI_ADDRESS_LENGTH_IP6;
+            Source.Ip6.Address[0].AddressType = TDI_ADDRESS_TYPE_IP6;
+            Source.Ip6.Address[0].Address[0].sin6_port = SrcPort;
+            RtlCopyMemory(Source.Ip6.Address[0].Address[0].sin6_addr,
+                          SrcAddress->Address.IPv6Address,
+                          sizeof(Source.Ip6.Address[0].Address[0].sin6_addr));
+            AddressLength = sizeof(Source.Ip6);
+        }
+
+        ReferenceObject(AddrFile);
+        UnlockObject(AddrFile);
+
+        TI_DbgPrint(MIN_TRACE, ("OptionsSize %d DataSize: %u\n", OptionsSize, DataSize));
+
+        Status = (*ReceiveHandler)(HandlerContext,
+            AddressLength,
+            SourceAddress,
+            OptionsSize,
+            OptionsData,
+            TDI_RECEIVE_ENTIRE_MESSAGE,
+            DataSize,
+            DataSize,
+            &BytesTaken,
+            DataBuffer,
+            NULL);
+
+        if (STATUS_SUCCESS != Status)
+            TI_DbgPrint(MAX_TRACE, ("receive handler signaled failure with Status 0x%x\n", Status));
+
+        DereferenceObject(AddrFile);
+    }
+    else
+    {
+        UnlockObject(AddrFile);
+        TI_DbgPrint(MAX_TRACE, ("Discarding datagram.\n"));
+    }
+
+    TI_DbgPrint(MAX_TRACE, ("Leaving.\n"));
+}
+
+VOID DGReceiveComplete(PVOID Context, NTSTATUS Status, ULONG Count) {
+    PDATAGRAM_RECEIVE_REQUEST ReceiveRequest =
+	(PDATAGRAM_RECEIVE_REQUEST)Context;
+    TI_DbgPrint(MAX_TRACE,("Called (%08x:%08x)\n", Status, Count));
+    ReceiveRequest->UserComplete( ReceiveRequest->UserContext, Status, Count );
+    ExFreePoolWithTag( ReceiveRequest, DATAGRAM_RECV_TAG );
+    TI_DbgPrint(MAX_TRACE,("Done\n"));
+}
+
+NTSTATUS DGReceiveDatagram(
+    PADDRESS_FILE AddrFile,
+    PTDI_CONNECTION_INFORMATION ConnInfo,
+    PNDIS_BUFFER Buffer,
+    ULONG ReceiveLength,
+    ULONG ReceiveFlags,
+    PTDI_CONNECTION_INFORMATION ReturnInfo,
+    PULONG BytesReceived,
+    PDATAGRAM_COMPLETION_ROUTINE Complete,
+    PVOID Context,
+    PIRP Irp)
+/*
+ * FUNCTION: Attempts to receive an DG datagram from a remote address
+ * ARGUMENTS:
+ *     Request       = Pointer to TDI request
+ *     ConnInfo      = Pointer to connection information
+ *     Buffer        = Pointer to NDIS buffer chain to store received data
+ *     ReceiveLength = Maximum size to use of buffer, 0 if all can be used
+ *     ReceiveFlags  = Receive flags (None, Normal, Peek)
+ *     ReturnInfo    = Pointer to structure for return information
+ *     BytesReceive  = Pointer to structure for number of bytes received
+ * RETURNS:
+ *     Status of operation
+ * NOTES:
+ *     This is the high level interface for receiving DG datagrams
+ */
+{
+    NTSTATUS Status;
+    PDATAGRAM_RECEIVE_REQUEST ReceiveRequest;
+
+    TI_DbgPrint(MAX_TRACE, ("Called.\n"));
+
+    LockObject(AddrFile);
+
+    ReceiveRequest = ExAllocatePoolWithTag(NonPagedPool, sizeof(DATAGRAM_RECEIVE_REQUEST),
+                                           DATAGRAM_RECV_TAG);
+    if (ReceiveRequest)
+    {
+	/* Initialize a receive request */
+
+	/* Extract the remote address filter from the request (if any) */
+	if ((ConnInfo->RemoteAddressLength != 0) &&
+	    (ConnInfo->RemoteAddress))
+        {
+	    Status = AddrGetAddress(ConnInfo->RemoteAddress,
+				    &ReceiveRequest->RemoteAddress,
+				    &ReceiveRequest->RemotePort);
+	    if (!NT_SUCCESS(Status))
+            {
+		ExFreePoolWithTag(ReceiveRequest, DATAGRAM_RECV_TAG);
+	        UnlockObject(AddrFile);
+		return Status;
+            }
+	}
+	else
+        {
+	    ReceiveRequest->RemotePort = 0;
+	    AddrInitIPv4(&ReceiveRequest->RemoteAddress, 0);
+        }
+
+	IoMarkIrpPending(Irp);
+
+	ReceiveRequest->ReturnInfo = ReturnInfo;
+	/* The datagram goes to all of the chain, but to no more of it than
+	 * the receive is for */
+	ReceiveRequest->Buffer = Buffer;
+	ReceiveRequest->BufferSize = MIN(ReceiveLength, GetBufferChainLength(Buffer));
+	ReceiveRequest->UserComplete = Complete;
+	ReceiveRequest->UserContext = Context;
+	ReceiveRequest->Complete =
+		(PDATAGRAM_COMPLETION_ROUTINE)DGReceiveComplete;
+	ReceiveRequest->Context = ReceiveRequest;
+        ReceiveRequest->AddressFile = AddrFile;
+        ReceiveRequest->Irp = Irp;
+
+	/* Queue receive request */
+	InsertTailList(&AddrFile->ReceiveQueue, &ReceiveRequest->ListEntry);
+
+	TI_DbgPrint(MAX_TRACE, ("Leaving (pending %08x).\n", ReceiveRequest));
+
+	UnlockObject(AddrFile);
+
+	return STATUS_PENDING;
+    }
+    else
+    {
+	UnlockObject(AddrFile);
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    TI_DbgPrint(MAX_TRACE, ("Leaving with errors (0x%X).\n", Status));
+
+    return Status;
+}

@@ -1,0 +1,159 @@
+--- a/include/wimlib/win32_common.h
++++ b/include/wimlib/win32_common.h
+@@ -8,0 +9,11 @@
++#ifdef __REACTOS__
++#define WIN32_NO_STATUS
++#include <windows.h>
++#include <winioctl.h>
++#undef WIN32_NO_STATUS
++#include <ntstatus.h>
++#define NTOS_MODE_USER
++#include <ndk/iofuncs.h>
++#include <ndk/obfuncs.h>
++#include <ndk/rtlfuncs.h>
++#else
+@@ -11,0 +23 @@
++#endif
+@@ -19,0 +32 @@
++#ifndef __REACTOS__
+@@ -31,0 +45 @@
++#endif
+@@ -46,0 +61,58 @@
++#ifdef __REACTOS__
++#ifndef FSCTL_GET_OBJECT_ID
++#define FSCTL_SET_OBJECT_ID CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 38, METHOD_BUFFERED, FILE_SPECIAL_ACCESS)
++#define FSCTL_GET_OBJECT_ID CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 39, METHOD_BUFFERED, FILE_ANY_ACCESS)
++
++typedef struct _FILE_OBJECTID_BUFFER {
++	BYTE ObjectId[16];
++	union {
++		struct {
++			BYTE BirthVolumeId[16];
++			BYTE BirthObjectId[16];
++			BYTE DomainId[16];
++		} DUMMYSTRUCTNAME;
++		BYTE ExtendedInfo[48];
++	} DUMMYUNIONNAME;
++} FILE_OBJECTID_BUFFER, *PFILE_OBJECTID_BUFFER;
++#endif
++
++typedef struct _FILE_ALIGNMENT_INFORMATION {
++	ULONG AlignmentRequirement;
++} FILE_ALIGNMENT_INFORMATION, *PFILE_ALIGNMENT_INFORMATION;
++
++typedef struct _FILE_NAMES_INFORMATION {
++	ULONG NextEntryOffset;
++	ULONG FileIndex;
++	ULONG FileNameLength;
++	WCHAR FileName[1];
++} FILE_NAMES_INFORMATION, *PFILE_NAMES_INFORMATION;
++
++typedef struct _FILE_ALL_INFORMATION {
++	FILE_BASIC_INFORMATION BasicInformation;
++	FILE_STANDARD_INFORMATION StandardInformation;
++	FILE_INTERNAL_INFORMATION InternalInformation;
++	FILE_EA_INFORMATION EaInformation;
++	FILE_ACCESS_INFORMATION AccessInformation;
++	FILE_POSITION_INFORMATION PositionInformation;
++	FILE_MODE_INFORMATION ModeInformation;
++	FILE_ALIGNMENT_INFORMATION AlignmentInformation;
++	FILE_NAME_INFORMATION NameInformation;
++} FILE_ALL_INFORMATION, *PFILE_ALL_INFORMATION;
++
++#ifndef BACKUP_SECURITY_INFORMATION
++#define BACKUP_SECURITY_INFORMATION 0x00010000L
++#endif
++
++#ifndef CREATE_FOR_DIR
++#define CREATE_FOR_IMPORT 1
++#define CREATE_FOR_DIR 2
++#define OVERWRITE_HIDDEN 4
++
++DWORD WINAPI OpenEncryptedFileRawW(LPCWSTR lpFileName, ULONG ulFlags, PVOID *pvContext);
++DWORD WINAPI ReadEncryptedFileRaw(PFE_EXPORT_FUNC pfExportCallback, PVOID pvCallbackContext, PVOID pvContext);
++VOID WINAPI CloseEncryptedFileRaw(PVOID pvContext);
++#define OpenEncryptedFileRaw OpenEncryptedFileRawW
++#endif
++#endif
++
++#ifndef __REACTOS__
+@@ -124,0 +197 @@
++#endif
+--- a/src/error.c
++++ b/src/error.c
+@@ -64,0 +65,7 @@
++#if defined(__REACTOS__) && DLL_EXPORT_VERSION < 0x600
++		/* _wcserror_s is not exported on NT 5.2. */
++		const wchar_t *message = _wcserror(errno_save);
++		res = !message || wcslen(message) >= ARRAY_LEN(buf);
++		if (!res)
++			wcscpy(buf, message);
++#else
+@@ -65,0 +73 @@
++#endif
+--- a/src/sha1.c
++++ b/src/sha1.c
+@@ -163 +163 @@
+-#if defined(__i386__) || defined(__x86_64__)
++#if (defined(__i386__) || defined(__x86_64__)) && !defined(__REACTOS__)
+@@ -326 +326 @@
+-#if defined(__i386__) || defined(__x86_64__)
++#if (defined(__i386__) || defined(__x86_64__)) && !defined(__REACTOS__)
+--- a/src/threads.c
++++ b/src/threads.c
+@@ -115,0 +116 @@
++#ifndef WIMLIB_SERIAL_ONLY
+@@ -148,0 +150 @@
++#endif
+--- a/src/timestamp.c
++++ b/src/timestamp.c
+@@ -141 +141,5 @@
+-	gmtime_r(&t, &tm);
++	if (!gmtime_r(&t, &tm)) {
++		if (len)
++			buf[0] = 0;
++		return;
++	}
+--- a/src/win32_apply.c
++++ b/src/win32_apply.c
+@@ -1503 +1503 @@
+-			{ .DoDeleteFile = TRUE };
++			{ TRUE };
+--- a/src/win32_replacements.c
++++ b/src/win32_replacements.c
+@@ -470,0 +471,29 @@
++/* NT 5.2 msvcrt lacks _chsize_s and _chsize truncates the length to 32 bits. */
++int
++wimlib_ftruncate64(int fd, __int64 size)
++{
++	HANDLE h = (HANDLE)_get_osfhandle(fd);
++	LARGE_INTEGER distance, original;
++	DWORD error = ERROR_SUCCESS;
++
++	if (h == INVALID_HANDLE_VALUE) {
++		errno = EBADF;
++		return -1;
++	}
++	distance.QuadPart = 0;
++	if (!SetFilePointerEx(h, distance, &original, FILE_CURRENT)) {
++		set_errno_from_GetLastError();
++		return -1;
++	}
++	distance.QuadPart = size;
++	if (!SetFilePointerEx(h, distance, NULL, FILE_BEGIN) || !SetEndOfFile(h))
++		error = GetLastError();
++	if (!SetFilePointerEx(h, original, NULL, FILE_BEGIN) && !error)
++		error = GetLastError();
++	if (error) {
++		set_errno_from_win32_error(error);
++		return -1;
++	}
++	return 0;
++}
++
+--- a/src/write.c
++++ b/src/write.c
+@@ -1553,0 +1554 @@
++#ifndef WIMLIB_SERIAL_ONLY
+@@ -1565,0 +1567 @@
++#endif

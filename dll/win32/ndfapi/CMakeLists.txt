@@ -1,0 +1,5 @@
+spec2def(ndfapi.dll ndfapi.spec ADD_IMPORTLIB)
+add_library(ndfapi MODULE ndfapi.c ${CMAKE_CURRENT_BINARY_DIR}/ndfapi.def)
+set_module_type(ndfapi win32dll ENTRYPOINT 0)
+add_importlibs(ndfapi kernel32 ntdll)
+add_cd_file(TARGET ndfapi DESTINATION reactos/system32 FOR all)

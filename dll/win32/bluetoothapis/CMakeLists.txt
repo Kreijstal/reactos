@@ -1,0 +1,40 @@
+if(BLUETOOTH)
+    spec2def(bluetoothapis.dll classic.spec ADD_IMPORTLIB)
+    set(SOURCE notifications.c classic/main.c classic/gatt.c classic/gattio.c
+        classic/sdp.c classic/service.c classic/bluetoothapis.rc)
+    remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT})
+    add_definitions(-D_WIN32_WINNT=0xA00 -D__WINESRC__)
+    set(bt_headers "${REACTOS_SOURCE_DIR}/drivers/bluetooth/libernt/include")
+    include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/classic"
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${bt_headers}" "${bt_headers}/libernt")
+    if(MSVC)
+        set_source_files_properties(classic/main.c PROPERTIES COMPILE_OPTIONS "/FIbt_compat.h")
+    else()
+        set_source_files_properties(classic/main.c PROPERTIES COMPILE_OPTIONS "-include;bt_compat.h")
+    endif()
+else()
+    spec2def(bluetoothapis.dll bluetoothapis.spec ADD_IMPORTLIB)
+    set(SOURCE main.c sdp.c)
+endif()
+
+add_library(bluetoothapis MODULE ${SOURCE}
+    ${CMAKE_CURRENT_BINARY_DIR}/bluetoothapis_stubs.c
+    ${CMAKE_CURRENT_BINARY_DIR}/bluetoothapis.def)
+if(BLUETOOTH)
+    set_module_type(bluetoothapis win32dll)
+    add_importlibs(bluetoothapis cfgmgr32 user32 advapi32)
+    if(DLL_EXPORT_VERSION LESS 0x600)
+        add_importlibs(bluetoothapis kernel32_vista)
+    endif()
+else()
+    set_module_type(bluetoothapis win32dll UNICODE)
+endif()
+
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(bluetoothapis PRIVATE -Wno-old-style-declaration)
+endif()
+
+target_link_libraries(bluetoothapis wine wine_dll_canunload)
+add_importlibs(bluetoothapis setupapi msvcrt kernel32 ntdll)
+add_cd_file(TARGET bluetoothapis DESTINATION reactos/system32 FOR all)
+set_wine_module(bluetoothapis)

@@ -1,0 +1,21 @@
+/*
+ * PROJECT:     ReactOS Time Zone Resources
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Time zone names, referenced by the MUI_* values of the Time Zones registry keys
+ */
+
+#include <windef.h>
+#include <winuser.h>
+
+#define REACTOS_VERSION_DLL
+#define REACTOS_STR_FILE_DESCRIPTION  "Time Zones resource DLL"
+#define REACTOS_STR_INTERNAL_NAME     "tzres"
+#define REACTOS_STR_ORIGINAL_FILENAME "tzres.dll"
+#include <reactos/version.rc>
+
+/* UTF-8 */
+#pragma code_page(65001)
+
+#ifdef LANGUAGE_EN_US
+    #include "lang/en-US.rc"
+#endif

@@ -1,0 +1,25 @@
+#ifndef _WLANSVC_PCH_
+#define _WLANSVC_PCH_
+
+#include <stdarg.h>
+#include <stdio.h>
+
+#define WIN32_NO_STATUS
+#define _INC_WINDOWS
+#define COM_NO_WINDOWS_H
+
+#include <windef.h>
+#include <winbase.h>
+#include <winsvc.h>
+#include <winioctl.h>
+#include <wlansvc_s.h>
+
+#include <ndk/rtlfuncs.h>
+#include <ndk/obfuncs.h>
+
+#include "wlansvc.h"
+#ifdef WLANSVC_NATIVE
+#include "native.h"
+#endif
+
+#endif /* _WLANSVC_PCH_ */

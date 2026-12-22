@@ -1,0 +1,41 @@
+
+PROJECT(Drivers)
+
+add_subdirectory(acpi)
+add_subdirectory(base)
+add_subdirectory(battery)
+add_subdirectory(bluetooth)
+add_subdirectory(bus)
+add_subdirectory(crypto)
+add_subdirectory(directx)
+add_subdirectory(filesystems)
+add_subdirectory(filters)
+#add_subdirectory(fs_minifilter)
+add_subdirectory(hid)
+add_subdirectory(input)
+add_subdirectory(ksfilter)
+add_subdirectory(multimedia)
+add_subdirectory(network)
+add_subdirectory(parallel)
+add_subdirectory(processor)
+add_subdirectory(sac)
+add_subdirectory(serial)
+add_subdirectory(setup)
+add_subdirectory(storage)
+add_subdirectory(usb)
+add_subdirectory(wdm)
+add_subdirectory(wmi)
+
+# The mobile shell and telephony stack use NT 10 exports
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
+    add_subdirectory(telephony)
+endif()
+
+# Standalone GPL-3.0-or-later driver. No automatic probe or image installation.
+if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
+    add_subdirectory(platform/it8613sensor EXCLUDE_FROM_ALL)
+endif()
+
+if(REACTOS_UMDF)
+    add_subdirectory(wdf)
+endif()

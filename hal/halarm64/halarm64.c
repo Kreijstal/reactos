@@ -1,0 +1,7072 @@
+/*
+ * PROJECT:         ReactOS HAL (ARM64)
+ * PURPOSE:         Minimal stub implementation to satisfy kernel linkage
+ *                  while the real Windows 11 style ARM64 HAL is brought up.
+ */
+
+#include <ntifs.h>
+#include <arc/arc.h>
+#include <ndk/kefuncs.h>
+#include <ndk/inbvfuncs.h>
+#include <ioaccess.h>
+#include <halfuncs.h>
+#include <reactos/hal/acpi_pci.h>
+#include <reactos/hal/acpi_cstate.h>
+#include <reactos/drivers/acpi/acpi.h>
+#include <halacpi.h>
+#include <halacpi_arm64.h>
+#include <bugcodes.h>
+#include "bcm2712_pci.h"
+#include <debug.h>
+
+#include "gic_internal.h"
+
+/* KiHalInitialized flag is now set by kernel (ex/init.c), not by HAL */
+
+/*
+ * HAL PnP driver initialization function - defined in halpnpdd.c
+ * Called by HalInitSystem to set HalInitPnpDriver callback for PnP enumeration.
+ */
+NTSTATUS NTAPI HaliInitPnpDriver(VOID);
+
+BOOLEAN HalpInitGic(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock);
+
+/*
+ * ARM64 ADAPTER_OBJECT definition.
+ * This is a simplified version for ARM64 systems that don't have ISA/EISA DMA.
+ * The full x86 version includes fields for DMA channel programming that are
+ * not applicable on ARM64.
+ */
+typedef struct _ADAPTER_OBJECT {
+    /*
+     * DMA adapter header - must be first for IoGetDmaAdapter compatibility.
+     * This allows callers to cast between PDMA_ADAPTER and PADAPTER_OBJECT.
+     */
+    DMA_ADAPTER DmaHeader;
+
+    /*
+     * Master adapter pointer. For ARM64, this is typically NULL since we
+     * don't have a separate master DMA controller like x86's 8237.
+     */
+    struct _ADAPTER_OBJECT *MasterAdapter;
+
+    /* Number of map registers this adapter can use */
+    ULONG MapRegistersPerChannel;
+
+    /* Base virtual address of adapter - not used on ARM64 */
+    PVOID AdapterBaseVa;
+
+    /* Map register base - used for scatter/gather on ARM64 */
+    PVOID MapRegisterBase;
+
+    /* Current and committed map register counts */
+    ULONG NumberOfMapRegisters;
+    ULONG CommittedMapRegisters;
+
+    /* Wait context block for pending requests */
+    PWAIT_CONTEXT_BLOCK CurrentWcb;
+
+    /* Queue for waiting channels and registers */
+    KDEVICE_QUEUE ChannelWaitQueue;
+    PKDEVICE_QUEUE RegisterWaitQueue;
+
+    /* List entry for DMA adapter list */
+    LIST_ENTRY AdapterQueue;
+    LIST_ENTRY AdapterList;
+
+    /* Spinlock for adapter synchronization */
+    KSPIN_LOCK SpinLock;
+
+    /* Channel number - 0xFF for system/bus-master adapters */
+    UCHAR ChannelNumber;
+
+    /* Adapter number - not used on ARM64 */
+    UCHAR AdapterNumber;
+
+    /* DMA transfer width */
+    DMA_WIDTH Width;
+
+    /* DMA transfer speed */
+    DMA_SPEED Speed;
+
+    /* Flags and capabilities */
+    BOOLEAN MasterDevice;
+    BOOLEAN Dma32BitAddresses;
+    BOOLEAN Dma64BitAddresses;
+    BOOLEAN ScatterGather;
+    BOOLEAN IgnoreCount;
+    BOOLEAN NeedsMapRegisters;
+
+    /* NUMA node affinity */
+    USHORT NumaNode;
+} ADAPTER_OBJECT, *PADAPTER_OBJECT;
+
+/*
+ * ARM64 DMA Map Register Entry
+ * Tracks a single map register used for DMA scatter/gather operations.
+ * On ARM64, map registers serve as bookkeeping for DMA mappings and
+ * may hold bounce buffer information for non-contiguous or non-coherent DMA.
+ */
+typedef struct _HAL_ARM64_MAP_REGISTER_ENTRY
+{
+    /* Virtual address of the original buffer */
+    PVOID OriginalVa;
+
+    /* Physical address returned to the device */
+    PHYSICAL_ADDRESS PhysicalAddress;
+
+    /* Bounce buffer virtual address (if used) */
+    PVOID BounceBuffer;
+
+    /* Bounce buffer physical address (if used) */
+    PHYSICAL_ADDRESS BouncePhysical;
+
+    /* Length of the mapping */
+    ULONG Length;
+
+    /* Flags */
+    union {
+        struct {
+            ULONG UsesBounceBuffer : 1;
+            ULONG WriteToDevice : 1;
+            ULONG Reserved : 30;
+        };
+        ULONG Flags;
+    };
+} HAL_ARM64_MAP_REGISTER_ENTRY, *PHAL_ARM64_MAP_REGISTER_ENTRY;
+
+/*
+ * ARM64 Map Register Base
+ * Contains an array of map register entries for a single DMA operation.
+ */
+typedef struct _HAL_ARM64_MAP_REGISTER_BASE
+{
+    /* Signature for validation */
+    ULONG Signature;
+#define HAL_ARM64_MAP_REG_SIGNATURE 'MRAD'
+
+    /* Number of map registers allocated */
+    ULONG NumberOfMapRegisters;
+
+    /* Current index for scatter-gather mapping (per-allocation) */
+    ULONG CurrentIndex;
+
+    /* Reference to the adapter object */
+    PADAPTER_OBJECT AdapterObject;
+
+    /* Array of map register entries (variable size) */
+    HAL_ARM64_MAP_REGISTER_ENTRY Registers[1];
+} HAL_ARM64_MAP_REGISTER_BASE, *PHAL_ARM64_MAP_REGISTER_BASE;
+
+/*
+ * ARM64 Common Buffer Allocation Tracking
+ * Tracks common buffers allocated via HalAllocateCommonBuffer
+ */
+typedef struct _HAL_ARM64_COMMON_BUFFER
+{
+    LIST_ENTRY ListEntry;
+    PVOID VirtualAddress;
+    PHYSICAL_ADDRESS PhysicalAddress;
+    PVOID RawAllocation;
+    ULONG Length;
+    ULONG Alignment;
+    BOOLEAN CacheEnabled;
+} HAL_ARM64_COMMON_BUFFER, *PHAL_ARM64_COMMON_BUFFER;
+
+/*
+ * ARM64 SMMU (System Memory Management Unit) State
+ * Holds SMMU configuration for DMA address translation
+ */
+typedef struct _HAL_ARM64_SMMU_STATE
+{
+    /* SMMU detected and initialized */
+    BOOLEAN Present;
+    BOOLEAN Initialized;
+    BOOLEAN BypassMode;
+    UCHAR Reserved;
+
+    /* SMMU version (from IORT) */
+    ULONG Model;
+
+    /* Base address of SMMU registers */
+    ULONGLONG BaseAddress;
+
+    /* Size of SMMU register space */
+    ULONGLONG Span;
+
+    /* Mapped virtual address of SMMU registers */
+    PVOID MappedBase;
+
+    /* Stream table base (for SMMUv3) */
+    PVOID StreamTableBase;
+    PHYSICAL_ADDRESS StreamTablePhysical;
+    ULONG StreamTableEntries;
+
+    /* Command queue (for SMMUv3) */
+    PVOID CmdQueue;
+    PHYSICAL_ADDRESS CmdQueuePhysical;
+    ULONG CmdQueueEntries;
+    ULONG CmdQueueProd;
+
+    /* Event queue (for SMMUv3) */
+    PVOID EventQueue;
+    PHYSICAL_ADDRESS EventQueuePhysical;
+    ULONG EventQueueEntries;
+} HAL_ARM64_SMMU_STATE, *PHAL_ARM64_SMMU_STATE;
+
+/*
+ * ARM64 DMA coherency state
+ */
+typedef struct _HAL_ARM64_DMA_COHERENCY
+{
+    /* System-wide cache coherency for DMA */
+    BOOLEAN SystemCoherent;
+
+    /* Per-root-complex coherency (indexed by PCI segment) */
+    BOOLEAN RootComplexCoherent[HALP_ARM64_MAX_IORT_RC];
+
+    /* Cache line size for DMA operations */
+    ULONG CacheLineSize;
+} HAL_ARM64_DMA_COHERENCY, *PHAL_ARM64_DMA_COHERENCY;
+
+/* Global DMA state */
+static HAL_ARM64_DMA_COHERENCY HalpArm64DmaCoherency;
+static HAL_ARM64_SMMU_STATE HalpArm64SmmuState;
+static LIST_ENTRY HalpArm64CommonBufferList;
+static KSPIN_LOCK HalpArm64CommonBufferLock;
+static BOOLEAN HalpArm64DmaInitialized = FALSE;
+
+static BOOLEAN
+HalpArm64CommonBufferIsCached(
+    _In_ PVOID VirtualAddress)
+{
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+    BOOLEAN CacheEnabled = TRUE;
+    ULONG_PTR Address = (ULONG_PTR)VirtualAddress;
+
+    if (!HalpArm64DmaInitialized)
+    {
+        return TRUE;
+    }
+
+    KeAcquireSpinLock(&HalpArm64CommonBufferLock, &OldIrql);
+
+    for (Entry = HalpArm64CommonBufferList.Flink;
+         Entry != &HalpArm64CommonBufferList;
+         Entry = Entry->Flink)
+    {
+        PHAL_ARM64_COMMON_BUFFER BufferEntry;
+        ULONG_PTR BufferStart;
+        ULONG_PTR BufferEnd;
+
+        BufferEntry = CONTAINING_RECORD(Entry, HAL_ARM64_COMMON_BUFFER, ListEntry);
+        BufferStart = (ULONG_PTR)BufferEntry->VirtualAddress;
+        BufferEnd = BufferStart + BufferEntry->Length;
+
+        if ((Address >= BufferStart) && (Address < BufferEnd))
+        {
+            CacheEnabled = BufferEntry->CacheEnabled;
+            break;
+        }
+    }
+
+    KeReleaseSpinLock(&HalpArm64CommonBufferLock, OldIrql);
+
+    return CacheEnabled;
+}
+
+/*
+ * ARM64 PCI Interrupt Routing (ACPI _PRT) State
+ *
+ * On ARM64 with ACPI, PCI interrupt routing is performed through ACPI _PRT
+ * (PCI Routing Table). The ACPI driver parses _PRT entries and registers
+ * a callback function that the HAL uses to look up the GSI (Global System
+ * Interrupt) for each PCI device/pin combination.
+ *
+ * This is critical for VirtIO and other PCI devices where firmware does not
+ * program the InterruptLine field in PCI config space (leaving it as 0 or 0xFF).
+ */
+PHAL_ACPI_PCI_ROUTE_QUERY HalpArm64PciRouteQueryCallback = NULL;
+
+#define HAL_ARM64_MAX_PCI_ROOT_BRIDGES 16
+
+typedef struct _HALP_ARM64_PCI_ROOT_BRIDGE
+{
+    BOOLEAN Present;
+    UCHAR BusStart;
+    UCHAR BusEnd;
+    USHORT Segment;
+    BOOLEAN ConfigSpaceBasePresent;
+    UCHAR Reserved[3];
+    ULONGLONG ConfigSpaceBase;
+} HALP_ARM64_PCI_ROOT_BRIDGE, *PHALP_ARM64_PCI_ROOT_BRIDGE;
+
+static HALP_ARM64_PCI_ROOT_BRIDGE HalpArm64PciRootBridges[HAL_ARM64_MAX_PCI_ROOT_BRIDGES];
+static ULONG HalpArm64PciRootBridgeCount = 0;
+
+/* Tags for memory allocation */
+#define TAG_DMA_MAP  'PMAD'
+#define TAG_DMA_BUF  'BMAD'
+#define TAG_DMA_CMN  'CMAD'
+#define TAG_DMA_SGL  'GSAD'
+
+/* Maximum map registers per adapter */
+#define HAL_ARM64_MAX_MAP_REGISTERS 256
+
+/* Bounce buffer threshold - use bounce buffer if physical address exceeds this */
+#define HAL_ARM64_DMA_32BIT_LIMIT 0x100000000ULL
+#define HAL_ARM64_DMA_DEFAULT_ALIGNMENT 64
+
+#ifndef TAG_HAL
+#define TAG_HAL    ' laH'
+#endif
+
+#ifndef KeGetCurrentProcessorNumber
+ULONG
+NTAPI
+KeGetCurrentProcessorNumber(VOID);
+#endif
+
+#ifndef KeRaiseIrqlToDpcLevel
+KIRQL
+NTAPI
+KeRaiseIrqlToDpcLevel(VOID);
+#endif
+
+#ifndef KeLowerIrql
+VOID
+NTAPI
+KeLowerIrql(_In_ KIRQL NewIrql);
+#endif
+
+#define UNIMPLEMENTED_STUB() ((void)0)
+
+#undef READ_PORT_UCHAR
+#undef READ_PORT_USHORT
+#undef READ_PORT_ULONG
+#undef READ_PORT_BUFFER_UCHAR
+#undef READ_PORT_BUFFER_USHORT
+#undef READ_PORT_BUFFER_ULONG
+#undef WRITE_PORT_UCHAR
+#undef WRITE_PORT_USHORT
+#undef WRITE_PORT_ULONG
+#undef WRITE_PORT_BUFFER_UCHAR
+#undef WRITE_PORT_BUFFER_USHORT
+#undef WRITE_PORT_BUFFER_ULONG
+
+/*
+ * ARM64 has no CPU port I/O instructions; legacy x86 I/O ports only exist as
+ * a translated window provided by a PCI host bridge (described by the _CRS
+ * I/O resource of the bridge, with a translation offset into CPU physical
+ * address space). Port arguments below 64K are I/O port numbers and must be
+ * routed through that window; anything higher is already a mapped MMIO VA.
+ * When no host bridge published an I/O window, the platform simply has no
+ * legacy I/O: writes are dropped and reads return all-ones, exactly like a
+ * bus access nothing decodes.
+ */
+#define HALP_ARM64_LEGACY_IO_LIMIT 0x10000
+
+static PVOID HalpArm64IoPortWindowVa = NULL;
+static ULONGLONG HalpArm64IoPortWindowBase = 0;
+static ULONGLONG HalpArm64IoPortWindowLimit = 0;
+
+static
+volatile VOID*
+HalpArm64TranslatePort(
+    _In_ ULONG_PTR Port)
+{
+    if (Port >= HALP_ARM64_LEGACY_IO_LIMIT)
+    {
+        /* Already a virtual MMIO address */
+        return (volatile VOID*)Port;
+    }
+
+    if ((HalpArm64IoPortWindowVa != NULL) &&
+        (Port >= HalpArm64IoPortWindowBase) &&
+        (Port <= HalpArm64IoPortWindowLimit))
+    {
+        return (volatile UCHAR*)HalpArm64IoPortWindowVa +
+               (Port - HalpArm64IoPortWindowBase);
+    }
+
+    /* No I/O window on this platform: the port does not exist */
+    return NULL;
+}
+
+FORCEINLINE
+VOID
+HalpReadRegisterBufferUchar(
+    _In_ volatile PUCHAR Port,
+    _Out_writes_(Count) PUCHAR Buffer,
+    _In_ ULONG Count)
+{
+    while (Count--)
+    {
+        *Buffer++ = READ_REGISTER_UCHAR(Port);
+    }
+}
+
+FORCEINLINE
+VOID
+HalpReadRegisterBufferUshort(
+    _In_ volatile PUSHORT Port,
+    _Out_writes_(Count) PUSHORT Buffer,
+    _In_ ULONG Count)
+{
+    while (Count--)
+    {
+        *Buffer++ = READ_REGISTER_USHORT(Port);
+    }
+}
+
+FORCEINLINE
+VOID
+HalpReadRegisterBufferUlong(
+    _In_ volatile PULONG Port,
+    _Out_writes_(Count) PULONG Buffer,
+    _In_ ULONG Count)
+{
+    while (Count--)
+    {
+        *Buffer++ = READ_REGISTER_ULONG(Port);
+    }
+}
+
+FORCEINLINE
+VOID
+HalpWriteRegisterBufferUchar(
+    _In_ volatile PUCHAR Port,
+    _In_reads_(Count) PUCHAR Buffer,
+    _In_ ULONG Count)
+{
+    while (Count--)
+    {
+        WRITE_REGISTER_UCHAR(Port, *Buffer++);
+    }
+}
+
+FORCEINLINE
+VOID
+HalpWriteRegisterBufferUshort(
+    _In_ volatile PUSHORT Port,
+    _In_reads_(Count) PUSHORT Buffer,
+    _In_ ULONG Count)
+{
+    while (Count--)
+    {
+        WRITE_REGISTER_USHORT(Port, *Buffer++);
+    }
+}
+
+FORCEINLINE
+VOID
+HalpWriteRegisterBufferUlong(
+    _In_ volatile PULONG Port,
+    _In_reads_(Count) PULONG Buffer,
+    _In_ ULONG Count)
+{
+    while (Count--)
+    {
+        WRITE_REGISTER_ULONG(Port, *Buffer++);
+    }
+}
+
+VOID
+NTAPI
+READ_PORT_BUFFER_UCHAR(
+    _In_ PUCHAR Port,
+    _Out_writes_(Count) PUCHAR Buffer,
+    _In_ ULONG Count)
+{
+    volatile UCHAR* Va = (volatile UCHAR*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL)
+    {
+        RtlFillMemory(Buffer, Count, 0xFF);
+        return;
+    }
+    HalpReadRegisterBufferUchar((PUCHAR)Va, Buffer, Count);
+}
+
+VOID
+NTAPI
+READ_PORT_BUFFER_USHORT(
+    _In_ PUSHORT Port,
+    _Out_writes_(Count) PUSHORT Buffer,
+    _In_ ULONG Count)
+{
+    volatile USHORT* Va = (volatile USHORT*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL)
+    {
+        RtlFillMemory(Buffer, Count * sizeof(USHORT), 0xFF);
+        return;
+    }
+    HalpReadRegisterBufferUshort((PUSHORT)Va, Buffer, Count);
+}
+
+VOID
+NTAPI
+READ_PORT_BUFFER_ULONG(
+    _In_ PULONG Port,
+    _Out_writes_(Count) PULONG Buffer,
+    _In_ ULONG Count)
+{
+    volatile ULONG* Va = (volatile ULONG*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL)
+    {
+        RtlFillMemory(Buffer, Count * sizeof(ULONG), 0xFF);
+        return;
+    }
+    HalpReadRegisterBufferUlong((PULONG)Va, Buffer, Count);
+}
+
+UCHAR
+NTAPI
+READ_PORT_UCHAR(
+    _In_ PUCHAR Port)
+{
+    volatile UCHAR* Va = (volatile UCHAR*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return 0xFF;
+    return READ_REGISTER_UCHAR((PUCHAR)Va);
+}
+
+USHORT
+NTAPI
+READ_PORT_USHORT(
+    _In_ PUSHORT Port)
+{
+    volatile USHORT* Va = (volatile USHORT*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return 0xFFFF;
+    return READ_REGISTER_USHORT((PUSHORT)Va);
+}
+
+ULONG
+NTAPI
+READ_PORT_ULONG(
+    _In_ PULONG Port)
+{
+    volatile ULONG* Va = (volatile ULONG*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return 0xFFFFFFFF;
+    return READ_REGISTER_ULONG((PULONG)Va);
+}
+
+VOID
+NTAPI
+WRITE_PORT_BUFFER_UCHAR(
+    _In_ PUCHAR Port,
+    _In_reads_(Count) PUCHAR Buffer,
+    _In_ ULONG Count)
+{
+    volatile UCHAR* Va = (volatile UCHAR*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return;
+    HalpWriteRegisterBufferUchar((PUCHAR)Va, Buffer, Count);
+}
+
+VOID
+NTAPI
+WRITE_PORT_BUFFER_USHORT(
+    _In_ PUSHORT Port,
+    _In_reads_(Count) PUSHORT Buffer,
+    _In_ ULONG Count)
+{
+    volatile USHORT* Va = (volatile USHORT*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return;
+    HalpWriteRegisterBufferUshort((PUSHORT)Va, Buffer, Count);
+}
+
+VOID
+NTAPI
+WRITE_PORT_BUFFER_ULONG(
+    _In_ PULONG Port,
+    _In_reads_(Count) PULONG Buffer,
+    _In_ ULONG Count)
+{
+    volatile ULONG* Va = (volatile ULONG*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return;
+    HalpWriteRegisterBufferUlong((PULONG)Va, Buffer, Count);
+}
+
+VOID
+NTAPI
+WRITE_PORT_UCHAR(
+    _In_ PUCHAR Port,
+    _In_ UCHAR Value)
+{
+    volatile UCHAR* Va = (volatile UCHAR*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return;
+    WRITE_REGISTER_UCHAR((PUCHAR)Va, Value);
+}
+
+VOID
+NTAPI
+WRITE_PORT_USHORT(
+    _In_ PUSHORT Port,
+    _In_ USHORT Value)
+{
+    volatile USHORT* Va = (volatile USHORT*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return;
+    WRITE_REGISTER_USHORT((PUSHORT)Va, Value);
+}
+
+VOID
+NTAPI
+WRITE_PORT_ULONG(
+    _In_ PULONG Port,
+    _In_ ULONG Value)
+{
+    volatile ULONG* Va = (volatile ULONG*)HalpArm64TranslatePort((ULONG_PTR)Port);
+    if (Va == NULL) return;
+    WRITE_REGISTER_ULONG((PULONG)Va, Value);
+}
+
+KSPIN_LOCK HalpPCIConfigLock;
+
+static
+PHALP_ARM64_PCI_ROOT_BRIDGE
+HalpArm64FindPciRootBridge(
+    _In_ USHORT Segment,
+    _In_ UCHAR BusNumber)
+{
+    PHALP_ARM64_PCI_ROOT_BRIDGE Match = NULL;
+    ULONG Index;
+    ULONG RootCount;
+
+    RootCount = HalpArm64PciRootBridgeCount;
+    if (RootCount > HAL_ARM64_MAX_PCI_ROOT_BRIDGES)
+    {
+        RootCount = HAL_ARM64_MAX_PCI_ROOT_BRIDGES;
+    }
+
+    for (Index = 0; Index < RootCount; Index++)
+    {
+        PHALP_ARM64_PCI_ROOT_BRIDGE Root = &HalpArm64PciRootBridges[Index];
+
+        if (!Root->Present || !Root->ConfigSpaceBasePresent)
+        {
+            continue;
+        }
+
+        if (BusNumber < Root->BusStart || BusNumber > Root->BusEnd)
+        {
+            continue;
+        }
+
+        if ((Segment != HALP_ACPI_SEGMENT_ANY) &&
+            (Root->Segment != Segment))
+        {
+            continue;
+        }
+
+        if (Segment != HALP_ACPI_SEGMENT_ANY)
+        {
+            return Root;
+        }
+
+        if (!Match)
+        {
+            Match = Root;
+        }
+    }
+
+    return Match;
+}
+
+static
+USHORT
+HalpArm64ResolvePciSegment(
+    _In_ UCHAR BusNumber)
+{
+    PHALP_ARM64_PCI_ROOT_BRIDGE Root;
+
+    Root = HalpArm64FindPciRootBridge(HALP_ACPI_SEGMENT_ANY, BusNumber);
+    if (!Root)
+    {
+        return 0;
+    }
+
+    return Root->Segment;
+}
+
+BOOLEAN
+NTAPI
+HalpArm64HasPciConfigSpaceBackend(
+    VOID)
+{
+    ULONG Index;
+    ULONG RootCount;
+
+    /*
+     * BCM2712 indirect config-space backend (RPi5).
+     * Report as available — actual MMIO mapping is deferred to first
+     * config access (Phase 1+), but the early scan will work because
+     * HalpPhase0GetPciDataByOffsetArm64 calls through our dispatch
+     * which triggers lazy init at that point.
+     */
+    if (Bcm2712Detected)
+    {
+        return TRUE;
+    }
+
+    if (HalpAcpiMcfgAllocations && HalpAcpiMcfgAllocationCount)
+    {
+        return TRUE;
+    }
+
+    RootCount = HalpArm64PciRootBridgeCount;
+    if (RootCount > HAL_ARM64_MAX_PCI_ROOT_BRIDGES)
+    {
+        RootCount = HAL_ARM64_MAX_PCI_ROOT_BRIDGES;
+    }
+
+    for (Index = 0; Index < RootCount; Index++)
+    {
+        if (HalpArm64PciRootBridges[Index].Present &&
+            HalpArm64PciRootBridges[Index].ConfigSpaceBasePresent)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+BOOLEAN
+NTAPI
+HalpArm64QueryPciRootBusRange(
+    _Out_opt_ PULONG MinBus,
+    _Out_opt_ PULONG MaxBus)
+{
+    ULONG Index;
+    ULONG RootCount;
+    ULONG GlobalMinBus = 0xFF;
+    ULONG GlobalMaxBus = 0;
+    BOOLEAN FoundRoot = FALSE;
+
+    RootCount = HalpArm64PciRootBridgeCount;
+    if (RootCount > HAL_ARM64_MAX_PCI_ROOT_BRIDGES)
+    {
+        RootCount = HAL_ARM64_MAX_PCI_ROOT_BRIDGES;
+    }
+
+    for (Index = 0; Index < RootCount; Index++)
+    {
+        PHALP_ARM64_PCI_ROOT_BRIDGE Root = &HalpArm64PciRootBridges[Index];
+
+        if (!Root->Present || !Root->ConfigSpaceBasePresent)
+        {
+            continue;
+        }
+
+        if (Root->BusStart < GlobalMinBus)
+        {
+            GlobalMinBus = Root->BusStart;
+        }
+
+        if (Root->BusEnd > GlobalMaxBus)
+        {
+            GlobalMaxBus = Root->BusEnd;
+        }
+
+        FoundRoot = TRUE;
+    }
+
+    if (!FoundRoot)
+    {
+        if (MinBus)
+        {
+            *MinBus = 0;
+        }
+        if (MaxBus)
+        {
+            *MaxBus = 0;
+        }
+        return FALSE;
+    }
+
+    if (MinBus)
+    {
+        *MinBus = GlobalMinBus;
+    }
+    if (MaxBus)
+    {
+        *MaxBus = GlobalMaxBus;
+    }
+
+    return TRUE;
+}
+
+static
+BOOLEAN
+HalpArm64AccessPciConfigByAddress(
+    _In_ BOOLEAN Write,
+    _In_ PHYSICAL_ADDRESS Address,
+    _Inout_updates_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length)
+{
+    PHYSICAL_ADDRESS PageBase;
+    PVOID Mapping;
+    ULONG PageOffset;
+    ULONG CurrentOffset;
+    ULONG Remaining;
+    PUCHAR ByteBuffer;
+
+    if (!Buffer || Length == 0)
+    {
+        return FALSE;
+    }
+
+    PageBase.QuadPart = Address.QuadPart & ~((ULONGLONG)PAGE_SIZE - 1);
+    PageOffset = (ULONG)(Address.QuadPart - PageBase.QuadPart);
+    if ((ULONGLONG)PageOffset + Length > PAGE_SIZE)
+    {
+        return FALSE;
+    }
+
+    Mapping = MmMapIoSpace(PageBase, PAGE_SIZE, MmNonCached);
+    if (!Mapping)
+    {
+        return FALSE;
+    }
+
+    CurrentOffset = PageOffset;
+    Remaining = Length;
+    ByteBuffer = Buffer;
+
+    while (Remaining)
+    {
+        ULONG AlignedOffset;
+        ULONG ByteInDword;
+        ULONG TransferLength;
+        volatile ULONG *Register;
+        ULONG Dword;
+
+        AlignedOffset = CurrentOffset & ~3u;
+        ByteInDword = CurrentOffset & 3u;
+        TransferLength = 4 - ByteInDword;
+        if (TransferLength > Remaining)
+        {
+            TransferLength = Remaining;
+        }
+
+        Register = (volatile ULONG *)((PUCHAR)Mapping + AlignedOffset);
+
+        if (Write)
+        {
+            if ((TransferLength == sizeof(ULONG)) && (ByteInDword == 0))
+            {
+                RtlCopyMemory(&Dword, ByteBuffer, sizeof(ULONG));
+                WRITE_REGISTER_ULONG((PULONG)Register, Dword);
+            }
+            else
+            {
+                Dword = READ_REGISTER_ULONG((PULONG)Register);
+                RtlCopyMemory(((PUCHAR)&Dword) + ByteInDword,
+                              ByteBuffer,
+                              TransferLength);
+                WRITE_REGISTER_ULONG((PULONG)Register, Dword);
+            }
+        }
+        else
+        {
+            Dword = READ_REGISTER_ULONG((PULONG)Register);
+            RtlCopyMemory(ByteBuffer,
+                          ((PUCHAR)&Dword) + ByteInDword,
+                          TransferLength);
+        }
+
+        CurrentOffset += TransferLength;
+        ByteBuffer += TransferLength;
+        Remaining -= TransferLength;
+    }
+
+    MmUnmapIoSpace(Mapping, PAGE_SIZE);
+    return TRUE;
+}
+
+static
+BOOLEAN
+HalpArm64AccessPciRootConfigSpace(
+    _In_ BOOLEAN Write,
+    _In_ USHORT Segment,
+    _In_ ULONG BusNumber,
+    _In_ PCI_SLOT_NUMBER Slot,
+    _Inout_updates_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    PHALP_ARM64_PCI_ROOT_BRIDGE Root;
+    PHYSICAL_ADDRESS Address;
+
+    if (BusNumber > 0xFF ||
+        Offset >= 0x1000 ||
+        (ULONGLONG)Offset + Length > 0x1000)
+    {
+        return FALSE;
+    }
+
+    Root = HalpArm64FindPciRootBridge(Segment, (UCHAR)BusNumber);
+    if (!Root || !Root->ConfigSpaceBasePresent)
+    {
+        return FALSE;
+    }
+
+    Address.QuadPart = Root->ConfigSpaceBase;
+    Address.QuadPart += ((ULONGLONG)BusNumber << 20);
+    Address.QuadPart += ((ULONGLONG)Slot.u.bits.DeviceNumber << 15);
+    Address.QuadPart += ((ULONGLONG)Slot.u.bits.FunctionNumber << 12);
+    Address.QuadPart += Offset;
+
+    return HalpArm64AccessPciConfigByAddress(Write, Address, Buffer, Length);
+}
+
+BOOLEAN
+NTAPI
+HalpArm64AccessPciConfigSpace(
+    _In_ BOOLEAN Write,
+    _In_ USHORT Segment,
+    _In_ ULONG BusNumber,
+    _In_ PCI_SLOT_NUMBER Slot,
+    _Inout_updates_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    /*
+     * Try BCM2712 indirect config-space backend first (RPi5).
+     * This handles the case where no MCFG or _CBA is published.
+     * Bcm2712Detected is set once during Phase 0 probe — zero overhead
+     * on non-RPi5 platforms.
+     */
+    if (Bcm2712Detected &&
+        Bcm2712PciAccessConfigSpace(Write, Segment, BusNumber, Slot,
+                                    Buffer, Offset, Length))
+    {
+        return TRUE;
+    }
+
+    /* Try _CBA-based config access (per-root-bridge ECAM base) */
+    if ((!HalpAcpiMcfgAllocations || !HalpAcpiMcfgAllocationCount) &&
+        HalpArm64AccessPciRootConfigSpace(Write,
+                                          Segment,
+                                          BusNumber,
+                                          Slot,
+                                          Buffer,
+                                          Offset,
+                                          Length))
+    {
+        return TRUE;
+    }
+
+    /* Fall back to MCFG-based ECAM */
+    return HalpAcpiAccessConfigEcam(Write,
+                                    Segment,
+                                    BusNumber,
+                                    Slot,
+                                    Buffer,
+                                    Offset,
+                                    Length);
+}
+
+/*
+ * HalpPciLogEcamCoverage - ARM64 PCI ECAM coverage logging
+ *
+ * Logs diagnostic information about PCI Express ECAM (Enhanced Configuration
+ * Access Mechanism) usage on ARM64. Unlike x86/x64, ARM64 has no legacy PCI
+ * configuration mechanism (CF8/CFC ports), so firmware must publish a
+ * memory-mapped PCI config-space base.
+ *
+ * This function reports:
+ * - Whether ECAM is active or why it failed
+ * - MCFG table status
+ * - Any access errors encountered
+ */
+VOID
+HalpPciLogEcamCoverage(VOID)
+{
+    LONG Flags;
+
+    Flags = HalpAcpiEcamCoverageFlags;
+    if (Flags == 0)
+    {
+        DbgPrint("HAL: ARM64 PCI ECAM path not exercised.\n");
+        return;
+    }
+
+    if ((Flags & HALP_ACPI_ECAM_COVERAGE_USED) &&
+        !(Flags & (HALP_ACPI_ECAM_COVERAGE_DISABLED_GLOBAL | HALP_ACPI_ECAM_COVERAGE_FORCED_LEGACY)))
+    {
+        DbgPrint("HAL: ARM64 PCI Express MMCONFIG (ECAM) active for configuration space.\n");
+    }
+    else
+    {
+        DbgPrint("HAL: ARM64 PCI Express MMCONFIG unavailable; PCI access disabled.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_NO_TABLE)
+    {
+        DbgPrint("HAL:   ECAM failure: ACPI MCFG table missing or empty.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_NO_ALLOCATION)
+    {
+        DbgPrint("HAL:   ECAM failure: no MCFG allocation matched the requested bus.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_BUS_TOO_HIGH)
+    {
+        DbgPrint("HAL:   ECAM failure: bus number exceeded 0xFF.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_OFFSET_TOO_HIGH)
+    {
+        DbgPrint("HAL:   ECAM failure: offset reached beyond 4KB window.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_RANGE_OVERRUN)
+    {
+        DbgPrint("HAL:   ECAM failure: access spanned multiple 4KB windows.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_MAP_FAILURE)
+    {
+        DbgPrint("HAL:   ECAM failure: failed to map ECAM page.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_VENDOR_ALL_ONES)
+    {
+        DbgPrint("HAL:   ECAM failure: configuration space read returned 0xFFFF.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_DISABLED_GLOBAL)
+    {
+        DbgPrint("HAL:   ECAM note: access path disabled globally after firmware failure.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_FORCED_LEGACY)
+    {
+        DbgPrint("HAL:   ECAM note: firmware quirk forced ECAM disable (no legacy on ARM64!).\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_ZERO_LENGTH)
+    {
+        DbgPrint("HAL:   ECAM note: zero-length configuration request observed.\n");
+    }
+
+    if (Flags & HALP_ACPI_ECAM_COVERAGE_SEGMENT_ANY)
+    {
+        DbgPrint("HAL:   ECAM note: callers used wildcard segment selection.\n");
+    }
+
+    /* Log MCFG allocation summary for ARM64 */
+    if (HalpAcpiMcfgAllocations && HalpAcpiMcfgAllocationCount)
+    {
+        ULONG Index;
+        DbgPrint("HAL:   ARM64 MCFG allocations: %lu\n", HalpAcpiMcfgAllocationCount);
+        for (Index = 0; Index < HalpAcpiMcfgAllocationCount; Index++)
+        {
+            DbgPrint("HAL:     [%lu] Segment %u, Bus %u-%u, Base 0x%I64x\n",
+                     Index,
+                     HalpAcpiMcfgAllocations[Index].PciSegment,
+                     HalpAcpiMcfgAllocations[Index].StartBusNumber,
+                     HalpAcpiMcfgAllocations[Index].EndBusNumber,
+                     HalpAcpiMcfgAllocations[Index].BaseAddress);
+        }
+    }
+}
+
+BOOLEAN
+NTAPI
+HalpIsApicInterruptController(VOID)
+{
+    return FALSE;
+}
+
+BOOLEAN
+NTAPI
+HalIsIoApicPresent(VOID)
+{
+    return FALSE;
+}
+
+/*
+ * ARM64 HAL System Information Query
+ *
+ * This function handles system information queries from the kernel and drivers.
+ * The most critical query for ACPI initialization is HalAcpiAuditInformation,
+ * which returns the physical address of the ACPI RSDP table.
+ *
+ * Without this implementation, the ACPI driver cannot locate the RSDP and
+ * AcpiInitializeTables() will fail with "Unable to AcpiInitializeTables".
+ */
+
+/* External declaration for RSDP query */
+extern BOOLEAN
+HalpQueryAcpiRootPointer(
+    _Out_ PPHYSICAL_ADDRESS Address);
+
+NTSTATUS
+NTAPI
+HaliQuerySystemInformation(
+    _In_ HAL_QUERY_INFORMATION_CLASS InformationClass,
+    _In_ ULONG BufferSize,
+    _Inout_ PVOID Buffer,
+    _Out_ PULONG ReturnedLength)
+{
+    switch (InformationClass)
+    {
+        case HalAcpiAuditInformation:
+        {
+            HAL_ACPI_ROOT_POINTER_INFORMATION *Info;
+            PHYSICAL_ADDRESS RsdpAddress = {{0}};
+            BOOLEAN HasAcpi;
+
+            if (BufferSize < sizeof(*Info))
+            {
+                if (ReturnedLength) *ReturnedLength = sizeof(*Info);
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+
+            Info = (HAL_ACPI_ROOT_POINTER_INFORMATION *)Buffer;
+            HasAcpi = HalpQueryAcpiRootPointer(&RsdpAddress);
+
+            Info->RsdpPhysicalAddress = RsdpAddress;
+            if (ReturnedLength) *ReturnedLength = sizeof(*Info);
+
+            DbgPrint("[arm64][HAL] HaliQuerySystemInformation(HalAcpiAuditInformation): RSDP=0x%llx HasAcpi=%d\n",
+                     RsdpAddress.QuadPart, HasAcpi);
+
+            return HasAcpi ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+        }
+
+        case HalFrameBufferCachingInformation:
+            /* Not supported on ARM64 */
+            return STATUS_NOT_IMPLEMENTED;
+
+        case HalQueryAMLIIllegalIOPortAddresses:
+            /*
+             * ARM64 does not have legacy x86 I/O ports (PIC, DMA, PIT, etc.)
+             * that need AMLI protection. Return empty list.
+             */
+            if (ReturnedLength) *ReturnedLength = 0;
+            return STATUS_SUCCESS;
+
+        default:
+            DPRINT1("[arm64][HAL] HaliQuerySystemInformation: Unhandled class %d\n", InformationClass);
+            break;
+    }
+
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+NTSTATUS
+NTAPI
+HaliSetSystemInformation(
+    _In_ HAL_SET_INFORMATION_CLASS InformationClass,
+    _In_ ULONG BufferSize,
+    _Inout_ PVOID Buffer)
+{
+    UNREFERENCED_PARAMETER(BufferSize);
+    UNREFERENCED_PARAMETER(Buffer);
+
+    DPRINT1("[arm64][HAL] HaliSetSystemInformation: Unhandled class %d\n", InformationClass);
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/*
+ * HalQueryPciBusRange - Query the range of valid PCI bus numbers
+ *
+ * Returns the minimum and maximum PCI bus numbers supported by the system.
+ * On ARM64, this information comes from ACPI PCI configuration-space
+ * descriptors. We prefer the ACPI MCFG table when present, and fall back to
+ * ACPI root-bridge bus windows once the ACPI driver has published them.
+ *
+ * Parameters:
+ *   MinBus - Optional pointer to receive minimum bus number
+ *   MaxBus - Optional pointer to receive maximum bus number
+ *
+ * Returns:
+ *   TRUE if valid bus range information is available, FALSE otherwise.
+ *
+ * Notes:
+ *   ARM64 systems require a firmware-published PCI configuration-space base.
+ *   Multiple segments may exist, but this function returns the overall bus
+ *   window across the published roots.
+ */
+BOOLEAN
+NTAPI
+HalQueryPciBusRange(
+    _Out_opt_ PULONG MinBus,
+    _Out_opt_ PULONG MaxBus)
+{
+    ULONG Index;
+    ULONG GlobalMinBus = 0xFF;
+    ULONG GlobalMaxBus = 0;
+    BOOLEAN FoundAllocation = FALSE;
+
+    if (!HalpAcpiMcfgAllocations || HalpAcpiMcfgAllocationCount == 0)
+    {
+        return HalpArm64QueryPciRootBusRange(MinBus, MaxBus);
+    }
+
+    /*
+     * Iterate through all MCFG allocations to find the overall bus range.
+     * We prioritize segment 0, but if not present, use any segment.
+     */
+    for (Index = 0; Index < HalpAcpiMcfgAllocationCount; Index++)
+    {
+        PHALP_ACPI_MCFG_ALLOCATION Allocation = &HalpAcpiMcfgAllocations[Index];
+
+        /* Track the overall minimum and maximum bus numbers */
+        if (Allocation->StartBusNumber < GlobalMinBus)
+        {
+            GlobalMinBus = Allocation->StartBusNumber;
+        }
+        if (Allocation->EndBusNumber > GlobalMaxBus)
+        {
+            GlobalMaxBus = Allocation->EndBusNumber;
+        }
+        FoundAllocation = TRUE;
+    }
+
+    if (!FoundAllocation)
+    {
+        if (MinBus)
+        {
+            *MinBus = 0;
+        }
+        if (MaxBus)
+        {
+            *MaxBus = 0;
+        }
+        return FALSE;
+    }
+
+    if (MinBus)
+    {
+        *MinBus = GlobalMinBus;
+    }
+    if (MaxBus)
+    {
+        *MaxBus = GlobalMaxBus;
+    }
+
+    DPRINT("[arm64][HAL] HalQueryPciBusRange: Min=%lu, Max=%lu\n",
+           GlobalMinBus, GlobalMaxBus);
+
+    return TRUE;
+}
+
+ULONG
+NTAPI
+HalGetAcpiSciVector(VOID)
+{
+    return 0;
+}
+
+ULONG HalpBusType = 0xFFFFFFFF;
+
+/*
+ * ARM64 DMA Subsystem Initialization
+ *
+ * This function initializes the ARM64 DMA subsystem including:
+ * - Cache coherency detection from IORT
+ * - SMMU detection and bypass mode configuration
+ * - Common buffer tracking structures
+ *
+ * Must be called during HAL initialization after ACPI tables are available.
+ */
+VOID
+NTAPI
+HalpInitDma(VOID)
+{
+    ULONG Index;
+
+    HalpBusType = 0xFFFFFFFF;
+
+    if (HalpArm64DmaInitialized)
+    {
+        return;
+    }
+
+    /* Initialize common buffer tracking */
+    InitializeListHead(&HalpArm64CommonBufferList);
+    KeInitializeSpinLock(&HalpArm64CommonBufferLock);
+
+    /* Initialize DMA coherency state */
+    RtlZeroMemory(&HalpArm64DmaCoherency, sizeof(HalpArm64DmaCoherency));
+    HalpArm64DmaCoherency.CacheLineSize = HalpArm64GetCacheLineSize();
+
+    /*
+     * Parse IORT for cache coherency information.
+     *
+     * The IORT (IO Remapping Table) contains Root Complex nodes that
+     * specify whether DMA is cache-coherent. If all root complexes
+     * are coherent, we can skip cache maintenance operations.
+     */
+    if (HalpArm64IortInfo.Present)
+    {
+        BOOLEAN AllCoherent = TRUE;
+
+        for (Index = 0; Index < HalpArm64IortInfo.RootComplexCount; Index++)
+        {
+            PHALP_ARM64_IORT_ROOT_COMPLEX_ENTRY RcEntry =
+                &HalpArm64IortInfo.RootComplexEntries[Index];
+
+            /*
+             * CacheCoherent bit from IORT Root Complex:
+             * Bit 0: Memory access is cache coherent
+             */
+            if (RcEntry->CacheCoherent & 0x1)
+            {
+                HalpArm64DmaCoherency.RootComplexCoherent[Index] = TRUE;
+            }
+            else
+            {
+                HalpArm64DmaCoherency.RootComplexCoherent[Index] = FALSE;
+                AllCoherent = FALSE;
+            }
+        }
+
+        /* If no root complexes found, assume non-coherent */
+        if (HalpArm64IortInfo.RootComplexCount == 0)
+        {
+            AllCoherent = FALSE;
+        }
+
+        HalpArm64DmaCoherency.SystemCoherent = AllCoherent;
+    }
+    else
+    {
+        /*
+         * No IORT present - assume non-coherent for safety.
+         * This ensures cache maintenance is performed even if
+         * the system doesn't provide coherency information.
+         */
+        HalpArm64DmaCoherency.SystemCoherent = FALSE;
+    }
+
+    /*
+     * Initialize SMMU state if SMMU is present.
+     *
+     * We configure the SMMU in bypass mode initially, which means
+     * DMA addresses are identity-mapped (IOVA = physical address).
+     * Full SMMU programming for IOVA translation is future work.
+     */
+    RtlZeroMemory(&HalpArm64SmmuState, sizeof(HalpArm64SmmuState));
+
+    if (HalpArm64IortInfo.Present && HalpArm64IortInfo.SmmuCount > 0)
+    {
+        PHALP_ARM64_IORT_SMMU_ENTRY SmmuEntry = &HalpArm64IortInfo.SmmuEntries[0];
+
+        HalpArm64SmmuState.Present = TRUE;
+        HalpArm64SmmuState.Model = SmmuEntry->Model;
+        HalpArm64SmmuState.BaseAddress = SmmuEntry->BaseAddress;
+        HalpArm64SmmuState.Span = SmmuEntry->Span;
+        HalpArm64SmmuState.BypassMode = TRUE;
+
+        /*
+         * SMMU bypass mode configuration.
+         *
+         * For SMMUv2: Set SMMU_sCR0.CLIENTPD to disable client port.
+         * For SMMUv3: Configure stream table entries for bypass.
+         *
+         * Full SMMU programming is deferred to HalpArm64SmmuInitialize().
+         * For now, we rely on firmware leaving SMMU in bypass mode.
+         */
+    }
+
+    HalpArm64DmaInitialized = TRUE;
+}
+
+/*
+ * HalpArm64SmmuInitialize - Initialize SMMUv2/v3 for DMA address translation
+ *
+ * This function programs the System Memory Management Unit (SMMU) to provide
+ * IOVA (I/O Virtual Address) translation for DMA operations. The SMMU allows:
+ * - DMA isolation between devices
+ * - Address translation for devices with limited addressing capabilities
+ * - Protection from rogue DMA accesses
+ *
+ * SMMUv3 Architecture (simplified):
+ * 1. Stream Table: Maps StreamID (device identifier) to translation context
+ * 2. Command Queue: Commands for cache invalidation, configuration changes
+ * 3. Event Queue: Records translation faults and errors
+ * 4. Page Tables: Multi-level page tables similar to CPU MMU
+ *
+ * Current Implementation Status:
+ * - SMMU detection and bypass mode: ✓ Implemented
+ * - Full translation mode: ✗ Not implemented (requires extensive page table management)
+ * - Stream table programming: ✗ Stub
+ * - Command/event queue setup: ✗ Stub
+ *
+ * For production use, full SMMU programming requires:
+ * 1. Allocate and initialize stream table based on max StreamID
+ * 2. Create command and event queues
+ * 3. Program SMMU_CR0 to enable translation
+ * 4. Set up page tables for each device's IOVA space
+ * 5. Handle translation faults via event queue
+ *
+ * References:
+ * - ARM IHI 0070 (SMMUv3 Architecture Specification)
+ * - ARM IHI 0062 (IORT Specification for ACPI)
+ */
+BOOLEAN
+HalpArm64SmmuInitialize(VOID)
+{
+    /*
+     * This function is a framework for full SMMU initialization.
+     * Currently, the HAL relies on firmware configuring SMMU in bypass mode
+     * (identity mapping), which works for systems with coherent DMA where
+     * all devices can access the full physical address space.
+     *
+     * Full SMMU translation mode implementation would include:
+     */
+
+    if (!HalpArm64SmmuState.Present)
+    {
+        DPRINT("[arm64][SMMU] No SMMU detected, skipping initialization\n");
+        return FALSE;
+    }
+
+    if (HalpArm64SmmuState.Initialized)
+    {
+        DPRINT("[arm64][SMMU] Already initialized\n");
+        return TRUE;
+    }
+
+    DPRINT1("[arm64][SMMU] SMMU detected at PA 0x%llx (Model %lu), size 0x%llx\n",
+            HalpArm64SmmuState.BaseAddress,
+            HalpArm64SmmuState.Model,
+            HalpArm64SmmuState.Span);
+
+    /*
+     * Step 1: Map SMMU register space
+     * Map the SMMU MMIO registers into kernel virtual address space.
+     * Required for accessing SMMU_CR0, stream table registers, etc.
+     */
+    if (!HalpArm64SmmuState.MappedBase)
+    {
+        PHYSICAL_ADDRESS SmmuPhys;
+        SmmuPhys.QuadPart = HalpArm64SmmuState.BaseAddress;
+        UNREFERENCED_PARAMETER(SmmuPhys);
+
+        /* TODO: Use MmMapIoSpace to map SMMU registers */
+        /* HalpArm64SmmuState.MappedBase = MmMapIoSpace(SmmuPhys, HalpArm64SmmuState.Span, MmNonCached); */
+
+        if (!HalpArm64SmmuState.MappedBase)
+        {
+            DPRINT1("[arm64][SMMU] Failed to map SMMU register space\n");
+            return FALSE;
+        }
+
+        DPRINT("[arm64][SMMU] Mapped SMMU registers to VA %p\n",
+               HalpArm64SmmuState.MappedBase);
+    }
+
+    /*
+     * Step 2: Allocate Stream Table
+     * The stream table maps StreamID (from PCIe Requester ID, etc.) to
+     * translation context. Size depends on max StreamID from IORT.
+     *
+     * For SMMUv3, each entry is 64 bytes (linear table) or a 2-level structure.
+     */
+    if (HalpArm64SmmuState.Model == 3 && !HalpArm64SmmuState.StreamTableBase)
+    {
+        /* TODO: Allocate physically contiguous stream table */
+        /*
+         * SIZE_T StreamTableSize = HalpArm64SmmuState.StreamTableEntries * 64;
+         * PHYSICAL_ADDRESS Low = {0}, High = {0xFFFFFFFFFFFFFFFFULL}, Boundary = {0};
+         *
+         * HalpArm64SmmuState.StreamTableBase = MmAllocateContiguousMemorySpecifyCache(
+         *     StreamTableSize, Low, High, Boundary, MmCached);
+         *
+         * if (!HalpArm64SmmuState.StreamTableBase)
+         *     return FALSE;
+         *
+         * RtlZeroMemory(HalpArm64SmmuState.StreamTableBase, StreamTableSize);
+         * HalpArm64SmmuState.StreamTablePhysical = MmGetPhysicalAddress(HalpArm64SmmuState.StreamTableBase);
+         */
+
+        DPRINT("[arm64][SMMU] Stream table allocation: %lu entries (not implemented)\n",
+               HalpArm64SmmuState.StreamTableEntries);
+    }
+
+    /*
+     * Step 3: Configure SMMU for bypass mode
+     * Set SMMU_CR0.SMMUEN=0 to disable translation (bypass mode).
+     * This allows DMA to proceed with identity mapping while we defer
+     * full IOMMU programming.
+     */
+    if (HalpArm64SmmuState.MappedBase)
+    {
+        /* TODO: Write SMMU_CR0 to configure bypass */
+        /*
+         * volatile ULONG *SmmuCr0 = (ULONG*)((ULONG_PTR)HalpArm64SmmuState.MappedBase + 0x20);
+         * ULONG Cr0 = *SmmuCr0;
+         * Cr0 &= ~(1 << 0);  // Clear SMMUEN bit (disable translation)
+         * *SmmuCr0 = Cr0;
+         * __asm__ __volatile__("dsb sy" ::: "memory");
+         */
+
+        DPRINT1("[arm64][SMMU] SMMU configured for bypass mode (translation disabled)\n");
+        HalpArm64SmmuState.BypassMode = TRUE;
+    }
+
+    /*
+     * Step 4: Set up Command Queue (SMMUv3)
+     * The command queue is used to send commands to the SMMU:
+     * - CFGI: Invalidate configuration cache
+     * - TLBI: Invalidate TLB entries
+     * - SYNC: Synchronization barrier
+     */
+    if (HalpArm64SmmuState.Model == 3 && !HalpArm64SmmuState.CmdQueue)
+    {
+        /* TODO: Allocate and configure command queue */
+        /*
+         * SIZE_T QueueSize = 4096;  // Typical size
+         * HalpArm64SmmuState.CmdQueue = MmAllocateContiguousMemorySpecifyCache(...);
+         * Program SMMU_CMDQ_BASE, SMMU_CMDQ_PROD, SMMU_CMDQ_CONS registers
+         */
+
+        DPRINT("[arm64][SMMU] Command queue setup (not implemented)\n");
+    }
+
+    /*
+     * Step 5: Set up Event Queue (SMMUv3)
+     * The event queue receives translation fault events and other errors.
+     * The HAL should process these asynchronously via DPC/interrupt.
+     */
+    if (HalpArm64SmmuState.Model == 3 && !HalpArm64SmmuState.EventQueue)
+    {
+        /* TODO: Allocate and configure event queue */
+        /*
+         * Program SMMU_EVENTQ_BASE, SMMU_EVENTQ_PROD, SMMU_EVENTQ_CONS registers
+         * Set up interrupt for event queue (SMMU_IRQ_CTRL)
+         */
+
+        DPRINT("[arm64][SMMU] Event queue setup (not implemented)\n");
+    }
+
+    /*
+     * Step 6: Initialize per-device translation contexts
+     * For each device that requires IOMMU protection:
+     * 1. Allocate page tables for the device's IOVA space
+     * 2. Program stream table entry with page table base
+     * 3. Set configuration flags (enable, fault handling, etc.)
+     */
+    /* TODO: Implement device-specific IOMMU context setup */
+
+    HalpArm64SmmuState.Initialized = TRUE;
+    DPRINT1("[arm64][SMMU] SMMU initialization complete (bypass mode)\n");
+
+    return TRUE;
+}
+
+VOID
+NTAPI
+HalpReportResourceUsage(
+    _In_ PUNICODE_STRING HalName,
+    _In_ INTERFACE_TYPE InterfaceType)
+{
+    UNREFERENCED_PARAMETER(InterfaceType);
+    DbgPrint("%wZ initialized\n", HalName);
+}
+
+VOID
+NTAPI
+HalpRegisterPciDebuggingDeviceInfo(VOID)
+{
+}
+
+NTSTATUS
+NTAPI
+HalpOpenRegistryKey(
+    _Out_ PHANDLE KeyHandle,
+    _In_opt_ HANDLE RootKey,
+    _In_ PUNICODE_STRING KeyName,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ BOOLEAN Create)
+{
+    NTSTATUS Status;
+    ULONG Disposition;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               KeyName,
+                               OBJ_CASE_INSENSITIVE,
+                               RootKey,
+                               NULL);
+
+    if (Create)
+    {
+        Status = ZwCreateKey(KeyHandle,
+                             DesiredAccess,
+                             &ObjectAttributes,
+                             0,
+                             NULL,
+                             REG_OPTION_VOLATILE,
+                             &Disposition);
+    }
+    else
+    {
+        Status = ZwOpenKey(KeyHandle, DesiredAccess, &ObjectAttributes);
+    }
+
+    return Status;
+}
+
+/*
+ * ARM64 PCI-related HAL stub functions.
+ *
+ * These functions are called by the ACPI bus driver during PCI root bridge
+ * enumeration. On x86/x64, these are implemented in pcibus.c with full
+ * bus handler support. On ARM64, we provide stub implementations that log
+ * the ACPI PCI configuration but don't yet integrate with a bus handler
+ * infrastructure (ARM64 uses firmware-published MMCONFIG or ACPI root-bridge
+ * _CBA for PCI configuration space).
+ *
+ * TODO: Implement full ARM64 PCI bus handler support for complete PnP integration.
+ */
+
+VOID
+NTAPI
+HalpRecordPciMaxGsi(
+    _In_ const HAL_ACPI_PCI_ROUTE_ENTRY *Entry)
+{
+    if (Entry)
+    {
+        DPRINT("[arm64][PCI] Recording GSI %lu for routing entry (Seg=%u Bus=%u Dev=%u Pin=%c)\n",
+               Entry->Gsi,
+               Entry->Segment,
+               (ULONG)Entry->Bus,
+               (ULONG)Entry->Device,
+               (Entry->Pin >= 1 && Entry->Pin <= 4) ? (CHAR)('A' + Entry->Pin - 1) : '?');
+    }
+}
+
+VOID
+NTAPI
+HalpConfigurePciRootBridge(
+    _In_ const HAL_ACPI_PCI_ROOT_INFO *Info)
+{
+    PHALP_ARM64_PCI_ROOT_BRIDGE Root = NULL;
+    ULONG Index;
+    ULONG RootCount;
+
+    if (!Info)
+        return;
+
+    RootCount = HalpArm64PciRootBridgeCount;
+    if (RootCount > HAL_ARM64_MAX_PCI_ROOT_BRIDGES)
+    {
+        RootCount = HAL_ARM64_MAX_PCI_ROOT_BRIDGES;
+    }
+
+    for (Index = 0; Index < RootCount; Index++)
+    {
+        PHALP_ARM64_PCI_ROOT_BRIDGE Current = &HalpArm64PciRootBridges[Index];
+
+        if (!Current->Present)
+        {
+            continue;
+        }
+
+        if (Current->Segment == (USHORT)Info->Segment &&
+            Current->BusStart == (UCHAR)Info->BusStart &&
+            Current->BusEnd == (UCHAR)Info->BusEnd)
+        {
+            Root = Current;
+            break;
+        }
+    }
+
+    if (!Root)
+    {
+        if (RootCount >= HAL_ARM64_MAX_PCI_ROOT_BRIDGES)
+        {
+            DPRINT1("[arm64][PCI] Too many ACPI PCI root bridges; dropping segment %lu bus %lu-%lu\n",
+                    Info->Segment,
+                    Info->BusStart,
+                    Info->BusEnd);
+        }
+        else
+        {
+            Root = &HalpArm64PciRootBridges[RootCount];
+            RtlZeroMemory(Root, sizeof(*Root));
+            Root->Present = TRUE;
+            Root->Segment = (USHORT)Info->Segment;
+            Root->BusStart = (UCHAR)Info->BusStart;
+            Root->BusEnd = (UCHAR)Info->BusEnd;
+            Root->ConfigSpaceBasePresent = Info->ConfigSpaceBasePresent;
+            Root->ConfigSpaceBase = Info->ConfigSpaceBase;
+            KeMemoryBarrier();
+            HalpArm64PciRootBridgeCount = RootCount + 1;
+        }
+    }
+    else
+    {
+        Root->Present = TRUE;
+        Root->Segment = (USHORT)Info->Segment;
+        Root->BusStart = (UCHAR)Info->BusStart;
+        Root->BusEnd = (UCHAR)Info->BusEnd;
+        Root->ConfigSpaceBasePresent = Info->ConfigSpaceBasePresent;
+        Root->ConfigSpaceBase = Info->ConfigSpaceBase;
+    }
+
+    /*
+     * Log the PCI root bridge configuration received from ACPI.
+     * This confirms that ACPI PCI enumeration is working on ARM64.
+     */
+    DPRINT1("[arm64][PCI] ACPI PCI Root Bridge: Segment=%lu Bus=%lu BusRange=[%lu-%lu]\n",
+            Info->Segment,
+            Info->Bus,
+            Info->BusStart,
+            Info->BusEnd);
+
+    if (Info->ConfigSpaceBasePresent)
+    {
+        DPRINT1("[arm64][PCI]   Config Space Base: 0x%I64x (_CBA)\n",
+                Info->ConfigSpaceBase);
+    }
+    else if (!HalpAcpiMcfgAllocations || !HalpAcpiMcfgAllocationCount)
+    {
+        DPRINT1("[arm64][PCI]   No MCFG or _CBA config-space base published for this root bridge.\n");
+    }
+
+    if (Info->IoWindow.Present)
+    {
+        DPRINT1("[arm64][PCI]   IO Window: [0x%I64x - 0x%I64x]\n",
+                Info->IoWindow.Base,
+                Info->IoWindow.Limit);
+
+        /* Map the I/O port window so the PORT accessors can reach it. The
+         * window's CPU physical address is the port range shifted by the
+         * bridge's translation offset. */
+        if ((HalpArm64IoPortWindowVa == NULL) &&
+            (Info->IoWindow.Limit >= Info->IoWindow.Base))
+        {
+            PHYSICAL_ADDRESS WindowPa;
+            SIZE_T WindowSize;
+            PVOID WindowVa;
+
+            WindowPa.QuadPart = Info->IoWindow.Base;
+            if (Info->IoWindow.HasTranslation)
+            {
+                WindowPa.QuadPart += Info->IoWindow.Translation;
+            }
+            WindowSize = (SIZE_T)(Info->IoWindow.Limit - Info->IoWindow.Base + 1);
+
+            WindowVa = MmMapIoSpace(WindowPa, WindowSize, MmNonCached);
+            if (WindowVa != NULL)
+            {
+                HalpArm64IoPortWindowBase = Info->IoWindow.Base;
+                HalpArm64IoPortWindowLimit = Info->IoWindow.Limit;
+                KeMemoryBarrier();
+                HalpArm64IoPortWindowVa = WindowVa;
+                DPRINT1("[arm64][PCI]   IO ports [0x%I64x-0x%I64x] mapped at %p (PA 0x%I64x)\n",
+                        Info->IoWindow.Base,
+                        Info->IoWindow.Limit,
+                        WindowVa,
+                        WindowPa.QuadPart);
+            }
+        }
+    }
+
+    if (Info->MemoryWindow.Present)
+    {
+        DPRINT1("[arm64][PCI]   Memory Window: [0x%I64x - 0x%I64x]\n",
+                Info->MemoryWindow.Base,
+                Info->MemoryWindow.Limit);
+    }
+
+    if (Info->PrefetchWindow.Present)
+    {
+        DPRINT1("[arm64][PCI]   Prefetch Window: [0x%I64x - 0x%I64x]\n",
+                Info->PrefetchWindow.Base,
+                Info->PrefetchWindow.Limit);
+    }
+
+    if (Info->Osc.Evaluated)
+    {
+        DPRINT1("[arm64][PCI]   _OSC: Status=0x%lx Control=0x%lx Grant=0x%lx %s\n",
+                Info->Osc.StatusFlags,
+                Info->Osc.ControlRequest,
+                Info->Osc.ControlGranted,
+                Info->Osc.Failed ? "(FAILED)" : "(OK)");
+    }
+
+    if (Info->ConfigSpaceBasePresent)
+    {
+        DPRINT1("[arm64][PCI]   ARM64 HAL will use _CBA for config-space access while MCFG is unavailable.\n");
+    }
+}
+
+VOID
+NTAPI
+HalpRegisterPciRouteQuery(
+    _In_opt_ PHAL_ACPI_PCI_ROUTE_QUERY Provider)
+{
+    /*
+     * ARM64 FIX: Actually store the callback so HalGetBusDataByOffset
+     * can use it to look up GSI values from ACPI _PRT for PCI devices.
+     *
+     * This is critical for VirtIO and other PCI devices where firmware
+     * does not program the InterruptLine field in PCI config space.
+     */
+    HalpArm64PciRouteQueryCallback = Provider;
+
+    if (Provider)
+    {
+        DPRINT1("[arm64][PCI] Registered PCI routing query provider at %p\n", Provider);
+    }
+    else
+    {
+        DPRINT1("[arm64][PCI] Unregistered PCI routing query provider\n");
+    }
+}
+
+VOID
+NTAPI
+HalpSetPciRoutingMap(
+    _In_reads_opt_(EntryCount) const HAL_ACPI_PCI_ROUTE_ENTRY *Entries,
+    _In_ ULONG EntryCount)
+{
+    if (Entries && EntryCount > 0)
+    {
+        ULONG MaxGsi = 0;
+        ULONG i;
+
+        for (i = 0; i < EntryCount; i++)
+        {
+            if (Entries[i].Gsi > MaxGsi)
+                MaxGsi = Entries[i].Gsi;
+        }
+
+        DPRINT1("[arm64][PCI] Imported %lu PCI routing entries (max GSI %lu)\n",
+                EntryCount, MaxGsi);
+    }
+}
+
+PUCHAR KdComPortInUse = NULL;
+
+#define HAL_ARM64_SYSTEM_RANGE_BASE 0xFFFF800000000000ULL
+#define HAL_ARM64_PHYS_MAP_BASE 0xFFFFFC0000000000ULL
+#define HAL_ARM64_PHYS_ADDR_MASK 0x0000FFFFFFFFFFFFULL
+
+#define HAL_ARM64_GICD_MAP_LENGTH 0x10000ULL
+#define HAL_ARM64_GICR_FRAME_LENGTH 0x20000ULL
+#define HAL_ARM64_ITS_MAP_LENGTH 0x20000ULL
+
+static ULONG HalpUsedAllocDescriptors;
+static MEMORY_ALLOCATION_DESCRIPTOR HalpAllocationDescriptorArray[64];
+
+/*
+ * PSCI (Power State Coordination Interface) definitions for ARM64.
+ * These are used for SMP bring-up (CPU_ON) and power management (SYSTEM_RESET, SYSTEM_OFF).
+ */
+#define PSCI_FN_CPU_ON_64           0xC4000003ULL
+#define PSCI_FN_SYSTEM_OFF          0x84000008UL
+#define PSCI_FN_SYSTEM_RESET        0x84000009UL
+#define PSCI_SUCCESS                0
+#define PSCI_E_INVALID_PARAMS       (-2)
+#define PSCI_E_DENIED               (-3)
+#define PSCI_E_ALREADY_ON           (-4)
+#define PSCI_E_ON_PENDING           (-5)
+#define PSCI_E_INTERNAL_FAILURE     (-6)
+#define PSCI_E_NOT_PRESENT          (-7)
+#define PSCI_E_DISABLED             (-8)
+#define PSCI_E_INVALID_ADDRESS      (-9)
+
+/*
+ * SMP processor startup tracking
+ * HalpStartedProcessorCount is defined in smp.c
+ */
+extern ULONG HalpStartedProcessorCount;
+
+/* Legacy variables kept for compatibility */
+static PHYSICAL_ADDRESS HalpApEntryPointPhys;
+static PKPROCESSOR_STATE HalpApProcessorState;
+
+/*
+ * External SMP infrastructure functions from smp.c
+ */
+extern BOOLEAN HalpArm64InitApTrampoline(_In_ PLOADER_PARAMETER_BLOCK LoaderBlock);
+extern VOID HalpArm64PrepareApData(_In_ ULONG ProcessorNumber,
+                                   _In_ UINT64 EntryPoint,
+                                   _In_ UINT64 StackPointer,
+                                   _In_ UINT64 Arg0);
+extern BOOLEAN HalpArm64WaitForApSync(_In_ ULONG TimeoutMs);
+extern UINT64 HalpArm64GetTrampolinePhysicalAddress(VOID);
+extern BOOLEAN HalpArm64IsTrampolineInitialized(VOID);
+extern VOID HalpArm64DiscoverParkedCpus(_In_opt_ PLOADER_PARAMETER_BLOCK LoaderBlock);
+extern BOOLEAN HalpArm64WakeParkedCpu(_In_ ULONG ProcessorNumber,
+                                      _In_ UINT64 EntryPoint,
+                                      _In_ UINT64 ContextId);
+extern VOID HalpArm64EnableCpuInterface(VOID);
+
+static BOOLEAN
+HalpArm64FlushMdlDcacheRange(_In_ PMDL Mdl,
+                             _In_ PVOID CurrentVa,
+                             _In_ ULONG Length,
+                             _In_ BOOLEAN WriteToDevice)
+{
+    PPFN_NUMBER PfnArray;
+    ULONG_PTR Offset;
+    ULONG_PTR EndOffset;
+    ULONG PageCount;
+    ULONG PageIndex;
+    ULONG PageOffset;
+
+    if (!Mdl || Length == 0 || (Mdl->MdlFlags & MDL_IO_SPACE))
+    {
+        return FALSE;
+    }
+
+    PfnArray = MmGetMdlPfnArray(Mdl);
+    if (!PfnArray)
+        return FALSE;
+
+    /*
+     * The MDL may not have a system VA.  In that case
+     * MmGetMdlVirtualAddress() is just the MDL byte offset, and cache
+     * maintenance must still be done through the PFN-backed physical alias.
+     */
+    if (Mdl->StartVa)
+    {
+        if ((ULONG_PTR)CurrentVa < (ULONG_PTR)Mdl->StartVa)
+            return FALSE;
+
+        Offset = (ULONG_PTR)CurrentVa - (ULONG_PTR)Mdl->StartVa;
+    }
+    else if (CurrentVa)
+    {
+        Offset = (ULONG_PTR)CurrentVa;
+    }
+    else
+    {
+        Offset = Mdl->ByteOffset;
+    }
+    if (Offset < Mdl->ByteOffset)
+        return FALSE;
+
+    EndOffset = (ULONG_PTR)Mdl->ByteOffset + Mdl->ByteCount;
+    if (Offset >= EndOffset)
+        return TRUE;
+
+    if (Length > (EndOffset - Offset))
+        Length = (ULONG)(EndOffset - Offset);
+
+    PageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(MmGetMdlVirtualAddress(Mdl),
+                                               Mdl->ByteCount);
+    PageIndex = (ULONG)(Offset >> PAGE_SHIFT);
+    PageOffset = (ULONG)(Offset & (PAGE_SIZE - 1));
+
+    while (Length && PageIndex < PageCount)
+    {
+        ULONG ChunkLength = PAGE_SIZE - PageOffset;
+        PHYSICAL_ADDRESS PhysicalAddress;
+        PVOID AliasVa;
+
+        if (ChunkLength > Length)
+            ChunkLength = Length;
+
+        PhysicalAddress.QuadPart = ((ULONGLONG)PfnArray[PageIndex] << PAGE_SHIFT) +
+                                   PageOffset;
+        AliasVa = (PVOID)(ULONG_PTR)(HAL_ARM64_PHYS_MAP_BASE |
+                                      (PhysicalAddress.QuadPart &
+                                       HAL_ARM64_PHYS_ADDR_MASK));
+
+        if (WriteToDevice)
+            HalpArm64CleanDcacheRange(AliasVa, ChunkLength);
+        else
+            HalpArm64CleanInvalidateDcacheRange(AliasVa, ChunkLength);
+
+        Length -= ChunkLength;
+        PageIndex++;
+        PageOffset = 0;
+    }
+
+    return TRUE;
+}
+
+
+BOOLEAN
+NTAPI
+HalIsPciMsiSupported(VOID)
+{
+    return ((HalpGicItsPresent && !HalpGicItsInitFailed) || HalpGicMsiPresent);
+}
+
+BOOLEAN
+NTAPI
+HalGetMsiMessageAddress(
+    _In_ ULONGLONG Vector,
+    _In_ ULONGLONG Affinity,
+    _Out_ PULONG AddressLow,
+    _Out_opt_ PULONG AddressHigh,
+    _Out_ PUSHORT Data)
+{
+    ULONGLONG Address;
+    ULONG Limit;
+    ULONG Vector32;
+
+    UNREFERENCED_PARAMETER(Affinity);
+
+    if (!HalpGicMsiPresent || !AddressLow || !Data)
+        return FALSE;
+
+    if (HalpGicMsiSpiCount == 0)
+        return FALSE;
+
+    if (Vector > MAXULONG)
+        return FALSE;
+
+    Vector32 = (ULONG)Vector;
+    Limit = (ULONG)HalpGicMsiSpiBase + (ULONG)HalpGicMsiSpiCount;
+    if (Vector32 < HalpGicMsiSpiBase || Vector32 >= Limit)
+        return FALSE;
+
+    Address = HalpGicMsiFrameBase + HAL_ARM64_GICV2M_SETSPI;
+    *AddressLow = (ULONG)(Address & 0xFFFFFFFFu);
+    if (AddressHigh) *AddressHigh = (ULONG)(Address >> 32);
+    *Data = (USHORT)Vector32;
+
+    return TRUE;
+}
+
+BOOLEAN
+NTAPI
+HalGetMsiMessageAddressEx(
+    _In_ USHORT RequesterId,
+    _In_ ULONGLONG Vector,
+    _In_ ULONGLONG Affinity,
+    _Out_ PULONG AddressLow,
+    _Out_opt_ PULONG AddressHigh,
+    _Out_ PUSHORT Data)
+{
+    ULONG Cpu;
+    ULONG EventId;
+    ULONG DeviceId;
+    ULONG Lpi;
+    PHYSICAL_ADDRESS MsiAddress;
+    ULONG MsiData;
+    NTSTATUS Status;
+
+    DPRINT1("[arm64][HAL] HalGetMsiMessageAddressEx: ReqId=0x%04x Vec=%llu Aff=0x%llx\n",
+            (unsigned)RequesterId, Vector, Affinity);
+
+    if (!AddressLow || !Data)
+    {
+        DPRINT1("[arm64][HAL] HalGetMsiMessageAddressEx: NULL param\n");
+        return FALSE;
+    }
+
+    if (!HalpGicItsPresent)
+    {
+        /* No ITS - try GICv2m MSI frame fallback */
+        if (HalpGicMsiPresent && HalpGicMsiSpiCount > 0)
+        {
+            ULONG SpiOffset;
+            ULONGLONG GicV2mAddress;
+
+            /* Map Vector to SPI range */
+            if (Vector >= HalpGicMsiSpiBase &&
+                Vector < (ULONGLONG)(HalpGicMsiSpiBase + HalpGicMsiSpiCount))
+            {
+                SpiOffset = (ULONG)(Vector - HalpGicMsiSpiBase);
+            }
+            else
+            {
+                /* Use modulo mapping for vectors outside SPI range */
+                SpiOffset = (ULONG)(Vector % HalpGicMsiSpiCount);
+            }
+
+            /* GICv2m SETSPI_NSR register address */
+            GicV2mAddress = HalpGicMsiFrameBase + HAL_ARM64_GICV2M_SETSPI;
+            *AddressLow = (ULONG)(GicV2mAddress & 0xFFFFFFFFu);
+            if (AddressHigh)
+                *AddressHigh = (ULONG)(GicV2mAddress >> 32);
+            *Data = (USHORT)(HalpGicMsiSpiBase + SpiOffset);
+
+            DPRINT1("[arm64][HAL] HalGetMsiMessageAddressEx: GICv2m fallback Vec=%llu -> SPI=%u Addr=0x%llx\n",
+                    Vector, HalpGicMsiSpiBase + SpiOffset, GicV2mAddress);
+            return TRUE;
+        }
+        DPRINT1("[arm64][HAL] HalGetMsiMessageAddressEx: ITS not present, no GICv2m fallback\n");
+        return FALSE;
+    }
+
+    /* ITS/LPI path: Vector is an LPI INTID; allocate the MSI through the ITS. */
+    if (Vector < HAL_ARM64_LPI_BASE || Vector > MAXULONG)
+    {
+        DPRINT1("[arm64][HAL] HalGetMsiMessageAddressEx: Vector %llu not a valid LPI\n", Vector);
+        return FALSE;
+    }
+
+    EventId = (ULONG)(Vector - HAL_ARM64_LPI_BASE);
+    if (EventId > 0xFFFFu)
+    {
+        DPRINT1("[arm64][HAL] HalGetMsiMessageAddressEx: EventId %lu out of range\n", EventId);
+        return FALSE;
+    }
+
+    /* Select the target CPU from the requested affinity (lowest set bit). */
+    Cpu = KeGetCurrentProcessorNumber();
+    if (Affinity != 0)
+    {
+        ULONG Bit;
+        ULONG MaxCpu = (MAXIMUM_PROCESSORS < (sizeof(ULONGLONG) * 8)) ?
+                       MAXIMUM_PROCESSORS : (ULONG)(sizeof(ULONGLONG) * 8);
+        for (Bit = 0; Bit < MaxCpu; ++Bit)
+        {
+            if (Affinity & (1ULL << Bit))
+            {
+                Cpu = Bit;
+                break;
+            }
+        }
+    }
+
+    /* DeviceId is the PCI RequesterId (BDF) for ITS translation. */
+    DeviceId = (ULONG)RequesterId;
+
+    Status = HalpGicItsAllocateMsi(DeviceId, EventId, Cpu, &Lpi, &MsiAddress, &MsiData);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("[arm64][HAL] HalGetMsiMessageAddressEx: HalpGicItsAllocateMsi failed (0x%lx)\n", Status);
+        return FALSE;
+    }
+
+    *AddressLow = (ULONG)(MsiAddress.QuadPart & 0xFFFFFFFFu);
+    if (AddressHigh) *AddressHigh = (ULONG)(MsiAddress.QuadPart >> 32);
+    *Data = (USHORT)MsiData;
+
+    DPRINT1("[arm64][HAL] HalGetMsiMessageAddressEx: SUCCESS LPI=%lu MsiAddr=0x%llx Data=0x%x\n",
+            Lpi, MsiAddress.QuadPart, (unsigned)*Data);
+    return TRUE;
+}
+
+BOOLEAN
+NTAPI
+HalGetMsiVectorRange(
+    _Out_ PULONG BaseVector,
+    _Out_ PULONG VectorCount)
+{
+    if (!BaseVector || !VectorCount)
+        return FALSE;
+
+    if (HalpGicItsPresent && !HalpGicItsEnabled && !HalpGicItsInitFailed)
+    {
+        HalpGicItsInitialize();
+    }
+
+    if (HalpGicItsEnabled && HalpGicLpiCount)
+    {
+        *BaseVector = HAL_ARM64_LPI_BASE;
+        *VectorCount = HalpGicLpiCount;
+        return TRUE;
+    }
+
+    if (HalpGicMsiPresent && HalpGicMsiSpiCount)
+    {
+        *BaseVector = HalpGicMsiSpiBase;
+        *VectorCount = HalpGicMsiSpiCount;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+BOOLEAN
+NTAPI
+HalQueryPciMsiSupport(
+    _In_ ULONG Segment,
+    _In_ UCHAR Bus,
+    _Out_opt_ PBOOLEAN Supported,
+    _Out_opt_ PULONG OscStatusFlags,
+    _Out_opt_ PULONG OscControlGranted,
+    _Out_opt_ PUSHORT EffectiveSegment,
+    _Out_opt_ PULONG OscMaskedControls)
+{
+    UNREFERENCED_PARAMETER(Bus);
+
+    if (Supported) *Supported = ((HalpGicItsPresent && !HalpGicItsInitFailed) || HalpGicMsiPresent);
+    if (OscStatusFlags) *OscStatusFlags = 0;
+    if (OscControlGranted) *OscControlGranted = 0;
+    if (OscMaskedControls) *OscMaskedControls = 0;
+
+    /*
+     * If the caller passed segment 0 but the ACPI root bridge is on a
+     * different segment, correct it.  This fixes the case where fdo.c
+     * hardcodes BusSegment=0 but the firmware reports _SEG=1.
+     */
+    if (EffectiveSegment)
+    {
+        USHORT EffSeg = (USHORT)Segment;
+        if (Segment == 0)
+        {
+            PHALP_ARM64_PCI_ROOT_BRIDGE Root;
+            Root = HalpArm64FindPciRootBridge(0, Bus);
+            if (!Root)
+            {
+                /* Try finding any root bridge that covers this bus */
+                ULONG Index;
+                for (Index = 0; Index < HalpArm64PciRootBridgeCount; Index++)
+                {
+                    PHALP_ARM64_PCI_ROOT_BRIDGE Candidate = &HalpArm64PciRootBridges[Index];
+                    if (Candidate->Present &&
+                        Bus >= Candidate->BusStart &&
+                        Bus <= Candidate->BusEnd)
+                    {
+                        EffSeg = Candidate->Segment;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                EffSeg = Root->Segment;
+            }
+        }
+        *EffectiveSegment = EffSeg;
+    }
+
+    return ((HalpGicItsPresent && !HalpGicItsInitFailed) || HalpGicMsiPresent);
+}
+
+static __inline PVOID HalpPhysToKseg0(ULONGLONG Physical)
+{
+    if (Physical == 0)
+        return NULL;
+
+    if (Physical >= HAL_ARM64_SYSTEM_RANGE_BASE)
+        return (PVOID)(ULONG_PTR)Physical;
+
+    if (HalpUseIdentityMapping)
+        return (PVOID)(ULONG_PTR)Physical;
+
+    return (PVOID)(ULONG_PTR)(HAL_ARM64_PHYS_MAP_BASE |
+                              (Physical & HAL_ARM64_PHYS_ADDR_MASK));
+}
+
+ULONG64
+NTAPI
+HalpAllocPhysicalMemory(
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock,
+    _In_ ULONG64 MaxAddress,
+    _In_ PFN_NUMBER PageCount,
+    _In_ BOOLEAN Aligned)
+{
+    ULONG UsedDescriptors;
+    ULONG64 PhysicalAddress;
+    PFN_NUMBER MaxPage, BasePage, Alignment;
+    PLIST_ENTRY NextEntry;
+    PMEMORY_ALLOCATION_DESCRIPTOR MdBlock, NewBlock, FreeBlock;
+    BOOLEAN IgnoreMaxAddress;
+
+    MaxPage = MaxAddress >> PAGE_SHIFT;
+
+    if ((HalpUsedAllocDescriptors + 2) > RTL_NUMBER_OF(HalpAllocationDescriptorArray))
+    {
+        DPRINT1("HAL: HalpAllocPhysicalMemory - descriptor array full\n");
+        return 0;
+    }
+
+    UsedDescriptors = HalpUsedAllocDescriptors;
+
+    /*
+     * ARM64-specific: On ARM64 systems, physical memory typically starts at
+     * addresses well above 16MB (e.g., 0x40000000 or 0x80000000). The MaxAddress
+     * constraint (usually 0x1000000 for 16MB) is an x86 legacy for ISA DMA
+     * compatibility, which does not apply to ARM64.
+     *
+     * We perform two passes:
+     * 1. First pass: Try to find memory below MaxAddress (for compatibility)
+     * 2. Second pass: If no memory found below MaxAddress, allocate from any
+     *    available free memory (ARM64 fallback)
+     */
+    for (IgnoreMaxAddress = FALSE; ; IgnoreMaxAddress = TRUE)
+    {
+        NextEntry = LoaderBlock->MemoryDescriptorListHead.Flink;
+
+        while (NextEntry != &LoaderBlock->MemoryDescriptorListHead)
+        {
+            MdBlock = CONTAINING_RECORD(NextEntry,
+                                        MEMORY_ALLOCATION_DESCRIPTOR,
+                                        ListEntry);
+
+            Alignment = 0;
+            if (Aligned)
+                Alignment = ((MdBlock->BasePage + 0x0F) & ~0x0F) - MdBlock->BasePage;
+
+            if ((MdBlock->MemoryType == LoaderFree) ||
+                (MdBlock->MemoryType == LoaderFirmwareTemporary))
+            {
+                BasePage = MdBlock->BasePage;
+                /*
+                 * Check if this block is suitable:
+                 * - BasePage must be non-zero
+                 * - Block must have enough pages (including alignment)
+                 * - If not ignoring MaxAddress, the allocation must fit below MaxPage
+                 */
+                if ((BasePage) &&
+                    (MdBlock->PageCount >= PageCount + Alignment) &&
+                    (IgnoreMaxAddress || (BasePage + PageCount + Alignment < MaxPage)))
+                {
+                    PhysicalAddress = ((ULONG64)BasePage + Alignment) << PAGE_SHIFT;
+                    goto FoundBlock;
+                }
+            }
+
+            NextEntry = NextEntry->Flink;
+        }
+
+        /* If we already tried ignoring MaxAddress and still failed, give up */
+        if (IgnoreMaxAddress)
+        {
+            DPRINT1("HAL: HalpAllocPhysicalMemory - no suitable memory found\n");
+            return 0;
+        }
+
+        /* First pass failed, try second pass ignoring MaxAddress (ARM64 fallback) */
+    }
+
+FoundBlock:
+
+    NewBlock = &HalpAllocationDescriptorArray[HalpUsedAllocDescriptors];
+    NewBlock->PageCount = (ULONG)PageCount;
+    NewBlock->BasePage = MdBlock->BasePage + Alignment;
+    NewBlock->MemoryType = LoaderHALCachedMemory;
+
+    UsedDescriptors++;
+    HalpUsedAllocDescriptors = UsedDescriptors;
+
+    if (Alignment)
+    {
+        if (MdBlock->PageCount > (PageCount + Alignment))
+        {
+            FreeBlock = &HalpAllocationDescriptorArray[UsedDescriptors];
+            FreeBlock->PageCount = MdBlock->PageCount - Alignment - (ULONG)PageCount;
+            FreeBlock->BasePage = MdBlock->BasePage + Alignment + (ULONG)PageCount;
+
+            HalpUsedAllocDescriptors++;
+
+            InsertHeadList(&MdBlock->ListEntry, &FreeBlock->ListEntry);
+        }
+
+        MdBlock->PageCount = Alignment;
+        InsertHeadList(&MdBlock->ListEntry, &NewBlock->ListEntry);
+    }
+    else
+    {
+        MdBlock->BasePage += (ULONG)PageCount;
+        MdBlock->PageCount -= (ULONG)PageCount;
+
+        InsertTailList(&MdBlock->ListEntry, &NewBlock->ListEntry);
+
+        if (MdBlock->PageCount == 0)
+            RemoveEntryList(&MdBlock->ListEntry);
+    }
+
+    return PhysicalAddress;
+}
+
+PVOID
+NTAPI
+HalpMapPhysicalMemory64(
+    _In_ PHYSICAL_ADDRESS PhysicalAddress,
+    _In_ PFN_COUNT PageCount)
+{
+    ULONG_PTR Offset;
+    PHYSICAL_ADDRESS Base;
+    PVOID Mapping;
+
+    if ((PhysicalAddress.QuadPart == 0) || (PageCount == 0))
+        return NULL;
+
+    if (HalpUseIdentityMapping)
+        return HalpPhysToKseg0(PhysicalAddress.QuadPart);
+
+    Offset = (ULONG_PTR)(PhysicalAddress.QuadPart & (PAGE_SIZE - 1));
+    Base.QuadPart = PhysicalAddress.QuadPart & ~((ULONGLONG)PAGE_SIZE - 1);
+
+    Mapping = MmMapIoSpace(Base, PageCount << PAGE_SHIFT, MmNonCached);
+    if (!Mapping)
+        return NULL;
+
+    return (PVOID)((PUCHAR)Mapping + Offset);
+}
+
+VOID
+NTAPI
+HalpUnmapVirtualAddress(
+    _In_ PVOID VirtualAddress,
+    _In_ PFN_COUNT NumberPages)
+{
+    PVOID Base;
+
+    if (!VirtualAddress || NumberPages == 0)
+        return;
+
+    if (HalpUseIdentityMapping)
+        return;
+
+    Base = (PVOID)((ULONG_PTR)VirtualAddress & ~(PAGE_SIZE - 1));
+    MmUnmapIoSpace(Base, NumberPages << PAGE_SHIFT);
+}
+
+volatile ULONG *HalpMmio(ULONG_PTR Base, ULONG Offset)
+{
+    /*
+     * Convert a physical MMIO address to its kernel virtual alias.
+     *
+     * Addresses already in high VA space (e.g. the GICD/GICC bases that
+     * phase 1 re-points at MmMapIoSpace mappings) pass through unchanged.
+     *
+     * Raw physical addresses go through the private physical alias window.
+     * The loader maps every early device range there before the kernel is
+     * entered, so this works from the first GIC access in phase 0 and never
+     * relies on an identity (PA == VA) mapping in the low VA half: that half
+     * belongs to user address spaces, and MMIO mappings there would be
+     * invisible to Mm's VAD bookkeeping.
+     */
+    ULONG_PTR Va = Base;
+
+    if (Va >= HAL_ARM64_SYSTEM_RANGE_BASE)
+        return (volatile ULONG *)(Va + Offset);
+
+    Va = HAL_ARM64_PHYS_MAP_BASE | (Va & HAL_ARM64_PHYS_ADDR_MASK);
+    return (volatile ULONG *)(Va + Offset);
+}
+
+ULONGLONG HalpMmioRead64(ULONG_PTR Base, ULONG Offset)
+{
+    volatile ULONG *Ptr = HalpMmio(Base, Offset);
+    ULONGLONG Low = Ptr[0];
+    ULONGLONG High = Ptr[1];
+    return Low | (High << 32);
+}
+
+VOID HalpMmioWrite64(ULONG_PTR Base, ULONG Offset, ULONGLONG Value)
+{
+    volatile ULONG *Ptr = HalpMmio(Base, Offset);
+    Ptr[0] = (ULONG)(Value & 0xFFFFFFFFu);
+    Ptr[1] = (ULONG)(Value >> 32);
+}
+
+static
+BOOLEAN
+HalpMapRuntimeMmioWindow(
+    _Inout_ PULONGLONG BaseAddress,
+    _In_ SIZE_T Length,
+    _In_ PCSTR Name)
+{
+    PHYSICAL_ADDRESS Pa;
+    PVOID MappedVa;
+    ULONGLONG Physical;
+
+    if (!BaseAddress || *BaseAddress == 0)
+        return TRUE;
+
+    if (*BaseAddress >= HAL_ARM64_SYSTEM_RANGE_BASE)
+        return TRUE;
+
+    Physical = *BaseAddress;
+    Pa.QuadPart = Physical;
+    MappedVa = MmMapIoSpace(Pa, Length, MmNonCached);
+    if (!MappedVa)
+    {
+        DPRINT1("[arm64][HAL] Phase1: MmMapIoSpace failed for %s PA=0x%llx len=0x%llx\n",
+                Name ? Name : "MMIO",
+                Physical,
+                (ULONGLONG)Length);
+        return FALSE;
+    }
+
+    *BaseAddress = (ULONGLONG)(ULONG_PTR)MappedVa;
+    return TRUE;
+}
+
+static
+BOOLEAN
+HalpMapGicv2RuntimeMmioWindows(VOID)
+{
+    /*
+     * Runtime GICv2 paths (ACK/EOI/PMR/enable) still use MMIO.
+     * Map their frames explicitly before disabling identity mapping.
+     */
+    if (!HalpMapRuntimeMmioWindow(&HalpGicdBase, PAGE_SIZE, "GICD"))
+        return FALSE;
+
+    if (!HalpMapRuntimeMmioWindow(&HalpGiccBase, PAGE_SIZE, "GICC"))
+        return FALSE;
+
+    return TRUE;
+}
+
+static
+VOID
+HalpRewriteGicrCpuBases(
+    _In_ ULONGLONG OldBase,
+    _In_ ULONGLONG NewBase,
+    _In_ SIZE_T Length)
+{
+    ULONGLONG End;
+
+    if ((OldBase == 0) || (NewBase == OldBase) || (Length == 0))
+        return;
+
+    End = OldBase + Length;
+    for (ULONG Cpu = 0; Cpu < RTL_NUMBER_OF(HalpGicrCpuBase); ++Cpu)
+    {
+        ULONG_PTR Base = HalpGicrCpuBase[Cpu];
+
+        if (((ULONGLONG)Base >= OldBase) && ((ULONGLONG)Base < End))
+            HalpGicrCpuBase[Cpu] = (ULONG_PTR)(NewBase + ((ULONGLONG)Base - OldBase));
+    }
+}
+
+static
+BOOLEAN
+HalpMapGicv3RuntimeMmioWindows(VOID)
+{
+    ULONGLONG OldGicrBase;
+    SIZE_T GicrLength;
+
+    if (!HalpMapRuntimeMmioWindow(&HalpGicdBase, HAL_ARM64_GICD_MAP_LENGTH, "GICD"))
+        return FALSE;
+
+    OldGicrBase = HalpGicrRegionBase;
+    GicrLength = (SIZE_T)HalpGicrRegionLength;
+    if (GicrLength == 0)
+        GicrLength = HAL_ARM64_GICR_FRAME_LENGTH * MAXIMUM_PROCESSORS;
+
+    if (HalpGicrRegionBase &&
+        !HalpMapRuntimeMmioWindow(&HalpGicrRegionBase, GicrLength, "GICR"))
+    {
+        return FALSE;
+    }
+
+    HalpRewriteGicrCpuBases(OldGicrBase, HalpGicrRegionBase, GicrLength);
+
+    for (ULONG Cpu = 0; Cpu < RTL_NUMBER_OF(HalpGicrCpuBase); ++Cpu)
+    {
+        ULONGLONG CpuBase = HalpGicrCpuBase[Cpu];
+
+        if ((CpuBase == 0) || (CpuBase >= HAL_ARM64_SYSTEM_RANGE_BASE))
+            continue;
+
+        if (!HalpMapRuntimeMmioWindow(&CpuBase,
+                                      HAL_ARM64_GICR_FRAME_LENGTH,
+                                      "GICR-CPU"))
+        {
+            return FALSE;
+        }
+
+        HalpGicrCpuBase[Cpu] = (ULONG_PTR)CpuBase;
+    }
+
+    if (HalpGicItsPresent && HalpGicItsBase)
+    {
+        ULONGLONG ItsBase = HalpGicItsBase;
+
+        if (!HalpMapRuntimeMmioWindow(&ItsBase, HAL_ARM64_ITS_MAP_LENGTH, "GITS"))
+            return FALSE;
+
+        /*
+         * Record the MmMapIoSpace VA as the ITS register base (not a phys-alias);
+         * it is the only valid mapping once the identity map is torn down.
+         */
+        for (ULONG Index = 0; Index < HalpGicItsNodeCount; ++Index)
+        {
+            if (HalpGicItsNodes[Index].PhysicalBase.QuadPart == HalpGicItsBase)
+                HalpGicItsNodes[Index].VirtualBase = (ULONG_PTR)ItsBase;
+        }
+    }
+
+    return TRUE;
+}
+
+
+/*
+ * Per-CPU active interrupt ID tracking (stored as intid + 1).
+ * Value 0 = no active interrupt, 1 = INTID 0 (SGI IPI), 2 = INTID 1, etc.
+ * This offset-by-one encoding avoids the sentinel conflict where INTID 0
+ * (a valid SGI used for IPI) would be indistinguishable from "no interrupt".
+ */
+#define HAL_ARM64_ACTIVE_INTID_STACK_DEPTH 16
+
+static ULONG HalpArm64ActiveIntIdStack[MAXIMUM_PROCESSORS][HAL_ARM64_ACTIVE_INTID_STACK_DEPTH];
+static UCHAR HalpArm64ActiveIntIdDepth[MAXIMUM_PROCESSORS];
+
+static BOOLEAN HalpLoggedGicOnce = FALSE; /* One-time post-KD log */
+BOOLEAN HalpGicv2ForceGroup0 = FALSE; /* HVF quirk mode for legacy GIC */
+BOOLEAN HalpGicv2GroupModeLocked = FALSE; /* Explicit boot option override */
+
+/*
+ * ============================================================================
+ * Dynamic IRQ Affinity Routing HAL API
+ * ============================================================================
+ *
+ * These functions provide the Windows HAL API for dynamic IRQ affinity routing,
+ * required for Windows 11 ARM64 GIC compatibility.
+ *
+ * Key functions:
+ * - HalpSetInterruptAffinity: Set affinity for a specific interrupt
+ * - HalpGetInterruptAffinity: Get current affinity for an interrupt
+ * - HalpMigrateInterruptsFromCpu: Migrate all interrupts away from a CPU
+ *
+ * The underlying implementation uses GICD_IROUTER for GICv3 SPIs.
+ */
+
+/* Forward declarations for GICv3 affinity functions from gicv3.c */
+NTSTATUS
+HalpArm64SetGicAffinity(
+    _In_ ULONG InterruptId,
+    _In_ ULONG TargetCpu);
+
+ULONG
+HalpArm64GetGicAffinity(
+    _In_ ULONG InterruptId);
+
+VOID
+HalpGicv3MigrateCpuIrqs(
+    _In_ ULONG CpuIndex);
+
+VOID
+HalpGicv3SetSpiAffinityRoundRobin(
+    _In_ ULONG Lines);
+
+VOID
+HalpGicv3SendSgi(
+    _In_ KAFFINITY TargetSet,
+    _In_ ULONG SgiId);
+
+/*
+ * HalpSetInterruptAffinity - Set IRQ affinity (HAL API wrapper)
+ *
+ * This is the HAL API for setting interrupt affinity, callable from
+ * kernel mode via HalSetSystemInformation with HalIrqAffinity class.
+ *
+ * Parameters:
+ *   InterruptVector - The interrupt vector (GSI/INTID)
+ *   TargetCpu       - Target CPU processor number
+ *
+ * Returns:
+ *   STATUS_SUCCESS on success
+ *   STATUS_INVALID_PARAMETER for invalid parameters
+ *   STATUS_NOT_SUPPORTED if GICv3 is not in use
+ */
+NTSTATUS
+NTAPI
+HalpSetInterruptAffinity(
+    _In_ ULONG InterruptVector,
+    _In_ ULONG TargetCpu)
+{
+    /* Only supported on GICv3 with system registers */
+    if (!HalpGicUseSysRegs)
+    {
+        /*
+         * GICv2 uses GICD_ITARGETSR which has an 8-CPU bitmap limit.
+         * Dynamic affinity routing per-IRQ is not well supported.
+         */
+        DPRINT1("[arm64][HAL] SetInterruptAffinity: GICv2 does not support dynamic affinity\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    /*
+     * Validate interrupt vector is an SPI (32-1019).
+     * SGIs (0-15) and PPIs (16-31) are per-CPU and cannot be rerouted.
+     */
+    if (InterruptVector < 32 || InterruptVector >= 1020)
+    {
+        DPRINT1("[arm64][HAL] SetInterruptAffinity: vector %lu is not an SPI\n",
+                InterruptVector);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Call the GICv3 implementation */
+    return HalpArm64SetGicAffinity(InterruptVector, TargetCpu);
+}
+
+/*
+ * HalpGetInterruptAffinity - Get IRQ affinity (HAL API wrapper)
+ *
+ * Returns the current target CPU for an interrupt.
+ *
+ * Parameters:
+ *   InterruptVector - The interrupt vector (GSI/INTID)
+ *
+ * Returns:
+ *   Target CPU number, or (ULONG)-1 on error
+ */
+ULONG
+NTAPI
+HalpGetInterruptAffinity(
+    _In_ ULONG InterruptVector)
+{
+    /* Only supported on GICv3 with system registers */
+    if (!HalpGicUseSysRegs)
+    {
+        return (ULONG)-1;
+    }
+
+    /* Call the GICv3 implementation */
+    return HalpArm64GetGicAffinity(InterruptVector);
+}
+
+/*
+ * HalpMigrateInterruptsFromCpu - Migrate all interrupts away from a CPU
+ *
+ * Called when a CPU goes offline. All SPIs routed to the specified
+ * CPU are migrated to CPU 0.
+ *
+ * Parameters:
+ *   CpuIndex - The CPU that is going offline
+ */
+VOID
+NTAPI
+HalpMigrateInterruptsFromCpu(
+    _In_ ULONG CpuIndex)
+{
+    if (!HalpGicUseSysRegs)
+    {
+        /* GICv2 does not track per-CPU affinity */
+        return;
+    }
+
+    HalpGicv3MigrateCpuIrqs(CpuIndex);
+}
+
+/*
+ * HalpDistributeInterruptsRoundRobin - Distribute SPIs across all CPUs
+ *
+ * Distributes all SPIs across available CPUs using round-robin
+ * for load balancing. Should be called after all CPUs are online.
+ */
+VOID
+NTAPI
+HalpDistributeInterruptsRoundRobin(VOID)
+{
+    ULONG Typer;
+    ULONG Lines;
+
+    if (!HalpGicUseSysRegs)
+    {
+        /* GICv2 uses simple CPU targeting */
+        return;
+    }
+
+    /* Get number of interrupt lines from GICD_TYPER */
+    Typer = *HalpMmio((ULONG_PTR)HalpGicdBase, GICD_TYPER);
+    Lines = 32 * ((Typer & 0x1F) + 1);
+    if (Lines > 1020)
+        Lines = 1020;
+
+    HalpGicv3SetSpiAffinityRoundRobin(Lines);
+}
+
+/*
+ * PSCI call helper functions.
+ * These invoke SMC or HVC based on the FADT ARM_BOOT_ARCH flags.
+ * The choice is indicated by HalpArm64PsciInfo.UseHvc.
+ */
+static LONG
+HalpPsciCallSmc(
+    _In_ ULONGLONG FunctionId,
+    _In_ ULONGLONG Arg0,
+    _In_ ULONGLONG Arg1,
+    _In_ ULONGLONG Arg2)
+{
+    register ULONGLONG x0 __asm__("x0") = FunctionId;
+    register ULONGLONG x1 __asm__("x1") = Arg0;
+    register ULONGLONG x2 __asm__("x2") = Arg1;
+    register ULONGLONG x3 __asm__("x3") = Arg2;
+
+    __asm__ __volatile__(
+        "smc #0"
+        : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+        :
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+          "x12", "x13", "x14", "x15", "x16", "x17", "memory"
+    );
+
+    return (LONG)x0;
+}
+
+static LONG
+HalpPsciCallHvc(
+    _In_ ULONGLONG FunctionId,
+    _In_ ULONGLONG Arg0,
+    _In_ ULONGLONG Arg1,
+    _In_ ULONGLONG Arg2)
+{
+    register ULONGLONG x0 __asm__("x0") = FunctionId;
+    register ULONGLONG x1 __asm__("x1") = Arg0;
+    register ULONGLONG x2 __asm__("x2") = Arg1;
+    register ULONGLONG x3 __asm__("x3") = Arg2;
+
+    __asm__ __volatile__(
+        "hvc #0"
+        : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+        :
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+          "x12", "x13", "x14", "x15", "x16", "x17", "memory"
+    );
+
+    return (LONG)x0;
+}
+
+static LONG
+HalpPsciCall(
+    _In_ ULONGLONG FunctionId,
+    _In_ ULONGLONG Arg0,
+    _In_ ULONGLONG Arg1,
+    _In_ ULONGLONG Arg2)
+{
+    /*
+     * Check HalpArm64PsciInfo.UseHvc to determine whether to use HVC or SMC.
+     * HVC is used when running under a hypervisor (EL2), SMC for secure monitor (EL3).
+     */
+    if (HalpArm64PsciInfo.UseHvc)
+    {
+        return HalpPsciCallHvc(FunctionId, Arg0, Arg1, Arg2);
+    }
+    else
+    {
+        return HalpPsciCallSmc(FunctionId, Arg0, Arg1, Arg2);
+    }
+}
+
+/*
+ * PSCI CPU_ON - wake a secondary processor.
+ * Parameters:
+ *   TargetMpidr - MPIDR of the target CPU
+ *   EntryPoint  - Physical address of the entry point
+ *   ContextId   - Context ID passed to the entry point (typically processor number)
+ * Returns:
+ *   PSCI return code (0 = success, negative = error)
+ */
+static LONG
+HalpPsciCpuOn(
+    _In_ ULONGLONG TargetMpidr,
+    _In_ ULONGLONG EntryPoint,
+    _In_ ULONGLONG ContextId)
+{
+    LONG Result;
+
+    DPRINT1("[arm64][HAL] PSCI CPU_ON: target=0x%llx entry=0x%llx ctx=0x%llx %s\n",
+            TargetMpidr, EntryPoint, ContextId,
+            HalpArm64PsciInfo.UseHvc ? "HVC" : "SMC");
+
+    Result = HalpPsciCall(PSCI_FN_CPU_ON_64, TargetMpidr, EntryPoint, ContextId);
+
+    if (Result != PSCI_SUCCESS)
+    {
+        DPRINT1("[arm64][HAL] PSCI CPU_ON failed: %ld\n", Result);
+    }
+
+    return Result;
+}
+
+/*
+ * PSCI SYSTEM_RESET - reset the entire system.
+ * This function does not return on success.
+ */
+static VOID
+HalpPsciSystemReset(VOID)
+{
+    DPRINT1("[arm64][HAL] PSCI SYSTEM_RESET %s\n",
+            HalpArm64PsciInfo.UseHvc ? "HVC" : "SMC");
+
+    /* Ensure all writes are visible before reset */
+    __asm__ __volatile__("dsb sy; isb" ::: "memory");
+
+    HalpPsciCall(PSCI_FN_SYSTEM_RESET, 0, 0, 0);
+
+    /* Should not reach here */
+    __asm__ __volatile__("dsb sy; wfi");
+    for (;;)
+    {
+        __asm__ __volatile__("wfi");
+    }
+}
+
+/*
+ * PSCI SYSTEM_OFF - power down the entire system.
+ * This function does not return on success.
+ */
+static VOID
+HalpPsciSystemOff(VOID)
+{
+    DPRINT1("[arm64][HAL] PSCI SYSTEM_OFF %s\n",
+            HalpArm64PsciInfo.UseHvc ? "HVC" : "SMC");
+
+    /* Ensure all writes are visible before power off */
+    __asm__ __volatile__("dsb sy; isb" ::: "memory");
+
+    HalpPsciCall(PSCI_FN_SYSTEM_OFF, 0, 0, 0);
+
+    /* Should not reach here */
+    __asm__ __volatile__("dsb sy; wfi");
+    for (;;)
+    {
+        __asm__ __volatile__("wfi");
+    }
+}
+
+
+/* HALDISPATCH HalGetDmaAdapter factory; wired up in HalInitSystem (see below). */
+static PDMA_ADAPTER NTAPI
+HalpArm64GetDmaAdapter(
+    _In_ PVOID Context,
+    _In_ PDEVICE_DESCRIPTION DeviceDescription,
+    _Out_ PULONG NumberOfMapRegisters);
+
+BOOLEAN
+NTAPI
+HalInitSystem(
+    _In_ ULONG BootPhase,
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock)
+{
+    NTSTATUS Status;
+    KIRQL OldIrql;
+
+    if (BootPhase != 0)
+    {
+        KIRQL SwitchIrql;
+
+        /*
+         * Transition GIC MMIO from the early physical-alias window to proper
+         * MmMapIoSpace kernel VAs.
+         *
+         * Until here, HalpMmio() reaches the GIC frames through the private
+         * physical alias the loader mapped for every early device range.
+         * MmMapIoSpace() overwrites HalpGicdBase/HalpGiccBase with kernel-VA
+         * values; HalpMmio() passes high-VA addresses through unchanged, so
+         * the swap is safe against concurrent interrupts (for GICv2, timer
+         * PPIs are already firing at 100Hz and every acknowledge reads
+         * GICC_IAR via HalpMmio()).
+         *
+         * HalpUseIdentityMapping afterwards only governs the RAM-side
+         * helpers (HalpPhysToKseg0 / HalpMapPhysicalMemory64 /
+         * HalpUnmapVirtualAddress), whose early-boot callers run before Mm
+         * exists and dereference physical addresses under the boot identity
+         * root.
+         *
+         * For GICv3, the CPU interface uses system registers (no MMIO).
+         */
+        BOOLEAN MmioRemapped;
+
+        if (HalpGicUseSysRegs)
+        {
+            MmioRemapped = HalpMapGicv3RuntimeMmioWindows();
+            if (!MmioRemapped)
+            {
+                DPRINT1("[arm64][HAL] Phase1: MmMapIoSpace failed for GICv3 MMIO\n");
+            }
+        }
+        else
+        {
+            MmioRemapped = HalpMapGicv2RuntimeMmioWindows();
+            if (!MmioRemapped)
+            {
+                DPRINT1("[arm64][HAL] Phase1: MmMapIoSpace failed for GICv2 MMIO\n");
+            }
+        }
+
+        /*
+         * The GIC MMIO windows are required for all further interrupt
+         * handling; there is no usable degraded mode without them.
+         */
+        if (!MmioRemapped)
+        {
+            KeBugCheckEx(HAL_INITIALIZATION_FAILED, 0, 0, 0, 0);
+        }
+
+        /* Disable identity mapping for BOTH GICv2 and GICv3 */
+        SwitchIrql = KfRaiseIrql(HIGH_LEVEL);
+        HalpUseIdentityMapping = FALSE;
+        __asm__ __volatile__("dsb sy" ::: "memory");
+        __asm__ __volatile__("isb" ::: "memory");
+        KfLowerIrql(SwitchIrql);
+
+        if (!HalpLoggedGicOnce)
+        {
+            HalpLoggedGicOnce = TRUE;
+
+            /*
+             * For GICv3, enable Group 1 delivery after phase 0 has finished.
+             *
+             * For GICv2: GICC_CTLR was already enabled in Phase 0 with the
+             * appropriate group configuration.  No additional work needed.
+             */
+            if (HalpGicUseSysRegs)
+            {
+                KIRQL OldIrql;
+
+                OldIrql = KfRaiseIrql(HIGH_LEVEL);
+                HalpWriteIccIgrpen1(1); /* Enable Group1 interrupt delivery */
+                __asm__ __volatile__("dsb sy" ::: "memory");
+                __asm__ __volatile__("isb" ::: "memory");
+                KfLowerIrql(OldIrql);
+            }
+        }
+
+        /*
+         * NOTE: GIC ITS initialization is intentionally NOT done here in Phase 1.
+         * While Phase 1 runs at PASSIVE_LEVEL (ideal for memory allocations),
+         * enabling LPIs on the redistributor (GICR_CTLR.EnableLPIs) during early
+         * boot causes the timer interrupt (PPI 27) to stop firing on QEMU HVF,
+         * leading to a system hang. ITS initialization is deferred to
+         * HalGetMsiVectorRange() with an IRQL guard to prevent crashes when
+         * called at elevated IRQL during PnP resource assignment.
+         */
+
+        return TRUE;
+    }
+
+    /*
+     * NOTE: KiHalInitialized flag is now set by the kernel (ex/init.c) after
+     * HalInitSystem(0) returns, not by the HAL. This eliminates circular
+     * import dependencies (HAL importing kernel, kernel importing HAL).
+     *
+     * Boot sequence:
+     *   1. Kernel entry, PE loader resolves HAL imports
+     *   2. Early kernel init - KiHalInitialized = FALSE (binary DAIF masking)
+     *   3. HalInitSystem(0) called and completes
+     *   4. Kernel sets KiHalInitialized = TRUE in ExArchPostHalInitSystemPhase0
+     *   5. GIC priority masking becomes active for IRQL transitions
+     *
+     * The HAL no longer needs to call back into the kernel to enable GIC support.
+     */
+
+    KeInitializeSpinLock(&HalpPCIConfigLock);
+    KeInitializeSpinLock(&HalpGicItsLock);
+    Status = HalpSetupAcpiPhase0(LoaderBlock);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("[arm64][HAL] ACPI phase0 init failed: 0x%08lx\n", Status);
+    }
+
+    /* Probe BCM2712 platform (RPi5) — actual MMIO init is deferred */
+    Bcm2712PciProbe(LoaderBlock);
+    /*
+     * CRITICAL IRQL MANAGEMENT FOR GIC INITIALIZATION:
+     *
+     * We must raise IRQL to HIGH_LEVEL before enabling the GIC CPU interface
+     * to prevent interrupts from firing during initialization. Here's why:
+     *
+     * 1. At PASSIVE_LEVEL, ARM64 IRQ is unmasked (see irql.c line 118)
+     * 2. When we enable the GIC CPU interface below (line ~1248), interrupts
+     *    become deliverable to the CPU immediately
+     * 3. If an SGI or other interrupt fires during HalInitSystem, it would
+     *    raise IRQL to interrupt level (≥DISPATCH_LEVEL) in HalBeginSystemInterrupt
+     * 4. This causes IRQL violations when interrupt handlers call functions
+     *    that require IRQL ≤ DISPATCH_LEVEL (like ExQueueWorkItem → KeInsertQueue)
+     *
+     * By raising to HIGH_LEVEL, we mask all interrupts at the CPU level via DAIF,
+     * preventing any interrupt delivery until the kernel is ready and lowers IRQL.
+     *
+     * The kernel will lower IRQL to DISPATCH_LEVEL during scheduler initialization,
+     * at which point interrupts can safely be processed.
+     */
+    OldIrql = KfRaiseIrql(HIGH_LEVEL);
+
+    /* Initialize the GIC under the phase-0 identity mapping (see gic_init.c). */
+    HalpInitGic(LoaderBlock);
+
+    /*
+     * Keep Group 1 IRQ delivery masked until phase 1: HalpInitGicv3CpuInterface()
+     * enables ICC_IGRPEN1_EL1, so re-disable it here for the sysreg path.
+     */
+    if (HalpGicUseSysRegs)
+    {
+        HalpWriteIccIgrpen1(0);
+    }
+
+    /*
+     * Initialize system time increment values for the scheduler tick.
+     * ARM64 generic timer targets 100 Hz (10ms period = 100,000 100ns units).
+     * The maximum increment is 10ms (100000), minimum is 1ms (10000).
+     * This matches the configuration in KiArm64StartTimer().
+     */
+    KeSetTimeIncrement(100000, 10000);
+
+    /*
+     * Set up HAL dispatch table callbacks.
+     *
+     * HalInitPnpDriver is called by IoInitSystem() to initialize the
+     * "HAL Root Bus Driver". This driver creates the ACPI device node
+     * that the ACPI.sys driver attaches to, enabling PnP enumeration.
+     *
+     * Without this callback, drivers load but never receive AddDevice()
+     * or IRP_MN_START_DEVICE requests, so ACPI/PCI enumeration never happens.
+     */
+    HalInitPnpDriver = HaliInitPnpDriver;
+    HalQuerySystemInformation = HaliQuerySystemInformation;
+    HalSetSystemInformation = HaliSetSystemInformation;
+    HalGetCachedAcpiTable = HaliGetCachedAcpiTable;
+
+    /*
+     * Wire up the DMA-adapter factory. The HALDISPATCH HalGetDmaAdapter entry
+     * is left NULL by the kernel HAL stub (halstub.c); halx86 sets it in dma.c
+     * but halarm64 never did. Without it, IoGetDmaAdapter's fallback for
+     * non-PCI devices (e.g. the Raspberry Pi 5 on-chip SD host, whose parent
+     * bus offers no GUID_BUS_INTERFACE_STANDARD) calls through a NULL pointer
+     * and bugchecks 0x7E.
+     */
+    HalGetDmaAdapter = HalpArm64GetDmaAdapter;
+
+    /*
+     * CRITICAL: Lower IRQL back to the original level before returning.
+     *
+     * We raised IRQL to HIGH_LEVEL during GIC initialization to prevent
+     * interrupts from firing while we configured the interrupt controller.
+     * Now that the GIC is configured, we MUST restore the original IRQL.
+     */
+    KeLowerIrql(OldIrql);
+
+    return TRUE;
+}
+
+VOID
+FASTCALL
+HalRequestSoftwareInterrupt(
+    _In_ KIRQL SoftwareInterruptRequested)
+{
+    /*
+     * CRITICAL ARM64 SOFTWARE INTERRUPT DESIGN:
+     *
+     * On ARM64, HalRequestSoftwareInterrupt must NOT send actual hardware interrupts (SGIs).
+     * Instead, the kernel handles software interrupt delivery via KeLowerIrql.
+     *
+     * WHY NOT USE SGIs?
+     * -----------------
+     * If we send an SGI here, it fires immediately as a hardware interrupt, which:
+     * 1. Raises IRQL in HalBeginSystemInterrupt before any pending work can be done
+     * 2. Causes IRQL violations when called from code at PASSIVE_LEVEL
+     * 3. Breaks the Windows IRQL model where software interrupts are "requested"
+     *    but only "delivered" when IRQL permits
+     *
+     * EXAMPLE FAILURE SCENARIO (with SGI):
+     * -------------------------------------
+     * ExQueueWorkItem (IRQL=PASSIVE_LEVEL):
+     *   -> HalRequestSoftwareInterrupt(DISPATCH_LEVEL)
+     *      -> Sends SGI  [BUG: Immediate interrupt!]
+     *         -> HalBeginSystemInterrupt raises IRQL to DISPATCH_LEVEL
+     *   -> Continues executing at DISPATCH_LEVEL [BUG!]
+     *   -> Calls KeInsertQueue (requires IRQL <= DISPATCH_LEVEL)
+     *      -> ASSERTION FAILS: Current IRQL (2) > Maximum (2)
+     *
+     * THE CORRECT ARM64 MODEL (following x86 PIC HAL):
+     * -------------------------------------------------
+     * 1. HalRequestSoftwareInterrupt is a NO-OP (or sets a flag in kernel PRCB)
+     * 2. The kernel's KeLowerIrql checks for pending software interrupts
+     * 3. KeLowerIrql calls KiDispatchInterrupt when lowering to PASSIVE_LEVEL
+     * 4. This ensures software interrupts never violate IRQL ordering
+     *
+     * For ARM64, the kernel's KeLowerIrql (in ntoskrnl/arch/arm64/ke/irql.c)
+     * handles checking Prcb->DpcInterruptRequested and calling KiDispatchInterrupt.
+     *
+     * NOTE: SGIs should only be used for true inter-processor interrupts (IPI),
+     * not for software interrupt simulation on the local processor.
+     */
+
+    UNREFERENCED_PARAMETER(SoftwareInterruptRequested);
+
+    /*
+     * ARM64: Send SEV (Send Event) to wake up the idle CPU from WFE.
+     *
+     * The kernel already sets the appropriate pending flags before calling
+     * this function:
+     * - Prcb->DpcInterruptRequested for DPCs (set by KeInsertQueueDpc)
+     * - Prcb->NextThread for ready threads (set by KiDeferredReadyThread)
+     *
+     * SEV is the ARM64 equivalent of the x86 PIC HAL setting the IRR bit.
+     * It doesn't cause an interrupt - it just sets the event register,
+     * causing the next WFE (Wait For Event) to immediately wake up.
+     *
+     * The idle loop (KiIdleLoop) uses WFE and checks Prcb->NextThread
+     * and Prcb->DpcInterruptRequested after waking.
+     */
+    __asm__ __volatile__("sev" ::: "memory");
+}
+
+VOID
+NTAPI
+HalAcquireDisplayOwnership(
+    _In_ PHAL_RESET_DISPLAY_PARAMETERS ResetDisplayParameters)
+{
+    UNREFERENCED_PARAMETER(ResetDisplayParameters);
+    UNIMPLEMENTED_STUB();
+}
+
+NTSTATUS
+NTAPI
+HalAdjustResourceList(
+    _Inout_ PIO_RESOURCE_REQUIREMENTS_LIST *ResourceList)
+{
+    UNREFERENCED_PARAMETER(ResourceList);
+    UNIMPLEMENTED_STUB();
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+BOOLEAN
+NTAPI
+HalAllProcessorsStarted(VOID)
+{
+    return TRUE;
+}
+
+/*
+ * HalAllocateAdapterChannel
+ *
+ * Allocates map registers for DMA operations and calls the driver's
+ * execution routine when the registers are available.
+ *
+ * On ARM64, this function:
+ * 1. Allocates a map register base structure
+ * 2. Initializes map register entries for scatter/gather tracking
+ * 3. Calls the driver's execution routine with the map register base
+ */
+NTSTATUS
+NTAPI
+HalAllocateAdapterChannel(
+    _In_ PADAPTER_OBJECT AdapterObject,
+    _In_ PWAIT_CONTEXT_BLOCK Wcb,
+    _In_ ULONG NumberOfMapRegisters,
+    _In_ PDRIVER_CONTROL ExecutionRoutine)
+{
+    PHAL_ARM64_MAP_REGISTER_BASE MapRegisterBase;
+    SIZE_T AllocationSize;
+    IO_ALLOCATION_ACTION Action;
+    KIRQL OldIrql;
+
+    if (!AdapterObject || !Wcb || !ExecutionRoutine)
+    {
+        DPRINT1("[arm64][DMA] HalAllocateAdapterChannel: Invalid parameters\n");
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Limit the number of map registers */
+    if (NumberOfMapRegisters > HAL_ARM64_MAX_MAP_REGISTERS)
+    {
+        NumberOfMapRegisters = HAL_ARM64_MAX_MAP_REGISTERS;
+    }
+
+    if (NumberOfMapRegisters == 0)
+    {
+        NumberOfMapRegisters = 1;
+    }
+
+    /* Allocate the map register base structure */
+    AllocationSize = FIELD_OFFSET(HAL_ARM64_MAP_REGISTER_BASE, Registers) +
+                     (NumberOfMapRegisters * sizeof(HAL_ARM64_MAP_REGISTER_ENTRY));
+
+    MapRegisterBase = ExAllocatePoolWithTag(NonPagedPool, AllocationSize, TAG_DMA_MAP);
+    if (!MapRegisterBase)
+    {
+        DPRINT1("[arm64][DMA] HalAllocateAdapterChannel: Failed to allocate map registers\n");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    /* Initialize the map register base */
+    RtlZeroMemory(MapRegisterBase, AllocationSize);
+    MapRegisterBase->Signature = HAL_ARM64_MAP_REG_SIGNATURE;
+    MapRegisterBase->NumberOfMapRegisters = NumberOfMapRegisters;
+    MapRegisterBase->AdapterObject = AdapterObject;
+
+    /* Store the map register base in the adapter */
+    AdapterObject->MapRegisterBase = MapRegisterBase;
+    AdapterObject->NumberOfMapRegisters = NumberOfMapRegisters;
+
+    /*
+     * On ARM64, we don't have a DMA controller to arbitrate, so we can
+     * immediately call the execution routine.
+     */
+    OldIrql = KeGetCurrentIrql();
+    if (OldIrql < DISPATCH_LEVEL)
+        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+
+    Action = ExecutionRoutine(Wcb->DeviceObject,
+                              Wcb->CurrentIrp,
+                              MapRegisterBase,
+                              Wcb->DeviceContext);
+
+    if (OldIrql < DISPATCH_LEVEL)
+        KeLowerIrql(OldIrql);
+
+    /* Handle the execution routine's return value */
+    switch (Action)
+    {
+        case DeallocateObject:
+            IoFreeMapRegisters(AdapterObject, MapRegisterBase, NumberOfMapRegisters);
+            break;
+
+        case DeallocateObjectKeepRegisters:
+        case KeepObject:
+        default:
+            break;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * HalAllocateCommonBuffer
+ *
+ * Allocates contiguous, DMA-accessible memory that can be shared between
+ * the CPU and a DMA device (a "common buffer").
+ *
+ * On ARM64, common buffers must be physically contiguous, cache-line aligned,
+ * and mapped appropriately based on CacheEnabled and system coherency.
+ */
+PVOID
+NTAPI
+HalAllocateCommonBuffer(
+    _In_ PADAPTER_OBJECT AdapterObject,
+    _In_ ULONG Length,
+    _Out_ PPHYSICAL_ADDRESS LogicalAddress,
+    _In_ BOOLEAN CacheEnabled)
+{
+    PHYSICAL_ADDRESS LowAddress;
+    PHYSICAL_ADDRESS HighAddress;
+    PHYSICAL_ADDRESS BoundaryAddress;
+    MEMORY_CACHING_TYPE CacheType;
+    PVOID VirtualAddress;
+    PHAL_ARM64_COMMON_BUFFER BufferEntry;
+    KIRQL OldIrql;
+    ULONG Alignment;
+
+    if (!LogicalAddress)
+    {
+        DPRINT1("[arm64][DMA] HalAllocateCommonBuffer: NULL LogicalAddress\n");
+        return NULL;
+    }
+
+    if (Length == 0)
+    {
+        LogicalAddress->QuadPart = 0;
+        return NULL;
+    }
+
+    /* Determine alignment based on cache line size */
+    Alignment = HalpArm64DmaCoherency.CacheLineSize;
+    if (Alignment < HAL_ARM64_DMA_DEFAULT_ALIGNMENT)
+        Alignment = HAL_ARM64_DMA_DEFAULT_ALIGNMENT;
+
+    /* Round length up to alignment */
+    Length = (Length + Alignment - 1) & ~(Alignment - 1);
+
+    /* Set memory constraints */
+    LowAddress.QuadPart = 0;
+    if (AdapterObject && !AdapterObject->Dma64BitAddresses)
+        HighAddress.QuadPart = HAL_ARM64_DMA_32BIT_LIMIT - 1;
+    else
+        HighAddress.QuadPart = ~0ULL;
+    BoundaryAddress.QuadPart = 0;
+
+    /*
+     * ARM64 DMA common buffer cache type.
+     *
+     * On non-coherent systems (no IORT, no SMMU), DMA masters read from
+     * DRAM directly, bypassing CPU caches. Common buffers MUST be non-
+     * cacheable so CPU writes are immediately visible to DMA masters.
+     *
+     * With MmCached, command ring TRBs written by the CPU stay in L1/L2
+     * cache and never reach DRAM — the xHCI reads stale zeros and never
+     * processes commands (seen as NOOP/Enable Slot timeout on RPi5 RP1).
+     *
+     * Cache-coherent platforms can honor a cached common-buffer request: the
+     * interconnect keeps CPU caches and DMA masters coherent, and the cached
+     * allocation path avoids remapping every small buffer as noncached.
+     *
+     * MmNonCached maps as Normal Non-Cacheable (not Device memory), which
+     * remains required for non-coherent systems.
+     */
+    CacheType = (CacheEnabled && HalpArm64DmaCoherency.SystemCoherent) ?
+                MmCached :
+                MmNonCached;
+
+    /* Allocate physically contiguous memory */
+    VirtualAddress = MmAllocateContiguousMemorySpecifyCache(Length,
+                                                             LowAddress,
+                                                             HighAddress,
+                                                             BoundaryAddress,
+                                                             CacheType);
+    if (!VirtualAddress)
+    {
+        DPRINT1("[arm64][DMA] HalAllocateCommonBuffer: allocation failed (len=%lu)\n", Length);
+        LogicalAddress->QuadPart = 0;
+        return NULL;
+    }
+
+    RtlZeroMemory(VirtualAddress, Length);
+    *LogicalAddress = MmGetPhysicalAddress(VirtualAddress);
+
+    if (LogicalAddress->QuadPart == 0)
+    {
+        MmFreeContiguousMemorySpecifyCache(VirtualAddress, Length, CacheType);
+        return NULL;
+    }
+
+    /* For non-coherent systems, clean and invalidate cache */
+    if (CacheType == MmCached && !HalpArm64DmaCoherency.SystemCoherent)
+    {
+        HalpArm64CleanInvalidateDcacheRange(VirtualAddress, Length);
+        __asm__ __volatile__("dsb sy" ::: "memory");
+    }
+
+    /* Track the allocation for cleanup */
+    BufferEntry = ExAllocatePoolWithTag(NonPagedPool,
+                                        sizeof(HAL_ARM64_COMMON_BUFFER),
+                                        TAG_DMA_CMN);
+    if (BufferEntry)
+    {
+        BufferEntry->VirtualAddress = VirtualAddress;
+        BufferEntry->PhysicalAddress = *LogicalAddress;
+        BufferEntry->RawAllocation = VirtualAddress;
+        BufferEntry->Length = Length;
+        BufferEntry->Alignment = Alignment;
+        BufferEntry->CacheEnabled = (CacheType == MmCached);
+
+        KeAcquireSpinLock(&HalpArm64CommonBufferLock, &OldIrql);
+        InsertTailList(&HalpArm64CommonBufferList, &BufferEntry->ListEntry);
+        KeReleaseSpinLock(&HalpArm64CommonBufferLock, OldIrql);
+    }
+
+    return VirtualAddress;
+}
+
+PVOID
+NTAPI
+HalAllocateCrashDumpRegisters(
+    _In_ PADAPTER_OBJECT AdapterObject,
+    _Inout_ PULONG NumberOfMapRegisters)
+{
+    UNREFERENCED_PARAMETER(AdapterObject);
+    UNREFERENCED_PARAMETER(NumberOfMapRegisters);
+    UNIMPLEMENTED_STUB();
+    return NULL;
+}
+
+NTSTATUS
+NTAPI
+HalpAssignSlotResources(
+    _In_ PUNICODE_STRING RegistryPath,
+    _In_opt_ PUNICODE_STRING DriverClassName,
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ INTERFACE_TYPE BusType,
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _Inout_ PCM_RESOURCE_LIST *AllocatedResources)
+{
+    UNREFERENCED_PARAMETER(RegistryPath);
+    UNREFERENCED_PARAMETER(DriverClassName);
+    UNREFERENCED_PARAMETER(DriverObject);
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(BusType);
+    UNREFERENCED_PARAMETER(BusNumber);
+    UNREFERENCED_PARAMETER(SlotNumber);
+    UNREFERENCED_PARAMETER(AllocatedResources);
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+NTSTATUS
+NTAPI
+HalAssignSlotResources(
+    _In_ PUNICODE_STRING RegistryPath,
+    _In_opt_ PUNICODE_STRING DriverClassName,
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ INTERFACE_TYPE BusType,
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _Inout_ PCM_RESOURCE_LIST *AllocatedResources)
+{
+    UNREFERENCED_PARAMETER(RegistryPath);
+    UNREFERENCED_PARAMETER(DriverClassName);
+    UNREFERENCED_PARAMETER(DriverObject);
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(BusType);
+    UNREFERENCED_PARAMETER(BusNumber);
+    UNREFERENCED_PARAMETER(SlotNumber);
+    UNREFERENCED_PARAMETER(AllocatedResources);
+    UNIMPLEMENTED_STUB();
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+BOOLEAN
+NTAPI
+HalBeginSystemInterrupt(
+    _In_ KIRQL Irql,
+    _In_ ULONG Vector,
+    _Out_ PKIRQL OldIrql)
+{
+    ULONG cpu = KeGetCurrentProcessorNumber();
+    ULONG intid = Vector;
+
+    /*
+     * CRITICAL: Check for spurious interrupts BEFORE raising IRQL.
+     * GICv2: INTID 1023 = spurious
+     * GICv3: INTID 1023 = spurious, 1020-1023 are special
+     *
+     * NOTE: INTID 0 IS a valid SGI (HAL_ARM64_SGI_IPI) and must NOT
+     * be rejected. The kernel uses SGI 0 for inter-processor interrupts.
+     */
+    if ((intid >= 1020) && (intid < HAL_ARM64_LPI_BASE))
+        return FALSE;
+
+    if (!HalpGicItsEnabled && intid >= HAL_ARM64_LPI_BASE)
+        return FALSE;
+
+    if (HalpGicItsEnabled && HalpGicLpiCount &&
+        intid >= (HAL_ARM64_LPI_BASE + HalpGicLpiCount))
+    {
+        return FALSE;
+    }
+
+    /*
+     * Raise IRQL to the interrupt's synchronization level.
+     * This prevents lower-priority interrupts from preempting this handler.
+     * Must happen BEFORE processing the interrupt to maintain IRQL discipline.
+     */
+    if (OldIrql) *OldIrql = KfRaiseIrql(Irql);
+
+    /*
+     * Save the active INTID for this CPU so HalEndSystemInterrupt can EOI it.
+     * Interrupts can nest by priority on ARM64, so a single per-CPU INTID slot
+     * is not enough: a timer interrupt taken inside a device ISR would overwrite
+     * the device INTID and leave the device active in the GIC forever.
+     */
+    if (cpu < MAXIMUM_PROCESSORS)
+    {
+        UCHAR depth = HalpArm64ActiveIntIdDepth[cpu];
+
+        if (depth < HAL_ARM64_ACTIVE_INTID_STACK_DEPTH)
+        {
+            HalpArm64ActiveIntIdStack[cpu][depth] = intid + 1;
+            HalpArm64ActiveIntIdDepth[cpu] = depth + 1;
+            HalpArm64ActiveIntId[cpu] = intid + 1;
+        }
+        else
+        {
+            DPRINT1("[arm64][GIC] Active INTID stack overflow on CPU %lu, INTID %lu\n",
+                    cpu,
+                    intid);
+        }
+    }
+
+    return TRUE;
+}
+
+VOID
+NTAPI
+HalCalibratePerformanceCounter(
+    _In_ ULONG Count,
+    _In_ ULONG64 Period,
+    _Out_ PULONG64 Frequency)
+{
+    UNREFERENCED_PARAMETER(Count);
+    UNREFERENCED_PARAMETER(Period);
+    if (Frequency)
+    {
+        *Frequency = HalpReadCntfrq();
+    }
+}
+
+VOID
+FASTCALL
+HalClearSoftwareInterrupt(
+    _In_ KIRQL Request)
+{
+    UNREFERENCED_PARAMETER(Request);
+}
+
+VOID
+NTAPI
+HalDisableSystemInterrupt(
+    _In_ ULONG Vector,
+    _In_ KIRQL Irql)
+{
+    UNREFERENCED_PARAMETER(Irql);
+
+    /*
+     * SGIs (0-15) cannot be disabled in GICv3 - they are always enabled.
+     * Attempting to disable them via ICENABLER has no effect per ARM GIC spec.
+     * Only PPIs (16-31) and SPIs (32+) can be disabled.
+     */
+    if (Vector < 16)
+    {
+        /* SGI: no-op, cannot be disabled */
+        return;
+    }
+
+    if (Vector >= HAL_ARM64_LPI_BASE)
+    {
+        /* LPI: disable via the ITS. */
+        DPRINT1("[arm64][LPI] Disabling LPI %lu\n", Vector);
+        HalpGicItsDisableLpi(Vector);
+        __asm__ __volatile__("dsb sy" ::: "memory");
+        return;
+    }
+
+    if (Vector >= 1020)
+    {
+        /* Reserved range (1020-8191): no-op */
+        DPRINT1("[arm64] HalDisableSystemInterrupt: Invalid vector %lu (reserved range)\n", Vector);
+        return;
+    }
+
+    /* PPIs and SPIs: clear the enable bit (redistributor on GICv3, distributor otherwise). */
+    HalpGicDisableInterrupt(Vector);
+}
+
+VOID
+NTAPI
+HalDisplayString(
+    _In_ PCSTR String)
+{
+    /* Call the Inbv driver */
+    InbvDisplayString(String);
+}
+
+/*
+ * Map IRQL to GIC priority.
+ *
+ * GIC priority: 0 = highest, 0xFF = lowest (typically 8-bit, 5-bit implemented)
+ * Windows IRQL: 0 = lowest (PASSIVE), 15 = highest (HIGH_LEVEL)
+ *
+ * We map:
+ *   IRQL 15 (HIGH_LEVEL)  -> GIC priority 0x00 (highest hardware priority)
+ *   IRQL 14 (IPI_LEVEL)   -> GIC priority 0x10
+ *   IRQL 13 (CLOCK_LEVEL) -> GIC priority 0x20
+ *   IRQL 12-3 (device)    -> GIC priority 0x30-0xC0
+ *   IRQL 2-0              -> Not hardware interrupts (use 0xF0)
+ *
+ * This allows higher-IRQL interrupts to preempt lower-IRQL handlers at
+ * the GIC level, rather than relying solely on software IRQL checks.
+ */
+static UCHAR
+HalpIrqlToGicPriority(
+    _In_ KIRQL Irql)
+{
+    if (Irql >= HIGH_LEVEL)
+        return 0x00;
+    if (Irql >= IPI_LEVEL)
+        return 0x10;
+    if (Irql >= CLOCK_LEVEL)
+        return 0x20;
+    if (Irql >= DISPATCH_LEVEL + 1)
+    {
+        /* Device IRQLs 3-12 map to priorities 0x30-0xC0 */
+        UCHAR offset = (UCHAR)(12 - Irql);  /* 12->0, 3->9 */
+        return 0x30 + (offset * 0x10);
+    }
+    /* DISPATCH_LEVEL and below - low priority */
+    return 0xF0;
+}
+
+static const UCHAR HalpArm64IrqlToPmr[HIGH_LEVEL + 1] =
+{
+    0xFF, /* PASSIVE_LEVEL */
+    0xFF, /* APC_LEVEL */
+    0xFF, /* DISPATCH_LEVEL */
+    0xC0, /* DEVICE_LEVEL 3 */
+    0xB0,
+    0xA0,
+    0x90,
+    0x80,
+    0x70,
+    0x60,
+    0x50,
+    0x40,
+    0x30, /* DEVICE_LEVEL 12 */
+    0x20, /* CLOCK_LEVEL */
+    0x10, /* IPI_LEVEL */
+    0x00  /* HIGH_LEVEL */
+};
+
+BOOLEAN
+NTAPI
+HalEnableSystemInterrupt(
+    _In_ ULONG Vector,
+    _In_ KIRQL Irql,
+    _In_ KINTERRUPT_MODE InterruptMode)
+{
+    UCHAR priority;
+    BOOLEAN EdgeTriggered;
+
+    /* Calculate GIC priority from IRQL */
+    priority = HalpIrqlToGicPriority(Irql);
+    EdgeTriggered = (InterruptMode == Latched);
+
+    /*
+     * SGIs (0-15) are always enabled and their trigger is fixed, but their
+     * priority is not: program it (in the current processor's bank) so the
+     * SGI is masked exactly at and above its IRQL like every other interrupt.
+     */
+    if (Vector < 16)
+    {
+        HalpGicSetInterruptPriority(Vector, priority);
+        __asm__ __volatile__("dsb sy" ::: "memory");
+        return TRUE;
+    }
+
+    if (Vector >= HAL_ARM64_LPI_BASE)
+    {
+        /* LPI: enable via the ITS. */
+        DPRINT1("[arm64][LPI] Enabling LPI %lu\n", Vector);
+
+        if (!HalpGicItsEnabled || HalpGicItsInitFailed)
+        {
+            DPRINT1("[arm64][LPI] ITS unavailable, not enabling LPI %lu\n", Vector);
+            return FALSE;
+        }
+
+        HalpGicItsEnableLpi(Vector);
+        __asm__ __volatile__("dsb sy" ::: "memory");
+        return TRUE;
+    }
+
+    if (Vector >= 1020)
+    {
+        /* Reserved range (1020-8191): error */
+        DPRINT1("[arm64] HalEnableSystemInterrupt: Invalid vector %lu (reserved range)\n", Vector);
+        return FALSE;
+    }
+
+    /* PPIs and SPIs: set trigger mode, priority, then enable. */
+    HalpArm64ProgramGicTrigger(Vector, EdgeTriggered);
+    HalpGicSetInterruptPriority(Vector, priority);
+    HalpGicEnableInterrupt(Vector);
+
+    return TRUE;
+}
+
+VOID
+NTAPI
+HalEndSystemInterrupt(
+    _In_ KIRQL Irql,
+    _In_ PKTRAP_FRAME TrapFrame)
+{
+    ULONG cpu = KeGetCurrentProcessorNumber();
+    ULONG stored = 0;
+    UCHAR depth = 0;
+
+    if (cpu < MAXIMUM_PROCESSORS)
+    {
+        depth = HalpArm64ActiveIntIdDepth[cpu];
+        if (depth != 0)
+        {
+            depth--;
+            stored = HalpArm64ActiveIntIdStack[cpu][depth];
+            HalpArm64ActiveIntIdStack[cpu][depth] = 0;
+            HalpArm64ActiveIntIdDepth[cpu] = depth;
+            HalpArm64ActiveIntId[cpu] = (depth != 0) ?
+                                       HalpArm64ActiveIntIdStack[cpu][depth - 1] :
+                                       0;
+        }
+        else
+        {
+            stored = HalpArm64ActiveIntId[cpu];
+            HalpArm64ActiveIntId[cpu] = 0;
+        }
+    }
+
+    if (stored)
+    {
+        /* Decode actual INTID (stored as intid + 1 to avoid sentinel conflict with INTID 0) */
+        ULONG intid = stored - 1;
+
+        /* Memory barrier to ensure all interrupt processing is visible */
+        __asm__ __volatile__("dsb sy" ::: "memory");
+
+        /* Signal EOI (ICC_EOIR1_EL1 on GICv3 / GICC_EOIR on GICv2). */
+        HalpGicEndInterrupt(intid);
+    }
+
+    /*
+     * Lower IRQL only after the interrupt is no longer active in the GIC.
+     * KeLowerIrql can deliver pending DPC/timer/quantum work on ARM64; running
+     * that dispatch path before EOI leaves the timer/device interrupt active
+     * while switching threads, which can starve lower-priority GUI/input work.
+     */
+    KeLowerIrql(Irql);
+
+    UNREFERENCED_PARAMETER(TrapFrame);
+}
+
+/*
+ * HalpGetRootInterruptVector - Translate bus interrupt to system vector and IRQL
+ *
+ * This function maps a bus interrupt level/vector (typically a GSI from ACPI)
+ * to a system interrupt vector and IRQL for ARM64 GIC systems.
+ *
+ * Parameters:
+ *   BusInterruptLevel  - GSI (Global System Interrupt) from ACPI or bus-specific interrupt
+ *   BusInterruptVector - Additional vector information (usually same as level on ARM64)
+ *   OutIrql           - Receives the IRQL for this interrupt
+ *   OutAffinity       - Receives the processor affinity mask
+ *
+ * Returns:
+ *   System interrupt vector (GIC INTID on ARM64)
+ *
+ * On ARM64 with GIC:
+ *   - Vector = INTID (GIC interrupt ID)
+ *   - IRQL is assigned based on interrupt priority
+ *   - Affinity defaults to all processors for SPIs, CPU-local for PPIs
+ */
+ULONG
+NTAPI
+HalpGetRootInterruptVector(
+    _In_ ULONG BusInterruptLevel,
+    _In_ ULONG BusInterruptVector,
+    _Out_ PKIRQL OutIrql,
+    _Out_ PKAFFINITY OutAffinity)
+{
+    ULONG IntId;
+    UCHAR Polarity, TriggerMode;
+    KIRQL Irql;
+    KAFFINITY Affinity;
+
+    UNREFERENCED_PARAMETER(BusInterruptVector);
+
+    /*
+     * Translate GSI to GIC INTID using ACPI translation.
+     * This handles interrupt source overrides from MADT.
+     */
+    IntId = HalpArm64TranslateGsiToIntId(BusInterruptLevel, &Polarity, &TriggerMode);
+
+    if (IntId == (ULONG)-1)
+    {
+        DPRINT1("[arm64] HalpGetRootInterruptVector: Invalid GSI %lu\n", BusInterruptLevel);
+        *OutIrql = PASSIVE_LEVEL;
+        *OutAffinity = 0;
+        return (ULONG)-1;
+    }
+
+    /*
+     * Assign IRQL based on interrupt type and priority.
+     *
+     * ARM64 IRQL assignment strategy:
+     *   - SGIs (0-15): Used for IPIs, assigned to IPI_LEVEL (14) or DPC_LEVEL (2)
+     *   - PPIs (16-31): Per-CPU interrupts (timers, PMU), assigned high priority
+     *     * Timer PPI 27/30: CLOCK_LEVEL (13)
+     *     * Other PPIs: DEVICE_LEVEL (varies based on priority)
+     *   - SPIs (32+): Shared peripheral interrupts, assigned DEVICE_LEVEL (varies 3-12)
+     *   - LPIs (8192+): MSI/MSI-X, assigned based on MSI priority
+     *
+     * Windows NT IRQL levels for reference:
+     *   PASSIVE_LEVEL    =  0
+     *   APC_LEVEL        =  1
+     *   DISPATCH_LEVEL   =  2
+     *   DEVICE_LEVEL     =  3-12 (device interrupts)
+     *   CLOCK_LEVEL      = 13 (scheduler tick)
+     *   IPI_LEVEL        = 14 (inter-processor interrupts)
+     *   HIGH_LEVEL       = 15 (NMI, machine checks)
+     */
+
+    if (IntId < 16)
+    {
+        /* SGIs: Software Generated Interrupts (IPIs) */
+        if (IntId == 0 || IntId == 1 || IntId == 2)
+        {
+            /* IPI, APC, DPC SGIs - fixed assignments from kernel */
+            Irql = (IntId == 0) ? IPI_LEVEL : (IntId == 1) ? APC_LEVEL : DISPATCH_LEVEL;
+        }
+        else
+        {
+            /* Other SGIs - default to IPI_LEVEL */
+            Irql = IPI_LEVEL;
+        }
+        /* SGIs target specific CPUs, affinity set by sender */
+        Affinity = (KAFFINITY)-1;  /* All processors */
+    }
+    else if (IntId < 32)
+    {
+        /* PPIs: Private Peripheral Interrupts (per-CPU) */
+        if (IntId == 27 || IntId == 30)
+        {
+            /* Virtual timer (27) or physical timer (30) */
+            Irql = CLOCK_LEVEL;
+        }
+        else if (IntId == 26)
+        {
+            /* EL2 timer - also high priority */
+            Irql = CLOCK_LEVEL;
+        }
+        else
+        {
+            /* Other PPIs (PMU, debug, etc.) - medium-high priority */
+            Irql = CLOCK_LEVEL - 1;  /* 12 */
+        }
+        /* PPIs are per-CPU, affinity is current processor */
+        Affinity = (KAFFINITY)(1ULL << KeGetCurrentProcessorNumber());
+    }
+    else if (IntId < 1020)
+    {
+        /* SPIs: Shared Peripheral Interrupts */
+        /*
+         * Assign DEVICE_LEVEL IRQL. Windows uses a range of device IRQLs
+         * to allow prioritization. We use a simple mapping:
+         * - Low INTIDs (32-127): DEVICE_LEVEL + 2 (5)
+         * - Mid INTIDs (128-255): DEVICE_LEVEL + 1 (4)
+         * - High INTIDs (256+): DEVICE_LEVEL (3)
+         *
+         * This ensures low INTID devices (typically platform devices
+         * like UARTs) can preempt higher INTID devices if needed.
+         */
+        if (IntId < 128)
+            Irql = 5;  /* High device IRQL (DISPATCH_LEVEL + 3) */
+        else if (IntId < 256)
+            Irql = 4;  /* Medium device IRQL (DISPATCH_LEVEL + 2) */
+        else
+            Irql = 3;  /* Low device IRQL (DISPATCH_LEVEL + 1) */
+
+        /* SPIs can target any processor */
+        Affinity = (KAFFINITY)-1;  /* All processors */
+    }
+    else if (IntId >= 8192)
+    {
+        /* LPIs: Locality-specific Peripheral Interrupts (MSI/MSI-X) */
+        /* Assign medium priority, MSI should be handled promptly */
+        Irql = 4;  /* Medium device IRQL */
+
+        /* LPIs are typically routed to specific CPUs, default to all */
+        Affinity = (KAFFINITY)-1;  /* All processors */
+    }
+    else
+    {
+        /* Reserved or invalid range */
+        DPRINT1("[arm64] HalpGetRootInterruptVector: INTID %lu in reserved/invalid range\n", IntId);
+        *OutIrql = PASSIVE_LEVEL;
+        *OutAffinity = 0;
+        return (ULONG)-1;
+    }
+
+    *OutIrql = Irql;
+    *OutAffinity = Affinity;
+
+    DPRINT("[arm64] HalpGetRootInterruptVector: GSI=%lu -> INTID=%lu IRQL=%u Affinity=0x%Ix Pol=%u Trig=%u\n",
+           BusInterruptLevel, IntId, Irql, Affinity, Polarity, TriggerMode);
+
+    return IntId;
+}
+
+/*
+ * HalFlushCommonBuffer
+ *
+ * Flushes data between CPU and device for a common buffer.
+ * On ARM64, this performs cache maintenance operations:
+ * - WriteToDevice: Clean cache to ensure device sees CPU data
+ * - ReadFromDevice: Invalidate cache to ensure CPU sees device data
+ */
+VOID
+NTAPI
+HalFlushCommonBuffer(
+    _In_ PADAPTER_OBJECT AdapterObject,
+    _In_ PVOID VirtualAddress,
+    _In_ PHYSICAL_ADDRESS LogicalAddress,
+    _In_ ULONG Length,
+    _In_ BOOLEAN WriteToDevice)
+{
+    UNREFERENCED_PARAMETER(AdapterObject);
+    UNREFERENCED_PARAMETER(LogicalAddress);
+
+    if (!VirtualAddress || Length == 0)
+    {
+        return;
+    }
+
+    /* Skip cache maintenance on cache-coherent systems */
+    if (HalpArm64DmaCoherency.SystemCoherent)
+    {
+        return;
+    }
+
+    /* Noncached common buffers do not have CPU cache state to maintain. */
+    if (!HalpArm64CommonBufferIsCached(VirtualAddress))
+    {
+        return;
+    }
+
+    if (WriteToDevice)
+    {
+        /*
+         * CPU wrote to buffer, device needs to read it.
+         * Clean cache (DC CVAC) to push data to memory.
+         */
+        HalpArm64CleanDcacheRange(VirtualAddress, Length);
+    }
+    else
+    {
+        /*
+         * Device wrote to buffer, CPU needs to read it.
+         * Clean and invalidate cache (DC CIVAC) to discard stale data.
+         */
+        HalpArm64CleanInvalidateDcacheRange(VirtualAddress, Length);
+    }
+
+    /* Data synchronization barrier to ensure completion */
+    __asm__ __volatile__("dsb sy" ::: "memory");
+}
+
+/*
+ * HalFreeCommonBuffer
+ *
+ * Frees a common buffer previously allocated by HalAllocateCommonBuffer.
+ * Searches the common buffer tracking list to find and remove the entry,
+ * then frees the contiguous memory.
+ */
+VOID
+NTAPI
+HalFreeCommonBuffer(
+    _In_ PADAPTER_OBJECT AdapterObject,
+    _In_ ULONG Length,
+    _In_ PHYSICAL_ADDRESS LogicalAddress,
+    _In_ PVOID VirtualAddress,
+    _In_ BOOLEAN CacheEnabled)
+{
+    PLIST_ENTRY Entry;
+    PHAL_ARM64_COMMON_BUFFER BufferEntry;
+    BOOLEAN Found = FALSE;
+    KIRQL OldIrql;
+    MEMORY_CACHING_TYPE CacheType;
+
+    UNREFERENCED_PARAMETER(AdapterObject);
+    UNREFERENCED_PARAMETER(LogicalAddress);
+
+    if (!VirtualAddress)
+    {
+        DPRINT1("[arm64][DMA] HalFreeCommonBuffer: NULL VirtualAddress\n");
+        return;
+    }
+
+    /* Search for the buffer in our tracking list */
+    KeAcquireSpinLock(&HalpArm64CommonBufferLock, &OldIrql);
+
+    for (Entry = HalpArm64CommonBufferList.Flink;
+         Entry != &HalpArm64CommonBufferList;
+         Entry = Entry->Flink)
+    {
+        BufferEntry = CONTAINING_RECORD(Entry, HAL_ARM64_COMMON_BUFFER, ListEntry);
+        if (BufferEntry->VirtualAddress == VirtualAddress)
+        {
+            RemoveEntryList(Entry);
+            Found = TRUE;
+            break;
+        }
+    }
+
+    KeReleaseSpinLock(&HalpArm64CommonBufferLock, OldIrql);
+
+    if (Found)
+    {
+        /* Use the tracked length and cache type */
+        CacheType = BufferEntry->CacheEnabled ? MmCached : MmNonCached;
+
+        /* Free the contiguous memory */
+        MmFreeContiguousMemorySpecifyCache(BufferEntry->RawAllocation,
+                                           BufferEntry->Length,
+                                           CacheType);
+
+        /* Free the tracking entry */
+        ExFreePoolWithTag(BufferEntry, TAG_DMA_CMN);
+    }
+    else
+    {
+        /*
+         * Buffer not found in tracking list - try to free anyway
+         * using provided parameters (legacy fallback)
+         */
+        CacheType = CacheEnabled ? MmCached : MmNonCached;
+        MmFreeContiguousMemorySpecifyCache(VirtualAddress, Length, CacheType);
+    }
+}
+
+/*
+ * ARM64 DMA adapter object.
+ * This is a simplified adapter for ARM64 systems that support identity-mapped
+ * DMA or use an SMMU for IOVA translation.
+ *
+ * TODO: Full implementation requires:
+ * - Master adapter management
+ * - Map register allocation and bounce buffers for non-coherent DMA
+ * - SMMU programming for systems with IOMMU
+ */
+static DMA_OPERATIONS HalpArm64DmaOperations;
+static ADAPTER_OBJECT HalpArm64DmaAdapter;
+static BOOLEAN HalpArm64DmaAdapterInitialized = FALSE;
+
+typedef struct _HAL_ARM64_SCATTER_GATHER_CONTEXT
+{
+    BOOLEAN UsingUserBuffer;
+    PSCATTER_GATHER_LIST ScatterGatherList;
+    PADAPTER_OBJECT AdapterObject;
+    PMDL Mdl;
+    PVOID CurrentVa;
+    ULONG Length;
+    ULONG MapRegisterCount;
+    PDRIVER_LIST_CONTROL AdapterListControlRoutine;
+    PVOID AdapterListControlContext;
+    BOOLEAN WriteToDevice;
+    PVOID MapRegisterBase;
+    WAIT_CONTEXT_BLOCK Wcb;
+} HAL_ARM64_SCATTER_GATHER_CONTEXT, *PHAL_ARM64_SCATTER_GATHER_CONTEXT;
+
+/*
+ * DMA operation wrapper functions.
+ * These adapt between PDMA_ADAPTER (used by DMA_OPERATIONS) and
+ * PADAPTER_OBJECT (used by the HAL's Io* functions).
+ * Since ADAPTER_OBJECT starts with DMA_ADAPTER, we can safely cast.
+ */
+static VOID NTAPI
+HalpArm64PutDmaAdapter(
+    _In_ PDMA_ADAPTER DmaAdapter)
+{
+    UNREFERENCED_PARAMETER(DmaAdapter);
+}
+
+static NTSTATUS NTAPI
+HalpArm64AllocateAdapterChannel(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG NumberOfMapRegisters,
+    _In_ PDRIVER_CONTROL ExecutionRoutine,
+    _In_ PVOID Context)
+{
+    /*
+     * ARM64 FIX: Use IoAllocateAdapterChannel instead of calling the execution
+     * routine directly. IoAllocateAdapterChannel properly initializes the
+     * Wait Context Block (WCB) with DeviceObject->CurrentIrp, which is needed
+     * by drivers like SCSIPORT that expect the IRP in SpiAdapterControl.
+     *
+     * Previously we called ExecutionRoutine directly with NULL for the IRP,
+     * which caused crashes when the driver tried to access Irp->MdlAddress.
+     */
+    return IoAllocateAdapterChannel((PADAPTER_OBJECT)DmaAdapter,
+                                    DeviceObject,
+                                    NumberOfMapRegisters,
+                                    ExecutionRoutine,
+                                    Context);
+}
+
+static PVOID NTAPI
+HalpArm64AllocateCommonBuffer(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ ULONG Length,
+    _Out_ PPHYSICAL_ADDRESS LogicalAddress,
+    _In_ BOOLEAN CacheEnabled)
+{
+    return HalAllocateCommonBuffer((PADAPTER_OBJECT)DmaAdapter,
+                                   Length,
+                                   LogicalAddress,
+                                   CacheEnabled);
+}
+
+static VOID NTAPI
+HalpArm64FreeCommonBuffer(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ ULONG Length,
+    _In_ PHYSICAL_ADDRESS LogicalAddress,
+    _In_ PVOID VirtualAddress,
+    _In_ BOOLEAN CacheEnabled)
+{
+    HalFreeCommonBuffer((PADAPTER_OBJECT)DmaAdapter,
+                        Length,
+                        LogicalAddress,
+                        VirtualAddress,
+                        CacheEnabled);
+}
+
+static BOOLEAN NTAPI
+HalpArm64FlushAdapterBuffers(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ PMDL Mdl,
+    _In_ PVOID MapRegisterBase,
+    _In_ PVOID CurrentVa,
+    _In_ ULONG Length,
+    _In_ BOOLEAN WriteToDevice)
+{
+    return IoFlushAdapterBuffers((PADAPTER_OBJECT)DmaAdapter,
+                                 Mdl,
+                                 MapRegisterBase,
+                                 CurrentVa,
+                                 Length,
+                                 WriteToDevice);
+}
+
+static VOID NTAPI
+HalpArm64FreeAdapterChannel(
+    _In_ PDMA_ADAPTER DmaAdapter)
+{
+    IoFreeAdapterChannel((PADAPTER_OBJECT)DmaAdapter);
+}
+
+static VOID NTAPI
+HalpArm64FreeMapRegisters(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ PVOID MapRegisterBase,
+    _In_ ULONG NumberOfMapRegisters)
+{
+    IoFreeMapRegisters((PADAPTER_OBJECT)DmaAdapter,
+                       MapRegisterBase,
+                       NumberOfMapRegisters);
+}
+
+static PHYSICAL_ADDRESS NTAPI
+HalpArm64MapTransfer(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ PMDL Mdl,
+    _In_ PVOID MapRegisterBase,
+    _In_ PVOID CurrentVa,
+    _Inout_ PULONG Length,
+    _In_ BOOLEAN WriteToDevice)
+{
+    return IoMapTransfer((PADAPTER_OBJECT)DmaAdapter,
+                         Mdl,
+                         MapRegisterBase,
+                         CurrentVa,
+                         Length,
+                         WriteToDevice);
+}
+
+static ULONG NTAPI
+HalpArm64GetDmaAlignment(
+    _In_ PDMA_ADAPTER DmaAdapter)
+{
+    UNREFERENCED_PARAMETER(DmaAdapter);
+    /* ARM64 typically requires cache-line alignment for DMA */
+    return HalpArm64GetCacheLineSize();
+}
+
+static ULONG NTAPI
+HalpArm64ReadDmaCounter(
+    _In_ PDMA_ADAPTER DmaAdapter)
+{
+    UNREFERENCED_PARAMETER(DmaAdapter);
+    return 0;
+}
+
+static NTSTATUS NTAPI
+HalpArm64CalculateScatterGatherListSize(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_opt_ PMDL Mdl,
+    _In_ PVOID CurrentVa,
+    _In_ ULONG Length,
+    _Out_ PULONG ScatterGatherListSize,
+    _Out_opt_ PULONG NumberOfMapRegisters)
+{
+    ULONG_PTR Offset;
+    ULONG MapRegisters;
+
+    UNREFERENCED_PARAMETER(DmaAdapter);
+
+    if (!ScatterGatherListSize || Length == 0)
+    {
+        if (NumberOfMapRegisters) *NumberOfMapRegisters = 0;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (CurrentVa)
+        Offset = (ULONG_PTR)CurrentVa & (PAGE_SIZE - 1);
+    else if (Mdl)
+        Offset = Mdl->ByteOffset;
+    else
+        Offset = 0;
+
+    MapRegisters = (ULONG)((Offset + Length + PAGE_SIZE - 1) >> PAGE_SHIFT);
+    if (MapRegisters == 0)
+        MapRegisters = 1;
+
+    if (MapRegisters > HAL_ARM64_MAX_MAP_REGISTERS)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    /*
+     * This buffer is used for our private context. The public S/G list is
+     * allocated when map registers are granted, matching the existing x86 HAL
+     * contract used by ReactOS NDIS.
+     */
+    *ScatterGatherListSize = sizeof(HAL_ARM64_SCATTER_GATHER_CONTEXT);
+    if (NumberOfMapRegisters) *NumberOfMapRegisters = MapRegisters;
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Fill the list for the map registers granted and hand it to the driver.
+ *
+ * Handing the list over passes the context to the driver as well: the
+ * transfer can complete, and PutScatterGatherList free both (or the caller
+ * reuse its own buffer), on another processor before AdapterListControl
+ * even returns here. Neither this routine nor HalpArm64BuildScatterGatherList
+ * may touch the context once the list was delivered, which is why the list
+ * is allocated up front and nothing can fail after the routine ran.
+ */
+static IO_ALLOCATION_ACTION NTAPI
+HalpArm64ScatterGatherAdapterControl(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_opt_ PIRP Irp,
+    _In_ PVOID MapRegisterBase,
+    _In_ PVOID Context)
+{
+    PHAL_ARM64_SCATTER_GATHER_CONTEXT SgContext = Context;
+    PSCATTER_GATHER_LIST ScatterGatherList = SgContext->ScatterGatherList;
+    ULONG ElementCount = 0;
+    ULONG RemainingLength;
+    PUCHAR CurrentVa;
+
+    SgContext->MapRegisterBase = MapRegisterBase;
+
+    RemainingLength = SgContext->Length;
+    CurrentVa = SgContext->CurrentVa;
+
+    while (RemainingLength != 0 && ElementCount < SgContext->MapRegisterCount)
+    {
+        PHYSICAL_ADDRESS Address;
+        ULONG MappedLength = RemainingLength;
+
+        Address = IoMapTransfer(SgContext->AdapterObject,
+                                SgContext->Mdl,
+                                MapRegisterBase,
+                                CurrentVa,
+                                &MappedLength,
+                                SgContext->WriteToDevice);
+
+        /* A page of a valid MDL always maps; the caller sized the registers */
+        ASSERT(MappedLength != 0 && Address.QuadPart != 0);
+
+        ScatterGatherList->Elements[ElementCount].Address = Address;
+        ScatterGatherList->Elements[ElementCount].Length = MappedLength;
+        ScatterGatherList->Elements[ElementCount].Reserved = 0;
+
+        RemainingLength -= MappedLength;
+        CurrentVa += MappedLength;
+        ElementCount++;
+    }
+
+    ASSERT(RemainingLength == 0);
+
+    ScatterGatherList->NumberOfElements = ElementCount;
+    ScatterGatherList->Reserved = (ULONG_PTR)SgContext;
+
+    SgContext->AdapterListControlRoutine(DeviceObject,
+                                         Irp,
+                                         ScatterGatherList,
+                                         SgContext->AdapterListControlContext);
+
+    return DeallocateObjectKeepRegisters;
+}
+
+static NTSTATUS NTAPI
+HalpArm64BuildScatterGatherList(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PMDL Mdl,
+    _In_ PVOID CurrentVa,
+    _In_ ULONG Length,
+    _In_ PDRIVER_LIST_CONTROL ExecutionRoutine,
+    _In_ PVOID Context,
+    _In_ BOOLEAN WriteToDevice,
+    _In_opt_ PVOID ScatterGatherBuffer,
+    _In_ ULONG ScatterGatherLength)
+{
+    NTSTATUS Status;
+    ULONG ContextSize;
+    ULONG NumberOfMapRegisters;
+    PHAL_ARM64_SCATTER_GATHER_CONTEXT SgContext;
+    PSCATTER_GATHER_LIST ScatterGatherList;
+    ULONG ScatterGatherListSize;
+    BOOLEAN UsingUserBuffer;
+
+    if (!DmaAdapter || !DeviceObject || !Mdl || !ExecutionRoutine || Length == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = HalpArm64CalculateScatterGatherListSize(DmaAdapter,
+                                                     Mdl,
+                                                     CurrentVa,
+                                                     Length,
+                                                     &ContextSize,
+                                                     &NumberOfMapRegisters);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (ScatterGatherBuffer)
+    {
+        if (ScatterGatherLength < ContextSize)
+            return STATUS_BUFFER_TOO_SMALL;
+
+        SgContext = ScatterGatherBuffer;
+        UsingUserBuffer = TRUE;
+    }
+    else
+    {
+        SgContext = ExAllocatePoolWithTag(NonPagedPool, ContextSize, TAG_DMA_SGL);
+        if (!SgContext)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        UsingUserBuffer = FALSE;
+    }
+
+    /* Allocated before the channel: the adapter control routine cannot fail */
+    ScatterGatherListSize = FIELD_OFFSET(SCATTER_GATHER_LIST, Elements) +
+                            NumberOfMapRegisters * sizeof(SCATTER_GATHER_ELEMENT);
+    ScatterGatherList = ExAllocatePoolWithTag(NonPagedPool, ScatterGatherListSize, TAG_DMA_SGL);
+    if (!ScatterGatherList)
+    {
+        if (!UsingUserBuffer)
+            ExFreePoolWithTag(SgContext, TAG_DMA_SGL);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(ScatterGatherList, ScatterGatherListSize);
+
+    RtlZeroMemory(SgContext, ContextSize);
+    SgContext->UsingUserBuffer = UsingUserBuffer;
+    SgContext->ScatterGatherList = ScatterGatherList;
+    SgContext->AdapterObject = (PADAPTER_OBJECT)DmaAdapter;
+    SgContext->Mdl = Mdl;
+    SgContext->CurrentVa = CurrentVa;
+    SgContext->Length = Length;
+    SgContext->MapRegisterCount = NumberOfMapRegisters;
+    SgContext->AdapterListControlRoutine = ExecutionRoutine;
+    SgContext->AdapterListControlContext = Context;
+    SgContext->WriteToDevice = WriteToDevice;
+    SgContext->Wcb.DeviceObject = DeviceObject;
+    SgContext->Wcb.DeviceContext = SgContext;
+    SgContext->Wcb.CurrentIrp = DeviceObject->CurrentIrp;
+
+    Status = HalAllocateAdapterChannel((PADAPTER_OBJECT)DmaAdapter,
+                                       &SgContext->Wcb,
+                                       NumberOfMapRegisters,
+                                       HalpArm64ScatterGatherAdapterControl);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(ScatterGatherList, TAG_DMA_SGL);
+        if (!UsingUserBuffer)
+            ExFreePoolWithTag(SgContext, TAG_DMA_SGL);
+        return Status;
+    }
+
+    /* The list (and with it SgContext) belongs to the driver now, see above */
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS NTAPI
+HalpArm64GetScatterGatherList(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PMDL Mdl,
+    _In_ PVOID CurrentVa,
+    _In_ ULONG Length,
+    _In_ PDRIVER_LIST_CONTROL ExecutionRoutine,
+    _In_ PVOID Context,
+    _In_ BOOLEAN WriteToDevice)
+{
+    return HalpArm64BuildScatterGatherList(DmaAdapter,
+                                           DeviceObject,
+                                           Mdl,
+                                           CurrentVa,
+                                           Length,
+                                           ExecutionRoutine,
+                                           Context,
+                                           WriteToDevice,
+                                           NULL,
+                                           0);
+}
+
+static VOID NTAPI
+HalpArm64PutScatterGatherList(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ PSCATTER_GATHER_LIST ScatterGather,
+    _In_ BOOLEAN WriteToDevice)
+{
+    PHAL_ARM64_SCATTER_GATHER_CONTEXT SgContext;
+    ULONG i;
+
+    UNREFERENCED_PARAMETER(WriteToDevice);
+
+    if (!DmaAdapter || !ScatterGather)
+        return;
+
+    SgContext = (PHAL_ARM64_SCATTER_GATHER_CONTEXT)ScatterGather->Reserved;
+    if (SgContext)
+    {
+        PUCHAR CurrentVa = SgContext->CurrentVa;
+
+        for (i = 0; i < ScatterGather->NumberOfElements; i++)
+        {
+            IoFlushAdapterBuffers((PADAPTER_OBJECT)DmaAdapter,
+                                  SgContext->Mdl,
+                                  SgContext->MapRegisterBase,
+                                  CurrentVa,
+                                  ScatterGather->Elements[i].Length,
+                                  SgContext->WriteToDevice);
+            CurrentVa += ScatterGather->Elements[i].Length;
+        }
+
+        IoFreeMapRegisters((PADAPTER_OBJECT)DmaAdapter,
+                           SgContext->MapRegisterBase,
+                           SgContext->MapRegisterCount);
+    }
+
+    ExFreePoolWithTag(ScatterGather, TAG_DMA_SGL);
+
+    if (SgContext && !SgContext->UsingUserBuffer)
+        ExFreePoolWithTag(SgContext, TAG_DMA_SGL);
+}
+
+static NTSTATUS NTAPI
+HalpArm64BuildMdlFromScatterGatherList(
+    _In_ PDMA_ADAPTER DmaAdapter,
+    _In_ PSCATTER_GATHER_LIST ScatterGather,
+    _In_ PMDL OriginalMdl,
+    _Out_ PMDL *TargetMdl)
+{
+    UNREFERENCED_PARAMETER(DmaAdapter);
+    UNREFERENCED_PARAMETER(ScatterGather);
+    UNREFERENCED_PARAMETER(OriginalMdl);
+
+    if (TargetMdl)
+        *TargetMdl = NULL;
+
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+PADAPTER_OBJECT
+NTAPI
+HalGetAdapter(
+    _In_ PDEVICE_DESCRIPTION DeviceDescription,
+    _Out_ PULONG NumberOfMapRegisters)
+{
+    ULONG MaximumLength;
+    ULONG MapRegisters;
+
+    /*
+     * ARM64 DMA adapter allocation.
+     *
+     * On ARM64, we implement a simplified DMA adapter that:
+     * 1. Supports bus-master devices with identity-mapped DMA
+     * 2. Provides cache maintenance through IoFlushAdapterBuffers/IoMapTransfer
+     * 3. Does not support ISA/EISA DMA controllers (not applicable on ARM64)
+     *
+     * For systems with SMMU, additional work is needed to program the IOMMU.
+     *
+     * TODO: Implement full DMA support with:
+     * - Bounce buffers for devices that can't reach all memory
+     * - SMMU programming for IOVA translation
+     * - Scatter/gather support
+     */
+
+    if (!DeviceDescription)
+    {
+        DPRINT1("[arm64][HAL] HalGetAdapter: NULL DeviceDescription\n");
+        return NULL;
+    }
+
+    if (NumberOfMapRegisters)
+    {
+        *NumberOfMapRegisters = 0;
+    }
+
+    /* Validate version */
+    if (DeviceDescription->Version > DEVICE_DESCRIPTION_VERSION3)
+    {
+        DPRINT1("[arm64][HAL] HalGetAdapter: unsupported version %u\n",
+                DeviceDescription->Version);
+        return NULL;
+    }
+
+    /*
+     * ARM64 doesn't have ISA/EISA DMA controllers, so we only support
+     * bus-master devices.
+     */
+    if (!DeviceDescription->Master)
+    {
+        DPRINT1("[arm64][HAL] HalGetAdapter: non-master DMA not supported on ARM64\n");
+        /*
+         * Return a minimal adapter anyway since some drivers might still work.
+         * TODO: Implement proper error handling or minimal DMA support.
+         */
+    }
+
+    /*
+     * Calculate the number of map registers needed.
+     * This determines how many pages can be transferred at once.
+     */
+    MaximumLength = DeviceDescription->MaximumLength;
+    if (MaximumLength == 0)
+    {
+        /* Use a reasonable default */
+        MaximumLength = 0x10000; /* 64 KB */
+    }
+
+    MapRegisters = (MaximumLength + PAGE_SIZE - 1) >> PAGE_SHIFT;
+
+    /* Limit to a reasonable maximum */
+    if (MapRegisters > 256)
+    {
+        MapRegisters = 256;
+    }
+
+    /*
+     * Initialize the shared DMA adapter if not already done.
+     * For simplicity, we use a single adapter object for all devices.
+     * A full implementation would allocate per-device adapters.
+     */
+    if (!HalpArm64DmaAdapterInitialized)
+    {
+        RtlZeroMemory(&HalpArm64DmaAdapter, sizeof(ADAPTER_OBJECT));
+        RtlZeroMemory(&HalpArm64DmaOperations, sizeof(DMA_OPERATIONS));
+
+        /* Set up the DMA operations structure */
+        HalpArm64DmaOperations.Size = sizeof(DMA_OPERATIONS);
+        HalpArm64DmaOperations.PutDmaAdapter = HalpArm64PutDmaAdapter;
+        HalpArm64DmaOperations.AllocateCommonBuffer = HalpArm64AllocateCommonBuffer;
+        HalpArm64DmaOperations.FreeCommonBuffer = HalpArm64FreeCommonBuffer;
+        HalpArm64DmaOperations.AllocateAdapterChannel = HalpArm64AllocateAdapterChannel;
+        HalpArm64DmaOperations.FlushAdapterBuffers = HalpArm64FlushAdapterBuffers;
+        HalpArm64DmaOperations.FreeAdapterChannel = HalpArm64FreeAdapterChannel;
+        HalpArm64DmaOperations.FreeMapRegisters = HalpArm64FreeMapRegisters;
+        HalpArm64DmaOperations.MapTransfer = HalpArm64MapTransfer;
+        HalpArm64DmaOperations.GetDmaAlignment = HalpArm64GetDmaAlignment;
+        HalpArm64DmaOperations.ReadDmaCounter = HalpArm64ReadDmaCounter;
+        HalpArm64DmaOperations.GetScatterGatherList = HalpArm64GetScatterGatherList;
+        HalpArm64DmaOperations.PutScatterGatherList = HalpArm64PutScatterGatherList;
+        HalpArm64DmaOperations.CalculateScatterGatherList = HalpArm64CalculateScatterGatherListSize;
+        HalpArm64DmaOperations.BuildScatterGatherList = HalpArm64BuildScatterGatherList;
+        HalpArm64DmaOperations.BuildMdlFromScatterGatherList = HalpArm64BuildMdlFromScatterGatherList;
+
+        /* Set up the adapter object */
+        HalpArm64DmaAdapter.DmaHeader.Size = sizeof(ADAPTER_OBJECT);
+        HalpArm64DmaAdapter.DmaHeader.Version = 1;
+        HalpArm64DmaAdapter.DmaHeader.DmaOperations = &HalpArm64DmaOperations;
+        HalpArm64DmaAdapter.MasterDevice = TRUE;
+        HalpArm64DmaAdapter.ScatterGather = DeviceDescription->ScatterGather;
+        /*
+         * FIXME: HalpArm64DmaAdapter is a global singleton — last caller's
+         * DMA settings overwrite previous ones.  This breaks when multiple
+         * devices with different DMA widths call HalGetAdapter.  Needs
+         * per-device adapter allocation (like Windows HalGetAdapter).
+         */
+        HalpArm64DmaAdapter.Dma32BitAddresses = DeviceDescription->Dma32BitAddresses;
+        HalpArm64DmaAdapter.Dma64BitAddresses = DeviceDescription->Dma64BitAddresses;
+        HalpArm64DmaAdapter.MapRegistersPerChannel = MapRegisters;
+        HalpArm64DmaAdapter.ChannelNumber = 0xFF; /* Mark as system adapter */
+
+        HalpArm64DmaAdapterInitialized = TRUE;
+    }
+
+    /* Update the map registers count */
+    if (MapRegisters > HalpArm64DmaAdapter.MapRegistersPerChannel)
+    {
+        HalpArm64DmaAdapter.MapRegistersPerChannel = MapRegisters;
+    }
+
+    if (NumberOfMapRegisters)
+    {
+        *NumberOfMapRegisters = MapRegisters;
+    }
+
+    return &HalpArm64DmaAdapter;
+}
+
+/*
+ * HalpArm64GetDmaAdapter - HALDISPATCH HalGetDmaAdapter implementation.
+ *
+ * Thin wrapper over HalGetAdapter (mirrors halx86 HalpGetDmaAdapter) so that
+ * IoGetDmaAdapter returns a valid PDMA_ADAPTER for devices whose parent bus
+ * provides no GUID_BUS_INTERFACE_STANDARD - e.g. HAL-enumerated platform
+ * devices such as the Raspberry Pi 5 on-chip SD host controller. Returns NULL
+ * safely when HalGetAdapter fails (DmaHeader is the first ADAPTER_OBJECT field).
+ */
+static PDMA_ADAPTER NTAPI
+HalpArm64GetDmaAdapter(
+    _In_ PVOID Context,
+    _In_ PDEVICE_DESCRIPTION DeviceDescription,
+    _Out_ PULONG NumberOfMapRegisters)
+{
+    UNREFERENCED_PARAMETER(Context);
+    return &HalGetAdapter(DeviceDescription, NumberOfMapRegisters)->DmaHeader;
+}
+
+/*
+ * HalGetBusData - Read PCI configuration space on ARM64
+ *
+ * This function reads data from PCI configuration space. On ARM64, all PCI
+ * configuration access is performed through ECAM (Enhanced Configuration
+ * Access Mechanism) as there is no legacy CF8/CFC port mechanism.
+ *
+ * Parameters:
+ *   BusDataType - Type of bus data (must be PCIConfiguration for PCI)
+ *   BusNumber   - PCI bus number (0-255)
+ *   SlotNumber  - Encoded device and function number (PCI_SLOT_NUMBER)
+ *   Buffer      - Buffer to receive the configuration data
+ *   Length      - Number of bytes to read
+ *
+ * Returns:
+ *   Number of bytes successfully read, or 0 on failure.
+ *
+ * ECAM Address Calculation:
+ *   Config Address = ECAM_BASE + (Bus << 20) + (Device << 15) + (Function << 12) + Register
+ */
+ULONG
+NTAPI
+HalGetBusData(
+    _In_ BUS_DATA_TYPE BusDataType,
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length)
+{
+    /* HalGetBusData reads from offset 0 */
+    return HalGetBusDataByOffset(BusDataType, BusNumber, SlotNumber, Buffer, 0, Length);
+}
+
+/*
+ * HalGetBusDataByOffset - Read PCI configuration space at specified offset
+ *
+ * This function reads data from PCI configuration space starting at a specific
+ * offset. On ARM64, ECAM provides access to the full 4KB PCIe extended
+ * configuration space (not just the 256-byte legacy space).
+ *
+ * Parameters:
+ *   BusDataType - Type of bus data (must be PCIConfiguration for PCI)
+ *   BusNumber   - PCI bus number (0-255)
+ *   SlotNumber  - Encoded device and function number (PCI_SLOT_NUMBER)
+ *   Buffer      - Buffer to receive the configuration data
+ *   Offset      - Byte offset within configuration space (0-4095)
+ *   Length      - Number of bytes to read
+ *
+ * Returns:
+ *   Number of bytes successfully read, or 0 on failure.
+ *
+ * Notes:
+ *   - ARM64 memory model requires explicit barriers for MMIO ordering.
+ *     The ECAM access functions use READ_REGISTER_xxx which includes
+ *     the necessary memory barriers.
+ *   - The full 4KB PCIe extended configuration space is accessible.
+ */
+ULONG
+NTAPI
+HalGetBusDataByOffset(
+    _In_ BUS_DATA_TYPE BusDataType,
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    PCI_SLOT_NUMBER PciSlot;
+
+    /* Only PCIConfiguration bus data type is supported */
+    if (BusDataType != PCIConfiguration)
+    {
+        DPRINT1("[arm64][HAL] HalGetBusDataByOffset: unsupported BusDataType %u\n",
+                BusDataType);
+        return 0;
+    }
+
+    /* Validate parameters */
+    if (Buffer == NULL || Length == 0)
+    {
+        return 0;
+    }
+
+    /* Validate bus number (0-255) */
+    if (BusNumber > 0xFF)
+    {
+        DPRINT1("[arm64][HAL] HalGetBusDataByOffset: invalid bus %lu\n", BusNumber);
+        RtlFillMemory(Buffer, Length, 0xFF);
+        return Length;
+    }
+
+    /* Validate offset (0-4095 for PCIe extended config space) */
+    if (Offset >= 0x1000)
+    {
+        DPRINT1("[arm64][HAL] HalGetBusDataByOffset: invalid offset 0x%lx\n", Offset);
+        RtlFillMemory(Buffer, Length, 0xFF);
+        return Length;
+    }
+
+    /* Clamp length to not exceed config space boundary */
+    if ((Offset + Length) > 0x1000)
+    {
+        Length = 0x1000 - Offset;
+    }
+
+    /* Convert SlotNumber to PCI_SLOT_NUMBER union */
+    PciSlot.u.AsULONG = SlotNumber;
+
+    /*
+     * Use the firmware-published memory-mapped config-space backend.
+     * Prefer MCFG when present, otherwise use ACPI root-bridge _CBA.
+     */
+    if (HalpArm64AccessPciConfigSpace(FALSE,                  /* Read */
+                                      HALP_ACPI_SEGMENT_ANY,  /* Use any segment */
+                                      BusNumber,
+                                      PciSlot,
+                                      Buffer,
+                                      Offset,
+                                      Length))
+    {
+        /*
+         * ARM64 FIX: Apply ACPI _PRT interrupt routing translation.
+         *
+         * On ARM64 with ACPI, firmware often does not program the InterruptLine
+         * field in PCI config space (leaving it as 0x00 or 0xFF). The actual
+         * interrupt routing is described by ACPI _PRT tables.
+         *
+         * If we read the PCI common header (offset 0, length >= 0x40), we need
+         * to check if InterruptLine is unassigned and look up the correct GSI
+         * from the ACPI _PRT callback registered by the ACPI driver.
+         *
+         * This is critical for VirtIO and other PCI devices to work on ARM64.
+         */
+        if (Offset == 0 && Length >= PCI_COMMON_HDR_LENGTH && HalpArm64PciRouteQueryCallback)
+        {
+            PPCI_COMMON_CONFIG PciConfig = (PPCI_COMMON_CONFIG)Buffer;
+            UCHAR Pin = PciConfig->u.type0.InterruptPin;
+            UCHAR Line = PciConfig->u.type0.InterruptLine;
+
+            /* Check if device has an interrupt pin but InterruptLine is unassigned */
+            if (Pin != 0 && Pin <= 4 && (Line == 0 || Line == 0xFF))
+            {
+                ULONG Gsi;
+                UCHAR Polarity;
+                UCHAR Trigger;
+                USHORT Segment;
+
+                Segment = HalpArm64ResolvePciSegment((UCHAR)BusNumber);
+
+                /* Query ACPI _PRT for the correct GSI */
+                if (HalpArm64PciRouteQueryCallback(
+                        Segment,
+                        (UCHAR)BusNumber,
+                        (UCHAR)PciSlot.u.bits.DeviceNumber,
+                        (UCHAR)PciSlot.u.bits.FunctionNumber,
+                        Pin,
+                        &Gsi,
+                        &Polarity,
+                        &Trigger))
+                {
+                    /*
+                     * Found a _PRT entry. Update InterruptLine with the GSI.
+                     * Note: InterruptLine is 8-bit, so clamp GSI if needed.
+                     */
+                    UCHAR NewLine = (Gsi <= 0xFF) ? (UCHAR)Gsi : 0xFF;
+                    PciConfig->u.type0.InterruptLine = NewLine;
+
+                    DPRINT1("[arm64][PCI] Bus=%lu Dev=%lu Func=%lu Pin=%c: "
+                            "_PRT GSI=%lu -> InterruptLine=0x%02X\n",
+                            BusNumber,
+                            (ULONG)PciSlot.u.bits.DeviceNumber,
+                            (ULONG)PciSlot.u.bits.FunctionNumber,
+                            (CHAR)('A' + Pin - 1),
+                            Gsi,
+                            NewLine);
+                }
+            }
+        }
+
+        return Length;
+    }
+
+    /*
+     * ECAM access failed. Fill buffer with 0xFF to indicate no device present.
+     * This is consistent with PCI spec behavior for non-existent devices.
+     */
+    RtlFillMemory(Buffer, Length, 0xFF);
+    return Length;
+}
+
+ARC_STATUS
+NTAPI
+HalGetEnvironmentVariable(
+    _In_ PCH Variable,
+    _In_ USHORT ValueLength,
+    _Out_writes_bytes_(ValueLength) PCH Value)
+{
+    UNREFERENCED_PARAMETER(Variable);
+    UNREFERENCED_PARAMETER(ValueLength);
+    UNREFERENCED_PARAMETER(Value);
+    UNIMPLEMENTED_STUB();
+    return ESUCCESS;
+}
+
+/*
+ * ARM64 interrupt vector allocation table.
+ * Tracks which INTID -> IRQL mappings have been allocated.
+ * For SPIs (32-1019), we map to device IRQLs (3-12).
+ */
+#define HAL_ARM64_SPI_BASE          32
+#define HAL_ARM64_SPI_MAX           1020
+#define HAL_ARM64_DEVICE_IRQL_MIN   3       /* DISPATCH_LEVEL + 1 */
+#define HAL_ARM64_DEVICE_IRQL_MAX   12      /* CLOCK_LEVEL - 1 */
+#define HAL_ARM64_DEVICE_IRQL_COUNT (HAL_ARM64_DEVICE_IRQL_MAX - HAL_ARM64_DEVICE_IRQL_MIN + 1)
+
+static KIRQL HalpArm64IntIdToIrql[HAL_ARM64_SPI_MAX];
+static KSPIN_LOCK HalpArm64VectorLock;
+static BOOLEAN HalpArm64VectorLockInit = FALSE;
+
+/*
+ * Map GIC INTID to Windows IRQL for device interrupts.
+ *
+ * On ARM64, the GIC INTID is used directly as the "vector" since there's
+ * no IDT indirection like on x86. The IRQL is computed to spread device
+ * interrupts across the available device IRQL range (3-12).
+ *
+ * SPIs 32-1019 are mapped to IRQLs 3-12 using a simple hash to distribute
+ * interrupts across priority levels. This prevents all device interrupts
+ * from running at the same IRQL and allows some priority differentiation.
+ */
+static KIRQL
+HalpArm64ComputeDeviceIrql(
+    _In_ ULONG IntId)
+{
+    ULONG Range;
+
+    /* SGIs (0-15) and PPIs (16-31) have fixed IRQLs */
+    if (IntId < HAL_ARM64_SPI_BASE)
+    {
+        /* PPIs like timer run at CLOCK_LEVEL, SGIs at their designated levels */
+        if (IntId < 16)
+            return IPI_LEVEL; /* SGIs */
+        else
+            return CLOCK_LEVEL; /* PPIs including timer */
+    }
+
+    /* SPIs: distribute across device IRQL range */
+    Range = IntId - HAL_ARM64_SPI_BASE;
+    return (KIRQL)(HAL_ARM64_DEVICE_IRQL_MIN +
+                   (Range % HAL_ARM64_DEVICE_IRQL_COUNT));
+}
+
+/*
+ * HalGetInterruptVector - Translate bus interrupt to system vector
+ *
+ * Translates a bus-relative interrupt (from ACPI) to a system interrupt
+ * vector (GIC INTID) with appropriate IRQL and processor affinity.
+ */
+ULONG
+NTAPI
+HalGetInterruptVector(
+    _In_ INTERFACE_TYPE InterfaceType,
+    _In_ ULONG BusNumber,
+    _In_ ULONG BusInterruptLevel,
+    _In_ ULONG BusInterruptVector,
+    _Out_ PKIRQL Irql,
+    _Out_ PKAFFINITY Affinity)
+{
+    ULONG Gsi;
+    ULONG Vector;
+    KIRQL DeviceIrql;
+    KIRQL OldIrql = PASSIVE_LEVEL;
+    UCHAR IntPolarity = 0;
+    UCHAR IntTrigger = 0;
+    PHALP_ARM64_INT_OVERRIDE_ENTRY Override;
+    BOOLEAN IsNmi;
+    UNREFERENCED_PARAMETER(BusNumber);
+    UNREFERENCED_PARAMETER(BusInterruptVector);
+
+    /*
+     * On ARM64 with ACPI, BusInterruptLevel contains the GSI.
+     * Check for interrupt source overrides from MADT for platform devices.
+     */
+    Gsi = BusInterruptLevel;
+
+    if (InterfaceType == Internal || InterfaceType == Isa)
+    {
+        if (BusInterruptLevel < 256)
+        {
+            Override = HalpArm64GetIntOverrideForIrq(0, (UCHAR)BusInterruptLevel);
+            if (Override)
+            {
+                DPRINT("[arm64] HalGetInterruptVector: Override IRQ %lu -> GSI %lu\n",
+                       BusInterruptLevel, Override->GlobalSystemInterrupt);
+                Gsi = Override->GlobalSystemInterrupt;
+                IntPolarity = Override->Polarity;
+                IntTrigger = Override->TriggerMode;
+            }
+        }
+    }
+
+    /*
+     * Legacy bus line interrupts are distributor interrupts on ARM64. ACPI/QEMU
+     * may describe PCI INTA as GSI 0, and storage drivers can still ask for ISA
+     * IRQ 14/15. Translating those values as CPU-local INTIDs returns SGI/PPI
+     * vectors, so the resource connect path appears to succeed while no device
+     * interrupt can be delivered. Move legacy bus IRQs into the SPI range before
+     * the common GSI helper; keep Internal interrupts on the CPU-local path.
+     */
+    if (((InterfaceType == PCIBus) ||
+         (InterfaceType == Isa) ||
+         (InterfaceType == PNPISABus)) &&
+        (Gsi < HAL_ARM64_SPI_BASE))
+    {
+        DPRINT("[arm64] HalGetInterruptVector: legacy GSI %lu -> SPI INTID %lu\n",
+               Gsi, Gsi + HAL_ARM64_SPI_BASE);
+        Gsi += HAL_ARM64_SPI_BASE;
+    }
+
+    /* Translate GSI to GIC INTID, applying SystemVectorBase */
+    Vector = HalpArm64TranslateGsiToIntId(Gsi, &IntPolarity, &IntTrigger);
+    if (Vector == (ULONG)-1)
+    {
+        DPRINT1("[arm64] HalGetInterruptVector: Failed to translate GSI %lu\n", Gsi);
+        if (Irql) *Irql = PASSIVE_LEVEL;
+        if (Affinity) *Affinity = 0;
+        return 0;
+    }
+
+    /* Check if this is an NMI source */
+    IsNmi = HalpArm64IsNmiSource(Gsi);
+
+    /* Validate the interrupt ID */
+    if (Vector >= HAL_ARM64_SPI_MAX && Vector < HAL_ARM64_LPI_BASE)
+    {
+        DPRINT1("[arm64] HalGetInterruptVector: Invalid INTID %lu (GSI %lu)\n", Vector, Gsi);
+        if (Irql) *Irql = PASSIVE_LEVEL;
+        if (Affinity) *Affinity = 0;
+        return 0;
+    }
+
+    /* For LPIs (MSI/MSI-X) */
+    if (Vector >= HAL_ARM64_LPI_BASE)
+    {
+        if (HalpGicItsEnabled && HalpGicLpiCount &&
+            Vector < (HAL_ARM64_LPI_BASE + HalpGicLpiCount))
+        {
+            DeviceIrql = HAL_ARM64_DEVICE_IRQL_MIN +
+                         ((Vector - HAL_ARM64_LPI_BASE) % HAL_ARM64_DEVICE_IRQL_COUNT);
+            if (Irql) *Irql = DeviceIrql;
+            if (Affinity) *Affinity = HalpDefaultInterruptAffinity ?
+                                       HalpDefaultInterruptAffinity : 1;
+            DPRINT("[arm64] HalGetInterruptVector: LPI GSI=%lu Vector=%lu IRQL=%u\n",
+                   Gsi, Vector, DeviceIrql);
+            return Vector;
+        }
+        else if (HalpGicMsiPresent)
+        {
+            /* GICv2m MSI frame fallback - use SPIs for MSI */
+            ULONG SpiOffset = Vector - HAL_ARM64_LPI_BASE;
+            if (SpiOffset < HalpGicMsiSpiCount)
+            {
+                Vector = HalpGicMsiSpiBase + SpiOffset;
+                DeviceIrql = HAL_ARM64_DEVICE_IRQL_MIN +
+                             (SpiOffset % HAL_ARM64_DEVICE_IRQL_COUNT);
+                if (Irql) *Irql = DeviceIrql;
+                if (Affinity) *Affinity = HalpDefaultInterruptAffinity ?
+                                           HalpDefaultInterruptAffinity : 1;
+                DPRINT("[arm64] HalGetInterruptVector: MSI via GICv2m SPI=%lu\n", Vector);
+                return Vector;
+            }
+        }
+        DPRINT1("[arm64] HalGetInterruptVector: LPI %lu but no MSI support\n", Vector);
+        if (Irql) *Irql = PASSIVE_LEVEL;
+        if (Affinity) *Affinity = 0;
+        return 0;
+    }
+
+    /* Initialize lock if needed */
+    if (!HalpArm64VectorLockInit)
+    {
+        KeInitializeSpinLock(&HalpArm64VectorLock);
+        HalpArm64VectorLockInit = TRUE;
+        RtlZeroMemory(HalpArm64IntIdToIrql, sizeof(HalpArm64IntIdToIrql));
+    }
+
+    /* Compute IRQL - NMI sources get highest priority */
+    if (IsNmi)
+    {
+        DeviceIrql = HIGH_LEVEL;
+        DPRINT("[arm64] HalGetInterruptVector: NMI GSI=%lu Vector=%lu\n", Gsi, Vector);
+    }
+    else
+    {
+        DeviceIrql = HalpArm64ComputeDeviceIrql(Vector);
+    }
+
+    /* Track the allocation */
+    if (Vector < HAL_ARM64_SPI_MAX)
+    {
+        KeAcquireSpinLock(&HalpArm64VectorLock, &OldIrql);
+        if (HalpArm64IntIdToIrql[Vector] == 0)
+        {
+            HalpArm64IntIdToIrql[Vector] = DeviceIrql;
+        }
+        else
+        {
+            /* Already allocated - return existing IRQL for consistency */
+            DeviceIrql = HalpArm64IntIdToIrql[Vector];
+        }
+        KeReleaseSpinLock(&HalpArm64VectorLock, OldIrql);
+    }
+
+    /* Set output parameters */
+    if (Irql)
+    {
+        *Irql = DeviceIrql;
+    }
+
+    if (Affinity)
+    {
+        /*
+         * Set processor affinity based on interrupt type:
+         * - SGIs/PPIs (0-31): Per-CPU, bind to current processor
+         * - SPIs (32-1019): Shared, can target any processor
+         */
+        if (Vector < 32)
+        {
+            *Affinity = 1ULL << KeGetCurrentProcessorNumber();
+        }
+        else
+        {
+            *Affinity = HalpDefaultInterruptAffinity ? HalpDefaultInterruptAffinity : 1;
+        }
+    }
+
+    DPRINT("[arm64] HalGetInterruptVector: %s GSI=%lu -> Vector=%lu IRQL=%u Aff=%lx\n",
+           InterfaceType == PCIBus ? "PCI" : (InterfaceType == Internal ? "Internal" : "Other"),
+           Gsi, Vector, (ULONG)DeviceIrql, (ULONG)(Affinity ? *Affinity : 0));
+
+    return Vector;
+}
+
+ULONG
+FASTCALL
+HalGetInterruptSource(VOID)
+{
+    /* Acknowledge the pending interrupt (ICC_IAR1_EL1 on GICv3 / GICC_IAR on GICv2); 1023 = spurious. */
+    return HalpGicAcknowledgeInterrupt();
+}
+
+/*
+ * HalSetGicPriorityMask - Set GIC interrupt priority mask for IRQL-based filtering
+ *
+ * CRITICAL GIC SEMANTICS (CORRECTED):
+ * ====================================
+ * The GIC Priority Mask Register (ICC_PMR_EL1 / GICC_PMR) filters interrupts based
+ * on their assigned priority. The GIC signals an interrupt if and only if:
+ *
+ *   interrupt_priority < PMR
+ *
+ * In other words, PMR is a THRESHOLD:
+ *   - Lower PMR value = MORE RESTRICTIVE (blocks more interrupts)
+ *   - Higher PMR value = MORE PERMISSIVE (allows more interrupts)
+ *
+ * GIC Priority Assignment (lower numeric value = higher urgency):
+ *   0x10 = IPI_LEVEL (14) - Inter-processor interrupts
+ *   0x20 = CLOCK_LEVEL (13) - Timer/scheduler tick
+ *   0x30 = DEVICE_LEVEL (12) - Highest-priority device
+ *   0x40 = DEVICE_LEVEL (11)
+ *   ...
+ *   0xC0 = DEVICE_LEVEL (3) - Lowest-priority device
+ *
+ * Windows IRQL Semantics (higher IRQL = more restrictive):
+ *   IRQL 0-2 (PASSIVE/DISPATCH): Allow all interrupts
+ *   IRQL 3-12 (DEVICE): Block this device level and below, allow higher-priority devices + timer + IPI
+ *   IRQL 13 (CLOCK): Block all devices, allow IPI only
+ *   IRQL 14 (IPI): Block everything except "NMI-like" events
+ *   IRQL 15 (HIGH): Block everything (DAIF.I=1 + PMR=0x00)
+ *
+ * CORRECT PMR MAPPING TABLE:
+ * ==========================
+ * IRQL | Windows Semantics                  | Allowed Priorities | PMR Value
+ * -----|------------------------------------|--------------------|----------
+ *  0-2 | Allow all interrupts               | 0x10-0xC0          | 0xFF
+ *  3   | Allow devices 4-12, timer, IPI     | 0x10-0xB0          | 0xC0
+ *  4   | Allow devices 5-12, timer, IPI     | 0x10-0xA0          | 0xB0
+ *  5   | Allow devices 6-12, timer, IPI     | 0x10-0x90          | 0xA0
+ *  6   | Allow devices 7-12, timer, IPI     | 0x10-0x80          | 0x90
+ *  7   | Allow devices 8-12, timer, IPI     | 0x10-0x70          | 0x80
+ *  8   | Allow devices 9-12, timer, IPI     | 0x10-0x60          | 0x70
+ *  9   | Allow devices 10-12, timer, IPI    | 0x10-0x50          | 0x60
+ *  10  | Allow devices 11-12, timer, IPI    | 0x10-0x40          | 0x50
+ *  11  | Allow device 12, timer, IPI        | 0x10-0x30          | 0x40
+ *  12  | Allow timer, IPI only              | 0x10-0x20          | 0x30
+ *  13  | Allow IPI only                     | 0x10               | 0x20
+ *  14  | Allow "NMI" only (priorities < 10) | 0x00-0x0F          | 0x10
+ *  15  | Block everything (DAIF.I=1)        | none               | 0x00
+ *
+ * Example: At IRQL=13 (CLOCK_LEVEL), we want to allow IPI (priority 0x10) but
+ * block timer (priority 0x20) and all devices (priorities 0x30-0xC0).
+ * So we set PMR=0x20, which allows only priorities < 0x20, i.e., 0x00-0x1F.
+ *
+ * This FIXES the previous implementation which had the semantics backwards and
+ * would cause deadlocks when waiting for timer interrupts at DISPATCH_LEVEL.
+ */
+VOID
+FASTCALL
+HalSetGicPriorityMask(
+    _In_ KIRQL Irql)
+{
+    UCHAR Priority = (Irql <= HIGH_LEVEL) ?
+                     HalpArm64IrqlToPmr[Irql] :
+                     HalpArm64IrqlToPmr[HIGH_LEVEL];
+
+#if DBG
+    /* PMR-DIAG: unmasking the GIC while the logical IRQL is still elevated */
+    if ((Priority == 0xFF) && (KeGetCurrentIrql() > DISPATCH_LEVEL))
+    {
+        static LONG PmrDiagCount = 0;
+        if (PmrDiagCount < 8)
+        {
+            PmrDiagCount++;
+            DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL,
+                       "PMR-DIAG: PMR=FF for irql %u while current irql %u, caller %p\n",
+                       Irql, KeGetCurrentIrql(), _ReturnAddress());
+        }
+    }
+#endif
+
+    /*
+     * Write the priority mask to the GIC.
+     * For GICv3, we use ICC_PMR_EL1 system register.
+     * For GICv2, we use GICC_PMR MMIO register.
+     */
+    if (HalpGicUseSysRegs)
+    {
+        HalpWriteIccPmr(Priority);
+    }
+    else
+    {
+        if (HalpGiccBase != 0)
+        {
+            *HalpMmio((ULONG_PTR)HalpGiccBase, GICC_PMR) = Priority;
+            /* Memory barrier to ensure PMR write completes */
+            __asm__ __volatile__("dsb sy" ::: "memory");
+        }
+    }
+}
+
+/*
+ * HalGetGicPriorityMask - Read current GIC interrupt priority mask
+ *
+ * Returns the current ICC_PMR_EL1/GICC_PMR value for debugging.
+ *
+ * IMPORTANT: Return type is ULONG to match hal.spec declaration and
+ * ARM64 fastcall ABI. The internal PMR value is a byte, but we cast
+ * to ULONG for ABI compliance (fastcall returns in W0/X0 register).
+ */
+ULONG
+FASTCALL
+HalGetGicPriorityMask(VOID)
+{
+    if (HalpGicUseSysRegs)
+    {
+        return (ULONG)HalpReadIccPmr();
+    }
+    else
+    {
+        if (HalpGiccBase != 0)
+        {
+            return (ULONG)*HalpMmio((ULONG_PTR)HalpGiccBase, GICC_PMR);
+        }
+    }
+    return 0xFF;
+}
+
+VOID
+NTAPI
+HalInitializeProcessor(
+    _In_ ULONG ProcessorNumber,
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock)
+{
+    HalpArm64SelectGicInterface(LoaderBlock);
+
+    if (HalpGicUseSysRegs)
+    {
+
+        /* GIC-v3: Find and use per-CPU redistributor */
+        if (ProcessorNumber < RTL_NUMBER_OF(HalpGicrCpuBase) &&
+            !HalpGicrCpuBase[ProcessorNumber] &&
+            HalpGicrRegionBase)
+        {
+            ULONG_PTR Base = HalpArm64FindGicrForMpidr(HalpReadMpidr());
+            if (Base)
+                HalpGicrCpuBase[ProcessorNumber] = Base;
+        }
+        HalpInitGicRedistributor(ProcessorNumber);
+
+        /*
+         * GICv3 CPU interface init for APs.
+         *
+         * The BSP's CPU interface (ICC_SRE, ICC_PMR, ICC_BPR1, ICC_IGRPEN1)
+         * is configured in HalInitSystem Phase 0/1. But those are per-CPU
+         * system registers, so APs start with defaults:
+         *   - ICC_PMR = 0 (all interrupts masked by priority)
+         *   - ICC_BPR1 = default
+         *   - ICC_IGRPEN1 = 0 (Group 1 interrupts DISABLED)
+         *
+         * Without this, APs cannot receive ANY interrupts (including SGI IPI
+         * for debugger freeze), causing KxFreezeExecution to hang forever
+         * in KiArm64WaitForFrozenTargets.
+         *
+         * Unlike the BSP, we can enable IGRPEN1 immediately because by the
+         * time APs start, the system is past Phase 1 (MM initialized,
+         * interrupt handlers registered).
+         */
+        if (ProcessorNumber > 0)
+        {
+            ULONG Sre;
+
+            /* Ensure system register interface is enabled */
+            Sre = HalpReadIccSre();
+            Sre |= 0x1; /* SRE = 1 */
+            HalpWriteIccSre(Sre);
+            __asm__ __volatile__("isb" ::: "memory");
+
+            /* Set priority mask to allow all interrupts */
+            HalpWriteIccPmr(0xFF);
+
+            /* Binary point = 0 for finest priority grouping */
+            HalpWriteIccBpr1(0);
+
+            /* Enable Group 1 interrupt delivery */
+            HalpWriteIccIgrpen1(1);
+
+            __asm__ __volatile__("dsb sy" ::: "memory");
+            __asm__ __volatile__("isb" ::: "memory");
+        }
+    }
+    else
+    {
+
+        /*
+         * GIC-v2: Initialize the per-CPU GICC (CPU interface) for this processor.
+         *
+         * Unlike GIC-v3 which has per-CPU redistributors with dedicated registers,
+         * GIC-v2 has a single distributor (GICD) and a per-CPU CPU interface (GICC).
+         * The GICC is at the same address for all CPUs but each CPU sees its own
+         * interface (the hardware routes based on the accessing CPU's ID).
+         *
+         * The BSP already configured the distributor's SGI/PPI bank in HalInitSystem.
+         * Here we just need to enable this CPU's interface.
+         */
+        if ((ProcessorNumber != 0) && (HalpGiccBase != 0))
+        {
+            ULONG GiccCtlr = HalpGicv2ForceGroup0 ? 0x1 : 0x3;
+            *HalpMmio((ULONG_PTR)HalpGiccBase, GICC_PMR) = 0xFF;
+            *HalpMmio((ULONG_PTR)HalpGiccBase, GICC_BPR) = 0x0;
+            *HalpMmio((ULONG_PTR)HalpGiccBase, GICC_CTLR) = GiccCtlr;
+
+            /* Memory barrier to ensure GICC configuration takes effect */
+            __asm__ __volatile__("dsb sy" ::: "memory");
+            __asm__ __volatile__("isb" ::: "memory");
+        }
+        else
+        {
+        }
+    }
+
+    /* Initialize ITS tables for this CPU if available */
+    if (HalpGicItsInitialized && HalpGicItsEnabled &&
+        ProcessorNumber < RTL_NUMBER_OF(HalpGicItsCollectionMapped))
+    {
+        HalpGicItsCollectionMapped[ProcessorNumber] = FALSE;
+        if (!HalpGicItsEnsureCollection(ProcessorNumber))
+        {
+        }
+    }
+}
+
+BOOLEAN
+NTAPI
+HalMakeBeep(
+    _In_ ULONG Frequency)
+{
+    UNREFERENCED_PARAMETER(Frequency);
+    UNIMPLEMENTED_STUB();
+    return FALSE;
+}
+
+VOID
+NTAPI
+HalProcessorIdle(VOID)
+{
+    __asm__ __volatile__("wfi" ::: "memory");
+}
+
+BOOLEAN
+NTAPI
+HalQueryDisplayParameters(
+    _Out_opt_ PULONG Width,
+    _Out_opt_ PULONG Height,
+    _Out_opt_ PULONG Depth,
+    _Out_opt_ PULONG Frequency)
+{
+    if (Width) *Width = 0;
+    if (Height) *Height = 0;
+    if (Depth) *Depth = 0;
+    if (Frequency) *Frequency = 0;
+    UNIMPLEMENTED_STUB();
+    return FALSE;
+}
+
+BOOLEAN
+NTAPI
+HalQueryRealTimeClock(
+    _Inout_ PTIME_FIELDS TimeFields)
+{
+    /*
+     * TODO: The PL031 RTC base is hardcoded to the QEMU 'virt' machine address.
+     * ARM64 ACPI has no standard table describing the PL031 (the FADT carries no
+     * RTC IO ports for ARM), so there is currently no ACPI source to derive this
+     * from. When an ACPI/_HID (ARMH0011) device enumeration path becomes
+     * available, resolve the base from there instead of this literal. This is
+     * not a boot-critical path (RTC read only); the per-call MmMapIoSpace is
+     * retained intentionally.
+     */
+    PHYSICAL_ADDRESS Pl031Phys = { .QuadPart = 0x9010000ULL };
+    PVOID Pl031Va;
+    ULONG Seconds;
+    LARGE_INTEGER SystemTime;
+
+    Pl031Va = MmMapIoSpace(Pl031Phys, PAGE_SIZE, MmNonCached);
+    if (!Pl031Va)
+        return FALSE;
+
+    Seconds = READ_REGISTER_ULONG((PULONG)Pl031Va);
+    MmUnmapIoSpace(Pl031Va, PAGE_SIZE);
+
+    RtlSecondsSince1970ToTime(Seconds, &SystemTime);
+    RtlTimeToTimeFields(&SystemTime, TimeFields);
+    return TRUE;
+}
+
+ULONG
+NTAPI
+HalReadDmaCounter(
+    _In_ PADAPTER_OBJECT AdapterObject)
+{
+    UNREFERENCED_PARAMETER(AdapterObject);
+    UNIMPLEMENTED_STUB();
+    return 0;
+}
+
+VOID
+NTAPI
+HalRequestIpi(
+    _In_ KAFFINITY TargetSet)
+{
+    HalpArm64SendSgi(TargetSet, HAL_ARM64_SGI_IPI);
+}
+
+ARC_STATUS
+NTAPI
+HalSetEnvironmentVariable(
+    _In_ PCH Variable,
+    _In_ PCH Value)
+{
+    UNREFERENCED_PARAMETER(Variable);
+    UNREFERENCED_PARAMETER(Value);
+    UNIMPLEMENTED_STUB();
+    return ESUCCESS;
+}
+
+ULONG_PTR
+NTAPI
+HalSetProfileInterval(
+    _In_ ULONG_PTR Interval)
+{
+    UNREFERENCED_PARAMETER(Interval);
+    UNIMPLEMENTED_STUB();
+    return Interval;
+}
+
+BOOLEAN
+NTAPI
+HalSetRealTimeClock(
+    _In_ PTIME_FIELDS TimeFields)
+{
+    UNREFERENCED_PARAMETER(TimeFields);
+    UNIMPLEMENTED_STUB();
+    return FALSE;
+}
+
+ULONG
+NTAPI
+HalSetTimeIncrement(
+    _In_ ULONG Increment)
+{
+    /*
+     * Clamp the request to the supported range and return what was actually
+     * achieved (the caller records it in KeTimeIncrement, which the generic
+     * timer ISR reads each tick). The 1 ms floor (10000 * 100ns) is the NT
+     * minimum resolution: KeSetTimeIncrement hard-floors KeMinimumIncrement
+     * at 10000, and ExSetTimerResolution pre-clamps the request to
+     * KeMinimumIncrement before calling us. The literal is used because
+     * KeMinimumIncrement is not exported to the HAL.
+     */
+    ULONG Maximum = KeQueryTimeIncrement();
+
+    if (Increment < 10000)
+        Increment = 10000;
+    if (Increment > Maximum)
+        Increment = Maximum;
+
+    return Increment;
+}
+
+BOOLEAN
+NTAPI
+HalStartNextProcessor(
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock,
+    _In_ PKPROCESSOR_STATE ProcessorState)
+{
+    ULONG ProcessorNumber;
+    ULONGLONG TargetMpidr;
+    PHYSICAL_ADDRESS EntryPoint;
+    UINT64 TrampolinePhys;
+    LONG PsciResult;
+
+    /*
+     * ARM64 SMP bring-up using PSCI CPU_ON with proper AP trampoline.
+     *
+     * The boot sequence is:
+     * 1. Initialize the AP trampoline (first call only)
+     * 2. Prepare AP data structure with page tables and entry point
+     * 3. Call PSCI CPU_ON with trampoline physical address
+     * 4. AP wakes at trampoline, enables MMU, jumps to kernel entry
+     * 5. Wait for AP to signal synchronization
+     */
+
+    if (!LoaderBlock || !ProcessorState)
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: invalid parameters\n");
+        return FALSE;
+    }
+
+    /* Determine which processor to start next */
+    ProcessorNumber = HalpStartedProcessorCount;
+
+    /* Check if we have more processors to start from MADT GICC entries */
+    if (ProcessorNumber >= HalpArm64GicInfo.GiccEntryCount)
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: no more processors (started=%lu, available=%lu)\n",
+                ProcessorNumber, HalpArm64GicInfo.GiccEntryCount);
+        return FALSE;
+    }
+
+    /* Get the MPIDR of the target processor from MADT GICC entries */
+    TargetMpidr = HalpArm64GicInfo.GiccEntries[ProcessorNumber].Mpidr;
+
+    /* Check if this processor is enabled */
+    if (!(HalpArm64GicInfo.GiccEntries[ProcessorNumber].Flags & 0x1))
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: CPU %lu (MPIDR 0x%llx) not enabled in MADT\n",
+                ProcessorNumber, TargetMpidr);
+        /*
+         * Skip disabled processors but try the next one.
+         * TODO: This is a simplification; we should iterate properly.
+         */
+        HalpStartedProcessorCount++;
+        return FALSE;
+    }
+
+    DPRINT1("[arm64][HAL] HalStartNextProcessor: starting CPU %lu (MPIDR 0x%llx)\n",
+            ProcessorNumber, TargetMpidr);
+
+    /*
+     * Initialize the AP trampoline on first call.
+     * The trampoline enables MMU and transitions to virtual addressing.
+     */
+    if (!HalpArm64IsTrampolineInitialized())
+    {
+        if (!HalpArm64InitApTrampoline(LoaderBlock))
+        {
+            DPRINT1("[arm64][HAL] HalStartNextProcessor: trampoline init failed\n");
+            goto FallbackDirectPsci;
+        }
+        HalpArm64DiscoverParkedCpus(LoaderBlock);
+    }
+
+    /* Get trampoline physical address */
+    TrampolinePhys = HalpArm64GetTrampolinePhysicalAddress();
+    if (TrampolinePhys == 0)
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: trampoline not ready\n");
+        goto FallbackDirectPsci;
+    }
+
+    /*
+     * Prepare AP data with page tables and entry point. GICR setup is
+     * deliberately left to HalInitializeProcessor after the AP reaches the HAL.
+     */
+    HalpArm64PrepareApData(
+        ProcessorNumber,
+        (UINT64)ProcessorState->ContextFrame.Pc,
+        (UINT64)ProcessorState->ContextFrame.Sp,
+        (UINT64)LoaderBlock
+    );
+
+    HalpApProcessorState = ProcessorState;
+    __asm__ __volatile__("dsb sy; isb" ::: "memory");
+
+    /* Check if PSCI is available */
+    if (!HalpArm64PsciInfo.Present)
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: PSCI unavailable, trying parking\n");
+        if (HalpArm64WakeParkedCpu(ProcessorNumber, TrampolinePhys, ProcessorNumber))
+        {
+            if (HalpArm64WaitForApSync(5000))
+            {
+                DPRINT1("[arm64][HAL] HalStartNextProcessor: CPU %lu started via parking\n",
+                        ProcessorNumber);
+                HalpStartedProcessorCount++;
+                return TRUE;
+            }
+        }
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: no method to start CPU %lu\n",
+                ProcessorNumber);
+        return FALSE;
+    }
+
+    /* Call PSCI CPU_ON with trampoline address */
+    PsciResult = HalpPsciCpuOn(TargetMpidr, TrampolinePhys, (ULONGLONG)ProcessorNumber);
+
+    if (PsciResult == PSCI_SUCCESS || PsciResult == PSCI_E_ALREADY_ON)
+    {
+        if (HalpArm64WaitForApSync(5000))
+        {
+            DPRINT1("[arm64][HAL] HalStartNextProcessor: CPU %lu started and synced\n",
+                    ProcessorNumber);
+        }
+        else
+        {
+            DPRINT1("[arm64][HAL] HalStartNextProcessor: CPU %lu started (sync timeout)\n",
+                    ProcessorNumber);
+        }
+        HalpStartedProcessorCount++;
+        return TRUE;
+    }
+    else
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: PSCI CPU_ON failed, err=%ld\n",
+                PsciResult);
+        return FALSE;
+    }
+
+FallbackDirectPsci:
+    /*
+     * Fallback: Direct PSCI CPU_ON without trampoline.
+     * This assumes the kernel entry point is identity-mapped.
+     */
+    if (!HalpArm64PsciInfo.Present)
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: PSCI not available (fallback)\n");
+        return FALSE;
+    }
+
+    EntryPoint = MmGetPhysicalAddress((PVOID)ProcessorState->ContextFrame.Pc);
+    if (EntryPoint.QuadPart == 0)
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: failed to get entry PA\n");
+        return FALSE;
+    }
+
+    HalpApProcessorState = ProcessorState;
+    HalpApEntryPointPhys = EntryPoint;
+    __asm__ __volatile__("dsb sy; isb" ::: "memory");
+
+    PsciResult = HalpPsciCpuOn(TargetMpidr, EntryPoint.QuadPart, (ULONGLONG)ProcessorNumber);
+
+    if (PsciResult == PSCI_SUCCESS || PsciResult == PSCI_E_ALREADY_ON)
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: CPU %lu started (fallback)\n",
+                ProcessorNumber);
+        HalpStartedProcessorCount++;
+        return TRUE;
+    }
+    else
+    {
+        DPRINT1("[arm64][HAL] HalStartNextProcessor: fallback PSCI failed, err=%ld\n",
+                PsciResult);
+        return FALSE;
+    }
+}
+
+VOID
+NTAPI
+HalStartProfileInterrupt(
+    _In_ KPROFILE_SOURCE ProfileSource)
+{
+    UNREFERENCED_PARAMETER(ProfileSource);
+    UNIMPLEMENTED_STUB();
+}
+
+VOID
+NTAPI
+HalStopProfileInterrupt(
+    _In_ KPROFILE_SOURCE ProfileSource)
+{
+    UNREFERENCED_PARAMETER(ProfileSource);
+    UNIMPLEMENTED_STUB();
+}
+
+VOID
+FASTCALL
+HalSweepDcache(VOID)
+{
+    __asm__ __volatile__("dsb sy\n\tisb" ::: "memory");
+}
+
+VOID
+FASTCALL
+HalSweepIcache(VOID)
+{
+    __asm__ __volatile__("ic iallu\n\tdsb sy\n\tisb" ::: "memory");
+}
+
+/*
+ * HalSystemVectorDispatchEntry - Get dispatch entry for a system vector.
+ *
+ * On x86/x64, this is used for APIC vector→IDT dispatch table lookup.
+ * On ARM64, interrupt dispatch is handled differently:
+ *
+ * 1. GIC delivers INTID via ICC_IAR1_EL1 (system register) or GICC_IAR (MMIO)
+ * 2. HalGetInterruptSource() reads the active INTID
+ * 3. KiArm64InterruptDispatchEntry() uses KiArm64IntTable[] for dispatch
+ * 4. KeConnectInterrupt() populates KiArm64IntTable[] directly
+ *
+ * Since ARM64 doesn't use the x86-style vector→dispatch table mechanism,
+ * this function returns 0 (no special dispatch type) like the x86 HAL.
+ *
+ * Return values:
+ *   0 = Normal dispatch (use kernel's KINTERRUPT chain)
+ *   1 = Flat dispatch (direct routine call)
+ *   2 = No connection handler
+ */
+UCHAR
+FASTCALL
+HalSystemVectorDispatchEntry(
+    _In_ ULONG Vector,
+    _Out_ PKINTERRUPT_ROUTINE **FlatDispatch,
+    _Out_ PKINTERRUPT_ROUTINE *NoConnection)
+{
+    UNREFERENCED_PARAMETER(Vector);
+
+    /*
+     * Return 0 to indicate normal KINTERRUPT chain dispatch.
+     * The kernel will use its own dispatch table (KiArm64IntTable on ARM64).
+     */
+    if (FlatDispatch)
+        *FlatDispatch = NULL;
+    if (NoConnection)
+        *NoConnection = NULL;
+
+    return 0;
+}
+
+BOOLEAN
+NTAPI
+HalpTranslateBusAddress(
+    _In_ INTERFACE_TYPE InterfaceType,
+    _In_ ULONG BusNumber,
+    _In_ PHYSICAL_ADDRESS BusAddress,
+    _Inout_ PULONG AddressSpace,
+    _Out_ PPHYSICAL_ADDRESS TranslatedAddress)
+{
+    UNREFERENCED_PARAMETER(InterfaceType);
+    UNREFERENCED_PARAMETER(BusNumber);
+    UNREFERENCED_PARAMETER(AddressSpace);
+
+    if (TranslatedAddress)
+    {
+        TranslatedAddress->QuadPart = BusAddress.QuadPart;
+    }
+
+    return TRUE;
+}
+
+BOOLEAN
+NTAPI
+HalpFindBusAddressTranslation(
+    _In_ PHYSICAL_ADDRESS BusAddress,
+    _Inout_ PULONG AddressSpace,
+    _Out_ PPHYSICAL_ADDRESS TranslatedAddress,
+    _Inout_ PULONG_PTR Context,
+    _In_ BOOLEAN NextBus)
+{
+    UNREFERENCED_PARAMETER(AddressSpace);
+
+    if (!Context)
+    {
+        return FALSE;
+    }
+
+    if ((*Context != 0) && (NextBus != FALSE))
+    {
+        return FALSE;
+    }
+
+    if (TranslatedAddress)
+    {
+        TranslatedAddress->QuadPart = BusAddress.QuadPart;
+    }
+
+    *Context = 1;
+    return TRUE;
+}
+
+BOOLEAN
+NTAPI
+HalTranslateBusAddress(
+    _In_ INTERFACE_TYPE InterfaceType,
+    _In_ ULONG BusNumber,
+    _In_ PHYSICAL_ADDRESS BusAddress,
+    _Inout_ PULONG AddressSpace,
+    _Out_ PPHYSICAL_ADDRESS TranslatedAddress)
+{
+    return HalpTranslateBusAddress(InterfaceType,
+                                   BusNumber,
+                                   BusAddress,
+                                   AddressSpace,
+                                   TranslatedAddress);
+}
+
+/*
+ * IoFlushAdapterBuffers
+ *
+ * Flushes DMA adapter buffers after a transfer completes.
+ * On ARM64, this performs cache maintenance operations and handles
+ * bounce buffer data transfer for devices with limited addressing.
+ */
+BOOLEAN
+NTAPI
+IoFlushAdapterBuffers(
+    _In_ PADAPTER_OBJECT AdapterObject,
+    _In_ PMDL Mdl,
+    _In_ PVOID MapRegisterBase,
+    _In_ PVOID CurrentVa,
+    _In_ ULONG Length,
+    _In_ BOOLEAN WriteToDevice)
+{
+    PHAL_ARM64_MAP_REGISTER_BASE Base;
+    ULONG i;
+
+    UNREFERENCED_PARAMETER(AdapterObject);
+
+    if (!Mdl || !CurrentVa || Length == 0)
+    {
+        return TRUE;
+    }
+
+    /* Check for bounce buffers that need data copied back */
+    if (MapRegisterBase)
+    {
+        Base = (PHAL_ARM64_MAP_REGISTER_BASE)MapRegisterBase;
+        if (Base->Signature == HAL_ARM64_MAP_REG_SIGNATURE)
+        {
+            for (i = 0; i < Base->NumberOfMapRegisters; i++)
+            {
+                PHAL_ARM64_MAP_REGISTER_ENTRY Entry = &Base->Registers[i];
+
+                /* For DMA from device, copy bounce buffer back to original */
+                if (Entry->UsesBounceBuffer && Entry->BounceBuffer &&
+                    !Entry->WriteToDevice && Entry->OriginalVa)
+                {
+                    RtlCopyMemory(Entry->OriginalVa, Entry->BounceBuffer, Entry->Length);
+                }
+            }
+        }
+    }
+
+    /* Perform cache maintenance for non-coherent DMA */
+    if (!HalpArm64DmaCoherency.SystemCoherent)
+    {
+        /*
+         * Ensure DMA writes from the device have committed to memory before
+         * invalidating the CPU cache. A posted PCIe write may still be in
+         * transit otherwise.
+         */
+        __asm__ __volatile__("dsb sy" ::: "memory");
+
+        if (!HalpArm64FlushMdlDcacheRange(Mdl, CurrentVa, Length, WriteToDevice))
+        {
+            if (!WriteToDevice)
+            {
+                HalpArm64CleanInvalidateDcacheRange(CurrentVa, Length);
+            }
+            else
+            {
+                HalpArm64CleanDcacheRange(CurrentVa, Length);
+            }
+        }
+
+        /* Ensure cache operations complete before returning */
+        __asm__ __volatile__("dsb sy" ::: "memory");
+    }
+
+    return TRUE;
+}
+
+/*
+ * IoFreeAdapterChannel
+ *
+ * Releases an adapter channel previously allocated by HalAllocateAdapterChannel.
+ * On ARM64, there's no physical DMA controller to release, so this mainly
+ * clears the adapter's state and allows it to be reused.
+ */
+VOID
+NTAPI
+IoFreeAdapterChannel(
+    _In_ PADAPTER_OBJECT AdapterObject)
+{
+    if (!AdapterObject)
+    {
+        return;
+    }
+
+    /*
+     * Clear the adapter's map register base.
+     * The actual map registers should be freed via IoFreeMapRegisters.
+     */
+    AdapterObject->MapRegisterBase = NULL;
+    AdapterObject->NumberOfMapRegisters = 0;
+
+}
+
+/*
+ * IoFreeMapRegisters
+ *
+ * Frees map registers previously allocated by HalAllocateAdapterChannel.
+ * Also frees any bounce buffers that were allocated for DMA transfers.
+ */
+VOID
+NTAPI
+IoFreeMapRegisters(
+    _In_ PADAPTER_OBJECT AdapterObject,
+    _In_ PVOID MapRegisterBase,
+    _In_ ULONG NumberOfMapRegisters)
+{
+    PHAL_ARM64_MAP_REGISTER_BASE Base;
+    ULONG i;
+
+    UNREFERENCED_PARAMETER(AdapterObject);
+    UNREFERENCED_PARAMETER(NumberOfMapRegisters);
+
+    if (!MapRegisterBase)
+    {
+        return;
+    }
+
+    /* Validate the map register base signature */
+    Base = (PHAL_ARM64_MAP_REGISTER_BASE)MapRegisterBase;
+    if (Base->Signature != HAL_ARM64_MAP_REG_SIGNATURE)
+    {
+        DPRINT1("[arm64][DMA] IoFreeMapRegisters: Invalid signature 0x%lx\n",
+                Base->Signature);
+        return;
+    }
+
+    /* Free any bounce buffers that were allocated */
+    for (i = 0; i < Base->NumberOfMapRegisters; i++)
+    {
+        PHAL_ARM64_MAP_REGISTER_ENTRY Entry = &Base->Registers[i];
+
+        if (Entry->UsesBounceBuffer && Entry->BounceBuffer)
+        {
+            /*
+             * If this was a read from device (DMA write), copy data
+             * from bounce buffer back to original buffer before freeing.
+             */
+            if (!Entry->WriteToDevice && Entry->OriginalVa && Entry->Length > 0)
+            {
+                RtlCopyMemory(Entry->OriginalVa, Entry->BounceBuffer, Entry->Length);
+            }
+
+            MmFreeContiguousMemorySpecifyCache(Entry->BounceBuffer,
+                                               Entry->Length,
+                                               MmNonCached);
+            Entry->BounceBuffer = NULL;
+        }
+    }
+
+    /* Invalidate and free the map register base */
+    Base->Signature = 0;
+    ExFreePoolWithTag(Base, TAG_DMA_MAP);
+
+}
+
+/*
+ * IoMapTransfer
+ *
+ * Maps a virtual buffer for DMA transfer and returns the physical address
+ * that the device should use.
+ *
+ * On ARM64, this function:
+ * 1. Gets the physical address from the MDL
+ * 2. Checks if a bounce buffer is needed (32-bit device, high memory)
+ * 3. Performs cache maintenance for non-coherent DMA
+ * 4. Records the mapping in the map register (if provided)
+ * 5. Returns the physical address for the device
+ */
+PHYSICAL_ADDRESS
+NTAPI
+IoMapTransfer(
+    _In_ PADAPTER_OBJECT AdapterObject,
+    _In_ PMDL Mdl,
+    _In_ PVOID MapRegisterBase,
+    _In_ PVOID CurrentVa,
+    _Inout_ PULONG Length,
+    _In_ BOOLEAN WriteToDevice)
+{
+    PHYSICAL_ADDRESS PhysicalAddress;
+    PHYSICAL_ADDRESS ReturnAddress;
+    ULONG TransferLength;
+    PHAL_ARM64_MAP_REGISTER_BASE Base;
+    PHAL_ARM64_MAP_REGISTER_ENTRY MapEntry = NULL;
+    BOOLEAN NeedsBounceBuffer = FALSE;
+
+    /* Validate parameters */
+    if (!Length || *Length == 0)
+    {
+        if (Length) *Length = 0;
+        return (PHYSICAL_ADDRESS){0};
+    }
+
+    /*
+     * Get the physical address from the MDL PFN array.
+     *
+     * CurrentVa may be NULL for direct I/O buffers that were never
+     * system-mapped (MmGetMdlVirtualAddress returns StartVa which
+     * can be NULL). In that case, use the MDL's ByteOffset to
+     * calculate the page index and offset within the PFN array.
+     * This matches Windows HAL behavior: IoMapTransfer uses the
+     * MDL PFN array, not the virtual address.
+     */
+    if (Mdl)
+    {
+        PPFN_NUMBER PfnArray = MmGetMdlPfnArray(Mdl);
+        ULONG_PTR Offset;
+        ULONG PageIndex;
+
+        if (Mdl->StartVa)
+        {
+            /* Normal case: VA relative to MDL StartVa */
+            Offset = (ULONG_PTR)CurrentVa - (ULONG_PTR)Mdl->StartVa;
+        }
+        else if (CurrentVa)
+        {
+            /* StartVa is NULL (unmapped MDL). USBPORT advances CurrentVa
+             * from MmGetMdlVirtualAddress() which returned 0+ByteOffset.
+             * Each subsequent call adds the mapped length: 0x1000, 0x2000...
+             * Use CurrentVa directly as byte offset into the PFN array. */
+            Offset = (ULONG_PTR)CurrentVa;
+        }
+        else
+        {
+            /* Both NULL — use ByteOffset for first page */
+            Offset = Mdl->ByteOffset;
+        }
+        PageIndex = (ULONG)(Offset >> PAGE_SHIFT);
+        PhysicalAddress.QuadPart = ((ULONGLONG)PfnArray[PageIndex] << PAGE_SHIFT) +
+                                   (Offset & (PAGE_SIZE - 1));
+    }
+    else if (CurrentVa)
+    {
+        PhysicalAddress = MmGetPhysicalAddress(CurrentVa);
+    }
+    else
+    {
+        *Length = 0;
+        return (PHYSICAL_ADDRESS){0};
+    }
+
+    if (PhysicalAddress.QuadPart == 0)
+    {
+        PPFN_NUMBER PfnDbg = Mdl ? MmGetMdlPfnArray(Mdl) : NULL;
+        ULONG_PTR OffDbg = Mdl ? ((ULONG_PTR)CurrentVa - (ULONG_PTR)Mdl->StartVa) : 0;
+        ULONG PgIdx = (ULONG)(OffDbg >> PAGE_SHIFT);
+        DPRINT1("[arm64][HAL] IoMapTransfer: PA=0 VA=%p Mdl=%p StartVa=%p ByteOff=%lu PageIdx=%u PFN[0]=%lx PFN[idx]=%lx Len=%lu\n",
+                CurrentVa, Mdl,
+                Mdl ? Mdl->StartVa : NULL,
+                Mdl ? Mdl->ByteOffset : 0,
+                PgIdx,
+                PfnDbg ? (ULONG_PTR)PfnDbg[0] : 0,
+                PfnDbg ? (ULONG_PTR)PfnDbg[PgIdx] : 0,
+                *Length);
+        *Length = 0;
+        return (PHYSICAL_ADDRESS){0};
+    }
+
+    /* Calculate the transfer length, limited by page boundaries */
+    TransferLength = *Length;
+    {
+        ULONG PageOffset = (ULONG)(PhysicalAddress.QuadPart & (PAGE_SIZE - 1));
+        ULONG BytesInPage = PAGE_SIZE - PageOffset;
+        if (TransferLength > BytesInPage)
+        {
+            TransferLength = BytesInPage;
+        }
+    }
+
+    /*
+     * Check if we need a bounce buffer.
+     * On ARM64, bus-master devices handle their own DMA addressing.
+     * The shared adapter object's Dma64BitAddresses flag is unreliable
+     * (overwritten by the last HalGetAdapter caller). Since ARM64
+     * systems typically have all RAM above 4GB (e.g., RPi5), bounce
+     * buffer allocation below 4GB would fail anyway. Skip bounce
+     * buffers entirely — the device driver is responsible for ensuring
+     * its DMA addresses are reachable (via XHCI 64-bit capability, etc.).
+     */
+    (void)NeedsBounceBuffer; /* always FALSE on ARM64 */
+
+    /* Get map register entry if available */
+    if (MapRegisterBase)
+    {
+        Base = (PHAL_ARM64_MAP_REGISTER_BASE)MapRegisterBase;
+        if (Base->Signature == HAL_ARM64_MAP_REG_SIGNATURE &&
+            Base->CurrentIndex < Base->NumberOfMapRegisters)
+        {
+            MapEntry = &Base->Registers[Base->CurrentIndex];
+            Base->CurrentIndex++;
+        }
+    }
+
+    /* Handle bounce buffer allocation */
+    if (NeedsBounceBuffer)
+    {
+        PHYSICAL_ADDRESS Low = {0};
+        PHYSICAL_ADDRESS High;
+        PHYSICAL_ADDRESS Boundary = {0};
+        PVOID BounceBuffer;
+
+        High.QuadPart = HAL_ARM64_DMA_32BIT_LIMIT - 1;
+
+        BounceBuffer = MmAllocateContiguousMemorySpecifyCache(TransferLength,
+                                                               Low,
+                                                               High,
+                                                               Boundary,
+                                                               MmNonCached);
+        if (!BounceBuffer)
+        {
+            DPRINT1("[arm64][DMA] IoMapTransfer: Failed to allocate bounce buffer\n");
+            *Length = 0;
+            return (PHYSICAL_ADDRESS){0};
+        }
+
+        /* For write to device, copy data to bounce buffer */
+        if (WriteToDevice)
+        {
+            RtlCopyMemory(BounceBuffer, CurrentVa, TransferLength);
+        }
+
+        ReturnAddress = MmGetPhysicalAddress(BounceBuffer);
+
+        /* Track in map register if available */
+        if (MapEntry)
+        {
+            MapEntry->OriginalVa = CurrentVa;
+            MapEntry->PhysicalAddress = ReturnAddress;
+            MapEntry->BounceBuffer = BounceBuffer;
+            MapEntry->BouncePhysical = ReturnAddress;
+            MapEntry->Length = TransferLength;
+            MapEntry->UsesBounceBuffer = TRUE;
+            MapEntry->WriteToDevice = WriteToDevice;
+        }
+
+        DPRINT("[arm64][DMA] IoMapTransfer: Using bounce buffer %p->%p (PA 0x%llx)\n",
+               CurrentVa, BounceBuffer, ReturnAddress.QuadPart);
+    }
+    else
+    {
+        ReturnAddress = PhysicalAddress;
+
+        /* Track in map register if available */
+        if (MapEntry)
+        {
+            MapEntry->OriginalVa = CurrentVa;
+            MapEntry->PhysicalAddress = PhysicalAddress;
+            MapEntry->BounceBuffer = NULL;
+            MapEntry->Length = TransferLength;
+            MapEntry->UsesBounceBuffer = FALSE;
+            MapEntry->WriteToDevice = WriteToDevice;
+        }
+    }
+
+    /*
+     * Perform cache maintenance for non-coherent DMA.
+     * Use the private physical alias for cache operations instead of
+     * CurrentVa, which may not be mapped in the current address space
+     * (e.g. user-mode MDL pages during DPC-level I/O).
+     */
+    if (!HalpArm64DmaCoherency.SystemCoherent && TransferLength > 0)
+    {
+        ULONG_PTR KsegVa = HAL_ARM64_PHYS_MAP_BASE |
+                            (PhysicalAddress.QuadPart & HAL_ARM64_PHYS_ADDR_MASK);
+        ULONG_PTR Aligned = KsegVa & ~63ULL;
+        ULONG_PTR End = KsegVa + TransferLength;
+
+        if (WriteToDevice)
+        {
+            /* Device will read from memory - clean cache */
+            for (; Aligned < End; Aligned += 64)
+                __asm__ __volatile__("dc cvac, %0" :: "r"(Aligned) : "memory");
+        }
+        else
+        {
+            /* Device will write to memory - clean and invalidate cache */
+            for (; Aligned < End; Aligned += 64)
+                __asm__ __volatile__("dc civac, %0" :: "r"(Aligned) : "memory");
+        }
+
+        __asm__ __volatile__("dsb sy" ::: "memory");
+    }
+
+    /* Return the actual transfer length */
+    *Length = TransferLength;
+
+    return ReturnAddress;
+}
+
+VOID
+NTAPI
+HalReturnToFirmware(
+    _In_ FIRMWARE_REENTRY Action)
+{
+    /*
+     * ARM64 power management using PSCI.
+     *
+     * This function handles system halt, power down, restart, and reboot
+     * requests using PSCI SYSTEM_RESET and SYSTEM_OFF calls.
+     */
+
+    /* Disable interrupts before power state transition */
+    _disable();
+
+    switch (Action)
+    {
+        case HalHaltRoutine:
+            /*
+             * Halt the system - enter a low-power wait state.
+             * We use WFI (Wait For Interrupt) which is the ARM64 way to halt.
+             */
+            DPRINT1("[arm64][HAL] HalReturnToFirmware: HalHaltRoutine - halting CPU\n");
+            __asm__ __volatile__("dsb sy; isb" ::: "memory");
+            for (;;)
+            {
+                __asm__ __volatile__("wfi");
+            }
+            break;
+
+        case HalPowerDownRoutine:
+            /*
+             * Power down the system completely.
+             * Use PSCI SYSTEM_OFF if available, otherwise just halt.
+             */
+            DPRINT1("[arm64][HAL] HalReturnToFirmware: HalPowerDownRoutine - powering off\n");
+            if (HalpArm64PsciInfo.Present)
+            {
+                HalpPsciSystemOff();
+            }
+            else
+            {
+                DPRINT1("[arm64][HAL] HalReturnToFirmware: PSCI not available, halting instead\n");
+                __asm__ __volatile__("dsb sy; isb" ::: "memory");
+                for (;;)
+                {
+                    __asm__ __volatile__("wfi");
+                }
+            }
+            break;
+
+        case HalRestartRoutine:
+        case HalRebootRoutine:
+            /*
+             * Restart/Reboot the system.
+             * Use PSCI SYSTEM_RESET if available.
+             */
+            DPRINT1("[arm64][HAL] HalReturnToFirmware: %s - rebooting\n",
+                    (Action == HalRestartRoutine) ? "HalRestartRoutine" : "HalRebootRoutine");
+            if (HalpArm64PsciInfo.Present)
+            {
+                HalpPsciSystemReset();
+            }
+            else
+            {
+                DPRINT1("[arm64][HAL] HalReturnToFirmware: PSCI not available, halting instead\n");
+                __asm__ __volatile__("dsb sy; isb" ::: "memory");
+                for (;;)
+                {
+                    __asm__ __volatile__("wfi");
+                }
+            }
+            break;
+
+        default:
+            /*
+             * Unknown action - log and halt.
+             */
+            DPRINT1("[arm64][HAL] HalReturnToFirmware: unknown action %d\n", Action);
+            DbgBreakPoint();
+            __asm__ __volatile__("dsb sy; isb" ::: "memory");
+            for (;;)
+            {
+                __asm__ __volatile__("wfi");
+            }
+            break;
+    }
+
+    /* Should never reach here */
+    for (;;)
+    {
+        __asm__ __volatile__("wfi");
+    }
+}
+
+VOID
+NTAPI
+HalSetDisplayParameters(
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    UNREFERENCED_PARAMETER(Width);
+    UNREFERENCED_PARAMETER(Height);
+    UNIMPLEMENTED_STUB();
+}
+
+/*
+ * HalSetBusData - Write PCI configuration space on ARM64
+ *
+ * This function writes data to PCI configuration space. On ARM64, all PCI
+ * configuration access is performed through ECAM (Enhanced Configuration
+ * Access Mechanism) as there is no legacy CF8/CFC port mechanism.
+ *
+ * Parameters:
+ *   BusDataType - Type of bus data (must be PCIConfiguration for PCI)
+ *   BusNumber   - PCI bus number (0-255)
+ *   SlotNumber  - Encoded device and function number (PCI_SLOT_NUMBER)
+ *   Buffer      - Buffer containing the configuration data to write
+ *   Length      - Number of bytes to write
+ *
+ * Returns:
+ *   Number of bytes successfully written, or 0 on failure.
+ *
+ * ECAM Address Calculation:
+ *   Config Address = ECAM_BASE + (Bus << 20) + (Device << 15) + (Function << 12) + Register
+ *
+ * Note:
+ *   Writing to PCI configuration space should be done with care. Improper
+ *   writes can disable the device or cause system instability.
+ */
+ULONG
+NTAPI
+HalSetBusData(
+    _In_ BUS_DATA_TYPE BusDataType,
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Length)
+{
+    /* HalSetBusData writes starting at offset 0 */
+    return HalSetBusDataByOffset(BusDataType, BusNumber, SlotNumber, Buffer, 0, Length);
+}
+
+/*
+ * HalSetBusDataByOffset - Write PCI configuration space at specified offset
+ *
+ * This function writes data to PCI configuration space starting at a specific
+ * offset. On ARM64, ECAM provides access to the full 4KB PCIe extended
+ * configuration space (not just the 256-byte legacy space).
+ *
+ * Parameters:
+ *   BusDataType - Type of bus data (must be PCIConfiguration for PCI)
+ *   BusNumber   - PCI bus number (0-255)
+ *   SlotNumber  - Encoded device and function number (PCI_SLOT_NUMBER)
+ *   Buffer      - Buffer containing the configuration data to write
+ *   Offset      - Byte offset within configuration space (0-4095)
+ *   Length      - Number of bytes to write
+ *
+ * Returns:
+ *   Number of bytes successfully written, or 0 on failure.
+ *
+ * Notes:
+ *   - ARM64 memory model requires explicit barriers for MMIO ordering.
+ *     The ECAM access functions use WRITE_REGISTER_xxx which includes
+ *     the necessary memory barriers.
+ *   - The full 4KB PCIe extended configuration space is accessible.
+ *   - Writes to read-only registers are silently ignored by hardware.
+ */
+ULONG
+NTAPI
+HalSetBusDataByOffset(
+    _In_ BUS_DATA_TYPE BusDataType,
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length)
+{
+    PCI_SLOT_NUMBER PciSlot;
+
+    /* Only PCIConfiguration bus data type is supported */
+    if (BusDataType != PCIConfiguration)
+    {
+        DPRINT1("[arm64][HAL] HalSetBusDataByOffset: unsupported BusDataType %u\n",
+                BusDataType);
+        return 0;
+    }
+
+    /* Validate parameters */
+    if (Buffer == NULL || Length == 0)
+    {
+        return 0;
+    }
+
+    /* Validate bus number (0-255) */
+    if (BusNumber > 0xFF)
+    {
+        DPRINT1("[arm64][HAL] HalSetBusDataByOffset: invalid bus %lu\n", BusNumber);
+        return 0;
+    }
+
+    /* Validate offset (0-4095 for PCIe extended config space) */
+    if (Offset >= 0x1000)
+    {
+        DPRINT1("[arm64][HAL] HalSetBusDataByOffset: invalid offset 0x%lx\n", Offset);
+        return 0;
+    }
+
+    /* Clamp length to not exceed config space boundary */
+    if ((Offset + Length) > 0x1000)
+    {
+        Length = 0x1000 - Offset;
+    }
+
+    /* Convert SlotNumber to PCI_SLOT_NUMBER union */
+    PciSlot.u.AsULONG = SlotNumber;
+
+    /*
+     * Use the firmware-published memory-mapped config-space backend.
+     * Prefer MCFG when present, otherwise use ACPI root-bridge _CBA.
+     */
+    if (HalpArm64AccessPciConfigSpace(TRUE,                  /* Write */
+                                      HALP_ACPI_SEGMENT_ANY, /* Use any segment */
+                                      BusNumber,
+                                      PciSlot,
+                                      Buffer,
+                                      Offset,
+                                      Length))
+    {
+        return Length;
+    }
+
+    /* ECAM access failed */
+    DPRINT1("[arm64][HAL] HalSetBusDataByOffset: ECAM write failed bus=%lu dev=%u func=%u offset=0x%lx\n",
+            BusNumber, PciSlot.u.bits.DeviceNumber, PciSlot.u.bits.FunctionNumber, Offset);
+    return 0;
+}
+
+VOID
+NTAPI
+KeFlushWriteBuffer(VOID)
+{
+    __asm__ __volatile__("dsb sy" ::: "memory");
+}
+
+LARGE_INTEGER
+NTAPI
+KeQueryPerformanceCounter(
+    _Out_opt_ PLARGE_INTEGER PerformanceFrequency)
+{
+    LARGE_INTEGER Counter = {0};
+    if (PerformanceFrequency)
+    {
+        PerformanceFrequency->QuadPart = (LONGLONG)HalpReadCntfrq();
+    }
+    Counter.QuadPart = (LONGLONG)HalpReadCntpct();
+    return Counter;
+}
+
+VOID
+NTAPI
+KeStallExecutionProcessor(
+    _In_ ULONG MicroSeconds)
+{
+    ULONGLONG Frequency = HalpReadCntfrq();
+    ULONGLONG Start = HalpReadCntpct();
+    ULONGLONG Ticks;
+
+    if (Frequency == 0)
+        return;
+
+    Ticks = (Frequency / 1000000ULL) * (ULONGLONG)MicroSeconds;
+    while ((HalpReadCntpct() - Start) < Ticks)
+    {
+        __asm__ __volatile__("yield");
+    }
+}
+
+/*
+ * ============================================================================
+ * MSI/MSI-X Support API
+ * ============================================================================
+ *
+ * These functions provide the HAL API for MSI (Message Signaled Interrupts)
+ * allocation and management, using the GICv3 ITS for interrupt translation.
+ *
+ * Following Windows 11 ARM64 patterns for PCI MSI integration.
+ */
+
+/*
+ * External declarations for ITS functions (defined in gic_its.c)
+ */
+NTSTATUS
+HalpGicItsAllocateMsi(
+    _In_ ULONG DeviceId,
+    _In_ ULONG EventId,
+    _In_ ULONG TargetCpu,
+    _Out_ PULONG Lpi,
+    _Out_ PPHYSICAL_ADDRESS MsiAddress,
+    _Out_ PULONG MsiData);
+
+NTSTATUS
+HalpGicItsFreeMsi(
+    _In_ ULONG DeviceId,
+    _In_ ULONG EventId);
+
+NTSTATUS
+HalpGicItsSetMsiAffinity(
+    _In_ ULONG Lpi,
+    _In_ ULONG TargetCpu);
+
+VOID
+HalpGicItsDisableLpi(
+    _In_ ULONG Lpi);
+
+/*
+ * HalpAllocateMsiInterrupt - Allocate MSI for a PCI device
+ *
+ * This is the main HAL API for PCI drivers to allocate MSI/MSI-X interrupts.
+ * It uses the ITS to:
+ * 1. Create/lookup the device in the ITS device table
+ * 2. Allocate LPIs from the global pool
+ * 3. Map the event to the LPI via MAPTI command
+ * 4. Return the MSI address (GITS_TRANSLATER) and data (EventID)
+ *
+ * Parameters:
+ *   BusNumber   - PCI bus number
+ *   SlotNumber  - PCI slot/device number
+ *   EventId     - MSI/MSI-X vector index (0 for MSI, 0-N for MSI-X)
+ *   TargetCpu   - CPU to route the interrupt to
+ *   MsiAddress  - Receives the address to program in PCI MSI capability
+ *   MsiData     - Receives the data to program in PCI MSI capability
+ *   Vector      - Receives the allocated system vector (LPI INTID)
+ *
+ * Returns:
+ *   STATUS_SUCCESS on success, error code on failure.
+ */
+NTSTATUS
+NTAPI
+HalpAllocateMsiInterrupt(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _In_ ULONG EventId,
+    _In_ ULONG TargetCpu,
+    _Out_ PPHYSICAL_ADDRESS MsiAddress,
+    _Out_ PULONG MsiData,
+    _Out_ PULONG Vector)
+{
+    PCI_SLOT_NUMBER PciSlot;
+    ULONG DeviceId;
+    ULONG Lpi;
+    NTSTATUS Status;
+
+    if (!MsiAddress || !MsiData || !Vector)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Check if ITS is available */
+    if (!HalpGicItsPresent || HalpGicItsNodeCount == 0)
+    {
+        /* Fall back to GICv2m MSI frame if available */
+        if (HalpGicMsiPresent)
+        {
+            /* Use SPI-based MSI via GICv2m frame */
+            MsiAddress->QuadPart = HalpGicMsiFrameBase + HAL_ARM64_GICV2M_SETSPI;
+            *MsiData = HalpGicMsiSpiBase + (EventId % HalpGicMsiSpiCount);
+            *Vector = *MsiData;
+            return STATUS_SUCCESS;
+        }
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    /* Calculate DeviceID from BDF (Bus:Device:Function) */
+    PciSlot.u.AsULONG = SlotNumber;
+    DeviceId = ((BusNumber & 0xFF) << 8) |
+               ((PciSlot.u.bits.DeviceNumber & 0x1F) << 3) |
+               (PciSlot.u.bits.FunctionNumber & 0x07);
+
+    /* Allocate MSI via ITS */
+    Status = HalpGicItsAllocateMsi(DeviceId, EventId, TargetCpu,
+                                    &Lpi, MsiAddress, MsiData);
+    if (NT_SUCCESS(Status))
+    {
+        *Vector = Lpi;
+        DPRINT("[arm64][MSI] Allocated MSI: Bus=%lu Dev=%u Func=%u Event=%lu -> LPI=%lu\n",
+               BusNumber, PciSlot.u.bits.DeviceNumber, PciSlot.u.bits.FunctionNumber,
+               EventId, Lpi);
+    }
+    else
+    {
+        DPRINT1("[arm64][MSI] Failed to allocate MSI: Bus=%lu Dev=%u Func=%u Event=%lu Status=0x%lx\n",
+                BusNumber, PciSlot.u.bits.DeviceNumber, PciSlot.u.bits.FunctionNumber,
+                EventId, Status);
+    }
+
+    return Status;
+}
+
+/*
+ * HalpFreeMsiInterrupt - Free a previously allocated MSI
+ *
+ * Frees an MSI that was allocated by HalpAllocateMsiInterrupt.
+ *
+ * Parameters:
+ *   BusNumber  - PCI bus number
+ *   SlotNumber - PCI slot/device number
+ *   EventId    - MSI/MSI-X vector index that was allocated
+ *
+ * Returns:
+ *   STATUS_SUCCESS on success, error code on failure.
+ */
+NTSTATUS
+NTAPI
+HalpFreeMsiInterrupt(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _In_ ULONG EventId)
+{
+    PCI_SLOT_NUMBER PciSlot;
+    ULONG DeviceId;
+
+    if (!HalpGicItsPresent || HalpGicItsNodeCount == 0)
+        return STATUS_DEVICE_NOT_READY;
+
+    /* Calculate DeviceID from BDF */
+    PciSlot.u.AsULONG = SlotNumber;
+    DeviceId = ((BusNumber & 0xFF) << 8) |
+               ((PciSlot.u.bits.DeviceNumber & 0x1F) << 3) |
+               (PciSlot.u.bits.FunctionNumber & 0x07);
+
+    return HalpGicItsFreeMsi(DeviceId, EventId);
+}
+
+/*
+ * HalpSetMsiInterruptAffinity - Change MSI interrupt affinity
+ *
+ * Changes the target CPU for an MSI interrupt. This requires sending
+ * ITS commands to update the collection mapping.
+ *
+ * Parameters:
+ *   Vector    - System vector (LPI INTID) from HalpAllocateMsiInterrupt
+ *   TargetCpu - New target CPU for the interrupt
+ *
+ * Returns:
+ *   STATUS_SUCCESS on success, error code on failure.
+ */
+NTSTATUS
+NTAPI
+HalpSetMsiInterruptAffinity(
+    _In_ ULONG Vector,
+    _In_ ULONG TargetCpu)
+{
+    if (!HalpGicItsPresent || HalpGicItsNodeCount == 0)
+        return STATUS_DEVICE_NOT_READY;
+
+    /* Validate vector is in LPI range */
+    if (Vector < HAL_ARM64_LPI_BASE)
+        return STATUS_INVALID_PARAMETER;
+
+    return HalpGicItsSetMsiAffinity(Vector, TargetCpu);
+}
+
+/*
+ * HalpEnableMsiInterrupt - Enable an MSI interrupt
+ *
+ * Enables an LPI in the PROPBASE table, making it deliverable.
+ *
+ * Parameters:
+ *   Vector - System vector (LPI INTID)
+ */
+VOID
+NTAPI
+HalpEnableMsiInterrupt(
+    _In_ ULONG Vector)
+{
+    if (Vector >= HAL_ARM64_LPI_BASE)
+    {
+        HalpGicItsEnableLpi(Vector);
+    }
+}
+
+/*
+ * HalpDisableMsiInterrupt - Disable an MSI interrupt
+ *
+ * Disables an LPI in the PROPBASE table, preventing delivery.
+ *
+ * Parameters:
+ *   Vector - System vector (LPI INTID)
+ */
+VOID
+NTAPI
+HalpDisableMsiInterrupt(
+    _In_ ULONG Vector)
+{
+    if (Vector >= HAL_ARM64_LPI_BASE)
+    {
+        HalpGicItsDisableLpi(Vector);
+    }
+}
+
+/*
+ * ============================================================================
+ * GICv4 Virtualization API for Windows 11 ARM64 / Hyper-V Compatibility
+ * ============================================================================
+ *
+ * These APIs provide the HAL-level interface for GICv4 virtual interrupt
+ * support, enabling Hyper-V-style virtual machine interrupt injection.
+ *
+ * The GICv4 virtualization features allow:
+ * - Virtual LPI (VLPI) support for per-vCPU interrupts
+ * - Direct injection of virtual interrupts without hypervisor intervention
+ * - Doorbell interrupts for vPE scheduling notifications
+ *
+ * These APIs are designed to integrate with Windows 11 ARM64's hypervisor
+ * and virtual machine monitor subsystems.
+ */
+
+/*
+ * HalpRegisterVirtualProcessor - Register a vPE for a virtual processor
+ *
+ * Allocates and initializes a GICv4 virtual Processing Element (vPE)
+ * for use by a virtual machine. Each vPE can receive VLPIs directly
+ * without hypervisor intervention when scheduled on a CPU.
+ *
+ * Parameters:
+ *   VmId     - Virtual Machine identifier
+ *   VpIndex  - Virtual Processor index within the VM (0-based)
+ *   VpeId    - Receives the allocated vPE ID
+ *
+ * Returns:
+ *   STATUS_SUCCESS - vPE allocated successfully
+ *   STATUS_NOT_SUPPORTED - GICv4 VLPIs not supported on this hardware
+ *   STATUS_INSUFFICIENT_RESOURCES - No vPE IDs or memory available
+ */
+NTSTATUS
+NTAPI
+HalpRegisterVirtualProcessor(
+    _In_ ULONG VmId,
+    _In_ ULONG VpIndex,
+    _Out_ PULONG VpeId)
+{
+    PHALP_GIC_VPE Vpe = NULL;
+    NTSTATUS Status;
+
+    if (!VpeId)
+        return STATUS_INVALID_PARAMETER;
+
+    *VpeId = 0;
+
+    /* Check if GICv4 VLPI support is available */
+    if (!HalpGicHasVlpiSupport())
+    {
+        DPRINT("[arm64][HAL] GICv4 VLPI support not available\n");
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    /* Allocate a vPE for this virtual processor */
+    Status = HalpGicItsAllocateVpe(VmId, VpIndex, &Vpe);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("[arm64][HAL] Failed to allocate vPE for VM %lu VP %lu: 0x%lx\n",
+                VmId, VpIndex, Status);
+        return Status;
+    }
+
+    *VpeId = HalpGicItsGetVpeId(Vpe);
+
+    DPRINT("[arm64][HAL] Registered vPE %lu for VM %lu VP %lu\n",
+           *VpeId, VmId, VpIndex);
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * HalpUnregisterVirtualProcessor - Unregister a vPE
+ *
+ * Frees a previously registered vPE and all associated resources.
+ * The vPE must not be currently scheduled on any CPU.
+ *
+ * Parameters:
+ *   VpeId - vPE ID returned from HalpRegisterVirtualProcessor
+ *
+ * Returns:
+ *   STATUS_SUCCESS - vPE freed successfully
+ *   STATUS_INVALID_PARAMETER - Invalid vPE ID
+ */
+NTSTATUS
+NTAPI
+HalpUnregisterVirtualProcessor(
+    _In_ ULONG VpeId)
+{
+    PHALP_GIC_VPE Vpe;
+
+    if (VpeId >= HalpGicVpeTableSize)
+        return STATUS_INVALID_PARAMETER;
+
+    Vpe = HalpGicVpeTable[VpeId];
+    if (!Vpe)
+        return STATUS_INVALID_PARAMETER;
+
+    DPRINT("[arm64][HAL] Unregistering vPE %lu\n", VpeId);
+
+    HalpGicItsFreeVpe(Vpe);
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * HalpInjectVirtualInterrupt - Inject a virtual interrupt to a vPE
+ *
+ * Maps a virtual interrupt (VLPI) to a vPE. The interrupt will be
+ * delivered directly to the vPE when it is scheduled on a CPU.
+ *
+ * For MSI-based device interrupts, use HalpMapVirtualDeviceInterrupt
+ * instead to set up the full device-to-vPE mapping.
+ *
+ * Parameters:
+ *   VpeId       - Target vPE ID
+ *   VirtualLpi  - Virtual interrupt ID within the VM
+ *
+ * Returns:
+ *   STATUS_SUCCESS - Interrupt mapped successfully
+ *   STATUS_NOT_SUPPORTED - GICv4 VLPIs not supported
+ *   STATUS_INVALID_PARAMETER - Invalid parameters
+ */
+NTSTATUS
+NTAPI
+HalpInjectVirtualInterrupt(
+    _In_ ULONG VpeId,
+    _In_ ULONG VirtualLpi)
+{
+    UNREFERENCED_PARAMETER(VpeId);
+    UNREFERENCED_PARAMETER(VirtualLpi);
+
+    /*
+     * Direct interrupt injection is handled through the GICv4 VLPI mechanism.
+     * For device interrupts, use HalpMapVirtualDeviceInterrupt to create
+     * the VMAPTI mapping.
+     *
+     * For software-generated virtual interrupts, we would need to:
+     * 1. Write to the vPE's Virtual Pending Table (VPT) directly
+     * 2. Issue appropriate doorbell if vPE is not resident
+     *
+     * This is a placeholder for future Hyper-V integration.
+     */
+    if (!HalpGicHasVlpiSupport())
+        return STATUS_NOT_SUPPORTED;
+
+    DPRINT("[arm64][HAL] HalpInjectVirtualInterrupt: vPE=%lu VLPI=%lu (stub)\n",
+           VpeId, VirtualLpi);
+
+    return STATUS_SUCCESS;
+}
+
+/*
+ * HalpScheduleVirtualProcessor - Schedule a vPE on a physical CPU
+ *
+ * Makes a vPE resident on the specified CPU by programming GICR_VPENDBASER.
+ * Once scheduled, VLPIs for this vPE will be delivered directly to the CPU.
+ *
+ * Parameters:
+ *   VpeId     - vPE ID to schedule
+ *   TargetCpu - Physical CPU to schedule the vPE on
+ *
+ * Returns:
+ *   STATUS_SUCCESS - vPE scheduled successfully
+ *   STATUS_INVALID_PARAMETER - Invalid vPE ID or CPU
+ *   STATUS_NOT_SUPPORTED - GICv4 not supported
+ */
+NTSTATUS
+NTAPI
+HalpScheduleVirtualProcessor(
+    _In_ ULONG VpeId,
+    _In_ ULONG TargetCpu)
+{
+    PHALP_GIC_VPE Vpe;
+
+    if (!HalpGicHasVlpiSupport())
+        return STATUS_NOT_SUPPORTED;
+
+    if (VpeId >= HalpGicVpeTableSize)
+        return STATUS_INVALID_PARAMETER;
+
+    Vpe = HalpGicVpeTable[VpeId];
+    if (!Vpe)
+        return STATUS_INVALID_PARAMETER;
+
+    return HalpGicItsScheduleVpe(Vpe, TargetCpu);
+}
+
+/*
+ * HalpDescheduleVirtualProcessor - Deschedule a vPE from its current CPU
+ *
+ * Makes a vPE non-resident. A doorbell interrupt will be generated
+ * if there are pending VLPIs for the vPE.
+ *
+ * Parameters:
+ *   VpeId - vPE ID to deschedule
+ *
+ * Returns:
+ *   STATUS_SUCCESS - vPE descheduled successfully
+ *   STATUS_INVALID_PARAMETER - Invalid vPE ID
+ */
+NTSTATUS
+NTAPI
+HalpDescheduleVirtualProcessor(
+    _In_ ULONG VpeId)
+{
+    PHALP_GIC_VPE Vpe;
+
+    if (!HalpGicHasVlpiSupport())
+        return STATUS_NOT_SUPPORTED;
+
+    if (VpeId >= HalpGicVpeTableSize)
+        return STATUS_INVALID_PARAMETER;
+
+    Vpe = HalpGicVpeTable[VpeId];
+    if (!Vpe)
+        return STATUS_INVALID_PARAMETER;
+
+    return HalpGicItsDescheduleVpe(Vpe);
+}
+
+/*
+ * HalpMapVirtualDeviceInterrupt - Map a device interrupt to a vPE
+ *
+ * Creates a VMAPTI mapping that routes a device's MSI to a vPE.
+ * When the device triggers the interrupt, it will be delivered
+ * directly to the vPE without hypervisor intervention.
+ *
+ * Parameters:
+ *   VpeId       - Target vPE ID
+ *   DeviceId    - PCI device ID (requester ID)
+ *   EventId     - Event ID within the device (MSI index)
+ *   VirtualIntId - Virtual interrupt ID within the VM
+ *
+ * Returns:
+ *   STATUS_SUCCESS - Mapping created successfully
+ *   STATUS_NOT_SUPPORTED - GICv4 VLPIs not supported
+ *   STATUS_INSUFFICIENT_RESOURCES - No resources available
+ */
+NTSTATUS
+NTAPI
+HalpMapVirtualDeviceInterrupt(
+    _In_ ULONG VpeId,
+    _In_ ULONG DeviceId,
+    _In_ ULONG EventId,
+    _In_ ULONG VirtualIntId)
+{
+    PHALP_GIC_VPE Vpe;
+
+    if (!HalpGicHasVlpiSupport())
+        return STATUS_NOT_SUPPORTED;
+
+    if (VpeId >= HalpGicVpeTableSize)
+        return STATUS_INVALID_PARAMETER;
+
+    Vpe = HalpGicVpeTable[VpeId];
+    if (!Vpe)
+        return STATUS_INVALID_PARAMETER;
+
+    return HalpGicItsMapVlpi(Vpe, DeviceId, EventId, VirtualIntId, TRUE);
+}
+
+/*
+ * HalpUnmapVirtualDeviceInterrupt - Unmap a device interrupt from a vPE
+ *
+ * Removes a VMAPTI mapping, stopping device interrupts from being
+ * delivered to the vPE.
+ *
+ * Parameters:
+ *   VpeId    - Target vPE ID
+ *   DeviceId - PCI device ID (requester ID)
+ *   EventId  - Event ID within the device (MSI index)
+ *
+ * Returns:
+ *   STATUS_SUCCESS - Mapping removed successfully
+ *   STATUS_NOT_SUPPORTED - GICv4 VLPIs not supported
+ */
+NTSTATUS
+NTAPI
+HalpUnmapVirtualDeviceInterrupt(
+    _In_ ULONG VpeId,
+    _In_ ULONG DeviceId,
+    _In_ ULONG EventId)
+{
+    PHALP_GIC_VPE Vpe;
+
+    if (!HalpGicHasVlpiSupport())
+        return STATUS_NOT_SUPPORTED;
+
+    if (VpeId >= HalpGicVpeTableSize)
+        return STATUS_INVALID_PARAMETER;
+
+    Vpe = HalpGicVpeTable[VpeId];
+    if (!Vpe)
+        return STATUS_INVALID_PARAMETER;
+
+    return HalpGicItsUnmapVlpi(Vpe, DeviceId, EventId);
+}
+
+/*
+ * HalpQueryGicCapabilities - Query GIC version and capabilities
+ *
+ * Returns information about the GIC hardware version and supported
+ * features, including GICv3.1/v4 capabilities.
+ *
+ * Parameters:
+ *   Architecture     - Receives GIC architecture version (3 or 4)
+ *   HasVlpis         - Receives TRUE if VLPIs are supported
+ *   HasDirectLpi     - Receives TRUE if direct LPI injection is supported
+ *   HasExtendedSpi   - Receives TRUE if extended SPI range is supported
+ *   MaxVpeid         - Receives maximum vPE ID (0 if VLPIs not supported)
+ *
+ * Returns:
+ *   STATUS_SUCCESS
+ */
+NTSTATUS
+NTAPI
+HalpQueryGicCapabilities(
+    _Out_opt_ PULONG Architecture,
+    _Out_opt_ PBOOLEAN HasVlpis,
+    _Out_opt_ PBOOLEAN HasDirectLpi,
+    _Out_opt_ PBOOLEAN HasExtendedSpi,
+    _Out_opt_ PULONG MaxVpeid)
+{
+    /* Ensure version detection has been performed */
+    if (!HalpGicVersionInfo.Initialized)
+        HalpGicDetectVersion();
+
+    if (Architecture)
+        *Architecture = HalpGicVersionInfo.Architecture;
+
+    if (HasVlpis)
+        *HasVlpis = HalpGicHasVlpis;
+
+    if (HasDirectLpi)
+        *HasDirectLpi = HalpGicHasDirectLpi;
+
+    if (HasExtendedSpi)
+        *HasExtendedSpi = HalpGicVersionInfo.HasExtendedSpiRange;
+
+    if (MaxVpeid)
+        *MaxVpeid = HalpGicVersionInfo.MaxVpeid;
+
+    return STATUS_SUCCESS;
+}

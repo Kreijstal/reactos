@@ -1,0 +1,92 @@
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+STRINGTABLE
+BEGIN
+    IDS_HLP_ADD "Adds a configuration entry to a table.\n"
+    IDS_HLP_ADD_PROFILE "Adds a WLAN profile to specified interface on the system.\n"
+    IDS_HLP_ADD_PROFILE_EX "\nUsage: %1!s! [filename=]<string> [[interface=]<string>] [[user=]all|current]\n\n\
+Parameters:\n\n\
+    Tag             Value\n\
+    filename      - Name of the XML file containing the profile data.\n\
+    interface     - Name of the interface on which the profile is to be added.\n\
+    user          - Specifies whether the profile is applied to all users\n\
+                    or the current user. Default is all.\n\n\
+Remarks:\n\n\
+    If no interface is given, the profile is added on all wireless\n\
+    interfaces. A profile whose connectionMode is auto is connected to\n\
+    automatically whenever its network is in range.\n\n\
+Examples:\n\n\
+    %1!s! filename=""profile1.xml"" interface=""Wireless Network Connection""\n\
+    %1!s! filename=""profile2.xml""\n"
+
+    IDS_HLP_DELETE "Deletes a configuration entry from a table.\n"
+    IDS_HLP_DELETE_PROFILE "Deletes a WLAN profile from one or multiple interfaces.\n"
+    IDS_HLP_DELETE_PROFILE_EX "\nUsage: %1!s! [name=]<string> [[interface=]<string>]\n\n\
+Parameters:\n\n\
+    Tag             Value\n\
+    name          - Name of the profile to be deleted.\n\
+    interface     - Name of the interface from which the profile is deleted.\n\n\
+Remarks:\n\n\
+    If no interface is given, the profile is deleted from every interface\n\
+    that has it.\n\n\
+Examples:\n\n\
+    %1!s! name=""Profile 1"" interface=""Wireless Network Connection""\n"
+
+    IDS_HLP_SHOW "Displays information.\n"
+    IDS_HLP_SHOW_INTERFACES "Shows a list of the wireless LAN interfaces on the system.\n"
+    IDS_HLP_SHOW_INTERFACES_EX "\nUsage: %1!s!\n\n\
+Remarks:\n\n\
+    Shows the state and the current connection of every wireless LAN\n\
+    interface on the system.\n"
+    IDS_HLP_SHOW_PROFILES "Shows a list of profiles configured on the system.\n"
+    IDS_HLP_SHOW_PROFILES_EX "\nUsage: %1!s! [[name=]<string>] [[interface=]<string>]\n\n\
+Parameters:\n\n\
+    Tag             Value\n\
+    name          - Name of the profile to be displayed.\n\
+    interface     - Name of the interface whose profiles are displayed.\n\n\
+Remarks:\n\n\
+    Without a name, lists the profiles of every interface in the order\n\
+    they are tried. With a name, shows the settings of that profile.\n\
+    The security key is never shown.\n"
+
+    IDS_HLP_CONNECT "Connects to a wireless network.\n"
+    IDS_HLP_CONNECT_EX "\nUsage: %1!s! [name=]<string> [[ssid=]<string>] [[interface=]<string>]\n\n\
+Parameters:\n\n\
+    Tag             Value\n\
+    name          - Name of the profile to be used in connection attempt.\n\
+    ssid          - SSID of the wireless network.\n\
+    interface     - Name of the interface from which the connection is attempted.\n\n\
+Remarks:\n\n\
+    The interface is needed when the system has more than one wireless\n\
+    interface.\n\n\
+Examples:\n\n\
+    %1!s! name=""Profile 1"" interface=""Wireless Network Connection""\n"
+
+    IDS_HLP_DISCONNECT "Disconnects from a wireless network.\n"
+    IDS_HLP_DISCONNECT_EX "\nUsage: %1!s! [[interface=]<string>]\n\n\
+Parameters:\n\n\
+    Tag             Value\n\
+    interface     - Name of the interface to be disconnected.\n\n\
+Remarks:\n\n\
+    The interface is needed when the system has more than one wireless\n\
+    interface.\n"
+
+    IDS_NO_SERVICE "The Wireless AutoConfig Service (wlansvc) is not running.\n"
+    IDS_NO_INTERFACE "There is no wireless interface on the system.\n"
+    IDS_INTERFACE_NOT_FOUND "There is no such wireless interface on the system.\n"
+    IDS_MULTIPLE_INTERFACES "There are multiple wireless interfaces on the system. Please specify the interface name.\n"
+    IDS_PROFILE_ADDED "Profile %1!s! is added on interface %2!s!.\n"
+    IDS_PROFILE_UPDATED "Profile %1!s! is updated on interface %2!s!.\n"
+    IDS_PROFILE_ADD_FAILED "Profile %1!s! could not be added on interface %2!s!: %3!s!\n"
+    IDS_PROFILE_DELETED "Profile ""%1!s!"" is deleted from interface ""%2!s!"".\n"
+    IDS_PROFILE_NOT_FOUND "Profile ""%1!s!"" is not found on any interface.\n"
+    IDS_PROFILE_NOT_FOUND_ON "Profile ""%1!s!"" is not found on interface ""%2!s!"".\n"
+    IDS_CONNECT_DONE "Connection request was completed successfully.\n"
+    IDS_CONNECT_FAILED "The connection request on interface ""%1!s!"" failed: %2!s!\n"
+    IDS_DISCONNECT_DONE "Disconnection request was completed successfully for interface ""%1!s!"".\n"
+    IDS_FILE_ERROR "The profile file %1!s! could not be read: %2!s!\n"
+    IDS_INTERFACE_COUNT_ONE "\nThere is 1 interface on the system:\n\n"
+    IDS_INTERFACE_COUNT "\nThere are %1!lu! interfaces on the system:\n\n"
+    IDS_PROFILES_HEADER "\nProfiles on interface %1!s!:\n\n"
+    IDS_PROFILE_DETAIL_HEADER "\nProfile %1!s! on interface %2!s!:\n"
+END

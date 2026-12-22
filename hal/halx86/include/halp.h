@@ -1,0 +1,833 @@
+/*
+ *
+ */
+
+#pragma once
+
+#ifdef CONFIG_SMP
+#define HAL_BUILD_TYPE (DBG ? PRCB_BUILD_DEBUG : 0)
+#else
+#define HAL_BUILD_TYPE ((DBG ? PRCB_BUILD_DEBUG : 0) | PRCB_BUILD_UNIPROCESSOR)
+#endif
+
+/* Don't include this in freeloader */
+#ifndef _BLDR_
+extern KIRQL HalpIrqlSynchLevel;
+
+#undef SYNCH_LEVEL
+#define SYNCH_LEVEL HalpIrqlSynchLevel
+#endif
+
+typedef struct _HAL_BIOS_FRAME
+{
+    ULONG SegSs;
+    ULONG Esp;
+    ULONG EFlags;
+    ULONG SegCs;
+    ULONG Eip;
+    PKTRAP_FRAME TrapFrame;
+    ULONG CsLimit;
+    ULONG CsBase;
+    ULONG CsFlags;
+    ULONG SsLimit;
+    ULONG SsBase;
+    ULONG SsFlags;
+    ULONG Prefix;
+} HAL_BIOS_FRAME, *PHAL_BIOS_FRAME;
+
+typedef
+VOID
+(__cdecl *PHAL_SW_INTERRUPT_HANDLER)(
+    VOID
+);
+
+typedef
+VOID
+(FASTCALL *PHAL_SW_INTERRUPT_HANDLER_2ND_ENTRY)(
+    IN PKTRAP_FRAME TrapFrame
+);
+
+#define HAL_APC_REQUEST         0
+#define HAL_DPC_REQUEST         1
+
+/* HAL profiling offsets in KeGetPcr()->HalReserved[] */
+#define HAL_PROFILING_INTERVAL      0
+#define HAL_PROFILING_MULTIPLIER    1
+#define HAL_PROFILING_ACTIVE        2
+
+/* Usage flags */
+#define IDT_REGISTERED          0x01
+#define IDT_LATCHED             0x02
+#define IDT_READ_ONLY           0x04
+#define IDT_INTERNAL            0x11
+#define IDT_DEVICE              0x21
+
+#ifdef _M_AMD64
+#define HALP_LOW_STUB_SIZE_IN_PAGES 5
+#else
+#define HALP_LOW_STUB_SIZE_IN_PAGES 3
+#endif
+
+FORCEINLINE
+UCHAR
+BCD_INT(
+    _In_ UCHAR Bcd)
+{
+    return ((Bcd & 0xF0) >> 4) * 10 + (Bcd & 0x0F);
+}
+
+FORCEINLINE
+UCHAR
+INT_BCD(
+    _In_ CSHORT Int)
+{
+    return ((Int / 10) << 4) + (Int % 10);
+}
+
+typedef
+BOOLEAN
+(NTAPI *PHAL_DISMISS_INTERRUPT)(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrqGeneric(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrq15(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrq13(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrq07(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrqLevel(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrq15Level(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrq13Level(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrq07Level(
+    IN KIRQL Irql,
+    IN ULONG Irq,
+    OUT PKIRQL OldIrql
+);
+
+VOID
+__cdecl
+HalpHardwareInterruptLevel(
+    VOID
+);
+
+//
+// Hack Flags
+//
+#define HALP_REVISION_FROM_HACK_FLAGS(x)    ((x) >> 24)
+#define HALP_REVISION_HACK_FLAGS(x)         ((x) >> 12)
+#define HALP_HACK_FLAGS(x)                  ((x) & 0xFFF)
+
+//
+// Feature flags
+//
+#define HALP_CARD_FEATURE_FULL_DECODE   0x0001
+
+//
+// Match Flags
+//
+#define HALP_CHECK_CARD_REVISION_ID     0x10000
+#define HALP_CHECK_CARD_SUBVENDOR_ID    0x20000
+#define HALP_CHECK_CARD_SUBSYSTEM_ID    0x40000
+
+//
+// Mm PTE/PDE to Hal PTE/PDE
+//
+#define HalAddressToPde(x) (PHARDWARE_PTE)MiAddressToPde(x)
+#define HalAddressToPte(x) (PHARDWARE_PTE)MiAddressToPte(x)
+
+typedef struct _IDTUsageFlags
+{
+    UCHAR Flags;
+} IDTUsageFlags;
+
+typedef struct
+{
+    KIRQL Irql;
+    UCHAR BusReleativeVector;
+} IDTUsage;
+
+typedef struct _HalAddressUsage
+{
+    struct _HalAddressUsage *Next;
+    CM_RESOURCE_TYPE Type;
+    UCHAR Flags;
+    struct
+    {
+        ULONG Start;
+        ULONG Length;
+    } Element[];
+} ADDRESS_USAGE, *PADDRESS_USAGE;
+
+/* adapter.c */
+PADAPTER_OBJECT NTAPI HalpAllocateAdapterEx(ULONG NumberOfMapRegisters,BOOLEAN IsMaster, BOOLEAN Dma32BitAddresses);
+
+/* sysinfo.c */
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpRegisterVector(IN UCHAR Flags,
+                   IN ULONG BusVector,
+                   IN ULONG SystemVector,
+                   IN KIRQL Irql);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpEnableInterruptHandler(IN UCHAR Flags,
+                           IN ULONG BusVector,
+                           IN ULONG SystemVector,
+                           IN KIRQL Irql,
+                           IN PVOID Handler,
+                           IN KINTERRUPT_MODE Mode);
+
+/* pic.c */
+VOID NTAPI HalpInitializePICs(IN BOOLEAN EnableInterrupts);
+VOID __cdecl HalpApcInterrupt(VOID);
+VOID __cdecl HalpDispatchInterrupt(VOID);
+PHAL_SW_INTERRUPT_HANDLER __cdecl HalpDispatchInterrupt2(VOID);
+DECLSPEC_NORETURN VOID FASTCALL HalpApcInterrupt2ndEntry(IN PKTRAP_FRAME TrapFrame);
+DECLSPEC_NORETURN VOID FASTCALL HalpDispatchInterrupt2ndEntry(IN PKTRAP_FRAME TrapFrame);
+
+/* profil.c */
+extern BOOLEAN HalpProfilingStopped;
+
+BOOLEAN
+NTAPI
+HalpQueryProfileInterval(
+    _In_ KPROFILE_SOURCE ProfileSource,
+    _Out_ PULONG Interval);
+
+/* timer.c */
+CODE_SEG("INIT") VOID NTAPI HalpInitializeClock(VOID);
+VOID __cdecl HalpClockInterrupt(VOID);
+VOID __cdecl HalpClockIpi(VOID);
+VOID __cdecl HalpProfileInterrupt(VOID);
+
+typedef struct _HALP_ROLLOVER
+{
+    ULONG RollOver;
+    ULONG Increment;
+} HALP_ROLLOVER, *PHALP_ROLLOVER;
+
+VOID
+NTAPI
+HalpCalibrateStallExecution(VOID);
+
+/* pci.c */
+VOID HalpInitPciBus (VOID);
+
+/* dma.c */
+CODE_SEG("INIT") VOID HalpInitDma (VOID);
+
+/* Non-generic initialization */
+VOID HalpInitPhase0 (PLOADER_PARAMETER_BLOCK LoaderBlock);
+VOID HalpInitPhase1(VOID);
+
+VOID
+NTAPI
+HalpFlushTLB(VOID);
+
+//
+// KD Support
+//
+VOID
+NTAPI
+HalpCheckPowerButton(
+    VOID
+);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpRegisterKdSupportFunctions(
+    VOID
+);
+
+CODE_SEG("INIT")
+NTSTATUS
+NTAPI
+HalpSetupPciDeviceForDebugging(
+    IN PVOID LoaderBlock,
+    IN OUT PDEBUG_DEVICE_DESCRIPTOR PciDevice
+);
+
+CODE_SEG("INIT")
+NTSTATUS
+NTAPI
+HalpReleasePciDeviceForDebugging(
+    IN OUT PDEBUG_DEVICE_DESCRIPTOR PciDevice
+);
+
+ULONG
+NTAPI
+HalpGetPciDataByOffset(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _Out_writes_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length
+);
+
+ULONG
+NTAPI
+HalpSetPciDataByOffset(
+    _In_ ULONG BusNumber,
+    _In_ ULONG SlotNumber,
+    _In_reads_bytes_(Length) PVOID Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length
+);
+
+//
+// Memory routines
+//
+ULONG64
+NTAPI
+HalpAllocPhysicalMemory(
+    IN PLOADER_PARAMETER_BLOCK LoaderBlock,
+    IN ULONG64 MaxAddress,
+    IN PFN_NUMBER PageCount,
+    IN BOOLEAN Aligned
+);
+
+PVOID
+NTAPI
+HalpMapPhysicalMemory64Vista(
+    IN PHYSICAL_ADDRESS PhysicalAddress,
+    IN PFN_COUNT PageCount,
+    IN BOOLEAN FlushCurrentTLB
+);
+
+VOID
+NTAPI
+HalpUnmapVirtualAddressVista(
+    IN PVOID VirtualAddress,
+    IN PFN_COUNT NumberPages,
+    IN BOOLEAN FlushCurrentTLB
+);
+
+PVOID
+NTAPI
+HalpMapPhysicalMemory64(
+    IN PHYSICAL_ADDRESS PhysicalAddress,
+    IN PFN_COUNT PageCount
+);
+
+/* PCI DMA snoops the caches here, so the debugger context maps like any other range */
+#define HalpMapDebugMemory HalpMapPhysicalMemory64
+
+VOID
+NTAPI
+HalpUnmapVirtualAddress(
+    IN PVOID VirtualAddress,
+    IN PFN_COUNT NumberPages
+);
+
+/* sysinfo.c */
+NTSTATUS
+NTAPI
+HaliHandlePCIConfigSpaceAccess(
+    _In_ BOOLEAN IsRead,
+    _In_ ULONG Port,
+    _In_ ULONG Length,
+    _Inout_ PULONG Buffer
+);
+
+NTSTATUS
+NTAPI
+HaliQuerySystemInformation(
+    IN HAL_QUERY_INFORMATION_CLASS InformationClass,
+    IN ULONG BufferSize,
+    IN OUT PVOID Buffer,
+    OUT PULONG ReturnedLength
+);
+
+NTSTATUS
+NTAPI
+HaliSetSystemInformation(
+    IN HAL_SET_INFORMATION_CLASS InformationClass,
+    IN ULONG BufferSize,
+    IN OUT PVOID Buffer
+);
+
+//
+// Secondary Interrupt Controllers
+//
+
+/* GSIVs past every wired input that a secondary controller, such as a GPIO block, serves */
+#define HALP_SECONDARY_GSIV_BASE    1024
+#define HALP_SECONDARY_GSIV_COUNT   512
+
+#define HalpIsSecondaryGsiv(Gsiv) \
+    (((Gsiv) >= HALP_SECONDARY_GSIV_BASE) && ((Gsiv) - HALP_SECONDARY_GSIV_BASE < HALP_SECONDARY_GSIV_COUNT))
+
+/* The line a secondary GSIV is delivered through */
+typedef struct _HALP_PRIMARY_LINE
+{
+    USHORT Size;
+    USHORT Version;
+    ULONG PrimaryGsiv;
+    KIRQL PrimaryIrql;
+    GROUP_AFFINITY PrimaryAffinity;
+    KINTERRUPT_MODE InterruptMode;
+    KINTERRUPT_POLARITY Polarity;
+} HALP_PRIMARY_LINE, *PHALP_PRIMARY_LINE;
+
+typedef NTSTATUS (NTAPI *PHALP_SECONDARY_ENABLE)(_In_ PVOID Context, _In_ ULONG Gsiv, _In_ KINTERRUPT_MODE Mode, _In_ KINTERRUPT_POLARITY Polarity, _In_ PVOID ControllerContext);
+typedef NTSTATUS (NTAPI *PHALP_SECONDARY_DISABLE)(_In_ PVOID Context, _In_ ULONG Gsiv);
+typedef NTSTATUS (NTAPI *PHALP_SECONDARY_MASK)(_In_ PVOID Context, _In_ ULONG Flags, _In_ ULONG Gsiv);
+typedef NTSTATUS (NTAPI *PHALP_SECONDARY_QUERY_PRIMARY)(_In_ PVOID Context, _In_ ULONG Gsiv, _Out_ PHALP_PRIMARY_LINE PrimaryLine);
+
+#define HALP_SECONDARY_PROVIDER_VERSION 1
+
+/* What a secondary controller registers with HalRegisterSecondaryInterruptInterface */
+typedef struct _HALP_SECONDARY_PROVIDER
+{
+    USHORT Size;
+    USHORT Version;
+    PVOID Context;
+    ULONG GsivBase;
+    USHORT GsivSize;
+    PDRIVER_OBJECT DriverObject;
+    PHALP_SECONDARY_ENABLE EnableInterrupt;
+    PHALP_SECONDARY_DISABLE DisableInterrupt;
+    PHALP_SECONDARY_MASK MaskInterrupt;
+    PHALP_SECONDARY_MASK UnmaskInterrupt;
+    PHALP_SECONDARY_QUERY_PRIMARY QueryPrimaryInterrupt;
+    PVOID RequestInterrupt;
+    PVOID QueryLineInformation;
+} HALP_SECONDARY_PROVIDER, *PHALP_SECONDARY_PROVIDER;
+
+#define HALP_SECONDARY_INFORMATION_VERSION 1
+
+/* What HalSecondaryInterruptInformation returns to a secondary controller */
+typedef struct _HALP_SECONDARY_INFORMATION
+{
+    USHORT Version;
+    ULONG GsivRangeStart;
+    ULONG GsivRangeSize;
+    PVOID MaskInterrupt;
+    PVOID UnmaskInterrupt;
+    PVOID InvokeIsrForGsiv;
+    PVOID UnregisterInterface;
+    PVOID RequestInterrupt;
+} HALP_SECONDARY_INFORMATION, *PHALP_SECONDARY_INFORMATION;
+
+VOID
+NTAPI
+HalpInitializeSecondaryInterrupts(VOID);
+
+NTSTATUS
+NTAPI
+HalpQuerySecondaryInformation(
+    _Out_writes_bytes_(BufferSize) PVOID Buffer,
+    _In_ ULONG BufferSize,
+    _Out_ PULONG ReturnedLength);
+
+NTSTATUS
+NTAPI
+HalpRegisterSecondaryProvider(
+    _In_reads_bytes_(BufferSize) PVOID Buffer,
+    _In_ ULONG BufferSize);
+
+NTSTATUS
+NTAPI
+HalpEnableSecondaryLine(
+    _In_ PINTERRUPT_VECTOR_DATA VectorData);
+
+NTSTATUS
+NTAPI
+HalpDisableSecondaryLine(
+    _In_ PINTERRUPT_VECTOR_DATA VectorData);
+
+//
+// BIOS Routines
+//
+BOOLEAN
+NTAPI
+HalpBiosDisplayReset(
+    VOID
+);
+
+VOID
+FASTCALL
+HalpExitToV86(
+    PKTRAP_FRAME TrapFrame
+);
+
+VOID
+__cdecl
+HalpRealModeStart(
+    VOID
+);
+
+//
+// Processor Halt Routine
+//
+VOID
+NTAPI
+HaliHaltSystem(
+    VOID
+);
+
+//
+// CMOS Routines
+//
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpInitializeCmos(
+    VOID
+);
+
+_Requires_lock_held_(HalpSystemHardwareLock)
+UCHAR
+NTAPI
+HalpReadCmos(
+    IN UCHAR Reg
+);
+
+_Requires_lock_held_(HalpSystemHardwareLock)
+VOID
+NTAPI
+HalpWriteCmos(
+    IN UCHAR Reg,
+    IN UCHAR Value
+);
+
+//
+// ACPI FADT RESET_REG (acpi component; the legacy component stubs it)
+//
+BOOLEAN
+NTAPI
+HalpAcpiWriteResetRegister(
+    VOID
+);
+
+//
+// Spinlock for protecting CMOS access
+//
+_Acquires_lock_(HalpSystemHardwareLock)
+VOID
+NTAPI
+HalpAcquireCmosSpinLock(
+    VOID
+);
+
+_Releases_lock_(HalpSystemHardwareLock)
+VOID
+NTAPI
+HalpReleaseCmosSpinLock(
+    VOID
+);
+
+VOID
+NTAPI
+HalpInitializeLegacyPICs(
+    VOID
+);
+
+NTSTATUS
+NTAPI
+HalpOpenRegistryKey(
+    IN PHANDLE KeyHandle,
+    IN HANDLE RootKey,
+    IN PUNICODE_STRING KeyName,
+    IN ACCESS_MASK DesiredAccess,
+    IN BOOLEAN Create
+);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpGetNMICrashFlag(
+    VOID
+);
+
+CODE_SEG("INIT")
+BOOLEAN
+NTAPI
+HalpGetDebugPortTable(
+    VOID
+);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpReportSerialNumber(
+    VOID
+);
+
+CODE_SEG("INIT")
+NTSTATUS
+NTAPI
+HalpMarkAcpiHal(
+    VOID
+);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpBuildAddressMap(
+    VOID
+);
+
+VOID
+NTAPI
+HalpPowerOffMachine(VOID);
+
+ULONG
+NTAPI
+HalpGetPmTimerPort(
+    _Out_ PBOOLEAN TimerValExt);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpReportResourceUsage(
+    IN PUNICODE_STRING HalName,
+    IN INTERFACE_TYPE InterfaceType
+);
+
+CODE_SEG("INIT")
+ULONG
+NTAPI
+HalpIs16BitPortDecodeSupported(
+    VOID
+);
+
+NTSTATUS
+NTAPI
+HalpQueryAcpiResourceRequirements(
+    OUT PIO_RESOURCE_REQUIREMENTS_LIST *Requirements
+);
+
+VOID
+FASTCALL
+KeUpdateSystemTime(
+    IN PKTRAP_FRAME TrapFrame,
+    IN ULONG Increment,
+    IN KIRQL OldIrql
+);
+
+VOID
+NTAPI
+KeUpdateRunTime(
+    _In_ PKTRAP_FRAME TrapFrame,
+    _In_ KIRQL Irql);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpInitBusHandlers(
+    VOID
+);
+
+NTSTATUS
+NTAPI
+HaliInitPnpDriver(
+    VOID
+);
+
+/* acpi/irqtrans.c, legacy/irqtrans.c */
+NTSTATUS
+NTAPI
+HalpGetInterruptTranslator(
+    _In_ INTERFACE_TYPE ParentInterfaceType,
+    _In_ ULONG ParentBusNumber,
+    _In_ INTERFACE_TYPE BridgeInterfaceType,
+    _In_ USHORT Size,
+    _In_ USHORT Version,
+    _Out_ PTRANSLATOR_INTERFACE Translator,
+    _Out_ PULONG BridgeBusNumber
+);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpDebugPciDumpBus(
+    IN PBUS_HANDLER BusHandler,
+    IN PCI_SLOT_NUMBER PciSlot,
+    IN ULONG i,
+    IN ULONG j,
+    IN ULONG k,
+    IN PPCI_COMMON_CONFIG PciData
+);
+
+VOID
+NTAPI
+HalpInitProcessor(
+    IN ULONG ProcessorNumber,
+    IN PLOADER_PARAMETER_BLOCK LoaderBlock
+);
+
+#if defined(SARCH_PC98)
+BOOLEAN
+NTAPI
+HalpDismissIrq08(
+    _In_ KIRQL Irql,
+    _In_ ULONG Irq,
+    _Out_ PKIRQL OldIrql
+);
+
+BOOLEAN
+NTAPI
+HalpDismissIrq08Level(
+    _In_ KIRQL Irql,
+    _In_ ULONG Irq,
+    _Out_ PKIRQL OldIrql
+);
+
+VOID
+NTAPI
+HalpInitializeClockPc98(VOID);
+
+extern ULONG PIT_FREQUENCY;
+#endif /* SARCH_PC98 */
+
+VOID
+NTAPI
+HalInitializeBios(
+    _In_ ULONG Phase,
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock
+);
+
+extern BOOLEAN HalpVideoBiosPresent;
+
+#ifdef _M_AMD64
+#define KfLowerIrql KeLowerIrql
+#define KiEnterInterruptTrap(TrapFrame) /* We do all neccessary in asm code */
+#endif // _M_AMD64
+
+#ifdef _MINIHAL_
+#if defined(_M_IX86) || defined(_M_AMD64)
+/* Use intrinsics for IA-32 and amd64 */
+#include <ioaccess.h>
+
+#define READ_PORT_BUFFER_UCHAR(port, buffer, count)   __inbytestring(H2I(port), buffer, count)
+#define READ_PORT_BUFFER_USHORT(port, buffer, count)  __inwordstring(H2I(port), buffer, count)
+#define READ_PORT_BUFFER_ULONG(port, buffer, count)   __indwordstring(H2I(port), buffer, count)
+#define WRITE_PORT_BUFFER_UCHAR(port, buffer, count)  __outbytestring(H2I(port), buffer, count)
+#define WRITE_PORT_BUFFER_USHORT(port, buffer, count) __outwordstring(H2I(port), buffer, count)
+#define WRITE_PORT_BUFFER_ULONG(port, buffer, count)  __outdwordstring(H2I(port), buffer, count)
+#endif
+#endif
+
+extern BOOLEAN HalpNMIInProgress;
+
+extern ADDRESS_USAGE HalpDefaultIoSpace;
+
+extern KSPIN_LOCK HalpSystemHardwareLock;
+
+extern PADDRESS_USAGE HalpAddressUsageList;
+
+extern LARGE_INTEGER HalpPerfCounter;
+
+extern KAFFINITY HalpActiveProcessors;
+
+extern BOOLEAN HalDisableFirmwareMapper;
+extern PWCHAR HalHardwareIdString;
+extern PWCHAR HalName;
+
+extern KAFFINITY HalpDefaultInterruptAffinity;
+
+extern IDTUsageFlags HalpIDTUsageFlags[MAXIMUM_IDTVECTOR+1];
+
+extern BOOLEAN HalBootViaEfi;
+
+/* EFI runtime ResetSystem(), callable when the loader virtualized the
+ * runtime services (UEFI 2.x, EFI_RESET_SYSTEM; EFIAPI is cdecl on x86) */
+#define HALP_EFI_RESET_COLD 0
+#define HALP_EFI_RESET_WARM 1
+typedef VOID
+(__cdecl *PHALP_EFI_RESET_SYSTEM)(
+    _In_ ULONG ResetType,
+    _In_ ULONG_PTR ResetStatus,
+    _In_ ULONG_PTR DataSize,
+    _In_opt_ PVOID ResetData);
+extern PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
+extern BOOLEAN HalpResetViaCf9;
+extern const USHORT HalpBuildType;
+
+/* Interrupt controller this HAL drives, the PIC one being the default */
+#define HALP_INTERRUPT_CONTROLLER_PIC   0
+#define HALP_INTERRUPT_CONTROLLER_APIC  1
+extern ULONG HalpInterruptControllerType;
+
+/* Device vectors given to the ACPI driver, see HalpBuildAcpiResourceList */
+BOOLEAN
+NTAPI
+HalpIsVectorGrantable(
+    _In_ ULONG Vector);
+
+VOID
+NTAPI
+HalpGrantVector(
+    _In_ ULONG Vector);
+
+/* Interrupt controller routines for the ACPI power management dispatch */
+ULONG
+NTAPI
+HalpGetInterruptControllerVersion(
+    _In_ ULONG InterruptBase);
+
+BOOLEAN
+NTAPI
+HalpIsInterruptInputValid(
+    _In_ ULONG Input);
+
+VOID
+NTAPI
+HalpRestoreInterruptController(VOID);
