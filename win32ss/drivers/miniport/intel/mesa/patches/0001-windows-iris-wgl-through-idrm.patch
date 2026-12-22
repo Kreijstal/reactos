@@ -1,0 +1,1047 @@
+Build Mesa's iris driver into the Windows WGL ICD for ReactOS intelfb.sys
+
+Without libdrm on Windows, idrm (copied to src/gallium/winsys/iris/idrm by
+build.sh) answers iris's ioctls through the display driver escape. WGL tries
+iris after nouveau and before softpipe. Frames are read back and blitted with
+SetDIBitsToDevice.
+
+The generated indirect draws need an OpenCL compiler at build time and are left
+out on Windows: multi draws of 100 or more come from the CPU. Buffer sharing
+between processes and performance counters are compiled out. The compilers'
+shader keys get explicit padding, as the Windows ABI does not pack a bool into
+the unit of a bitfield.
+
+Applies after the radeon and nouveau patches.
+
+diff --git a/meson.build b/meson.build
+index 095aec5..3667991 100644
+--- a/meson.build
++++ b/meson.build
+@@ -832,6 +832,8 @@ else
+   with_drivers_clc = false
+ endif
+ 
++# The generated indirect draws of iris need an OpenCL compiler
++with_iris_clc = host_machine.system() != 'windows'
+ if get_option('mesa-clc') == 'system'
+   prog_mesa_clc = find_program('mesa_clc', native : true)
+   prog_vtn_bindgen = find_program('vtn_bindgen', native : true)
+@@ -840,7 +842,7 @@ if get_option('mesa-clc') == 'system'
+ else
+   with_clc = get_option('mesa-clc') != 'auto' or \
+              with_microsoft_clc or with_drivers_clc or \
+-             with_gallium_iris or with_intel_vk or \
++             (with_gallium_iris and with_iris_clc) or with_intel_vk or \
+              with_gallium_asahi or with_asahi_vk or \
+              with_gallium_rusticl
+ endif
+diff --git a/src/compiler/clc/meson.build b/src/compiler/clc/meson.build
+index 743cd23..daec88f 100644
+--- a/src/compiler/clc/meson.build
++++ b/src/compiler/clc/meson.build
+@@ -123,7 +123,7 @@ idep_mesaclc = declare_dependency(
+ if get_option('mesa-clc') != 'system' and (with_gallium_asahi or \
+                                            with_asahi_vk or \
+                                            with_intel_vk or \
+-                                           with_gallium_iris or \
++                                           (with_gallium_iris and with_iris_clc) or \
+                                            get_option('install-mesa-clc'))
+   prog_mesa_clc = executable(
+     'mesa_clc',
+diff --git a/src/compiler/spirv/meson.build b/src/compiler/spirv/meson.build
+index 80531bf..a28a6cc 100644
+--- a/src/compiler/spirv/meson.build
++++ b/src/compiler/spirv/meson.build
+@@ -80,7 +80,7 @@ spirv2nir = executable(
+ if get_option('mesa-clc') != 'system' and (with_gallium_asahi or \
+                                            with_asahi_vk or \
+                                            with_intel_vk or \
+-                                           with_gallium_iris or \
++                                           (with_gallium_iris and with_iris_clc) or \
+                                            get_option('install-mesa-clc'))
+    prog_vtn_bindgen = executable(
+      'vtn_bindgen',
+diff --git a/src/gallium/drivers/iris/iris_bufmgr.c b/src/gallium/drivers/iris/iris_bufmgr.c
+index 577cc86..4ba7af3 100644
+--- a/src/gallium/drivers/iris/iris_bufmgr.c
++++ b/src/gallium/drivers/iris/iris_bufmgr.c
+@@ -57,6 +57,7 @@
+ #include "drm-uapi/dma-buf.h"
+ #include "isl/isl.h"
+ #include "util/os_mman.h"
++#include "util/os_misc.h"
+ #include "util/u_debug.h"
+ #include "util/macros.h"
+ #include "util/hash_table.h"
+@@ -118,11 +119,7 @@
+ static double
+ get_time(void)
+ {
+-   struct timespec tp;
+-
+-   clock_gettime(CLOCK_MONOTONIC, &tp);
+-
+-   return tp.tv_sec + tp.tv_nsec / 1000000000.0;
++   return os_time_get_nano() / 1000000000.0;
+ }
+ 
+ static inline int
+@@ -1215,7 +1212,8 @@ iris_bo_alloc(struct iris_bufmgr *bufmgr,
+               unsigned flags)
+ {
+    struct iris_bo *bo;
+-   unsigned int page_size = getpagesize();
++   uint64_t page_size = 4096;
++   os_get_page_size(&page_size);
+    enum iris_heap heap = flags_to_heap(bufmgr, flags);
+    struct bo_cache_bucket *bucket =
+       bucket_for_size(bufmgr, size, heap, flags);
+@@ -1656,9 +1654,7 @@ iris_bo_unreference(struct iris_bo *bo)
+ 
+    if (atomic_add_unless(&bo->refcount, -1, 1)) {
+       struct iris_bufmgr *bufmgr = bo->bufmgr;
+-      struct timespec time;
+-
+-      clock_gettime(CLOCK_MONOTONIC, &time);
++      const time_t time = os_time_get_nano() / 1000000000;
+ 
+       bo->zeroed = false;
+       if (bo->gem_handle == 0) {
+@@ -1667,8 +1663,8 @@ iris_bo_unreference(struct iris_bo *bo)
+          simple_mtx_lock(&bufmgr->lock);
+ 
+          if (p_atomic_dec_zero(&bo->refcount)) {
+-            bo_unreference_final(bo, time.tv_sec);
+-            cleanup_bo_cache(bufmgr, time.tv_sec);
++            bo_unreference_final(bo, time);
++            cleanup_bo_cache(bufmgr, time);
+          }
+ 
+          simple_mtx_unlock(&bufmgr->lock);
+@@ -2225,7 +2221,8 @@ intel_aux_map_buffer_alloc(void *driver_ctx, uint32_t size)
+ 
+    struct iris_bufmgr *bufmgr = (struct iris_bufmgr *)driver_ctx;
+ 
+-   unsigned int page_size = getpagesize();
++   uint64_t page_size = 4096;
++   os_get_page_size(&page_size);
+    size = MAX2(ALIGN(size, page_size), page_size);
+ 
+    struct iris_bo *bo = alloc_fresh_bo(bufmgr, size, BO_ALLOC_CAPTURE);
+diff --git a/src/gallium/drivers/iris/iris_draw.c b/src/gallium/drivers/iris/iris_draw.c
+index f423b02..be2611a 100644
+--- a/src/gallium/drivers/iris/iris_draw.c
++++ b/src/gallium/drivers/iris/iris_draw.c
+@@ -198,6 +198,9 @@ static inline bool
+ iris_use_draw_indirect_generation(const struct iris_screen *screen,
+                                   const struct pipe_draw_indirect_info *dindirect)
+ {
++#ifdef IRIS_NO_CLC
++   return false;
++#endif
+    return dindirect != NULL &&
+           dindirect->draw_count >= screen->driconf.generated_indirect_threshold;
+ }
+diff --git a/src/gallium/drivers/iris/iris_fence.c b/src/gallium/drivers/iris/iris_fence.c
+index ce42626..95843fc 100644
+--- a/src/gallium/drivers/iris/iris_fence.c
++++ b/src/gallium/drivers/iris/iris_fence.c
+@@ -385,9 +385,7 @@ iris_fence_await(struct pipe_context *ctx,
+ static uint64_t
+ gettime_ns(void)
+ {
+-   struct timespec current;
+-   clock_gettime(CLOCK_MONOTONIC, &current);
+-   return (uint64_t)current.tv_sec * NSEC_PER_SEC + current.tv_nsec;
++   return os_time_get_nano();
+ }
+ 
+ static uint64_t
+diff --git a/src/gallium/drivers/iris/iris_indirect_none.c b/src/gallium/drivers/iris/iris_indirect_none.c
+new file mode 100644
+index 0000000..9b33ea6
+--- /dev/null
++++ b/src/gallium/drivers/iris/iris_indirect_none.c
+@@ -0,0 +1,22 @@
++/* SPDX-License-Identifier: MIT
++ * Without an OpenCL compiler there is no shader to generate indirect draws
++ * with (iris_indirect_gen.c). iris_draw.c never asks for one then.
++ */
++#include "iris_context.h"
++#include "iris_screen.h"
++#include "iris_genx_macros.h"
++
++struct iris_gen_indirect_params *
++genX(emit_indirect_generate)(struct iris_batch *batch,
++                             const struct pipe_draw_info *draw,
++                             const struct pipe_draw_indirect_info *indirect,
++                             const struct pipe_draw_start_count_bias *sc,
++                             struct iris_address *out_params_addr)
++{
++   unreachable("no generation shader");
++}
++
++void
++genX(init_screen_gen_state)(struct iris_screen *screen)
++{
++}
+diff --git a/src/gallium/drivers/iris/iris_measure.c b/src/gallium/drivers/iris/iris_measure.c
+index e32e8b4..1891061 100644
+--- a/src/gallium/drivers/iris/iris_measure.c
++++ b/src/gallium/drivers/iris/iris_measure.c
+@@ -406,10 +406,10 @@ iris_measure_batch_end(struct iris_context *ice, struct iris_batch *batch)
+                                iris_batch_bytes_used(batch);
+ 
+    /* enqueue snapshot for gathering */
+-   pthread_mutex_lock(&measure_device->mutex);
++   mtx_lock(&measure_device->mutex);
+    list_addtail(&iris_measure_batch->base.link, &measure_device->queued_snapshots);
+    batch->measure = NULL;
+-   pthread_mutex_unlock(&measure_device->mutex);
++   mtx_unlock(&measure_device->mutex);
+    /* init new measure_batch */
+    iris_init_batch_measure(ice, batch);
+ 
+diff --git a/src/gallium/drivers/iris/iris_resource.c b/src/gallium/drivers/iris/iris_resource.c
+index ade09d7..8ea1f99 100644
+--- a/src/gallium/drivers/iris/iris_resource.c
++++ b/src/gallium/drivers/iris/iris_resource.c
+@@ -36,6 +36,7 @@
+ #include "pipe/p_screen.h"
+ #include "util/detect_os.h"
+ #include "util/os_memory.h"
++#include "util/os_misc.h"
+ #include "util/u_cpu_detect.h"
+ #include "util/u_inlines.h"
+ #include "util/format/u_format.h"
+@@ -381,7 +382,7 @@ iris_memobj_create_from_handle(struct pipe_screen *pscreen,
+ 
+    assert(whandle->type == WINSYS_HANDLE_TYPE_FD);
+    assert(whandle->modifier == DRM_FORMAT_MOD_INVALID);
+-   struct iris_bo *bo = iris_bo_import_dmabuf(screen->bufmgr, whandle->handle,
++   struct iris_bo *bo = iris_bo_import_dmabuf(screen->bufmgr, (int)(uintptr_t)whandle->handle,
+                                               DRM_FORMAT_MOD_INVALID);
+    if (!bo) {
+       free(memobj);
+@@ -1264,7 +1265,8 @@ iris_resource_from_user_memory(struct pipe_screen *pscreen,
+     * offset on the resource to make it looks like it starts at the user's
+     * pointer.
+     */
+-   size_t page_size = getpagesize();
++   uint64_t page_size = 4096;
++   os_get_page_size(&page_size);
+    assert(util_is_power_of_two_nonzero_uintptr(page_size));
+    size_t offset = (uintptr_t)user_memory & (page_size - 1);
+    void *mem_start = (char *)user_memory - offset;
+@@ -1336,12 +1338,12 @@ iris_resource_from_handle(struct pipe_screen *pscreen,
+ 
+    switch (whandle->type) {
+    case WINSYS_HANDLE_TYPE_FD:
+-      res->bo = iris_bo_import_dmabuf(bufmgr, whandle->handle,
++      res->bo = iris_bo_import_dmabuf(bufmgr, (int)(uintptr_t)whandle->handle,
+                                       whandle->modifier);
+       break;
+    case WINSYS_HANDLE_TYPE_SHARED:
+       res->bo = iris_bo_gem_create_from_name(bufmgr, "winsys image",
+-                                             whandle->handle);
++                                             (unsigned)(uintptr_t)whandle->handle);
+       break;
+    default:
+       unreachable("invalid winsys handle type");
+@@ -1893,6 +1895,7 @@ iris_resource_get_handle(struct pipe_screen *pscreen,
+    /* TODO: TILE64 modifier support in the KMD */
+    assert(res->surf.tiling != ISL_TILING_64);
+ 
++#ifndef _WIN32 /* no buffer sharing across processes or APIs */
+    switch (whandle->type) {
+    case WINSYS_HANDLE_TYPE_SHARED:
+       iris_gem_set_tiling(bo, &res->surf);
+@@ -1915,6 +1918,7 @@ iris_resource_get_handle(struct pipe_screen *pscreen,
+       iris_gem_set_tiling(bo, &res->surf);
+       return iris_bo_export_dmabuf(bo, (int *) &whandle->handle) == 0;
+    }
++#endif
+ 
+    return false;
+ }
+diff --git a/src/gallium/drivers/iris/iris_screen.c b/src/gallium/drivers/iris/iris_screen.c
+index 29c6ead..ca4c818 100644
+--- a/src/gallium/drivers/iris/iris_screen.c
++++ b/src/gallium/drivers/iris/iris_screen.c
+@@ -182,15 +182,11 @@ iris_get_video_memory(struct iris_screen *screen)
+       const unsigned gpu_mappable_megabytes =
+          (devinfo->aperture_bytes * 3 / 4) / (1024 * 1024);
+ 
+-      const long system_memory_pages = sysconf(_SC_PHYS_PAGES);
+-      const long system_page_size = sysconf(_SC_PAGE_SIZE);
++      uint64_t system_memory_bytes;
+ 
+-      if (system_memory_pages <= 0 || system_page_size <= 0)
++      if (!os_get_total_physical_memory(&system_memory_bytes))
+          return -1;
+ 
+-      const uint64_t system_memory_bytes =
+-         (uint64_t) system_memory_pages * (uint64_t) system_page_size;
+-
+       const unsigned system_memory_megabytes =
+          (unsigned) (system_memory_bytes / (1024 * 1024));
+ 
+diff --git a/src/gallium/drivers/iris/iris_utrace.c b/src/gallium/drivers/iris/iris_utrace.c
+index d130dbe..0534bfc 100644
+--- a/src/gallium/drivers/iris/iris_utrace.c
++++ b/src/gallium/drivers/iris/iris_utrace.c
+@@ -194,13 +194,18 @@ void iris_utrace_init(struct iris_context *ice)
+ {
+    struct iris_screen *screen = (struct iris_screen *)ice->ctx.screen;
+ 
+-   struct stat st;
+    uint32_t minor;
+ 
++#ifdef _WIN32
++   minor = 0;
++#else
++   struct stat st;
++
+    if (fstat(screen->fd, &st) == 0)
+       minor = minor(st.st_rdev);
+    else
+       minor = 0;
++#endif
+ 
+    intel_ds_device_init(&ice->ds, screen->devinfo, screen->fd, minor,
+                         INTEL_DS_API_OPENGL);
+diff --git a/src/gallium/drivers/iris/meson.build b/src/gallium/drivers/iris/meson.build
+index 2a06461..08a1fd1 100644
+--- a/src/gallium/drivers/iris/meson.build
++++ b/src/gallium/drivers/iris/meson.build
+@@ -54,6 +54,10 @@ files_libiris = files(
+ )
+ 
+ iris_per_hw_ver_libs = []
++iris_indirect_gen = with_iris_clc ? ['iris_indirect_gen.c'] : ['iris_indirect_none.c']
++if not with_iris_clc
++  intel_common_args += ['-DIRIS_NO_CLC']
++endif
+ foreach v : ['80', '90', '110', '120', '125', '200', '300']
+   if v == '80' and not with_intel_elk
+     continue
+@@ -61,7 +65,7 @@ foreach v : ['80', '90', '110', '120', '125', '200', '300']
+ 
+   iris_per_hw_ver_libs += static_library(
+     'iris_per_hw_ver@0@'.format(v),
+-    ['iris_blorp.c', 'iris_query.c', 'iris_state.c', 'iris_indirect_gen.c', gen_xml_pack],
++    ['iris_blorp.c', 'iris_query.c', 'iris_state.c', gen_xml_pack] + iris_indirect_gen,
+     include_directories : [inc_include, inc_src, inc_mapi, inc_mesa, inc_gallium, inc_gallium_aux, inc_intel],
+     c_args : [
+       intel_common_args,
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index dd4adaa..c31c86a 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -79,6 +79,7 @@ else
+ endif
+ dep_rosdrm = null_dep
+ dep_nvdrm = null_dep
++dep_idrm = null_dep
+ if with_gallium_r300 or with_gallium_radeonsi or with_gallium_r600
+   subdir('winsys/radeon/drm')
+ endif
+@@ -152,6 +153,10 @@ else
+   driver_crocus = declare_dependency()
+ endif
+ if with_gallium_iris
++  if host_machine.system() == 'windows'
++    dep_libdrm = declare_dependency(include_directories : inc_idrm,
++                                  compile_args : '-DHAVE_IDRM')
++  endif
+   subdir('winsys/iris/drm')
+   subdir('drivers/iris')
+ else
+diff --git a/src/gallium/targets/wgl/meson.build b/src/gallium/targets/wgl/meson.build
+index e59bd39..f585227 100644
+--- a/src/gallium/targets/wgl/meson.build
++++ b/src/gallium/targets/wgl/meson.build
+@@ -25,7 +25,7 @@ libgallium_wgl = shared_library(
+   dependencies : [
+     dep_ws2_32, idep_nir, idep_mesautil, driver_swrast,
+     driver_d3d12, driver_zink, winsys_d3d12_wgl, driver_r600, dep_rosdrm,
+-    driver_nouveau, dep_nvdrm
++    driver_nouveau, dep_nvdrm, driver_iris, dep_idrm
+   ],
+   link_args : gallium_wgl_link_args,
+   name_prefix : '',
+diff --git a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
+index 005b4a4..68e772b 100644
+--- a/src/gallium/targets/wgl/wgl.c
++++ b/src/gallium/targets/wgl/wgl.c
+@@ -80,6 +80,15 @@
+ #include "nvdrm.h"
+ #endif
+ 
++#ifdef GALLIUM_IRIS
++#include <io.h>
++#include "util/box.h"
++#include "util/driconf.h"
++#include "util/xmlconfig.h"
++#include "iris/drm/iris_drm_public.h"
++#include "idrm.h"
++#endif
++
+ #ifdef GALLIUM_LLVMPIPE
+ static bool use_llvmpipe = false;
+ #endif
+@@ -95,6 +104,31 @@ static bool use_r600 = false;
+ #ifdef GALLIUM_NOUVEAU
+ static bool use_nouveau = false;
+ #endif
++#ifdef GALLIUM_IRIS
++static bool use_iris = false;
++
++/* iris reads its options from the screen configuration. */
++static struct pipe_screen *
++iris_wgl_create_screen(void)
++{
++   static const driOptionDescription options[] = {
++      #include "pipe-loader/driinfo_gallium.h"
++      #include "iris/driinfo_iris.h"
++   };
++   static driOptionCache info, cache;
++   struct pipe_screen_config config = {.options = &cache, .options_info = &info};
++   struct pipe_screen *screen;
++   int fd = idrm_open();
++
++   if (fd < 0)
++      return NULL;
++   driParseOptionInfo(&info, options, ARRAY_SIZE(options));
++   driParseConfigFiles(&cache, &info, 0, "iris", NULL, NULL, NULL, 0, NULL, 0);
++   screen = iris_drm_screen_create(fd, &config);
++   close(fd);
++   return screen;
++}
++#endif
+ 
+ static const char *created_driver_name = NULL;
+ 
+@@ -151,6 +185,15 @@ wgl_screen_create_by_name(HDC hDC, const char* driver, struct sw_winsys *winsys)
+          use_nouveau = true;
+    }
+ #endif
++#ifdef GALLIUM_IRIS
++   /* ReactOS intelfb.sys: its i915 ABI subset through the display driver
++    * escape. */
++   if (strcmp(driver, "iris") == 0) {
++      screen = iris_wgl_create_screen();
++      if (screen)
++         use_iris = true;
++   }
++#endif
+ #ifdef GALLIUM_SOFTPIPE
+    if (strcmp(driver, "softpipe") == 0) {
+       screen = softpipe_create_screen(winsys);
+@@ -184,6 +227,9 @@ wgl_screen_create(HDC hDC)
+ #ifdef GALLIUM_NOUVEAU
+       sw_only ? "" : "nouveau",
+ #endif
++#ifdef GALLIUM_IRIS
++      sw_only ? "" : "iris",
++#endif
+ #if defined(GALLIUM_LLVMPIPE)
+       "llvmpipe",
+ #endif
+@@ -393,12 +439,12 @@ r600_wgl_present(struct pipe_screen *screen, struct pipe_context *ctx,
+ }
+ #endif
+ 
+-#ifdef GALLIUM_NOUVEAU
+-/* No scanout sharing with GDI: read the back buffer back (M2MF into a
+- * mapped staging buffer) and blit it. */
++#if defined(GALLIUM_NOUVEAU) || defined(GALLIUM_IRIS)
++/* No scanout sharing with GDI: read the back buffer back (the GPU copies it
++ * into a mapped staging buffer) and blit it. */
+ static void
+-nouveau_wgl_present(struct pipe_screen *screen, struct pipe_context *ctx,
+-                    struct pipe_resource *res, HDC hDC)
++readback_wgl_present(struct pipe_screen *screen, struct pipe_context *ctx,
++                     struct pipe_resource *res, HDC hDC)
+ {
+    static struct pipe_context *own;
+    struct pipe_transfer *transfer;
+@@ -482,7 +528,14 @@ wgl_present(struct pipe_screen *screen,
+ 
+ #ifdef GALLIUM_NOUVEAU
+    if (use_nouveau) {
+-      nouveau_wgl_present(screen, ctx, res, hDC);
++      readback_wgl_present(screen, ctx, res, hDC);
++      return;
++   }
++#endif
++
++#ifdef GALLIUM_IRIS
++   if (use_iris) {
++      readback_wgl_present(screen, ctx, res, hDC);
+       return;
+    }
+ #endif
+diff --git a/src/gallium/winsys/iris/drm/meson.build b/src/gallium/winsys/iris/drm/meson.build
+index 1ed56b2..144448f 100644
+--- a/src/gallium/winsys/iris/drm/meson.build
++++ b/src/gallium/winsys/iris/drm/meson.build
+@@ -11,3 +11,17 @@ libiriswinsys = static_library(
+   gnu_symbol_visibility : 'hidden',
+   dependencies: idep_mesautil,
+ )
++
++# Windows has no libdrm: idrm sends the same requests to intelfb.sys.
++if host_machine.system() == 'windows'
++  libidrm = static_library(
++    'idrm',
++    files('../idrm/idrm.c'),
++    include_directories : [inc_idrm, include_directories('../idrm'), inc_include],
++  )
++  dep_idrm = declare_dependency(
++    include_directories : inc_idrm,
++    link_with : libidrm,
++    dependencies : cc.find_library('gdi32'),
++  )
++endif
+diff --git a/src/intel/common/intel_aux_map.c b/src/intel/common/intel_aux_map.c
+index 4f10fc6..41496d0 100644
+--- a/src/intel/common/intel_aux_map.c
++++ b/src/intel/common/intel_aux_map.c
+@@ -93,7 +93,7 @@
+ #include <inttypes.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+-#include <pthread.h>
++#include "c11/threads.h"
+ 
+ #define INTEL_AUX_MAP_FORMAT_BITS_MASK   0xfff0000000000000ull
+ 
+@@ -200,7 +200,7 @@ struct intel_aux_level {
+ 
+ struct intel_aux_map_context {
+    void *driver_ctx;
+-   pthread_mutex_t mutex;
++   mtx_t mutex;
+    struct intel_aux_level *l3_level;
+    struct intel_mapped_pinned_buffer_alloc *buffer_alloc;
+    uint32_t num_buffers;
+@@ -375,7 +375,7 @@ intel_aux_map_init(void *driver_ctx,
+    if (!ctx)
+       return NULL;
+ 
+-   if (pthread_mutex_init(&ctx->mutex, NULL))
++   if (mtx_init(&ctx->mutex, mtx_plain) != thrd_success)
+       return NULL;
+ 
+    ctx->format = get_format(format);
+@@ -407,7 +407,7 @@ intel_aux_map_finish(struct intel_aux_map_context *ctx)
+    if (!ctx)
+       return;
+ 
+-   pthread_mutex_destroy(&ctx->mutex);
++   mtx_destroy(&ctx->mutex);
+    list_for_each_entry_safe(struct aux_map_buffer, buf, &ctx->buffers, link) {
+       ctx->buffer_alloc->free(ctx->driver_ctx, buf->buffer);
+       list_del(&buf->link);
+@@ -632,10 +632,10 @@ intel_aux_map_get_entry(struct intel_aux_map_context *ctx,
+                         uint64_t main_address,
+                         uint64_t *aux_entry_address)
+ {
+-   pthread_mutex_lock(&ctx->mutex);
++   mtx_lock(&ctx->mutex);
+    uint64_t *l1_entry_map;
+    get_aux_entry(ctx, main_address, NULL, aux_entry_address, &l1_entry_map, NULL);
+-   pthread_mutex_unlock(&ctx->mutex);
++   mtx_unlock(&ctx->mutex);
+ 
+    return l1_entry_map;
+ }
+@@ -705,7 +705,7 @@ intel_aux_map_add_mapping(struct intel_aux_map_context *ctx, uint64_t main_addre
+                           uint64_t format_bits)
+ {
+    bool state_changed = false;
+-   pthread_mutex_lock(&ctx->mutex);
++   mtx_lock(&ctx->mutex);
+    uint64_t main_inc_addr = main_address;
+    uint64_t aux_inc_addr = aux_address;
+    const uint64_t main_page_size = ctx->format->main_page_size;
+@@ -727,7 +727,7 @@ intel_aux_map_add_mapping(struct intel_aux_map_context *ctx, uint64_t main_addre
+                             main_inc_addr - main_address,
+                             false /* reset_refcount */, &state_changed);
+    }
+-   pthread_mutex_unlock(&ctx->mutex);
++   mtx_unlock(&ctx->mutex);
+    if (state_changed)
+       p_atomic_inc(&ctx->state_num);
+ 
+@@ -740,10 +740,10 @@ intel_aux_map_del_mapping(struct intel_aux_map_context *ctx, uint64_t main_addre
+                           uint64_t size)
+ {
+    bool state_changed = false;
+-   pthread_mutex_lock(&ctx->mutex);
++   mtx_lock(&ctx->mutex);
+    remove_mapping_locked(ctx, main_address, size, false /* reset_refcount */,
+                          &state_changed);
+-   pthread_mutex_unlock(&ctx->mutex);
++   mtx_unlock(&ctx->mutex);
+    if (state_changed)
+       p_atomic_inc(&ctx->state_num);
+ }
+@@ -753,10 +753,10 @@ intel_aux_map_unmap_range(struct intel_aux_map_context *ctx, uint64_t main_addre
+                           uint64_t size)
+ {
+    bool state_changed = false;
+-   pthread_mutex_lock(&ctx->mutex);
++   mtx_lock(&ctx->mutex);
+    remove_mapping_locked(ctx, main_address, size, true /* reset_refcount */,
+                          &state_changed);
+-   pthread_mutex_unlock(&ctx->mutex);
++   mtx_unlock(&ctx->mutex);
+    if (state_changed)
+       p_atomic_inc(&ctx->state_num);
+ }
+diff --git a/src/intel/common/intel_measure.c b/src/intel/common/intel_measure.c
+index 7b7245b..514b7a4 100644
+--- a/src/intel/common/intel_measure.c
++++ b/src/intel/common/intel_measure.c
+@@ -144,6 +144,7 @@ intel_measure_init(struct intel_measure_device *device)
+          config.end_frame = config.start_frame + count_frame;
+       }
+ 
++#ifndef _WIN32 /* no FIFOs */
+       if (control_path) {
+          control_path += 8;
+          if (mkfifoat(AT_FDCWD, control_path, O_CREAT | S_IRUSR | S_IWUSR)) {
+@@ -167,6 +168,7 @@ intel_measure_init(struct intel_measure_device *device)
+           */
+          config.enabled = false;
+       }
++#endif
+ 
+       if (interval_s) {
+          interval_s += 9;
+@@ -220,7 +222,7 @@ intel_measure_init(struct intel_measure_device *device)
+    device->frame = 0;
+    device->render_pass_count = 0;
+    device->release_batch = NULL;
+-   pthread_mutex_init(&device->mutex, NULL);
++   mtx_init(&device->mutex, mtx_plain);
+    list_inithead(&device->queued_snapshots);
+ 
+    if (env)
+@@ -692,7 +694,7 @@ void
+ intel_measure_gather(struct intel_measure_device *measure_device,
+                      const struct intel_device_info *info)
+ {
+-   pthread_mutex_lock(&measure_device->mutex);
++   mtx_lock(&measure_device->mutex);
+ 
+    /* Iterate snapshots and collect if ready.  Each snapshot queue will be
+     * in-order, but we must determine which queue has the oldest batch.
+@@ -722,5 +724,5 @@ intel_measure_gather(struct intel_measure_device *measure_device,
+    }
+ 
+    intel_measure_print(measure_device, info);
+-   pthread_mutex_unlock(&measure_device->mutex);
++   mtx_unlock(&measure_device->mutex);
+ }
+diff --git a/src/intel/common/intel_measure.h b/src/intel/common/intel_measure.h
+index 5c2a291..d6bc360 100644
+--- a/src/intel/common/intel_measure.h
++++ b/src/intel/common/intel_measure.h
+@@ -24,7 +24,7 @@
+ #ifndef INTEL_MEASURE_H
+ #define INTEL_MEASURE_H
+ 
+-#include <pthread.h>
++#include "c11/threads.h"
+ #include <stdio.h>
+ #include <stdbool.h>
+ #include <stdint.h>
+@@ -148,7 +148,7 @@ struct intel_measure_device {
+    /* Holds the list of (iris/anv)_measure_batch snapshots that have been
+     * submitted for rendering, but have not completed.
+     */
+-   pthread_mutex_t mutex;
++   mtx_t mutex;
+    struct list_head queued_snapshots;
+ 
+    /* Holds completed snapshots that may need to be combined before being
+diff --git a/src/intel/compiler/brw_compiler.h b/src/intel/compiler/brw_compiler.h
+index 52fb145..da638e9 100644
+--- a/src/intel/compiler/brw_compiler.h
++++ b/src/intel/compiler/brw_compiler.h
+@@ -208,7 +208,12 @@ struct brw_base_prog_key {
+ 
+    enum brw_robustness_flags robust_flags:2;
+ 
++#ifdef _WIN32
++   /* The Windows ABI does not pack a bool into the unit of a bitfield. */
++   unsigned padding:30;
++#else
+    unsigned padding:22;
++#endif
+ 
+    /**
+     * Apply workarounds for SIN and COS input range problems.
+@@ -216,6 +221,9 @@ struct brw_base_prog_key {
+     * avoid precision issues.
+     */
+    bool limit_trig_input_range;
++#ifdef _WIN32
++   uint8_t padding2[3];
++#endif
+ };
+ 
+ /**
+diff --git a/src/intel/compiler/brw_eu_validate.c b/src/intel/compiler/brw_eu_validate.c
+index 0d37ae0..591f842 100644
+--- a/src/intel/compiler/brw_eu_validate.c
++++ b/src/intel/compiler/brw_eu_validate.c
+@@ -113,6 +113,18 @@ cat(struct string *dest, const struct string src)
+ }
+ #define CAT(dest, src) cat(&dest, (struct string){src, strlen(src)})
+ 
++#ifdef _WIN32
++static void *
++memmem(const void *haystack, size_t haystack_len, const void *needle, size_t needle_len)
++{
++   for (size_t i = 0; i + needle_len <= haystack_len; i++) {
++      if (!memcmp((const char *)haystack + i, needle, needle_len))
++         return (char *)haystack + i;
++   }
++   return NULL;
++}
++#endif
++
+ static bool
+ contains(const struct string haystack, const struct string needle)
+ {
+diff --git a/src/intel/compiler/brw_fs.cpp b/src/intel/compiler/brw_fs.cpp
+index d63cef0..005fe8f 100644
+--- a/src/intel/compiler/brw_fs.cpp
++++ b/src/intel/compiler/brw_fs.cpp
+@@ -28,6 +28,7 @@
+  * from the LIR.
+  */
+ 
++#include "util/u_string.h"
+ #include "brw_eu.h"
+ #include "brw_fs.h"
+ #include "brw_builder.h"
+diff --git a/src/intel/compiler/brw_opt_bank_conflicts.cpp b/src/intel/compiler/brw_opt_bank_conflicts.cpp
+index 28b3287..805cc5f 100644
+--- a/src/intel/compiler/brw_opt_bank_conflicts.cpp
++++ b/src/intel/compiler/brw_opt_bank_conflicts.cpp
+@@ -54,6 +54,9 @@
+ #ifdef __SSE2__
+ 
+ #include <emmintrin.h>
++#include "util/macros.h"
++#include <string.h>
++#include "util/os_memory.h"
+ 
+ /**
+  * Thin layer around vector intrinsics so they can be easily replaced with
+@@ -288,7 +291,7 @@ namespace {
+ 
+       ~weight_vector_type()
+       {
+-         free(v);
++         os_free_aligned(v);
+       }
+ 
+       weight_vector_type &
+@@ -308,8 +311,8 @@ namespace {
+       {
+          const unsigned align = MAX2(sizeof(void *), __alignof__(vector_type));
+          const unsigned size = DIV_ROUND_UP(n, vector_width) * sizeof(vector_type);
+-         void *p;
+-         if (posix_memalign(&p, align, size))
++         void *p = os_malloc_aligned(size, align);
++         if (!p)
+             return NULL;
+          memset(p, 0, size);
+          return reinterpret_cast<vector_type *>(p);
+diff --git a/src/intel/compiler/elk/elk_compiler.h b/src/intel/compiler/elk/elk_compiler.h
+index c52d337..af0ae1a 100644
+--- a/src/intel/compiler/elk/elk_compiler.h
++++ b/src/intel/compiler/elk/elk_compiler.h
+@@ -301,9 +301,9 @@ struct elk_vs_prog_key {
+    uint8_t point_coord_replace;
+    unsigned clamp_pointsize:1;
+ 
+-   bool copy_edgeflag:1;
++   unsigned copy_edgeflag:1;
+ 
+-   bool clamp_vertex_color:1;
++   unsigned clamp_vertex_color:1;
+ 
+    /**
+     * How many user clipping planes are being uploaded to the vertex shader as
+@@ -334,7 +334,7 @@ struct elk_tcs_prog_key
+    uint32_t patch_outputs_written;
+ 
+    bool quads_workaround;
+-   uint32_t padding:24;
++   uint8_t padding[3];
+ };
+ 
+ #define ELK_MAX_TCS_INPUT_VERTICES (32)
+diff --git a/src/intel/compiler/elk/elk_eu_validate.c b/src/intel/compiler/elk/elk_eu_validate.c
+index 8a53fc4..0ff7a72 100644
+--- a/src/intel/compiler/elk/elk_eu_validate.c
++++ b/src/intel/compiler/elk/elk_eu_validate.c
+@@ -58,6 +58,18 @@ cat(struct string *dest, const struct string src)
+ }
+ #define CAT(dest, src) cat(&dest, (struct string){src, strlen(src)})
+ 
++#ifdef _WIN32
++static void *
++memmem(const void *haystack, size_t haystack_len, const void *needle, size_t needle_len)
++{
++   for (size_t i = 0; i + needle_len <= haystack_len; i++) {
++      if (!memcmp((const char *)haystack + i, needle, needle_len))
++         return (char *)haystack + i;
++   }
++   return NULL;
++}
++#endif
++
+ static bool
+ contains(const struct string haystack, const struct string needle)
+ {
+diff --git a/src/intel/compiler/elk/elk_fs.cpp b/src/intel/compiler/elk/elk_fs.cpp
+index 5c5e050..5b4d4ad 100644
+--- a/src/intel/compiler/elk/elk_fs.cpp
++++ b/src/intel/compiler/elk/elk_fs.cpp
+@@ -28,6 +28,7 @@
+  * from the LIR.
+  */
+ 
++#include "util/u_string.h"
+ #include "elk_eu.h"
+ #include "elk_fs.h"
+ #include "elk_fs_builder.h"
+diff --git a/src/intel/compiler/elk/elk_fs_bank_conflicts.cpp b/src/intel/compiler/elk/elk_fs_bank_conflicts.cpp
+index 45ab91e..b5ec04e 100644
+--- a/src/intel/compiler/elk/elk_fs_bank_conflicts.cpp
++++ b/src/intel/compiler/elk/elk_fs_bank_conflicts.cpp
+@@ -54,6 +54,9 @@
+ #ifdef __SSE2__
+ 
+ #include <emmintrin.h>
++#include "util/macros.h"
++#include <string.h>
++#include "util/os_memory.h"
+ 
+ /**
+  * Thin layer around vector intrinsics so they can be easily replaced with
+@@ -288,7 +291,7 @@ namespace {
+ 
+       ~weight_vector_type()
+       {
+-         free(v);
++         os_free_aligned(v);
+       }
+ 
+       weight_vector_type &
+@@ -308,8 +311,8 @@ namespace {
+       {
+          const unsigned align = MAX2(sizeof(void *), __alignof__(vector_type));
+          const unsigned size = DIV_ROUND_UP(n, vector_width) * sizeof(vector_type);
+-         void *p;
+-         if (posix_memalign(&p, align, size))
++         void *p = os_malloc_aligned(size, align);
++         if (!p)
+             return NULL;
+          memset(p, 0, size);
+          return reinterpret_cast<vector_type *>(p);
+diff --git a/src/intel/dev/intel_device_info.c b/src/intel/dev/intel_device_info.c
+index 3cfa68d..e739313 100644
+--- a/src/intel/dev/intel_device_info.c
++++ b/src/intel/dev/intel_device_info.c
+@@ -1487,7 +1487,7 @@ scan_for_force_probe(int pci_id, bool *force_on, bool *force_off)
+    if (len == 0)
+       return;
+ 
+-   char *dup = strndup(env, len);
++   char *dup = strdup(env);
+    if (dup == NULL)
+       return;
+ 
+diff --git a/src/intel/meson.build b/src/intel/meson.build
+index 6755f24..0c6f2f4 100644
+--- a/src/intel/meson.build
++++ b/src/intel/meson.build
+@@ -3,6 +3,15 @@
+ 
+ inc_intel = include_directories('.')
+ 
++# Windows has no libdrm: idrm sends the same requests to the display driver.
++_dep_libdrm = dep_libdrm
++if host_machine.system() == 'windows'
++  inc_idrm = include_directories('../gallium/winsys/iris/idrm/include')
++  inc_intel = [inc_intel, inc_idrm]
++  dep_libdrm = declare_dependency(include_directories : inc_idrm,
++                                  compile_args : '-DHAVE_IDRM')
++endif
++
+ with_intel_elk = get_option('intel-elk')
+ 
+ intel_common_args = []
+@@ -23,7 +32,8 @@ subdir('isl')
+ subdir('common')
+ subdir('compiler')
+ subdir('decoder')
+-if with_intel_vk or with_gallium_iris
++idep_intel_shaders = null_dep
++if with_intel_vk or (with_gallium_iris and with_iris_clc)
+   subdir('shaders')
+ endif
+ if with_intel_hasvk or with_intel_vk or with_gallium_crocus or with_gallium_iris or with_intel_tools
+@@ -45,3 +55,5 @@ endif
+ if with_intel_hasvk
+   subdir('vulkan_hasvk')
+ endif
++
++dep_libdrm = _dep_libdrm
+diff --git a/src/intel/perf/i915/intel_perf.c b/src/intel/perf/i915/intel_perf.c
+index 5a8c015..305d463 100644
+--- a/src/intel/perf/i915/intel_perf.c
++++ b/src/intel/perf/i915/intel_perf.c
+@@ -3,6 +3,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#ifdef _WIN32
++#define geteuid() 1 /* no counters without the Linux interfaces */
++#endif
+ #include "perf/i915/intel_perf.h"
+ 
+ #include <sys/stat.h>
+diff --git a/src/intel/perf/intel_perf.c b/src/intel/perf/intel_perf.c
+index 7e56d40..92bef2c 100644
+--- a/src/intel/perf/intel_perf.c
++++ b/src/intel/perf/intel_perf.c
+@@ -75,11 +75,24 @@ is_dir_or_link(const struct dirent *entry, const char *parent_dir)
+    struct stat st;
+    char path[PATH_MAX + 1];
+    snprintf(path, sizeof(path), "%s/%s", parent_dir, entry->d_name);
++#ifdef _WIN32
++   return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
++#else
+    lstat(path, &st);
+    return S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode);
+ #endif
++#endif
+ }
+ 
++#ifdef _WIN32
++static bool
++get_sysfs_dev_dir(struct intel_perf_config *perf, int fd)
++{
++   perf->sysfs_dev_dir[0] = '\0';
++   return false;
++}
++#else
++
+ static bool
+ get_sysfs_dev_dir(struct intel_perf_config *perf, int fd)
+ {
+@@ -144,6 +157,7 @@ get_sysfs_dev_dir(struct intel_perf_config *perf, int fd)
+ 
+    return false;
+ }
++#endif
+ 
+ static bool
+ read_sysfs_drm_device_file_uint64(struct intel_perf_config *perf,
+diff --git a/src/intel/perf/intel_perf_query.c b/src/intel/perf/intel_perf_query.c
+index 26aa9e4..ffabe47 100644
+--- a/src/intel/perf/intel_perf_query.c
++++ b/src/intel/perf/intel_perf_query.c
+@@ -22,7 +22,9 @@
+  */
+ 
+ #include <unistd.h>
++#ifndef _WIN32
+ #include <poll.h>
++#endif
+ 
+ #include "common/intel_gem.h"
+ 
+@@ -923,6 +925,9 @@ intel_perf_end_query(struct intel_perf_context *perf_ctx,
+ 
+ bool intel_perf_oa_stream_ready(struct intel_perf_context *perf_ctx)
+ {
++#ifdef _WIN32
++   return false; /* the kernel driver has no counter streams */
++#else
+    struct pollfd pfd;
+ 
+    pfd.fd = perf_ctx->oa_stream_fd;
+@@ -938,6 +943,7 @@ bool intel_perf_oa_stream_ready(struct intel_perf_context *perf_ctx)
+       return false;
+ 
+    return true;
++#endif
+ }
+ 
+ ssize_t
+diff --git a/src/intel/perf/xe/intel_perf.c b/src/intel/perf/xe/intel_perf.c
+index eac94d6..2b99949 100644
+--- a/src/intel/perf/xe/intel_perf.c
++++ b/src/intel/perf/xe/intel_perf.c
+@@ -3,6 +3,9 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#ifdef _WIN32
++#define geteuid() 1 /* no counters without the Linux interfaces */
++#endif
+ #include "perf/xe/intel_perf.h"
+ 
+ #include <fcntl.h>
+@@ -211,12 +214,14 @@ xe_perf_stream_open(struct intel_perf_config *perf_config, int drm_fd,
+    if (fd < 0)
+       return fd;
+ 
++#ifndef _WIN32
+    flags = fcntl(fd, F_GETFL, 0);
+    flags |= O_CLOEXEC | O_NONBLOCK;
+    if (fcntl(fd, F_SETFL, flags)) {
+       close(fd);
+       return -1;
+    }
++#endif
+ 
+    return fd;
+ }
+diff --git a/src/util/libdrm.h b/src/util/libdrm.h
+index 4bfe1d2..9f28f9d 100644
+--- a/src/util/libdrm.h
++++ b/src/util/libdrm.h
+@@ -27,7 +27,7 @@
+  * the proliferation of #ifdef'ery to support environments without libdrm.
+  */
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || defined(HAVE_IDRM)
+ #include <xf86drm.h>
+ #else
+ 
+diff --git a/src/util/os_mman.h b/src/util/os_mman.h
+index 3e2cbdb..e02b6cd 100644
+--- a/src/util/os_mman.h
++++ b/src/util/os_mman.h
+@@ -40,7 +40,7 @@
+ 
+ #include "util/detect_os.h"
+ 
+-#if DETECT_OS_POSIX || defined(HAVE_ROSDRM) || defined(HAVE_NVDRM)
++#if DETECT_OS_POSIX || defined(HAVE_ROSDRM) || defined(HAVE_NVDRM) || defined(HAVE_IDRM)
+ #  include <sys/mman.h>
+ #else
+ #  error Unsupported OS
