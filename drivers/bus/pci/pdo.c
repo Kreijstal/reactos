@@ -397,43 +397,61 @@ PciReadBar(
     _Out_ PULONG OriginalValue,
     _Out_ PULONG NewValue)
 {
+    USHORT Command = 0, Disabled;
+    UCHAR HeaderType = 0;
+    BOOLEAN Success = FALSE;
     ULONG Size;
     ULONG AllOnes;
+
+    /*
+     * The register holds no valid address while it is sized, and half of a
+     * 64-bit one is sized at a time: the device must not decode what comes out,
+     * as on Windows. A bridge goes on, or the devices behind it would be cut off.
+     */
+    HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, &HeaderType,
+                          FIELD_OFFSET(PCI_COMMON_CONFIG, HeaderType), sizeof(HeaderType));
+    if ((HeaderType & ~PCI_MULTIFUNCTION) == PCI_DEVICE_TYPE)
+    {
+        HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, &Command,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+    }
+    Disabled = Command & ~(PCI_ENABLE_IO_SPACE | PCI_ENABLE_MEMORY_SPACE);
+    if (Disabled != Command)
+    {
+        HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Disabled,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Disabled));
+    }
 
     /* Read the original value */
     Size = HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, OriginalValue, Offset, sizeof(ULONG));
     if (Size != sizeof(ULONG))
-    {
-        DPRINT1("Wrong size %lu\n", Size);
-        return FALSE;
-    }
+        goto Exit;
 
     /* Write all ones to determine which bits are held to zero */
     AllOnes = MAXULONG;
     Size = HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &AllOnes, Offset, sizeof(ULONG));
     if (Size != sizeof(ULONG))
-    {
-        DPRINT1("Wrong size %lu\n", Size);
-        return FALSE;
-    }
+        goto Exit;
 
     /* Get the range length */
     Size = HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, NewValue, Offset, sizeof(ULONG));
-    if (Size != sizeof(ULONG))
-    {
-        DPRINT1("Wrong size %lu\n", Size);
-        return FALSE;
-    }
+    Success = (Size == sizeof(ULONG));
 
     /* Restore original value */
     Size = HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, OriginalValue, Offset, sizeof(ULONG));
+
+Exit:
     if (Size != sizeof(ULONG))
     {
         DPRINT1("Wrong size %lu\n", Size);
-        return FALSE;
+        Success = FALSE;
     }
-
-    return TRUE;
+    if (Disabled != Command)
+    {
+        HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Command,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+    }
+    return Success;
 }
 
 static BOOLEAN
