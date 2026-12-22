@@ -4,13 +4,13 @@
 void init_locale( HMODULE module );
 
 // Used by wine/locale.c
-char system_dir[MAX_PATH];
+WCHAR system_dir[MAX_PATH];
 
 static
 void
 InitSystemDir(void)
 {
-    GetSystemDirectoryA(system_dir, MAX_PATH);
+    GetSystemDirectoryW(system_dir, MAX_PATH);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
