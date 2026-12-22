@@ -22,10 +22,18 @@ NTSYSAPI NTSTATUS WINAPI RtlWow64GetProcessMachines(HANDLE Process,
                                                      USHORT *ProcessMachine,
                                                      USHORT *NativeMachine);
 
+/* Used by wine/locale.c and wine/console.c */
+WCHAR system_dir[MAX_PATH];
+void init_locale(HMODULE module);
+
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH)
+    {
         DisableThreadLibraryCalls(hinst);
+        GetSystemDirectoryW(system_dir, MAX_PATH);
+        init_locale(hinst);
+    }
     return TRUE;
 }
 
