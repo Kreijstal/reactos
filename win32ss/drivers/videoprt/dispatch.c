@@ -34,6 +34,11 @@ static PVIDEO_WIN32K_CALLOUT Win32kCallout = NULL;
 static HANDLE InbvThreadHandle = NULL;
 static BOOLEAN InbvMonitoring = FALSE;
 
+static
+VOID
+IntVideoPortCreateLcdDevice(
+    _In_ PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension);
+
 /* PRIVATE FUNCTIONS **********************************************************/
 
 static VOID
@@ -376,6 +381,15 @@ IntVideoPortDispatchOpen(
 
     TRACE_(VIDEOPRT, "IntVideoPortDispatchOpen\n");
 
+    /* Opening the panel does not touch the adapter */
+    if (((PVIDEO_PORT_COMMON_EXTENSION)DeviceObject->DeviceExtension)->Lcd)
+    {
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = FILE_OPENED;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+
     if (!CsrProcess)
     {
         /* We know the first open call is from the CSRSS process.
@@ -408,6 +422,8 @@ IntVideoPortDispatchOpen(
 
         /* Query children, now that device is opened */
         VideoPortEnumerateChildren(DeviceExtension->MiniPortDeviceExtension, NULL);
+
+        IntVideoPortCreateLcdDevice(DeviceExtension);
     }
     else
     {
@@ -437,7 +453,8 @@ IntVideoPortDispatchClose(
 {
     TRACE_(VIDEOPRT, "IntVideoPortDispatchClose\n");
 
-    IntVideoPortInbvCleanup(DeviceObject);
+    if (!((PVIDEO_PORT_COMMON_EXTENSION)DeviceObject->DeviceExtension)->Lcd)
+        IntVideoPortInbvCleanup(DeviceObject);
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -800,6 +817,90 @@ VideoPortForwardDeviceControl(
     }
 }
 
+/* The panel only takes the requests for its brightness, so that a program that
+ * may open it cannot send the others to the miniport */
+static
+NTSTATUS
+IntVideoPortLcdDeviceControl(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp)
+{
+    PVIDEO_PORT_LCD_EXTENSION LcdExtension = DeviceObject->DeviceExtension;
+
+    Irp->IoStatus.Information = 0;
+
+    switch (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.IoControlCode)
+    {
+        case IOCTL_VIDEO_QUERY_SUPPORTED_BRIGHTNESS:
+        case IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS:
+        case IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS:
+            return VideoPortForwardDeviceControl(LcdExtension->AdapterDeviceObject, Irp);
+
+        default:
+            return STATUS_INVALID_DEVICE_REQUEST;
+    }
+}
+
+/* Creates \\.\LCD for the first adapter whose miniport sets the brightness of a panel */
+static
+VOID
+IntVideoPortCreateLcdDevice(
+    _In_ PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension)
+{
+    static PDEVICE_OBJECT LcdDevice;
+    UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\LCD");
+    UNICODE_STRING LinkName = RTL_CONSTANT_STRING(L"\\DosDevices\\LCD");
+    PVIDEO_PORT_LCD_EXTENSION LcdExtension;
+    VIDEO_REQUEST_PACKET Packet;
+    STATUS_BLOCK StatusBlock = { { 0 } };
+    PDEVICE_OBJECT DeviceObject;
+    UCHAR Levels[256];
+    NTSTATUS Status;
+
+    if (LcdDevice != NULL)
+        return;
+
+    RtlZeroMemory(&Packet, sizeof(Packet));
+    Packet.IoControlCode = IOCTL_VIDEO_QUERY_SUPPORTED_BRIGHTNESS;
+    Packet.StatusBlock = &StatusBlock;
+    Packet.InputBuffer = Levels;
+    Packet.OutputBuffer = Levels;
+    Packet.OutputBufferLength = sizeof(Levels);
+    StatusBlock.Status = ERROR_INVALID_FUNCTION;
+    DeviceExtension->DriverExtension->InitializationData.HwStartIO(
+        &DeviceExtension->MiniPortDeviceExtension, &Packet);
+    if (StatusBlock.Status != NO_ERROR || StatusBlock.Information == 0)
+        return;
+
+    Status = IoCreateDevice(DeviceExtension->DriverObject,
+                            sizeof(*LcdExtension),
+                            &DeviceName,
+                            FILE_DEVICE_VIDEO,
+                            FILE_DEVICE_SECURE_OPEN,
+                            FALSE,
+                            &DeviceObject);
+    if (!NT_SUCCESS(Status))
+    {
+        WARN_(VIDEOPRT, "Failed to create the LCD device: 0x%lx\n", Status);
+        return;
+    }
+
+    LcdExtension = DeviceObject->DeviceExtension;
+    LcdExtension->Common.Lcd = TRUE;
+    LcdExtension->AdapterDeviceObject = DeviceExtension->FunctionalDeviceObject;
+
+    Status = IoCreateSymbolicLink(&LinkName, &DeviceName);
+    if (!NT_SUCCESS(Status))
+    {
+        WARN_(VIDEOPRT, "Failed to link the LCD device: 0x%lx\n", Status);
+        IoDeleteDevice(DeviceObject);
+        return;
+    }
+
+    LcdDevice = DeviceObject;
+    DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
+}
+
 /*
  * IntVideoPortDispatchDeviceControl
  *
@@ -852,6 +953,14 @@ IntVideoPortDispatchDeviceControl(
 
     INFO_(VIDEOPRT, "- IoControlCode: 0x%x: %s\n", IoControlCode, IoctlName(IoControlCode));
 
+    if (((PVIDEO_PORT_COMMON_EXTENSION)DeviceObject->DeviceExtension)->Lcd)
+    {
+        Status = IntVideoPortLcdDeviceControl(DeviceObject, Irp);
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_VIDEO_INCREMENT);
+        return Status;
+    }
+
     switch (IoControlCode)
     {
         case IOCTL_VIDEO_ENABLE_VDM:
@@ -876,8 +985,7 @@ IntVideoPortDispatchDeviceControl(
         case IOCTL_VIDEO_QUERY_SUPPORTED_BRIGHTNESS:
         case IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS:
         case IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS:
-            WARN_(VIDEOPRT, "- IOCTL_VIDEO_*_BRIGHTNESS are UNIMPLEMENTED!\n");
-            Status = STATUS_NOT_IMPLEMENTED;
+            Status = VideoPortForwardDeviceControl(DeviceObject, Irp);
             break;
 
         case IOCTL_VIDEO_ENUM_MONITOR_PDO:
