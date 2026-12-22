@@ -1,4 +1,5 @@
 #include "precomp.h"
+#include "msi.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -559,18 +560,22 @@ AcpiTranslateInterrupt(
     ULONG Vector;
     KIRQL Irql;
 
-    UNREFERENCED_PARAMETER(AlternativesCount);
-    UNREFERENCED_PARAMETER(Alternatives);
-
     PAGED_CODE();
 
     *Target = *Source;
 
-    if (Direction != TranslateChildToParent || Source->Type != CmResourceTypeInterrupt)
-        return STATUS_SUCCESS;
+    if (Source->Type == CmResourceTypeInterrupt && (Source->Flags & CM_RESOURCE_INTERRUPT_MESSAGE))
+    {
+        NTSTATUS Status;
 
-    /* Message interrupts are routed by a bus driver that knows them, not here */
-    if (Source->Flags & CM_RESOURCE_INTERRUPT_MESSAGE)
+        if (Direction != TranslateChildToParent)
+            return AcpiAssignMessages(AlternativesCount, Alternatives, Target);
+
+        Status = AcpiTranslateMessages(PhysicalDeviceObject, Target);
+        return NT_SUCCESS(Status) ? STATUS_TRANSLATION_COMPLETE : Status;
+    }
+
+    if (Direction != TranslateChildToParent || Source->Type != CmResourceTypeInterrupt)
         return STATUS_SUCCESS;
 
     if (PhysicalDeviceObject != NULL && PhysicalDeviceObject->DriverObject != AcpiDriverObject)
@@ -628,6 +633,9 @@ AcpiTranslateInterruptRequirements(
         return STATUS_INSUFFICIENT_RESOURCES;
 
     *Copy = *Source;
+    if (Source->Type == CmResourceTypeInterrupt && (Source->Flags & CM_RESOURCE_INTERRUPT_MESSAGE))
+        AcpiTranslateMessageRequirement(Copy);
+
     *TargetCount = 1;
     *Target = Copy;
 

@@ -5,6 +5,7 @@ include_directories(
 list(APPEND SOURCE
     arbiter.c
     fdo.c
+    msi.c
     pci.c
     pdo.c
     pci.h)

@@ -90,6 +90,8 @@ typedef struct _PDO_DEVICE_EXTENSION
     // Started and not stopped or removed since: it decodes the resources
     // it was started with
     BOOLEAN Started;
+    // The messages it signals instead of its interrupt line, or NULL
+    struct _INTERRUPT_CONNECTION_DATA *Messages;
 } PDO_DEVICE_EXTENSION, *PPDO_DEVICE_EXTENSION;
 
 /* An address range a bus forwards to its children (a _CRS producer window
@@ -255,6 +257,27 @@ PciDuplicateUnicodeString(
     IN ULONG Flags,
     IN PCUNICODE_STRING SourceString,
     OUT PUNICODE_STRING DestinationString);
+
+/* msi.c */
+
+VOID
+PciMsiAddRequirements(
+    _In_ PDEVICE_OBJECT Pdo,
+    _Inout_ PIO_RESOURCE_REQUIREMENTS_LIST *RequirementsList);
+
+NTSTATUS
+PciMsiStart(
+    _In_ PDEVICE_OBJECT Pdo,
+    _In_ PCM_RESOURCE_LIST Raw,
+    _In_opt_ PCM_RESOURCE_LIST Translated);
+
+VOID
+PciMsiStop(
+    _In_ PDEVICE_OBJECT Pdo);
+
+VOID
+PciMsiPowerUp(
+    _In_ PDEVICE_OBJECT Pdo);
 
 /* pdo.c */
 
