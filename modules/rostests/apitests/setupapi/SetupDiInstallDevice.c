@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <shlwapi.h>
 
 static const GUID TestClass =
     { 0x5b1f6e3a, 0x2d57, 0x4c0e, { 0x9a, 0x41, 0x7e, 0x0c, 0x55, 0x1d, 0x62, 0x90 } };
@@ -154,7 +155,7 @@ Cleanup:
     Ret = SetupDiCallClassInstaller(DIF_REMOVE, Set, &Device);
     ok(Ret, "Error 0x%lx\n", GetLastError());
     SetupDiDestroyDeviceInfoList(Set);
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE,
-                   L"SYSTEM\\CurrentControlSet\\Control\\Class\\{5b1f6e3a-2d57-4c0e-9a41-7e0c551d6290}");
+    SHDeleteKeyW(HKEY_LOCAL_MACHINE,
+                 L"SYSTEM\\CurrentControlSet\\Control\\Class\\{5b1f6e3a-2d57-4c0e-9a41-7e0c551d6290}");
     DeleteFileW(Path);
 }
