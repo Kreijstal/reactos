@@ -842,6 +842,18 @@ FUNC KiUnexpectedInterrupt
     call KeBugCheckWithTf
     jmp $
 #endif
+
+    /*
+     * End an interrupt that nobody is connected to, as a device can signal a
+     * message before its driver connects it. While its vector stays in service,
+     * the APIC holds back every interrupt of the same or a lower priority. The
+     * vectors below 32 are exceptions; the stub pushes the vector minus 128.
+     */
+    cmp dword ptr [rbp + KTRAP_FRAME_ErrorCode], 32 - 128
+    jl .UnexpectedDone
+    mov dword ptr [APIC_EOI], 0
+
+.UnexpectedDone:
     /* Return */
     ExitTrap TF_SAVE_ALL
 ENDFUNC

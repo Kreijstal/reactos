@@ -170,6 +170,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeSystemAffinityCallers.c
     ntos_ke/KeTimer.c
     ntos_ke/KeTimerTableStress.c
+    ntos_ke/KeUnexpectedInterrupt.c
     ntos_mm/MmForceSectionClosed.c
     ntos_mm/MmCygwinSectionStress.c
     ntos_mm/MmFaultHighIrql.c
