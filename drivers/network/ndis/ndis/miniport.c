@@ -2191,6 +2191,7 @@ NdisMCreateLog(
 
     if (Adapter->NdisMiniportBlock.Log)
     {
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
         *LogHandle = NULL;
         return NDIS_STATUS_FAILURE;
     }
@@ -2198,6 +2199,7 @@ NdisMCreateLog(
     Log = ExAllocatePool(NonPagedPool, Size + sizeof(NDIS_LOG));
     if (!Log)
     {
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
         *LogHandle = NULL;
         return NDIS_STATUS_RESOURCES;
     }
@@ -2703,6 +2705,7 @@ NdisIPnPStartDevice(
       if (Adapter->NdisMiniportBlock.AllocatedResources == NULL)
         {
           NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources\n"));
+          ZwClose(WrapperContext.RegistryHandle);
 	  ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
           return STATUS_INSUFFICIENT_RESOURCES;
         }
@@ -2712,7 +2715,9 @@ NdisIPnPStartDevice(
       if (!Adapter->NdisMiniportBlock.Resources)
       {
           NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources\n"));
+          ZwClose(WrapperContext.RegistryHandle);
           ExFreePool(Adapter->NdisMiniportBlock.AllocatedResources);
+          Adapter->NdisMiniportBlock.AllocatedResources = NULL;
           ExInterlockedRemoveEntryList(&Adapter->ListEntry, &AdapterListLock);
           return STATUS_INSUFFICIENT_RESOURCES;
       }
@@ -2739,6 +2744,7 @@ NdisIPnPStartDevice(
       if (Adapter->NdisMiniportBlock.AllocatedResourcesTranslated == NULL)
         {
           NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources\n"));
+          ZwClose(WrapperContext.RegistryHandle);
 	  ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
           return STATUS_INSUFFICIENT_RESOURCES;
         }
@@ -2757,6 +2763,7 @@ NdisIPnPStartDevice(
   if (NdisStatus != NDIS_STATUS_SUCCESS)
   {
       NDIS_DbgPrint(MIN_TRACE, ("Failed to open configuration key\n"));
+      ZwClose(WrapperContext.RegistryHandle);
       ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
       return NdisStatus;
   }
@@ -4121,9 +4128,10 @@ NdisMDeregisterDevice(
 {
     PNDIS_M_DEVICE_BLOCK DeviceBlock = NdisDeviceHandle;
 
-    IoDeleteDevice(DeviceBlock->DeviceObject);
-
+    /* DeviceBlock is the extension of the device */
     IoDeleteSymbolicLink(DeviceBlock->SymbolicName);
+
+    IoDeleteDevice(DeviceBlock->DeviceObject);
 
     return NDIS_STATUS_SUCCESS;
 }
