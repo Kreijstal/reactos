@@ -420,6 +420,17 @@ MouHid_InitiateRead(
     /* re-use irp */
     IoReuseIrp(DeviceExtension->Irp, STATUS_SUCCESS);
 
+    /* A cancel before the reuse is lost, but it comes after the stop request.
+     * One after the reuse is seen by the lower driver. */
+    KeMemoryBarrier();
+    if (DeviceExtension->StopReadReport)
+    {
+        DeviceExtension->ReadReportActive = FALSE;
+        DeviceExtension->StopReadReport = FALSE;
+        KeSetEvent(&DeviceExtension->ReadCompletionEvent, 0, FALSE);
+        return STATUS_CANCELLED;
+    }
+
     /* init irp */
     DeviceExtension->Irp->MdlAddress = DeviceExtension->ReportMDL;
 
@@ -560,6 +571,9 @@ MouHid_Close(
 
             /* wait until the report cycle has stopped */
             KeWaitForSingleObject(&DeviceExtension->ReadCompletionEvent, Executive, KernelMode, FALSE, NULL);
+
+            /* still set if the cycle ended by itself just before the request */
+            DeviceExtension->StopReadReport = FALSE;
         }
 
         /* remove file object */

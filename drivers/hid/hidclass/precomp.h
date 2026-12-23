@@ -134,6 +134,27 @@ typedef struct
     //
     ULONG OpenCount, OpenReadCount, OpenWriteCount;
     ULONG BlockOpenCount, BlockReadCount, BlockWriteCount;
+
+    //
+    // open file objects (HIDCLASS_FILEOP_CONTEXT), taken before the lock of one of them
+    //
+    KSPIN_LOCK FileOpLock;
+    LIST_ENTRY FileOpListHead;
+
+    //
+    // held by every request that uses the device of the FDO
+    //
+    IO_REMOVE_LOCK RemoveLock;
+
+    //
+    // removed, but the device is still there and can be started again
+    //
+    BOOLEAN Removed;
+
+    //
+    // PnP was told that the collection is gone, the next removal is the last one
+    //
+    BOOLEAN ReportedMissing;
 } HIDCLASS_PDO_DEVICE_EXTENSION, *PHIDCLASS_PDO_DEVICE_EXTENSION;
 
 typedef struct __HIDCLASS_FILEOP_CONTEXT__
@@ -142,6 +163,11 @@ typedef struct __HIDCLASS_FILEOP_CONTEXT__
     // device extension
     //
     PHIDCLASS_PDO_DEVICE_EXTENSION DeviceExtension;
+
+    //
+    // link in the list of the pdo
+    //
+    LIST_ENTRY FileOpLink;
 
     //
     // spin lock
@@ -184,6 +210,22 @@ typedef struct
     PIRP OriginalIrp;
 
     //
+    // request sent to the minidriver
+    //
+    PIRP Irp;
+
+    //
+    // the minidriver, the cancel routine of the original request and everybody
+    // who is cancelling the request; protected by the lock of the file op
+    //
+    ULONG RefCount;
+
+    //
+    // hidclass has cancelled the request
+    //
+    BOOLEAN Cancelled;
+
+    //
     // does report already contains report id?
     //
     BOOLEAN HasReportID;
@@ -204,16 +246,17 @@ typedef struct
     ULONG InputReportBufferLength;
 
     //
-    // work item
-    //
-    PIO_WORKITEM CompletionWorkItem;
-
-    //
     // link in the pending read list; the IRP itself belongs to the lower driver until it completes
     //
     LIST_ENTRY PendingLink;
 
 } HIDCLASS_IRP_CONTEXT, *PHIDCLASS_IRP_CONTEXT;
+
+/* hidclass.c */
+VOID
+HidClass_CancelReads(
+    IN PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension,
+    IN PHIDCLASS_FILEOP_CONTEXT FileOp OPTIONAL);
 
 /* fdo.c */
 NTSTATUS
@@ -241,6 +284,10 @@ NTSTATUS
 HidClassPDO_PnP(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp);
+
+VOID
+HidClassPDO_Remove(
+    IN PDEVICE_OBJECT DeviceObject);
 
 PHIDP_COLLECTION_DESC
 HidClassPDO_GetCollectionDescription(
