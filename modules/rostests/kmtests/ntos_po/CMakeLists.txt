@@ -43,3 +43,11 @@ target_link_libraries(poidle_drv kmtest_printf ${PSEH_LIB})
 add_importlibs(poidle_drv ntoskrnl hal)
 target_compile_definitions(poidle_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET poidle_drv)
+
+#
+# PoShutdownPnp
+#
+add_library(poshutdownpnp_drv MODULE PoShutdownPnp_drv.c)
+set_module_type(poshutdownpnp_drv kernelmodedriver)
+add_importlibs(poshutdownpnp_drv ntoskrnl hal)
+add_rostests_file(TARGET poshutdownpnp_drv)
