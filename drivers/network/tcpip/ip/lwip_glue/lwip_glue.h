@@ -110,6 +110,7 @@ extern void TCPRecvEventHandler(void *arg);
 /* TCP functions */
 PTCP_PCB    LibTCPSocket(void *arg);
 VOID        LibTCPFreeSocket(PTCP_PCB pcb);
+BOOLEAN     LibTCPCallAndWait(VOID (*Function)(PVOID Context), PVOID Context);
 err_t       LibTCPBind(PCONNECTION_ENDPOINT Connection, ip4_addr_t *const ipaddr, const u16_t port);
 PTCP_PCB    LibTCPListen(PCONNECTION_ENDPOINT Connection, const ULONG backlog);
 err_t       LibTCPSend(PCONNECTION_ENDPOINT Connection, PNDIS_BUFFER Buffer, ULONG len, ULONG *sent, const int safe);
