@@ -165,6 +165,7 @@ CmBattCallAcpiPackage(
     _In_ ULONG PackageName,
     _In_ ULONG OutputBufferSize,
     _In_ PACPI_PACKAGE_FIELD PackageFields,
+    _In_ ULONG RequiredFieldCount,
     _In_ ULONG PackageFieldCount)
 {
     NTSTATUS Status;
@@ -208,17 +209,17 @@ CmBattCallAcpiPackage(
     }
 
     /* Check if we got the right number of elements */
-    if (OutputBuffer->Count != PackageFieldCount)
+    if (OutputBuffer->Count < RequiredFieldCount || OutputBuffer->Count > PackageFieldCount)
     {
         if (CmBattDebug & (CMBATT_ACPI_ASSERT | CMBATT_ACPI_ENTRY_EXIT | CMBATT_ACPI_WARNING | CMBATT_GENERIC_WARNING))
             DbgPrint("%s: 0x%08x method returned %d elements (requires %d)\n",
-                     FunctionName, PackageName, OutputBuffer->Count, PackageFieldCount);
+                     FunctionName, PackageName, OutputBuffer->Count, RequiredFieldCount);
         ExFreePoolWithTag(OutputBuffer, 'MtaB');
         return STATUS_ACPI_INVALID_DATA;
     }
 
     Argument = OutputBuffer->Argument;
-    for (i = 0; i < PackageFieldCount && NT_SUCCESS(Status); i++)
+    for (i = 0; i < OutputBuffer->Count && NT_SUCCESS(Status); i++)
     {
         if (PackageFields[i].IsString)
             Status = GetStringElement(Argument, PackageFields[i].Data);
@@ -441,6 +442,7 @@ CmBattGetBifData(PCMBATT_DEVICE_EXTENSION DeviceExtension,
                                  'FIB_',
                                  512,
                                  BifFields,
+                                 RTL_NUMBER_OF(BifFields),
                                  RTL_NUMBER_OF(BifFields));
 }
 
@@ -499,12 +501,15 @@ CmBattGetBixData(
                  BixData, DeviceExtension->DeviceId, KeGetCurrentThread());
     }
 
-    /* Request the ACPI driver to get the _BIX data for us */
-    return CmBattCallAcpiPackage("CmBattGetBifData",
+    /* Request the ACPI driver to get the _BIX data for us.
+     * Revision 0 (ACPI 4.0) does not have the swapping capability. */
+    BixData->SwapCapability = 0;
+    return CmBattCallAcpiPackage("CmBattGetBixData",
                                  DeviceExtension,
                                  'XIB_',
                                  512,
                                  BixFields,
+                                 RTL_NUMBER_OF(BixFields) - 1,
                                  RTL_NUMBER_OF(BixFields));
 }
 
@@ -531,6 +536,7 @@ CmBattGetBstData(PCMBATT_DEVICE_EXTENSION DeviceExtension,
                                  'TSB_',
                                  512,
                                  BstFields,
+                                 RTL_NUMBER_OF(BstFields),
                                  RTL_NUMBER_OF(BstFields));
 }
 

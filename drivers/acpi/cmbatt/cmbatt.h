@@ -181,6 +181,7 @@ typedef struct _CMBATT_DEVICE_EXTENSION
     ULONG Tag;
     ACPI_BST_DATA BstData;
     ACPI_BATT_STATIC_INFO BattInfo;
+    ULONG BattInfoTag;  /* The battery BattInfo and BatteryInformation are from */
     ULONG Id;
     ULONG State;
     ULONG RemainingCapacity;

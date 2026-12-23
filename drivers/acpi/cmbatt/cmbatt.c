@@ -517,8 +517,14 @@ CmBattVerifyStaticInfo(
     PACPI_BATT_STATIC_INFO BattInfo;
     PBATTERY_INFORMATION Info = &DeviceExtension->BatteryInformation;
 
-    /* FIXME: This function is not fully implemented, more checks need to be implemented */
-    UNREFERENCED_PARAMETER(BatteryTag);
+    /* The caller has to ask for a new tag if the battery is not the same any more */
+    if (BatteryTag == BATTERY_TAG_INVALID || BatteryTag != DeviceExtension->Tag)
+        return STATUS_NO_SUCH_DEVICE;
+
+    /* A battery whose static information changes gets a new tag, see CmBattNotifyHandler.
+     * The firmware may have to ask the battery for it, which is slow and can fail. */
+    if (BatteryTag == DeviceExtension->BattInfoTag)
+        return STATUS_SUCCESS;
 
     /* Retrieve the battery static info */
     Status = CmBattGetBattStaticInfo(DeviceExtension, &UseBix, &BattInfo);
@@ -543,6 +549,8 @@ CmBattVerifyStaticInfo(
 
         /* Free the static information buffer as we already copied it */
         ExFreePoolWithTag(BattInfo, CMBATT_BATT_STATIC_INFO_TAG);
+
+        DeviceExtension->BattInfoTag = BatteryTag;
     }
 
     return Status;
