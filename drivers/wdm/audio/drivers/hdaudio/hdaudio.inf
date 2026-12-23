@@ -55,11 +55,13 @@ hdaudio.sys
 [hdaudio.Interfaces]
 AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Wave%,hdaudio.Interface.Wave
 AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,hdaudio.Interface.Wave
+AddInterface=%KSCATEGORY_CAPTURE%,%KSNAME_Wave%,hdaudio.Interface.Wave
 AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topology%,hdaudio.Interface.Topology
 
 [hdaudio.NTX86.Interfaces]
 AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Wave%,hdaudio.Interface.Wave
 AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,hdaudio.Interface.Wave
+AddInterface=%KSCATEGORY_CAPTURE%,%KSNAME_Wave%,hdaudio.Interface.Wave
 AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topology%,hdaudio.Interface.Topology
 
 [hdaudio.Interface.Wave]
@@ -110,7 +112,7 @@ MfgName="Generic"
 ; Localizable
 DiskDescription="HD Audio Driver Disk"
 hdaudio.DeviceDesc="High Definition Audio Device"
-hdaudio.Wave.szPname="HD Audio Output"
+hdaudio.Wave.szPname="High Definition Audio"
 hdaudio.Topology.szPname="HD Audio Mixer"
 hdaudio.SvcDesc="Service for High Definition Audio Codec Driver (WDM)"
 
@@ -118,5 +120,6 @@ hdaudio.SvcDesc="Service for High Definition Audio Codec Driver (WDM)"
 Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
 KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
 KSNAME_Wave="Wave"
 KSNAME_Topology="Topology"
