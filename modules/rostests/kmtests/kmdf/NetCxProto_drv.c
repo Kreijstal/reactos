@@ -824,6 +824,20 @@ LegacyStatusOnly(
     UNREFERENCED_PARAMETER(Status);
 }
 
+static KEVENT LegacyCloseEvent;
+
+static
+VOID
+NTAPI
+LegacyCloseAdapterComplete(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ NDIS_STATUS Status)
+{
+    UNREFERENCED_PARAMETER(ProtocolBindingContext);
+    ok_eq_hex(Status, NDIS_STATUS_SUCCESS);
+    KeSetEvent(&LegacyCloseEvent, IO_NO_INCREMENT, FALSE);
+}
+
 static
 VOID
 NTAPI
@@ -1126,7 +1140,7 @@ LegacyRunTest(VOID)
     Characteristics.MinorNdisVersion = 0;
     Characteristics.Name = Name;
     Characteristics.OpenAdapterCompleteHandler = LegacyOpenAdapterComplete;
-    Characteristics.CloseAdapterCompleteHandler = LegacyStatusOnly;
+    Characteristics.CloseAdapterCompleteHandler = LegacyCloseAdapterComplete;
     Characteristics.SendCompleteHandler = LegacySendComplete;
     Characteristics.TransferDataCompleteHandler = LegacyTransferDataComplete;
     Characteristics.ResetCompleteHandler = LegacyStatusOnly;
@@ -1196,7 +1210,11 @@ Close:
     {
         if (LegacyBinding[i] != NULL)
         {
+            KeInitializeEvent(&LegacyCloseEvent, NotificationEvent, FALSE);
             NdisCloseAdapter(&Status, LegacyBinding[i]);
+            /* NDIS may be calling us with somebody else's frame */
+            if (Status == NDIS_STATUS_PENDING)
+                Status = KeWaitForSingleObject(&LegacyCloseEvent, Executive, KernelMode, FALSE, NULL);
             ok_eq_hex(Status, NDIS_STATUS_SUCCESS);
             LegacyBinding[i] = NULL;
         }

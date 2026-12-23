@@ -198,6 +198,7 @@ MiniQueueSendIfBusy(
 VOID
 MiniIndicateData(
     PLOGICAL_ADAPTER    Adapter,
+    PNDIS_PACKET        LoopbackPacket,
     NDIS_HANDLE         MacReceiveContext,
     PVOID               HeaderBuffer,
     UINT                HeaderBufferSize,
@@ -208,17 +209,23 @@ MiniIndicateData(
  * FUNCTION: Indicate received data to bound protocols
  * ARGUMENTS:
  *     Adapter             = Pointer to logical adapter
+ *     LoopbackPacket      = Packet that NDIS loops back, NULL if the miniport
+ *                           received the data
  *     MacReceiveContext   = MAC receive context handle
  *     HeaderBuffer        = Pointer to header buffer
  *     HeaderBufferSize    = Size of header buffer
  *     LookaheadBuffer     = Pointer to lookahead buffer
  *     LookaheadBufferSize = Size of lookahead buffer
  *     PacketSize          = Total size of received packet
+ * NOTES:
+ *     The protocols are called at DISPATCH_LEVEL without any lock held: they
+ *     may send, issue requests or close their binding from the handler.
  */
 {
   KIRQL OldIrql;
-  PLIST_ENTRY CurrentEntry;
   PADAPTER_BINDING AdapterBinding;
+  PNDIS_PACKET *IndicatedPacket;
+  PNDIS_PACKET OuterPacket;
 
   NDIS_DbgPrint(DEBUG_MINIPORT, ("Called. Adapter (0x%X)  HeaderBuffer (0x%X)  "
       "HeaderBufferSize (0x%X)  LookaheadBuffer (0x%X)  LookaheadBufferSize (0x%X).\n",
@@ -228,48 +235,34 @@ MiniIndicateData(
   MiniDisplayPacket2(HeaderBuffer, HeaderBufferSize, LookaheadBuffer, LookaheadBufferSize);
 #endif
 
-  NDIS_DbgPrint(MAX_TRACE, ("acquiring miniport block lock\n"));
-  KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+  KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+
+  /* What NdisTransferData copies from. Indications nest: a handler can send
+   * a packet that is looped back, or that lets the miniport indicate more */
+  IndicatedPacket = &Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()];
+  OuterPacket = *IndicatedPacket;
+  *IndicatedPacket = LoopbackPacket;
+
+  for (AdapterBinding = ProNextBinding(Adapter, NULL);
+       AdapterBinding != NULL;
+       AdapterBinding = ProNextBinding(Adapter, AdapterBinding))
     {
-      CurrentEntry = Adapter->ProtocolListHead.Flink;
-      NDIS_DbgPrint(DEBUG_MINIPORT, ("CurrentEntry = %x\n", CurrentEntry));
+      NDIS_DbgPrint(DEBUG_MINIPORT, ("AdapterBinding = %p\n", AdapterBinding));
 
-      if (CurrentEntry == &Adapter->ProtocolListHead)
-        {
-          NDIS_DbgPrint(MIN_TRACE, ("WARNING: No upper protocol layer.\n"));
-        }
-
-      while (CurrentEntry != &Adapter->ProtocolListHead)
-        {
-          AdapterBinding = CONTAINING_RECORD(CurrentEntry, ADAPTER_BINDING, AdapterListEntry);
-	  NDIS_DbgPrint(DEBUG_MINIPORT, ("AdapterBinding = %x\n", AdapterBinding));
-
-	  NDIS_DbgPrint
-	      (MID_TRACE,
-	       ("XXX (%x) %x %x %x %x %x %x %x XXX\n",
-		*AdapterBinding->ProtocolBinding->Chars.ReceiveHandler,
-		AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
-		MacReceiveContext,
-		HeaderBuffer,
-		HeaderBufferSize,
-		LookaheadBuffer,
-		LookaheadBufferSize,
-		PacketSize));
-
-          /* call the receive handler */
-          (*AdapterBinding->ProtocolBinding->Chars.ReceiveHandler)(
-              AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
-              MacReceiveContext,
-              HeaderBuffer,
-              HeaderBufferSize,
-              LookaheadBuffer,
-              LookaheadBufferSize,
-              PacketSize);
-
-          CurrentEntry = CurrentEntry->Flink;
-        }
+      /* call the receive handler */
+      (*AdapterBinding->ProtocolBinding->Chars.ReceiveHandler)(
+          AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
+          MacReceiveContext,
+          HeaderBuffer,
+          HeaderBufferSize,
+          LookaheadBuffer,
+          LookaheadBufferSize,
+          PacketSize);
     }
-  KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+  *IndicatedPacket = OuterPacket;
+
+  KeLowerIrql(OldIrql);
 
   NDIS_DbgPrint(MAX_TRACE, ("Leaving.\n"));
 }
@@ -401,12 +394,15 @@ MiniIndicateReceivePacket(
  *     MiniportAdapterHandle: Miniport handle for the adapter
  *     PacketArray: pointer to a list of packet pointers to indicate
  *     NumberOfPackets: number of packets to indicate
- *
+ * NOTES:
+ *     The protocols are called at DISPATCH_LEVEL without any lock held: they
+ *     may send, issue requests or close their binding from the handler.
  */
 {
     PLOGICAL_ADAPTER Adapter = MiniportAdapterHandle;
-    PLIST_ENTRY CurrentEntry;
     PADAPTER_BINDING AdapterBinding;
+    PNDIS_PACKET *IndicatedPacket;
+    PNDIS_PACKET OuterPacket;
     KIRQL OldIrql;
     UINT i;
 
@@ -426,14 +422,18 @@ MiniIndicateReceivePacket(
             0 : MINI_INDICATION_REFS;
     }
 
-    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
 
-    CurrentEntry = Adapter->ProtocolListHead.Flink;
+    /* Not a looped back packet, even if one is being indicated and let the
+     * miniport indicate these (see MiniIndicateData) */
+    IndicatedPacket = &Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()];
+    OuterPacket = *IndicatedPacket;
+    *IndicatedPacket = NULL;
 
-    while (CurrentEntry != &Adapter->ProtocolListHead)
+    for (AdapterBinding = ProNextBinding(Adapter, NULL);
+         AdapterBinding != NULL;
+         AdapterBinding = ProNextBinding(Adapter, AdapterBinding))
     {
-        AdapterBinding = CONTAINING_RECORD(CurrentEntry, ADAPTER_BINDING, AdapterListEntry);
-
         for (i = 0; i < NumberOfPackets; i++)
         {
             if (AdapterBinding->ProtocolBinding->Chars.ReceivePacketHandler &&
@@ -494,11 +494,11 @@ MiniIndicateReceivePacket(
                 ExFreePool(LookAheadBuffer);
             }
         }
-
-        CurrentEntry = CurrentEntry->Flink;
     }
 
-    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    *IndicatedPacket = OuterPacket;
+
+    KeLowerIrql(OldIrql);
 
     /* Drop the indication's references: the packet goes back to the miniport
      * now if no protocol kept it, else when the last one returns it */
@@ -551,7 +551,6 @@ MiniResetComplete(
     IN  BOOLEAN     AddressingReset)
 {
     PLOGICAL_ADAPTER Adapter = MiniportAdapterHandle;
-    PLIST_ENTRY CurrentEntry;
     PADAPTER_BINDING AdapterBinding;
     KIRQL OldIrql;
 
@@ -574,20 +573,18 @@ MiniResetComplete(
 
     Adapter->NdisMiniportBlock.ResetStatus = Status;
 
-    CurrentEntry = Adapter->ProtocolListHead.Flink;
+    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
-    while (CurrentEntry != &Adapter->ProtocolListHead)
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    for (AdapterBinding = ProNextBinding(Adapter, NULL);
+         AdapterBinding != NULL;
+         AdapterBinding = ProNextBinding(Adapter, AdapterBinding))
     {
-        AdapterBinding = CONTAINING_RECORD(CurrentEntry, ADAPTER_BINDING, AdapterListEntry);
-
         (*AdapterBinding->ProtocolBinding->Chars.ResetCompleteHandler)(
                AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
                Status);
-
-        CurrentEntry = CurrentEntry->Flink;
     }
-
-    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    KeLowerIrql(OldIrql);
 }
 
 static
@@ -2104,28 +2101,21 @@ MiniStatus(
     IN UINT  StatusBufferSize)
 {
     PLOGICAL_ADAPTER Adapter = MiniportHandle;
-    PLIST_ENTRY CurrentEntry;
     PADAPTER_BINDING AdapterBinding;
     KIRQL OldIrql;
 
-    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
-
-    CurrentEntry = Adapter->ProtocolListHead.Flink;
-
-    while (CurrentEntry != &Adapter->ProtocolListHead)
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    for (AdapterBinding = ProNextBinding(Adapter, NULL);
+         AdapterBinding != NULL;
+         AdapterBinding = ProNextBinding(Adapter, AdapterBinding))
     {
-       AdapterBinding = CONTAINING_RECORD(CurrentEntry, ADAPTER_BINDING, AdapterListEntry);
-
        (*AdapterBinding->ProtocolBinding->Chars.StatusHandler)(
            AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
            GeneralStatus,
            StatusBuffer,
            StatusBufferSize);
-
-       CurrentEntry = CurrentEntry->Flink;
     }
-
-    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    KeLowerIrql(OldIrql);
 }
 
 VOID
@@ -2134,25 +2124,18 @@ MiniStatusComplete(
     IN NDIS_HANDLE  MiniportAdapterHandle)
 {
     PLOGICAL_ADAPTER Adapter = MiniportAdapterHandle;
-    PLIST_ENTRY CurrentEntry;
     PADAPTER_BINDING AdapterBinding;
     KIRQL OldIrql;
 
-    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
-
-    CurrentEntry = Adapter->ProtocolListHead.Flink;
-
-    while (CurrentEntry != &Adapter->ProtocolListHead)
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    for (AdapterBinding = ProNextBinding(Adapter, NULL);
+         AdapterBinding != NULL;
+         AdapterBinding = ProNextBinding(Adapter, AdapterBinding))
     {
-       AdapterBinding = CONTAINING_RECORD(CurrentEntry, ADAPTER_BINDING, AdapterListEntry);
-
        (*AdapterBinding->ProtocolBinding->Chars.StatusCompleteHandler)(
            AdapterBinding->NdisOpenBlock.ProtocolBindingContext);
-
-       CurrentEntry = CurrentEntry->Flink;
     }
-
-    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    KeLowerIrql(OldIrql);
 }
 
 /*
