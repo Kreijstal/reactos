@@ -7,6 +7,11 @@
 #define H264E_MAX_THREADS 0
 #define H264E_ENABLE_DENOISE 0
 #define MINIH264_IMPLEMENTATION
+#if defined(_MSC_VER) && defined(_M_ARM)
+/* minih264 expects the intrinsics of other compilers if __arm__ is defined. Use its C code. */
+#include <intrin.h>
+#undef __arm__
+#endif
 #include <minih264e.h>
 
 struct CAST_ENCODER
