@@ -906,6 +906,40 @@ interface IStreamBuilder : IUnknown
 
 
 /*****************************************************************************
+ * IDistributorNotify interface
+ */
+[
+    object,
+    uuid(56a868af-0ad4-11ce-b03a-0020af0ba770),
+    pointer_default(unique)
+]
+interface IDistributorNotify : IUnknown
+{
+    HRESULT Stop();
+    HRESULT Pause();
+    HRESULT Run( [in] REFERENCE_TIME tStart );
+    HRESULT SetSyncSource( [in] IReferenceClock * pClock );
+    HRESULT NotifyGraphChange();
+}
+
+
+/*****************************************************************************
+ * IAMDeviceRemoval interface
+ */
+[
+    object,
+    uuid(f90a6130-b658-11d2-ae49-0000f8754b99),
+    pointer_default(unique)
+]
+interface IAMDeviceRemoval : IUnknown
+{
+    HRESULT DeviceInfo( [out] CLSID * pclsidInterfaceClass, [out] LPWSTR * pwszSymbolicLink );
+    HRESULT Reassociate();
+    HRESULT Disassociate();
+}
+
+
+/*****************************************************************************
  * IAMStreamConfig interface
  */
 [
