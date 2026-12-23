@@ -1623,6 +1623,9 @@ PiPerformSyncDeviceAction(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ DEVICE_ACTION Action);
 
+VOID
+PiShutdownDeviceActions(VOID);
+
 //
 // PnP notifications
 //

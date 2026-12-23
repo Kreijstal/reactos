@@ -153,6 +153,7 @@ IoShutdownSystem(IN ULONG Phase)
     if (Phase == 0)
     {
         /* Shutdown PnP */
+        PiShutdownDeviceActions();
         IoShutdownPnpDevices();
 
         /* Loop first-chance shutdown notifications */

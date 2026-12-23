@@ -50,6 +50,13 @@ WORK_QUEUE_ITEM IopDeviceActionWorkItem;
 BOOLEAN IopDeviceActionInProgress;
 KSPIN_LOCK IopDeviceActionLock;
 KEVENT PiEnumerationFinished;
+
+/* How long a shutdown waits for the running device actions, as Windows 10 does */
+#define PIP_SHUTDOWN_TIMEOUT_SECONDS 300
+
+/* Both protected by IopDeviceActionLock */
+static BOOLEAN PipDeviceActionsShutDown;
+static PKTHREAD PipDeviceActionThread;
 static const WCHAR ServicesKeyName[] = L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\";
 
 /* TYPES *********************************************************************/
@@ -3365,6 +3372,7 @@ PipDeviceActionWorker(
     NTSTATUS status;
 
     KeAcquireSpinLock(&IopDeviceActionLock, &OldIrql);
+    PipDeviceActionThread = KeGetCurrentThread();
     while (!IsListEmpty(&IopDeviceActionRequestList))
     {
         ListEntry = RemoveHeadList(&IopDeviceActionRequestList);
@@ -3522,6 +3530,7 @@ PipDeviceActionWorker(
         KeLeaveCriticalRegion();
         KeAcquireSpinLock(&IopDeviceActionLock, &OldIrql);
     }
+    PipDeviceActionThread = NULL;
     IopDeviceActionInProgress = FALSE;
     KeSetEvent(&PiEnumerationFinished, IO_NO_INCREMENT, FALSE);
     KeReleaseSpinLock(&IopDeviceActionLock, OldIrql);
@@ -3534,6 +3543,9 @@ PipDeviceActionWorker(
  * @param[in]  Action            The action
  * @param[in]  CompletionEvent   The completion event object (optional)
  * @param[out] CompletionStatus  Status returned be the action will be written here
+ *
+ * Once the system shuts down, the action is not performed: it completes at
+ * once with STATUS_SYSTEM_SHUTDOWN.
  */
 
 VOID
@@ -3559,6 +3571,19 @@ PiQueueDeviceAction(
     Request->CompletionStatus = CompletionStatus;
 
     KeAcquireSpinLock(&IopDeviceActionLock, &OldIrql);
+    if (PipDeviceActionsShutDown)
+    {
+        KeReleaseSpinLock(&IopDeviceActionLock, OldIrql);
+
+        DPRINT("Shutting down, ignoring PnP request %s for %p\n", ActionToStr(Action), DeviceObject);
+        if (CompletionStatus)
+            *CompletionStatus = STATUS_SYSTEM_SHUTDOWN;
+        if (CompletionEvent)
+            KeSetEvent(CompletionEvent, IO_NO_INCREMENT, FALSE);
+        ObDereferenceObject(DeviceObject);
+        ExFreePoolWithTag(Request, TAG_IO);
+        return;
+    }
     InsertTailList(&IopDeviceActionRequestList, &Request->RequestListEntry);
 
     if (Action == PiActionEnumRootDevices || Action == PiActionAddBootDevices)
@@ -3608,4 +3633,43 @@ PiPerformSyncDeviceAction(
     KeWaitForSingleObject(&opFinished, Executive, KernelMode, FALSE, NULL);
 
     return status;
+}
+
+/**
+ * @brief      Finishes the device actions before the system shuts down
+ *
+ * The actions queued so far are performed, new ones are refused. No device is
+ * enumerated, started or removed any more when the drivers are told about the
+ * shutdown and get their power IRPs.
+ *
+ * An action that does not finish (a driver that never completes its start)
+ * is fatal, as on Windows: the device stacks are in no state to get power IRPs.
+ */
+
+VOID
+PiShutdownDeviceActions(VOID)
+{
+    LARGE_INTEGER Timeout;
+    PKTHREAD Thread;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&IopDeviceActionLock, &OldIrql);
+    PipDeviceActionsShutDown = TRUE;
+    Thread = PipDeviceActionThread;
+    KeReleaseSpinLock(&IopDeviceActionLock, OldIrql);
+
+    /* A driver that shuts the system down from its PnP dispatch routine must not wait for itself */
+    if (Thread == KeGetCurrentThread())
+        return;
+
+    Timeout.QuadPart = Int32x32To64(PIP_SHUTDOWN_TIMEOUT_SECONDS, -10000000);
+    if (KeWaitForSingleObject(&PiEnumerationFinished, Executive, KernelMode, FALSE, &Timeout) == STATUS_TIMEOUT)
+    {
+        /* Timed out waiting to synchronize with the PnP manager */
+        KeBugCheckEx(DRIVER_POWER_STATE_FAILURE,
+                     4,
+                     PIP_SHUTDOWN_TIMEOUT_SECONDS,
+                     (ULONG_PTR)PipDeviceActionThread,
+                     0);
+    }
 }
