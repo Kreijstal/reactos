@@ -20,6 +20,7 @@
 static HDC s_hdc;
 static PVOID s_pReserved;   /* no memory */
 static PVOID s_pReadOnly;
+static PVOID s_pReadWrite;
 
 static void Test_GetGlyphOutline(void)
 {
@@ -189,6 +190,45 @@ static void Test_CharWidth_Wrap(void)
     ok(cWrong == 0, "%u ABC widths are wrong\n", cWrong);
 }
 
+static volatile LONG s_bStop;
+
+static DWORD WINAPI ProtectThread(LPVOID lpParameter)
+{
+    DWORD dwOld;
+
+    while (!s_bStop)
+    {
+        VirtualProtect(s_pReadWrite, 4096, PAGE_READONLY, &dwOld);
+        VirtualProtect(s_pReadWrite, 4096, PAGE_READWRITE, &dwOld);
+    }
+    return 0;
+}
+
+/* The buffer can become invalid at any time */
+static void Test_GetTextFace_Race(void)
+{
+    HANDLE hThread;
+    DWORD dwStart = GetTickCount();
+    UINT cGood = 0, cBad = 0;
+
+    s_bStop = FALSE;
+    hThread = CreateThread(NULL, 0, ProtectThread, NULL, 0, NULL);
+    while (GetTickCount() - dwStart < 2000)
+    {
+        if (NtGdiGetTextFaceW(s_hdc, 3, s_pReadWrite, FALSE) == 3)
+            ++cGood;
+        else
+            ++cBad;
+    }
+    s_bStop = TRUE;
+    WaitForSingleObject(hThread, INFINITE);
+    CloseHandle(hThread);
+    trace("%u calls succeeded, %u failed\n", cGood, cBad);
+    ok(cGood != 0, "No call succeeded\n");
+    ok_long(NtGdiGetTextFaceW(s_hdc, 3, s_pReadWrite, FALSE), 3);
+    ok(lstrcmpW(s_pReadWrite, L"Ta") == 0, "Wrong name %S\n", (PWSTR)s_pReadWrite);
+}
+
 START_TEST(NtGdiFontProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -200,6 +240,7 @@ START_TEST(NtGdiFontProbe)
         Test_GetFontResourceInfo_HugeBuffer,
         Test_GetTextCharsetInfo, /* 6 */
         Test_CharWidth_Wrap,
+        Test_GetTextFace_Race,
     };
     HFONT hFont;
     HGDIOBJ hFontOld;
@@ -211,6 +252,7 @@ START_TEST(NtGdiFontProbe)
 
     s_pReserved = VirtualAlloc(NULL, 65536, MEM_RESERVE, PAGE_NOACCESS);
     s_pReadOnly = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READONLY);
+    s_pReadWrite = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
     s_hdc = CreateCompatibleDC(NULL);
     hFont = CreateFontA(-20, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, OUT_TT_ONLY_PRECIS, 0, 0, 0, "Tahoma");
     hFontOld = SelectObject(s_hdc, hFont);
@@ -224,6 +266,7 @@ START_TEST(NtGdiFontProbe)
     SelectObject(s_hdc, hFontOld);
     DeleteObject(hFont);
     DeleteDC(s_hdc);
+    VirtualFree(s_pReadWrite, 0, MEM_RELEASE);
     VirtualFree(s_pReadOnly, 0, MEM_RELEASE);
     VirtualFree(s_pReserved, 0, MEM_RELEASE);
 }
