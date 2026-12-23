@@ -838,13 +838,14 @@ NtGdiGetGlyphOutline(
   Ret = ftGdiGetGlyphOutline( dc,
                              wch,
                          iFormat,
-                             pgm ? &gm : NULL,
+                             &gm,
                            cjBuf,
                            pvBuf,
                            pmat2,
                  bIgnoreRotation);
 
-  if (pvBuf)
+  /* On failure there is nothing to return, and gm is not initialized */
+  if (pvBuf && Ret != GDI_ERROR)
   {
      _SEH2_TRY
      {
@@ -856,11 +857,12 @@ NtGdiGetGlyphOutline(
          Status = _SEH2_GetExceptionCode();
      }
      _SEH2_END
-
-     ExFreePoolWithTag(pvBuf, GDITAG_TEXT);
   }
 
-  if (pgm)
+  if (pvBuf)
+     ExFreePoolWithTag(pvBuf, GDITAG_TEXT);
+
+  if (pgm && Ret != GDI_ERROR)
   {
      _SEH2_TRY
      {

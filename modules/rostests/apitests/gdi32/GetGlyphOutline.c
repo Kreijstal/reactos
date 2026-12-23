@@ -533,6 +533,55 @@ static void TEST_GetGlyphOutline_Threads(HDC hDC)
     DeleteObject(Data.hFont);
 }
 
+/* A failed call must not return any data */
+static void TEST_GetGlyphOutline_Failure(HDC hDC)
+{
+    static const struct
+    {
+        UINT uFormat;
+        DWORD cbBuffer;
+    } s_tests[] =
+    {
+        { 77, 0 },                /* unknown format */
+        { 77, 64 },
+        { GGO_BITMAP, 4 },        /* buffer too small */
+        { GGO_GRAY8_BITMAP, 4 },
+        { GGO_NATIVE, 4 },
+        { GGO_BEZIER, 4 },
+    };
+    LOGFONTW lf;
+    HFONT hFont;
+    HGDIOBJ hFontOld;
+    GLYPHMETRICS gm, gmExpected;
+    BYTE abBuffer[64], abExpected[64];
+    DWORD ret;
+    UINT i;
+
+    ZeroMemory(&lf, sizeof(lf));
+    lf.lfHeight = -100;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, L"Arial", _countof(lf.lfFaceName));
+    hFont = CreateFontIndirectW(&lf);
+    ok(hFont != NULL, "hFont was NULL\n");
+    hFontOld = SelectObject(hDC, hFont);
+
+    FillMemory(&gmExpected, sizeof(gmExpected), 0xCD);
+    FillMemory(abExpected, sizeof(abExpected), 0xCD);
+    for (i = 0; i < _countof(s_tests); ++i)
+    {
+        gm = gmExpected;
+        CopyMemory(abBuffer, abExpected, sizeof(abBuffer));
+        ret = GetGlyphOutlineW(hDC, L'A', s_tests[i].uFormat, &gm, s_tests[i].cbBuffer,
+                               s_tests[i].cbBuffer ? abBuffer : NULL, &s_mat);
+        ok(ret == GDI_ERROR, "%u: ret was 0x%lX\n", i, ret);
+        ok(memcmp(&gm, &gmExpected, sizeof(gm)) == 0, "%u: The metrics were changed\n", i);
+        ok(memcmp(abBuffer, abExpected, sizeof(abBuffer)) == 0, "%u: The buffer was changed\n", i);
+    }
+
+    SelectObject(hDC, hFontOld);
+    DeleteObject(hFont);
+}
+
 START_TEST(GetGlyphOutline)
 {
     HDC hDC = CreateCompatibleDC(NULL);
@@ -540,5 +589,6 @@ START_TEST(GetGlyphOutline)
     TEST_GetGlyphOutlineA(hDC);
     TEST_GetGlyphOutlineWow(hDC);
     TEST_GetGlyphOutline_Threads(hDC);
+    TEST_GetGlyphOutline_Failure(hDC);
     DeleteDC(hDC);
 }
