@@ -27,6 +27,7 @@ KMT_TESTFUNC Test_FindFile;
 KMT_TESTFUNC Test_FltMgrLoad;
 KMT_TESTFUNC Test_FltMgrReg;
 KMT_TESTFUNC Test_HidPDescription;
+KMT_TESTFUNC Test_KsDeviceHeader;
 KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoDeviceFailedAdd;
 KMT_TESTFUNC Test_IoDeviceObject;
@@ -114,6 +115,7 @@ const KMT_TEST TestList[] =
     { "-FltMgrReg",                   Test_FltMgrReg }, // TODO: WIP/untested/crashes.
     { "NetioWsk",                     Test_NetioWsk },
     { "HidPDescription",              Test_HidPDescription },
+    { "KsDeviceHeader",               Test_KsDeviceHeader },
     { "IoCreateFile",                 Test_IoCreateFile },
     { "IoDeviceFailedAdd",            Test_IoDeviceFailedAdd },
     { "IoDeviceObject",               Test_IoDeviceObject },

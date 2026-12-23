@@ -753,14 +753,12 @@ KsInitializeDevice(
     if (!Header->KsDevice.Bag)
     {
         /* no memory */
-        KsFreeDeviceHeader((KSDEVICE_HEADER*)&DeviceExtension->DeviceHeader);
+        KsFreeDeviceHeader((KSDEVICE_HEADER)Header);
+        DeviceExtension->DeviceHeader = NULL;
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     /* initialize object bag */
-    KeInitializeMutex(&Header->BagMutex, 0);
-    KeInitializeMutex(&Header->DeviceMutex, 0);
-
     Bag = (PKSIOBJECT_BAG)Header->KsDevice.Bag;
     Bag->BagMutex = &Header->BagMutex;
     InitializeListHead(&Header->ObjectBags);

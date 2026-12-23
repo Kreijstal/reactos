@@ -4069,6 +4069,19 @@ NTAPI
 KsFreeDeviceHeader(
   _In_ KSDEVICE_HEADER Header);
 
+KSDDKAPI
+VOID
+NTAPI
+KsAcquireDeviceSecurityLock(
+  _In_ KSDEVICE_HEADER Header,
+  _In_ BOOLEAN Exclusive);
+
+KSDDKAPI
+VOID
+NTAPI
+KsReleaseDeviceSecurityLock(
+  _In_ KSDEVICE_HEADER Header);
+
 _IRQL_requires_max_(APC_LEVEL)
 KSDDKAPI
 VOID

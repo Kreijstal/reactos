@@ -1,0 +1,25 @@
+/*
+ * PROJECT:     ReactOS kernel-mode tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Kernel streaming test, user-mode part
+ * COPYRIGHT:   Copyright 2026 The ReactOS Project
+ */
+
+#include <kmt_test.h>
+#include "Ks.h"
+
+START_TEST(KsDeviceHeader)
+{
+    DWORD Error;
+
+    Error = KmtLoadAndOpenDriver(L"Ks", FALSE);
+    ok_eq_int(Error, ERROR_SUCCESS);
+    if (Error)
+        return;
+
+    Error = KmtSendToDriver(IOCTL_TEST_DEVICE_HEADER);
+    ok_eq_ulong(Error, (ULONG)ERROR_SUCCESS);
+
+    KmtCloseDriver();
+    KmtUnloadDriver();
+}
