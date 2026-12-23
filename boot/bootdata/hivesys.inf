@@ -92,6 +92,36 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_7392&PID_D
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2C4E&PID_0105","Service",0x00000000,"rtw88"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2C4E&PID_0105","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
 
+; Realtek RTL8814AU USB Wi-Fi (rtw88.sys as well; the rtw8814au.c IDs).
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0BDA&PID_8813","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0BDA&PID_8813","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_056E&PID_400B","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_056E&PID_400B","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_056E&PID_400D","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_056E&PID_400D","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0846&PID_9054","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0846&PID_9054","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0B05&PID_1817","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0B05&PID_1817","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0B05&PID_1852","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0B05&PID_1852","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0B05&PID_1853","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0B05&PID_1853","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0E66&PID_0026","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_0E66&PID_0026","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2001&PID_331A","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2001&PID_331A","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_20F4&PID_809A","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_20F4&PID_809A","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_20F4&PID_809B","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_20F4&PID_809B","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2357&PID_0106","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_2357&PID_0106","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_7392&PID_A834","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_7392&PID_A834","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_7392&PID_A833","Service",0x00000000,"rtw88"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_7392&PID_A833","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+
 ; Realtek RTL8723BE PCIe Wi-Fi (rtl8723be.sys; the rtl8723be/sw.c ID of
 ; Linux rtlwifi), e.g. HP laptops' 10EC:B723 subsystem 103C:2231.  As for
 ; the AR9485 above: boot-time PnP gives the devnode the network class and
@@ -2246,14 +2276,14 @@ HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","ImagePath",0x00020000,"system32
 HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","Group",0x00000000,"NDIS"
 HKLM,"SYSTEM\CurrentControlSet\Services\ar9485","DisplayName",0x00000000,"Atheros AR9485 Wireless Network Adapter"
 
-; The RTL8821CU miniport: demand-started, PnP loads it when the adapter
-; enumerates (CriticalDeviceDatabase above or netrtw88.inf).
+; The RTL8821CU / RTL8814AU miniport: demand-started, PnP loads it when the
+; adapter enumerates (CriticalDeviceDatabase above or netrtw88.inf).
 HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","Type",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","Start",0x00010001,0x00000003
 HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","ErrorControl",0x00010001,0x00000001
 HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","ImagePath",0x00020000,"system32\drivers\rtw88.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","Group",0x00000000,"NDIS"
-HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","DisplayName",0x00000000,"Realtek RTL8811CU/RTL8821CU Wireless LAN 802.11ac USB NIC"
+HKLM,"SYSTEM\CurrentControlSet\Services\rtw88","DisplayName",0x00000000,"Realtek RTL8811CU/RTL8821CU/RTL8814AU Wireless LAN 802.11ac USB NIC"
 
 ; The RTL8723BE miniport: demand-started, PnP loads it when the adapter
 ; enumerates (CriticalDeviceDatabase above or netrtl8723be.inf).
