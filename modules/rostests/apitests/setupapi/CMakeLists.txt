@@ -3,6 +3,7 @@ list(APPEND SOURCE
     AcpiBusInformation.c
     CM_Get_Device_Interface_List.c
     CM_MapCrToWin32Err.c
+    DeviceInterfaceAlias.c
     SetupCopyOEMInf.c
     devclass.c
     DevicePowerData.c
