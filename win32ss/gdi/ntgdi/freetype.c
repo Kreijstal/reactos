@@ -5225,6 +5225,51 @@ IntGetRealGlyph(
     return Entry;
 }
 
+/*
+ * Get the next character of a text, and return the number of code units in it.
+ * One half of a surrogate pair without the other one is a character by itself.
+ */
+static INT
+IntGetNextChar(
+    _In_reads_(Count) PCWCH String,
+    _In_ INT Count,
+    _In_ BOOL bGlyphIndices,
+    _Out_ PDWORD pch)
+{
+    *pch = String[0];
+    if (!bGlyphIndices && Count >= 2 &&
+        IS_HIGH_SURROGATE(String[0]) && IS_LOW_SURROGATE(String[1]))
+    {
+        *pch = Utf32FromSurrogatePair(String[0], String[1]);
+        return 2;
+    }
+    return 1;
+}
+
+/* Get the distance in Dx for a character of cch code units, starting at i */
+static VOID
+IntGetDxVector(
+    _In_ const INT *Dx,
+    _In_ INT i,
+    _In_ INT cch,
+    _In_ UINT fuOptions,
+    _Out_ FT_Vector *pvec)
+{
+    pvec->x = pvec->y = 0;
+    for (; cch > 0; ++i, --cch)
+    {
+        if (fuOptions & ETO_PDY)
+        {
+            pvec->x += (Dx[2 * i + 0] << 6);
+            pvec->y += (Dx[2 * i + 1] << 6);
+        }
+        else
+        {
+            pvec->x += (Dx[i] << 6);
+        }
+    }
+}
+
 BOOL
 FASTCALL
 TextIntGetTextExtentPoint(
@@ -5240,13 +5285,13 @@ TextIntGetTextExtentPoint(
 {
     PFONTGDI FontGDI;
     PFONT_CACHE_ENTRY realglyph;
-    INT glyph_index, i, previous, nTenthsOfDegrees;
+    INT glyph_index, i, j, cch, previous, nTenthsOfDegrees;
     ULONGLONG TotalWidth64 = 0;
     LOGFONTW *plf;
     BOOL use_kerning, bVerticalWriting;
     LONG ascender, descender;
     FONT_CACHE_ENTRY Cache;
-    DWORD ch0, ch1;
+    DWORD ch0;
     FONTLINK_CHAIN Chain;
 
     FontGDI = ObjToGDI(TextObj->Font, FONT);
@@ -5287,19 +5332,9 @@ TextIntGetTextExtentPoint(
     use_kerning = FT_HAS_KERNING(Cache.Hashed.Face);
     previous = 0;
 
-    for (i = 0; i < Count; i++)
+    for (i = 0; i < Count; i += cch)
     {
-        ch0 = *String++;
-        if (IS_HIGH_SURROGATE(ch0))
-        {
-            ++i;
-            if (i >= Count)
-                break;
-
-            ch1 = *String++;
-            if (IS_LOW_SURROGATE(ch1))
-                ch0 = Utf32FromSurrogatePair(ch0, ch1);
-        }
+        cch = IntGetNextChar(&String[i], Count - i, (fl & GTEF_INDICES) != 0, &ch0);
 
         glyph_index = FontLink_Chain_FindGlyph(&Chain, &Cache, &Cache.Hashed.Face, ch0,
                                                (fl & GTEF_INDICES));
@@ -5321,11 +5356,12 @@ TextIntGetTextExtentPoint(
 
         if (((TotalWidth64 + 32) >> 6) <= MaxExtent && NULL != Fit)
         {
-            *Fit = i + 1;
+            *Fit = i + cch;
         }
         if (NULL != Dx)
         {
-            Dx[i] = (TotalWidth64 + 32) >> 6;
+            for (j = i; j < i + cch; ++j)
+                Dx[j] = (TotalWidth64 + 32) >> 6;
         }
 
         previous = glyph_index;
@@ -6854,29 +6890,19 @@ IntGetTextDisposition(
     _Inout_ PFONTLINK_CHAIN pChain)
 {
     LONGLONG X64 = 0, Y64 = 0;
-    INT i, glyph_index;
+    INT i, cch, glyph_index;
     PFONT_CACHE_ENTRY realglyph;
     FT_Face face = Cache->Hashed.Face;
     BOOL use_kerning = FT_HAS_KERNING(face);
     ULONG previous = 0;
     FT_Vector delta, vec;
-    DWORD ch0, ch1;
+    DWORD ch0;
 
     ASSERT_FREETYPE_LOCK_HELD();
 
-    for (i = 0; i < Count; ++i)
+    for (i = 0; i < Count; i += cch)
     {
-        ch0 = *String++;
-        if (IS_HIGH_SURROGATE(ch0))
-        {
-            ++i;
-            if (i >= Count)
-                return TRUE;
-
-            ch1 = *String++;
-            if (IS_LOW_SURROGATE(ch1))
-                ch0 = Utf32FromSurrogatePair(ch0, ch1);
-        }
+        cch = IntGetNextChar(&String[i], Count - i, (fuOptions & ETO_GLYPH_INDEX) != 0, &ch0);
 
         glyph_index = FontLink_Chain_FindGlyph(pChain, Cache, &face, ch0,
                                                (fuOptions & ETO_GLYPH_INDEX));
@@ -6899,19 +6925,9 @@ IntGetTextDisposition(
             X64 += realglyph->Advance.x;
             Y64 -= realglyph->Advance.y;
         }
-        else if (fuOptions & ETO_PDY)
-        {
-            vec.x = (Dx[2 * i + 0] << 6);
-            vec.y = (Dx[2 * i + 1] << 6);
-            if (!bNoTransform)
-                FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
-            X64 += vec.x;
-            Y64 -= vec.y;
-        }
         else
         {
-            vec.x = (Dx[i] << 6);
-            vec.y = 0;
+            IntGetDxVector(Dx, i, cch, fuOptions, &vec);
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
             X64 += vec.x;
@@ -7124,7 +7140,7 @@ IntExtTextOutW(
     PDC_ATTR pdcattr;
     SURFOBJ *psoDest, *psoGlyph;
     SURFACE *psurf;
-    INT glyph_index, i;
+    INT glyph_index, i, cch;
     FT_Face face;
     PFONT_CACHE_ENTRY Entry;
     FT_BitmapGlyph realglyph;
@@ -7150,7 +7166,7 @@ IntExtTextOutW(
     FONT_CACHE_ENTRY Cache;
     FT_Matrix mat;
     BOOL bNoTransform;
-    DWORD ch0, ch1;
+    DWORD ch0;
     const DWORD del = 0x7f, nbsp = 0xa0; // DEL is ASCII DELETE and nbsp is a non-breaking space
     FONTLINK_CHAIN Chain;
     XCLIPOBJ coText;
@@ -7396,19 +7412,9 @@ IntExtTextOutW(
     Y64 = RealYStart64;
     previous = 0;
     bResult = TRUE; /* Assume success */
-    for (i = 0; i < Count; ++i)
+    for (i = 0; i < Count; i += cch)
     {
-        ch0 = *String++;
-        if (IS_HIGH_SURROGATE(ch0))
-        {
-            ++i;
-            if (i >= Count)
-                break;
-
-            ch1 = *String++;
-            if (IS_LOW_SURROGATE(ch1))
-                ch0 = Utf32FromSurrogatePair(ch0, ch1);
-        }
+        cch = IntGetNextChar(&String[i], Count - i, (fuOptions & ETO_GLYPH_INDEX) != 0, &ch0);
 
         glyph_index = FontLink_Chain_FindGlyph(&Chain, &Cache, &face, ch0,
                                                (fuOptions & ETO_GLYPH_INDEX));
@@ -7543,19 +7549,9 @@ IntExtTextOutW(
             X64 += Advance.x;
             Y64 -= Advance.y;
         }
-        else if (fuOptions & ETO_PDY)
-        {
-            vec.x = (Dx[2 * i + 0] << 6);
-            vec.y = (Dx[2 * i + 1] << 6);
-            if (!bNoTransform)
-                FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
-            X64 += vec.x;
-            Y64 -= vec.y;
-        }
         else
         {
-            vec.x = (Dx[i] << 6);
-            vec.y = 0;
+            IntGetDxVector(Dx, i, cch, fuOptions, &vec);
             if (!bNoTransform)
                 FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
             X64 += vec.x;
