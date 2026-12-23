@@ -326,6 +326,7 @@ struct _BTHMINI_CHANNEL
     BOOLEAN LocalConfigured;
     BOOLEAN RemoteConfigured;
     ULONGLONG Deadline;
+    ULONGLONG Turn;
 };
 
 typedef VOID BTHMINI_SDP_CALLBACK(
