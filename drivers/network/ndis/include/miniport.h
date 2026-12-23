@@ -115,9 +115,10 @@ typedef struct _LOGICAL_ADAPTER
     /* Serialization of a serialized (non-NDIS_ATTRIBUTE_DESERIALIZE) miniport:
      * NDIS never runs two of its MiniportXxx handlers (Send(Packets),
      * HandleInterrupt, Query/SetInformation, Reset, ReturnPacket,
-     * CheckForHang) at once. Calls that find it busy are deferred to the
-     * owner (see MiniTakeSerialization / MiniReleaseSerialization).
-     * Protected by SerialLock */
+     * CheckForHang, NDIS_MINIPORT_TIMER functions) at once. Calls that find
+     * it busy are deferred to the owner (see MiniTakeSerialization /
+     * MiniReleaseSerialization). Protected by SerialLock, and so is
+     * NdisMiniportBlock.TimerQueue, the expired timers it runs on release */
     KSPIN_LOCK                  SerialLock;
     BOOLEAN                     SerialOwned;            /* A MiniportXxx call is in progress */
     BOOLEAN                     SerialDpcDeferred;      /* HandleInterrupt to run on release */
@@ -285,6 +286,11 @@ MiniKickWorker(
 BOOLEAN
 MiniIsSerialized(
     PLOGICAL_ADAPTER Adapter);
+
+VOID
+MiniRunTimer(
+    PLOGICAL_ADAPTER     Adapter,
+    PNDIS_MINIPORT_TIMER Timer);
 
 VOID
 MiniRunHandleInterrupt(

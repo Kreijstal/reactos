@@ -91,36 +91,36 @@ NdisInitializeTimer(
   KeInitializeDpc (&Timer->Dpc, (PKDEFERRED_ROUTINE)TimerFunction, FunctionContext);
 }
 
-BOOLEAN DequeueMiniportTimer(PNDIS_MINIPORT_TIMER Timer)
+static
+BOOLEAN
+MiniDequeueDeferredTimer(
+    PNDIS_MINIPORT_TIMER Timer)
+/*
+ * FUNCTION: Takes back an expired timer whose function waits for the busy
+ *           miniport (see MiniTimerDpcFunction)
+ * RETURNS:
+ *     TRUE if it waited: its function does not run any more for that expiry
+ */
 {
-  PNDIS_MINIPORT_TIMER CurrentTimer;
+  PLOGICAL_ADAPTER Adapter = CONTAINING_RECORD(Timer->Miniport, LOGICAL_ADAPTER, NdisMiniportBlock);
+  PNDIS_MINIPORT_TIMER *Link;
+  BOOLEAN Dequeued = FALSE;
+  KIRQL OldIrql;
 
-  ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
-
-  if (!Timer->Miniport->TimerQueue)
-      return FALSE;
-
-  if (Timer->Miniport->TimerQueue == Timer)
+  KeAcquireSpinLock(&Adapter->SerialLock, &OldIrql);
+  for (Link = &Timer->Miniport->TimerQueue; *Link; Link = &(*Link)->NextDeferredTimer)
   {
-      Timer->Miniport->TimerQueue = Timer->NextDeferredTimer;
-      Timer->NextDeferredTimer = NULL;
-      return TRUE;
-  }
-  else
-  {
-      CurrentTimer = Timer->Miniport->TimerQueue;
-      while (CurrentTimer->NextDeferredTimer)
+      if (*Link == Timer)
       {
-          if (CurrentTimer->NextDeferredTimer == Timer)
-          {
-              CurrentTimer->NextDeferredTimer = Timer->NextDeferredTimer;
-              Timer->NextDeferredTimer = NULL;
-              return TRUE;
-          }
-          CurrentTimer = CurrentTimer->NextDeferredTimer;
+          *Link = Timer->NextDeferredTimer;
+          Timer->NextDeferredTimer = NULL;
+          Dequeued = TRUE;
+          break;
       }
-      return FALSE;
   }
+  KeReleaseSpinLock(&Adapter->SerialLock, OldIrql);
+
+  return Dequeued;
 }
 
 /*
@@ -140,23 +140,34 @@ NdisMCancelTimer(
  *     - call at IRQL <= DISPATCH_LEVEL
  */
 {
-  //KIRQL OldIrql;
-
   ASSERT_IRQL(DISPATCH_LEVEL);
   ASSERT(TimerCancelled);
   ASSERT(Timer);
 
   *TimerCancelled = KeCancelTimer (&Timer->Timer);
 
-#if 0
-  if (*TimerCancelled)
-  {
-      KeAcquireSpinLock(&Timer->Miniport->Lock, &OldIrql);
-      /* If it's somebody already dequeued it, something is wrong (maybe a double-cancel?) */
-      if (!DequeueMiniportTimer(Timer)) ASSERT(FALSE);
-      KeReleaseSpinLock(&Timer->Miniport->Lock, OldIrql);
-  }
-#endif
+  /* It may have expired already and wait for the busy miniport */
+  if (MiniDequeueDeferredTimer(Timer))
+      *TimerCancelled = TRUE;
+}
+
+VOID
+MiniRunTimer(
+    PLOGICAL_ADAPTER     Adapter,
+    PNDIS_MINIPORT_TIMER Timer)
+/*
+ * FUNCTION: Calls the function of an expired miniport timer. For a serialized
+ *           miniport the caller owns the serialization.
+ */
+{
+  ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+  ASSERT(!MiniIsSerialized(Adapter) || Adapter->SerialOwned);
+
+  /* The function may free the timer */
+  Timer->MiniportTimerFunction(&Timer->Dpc,
+                               Timer->MiniportTimerContext,
+                               NULL,
+                               NULL);
 }
 
 VOID NTAPI
@@ -164,24 +175,45 @@ MiniTimerDpcFunction(PKDPC Dpc,
                      PVOID DeferredContext,
                      PVOID SystemArgument1,
                      PVOID SystemArgument2)
+/*
+ * NOTES:
+ *     Like Windows, NDIS never calls a serialized miniport's timer functions
+ *     concurrently with its other handlers: if the miniport is busy, its
+ *     owner calls the function when it releases the miniport.
+ */
 {
   PNDIS_MINIPORT_TIMER Timer = DeferredContext;
+  PLOGICAL_ADAPTER Adapter = CONTAINING_RECORD(Timer->Miniport, LOGICAL_ADAPTER, NdisMiniportBlock);
+  PNDIS_MINIPORT_TIMER *Link;
 
-#if 0
-  /* Only dequeue if the timer has a period of 0 */
-  if (!Timer->Timer.Period)
+  if (!MiniIsSerialized(Adapter))
   {
-      KeAcquireSpinLockAtDpcLevel(&Timer->Miniport->Lock);
-      /* If someone already dequeued it, something is wrong (borked timer implementation?) */
-      if (!DequeueMiniportTimer(Timer)) ASSERT(FALSE);
-      KeReleaseSpinLockFromDpcLevel(&Timer->Miniport->Lock);
+      MiniRunTimer(Adapter, Timer);
+      return;
   }
-#endif
 
-  Timer->MiniportTimerFunction(Dpc,
-                               Timer->MiniportTimerContext,
-                               SystemArgument1,
-                               SystemArgument2);
+  KeAcquireSpinLockAtDpcLevel(&Adapter->SerialLock);
+  if (!MiniTakeSerialization(Adapter))
+  {
+      /* Behind the others. A periodic timer may still wait since its last
+       * expiry: like a queued DPC, it runs once then */
+      for (Link = &Timer->Miniport->TimerQueue; *Link; Link = &(*Link)->NextDeferredTimer)
+      {
+          if (*Link == Timer)
+              break;
+      }
+      if (!*Link)
+      {
+          Timer->NextDeferredTimer = NULL;
+          *Link = Timer;
+      }
+      KeReleaseSpinLockFromDpcLevel(&Adapter->SerialLock);
+      return;
+  }
+  KeReleaseSpinLockFromDpcLevel(&Adapter->SerialLock);
+
+  MiniRunTimer(Adapter, Timer);
+  MiniReleaseSerialization(Adapter);
 }
 
 /*
@@ -237,7 +269,6 @@ NdisMSetPeriodicTimer(
  */
 {
   LARGE_INTEGER Timeout;
-  //KIRQL OldIrql;
 
   ASSERT_IRQL(DISPATCH_LEVEL);
   ASSERT(Timer);
@@ -245,20 +276,9 @@ NdisMSetPeriodicTimer(
   /* relative delays are negative, absolute are positive; resolution is 100ns */
   Timeout.QuadPart = Int32x32To64(MillisecondsPeriod, -10000);
 
-#if 0
-  /* Lock the miniport block */
-  KeAcquireSpinLock(&Timer->Miniport->Lock, &OldIrql);
-
-  /* Attempt to dequeue the timer */
-  DequeueMiniportTimer(Timer);
-
-  /* Add the timer at the head of the timer queue */
-  Timer->NextDeferredTimer = Timer->Miniport->TimerQueue;
-  Timer->Miniport->TimerQueue = Timer;
-
-  /* Unlock the miniport block */
-  KeReleaseSpinLock(&Timer->Miniport->Lock, OldIrql);
-#endif
+  /* Setting a timer replaces its previous setting, even one that expired
+   * and waits for the busy miniport */
+  MiniDequeueDeferredTimer(Timer);
 
   KeSetTimerEx(&Timer->Timer, Timeout, MillisecondsPeriod, &Timer->Dpc);
 }
@@ -283,7 +303,6 @@ NdisMSetTimer(
  */
 {
   LARGE_INTEGER Timeout;
-  //KIRQL OldIrql;
 
   ASSERT_IRQL(DISPATCH_LEVEL);
   ASSERT(Timer);
@@ -291,20 +310,9 @@ NdisMSetTimer(
   /* relative delays are negative, absolute are positive; resolution is 100ns */
   Timeout.QuadPart = Int32x32To64(MillisecondsToDelay, -10000);
 
-#if 0
-  /* Lock the miniport block */
-  KeAcquireSpinLock(&Timer->Miniport->Lock, &OldIrql);
-
-  /* Attempt to dequeue the timer */
-  DequeueMiniportTimer(Timer);
-
-  /* Add the timer at the head of the timer queue */
-  Timer->NextDeferredTimer = Timer->Miniport->TimerQueue;
-  Timer->Miniport->TimerQueue = Timer;
-
-  /* Unlock the miniport block */
-  KeReleaseSpinLock(&Timer->Miniport->Lock, OldIrql);
-#endif
+  /* Setting a timer replaces its previous setting, even one that expired
+   * and waits for the busy miniport */
+  MiniDequeueDeferredTimer(Timer);
 
   KeSetTimer(&Timer->Timer, Timeout, &Timer->Dpc);
 }
