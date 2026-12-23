@@ -129,6 +129,23 @@ HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\USB#VID_7392&PID_A
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10EC&DEV_B723","Service",0x00000000,"rtl8723be"
 HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_10EC&DEV_B723","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
 
+; Broadcom NetXtreme II 10 Gigabit Ethernet, E3 chips (bnx2x.sys; the
+; BCM57800, BCM57810, BCM57811 and BCM57840 IDs of netbnx2x.inf).  As for
+; the AR9485 above: boot-time PnP gives the devnode the network class and
+; the service, so a LiveCD has the port without installing the INF.
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_168A","Service",0x00000000,"bnx2x"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_168A","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_168E","Service",0x00000000,"bnx2x"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_168E","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_163D","Service",0x00000000,"bnx2x"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_163D","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_168D","Service",0x00000000,"bnx2x"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_168D","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_16A1","Service",0x00000000,"bnx2x"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_16A1","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_16A2","Service",0x00000000,"bnx2x"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_14E4&DEV_16A2","ClassGUID",0x00000000,"{4D36E972-E325-11CE-BFC1-08002BE10318}"
+
 ; AMD Aruba APU (Trinity/Richland 1002:990D, e.g. the ASUS X550DP): radeonfb
 ; at boot. Through PCI#CC_0300 vga would take it, and the desktop-time
 ; installer's switch to radeonfb only applies after a restart, which a
@@ -2302,6 +2319,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","ErrorControl",0x00010001,0x0000
 HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","ImagePath",0x00020000,"system32\drivers\usbnet.sys"
 HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","Group",0x00000000,"NDIS"
 HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","DisplayName",0x00000000,"USB Ethernet Adapter"
+
+; The bnx2x miniport: demand-started, PnP loads it when the adapter
+; enumerates (CriticalDeviceDatabase above or netbnx2x.inf).
+HKLM,"SYSTEM\CurrentControlSet\Services\bnx2x","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\bnx2x","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\bnx2x","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\bnx2x","ImagePath",0x00020000,"system32\drivers\bnx2x.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\bnx2x","Group",0x00000000,"NDIS"
+HKLM,"SYSTEM\CurrentControlSet\Services\bnx2x","DisplayName",0x00000000,"Broadcom NetXtreme II 10 Gigabit Ethernet"
 
 ; Base Filtering Engine (BFE) - stub, dev-nt6-1 branch
 HKLM,"SYSTEM\CurrentControlSet\Services\BFE","DisplayName",0x00000000,"Base Filtering Engine"
