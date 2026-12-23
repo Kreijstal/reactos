@@ -125,6 +125,20 @@ IKsPin_PinStreamAllocator(
     return STATUS_NOT_IMPLEMENTED;
 }
 
+static
+VOID
+IKsPin_ReleaseMasterClock(
+    IN IKsPinImpl * This)
+{
+    PFILE_OBJECT FileObject = This->ClockFileObject;
+
+    RtlZeroMemory(&This->ClockTable, sizeof(KSCLOCK_FUNCTIONTABLE));
+    This->ClockFileObject = NULL;
+
+    if (FileObject)
+        ObDereferenceObject(FileObject);
+}
+
 NTSTATUS
 NTAPI
 IKsPin_PinMasterClock(
@@ -140,6 +154,7 @@ IKsPin_PinMasterClock(
     PFILE_OBJECT FileObject;
     KPROCESSOR_MODE Mode;
     KSPROPERTY Property;
+    KSCLOCK_FUNCTIONTABLE ClockTable;
     ULONG BytesReturned;
 
     /* get current irp stack */
@@ -202,12 +217,15 @@ IKsPin_PinMasterClock(
                     Property.Id = KSPROPERTY_CLOCK_FUNCTIONTABLE;
                     Property.Flags = KSPROPERTY_TYPE_GET;
 
-                    Status = KsSynchronousIoControlDevice(FileObject, KernelMode, IOCTL_KS_PROPERTY, &Property, sizeof(KSPROPERTY), &This->ClockTable, sizeof(KSCLOCK_FUNCTIONTABLE), &BytesReturned);
+                    Status = KsSynchronousIoControlDevice(FileObject, KernelMode, IOCTL_KS_PROPERTY, &Property, sizeof(KSPROPERTY), &ClockTable, sizeof(KSCLOCK_FUNCTIONTABLE), &BytesReturned);
 
                     DPRINT("IKsPin_PinMasterClock KSPROPERTY_CLOCK_FUNCTIONTABLE %lx\n", Status);
 
                     if (NT_SUCCESS(Status))
                     {
+                        /* the pin holds a reference to its clock until it gets another one */
+                        IKsPin_ReleaseMasterClock(This);
+                        This->ClockTable = ClockTable;
                         This->ClockFileObject = FileObject;
                     }
                     else
@@ -219,15 +237,8 @@ IKsPin_PinMasterClock(
             else
             {
                 /* zeroing clock handle */
-                RtlZeroMemory(&This->ClockTable, sizeof(KSCLOCK_FUNCTIONTABLE));
+                IKsPin_ReleaseMasterClock(This);
                 Status = STATUS_SUCCESS;
-                if (This->ClockFileObject)
-                {
-                    FileObject = This->ClockFileObject;
-                    This->ClockFileObject = NULL;
-
-                    ObDereferenceObject(This->ClockFileObject);
-                }
             }
         }
     }
@@ -2171,6 +2182,9 @@ IKsPin_Close(
                 KspFinishStreamPointer(&This->LeadingEdgeStreamPointer, STATUS_CANCELLED);
             KsCancelIo(&This->IrpList, &This->IrpListLock);
         }
+
+        /* the driver is done with the clock */
+        IKsPin_ReleaseMasterClock(This);
 
         /* remove pin from filter pin list and decrement reference count */
         IKsFilter_RemovePin(This->Filter->lpVtbl->GetStruct(This->Filter), &This->Pin);
