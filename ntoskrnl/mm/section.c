@@ -3707,7 +3707,31 @@ MiAssignImageBase(
         DPRINT("Image %wZ moves from %p to %p\n", &FileObject->FileName, (PVOID)Base, (PVOID)NewBase);
 }
 
-/* Relocate a page of an image section read from the file, at Rva */
+/* Add Delta to the pointers at these offsets in a page */
+static
+VOID
+MiApplyImageFixups(
+    _In_ PFN_NUMBER Page,
+    _In_reads_(Count) const USHORT *Offsets,
+    _In_ ULONG Count,
+    _In_ LONG_PTR Delta)
+{
+    PUCHAR Address;
+    KIRQL OldIrql;
+    ULONG i;
+
+    Address = MiMapPageInHyperSpace(PsGetCurrentProcess(), Page, &OldIrql);
+    for (i = 0; i < Count; i++)
+        *(PULONG64)(Address + Offsets[i]) += Delta;
+    MiUnmapPageInHyperSpace(PsGetCurrentProcess(), Address, OldIrql);
+}
+
+/*
+ * Relocate a page of an image section read from the file, at Rva.
+ *
+ * The page is mapped at DISPATCH_LEVEL, and the relocations are in paged pool,
+ * which may be paged out by now: collect the fixups first, then map the page.
+ */
 static
 VOID
 MiRelocateImagePage(
@@ -3717,18 +3741,20 @@ MiRelocateImagePage(
 {
     PUCHAR Address;
     KIRQL OldIrql;
-    ULONG Low, High, Middle, i, Offset;
+    ULONG Low, High, Middle, i, Count = 0;
+    USHORT Offsets[256];
     PIMAGE_BASE_RELOCATION Block;
     PUSHORT Fixups;
     PIMAGE_DOS_HEADER DosHeader;
     PIMAGE_NT_HEADERS64 NtHeaders;
     LONG_PTR Delta = ImageSectionObject->RelocationDelta;
 
-    Address = MiMapPageInHyperSpace(PsGetCurrentProcess(), Page, &OldIrql);
+    ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
 
     /* The headers tell the loader the base the image is relocated to */
     if (Rva == 0)
     {
+        Address = MiMapPageInHyperSpace(PsGetCurrentProcess(), Page, &OldIrql);
         DosHeader = (PIMAGE_DOS_HEADER)Address;
         if ((DosHeader->e_magic == IMAGE_DOS_SIGNATURE) && (DosHeader->e_lfanew > 0) &&
             ((ULONG)DosHeader->e_lfanew + sizeof(IMAGE_NT_HEADERS64) <= PAGE_SIZE))
@@ -3737,6 +3763,7 @@ MiRelocateImagePage(
             if (NtHeaders->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
                 NtHeaders->OptionalHeader.ImageBase += Delta;
         }
+        MiUnmapPageInHyperSpace(PsGetCurrentProcess(), Address, OldIrql);
     }
 
     /* The first block for this page */
@@ -3762,12 +3789,17 @@ MiRelocateImagePage(
         {
             if ((Fixups[i] >> 12) != IMAGE_REL_BASED_DIR64)
                 continue;
-            Offset = Fixups[i] & 0xFFF;
-            *(PULONG64)(Address + Offset) += Delta;
+            Offsets[Count++] = Fixups[i] & 0xFFF;
+            if (Count == RTL_NUMBER_OF(Offsets))
+            {
+                MiApplyImageFixups(Page, Offsets, Count, Delta);
+                Count = 0;
+            }
         }
     }
 
-    MiUnmapPageInHyperSpace(PsGetCurrentProcess(), Address, OldIrql);
+    if (Count)
+        MiApplyImageFixups(Page, Offsets, Count, Delta);
 }
 #endif /* _WIN64 */
 
