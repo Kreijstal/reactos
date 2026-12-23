@@ -1,7 +1,8 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
- * PURPOSE:     A behavioural model of the RTL8821CU (see rtw88_sim.h)
+ * PURPOSE:     A behavioural model of the RTL8821CU and the RTL8814AU
+ *              (see rtw88_sim.h)
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
  * Register and bit names come from the vendored rtw88 headers, which is
@@ -105,16 +106,18 @@ int sim_efuse_encode(const uint8_t *logical, unsigned int log_size,
 /*  Construction                                                       */
 /* ------------------------------------------------------------------ */
 
-void sim_init(rtw88_sim *s, const uint8_t mac[6], uint8_t rfe, uint8_t cut)
+void sim_init(rtw88_sim *s, unsigned int chip, const uint8_t mac[6], uint8_t rfe,
+              uint8_t cut)
 {
     uint8_t logical[SIM_EFUSE_LOG];
     unsigned int i;
 
     memset(s, 0, sizeof(*s));
     memset(logical, 0xff, sizeof(logical));
+    s->chip = chip;
 
-    /* rtw8821c_efuse: RTL ID, power-index tables, board options, and the
-     * USB section with VID/PID and the MAC address. */
+    /* Both efuse maps start alike: RTL ID, then the power-index tables of
+     * four paths, then the board options from 0xb8 on. */
     logical[0x00] = 0x29;
     logical[0x01] = 0x81;
     for (i = 0; i < 4 * 42; i++)
@@ -133,18 +136,45 @@ void sim_init(rtw88_sim *s, const uint8_t mac[6], uint8_t rfe, uint8_t cut)
     logical[0xc1] = 0x00;               /* rf_board_option: no BT */
     logical[0xc3] = 0x00;               /* rf_bt_setting */
     logical[0xca] = rfe;                /* rfe_option */
-    logical[0x100] = 0xda;              /* VID 0x0bda, PID 0xc811 */
-    logical[0x101] = 0x0b;
-    logical[0x102] = 0x11;
-    logical[0x103] = 0xc8;
-    memcpy(logical + 0x107, mac, 6);
 
-    sim_efuse_encode(logical, sizeof(logical), s->efuse, sizeof(s->efuse));
+    if (chip == RTW88_CHIP_8814A)
+    {
+        /* rtw8814a_efuse: no USB 3 mode switch (usb_mode bit 4), the
+         * four-path antenna option, the RTL8814AU's USB section at 0xd0. */
+        s->tx_desc_size = 40;
+        s->rf_paths = 4;
+        s->imem_base = 0x00000000;      /* where the 8821C has its ROM */
+        logical[0x0e] = 0x00;           /* usb_mode */
+        logical[0xc6] = 0x00;           /* tx_bb_swing_setting_2g */
+        logical[0xc7] = 0x00;           /* tx_bb_swing_setting_5g */
+        logical[0xc9] = 0xff;           /* trx_antenna_option: 4T4R */
+        logical[0xd0] = 0xda;           /* VID 0x0bda, PID 0x8813 */
+        logical[0xd1] = 0x0b;
+        logical[0xd2] = 0x13;
+        logical[0xd3] = 0x88;
+        memcpy(logical + 0xd8, mac, 6);
+        sim_efuse_encode(logical, sizeof(logical), s->efuse, 1024);
+    }
+    else
+    {
+        /* rtw8821c_efuse: the USB section with VID/PID and the MAC. */
+        s->tx_desc_size = 48;
+        s->rf_paths = 1;
+        s->imem_base = OCPBASE_IMEM_88XX;
+        logical[0x100] = 0xda;          /* VID 0x0bda, PID 0xc811 */
+        logical[0x101] = 0x0b;
+        logical[0x102] = 0x11;
+        logical[0x103] = 0xc8;
+        memcpy(logical + 0x107, mac, 6);
+        sim_efuse_encode(logical, sizeof(logical), s->efuse, 512);
+    }
 
     /* Power-off state: REG_CR reads 0xEA until the MAC is powered. */
     s->reg[REG_CR] = 0xea;
-    /* REG_SYS_CFG1: MP chip, 1T1R, the given cut. */
-    wr32(s, REG_SYS_CFG1, (uint32_t)(cut & 0xf) << BIT_SHIFT_CHIP_VER);
+    /* REG_SYS_CFG1: MP chip, the given cut; the 8814A reports a 2T2R
+     * (or wider) RF, the 8821C 1T1R. */
+    wr32(s, REG_SYS_CFG1, ((uint32_t)(cut & 0xf) << BIT_SHIFT_CHIP_VER) |
+                          (chip == RTW88_CHIP_8814A ? BIT_RF_TYPE_ID : 0));
     /* Power-ready (polled by the card-emulation flow). */
     s->reg[0x0006] |= BIT(1);
     /* LTE-coex indirect access is always ready. */
@@ -168,6 +198,11 @@ unsigned int sim_rf_channel(const rtw88_sim *s)
     return s->rf[0][0x18] & 0xff;
 }
 
+unsigned int sim_rf_path_channel(const rtw88_sim *s, unsigned int path)
+{
+    return path < 4 ? s->rf[path][0x18] & 0xff : 0;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Firmware                                                           */
 /* ------------------------------------------------------------------ */
@@ -188,11 +223,11 @@ static uint8_t *sim_ocp(rtw88_sim *s, uint32_t addr, uint32_t len)
             s->emem_max = addr - OCPBASE_EMEM_88XX + len;
         return s->emem + (addr - OCPBASE_EMEM_88XX);
     }
-    if (addr >= OCPBASE_IMEM_88XX && addr - OCPBASE_IMEM_88XX + len <= sizeof(s->imem))
+    if (addr >= s->imem_base && addr - s->imem_base + len <= sizeof(s->imem))
     {
-        if (addr - OCPBASE_IMEM_88XX + len > s->imem_max)
-            s->imem_max = addr - OCPBASE_IMEM_88XX + len;
-        return s->imem + (addr - OCPBASE_IMEM_88XX);
+        if (addr - s->imem_base + len > s->imem_max)
+            s->imem_max = addr - s->imem_base + len;
+        return s->imem + (addr - s->imem_base);
     }
     return NULL;
 }
@@ -239,7 +274,7 @@ static void sim_check_firmware(rtw88_sim *s)
     if (FW_HDR_SIZE + dmem_size + imem_size > s->expect_fw_len ||
         memcmp(s->dmem + ((le32_to_cpu(hdr->dmem_addr) & ~BIT(31)) - OCPBASE_DMEM_88XX),
                s->expect_fw + FW_HDR_SIZE, dmem_size) ||
-        memcmp(s->imem + ((le32_to_cpu(hdr->imem_addr) & ~BIT(31)) - OCPBASE_IMEM_88XX),
+        memcmp(s->imem + ((le32_to_cpu(hdr->imem_addr) & ~BIT(31)) - s->imem_base),
                s->expect_fw + FW_HDR_SIZE + dmem_size, imem_size) ||
         (emem_size &&
          memcmp(s->emem + ((le32_to_cpu(hdr->emem_addr) & ~BIT(31)) - OCPBASE_EMEM_88XX),
@@ -318,12 +353,38 @@ int sim_reg_read(rtw88_sim *s, uint32_t addr, void *buf, unsigned int len)
 
 static void sim_rf_write(rtw88_sim *s, unsigned int path, uint32_t v)
 {
+    static const uint32_t window[4] = {0x2800, 0x2c00, 0x3800, 0x3c00};
     uint32_t a = (v >> 20) & 0xff;
     uint32_t d = v & 0xfffff;
 
     s->rf[path][a] = d;
-    /* Direct-mapped read window: 0x2800 (A), 0x2c00 (B), 4 bytes a reg. */
-    wr32(s, (path ? 0x2c00 : 0x2800) + a * 4, d);
+    /* Direct-mapped read window: 0x2800 (A), 0x2c00 (B), and on the
+     * 8814A 0x3800 (C), 0x3c00 (D); 4 bytes a register. */
+    wr32(s, window[path] + a * 4, d);
+}
+
+/*
+ * The 8814A's IQK engine (NCTL).  Writing 0x1b00 with bit 0 set fires one
+ * calibration shot -- LO leakage, TX or RX IQ, on the path in bits 7:4 --
+ * which the hardware runs and then drops bit 0.  0x1b08 bit 26 set would
+ * mean the shot failed; the results come back as an identity matrix
+ * (TX in 0x1b38, RX read through 0x1b3c).
+ */
+static void sim_iqk_shot(rtw88_sim *s)
+{
+    uint32_t cmd = rd32(s, 0x1b00);
+
+    uint32_t paths = (cmd >> 4) & 0xf;
+
+    /* A shot names one path; 0xf8000ef1/0xf8000ff1 (all paths) only set
+     * the engine up for the band. */
+    if ((cmd & 0xff000000) != 0xf8000000 || !(cmd & 1) || !paths ||
+        (paths & (paths - 1)))
+        return;
+    s->iqk_shots++;
+    wr32(s, 0x1b08, rd32(s, 0x1b08) & ~(1u << 26));
+    wr32(s, 0x1b38, 0x20000000);
+    wr32(s, 0x1b00, cmd & ~1u);
 }
 
 int sim_reg_write(rtw88_sim *s, uint32_t addr, const void *buf, unsigned int len)
@@ -415,6 +476,18 @@ int sim_reg_write(rtw88_sim *s, uint32_t addr, const void *buf, unsigned int len
         case 0x0e90 + 3:
             sim_rf_write(s, 1, rd32(s, 0x0e90));
             break;
+        case 0x1890 + 3:
+            if (s->chip == RTW88_CHIP_8814A)
+                sim_rf_write(s, 2, rd32(s, 0x1890));
+            break;
+        case 0x1a90 + 3:
+            if (s->chip == RTW88_CHIP_8814A)
+                sim_rf_write(s, 3, rd32(s, 0x1a90));
+            break;
+        case 0x1b00 + 3:
+            if (s->chip == RTW88_CHIP_8814A)
+                sim_iqk_shot(s);
+            break;
         case RTW_SEC_CMD_REG + 3:
         {
             uint32_t cmd = rd32(s, RTW_SEC_CMD_REG);
@@ -460,8 +533,10 @@ int sim_reg_write(rtw88_sim *s, uint32_t addr, const void *buf, unsigned int len
 
             /* rtw_chip_efuse_enable() asked for the hardware feature
              * report before the download: 80 MHz, one stream, one
-             * antenna, VHT, USB. */
-            if (s->fw_ok && s->reg[REG_C2HEVT] == C2H_HW_FEATURE_DUMP)
+             * antenna, VHT, USB.  The 8814A's firmware has no such
+             * report (hw_feature_report = false). */
+            if (s->fw_ok && s->chip == RTW88_CHIP_8821C &&
+                s->reg[REG_C2HEVT] == C2H_HW_FEATURE_DUMP)
             {
                 uint32_t cap1 = 2u | (EFUSE_HW_CAP_SUPP_BW80 << 16) |
                                 (1u << 19) | (1u << 21) |
@@ -504,10 +579,32 @@ static void sim_rx_queue(rtw88_sim *s, const uint8_t *frame, unsigned int len,
     p[2] = (uint8_t)(w0 >> 16); p[3] = (uint8_t)(w0 >> 24);
     p[12] = (uint8_t)w3;
 
-    /* PHY status, page 1 (OFDM), path A power: PWDB = dBm + 110. */
-    p[24 + 0] = 1;
-    p[24 + 1] = (uint8_t)(rssi_dbm + 110);
-    p[24 + 4] = 1 << 0;                        /* L-RXSC 0 -> 20 MHz via RF mode */
+    if (s->chip == RTW88_CHIP_8814A)
+    {
+        /* The Jaguar PHY status (rtw88xxa.h).  CCK frames report the AGC's
+         * LNA and VGA indices (w1 15:13 and 12:8): LNA 7 is -38 dBm less
+         * 2 dB a VGA step.  OFDM frames report a gain per path (w0 6:0,
+         * 14:8; w5 30:24; w6 6:0) of dBm + 110.  RF mode and subchannel
+         * zero: 20 MHz. */
+        uint8_t *ps = p + 24;
+        uint8_t gain = (uint8_t)(rssi_dbm + 110);
+        int vga = (-38 - rssi_dbm) / 2;
+
+        if (vga < 0)
+            vga = 0;
+        ps[0] = gain;
+        ps[1] = gain;
+        ps[4 + 1] = (uint8_t)((7 << 5) | (vga & 0x1f));
+        ps[20 + 3] = gain;
+        ps[24 + 0] = gain;
+    }
+    else
+    {
+        /* PHY status, page 1 (OFDM), path A power: PWDB = dBm + 110. */
+        p[24 + 0] = 1;
+        p[24 + 1] = (uint8_t)(rssi_dbm + 110);
+        p[24 + 4] = 1 << 0;                    /* L-RXSC 0 -> 20 MHz via RF mode */
+    }
 
     memcpy(p + 24 + 32, frame, len);
     /* FCS left zero: the driver must strip it, not check it. */
@@ -858,19 +955,21 @@ static void sim_ap_hear_data(rtw88_sim *s, const uint8_t *f, unsigned int len)
 int sim_bulk_out(rtw88_sim *s, unsigned int pipe, const uint8_t *buf,
                  unsigned int len)
 {
+    const unsigned int d = s->tx_desc_size;
     uint32_t w[12];
     uint16_t x = 0;
     unsigned int i, size, offset, qsel;
 
     if (pipe < 4)
         s->bulk_out[pipe]++;
-    if (len < 48)
+    if (len < d)
     {
         s->tx_bad_desc++;
         return -1;
     }
 
-    for (i = 0; i < 12; i++)
+    memset(w, 0, sizeof(w));
+    for (i = 0; i < d / 4; i++)
         w[i] = (uint32_t)buf[i * 4] | ((uint32_t)buf[i * 4 + 1] << 8) |
                ((uint32_t)buf[i * 4 + 2] << 16) | ((uint32_t)buf[i * 4 + 3] << 24);
     for (i = 0; i < 16; i++)
@@ -885,8 +984,8 @@ int sim_bulk_out(rtw88_sim *s, unsigned int pipe, const uint8_t *buf,
     /* H2C packets go out with a zero offset (rtw_usb_write_data_h2c()
      * leaves it unset); the payload still follows the descriptor. */
     if (qsel == TX_DESC_QSEL_H2C && offset == 0)
-        offset = 48;
-    if (x != 0 || offset != 48 || offset + size > len)
+        offset = d;
+    if (x != 0 || offset != d || offset + size > len)
     {
         s->tx_bad_desc++;
         SIM_LOG(s, "bad TX descriptor: xor %04x offset %u size %u len %u\n",
@@ -915,46 +1014,47 @@ int sim_bulk_out(rtw88_sim *s, unsigned int pipe, const uint8_t *buf,
             --s->fail_h2c;
             return -1;
         }
-        if (size >= 4 && buf[51] == 0)
+        if (size >= 4 && buf[d + 3] == 0)
         {
-            if (buf[50] == H2C_PKT_GENERAL_INFO)
+            if (buf[d + 2] == H2C_PKT_GENERAL_INFO)
             {
                 uint32_t head = rd32(s, REG_H2C_HEAD) & 0x3ffff;
                 if (head + size > SIM_TXBUF_SIZE)
                     return -1;
-                memcpy(s->txbuf + head, buf + 48, size);
+                memcpy(s->txbuf + head, buf + d, size);
                 s->saved_window = rd16(s, REG_PKTBUF_DBG_CTRL);
                 s->saved_clock = s->reg[REG_RCR + 2];
                 s->startup_info = 1;
             }
-            else if (buf[50] == H2C_PKT_PHYDM_INFO && s->startup_info == 1)
+            else if (buf[d + 2] == H2C_PKT_PHYDM_INFO && s->startup_info == 1)
                 s->startup_info = 2;
         }
         s->h2c_pkts++;
-        memcpy(s->h2c_last, buf + 48, size < sizeof(s->h2c_last) ? size : sizeof(s->h2c_last));
+        memcpy(s->h2c_last, buf + d, size < sizeof(s->h2c_last) ? size : sizeof(s->h2c_last));
         /* The IQK the firmware runs on request: it signals completion by
          * writing 0xabcde to RF 0x08 (rtw8821c_do_iqk() polls for it). */
-        if (size >= 4 && (buf[48 + 2] | (buf[48 + 3] << 8)) == H2C_PKT_IQK && s->fw_running)
+        if (size >= 4 && (buf[d + 2] | (buf[d + 3] << 8)) == H2C_PKT_IQK && s->fw_running &&
+            s->chip == RTW88_CHIP_8821C)
             sim_rf_write(s, 0, (0x08u << 20) | 0xabcde);
         break;
     default:
         s->tx_frames++;
         memcpy(s->last_tx_desc, w, sizeof(w));
         s->last_tx_len = size < sizeof(s->last_tx) ? size : sizeof(s->last_tx);
-        memcpy(s->last_tx, buf + 48, s->last_tx_len);
-        if ((buf[48] & 0x0c) == 0)
+        memcpy(s->last_tx, buf + d, s->last_tx_len);
+        if ((buf[d] & 0x0c) == 0)
         {
             s->tx_mgmt++;
-            sim_ap_hear(s, buf + 48, size);
+            sim_ap_hear(s, buf + d, size);
         }
-        else if ((buf[48] & 0x0c) == 0x08)
-            sim_ap_hear_data(s, buf + 48, size);
+        else if ((buf[d] & 0x0c) == 0x08)
+            sim_ap_hear_data(s, buf + d, size);
         /* SPE_RPT: report the frame's fate.  The AP acknowledges what is
          * addressed to it while the radio is on its channel. */
         if (w[2] & (1u << 19))
             sim_c2h_tx_report(s, (uint8_t)(w[6] & 0xff),
                               sim_on_ap_channel(s) &&
-                              size >= 10 && !memcmp(buf + 48 + 4, s->ap.bssid, 6));
+                              size >= 10 && !memcmp(buf + d + 4, s->ap.bssid, 6));
         break;
     }
     return 0;

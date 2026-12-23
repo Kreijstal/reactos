@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * PURPOSE:     The mac80211 and USB-HCI side of rtw88, for one station
  *              interface: what rtw88's mac80211.c and usb.c do, minus
- *              mac80211.  Implements rtw88_hw.h.
+ *              mac80211.  Implements rtw88_hw.h for the RTL8821C and the
+ *              RTL8814A.
  * COPYRIGHT:   Copyright(c) 2018-2019  Realtek Corporation (the sequences
  *              transcribed from mac80211.c, main.c and usb.c);
  *              Copyright 2026 ReactOS contributors
@@ -28,6 +29,8 @@
 #include "regd.h"
 #include "sar.h"
 #include "rtw8821c.h"
+#include "rtw8814a.h"
+#include "usb.h"
 #include "rtw88_hw.h"
 
 /* main.c's rate-adaptation masks */
@@ -82,12 +85,15 @@ static inline struct rtw_sta_info *rtw_glue_si(struct rtw88_hw *h)
 
 /*
  * The "on" section (0x00-0xff, 0x1000-0x10ff) of the 8821C/8822B/8822C needs
- * a dummy write to 0x4e0 after every access there: rtw_usb_reg_sec().
+ * a dummy write to 0x4e0 after every access there: rtw_usb_reg_sec().  The
+ * 8814A has no such section (rtw_usb_read()/rtw_usb_write() skip it).
  */
 static void rtw_glue_reg_sec(struct rtw_dev *rtwdev, u32 addr, __le32 *data)
 {
     struct rtw88_hw *h = rtw_glue(rtwdev);
 
+    if (rtwdev->chip->id != RTW_CHIP_TYPE_8821C)
+        return;
     if (addr <= 0xff || (addr >= 0x1000 && addr <= 0x10ff))
         if (h->bus.WriteReg(h->bus.Context, 0x4e0, data, 1))
             h->reg_errors++;
@@ -448,7 +454,7 @@ static void rtw_glue_interface_cfg(struct rtw_dev *rtwdev)
     rtw_write16_set(rtwdev, REG_TXDMA_OFFSET_CHK, BIT_DROP_DATA_EN);
 }
 
-/* rtw_usb_dynamic_rx_agg_v1(), the 8821C's flavour. */
+/* rtw_usb_dynamic_rx_agg_v1(), the flavour of the 8821C and the 8814A. */
 static void rtw_glue_dynamic_rx_agg(struct rtw_dev *rtwdev, bool enable)
 {
     u8 size, timeout;
@@ -586,12 +592,14 @@ void rtw_glue_ra_report(struct rtw_dev *rtwdev, u8 *payload, u8 len)
  *  Lifetime
  * ===================================================================== */
 
-RTW88_HW *Rtw88HwCreate(const RTW88_BUS *Bus, unsigned int BulkOutPipes,
-                        unsigned int UsbSpeed, const void *Firmware,
-                        unsigned int FirmwareLength)
+RTW88_HW *Rtw88HwCreate(const RTW88_BUS *Bus, unsigned int Chip,
+                        unsigned int BulkOutPipes, unsigned int UsbSpeed,
+                        const void *Firmware, unsigned int FirmwareLength)
 {
+    const struct rtw_chip_info *chip;
     struct rtw88_hw *h;
     struct rtw_dev *rtwdev;
+    struct rtw_usb *rtwusb;
     union
     {
         u32 word;
@@ -608,6 +616,19 @@ RTW88_HW *Rtw88HwCreate(const RTW88_BUS *Bus, unsigned int BulkOutPipes,
         return NULL;
     }
 
+    switch (Chip)
+    {
+    case RTW88_CHIP_8821C:
+        chip = &rtw8821c_hw_spec;
+        break;
+    case RTW88_CHIP_8814A:
+        chip = &rtw8814a_hw_spec;
+        break;
+    default:
+        RtwDbgPrint("rtw88: unknown chip %u\n", Chip);
+        return NULL;
+    }
+
     if (BulkOutPipes < 1 || BulkOutPipes > 4)
     {
         RtwDbgPrint("rtw88: invalid number of bulk-out pipes %u\n", BulkOutPipes);
@@ -618,7 +639,8 @@ RTW88_HW *Rtw88HwCreate(const RTW88_BUS *Bus, unsigned int BulkOutPipes,
     if (!h)
         return NULL;
 
-    rtwdev = kzalloc(sizeof(*rtwdev), GFP_KERNEL);
+    /* rtw_usb_probe(): struct rtw_usb follows struct rtw_dev. */
+    rtwdev = kzalloc(sizeof(*rtwdev) + sizeof(struct rtw_usb), GFP_KERNEL);
     h->vif = kzalloc(sizeof(*h->vif) + sizeof(struct rtw_vif), GFP_KERNEL);
     h->sta = kzalloc(sizeof(*h->sta) + sizeof(struct rtw_sta_info), GFP_KERNEL);
     if (!rtwdev || !h->vif || !h->sta)
@@ -647,10 +669,16 @@ RTW88_HW *Rtw88HwCreate(const RTW88_BUS *Bus, unsigned int BulkOutPipes,
     h->chan.center_freq = 2412;
 
     rtwdev->hw = &h->hw;
-    rtwdev->chip = &rtw8821c_hw_spec;
+    rtwdev->chip = chip;
     rtwdev->hci.ops = &rtw_glue_hci_ops;
     rtwdev->hci.type = RTW_HCI_TYPE_USB;
     rtwdev->hci.bulkout_num = (u8)BulkOutPipes;
+
+    rtwusb = rtw_get_usb_priv(rtwdev);
+    rtwusb->rtwdev = rtwdev;
+    rtwusb->udev = &rtwusb->dev;
+    rtwusb->dev.speed = UsbSpeed == RTW88_USB_SPEED_SUPER ? USB_SPEED_SUPER
+                                                          : USB_SPEED_HIGH;
 
     rtw_glue_map_queues(h, BulkOutPipes);
 
@@ -691,6 +719,11 @@ void Rtw88HwSetTxReportCallback(RTW88_HW *h, RTW88_TX_REPORT_CALLBACK Callback,
 unsigned int Rtw88HwRegisterErrors(RTW88_HW *h)
 {
     return h->reg_errors;
+}
+
+unsigned int Rtw88HwTxDescSize(RTW88_HW *h)
+{
+    return h->rtwdev->chip->tx_pkt_desc_sz;
 }
 
 #define USB_REG_PAGE    0xf4
@@ -792,6 +825,11 @@ int Rtw88HwProbe(RTW88_HW *h, RTW88_HW_INFO *Info)
 
     rtw_glue_usb_phy_cfg(rtwdev, RTW88_USB_SPEED_HIGH);
     rtw_glue_usb_phy_cfg(rtwdev, RTW88_USB_SPEED_SUPER);
+
+    /* rtw_usb_switch_mode() is left out: on a USB 3 port an 8814AU whose
+     * efuse allows it would disconnect and come back as a SuperSpeed
+     * device.  This driver keeps the speed the adapter enumerated at (USB
+     * 2: the 8814A then runs 2T2R, rtw8814a_read_rf_type()). */
 
     /* rtw_register_hw(): the regulatory hint comes from the efuse
      * channel plan; transmit power limits are looked up by it. */
@@ -1481,7 +1519,9 @@ void rtw_tx_report_handle(struct rtw_dev *rtwdev, struct sk_buff *skb, int src)
         h->tx_report_cb(h->tx_report_ctx, sn, st == 0);
 }
 
-/* main.c: only 2T2R parts switch to one spatial stream; the 8821C is 1T1R. */
+/* main.c: coex asks a 2T2R part to drop to one stream when Bluetooth
+ * shares its antenna (wl_mimo_ps_support); neither the 8821C (1T1R) nor
+ * the 8814A (no Bluetooth) is such a part. */
 void rtw_set_txrx_1ss(struct rtw_dev *rtwdev, bool txrx_1ss)
 {
 }

@@ -1,13 +1,14 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
  * PURPOSE:     NDIS 6.20 native-802.11 miniport for the Realtek RTL8811CU /
- *              RTL8821CU USB adapters, on the Linux rtw88 hardware layer
+ *              RTL8821CU and RTL8814AU USB adapters, on the Linux rtw88
+ *              hardware layer
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
  * Three layers:
  *
- *   rtw88/      Linux rtw88 (rtw8821c, mac, phy, fw, efuse, sec, coex,
+ *   rtw88/      Linux rtw88 (rtw8821c, rtw8814a, mac, phy, fw, efuse, sec, coex,
  *               regd, tx/rx descriptors) behind rtw_compat.h, plus glue.c,
  *               which stands where mac80211 and rtw88's usb.c stand
  *               upstream.  The miniport sees only rtw88/rtw88_hw.h.
@@ -80,6 +81,15 @@
 #define RTW88_KEY_NONE              ((ULONG)-1)
 
 typedef struct _RTW88_ADAPTER RTW88_ADAPTER, *PRTW88_ADAPTER;
+
+/* One chip this driver serves (init.c): the USB IDs bound to it are those
+ * of Linux rtw88's rtw8821cu.c and rtw8814au.c. */
+typedef struct _RTW88_CHIP
+{
+    ULONG Chip;                 /* RTW88_CHIP_* */
+    PCSTR Name;                 /* for the log: "RTL8821C" */
+    PCWSTR FirmwarePath;        /* linux-firmware rtw88/ image */
+} RTW88_CHIP, *PRTW88_CHIP;
 
 typedef struct _RTW88_RX_URB
 {
@@ -171,6 +181,10 @@ struct _RTW88_ADAPTER
     UCHAR                   ProbeSn;            /* report sequence of the linkmon probe */
     BOOLEAN                 ProbeOutstanding;
     ULONG                   TxReportsSeen;
+
+    /* The chip behind VendorId:ProductId (init.c) */
+    const RTW88_CHIP       *Chip;
+    ULONG                   TxDescSize;         /* Rtw88HwTxDescSize() */
 
     /* Firmware image (firmware.c) and the hardware layer */
     PVOID                   Firmware;

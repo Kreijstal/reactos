@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build and run the rtw88 hardware-layer host test (rtw88test.c): every
-# source the driver links from rtw88/ against the RTL8821CU model.
-# Usage: build-and-run.sh [firmware] [-v]
+# source the driver links from rtw88/, against the model of each chip it
+# drives (RTL8821CU, RTL8814AU), with that chip's firmware.
+# Usage: build-and-run.sh [-v]
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 RTW88=$(cd "$HERE/../.." && pwd)
 OUT=${OUT:-$HERE/rtw88test}
-FW=${1:-$RTW88/firmware/rtw8821c_fw.bin}
 
 gcc -std=gnu11 -funsigned-char -O1 -g -Wall -Wno-unused-function \
     -Wno-address-of-packed-member -Wno-pointer-sign \
@@ -17,4 +17,5 @@ gcc -std=gnu11 -funsigned-char -O1 -g -Wall -Wno-unused-function \
     -o "$OUT" \
     "$HERE/rtw88test.c" "$HERE/rtw88_sim.c" "$RTW88"/rtw88/*.c
 
-"$OUT" "$FW" "${@:2}"
+"$OUT" -chip 8821c "$RTW88/firmware/rtw8821c_fw.bin" "$@"
+"$OUT" -chip 8814a "$RTW88/firmware/rtw8814a_fw.bin" "$@"

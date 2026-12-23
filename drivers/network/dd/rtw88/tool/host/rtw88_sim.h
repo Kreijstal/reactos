@@ -1,8 +1,8 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
- * PURPOSE:     A behavioural model of the RTL8821CU, for host tests and the
- *              QEMU usbredir device
+ * PURPOSE:     A behavioural model of the RTL8821CU and the RTL8814AU, for
+ *              host tests and the QEMU usbredir device
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
  * What the model does is what the driver's bring-up depends on the chip
@@ -19,14 +19,18 @@
  *     by OCP address, and the firmware only reports ready when the right
  *     bytes went to the right places;
  *   - RF registers written through the SIPI port and read back through the
- *     direct-mapped window, so the tuned channel can be read off RF 0x18;
+ *     direct-mapped window, so the tuned channel can be read off RF 0x18
+ *     (one path on the 8821C, four on the 8814A);
+ *   - on the 8814A, the IQK engine (NCTL at 0x1b00) the driver runs its own
+ *     calibration on: a one-shot completes and reports success;
  *   - the H2C mailboxes and the H2C packet queue, recorded for inspection;
  *   - "the air": an access point on one channel that beacons, answers probe
  *     requests, Open System authentication and association, and behind it
  *     a small network at 192.168.88.1 (DHCP, ARP, ICMP echo; replies partly
  *     as QoS data), with frames delivered on the bulk-in pipe in the
- *     hardware's receive descriptor format, aggregated the way the chip
- *     aggregates them;
+ *     hardware's receive descriptor format with the chip's PHY status
+ *     (8821C: page 1 OFDM report; 8814A: the Jaguar report), aggregated
+ *     the way the chip aggregates them;
  *   - the firmware's transmit reports (C2H CCX) for frames that ask.
  */
 
@@ -36,8 +40,10 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "rtw88_hw.h"           /* RTW88_CHIP_* */
+
 #define SIM_REG_SIZE        0x10000
-#define SIM_EFUSE_PHYS      512
+#define SIM_EFUSE_PHYS      1024
 #define SIM_EFUSE_LOG       512
 #define SIM_TXBUF_SIZE      (256 * 1024)
 #define SIM_RXQ_SIZE        (64 * 1024)
@@ -67,15 +73,22 @@ typedef struct sim_ap
 
 typedef struct rtw88_sim
 {
+    unsigned int chip;              /* RTW88_CHIP_* */
+    unsigned int tx_desc_size;      /* 48 (8821C) or 40 (8814A) */
+    unsigned int rf_paths;
     uint8_t reg[SIM_REG_SIZE];
     uint8_t efuse[SIM_EFUSE_PHYS];
-    uint32_t rf[2][256];
+    uint32_t rf[4][256];
+
+    /* 8814A IQK engine: one-shots run (LOK, TX, RX) */
+    unsigned int iqk_shots;
 
     /* Firmware memories by OCP address window. */
     uint8_t txbuf[SIM_TXBUF_SIZE];
     uint8_t dmem[256 * 1024];
     uint8_t imem[256 * 1024];
     uint8_t emem[256 * 1024];
+    uint32_t imem_base;             /* OCP address of IMEM */
     uint32_t dmem_max, imem_max, emem_max;
     unsigned int ddma_ops;
     unsigned int rsvd_pages;
@@ -124,9 +137,10 @@ typedef struct rtw88_sim
     int verbose;
 } rtw88_sim;
 
-/* Build the chip: Mac is what the efuse holds, Rfe the RFE option byte,
- * Cut the silicon cut (0 = A, 1 = B, ...). */
-void sim_init(rtw88_sim *s, const uint8_t mac[6], uint8_t rfe, uint8_t cut);
+/* Build the chip (RTW88_CHIP_*): Mac is what the efuse holds, Rfe the RFE
+ * option byte, Cut the silicon cut (0 = A, 1 = B, ...). */
+void sim_init(rtw88_sim *s, unsigned int chip, const uint8_t mac[6], uint8_t rfe,
+              uint8_t cut);
 
 /* Put an access point on the air. */
 void sim_ap_init(rtw88_sim *s, unsigned int channel, const uint8_t bssid[6],
@@ -147,8 +161,10 @@ void sim_advance(rtw88_sim *s, uint64_t us);
  * (0 = nothing pending). */
 unsigned int sim_bulk_in(rtw88_sim *s, uint8_t *buf, unsigned int maxlen);
 
-/* The channel the RF is tuned to (RF 0x18 bits 7:0), and its band bits. */
+/* The channel path A's RF is tuned to (RF 0x18 bits 7:0). */
 unsigned int sim_rf_channel(const rtw88_sim *s);
+/* The same for one path. */
+unsigned int sim_rf_path_channel(const rtw88_sim *s, unsigned int path);
 
 /* Physical efuse encoder (exposed for the test). */
 int sim_efuse_encode(const uint8_t *logical, unsigned int log_size,

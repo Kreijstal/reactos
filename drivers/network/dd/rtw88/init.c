@@ -1,5 +1,5 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
  * PURPOSE:     Adapter initialisation and teardown
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
@@ -7,7 +7,9 @@
  * The bring-up order is rtw_usb_probe() followed by mac80211's start:
  *
  *   USB:   descriptors, configuration, pipes                 (usb.c)
- *   image: rtw8821c_fw.bin from \SystemRoot\System32\drivers (firmware.c)
+ *   chip:  by USB ID, the rtw8821cu.c and rtw8814au.c tables (below)
+ *   image: rtw8821c_fw.bin or rtw8814a_fw.bin from
+ *          \SystemRoot\System32\drivers                     (firmware.c)
  *   probe: chip version, efuse (MAC, RFE, board), firmware   (Rtw88HwProbe)
  *   start: power-on, firmware, MAC/BB/RF, security engine    (Rtw88HwStart)
  *
@@ -22,6 +24,72 @@
 
 static NDIS_STATUS RTW88SetRegistrationAttributes(_In_ PRTW88_ADAPTER Adapter);
 static NDIS_STATUS RTW88SetGeneralAttributes(_In_ PRTW88_ADAPTER Adapter);
+
+#define RTW88_FW_DIR    L"\\SystemRoot\\System32\\drivers\\"
+
+static const RTW88_CHIP RTW88Chip8821C =
+{
+    RTW88_CHIP_8821C, "RTL8821C", RTW88_FW_DIR L"rtw8821c_fw.bin"
+};
+
+static const RTW88_CHIP RTW88Chip8814A =
+{
+    RTW88_CHIP_8814A, "RTL8814A", RTW88_FW_DIR L"rtw8814a_fw.bin"
+};
+
+/* Linux rtw88's rtw8821cu.c and rtw8814au.c device tables; netrtw88.inf
+ * and hivesys.inf bind the same IDs. */
+static const struct
+{
+    USHORT VendorId;
+    USHORT ProductId;
+    const RTW88_CHIP *Chip;
+} RTW88UsbIds[] =
+{
+    { 0x0bda, 0x2006, &RTW88Chip8821C },
+    { 0x0bda, 0x8731, &RTW88Chip8821C },
+    { 0x0bda, 0x8811, &RTW88Chip8821C },
+    { 0x0bda, 0xb820, &RTW88Chip8821C },
+    { 0x0bda, 0xb82b, &RTW88Chip8821C },
+    { 0x0bda, 0xc80c, &RTW88Chip8821C },
+    { 0x0bda, 0xc811, &RTW88Chip8821C },
+    { 0x0bda, 0xc820, &RTW88Chip8821C },
+    { 0x0bda, 0xc821, &RTW88Chip8821C },
+    { 0x0bda, 0xc82a, &RTW88Chip8821C },
+    { 0x0bda, 0xc82b, &RTW88Chip8821C },
+    { 0x2001, 0x331d, &RTW88Chip8821C },
+    { 0x7392, 0xc811, &RTW88Chip8821C },
+    { 0x7392, 0xd811, &RTW88Chip8821C },
+    { 0x2c4e, 0x0105, &RTW88Chip8821C },
+
+    { 0x0bda, 0x8813, &RTW88Chip8814A },
+    { 0x056e, 0x400b, &RTW88Chip8814A },
+    { 0x056e, 0x400d, &RTW88Chip8814A },
+    { 0x0846, 0x9054, &RTW88Chip8814A },
+    { 0x0b05, 0x1817, &RTW88Chip8814A },
+    { 0x0b05, 0x1852, &RTW88Chip8814A },
+    { 0x0b05, 0x1853, &RTW88Chip8814A },
+    { 0x0e66, 0x0026, &RTW88Chip8814A },
+    { 0x2001, 0x331a, &RTW88Chip8814A },
+    { 0x20f4, 0x809a, &RTW88Chip8814A },
+    { 0x20f4, 0x809b, &RTW88Chip8814A },
+    { 0x2357, 0x0106, &RTW88Chip8814A },
+    { 0x7392, 0xa834, &RTW88Chip8814A },
+    { 0x7392, 0xa833, &RTW88Chip8814A },
+};
+
+static const RTW88_CHIP *
+RTW88FindChip(_In_ USHORT VendorId, _In_ USHORT ProductId)
+{
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(RTW88UsbIds); ++i)
+    {
+        if (RTW88UsbIds[i].VendorId == VendorId && RTW88UsbIds[i].ProductId == ProductId)
+            return RTW88UsbIds[i].Chip;
+    }
+    return NULL;
+}
 
 static const char *
 RTW88CutName(_In_ UCHAR Cut)
@@ -98,28 +166,41 @@ RTW88MiniportInitializeEx(
         goto Fail;
     }
 
+    Adapter->Chip = RTW88FindChip(Adapter->VendorId, Adapter->ProductId);
+    if (Adapter->Chip == NULL)
+    {
+        DPRINT1("rtw88: USB %04x:%04x is not an adapter this driver knows\n",
+                Adapter->VendorId, Adapter->ProductId);
+        Status = NDIS_STATUS_ADAPTER_NOT_FOUND;
+        goto Fail;
+    }
+    DPRINT1("rtw88: USB %04x:%04x is an %s, firmware %ws\n", Adapter->VendorId,
+            Adapter->ProductId, Adapter->Chip->Name, Adapter->Chip->FirmwarePath);
+
     Status = RTW88LoadFirmware(Adapter);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Fail;
 
     Bus = RTW88UsbBus;
     Bus.Context = Adapter;
-    Adapter->Hw = Rtw88HwCreate(&Bus, Adapter->BulkOutCount, Adapter->UsbSpeed,
-                                Adapter->Firmware, Adapter->FirmwareLength);
+    Adapter->Hw = Rtw88HwCreate(&Bus, Adapter->Chip->Chip, Adapter->BulkOutCount,
+                                Adapter->UsbSpeed, Adapter->Firmware,
+                                Adapter->FirmwareLength);
     if (Adapter->Hw == NULL)
     {
         DPRINT1("rtw88: hardware layer refused the firmware image or pipes\n");
         Status = NDIS_STATUS_RESOURCES;
         goto Fail;
     }
+    Adapter->TxDescSize = Rtw88HwTxDescSize(Adapter->Hw);
 
     /* rtw_chip_info_setup(): this powers the MAC, downloads the firmware
-     * once (the 8821C reads its efuse with the CPU running), decodes the
-     * efuse, and powers down again. */
+     * once (the 8821C and the 8814A read their efuse with the CPU running),
+     * decodes the efuse, and powers down again. */
     Info = &Adapter->HwInfo;
     Ret = Rtw88HwProbe(Adapter->Hw, Info);
-    DPRINT1("rtw88: chip RTL8821C cut %s (SYS_CFG1 0x%08x), %u RF path(s), "
-            "RFE %u, package %u, crystal 0x%02x\n",
+    DPRINT1("rtw88: chip %s cut %s (SYS_CFG1 0x%08x), %u RF path(s), "
+            "RFE %u, package %u, crystal 0x%02x\n", Adapter->Chip->Name,
             RTW88CutName(Info->CutVersion), Info->ChipVersion, Info->RfPathNum,
             Info->RfeOption, Info->PackageType, Info->CrystalCap);
     DPRINT1("rtw88: efuse MAC %02x:%02x:%02x:%02x:%02x:%02x%s, channel plan 0x%02x, "

@@ -57,5 +57,5 @@ New, ReactOS:
 
 Run `tool/import.py` on the new upstream for the files it owns, diff the
 trimmed ones against it and carry the changes over; `tool/host/build-and-run.sh`
-must still pass (it runs every file here against the chip model, including
-the firmware download).
+must still pass (it runs every file here against the model of each chip,
+including the firmware download).

@@ -21,7 +21,7 @@
 #define RTW88_DRIVER_VERSION   0x0001    /* 0.01 */
 #define RTW88_VENDOR_ID_OUI    0x00e04c  /* Realtek OUI */
 
-static const char RTW88_VendorDesc[] = "Realtek RTL8811CU/RTL8821CU Wireless LAN 802.11ac USB NIC";
+static const char RTW88_VendorDesc[] = "Realtek RTL8811CU/RTL8821CU/RTL8814AU Wireless LAN 802.11ac USB NIC";
 
 static NDIS_STATUS
 RTW88WriteToOutBuffer(

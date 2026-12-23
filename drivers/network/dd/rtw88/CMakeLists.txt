@@ -1,15 +1,16 @@
 #
-# rtw88 - Realtek RTL8811CU/RTL8821CU USB Wi-Fi, NDIS 6.20 native-802.11
+# rtw88 - Realtek RTL8811CU/RTL8821CU and RTL8814AU USB Wi-Fi, NDIS 6.20
+# native-802.11
 #
 # rtw88/ is Linux rtw88 (drivers/net/wireless/realtek/rtw88: the RTL8821C
-# chip code and tables, mac, phy, fw, efuse, sec, coex, regd, the tx/rx
-# descriptor code; GPL-2.0 OR BSD-3-Clause) behind rtw88/rtw_compat.h, plus
-# glue.c in place of mac80211 and rtw88's usb.c.  The miniport around it is
+# and RTL8814A chip code and tables, mac, phy, fw, efuse, sec, coex, regd,
+# the tx/rx descriptor code; GPL-2.0 OR BSD-3-Clause) behind
+# rtw88/rtw_compat.h, plus glue.c in place of mac80211 and rtw88's usb.c.  The miniport around it is
 # the ar9485 driver's station (MLME, OIDs, SAE, 802.11w, linkmon) on a USB
 # transport (usb.c).
 #
 # tool/host/build-and-run.sh runs everything under rtw88/ on the build host
-# against a behavioural model of the chip (tool/host/rtw88_sim.c).
+# against a behavioural model of each chip (tool/host/rtw88_sim.c).
 #
 
 add_definitions(
@@ -32,6 +33,8 @@ list(APPEND RTW88_HW_SOURCE
     rtw88/main.c
     rtw88/phy.c
     rtw88/regd.c
+    rtw88/rtw8814a.c
+    rtw88/rtw8814a_table.c
     rtw88/rtw8821c.c
     rtw88/rtw8821c_table.c
     rtw88/rtw_compat.c
@@ -72,6 +75,8 @@ add_importlibs(rtw88 ndis ntoskrnl hal usbd)
 add_cd_file(TARGET rtw88 DESTINATION reactos/system32/drivers FOR all)
 add_driver_inf(rtw88 netrtw88.inf)
 
-# The firmware image, unmodified from linux-firmware (firmware/README.md).
+# The firmware images, unmodified from linux-firmware (firmware/README.md).
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/rtw8821c_fw.bin
+            DESTINATION reactos/system32/drivers FOR all)
+add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/rtw8814a_fw.bin
             DESTINATION reactos/system32/drivers FOR all)

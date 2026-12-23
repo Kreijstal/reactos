@@ -1,5 +1,5 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
  * PURPOSE:     The miniport's view of the vendored rtw88 hardware layer
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
@@ -25,7 +25,7 @@
 
 typedef struct rtw88_hw RTW88_HW;
 
-/* The bus: what the RTL8821CU's USB interface offers the hardware layer. */
+/* The bus: what the adapter's USB interface offers the hardware layer. */
 typedef struct _RTW88_BUS
 {
     void *Context;
@@ -49,6 +49,11 @@ typedef struct _RTW88_BUS
 
 #define RTW88_USB_SPEED_HIGH    2
 #define RTW88_USB_SPEED_SUPER   3
+
+/* The chips this layer drives: Linux rtw88's rtw8821c_hw_spec and
+ * rtw8814a_hw_spec. */
+#define RTW88_CHIP_8821C        0   /* RTL8811CU, RTL8821CU */
+#define RTW88_CHIP_8814A        1   /* RTL8814AU */
 
 /* What probe learned, for the bring-up log and the OID surface. */
 typedef struct _RTW88_HW_INFO
@@ -92,7 +97,8 @@ typedef struct _RTW88_HW_INFO
 #define RTW88_CIPHER_CCMP       4
 #define RTW88_CIPHER_WEP104     5
 
-/* Size of the transmit descriptor that precedes every bulk-out frame. */
+/* The largest transmit descriptor that precedes a bulk-out frame (48
+ * bytes on the 8821C, 40 on the 8814A: Rtw88HwTxDescSize()). */
 #define RTW88_TX_DESC_SIZE      48
 
 /* One received frame, as the hardware's receive descriptor describes it. */
@@ -118,12 +124,13 @@ typedef void (*RTW88_TX_REPORT_CALLBACK)(void *Context, unsigned char Sn,
 
 /* Lifetime --------------------------------------------------------------- */
 
-/* Allocate the hardware state and take the firmware image (which must stay
- * valid until Rtw88HwDestroy).  BulkOutPipes is the interface's bulk-out
- * endpoint count, which decides the queue-to-pipe mapping. */
-RTW88_HW *Rtw88HwCreate(const RTW88_BUS *Bus, unsigned int BulkOutPipes,
-                        unsigned int UsbSpeed, const void *Firmware,
-                        unsigned int FirmwareLength);
+/* Allocate the hardware state for Chip (RTW88_CHIP_*) and take the
+ * firmware image (which must stay valid until Rtw88HwDestroy).
+ * BulkOutPipes is the interface's bulk-out endpoint count, which decides
+ * the queue-to-pipe mapping. */
+RTW88_HW *Rtw88HwCreate(const RTW88_BUS *Bus, unsigned int Chip,
+                        unsigned int BulkOutPipes, unsigned int UsbSpeed,
+                        const void *Firmware, unsigned int FirmwareLength);
 void Rtw88HwDestroy(RTW88_HW *Hw);
 
 /* rtw_usb_probe(): read the chip version and the efuse (which powers the
@@ -181,8 +188,12 @@ void Rtw88HwClearKey(RTW88_HW *Hw, int CamIndex);
 
 /* Data path ------------------------------------------------------------- */
 
+/* The chip's transmit descriptor size: the frame follows it at this
+ * offset in every bulk-out transfer. */
+unsigned int Rtw88HwTxDescSize(RTW88_HW *Hw);
+
 /*
- * Build the 48-byte transmit descriptor for one frame of Length bytes and
+ * Build the transmit descriptor for one frame of Length bytes and
  * say which bulk-out pipe it goes on.  Callable at DISPATCH_LEVEL (no
  * register access).  Report asks the firmware for a transmit report, whose
  * sequence number is returned in *Sn.  Returns the pipe index, or -1.

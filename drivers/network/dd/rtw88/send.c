@@ -42,6 +42,8 @@ RTW88TransmitFrame(
     if (!Adapter->HwStarted ||
         (Adapter->Flags & (RTW88_FLAG_HALTING | RTW88_FLAG_SURPRISE_REMOVED)))
         return NDIS_STATUS_FAILURE;
+    /* The descriptor is the chip's size (48 or 40 bytes); the buffer has
+     * room for the largest. */
     if (Length < DOT11_MAC_HEADER_LEN ||
         RTW88_TX_DESC_SIZE + Length > RTW88_TX_BUFFER_SIZE)
         return NDIS_STATUS_INVALID_LENGTH;
@@ -50,7 +52,7 @@ RTW88TransmitFrame(
     if (Tx == NULL)
         return NDIS_STATUS_RESOURCES;
 
-    NdisMoveMemory(Tx->Buffer + RTW88_TX_DESC_SIZE, Frame, Length);
+    NdisMoveMemory(Tx->Buffer + Adapter->TxDescSize, Frame, Length);
 
     /*
      * Twelve bits of sequence, four of fragment; we never fragment.  A
@@ -59,11 +61,11 @@ RTW88TransmitFrame(
      * than the frame.
      */
     SeqCtl = (USHORT)((InterlockedIncrement(&Adapter->SequenceNumber) & 0x0fff) << 4);
-    Tx->Buffer[RTW88_TX_DESC_SIZE + 22] = (UCHAR)(SeqCtl & 0xff);
-    Tx->Buffer[RTW88_TX_DESC_SIZE + 23] = (UCHAR)(SeqCtl >> 8);
+    Tx->Buffer[Adapter->TxDescSize + 22] = (UCHAR)(SeqCtl & 0xff);
+    Tx->Buffer[Adapter->TxDescSize + 23] = (UCHAR)(SeqCtl >> 8);
 
     Pipe = Rtw88HwFillTxDesc(Adapter->Hw, Tx->Buffer,
-                             Tx->Buffer + RTW88_TX_DESC_SIZE, Length,
+                             Tx->Buffer + Adapter->TxDescSize, Length,
                              Kind, Security, Probe, &Sn);
     if (Pipe < 0)
     {
@@ -72,7 +74,7 @@ RTW88TransmitFrame(
     }
 
     Tx->Pipe = (ULONG)Pipe;
-    Tx->Length = RTW88_TX_DESC_SIZE + Length;
+    Tx->Length = Adapter->TxDescSize + Length;
     Tx->Nbl = Nbl;
     Tx->Probe = Probe;
     if (Probe)

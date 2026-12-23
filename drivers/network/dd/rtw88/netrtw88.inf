@@ -1,9 +1,10 @@
 ; NETRTW88.INF
 ;
-; Installation file for the Realtek RTL8811CU / RTL8821CU USB Wi-Fi
-; adapters (802.11ac, 1x1) served by rtw88.sys, an NDIS 6.20 native-802.11
-; miniport on the Linux rtw88 hardware layer.  The IDs are the rtw8821cu.c
-; table of Linux rtw88.  rtw88.sys needs rtw8821c_fw.bin beside it.
+; Installation file for the Realtek RTL8811CU / RTL8821CU (802.11ac, 1x1)
+; and RTL8814AU (802.11ac, four RF paths) USB Wi-Fi adapters served by
+; rtw88.sys, an NDIS 6.20 native-802.11 miniport on the Linux rtw88 hardware
+; layer.  The IDs are the rtw8821cu.c and rtw8814au.c tables of Linux rtw88.
+; rtw88.sys needs rtw8821c_fw.bin and rtw8814a_fw.bin beside it.
 
 [Version]
 Signature  = "$Windows NT$"
@@ -36,6 +37,20 @@ DefaultDestDir = 12
 %RTW8821CU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_7392&PID_C811
 %RTW8821CU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_7392&PID_D811
 %RTW8821CU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_2C4E&PID_0105
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_0BDA&PID_8813
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_056E&PID_400B
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_056E&PID_400D
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_0846&PID_9054
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_0B05&PID_1817
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_0B05&PID_1852
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_0B05&PID_1853
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_0E66&PID_0026
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_2001&PID_331A
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_20F4&PID_809A
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_20F4&PID_809B
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_2357&PID_0106
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_7392&PID_A834
+%RTW8814AU.DeviceDesc% = RTW88_Inst.ndi,USB\VID_7392&PID_A833
 
 [RTW88_Inst.ndi.NT]
 Characteristics = 0x84 ; NCF_PHYSICAL | NCF_HAS_UI
@@ -46,6 +61,7 @@ CopyFiles       = RTW88_CopyFiles.NT
 [RTW88_CopyFiles.NT]
 rtw88.sys
 rtw8821c_fw.bin
+rtw8814a_fw.bin
 
 [RTW88_AddReg.NT]
 HKR, Ndi,            Service,    0, "rtw88"
@@ -71,3 +87,4 @@ LoadOrderGroup = NDIS
 ReactOS              = "ReactOS Project"
 RtkMfg               = "Realtek"
 RTW8821CU.DeviceDesc = "Realtek RTL8811CU/RTL8821CU Wireless LAN 802.11ac USB NIC"
+RTW8814AU.DeviceDesc = "Realtek RTL8814AU Wireless LAN 802.11ac USB NIC"
