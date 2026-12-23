@@ -171,6 +171,7 @@ WdmaudAddDevice(
 
     /* serializes the first open with the rescan timer */
     KeInitializeMutex(&DeviceExtension->InitializationLock, 0);
+    KeInitializeMutex(&DeviceExtension->PinLock, 0);
 
     /* initialize timer */
     IoInitializeTimer(DeviceObject, WdmAudTimerRoutine, (PVOID)WdmAudTimerRoutine);

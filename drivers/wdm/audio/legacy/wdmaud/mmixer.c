@@ -416,13 +416,13 @@ WdmAudControlOpenMixer(
 {
     HANDLE hMixer;
     PWDMAUD_HANDLE Handles;
-    //PWDMAUD_DEVICE_EXTENSION DeviceExtension;
+    PWDMAUD_DEVICE_EXTENSION DeviceExtension;
     NTSTATUS Status;
     PKEVENT EventObject = NULL;
 
     DPRINT("WdmAudControlOpenMixer\n");
 
-    //DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 
     if (DeviceInfo->u.hNotifyEvent)
     {
@@ -444,6 +444,7 @@ WdmAudControlOpenMixer(
     }
 
 
+    KeWaitForSingleObject(&DeviceExtension->PinLock, Executive, KernelMode, FALSE, NULL);
     Handles = AllocateItem(NonPagedPool, sizeof(WDMAUD_HANDLE) * (ClientInfo->NumPins+1));
 
     if (Handles)
@@ -459,9 +460,11 @@ WdmAudControlOpenMixer(
         ClientInfo->hPins[ClientInfo->NumPins].Type = MIXER_DEVICE_TYPE;
         ClientInfo->hPins[ClientInfo->NumPins].NotifyEvent = EventObject;
         ClientInfo->NumPins++;
+        KeReleaseMutex(&DeviceExtension->PinLock, FALSE);
     }
     else
     {
+        KeReleaseMutex(&DeviceExtension->PinLock, FALSE);
         ObDereferenceObject(EventObject);
         return SetIrpIoStatus(Irp, STATUS_UNSUCCESSFUL, sizeof(WDMAUD_DEVICE_INFO));
     }
@@ -805,7 +808,6 @@ CreatePinCallback(
     ULONG BytesReturned;
     SYSAUDIO_INSTANCE_INFO InstanceInfo;
     NTSTATUS Status;
-    ULONG FreeIndex;
     PPIN_CREATE_CONTEXT Context = (PPIN_CREATE_CONTEXT)Ctx;
 
     /* setup property request */
@@ -815,32 +817,31 @@ CreatePinCallback(
     InstanceInfo.Flags = 0;
     InstanceInfo.DeviceNumber = VirtualDeviceId;
 
+    KeWaitForSingleObject(&Context->DeviceExtension->PinLock, Executive, KernelMode, FALSE, NULL);
+
     /* attach to virtual device */
     Status = KsSynchronousIoControlDevice(Context->DeviceExtension->FileObject, KernelMode, IOCTL_KS_PROPERTY, (PVOID)&InstanceInfo, sizeof(SYSAUDIO_INSTANCE_INFO), NULL, 0, &BytesReturned);
 
-    if (!NT_SUCCESS(Status))
-        return MM_STATUS_UNSUCCESSFUL;
-
-    /* close existing pin */
-    FreeIndex = ClosePin(Context->ClientInfo, VirtualDeviceId, PinId, Context->DeviceType);
-
-    /* now create the pin */
-    Status = KsCreatePin(Context->DeviceExtension->hSysAudio, PinConnect, DesiredAccess, PinHandle);
-
-    /* check for success */
-    if (!NT_SUCCESS(Status))
-        return MM_STATUS_UNSUCCESSFUL;
-
-    /* store the handle */
-    Status = InsertPinHandle(Context->ClientInfo, VirtualDeviceId, PinId, Context->DeviceType, *PinHandle, FreeIndex);
-    if (!NT_SUCCESS(Status))
+    if (NT_SUCCESS(Status))
     {
-        /* failed to insert handle */
-        ZwClose(*PinHandle);
-        return MM_STATUS_UNSUCCESSFUL;
+        /* now create the pin: sysaudio lets a client have several on the same device pin */
+        Status = KsCreatePin(Context->DeviceExtension->hSysAudio, PinConnect, DesiredAccess, PinHandle);
     }
 
-    return MM_STATUS_SUCCESS;
+    if (NT_SUCCESS(Status))
+    {
+        /* store the handle */
+        Status = InsertPinHandle(Context->ClientInfo, VirtualDeviceId, PinId, Context->DeviceType, *PinHandle);
+        if (!NT_SUCCESS(Status))
+        {
+            /* failed to insert handle */
+            ZwClose(*PinHandle);
+        }
+    }
+
+    KeReleaseMutex(&Context->DeviceExtension->PinLock, FALSE);
+
+    return NT_SUCCESS(Status) ? MM_STATUS_SUCCESS : MM_STATUS_UNSUCCESSFUL;
 }
 
 NTSTATUS
