@@ -353,8 +353,9 @@ SlotCompletion(
     IoFreeIrp(Irp);
 
     Slot->Busy = FALSE;
-    InterlockedDecrement(&Source->InFlight);
     KeSetEvent(&Source->Wake, IO_NO_INCREMENT, FALSE);
+    /* a stopping source goes away once nothing is in flight */
+    InterlockedDecrement(&Source->InFlight);
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
