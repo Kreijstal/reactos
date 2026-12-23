@@ -312,6 +312,46 @@ WaitForEventSafely(PRKEVENT Event)
     }
 }
 
+typedef struct _LWIP_CALL
+{
+    KEVENT Event;
+    VOID (*Function)(PVOID Context);
+    PVOID Context;
+} LWIP_CALL, *PLWIP_CALL;
+
+static
+void
+LibTCPCallCallback(void *arg)
+{
+    PLWIP_CALL Call = arg;
+
+    Call->Function(Call->Context);
+
+    KeSetEvent(&Call->Event, IO_NO_INCREMENT, FALSE);
+}
+
+/*
+ * Calls a function on lwIP's thread, the only one that may use lwIP's interfaces and
+ * connections, and waits for it. Must not be called on that thread itself. Returns
+ * FALSE if lwIP is shut down.
+ */
+BOOLEAN
+LibTCPCallAndWait(VOID (*Function)(PVOID Context), PVOID Context)
+{
+    LWIP_CALL Call;
+
+    ASSERT(KeGetCurrentIrql() < DISPATCH_LEVEL);
+
+    KeInitializeEvent(&Call.Event, NotificationEvent, FALSE);
+    Call.Function = Function;
+    Call.Context = Context;
+
+    if (tcpip_callback_with_block(LibTCPCallCallback, &Call, 1) != ERR_OK)
+        return FALSE;
+
+    return WaitForEventSafely(&Call.Event);
+}
+
 static
 err_t
 InternalSendEventHandler(void *arg, PTCP_PCB pcb, const u16_t space)

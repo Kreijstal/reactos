@@ -90,9 +90,13 @@ TCPSendDataCallback(struct netif *netif, struct pbuf *p, const ip4_addr_t *dest)
     return 0;
 }
 
-VOID
-TCPUpdateInterfaceLinkStatus(PIP_INTERFACE IF)
+/* The functions below with a PVOID run on lwIP's thread. Others would change the
+ * interfaces, and abort their connections, while it uses them. */
+
+static VOID
+UpdateLinkStatus(PVOID Context)
 {
+    PIP_INTERFACE IF = Context;
     ULONG OperationalStatus;
 
     GetInterfaceConnectionStatus(IF, &OperationalStatus);
@@ -102,6 +106,8 @@ TCPUpdateInterfaceLinkStatus(PIP_INTERFACE IF)
     else
         netif_set_link_down(IF->TCPContext);
 }
+
+static VOID UpdateIPInformation(PVOID Context);
 
 err_t
 TCPInterfaceInit(struct netif *netif)
@@ -119,16 +125,17 @@ TCPInterfaceInit(struct netif *netif)
 
     netif->flags |= NETIF_FLAG_BROADCAST;
 
-    TCPUpdateInterfaceLinkStatus(IF);
+    UpdateLinkStatus(IF);
 
-    TCPUpdateInterfaceIPInformation(IF);
+    UpdateIPInformation(IF);
 
     return 0;
 }
 
-VOID
-TCPRegisterInterface(PIP_INTERFACE IF)
+static VOID
+RegisterInterface(PVOID Context)
 {
+    PIP_INTERFACE IF = Context;
     ip_addr_t ipaddr;
     ip_addr_t netmask;
     ip_addr_t gw;
@@ -146,15 +153,18 @@ TCPRegisterInterface(PIP_INTERFACE IF)
                                tcpip_input);
 }
 
-VOID
-TCPUnregisterInterface(PIP_INTERFACE IF)
+static VOID
+UnregisterInterface(PVOID Context)
 {
+    PIP_INTERFACE IF = Context;
+
     netif_remove(IF->TCPContext);
 }
 
-VOID
-TCPUpdateInterfaceIPInformation(PIP_INTERFACE IF)
+static VOID
+UpdateIPInformation(PVOID Context)
 {
+    PIP_INTERFACE IF = Context;
     ip_addr_t ipaddr;
     ip_addr_t netmask;
     ip_addr_t gw;
@@ -180,4 +190,30 @@ TCPUpdateInterfaceIPInformation(PIP_INTERFACE IF)
     {
         netif_set_down(IF->TCPContext);
     }
+}
+
+VOID
+TCPRegisterInterface(PIP_INTERFACE IF)
+{
+    LibTCPCallAndWait(RegisterInterface, IF);
+}
+
+/* lwIP does not use the interface anymore when this returns: received packets that it
+ * had not looked at yet are done with before */
+VOID
+TCPUnregisterInterface(PIP_INTERFACE IF)
+{
+    LibTCPCallAndWait(UnregisterInterface, IF);
+}
+
+VOID
+TCPUpdateInterfaceIPInformation(PIP_INTERFACE IF)
+{
+    LibTCPCallAndWait(UpdateIPInformation, IF);
+}
+
+VOID
+TCPUpdateInterfaceLinkStatus(PIP_INTERFACE IF)
+{
+    LibTCPCallAndWait(UpdateLinkStatus, IF);
 }
