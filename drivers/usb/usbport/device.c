@@ -468,7 +468,13 @@ Exit:
             }
 
             if (IsAllocated)
+            {
+                /* Some of the pipes may be open, and in the list of the device */
+                for (ix = 0; ix < NumEndpoints; ++ix)
+                    USBPORT_ClosePipe(DeviceHandle, FdoDevice, &InterfaceHandle->PipeHandle[ix]);
+
                 ExFreePoolWithTag(InterfaceHandle, USB_PORT_TAG);
+            }
         }
     }
 
@@ -510,6 +516,13 @@ USBPORT_CloseConfiguration(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
 
             while (NumEndpoints > 0)
             {
+                /* USBPORT_ClosePipe() waits for the transfers */
+                if (!(PipeHandle->Flags & (PIPE_HANDLE_FLAG_CLOSED | PIPE_HANDLE_FLAG_NULL_PACKET_SIZE)))
+                {
+                    USBPORT_AbortEndpoint(FdoDevice, PipeHandle->Endpoint, NULL);
+                    USBPORT_FlushMapTransfers(FdoDevice);
+                }
+
                 USBPORT_ClosePipe(DeviceHandle, FdoDevice, PipeHandle);
                 PipeHandle += 1;
                 --NumEndpoints;
@@ -629,6 +642,9 @@ USBPORT_HandleSelectConfiguration(IN PDEVICE_OBJECT FdoDevice,
 
     DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
     ConfigDescriptor = Urb->UrbSelectConfiguration.ConfigurationDescriptor;
+
+    /* The pipes of the previous configuration do not exist any more */
+    USBPORT_CloseConfiguration(DeviceHandle, FdoDevice);
 
     if (!ConfigDescriptor)
     {
@@ -783,6 +799,10 @@ Exit:
     else
     {
         DPRINT1("USBPORT_HandleSelectConfiguration: Status %x\n", Status);
+
+        /* Close the interfaces that were opened before the failure */
+        DeviceHandle->ConfigHandle = ConfigHandle;
+        USBPORT_CloseConfiguration(DeviceHandle, FdoDevice);
     }
 
     KeReleaseSemaphore(&FdoExtension->DeviceSemaphore,
