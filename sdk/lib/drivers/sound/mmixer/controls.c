@@ -1886,7 +1886,6 @@ MMixerRemoveEvent(
         if(NotificationEntry->MixerEventRoutine == MixerEventRoutine &&
                 NotificationEntry->MixerEventContext == MixerEventContext)
         {
-            DPRINT1("Freeing entry %p\n", NotificationEntry);
             /* We found the event to remove */
             RemoveEntryList(&NotificationEntry->Entry);
             MixerContext->Free(NotificationEntry);

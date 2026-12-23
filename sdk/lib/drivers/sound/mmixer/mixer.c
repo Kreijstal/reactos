@@ -105,6 +105,8 @@ MMixerOpen(
 
     /* add the event */
     Status = MMixerAddEvent(MixerContext, MixerInfo, MixerEventContext, MixerEventRoutine);
+    if (Status != MM_STATUS_SUCCESS)
+        return Status;
 
     /* store result */
     *MixerHandle = (HANDLE)MixerInfo;
