@@ -19,6 +19,9 @@
 /* Size of the pieces that NtGdiGetFontData copies */
 #define FONT_DATA_PART 0x10000
 
+/* NtGdiGetFontResourceInfoInternalW never returns more than this */
+#define MAX_FONT_RESOURCE_INFO 0x10000
+
 HFONT APIENTRY
 HfontCreate(
     _In_ const ENUMLOGFONTEXDVW *pelfw,
@@ -1094,7 +1097,7 @@ NtGdiGetFontResourceInfoInternalW(
     UNICODE_STRING SafeFileNames;
     BOOL bRet = FALSE;
     ULONG cbStringSize;
-    LPVOID Buffer;
+    LPVOID Buffer = NULL;
 
     /* FIXME: Handle cFiles > 0 */
 
@@ -1105,9 +1108,16 @@ NtGdiGetFontResourceInfoInternalW(
         return FALSE;
     }
 
+    /* The length includes the terminating zero */
+    if (cwc <= 1 || cwc > UNICODE_STRING_MAX_CHARS)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     /* Allocate a safe unicode string buffer */
     cbStringSize = cwc * sizeof(WCHAR);
-    SafeFileNames.MaximumLength = SafeFileNames.Length = (USHORT)cbStringSize - sizeof(WCHAR);
+    SafeFileNames.MaximumLength = SafeFileNames.Length = (USHORT)(cbStringSize - sizeof(WCHAR));
     SafeFileNames.Buffer = ExAllocatePoolWithTag(PagedPool,
                                                  cbStringSize,
                                                  TAG_USTR);
@@ -1116,27 +1126,21 @@ NtGdiGetFontResourceInfoInternalW(
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return FALSE;
     }
-    RtlZeroMemory(SafeFileNames.Buffer, SafeFileNames.MaximumLength);
 
     /* Check buffers and copy pwszFiles to safe unicode string */
     _SEH2_TRY
     {
         ProbeForRead(pwszFiles, cbStringSize, 1);
-        ProbeForWrite(pdwBytes, sizeof(DWORD), 1);
-        if (pvBuf)
-            ProbeForWrite(pvBuf, cjIn, 1);
-
-        dwBytes = *pdwBytes;
-        dwBytesRequested = dwBytes;
-
         RtlCopyMemory(SafeFileNames.Buffer, pwszFiles, cbStringSize);
-        if (dwBytes > 0)
+
+        ProbeForWrite(pdwBytes, sizeof(DWORD), 1);
+        dwBytes = *pdwBytes;
+
+        if (pvBuf)
         {
-            Buffer = ExAllocatePoolWithTag(PagedPool, dwBytes, TAG_FINF);
-        }
-        else
-        {
-            Buffer = ExAllocatePoolWithTag(PagedPool, sizeof(DWORD), TAG_FINF);
+            /* The buffer is only known to have cjIn bytes */
+            dwBytes = min(dwBytes, cjIn);
+            ProbeForWrite(pvBuf, dwBytes, 1);
         }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -1153,9 +1157,25 @@ NtGdiGetFontResourceInfoInternalW(
         return FALSE;
     }
 
+    SafeFileNames.Buffer[cwc - 1] = UNICODE_NULL;
+    dwBytes = min(dwBytes, MAX_FONT_RESOURCE_INFO);
+    dwBytesRequested = dwBytes;
+
+    if (pvBuf)
+    {
+        /* Not all of it is written in some cases */
+        Buffer = ExAllocatePoolZero(PagedPool, max(dwBytes, sizeof(DWORD)), TAG_FINF);
+        if (!Buffer)
+        {
+            ExFreePoolWithTag(SafeFileNames.Buffer, TAG_USTR);
+            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+    }
+
     /* Do the actual call */
     bRet = IntGdiGetFontResourceInfo(&SafeFileNames,
-                                     (pvBuf ? Buffer : NULL),
+                                     Buffer,
                                      &dwBytes, dwType);
 
     /* Check if succeeded */
@@ -1182,7 +1202,8 @@ NtGdiGetFontResourceInfoInternalW(
         }
     }
 
-    ExFreePoolWithTag(Buffer, TAG_FINF);
+    if (Buffer)
+        ExFreePoolWithTag(Buffer, TAG_FINF);
     /* Free the string for the safe filenames */
     ExFreePoolWithTag(SafeFileNames.Buffer, TAG_USTR);
 
