@@ -1167,7 +1167,11 @@ PATH_PolyBezier(
     if (!pPath) return FALSE;
 
     type = add_log_points(dc, pPath, pts, cbPoints, PT_BEZIERTO);
-    if (!type) return FALSE;
+    if (!type)
+    {
+        PATH_UnlockPath(pPath);
+        return FALSE;
+    }
 
     type[0] = PT_MOVETO;
 
@@ -2377,10 +2381,15 @@ PATH_ExtTextOut(
     if (pPath->state != PATH_Open)
     {
         ERR("PATH_ExtTextOut not open\n");
+        PATH_UnlockPath(pPath);
         return FALSE;
     }
 
-    if (!count) return TRUE;
+    if (!count)
+    {
+        PATH_UnlockPath(pPath);
+        return TRUE;
+    }
     if (flags & ETO_GLYPH_INDEX) ggo_flags |= GGO_GLYPH_INDEX;
 
     for (idx = 0; idx < count; idx++)
