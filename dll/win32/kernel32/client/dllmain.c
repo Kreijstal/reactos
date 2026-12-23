@@ -112,6 +112,9 @@ DllMain(HANDLE hDll,
             /* Set no filter initially */
             GlobalTopLevelExceptionFilter = RtlEncodePointer(NULL);
 
+            /* Threads that ntdll starts take their unhandled exceptions here */
+            RtlSetUnhandledExceptionFilter(UnhandledExceptionFilter);
+
             /* Enable the Rtl thread pool and timer queue to use proper Win32 thread */
             RtlSetThreadPoolStartFunc(BaseCreateThreadPoolThread, BaseExitThreadPoolThread);
 
