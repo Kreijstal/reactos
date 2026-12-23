@@ -77,6 +77,7 @@ struct reactos_stream
     UINT32 padding;
     UINT32 capture_frames;
     UINT64 position;
+    DWORD pin_position; /* Render: the pin's byte count up to position */
     BYTE *buffer;
     UINT32 buffer_alloc_frames;
     BOOL capture_locked;
@@ -701,6 +702,42 @@ static UINT64 query_stream_position(struct reactos_stream *stream)
     return info.u.Position;
 }
 
+/* Bring the position of a render stream up to what the mixer took from its pin.
+   The pin stops counting as soon as it is paused, while the completions of its
+   writes are only seen later. Called with the stream lock held; asks through the
+   stream's own handle, as another stream may be opening on the shared one. */
+static void update_render_position(struct reactos_stream *stream)
+{
+    WDMAUD_DEVICE_INFO info;
+    OVERLAPPED overlapped;
+    DWORD transferred, frames;
+
+    if (!stream->pin)
+        return;
+
+    ZeroMemory(&info, sizeof(info));
+    info.DeviceType = stream->type;
+    info.DeviceIndex = stream->index;
+    info.hDevice = stream->pin;
+
+    ZeroMemory(&overlapped, sizeof(overlapped));
+    overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!overlapped.hEvent)
+        return;
+
+    if ((DeviceIoControl(stream->io_handle, IOCTL_GETPOS, &info, sizeof(info), &info,
+                         sizeof(info), &transferred, &overlapped) ||
+         GetLastError() == ERROR_IO_PENDING) &&
+        GetOverlappedResult(stream->io_handle, &overlapped, &transferred, TRUE))
+    {
+        /* the pin's count is 32 bits wide and wraps */
+        frames = ((DWORD)info.u.Position - stream->pin_position) / stream->frame_size;
+        stream->pin_position += frames * stream->frame_size;
+        stream->position += frames;
+    }
+    CloseHandle(overlapped.hEvent);
+}
+
 static BOOL stream_io_wait(struct reactos_stream *stream, BOOL read, BYTE *buffer, UINT32 bytes, UINT32 *used)
 {
     WDMAUD_DEVICE_INFO info;
@@ -897,7 +934,6 @@ static void reactos_render_timer_loop(struct reactos_stream *stream)
             GetOverlappedResult(stream->io_handle, &slot->overlapped, &transferred, FALSE);
             slot->pending = FALSE;
             stream->inflight -= slot->frames;
-            stream->position += slot->frames;
         }
         if (stream->started && stream->event)
             SetEvent(stream->event);
@@ -1135,6 +1171,8 @@ static NTSTATUS reactos_reset(struct reset_params *params)
     stream->padding = 0;
     stream->capture_frames = 0;
     stream->capture_locked = FALSE;
+    if (stream->flow == eRender)
+        update_render_position(stream);
     stream->position = 0;
     LeaveCriticalSection(&stream->lock);
     params->result = S_OK;
@@ -1554,6 +1592,7 @@ static NTSTATUS reactos_get_position(struct get_position_params *params)
     if (stream->flow == eRender)
     {
         EnterCriticalSection(&stream->lock);
+        update_render_position(stream);
         *params->pos = stream->position;
         if (params->qpctime)
             *params->qpctime = qpc_time_100ns();
