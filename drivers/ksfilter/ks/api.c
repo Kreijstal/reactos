@@ -530,8 +530,8 @@ KsAllocateDeviceHeader(
     if (!OutHeader)
         return STATUS_INVALID_PARAMETER;
 
-    /* allocate a device header */
-    Header = AllocateItem(PagedPool, sizeof(KSIDEVICE_HEADER));
+    /* allocate a device header, the locks in it need nonpaged memory */
+    Header = AllocateItem(NonPagedPool, sizeof(KSIDEVICE_HEADER));
 
     /* check for success */
     if (!Header)
@@ -540,8 +540,15 @@ KsAllocateDeviceHeader(
     /* clear all memory */
     RtlZeroMemory(Header, sizeof(KSIDEVICE_HEADER));
 
-    /* initialize device mutex */
+    /* initialize the locks */
+    Status = ExInitializeResourceLite(&Header->SecurityLock);
+    if (!NT_SUCCESS(Status))
+    {
+        FreeItem(Header);
+        return Status;
+    }
     KeInitializeMutex(&Header->DeviceMutex, 0);
+    KeInitializeMutex(&Header->BagMutex, 0);
 
     /* initialize target device list */
     InitializeListHead(&Header->TargetDeviceList);
@@ -570,8 +577,9 @@ KsAllocateDeviceHeader(
         }
         else
         {
-            /* release create items */
-            KspFreeCreateItems(&Header->ItemList);
+            /* release the header and its create items */
+            KsFreeDeviceHeader((KSDEVICE_HEADER)Header);
+            return Status;
         }
     }
 
@@ -598,6 +606,7 @@ KsFreeDeviceHeader(
         return;
 
     KspFreeCreateItems(&Header->ItemList);
+    ExDeleteResourceLite(&Header->SecurityLock);
     FreeItem(Header);
 }
 

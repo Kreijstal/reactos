@@ -11,6 +11,7 @@ add_subdirectory(hidparse)
 add_subdirectory(kernel32)
 add_subdirectory(kmdf)
 add_subdirectory(kmt_exit_drv)
+add_subdirectory(ks)
 add_subdirectory(netio)
 add_subdirectory(ntos_cc)
 add_subdirectory(ntos_io)
@@ -294,6 +295,7 @@ list(APPEND KMTEST_SOURCE
     kernel32/FileAttributes_user.c
     kernel32/FindFile_user.c
     kernel32/SystemDllLayout_user.c
+    ks/Ks_user.c
     rtl/RtlCriticalSection_user.c
     kmdf/Kmdf133_user.c
     kmdf/KmdfIdle_user.c
@@ -359,6 +361,7 @@ add_dependencies(kmtest_drivers
     netiowsk_drv
     example_drv
     hidp_drv
+    ks_drv
     iocreatefile_drv
     iodeviceobject_drv
     iohelper_drv
