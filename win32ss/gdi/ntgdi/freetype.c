@@ -6913,7 +6913,7 @@ IntGetTextDisposition(
             return FALSE;
 
         /* Retrieve kerning distance */
-        if (use_kerning && previous && glyph_index)
+        if (use_kerning && previous && glyph_index && NULL == Dx)
         {
             FT_Get_Kerning(face, previous, glyph_index, 0, &delta);
             X64 += delta.x;
