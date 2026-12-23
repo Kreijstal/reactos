@@ -5,8 +5,14 @@ list(APPEND SOURCE
     usbehci.c
     usbehci.h)
 
+if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
+    list(APPEND SOURCE amd.c)
+    add_asm_files(usbehci_asm amdcfg.S)
+endif()
+
 add_library(usbehci MODULE
     ${SOURCE}
+    ${usbehci_asm}
     guid.c
     usbehci.rc)
 

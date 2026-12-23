@@ -541,6 +541,9 @@ EHCI_OpenEndpoint(IN PVOID ehciExtension,
                 MPStatus = EHCI_OpenHsIsoEndpoint(EhciExtension,
                                                   EndpointProperties,
                                                   EhciEndpoint);
+
+                if (MPStatus == MP_STATUS_SUCCESS)
+                    EHCI_AmdIsoEndpointOpened();
             }
             else
             {
@@ -741,10 +744,13 @@ EHCI_CloseEndpoint(IN PVOID ehciExtension,
             EhciEndpoint,
             DisablePeriodic);
 
+    TransferType = EhciEndpoint->EndpointProperties.TransferType;
+
+    if (TransferType == USBPORT_TRANSFER_TYPE_ISOCHRONOUS)
+        EHCI_AmdIsoEndpointClosed();
+
     if (DisablePeriodic)
     {
-        TransferType = EhciEndpoint->EndpointProperties.TransferType;
-
         if (TransferType == USBPORT_TRANSFER_TYPE_ISOCHRONOUS ||
             TransferType == USBPORT_TRANSFER_TYPE_INTERRUPT)
         {
@@ -1555,6 +1561,8 @@ EHCI_ResumeController(IN PVOID ehciExtension)
     EHCI_USB_COMMAND Command;
 
     DPRINT("EHCI_ResumeController: ... \n");
+
+    EHCI_AmdResume();
 
     OperationalRegs = EhciExtension->OperationalRegs;
 
@@ -4212,7 +4220,8 @@ EHCI_Unload(IN PDRIVER_OBJECT DriverObject)
 #if DBG
     DPRINT1("EHCI_Unload: Not supported\n");
 #endif
-    return;
+
+    EHCI_AmdUninitialize();
 }
 
 NTSTATUS
@@ -4226,6 +4235,8 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
 
     if (USBPORT_GetHciMn() != USBPORT_HCI_MN)
         return STATUS_INSUFFICIENT_RESOURCES;
+
+    EHCI_AmdInitialize();
 
     RtlZeroMemory(&RegPacket, sizeof(USBPORT_REGISTRATION_PACKET));
 
