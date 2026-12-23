@@ -17,7 +17,11 @@
 
 /* GLOBALS *******************************************************************/
 
+#if defined(_WIN64) || defined(_X86PAE_)
+BOOLEAN Mm64BitPhysicalAddress = TRUE;
+#else
 BOOLEAN Mm64BitPhysicalAddress = FALSE;
+#endif
 ULONG MmReadClusterSize;
 //
 // 0 | 1 is on/off paging, 2 is undocumented

@@ -51,6 +51,11 @@ InitializeConfiguration(
     PortConfig->AtdiskPrimaryClaimed = ConfigInfo->AtDiskPrimaryAddressClaimed;
     PortConfig->AtdiskSecondaryClaimed = ConfigInfo->AtDiskSecondaryAddressClaimed;
     PortConfig->Dma32BitAddresses = TRUE;
+
+    /* A miniport claims 64-bit DMA only after it is told that the system has it */
+    if (*Mm64BitPhysicalAddress)
+        PortConfig->Dma64BitAddresses = SCSI_DMA64_SYSTEM_SUPPORTED;
+
     PortConfig->DemandMode = FALSE;
     PortConfig->MapBuffers = InitData->MapBuffers;
 

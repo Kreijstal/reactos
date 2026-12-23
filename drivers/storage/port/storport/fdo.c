@@ -719,6 +719,7 @@ PortSendReportLuns(
         (PREPORT_LUNS_DATA)ExAllocatePoolWithTag(NonPagedPool, BufferSize, TAG_REPORT_LUN_DATA);
     if (ReportLunsData == NULL)
     {
+        ExFreePoolWithTag(SenseBuffer, TAG_SENSE_DATA);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -919,10 +920,8 @@ PortSendReportLuns(
             if (ReportLunsData == NULL)
             {
                 DPRINT1("Cannot reallocate REPORT_LUNS buffer\n");
-
-                Status = STATUS_INSUFFICIENT_RESOURCES;
-                KeepTrying = FALSE;
-                continue;
+                ExFreePoolWithTag(SenseBuffer, TAG_SENSE_DATA);
+                return STATUS_INSUFFICIENT_RESOURCES;
             }
             BufferReallocated = TRUE;
 
