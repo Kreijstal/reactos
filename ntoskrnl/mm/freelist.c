@@ -265,6 +265,7 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
     KIRQL OldIrql;
     PMMPFN Pfn1;
     INT LookForZeroedPages;
+    ULONG Color;
 
     ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
     DPRINT("ARM3-DEBUG: Being called with %I64x %I64x %I64x %lx %d %lu\n", LowAddress, HighAddress, SkipBytes, TotalBytes, CacheAttribute, MdlFlags);
@@ -377,11 +378,23 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
              * which MmAllocatePagesForMdl's contract requires it to handle */
             if (MmAvailablePages <= Floor) break;
 
-            Page = MiRemoveAnyPage(0);
-            ASSERT(Page != 0);
-
-            /* Grab the page entry for it */
-            Pfn1 = MiGetPfnEntry(Page);
+            /* Prefer a zeroed page. Taking a page off its list resets its
+             * PageLocation, which then reads ZeroedPageList whatever list it
+             * was on, so note here which pages are still to be zeroed below. */
+            Color = MI_GET_NEXT_COLOR();
+            Page = MiRemoveZeroPageSafe(Color);
+            if (Page != 0)
+            {
+                Pfn1 = MiGetPfnEntry(Page);
+                Pfn1->u3.e1.PageLocation = ZeroedPageList;
+            }
+            else
+            {
+                Page = MiRemoveAnyPage(Color);
+                ASSERT(Page != 0);
+                Pfn1 = MiGetPfnEntry(Page);
+                Pfn1->u3.e1.PageLocation = FreePageList;
+            }
 
             //
             // Make sure it's really free
