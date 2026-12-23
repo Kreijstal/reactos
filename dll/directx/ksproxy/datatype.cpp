@@ -188,7 +188,7 @@ CKsDataTypeHandler::KsSetMediaType(
     IN const AM_MEDIA_TYPE* AmMediaType)
 {
 #ifdef KSPROXY_TRACE
-    OutputDebugString("CKsDataTypeHandler::KsSetMediaType\n");
+    OutputDebugStringW(L"CKsDataTypeHandler::KsSetMediaType\n");
 #endif
 
     if (m_Type)

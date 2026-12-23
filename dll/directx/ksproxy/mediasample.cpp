@@ -312,8 +312,8 @@ CMediaSample::GetMediaTime(LONGLONG *pTimeStart, LONGLONG *pTimeEnd)
     if (!m_bMediaTimeValid)
         return VFW_E_MEDIA_TIME_NOT_SET;
 
-    m_MediaStart = *pTimeStart;
-    m_MediaStop = *pTimeEnd;
+    *pTimeStart = m_MediaStart;
+    *pTimeEnd = m_MediaStop;
 
     return NOERROR;
 }
@@ -330,12 +330,23 @@ CMediaSample::SetMediaTime(LONGLONG *pTimeStart, LONGLONG *pTimeEnd)
 
     m_MediaStart = *pTimeStart;
     m_MediaStop = *pTimeEnd;
+    m_bMediaTimeValid = true;
 
     return NOERROR;
 }
 
 
 
+
+/* A sample that loses its last reference goes back to its allocator; only the
+ * allocator itself destroys it */
+VOID
+WINAPI
+CMediaSample_Delete(
+    IMediaSample *Sample)
+{
+    delete static_cast<CMediaSample*>(Sample);
+}
 
 HRESULT
 WINAPI

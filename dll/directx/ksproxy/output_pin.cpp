@@ -30,20 +30,14 @@ public:
 
     STDMETHODIMP QueryInterface( REFIID InterfaceId, PVOID* Interface);
 
+    // a pin is a part of its filter: a reference to it is one to the filter
     STDMETHODIMP_(ULONG) AddRef()
     {
-        InterlockedIncrement(&m_Ref);
-        return m_Ref;
+        return m_ParentFilter->AddRef();
     }
     STDMETHODIMP_(ULONG) Release()
     {
-        InterlockedDecrement(&m_Ref);
-        if (!m_Ref)
-        {
-            //delete this;
-            return 0;
-        }
-        return m_Ref;
+        return m_ParentFilter->Release();
     }
 
     //IKsPin
@@ -162,16 +156,24 @@ public:
     HRESULT STDMETHODCALLTYPE CheckFormat(const AM_MEDIA_TYPE *pmt);
     HRESULT STDMETHODCALLTYPE CreatePin(const AM_MEDIA_TYPE *pmt);
     HRESULT STDMETHODCALLTYPE CreatePinHandle(PKSPIN_MEDIUM Medium, PKSPIN_INTERFACE Interface, const AM_MEDIA_TYPE *pmt);
+    HRESULT TryConnect(IPin *pReceivePin, const AM_MEDIA_TYPE *pmt);
+    HRESULT DecideAllocator();
+    HRESULT ReleaseConnection();
+    HRESULT GetFilterHandle(PHANDLE hFilter);
+    HRESULT EnsurePinHandle();
+    VOID ClosePinHandle();
+    HRESULT SetKsState(KSSTATE State);
+    HRESULT StartStreaming();
+    VOID StopStreaming();
     HRESULT WINAPI IoProcessRoutine();
-    HRESULT WINAPI InitializeIOThread();
     HRESULT STDMETHODCALLTYPE GetSupportedSets(LPGUID * pOutGuid, PULONG NumGuids);
     HRESULT STDMETHODCALLTYPE LoadProxyPlugins(LPGUID pGuids, ULONG NumGuids);
 
     friend DWORD WINAPI COutputPin_IoThreadStartup(LPVOID lpParameter);
     friend HRESULT STDMETHODCALLTYPE COutputPin_SetState(IPin * Pin, KSSTATE State);
+    friend VOID WINAPI COutputPin_SetClock(IPin * Pin, IReferenceClock * Clock, REFERENCE_TIME StartTime);
 
 protected:
-    LONG m_Ref;
     IBaseFilter * m_ParentFilter;
     LPCWSTR m_PinName;
     HANDLE m_hPin;
@@ -195,11 +197,18 @@ protected:
     ALLOCATOR_PROPERTIES m_Properties;
     IKsInterfaceHandler * m_InterfaceHandler;
 
-    HANDLE m_hStartEvent;
-    HANDLE m_hBufferAvailable;
-    HANDLE m_hStopEvent;
-    BOOL m_StopInProgress;
-    BOOL m_IoThreadStarted;
+    BOOL m_FormatSet;               // m_MediaFormat was set with SetFormat
+    BOOL m_PropertiesSuggested;     // m_SuggestedProperties is valid
+    ALLOCATOR_PROPERTIES m_SuggestedProperties;
+
+    HANDLE m_hThread;               // reads from the pin between pause and stop
+    HANDLE m_hBufferAvailable;      // signaled when a sample came back
+    HANDLE m_hStopEvent;            // tells the thread to stop
+
+    IReferenceClock * m_Clock;      // not referenced, belongs to the filter
+    REFERENCE_TIME m_StartTime;
+    BOOL m_FirstSample;
+    BOOL m_InFlush;                 // the samples are taken back, not delivered
 
     KSSTATE m_State;
     CRITICAL_SECTION m_Lock;
@@ -207,16 +216,63 @@ protected:
     ProxyPluginVector m_Plugins;
 };
 
+static
+VOID
+FreeFormat(
+    AM_MEDIA_TYPE * MediaType)
+{
+    CoTaskMemFree(MediaType->pbFormat);
+    if (MediaType->pUnk)
+        MediaType->pUnk->Release();
+    ZeroMemory(MediaType, sizeof(AM_MEDIA_TYPE));
+}
+
+static
+HRESULT
+CopyFormat(
+    AM_MEDIA_TYPE * Dest,
+    const AM_MEDIA_TYPE * Source)
+{
+    BYTE * pbFormat = NULL;
+
+    if (Source->cbFormat)
+    {
+        pbFormat = (BYTE*)CoTaskMemAlloc(Source->cbFormat);
+        if (!pbFormat)
+            return E_OUTOFMEMORY;
+        CopyMemory(pbFormat, Source->pbFormat, Source->cbFormat);
+    }
+
+    *Dest = *Source;
+    Dest->pbFormat = pbFormat;
+    if (Dest->pUnk)
+        Dest->pUnk->AddRef();
+    return S_OK;
+}
+
 COutputPin::~COutputPin()
 {
+    assert(!m_hThread);
+    assert(!m_Pin);
+
+    ClosePinHandle();
+    FreeFormat(&m_MediaFormat);
+
+    for (ULONG Index = 0; Index < m_Plugins.size(); Index++)
+        m_Plugins[Index]->Release();
+
+    if (m_hBufferAvailable)
+        CloseHandle(m_hBufferAvailable);
+
+    CoTaskMemFree((LPVOID)m_PinName);
+    DeleteCriticalSection(&m_Lock);
 }
 
 COutputPin::COutputPin(
     IBaseFilter * ParentFilter,
     LPCWSTR PinName,
     ULONG PinId,
-    KSPIN_COMMUNICATION Communication) : m_Ref(0),
-                                         m_ParentFilter(ParentFilter),
+    KSPIN_COMMUNICATION Communication) : m_ParentFilter(ParentFilter),
                                          m_PinName(PinName),
                                          m_hPin(INVALID_HANDLE_VALUE),
                                          m_PinId(PinId),
@@ -230,38 +286,68 @@ COutputPin::COutputPin(
                                          m_IoCount(0),
                                          m_Communication(Communication),
                                          m_InterfaceHandler(0),
-                                         m_hStartEvent(0),
-                                         m_hBufferAvailable(0),
+                                         m_FormatSet(FALSE),
+                                         m_PropertiesSuggested(FALSE),
+                                         m_hThread(0),
+                                         m_hBufferAvailable(CreateEventW(NULL, FALSE, FALSE, NULL)),
                                          m_hStopEvent(0),
-                                         m_StopInProgress(0),
-                                         m_IoThreadStarted(0),
+                                         m_Clock(0),
+                                         m_StartTime(0),
+                                         m_FirstSample(TRUE),
+                                         m_InFlush(FALSE),
                                          m_State(KSSTATE_STOP),
                                          m_Plugins()
 {
-    HRESULT hr;
-    IKsObject * KsObjectParent;
-
-    hr = m_ParentFilter->QueryInterface(IID_IKsObject, (LPVOID*)&KsObjectParent);
-    assert(hr == S_OK);
+    HANDLE hFilter;
 
     ZeroMemory(m_FramingProp, sizeof(m_FramingProp));
     ZeroMemory(m_FramingEx, sizeof(m_FramingEx));
     ZeroMemory(&m_MediaFormat, sizeof(AM_MEDIA_TYPE));
+    ZeroMemory(&m_Properties, sizeof(m_Properties));
 
-    hr = KsGetMediaType(0, &m_MediaFormat, KsObjectParent->KsGetObjectHandle(), m_PinId);
-
-#ifdef KSPROXY_TRACE
-    WCHAR Buffer[100];
-    _swprintf(Buffer, L"COutputPin::COutputPin Format %p pbFormat %lu\n", &m_MediaFormat, m_MediaFormat.cbFormat);
-    OutputDebugStringW(Buffer);
-#endif
-
-    assert(hr == S_OK);
+    // the format to start with; a pin without data ranges has none
+    if (SUCCEEDED(GetFilterHandle(&hFilter)))
+        KsGetMediaType(0, &m_MediaFormat, hFilter, m_PinId);
 
     InitializeCriticalSection(&m_Lock);
-
-    KsObjectParent->Release();
 };
+
+HRESULT
+COutputPin::GetFilterHandle(
+    PHANDLE hFilter)
+{
+    IKsObject * KsObjectParent;
+    HRESULT hr;
+
+    hr = m_ParentFilter->QueryInterface(IID_IKsObject, (LPVOID*)&KsObjectParent);
+    if (FAILED(hr))
+        return hr;
+
+    *hFilter = KsObjectParent->KsGetObjectHandle();
+    KsObjectParent->Release();
+
+    return *hFilter ? S_OK : E_HANDLE;
+}
+
+// Creates the kernel pin with the current format, if there is none yet
+HRESULT
+COutputPin::EnsurePinHandle()
+{
+    if (m_hPin != INVALID_HANDLE_VALUE)
+        return S_OK;
+
+    return CreatePin(&m_MediaFormat);
+}
+
+VOID
+COutputPin::ClosePinHandle()
+{
+    if (m_hPin != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(m_hPin);
+        m_hPin = INVALID_HANDLE_VALUE;
+    }
+}
 
 HRESULT
 STDMETHODCALLTYPE
@@ -282,12 +368,6 @@ COutputPin::QueryInterface(
     }
     else if (IsEqualGUID(refiid, IID_IKsObject))
     {
-        if (m_hPin == INVALID_HANDLE_VALUE)
-        {
-            HRESULT hr = CreatePin(&m_MediaFormat);
-            if (FAILED(hr))
-                return hr;
-        }
 #ifdef KSPROXY_TRACE
         OutputDebugStringW(L"COutputPin::QueryInterface IID_IKsObject\n");
 #endif
@@ -321,12 +401,6 @@ COutputPin::QueryInterface(
     }
     else if (IsEqualGUID(refiid, IID_IKsPropertySet))
     {
-        if (m_hPin == INVALID_HANDLE_VALUE)
-        {
-            HRESULT hr = CreatePin(&m_MediaFormat);
-            if (FAILED(hr))
-                return hr;
-        }
 #ifdef KSPROXY_TRACE
         OutputDebugStringW(L"COutputPin::QueryInterface IID_IKsPropertySet\n");
 #endif
@@ -424,7 +498,8 @@ COutputPin::SuggestAllocatorProperties(
         return VFW_E_ALREADY_CONNECTED;
     }
 
-    CopyMemory(&m_Properties, pprop, sizeof(ALLOCATOR_PROPERTIES));
+    CopyMemory(&m_SuggestedProperties, pprop, sizeof(ALLOCATOR_PROPERTIES));
+    m_PropertiesSuggested = TRUE;
     return NOERROR;
 }
 
@@ -443,12 +518,6 @@ COutputPin::GetAllocatorProperties(
         return E_UNEXPECTED;
     }
 
-    if (!m_KsAllocatorEx)
-    {
-        // something went wrong while creating the allocator
-        return E_FAIL;
-    }
-
     CopyMemory(pprop, &m_Properties, sizeof(ALLOCATOR_PROPERTIES));
     return NOERROR;
 }
@@ -461,20 +530,83 @@ STDMETHODCALLTYPE
 COutputPin::SetFormat(
     AM_MEDIA_TYPE *pmt)
 {
-#ifdef KSPROXY_TRACE
-    OutputDebugStringW(L"COutputPin::SetFormat NotImplemented\n");
-#endif
-    return E_NOTIMPL;
+    AM_MEDIA_TYPE MediaType;
+    FILTER_INFO FilterInfo;
+    HANDLE hFilter;
+    HRESULT hr;
+
+    if (m_State != KSSTATE_STOP)
+        return VFW_E_NOT_STOPPED;
+
+    if (!pmt)
+    {
+        // back to the default format
+        ZeroMemory(&MediaType, sizeof(MediaType));
+        hr = GetFilterHandle(&hFilter);
+        if (SUCCEEDED(hr))
+            hr = KsGetMediaType(0, &MediaType, hFilter, m_PinId);
+        if (FAILED(hr))
+            return hr;
+    }
+    else
+    {
+        if (CheckFormat(pmt) != S_OK)
+            return VFW_E_INVALIDMEDIATYPE;
+
+        hr = CopyFormat(&MediaType, pmt);
+        if (FAILED(hr))
+            return hr;
+    }
+
+    if (m_Pin && m_Pin->QueryAccept(&MediaType) != S_OK)
+    {
+        FreeFormat(&MediaType);
+        return VFW_E_INVALIDMEDIATYPE;
+    }
+
+    FreeFormat(&m_MediaFormat);
+    m_MediaFormat = MediaType;
+    m_FormatSet = pmt != NULL;
+
+    if (!m_Pin)
+    {
+        // the next pin gets the new format
+        ClosePinHandle();
+        return S_OK;
+    }
+
+    // connect again, now with the new format
+    hr = m_ParentFilter->QueryFilterInfo(&FilterInfo);
+    if (FAILED(hr))
+        return hr;
+    if (!FilterInfo.pGraph)
+        return VFW_E_NOT_IN_GRAPH;
+
+    hr = FilterInfo.pGraph->Reconnect((IPin*)this);
+    FilterInfo.pGraph->Release();
+    return hr;
 }
 
 HRESULT
 STDMETHODCALLTYPE
 COutputPin::GetFormat(AM_MEDIA_TYPE **ppmt)
 {
-#ifdef KSPROXY_TRACE
-    OutputDebugStringW(L"COutputPin::GetFormat NotImplemented\n");
-#endif
-    return E_NOTIMPL;
+    HRESULT hr;
+
+    if (!ppmt)
+        return E_POINTER;
+
+    *ppmt = (AM_MEDIA_TYPE*)CoTaskMemAlloc(sizeof(AM_MEDIA_TYPE));
+    if (!*ppmt)
+        return E_OUTOFMEMORY;
+
+    hr = CopyFormat(*ppmt, &m_MediaFormat);
+    if (FAILED(hr))
+    {
+        CoTaskMemFree(*ppmt);
+        *ppmt = NULL;
+    }
+    return hr;
 }
 
 HRESULT
@@ -483,10 +615,25 @@ COutputPin::GetNumberOfCapabilities(
     int *piCount,
     int *piSize)
 {
-#ifdef KSPROXY_TRACE
-    OutputDebugStringW(L"COutputPin::GetNumberOfCapabilities NotImplemented\n");
-#endif
-    return E_NOTIMPL;
+    HANDLE hFilter;
+    ULONG Count;
+    HRESULT hr;
+
+    if (!piCount || !piSize)
+        return E_POINTER;
+
+    hr = GetFilterHandle(&hFilter);
+    if (SUCCEEDED(hr))
+        hr = KsGetMediaTypeCount(hFilter, m_PinId, &Count);
+    if (FAILED(hr))
+        return hr;
+
+    *piCount = Count;
+    if (IsEqualGUID(m_MediaFormat.majortype, MEDIATYPE_Audio))
+        *piSize = sizeof(AUDIO_STREAM_CONFIG_CAPS);
+    else
+        *piSize = sizeof(VIDEO_STREAM_CONFIG_CAPS);
+    return S_OK;
 }
 
 HRESULT
@@ -496,10 +643,78 @@ COutputPin::GetStreamCaps(
     AM_MEDIA_TYPE **ppmt,
     BYTE *pSCC)
 {
-#ifdef KSPROXY_TRACE
-    OutputDebugStringW(L"COutputPin::GetStreamCaps NotImplemented\n");
-#endif
-    return E_NOTIMPL;
+    PKSMULTIPLE_ITEM ItemList;
+    PKSDATARANGE DataRange;
+    HANDLE hFilter;
+    HRESULT hr;
+
+    if (!ppmt || !pSCC)
+        return E_POINTER;
+    if (iIndex < 0)
+        return E_INVALIDARG;
+
+    hr = GetFilterHandle(&hFilter);
+    if (FAILED(hr))
+        return hr;
+
+    hr = KsProxyGetDataRange(hFilter, m_PinId, iIndex, &ItemList, &DataRange);
+    if (hr == MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, ERROR_NO_MORE_ITEMS))
+        return S_FALSE;
+    if (FAILED(hr))
+        return hr;
+
+    if (IsEqualGUID(DataRange->MajorFormat, MEDIATYPE_Audio))
+    {
+        AUDIO_STREAM_CONFIG_CAPS * Caps = (AUDIO_STREAM_CONFIG_CAPS*)pSCC;
+
+        ZeroMemory(Caps, sizeof(*Caps));
+        Caps->guid = MEDIATYPE_Audio;
+        if (DataRange->FormatSize >= sizeof(KSDATARANGE_AUDIO))
+        {
+            PKSDATARANGE_AUDIO Range = (PKSDATARANGE_AUDIO)DataRange;
+
+            Caps->MinimumChannels = 1;
+            Caps->MaximumChannels = Range->MaximumChannels;
+            Caps->ChannelsGranularity = 1;
+            Caps->MinimumBitsPerSample = Range->MinimumBitsPerSample;
+            Caps->MaximumBitsPerSample = Range->MaximumBitsPerSample;
+            Caps->BitsPerSampleGranularity = 8;
+            Caps->MinimumSampleFrequency = Range->MinimumSampleFrequency;
+            Caps->MaximumSampleFrequency = Range->MaximumSampleFrequency;
+            Caps->SampleFrequencyGranularity = 1;
+        }
+    }
+    else
+    {
+        C_ASSERT(sizeof(VIDEO_STREAM_CONFIG_CAPS) == sizeof(KS_VIDEO_STREAM_CONFIG_CAPS));
+        VIDEO_STREAM_CONFIG_CAPS * Caps = (VIDEO_STREAM_CONFIG_CAPS*)pSCC;
+
+        ZeroMemory(Caps, sizeof(*Caps));
+        if (IsEqualGUID(DataRange->Specifier, FORMAT_VideoInfo) &&
+            DataRange->FormatSize >= sizeof(KS_DATARANGE_VIDEO))
+        {
+            CopyMemory(Caps, &((PKS_DATARANGE_VIDEO)DataRange)->ConfigCaps, sizeof(*Caps));
+        }
+        else if (IsEqualGUID(DataRange->Specifier, FORMAT_VideoInfo2) &&
+                 DataRange->FormatSize >= sizeof(KS_DATARANGE_VIDEO2))
+        {
+            CopyMemory(Caps, &((PKS_DATARANGE_VIDEO2)DataRange)->ConfigCaps, sizeof(*Caps));
+        }
+    }
+
+    CoTaskMemFree(ItemList);
+
+    *ppmt = (AM_MEDIA_TYPE*)CoTaskMemAlloc(sizeof(AM_MEDIA_TYPE));
+    if (!*ppmt)
+        return E_OUTOFMEMORY;
+
+    hr = KsGetMediaType(iIndex, *ppmt, hFilter, m_PinId);
+    if (FAILED(hr))
+    {
+        CoTaskMemFree(*ppmt);
+        *ppmt = NULL;
+    }
+    return hr;
 }
 
 //-------------------------------------------------------------------
@@ -509,10 +724,6 @@ HRESULT
 STDMETHODCALLTYPE
 COutputPin::NotifyRelease()
 {
-#ifdef KSPROXY_TRACE
-    OutputDebugStringW(L"COutputPin::NotifyRelease\n");
-#endif
-
     // notify thread of new available sample
     SetEvent(m_hBufferAvailable);
 
@@ -1025,7 +1236,38 @@ COutputPin::KsDeliver(
     IMediaSample* Sample,
     ULONG Flags)
 {
-    return E_FAIL;
+    REFERENCE_TIME Start, Stop, Now;
+    HRESULT hr = S_OK;
+
+    if (m_InFlush)
+        return S_FALSE;
+
+    if (Sample->GetActualDataLength() > 0)
+    {
+        if (m_Clock)
+        {
+            // Times are relative to the start of the graph. A driver that
+            // got no clock from us can't tell them, so use the arrival
+            if (FAILED(Sample->GetTime(&Start, &Stop)) && SUCCEEDED(m_Clock->GetTime(&Now)))
+            {
+                Start = Now - m_StartTime;
+                Sample->SetTime(&Start, NULL);
+            }
+        }
+
+        if (m_FirstSample)
+        {
+            Sample->SetDiscontinuity(TRUE);
+            m_FirstSample = FALSE;
+        }
+
+        hr = m_MemInputPin->Receive(Sample);
+    }
+
+    if (Flags & KSSTREAM_HEADER_OPTIONSF_ENDOFSTREAM)
+        m_Pin->EndOfStream();
+
+    return hr;
 }
 
 HRESULT
@@ -1338,7 +1580,8 @@ COutputPin::KsGetObjectHandle()
     OutputDebugStringW(L"COutputPin::KsGetObjectHandle\n");
 #endif
 
-    assert(m_hPin != INVALID_HANDLE_VALUE);
+    if (FAILED(EnsurePinHandle()))
+        return NULL;
     return m_hPin;
 }
 
@@ -1356,7 +1599,9 @@ COutputPin::KsProperty(
 {
     HRESULT hr;
 
-    assert(m_hPin != INVALID_HANDLE_VALUE);
+    hr = EnsurePinHandle();
+    if (FAILED(hr))
+        return hr;
 
     hr = KsSynchronousDeviceControl(m_hPin, IOCTL_KS_PROPERTY, (PVOID)Property, PropertyLength, (PVOID)PropertyData, DataLength, BytesReturned);
 #ifdef KSPROXY_TRACE
@@ -1379,7 +1624,10 @@ COutputPin::KsMethod(
     ULONG DataLength,
     ULONG* BytesReturned)
 {
-    assert(m_hPin != INVALID_HANDLE_VALUE);
+    HRESULT hr = EnsurePinHandle();
+    if (FAILED(hr))
+        return hr;
+
 #ifdef KSPROXY_TRACE
     OutputDebugStringW(L"COutputPin::KsMethod\n");
 #endif
@@ -1395,7 +1643,10 @@ COutputPin::KsEvent(
     ULONG DataLength,
     ULONG* BytesReturned)
 {
-    assert(m_hPin != INVALID_HANDLE_VALUE);
+    HRESULT hr = EnsurePinHandle();
+    if (FAILED(hr))
+        return hr;
+
 
 #ifdef KSPROXY_TRACE
     OutputDebugStringW(L"COutputPin::KsEvent\n");
@@ -1463,7 +1714,32 @@ COutputPin::Get(
     DWORD cbPropData,
     DWORD *pcbReturned)
 {
-    ULONG BytesReturned;
+    ULONG BytesReturned = 0;
+
+    if (!pcbReturned)
+        pcbReturned = &BytesReturned;
+
+    if (IsEqualGUID(guidPropSet, AMPROPSETID_Pin))
+    {
+        KSP_PIN Request;
+        HANDLE hFilter;
+        HRESULT hr;
+
+        // this one is not a property of the driver
+        if (dwPropID != AMPROPERTY_PIN_CATEGORY)
+            return E_PROP_ID_UNSUPPORTED;
+
+        hr = GetFilterHandle(&hFilter);
+        if (FAILED(hr))
+            return hr;
+
+        Request.Property.Set = KSPROPSETID_Pin;
+        Request.Property.Id = KSPROPERTY_PIN_CATEGORY;
+        Request.Property.Flags = KSPROPERTY_TYPE_GET;
+        Request.PinId = m_PinId;
+        Request.Reserved = 0;
+        return KsSynchronousDeviceControl(hFilter, IOCTL_KS_PROPERTY, &Request, sizeof(Request), pPropData, cbPropData, pcbReturned);
+    }
 
     if (cbInstanceData)
     {
@@ -1477,7 +1753,7 @@ COutputPin::Get(
 
         CopyMemory((Property+1), pInstanceData, cbInstanceData);
 
-        HRESULT hr = KsProperty(Property, sizeof(KSPROPERTY) + cbInstanceData, pPropData, cbPropData, &BytesReturned);
+        HRESULT hr = KsProperty(Property, sizeof(KSPROPERTY) + cbInstanceData, pPropData, cbPropData, pcbReturned);
         CoTaskMemFree(Property);
         return hr;
     }
@@ -1489,7 +1765,7 @@ COutputPin::Get(
         Property.Id = dwPropID;
         Property.Flags = KSPROPERTY_TYPE_GET;
 
-        HRESULT hr = KsProperty(&Property, sizeof(KSPROPERTY), pPropData, cbPropData, &BytesReturned);
+        HRESULT hr = KsProperty(&Property, sizeof(KSPROPERTY), pPropData, cbPropData, pcbReturned);
         return hr;
     }
 }
@@ -1508,6 +1784,15 @@ COutputPin::QuerySupported(
     OutputDebugStringW(L"COutputPin::QuerySupported\n");
 #endif
 
+    if (IsEqualGUID(guidPropSet, AMPROPSETID_Pin))
+    {
+        if (dwPropID != AMPROPERTY_PIN_CATEGORY)
+            return E_PROP_ID_UNSUPPORTED;
+        if (pTypeSupport)
+            *pTypeSupport = KSPROPERTY_SUPPORT_GET;
+        return S_OK;
+    }
+
     Property.Set = guidPropSet;
     Property.Id = dwPropID;
     Property.Flags = KSPROPERTY_TYPE_SETSUPPORT;
@@ -1519,166 +1804,137 @@ COutputPin::QuerySupported(
 //-------------------------------------------------------------------
 // IPin interface
 //
+static
+BOOL
+IsPartialMatch(
+    const AM_MEDIA_TYPE * Partial,
+    const AM_MEDIA_TYPE * MediaType)
+{
+    return (IsEqualGUID(Partial->majortype, GUID_NULL) || IsEqualGUID(Partial->majortype, MediaType->majortype)) &&
+           (IsEqualGUID(Partial->subtype, GUID_NULL) || IsEqualGUID(Partial->subtype, MediaType->subtype)) &&
+           (IsEqualGUID(Partial->formattype, GUID_NULL) || IsEqualGUID(Partial->formattype, MediaType->formattype));
+}
+
 HRESULT
 STDMETHODCALLTYPE
 COutputPin::Connect(IPin *pReceivePin, const AM_MEDIA_TYPE *pmt)
 {
-    HRESULT hr;
-    ALLOCATOR_PROPERTIES Properties;
-    IMemAllocatorCallbackTemp *pMemCallback;
-    LPGUID pGuid;
-    ULONG NumGuids = 0;
+    IEnumMediaTypes * Enum;
+    AM_MEDIA_TYPE * MediaType;
+    HRESULT hr, hrFirst = S_OK;
 
 #ifdef KSPROXY_TRACE
-    WCHAR Buffer[200];
     OutputDebugStringW(L"COutputPin::Connect called\n");
 #endif
 
-    if (pmt)
-    {
-        hr = pReceivePin->QueryAccept(pmt);
-        if (FAILED(hr))
-            return hr;
-    }
-    else
-    {
-        // query accept
-        hr = pReceivePin->QueryAccept(&m_MediaFormat);
-        if (FAILED(hr))
-            return hr;
+    if (!pReceivePin)
+        return E_POINTER;
+    if (m_Pin)
+        return VFW_E_ALREADY_CONNECTED;
+    if (m_State != KSSTATE_STOP)
+        return VFW_E_NOT_STOPPED;
 
-         pmt = &m_MediaFormat;
-    }
+    // a complete format is not open to discussion
+    if (pmt && !IsEqualGUID(pmt->formattype, GUID_NULL))
+        return TryConnect(pReceivePin, pmt);
 
-    if (m_hPin == INVALID_HANDLE_VALUE)
+    if (m_FormatSet)
     {
-        hr = CreatePin(pmt);
-        if (FAILED(hr))
-        {
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin::Connect CreatePin handle failed with %lx\n", hr);
-            OutputDebugStringW(Buffer);
-#endif
-            return hr;
-        }
+        if (pmt && !IsPartialMatch(pmt, &m_MediaFormat))
+            return VFW_E_TYPE_NOT_ACCEPTED;
+        return TryConnect(pReceivePin, &m_MediaFormat);
     }
 
-
-    // query for IMemInput interface
-    hr = pReceivePin->QueryInterface(IID_IMemInputPin, (void**)&m_MemInputPin);
+    hr = EnumMediaTypes(&Enum);
     if (FAILED(hr))
-    {
-#ifdef KSPROXY_TRACE
-        OutputDebugStringW(L"COutputPin::Connect no IMemInputPin interface\n");
-#endif
-
         return hr;
+
+    hr = VFW_E_NO_ACCEPTABLE_TYPES;
+    while (Enum->Next(1, &MediaType, NULL) == S_OK)
+    {
+        if (!pmt || IsPartialMatch(pmt, MediaType))
+        {
+            hr = TryConnect(pReceivePin, MediaType);
+
+            // tell of the error that is not just about the format
+            if (FAILED(hr) && hr != VFW_E_TYPE_NOT_ACCEPTED && SUCCEEDED(hrFirst))
+                hrFirst = hr;
+        }
+
+        FreeFormat(MediaType);
+        CoTaskMemFree(MediaType);
+
+        if (SUCCEEDED(hr))
+            break;
     }
+    Enum->Release();
 
-    // get input pin allocator properties
-    ZeroMemory(&Properties, sizeof(ALLOCATOR_PROPERTIES));
-    m_MemInputPin->GetAllocatorRequirements(&Properties);
+    if (FAILED(hr))
+        return FAILED(hrFirst) ? hrFirst : VFW_E_NO_ACCEPTABLE_TYPES;
 
-    //FIXME determine allocator properties
-    Properties.cBuffers = 32;
-    Properties.cbBuffer = 2048 * 188; //2048 frames * MPEG2 TS Payload size
-    Properties.cbAlign = 4;
+    return hr;
+}
 
-    // get input pin allocator
-#if 0
-    hr = m_MemInputPin->GetAllocator(&m_MemAllocator);
+HRESULT
+COutputPin::TryConnect(
+    IPin *pReceivePin,
+    const AM_MEDIA_TYPE *pmt)
+{
+    AM_MEDIA_TYPE MediaType;
+    LPGUID pGuid;
+    ULONG NumGuids = 0;
+    HRESULT hr;
+
+    if (CheckFormat(pmt) != S_OK || pReceivePin->QueryAccept(pmt) != S_OK)
+        return VFW_E_TYPE_NOT_ACCEPTED;
+
+    // pmt can be our own format
+    hr = CopyFormat(&MediaType, pmt);
+    if (FAILED(hr))
+        return hr;
+
+    // a pin that was made to ask it something may have another format
+    ClosePinHandle();
+
+    hr = CreatePin(&MediaType);
     if (SUCCEEDED(hr))
     {
-        // set allocator properties
-        hr = m_MemAllocator->SetProperties(&Properties, &m_Properties);
+        hr = pReceivePin->QueryInterface(IID_IMemInputPin, (void**)&m_MemInputPin);
         if (FAILED(hr))
-            m_MemAllocator->Release();
+            m_MemInputPin = NULL;
     }
-#endif
+    if (SUCCEEDED(hr))
+        hr = pReceivePin->ReceiveConnection((IPin*)this, &MediaType);
 
-    if (1)
+    if (FAILED(hr))
     {
-        hr = CKsAllocator_Constructor(NULL, IID_IMemAllocator, (void**)&m_MemAllocator);
-        if (FAILED(hr))
-            return hr;
-
-        // set allocator properties
-        hr = m_MemAllocator->SetProperties(&Properties, &m_Properties);
-        if (FAILED(hr))
+        if (m_MemInputPin)
         {
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin::Connect IMemAllocator::SetProperties failed with hr %lx\n", hr);
-            OutputDebugStringW(Buffer);
-#endif
-            m_MemAllocator->Release();
             m_MemInputPin->Release();
-            return hr;
+            m_MemInputPin = NULL;
         }
-    }
-
-    // commit property changes
-    hr = m_MemAllocator->Commit();
-    if (FAILED(hr))
-    {
-#ifdef KSPROXY_TRACE
-        _swprintf(Buffer, L"COutputPin::Connect IMemAllocator::Commit failed with hr %lx\n", hr);
-        OutputDebugStringW(Buffer);
-#endif
-        m_MemAllocator->Release();
-        m_MemInputPin->Release();
+        ClosePinHandle();
+        FreeFormat(&MediaType);
         return hr;
     }
 
-    // get callback interface
-    hr = m_MemAllocator->QueryInterface(IID_IMemAllocatorCallbackTemp, (void**)&pMemCallback);
+    pReceivePin->AddRef();
+    m_Pin = pReceivePin;
+    FreeFormat(&m_MediaFormat);
+    m_MediaFormat = MediaType;
+
+    hr = DecideAllocator();
     if (FAILED(hr))
     {
-#ifdef KSPROXY_TRACE
-        _swprintf(Buffer, L"COutputPin::Connect No IMemAllocatorCallbackTemp interface hr %lx\n", hr);
-        OutputDebugStringW(Buffer);
-#endif
-        m_MemAllocator->Release();
-        m_MemInputPin->Release();
+        pReceivePin->Disconnect();
+        ReleaseConnection();
         return hr;
     }
-
-    // set notification routine
-    hr = pMemCallback->SetNotify((IMemAllocatorNotifyCallbackTemp*)this);
-
-    // release IMemAllocatorNotifyCallbackTemp interface
-    pMemCallback->Release();
-
-    if (FAILED(hr))
-    {
-#ifdef KSPROXY_TRACE
-        _swprintf(Buffer, L"COutputPin::Connect IMemAllocatorNotifyCallbackTemp::SetNotify failed hr %lx\n", hr);
-        OutputDebugStringW(Buffer);
-#endif
-        m_MemAllocator->Release();
-        m_MemInputPin->Release();
-        return hr;
-    }
-
-    // now set allocator
-    hr = m_MemInputPin->NotifyAllocator(m_MemAllocator, TRUE);
-    if (FAILED(hr))
-    {
-#ifdef KSPROXY_TRACE
-        _swprintf(Buffer, L"COutputPin::Connect IMemInputPin::NotifyAllocator failed with hr %lx\n", hr);
-        OutputDebugStringW(Buffer);
-#endif
-        m_MemAllocator->Release();
-        m_MemInputPin->Release();
-        return hr;
-    }
-
-
-    assert(m_hPin != INVALID_HANDLE_VALUE);
 
     // get all supported sets
     if (m_Plugins.empty())
     {
-        if (GetSupportedSets(&pGuid, &NumGuids))
+        if (SUCCEEDED(GetSupportedSets(&pGuid, &NumGuids)))
         {
             // load all proxy plugins
             if (FAILED(LoadProxyPlugins(pGuid, NumGuids)))
@@ -1692,24 +1948,144 @@ COutputPin::Connect(IPin *pReceivePin, const AM_MEDIA_TYPE *pmt)
         }
     }
 
-    // receive connection;
-    hr = pReceivePin->ReceiveConnection((IPin*)this, pmt);
-    if (SUCCEEDED(hr))
-    {
-        // increment reference count
-        pReceivePin->AddRef();
-        m_Pin = pReceivePin;
 #ifdef KSPROXY_TRACE
-        OutputDebugStringW(L"COutputPin::Connect success\n");
+    OutputDebugStringW(L"COutputPin::Connect success\n");
 #endif
-    }
-    else
+    return S_OK;
+}
+
+// Gets an allocator for the samples and tells the other pin of it
+HRESULT
+COutputPin::DecideAllocator()
+{
+    ALLOCATOR_PROPERTIES Request;
+    IMemAllocatorCallbackTemp *pMemCallback;
+    KSALLOCATOR_FRAMING Framing;
+    KSPROPERTY Property;
+    ULONG BytesReturned;
+    LONG Minimum = 0;
+    HRESULT hr;
+
+    // what the other pin wants
+    ZeroMemory(&Request, sizeof(Request));
+    m_MemInputPin->GetAllocatorRequirements(&Request);
+
+    // what the application wants
+    if (m_PropertiesSuggested)
     {
-        m_MemInputPin->Release();
-        m_MemAllocator->Release();
+        if (m_SuggestedProperties.cBuffers > 0)
+            Request.cBuffers = m_SuggestedProperties.cBuffers;
+        if (m_SuggestedProperties.cbBuffer > 0)
+            Request.cbBuffer = m_SuggestedProperties.cbBuffer;
+        if (m_SuggestedProperties.cbAlign > 0)
+            Request.cbAlign = m_SuggestedProperties.cbAlign;
+        if (m_SuggestedProperties.cbPrefix >= 0)
+            Request.cbPrefix = m_SuggestedProperties.cbPrefix;
     }
 
-    return hr;
+    // what the driver needs
+    Property.Set = KSPROPSETID_Connection;
+    Property.Id = KSPROPERTY_CONNECTION_ALLOCATORFRAMING;
+    Property.Flags = KSPROPERTY_TYPE_GET;
+    ZeroMemory(&Framing, sizeof(Framing));
+    hr = KsProperty(&Property, sizeof(Property), &Framing, sizeof(Framing), &BytesReturned);
+    if (SUCCEEDED(hr))
+    {
+        Minimum = Framing.FrameSize;
+        if (Request.cBuffers < (LONG)Framing.Frames)
+            Request.cBuffers = Framing.Frames;
+        if (Request.cbAlign < (LONG)Framing.FileAlignment + 1)
+            Request.cbAlign = Framing.FileAlignment + 1;
+    }
+
+    // a sample holds a whole frame
+    if (Minimum < (LONG)m_MediaFormat.lSampleSize)
+        Minimum = m_MediaFormat.lSampleSize;
+    if (IsEqualGUID(m_MediaFormat.formattype, FORMAT_VideoInfo) &&
+        m_MediaFormat.cbFormat >= sizeof(VIDEOINFOHEADER))
+    {
+        LONG Size = ((VIDEOINFOHEADER*)m_MediaFormat.pbFormat)->bmiHeader.biSizeImage;
+        if (Minimum < Size)
+            Minimum = Size;
+    }
+    else if (IsEqualGUID(m_MediaFormat.formattype, FORMAT_VideoInfo2) &&
+             m_MediaFormat.cbFormat >= sizeof(VIDEOINFOHEADER2))
+    {
+        LONG Size = ((VIDEOINFOHEADER2*)m_MediaFormat.pbFormat)->bmiHeader.biSizeImage;
+        if (Minimum < Size)
+            Minimum = Size;
+    }
+    if (Minimum <= 1)
+    {
+        // a stream without frames
+        Minimum = 2048 * 188; //2048 frames * MPEG2 TS Payload size
+    }
+
+    if (Request.cbBuffer < Minimum)
+        Request.cbBuffer = Minimum;
+    if (Request.cBuffers < 8)
+        Request.cBuffers = 8;
+    if (Request.cbAlign <= 0)
+        Request.cbAlign = 1;
+
+    hr = CKsAllocator_Constructor(NULL, IID_IMemAllocator, (void**)&m_MemAllocator);
+    if (FAILED(hr))
+    {
+        m_MemAllocator = NULL;
+        return hr;
+    }
+
+    hr = m_MemAllocator->SetProperties(&Request, &m_Properties);
+    if (FAILED(hr))
+        return hr;
+
+    // our thread wants to know when a sample is free again
+    hr = m_MemAllocator->QueryInterface(IID_IMemAllocatorCallbackTemp, (void**)&pMemCallback);
+    if (FAILED(hr))
+        return hr;
+    hr = pMemCallback->SetNotify((IMemAllocatorNotifyCallbackTemp*)this);
+    pMemCallback->Release();
+    if (FAILED(hr))
+        return hr;
+
+    // the driver writes to the samples only before they are delivered
+    return m_MemInputPin->NotifyAllocator(m_MemAllocator, FALSE);
+}
+
+HRESULT
+COutputPin::ReleaseConnection()
+{
+    IMemAllocatorCallbackTemp *pMemCallback;
+
+    if (m_MemAllocator)
+    {
+        // the allocator has a reference to us
+        if (SUCCEEDED(m_MemAllocator->QueryInterface(IID_IMemAllocatorCallbackTemp, (void**)&pMemCallback)))
+        {
+            pMemCallback->SetNotify(NULL);
+            pMemCallback->Release();
+        }
+        m_MemAllocator->Decommit();
+        m_MemAllocator->Release();
+        m_MemAllocator = NULL;
+    }
+
+    if (m_MemInputPin)
+    {
+        m_MemInputPin->Release();
+        m_MemInputPin = NULL;
+    }
+
+    ClosePinHandle();
+
+    if (m_Pin)
+    {
+        IPin *Pin = m_Pin;
+        m_Pin = NULL;
+        Pin->Release();
+    }
+
+    return S_OK;
 }
 
 HRESULT
@@ -1732,21 +2108,10 @@ COutputPin::Disconnect( void)
         return S_FALSE;
     }
 
-    //FIXME
-    //check if filter is active
+    if (m_State != KSSTATE_STOP)
+        return VFW_E_NOT_STOPPED;
 
-    m_Pin->Release();
-    m_Pin = NULL;
-    m_MemInputPin->Release();
-    m_MemAllocator->Release();
-
-    CloseHandle(m_hPin);
-    m_hPin = INVALID_HANDLE_VALUE;
-
-#ifdef KSPROXY_TRACE
-    OutputDebugStringW(L"COutputPin::Disconnect\n");
-#endif
-    return S_OK;
+    return ReleaseConnection();
 }
 HRESULT
 STDMETHODCALLTYPE
@@ -1778,7 +2143,16 @@ COutputPin::ConnectionMediaType(AM_MEDIA_TYPE *pmt)
     OutputDebugStringW(L"COutputPin::ConnectionMediaType called\n");
 #endif
 
-    return E_NOTIMPL;
+    if (!pmt)
+        return E_POINTER;
+
+    if (!m_Pin)
+    {
+        ZeroMemory(pmt, sizeof(*pmt));
+        return VFW_E_NOT_CONNECTED;
+    }
+
+    return CopyFormat(pmt, &m_MediaFormat);
 }
 HRESULT
 STDMETHODCALLTYPE
@@ -1822,7 +2196,7 @@ COutputPin::QueryAccept(const AM_MEDIA_TYPE *pmt)
     OutputDebugStringW(L"COutputPin::QueryAccept called\n");
 #endif
 
-    return E_NOTIMPL;
+    return CheckFormat(pmt);
 }
 HRESULT
 STDMETHODCALLTYPE
@@ -1869,6 +2243,8 @@ COutputPin::EnumMediaTypes(IEnumMediaTypes **ppEnum)
         if (FAILED(hr))
         {
             // failed
+            while (Index--)
+                CoTaskMemFree(MediaTypes[Index].pbFormat);
             CoTaskMemFree(MediaTypes);
             return hr;
         }
@@ -1961,7 +2337,7 @@ COutputPin::CheckFormat(
             CoTaskMemFree(MultipleItem);
             return S_OK;
         }
-        DataFormat = (PKSDATAFORMAT)((ULONG_PTR)DataFormat + DataFormat->FormatSize);
+        DataFormat = (PKSDATAFORMAT)((ULONG_PTR)DataFormat + ((DataFormat->FormatSize + 7) & ~7));
     }
     //format is not supported
     CoTaskMemFree(MultipleItem);
@@ -1977,7 +2353,6 @@ COutputPin::CreatePin(
     PKSMULTIPLE_ITEM InterfaceList;
     PKSPIN_MEDIUM Medium;
     PKSPIN_INTERFACE Interface;
-    IKsInterfaceHandler * InterfaceHandler;
     HRESULT hr;
 
     // query for pin medium
@@ -2040,46 +2415,6 @@ COutputPin::CreatePin(
             _swprintf(Buffer, L"COutputPin::CreatePinHandle failed with %lx\n", hr);
             OutputDebugStringW(Buffer);
 #endif
-            return hr;
-        }
-
-        if (!m_InterfaceHandler)
-        {
-            // now load the IKsInterfaceHandler plugin
-            hr = CoCreateInstance(Interface->Set, NULL, CLSCTX_INPROC_SERVER, IID_IKsInterfaceHandler, (void**)&InterfaceHandler);
-            if (FAILED(hr))
-            {
-                // failed to load interface handler plugin
-                CoTaskMemFree(MediumList);
-                CoTaskMemFree(InterfaceList);
-
-#ifdef KSPROXY_TRACE
-                WCHAR Buffer[100];
-                _swprintf(Buffer, L"COutputPin::CreatePin failed to create interface handler %lx\n", hr);
-                OutputDebugStringW(Buffer);
-#endif
-
-                return hr;
-            }
-
-            // now set the pin
-            hr = InterfaceHandler->KsSetPin((IKsPin*)this);
-            if (FAILED(hr))
-            {
-                // failed to initialize interface handler plugin
-#ifdef KSPROXY_TRACE
-                WCHAR Buffer[100];
-                _swprintf(Buffer, L"COutputPin::CreatePin failed to initialize interface handler %lx\n", hr);
-                OutputDebugStringW(Buffer);
-#endif
-                InterfaceHandler->Release();
-                CoTaskMemFree(MediumList);
-                CoTaskMemFree(InterfaceList);
-                return hr;
-            }
-
-            // store interface handler
-            m_InterfaceHandler = InterfaceHandler;
         }
     }
     else
@@ -2118,23 +2453,17 @@ COutputPin::CreatePinHandle(
     ULONG Length;
     HRESULT hr;
     HANDLE hFilter;
-    IKsObject * KsObjectParent;
-
-    //KSALLOCATOR_FRAMING Framing;
-    //KSPROPERTY Property;
-    //ULONG BytesReturned;
-
-    OutputDebugStringW(L"COutputPin::CreatePinHandle\n");
+    DWORD dwError;
 
     if (m_hPin != INVALID_HANDLE_VALUE)
     {
         // pin already exists
-        //CloseHandle(m_hPin);
-        //m_hPin = INVALID_HANDLE_VALUE;
-        OutputDebugStringW(L"COutputPin::CreatePinHandle pin already exists\n");
         return S_OK;
     }
 
+    hr = GetFilterHandle(&hFilter);
+    if (FAILED(hr))
+        return hr;
 
     // calc format size
     Length = sizeof(KSPIN_CONNECT) + sizeof(KSDATAFORMAT) + pmt->cbFormat;
@@ -2142,12 +2471,8 @@ COutputPin::CreatePinHandle(
     // allocate pin connect
     PinConnect = (PKSPIN_CONNECT)CoTaskMemAlloc(Length);
     if (!PinConnect)
-    {
-        // failed
-        OutputDebugStringW(L"COutputPin::CreatePinHandle out of memory\n");
         return E_OUTOFMEMORY;
-    }
-        OutputDebugStringW(L"COutputPin::CreatePinHandle copy pinconnect\n");
+
     // setup request
     CopyMemory(&PinConnect->Interface, Interface, sizeof(KSPIN_INTERFACE));
     CopyMemory(&PinConnect->Medium, Medium, sizeof(KSPIN_MEDIUM));
@@ -2156,12 +2481,10 @@ COutputPin::CreatePinHandle(
     PinConnect->Priority.PriorityClass = KSPRIORITY_NORMAL;
     PinConnect->Priority.PrioritySubClass = KSPRIORITY_NORMAL;
 
-    // get dataformat offset
-    DataFormat = (PKSDATAFORMAT)(PinConnect + 1);
-        OutputDebugStringW(L"COutputPin::CreatePinHandle copy format\n");
     // copy data format
+    DataFormat = (PKSDATAFORMAT)(PinConnect + 1);
     DataFormat->FormatSize = sizeof(KSDATAFORMAT) + pmt->cbFormat;
-    DataFormat->Flags = 0;
+    DataFormat->Flags = pmt->bTemporalCompression ? KSDATAFORMAT_TEMPORAL_COMPRESSION : 0;
     DataFormat->SampleSize = pmt->lSampleSize;
     DataFormat->Reserved = 0;
     CopyMemory(&DataFormat->MajorFormat, &pmt->majortype, sizeof(GUID));
@@ -2169,104 +2492,25 @@ COutputPin::CreatePinHandle(
     CopyMemory(&DataFormat->Specifier, &pmt->formattype, sizeof(GUID));
 
     if (pmt->cbFormat)
-    {
-        // copy extended format
-        WCHAR Buffer[100];
-        _swprintf(Buffer, L"COutputPin::CreatePinHandle copy format %p pbFormat %lu\n", pmt, pmt->cbFormat);
-        OutputDebugStringW(Buffer);
         CopyMemory((DataFormat + 1), pmt->pbFormat, pmt->cbFormat);
-    }
 
-    // get IKsObject interface
-    hr = m_ParentFilter->QueryInterface(IID_IKsObject, (LPVOID*)&KsObjectParent);
-    if (FAILED(hr))
-    {
-        OutputDebugStringW(L"COutputPin::CreatePinHandle no IID_IKsObject interface\n");
-        return hr;
-    }
-
-    // get parent filter handle
-    hFilter = KsObjectParent->KsGetObjectHandle();
-
-    // release IKsObject
-    KsObjectParent->Release();
-
-    if (!hFilter)
-    {
-        OutputDebugStringW(L"COutputPin::CreatePinHandle no filter handle\n");
-        return E_HANDLE;
-    }
-
-    OutputDebugStringW(L"COutputPin::CreatePinHandle before creating pin\n");
     // create pin
-    DWORD dwError = KsCreatePin(hFilter, PinConnect, GENERIC_READ, &m_hPin);
+    dwError = KsCreatePin(hFilter, PinConnect, GENERIC_READ, &m_hPin);
+    CoTaskMemFree(PinConnect);
 
-    if (dwError == ERROR_SUCCESS)
+    if (dwError != ERROR_SUCCESS)
     {
-        OutputDebugStringW(L"COutputPin::CreatePinHandle created pin\n");
-
-        // store current interface / medium
-        CopyMemory(&m_Medium, Medium, sizeof(KSPIN_MEDIUM));
-        CopyMemory(&m_Interface, Interface, sizeof(KSPIN_INTERFACE));
-        CopyMemory(&m_MediaFormat, pmt, sizeof(AM_MEDIA_TYPE));
-
-#ifdef KSPROXY_TRACE
-        LPOLESTR pMajor, pSub, pFormat;
-        StringFromIID(m_MediaFormat.majortype, &pMajor);
-        StringFromIID(m_MediaFormat.subtype , &pSub);
-        StringFromIID(m_MediaFormat.formattype, &pFormat);
-        WCHAR Buffer[200];
-        _swprintf(Buffer, L"COutputPin::CreatePinHandle Major %s SubType %s Format %s pbFormat %p cbFormat %u\n", pMajor, pSub, pFormat, pmt->pbFormat, pmt->cbFormat);
-        CoTaskMemFree(pMajor);
-        CoTaskMemFree(pSub);
-        CoTaskMemFree(pFormat);
-        OutputDebugStringW(Buffer);
-#endif
-
-        if (pmt->cbFormat)
-        {
-            m_MediaFormat.pbFormat = (BYTE*)CoTaskMemAlloc(pmt->cbFormat);
-            if (!m_MediaFormat.pbFormat)
-            {
-                CoTaskMemFree(PinConnect);
-                m_MediaFormat.pbFormat = NULL;
-                m_MediaFormat.cbFormat = 0;
-                return E_OUTOFMEMORY;
-            }
-            CopyMemory(m_MediaFormat.pbFormat, pmt->pbFormat, pmt->cbFormat);
-        }
-#if 0
-        Property.Set = KSPROPSETID_Connection;
-        Property.Id = KSPROPERTY_CONNECTION_ALLOCATORFRAMING;
-        Property.Flags = KSPROPERTY_TYPE_GET;
-
-        ZeroMemory(&Framing, sizeof(KSALLOCATOR_FRAMING));
-        hr = KsProperty(&Property, sizeof(KSPROPERTY), (PVOID)&Framing, sizeof(KSALLOCATOR_FRAMING), &BytesReturned);
-        if (SUCCEEDED(hr))
-        {
-            m_Properties.cbAlign = (Framing.FileAlignment + 1);
-            m_Properties.cbBuffer = Framing.FrameSize;
-            m_Properties.cbPrefix = 0; //FIXME
-            m_Properties.cBuffers = Framing.Frames;
-        }
-        hr = S_OK;
-#endif
-
-        if (FAILED(InitializeIOThread()))
-        {
-            OutputDebugStringW(L"COutputPin::CreatePinHandle failed to initialize i/o thread\n");
-        }
-
-        //TODO
-        // connect pin pipes
-
+        m_hPin = INVALID_HANDLE_VALUE;
+        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, dwError);
     }
-    else
-        OutputDebugStringW(L"COutputPin::CreatePinHandle failed to create pin\n");
-    // free pin connect
-     CoTaskMemFree(PinConnect);
 
-    return hr;
+    // store current interface / medium
+    CopyMemory(&m_Medium, Medium, sizeof(KSPIN_MEDIUM));
+    CopyMemory(&m_Interface, Interface, sizeof(KSPIN_INTERFACE));
+
+    //TODO
+    // connect pin pipes
+    return S_OK;
 }
 
 HRESULT
@@ -2403,148 +2647,121 @@ COutputPin::LoadProxyPlugins(
 }
 
 
+// Keeps the pin supplied with samples to fill, and delivers the full ones
 HRESULT
 WINAPI
 COutputPin::IoProcessRoutine()
 {
-    IMediaSample *Sample;
+    struct PENDING_SAMPLE
+    {
+        IMediaSample * Sample;
+        PKSSTREAM_SEGMENT Segment;
+    } Pending;
+    std::list<PENDING_SAMPLE> Queue;
     LONG SampleCount;
-    HRESULT hr;
-    PKSSTREAM_SEGMENT * StreamSegment;
+    ULONG MaxPending;
+    HANDLE Handles[3];
     HANDLE hEvent;
-    IMediaSample ** Samples;
-    LONG NumHandles;
-    DWORD dwStatus;
+    DWORD Count, Status;
+    BOOL Failed = FALSE;
+    HRESULT hr = S_OK;
 
-#ifdef KSPROXY_TRACE
-    WCHAR Buffer[200];
-#endif
+    // leave some of the samples to the other filters
+    MaxPending = m_Properties.cBuffers > 3 ? m_Properties.cBuffers / 2 : 1;
 
-    NumHandles = m_Properties.cBuffers / 2;
-
-    if (!NumHandles)
-        NumHandles = 8;
-
-    assert(NumHandles);
-
-    //allocate stream segment array
-    StreamSegment = (PKSSTREAM_SEGMENT*)CoTaskMemAlloc(sizeof(PVOID) * NumHandles);
-    if (!StreamSegment)
+    for (;;)
     {
-        OutputDebugStringW(L"COutputPin::IoProcessRoutine out of memory\n");
-        return E_FAIL;
-    }
-
-    // allocate handle array
-    Samples = (IMediaSample**)CoTaskMemAlloc(sizeof(IMediaSample*) * NumHandles);
-    if (!Samples)
-    {
-        OutputDebugStringW(L"COutputPin::IoProcessRoutine out of memory\n");
-        return E_FAIL;
-    }
-
-    // zero handles array
-    ZeroMemory(StreamSegment, sizeof(PVOID) * NumHandles);
-    ZeroMemory(Samples, sizeof(IMediaSample*) * NumHandles);
-
-    // first wait for the start event to signal
-    WaitForSingleObject(m_hStartEvent, INFINITE);
-
-    m_IoCount = 0;
-
-    assert(m_InterfaceHandler);
-    do
-    {
-        if (m_StopInProgress)
+        while (!Failed && Queue.size() < MaxPending)
         {
-            // stop io thread
-            break;
+            hr = m_MemAllocator->GetBuffer(&Pending.Sample, NULL, NULL, AM_GBF_NOWAIT);
+            if (FAILED(hr))
+                break;
+
+            Pending.Sample->SetTime(NULL, NULL);
+            Pending.Sample->SetMediaTime(NULL, NULL);
+
+            SampleCount = 1;
+            hr = m_InterfaceHandler->KsProcessMediaSamples(NULL, /* FIXME */
+                                                           &Pending.Sample,
+                                                           &SampleCount,
+                                                           KsIoOperation_Read,
+                                                           &Pending.Segment);
+            if (FAILED(hr))
+            {
+#ifdef KSPROXY_TRACE
+                WCHAR Buffer[200];
+                _swprintf(Buffer, L"COutputPin::IoProcessRoutine KsProcessMediaSamples FAILED PinName %s hr %lx\n", m_PinName, hr);
+                OutputDebugStringW(Buffer);
+#endif
+                Pending.Sample->Release();
+                Failed = TRUE;
+                break;
+            }
+
+            Queue.push_back(Pending);
         }
 
-        assert(m_State == KSSTATE_RUN);
-        assert(m_MemAllocator);
+        Count = 0;
+        Handles[Count++] = m_hStopEvent;
+        if (!Queue.empty())
+            Handles[Count++] = Queue.front().Segment->CompletionEvent;
+        else if (Failed)
+        {
+            // Nothing comes anymore. The device is gone, or broken
+            IMediaEventSink * EventSink;
+            FILTER_INFO FilterInfo;
 
-        // get buffer
-        hr = m_MemAllocator->GetBuffer(&Sample, NULL, NULL, AM_GBF_NOWAIT);
+            m_Pin->EndOfStream();
+            if (SUCCEEDED(m_ParentFilter->QueryFilterInfo(&FilterInfo)) && FilterInfo.pGraph)
+            {
+                if (SUCCEEDED(FilterInfo.pGraph->QueryInterface(IID_IMediaEventSink, (void**)&EventSink)))
+                {
+                    EventSink->Notify(EC_ERRORABORT, hr, 0);
+                    EventSink->Release();
+                }
+                FilterInfo.pGraph->Release();
+            }
+            break;
+        }
+        if (!Failed && Queue.size() < MaxPending)
+            Handles[Count++] = m_hBufferAvailable;
+
+        Status = WaitForMultipleObjects(Count, Handles, FALSE, INFINITE);
+        if (Status == WAIT_OBJECT_0)
+            break;
+        if (Queue.empty() || Status != WAIT_OBJECT_0 + 1)
+            continue;
+
+        Pending = Queue.front();
+        Queue.pop_front();
+        hEvent = Pending.Segment->CompletionEvent;
+
+        // this delivers the sample, too
+        hr = m_InterfaceHandler->KsCompleteIo(Pending.Segment);
+        CloseHandle(hEvent);
+        Pending.Sample->Release();
 
         if (FAILED(hr))
-        {
-            WaitForSingleObject(m_hBufferAvailable, INFINITE);
-            // now retry again
-            continue;
-        }
+            Failed = TRUE;
+    }
 
-        // fill buffer
-        SampleCount = 1;
-        Samples[m_IoCount] = Sample;
+    // take back what the pin did not fill
+    if (!Queue.empty())
+        CancelIo(m_hPin);
 
-        Sample->SetTime(NULL, NULL);
-        hr = m_InterfaceHandler->KsProcessMediaSamples(NULL, /* FIXME */
-                                                       &Samples[m_IoCount],
-                                                       &SampleCount,
-                                                       KsIoOperation_Read,
-                                                       &StreamSegment[m_IoCount]);
-        if (FAILED(hr) || !StreamSegment)
-        {
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin::IoProcessRoutine KsProcessMediaSamples FAILED PinName %s hr %lx\n", m_PinName, hr);
-            OutputDebugStringW(Buffer);
-#endif
-            break;
-        }
+    m_InFlush = TRUE;
+    while (!Queue.empty())
+    {
+        Pending = Queue.front();
+        Queue.pop_front();
+        hEvent = Pending.Segment->CompletionEvent;
 
-        // interface handle should increment pending i/o count
-        assert(m_IoCount >= 1);
-
-        _swprintf(Buffer, L"COutputPin::IoProcessRoutine m_IoCount %lu NumHandles %lu\n", m_IoCount, NumHandles);
-        OutputDebugStringW(Buffer);
-
-        if (m_IoCount != NumHandles)
-            continue;
-
-        // get completion handle
-        hEvent = StreamSegment[0]->CompletionEvent;
-
-        // wait for i/o completion
-        dwStatus = WaitForSingleObject(hEvent, INFINITE);
-
-        _swprintf(Buffer, L"COutputPin::IoProcessRoutine dwStatus %lx Error %lx NumHandles %lu\n", dwStatus, GetLastError(), NumHandles);
-        OutputDebugStringW(Buffer);
-
-        // perform completion
-        m_InterfaceHandler->KsCompleteIo(StreamSegment[0]);
-
-        // close completion event
+        WaitForSingleObject(hEvent, INFINITE);
+        m_InterfaceHandler->KsCompleteIo(Pending.Segment);
         CloseHandle(hEvent);
-
-        if (SUCCEEDED(hr))
-        {
-            assert(m_MemInputPin);
-
-            // now deliver the sample
-            hr = m_MemInputPin->Receive(Samples[0]);
-
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin::IoProcessRoutine PinName %s IMemInputPin::Receive hr %lx Sample %p m_MemAllocator %p\n", m_PinName, hr, Sample, m_MemAllocator);
-            OutputDebugStringW(Buffer);
-#endif
-
-             if (FAILED(hr))
-                 break;
-
-            Sample = NULL;
-        }
-
-        //circular stream segment array
-        RtlMoveMemory(StreamSegment, &StreamSegment[1], sizeof(PVOID) * (NumHandles - 1));
-        RtlMoveMemory(Samples, &Samples[1], sizeof(IMediaSample*) * (NumHandles - 1));
-
-    }while(TRUE);
-
-    // signal end of i/o thread
-    SetEvent(m_hStopEvent);
-
-    m_IoThreadStarted = false;
+        Pending.Sample->Release();
+    }
+    m_InFlush = FALSE;
 
     return NOERROR;
 }
@@ -2557,243 +2774,164 @@ COutputPin_IoThreadStartup(
     COutputPin * Pin = (COutputPin*)lpParameter;
     assert(Pin);
 
-    return Pin->IoProcessRoutine();
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    Pin->IoProcessRoutine();
+    CoUninitialize();
+    return 0;
 }
-
 
 HRESULT
-WINAPI
-COutputPin::InitializeIOThread()
+COutputPin::StartStreaming()
 {
-    HANDLE hThread;
+    HRESULT hr;
 
-    if (m_IoThreadStarted)
-        return NOERROR;
+    assert(!m_hThread);
+    assert(!m_InterfaceHandler);
 
-    if (!m_hStartEvent)
-        m_hStartEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    // now load the IKsInterfaceHandler plugin
+    hr = CoCreateInstance(m_Interface.Set, NULL, CLSCTX_INPROC_SERVER, IID_IKsInterfaceHandler, (void**)&m_InterfaceHandler);
+    if (FAILED(hr))
+    {
+        m_InterfaceHandler = NULL;
+        return hr;
+    }
 
-    if (!m_hStartEvent)
-        return E_OUTOFMEMORY;
+    // it keeps a reference to us until it is released
+    hr = m_InterfaceHandler->KsSetPin((IKsPin*)this);
 
-    if (!m_hStopEvent)
-        m_hStopEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (SUCCEEDED(hr))
+        hr = m_MemAllocator->Commit();
 
-    if (!m_hStopEvent)
-        return E_OUTOFMEMORY;
+    if (SUCCEEDED(hr))
+    {
+        m_hStopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        m_IoCount = 0;
+        m_FirstSample = TRUE;
 
-    if (!m_hBufferAvailable)
-        m_hBufferAvailable = CreateEventW(NULL, FALSE, FALSE, NULL);
+        if (m_hStopEvent && m_hBufferAvailable)
+            m_hThread = CreateThread(NULL, 0, COutputPin_IoThreadStartup, (LPVOID)this, 0, NULL);
+        if (!m_hThread)
+            hr = E_OUTOFMEMORY;
+    }
 
-    if (!m_hBufferAvailable)
-        return E_OUTOFMEMORY;
+    if (FAILED(hr))
+        StopStreaming();
 
-    m_StopInProgress = false;
-    m_IoThreadStarted = true;
-
-    // now create the startup thread
-    hThread = CreateThread(NULL, 0, COutputPin_IoThreadStartup, (LPVOID)this, 0, NULL);
-    if (!hThread)
-        return E_OUTOFMEMORY;
-
-
-    // close thread handle
-    CloseHandle(hThread);
-    return NOERROR;
+    return hr;
 }
 
+VOID
+COutputPin::StopStreaming()
+{
+    if (m_hThread)
+    {
+        SetEvent(m_hStopEvent);
+        WaitForSingleObject(m_hThread, INFINITE);
+        CloseHandle(m_hThread);
+        m_hThread = NULL;
+    }
+
+    m_MemAllocator->Decommit();
+
+    if (m_hStopEvent)
+    {
+        CloseHandle(m_hStopEvent);
+        m_hStopEvent = NULL;
+    }
+
+    if (m_InterfaceHandler)
+    {
+        m_InterfaceHandler->Release();
+        m_InterfaceHandler = NULL;
+    }
+}
+
+HRESULT
+COutputPin::SetKsState(
+    KSSTATE State)
+{
+    KSPROPERTY Property;
+    ULONG BytesReturned;
+    HRESULT hr;
+
+    Property.Set = KSPROPSETID_Connection;
+    Property.Id = KSPROPERTY_CONNECTION_STATE;
+    Property.Flags = KSPROPERTY_TYPE_SET;
+
+    hr = KsProperty(&Property, sizeof(KSPROPERTY), &State, sizeof(KSSTATE), &BytesReturned);
+
+#ifdef KSPROXY_TRACE
+    WCHAR Buffer[200];
+    _swprintf(Buffer, L"COutputPin::SetKsState %u -> %u PinName %s hr %lx\n", m_State, State, m_PinName, hr);
+    OutputDebugStringW(Buffer);
+#endif
+
+    if (SUCCEEDED(hr))
+        m_State = State;
+    return hr;
+}
+
+// Goes through all the states up to the wanted one
 HRESULT
 STDMETHODCALLTYPE
 COutputPin_SetState(
     IPin * Pin,
     KSSTATE State)
 {
-    HRESULT hr = S_OK;
-    KSPROPERTY Property;
-    KSSTATE CurState;
-    ULONG BytesReturned;
-    COutputPin * pPin = (COutputPin*)Pin;
-
-#ifdef KSPROXY_TRACE
-    WCHAR Buffer[200];
-#endif
-
-    Property.Set = KSPROPSETID_Connection;
-    Property.Id = KSPROPERTY_CONNECTION_STATE;
-    Property.Flags = KSPROPERTY_TYPE_SET;
+    COutputPin * pPin = static_cast<COutputPin*>(Pin);
+    HRESULT hr = S_OK, hrDown;
 
     EnterCriticalSection(&pPin->m_Lock);
 
-    if (pPin->m_State <= State)
+    while (SUCCEEDED(hr) && pPin->m_State < State)
     {
-        if (pPin->m_State == KSSTATE_STOP)
+        hr = pPin->SetKsState((KSSTATE)(pPin->m_State + 1));
+
+        // queue the samples before the data starts to come
+        if (SUCCEEDED(hr) && pPin->m_State == KSSTATE_PAUSE)
         {
-            hr = pPin->InitializeIOThread();
+            hr = pPin->StartStreaming();
             if (FAILED(hr))
-            {
-                // failed to initialize I/O thread
-#ifdef KSPROXY_TRACE
-                OutputDebugStringW(L"Failed to initialize I/O Thread\n");
-#endif
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
-            CurState = KSSTATE_ACQUIRE;
-            hr = pPin->KsProperty(&Property, sizeof(KSPROPERTY), &CurState, sizeof(KSSTATE), &BytesReturned);
-
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin_SetState Setting State CurState: KSSTATE_STOP KSSTATE_ACQUIRE PinName %s hr %lx\n", pPin->m_PinName, hr);
-            OutputDebugStringW(Buffer);
-#endif
-
-            if (FAILED(hr))
-            {
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
-
-            pPin->m_State = CurState;
-
-            if (pPin->m_State == State)
-            {
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
+                pPin->SetKsState(KSSTATE_ACQUIRE);
         }
-        if (pPin->m_State == KSSTATE_ACQUIRE)
-        {
-            CurState = KSSTATE_PAUSE;
-            hr = pPin->KsProperty(&Property, sizeof(KSPROPERTY), &CurState, sizeof(KSSTATE), &BytesReturned);
-
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin_SetState Setting State CurState KSSTATE_ACQUIRE KSSTATE_PAUSE PinName %s hr %lx\n", pPin->m_PinName, hr);
-            OutputDebugStringW(Buffer);
-#endif
-
-            if (FAILED(hr))
-            {
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
-
-            pPin->m_State = CurState;
-
-            if (pPin->m_State == State)
-            {
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
-        }
-        if (State == KSSTATE_RUN && pPin->m_State == KSSTATE_PAUSE)
-        {
-            CurState = KSSTATE_RUN;
-            hr = pPin->KsProperty(&Property, sizeof(KSPROPERTY), &CurState, sizeof(KSSTATE), &BytesReturned);
-
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin_SetState Setting State CurState: KSSTATE_PAUSE KSSTATE_RUN PinName %s hr %lx\n", pPin->m_PinName, hr);
-            OutputDebugStringW(Buffer);
-#endif
-
-            if (SUCCEEDED(hr))
-            {
-                pPin->m_State = CurState;
-                // signal start event
-                SetEvent(pPin->m_hStartEvent);
-            }
-        }
-
-        LeaveCriticalSection(&pPin->m_Lock);
-        return hr;
     }
-    else
+
+    while (pPin->m_State > State)
     {
-        if (pPin->m_State == KSSTATE_RUN)
-        {
-            // setting pending stop flag
-            pPin->m_StopInProgress = true;
-
-            // release any waiting threads
-            SetEvent(pPin->m_hBufferAvailable);
-
-            // wait until i/o thread is done
-            WaitForSingleObject(pPin->m_hStopEvent, INFINITE);
-
-            CurState = KSSTATE_PAUSE;
-            hr = pPin->KsProperty(&Property, sizeof(KSPROPERTY), &CurState, sizeof(KSSTATE), &BytesReturned);
-
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin_SetState Setting State CurState: KSSTATE_RUN KSSTATE_PAUSE PinName %s hr %lx\n", pPin->m_PinName, hr);
-            OutputDebugStringW(Buffer);
-#endif
-
-            if (FAILED(hr))
-            {
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
-
-            pPin->m_State = CurState;
-
-            if (FAILED(hr))
-            {
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
-        }
         if (pPin->m_State == KSSTATE_PAUSE)
-        {
-            CurState = KSSTATE_ACQUIRE;
-            hr = pPin->KsProperty(&Property, sizeof(KSPROPERTY), &CurState, sizeof(KSSTATE), &BytesReturned);
+            pPin->StopStreaming();
 
-#ifdef KSPROXY_TRACE
-            _swprintf(Buffer, L"COutputPin_SetState Setting State CurState: KSSTATE_PAUSE KSSTATE_ACQUIRE PinName %s hr %lx\n", pPin->m_PinName, hr);
-            OutputDebugStringW(Buffer);
-#endif
-
-            if (FAILED(hr))
-            {
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
-
-            pPin->m_State = CurState;
-
-            if (pPin->m_State == State)
-            {
-                LeaveCriticalSection(&pPin->m_Lock);
-                return hr;
-            }
-        }
-
-        CloseHandle(pPin->m_hStopEvent);
-        CloseHandle(pPin->m_hStartEvent);
-        CloseHandle(pPin->m_hBufferAvailable);
-
-        /* close event handles */
-        pPin->m_hStopEvent = NULL;
-        pPin->m_hStartEvent = NULL;
-        pPin->m_hBufferAvailable = NULL;
-
-        CurState = KSSTATE_STOP;
-        hr = pPin->KsProperty(&Property, sizeof(KSPROPERTY), &CurState, sizeof(KSSTATE), &BytesReturned);
-
-#ifdef KSPROXY_TRACE
-        _swprintf(Buffer, L"COutputPin_SetState Setting State CurState: KSSTATE_ACQUIRE KSSTATE_STOP PinName %s hr %lx\n", pPin->m_PinName, hr);
-        OutputDebugStringW(Buffer);
-#endif
-
-        if (SUCCEEDED(hr))
-        {
-            // store state
-            pPin->m_State = CurState;
-        }
-
-        // unset pending stop flag
-        pPin->m_StopInProgress = false;
-
-        LeaveCriticalSection(&pPin->m_Lock);
-        return hr;
+        // there is no way to stay in a higher state, not even if the
+        // device is gone
+        hrDown = pPin->SetKsState((KSSTATE)(pPin->m_State - 1));
+        if (FAILED(hrDown))
+            pPin->m_State = (KSSTATE)(pPin->m_State - 1);
     }
+
+    LeaveCriticalSection(&pPin->m_Lock);
+    return hr;
+}
+
+// The clock and the time that the graph started at. The filter owns the clock
+VOID
+WINAPI
+COutputPin_SetClock(
+    IPin * Pin,
+    IReferenceClock * Clock,
+    REFERENCE_TIME StartTime)
+{
+    COutputPin * pPin = static_cast<COutputPin*>(Pin);
+
+    pPin->m_StartTime = StartTime;
+    pPin->m_Clock = Clock;
+}
+
+VOID
+WINAPI
+COutputPin_Delete(
+    IPin * Pin)
+{
+    delete static_cast<COutputPin*>(Pin);
 }
 
 HRESULT
@@ -2818,5 +2956,7 @@ COutputPin_Constructor(
         return E_NOINTERFACE;
     }
 
+    // the filter does not hold references to its own pins
+    handler->Release();
     return S_OK;
 }

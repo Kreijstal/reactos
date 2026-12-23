@@ -6,7 +6,7 @@
 #define _FORCENAMELESSUNION
 #define BUILDING_KS
 #define _KSDDK_
-#define KSPROXY_TRACE
+//#define KSPROXY_TRACE
 #include <dshow.h>
 //#include <streams.h>
 #include <ks.h>
@@ -26,6 +26,7 @@
 #include <list>
 #include <assert.h>
 #include <ksmedia.h>
+#include <dvdmedia.h>
 //#include <debug.h>
 
 interface DECLSPEC_UUID("877E4351-6FEA-11D0-B863-00AA00A216A1") IKsClock;
@@ -149,6 +150,27 @@ COutputPin_SetState(
     IPin * Pin,
     KSSTATE State);
 
+VOID
+WINAPI
+COutputPin_SetClock(
+    IPin * Pin,
+    IReferenceClock * Clock,
+    REFERENCE_TIME StartTime);
+
+VOID
+WINAPI
+COutputPin_Delete(
+    IPin * Pin);
+
+/* ksproxy.cpp */
+HRESULT
+KsProxyGetDataRange(
+    HANDLE FilterHandle,
+    ULONG PinFactoryId,
+    ULONG Position,
+    PKSMULTIPLE_ITEM * Item,
+    PKSDATARANGE * DataRange);
+
 /* enumpins.cpp */
 HRESULT
 WINAPI
@@ -186,6 +208,11 @@ CKsAllocator_Constructor(
     LPVOID * ppv);
 
 /* mediasample.cpp */
+VOID
+WINAPI
+CMediaSample_Delete(
+    IMediaSample *Sample);
+
 HRESULT
 WINAPI
 CMediaSample_Constructor(

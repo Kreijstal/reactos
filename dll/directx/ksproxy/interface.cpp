@@ -36,7 +36,11 @@ public:
     HRESULT STDMETHODCALLTYPE KsCompleteIo(PKSSTREAM_SEGMENT StreamSegment);
 
     CKsInterfaceHandler() : m_Ref(0), m_Handle(NULL), m_Pin(0) {m_PinName[0] = L'\0';};
-    virtual ~CKsInterfaceHandler(){};
+    virtual ~CKsInterfaceHandler()
+    {
+        if (m_Pin)
+            m_Pin->Release();
+    };
 
 protected:
     LONG m_Ref;
@@ -285,11 +289,6 @@ CKsInterfaceHandler::KsProcessMediaSamples(
              if (SampleList[Index]->IsSyncPoint() == S_OK)
                  Properties.dwSampleFlags |= AM_SAMPLE_SPLICEPOINT;
          }
-#ifdef KSPROXY_TRACE
-         WCHAR Buffer[200];
-         _swprintf(Buffer, L"CKsInterfaceHandler::KsProcessMediaSamples PinName %s BufferLength %lu Property Buffer %p ExtendedSize %u lActual %u dwSampleFlags %lx\n", m_PinName, Properties.cbBuffer, Properties.pbBuffer, ExtendedSize, Properties.lActual, Properties.dwSampleFlags);
-         OutputDebugStringW(Buffer);
-#endif
 
          CurStreamHeader->Size = sizeof(KSSTREAM_HEADER) + ExtendedSize;
          CurStreamHeader->PresentationTime.Denominator = 1;
@@ -331,10 +330,32 @@ CKsInterfaceHandler::KsProcessMediaSamples(
     }
     else
     {
-        if (GetLastError() == ERROR_IO_PENDING)
+        DWORD dwError = GetLastError();
+
+        if (dwError == ERROR_IO_PENDING)
         {
             *OutStreamSegment = (PKSSTREAM_SEGMENT)StreamSegment;
             hr = S_OK;
+        }
+        else
+        {
+            // the request was refused, so nothing will complete it
+            hr = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, dwError);
+            m_Pin->KsDecrementPendingIoCount();
+
+            if (IoOperation == KsIoOperation_Write)
+            {
+                for (Index = 0; Index < StreamSegment->SampleCount; Index++)
+                    SampleList[Index]->Release();
+            }
+
+            if (StreamSegment->StreamSegment.KsDataTypeHandler)
+                StreamSegment->StreamSegment.KsDataTypeHandler->Release();
+
+            CloseHandle(StreamSegment->StreamSegment.CompletionEvent);
+            CoTaskMemFree(StreamSegment->StreamHeader);
+            CoTaskMemFree(StreamSegment);
+            Release();
         }
     }
     return hr;
@@ -400,6 +421,8 @@ CKsInterfaceHandler::KsCompleteIo(
 
         Start = 0;
         Stop = 0;
+        BOOL bTimeValid = StreamSegment->StreamSegment.IoOperation == KsIoOperation_Write;
+        BOOL bStopValid = bTimeValid;
         if (bOverlapped && StreamSegment->StreamSegment.IoOperation == KsIoOperation_Read)
         {
             // update common media sample details
@@ -407,20 +430,30 @@ CKsInterfaceHandler::KsCompleteIo(
             StreamSegment->MediaSample[Index]->SetPreroll((CurStreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_PREROLL));
             StreamSegment->MediaSample[Index]->SetDiscontinuity((CurStreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_DATADISCONTINUITY));
 
-            if (CurStreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_TIMEVALID)
+            // a time has a unit only with its fraction. Without a clock, video
+            // drivers leave it zero: their times are not those of the graph
+            if ((CurStreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_TIMEVALID) &&
+                CurStreamHeader->PresentationTime.Numerator &&
+                CurStreamHeader->PresentationTime.Denominator)
             {
                 // use valid timestamp
-                Start = CurStreamHeader->PresentationTime.Time;
+                bTimeValid = TRUE;
+                LONGLONG Time = CurStreamHeader->PresentationTime.Time;
+                ULONG Numerator = CurStreamHeader->PresentationTime.Numerator;
+                ULONG Denominator = CurStreamHeader->PresentationTime.Denominator;
+
+                Start = Time / Denominator * Numerator + Time % Denominator * Numerator / Denominator;
 
                 if (CurStreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_DURATIONVALID)
                 {
-                    Stop = CurStreamHeader->PresentationTime.Time + CurStreamHeader->Duration;
+                    bStopValid = TRUE;
+                    Stop = Start + CurStreamHeader->Duration;
                 }
             }
         }
 
         // now set time
-        hr = StreamSegment->MediaSample[Index]->SetTime(&Start, &Stop);
+        hr = StreamSegment->MediaSample[Index]->SetTime(bTimeValid ? &Start : NULL, bStopValid ? &Stop : NULL);
         if (FAILED(hr))
         {
             // use start time
@@ -470,7 +503,7 @@ CKsInterfaceHandler::KsCompleteIo(
 
     // done
     // Event handle is closed by caller
-    return S_OK;
+    return bOverlapped ? S_OK : MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, dwError);
 }
 
 HRESULT

@@ -162,7 +162,7 @@ STDMETHODCALLTYPE
 CKsClockForwarder::Pause()
 {
 #ifdef KSPROXY_TRACE
-    OutputDebugString("CKsClockForwarder::Pause\n");
+    OutputDebugStringW(L"CKsClockForwarder::Pause\n");
 #endif
 
     if (!m_hEvent)
@@ -204,7 +204,7 @@ CKsClockForwarder::Run(
     REFERENCE_TIME tStart)
 {
 #ifdef KSPROXY_TRACE
-    OutputDebugString("CKsClockForwarder::Run\n");
+    OutputDebugStringW(L"CKsClockForwarder::Run\n");
 #endif
 
     m_Time = tStart;
@@ -233,7 +233,7 @@ CKsClockForwarder::SetSyncSource(
     IReferenceClock *pClock)
 {
 #ifdef KSPROXY_TRACE
-    OutputDebugString("CKsClockForwarder::SetSyncSource\n");
+    OutputDebugStringW(L"CKsClockForwarder::SetSyncSource\n");
 #endif
 
     if (pClock)
@@ -252,7 +252,7 @@ STDMETHODCALLTYPE
 CKsClockForwarder::NotifyGraphChange()
 {
 #ifdef KSPROXY_TRACE
-    OutputDebugString("CKsClockForwarder::NotifyGraphChange\n");
+    OutputDebugStringW(L"CKsClockForwarder::NotifyGraphChange\n");
 #endif
 
     return NOERROR;
@@ -349,7 +349,7 @@ CKsClockForwarder_Constructor(
     if (hr != NOERROR)
     {
 #ifdef KSPROXY_TRACE
-         OutputDebugString("CKsClockForwarder_Constructor failed to open device\n");
+         OutputDebugStringW(L"CKsClockForwarder_Constructor failed to open device\n");
 #endif
          return hr;
     }
