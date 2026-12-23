@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
- * PURPOSE:     A behavioural model of the RTL8821CU (see rtl8821cu_sim.h)
+ * PURPOSE:     A behavioural model of the RTL8821CU (see rtw88_sim.h)
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
  * Register and bit names come from the vendored rtw88 headers, which is
@@ -21,17 +21,17 @@
 #include "rx.h"
 #include "sec.h"
 #include "efuse.h"
-#include "rtl8821cu_sim.h"
+#include "rtw88_sim.h"
 
 #define SIM_LOG(s, ...) do { if ((s)->verbose) printf("sim: " __VA_ARGS__); } while (0)
 
-static uint32_t rd32(const rtl8821cu_sim *s, uint32_t a)
+static uint32_t rd32(const rtw88_sim *s, uint32_t a)
 {
     return (uint32_t)s->reg[a] | ((uint32_t)s->reg[a + 1] << 8) |
            ((uint32_t)s->reg[a + 2] << 16) | ((uint32_t)s->reg[a + 3] << 24);
 }
 
-static void wr32(rtl8821cu_sim *s, uint32_t a, uint32_t v)
+static void wr32(rtw88_sim *s, uint32_t a, uint32_t v)
 {
     s->reg[a] = (uint8_t)v;
     s->reg[a + 1] = (uint8_t)(v >> 8);
@@ -39,7 +39,7 @@ static void wr32(rtl8821cu_sim *s, uint32_t a, uint32_t v)
     s->reg[a + 3] = (uint8_t)(v >> 24);
 }
 
-static uint16_t rd16(const rtl8821cu_sim *s, uint32_t a)
+static uint16_t rd16(const rtw88_sim *s, uint32_t a)
 {
     return (uint16_t)(s->reg[a] | (s->reg[a + 1] << 8));
 }
@@ -105,7 +105,7 @@ int sim_efuse_encode(const uint8_t *logical, unsigned int log_size,
 /*  Construction                                                       */
 /* ------------------------------------------------------------------ */
 
-void sim_init(rtl8821cu_sim *s, const uint8_t mac[6], uint8_t rfe, uint8_t cut)
+void sim_init(rtw88_sim *s, const uint8_t mac[6], uint8_t rfe, uint8_t cut)
 {
     uint8_t logical[SIM_EFUSE_LOG];
     unsigned int i;
@@ -151,7 +151,7 @@ void sim_init(rtl8821cu_sim *s, const uint8_t mac[6], uint8_t rfe, uint8_t cut)
     wr32(s, LTECOEX_ACCESS_CTRL, LTECOEX_READY);
 }
 
-void sim_ap_init(rtl8821cu_sim *s, unsigned int channel, const uint8_t bssid[6],
+void sim_ap_init(rtw88_sim *s, unsigned int channel, const uint8_t bssid[6],
                  const char *ssid)
 {
     memset(&s->ap, 0, sizeof(s->ap));
@@ -163,7 +163,7 @@ void sim_ap_init(rtl8821cu_sim *s, unsigned int channel, const uint8_t bssid[6],
     s->ap.next_beacon_us = s->now_us;
 }
 
-unsigned int sim_rf_channel(const rtl8821cu_sim *s)
+unsigned int sim_rf_channel(const rtw88_sim *s)
 {
     return s->rf[0][0x18] & 0xff;
 }
@@ -172,7 +172,7 @@ unsigned int sim_rf_channel(const rtl8821cu_sim *s)
 /*  Firmware                                                           */
 /* ------------------------------------------------------------------ */
 
-static uint8_t *sim_ocp(rtl8821cu_sim *s, uint32_t addr, uint32_t len)
+static uint8_t *sim_ocp(rtw88_sim *s, uint32_t addr, uint32_t len)
 {
     if (addr >= OCPBASE_TXBUF_88XX && addr - OCPBASE_TXBUF_88XX + len <= SIM_TXBUF_SIZE)
         return s->txbuf + (addr - OCPBASE_TXBUF_88XX);
@@ -198,7 +198,7 @@ static uint8_t *sim_ocp(rtl8821cu_sim *s, uint32_t addr, uint32_t len)
 }
 
 /* The DDMA engine: copy, then drop the own bit. */
-static void sim_ddma(rtl8821cu_sim *s)
+static void sim_ddma(rtw88_sim *s)
 {
     uint32_t ctrl = rd32(s, REG_DDMA_CH0CTRL);
     uint32_t src = rd32(s, REG_DDMA_CH0SA);
@@ -221,7 +221,7 @@ static void sim_ddma(rtl8821cu_sim *s)
 
 /* At FW_DW_RDY the boot ROM would checksum and start the image; here the
  * memories are compared against the firmware file's sections. */
-static void sim_check_firmware(rtl8821cu_sim *s)
+static void sim_check_firmware(rtw88_sim *s)
 {
     const struct rtw_fw_hdr *hdr;
     uint32_t dmem_size, imem_size, emem_size;
@@ -254,7 +254,7 @@ static void sim_check_firmware(rtl8821cu_sim *s)
 /*  Register file                                                      */
 /* ------------------------------------------------------------------ */
 
-int sim_reg_read(rtl8821cu_sim *s, uint32_t addr, void *buf, unsigned int len)
+int sim_reg_read(rtw88_sim *s, uint32_t addr, void *buf, unsigned int len)
 {
     uint8_t *out = buf;
     unsigned int i;
@@ -316,7 +316,7 @@ int sim_reg_read(rtl8821cu_sim *s, uint32_t addr, void *buf, unsigned int len)
     return 0;
 }
 
-static void sim_rf_write(rtl8821cu_sim *s, unsigned int path, uint32_t v)
+static void sim_rf_write(rtw88_sim *s, unsigned int path, uint32_t v)
 {
     uint32_t a = (v >> 20) & 0xff;
     uint32_t d = v & 0xfffff;
@@ -326,7 +326,7 @@ static void sim_rf_write(rtl8821cu_sim *s, unsigned int path, uint32_t v)
     wr32(s, (path ? 0x2c00 : 0x2800) + a * 4, d);
 }
 
-int sim_reg_write(rtl8821cu_sim *s, uint32_t addr, const void *buf, unsigned int len)
+int sim_reg_write(rtw88_sim *s, uint32_t addr, const void *buf, unsigned int len)
 {
     const uint8_t *in = buf;
     unsigned int i;
@@ -480,7 +480,7 @@ int sim_reg_write(rtl8821cu_sim *s, uint32_t addr, const void *buf, unsigned int
 /*  The air                                                            */
 /* ------------------------------------------------------------------ */
 
-static void sim_rx_queue(rtl8821cu_sim *s, const uint8_t *frame, unsigned int len,
+static void sim_rx_queue(rtw88_sim *s, const uint8_t *frame, unsigned int len,
                          int rssi_dbm)
 {
     unsigned int need = 24 + 32 + len + 4;
@@ -522,7 +522,7 @@ static void sim_rx_queue(rtl8821cu_sim *s, const uint8_t *frame, unsigned int le
  * from the descriptor's SW_DEFINE in payload byte 6, the status in byte 0
  * (zero = acknowledged).
  */
-static void sim_c2h_tx_report(rtl8821cu_sim *s, uint8_t sn, int acked)
+static void sim_c2h_tx_report(rtw88_sim *s, uint8_t sn, int acked)
 {
     unsigned int len = 2 + 10;
     uint8_t *p;
@@ -544,7 +544,7 @@ static void sim_c2h_tx_report(rtl8821cu_sim *s, uint8_t sn, int acked)
     s->tx_reports++;
 }
 
-static unsigned int sim_put_ies(rtl8821cu_sim *s, uint8_t *p)
+static unsigned int sim_put_ies(rtw88_sim *s, uint8_t *p)
 {
     static const uint8_t rates_2g[] = {0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24};
     static const uint8_t rates_5g[] = {0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
@@ -567,7 +567,7 @@ static unsigned int sim_put_ies(rtl8821cu_sim *s, uint8_t *p)
     return n;
 }
 
-static unsigned int sim_mgmt_header(rtl8821cu_sim *s, uint8_t *f, uint8_t subtype,
+static unsigned int sim_mgmt_header(rtw88_sim *s, uint8_t *f, uint8_t subtype,
                                     const uint8_t *da)
 {
     f[0] = subtype;
@@ -582,7 +582,7 @@ static unsigned int sim_mgmt_header(rtl8821cu_sim *s, uint8_t *f, uint8_t subtyp
     return 24;
 }
 
-static void sim_ap_beacon(rtl8821cu_sim *s, uint8_t subtype, const uint8_t *da)
+static void sim_ap_beacon(rtw88_sim *s, uint8_t subtype, const uint8_t *da)
 {
     uint8_t f[256];
     unsigned int n = sim_mgmt_header(s, f, subtype, da);
@@ -597,12 +597,12 @@ static void sim_ap_beacon(rtl8821cu_sim *s, uint8_t subtype, const uint8_t *da)
     sim_rx_queue(s, f, n, -42);
 }
 
-static int sim_on_ap_channel(const rtl8821cu_sim *s)
+static int sim_on_ap_channel(const rtw88_sim *s)
 {
     return s->ap.present && sim_rf_channel(s) == s->ap.channel;
 }
 
-void sim_advance(rtl8821cu_sim *s, uint64_t us)
+void sim_advance(rtw88_sim *s, uint64_t us)
 {
     static const uint8_t bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
@@ -621,7 +621,7 @@ void sim_advance(rtl8821cu_sim *s, uint64_t us)
 }
 
 /* A management frame left the station: let the AP answer it. */
-static void sim_ap_hear(rtl8821cu_sim *s, const uint8_t *f, unsigned int len)
+static void sim_ap_hear(rtw88_sim *s, const uint8_t *f, unsigned int len)
 {
     uint8_t r[128];
     unsigned int n;
@@ -693,7 +693,7 @@ static uint16_t sim_ip_checksum(const uint8_t *p, unsigned int n)
 /* A data frame from the AP to the station carrying one Ethernet payload;
  * Qos selects the QoS data subtype (with a QoS control field), as a WMM
  * AP sends it. */
-static void sim_ap_send_data(rtl8821cu_sim *s, const uint8_t *da, uint16_t ethertype,
+static void sim_ap_send_data(rtw88_sim *s, const uint8_t *da, uint16_t ethertype,
                              const uint8_t *payload, unsigned int plen, int qos)
 {
     uint8_t f[1600];
@@ -745,7 +745,7 @@ static unsigned int sim_ipv4(uint8_t *ip, const uint8_t *src, const uint8_t *dst
     return total;
 }
 
-static void sim_ap_dhcp(rtl8821cu_sim *s, const uint8_t *sta, const uint8_t *bootp,
+static void sim_ap_dhcp(rtw88_sim *s, const uint8_t *sta, const uint8_t *bootp,
                         unsigned int blen)
 {
     static const uint8_t Bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
@@ -794,7 +794,7 @@ static void sim_ap_dhcp(rtl8821cu_sim *s, const uint8_t *sta, const uint8_t *boo
 }
 
 /* A data frame left the station for the AP. */
-static void sim_ap_hear_data(rtl8821cu_sim *s, const uint8_t *f, unsigned int len)
+static void sim_ap_hear_data(rtw88_sim *s, const uint8_t *f, unsigned int len)
 {
     unsigned int hl = 24;
     const uint8_t *llc, *p;
@@ -855,7 +855,7 @@ static void sim_ap_hear_data(rtl8821cu_sim *s, const uint8_t *f, unsigned int le
     }
 }
 
-int sim_bulk_out(rtl8821cu_sim *s, unsigned int pipe, const uint8_t *buf,
+int sim_bulk_out(rtw88_sim *s, unsigned int pipe, const uint8_t *buf,
                  unsigned int len)
 {
     uint32_t w[12];
@@ -960,7 +960,7 @@ int sim_bulk_out(rtl8821cu_sim *s, unsigned int pipe, const uint8_t *buf,
     return 0;
 }
 
-unsigned int sim_bulk_in(rtl8821cu_sim *s, uint8_t *buf, unsigned int maxlen)
+unsigned int sim_bulk_in(rtw88_sim *s, uint8_t *buf, unsigned int maxlen)
 {
     unsigned int n = 0;
 

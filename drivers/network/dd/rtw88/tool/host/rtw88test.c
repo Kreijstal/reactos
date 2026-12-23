@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
  * Every file the driver links from rtw88/ runs here, through the same
- * rtw88_hw.h calls the miniport makes, against rtl8821cu_sim: probe (efuse
+ * rtw88_hw.h calls the miniport makes, against rtw88_sim: probe (efuse
  * decode, chip version, firmware load into DMEM/IMEM), start (power-on,
  * MAC/BB/RF tables, firmware general info), channel setup on both bands,
  * a scan that hears the model AP's beacons through the receive-descriptor
@@ -22,7 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "rtl8821cu_sim.h"
+#include "rtw88_sim.h"
 #include "rtw88_hw.h"
 
 /* Bit positions the test reads back, spelled out from the hardware docs
@@ -40,7 +40,7 @@
 #define QSEL_TID0           0
 #define QSEL_MGMT           18
 
-static rtl8821cu_sim Sim;
+static rtw88_sim Sim;
 static int Verbose;
 static int Failures;
 static int Checks;

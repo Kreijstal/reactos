@@ -4,7 +4,7 @@
  * PURPOSE:     The RTL8821CU model as a USB device for QEMU (usbredir)
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
- * Serves tool/host/rtl8821cu_sim.c over the usbredir protocol, so a QEMU
+ * Serves tool/host/rtw88_sim.c over the usbredir protocol, so a QEMU
  * guest sees a Realtek 0BDA:C811 high-speed device with the RTL8811CU's
  * interface (one vendor interface, a bulk-in and three bulk-out pipes) and
  * ReactOS's real USB stack carries every request of rtw88.sys: descriptors,
@@ -12,7 +12,7 @@
  * bulk-out, and the bulk-in stream with beacons and management responses
  * from the model's access point.
  *
- *   rtl8821cu_redir PORT FIRMWARE [-v] [-ssid NAME] [-channel N]
+ *   rtw88_redir PORT FIRMWARE [-v] [-ssid NAME] [-channel N]
  *
  * then in QEMU:
  *   -device qemu-xhci -chardev socket,id=rtw,host=127.0.0.1,port=PORT \
@@ -37,12 +37,12 @@
 
 #include <usbredirparser.h>
 
-#include "rtl8821cu_sim.h"
+#include "rtw88_sim.h"
 
 #define EP_BULK_IN      0x84
 #define MAX_PENDING_IN  64
 
-static rtl8821cu_sim Sim;
+static rtw88_sim Sim;
 static struct usbredirparser *Parser;
 static int Fd = -1;
 static int Verbose;

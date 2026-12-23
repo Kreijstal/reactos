@@ -9,7 +9,7 @@
 # transport (usb.c).
 #
 # tool/host/build-and-run.sh runs everything under rtw88/ on the build host
-# against a behavioural model of the chip (tool/host/rtl8821cu_sim.c).
+# against a behavioural model of the chip (tool/host/rtw88_sim.c).
 #
 
 add_definitions(

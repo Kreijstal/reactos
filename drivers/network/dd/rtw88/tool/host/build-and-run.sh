@@ -15,6 +15,6 @@ gcc -std=gnu11 -funsigned-char -O1 -g -Wall -Wno-unused-function \
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sanitize=shift \
     -DRTW88_HOST_TEST -I"$RTW88/rtw88" -I"$HERE" \
     -o "$OUT" \
-    "$HERE/rtw88test.c" "$HERE/rtl8821cu_sim.c" "$RTW88"/rtw88/*.c
+    "$HERE/rtw88test.c" "$HERE/rtw88_sim.c" "$RTW88"/rtw88/*.c
 
 "$OUT" "$FW" "${@:2}"
