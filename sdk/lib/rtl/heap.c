@@ -3846,11 +3846,20 @@ BOOLEAN NTAPI RtlValidateHeap(
         HeapLocked = TRUE;
     }
 
-    /* Either validate whole heap or just one entry */
-    if (!Block)
-        HeapValid = RtlpValidateHeap(Heap, TRUE);
-    else
-        HeapValid = RtlpValidateHeapEntry(Heap, (PHEAP_ENTRY)Block - 1);
+    /* Either validate whole heap or just one entry. The block may be any
+       pointer, the memory of a freed one may be gone. */
+    _SEH2_TRY
+    {
+        if (!Block)
+            HeapValid = RtlpValidateHeap(Heap, TRUE);
+        else
+            HeapValid = RtlpValidateHeapEntry(Heap, (PHEAP_ENTRY)Block - 1);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        HeapValid = FALSE;
+    }
+    _SEH2_END;
 
     /* Unlock if it's lockable */
     if (HeapLocked)
