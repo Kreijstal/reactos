@@ -539,6 +539,7 @@ NtGdiGetTextFaceW(
     NTSTATUS Status;
     SIZE_T fLen;
     INT ret;
+    WCHAR SafeName[RTL_NUMBER_OF_FIELD(TEXTOBJ, TextFace)];
 
     /* FIXME: Handle bAliasName */
 
@@ -554,22 +555,23 @@ NtGdiGetTextFaceW(
 
     TextObj = RealizeFontInit(hFont);
     ASSERT(TextObj != NULL);
-    fLen = wcslen(TextObj->TextFace) + 1;
+    RtlCopyMemory(SafeName, TextObj->TextFace, sizeof(SafeName));
+    TEXTOBJ_UnlockText(TextObj);
+    fLen = wcslen(SafeName) + 1;
 
     if (FaceName != NULL)
     {
         Count = min(Count, fLen);
-        Status = MmCopyToCaller(FaceName, TextObj->TextFace, Count * sizeof(WCHAR));
+
+        /* Terminate it if only a part of the font name is copied */
+        if (Count > 0)
+            SafeName[Count - 1] = UNICODE_NULL;
+
+        Status = MmCopyToCaller(FaceName, SafeName, Count * sizeof(WCHAR));
         if (!NT_SUCCESS(Status))
         {
-            TEXTOBJ_UnlockText(TextObj);
             SetLastNtError(Status);
             return 0;
-        }
-        /* Terminate if we copied only part of the font name */
-        if (Count > 0 && Count < fLen)
-        {
-            FaceName[Count - 1] = '\0';
         }
         ret = Count;
     }
@@ -578,7 +580,6 @@ NtGdiGetTextFaceW(
         ret = fLen;
     }
 
-    TEXTOBJ_UnlockText(TextObj);
     return ret;
 }
 
