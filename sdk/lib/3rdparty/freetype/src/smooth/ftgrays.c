@@ -596,6 +596,13 @@ typedef ptrdiff_t  FT_PtrDist;
   }
 
 
+#ifdef __REACTOS__
+  /* `long' has only 32 bits on Windows: the products with `ONE_PIXEL' in */
+  /* `gray_render_line' overflow if a line is longer than 32768 pixels.   */
+  /* Longer lines than this are bisected.                                 */
+#define MAX_LINE  ( 4096L * ONE_PIXEL )
+#endif
+
 #ifndef FT_LONG64
 
   /**************************************************************************
@@ -732,6 +739,15 @@ typedef ptrdiff_t  FT_PtrDist;
 
     dx = to_x - ras.x;
     dy = to_y - ras.y;
+
+#ifdef __REACTOS__
+    if ( dx != 0 && FT_ABS( dx ) + FT_ABS( dy ) > MAX_LINE )
+    {
+      gray_render_line( RAS_VAR_ ras.x + dx / 2, ras.y + dy / 2 );
+      gray_render_line( RAS_VAR_ to_x, to_y );
+      return;
+    }
+#endif
 
     /* vertical line - avoid calling gray_render_scanline */
     if ( dx == 0 )
@@ -904,6 +920,17 @@ typedef ptrdiff_t  FT_PtrDist;
     }
     else                                  /* any other line */
     {
+#ifdef __REACTOS__
+      /* If `prod' overflows, the loop below may never find the end. */
+      if ( FT_ABS( dx ) + FT_ABS( dy ) > MAX_LINE )
+      {
+        gray_render_line( RAS_VAR_ ras.x + dx / 2, ras.y + dy / 2 );
+        gray_render_line( RAS_VAR_ to_x, to_y );
+        return;
+      }
+
+      {
+#endif
       TPos  prod = dx * (TPos)fy1 - dy * (TPos)fx1;
       FT_UDIVPREP( ex1 != ex2, dx );
       FT_UDIVPREP( ey1 != ey2, dy );
@@ -965,6 +992,9 @@ typedef ptrdiff_t  FT_PtrDist;
 
         gray_set_cell( RAS_VAR_ ex1, ey1 );
       } while ( ex1 != ex2 || ey1 != ey2 );
+#ifdef __REACTOS__
+      }
+#endif
     }
 
     fx2 = FRACT( to_x );
