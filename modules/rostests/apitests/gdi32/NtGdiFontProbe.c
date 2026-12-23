@@ -203,6 +203,26 @@ static void Test_CharWidth_Wrap(void)
     ok(cWrong == 0, "%u ABC widths are wrong\n", cWrong);
 }
 
+/* A glyph that does not exist ends the measuring. The rest may not be some old memory. */
+static void Test_GetTextExtent_BadGlyph(void)
+{
+    WORD Indices[300];
+    INT Widths[_countof(Indices)], i;
+    SIZE size;
+    UINT cWrong = 0;
+
+    for (i = 0; i < _countof(Indices); ++i)
+        Indices[i] = (i < 2) ? 40 : 0xFFFE;
+    FillMemory(Widths, sizeof(Widths), 0xCD);
+    size.cx = 0;
+    if (NtGdiGetTextExtentExW(s_hdc, (PCWCH)Indices, _countof(Indices), 0, NULL, (PULONG)Widths, &size, GTEF_INDICES))
+    {
+        for (i = 0; i < _countof(Widths); ++i)
+            cWrong += (Widths[i] <= 0 || Widths[i] > size.cx);
+    }
+    ok(cWrong == 0, "%u widths are wrong\n", cWrong);
+}
+
 static volatile LONG s_bStop;
 
 static DWORD WINAPI ProtectThread(LPVOID lpParameter)
@@ -319,6 +339,7 @@ START_TEST(NtGdiFontProbe)
         Test_InvalidFont_Face,
         Test_InvalidFont_Realization, /* 11 */
         Test_InvalidFont_Ranges,
+        Test_GetTextExtent_BadGlyph,
     };
     HFONT hFont;
     HGDIOBJ hFontOld;

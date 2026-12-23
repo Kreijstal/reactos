@@ -5366,6 +5366,14 @@ TextIntGetTextExtentPoint(
 
         previous = glyph_index;
     }
+
+    /* Nothing in the array may stay uninitialized if a glyph could not be loaded */
+    if (NULL != Dx)
+    {
+        for (; i < Count; ++i)
+            Dx[i] = (TotalWidth64 + 32) >> 6;
+    }
+
     ASSERT(FontGDI->Magic == FONTGDI_MAGIC);
     ascender = FontGDI->tmAscent; /* Units above baseline */
     descender = FontGDI->tmDescent; /* Units below baseline */
