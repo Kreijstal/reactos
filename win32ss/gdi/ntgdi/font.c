@@ -1021,6 +1021,7 @@ NtGdiGetOutlineTextMetricsInternalW(
   HFONT hFont = 0;
   ULONG Size;
   OUTLINETEXTMETRICW *potm;
+  TEXTWIDTHSCALE Scale;
   NTSTATUS Status = STATUS_SUCCESS;
 
   dc = DC_LockDc(hDC);
@@ -1032,6 +1033,8 @@ NtGdiGetOutlineTextMetricsInternalW(
   pdcattr = dc->pdcattr;
   hFont = pdcattr->hlfntNew;
   TextObj = RealizeFontInit(hFont);
+  if (TextObj)
+     IntGetTextWidthScale(dc, ObjToGDI(TextObj->Font, FONT), &Scale);
   DC_UnlockDc(dc);
   if (!TextObj)
   {
@@ -1061,6 +1064,13 @@ NtGdiGetOutlineTextMetricsInternalW(
   }
   RtlZeroMemory(potm, Size);
   IntGetOutlineTextMetrics(FontGDI, Size, potm, FALSE);
+  IntScaleTextMetricWidths(&potm->otmTextMetrics, &Scale);
+  potm->otmrcFontBox.left = IntScaleTextWidth(potm->otmrcFontBox.left, &Scale);
+  potm->otmrcFontBox.right = IntScaleTextWidth(potm->otmrcFontBox.right, &Scale);
+  potm->otmptSubscriptSize.x = IntScaleTextWidth(potm->otmptSubscriptSize.x, &Scale);
+  potm->otmptSubscriptOffset.x = IntScaleTextWidth(potm->otmptSubscriptOffset.x, &Scale);
+  potm->otmptSuperscriptSize.x = IntScaleTextWidth(potm->otmptSuperscriptSize.x, &Scale);
+  potm->otmptSuperscriptOffset.x = IntScaleTextWidth(potm->otmptSuperscriptOffset.x, &Scale);
 
   _SEH2_TRY
   {

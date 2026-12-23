@@ -60,13 +60,14 @@ static void Test_UpdateCP_Position(void)
     HGDIOBJ hFontOld = SelectObject(s_hdc, hFont);
     POINT pt;
     SIZE size;
-    UINT i, cch, Scale;
+    UINT i, j, cch, Scale;
 
-    for (Scale = 1; Scale <= 2; ++Scale)
+    for (j = 0; j < 3; ++j)
     {
+        Scale = (j == 0) ? 1 : 2;
         if (Scale == 2)
         {
-            SetGraphicsMode(s_hdc, GM_ADVANCED);
+            SetGraphicsMode(s_hdc, (j == 1) ? GM_ADVANCED : GM_COMPATIBLE);
             SetMapMode(s_hdc, MM_ANISOTROPIC);
             SetWindowExtEx(s_hdc, 1, 1, NULL);
             SetViewportExtEx(s_hdc, 2, 2, NULL);
@@ -575,6 +576,112 @@ static void Test_RotatedDx(void)
     DeleteObject(hFont);
 }
 
+/* In GM_COMPATIBLE the size of the text follows the scale of the vertical axis, and it is always upright */
+static void Test_MapMode(void)
+{
+    static const struct { INT WindowX, WindowY, ViewportX, ViewportY; } s_Modes[] =
+    {
+        { 1, 1, 2, 2 },
+        { 2, 2, 1, 1 },
+        { 1, 1, 1, 2 },
+        { 1, 1, 2, 1 },
+        { 1, 1, 2, -2 },
+        { 1, 1, -1, 1 },
+        { 100, 100, 150, 250 },
+    };
+    static const LONG s_Heights[] = { 24, 60 };
+    static const WCHAR s_Text[] = L"HxH";
+    static const INT s_Dx[] = { 30, 20, 10 };
+    HFONT hFont;
+    HGDIOBJ hFontOld;
+    TEXTMETRICW tm, tmScaled;
+    RECT rc, rcScaled;
+    SIZE size, sizeScaled;
+    POINT pt;
+    INT Width, WidthScaled, Extents[3];
+    ABC abc, abcScaled;
+    double ScaleX, ScaleY, Ratio;
+    UINT i, j;
+
+    for (j = 0; j < _countof(s_Heights); ++j)
+    {
+        hFont = MakeFont(s_Heights[j], ANTIALIASED_QUALITY, 0, FALSE);
+        hFontOld = SelectObject(s_hdc, hFont);
+        SetTextAlign(s_hdc, TA_BASELINE);
+        Clear();
+        ok(TextOutW(s_hdc, 20, 200, s_Text, 3), "TextOutW failed\n");
+        GetBox(&rc);
+        GetTextExtentPoint32W(s_hdc, s_Text, 3, &size);
+        GetTextMetricsW(s_hdc, &tm);
+        GetCharWidth32W(s_hdc, L'H', L'H', &Width);
+        GetCharABCWidthsW(s_hdc, L'H', L'H', &abc);
+
+        for (i = 0; i < _countof(s_Modes); ++i)
+        {
+            SetMapMode(s_hdc, MM_ANISOTROPIC);
+            SetWindowExtEx(s_hdc, s_Modes[i].WindowX, s_Modes[i].WindowY, NULL);
+            SetViewportExtEx(s_hdc, s_Modes[i].ViewportX, s_Modes[i].ViewportY, NULL);
+            ScaleX = abs(s_Modes[i].ViewportX) / (double)s_Modes[i].WindowX;
+            ScaleY = abs(s_Modes[i].ViewportY) / (double)s_Modes[i].WindowY;
+            Ratio = ScaleY / ScaleX;
+
+            /* What is measured is in logical units */
+            GetTextExtentPoint32W(s_hdc, s_Text, 3, &sizeScaled);
+            ok(abs((INT)(size.cx * Ratio + 0.5) - sizeScaled.cx) <= 1 && sizeScaled.cy == size.cy,
+               "%u,%u: Size is %ld,%ld, unscaled %ld,%ld\n", j, i, sizeScaled.cx, sizeScaled.cy, size.cx, size.cy);
+            GetTextExtentExPointW(s_hdc, s_Text, 3, 0, NULL, Extents, &sizeScaled);
+            ok_int(Extents[2], sizeScaled.cx);
+            GetTextMetricsW(s_hdc, &tmScaled);
+            ok_long(tmScaled.tmHeight, tm.tmHeight);
+            ok(abs((INT)(tm.tmAveCharWidth * Ratio + 0.5) - tmScaled.tmAveCharWidth) <= 1,
+               "%u,%u: Average width is %ld, unscaled %ld\n", j, i, tmScaled.tmAveCharWidth, tm.tmAveCharWidth);
+            GetCharWidth32W(s_hdc, L'H', L'H', &WidthScaled);
+            ok(abs((INT)(Width * Ratio + 0.5) - WidthScaled) <= 1,
+               "%u,%u: Width is %d, unscaled %d\n", j, i, WidthScaled, Width);
+            GetCharABCWidthsW(s_hdc, L'H', L'H', &abcScaled);
+            ok(abs((INT)(abc.abcB * Ratio + 0.5) - (INT)abcScaled.abcB) <= 1,
+               "%u,%u: B width is %u, unscaled %u\n", j, i, abcScaled.abcB, abc.abcB);
+
+            /* What is drawn is in pixels */
+            pt.x = 20;
+            pt.y = 200;
+            DPtoLP(s_hdc, &pt, 1);
+            SetTextAlign(s_hdc, TA_BASELINE | TA_UPDATECP);
+            MoveToEx(s_hdc, pt.x, pt.y, NULL);
+            LPtoDP(s_hdc, &pt, 1);
+            Clear();
+            ok(TextOutW(s_hdc, 0, 0, s_Text, 3), "TextOutW failed\n");
+            GetBox(&rcScaled);
+            ok(abs((INT)((rc.bottom - rc.top) * ScaleY + 0.5) - (rcScaled.bottom - rcScaled.top)) <= 2 &&
+               abs((INT)((rc.right - rc.left) * ScaleY + 0.5) - (rcScaled.right - rcScaled.left)) <= 4,
+               "%u,%u: Box is %ld,%ld-%ld,%ld, unscaled %ld,%ld-%ld,%ld\n", j, i,
+               rcScaled.left, rcScaled.top, rcScaled.right, rcScaled.bottom, rc.left, rc.top, rc.right, rc.bottom);
+            ok(abs(rcScaled.bottom - pt.y) <= 1, "%u,%u: The bottom is %ld, not at the baseline %ld\n", j, i, rcScaled.bottom, pt.y);
+
+            /* The position moves by the width */
+            GetCurrentPositionEx(s_hdc, &pt);
+            LPtoDP(s_hdc, &pt, 1);
+            ok(abs(pt.x - 20 - (INT)(size.cx * ScaleY + 0.5)) <= 3,
+               "%u,%u: Position is %ld, unscaled width %ld\n", j, i, pt.x, size.cx);
+
+            /* Distances are scaled like the horizontal axis */
+            pt.x = 20;
+            pt.y = 200;
+            DPtoLP(s_hdc, &pt, 1);
+            MoveToEx(s_hdc, pt.x, pt.y, NULL);
+            ok(ExtTextOutW(s_hdc, 0, 0, 0, NULL, s_Text, 3, s_Dx), "ExtTextOutW failed\n");
+            GetCurrentPositionEx(s_hdc, &pt);
+            LPtoDP(s_hdc, &pt, 1);
+            ok(abs(pt.x - 20 - (INT)(60 * ScaleX + 0.5)) <= 3, "%u,%u: Position with distances is %ld\n", j, i, pt.x);
+            SetTextAlign(s_hdc, TA_BASELINE);
+            SetMapMode(s_hdc, MM_TEXT);
+        }
+        SetTextAlign(s_hdc, 0);
+        SelectObject(s_hdc, hFontOld);
+        DeleteObject(hFont);
+    }
+}
+
 /* The distance for the kerning follows the direction of the text too */
 static void Test_RotatedKerning(void)
 {
@@ -639,6 +746,7 @@ START_TEST(ExtTextOut)
     Test_SmallRotated();
     Test_RotatedKerning();
     Test_RotatedDx();
+    Test_MapMode();
     Test_UpdateCP_Position();
         Test_UpdateCP_AfterSpace();
         Test_UpdateCP_Rotated();

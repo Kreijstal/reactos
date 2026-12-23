@@ -142,6 +142,17 @@ TextIntUpdateSize(
 BOOL FASTCALL ftGdiGetRasterizerCaps(LPRASTERIZER_STATUS);
 BOOL FASTCALL TextIntGetTextExtentPoint(PDC, PTEXTOBJ, PCWCH, INT, ULONG, PINT, PINT, PSIZE, FLONG);
 BOOL FASTCALL ftGdiGetTextMetricsW(HDC,PTMW_INTERNAL);
+
+/* Factor for the widths of a font, see IntGetTextWidthScale */
+typedef struct _TEXTWIDTHSCALE
+{
+    LONG Mul;
+    LONG Div;
+} TEXTWIDTHSCALE, *PTEXTWIDTHSCALE;
+
+VOID FASTCALL IntGetTextWidthScale(_In_ PDC dc, _In_ PFONTGDI FontGDI, _Out_ PTEXTWIDTHSCALE pScale);
+LONG FASTCALL IntScaleTextWidth(_In_ LONG Width, _In_ const TEXTWIDTHSCALE *pScale);
+VOID FASTCALL IntScaleTextMetricWidths(_Inout_ PTEXTMETRICW ptm, _In_ const TEXTWIDTHSCALE *pScale);
 DWORD FASTCALL IntGetFontLanguageInfo(PDC);
 INT FASTCALL ftGdiGetTextCharsetInfo(PDC,PFONTSIGNATURE,DWORD);
 DWORD FASTCALL ftGetFontUnicodeRanges(PFONTGDI, PGLYPHSET);
