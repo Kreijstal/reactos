@@ -2,7 +2,8 @@
 ;
 ; Binds the intelfb video port miniport (native mode setting, 2D acceleration,
 ; generic framebuf.dll display driver) to the Gen8 GPUs of Broadwell CPUs, such
-; as the HD Graphics 5500 (8086:1616).
+; as the HD Graphics 5500 (8086:1616), and to the Iris Xe of Raptor Lake-P, where
+; it adds 3D to the screen that the firmware set up.
 
 [Version]
 Signature="$Windows NT$"
@@ -39,6 +40,7 @@ IntelFb.Display_CopyFiles=11
 %IntelFb.Desc162B%=IntelFb_Install,PCI\VEN_8086&DEV_162B
 %IntelFb.Desc162D%=IntelFb_Install,PCI\VEN_8086&DEV_162D
 %IntelFb.Desc162E%=IntelFb_Install,PCI\VEN_8086&DEV_162E
+%IntelFb.DescA7A0%=IntelFb_Install,PCI\VEN_8086&DEV_A7A0
 
 [Intel.NTamd64]
 %IntelFb.Desc1602%=IntelFb_Install,PCI\VEN_8086&DEV_1602
@@ -59,6 +61,7 @@ IntelFb.Display_CopyFiles=11
 %IntelFb.Desc162B%=IntelFb_Install,PCI\VEN_8086&DEV_162B
 %IntelFb.Desc162D%=IntelFb_Install,PCI\VEN_8086&DEV_162D
 %IntelFb.Desc162E%=IntelFb_Install,PCI\VEN_8086&DEV_162E
+%IntelFb.DescA7A0%=IntelFb_Install,PCI\VEN_8086&DEV_A7A0
 
 [IntelFb_Install]
 CopyFiles=IntelFb.Miniport_CopyFiles,IntelFb.Display_CopyFiles
@@ -111,6 +114,7 @@ IntelFb.Desc162A="Intel(R) Iris Pro Graphics P6300 (Broadwell)"
 IntelFb.Desc162B="Intel(R) Iris Graphics 6100 (Broadwell)"
 IntelFb.Desc162D="Intel(R) HD Graphics (Broadwell)"
 IntelFb.Desc162E="Intel(R) HD Graphics (Broadwell)"
+IntelFb.DescA7A0="Intel(R) Iris(R) Xe Graphics (Raptor Lake-P)"
 IntelFb.ServiceDesc="ReactOS Intel HD Graphics Miniport"
 REG_MULTI_SZ=0x00010000
 REG_DWORD=0x00010001
