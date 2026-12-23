@@ -11,6 +11,34 @@
 #include "rtw_compat.h"
 
 /* ---------------------------------------------------------------------
+ * printk
+ * --------------------------------------------------------------------- */
+
+void print_hex_dump(const char *level, const char *prefix, int prefix_type,
+                    int rowsize, int groupsize, const void *buf, size_t len,
+                    bool ascii)
+{
+    const unsigned char *p = buf;
+    size_t i, j;
+
+    for (i = 0; i < len; i += 16)
+    {
+        char line[16 * 3 + 1];
+
+        for (j = 0; j < 16 && i + j < len; j++)
+        {
+            static const char hex[] = "0123456789abcdef";
+
+            line[j * 3] = hex[p[i + j] >> 4];
+            line[j * 3 + 1] = hex[p[i + j] & 15];
+            line[j * 3 + 2] = ' ';
+        }
+        line[j * 3] = 0;
+        RtwDbgPrint("%s%s%08x: %s\n", level, prefix, (unsigned int)i, line);
+    }
+}
+
+/* ---------------------------------------------------------------------
  * sk_buff
  * --------------------------------------------------------------------- */
 
