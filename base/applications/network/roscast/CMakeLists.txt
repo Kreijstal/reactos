@@ -13,6 +13,10 @@ if(MIRACAST)
     target_sources(roscast PRIVATE wfd.c rtsp.c mux.c h264.c audio.c demux.c receiver.c discovery.c
         mdns.c direct.c hdcp.c)
     target_compile_definitions(roscast PRIVATE CAST_WFD)
+    if(MSVC AND ARCH STREQUAL "i386" AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        # minih264 uses SSE2 intrinsics with _MSC_VER. MSVC allows them by default.
+        set_source_files_properties(h264.c PROPERTIES COMPILE_OPTIONS "-msse2")
+    endif()
     target_include_directories(roscast SYSTEM PRIVATE "${REACTOS_SOURCE_DIR}/sdk/lib/3rdparty/minih264")
     add_importlibs(roscast ws2_32 rpcrt4 iphlpapi ole32 winmm)
 endif()
