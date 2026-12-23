@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * Host test of idrm_core.c with a GPU that walks the page tables:
  * cc -std=c11 -g -fsanitize=address,undefined -DIDRM_HOST_TEST -Wall -Wextra \
- *    idrm_core.c test_idrm.c -o test_idrm && ./test_idrm
+ *    idrm_core.c idrm_lrc.c test_idrm.c -o test_idrm && ./test_idrm
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "idrm_core.h"
+#include "idrm_lrc.h"
 
 #define PAGE 4096ull
 #define HIGH 0xffff800000000000ull
@@ -518,13 +519,53 @@ static void TestRandom(unsigned Seed, int Failing)
     Stop();
 }
 
+static IDRM_U32 Digest(const IDRM_U32 *Data, IDRM_U32 Count)
+{ IDRM_U32 h = 2166136261u; while (Count--) h = (h ^ *Data++) * 16777619u; return h; }
+
+/* The digests are of output that was compared with what the code of Linux 6.x
+ * (the files named in idrm_lrc.c) makes of the same input, dword by dword */
+static void TestImages(void)
+{
+    static const IDRM_U32 Want[4][5] = {
+        {0x332a6678, 0x5364bde8, 0xb9dcf8e9, 0x10ebc797, 0x6059498f},
+        {0xbb9053fe, 0xd6be5bec, 0xc4523906, 0x811c9dc5, 0},
+        {0x55ef3c5e, 0xab8f2bf2, 0x14a108b9, 0xa77eda76, 0},
+        {0x6c014f2b, 0x39e9a4a2, 0x64313037, 0x6155074e, 0}};
+    static IDRM_U32 M[IDRM_LRC_MAX_PAGES * IDRM_LRC_PAGE];
+    IDRM_U32 i, n, Tail, Got[5];
+
+    for (i = 0; i < 4; ++i)
+    {
+        const IDRM_LRC_ENGINE E = {i & 2 ? 12 : 8, i & 1, 0, 0x77040, 0xabc000};
+
+        memset(M, 0, sizeof(M));
+        IdrmLrcBuild(&E, M, 0x123000, 0x55000, 16384, 0x7654321000ull, 1, 0x99000, i ? 0 : 128);
+        Got[0] = Digest(M, IdrmLrcPages(&E) * IDRM_LRC_PAGE);
+        for (n = 0; n < sizeof(M) / 4; ++n) M[n] = n * 2654435761u;
+        IdrmLrcBuild(&E, M, 0x123000, 0x55000, 16384, 0x7654321000ull, 0, 0x99000, i ? 0 : 128);
+        Got[1] = Digest(M, IdrmLrcPages(&E) * IDRM_LRC_PAGE);
+        n = IdrmLrcRequest(&E, M, 0x7fff12345000ull, 0xcafe, &Tail);
+        CHECK(n <= IDRM_LRC_REQUEST && !(Tail & 1) && !(n & 1) && n > Tail);
+        Got[2] = Digest(M, n);
+        n = IdrmLrcContextWa(&E, M);
+        CHECK(n <= IDRM_LRC_CONTEXT_WA && !(n & 1));
+        Got[3] = Digest(M, n);
+        Got[4] = i ? 0 : Digest(M, IdrmLrcIndirect8(&E, M) / 4);
+        for (n = 0; n < 5; ++n)
+        {
+            CHECK(Got[n] == Want[i][n]);
+            if (Got[n] != Want[i][n]) printf("image %u part %u: 0x%08x\n", i, n, Got[n]);
+        }
+    }
+}
+
 int main(void)
 {
     unsigned i;
 
     setvbuf(stdout, NULL, _IONBF, 0);
     TestExec(0); TestExec(0xfffffffd); TestExec(0x7ffffffe);
-    TestEngines(); TestHang(1); TestHang(0); TestRefusals(); TestQuestions();
+    TestEngines(); TestHang(1); TestHang(0); TestRefusals(); TestQuestions(); TestImages();
     for (i = 1; i <= 24; ++i) TestRandom(i, i & 1);
     printf("%d checks, %d failures\n", Checks, Failures);
     return Failures != 0;
