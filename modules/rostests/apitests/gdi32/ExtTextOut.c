@@ -462,6 +462,51 @@ static void Test_Surrogates(void)
     DeleteObject(hFont);
 }
 
+/* The kerning of the font is not used when the distances are given */
+static void Test_KerningWithDx(void)
+{
+    static const PCSTR s_Fonts[] = { "Tahoma", "Arial", "Times New Roman", "Verdana", "Trebuchet MS", "Courier New", "DejaVu Sans" };
+    static const PCWSTR s_Pairs[] = { L"AV", L"To", L"AT", L"VA", L"LT", L"Yo", L"P.", L"WA", L"Ta" };
+    static const INT s_Dx[] = { 70, 70 };
+    HFONT hFont;
+    HGDIOBJ hFontOld;
+    SIZE size, size0, size1;
+    UINT i, j, cTested = 0;
+
+    for (i = 0; i < _countof(s_Fonts); ++i)
+    {
+        hFont = CreateFontA(-60, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, OUT_TT_ONLY_PRECIS, 0, 0, 0, s_Fonts[i]);
+        hFontOld = SelectObject(s_hdc, hFont);
+        for (j = 0; j < _countof(s_Pairs); ++j)
+        {
+            GetTextExtentPoint32W(s_hdc, &s_Pairs[j][0], 1, &size0);
+            GetTextExtentPoint32W(s_hdc, &s_Pairs[j][1], 1, &size1);
+            GetTextExtentPoint32W(s_hdc, s_Pairs[j], 2, &size);
+            if (abs(size.cx - size0.cx - size1.cx) < 2)
+                continue; /* no kerning */
+
+            ++cTested;
+            Clear();
+            SetTextAlign(s_hdc, 0);
+            ok(ExtTextOutW(s_hdc, 60, 60, 0, NULL, s_Pairs[j], 2, s_Dx), "ExtTextOutW failed\n");
+            Save();
+            ok(CountDrawn(s_pBits) > 20, "%s: Nothing was drawn\n", s_Fonts[i]);
+
+            Clear();
+            SetTextAlign(s_hdc, TA_RIGHT);
+            ok(ExtTextOutW(s_hdc, 200, 60, 0, NULL, s_Pairs[j], 2, s_Dx), "ExtTextOutW failed\n");
+            GdiFlush();
+            ok(memcmp(s_pBits, s_Saved, sizeof(s_Saved)) == 0, "%s: '%S' with kerning %ld is at another place\n",
+               s_Fonts[i], s_Pairs[j], size.cx - size0.cx - size1.cx);
+        }
+        SelectObject(s_hdc, hFontOld);
+        DeleteObject(hFont);
+    }
+    if (!cTested)
+        skip("No font with kerning found\n");
+    SetTextAlign(s_hdc, 0);
+}
+
 START_TEST(ExtTextOut)
 {
     BITMAPINFO bmi;
@@ -491,6 +536,7 @@ START_TEST(ExtTextOut)
         hbmOld = SelectObject(s_hdc, hbm);
         SetBkMode(s_hdc, TRANSPARENT);
         Test_Surrogates();
+    Test_KerningWithDx();
     Test_UpdateCP_Position();
         Test_UpdateCP_AfterSpace();
         Test_UpdateCP_Rotated();
