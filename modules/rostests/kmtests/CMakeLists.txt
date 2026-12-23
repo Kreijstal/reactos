@@ -334,6 +334,7 @@ list(APPEND KMTEST_SOURCE
     ntos_po/PoBattery_user.c
     ntos_po/PoIdle_user.c
     ntos_po/PoIrp_user.c
+    ntos_po/PoShutdownPnp_user.c
     tcpip/TcpIp_user.c
     ${COMMON_SOURCE}
 

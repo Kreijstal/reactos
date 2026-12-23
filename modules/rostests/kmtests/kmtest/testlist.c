@@ -70,6 +70,7 @@ KMT_TESTFUNC Test_NtSystemDebugControl;
 KMT_TESTFUNC Test_PoBattery;
 KMT_TESTFUNC Test_PoIdle;
 KMT_TESTFUNC Test_PoIrp;
+KMT_TESTFUNC Test_PoShutdownPnp;
 KMT_TESTFUNC Test_RtlAvlTree;
 KMT_TESTFUNC Test_RtlCaptureContext;
 KMT_TESTFUNC Test_RtlCriticalSection;
@@ -155,6 +156,7 @@ const KMT_TEST TestList[] =
     { "PoBattery",                    Test_PoBattery },
     { "PoIdle",                       Test_PoIdle },
     { "PoIrp",                        Test_PoIrp },
+    { "PoShutdownPnp",                Test_PoShutdownPnp },
     { "RtlAvlTree",                   Test_RtlAvlTree },
     { "RtlCriticalSection",           Test_RtlCriticalSection },
     { "RtlException",                 Test_RtlException },
