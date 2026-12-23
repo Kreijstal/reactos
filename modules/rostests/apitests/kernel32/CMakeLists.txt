@@ -38,6 +38,7 @@ list(APPEND SOURCE
     GetOverlappedResultEx.c
     GetSystemWow64Directory.c
     GetVolumeInformation.c
+    HeapValidate.c
     ILOnlyImage.c
     InitOnce.c
     interlck.c

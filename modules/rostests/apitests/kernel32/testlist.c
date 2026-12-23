@@ -40,6 +40,7 @@ extern void func_GetModuleFileName(void);
 extern void func_GetOverlappedResultEx(void);
 extern void func_GetSystemWow64Directory(void);
 extern void func_GetVolumeInformation(void);
+extern void func_HeapValidate(void);
 extern void func_ILOnlyImage(void);
 extern void func_InitOnce(void);
 extern void func_interlck(void);
@@ -129,6 +130,7 @@ const struct test winetest_testlist[] =
     { "GetOverlappedResultEx",       func_GetOverlappedResultEx },
     { "GetSystemWow64Directory",     func_GetSystemWow64Directory },
     { "GetVolumeInformation",        func_GetVolumeInformation },
+    { "HeapValidate",                func_HeapValidate },
     { "ILOnlyImage",                 func_ILOnlyImage },
     { "InitOnce",                    func_InitOnce },
     { "interlck",                    func_interlck },
