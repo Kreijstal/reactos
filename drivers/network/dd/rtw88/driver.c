@@ -1,11 +1,12 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
  * PURPOSE:     NDIS 6.20 DriverEntry and miniport registration
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
- * PnP binds this miniport to the RTL8811CU/RTL8821CU USB IDs listed in
- * netrtw88.inf (the rtw8821cu.c table of Linux rtw88).  ndis.sys is the
+ * PnP binds this miniport to the RTL8811CU/RTL8821CU and RTL8814AU USB IDs
+ * listed in netrtw88.inf (the rtw8821cu.c and rtw8814au.c tables of Linux
+ * rtw88).  ndis.sys is the
  * function driver above the USB hub's PDO; usb.c talks to the device by
  * sending URBs down that stack.
  */
@@ -26,7 +27,7 @@ DriverEntry(
     NDIS_MINIPORT_DRIVER_CHARACTERISTICS MiniportChars;
     NDIS_STATUS Status;
 
-    DPRINT1("rtw88: DriverEntry, NDIS 6.%u miniport for RTL8821CU/RTL8811CU\n",
+    DPRINT1("rtw88: DriverEntry, NDIS 6.%u miniport for RTL8821CU/RTL8811CU/RTL8814AU\n",
             NDIS_MINIPORT_MINOR_VERSION);
 
     NdisZeroMemory(&MiniportChars, sizeof(MiniportChars));

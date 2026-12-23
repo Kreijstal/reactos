@@ -1,18 +1,20 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
- * PURPOSE:     The RTL8821CU model as a USB device for QEMU (usbredir)
+ * PURPOSE:     The RTL8821CU / RTL8814AU model as a USB device for QEMU
+ *              (usbredir)
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
  * Serves tool/host/rtw88_sim.c over the usbredir protocol, so a QEMU
- * guest sees a Realtek 0BDA:C811 high-speed device with the RTL8811CU's
- * interface (one vendor interface, a bulk-in and three bulk-out pipes) and
- * ReactOS's real USB stack carries every request of rtw88.sys: descriptors,
- * configuration, the vendor register request, the firmware download over
- * bulk-out, and the bulk-in stream with beacons and management responses
- * from the model's access point.
+ * guest sees a high-speed Realtek device -- 0BDA:C811 with the RTL8811CU's
+ * interface (one vendor interface, a bulk-in and three bulk-out pipes), or
+ * with -chip 8814a 0BDA:8813, an RTL8814AU (a bulk-in, three bulk-out and
+ * an interrupt-in pipe) -- and ReactOS's real USB stack carries every
+ * request of rtw88.sys: descriptors, configuration, the vendor register
+ * request, the firmware download over bulk-out, and the bulk-in stream
+ * with beacons and management responses from the model's access point.
  *
- *   rtw88_redir PORT FIRMWARE [-v] [-ssid NAME] [-channel N]
+ *   rtw88_redir PORT FIRMWARE [-chip 8821c|8814a] [-v] [-ssid NAME] [-channel N]
  *
  * then in QEMU:
  *   -device qemu-xhci -chardev socket,id=rtw,host=127.0.0.1,port=PORT \
@@ -39,7 +41,6 @@
 
 #include "rtw88_sim.h"
 
-#define EP_BULK_IN      0x84
 #define MAX_PENDING_IN  64
 
 static rtw88_sim Sim;
@@ -50,7 +51,22 @@ static volatile sig_atomic_t DumpStats;
 static int Configured;
 static uint64_t StartUs;
 
-static const uint8_t BulkOut[3] = { 0x05, 0x06, 0x07 };
+/* The device the guest sees: one of the two below. */
+typedef struct
+{
+    unsigned int Chip;
+    const char *Name;
+    uint16_t ProductId;
+    uint16_t Bcd;
+    uint8_t BulkIn;
+    uint8_t BulkOut[3];
+    uint8_t InterruptIn;        /* 0: none */
+    const uint8_t *Config;
+    int ConfigLength;
+} REDIR_DEVICE;
+
+static const REDIR_DEVICE *Dev;
+#define EP_BULK_IN      (Dev->BulkIn)
 
 static struct
 {
@@ -92,13 +108,13 @@ static void PrintStats(void)
 {
     Log("stats: ctrl rd %lu wr %lu std %lu | bulk out %lu (pipes %u/%u/%u) in %lu (%lu bytes) | "
         "fw ddma %u pages %u running %d ok %d | h2c box %u pkt %u | tx frames %u mgmt %u bad %u | "
-        "rx pkts %u dropped %u | rf ch %u | ap beacons %u probe %u auth %u assoc %u | "
+        "rx pkts %u dropped %u | rf ch %u | iqk %u | ap beacons %u probe %u auth %u assoc %u | "
         "data %u dhcp offer %u ack %u arp %u echo %u | reports %u\n",
         CtrlReads, CtrlWrites, CtrlStd, BulkOuts, Sim.bulk_out[0], Sim.bulk_out[1],
         Sim.bulk_out[2], BulkIns, BulkInBytes, Sim.ddma_ops, Sim.rsvd_pages,
         Sim.fw_running, Sim.fw_ok, Sim.h2c_box_writes, Sim.h2c_pkts, Sim.tx_frames,
         Sim.tx_mgmt, Sim.tx_bad_desc, Sim.rx_packets, Sim.rx_dropped,
-        sim_rf_channel(&Sim), Sim.ap.beacons_sent, Sim.ap.probe_responses,
+        sim_rf_channel(&Sim), Sim.iqk_shots, Sim.ap.beacons_sent, Sim.ap.probe_responses,
         Sim.ap.auth_responses, Sim.ap.assoc_responses, Sim.ap.data_frames,
         Sim.ap.dhcp_offers, Sim.ap.dhcp_acks, Sim.ap.arp_replies, Sim.ap.echo_replies,
         Sim.tx_reports);
@@ -108,10 +124,10 @@ static void PrintStats(void)
 /*  Descriptors                                                        */
 /* ------------------------------------------------------------------ */
 
-static const uint8_t DeviceDescriptor[18] =
+static uint8_t DeviceDescriptor[18] =
 {
     18, 1, 0x00, 0x02, 0x00, 0x00, 0x00, 64,
-    0xda, 0x0b, 0x11, 0xc8, 0x00, 0x02, 1, 2, 3, 1
+    0xda, 0x0b, 0x00, 0x00, 0x00, 0x00, 1, 2, 3, 1
 };
 
 static const uint8_t QualifierDescriptor[10] =
@@ -119,15 +135,38 @@ static const uint8_t QualifierDescriptor[10] =
     10, 6, 0x00, 0x02, 0x00, 0x00, 0x00, 64, 1, 0
 };
 
-#define CONFIG_TOTAL (9 + 9 + 4 * 7)
-static const uint8_t ConfigDescriptor[CONFIG_TOTAL] =
+#define CONFIG_8821CU (9 + 9 + 4 * 7)
+static const uint8_t Config8821CU[CONFIG_8821CU] =
 {
-    9, 2, CONFIG_TOTAL, 0, 1, 1, 0, 0x80, 250,
+    9, 2, CONFIG_8821CU, 0, 1, 1, 0, 0x80, 250,
     9, 4, 0, 0, 4, 0xff, 0xff, 0xff, 2,
-    7, 5, EP_BULK_IN, 2, 0x00, 0x02, 0,
+    7, 5, 0x84, 2, 0x00, 0x02, 0,
     7, 5, 0x05, 2, 0x00, 0x02, 0,
     7, 5, 0x06, 2, 0x00, 0x02, 0,
     7, 5, 0x07, 2, 0x00, 0x02, 0,
+};
+
+/* The endpoint layout is the model's: rtw88 takes the bulk pipes in
+ * descriptor order whatever their numbers, and never reads the interrupt
+ * pipe (rtw_usb_parse()). */
+#define CONFIG_8814AU (9 + 9 + 5 * 7)
+static const uint8_t Config8814AU[CONFIG_8814AU] =
+{
+    9, 2, CONFIG_8814AU, 0, 1, 1, 0, 0x80, 250,
+    9, 4, 0, 0, 5, 0xff, 0xff, 0xff, 2,
+    7, 5, 0x81, 2, 0x00, 0x02, 0,
+    7, 5, 0x02, 2, 0x00, 0x02, 0,
+    7, 5, 0x03, 2, 0x00, 0x02, 0,
+    7, 5, 0x04, 2, 0x00, 0x02, 0,
+    7, 5, 0x85, 3, 0x40, 0x00, 1,
+};
+
+static const REDIR_DEVICE Devices[] =
+{
+    { RTW88_CHIP_8821C, "RTL8821CU", 0xc811, 0x0200, 0x84, { 0x05, 0x06, 0x07 }, 0,
+      Config8821CU, sizeof(Config8821CU) },
+    { RTW88_CHIP_8814A, "RTL8814AU", 0x8813, 0x0000, 0x81, { 0x02, 0x03, 0x04 }, 0x85,
+      Config8814AU, sizeof(Config8814AU) },
 };
 
 static int StringDescriptor(uint8_t Index, uint8_t *Out, int Max)
@@ -216,8 +255,14 @@ static void SendDevice(void)
     Ep.max_packet_size[16 + (EP_BULK_IN & 0x0f)] = 512;
     for (i = 0; i < 3; i++)
     {
-        Ep.type[BulkOut[i] & 0x0f] = usb_redir_type_bulk;
-        Ep.max_packet_size[BulkOut[i] & 0x0f] = 512;
+        Ep.type[Dev->BulkOut[i] & 0x0f] = usb_redir_type_bulk;
+        Ep.max_packet_size[Dev->BulkOut[i] & 0x0f] = 512;
+    }
+    if (Dev->InterruptIn)
+    {
+        Ep.type[16 + (Dev->InterruptIn & 0x0f)] = usb_redir_type_interrupt;
+        Ep.max_packet_size[16 + (Dev->InterruptIn & 0x0f)] = 64;
+        Ep.interval[16 + (Dev->InterruptIn & 0x0f)] = 1;
     }
     usbredirparser_send_ep_info(Parser, &Ep);
 
@@ -225,10 +270,10 @@ static void SendDevice(void)
     Dc.speed = usb_redir_speed_high;
     Dc.device_class = 0;
     Dc.vendor_id = 0x0bda;
-    Dc.product_id = 0xc811;
-    Dc.device_version_bcd = 0x0200;
+    Dc.product_id = Dev->ProductId;
+    Dc.device_version_bcd = Dev->Bcd;
     usbredirparser_send_device_connect(Parser, &Dc);
-    Log("device 0bda:c811 connected (high speed)\n");
+    Log("device 0bda:%04x (%s) connected (high speed)\n", Dev->ProductId, Dev->Name);
 }
 
 static void OnHello(void *Priv, struct usb_redir_hello_header *Hello)
@@ -363,8 +408,8 @@ static void OnControl(void *Priv, uint64_t Id,
             }
             else if (Type == 2)
             {
-                Src = ConfigDescriptor;
-                Len = sizeof(ConfigDescriptor);
+                Src = Dev->Config;
+                Len = Dev->ConfigLength;
             }
             else if (Type == 6)
             {
@@ -480,7 +525,7 @@ static void OnBulk(void *Priv, uint64_t Id, struct usb_redir_bulk_packet_header 
         int Pipe = -1, i;
 
         for (i = 0; i < 3; i++)
-            if (BulkOut[i] == Hdr->endpoint)
+            if (Dev->BulkOut[i] == Hdr->endpoint)
                 Pipe = i;
         BulkOuts++;
         R.status = usb_redir_success;
@@ -547,13 +592,26 @@ int main(int argc, char **argv)
 
     if (argc < 3)
     {
-        fprintf(stderr, "usage: %s PORT FIRMWARE [-v] [-ssid NAME] [-channel N]\n", argv[0]);
+        fprintf(stderr, "usage: %s PORT FIRMWARE [-chip 8821c|8814a] [-v] [-ssid NAME] "
+                "[-channel N]\n", argv[0]);
         return 2;
     }
+    Dev = &Devices[0];
     for (i = 3; i < argc; i++)
     {
         if (!strcmp(argv[i], "-v"))
             Verbose++;
+        else if (!strcmp(argv[i], "-chip") && i + 1 < argc)
+        {
+            i++;
+            if (!strcmp(argv[i], "8814a"))
+                Dev = &Devices[1];
+            else if (strcmp(argv[i], "8821c"))
+            {
+                fprintf(stderr, "unknown chip %s\n", argv[i]);
+                return 2;
+            }
+        }
         else if (!strcmp(argv[i], "-ssid") && i + 1 < argc)
             Ssid = argv[++i];
         else if (!strcmp(argv[i], "-channel") && i + 1 < argc)
@@ -568,7 +626,11 @@ int main(int argc, char **argv)
     }
 
     StartUs = NowUs();
-    sim_init(&Sim, Mac, 0x00, 1);
+    DeviceDescriptor[10] = (uint8_t)Dev->ProductId;
+    DeviceDescriptor[11] = (uint8_t)(Dev->ProductId >> 8);
+    DeviceDescriptor[12] = (uint8_t)Dev->Bcd;
+    DeviceDescriptor[13] = (uint8_t)(Dev->Bcd >> 8);
+    sim_init(&Sim, Dev->Chip, Mac, Dev->Chip == RTW88_CHIP_8814A ? 0x01 : 0x00, 1);
     Sim.expect_fw = Fw;
     Sim.expect_fw_len = FwLen;
     Sim.verbose = Verbose > 1;
@@ -587,8 +649,8 @@ int main(int argc, char **argv)
         perror("bind/listen");
         return 1;
     }
-    Log("RTL8821CU model listening on 127.0.0.1:%s, AP '%s' on channel %u\n",
-        argv[1], Ssid, Channel);
+    Log("%s model listening on 127.0.0.1:%s, AP '%s' on channel %u\n",
+        Dev->Name, argv[1], Ssid, Channel);
 
     Fd = accept(Listen, NULL, NULL);
     if (Fd < 0)
@@ -616,7 +678,7 @@ int main(int argc, char **argv)
     usbredirparser_caps_set_cap(Caps, usb_redir_cap_ep_info_max_packet_size);
     usbredirparser_caps_set_cap(Caps, usb_redir_cap_64bits_ids);
     usbredirparser_caps_set_cap(Caps, usb_redir_cap_32bits_bulk_length);
-    usbredirparser_init(Parser, "rtl8821cu-model 1.0", Caps, USB_REDIR_CAPS_SIZE,
+    usbredirparser_init(Parser, "rtw88-model 1.1", Caps, USB_REDIR_CAPS_SIZE,
                         usbredirparser_fl_usb_host);
 
     Last = LastStats = NowUs();

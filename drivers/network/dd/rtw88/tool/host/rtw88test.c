@@ -1,20 +1,24 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
  * PURPOSE:     Host test of the rtw88 hardware layer against the chip model
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
  * Every file the driver links from rtw88/ runs here, through the same
- * rtw88_hw.h calls the miniport makes, against rtw88_sim: probe (efuse
- * decode, chip version, firmware load into DMEM/IMEM), start (power-on,
- * MAC/BB/RF tables, firmware general info), channel setup on both bands,
+ * rtw88_hw.h calls the miniport makes, against rtw88_sim, once for each
+ * chip (RTL8821CU, RTL8814AU): probe (efuse decode, chip version, firmware
+ * load into DMEM/IMEM), start (power-on, MAC/BB/RF tables, firmware
+ * general info; on the 8821CU also the startup failures the driver must
+ * survive), channel setup on both bands and every RF path, the 8814A's
+ * own IQK on join,
  * a scan that hears the model AP's beacons through the receive-descriptor
  * parser, an Open System join through the transmit-descriptor builder,
  * the security CAM layout for pairwise and group keys, the data-frame
  * descriptor, aggregated receive with a firmware C2H transmit report in
  * the middle, and power-off.
  *
- * Build and run: tool/host/build-and-run.sh [path/to/rtw8821c_fw.bin]
+ * Build and run: tool/host/build-and-run.sh
+ * By hand:       rtw88test [-v] [-chip 8821c|8814a] FIRMWARE
  */
 
 #include <stdarg.h>
@@ -39,8 +43,11 @@
 #define TXD_SW_DEFINE(w6)   ((w6) & 0xfff)
 #define QSEL_TID0           0
 #define QSEL_MGMT           18
+#define REG_TXPAUSE_ADDR    0x0522
 
 static rtw88_sim Sim;
+static unsigned int Chip = RTW88_CHIP_8821C;
+static unsigned int TxDesc;     /* Rtw88HwTxDescSize() */
 static int Verbose;
 static int Failures;
 static int Checks;
@@ -246,8 +253,8 @@ static int Send(RTW88_HW *Hw, const unsigned char *Frame, unsigned int Length,
     Pipe = Rtw88HwFillTxDesc(Hw, Buf, Frame, Length, Kind, Security, Report, Sn);
     if (Pipe < 0)
         return Pipe;
-    memcpy(Buf + RTW88_TX_DESC_SIZE, Frame, Length);
-    return sim_bulk_out(&Sim, (unsigned int)Pipe, Buf, RTW88_TX_DESC_SIZE + Length) ? -1 : Pipe;
+    memcpy(Buf + TxDesc, Frame, Length);
+    return sim_bulk_out(&Sim, (unsigned int)Pipe, Buf, TxDesc + Length) ? -1 : Pipe;
 }
 
 static unsigned char *LoadFile(const char *Path, size_t *Length)
@@ -298,74 +305,11 @@ static void TestEfuseEncoder(void)
           "block 32 header %02x %02x", Phys[3], Phys[4]);
 }
 
-int main(int argc, char **argv)
+/* The 8821CU's startup H2C path (glue.c's queued general/PHYDM info and
+ * its FIFO check, main.c's MAC wake): every failure the driver must back
+ * out of, then a start that succeeds despite transient ones. */
+static void TestStart8821C(RTW88_HW *Hw)
 {
-    const char *FwPath = "rtw8821c_fw.bin";
-    unsigned char *Fw;
-    size_t FwLen;
-    RTW88_HW *Hw;
-    RTW88_HW_INFO Info;
-    RX_CAPTURE Cap;
-    unsigned char Frame[256], Sn = 0;
-    unsigned int n, i;
-    int Pipe, Cam;
-
-    setvbuf(stdout, NULL, _IONBF, 0);
-
-    for (i = 1; i < (unsigned int)argc; i++)
-    {
-        if (!strcmp(argv[i], "-v"))
-            Verbose = 1;
-        else
-            FwPath = argv[i];
-    }
-
-    Fw = LoadFile(FwPath, &FwLen);
-    if (!Fw)
-    {
-        printf("cannot read firmware %s\n", FwPath);
-        return 2;
-    }
-
-    TestEfuseEncoder();
-
-    /* ---- probe ---------------------------------------------------- */
-    sim_init(&Sim, Mac, 0x00, 1);
-    Sim.verbose = Verbose;
-    Sim.expect_fw = Fw;
-    Sim.expect_fw_len = FwLen;
-    sim_ap_init(&Sim, 6, ApMac, "ReactOS-rtw88");
-
-    Hw = Rtw88HwCreate(&Bus, 3, RTW88_USB_SPEED_HIGH, Fw, (unsigned int)FwLen);
-    CHECK(Hw != NULL, "create");
-    if (!Hw)
-        return 1;
-    Rtw88HwSetTxReportCallback(Hw, OnTxReport, NULL);
-
-    CHECK(Rtw88HwProbe(Hw, &Info) == 0, "probe failed");
-    CHECK(!memcmp(Info.MacAddress, Mac, 6) && Info.MacValid,
-          "efuse MAC %02x:%02x:%02x:%02x:%02x:%02x",
-          Info.MacAddress[0], Info.MacAddress[1], Info.MacAddress[2],
-          Info.MacAddress[3], Info.MacAddress[4], Info.MacAddress[5]);
-    CHECK(Info.CutVersion == 1, "cut %u", Info.CutVersion);
-    CHECK(Info.RfPathNum == 1, "rf paths %u", Info.RfPathNum);
-    CHECK(Info.RfeOption == 0, "rfe %u", Info.RfeOption);
-    CHECK(Info.ChannelPlan == 0x20, "channel plan %02x", Info.ChannelPlan);
-    CHECK(Info.CrystalCap == 0x20, "crystal %02x", Info.CrystalCap);
-    CHECK(!Info.BtCoex, "btcoex %u", Info.BtCoex);
-    CHECK(Info.FwVersion != 0, "firmware version %u.%u.%u", Info.FwVersion,
-          Info.FwSubVersion, Info.FwSubIndex);
-    /* probe powers up, loads the firmware once, powers down */
-    CHECK(Sim.fw_ok, "firmware image check during probe");
-    CHECK(Sim.ddma_ops > 0 && Sim.rsvd_pages > 0, "ddma %u rsvd %u",
-          Sim.ddma_ops, Sim.rsvd_pages);
-    CHECK(Sim.reg[0x0100] == 0xea || !Sim.fw_running,
-          "chip still on after probe: CR %02x", Sim.reg[0x0100]);
-    printf("probe: fw %u.%u.%u h2c %u, %lu reg reads, %lu writes, %u DDMA, %u pages\n",
-           Info.FwVersion, Info.FwSubVersion, Info.FwSubIndex, Info.FwH2cVersion,
-           Sim.reg_reads, Sim.reg_writes, Sim.ddma_ops, Sim.rsvd_pages);
-
-    /* ---- start ---------------------------------------------------- */
     Sim.fw_ok = 0;
     Sim.mac_asleep = Sim.ignore_wake = 1;
     CHECK(Rtw88HwStart(Hw, Mac) != 0, "accepted an inaccessible MAC");
@@ -415,15 +359,124 @@ int main(int argc, char **argv)
           "transient queue or FIFO delay not handled");
     CHECK(!Outstanding && MaxOutstanding == 2 && RfAtDrain == 2,
           "startup did not overlap both commands with RF setup");
+    CHECK(Sim.info_at_rf_enable == 2, "firmware setup missing before RF enable");
+}
+
+int main(int argc, char **argv)
+{
+    const char *FwPath = NULL;
+    unsigned char *Fw;
+    size_t FwLen;
+    RTW88_HW *Hw;
+    RTW88_HW_INFO Info;
+    RX_CAPTURE Cap;
+    unsigned char Frame[256], Sn = 0;
+    unsigned int n, i;
+    int Pipe, Cam;
+
+    setvbuf(stdout, NULL, _IONBF, 0);
+
+    for (i = 1; i < (unsigned int)argc; i++)
+    {
+        if (!strcmp(argv[i], "-v"))
+            Verbose = 1;
+        else if (!strcmp(argv[i], "-chip") && i + 1 < (unsigned int)argc)
+        {
+            i++;
+            if (!strcmp(argv[i], "8814a"))
+                Chip = RTW88_CHIP_8814A;
+            else if (strcmp(argv[i], "8821c"))
+            {
+                printf("unknown chip %s\n", argv[i]);
+                return 2;
+            }
+        }
+        else
+            FwPath = argv[i];
+    }
+    if (!FwPath)
+        FwPath = Chip == RTW88_CHIP_8814A ? "rtw8814a_fw.bin" : "rtw8821c_fw.bin";
+    printf("chip %s, firmware %s\n", Chip == RTW88_CHIP_8814A ? "RTL8814AU" : "RTL8821CU",
+           FwPath);
+
+    Fw = LoadFile(FwPath, &FwLen);
+    if (!Fw)
+    {
+        printf("cannot read firmware %s\n", FwPath);
+        return 2;
+    }
+
+    TestEfuseEncoder();
+
+    /* ---- probe ---------------------------------------------------- */
+    sim_init(&Sim, Chip, Mac, Chip == RTW88_CHIP_8814A ? 0x01 : 0x00, 1);
+    Sim.verbose = Verbose;
+    Sim.expect_fw = Fw;
+    Sim.expect_fw_len = FwLen;
+    sim_ap_init(&Sim, 6, ApMac, "ReactOS-rtw88");
+
+    Hw = Rtw88HwCreate(&Bus, Chip, 3, RTW88_USB_SPEED_HIGH, Fw, (unsigned int)FwLen);
+    CHECK(Hw != NULL, "create");
+    if (!Hw)
+        return 1;
+    TxDesc = Rtw88HwTxDescSize(Hw);
+    CHECK(TxDesc == (Chip == RTW88_CHIP_8814A ? 40u : 48u) && TxDesc == Sim.tx_desc_size,
+          "descriptor size %u", TxDesc);
+    Rtw88HwSetTxReportCallback(Hw, OnTxReport, NULL);
+
+    CHECK(Rtw88HwProbe(Hw, &Info) == 0, "probe failed");
+    CHECK(!memcmp(Info.MacAddress, Mac, 6) && Info.MacValid,
+          "efuse MAC %02x:%02x:%02x:%02x:%02x:%02x",
+          Info.MacAddress[0], Info.MacAddress[1], Info.MacAddress[2],
+          Info.MacAddress[3], Info.MacAddress[4], Info.MacAddress[5]);
+    CHECK(Info.CutVersion == 1, "cut %u", Info.CutVersion);
+    if (Chip == RTW88_CHIP_8814A)
+    {
+        /* Four RF paths; at high speed rtw8814a_read_rf_type() settles
+         * on 2T2R (efuse 0xff = 4T4R), so two streams, 80 MHz, VHT. */
+        CHECK(Info.RfPathNum == 4, "rf paths %u", Info.RfPathNum);
+        CHECK(Info.HwCapNss == 2, "nss %u", Info.HwCapNss);
+        CHECK(Info.HwCapBw == 0x7, "bw cap %x", Info.HwCapBw);
+        CHECK(Info.RfeOption == 1, "rfe %u", Info.RfeOption);
+        CHECK(Info.FwVersion == 33 && Info.FwSubVersion == 6 && Info.FwH2cVersion == 6,
+              "firmware %u.%u h2c %u", Info.FwVersion, Info.FwSubVersion,
+              Info.FwH2cVersion);
+    }
+    else
+    {
+        CHECK(Info.RfPathNum == 1, "rf paths %u", Info.RfPathNum);
+        CHECK(Info.RfeOption == 0, "rfe %u", Info.RfeOption);
+    }
+    CHECK(Info.ChannelPlan == 0x20, "channel plan %02x", Info.ChannelPlan);
+    CHECK(Info.CrystalCap == 0x20, "crystal %02x", Info.CrystalCap);
+    CHECK(!Info.BtCoex, "btcoex %u", Info.BtCoex);
+    CHECK(Info.FwVersion != 0, "firmware version %u.%u.%u", Info.FwVersion,
+          Info.FwSubVersion, Info.FwSubIndex);
+    /* probe powers up, loads the firmware once, powers down */
+    CHECK(Sim.fw_ok, "firmware image check during probe");
+    CHECK(Sim.ddma_ops > 0 && Sim.rsvd_pages > 0, "ddma %u rsvd %u",
+          Sim.ddma_ops, Sim.rsvd_pages);
+    CHECK(Sim.reg[0x0100] == 0xea || !Sim.fw_running,
+          "chip still on after probe: CR %02x", Sim.reg[0x0100]);
+    printf("probe: fw %u.%u.%u h2c %u, %lu reg reads, %lu writes, %u DDMA, %u pages\n",
+           Info.FwVersion, Info.FwSubVersion, Info.FwSubIndex, Info.FwH2cVersion,
+           Sim.reg_reads, Sim.reg_writes, Sim.ddma_ops, Sim.rsvd_pages);
+
+    /* ---- start ---------------------------------------------------- */
+    if (Chip == RTW88_CHIP_8821C)
+        TestStart8821C(Hw);
+    else
+        CHECK(Rtw88HwStart(Hw, Mac) == 0, "start");
     CHECK(Rtw88HwFailedStartupPipe(Hw) == -1, "stale startup failure");
     CHECK(Sim.fw_running && Sim.fw_ok, "firmware running %d ok %d",
           Sim.fw_running, Sim.fw_ok);
-    CHECK(Sim.info_at_rf_enable == 2, "firmware setup missing before RF enable");
     CHECK(Sim.reg[0x0100] != 0xea, "MAC still off");
     CHECK(!memcmp(Sim.reg + 0x0610, Mac, 6), "port 0 MAC");
     CHECK(Sim.h2c_box_writes + Sim.h2c_pkts > 0, "no H2C after start");
     CHECK(Sim.tx_bad_desc == 0, "%u bad descriptors", Sim.tx_bad_desc);
-    CHECK(sim_rf_channel(&Sim) == 1, "start channel %u", sim_rf_channel(&Sim));
+    for (i = 0; i < Sim.rf_paths; i++)
+        CHECK(sim_rf_path_channel(&Sim, i) == 1, "start channel path %u: %u", i,
+              sim_rf_path_channel(&Sim, i));
     CHECK(Rtw88HwRegisterErrors(Hw) == 0, "register errors");
 
     /* ---- channels ------------------------------------------------- */
@@ -435,6 +488,9 @@ int main(int argc, char **argv)
     CHECK((Sim.rf[0][0x18] >> 16 & 3) == 1, "5 GHz band bits, RF18 %05x", Sim.rf[0][0x18]);
     Rtw88HwSetChannel(Hw, 149);
     CHECK(sim_rf_channel(&Sim) == 149, "ch 149 -> RF %u", sim_rf_channel(&Sim));
+    for (i = 1; i < Sim.rf_paths; i++)
+        CHECK(sim_rf_path_channel(&Sim, i) == 149 && (Sim.rf[i][0x18] >> 16 & 3) == 1,
+              "ch 149 path %u -> RF18 %05x", i, Sim.rf[i][0x18]);
     Rtw88HwSetChannel(Hw, 1);
     CHECK((Sim.rf[0][0x18] >> 16 & 3) == 0, "2.4 GHz band bits, RF18 %05x", Sim.rf[0][0x18]);
     CHECK(Rtw88HwChannelToFrequency(6) == 2437 && Rtw88HwChannelToFrequency(36) == 5180,
@@ -454,6 +510,21 @@ int main(int argc, char **argv)
     CHECK(Cap.Beacons >= 1, "beacons heard %u", Cap.Beacons);
     CHECK(!strcmp(Cap.Ssid, "ReactOS-rtw88"), "ssid '%s'", Cap.Ssid);
     CHECK(Cap.Rssi == -42, "rssi %d", Cap.Rssi);
+
+    /* ---- a 5 GHz AP: OFDM beacons, the other half of the PHY status -- */
+    sim_ap_init(&Sim, 36, ApMac, "ReactOS-rtw88-5G");
+    memset(&Cap, 0, sizeof(Cap));
+    Rtw88HwScanStart(Hw);
+    Rtw88HwSetChannel(Hw, 36);
+    Sim.rxq_len = 0;
+    sim_advance(&Sim, 220000);
+    Drain(Hw, &Cap);
+    Rtw88HwScanComplete(Hw);
+    CHECK(Cap.Beacons >= 2 && !strcmp(Cap.Ssid, "ReactOS-rtw88-5G"),
+          "5 GHz beacons %u ssid '%s'", Cap.Beacons, Cap.Ssid);
+    CHECK(Cap.Frequency == 5180 && Cap.Rssi == -42, "5 GHz frequency %u rssi %d",
+          Cap.Frequency, Cap.Rssi);
+    sim_ap_init(&Sim, 6, ApMac, "ReactOS-rtw88");
 
     /* probe request from the descriptor builder, answered by the AP */
     Rtw88HwSetChannel(Hw, 6);
@@ -484,11 +555,22 @@ int main(int argc, char **argv)
         uint64_t T0 = Sim.now_us;
 
         Rtw88HwPrepareJoin(Hw);
-        /* The IQK handshake: the firmware's 0xabcde in RF 0x08 ends the
-         * poll at once, and the driver clears it again. */
         CHECK(Sim.now_us - T0 < 1000000, "join preparation took %llu us",
               (unsigned long long)(Sim.now_us - T0));
-        CHECK(Sim.rf[0][0x08] == 0, "RF 0x08 left at %05x", Sim.rf[0][0x08]);
+        if (Chip == RTW88_CHIP_8814A)
+        {
+            /* rtw8814a_iqk(): LO leakage, TX and RX IQ on each of the four
+             * paths, every shot completing first time. */
+            CHECK(Sim.iqk_shots == 12, "IQK one-shots %u", Sim.iqk_shots);
+            CHECK(Sim.reg[REG_TXPAUSE_ADDR] == 0, "TX still paused after IQK: %02x",
+                  Sim.reg[REG_TXPAUSE_ADDR]);
+        }
+        else
+        {
+            /* The IQK handshake: the firmware's 0xabcde in RF 0x08 ends
+             * the poll at once, and the driver clears it again. */
+            CHECK(Sim.rf[0][0x08] == 0, "RF 0x08 left at %05x", Sim.rf[0][0x08]);
+        }
     }
 
     n = BuildMgmt(Frame, 0xb0, ApMac, Mac, ApMac);
@@ -575,7 +657,8 @@ int main(int argc, char **argv)
     /* pipe mapping for each endpoint count */
     for (i = 1; i <= 4; i++)
     {
-        RTW88_HW *H2 = Rtw88HwCreate(&Bus, i, RTW88_USB_SPEED_HIGH, Fw, (unsigned int)FwLen);
+        RTW88_HW *H2 = Rtw88HwCreate(&Bus, Chip, i, RTW88_USB_SPEED_HIGH, Fw,
+                                     (unsigned int)FwLen);
         unsigned char D[64];
         int P;
 
@@ -698,6 +781,22 @@ int main(int argc, char **argv)
     CHECK(Sim.reg[0x0100] == 0xea || !Sim.fw_running, "powered off");
     CHECK(Sim.tx_bad_desc == 0, "%u bad descriptors", Sim.tx_bad_desc);
     Rtw88HwDestroy(Hw);
+
+    /* ---- the 8814AU at SuperSpeed: three streams -------------------- */
+    if (Chip == RTW88_CHIP_8814A)
+    {
+        RTW88_HW *H3 = Rtw88HwCreate(&Bus, Chip, 3, RTW88_USB_SPEED_SUPER, Fw,
+                                     (unsigned int)FwLen);
+
+        CHECK(H3 != NULL, "create at SuperSpeed");
+        if (H3)
+        {
+            CHECK(Rtw88HwProbe(H3, &Info) == 0, "probe at SuperSpeed");
+            CHECK(Info.RfPathNum == 4 && Info.HwCapNss == 3, "SuperSpeed: paths %u nss %u",
+                  Info.RfPathNum, Info.HwCapNss);
+            Rtw88HwDestroy(H3);
+        }
+    }
     free(Fw);
 
     printf("%d checks, %d failures\n", Checks, Failures);

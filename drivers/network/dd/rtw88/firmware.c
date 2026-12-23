@@ -1,13 +1,13 @@
 /*
- * PROJECT:     ReactOS Realtek RTL8821CU Wi-Fi Driver
+ * PROJECT:     ReactOS Realtek rtw88 USB Wi-Fi Driver
  * LICENSE:     GPL-2.0-or-later
  * PURPOSE:     Read the rtw88 firmware image from disk
  * COPYRIGHT:   Copyright 2026 ReactOS contributors
  *
- * Linux gets rtw88/rtw8821c_fw.bin through request_firmware(); this driver
- * reads the same file, shipped from firmware/ next to this source (see the
- * README there for its provenance and licence), from
- * \SystemRoot\System32\drivers\.  Done once, at initialisation, at
+ * Linux gets rtw88/rtw8821c_fw.bin or rtw88/rtw8814a_fw.bin through
+ * request_firmware(); this driver reads the same file (the chip's, init.c),
+ * shipped from firmware/ next to this source (see the README there for its
+ * provenance and licence), from \SystemRoot\System32\drivers\.  Done once, at initialisation, at
  * PASSIVE_LEVEL; the image stays in memory for the adapter's lifetime
  * because rtw88 downloads it twice -- once to read the efuse, once to run.
  */
@@ -17,7 +17,6 @@
 #define NDEBUG
 #include <debug.h>
 
-#define RTW88_FW_PATH       L"\\SystemRoot\\System32\\drivers\\rtw8821c_fw.bin"
 #define RTW88_FW_MAX_SIZE   (512 * 1024)
 /* rtw_fw_hdr is 64 bytes; anything shorter cannot be an image. */
 #define RTW88_FW_MIN_SIZE   64
@@ -25,7 +24,7 @@
 NDIS_STATUS
 RTW88LoadFirmware(_In_ PRTW88_ADAPTER Adapter)
 {
-    UNICODE_STRING Path = RTL_CONSTANT_STRING(RTW88_FW_PATH);
+    UNICODE_STRING Path;
     OBJECT_ATTRIBUTES Attributes;
     FILE_STANDARD_INFORMATION Info;
     IO_STATUS_BLOCK Iosb;
@@ -35,6 +34,8 @@ RTW88LoadFirmware(_In_ PRTW88_ADAPTER Adapter)
     ULONG Length;
 
     NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+
+    RtlInitUnicodeString(&Path, Adapter->Chip->FirmwarePath);
 
     InitializeObjectAttributes(&Attributes, &Path,
                                OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
