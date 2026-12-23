@@ -218,7 +218,7 @@ static void Test_Clipped(void)
         { 0, 0, 20, 20 },       /* no text in it */
         { 150, 0, 150, CY },    /* empty */
     };
-    static const BYTE s_Qualities[] = { NONANTIALIASED_QUALITY, ANTIALIASED_QUALITY };
+    static const BYTE s_Qualities[] = { NONANTIALIASED_QUALITY, ANTIALIASED_QUALITY, CLEARTYPE_QUALITY };
     static const LONG s_Angles[] = { 0, 300, 1800 };
     HFONT hFont;
     HGDIOBJ hFontOld;
@@ -295,11 +295,91 @@ static void Test_Clipped(void)
     SetBkColor(s_hdc, RGB(255, 255, 255));
 }
 
+typedef struct _INK
+{
+    INT Left, Right;    /* Box of the pixels that are not white */
+    UINT cColored;      /* Pixels that are not gray */
+    ULONGLONG Sum;      /* Sum of the darkness of the three channels */
+} INK;
+
+static void DrawInk(LONG Height, BYTE Quality, INK *pInk)
+{
+    HFONT hFont = MakeFont(Height, Quality, 0, FALSE);
+    HGDIOBJ hFontOld = SelectObject(s_hdc, hFont);
+    UINT x, y;
+
+    Clear();
+    ok(TextOutW(s_hdc, 40, 100, L"Him W/o", 7), "TextOutW failed\n");
+    GdiFlush();
+
+    pInk->Left = CX;
+    pInk->Right = -1;
+    pInk->cColored = 0;
+    pInk->Sum = 0;
+    for (y = 0; y < CY; ++y)
+    {
+        for (x = 0; x < CX; ++x)
+        {
+            DWORD Pixel = s_pBits[y * CX + x] & 0xFFFFFF;
+            BYTE r = (BYTE)(Pixel >> 16), g = (BYTE)(Pixel >> 8), b = (BYTE)Pixel;
+
+            if (Pixel == 0xFFFFFF)
+                continue;
+            pInk->Left = min(pInk->Left, (INT)x);
+            pInk->Right = max(pInk->Right, (INT)x);
+            pInk->cColored += (r != g || g != b);
+            pInk->Sum += 3 * 255 - r - g - b;
+        }
+    }
+
+    SelectObject(s_hdc, hFontOld);
+    DeleteObject(hFont);
+}
+
+/* ClearType text has colored edges, but the same size and weight as gray text */
+static void Test_ClearType(void)
+{
+    /* The font may have monochrome bitmaps for smaller sizes */
+    static const LONG s_Heights[] = { 24, 31, 48, 80 };
+    UINT i, x, cWrong;
+    INK Gray, Color;
+
+    for (i = 0; i < _countof(s_Heights); ++i)
+    {
+        DrawInk(s_Heights[i], ANTIALIASED_QUALITY, &Gray);
+        SystemParametersInfoW(SPI_SETFONTSMOOTHINGORIENTATION, 0, UlongToPtr(FE_FONTSMOOTHINGORIENTATIONRGB), 0);
+        DrawInk(s_Heights[i], CLEARTYPE_QUALITY, &Color);
+        Save();
+
+        ok(Gray.cColored == 0, "Height %ld: %u pixels of gray text are colored\n", s_Heights[i], Gray.cColored);
+        ok(Color.cColored != 0, "Height %ld: ClearType text is not colored\n", s_Heights[i]);
+        ok(abs(Color.Left - Gray.Left) <= 2 && abs(Color.Right - Gray.Right) <= 2,
+           "Height %ld: ClearType text is at %d-%d, gray text at %d-%d\n",
+           s_Heights[i], Color.Left, Color.Right, Gray.Left, Gray.Right);
+        ok(Color.Sum * 100 >= Gray.Sum * 85 && Color.Sum * 100 <= Gray.Sum * 115,
+           "Height %ld: ClearType text has %lu%% of the darkness of gray text\n",
+           s_Heights[i], Gray.Sum ? (ULONG)(Color.Sum * 100 / Gray.Sum) : 0);
+
+        /* On a BGR panel red and blue are exchanged */
+        SystemParametersInfoW(SPI_SETFONTSMOOTHINGORIENTATION, 0, UlongToPtr(FE_FONTSMOOTHINGORIENTATIONBGR), 0);
+        DrawInk(s_Heights[i], CLEARTYPE_QUALITY, &Color);
+        for (x = cWrong = 0; x < CX * CY; ++x)
+        {
+            DWORD Pixel = s_Saved[x];
+            Pixel = ((Pixel >> 16) & 0xFF) | (Pixel & 0xFF00) | ((Pixel & 0xFF) << 16);
+            cWrong += (Pixel != (s_pBits[x] & 0xFFFFFF));
+        }
+        ok(cWrong == 0, "Height %ld: %u pixels are wrong for a BGR panel\n", s_Heights[i], cWrong);
+    }
+}
+
 START_TEST(ExtTextOut)
 {
     BITMAPINFO bmi;
     HBITMAP hbm;
     HGDIOBJ hbmOld;
+    BOOL bSmoothing = FALSE;
+    UINT uType = 0, uOrientation = 0;
 
     ZeroMemory(&bmi, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
@@ -307,6 +387,12 @@ START_TEST(ExtTextOut)
     bmi.bmiHeader.biHeight = -CY;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
+
+    SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, &bSmoothing, 0);
+    SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &uType, 0);
+    SystemParametersInfoW(SPI_GETFONTSMOOTHINGORIENTATION, 0, &uOrientation, 0);
+    SystemParametersInfoW(SPI_SETFONTSMOOTHING, TRUE, NULL, 0);
+    SystemParametersInfoW(SPI_SETFONTSMOOTHINGTYPE, 0, UlongToPtr(FE_FONTSMOOTHINGCLEARTYPE), 0);
 
     s_hdc = CreateCompatibleDC(NULL);
     hbm = CreateDIBSection(s_hdc, &bmi, DIB_RGB_COLORS, (PVOID *)&s_pBits, NULL, 0);
@@ -319,8 +405,13 @@ START_TEST(ExtTextOut)
         Test_UpdateCP_AfterSpace();
         Test_UpdateCP_Rotated();
         Test_Clipped();
+        Test_ClearType();
         SelectObject(s_hdc, hbmOld);
         DeleteObject(hbm);
     }
     DeleteDC(s_hdc);
+
+    SystemParametersInfoW(SPI_SETFONTSMOOTHING, bSmoothing, NULL, 0);
+    SystemParametersInfoW(SPI_SETFONTSMOOTHINGTYPE, 0, UlongToPtr(uType), 0);
+    SystemParametersInfoW(SPI_SETFONTSMOOTHINGORIENTATION, 0, UlongToPtr(uOrientation), 0);
 }
