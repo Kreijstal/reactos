@@ -1671,13 +1671,9 @@ ExpReallocateBigPageTable(
         /* Make sure we don't shrink too much. */
         ASSERT(NewSize >= ExpPoolBigEntriesInUse);
 
-        NewSize = ALIGN_UP_BY(NewSize, PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES));
-        ASSERT(NewSize <= OldSize);
-
-        /* If there is only one page left, then keep it around. Not a failure either. */
-        if (NewSize == OldSize)
+        /* If there is only about one page left, then keep it around. Not a failure either. */
+        if (NewSize < PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES))
         {
-            ASSERT(NewSize == (PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES)));
             KeReleaseSpinLock(&ExpLargePoolTableLock, OldIrql);
             return TRUE;
         }
@@ -1691,10 +1687,12 @@ ExpReallocateBigPageTable(
             return FALSE;
         }
 
-        /* Make sure we don't stupidly waste pages */
-        NewSize = ALIGN_DOWN_BY(NewSize, PAGE_SIZE / sizeof(POOL_TRACKER_BIG_PAGES));
         ASSERT(NewSize > OldSize);
     }
+
+    /* The hash mask needs a power of two. The number of entries in a page is
+     * none on 64-bit, so the size cannot be aligned to it. */
+    ASSERT((NewSize & (NewSize - 1)) == 0);
 
     if (!NT_SUCCESS(RtlSIZETMult(sizeof(POOL_TRACKER_BIG_PAGES), NewSize, &NewSizeInBytes)))
     {
