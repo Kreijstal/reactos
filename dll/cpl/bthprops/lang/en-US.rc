@@ -5,14 +5,42 @@ STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
 CAPTION "Devices"
 FONT 8, "MS Shell Dlg"
 BEGIN
-    LTEXT "Bluetooth devices known to this computer:", IDC_DEVICELIST_HINT, 7, 7, 232, 8
-    CONTROL "", IDC_DEVICELIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 20, 232, 183
+    LTEXT "Turn on the device, make it discoverable, and click Search.", IDC_DEVICELIST_HINT, 7, 7, 232, 8
+    CONTROL "", IDC_DEVICELIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 20, 232, 142
+    LTEXT "", IDC_STATUS, 7, 167, 232, 16
+    PUSHBUTTON "&Search", IDC_SEARCH, 7, 189, 50, 14
+    PUSHBUTTON "&Pair", IDC_PAIR, 135, 189, 50, 14, WS_DISABLED
+    PUSHBUTTON "&Remove", IDC_REMOVE, 189, 189, 50, 14, WS_DISABLED
+END
+
+IDD_CODE DIALOGEX 0, 0, 200, 74
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Pair a Bluetooth device"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_CODE_HINT, 7, 7, 186, 24
+    EDITTEXT IDC_CODE, 7, 33, 186, 13, ES_AUTOHSCROLL | ES_NUMBER
+    DEFPUSHBUTTON "OK", IDOK, 89, 53, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 143, 53, 50, 14
 END
 
 STRINGTABLE
 BEGIN
     IDS_CPLNAME "Bluetooth Devices"
-    IDS_CPLDESCRIPTION "View the Bluetooth devices known to this computer."
+    IDS_CPLDESCRIPTION "Find and pair Bluetooth devices."
     IDS_COLUMN_DEVICE "Device"
     IDS_COLUMN_ADDRESS "Address"
+    IDS_COLUMN_STATE "State"
+    IDS_STATE_PAIRED "Paired"
+    IDS_STATE_CONNECTED "Connected"
+    IDS_SEARCHING "Searching for devices..."
+    IDS_FOUND "Search finished. Select a device and click Pair."
+    IDS_PAIRING "Pairing with %1..."
+    IDS_PAIR_OK "%1 is paired."
+    IDS_PAIR_FAILED "Pairing with %1 failed (error %2!lu!). Check that the device is still ready to be paired."
+    IDS_COMPARE "Does %1 show the number %2!06lu!?"
+    IDS_ENTER_PASSKEY "Enter the number that %1 shows:"
+    IDS_TYPE_PASSKEY "Type %2!06lu! on %1, and press Enter there."
+    IDS_CONFIRM_REMOVE "Remove %1? You have to pair it again to use it."
+    IDS_NO_NAME "Unnamed device"
 END
