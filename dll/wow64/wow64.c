@@ -933,7 +933,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(FlushProcessWriteBuffers);
         WINE_WOW_IMPL_CASE(FlushVirtualMemory);
         WINE_WOW_IMPL_CASE(FreeVirtualMemory);
+        WINE_WOW_IMPL_CASE(GetNlsSectionPtr);
         WINE_WOW_IMPL_CASE(GetWriteWatch);
+        WINE_WOW_IMPL_CASE(InitializeNlsFiles);
         WINE_WOW_IMPL_CASE(LockVirtualMemory);
         WINE_WOW_IMPL_CASE(MapViewOfSection);
         WINE_WOW_IMPL_CASE(ProtectVirtualMemory);
