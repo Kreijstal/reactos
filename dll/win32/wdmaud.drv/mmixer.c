@@ -474,6 +474,125 @@ WdmAudGetWaveInCapabilities(
     return MMSYSERR_ERROR;
 }
 
+/* Open the system audio device, which shares the audio devices between their clients */
+static
+HANDLE
+OpenSysAudio(VOID)
+{
+    static const GUID SysAudioGuid = {STATIC_KSCATEGORY_SYSAUDIO};
+    WCHAR Buffer[MAX_PATH + 16];
+    PSP_DEVICE_INTERFACE_DETAIL_DATA_W DetailData = (PSP_DEVICE_INTERFACE_DETAIL_DATA_W)Buffer;
+    SP_DEVICE_INTERFACE_DATA InterfaceData;
+    HANDLE Handle = INVALID_HANDLE_VALUE;
+    HDEVINFO DeviceInfo;
+
+    DeviceInfo = SetupDiGetClassDevsW(&SysAudioGuid, NULL, NULL, DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
+    if (DeviceInfo == INVALID_HANDLE_VALUE)
+        return INVALID_HANDLE_VALUE;
+
+    InterfaceData.cbSize = sizeof(InterfaceData);
+    DetailData->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+    if (SetupDiEnumDeviceInterfaces(DeviceInfo, NULL, &SysAudioGuid, 0, &InterfaceData) &&
+        SetupDiGetDeviceInterfaceDetailW(DeviceInfo, &InterfaceData, DetailData, sizeof(Buffer), NULL, NULL) &&
+        Open(DetailData->DevicePath, &Handle) != MM_STATUS_SUCCESS)
+    {
+        Handle = INVALID_HANDLE_VALUE;
+    }
+    SetupDiDestroyDeviceInfoList(DeviceInfo);
+    return Handle;
+}
+
+/* Find the device the system audio device has for a filter */
+static
+BOOL
+FindSysAudioDevice(
+    IN HANDLE SysAudio,
+    IN LPCWSTR FilterPath,
+    OUT PULONG DeviceNumber)
+{
+    static const GUID SysAudioSet = {STATIC_KSPROPSETID_Sysaudio};
+    struct
+    {
+        KSPROPERTY Property;
+        ULONG Index;
+    } Request;
+    WCHAR Name[MAX_PATH + 16];
+    ULONG Count, Index, Length;
+
+    Request.Property.Set = SysAudioSet;
+    Request.Property.Id = KSPROPERTY_SYSAUDIO_DEVICE_COUNT;
+    Request.Property.Flags = KSPROPERTY_TYPE_GET;
+    if (Control(SysAudio, IOCTL_KS_PROPERTY, &Request.Property, sizeof(Request.Property),
+                &Count, sizeof(Count), &Length) != MM_STATUS_SUCCESS)
+    {
+        return FALSE;
+    }
+
+    Request.Property.Id = KSPROPERTY_SYSAUDIO_DEVICE_INTERFACE_NAME;
+    for (Index = 0; Index < Count; Index++)
+    {
+        Request.Index = Index;
+        if (Control(SysAudio, IOCTL_KS_PROPERTY, &Request, sizeof(Request),
+                    Name, sizeof(Name), &Length) != MM_STATUS_SUCCESS)
+        {
+            continue;
+        }
+
+        /* the kernel has \??\ where Win32 has \\?\ */
+        if (!_wcsicmp(Name + 4, FilterPath + 4))
+        {
+            *DeviceNumber = Index;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Create a render pin through the system audio device, so that others can play to the same device */
+static
+MIXER_STATUS
+CreateSharedPin(
+    IN PVOID Context,
+    IN ULONG DeviceId,
+    IN ULONG PinId,
+    IN HANDLE hFilter,
+    IN PKSPIN_CONNECT PinConnect,
+    IN ACCESS_MASK DesiredAccess,
+    OUT PHANDLE PinHandle)
+{
+    static const GUID SysAudioSet = {STATIC_KSPROPSETID_Sysaudio};
+    MIXER_STATUS Status = MM_STATUS_UNSUCCESSFUL;
+    SYSAUDIO_INSTANCE_INFO InstanceInfo;
+    HANDLE SysAudio;
+    ULONG Length;
+
+    SysAudio = OpenSysAudio();
+    if (SysAudio == INVALID_HANDLE_VALUE)
+    {
+        SND_ERR(L"Failed to open the system audio device\n");
+        return MM_STATUS_UNSUCCESSFUL;
+    }
+
+    InstanceInfo.Property.Set = SysAudioSet;
+    InstanceInfo.Property.Id = KSPROPERTY_SYSAUDIO_INSTANCE_INFO;
+    InstanceInfo.Property.Flags = KSPROPERTY_TYPE_SET;
+    InstanceInfo.Flags = 0;
+    if (!FindSysAudioDevice(SysAudio, (LPCWSTR)Context, &InstanceInfo.DeviceNumber))
+    {
+        SND_ERR(L"The system audio device does not have %s\n", (LPCWSTR)Context);
+    }
+    else if (Control(SysAudio, IOCTL_KS_PROPERTY, &InstanceInfo, sizeof(InstanceInfo),
+                     NULL, 0, &Length) == MM_STATUS_SUCCESS &&
+             KsCreatePin(SysAudio, PinConnect, DesiredAccess, PinHandle) == ERROR_SUCCESS)
+    {
+        Status = MM_STATUS_SUCCESS;
+    }
+
+    /* the pin stays open without it */
+    CloseHandle(SysAudio);
+    return Status;
+}
+
 MMRESULT
 WdmAudSetWaveDeviceFormatByMMixer(
     IN  PSOUND_DEVICE_INSTANCE Instance,
@@ -484,6 +603,8 @@ WdmAudSetWaveDeviceFormatByMMixer(
     MMDEVICE_TYPE DeviceType;
     PSOUND_DEVICE SoundDevice;
     MMRESULT Result;
+    MIXER_STATUS Status;
+    LPWSTR DevicePath = NULL;
     BOOL bWaveIn;
 
     Result = GetSoundDeviceFromInstance(Instance, &SoundDevice);
@@ -498,7 +619,21 @@ WdmAudSetWaveDeviceFormatByMMixer(
 
     bWaveIn = (DeviceType == WAVE_IN_DEVICE_TYPE ? TRUE : FALSE);
 
-    if (MMixerOpenWave(&MixerContext, DeviceId, bWaveIn, WaveFormat, NULL, NULL, &Instance->Handle) == MM_STATUS_SUCCESS)
+    if (bWaveIn)
+    {
+        Status = MMixerOpenWave(&MixerContext, DeviceId, bWaveIn, WaveFormat, NULL, NULL, &Instance->Handle);
+    }
+    else
+    {
+        Status = MMixerGetWaveDevicePath(&MixerContext, bWaveIn, DeviceId, &DevicePath);
+        if (Status == MM_STATUS_SUCCESS)
+        {
+            Status = MMixerOpenWave(&MixerContext, DeviceId, bWaveIn, WaveFormat, CreateSharedPin, DevicePath, &Instance->Handle);
+            Free(DevicePath);
+        }
+    }
+
+    if (Status == MM_STATUS_SUCCESS)
     {
         if (DeviceType == WAVE_OUT_DEVICE_TYPE)
         {
