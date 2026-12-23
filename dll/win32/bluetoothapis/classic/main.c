@@ -179,11 +179,61 @@ static BOOL device_find_next( struct bluetooth_find_device *find, BLUETOOTH_DEVI
 /*********************************************************************
  *  BluetoothFindFirstDevice
  */
+/* Fills radios with handles to all local radios, that the caller closes. */
+static DWORD radio_open_all( HANDLE *radios, DWORD count )
+{
+    BLUETOOTH_FIND_RADIO_PARAMS params = {.dwSize = sizeof( params )};
+    HBLUETOOTH_RADIO_FIND find;
+    DWORD found = 0;
+
+    if (!(find = BluetoothFindFirstRadio( &params, &radios[0] )))
+        return 0;
+    do found++;
+    while (found < count && BluetoothFindNextRadio( find, &radios[found] ));
+    BluetoothFindRadioClose( find );
+    return found;
+}
+
+/* The devices of several radios in one list. */
+static BTH_DEVICE_INFO_LIST *radios_get_devices( const HANDLE *radios, DWORD count )
+{
+    BTH_DEVICE_INFO_LIST *all = NULL, *list, *grown;
+    DWORD i, err = ERROR_NO_MORE_ITEMS;
+
+    for (i = 0; i < count; i++)
+    {
+        if (!(list = radio_get_devices( radios[i] )))
+        {
+            if (GetLastError() != ERROR_NO_MORE_ITEMS)
+                err = GetLastError();
+            continue;
+        }
+        if (!all)
+        {
+            all = list;
+            continue;
+        }
+        grown = realloc( all, sizeof( *all ) + (all->numOfDevices + list->numOfDevices - 1) * sizeof( all->deviceList[0] ) );
+        if (grown)
+        {
+            all = grown;
+            memcpy( &all->deviceList[all->numOfDevices], list->deviceList, list->numOfDevices * sizeof( all->deviceList[0] ) );
+            all->numOfDevices += list->numOfDevices;
+        }
+        free( list );
+    }
+    if (!all)
+        SetLastError( err );
+    return all;
+}
+
 HBLUETOOTH_DEVICE_FIND WINAPI BluetoothFindFirstDevice( BLUETOOTH_DEVICE_SEARCH_PARAMS *params,
                                                         BLUETOOTH_DEVICE_INFO *info )
 {
     struct bluetooth_find_device *hfind;
     BTH_DEVICE_INFO_LIST *device_list;
+    DWORD i, count = 1, err = ERROR_SUCCESS;
+    HANDLE radios[8];
 
     TRACE( "(%s %p)\n", debugstr_BLUETOOTH_DEVICE_SEARCH_PARAMS( params ), info );
 
@@ -202,24 +252,38 @@ HBLUETOOTH_DEVICE_FIND WINAPI BluetoothFindFirstDevice( BLUETOOTH_DEVICE_SEARCH_
         SetLastError( ERROR_INVALID_PARAMETER );
         return NULL;
     }
-    if (!params->hRadio)
-    {
-        /* TODO: Perform device inquiry on all local radios */
-        FIXME( "semi-stub!\n" );
-        SetLastError( ERROR_INVALID_PARAMETER );
+    if (params->hRadio)
+        radios[0] = params->hRadio;
+    else if (!(count = radio_open_all( radios, ARRAY_SIZE( radios ) )))
         return NULL;
-    }
 
     if (params->fIssueInquiry)
     {
-        if (!radio_set_inquiry( params->hRadio, TRUE ))
-            return NULL;
-        Sleep( params->cTimeoutMultiplier * 1280 );
-        radio_set_inquiry( params->hRadio, FALSE );
+        BOOL started = FALSE;
+
+        for (i = 0; i < count; i++)
+            started |= radio_set_inquiry( radios[i], TRUE );
+        err = GetLastError();
+        if (started)
+        {
+            Sleep( params->cTimeoutMultiplier * 1280 );
+            for (i = 0; i < count; i++)
+                radio_set_inquiry( radios[i], FALSE );
+            err = ERROR_SUCCESS;
+        }
     }
 
-    if (!(device_list = radio_get_devices( params->hRadio )))
+    device_list = NULL;
+    if (!err && !(device_list = radios_get_devices( radios, count )))
+        err = GetLastError();
+    if (!params->hRadio)
+        for (i = 0; i < count; i++)
+            CloseHandle( radios[i] );
+    if (!device_list)
+    {
+        SetLastError( err );
         return NULL;
+    }
 
     hfind = malloc( sizeof( *hfind ) );
     if (!hfind)
@@ -1093,11 +1157,14 @@ DWORD WINAPI BluetoothSendAuthenticationResponseEx( HANDLE handle_radio, BLUETOO
     switch (auth_response->authMethod)
     {
     case BLUETOOTH_AUTHENTICATION_METHOD_NUMERIC_COMPARISON:
+        params.numeric_value_or_passkey = auth_response->numericCompInfo.NumericValue;
+        break;
+    case BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY:
+        params.numeric_value_or_passkey = auth_response->passkeyInfo.passkey;
         break;
     case BLUETOOTH_AUTHENTICATION_METHOD_LEGACY:
     case BLUETOOTH_AUTHENTICATION_METHOD_OOB:
     case BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY_NOTIFICATION:
-    case BLUETOOTH_AUTHENTICATION_METHOD_PASSKEY:
         FIXME( "Unsupported authMethod: %d\n", auth_response->authMethod );
         return ERROR_CALL_NOT_IMPLEMENTED;
     default:
@@ -1137,7 +1204,6 @@ DWORD WINAPI BluetoothSendAuthenticationResponseEx( HANDLE handle_radio, BLUETOO
     }
     params.address = RtlUlonglongByteSwap( auth_response->bthAddressRemote.ullLong ) >> 16;
     params.method = auth_response->authMethod;
-    params.numeric_value_or_passkey = auth_response->numericCompInfo.NumericValue;
     params.negative = !!auth_response->negativeResponse;
 
     if (!DeviceIoControl( handle_radio, IOCTL_WINEBTH_RADIO_SEND_AUTH_RESPONSE, &params, sizeof( params ),
