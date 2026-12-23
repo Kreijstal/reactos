@@ -234,6 +234,11 @@ UpdateNotificationIcon(LANSTATUSUI_CONTEXT &ctx, UINT IconRes = 0)
     NcFreeNetconProperties(pProps);
 }
 
+VOID
+InitializePropertyDialog(
+    LANSTATUSUI_CONTEXT * pContext,
+    NETCON_PROPERTIES * pProperties);
+
 static VOID
 UpdateLanStatus(HWND hwndDlg, LANSTATUSUI_CONTEXT * pContext)
 {
@@ -243,7 +248,17 @@ UpdateLanStatus(HWND hwndDlg, LANSTATUSUI_CONTEXT * pContext)
     IfEntry.dwIndex = pContext->dwAdapterIndex;
     if (GetIfEntry(&IfEntry) != NO_ERROR)
     {
-        return;
+        NETCON_PROPERTIES *pProperties;
+
+        /* The adapter is not there, or it came back under another index */
+        if (FAILED(pContext->pNet->GetProperties(&pProperties)))
+            return;
+        InitializePropertyDialog(pContext, pProperties);
+        NcFreeNetconProperties(pProperties);
+
+        IfEntry.dwIndex = pContext->dwAdapterIndex;
+        if (GetIfEntry(&IfEntry) != NO_ERROR)
+            return;
     }
 
     if (pContext->Status == (UINT)-1)
@@ -782,6 +797,9 @@ InitializePropertyDialog(
     LPOLESTR pStr;
     IP_ADAPTER_INFO *pAdapterInfo, *pCurAdapter;
 
+    /* No interface has this index */
+    pContext->dwAdapterIndex = MAXDWORD;
+
     if (FAILED(StringFromCLSID((CLSID)pProperties->guidId, &pStr)))
     {
         return;
@@ -1212,6 +1230,12 @@ CLanStatus::InitializeNetTaskbarNotifications()
 
                 nid.dwStateMask = NIS_HIDDEN;
                 Shell_NotifyIconW(NIM_MODIFY, &nid);
+
+                /* An adapter which left and came back has another interface
+                 * index, and its old one may belong to another adapter now */
+                pContext = (LANSTATUSUI_CONTEXT*)GetWindowLongPtr(pItem->hwndDlg, DWLP_USER);
+                if (pContext)
+                    InitializePropertyDialog(pContext, pProps);
                 NcFreeNetconProperties(pProps);
            }
            pLast = pItem;
@@ -1252,18 +1276,24 @@ CLanStatus::InitializeNetTaskbarNotifications()
                 break;
             }
         }
-        NcFreeNetconProperties(pCandidateProps);
         if (bKnown)
+        {
+            NcFreeNetconProperties(pCandidateProps);
             continue;
+        }
 
         TRACE("new connection\n");
         pItem = static_cast<NOTIFICATION_ITEM*>(CoTaskMemAlloc(sizeof(NOTIFICATION_ITEM)));
         if (!pItem)
+        {
+            NcFreeNetconProperties(pCandidateProps);
             break;
+        }
 
         pContext = static_cast<LANSTATUSUI_CONTEXT*>(CoTaskMemAlloc(sizeof(LANSTATUSUI_CONTEXT)));
         if (!pContext)
         {
+            NcFreeNetconProperties(pCandidateProps);
             CoTaskMemFree(pItem);
             break;
         }
@@ -1272,7 +1302,9 @@ CLanStatus::InitializeNetTaskbarNotifications()
         pContext->uID = Index;
         pContext->pNet = pNetCon;
         pContext->Status = -1;
-        pContext->dwAdapterIndex = Index;
+        /* The position in the list of connections is not the interface index */
+        InitializePropertyDialog(pContext, pCandidateProps);
+        NcFreeNetconProperties(pCandidateProps);
         pItem->uID = Index;
         pItem->pNext = NULL;
         pItem->pNet = pNetCon;
