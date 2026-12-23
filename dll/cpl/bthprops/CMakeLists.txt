@@ -1,5 +1,10 @@
 spec2def(bthprops.cpl bthprops.cpl.spec)
 
+# Pairing functions, and the requests of the radio
+include_directories(BEFORE
+    ${REACTOS_SOURCE_DIR}/dll/win32/bluetoothapis/classic
+    ${REACTOS_SOURCE_DIR}/drivers/bluetooth/libernt/include)
+
 file(GLOB bthprops_rc_deps resources/*.*)
 add_rc_deps(bthprops.rc ${bthprops_rc_deps})
 
