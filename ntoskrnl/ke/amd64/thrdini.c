@@ -168,10 +168,15 @@ KiInitializeContextThread(IN PKTHREAD Thread,
         /* KiUserThreadStartupExit returns to KiServiceExit3 */
         ExceptionFrame->Return = (ULONG64)KiServiceExit3;
 
-        /* Reserve home space and preserve the x64 function-entry alignment. */
-        TrapFrame->Rsp -= 4 * sizeof(PVOID);
-        if ((TrapFrame->Rsp & 0xF) == 0)
-            TrapFrame->Rsp -= sizeof(PVOID);
+        /* Reserve home space and preserve the x64 function-entry alignment.
+         * A thread that starts in 32-bit code has its return address and its
+         * arguments at the stack pointer it asks for. */
+        if ((Context->SegCs | RPL_MASK) != (KGDT64_R3_CMCODE | RPL_MASK))
+        {
+            TrapFrame->Rsp -= 4 * sizeof(PVOID);
+            if ((TrapFrame->Rsp & 0xF) == 0)
+                TrapFrame->Rsp -= sizeof(PVOID);
+        }
     }
     else
     {

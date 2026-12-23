@@ -112,6 +112,7 @@ list(APPEND SOURCE
     RtlComputePrivatizedDllName_U.c
     RtlCopyMappedMemory.c
     RtlCreateUserProcess.c
+    RtlCreateUserThread.c
     RtlCriticalSection.c
     RtlDebugInformation.c
     RtlDeleteAce.c
