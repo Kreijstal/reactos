@@ -65,7 +65,7 @@ QueryKeyValue(
     OUT PULONG ResultLength,
     OUT PULONG KeyType)
 {
-    if (RegQueryValueExW((HKEY)hKey, KeyName, NULL, KeyType, NULL, ResultLength) == ERROR_FILE_NOT_FOUND)
+    if (RegQueryValueExW((HKEY)hKey, KeyName, NULL, KeyType, NULL, ResultLength) != ERROR_SUCCESS)
         return MM_STATUS_UNSUCCESSFUL;
 
     *ResultBuffer = HeapAlloc(GetProcessHeap(), 0, *ResultLength);
@@ -274,17 +274,18 @@ Enum(
 
 
     *OutKey = SetupDiOpenDeviceInterfaceRegKey(EnumContext, &InterfaceData, 0, KEY_READ);
-     if ((HKEY)*OutKey == INVALID_HANDLE_VALUE)
-     {
-        HeapFree(GetProcessHeap(), 0, DetailData);
-        return MM_STATUS_UNSUCCESSFUL;
+    if ((HKEY)*OutKey == INVALID_HANDLE_VALUE)
+    {
+        /* the INF gave it no parameters, so it has no name there */
+        *OutKey = NULL;
     }
 
     Status = Open(DetailData->DevicePath, OutHandle);
 
     if (Status != MM_STATUS_SUCCESS)
     {
-        RegCloseKey((HKEY)*OutKey);
+        if (*OutKey)
+            RegCloseKey((HKEY)*OutKey);
         HeapFree(GetProcessHeap(), 0, DetailData);
         return Status;
     }
@@ -293,7 +294,8 @@ Enum(
     if (*DeviceName == NULL)
     {
         CloseHandle(*OutHandle);
-        RegCloseKey((HKEY)*OutKey);
+        if (*OutKey)
+            RegCloseKey((HKEY)*OutKey);
         HeapFree(GetProcessHeap(), 0, DetailData);
         return MM_STATUS_NO_MEMORY;
     }
