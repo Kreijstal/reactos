@@ -45,6 +45,7 @@ extern void func_display(void);
 extern void func_softgpu(void);
 extern void func_devicekey(void);
 extern void func_badpointer(void);
+extern void func_nestedpointer(void);
 
 const struct test winetest_testlist[] =
 {
@@ -92,5 +93,6 @@ const struct test winetest_testlist[] =
     { "softgpu",       func_softgpu },
     { "devicekey",     func_devicekey },
     { "badpointer",    func_badpointer },
+    { "nestedpointer", func_nestedpointer },
     { 0, 0 }
 };
