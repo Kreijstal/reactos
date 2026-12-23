@@ -27,6 +27,7 @@ add_subdirectory(crypt32)
 add_subdirectory(d3dkmt)
 add_subdirectory(dbghelp)
 add_subdirectory(dciman32)
+add_subdirectory(devenum)
 add_subdirectory(dnsapi)
 add_subdirectory(dwmapi)
 # d3d11 and dxgi are only built for NT6+ exports
