@@ -510,11 +510,7 @@ NtGdiAddFontResourceW(
     _SEH2_TRY
     {
         ProbeForRead(pwcFiles, cwc * sizeof(WCHAR), sizeof(WCHAR));
-
-        if (!IntCheckFontPathNames(pwcFiles, cFiles, cwc))
-            return 0;
- 
-        RtlCopyMemory(SafeFileName.Buffer, pwcFiles, SafeFileName.Length);
+        RtlCopyMemory(SafeFileName.Buffer, pwcFiles, cwc * sizeof(WCHAR));
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -523,7 +519,12 @@ NtGdiAddFontResourceW(
     }
     _SEH2_END;
 
-    SafeFileName.Buffer[SafeFileName.Length / sizeof(WCHAR)] = UNICODE_NULL;
+    /* Check the copy, since the caller can still change the original */
+    if (!IntCheckFontPathNames(SafeFileName.Buffer, cFiles, cwc))
+    {
+        ExFreePoolWithTag(SafeFileName.Buffer, TAG_STRING);
+        return 0;
+    }
 
     Ret = IntGdiAddFontResourceEx(&SafeFileName, cFiles, fl, 0);
 
@@ -564,11 +565,7 @@ NtGdiRemoveFontResourceW(
     _SEH2_TRY
     {
         ProbeForRead(pwszFiles, cwc * sizeof(WCHAR), sizeof(WCHAR));
-
-        if (!IntCheckFontPathNames(pwszFiles, cFiles, cwc))
-            return FALSE;
-
-        RtlCopyMemory(SafeFileName.Buffer, pwszFiles, SafeFileName.Length);
+        RtlCopyMemory(SafeFileName.Buffer, pwszFiles, cwc * sizeof(WCHAR));
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -577,7 +574,12 @@ NtGdiRemoveFontResourceW(
     }
     _SEH2_END;
 
-    SafeFileName.Buffer[SafeFileName.Length / sizeof(WCHAR)] = UNICODE_NULL;
+    /* Check the copy, since the caller can still change the original */
+    if (!IntCheckFontPathNames(SafeFileName.Buffer, cFiles, cwc))
+    {
+        ExFreePoolWithTag(SafeFileName.Buffer, TAG_STRING);
+        return FALSE;
+    }
 
     Ret = IntGdiRemoveFontResource(&SafeFileName, cFiles, fl);
 
