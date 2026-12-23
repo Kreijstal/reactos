@@ -60,6 +60,7 @@ list(APPEND SOURCE
     GetTextFace.c
     GetTextMetrics.c
     LPtoDP.c
+    LargeFont.c
     LcdBrightness.c
     MaskBlt.c
     MultiDisplayDC.c
