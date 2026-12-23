@@ -1,0 +1,80 @@
+; PROJECT:     ReactOS Broadcom NetXtreme II 10 Gigabit Ethernet Driver
+; LICENSE:     GPL-2.0-only (https://spdx.org/licenses/GPL-2.0-only)
+; PURPOSE:     Installation file
+; COPYRIGHT:   Copyright 2026 ReactOS Team
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %ReactOS%
+DriverVer  = 12/23/2026,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%BroadcomMfg% = BroadcomMfg
+
+; The E3 chips in single function mode. Their multi-function (NPAR) IDs are
+; left out, as the driver refuses those modes.
+[BroadcomMfg]
+%BNX2X_168A.DeviceDesc% = BNX2X_Inst.ndi,PCI\VEN_14E4&DEV_168A
+%BNX2X_168E.DeviceDesc% = BNX2X_Inst.ndi,PCI\VEN_14E4&DEV_168E
+%BNX2X_163D.DeviceDesc% = BNX2X_Inst.ndi,PCI\VEN_14E4&DEV_163D
+%BNX2X_168D.DeviceDesc% = BNX2X_Inst.ndi,PCI\VEN_14E4&DEV_168D
+%BNX2X_16A1.DeviceDesc% = BNX2X_Inst.ndi,PCI\VEN_14E4&DEV_16A1
+%BNX2X_16A2.DeviceDesc% = BNX2X_Inst.ndi,PCI\VEN_14E4&DEV_16A2
+
+[BNX2X_Inst.ndi.NT]
+Characteristics = 0x84 ; NCF_PHYSICAL | NCF_HAS_UI
+BusType         = 5    ; PCIBus
+AddReg          = BNX2X_AddReg.NT
+CopyFiles       = BNX2X_CopyFiles.NT
+
+[BNX2X_Inst.ndi.NT.HW]
+AddReg = BNX2X_HwAddReg.NT
+
+[BNX2X_CopyFiles.NT]
+bnx2x.sys
+bnx2x-e2-7.13.21.0.fw
+
+[BNX2X_AddReg.NT]
+HKR, Ndi,            Service,    0, "bnx2x"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+; The driver uses one message for everything, as Linux with a single MSI-X vector
+[BNX2X_HwAddReg.NT]
+HKR, Interrupt Management,,0x00000010
+HKR, Interrupt Management\MessageSignaledInterruptProperties,,0x00000010
+HKR, Interrupt Management\MessageSignaledInterruptProperties,MSISupported,0x00010001,1
+HKR, Interrupt Management\MessageSignaledInterruptProperties,MessageNumberLimit,0x00010001,1
+
+[BNX2X_Inst.ndi.NT.Services]
+AddService = bnx2x, 0x00000002, BNX2X_Service_Inst
+
+[BNX2X_Service_Inst]
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+ServiceBinary  = %12%\bnx2x.sys
+LoadOrderGroup = NDIS
+
+[SourceDisksNames]
+1 = %ReactOS%,,,
+
+[SourceDisksFiles]
+bnx2x.sys = 1
+bnx2x-e2-7.13.21.0.fw = 1
+
+[Strings]
+ReactOS     = "ReactOS Project"
+BroadcomMfg = "Broadcom"
+BNX2X_168A.DeviceDesc = "Broadcom NetXtreme II BCM57800 10 Gigabit Ethernet"
+BNX2X_168E.DeviceDesc = "Broadcom NetXtreme II BCM57810 10 Gigabit Ethernet"
+BNX2X_163D.DeviceDesc = "Broadcom NetXtreme II BCM57811 10 Gigabit Ethernet"
+BNX2X_168D.DeviceDesc = "Broadcom NetXtreme II BCM57840 10/20 Gigabit Ethernet"
+BNX2X_16A1.DeviceDesc = "Broadcom NetXtreme II BCM57840 4x10 Gigabit Ethernet"
+BNX2X_16A2.DeviceDesc = "Broadcom NetXtreme II BCM57840 2x20 Gigabit Ethernet"
