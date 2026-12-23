@@ -110,6 +110,45 @@ static void TestManyThreads(void)
        "%d ended threads left %Iu KB behind\n", i, (After - Before) / 1024);
 }
 
+static SIZE_T GetCommittedMemory(void)
+{
+    MEMORY_BASIC_INFORMATION Info;
+    PCHAR Address = NULL;
+    SIZE_T Size = 0;
+
+    while (VirtualQuery(Address, &Info, sizeof(Info)))
+    {
+        if (Info.State == MEM_COMMIT && Info.Type == MEM_PRIVATE)
+            Size += Info.RegionSize;
+        Address = (PCHAR)Info.BaseAddress + Info.RegionSize;
+    }
+    return Size;
+}
+
+/* The small blocks of a thread are freed too. A WoW64 process sees those of the
+ * 64-bit side as well. */
+static void TestThreadBlocks(void)
+{
+    SIZE_T Before = 0, After;
+    HANDLE Thread;
+    int i;
+
+    for (i = 0; i < 2500; i++)
+    {
+        /* The first threads fill the caches */
+        if (i == 500)
+            Before = GetCommittedMemory();
+        Thread = CreateThread(NULL, 0, EmptyThread, NULL, 0, NULL);
+        if (!Thread)
+            break;
+        WaitForSingleObject(Thread, INFINITE);
+        CloseHandle(Thread);
+    }
+    ok(i == 2500, "CreateThread %d failed, error %lu\n", i, GetLastError());
+    After = GetCommittedMemory();
+    ok(After < Before + 512 * 1024, "2000 ended threads left %Iu KB behind\n", (After - Before) / 1024);
+}
+
 static PVOID FirstFiber, FirstStack, SecondStack;
 
 static PVOID GetStackAllocation(void)
@@ -176,4 +215,5 @@ START_TEST(ThreadStackFree)
     TestStackIsFreed(EndByTerminateThread, GetNTVersion() >= _WIN32_WINNT_VISTA);
     TestFiber();
     TestManyThreads();
+    TestThreadBlocks();
 }
