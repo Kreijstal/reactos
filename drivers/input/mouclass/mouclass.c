@@ -890,6 +890,24 @@ HandleReadIrp(
     return STATUS_PENDING;
 }
 
+/* Disable the interface and close our own handle to the port device */
+static VOID
+ReleasePortDevice(
+    IN PPORT_DEVICE_EXTENSION DeviceExtension)
+{
+    if (DeviceExtension->InterfaceEnabled)
+    {
+        IoSetDeviceInterfaceState(&DeviceExtension->InterfaceName, FALSE);
+        DeviceExtension->InterfaceEnabled = FALSE;
+    }
+
+    if (DeviceExtension->FileHandle)
+    {
+        ZwClose(DeviceExtension->FileHandle);
+        DeviceExtension->FileHandle = NULL;
+    }
+}
+
 static NTSTATUS NTAPI
 ClassPnp(
     IN PDEVICE_OBJECT DeviceObject,
@@ -933,7 +951,10 @@ ClassPnp(
             else
                 DeviceExtension->FileHandle = NULL;
             if (DeviceExtension->InterfaceName.Length != 0)
+            {
                 IoSetDeviceInterfaceState(&DeviceExtension->InterfaceName, TRUE);
+                DeviceExtension->InterfaceEnabled = TRUE;
+            }
             Irp->IoStatus.Status = Status;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
@@ -947,14 +968,14 @@ ClassPnp(
             Status = STATUS_SUCCESS;
             break;
 
+        case IRP_MN_SURPRISE_REMOVAL:
+            /* IRP_MN_REMOVE_DEVICE comes only when nobody has the device open any more */
+            ReleasePortDevice(DeviceExtension);
+            Status = STATUS_SUCCESS;
+            break;
+
         case IRP_MN_REMOVE_DEVICE:
-            if (DeviceExtension->InterfaceName.Length != 0)
-                IoSetDeviceInterfaceState(&DeviceExtension->InterfaceName, FALSE);
-            if (DeviceExtension->FileHandle)
-            {
-                ZwClose(DeviceExtension->FileHandle);
-                DeviceExtension->FileHandle = NULL;
-            }
+            ReleasePortDevice(DeviceExtension);
             IoSkipCurrentIrpStackLocation(Irp);
             Status = IoCallDriver(DeviceExtension->LowerDevice, Irp);
             DestroyPortDriver(DeviceObject);

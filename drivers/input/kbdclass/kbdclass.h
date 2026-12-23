@@ -55,6 +55,7 @@ typedef struct _PORT_DEVICE_EXTENSION
     PDEVICE_OBJECT LowerDevice;
     PDEVICE_OBJECT ClassDO;
     HANDLE FileHandle;
+    BOOLEAN InterfaceEnabled;
     UNICODE_STRING InterfaceName;
 } PORT_DEVICE_EXTENSION, *PPORT_DEVICE_EXTENSION;
 
