@@ -273,10 +273,17 @@ PortFdoConnectMessageInterrupt(
     Parameters.MessageBased.ConnectionContext.InterruptMessageTable = &DeviceExtension->MessageInfo;
     Parameters.MessageBased.MessageServiceRoutine = PortFdoMessageInterruptRoutine;
     Parameters.MessageBased.ServiceContext = DeviceExtension;
-    Parameters.MessageBased.SpinLock = NULL;
     Parameters.MessageBased.SynchronizeIrql = 0;
     Parameters.MessageBased.FloatingSave = FALSE;
     Parameters.MessageBased.FallBackServiceRoutine = PortFdoInterruptRoutine;
+
+    /* Unless the miniport synchronizes each message by itself, only one of its
+     * message routines may run at a time: connect them all with one lock */
+    if (DeviceExtension->Miniport.PortConfig.InterruptSynchronizationMode == InterruptSynchronizeAll)
+    {
+        KeInitializeSpinLock(&DeviceExtension->MessageLock);
+        Parameters.MessageBased.SpinLock = &DeviceExtension->MessageLock;
+    }
 
     Status = IoConnectInterruptEx(&Parameters);
     if (!NT_SUCCESS(Status))
@@ -297,8 +304,8 @@ PortFdoConnectMessageInterrupt(
 
     DeviceExtension->MessageInterrupts = TRUE;
 
-    /* The messages were not connected with a common lock, so they have no unified IRQL */
-    DeviceExtension->InterruptIrql = DISPATCH_LEVEL + 1;
+    /* The unified IRQL is 0 when the messages do not share a lock */
+    DeviceExtension->InterruptIrql = max(DISPATCH_LEVEL + 1, DeviceExtension->MessageInfo->UnifiedIrql);
     for (Index = 0; Index < DeviceExtension->MessageInfo->MessageCount; Index++)
     {
         DeviceExtension->InterruptIrql = max(DeviceExtension->InterruptIrql,
@@ -1408,7 +1415,8 @@ PortFdoAcquireInterruptLocks(
 
     OldIrql = KeGetCurrentIrql();
 
-    if (!FdoExtension->MessageInterrupts)
+    /* A line interrupt has one lock, and so have messages with a unified IRQL */
+    if (!FdoExtension->MessageInterrupts || FdoExtension->MessageInfo->UnifiedIrql != 0)
     {
         if (FdoExtension->Interrupt != NULL)
             OldIrql = KeAcquireInterruptSpinLock(FdoExtension->Interrupt);
@@ -1437,7 +1445,7 @@ PortFdoReleaseInterruptLocks(
 {
     ULONG Index;
 
-    if (!FdoExtension->MessageInterrupts)
+    if (!FdoExtension->MessageInterrupts || FdoExtension->MessageInfo->UnifiedIrql != 0)
     {
         if (FdoExtension->Interrupt != NULL)
             KeReleaseInterruptSpinLock(FdoExtension->Interrupt, OldIrql);

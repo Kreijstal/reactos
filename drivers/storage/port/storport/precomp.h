@@ -271,6 +271,9 @@ typedef struct _FDO_DEVICE_EXTENSION
     BOOLEAN MessageInterrupts;
     PIO_INTERRUPT_MESSAGE_INFO MessageInfo;
 
+    /* Shared by all messages when the miniport asks for InterruptSynchronizeAll */
+    KSPIN_LOCK MessageLock;
+
     KSPIN_LOCK PdoListLock;
     LIST_ENTRY PdoListHead;
     ULONG PdoCount;
