@@ -15,6 +15,7 @@ list(APPEND SOURCE
     SetupDiInstallClassExA.c
     SetupDiInstallDevice.c
     SetupDiGetActualModelsSection.c
+    SetupDiSetClassInstallParams.c
     SetupInstallServicesFromInfSectionEx.c
     ServiceStartDelete.c
     StorageControllers.c
