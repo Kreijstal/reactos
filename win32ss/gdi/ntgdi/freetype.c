@@ -7103,7 +7103,6 @@ IntExtTextOutW(
     DWORD ch0, ch1;
     const DWORD del = 0x7f, nbsp = 0xa0; // DEL is ASCII DELETE and nbsp is a non-breaking space
     FONTLINK_CHAIN Chain;
-    SIZE spaceWidth;
 
     /* Check if String is valid */
     if (Count > 0xFFFF || (Count > 0 && String == NULL))
@@ -7395,21 +7394,6 @@ IntExtTextOutW(
                     face->family_name, ch0);
         }
 
-        /* Don't ignore spaces or non-breaking spaces when computing offset.
-         * This completes the fix of CORE-11787. */
-        if ((pdcattr->flTextAlign & TA_UPDATECP) && glyphSize.cx == 0 &&
-            (ch0 == L' ' || ch0 == nbsp)) // Space chars needing x-dim widths
-        {
-            IntUnLockFreeType();
-            /* Get the width of the space character */
-            TextIntGetTextExtentPoint(dc, TextObj, L" ", 1, 0, NULL, NULL, &spaceWidth, 0);
-            IntLockFreeType();
-            /* The cache entry may be gone, since the lock was released */
-            glyphSize.cx = spaceWidth.cx;
-            glyphSize.cy = 0;
-            GlyphLeft = 0;
-        }
-
         DestRect.left   = ((X64 + 32) >> 6) + GlyphLeft;
         DestRect.right  = DestRect.left + glyphSize.cx;
         DestRect.top    = ((Y64 + 32) >> 6) - GlyphTop;
@@ -7533,9 +7517,28 @@ IntExtTextOutW(
 
         previous = glyph_index;
     }
-    /* Don't update position if String == NULL. Fixes CORE-19721. */
-    if ((pdcattr->flTextAlign & TA_UPDATECP) && String)
-        pdcattr->ptlCurrent.x = DestRect.right - dc->ptlDCOrig.x;
+
+    /* Move the current position to the end of the text. It stays where it is
+     * for centered text, and without any text (CORE-19721). */
+    if (bResult && Count > 0 && (pdcattr->flTextAlign & TA_UPDATECP) &&
+        (pdcattr->flTextAlign & TA_CENTER) != TA_CENTER)
+    {
+        INT DX = (INT)((X64 - RealXStart64 + 32) >> 6);
+        INT DY = (INT)((Y64 - RealYStart64 + 32) >> 6);
+
+        if ((pdcattr->flTextAlign & TA_CENTER) == TA_RIGHT)
+        {
+            Start.x -= DX;
+            Start.y -= DY;
+        }
+        else
+        {
+            Start.x += DX;
+            Start.y += DY;
+        }
+        IntDPtoLP(dc, &Start, 1);
+        IntGdiMoveToEx(dc, Start.x, Start.y, NULL);
+    }
 
     if (plf->lfUnderline || plf->lfStrikeOut) /* Underline or strike-out? */
     {

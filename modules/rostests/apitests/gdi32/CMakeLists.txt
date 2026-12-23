@@ -28,6 +28,7 @@ list(APPEND SOURCE
     ExtCreatePen.c
     ExtCreateRegion.c
     ExtFloodFill.c
+    ExtTextOut.c
     FrameRgn.c
     GdiConvertBitmap.c
     GdiConvertBrush.c
