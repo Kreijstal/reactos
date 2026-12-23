@@ -24,6 +24,8 @@ static PVOID Alloc(ULONG NumberOfBytes)
 
 static VOID Free(PVOID Block)
 {
+    /* A later use of the block shows */
+    FillMemory(Block, HeapSize(GetProcessHeap(), 0, Block), 0xDD);
     HeapFree(GetProcessHeap(), 0, Block);
 }
 
@@ -51,6 +53,78 @@ static MIXER_STATUS Control(HANDLE hMixer, ULONG IoControlCode, PVOID InBuffer, 
     }
     if (IsEqualGUID(&Property->Set, &KSPROPSETID_Topology))
         TopologyQueries++;
+    return MM_STATUS_UNSUCCESSFUL;
+}
+
+/* A filter with a render path (pin 0 -> DAC -> pin 1 -> sum -> pin 4) and a capture path (pin 2 -> ADC -> pin 3)
+ * whose capture pin has no data ranges */
+static MIXER_STATUS ReturnItems(const void *Items, ULONG Count, ULONG Size, PVOID OutBuffer, ULONG OutBufferSize,
+                                PULONG BytesReturned)
+{
+    PKSMULTIPLE_ITEM MultipleItem = OutBuffer;
+
+    *BytesReturned = sizeof(*MultipleItem) + Count * Size;
+    if (OutBufferSize < *BytesReturned)
+        return MM_STATUS_MORE_ENTRIES;
+    MultipleItem->Size = *BytesReturned;
+    MultipleItem->Count = Count;
+    CopyMemory(MultipleItem + 1, Items, Count * Size);
+    return MM_STATUS_SUCCESS;
+}
+
+static MIXER_STATUS ControlNoCapture(HANDLE hMixer, ULONG IoControlCode, PVOID InBuffer, ULONG InBufferSize,
+                                     PVOID OutBuffer, ULONG OutBufferSize, PULONG BytesReturned)
+{
+    static const KSTOPOLOGY_CONNECTION Connections[] =
+    {
+        { KSFILTER_NODE, 0, 0, 1 },
+        { 0, 0, KSFILTER_NODE, 1 },
+        { KSFILTER_NODE, 2, 1, 1 },
+        { 1, 0, KSFILTER_NODE, 3 },
+        { KSFILTER_NODE, 1, 2, 1 },
+        { 2, 0, KSFILTER_NODE, 4 },
+    };
+    PKSPROPERTY Property = InBuffer;
+    KSDATARANGE_AUDIO Range;
+    GUID Nodes[3];
+
+    *BytesReturned = 0;
+    if (IoControlCode != IOCTL_KS_PROPERTY || InBufferSize < sizeof(KSPROPERTY))
+        return MM_STATUS_UNSUCCESSFUL;
+
+    if (IsEqualGUID(&Property->Set, &KSPROPSETID_Topology))
+    {
+        if (Property->Id == KSPROPERTY_TOPOLOGY_NODES)
+        {
+            Nodes[0] = KSNODETYPE_DAC;
+            Nodes[1] = KSNODETYPE_ADC;
+            Nodes[2] = KSNODETYPE_SUM;
+            return ReturnItems(Nodes, ARRAYSIZE(Nodes), sizeof(GUID), OutBuffer, OutBufferSize, BytesReturned);
+        }
+        if (Property->Id == KSPROPERTY_TOPOLOGY_CONNECTIONS)
+            return ReturnItems(Connections, ARRAYSIZE(Connections), sizeof(Connections[0]), OutBuffer, OutBufferSize, BytesReturned);
+    }
+    else if (IsEqualGUID(&Property->Set, &KSPROPSETID_Pin))
+    {
+        if (Property->Id == KSPROPERTY_PIN_CTYPES && OutBufferSize >= sizeof(ULONG))
+        {
+            *(PULONG)OutBuffer = 5;
+            *BytesReturned = sizeof(ULONG);
+            return MM_STATUS_SUCCESS;
+        }
+        if (Property->Id == KSPROPERTY_PIN_DATARANGES && ((PKSP_PIN)InBuffer)->PinId == 0)
+        {
+            ZeroMemory(&Range, sizeof(Range));
+            Range.DataRange.FormatSize = sizeof(Range);
+            Range.DataRange.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+            Range.DataRange.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+            Range.DataRange.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+            Range.MaximumChannels = 2;
+            Range.MinimumBitsPerSample = Range.MaximumBitsPerSample = 16;
+            Range.MinimumSampleFrequency = Range.MaximumSampleFrequency = 48000;
+            return ReturnItems(&Range, 1, sizeof(Range), OutBuffer, OutBufferSize, BytesReturned);
+        }
+    }
     return MM_STATUS_UNSUCCESSFUL;
 }
 
@@ -105,6 +179,7 @@ START_TEST(MixerLibrary)
 {
     MIXER_CONTEXT Context = { sizeof(Context) };
     MIXER_STATUS Status;
+    MIXERCAPSW Caps;
 
     Context.Alloc = Alloc;
     Context.Control = Control;
@@ -125,4 +200,18 @@ START_TEST(MixerLibrary)
     ok(MMixerGetCount(&Context) == 0, "Got %lu mixers\n", MMixerGetCount(&Context));
     ok(MMixerGetWaveOutCount(&Context) == 0, "Got %lu wave out devices\n", MMixerGetWaveOutCount(&Context));
     ok(MMixerGetWaveInCount(&Context) == 0, "Got %lu wave in devices\n", MMixerGetWaveInCount(&Context));
+
+    /* The render half of a filter works without its capture half */
+    Context.Control = ControlNoCapture;
+    Context.MixerContext = NULL;
+    Status = MMixerInitialize(&Context, Enum, (PVOID)1);
+    ok(Status == MM_STATUS_SUCCESS, "MMixerInitialize returned %d\n", Status);
+    ok(MMixerGetCount(&Context) == 1, "Got %lu mixers\n", MMixerGetCount(&Context));
+    ok(MMixerGetWaveOutCount(&Context) == 1, "Got %lu wave out devices\n", MMixerGetWaveOutCount(&Context));
+    ok(MMixerGetWaveInCount(&Context) == 0, "Got %lu wave in devices\n", MMixerGetWaveInCount(&Context));
+    ZeroMemory(&Caps, sizeof(Caps));
+    Status = MMixerGetCapabilities(&Context, 0, &Caps);
+    ok(Status == MM_STATUS_SUCCESS, "MMixerGetCapabilities returned %d\n", Status);
+    ok(Caps.wMid == MM_MICROSOFT, "Got manufacturer %u\n", Caps.wMid);
+    ok(Caps.cDestinations >= 1 && Caps.cDestinations < 100, "Got %lu destinations\n", Caps.cDestinations);
 }

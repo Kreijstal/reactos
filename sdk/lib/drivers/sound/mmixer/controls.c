@@ -1580,9 +1580,8 @@ MMixerInitializeFilter(
     if (Status != MM_STATUS_SUCCESS)
     {
         /* failed to create wave info struct */
-        MixerContext->Free(MixerInfo);
         MixerContext->Free(Pins);
-        return Status;
+        goto Cleanup;
     }
 
     /* mark all found pins as reserved */
@@ -1599,7 +1598,8 @@ MMixerInitializeFilter(
         if (Status != MM_STATUS_SUCCESS)
         {
             /* failed to create mixer destination line */
-            return Status;
+            MixerContext->Free(Pins);
+            goto Cleanup;
         }
     }
 
@@ -1654,6 +1654,16 @@ MMixerInitializeFilter(
     }
 
     /* done */
+    return Status;
+
+Cleanup:
+    /* a mixer info of the caller is in the mixer list already */
+    if (NewMixerInfo)
+    {
+        MixerData->MixerInfo = NULL;
+        *OutMixerInfo = NULL;
+        MixerContext->Free(MixerInfo);
+    }
     return Status;
 }
 
