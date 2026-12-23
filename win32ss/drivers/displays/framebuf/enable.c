@@ -23,6 +23,7 @@
 #include "opengl.h"
 #include "../../miniport/radeon/aruba_test.h"
 #include "../../miniport/radeon/drm/rdrm_proto.h"
+#include "../../miniport/intel/drm/idrm_proto.h"
 
 /* The radeon KMS subset for Mesa (rosdrm in rosmesa.dll): one request per escape,
  * passed to the miniport unchanged; it runs in the caller's process, which
@@ -37,7 +38,8 @@ FramebufDrm(SURFOBJ *Surface, ULONG InputSize, PVOID Input, ULONG OutputSize, PV
    if (!Input || InputSize < sizeof(Header))
       return 0;
    RtlCopyMemory(&Header, Input, sizeof(Header));
-   if (Header.Command == RDRM_CMD_PRESENT)
+   if (Header.Protocol == IDRM_PROTOCOL ? Header.Command == IDRM_CMD_PRESENT :
+                                          Header.Command == RDRM_CMD_PRESENT)
       return 0;
    if (!Surface || !Surface->dhpdev || !Output || !OutputSize ||
        EngDeviceIoControl(((PPDEV)Surface->dhpdev)->hDriver, IOCTL_RADEON_DRM, Input, InputSize,
@@ -71,7 +73,9 @@ FramebufEscape(SURFOBJ *Surface, ULONG Escape, ULONG InputSize, PVOID Input,
    PPDEV Dev;
    ULONG Returned = 0;
 
-   if (Escape == RDRM_ESCAPE)
+   /* intelfb's subset of the i915 interface (idrm) has the same header and IOCTL */
+   C_ASSERT(IOCTL_INTEL_DRM == IOCTL_RADEON_DRM && sizeof(IDRM_HEADER) == sizeof(RDRM_HEADER));
+   if (Escape == RDRM_ESCAPE || Escape == IDRM_ESCAPE)
       return FramebufDrm(Surface, InputSize, Input, OutputSize, Output);
    /* The present as an ICD sends it through OPENGL_CMD: the RDRM_PRESENT_ESCAPE
     * code, then the RDRM_PRESENT_WINDOW. On a desktop of several displays
