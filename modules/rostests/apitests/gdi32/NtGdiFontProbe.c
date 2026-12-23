@@ -19,6 +19,7 @@
 
 static HDC s_hdc;
 static PVOID s_pReserved;   /* no memory */
+static PVOID s_pReadOnly;
 
 static void Test_GetGlyphOutline(void)
 {
@@ -41,11 +42,32 @@ static void Test_GetGlyphOutline(void)
     ok_long(NtGdiGetGlyphOutline(s_hdc, L'A', GGO_BITMAP, &gm, sizeof(Buffer), s_pReserved, &mat2, FALSE), GDI_ERROR);
 }
 
+static void Test_GetFontData(void)
+{
+    static BYTE Buffer[150000], Buffer2[sizeof(Buffer)];
+    DWORD Size, Part;
+
+    Size = NtGdiGetFontData(s_hdc, 0, 0, NULL, 0);
+    ok(Size != GDI_ERROR && Size > sizeof(Buffer), "Size is %lu\n", Size);
+
+    /* Large and small pieces have to match */
+    ok_long(NtGdiGetFontData(s_hdc, 0, 0, Buffer, sizeof(Buffer)), sizeof(Buffer));
+    for (Part = 0; Part < sizeof(Buffer2); Part += 1000)
+        ok_long(NtGdiGetFontData(s_hdc, 0, Part, Buffer2 + Part, 1000), 1000);
+    ok(memcmp(Buffer, Buffer2, sizeof(Buffer)) == 0, "The data differs\n");
+    ok_long(NtGdiGetFontData(s_hdc, 'daeh', 0, Buffer, sizeof(Buffer)), 54);
+
+    ok_long(NtGdiGetFontData(s_hdc, 0, 0, KERNEL_ADDRESS, 100), GDI_ERROR);
+    ok_long(NtGdiGetFontData(s_hdc, 0, 0, s_pReserved, 100), GDI_ERROR);
+    ok_long(NtGdiGetFontData(s_hdc, 0, 0, s_pReadOnly, 100), GDI_ERROR);
+}
+
 START_TEST(NtGdiFontProbe)
 {
     static void (* const s_Tests[])(void) =
     {
         Test_GetGlyphOutline, /* 1 */
+        Test_GetFontData,
     };
     HFONT hFont;
     HGDIOBJ hFontOld;
@@ -56,6 +78,7 @@ START_TEST(NtGdiFontProbe)
         Only = atoi(argv[2]);
 
     s_pReserved = VirtualAlloc(NULL, 65536, MEM_RESERVE, PAGE_NOACCESS);
+    s_pReadOnly = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READONLY);
     s_hdc = CreateCompatibleDC(NULL);
     hFont = CreateFontA(-20, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, OUT_TT_ONLY_PRECIS, 0, 0, 0, "Tahoma");
     hFontOld = SelectObject(s_hdc, hFont);
@@ -69,5 +92,6 @@ START_TEST(NtGdiFontProbe)
     SelectObject(s_hdc, hFontOld);
     DeleteObject(hFont);
     DeleteDC(s_hdc);
+    VirtualFree(s_pReadOnly, 0, MEM_RELEASE);
     VirtualFree(s_pReserved, 0, MEM_RELEASE);
 }
