@@ -50,8 +50,10 @@ typedef struct _LAN_REQUEST {
 } LAN_REQUEST, *PLAN_REQUEST;
 
 typedef struct _RECONFIGURE_CONTEXT {
+    LIST_ENTRY ListEntry;
     ULONG State;
     PLAN_ADAPTER Adapter;
+    BOOLEAN CompletingReset;
 } RECONFIGURE_CONTEXT, *PRECONFIGURE_CONTEXT;
 
 NDIS_HANDLE NdisProtocolHandle = (NDIS_HANDLE)NULL;
@@ -843,7 +845,7 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
     /* Initialize the default unspecified address (0.0.0.0) */
     AddrInitIPv4(&DefaultMask, 0);
     if (Context->State == LAN_STATE_STARTED &&
-        !Context->Adapter->CompletingReset)
+        !Context->CompletingReset)
     {
         /* Read the IP configuration */
         ReadIpConfiguration(Interface);
@@ -853,7 +855,7 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
         Interface->Broadcast.Address.IPv4Address = Interface->Unicast.Address.IPv4Address |
                                                   ~Interface->Netmask.Address.IPv4Address;
     }
-    else if (!Context->Adapter->CompletingReset)
+    else if (!Context->CompletingReset)
     {
         /* Clear IP configuration */
         Interface->Unicast = DefaultMask;
@@ -866,8 +868,6 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
         /* Destroy all cached neighbors */
         NBDestroyNeighborsForInterface(Interface);
     }
-
-    Context->Adapter->CompletingReset = FALSE;
 
     if (Context->State == LAN_STATE_STARTED)
     {
@@ -913,15 +913,15 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
     return TRUE;
 }
 
-VOID ReconfigureAdapterWorker(PVOID Context)
+static VOID ReconfigureAdapterWorker(PLIST_ENTRY Entry)
 {
-    PRECONFIGURE_CONTEXT ReconfigureContext = Context;
+    PRECONFIGURE_CONTEXT Context = CONTAINING_RECORD(Entry, RECONFIGURE_CONTEXT, ListEntry);
 
-    /* Complete the reconfiguration asynchronously */
-    ReconfigureAdapter(ReconfigureContext);
+    /* The adapter may have this state already, if the link was only down for a moment */
+    if (Context->CompletingReset || Context->Adapter->State != Context->State)
+        ReconfigureAdapter(Context);
 
-    /* Free the context */
-    ExFreePool(ReconfigureContext);
+    ExFreePoolWithTag(Context, CONTEXT_TAG);
 }
 
 VOID NTAPI ProtocolStatus(
@@ -952,43 +952,31 @@ VOID NTAPI ProtocolStatus(
         return;
 
     Context->Adapter = Adapter;
+    Context->CompletingReset = FALSE;
 
     switch(GeneralStatus)
     {
         case NDIS_STATUS_MEDIA_CONNECT:
             DbgPrint("NDIS_STATUS_MEDIA_CONNECT\n");
 
-            if (Adapter->State == LAN_STATE_STARTED)
-            {
-                ExFreePoolWithTag(Context, CONTEXT_TAG);
-                return;
-            }
-
-            Context->State = LAN_STATE_STARTED;
+            Adapter->LinkState = Context->State = LAN_STATE_STARTED;
             break;
 
         case NDIS_STATUS_MEDIA_DISCONNECT:
             DbgPrint("NDIS_STATUS_MEDIA_DISCONNECT\n");
 
-            if (Adapter->State == LAN_STATE_STOPPED)
-            {
-                ExFreePoolWithTag(Context, CONTEXT_TAG);
-                return;
-            }
-
-            Context->State = LAN_STATE_STOPPED;
+            Adapter->LinkState = Context->State = LAN_STATE_STOPPED;
             break;
 
         case NDIS_STATUS_RESET_START:
-            Adapter->OldState = Adapter->State;
             Adapter->State = LAN_STATE_RESETTING;
             /* Nothing else to do here */
             ExFreePoolWithTag(Context, CONTEXT_TAG);
             return;
 
         case NDIS_STATUS_RESET_END:
-            Adapter->CompletingReset = TRUE;
-            Context->State = Adapter->OldState;
+            Context->CompletingReset = TRUE;
+            Context->State = Adapter->LinkState;
             break;
 
         default:
@@ -997,8 +985,8 @@ VOID NTAPI ProtocolStatus(
             return;
     }
 
-    /* Queue the work item */
-    if (!ChewCreate(ReconfigureAdapterWorker, Context))
+    /* In order: the last state is the one that stays */
+    if (!ChewQueueInsert(&Adapter->StatusQueue, &Context->ListEntry))
         ExFreePoolWithTag(Context, CONTEXT_TAG);
 }
 
@@ -1531,7 +1519,8 @@ BOOLEAN BindAdapter(
 
     ReconfigureContext.Adapter = Adapter;
     ReconfigureContext.State = (MediaState == NdisMediaStateConnected) ? LAN_STATE_STARTED : LAN_STATE_STOPPED;
-    ReconfigureContext.Adapter->CompletingReset = FALSE;
+    ReconfigureContext.CompletingReset = FALSE;
+    Adapter->LinkState = ReconfigureContext.State;
     if (!ReconfigureAdapter(&ReconfigureContext))
     {
         IPUnregisterInterface(IF);
@@ -1618,6 +1607,7 @@ NDIS_STATUS LANRegisterAdapter(
     KeInitializeSpinLock(&IF->Lock);
 
     ChewQueueInit(&IF->ReceiveQueue, LanReceiveWorker);
+    ChewQueueInit(&IF->StatusQueue, ReconfigureAdapterWorker);
 
     KeInitializeEvent(&IF->Event, SynchronizationEvent, FALSE);
 
@@ -1752,8 +1742,9 @@ NDIS_STATUS LANUnregisterAdapter(
     /* Unlink the adapter from the list */
     RemoveEntryList(&Adapter->ListEntry);
 
-    /* Received packets need the adapter and its IP interface */
+    /* Received packets and link state changes need the adapter and its IP interface */
     ChewQueueStop(&Adapter->ReceiveQueue);
+    ChewQueueStop(&Adapter->StatusQueue);
 
     /* Unbind adapter from IP layer */
     UnbindAdapter(Adapter);
