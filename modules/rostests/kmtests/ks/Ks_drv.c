@@ -6,6 +6,7 @@
  */
 
 #include <kmt_test.h>
+#include <windef.h>
 #include <ks.h>
 #include "KsTest.h"
 
