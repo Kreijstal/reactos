@@ -97,7 +97,7 @@ typedef struct
 {
     BOOLEAN Ready;
     BOOLEAN Failed;
-    PULONG Memory;                      /* uncached system memory */
+    PULONG Memory;                      /* system memory, coherent with the engines */
     ULONGLONG MemoryPhysical;
     ULONG MemoryLength;
     ULONG Tail;
@@ -176,6 +176,10 @@ VOID IntelCursorUpdate(PINTEL_GPU Gpu);
 
 /* intel_gt.c */
 VOID IntelMapStolen(PINTEL_GPU Gpu, ULONG Bytes);
+VOID IntelWriteGtt(PINTEL_GPU Gpu, ULONG Index, ULONGLONG Pte);
+VOID IntelFlushGtt(PINTEL_GPU Gpu);
+BOOLEAN IntelWakeEngines(PINTEL_GPU Gpu);
+VOID IntelSetupPat(PINTEL_GPU Gpu);
 BOOLEAN IntelBltInit(PINTEL_GPU Gpu);
 VOID IntelBltStop(PINTEL_GPU Gpu);
 /* Rects are left, top, right, bottom. A copy takes (x + Dx, y + Dy). */

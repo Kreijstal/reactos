@@ -20,16 +20,16 @@
 #define CSB_WRITE           (0x7c / 4)
 #define CSB_ACTIVE_IDLE     (1 << 3)
 
-static VOID
-WritePte(PINTEL_GPU Gpu, ULONG Index, ULONGLONG Pte)
+VOID
+IntelWriteGtt(PINTEL_GPU Gpu, ULONG Index, ULONGLONG Pte)
 {
     /* The upper half first: the lower one has the valid bit */
     IntelWrite(Gpu, GTT_OFFSET + 8 * Index + 4, (ULONG)(Pte >> 32));
     IntelWrite(Gpu, GTT_OFFSET + 8 * Index, (ULONG)Pte);
 }
 
-static VOID
-FlushGtt(PINTEL_GPU Gpu)
+VOID
+IntelFlushGtt(PINTEL_GPU Gpu)
 {
     IntelRead(Gpu, GTT_OFFSET);
     IntelWrite(Gpu, GFX_FLSH_CNTL, 1);
@@ -50,11 +50,11 @@ IntelMapStolen(PINTEL_GPU Gpu, ULONG Bytes)
         High = IntelRead(Gpu, GTT_OFFSET + 8 * i + 4);
         if ((Low & ~0xffeUL) == ((Gpu->StolenBase + (i << 12)) | PTE_PRESENT) && !(High & 0x7f))
             continue;
-        WritePte(Gpu, i, (Gpu->StolenBase + (i << 12)) | PTE_PRESENT);
+        IntelWriteGtt(Gpu, i, (Gpu->StolenBase + (i << 12)) | PTE_PRESENT);
         Changed = TRUE;
     }
     if (Changed)
-        FlushGtt(Gpu);
+        IntelFlushGtt(Gpu);
 }
 
 static VOID
@@ -213,6 +213,27 @@ Submit(PINTEL_GPU Gpu)
     return TRUE;
 }
 
+/* Keeps the registers of the engines awake: this driver has no RC6 */
+BOOLEAN
+IntelWakeEngines(PINTEL_GPU Gpu)
+{
+    IntelWrite(Gpu, FORCEWAKE_MT, MASKED_DISABLE(0xffffUL & ~FORCEWAKE_KERNEL));
+    IntelWrite(Gpu, FORCEWAKE_MT, MASKED_ENABLE(FORCEWAKE_KERNEL));
+    return IntelWait(Gpu, FORCEWAKE_ACK, FORCEWAKE_KERNEL, FORCEWAKE_KERNEL, 50);
+}
+
+/*
+ * The page attribute table, as in i915. The global GTT and page tables use entry
+ * 0, write back: the engines see what is in the CPU's caches. 1 is write
+ * combining, 2 write through, 3 uncached, the rest write back.
+ */
+VOID
+IntelSetupPat(PINTEL_GPU Gpu)
+{
+    IntelWrite(Gpu, GEN8_PPAT_LO, 0x07 | 0x09 << 8 | 0x0a << 16 | 0x00 << 24);
+    IntelWrite(Gpu, GEN8_PPAT_HI, 0x0bUL | 0x1b << 8 | 0x2b << 16 | 0x3bUL << 24);
+}
+
 /* Starts the engine and proves that it draws, on memory behind the screen */
 BOOLEAN
 IntelBltInit(PINTEL_GPU Gpu)
@@ -225,10 +246,7 @@ IntelBltInit(PINTEL_GPU Gpu)
     if (Blt->Failed || !Blt->Memory)
         return FALSE;
 
-    /* Keep the engine's registers awake: this driver has no RC6 */
-    IntelWrite(Gpu, FORCEWAKE_MT, MASKED_DISABLE(0xffffUL & ~FORCEWAKE_KERNEL));
-    IntelWrite(Gpu, FORCEWAKE_MT, MASKED_ENABLE(FORCEWAKE_KERNEL));
-    if (!IntelWait(Gpu, FORCEWAKE_ACK, FORCEWAKE_KERNEL, FORCEWAKE_KERNEL, 50))
+    if (!IntelWakeEngines(Gpu))
     {
         VP_PRINT("blitter: the engines do not wake up\n");
         Blt->Failed = TRUE;
@@ -244,20 +262,14 @@ IntelBltInit(PINTEL_GPU Gpu)
     for (i = 0; i < Blt->MemoryLength; i += 4)
         MemoryWrite(Gpu, i, 0);
     for (i = 0; i < Blt->MemoryLength >> 12; ++i)
-        WritePte(Gpu, (BLT_GGTT_BASE >> 12) + i, (Blt->MemoryPhysical + (i << 12)) | PTE_PRESENT);
-    FlushGtt(Gpu);
+        IntelWriteGtt(Gpu, (BLT_GGTT_BASE >> 12) + i, (Blt->MemoryPhysical + (i << 12)) | PTE_PRESENT);
+    IntelFlushGtt(Gpu);
     BuildPageTables(Gpu);
     BuildContext(Gpu);
     Blt->Tail = 0;
     Blt->Seqno = 0;
 
-    /*
-     * Entry 0 of the page attribute table is what the global GTT uses. It has
-     * to be uncached for coherence with our uncached memory; 3 is uncached,
-     * as in i915. The rest are write combining, write through and write back.
-     */
-    IntelWrite(Gpu, GEN8_PPAT_LO, 0x00 | 0x09 << 8 | 0x0a << 16 | 0x00 << 24);
-    IntelWrite(Gpu, GEN8_PPAT_HI, 0x0bUL | 0x1b << 8 | 0x2b << 16 | 0x3bUL << 24);
+    IntelSetupPat(Gpu);
 
     IntelWrite(Gpu, BLT(RING_HWSTAM), ~0UL);
     IntelWrite(Gpu, BLT(RING_IMR), ~0UL);

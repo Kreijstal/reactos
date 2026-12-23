@@ -14,6 +14,8 @@
 #pragma once
 
 #define IDRM_ESCAPE 0x4d524449u /* 'IDRM' */
+/* What the display driver sends to the miniport; radeonfb and nouveau use the same number */
+#define IOCTL_INTEL_DRM CTL_CODE(FILE_DEVICE_VIDEO, 0x987, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IDRM_PROTOCOL 0x31444949u /* 'IID1' */
 
 /* Linux errno values. idrm maps them to its C library's. */

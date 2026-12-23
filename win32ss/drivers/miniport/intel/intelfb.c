@@ -6,6 +6,8 @@
  */
 
 #include "intel.h"
+#include "intel_drm.h"
+#include "drm/idrm_proto.h"
 #include "../../displays/framebuf/cursor.h"
 #include "../../displays/framebuf/upload.h"
 #include "../../displays/framebuf/opengl.h"
@@ -29,6 +31,12 @@ typedef struct
     WCHAR OpenGLDriver[FB_OPENGL_NAME_CHARS];
 
     FAST_MUTEX Lock;                    /* display and blitter state */
+
+    /* 3D, started by the first program that asks for it */
+    KMUTEX DrmLock;
+    INTEL_DRM_SETUP DrmSetup;
+    INTEL_DRM *Drm;
+    BOOLEAN DrmTried;
     KEVENT StopHotplug;
     PVOID HotplugThread;
 } INTELFB_EXTENSION, *PINTELFB_EXTENSION;
@@ -189,7 +197,7 @@ static VOID
 IntelfbUnmap(PINTELFB_EXTENSION Ext)
 {
     if (Ext->Gpu.Blt.Memory)
-        MmFreeContiguousMemorySpecifyCache(Ext->Gpu.Blt.Memory, BLT_MEMORY_BYTES, MmNonCached);
+        MmFreeContiguousMemorySpecifyCache(Ext->Gpu.Blt.Memory, BLT_MEMORY_BYTES, MmCached);
     if (Ext->Cursor)
         VideoPortFreeDeviceBase(Ext, Ext->Cursor);
     if (Ext->Posting)
@@ -221,6 +229,7 @@ IntelfbFindAdapter(PVOID Extension, PVOID HwContext, PWSTR ArgumentString,
     *Again = FALSE;
     RtlZeroMemory(Ext, sizeof(*Ext));
     ExInitializeFastMutex(&Ext->Lock);
+    KeInitializeMutex(&Ext->DrmLock, 0);
     KeInitializeEvent(&Ext->StopHotplug, NotificationEvent, FALSE);
     Ext->PowerState = VideoPowerOn;
     if (ConfigInfo->Length < sizeof(VIDEO_PORT_CONFIG_INFO))
@@ -306,13 +315,20 @@ IntelfbFindAdapter(PVOID Extension, PVOID HwContext, PWSTR ArgumentString,
     High.QuadPart = 0x7fffffffffULL;
     Boundary.QuadPart = 0;
     Gpu->Blt.MemoryLength = BLT_MEMORY_BYTES;
-    Gpu->Blt.Memory = MmAllocateContiguousMemorySpecifyCache(BLT_MEMORY_BYTES, Low, High, Boundary, MmNonCached);
+    Gpu->Blt.Memory = MmAllocateContiguousMemorySpecifyCache(BLT_MEMORY_BYTES, Low, High, Boundary, MmCached);
     if (Gpu->Blt.Memory)
         Gpu->Blt.MemoryPhysical = MmGetPhysicalAddress(Gpu->Blt.Memory).QuadPart;
 
     if (VideoPortGetRegistryParameters(Ext, L"OpenGLDriver", FALSE, IntelfbReadString, Ext->OpenGLDriver) != NO_ERROR)
         Ext->OpenGLDriver[0] = 0;
     VideoPortGetRegistryParameters(Ext, L"DisableAcceleration", FALSE, IntelfbReadDword, &Ext->DisableBlt);
+
+    Ext->DrmSetup.Gpu = Gpu;
+    Ext->DrmSetup.Generation = 8;
+    Ext->DrmSetup.DeviceId = *(PUSHORT)(Config + 2);
+    Ext->DrmSetup.Revision = Config[8];
+    Ext->DrmSetup.Gt3 = (Ext->DrmSetup.DeviceId & 0xf0) == 0x20;
+    Ext->DrmSetup.ApertureBytes = Ext->ApertureLength;
 
     VP_PRINT("8086:%04x, stolen memory 0x%lx + %lu MB, %lu modes, up to %lux%lu\n",
              *(PUSHORT)(Config + 2), Gpu->StolenBase, Gpu->StolenSize >> 20, Ext->ModeCount,
@@ -488,6 +504,25 @@ IntelfbReturn(PVIDEO_REQUEST_PACKET Packet, const VOID *Data, ULONG Length)
     return NO_ERROR;
 }
 
+/* Runs outside of the display lock: it may take long, and maps memory */
+static VP_STATUS
+IntelfbDrm(PINTELFB_EXTENSION Ext, PVIDEO_REQUEST_PACKET Packet)
+{
+    if (!Ext->DrmTried)
+    {
+        KeWaitForSingleObject(&Ext->DrmLock, Executive, KernelMode, FALSE, NULL);
+        if (!Ext->DrmTried)
+        {
+            if (!Ext->DisableBlt)
+                Ext->Drm = IntelDrmCreate(&Ext->DrmSetup);
+            KeMemoryBarrier();
+            Ext->DrmTried = TRUE;
+        }
+        KeReleaseMutex(&Ext->DrmLock, FALSE);
+    }
+    return IntelDrmRequest(Ext->Drm, Packet);
+}
+
 static BOOLEAN
 NTAPI
 IntelfbStartIO(PVOID Extension, PVIDEO_REQUEST_PACKET Packet)
@@ -497,6 +532,11 @@ IntelfbStartIO(PVOID Extension, PVIDEO_REQUEST_PACKET Packet)
     ULONG Value;
 
     Packet->StatusBlock->Information = 0;
+    if (Packet->IoControlCode == IOCTL_INTEL_DRM)
+    {
+        Packet->StatusBlock->Status = IntelfbDrm(Ext, Packet);
+        return TRUE;
+    }
     ExAcquireFastMutex(&Ext->Lock);
     switch (Packet->IoControlCode)
     {
