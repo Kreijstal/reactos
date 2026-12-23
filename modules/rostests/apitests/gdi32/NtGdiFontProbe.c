@@ -10,6 +10,7 @@
 
 #include "precomp.h"
 #include <prntfont.h>
+#include <ndk/exfuncs.h>
 #include <ndk/rtlfuncs.h>
 
 #include <ntgdi.h>
@@ -21,6 +22,16 @@ static HDC s_hdc;
 static PVOID s_pReserved;   /* no memory */
 static PVOID s_pReadOnly;
 static PVOID s_pReadWrite;
+
+static ULONG_PTR GetPagedPool(void)
+{
+    static BYTE Buffer[sizeof(SYSTEM_PERFORMANCE_INFORMATION) + 256];
+    NTSTATUS Status;
+
+    Status = NtQuerySystemInformation(SystemPerformanceInformation, Buffer, sizeof(Buffer), NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    return (ULONG_PTR)((PSYSTEM_PERFORMANCE_INFORMATION)Buffer)->PagedPoolPages * 4096;
+}
 
 static void Test_GetGlyphOutline(void)
 {
@@ -229,6 +240,28 @@ static void Test_GetTextFace_Race(void)
     ok(lstrcmpW(s_pReadWrite, L"Ta") == 0, "Wrong name %S\n", (PWSTR)s_pReadWrite);
 }
 
+/* Names that are rejected must not leave memory behind */
+static void Test_AddFontResource_Leak(void)
+{
+    static WCHAR Names[30000];
+    ULONG_PTR Start;
+    LONG Growth;
+    UINT i;
+
+    for (i = 0; i < _countof(Names); ++i)
+        Names[i] = L'x';
+    NtGdiAddFontResourceW(Names, _countof(Names), 1, 0, 0, NULL);
+
+    Start = GetPagedPool();
+    for (i = 0; i < 500; ++i)
+    {
+        ok_int(NtGdiAddFontResourceW(Names, _countof(Names), 1, 0, 0, NULL), 0);
+        ok_int(NtGdiRemoveFontResourceW(Names, _countof(Names), 1, 0, 0, NULL), 0);
+    }
+    Growth = (LONG)((LONG_PTR)(GetPagedPool() - Start) / 1024);
+    ok(Growth < 4096, "Paged pool grew by %ld KB\n", Growth);
+}
+
 START_TEST(NtGdiFontProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -241,6 +274,7 @@ START_TEST(NtGdiFontProbe)
         Test_GetTextCharsetInfo, /* 6 */
         Test_CharWidth_Wrap,
         Test_GetTextFace_Race,
+        Test_AddFontResource_Leak,
     };
     HFONT hFont;
     HGDIOBJ hFontOld;
