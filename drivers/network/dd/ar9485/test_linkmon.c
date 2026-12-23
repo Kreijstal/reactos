@@ -36,7 +36,7 @@ static void Check(const char *name, int ok)
 /*  A tiny world: time in ms, beacons every 102 ms while the AP is up.  */
 /* ------------------------------------------------------------------ */
 
-#define TICK_MS             2       /* AR9485_POLL_ACTIVE_MS */
+#define TICK_MS             2       /* finer than the worker's AR9485_HOUSEKEEPING_MS */
 #define BEACON_MS           102
 #define AP_INACTIVITY_MS    200000  /* below the shortest observed 210 s */
 

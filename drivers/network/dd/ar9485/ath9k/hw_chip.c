@@ -26,6 +26,25 @@
  *  and Linux does not.
  * -------------------------------------------------------------------- */
 
+static KIRQL
+ar9485_reg_lock(struct ath_hw *ah)
+{
+    KIRQL Irql = KeGetCurrentIrql();
+
+    if (Irql < ah->serialize_irql)
+        KeRaiseIrql(ah->serialize_irql, &Irql);
+    KeAcquireSpinLockAtDpcLevel(ah->serialize_lock);
+    return Irql;
+}
+
+static void
+ar9485_reg_unlock(struct ath_hw *ah, KIRQL Irql)
+{
+    KeReleaseSpinLockFromDpcLevel(ah->serialize_lock);
+    if (KeGetCurrentIrql() != Irql)
+        KeLowerIrql(Irql);
+}
+
 static unsigned int
 ar9485_reg_read(void *ctx, u32 reg_offset)
 {
@@ -47,9 +66,9 @@ ar9485_reg_read(void *ctx, u32 reg_offset)
         KIRQL Irql;
         u32 val;
 
-        KeAcquireSpinLock(ah->serialize_lock, &Irql);
+        Irql = ar9485_reg_lock(ah);
         val = READ_REGISTER_ULONG((PULONG)((PUCHAR)ah->reg_ctx + reg_offset));
-        KeReleaseSpinLock(ah->serialize_lock, Irql);
+        ar9485_reg_unlock(ah, Irql);
         return val;
     }
     return READ_REGISTER_ULONG((PULONG)((PUCHAR)ah->reg_ctx + reg_offset));
@@ -75,9 +94,9 @@ ar9485_reg_write(void *ctx, u32 val, u32 reg_offset)
     {
         KIRQL Irql;
 
-        KeAcquireSpinLock(ah->serialize_lock, &Irql);
+        Irql = ar9485_reg_lock(ah);
         WRITE_REGISTER_ULONG((PULONG)((PUCHAR)ah->reg_ctx + reg_offset), val);
-        KeReleaseSpinLock(ah->serialize_lock, Irql);
+        ar9485_reg_unlock(ah, Irql);
         return;
     }
     WRITE_REGISTER_ULONG((PULONG)((PUCHAR)ah->reg_ctx + reg_offset), val);

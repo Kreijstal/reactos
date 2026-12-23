@@ -1016,9 +1016,11 @@ ar9485_hw_query_info(_In_ void *hwctx, _Out_ PAR9485_HW_INFO info)
 }
 
 void
-ar9485_hw_set_serialize_lock(_Inout_ void *hwctx, _In_opt_ KSPIN_LOCK *lock)
+ar9485_hw_set_serialize_lock(_Inout_ void *hwctx, _In_opt_ KSPIN_LOCK *lock,
+                             _In_ KIRQL irql)
 {
     ((struct ath_hw *)hwctx)->serialize_lock = lock;
+    ((struct ath_hw *)hwctx)->serialize_irql = irql;
 }
 
 /*
@@ -1053,6 +1055,7 @@ ar9485_hw_start(_Out_ void *hwctx,
     bool had_eeprom;
     u32 ts_paddr_start, ts_paddr_end;
     KSPIN_LOCK *serialize_lock;
+    KIRQL serialize_irql;
 
     /*
      * ar9485_hw_attach() zeroes the whole ath_hw, and a scan sweep calls
@@ -1071,6 +1074,7 @@ ar9485_hw_start(_Out_ void *hwctx,
     ts_paddr_start = ah->ts_paddr_start;
     ts_paddr_end = ah->ts_paddr_end;
     serialize_lock = ah->serialize_lock;
+    serialize_irql = ah->serialize_irql;
 
     /* The whole union: the AR9287 image lives in it as well as the
      * AR9300 one. */
@@ -1087,6 +1091,7 @@ ar9485_hw_start(_Out_ void *hwctx,
     ah->ts_paddr_start = ts_paddr_start;
     ah->ts_paddr_end = ts_paddr_end;
     ah->serialize_lock = serialize_lock;
+    ah->serialize_irql = serialize_irql;
 
     if (saved != NULL)
     {

@@ -189,13 +189,7 @@ AR9485MiniportInitializeEx(
     }
 
 PhyStart:
-    if (!ar9485_hw_start(Adapter->HwContext,
-                         Adapter->IoBase,
-                         Adapter->IoLength,
-                         Adapter->DeviceId,
-                         Adapter->MacVersion,
-                         (USHORT)Adapter->MacRevision,
-                         AR9485_DEFAULT_CHANNEL_MHZ))
+    if (!AR9485StartHardware(Adapter, AR9485_DEFAULT_CHANNEL_MHZ))
     {
         /* ar9485_hw_start() has already named the failing step. */
         Status = NDIS_STATUS_FAILURE;
@@ -272,6 +266,7 @@ PhyStart:
 
 Fail:
     AR9485StopChipWorker(Adapter);
+    AR9485MaskInterrupts(Adapter);
     AR9485ShutdownTransmitter(Adapter);
     AR9485ShutdownReceiver(Adapter);
     if (Adapter->InterruptHandle != NULL)
@@ -309,6 +304,7 @@ AR9485MiniportHaltEx(
     /* The chip worker touches the BAR, the DMA rings and the adapter itself,
      * so it has to be gone before any of them are. */
     AR9485StopChipWorker(Adapter);
+    AR9485MaskInterrupts(Adapter);
 
     /* Before anything is freed: the lab stops the chip and drops its runtime
      * DMA while the BAR and the RX pool are still mapped.  Doing this after
@@ -374,9 +370,18 @@ AR9485MiniportShutdownEx(
     _In_ NDIS_HANDLE MiniportAdapterContext,
     _In_ NDIS_SHUTDOWN_ACTION ShutdownAction)
 {
-    UNREFERENCED_PARAMETER(MiniportAdapterContext);
-    UNREFERENCED_PARAMETER(ShutdownAction);
+    PAR9485_ADAPTER Adapter = (PAR9485_ADAPTER)MiniportAdapterContext;
+
+    /* The worker may run on; with this flag it no longer unmasks */
+    InterlockedOr(&Adapter->Flags, AR9485_FLAG_HALTING);
+
+    /* At a bug check the lock may belong to a processor that is stopped, and
+     * no service routine will run anymore */
+    if (ShutdownAction == NdisShutdownBugCheck)
+        return;
+
     DPRINT1("AR9485: MiniportShutdownEx\n");
+    AR9485MaskInterrupts(Adapter);
 }
 
 static NDIS_STATUS
@@ -850,7 +855,8 @@ AR9002InitializeChip(_In_ PAR9485_ADAPTER Adapter)
     }
 
     if (Adapter->SerializeRegs)
-        ar9485_hw_set_serialize_lock(Adapter->HwContext, &Adapter->RegLock);
+        ar9485_hw_set_serialize_lock(Adapter->HwContext, &Adapter->RegLock,
+                                     Adapter->InterruptLevel);
 
     ar9485_hw_query_info(Adapter->HwContext, Info);
     if (!Info->MacAddressValid)

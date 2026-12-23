@@ -271,6 +271,7 @@ struct ath_hw {
      * the reg_ops take this lock around every access; it belongs to the
      * miniport and outlives the context. */
     KSPIN_LOCK    *serialize_lock;
+    KIRQL          serialize_irql;     /* the service routine takes it too */
 };
 
 /* Bounds guard on register access - a shim-layer addition with no
@@ -523,6 +524,7 @@ bool ar9485_hw_query_info(_In_ void *hwctx, _Out_ PAR9485_HW_INFO info);
 /* Serialise every register access the context makes through `lock' (the
  * PCI AR9287 on an SMP host; see serialize_lock above).  NULL turns it off.
  * Survives the re-attach each bring-up performs. */
-void ar9485_hw_set_serialize_lock(_Inout_ void *hwctx, _In_opt_ KSPIN_LOCK *lock);
+void ar9485_hw_set_serialize_lock(_Inout_ void *hwctx, _In_opt_ KSPIN_LOCK *lock,
+                                  _In_ KIRQL irql);
 
 #endif /* _AR9485_ATH9K_HW_MIN_H_ */

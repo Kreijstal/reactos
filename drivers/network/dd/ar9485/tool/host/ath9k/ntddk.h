@@ -70,6 +70,11 @@ extern unsigned long long HostStalledMicroseconds;
 #define KeDelayExecutionThread(m, a, i)  ((void)0)
 #define KeAcquireSpinLock(l, irql)       (*(irql) = 0, (void)(l))
 #define KeReleaseSpinLock(l, irql)       ((void)(l), (void)(irql))
+#define KeGetCurrentIrql()               ((KIRQL)0)
+#define KeRaiseIrql(irql, old)           (*(old) = 0, (void)(irql))
+#define KeLowerIrql(irql)                ((void)(irql))
+#define KeAcquireSpinLockAtDpcLevel(l)   ((void)(l))
+#define KeReleaseSpinLockFromDpcLevel(l) ((void)(l))
 
 ULONG HostRegRead(volatile ULONG *Address);
 void HostRegWrite(volatile ULONG *Address, ULONG Value);

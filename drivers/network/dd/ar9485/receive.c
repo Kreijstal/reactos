@@ -810,10 +810,7 @@ VOID AR9485RunScan(PAR9485_ADAPTER Adapter)
     for (Channel = 1; Channel <= 13 &&
          !(Adapter->Flags & AR9485_FLAG_HALTING); ++Channel) {
         ULONG Frequency = ChannelFrequency(Channel);
-        if (!ar9485_hw_start(Adapter->HwContext, Adapter->IoBase,
-                             Adapter->IoLength, Adapter->DeviceId,
-                             Adapter->MacVersion, (USHORT)Adapter->MacRevision,
-                             (USHORT)Frequency)) {
+        if (!AR9485StartHardware(Adapter, (USHORT)Frequency)) {
             ScanStatus = NDIS_STATUS_FAILURE;
             break;
         }
@@ -827,10 +824,7 @@ VOID AR9485RunScan(PAR9485_ADAPTER Adapter)
     Adapter->ScanInProgress = FALSE;
 
     if (!(Adapter->Flags & AR9485_FLAG_HALTING)) {
-        if (!ar9485_hw_start(Adapter->HwContext, Adapter->IoBase,
-                             Adapter->IoLength, Adapter->DeviceId,
-                             Adapter->MacVersion, (USHORT)Adapter->MacRevision,
-                             AR9485_DEFAULT_CHANNEL_MHZ))
+        if (!AR9485StartHardware(Adapter, AR9485_DEFAULT_CHANNEL_MHZ))
             ScanStatus = NDIS_STATUS_FAILURE;
         Adapter->CurrentChannelMHz = AR9485_DEFAULT_CHANNEL_MHZ;
         AR9485ProgramMacState(Adapter);
