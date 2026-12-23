@@ -6,6 +6,7 @@
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
 #include <bthdef.h>
 #include <initguid.h>
