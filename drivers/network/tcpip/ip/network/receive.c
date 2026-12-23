@@ -598,6 +598,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
 {
     UCHAR FirstByte;
     ULONG BytesCopied;
+    UINT ReceivedSize = IPPacket->TotalSize;
     static volatile LONG IPv4Count = 0;
     LONG ic = InterlockedIncrement(&IPv4Count);
 
@@ -661,7 +662,7 @@ VOID IPv4Receive(PIP_INTERFACE IF, PIP_PACKET IPPacket)
     }
 
     IPPacket->TotalSize = WN2H(((PIPv4_HEADER)IPPacket->Header)->TotalLength);
-    if (IPPacket->TotalSize < IPPacket->HeaderSize)
+    if (IPPacket->TotalSize < IPPacket->HeaderSize || IPPacket->TotalSize > ReceivedSize)
     {
         TI_DbgPrint(MIN_TRACE, ("Datagram received with incorrect total size (%d).\n", IPPacket->TotalSize));
         /* Discard packet */
