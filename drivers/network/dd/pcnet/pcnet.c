@@ -917,6 +917,9 @@ MiniportInitialize(
 
   Adapter->MiniportAdapterHandle = MiniportAdapterHandle;
 
+  /* MiniportHandleInterrupt takes it as soon as the chip is started */
+  NdisAllocateSpinLock(&Adapter->Lock);
+
   /* register our adapter structwith ndis */
   NdisMSetAttributesEx(Adapter->MiniportAdapterHandle, Adapter, 0, NDIS_ATTRIBUTE_BUS_MASTER, NdisInterfacePci);
 
@@ -998,8 +1001,6 @@ MiniportInitialize(
       /* Initialize and start the chip */
       MiInitChip(Adapter);
 
-      NdisAllocateSpinLock(&Adapter->Lock);
-
       Status = NDIS_STATUS_SUCCESS;
     }
   while(0);
@@ -1007,6 +1008,10 @@ MiniportInitialize(
   if(Status != NDIS_STATUS_SUCCESS && Adapter)
     {
       DPRINT("Error; freeing stuff\n");
+
+      /* first, as MiniportISR accesses the ports: the line may be shared */
+      if(InterruptRegistered)
+        NdisMDeregisterInterrupt(&Adapter->InterruptObject);
 
       MiFreeSharedMemory(Adapter);
 
@@ -1016,8 +1021,7 @@ MiniportInitialize(
       if(Adapter->PortOffset)
         NdisMDeregisterIoPortRange(Adapter->MiniportAdapterHandle, Adapter->IoBaseAddress, NUMBER_OF_PORTS, (PVOID)Adapter->PortOffset);
 
-      if(InterruptRegistered)
-        NdisMDeregisterInterrupt(&Adapter->InterruptObject);
+      NdisFreeSpinLock(&Adapter->Lock);
 
       NdisFreeMemory(Adapter, 0, 0);
     }
@@ -1033,12 +1037,12 @@ MiniportInitialize(
       NdisMRegisterAdapterShutdownHandler(Adapter->MiniportAdapterHandle,
                                           Adapter,
                                           MiniportShutdown);
-    }
 
 #if DBG
-  if(!MiTestCard(Adapter))
-    ASSERT(0);
+      if(!MiTestCard(Adapter))
+        ASSERT(0);
 #endif
+    }
 
   DPRINT("returning 0x%x\n", Status);
   *OpenErrorStatus = Status;
