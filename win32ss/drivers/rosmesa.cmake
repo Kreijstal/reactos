@@ -1,7 +1,8 @@
 # rosmesa.dll, the Mesa WGL ICD: softpipe, r600 through radeonfb's KMS
-# subset (rosdrm) and nvc0 through nouveau.sys's (nvdrm). Built from the
-# pinned Mesa release by miniport/radeon/mesa/build.sh, which applies
-# radeon's patches, then nouveau's. Every amd64 build makes it, as the radeon
+# subset (rosdrm), nvc0 through nouveau.sys's (nvdrm) and iris through
+# intelfb.sys's (idrm). Built from the pinned Mesa release by
+# miniport/radeon/mesa/build.sh, which applies radeon's patches, then
+# nouveau's, then intel's. Every amd64 build makes it, as the radeon
 # microcode is fetched (miniport/radeon/firmware/firmware.cmake): the archive
 # is downloaded here at configure time and checked against build.sh's hash.
 # Without the host tools or the network the image ships without it, and
@@ -114,6 +115,7 @@ endif()
 
 if(_rosmesa_build)
     set(_rosmesa_nv ${CMAKE_CURRENT_LIST_DIR}/miniport/nouveau)
+    set(_rosmesa_intel ${CMAKE_CURRENT_LIST_DIR}/miniport/intel)
     # Mesa itself is pinned by build.sh; these are the inputs from this tree.
     file(GLOB_RECURSE _rosmesa_inputs CONFIGURE_DEPENDS
          ${_rosmesa_src}/build.sh
@@ -122,10 +124,14 @@ if(_rosmesa_build)
          ${_rosmesa_src}/rosdrm/include/*
          ${_rosmesa_nv}/mesa/patches/*.patch
          ${_rosmesa_nv}/mesa/nvdrm/nvdrm.c
-         ${_rosmesa_nv}/mesa/nvdrm/include/*)
+         ${_rosmesa_nv}/mesa/nvdrm/include/*
+         ${_rosmesa_intel}/mesa/patches/*.patch
+         ${_rosmesa_intel}/mesa/idrm/idrm.c
+         ${_rosmesa_intel}/mesa/idrm/include/*)
     list(APPEND _rosmesa_inputs
          ${CMAKE_CURRENT_LIST_DIR}/miniport/radeon/drm/rdrm_proto.h
          ${_rosmesa_nv}/drm/ndrm_proto.h
+         ${_rosmesa_intel}/drm/idrm_proto.h
          ${_rosmesa_nv}/mesa/mingw.ini)
     add_custom_command(
         OUTPUT ${_rosmesa_work}/rosmesa.dll
