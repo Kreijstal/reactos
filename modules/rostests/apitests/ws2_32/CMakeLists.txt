@@ -33,6 +33,7 @@ list(APPEND SOURCE
     streamclose.c
     udpburst.c
     udplength.c
+    udporder.c
     WSAAsync.c
     WSAIoctl.c
     WSARecv.c
