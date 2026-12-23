@@ -76,6 +76,13 @@ HalpPublishMmConfigRanges(
     VOID
 );
 
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpInitializeMmConfigAccess(
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock
+);
+
 /* acpi/dmar.c */
 CODE_SEG("INIT")
 VOID

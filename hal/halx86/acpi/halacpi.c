@@ -1099,6 +1099,9 @@ HalpSetupAcpiPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     HalpVirtAddrForFlush = HalpMapPhysicalMemory64(PhysicalAddress, 1);
     HalpPteForFlush = HalAddressToPte(HalpVirtAddrForFlush);
 
+    /* The extended PCI configuration space is only reachable through memory */
+    HalpInitializeMmConfigAccess(LoaderBlock);
+
     /* Route ISA interrupts through the translator */
     HalGetInterruptTranslator = HalpGetInterruptTranslator;
 

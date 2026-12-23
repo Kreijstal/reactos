@@ -22,6 +22,12 @@ ULONG HalpMinPciBus, HalpMaxPciBus;
 KSPIN_LOCK HalpPCIConfigLock;
 PCI_CONFIG_HANDLER PCIConfigHandler;
 
+/* The memory windows with the configuration space, none without an MCFG table.
+ * The page below shows one function at a time, under HalpPCIConfigLock. */
+HALP_MMCONFIG_WINDOW HalpMmConfigWindows[HALP_MAX_MMCONFIG_WINDOWS];
+ULONG HalpMmConfigWindowCount;
+PVOID HalpMmConfigPage;
+
 /* PCI Operation Matrix */
 static const UCHAR PCIDeref[4][4] =
 {
@@ -299,6 +305,182 @@ HalpWritePCIConfig(IN PBUS_HANDLER BusHandler,
     }
 }
 
+/* EXTENDED PCI CONFIGURATION SPACE ******************************************/
+
+/* AMD processors from family 10h on need these accesses to go through EAX */
+static
+ULONG
+HalpMmConfigRead(
+    _In_ PUCHAR Register,
+    _In_ ULONG Size)
+{
+#ifdef __GNUC__
+    ULONG Value = 0;
+
+    if (Size == sizeof(ULONG))
+        __asm__ __volatile__("movl %1, %%eax" : "=a"(Value) : "m"(*(volatile ULONG *)Register));
+    else if (Size == sizeof(USHORT))
+        __asm__ __volatile__("movw %1, %%ax" : "+a"(Value) : "m"(*(volatile USHORT *)Register));
+    else
+        __asm__ __volatile__("movb %1, %%al" : "+a"(Value) : "m"(*(volatile UCHAR *)Register));
+    return Value;
+#else
+    if (Size == sizeof(ULONG))
+        return *(volatile ULONG *)Register;
+    if (Size == sizeof(USHORT))
+        return *(volatile USHORT *)Register;
+    return *(volatile UCHAR *)Register;
+#endif
+}
+
+static
+VOID
+HalpMmConfigWrite(
+    _In_ PUCHAR Register,
+    _In_ ULONG Size,
+    _In_ ULONG Value)
+{
+#ifdef __GNUC__
+    if (Size == sizeof(ULONG))
+        __asm__ __volatile__("movl %%eax, %0" : "=m"(*(volatile ULONG *)Register) : "a"(Value));
+    else if (Size == sizeof(USHORT))
+        __asm__ __volatile__("movw %%ax, %0" : "=m"(*(volatile USHORT *)Register) : "a"(Value));
+    else
+        __asm__ __volatile__("movb %%al, %0" : "=m"(*(volatile UCHAR *)Register) : "a"(Value));
+#else
+    if (Size == sizeof(ULONG))
+        *(volatile ULONG *)Register = Value;
+    else if (Size == sizeof(USHORT))
+        *(volatile USHORT *)Register = (USHORT)Value;
+    else
+        *(volatile UCHAR *)Register = (UCHAR)Value;
+#endif
+}
+
+/**
+ * @brief
+ * Reads or writes configuration registers from offset 0x100 on, which only the
+ * memory windows of the MCFG table reach.
+ *
+ * @return
+ * The number of bytes transferred, 0 if the function has no extended space here.
+ */
+static
+ULONG
+HalpAccessExtendedPciConfig(
+    _In_ PBUS_HANDLER BusHandler,
+    _In_ PCI_SLOT_NUMBER Slot,
+    _Inout_updates_bytes_(Length) PUCHAR Buffer,
+    _In_ ULONG Offset,
+    _In_ ULONG Length,
+    _In_ BOOLEAN Write)
+{
+    ULONG Bus = BusHandler->BusNumber;
+    PHALP_MMCONFIG_WINDOW Window = NULL;
+    ULONG Index, Id, Size, Value, Done = 0;
+    PHARDWARE_PTE Pte;
+    ULONGLONG Address;
+    KIRQL OldIrql;
+
+    for (Index = 0; Index < HalpMmConfigWindowCount; Index++)
+    {
+        if (Bus >= HalpMmConfigWindows[Index].StartBus && Bus <= HalpMmConfigWindows[Index].EndBus)
+        {
+            Window = &HalpMmConfigWindows[Index];
+            break;
+        }
+    }
+    if (!Window)
+        return 0;
+
+    /* This also validates the slot */
+    HalpReadPCIConfig(BusHandler, Slot, &Id, 0, sizeof(Id));
+    if ((Id & 0xFFFF) == PCI_INVALID_VENDORID)
+        return 0;
+
+    Address = Window->BaseAddress +
+              ((ULONGLONG)Bus << 20) +
+              (Slot.u.bits.DeviceNumber << 15) +
+              (Slot.u.bits.FunctionNumber << 12);
+
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+    KeAcquireSpinLockAtDpcLevel(&HalpPCIConfigLock);
+
+    /* Other processors may have the last function in their TLB. They come here
+     * too before they use the page, so this one is all there is to flush. */
+    Pte = HalAddressToPte(HalpMmConfigPage);
+    Pte->PageFrameNumber = (PFN_NUMBER)(Address >> PAGE_SHIFT);
+    KeMemoryBarrier();
+    __invlpg(HalpMmConfigPage);
+
+    /* Some chipsets do not decode every function, and tables can be wrong */
+    if (HalpMmConfigRead(HalpMmConfigPage, sizeof(ULONG)) == Id)
+    {
+        while (Done < Length)
+        {
+            Size = sizeof(ULONG);
+            while ((Offset & (Size - 1)) || Size > Length - Done)
+                Size /= 2;
+
+            if (Write)
+            {
+                Value = 0;
+                RtlCopyMemory(&Value, Buffer + Done, Size);
+                HalpMmConfigWrite((PUCHAR)HalpMmConfigPage + Offset, Size, Value);
+            }
+            else
+            {
+                Value = HalpMmConfigRead((PUCHAR)HalpMmConfigPage + Offset, Size);
+                RtlCopyMemory(Buffer + Done, &Value, Size);
+            }
+            Offset += Size;
+            Done += Size;
+        }
+    }
+
+    KeReleaseSpinLock(&HalpPCIConfigLock, OldIrql);
+    return Done;
+}
+
+/**
+ * @brief
+ * Transfers the part of an access that lies in the extended configuration space
+ * and cuts the access down to the rest.
+ */
+static
+ULONG
+HalpSplitExtendedPciConfig(
+    _In_ PBUS_HANDLER BusHandler,
+    _In_ PCI_SLOT_NUMBER Slot,
+    _Inout_updates_bytes_(*Length) PUCHAR Buffer,
+    _In_ ULONG Offset,
+    _Inout_ PULONG Length,
+    _In_ BOOLEAN Write)
+{
+    ULONG Standard = 0, Extended, Skipped, Done = 0;
+
+    if (Offset < sizeof(PCI_COMMON_CONFIG))
+        Standard = min(*Length, sizeof(PCI_COMMON_CONFIG) - Offset);
+    Skipped = *Length - Standard;
+    *Length = Standard;
+    if (Skipped == 0)
+        return 0;
+
+    Extended = 0;
+    if (Offset + Standard < PCI_EXTENDED_CONFIG_LENGTH)
+        Extended = min(Skipped, PCI_EXTENDED_CONFIG_LENGTH - (Offset + Standard));
+    if (Extended != 0)
+    {
+        Done = HalpAccessExtendedPciConfig(BusHandler, Slot, Buffer + Standard,
+                                           Offset + Standard, Extended, Write);
+    }
+
+    /* The caller sees what is missing */
+    if (!Write)
+        RtlFillMemory(Buffer + Standard + Done, Skipped - Done, 0xFF);
+    return Done;
+}
+
 #ifdef SARCH_XBOX
 static
 BOOLEAN
@@ -514,7 +696,7 @@ HalpGetPCIData(IN PBUS_HANDLER BusHandler,
     PCI_SLOT_NUMBER Slot;
     UCHAR PciBuffer[PCI_COMMON_HDR_LENGTH];
     PPCI_COMMON_CONFIG PciConfig = (PPCI_COMMON_CONFIG)PciBuffer;
-    ULONG Len = 0;
+    ULONG Len = 0, Extended;
 
     Slot.u.AsULONG = SlotNumber;
 #ifdef SARCH_XBOX
@@ -525,22 +707,9 @@ HalpGetPCIData(IN PBUS_HANDLER BusHandler,
     }
 #endif
 
-    /*
-     * The configuration ports reach only the first 256 bytes, a larger offset
-     * would wrap around to them. The caller sees what is missing.
-     */
-    if (Offset >= sizeof(PCI_COMMON_CONFIG))
-    {
-        RtlFillMemory(Buffer, Length, 0xFF);
-        return 0;
-    }
-    if (Length > sizeof(PCI_COMMON_CONFIG) - Offset)
-    {
-        RtlFillMemory((PUCHAR)Buffer + sizeof(PCI_COMMON_CONFIG) - Offset,
-                      Length - (sizeof(PCI_COMMON_CONFIG) - Offset),
-                      0xFF);
-        Length = sizeof(PCI_COMMON_CONFIG) - Offset;
-    }
+    /* The configuration ports reach only the first 256 bytes */
+    Extended = HalpSplitExtendedPciConfig(BusHandler, Slot, Buffer, Offset, &Length, FALSE);
+    if (Length == 0) return Extended;
 
     /* Check if this is a vendor-specific read */
     if (Offset >= PCI_COMMON_HDR_LENGTH)
@@ -593,7 +762,7 @@ HalpGetPCIData(IN PBUS_HANDLER BusHandler,
     }
 
     /* Update the total length read */
-    return Len;
+    return Len + Extended;
 }
 
 ULONG
@@ -608,7 +777,7 @@ HalpSetPCIData(IN PBUS_HANDLER BusHandler,
     PCI_SLOT_NUMBER Slot;
     UCHAR PciBuffer[PCI_COMMON_HDR_LENGTH];
     PPCI_COMMON_CONFIG PciConfig = (PPCI_COMMON_CONFIG)PciBuffer;
-    ULONG Len = 0;
+    ULONG Len = 0, Extended;
 
     Slot.u.AsULONG = SlotNumber;
 #ifdef SARCH_XBOX
@@ -617,8 +786,8 @@ HalpSetPCIData(IN PBUS_HANDLER BusHandler,
 #endif
 
     /* The configuration ports reach only the first 256 bytes */
-    if (Offset >= sizeof(PCI_COMMON_CONFIG)) return 0;
-    if (Length > sizeof(PCI_COMMON_CONFIG) - Offset) Length = sizeof(PCI_COMMON_CONFIG) - Offset;
+    Extended = HalpSplitExtendedPciConfig(BusHandler, Slot, Buffer, Offset, &Length, TRUE);
+    if (Length == 0) return Extended;
 
     /* Check if this is a vendor-specific read */
     if (Offset >= PCI_COMMON_HDR_LENGTH)
@@ -665,7 +834,7 @@ HalpSetPCIData(IN PBUS_HANDLER BusHandler,
     }
 
     /* Update the total length read */
-    return Len;
+    return Len + Extended;
 }
 #ifndef _MINIHAL_
 ULONG
