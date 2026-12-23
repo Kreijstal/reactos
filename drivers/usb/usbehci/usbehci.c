@@ -475,8 +475,33 @@ EHCI_OpenHsIsoEndpoint(IN PEHCI_EXTENSION EhciExtension,
                        IN PUSBPORT_ENDPOINT_PROPERTIES EndpointProperties,
                        IN PEHCI_ENDPOINT EhciEndpoint)
 {
-    DPRINT1("EHCI_OpenHsIsoEndpoint: UNIMPLEMENTED. FIXME\n");
-    return MP_STATUS_NOT_SUPPORTED;
+    PEHCI_HCD_ITD ITD;
+    ULONG ItdPA;
+    ULONG ix;
+
+    DPRINT("EHCI_OpenHsIsoEndpoint: EhciEndpoint - %p\n", EhciEndpoint);
+
+    ASSERT(EndpointProperties->BufferLength >= EHCI_MAX_HS_ISO_HEADER_BUFFER_SIZE);
+    ASSERT((EndpointProperties->BufferPA & ~LINK_POINTER_MASK) == 0);
+
+    ITD = (PEHCI_HCD_ITD)EndpointProperties->BufferVA;
+    ItdPA = EndpointProperties->BufferPA;
+
+    EhciEndpoint->FrameITD = ITD;
+    InitializeListHead(&EhciEndpoint->ListIsoTransfers);
+
+    RtlZeroMemory(ITD, EHCI_FRAME_LIST_MAX_ENTRIES * sizeof(EHCI_HCD_ITD));
+
+    for (ix = 0; ix < EHCI_FRAME_LIST_MAX_ENTRIES; ix++)
+    {
+        ITD->HwTD.NextLink.Terminate = 1;
+        ITD->PhysicalAddress = ItdPA;
+
+        ITD++;
+        ItdPA += sizeof(EHCI_HCD_ITD);
+    }
+
+    return MP_STATUS_SUCCESS;
 }
 
 MPSTATUS
@@ -578,8 +603,12 @@ EHCI_ReopenEndpoint(IN PVOID ehciExtension,
         case USBPORT_TRANSFER_TYPE_ISOCHRONOUS:
             if (EndpointProperties->DeviceSpeed == UsbHighSpeed)
             {
-                DPRINT1("EHCI_ReopenEndpoint: HS Iso. UNIMPLEMENTED. FIXME\n");
-                MPStatus = MP_STATUS_NOT_SUPPORTED;
+                /* The iTDs are filled anew for every transfer */
+                RtlCopyMemory(&EhciEndpoint->EndpointProperties,
+                              EndpointProperties,
+                              sizeof(EhciEndpoint->EndpointProperties));
+
+                MPStatus = MP_STATUS_SUCCESS;
             }
             else
             {
@@ -2625,25 +2654,293 @@ EHCI_SubmitTransfer(IN PVOID ehciExtension,
     return MPStatus;
 }
 
+/* Puts a filled iTD into the schedule, in front of what its frame has already:
+ * iTDs have to come before the queue heads */
+static
+VOID
+EHCI_LinkITD(IN PEHCI_EXTENSION EhciExtension,
+             IN PEHCI_HCD_ITD ITD,
+             IN ULONG FrameListIndex)
+{
+    PULONG FrameListEntry;
+    EHCI_LINK_POINTER Link;
+
+    FrameListEntry = &EhciExtension->HcResourcesVA->PeriodicFrameList[FrameListIndex];
+
+    ITD->NextITD = EhciExtension->FirstITD[FrameListIndex];
+    ITD->HwTD.NextLink.AsULONG = *FrameListEntry;
+
+    Link.AsULONG = ITD->PhysicalAddress;
+    Link.Type = EHCI_LINK_TYPE_iTD;
+
+    /* The controller must not see the link before the iTD */
+    KeMemoryBarrier();
+
+    EhciExtension->FirstITD[FrameListIndex] = ITD;
+    *(volatile ULONG *)FrameListEntry = Link.AsULONG;
+}
+
+/* The controller may still be reading the iTD. Its link stays intact, and it
+ * is not used again before its frame comes round the next time. */
+static
+VOID
+EHCI_UnlinkITD(IN PEHCI_EXTENSION EhciExtension,
+               IN PEHCI_HCD_ITD ITD,
+               IN ULONG FrameListIndex)
+{
+    PEHCI_HCD_ITD PrevITD;
+
+    PrevITD = EhciExtension->FirstITD[FrameListIndex];
+
+    if (PrevITD == ITD)
+    {
+        EhciExtension->FirstITD[FrameListIndex] = ITD->NextITD;
+
+        *(volatile ULONG *)&EhciExtension->HcResourcesVA->PeriodicFrameList[FrameListIndex] =
+            ITD->HwTD.NextLink.AsULONG;
+    }
+    else
+    {
+        while (PrevITD->NextITD != ITD)
+        {
+            PrevITD = PrevITD->NextITD;
+            ASSERT(PrevITD);
+        }
+
+        PrevITD->NextITD = ITD->NextITD;
+        *(volatile ULONG *)&PrevITD->HwTD.NextLink.AsULONG = ITD->HwTD.NextLink.AsULONG;
+    }
+
+    ITD->NextITD = NULL;
+    ITD->EhciTransfer = NULL;
+}
+
+static
+VOID
+EHCI_InitializeITD(IN PEHCI_ENDPOINT EhciEndpoint,
+                   IN PEHCI_HCD_ITD ITD)
+{
+    PUSBPORT_ENDPOINT_PROPERTIES Properties = &EhciEndpoint->EndpointProperties;
+    ULONG ix;
+
+    for (ix = 0; ix < EHCI_MICROFRAMES; ix++)
+        ITD->HwTD.Transaction[ix].AsULONG = 0;
+
+    for (ix = 0; ix < EHCI_ITD_BUFFER_PAGES; ix++)
+    {
+        ITD->HwTD.Buffer[ix].AsULONG = 0;
+        ITD->HwTD.ExtendedBuffer[ix] = 0;
+    }
+
+    ITD->HwTD.Buffer[0].DeviceAddress = Properties->DeviceAddress;
+    ITD->HwTD.Buffer[0].EndpointNumber = Properties->EndpointAddress & 0x0F;
+    ITD->HwTD.Buffer[1].MaximumPacketSize = Properties->MaxPacketSize;
+    ITD->HwTD.Buffer[1].Direction =
+        Properties->Direction != USBPORT_TRANSFER_DIRECTION_OUT;
+    ITD->HwTD.Buffer[2].Multi = Properties->TransactionPerMicroframe;
+}
+
+/* Adds the page of a physical address to the iTD, unless it is the last one
+ * already. The packets of a frame follow each other in the buffer, so they
+ * share or continue pages. */
+static
+ULONG
+EHCI_AddPageToITD(IN PEHCI_HCD_ITD ITD,
+                  IN OUT PULONG PageCount,
+                  IN ULONG PhysicalAddress)
+{
+    ULONG Page = PhysicalAddress / PAGE_SIZE;
+
+    if (*PageCount == 0 ||
+        ITD->HwTD.Buffer[*PageCount - 1].DataBuffer != Page)
+    {
+        ASSERT(*PageCount < EHCI_ITD_BUFFER_PAGES);
+
+        ITD->HwTD.Buffer[*PageCount].DataBuffer = Page;
+        (*PageCount)++;
+    }
+
+    return *PageCount - 1;
+}
+
+/* Takes the iTDs of a transfer out of the schedule and collects the results.
+ * Returns the number of transferred bytes. */
+static
+ULONG
+EHCI_FinishIsoTransfer(IN PEHCI_EXTENSION EhciExtension,
+                       IN PEHCI_ENDPOINT EhciEndpoint,
+                       IN PEHCI_TRANSFER EhciTransfer)
+{
+    PUSBPORT_ISO_BLOCK IsoBlock = EhciTransfer->IsoBlock;
+    PUSBPORT_ISO_PACKET Packet;
+    EHCI_TRANSACTION_CONTROL Transaction;
+    PEHCI_HCD_ITD ITD;
+    ULONG FrameListIndex;
+    ULONG TransferLength = 0;
+    ULONG ix;
+
+    for (ix = 0; ix < IsoBlock->PacketCount; ix++)
+    {
+        Packet = &IsoBlock->Packets[ix];
+
+        FrameListIndex = Packet->Frame & EHCI_FRINDEX_INDEX_MASK;
+        ITD = &EhciEndpoint->FrameITD[FrameListIndex];
+
+        /* It was too late for this one when the transfer was submitted */
+        if (ITD->EhciTransfer != EhciTransfer)
+            continue;
+
+        Transaction.AsULONG =
+            *(volatile ULONG *)&ITD->HwTD.Transaction[Packet->Microframe].AsULONG;
+
+        if (Transaction.Status & EHCI_ITD_STATUS_ACTIVE)
+        {
+            Packet->Status = USBD_STATUS_ISO_NOT_ACCESSED_BY_HW;
+        }
+        else
+        {
+            if (Transaction.Status & EHCI_ITD_STATUS_DATA_BUFFER_ERROR)
+                Packet->Status = USBD_STATUS_DATA_BUFFER_ERROR;
+            else if (Transaction.Status & EHCI_ITD_STATUS_BABBLE_DETECTED)
+                Packet->Status = USBD_STATUS_BABBLE_DETECTED;
+            else if (Transaction.Status & EHCI_ITD_STATUS_TRANSACTION_ERROR)
+                Packet->Status = USBD_STATUS_XACT_ERROR;
+            else
+                Packet->Status = USBD_STATUS_SUCCESS;
+
+            /* The controller only writes back the length of IN transactions,
+             * which is what was received; for OUT it is what was asked for */
+            Packet->TransferredLength = min(Transaction.xLength, Packet->Length);
+            TransferLength += Packet->TransferredLength;
+        }
+
+        if (ix + 1 == IsoBlock->PacketCount || Packet[1].Frame != Packet->Frame)
+            EHCI_UnlinkITD(EhciExtension, ITD, FrameListIndex);
+    }
+
+    RemoveEntryList(&EhciTransfer->IsoLink);
+
+    return TransferLength;
+}
+
 MPSTATUS
 NTAPI
 EHCI_SubmitIsoTransfer(IN PVOID ehciExtension,
                        IN PVOID ehciEndpoint,
                        IN PUSBPORT_TRANSFER_PARAMETERS TransferParameters,
                        IN PVOID ehciTransfer,
-                       IN PVOID isoParameters)
+                       IN PUSBPORT_ISO_BLOCK IsoBlock)
 {
-    DPRINT1("EHCI_SubmitIsoTransfer: UNIMPLEMENTED. FIXME\n");
+    PEHCI_EXTENSION EhciExtension = ehciExtension;
+    PEHCI_ENDPOINT EhciEndpoint = ehciEndpoint;
+    PEHCI_TRANSFER EhciTransfer = ehciTransfer;
+    EHCI_TRANSACTION_CONTROL Transaction;
+    PUSBPORT_ISO_PACKET Packet;
+    PEHCI_HCD_ITD ITD = NULL;
+    ULONG FirstPacket;
+    ULONG CurrentFrame;
+    ULONG PageCount = 0;
+    ULONG Page;
+    ULONG ix;
+
+    CurrentFrame = EHCI_Get32BitFrameNumber(EhciExtension);
+
+    /* The frame list only holds what is less than one turn of it ahead */
+    if ((LONG)(IsoBlock->LastFrame - CurrentFrame) >=
+        EHCI_FRAME_LIST_MAX_ENTRIES - EHCI_ISO_FRAME_MARGIN)
+    {
+        return MP_STATUS_FAILURE;
+    }
+
+    for (FirstPacket = 0; FirstPacket < IsoBlock->PacketCount; FirstPacket++)
+    {
+        /* The controller may have cached the schedule of the next frame */
+        if ((LONG)(IsoBlock->Packets[FirstPacket].Frame - CurrentFrame) >=
+            EHCI_ISO_FRAME_MARGIN)
+        {
+            break;
+        }
+
+        IsoBlock->Packets[FirstPacket].Status = USBD_STATUS_ISO_NOT_ACCESSED_LATE;
+    }
+
+    if (FirstPacket == IsoBlock->PacketCount)
+    {
+        DPRINT("EHCI_SubmitIsoTransfer: too late, LastFrame - %lx, CurrentFrame - %lx\n",
+               IsoBlock->LastFrame, CurrentFrame);
+
+        return MP_STATUS_UNSUCCESSFUL;
+    }
+
+    /* The previous turn of the frame list may not be completed yet */
+    for (ix = FirstPacket; ix < IsoBlock->PacketCount; ix++)
+    {
+        Packet = &IsoBlock->Packets[ix];
+
+        if (EhciEndpoint->FrameITD[Packet->Frame & EHCI_FRINDEX_INDEX_MASK].EhciTransfer)
+            return MP_STATUS_FAILURE;
+    }
+
+    RtlZeroMemory(EhciTransfer, sizeof(EHCI_TRANSFER));
+
+    EhciTransfer->TransferParameters = TransferParameters;
+    EhciTransfer->USBDStatus = USBD_STATUS_SUCCESS;
+    EhciTransfer->EhciEndpoint = EhciEndpoint;
+    EhciTransfer->IsoBlock = IsoBlock;
+
+    InsertTailList(&EhciEndpoint->ListIsoTransfers, &EhciTransfer->IsoLink);
+
+    for (ix = FirstPacket; ix < IsoBlock->PacketCount; ix++)
+    {
+        Packet = &IsoBlock->Packets[ix];
+
+        if (!ITD)
+        {
+            ITD = &EhciEndpoint->FrameITD[Packet->Frame & EHCI_FRINDEX_INDEX_MASK];
+            ITD->EhciTransfer = EhciTransfer;
+
+            EHCI_InitializeITD(EhciEndpoint, ITD);
+            PageCount = 0;
+        }
+
+        Page = EHCI_AddPageToITD(ITD, &PageCount, Packet->FirstBufferPA);
+
+        /* The controller goes on with the next page by itself */
+        if (Packet->FirstBufferLength < Packet->Length)
+            EHCI_AddPageToITD(ITD, &PageCount, Packet->SecondBufferPA);
+
+        Transaction.AsULONG = 0;
+        Transaction.xOffset = Packet->FirstBufferPA & (PAGE_SIZE - 1);
+        Transaction.PageSelect = Page;
+        Transaction.xLength = Packet->Length;
+        Transaction.Status = EHCI_ITD_STATUS_ACTIVE;
+        Transaction.InterruptOnComplete = (ix + 1 == IsoBlock->PacketCount);
+
+        ITD->HwTD.Transaction[Packet->Microframe] = Transaction;
+
+        if (ix + 1 == IsoBlock->PacketCount || Packet[1].Frame != Packet->Frame)
+        {
+            EHCI_LinkITD(EhciExtension,
+                         ITD,
+                         Packet->Frame & EHCI_FRINDEX_INDEX_MASK);
+            ITD = NULL;
+        }
+    }
+
+    EHCI_EnablePeriodicList(EhciExtension);
+
     return MP_STATUS_SUCCESS;
 }
 
-VOID
+ULONG
 NTAPI
 EHCI_AbortIsoTransfer(IN PEHCI_EXTENSION EhciExtension,
                       IN PEHCI_ENDPOINT EhciEndpoint,
                       IN PEHCI_TRANSFER EhciTransfer)
 {
-    DPRINT1("EHCI_AbortIsoTransfer: UNIMPLEMENTED. FIXME\n");
+    DPRINT("EHCI_AbortIsoTransfer: EhciTransfer - %p\n", EhciTransfer);
+
+    return EHCI_FinishIsoTransfer(EhciExtension, EhciEndpoint, EhciTransfer);
 }
 
 VOID
@@ -2800,7 +3097,7 @@ EHCI_AbortTransfer(IN PVOID ehciExtension,
     TransferType = EhciEndpoint->EndpointProperties.TransferType;
 
     if (TransferType == USBPORT_TRANSFER_TYPE_ISOCHRONOUS)
-        EHCI_AbortIsoTransfer(EhciExtension, EhciEndpoint, EhciTransfer);
+        *CompletedLength = EHCI_AbortIsoTransfer(EhciExtension, EhciEndpoint, EhciTransfer);
     else
         EHCI_AbortAsyncTransfer(EhciExtension, EhciEndpoint, EhciTransfer);
 }
@@ -3011,7 +3308,18 @@ EHCI_SetIsoEndpointState(IN PEHCI_EXTENSION EhciExtension,
                          IN PEHCI_ENDPOINT EhciEndpoint,
                          IN ULONG EndpointState)
 {
-    DPRINT1("EHCI_SetIsoEndpointState: UNIMPLEMENTED. FIXME\n");
+    DPRINT("EHCI_SetIsoEndpointState: EhciEndpoint - %p, EndpointState - %x\n",
+           EhciEndpoint,
+           EndpointState);
+
+    /* There is nothing in the schedule but the iTDs of the transfers. A paused
+     * endpoint lets the ones run out that are in there; usbport submits no new
+     * ones. It only removes an endpoint without transfers. */
+    ASSERT(EndpointState != USBPORT_ENDPOINT_REMOVE ||
+           EhciEndpoint->EndpointProperties.DeviceSpeed != UsbHighSpeed ||
+           IsListEmpty(&EhciEndpoint->ListIsoTransfers));
+
+    EhciEndpoint->EndpointState = EndpointState;
 }
 
 VOID
@@ -3511,7 +3819,48 @@ NTAPI
 EHCI_PollIsoEndpoint(IN PEHCI_EXTENSION EhciExtension,
                      IN PEHCI_ENDPOINT EhciEndpoint)
 {
-    DPRINT1("EHCI_PollIsoEndpoint: UNIMPLEMENTED. FIXME\n");
+    PEHCI_TRANSFER EhciTransfer;
+    PUSBPORT_ISO_BLOCK IsoBlock;
+    PUSBPORT_ISO_PACKET LastPacket;
+    PEHCI_HCD_ITD ITD;
+    EHCI_TRANSACTION_CONTROL Transaction;
+    ULONG CurrentFrame;
+    ULONG TransferLength;
+
+    CurrentFrame = EHCI_Get32BitFrameNumber(EhciExtension);
+
+    while (!IsListEmpty(&EhciEndpoint->ListIsoTransfers))
+    {
+        EhciTransfer = CONTAINING_RECORD(EhciEndpoint->ListIsoTransfers.Flink,
+                                         EHCI_TRANSFER,
+                                         IsoLink);
+
+        IsoBlock = EhciTransfer->IsoBlock;
+        LastPacket = &IsoBlock->Packets[IsoBlock->PacketCount - 1];
+
+        ITD = &EhciEndpoint->FrameITD[LastPacket->Frame & EHCI_FRINDEX_INDEX_MASK];
+        ASSERT(ITD->EhciTransfer == EhciTransfer);
+
+        Transaction.AsULONG =
+            *(volatile ULONG *)&ITD->HwTD.Transaction[LastPacket->Microframe].AsULONG;
+
+        /* The controller leaves transactions active that it did not get to.
+         * No further attempts are made once their frame is over. */
+        if ((Transaction.Status & EHCI_ITD_STATUS_ACTIVE) &&
+            (LONG)(CurrentFrame - IsoBlock->LastFrame) < EHCI_ISO_FRAME_MARGIN)
+        {
+            break;
+        }
+
+        TransferLength = EHCI_FinishIsoTransfer(EhciExtension,
+                                                EhciEndpoint,
+                                                EhciTransfer);
+
+        RegPacket.UsbPortCompleteIsoTransfer(EhciExtension,
+                                             EhciEndpoint,
+                                             EhciTransfer->TransferParameters,
+                                             TransferLength);
+    }
 }
 
 VOID

@@ -915,6 +915,10 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
 
     EndpointProperties->PortNumber = DeviceHandle->PortNumber;
 
+    /* The bandwidth calculation depends on it */
+    Direction = USB_ENDPOINT_DIRECTION_OUT(EndpointDescriptor->bEndpointAddress);
+    EndpointProperties->Direction = Direction;
+
     switch (EndpointDescriptor->bmAttributes & USB_ENDPOINT_TYPE_MASK)
     {
         case USB_ENDPOINT_TYPE_CONTROL:
@@ -932,7 +936,6 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
             break;
 
         case USB_ENDPOINT_TYPE_ISOCHRONOUS:
-            DPRINT1("USBPORT_OpenPipe: USB_ENDPOINT_TYPE_ISOCHRONOUS UNIMPLEMENTED. FIXME. \n");
             EndpointProperties->TransferType = USBPORT_TRANSFER_TYPE_ISOCHRONOUS;
             EndpointProperties->MaxTransferSize = 0x1000000;
             break;
@@ -986,7 +989,7 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
         }
     }
 
-    if (EndpointProperties->TransferType == USB_ENDPOINT_TYPE_ISOCHRONOUS)
+    if (EndpointProperties->TransferType == USBPORT_TRANSFER_TYPE_ISOCHRONOUS)
     {
         if (EndpointProperties->DeviceSpeed == UsbHighSpeed)
         {
@@ -1027,9 +1030,6 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
 
         goto ExitWithError;
     }
-
-    Direction = USB_ENDPOINT_DIRECTION_OUT(EndpointDescriptor->bEndpointAddress);
-    EndpointProperties->Direction = Direction;
 
     if (DeviceHandle->IsRootHub)
     {
@@ -1504,10 +1504,8 @@ USBPORT_DmaEndpointPaused(IN PDEVICE_OBJECT FdoDevice,
     PUSBPORT_REGISTRATION_PACKET Packet;
     PLIST_ENTRY Entry;
     PUSBPORT_TRANSFER Transfer;
-    PURB Urb;
-    ULONG Frame;
     ULONG CurrentFrame;
-    ULONG CompletedLen = 0;
+    ULONG CompletedLen;
     KIRQL OldIrql;
 
     DPRINT_CORE("USBPORT_DmaEndpointPaused \n");
@@ -1532,16 +1530,13 @@ USBPORT_DmaEndpointPaused(IN PDEVICE_OBJECT FdoDevice,
                 Transfer->Flags & TRANSFER_FLAG_SUBMITED &&
                 !(Endpoint->Flags & ENDPOINT_FLAG_NUKE))
             {
-                Urb = Transfer->Urb;
-
-                Frame = Urb->UrbIsochronousTransfer.StartFrame +
-                        Urb->UrbIsochronousTransfer.NumberOfPackets;
-
                 KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
                 CurrentFrame = Packet->Get32BitFrameNumber(FdoExtension->MiniPortExt);
                 KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
 
-                if (Frame + 1 > CurrentFrame)
+                /* The controller may access the buffer until the transfer's
+                 * last frame is over */
+                if ((LONG)(CurrentFrame - Transfer->IsoBlockPtr->LastFrame) <= 1)
                 {
                     return USBPORT_GetEndpointState(Endpoint);
                 }
@@ -1550,6 +1545,8 @@ USBPORT_DmaEndpointPaused(IN PDEVICE_OBJECT FdoDevice,
             if ((Transfer->Flags & TRANSFER_FLAG_SUBMITED) &&
                  !(Endpoint->Flags & ENDPOINT_FLAG_NUKE))
             {
+                CompletedLen = 0;
+
                 KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
 
                 Packet->AbortTransfer(FdoExtension->MiniPortExt,
@@ -1559,15 +1556,7 @@ USBPORT_DmaEndpointPaused(IN PDEVICE_OBJECT FdoDevice,
 
                 KeReleaseSpinLock(&FdoExtension->MiniportSpinLock, OldIrql);
 
-                if (Transfer->Flags & TRANSFER_FLAG_ISO)
-                {
-                    DPRINT1("USBPORT_DmaEndpointActive: FIXME call USBPORT_FlushIsoTransfer\n");
-                    ASSERT(FALSE); //USBPORT_FlushIsoTransfer();
-                }
-                else
-                {
-                    Transfer->CompletedTransferLen = CompletedLen;
-                }
+                Transfer->CompletedTransferLen = CompletedLen;
             }
 
             RemoveEntryList(&Transfer->TransferLink);
@@ -1625,13 +1614,11 @@ USBPORT_DmaEndpointActive(IN PDEVICE_OBJECT FdoDevice,
 
             if (Transfer->Flags & TRANSFER_FLAG_ISO)
             {
-                DPRINT1("USBPORT_DmaEndpointActive: FIXME call SubmitIsoTransfer\n");
-
                 MpStatus = Packet->SubmitIsoTransfer(FdoExtension->MiniPortExt,
                                                      Endpoint + 1,
                                                      &Transfer->TransferParameters,
                                                      Transfer->MiniportTransfer,
-                                                     NULL);//&Transfer->IsoTransferParameters);
+                                                     Transfer->IsoBlockPtr);
             }
             else
             {
@@ -1648,8 +1635,15 @@ USBPORT_DmaEndpointActive(IN PDEVICE_OBJECT FdoDevice,
             {
                 if ((MpStatus != MP_STATUS_FAILURE) && Transfer->Flags & TRANSFER_FLAG_ISO)
                 {
-                    DPRINT1("USBPORT_DmaEndpointActive: FIXME call USBPORT_ErrorCompleteIsoTransfer\n");
-                    ASSERT(FALSE); //USBPORT_ErrorCompleteIsoTransfer();
+                    /* The miniport will never take this one. The others
+                     * behind it are for later frames, go on with them. */
+                    DPRINT("USBPORT_DmaEndpointActive: iso Transfer %p rejected with %x\n",
+                           Transfer, MpStatus);
+
+                    Entry = Transfer->TransferLink.Flink;
+                    USBPORT_QueueDoneTransfer(Transfer,
+                                              USBD_STATUS_ISOCH_REQUEST_FAILED);
+                    continue;
                 }
 
                 return USBPORT_ENDPOINT_ACTIVE;

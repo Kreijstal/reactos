@@ -245,9 +245,9 @@ typedef struct _USBPORT_ENDPOINT {
   LIST_ENTRY FlushAbortLink;
   LIST_ENTRY TtLink;
   LIST_ENTRY RebalanceLink;
+  /* The frame after the last one an isochronous transfer was scheduled for */
+  ULONG IsoNextFrame;
 } USBPORT_ENDPOINT, *PUSBPORT_ENDPOINT;
-
-typedef struct _USBPORT_ISO_BLOCK *PUSBPORT_ISO_BLOCK;
 
 typedef struct _USBPORT_TRANSFER {
   ULONG Flags;
@@ -264,8 +264,11 @@ typedef struct _USBPORT_TRANSFER {
   LIST_ENTRY TransferLink;
   USBD_STATUS USBDStatus;
   ULONG CompletedTransferLen;
-  ULONG NumberOfMapRegisters;
-  PVOID MapRegisterBase;
+  /* The buffer is mapped in runs of NumberMapRegs pages, the most the HAL maps
+   * at a time. There is one map register base for each of them. */
+  ULONG MapRunCount; // Mapped so far
+  ULONG SgElementLimit;
+  PVOID * MapRegisterBase;
   ULONG TimeOut;
   LARGE_INTEGER Time;
   struct _USBPORT_TRANSFER * ParentTransfer;
@@ -1085,7 +1088,32 @@ USBPORT_GetSymbolicName(
   IN PDEVICE_OBJECT RootHubPdo,
   IN PUNICODE_STRING DestinationString);
 
+VOID
+NTAPI
+USBPORT_MiniportCompleteTransfer(
+  IN PVOID MiniPortExtension,
+  IN PVOID MiniPortEndpoint,
+  IN PVOID TransferParameters,
+  IN USBD_STATUS USBDStatus,
+  IN ULONG TransferLength);
+
 /* iso.c */
+NTSTATUS
+NTAPI
+USBPORT_ValidateIsoURB(
+  IN PURB Urb);
+
+VOID
+NTAPI
+USBPORT_InitializeIsoBlock(
+  IN struct _URB_ISOCH_TRANSFER * Urb,
+  OUT PUSBPORT_ISO_BLOCK IsoBlock);
+
+VOID
+NTAPI
+USBPORT_FinishIsoUrb(
+  IN PUSBPORT_TRANSFER Transfer);
+
 USBD_STATUS
 NTAPI
 USBPORT_InitializeIsoTransfer(

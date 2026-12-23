@@ -216,6 +216,13 @@ typedef union _EHCI_LINK_POINTER {
 C_ASSERT(sizeof(EHCI_LINK_POINTER) == sizeof(ULONG));
 
 /* Isochronous (High-Speed) Transfer Descriptor (iTD) */
+#define EHCI_ITD_BUFFER_PAGES  7
+
+#define EHCI_ITD_STATUS_ACTIVE            (1 << 3)
+#define EHCI_ITD_STATUS_DATA_BUFFER_ERROR (1 << 2)
+#define EHCI_ITD_STATUS_BABBLE_DETECTED   (1 << 1)
+#define EHCI_ITD_STATUS_TRANSACTION_ERROR (1 << 0)
+
 typedef union _EHCI_TRANSACTION_CONTROL {
   struct {
     ULONG xOffset             : 12;

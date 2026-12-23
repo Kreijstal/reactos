@@ -754,6 +754,16 @@ USBPORT_ValidateURB(IN PDEVICE_OBJECT FdoDevice,
 
     UrbRequest->hca.Reserved8[0] = NULL; // Transfer
 
+    if (Urb->UrbHeader.Function == URB_FUNCTION_ISOCH_TRANSFER)
+    {
+        Status = USBPORT_ValidateIsoURB(Urb);
+
+        if (!NT_SUCCESS(Status))
+        {
+            return Status;
+        }
+    }
+
     if (IsNullTransfer)
     {
         UrbRequest->TransferBuffer = 0;
@@ -863,7 +873,15 @@ USBPORT_HandleSubmitURB(IN PDEVICE_OBJECT PdoDevice,
     switch (Function)
     {
         case URB_FUNCTION_ISOCH_TRANSFER:
-            DPRINT1("USBPORT_HandleSubmitURB: URB_FUNCTION_ISOCH_TRANSFER UNIMPLEMENTED. FIXME. \n");
+            Status = USBPORT_ValidateURB(FdoDevice, Irp, Urb, FALSE, FALSE);
+
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("USBPORT_HandleSubmitURB: Not valid isochronous URB\n");
+                break;
+            }
+
+            Status = USBPORT_HandleDataTransfers(Urb);
             break;
 
         case URB_FUNCTION_BULK_OR_INTERRUPT_TRANSFER:
