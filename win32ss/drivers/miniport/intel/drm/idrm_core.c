@@ -59,6 +59,7 @@ struct _IDRM_BO
     IDRM_U64 Address[2];                /* user mappings: write combined, cached */
     IDRM_U32 Mappings[2];
     IDRM_U32 Tiling, Bindings, Serial;
+    IDRM_U64 Wanted;                    /* address in the batch with that Serial */
     IDRM_U32 Used[IDRM_ENGINES], Written[IDRM_ENGINES]; /* sequence numbers */
     IDRM_U8 IsUsed[IDRM_ENGINES], IsWritten[IDRM_ENGINES];
     IDRM_U8 IsUser, Uncached;
@@ -298,12 +299,17 @@ VmaBind(IDRM_DEVICE *D, IDRM_CONTEXT *C, IDRM_BO *Bo, IDRM_U64 Address)
     if (Index < C->VmaCount && C->Vma[Index].Bo == Bo && C->Vma[Index].Address == Address)
         return 0;
     /* Whatever else is there, or the buffer's old place, goes if it is idle.
-     * The search for the old place is slow, but iris does not move buffers. */
+     * The search for the old place is slow, but iris rarely moves buffers. */
     while (Index < C->VmaCount && C->Vma[Index].Address < Address + Bo->Size)
     {
-        if (C->Vma[Index].Bo != Bo && C->Vma[Index].Bo->Serial == D->Serial)
-            return -IDRM_EINVAL;        /* two buffers of this batch overlap */
-        if (BoBusy(D, C->Vma[Index].Bo, ~0u, 0))
+        IDRM_BO *Other = C->Vma[Index].Bo;
+
+        /* Two buffers of this batch overlap, unless the other one is about to
+         * move away */
+        if (Other != Bo && Other->Serial == D->Serial && Other->Wanted < Address + Bo->Size &&
+            Address < Other->Wanted + Other->Size)
+            return -IDRM_EINVAL;
+        if (BoBusy(D, Other, ~0u, 0))
             return -IDRM_EBUSY;
         VmaRemove(D, C, Index);
     }
@@ -728,6 +734,7 @@ Execbuffer(IDRM_DEVICE *D, IDRM_U64 Owner, IDRM_EXECBUFFER *X, IDRM_U32 Bytes)
             (!(B[i].Flags & OBJECT_48B) && Address + Bo->Size > 1ull << 32))
             return -IDRM_EINVAL;
         Bo->Serial = D->Serial;
+        Bo->Wanted = Address;
         /* The other engine first, unless the client takes care of that */
         if (!(B[i].Flags & OBJECT_ASYNC) && BoBusy(D, Bo, Engine, !(B[i].Flags & OBJECT_WRITE)))
             return -IDRM_EBUSY;

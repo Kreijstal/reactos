@@ -315,6 +315,38 @@ static void TestExec(IDRM_U32 Sequence)
     Stop();
 }
 
+/* iris gives a buffer from its cache a new address, and the old one to another */
+static void TestMoves(void)
+{
+    const IDRM_U64 X = 0x400000, Y = 0x800000;
+    IDRM_U32 C, Batch, A, Other;
+    IDRM_U64 *b, *a, *o;
+    IDRM_EXEC_BUFFER B[3];
+
+    Start(0);
+    C = NewContext(0); Batch = NewBo(PAGE); A = NewBo(2 * PAGE); Other = NewBo(2 * PAGE);
+    b = MapBo(Batch, PAGE); a = MapBo(A, 2 * PAGE); o = MapBo(Other, 2 * PAGE);
+    B[0] = (IDRM_EXEC_BUFFER){Batch, PINNED, 0x10000};
+    B[1] = (IDRM_EXEC_BUFFER){A, PINNED | WRITE, X};
+    b[0] = X; b[2] = 1;
+    CHECK(!Exec(C, 0, B, 2, NULL, 0));
+    /* The other buffer comes first, while the old place is in use and after */
+    B[1] = (IDRM_EXEC_BUFFER){Other, PINNED | WRITE, X}; B[2] = (IDRM_EXEC_BUFFER){A, PINNED | WRITE, Y};
+    CHECK(Exec(C, 0, B, 3, NULL, 0) == -IDRM_EBUSY);
+    Run(0); CHECK(a[0] == 1);
+    b[2] = 2; CHECK(!Exec(C, 0, B, 3, NULL, 0)); Run(0); CHECK(o[0] == 2 && a[0] == 1);
+    b[0] = Y; b[2] = 3; CHECK(!Exec(C, 0, B, 3, NULL, 0)); Run(0); CHECK(o[0] == 2 && a[0] == 3);
+    /* They change places, with the batch in one of them the next time */
+    B[1].Offset = Y; B[2].Offset = X;
+    b[2] = 4; CHECK(!Exec(C, 0, B, 3, NULL, 0)); Run(0); CHECK(o[0] == 4 && a[0] == 3);
+    B[0].Offset = Y; B[1].Offset = 0x10000; b[0] = X; b[2] = 5;
+    CHECK(!Exec(C, 0, B, 3, NULL, 0)); Run(0); CHECK(o[0] == 4 && a[0] == 5);
+    /* Real overlaps, by one page, in both orders */
+    B[1].Offset = X + PAGE; CHECK(Exec(C, 0, B, 3, NULL, 0) == -IDRM_EINVAL);
+    B[1].Offset = X - PAGE; CHECK(Exec(C, 0, B, 3, NULL, 0) == -IDRM_EINVAL && !Jobs[0]);
+    Stop();
+}
+
 static void TestEngines(void)
 {
     IDRM_U32 C, Batch, Batch2, To, s, s2, First = 9;
@@ -565,6 +597,7 @@ int main(void)
 
     setvbuf(stdout, NULL, _IONBF, 0);
     TestExec(0); TestExec(0xfffffffd); TestExec(0x7ffffffe);
+    TestMoves();
     TestEngines(); TestHang(1); TestHang(0); TestRefusals(); TestQuestions(); TestImages();
     for (i = 1; i <= 24; ++i) TestRandom(i, i & 1);
     printf("%d checks, %d failures\n", Checks, Failures);
