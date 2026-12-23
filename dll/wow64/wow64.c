@@ -979,7 +979,8 @@ Wow64DispatchSystemService(ULONG syscallNum,
 #ifdef _M_ARM64
             Fex.ThreadTerm(hThread ? hThread : NtCurrentThread(), uCode);
 #else
-            /* The thread ends here: free its CPU area */
+            /* The thread ends here: free its CPU area, and what the 64-bit
+             * loader gave it. The 32-bit one only knows its own part. */
             if (!hThread || hThread == NtCurrentThread())
             {
                 PVOID Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
@@ -987,6 +988,7 @@ Wow64DispatchSystemService(ULONG syscallNum,
                 NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED] = NULL;
                 if (Cpu)
                     RtlFreeHeap(RtlGetProcessHeap(), 0, Cpu);
+                LdrShutdownThread();
             }
 #endif
             status = NtTerminateThread(hThread, uCode);
@@ -2083,6 +2085,7 @@ Wow64Trampoline(PCONTEXT pContext)
 {
     NTSTATUS Status;
     PCONTEXT pSavedCtx;
+    CONTEXT EntryContext;
 
 #pragma pack(push, 1)
     struct
@@ -2130,21 +2133,23 @@ Wow64Trampoline(PCONTEXT pContext)
                NtCurrentTeb(),
                NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED]);
 
-    /* Retrieve the saved context pointer from TLS -- local variables
-       are not reliable after the 32-bit code ran. */
+    /* Retrieve the saved context pointer from TLS -- what the local variables
+       held is not reliable after the 32-bit code ran. The thread does not come
+       back from NtContinue: free the block before. */
     pSavedCtx = (PCONTEXT)NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO];
     NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO] = NULL;
+    EntryContext = *pSavedCtx;
+    RtlFreeHeap(RtlGetProcessHeap(), 0, pSavedCtx);
 
     /* The 32-bit loader has loaded kernel32 now, perhaps not where the
        translation found its start thunks */
-    pSavedCtx->Rip = Wow64RebaseEntrypoints32(NtCurrentPeb32(), (ULONG)pSavedCtx->Rip);
+    EntryContext.Rip = Wow64RebaseEntrypoints32(NtCurrentPeb32(), (ULONG)EntryContext.Rip);
 
     /* LdrInitializeThunk returned after init -- transfer to the
        application entry point via NtContinue. */
-    NtContinue(pSavedCtx, FALSE);
+    NtContinue(&EntryContext, FALSE);
 
     /* NtContinue should never return */
-    RtlFreeHeap(RtlGetProcessHeap(), 0, pSavedCtx);
     return STATUS_UNSUCCESSFUL;
 }
 
