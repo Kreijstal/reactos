@@ -10,6 +10,8 @@
 #define CX 400
 #define CY 400
 
+BOOL WINAPI GetTextExtentExPointWPri(HDC hdc, LPCWSTR lpwsz, INT cwc, INT dxMax, LPINT pcCh, LPINT pdxOut, LPSIZE psize);
+
 static HDC s_hdc;
 static DWORD *s_pBits;
 static DWORD s_Saved[CX * CY];
@@ -373,6 +375,93 @@ static void Test_ClearType(void)
     }
 }
 
+/* A surrogate pair is one character, and one half of it is also a character */
+static void Test_Surrogates(void)
+{
+    static const WCHAR s_Texts[][6] =
+    {
+        L"A\xD83D",              /* the second half is missing */
+        L"\xD83D",
+        L"\xD83D" L"A",
+        L"\xDE00" L"A",          /* the first half is missing */
+        L"\xD83D\xD83D\xDE00",
+        L"A\xD83D\xDE00" L"B",
+    };
+    static const INT s_PairDx[] = { 30, 40, 0 }, s_PairDx2[] = { 30, 0, 40 };
+    HFONT hFont = MakeFont(30, DEFAULT_QUALITY, 0, FALSE);
+    HGDIOBJ hFontOld = SelectObject(s_hdc, hFont);
+    SIZE size, sizeA, sizeHalf;
+    INT x, y, Left, Right, Fit, Widths[6];
+    POINT pt;
+    UINT i, cch;
+
+    SetTextAlign(s_hdc, 0);
+    GetTextExtentPoint32W(s_hdc, L"A", 1, &sizeA);
+    ok(GetTextExtentPoint32W(s_hdc, L"\xD83D", 1, &sizeHalf), "GetTextExtentPoint32W failed\n");
+    ok(sizeHalf.cx > 0, "The width is %ld\n", sizeHalf.cx);
+    GetTextExtentPoint32W(s_hdc, L"\xD83D" L"A", 2, &size);
+    ok_long(size.cx, sizeHalf.cx + sizeA.cx);
+    GetTextExtentPoint32W(s_hdc, L"A\xD83D", 2, &size);
+    ok_long(size.cx, sizeHalf.cx + sizeA.cx);
+
+    /* Both halves have the same width in the array. This function does not use Uniscribe. */
+    FillMemory(Widths, sizeof(Widths), 0xCD);
+    Fit = -1;
+    ok(GetTextExtentExPointWPri(s_hdc, L"A\xD83D\xDE00", 3, 10000, &Fit, Widths, &size), "GetTextExtentExPointWPri failed\n");
+    ok_int(Fit, 3);
+    ok_int(Widths[0], sizeA.cx);
+    ok_int(Widths[1], size.cx);
+    ok_int(Widths[2], size.cx);
+
+    SetBkColor(s_hdc, RGB(0, 255, 255));
+    SetBkMode(s_hdc, OPAQUE);
+    for (i = 0; i < _countof(s_Texts); ++i)
+    {
+        cch = lstrlenW(s_Texts[i]);
+        GetTextExtentPoint32W(s_hdc, s_Texts[i], cch, &size);
+
+        /* The background is as wide as the text */
+        Clear();
+        SetTextAlign(s_hdc, TA_RIGHT | TA_UPDATECP);
+        MoveToEx(s_hdc, 200, 60, NULL);
+        ok(TextOutW(s_hdc, 0, 0, s_Texts[i], cch), "%u: TextOutW failed\n", i);
+        GetCurrentPositionEx(s_hdc, &pt);
+        GdiFlush();
+        ok(pt.x == 200 - size.cx && pt.y == 60, "%u: Position is %ld,%ld, expected %ld,60\n", i, pt.x, pt.y, 200 - size.cx);
+        Left = CX;
+        Right = -1;
+        for (y = 0; y < CY; ++y)
+        {
+            for (x = 0; x < CX; ++x)
+            {
+                if ((s_pBits[y * CX + x] & 0xFFFFFF) == 0x00FFFF)
+                {
+                    Left = min(Left, x);
+                    Right = max(Right, x);
+                }
+            }
+        }
+        ok(Left == 200 - size.cx && Right == 199, "%u: Background is %d-%d, expected %ld-199\n", i, Left, Right, 200 - size.cx);
+    }
+    SetBkMode(s_hdc, TRANSPARENT);
+    SetBkColor(s_hdc, RGB(255, 255, 255));
+
+    /* A pair takes the space of both halves */
+    SetTextAlign(s_hdc, TA_UPDATECP);
+    MoveToEx(s_hdc, 50, 60, NULL);
+    ok(ExtTextOutW(s_hdc, 0, 0, 0, NULL, L"A\xD83D\xDE00", 3, s_PairDx), "ExtTextOutW failed\n");
+    GetCurrentPositionEx(s_hdc, &pt);
+    ok_long(pt.x, 120);
+    MoveToEx(s_hdc, 50, 60, NULL);
+    ok(ExtTextOutW(s_hdc, 0, 0, 0, NULL, L"A\xD83D\xDE00", 3, s_PairDx2), "ExtTextOutW failed\n");
+    GetCurrentPositionEx(s_hdc, &pt);
+    ok_long(pt.x, 120);
+
+    SetTextAlign(s_hdc, 0);
+    SelectObject(s_hdc, hFontOld);
+    DeleteObject(hFont);
+}
+
 START_TEST(ExtTextOut)
 {
     BITMAPINFO bmi;
@@ -401,7 +490,8 @@ START_TEST(ExtTextOut)
     {
         hbmOld = SelectObject(s_hdc, hbm);
         SetBkMode(s_hdc, TRANSPARENT);
-        Test_UpdateCP_Position();
+        Test_Surrogates();
+    Test_UpdateCP_Position();
         Test_UpdateCP_AfterSpace();
         Test_UpdateCP_Rotated();
         Test_Clipped();
