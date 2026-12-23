@@ -501,10 +501,8 @@ PspExitThread(IN NTSTATUS ExitStatus)
     PTEB Teb;
     PEPROCESS CurrentProcess;
     PETHREAD Thread, OtherThread, PreviousThread = NULL;
-#if (NTDDI_VERSION < NTDDI_LONGHORN)
     PVOID DeallocationStack;
     SIZE_T Dummy;
-#endif
     BOOLEAN Last = FALSE;
     PTERMINATION_PORT TerminationPort, NextPort;
     PLIST_ENTRY FirstEntry, CurrentEntry;
@@ -841,23 +839,37 @@ PspExitThread(IN NTSTATUS ExitStatus)
         /* Check if the thread is still alive */
         if (!Thread->DeadThread)
         {
-#if (NTDDI_VERSION < NTDDI_LONGHORN)
             /*
-             * See Geoff's comment on FreeStackOnTermination here.
+             * Since Vista every thread gets its stack freed here, also one that
+             * was terminated. Before that, a thread had to ask for it.
              * https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/pebteb/teb/index.htm
              */
-            /* Check if we need to free its stack */
-#if (NTDDI_VERSION >= NTDDI_WIN7)
-            if (Teb->ReservedPad1)
-#elif (NTDDI_VERSION >= NTDDI_LONGHORN)
-            if (Teb->SpareBool1)
-#else
-            if (Teb->FreeStackOnTermination)
-#endif
+            DeallocationStack = NULL;
+            _SEH2_TRY
             {
-                /* Set the TEB's Deallocation Stack as the Base Address */
+#if (NTDDI_VERSION < NTDDI_LONGHORN)
+                if (Teb->FreeStackOnTermination)
+#endif
+                    DeallocationStack = Teb->DeallocationStack;
+#if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
+                /* 32-bit code runs on the same stack, and only the 32-bit
+                 * TEB follows a switch to another fiber */
+                if (CurrentProcess->Wow64Process &&
+                    PS_GET_TEB32_FROM_TEB(Teb)->DeallocationStack)
+                {
+                    DeallocationStack = UlongToPtr(PS_GET_TEB32_FROM_TEB(Teb)->DeallocationStack);
+                }
+#endif
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                /* The thread keeps its stack */
+            }
+            _SEH2_END;
+
+            if (DeallocationStack)
+            {
                 Dummy = 0;
-                DeallocationStack = Teb->DeallocationStack;
 
                 /* Free the Thread's Stack */
                 ZwFreeVirtualMemory(NtCurrentProcess(),
@@ -865,7 +877,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
                                     &Dummy,
                                     MEM_RELEASE);
             }
-#endif
+
             /* Free the debug handle */
             if (Teb->DbgSsReserved[1]) ObCloseHandle(Teb->DbgSsReserved[1],
                                                      UserMode);

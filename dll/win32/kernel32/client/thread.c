@@ -346,8 +346,11 @@ Quit:
             RtlFreeActivationContextStack(ActivationContextStack);
 
         NtTerminateThread(hThread, Status);
+#if (NTDDI_VERSION < NTDDI_LONGHORN)
+        /* Later versions free the stack of a terminated thread in the kernel */
         // FIXME: Wait for the thread to terminate?
         BaseFreeThreadStack(hProcess, &InitialTeb);
+#endif
         NtClose(hThread);
 
         BaseSetLastNTError(Status);
