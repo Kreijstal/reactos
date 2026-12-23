@@ -525,8 +525,22 @@ HalpGetPCIData(IN PBUS_HANDLER BusHandler,
     }
 #endif
 
-    /* Normalize the length */
-    if (Length > sizeof(PCI_COMMON_CONFIG)) Length = sizeof(PCI_COMMON_CONFIG);
+    /*
+     * The configuration ports reach only the first 256 bytes, a larger offset
+     * would wrap around to them. The caller sees what is missing.
+     */
+    if (Offset >= sizeof(PCI_COMMON_CONFIG))
+    {
+        RtlFillMemory(Buffer, Length, 0xFF);
+        return 0;
+    }
+    if (Length > sizeof(PCI_COMMON_CONFIG) - Offset)
+    {
+        RtlFillMemory((PUCHAR)Buffer + sizeof(PCI_COMMON_CONFIG) - Offset,
+                      Length - (sizeof(PCI_COMMON_CONFIG) - Offset),
+                      0xFF);
+        Length = sizeof(PCI_COMMON_CONFIG) - Offset;
+    }
 
     /* Check if this is a vendor-specific read */
     if (Offset >= PCI_COMMON_HDR_LENGTH)
@@ -602,8 +616,9 @@ HalpSetPCIData(IN PBUS_HANDLER BusHandler,
         return 0;
 #endif
 
-    /* Normalize the length */
-    if (Length > sizeof(PCI_COMMON_CONFIG)) Length = sizeof(PCI_COMMON_CONFIG);
+    /* The configuration ports reach only the first 256 bytes */
+    if (Offset >= sizeof(PCI_COMMON_CONFIG)) return 0;
+    if (Length > sizeof(PCI_COMMON_CONFIG) - Offset) Length = sizeof(PCI_COMMON_CONFIG) - Offset;
 
     /* Check if this is a vendor-specific read */
     if (Offset >= PCI_COMMON_HDR_LENGTH)
