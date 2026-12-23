@@ -265,7 +265,8 @@ BthUsbEvtD0Entry(
             return Status;
     }
 
-    Dev->IntelBootloader = Dev->VendorId == 0x8087 && Dev->ProductId == 0x0033;
+    /* AX210 and AX211. BthUsbIntelInitialize finds out if the firmware runs already */
+    Dev->IntelBootloader = Dev->VendorId == 0x8087 && (Dev->ProductId == 0x0032 || Dev->ProductId == 0x0033);
     Dev->IntelDownloadComplete = FALSE;
     Dev->IntelBootComplete = FALSE;
     Dev->IntelDownloadStatus = STATUS_DEVICE_NOT_READY;

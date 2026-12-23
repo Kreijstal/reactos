@@ -111,6 +111,7 @@ Signature = "$Windows NT$"
 202 = system32\lua\ops
 203 = system32\drivers\firmware\radeon
 204 = system32\drivers\ar3k
+205 = system32\drivers\intel
 
 .InfEnd
 
