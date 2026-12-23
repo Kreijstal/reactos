@@ -1359,7 +1359,7 @@ MiniReleaseSerialization(
     PLOGICAL_ADAPTER Adapter)
 /*
  * FUNCTION: Ends a serialized MiniportXxx call. Before giving up ownership,
- *           runs the interrupt handling deferred to us; afterwards starts the
+ *           runs the calls deferred to us; afterwards starts the
  *           worker for the sends that were queued while we owned the miniport.
  */
 {
@@ -1371,6 +1371,7 @@ MiniReleaseSerialization(
     BOOLEAN AddressingReset = FALSE;
     NDIS_STATUS ResetStatus = NDIS_STATUS_SUCCESS;
     PNDIS_PACKET Packet;
+    PNDIS_MINIPORT_TIMER Timer;
 
     ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
 
@@ -1396,6 +1397,17 @@ MiniReleaseSerialization(
                 Adapter->SerialReturnTail = NULL;
             KeReleaseSpinLockFromDpcLevel(&Adapter->SerialLock);
             MiniCallReturnPacket(Adapter, Packet);
+            continue;
+        }
+
+        if (Adapter->NdisMiniportBlock.TimerQueue)
+        {
+            /* Expired while the miniport was busy */
+            Timer = Adapter->NdisMiniportBlock.TimerQueue;
+            Adapter->NdisMiniportBlock.TimerQueue = Timer->NextDeferredTimer;
+            Timer->NextDeferredTimer = NULL;
+            KeReleaseSpinLockFromDpcLevel(&Adapter->SerialLock);
+            MiniRunTimer(Adapter, Timer);
             continue;
         }
 
@@ -3100,6 +3112,11 @@ NdisIPnPRemoveDevice(
         /* Halt the miniport before its bus driver sees the removal */
         Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler(
             Adapter->NdisMiniportBlock.MiniportAdapterContext);
+
+        /* A timer DPC that already ran when the miniport cancelled the timer
+         * still releases the miniport: let it finish */
+        KeFlushQueuedDpcs();
+        ASSERT(!Adapter->NdisMiniportBlock.TimerQueue);
     }
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
