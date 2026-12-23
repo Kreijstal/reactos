@@ -44,6 +44,13 @@ endif()
 if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND NOT MSVC)
     add_subdirectory(rtw88)
 endif()
+# usbnet is an NDIS 6.20 miniport for USB Ethernet adapters (CDC-ECM,
+# CDC-NCM, ASIX AX88179, Realtek RTL8153); same NT 6.0+ gating as e1000e.
+# Its RTL8153 part is GNU C like rtw88's hardware layer and is left out
+# of MSVC builds (see usbnet/CMakeLists.txt).
+if(_E1000E_NT_NUM GREATER_EQUAL 1536)
+    add_subdirectory(usbnet)
+endif()
 # rtl8723be is an NDIS 6.20 native-802.11 miniport for the Realtek RTL8723BE
 # PCIe adapter, on the Linux rtlwifi hardware layer; same NT 6.0+ gating as
 # e1000e, and GCC/Clang only for the same reason as rtw88, whose Linux

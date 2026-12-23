@@ -2294,6 +2294,15 @@ HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","ImagePath",0x00020000,"syste
 HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","Group",0x00000000,"NDIS"
 HKLM,"SYSTEM\CurrentControlSet\Services\rtl8723be","DisplayName",0x00000000,"Realtek RTL8723BE Wireless LAN 802.11n PCI-E NIC"
 
+; The USB Ethernet miniport (CDC-ECM, CDC-NCM, AX88179, RTL8153):
+; demand-started, PnP loads it when netusbnet.inf has installed an adapter.
+HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","ImagePath",0x00020000,"system32\drivers\usbnet.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","Group",0x00000000,"NDIS"
+HKLM,"SYSTEM\CurrentControlSet\Services\usbnet","DisplayName",0x00000000,"USB Ethernet Adapter"
+
 ; Base Filtering Engine (BFE) - stub, dev-nt6-1 branch
 HKLM,"SYSTEM\CurrentControlSet\Services\BFE","DisplayName",0x00000000,"Base Filtering Engine"
 HKLM,"SYSTEM\CurrentControlSet\Services\BFE","Description",0x00000000,"Manages WFP filters and callouts. Stub — accepts filter add/delete but never evaluates them."
