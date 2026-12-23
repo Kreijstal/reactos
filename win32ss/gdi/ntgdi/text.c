@@ -554,7 +554,12 @@ NtGdiGetTextFaceW(
     DC_UnlockDc(Dc);
 
     TextObj = RealizeFontInit(hFont);
-    ASSERT(TextObj != NULL);
+    if (TextObj == NULL)
+    {
+        /* The handle comes from user mode memory */
+        EngSetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    }
     RtlCopyMemory(SafeName, TextObj->TextFace, sizeof(SafeName));
     TEXTOBJ_UnlockText(TextObj);
     fLen = wcslen(SafeName) + 1;

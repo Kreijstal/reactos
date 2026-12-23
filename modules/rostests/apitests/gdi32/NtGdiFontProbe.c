@@ -13,7 +13,9 @@
 #include <ndk/exfuncs.h>
 #include <ndk/rtlfuncs.h>
 
+#define LANGPACK /* for NtGdiGetRealizationInfo */
 #include <ntgdi.h>
+#include <gditools.h>
 
 /* The top page of the address space is never mapped, on 32 and 64 bit */
 #define KERNEL_ADDRESS ((PVOID)(LONG_PTR)-0x1000)
@@ -262,6 +264,45 @@ static void Test_AddFontResource_Leak(void)
     ok(Growth < 4096, "Paged pool grew by %ld KB\n", Growth);
 }
 
+/* The attributes of a DC are in user memory, so the font in there can be anything */
+static void Test_InvalidFont(UINT i)
+{
+    PDC_ATTR pdcattr = GdiGetHandleUserData(s_hdc);
+    PVOID hFontOld;
+    WCHAR Face[LF_FACESIZE];
+    REALIZATION_INFO ri;
+    BYTE Buffer[256];
+
+    ok(pdcattr != NULL, "No DC attributes\n");
+    if (!pdcattr)
+        return;
+
+    hFontOld = (PVOID)(ULONG_PTR)pdcattr->hlfntNew;
+    ok(hFontOld == GetCurrentObject(s_hdc, OBJ_FONT), "Wrong font %p\n", hFontOld);
+    pdcattr->hlfntNew = (PVOID)(ULONG_PTR)0x0A0ABEEF;
+    if (i == 0)
+        ok_int(NtGdiGetTextFaceW(s_hdc, _countof(Face), Face, FALSE), 0);
+    if (i == 1)
+        ok_int(NtGdiGetRealizationInfo(s_hdc, &ri, NULL), FALSE);
+    if (i == 2)
+        ok_long(NtGdiGetFontUnicodeRanges(s_hdc, NULL), 0);
+    NtGdiGetCharWidthW(s_hdc, L'A', 1, NULL, GCW_NOFLOAT, Buffer);
+    NtGdiGetCharABCWidthsW(s_hdc, L'A', 1, NULL, GCABCW_NOFLOAT, Buffer);
+    NtGdiGetFontData(s_hdc, 0, 0, NULL, 0);
+    NtGdiGetTextCharsetInfo(s_hdc, NULL, 0);
+    NtGdiGetTextExtent(s_hdc, L"A", 1, (PSIZE)Buffer, 0);
+    NtGdiGetGlyphIndicesW(s_hdc, L"A", 1, (PWORD)Buffer, 0);
+    NtGdiGetKerningPairs(s_hdc, 0, NULL);
+    NtGdiGetOutlineTextMetricsInternalW(s_hdc, 0, NULL, NULL);
+    NtGdiGetTextMetricsW(s_hdc, (PTMW_INTERNAL)Buffer, sizeof(TEXTMETRICW));
+    NtGdiExtTextOutW(s_hdc, 0, 0, 0, NULL, L"A", 1, NULL, 0);
+    pdcattr->hlfntNew = hFontOld;
+}
+
+static void Test_InvalidFont_Face(void) { Test_InvalidFont(0); }
+static void Test_InvalidFont_Realization(void) { Test_InvalidFont(1); }
+static void Test_InvalidFont_Ranges(void) { Test_InvalidFont(2); }
+
 START_TEST(NtGdiFontProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -275,6 +316,9 @@ START_TEST(NtGdiFontProbe)
         Test_CharWidth_Wrap,
         Test_GetTextFace_Race,
         Test_AddFontResource_Leak,
+        Test_InvalidFont_Face,
+        Test_InvalidFont_Realization, /* 11 */
+        Test_InvalidFont_Ranges,
     };
     HFONT hFont;
     HGDIOBJ hFontOld;
