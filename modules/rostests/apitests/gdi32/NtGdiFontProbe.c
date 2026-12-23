@@ -136,6 +136,28 @@ static void Test_GetFontResourceInfo_HugeBuffer(void)
     RtlFreeUnicodeString(&NtPath);
 }
 
+static DWORD WINAPI CharsetThread(LPVOID lpParameter)
+{
+    return NtGdiGetTextCharsetInfo(s_hdc, NULL, 0);
+}
+
+static void Test_GetTextCharsetInfo(void)
+{
+    HANDLE hThread;
+    DWORD dwExpected, dwRet = ~0;
+
+    dwExpected = NtGdiGetTextCharsetInfo(s_hdc, NULL, 0);
+    ok_long(NtGdiGetTextCharsetInfo(s_hdc, KERNEL_ADDRESS, 0), DEFAULT_CHARSET);
+    ok_long(NtGdiGetTextCharsetInfo(s_hdc, s_pReserved, 0), DEFAULT_CHARSET);
+
+    /* The DC must not stay locked */
+    hThread = CreateThread(NULL, 0, CharsetThread, NULL, 0, NULL);
+    ok_long(WaitForSingleObject(hThread, 5000), WAIT_OBJECT_0);
+    GetExitCodeThread(hThread, &dwRet);
+    ok_long(dwRet, dwExpected);
+    CloseHandle(hThread);
+}
+
 START_TEST(NtGdiFontProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -145,6 +167,7 @@ START_TEST(NtGdiFontProbe)
         Test_GetFontResourceInfo_Length,
         Test_GetFontResourceInfo_Buffer,
         Test_GetFontResourceInfo_HugeBuffer,
+        Test_GetTextCharsetInfo, /* 6 */
     };
     HFONT hFont;
     HGDIOBJ hFontOld;
