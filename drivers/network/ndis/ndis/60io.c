@@ -31,6 +31,12 @@ NTSTATUS
 NTAPI
 IoConnectInterruptEx(
     _Inout_ PIO_CONNECT_INTERRUPT_PARAMETERS Parameters);
+
+NTKERNELAPI
+VOID
+NTAPI
+IoDisconnectInterruptEx(
+    _In_ PIO_DISCONNECT_INTERRUPT_PARAMETERS Parameters);
 #endif
 
 /* ============================================================================
@@ -616,13 +622,42 @@ Ndis6MFreeSharedMemory(
  *  that walks Ext->IntChars.InterruptDpcHandler. The miniport's per-interrupt
  *  context is stashed in Ext->MiniportInterruptContext.
  *
- *  ReactOS HAL only supports CONNECT_FULLY_SPECIFIED in IoConnectInterruptEx,
- *  so we silently fall back to line-based via the legacy IoConnectInterrupt
- *  even if the driver requested MSI-X. e1000e (interrupt_ndis6.c:91-148) and
- *  every other NDIS 6 driver in the tree handles the line-based fallback.
- *  After connecting, we force IntChars.InterruptType = NDIS_CONNECT_LINE_BASED
- *  so any post-registration check the driver does picks the legacy path.
+ *  A miniport with MsiSupported gets its messages connected instead, and falls
+ *  back to the line interrupt when the device has none. InterruptType tells
+ *  the miniport which of the two it got.
  * ============================================================================ */
+
+/* Disconnects the line interrupt or all messages. No handler of the miniport
+ * runs anymore when this returns. */
+VOID
+Ndis6IoDisconnectInterrupt(
+    _In_ PNDIS6_ADAPTER_EXT Ext)
+{
+    if (Ext->InterruptObject == NULL)
+        return;
+
+    if (Ext->MsiConnected)
+    {
+        IO_DISCONNECT_INTERRUPT_PARAMETERS Parameters;
+
+        Parameters.Version = CONNECT_MESSAGE_BASED;
+        Parameters.ConnectionContext.InterruptMessageTable = Ext->MsiTable;
+        IoDisconnectInterruptEx(&Parameters);
+
+        Ext->MsiTable = NULL;
+        Ext->MsiConnected = FALSE;
+    }
+    else
+    {
+        IoDisconnectInterrupt(Ext->InterruptObject);
+    }
+
+    Ext->InterruptObject = NULL;
+
+    /* Only now can no service routine queue the DPC again */
+    KeRemoveQueueDpc(&Ext->InterruptDpc);
+    KeFlushQueuedDpcs();
+}
 
 static BOOLEAN NTAPI
 Ndis6IsrWrapper(
@@ -645,7 +680,10 @@ Ndis6IsrWrapper(
         &TargetCpus);
 
     if (Recognized && QueueDpc)
+    {
+        InterlockedExchange(&Ext->LineDpcPending, 1);
         KeInsertQueueDpc(&Ext->InterruptDpc, NULL, NULL);
+    }
 
     return Recognized;
 }
@@ -663,8 +701,40 @@ Ndis6DpcWrapper(
     UNREFERENCED_PARAMETER(SystemArgument1);
     UNREFERENCED_PARAMETER(SystemArgument2);
 
-    if (Ext == NULL || Ext->IntChars.InterruptDpcHandler == NULL)
+    if (Ext == NULL)
         return;
+
+    if (Ext->IntChars.MessageInterruptDpcHandler != NULL)
+    {
+        ULONG Index, Bit;
+
+        /* Every message that asked for a DPC gets its own call */
+        for (Index = 0; Index < RTL_NUMBER_OF(Ext->PendingMessages); Index++)
+        {
+            ULONG Pending = InterlockedExchange(&Ext->PendingMessages[Index], 0);
+
+            for (Bit = 0; Pending != 0; Bit++, Pending >>= 1)
+            {
+                if (Pending & 1)
+                {
+                    Ext->IntChars.MessageInterruptDpcHandler(
+                        Ext->MiniportInterruptContext,
+                        Index * 32 + Bit,
+                        NULL,
+                        NULL,
+                        NULL);
+                }
+            }
+        }
+    }
+
+    /* A line interrupt, or a miniport that serves its messages with the
+     * handlers of the line interrupt */
+    if (InterlockedExchange(&Ext->LineDpcPending, 0) == 0 ||
+        Ext->IntChars.InterruptDpcHandler == NULL)
+    {
+        return;
+    }
 
     /* The NDIS 6 DPC handler signature takes:
      *   (MiniportInterruptContext, MiniportDpcContext,
@@ -731,7 +801,20 @@ Ndis6MsiIsrWrapper(
     }
 
     if (Recognized && QueueDpc)
+    {
+        /* The DPC may be queued already for another message */
+        if (Ext->IntChars.MessageInterruptHandler != NULL &&
+            Ext->IntChars.MessageInterruptDpcHandler != NULL)
+        {
+            InterlockedOr(&Ext->PendingMessages[MessageId / 32], 1UL << (MessageId % 32));
+        }
+        else
+        {
+            InterlockedExchange(&Ext->LineDpcPending, 1);
+        }
+
         KeInsertQueueDpc(&Ext->InterruptDpc, NULL, NULL);
+    }
 
     return Recognized;
 }
@@ -772,6 +855,8 @@ NdisMRegisterInterruptEx(
     /* Initialize the wrapper DPC bound to Ndis6DpcWrapper. The driver's DPC
      * handler runs from inside this wrapper at DISPATCH_LEVEL. */
     KeInitializeDpc(&Ext->InterruptDpc, Ndis6DpcWrapper, Ext);
+    RtlZeroMemory(Ext->PendingMessages, sizeof(Ext->PendingMessages));
+    Ext->LineDpcPending = 0;
 
     /* C1/C2: the driver asks for MSI by setting IntChars.MsiSupported.
      * Some drivers also fill MessageInterruptHandler; many (e1000e
@@ -791,7 +876,9 @@ NdisMRegisterInterruptEx(
         p.MessageBased.ConnectionContext.InterruptMessageTable = &Ext->MsiTable;
         p.MessageBased.MessageServiceRoutine   = Ndis6MsiIsrWrapper;
         p.MessageBased.ServiceContext          = Ext;
-        p.MessageBased.SpinLock                = NULL;
+        /* One lock for all messages keeps their handlers from running at once */
+        p.MessageBased.SpinLock                =
+            Ext->IntChars.MsiSyncWithAllMessages ? &Ext->IsrLock : NULL;
         p.MessageBased.SynchronizeIrql         = 0;
         p.MessageBased.FloatingSave            = FALSE;
         p.MessageBased.FallBackServiceRoutine  = Ndis6IsrWrapper;
@@ -802,11 +889,10 @@ NdisMRegisterInterruptEx(
 
         if (NT_SUCCESS(Status))
         {
-            if (Ext->MsiTable != NULL && Ext->MsiTable->MessageCount > 0)
+            /* The version tells which member of the ConnectionContext union was filled */
+            if (p.Version == CONNECT_MESSAGE_BASED)
             {
-                /* True MSI/MSI-X was connected — keep the table, mark
-                 * the InterruptObject as the first vector's PKINTERRUPT
-                 * so the legacy deregister path still works. */
+                /* True MSI/MSI-X was connected — keep the table */
                 Ext->InterruptObject = Ext->MsiTable->MessageInfo[0].InterruptObject;
                 Ext->MsiConnected    = TRUE;
                 Ext->IntChars.InterruptType    = NDIS_CONNECT_MESSAGE_BASED;
@@ -918,15 +1004,7 @@ NdisMDeregisterInterruptEx(
     if (Ext == NULL)
         return;
 
-    /* Flush any in-flight DPC before tearing down the connection so the
-     * wrapper doesn't run after Ext->IntChars is gone. */
-    KeRemoveQueueDpc(&Ext->InterruptDpc);
-
-    if (Ext->InterruptObject != NULL)
-    {
-        IoDisconnectInterrupt(Ext->InterruptObject);
-        Ext->InterruptObject = NULL;
-    }
+    Ndis6IoDisconnectInterrupt(Ext);
 
     Ext->IntChars.InterruptHandler    = NULL;
     Ext->IntChars.InterruptDpcHandler = NULL;

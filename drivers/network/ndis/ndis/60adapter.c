@@ -986,11 +986,7 @@ Ndis6DestroyLogicalAdapter(
     if (Ext)
     {
         Ndis6IoFreeDmaAdapter(Ext);
-        if (Ext->InterruptObject)
-        {
-            IoDisconnectInterrupt(Ext->InterruptObject);
-            Ext->InterruptObject = NULL;
-        }
+        Ndis6IoDisconnectInterrupt(Ext);
 
         /* Phase 3 thunk pools. */
         if (Ext->TxWrapperNblPool)
