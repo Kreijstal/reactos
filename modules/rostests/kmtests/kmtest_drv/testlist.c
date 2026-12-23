@@ -104,6 +104,7 @@ KMT_TESTFUNC Test_KeFreezeIrql;
 KMT_TESTFUNC Test_KeGuardedMutex;
 KMT_TESTFUNC Test_KeIrql;
 KMT_TESTFUNC Test_KeFlushDpcsAffinity;
+KMT_TESTFUNC Test_KeFlushRunningDpc;
 KMT_TESTFUNC Test_KeInterruptAffinity;
 KMT_TESTFUNC Test_KeIpi;
 KMT_TESTFUNC Test_KeMutex;
@@ -320,6 +321,7 @@ const KMT_TEST TestList[] =
     { "KeFreezeIrql",                       Test_KeFreezeIrql },
     { "KeGuardedMutex",                     Test_KeGuardedMutex },
     { "KeFlushDpcsAffinity",                Test_KeFlushDpcsAffinity },
+    { "KeFlushRunningDpc",                  Test_KeFlushRunningDpc },
     { "KeInterruptAffinity",                Test_KeInterruptAffinity },
     { "KeIpi",                              Test_KeIpi },
     { "KeIrql",                             Test_KeIrql },

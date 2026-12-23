@@ -1041,9 +1041,15 @@ KeFlushQueuedDpcs(VOID)
         /* Get the target processor's PRCB */
         TargetPrcb = KiProcessorBlock[ProcessorIndex];
 
-        /* Check if there are DPCs on either queues */
+        /*
+         * Check if there are DPCs on either queues, or if the processor is
+         * running some: they are not in a queue anymore, and the DPC of an
+         * expired timer never was in one, but the caller may be about to free
+         * what they use.
+         */
         if ((TargetPrcb->DpcData[DPC_NORMAL].DpcQueueDepth > 0) ||
-            (TargetPrcb->DpcData[DPC_THREADED].DpcQueueDepth > 0))
+            (TargetPrcb->DpcData[DPC_THREADED].DpcQueueDepth > 0) ||
+            *(volatile BOOLEAN *)&TargetPrcb->DpcRoutineActive)
         {
             /* Check if this is the current processor */
             if (TargetPrcb == KeGetCurrentPrcb())
