@@ -5,6 +5,7 @@ list(APPEND SOURCE
     AudioFirstOpen.c
     AudioMixing.c
     MixerLibrary.c
+    WdmaudWrite.c
     waveInRecord.c
     waveOutVolume.c)
 
