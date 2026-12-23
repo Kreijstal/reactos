@@ -5320,7 +5320,6 @@ NTSTATUS WINAPI wow64_NtUserUpdateLayeredWindow( UINT *args )
                                       key, blend, flags, dirty );
 }
 
-#ifndef __REACTOS__
 NTSTATUS WINAPI wow64_NtUserValidateRect( UINT *args )
 {
     HWND hwnd = get_handle( &args );
@@ -5329,6 +5328,7 @@ NTSTATUS WINAPI wow64_NtUserValidateRect( UINT *args )
     return NtUserValidateRect( hwnd, rect );
 }
 
+#ifndef __REACTOS__
 NTSTATUS WINAPI wow64_NtUserVkKeyScanEx( UINT *args )
 {
     WCHAR chr = get_ulong( &args );

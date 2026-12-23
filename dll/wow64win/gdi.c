@@ -35,6 +35,7 @@
 
 /* FIXME */
 #define NTGDI_OBJ_EXTPEN       GDI_OBJECT_TYPE_EXTPEN
+#define NTGDI_OBJ_BRUSH        GDI_OBJECT_TYPE_BRUSH
 #define NTGDI_OBJ_PEN          GDI_OBJECT_TYPE_PEN
 #define NTGDI_OBJ_BITMAP       GDI_OBJECT_TYPE_BITMAP
 #define NTGDI_HANDLE_TYPE_MASK GDI_HANDLE_TYPE_MASK
@@ -1666,6 +1667,29 @@ NTSTATUS WINAPI wow64_NtGdiExtGetObjectW( UINT *args )
             return count;
         }
 
+#ifdef __REACTOS__
+    case NTGDI_OBJ_BRUSH:
+        {
+            struct
+            {
+                UINT     lbStyle;
+                COLORREF lbColor;
+                ULONG    lbHatch;
+            } *brush32 = buffer;
+            LOGBRUSH brush;
+
+            if (buffer && count < sizeof(*brush32)) return 0;
+            if (!NtGdiExtGetObjectW( handle, sizeof(brush), buffer ? &brush : NULL )) return 0;
+            if (brush32)
+            {
+                brush32->lbStyle = brush.lbStyle;
+                brush32->lbColor = brush.lbColor;
+                brush32->lbHatch = brush.lbHatch;
+            }
+            return sizeof(*brush32);
+        }
+#endif
+
     default:
         return NtGdiExtGetObjectW( handle, count, buffer );
     }
@@ -1882,6 +1906,33 @@ NTSTATUS WINAPI wow64_NtGdiGetDeviceCaps( UINT *args )
 
     return NtGdiGetDeviceCaps( hdc, cap );
 }
+
+#ifdef __REACTOS__
+NTSTATUS WINAPI wow64_NtGdiGetDeviceCapsAll( UINT *args )
+{
+    HDC hdc = get_handle( &args );
+    DEVCAPS *caps = get_ptr( &args );
+
+    return NtGdiGetDeviceCapsAll( hdc, caps );
+}
+
+NTSTATUS WINAPI wow64_NtGdiGetMiterLimit( UINT *args )
+{
+    HDC hdc = get_handle( &args );
+    DWORD *limit = get_ptr( &args );
+
+    return NtGdiGetMiterLimit( hdc, limit );
+}
+
+NTSTATUS WINAPI wow64_NtGdiSetMiterLimit( UINT *args )
+{
+    HDC hdc = get_handle( &args );
+    DWORD limit = get_ulong( &args );
+    DWORD *old = get_ptr( &args );
+
+    return NtGdiSetMiterLimit( hdc, limit, old );
+}
+#endif
 
 NTSTATUS WINAPI wow64_NtGdiGetDeviceGammaRamp( UINT *args )
 {
