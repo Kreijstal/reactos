@@ -791,7 +791,8 @@ NtGdiGetFontUnicodeRanges(
   if ( TextObj == NULL)
   {
      EngSetLastError(ERROR_INVALID_HANDLE);
-     goto Exit;
+     DC_UnlockDc(pDc);
+     return 0;
   }
   FontGdi = ObjToGDI(TextObj->Font, FONT);
 
@@ -1236,7 +1237,13 @@ NtGdiGetRealizationInfo(
   }
   pdcattr = pDc->pdcattr;
   pTextObj = RealizeFontInit(pdcattr->hlfntNew);
-  ASSERT(pTextObj != NULL);
+  if (!pTextObj)
+  {
+     /* The handle comes from user mode memory */
+     DC_UnlockDc(pDc);
+     EngSetLastError(ERROR_INVALID_HANDLE);
+     return FALSE;
+  }
   pFontGdi = ObjToGDI(pTextObj->Font, FONT);
   TEXTOBJ_UnlockText(pTextObj);
   DC_UnlockDc(pDc);
