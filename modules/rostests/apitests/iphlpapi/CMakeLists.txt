@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    AddressIndex.c
     ConnectionName.c
     GetAdaptersAddresses.c
     GetExtendedTcpTable.c
