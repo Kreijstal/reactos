@@ -15,11 +15,6 @@
 
 #define MAX_MINIPORTS 2
 
-/* wave filter bridge pin (see wave.cpp) */
-#define WAVE_PIN_RENDER_BRIDGE  1
-/* topology filter source pin (see topology.cpp) */
-#define TOPO_PIN_WAVEOUT_SOURCE 0
-
 extern "C" DRIVER_INITIALIZE DriverEntry;
 static DRIVER_ADD_DEVICE AddDevice;
 
@@ -158,16 +153,36 @@ StartDevice(
         goto cleanup;
     }
 
-    /* connect the wave bridge pin to the topology source pin */
-    Status = PcRegisterPhysicalConnection(DeviceObject,
-                                          UnknownWave,
-                                          WAVE_PIN_RENDER_BRIDGE,
-                                          UnknownTopology,
-                                          TOPO_PIN_WAVEOUT_SOURCE);
-    if (!NT_SUCCESS(Status))
+    /* the sound leaves the wave filter through the topology filter */
+    if (Codec->HasPath(HdaRender))
     {
-        DPRINT1("HDAUDIO: failed to register physical connection: 0x%lx\n", Status);
-        goto cleanup;
+        Status = PcRegisterPhysicalConnection(DeviceObject,
+                                              UnknownWave,
+                                              WAVE_PIN_RENDER_BRIDGE,
+                                              UnknownTopology,
+                                              TOPO_PIN_WAVEOUT_SOURCE);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("HDAUDIO: failed to register the render connection: 0x%lx\n", Status);
+            goto cleanup;
+        }
+    }
+
+    /* and enters it the same way */
+    if (Codec->HasPath(HdaCapture))
+    {
+        ULONG FirstPin = HDA_FIRST_CAPTURE_PIN(Codec);
+
+        Status = PcRegisterPhysicalConnection(DeviceObject,
+                                              UnknownTopology,
+                                              FirstPin + TOPO_PIN_WAVEIN_DEST,
+                                              UnknownWave,
+                                              FirstPin + WAVE_PIN_CAPTURE_BRIDGE);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("HDAUDIO: failed to register the capture connection: 0x%lx\n", Status);
+            goto cleanup;
+        }
     }
 
     DPRINT1("HDAUDIO: adapter started successfully\n");

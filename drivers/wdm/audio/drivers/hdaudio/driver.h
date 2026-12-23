@@ -108,6 +108,8 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 #define HDA_PINCAP_OUT              (1u << 4)
 #define HDA_PINCAP_IN               (1u << 5)
 #define HDA_PINCAP_EAPD             (1u << 16)
+#define HDA_PINCAP_VREF_50          (1u << 9)
+#define HDA_PINCAP_VREF_80          (1u << 12)
 
 /* Amplifier capabilities (AMP_IN_CAP / AMP_OUT_CAP) */
 #define HDA_AMPCAP_OFFSET(caps)     (((caps) >> 0) & 0x7f)
@@ -128,6 +130,8 @@ typedef NTSTATUS (*PFNCREATEMINIPORT)(
 #define HDA_PINCTL_IN_EN            (1u << 5)
 #define HDA_PINCTL_OUT_EN           (1u << 6)
 #define HDA_PINCTL_HP_EN            (1u << 7)
+#define HDA_PINCTL_VREF_50          0x1
+#define HDA_PINCTL_VREF_80          0x4
 
 /* EAPD/BTL enable bits */
 #define HDA_EAPDBTL_EAPD            (1u << 1)
@@ -174,6 +178,13 @@ typedef struct _HDA_WIDGET
     UCHAR Connections[HDA_MAX_CONNECTIONS];
 } HDA_WIDGET, *PHDA_WIDGET;
 
+typedef enum _HDA_DIRECTION
+{
+    HdaRender,
+    HdaCapture,
+    HdaDirectionCount
+} HDA_DIRECTION;
+
 /*****************************************************************************
  * IHDACodec
  *****************************************************************************
@@ -200,31 +211,58 @@ DECLARE_INTERFACE_(IHDACodec, IUnknown)
         IN UCHAR StreamId,
         IN USHORT ConverterFormat) PURE;
 
-    /* does the render path have a controllable output amplifier? */
-    STDMETHOD_(BOOLEAN, HasVolumeControl)( THIS ) PURE;
+    /* program converter stream/channel and format for the capture path */
+    STDMETHOD_(NTSTATUS, SetCaptureStream)( THIS_
+        IN UCHAR StreamId,
+        IN USHORT ConverterFormat) PURE;
+
+    /* does the codec have a usable path in this direction? */
+    STDMETHOD_(BOOLEAN, HasPath)( THIS_
+        IN HDA_DIRECTION Direction) PURE;
+
+    /* does the path have a controllable amplifier? */
+    STDMETHOD_(BOOLEAN, HasVolumeControl)( THIS_
+        IN HDA_DIRECTION Direction) PURE;
 
     /* volume range in 16.16 fixed point dB */
     STDMETHOD_(void, GetVolumeRange)( THIS_
+        IN HDA_DIRECTION Direction,
         OUT PLONG Minimum,
         OUT PLONG Maximum,
         OUT PLONG Step) PURE;
 
     STDMETHOD_(NTSTATUS, SetVolume)( THIS_
+        IN HDA_DIRECTION Direction,
         IN ULONG Channel,
         IN LONG Level) PURE;
 
-    STDMETHOD_(NTSTATUS, GetVolume)( THIS_
-        IN ULONG Channel,
-        OUT PLONG Level) PURE;
-
     STDMETHOD_(NTSTATUS, SetMute)( THIS_
+        IN HDA_DIRECTION Direction,
         IN BOOL Mute) PURE;
-
-    STDMETHOD_(NTSTATUS, GetMute)( THIS_
-        OUT PBOOL Mute) PURE;
 };
 
 typedef IHDACodec *PHDACODEC;
+
+/*
+ * Filter pins. The pins of the capture direction come after the ones of the
+ * render direction; a codec without a render path has the capture pins only,
+ * numbered from 0. HDA_FIRST_CAPTURE_PIN tells where they start.
+ */
+#define WAVE_PIN_RENDER_SINK        0
+#define WAVE_PIN_RENDER_BRIDGE      1
+#define WAVE_PIN_CAPTURE_SOURCE     0   /* + HDA_FIRST_CAPTURE_PIN */
+#define WAVE_PIN_CAPTURE_BRIDGE     1   /* + HDA_FIRST_CAPTURE_PIN */
+
+#define TOPO_PIN_WAVEOUT_SOURCE     0
+#define TOPO_PIN_LINEOUT_DEST       1
+#define TOPO_PIN_INPUT_SOURCE       0   /* + HDA_FIRST_CAPTURE_PIN */
+#define TOPO_PIN_WAVEIN_DEST        1   /* + HDA_FIRST_CAPTURE_PIN */
+
+#define HDA_RENDER_PIN_COUNT        2
+#define HDA_CAPTURE_PIN_COUNT       2
+
+#define HDA_FIRST_CAPTURE_PIN(Codec) \
+    ((Codec)->HasPath(HdaRender) ? HDA_RENDER_PIN_COUNT : 0)
 
 /*****************************************************************************
  * Object creation functions

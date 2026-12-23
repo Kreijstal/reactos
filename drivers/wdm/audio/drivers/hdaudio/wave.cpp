@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS HD Audio codec function driver
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
- * PURPOSE:     WaveCyclic miniport rendering through the HDAUDIO bus DMA engine
+ * PURPOSE:     WaveCyclic miniport streaming through the HDAUDIO bus DMA engine
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  */
 
@@ -9,10 +9,6 @@
 
 #define NDEBUG
 #include <debug.h>
-
-/* wave filter pins */
-#define WAVE_PIN_RENDER_SINK    0
-#define WAVE_PIN_RENDER_BRIDGE  1
 
 /* buffer layout: 4 chunks of 10ms each */
 #define WAVE_NOTIFICATION_MS    10
@@ -27,7 +23,7 @@ class CMiniportWaveCyclicHDA;
 /*****************************************************************************
  * CMiniportWaveCyclicStreamHDA
  *****************************************************************************
- * Render stream. The object also implements IDmaChannel: the cyclic buffer
+ * Render or capture stream. The object also implements IDmaChannel: the cyclic buffer
  * is not a system DMA adapter buffer but the HDA controller BDL buffer
  * allocated through the HDAUDIO bus interface, so the stream itself hands
  * out its mapping. Note that portcls' WaveCyclic pin treats the DMA channel
@@ -71,15 +67,17 @@ public:
     STDMETHODIMP_(void) CopyTo(IN PVOID Destination, IN PVOID Source, IN ULONG ByteCount);
     STDMETHODIMP_(void) CopyFrom(IN PVOID Destination, IN PVOID Source, IN ULONG ByteCount);
 
-    NTSTATUS Init(IN CMiniportWaveCyclicHDA *Miniport, IN PKSDATAFORMAT DataFormat);
+    NTSTATUS Init(IN CMiniportWaveCyclicHDA *Miniport, IN HDA_DIRECTION Direction, IN PKSDATAFORMAT DataFormat);
 
     PSERVICEGROUP m_ServiceGroup;
 
 private:
     static VOID NTAPI TimerDpcRoutine(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2);
     NTSTATUS ParseFormat(IN PKSDATAFORMAT DataFormat, OUT PHDAUDIO_STREAM_FORMAT StreamFormat);
+    NTSTATUS BindConverter(IN PHDAUDIO_CONVERTER_FORMAT ConverterFormat);
     void StopTimer(void);
 
+    HDA_DIRECTION m_Direction;
     CMiniportWaveCyclicHDA *m_Miniport;
     PHDACODEC m_Codec;
     PHDAUDIO_BUS_INTERFACE m_BusInterface;
@@ -93,6 +91,7 @@ private:
     PULONG m_PositionRegister;
     UCHAR m_StreamId;
     ULONG m_FifoSize;
+    BOOLEAN m_FifoPassed;
 
     ULONG m_SampleRate;
     ULONG m_BlockAlign;
@@ -142,7 +141,11 @@ public:
 private:
     PPORTWAVECYCLIC m_Port;
     PHDACODEC m_Codec;
-    BOOLEAN m_StreamActive;
+    BOOLEAN m_StreamActive[HdaDirectionCount];
+
+    /* the parts of the filter that this codec has */
+    PCFILTER_DESCRIPTOR m_Description;
+    ULONG m_FirstCapturePin;
 };
 
 /*****************************************************************************
@@ -224,24 +227,72 @@ static PCPIN_DESCRIPTOR WavePins[] =
             NULL,
             {0}
         }
+    },
+    /* WAVE_PIN_CAPTURE_SOURCE */
+    {
+        1, 1, 0,
+        NULL,
+        {
+            0,
+            NULL,
+            0,
+            NULL,
+            SIZEOF_ARRAY(WavePinDataRangePointersPcm),
+            WavePinDataRangePointersPcm,
+            KSPIN_DATAFLOW_OUT,
+            KSPIN_COMMUNICATION_SINK,
+            (GUID *)&PINNAME_CAPTURE,
+            &KSAUDFNAME_RECORDING_CONTROL,
+            {0}
+        }
+    },
+    /* WAVE_PIN_CAPTURE_BRIDGE */
+    {
+        0, 0, 0,
+        NULL,
+        {
+            0,
+            NULL,
+            0,
+            NULL,
+            SIZEOF_ARRAY(WavePinDataRangePointersBridge),
+            WavePinDataRangePointersBridge,
+            KSPIN_DATAFLOW_IN,
+            KSPIN_COMMUNICATION_NONE,
+            (GUID *)&KSCATEGORY_AUDIO,
+            NULL,
+            {0}
+        }
     }
 };
+C_ASSERT(SIZEOF_ARRAY(WavePins) == HDA_RENDER_PIN_COUNT + HDA_CAPTURE_PIN_COUNT);
 
 static PCNODE_DESCRIPTOR WaveNodes[] =
 {
-    { 0, NULL, &KSNODETYPE_DAC, NULL }
+    { 0, NULL, &KSNODETYPE_DAC, NULL },
+    { 0, NULL, &KSNODETYPE_ADC, NULL }
 };
 
+/* in the order render, capture; the tables of one direction are a part of it */
 static PCCONNECTION_DESCRIPTOR WaveConnections[] =
 {
     { PCFILTER_NODE, WAVE_PIN_RENDER_SINK, 0, 1 },
-    { 0, 0, PCFILTER_NODE, WAVE_PIN_RENDER_BRIDGE }
+    { 0, 0, PCFILTER_NODE, WAVE_PIN_RENDER_BRIDGE },
+    { PCFILTER_NODE, HDA_RENDER_PIN_COUNT + WAVE_PIN_CAPTURE_BRIDGE, 1, 1 },
+    { 1, 0, PCFILTER_NODE, HDA_RENDER_PIN_COUNT + WAVE_PIN_CAPTURE_SOURCE }
+};
+
+static PCCONNECTION_DESCRIPTOR WaveCaptureOnlyConnections[] =
+{
+    { PCFILTER_NODE, WAVE_PIN_CAPTURE_BRIDGE, 0, 1 },
+    { 0, 0, PCFILTER_NODE, WAVE_PIN_CAPTURE_SOURCE }
 };
 
 static GUID WaveCategories[] =
 {
+    {STATICGUIDOF(KSCATEGORY_RENDER)},
     {STATICGUIDOF(KSCATEGORY_AUDIO)},
-    {STATICGUIDOF(KSCATEGORY_RENDER)}
+    {STATICGUIDOF(KSCATEGORY_CAPTURE)}
 };
 
 static PCFILTER_DESCRIPTOR WaveFilterDescriptor =
@@ -349,6 +400,28 @@ CMiniportWaveCyclicHDA::Init(
     m_Port = Port;
     m_Port->AddRef();
 
+    m_Description = WaveFilterDescriptor;
+    m_FirstCapturePin = HDA_FIRST_CAPTURE_PIN(m_Codec);
+
+    if (!m_Codec->HasPath(HdaCapture))
+    {
+        m_Description.PinCount = HDA_RENDER_PIN_COUNT;
+        m_Description.NodeCount = 1;
+        m_Description.ConnectionCount = 2;
+        m_Description.CategoryCount = 2;
+    }
+    else if (!m_Codec->HasPath(HdaRender))
+    {
+        m_Description.PinCount = HDA_CAPTURE_PIN_COUNT;
+        m_Description.Pins = &WavePins[HDA_RENDER_PIN_COUNT];
+        m_Description.NodeCount = 1;
+        m_Description.Nodes = &WaveNodes[1];
+        m_Description.ConnectionCount = SIZEOF_ARRAY(WaveCaptureOnlyConnections);
+        m_Description.Connections = WaveCaptureOnlyConnections;
+        m_Description.CategoryCount = 2;
+        m_Description.Categories = &WaveCategories[1];
+    }
+
     return STATUS_SUCCESS;
 }
 
@@ -358,7 +431,7 @@ CMiniportWaveCyclicHDA::GetDescription(
 {
     PAGED_CODE();
 
-    *Description = &WaveFilterDescriptor;
+    *Description = &m_Description;
     return STATUS_SUCCESS;
 }
 
@@ -386,8 +459,12 @@ CMiniportWaveCyclicHDA::DataRangeIntersection(
 
     UNREFERENCED_PARAMETER(MatchingDataRange);
 
-    if (PinId != WAVE_PIN_RENDER_SINK)
+    if (!(m_Codec->HasPath(HdaRender) && PinId == WAVE_PIN_RENDER_SINK) &&
+        !(m_Codec->HasPath(HdaCapture) &&
+          PinId == m_FirstCapturePin + WAVE_PIN_CAPTURE_SOURCE))
+    {
         return STATUS_NO_MATCH;
+    }
 
     if (!IsEqualGUIDAligned(DataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) &&
         !IsEqualGUIDAligned(DataRange->MajorFormat, KSDATAFORMAT_TYPE_WILDCARD))
@@ -474,8 +551,12 @@ CMiniportWaveCyclicHDA::NewStream(
 
     UNREFERENCED_PARAMETER(OuterUnknown);
 
-    if (Pin != WAVE_PIN_RENDER_SINK || Capture)
+    if (Pin != (Capture ? m_FirstCapturePin + WAVE_PIN_CAPTURE_SOURCE
+                        : (ULONG)WAVE_PIN_RENDER_SINK) ||
+        !m_Codec->HasPath(Capture ? HdaCapture : HdaRender))
+    {
         return STATUS_INVALID_PARAMETER;
+    }
 
     NewStream = new(PoolType, HDA_POOL_TAG) CMiniportWaveCyclicStreamHDA(NULL);
     if (!NewStream)
@@ -483,7 +564,7 @@ CMiniportWaveCyclicHDA::NewStream(
 
     NewStream->AddRef();
 
-    Status = NewStream->Init(this, DataFormat);
+    Status = NewStream->Init(this, Capture ? HdaCapture : HdaRender, DataFormat);
     if (!NT_SUCCESS(Status))
     {
         NewStream->Release();
@@ -554,7 +635,7 @@ CMiniportWaveCyclicStreamHDA::~CMiniportWaveCyclicStreamHDA()
 
     if (m_Miniport)
     {
-        m_Miniport->m_StreamActive = FALSE;
+        m_Miniport->m_StreamActive[m_Direction] = FALSE;
         m_Miniport->Release();
         m_Miniport = NULL;
     }
@@ -635,9 +716,23 @@ CMiniportWaveCyclicStreamHDA::ParseFormat(
     return STATUS_SUCCESS;
 }
 
+/* bind the codec converter to the stream */
+NTSTATUS
+CMiniportWaveCyclicStreamHDA::BindConverter(
+    IN PHDAUDIO_CONVERTER_FORMAT ConverterFormat)
+{
+    PAGED_CODE();
+
+    if (m_Direction == HdaCapture)
+        return m_Codec->SetCaptureStream(m_StreamId, ConverterFormat->ConverterFormat);
+
+    return m_Codec->SetRenderStream(m_StreamId, ConverterFormat->ConverterFormat);
+}
+
 NTSTATUS
 CMiniportWaveCyclicStreamHDA::Init(
     IN CMiniportWaveCyclicHDA *Miniport,
+    IN HDA_DIRECTION Direction,
     IN PKSDATAFORMAT DataFormat)
 {
     HDAUDIO_STREAM_FORMAT StreamFormat;
@@ -651,12 +746,13 @@ CMiniportWaveCyclicStreamHDA::Init(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    if (Miniport->m_StreamActive)
+    if (Miniport->m_StreamActive[Direction])
     {
         /* the underlying converter supports one stream at a time */
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    m_Direction = Direction;
     m_Miniport = Miniport;
     m_Miniport->AddRef();
 
@@ -680,14 +776,30 @@ CMiniportWaveCyclicStreamHDA::Init(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Status = m_BusInterface->AllocateRenderDmaEngine(m_BusInterface->Context,
-                                                     &StreamFormat,
-                                                     FALSE,
-                                                     &m_DmaHandle,
-                                                     &ConverterFormat);
+    if (m_Direction == HdaCapture)
+    {
+        UCHAR CodecAddress, FunctionGroup;
+
+        m_BusInterface->GetResourceInformation(m_BusInterface->Context,
+                                               &CodecAddress,
+                                               &FunctionGroup);
+        Status = m_BusInterface->AllocateCaptureDmaEngine(m_BusInterface->Context,
+                                                          CodecAddress,
+                                                          &StreamFormat,
+                                                          &m_DmaHandle,
+                                                          &ConverterFormat);
+    }
+    else
+    {
+        Status = m_BusInterface->AllocateRenderDmaEngine(m_BusInterface->Context,
+                                                         &StreamFormat,
+                                                         FALSE,
+                                                         &m_DmaHandle,
+                                                         &ConverterFormat);
+    }
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("HDAUDIO: AllocateRenderDmaEngine failed: 0x%lx\n", Status);
+        DPRINT1("HDAUDIO: allocating a DMA engine failed: 0x%lx\n", Status);
         m_DmaHandle = NULL;
         return Status;
     }
@@ -717,20 +829,23 @@ CMiniportWaveCyclicStreamHDA::Init(
 
     RtlZeroMemory(m_SystemAddress, m_BufferSize);
 
+    if (m_FifoSize >= m_BufferSize)
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+
     Status = m_BusInterface->GetLinkPositionRegister(m_BusInterface->Context,
                                                      m_DmaHandle,
                                                      &m_PositionRegister);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* bind the codec converter to the stream */
-    Status = m_Codec->SetRenderStream(m_StreamId, ConverterFormat.ConverterFormat);
+    Status = BindConverter(&ConverterFormat);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Miniport->m_StreamActive = TRUE;
+    Miniport->m_StreamActive[m_Direction] = TRUE;
 
-    DPRINT1("HDAUDIO: stream ready: tag %u rate %lu buffer %lu fifo %lu\n",
+    DPRINT1("HDAUDIO: %s stream ready: tag %u rate %lu buffer %lu fifo %lu\n",
+            m_Direction == HdaCapture ? "capture" : "render",
             m_StreamId, m_SampleRate, m_BufferSize, m_FifoSize);
 
     return STATUS_SUCCESS;
@@ -788,7 +903,7 @@ CMiniportWaveCyclicStreamHDA::SetFormat(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    return m_Codec->SetRenderStream(m_StreamId, ConverterFormat.ConverterFormat);
+    return BindConverter(&ConverterFormat);
 }
 
 STDMETHODIMP_(ULONG)
@@ -849,6 +964,7 @@ CMiniportWaveCyclicStreamHDA::SetState(
                 /* reset the DMA engine so the link position restarts at 0 */
                 m_BusInterface->SetDmaEngineState(m_BusInterface->Context,
                                                   ResetState, 1, &Handle);
+                m_FifoPassed = FALSE;
             }
             break;
 
@@ -873,6 +989,22 @@ CMiniportWaveCyclicStreamHDA::GetPosition(
     }
 
     *Position = (*(volatile ULONG *)m_PositionRegister) % m_BufferSize;
+
+    if (m_Direction == HdaCapture)
+    {
+        /*
+         * The register counts what came in over the link. The last of it
+         * can still be in the FIFO of the controller, not in the buffer.
+         */
+        if (*Position >= m_FifoSize)
+            m_FifoPassed = TRUE;
+
+        if (m_FifoPassed)
+            *Position = (*Position + m_BufferSize - m_FifoSize) % m_BufferSize;
+        else
+            *Position = 0;
+    }
+
     return STATUS_SUCCESS;
 }
 
