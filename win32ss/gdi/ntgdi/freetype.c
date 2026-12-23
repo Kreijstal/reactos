@@ -4017,6 +4017,7 @@ IntRenderCachedGlyph(
     INT error;
     FT_Bitmap AlignedBitmap;
     FT_BitmapGlyph BitmapGlyph;
+    BOOL bSubpixel;
 
     ASSERT_FREETYPE_LOCK_HELD();
     ASSERT(Entry->BitmapGlyph == NULL);
@@ -4037,6 +4038,7 @@ IntRenderCachedGlyph(
     };
 
     BitmapGlyph = (FT_BitmapGlyph)GlyphCopy;
+    bSubpixel = (BitmapGlyph->bitmap.pixel_mode == FT_PIXEL_MODE_LCD);
     FT_Bitmap_New(&AlignedBitmap);
     if (FT_Bitmap_Convert_ReactOS_Hack(GlyphSlot->library, &BitmapGlyph->bitmap,
                                        &AlignedBitmap, 4, TRUE))
@@ -4049,6 +4051,10 @@ IntRenderCachedGlyph(
 
     FT_Bitmap_Done(GlyphSlot->library, &BitmapGlyph->bitmap);
     BitmapGlyph->bitmap = AlignedBitmap;
+
+    /* The conversion keeps the three values per pixel, but calls it gray */
+    if (bSubpixel)
+        BitmapGlyph->bitmap.pixel_mode = FT_PIXEL_MODE_LCD;
 
     Entry->BitmapGlyph = BitmapGlyph;
     Entry->cjBitmap = (SIZE_T)AlignedBitmap.rows * abs(AlignedBitmap.pitch);
@@ -7131,6 +7137,7 @@ IntExtTextOutW(
     RECTL DestRect, MaskRect;
     HBITMAP hbmGlyph;
     SIZEL glyphSize;
+    ULONG iMaskFormat = BMF_8BPP;
     FONTOBJ *FontObj;
     PFONTGDI FontGDI;
     PTEXTOBJ TextObj = NULL;
@@ -7440,6 +7447,13 @@ IntExtTextOutW(
         else
         {
             glyphSize.cx = realglyph->bitmap.width;
+            iMaskFormat = BMF_8BPP;
+            if (realglyph->bitmap.pixel_mode == FT_PIXEL_MODE_LCD)
+            {
+                /* The width is in subpixels */
+                glyphSize.cx /= 3;
+                iMaskFormat = BMF_24BPP;
+            }
             glyphSize.cy = realglyph->bitmap.rows;
             GlyphLeft = realglyph->left;
             GlyphTop = realglyph->top;
@@ -7485,7 +7499,7 @@ IntExtTextOutW(
              * limit the work of the transbitblt.
              */
             hbmGlyph = EngCreateBitmap(glyphSize, realglyph->bitmap.pitch,
-                                       BMF_8BPP, BMF_TOPDOWN,
+                                       iMaskFormat, BMF_TOPDOWN,
                                        realglyph->bitmap.buffer);
             if (!hbmGlyph)
             {

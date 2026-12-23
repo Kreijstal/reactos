@@ -872,7 +872,11 @@ IntEngBitBlt(
 
 /**** REACTOS FONT RENDERING CODE *********************************************/
 
-/* renders the alpha mask bitmap */
+/*
+ * Renders the alpha mask bitmap. A mask with 8 BPP has one coverage value for
+ * each pixel. One with 24 BPP has three of them, for the stripes of a pixel
+ * on an LCD from left to right (ClearType).
+ */
 static BOOLEAN APIENTRY
 AlphaBltMask(SURFOBJ* psoDest,
              SURFOBJ* psoSource, // unused
@@ -889,6 +893,7 @@ AlphaBltMask(SURFOBJ* psoDest,
     int r, g, b;
     ULONG Background, BrushColor, NewColor;
     BYTE *tMask, *lMask;
+    UINT cjPixel, iRed, iGreen, iBlue;
 
     ASSERT(psoSource == NULL);
     ASSERT(pptlSource == NULL);
@@ -898,20 +903,33 @@ AlphaBltMask(SURFOBJ* psoDest,
 
     if (psoMask != NULL)
     {
+        if (psoMask->iBitmapFormat == BMF_24BPP)
+        {
+            cjPixel = 3;
+            iGreen = 1;
+            iRed = (gspv.uiFontSmoothingOrientation == FE_FONTSMOOTHINGORIENTATIONBGR) ? 2 : 0;
+            iBlue = 2 - iRed;
+        }
+        else
+        {
+            cjPixel = 1;
+            iRed = iGreen = iBlue = 0;
+        }
+
         BrushColor = XLATEOBJ_iXlate(pxloBrush, pbo ? pbo->iSolidColor : 0);
         r = (int)GetRValue(BrushColor);
         g = (int)GetGValue(BrushColor);
         b = (int)GetBValue(BrushColor);
 
-        tMask = (PBYTE)psoMask->pvScan0 + (pptlMask->y * psoMask->lDelta) + pptlMask->x;
+        tMask = (PBYTE)psoMask->pvScan0 + (pptlMask->y * psoMask->lDelta) + pptlMask->x * cjPixel;
         for (j = 0; j < dy; j++)
         {
             lMask = tMask;
             for (i = 0; i < dx; i++)
             {
-                if (*lMask > 0)
+                if ((lMask[iRed] | lMask[iGreen] | lMask[iBlue]) != 0)
                 {
-                    if (*lMask == 0xff)
+                    if ((lMask[iRed] & lMask[iGreen] & lMask[iBlue]) == 0xff)
                     {
                         DibFunctionsForBitmapFormat[psoDest->iBitmapFormat].DIB_PutPixel(
                             psoDest, prclDest->left + i, prclDest->top + j, pbo ? pbo->iSolidColor : 0);
@@ -922,16 +940,16 @@ AlphaBltMask(SURFOBJ* psoDest,
                                                    pxloBrush);
 
                         NewColor =
-                            RGB((*lMask * (r - GetRValue(Background)) >> 8) + GetRValue(Background),
-                                (*lMask * (g - GetGValue(Background)) >> 8) + GetGValue(Background),
-                                (*lMask * (b - GetBValue(Background)) >> 8) + GetBValue(Background));
+                            RGB((lMask[iRed] * (r - GetRValue(Background)) >> 8) + GetRValue(Background),
+                                (lMask[iGreen] * (g - GetGValue(Background)) >> 8) + GetGValue(Background),
+                                (lMask[iBlue] * (b - GetBValue(Background)) >> 8) + GetBValue(Background));
 
                         Background = XLATEOBJ_iXlate(pxloRGB2Dest, NewColor);
                         DibFunctionsForBitmapFormat[psoDest->iBitmapFormat].DIB_PutPixel(
                             psoDest, prclDest->left + i, prclDest->top + j, Background);
                     }
                 }
-                lMask++;
+                lMask += cjPixel;
             }
             tMask += psoMask->lDelta;
         }
@@ -1062,7 +1080,7 @@ EngMaskBitBlt(SURFOBJ *psoDest,
     switch (clippingType)
     {
         case DC_TRIVIAL:
-            if (psoMask->iBitmapFormat == BMF_8BPP)
+            if (psoMask->iBitmapFormat != BMF_1BPP)
                 Ret = AlphaBltMask(psoOutput, NULL , psoInput, DestColorTranslation, SourceColorTranslation,
                                    &OutputRect, NULL, &InputPoint, pbo, &AdjustedBrushOrigin);
             else
@@ -1080,7 +1098,7 @@ EngMaskBitBlt(SURFOBJ *psoDest,
             {
                 Pt.x = InputPoint.x + CombinedRect.left - OutputRect.left;
                 Pt.y = InputPoint.y + CombinedRect.top - OutputRect.top;
-                if (psoMask->iBitmapFormat == BMF_8BPP)
+                if (psoMask->iBitmapFormat != BMF_1BPP)
                 {
                     Ret = AlphaBltMask(psoOutput, NULL, psoInput, DestColorTranslation, SourceColorTranslation,
                                        &CombinedRect, NULL, &Pt, pbo, &AdjustedBrushOrigin);
@@ -1124,7 +1142,7 @@ EngMaskBitBlt(SURFOBJ *psoDest,
                     {
                         Pt.x = InputPoint.x + CombinedRect.left - OutputRect.left;
                         Pt.y = InputPoint.y + CombinedRect.top - OutputRect.top;
-                        if (psoMask->iBitmapFormat == BMF_8BPP)
+                        if (psoMask->iBitmapFormat != BMF_1BPP)
                         {
                             Ret = AlphaBltMask(psoOutput, NULL, psoInput,
                                                DestColorTranslation,
@@ -1192,7 +1210,7 @@ IntEngMaskBlt(
                             ROP4_MASKPAINT);
     }
 
-    ASSERT(psoMask->iBitmapFormat == BMF_8BPP);
+    ASSERT(psoMask->iBitmapFormat == BMF_8BPP || psoMask->iBitmapFormat == BMF_24BPP);
 
     if (pptlMask)
     {
