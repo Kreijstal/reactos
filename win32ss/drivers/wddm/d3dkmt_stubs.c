@@ -19,11 +19,14 @@
  *       |  D3DKMT* call (this file)
  *       v
  *   WddmBridgeSendIoctl  ->  \Device\DxgKrnl  (dxgkrnl.sys)
+ *
+ * The structure is already captured.  Pointers inside it are passed on as the
+ * caller gave them: dxgkrnl checks them against the previous mode and copies
+ * the data, so nothing here may replace them with kernel buffers.
  */
 
 #include <ntifs.h>
 #include <windef.h>
-#include <pseh/pseh2.h>
 #include "wddm_bridge.h"
 #include <d3dkmthk.h>
 #include <reactos/rddm/rxgkinterface.h>
@@ -88,53 +91,6 @@
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x161, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_D3DKMT_GETDEVICESTATE \
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x124, METHOD_BUFFERED, FILE_ANY_ACCESS)
-
-#define TAG_WDDM_BRIDGE             'BmdW'
-#define D3DKMT_BRIDGE_MAX_ALLOCATIONS 4096U
-#define D3DKMT_BRIDGE_MAX_PRIVATE_BYTES (1024U * 1024U)
-
-static NTSTATUS
-WddmBridgeSafeCopyFrom(
-    _Out_writes_bytes_(Size) PVOID Destination,
-    _In_reads_bytes_(Size) CONST VOID *Source,
-    _In_ SIZE_T Size)
-{
-    NTSTATUS Status = STATUS_SUCCESS;
-
-    if (Size == 0)
-        return STATUS_SUCCESS;
-
-    if (Destination == NULL || Source == NULL)
-        return STATUS_INVALID_PARAMETER;
-
-    _SEH2_TRY
-    {
-        RtlCopyMemory(Destination, Source, Size);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
-
-    return Status;
-}
-
-static NTSTATUS
-WddmBridgeSizeForCount(
-    _In_ UINT Count,
-    _In_ SIZE_T ElementSize,
-    _Out_ SIZE_T *Size)
-{
-    if (Size == NULL || ElementSize == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    if ((SIZE_T)Count > (((SIZE_T)-1) / ElementSize))
-        return STATUS_INVALID_PARAMETER;
-
-    *Size = (SIZE_T)Count * ElementSize;
-    return STATUS_SUCCESS;
-}
 
 /* ---- Adapter management -------------------------------------------------- */
 
@@ -238,203 +194,12 @@ APIENTRY
 D3DKMTCreateAllocation(
     _Inout_ D3DKMT_CREATEALLOCATION *pData)
 {
-    D3DKMT_CREATEALLOCATION Captured;
-    D3DDDI_ALLOCATIONINFO *AllocationInfo = NULL;
-    PVOID *AllocationPrivateBuffers = NULL;
-    PVOID PrivateDriverData = NULL;
-    PVOID PrivateRuntimeData = NULL;
-    SIZE_T AllocationInfoSize;
-    SIZE_T PointerArraySize;
-    SIZE_T TotalPrivateSize = 0;
-    NTSTATUS Status;
-    UINT i;
-
     if (!pData)
         return STATUS_INVALID_PARAMETER;
 
-    Status = WddmBridgeSafeCopyFrom(&Captured, pData, sizeof(Captured));
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    if (Captured.NumAllocations == 0 ||
-        Captured.NumAllocations > D3DKMT_BRIDGE_MAX_ALLOCATIONS ||
-        Captured.pAllocationInfo == NULL)
-    {
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    Status = WddmBridgeSizeForCount(Captured.NumAllocations,
-                                    sizeof(*AllocationInfo),
-                                    &AllocationInfoSize);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    Status = WddmBridgeSizeForCount(Captured.NumAllocations,
-                                    sizeof(*AllocationPrivateBuffers),
-                                    &PointerArraySize);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    AllocationInfo = ExAllocatePoolWithTag(NonPagedPool,
-                                           AllocationInfoSize,
-                                           TAG_WDDM_BRIDGE);
-    if (AllocationInfo == NULL)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    AllocationPrivateBuffers = ExAllocatePoolWithTag(NonPagedPool,
-                                                     PointerArraySize,
-                                                     TAG_WDDM_BRIDGE);
-    if (AllocationPrivateBuffers == NULL)
-    {
-        ExFreePoolWithTag(AllocationInfo, TAG_WDDM_BRIDGE);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    RtlZeroMemory(AllocationPrivateBuffers, PointerArraySize);
-
-    Status = WddmBridgeSafeCopyFrom(AllocationInfo,
-                                    Captured.pAllocationInfo,
-                                    AllocationInfoSize);
-    if (!NT_SUCCESS(Status))
-        goto Cleanup;
-
-    if (Captured.PrivateDriverDataSize != 0)
-    {
-        if (Captured.pPrivateDriverData == NULL ||
-            Captured.PrivateDriverDataSize > D3DKMT_BRIDGE_MAX_PRIVATE_BYTES)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto Cleanup;
-        }
-
-        PrivateDriverData = ExAllocatePoolWithTag(NonPagedPool,
-                                                  Captured.PrivateDriverDataSize,
-                                                  TAG_WDDM_BRIDGE);
-        if (PrivateDriverData == NULL)
-        {
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto Cleanup;
-        }
-
-        Status = WddmBridgeSafeCopyFrom(PrivateDriverData,
-                                        Captured.pPrivateDriverData,
-                                        Captured.PrivateDriverDataSize);
-        if (!NT_SUCCESS(Status))
-            goto Cleanup;
-
-        Captured.pPrivateDriverData = PrivateDriverData;
-        TotalPrivateSize += Captured.PrivateDriverDataSize;
-    }
-
-    if (Captured.PrivateRuntimeDataSize != 0)
-    {
-        if (Captured.pPrivateRuntimeData == NULL ||
-            Captured.PrivateRuntimeDataSize > D3DKMT_BRIDGE_MAX_PRIVATE_BYTES ||
-            TotalPrivateSize > D3DKMT_BRIDGE_MAX_PRIVATE_BYTES - Captured.PrivateRuntimeDataSize)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto Cleanup;
-        }
-
-        PrivateRuntimeData = ExAllocatePoolWithTag(NonPagedPool,
-                                                   Captured.PrivateRuntimeDataSize,
-                                                   TAG_WDDM_BRIDGE);
-        if (PrivateRuntimeData == NULL)
-        {
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto Cleanup;
-        }
-
-        Status = WddmBridgeSafeCopyFrom(PrivateRuntimeData,
-                                        Captured.pPrivateRuntimeData,
-                                        Captured.PrivateRuntimeDataSize);
-        if (!NT_SUCCESS(Status))
-            goto Cleanup;
-
-        Captured.pPrivateRuntimeData = PrivateRuntimeData;
-        TotalPrivateSize += Captured.PrivateRuntimeDataSize;
-    }
-
-    for (i = 0; i < Captured.NumAllocations; ++i)
-    {
-        if (AllocationInfo[i].PrivateDriverDataSize == 0)
-            continue;
-
-        if (AllocationInfo[i].pPrivateDriverData == NULL ||
-            AllocationInfo[i].PrivateDriverDataSize > D3DKMT_BRIDGE_MAX_PRIVATE_BYTES ||
-            TotalPrivateSize > D3DKMT_BRIDGE_MAX_PRIVATE_BYTES - AllocationInfo[i].PrivateDriverDataSize)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto Cleanup;
-        }
-
-        AllocationPrivateBuffers[i] = ExAllocatePoolWithTag(
-                                          NonPagedPool,
-                                          AllocationInfo[i].PrivateDriverDataSize,
-                                          TAG_WDDM_BRIDGE);
-        if (AllocationPrivateBuffers[i] == NULL)
-        {
-            Status = STATUS_INSUFFICIENT_RESOURCES;
-            goto Cleanup;
-        }
-
-        Status = WddmBridgeSafeCopyFrom(AllocationPrivateBuffers[i],
-                                        AllocationInfo[i].pPrivateDriverData,
-                                        AllocationInfo[i].PrivateDriverDataSize);
-        if (!NT_SUCCESS(Status))
-            goto Cleanup;
-
-        AllocationInfo[i].pPrivateDriverData = AllocationPrivateBuffers[i];
-        TotalPrivateSize += AllocationInfo[i].PrivateDriverDataSize;
-    }
-
-    Captured.pAllocationInfo = AllocationInfo;
-
-    Status = WddmBridgeSendIoctl(IOCTL_D3DKMT_CREATEALLOCATION,
-                                 &Captured, sizeof(Captured),
-                                 &Captured, sizeof(Captured));
-    if (!NT_SUCCESS(Status))
-        goto Cleanup;
-
-    _SEH2_TRY
-    {
-        pData->hResource = Captured.hResource;
-        pData->hGlobalShare = Captured.hGlobalShare;
-
-        for (i = 0; i < Captured.NumAllocations; ++i)
-        {
-            pData->pAllocationInfo[i].hAllocation =
-                AllocationInfo[i].hAllocation;
-        }
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
-
-Cleanup:
-    if (AllocationPrivateBuffers != NULL)
-    {
-        for (i = 0; i < Captured.NumAllocations; ++i)
-        {
-            if (AllocationPrivateBuffers[i] != NULL)
-                ExFreePoolWithTag(AllocationPrivateBuffers[i], TAG_WDDM_BRIDGE);
-        }
-
-        ExFreePoolWithTag(AllocationPrivateBuffers, TAG_WDDM_BRIDGE);
-    }
-
-    if (PrivateRuntimeData != NULL)
-        ExFreePoolWithTag(PrivateRuntimeData, TAG_WDDM_BRIDGE);
-
-    if (PrivateDriverData != NULL)
-        ExFreePoolWithTag(PrivateDriverData, TAG_WDDM_BRIDGE);
-
-    if (AllocationInfo != NULL)
-        ExFreePoolWithTag(AllocationInfo, TAG_WDDM_BRIDGE);
-
-    return Status;
+    return WddmBridgeSendIoctl(IOCTL_D3DKMT_CREATEALLOCATION,
+                               pData, sizeof(*pData),
+                               pData, sizeof(*pData));
 }
 
 NTSTATUS
@@ -1076,87 +841,15 @@ D3DKMTOpenAdapterFromLuid(
                                pData, sizeof(*pData));
 }
 
-/*
- * D3DKMTEnumAdapters2 — two-pass enumeration into a caller-provided array.
- *
- * Unlike EnumAdapters (which carries an inline Adapters[] array marshalled by
- * METHOD_BUFFERED), EnumAdapters2 uses an external pAdapters pointer.  Marshal
- * it through a nonpaged kernel buffer so dxgkrnl writes to a kernel address,
- * then copy the result back into the caller's array under SEH.
- */
 NTSTATUS
 APIENTRY
 D3DKMTEnumAdapters2(
     _Inout_ D3DKMT_ENUMADAPTERS2 *pData)
 {
-    D3DKMT_ENUMADAPTERS2 Captured;
-    D3DKMT_ADAPTERINFO  *KernelAdapters = NULL;
-    SIZE_T               BufSize;
-    NTSTATUS             Status;
-
-    if (!pData)
-        return STATUS_INVALID_PARAMETER;
-
-    Status = WddmBridgeSafeCopyFrom(&Captured, pData, sizeof(Captured));
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    /* Pass 1: count query (no output array). */
-    if (Captured.pAdapters == NULL || Captured.NumAdapters == 0)
-    {
-        Captured.pAdapters = NULL;
-        Status = WddmBridgeSendIoctl(IOCTL_D3DKMT_ENUMADAPTERS2,
-                                     &Captured, sizeof(Captured),
-                                     &Captured, sizeof(Captured));
-        _SEH2_TRY
-        {
-            pData->NumAdapters = Captured.NumAdapters;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            Status = _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
-        return Status;
-    }
-
-    if (Captured.NumAdapters > 256)
-        return STATUS_INVALID_PARAMETER;
-
-    Status = WddmBridgeSizeForCount(Captured.NumAdapters,
-                                    sizeof(D3DKMT_ADAPTERINFO),
-                                    &BufSize);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    KernelAdapters = ExAllocatePoolWithTag(NonPagedPool, BufSize, TAG_WDDM_BRIDGE);
-    if (KernelAdapters == NULL)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    RtlZeroMemory(KernelAdapters, BufSize);
-    Captured.pAdapters = KernelAdapters;
-
-    /* Pass 2: fill the (kernel) buffer, then copy back to the user array. */
-    Status = WddmBridgeSendIoctl(IOCTL_D3DKMT_ENUMADAPTERS2,
-                                 &Captured, sizeof(Captured),
-                                 &Captured, sizeof(Captured));
-    if (NT_SUCCESS(Status))
-    {
-        _SEH2_TRY
-        {
-            RtlCopyMemory(pData->pAdapters, KernelAdapters,
-                          (SIZE_T)Captured.NumAdapters * sizeof(D3DKMT_ADAPTERINFO));
-            pData->NumAdapters = Captured.NumAdapters;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            Status = _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
-    }
-
-    ExFreePoolWithTag(KernelAdapters, TAG_WDDM_BRIDGE);
-    return Status;
+    if (!pData) return STATUS_INVALID_PARAMETER;
+    return WddmBridgeSendIoctl(IOCTL_D3DKMT_ENUMADAPTERS2,
+                               pData, sizeof(*pData),
+                               pData, sizeof(*pData));
 }
 
 NTSTATUS

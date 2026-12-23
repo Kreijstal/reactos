@@ -463,6 +463,9 @@ DxgkpCreateAdapterHandle(
 /* Maximum adapters for on-stack snapshot arrays */
 #define DXGKP_MAX_ADAPTERS  16
 
+/* Largest array D3DKMTEnumAdapters2 accepts */
+#define DXGKP_MAX_ENUM_ADAPTERS2 256
+
 /*
  * DxgkpSnapshotAdapters
  *
@@ -829,14 +832,113 @@ DxgkpValidateAdapterVidPnSourceForIoctl(
     return STATUS_SUCCESS;
 }
 
+/* ========================================================================
+ * Access to caller memory, see dxgkrnl_private.h
+ * ====================================================================== */
+
+NTSTATUS
+DxgkCopyFromCaller(
+    _Out_writes_bytes_(Count * ElementSize) PVOID Destination,
+    _In_ CONST VOID *Source,
+    _In_ SIZE_T Count,
+    _In_ SIZE_T ElementSize)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Count > ~(SIZE_T)0 / ElementSize)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        if (ExGetPreviousMode() != KernelMode)
+            ProbeForRead(Source, Count * ElementSize, 1);
+        RtlCopyMemory(Destination, Source, Count * ElementSize);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+NTSTATUS
+DxgkCopyToCaller(
+    _In_ PVOID Destination,
+    _In_reads_bytes_(Count * ElementSize) CONST VOID *Source,
+    _In_ SIZE_T Count,
+    _In_ SIZE_T ElementSize)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Count > ~(SIZE_T)0 / ElementSize)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        if (ExGetPreviousMode() != KernelMode)
+            ProbeForWrite(Destination, Count * ElementSize, 1);
+        RtlCopyMemory(Destination, Source, Count * ElementSize);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+NTSTATUS
+DxgkCaptureFromCaller(
+    _Outptr_result_maybenull_ PVOID *Buffer,
+    _In_opt_ CONST VOID *Source,
+    _In_ SIZE_T Count,
+    _In_ SIZE_T ElementSize)
+{
+    PVOID Copy;
+    NTSTATUS Status;
+
+    *Buffer = NULL;
+
+    if (Count == 0)
+        return STATUS_SUCCESS;
+    if (Source == NULL || Count > DXGK_MAX_CAPTURE_SIZE / ElementSize)
+        return STATUS_INVALID_PARAMETER;
+
+    Copy = ExAllocatePoolWithTag(PagedPool, Count * ElementSize, TAG_DXGK_CAPTURE);
+    if (Copy == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = DxgkCopyFromCaller(Copy, Source, Count, ElementSize);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Copy, TAG_DXGK_CAPTURE);
+        return Status;
+    }
+
+    *Buffer = Copy;
+    return STATUS_SUCCESS;
+}
+
+VOID
+DxgkFreeCapture(
+    _In_opt_ PVOID Buffer)
+{
+    if (Buffer != NULL)
+        ExFreePoolWithTag(Buffer, TAG_DXGK_CAPTURE);
+}
+
 static NTSTATUS
 DxgkpValidateAllocationListForIoctl(
     _In_ PDXGKRNL_ADAPTER Adapter,
     _In_reads_(AllocationCount) CONST D3DKMT_HANDLE *AllocationList,
     _In_ UINT AllocationCount)
 {
+    D3DKMT_HANDLE *Handles;
     UINT i;
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status;
 
     if (AllocationCount == 0)
         return STATUS_SUCCESS;
@@ -845,28 +947,27 @@ DxgkpValidateAllocationListForIoctl(
     if (AllocationList == NULL)
         return STATUS_INVALID_PARAMETER;
 
-    _SEH2_TRY
-    {
-        for (i = 0; i < AllocationCount; ++i)
-        {
-            PDXGKVMM_ALLOCATION Allocation;
+    Status = DxgkCaptureFromCaller((PVOID *)&Handles,
+                                   AllocationList,
+                                   AllocationCount,
+                                   sizeof(*Handles));
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-            Allocation = DxgkVidMmHandleToAllocation(
-                             (HANDLE)(ULONG_PTR)AllocationList[i]);
-            if (Allocation == NULL ||
-                (Adapter != NULL && Allocation->Adapter != Adapter))
-            {
-                Status = STATUS_INVALID_HANDLE;
-                break;
-            }
+    for (i = 0; i < AllocationCount; ++i)
+    {
+        PDXGKVMM_ALLOCATION Allocation;
+
+        Allocation = DxgkVidMmHandleToAllocation((HANDLE)(ULONG_PTR)Handles[i]);
+        if (Allocation == NULL ||
+            (Adapter != NULL && Allocation->Adapter != Adapter))
+        {
+            Status = STATUS_INVALID_HANDLE;
+            break;
         }
     }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
 
+    DxgkFreeCapture(Handles);
     return Status;
 }
 
@@ -935,7 +1036,9 @@ DxgkEnumAdapters2(
     _Inout_ D3DKMT_ENUMADAPTERS2 *pEnumAdapters2)
 {
     PDXGKRNL_ADAPTER Snapshot[DXGKP_MAX_ADAPTERS];
+    D3DKMT_ADAPTERINFO Info[DXGKP_MAX_ADAPTERS];
     ULONG            Count, i, Started;
+    NTSTATUS         Status;
 
     PAGED_CODE();
 
@@ -953,18 +1056,21 @@ DxgkEnumAdapters2(
     }
 
     /*
-     * Count query: when the caller passes a NULL array it only wants the
+     * Count query: when the caller passes no array it only wants the
      * adapter count.  Per the D3DKMT contract this SUCCEEDS with NumAdapters
      * set — it is not an error.  Returning STATUS_BUFFER_TOO_SMALL here would
      * additionally lose the count, because ReactOS skips the METHOD_BUFFERED
      * output copy-back for a non-success status, so the caller would read back
      * its unmodified input (zero).
      */
-    if (pEnumAdapters2->pAdapters == NULL)
+    if (pEnumAdapters2->pAdapters == NULL || pEnumAdapters2->NumAdapters == 0)
     {
         pEnumAdapters2->NumAdapters = Started;
         return STATUS_SUCCESS;
     }
+
+    if (pEnumAdapters2->NumAdapters > DXGKP_MAX_ENUM_ADAPTERS2)
+        return STATUS_INVALID_PARAMETER;
 
     /* Caller supplied an array but it is too small: report the required count. */
     if (pEnumAdapters2->NumAdapters < Started)
@@ -973,22 +1079,36 @@ DxgkEnumAdapters2(
         return STATUS_BUFFER_TOO_SMALL;
     }
 
-    /* Fill the caller's buffer */
+    RtlZeroMemory(Info, sizeof(Info));
+    Status = STATUS_SUCCESS;
     Started = 0;
-    for (i = 0; i < Count; ++i)
+    for (i = 0; i < Count && Started < pEnumAdapters2->NumAdapters; ++i)
     {
         PDXGKRNL_ADAPTER Adapter = Snapshot[i];
         if (Adapter->State != DxgkAdapterStateStarted)
             continue;
 
-        pEnumAdapters2->pAdapters[Started].hAdapter    = DxgkpCreateAdapterHandle(Adapter);
-        if (pEnumAdapters2->pAdapters[Started].hAdapter == 0)
-            return STATUS_INSUFFICIENT_RESOURCES;
+        Info[Started].hAdapter = DxgkpCreateAdapterHandle(Adapter);
+        if (Info[Started].hAdapter == 0)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
 
-        pEnumAdapters2->pAdapters[Started].AdapterLuid = Adapter->AdapterLuid;
-        pEnumAdapters2->pAdapters[Started].NumOfSources = Adapter->NumberOfVideoPresentSources;
-        pEnumAdapters2->pAdapters[Started].bPrecisePresentRegionsPreferred = FALSE;
+        Info[Started].AdapterLuid = Adapter->AdapterLuid;
+        Info[Started].NumOfSources = Adapter->NumberOfVideoPresentSources;
+        Info[Started].bPrecisePresentRegionsPreferred = FALSE;
         Started++;
+    }
+
+    if (NT_SUCCESS(Status))
+        Status = DxgkCopyToCaller(pEnumAdapters2->pAdapters, Info, Started, sizeof(Info[0]));
+    if (!NT_SUCCESS(Status))
+    {
+        /* The caller does not learn the handles */
+        while (Started > 0)
+            DxgkpCloseAdapterHandle(Info[--Started].hAdapter);
+        return Status;
     }
 
     pEnumAdapters2->NumAdapters = Started;
@@ -1173,15 +1293,7 @@ DxgkpQueryUmDriverPrivate(
         goto Cleanup;
     }
 
-    _SEH2_TRY
-    {
-        RtlCopyMemory(UserBuffer, OutputData, Size);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
+    Status = DxgkCopyToCaller(UserBuffer, OutputData, Size, 1);
 
     DXGKRNL_TRACE("DxgkQueryAdapterInfo: UMDRIVERPRIVATE(%u) -> 0x%08lx\n",
                   Size, Status);
@@ -1217,6 +1329,7 @@ DxgkQueryAdapterInfo(
     _Inout_ CONST D3DKMT_QUERYADAPTERINFO *pQueryAdapterInfo)
 {
     PDXGKRNL_ADAPTER Adapter;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
@@ -1245,15 +1358,13 @@ DxgkQueryAdapterInfo(
              * with no dedicated VRAM, report a reasonable shared system memory
              * size so applications know the adapter exists.
              */
-            D3DKMT_SEGMENTSIZEINFO *pSegInfo;
+            D3DKMT_SEGMENTSIZEINFO SegInfo;
 
             if (pQueryAdapterInfo->pPrivateDriverData == NULL ||
                 pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_SEGMENTSIZEINFO))
             {
                 return STATUS_BUFFER_TOO_SMALL;
             }
-
-            pSegInfo = (D3DKMT_SEGMENTSIZEINFO *)pQueryAdapterInfo->pPrivateDriverData;
 
             /*
              * As Windows: the miniport's memory segments are dedicated video
@@ -1278,21 +1389,18 @@ DxgkQueryAdapterInfo(
             if (Shared == 0)
                 Shared = 256 * 1024 * 1024; /* 256 MB of system memory */
 
-            _SEH2_TRY
-            {
-                RtlZeroMemory(pSegInfo, sizeof(*pSegInfo));
-                pSegInfo->DedicatedVideoMemorySize  = DedicatedVideo;
-                pSegInfo->DedicatedSystemMemorySize = DedicatedSystem;
-                pSegInfo->SharedSystemMemorySize    = Shared;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                return _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
+            RtlZeroMemory(&SegInfo, sizeof(SegInfo));
+            SegInfo.DedicatedVideoMemorySize  = DedicatedVideo;
+            SegInfo.DedicatedSystemMemorySize = DedicatedSystem;
+            SegInfo.SharedSystemMemorySize    = Shared;
+
+            Status = DxgkCopyToCaller(pQueryAdapterInfo->pPrivateDriverData,
+                                      &SegInfo, 1, sizeof(SegInfo));
+            if (!NT_SUCCESS(Status))
+                return Status;
 
             DXGKRNL_TRACE("DxgkQueryAdapterInfo: GETSEGMENTSIZE -> Shared=%llu\n",
-                          pSegInfo->SharedSystemMemorySize);
+                          SegInfo.SharedSystemMemorySize);
             return STATUS_SUCCESS;
         }
 
@@ -1302,7 +1410,7 @@ DxgkQueryAdapterInfo(
              * Return the WDDM driver version that matches the dxgkrnl ABI
              * level we compiled against.
              */
-            D3DKMT_DRIVERVERSION *pVersion;
+            D3DKMT_DRIVERVERSION Version;
 
             if (pQueryAdapterInfo->pPrivateDriverData == NULL ||
                 pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_DRIVERVERSION))
@@ -1310,27 +1418,20 @@ DxgkQueryAdapterInfo(
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
-            pVersion = (D3DKMT_DRIVERVERSION *)pQueryAdapterInfo->pPrivateDriverData;
-            _SEH2_TRY
-            {
-                *pVersion = DxgkpGetReportedDriverVersion();
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                return _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
+            Version = DxgkpGetReportedDriverVersion();
+            Status = DxgkCopyToCaller(pQueryAdapterInfo->pPrivateDriverData,
+                                      &Version, 1, sizeof(Version));
+            if (!NT_SUCCESS(Status))
+                return Status;
 
             DXGKRNL_TRACE("DxgkQueryAdapterInfo: DRIVERVERSION -> %d\n",
-                          *pVersion);
+                          Version);
             return STATUS_SUCCESS;
         }
 
         case KMTQAITYPE_UMDRIVERNAME:
         {
-            D3DKMT_UMDFILENAMEINFO *pDriverName;
             D3DKMT_UMDFILENAMEINFO DriverName;
-            NTSTATUS Status;
 
             if (pQueryAdapterInfo->pPrivateDriverData == NULL ||
                 pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_UMDFILENAMEINFO))
@@ -1338,16 +1439,11 @@ DxgkQueryAdapterInfo(
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
-            pDriverName = (D3DKMT_UMDFILENAMEINFO *)pQueryAdapterInfo->pPrivateDriverData;
-            _SEH2_TRY
-            {
-                DriverName = *pDriverName;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                return _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
+            Status = DxgkCopyFromCaller(&DriverName,
+                                        pQueryAdapterInfo->pPrivateDriverData,
+                                        1, sizeof(DriverName));
+            if (!NT_SUCCESS(Status))
+                return Status;
 
             if ((UINT)DriverName.Version >= NUM_KMTUMDVERSIONS)
                 return STATUS_INVALID_PARAMETER;
@@ -1364,15 +1460,10 @@ DxgkQueryAdapterInfo(
                 return Status;
             }
 
-            _SEH2_TRY
-            {
-                *pDriverName = DriverName;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                return _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
+            Status = DxgkCopyToCaller(pQueryAdapterInfo->pPrivateDriverData,
+                                      &DriverName, 1, sizeof(DriverName));
+            if (!NT_SUCCESS(Status))
+                return Status;
 
             DXGKRNL_TRACE("DxgkQueryAdapterInfo: UMDRIVERNAME[%u] -> %ws\n",
                           DriverName.Version,
@@ -1382,9 +1473,7 @@ DxgkQueryAdapterInfo(
 
         case KMTQAITYPE_UMOPENGLINFO:
         {
-            D3DKMT_OPENGLINFO *pOpenGlInfo;
             D3DKMT_OPENGLINFO OpenGlInfo;
-            NTSTATUS Status;
 
             if (pQueryAdapterInfo->pPrivateDriverData == NULL ||
                 pQueryAdapterInfo->PrivateDriverDataSize < sizeof(D3DKMT_OPENGLINFO))
@@ -1392,7 +1481,6 @@ DxgkQueryAdapterInfo(
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
-            pOpenGlInfo = (D3DKMT_OPENGLINFO *)pQueryAdapterInfo->pPrivateDriverData;
             RtlZeroMemory(&OpenGlInfo, sizeof(OpenGlInfo));
 
             Status = DxgkpQueryDriverStringValue(Adapter,
@@ -1419,15 +1507,10 @@ DxgkQueryAdapterInfo(
             if (!NT_SUCCESS(Status))
                 OpenGlInfo.Flags = 0;
 
-            _SEH2_TRY
-            {
-                *pOpenGlInfo = OpenGlInfo;
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                return _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
+            Status = DxgkCopyToCaller(pQueryAdapterInfo->pPrivateDriverData,
+                                      &OpenGlInfo, 1, sizeof(OpenGlInfo));
+            if (!NT_SUCCESS(Status))
+                return Status;
 
             DXGKRNL_TRACE("DxgkQueryAdapterInfo: UMOPENGLINFO -> %ws Version=%lu Flags=0x%lx\n",
                           OpenGlInfo.UmdOpenGlIcdFileName,
@@ -1442,7 +1525,7 @@ DxgkQueryAdapterInfo(
              * Return adapter type flags.  We report RenderSupported and
              * DisplaySupported since this is a WDDM display adapter.
              */
-            UINT *pAdapterTypeValue;
+            UINT AdapterTypeValue;
 
             if (pQueryAdapterInfo->pPrivateDriverData == NULL ||
                 pQueryAdapterInfo->PrivateDriverDataSize < sizeof(UINT))
@@ -1450,24 +1533,18 @@ DxgkQueryAdapterInfo(
                 return STATUS_BUFFER_TOO_SMALL;
             }
 
-            pAdapterTypeValue = (UINT *)pQueryAdapterInfo->pPrivateDriverData;
-
             /*
              * D3DKMT_ADAPTERTYPE is a union of bitfields and a UINT Value.
              * Set RenderSupported (bit 0) and DisplaySupported (bit 1).
              */
-            _SEH2_TRY
-            {
-                *pAdapterTypeValue = 0x3; /* RenderSupported | DisplaySupported */
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                return _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
+            AdapterTypeValue = 0x3; /* RenderSupported | DisplaySupported */
+            Status = DxgkCopyToCaller(pQueryAdapterInfo->pPrivateDriverData,
+                                      &AdapterTypeValue, 1, sizeof(AdapterTypeValue));
+            if (!NT_SUCCESS(Status))
+                return Status;
 
             DXGKRNL_TRACE("DxgkQueryAdapterInfo: ADAPTERTYPE -> 0x%X\n",
-                          *pAdapterTypeValue);
+                          AdapterTypeValue);
             return STATUS_SUCCESS;
         }
 
@@ -1594,7 +1671,8 @@ typedef struct _DXGK_VIRTGPU_RESOURCE_LIST_HEADER
 
 static BOOLEAN
 DxgkpIsVirtGpuCommandEscape(
-    _In_ CONST D3DKMT_ESCAPE *pEscape,
+    _In_reads_bytes_(DataSize) CONST VOID *Data,
+    _In_ UINT DataSize,
     _Outptr_result_bytebuffer_(*CommandBytes) CONST VOID **CommandBuffer,
     _Out_ UINT *CommandBytes,
     _Outptr_result_buffer_maybenull_(*ResourceHandleCount) CONST D3DKMT_HANDLE **ResourceHandles,
@@ -1606,13 +1684,11 @@ DxgkpIsVirtGpuCommandEscape(
     const UCHAR *Cursor;
     SIZE_T MetadataBytes;
     SIZE_T HeaderBytes;
-    SIZE_T TotalBytes;
 
     if (CommandBuffer == NULL ||
         CommandBytes == NULL ||
         ResourceHandles == NULL ||
-        ResourceHandleCount == NULL ||
-        pEscape == NULL)
+        ResourceHandleCount == NULL)
     {
         return FALSE;
     }
@@ -1623,23 +1699,17 @@ DxgkpIsVirtGpuCommandEscape(
     *ResourceHandleCount = 0;
 
     HeaderBytes = sizeof(*PacketHeader) + sizeof(*CommandHeader);
-    if (pEscape->pPrivateDriverData == NULL ||
-        pEscape->PrivateDriverDataSize < HeaderBytes)
-    {
+    if (DataSize < HeaderBytes)
         return FALSE;
-    }
 
-    PacketHeader = (const DXGK_VIRTGPU_ESCAPE_PACKET_HEADER *)pEscape->pPrivateDriverData;
+    PacketHeader = (const DXGK_VIRTGPU_ESCAPE_PACKET_HEADER *)Data;
     if (PacketHeader->PacketType < 1 || PacketHeader->PacketType > 3)
         return FALSE;
 
-    if ((SIZE_T)PacketHeader->PayloadBytes + sizeof(*PacketHeader) !=
-        pEscape->PrivateDriverDataSize)
-    {
+    if (PacketHeader->PayloadBytes != DataSize - sizeof(*PacketHeader))
         return FALSE;
-    }
 
-    Cursor = (const UCHAR *)pEscape->pPrivateDriverData + sizeof(*PacketHeader);
+    Cursor = (const UCHAR *)Data + sizeof(*PacketHeader);
     MetadataBytes = 0;
 
     if (PacketHeader->PayloadBytes >= sizeof(*ResourceHeader) + sizeof(*CommandHeader))
@@ -1647,14 +1717,17 @@ DxgkpIsVirtGpuCommandEscape(
         ResourceHeader = (const DXGK_VIRTGPU_RESOURCE_LIST_HEADER *)Cursor;
         if (ResourceHeader->Magic == DXGK_VIRTGPU_RESOURCE_LIST_MAGIC)
         {
-            SIZE_T HandleBytes = (SIZE_T)ResourceHeader->ResourceCount *
-                                 sizeof(D3DKMT_HANDLE);
+            SIZE_T HandleBytes;
 
-            if (PacketHeader->PayloadBytes <
-                sizeof(*ResourceHeader) + HandleBytes + sizeof(*CommandHeader))
+            /* Compare counts: the size in bytes can overflow */
+            if (ResourceHeader->ResourceCount >
+                (PacketHeader->PayloadBytes - sizeof(*ResourceHeader) -
+                 sizeof(*CommandHeader)) / sizeof(D3DKMT_HANDLE))
             {
                 return FALSE;
             }
+
+            HandleBytes = ResourceHeader->ResourceCount * sizeof(D3DKMT_HANDLE);
 
             *ResourceHandles = (const D3DKMT_HANDLE *)(Cursor + sizeof(*ResourceHeader));
             *ResourceHandleCount = ResourceHeader->ResourceCount;
@@ -1667,11 +1740,7 @@ DxgkpIsVirtGpuCommandEscape(
     if (CommandHeader->CommandType != PacketHeader->PacketType)
         return FALSE;
 
-    TotalBytes = sizeof(*PacketHeader) +
-                 MetadataBytes +
-                 sizeof(*CommandHeader) +
-                 (SIZE_T)CommandHeader->PayloadBytes;
-    if (TotalBytes != pEscape->PrivateDriverDataSize)
+    if (CommandHeader->PayloadBytes != DataSize - HeaderBytes - MetadataBytes)
         return FALSE;
 
     *CommandBuffer = CommandHeader;
@@ -1988,7 +2057,8 @@ DxgkUnlock(
 {
     PDXGKRNL_ADAPTER UnlockAdapter;
     PDXGKRNL_DEVICE  UnlockDevice;
-    NTSTATUS Status = STATUS_SUCCESS;
+    D3DKMT_HANDLE *Handles;
+    NTSTATUS Status;
     UINT ui;
 
     if (pUnlock == NULL)
@@ -2004,28 +2074,28 @@ DxgkUnlock(
     if (UnlockDevice == NULL || UnlockAdapter == NULL)
         return STATUS_INVALID_HANDLE;
 
-    _SEH2_TRY
+    Status = DxgkCaptureFromCaller((PVOID *)&Handles,
+                                   pUnlock->phAllocations,
+                                   pUnlock->NumAllocations,
+                                   sizeof(*Handles));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    for (ui = 0; ui < pUnlock->NumAllocations; ui++)
     {
-        for (ui = 0; ui < pUnlock->NumAllocations; ui++)
+        PDXGKVMM_ALLOCATION UnlockAlloc;
+
+        UnlockAlloc = DxgkVidMmHandleToAllocation((HANDLE)(ULONG_PTR)Handles[ui]);
+        if (UnlockAlloc == NULL || UnlockAlloc->Adapter != UnlockAdapter)
         {
-            PDXGKVMM_ALLOCATION UnlockAlloc;
-            D3DKMT_HANDLE UnlockHandle;
-
-            UnlockHandle = pUnlock->phAllocations[ui];
-            UnlockAlloc = DxgkVidMmHandleToAllocation(
-                              (HANDLE)(ULONG_PTR)UnlockHandle);
-            if (UnlockAlloc == NULL || UnlockAlloc->Adapter != UnlockAdapter)
-                _SEH2_YIELD(return STATUS_INVALID_HANDLE);
-
-            DxgkVidMmUnmapAllocationCpu(UnlockAlloc);
+            Status = STATUS_INVALID_HANDLE;
+            break;
         }
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
 
+        DxgkVidMmUnmapAllocationCpu(UnlockAlloc);
+    }
+
+    DxgkFreeCapture(Handles);
     return Status;
 }
 
@@ -2048,7 +2118,7 @@ DxgkEscape(
     PVOID            UserData;
     PVOID            KernelData;
     UINT             DataSize;
-    NTSTATUS         Status;
+    NTSTATUS         Status, CopyStatus;
 
     if (pEscape == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -2070,7 +2140,18 @@ DxgkEscape(
     if (pEscape->hDevice != 0)
         EscDevice = DxgkLookupDeviceByHandle(pEscape->hDevice, NULL);
 
-    if (DxgkpIsVirtGpuCommandEscape(pEscape,
+    /*
+     * The parser and the miniport work on one copy of the caller's data, so
+     * it can't change after it was checked.
+     */
+    UserData = pEscape->pPrivateDriverData;
+    DataSize = pEscape->PrivateDriverDataSize;
+    Status = DxgkCaptureFromCaller(&KernelData, UserData, DataSize, 1);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (DxgkpIsVirtGpuCommandEscape(KernelData,
+                                    DataSize,
                                     &CommandBuffer,
                                     &CommandBytes,
                                     &ResourceHandles,
@@ -2080,57 +2161,65 @@ DxgkEscape(
         {
             DXGKRNL_WARN("DxgkEscape: command packet without valid device 0x%X\n",
                          pEscape->hDevice);
-            return STATUS_INVALID_HANDLE;
+            Status = STATUS_INVALID_HANDLE;
+            goto Cleanup;
         }
 
-        return DxgkpSubmitVirtGpuCommandEscape(Adapter,
-                                               EscDevice,
-                                               CommandBuffer,
-                                               CommandBytes,
-                                               ResourceHandles,
-                                               ResourceHandleCount);
+        Status = DxgkpSubmitVirtGpuCommandEscape(Adapter,
+                                                 EscDevice,
+                                                 CommandBuffer,
+                                                 CommandBytes,
+                                                 ResourceHandles,
+                                                 ResourceHandleCount);
+        goto Cleanup;
     }
 
     /* Only driver-private escapes go to the miniport */
     if (pEscape->Type != D3DKMT_ESCAPE_DRIVERPRIVATE)
-        return STATUS_NOT_SUPPORTED;
+    {
+        Status = STATUS_NOT_SUPPORTED;
+        goto Cleanup;
+    }
 
     if (DXGK_CB_FULL(Adapter, DxgkDdiEscape) == NULL)
     {
         DXGKRNL_WARN("DxgkEscape: miniport has no DxgkDdiEscape\n");
-        return STATUS_NOT_SUPPORTED;
+        Status = STATUS_NOT_SUPPORTED;
+        goto Cleanup;
     }
 
     /* The device and the context are optional: an escape may be for the adapter */
     if (pEscape->hDevice != 0 && EscDevice == NULL)
-        return STATUS_INVALID_HANDLE;
+    {
+        Status = STATUS_INVALID_HANDLE;
+        goto Cleanup;
+    }
     if (pEscape->hContext != 0)
     {
         EscContext = DxgkLookupContextByHandle(pEscape->hContext, NULL, NULL);
         if (EscContext == NULL)
-            return STATUS_INVALID_HANDLE;
+        {
+            Status = STATUS_INVALID_HANDLE;
+            goto Cleanup;
+        }
     }
 
-    if (pEscape->PrivateDriverDataSize > DXGKP_MAX_PRIVATE_DRIVER_DATA_SIZE)
-        return STATUS_INVALID_PARAMETER;
+    if (DataSize > DXGKP_MAX_PRIVATE_DRIVER_DATA_SIZE)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Cleanup;
+    }
 
-    /* The miniport works on a kernel copy of the caller's data */
-    UserData = pEscape->pPrivateDriverData;
-    DataSize = pEscape->PrivateDriverDataSize;
-    KernelData = ExAllocatePoolWithTag(PagedPool, DataSize, TAG_DXGK_ADAPTER);
-    if (KernelData == NULL)
-        return STATUS_NO_MEMORY;
-
+    /* The answer goes to the same buffer: check that before the call */
     _SEH2_TRY
     {
         if (ExGetPreviousMode() != KernelMode)
             ProbeForWrite(UserData, DataSize, 1);
-        RtlCopyMemory(KernelData, UserData, DataSize);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        ExFreePoolWithTag(KernelData, TAG_DXGK_ADAPTER);
-        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+        Status = _SEH2_GetExceptionCode();
+        _SEH2_YIELD(goto Cleanup);
     }
     _SEH2_END;
 
@@ -2150,18 +2239,12 @@ DxgkEscape(
     Status = DXGK_CB_FULL(Adapter, DxgkDdiEscape)(Adapter->MiniportDeviceContext,
                                                   &EscapeArgs);
 
-    _SEH2_TRY
-    {
-        RtlCopyMemory(UserData, KernelData, DataSize);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        if (NT_SUCCESS(Status))
-            Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
+    CopyStatus = DxgkCopyToCaller(UserData, KernelData, DataSize, 1);
+    if (NT_SUCCESS(Status) && !NT_SUCCESS(CopyStatus))
+        Status = CopyStatus;
 
-    ExFreePoolWithTag(KernelData, TAG_DXGK_ADAPTER);
+Cleanup:
+    DxgkFreeCapture(KernelData);
     return Status;
 }
 
@@ -2450,12 +2533,27 @@ DxgkPollDisplayChildren(
 }
 
 static NTSTATUS
+DxgkpReturnResidencyStatus(
+    _In_ D3DKMT_ALLOCATIONRESIDENCYSTATUS *ResidencyStatus,
+    _In_ UINT AllocationCount)
+{
+    CONST D3DKMT_ALLOCATIONRESIDENCYSTATUS Resident =
+        D3DKMT_ALLOCATIONRESIDENCYSTATUS_RESIDENTINSHAREDMEMORY;
+    NTSTATUS Status = STATUS_SUCCESS;
+    UINT i;
+
+    for (i = 0; i < AllocationCount && NT_SUCCESS(Status); ++i)
+        Status = DxgkCopyToCaller(&ResidencyStatus[i], &Resident, 1, sizeof(Resident));
+
+    return Status;
+}
+
+static NTSTATUS
 NTAPI
 DxgkQueryAllocationResidency(
     _In_ CONST D3DKMT_QUERYALLOCATIONRESIDENCY *pData)
 {
     PDXGKRNL_ADAPTER Adapter;
-    UINT i;
     NTSTATUS Status;
 
     if (pData == NULL)
@@ -2479,19 +2577,7 @@ DxgkQueryAllocationResidency(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    _SEH2_TRY
-    {
-        for (i = 0; i < pData->AllocationCount; ++i)
-            pData->pResidencyStatus[i] =
-                D3DKMT_ALLOCATIONRESIDENCYSTATUS_RESIDENTINSHAREDMEMORY;
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
-
-    return Status;
+    return DxgkpReturnResidencyStatus(pData->pResidencyStatus, pData->AllocationCount);
 }
 
 static NTSTATUS
@@ -3075,20 +3161,12 @@ DxgkSignalSynchronizationObjectFromCpu(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    /* ObjectHandleArray / FenceValueArray point at user memory; capture safely. */
-    Status = STATUS_SUCCESS;
-    _SEH2_TRY
-    {
-        RtlCopyMemory(Handles, pData->ObjectHandleArray,
-                      sizeof(D3DKMT_HANDLE) * pData->ObjectCount);
-        RtlCopyMemory(Fences, pData->FenceValueArray,
-                      sizeof(UINT64) * pData->ObjectCount);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
+    Status = DxgkCopyFromCaller(Handles, pData->ObjectHandleArray,
+                                pData->ObjectCount, sizeof(Handles[0]));
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = DxgkCopyFromCaller(Fences, pData->FenceValueArray,
+                                pData->ObjectCount, sizeof(Fences[0]));
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -3129,19 +3207,12 @@ DxgkWaitForSynchronizationObjectFromCpu(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Status = STATUS_SUCCESS;
-    _SEH2_TRY
-    {
-        RtlCopyMemory(Handles, pData->ObjectHandleArray,
-                      sizeof(D3DKMT_HANDLE) * pData->ObjectCount);
-        RtlCopyMemory(Fences, pData->FenceValueArray,
-                      sizeof(UINT64) * pData->ObjectCount);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
+    Status = DxgkCopyFromCaller(Handles, pData->ObjectHandleArray,
+                                pData->ObjectCount, sizeof(Handles[0]));
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = DxgkCopyFromCaller(Fences, pData->FenceValueArray,
+                                pData->ObjectCount, sizeof(Fences[0]));
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -3537,6 +3608,7 @@ DxgkpDispatchBufferedIoctl(
             D3DKMT_UNLOCK *pUnlock;
             PDXGKRNL_ADAPTER UnlockAdapter;
             PDXGKRNL_DEVICE  UnlockDevice;
+            D3DKMT_HANDLE *Handles;
             BOOLEAN UserMappingCaller;
             UINT ui;
 
@@ -3559,13 +3631,20 @@ DxgkpDispatchBufferedIoctl(
                 return STATUS_INVALID_PARAMETER;
             }
 
+            Status = DxgkCaptureFromCaller((PVOID *)&Handles,
+                                           pUnlock->phAllocations,
+                                           pUnlock->NumAllocations,
+                                           sizeof(*Handles));
+            if (!NT_SUCCESS(Status))
+                return Status;
+
             for (ui = 0; ui < pUnlock->NumAllocations; ui++)
             {
                 PDXGKVMM_ALLOCATION UnlockAlloc;
                 D3DKMT_HANDLE UnlockHandle;
                 BOOLEAN Locked;
 
-                UnlockHandle = pUnlock->phAllocations[ui];
+                UnlockHandle = Handles[ui];
                 UnlockAlloc = DxgkVidMmHandleToAllocation(
                                   (HANDLE)(ULONG_PTR)UnlockHandle);
                 DXGKRNL_VERBOSE("D3DKMTUnlock:[%u/%u] alloc=0x%X obj=%p bridge=%u\n",
@@ -3575,7 +3654,10 @@ DxgkpDispatchBufferedIoctl(
                                 UnlockAlloc,
                                 UserMappingCaller);
                 if (UnlockAlloc == NULL || UnlockAlloc->Adapter != UnlockAdapter)
-                    return STATUS_INVALID_HANDLE;
+                {
+                    Status = STATUS_INVALID_HANDLE;
+                    break;
+                }
 
                 if (UserMappingCaller)
                 {
@@ -3586,22 +3668,30 @@ DxgkpDispatchBufferedIoctl(
                               UnlockAlloc->UserModeLockCount != 0);
                     ExReleaseFastMutex(&UnlockAlloc->UserModeLock);
                     if (!Locked)
-                        return STATUS_INVALID_PARAMETER;
+                    {
+                        Status = STATUS_INVALID_PARAMETER;
+                        break;
+                    }
 
                     DxgkVidMmUnmapAllocationUser(UnlockAlloc);
                 }
                 else
                 {
                     if (UnlockAlloc->CpuAddress == NULL)
-                        return STATUS_INVALID_PARAMETER;
+                    {
+                        Status = STATUS_INVALID_PARAMETER;
+                        break;
+                    }
 
                     DxgkVidMmUnmapAllocationCpu(UnlockAlloc);
                 }
             }
 
+            DxgkFreeCapture(Handles);
+
             DXGKRNL_VERBOSE("D3DKMTUnlock: device=0x%X count=%u\n",
                             pUnlock->hDevice, pUnlock->NumAllocations);
-            return STATUS_SUCCESS;
+            return Status;
         }
 
         case IOCTL_D3DKMT_GETSHAREDPRIMARYHANDLE:
@@ -3981,7 +4071,6 @@ DxgkpDispatchBufferedIoctl(
         {
             D3DKMT_QUERYALLOCATIONRESIDENCY *pResidency;
             PDXGKRNL_ADAPTER Adapter;
-            UINT i;
 
             if (IoControlCode == IOCTL_D3DKMT_SETALLOCATIONPRIORITY)
             {
@@ -4030,24 +4119,8 @@ DxgkpDispatchBufferedIoctl(
             if (!NT_SUCCESS(Status))
                 return Status;
 
-            _SEH2_TRY
-            {
-                for (i = 0; i < pResidency->AllocationCount; i++)
-                {
-                    pResidency->pResidencyStatus[i] =
-                        D3DKMT_ALLOCATIONRESIDENCYSTATUS_RESIDENTINSHAREDMEMORY;
-                }
-            }
-            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-            {
-                Status = _SEH2_GetExceptionCode();
-            }
-            _SEH2_END;
-
-            if (!NT_SUCCESS(Status))
-                return Status;
-
-            return STATUS_SUCCESS;
+            return DxgkpReturnResidencyStatus(pResidency->pResidencyStatus,
+                                              pResidency->AllocationCount);
         }
 
         case IOCTL_D3DKMT_CHECKSHAREDRESOURCEACCESS:

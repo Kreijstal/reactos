@@ -164,6 +164,7 @@ typedef struct _DXGKVMM_RESOURCE DXGKVMM_RESOURCE, *PDXGKVMM_RESOURCE;
  * Pool tags
  * ====================================================================== */
 #define TAG_DXGK_MINIPORT   'MxgD'   /* DXGM - per-miniport context      */
+#define TAG_DXGK_CAPTURE    'UxgD'   /* DxgU - copies of caller data        */
 #define TAG_DXGK_ADAPTER    'AxgD'   /* DXGA - per-adapter context        */
 #define TAG_DXGK_DEVICE     'VxgD'   /* DXGV - per-device context         */
 #define TAG_DXGK_CONTEXT    'CxgD'   /* DXGC - per-context                */
@@ -1973,6 +1974,44 @@ DxgkDispatchClose(
 PDXGKRNL_ADAPTER
 DxgkLookupAdapterByHandle(
     _In_ D3DKMT_HANDLE Handle);
+
+/*
+ * Access to the memory that the pointers inside a D3DKMT structure refer to.
+ *
+ * win32k captures the structure itself and forwards the pointers in it as the
+ * caller passed them, so for a call from user mode they have to be user
+ * addresses.  The probes ask for no alignment: 32-bit callers only align
+ * 64-bit values to 4 bytes.
+ */
+
+/* Largest block of caller data that is copied for one pointer. */
+#define DXGK_MAX_CAPTURE_SIZE (16 * 1024 * 1024)
+
+NTSTATUS
+DxgkCopyFromCaller(
+    _Out_writes_bytes_(Count * ElementSize) PVOID Destination,
+    _In_ CONST VOID *Source,
+    _In_ SIZE_T Count,
+    _In_ SIZE_T ElementSize);
+
+NTSTATUS
+DxgkCopyToCaller(
+    _In_ PVOID Destination,
+    _In_reads_bytes_(Count * ElementSize) CONST VOID *Source,
+    _In_ SIZE_T Count,
+    _In_ SIZE_T ElementSize);
+
+/* Copies the caller's data to paged pool.  *Buffer is NULL without data. */
+NTSTATUS
+DxgkCaptureFromCaller(
+    _Outptr_result_maybenull_ PVOID *Buffer,
+    _In_opt_ CONST VOID *Source,
+    _In_ SIZE_T Count,
+    _In_ SIZE_T ElementSize);
+
+VOID
+DxgkFreeCapture(
+    _In_opt_ PVOID Buffer);
 
 PDXGKRNL_DEVICE
 DxgkLookupDeviceByHandle(
