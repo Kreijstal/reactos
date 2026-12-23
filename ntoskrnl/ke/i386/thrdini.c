@@ -427,6 +427,17 @@ KiSwapContextExit(IN PKTHREAD OldThread,
     /* Load data from switch frame */
     Pcr->NtTib.ExceptionList = SwitchFrame->ExceptionList;
 
+#ifdef CONFIG_SMP
+    /* This processor no longer uses the old thread's stack, and its context is
+     * saved: another processor may switch to it now */
+    KeMemoryBarrierWithoutFence();
+#if (NTDDI_VERSION < NTDDI_WIN7)
+    OldThread->SwapBusy = FALSE;
+#else
+    *(volatile UCHAR *)&OldThread->Running = FALSE;
+#endif
+#endif
+
     /* DPCs shouldn't be active */
     if (Pcr->PrcbData.DpcRoutineActive)
     {
@@ -486,17 +497,23 @@ KiSwapContextEntry(IN PKSWITCHFRAME SwitchFrame,
     OldThread = (PKTHREAD)(OldThreadAndApcFlag & ~3);
     NewThread = Pcr->PrcbData.CurrentThread;
 
+#ifdef CONFIG_SMP
+    /* The new thread can still be switched out on another processor: wait until
+     * its context is saved there. A thread that switches to itself has set the
+     * flag itself (see KiSetThreadSwapBusy). */
+    if (NewThread != OldThread)
+    {
+#if (NTDDI_VERSION < NTDDI_WIN7)
+        while (NewThread->SwapBusy)
+#else
+        while (*(volatile UCHAR *)&NewThread->Running)
+#endif
+            YieldProcessor();
+    }
+#endif
+
     /* Get the old thread and set its kernel stack */
     OldThread->KernelStack = SwitchFrame;
-
-    /* Set swapbusy to false for the new thread. Win7+ dropped the dedicated
-       SwapBusy byte, so ReactOS reuses Running as the swap-busy handshake flag
-       the context-switch spin waits on (see KiSetThreadSwapBusy). */
-#if (NTDDI_VERSION < NTDDI_WIN7)
-    NewThread->SwapBusy = FALSE;
-#else
-    NewThread->Running = FALSE;
-#endif
 
     /* ISRs can change FPU state, so disable interrupts while checking */
     _disable();
