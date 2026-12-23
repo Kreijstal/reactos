@@ -30,8 +30,8 @@
  *   - the firmware's transmit reports (C2H CCX) for frames that ask.
  */
 
-#ifndef _RTL8821CU_SIM_H_
-#define _RTL8821CU_SIM_H_
+#ifndef _RTW88_SIM_H_
+#define _RTW88_SIM_H_
 
 #include <stdint.h>
 #include <stddef.h>
@@ -65,7 +65,7 @@ typedef struct sim_ap
     unsigned int echo_replies;
 } sim_ap;
 
-typedef struct rtl8821cu_sim
+typedef struct rtw88_sim
 {
     uint8_t reg[SIM_REG_SIZE];
     uint8_t efuse[SIM_EFUSE_PHYS];
@@ -122,33 +122,33 @@ typedef struct rtl8821cu_sim
     uint64_t now_us;                /* advanced by the caller */
 
     int verbose;
-} rtl8821cu_sim;
+} rtw88_sim;
 
 /* Build the chip: Mac is what the efuse holds, Rfe the RFE option byte,
  * Cut the silicon cut (0 = A, 1 = B, ...). */
-void sim_init(rtl8821cu_sim *s, const uint8_t mac[6], uint8_t rfe, uint8_t cut);
+void sim_init(rtw88_sim *s, const uint8_t mac[6], uint8_t rfe, uint8_t cut);
 
 /* Put an access point on the air. */
-void sim_ap_init(rtl8821cu_sim *s, unsigned int channel, const uint8_t bssid[6],
+void sim_ap_init(rtw88_sim *s, unsigned int channel, const uint8_t bssid[6],
                  const char *ssid);
 
 /* The vendor request (bRequest 0x05): returns 0 on success. */
-int sim_reg_read(rtl8821cu_sim *s, uint32_t addr, void *buf, unsigned int len);
-int sim_reg_write(rtl8821cu_sim *s, uint32_t addr, const void *buf, unsigned int len);
+int sim_reg_read(rtw88_sim *s, uint32_t addr, void *buf, unsigned int len);
+int sim_reg_write(rtw88_sim *s, uint32_t addr, const void *buf, unsigned int len);
 
 /* One bulk-out transfer on out-pipe index pipe. */
-int sim_bulk_out(rtl8821cu_sim *s, unsigned int pipe, const uint8_t *buf,
+int sim_bulk_out(rtw88_sim *s, unsigned int pipe, const uint8_t *buf,
                  unsigned int len);
 
 /* Let simulated time pass: the AP beacons. */
-void sim_advance(rtl8821cu_sim *s, uint64_t us);
+void sim_advance(rtw88_sim *s, uint64_t us);
 
 /* Fill a bulk-in transfer of at most maxlen bytes; returns its length
  * (0 = nothing pending). */
-unsigned int sim_bulk_in(rtl8821cu_sim *s, uint8_t *buf, unsigned int maxlen);
+unsigned int sim_bulk_in(rtw88_sim *s, uint8_t *buf, unsigned int maxlen);
 
 /* The channel the RF is tuned to (RF 0x18 bits 7:0), and its band bits. */
-unsigned int sim_rf_channel(const rtl8821cu_sim *s);
+unsigned int sim_rf_channel(const rtw88_sim *s);
 
 /* Physical efuse encoder (exposed for the test). */
 int sim_efuse_encode(const uint8_t *logical, unsigned int log_size,
