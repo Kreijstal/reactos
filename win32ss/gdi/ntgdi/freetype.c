@@ -6902,7 +6902,6 @@ IntGetTextDisposition(
     _In_opt_ const INT *Dx,
     _Inout_ PFONT_CACHE_ENTRY Cache,
     _In_ UINT fuOptions,
-    _In_ BOOL bNoTransform,
     _Inout_ PFONTLINK_CHAIN pChain)
 {
     LONGLONG X64 = 0, Y64 = 0;
@@ -6932,6 +6931,7 @@ IntGetTextDisposition(
         if (use_kerning && previous && glyph_index && NULL == Dx)
         {
             FT_Get_Kerning(face, previous, glyph_index, 0, &delta);
+            FT_Vector_Transform(&delta, &Cache->Hashed.matTransform);
             X64 += delta.x;
             Y64 -= delta.y;
         }
@@ -6944,8 +6944,7 @@ IntGetTextDisposition(
         else
         {
             IntGetDxVector(Dx, i, cch, fuOptions, &vec);
-            if (!bNoTransform)
-                FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
+            FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
             X64 += vec.x;
             Y64 -= vec.y;
         }
@@ -7181,7 +7180,6 @@ IntExtTextOutW(
     BOOL use_kerning, bResult;
     FONT_CACHE_ENTRY Cache;
     FT_Matrix mat;
-    BOOL bNoTransform;
     DWORD ch0;
     const DWORD del = 0x7f, nbsp = 0xa0; // DEL is ASCII DELETE and nbsp is a non-breaking space
     FONTLINK_CHAIN Chain;
@@ -7332,10 +7330,6 @@ IntExtTextOutW(
     FT_Matrix_Multiply(&mat, &Cache.Hashed.matTransform);
     FT_Set_Transform(face, &Cache.Hashed.matTransform, NULL);
 
-    /* Is there no transformation? */
-    bNoTransform = ((mat.xy == 0) && (mat.yx == 0) &&
-                    (mat.xx == (1 << 16)) && (mat.yy == (1 << 16)));
-
     /* Calculate the ascent point and the descent point */
     vecAscent64.x = 0;
     vecAscent64.y = (FontGDI->tmAscent << 6);
@@ -7368,7 +7362,7 @@ IntExtTextOutW(
     if ((fuOptions & ETO_OPAQUE) || (pdcattr->flTextAlign & (TA_CENTER | TA_RIGHT)))
     {
         if (!IntGetTextDisposition(&DeltaX64, &DeltaY64, String, Count, Dx, &Cache,
-                                   fuOptions, bNoTransform, &Chain))
+                                   fuOptions, &Chain))
         {
             IntUnLockFreeType();
             bResult = FALSE;
@@ -7451,6 +7445,7 @@ IntExtTextOutW(
         if (use_kerning && previous && glyph_index && NULL == Dx)
         {
             FT_Get_Kerning(face, previous, glyph_index, 0, &delta);
+            FT_Vector_Transform(&delta, &Cache.Hashed.matTransform);
             X64 += delta.x;
             Y64 -= delta.y;
         }
@@ -7568,8 +7563,7 @@ IntExtTextOutW(
         else
         {
             IntGetDxVector(Dx, i, cch, fuOptions, &vec);
-            if (!bNoTransform)
-                FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
+            FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
             X64 += vec.x;
             Y64 -= vec.y;
         }

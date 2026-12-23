@@ -550,6 +550,62 @@ static void Test_SmallRotated(void)
     }
 }
 
+/* The distances follow the direction of the text */
+static void Test_RotatedDx(void)
+{
+    static const INT s_Dx[] = { 100, 60 }, s_DxDy[] = { 100, 30, 60, 0 };
+    HFONT hFont = MakeFont(30, DEFAULT_QUALITY, 900, FALSE);
+    HGDIOBJ hFontOld = SelectObject(s_hdc, hFont);
+    POINT pt;
+
+    SetTextAlign(s_hdc, TA_UPDATECP);
+    Clear();
+    MoveToEx(s_hdc, 200, 300, NULL);
+    ok(ExtTextOutW(s_hdc, 0, 0, 0, NULL, L"AB", 2, s_Dx), "ExtTextOutW failed\n");
+    GetCurrentPositionEx(s_hdc, &pt);
+    ok(abs(pt.x - 200) <= 1 && abs(pt.y - 140) <= 1, "Position is %ld,%ld, expected 200,140\n", pt.x, pt.y);
+
+    MoveToEx(s_hdc, 200, 300, NULL);
+    ok(ExtTextOutW(s_hdc, 0, 0, ETO_PDY, NULL, L"AB", 2, s_DxDy), "ExtTextOutW failed\n");
+    GetCurrentPositionEx(s_hdc, &pt);
+    ok(abs(pt.x - 170) <= 1 && abs(pt.y - 140) <= 1, "Position is %ld,%ld, expected 170,140\n", pt.x, pt.y);
+
+    SetTextAlign(s_hdc, 0);
+    SelectObject(s_hdc, hFontOld);
+    DeleteObject(hFont);
+}
+
+/* The distance for the kerning follows the direction of the text too */
+static void Test_RotatedKerning(void)
+{
+    static const PCWSTR s_Pairs[] = { L"AV", L"To", L"AT", L"VA", L"LT", L"Yo", L"P.", L"WA", L"Ta" };
+    HFONT hFont;
+    HGDIOBJ hFontOld;
+    SIZE size;
+    POINT pt;
+    UINT i, f;
+
+    for (f = 0; f < 3; ++f)
+    {
+        hFont = CreateFontA(-100, 0, 900, 900, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, OUT_TT_ONLY_PRECIS, 0, 0, 0,
+                            f == 0 ? "Tahoma" : f == 1 ? "Arial" : "Times New Roman");
+        hFontOld = SelectObject(s_hdc, hFont);
+        SetTextAlign(s_hdc, TA_UPDATECP);
+        for (i = 0; i < _countof(s_Pairs); ++i)
+        {
+            GetTextExtentPoint32W(s_hdc, s_Pairs[i], 2, &size);
+            MoveToEx(s_hdc, 200, 300, NULL);
+            ok(TextOutW(s_hdc, 0, 0, s_Pairs[i], 2), "TextOutW failed\n");
+            GetCurrentPositionEx(s_hdc, &pt);
+            ok(abs(pt.x - 200) <= 1 && abs(pt.y - (300 - size.cx)) <= 1,
+               "Font %u, %S: Position is %ld,%ld, expected 200,%ld\n", f, s_Pairs[i], pt.x, pt.y, 300 - size.cx);
+        }
+        SetTextAlign(s_hdc, 0);
+        SelectObject(s_hdc, hFontOld);
+        DeleteObject(hFont);
+    }
+}
+
 START_TEST(ExtTextOut)
 {
     BITMAPINFO bmi;
@@ -581,6 +637,8 @@ START_TEST(ExtTextOut)
         Test_Surrogates();
     Test_KerningWithDx();
     Test_SmallRotated();
+    Test_RotatedKerning();
+    Test_RotatedDx();
     Test_UpdateCP_Position();
         Test_UpdateCP_AfterSpace();
         Test_UpdateCP_Rotated();
