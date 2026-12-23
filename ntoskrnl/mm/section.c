@@ -6830,6 +6830,31 @@ MmCheckDirtySegment(
 }
 
 /*
+ * @implemented
+ *
+ * Keeps the page writer off the pages of a data section. They hold metadata a
+ * file system changes through BCBs, and only the cache manager knows when a
+ * change is complete.
+ */
+BOOLEAN
+NTAPI
+MmDisableModifiedWriteOfSection(
+    _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer)
+{
+    PMM_SECTION_SEGMENT Segment = MiGrabDataSection(SectionObjectPointer);
+
+    if (!Segment)
+        return FALSE;
+
+    MmLockSectionSegment(Segment);
+    *Segment->Flags |= MM_DATAFILE_SEGMENT_NO_MODIFIED_WRITE;
+    MmUnlockSectionSegment(Segment);
+    MmDereferenceSegment(Segment);
+
+    return TRUE;
+}
+
+/*
  * Regression-test support for the MmPageoutSysView kmtest (ntos_mm). Pages out
  * exactly the data segment's page at Offset - the working-set-trimmer producer
  * path (MmPageOutPhysicalAddress -> WriteSegment -> MmCheckDirtySegment with

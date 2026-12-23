@@ -3151,17 +3151,6 @@ MmMapViewOfArm3Section(
 }
 
 /*
- * @unimplemented
- */
-BOOLEAN
-NTAPI
-MmDisableModifiedWriteOfSection(IN PSECTION_OBJECT_POINTERS SectionObjectPointer)
-{
-   UNIMPLEMENTED;
-   return FALSE;
-}
-
-/*
  * @implemented
  *
  * The real implementation lives in ntoskrnl/mm/section.c next to the

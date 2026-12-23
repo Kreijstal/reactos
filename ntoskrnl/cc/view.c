@@ -559,9 +559,15 @@ CcRosFlushDirtyPages (
          * write between the two writes the old entry (in the first FAT only,
          * if the change lands between the two copies' I/O) and then forgets
          * the sector: lost FAT links. Pinners of the view wait for the write.
+         *
+         * This holds for every caller, not only for the lazy writer: the
+         * memory balancer trims the cache at any time, and the flush at
+         * shutdown runs while other threads still do. What stays dirty here is
+         * written by a later scan, or by the file system's own flush
+         * (CcFlushCache, which waits for the pinners) at shutdown.
          */
         WriteBehindGate = FALSE;
-        if (CalledFromLazy && SharedCacheMap->PinAccess)
+        if (SharedCacheMap->PinAccess)
         {
             KIRQL BcbIrql;
 
@@ -1799,6 +1805,18 @@ CcRosInitializeFileCache (
         {
             CcRosReleaseFileCache(FileObject);
             return Status;
+        }
+
+        /*
+         * A stream file (no FsContext2) holds file system metadata, which is
+         * changed through BCBs. Mm knows nothing of those, so as on Windows
+         * its page writer must leave the pages alone, unless the file system
+         * asks for the opposite: only the cache manager writes them.
+         */
+        if (FileObject->FsContext2 == NULL &&
+            !FlagOn(((PFSRTL_COMMON_FCB_HEADER)FileObject->FsContext)->Flags2, FSRTL_FLAG2_DO_MODIFIED_WRITE))
+        {
+            MmDisableModifiedWriteOfSection(FileObject->SectionObjectPointer);
         }
 
         OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);

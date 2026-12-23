@@ -303,11 +303,17 @@ WriteSegment:
     Segment = MmGetSectionAssociation(Page, &SegmentOffset);
     if (Segment)
     {
-        BOOLEAN Released;
+        BOOLEAN Released = FALSE;
 
         MmLockSectionSegment(Segment);
 
-        Released = MmCheckDirtySegment(Segment, &SegmentOffset, FALSE, TRUE, NULL);
+        /* A dirty page of a metadata stream is for the cache manager to write:
+         * a file system thread may be in the middle of changing it */
+        if (!FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT_NO_MODIFIED_WRITE) ||
+            !IS_DIRTY_SSE(MmGetPageEntrySectionSegment(Segment, &SegmentOffset)))
+        {
+            Released = MmCheckDirtySegment(Segment, &SegmentOffset, FALSE, TRUE, NULL);
+        }
 
         MmUnlockSectionSegment(Segment);
         MmDereferenceSegment(Segment);
