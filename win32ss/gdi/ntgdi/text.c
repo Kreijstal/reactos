@@ -283,6 +283,7 @@ NtGdiGetTextCharsetInfo(
     if (!lpSig) pfsSafe = NULL;
 
     Ret = HIWORD(ftGdiGetTextCharsetInfo( Dc, pfsSafe, dwFlags));
+    DC_UnlockDc(Dc);
 
     if (lpSig)
     {
@@ -308,7 +309,6 @@ NtGdiGetTextCharsetInfo(
             return DEFAULT_CHARSET;
         }
     }
-    DC_UnlockDc(Dc);
     return Ret;
 }
 
