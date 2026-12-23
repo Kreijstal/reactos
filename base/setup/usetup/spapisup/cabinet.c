@@ -1091,6 +1091,25 @@ CabinetExtractFile(
                                         FILE_SYNCHRONOUS_IO_ALERT,
                                         NULL, 0);
 
+                if (NtStatus == STATUS_ACCESS_DENIED)
+                {
+                    /* A read-only file cannot be overwritten: make it a normal one and retry */
+                    NtStatus = SetupSetFileAttributes(DestName, FILE_ATTRIBUTE_NORMAL);
+                    if (NT_SUCCESS(NtStatus))
+                    {
+                        NtStatus = NtCreateFile(&DestFile,
+                                                GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+                                                &ObjectAttributes,
+                                                &IoStatusBlock,
+                                                NULL,
+                                                FILE_ATTRIBUTE_NORMAL,
+                                                0,
+                                                FILE_OVERWRITE,
+                                                FILE_SYNCHRONOUS_IO_ALERT,
+                                                NULL, 0);
+                    }
+                }
+
                 if (!NT_SUCCESS(NtStatus))
                 {
                     DPRINT1("NtCreateFile() failed (%S) (%x)\n", DestName, NtStatus);
