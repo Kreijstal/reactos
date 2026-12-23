@@ -126,6 +126,114 @@ TestConfigSpecific(
     }
 }
 
+static
+BOOL
+IsStarted(
+    _In_ DEVINST DevInst)
+{
+    ULONG Status, Problem;
+
+    return CM_Get_DevNode_Status(&Status, &Problem, DevInst, 0) == CR_SUCCESS && (Status & DN_STARTED);
+}
+
+/* Every restart has to give back what the previous start took: the bandwidth
+ * of a USB 2 bus is enough for about 50 interrupt endpoints of a keyboard */
+#define RESTARTS 60
+
+/* Keyboards and mice are always in use, and can be restarted nevertheless */
+static
+void
+TestRestartInput(void)
+{
+    static const GUID GUID_DEVCLASS_HID = {
+        0x745a17a0, 0x74d3, 0x11d0, { 0xb6, 0xfe, 0x00, 0xa0, 0xc9, 0x0f, 0x57, 0xda }
+    };
+    HDEVINFO DevInfo;
+    SP_DEVINFO_DATA Device = { sizeof(Device) };
+    SP_PROPCHANGE_PARAMS Params;
+    WCHAR Id[MAX_DEVICE_ID_LEN], Path[MAX_PATH + MAX_DEVICE_ID_LEN];
+    DEVINST Child;
+    DWORD i, Round, Wait, Count = 0, Flags, Size;
+    HKEY Key;
+    BOOL Ret;
+
+    DevInfo = SetupDiGetClassDevsW(&GUID_DEVCLASS_HID, L"USB", NULL, DIGCF_PRESENT);
+    ok(DevInfo != INVALID_HANDLE_VALUE, "SetupDiGetClassDevsW failed: %lu\n", GetLastError());
+    if (DevInfo == INVALID_HANDLE_VALUE)
+        return;
+
+    for (i = 0; SetupDiEnumDeviceInfo(DevInfo, i, &Device); i++)
+    {
+        if (!SetupDiGetDeviceInstanceIdW(DevInfo, &Device, Id, _countof(Id), NULL) ||
+            !IsStarted(Device.DevInst) ||
+            CM_Get_Child(&Child, Device.DevInst, 0) != CR_SUCCESS ||
+            !IsStarted(Child))
+        {
+            continue;
+        }
+
+        Count++;
+        ZeroMemory(&Params, sizeof(Params));
+        Params.ClassInstallHeader.cbSize = sizeof(Params.ClassInstallHeader);
+        Params.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+        Params.StateChange = DICS_PROPCHANGE;
+        Params.Scope = DICS_FLAG_CONFIGSPECIFIC;
+        ok(SetupDiSetClassInstallParamsW(DevInfo, &Device, &Params.ClassInstallHeader, sizeof(Params)),
+           "%ls: SetupDiSetClassInstallParamsW failed: %lu\n", Id, GetLastError());
+        ok(SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, DevInfo, &Device),
+           "%ls: cannot restart it, error %lu\n", Id, GetLastError());
+        ok(!(GetFlags(DevInfo, &Device) & (DI_NEEDREBOOT | DI_NEEDRESTART)),
+           "%ls: the restart needs a reboot\n", Id);
+
+        for (Wait = 0; Wait < 50; Wait++)
+        {
+            if (IsStarted(Device.DevInst) &&
+                CM_Get_Child(&Child, Device.DevInst, 0) == CR_SUCCESS && IsStarted(Child))
+            {
+                break;
+            }
+            Sleep(100);
+        }
+        ok(Wait < 50, "%ls: the device or its collection is not running\n", Id);
+
+        for (Round = 1; Count == 1 && Round < RESTARTS; Round++)
+        {
+            if (!SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, DevInfo, &Device) ||
+                !IsStarted(Device.DevInst))
+            {
+                break;
+            }
+        }
+        ok(Count != 1 || Round == RESTARTS, "%ls: restart %lu failed\n", Id, Round);
+
+        /* The user would be left without input */
+        Params.StateChange = DICS_DISABLE;
+        ok(SetupDiSetClassInstallParamsW(DevInfo, &Device, &Params.ClassInstallHeader, sizeof(Params)),
+           "%ls: SetupDiSetClassInstallParamsW failed: %lu\n", Id, GetLastError());
+        SetLastError(0xdeadbeef);
+        Ret = SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, DevInfo, &Device);
+        ok(!Ret && GetLastError() == ERROR_NOT_DISABLEABLE,
+           "%ls: got %d, error 0x%lx\n", Id, Ret, GetLastError());
+        ok(IsStarted(Device.DevInst), "%ls: the device is not running\n", Id);
+
+        StringCbPrintfW(Path, sizeof(Path),
+                        L"SYSTEM\\CurrentControlSet\\Hardware Profiles\\Current\\System\\CurrentControlSet\\Enum\\%s", Id);
+        Flags = 0;
+        Size = sizeof(Flags);
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_READ, &Key) == ERROR_SUCCESS)
+        {
+            RegQueryValueExW(Key, L"CSConfigFlags", NULL, NULL, (PBYTE)&Flags, &Size);
+            RegCloseKey(Key);
+        }
+        ok(!(Flags & CSCONFIGFLAG_DISABLED), "%ls: disabled with the next boot\n", Id);
+    }
+
+    if (Count == 0)
+        skip("No USB keyboard or mouse\n");
+
+    SetupDiDestroyDeviceInfoList(DevInfo);
+}
+
 START_TEST(SetupDiSetClassInstallParams)
 {
     HDEVINFO DevInfo;
@@ -149,4 +257,6 @@ START_TEST(SetupDiSetClassInstallParams)
     }
 
     SetupDiDestroyDeviceInfoList(DevInfo);
+
+    TestRestartInput();
 }

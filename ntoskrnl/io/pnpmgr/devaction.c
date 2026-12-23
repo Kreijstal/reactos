@@ -2393,12 +2393,6 @@ IopPrepareDeviceForRemoval(IN PDEVICE_OBJECT DeviceObject, BOOLEAN Force)
     PDEVICE_RELATIONS DeviceRelations;
     NTSTATUS Status;
 
-    if ((DeviceNode->UserFlags & DNUF_NOT_DISABLEABLE) && !Force)
-    {
-        DPRINT1("Removal not allowed for %wZ\n", &DeviceNode->InstancePath);
-        return STATUS_UNSUCCESSFUL;
-    }
-
     if (!Force && IopQueryRemoveDevice(DeviceObject) != STATUS_SUCCESS)
     {
         DPRINT1("Removal vetoed by failing the query remove request\n");
@@ -2542,6 +2536,46 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
 }
 
 /**
+ * @brief      Tells whether a device can be disabled. PNP_DEVICE_NOT_DISABLEABLE
+ *             of a device counts for all its ancestors, which would take it away.
+ */
+BOOLEAN
+PiIsDevNodeDisableable(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PDEVICE_NODE Node = DeviceNode;
+    BOOLEAN Disableable = TRUE;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+
+    for (;;)
+    {
+        if (Node->State != DeviceNodeRemoved && (Node->UserFlags & DNUF_NOT_DISABLEABLE))
+        {
+            Disableable = FALSE;
+            break;
+        }
+
+        if (Node->Child)
+        {
+            Node = Node->Child;
+            continue;
+        }
+
+        while (Node != DeviceNode && !Node->Sibling)
+            Node = Node->Parent;
+        if (Node == DeviceNode)
+            break;
+        Node = Node->Sibling;
+    }
+
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+
+    return Disableable;
+}
+
+/**
  * @brief      Removes a started device on behalf of user mode (CM_Query_And_Remove_SubTree,
  *             CM_Disable_DevNode)
  *
@@ -2550,8 +2584,8 @@ IopRemoveDevice(PDEVICE_NODE DeviceNode)
  * with CM_PROB_DISABLED, which keeps the PnP manager from starting it again until
  * user mode clears the problem (CM_Enable_DevNode).
  *
- * @return     STATUS_SUCCESS, STATUS_FILES_OPEN for open handles, STATUS_CANNOT_DELETE for a
- *             device that is not disableable, STATUS_PLUGPLAY_QUERY_VETOED for a driver veto
+ * @return     STATUS_SUCCESS, STATUS_FILES_OPEN for open handles, STATUS_CANNOT_DELETE for
+ *             disabling a device that is not disableable, STATUS_PLUGPLAY_QUERY_VETOED for a driver veto
  */
 static
 NTSTATUS
@@ -2577,7 +2611,7 @@ PiQueryRemoveDevice(
         DeviceNode->Child == NULL &&
         DeviceObject->AttachedDevice == NULL)
     {
-        if (DeviceNode->UserFlags & DNUF_NOT_DISABLEABLE)
+        if (Disable && !PiIsDevNodeDisableable(DeviceNode))
             return STATUS_CANNOT_DELETE;
         if (PiDeviceStackHasOpenHandles(DeviceObject))
             return STATUS_FILES_OPEN;
@@ -2593,7 +2627,8 @@ PiQueryRemoveDevice(
         return STATUS_PLUGPLAY_QUERY_VETOED;
     }
 
-    if (DeviceNode->UserFlags & DNUF_NOT_DISABLEABLE)
+    /* It can be removed (restarted, uninstalled, ejected) nevertheless */
+    if (Disable && !PiIsDevNodeDisableable(DeviceNode))
         return STATUS_CANNOT_DELETE;
 
     if (PiDeviceStackHasOpenHandles(DeviceObject))

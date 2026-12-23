@@ -107,6 +107,7 @@ GetErrorCodeFromCrCode(const IN CONFIGRET cr)
     case CR_INVALID_POINTER:      return ERROR_INVALID_PARAMETER;
     case CR_INVALID_PROPERTY:     return ERROR_INVALID_PARAMETER;
     case CR_NO_SUCH_DEVNODE:      return ERROR_FILE_NOT_FOUND;
+    case CR_NOT_DISABLEABLE:      return ERROR_NOT_DISABLEABLE;
     case CR_NO_SUCH_REGISTRY_KEY: return ERROR_FILE_NOT_FOUND;
     case CR_NO_SUCH_VALUE:        return ERROR_FILE_NOT_FOUND;
     case CR_OUT_OF_MEMORY:        return ERROR_NOT_ENOUGH_MEMORY;
@@ -5449,14 +5450,26 @@ ResetDevice(
 static BOOL
 StopDevice(
         IN HDEVINFO DeviceInfoSet,
-        IN PSP_DEVINFO_DATA DeviceInfoData)
+        IN PSP_DEVINFO_DATA DeviceInfoData,
+        IN BOOL Disable)
 {
 #ifndef __WINESRC__
     struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
     struct DeviceInfo *deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    WCHAR VetoName[MAX_DEVICE_ID_LEN];
+    PNP_VETO_TYPE VetoType;
     CONFIGRET cr;
 
-    cr = CM_Disable_DevNode_Ex(deviceInfo->dnDevInst, 0, set->hMachine);
+    if (Disable)
+    {
+        cr = CM_Disable_DevNode_Ex(deviceInfo->dnDevInst, 0, set->hMachine);
+    }
+    else
+    {
+        /* Works for devices that can not be disabled, too */
+        cr = CM_Query_And_Remove_SubTree_ExW(deviceInfo->dnDevInst, &VetoType, VetoName,
+                                             MAX_DEVICE_ID_LEN, CM_REMOVE_NO_RESTART, set->hMachine);
+    }
     if (cr == CR_REMOVE_VETOED)
     {
         /* The device is in use: the change takes effect with the next boot */
@@ -5494,7 +5507,7 @@ RestartDevice(
         if ((Status & DN_HAS_PROBLEM) && Problem == CM_PROB_DISABLED)
             return TRUE;
 
-        if ((Status & DN_STARTED) && !StopDevice(DeviceInfoSet, DeviceInfoData))
+        if ((Status & DN_STARTED) && !StopDevice(DeviceInfoSet, DeviceInfoData, FALSE))
             return FALSE;
     }
 #endif
@@ -5515,7 +5528,7 @@ SetupDiChangeState(
     PSP_PROPCHANGE_PARAMS PropChange;
     HKEY hRootKey = INVALID_HANDLE_VALUE, hKey = INVALID_HANDLE_VALUE;
     LPCWSTR RegistryValueName;
-    DWORD dwConfigFlags, dwLength, dwRegType;
+    DWORD dwConfigFlags, dwOldConfigFlags, dwLength, dwRegType;
     LONG rc;
     BOOL ret = FALSE;
 
@@ -5577,6 +5590,7 @@ SetupDiChangeState(
                 SetLastError(ERROR_GEN_FAILURE);
                 goto cleanup;
             }
+            dwOldConfigFlags = dwConfigFlags;
             if (PropChange->StateChange == DICS_ENABLE)
                 dwConfigFlags &= ~(PropChange->Scope == DICS_FLAG_GLOBAL ? CONFIGFLAG_DISABLED : CSCONFIGFLAG_DISABLED);
             else
@@ -5601,7 +5615,16 @@ SetupDiChangeState(
                 if (PropChange->StateChange == DICS_ENABLE)
                     ret = ResetDevice(DeviceInfoSet, DeviceInfoData);
                 else
-                    ret = StopDevice(DeviceInfoSet, DeviceInfoData);
+                {
+                    ret = StopDevice(DeviceInfoSet, DeviceInfoData, TRUE);
+                    if (!ret && GetLastError() == ERROR_NOT_DISABLEABLE)
+                    {
+                        /* Nor with the next boot */
+                        RegSetValueExW(hKey, RegistryValueName, 0, REG_DWORD,
+                                       (LPBYTE)&dwOldConfigFlags, sizeof(DWORD));
+                        SetLastError(ERROR_NOT_DISABLEABLE);
+                    }
+                }
             }
             else
                 ret = TRUE;

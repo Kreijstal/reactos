@@ -353,7 +353,7 @@ DisableDeviceInstance(
         if (pVetoType != NULL)
             *pVetoType = QueryRemoveData.VetoType;
 
-        ret = CR_REMOVE_VETOED;
+        ret = (QueryRemoveData.VetoType == PNP_VetoNonDisableable) ? CR_NOT_DISABLEABLE : CR_REMOVE_VETOED;
     }
     else if (!NT_SUCCESS(Status))
     {

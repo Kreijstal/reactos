@@ -1618,6 +1618,10 @@ VOID
 PiNotifyDeviceObjectClosed(
     _In_ PDEVICE_OBJECT BaseDevice);
 
+BOOLEAN
+PiIsDevNodeDisableable(
+    _In_ PDEVICE_NODE DeviceNode);
+
 NTSTATUS
 PiPerformSyncDeviceAction(
     _In_ PDEVICE_OBJECT DeviceObject,
