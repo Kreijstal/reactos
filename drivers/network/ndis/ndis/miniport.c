@@ -2591,6 +2591,35 @@ NdisICreateClose(
   return STATUS_SUCCESS;
 }
 
+static
+VOID
+MiniHalt(
+    PLOGICAL_ADAPTER Adapter)
+/*
+ * FUNCTION: Halts an initialized NDIS 5 miniport. Afterwards nothing calls
+ *           it any more.
+ */
+{
+    PAGED_CODE();
+
+    /* MiniportHalt is not serialized with the check for hang: let one that
+     * runs already finish */
+    KeCancelTimer(&Adapter->NdisMiniportBlock.WakeUpDpcTimer.Timer);
+    KeFlushQueuedDpcs();
+
+    /* Set this here so MiniportISR will be forced to run for interrupts generated in MiniportHalt */
+    Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
+    Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceStopped;
+
+    (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler)(
+        Adapter->NdisMiniportBlock.MiniportAdapterContext);
+
+    /* A timer DPC that already ran when the miniport cancelled the timer
+     * still releases the miniport: let it finish */
+    KeFlushQueuedDpcs();
+    ASSERT(!Adapter->NdisMiniportBlock.TimerQueue);
+}
+
 NTSTATUS
 NTAPI
 NdisIPnPStartDevice(
@@ -2845,8 +2874,8 @@ NdisIPnPStartDevice(
   if (SelectedMediumIndex >= MEDIA_ARRAY_SIZE)
     {
       NDIS_DbgPrint(MIN_TRACE, ("MiniportInitialize() selected a bad index\n"));
-      ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
-      return NDIS_STATUS_UNSUPPORTED_MEDIA;
+      NdisStatus = NDIS_STATUS_UNSUPPORTED_MEDIA;
+      goto Halt;
     }
 
   Adapter->NdisMiniportBlock.MediaType = MediaArray[SelectedMediumIndex];
@@ -2865,9 +2894,8 @@ NdisIPnPStartDevice(
 
             if (NdisStatus != NDIS_STATUS_SUCCESS)
             {
-               ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
                NDIS_DbgPrint(MIN_TRACE, ("MiniQueryInformation failed (%x)\n", NdisStatus));
-               return NdisStatus;
+               goto Halt;
             }
 
             Success = EthCreateFilter(MaxMulticastAddresses,
@@ -2884,14 +2912,14 @@ NdisIPnPStartDevice(
         /* FIXME: Support other types of media */
         NDIS_DbgPrint(MIN_TRACE, ("error: unsupported media\n"));
         ASSERT(FALSE);
-	ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
-        return STATUS_UNSUCCESSFUL;
+        NdisStatus = NDIS_STATUS_FAILURE;
+        goto Halt;
     }
 
   if (NdisStatus != NDIS_STATUS_SUCCESS)
     {
       NDIS_DbgPrint(MIN_TRACE, ("couldn't create filter (%x)\n", NdisStatus));
-      return NdisStatus;
+      goto Halt;
     }
 
   /* Check for a hang every two seconds if it wasn't set in MiniportInitialize */
@@ -2923,6 +2951,13 @@ NdisIPnPStartDevice(
   }
 
   return STATUS_SUCCESS;
+
+Halt:
+  /* The miniport is initialized: its interrupt and timers may be live, and
+   * the PnP manager removes the device next */
+  ExInterlockedRemoveEntryList(&Adapter->ListEntry, &AdapterListLock);
+  MiniHalt(Adapter);
+  return NdisStatus;
 }
 
 NTSTATUS
@@ -2951,14 +2986,7 @@ NdisIPnPStopDevice(
   /* Remove adapter from global adapter list */
   ExInterlockedRemoveEntryList(&Adapter->ListEntry, &AdapterListLock);
 
-  KeCancelTimer(&Adapter->NdisMiniportBlock.WakeUpDpcTimer.Timer);
-
-  /* Set this here so MiniportISR will be forced to run for interrupts generated in MiniportHalt */
-  Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
-  Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceStopped;
-
-  (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler)(
-      Adapter->NdisMiniportBlock.MiniportAdapterContext);
+  MiniHalt(Adapter);
 
   IoSetDeviceInterfaceState(&Adapter->NdisMiniportBlock.SymbolicLinkName, FALSE);
 
@@ -3104,19 +3132,8 @@ NdisIPnPRemoveDevice(
          */
         Ndis6UnbindProtocolsFromAdapter(Adapter);
 
-        KeCancelTimer(&Adapter->NdisMiniportBlock.WakeUpDpcTimer.Timer);
-
-        Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
-        Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceStopped;
-
         /* Halt the miniport before its bus driver sees the removal */
-        Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler(
-            Adapter->NdisMiniportBlock.MiniportAdapterContext);
-
-        /* A timer DPC that already ran when the miniport cancelled the timer
-         * still releases the miniport: let it finish */
-        KeFlushQueuedDpcs();
-        ASSERT(!Adapter->NdisMiniportBlock.TimerQueue);
+        MiniHalt(Adapter);
     }
 
     Irp->IoStatus.Status = STATUS_SUCCESS;

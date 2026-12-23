@@ -14,6 +14,14 @@
  */
 #define NDIS5LOOP_DOS_NAME  L"\\\\.\\KmtNdis5Loop"
 
+/*
+ * Values of the service key. FailOid: the miniport fails the queries of this
+ * OID, so that its start fails after MiniportInitialize. Halts: the miniport
+ * counts its MiniportHalt calls.
+ */
+#define NDIS5LOOP_FAIL_OID  L"FailOid"
+#define NDIS5LOOP_HALTS     L"Halts"
+
 /* Out: NDIS5LOOP_RESULTS */
 #define IOCTL_NDIS5LOOP_TIMERS \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x900, METHOD_BUFFERED, FILE_READ_ACCESS)
