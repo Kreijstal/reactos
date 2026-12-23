@@ -7,7 +7,7 @@
 
 #include <kmt_test.h>
 #include <ks.h>
-#include "Ks.h"
+#include "KsTest.h"
 
 typedef struct _LOCK_CONTEXT
 {

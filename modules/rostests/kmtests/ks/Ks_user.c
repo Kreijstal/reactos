@@ -6,7 +6,7 @@
  */
 
 #include <kmt_test.h>
-#include "Ks.h"
+#include "KsTest.h"
 
 START_TEST(KsDeviceHeader)
 {
