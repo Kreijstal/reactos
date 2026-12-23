@@ -825,6 +825,7 @@ static void submit_render_slot(struct reactos_stream *stream, struct render_slot
         memcpy(slot->data + first * stream->frame_size, stream->ring, (frames - first) * stream->frame_size);
     stream->ring_read = (stream->ring_read + frames) % stream->buffer_frames;
     stream->queued -= frames;
+    stream->padding = stream->queued;
 
     ZeroMemory(&slot->info, sizeof(slot->info));
     slot->info.Header.Size = sizeof(slot->info);
@@ -842,7 +843,6 @@ static void submit_render_slot(struct reactos_stream *stream, struct render_slot
         GetLastError() != ERROR_IO_PENDING)
     {
         WARN("WriteFile(WDMAUD) failed for render stream, error %lu.\n", GetLastError());
-        stream->padding = stream->queued;
         return;
     }
 
@@ -899,7 +899,6 @@ static void reactos_render_timer_loop(struct reactos_stream *stream)
             stream->inflight -= slot->frames;
             stream->position += slot->frames;
         }
-        stream->padding = stream->queued;
         if (stream->started && stream->event)
             SetEvent(stream->event);
         LeaveCriticalSection(&stream->lock);
