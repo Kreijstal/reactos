@@ -55,7 +55,11 @@ typedef struct _FONT_CACHE_HASHED
 typedef struct _FONT_CACHE_ENTRY
 {
     LIST_ENTRY ListEntry;
-    FT_BitmapGlyph BitmapGlyph;
+    FT_BitmapGlyph BitmapGlyph; /* NULL if the glyph was only measured, or is too large */
+    SIZE_T cjBitmap;            /* Size of the pixels of BitmapGlyph */
+    FT_Vector Advance;          /* 26.6 fixed point */
+    RECTL rclLarge;             /* Pixel box (Y up) of a glyph that is too large for a bitmap */
+    BOOL bLarge;
     DWORD dwHash;
     FONT_CACHE_HASHED Hashed;
 } FONT_CACHE_ENTRY, *PFONT_CACHE_ENTRY;

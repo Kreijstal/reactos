@@ -236,8 +236,22 @@ do { \
 
 #define MAX_FONT_CACHE 256
 
+/* Limit of the pixels of all the cached glyphs */
+#define MAX_FONT_CACHE_BYTES (4 * 1024 * 1024)
+
+/* A glyph with a larger bitmap than this is not cached, only its visible part is rendered */
+#define MAX_GLYPH_BITMAP_BYTES (512 * 512)
+
+/* FreeType can not render larger bitmaps, nor hold a larger advance in a FT_Glyph */
+#define MAX_GLYPH_PIXELS 0x7FFF
+
+/* The visible part of a large glyph is rendered in tiles of this size */
+#define LARGE_GLYPH_TILE_CX 2048
+#define LARGE_GLYPH_TILE_CY 256
+
 static RTL_STATIC_LIST_HEAD(g_FontCacheListHead);
 static UINT g_FontCacheNumEntries;
+static SIZE_T g_FontCacheBytes;
 
 static PWCHAR g_ElfScripts[32] =   /* These are in the order of the fsCsb[0] bits */
 {
@@ -463,7 +477,10 @@ RemoveCachedEntry(PFONT_CACHE_ENTRY Entry)
 {
     ASSERT_FREETYPE_LOCK_HELD();
 
-    FT_Done_Glyph((FT_Glyph)Entry->BitmapGlyph);
+    if (Entry->BitmapGlyph)
+        FT_Done_Glyph((FT_Glyph)Entry->BitmapGlyph);
+    ASSERT(g_FontCacheBytes >= Entry->cjBitmap);
+    g_FontCacheBytes -= Entry->cjBitmap;
     RemoveEntryList(&Entry->ListEntry);
     ExFreePoolWithTag(Entry, TAG_FONT);
     g_FontCacheNumEntries--;
@@ -967,6 +984,7 @@ InitFontSupport(VOID)
     ULONG ulError;
 
     g_FontCacheNumEntries = 0;
+    g_FontCacheBytes = 0;
 
     g_FreeTypeLock = ExAllocatePoolWithTag(NonPagedPool, sizeof(FAST_MUTEX), TAG_INTERNAL_SYNC);
     if (g_FreeTypeLock == NULL)
@@ -3899,7 +3917,7 @@ IntGetHash(IN LPCVOID pv, IN DWORD cdw)
     return dwHash;
 }
 
-static FT_BitmapGlyph
+static PFONT_CACHE_ENTRY
 IntFindGlyphCache(IN const FONT_CACHE_ENTRY *pCache)
 {
     PLIST_ENTRY CurrentEntry;
@@ -3933,44 +3951,90 @@ IntFindGlyphCache(IN const FONT_CACHE_ENTRY *pCache)
 
     RemoveEntryList(CurrentEntry);
     InsertHeadList(&g_FontCacheListHead, CurrentEntry);
-    return FontEntry->BitmapGlyph;
+    return FontEntry;
 }
 
-static FT_BitmapGlyph
-IntGetBitmapGlyphWithCache(
-    IN OUT PFONT_CACHE_ENTRY Cache,
-    IN FT_GlyphSlot GlyphSlot)
+/* Drop the oldest entries while the cache is over its limits. The first entry always stays. */
+static VOID
+IntTrimGlyphCache(VOID)
+{
+    ASSERT_FREETYPE_LOCK_HELD();
+
+    while (g_FontCacheListHead.Flink != g_FontCacheListHead.Blink &&
+           (g_FontCacheNumEntries > MAX_FONT_CACHE || g_FontCacheBytes > MAX_FONT_CACHE_BYTES))
+    {
+        RemoveCachedEntry(CONTAINING_RECORD(g_FontCacheListHead.Blink, FONT_CACHE_ENTRY, ListEntry));
+    }
+}
+
+/*
+ * Check whether the bitmap of the glyph would be too large to keep, and get
+ * the box of its pixels then.
+ */
+static BOOL
+IntIsLargeGlyph(
+    _In_ FT_GlyphSlot GlyphSlot,
+    _In_ FT_Render_Mode RenderMode,
+    _Out_ PRECTL prclBox)
+{
+    FT_BBox cbox;
+    LONGLONG cx, cy;
+
+    if (GlyphSlot->format != FT_GLYPH_FORMAT_OUTLINE)
+        return FALSE;
+
+    FT_Outline_Get_CBox(&GlyphSlot->outline, &cbox);
+    prclBox->left = cbox.xMin >> 6;
+    prclBox->right = (LONG)(((LONGLONG)cbox.xMax + 63) >> 6);
+    prclBox->bottom = cbox.yMin >> 6;
+    prclBox->top = (LONG)(((LONGLONG)cbox.yMax + 63) >> 6);
+
+    if (GlyphSlot->advance.x >= (MAX_GLYPH_PIXELS << 6) ||
+        GlyphSlot->advance.x <= -(MAX_GLYPH_PIXELS << 6) ||
+        GlyphSlot->advance.y >= (MAX_GLYPH_PIXELS << 6) ||
+        GlyphSlot->advance.y <= -(MAX_GLYPH_PIXELS << 6) ||
+        prclBox->left <= -MAX_GLYPH_PIXELS || prclBox->right >= MAX_GLYPH_PIXELS ||
+        prclBox->bottom <= -MAX_GLYPH_PIXELS || prclBox->top >= MAX_GLYPH_PIXELS)
+    {
+        return TRUE;
+    }
+
+    cx = prclBox->right - prclBox->left;
+    cy = prclBox->top - prclBox->bottom;
+    if (RenderMode == FT_RENDER_MODE_LCD)
+        cx *= 3;
+
+    return (cx > MAX_GLYPH_PIXELS || cx * cy > MAX_GLYPH_BITMAP_BYTES);
+}
+
+/* Render the loaded glyph and keep the bitmap in the cache entry */
+static BOOL
+IntRenderCachedGlyph(
+    _Inout_ PFONT_CACHE_ENTRY Entry,
+    _In_ FT_GlyphSlot GlyphSlot)
 {
     FT_Glyph GlyphCopy;
     INT error;
-    PFONT_CACHE_ENTRY NewEntry;
     FT_Bitmap AlignedBitmap;
     FT_BitmapGlyph BitmapGlyph;
 
     ASSERT_FREETYPE_LOCK_HELD();
+    ASSERT(Entry->BitmapGlyph == NULL);
 
     error = FT_Get_Glyph(GlyphSlot, &GlyphCopy);
     if (error)
     {
         DPRINT1("Failure caching glyph.\n");
-        return NULL;
+        return FALSE;
     };
 
-    error = FT_Glyph_To_Bitmap(&GlyphCopy, Cache->Hashed.Aspect.RenderMode, 0, 1);
+    error = FT_Glyph_To_Bitmap(&GlyphCopy, Entry->Hashed.Aspect.RenderMode, 0, 1);
     if (error)
     {
         FT_Done_Glyph(GlyphCopy);
         DPRINT1("Failure rendering glyph.\n");
-        return NULL;
+        return FALSE;
     };
-
-    NewEntry = ExAllocatePoolWithTag(PagedPool, sizeof(FONT_CACHE_ENTRY), TAG_FONT);
-    if (!NewEntry)
-    {
-        DPRINT1("Alloc failure caching glyph.\n");
-        FT_Done_Glyph(GlyphCopy);
-        return NULL;
-    }
 
     BitmapGlyph = (FT_BitmapGlyph)GlyphCopy;
     FT_Bitmap_New(&AlignedBitmap);
@@ -3978,27 +4042,18 @@ IntGetBitmapGlyphWithCache(
                                        &AlignedBitmap, 4, TRUE))
     {
         DPRINT1("Conversion failed\n");
-        ExFreePoolWithTag(NewEntry, TAG_FONT);
         FT_Bitmap_Done(GlyphSlot->library, &AlignedBitmap);
         FT_Done_Glyph((FT_Glyph)BitmapGlyph);
-        return NULL;
+        return FALSE;
     }
 
     FT_Bitmap_Done(GlyphSlot->library, &BitmapGlyph->bitmap);
     BitmapGlyph->bitmap = AlignedBitmap;
 
-    NewEntry->BitmapGlyph = BitmapGlyph;
-    NewEntry->dwHash = Cache->dwHash;
-    NewEntry->Hashed = Cache->Hashed;
-
-    InsertHeadList(&g_FontCacheListHead, &NewEntry->ListEntry);
-    if (++g_FontCacheNumEntries > MAX_FONT_CACHE)
-    {
-        NewEntry = CONTAINING_RECORD(g_FontCacheListHead.Blink, FONT_CACHE_ENTRY, ListEntry);
-        RemoveCachedEntry(NewEntry);
-    }
-
-    return BitmapGlyph;
+    Entry->BitmapGlyph = BitmapGlyph;
+    Entry->cjBitmap = (SIZE_T)AlignedBitmap.rows * abs(AlignedBitmap.pitch);
+    g_FontCacheBytes += Entry->cjBitmap;
+    return TRUE;
 }
 
 
@@ -4876,6 +4931,8 @@ ftGdiGetGlyphOutline(
         width = gm.gmBlackBoxX;
         height = gm.gmBlackBoxY;
         pitch = ((width + 31) >> 5) << 2;
+        if ((ULONGLONG)pitch * height >= GDI_ERROR)
+            return GDI_ERROR; /* The size does not fit */
         needed = pitch * height;
 
         if (!pvBuf || !cjBuf) break;
@@ -4938,6 +4995,8 @@ ftGdiGetGlyphOutline(
         width = gm.gmBlackBoxX;
         height = gm.gmBlackBoxY;
         pitch = (width + 3) / 4 * 4;
+        if ((ULONGLONG)pitch * height >= GDI_ERROR)
+            return GDI_ERROR; /* The size does not fit */
         needed = pitch * height;
 
         if (!pvBuf || !cjBuf) break;
@@ -5080,26 +5139,20 @@ ftGdiGetGlyphOutline(
     return needed;
 }
 
-static FT_BitmapGlyph
-IntGetRealGlyph(
-    IN OUT PFONT_CACHE_ENTRY Cache)
+/* Load a glyph at the current size and transformation of its face, without rendering it */
+static FT_GlyphSlot
+IntLoadGlyph(
+    _In_ const FONT_CACHE_ENTRY *Cache)
 {
     INT error;
     FT_GlyphSlot glyph;
-    FT_BitmapGlyph realglyph;
 
     ASSERT_FREETYPE_LOCK_HELD();
-
-    Cache->dwHash = IntGetHash(&Cache->Hashed, sizeof(Cache->Hashed) / sizeof(DWORD));
-
-    realglyph = IntFindGlyphCache(Cache);
-    if (realglyph)
-        return realglyph;
 
     error = FT_Load_Glyph(Cache->Hashed.Face, Cache->Hashed.GlyphIndex, FT_LOAD_DEFAULT);
     if (error)
     {
-        DPRINT1("WARNING: Failed to load and render glyph! [index: %d]\n", Cache->Hashed.GlyphIndex);
+        DPRINT1("WARNING: Failed to load glyph! [index: %d]\n", Cache->Hashed.GlyphIndex);
         return NULL;
     }
 
@@ -5111,12 +5164,65 @@ IntGetRealGlyph(
     if (Cache->Hashed.Aspect.Emu.Italic)
         FT_GlyphSlot_Oblique(glyph); /* Emulate Italic */
 
-    realglyph = IntGetBitmapGlyphWithCache(Cache, glyph);
+    return glyph;
+}
 
-    if (!realglyph)
-        DPRINT1("Failed to render glyph! [index: %d]\n", Cache->Hashed.GlyphIndex);
+/*
+ * Get the cache entry of a glyph. Measuring text takes only the advance; the
+ * glyph is rendered when it is going to be drawn (bDraw). The entry is valid
+ * until the next call, or until the FreeType lock is released.
+ */
+static PFONT_CACHE_ENTRY
+IntGetRealGlyph(
+    _Inout_ PFONT_CACHE_ENTRY Cache,
+    _In_ BOOL bDraw)
+{
+    FT_GlyphSlot glyph;
+    PFONT_CACHE_ENTRY Entry;
 
-    return realglyph;
+    ASSERT_FREETYPE_LOCK_HELD();
+
+    Cache->dwHash = IntGetHash(&Cache->Hashed, sizeof(Cache->Hashed) / sizeof(DWORD));
+
+    Entry = IntFindGlyphCache(Cache);
+    if (Entry && (!bDraw || Entry->BitmapGlyph || Entry->bLarge))
+        return Entry;
+
+    glyph = IntLoadGlyph(Cache);
+    if (!glyph)
+        return NULL;
+
+    if (!Entry)
+    {
+        Entry = ExAllocatePoolWithTag(PagedPool, sizeof(FONT_CACHE_ENTRY), TAG_FONT);
+        if (!Entry)
+        {
+            DPRINT1("Alloc failure caching glyph.\n");
+            return NULL;
+        }
+
+        Entry->BitmapGlyph = NULL;
+        Entry->cjBitmap = 0;
+        Entry->Advance = glyph->advance;
+        Entry->bLarge = FALSE;
+        Entry->dwHash = Cache->dwHash;
+        Entry->Hashed = Cache->Hashed;
+        InsertHeadList(&g_FontCacheListHead, &Entry->ListEntry);
+        g_FontCacheNumEntries++;
+    }
+
+    if (bDraw)
+    {
+        Entry->bLarge = IntIsLargeGlyph(glyph, Entry->Hashed.Aspect.RenderMode, &Entry->rclLarge);
+        if (!Entry->bLarge && !IntRenderCachedGlyph(Entry, glyph))
+        {
+            DPRINT1("Failed to render glyph! [index: %d]\n", Cache->Hashed.GlyphIndex);
+            Entry = NULL;
+        }
+    }
+
+    IntTrimGlyphCache();
+    return Entry;
 }
 
 BOOL
@@ -5133,7 +5239,7 @@ TextIntGetTextExtentPoint(
     _In_ FLONG fl)
 {
     PFONTGDI FontGDI;
-    FT_BitmapGlyph realglyph;
+    PFONT_CACHE_ENTRY realglyph;
     INT glyph_index, i, previous, nTenthsOfDegrees;
     ULONGLONG TotalWidth64 = 0;
     LOGFONTW *plf;
@@ -5199,7 +5305,7 @@ TextIntGetTextExtentPoint(
                                                (fl & GTEF_INDICES));
         Cache.Hashed.GlyphIndex = glyph_index;
 
-        realglyph = IntGetRealGlyph(&Cache);
+        realglyph = IntGetRealGlyph(&Cache, FALSE);
         if (!realglyph)
             break;
 
@@ -5211,7 +5317,7 @@ TextIntGetTextExtentPoint(
             TotalWidth64 += delta.x;
         }
 
-        TotalWidth64 += realglyph->root.advance.x >> 10;
+        TotalWidth64 += realglyph->Advance.x;
 
         if (((TotalWidth64 + 32) >> 6) <= MaxExtent && NULL != Fit)
         {
@@ -6749,7 +6855,7 @@ IntGetTextDisposition(
 {
     LONGLONG X64 = 0, Y64 = 0;
     INT i, glyph_index;
-    FT_BitmapGlyph realglyph;
+    PFONT_CACHE_ENTRY realglyph;
     FT_Face face = Cache->Hashed.Face;
     BOOL use_kerning = FT_HAS_KERNING(face);
     ULONG previous = 0;
@@ -6776,7 +6882,7 @@ IntGetTextDisposition(
                                                (fuOptions & ETO_GLYPH_INDEX));
         Cache->Hashed.GlyphIndex = glyph_index;
 
-        realglyph = IntGetRealGlyph(Cache);
+        realglyph = IntGetRealGlyph(Cache, FALSE);
         if (!realglyph)
             return FALSE;
 
@@ -6790,8 +6896,8 @@ IntGetTextDisposition(
 
         if (NULL == Dx)
         {
-            X64 += realglyph->root.advance.x >> 10;
-            Y64 -= realglyph->root.advance.y >> 10;
+            X64 += realglyph->Advance.x;
+            Y64 -= realglyph->Advance.y;
         }
         else if (fuOptions & ETO_PDY)
         {
@@ -6820,6 +6926,139 @@ IntGetTextDisposition(
     return TRUE;
 }
 
+/*
+ * Draw a glyph that is too large for a bitmap. Windows fills the outline of
+ * such a glyph; here only the part of the outline that is visible on the
+ * target is rendered, in tiles, so the memory needed does not depend on the
+ * size of the glyph. It is always anti-aliased in gray, unless the font is
+ * monochrome.
+ */
+static BOOL
+IntDrawLargeGlyph(
+    _In_ PDC dc,
+    _In_ SURFOBJ *psoDest,
+    _In_ XLATEOBJ *pxloRGB2Dst,
+    _In_ XLATEOBJ *pxloDst2RGB,
+    _In_ const FONT_CACHE_ENTRY *Cache,
+    _In_ const RECTL *prclBox,
+    _In_ const RECTL *prclDest,
+    _In_opt_ const RECTL *prclClip)
+{
+    RECTL rclVisible, rclSurface, rclTile;
+    SIZEL sizTile;
+    FT_GlyphSlot glyph;
+    FT_Bitmap Bitmap, AlignedBitmap;
+    FT_Pos xOrigin = 0, yOrigin = 0, xTile, yTile;
+    HBITMAP hbmTile;
+    SURFOBJ *psoTile;
+    ULONG cjBits;
+    INT error;
+    BOOL bResult = FALSE;
+
+    ASSERT_FREETYPE_LOCK_HELD();
+
+    /* Find the visible part */
+    RECTL_vSetRect(&rclSurface, 0, 0, psoDest->sizlBitmap.cx, psoDest->sizlBitmap.cy);
+    if (!RECTL_bIntersectRect(&rclVisible, prclDest, &rclSurface) ||
+        !RECTL_bIntersectRect(&rclVisible, &rclVisible, &((CLIPOBJ *)&dc->co)->rclBounds) ||
+        (prclClip && !RECTL_bIntersectRect(&rclVisible, &rclVisible, prclClip)))
+    {
+        return TRUE;
+    }
+
+    glyph = IntLoadGlyph(Cache);
+    if (!glyph || glyph->format != FT_GLYPH_FORMAT_OUTLINE)
+        return FALSE;
+
+    RtlZeroMemory(&Bitmap, sizeof(Bitmap));
+    if (Cache->Hashed.Aspect.RenderMode == FT_RENDER_MODE_MONO)
+    {
+        Bitmap.pixel_mode = FT_PIXEL_MODE_MONO;
+        Bitmap.num_grays = 2;
+        Bitmap.pitch = LARGE_GLYPH_TILE_CX / 8;
+    }
+    else
+    {
+        Bitmap.pixel_mode = FT_PIXEL_MODE_GRAY;
+        Bitmap.num_grays = 256;
+        Bitmap.pitch = LARGE_GLYPH_TILE_CX;
+    }
+
+    cjBits = Bitmap.pitch * min(rclVisible.bottom - rclVisible.top, LARGE_GLYPH_TILE_CY);
+    Bitmap.buffer = ExAllocatePoolWithTag(PagedPool, cjBits, TAG_FONT);
+    if (!Bitmap.buffer)
+        return FALSE;
+
+    FT_Bitmap_New(&AlignedBitmap);
+
+    for (rclTile.top = rclVisible.top; rclTile.top < rclVisible.bottom; rclTile.top = rclTile.bottom)
+    {
+        rclTile.bottom = min(rclTile.top + LARGE_GLYPH_TILE_CY, rclVisible.bottom);
+
+        for (rclTile.left = rclVisible.left; rclTile.left < rclVisible.right; rclTile.left = rclTile.right)
+        {
+            rclTile.right = min(rclTile.left + LARGE_GLYPH_TILE_CX, rclVisible.right);
+            sizTile.cx = rclTile.right - rclTile.left;
+            sizTile.cy = rclTile.bottom - rclTile.top;
+
+            /* Move the bottom left corner of the tile to the origin of the outline */
+            xTile = (prclBox->left + (rclTile.left - prclDest->left)) * 64;
+            yTile = (prclBox->top - (rclTile.bottom - prclDest->top)) * 64;
+            FT_Outline_Translate(&glyph->outline, xOrigin - xTile, yOrigin - yTile);
+            xOrigin = xTile;
+            yOrigin = yTile;
+
+            Bitmap.width = sizTile.cx;
+            Bitmap.rows = sizTile.cy;
+            RtlZeroMemory(Bitmap.buffer, cjBits);
+
+            error = FT_Outline_Get_Bitmap(glyph->library, &glyph->outline, &Bitmap);
+            if (!error)
+                error = FT_Bitmap_Convert_ReactOS_Hack(glyph->library, &Bitmap, &AlignedBitmap, 4, TRUE);
+            if (error)
+            {
+                DPRINT1("Failure rendering a large glyph: %d\n", error);
+                goto Cleanup;
+            }
+
+            hbmTile = EngCreateBitmap(sizTile, AlignedBitmap.pitch, BMF_8BPP, BMF_TOPDOWN,
+                                      AlignedBitmap.buffer);
+            if (!hbmTile)
+                goto Cleanup;
+
+            psoTile = EngLockSurface((HSURF)hbmTile);
+            if (!psoTile)
+            {
+                EngDeleteSurface((HSURF)hbmTile);
+                goto Cleanup;
+            }
+
+            if (!IntEngMaskBlt(psoDest,
+                               psoTile,
+                               (CLIPOBJ *)&dc->co,
+                               pxloRGB2Dst,
+                               pxloDst2RGB,
+                               &rclTile,
+                               &g_PointZero,
+                               &dc->eboText.BrushObject,
+                               &g_PointZero))
+            {
+                DPRINT1("Failed to MaskBlt a tile of a large glyph!\n");
+            }
+
+            EngUnlockSurface(psoTile);
+            EngDeleteSurface((HSURF)hbmTile);
+        }
+    }
+
+    bResult = TRUE;
+
+Cleanup:
+    FT_Bitmap_Done(glyph->library, &AlignedBitmap);
+    ExFreePoolWithTag(Bitmap.buffer, TAG_FONT);
+    return bResult;
+}
+
 BOOL
 APIENTRY
 IntExtTextOutW(
@@ -6844,7 +7083,12 @@ IntExtTextOutW(
     SURFACE *psurf;
     INT glyph_index, i;
     FT_Face face;
+    PFONT_CACHE_ENTRY Entry;
     FT_BitmapGlyph realglyph;
+    FT_Vector Advance;
+    INT GlyphLeft, GlyphTop;
+    RECTL rclLarge;
+    BOOL bLarge;
     LONGLONG X64, Y64, RealXStart64, RealYStart64, DeltaX64, DeltaY64;
     ULONG previous;
     RECTL DestRect, MaskRect;
@@ -7109,12 +7353,16 @@ IntExtTextOutW(
                                                (fuOptions & ETO_GLYPH_INDEX));
         Cache.Hashed.GlyphIndex = glyph_index;
 
-        realglyph = IntGetRealGlyph(&Cache);
-        if (!realglyph)
+        Entry = IntGetRealGlyph(&Cache, TRUE);
+        if (!Entry)
         {
             bResult = FALSE;
             break;
         }
+
+        realglyph = Entry->BitmapGlyph;
+        Advance = Entry->Advance;
+        bLarge = Entry->bLarge;
 
         /* retrieve kerning distance and move pen position */
         if (use_kerning && previous && glyph_index && NULL == Dx)
@@ -7125,10 +7373,26 @@ IntExtTextOutW(
         }
 
         DPRINT("X64, Y64: %I64d, %I64d\n", X64, Y64);
-        DPRINT("Advance: %d, %d\n", realglyph->root.advance.x, realglyph->root.advance.y);
+        DPRINT("Advance: %d, %d\n", Advance.x, Advance.y);
 
-        glyphSize.cx = realglyph->bitmap.width;
-        glyphSize.cy = realglyph->bitmap.rows;
+        if (bLarge)
+        {
+            rclLarge = Entry->rclLarge;
+            glyphSize.cx = rclLarge.right - rclLarge.left;
+            glyphSize.cy = rclLarge.top - rclLarge.bottom;
+            GlyphLeft = rclLarge.left;
+            GlyphTop = rclLarge.top;
+        }
+        else
+        {
+            glyphSize.cx = realglyph->bitmap.width;
+            glyphSize.cy = realglyph->bitmap.rows;
+            GlyphLeft = realglyph->left;
+            GlyphTop = realglyph->top;
+        }
+
+        MaskRect.right = glyphSize.cx;
+        MaskRect.bottom = glyphSize.cy;
 
         /* Do chars > space & not DEL & not nbsp have a glyphSize.cx of zero? */
         if (ch0 > L' ' && ch0 != del && ch0 != nbsp && glyphSize.cx == 0)
@@ -7146,20 +7410,41 @@ IntExtTextOutW(
             /* Get the width of the space character */
             TextIntGetTextExtentPoint(dc, TextObj, L" ", 1, 0, NULL, NULL, &spaceWidth, 0);
             IntLockFreeType();
+            /* The cache entry may be gone, since the lock was released */
             glyphSize.cx = spaceWidth.cx;
-            realglyph->left = 0;
+            glyphSize.cy = 0;
+            GlyphLeft = 0;
         }
 
-        MaskRect.right = realglyph->bitmap.width;
-        MaskRect.bottom = realglyph->bitmap.rows;
-
-        DestRect.left   = ((X64 + 32) >> 6) + realglyph->left;
+        DestRect.left   = ((X64 + 32) >> 6) + GlyphLeft;
         DestRect.right  = DestRect.left + glyphSize.cx;
-        DestRect.top    = ((Y64 + 32) >> 6) - realglyph->top;
+        DestRect.top    = ((Y64 + 32) >> 6) - GlyphTop;
         DestRect.bottom = DestRect.top + glyphSize.cy;
 
         /* Check if the bitmap has any pixels */
-        if ((glyphSize.cx != 0) && (glyphSize.cy != 0))
+        if (bLarge)
+        {
+            if (!IntDrawLargeGlyph(dc,
+                                   psoDest,
+                                   &exloRGB2Dst.xlo,
+                                   &exloDst2RGB.xlo,
+                                   &Cache,
+                                   &rclLarge,
+                                   &DestRect,
+                                   (fuOptions & ETO_CLIPPED) ? lprc : NULL))
+            {
+                DPRINT1("Failed to draw a large glyph!\n");
+                bResult = FALSE;
+                break;
+            }
+
+            if (lprc && (fuOptions & ETO_CLIPPED) && DestRect.right >= lprc->right)
+            {
+                DestRect.right = lprc->right;
+                DoBreak = TRUE;
+            }
+        }
+        else if ((glyphSize.cx != 0) && (glyphSize.cy != 0))
         {
             /*
              * We should create the bitmap out of the loop at the biggest possible
@@ -7228,8 +7513,8 @@ IntExtTextOutW(
 
         if (NULL == Dx)
         {
-            X64 += realglyph->root.advance.x >> 10;
-            Y64 -= realglyph->root.advance.y >> 10;
+            X64 += Advance.x;
+            Y64 -= Advance.y;
         }
         else if (fuOptions & ETO_PDY)
         {
