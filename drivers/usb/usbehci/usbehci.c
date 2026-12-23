@@ -2763,6 +2763,35 @@ EHCI_AddPageToITD(IN PEHCI_HCD_ITD ITD,
     return *PageCount - 1;
 }
 
+/* Turns the interrupt after the last packet of a scheduled transfer on or off.
+ * Returns FALSE if the controller is too close to that packet: it writes the
+ * status to the same dword. */
+static
+BOOLEAN
+EHCI_SetIsoInterrupt(IN PEHCI_ENDPOINT EhciEndpoint,
+                     IN PEHCI_TRANSFER EhciTransfer,
+                     IN ULONG CurrentFrame,
+                     IN BOOLEAN Enable)
+{
+    PUSBPORT_ISO_BLOCK IsoBlock = EhciTransfer->IsoBlock;
+    PUSBPORT_ISO_PACKET Packet = &IsoBlock->Packets[IsoBlock->PacketCount - 1];
+    PEHCI_HCD_ITD ITD;
+    EHCI_TRANSACTION_CONTROL Transaction;
+
+    if ((LONG)(Packet->Frame - CurrentFrame) < EHCI_ISO_FRAME_MARGIN)
+        return FALSE;
+
+    ITD = &EhciEndpoint->FrameITD[Packet->Frame & EHCI_FRINDEX_INDEX_MASK];
+    ASSERT(ITD->EhciTransfer == EhciTransfer);
+
+    Transaction = ITD->HwTD.Transaction[Packet->Microframe];
+    Transaction.InterruptOnComplete = Enable;
+    *(volatile ULONG *)&ITD->HwTD.Transaction[Packet->Microframe].AsULONG =
+        Transaction.AsULONG;
+
+    return TRUE;
+}
+
 /* Takes the iTDs of a transfer out of the schedule and collects the results.
  * Returns the number of transferred bytes. */
 static
@@ -2837,7 +2866,9 @@ EHCI_SubmitIsoTransfer(IN PVOID ehciExtension,
     EHCI_TRANSACTION_CONTROL Transaction;
     PUSBPORT_ISO_PACKET Packet;
     PEHCI_HCD_ITD ITD = NULL;
+    PEHCI_TRANSFER PrevTransfer;
     ULONG FirstPacket;
+    ULONG InterruptPacket;
     ULONG CurrentFrame;
     ULONG PageCount = 0;
     ULONG Page;
@@ -2888,6 +2919,35 @@ EHCI_SubmitIsoTransfer(IN PVOID ehciExtension,
     EhciTransfer->EhciEndpoint = EhciEndpoint;
     EhciTransfer->IsoBlock = IsoBlock;
 
+    /* An interrupt at the end of a frame that wakes up an idle processor can
+     * make the controller late for the next frame: AMD Bolton (1022:7808) then
+     * skips its first microframe. So let a transfer that goes on where the
+     * previous one ends interrupt for that one, in the middle of a frame. */
+    InterruptPacket = IsoBlock->PacketCount;
+
+    if (!IsListEmpty(&EhciEndpoint->ListIsoTransfers))
+    {
+        PrevTransfer = CONTAINING_RECORD(EhciEndpoint->ListIsoTransfers.Blink,
+                                         EHCI_TRANSFER,
+                                         IsoLink);
+
+        if (IsoBlock->Packets[FirstPacket].Frame ==
+            PrevTransfer->IsoBlock->LastFrame + 1 &&
+            EHCI_SetIsoInterrupt(EhciEndpoint, PrevTransfer, CurrentFrame, FALSE))
+        {
+            InterruptPacket = FirstPacket;
+
+            while (InterruptPacket + 1 < IsoBlock->PacketCount &&
+                   IsoBlock->Packets[InterruptPacket + 1].Frame ==
+                   IsoBlock->Packets[FirstPacket].Frame &&
+                   IsoBlock->Packets[InterruptPacket + 1].Microframe <
+                   EHCI_MICROFRAMES / 2)
+            {
+                InterruptPacket++;
+            }
+        }
+    }
+
     InsertTailList(&EhciEndpoint->ListIsoTransfers, &EhciTransfer->IsoLink);
 
     for (ix = FirstPacket; ix < IsoBlock->PacketCount; ix++)
@@ -2914,7 +2974,8 @@ EHCI_SubmitIsoTransfer(IN PVOID ehciExtension,
         Transaction.PageSelect = Page;
         Transaction.xLength = Packet->Length;
         Transaction.Status = EHCI_ITD_STATUS_ACTIVE;
-        Transaction.InterruptOnComplete = (ix + 1 == IsoBlock->PacketCount);
+        Transaction.InterruptOnComplete = (ix == InterruptPacket ||
+                                           ix + 1 == IsoBlock->PacketCount);
 
         ITD->HwTD.Transaction[Packet->Microframe] = Transaction;
 
@@ -2939,6 +3000,17 @@ EHCI_AbortIsoTransfer(IN PEHCI_EXTENSION EhciExtension,
                       IN PEHCI_TRANSFER EhciTransfer)
 {
     DPRINT("EHCI_AbortIsoTransfer: EhciTransfer - %p\n", EhciTransfer);
+
+    /* This one may have the interrupt of the transfer before it */
+    if (EhciTransfer->IsoLink.Blink != &EhciEndpoint->ListIsoTransfers)
+    {
+        EHCI_SetIsoInterrupt(EhciEndpoint,
+                             CONTAINING_RECORD(EhciTransfer->IsoLink.Blink,
+                                               EHCI_TRANSFER,
+                                               IsoLink),
+                             EHCI_Get32BitFrameNumber(EhciExtension),
+                             TRUE);
+    }
 
     return EHCI_FinishIsoTransfer(EhciExtension, EhciEndpoint, EhciTransfer);
 }
