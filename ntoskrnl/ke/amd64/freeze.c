@@ -58,28 +58,49 @@ PKPRCB KiFreezeOwner;
  */
 KAFFINITY KiFrozenProcessors;
 
+/*
+ * How often the owner has frozen the others again. A bug check freezes them
+ * for good and then enters the debugger, which freezes and thaws in turn: only
+ * the thaw that matches the first freeze may let the others run.
+ */
+static ULONG KiFreezeNesting;
+
+/*
+ * The freeze is an NMI, so it can stop a processor anywhere. One that is using
+ * the debugger port must not stop there, because the debugger of the freeze
+ * owner goes on to use that port. It is noted here and freezes when it is done.
+ */
+#define KI_FREEZE_ALLOWED   0
+#define KI_FREEZE_DEFERRED  1
+#define KI_FREEZE_PENDING   2
+static volatile LONG KiFreezeDeferral[MAXIMUM_PROCESSORS];
+
 /* FUNCTIONS *****************************************************************/
 
-BOOLEAN
-KiProcessorFreezeHandler(
-    _In_ PKTRAP_FRAME TrapFrame,
-    _In_ PKEXCEPTION_FRAME ExceptionFrame)
+/**
+ * @brief
+ * Keeps the current processor from being frozen until KiAllowFreeze. The
+ * caller has interrupts disabled, and may not freeze the others or wait for
+ * them in between.
+ */
+VOID
+KiDeferFreeze(
+    VOID)
 {
-    PKPRCB CurrentPrcb = KeGetCurrentPrcb();
+    InterlockedExchange(&KiFreezeDeferral[KeGetCurrentPrcb()->Number],
+                        KI_FREEZE_DEFERRED);
+}
 
-    /* Make sure this is a freeze request */
-    if (CurrentPrcb->IpiFrozen != IPI_FROZEN_STATE_TARGET_FREEZE)
-    {
-        /* Not a freeze request, return FALSE to signal it is unhandled */
-        return FALSE;
-    }
-
-    /* We are frozen now */
-    CurrentPrcb->IpiFrozen = IPI_FROZEN_STATE_FROZEN;
-
-    /* Save the processor state */
-    KiSaveProcessorState(TrapFrame, ExceptionFrame);
-
+/**
+ * @brief
+ * Freezes the current processor until the freeze owner lets it go. The state
+ * of the processor is saved already.
+ */
+static
+VOID
+KiWaitForThaw(
+    _In_ PKPRCB CurrentPrcb)
+{
     /* Wait for the freeze owner to release us */
     while (CurrentPrcb->IpiFrozen != IPI_FROZEN_STATE_THAW)
     {
@@ -105,6 +126,62 @@ KiProcessorFreezeHandler(
         YieldProcessor();
         KeMemoryBarrier();
     }
+}
+
+VOID
+KiAllowFreeze(
+    VOID)
+{
+    PKPRCB CurrentPrcb = KeGetCurrentPrcb();
+
+    if (InterlockedExchange(&KiFreezeDeferral[CurrentPrcb->Number],
+                            KI_FREEZE_ALLOWED) != KI_FREEZE_PENDING)
+    {
+        return;
+    }
+
+    /* The freeze NMI came and went, and the owner still waits for us. A
+     * processor cannot send that NMI to itself, so freeze right here. */
+    ASSERT(CurrentPrcb->IpiFrozen == IPI_FROZEN_STATE_TARGET_FREEZE);
+    RtlCaptureContext(&CurrentPrcb->ProcessorState.ContextFrame);
+    KiSaveProcessorControlState(&CurrentPrcb->ProcessorState);
+    CurrentPrcb->IpiFrozen = IPI_FROZEN_STATE_FROZEN;
+
+    KiWaitForThaw(CurrentPrcb);
+
+    KiRestoreProcessorControlState(&CurrentPrcb->ProcessorState);
+    CurrentPrcb->IpiFrozen = IPI_FROZEN_STATE_RUNNING;
+}
+
+BOOLEAN
+KiProcessorFreezeHandler(
+    _In_ PKTRAP_FRAME TrapFrame,
+    _In_ PKEXCEPTION_FRAME ExceptionFrame)
+{
+    PKPRCB CurrentPrcb = KeGetCurrentPrcb();
+
+    /* Make sure this is a freeze request */
+    if (CurrentPrcb->IpiFrozen != IPI_FROZEN_STATE_TARGET_FREEZE)
+    {
+        /* Not a freeze request, return FALSE to signal it is unhandled */
+        return FALSE;
+    }
+
+    /* Come back when the processor is done with the debugger port */
+    if (InterlockedCompareExchange(&KiFreezeDeferral[CurrentPrcb->Number],
+                                   KI_FREEZE_PENDING,
+                                   KI_FREEZE_DEFERRED) != KI_FREEZE_ALLOWED)
+    {
+        return TRUE;
+    }
+
+    /* We are frozen now */
+    CurrentPrcb->IpiFrozen = IPI_FROZEN_STATE_FROZEN;
+
+    /* Save the processor state */
+    KiSaveProcessorState(TrapFrame, ExceptionFrame);
+
+    KiWaitForThaw(CurrentPrcb);
 
     /* Restore the processor state */
     KiRestoreProcessorState(TrapFrame, ExceptionFrame);
@@ -127,6 +204,7 @@ KxFreezeExecution(
     /* Avoid blocking on recursive debug action */
     if (KiFreezeOwner == CurrentPrcb)
     {
+        KiFreezeNesting++;
         return;
     }
 
@@ -205,6 +283,13 @@ KxThawExecution(
     KAFFINITY TargetProcessors;
 
     ASSERT(CurrentPrcb->IpiFrozen & IPI_FROZEN_FLAG_ACTIVE);
+
+    /* The others stay frozen until the first freeze ends */
+    if (KiFreezeNesting != 0)
+    {
+        KiFreezeNesting--;
+        return;
+    }
 
     /* Thaw exactly the set that KxFreezeExecution froze. Re-deriving it from
        KeActiveProcessors here would be wrong: a processor that finished its
