@@ -776,6 +776,7 @@ DxgkCreateContext(
     PDXGKRNL_DEVICE       Device;
     PDXGKRNL_CONTEXT      Context;
     DXGKARG_CREATECONTEXT CreateContextArg;
+    PVOID                 PrivateDriverData;
     NTSTATUS              Status;
 
     PAGED_CODE();
@@ -796,6 +797,15 @@ DxgkCreateContext(
         return STATUS_INVALID_HANDLE;
     }
 
+    /* --- Copy the private driver data for the miniport ------------------- */
+
+    Status = DxgkCaptureFromCaller(&PrivateDriverData,
+                                   pCreateContext->pPrivateDriverData,
+                                   pCreateContext->PrivateDriverDataSize,
+                                   1);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     /* --- Allocate context ------------------------------------------------ */
 
     Context = (PDXGKRNL_CONTEXT)ExAllocatePoolWithTag(NonPagedPool,
@@ -805,6 +815,7 @@ DxgkCreateContext(
     {
         DXGKRNL_ERR("DxgkCreateContext: pool alloc failed (%Iu bytes)\n",
                     sizeof(DXGKRNL_CONTEXT));
+        DxgkFreeCapture(PrivateDriverData);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -837,7 +848,7 @@ DxgkCreateContext(
      * level of the stack for WDDM 1.0.
      */
     CreateContextArg.Flags.Value           = 0;
-    CreateContextArg.pPrivateDriverData    = pCreateContext->pPrivateDriverData;
+    CreateContextArg.pPrivateDriverData    = PrivateDriverData;
     CreateContextArg.PrivateDriverDataSize = pCreateContext->PrivateDriverDataSize;
 
     if (Adapter->MiniportContext->InitData.s.DxgkDdiCreateContext != NULL)
@@ -849,6 +860,7 @@ DxgkCreateContext(
         {
             DXGKRNL_ERR("DxgkCreateContext: DxgkDdiCreateContext failed "
                         "0x%08lX\n", Status);
+            DxgkFreeCapture(PrivateDriverData);
             ExFreePoolWithTag(Context, TAG_DXGK_CONTEXT);
             return Status;
         }
@@ -864,8 +876,21 @@ DxgkCreateContext(
                       CreateContextArg.ContextInfo.AllocationListSize,
                       CreateContextArg.ContextInfo.PatchLocationListSize);
 
-        Status = DxgkpAllocateContextUserBuffers(Context,
-                                                 &CreateContextArg.ContextInfo);
+        /* The miniport can answer in the private driver data */
+        if (PrivateDriverData != NULL)
+        {
+            Status = DxgkCopyToCaller(pCreateContext->pPrivateDriverData,
+                                      PrivateDriverData,
+                                      pCreateContext->PrivateDriverDataSize,
+                                      1);
+            DxgkFreeCapture(PrivateDriverData);
+        }
+
+        if (NT_SUCCESS(Status))
+        {
+            Status = DxgkpAllocateContextUserBuffers(Context,
+                                                     &CreateContextArg.ContextInfo);
+        }
         if (!NT_SUCCESS(Status))
         {
             DXGKRNL_ERR("DxgkCreateContext: command buffers (%u B, %u, %u) "
@@ -893,6 +918,7 @@ DxgkCreateContext(
     else
     {
         DXGKRNL_WARN("DxgkCreateContext: miniport has no DxgkDdiCreateContext\n");
+        DxgkFreeCapture(PrivateDriverData);
         ExFreePoolWithTag(Context, TAG_DXGK_CONTEXT);
         return STATUS_NOT_SUPPORTED;
     }

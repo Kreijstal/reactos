@@ -1498,6 +1498,89 @@ DxgkVidMmDestroyAllocation(
     return STATUS_SUCCESS;
 }
 
+/* As much as one D3DKMTCreateAllocation call can pass */
+#define DXGKP_MAX_CREATE_ALLOCATIONS 4096U
+#define DXGKP_MAX_CREATE_PRIVATE_BYTES (1024U * 1024U)
+
+/*
+ * DxgkpCaptureAllocationInfo
+ *
+ * Copy the caller's allocation descriptions and their private driver data.
+ * pPrivateDriverData of the copies points into *PrivateData; hAllocation is 0.
+ * The caller frees both buffers with DxgkFreeCapture, also after a failure.
+ */
+static NTSTATUS
+DxgkpCaptureAllocationInfo(
+    _In_ CONST D3DKMT_CREATEALLOCATION *pCreateAllocation,
+    _In_ SIZE_T TotalPrivateSize,
+    _Outptr_result_maybenull_ D3DDDI_ALLOCATIONINFO **AllocationInfo,
+    _Outptr_result_maybenull_ PVOID *PrivateData)
+{
+    D3DDDI_ALLOCATIONINFO *Info;
+    SIZE_T BufferSize = 0;
+    PUCHAR Buffer;
+    NTSTATUS Status;
+    UINT i;
+
+    *PrivateData = NULL;
+    Status = DxgkCaptureFromCaller((PVOID *)AllocationInfo,
+                                   pCreateAllocation->pAllocationInfo,
+                                   pCreateAllocation->NumAllocations,
+                                   sizeof(*Info));
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Info = *AllocationInfo;
+
+    for (i = 0; i < pCreateAllocation->NumAllocations; ++i)
+    {
+        Info[i].hAllocation = 0;
+
+        if (Info[i].PrivateDriverDataSize == 0)
+        {
+            Info[i].pPrivateDriverData = NULL;
+            continue;
+        }
+
+        if (Info[i].pPrivateDriverData == NULL ||
+            Info[i].PrivateDriverDataSize >
+                DXGKP_MAX_CREATE_PRIVATE_BYTES - TotalPrivateSize)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        TotalPrivateSize += Info[i].PrivateDriverDataSize;
+        BufferSize += ALIGN_UP_BY(Info[i].PrivateDriverDataSize,
+                                  MEMORY_ALLOCATION_ALIGNMENT);
+    }
+
+    if (BufferSize == 0)
+        return STATUS_SUCCESS;
+
+    Buffer = ExAllocatePoolWithTag(PagedPool, BufferSize, TAG_DXGK_CAPTURE);
+    if (Buffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    *PrivateData = Buffer;
+
+    for (i = 0; i < pCreateAllocation->NumAllocations; ++i)
+    {
+        if (Info[i].PrivateDriverDataSize == 0)
+            continue;
+
+        Status = DxgkCopyFromCaller(Buffer,
+                                    Info[i].pPrivateDriverData,
+                                    Info[i].PrivateDriverDataSize,
+                                    1);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Info[i].pPrivateDriverData = Buffer;
+        Buffer += ALIGN_UP_BY(Info[i].PrivateDriverDataSize,
+                              MEMORY_ALLOCATION_ALIGNMENT);
+    }
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 DxgkCreateAllocation(
@@ -1507,6 +1590,10 @@ DxgkCreateAllocation(
     PDXGKRNL_DEVICE Device;
     PDXGKVMM_RESOURCE Resource = NULL;
     DXGK_CREATEALLOCATIONFLAGS CreateFlags;
+    D3DDDI_ALLOCATIONINFO *AllocationInfos = NULL;
+    PVOID AllocationPrivateData = NULL;
+    PVOID PrivateDriverData = NULL;
+    PVOID PrivateRuntimeData;
     NTSTATUS Status = STATUS_SUCCESS;
     UINT i;
 
@@ -1514,7 +1601,15 @@ DxgkCreateAllocation(
 
     if (pCreateAllocation == NULL ||
         pCreateAllocation->NumAllocations == 0 ||
+        pCreateAllocation->NumAllocations > DXGKP_MAX_CREATE_ALLOCATIONS ||
         pCreateAllocation->pAllocationInfo == NULL)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (pCreateAllocation->PrivateDriverDataSize > DXGKP_MAX_CREATE_PRIVATE_BYTES ||
+        pCreateAllocation->PrivateRuntimeDataSize >
+            DXGKP_MAX_CREATE_PRIVATE_BYTES - pCreateAllocation->PrivateDriverDataSize)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -1563,8 +1658,6 @@ DxgkCreateAllocation(
      * (0x00010000) is only a *named* bitfield from WDDM 2.3; at the pinned
      * WDDM2_0 ABI it lives inside Reserved, so test it through the raw flags
      * word.  The descriptor must be present and carry a valid allocation type.
-     * The bridge only marshals this pointer when PrivateDriverDataSize != 0, so
-     * it can still be an unmarshalled user pointer — read its type under SEH.
      */
     if ((*(const UINT *)&pCreateAllocation->Flags) & 0x00010000u)
     {
@@ -1575,15 +1668,9 @@ DxgkCreateAllocation(
         if (StdAlloc == NULL)
             return STATUS_INVALID_PARAMETER;
 
-        _SEH2_TRY
-        {
-            StdType = StdAlloc->Type;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
-        }
-        _SEH2_END;
+        Status = DxgkCopyFromCaller(&StdType, &StdAlloc->Type, 1, sizeof(StdType));
+        if (!NT_SUCCESS(Status))
+            return STATUS_INVALID_PARAMETER;
 
         if (StdType < D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP ||
             StdType >= D3DKMT_STANDARDALLOCATIONTYPE_MAX)
@@ -1599,6 +1686,33 @@ DxgkCreateAllocation(
             return STATUS_INVALID_HANDLE;
     }
 
+    /*
+     * From here on only copies of the caller's data are used, also by the
+     * miniport.  The runtime data is not kept, but it has to be readable.
+     */
+    Status = DxgkCaptureFromCaller(&PrivateRuntimeData,
+                                   pCreateAllocation->pPrivateRuntimeData,
+                                   pCreateAllocation->PrivateRuntimeDataSize,
+                                   1);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    DxgkFreeCapture(PrivateRuntimeData);
+
+    Status = DxgkCaptureFromCaller(&PrivateDriverData,
+                                   pCreateAllocation->pPrivateDriverData,
+                                   pCreateAllocation->PrivateDriverDataSize,
+                                   1);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = DxgkpCaptureAllocationInfo(pCreateAllocation,
+                                        (SIZE_T)pCreateAllocation->PrivateDriverDataSize +
+                                            pCreateAllocation->PrivateRuntimeDataSize,
+                                        &AllocationInfos,
+                                        &AllocationPrivateData);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
     RtlZeroMemory(&CreateFlags, sizeof(CreateFlags));
     CreateFlags.Resource = pCreateAllocation->Flags.CreateResource ? 1 : 0;
     CreateFlags.Shared   = pCreateAllocation->Flags.CreateShared ? 1 : 0;
@@ -1608,7 +1722,7 @@ DxgkCreateAllocation(
 
     for (i = 0; i < pCreateAllocation->NumAllocations; ++i)
     {
-        D3DDDI_ALLOCATIONINFO AllocationInfo;
+        CONST D3DDDI_ALLOCATIONINFO *AllocationInfo = &AllocationInfos[i];
         DXGK_ALLOCATIONINFO DxgkAllocInfo;
         HANDLE AllocationHandle = NULL;
         HANDLE MiniportResourceHandle = NULL;
@@ -1616,22 +1730,11 @@ DxgkCreateAllocation(
         BOOLEAN UseSystemAllocation = FALSE;
 
         RtlZeroMemory(&DxgkAllocInfo, sizeof(DxgkAllocInfo));
-        _SEH2_TRY
-        {
-            AllocationInfo = pCreateAllocation->pAllocationInfo[i];
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            Status = _SEH2_GetExceptionCode();
-            break;
-        }
-        _SEH2_END;
-
-        DxgkAllocInfo.pPrivateDriverData    = AllocationInfo.pPrivateDriverData;
-        DxgkAllocInfo.PrivateDriverDataSize = AllocationInfo.PrivateDriverDataSize;
+        DxgkAllocInfo.pPrivateDriverData    = AllocationInfo->pPrivateDriverData;
+        DxgkAllocInfo.PrivateDriverDataSize = AllocationInfo->PrivateDriverDataSize;
         DxgkAllocInfo.Flags.ExistingSysMem  =
             (pCreateAllocation->Flags.ExistingSysMem ||
-             AllocationInfo.pSystemMem != NULL) ? 1 : 0;
+             AllocationInfo->pSystemMem != NULL) ? 1 : 0;
 
         Status = STATUS_SUCCESS;
         if (DxgkAllocInfo.PrivateDriverDataSize == 0)
@@ -1647,18 +1750,9 @@ DxgkCreateAllocation(
             {
                 UINT Dimensions[3];
 
-                _SEH2_TRY
-                {
-                    RtlCopyMemory(Dimensions,
-                                  DxgkAllocInfo.pPrivateDriverData,
-                                  sizeof(Dimensions));
-                }
-                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                {
-                    Status = _SEH2_GetExceptionCode();
-                    break;
-                }
-                _SEH2_END;
+                RtlCopyMemory(Dimensions,
+                              DxgkAllocInfo.pPrivateDriverData,
+                              sizeof(Dimensions));
 
                 if (Dimensions[0] != 0 && Dimensions[1] != 0 && Dimensions[2] != 0)
                 {
@@ -1668,27 +1762,13 @@ DxgkCreateAllocation(
             }
             else if (DxgkAllocInfo.PrivateDriverDataSize >= sizeof(UINT))
             {
-                UINT Size;
-
-                _SEH2_TRY
-                {
-                    Size = *(const UINT *)DxgkAllocInfo.pPrivateDriverData;
-                }
-                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                {
-                    Status = _SEH2_GetExceptionCode();
-                    break;
-                }
-                _SEH2_END;
+                UINT Size = *(const UINT *)DxgkAllocInfo.pPrivateDriverData;
 
                 DxgkAllocInfo.Size = Size;
                 if (Size != 0)
                     UseSystemAllocation = TRUE;
             }
         }
-
-        if (!NT_SUCCESS(Status))
-            break;
 
         if (UseSystemAllocation)
         {
@@ -1709,7 +1789,7 @@ DxgkCreateAllocation(
             Status = DxgkVidMmCreateAllocation(Adapter,
                                                Device,
                                                &DxgkAllocInfo,
-                                               pCreateAllocation->pPrivateDriverData,
+                                               PrivateDriverData,
                                                pCreateAllocation->PrivateDriverDataSize,
                                                Resource ? Resource->MiniportHandle : NULL,
                                                CreateFlags,
@@ -1732,7 +1812,7 @@ DxgkCreateAllocation(
                                                       MiniportResourceHandle,
                                                       0,
                                                       AllocationHandle,
-                                                      pCreateAllocation->pPrivateDriverData,
+                                                      PrivateDriverData,
                                                       pCreateAllocation->PrivateDriverDataSize);
             if (Resource == NULL)
             {
@@ -1769,34 +1849,31 @@ DxgkCreateAllocation(
             TrackedAlloc->Resource = Resource;
         }
 
-        _SEH2_TRY
-        {
-            pCreateAllocation->pAllocationInfo[i].hAllocation =
-                (D3DKMT_HANDLE)(ULONG_PTR)AllocationHandle;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            Status = _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
+        AllocationInfos[i].hAllocation = (D3DKMT_HANDLE)(ULONG_PTR)AllocationHandle;
+    }
 
-        if (!NT_SUCCESS(Status))
-            break;
+    /* Return the handles.  Nothing else in the descriptions is output. */
+    if (NT_SUCCESS(Status))
+    {
+        UINT Written;
+
+        for (Written = 0; Written < i && NT_SUCCESS(Status); ++Written)
+        {
+            Status = DxgkCopyToCaller(
+                         &pCreateAllocation->pAllocationInfo[Written].hAllocation,
+                         &AllocationInfos[Written].hAllocation,
+                         1,
+                         sizeof(AllocationInfos[Written].hAllocation));
+        }
     }
 
     if (!NT_SUCCESS(Status))
     {
         while (i-- > 0)
         {
-            HANDLE AllocationHandle;
-
-            AllocationHandle =
-                (HANDLE)(ULONG_PTR)pCreateAllocation->pAllocationInfo[i].hAllocation;
-            if (AllocationHandle != NULL)
-            {
-                DxgkVidMmDestroyAllocation(Adapter, AllocationHandle);
-                pCreateAllocation->pAllocationInfo[i].hAllocation = 0;
-            }
+            DxgkVidMmDestroyAllocation(
+                Adapter,
+                (HANDLE)(ULONG_PTR)AllocationInfos[i].hAllocation);
         }
 
         if (Resource != NULL && Resource->AllocationCount == 0)
@@ -1805,6 +1882,10 @@ DxgkCreateAllocation(
         pCreateAllocation->hResource = 0;
     }
 
+Cleanup:
+    DxgkFreeCapture(AllocationPrivateData);
+    DxgkFreeCapture(AllocationInfos);
+    DxgkFreeCapture(PrivateDriverData);
     return Status;
 }
 
@@ -1816,6 +1897,7 @@ DxgkDestroyAllocation(
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE Device;
     PDXGKVMM_RESOURCE Resource = NULL;
+    D3DKMT_HANDLE *Handles;
     NTSTATUS Status = STATUS_SUCCESS;
     UINT i;
 
@@ -1877,23 +1959,40 @@ DxgkDestroyAllocation(
         return DxgkpVidMmDestroyResourceWrapper(Adapter, Resource);
     }
 
+    Status = DxgkCaptureFromCaller((PVOID *)&Handles,
+                                   pDestroyAllocation->phAllocationList,
+                                   pDestroyAllocation->AllocationCount,
+                                   sizeof(*Handles));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     for (i = 0; i < pDestroyAllocation->AllocationCount; ++i)
     {
         PDXGKVMM_ALLOCATION Alloc;
         HANDLE AllocationHandle;
 
-        AllocationHandle = (HANDLE)(ULONG_PTR)pDestroyAllocation->phAllocationList[i];
+        AllocationHandle = (HANDLE)(ULONG_PTR)Handles[i];
         Alloc = DxgkVidMmHandleToAllocation(AllocationHandle);
         if (Alloc == NULL || Alloc->Device != Device)
-            return STATUS_INVALID_HANDLE;
+        {
+            Status = STATUS_INVALID_HANDLE;
+            break;
+        }
 
         if (Resource != NULL && Alloc->Resource != Resource)
-            return STATUS_INVALID_PARAMETER;
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
 
         Status = DxgkVidMmDestroyAllocation(Adapter, AllocationHandle);
         if (!NT_SUCCESS(Status))
-            return Status;
+            break;
     }
+
+    DxgkFreeCapture(Handles);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     if (Resource != NULL)
         return DxgkpVidMmDestroyResourceWrapper(Adapter, Resource);

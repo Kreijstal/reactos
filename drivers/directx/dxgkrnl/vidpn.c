@@ -3319,6 +3319,8 @@ DxgkOpenResource(
     PDXGKRNL_DEVICE Device;
     PDXGKVMM_RESOURCE Resource;
     PDXGKVMM_ALLOCATION Allocation;
+    D3DDDI_OPENALLOCATIONINFO OpenInfo;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
@@ -3354,18 +3356,16 @@ DxgkOpenResource(
             return STATUS_BUFFER_TOO_SMALL;
         }
 
-        _SEH2_TRY
-        {
-            RtlCopyMemory(pOpenResource->pResourcePrivateDriverData,
-                          Resource->ResourcePrivateDriverData,
-                          Resource->ResourcePrivateDriverDataSize);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            return _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
+        Status = DxgkCopyToCaller(pOpenResource->pResourcePrivateDriverData,
+                                  Resource->ResourcePrivateDriverData,
+                                  Resource->ResourcePrivateDriverDataSize,
+                                  1);
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
+
+    RtlZeroMemory(&OpenInfo, sizeof(OpenInfo));
+    OpenInfo.hAllocation = (D3DKMT_HANDLE)(ULONG_PTR)Resource->AllocationHandle;
 
     if (Allocation->PrivateDriverDataSize != 0)
     {
@@ -3378,53 +3378,29 @@ DxgkOpenResource(
             return STATUS_BUFFER_TOO_SMALL;
         }
 
-        _SEH2_TRY
-        {
-            RtlCopyMemory(pOpenResource->pTotalPrivateDriverDataBuffer,
-                          Allocation->PrivateDriverData,
-                          Allocation->PrivateDriverDataSize);
-            pOpenResource->pOpenAllocationInfo[0].pPrivateDriverData =
-                pOpenResource->pTotalPrivateDriverDataBuffer;
-            pOpenResource->pOpenAllocationInfo[0].PrivateDriverDataSize =
-                Allocation->PrivateDriverDataSize;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            return _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
-    }
-    else
-    {
-        _SEH2_TRY
-        {
-            pOpenResource->pOpenAllocationInfo[0].pPrivateDriverData = NULL;
-            pOpenResource->pOpenAllocationInfo[0].PrivateDriverDataSize = 0;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            return _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
+        Status = DxgkCopyToCaller(pOpenResource->pTotalPrivateDriverDataBuffer,
+                                  Allocation->PrivateDriverData,
+                                  Allocation->PrivateDriverDataSize,
+                                  1);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        OpenInfo.pPrivateDriverData = pOpenResource->pTotalPrivateDriverDataBuffer;
+        OpenInfo.PrivateDriverDataSize = Allocation->PrivateDriverDataSize;
     }
 
-    _SEH2_TRY
-    {
-        pOpenResource->NumAllocations = 1;
-        pOpenResource->pOpenAllocationInfo[0].hAllocation =
-            (D3DKMT_HANDLE)(ULONG_PTR)Resource->AllocationHandle;
-        pOpenResource->hResource = Resource->Handle;
-        pOpenResource->PrivateRuntimeDataSize = 0;
-        pOpenResource->ResourcePrivateDriverDataSize =
-            Resource->ResourcePrivateDriverDataSize;
-        pOpenResource->TotalPrivateDriverDataBufferSize =
-            Allocation->PrivateDriverDataSize;
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
+    Status = DxgkCopyToCaller(pOpenResource->pOpenAllocationInfo,
+                              &OpenInfo, 1, sizeof(OpenInfo));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    pOpenResource->NumAllocations = 1;
+    pOpenResource->hResource = Resource->Handle;
+    pOpenResource->PrivateRuntimeDataSize = 0;
+    pOpenResource->ResourcePrivateDriverDataSize =
+        Resource->ResourcePrivateDriverDataSize;
+    pOpenResource->TotalPrivateDriverDataBufferSize =
+        Allocation->PrivateDriverDataSize;
 
     return STATUS_SUCCESS;
 }
@@ -3466,6 +3442,8 @@ static NTSTATUS
 DxgkpReturnDefaultDisplayModeList(
     _Inout_ D3DKMT_GETDISPLAYMODELIST *pGetDisplayModeList)
 {
+    D3DKMT_DISPLAYMODE Mode;
+    NTSTATUS Status;
     UINT i;
 
     if (pGetDisplayModeList->pModeList == NULL ||
@@ -3484,20 +3462,16 @@ DxgkpReturnDefaultDisplayModeList(
         return STATUS_BUFFER_TOO_SMALL;
     }
 
-    _SEH2_TRY
+    for (i = 0; i < RTL_NUMBER_OF(DxgkpDefaultDisplayModes); i++)
     {
-        for (i = 0; i < RTL_NUMBER_OF(DxgkpDefaultDisplayModes); i++)
-        {
-            DxgkpInitializeDisplayMode(&pGetDisplayModeList->pModeList[i],
-                                       DxgkpDefaultDisplayModes[i].Width,
-                                       DxgkpDefaultDisplayModes[i].Height);
-        }
+        DxgkpInitializeDisplayMode(&Mode,
+                                   DxgkpDefaultDisplayModes[i].Width,
+                                   DxgkpDefaultDisplayModes[i].Height);
+        Status = DxgkCopyToCaller(&pGetDisplayModeList->pModeList[i],
+                                  &Mode, 1, sizeof(Mode));
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
 
     pGetDisplayModeList->ModeCount =
         RTL_NUMBER_OF(DxgkpDefaultDisplayModes);
@@ -3513,6 +3487,8 @@ DxgkGetDisplayModeList(
     PDXGKP_VIDPN        VidPn;
     PDXGKP_VIDPN_SOURCE_MODESET SrcSet;
     UINT                NumModes, i;
+    D3DKMT_DISPLAYMODE  Mode;
+    NTSTATUS            Status;
 
     PAGED_CODE();
 
@@ -3557,23 +3533,18 @@ DxgkGetDisplayModeList(
         return STATUS_BUFFER_TOO_SMALL;
     }
 
-    _SEH2_TRY
+    for (i = 0; i < NumModes; i++)
     {
-        for (i = 0; i < NumModes; i++)
-        {
-            D3DKMT_DISPLAYMODE *pOut = &pGetDisplayModeList->pModeList[i];
-            const D3DKMDT_VIDPN_SOURCE_MODE *pSrc = &SrcSet->Modes[i];
+        const D3DKMDT_VIDPN_SOURCE_MODE *pSrc = &SrcSet->Modes[i];
 
-            DxgkpInitializeDisplayMode(pOut,
-                                       pSrc->Format.Graphics.PrimSurfSize.cx,
-                                       pSrc->Format.Graphics.PrimSurfSize.cy);
-        }
+        DxgkpInitializeDisplayMode(&Mode,
+                                   pSrc->Format.Graphics.PrimSurfSize.cx,
+                                   pSrc->Format.Graphics.PrimSurfSize.cy);
+        Status = DxgkCopyToCaller(&pGetDisplayModeList->pModeList[i],
+                                  &Mode, 1, sizeof(Mode));
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
 
     pGetDisplayModeList->ModeCount = NumModes;
     return STATUS_SUCCESS;
@@ -3586,6 +3557,10 @@ DxgkSetVidPnSourceOwner(
 {
     PDXGKRNL_DEVICE Device;
     PDXGKRNL_ADAPTER Adapter;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID SourceIds[DXGKP_MAX_SOURCES];
+    D3DKMT_VIDPNSOURCEOWNER_TYPE Types[DXGKP_MAX_SOURCES];
+    BOOLEAN ReleaseAll;
+    NTSTATUS Status;
     ULONG i;
 
     PAGED_CODE();
@@ -3599,12 +3574,33 @@ DxgkSetVidPnSourceOwner(
     if (Device == NULL || Adapter == NULL)
         return STATUS_INVALID_HANDLE;
 
+    /* Release case: pType is NULL or pVidPnSourceId is NULL means release all. */
+    ReleaseAll = (pSetVidPnSourceOwner->pType == NULL ||
+                  pSetVidPnSourceOwner->pVidPnSourceId == NULL ||
+                  pSetVidPnSourceOwner->VidPnSourceCount == 0);
+    if (!ReleaseAll)
+    {
+        if (pSetVidPnSourceOwner->VidPnSourceCount > DXGKP_MAX_SOURCES)
+            return STATUS_INVALID_PARAMETER;
+
+        Status = DxgkCopyFromCaller(SourceIds,
+                                    pSetVidPnSourceOwner->pVidPnSourceId,
+                                    pSetVidPnSourceOwner->VidPnSourceCount,
+                                    sizeof(SourceIds[0]));
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Status = DxgkCopyFromCaller(Types,
+                                    pSetVidPnSourceOwner->pType,
+                                    pSetVidPnSourceOwner->VidPnSourceCount,
+                                    sizeof(Types[0]));
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
     ExAcquireFastMutex(&g_SourceOwnerMutex);
 
-    /* Release case: pType is NULL or pVidPnSourceId is NULL means release all. */
-    if (pSetVidPnSourceOwner->pType == NULL ||
-        pSetVidPnSourceOwner->pVidPnSourceId == NULL ||
-        pSetVidPnSourceOwner->VidPnSourceCount == 0)
+    if (ReleaseAll)
     {
         /* Release all sources owned by this device. */
         for (i = 0; i < DXGKP_MAX_SOURCES; i++)
@@ -3622,8 +3618,8 @@ DxgkSetVidPnSourceOwner(
     /* Acquire/update ownership. */
     for (i = 0; i < pSetVidPnSourceOwner->VidPnSourceCount; i++)
     {
-        D3DDDI_VIDEO_PRESENT_SOURCE_ID SrcId = pSetVidPnSourceOwner->pVidPnSourceId[i];
-        D3DKMT_VIDPNSOURCEOWNER_TYPE Type = pSetVidPnSourceOwner->pType[i];
+        D3DDDI_VIDEO_PRESENT_SOURCE_ID SrcId = SourceIds[i];
+        D3DKMT_VIDPNSOURCEOWNER_TYPE Type = Types[i];
 
         if (SrcId >= DXGKP_MAX_SOURCES || SrcId >= Adapter->NumberOfVideoPresentSources)
         {
