@@ -63,8 +63,7 @@ BOOL isIpEntity( HANDLE tcpFile, TDIEntityID *ent ) {
 }
 
 /* Whether the entity itself reports the given ENTITY_TYPE_ID type (e.g.
- * CO_TL_TCP for a TCP transport entity). Unlike hasArp, this queries the
- * entity that was passed in, not the AT_ENTITY sharing its instance number. */
+ * CO_TL_TCP for a TCP transport entity). */
 static BOOL hasEntityType( HANDLE tcpFile, TDIEntityID *ent, ULONG type ) {
     TCP_REQUEST_QUERY_INFORMATION_EX req = TCP_REQUEST_QUERY_INFORMATION_INIT;
     DWORD returnSize, entityType;
@@ -646,7 +645,7 @@ DWORD getNumArpEntries(void)
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
 
     for (i = 0; i < numEntities; i++) {
-        if (isInterface(&entitySet[i]) && hasArp(tcpFile, &entitySet[i]))
+        if (entitySet[i].tei_entity == AT_ENTITY && hasEntityType(tcpFile, &entitySet[i], AT_ARP))
         {
             status = tdiGetSetOfThings(tcpFile,
                 INFO_CLASS_PROTOCOL,
@@ -703,7 +702,7 @@ PMIB_IPNETTABLE getArpTable(void)
     status = tdiGetEntityIDSet(tcpFile, &entitySet, &numEntities);
 
     for (i = 0; i < numEntities; i++) {
-        if (isInterface(&entitySet[i]) && hasArp(tcpFile, &entitySet[i]))
+        if (entitySet[i].tei_entity == AT_ENTITY && hasEntityType(tcpFile, &entitySet[i], AT_ARP))
         {
             status = tdiGetSetOfThings(tcpFile,
                 INFO_CLASS_PROTOCOL,

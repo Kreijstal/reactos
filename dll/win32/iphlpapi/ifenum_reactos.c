@@ -128,29 +128,39 @@ BOOL isLoopback( HANDLE tcpFile, TDIEntityID *loop_maybe ) {
            (entryInfo.ent.if_type == IFENT_SOFTWARE_LOOPBACK);
 }
 
-BOOL hasArp( HANDLE tcpFile, TDIEntityID *arp_maybe ) {
-    TCP_REQUEST_QUERY_INFORMATION_EX req = TCP_REQUEST_QUERY_INFORMATION_INIT;
-    NTSTATUS status = STATUS_SUCCESS;
-    DWORD returnSize, type;
+/* Find the IP entity of an interface and its address. The entities have no fixed
+ * order: the Nth interface is not the Nth IP entity once an interface has gone
+ * and another has come. Only the interface index tells which belong together. */
+static NTSTATUS getIpAddrForInterface( HANDLE tcpFile,
+                                       TDIEntityID *entIDSet,
+                                       DWORD numEntities,
+                                       DWORD index,
+                                       TDIEntityID *ip_ent,
+                                       IPAddrEntry *ip_addr ) {
+    DWORD i, j, numAddrs;
+    IPAddrEntry *addrs;
 
-    req.ID.toi_class                = INFO_CLASS_GENERIC;
-    req.ID.toi_type                 = INFO_TYPE_PROVIDER;
-    req.ID.toi_id                   = ENTITY_TYPE_ID;
-    req.ID.toi_entity.tei_entity    = AT_ENTITY;
-    req.ID.toi_entity.tei_instance  = arp_maybe->tei_instance;
+    for( i = 0; i < numEntities; i++ ) {
+        if( !isIpEntity( tcpFile, &entIDSet[i] ) )
+            continue;
 
-    status = DeviceIoControl( tcpFile,
-                              IOCTL_TCP_QUERY_INFORMATION_EX,
-                              &req,
-                              sizeof(req),
-                              &type,
-                              sizeof(type),
-                              &returnSize,
-                              NULL );
-    if( !NT_SUCCESS(status) ) return FALSE;
+        addrs = NULL;
+        if( !NT_SUCCESS(tdiGetIpAddrsForIpEntity( tcpFile, &entIDSet[i], &addrs, &numAddrs )) )
+            continue;
 
-    /* AT_ARP corresponds to an individual TDI entity type */
-    return (type == AT_ARP);
+        for( j = 0; j < numAddrs; j++ ) {
+            if( addrs[j].iae_index == index ) {
+                *ip_ent = entIDSet[i];
+                *ip_addr = addrs[j];
+                tdiFreeThingSet( addrs );
+                return STATUS_SUCCESS;
+            }
+        }
+
+        tdiFreeThingSet( addrs );
+    }
+
+    return STATUS_NOT_FOUND;
 }
 
 static NTSTATUS getInterfaceInfoSet( HANDLE tcpFile,
@@ -167,7 +177,7 @@ static NTSTATUS getInterfaceInfoSet( HANDLE tcpFile,
         return status;
     }
 
-    infoSetInt = HeapAlloc( GetProcessHeap(), 0,
+    infoSetInt = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY,
                             sizeof(IFInfo) * numEntities );
 
     if( infoSetInt ) {
@@ -180,27 +190,13 @@ static NTSTATUS getInterfaceInfoSet( HANDLE tcpFile,
                       &infoSetInt[curInterf].if_info );
                 TRACE("tdiGetMibForIfEntity: %08x\n", status);
                 if( NT_SUCCESS(status) ) {
-                    DWORD numAddrs;
-                    IPAddrEntry *addrs = NULL;
-                    TDIEntityID ip_ent;
-                    int j;
-
-                    status = getNthIpEntity( tcpFile, curInterf, &ip_ent );
-                    if( NT_SUCCESS(status) )
-                        status = tdiGetIpAddrsForIpEntity
-                            ( tcpFile, &ip_ent, &addrs, &numAddrs );
-                    for( j = 0; NT_SUCCESS(status) && j < numAddrs; j++ ) {
-                        TRACE("ADDR %d: index %d (target %d)\n", j, addrs[j].iae_index, infoSetInt[curInterf].if_info.ent.if_index);
-                        if( addrs[j].iae_index ==
-                            infoSetInt[curInterf].if_info.ent.if_index ) {
-                            memcpy( &infoSetInt[curInterf].ip_addr,
-                                    &addrs[j],
-                                    sizeof( addrs[j] ) );
-                            break;
-                        }
-                    }
-                    if ( NT_SUCCESS(status) && addrs )
-                        tdiFreeThingSet(addrs);
+                    /* Without an address the entry is empty */
+                    getIpAddrForInterface( tcpFile,
+                                           entIDSet,
+                                           numEntities,
+                                           infoSetInt[curInterf].if_info.ent.if_index,
+                                           &infoSetInt[curInterf].ip_entity_id,
+                                           &infoSetInt[curInterf].ip_addr );
 
                     /*
                      * GetIfTable/GetInterfaceInfo must report interfaces even
@@ -339,8 +335,10 @@ NTSTATUS getIpEntityByInterfaceIndex( HANDLE tcpFile, DWORD index, TDIEntityID *
     if( !NT_SUCCESS(status) )
         return status;
 
-    *ent = ifInfo.entity_id;
-    ent->tei_entity = CL_NL_ENTITY;
+    if( ifInfo.ip_entity_id.tei_entity == 0 )
+        return STATUS_NOT_FOUND;
+
+    *ent = ifInfo.ip_entity_id;
 
     return STATUS_SUCCESS;
 }

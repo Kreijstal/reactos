@@ -128,6 +128,7 @@ typedef union _TCP_REQUEST_SET_INFORMATION_EX_ARP_ENTRY {
 /* Encapsulates information about an interface */
 typedef struct _IFInfo {
     TDIEntityID        entity_id;
+    TDIEntityID        ip_entity_id; /* Zero if there is none */
     IFEntrySafelySized if_info;
     IPAddrEntry        ip_addr;
 } IFInfo;
@@ -157,7 +158,7 @@ PWCHAR QueryRegistryValueString( HANDLE RegHandle, PWCHAR ValueName );
 PWCHAR *QueryRegistryValueStringMulti( HANDLE RegHandle, PWCHAR ValueName );
 void ConsumeRegValueString( PWCHAR NameServer );
 BOOL isInterface( TDIEntityID *if_maybe );
-BOOL hasArp( HANDLE tcpFile, TDIEntityID *arp_maybe );
+BOOL isIpEntity( HANDLE tcpFile, TDIEntityID *ent );
 
 typedef VOID (*EnumNameServersFunc)( PWCHAR Interface,
 				     PWCHAR NameServer,
