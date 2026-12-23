@@ -2206,7 +2206,7 @@ IKsPin_DispatchCreateClock(
     IN PIRP Irp)
 {
     PKSPIN Pin;
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status = STATUS_NOT_SUPPORTED;
     IKsPinImpl * This;
     KSRESOLUTION Resolution;
     PKSRESOLUTION pResolution = NULL;
@@ -2236,10 +2236,11 @@ IKsPin_DispatchCreateClock(
     /* acquire control mutex */
     KsAcquireControl(Pin);
 
-    if ((This->Pin.Descriptor->PinDescriptor.Communication != KSPIN_COMMUNICATION_NONE &&
-        This->Pin.Descriptor->Dispatch) ||
-        (This->Pin.Descriptor->Flags & KSPIN_FLAG_IMPLEMENT_CLOCK))
+    /* Only pins that ask for it have a clock */
+    if (This->Pin.Descriptor->Flags & KSPIN_FLAG_IMPLEMENT_CLOCK)
     {
+        Status = STATUS_SUCCESS;
+
         if (!This->DefaultClock)
         {
             if (This->Pin.Descriptor->Dispatch && This->Pin.Descriptor->Dispatch->Clock)
