@@ -36,7 +36,12 @@ public:
 
 
     CEnumMediaTypes(ULONG MediaTypeCount, AM_MEDIA_TYPE * MediaTypes) : m_Ref(0), m_MediaTypeCount(MediaTypeCount), m_MediaTypes(MediaTypes), m_Index(0){};
-    virtual ~CEnumMediaTypes(){};
+    virtual ~CEnumMediaTypes()
+    {
+        for (ULONG i = 0; i < m_MediaTypeCount; i++)
+            CoTaskMemFree(m_MediaTypes[i].pbFormat);
+        CoTaskMemFree(m_MediaTypes);
+    };
 
 protected:
     LONG m_Ref;
@@ -108,8 +113,6 @@ CEnumMediaTypes::Next(
             CopyMemory(MediaType, &m_MediaTypes[m_Index + i], sizeof(AM_MEDIA_TYPE));
             MediaType->pbFormat = pFormat;
             CopyMemory(MediaType->pbFormat, m_MediaTypes[m_Index + i].pbFormat, m_MediaTypes[m_Index + i].cbFormat);
-            MediaType->pUnk = (IUnknown *)this;
-            MediaType->pUnk->AddRef();
         }
         else
         {

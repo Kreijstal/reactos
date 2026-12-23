@@ -244,22 +244,19 @@ KsGetMediaTypeCount(
     return hr;
 }
 
-KSDDKAPI
+/* Gets one of the data ranges of a pin, and the list that it is a part of.
+ * The caller frees the list */
 HRESULT
-WINAPI
-KsGetMediaType(
-    int  Position,
-    AM_MEDIA_TYPE  *AmMediaType,
-    HANDLE         FilterHandle,
-    ULONG          PinFactoryId)
+KsProxyGetDataRange(
+    HANDLE FilterHandle,
+    ULONG PinFactoryId,
+    ULONG Position,
+    PKSMULTIPLE_ITEM * Item,
+    PKSDATARANGE * DataRange)
 {
-    HRESULT hr;
     PKSMULTIPLE_ITEM ItemList;
-    int i = 0;
-    PKSDATAFORMAT DataFormat;
-
-    if (Position < 0)
-        return E_INVALIDARG;
+    PKSDATARANGE Range;
+    HRESULT hr;
 
     // get current supported ranges
     hr = KsGetMultiplePinFactoryItems(FilterHandle, PinFactoryId, KSPROPERTY_PIN_CONSTRAINEDDATARANGES, (PVOID*)&ItemList);
@@ -273,54 +270,144 @@ KsGetMediaType(
             return hr;
     }
 
-    if ((ULONG)Position >= ItemList->Count)
+    if (Position >= ItemList->Count)
     {
         // out of bounds
         CoTaskMemFree(ItemList);
         return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, ERROR_NO_MORE_ITEMS);
     }
 
-    // goto first datarange
-    DataFormat = (PKSDATAFORMAT)(ItemList + 1);
+    Range = (PKSDATARANGE)(ItemList + 1);
 
-    while(i != Position)
+    while (Position--)
     {
-        // goto next format;
-        DataFormat = (PKSDATAFORMAT)(ULONG_PTR)(DataFormat + DataFormat->FormatSize);
-        i++;
+        // the ranges follow each other on 8 byte boundaries
+        Range = (PKSDATARANGE)((ULONG_PTR)Range + ((Range->FormatSize + 7) & ~7));
     }
 
+    *Item = ItemList;
+    *DataRange = Range;
+    return NOERROR;
+}
 
-    DataFormat->FormatSize -= sizeof(KSDATAFORMAT);
-    if (DataFormat->FormatSize)
+/* Asks the pin for the format it would choose out of a data range */
+static
+HRESULT
+KsProxyIntersectDataRange(
+    HANDLE FilterHandle,
+    ULONG PinFactoryId,
+    PKSDATARANGE DataRange,
+    PKSDATAFORMAT * DataFormat)
+{
+    struct
+    {
+        KSP_PIN Pin;
+        KSMULTIPLE_ITEM Item;
+    } *Request;
+    ULONG Length = sizeof(*Request) + DataRange->FormatSize;
+    PKSDATAFORMAT Format = NULL;
+    ULONG Size = 0;
+    HRESULT hr;
+
+    Request = (decltype(Request))CoTaskMemAlloc(Length);
+    if (!Request)
+        return E_OUTOFMEMORY;
+
+    Request->Pin.Property.Set = KSPROPSETID_Pin;
+    Request->Pin.Property.Id = KSPROPERTY_PIN_DATAINTERSECTION;
+    Request->Pin.Property.Flags = KSPROPERTY_TYPE_GET;
+    Request->Pin.PinId = PinFactoryId;
+    Request->Pin.Reserved = 0;
+    Request->Item.Count = 1;
+    Request->Item.Size = sizeof(KSMULTIPLE_ITEM) + DataRange->FormatSize;
+    CopyMemory(Request + 1, DataRange, DataRange->FormatSize);
+
+    hr = KsSynchronousDeviceControl(FilterHandle, IOCTL_KS_PROPERTY, Request, Length, NULL, 0, &Size);
+    if (hr == MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, ERROR_MORE_DATA) && Size >= sizeof(KSDATAFORMAT))
+    {
+        Format = (PKSDATAFORMAT)CoTaskMemAlloc(Size);
+        if (Format)
+            hr = KsSynchronousDeviceControl(FilterHandle, IOCTL_KS_PROPERTY, Request, Length, Format, Size, &Size);
+        else
+            hr = E_OUTOFMEMORY;
+    }
+    else if (SUCCEEDED(hr))
+    {
+        hr = E_UNEXPECTED;
+    }
+
+    if (SUCCEEDED(hr) && (Size < sizeof(KSDATAFORMAT) || Format->FormatSize < sizeof(KSDATAFORMAT) || Format->FormatSize > Size))
+        hr = E_UNEXPECTED;
+
+    CoTaskMemFree(Request);
+
+    if (FAILED(hr))
+    {
+        CoTaskMemFree(Format);
+        return hr;
+    }
+
+    *DataFormat = Format;
+    return NOERROR;
+}
+
+KSDDKAPI
+HRESULT
+WINAPI
+KsGetMediaType(
+    int  Position,
+    AM_MEDIA_TYPE  *AmMediaType,
+    HANDLE         FilterHandle,
+    ULONG          PinFactoryId)
+{
+    HRESULT hr;
+    PKSMULTIPLE_ITEM ItemList;
+    PKSDATARANGE DataRange;
+    PKSDATAFORMAT DataFormat, Format = NULL;
+    ULONG Length;
+
+    if (Position < 0)
+        return E_INVALIDARG;
+
+    hr = KsProxyGetDataRange(FilterHandle, PinFactoryId, Position, &ItemList, &DataRange);
+    if (FAILED(hr))
+        return hr;
+
+    // a range is not a format. If the pin can't tell one, the range has
+    // to do; for the ranges without a format block it is the same
+    if (SUCCEEDED(KsProxyIntersectDataRange(FilterHandle, PinFactoryId, DataRange, &Format)))
+        DataFormat = Format;
+    else
+        DataFormat = (PKSDATAFORMAT)DataRange;
+
+    AmMediaType->pbFormat = NULL;
+    Length = DataFormat->FormatSize - sizeof(KSDATAFORMAT);
+    if (Length)
     {
          // copy extra format buffer
-        AmMediaType->pbFormat = (BYTE*)CoTaskMemAlloc(DataFormat->FormatSize);
+        AmMediaType->pbFormat = (BYTE*)CoTaskMemAlloc(Length);
         if (!AmMediaType->pbFormat)
         {
             // not enough memory
+            CoTaskMemFree(Format);
             CoTaskMemFree(ItemList);
             return E_OUTOFMEMORY;
         }
         // copy format buffer
-        CopyMemory(AmMediaType->pbFormat, (DataFormat + 1), DataFormat->FormatSize);
-        AmMediaType->cbFormat = DataFormat->FormatSize;
+        CopyMemory(AmMediaType->pbFormat, (DataFormat + 1), Length);
     }
-    else
-    {
-        // no format buffer
-        AmMediaType->pbFormat = NULL;
-        AmMediaType->cbFormat = 0;
-    }
+    AmMediaType->cbFormat = Length;
 
     // copy type info
     CopyMemory(&AmMediaType->majortype, &DataFormat->MajorFormat, sizeof(GUID));
     CopyMemory(&AmMediaType->subtype, &DataFormat->SubFormat, sizeof(GUID));
     CopyMemory(&AmMediaType->formattype, &DataFormat->Specifier, sizeof(GUID));
-    AmMediaType->bTemporalCompression = FALSE; //FIXME verify
+    AmMediaType->bTemporalCompression = (DataFormat->Flags & KSDATAFORMAT_TEMPORAL_COMPRESSION) != 0;
     AmMediaType->pUnk = NULL; //FIXME
     AmMediaType->lSampleSize = DataFormat->SampleSize;
     AmMediaType->bFixedSizeSamples = (AmMediaType->lSampleSize) ? TRUE : FALSE;
+
+    CoTaskMemFree(Format);
 
     // free dataformat list
     CoTaskMemFree(ItemList);
@@ -440,6 +527,7 @@ HRESULT
 WINAPI
 DllCanUnloadNow(void)
 {
-    return S_OK;
+    // the objects aren't counted
+    return S_FALSE;
 }
 

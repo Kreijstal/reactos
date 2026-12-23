@@ -16,7 +16,6 @@ class CKsAllocator : public IKsAllocatorEx,
 {
 public:
     typedef std::stack<IMediaSample *>MediaSampleStack;
-    typedef std::list<IMediaSample *>MediaSampleList;
 
     STDMETHODIMP QueryInterface( REFIID InterfaceId, PVOID* Interface);
 
@@ -62,7 +61,7 @@ public:
 
 
     CKsAllocator();
-    virtual ~CKsAllocator(){}
+    virtual ~CKsAllocator();
     VOID STDMETHODCALLTYPE FreeMediaSamples();
 protected:
     LONG m_Ref;
@@ -78,7 +77,7 @@ protected:
     BOOL m_Committed;
     CRITICAL_SECTION m_CriticalSection;
     MediaSampleStack m_FreeList;
-    MediaSampleList m_UsedList;
+    HANDLE m_hBufferFree;
     LPVOID m_Buffer;
     BOOL m_FreeSamples;
 };
@@ -120,12 +119,27 @@ CKsAllocator::CKsAllocator() : m_Ref(0),
                                m_cbPrefix(0),
                                m_Committed(FALSE),
                                m_FreeList(),
-                               m_UsedList(),
+                               m_hBufferFree(CreateEventW(NULL, FALSE, FALSE, NULL)),
                                m_Buffer(0),
                                m_FreeSamples(FALSE)
 {
    InitializeCriticalSection(&m_CriticalSection);
 
+}
+
+CKsAllocator::~CKsAllocator()
+{
+    // every sample in use holds a reference, so all of them are here
+    assert(m_Allocated == m_FreeList.size());
+    FreeMediaSamples();
+
+    if (m_Notify)
+        m_Notify->Release();
+
+    if (m_hBufferFree)
+        CloseHandle(m_hBufferFree);
+
+    DeleteCriticalSection(&m_CriticalSection);
 }
 
 //-------------------------------------------------------------------
@@ -139,8 +153,6 @@ CKsAllocator::SetProperties(
 {
     SYSTEM_INFO SystemInfo;
 
-    EnterCriticalSection(&m_CriticalSection);
-
 #ifdef KSPROXY_TRACE
     OutputDebugStringW(L"CKsAllocator::SetProperties\n");
 #endif
@@ -148,13 +160,17 @@ CKsAllocator::SetProperties(
     if (!pRequest || !pActual)
         return E_POINTER;
 
+    EnterCriticalSection(&m_CriticalSection);
+
     // zero output properties
     ZeroMemory(pActual, sizeof(ALLOCATOR_PROPERTIES));
 
     // get system info
     GetSystemInfo(&SystemInfo);
 
-    if (!pRequest->cbAlign || (pRequest->cbAlign - 1) & SystemInfo.dwAllocationGranularity)
+    if (pRequest->cbAlign <= 0 ||
+        (pRequest->cbAlign & (pRequest->cbAlign - 1)) ||
+        (ULONG)pRequest->cbAlign > SystemInfo.dwAllocationGranularity)
     {
         // bad alignment
         LeaveCriticalSection(&m_CriticalSection);
@@ -237,7 +253,17 @@ CKsAllocator::Commit()
         return NOERROR;
     }
 
-    if (m_cbBuffer < 0 || m_cBuffers < 0 || m_cbPrefix < 0)
+    if (m_FreeSamples)
+    {
+        // samples of the last commitment are still in use, so the buffers
+        // were not freed yet. Go on with them
+        m_FreeSamples = false;
+        m_Committed = true;
+        LeaveCriticalSection(&m_CriticalSection);
+        return NOERROR;
+    }
+
+    if (m_cbBuffer <= 0 || m_cBuffers <= 0 || m_cbPrefix < 0)
     {
         // invalid parameter
         LeaveCriticalSection(&m_CriticalSection);
@@ -264,7 +290,7 @@ CKsAllocator::Commit()
     assert(Size);
 
     // now allocate buffer
-    m_Buffer = VirtualAlloc(NULL, TotalSize, MEM_COMMIT, PAGE_READWRITE);
+    m_Buffer = VirtualAlloc(NULL, TotalSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!m_Buffer)
     {
         LeaveCriticalSection(&m_CriticalSection);
@@ -281,6 +307,7 @@ CKsAllocator::Commit()
         hr = CMediaSample_Constructor((IMemAllocator*)this, CurrentBuffer + m_cbPrefix, m_cbBuffer, IID_IMediaSample, (void**)&Sample);
         if (FAILED(hr))
         {
+            FreeMediaSamples();
             LeaveCriticalSection(&m_CriticalSection);
             return E_OUTOFMEMORY;
         }
@@ -319,6 +346,9 @@ CKsAllocator::Decommit()
 
     m_Committed = false;
 
+    // whoever waits for a buffer will not get one
+    SetEvent(m_hBufferFree);
+
     if (m_Allocated != m_FreeList.size())
     {
         // outstanding buffers
@@ -346,51 +376,40 @@ CKsAllocator::GetBuffer(
     REFERENCE_TIME *pEndTime,
     DWORD dwFlags)
 {
-    IMediaSample * Sample = NULL;
-
-    if (!m_Committed)
-        return VFW_E_NOT_COMMITTED;
-
-    do
+    for (;;)
     {
         EnterCriticalSection(&m_CriticalSection);
 
+        if (!m_Committed)
+        {
+            // wake up the next one who waits, too
+            SetEvent(m_hBufferFree);
+            LeaveCriticalSection(&m_CriticalSection);
+            return VFW_E_NOT_COMMITTED;
+        }
+
         if (!m_FreeList.empty())
         {
-            OutputDebugStringW(L"CKsAllocator::GetBuffer HACK\n");
-            Sample = m_FreeList.top();
+            *ppBuffer = m_FreeList.top();
             m_FreeList.pop();
+
+            if (!m_FreeList.empty())
+                SetEvent(m_hBufferFree);
+
+            // the sample needs its allocator until it comes back
+            AddRef();
+
+            LeaveCriticalSection(&m_CriticalSection);
+            return NOERROR;
         }
 
         LeaveCriticalSection(&m_CriticalSection);
 
         if (dwFlags & AM_GBF_NOWAIT)
-        {
-            // never wait untill a buffer becomes available
-            break;
-        }
-    }
-    while(Sample == NULL);
-
-    if (!Sample)
-    {
-        // no sample acquired
-        //HACKKKKKKK
-        Sample = m_UsedList.back();
-        m_UsedList.pop_back();
-
-        if (!Sample)
             return VFW_E_TIMEOUT;
+
+        WaitForSingleObject(m_hBufferFree, INFINITE);
     }
-
-    // store result
-    *ppBuffer = Sample;
-
-   // store sample in used list
-   m_UsedList.push_front(Sample);
-
-    // done
-    return NOERROR;
 }
 
 HRESULT
@@ -398,11 +417,9 @@ STDMETHODCALLTYPE
 CKsAllocator::ReleaseBuffer(
     IMediaSample *pBuffer)
 {
-    EnterCriticalSection(&m_CriticalSection);
+    IMemAllocatorNotifyCallbackTemp *Notify;
 
-#ifdef KSPROXY_TRACE
-    OutputDebugStringW(L"CKsAllocator::ReleaseBuffer\n");
-#endif
+    EnterCriticalSection(&m_CriticalSection);
 
     // media sample always 1 ref count in free list
     pBuffer->AddRef();
@@ -410,23 +427,27 @@ CKsAllocator::ReleaseBuffer(
     // add the sample to the free list
     m_FreeList.push(pBuffer);
 
+    // pending de-commit
+    if (m_FreeSamples && m_FreeList.size() == m_Allocated)
+        FreeMediaSamples();
 
-    if (m_FreeSamples)
-    {
-        // pending de-commit
-        if (m_FreeList.size () == m_Allocated)
-        {
-            FreeMediaSamples();
-        }
-    }
+    SetEvent(m_hBufferFree);
 
-    if (m_Notify)
-    {
-        //notify caller of an available buffer
-        m_Notify->NotifyRelease();
-    }
+    Notify = m_Notify;
+    if (Notify)
+        Notify->AddRef();
 
     LeaveCriticalSection(&m_CriticalSection);
+
+    if (Notify)
+    {
+        //notify caller of an available buffer
+        Notify->NotifyRelease();
+        Notify->Release();
+    }
+
+    // the reference that GetBuffer took for the sample
+    Release();
     return S_OK;
 }
 
@@ -461,7 +482,7 @@ STDMETHODCALLTYPE
 CKsAllocator::GetFreeCount(
     LONG *plBuffersFree)
 {
-    *plBuffersFree = m_Allocated - m_FreeList.size();
+    *plBuffersFree = m_FreeList.size();
     return S_OK;
 }
 
@@ -577,13 +598,10 @@ VOID
 STDMETHODCALLTYPE
 CKsAllocator::FreeMediaSamples()
 {
-    ULONG Index;
-
-    for(Index = 0; Index < m_FreeList.size(); Index++)
+    while (!m_FreeList.empty())
     {
-        IMediaSample * Sample = m_FreeList.top();
+        CMediaSample_Delete(m_FreeList.top());
         m_FreeList.pop();
-        Sample->Release();
     }
 
     m_FreeSamples = false;

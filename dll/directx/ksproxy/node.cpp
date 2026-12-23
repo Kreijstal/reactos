@@ -135,7 +135,7 @@ CKsNode_Constructor(
     hr = KsCreateTopologyNode(ParentHandle, &NodeCreate, DesiredAccess, &handle);
     if (hr != NOERROR)
     {
-         OutputDebugString("CKsNode_Constructor failed to open device\n");
+         OutputDebugStringW(L"CKsNode_Constructor failed to open device\n");
          return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, hr);
     }
 

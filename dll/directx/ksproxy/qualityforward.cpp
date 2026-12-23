@@ -85,7 +85,7 @@ CKsQualityForwarder::KsFlushClient(
     IN IKsPin  *Pin)
 {
 #ifdef KSPROXY_TRACE
-    OutputDebugString("UNIMPLEMENTED\n");
+    OutputDebugStringW(L"UNIMPLEMENTED\n");
 #endif
 }
 
@@ -109,7 +109,7 @@ CKsQualityForwarder_Constructor(
     if (hr != NOERROR)
     {
 #ifdef KSPROXY_TRACE
-         OutputDebugString("CKsClockForwarder_Constructor failed to open device\n");
+         OutputDebugStringW(L"CKsClockForwarder_Constructor failed to open device\n");
 #endif
          return hr;
     }

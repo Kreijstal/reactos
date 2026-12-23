@@ -52,13 +52,10 @@ public:
     }
     STDMETHODIMP_(ULONG) Release()
     {
-        InterlockedDecrement(&m_Ref);
-        if (!m_Ref)
-        {
-            //delete this;
-            return 0;
-        }
-        return m_Ref;
+        LONG Ref = InterlockedDecrement(&m_Ref);
+        if (!Ref)
+            delete this;
+        return Ref;
     }
 
     // IBaseFilter methods
@@ -164,11 +161,7 @@ public:
 
 
     CKsProxy();
-    ~CKsProxy()
-    {
-        if (m_hDevice)
-            CloseHandle(m_hDevice);
-    };
+    virtual ~CKsProxy();
 
     HRESULT STDMETHODCALLTYPE GetSupportedSets(LPGUID * pOutGuid, PULONG NumGuids);
     HRESULT STDMETHODCALLTYPE LoadProxyPlugins(LPGUID pGuids, ULONG NumGuids);
@@ -182,6 +175,7 @@ public:
     HRESULT STDMETHODCALLTYPE CreateClockInstance();
     HRESULT STDMETHODCALLTYPE PerformClockProperty(ULONG PropertyId, ULONG PropertyFlags, PVOID OutputBuffer, ULONG OutputBufferSize);
     HRESULT STDMETHODCALLTYPE SetPinState(KSSTATE State);
+    VOID SetPinClock(REFERENCE_TIME StartTime);
 
 
 protected:
@@ -194,7 +188,9 @@ protected:
     PinVector m_Pins;
     LPWSTR m_DevicePath;
     CLSID m_DeviceInterfaceGUID;
-    HANDLE m_hClock;
+    HANDLE m_hClock;                // of the clock that the pins run on
+    HANDLE m_hOwnClock;             // of the clock that this filter provides
+    WCHAR m_FilterName[MAX_FILTER_NAME];
     CRITICAL_SECTION m_Lock;
 };
 
@@ -205,10 +201,44 @@ CKsProxy::CKsProxy() : m_Ref(0),
                        m_Plugins(),
                        m_Pins(),
                        m_DevicePath(0),
-                       m_hClock(0)
+                       m_hClock(0),
+                       m_hOwnClock(0)
 {
-    m_ReferenceClock = this;
+    m_ReferenceClock = NULL;
+    m_FilterName[0] = L'\0';
+    ZeroMemory(&m_DeviceInterfaceGUID, sizeof(m_DeviceInterfaceGUID));
     InitializeCriticalSection(&m_Lock);
+}
+
+CKsProxy::~CKsProxy()
+{
+    PIN_DIRECTION PinDir;
+    ULONG Index;
+
+    // whoever takes a reference now must not delete it again
+    m_Ref = 1;
+
+    // the output pins are a part of the filter
+    for (Index = 0; Index < m_Pins.size(); Index++)
+    {
+        if (SUCCEEDED(m_Pins[Index]->QueryDirection(&PinDir)) && PinDir == PINDIR_OUTPUT)
+            COutputPin_Delete(m_Pins[Index]);
+        else
+            m_Pins[Index]->Release();
+    }
+
+    for (Index = 0; Index < m_Plugins.size(); Index++)
+        m_Plugins[Index]->Release();
+
+    if (m_ReferenceClock)
+        m_ReferenceClock->Release();
+    if (m_hOwnClock)
+        CloseHandle(m_hOwnClock);
+    if (m_hDevice)
+        CloseHandle(m_hDevice);
+    SysFreeString(m_DevicePath);
+
+    DeleteCriticalSection(&m_Lock);
 }
 
 
@@ -265,7 +295,7 @@ CKsProxy::QueryInterface(
     }
     else if (IsEqualGUID(refiid, IID_IReferenceClock))
     {
-        if (!m_hClock)
+        if (!m_hOwnClock)
         {
             HRESULT hr = CreateClockInstance();
             if (FAILED(hr))
@@ -314,7 +344,7 @@ CKsProxy::QueryInterface(
     }
     else if (IsEqualGUID(refiid, IID_IKsClockPropertySet))
     {
-        if (!m_hClock)
+        if (!m_hOwnClock)
         {
             HRESULT hr = CreateClockInstance();
             if (FAILED(hr))
@@ -334,7 +364,7 @@ CKsProxy::QueryInterface(
 
     for(ULONG Index = 0; Index < m_Plugins.size(); Index++)
     {
-        if (m_Pins[Index])
+        if (m_Plugins[Index])
         {
             HRESULT hr = m_Plugins[Index]->QueryInterface(refiid, Output);
             if (SUCCEEDED(hr))
@@ -399,7 +429,7 @@ CKsProxy::CreateClockInstance()
     IKsObject *pObject;
     KSCLOCK_CREATE ClockCreate;
 
-    // find output pin and handle
+    // find the handle of a connected pin
     for(Index = 0; Index < m_Pins.size(); Index++)
     {
         //get pin
@@ -412,11 +442,16 @@ CKsProxy::CreateClockInstance()
         if (FAILED(hr))
             continue;
 
+        // the other ones have no kernel pin
+        IPin * TempPin;
+        if (FAILED(pin->ConnectedTo(&TempPin)))
+            continue;
+        TempPin->Release();
+
         // query IKsObject interface
         hr = pin->QueryInterface(IID_IKsObject, (void**)&pObject);
         if (FAILED(hr))
             continue;
-
 
         // get pin handle
         hPin = pObject->KsGetObjectHandle();
@@ -424,31 +459,31 @@ CKsProxy::CreateClockInstance()
         //release IKsObject
         pObject->Release();
 
-        if (hPin != INVALID_HANDLE_VALUE)
+        if (hPin && hPin != INVALID_HANDLE_VALUE)
             break;
     }
 
-    if (hPin == INVALID_HANDLE_VALUE)
+    if (!hPin || hPin == INVALID_HANDLE_VALUE)
     {
         // clock can only be instantiated on a pin handle
         return E_NOTIMPL;
     }
 
-    if (m_hClock)
+    if (m_hOwnClock)
     {
         // release clock handle
-        CloseHandle(m_hClock);
+        CloseHandle(m_hOwnClock);
     }
 
     //setup clock create request
     ClockCreate.CreateFlags = 0;
 
-    // setup clock create request
-    hr = KsCreateClock(hPin, &ClockCreate, &m_hClock); // FIXME KsCreateClock returns NTSTATUS
-    if (SUCCEEDED(hr))
+    DWORD dwError = KsCreateClock(hPin, &ClockCreate, &m_hOwnClock);
+    if (dwError != ERROR_SUCCESS)
     {
         // failed to create clock
-        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, GetLastError());
+        m_hOwnClock = NULL;
+        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, dwError);
     }
 
     return S_OK;
@@ -466,7 +501,7 @@ CKsProxy::PerformClockProperty(
     HRESULT hr;
     ULONG BytesReturned;
 
-    if (!m_hClock)
+    if (!m_hOwnClock)
     {
         // create clock
         hr = CreateClockInstance();
@@ -479,7 +514,7 @@ CKsProxy::PerformClockProperty(
     Property.Id = PropertyId;
     Property.Flags = PropertyFlags;
 
-    hr = KsSynchronousDeviceControl(m_hClock, IOCTL_KS_PROPERTY, (PVOID)&Property, sizeof(KSPROPERTY), (PVOID)OutputBuffer, OutputBufferSize, &BytesReturned);
+    hr = KsSynchronousDeviceControl(m_hOwnClock, IOCTL_KS_PROPERTY, (PVOID)&Property, sizeof(KSPROPERTY), (PVOID)OutputBuffer, OutputBufferSize, &BytesReturned);
 
     return hr;
 }
@@ -623,7 +658,7 @@ CKsProxy::GetTime(
     //FIXME locks
     //
 
-    if (!m_hClock)
+    if (!m_hOwnClock)
     {
         // create clock
         hr = CreateClockInstance();
@@ -637,7 +672,7 @@ CKsProxy::GetTime(
     Property.Flags = KSPROPERTY_TYPE_GET;
 
     // perform request
-    hr = KsSynchronousDeviceControl(m_hClock, IOCTL_KS_PROPERTY, (PVOID)&Property, sizeof(KSPROPERTY), (PVOID)pTime, sizeof(REFERENCE_TIME), &BytesReturned);
+    hr = KsSynchronousDeviceControl(m_hOwnClock, IOCTL_KS_PROPERTY, (PVOID)&Property, sizeof(KSPROPERTY), (PVOID)pTime, sizeof(REFERENCE_TIME), &BytesReturned);
 
     // TODO
     // increment value
@@ -670,7 +705,7 @@ CKsProxy::AdviseTime(
     if (!pdwAdviseCookie)
         return E_POINTER;
 
-    if (!m_hClock)
+    if (!m_hOwnClock)
     {
         // create clock
         hr = CreateClockInstance();
@@ -694,7 +729,7 @@ CKsProxy::AdviseTime(
         Event->MarkTime = baseTime + streamTime;
 
         // perform request
-        hr = KsSynchronousDeviceControl(m_hClock, IOCTL_KS_ENABLE_EVENT, (PVOID)&Property, sizeof(KSEVENT), (PVOID)Event, sizeof(KSEVENT_TIME_MARK), &BytesReturned);
+        hr = KsSynchronousDeviceControl(m_hOwnClock, IOCTL_KS_ENABLE_EVENT, (PVOID)&Property, sizeof(KSEVENT), (PVOID)Event, sizeof(KSEVENT_TIME_MARK), &BytesReturned);
         if (SUCCEEDED(hr))
         {
             // store event handle
@@ -738,7 +773,7 @@ CKsProxy::AdvisePeriodic(
     if (!pdwAdviseCookie)
         return E_POINTER;
 
-    if (!m_hClock)
+    if (!m_hOwnClock)
     {
         // create clock
         hr = CreateClockInstance();
@@ -763,7 +798,7 @@ CKsProxy::AdvisePeriodic(
         Event->Interval = periodTime;
 
         // perform request
-        hr = KsSynchronousDeviceControl(m_hClock, IOCTL_KS_ENABLE_EVENT, (PVOID)&Property, sizeof(KSEVENT), (PVOID)Event, sizeof(KSEVENT_TIME_INTERVAL), &BytesReturned);
+        hr = KsSynchronousDeviceControl(m_hOwnClock, IOCTL_KS_ENABLE_EVENT, (PVOID)&Property, sizeof(KSEVENT), (PVOID)Event, sizeof(KSEVENT_TIME_INTERVAL), &BytesReturned);
         if (SUCCEEDED(hr))
         {
             // store event handle
@@ -795,10 +830,10 @@ CKsProxy::Unadvise(
     OutputDebugStringW(L"CKsProxy::Unadvise\n");
 #endif
 
-    if (m_hClock)
+    if (m_hOwnClock)
     {
         //lets disable the event
-        hr = KsSynchronousDeviceControl(m_hClock, IOCTL_KS_DISABLE_EVENT, (PVOID)dwAdviseCookie, sizeof(KSEVENTDATA), 0, 0, &BytesReturned);
+        hr = KsSynchronousDeviceControl(m_hOwnClock, IOCTL_KS_DISABLE_EVENT, (PVOID)dwAdviseCookie, sizeof(KSEVENTDATA), 0, 0, &BytesReturned);
         if (SUCCEEDED(hr))
         {
             // lets free event data
@@ -2138,7 +2173,7 @@ CKsProxy::KsGetClockHandle()
     OutputDebugStringW(L"CKsProxy::KsGetClockHandle\n");
 #endif
 
-    return m_hClock;
+    return m_hOwnClock;
 }
 
 
@@ -2592,6 +2627,7 @@ CKsProxy::Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)
 #endif
 
     // read device path
+    VariantInit(&varName);
     varName.vt = VT_BSTR;
     hr = pPropBag->Read(L"DevicePath", &varName, pErrorLog);
 
@@ -2601,7 +2637,7 @@ CKsProxy::Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)
         _swprintf(Buffer, L"CKsProxy::Load Read %lx\n", hr);
         OutputDebugStringW(Buffer);
 #endif
-        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, GetLastError());
+        return hr;
     }
 
 #ifdef KSPROXY_TRACE
@@ -2615,6 +2651,7 @@ CKsProxy::Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)
     if (hList == INVALID_HANDLE_VALUE)
     {
         // failed to create device list
+        SysFreeString(varName.bstrVal);
         return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, GetLastError());
     }
 
@@ -2622,7 +2659,10 @@ CKsProxy::Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)
     if (!SetupDiOpenDeviceInterfaceW(hList, (PCWSTR)varName.bstrVal, 0, &DeviceInterfaceData))
     {
         // failed to open device interface
+        hr = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, GetLastError());
         SetupDiDestroyDeviceInfoList(hList);
+        SysFreeString(varName.bstrVal);
+        return hr;
     }
 
     // FIXME handle device interface links(aliases)
@@ -2641,7 +2681,10 @@ CKsProxy::Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)
         _swprintf(Buffer, L"CKsProxy:: failed to open device with %lx\n", GetLastError());
         OutputDebugStringW(Buffer);
 #endif
-        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, GetLastError());
+        hr = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32, GetLastError());
+        m_hDevice = NULL;
+        SysFreeString(varName.bstrVal);
+        return hr;
     }
 
     // store device path
@@ -2745,17 +2788,7 @@ CKsProxy::Pause()
 
     EnterCriticalSection(&m_Lock);
 
-    if (m_FilterState == State_Running)
-    {
-        hr = SetPinState(KSSTATE_STOP);
-    }
-    if (SUCCEEDED(hr))
-    {
-        if (m_FilterState == State_Stopped)
-        {
-            hr = SetPinState(KSSTATE_PAUSE);
-        }
-    }
+    hr = SetPinState(KSSTATE_PAUSE);
 
     if (SUCCEEDED(hr))
         m_FilterState = State_Paused;
@@ -2780,15 +2813,17 @@ CKsProxy::Run(
 
     if (m_FilterState == State_Stopped)
     {
-        LeaveCriticalSection(&m_Lock);
         // setting filter state to pause
         hr = Pause();
         if (FAILED(hr))
+        {
+            LeaveCriticalSection(&m_Lock);
             return hr;
-
-        EnterCriticalSection(&m_Lock);
+        }
         assert(m_FilterState == State_Paused);
     }
+
+    SetPinClock(tStart);
 
     hr = SetPinState(KSSTATE_RUN);
 
@@ -2847,8 +2882,9 @@ CKsProxy::SetPinState(
             if (PinInfo.dir == PINDIR_OUTPUT)
             {
                 hr = COutputPin_SetState(Pin, State);
-                if (SUCCEEDED(hr))
-                    continue;
+                if (FAILED(hr))
+                    return hr;
+                continue;
             }
         }
 
@@ -2857,6 +2893,9 @@ CKsProxy::SetPinState(
 
         // get pin handle
         HANDLE hPin = pObject->KsGetObjectHandle();
+
+        // the pin itself keeps it open
+        pObject->Release();
 
         // sanity check
         assert(hPin && hPin != INVALID_HANDLE_VALUE);
@@ -2873,7 +2912,21 @@ CKsProxy::SetPinState(
         if (FAILED(hr))
             return hr;
     }
-    return hr;
+    return S_OK;
+}
+
+// Tells the pins which clock to use, and when the graph started
+VOID
+CKsProxy::SetPinClock(
+    REFERENCE_TIME StartTime)
+{
+    PIN_DIRECTION PinDir;
+
+    for (ULONG Index = 0; Index < m_Pins.size(); Index++)
+    {
+        if (SUCCEEDED(m_Pins[Index]->QueryDirection(&PinDir)) && PinDir == PINDIR_OUTPUT)
+            COutputPin_SetClock(m_Pins[Index], m_ReferenceClock, StartTime);
+    }
 }
 
 HRESULT
@@ -2886,6 +2939,23 @@ CKsProxy::GetState(
         return E_POINTER;
 
     *State = m_FilterState;
+
+    if (m_FilterState == State_Paused)
+    {
+        PIN_DIRECTION PinDir;
+        IPin * TempPin;
+
+        // a live source has no data to show before it runs
+        for (ULONG Index = 0; Index < m_Pins.size(); Index++)
+        {
+            if (SUCCEEDED(m_Pins[Index]->QueryDirection(&PinDir)) && PinDir == PINDIR_OUTPUT &&
+                SUCCEEDED(m_Pins[Index]->ConnectedTo(&TempPin)))
+            {
+                TempPin->Release();
+                return VFW_S_CANT_CUE;
+            }
+        }
+    }
     return S_OK;
 }
 
@@ -2914,19 +2984,21 @@ CKsProxy::SetSyncSource(
     if (pClock)
     {
         hr = pClock->QueryInterface(IID_IKsClock, (void**)&pKsClock);
-        if (FAILED(hr))
+        if (SUCCEEDED(hr))
         {
-            hr = m_ReferenceClock->QueryInterface(IID_IKsClock, (void**)&pKsClock);
-            if (FAILED(hr))
-                return hr;
+            // get clock handle
+            hClock = pKsClock->KsGetClockHandle();
+
+            // release IKsClock interface
+            pKsClock->Release();
+            m_hClock = hClock;
         }
-
-        // get clock handle
-        hClock = pKsClock->KsGetClockHandle();
-
-        // release IKsClock interface
-        pKsClock->Release();
-        m_hClock = hClock;
+        else
+        {
+            // FIXME: Windows makes a kernel clock that follows this one.
+            // Without a clock, the pins tell no times
+            m_hClock = NULL;
+        }
     }
     else
     {
@@ -2942,6 +3014,13 @@ CKsProxy::SetSyncSource(
         pin = m_Pins[Index];
         if (!pin)
             continue;
+
+        // the other ones have no kernel pin; they are asked for the clock
+        // when the graph starts
+        IPin * TempPin;
+        if (FAILED(pin->ConnectedTo(&TempPin)))
+            continue;
+        TempPin->Release();
 
         // get IKsObject interface
         hr = pin->QueryInterface(IID_IKsObject, (void **)&pObject);
@@ -3000,6 +3079,7 @@ CKsProxy::SetSyncSource(
     }
 
     m_ReferenceClock = pClock;
+    SetPinClock(0);
 #ifdef KSPROXY_TRACE
     OutputDebugStringW(L"CKsProxy::SetSyncSource done\n");
 #endif
@@ -3082,7 +3162,7 @@ CKsProxy::QueryFilterInfo(
     OutputDebugStringW(L"CKsProxy::QueryFilterInfo\n");
 #endif
 
-    pInfo->achName[0] = L'\0';
+    wcscpy(pInfo->achName, m_FilterName);
     pInfo->pGraph = m_pGraph;
 
     if (m_pGraph)
@@ -3113,6 +3193,11 @@ CKsProxy::JoinFilterGraph(
         // leaving graph
         m_pGraph = 0;
     }
+
+    if (pName)
+        lstrcpynW(m_FilterName, pName, MAX_FILTER_NAME);
+    else
+        m_FilterName[0] = L'\0';
 
     return S_OK;
 }
