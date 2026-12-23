@@ -16,6 +16,9 @@
 
 #define MAX_TEXT_BUFFER 0x2710000
 
+/* Size of the pieces that NtGdiGetFontData copies */
+#define FONT_DATA_PART 0x10000
+
 HFONT APIENTRY
 HfontCreate(
     _In_ const ENUMLOGFONTEXDVW *pelfw,
@@ -684,22 +687,9 @@ NtGdiGetFontData(
   PTEXTOBJ TextObj;
   PFONTGDI FontGdi;
   DWORD Result = GDI_ERROR;
-  NTSTATUS Status = STATUS_SUCCESS;
-
-  if (Buffer && Size)
-  {
-     _SEH2_TRY
-     {
-         ProbeForRead(Buffer, Size, 1);
-     }
-     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-     {
-         Status = _SEH2_GetExceptionCode();
-     }
-     _SEH2_END
-  }
-
-  if (!NT_SUCCESS(Status)) return Result;
+  DWORD Done, Part;
+  PVOID SafeBuffer;
+  NTSTATUS Status;
 
   Dc = DC_LockDc(hDC);
   if (Dc == NULL)
@@ -721,7 +711,44 @@ NtGdiGetFontData(
 
   FontGdi = ObjToGDI(TextObj->Font, FONT);
 
-  Result = ftGdiGetFontData(FontGdi, Table, Offset, Buffer, Size);
+  /* Get the size of the table first */
+  Result = ftGdiGetFontData(FontGdi, Table, Offset, NULL, 0);
+
+  if (Buffer && Size && Result != GDI_ERROR)
+  {
+     Size = min(Size, Result);
+     Result = Size;
+
+     /* FreeType must not write to the buffer of the caller, and a font can be
+      * too large for the pool, so copy it in pieces */
+     SafeBuffer = ExAllocatePoolWithTag(PagedPool, min(Size, FONT_DATA_PART) + 1, GDITAG_TEXT);
+     if (!SafeBuffer)
+     {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        Result = GDI_ERROR;
+     }
+     else
+     {
+        for (Done = 0; Done < Size; Done += Part)
+        {
+           Part = min(Size - Done, FONT_DATA_PART);
+           if (Offset + Done < Offset ||
+               ftGdiGetFontData(FontGdi, Table, Offset + Done, SafeBuffer, Part) != Part)
+           {
+              Result = GDI_ERROR;
+              break;
+           }
+
+           Status = MmCopyToCaller((PBYTE)Buffer + Done, SafeBuffer, Part);
+           if (!NT_SUCCESS(Status))
+           {
+              Result = GDI_ERROR;
+              break;
+           }
+        }
+        ExFreePoolWithTag(SafeBuffer, GDITAG_TEXT);
+     }
+  }
 
   TEXTOBJ_UnlockText(TextObj);
 
