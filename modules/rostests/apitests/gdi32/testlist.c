@@ -59,6 +59,7 @@ extern void func_GetTextExtentExPoint(void);
 extern void func_GetTextFace(void);
 extern void func_GetTextMetrics(void);
 extern void func_LPtoDP(void);
+extern void func_LargeFont(void);
 extern void func_LcdBrightness(void);
 extern void func_MaskBlt(void);
 extern void func_MultiDisplayDC(void);
@@ -143,6 +144,7 @@ const struct test winetest_testlist[] =
     { "GetTextMetrics", func_GetTextMetrics },
     { "GetTextFace", func_GetTextFace },
     { "LPtoDP", func_LPtoDP },
+    { "LargeFont", func_LargeFont },
     { "LcdBrightness", func_LcdBrightness },
     { "MaskBlt", func_MaskBlt },
     { "MultiDisplayDC", func_MultiDisplayDC },
