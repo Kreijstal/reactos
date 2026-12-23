@@ -709,10 +709,8 @@ KiSwapThread(IN PKTHREAD CurrentThread,
     NextThread = Prcb->NextThread;
     if (NextThread)
     {
-        /* Already got a thread, set it up */
+        /* Already got a thread */
         Prcb->NextThread = NULL;
-        Prcb->CurrentThread = NextThread;
-        NextThread->State = Running;
     }
     else
     {
@@ -722,23 +720,40 @@ KiSwapThread(IN PKTHREAD CurrentThread,
         if (!NextThread)
             NextThread = KiStealReadyThread(Prcb);
 #endif
-        if (NextThread)
-        {
-            /* Switch to it */
-            Prcb->CurrentThread = NextThread;
-            NextThread->State = Running;
-        }
-        else
+        if (!NextThread)
         {
             /* Set the idle summary */
             InterlockedOrSetMember(&KiIdleSummary, Prcb->SetMember);
 
             /* Schedule the idle thread */
             NextThread = Prcb->IdleThread;
-            Prcb->CurrentThread = NextThread;
-            NextThread->State = Running;
         }
     }
+
+#ifdef CONFIG_SMP
+    /*
+     * KiSwapContext waits until another processor has saved the context of the
+     * next thread, and does so before it saves the context of the current
+     * thread. The paths that preempt a thread take the next thread first and
+     * ready the current one after that, so their waits can not form a circle.
+     * Here the current thread can have been woken already, before a next
+     * thread was taken, and be the thread the other processor switches to:
+     * both would wait forever. Switch to the idle thread instead, which saves
+     * the context of the current thread. No processor waits for the idle
+     * thread, so the idle loop can wait for the next thread.
+     */
+    if ((NextThread != CurrentThread) && KiIsThreadSwapBusy(NextThread))
+    {
+        /* The idle loop takes it (KiIdleTakeNextThread) */
+        NextThread->State = Standby;
+        Prcb->NextThread = NextThread;
+        NextThread = Prcb->IdleThread;
+    }
+#endif
+
+    /* Switch to it */
+    Prcb->CurrentThread = NextThread;
+    NextThread->State = Running;
 
     /* Sanity check and release the PRCB */
     ASSERT(CurrentThread != Prcb->IdleThread);
