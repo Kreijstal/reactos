@@ -78,7 +78,7 @@ TestField(
 }
 
 #define TEST_FIELD(Call, Data, Field) \
-    TestField(Call " " #Field, Call, &(Data), sizeof(Data), &(Data).Field)
+    TestField(Call " " #Field, Call, &(Data), sizeof(Data), (PVOID)&(Data).Field)
 
 static
 NTSTATUS
