@@ -42,8 +42,8 @@ typedef struct ETH_HEADER {
 typedef struct LAN_ADAPTER {
     LIST_ENTRY ListEntry;                   /* Entry on list */
     KSPIN_LOCK Lock;                        /* Lock for this structure */
-    UCHAR State, OldState;                  /* State of the adapter */
-    BOOLEAN CompletingReset;                /* Reset is finishing */
+    UCHAR State;                            /* State of the adapter */
+    UCHAR LinkState;                        /* Last link state NDIS indicated */
     KEVENT Event;                           /* Opening event */
     PVOID Context;                          /* Upper layer context information */
     NDIS_HANDLE NdisHandle;                 /* NDIS binding handle */
@@ -63,6 +63,7 @@ typedef struct LAN_ADAPTER {
     UINT Speed;                             /* Link speed */
     UINT PacketFilter;                      /* Packet filter for this adapter */
     CHEW_QUEUE ReceiveQueue;                /* Received packets, oldest first */
+    CHEW_QUEUE StatusQueue;                 /* Link state changes, oldest first */
 } LAN_ADAPTER, *PLAN_ADAPTER;
 
 /* LAN adapter state constants */
