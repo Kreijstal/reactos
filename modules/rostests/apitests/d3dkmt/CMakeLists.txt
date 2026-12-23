@@ -34,6 +34,7 @@ list(APPEND SOURCE
     d3dkmt_softgpu.c
     d3dkmt_devicekey.c
     d3dkmt_badpointer.c
+    d3dkmt_nestedpointer.c
     vidmm_test.c
     present_test.c
     dwm_test.c
