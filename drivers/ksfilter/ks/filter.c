@@ -1401,15 +1401,16 @@ IKsFilter_AddPin(
         if (!NextPin)
             break;
 
-        NextPin = CurPin;
+        CurPin = NextPin;
 
-    }while(NextPin != NULL);
+    }while(TRUE);
 
     /* get basic header */
     BasicHeader = (PKSBASIC_HEADER)((ULONG_PTR)CurPin - sizeof(KSBASIC_HEADER));
 
     /* store pin */
     BasicHeader->Next.Pin = Pin;
+    This->PinInstanceCount[Pin->Id]++;
 }
 
 VOID
@@ -1456,9 +1457,9 @@ IKsFilter_RemovePin(
             break;
 
         LastPin = CurPin;
-        NextPin = CurPin;
+        CurPin = NextPin;
 
-    }while(NextPin != NULL);
+    }while(CurPin != NULL);
 
     /* pin not found */
     ASSERT(0);
