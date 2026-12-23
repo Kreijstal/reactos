@@ -201,6 +201,100 @@ static void Test_UpdateCP_Rotated(void)
     }
 }
 
+/* With ETO_CLIPPED the pixels in the rectangle are the same as without, and the others are not changed */
+static void Test_Clipped(void)
+{
+    static const WCHAR s_Text[] = L"Wj Text fj";
+    static const INT s_Dx[] = { 260, -200, 10, 30, 30, -100, 30, 10, 30, 30 };
+    static const RECT s_Rects[] =
+    {
+        { 0, 0, CX, CY },
+        { 110, 0, CX, CY },     /* left */
+        { 0, 200, CX, CY },     /* top */
+        { 0, 0, 170, CY },      /* right */
+        { 0, 0, CX, 200 },      /* bottom */
+        { 110, 185, 205, 215 }, /* all sides */
+        { 131, 201, 132, 202 }, /* one pixel */
+        { 0, 0, 20, 20 },       /* no text in it */
+        { 150, 0, 150, CY },    /* empty */
+    };
+    static const BYTE s_Qualities[] = { NONANTIALIASED_QUALITY, ANTIALIASED_QUALITY };
+    static const LONG s_Angles[] = { 0, 300, 1800 };
+    HFONT hFont;
+    HGDIOBJ hFontOld;
+    HRGN hRgn, hRgn2;
+    POINT pt, ptClipped;
+    UINT i, c, x, y, cOutside, cInside, cch = lstrlenW(s_Text);
+    BOOL Lines, Opaque, UseDx, Complex;
+
+    C_ASSERT(_countof(s_Dx) == _countof(s_Text) - 1);
+
+    hRgn = CreateRectRgn(0, 0, 160, CY);
+    hRgn2 = CreateRectRgn(180, 190, CX, CY);
+    CombineRgn(hRgn, hRgn, hRgn2, RGN_OR);
+    DeleteObject(hRgn2);
+    SetBkColor(s_hdc, RGB(0, 255, 255));
+
+    for (c = 0; c < _countof(s_Qualities) * _countof(s_Angles) * 16; ++c)
+    {
+        Lines = (c & 1) != 0;
+        Opaque = (c & 2) != 0;
+        UseDx = (c & 4) != 0;
+        Complex = (c & 8) != 0;
+        hFont = MakeFont(48, s_Qualities[(c / 16) % _countof(s_Qualities)],
+                         s_Angles[c / 16 / _countof(s_Qualities)], Lines);
+        hFontOld = SelectObject(s_hdc, hFont);
+        SetBkMode(s_hdc, Opaque ? OPAQUE : TRANSPARENT);
+        SetTextAlign(s_hdc, TA_UPDATECP);
+        SelectClipRgn(s_hdc, Complex ? hRgn : NULL);
+
+        Clear();
+        MoveToEx(s_hdc, 100, 170, NULL);
+        ok(ExtTextOutW(s_hdc, 0, 0, 0, NULL, s_Text, cch, UseDx ? s_Dx : NULL), "ExtTextOutW failed\n");
+        GetCurrentPositionEx(s_hdc, &pt);
+        Save();
+
+        for (i = 0; i < _countof(s_Rects); ++i)
+        {
+            Clear();
+            MoveToEx(s_hdc, 100, 170, NULL);
+            ok(ExtTextOutW(s_hdc, 0, 0, ETO_CLIPPED, &s_Rects[i], s_Text, cch, UseDx ? s_Dx : NULL),
+               "ExtTextOutW failed\n");
+            GetCurrentPositionEx(s_hdc, &ptClipped);
+            GdiFlush();
+
+            cOutside = cInside = 0;
+            for (y = 0; y < CY; ++y)
+            {
+                for (x = 0; x < CX; ++x)
+                {
+                    POINT ptPixel = { x, y };
+                    DWORD Pixel = s_pBits[y * CX + x] & 0xFFFFFF;
+
+                    if (!PtInRect(&s_Rects[i], ptPixel))
+                        cOutside += (Pixel != 0xFFFFFF);
+                    else
+                        cInside += (Pixel != (s_Saved[y * CX + x] & 0xFFFFFF));
+                }
+            }
+            ok(cOutside == 0, "Case %u, rect %u: %u pixels were drawn outside\n", c, i, cOutside);
+            ok(cInside == 0, "Case %u, rect %u: %u pixels are wrong inside\n", c, i, cInside);
+            ok(ptClipped.x == pt.x && ptClipped.y == pt.y,
+               "Case %u, rect %u: Position is %ld,%ld, expected %ld,%ld\n",
+               c, i, ptClipped.x, ptClipped.y, pt.x, pt.y);
+        }
+
+        SelectObject(s_hdc, hFontOld);
+        DeleteObject(hFont);
+    }
+
+    SelectClipRgn(s_hdc, NULL);
+    DeleteObject(hRgn);
+    SetTextAlign(s_hdc, 0);
+    SetBkMode(s_hdc, TRANSPARENT);
+    SetBkColor(s_hdc, RGB(255, 255, 255));
+}
+
 START_TEST(ExtTextOut)
 {
     BITMAPINFO bmi;
@@ -224,6 +318,7 @@ START_TEST(ExtTextOut)
         Test_UpdateCP_Position();
         Test_UpdateCP_AfterSpace();
         Test_UpdateCP_Rotated();
+        Test_Clipped();
         SelectObject(s_hdc, hbmOld);
         DeleteObject(hbm);
     }

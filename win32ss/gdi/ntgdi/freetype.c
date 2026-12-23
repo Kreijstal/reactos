@@ -6936,7 +6936,7 @@ IntDrawLargeGlyph(
     _In_ const FONT_CACHE_ENTRY *Cache,
     _In_ const RECTL *prclBox,
     _In_ const RECTL *prclDest,
-    _In_opt_ const RECTL *prclClip)
+    _In_ CLIPOBJ *pco)
 {
     RECTL rclVisible, rclSurface, rclTile;
     SIZEL sizTile;
@@ -6954,8 +6954,7 @@ IntDrawLargeGlyph(
     /* Find the visible part */
     RECTL_vSetRect(&rclSurface, 0, 0, psoDest->sizlBitmap.cx, psoDest->sizlBitmap.cy);
     if (!RECTL_bIntersectRect(&rclVisible, prclDest, &rclSurface) ||
-        !RECTL_bIntersectRect(&rclVisible, &rclVisible, &((CLIPOBJ *)&dc->co)->rclBounds) ||
-        (prclClip && !RECTL_bIntersectRect(&rclVisible, &rclVisible, prclClip)))
+        !RECTL_bIntersectRect(&rclVisible, &rclVisible, &pco->rclBounds))
     {
         return TRUE;
     }
@@ -7029,7 +7028,7 @@ IntDrawLargeGlyph(
 
             if (!IntEngMaskBlt(psoDest,
                                psoTile,
-                               (CLIPOBJ *)&dc->co,
+                               pco,
                                pxloRGB2Dst,
                                pxloDst2RGB,
                                &rclTile,
@@ -7051,6 +7050,50 @@ Cleanup:
     FT_Bitmap_Done(glyph->library, &AlignedBitmap);
     ExFreePoolWithTag(Bitmap.buffer, TAG_FONT);
     return bResult;
+}
+
+/* Limit the clip region of the DC to a rectangle. The result has to be freed with IntEngFreeClipResources. */
+static BOOL
+IntInitTextClip(
+    _Out_ XCLIPOBJ *pcoText,
+    _In_ const XCLIPOBJ *pcoDC,
+    _In_ const RECTL *prcl)
+{
+    RECTL *prclRects = NULL, rclRect, rclBounds = { 0, 0, 0, 0 };
+    ULONG i, cRects = 0;
+
+    IntEngInitClipObj(pcoText);
+
+    if (pcoDC->RectCount > 1)
+    {
+        prclRects = ExAllocatePoolWithTag(PagedPool, pcoDC->RectCount * sizeof(RECTL), TAG_FONT);
+        if (!prclRects)
+            return FALSE;
+    }
+
+    for (i = 0; i < pcoDC->RectCount; ++i)
+    {
+        if (!RECTL_bIntersectRect(&rclRect, &pcoDC->Rects[i], prcl))
+            continue;
+
+        if (cRects == 0)
+            rclBounds = rclRect;
+        else
+            RECTL_bUnionRect(&rclBounds, &rclBounds, &rclRect);
+
+        if (prclRects)
+            prclRects[cRects] = rclRect;
+        ++cRects;
+    }
+
+    /* Nothing is drawn with empty bounds */
+    IntEngUpdateClipRegion(pcoText, cRects, prclRects, &rclBounds);
+
+    if (prclRects)
+        ExFreePoolWithTag(prclRects, TAG_FONT);
+
+    /* The rectangles could not be copied, if the count is wrong */
+    return (cRects <= 1 || pcoText->RectCount == cRects);
 }
 
 BOOL
@@ -7096,13 +7139,18 @@ IntExtTextOutW(
     PMATRIX pmxWorldToDevice;
     FT_Vector delta, vecAscent64, vecDescent64, vec;
     LOGFONTW *plf;
-    BOOL use_kerning, bResult, DoBreak;
+    BOOL use_kerning, bResult;
     FONT_CACHE_ENTRY Cache;
     FT_Matrix mat;
     BOOL bNoTransform;
     DWORD ch0, ch1;
     const DWORD del = 0x7f, nbsp = 0xa0; // DEL is ASCII DELETE and nbsp is a non-breaking space
     FONTLINK_CHAIN Chain;
+    XCLIPOBJ coText;
+    CLIPOBJ *pco = (CLIPOBJ *)&dc->co;
+    RECTL rclClip, rclVisible;
+
+    IntEngInitClipObj(&coText);
 
     /* Check if String is valid */
     if (Count > 0xFFFF || (Count > 0 && String == NULL))
@@ -7167,11 +7215,25 @@ IntExtTextOutW(
         lprc->top    += dc->ptlDCOrig.y;
         lprc->right  += dc->ptlDCOrig.x;
         lprc->bottom += dc->ptlDCOrig.y;
+
+        if (fuOptions & ETO_CLIPPED)
+        {
+            /* Everything that is drawn has to stay in the rectangle */
+            rclClip = *lprc;
+            RECTL_vMakeWellOrdered(&rclClip);
+            if (!IntInitTextClip(&coText, &dc->co, &rclClip))
+            {
+                EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                bResult = FALSE;
+                goto Cleanup;
+            }
+            pco = (CLIPOBJ *)&coText;
+        }
     }
 
     if (lprc && (fuOptions & ETO_OPAQUE))
     {
-        IntEngFillBox(dc,
+        IntEngFillBox(dc, pco,
                       lprc->left, lprc->top,
                       lprc->right - lprc->left, lprc->bottom - lprc->top,
                       &dc->eboBackground.BrushObject);
@@ -7295,7 +7357,7 @@ IntExtTextOutW(
             if (Cache.Hashed.matTransform.xy == 0 && Cache.Hashed.matTransform.yx == 0)
             {
                 INT CY = (vecAscent64.y - vecDescent64.y + 32) >> 6;
-                IntEngFillBox(dc, X0, Y0, DX, CY, &dc->eboBackground.BrushObject);
+                IntEngFillBox(dc, pco, X0, Y0, DX, CY, &dc->eboBackground.BrushObject);
             }
             else
             {
@@ -7309,7 +7371,7 @@ IntExtTextOutW(
                     { X1 + DX,  Y1 + DY },
                     { X1,       Y1      },
                 };
-                IntEngFillPolygon(dc, Points, 4, &dc->eboBackground.BrushObject);
+                IntEngFillPolygon(dc, pco, Points, 4, &dc->eboBackground.BrushObject);
             }
         }
     }
@@ -7326,7 +7388,6 @@ IntExtTextOutW(
     X64 = RealXStart64;
     Y64 = RealYStart64;
     previous = 0;
-    DoBreak = FALSE;
     bResult = TRUE; /* Assume success */
     for (i = 0; i < Count; ++i)
     {
@@ -7409,20 +7470,14 @@ IntExtTextOutW(
                                    &Cache,
                                    &rclLarge,
                                    &DestRect,
-                                   (fuOptions & ETO_CLIPPED) ? lprc : NULL))
+                                   pco))
             {
                 DPRINT1("Failed to draw a large glyph!\n");
                 bResult = FALSE;
                 break;
             }
-
-            if (lprc && (fuOptions & ETO_CLIPPED) && DestRect.right >= lprc->right)
-            {
-                DestRect.right = lprc->right;
-                DoBreak = TRUE;
-            }
         }
-        else if ((glyphSize.cx != 0) && (glyphSize.cy != 0))
+        else if (RECTL_bIntersectRect(&rclVisible, &DestRect, &pco->rclBounds))
         {
             /*
              * We should create the bitmap out of the loop at the biggest possible
@@ -7452,26 +7507,9 @@ IntExtTextOutW(
              * Use the font data as a mask to paint onto the DCs surface using a
              * brush.
              */
-            if (lprc && (fuOptions & ETO_CLIPPED))
-            {
-                // We do the check '>=' instead of '>' to possibly save an iteration
-                // through this loop, since it's breaking after the drawing is done,
-                // and x is always incremented.
-                if (DestRect.right >= lprc->right)
-                {
-                    DestRect.right = lprc->right;
-                    DoBreak = TRUE;
-                }
-
-                if (DestRect.bottom >= lprc->bottom)
-                {
-                    DestRect.bottom = lprc->bottom;
-                }
-            }
-
             if (!IntEngMaskBlt(psoDest,
                                psoGlyph,
-                               (CLIPOBJ *)&dc->co,
+                               pco,
                                &exloRGB2Dst.xlo,
                                &exloDst2RGB.xlo,
                                &DestRect,
@@ -7485,9 +7523,6 @@ IntExtTextOutW(
             EngUnlockSurface(psoGlyph);
             EngDeleteSurface((HSURF)hbmGlyph);
         }
-
-        if (DoBreak)
-            break;
 
         if (NULL == Dx)
         {
@@ -7579,7 +7614,7 @@ IntExtTextOutW(
                 if (Cache.Hashed.matTransform.xy == 0 && Cache.Hashed.matTransform.yx == 0)
                 {
                     INT CY = (vecB64.y - vecA64.y + 32) >> 6;
-                    IntEngFillBox(dc, X0, Y0, DX, CY, &dc->eboText.BrushObject);
+                    IntEngFillBox(dc, pco, X0, Y0, DX, CY, &dc->eboText.BrushObject);
                 }
                 else
                 {
@@ -7593,7 +7628,7 @@ IntExtTextOutW(
                         { X1 + DX,  Y1 + DY },
                         { X1,       Y1      },
                     };
-                    IntEngFillPolygon(dc, Points, 4, &dc->eboText.BrushObject);
+                    IntEngFillPolygon(dc, pco, Points, 4, &dc->eboText.BrushObject);
                 }
             }
         }
@@ -7613,7 +7648,7 @@ IntExtTextOutW(
                 if (Cache.Hashed.matTransform.xy == 0 && Cache.Hashed.matTransform.yx == 0)
                 {
                     INT CY = (vecB64.y - vecA64.y + 32) >> 6;
-                    IntEngFillBox(dc, X0, Y0, DX, CY, &dc->eboText.BrushObject);
+                    IntEngFillBox(dc, pco, X0, Y0, DX, CY, &dc->eboText.BrushObject);
                 }
                 else
                 {
@@ -7627,7 +7662,7 @@ IntExtTextOutW(
                         { X1 + DX,  Y1 + DY },
                         { X1,       Y1      },
                     };
-                    IntEngFillPolygon(dc, Points, 4, &dc->eboText.BrushObject);
+                    IntEngFillPolygon(dc, pco, Points, 4, &dc->eboText.BrushObject);
                 }
             }
         }
@@ -7639,6 +7674,7 @@ IntExtTextOutW(
     EXLATEOBJ_vCleanup(&exloDst2RGB);
 
 Cleanup:
+    IntEngFreeClipResources(&coText);
     DC_vFinishBlit(dc, NULL);
 
     if (TextObj != NULL)
@@ -7795,7 +7831,7 @@ NtGdiExtTextOutW(
                             XStart,
                             YStart,
                             fuOptions,
-                            &SafeRect,
+                            UnsafeRect ? &SafeRect : NULL,
                             SafeString,
                             Count,
                             SafeDx,

@@ -588,8 +588,8 @@ FillPolygon(
 
 BOOL FASTCALL
 IntFillPolygon(
-    PDC dc,
     SURFACE *psurf,
+    CLIPOBJ *pco,
     BRUSHOBJ *BrushObj,
     CONST PPOINT Points,
     int Count,
@@ -641,7 +641,7 @@ IntFillPolygon(
                 IntEngBitBlt(&psurf->SurfObj,
                              NULL,
                              NULL,
-                             (CLIPOBJ *)&dc->co,
+                             pco,
                              NULL,
                              &LineRect,
                              NULL,
