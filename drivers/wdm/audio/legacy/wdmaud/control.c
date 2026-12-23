@@ -152,27 +152,37 @@ WdmAudIoctlClose(
     IN  PWDMAUD_DEVICE_INFO DeviceInfo,
     IN  PWDMAUD_CLIENT ClientInfo)
 {
+    PWDMAUD_DEVICE_EXTENSION DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    NTSTATUS Status;
     ULONG Index;
+
+    KeWaitForSingleObject(&DeviceExtension->PinLock, Executive, KernelMode, FALSE, NULL);
 
     for(Index = 0; Index < ClientInfo->NumPins; Index++)
     {
-        if (ClientInfo->hPins[Index].Handle == DeviceInfo->hDevice && ClientInfo->hPins[Index].Type != MIXER_DEVICE_TYPE)
-        {
-            DPRINT1("Closing device %p\n", DeviceInfo->hDevice);
-            ZwClose(DeviceInfo->hDevice);
-            ClientInfo->hPins[Index].Handle = NULL;
-            SetIrpIoStatus(Irp, STATUS_SUCCESS, sizeof(WDMAUD_DEVICE_INFO));
-            return STATUS_SUCCESS;
-        }
-        else if (ClientInfo->hPins[Index].Handle == DeviceInfo->hDevice && ClientInfo->hPins[Index].Type == MIXER_DEVICE_TYPE)
-        {
-            DPRINT1("Closing mixer %p\n", DeviceInfo->hDevice);
-            return WdmAudControlCloseMixer(DeviceObject, Irp, DeviceInfo, ClientInfo, Index);
-        }
+        if (DeviceInfo->hDevice && ClientInfo->hPins[Index].Handle == DeviceInfo->hDevice)
+            break;
     }
 
-    SetIrpIoStatus(Irp, STATUS_INVALID_PARAMETER, sizeof(WDMAUD_DEVICE_INFO));
-    return STATUS_INVALID_PARAMETER;
+    if (Index == ClientInfo->NumPins)
+    {
+        Status = SetIrpIoStatus(Irp, STATUS_INVALID_PARAMETER, sizeof(WDMAUD_DEVICE_INFO));
+    }
+    else if (ClientInfo->hPins[Index].Type == MIXER_DEVICE_TYPE)
+    {
+        DPRINT1("Closing mixer %p\n", DeviceInfo->hDevice);
+        Status = WdmAudControlCloseMixer(DeviceObject, Irp, DeviceInfo, ClientInfo, Index);
+    }
+    else
+    {
+        DPRINT1("Closing device %p\n", DeviceInfo->hDevice);
+        ClientInfo->hPins[Index].Handle = NULL;
+        ZwClose(DeviceInfo->hDevice);
+        Status = SetIrpIoStatus(Irp, STATUS_SUCCESS, sizeof(WDMAUD_DEVICE_INFO));
+    }
+
+    KeReleaseMutex(&DeviceExtension->PinLock, FALSE);
+    return Status;
 }
 
 NTSTATUS
@@ -388,6 +398,25 @@ WdmAudDeviceControl(
     return SetIrpIoStatus(Irp, STATUS_NOT_IMPLEMENTED, 0);
 }
 
+/* Release the buffers KsProbeStreamIrp locked, and give the request its own MDL back */
+static
+VOID
+FreeStreamMdls(
+    IN PIRP Irp,
+    IN PMDL OriginalMdl)
+{
+    PMDL Mdl, NextMdl;
+
+    for (Mdl = Irp->MdlAddress; Mdl; Mdl = NextMdl)
+    {
+        NextMdl = Mdl->Next;
+        if (Mdl->MdlFlags & MDL_PAGES_LOCKED)
+            MmUnlockPages(Mdl);
+        IoFreeMdl(Mdl);
+    }
+    Irp->MdlAddress = OriginalMdl;
+}
+
 NTSTATUS
 NTAPI
 IoCompletion (
@@ -396,7 +425,6 @@ IoCompletion (
     PVOID Ctx)
 {
     PKSSTREAM_HEADER Header;
-    PMDL Mdl, NextMdl;
     PWDMAUD_COMPLETION_CONTEXT Context = (PWDMAUD_COMPLETION_CONTEXT)Ctx;
 
     /* get stream header */
@@ -406,24 +434,7 @@ IoCompletion (
     ASSERT(Header);
 
     /* time to free all allocated mdls */
-    Mdl = Irp->MdlAddress;
-
-    while(Mdl)
-    {
-        /* get next mdl */
-        NextMdl = Mdl->Next;
-
-        /* unlock pages */
-        MmUnlockPages(Mdl);
-
-        /* grab next mdl */
-        Mdl = NextMdl;
-    }
-    //IoFreeMdl(Mdl);
-    /* clear mdl list */
-    Irp->MdlAddress = Context->Mdl;
-
-
+    FreeStreamMdls(Irp, Context->Mdl);
 
     DPRINT("IoCompletion Irp %p IoStatus %lx Information %lx\n", Irp, Irp->IoStatus.Status, Irp->IoStatus.Information);
 
@@ -511,7 +522,7 @@ WdmAudReadWrite(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("KsProbeStreamIrp failed with Status %x Cancel %u\n", Status, Irp->Cancel);
-        Irp->MdlAddress = Mdl;
+        FreeStreamMdls(Irp, Mdl);
         FreeItem(Context);
         return SetIrpIoStatus(Irp, Status, 0);
     }
@@ -525,7 +536,7 @@ WdmAudReadWrite(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Invalid pin handle %p\n", DeviceInfo->hDevice);
-        Irp->MdlAddress = Mdl;
+        FreeStreamMdls(Irp, Mdl);
         FreeItem(Context);
         return SetIrpIoStatus(Irp, Status, 0);
     }

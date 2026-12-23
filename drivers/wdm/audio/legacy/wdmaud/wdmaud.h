@@ -68,6 +68,8 @@ typedef struct
     KEVENT InitializationCompletionEvent;
     ULONG WorkItemActive;
     KMUTEX InitializationLock;
+    /* Guards the pins of the clients, and which device the sysaudio handle is attached to */
+    KMUTEX PinLock;
 
     PDEVICE_OBJECT NextDeviceObject;
 }WDMAUD_DEVICE_EXTENSION, *PWDMAUD_DEVICE_EXTENSION;
@@ -264,21 +266,13 @@ NTAPI
 WdmAudWaveInitialize(
     IN PDEVICE_OBJECT DeviceObject);
 
-ULONG
-ClosePin(
-    IN  PWDMAUD_CLIENT ClientInfo,
-    IN  ULONG FilterId,
-    IN  ULONG PinId,
-    IN  SOUND_DEVICE_TYPE DeviceType);
-
 NTSTATUS
 InsertPinHandle(
     IN  PWDMAUD_CLIENT ClientInfo,
     IN  ULONG FilterId,
     IN  ULONG PinId,
     IN  SOUND_DEVICE_TYPE DeviceType,
-    IN  HANDLE PinHandle,
-    IN  ULONG FreeIndex);
+    IN  HANDLE PinHandle);
 
 NTSTATUS
 GetSysAudioDevicePnpName(
