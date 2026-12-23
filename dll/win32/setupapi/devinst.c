@@ -4298,9 +4298,26 @@ BOOL WINAPI SetupDiSetClassInstallParamsA(
         PSP_CLASSINSTALL_HEADER ClassInstallParams,
         DWORD ClassInstallParamsSize)
 {
-    FIXME("%p %p %x %u\n",DeviceInfoSet, DeviceInfoData,
-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
-    return FALSE;
+    TRACE("%p %p %p %u\n", DeviceInfoSet, DeviceInfoData,
+          ClassInstallParams, ClassInstallParamsSize);
+
+    if (ClassInstallParams && ClassInstallParamsSize >= sizeof(*ClassInstallParams))
+    {
+        switch (ClassInstallParams->InstallFunction)
+        {
+            /* These have strings, and SetupDiSetClassInstallParamsW does not support them either */
+            case DIF_SELECTDEVICE:
+            case DIF_TROUBLESHOOTER:
+            case DIF_POWERMESSAGEWAKE:
+                FIXME("InstallFunction %x\n", ClassInstallParams->InstallFunction);
+                SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+                return FALSE;
+        }
+    }
+
+    /* The other parameters are the same for A and W */
+    return SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData,
+                                         ClassInstallParams, ClassInstallParamsSize);
 }
 
 static BOOL WINAPI
