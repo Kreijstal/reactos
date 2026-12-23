@@ -809,6 +809,17 @@ KspHandleNecessaryPropertyInstances(
     return STATUS_SUCCESS;
 }
 
+static
+BOOLEAN
+KspFormatMatches(
+    IN const GUID *Format1,
+    IN const GUID *Format2)
+{
+    return IsEqualGUIDAligned(Format1, Format2) ||
+           IsEqualGUIDAligned(Format1, &KSDATAFORMAT_TYPE_WILDCARD) ||
+           IsEqualGUIDAligned(Format2, &KSDATAFORMAT_TYPE_WILDCARD);
+}
+
 NTSTATUS
 KspHandleDataIntersection(
     IN PIRP Irp,
@@ -821,7 +832,9 @@ KspHandleDataIntersection(
     PKSMULTIPLE_ITEM MultipleItem;
     PKSDATARANGE DataRange;
     NTSTATUS Status = STATUS_NO_MATCH;
-    ULONG Index, Length;
+    const KSPIN_DESCRIPTOR_EX *PinDescriptor;
+    PUCHAR RangesEnd;
+    ULONG Index, PinIndex, Length;
     PIO_STACK_LOCATION IoStack;
     KSP_PIN * Pin = (KSP_PIN*)Request;
 
@@ -858,34 +871,59 @@ KspHandleDataIntersection(
         return STATUS_NOT_IMPLEMENTED;
     }
 
-    for(Index = 0; Index < MultipleItem->Count; Index++)
+    /* The property handler made sure of the pin only */
+    RangesEnd = (PUCHAR)Pin + IoStack->Parameters.DeviceIoControl.InputBufferLength;
+    if ((PUCHAR)DataRange > RangesEnd)
     {
-        UNICODE_STRING MajorFormat, SubFormat, Specifier;
-        /* convert the guid to string */
-        RtlStringFromGUID(&DataRange->MajorFormat, &MajorFormat);
-        RtlStringFromGUID(&DataRange->SubFormat, &SubFormat);
-        RtlStringFromGUID(&DataRange->Specifier, &Specifier);
+        IoStatus->Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
 
-        DPRINT("KspHandleDataIntersection Index %lu PinId %lu MajorFormat %S SubFormat %S Specifier %S FormatSize %lu SampleSize %lu Align %lu Flags %lx Reserved %lx DataLength %lu\n", Index, Pin->PinId, MajorFormat.Buffer, SubFormat.Buffer, Specifier.Buffer,
-               DataRange->FormatSize, DataRange->SampleSize, DataRange->Alignment, DataRange->Flags, DataRange->Reserved, DataLength);
+    PinDescriptor = &This->Filter.Descriptor->PinDescriptors[Pin->PinId];
+
+    for (Index = 0; Index < MultipleItem->Count; Index++)
+    {
+        if ((ULONG_PTR)(RangesEnd - (PUCHAR)DataRange) < sizeof(KSDATARANGE) ||
+            DataRange->FormatSize < sizeof(KSDATARANGE) ||
+            DataRange->FormatSize > (ULONG_PTR)(RangesEnd - (PUCHAR)DataRange))
+        {
+            IoStatus->Status = STATUS_INVALID_PARAMETER;
+            return STATUS_INVALID_PARAMETER;
+        }
 
         /* FIXME implement KsPinDataIntersectionEx */
-        /* Call miniport's proprietary handler */
-        Status = This->Filter.Descriptor->PinDescriptors[Pin->PinId].IntersectHandler(&This->Filter,
-                                                                                      Irp,
-                                                                                      Pin,
-                                                                                      DataRange,
-                                                                                      This->Filter.Descriptor->PinDescriptors[Pin->PinId].PinDescriptor.DataRanges[0], /* HACK */
-                                                                                      DataLength,
-                                                                                      Data,
-                                                                                      &Length);
-        DPRINT("KspHandleDataIntersection Status %lx\n", Status);
-
-        if (Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL)
+        /* The handler of the driver sees each of its ranges that has the
+         * formats of the one of the caller, until one intersects */
+        for (PinIndex = 0; PinIndex < PinDescriptor->PinDescriptor.DataRangesCount; PinIndex++)
         {
-            ASSERT(Length);
-            IoStatus->Information = Length;
-            break;
+            PKSDATARANGE PinRange = PinDescriptor->PinDescriptor.DataRanges[PinIndex];
+
+            if (KspFormatMatches(&DataRange->MajorFormat, &PinRange->MajorFormat) &&
+                KspFormatMatches(&DataRange->SubFormat, &PinRange->SubFormat) &&
+                KspFormatMatches(&DataRange->Specifier, &PinRange->Specifier))
+            {
+                Length = 0;
+                Status = PinDescriptor->IntersectHandler(&This->Filter,
+                                                         Irp,
+                                                         Pin,
+                                                         DataRange,
+                                                         PinRange,
+                                                         DataLength,
+                                                         Data,
+                                                         &Length);
+                DPRINT("KspHandleDataIntersection Index %lu PinIndex %lu Status %lx\n", Index, PinIndex, Status);
+
+                if (Status != STATUS_NO_MATCH)
+                {
+                    IoStatus->Information = Length;
+                    IoStatus->Status = Status;
+                    return Status;
+                }
+            }
+
+            /* The list of attributes of a range is an entry on its own */
+            if (PinRange->Flags & KSDATAFORMAT_ATTRIBUTES)
+                PinIndex++;
         }
 
         DataRange = (PKSDATARANGE)((PUCHAR)DataRange + DataRange->FormatSize);
