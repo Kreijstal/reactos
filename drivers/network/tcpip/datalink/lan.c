@@ -425,6 +425,7 @@ static VOID LanReceiveWorker( PLIST_ENTRY Entry ) {
 
         /* Calculate packet size (excluding media header) */
         NdisQueryPacketLength(IPPacket.NdisPacket, &IPPacket.TotalSize);
+        IPPacket.TotalSize -= Adapter->HeaderSize;
     }
 
     if (wc <= 5)
