@@ -142,6 +142,11 @@ typedef struct _NDIS6_ADAPTER_EXT
     PIO_INTERRUPT_MESSAGE_INFO      MsiTable;
     BOOLEAN                         MsiConnected;
 
+    /* What InterruptDpc has to do: a bit for each message whose handler asked
+     * for a DPC (a device has at most 2048), and the line interrupt's DPC. */
+    LONG                            PendingMessages[2048 / 32];
+    LONG                            LineDpcPending;
+
     /* DMA adapter for AllocateCommonBuffer / scatter-gather. */
     struct _DMA_ADAPTER*            DmaAdapter;
     ULONG                           NumberOfMapRegisters;
@@ -387,6 +392,10 @@ NDIS_STATUS
 Ndis6IoInitDmaAdapter(
     _In_ PNDIS6_ADAPTER_EXT     Ext,
     _In_ PDEVICE_OBJECT         Pdo);
+
+VOID
+Ndis6IoDisconnectInterrupt(
+    _In_ PNDIS6_ADAPTER_EXT Ext);
 
 VOID
 Ndis6IoFreeDmaAdapter(
