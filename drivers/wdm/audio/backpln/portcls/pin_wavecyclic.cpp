@@ -1129,6 +1129,20 @@ CPortPinWaveCyclic::Init(
     PSUBDEVICE_DESCRIPTOR SubDeviceDescriptor = NULL;
     //IDrmAudioStream * DrmAudio = NULL;
 
+    if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_IN)
+    {
+        Capture = FALSE;
+    }
+    else if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_OUT)
+    {
+        Capture = TRUE;
+    }
+    else
+    {
+        DPRINT("Unexpected Communication %u DataFlow %u\n", KsPinDescriptor->Communication, KsPinDescriptor->DataFlow);
+        return STATUS_INVALID_PARAMETER;
+    }
+
     m_KsPinDescriptor = KsPinDescriptor;
     m_ConnectDetails = ConnectDetails;
     m_Miniport = GetWaveCyclicMiniport(Port);
@@ -1142,21 +1156,6 @@ CPortPinWaveCyclic::Init(
     Status = NewIrpQueue(&m_IrpQueue);
     if (!NT_SUCCESS(Status))
         return Status;
-
-    if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_IN)
-    {
-        Capture = FALSE;
-    }
-    else if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_OUT)
-    {
-        Capture = TRUE;
-    }
-    else
-    {
-        DPRINT("Unexpected Communication %u DataFlow %u\n", KsPinDescriptor->Communication, KsPinDescriptor->DataFlow);
-        DbgBreakPoint();
-        while(TRUE);
-    }
 
     Status = m_Miniport->NewStream(&m_Stream,
                                    NULL,

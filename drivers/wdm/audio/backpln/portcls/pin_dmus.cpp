@@ -497,6 +497,20 @@ CPortPinDMus::Init(
     PKSDATAFORMAT DataFormat;
     DMUS_STREAM_TYPE Type;
 
+    if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_IN)
+    {
+        Type = DMUS_STREAM_MIDI_RENDER;
+    }
+    else if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_OUT)
+    {
+        Type = DMUS_STREAM_MIDI_CAPTURE;
+    }
+    else
+    {
+        DPRINT("Unexpected Communication %u DataFlow %u\n", KsPinDescriptor->Communication, KsPinDescriptor->DataFlow);
+        return STATUS_INVALID_PARAMETER;
+    }
+
     Port->AddRef();
     Filter->AddRef();
 
@@ -517,21 +531,6 @@ CPortPinDMus::Init(
         return STATUS_INSUFFICIENT_RESOURCES;
 
     RtlMoveMemory(m_Format, DataFormat, DataFormat->FormatSize);
-
-    if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_IN)
-    {
-        Type = DMUS_STREAM_MIDI_RENDER;
-    }
-    else if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_OUT)
-    {
-        Type = DMUS_STREAM_MIDI_CAPTURE;
-    }
-    else
-    {
-        DPRINT("Unexpected Communication %u DataFlow %u\n", KsPinDescriptor->Communication, KsPinDescriptor->DataFlow);
-        DbgBreakPoint();
-        while(TRUE);
-    }
 
     Status = NewIrpQueue(&m_IrpQueue);
     if (!NT_SUCCESS(Status))
