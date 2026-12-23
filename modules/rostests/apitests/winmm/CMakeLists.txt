@@ -5,6 +5,7 @@ list(APPEND SOURCE
     AudioFirstOpen.c
     AudioMixing.c
     MixerLibrary.c
+    waveInRecord.c
     waveOutVolume.c)
 
 include_directories(

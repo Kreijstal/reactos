@@ -13,6 +13,7 @@ extern void func_AudioEndpoints(void);
 extern void func_AudioFirstOpen(void);
 extern void func_AudioMixing(void);
 extern void func_MixerLibrary(void);
+extern void func_waveInRecord(void);
 extern void func_waveOutVolume(void);
 
 const struct test winetest_testlist[] =
@@ -22,6 +23,7 @@ const struct test winetest_testlist[] =
     { "AudioFirstOpen", func_AudioFirstOpen },
     { "AudioMixing", func_AudioMixing },
     { "MixerLibrary", func_MixerLibrary },
+    { "waveInRecord", func_waveInRecord },
     { "waveOutVolume", func_waveOutVolume },
 
     { 0, 0 }
