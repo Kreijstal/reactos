@@ -208,6 +208,7 @@ VOID
 FASTCALL
 IntEngFillBox(
     IN OUT PDC dc,
+    IN CLIPOBJ *pco,
     IN INT X,
     IN INT Y,
     IN INT Width,
@@ -240,7 +241,7 @@ IntEngFillBox(
     IntEngBitBlt(&psurf->SurfObj,
                  NULL,
                  NULL,
-                 (CLIPOBJ *)&dc->co,
+                 pco,
                  NULL,
                  &DestRect,
                  NULL,
@@ -253,6 +254,7 @@ IntEngFillBox(
 VOID APIENTRY
 IntEngFillPolygon(
     IN OUT PDC dc,
+    IN CLIPOBJ *pco,
     IN POINTL *pPoints,
     IN UINT cPoints,
     IN BRUSHOBJ *BrushObj)
@@ -282,5 +284,5 @@ IntEngFillPolygon(
             Rect.bottom = y;
     }
 
-    IntFillPolygon(dc, dc->dclevel.pSurface, BrushObj, pPoints, cPoints, Rect, &g_PointZero);
+    IntFillPolygon(dc->dclevel.pSurface, pco, BrushObj, pPoints, cPoints, Rect, &g_PointZero);
 }

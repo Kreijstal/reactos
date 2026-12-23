@@ -53,6 +53,7 @@ VOID
 FASTCALL
 IntEngFillBox(
     IN OUT PDC dc,
+    IN CLIPOBJ *pco,
     IN INT X,
     IN INT Y,
     IN INT Width,
@@ -62,6 +63,7 @@ IntEngFillBox(
 VOID APIENTRY
 IntEngFillPolygon(
     IN OUT PDC dc,
+    IN CLIPOBJ *pco,
     IN POINTL *pPoints,
     IN UINT cPoints,
     IN BRUSHOBJ *BrushObj);

@@ -94,8 +94,8 @@ IntGdiPolygon(PDC    dc,
             BrushOrigin = *((PPOINTL)&pbrFill->ptOrigin);
             BrushOrigin.x += dc->ptlDCOrig.x;
             BrushOrigin.y += dc->ptlDCOrig.y;
-            ret = IntFillPolygon (dc,
-                                  psurf,
+            ret = IntFillPolygon (psurf,
+                                  (CLIPOBJ *)&dc->co,
                                   &dc->eboFill.BrushObject,
                                   Points,
                                   Count,
