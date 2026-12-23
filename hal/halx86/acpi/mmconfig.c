@@ -2,6 +2,7 @@
  * PROJECT:     ReactOS Hardware Abstraction Layer
  * LICENSE:     MIT (https://spdx.org/licenses/MIT)
  * PURPOSE:     Report the PCI Express configuration windows to the resource arbiters
+ *              and give the PCI bus handler access to them
  * COPYRIGHT:   Copyright 2026 Justin Miller <justin.miller@reactos.org>
  */
 
@@ -257,6 +258,71 @@ HalpPublishMmConfigRanges(VOID)
 
     ExFreePoolWithTag(List, TAG_HAL);
     return Status;
+}
+
+/**
+ * @brief
+ * Tells the PCI bus handler which buses of segment 0 the MCFG table has a
+ * window for, and maps the page through which it reaches them.
+ */
+CODE_SEG("INIT")
+VOID
+NTAPI
+HalpInitializeMmConfigAccess(
+    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock)
+{
+    PMCFG_TABLE Mcfg;
+    PMCFG_ALLOCATION Entry;
+    PHALP_MMCONFIG_WINDOW Window;
+    PHYSICAL_ADDRESS Address;
+    PHARDWARE_PTE Pte;
+    ULONG Index, EntryCount, Count = 0;
+
+    Mcfg = HalAcpiGetTable(LoaderBlock, MCFG_SIGNATURE);
+    if ((Mcfg == NULL) || (Mcfg->Header.Length < FIELD_OFFSET(MCFG_TABLE, Allocation)))
+        return;
+
+    EntryCount = (Mcfg->Header.Length - FIELD_OFFSET(MCFG_TABLE, Allocation)) /
+                 sizeof(MCFG_ALLOCATION);
+
+    for (Index = 0; (Index < EntryCount) && (Count < HALP_MAX_MMCONFIG_WINDOWS); Index++)
+    {
+        Entry = &Mcfg->Allocation[Index];
+        if ((Entry->PciSegmentGroup != 0) ||
+            (Entry->BaseAddress == 0) ||
+            (Entry->StartBusNumber > Entry->EndBusNumber))
+        {
+            continue;
+        }
+
+        /* Without PAE there is no way to map it */
+        if ((sizeof(HARDWARE_PTE) == sizeof(ULONG)) &&
+            (Entry->BaseAddress + (((ULONGLONG)Entry->EndBusNumber + 1) << 20) > 0x100000000ULL))
+        {
+            continue;
+        }
+
+        Window = &HalpMmConfigWindows[Count++];
+        Window->BaseAddress = Entry->BaseAddress;
+        Window->StartBus = Entry->StartBusNumber;
+        Window->EndBus = Entry->EndBusNumber;
+    }
+
+    if (Count == 0)
+        return;
+
+    Address.QuadPart = HalpMmConfigWindows[0].BaseAddress +
+                       ((ULONGLONG)HalpMmConfigWindows[0].StartBus << 20);
+    HalpMmConfigPage = HalpMapPhysicalMemory64(Address, 1);
+    if (HalpMmConfigPage == NULL)
+        return;
+
+    Pte = HalAddressToPte(HalpMmConfigPage);
+    Pte->CacheDisable = 1;
+    Pte->WriteThrough = 1;
+    HalpFlushTLB();
+
+    HalpMmConfigWindowCount = Count;
 }
 
 /* EOF */

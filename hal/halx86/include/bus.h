@@ -670,6 +670,20 @@ extern ULONG HalpBusType;
 
 /* Lines used by PCI devices, defined in legacy/bussupp.c */
 extern ULONG HalpPciIrqMask;
+/* Buses of PCI segment 0 whose configuration space is in memory (MCFG table) */
+#define HALP_MAX_MMCONFIG_WINDOWS 8
+
+typedef struct _HALP_MMCONFIG_WINDOW
+{
+    ULONGLONG BaseAddress; /* Of bus 0, also when the window starts at another bus */
+    ULONG StartBus;
+    ULONG EndBus;
+} HALP_MMCONFIG_WINDOW, *PHALP_MMCONFIG_WINDOW;
+
+extern HALP_MMCONFIG_WINDOW HalpMmConfigWindows[HALP_MAX_MMCONFIG_WINDOWS];
+extern ULONG HalpMmConfigWindowCount;
+extern PVOID HalpMmConfigPage;
+
 extern BOOLEAN HalpPCIConfigInitialized;
 extern ULONG HalpMinPciBus, HalpMaxPciBus;
 extern LIST_ENTRY HalpAllBusHandlers;
