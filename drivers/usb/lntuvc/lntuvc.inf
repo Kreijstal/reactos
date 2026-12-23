@@ -48,6 +48,19 @@ HKLM,%MediaCategories%\{FB6C428A-0353-11d1-905F-0000C0CC16BA},Display,1,00,00,00
 [lntuvc_CopyFiles.NT]
 lntuvc.sys
 
+[lntuvc_Inst.NT.Interfaces]
+AddInterface = %KSCATEGORY_CAPTURE%, GLOBAL, lntuvc_Interface
+AddInterface = %KSCATEGORY_VIDEO%, GLOBAL, lntuvc_Interface
+AddInterface = %KSCATEGORY_VIDEO_CAMERA%, GLOBAL, lntuvc_Interface
+
+[lntuvc_Interface]
+AddReg = lntuvc_Interface_AddReg
+
+; The driver puts the name of the camera in the place of this one
+[lntuvc_Interface_AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%USB\Class_0E&SubClass_03.DeviceDesc%
+
 [lntuvc_Inst.NT.Services]
 AddService = lntuvc, 0x00000002, lntuvc_Service_Inst
 
@@ -67,6 +80,10 @@ LoadOrderGroup = Base
 [Strings]
 ; Non-localizable
 LiberNT = "LiberNT Project"
+KSCATEGORY_CAPTURE = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_VIDEO = "{6994AD05-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_VIDEO_CAMERA = "{E5323777-F976-4F5B-9B55-B94699C46E44}"
+Proxy.CLSID = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 MediaCategories = "SYSTEM\CurrentControlSet\Control\MediaCategories"
 
 ; Localizable

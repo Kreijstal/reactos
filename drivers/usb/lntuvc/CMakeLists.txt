@@ -24,7 +24,5 @@ target_link_libraries(lntuvc
 set_module_type(lntuvc kernelmodedriver)
 add_importlibs(lntuvc ks ntoskrnl hal usbd)
 
-if(LIBERNT_UVC)
-    add_cd_file(TARGET lntuvc DESTINATION reactos/system32/drivers NO_CAB FOR all)
-    add_driver_inf(lntuvc lntuvc.inf)
-endif()
+add_cd_file(TARGET lntuvc DESTINATION reactos/system32/drivers NO_CAB FOR all)
+add_driver_inf(lntuvc lntuvc.inf)
