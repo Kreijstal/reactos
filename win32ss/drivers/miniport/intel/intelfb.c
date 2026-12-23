@@ -1,5 +1,5 @@
 /*
- * PROJECT:     ReactOS Intel HD Graphics (Broadwell) miniport
+ * PROJECT:     ReactOS Intel HD Graphics miniport
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Video port interface
  * COPYRIGHT:   Copyright 2026 Kreijstal
@@ -27,6 +27,7 @@ typedef struct
     ULONG CurrentMode;
     BOOLEAN ModeSet;
     BOOLEAN DisableBlt;                 /* registry: DisableAcceleration */
+    BOOLEAN FirmwareScreen;             /* generation 12: the mode stays as it is */
     VIDEO_POWER_STATE PowerState;
     WCHAR OpenGLDriver[FB_OPENGL_NAME_CHARS];
 
@@ -92,6 +93,18 @@ static const USHORT IntelfbDevices[] =
     0x1612, 0x1616, 0x161a, 0x161b, 0x161d, 0x161e,
     0x1622, 0x1626, 0x162a, 0x162b, 0x162d, 0x162e,
 };
+
+/* Raptor Lake-P: 3D, and the screen as the firmware set it up */
+static const USHORT IntelfbDevices12[] = {0xa7a0};
+
+static BOOLEAN
+IntelfbIsOneOf(const USHORT *List, ULONG Count, USHORT Device)
+{
+    while (Count--)
+        if (List[Count] == Device)
+            return TRUE;
+    return FALSE;
+}
 
 static VP_STATUS
 NTAPI
@@ -193,6 +206,55 @@ IntelfbBuildModes(PINTELFB_EXTENSION Ext)
         IntelfbAddMode(Ext, Sizes[i][0], Sizes[i][1], Timing);
 }
 
+/* Finds the picture that the firmware shows: an uncompressed one, in the aperture */
+static BOOLEAN
+IntelfbFirmwareScreen(PINTELFB_EXTENSION Ext)
+{
+    PINTEL_GPU Gpu = &Ext->Gpu;
+    INTEL_TIMING *Timing = &Gpu->Outputs[0].Timing;
+    ULONG Pipe, Control, Size, Stride, Surface;
+
+    for (Pipe = 0; Pipe < 4; ++Pipe)
+    {
+        if (!(IntelRead(Gpu, PWR_WELL_DRIVER) & PIPE_WELL_ON(Pipe)))
+            continue;
+        Control = IntelRead(Gpu, PLANE_CTL(Pipe));
+        if (!(Control & PLANE_ENABLE))
+            continue;
+        Size = IntelRead(Gpu, PLANE_SIZE(Pipe));
+        Stride = (IntelRead(Gpu, PLANE_STRIDE(Pipe)) & 0xfff) * 64;
+        Surface = IntelRead(Gpu, PLANE_SURF(Pipe)) & 0xfffff000;
+        Gpu->Width = (Size & 0xffff) + 1;
+        Gpu->Height = (Size >> 16) + 1;
+        if ((Control & (PLANE_FORMAT_MASK | PLANE_ORDER_RGB | PLANE_NOT_LINEAR)) != PLANE_FORMAT_XRGB ||
+            IntelRead(Gpu, PLANE_OFFSET(Pipe)) || Stride < Gpu->Width * 4 || Surface >= Ext->ApertureLength ||
+            Gpu->Height > (Ext->ApertureLength - Surface) / Stride)
+        {
+            VP_PRINT("pipe %c: cannot use the firmware's %lux%lu picture (control 0x%lx, stride %lu, at 0x%lx)\n",
+                     'A' + (CHAR)Pipe, Gpu->Width, Gpu->Height, Control, Stride, Surface);
+            continue;
+        }
+        Gpu->Stride = Stride;
+        Gpu->ScreenLength = Stride * Gpu->Height;
+        Ext->Aperture.QuadPart += Surface;
+
+        /* The refresh rate is not known: 60 Hz */
+        Timing->HDisplay = Timing->HTotal = (USHORT)Gpu->Width;
+        Timing->VDisplay = Timing->VTotal = (USHORT)Gpu->Height;
+        Timing->Clock = Gpu->Width * Gpu->Height * 60 / 1000;
+        Gpu->Outputs[0].Type = OutputDp;
+        Gpu->Outputs[0].Connected = TRUE;
+        Ext->FirmwareScreen = TRUE;
+        IntelfbAddMode(Ext, Gpu->Width, Gpu->Height, Timing);
+        if (!Ext->ModeCount)
+            return FALSE;
+        Ext->Modes[0].ScreenStride = Stride;
+        Ext->Modes[0].VideoMemoryBitmapWidth = Stride / 4;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static VOID
 IntelfbUnmap(PINTELFB_EXTENSION Ext)
 {
@@ -222,6 +284,7 @@ IntelfbFindAdapter(PVOID Extension, PVOID HwContext, PWSTR ArgumentString,
     USHORT Vendor = 0x8086;
     ULONG Slot = 0, i, Ggc, Reserved, Limit;
     PVIDEO_ACCESS_RANGE Registers = NULL, Aperture = NULL;
+    BOOLEAN Gen12;
 
     UNREFERENCED_PARAMETER(HwContext);
     UNREFERENCED_PARAMETER(ArgumentString);
@@ -240,10 +303,8 @@ IntelfbFindAdapter(PVOID Extension, PVOID HwContext, PWSTR ArgumentString,
         VideoPortGetBusData(Ext, PCIConfiguration, Slot, Config, 0, sizeof(Config)) != sizeof(Config) ||
         *(PUSHORT)Config != 0x8086)
         return ERROR_DEV_NOT_EXIST;
-    for (i = 0; i < RTL_NUMBER_OF(IntelfbDevices); ++i)
-        if (IntelfbDevices[i] == *(PUSHORT)(Config + 2))
-            break;
-    if (i == RTL_NUMBER_OF(IntelfbDevices))
+    Gen12 = IntelfbIsOneOf(IntelfbDevices12, RTL_NUMBER_OF(IntelfbDevices12), *(PUSHORT)(Config + 2));
+    if (!Gen12 && !IntelfbIsOneOf(IntelfbDevices, RTL_NUMBER_OF(IntelfbDevices), *(PUSHORT)(Config + 2)))
         return ERROR_DEV_NOT_EXIST;
 
     /* BAR 0: 8 MB of registers and the GTT, BAR 2: the aperture */
@@ -251,9 +312,10 @@ IntelfbFindAdapter(PVOID Extension, PVOID HwContext, PWSTR ArgumentString,
     {
         if (!Ranges[i].RangeLength || Ranges[i].RangeInIoSpace)
             continue;
-        if (Ranges[i].RangeStart.LowPart == (*(PULONG)(Config + 0x10) & ~0xfUL))
+        /* Both are 64-bit ones, and may have the same lower half */
+        if ((ULONGLONG)Ranges[i].RangeStart.QuadPart == (*(UNALIGNED ULONGLONG *)(Config + 0x10) & ~0xfULL))
             Registers = &Ranges[i];
-        else if (Ranges[i].RangeStart.LowPart == (*(PULONG)(Config + 0x18) & ~0xfUL))
+        else if ((ULONGLONG)Ranges[i].RangeStart.QuadPart == (*(UNALIGNED ULONGLONG *)(Config + 0x18) & ~0xfULL))
             Aperture = &Ranges[i];
     }
     Ggc = *(PUSHORT)(Config + PCI_GGC);
@@ -262,7 +324,7 @@ IntelfbFindAdapter(PVOID Extension, PVOID HwContext, PWSTR ArgumentString,
     Gpu->StolenSize = i < 0xf0 ? i << 25 : (i - 0xef) << 22;
     Gpu->GttBytes = ((Ggc >> 6) & 3) ? 0x100000 << ((Ggc >> 6) & 3) : 0;
     if (!Registers || Registers->RangeLength < 0x1000000 || !Aperture || Aperture->RangeLength < 0x2000000 ||
-        !Gpu->StolenBase || Gpu->StolenSize < 0x1000000 || Gpu->GttBytes < 0x400000)
+        (!Gen12 && (!Gpu->StolenBase || Gpu->StolenSize < 0x1000000)) || Gpu->GttBytes < 0x400000)
     {
         VP_PRINT("unusable: registers 0x%lx, aperture 0x%lx, GGC 0x%lx, stolen memory at 0x%lx\n",
                  Registers ? Registers->RangeLength : 0, Aperture ? Aperture->RangeLength : 0, Ggc,
@@ -281,7 +343,19 @@ IntelfbFindAdapter(PVOID Extension, PVOID HwContext, PWSTR ArgumentString,
         return ERROR_DEV_NOT_EXIST;
     /* We poll. The interrupt line is shared, so the GPU has to keep quiet. */
     IntelWrite(Gpu, MASTER_IRQ, 0);
+    if (Gen12)
+        IntelWrite(Gpu, GEN11_MASTER_IRQ, 0);
     IntelRead(Gpu, MASTER_IRQ);
+    if (Gen12)
+    {
+        if (!IntelfbFirmwareScreen(Ext))
+        {
+            VP_PRINT("the firmware shows no picture to take over\n");
+            IntelfbUnmap(Ext);
+            return ERROR_DEV_NOT_EXIST;
+        }
+        goto Common;
+    }
 
     IntelfbReadVbt(Ext, *(PULONG)(Config + PCI_ASLS));
     if (!Gpu->Vbt.Valid)
@@ -319,15 +393,16 @@ IntelfbFindAdapter(PVOID Extension, PVOID HwContext, PWSTR ArgumentString,
     if (Gpu->Blt.Memory)
         Gpu->Blt.MemoryPhysical = MmGetPhysicalAddress(Gpu->Blt.Memory).QuadPart;
 
+Common:
     if (VideoPortGetRegistryParameters(Ext, L"OpenGLDriver", FALSE, IntelfbReadString, Ext->OpenGLDriver) != NO_ERROR)
         Ext->OpenGLDriver[0] = 0;
     VideoPortGetRegistryParameters(Ext, L"DisableAcceleration", FALSE, IntelfbReadDword, &Ext->DisableBlt);
 
     Ext->DrmSetup.Gpu = Gpu;
-    Ext->DrmSetup.Generation = 8;
+    Ext->DrmSetup.Generation = Gen12 ? 12 : 8;
     Ext->DrmSetup.DeviceId = *(PUSHORT)(Config + 2);
     Ext->DrmSetup.Revision = Config[8];
-    Ext->DrmSetup.Gt3 = (Ext->DrmSetup.DeviceId & 0xf0) == 0x20;
+    Ext->DrmSetup.Gt3 = !Gen12 && (Ext->DrmSetup.DeviceId & 0xf0) == 0x20;
     Ext->DrmSetup.ApertureBytes = Ext->ApertureLength;
 
     VP_PRINT("8086:%04x, stolen memory 0x%lx + %lu MB, %lu modes, up to %lux%lu\n",
@@ -394,7 +469,8 @@ IntelfbSetMode(PINTELFB_EXTENSION Ext, ULONG Index)
     if (Index >= Ext->ModeCount)
         return ERROR_INVALID_PARAMETER;
     Mode = &Ext->Modes[Index];
-    if (!IntelSetMode(&Ext->Gpu, Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride))
+    if (!Ext->FirmwareScreen &&
+        !IntelSetMode(&Ext->Gpu, Mode->VisScreenWidth, Mode->VisScreenHeight, Mode->ScreenStride))
     {
         VP_PRINT("mode %lux%lu failed\n", Mode->VisScreenWidth, Mode->VisScreenHeight);
         return ERROR_INVALID_PARAMETER;
@@ -566,7 +642,8 @@ IntelfbStartIO(PVOID Extension, PVIDEO_REQUEST_PACKET Packet)
 
         case IOCTL_VIDEO_RESET_DEVICE:
             Ext->Gpu.CursorOn = FALSE;
-            IntelCursorUpdate(&Ext->Gpu);
+            if (!Ext->FirmwareScreen)
+                IntelCursorUpdate(&Ext->Gpu);
             Status = NO_ERROR;
             break;
 
@@ -608,7 +685,8 @@ IntelfbStartIO(PVOID Extension, PVIDEO_REQUEST_PACKET Packet)
             break;
 
         case IOCTL_FB_QUERY_BLIT:
-            Value = Ext->ModeSet && !Ext->DisableBlt && IntelBltInit(&Ext->Gpu) ? FB_BLIT_COPY | FB_BLIT_FILL : 0;
+            Value = Ext->ModeSet && !Ext->DisableBlt && !Ext->FirmwareScreen && IntelBltInit(&Ext->Gpu) ?
+                    FB_BLIT_COPY | FB_BLIT_FILL : 0;
             Status = IntelfbReturn(Packet, &Value, sizeof(Value));
             break;
 
@@ -684,7 +762,7 @@ IntelfbResetHw(PVOID Extension, ULONG Columns, ULONG Rows)
 
     UNREFERENCED_PARAMETER(Columns);
     UNREFERENCED_PARAMETER(Rows);
-    if (Ext->Gpu.Regs && Ext->ModeSet)
+    if (Ext->Gpu.Regs && Ext->ModeSet && !Ext->FirmwareScreen)
         IntelRestoreFirmware(&Ext->Gpu);
     return FALSE;
 }
@@ -750,7 +828,7 @@ IntelfbSetPowerState(PVOID Extension, ULONG HwId, PVIDEO_POWER_MANAGEMENT Power)
     if (State < VideoPowerOn || State > VideoPowerShutdown)
         return NO_ERROR;                /* nothing to do for the others */
     /* The firmware needs a lit panel when the machine restarts from here */
-    if (State == VideoPowerShutdown)
+    if (State == VideoPowerShutdown || Ext->FirmwareScreen)
         return NO_ERROR;
 
     ExAcquireFastMutex(&Ext->Lock);

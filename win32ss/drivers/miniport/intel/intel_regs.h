@@ -153,6 +153,20 @@
 #define  CUR_NEG_Y              (1u << 31)
 #define VGA_CONTROL             0x41000
 #define  VGA_DISABLE            (1u << 31)
+/* The first plane of pipes A to D, generation 12 */
+#define PLANE_CTL(p)            (0x70180 + (p) * 0x1000)
+#define  PLANE_ENABLE           (1u << 31)
+#define  PLANE_FORMAT_MASK      (0x1fu << 23)
+#define  PLANE_FORMAT_XRGB      (8u << 23)
+#define  PLANE_ORDER_RGB        (1 << 20)
+#define  PLANE_NOT_LINEAR       (7 << 10 | 3)   /* tiled or rotated */
+#define PLANE_STRIDE(p)         (0x70188 + (p) * 0x1000)
+#define PLANE_SIZE(p)           (0x70190 + (p) * 0x1000)
+#define PLANE_SURF(p)           (0x7019c + (p) * 0x1000)
+#define PLANE_OFFSET(p)         (0x701a4 + (p) * 0x1000)
+#define PIPE_WELL_ON(p)         (1u << (2 * (5 + (p))))
+#define GEN11_MASTER_IRQ        0x190010
+
 #define DSPCNTR                 0x70180
 #define  DSP_ENABLE             (1u << 31)
 #define  DSP_FORMAT_XRGB        (6 << 26)
