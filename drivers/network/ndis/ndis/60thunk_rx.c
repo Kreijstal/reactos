@@ -553,8 +553,7 @@ NdisMIndicateStatusEx(
     NDIS_STATUS        LegacyStatus = 0;
     PVOID              LegacyBuffer = NULL;
     UINT               LegacyBufferSize = 0;
-    PLIST_ENTRY        Entry;
-    KIRQL              OldIrql;
+    PADAPTER_BINDING   Binding;
 
     if (Adapter == NULL || !Adapter->IsNdis6 || StatusIndication == NULL)
         return;
@@ -716,62 +715,28 @@ NdisMIndicateStatusEx(
     if (LegacyStatus == 0)
         return;
 
-    /* Snapshot the protocol bindings under the lock, then call the
-     * StatusHandlers OUTSIDE the lock. Holding NdisMiniportBlock.Lock
-     * across protocol callbacks is a recipe for deadlock — protocols
-     * commonly call back into NDIS from their status handlers (e.g.
-     * tcpip queries OIDs from inside ProtocolStatus when the link
-     * comes up), and the OID forward path takes its own waiter lock.
-     *
-     * The snapshot is bounded to 16 bindings — adapters with more than
-     * that bound at once are extremely rare, and we silently truncate
-     * (each binding still gets the indication on the next change). */
+    /* No lock is held across the StatusHandlers: protocols commonly call
+     * back into NDIS from them (e.g. tcpip queries OIDs from inside
+     * ProtocolStatus when the link comes up), and the OID forward path
+     * takes its own waiter lock. */
+    for (Binding = ProNextBinding(Adapter, NULL);
+         Binding != NULL;
+         Binding = ProNextBinding(Adapter, Binding))
     {
-#define NDIS6_STATUS_SNAPSHOT_MAX  16
-        struct
+        PNDIS_PROTOCOL_CHARACTERISTICS Chars = &Binding->ProtocolBinding->Chars;
+
+        if (Chars->StatusHandler != NULL)
         {
-            PVOID                Context;
-            STATUS_HANDLER       StatusHandler;
-            STATUS_COMPLETE_HANDLER StatusCompleteHandler;
-        } Snapshot[NDIS6_STATUS_SNAPSHOT_MAX];
-        UINT SnapCount = 0;
-        UINT i;
-
-        KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
-        for (Entry = Adapter->ProtocolListHead.Flink;
-             Entry != &Adapter->ProtocolListHead && SnapCount < NDIS6_STATUS_SNAPSHOT_MAX;
-             Entry = Entry->Flink)
-        {
-            PADAPTER_BINDING Binding =
-                CONTAINING_RECORD(Entry, ADAPTER_BINDING, AdapterListEntry);
-
-            if (Binding->ProtocolBinding == NULL)
-                continue;
-
-            Snapshot[SnapCount].Context =
-                Binding->NdisOpenBlock.ProtocolBindingContext;
-            Snapshot[SnapCount].StatusHandler =
-                Binding->ProtocolBinding->Chars.StatusHandler;
-            Snapshot[SnapCount].StatusCompleteHandler =
-                Binding->ProtocolBinding->Chars.StatusCompleteHandler;
-            SnapCount++;
+            Chars->StatusHandler(
+                Binding->NdisOpenBlock.ProtocolBindingContext,
+                LegacyStatus,
+                LegacyBuffer,
+                LegacyBufferSize);
         }
-        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
-
-        for (i = 0; i < SnapCount; i++)
+        if (Chars->StatusCompleteHandler != NULL)
         {
-            if (Snapshot[i].StatusHandler != NULL)
-            {
-                Snapshot[i].StatusHandler(
-                    Snapshot[i].Context,
-                    LegacyStatus,
-                    LegacyBuffer,
-                    LegacyBufferSize);
-            }
-            if (Snapshot[i].StatusCompleteHandler != NULL)
-            {
-                Snapshot[i].StatusCompleteHandler(Snapshot[i].Context);
-            }
+            Chars->StatusCompleteHandler(
+                Binding->NdisOpenBlock.ProtocolBindingContext);
         }
     }
 }

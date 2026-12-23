@@ -96,6 +96,7 @@ EthFilterDprIndicateReceive(
         return;
     }
     MiniIndicateData((PLOGICAL_ADAPTER)((PETHI_FILTER)Filter)->Miniport,
+		     NULL,
 		     MacReceiveContext,
 		     HeaderBuffer,
 		     HeaderBufferSize,
@@ -118,9 +119,9 @@ EthFilterDprIndicateReceiveComplete(
  *     Filter = Pointer to Ethernet filter
  */
 {
-  PLIST_ENTRY CurrentEntry;
   PLOGICAL_ADAPTER Adapter;
   PADAPTER_BINDING AdapterBinding;
+  KIRQL OldIrql;
 
   NDIS_DbgPrint(DEBUG_MINIPORT, ("Called.\n"));
 
@@ -131,22 +132,15 @@ EthFilterDprIndicateReceiveComplete(
 
   Adapter = (PLOGICAL_ADAPTER)((PETHI_FILTER)Filter)->Miniport;
 
-  NDIS_DbgPrint(MAX_TRACE, ("acquiring miniport block lock\n"));
-  KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+  KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+  for (AdapterBinding = ProNextBinding(Adapter, NULL);
+       AdapterBinding != NULL;
+       AdapterBinding = ProNextBinding(Adapter, AdapterBinding))
     {
-      CurrentEntry = Adapter->ProtocolListHead.Flink;
-
-      while (CurrentEntry != &Adapter->ProtocolListHead)
-        {
-          AdapterBinding = CONTAINING_RECORD(CurrentEntry, ADAPTER_BINDING, AdapterListEntry);
-
-          (*AdapterBinding->ProtocolBinding->Chars.ReceiveCompleteHandler)(
-              AdapterBinding->NdisOpenBlock.ProtocolBindingContext);
-
-          CurrentEntry = CurrentEntry->Flink;
-        }
+      (*AdapterBinding->ProtocolBinding->Chars.ReceiveCompleteHandler)(
+          AdapterBinding->NdisOpenBlock.ProtocolBindingContext);
     }
-  KeReleaseSpinLockFromDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+  KeLowerIrql(OldIrql);
 }
 
 /* EOF */

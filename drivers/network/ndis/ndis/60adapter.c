@@ -833,10 +833,10 @@ Ndis6ListContains(
 /*
  * Waits for a protocol to close its binding (NdisCloseAdapter[Ex]) after its
  * unbind handler pended or returned. Only compares list entries: the protocol
- * may have freed the binding. Unlinks it when the protocol never closes it.
+ * may have freed the binding. Returns FALSE if the protocol does not close it.
  */
 static
-VOID
+BOOLEAN
 Ndis6WaitForBindingClose(
     _In_ PLIST_ENTRY ListHead,
     _In_ PKSPIN_LOCK Lock,
@@ -854,18 +854,12 @@ Ndis6WaitForBindingClose(
         Linked = Ndis6ListContains(ListHead, Entry);
         KeReleaseSpinLock(Lock, OldIrql);
         if (!Linked)
-            return;
+            return TRUE;
         KeDelayExecutionThread(KernelMode, FALSE, &Delay);
     }
 
     DbgPrint("NDIS6: a protocol did not close its binding %p, dropping it\n", Entry);
-    KeAcquireSpinLock(Lock, &OldIrql);
-    if (Ndis6ListContains(ListHead, Entry))
-    {
-        RemoveEntryList(Entry);
-        InitializeListHead(Entry);
-    }
-    KeReleaseSpinLock(Lock, OldIrql);
+    return FALSE;
 }
 
 /*
@@ -904,30 +898,46 @@ Ndis6UnbindProtocolsFromAdapter(
         if (Unbind != NULL)
             Unbind((NDIS_HANDLE)Binding, Binding->ProtocolBindingContext);
 
-        Ndis6WaitForBindingClose(&Ext->ProtocolBindingList, &Ext->ProtocolBindingListLock, Entry);
+        if (!Ndis6WaitForBindingClose(&Ext->ProtocolBindingList, &Ext->ProtocolBindingListLock, Entry))
+        {
+            KeAcquireSpinLock(&Ext->ProtocolBindingListLock, &OldIrql);
+            if (Ndis6ListContains(&Ext->ProtocolBindingList, Entry))
+            {
+                RemoveEntryList(Entry);
+                InitializeListHead(Entry);
+            }
+            KeReleaseSpinLock(&Ext->ProtocolBindingListLock, OldIrql);
+        }
     }
 
     /* NDIS 5 protocols (NdisOpenAdapter) */
     for (;;)
     {
-        PADAPTER_BINDING Binding;
-        UNBIND_HANDLER Unbind;
+        PADAPTER_BINDING Binding = NULL;
+        UNBIND_HANDLER Unbind = NULL;
 
         KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
         Entry = IsListEmpty(&Adapter->ProtocolListHead) ? NULL : Adapter->ProtocolListHead.Flink;
+        if (Entry != NULL)
+        {
+            /* One that its protocol closes already is only waited for */
+            Binding = CONTAINING_RECORD(Entry, ADAPTER_BINDING, AdapterListEntry);
+            if (!Binding->Closing)
+                Unbind = Binding->ProtocolBinding->Chars.UnbindAdapterHandler;
+        }
         KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
         if (Entry == NULL)
             break;
 
-        Binding = CONTAINING_RECORD(Entry, ADAPTER_BINDING, AdapterListEntry);
-        Unbind = Binding->ProtocolBinding ? Binding->ProtocolBinding->Chars.UnbindAdapterHandler : NULL;
         if (Unbind != NULL)
         {
             Status = NDIS_STATUS_SUCCESS;
             Unbind(&Status, Binding->NdisOpenBlock.ProtocolBindingContext, (NDIS_HANDLE)Binding);
         }
 
-        Ndis6WaitForBindingClose(&Adapter->ProtocolListHead, &Adapter->NdisMiniportBlock.Lock, Entry);
+        /* It leaves the list only when no handler of the protocol runs */
+        while (!Ndis6WaitForBindingClose(&Adapter->ProtocolListHead, &Adapter->NdisMiniportBlock.Lock, Entry))
+            ProAbandonBinding(Adapter, Entry);
     }
 }
 

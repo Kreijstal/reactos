@@ -197,6 +197,7 @@ MiniDisplayPacket(
 VOID
 MiniIndicateData(
     PLOGICAL_ADAPTER    Adapter,
+    PNDIS_PACKET        LoopbackPacket,
     NDIS_HANDLE         MacReceiveContext,
     PVOID               HeaderBuffer,
     UINT                HeaderBufferSize,
