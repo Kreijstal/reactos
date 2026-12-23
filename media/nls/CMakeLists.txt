@@ -140,9 +140,9 @@ list(TRANSFORM GEN_NLS PREPEND "${CMAKE_CURRENT_BINARY_DIR}/")
 add_custom_target(gen_nls DEPENDS ${GEN_NLS})
 
 # Imported from Wine-11.20
+# l_intl.nls is not in the cabinet: the boot loader needs it, setup copies it with the boot files (txtsetup.sif)
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/l_intl.nls DESTINATION reactos/system32 NO_CAB FOR all)
 list(APPEND NLS_FILES
-    l_intl.nls
     locale.nls
     normidna.nls
     normnfc.nls

@@ -12,6 +12,7 @@
 @ varargs ConcatPaths(ptr long long)
 @ varargs CombinePaths(ptr long long)
 @ cdecl SetupCopyFile(wstr wstr long)
+@ cdecl SetupSetFileAttributes(wstr long)
 @ cdecl SetupDeleteFile(wstr long)
 @ cdecl SetupMoveFile(wstr wstr long)
 
