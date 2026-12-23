@@ -14,6 +14,10 @@
 #define WAVE_NOTIFICATION_MS    10
 #define WAVE_NUM_CHUNKS         4
 
+/* What was recorded is lost once the device comes around again. A longer buffer
+ * bridges longer delays, and unlike for rendering it costs no latency. */
+#define WAVE_NUM_CAPTURE_CHUNKS 16
+
 #define WAVE_MIN_SAMPLE_RATE    44100
 #define WAVE_MAX_SAMPLE_RATE    48000
 #define WAVE_DEFAULT_RATE       48000
@@ -87,6 +91,7 @@ private:
     PMDL m_Mdl;
     PVOID m_SystemAddress;
     ULONG m_BufferSize;
+    ULONG m_NumChunks;
     SIZE_T m_AllocatedSize;
     PULONG m_PositionRegister;
     UCHAR m_StreamId;
@@ -804,10 +809,11 @@ CMiniportWaveCyclicStreamHDA::Init(
         return Status;
     }
 
-    /* cyclic buffer: WAVE_NUM_CHUNKS chunks of WAVE_NOTIFICATION_MS each */
+    /* cyclic buffer: m_NumChunks chunks of WAVE_NOTIFICATION_MS each */
     ChunkSize = (m_SampleRate * m_BlockAlign * WAVE_NOTIFICATION_MS) / 1000;
     ChunkSize -= (ChunkSize % m_BlockAlign);
-    m_BufferSize = ChunkSize * WAVE_NUM_CHUNKS;
+    m_NumChunks = m_Direction == HdaCapture ? WAVE_NUM_CAPTURE_CHUNKS : WAVE_NUM_CHUNKS;
+    m_BufferSize = ChunkSize * m_NumChunks;
 
     Status = m_BusInterface->AllocateDmaBuffer(m_BusInterface->Context,
                                                m_DmaHandle,
@@ -914,7 +920,7 @@ CMiniportWaveCyclicStreamHDA::SetNotificationFreq(
     if (Interval != 0)
         m_Interval = Interval;
 
-    *FrameSize = m_BufferSize / WAVE_NUM_CHUNKS;
+    *FrameSize = m_BufferSize / m_NumChunks;
 
     return m_Interval;
 }
