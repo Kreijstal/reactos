@@ -62,12 +62,89 @@ static void Test_GetFontData(void)
     ok_long(NtGdiGetFontData(s_hdc, 0, 0, s_pReadOnly, 100), GDI_ERROR);
 }
 
+static BOOL GetFontPath(PUNICODE_STRING NtPath)
+{
+    WCHAR szPath[MAX_PATH];
+
+    GetWindowsDirectoryW(szPath, _countof(szPath));
+    StringCchCatW(szPath, _countof(szPath), L"\\Fonts\\tahoma.ttf");
+    return RtlDosPathNameToNtPathName_U(szPath, NtPath, NULL, NULL);
+}
+
+static void Test_GetFontResourceInfo_Length(void)
+{
+    UNICODE_STRING NtPath;
+    DWORD Size;
+
+    if (!GetFontPath(&NtPath))
+        return;
+
+    Size = 0;
+    ok_int(NtGdiGetFontResourceInfoInternalW(NtPath.Buffer, NtPath.Length / sizeof(WCHAR) + 1, 1, 0, &Size, NULL, 0), TRUE);
+    ok_long(Size, sizeof(DWORD));
+
+    /* No characters, and as many that the size in bytes overflows */
+    Size = 0;
+    ok_int(NtGdiGetFontResourceInfoInternalW(NtPath.Buffer, 0, 1, 0, &Size, NULL, 0), FALSE);
+    ok_int(NtGdiGetFontResourceInfoInternalW(NtPath.Buffer, 0x80000000, 1, 0, &Size, NULL, 0), FALSE);
+    ok_int(NtGdiGetFontResourceInfoInternalW(NtPath.Buffer, 0x80000001, 1, 0, &Size, NULL, 0), FALSE);
+    ok_int(NtGdiGetFontResourceInfoInternalW(s_pReserved, 20, 1, 0, &Size, NULL, 0), FALSE);
+    ok_int(NtGdiGetFontResourceInfoInternalW(KERNEL_ADDRESS, 20, 1, 0, &Size, NULL, 0), FALSE);
+    ok_int(NtGdiGetFontResourceInfoInternalW(NtPath.Buffer, NtPath.Length / sizeof(WCHAR) + 1, 1, 0, KERNEL_ADDRESS, NULL, 0), FALSE);
+    RtlFreeUnicodeString(&NtPath);
+}
+
+/* The two mappings of the shared user data */
+#ifdef _WIN64
+#define SHARED_DATA_KERNEL ((PBYTE)0xFFFFF78000000000ULL)
+#else
+#define SHARED_DATA_KERNEL ((PBYTE)0xFFDF0000)
+#endif
+#define SHARED_DATA_USER ((PBYTE)0x7FFE0000)
+#define SHARED_DATA_OFFSET 0xFF0
+
+static void Test_GetFontResourceInfo_Buffer(void)
+{
+    volatile DWORD *pUserView = (volatile DWORD *)(SHARED_DATA_USER + SHARED_DATA_OFFSET);
+    UNICODE_STRING NtPath;
+    DWORD Size, Before;
+
+    if (!GetFontPath(&NtPath))
+        return;
+
+    /* The two sizes do not agree, and the pointer is only valid for the smaller one.
+     * The end of the shared user data is not used, and visible here. */
+    Before = *pUserView;
+    Size = sizeof(DWORD);
+    NtGdiGetFontResourceInfoInternalW(NtPath.Buffer, NtPath.Length / sizeof(WCHAR) + 1, 1, 0, &Size,
+                                      SHARED_DATA_KERNEL + SHARED_DATA_OFFSET, 0);
+    ok(*pUserView == Before, "Kernel memory was changed from %lx to %lx\n", Before, *pUserView);
+    RtlFreeUnicodeString(&NtPath);
+}
+
+static void Test_GetFontResourceInfo_HugeBuffer(void)
+{
+    UNICODE_STRING NtPath;
+    DWORD Size, Data = 0;
+
+    if (!GetFontPath(&NtPath))
+        return;
+
+    /* A buffer that no pool can hold */
+    Size = 0xFFFFFFF0;
+    NtGdiGetFontResourceInfoInternalW(NtPath.Buffer, NtPath.Length / sizeof(WCHAR) + 1, 1, sizeof(Data), &Size, &Data, 0);
+    RtlFreeUnicodeString(&NtPath);
+}
+
 START_TEST(NtGdiFontProbe)
 {
     static void (* const s_Tests[])(void) =
     {
         Test_GetGlyphOutline, /* 1 */
         Test_GetFontData,
+        Test_GetFontResourceInfo_Length,
+        Test_GetFontResourceInfo_Buffer,
+        Test_GetFontResourceInfo_HugeBuffer,
     };
     HFONT hFont;
     HGDIOBJ hFontOld;
