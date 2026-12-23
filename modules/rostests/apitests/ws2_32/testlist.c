@@ -35,6 +35,7 @@ extern void func_sockopt(void);
 extern void func_streamclose(void);
 extern void func_udpburst(void);
 extern void func_udplength(void);
+extern void func_udporder(void);
 extern void func_WSAAsync(void);
 extern void func_WSAIoctl(void);
 extern void func_WSARecv(void);
@@ -75,6 +76,7 @@ const struct test winetest_testlist[] =
     { "streamclose", func_streamclose },
     { "udpburst", func_udpburst },
     { "udplength", func_udplength },
+    { "udporder", func_udporder },
     { "WSAAsync", func_WSAAsync },
     { "WSAIoctl", func_WSAIoctl },
     { "WSARecv", func_WSARecv },
