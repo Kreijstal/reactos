@@ -32,6 +32,24 @@
 #endif
 
 /* ---------------------------------------------------------------------
+ * Byte order
+ * --------------------------------------------------------------------- */
+
+/* Little-endian only (x86/x64/ARM64).  Linux defines __LITTLE_ENDIAN on
+ * such a kernel, and the hardware layer picks the bit order of its
+ * bitfield structs with it (main.h: the PHY table conditions, the efuse
+ * TX power differences; rtlwifi's PHY status).  The Windows headers do
+ * not define it, and without it those structs get their big-endian
+ * layout.  (glibc defines it too, which is why the host test never
+ * noticed.) */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "rtw_compat.h supports little-endian targets only"
+#endif
+#ifndef __LITTLE_ENDIAN
+#define __LITTLE_ENDIAN 1234
+#endif
+
+/* ---------------------------------------------------------------------
  * Types
  * --------------------------------------------------------------------- */
 

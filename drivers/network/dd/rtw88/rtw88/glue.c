@@ -592,6 +592,21 @@ RTW88_HW *Rtw88HwCreate(const RTW88_BUS *Bus, unsigned int BulkOutPipes,
 {
     struct rtw88_hw *h;
     struct rtw_dev *rtwdev;
+    union
+    {
+        u32 word;
+        struct rtw_phy_cond cond;
+    } tile = { .word = 0x80000000 };
+
+    /* rtw_parse_tbl_phy_cond() reads the PHY tables through main.h's
+     * bitfields, whose order depends on __LITTLE_ENDIAN (rtw_compat.h).
+     * Laid out the other way, every condition word of a table becomes a
+     * register write: zeros to 0x0000, which switches the chip off. */
+    if (!tile.cond.pos || tile.cond.neg)
+    {
+        RtwDbgPrint("rtw88: struct rtw_phy_cond has the wrong bit order\n");
+        return NULL;
+    }
 
     if (BulkOutPipes < 1 || BulkOutPipes > 4)
     {
