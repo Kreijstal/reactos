@@ -31,7 +31,7 @@
 HANDLE CsrApiPort;
 HANDLE CsrProcessId;
 HANDLE CsrPortHeap;
-ULONG_PTR CsrPortMemoryDelta;
+LPC_ULONG_PTR CsrPortMemoryDelta;
 BOOLEAN InsideCsrProcess = FALSE;
 
 typedef NTSTATUS
@@ -161,8 +161,8 @@ CsrpConnectToServer(
     }
 
     /* Save the delta between the sections, for capture usage later */
-    CsrPortMemoryDelta = (ULONG_PTR)LpcWrite.ViewRemoteBase -
-                         (ULONG_PTR)LpcWrite.ViewBase;
+    CsrPortMemoryDelta = (LPC_ULONG_PTR)LpcWrite.ViewRemoteBase -
+                         (LPC_ULONG_PTR)LpcWrite.ViewBase;
 
     /* Save the Process */
     CsrProcessId = (HANDLE)ConnectionInfo.ServerProcessId;
@@ -461,7 +461,7 @@ CsrClientCallServer(
              * to our local (client) view.
              */
             ApiMessage->CsrCaptureData = (LPC_PVOID)
-                ((ULONG_PTR)ApiMessage->CsrCaptureData - CsrPortMemoryDelta);
+                ((LPC_ULONG_PTR)ApiMessage->CsrCaptureData - CsrPortMemoryDelta);
 
             /*
              * Convert back the offsets into pointers to CSR message
