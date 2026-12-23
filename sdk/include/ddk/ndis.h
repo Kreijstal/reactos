@@ -7606,6 +7606,27 @@ typedef struct _NDIS_MINIPORT_INTERRUPT_CHARACTERISTICS {
 #define NDIS_SIZEOF_MINIPORT_INTERRUPT_CHARACTERISTICS_REVISION_1 \
   RTL_SIZEOF_THROUGH_FIELD(NDIS_MINIPORT_INTERRUPT_CHARACTERISTICS, MessageInfoTable)
 
+/* NDIS 6 access to the configuration space of the device */
+NDISAPI
+ULONG
+NTAPI
+NdisMGetBusData(
+  _In_ NDIS_HANDLE NdisMiniportHandle,
+  _In_ ULONG WhichSpace,
+  _In_ ULONG Offset,
+  _Out_writes_bytes_(Length) PVOID Buffer,
+  _In_ ULONG Length);
+
+NDISAPI
+ULONG
+NTAPI
+NdisMSetBusData(
+  _In_ NDIS_HANDLE NdisMiniportHandle,
+  _In_ ULONG WhichSpace,
+  _In_ ULONG Offset,
+  _In_reads_bytes_(Length) PVOID Buffer,
+  _In_ ULONG Length);
+
 /* NDIS 6 interrupt registration entry points */
 NDISAPI
 NDIS_STATUS
