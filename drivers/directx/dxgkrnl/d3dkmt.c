@@ -3278,7 +3278,7 @@ DxgkWaitForSynchronizationObjectFromGpu(
 }
 
 /* ========================================================================
- * DxgkpDispatchBufferedIoctl
+ * DxgkpHandleBufferedIoctl
  *
  * Helper to handle a METHOD_BUFFERED D3DKMT IOCTL.  The I/O manager has
  * already copied the user buffer into Irp->AssociatedIrp.SystemBuffer.
@@ -3287,8 +3287,8 @@ DxgkWaitForSynchronizationObjectFromGpu(
  *
  * Returns the NTSTATUS that should be placed in IoStatus.
  * ====================================================================== */
-NTSTATUS
-DxgkpDispatchBufferedIoctl(
+static NTSTATUS
+DxgkpHandleBufferedIoctl(
     _In_ PIRP              Irp,
     _In_ PIO_STACK_LOCATION Stack)
 {
@@ -4430,7 +4430,9 @@ DxgkpDispatchBufferedIoctl(
             D3DKMT_OFFERALLOCATIONS *pOffer;
             PDXGKRNL_ADAPTER Adapter;
 
-            if (InputLength < sizeof(D3DKMT_OFFERALLOCATIONS) || SystemBuffer == NULL)
+            /* Callers built for WDDM 1.x have no Flags */
+            if (InputLength < RTL_SIZEOF_THROUGH_FIELD(D3DKMT_OFFERALLOCATIONS, Priority) ||
+                SystemBuffer == NULL)
                 return STATUS_BUFFER_TOO_SMALL;
 
             pOffer = (D3DKMT_OFFERALLOCATIONS *)SystemBuffer;
@@ -4744,6 +4746,29 @@ DxgkpDispatchBufferedIoctl(
         default:
             return STATUS_NOT_SUPPORTED;
     }
+}
+
+/* ========================================================================
+ * DxgkpDispatchBufferedIoctl
+ *
+ * Run DxgkpHandleBufferedIoctl and limit what the I/O manager copies back.
+ * Some structures grow with DXGKDDI_INTERFACE_VERSION: the caller's
+ * D3DKMT_PRESENT has 680 bytes, the one of this driver 1496.
+ *
+ * Returns the NTSTATUS that should be placed in IoStatus.
+ * ====================================================================== */
+NTSTATUS
+DxgkpDispatchBufferedIoctl(
+    _In_ PIRP              Irp,
+    _In_ PIO_STACK_LOCATION Stack)
+{
+    ULONG OutputLength = Stack->Parameters.DeviceIoControl.OutputBufferLength;
+    NTSTATUS Status;
+
+    Status = DxgkpHandleBufferedIoctl(Irp, Stack);
+    if (Irp->IoStatus.Information > OutputLength)
+        Irp->IoStatus.Information = OutputLength;
+    return Status;
 }
 
 /* ========================================================================
