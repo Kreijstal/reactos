@@ -139,6 +139,7 @@ HidClass_Create(
     PHIDCLASS_COMMON_DEVICE_EXTENSION CommonDeviceExtension;
     PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
     PHIDCLASS_FILEOP_CONTEXT Context;
+    KIRQL OldLevel;
 
     //
     // get device extension
@@ -168,6 +169,13 @@ HidClass_Create(
     // get stack location
     //
     IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+    if (PDODeviceExtension->Removed)
+    {
+        Irp->IoStatus.Status = STATUS_DEVICE_NOT_CONNECTED;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
 
     //
     // check access rights
@@ -224,6 +232,10 @@ HidClass_Create(
         PDODeviceExtension->OpenReadCount++;
     if (Context->DesiredAccess & FILE_WRITE_DATA)
         PDODeviceExtension->OpenWriteCount++;
+
+    KeAcquireSpinLock(&PDODeviceExtension->FileOpLock, &OldLevel);
+    InsertTailList(&PDODeviceExtension->FileOpListHead, &Context->FileOpLink);
+    KeReleaseSpinLock(&PDODeviceExtension->FileOpLock, OldLevel);
 
     //
     // store context
@@ -294,12 +306,7 @@ HidClass_Close(
     KeAcquireSpinLock(&IrpContext->Lock, &OldLevel);
 
     if (!IsListEmpty(&IrpContext->ReadPendingIrpListHead))
-    {
-        //
-        // FIXME cancel irp
-        //
         IsRequestPending = TRUE;
-    }
 
     //
     // signal stop
@@ -329,9 +336,9 @@ HidClass_Close(
     if (IsRequestPending)
     {
         //
-        // wait for request to complete
+        // cancel the requests and wait until they are completed
         //
-        DPRINT1("[HIDCLASS] Waiting for read irp completion...\n");
+        HidClass_CancelReads(IrpContext->DeviceExtension, IrpContext);
         KeWaitForSingleObject(&IrpContext->IrpReadComplete, Executive, KernelMode, FALSE, NULL);
     }
 
@@ -371,6 +378,10 @@ HidClass_Close(
     //
     KeReleaseSpinLock(&IrpContext->Lock, OldLevel);
 
+    KeAcquireSpinLock(&IrpContext->DeviceExtension->FileOpLock, &OldLevel);
+    RemoveEntryList(&IrpContext->FileOpLink);
+    KeReleaseSpinLock(&IrpContext->DeviceExtension->FileOpLock, OldLevel);
+
     //
     // remove context
     //
@@ -389,25 +400,20 @@ HidClass_Close(
     return STATUS_SUCCESS;
 }
 
-NTSTATUS
-NTAPI
-HidClass_ReadCompleteIrp(
-    IN PDEVICE_OBJECT DeviceObject,
-    IN PIRP Irp,
-    IN PVOID Ctx)
+/* Completes a read, once nobody uses the request to the minidriver any more */
+static
+VOID
+HidClass_FinishRead(
+    IN PHIDCLASS_IRP_CONTEXT IrpContext)
 {
-    PHIDCLASS_IRP_CONTEXT IrpContext;
+    PHIDCLASS_FILEOP_CONTEXT FileOp = IrpContext->FileOp;
+    PIRP OriginalIrp = IrpContext->OriginalIrp;
+    PIRP Irp = IrpContext->Irp;
     KIRQL OldLevel;
     PUCHAR Address;
     ULONG Offset;
     PHIDP_COLLECTION_DESC CollectionDescription;
     PHIDP_REPORT_IDS ReportDescription;
-    BOOLEAN IsEmpty;
-
-    //
-    // get irp context
-    //
-    IrpContext = Ctx;
 
     DPRINT("HidClass_ReadCompleteIrp Irql %lu\n", KeGetCurrentIrql());
     DPRINT("HidClass_ReadCompleteIrp Status %lx\n", Irp->IoStatus.Status);
@@ -420,12 +426,12 @@ HidClass_ReadCompleteIrp(
     //
     // copy result
     //
-    if (Irp->IoStatus.Information && IrpContext->OriginalIrp->MdlAddress != NULL)
+    if (NT_SUCCESS(Irp->IoStatus.Status) && Irp->IoStatus.Information && OriginalIrp->MdlAddress != NULL)
     {
         //
         // get address
         //
-        Address = MmGetSystemAddressForMdlSafe(IrpContext->OriginalIrp->MdlAddress, NormalPagePriority);
+        Address = MmGetSystemAddressForMdlSafe(OriginalIrp->MdlAddress, NormalPagePriority);
         if (Address)
         {
             //
@@ -466,73 +472,145 @@ HidClass_ReadCompleteIrp(
     //
     // copy result status
     //
-    IrpContext->OriginalIrp->IoStatus.Status = Irp->IoStatus.Status;
-    IrpContext->OriginalIrp->IoStatus.Information = Irp->IoStatus.Information;
+    OriginalIrp->IoStatus.Status = Irp->IoStatus.Status;
+    OriginalIrp->IoStatus.Information = NT_SUCCESS(Irp->IoStatus.Status) ? Irp->IoStatus.Information : 0;
 
     //
     // free input report buffer
     //
     ExFreePoolWithTag(IrpContext->InputReportBuffer, HIDCLASS_TAG);
 
-    //
-    // remove us from pending list
-    //
-    KeAcquireSpinLock(&IrpContext->FileOp->Lock, &OldLevel);
+    KeAcquireSpinLock(&FileOp->Lock, &OldLevel);
 
     //
-    // remove from pending list
+    // remove from pending list and keep the irp for the next read
     //
     RemoveEntryList(&IrpContext->PendingLink);
+    InsertTailList(&FileOp->IrpCompletedListHead, &Irp->Tail.Overlay.ListEntry);
 
     //
-    // is list empty
+    // HidClass_Close frees the file op as soon as it gets the lock
     //
-    IsEmpty = IsListEmpty(&IrpContext->FileOp->ReadPendingIrpListHead);
+    if (FileOp->StopInProgress && IsListEmpty(&FileOp->ReadPendingIrpListHead))
+        KeSetEvent(&FileOp->IrpReadComplete, 0, FALSE);
 
-    //
-    // insert into completed list
-    //
-    InsertTailList(&IrpContext->FileOp->IrpCompletedListHead, &Irp->Tail.Overlay.ListEntry);
+    IoReleaseRemoveLock(&FileOp->DeviceExtension->RemoveLock, OriginalIrp);
 
-    //
-    // release lock
-    //
-    KeReleaseSpinLock(&IrpContext->FileOp->Lock, OldLevel);
+    KeReleaseSpinLock(&FileOp->Lock, OldLevel);
+
+    ExFreePoolWithTag(IrpContext, HIDCLASS_TAG);
 
     //
     // complete original request
     //
-    IoCompleteRequest(IrpContext->OriginalIrp, IO_NO_INCREMENT);
+    IoCompleteRequest(OriginalIrp, IO_NO_INCREMENT);
+}
 
+static
+VOID
+HidClass_DereferenceRead(
+    IN PHIDCLASS_IRP_CONTEXT IrpContext,
+    IN ULONG Count)
+{
+    KIRQL OldLevel;
+    BOOLEAN IsLast;
 
-    DPRINT("StopInProgress %x IsEmpty %x\n", IrpContext->FileOp->StopInProgress, IsEmpty);
-    if (IrpContext->FileOp->StopInProgress && IsEmpty)
-    {
-        //
-        // last pending irp
-        //
-        DPRINT1("[HIDCLASS] LastPendingTransfer Signalling\n");
-        KeSetEvent(&IrpContext->FileOp->IrpReadComplete, 0, FALSE);
-    }
+    KeAcquireSpinLock(&IrpContext->FileOp->Lock, &OldLevel);
+    ASSERT(IrpContext->RefCount >= Count);
+    IrpContext->RefCount -= Count;
+    IsLast = (IrpContext->RefCount == 0);
+    KeReleaseSpinLock(&IrpContext->FileOp->Lock, OldLevel);
 
-    if (IrpContext->FileOp->StopInProgress && IsEmpty)
-    {
-        //
-        // last pending irp
-        //
-        DPRINT1("[HIDCLASS] LastPendingTransfer Signalling\n");
-        KeSetEvent(&IrpContext->FileOp->IrpReadComplete, 0, FALSE);
-    }
+    if (IsLast)
+        HidClass_FinishRead(IrpContext);
+}
 
-    //
-    // free irp context
-    //
-    ExFreePoolWithTag(IrpContext, HIDCLASS_TAG);
+NTSTATUS
+NTAPI
+HidClass_ReadCompleteIrp(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    IN PVOID Ctx)
+{
+    PHIDCLASS_IRP_CONTEXT IrpContext = Ctx;
 
-    //
-    // done
-    //
+    /* Without its cancel routine, which will not run any more, the request has one user less */
+    HidClass_DereferenceRead(IrpContext,
+                             IoSetCancelRoutine(IrpContext->OriginalIrp, NULL) ? 2 : 1);
+
     return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+static
+VOID
+NTAPI
+HidClass_CancelRead(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp)
+{
+    PHIDCLASS_IRP_CONTEXT IrpContext = Irp->Tail.Overlay.DriverContext[0];
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+
+    /* The original request is completed when the minidriver completes this one */
+    IoCancelIrp(IrpContext->Irp);
+    HidClass_DereferenceRead(IrpContext, 1);
+}
+
+/* Cancels the pending reads of one or of all file objects */
+VOID
+HidClass_CancelReads(
+    IN PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension,
+    IN PHIDCLASS_FILEOP_CONTEXT FileOp OPTIONAL)
+{
+    PHIDCLASS_FILEOP_CONTEXT Current;
+    PHIDCLASS_IRP_CONTEXT IrpContext, Found;
+    PLIST_ENTRY FileOpEntry, Entry;
+    KIRQL OldLevel;
+
+    do
+    {
+        Found = NULL;
+
+        KeAcquireSpinLock(&PDODeviceExtension->FileOpLock, &OldLevel);
+
+        for (FileOpEntry = PDODeviceExtension->FileOpListHead.Flink;
+             FileOpEntry != &PDODeviceExtension->FileOpListHead && !Found;
+             FileOpEntry = FileOpEntry->Flink)
+        {
+            Current = CONTAINING_RECORD(FileOpEntry, HIDCLASS_FILEOP_CONTEXT, FileOpLink);
+            if (FileOp && Current != FileOp)
+                continue;
+
+            KeAcquireSpinLockAtDpcLevel(&Current->Lock);
+
+            for (Entry = Current->ReadPendingIrpListHead.Flink;
+                 Entry != &Current->ReadPendingIrpListHead;
+                 Entry = Entry->Flink)
+            {
+                IrpContext = CONTAINING_RECORD(Entry, HIDCLASS_IRP_CONTEXT, PendingLink);
+
+                /* Without references the read is being completed already */
+                if (!IrpContext->Cancelled && IrpContext->RefCount != 0)
+                {
+                    IrpContext->Cancelled = TRUE;
+                    IrpContext->RefCount++;
+                    Found = IrpContext;
+                    break;
+                }
+            }
+
+            KeReleaseSpinLockFromDpcLevel(&Current->Lock);
+        }
+
+        KeReleaseSpinLock(&PDODeviceExtension->FileOpLock, OldLevel);
+
+        if (Found)
+        {
+            IoCancelIrp(Found->Irp);
+            HidClass_DereferenceRead(Found, 1);
+        }
+    } while (Found);
 }
 
 PIRP
@@ -642,6 +720,7 @@ HidClass_BuildIrp(
     //
     RtlZeroMemory(IrpContext, sizeof(HIDCLASS_IRP_CONTEXT));
     IrpContext->OriginalIrp = RequestIrp;
+    IrpContext->Irp = Irp;
     IrpContext->FileOp = Context;
     IrpContext->HasReportID = PDODeviceExtension->FDODeviceExtension->Common.DeviceDescription.ReportIDs[0].ReportID != 0;
 
@@ -663,18 +742,6 @@ HidClass_BuildIrp(
     // sanity check
     //
     ASSERT(CollectionDescription->InputLength >= ReportDescription->InputLength);
-
-    if (Context->StopInProgress)
-    {
-         //
-         // stop in progress
-         //
-         DPRINT1("[HIDCLASS] Stop In Progress\n");
-         Irp->IoStatus.Status = STATUS_CANCELLED;
-         IoCompleteRequest(Irp, IO_NO_INCREMENT);
-         return STATUS_CANCELLED;
-
-    }
 
     //
     // get maximum report length for this device
@@ -766,15 +833,13 @@ HidClass_Read(
     //
     ASSERT(Context->DeviceExtension->Common.DriverExtension->DevicesArePolled == FALSE);
 
-    if (Context->StopInProgress)
+    Status = IoAcquireRemoveLock(&Context->DeviceExtension->RemoveLock, Irp);
+    if (!NT_SUCCESS(Status))
     {
-        //
-        // stop in progress
-        //
-        DPRINT1("[HIDCLASS] Stop In Progress\n");
-        Irp->IoStatus.Status = STATUS_CANCELLED;
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = STATUS_DEVICE_NOT_CONNECTED;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_CANCELLED;
+        return STATUS_DEVICE_NOT_CONNECTED;
     }
 
     /* The buffer has to hold a whole input report of the collection */
@@ -785,6 +850,7 @@ HidClass_Read(
     {
         DPRINT1("[HIDCLASS] Read of %lu bytes is shorter than the input report\n",
                 IoStack->Parameters.Read.Length);
+        IoReleaseRemoveLock(&Context->DeviceExtension->RemoveLock, Irp);
         Irp->IoStatus.Information = 0;
         Irp->IoStatus.Status = STATUS_INVALID_BUFFER_SIZE;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -796,6 +862,7 @@ HidClass_Read(
         MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority) == NULL)
     {
         DPRINT1("[HIDCLASS] Read has no buffer that can be mapped\n");
+        IoReleaseRemoveLock(&Context->DeviceExtension->RemoveLock, Irp);
         Irp->IoStatus.Information = 0;
         Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -818,20 +885,11 @@ HidClass_Read(
         // failed
         //
         DPRINT1("HidClass_BuildIrp failed with %x\n", Status);
+        IoReleaseRemoveLock(&Context->DeviceExtension->RemoveLock, Irp);
         Irp->IoStatus.Status = Status;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return Status;
     }
-
-    //
-    // acquire lock
-    //
-    KeAcquireSpinLock(&Context->Lock, &OldLevel);
-
-    //
-    // insert irp into pending list
-    //
-    InsertTailList(&Context->ReadPendingIrpListHead, &NewIrpContext->PendingLink);
 
     //
     // set completion routine
@@ -844,20 +902,51 @@ HidClass_Read(
     IoSetNextIrpStackLocation(NewIrp);
 
     //
-    // release spin lock
-    //
-    KeReleaseSpinLock(&Context->Lock, OldLevel);
-
-    //
     // mark irp pending
     //
     IoMarkIrpPending(Irp);
+
+    KeAcquireSpinLock(&Context->Lock, &OldLevel);
+
+    if (Context->StopInProgress || Context->DeviceExtension->Removed)
+    {
+        /* Whoever set that may have cancelled the pending reads already */
+        Status = STATUS_CANCELLED;
+    }
+    else
+    {
+        NewIrpContext->RefCount = 2;
+        InsertTailList(&Context->ReadPendingIrpListHead, &NewIrpContext->PendingLink);
+
+        Irp->Tail.Overlay.DriverContext[0] = NewIrpContext;
+        IoSetCancelRoutine(Irp, HidClass_CancelRead);
+        if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
+        {
+            /* Cancelled before, and the cancel routine does not run */
+            RemoveEntryList(&NewIrpContext->PendingLink);
+            Status = STATUS_CANCELLED;
+        }
+    }
+
+    KeReleaseSpinLock(&Context->Lock, OldLevel);
+
+    if (!NT_SUCCESS(Status))
+    {
+        IoFreeIrp(NewIrp);
+        ExFreePoolWithTag(NewIrpContext->InputReportBuffer, HIDCLASS_TAG);
+        ExFreePoolWithTag(NewIrpContext, HIDCLASS_TAG);
+        IoReleaseRemoveLock(&Context->DeviceExtension->RemoveLock, Irp);
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_PENDING;
+    }
 
     //
     // let's dispatch the request
     //
     ASSERT(Context->DeviceExtension);
-    Status = Context->DeviceExtension->Common.DriverExtension->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL](Context->DeviceExtension->FDODeviceObject, NewIrp);
+    Context->DeviceExtension->Common.DriverExtension->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL](Context->DeviceExtension->FDODeviceObject, NewIrp);
 
     //
     // complete
@@ -873,6 +962,7 @@ HidClass_WriteCompletion(
     IN PIRP Irp,
     IN PVOID Context)
 {
+    PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension = Context;
     NTSTATUS Status = Irp->IoStatus.Status;
 
     DPRINT("[HIDCLASS] HidClass_WriteCompletion(Irp %p)\n", Irp);
@@ -883,6 +973,8 @@ HidClass_WriteCompletion(
 
     if (Irp->PendingReturned)
         IoMarkIrpPending(Irp);
+
+    IoReleaseRemoveLock(&PDODeviceExtension->RemoveLock, Irp);
     return Status;
 }
 
@@ -893,11 +985,12 @@ HidClass_Write(
     IN PIRP Irp)
 {
     PIO_STACK_LOCATION IoStack;
-    PHIDCLASS_FILEOP_CONTEXT Context;
-    PHIDCLASS_PDO_DEVICE_EXTENSION DeviceExtension;
+    PHIDCLASS_PDO_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
     PHID_XFER_PACKET XferPacket;
     PUCHAR Buffer;
     ULONG Length;
+
+    ASSERT(DeviceExtension->Common.IsFDO == FALSE);
 
     DPRINT("[HIDCLASS] HidClass_Write(Irp %p)\n", Irp);
 
@@ -932,6 +1025,14 @@ HidClass_Write(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    if (!NT_SUCCESS(IoAcquireRemoveLock(&DeviceExtension->RemoveLock, Irp)))
+    {
+        ExFreePoolWithTag(XferPacket, HIDCLASS_TAG);
+        Irp->IoStatus.Status = STATUS_DEVICE_NOT_CONNECTED;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+
     RtlZeroMemory(XferPacket, sizeof(*XferPacket));
     XferPacket->reportBufferLen = Length - 1;
     XferPacket->reportBuffer = Buffer + 1;
@@ -948,7 +1049,7 @@ HidClass_Write(
     //
     IoSetCompletionRoutine(Irp,
                            HidClass_WriteCompletion,
-                           NULL,
+                           DeviceExtension,
                            TRUE,
                            TRUE,
                            TRUE);
@@ -964,24 +1065,6 @@ HidClass_Write(
     IoMarkIrpPending(Irp);
 
     //
-    // get device extension
-    //
-    if (IoStack->FileObject && IoStack->FileObject->FsContext)
-    {
-        //
-        // get context
-        //
-        Context = IoStack->FileObject->FsContext;
-        ASSERT(Context);
-        DeviceExtension = Context->DeviceExtension;
-    }
-    else
-    {
-        DeviceExtension = DeviceObject->DeviceExtension;
-    }
-    ASSERT(DeviceExtension->Common.IsFDO == FALSE);
-
-    //
     // let's dispatch the request
     //
     DeviceExtension->Common.DriverExtension->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL](DeviceExtension->FDODeviceObject, Irp);
@@ -992,9 +1075,9 @@ HidClass_Write(
     return STATUS_PENDING;
 }
 
+static
 NTSTATUS
-NTAPI
-HidClass_DeviceControl(
+HidClassPDO_DeviceControl(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp)
 {
@@ -1008,20 +1091,6 @@ HidClass_DeviceControl(
     // get device extension
     //
     CommonDeviceExtension = DeviceObject->DeviceExtension;
-
-    //
-    // only PDO are supported
-    //
-    if (CommonDeviceExtension->IsFDO)
-    {
-        //
-        // invalid request
-        //
-        DPRINT1("[HIDCLASS] DeviceControl Irp for FDO arrived\n");
-        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER_1;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_INVALID_PARAMETER_1;
-    }
 
     ASSERT(CommonDeviceExtension->IsFDO == FALSE);
 
@@ -1256,6 +1325,65 @@ HidClass_DeviceControl(
 
 NTSTATUS
 NTAPI
+HidClass_DeviceControl(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp)
+{
+    PHIDCLASS_COMMON_DEVICE_EXTENSION CommonDeviceExtension = DeviceObject->DeviceExtension;
+    PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
+    NTSTATUS Status;
+
+    //
+    // only PDO are supported
+    //
+    if (CommonDeviceExtension->IsFDO)
+    {
+        //
+        // invalid request
+        //
+        DPRINT1("[HIDCLASS] DeviceControl Irp for FDO arrived\n");
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER_1;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_PARAMETER_1;
+    }
+
+    PDODeviceExtension = DeviceObject->DeviceExtension;
+
+    if (!NT_SUCCESS(IoAcquireRemoveLock(&PDODeviceExtension->RemoveLock, Irp)))
+    {
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = STATUS_DEVICE_NOT_CONNECTED;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+
+    /* Completes the request before it returns */
+    Status = HidClassPDO_DeviceControl(DeviceObject, Irp);
+
+    IoReleaseRemoveLock(&PDODeviceExtension->RemoveLock, Irp);
+    return Status;
+}
+
+NTSTATUS
+NTAPI
+HidClass_Cleanup(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp)
+{
+    PHIDCLASS_COMMON_DEVICE_EXTENSION CommonDeviceExtension = DeviceObject->DeviceExtension;
+    PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+
+    if (!CommonDeviceExtension->IsFDO && FileObject && FileObject->FsContext)
+        HidClass_CancelReads(DeviceObject->DeviceExtension, FileObject->FsContext);
+
+    Irp->IoStatus.Information = 0;
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
 HidClass_InternalDeviceControl(
     IN PDEVICE_OBJECT DeviceObject,
     IN PIRP Irp)
@@ -1372,6 +1500,8 @@ HidClassDispatch(
     {
         case IRP_MJ_CREATE:
             return HidClass_Create(DeviceObject, Irp);
+        case IRP_MJ_CLEANUP:
+            return HidClass_Cleanup(DeviceObject, Irp);
         case IRP_MJ_CLOSE:
             return HidClass_Close(DeviceObject, Irp);
         case IRP_MJ_READ:
@@ -1467,6 +1597,7 @@ HidRegisterMinidriver(
     DriverExtension->DriverObject->DriverExtension->AddDevice = HidClassAddDevice;
     DriverExtension->DriverObject->DriverUnload = HidClassDriverUnload;
     DriverExtension->DriverObject->MajorFunction[IRP_MJ_CREATE] = HidClassDispatch;
+    DriverExtension->DriverObject->MajorFunction[IRP_MJ_CLEANUP] = HidClassDispatch;
     DriverExtension->DriverObject->MajorFunction[IRP_MJ_CLOSE] = HidClassDispatch;
     DriverExtension->DriverObject->MajorFunction[IRP_MJ_READ] = HidClassDispatch;
     DriverExtension->DriverObject->MajorFunction[IRP_MJ_WRITE] = HidClassDispatch;

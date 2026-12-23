@@ -389,6 +389,25 @@ HidClassFDO_GetDescriptors(
 }
 
 
+static
+VOID
+HidClassFDO_FreeDescriptors(
+    IN PHIDCLASS_FDO_EXTENSION FDODeviceExtension)
+{
+    if (FDODeviceExtension->Common.DeviceDescription.CollectionDesc)
+    {
+        HidP_FreeCollectionDescription(&FDODeviceExtension->Common.DeviceDescription);
+        RtlZeroMemory(&FDODeviceExtension->Common.DeviceDescription,
+                      sizeof(FDODeviceExtension->Common.DeviceDescription));
+    }
+
+    if (FDODeviceExtension->ReportDescriptor)
+    {
+        ExFreePoolWithTag(FDODeviceExtension->ReportDescriptor, HIDCLASS_TAG);
+        FDODeviceExtension->ReportDescriptor = NULL;
+    }
+}
+
 NTSTATUS
 HidClassFDO_StartDevice(
     IN PDEVICE_OBJECT DeviceObject,
@@ -429,6 +448,14 @@ HidClassFDO_StartDevice(
         return Status;
     }
 
+    if (FDODeviceExtension->ReportDescriptor)
+    {
+        /* A restart after a stop keeps what the first start set up */
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+
     //
     // let's get the descriptors
     //
@@ -436,6 +463,7 @@ HidClassFDO_StartDevice(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("[HIDCLASS] Failed to retrieve the descriptors %x\n", Status);
+        HidClassFDO_FreeDescriptors(FDODeviceExtension);
         Irp->IoStatus.Status = Status;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return Status;
@@ -448,6 +476,7 @@ HidClassFDO_StartDevice(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("[HIDCLASS] Failed to retrieve the collection description %x\n", Status);
+        HidClassFDO_FreeDescriptors(FDODeviceExtension);
         Irp->IoStatus.Status = Status;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return Status;
@@ -484,6 +513,7 @@ HidClassFDO_RemoveDevice(
 {
     NTSTATUS Status;
     PHIDCLASS_FDO_EXTENSION FDODeviceExtension;
+    ULONG Index;
 
     //
     // get device extension
@@ -491,7 +521,18 @@ HidClassFDO_RemoveDevice(
     FDODeviceExtension = DeviceObject->DeviceExtension;
     ASSERT(FDODeviceExtension->Common.IsFDO);
 
-    /* FIXME cleanup */
+    /* PnP has removed the collections before, nobody uses them any more */
+    if (FDODeviceExtension->DeviceRelations)
+    {
+        for (Index = 0; Index < FDODeviceExtension->DeviceRelations->Count; Index++)
+        {
+            HidClassPDO_Remove(FDODeviceExtension->DeviceRelations->Objects[Index]);
+            IoDeleteDevice(FDODeviceExtension->DeviceRelations->Objects[Index]);
+        }
+
+        ExFreePoolWithTag(FDODeviceExtension->DeviceRelations, HIDCLASS_TAG);
+        FDODeviceExtension->DeviceRelations = NULL;
+    }
 
     //
     // dispatch to minidriver
@@ -509,6 +550,7 @@ HidClassFDO_RemoveDevice(
     // detach and delete device
     //
     IoDetachDevice(FDODeviceExtension->Common.HidDeviceExtension.NextDeviceObject);
+    HidClassFDO_FreeDescriptors(FDODeviceExtension);
     IoDeleteDevice(DeviceObject);
 
     return Status;
@@ -521,6 +563,7 @@ HidClassFDO_CopyDeviceRelations(
 {
     PDEVICE_RELATIONS DeviceRelations;
     PHIDCLASS_FDO_EXTENSION FDODeviceExtension;
+    PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
     ULONG Index;
 
     //
@@ -545,25 +588,18 @@ HidClassFDO_CopyDeviceRelations(
     }
 
     //
-    // copy device objects
+    // copy device objects, except those PnP still has to remove
     //
+    DeviceRelations->Count = 0;
     for (Index = 0; Index < FDODeviceExtension->DeviceRelations->Count; Index++)
     {
-        //
-        // reference pdo
-        //
+        PDODeviceExtension = FDODeviceExtension->DeviceRelations->Objects[Index]->DeviceExtension;
+        if (PDODeviceExtension->ReportedMissing)
+            continue;
+
         ObReferenceObject(FDODeviceExtension->DeviceRelations->Objects[Index]);
-
-        //
-        // store object
-        //
-        DeviceRelations->Objects[Index] = FDODeviceExtension->DeviceRelations->Objects[Index];
+        DeviceRelations->Objects[DeviceRelations->Count++] = FDODeviceExtension->DeviceRelations->Objects[Index];
     }
-
-    //
-    // set object count
-    //
-    DeviceRelations->Count = FDODeviceExtension->DeviceRelations->Count;
 
     //
     // store result
@@ -581,6 +617,8 @@ HidClassFDO_DeviceRelations(
     PIO_STACK_LOCATION IoStack;
     NTSTATUS Status;
     PDEVICE_RELATIONS DeviceRelations;
+    PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
+    ULONG Index;
 
     //
     // get device extension
@@ -605,6 +643,25 @@ HidClassFDO_DeviceRelations(
         return IoCallDriver(FDODeviceExtension->Common.HidDeviceExtension.NextDeviceObject, Irp);
     }
 
+    /* An absent device reports no collections, so PnP removes them */
+    if (FDODeviceExtension->NotPresent)
+    {
+        if (FDODeviceExtension->DeviceRelations)
+        {
+            for (Index = 0; Index < FDODeviceExtension->DeviceRelations->Count; Index++)
+            {
+                PDODeviceExtension = FDODeviceExtension->DeviceRelations->Objects[Index]->DeviceExtension;
+                PDODeviceExtension->ReportedMissing = TRUE;
+            }
+        }
+
+        DeviceRelations = ExAllocatePoolZero(PagedPool, sizeof(DEVICE_RELATIONS), HIDCLASS_TAG);
+        Irp->IoStatus.Status = DeviceRelations ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+        Irp->IoStatus.Information = (ULONG_PTR)DeviceRelations;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Irp->IoStatus.Status;
+    }
+
     if (FDODeviceExtension->DeviceRelations == NULL)
     {
         //
@@ -625,16 +682,6 @@ HidClassFDO_DeviceRelations(
         // sanity check
         //
         ASSERT(FDODeviceExtension->DeviceRelations->Count > 0);
-    }
-
-    /* An absent device reports no collections, so PnP removes them */
-    if (FDODeviceExtension->NotPresent)
-    {
-        DeviceRelations = ExAllocatePoolZero(PagedPool, sizeof(DEVICE_RELATIONS), HIDCLASS_TAG);
-        Irp->IoStatus.Status = DeviceRelations ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
-        Irp->IoStatus.Information = (ULONG_PTR)DeviceRelations;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return Irp->IoStatus.Status;
     }
 
     //

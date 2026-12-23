@@ -412,6 +412,44 @@ HidClassPDO_HandleQueryCompatibleId(
     return STATUS_SUCCESS;
 }
 
+static
+VOID
+HidClassPDO_DisableInterface(
+    IN PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension)
+{
+    if (PDODeviceExtension->DeviceInterface.Length != 0)
+    {
+        IoSetDeviceInterfaceState(&PDODeviceExtension->DeviceInterface, FALSE);
+        RtlFreeUnicodeString(&PDODeviceExtension->DeviceInterface);
+    }
+}
+
+/* Ends all requests, none reaches the device of the FDO afterwards */
+VOID
+HidClassPDO_Remove(
+    IN PDEVICE_OBJECT DeviceObject)
+{
+    PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension = DeviceObject->DeviceExtension;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    HidClassPDO_DisableInterface(PDODeviceExtension);
+
+    if (PDODeviceExtension->Removed)
+        return;
+
+    Status = IoAcquireRemoveLock(&PDODeviceExtension->RemoveLock, DeviceObject);
+    ASSERT(NT_SUCCESS(Status));
+
+    /* A read that does not see this is in a list already */
+    PDODeviceExtension->Removed = TRUE;
+    KeMemoryBarrier();
+    HidClass_CancelReads(PDODeviceExtension, NULL);
+
+    IoReleaseRemoveLockAndWait(&PDODeviceExtension->RemoveLock, DeviceObject);
+}
+
 NTSTATUS
 HidClassPDO_PnP(
     IN PDEVICE_OBJECT DeviceObject,
@@ -422,7 +460,8 @@ HidClassPDO_PnP(
     NTSTATUS Status;
     PPNP_BUS_INFORMATION BusInformation;
     PDEVICE_RELATIONS DeviceRelation;
-    ULONG Index, bFound;
+    PHIDCLASS_FDO_EXTENSION FDODeviceExtension;
+    ULONG Index;
 
     //
     // get device extension
@@ -591,6 +630,13 @@ HidClassPDO_PnP(
             //
             ASSERT(PDODeviceExtension->Common.DriverExtension->DevicesArePolled == FALSE);
 
+            if (PDODeviceExtension->Removed)
+            {
+                /* started again after a removal */
+                IoInitializeRemoveLock(&PDODeviceExtension->RemoveLock, HIDCLASS_TAG, 0, 0);
+                PDODeviceExtension->Removed = FALSE;
+            }
+
             if (!PDODeviceExtension->IsKeyboardOrMouse)
             {
                 //
@@ -619,38 +665,55 @@ HidClassPDO_PnP(
         }
         case IRP_MN_REMOVE_DEVICE:
         {
-            /* Disable the device interface */
-            if (PDODeviceExtension->DeviceInterface.Length != 0)
-                IoSetDeviceInterfaceState(&PDODeviceExtension->DeviceInterface, FALSE);
+            HidClassPDO_Remove(DeviceObject);
+
+            /* The collection is still there: keep the PDO, it may be started again.
+             * It goes with the FDO, or after PnP was told that it is gone. */
+            if (!PDODeviceExtension->ReportedMissing)
+            {
+                Status = STATUS_SUCCESS;
+                break;
+            }
 
             //
             // remove us from the fdo's pdo list
             //
-            bFound = FALSE;
-            for (Index = 0; Index < PDODeviceExtension->FDODeviceExtension->DeviceRelations->Count; Index++)
+            FDODeviceExtension = PDODeviceExtension->FDODeviceExtension;
+            DeviceRelation = FDODeviceExtension->DeviceRelations;
+            for (Index = 0; Index < DeviceRelation->Count; Index++)
             {
-                if (PDODeviceExtension->FDODeviceExtension->DeviceRelations->Objects[Index] == DeviceObject)
-                {
-                    //
-                    // remove us
-                    //
-                    bFound = TRUE;
-                    PDODeviceExtension->FDODeviceExtension->DeviceRelations->Objects[Index] = NULL;
+                if (DeviceRelation->Objects[Index] == DeviceObject)
                     break;
-                }
+            }
+            ASSERT(Index < DeviceRelation->Count);
+
+            DeviceRelation->Count--;
+            RtlMoveMemory(&DeviceRelation->Objects[Index],
+                          &DeviceRelation->Objects[Index + 1],
+                          (DeviceRelation->Count - Index) * sizeof(PDEVICE_OBJECT));
+
+            if (DeviceRelation->Count == 0)
+            {
+                /* The next query creates new ones, if the device came back */
+                ExFreePoolWithTag(DeviceRelation, HIDCLASS_TAG);
+                FDODeviceExtension->DeviceRelations = NULL;
+                if (!FDODeviceExtension->NotPresent)
+                    IoInvalidateDeviceRelations(FDODeviceExtension->Common.HidDeviceExtension.PhysicalDeviceObject, BusRelations);
             }
 
             /* Complete the IRP */
             Irp->IoStatus.Status = STATUS_SUCCESS;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
-            if (bFound)
-            {
-                /* Delete our device object*/
-                IoDeleteDevice(DeviceObject);
-            }
-
+            IoDeleteDevice(DeviceObject);
             return STATUS_SUCCESS;
+        }
+        case IRP_MN_SURPRISE_REMOVAL:
+        {
+            HidClassPDO_DisableInterface(PDODeviceExtension);
+            HidClass_CancelReads(PDODeviceExtension, NULL);
+            Status = STATUS_SUCCESS;
+            break;
         }
         case IRP_MN_QUERY_INTERFACE:
         {
@@ -687,19 +750,12 @@ HidClassPDO_PnP(
             break;
         }
         case IRP_MN_QUERY_REMOVE_DEVICE:
-        case IRP_MN_CANCEL_STOP_DEVICE:
-        case IRP_MN_QUERY_STOP_DEVICE:
         case IRP_MN_CANCEL_REMOVE_DEVICE:
+        case IRP_MN_QUERY_STOP_DEVICE:
+        case IRP_MN_CANCEL_STOP_DEVICE:
+        case IRP_MN_STOP_DEVICE:
         {
-            //
-            // no/op
-            //
-#if 0
             Status = STATUS_SUCCESS;
-#else
-            DPRINT1("Denying removal of HID device due to IRP cancellation bugs\n");
-            Status = STATUS_UNSUCCESSFUL;
-#endif
             break;
         }
         default:
@@ -820,6 +876,9 @@ HidClassPDO_CreatePDO(
         PDODeviceExtension->Common.DriverExtension = FDODeviceExtension->Common.DriverExtension;
         PDODeviceExtension->CollectionNumber = CollectionDescription->CollectionNumber;
         PDODeviceExtension->InstanceID = Index;
+        KeInitializeSpinLock(&PDODeviceExtension->FileOpLock);
+        InitializeListHead(&PDODeviceExtension->FileOpListHead);
+        IoInitializeRemoveLock(&PDODeviceExtension->RemoveLock, HIDCLASS_TAG, 0, 0);
 
         //
         // copy device data
