@@ -33,7 +33,9 @@ SYSTEM_POWER_CAPABILITIES PopCapabilities;
  * _BIF/_BIX.  Serialize the underlying CompositeBattery transaction and cache
  * both success and failure so those callers cannot execute the same firmware
  * method concurrently or turn a firmware bug into a tight polling storm. */
-static KGUARDED_MUTEX PopBatteryQueryLock;
+/* Not a guarded or fast mutex: the results of the battery requests sent with it
+ * held arrive in special kernel APCs */
+static KMUTEX PopBatteryQueryLock;
 static SYSTEM_BATTERY_STATE PopCachedBatteryState;
 static NTSTATUS PopCachedBatteryStatus;
 static ULONGLONG PopBatteryQueryTime;
@@ -583,7 +585,7 @@ PoInitSystem(IN ULONG BootPhase)
     /* Initialize support for shutdown waits and work-items */
     PopInitShutdownList();
 
-    KeInitializeGuardedMutex(&PopBatteryQueryLock);
+    KeInitializeMutex(&PopBatteryQueryLock, 0);
     PopBatteryQueryValid = FALSE;
     PopInitializeBatteryWait();
 
@@ -977,6 +979,7 @@ PopQueryBatteryState(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to query battery information: Status: 0x%08lX\n", Status);
+        goto Exit;
     }
 
     /* Query the battery status */
@@ -1033,7 +1036,7 @@ PopQueryBatteryStateCached(
     BOOLEAN Fresh = FALSE;
     BOOLEAN AcOnLine = FALSE;
 
-    KeAcquireGuardedMutex(&PopBatteryQueryLock);
+    KeWaitForSingleObject(&PopBatteryQueryLock, Executive, KernelMode, FALSE, NULL);
 
     Now = KeQueryInterruptTime();
     MaxAge = (PopBatteryQueryValid && NT_SUCCESS(PopCachedBatteryStatus))
@@ -1061,7 +1064,7 @@ PopQueryBatteryStateCached(
     if (NT_SUCCESS(Status))
         RtlCopyMemory(BatteryState, &PopCachedBatteryState, sizeof(*BatteryState));
 
-    KeReleaseGuardedMutex(&PopBatteryQueryLock);
+    KeReleaseMutex(&PopBatteryQueryLock, FALSE);
 
     /* Each new battery state tells the power settings which source is in use */
     if (Fresh)
@@ -1080,9 +1083,9 @@ PopRefreshPowerSource(VOID)
     PAGED_CODE();
 
     /* A battery that just arrived must not be hidden by a cached failure */
-    KeAcquireGuardedMutex(&PopBatteryQueryLock);
+    KeWaitForSingleObject(&PopBatteryQueryLock, Executive, KernelMode, FALSE, NULL);
     PopBatteryQueryValid = FALSE;
-    KeReleaseGuardedMutex(&PopBatteryQueryLock);
+    KeReleaseMutex(&PopBatteryQueryLock, FALSE);
 
     if (PopCapabilities.SystemBatteriesPresent)
         PopQueryBatteryStateCached(&BatteryState);
@@ -1102,9 +1105,9 @@ PopBatteryStateChanged(
     PAGED_CODE();
 
     /* The next battery state query gets the new state */
-    KeAcquireGuardedMutex(&PopBatteryQueryLock);
+    KeWaitForSingleObject(&PopBatteryQueryLock, Executive, KernelMode, FALSE, NULL);
     PopBatteryQueryValid = FALSE;
-    KeReleaseGuardedMutex(&PopBatteryQueryLock);
+    KeReleaseMutex(&PopBatteryQueryLock, FALSE);
 
     PopSetPowerSource(AcOnLine ? PoAc : PoDc);
 }
