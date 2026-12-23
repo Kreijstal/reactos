@@ -27,6 +27,10 @@ add_subdirectory(rtl8168)
 if(ARCH STREQUAL "arm64")
     add_subdirectory(rp1gem)
 endif()
+# igc is an NDIS 6.20 miniport for Intel's 2.5 Gigabit Ethernet (I225, I226).
+if(_E1000E_NT_NUM GREATER_EQUAL 1536)
+    add_subdirectory(igc)
+endif()
 # ar9485 is an NDIS 6.20 native-802.11 miniport - same NT 6.0+ gating as e1000e.
 if(_E1000E_NT_NUM GREATER_EQUAL 1536)
     add_subdirectory(ar9485)

@@ -120,6 +120,13 @@ Used Version: git commit 16022c5
 License: MS-PL (https://spdx.org/licenses/MS-PL.html)
 URL: https://github.com/microsoft/Windows-driver-samples/tree/master/filesys/fastfat
 
+Title: Linux igc (Intel I225/I226 Ethernet driver, hardware layer only)
+Path: drivers/network/dd/igc/igc_hw.c
+Path: drivers/network/dd/igc/igc_hw.h
+Used Version: Linux c426456857fa0957d4ef62cb1410b5e91a08aca4 (2024-11-01), drivers/net/ethernet/intel/igc
+License: GPL-2.0-only (https://spdx.org/licenses/GPL-2.0-only.html)
+URL: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+
 Title: VirtIO NetKVM Windows guest driver
 Path: drivers/network/dd/netkvm
 Used Version: git commit 5e01b36

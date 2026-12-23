@@ -1,0 +1,92 @@
+; PROJECT:     ReactOS Intel I225/I226 Ethernet Driver
+; LICENSE:     GPL-2.0-only (https://spdx.org/licenses/GPL-2.0-only)
+; PURPOSE:     Installation file
+; COPYRIGHT:   Copyright 2026 ReactOS Team
+
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %ReactOS%
+DriverVer  = 12/23/2026,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%IntelMfg% = IntelMfg
+
+[IntelMfg]
+%IGC_15F2.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_15F2
+%IGC_15F3.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_15F3
+%IGC_15F8.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_15F8
+%IGC_15F7.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_15F7
+%IGC_3100.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_3100
+%IGC_3101.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_3101
+%IGC_3102.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_3102
+%IGC_5502.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_5502
+%IGC_5503.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_5503
+%IGC_0D9F.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_0D9F
+%IGC_125B.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_125B
+%IGC_125C.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_125C
+%IGC_125D.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_125D
+%IGC_125E.DeviceDesc% = IGC_Inst.ndi,PCI\VEN_8086&DEV_125E
+
+[IGC_Inst.ndi.NT]
+Characteristics = 0x84 ; NCF_PHYSICAL | NCF_HAS_UI
+BusType         = 5    ; PCIBus
+AddReg          = IGC_AddReg.NT
+CopyFiles       = IGC_CopyFiles.NT
+
+[IGC_Inst.ndi.NT.HW]
+AddReg = IGC_HwAddReg.NT
+
+[IGC_CopyFiles.NT]
+igc.sys
+
+[IGC_AddReg.NT]
+HKR, Ndi,            Service,    0, "igc"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+; The driver uses one message for everything
+[IGC_HwAddReg.NT]
+HKR, Interrupt Management,,0x00000010
+HKR, Interrupt Management\MessageSignaledInterruptProperties,,0x00000010
+HKR, Interrupt Management\MessageSignaledInterruptProperties,MSISupported,0x00010001,1
+HKR, Interrupt Management\MessageSignaledInterruptProperties,MessageNumberLimit,0x00010001,1
+
+[IGC_Inst.ndi.NT.Services]
+AddService = igc, 0x00000002, IGC_Service_Inst
+
+[IGC_Service_Inst]
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+ServiceBinary  = %12%\igc.sys
+LoadOrderGroup = NDIS
+
+[SourceDisksNames]
+1 = %ReactOS%,,,
+
+[SourceDisksFiles]
+igc.sys = 1
+
+[Strings]
+ReactOS  = "ReactOS Project"
+IntelMfg = "Intel Corporation"
+IGC_15F2.DeviceDesc = "Intel(R) Ethernet Controller I225-LM"
+IGC_15F3.DeviceDesc = "Intel(R) Ethernet Controller I225-V"
+IGC_15F8.DeviceDesc = "Intel(R) Ethernet Controller I225-I"
+IGC_15F7.DeviceDesc = "Intel(R) Ethernet Controller I220-V"
+IGC_3100.DeviceDesc = "Intel(R) Ethernet Controller I225-K"
+IGC_3101.DeviceDesc = "Intel(R) Ethernet Controller I225-K (2)"
+IGC_3102.DeviceDesc = "Intel(R) Ethernet Controller I226-K"
+IGC_5502.DeviceDesc = "Intel(R) Ethernet Controller I225-LMvP"
+IGC_5503.DeviceDesc = "Intel(R) Ethernet Controller I226-LMvP"
+IGC_0D9F.DeviceDesc = "Intel(R) Ethernet Controller I225-IT"
+IGC_125B.DeviceDesc = "Intel(R) Ethernet Controller I226-LM"
+IGC_125C.DeviceDesc = "Intel(R) Ethernet Controller I226-V"
+IGC_125D.DeviceDesc = "Intel(R) Ethernet Controller I226-IT"
+IGC_125E.DeviceDesc = "Intel(R) Ethernet Controller I221-V"
