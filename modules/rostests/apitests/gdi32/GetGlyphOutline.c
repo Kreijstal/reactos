@@ -441,11 +441,104 @@ static void TEST_GetGlyphOutlineWow(HDC hDC)
     DeleteObject(hFont);
 }
 
+typedef struct _RACE_DATA
+{
+    HFONT hFont;
+    volatile LONG bStop;
+    volatile LONG cCalls;
+} RACE_DATA;
+
+/* Load other glyphs of the same font, until the test is over */
+static DWORD WINAPI RaceThread(LPVOID lpParameter)
+{
+    RACE_DATA *pData = lpParameter;
+    HDC hDC = CreateCompatibleDC(NULL);
+    HGDIOBJ hFontOld = SelectObject(hDC, pData->hFont);
+    GLYPHMETRICS gm;
+
+    while (!pData->bStop)
+    {
+        GetGlyphOutlineW(hDC, L'i', GGO_NATIVE, &gm, 0, NULL, &s_mat);
+        InterlockedIncrement(&pData->cCalls);
+    }
+
+    SelectObject(hDC, hFontOld);
+    DeleteDC(hDC);
+    return 0;
+}
+
+/* The outline of a glyph must not depend on what other threads do with the font */
+static void TEST_GetGlyphOutline_Threads(HDC hDC)
+{
+    static const UINT s_formats[] = { GGO_BITMAP, GGO_GRAY8_BITMAP, GGO_NATIVE, GGO_BEZIER };
+    RACE_DATA Data = { NULL, FALSE, 0 };
+    LOGFONTW lf;
+    HGDIOBJ hFontOld;
+    GLYPHMETRICS gm;
+    HANDLE hThread;
+    BYTE *pbExpected[_countof(s_formats)], *pbBuffer;
+    DWORD cb[_countof(s_formats)], cbMax = 0, ret, dwStart;
+    UINT i, cCalls = 0, cWrongSize = 0, cWrongData = 0;
+
+    ZeroMemory(&lf, sizeof(lf));
+    lf.lfHeight = -200;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, L"Arial", _countof(lf.lfFaceName));
+    Data.hFont = CreateFontIndirectW(&lf);
+    ok(Data.hFont != NULL, "hFont was NULL\n");
+    hFontOld = SelectObject(hDC, Data.hFont);
+
+    for (i = 0; i < _countof(s_formats); ++i)
+    {
+        cb[i] = GetGlyphOutlineW(hDC, L'M', s_formats[i], &gm, 0, NULL, &s_mat);
+        ok(cb[i] != GDI_ERROR && cb[i] != 0, "Format %u: size was 0x%lX\n", s_formats[i], cb[i]);
+        if (cb[i] == GDI_ERROR)
+            cb[i] = 0;
+        cbMax = max(cbMax, cb[i]);
+        pbExpected[i] = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cb[i]);
+        ret = GetGlyphOutlineW(hDC, L'M', s_formats[i], &gm, cb[i], pbExpected[i], &s_mat);
+        ok(ret == cb[i], "Format %u: ret was 0x%lX\n", s_formats[i], ret);
+    }
+    pbBuffer = HeapAlloc(GetProcessHeap(), 0, cbMax);
+
+    hThread = CreateThread(NULL, 0, RaceThread, &Data, 0, NULL);
+    ok(hThread != NULL, "CreateThread failed\n");
+
+    dwStart = GetTickCount();
+    while (hThread && GetTickCount() - dwStart < 3000)
+    {
+        i = cCalls++ % _countof(s_formats);
+        ZeroMemory(pbBuffer, cbMax);
+        ret = GetGlyphOutlineW(hDC, L'M', s_formats[i], &gm, cb[i], pbBuffer, &s_mat);
+        if (ret != cb[i])
+            ++cWrongSize;
+        else if (memcmp(pbBuffer, pbExpected[i], cb[i]) != 0)
+            ++cWrongData;
+    }
+
+    Data.bStop = TRUE;
+    if (hThread)
+    {
+        WaitForSingleObject(hThread, INFINITE);
+        CloseHandle(hThread);
+    }
+    ok(Data.cCalls != 0, "The other thread did not run\n");
+    ok(cWrongSize == 0, "%u of %u calls returned a wrong size\n", cWrongSize, cCalls);
+    ok(cWrongData == 0, "%u of %u calls returned another glyph\n", cWrongData, cCalls);
+
+    HeapFree(GetProcessHeap(), 0, pbBuffer);
+    for (i = 0; i < _countof(s_formats); ++i)
+        HeapFree(GetProcessHeap(), 0, pbExpected[i]);
+    SelectObject(hDC, hFontOld);
+    DeleteObject(Data.hFont);
+}
+
 START_TEST(GetGlyphOutline)
 {
     HDC hDC = CreateCompatibleDC(NULL);
     TEST_GetGlyphOutlineW(hDC);
     TEST_GetGlyphOutlineA(hDC);
     TEST_GetGlyphOutlineWow(hDC);
+    TEST_GetGlyphOutline_Threads(hDC);
     DeleteDC(hDC);
 }
