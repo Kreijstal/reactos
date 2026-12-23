@@ -276,6 +276,8 @@ ImageSectionObjectFromSegment(
 #define MM_SEGMENT_INCREATE                 (0x8)
 #define MM_IMAGE_SECTION_FLUSH_DELETE       (0x10)
 #define MM_DATAFILE_SEGMENT_FILE_REF        (0x20)
+/* Only the cache manager writes the pages (MmDisableModifiedWriteOfSection) */
+#define MM_DATAFILE_SEGMENT_NO_MODIFIED_WRITE (0x40)
 
 
 #define MA_GetStartingAddress(_MemoryArea) ((_MemoryArea)->VadNode.StartingVpn << PAGE_SHIFT)
@@ -1714,6 +1716,11 @@ MmMakeSegmentDirty(
     _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer,
     _In_ LONGLONG Offset,
     _In_ ULONG Length);
+
+BOOLEAN
+NTAPI
+MmDisableModifiedWriteOfSection(
+    _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer);
 
 NTSTATUS
 NTAPI

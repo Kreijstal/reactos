@@ -16,6 +16,7 @@ KMT_TESTFUNC Test_CcPinMappedData;
 KMT_TESTFUNC Test_CcPinnedDirty;
 KMT_TESTFUNC Test_CcPinRead;
 KMT_TESTFUNC Test_CcSetFileSizes;
+KMT_TESTFUNC Test_CcTrimPinned;
 KMT_TESTFUNC Test_Cng;
 KMT_TESTFUNC Test_Example;
 KMT_TESTFUNC Test_ExTimerResolution;
@@ -100,6 +101,7 @@ const KMT_TEST TestList[] =
     { "CcPinnedDirty",                 Test_CcPinnedDirty },
     { "-CcPinRead",                    Test_CcPinRead },
     { "-CcSetFileSizes",               Test_CcSetFileSizes },
+    { "CcTrimPinned",                  Test_CcTrimPinned },
     { "Cng",                          Test_Cng },
     { "-Example",                     Test_Example },
     { "ExTimerResolution",            Test_ExTimerResolution },

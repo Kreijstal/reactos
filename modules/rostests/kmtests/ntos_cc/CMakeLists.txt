@@ -148,3 +148,17 @@ add_importlibs(ccsetfilesizes_drv ntoskrnl hal)
 target_compile_definitions(ccsetfilesizes_drv PRIVATE KMT_STANDALONE_DRIVER)
 #add_pch(ccsetfilesizes_drv ../include/kmt_test.h)
 add_rostests_file(TARGET ccsetfilesizes_drv)
+
+#
+# CcTrimPinned
+#
+list(APPEND CCTRIMPINNED_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    CcTrimPinned_drv.c)
+
+add_library(cctrimpinned_drv MODULE ${CCTRIMPINNED_DRV_SOURCE})
+set_module_type(cctrimpinned_drv kernelmodedriver)
+target_link_libraries(cctrimpinned_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(cctrimpinned_drv ntoskrnl hal)
+target_compile_definitions(cctrimpinned_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET cctrimpinned_drv)
