@@ -1011,14 +1011,18 @@ PopQueryBatteryState(
     BatteryState->MaxCapacity = BatteryInfo.FullChargedCapacity;
     BatteryState->RemainingCapacity = BatteryStatus.Capacity;
     BatteryState->Rate = BatteryStatus.Rate;
-    if (BatteryState->Discharging && BatteryStatus.Rate < 0)
+    if (BatteryState->Discharging &&
+        BatteryStatus.Rate < 0 &&
+        BatteryStatus.Rate != (LONG)BATTERY_UNKNOWN_RATE &&
+        BatteryStatus.Capacity != BATTERY_UNKNOWN_CAPACITY)
     {
+        /* The seconds until the charge that is left now is used up */
         BatteryState->EstimatedTime =
-            3600 * BatteryInfo.FullChargedCapacity / -BatteryStatus.Rate;
+            (ULONG)((ULONGLONG)BatteryStatus.Capacity * 3600 / -BatteryStatus.Rate);
     }
     else
     {
-        BatteryState->EstimatedTime = 0;
+        BatteryState->EstimatedTime = BATTERY_UNKNOWN_TIME;
     }
 
 Exit:
