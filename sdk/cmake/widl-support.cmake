@@ -8,6 +8,26 @@ else()
     set(IDL_FLAGS -b ${ARCH}-x-y -nostdinc)
 endif()
 
+# Finds the files that an IDL file takes in with #include <file.idl>
+function(get_idl_dependencies OUTPUT_VAR FILE)
+    get_filename_component(FILE ${FILE} ABSOLUTE)
+    set(DEPS)
+    if(EXISTS ${FILE})
+        get_directory_property(INCLUDE_DIRS INCLUDE_DIRECTORIES)
+        file(STRINGS ${FILE} LINES REGEX "^#include [<\"].*\\.idl[>\"]")
+        foreach(LINE ${LINES})
+            string(REGEX REPLACE "^#include [<\"](.*)[>\"].*" "\\1" NAME ${LINE})
+            foreach(DIR ${CMAKE_CURRENT_SOURCE_DIR} ${INCLUDE_DIRS})
+                if(EXISTS ${DIR}/${NAME})
+                    list(APPEND DEPS ${DIR}/${NAME})
+                    break()
+                endif()
+            endforeach()
+        endforeach()
+    endif()
+    set(${OUTPUT_VAR} ${DEPS} PARENT_SCOPE)
+endfunction()
+
 function(add_typelib)
     get_includes(INCLUDES)
     get_defines(DEFINES)
@@ -33,10 +53,11 @@ function(add_idl_headers TARGET)
     foreach(FILE ${ARGN})
         get_filename_component(NAME ${FILE} NAME_WLE)
         set(HEADER ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.h)
+        get_idl_dependencies(IDL_DEPS ${FILE})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.h
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Oicf -h -o ${CMAKE_CURRENT_BINARY_DIR}/${NAME}.h ${FILE}
-            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} native-widl
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${FILE} ${IDL_DEPS} native-widl
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         list(APPEND HEADERS ${HEADER})
     endforeach()
@@ -150,10 +171,11 @@ function(generate_idl_iids)
         get_includes(INCLUDES)
         get_defines(DEFINES)
         get_filename_component(NAME ${IDL_FILE} NAME_WE)
+        get_idl_dependencies(IDL_DEPS ${IDL_FILE})
         add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_i.c
             COMMAND native-widl ${INCLUDES} ${DEFINES} ${IDL_FLAGS} -Os -u -o ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_i.c ${IDL_FILE}
-            DEPENDS ${IDL_FILE} native-widl
+            DEPENDS ${IDL_FILE} ${IDL_DEPS} native-widl
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 endfunction()
