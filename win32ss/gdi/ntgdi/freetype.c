@@ -6570,7 +6570,8 @@ IntGdiGetFontResourceInfo(
         if (!IntGetFullFileName(NameInfo2, NAMEINFO_SIZE, &EntryFileName))
             continue;
 
-        if (!RtlEqualUnicodeString(&NameInfo1->Name, &NameInfo2->Name, FALSE))
+        /* File systems may return the exact case, or the one that was used to open the file */
+        if (!RtlEqualUnicodeString(&NameInfo1->Name, &NameInfo2->Name, TRUE))
             continue;
 
         IsEqual = FALSE;

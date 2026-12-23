@@ -465,9 +465,41 @@ DoEntry(const GFRI_ENTRY *Entry)
     }
 }
 
+/* The font has to be found with any case of the path */
+static void
+Test_PathCase(void)
+{
+    WCHAR szPath[MAX_PATH];
+    DWORD Size;
+    UINT i;
+
+    GetSystemFontPath(szPath, L"tahoma.ttf");
+    if (GetFileAttributesW(szPath) == INVALID_FILE_ATTRIBUTES)
+    {
+        skip("Font file \"%S\" was not found\n", szPath);
+        return;
+    }
+
+    for (i = 0; i < 9; ++i)
+    {
+        if (i % 3 == 1)
+            CharUpperW(szPath);
+        else if (i % 3 == 2)
+            CharLowerW(szPath);
+        else
+            GetSystemFontPath(szPath, L"tahoma.ttf");
+
+        Size = 0;
+        ok(GetFontResourceInfoW(szPath, &Size, NULL, 0), "%u: \"%S\" was not found\n", i, szPath);
+        ok_long(Size, sizeof(DWORD));
+    }
+}
+
 START_TEST(GetFontResourceInfoW)
 {
     INT i;
+
+    Test_PathCase();
     const GFRI_ENTRY *Entry;
 
     printf("sizeof(LOGFONTW) == %u\n", (int)sizeof(LOGFONTW));
