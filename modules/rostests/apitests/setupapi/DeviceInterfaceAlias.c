@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <initguid.h>
 #include <setupapi.h>
+#include <shlwapi.h>
 #include <strsafe.h>
 
 DEFINE_GUID(GUID_TestClassA, 0x3f5c1c3a, 0x7a41, 0x4b0e, 0x9d, 0x55, 0x1e, 0x0a, 0x64, 0x2f, 0x7b, 0x01);
@@ -181,7 +182,7 @@ Cleanup:
     SetupDiRemoveDevice(Set, &Device);
     SetupDiDestroyDeviceInfoList(Set);
 
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{3F5C1C3A-7A41-4B0E-9D55-1E0A642F7B01}");
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{3F5C1C3A-7A41-4B0E-9D55-1E0A642F7B02}");
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{3F5C1C3A-7A41-4B0E-9D55-1E0A642F7B03}");
+    SHDeleteKeyW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{3F5C1C3A-7A41-4B0E-9D55-1E0A642F7B01}");
+    SHDeleteKeyW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{3F5C1C3A-7A41-4B0E-9D55-1E0A642F7B02}");
+    SHDeleteKeyW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\{3F5C1C3A-7A41-4B0E-9D55-1E0A642F7B03}");
 }
