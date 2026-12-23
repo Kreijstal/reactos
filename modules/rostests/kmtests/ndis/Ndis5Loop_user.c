@@ -13,11 +13,13 @@
  * - its timers never run while another of its handlers does;
  * - a protocol may send, request, transfer data and close its binding from
  *   inside its receive handler;
- * - a binding is not used any more once its close is complete.
+ * - a binding is not used any more once its close is complete;
+ * - it is halted if its start fails after it was initialized.
  */
 
 #include <kmt_test.h>
 #include <cfgmgr32.h>
+#include <ntddndis.h>
 
 #include "../kmtest/kmtest.h"
 #include "Ndis5Loop.h"
@@ -27,6 +29,7 @@
 #define CLASS_KEY           L"SYSTEM\\CurrentControlSet\\Control\\Class\\" NET_CLASS_GUID L"\\" CLASS_INSTANCE
 #define ADAPTER_GUID        L"{6E4E4358-0000-4000-8000-000000000500}"
 #define SERVICE_NAME        L"KmtNdis5Loop"
+#define SERVICE_KEY         L"SYSTEM\\CurrentControlSet\\Services\\" SERVICE_NAME
 #define DEVICE_ID           L"KmtNdis5Loop"
 #define DESCRIPTION         L"NDIS 5 loopback test adapter"
 
@@ -85,8 +88,32 @@ SetProperty(
 }
 
 static
+VOID
+SetServiceValue(
+    _In_ PCWSTR Name,
+    _In_ DWORD Value)
+{
+    LONG Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, SERVICE_KEY, Name, REG_DWORD, &Value, sizeof(Value));
+    ok_eq_int(Error, ERROR_SUCCESS);
+}
+
+static
+DWORD
+GetHalts(VOID)
+{
+    DWORD Halts = 0, Size = sizeof(Halts);
+    LONG Error = RegGetValueW(HKEY_LOCAL_MACHINE, SERVICE_KEY, NDIS5LOOP_HALTS, RRF_RT_REG_DWORD,
+                              NULL, &Halts, &Size);
+    ok_eq_int(Error, ERROR_SUCCESS);
+    return Halts;
+}
+
+/* FailStart: the start of the device must fail. The PnP manager then keeps the
+ * device with a problem, or removes it */
+static
 BOOLEAN
 InstallDevice(
+    _In_ BOOLEAN FailStart,
     _Out_ DEVINST *DevInst,
     _Out_writes_(MAX_DEVICE_ID_LEN) PWSTR InstanceId)
 {
@@ -131,17 +158,22 @@ InstallDevice(
     for (i = 0; i < 100; i++)
     {
         Cr = CM_Get_DevNode_Status(&Status, &Problem, *DevInst, 0);
-        if (Cr == CR_SUCCESS && (Status & DN_STARTED))
+        if (!FailStart && Cr == CR_SUCCESS && (Status & DN_STARTED))
+            return TRUE;
+        if (FailStart && Cr == CR_SUCCESS && (Status & DN_HAS_PROBLEM) && Problem == CM_PROB_FAILED_START)
+            return TRUE;
+        if (FailStart && Cr == CR_NO_SUCH_DEVNODE)
             return TRUE;
         Sleep(100);
     }
-    ok(FALSE, "Device not started: cr %lu, status 0x%lx, problem %lu\n", Cr, Status, Problem);
+    ok(FALSE, "Start of the device: cr %lu, status 0x%lx, problem %lu\n", Cr, Status, Problem);
     return FALSE;
 }
 
 static
 VOID
 RemoveDevice(
+    _In_ BOOLEAN StartFailed,
     _In_ DEVINST DevInst,
     _In_ PWSTR InstanceId,
     _Inout_ SC_HANDLE *Service)
@@ -154,6 +186,8 @@ RemoveDevice(
 
     Cr = CM_Query_And_Remove_SubTreeW(DevInst, &VetoType, VetoName, RTL_NUMBER_OF(VetoName),
                                       CM_REMOVE_NO_RESTART);
+    if (StartFailed && Cr == CR_NO_SUCH_DEVNODE)
+        Cr = CR_SUCCESS; /* The PnP manager removed it */
     ok(Cr == CR_SUCCESS, "Removal failed with %lu, veto %d %S\n", Cr, VetoType, VetoName);
     if (Cr != CR_SUCCESS)
         return;
@@ -212,6 +246,35 @@ RunTest(
     return Results->OpenStatus == STATUS_SUCCESS;
 }
 
+/* The start fails because the miniport fails a query that NDIS makes after
+ * MiniportInitialize: NDIS has to halt it */
+static
+VOID
+TestFailedStart(
+    _In_ NDIS_OID Oid,
+    _Inout_ SC_HANDLE *Service)
+{
+    WCHAR InstanceId[MAX_DEVICE_ID_LEN];
+    DEVINST DevInst;
+    HANDLE Device;
+
+    trace("Failed start, OID 0x%lx\n", Oid);
+    SetServiceValue(NDIS5LOOP_FAIL_OID, Oid);
+    SetServiceValue(NDIS5LOOP_HALTS, 0);
+    if (InstallDevice(TRUE, &DevInst, InstanceId))
+    {
+        ok_eq_ulong(GetHalts(), 1UL);
+        /* MiniportHalt deletes it */
+        Device = CreateFileW(NDIS5LOOP_DOS_NAME, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        ok(Device == INVALID_HANDLE_VALUE, "The miniport still runs\n");
+        if (Device != INVALID_HANDLE_VALUE)
+            CloseHandle(Device);
+        RemoveDevice(TRUE, DevInst, InstanceId, Service);
+        ok_eq_ulong(GetHalts(), 1UL);
+    }
+    SetServiceValue(NDIS5LOOP_FAIL_OID, 0);
+}
+
 START_TEST(Ndis5Loop)
 {
     WCHAR InstanceId[MAX_DEVICE_ID_LEN];
@@ -230,7 +293,9 @@ START_TEST(Ndis5Loop)
         Error = ERROR_SUCCESS;
     ok_eq_int(Error, ERROR_SUCCESS);
 
-    if (!InstallDevice(&DevInst, InstanceId))
+    SetServiceValue(NDIS5LOOP_FAIL_OID, 0);
+    SetServiceValue(NDIS5LOOP_HALTS, 0);
+    if (!InstallDevice(FALSE, &DevInst, InstanceId))
     {
         skip(FALSE, "No test device\n");
         return;
@@ -282,7 +347,12 @@ START_TEST(Ndis5Loop)
         CloseHandle(Device);
     }
 
-    RemoveDevice(DevInst, InstanceId, &Service);
+    RemoveDevice(FALSE, DevInst, InstanceId, &Service);
+    ok_eq_ulong(GetHalts(), 1UL);
+
+    TestFailedStart(OID_802_3_CURRENT_ADDRESS, &Service);
+    TestFailedStart(OID_802_3_MAXIMUM_LIST_SIZE, &Service);
+
     if (Service)
         KmtDeleteService(SERVICE_NAME, &Service);
 }

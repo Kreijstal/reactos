@@ -75,6 +75,8 @@ static PLOOP_ENTRY Entries;
 static KSPIN_LOCK QueueLock;
 static LIST_ENTRY FreeList, RxList;
 static NDIS_MINIPORT_TIMER RxTimer, PeriodicTimer, TestTimer;
+static ULONG FailOid;
+static ULONG Halts;
 static volatile LONG InMiniport;
 static volatile LONG TestTimerRuns;
 static ULONG IndicateMode;
@@ -367,6 +369,13 @@ LoopQueryInformation(
 
     EnterMiniport();
     Data = &Value;
+    if (Oid == FailOid)
+    {
+        *BytesWritten = 0;
+        *BytesNeeded = 0;
+        LeaveMiniport();
+        return NDIS_STATUS_FAILURE;
+    }
     switch (Oid)
     {
         case OID_GEN_SUPPORTED_LIST:
@@ -521,6 +530,9 @@ LoopHalt(
     /* A timer function that runs already */
     Sleep(50);
     LoopFreeResources();
+    Halts++;
+    RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"KmtNdis5Loop", NDIS5LOOP_HALTS,
+                          REG_DWORD, &Halts, sizeof(Halts));
 }
 
 static NTSTATUS NTAPI ControlOpenClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
@@ -1351,7 +1363,14 @@ DriverEntry(
     _In_ PUNICODE_STRING RegistryPath)
 {
     NDIS_MINIPORT_CHARACTERISTICS Characteristics;
+    RTL_QUERY_REGISTRY_TABLE QueryTable[2];
     NDIS_STATUS Status;
+
+    RtlZeroMemory(QueryTable, sizeof(QueryTable));
+    QueryTable[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    QueryTable[0].Name = NDIS5LOOP_FAIL_OID;
+    QueryTable[0].EntryContext = &FailOid;
+    RtlQueryRegistryValues(RTL_REGISTRY_SERVICES, L"KmtNdis5Loop", QueryTable, NULL, NULL);
 
     NdisMInitializeWrapper(&WrapperHandle, DriverObject, RegistryPath, NULL);
     if (WrapperHandle == NULL)
