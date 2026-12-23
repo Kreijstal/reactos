@@ -33,6 +33,10 @@ set_subsystem(wow64 console)
 # FIXME: force a base address below 4 GiB, this one was chosen arbitrarily
 set_image_base(wow64 0xFF000000)
 target_link_libraries(wow64 wow64reg ${PSEH_LIB})
+if(DLL_EXPORT_VERSION LESS 0x600)
+    # NtGetNlsSectionPtr and NtInitializeNlsFiles
+    add_importlibs(wow64 ntdll_vista)
+endif()
 add_importlibs(wow64 ntdll)
 
 add_cd_file(TARGET wow64 DESTINATION reactos/system32 FOR all)

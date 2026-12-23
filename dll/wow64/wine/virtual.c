@@ -361,7 +361,6 @@ NTSTATUS WINAPI wow64_NtFreeVirtualMemory( UINT *args )
 }
 
 
-#ifndef __REACTOS__
 /**********************************************************************
  *           wow64_NtGetNlsSectionPtr
  */
@@ -386,7 +385,6 @@ NTSTATUS WINAPI wow64_NtGetNlsSectionPtr( UINT *args )
     }
     return status;
 }
-#endif
 
 /**********************************************************************
  *           wow64_NtGetWriteWatch
@@ -418,7 +416,6 @@ NTSTATUS WINAPI wow64_NtGetWriteWatch( UINT *args )
     return status;
 }
 
-#ifndef __REACTOS__
 /**********************************************************************
  *           wow64_NtInitializeNlsFiles
  */
@@ -427,15 +424,21 @@ NTSTATUS WINAPI wow64_NtInitializeNlsFiles( UINT *args )
     ULONG *addr32 = get_ptr( &args );
     LCID *lcid = get_ptr( &args );
     LARGE_INTEGER *size = get_ptr( &args );
+#ifdef __REACTOS__
+    ULONG *version = get_ptr( &args );
+#endif
 
     void *addr;
     NTSTATUS status;
 
+#ifdef __REACTOS__
+    status = NtInitializeNlsFiles( addr_32to64( &addr, addr32 ), lcid, size, version );
+#else
     status = NtInitializeNlsFiles( addr_32to64( &addr, addr32 ), lcid, size );
+#endif
     if (!status) put_addr( addr32, addr );
     return status;
 }
-#endif
 
 /**********************************************************************
  *           wow64_NtLockVirtualMemory
