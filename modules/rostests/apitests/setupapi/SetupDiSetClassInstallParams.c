@@ -158,6 +158,12 @@ TestRestartInput(void)
     BOOL Ret;
 
     DevInfo = SetupDiGetClassDevsW(&GUID_DEVCLASS_HID, L"USB", NULL, DIGCF_PRESENT);
+    if (DevInfo == INVALID_HANDLE_VALUE && GetLastError() == ERROR_INVALID_DATA)
+    {
+        /* Nothing was ever plugged into a USB port, so there is no such enumerator */
+        skip("No USB devices\n");
+        return;
+    }
     ok(DevInfo != INVALID_HANDLE_VALUE, "SetupDiGetClassDevsW failed: %lu\n", GetLastError());
     if (DevInfo == INVALID_HANDLE_VALUE)
         return;
