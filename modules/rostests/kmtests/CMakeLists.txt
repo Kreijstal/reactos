@@ -12,6 +12,7 @@ add_subdirectory(kernel32)
 add_subdirectory(kmdf)
 add_subdirectory(kmt_exit_drv)
 add_subdirectory(ks)
+add_subdirectory(ndis)
 add_subdirectory(netio)
 add_subdirectory(ntos_cc)
 add_subdirectory(ntos_io)
@@ -302,6 +303,7 @@ list(APPEND KMTEST_SOURCE
     kmdf/KmdfNetCx_user.c
     kmdf/KmdfRemove_user.c
     kmdf/KmdfUcx_user.c
+    ndis/Ndis5Loop_user.c
     netio/NetioWsk_user.c
     ntos_ex/ExTimerResolution_user.c
     ntos_cc/CcCopyRead_user.c

@@ -1,0 +1,66 @@
+/*
+ * PROJECT:     ReactOS kernel-mode tests
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     NDIS 5 miniport and protocol test declarations
+ * COPYRIGHT:   Copyright 2026 Kreijstal <rainb@tfwno.gf>
+ */
+
+#pragma once
+
+/*
+ * ndis5loop_drv is a serialized NDIS 5 miniport for a root-enumerated device
+ * that receives every frame it is given to transmit, and an NDIS 5 protocol
+ * that opens it. Ndis5Loop_user.c installs the device and runs the tests.
+ */
+#define NDIS5LOOP_DOS_NAME  L"\\\\.\\KmtNdis5Loop"
+
+/* Out: NDIS5LOOP_RESULTS */
+#define IOCTL_NDIS5LOOP_TIMERS \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x900, METHOD_BUFFERED, FILE_READ_ACCESS)
+/* In: ULONG, how the miniport indicates. Out: NDIS5LOOP_RESULTS */
+#define IOCTL_NDIS5LOOP_RECEIVE \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x901, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define IOCTL_NDIS5LOOP_CLOSE \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x902, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+
+/* NdisMIndicateReceivePacket: the protocol may keep the packet */
+#define NDIS5LOOP_INDICATE_PACKET       0
+/* The same with NDIS_STATUS_RESOURCES: it may not */
+#define NDIS5LOOP_INDICATE_RESOURCES    1
+/* NdisMEthIndicateReceive, the protocol fetches the data (NdisTransferData) */
+#define NDIS5LOOP_INDICATE_LOOKAHEAD    2
+#define NDIS5LOOP_INDICATE_MODES        3
+
+#define NDIS5LOOP_HOPS      64
+#define NDIS5LOOP_OPENS     100
+
+typedef struct _NDIS5LOOP_RESULTS
+{
+    LONG OpenStatus;
+    LONG TimedOut;              /* Waits that did not end */
+
+    /* Miniport */
+    LONG Overlaps;              /* Handlers called while another one ran */
+    LONG Stalls;                /* Sends that kept the miniport busy */
+    LONG TimerRuns;             /* Runs of the periodic timer */
+    LONG RunsWhileBusy;         /* Runs of the test timer during the send that set it */
+    LONG NotCancelled;          /* NdisMCancelTimer did not cancel in time */
+    LONG RunsAfterCancel;
+    LONG RunsAfterReplace;      /* One per replaced timer */
+
+    /* Protocol */
+    LONG Received;
+    LONG Damaged;
+    LONG WrongIrql;             /* Receive handler not called at DISPATCH_LEVEL */
+    LONG InlineSends;           /* From the receive handler */
+    LONG InlineRequests;
+    LONG RequestFailures;
+    LONG CompleteSends;         /* From the receive complete handler */
+    LONG TransferFailures;
+    LONG StaleCalls;            /* For a binding that is closed */
+    LONG CloseStatus;           /* NdisCloseAdapter in the receive handler */
+    LONG CloseCompletes;
+    LONG CloseCompleteIrql;
+    LONG Opens;
+    LONG PendingCloses;
+} NDIS5LOOP_RESULTS, *PNDIS5LOOP_RESULTS;
