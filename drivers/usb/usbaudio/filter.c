@@ -1476,7 +1476,8 @@ USBAudioInitComponentId(
 {
     PDEVICE_EXTENSION DeviceExtension;
     NTSTATUS Status;
-    LPWSTR DescriptionBuffer;
+    PUSB_STRING_DESCRIPTOR Description;
+    ULONG NameLength;
     UNICODE_STRING GuidString;
     UNICODE_STRING Name;
     HANDLE hKey;
@@ -1496,9 +1497,14 @@ USBAudioInitComponentId(
 
     if (DeviceExtension->DeviceDescriptor->iProduct)
     {
-        Status = USBAudioGetStringDescriptor(DeviceExtension->LowerDevice, 100 * sizeof(WCHAR), DeviceExtension->DeviceDescriptor->iProduct, 0x0409 /* FIXME */, (PVOID*)&DescriptionBuffer);
+        Status = USBAudioGetStringDescriptor(DeviceExtension->LowerDevice, 100 * sizeof(WCHAR), DeviceExtension->DeviceDescriptor->iProduct, 0x0409 /* FIXME */, (PVOID*)&Description);
         if (NT_SUCCESS(Status))
         {
+            /* the string is counted, not terminated */
+            NameLength = min(max(Description->bLength, FIELD_OFFSET(USB_STRING_DESCRIPTOR, bString)), 99 * sizeof(WCHAR));
+            NameLength = (NameLength - FIELD_OFFSET(USB_STRING_DESCRIPTOR, bString)) / sizeof(WCHAR);
+            Description->bString[NameLength] = UNICODE_NULL;
+
             Status = RtlStringFromGUID(&TempGuid, &GuidString);
             if (NT_SUCCESS(Status))
             {
@@ -1506,14 +1512,14 @@ USBAudioInitComponentId(
                 if (NT_SUCCESS(Status))
                 {
                     RtlInitUnicodeString(&Name, L"Name");
-                    ZwSetValueKey(hKey, &Name, 0, REG_SZ, DescriptionBuffer, (wcslen(DescriptionBuffer) + 1) * sizeof(WCHAR));
+                    ZwSetValueKey(hKey, &Name, 0, REG_SZ, Description->bString, (NameLength + 1) * sizeof(WCHAR));
                     ZwClose(hKey);
 
                     INIT_USBAUDIO_PRODUCT_NAME(&ComponentId->Name, DeviceExtension->DeviceDescriptor->idVendor, DeviceExtension->DeviceDescriptor->idProduct, 0);
                 }
                 RtlFreeUnicodeString(&GuidString);
             }
-            FreeFunction(DescriptionBuffer);
+            FreeFunction(Description);
         }
     }
     return STATUS_SUCCESS;
