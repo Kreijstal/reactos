@@ -507,6 +507,49 @@ static void Test_KerningWithDx(void)
     SetTextAlign(s_hdc, 0);
 }
 
+/* Get the box of everything that is not white */
+static void GetBox(RECT *prc)
+{
+    INT x, y;
+
+    GdiFlush();
+    SetRect(prc, CX, CY, 0, 0);
+    for (y = 0; y < CY; ++y)
+    {
+        for (x = 0; x < CX; ++x)
+        {
+            if ((s_pBits[y * CX + x] & 0xFFFFFF) == 0xFFFFFF)
+                continue;
+            prc->left = min(prc->left, x);
+            prc->right = max(prc->right, x + 1);
+            prc->top = min(prc->top, y);
+            prc->bottom = max(prc->bottom, y + 1);
+        }
+    }
+}
+
+/* Some fonts have bitmaps for small sizes, which must not be used for rotated text */
+static void Test_SmallRotated(void)
+{
+    HFONT hFont;
+    HGDIOBJ hFontOld;
+    RECT rc;
+    LONG Height;
+
+    for (Height = 8; Height <= 20; ++Height)
+    {
+        hFont = MakeFont(Height, NONANTIALIASED_QUALITY, 900, FALSE);
+        hFontOld = SelectObject(s_hdc, hFont);
+        Clear();
+        ok(TextOutW(s_hdc, 200, 200, L"|", 1), "TextOutW failed\n");
+        GetBox(&rc);
+        ok(rc.right - rc.left >= Height * 2 / 3 && rc.bottom - rc.top <= 3,
+           "Height %ld: The glyph is not rotated: %ld,%ld-%ld,%ld\n", Height, rc.left, rc.top, rc.right, rc.bottom);
+        SelectObject(s_hdc, hFontOld);
+        DeleteObject(hFont);
+    }
+}
+
 START_TEST(ExtTextOut)
 {
     BITMAPINFO bmi;
@@ -537,6 +580,7 @@ START_TEST(ExtTextOut)
         SetBkMode(s_hdc, TRANSPARENT);
         Test_Surrogates();
     Test_KerningWithDx();
+    Test_SmallRotated();
     Test_UpdateCP_Position();
         Test_UpdateCP_AfterSpace();
         Test_UpdateCP_Rotated();

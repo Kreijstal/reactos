@@ -5146,10 +5146,18 @@ IntLoadGlyph(
 {
     INT error;
     FT_GlyphSlot glyph;
+    FT_Int32 LoadFlags = FT_LOAD_DEFAULT;
 
     ASSERT_FREETYPE_LOCK_HELD();
 
-    error = FT_Load_Glyph(Cache->Hashed.Face, Cache->Hashed.GlyphIndex, FT_LOAD_DEFAULT);
+    /* FreeType can only transform outlines, and not the bitmaps that some fonts have for small sizes */
+    if (FT_IS_SCALABLE(Cache->Hashed.Face) &&
+        !RtlEqualMemory(&Cache->Hashed.matTransform, &identityMat, sizeof(identityMat)))
+    {
+        LoadFlags |= FT_LOAD_NO_BITMAP;
+    }
+
+    error = FT_Load_Glyph(Cache->Hashed.Face, Cache->Hashed.GlyphIndex, LoadFlags);
     if (error)
     {
         DPRINT1("WARNING: Failed to load glyph! [index: %d]\n", Cache->Hashed.GlyphIndex);
