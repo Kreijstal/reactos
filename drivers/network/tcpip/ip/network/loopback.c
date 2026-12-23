@@ -12,15 +12,24 @@
 
 PIP_INTERFACE Loopback = NULL;
 
-VOID LoopPassiveWorker(
-  PVOID Context)
+/* Packets on their way back, in the order they were sent in */
+static CHEW_QUEUE LoopQueue;
+
+typedef struct _LOOP_PACKET
 {
-  PIP_PACKET IPPacket = Context;
+  LIST_ENTRY ListEntry;
+  IP_PACKET IPPacket;
+} LOOP_PACKET, *PLOOP_PACKET;
+
+static VOID LoopPassiveWorker(
+  PLIST_ENTRY Entry)
+{
+  PLOOP_PACKET Packet = CONTAINING_RECORD(Entry, LOOP_PACKET, ListEntry);
 
   /* IPReceive() takes care of the NDIS packet */
-  IPReceive(Loopback, IPPacket);
+  IPReceive(Loopback, &Packet->IPPacket);
 
-  ExFreePool(IPPacket);
+  ExFreePool(Packet);
 }
 
 VOID LoopTransmit(
@@ -43,6 +52,7 @@ VOID LoopTransmit(
     UINT PacketLength;
     PNDIS_PACKET XmitPacket;
     NDIS_STATUS NdisStatus;
+    PLOOP_PACKET Packet;
     PIP_PACKET IPPacket;
 
     ASSERT_KM_POINTER(NdisPacket);
@@ -64,9 +74,10 @@ VOID LoopTransmit(
         ( &XmitPacket, PacketBuffer, PacketLength );
 
     if( NT_SUCCESS(NdisStatus) ) {
-        IPPacket = ExAllocatePool(NonPagedPool, sizeof(IP_PACKET));
-        if (IPPacket)
+        Packet = ExAllocatePool(NonPagedPool, sizeof(LOOP_PACKET));
+        if (Packet)
         {
+            IPPacket = &Packet->IPPacket;
             IPInitializePacket(IPPacket, 0);
 
             IPPacket->NdisPacket = XmitPacket;
@@ -78,10 +89,10 @@ VOID LoopTransmit(
 
             IPPacket->MappedHeader = TRUE;
 
-            if (!ChewCreate(LoopPassiveWorker, IPPacket))
+            if (!ChewQueueInsert(&LoopQueue, &Packet->ListEntry))
             {
                 IPPacket->Free(IPPacket);
-                ExFreePool(IPPacket);
+                ExFreePool(Packet);
                 NdisStatus = NDIS_STATUS_RESOURCES;
             }
         }
@@ -116,6 +127,8 @@ NDIS_STATUS LoopRegisterAdapter(
   BindInfo.Address = NULL;
   BindInfo.AddressLength = 0;
   BindInfo.Transmit = LoopTransmit;
+
+  ChewQueueInit(&LoopQueue, LoopPassiveWorker);
 
   Loopback = IPCreateInterface(&BindInfo);
   if (!Loopback) return NDIS_STATUS_RESOURCES;
@@ -156,6 +169,7 @@ NDIS_STATUS LoopUnregisterAdapter(
 
   if (Loopback != NULL)
     {
+      ChewQueueStop(&LoopQueue);
       IPUnregisterInterface(Loopback);
       IPDestroyInterface(Loopback);
       Loopback = NULL;
