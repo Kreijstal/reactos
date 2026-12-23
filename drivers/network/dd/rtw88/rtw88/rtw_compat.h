@@ -188,6 +188,8 @@ typedef u64         dma_addr_t;
 #define clamp_t(t, v, lo, hi) min_t(t, max_t(t, v, lo), hi)
 #define clamp_val(v, lo, hi) clamp_t(__typeof__(v), v, lo, hi)
 #define abs(x)              ({ __typeof__(x) _a = (x); _a < 0 ? -_a : _a; })
+#define abs_diff(a, b)      ({ __typeof__(a) _x = (a); __typeof__(b) _y = (b); \
+                               _x > _y ? _x - _y : _y - _x; })
 #define swap(a, b) \
     do { __typeof__(a) _t = (a); (a) = (b); (b) = _t; } while (0)
 #define container_of(ptr, type, member) \
@@ -338,6 +340,13 @@ struct device;
 #define WARN_ON_ONCE(c)         WARN_ON(c)
 #define WARN_ONCE(c, fmt, ...)  WARN(c, fmt, ##__VA_ARGS__)
 #define lockdep_assert_held(l)  ((void)(l))
+
+/* <linux/printk.h>: only reached with RTW_DBG_EFUSE enabled. */
+#define KERN_INFO               ""
+enum { DUMP_PREFIX_NONE, DUMP_PREFIX_ADDRESS, DUMP_PREFIX_OFFSET };
+void print_hex_dump(const char *level, const char *prefix, int prefix_type,
+                    int rowsize, int groupsize, const void *buf, size_t len,
+                    bool ascii);
 
 /* ---------------------------------------------------------------------
  * Memory
@@ -713,6 +722,7 @@ enum nl80211_dfs_regions {
 #define IEEE80211_MAX_DATA_LEN      2304
 #define IEEE80211_MAX_SSID_LEN      32
 #define IEEE80211_HT_MPDU_DENSITY_2 3
+#define IEEE80211_VHT_MAX_AMPDU_256K 5
 #define FCS_LEN                     4
 
 enum ieee80211_ac_numbers {
