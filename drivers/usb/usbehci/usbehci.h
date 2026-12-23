@@ -370,4 +370,38 @@ NTAPI
 EHCI_RH_EnableIrq(
   IN PVOID ohciExtension);
 
+/* amd.c */
+
+#if defined(_M_IX86) || defined(_M_AMD64)
+
+VOID
+NTAPI
+EHCI_AmdInitialize(VOID);
+
+VOID
+NTAPI
+EHCI_AmdUninitialize(VOID);
+
+VOID
+NTAPI
+EHCI_AmdIsoEndpointOpened(VOID);
+
+VOID
+NTAPI
+EHCI_AmdIsoEndpointClosed(VOID);
+
+VOID
+NTAPI
+EHCI_AmdResume(VOID);
+
+#else
+
+#define EHCI_AmdInitialize()
+#define EHCI_AmdUninitialize()
+#define EHCI_AmdIsoEndpointOpened()
+#define EHCI_AmdIsoEndpointClosed()
+#define EHCI_AmdResume()
+
+#endif
+
 #endif /* USBEHCI_H__ */
