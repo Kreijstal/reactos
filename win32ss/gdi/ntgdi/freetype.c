@@ -1110,6 +1110,40 @@ IntMatrixFromMx(FT_Matrix *pmat, const MATRIX *pmx)
     // [ -M21   M22 ]   [ -Y ]    [ -(M21*X + M22*Y) ].
 }
 
+/*
+ * Get the transformation of the glyphs and of the distances between them.
+ *
+ * In GM_COMPATIBLE the text is always upright, also when an axis is flipped,
+ * and the width of the glyphs follows the scale of the height. Glyphs of bitmap
+ * fonts are not scaled. The distances still are in both directions.
+ */
+static VOID
+IntGetTextTransform(
+    _In_ PDC dc,
+    _In_ FT_Face face,
+    _Out_ FT_Matrix *pmatGlyph,
+    _Out_opt_ FT_Matrix *pmatDx)
+{
+    FT_Matrix mat;
+
+    IntMatrixFromMx(&mat, DC_pmxWorldToDevice(dc));
+    *pmatGlyph = mat;
+
+    if (dc->pdcattr->iGraphicsMode != GM_ADVANCED)
+    {
+        mat.xx = abs(mat.xx);
+        mat.yy = abs(mat.yy);
+        mat.xy = mat.yx = 0;
+
+        *pmatGlyph = identityMat;
+        if (FT_IS_SCALABLE(face))
+            pmatGlyph->xx = pmatGlyph->yy = mat.yy;
+    }
+
+    if (pmatDx)
+        *pmatDx = mat;
+}
+
 static BOOL
 SubstituteFontByList(PLIST_ENTRY        pHead,
                      PUNICODE_STRING    pOutputName,
@@ -4714,7 +4748,13 @@ ftGdiGetGlyphOutline(
         EngSetLastError(ERROR_GEN_FAILURE);
         return GDI_ERROR;
     }
-    IntMatrixFromMx(&mat, DC_pmxWorldToDevice(dc));
+    IntGetTextTransform(dc, ft_face, &mat, NULL);
+    if (pdcattr->iGraphicsMode != GM_ADVANCED)
+    {
+        /* The width follows the scale of the height */
+        FLOATOBJ_SetLong(&eM11, mat.xx);
+        FLOATOBJ_DivLong(&eM11, 0x00010000);
+    }
     FT_Set_Transform(ft_face, &mat, NULL);
 
     TEXTOBJ_UnlockText(TextObj);
@@ -4816,11 +4856,7 @@ ftGdiGetGlyphOutline(
 
     /* World transform */
     {
-        FT_Matrix ftmatrix;
-        PMATRIX pmx = DC_pmxWorldToDevice(dc);
-
-        /* Create a freetype matrix, by converting to 16.16 fixpoint format */
-        IntMatrixFromMx(&ftmatrix, pmx);
+        FT_Matrix ftmatrix = mat;
 
         if (memcmp(&ftmatrix, &identityMat, sizeof(identityMat)) != 0)
         {
@@ -5234,6 +5270,53 @@ IntGetRealGlyph(
 }
 
 /*
+ * Get the factor (as a fraction) from the widths of the font to widths in logical
+ * units. It is not 1 if the glyphs are not scaled like the horizontal axis.
+ */
+VOID
+FASTCALL
+IntGetTextWidthScale(
+    _In_ PDC dc,
+    _In_ PFONTGDI FontGDI,
+    _Out_ PTEXTWIDTHSCALE pScale)
+{
+    FT_Matrix matGlyph, matDx;
+
+    pScale->Mul = pScale->Div = 1;
+    if (dc->pdcattr->iGraphicsMode == GM_ADVANCED || !FT_IS_SCALABLE(FontGDI->SharedFace->Face))
+        return;
+
+    IntGetTextTransform(dc, FontGDI->SharedFace->Face, &matGlyph, &matDx);
+    if (matGlyph.xx != matDx.xx && matGlyph.xx != 0 && matDx.xx != 0)
+    {
+        pScale->Mul = matGlyph.xx;
+        pScale->Div = matDx.xx;
+    }
+}
+
+LONG
+FASTCALL
+IntScaleTextWidth(
+    _In_ LONG Width,
+    _In_ const TEXTWIDTHSCALE *pScale)
+{
+    if (pScale->Mul == pScale->Div)
+        return Width;
+    return EngMulDiv(Width, pScale->Mul, pScale->Div);
+}
+
+VOID
+FASTCALL
+IntScaleTextMetricWidths(
+    _Inout_ PTEXTMETRICW ptm,
+    _In_ const TEXTWIDTHSCALE *pScale)
+{
+    ptm->tmAveCharWidth = IntScaleTextWidth(ptm->tmAveCharWidth, pScale);
+    ptm->tmMaxCharWidth = IntScaleTextWidth(ptm->tmMaxCharWidth, pScale);
+    ptm->tmOverhang = IntScaleTextWidth(ptm->tmOverhang, pScale);
+}
+
+/*
  * Get the next character of a text, and return the number of code units in it.
  * One half of a surrogate pair without the other one is a character by itself.
  */
@@ -5301,6 +5384,7 @@ TextIntGetTextExtentPoint(
     FONT_CACHE_ENTRY Cache;
     DWORD ch0;
     FONTLINK_CHAIN Chain;
+    TEXTWIDTHSCALE Scale;
 
     FontGDI = ObjToGDI(TextObj->Font, FONT);
 
@@ -5326,6 +5410,7 @@ TextIntGetTextExtentPoint(
         Cache.Hashed.Aspect.RenderMode = (BYTE)FT_RENDER_MODE_MONO;
 
     // NOTE: GetTextExtentPoint32 simply ignores lfEscapement and XFORM.
+    IntGetTextWidthScale(dc, FontGDI, &Scale);
     IntLockFreeType();
     if (!TextIntUpdateSize(TextObj, FontGDI, FALSE))
     {
@@ -5362,14 +5447,14 @@ TextIntGetTextExtentPoint(
 
         TotalWidth64 += realglyph->Advance.x;
 
-        if (((TotalWidth64 + 32) >> 6) <= MaxExtent && NULL != Fit)
+        if ((ULONG)IntScaleTextWidth((TotalWidth64 + 32) >> 6, &Scale) <= MaxExtent && NULL != Fit)
         {
             *Fit = i + cch;
         }
         if (NULL != Dx)
         {
             for (j = i; j < i + cch; ++j)
-                Dx[j] = (TotalWidth64 + 32) >> 6;
+                Dx[j] = IntScaleTextWidth((TotalWidth64 + 32) >> 6, &Scale);
         }
 
         previous = glyph_index;
@@ -5379,7 +5464,7 @@ TextIntGetTextExtentPoint(
     if (NULL != Dx)
     {
         for (; i < Count; ++i)
-            Dx[i] = (TotalWidth64 + 32) >> 6;
+            Dx[i] = IntScaleTextWidth((TotalWidth64 + 32) >> 6, &Scale);
     }
 
     ASSERT(FontGDI->Magic == FONTGDI_MAGIC);
@@ -5390,11 +5475,11 @@ TextIntGetTextExtentPoint(
     if (bVerticalWriting)
     {
         Size->cx = ascender + descender;
-        Size->cy = (TotalWidth64 + 32) >> 6;
+        Size->cy = IntScaleTextWidth((TotalWidth64 + 32) >> 6, &Scale);
     }
     else
     {
-        Size->cx = (TotalWidth64 + 32) >> 6;
+        Size->cx = IntScaleTextWidth((TotalWidth64 + 32) >> 6, &Scale);
         Size->cy = ascender + descender;
     }
 
@@ -5609,6 +5694,7 @@ ftGdiGetTextMetricsW(
     TT_OS2 *pOS2;
     TT_HoriHeader *pHori;
     FT_WinFNT_HeaderRec Win;
+    TEXTWIDTHSCALE Scale;
     NTSTATUS Status = STATUS_SUCCESS;
 
     if (!ptmwi)
@@ -5661,6 +5747,8 @@ ftGdiGetTextMetricsW(
             if (NT_SUCCESS(Status))
             {
                 FillTM(&ptmwi->TextMetric, FontGDI, pOS2, pHori, (Error ? NULL : &Win));
+                IntGetTextWidthScale(dc, FontGDI, &Scale);
+                IntScaleTextMetricWidths(&ptmwi->TextMetric, &Scale);
                 /* FIXME: Fill Diff member */
             }
         }
@@ -6900,6 +6988,7 @@ IntGetTextDisposition(
     _In_reads_(Count) PCWCH String,
     _In_ INT Count,
     _In_opt_ const INT *Dx,
+    _In_ const FT_Matrix *pmatDx,
     _Inout_ PFONT_CACHE_ENTRY Cache,
     _In_ UINT fuOptions,
     _Inout_ PFONTLINK_CHAIN pChain)
@@ -6944,7 +7033,7 @@ IntGetTextDisposition(
         else
         {
             IntGetDxVector(Dx, i, cch, fuOptions, &vec);
-            FT_Vector_Transform(&vec, &Cache->Hashed.matTransform);
+            FT_Vector_Transform(&vec, pmatDx);
             X64 += vec.x;
             Y64 -= vec.y;
         }
@@ -7174,12 +7263,11 @@ IntExtTextOutW(
     PTEXTOBJ TextObj = NULL;
     EXLATEOBJ exloRGB2Dst, exloDst2RGB;
     POINT Start;
-    PMATRIX pmxWorldToDevice;
     FT_Vector delta, vecAscent64, vecDescent64, vec;
     LOGFONTW *plf;
     BOOL use_kerning, bResult;
     FONT_CACHE_ENTRY Cache;
-    FT_Matrix mat;
+    FT_Matrix mat, matDx;
     DWORD ch0;
     const DWORD del = 0x7f, nbsp = 0xa0; // DEL is ASCII DELETE and nbsp is a non-breaking space
     FONTLINK_CHAIN Chain;
@@ -7236,11 +7324,6 @@ IntExtTextOutW(
 
     psurf = dc->dclevel.pSurface;
     psoDest = &psurf->SurfObj;
-
-    if (pdcattr->iGraphicsMode == GM_ADVANCED)
-        pmxWorldToDevice = DC_pmxWorldToDevice(dc);
-    else
-        pmxWorldToDevice = (PMATRIX)&gmxWorldToDeviceDefault;
 
     if (pdcattr->ulDirty_ & DIRTY_BACKGROUND)
         DC_vUpdateBackgroundBrush(dc);
@@ -7325,9 +7408,19 @@ IntExtTextOutW(
     else
         Cache.Hashed.matTransform = identityMat;
 
-    /* Apply the world transformation */
-    IntMatrixFromMx(&mat, pmxWorldToDevice);
-    FT_Matrix_Multiply(&mat, &Cache.Hashed.matTransform);
+    /* Apply the transformation of the DC */
+    IntGetTextTransform(dc, face, &mat, &matDx);
+    if (pdcattr->iGraphicsMode == GM_ADVANCED)
+    {
+        FT_Matrix_Multiply(&mat, &Cache.Hashed.matTransform);
+        matDx = Cache.Hashed.matTransform;
+    }
+    else
+    {
+        /* The distances are scaled first, and then follow the direction of the text */
+        FT_Matrix_Multiply(&Cache.Hashed.matTransform, &matDx);
+        FT_Matrix_Multiply(&mat, &Cache.Hashed.matTransform);
+    }
     FT_Set_Transform(face, &Cache.Hashed.matTransform, NULL);
 
     /* Calculate the ascent point and the descent point */
@@ -7361,7 +7454,7 @@ IntExtTextOutW(
     /* Calculate the text width if necessary */
     if ((fuOptions & ETO_OPAQUE) || (pdcattr->flTextAlign & (TA_CENTER | TA_RIGHT)))
     {
-        if (!IntGetTextDisposition(&DeltaX64, &DeltaY64, String, Count, Dx, &Cache,
+        if (!IntGetTextDisposition(&DeltaX64, &DeltaY64, String, Count, Dx, &matDx, &Cache,
                                    fuOptions, &Chain))
         {
             IntUnLockFreeType();
@@ -7563,7 +7656,7 @@ IntExtTextOutW(
         else
         {
             IntGetDxVector(Dx, i, cch, fuOptions, &vec);
-            FT_Vector_Transform(&vec, &Cache.Hashed.matTransform);
+            FT_Vector_Transform(&vec, &matDx);
             X64 += vec.x;
             Y64 -= vec.y;
         }
@@ -7888,6 +7981,7 @@ GreGetCharABCWidthsW(
     FT_Face face;
     UINT i, glyph_index;
     HFONT hFont = NULL;
+    TEXTWIDTHSCALE Scale;
 
     dc = DC_LockDc(hDC);
     if (dc == NULL)
@@ -7899,6 +7993,8 @@ GreGetCharABCWidthsW(
     pdcattr = dc->pdcattr;
     hFont = pdcattr->hlfntNew;
     TextObj = RealizeFontInit(hFont);
+    if (TextObj)
+        IntGetTextWidthScale(dc, ObjToGDI(TextObj->Font, FONT), &Scale);
 
     DC_UnlockDc(dc);
 
@@ -7949,6 +8045,10 @@ GreGetCharABCWidthsW(
 
         lsb = left >> 6;
         bbx = (right - left) >> 6;
+        lsb = IntScaleTextWidth(lsb, &Scale);
+        bbx = IntScaleTextWidth(bbx, &Scale);
+        adv = IntScaleTextWidth(adv, &Scale);
+
         /*
               DPRINT1("lsb %d and bbx %d\n", lsb, bbx );
          */
@@ -7991,6 +8091,7 @@ GreGetCharWidthW(
     FT_Face face;
     UINT i, glyph_index;
     HFONT hFont = NULL;
+    TEXTWIDTHSCALE Scale;
     PINT SafeBuffI;
     PFLOAT SafeBuffF;
 
@@ -8004,6 +8105,8 @@ GreGetCharWidthW(
     pdcattr = dc->pdcattr;
     hFont = pdcattr->hlfntNew;
     TextObj = RealizeFontInit(hFont);
+    if (TextObj)
+        IntGetTextWidthScale(dc, ObjToGDI(TextObj->Font, FONT), &Scale);
     DC_UnlockDc(dc);
 
     if (TextObj == NULL)
@@ -8043,9 +8146,9 @@ GreGetCharWidthW(
         FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT);
 
         if (!fl)
-            SafeBuffF[i] = (FLOAT)face->glyph->advance.x / (64.0f * 16.0f);
+            SafeBuffF[i] = (FLOAT)IntScaleTextWidth(face->glyph->advance.x, &Scale) / (64.0f * 16.0f);
         else
-            SafeBuffI[i] = (face->glyph->advance.x + 32) >> 6;
+            SafeBuffI[i] = IntScaleTextWidth((face->glyph->advance.x + 32) >> 6, &Scale);
     }
 
     IntUnLockFreeType();
