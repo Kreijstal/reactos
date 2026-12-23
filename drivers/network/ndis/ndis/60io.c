@@ -580,10 +580,8 @@ Ndis6MAllocateSharedMemory(
             return;
     }
 
-    UNREFERENCED_PARAMETER(Cached);
-
     va = Ext->DmaAdapter->DmaOperations->AllocateCommonBuffer(
-        Ext->DmaAdapter, Length, &pa, FALSE);
+        Ext->DmaAdapter, Length, &pa, Cached);
     if (va == NULL)
         return;
 
@@ -602,14 +600,12 @@ Ndis6MFreeSharedMemory(
 {
     PNDIS6_ADAPTER_EXT Ext;
 
-    UNREFERENCED_PARAMETER(Cached);
-
     Ext = Ndis6IoExtFromHandle(MiniportAdapterHandle);
     if (Ext == NULL || Ext->DmaAdapter == NULL || VirtualAddress == NULL)
         return;
 
     Ext->DmaAdapter->DmaOperations->FreeCommonBuffer(
-        Ext->DmaAdapter, Length, PhysicalAddress, VirtualAddress, FALSE);
+        Ext->DmaAdapter, Length, PhysicalAddress, VirtualAddress, Cached);
 }
 
 /* ============================================================================
