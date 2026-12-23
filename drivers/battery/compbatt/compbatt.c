@@ -214,6 +214,9 @@ CompBattMonitorIrpCompleteWorker(
             BatteryData->Tag = BatteryData->WorkerBuffer.WorkerTag;
             BatteryData->Flags |= COMPBATT_TAG_ASSIGNED;
 
+            /* The static information we may have is that of the previous battery */
+            BatteryData->Flags &= ~COMPBATT_BATTERY_INFORMATION_PRESENT;
+
             /* Punt the composite battery flags, as the previous cached data no longer applies */
             DeviceExtension->Flags = 0;
 
