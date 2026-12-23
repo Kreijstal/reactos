@@ -5457,6 +5457,12 @@ StopDevice(
     CONFIGRET cr;
 
     cr = CM_Disable_DevNode_Ex(deviceInfo->dnDevInst, 0, set->hMachine);
+    if (cr == CR_REMOVE_VETOED)
+    {
+        /* The device is in use: the change takes effect with the next boot */
+        deviceInfo->InstallParams.Flags |= DI_NEEDREBOOT;
+        return TRUE;
+    }
     if (cr != CR_SUCCESS)
     {
         SetLastError(GetErrorCodeFromCrCode(cr));
@@ -5468,6 +5474,32 @@ StopDevice(
     FIXME("Stub: StopDevice(%p %p)\n", DeviceInfoSet, DeviceInfoData);
     return TRUE;
 #endif
+}
+
+static BOOL
+RestartDevice(
+        IN HDEVINFO DeviceInfoSet,
+        IN PSP_DEVINFO_DATA DeviceInfoData)
+{
+#ifndef __WINESRC__
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    ULONG Status, Problem;
+    CONFIGRET cr;
+
+    cr = CM_Get_DevNode_Status_Ex(&Status, &Problem, deviceInfo->dnDevInst, 0, set->hMachine);
+    if (cr == CR_SUCCESS)
+    {
+        /* A disabled device stays disabled */
+        if ((Status & DN_HAS_PROBLEM) && Problem == CM_PROB_DISABLED)
+            return TRUE;
+
+        if ((Status & DN_STARTED) && !StopDevice(DeviceInfoSet, DeviceInfoData))
+            return FALSE;
+    }
+#endif
+
+    return ResetDevice(DeviceInfoSet, DeviceInfoData);
 }
 
 /***********************************************************************
@@ -5577,7 +5609,7 @@ SetupDiChangeState(
         }
         case DICS_PROPCHANGE:
         {
-            ret = ResetDevice(DeviceInfoSet, DeviceInfoData);
+            ret = RestartDevice(DeviceInfoSet, DeviceInfoData);
             break;
         }
         default:
@@ -6103,7 +6135,10 @@ HKEY SETUPDI_CreateDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDe
         RegCloseKey(enumKey);
     }
     if (l)
+    {
         SetLastError(l);
+        return INVALID_HANDLE_VALUE;
+    }
     return key;
 }
 
@@ -6277,7 +6312,11 @@ HKEY SETUPDI_OpenDevKey(HKEY RootKey, struct DeviceInfo *devInfo, REGSAM samDesi
         RegCloseKey(enumKey);
     }
     if (l)
+    {
+        /* RegOpenKeyExW set the key to NULL */
         SetLastError(l);
+        return INVALID_HANDLE_VALUE;
+    }
     return key;
 }
 
@@ -6418,7 +6457,7 @@ HKEY WINAPI SetupDiOpenDevRegKey(
     {
         case DIREG_DEV:
             key = SETUPDI_OpenDevKey(RootKey, devInfo, samDesired);
-            if (Scope == DICS_FLAG_GLOBAL)
+            if (Scope == DICS_FLAG_GLOBAL && key != INVALID_HANDLE_VALUE)
             {
                 LONG rc;
                 HKEY hTempKey = key;
@@ -6427,8 +6466,12 @@ HKEY WINAPI SetupDiOpenDevRegKey(
                                    0,
                                    samDesired,
                                    &key);
-                if (rc == ERROR_SUCCESS)
-                    RegCloseKey(hTempKey);
+                RegCloseKey(hTempKey);
+                if (rc != ERROR_SUCCESS)
+                {
+                    SetLastError(rc);
+                    key = INVALID_HANDLE_VALUE;
+                }
             }
             break;
         case DIREG_DRV:
