@@ -66,6 +66,7 @@ list(APPEND SOURCE
     MaskBlt.c
     MultiDisplayDC.c
     NtGdiAddFontResource.c
+    NtGdiFontProbe.c
     OffsetClipRgn.c
     OffsetRgn.c
     PaintRgn.c

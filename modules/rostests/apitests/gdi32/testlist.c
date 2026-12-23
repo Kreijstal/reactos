@@ -65,6 +65,7 @@ extern void func_LcdBrightness(void);
 extern void func_MaskBlt(void);
 extern void func_MultiDisplayDC(void);
 extern void func_NtGdiAddFontResource(void);
+extern void func_NtGdiFontProbe(void);
 extern void func_OffsetClipRgn(void);
 extern void func_OffsetRgn(void);
 extern void func_PaintRgn(void);
@@ -151,6 +152,7 @@ const struct test winetest_testlist[] =
     { "MaskBlt", func_MaskBlt },
     { "MultiDisplayDC", func_MultiDisplayDC },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
+    { "NtGdiFontProbe", func_NtGdiFontProbe },
     { "OffsetClipRgn", func_OffsetClipRgn },
     { "OffsetRgn", func_OffsetRgn },
     { "PaintRgn", func_PaintRgn },
