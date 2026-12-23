@@ -93,8 +93,8 @@ static int Multiplex(CAST_MUX *mux, const uint8_t *data, size_t length, uint32_t
     {
         /* Six 80-sample access units and a four-byte private header. */
         pes[3] = 0xbd;
-        pes[4] = (length + header - 6) >> 8;
-        pes[5] = length + header - 6;
+        pes[4] = (uint8_t)((length + header - 6) >> 8);
+        pes[5] = (uint8_t)(length + header - 6);
         pes[8] = 7;
         pes[14] = pes[15] = 0xff;
         pes[16] = 0xa0;
