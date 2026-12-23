@@ -123,6 +123,30 @@ typedef struct _USBPORT_SCATTER_GATHER_LIST {
 
 C_ASSERT(sizeof(USBPORT_SCATTER_GATHER_LIST) == 48 + 4 * sizeof(PVOID));
 
+/* One packet of an isochronous transfer: what goes over the bus in one frame
+ * (full speed) or one microframe (high speed) */
+typedef struct _USBPORT_ISO_PACKET {
+  ULONG Frame; // 32-bit frame number, see Get32BitFrameNumber
+  ULONG Microframe; // 0 for full speed
+  ULONG Length;
+  ULONG TransferredLength; // Set by the miniport
+  USBD_STATUS Status; // Set by the miniport
+  /* A packet is at most 3 * 1024 bytes long and so crosses one page boundary
+   * at most. SecondBufferPA is valid if FirstBufferLength < Length. */
+  ULONG FirstBufferPA;
+  ULONG FirstBufferLength;
+  ULONG SecondBufferPA;
+} USBPORT_ISO_PACKET, *PUSBPORT_ISO_PACKET;
+
+/* The parameters for SubmitIsoTransfer. The packets are in schedule order.
+ * The block stays valid until the transfer is completed or aborted. */
+typedef struct _USBPORT_ISO_BLOCK {
+  ULONG StartFrame;
+  ULONG LastFrame;
+  ULONG PacketCount;
+  USBPORT_ISO_PACKET Packets[ANYSIZE_ARRAY]; // variable length
+} USBPORT_ISO_BLOCK, *PUSBPORT_ISO_BLOCK;
+
 typedef struct _USBPORT_ENDPOINT_REQUIREMENTS {
   ULONG HeaderBufferSize;
   ULONG MaxTransferSize;
@@ -211,7 +235,7 @@ typedef MPSTATUS
   PVOID,
   PUSBPORT_TRANSFER_PARAMETERS,
   PVOID,
-  PVOID);
+  PUSBPORT_ISO_BLOCK);
 
 typedef VOID
 (NTAPI *PHCI_ABORT_TRANSFER)(

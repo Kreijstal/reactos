@@ -1574,10 +1574,10 @@ OHCI_SubmitIsoTransfer(IN PVOID ohciExtension,
                        IN PVOID ohciEndpoint,
                        IN PUSBPORT_TRANSFER_PARAMETERS TransferParameters,
                        IN PVOID ohciTransfer,
-                       IN PVOID isoParameters)
+                       IN PUSBPORT_ISO_BLOCK IsoBlock)
 {
     DPRINT1("OHCI_SubmitIsoTransfer: UNIMPLEMENTED. FIXME\n");
-    return MP_STATUS_SUCCESS;
+    return MP_STATUS_NOT_SUPPORTED;
 }
 
 VOID

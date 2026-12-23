@@ -37,6 +37,10 @@ extern USBPORT_REGISTRATION_PACKET RegPacket;
 
 #define EHCI_MAX_HC_SYSTEM_ERRORS  256
 
+/* The controller is done with a frame, or has not begun to look at it, if it
+ * is this far from the current one */
+#define EHCI_ISO_FRAME_MARGIN  2
+
 typedef struct _EHCI_PERIOD {
   UCHAR Period;
   UCHAR PeriodIdx;
@@ -126,6 +130,25 @@ typedef struct _EHCI_HCD_QH {
 
 C_ASSERT(sizeof(EHCI_HCD_QH) == 0x100);
 
+/* High-speed isochronous endpoints have one iTD for each entry of the frame
+ * list, in that order, and an iTD only ever is in the frame of its entry */
+typedef struct _EHCI_HCD_ITD {
+  /* Hardware part */
+  EHCI_ISOCHRONOUS_TD HwTD;
+  /* Software part */
+  ULONG PhysicalAddress;
+  struct _EHCI_TRANSFER * EhciTransfer; // NULL if the iTD is not in the schedule
+  struct _EHCI_HCD_ITD * NextITD; // in the same frame, of another endpoint
+#ifdef _WIN64
+  ULONG Pad[36];
+#else
+  ULONG Pad[38];
+#endif
+} EHCI_HCD_ITD, *PEHCI_HCD_ITD;
+
+C_ASSERT(sizeof(EHCI_HCD_ITD) == 0x100);
+C_ASSERT(EHCI_FRAME_LIST_MAX_ENTRIES * sizeof(EHCI_HCD_ITD) == EHCI_MAX_HS_ISO_HEADER_BUFFER_SIZE);
+
 /* EHCI Endpoint follows USBPORT Endpoint */
 typedef struct _EHCI_ENDPOINT {
   ULONG Reserved;
@@ -144,6 +167,9 @@ typedef struct _EHCI_ENDPOINT {
   LIST_ENTRY ListTDs;
   const EHCI_PERIOD * PeriodTable;
   PEHCI_STATIC_QH StaticQH;
+  /* Isochronous endpoints */
+  PEHCI_HCD_ITD FrameITD; // EHCI_FRAME_LIST_MAX_ENTRIES iTDs
+  LIST_ENTRY ListIsoTransfers;
 } EHCI_ENDPOINT, *PEHCI_ENDPOINT;
 
 /* EHCI Transfer follows USBPORT Transfer */
@@ -155,6 +181,9 @@ typedef struct _EHCI_TRANSFER {
   PEHCI_ENDPOINT EhciEndpoint;
   ULONG PendingTDs;
   ULONG TransferOnAsyncList;
+  /* Isochronous transfers */
+  PUSBPORT_ISO_BLOCK IsoBlock;
+  LIST_ENTRY IsoLink;
 } EHCI_TRANSFER, *PEHCI_TRANSFER;
 
 typedef struct _EHCI_HC_RESOURCES {
@@ -191,6 +220,7 @@ typedef struct _EHCI_EXTENSION {
   ULONG IsoDummyQHListPA;
   ULONG FrameIndex;
   ULONG FrameHighPart;
+  PEHCI_HCD_ITD FirstITD[EHCI_FRAME_LIST_MAX_ENTRIES]; // The iTDs of each frame
   /* Root Hub Bits */
   ULONG ConnectPortBits;
   ULONG SuspendPortBits;
@@ -208,6 +238,12 @@ typedef struct _EHCI_EXTENSION {
   ULONG BackupCtrlDSSegment;
   ULONG BackupUSBCmd;
 } EHCI_EXTENSION, *PEHCI_EXTENSION;
+
+/* usbehci.c */
+ULONG
+NTAPI
+EHCI_Get32BitFrameNumber(
+  IN PVOID ehciExtension);
 
 /* debug.c */
 VOID

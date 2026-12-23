@@ -2762,6 +2762,32 @@ USBPORT_InvalidateEndpoint(IN PVOID MiniPortExtension,
     return 0;
 }
 
+/* The part of the buffer that is mapped with one adapter channel request */
+static
+VOID
+USBPORT_GetMapRun(IN PUSBPORT_DEVICE_EXTENSION FdoExtension,
+                  IN PUSBPORT_TRANSFER Transfer,
+                  IN ULONG Run,
+                  OUT PULONG Offset,
+                  OUT PULONG Length)
+{
+    PMDL Mdl = Transfer->Urb->UrbControlTransfer.TransferBufferMDL;
+    SIZE_T BufferLength = Transfer->TransferParameters.TransferBufferLength;
+    ULONG ByteOffset = BYTE_OFFSET(MmGetMdlVirtualAddress(Mdl));
+    ULONGLONG RunSize = (ULONGLONG)FdoExtension->NumberMapRegs * PAGE_SIZE;
+    ULONGLONG Start;
+    ULONGLONG End;
+
+    /* All runs but the first one start at a page */
+    Start = Run ? Run * RunSize - ByteOffset : 0;
+    End = min((Run + 1) * RunSize - ByteOffset, BufferLength);
+
+    ASSERT(Start < End);
+
+    *Offset = (ULONG)Start;
+    *Length = (ULONG)(End - Start);
+}
+
 VOID
 NTAPI
 USBPORT_CompleteTransfer(IN PURB Urb,
@@ -2775,6 +2801,10 @@ USBPORT_CompleteTransfer(IN PURB Urb,
     PRKEVENT Event;
     BOOLEAN WriteToDevice;
     BOOLEAN IsFlushSuccess;
+    ULONG Run;
+    ULONG RunOffset;
+    ULONG RunLength;
+    SIZE_T FlushLength;
     PMDL Mdl;
     ULONG_PTR CurrentVa;
     SIZE_T TransferLength;
@@ -2794,11 +2824,14 @@ USBPORT_CompleteTransfer(IN PURB Urb,
     Status = USBPORT_USBDStatusToNtStatus(Urb, TransferStatus);
 
     UrbTransfer->TransferBufferLength = Transfer->CompletedTransferLen;
+
+    if (Transfer->Flags & TRANSFER_FLAG_ISO)
+        USBPORT_FinishIsoUrb(Transfer);
     
     DPRINT("USBPORT_CompleteTransfer: URB TransferBufferLength set to %d (0x%x) from CompletedTransferLen\n",
             Transfer->CompletedTransferLen, Transfer->CompletedTransferLen);
 
-    if (Transfer->Flags & TRANSFER_FLAG_DMA_MAPPED)
+    if (Transfer->MapRunCount)
     {
         Endpoint = Transfer->Endpoint;
         FdoDevice = Endpoint->FdoDevice;
@@ -2808,28 +2841,48 @@ USBPORT_CompleteTransfer(IN PURB Urb,
         WriteToDevice = Transfer->Direction == USBPORT_DMA_DIRECTION_TO_DEVICE;
         Mdl = UrbTransfer->TransferBufferMDL;
         CurrentVa = (ULONG_PTR)MmGetMdlVirtualAddress(Mdl);
-        TransferLength = UrbTransfer->TransferBufferLength;
 
-        IsFlushSuccess = DmaOperations->FlushAdapterBuffers(FdoExtension->DmaAdapter,
-                                                            Mdl,
-                                                            Transfer->MapRegisterBase,
-                                                            (PVOID)CurrentVa,
-                                                            TransferLength,
-                                                            WriteToDevice);
+        /* The packets of an isochronous transfer lie where the URB asked for
+         * them, so the received bytes are spread over the whole buffer. */
+        if (Transfer->Flags & TRANSFER_FLAG_ISO)
+            TransferLength = Transfer->TransferParameters.TransferBufferLength;
+        else
+            TransferLength = UrbTransfer->TransferBufferLength;
 
-        if (!IsFlushSuccess)
+        for (Run = 0; Run < Transfer->MapRunCount; Run++)
         {
-            DPRINT("USBPORT_CompleteTransfer: no FlushAdapterBuffers !!!\n");
-            ASSERT(FALSE);
+            USBPORT_GetMapRun(FdoExtension, Transfer, Run, &RunOffset, &RunLength);
+
+            /* Only the transferred bytes, which may end before this run */
+            if (TransferLength <= RunOffset)
+                FlushLength = 0;
+            else
+                FlushLength = min(TransferLength - RunOffset, RunLength);
+
+            IsFlushSuccess = DmaOperations->FlushAdapterBuffers(FdoExtension->DmaAdapter,
+                                                                Mdl,
+                                                                Transfer->MapRegisterBase[Run],
+                                                                (PVOID)(CurrentVa + RunOffset),
+                                                                FlushLength,
+                                                                WriteToDevice);
+
+            if (!IsFlushSuccess)
+            {
+                DPRINT("USBPORT_CompleteTransfer: no FlushAdapterBuffers !!!\n");
+                ASSERT(FALSE);
+            }
+
+            KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+
+            DmaOperations->FreeMapRegisters(FdoExtension->DmaAdapter,
+                                            Transfer->MapRegisterBase[Run],
+                                            ADDRESS_AND_SIZE_TO_SPAN_PAGES(CurrentVa + RunOffset,
+                                                                           RunLength));
+
+            KeLowerIrql(OldIrql);
         }
 
-        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
-
-        DmaOperations->FreeMapRegisters(FdoExtension->DmaAdapter,
-                                        Transfer->MapRegisterBase,
-                                        Transfer->NumberOfMapRegisters);
-
-        KeLowerIrql(OldIrql);
+        Transfer->MapRunCount = 0;
     }
 
     if (Urb->UrbHeader.UsbdFlags & USBD_FLAG_ALLOCATED_MDL)
@@ -2936,6 +2989,9 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     ULONG ix;
     BOOLEAN WriteToDevice;
     ULONG SgElementLimit;
+    ULONG RunOffset;
+    ULONG RunLength;
+    ULONG RunEnd;
     BOOLEAN MapFailed = FALSE;
     PHYSICAL_ADDRESS PhAddress = {{0, 0}};
     ULONG TransferLength;
@@ -2955,8 +3011,8 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
 
     Transfer = Context;
 
-    /* Each transfer is handed to AllocateAdapterChannel once, off no list:
-     * a second callback for it would link it into TransferList twice. */
+    /* Each run of a transfer is handed to AllocateAdapterChannel once, off no
+     * list: a second callback for it would link it into TransferList twice. */
     NT_ASSERT(!(Transfer->Flags & TRANSFER_FLAG_DMA_MAPPED));
     NT_ASSERT(Transfer->TransferLink.Flink == &Transfer->TransferLink);
 
@@ -2964,29 +3020,41 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
 
     Urb = Transfer->Urb;
     Endpoint = Transfer->Endpoint;
-    TransferLength = Transfer->TransferParameters.TransferBufferLength;
+
+    USBPORT_GetMapRun(FdoExtension,
+                      Transfer,
+                      Transfer->MapRunCount,
+                      &RunOffset,
+                      &RunLength);
+    RunEnd = RunOffset + RunLength;
+    TransferLength = RunLength;
 
     Mdl = Urb->UrbControlTransfer.TransferBufferMDL;
     CurrentVa = (ULONG_PTR)MmGetMdlVirtualAddress(Mdl);
 
     sgList = &Transfer->SgList;
 
-    sgList->Flags = 0;
-    sgList->CurrentVa = CurrentVa;
-    sgList->MappedSystemVa = MmGetSystemAddressForMdlSafe(Mdl,
-                                                          NormalPagePriority);
-    Transfer->MapRegisterBase = MapRegisterBase;
+    if (Transfer->MapRunCount == 0)
+    {
+        sgList->Flags = 0;
+        sgList->CurrentVa = CurrentVa;
+        sgList->MappedSystemVa = MmGetSystemAddressForMdlSafe(Mdl,
+                                                              NormalPagePriority);
+        sgList->SgElementCount = 0;
+    }
 
-    ix = 0;
-    CurrentLength = 0;
+    Transfer->MapRegisterBase[Transfer->MapRunCount++] = MapRegisterBase;
+
+    ix = sgList->SgElementCount;
+    CurrentLength = RunOffset;
+    CurrentVa += RunOffset;
 
     /*
      * USBPORT_AllocateTransfer sized SgElement[] from the pages this buffer
      * spans, so that is the hard limit on how many elements may be written:
-     * the array is the last field of the pool block holding the transfer, and
-     * anything beyond it lands in the next nonpaged pool allocation.
+     * anything beyond it lands in what follows the array.
      */
-    SgElementLimit = Transfer->NumberOfMapRegisters + 1;
+    SgElementLimit = Transfer->SgElementLimit;
 
     do
     {
@@ -3067,23 +3135,33 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
         CurrentLength += TransferLength;
         CurrentVa += TransferLength;
 
-        TransferLength = Transfer->TransferParameters.TransferBufferLength -
-                         CurrentLength;
+        TransferLength = RunEnd - CurrentLength;
     }
-    while (CurrentLength != Transfer->TransferParameters.TransferBufferLength);
+    while (CurrentLength != RunEnd);
 
     sgList->SgElementCount = ix;
+
+    if (!MapFailed &&
+        RunEnd != Transfer->TransferParameters.TransferBufferLength)
+    {
+        /* The next run comes before any other transfer, those of an endpoint
+         * have to stay in order */
+        KeAcquireSpinLockAtDpcLevel(&FdoExtension->MapTransferSpinLock);
+        InsertHeadList(&FdoExtension->MapTransferList, &Transfer->TransferLink);
+        KeReleaseSpinLockFromDpcLevel(&FdoExtension->MapTransferSpinLock);
+
+        USBPORT_ReleaseMapChannel(FdoDevice);
+        return DeallocateObjectKeepRegisters;
+    }
 
     if (MapFailed)
     {
         /*
          * The buffer is only partially described, so it must not be handed to
-         * the miniport.  Keep TRANSFER_FLAG_DMA_MAPPED set so that
-         * USBPORT_CompleteTransfer still flushes and releases the map
-         * registers, and complete the URB with an error.
+         * the miniport.  USBPORT_CompleteTransfer still flushes and releases
+         * the map registers of all MapRunCount runs; complete the URB with an
+         * error.
          */
-        Transfer->Flags |= TRANSFER_FLAG_DMA_MAPPED;
-
         InitializeListHead(&Transfer->TransferLink);
 
         DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
@@ -3182,7 +3260,8 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
     PUSBPORT_TRANSFER Transfer;
     ULONG NumMapRegisters;
     PMDL Mdl;
-    SIZE_T TransferBufferLength;
+    ULONG TransferBufferLength;
+    ULONG RunOffset;
     ULONG_PTR VirtualAddr;
     KIRQL OldIrql;
     NTSTATUS Status;
@@ -3238,16 +3317,19 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
                                      TransferLink);
 
         Mdl = Transfer->Urb->UrbControlTransfer.TransferBufferMDL;
-        TransferBufferLength = Transfer->TransferParameters.TransferBufferLength;
-        VirtualAddr = (ULONG_PTR)MmGetMdlVirtualAddress(Mdl);
+
+        USBPORT_GetMapRun(FdoExtension,
+                          Transfer,
+                          Transfer->MapRunCount,
+                          &RunOffset,
+                          &TransferBufferLength);
+        VirtualAddr = (ULONG_PTR)MmGetMdlVirtualAddress(Mdl) + RunOffset;
 
         NumMapRegisters = ADDRESS_AND_SIZE_TO_SPAN_PAGES(VirtualAddr,
                                                          TransferBufferLength);
 
-        Transfer->NumberOfMapRegisters = NumMapRegisters;
-
         USBPORT_MapWatchQueued(Transfer,
-                               (ULONG)TransferBufferLength,
+                               TransferBufferLength,
                                NumMapRegisters);
 
         Status = DmaOperations->AllocateAdapterChannel(FdoExtension->DmaAdapter,
@@ -3281,7 +3363,7 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
              * Complete it with an error instead.
              */
             DPRINT1("USBPORT_FlushMapTransfers: AllocateAdapterChannel failed "
-                    "%lx for transfer %p len %Ix mapregs %lu\n",
+                    "%lx for transfer %p len %lx mapregs %lu\n",
                     Status, Transfer, TransferBufferLength, NumMapRegisters);
 
             /* TransferLink points at itself (see above), so the unlink in
@@ -3313,6 +3395,7 @@ USBPORT_AllocateTransfer(IN PDEVICE_OBJECT FdoDevice,
     PUSBPORT_PIPE_HANDLE PipeHandle;
     USBD_STATUS USBDStatus;
     SIZE_T IsoBlockLen = 0;
+    SIZE_T MapRunsLen;
 
     DPRINT_CORE("USBPORT_AllocateTransfer: FdoDevice - %p, Urb - %p, DeviceHandle - %p, Irp - %p, Event - %p\n",
            FdoDevice,
@@ -3341,15 +3424,16 @@ USBPORT_AllocateTransfer(IN PDEVICE_OBJECT FdoDevice,
 
     if (Urb->UrbHeader.Function == URB_FUNCTION_ISOCH_TRANSFER)
     {
-        DPRINT1("USBPORT_AllocateTransfer: ISOCH_TRANSFER UNIMPLEMENTED. FIXME\n");
-
-        //IsoBlockLen = sizeof(USBPORT_ISO_BLOCK) +
-        //              Urb->UrbIsochronousTransfer.NumberOfPackets *
-        //              sizeof(USBPORT_ISO_BLOCK_PACKET);
+        IsoBlockLen = FIELD_OFFSET(USBPORT_ISO_BLOCK,
+                                   Packets[Urb->UrbIsochronousTransfer.NumberOfPackets]);
+        IsoBlockLen = ALIGN_UP_BY(IsoBlockLen, sizeof(PVOID));
     }
+
+    MapRunsLen = (PagesNeed / FdoExtension->NumberMapRegs + 1) * sizeof(PVOID);
 
     PortTransferLength = sizeof(USBPORT_TRANSFER) +
                          PagesNeed * sizeof(USBPORT_SCATTER_GATHER_ELEMENT) +
+                         MapRunsLen +
                          IsoBlockLen;
 
     FullTransferLength = PortTransferLength +
@@ -3376,11 +3460,17 @@ USBPORT_AllocateTransfer(IN PDEVICE_OBJECT FdoDevice,
     Transfer->IsoBlockPtr = NULL;
     Transfer->Period = 0;
     Transfer->ParentTransfer = Transfer;
+    Transfer->SgElementLimit = PagesNeed + RTL_NUMBER_OF(Transfer->SgList.SgElement);
+    Transfer->MapRegisterBase = (PVOID)((ULONG_PTR)Transfer + PortTransferLength -
+                                        IsoBlockLen - MapRunsLen);
 
     if (IsoBlockLen)
     {
         Transfer->IsoBlockPtr = (PVOID)((ULONG_PTR)Transfer +
                                  PortTransferLength - IsoBlockLen);
+
+        USBPORT_InitializeIsoBlock(&Urb->UrbIsochronousTransfer,
+                                   Transfer->IsoBlockPtr);
 
         Transfer->Period = PipeHandle->Endpoint->EndpointProperties.Period;
         Transfer->Flags |= TRANSFER_FLAG_ISO;

@@ -1667,6 +1667,12 @@ USBPORT_HandleSelectInterface(IN PDEVICE_OBJECT FdoDevice,
     if (USBDStatus)
     {
         Interface->InterfaceHandle = (USBD_INTERFACE_HANDLE)-1;
+
+        KeReleaseSemaphore(&FdoExtension->DeviceSemaphore,
+                           LOW_REALTIME_PRIORITY,
+                           1,
+                           FALSE);
+
         return USBPORT_USBDStatusToNtStatus(Urb, USBDStatus);
     }
 
