@@ -14,7 +14,7 @@ function(bt_driver name kind)
     add_library(${name} MODULE ${sources} "${CMAKE_CURRENT_BINARY_DIR}/${name}.rc")
     set_module_type(${name} ${kind})
     target_link_libraries(${name} libcntpr ${PSEH_LIB})
-    add_cd_file(TARGET ${name} DESTINATION reactos/system32/drivers NO_CAB FOR all)
+    add_cd_file(TARGET ${name} DESTINATION reactos/system32/drivers FOR all)
 endfunction()
 
 bt_driver(btha2dp kernelmodedriver a2dp.c adapter.cpp miniport.cpp guid.cpp purecall.cpp)
