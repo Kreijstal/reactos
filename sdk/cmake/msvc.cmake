@@ -40,6 +40,13 @@ if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
     add_compile_options(/X /Zl)
 endif()
 
+# clang-cl ignores -imsvc, that CMake uses for SYSTEM include directories, when
+# the standard include paths are off.
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    set(CMAKE_INCLUDE_SYSTEM_FLAG_C "-I")
+    set(CMAKE_INCLUDE_SYSTEM_FLAG_CXX "-I")
+endif()
+
 # Erase warning C4819 for Far East Asian: The file contains characters that cannot be displayed in the current code page
 add_compile_options(/wd4819)
 
