@@ -247,6 +247,26 @@ FDO_CreateChildPdo(
     return STATUS_SUCCESS;
 }
 
+static
+VOID
+FDO_DeleteChildPdos(
+    _Inout_ PFDO_DEVICE_EXTENSION FDODeviceExtension)
+{
+    ULONG Index;
+
+    if (!FDODeviceExtension->ChildPDO)
+        return;
+
+    for (Index = 0; Index < FDODeviceExtension->FunctionDescriptorCount; Index++)
+    {
+        if (FDODeviceExtension->ChildPDO[Index])
+            IoDeleteDevice(FDODeviceExtension->ChildPDO[Index]);
+    }
+
+    FreeItem(FDODeviceExtension->ChildPDO);
+    FDODeviceExtension->ChildPDO = NULL;
+}
+
 NTSTATUS
 FDO_StartDevice(
     PDEVICE_OBJECT DeviceObject,
@@ -409,6 +429,9 @@ FDO_HandlePnp(
             // Unconfigure device */
             DPRINT1("[USBCCGP] FDO IRP_MN_REMOVE\n");
             FDO_CloseConfiguration(DeviceObject);
+
+            /* The functions have been removed before, and go away with us */
+            FDO_DeleteChildPdos(FDODeviceExtension);
 
             /* Send the IRP down the stack */
             Irp->IoStatus.Status = STATUS_SUCCESS;

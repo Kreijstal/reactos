@@ -346,7 +346,6 @@ PDO_HandlePnp(
     PIO_STACK_LOCATION IoStack;
     PPDO_DEVICE_EXTENSION PDODeviceExtension;
     NTSTATUS Status;
-    ULONG Index, bFound;
 
     //
     // get current stack location
@@ -392,35 +391,11 @@ PDO_HandlePnp(
         case IRP_MN_REMOVE_DEVICE:
         {
             //
-            // remove us from the fdo's pdo list
-            //
-            bFound = FALSE;
-            for(Index = 0; Index < PDODeviceExtension->FDODeviceExtension->FunctionDescriptorCount; Index++)
-            {
-                if (PDODeviceExtension->FDODeviceExtension->ChildPDO[Index] == DeviceObject)
-                {
-                    //
-                    // remove us
-                    //
-                    PDODeviceExtension->FDODeviceExtension->ChildPDO[Index] = NULL;
-                    bFound = TRUE;
-                    break;
-                }
-            }
-
-            //
-            // Complete the IRP
+            // The function is still there, so it keeps its PDO: the function can be
+            // started again (it may only be disabled). The parent deletes the PDO.
             //
             Irp->IoStatus.Status = STATUS_SUCCESS;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-            if (bFound)
-            {
-                //
-                // Delete the device object
-                //
-                IoDeleteDevice(DeviceObject);
-            }
             return STATUS_SUCCESS;
         }
         case IRP_MN_QUERY_CAPABILITIES:
