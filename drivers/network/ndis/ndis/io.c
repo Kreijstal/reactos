@@ -742,10 +742,16 @@ NdisMDeregisterInterrupt(
  * FUNCTION: Releases an interrupt vector
  * ARGUMENTS:
  *     Interrupt = Pointer to interrupt object
+ * NOTES:
+ *     Like Windows, returns once a MiniportHandleInterrupt call for an
+ *     earlier interrupt is finished: the miniport frees its context next.
  */
 {
     NDIS_DbgPrint(MAX_TRACE, ("Called.\n"));
+    PAGED_CODE();
+
     IoDisconnectInterrupt(Interrupt->InterruptObject);
+    KeFlushQueuedDpcs();
     Interrupt->Miniport->RegisteredInterrupts--;
 
     if (Interrupt->Miniport->Interrupt == Interrupt)
