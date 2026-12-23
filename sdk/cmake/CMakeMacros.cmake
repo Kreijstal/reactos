@@ -266,6 +266,8 @@ macro(dir_to_num dir var)
         set(${var} 203)
     elseif(${dir} STREQUAL reactos/system32/drivers/ar3k)
         set(${var} 204)
+    elseif(${dir} STREQUAL reactos/system32/drivers/intel)
+        set(${var} 205)
 
     elseif(${dir} STREQUAL reactos/Globalization)
         set(${var} 82)

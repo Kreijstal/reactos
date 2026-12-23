@@ -1,11 +1,10 @@
 # Bluetooth
 
-The default build uses FreeBT. To build the experimental USB transport,
-radio and Classic and LE profiles, add this option to your CMake command.
+The default build has this stack: the USB transport, the radio and the Classic
+and LE profiles. `-DBLUETOOTH=OFF` selects FreeBT instead.
 
-```sh
--DBLUETOOTH=ON
-```
+To pair a device, open *Bluetooth Devices* in the control panel, click *Search*,
+select the device and click *Pair*.
 
 Run the following command in a configured Ninja build directory.
 
@@ -18,8 +17,7 @@ console client. The A2DP source uses the existing SBC target. Only the
 optional drivers use newer DDK declarations. The NT 5.2 API DLL uses
 kernel32_vista for synchronization.
 
-The alternative stack changes which driver handles USB Bluetooth radios.
-Use a test system. First check that a supported radio exposes
+To test a radio, first check that it exposes
 `MS_BTHX_BTHMINI` and that the radio is discoverable via the classic API.
 With an already paired sink, check the Audio Sink service PDO
 (`BTHENUM\\{0000110b-0000-1000-8000-00805f9b34fb}`), endpoint creation,
@@ -35,8 +33,11 @@ general-purpose Configuration Manager notifications.
 
 ## Roles and limits
 
-These are development implementations. Physical pairing, interoperability
-and simultaneous playback still require radio and peer testing.
+These are development implementations. Finding devices and the firmware of the
+Intel AX211 were tested on the real radio. Pairing, A2DP, Classic HID and GATT
+were tested with simulated peers (Bumble) only. Interoperability with real
+devices and simultaneous playback still require testing. Old devices that need a
+PIN (before Bluetooth 2.1) cannot be paired yet.
 
 | Profile | Available role | Limits |
 |---|---|---|
@@ -166,14 +167,21 @@ Discovery should work while the service interfaces are still starting.
 * Disconnect the radio with the PAN link active. Check that the adapter,
   both audio sinks and the LE device disappear from the active lists.
 
+## Intel firmware
+
+The AX210 and AX211 (USB 8087:0032 and 8087:0033) start in a bootloader. BTHUSB
+loads `ibt-*.sfi` and `ibt-*.ddc` from `%SystemRoot%\System32\drivers\intel`.
+The configure step downloads the files from linux-firmware and checks their
+SHA-256 hashes, see `boot/bootdata/packages/CMakeLists.txt`. The AX210 is untested.
+
 ## Atheros AR3012 firmware
 
 For an AR3012 such as the ASUS X550DP radio (USB 13d3:3362), configure with
-`-DBLUETOOTH=ON` and `-DAR3012_FIRMWARE_DIR=/path/to/ar3k`. The directory is the
+`-DAR3012_FIRMWARE_DIR=/path/to/ar3k`. The directory is the
 [ar3k directory in linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/tree/main/ar3k)
 with uncompressed DFU files. Both LiveCD and BootCD use the supplied files.
 On an installed system, put them in `%SystemRoot%\System32\drivers\ar3k`.
-The build never fetches firmware. Check the upstream redistribution terms
+The build never fetches this firmware. Check the upstream redistribution terms
 before sharing an image.
 
 On USB revisions 0000 and 0001, BTHUSB reads the ROM version and reference

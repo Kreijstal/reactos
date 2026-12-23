@@ -53,6 +53,38 @@ if(DOWNLOAD_WINE_GECKO)
     endforeach()
 endif()
 
+# add_cd_file() appends to this file, so clear it before the first call
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/reactos.dff.cmake "")
+
+# Downloads files of linux-firmware ("name|sha256") and puts them on the CDs and
+# into reactos.cab, so that they reach an installed system as well.
+function(add_linux_firmware _what _base _dir _destination)
+    file(MAKE_DIRECTORY "${_dir}")
+    foreach(_entry IN LISTS ARGN)
+        string(REGEX MATCH "^[^|]+" _name "${_entry}")
+        string(REGEX MATCH "[^|]+$" _sha "${_entry}")
+        set(_path "${_dir}/${_name}")
+
+        set(_have "")
+        if(EXISTS "${_path}")
+            file(SHA256 "${_path}" _have)
+        endif()
+        if(NOT _have STREQUAL _sha)
+            message(STATUS "Downloading ${_what} firmware ${_name}")
+            # EXPECTED_HASH would make a failed download a configure error.
+            file(DOWNLOAD "${_base}/${_name}" "${_path}" TIMEOUT 120 STATUS _status TLS_VERIFY ON)
+            file(SHA256 "${_path}" _have)
+        endif()
+        if(NOT _have STREQUAL _sha)
+            file(REMOVE "${_path}")
+            message(WARNING "The image has no ${_name}: the download failed "
+                            "or is not the pinned file (${_status})")
+            continue()
+        endif()
+        add_cd_file(FILE "${_path}" DESTINATION "${_destination}" FOR all)
+    endforeach()
+endfunction()
+
 # ---------------------------------------------------------------------------
 # Intel Wireless (iwlwifi) firmware
 #
@@ -116,43 +148,32 @@ if(_iwlwifi_nt GREATER_EQUAL 1536)
         "iwlwifi-gl-c0-fm-c0.pnvm|f481e3b0403ca43a0a444b01c04fa4d1582868afcb026b1e697905f0039ccfa3"
         "iwlwifi-bz-b0-fm-c0.pnvm|2da92f02418fbde8d8210eb582d9697faa222f8ee2da229e29b8a108ea5c4c5c")
 
-    file(MAKE_DIRECTORY "${_iwlwifi_dir}")
+    add_linux_firmware("Intel Wireless" "${_iwlwifi_base}" "${_iwlwifi_dir}"
+                       reactos/system32/drivers ${_iwlwifi_blobs})
+endif()
 
-    foreach(_iwlwifi_entry IN LISTS _iwlwifi_blobs)
-        string(REGEX MATCH "^[^|]+"  _iwlwifi_name "${_iwlwifi_entry}")
-        string(REGEX MATCH "[^|]+$"  _iwlwifi_sha  "${_iwlwifi_entry}")
-        set(_iwlwifi_path "${_iwlwifi_dir}/${_iwlwifi_name}")
-
-        set(_iwlwifi_have "")
-        if(EXISTS "${_iwlwifi_path}")
-            file(SHA256 "${_iwlwifi_path}" _iwlwifi_have)
-        endif()
-        if(NOT _iwlwifi_have STREQUAL _iwlwifi_sha)
-            message(STATUS "Downloading Intel Wireless firmware ${_iwlwifi_name}")
-            # EXPECTED_HASH would make a failed download a configure error.
-            file(DOWNLOAD
-                "${_iwlwifi_base}/${_iwlwifi_name}"
-                "${_iwlwifi_path}"
-                TIMEOUT 120
-                STATUS _iwlwifi_status
-                TLS_VERIFY ON)
-            file(SHA256 "${_iwlwifi_path}" _iwlwifi_have)
-        endif()
-        if(NOT _iwlwifi_have STREQUAL _iwlwifi_sha)
-            file(REMOVE "${_iwlwifi_path}")
-            message(WARNING "The image has no ${_iwlwifi_name}: the download failed "
-                            "or is not the pinned file (${_iwlwifi_status})")
-            continue()
-        endif()
-
-        # Into reactos.cab, so the blob reaches an installed system and not
-        # just the boot medium.  The driver looks for it in
-        # \SystemRoot\System32\drivers\ - see IWL_FW_DIRECTORY in
-        # drivers/network/dd/iwlwifi/fw/ucode_load.c.
-        add_cd_file(FILE "${_iwlwifi_path}"
-                    DESTINATION "reactos/system32/drivers"
-                    FOR all)
-    endforeach()
+# Intel's Bluetooth radios start in a bootloader too. BTHUSB loads the files
+# from \SystemRoot\System32\drivers\intel, see drivers/bluetooth/bthusb/intel.c.
+# The names are the versions of the MAC (CNVi) and the radio (CNVR); these are
+# all of the hardware variants that the driver knows (AX210, AX211).
+if(BLUETOOTH)
+    set(_ibt_blobs
+        "ibt-0040-0041.ddc|fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077"
+        "ibt-0040-0041.sfi|8dcfb3a7c1592c11c3e80505d21ee78dbde3de0c830d8e3e856371c37717b62c"
+        "ibt-0040-1020.ddc|fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077"
+        "ibt-0040-1020.sfi|609b00758870c7f10141221f73c3798c336305df1d312ced4f6de4ed9624491f"
+        "ibt-0041-0041.ddc|fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077"
+        "ibt-0041-0041.sfi|2d891022ded1d2d8b208cc5b7632f3098c761ae099024de971e4158dd5681a9c"
+        "ibt-0093-0041.ddc|e0fb10fe29f60607d6507ced3f697492d9611f62c4765feaee59c4bd4101d3e7"
+        "ibt-0093-0041.sfi|887a6557e112b4ac40bd50605fe2cc1bf23b4bbb0a6a08ee95a71a251de76164"
+        "ibt-0180-0041.ddc|fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077"
+        "ibt-0180-0041.sfi|205f22d76408283bad6d26e1fe21cc30cdb0c331b41de1e6d093c9ea2401feaa"
+        "ibt-0180-1050.ddc|fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077"
+        "ibt-0180-1050.sfi|205f22d76408283bad6d26e1fe21cc30cdb0c331b41de1e6d093c9ea2401feaa")
+    add_linux_firmware("Intel Bluetooth"
+        "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20260916/intel"
+        "${CMAKE_CURRENT_BINARY_DIR}/downloads/ibt"
+        reactos/system32/drivers/intel ${_ibt_blobs})
 endif()
 
 # Wine Gecko belongs to the mshtml group: an image without MSHTML does not
@@ -201,7 +222,6 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/concat.cmake "
     file(WRITE \${DST} \"\${S1}\${S2}\")
 ")
 
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/reactos.dff.cmake "")
 
 # This generates reactos.dff.dyn by processing the generator expressions
 file(GENERATE

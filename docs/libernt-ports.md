@@ -45,7 +45,7 @@ Run `python3 sdk/cmake/tests/port_sources.py` for local resolver tests without n
 | Feature | Installed package or source | Fallback |
 | --- | --- | --- |
 | DISM and XAudio2 | Target static libraries and headers under `CMAKE_PREFIX_PATH`. The port checks the object architecture and the `wimlib_ftruncate64` or `FAudio_PlatformStart` marker. NT 5.2 also rejects condition-variable imports. | [wimlib 1.14.5](https://wimlib.net/downloads/wimlib-1.14.5.tar.gz) and [FNA-XNA/FAudio 24.10](https://github.com/FNA-XNA/FAudio/tree/54bff0446152a9646965e4892c0c00d45b94076f) with local NT compatibility patches and the WinMM backend |
-| Bluetooth | In-tree USB transport, radio, audio, HID, PAN, Classic and GATT APIs | No external source dependency. Vendor firmware must be provided separately. |
+| Bluetooth | In-tree USB transport, radio, audio, HID, PAN, Classic and GATT APIs | No external source dependency. Intel firmware is downloaded at configure time. Other vendor firmware must be provided separately. |
 | exFAT | FatFs R0.16 sources | Upstream FatFs R0.16 and [driver patches](../drivers/filesystems/libernt/README.md) |
 | ext4 | lwext4 sources at `58bcf89a` | Pinned upstream lwext4 and driver patches |
 | Vulkan | Vulkan-Headers with the 1.4 declarations, including `VULKAN_SDK/include` | Khronos Vulkan-Headers `27673755`. The target still needs an ICD. |
@@ -104,7 +104,7 @@ checks. Guest ICU execution and Vulkan rendering remain untested.
 | Hyper-V | Standalone amd64 `vmbus`, `hyperkbd`, `hypermou` and `vmic`. No virtual storage or network client added. |
 | Hardware monitoring | Standalone x86 `it8613sensor` and `it8613test` for IT8613E voltage monitoring. |
 | HID over I²C | `LIBERNT_HIDI2C` packages `inteli2c`, `hidi2c` and INFs for x86. Requires a supported Intel LPSS controller, ACPI connection resources and the HID descriptor method. Input polling runs every 10 ms. Controller start order, resume and real devices need testing. |
-| Bluetooth | [`BLUETOOTH`](../drivers/bluetooth/libernt/README.md) selects the in-tree radio stack, A2DP source, SBC encoder, AVRCP, HID, HOGP, PAN user, Classic and GATT APIs, pairing notifications and `btprofile`. It replaces FreeBT in that configuration. See the profile table for role and transport limits. Hardware testing is pending. |
+| Bluetooth | [`BLUETOOTH`](../drivers/bluetooth/libernt/README.md), on by default, selects the in-tree radio stack, A2DP source, SBC encoder, AVRCP, HID, HOGP, PAN user, Classic and GATT APIs, pairing notifications and `btprofile`. It replaces FreeBT in that configuration. See the profile table for role and transport limits, and for what was tested on real hardware. |
 | USB cameras | `LIBERNT_UVC` adds `lntuvc` and its INF. Includes kernel streaming processing and stream pointer changes in `ks`. Validate format selection, capture and unplug on a test system. |
 | XAudio2 | `ENABLE_XAUDIO2` builds 23 XAudio2, XAPOFX and X3DAudio DLLs with FAudio and WinMM mono/stereo PCM16 output. No WMA or XMA decoding. |
 | Media Foundation | `ENABLE_MEDIA_FOUNDATION` on NT 6.3+ builds `mfplat`, `mf`, `mfplay`, `mfreadwrite`, `mfsrcsnk`, `evr`, `rtworkq` and `mfwave`. Includes source reading, sessions and playback code. Some APIs remain stubs. Test PCM with `mfwave sample.wav /play` on a guest. |
