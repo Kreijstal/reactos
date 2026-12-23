@@ -197,13 +197,23 @@ MmIsAddressValid(IN PVOID VirtualAddress)
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOLEAN
 NTAPI
 MmIsNonPagedSystemAddressValid(IN PVOID VirtualAddress)
 {
-    DPRINT1("WARNING: %s returns bogus result\n", __FUNCTION__);
+    /* User mode, paged pool, session space and mapped views are pageable,
+     * even if the page is resident now */
+    if ((VirtualAddress < MmSystemRangeStart) ||
+        ((VirtualAddress >= MmPagedPoolStart) && (VirtualAddress <= MmPagedPoolEnd)) ||
+        MI_IS_SESSION_ADDRESS(VirtualAddress) ||
+        ((VirtualAddress >= MiSystemViewStart) &&
+         (VirtualAddress < Add2Ptr(MiSystemViewStart, MmSystemViewSize))))
+    {
+        return FALSE;
+    }
+
     return MmIsAddressValid(VirtualAddress);
 }
 

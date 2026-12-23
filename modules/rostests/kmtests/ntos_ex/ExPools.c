@@ -327,9 +327,41 @@ TestPagedPoolAboveFourGigabytes(VOID)
 }
 #endif // _WIN64
 
+static
+VOID
+TestIsNonPagedAddress(VOID)
+{
+    static const SIZE_T Sizes[] = { 64, 3 * PAGE_SIZE };
+    PUCHAR Buffer;
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Sizes); i++)
+    {
+        Buffer = ExAllocatePoolWithTag(NonPagedPool, Sizes[i], 'aNxE');
+        if (!skip(Buffer != NULL, "No nonpaged pool\n"))
+        {
+            ok_bool_true(MmIsNonPagedSystemAddressValid(Buffer), "Nonpaged pool");
+            ExFreePoolWithTag(Buffer, 'aNxE');
+        }
+
+        /* Resident, but only for now */
+        Buffer = ExAllocatePoolWithTag(PagedPool, Sizes[i], 'aNxE');
+        if (!skip(Buffer != NULL, "No paged pool\n"))
+        {
+            *(volatile UCHAR *)Buffer = 1;
+            ok_bool_false(MmIsNonPagedSystemAddressValid(Buffer), "Paged pool");
+            ExFreePoolWithTag(Buffer, 'aNxE');
+        }
+    }
+
+    ok_bool_false(MmIsNonPagedSystemAddressValid(NULL), "NULL");
+    ok_bool_false(MmIsNonPagedSystemAddressValid(NtCurrentTeb()), "TEB");
+}
+
 START_TEST(ExPools)
 {
     PoolsTest();
+    TestIsNonPagedAddress();
     TestPoolTags();
     TestPoolQuota();
     TestBigPoolExpansion();
