@@ -403,11 +403,16 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
         BoundryAddressMultiple.QuadPart = 0;
     }
 
+    /*
+     * DMA is coherent with the caches on a PC. The processor copies all data
+     * from and to these buffers, which takes about 17 ms for 96 KB if they are
+     * not cached.
+     */
     VirtualAddress = MmAllocateContiguousMemorySpecifyCache(MapRegisterCount << PAGE_SHIFT,
                                                             LowestAcceptableAddress,
                                                             HighestAcceptableAddress,
                                                             BoundryAddressMultiple,
-                                                            MmNonCached);
+                                                            MmCached);
     if (!(VirtualAddress) && (LowestAcceptableAddress.LowPart))
     {
         LowestAcceptableAddress.LowPart = 0;
@@ -415,7 +420,7 @@ HalpGrowMapBuffers(IN PADAPTER_OBJECT AdapterObject,
                                                                 LowestAcceptableAddress,
                                                                 HighestAcceptableAddress,
                                                                 BoundryAddressMultiple,
-                                                                MmNonCached);
+                                                                MmCached);
     }
 
     if (!VirtualAddress) return FALSE;
