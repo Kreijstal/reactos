@@ -31,6 +31,13 @@ endif()
 if(_E1000E_NT_NUM GREATER_EQUAL 1536)
     add_subdirectory(igc)
 endif()
+# bnx2x is an NDIS 6.20 miniport for Broadcom's NetXtreme II 10 Gigabit
+# Ethernet E3 chips (BCM57800, BCM57810, BCM57811, BCM57840), on Linux
+# bnx2x's PHY code and headers. Same NT 6.0+ gating as e1000e, and GCC/Clang
+# only, as the vendored Linux code is GNU C.
+if(_E1000E_NT_NUM GREATER_EQUAL 1536 AND NOT MSVC)
+    add_subdirectory(bnx2x)
+endif()
 # ar9485 is an NDIS 6.20 native-802.11 miniport - same NT 6.0+ gating as e1000e.
 if(_E1000E_NT_NUM GREATER_EQUAL 1536)
     add_subdirectory(ar9485)

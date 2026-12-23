@@ -133,6 +133,18 @@ Used Version: git commit 5e01b36
 License: BSD-3-Clause (https://spdx.org/licenses/BSD-3-Clause.html)
 URL: https://github.com/virtio-win/kvm-guest-drivers-windows/tree/03ca1696b9474d62b90fda5be06d91c8c34f6413/NetKVM/NDIS5
 
+Title: Linux bnx2x (Broadcom NetXtreme II 10 Gigabit Ethernet driver: headers and PHY code)
+Path: drivers/network/dd/bnx2x/linux
+Used Version: Linux c426456857fa0957d4ef62cb1410b5e91a08aca4 (2024-11-01), drivers/net/ethernet/broadcom/bnx2x
+License: GPL-2.0-only (https://spdx.org/licenses/GPL-2.0-only.html)
+URL: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+
+Title: bnx2x-e2-7.13.21.0.fw (Broadcom/QLogic E2/E3 storm firmware and init tables, linux-firmware)
+Path: drivers/network/dd/bnx2x/firmware
+Used Version: linux-firmware b50f6f2c307df1b7338fae0122ba8fc37df819e7, firmware 7.13.21.0
+License: LicenseRef-LICENCE.bnx2x (redistributable binary)
+URL: https://gitlab.com/kernel-firmware/linux-firmware
+
 Title: Linux rtw88 (Realtek 802.11ac wireless driver, RTL8821C hardware layer)
 Path: drivers/network/dd/rtw88/rtw88
 Used Version: Linux a881f0a88e12fc971c84ea699875540ecc3681e0 (2026-12-08), drivers/net/wireless/realtek/rtw88
