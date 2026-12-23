@@ -7922,14 +7922,15 @@ GreGetCharABCWidthsW(
     else
         SafeBuffI = SafeBuffer;
 
-    for (i = FirstChar; i < FirstChar+Count; i++)
+    /* FirstChar + Count can overflow */
+    for (i = 0; i < Count; i++)
     {
         int adv, lsb, bbx, left, right;
 
         if (Safepwch)
-            glyph_index = get_glyph_index_flagged(face, Safepwch[i - FirstChar], (fl & GCABCW_INDICES));
+            glyph_index = get_glyph_index_flagged(face, Safepwch[i], (fl & GCABCW_INDICES));
         else
-            glyph_index = get_glyph_index_flagged(face, i, (fl & GCABCW_INDICES));
+            glyph_index = get_glyph_index_flagged(face, FirstChar + i, (fl & GCABCW_INDICES));
 
         FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT);
 
@@ -7947,15 +7948,15 @@ GreGetCharABCWidthsW(
          */
         if (!fl)
         {
-            SafeBuffF[i - FirstChar].abcfA = (FLOAT) lsb;
-            SafeBuffF[i - FirstChar].abcfB = (FLOAT) bbx;
-            SafeBuffF[i - FirstChar].abcfC = (FLOAT) (adv - lsb - bbx);
+            SafeBuffF[i].abcfA = (FLOAT) lsb;
+            SafeBuffF[i].abcfB = (FLOAT) bbx;
+            SafeBuffF[i].abcfC = (FLOAT) (adv - lsb - bbx);
         }
         else
         {
-            SafeBuffI[i - FirstChar].abcA = lsb;
-            SafeBuffI[i - FirstChar].abcB = bbx;
-            SafeBuffI[i - FirstChar].abcC = adv - lsb - bbx;
+            SafeBuffI[i].abcA = lsb;
+            SafeBuffI[i].abcB = bbx;
+            SafeBuffI[i].abcC = adv - lsb - bbx;
         }
     }
 
@@ -8025,19 +8026,20 @@ GreGetCharWidthW(
     else
         SafeBuffI = (PINT)Buffer;
 
-    for (i = FirstChar; i < FirstChar+Count; i++)
+    /* FirstChar + Count can overflow */
+    for (i = 0; i < Count; i++)
     {
         if (Safepwc)
-            glyph_index = get_glyph_index_flagged(face, Safepwc[i - FirstChar], (fl & GCW_INDICES));
+            glyph_index = get_glyph_index_flagged(face, Safepwc[i], (fl & GCW_INDICES));
         else
-            glyph_index = get_glyph_index_flagged(face, i, (fl & GCW_INDICES));
+            glyph_index = get_glyph_index_flagged(face, FirstChar + i, (fl & GCW_INDICES));
 
         FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT);
 
         if (!fl)
-            SafeBuffF[i - FirstChar] = (FLOAT)face->glyph->advance.x / (64.0f * 16.0f);
+            SafeBuffF[i] = (FLOAT)face->glyph->advance.x / (64.0f * 16.0f);
         else
-            SafeBuffI[i - FirstChar] = (face->glyph->advance.x + 32) >> 6;
+            SafeBuffI[i] = (face->glyph->advance.x + 32) >> 6;
     }
 
     IntUnLockFreeType();

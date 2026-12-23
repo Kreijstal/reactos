@@ -158,6 +158,37 @@ static void Test_GetTextCharsetInfo(void)
     CloseHandle(hThread);
 }
 
+static void Test_CharWidth_Wrap(void)
+{
+    INT Widths[60], One, i;
+    ABC Abc[40], OneAbc;
+    UINT FirstChar = 0xFFFFFFFE, cWrong = 0;
+
+    /* The last character number overflows. The result may not be some old memory. */
+    FillMemory(Widths, sizeof(Widths), 0xCD);
+    if (NtGdiGetCharWidthW(s_hdc, FirstChar, _countof(Widths), NULL, GCW_NOFLOAT, Widths))
+    {
+        for (i = 0; i < _countof(Widths); ++i)
+        {
+            NtGdiGetCharWidthW(s_hdc, FirstChar + i, 1, NULL, GCW_NOFLOAT, &One);
+            cWrong += (Widths[i] != One);
+        }
+    }
+    ok(cWrong == 0, "%u widths are wrong\n", cWrong);
+
+    cWrong = 0;
+    FillMemory(Abc, sizeof(Abc), 0xCD);
+    if (NtGdiGetCharABCWidthsW(s_hdc, FirstChar, _countof(Abc), NULL, GCABCW_NOFLOAT, Abc))
+    {
+        for (i = 0; i < _countof(Abc); ++i)
+        {
+            NtGdiGetCharABCWidthsW(s_hdc, FirstChar + i, 1, NULL, GCABCW_NOFLOAT, &OneAbc);
+            cWrong += (memcmp(&Abc[i], &OneAbc, sizeof(OneAbc)) != 0);
+        }
+    }
+    ok(cWrong == 0, "%u ABC widths are wrong\n", cWrong);
+}
+
 START_TEST(NtGdiFontProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -168,6 +199,7 @@ START_TEST(NtGdiFontProbe)
         Test_GetFontResourceInfo_Buffer,
         Test_GetFontResourceInfo_HugeBuffer,
         Test_GetTextCharsetInfo, /* 6 */
+        Test_CharWidth_Wrap,
     };
     HFONT hFont;
     HGDIOBJ hFontOld;
