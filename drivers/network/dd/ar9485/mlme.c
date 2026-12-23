@@ -40,10 +40,11 @@
 #define AR9485_MGMT_ATTEMPTS        3
 #define AR9485_MGMT_POLL_MS         2
 
-/* Chip-worker cadence.  Idle costs almost nothing; while a link is up the
- * loop is what moves receives upward and retires transmits. */
-#define AR9485_POLL_IDLE_MS         20
-#define AR9485_POLL_ACTIVE_MS       2
+/* Chip-worker cadence.  Interrupts wake it for receives and transmits; the
+ * timer is for the link monitor, the calibration and ANI, none of which needs
+ * more than this.  The Direct service still runs its timers from the loop. */
+#define AR9485_HOUSEKEEPING_MS      100
+#define AR9485_POLL_P2P_MS          2
 
 /* Liveness while associated (keep-alive, beacon loss, TX hang) is the
  * connection monitor's, in linkmon.h. */
@@ -1460,9 +1461,7 @@ AR9485DoConnect(_In_ PAR9485_ADAPTER Adapter)
 
     /* Park the radio on the BSS's channel and rebuild everything the reset
      * clears, then arm the receiver so the responses have somewhere to land. */
-    if (!ar9485_hw_start(Adapter->HwContext, Adapter->IoBase, Adapter->IoLength,
-                         Adapter->DeviceId, Adapter->MacVersion,
-                         (USHORT)Adapter->MacRevision, Adapter->BssChannelMHz))
+    if (!AR9485StartHardware(Adapter, Adapter->BssChannelMHz))
     {
         DPRINT1("AR9485: PHY bring-up failed on %u MHz\n", Adapter->BssChannelMHz);
         FailureStatus = DOT11_ASSOC_STATUS_SYSTEM_ERROR;
@@ -1622,10 +1621,7 @@ AR9485DoDisconnect(_In_ PAR9485_ADAPTER Adapter)
 
     /* Back to the parking channel so a later scan starts from a known
      * state. */
-    if (ar9485_hw_start(Adapter->HwContext, Adapter->IoBase, Adapter->IoLength,
-                        Adapter->DeviceId, Adapter->MacVersion,
-                        (USHORT)Adapter->MacRevision,
-                        AR9485_DEFAULT_CHANNEL_MHZ))
+    if (AR9485StartHardware(Adapter, AR9485_DEFAULT_CHANNEL_MHZ))
     {
         Adapter->CurrentChannelMHz = AR9485_DEFAULT_CHANNEL_MHZ;
         AR9485ProgramMacState(Adapter);
@@ -1772,12 +1768,14 @@ AR9485ChipWorker(_In_ PVOID Context)
     {
         LARGE_INTEGER Interval;
         LONG Command;
-        ULONG PollMs = (!Adapter->P2p && Adapter->MlmeState == AR9485MlmeIdle)
-                           ? AR9485_POLL_IDLE_MS : AR9485_POLL_ACTIVE_MS;
+        ULONG PollMs = Adapter->P2p ? AR9485_POLL_P2P_MS : AR9485_HOUSEKEEPING_MS;
 
         Interval.QuadPart = -10000LL * (LONGLONG)PollMs;
-        KeWaitForSingleObject(&Adapter->ChipWake, Executive, KernelMode,
-                              FALSE, &Interval);
+        if (KeWaitForSingleObject(&Adapter->ChipWake, Executive, KernelMode,
+                                  FALSE, &Interval) == STATUS_TIMEOUT)
+        {
+            Adapter->WorkerTimeouts++;
+        }
 
         if (InterlockedCompareExchange(&Adapter->ChipThreadStop, 0, 0))
             break;
@@ -1870,6 +1868,11 @@ AR9485ChipWorker(_In_ PVOID Context)
                 }
             }
         }
+
+        /* What completed since the rings were drained interrupts right away.
+         * The lab waits for ChipBusy before it masks. */
+        if (!AR9485LabOwnsChip() && !(Adapter->Flags & AR9485_FLAG_HALTING))
+            AR9485UnmaskInterrupts(Adapter);
 
         InterlockedExchange(&Adapter->ChipBusy, 0);
         KeSetEvent(&Adapter->ChipIdleEvent, IO_NO_INCREMENT, FALSE);

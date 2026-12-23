@@ -1209,11 +1209,9 @@ static void ath9k_hw_set_dma(struct ath_hw *ah)
 	REGWRITE_BUFFER_FLUSH(ah);
 }
 
-/* ath9k_hw_init_interrupt_masks().  The miniport polls the descriptors and
- * never takes an interrupt from this chip, so where upstream programs an
- * IMR it is cleared and the global enable stays off: a line-based PCI card
- * that asserted INTA# with nobody acknowledging it would storm the line it
- * shares.  The sync-cause bookkeeping is kept, because the reset path
+/* ath9k_hw_init_interrupt_masks().  Where upstream programs an IMR it is
+ * cleared and the global enable stays off: the chip worker unmasks the
+ * interrupts once the rings are set up (intr.h).  The sync-cause bookkeeping is kept, because the reset path
  * reads it (ath9k_hw_set_reset). */
 static void ath9k_hw_init_interrupt_masks(struct ath_hw *ah)
 {

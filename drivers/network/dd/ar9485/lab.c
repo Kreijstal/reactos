@@ -468,13 +468,7 @@ LabTargetCallHw(PVOID Context, ULONG Function, ULONG Argument, PULONG Value)
             USHORT Channel = (USHORT)(Argument ? Argument
                                                : AR9485_DEFAULT_CHANNEL_MHZ);
 
-            *Value = ar9485_hw_start(gLab.Adapter->HwContext,
-                                     gLab.Adapter->IoBase,
-                                     gLab.Adapter->IoLength,
-                                     gLab.Adapter->DeviceId,
-                                     gLab.Adapter->MacVersion,
-                                     (USHORT)gLab.Adapter->MacRevision,
-                                     Channel) ? 1 : 0;
+            *Value = AR9485StartHardware(gLab.Adapter, Channel) ? 1 : 0;
             if (*Value)
                 gLab.Adapter->CurrentChannelMHz = Channel;
             return AR9485LAB_ST_OK;
@@ -660,6 +654,13 @@ LabFillLinkStatus(_Out_ PAR9485LAB_LINK_STATUS S)
     S->AniLastCckRate = A->Ani.LastCckRate;
     S->AniBeaconRssi = A->Ani.BeaconRssi;
     S->RxDropDuplicate = A->RxDup.Dropped;
+    S->MessageInterrupts = A->Intr.Msi;
+    S->Interrupts = A->Intr.Interrupts;
+    S->RxInterrupts = A->Intr.RxInterrupts;
+    S->TxInterrupts = A->Intr.TxInterrupts;
+    S->SyncInterrupts = A->Intr.SyncInterrupts;
+    S->InterruptsNotOurs = A->Intr.NotOurs;
+    S->WorkerTimeouts = A->WorkerTimeouts;
 }
 
 static NTSTATUS
@@ -704,6 +705,8 @@ LabClaim(_In_ PFILE_OBJECT FileObject)
         gLab.Owner = NULL;
         return STATUS_DEVICE_BUSY;
     }
+    if (gLab.Adapter)
+        AR9485MaskInterrupts(gLab.Adapter);
     DPRINT1("AR9485: lab claimed the chip\n");
     return STATUS_SUCCESS;
 }
@@ -723,13 +726,7 @@ LabReleaseClaim(_In_ PFILE_OBJECT FileObject)
     {
         /* Hand back a chip in a defined state rather than whatever the last
          * experiment left behind. */
-        if (ar9485_hw_start(gLab.Adapter->HwContext,
-                            gLab.Adapter->IoBase,
-                            gLab.Adapter->IoLength,
-                            gLab.Adapter->DeviceId,
-                            gLab.Adapter->MacVersion,
-                            (USHORT)gLab.Adapter->MacRevision,
-                            AR9485_DEFAULT_CHANNEL_MHZ))
+        if (AR9485StartHardware(gLab.Adapter, AR9485_DEFAULT_CHANNEL_MHZ))
         {
             gLab.Adapter->CurrentChannelMHz = AR9485_DEFAULT_CHANNEL_MHZ;
         }

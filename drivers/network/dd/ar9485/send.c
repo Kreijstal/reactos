@@ -401,9 +401,8 @@ AR9485SubmitDescriptor(
      * AR9485_TX_SLOT_COUNT.  With the bit set, the same transmit deposits one
      * 36-byte AR9003_TXS carrying AR_TxDone and the QCU additionally reports
      * TXERR.  Upstream drives it from ATH9K_TXDESC_INTREQ, which ath9k sets
-     * on the last buffer it pushes; this port reaps by polling and pushes one
-     * descriptor at a time, so every frame asks for it.  AR_IMR leaves the
-     * interrupt masked, so this costs a status write, not an interrupt.
+     * on the last buffer it pushes; this port pushes one descriptor at a
+     * time, so every frame asks for it.
      */
     Ctl11 = (FrameLength & AR_FrameLen) |
             SM(AR9485_TX_POWER, AR_XmitPower0) |

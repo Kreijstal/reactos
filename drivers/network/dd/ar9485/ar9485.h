@@ -53,6 +53,7 @@
 #include "rxdup.h"
 #include <reactos/nwifi_sae.h>
 #include "chipcmd.h"
+#include "intr.h"
 #include "ath9k/hw_info.h"
 
 /* Register offsets and bit math now live under ath9k/reg.h (slice 1) and
@@ -231,6 +232,10 @@ typedef struct _AR9485_ADAPTER
     BOOLEAN                 InterruptShared;
     BOOLEAN                 HasMessageInterrupt;
     NDIS_HANDLE             InterruptHandle;
+    /* Serialises the interrupt registers with the service routine, so it is
+     * only taken at InterruptLevel. */
+    KSPIN_LOCK              InterruptLock;
+    AR9485_INTR             Intr;
 
     /* Phase 3b: opaque struct ath_hw (ath9k/hw_min.h) holding the
      * register-table wiring and current channel.  Allocated with
@@ -265,6 +270,8 @@ typedef struct _AR9485_ADAPTER
     PVOID                   ChipThread;
     KEVENT                  ChipWake;
     KEVENT                  ChipIdleEvent;
+    /* Passes of the worker nobody woke it for */
+    ULONG                   WorkerTimeouts;
     volatile LONG           ChipCommand;
     /* OID_DOT11_DISCONNECT_REQUEST, pended until the worker has torn the
      * link down and made its disassociation indication (oid.c). */
@@ -487,6 +494,27 @@ typedef struct _AR9485_ADAPTER
 /* Default bring-up channel: 2412 MHz (2.4 GHz channel 1). */
 #define AR9485_DEFAULT_CHANNEL_MHZ  2412
 
+/* Locks shared with the interrupt service routine are taken at its IRQL; the
+ * caller may be the service routine itself. */
+FORCEINLINE KIRQL
+AR9485AcquireDeviceLock(_Inout_ PKSPIN_LOCK Lock, _In_ KIRQL DeviceIrql)
+{
+    KIRQL OldIrql = KeGetCurrentIrql();
+
+    if (OldIrql < DeviceIrql)
+        KeRaiseIrql(DeviceIrql, &OldIrql);
+    KeAcquireSpinLockAtDpcLevel(Lock);
+    return OldIrql;
+}
+
+FORCEINLINE VOID
+AR9485ReleaseDeviceLock(_Inout_ PKSPIN_LOCK Lock, _In_ KIRQL OldIrql)
+{
+    KeReleaseSpinLockFromDpcLevel(Lock);
+    if (KeGetCurrentIrql() != OldIrql)
+        KeLowerIrql(OldIrql);
+}
+
 /* Read/write the memory-mapped register file (BAR0). */
 FORCEINLINE ULONG
 AR9485_READ_REG(_In_ PAR9485_ADAPTER Adapter, _In_ ULONG Offset)
@@ -497,9 +525,9 @@ AR9485_READ_REG(_In_ PAR9485_ADAPTER Adapter, _In_ ULONG Offset)
     if (!Adapter->SerializeRegs)
         return READ_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset));
 
-    KeAcquireSpinLock(&Adapter->RegLock, &Irql);
+    Irql = AR9485AcquireDeviceLock(&Adapter->RegLock, Adapter->InterruptLevel);
     Value = READ_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset));
-    KeReleaseSpinLock(&Adapter->RegLock, Irql);
+    AR9485ReleaseDeviceLock(&Adapter->RegLock, Irql);
     return Value;
 }
 
@@ -514,9 +542,9 @@ AR9485_WRITE_REG(_In_ PAR9485_ADAPTER Adapter, _In_ ULONG Offset, _In_ ULONG Val
         return;
     }
 
-    KeAcquireSpinLock(&Adapter->RegLock, &Irql);
+    Irql = AR9485AcquireDeviceLock(&Adapter->RegLock, Adapter->InterruptLevel);
     WRITE_REGISTER_ULONG((PULONG)((PUCHAR)Adapter->IoBase + Offset), Value);
-    KeReleaseSpinLock(&Adapter->RegLock, Irql);
+    AR9485ReleaseDeviceLock(&Adapter->RegLock, Irql);
 }
 
 /* ath9k/hw_reset.c - PHY/MAC bring-up, opaque context (see hw_min.h). */
@@ -531,7 +559,7 @@ void ar9485_hw_set_txstatus_ring(void *hwctx, u32 ts_paddr_start,
                                  u32 ring_bytes);
 /* Chip facts the context learned at init (ath9k/hw_info.h). */
 bool ar9485_hw_query_info(void *hwctx, PAR9485_HW_INFO info);
-void ar9485_hw_set_serialize_lock(void *hwctx, KSPIN_LOCK *lock);
+void ar9485_hw_set_serialize_lock(void *hwctx, KSPIN_LOCK *lock, KIRQL irql);
 /* ath9k/hw_calib.c: one long noise-floor calibration pass (nfcal.h). */
 bool ar9485_hw_nfcal_periodic(void *hwctx, PAR9485_NFCAL cal);
 /* ath9k/hw_ani.c: adaptive noise immunity (ani.h). */
@@ -585,6 +613,9 @@ VOID AR9485MlmeReceiveManagement(_In_ PAR9485_ADAPTER Adapter,
                                  _In_reads_bytes_(Length) PUCHAR Frame,
                                  _In_ ULONG Length);
 VOID AR9485ProgramMacState(_In_ PAR9485_ADAPTER Adapter);
+BOOLEAN AR9485StartHardware(_In_ PAR9485_ADAPTER Adapter, _In_ USHORT ChannelMHz);
+VOID AR9485MaskInterrupts(_In_ PAR9485_ADAPTER Adapter);
+VOID AR9485UnmaskInterrupts(_In_ PAR9485_ADAPTER Adapter);
 NDIS_STATUS AR9485SetCipherKey(_In_ PAR9485_ADAPTER Adapter,
                                _In_ ULONG Index,
                                _In_ ULONG CipherAlgorithm,

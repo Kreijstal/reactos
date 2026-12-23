@@ -273,6 +273,9 @@ PrintLinkStatus(void)
          S.AniCckErrs, S.AniOfdmRaises, S.AniCckRaises, S.AniLowers,
          S.AniListenNegative, S.AniLastOfdmRate, S.AniLastCckRate,
          S.AniBeaconRssi);
+    Emit("INTR msi=%lu total=%lu rx=%lu tx=%lu sync=%lu not_ours=%lu timer_passes=%lu\n",
+         S.MessageInterrupts, S.Interrupts, S.RxInterrupts, S.TxInterrupts,
+         S.SyncInterrupts, S.InterruptsNotOurs, S.WorkerTimeouts);
     return 0;
 }
 

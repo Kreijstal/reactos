@@ -223,8 +223,7 @@ ArTune(PAR9485_ADAPTER A, ULONG Role, ULONG Freq, PUCHAR Peer)
         RtlCopyMemory(P->Peer, Peer, 6);
     }
     A->CurrentChannelMHz = 0;
-    if (!ar9485_hw_start(A->HwContext, A->IoBase, A->IoLength, A->DeviceId,
-                         A->MacVersion, (USHORT)A->MacRevision, (USHORT)Freq))
+    if (!AR9485StartHardware(A, (USHORT)Freq))
         return STATUS_DEVICE_HARDWARE_ERROR;
     A->CurrentChannelMHz = (USHORT)Freq;
     AR9485ProgramMacState(A);
@@ -331,8 +330,7 @@ ArCommand(PAR9485_ADAPTER A, struct ar_message *M)
         KeReleaseSpinLock(&A->P2pLock, Irql);
         RtlSecureZeroMemory(P, sizeof(*P));
         ExFreePoolWithTag(P, AR9485_TAG);
-        if (!ar9485_hw_start(A->HwContext, A->IoBase, A->IoLength, A->DeviceId,
-                             A->MacVersion, (USHORT)A->MacRevision, AR9485_DEFAULT_CHANNEL_MHZ))
+        if (!AR9485StartHardware(A, AR9485_DEFAULT_CHANNEL_MHZ))
             return STATUS_DEVICE_HARDWARE_ERROR;
         A->CurrentChannelMHz = AR9485_DEFAULT_CHANNEL_MHZ;
         AR9485ProgramMacState(A);
