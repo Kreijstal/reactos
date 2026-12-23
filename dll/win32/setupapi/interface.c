@@ -295,37 +295,223 @@ cleanup:
     return rc;
 }
 
+/* Makes \\?\Device#Instance#{GUID}\Reference; without a reference string, there
+ * is no backslash after the GUID */
 static LPWSTR
 CreateSymbolicLink(
-    IN LPGUID InterfaceGuid,
+    IN CONST GUID *InterfaceGuid,
     IN LPCWSTR ReferenceString,
     IN struct DeviceInfo *devInfo)
 {
-    SIZE_T ActualLength, Length;
+    static const WCHAR Prefix[] = L"\\\\?\\";
+    BOOL HasReference = ReferenceString && *ReferenceString;
     WCHAR GuidString[MAX_GUID_STRING_LEN];
-    LPWSTR SymbolicLink;
+    LPWSTR SymbolicLink, p;
+    SIZE_T Length;
 
-    Length = 4 + // "\\\\?\\"
+    Length = ARRAYSIZE(Prefix) +
              wcslen(devInfo->instanceId) +
-             1 + (MAX_GUID_STRING_LEN - 1) + 1 + // "#{GUID}\\"
-             wcslen(ReferenceString) +
-             1; // UNICODE_NULL
+             1 + (MAX_GUID_STRING_LEN - 1) + // "#{GUID}"
+             (HasReference ? 1 + wcslen(ReferenceString) : 0);
 
     SymbolicLink = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Length * sizeof(WCHAR));
     if (!SymbolicLink)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
+    }
 
-    pSetupStringFromGuid(InterfaceGuid, GuidString, ARRAYSIZE(GuidString));
+    pSetupStringFromGuid((LPGUID)InterfaceGuid, GuidString, ARRAYSIZE(GuidString));
 
-    ActualLength = swprintf(SymbolicLink,
-                            Length,
-                            L"\\\\?\\%s#%s\\%s",
-                            devInfo->instanceId,
-                            GuidString,
-                            ReferenceString);
-    ASSERT(ActualLength == Length - 1);
+    wcscpy(SymbolicLink, Prefix);
+    p = SymbolicLink + ARRAYSIZE(Prefix) - 1;
+    wcscpy(p, devInfo->instanceId);
+    for (; *p; p++)
+    {
+        if (*p == L'\\')
+            *p = L'#';
+    }
+    *p++ = L'#';
+    wcscpy(p, GuidString);
+    if (HasReference)
+    {
+        wcscat(p, L"\\");
+        wcscat(p, ReferenceString);
+    }
 
     return SymbolicLink;
+}
+
+/* The key of an interface, as a path below DeviceClasses\{GUID}: the symbolic
+ * link \\?\Device#{GUID}\Reference is in ##?#Device#{GUID}\#Reference */
+static LPWSTR
+GetInterfaceKeyPath(
+    IN struct DeviceInterface *DevItf,
+    IN LPCWSTR SubKey OPTIONAL)
+{
+    LPWSTR Path, Reference;
+
+    Path = HeapAlloc(GetProcessHeap(), 0,
+                     (wcslen(DevItf->SymbolicLink) + 4 + (SubKey ? wcslen(SubKey) : 0)) * sizeof(WCHAR));
+    if (!Path)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+
+    wcscpy(Path, DevItf->SymbolicLink);
+    for (Reference = Path; *Reference && *Reference != L'}'; Reference++)
+    {
+        if (*Reference == L'\\')
+            *Reference = L'#';
+    }
+    if (*Reference != L'}')
+    {
+        HeapFree(GetProcessHeap(), 0, Path);
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    Reference++;
+    if (*Reference == L'\\')
+        memmove(Reference + 1, Reference, (wcslen(Reference) + 1) * sizeof(WCHAR));
+    else
+        Reference[2] = UNICODE_NULL;
+    Reference[0] = L'\\';
+    Reference[1] = L'#';
+
+    if (SubKey)
+    {
+        wcscat(Path, L"\\");
+        wcscat(Path, SubKey);
+    }
+    return Path;
+}
+
+/***********************************************************************
+ *		SetupDiCreateDeviceInterfaceW (SETUPAPI.@)
+ */
+BOOL WINAPI
+SetupDiCreateDeviceInterfaceW(
+    HDEVINFO DeviceInfoSet,
+    PSP_DEVINFO_DATA DeviceInfoData,
+    const GUID *InterfaceClassGuid,
+    PCWSTR ReferenceString,
+    DWORD CreationFlags,
+    PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *deviceInfo;
+    struct DeviceInterface *DevItf = NULL;
+    WCHAR GuidString[MAX_GUID_STRING_LEN];
+    HKEY hClasses, hClass, hDevice, hKey;
+    LPWSTR Path, Reference;
+    PLIST_ENTRY Entry;
+    LONG rc;
+
+    TRACE("%p %p %s %s %08x %p\n", DeviceInfoSet, DeviceInfoData,
+          debugstr_guid(InterfaceClassGuid), debugstr_w(ReferenceString),
+          CreationFlags, DeviceInterfaceData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE ||
+        set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA) ||
+        !DeviceInfoData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!InterfaceClassGuid ||
+        (DeviceInterfaceData && DeviceInterfaceData->cbSize != sizeof(SP_DEVICE_INTERFACE_DATA)))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
+    deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+
+    Path = CreateSymbolicLink(InterfaceClassGuid, ReferenceString, deviceInfo);
+    if (!Path)
+        return FALSE;
+
+    /* It can be there already */
+    for (Entry = deviceInfo->InterfaceListHead.Flink;
+         Entry != &deviceInfo->InterfaceListHead;
+         Entry = Entry->Flink)
+    {
+        struct DeviceInterface *Other = CONTAINING_RECORD(Entry, struct DeviceInterface, ListEntry);
+
+        if (!wcsicmp(Other->SymbolicLink, Path))
+        {
+            DevItf = Other;
+            break;
+        }
+    }
+    if (!DevItf)
+    {
+        if (!CreateDeviceInterface(deviceInfo, Path, InterfaceClassGuid, &DevItf))
+        {
+            HeapFree(GetProcessHeap(), 0, Path);
+            return FALSE;
+        }
+        InsertTailList(&deviceInfo->InterfaceListHead, &DevItf->ListEntry);
+    }
+    HeapFree(GetProcessHeap(), 0, Path);
+
+    /* Register it */
+    Path = GetInterfaceKeyPath(DevItf, NULL);
+    if (!Path)
+        return FALSE;
+    Reference = wcsrchr(Path, L'}') + 1;
+    *Reference++ = UNICODE_NULL;
+
+    pSetupStringFromGuid((LPGUID)InterfaceClassGuid, GuidString, ARRAYSIZE(GuidString));
+    hClasses = SetupDiOpenClassRegKeyExW(NULL, KEY_CREATE_SUB_KEY, DIOCR_INTERFACE, NULL, NULL);
+    if (hClasses == INVALID_HANDLE_VALUE)
+    {
+        HeapFree(GetProcessHeap(), 0, Path);
+        return FALSE;
+    }
+
+    rc = RegCreateKeyExW(hClasses, GuidString, 0, NULL, 0, KEY_CREATE_SUB_KEY, NULL, &hClass, NULL);
+    RegCloseKey(hClasses);
+    if (rc == ERROR_SUCCESS)
+    {
+        rc = RegCreateKeyExW(hClass, Path, 0, NULL, 0, KEY_CREATE_SUB_KEY | KEY_SET_VALUE, NULL, &hDevice, NULL);
+        RegCloseKey(hClass);
+    }
+    if (rc == ERROR_SUCCESS)
+    {
+        rc = RegSetValueExW(hDevice, DeviceInstance, 0, REG_SZ, (const BYTE *)deviceInfo->instanceId,
+                            (wcslen(deviceInfo->instanceId) + 1) * sizeof(WCHAR));
+        if (rc == ERROR_SUCCESS)
+            rc = RegCreateKeyExW(hDevice, Reference, 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL);
+        if (rc == ERROR_SUCCESS)
+        {
+            rc = RegSetValueExW(hKey, SymbolicLink, 0, REG_SZ, (const BYTE *)DevItf->SymbolicLink,
+                                (wcslen(DevItf->SymbolicLink) + 1) * sizeof(WCHAR));
+            RegCloseKey(hKey);
+        }
+        RegCloseKey(hDevice);
+    }
+    HeapFree(GetProcessHeap(), 0, Path);
+
+    if (rc != ERROR_SUCCESS)
+    {
+        SetLastError(rc);
+        return FALSE;
+    }
+
+    if (DeviceInterfaceData)
+    {
+        DeviceInterfaceData->InterfaceClassGuid = *InterfaceClassGuid;
+        DeviceInterfaceData->Flags = DevItf->Flags;
+        DeviceInterfaceData->Reserved = (ULONG_PTR)DevItf;
+    }
+    return TRUE;
 }
 
 static BOOL
@@ -342,6 +528,7 @@ InstallOneInterface(
     LPWSTR Path;
     SP_DEVICE_INTERFACE_DATA DeviceInterfaceData;
     struct DeviceInterface *DevItf = NULL;
+    BOOL Result;
 
     if (InterfaceFlags != 0)
     {
@@ -376,7 +563,9 @@ InstallOneInterface(
         return FALSE;
     }
 
-    return SetupInstallFromInfSectionW(NULL, /* FIXME */ hInf, InterfaceSection, SPINST_REGISTRY, hKey, NULL, 0, NULL, NULL, NULL, NULL);
+    Result = SetupInstallFromInfSectionW(NULL, /* FIXME */ hInf, InterfaceSection, SPINST_REGISTRY, hKey, NULL, 0, NULL, NULL, NULL, NULL);
+    RegCloseKey(hKey);
+    return Result;
 }
 
 /***********************************************************************
@@ -538,59 +727,23 @@ SetupDiOpenDeviceInterfaceRegKey(
         SetLastError(ERROR_INVALID_USER_BUFFER);
     else
     {
-        struct DeviceInterface *DevItf;
-        LPWSTR Path, Guid, Slash;
-        DWORD Length;
-        DevItf = (struct DeviceInterface *)DeviceInterfaceData->Reserved;
+        LPWSTR Path;
+        LONG rc;
 
-        Length = wcslen(DevItf->SymbolicLink);
-
-        Path = HeapAlloc(GetProcessHeap(), 0, (Length+2) * sizeof(WCHAR));
+        Path = GetInterfaceKeyPath((struct DeviceInterface *)DeviceInterfaceData->Reserved, L"Device Parameters");
         if (!Path)
-        {
-            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
             return INVALID_HANDLE_VALUE;
-        }
 
-        wcscpy(Path, DevItf->SymbolicLink);
-
-        Guid = wcsrchr(Path, '}');
-        Slash = wcsrchr(Path, '\\');
-        if (!Guid || !Slash)
-        {
-            HeapFree(GetProcessHeap(), 0, Path);
-            SetLastError(ERROR_INVALID_PARAMETER);
-            return INVALID_HANDLE_VALUE;
-        }
-
-        if ((ULONG_PTR)Slash > (ULONG_PTR)Guid)
-        {
-            /* Create an extra slash */
-            memmove(Slash+1, Slash, (wcslen(Slash) + 1) * sizeof(WCHAR));
-            Slash[1] = L'#';
-        }
-
-        Guid = Path;
-        while((ULONG_PTR)Guid < (ULONG_PTR)Slash)
-        {
-            if (*Guid == L'\\')
-                *Guid = L'#';
-
-            Guid++;
-        }
-
-        hKey = SetupDiOpenClassRegKeyExW(&DeviceInterfaceData->InterfaceClassGuid, samDesired, DIOCR_INTERFACE, NULL, NULL);
+        hKey = SetupDiOpenClassRegKeyExW(&DeviceInterfaceData->InterfaceClassGuid, KEY_ENUMERATE_SUB_KEYS, DIOCR_INTERFACE, NULL, NULL);
         if (hKey != INVALID_HANDLE_VALUE)
         {
-            if (RegOpenKeyExW(hKey, Path, 0, samDesired, &hDevKey) == ERROR_SUCCESS)
+            rc = RegOpenKeyExW(hKey, Path, 0, samDesired, &hDevKey);
+            RegCloseKey(hKey);
+            hKey = hDevKey;
+            if (rc != ERROR_SUCCESS)
             {
-                RegCloseKey(hKey);
-                hKey = hDevKey;
-            }
-            else
-            {
-                RegCloseKey(hKey);
                 hKey = INVALID_HANDLE_VALUE;
+                SetLastError(rc);
             }
         }
 
@@ -612,4 +765,71 @@ SetupDiDeleteDeviceInterfaceData(
     FIXME("SetupDiDeleteDeviceInterfaceData(%p %p) stub\n",
           DeviceInfoSet, DeviceInterfaceData);
     return TRUE;
+}
+
+/***********************************************************************
+ *		SetupDiGetDeviceInterfaceAlias (SETUPAPI.@)
+ *
+ * Finds the interface of another class that the same device has with the same
+ * reference string.
+ */
+BOOL
+WINAPI
+SetupDiGetDeviceInterfaceAlias(
+    HDEVINFO DeviceInfoSet,
+    PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData,
+    CONST GUID *AliasInterfaceClassGuid,
+    PSP_DEVICE_INTERFACE_DATA AliasDeviceInterfaceData)
+{
+    struct DeviceInfoSet *list = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInterface *DevItf;
+    WCHAR GuidString[MAX_GUID_STRING_LEN];
+    LPWSTR Path, Guid;
+    BOOL ret;
+
+    TRACE("%p %p %s %p\n", DeviceInfoSet, DeviceInterfaceData,
+          debugstr_guid(AliasInterfaceClassGuid), AliasDeviceInterfaceData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE ||
+        list->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInterfaceData ||
+        DeviceInterfaceData->cbSize != sizeof(SP_DEVICE_INTERFACE_DATA) ||
+        !DeviceInterfaceData->Reserved ||
+        !AliasInterfaceClassGuid ||
+        !AliasDeviceInterfaceData ||
+        AliasDeviceInterfaceData->cbSize != sizeof(SP_DEVICE_INTERFACE_DATA))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    DevItf = (struct DeviceInterface *)DeviceInterfaceData->Reserved;
+
+    Path = HeapAlloc(GetProcessHeap(), 0, (wcslen(DevItf->SymbolicLink) + 1) * sizeof(WCHAR));
+    if (!Path)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    wcscpy(Path, DevItf->SymbolicLink);
+
+    Guid = wcschr(Path, L'}');
+    if (!Guid || Guid - Path < MAX_GUID_STRING_LEN - 2)
+    {
+        HeapFree(GetProcessHeap(), 0, Path);
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    Guid -= MAX_GUID_STRING_LEN - 2;
+
+    pSetupStringFromGuid((LPGUID)AliasInterfaceClassGuid, GuidString, ARRAYSIZE(GuidString));
+    memcpy(Guid, GuidString, (MAX_GUID_STRING_LEN - 1) * sizeof(WCHAR));
+
+    ret = SetupDiOpenDeviceInterfaceW(DeviceInfoSet, Path, 0, AliasDeviceInterfaceData);
+    HeapFree(GetProcessHeap(), 0, Path);
+    return ret;
 }

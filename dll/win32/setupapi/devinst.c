@@ -2800,51 +2800,6 @@ BOOL WINAPI SetupDiCreateDeviceInterfaceA(
 }
 
 /***********************************************************************
- *		SetupDiCreateDeviceInterfaceW (SETUPAPI.@)
- */
-BOOL WINAPI SetupDiCreateDeviceInterfaceW(
-        HDEVINFO DeviceInfoSet,
-        PSP_DEVINFO_DATA DeviceInfoData,
-        const GUID *InterfaceClassGuid,
-        PCWSTR ReferenceString,
-        DWORD CreationFlags,
-        PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
-{
-    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
-    TRACE("%s(%p %p %s %s %08x %p)\n", __FUNCTION__, DeviceInfoSet, DeviceInfoData,
-            debugstr_guid(InterfaceClassGuid), debugstr_w(ReferenceString),
-            CreationFlags, DeviceInterfaceData);
-
-    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE)
-    {
-        SetLastError(ERROR_INVALID_HANDLE);
-        return FALSE;
-    }
-    if (set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
-    {
-        SetLastError(ERROR_INVALID_HANDLE);
-        return FALSE;
-    }
-    if (!DeviceInfoData || DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA)
-            || !DeviceInfoData->Reserved)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
-        return FALSE;
-    }
-    if (!InterfaceClassGuid)
-    {
-        SetLastError(ERROR_INVALID_USER_BUFFER);
-        return FALSE;
-    }
-
-    FIXME("%p %p %s %s %08x %p\n", DeviceInfoSet, DeviceInfoData,
-            debugstr_guid(InterfaceClassGuid), debugstr_w(ReferenceString),
-            CreationFlags, DeviceInterfaceData);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
-}
-
-/***********************************************************************
  *		SetupDiCreateDeviceInterfaceRegKeyA (SETUPAPI.@)
  */
 HKEY WINAPI SetupDiCreateDeviceInterfaceRegKeyA(
@@ -2971,7 +2926,9 @@ HKEY WINAPI SetupDiCreateDeviceInterfaceRegKeyW(
         Index++;
     }
 
-    /* Create reference string */
+    /* Create reference string. It is only a '#' if there is none */
+    if (!SymbolicLink[Index])
+        Index--;
     RefLength = Length - Index * sizeof(WCHAR);
     ReferenceString = HeapAlloc(GetProcessHeap(), 0, RefLength);
     if (!ReferenceString)
@@ -2981,7 +2938,7 @@ HKEY WINAPI SetupDiCreateDeviceInterfaceRegKeyW(
         return INVALID_HANDLE_VALUE;
     }
 
-    wcscpy(ReferenceString, &SymbolicLink[Index + 1]);
+    wcscpy(ReferenceString, SymbolicLink[Index + 1] ? &SymbolicLink[Index + 1] : L"#");
 
     /* Null-terminate symbolic link at the beginning of the reference part,
      * as we don't need a ref part in key name. */
@@ -4175,6 +4132,7 @@ BOOL WINAPI SetupDiOpenDeviceInterfaceW(
 
             if (!wcsicmp(deviceInterface->SymbolicLink, DevicePath))
             {
+                RegCloseKey(hKey);
                 if (DeviceInterfaceData)
                 {
                     DeviceInterfaceData->Reserved = (ULONG_PTR)deviceInterface;
@@ -4185,7 +4143,10 @@ BOOL WINAPI SetupDiOpenDeviceInterfaceW(
                 return TRUE;
             }
 
+            InterfaceListEntry = InterfaceListEntry->Flink;
         }
+
+        ItemList = ItemList->Flink;
     }
 
 
@@ -4228,12 +4189,26 @@ BOOL WINAPI SetupDiOpenDeviceInterfaceW(
 
             if (dwError != ERROR_SUCCESS)
             {
+                /* not the key of an interface */
                 RegCloseKey(hSymKey);
-                break;
+                dwSubIndex++;
+                continue;
             }
 
             if (!wcsicmp(SymBuffer, DevicePath))
             {
+                HKEY hControlKey;
+                DWORD dwLinked = 0;
+
+                /* it is active while the driver has it enabled */
+                if (RegOpenKeyExW(hSymKey, L"Control", 0, KEY_QUERY_VALUE, &hControlKey) == ERROR_SUCCESS)
+                {
+                    dwKeyName = sizeof(dwLinked);
+                    if (RegQueryValueExW(hControlKey, L"Linked", NULL, NULL, (LPBYTE)&dwLinked, &dwKeyName) != ERROR_SUCCESS)
+                        dwLinked = 0;
+                    RegCloseKey(hControlKey);
+                }
+
                 Ret = CreateDeviceInfo(list, InstancePath, &ClassId, &deviceInfo);
                 RegCloseKey(hSymKey);
                 RegCloseKey(hDevKey);
@@ -4247,7 +4222,7 @@ BOOL WINAPI SetupDiOpenDeviceInterfaceW(
 
                         CopyMemory(&deviceInterface->InterfaceClassGuid, &ClassId, sizeof(GUID));
                         deviceInterface->DeviceInfo = deviceInfo;
-                        deviceInterface->Flags = SPINT_ACTIVE; //FIXME
+                        deviceInterface->Flags = dwLinked ? SPINT_ACTIVE : 0;
 
                         wcscpy(deviceInterface->SymbolicLink, SymBuffer);
 
@@ -4284,6 +4259,7 @@ BOOL WINAPI SetupDiOpenDeviceInterfaceW(
     } while(TRUE);
 
     RegCloseKey(hKey);
+    SetLastError(ERROR_NO_SUCH_DEVICE_INTERFACE);
     return FALSE;
 }
 
