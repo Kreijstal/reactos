@@ -1,0 +1,116 @@
+; NETUSBNET.INF
+;
+; Installation file for USB Ethernet adapters served by usbnet.sys, an
+; NDIS 6.20 miniport:
+;
+;   - ASIX AX88179 / AX88178A and the adapters built on them (the IDs of
+;     Linux ax88179_178a);
+;   - Realtek RTL8153, RTL8153B, RTL8153C and the adapters built on them
+;     (the RTL8153-family IDs of Linux r8152), driven in their vendor
+;     configuration as Linux does;
+;   - any CDC-ECM or CDC-NCM class device, by its communication interface
+;     class, and the Linux Ethernet gadget (g_ether, also what QEMU's
+;     usb-net emulates), whose first configuration is RNDIS: usbnet picks
+;     its CDC-ECM configuration, as Linux's cdc_ether does.
+
+[Version]
+Signature  = "$Windows NT$"
+;Signature  = "$ReactOS$"
+LayoutFile = layout.inf
+Class      = Net
+ClassGUID  = {4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider   = %ReactOS%
+DriverVer  = 12/23/2026,1.0.0.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%AsixMfg%    = AsixMfg
+%RealtekMfg% = RealtekMfg
+%GenericMfg% = GenericMfg
+
+[AsixMfg]
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_0B95&PID_1790
+%AX88178A.DeviceDesc% = USBNET_Inst.ndi,USB\VID_0B95&PID_178A
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_04B4&PID_3610
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_2001&PID_4A00
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_0DF6&PID_0072
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_04E8&PID_A100
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_17EF&PID_304B
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_050D&PID_0128
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_0930&PID_0A13
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_0711&PID_0179
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_07C9&PID_000E
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_07C9&PID_000F
+%AX88179.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_07C9&PID_0010
+
+[RealtekMfg]
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_0BDA&PID_8050
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_0BDA&PID_8053
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_0BDA&PID_8153
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_045E&PID_07AB
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_045E&PID_07C6
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_045E&PID_0927
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_045E&PID_0C5E
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_04E8&PID_A101
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_304F
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_3054
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_3062
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_3069
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_3082
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_3098
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_7205
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_720C
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_7214
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_721E
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_17EF&PID_A387
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_13B1&PID_0041
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_0955&PID_09FF
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_2357&PID_0601
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_2001&PID_B301
+%RTL8153.DeviceDesc% = USBNET_Inst.ndi,USB\VID_0B05&PID_1976
+
+[GenericMfg]
+%GEther.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_0525&PID_A4A1
+%GEther.DeviceDesc%  = USBNET_Inst.ndi,USB\VID_0525&PID_A4A2
+%CdcEcm.DeviceDesc%  = USBNET_Inst.ndi,USB\Class_02&SubClass_06&Prot_00
+%CdcNcm.DeviceDesc%  = USBNET_Inst.ndi,USB\Class_02&SubClass_0D&Prot_00
+
+[USBNET_Inst.ndi.NT]
+Characteristics = 0x84 ; NCF_PHYSICAL | NCF_HAS_UI
+BusType         = 15   ; PNPBus
+AddReg          = USBNET_AddReg.NT
+CopyFiles       = USBNET_CopyFiles.NT
+
+[USBNET_CopyFiles.NT]
+usbnet.sys
+
+[USBNET_AddReg.NT]
+HKR, Ndi,            Service,    0, "usbnet"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[USBNET_Inst.ndi.NT.Services]
+AddService = usbnet, 0x00000002, USBNET_Service_Inst
+
+[USBNET_Service_Inst]
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+ServiceBinary  = %12%\usbnet.sys
+LoadOrderGroup = NDIS
+
+;----------------------------------- STRINGS -----------------------------
+
+[Strings]
+ReactOS             = "ReactOS Project"
+AsixMfg             = "ASIX"
+RealtekMfg          = "Realtek"
+GenericMfg          = "Standard USB Ethernet"
+AX88179.DeviceDesc  = "ASIX AX88179 USB 3.0 to Gigabit Ethernet Adapter"
+AX88178A.DeviceDesc = "ASIX AX88178A USB 2.0 to Gigabit Ethernet Adapter"
+RTL8153.DeviceDesc  = "Realtek USB GbE Family Controller (RTL8153)"
+GEther.DeviceDesc   = "Linux USB Ethernet Gadget (CDC-ECM)"
+CdcEcm.DeviceDesc   = "USB CDC Ethernet (ECM) Adapter"
+CdcNcm.DeviceDesc   = "USB CDC Network Control Model (NCM) Adapter"
