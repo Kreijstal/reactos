@@ -35,6 +35,7 @@
 #define L2CAP_CONFIG_UNACCEPTABLE       0x0001
 #define L2CAP_SIGNAL_TIMEOUT_MS         30000
 #define L2CAP_MAX_CHANNELS_PER_LINK     16
+#define L2CAP_SDP_TURN_TIMEOUT_MS       16000
 #define ACL_PB_CONTINUING               0x01
 #define ACL_PB_START                    0x02
 #define ACL_PB_START_NON_FLUSHABLE      0x00
@@ -344,6 +345,41 @@ BthL2capStartConnect(
     BthPut16(Request, Channel->Psm);
     BthPut16(Request + 2, Channel->LocalCid);
     BthL2capSignal(Dev, Channel->Remote, L2CAP_CONNECTION_REQUEST, Channel->Identifier, Request, sizeof(Request));
+}
+
+/*
+ * Connects a channel whose link is ready. Many devices serve only one SDP
+ * client connection at a time, and send the replies to all requests over the
+ * newest one. So an SDP channel waits until the one before it is closed.
+ * BthL2capTick connects it then, or when it has waited for too long, because
+ * an application may keep its connection.
+ */
+static
+VOID
+BthL2capStartInTurn(
+    _In_ PBTHMINI_DEVICE Dev,
+    _In_ PBTHMINI_CHANNEL Channel)
+{
+    PLIST_ENTRY Entry;
+
+    if (Channel->Psm == L2CAP_PSM_SDP)
+    {
+        if (!Channel->Turn)
+            Channel->Turn = BthNowMs() + L2CAP_SDP_TURN_TIMEOUT_MS;
+        for (Entry = Dev->Channels.Flink; Entry != &Dev->Channels; Entry = Entry->Flink)
+        {
+            PBTHMINI_CHANNEL Other = CONTAINING_RECORD(Entry, BTHMINI_CHANNEL, Link);
+
+            if (Other != Channel && Other->Remote == Channel->Remote && Other->Outgoing &&
+                Other->Psm == L2CAP_PSM_SDP && Other->State != BthChannelWaitLink && BthNowMs() < Channel->Turn)
+            {
+                Channel->Deadline = Channel->Turn + L2CAP_SIGNAL_TIMEOUT_MS;
+                return;
+            }
+        }
+        Channel->Turn = 0;
+    }
+    BthL2capStartConnect(Dev, Channel);
 }
 
 static
@@ -913,7 +949,7 @@ BthL2capConnect(
 
     Status = BthConnEnsureLink(Dev, Remote, Psm != L2CAP_PSM_SDP);
     if (Status == STATUS_SUCCESS)
-        BthL2capStartConnect(Dev, Channel);
+        BthL2capStartInTurn(Dev, Channel);
     else if (Status != STATUS_PENDING)
     {
         RemoveEntryList(&Channel->Link);
@@ -999,7 +1035,7 @@ BthL2capLinkChanged(
         }
         LinkStatus = BthConnEnsureLink(Dev, Remote, Channel->Psm != L2CAP_PSM_SDP);
         if (LinkStatus == STATUS_SUCCESS)
-            BthL2capStartConnect(Dev, Channel);
+            BthL2capStartInTurn(Dev, Channel);
         else if (LinkStatus != STATUS_PENDING)
             BthL2capClose(Dev, Channel, LinkStatus);
     }
@@ -1039,6 +1075,8 @@ BthL2capTick(
         PBTHMINI_CHANNEL Channel = CONTAINING_RECORD(Entry, BTHMINI_CHANNEL, Link);
 
         Entry = Entry->Flink;
+        if (Channel->State == BthChannelWaitLink && Channel->Turn)
+            BthL2capStartInTurn(Dev, Channel);
         if ((Channel->State != BthChannelOpen || Channel->Deadline) && Now >= Channel->Deadline)
         {
             DPRINT1("BTHMINI: L2CAP PSM 0x%04x timed out in state %u\n", Channel->Psm, Channel->State);
