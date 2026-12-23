@@ -8,6 +8,7 @@
  */
 
 #include <wdm.h>
+#include <chew.h>
 
 #define FOURCC(w,x,y,z) (((w) << 24) | ((x) << 16) | ((y) << 8) | (z))
 #define CHEW_TAG FOURCC('C','H','E','W')
@@ -86,4 +87,69 @@ BOOLEAN ChewCreate(VOID (*Worker)(PVOID), PVOID WorkerContext)
     {
         return FALSE;
     }
+}
+
+VOID ChewQueueInit(PCHEW_QUEUE Queue, VOID (*Worker)(PLIST_ENTRY Entry))
+{
+    KeInitializeSpinLock(&Queue->Lock);
+    InitializeListHead(&Queue->Entries);
+    KeInitializeEvent(&Queue->Idle, NotificationEvent, TRUE);
+    Queue->Worker = Worker;
+    Queue->Active = FALSE;
+    Queue->Stopped = FALSE;
+}
+
+static VOID ChewQueueWorker(PVOID Context)
+{
+    PCHEW_QUEUE Queue = Context;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+    while (!IsListEmpty(&Queue->Entries))
+    {
+        Entry = RemoveHeadList(&Queue->Entries);
+        KeReleaseSpinLock(&Queue->Lock, OldIrql);
+
+        Queue->Worker(Entry);
+
+        KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+    }
+    Queue->Active = FALSE;
+    KeSetEvent(&Queue->Idle, IO_NO_INCREMENT, FALSE);
+    KeReleaseSpinLock(&Queue->Lock, OldIrql);
+}
+
+BOOLEAN ChewQueueInsert(PCHEW_QUEUE Queue, PLIST_ENTRY Entry)
+{
+    BOOLEAN Queued;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+    Queued = !Queue->Stopped && (Queue->Active || ChewCreate(ChewQueueWorker, Queue));
+    if (Queued)
+    {
+        /* A new worker waits for the lock, and finds the entry then */
+        InsertTailList(&Queue->Entries, Entry);
+        Queue->Active = TRUE;
+        KeClearEvent(&Queue->Idle);
+    }
+    KeReleaseSpinLock(&Queue->Lock, OldIrql);
+
+    return Queued;
+}
+
+VOID ChewQueueStop(PCHEW_QUEUE Queue)
+{
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+    Queue->Stopped = TRUE;
+    KeReleaseSpinLock(&Queue->Lock, OldIrql);
+
+    KeWaitForSingleObject(&Queue->Idle, Executive, KernelMode, FALSE, NULL);
+
+    /* The worker sets the event with the lock held: let it release the lock */
+    KeAcquireSpinLock(&Queue->Lock, &OldIrql);
+    KeReleaseSpinLock(&Queue->Lock, OldIrql);
 }

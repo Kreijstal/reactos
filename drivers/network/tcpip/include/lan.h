@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <chew.h>
+
 /* Media we support */
 #define MEDIA_ETH 0
 #define MEDIA_IP  1 /* Raw IP packets, no link header (VPN adapters) */
@@ -60,6 +62,7 @@ typedef struct LAN_ADAPTER {
     UINT MacOptions;                        /* MAC options for NIC driver/adapter */
     UINT Speed;                             /* Link speed */
     UINT PacketFilter;                      /* Packet filter for this adapter */
+    CHEW_QUEUE ReceiveQueue;                /* Received packets, oldest first */
 } LAN_ADAPTER, *PLAN_ADAPTER;
 
 /* LAN adapter state constants */

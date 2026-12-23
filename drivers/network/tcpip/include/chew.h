@@ -26,4 +26,31 @@ VOID ChewShutdown(VOID);
  */
 BOOLEAN ChewCreate(VOID (*Worker)(PVOID), PVOID WorkerContext);
 
+/**
+ * A queue whose entries are processed one after the other, in the order they were
+ * queued in. Work items of ChewCreate run on several processors in any order.
+ */
+typedef struct _CHEW_QUEUE
+{
+    KSPIN_LOCK Lock;
+    LIST_ENTRY Entries;
+    VOID (*Worker)(PLIST_ENTRY Entry);
+    BOOLEAN Active;     /* A work item takes the entries off the queue */
+    BOOLEAN Stopped;
+    KEVENT Idle;        /* Set while not Active */
+} CHEW_QUEUE, *PCHEW_QUEUE;
+
+VOID ChewQueueInit(PCHEW_QUEUE Queue, VOID (*Worker)(PLIST_ENTRY Entry));
+
+/**
+ * Queues an entry. Returns FALSE if there is no memory or the queue is stopped, and
+ * the entry stays the caller's then.
+ */
+BOOLEAN ChewQueueInsert(PCHEW_QUEUE Queue, PLIST_ENTRY Entry);
+
+/**
+ * Accepts no more entries, and waits until all others are processed.
+ */
+VOID ChewQueueStop(PCHEW_QUEUE Queue);
+
 #endif/*_REACTOS_CHEW_H*/
