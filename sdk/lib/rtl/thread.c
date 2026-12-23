@@ -217,13 +217,43 @@ RtlFreeUserStack(IN PVOID AllocationBase)
 /* FUNCTIONS ***************************************************************/
 
 #if !defined(_M_ARM64)
+static
+LONG
+RtlpUserThreadExceptionFilter(IN PEXCEPTION_POINTERS ExceptionInfo)
+{
+    PRTLP_UNHANDLED_EXCEPTION_FILTER Filter;
+
+    /* A native process has no kernel32 to set a filter. The variable is not an
+     * encoded pointer then, and must not be decoded. */
+    if (!RtlpUnhandledExceptionFilter)
+        return EXCEPTION_EXECUTE_HANDLER;
+
+    /* kernel32 sets its UnhandledExceptionFilter here */
+    Filter = RtlDecodePointer(RtlpUnhandledExceptionFilter);
+    if (Filter)
+        return Filter(ExceptionInfo);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 DECLSPEC_NORETURN
 VOID
 NTAPI
 RtlUserThreadStart(IN PTHREAD_START_ROUTINE StartAddress,
                    IN PVOID Parameter)
 {
-    RtlExitUserThread(StartAddress(Parameter));
+    _SEH2_TRY
+    {
+        RtlExitUserThread(StartAddress(Parameter));
+    }
+    _SEH2_EXCEPT(RtlpUserThreadExceptionFilter(_SEH2_GetExceptionInformation()))
+    {
+        /* Nobody handled the exception: it ends the process */
+        ZwTerminateProcess(NtCurrentProcess(), _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    for (;;)
+        ;
 }
 #endif
 
@@ -325,6 +355,40 @@ RtlCreateUserThread(IN HANDLE ProcessHandle,
            initial process, created through RtlCreateUserProcess at NT 5.2)
            starts the thread at its entry point directly, as NT 5.2 does and
            as NtCreateUserProcess starts the first thread of a process. */
+        RtlInitializeContext(ProcessHandle,
+                             &Context,
+                             Parameter,
+                             StartAddress,
+                             InitialTeb.StackBase);
+    }
+#elif defined(_M_IX86)
+    if (RtlpGetMode() == UserMode)
+    {
+        /* The same with the arguments on the stack: the parameter is there
+           already, the start address goes below it and above the return address */
+        RtlInitializeContext(ProcessHandle,
+                             &Context,
+                             Parameter,
+                             (PTHREAD_START_ROUTINE)RtlUserThreadStart,
+                             InitialTeb.StackBase);
+        Status = ZwWriteVirtualMemory(ProcessHandle,
+                                      (PVOID)Context.Esp,
+                                      &StartAddress,
+                                      sizeof(StartAddress),
+                                      NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            RtlpFreeUserStack(ProcessHandle, &InitialTeb);
+            return Status;
+        }
+        Context.Esp -= sizeof(PVOID);
+
+        /* The kernel takes the Win32 start address from here */
+        Context.Eax = (ULONG)StartAddress;
+        Context.Ebx = (ULONG)Parameter;
+    }
+    else
+    {
         RtlInitializeContext(ProcessHandle,
                              &Context,
                              Parameter,

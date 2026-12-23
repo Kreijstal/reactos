@@ -110,6 +110,8 @@ KPROCESSOR_MODE
 NTAPI
 RtlpGetMode(VOID);
 
+extern PRTLP_UNHANDLED_EXCEPTION_FILTER RtlpUnhandledExceptionFilter;
+
 BOOLEAN
 NTAPI
 RtlpCaptureStackLimits(
