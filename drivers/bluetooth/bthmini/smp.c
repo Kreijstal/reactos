@@ -642,7 +642,7 @@ BthSmpSendPairingRequest(
     PBTHMINI_SMP Smp = Remote->Smp;
 
     Smp->Preq[0] = SMP_PAIRING_REQUEST;
-    Smp->Preq[1] = SMP_IO_DISPLAY_YES_NO;
+    Smp->Preq[1] = SMP_IO_KEYBOARD_DISPLAY;
     Smp->Preq[2] = 0x00;
     Smp->Preq[3] = SMP_AUTH_BONDING | SMP_AUTH_MITM | SMP_AUTH_SC;
     Smp->Preq[4] = SMP_MAX_KEY_SIZE;
@@ -659,6 +659,7 @@ BthSmpContinue(
     _In_ PBTHMINI_DEVICE Dev,
     _In_ PBTHMINI_REMOTE Remote);
 
+/* Core specification, volume 3, part H, table 2.8 for an initiator with a keyboard and a display */
 static
 UCHAR
 BthSmpSelectMethod(
@@ -671,7 +672,7 @@ BthSmpSelectMethod(
         case SMP_IO_DISPLAY_ONLY:
             return SMP_METHOD_PASSKEY_INPUT;
         case SMP_IO_DISPLAY_YES_NO:
-            return Smp->SecureConnections ? SMP_METHOD_NUMERIC_COMPARISON : SMP_METHOD_JUST_WORKS;
+            return Smp->SecureConnections ? SMP_METHOD_NUMERIC_COMPARISON : SMP_METHOD_PASSKEY_INPUT;
         case SMP_IO_KEYBOARD_ONLY:
             return SMP_METHOD_PASSKEY_DISPLAY;
         case SMP_IO_KEYBOARD_DISPLAY:
