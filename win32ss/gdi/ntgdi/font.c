@@ -816,7 +816,18 @@ NtGdiGetGlyphOutline(
   PDC dc;
   PVOID pvBuf = NULL;
   GLYPHMETRICS gm;
+  MAT2 mat2;
   NTSTATUS Status = STATUS_SUCCESS;
+
+  if (pmat2)
+  {
+     Status = MmCopyFromCaller(&mat2, pmat2, sizeof(mat2));
+     if (!NT_SUCCESS(Status))
+     {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return GDI_ERROR;
+     }
+  }
 
   dc = DC_LockDc(hdc);
   if (!dc)
@@ -841,7 +852,7 @@ NtGdiGetGlyphOutline(
                              &gm,
                            cjBuf,
                            pvBuf,
-                           pmat2,
+                           pmat2 ? &mat2 : NULL,
                  bIgnoreRotation);
 
   /* On failure there is nothing to return, and gm is not initialized */
