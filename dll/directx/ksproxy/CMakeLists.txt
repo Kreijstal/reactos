@@ -22,6 +22,7 @@ list(APPEND SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/ksproxy.def)
 
 add_library(ksproxy MODULE ${SOURCE} ksproxy.rc)
+set_target_cpp_properties(ksproxy WITH_EXCEPTIONS)
 set_module_type(ksproxy win32dll)
 set_target_properties(ksproxy PROPERTIES SUFFIX ".ax")
 target_link_libraries(ksproxy strmiids cppstl)
