@@ -23,6 +23,12 @@
 
 BOOL MMixerLibraryInitialized = FALSE;
 
+/*
+ * Protects the notification lists of the mixers. The entrypoint mutexes do not:
+ * there is one per device type, and a wave volume change notifies mixers too.
+ */
+static CRITICAL_SECTION NotificationLock = { NULL, -1, 0, 0, 0, 0 };
+
 
 
 PVOID Alloc(ULONG NumBytes);
@@ -431,7 +437,13 @@ WdmAudSetControlDetails(
     IN LPMIXERCONTROLDETAILS MixDetails,
     IN ULONG Flags)
 {
-    if (MMixerSetControlDetails(&MixerContext, hMixer, MixerId, Flags, MixDetails) == MM_STATUS_SUCCESS)
+    MIXER_STATUS Status;
+
+    EnterCriticalSection(&NotificationLock);
+    Status = MMixerSetControlDetails(&MixerContext, hMixer, MixerId, Flags, MixDetails);
+    LeaveCriticalSection(&NotificationLock);
+
+    if (Status == MM_STATUS_SUCCESS)
         return MMSYSERR_NOERROR;
 
     return MMSYSERR_ERROR;
@@ -690,6 +702,25 @@ WdmAudOpenSoundDeviceByMMixer(
         return MMSYSERR_ERROR;
 }
 
+VOID
+CALLBACK
+MixerEventCallback(
+    IN PVOID MixerEventContext,
+    IN HANDLE hMixer,
+    IN ULONG NotificationType,
+    IN ULONG Value)
+{
+    PSOUND_DEVICE_INSTANCE Instance = (PSOUND_DEVICE_INSTANCE)MixerEventContext;
+
+    DriverCallback(Instance->WinMM.ClientCallback,
+                   HIWORD(Instance->WinMM.Flags),
+                   Instance->WinMM.Handle,
+                   NotificationType,
+                   Instance->WinMM.ClientCallbackInstanceData,
+                   (DWORD_PTR)Value,
+                   0);
+}
+
 MMRESULT
 WdmAudCloseSoundDeviceByMMixer(
     IN  struct _SOUND_DEVICE_INSTANCE* SoundDeviceInstance,
@@ -697,6 +728,8 @@ WdmAudCloseSoundDeviceByMMixer(
 {
     MMDEVICE_TYPE DeviceType;
     PSOUND_DEVICE SoundDevice;
+    PVOID Identifier;
+    MIXER_STATUS Status;
     MMRESULT Result;
 
     Result = GetSoundDeviceFromInstance(SoundDeviceInstance, &SoundDevice);
@@ -711,7 +744,18 @@ WdmAudCloseSoundDeviceByMMixer(
 
     if (DeviceType == MIXER_DEVICE_TYPE)
     {
-        /* no op */
+        Result = GetSoundDeviceIdentifier(SoundDevice, &Identifier);
+        if ( ! MMSUCCESS(Result) )
+            return TranslateInternalMmResult(Result);
+
+        /* No more notifications for this instance, it is freed after this */
+        EnterCriticalSection(&NotificationLock);
+        Status = MMixerClose(&MixerContext, PtrToUlong(Identifier), SoundDeviceInstance, MixerEventCallback);
+        LeaveCriticalSection(&NotificationLock);
+
+        if (Status != MM_STATUS_SUCCESS)
+            return MMSYSERR_ERROR;
+
         return MMSYSERR_NOERROR;
     }
     else if (DeviceType == WAVE_IN_DEVICE_TYPE || DeviceType == WAVE_OUT_DEVICE_TYPE)
@@ -804,25 +848,6 @@ WdmAudGetDeviceInterfaceStringByMMixer(
     return MMSYSERR_NOTSUPPORTED;
 }
 
-VOID
-CALLBACK
-MixerEventCallback(
-    IN PVOID MixerEventContext,
-    IN HANDLE hMixer,
-    IN ULONG NotificationType,
-    IN ULONG Value)
-{
-    PSOUND_DEVICE_INSTANCE Instance = (PSOUND_DEVICE_INSTANCE)MixerEventContext;
-
-    DriverCallback(Instance->WinMM.ClientCallback,
-                   HIWORD(Instance->WinMM.Flags),
-                   Instance->WinMM.Handle,
-                   NotificationType,
-                   Instance->WinMM.ClientCallbackInstanceData,
-                   (DWORD_PTR)Value,
-                   0);
-}
-
 MMRESULT
 WdmAudSetMixerDeviceFormatByMMixer(
     IN  PSOUND_DEVICE_INSTANCE Instance,
@@ -830,7 +855,13 @@ WdmAudSetMixerDeviceFormatByMMixer(
     IN  PWAVEFORMATEX WaveFormat,
     IN  DWORD WaveFormatSize)
 {
-    if (MMixerOpen(&MixerContext, DeviceId, (PVOID)Instance, MixerEventCallback, &Instance->Handle) == MM_STATUS_SUCCESS)
+    MIXER_STATUS Status;
+
+    EnterCriticalSection(&NotificationLock);
+    Status = MMixerOpen(&MixerContext, DeviceId, (PVOID)Instance, MixerEventCallback, &Instance->Handle);
+    LeaveCriticalSection(&NotificationLock);
+
+    if (Status == MM_STATUS_SUCCESS)
         return MMSYSERR_NOERROR;
 
     return MMSYSERR_BADDEVICEID;
