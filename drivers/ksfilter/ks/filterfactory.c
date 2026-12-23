@@ -23,6 +23,7 @@ typedef struct
 
     LIST_ENTRY SymbolicLinkList;
     KMUTEX ControlMutex;
+    PKSFILTER_DESCRIPTOR DescriptorCopy; /* FilterFactory.FilterDescriptor, until it is edited */
 
 }IKsFilterFactoryImpl;
 
@@ -32,7 +33,8 @@ IKsFilterFactory_ItemFreeCb(
     IN PKSOBJECT_CREATE_ITEM  CreateItem)
 {
     /* callback when create item is freed in the device header */
-    IKsFilterFactory * iface = (IKsFilterFactory*)CONTAINING_RECORD(CreateItem->Context, IKsFilterFactoryImpl, FilterFactory);
+    IKsFilterFactoryImpl * This = (IKsFilterFactoryImpl*)CONTAINING_RECORD(CreateItem->Context, IKsFilterFactoryImpl, FilterFactory);
+    IKsFilterFactory * iface = (IKsFilterFactory*)&This->Header.OuterUnknown;
 
     iface->lpVtbl->Release(iface);
 }
@@ -141,6 +143,12 @@ IKsFilterFactory_fnRelease(
             KspFreeDeviceInterfaces(&This->SymbolicLinkList);
         }
 
+        if (This->FilterFactory.Bag)
+            KsFreeObjectBag(This->FilterFactory.Bag);
+
+        if (This->DescriptorCopy)
+            FreeItem(This->DescriptorCopy);
+
         FreeItem(This);
         return 0;
     }
@@ -242,10 +250,12 @@ IKsFilterFactory_fnInitialize(
     This->Header.Type = KsObjectTypeFilterFactory;
     This->Header.Parent.KsDevice = &DeviceExtension->DeviceHeader->KsDevice;
     This->DeviceHeader = DeviceExtension->DeviceHeader;
+    InitializeListHead(&This->SymbolicLinkList);
 
     /* copy descriptor */
-    This->FilterFactory.FilterDescriptor = AllocateItem(NonPagedPool, sizeof(KSFILTER_DESCRIPTOR));
-    if (!This->FilterFactory.FilterDescriptor)
+    This->DescriptorCopy = AllocateItem(NonPagedPool, sizeof(KSFILTER_DESCRIPTOR));
+    This->FilterFactory.FilterDescriptor = This->DescriptorCopy;
+    if (!This->DescriptorCopy)
     {
         DPRINT1("Out of memory\n");
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -259,8 +269,6 @@ IKsFilterFactory_fnInitialize(
     /* unused fields */
     InitializeListHead(&This->Header.EventList);
     KeInitializeSpinLock(&This->Header.EventListLock);
-
-    InitializeListHead(&This->SymbolicLinkList);
 
     /* does the device use a reference string */
     if (RefString || !Descriptor->ReferenceGuid)

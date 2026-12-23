@@ -238,6 +238,25 @@ static IKsDeviceVtbl vt_IKsDevice =
 };
 
 
+/* The bus driver may keep the PDO and start the device again: nothing of us may stay on it */
+static
+VOID
+KspDeleteDevice(
+    IN PKSIDEVICE_HEADER DeviceHeader)
+{
+    PDEVICE_OBJECT DeviceObject = DeviceHeader->KsDevice.FunctionalDeviceObject;
+
+    /* the filter factories and their device interfaces; they can use items of the device */
+    KspFreeCreateItems(&DeviceHeader->ItemList);
+
+    IoDetachDevice(DeviceHeader->KsDevice.NextDeviceObject);
+
+    KsFreeObjectBag(DeviceHeader->KsDevice.Bag);
+    KsFreeDeviceHeader((KSDEVICE_HEADER)DeviceHeader);
+
+    IoDeleteDevice(DeviceObject);
+}
+
 VOID
 NTAPI
 IKsDevice_PnpPostStart(
@@ -506,7 +525,8 @@ IKsDevice_Pnp(
             /* pass the irp down the driver stack */
             IoSkipCurrentIrpStackLocation(Irp);
             Status = IoCallDriver(DeviceHeader->KsDevice.NextDeviceObject, Irp);
-            /* FIXME delete device resources */
+
+            KspDeleteDevice(DeviceHeader);
             return Status;
         }
         case IRP_MN_QUERY_INTERFACE:
