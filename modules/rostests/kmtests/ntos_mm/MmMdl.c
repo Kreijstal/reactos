@@ -476,8 +476,48 @@ TestMdlCacheTypes(VOID)
 }
 #endif
 
+/* The pages are zeroed, whoever wrote to them before. Pages that were just freed
+ * are the first to be used again, before anything else has zeroed them. */
+static
+VOID
+TestMdlPagesAreZeroed(VOID)
+{
+    const ULONG Size = 256 * PAGE_SIZE;
+    PHYSICAL_ADDRESS Low, High, Skip;
+    ULONG Round, i, Dirty;
+    PULONG Data;
+    PMDL Mdl;
+
+    Low.QuadPart = 0;
+    Skip.QuadPart = 0;
+    for (Round = 0; Round < 8; ++Round)
+    {
+        /* All of memory, and a range that leaves out its end */
+        High.QuadPart = -1;
+        if (Round & 1)
+            High.QuadPart = 512 * 1024 * 1024 - 1;
+        Mdl = MmAllocatePagesForMdlEx(Low, High, Skip, Size, MmCached, 0);
+        ok(Mdl != NULL, "Round %lu: MmAllocatePagesForMdlEx failed\n", Round);
+        if (!Mdl)
+            continue;
+        Data = MmMapLockedPagesSpecifyCache(Mdl, KernelMode, MmCached, NULL, FALSE, NormalPagePriority);
+        ok(Data != NULL, "Round %lu: not mapped\n", Round);
+        if (Data)
+        {
+            for (i = Dirty = 0; i < MmGetMdlByteCount(Mdl) / sizeof(ULONG); ++i)
+                Dirty += Data[i] != 0;
+            ok(Dirty == 0, "Round %lu: %lu of %lu values are not zero\n", Round, Dirty, i);
+            RtlFillMemory(Data, MmGetMdlByteCount(Mdl), 0xa5);
+            MmUnmapLockedPages(Data, Mdl);
+        }
+        MmFreePagesFromMdl(Mdl);
+        ExFreePoolWithTag(Mdl, 0);
+    }
+}
+
 START_TEST(MmMdl)
 {
+    TestMdlPagesAreZeroed();
 #ifdef _M_AMD64
     TestMdlCacheTypes();
 #else
