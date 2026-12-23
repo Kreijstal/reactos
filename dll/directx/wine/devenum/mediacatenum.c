@@ -67,6 +67,10 @@ typedef struct
     DWORD sw_index;
     HKEY cm_key;
     DWORD cm_index;
+#ifdef __REACTOS__
+    HDEVINFO pnp_set;
+    DWORD pnp_index;
+#endif
 } EnumMonikerImpl;
 
 static inline struct moniker *impl_from_IPropertyBag(IPropertyBag *iface)
@@ -225,13 +229,40 @@ static HRESULT WINAPI property_bag_Read(IPropertyBag *iface,
             return HRESULT_FROM_WIN32(ret);
         break;
 
+#ifdef __REACTOS__
+    case DEVICE_PNP:
+        if (!wcsicmp(name, L"DevicePath"))
+        {
+            if (V_VT(var) != VT_EMPTY && V_VT(var) != VT_BSTR)
+                return E_INVALIDARG;
+            V_VT(var) = VT_BSTR;
+            V_BSTR(var) = SysAllocString(moniker->name);
+            return V_BSTR(var) ? S_OK : E_OUTOFMEMORY;
+        }
+
+        if ((ret = pnp_open_key(moniker->name, KEY_READ, &key)))
+            return HRESULT_FROM_WIN32(ret);
+        parent = NULL;
+        break;
+#endif
+
     DEFAULT_UNREACHABLE;
     }
 
+#ifdef __REACTOS__
+    if (parent)
+    {
+        ret = RegOpenKeyExW(parent, moniker->name, 0, KEY_READ, &key);
+        RegCloseKey(parent);
+        if (ret)
+            return HRESULT_FROM_WIN32(ret);
+    }
+#else
     ret = RegOpenKeyExW(parent, moniker->name, 0, KEY_READ, &key);
     RegCloseKey(parent);
     if (ret)
         return HRESULT_FROM_WIN32(ret);
+#endif
 
     if ((ret = RegQueryValueExW(key, name, NULL, NULL, NULL, &size)))
     {
@@ -345,12 +376,30 @@ static HRESULT WINAPI property_bag_Write(IPropertyBag *iface, const WCHAR *name,
             return HRESULT_FROM_WIN32(ret);
         break;
 
+#ifdef __REACTOS__
+    case DEVICE_PNP:
+        if ((ret = pnp_open_key(moniker->name, KEY_WRITE, &key)))
+            return HRESULT_FROM_WIN32(ret);
+        parent = NULL;
+        break;
+#endif
+
     DEFAULT_UNREACHABLE;
     }
+#ifdef __REACTOS__
+    if (parent)
+    {
+        ret = RegCreateKeyExW(parent, moniker->name, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL);
+        RegCloseKey(parent);
+        if (ret)
+            return HRESULT_FROM_WIN32(ret);
+    }
+#else
     ret = RegCreateKeyExW(parent, moniker->name, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL);
     RegCloseKey(parent);
     if (ret)
         return HRESULT_FROM_WIN32(ret);
+#endif
 
     switch (V_VT(var))
     {
@@ -727,7 +776,11 @@ static HRESULT WINAPI moniker_GetDisplayName(IMoniker *iface, IBindCtx *pbc,
     }
     else
     {
+#ifdef __REACTOS__ /* the prefix can be longer */
+        buffer = CoTaskMemAlloc((12 + (This->has_class ? CHARS_IN_GUID : 0)
+#else
         buffer = CoTaskMemAlloc((11 + (This->has_class ? CHARS_IN_GUID : 0)
+#endif
                 + wcslen(This->name) + 1) * sizeof(WCHAR));
         if (!buffer) return E_OUTOFMEMORY;
 
@@ -735,6 +788,10 @@ static HRESULT WINAPI moniker_GetDisplayName(IMoniker *iface, IBindCtx *pbc,
             wcscpy(buffer, L"@device:sw:");
         else if (This->type == DEVICE_CODEC)
             wcscpy(buffer, L"@device:cm:");
+#ifdef __REACTOS__
+        else if (This->type == DEVICE_PNP)
+            wcscpy(buffer, L"@device:pnp:");
+#endif
 
         if (This->has_class)
         {
@@ -831,6 +888,17 @@ struct moniker *codec_moniker_create(const GUID *class, const WCHAR *name)
     return object;
 }
 
+#ifdef __REACTOS__
+struct moniker *pnp_moniker_create(const WCHAR *path)
+{
+    struct moniker *object = codec_moniker_create(NULL, path);
+
+    if (object)
+        object->type = DEVICE_PNP;
+    return object;
+}
+#endif
+
 struct moniker *dmo_moniker_create(const GUID class, const GUID clsid)
 {
     struct moniker *object;
@@ -898,6 +966,10 @@ static ULONG WINAPI enum_moniker_Release(IEnumMoniker *iface)
             IEnumDMO_Release(This->dmo_enum2);
         RegCloseKey(This->sw_key);
         RegCloseKey(This->cm_key);
+#ifdef __REACTOS__
+        if (This->pnp_set)
+            SetupDiDestroyDeviceInfoList(This->pnp_set);
+#endif
         free(This);
         return 0;
     }
@@ -938,8 +1010,20 @@ static HRESULT WINAPI enum_moniker_Next(IEnumMoniker *iface, ULONG celt, IMonike
 
     while (fetched < celt)
     {
+#ifdef __REACTOS__
+        WCHAR *path;
+
+        /* try PNP devices first */
+        if (pnp_enum_next(This->pnp_set, &This->class, &This->pnp_index, &path))
+        {
+            moniker = path ? pnp_moniker_create(path) : NULL;
+            free(path);
+        }
+        else
+#else
         /* FIXME: try PNP devices first */
 
+#endif
         /* try DMOs */
         if ((moniker = get_dmo_moniker(This)))
             ;
@@ -990,8 +1074,15 @@ static HRESULT WINAPI enum_moniker_Skip(IEnumMoniker *iface, ULONG celt)
 
     while (celt--)
     {
+#ifdef __REACTOS__
+        /* try PNP devices first */
+        if (pnp_enum_next(This->pnp_set, &This->class, &This->pnp_index, NULL))
+            ;
+        else
+#else
         /* FIXME: try PNP devices first */
 
+#endif
         /* try DMOs */
         if (This->dmo_enum && IEnumDMO_Skip(This->dmo_enum, 1) == S_OK)
             ;
@@ -1026,6 +1117,9 @@ static HRESULT WINAPI enum_moniker_Reset(IEnumMoniker *iface)
         IEnumDMO_Reset(This->dmo_enum2);
     This->sw_index = 0;
     This->cm_index = 0;
+#ifdef __REACTOS__
+    This->pnp_index = 0;
+#endif
 
     return S_OK;
 }
@@ -1086,6 +1180,10 @@ HRESULT enum_moniker_create(REFCLSID class, IEnumMoniker **out)
         if (FAILED(DMOEnum(class, 0, 0, NULL, 0, NULL, &object->dmo_enum)))
             object->dmo_enum = NULL;
     }
+
+#ifdef __REACTOS__
+    object->pnp_set = pnp_enum_create(class);
+#endif
 
     *out = &object->IEnumMoniker_iface;
 
