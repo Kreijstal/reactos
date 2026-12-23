@@ -13,32 +13,6 @@
 #define NDEBUG
 #include <debug.h>
 
-/* ndis.sys exports NdisMGetBusData (60io.c) and reads the device's own
- * configuration space through its PDO's bus interface.  The e1000e compat
- * header pulled in by ar9485.h maps the name onto HalGetBusDataByOffset on
- * bus 0 slot 0 -- some other device entirely -- so call the real one. */
-#ifdef NdisMGetBusData
-#undef NdisMGetBusData
-#endif
-ULONG NTAPI
-NdisMGetBusData(
-    _In_ NDIS_HANDLE NdisMiniportHandle,
-    _In_ ULONG WhichSpace,
-    _In_ ULONG Offset,
-    _Out_writes_bytes_(Length) PVOID Buffer,
-    _In_ ULONG Length);
-
-#ifdef NdisMSetBusData
-#undef NdisMSetBusData
-#endif
-ULONG NTAPI
-NdisMSetBusData(
-    _In_ NDIS_HANDLE NdisMiniportHandle,
-    _In_ ULONG WhichSpace,
-    _In_ ULONG Offset,
-    _In_reads_bytes_(Length) PVOID Buffer,
-    _In_ ULONG Length);
-
 static VOID
 AR9485ReadPciIdentity(_In_ PAR9485_ADAPTER Adapter);
 static NDIS_STATUS
