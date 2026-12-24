@@ -3290,6 +3290,20 @@ DWORD WINAPI GetUniDirectionalAdapterInfo(PIP_UNIDIRECTIONAL_ADAPTER_ADDRESS pIP
 }
 
 
+/* The DHCP client knows an adapter by its GUID, an IP_ADAPTER_INDEX_MAP
+ * has the name of its device: \DEVICE\TCPIP_{GUID} */
+static LPWSTR getDhcpAdapterName(PIP_ADAPTER_INDEX_MAP AdapterInfo)
+{
+  static const WCHAR Prefix[] = L"\\DEVICE\\TCPIP_";
+  const DWORD Length = ARRAYSIZE(Prefix) - 1;
+
+  if (!_wcsnicmp(AdapterInfo->Name, Prefix, Length))
+      return AdapterInfo->Name + Length;
+
+  return AdapterInfo->Name;
+}
+
+
 /******************************************************************
  *    IpReleaseAddress (IPHLPAPI.@)
  *
@@ -3313,7 +3327,7 @@ DWORD WINAPI IpReleaseAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)
   if (DhcpCApiInitialize(&Version) != ERROR_SUCCESS)
       return ERROR_PROC_NOT_FOUND;
 
-  Status = DhcpReleaseParameters(AdapterInfo->Name);
+  Status = DhcpReleaseParameters(getDhcpAdapterName(AdapterInfo));
 
   DhcpCApiCleanup();
 
@@ -3344,7 +3358,7 @@ DWORD WINAPI IpRenewAddress(PIP_ADAPTER_INDEX_MAP AdapterInfo)
   if (DhcpCApiInitialize(&Version) != ERROR_SUCCESS)
       return ERROR_PROC_NOT_FOUND;
 
-  Status = DhcpAcquireParameters(AdapterInfo->Name);
+  Status = DhcpAcquireParameters(getDhcpAdapterName(AdapterInfo));
 
   DhcpCApiCleanup();
 
