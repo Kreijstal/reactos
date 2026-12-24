@@ -121,6 +121,87 @@ static void Test_ConvertMemHandle(void)
     VirtualFree(pb, 0, MEM_RELEASE);
 }
 
+#define CONVERT_SIZE    (64 * 1024 * 1024)
+#define CONVERT_ROUNDS  5
+#define CONVERT_CALLS   0x100000
+
+static volatile LONG s_ConvertDone;
+static LARGE_INTEGER s_ConvertStart[CONVERT_ROUNDS], s_ConvertEnd[CONVERT_ROUNDS];
+
+static DWORD WINAPI ConvertThread(PVOID Parameter)
+{
+    HANDLE hMem;
+    UINT i;
+
+    for (i = 0; i < CONVERT_ROUNDS; ++i)
+    {
+        QueryPerformanceCounter(&s_ConvertStart[i]);
+        /* The last page is not readable, so this copies everything and then fails */
+        hMem = NtUserConvertMemHandle(Parameter, CONVERT_SIZE + 0x1000);
+        QueryPerformanceCounter(&s_ConvertEnd[i]);
+        ok(hMem == NULL, "%u: %p\n", i, hMem);
+        Sleep(10);
+    }
+    InterlockedExchange(&s_ConvertDone, 1);
+    return 0;
+}
+
+/* Copying a large block must not keep everybody else out of win32k */
+static void Test_ConvertMemHandle_Lock(void)
+{
+    PBYTE pb = VirtualAlloc(NULL, CONVERT_SIZE + 0x1000, MEM_RESERVE, PAGE_READWRITE);
+    PLARGE_INTEGER Times = VirtualAlloc(NULL, CONVERT_CALLS * sizeof(*Times), MEM_COMMIT, PAGE_READWRITE);
+    HANDLE hThread;
+    ULONG Calls = 0, Middle, i, k;
+
+    if (!pb || !Times || !VirtualAlloc(pb, CONVERT_SIZE, MEM_COMMIT, PAGE_READWRITE))
+    {
+        skip("No memory\n");
+        goto Cleanup;
+    }
+    memset(pb, 'x', CONVERT_SIZE);
+
+    s_ConvertDone = 0;
+    hThread = CreateThread(NULL, 0, ConvertThread, pb, 0, NULL);
+    ok(hThread != NULL, "error %lu\n", GetLastError());
+    if (!hThread)
+        goto Cleanup;
+
+    while (!s_ConvertDone)
+    {
+        /* The clipboard is not open, so this only takes the lock and fails */
+        EmptyClipboard();
+        if (Calls < CONVERT_CALLS)
+            QueryPerformanceCounter(&Times[Calls++]);
+    }
+    WaitForSingleObject(hThread, INFINITE);
+    CloseHandle(hThread);
+
+    /* Only count the calls from the middle half of each copy: some calls always
+     * get in just before the copy starts and just after it ends */
+    for (i = 0, Middle = 0; i < CONVERT_ROUNDS; ++i)
+    {
+        LONGLONG Quarter = (s_ConvertEnd[i].QuadPart - s_ConvertStart[i].QuadPart) / 4;
+
+        for (k = 0; k < Calls; ++k)
+        {
+            if (Times[k].QuadPart > s_ConvertStart[i].QuadPart + Quarter &&
+                Times[k].QuadPart < s_ConvertEnd[i].QuadPart - Quarter)
+            {
+                ++Middle;
+            }
+        }
+    }
+    trace("%lu of %lu calls finished in the middle of a copy\n", Middle, Calls);
+    ok(Middle > CONVERT_ROUNDS, "Only %lu calls finished in the middle of a copy\n", Middle);
+
+Cleanup:
+    if (Times)
+        VirtualFree(Times, 0, MEM_RELEASE);
+    if (pb)
+        VirtualFree(pb, 0, MEM_RELEASE);
+}
+
 static void Test_SetClipboardData_Text(void)
 {
     SETCLIPBDATA scd = { FALSE, FALSE };
@@ -1121,6 +1202,7 @@ START_TEST(NtUserProbe)
         Test_CallbackResult,
         Test_DdeDataWithoutBlock,
         Test_DestroyInStyleChanging, /* 50 */
+        Test_ConvertMemHandle_Lock,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;

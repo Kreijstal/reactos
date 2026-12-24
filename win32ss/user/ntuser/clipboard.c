@@ -1500,20 +1500,14 @@ NtUserConvertMemHandle(
     PCLIPBOARDDATA pMemObj;
     NTSTATUS Status = STATUS_SUCCESS;
 
-    if (cbData > MAXULONG - sizeof(CLIPBOARDDATA))
+    /* The size comes from the caller and can be up to 4 GB. Allocate and copy
+     * before taking the user lock, so that nobody else has to wait for it. */
+    pMemObj = UserAllocClipboardData(cbData);
+    if (!pMemObj)
     {
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
     }
-
-    UserEnterExclusive();
-
-    /* Create Clipboard data object */
-    pMemObj = UserCreateObject(gHandleTable, NULL, NULL, &hMem, TYPE_CLIPDATA, sizeof(CLIPBOARDDATA) + cbData);
-    if (!pMemObj)
-        goto cleanup;
-
-    pMemObj->cbData = cbData;
 
     /* Copy data */
     _SEH2_TRY
@@ -1527,17 +1521,25 @@ NtUserConvertMemHandle(
     }
     _SEH2_END;
 
-    /* Release the extra reference (UserCreateObject added 2 references) */
-    UserDereferenceObject(pMemObj);
-
-    /* If we failed to copy data, remove handle */
     if (!NT_SUCCESS(Status))
     {
-        UserDeleteObject(hMem, TYPE_CLIPDATA);
+        UserFreeClipboardData(pMemObj);
+        return NULL;
+    }
+
+    UserEnterExclusive();
+
+    pMemObj = UserInsertClipboardData(pMemObj, &hMem);
+    if (pMemObj)
+    {
+        /* Release the extra reference (the object was created with 2 references) */
+        UserDereferenceObject(pMemObj);
+    }
+    else
+    {
         hMem = NULL;
     }
 
-cleanup:
     UserLeave();
 
     return hMem;

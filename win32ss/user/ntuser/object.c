@@ -619,36 +619,17 @@ BOOL FASTCALL UserCreateHandleTable(VOID)
    return TRUE;
 }
 
-//
-// New
-//
-PVOID
-FASTCALL
-UserCreateObject( PUSER_HANDLE_TABLE ht,
-                  PDESKTOP pDesktop,
-                  PTHREADINFO pti,
-                  HANDLE* h,
-                  HANDLE_TYPE type,
-                  ULONG size)
+/* Gives a handle to a new object. Frees the object on failure. */
+static PVOID
+IntInsertObject(
+    PUSER_HANDLE_TABLE ht,
+    PVOID Object,
+    PVOID ObjectOwner,
+    PTHREADINFO pti,
+    HANDLE *h,
+    HANDLE_TYPE type)
 {
    HANDLE hi;
-   PVOID Object;
-   PVOID ObjectOwner;
-
-   /* Some sanity checks. Other checks will be made in the allocator */
-   ASSERT(type < TYPE_CTYPES);
-   ASSERT(type != TYPE_FREE);
-   ASSERT(ht != NULL);
-
-   /* Allocate the object */
-   ASSERT(ObjectCallbacks[type].ObjectAlloc != NULL);
-   Object = ObjectCallbacks[type].ObjectAlloc(pDesktop, pti, size, &ObjectOwner);
-   if (!Object)
-   {
-       /* The allocator has set the last error */
-       WARN("User object allocation failed. Out of memory or quota!\n");
-       return NULL;
-   }
 
    hi = UserAllocHandle(ht, Object, type, ObjectOwner);
    if (hi == NULL)
@@ -674,6 +655,84 @@ UserCreateObject( PUSER_HANDLE_TABLE ht,
    if (h)
       *h = hi;
    return Object;
+}
+
+//
+// New
+//
+PVOID
+FASTCALL
+UserCreateObject( PUSER_HANDLE_TABLE ht,
+                  PDESKTOP pDesktop,
+                  PTHREADINFO pti,
+                  HANDLE* h,
+                  HANDLE_TYPE type,
+                  ULONG size)
+{
+   PVOID Object;
+   PVOID ObjectOwner;
+
+   /* Some sanity checks. Other checks will be made in the allocator */
+   ASSERT(type < TYPE_CTYPES);
+   ASSERT(type != TYPE_FREE);
+   ASSERT(ht != NULL);
+
+   /* Allocate the object */
+   ASSERT(ObjectCallbacks[type].ObjectAlloc != NULL);
+   Object = ObjectCallbacks[type].ObjectAlloc(pDesktop, pti, size, &ObjectOwner);
+   if (!Object)
+   {
+       /* The allocator has set the last error */
+       WARN("User object allocation failed. Out of memory or quota!\n");
+       return NULL;
+   }
+
+   return IntInsertObject(ht, Object, ObjectOwner, pti, h, type);
+}
+
+/*
+ * Allocates the memory of a clipboard data object, without a handle.
+ * The data can be large: this does not need the user lock, and only the
+ * header is initialized. The caller has to fill in all of the data.
+ */
+PCLIPBOARDDATA
+FASTCALL
+UserAllocClipboardData(
+    _In_ ULONG cbData)
+{
+    PCLIPBOARDDATA pData;
+
+    if (cbData > MAXULONG - sizeof(CLIPBOARDDATA))
+        return NULL;
+
+    pData = ExAllocatePoolWithTag(PagedPool, sizeof(CLIPBOARDDATA) + cbData, USERTAG_CLIPBOARD);
+    if (!pData)
+        return NULL;
+
+    RtlZeroMemory(pData, sizeof(CLIPBOARDDATA));
+    pData->cbData = cbData;
+    return pData;
+}
+
+VOID
+FASTCALL
+UserFreeClipboardData(
+    _In_ PCLIPBOARDDATA pData)
+{
+    FreeSysObjectCB(pData);
+}
+
+/*
+ * Gives a handle to memory from UserAllocClipboardData.
+ * Like UserCreateObject, this returns a locked object. Frees the memory on failure.
+ */
+PCLIPBOARDDATA
+FASTCALL
+UserInsertClipboardData(
+    _In_ PCLIPBOARDDATA pData,
+    _Out_ HANDLE *phData)
+{
+    return IntInsertObject(gHandleTable, pData, NULL, NULL, phData, TYPE_CLIPDATA);
 }
 
 BOOL
