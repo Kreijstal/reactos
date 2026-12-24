@@ -335,7 +335,7 @@ DdGetFreeHandle(UCHAR objType)
 * @remarks.
 * Only used internally in dxg.sys
 *--*/
-HANDLE
+PVOID
 FASTCALL
 DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock)
 {
@@ -377,7 +377,7 @@ DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock)
         if (!objLock)
            return DdHandle;
 
-        return (HANDLE)pEntry;
+        return pObject;
     }
 
     EngReleaseSemaphore(ghsemHmgr);

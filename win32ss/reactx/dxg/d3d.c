@@ -18,6 +18,9 @@ DxDdCanCreateD3DBuffer(
     return intDdCanCreateSurfaceOrBuffer(DdHandle, SurfaceData, TRUE);
 }
 
+/* The most surfaces that one call creates */
+#define MAX_SURFACES 1024
+
 DWORD
 FASTCALL
 intDdCreateSurfaceOrBuffer(HANDLE hDirectDrawLocal, 
@@ -30,21 +33,40 @@ intDdCreateSurfaceOrBuffer(HANDLE hDirectDrawLocal,
 {
   PEDD_DIRECTDRAW_LOCAL peDdL = NULL;
   PEDD_DIRECTDRAW_GLOBAL peDdGl = NULL;
-  DD_SURFACE_LOCAL *pCurSurfLocal;
-  DD_SURFACE_GLOBAL *pCurSurfGlobal;
-  DD_SURFACE_MORE *pCurSurfMore;
+  DD_SURFACE_LOCAL SurfLocal;
+  DD_SURFACE_GLOBAL SurfGlobal;
+  DD_SURFACE_MORE SurfMore;
   PEDD_SURFACE pCurSurf;
-
+  DWORD RetVal = DDHAL_DRIVER_HANDLED;
+  HRESULT ddRVal = DD_OK;
+  DWORD dwSCnt = 0, dwCaps = 0;
   ULONG CurSurf;
 
   if (!pDdCreateSurfaceData)
       return FALSE;
 
-  if (!pDdCreateSurfaceData->dwSCnt)
+  _SEH2_TRY
   {
-      pDdCreateSurfaceData->ddRVal = E_FAIL;
-      return FALSE;
+      ProbeForWrite(pDdCreateSurfaceData, sizeof(*pDdCreateSurfaceData), 1);
+      dwSCnt = pDdCreateSurfaceData->dwSCnt;
+      if (dwSCnt == 0 || dwSCnt > MAX_SURFACES)
+      {
+          pDdCreateSurfaceData->ddRVal = E_FAIL;
+          RetVal = FALSE;
+      }
+      else
+      {
+          ProbeForRead(pDdSurfLoc, sizeof(*pDdSurfLoc), 1);
+          dwCaps = pDdSurfLoc->ddsCaps.dwCaps;
+      }
   }
+  _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+  {
+      RetVal = FALSE;
+  }
+  _SEH2_END;
+  if (!RetVal)
+      return FALSE;
 
   peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgLock(hDirectDrawLocal, ObjType_DDLOCAL_TYPE, FALSE);
   if (!peDdL)
@@ -52,41 +74,54 @@ intDdCreateSurfaceOrBuffer(HANDLE hDirectDrawLocal,
 
   peDdGl = peDdL->peDirectDrawGlobal2;
 
-  if (!(pDdSurfLoc->ddsCaps.dwCaps & DDSCAPS_VISIBLE) && !(peDdGl->ddCallbacks.dwFlags & DDHAL_CB32_CREATESURFACE))
+  if (!(dwCaps & DDSCAPS_VISIBLE) && !(peDdGl->ddCallbacks.dwFlags & DDHAL_CB32_CREATESURFACE))
   {
-      pDdCreateSurfaceData->ddRVal = E_FAIL;
-      return FALSE;
+      ddRVal = E_FAIL;
+      RetVal = FALSE;
+  }
+  else
+  {
+      /* FIXME: The driver is not called, all surfaces are empty */
+      RtlZeroMemory(&SurfGlobal, sizeof(SurfGlobal));
+      RtlZeroMemory(&SurfLocal, sizeof(SurfLocal));
+      RtlZeroMemory(&SurfMore, sizeof(SurfMore));
+
+      gpEngFuncs.DxEngLockShareSem();
+      gpEngFuncs.DxEngLockHdev(peDdGl->hDev);
+
+      // create all surface objects
+      for (CurSurf = 0; CurSurf < dwSCnt; CurSurf++)
+      {
+          pCurSurf = intDdCreateNewSurfaceObject(peDdL, NULL, &SurfGlobal, &SurfLocal, &SurfMore);
+          if (!pCurSurf)
+          {
+              ddRVal = E_OUTOFMEMORY;
+              RetVal = FALSE;
+              break;
+          }
+          InterlockedDecrement((VOID*)&pCurSurf->pobj.cExclusiveLock);
+      }
+
+      gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
+      gpEngFuncs.DxEngUnlockShareSem();
   }
 
-  pDdSurfList = (PEDD_SURFACE)EngAllocMem(FL_ZERO_MEMORY, pDdCreateSurfaceData->dwSCnt * sizeof(EDD_SURFACE), TAG_GDDP);
-  pDdSurfGlob = (DD_SURFACE_GLOBAL *)EngAllocMem(FL_ZERO_MEMORY, pDdCreateSurfaceData->dwSCnt * sizeof(DD_SURFACE_GLOBAL), TAG_GDDP);
-  pDdSurfLoc = (DD_SURFACE_LOCAL *)EngAllocMem(FL_ZERO_MEMORY, pDdCreateSurfaceData->dwSCnt * sizeof(DD_SURFACE_LOCAL), TAG_GDDP);
-  pDdSurfMore = (DD_SURFACE_MORE *)EngAllocMem(FL_ZERO_MEMORY, pDdCreateSurfaceData->dwSCnt * sizeof(DD_SURFACE_MORE), TAG_GDDP);
+  InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
 
-  gpEngFuncs.DxEngLockShareSem();
-  gpEngFuncs.DxEngLockHdev(peDdGl->hDev);
-
-  // create all surface objects
-  for (CurSurf = 0; CurSurf < pDdCreateSurfaceData->dwSCnt; CurSurf++)
+  if (ddRVal != DD_OK)
   {
-      pCurSurf       = &pDdSurfList[CurSurf];
-      pCurSurfLocal  = &pDdSurfLoc[CurSurf];
-      pCurSurfGlobal = &pDdSurfGlob[CurSurf];
-      pCurSurfMore   = &pDdSurfMore[CurSurf];
-
-      pCurSurf = intDdCreateNewSurfaceObject(
-                          peDdL,
-                          pCurSurf,
-                          pCurSurfGlobal,
-                          pCurSurfLocal,
-                          pCurSurfMore);
-      Address = pCurSurf;
+      _SEH2_TRY
+      {
+          pDdCreateSurfaceData->ddRVal = ddRVal;
+      }
+      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      {
+          RetVal = FALSE;
+      }
+      _SEH2_END;
   }
 
-  gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
-  gpEngFuncs.DxEngUnlockShareSem();
-
-  return DDHAL_DRIVER_HANDLED;
+  return RetVal;
 }
 
 DWORD
