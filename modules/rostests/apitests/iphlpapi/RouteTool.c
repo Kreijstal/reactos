@@ -174,6 +174,62 @@ TestGateway(PMIB_IPADDRTABLE Table, DWORD Gateway)
     ok(!FindRoute(inet_addr(TEST_HOST), &Row), "The route to a host is still there\n");
 }
 
+/* Counts the persistent routes whose value begins with the text */
+static
+DWORD
+CountPersistentRoutes(PCSTR Prefix)
+{
+    CHAR Name[64];
+    DWORD Index, Length, Count = 0;
+    HKEY hKey;
+
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
+                      "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\PersistentRoutes",
+                      0, KEY_READ, &hKey) != ERROR_SUCCESS)
+    {
+        return 0;
+    }
+    for (Index = 0; Length = sizeof(Name), RegEnumValueA(hKey, Index, Name, &Length, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; Index++)
+    {
+        if (!strncmp(Name, Prefix, strlen(Prefix)))
+            Count++;
+    }
+    RegCloseKey(hKey);
+    return Count;
+}
+
+/* A persistent route is active at once, and deleting a route removes both */
+static
+void
+TestPersistent(DWORD Gateway)
+{
+    MIB_IPFORWARDROW Row;
+    struct in_addr Address;
+    CHAR Arguments[96], GatewayString[16];
+    DWORD ExitCode;
+
+    Address.s_addr = Gateway;
+    strcpy(GatewayString, inet_ntoa(Address));
+
+    ok_eq_ulong(CountPersistentRoutes("198.51.100."), 0UL);
+    sprintf(Arguments, "-p add %s mask 255.255.255.128 %s", TEST_NET, GatewayString);
+    ExitCode = RunRoute(Arguments);
+    ok_eq_ulong(ExitCode, 0UL);
+    sprintf(Arguments, "-p add 198.51.100.128 mask 255.255.255.128 %s", GatewayString);
+    ExitCode = RunRoute(Arguments);
+    ok_eq_ulong(ExitCode, 0UL);
+
+    ok(FindRoute(inet_addr(TEST_NET), &Row), "The first route is not active\n");
+    ok(FindRoute(inet_addr("198.51.100.128"), &Row), "The second route is not active\n");
+    ok_eq_ulong(CountPersistentRoutes("198.51.100."), 2UL);
+
+    ExitCode = RunRoute("delete 198.51.100.*");
+    ok_eq_ulong(ExitCode, 0UL);
+    ok(!FindRoute(inet_addr(TEST_NET), &Row), "The first route is still active\n");
+    ok(!FindRoute(inet_addr("198.51.100.128"), &Row), "The second route is still active\n");
+    ok_eq_ulong(CountPersistentRoutes("198.51.100."), 0UL);
+}
+
 START_TEST(RouteTool)
 {
     PMIB_IPADDRTABLE Table;
@@ -220,6 +276,7 @@ START_TEST(RouteTool)
         ok(!FindRoute(Route.dwForwardDest, &Row), "There is a route\n");
 
         TestGateway(Table, Address.s_addr);
+        TestPersistent(Address.s_addr);
         TestUnreachable(Table, &Route);
     }
     if (Count == 0)

@@ -669,15 +669,14 @@ AddRoute(
     if (flags & DELETE_FLAG)
         DeleteCustomRoutes();
 
-    if (flags & PERSISTENT_FLAG)
+    /* The interface is the one that the gateway is reached through */
+    Error = GetBestInterface(RowToAdd.dwForwardNextHop, &RowToAdd.dwForwardIfIndex);
+    if (Error == ERROR_SUCCESS)
+        Error = CreateIpForwardEntry(&RowToAdd);
+
+    /* A persistent route is active at once, too */
+    if (Error == ERROR_SUCCESS && (flags & PERSISTENT_FLAG))
         Error = CreatePersistentIpForwardEntry(&RowToAdd);
-    else
-    {
-        /* The interface is the one that the gateway is reached through */
-        Error = GetBestInterface(RowToAdd.dwForwardNextHop, &RowToAdd.dwForwardIfIndex);
-        if (Error == ERROR_SUCCESS)
-            Error = CreateIpForwardEntry(&RowToAdd);
-    }
     if (Error != ERROR_SUCCESS)
     {
         ConResPrintf(StdErr, IDS_ROUTE_ADD_ERROR);
@@ -737,7 +736,7 @@ DeletePersistentRoutes(
     PWSTR DestinationPattern)
 {
 
-    WCHAR szBuffer[64];
+    WCHAR szBuffer[64], szValueName[64];
     DWORD dwIndex = 0, dwBufferSize;
     HKEY hKey;
     DWORD Error = ERROR_SUCCESS;
@@ -746,8 +745,14 @@ DeletePersistentRoutes(
     Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                           L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\PersistentRoutes",
                           0,
-                          KEY_READ,
+                          KEY_READ | KEY_SET_VALUE,
                           &hKey);
+    if (Error == ERROR_FILE_NOT_FOUND)
+    {
+        /* No route was ever made persistent */
+        return ERROR_SUCCESS;
+    }
+
     if (Error == ERROR_SUCCESS)
     {
         for (;;)
@@ -770,6 +775,8 @@ DeletePersistentRoutes(
                 break;
             }
 
+            /* This cuts the string into pieces */
+            wcscpy(szValueName, szBuffer);
             ParsePersistentRouteValue(szBuffer,
                                       &Destination,
                                       NULL,
@@ -778,9 +785,12 @@ DeletePersistentRoutes(
 
             if (MatchWildcard(Destination, DestinationPattern))
             {
-                Error = RegDeleteValueW(hKey, szBuffer);
+                Error = RegDeleteValueW(hKey, szValueName);
                 if (Error != ERROR_SUCCESS)
                     break;
+
+                /* The next value has this index now */
+                continue;
             }
 
             dwIndex++;
