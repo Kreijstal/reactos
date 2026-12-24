@@ -1052,6 +1052,40 @@ static void Test_DdManyObjects(void)
     DeleteDC(hdc);
 }
 
+static LONG CountPixels(void)
+{
+    LONG x, y, Count = 0;
+
+    for (y = 0; y < 100; ++y)
+    {
+        for (x = 0; x < 100; ++x)
+            Count += (GetPixel(s_hdc, x, y) != 0);
+    }
+    return Count;
+}
+
+static void Test_LineTo_Dashes(void)
+{
+    static const DWORD s_Two[] = { 10, 10 }, s_Three[] = { 5, 10, 15 };
+    LOGBRUSH lb = { BS_SOLID, RGB(255, 255, 255), 0 };
+    HGDIOBJ hpenOld;
+
+    /* A diagonal line that does not start on the diagonal of the bitmap */
+    hpenOld = SelectObject(s_hdc, ExtCreatePen(PS_COSMETIC | PS_USERSTYLE, 1, &lb, _countof(s_Two), s_Two));
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    MoveToEx(s_hdc, 0, 50, NULL);
+    ok_int(LineTo(s_hdc, 40, 90), TRUE);
+    ok_long(CountPixels(), 20);
+
+    /* A line that goes up */
+    DeleteObject(SelectObject(s_hdc, ExtCreatePen(PS_COSMETIC | PS_USERSTYLE, 1, &lb, _countof(s_Three), s_Three)));
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    MoveToEx(s_hdc, 5, 90, NULL);
+    ok_int(LineTo(s_hdc, 6, 30), TRUE);
+    ok(CountPixels() < 60, "There are no gaps\n");
+    DeleteObject(SelectObject(s_hdc, hpenOld));
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -1103,6 +1137,7 @@ START_TEST(NtGdiProbe)
         Test_DdCreateSurface,
         Test_DdCreateSurfaceObject, /* 46 */
         Test_DdManyObjects,
+        Test_LineTo_Dashes,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
