@@ -47,23 +47,21 @@ MiniportSend (
 {
     PRTL_ADAPTER adapter = (PRTL_ADAPTER)MiniportAdapterContext;
     NDIS_STATUS status;
-    PSCATTER_GATHER_LIST sgList = NDIS_PER_PACKET_INFO_FROM_PACKET(Packet,
-                                    ScatterGatherListPacketInfo);
     ULONG transmitLength;
     ULONG transmitBuffer;
-    PNDIS_BUFFER firstBuffer;
-    PVOID firstBufferVa;
-    UINT firstBufferLength, totalBufferLength;
-    PUCHAR runtBuffer;
+    PNDIS_BUFFER buffer;
+    PVOID bufferVa;
+    UINT bufferLength, totalLength, copied;
+    PUCHAR txBuffer;
 
-    ASSERT(sgList != NULL);
+    NdisQueryPacket(Packet, NULL, NULL, &buffer, &totalLength);
+    if (totalLength > MAXIMUM_FRAME_SIZE)
+    {
+        NDIS_DbgPrint(MIN_TRACE, ("Packet of %d bytes is too long\n", totalLength));
+        return NDIS_STATUS_INVALID_LENGTH;
+    }
 
-    ASSERT(sgList->NumberOfElements == 1);
-    ASSERT(sgList->Elements[0].Address.HighPart == 0);
-    ASSERT((sgList->Elements[0].Address.LowPart & 3) == 0);
-    ASSERT(sgList->Elements[0].Length <= MAXIMUM_FRAME_SIZE);
-
-    NDIS_DbgPrint(MAX_TRACE, ("Sending %d byte packet\n", sgList->Elements[0].Length));
+    NDIS_DbgPrint(MAX_TRACE, ("Sending %d byte packet\n", totalLength));
 
     NdisAcquireSpinLock(&adapter->Lock);
 
@@ -77,37 +75,36 @@ MiniportSend (
     NDIS_DbgPrint(MAX_TRACE, ("Sending packet on TX desc %d\n", adapter->CurrentTxDesc));
 
     //
-    // If this is a runt, we need to pad it manually for the RTL8139
+    // The NIC reads the packet some time after we return, and the packet belongs
+    // to its owner again as soon as we return NDIS_STATUS_SUCCESS. So the NIC gets
+    // a copy, which is also in one piece and aligned as it must be.
     //
-    if (sgList->Elements[0].Length < MINIMUM_FRAME_SIZE)
-    {
-        transmitLength = MINIMUM_FRAME_SIZE;
-        transmitBuffer = adapter->RuntTxBuffersPa.LowPart +
-                  (MINIMUM_FRAME_SIZE * adapter->CurrentTxDesc);
+    txBuffer = adapter->TxBuffers + (TX_BUFFER_SIZE * adapter->CurrentTxDesc);
+    transmitBuffer = adapter->TxBuffersPa.LowPart + (TX_BUFFER_SIZE * adapter->CurrentTxDesc);
 
-        NdisGetFirstBufferFromPacketSafe(Packet,
-                                         &firstBuffer,
-                                         &firstBufferVa,
-                                         &firstBufferLength,
-                                         &totalBufferLength,
-                                         NormalPagePriority);
-        if (firstBufferVa == NULL)
+    for (copied = 0; buffer != NULL && copied < totalLength; copied += bufferLength)
+    {
+        NdisQueryBufferSafe(buffer, &bufferVa, &bufferLength, NormalPagePriority);
+        if (bufferVa == NULL)
         {
             NDIS_DbgPrint(MIN_TRACE, ("Unable to get buffer from packet\n"));
             NdisReleaseSpinLock(&adapter->Lock);
-            return NDIS_STATUS_RESOURCES;
+            return NDIS_STATUS_FAILURE;
         }
 
-        ASSERT(firstBufferLength == totalBufferLength);
-
-        runtBuffer = adapter->RuntTxBuffers + (MINIMUM_FRAME_SIZE * adapter->CurrentTxDesc);
-        RtlCopyMemory(runtBuffer, firstBufferVa, firstBufferLength);
-        RtlFillMemory(runtBuffer + firstBufferLength, MINIMUM_FRAME_SIZE - firstBufferLength, 0x00);
+        bufferLength = min(bufferLength, totalLength - copied);
+        RtlCopyMemory(txBuffer + copied, bufferVa, bufferLength);
+        NdisGetNextBuffer(buffer, &buffer);
     }
-    else
+
+    //
+    // The RTL8139 does not pad a runt itself
+    //
+    transmitLength = copied;
+    if (transmitLength < MINIMUM_FRAME_SIZE)
     {
-        transmitLength = sgList->Elements[0].Length;
-        transmitBuffer = sgList->Elements[0].Address.LowPart;
+        RtlZeroMemory(txBuffer + transmitLength, MINIMUM_FRAME_SIZE - transmitLength);
+        transmitLength = MINIMUM_FRAME_SIZE;
     }
 
     status = NICTransmitPacket(adapter, adapter->CurrentTxDesc, transmitBuffer, transmitLength);
@@ -155,29 +152,12 @@ MiniportHalt (
     //
     if (adapter->IoBase != NULL)
     {
-        if (adapter->ReceiveBuffer != NULL)
-        {
-            //
-            // Disassociate our shared buffer before freeing it to avoid
-            // NIC-induced memory corruption
-            //
-            NICRemoveReceiveBuffer(adapter);
+        //
+        // The NIC must neither send from our shared buffers nor receive into them any more
+        //
+        NICDisableTxRx(adapter);
 
-            NdisMFreeSharedMemory(adapter->MiniportAdapterHandle,
-                                  adapter->ReceiveBufferLength,
-                                  FALSE,
-                                  adapter->ReceiveBuffer,
-                                  adapter->ReceiveBufferPa);
-        }
-
-        if (adapter->RuntTxBuffers != NULL)
-        {
-            NdisMFreeSharedMemory(adapter->MiniportAdapterHandle,
-                                  MINIMUM_FRAME_SIZE * TX_DESC_COUNT,
-                                  FALSE,
-                                  adapter->RuntTxBuffers,
-                                  adapter->RuntTxBuffersPa);
-        }
+        NICRemoveReceiveBuffer(adapter);
 
         //
         // Unregister the IO range
@@ -186,6 +166,29 @@ MiniportHalt (
                                    adapter->IoRangeStart,
                                    adapter->IoRangeLength,
                                    adapter->IoBase);
+    }
+
+    if (adapter->ReceiveBuffer != NULL)
+    {
+        NdisMFreeSharedMemory(adapter->MiniportAdapterHandle,
+                              adapter->ReceiveBufferLength,
+                              FALSE,
+                              adapter->ReceiveBuffer,
+                              adapter->ReceiveBufferPa);
+    }
+
+    if (adapter->TxBuffers != NULL)
+    {
+        NdisMFreeSharedMemory(adapter->MiniportAdapterHandle,
+                              TX_BUFFER_SIZE * TX_DESC_COUNT,
+                              FALSE,
+                              adapter->TxBuffers,
+                              adapter->TxBuffersPa);
+    }
+
+    if (adapter->MapRegistersAllocated)
+    {
+        NdisMFreeMapRegisters(adapter->MiniportAdapterHandle);
     }
 
     //
@@ -339,14 +342,17 @@ MiniportInitialize (
     //
     // Allocate the DMA resources
     //
-    status = NdisMInitializeScatterGatherDma(MiniportAdapterHandle,
-                                             FALSE, // RTL8139 only supports 32-bit addresses
-                                             MAXIMUM_FRAME_SIZE);
+    status = NdisMAllocateMapRegisters(MiniportAdapterHandle,
+                                       0,
+                                       NDIS_DMA_32BITS, // RTL8139 only supports 32-bit addresses
+                                       1, // all DMA goes to and from our shared memory
+                                       MAXIMUM_FRAME_SIZE);
     if (status != NDIS_STATUS_SUCCESS)
     {
         NDIS_DbgPrint(MIN_TRACE, ("Unable to configure DMA\n"));
         goto Cleanup;
     }
+    adapter->MapRegistersAllocated = TRUE;
 
     adapter->ReceiveBufferLength = FULL_RECEIVE_BUFFER_SIZE;
     NdisMAllocateSharedMemory(MiniportAdapterHandle,
@@ -362,13 +368,13 @@ MiniportInitialize (
     }
 
     NdisMAllocateSharedMemory(MiniportAdapterHandle,
-                              MINIMUM_FRAME_SIZE * TX_DESC_COUNT,
+                              TX_BUFFER_SIZE * TX_DESC_COUNT,
                               FALSE,
-                              (PVOID*)&adapter->RuntTxBuffers,
-                              &adapter->RuntTxBuffersPa);
-    if (adapter->RuntTxBuffers == NULL)
+                              (PVOID*)&adapter->TxBuffers,
+                              &adapter->TxBuffersPa);
+    if (adapter->TxBuffers == NULL)
     {
-        NDIS_DbgPrint(MIN_TRACE, ("Unable to allocate runt TX buffer\n"));
+        NDIS_DbgPrint(MIN_TRACE, ("Unable to allocate the TX buffers\n"));
         status = NDIS_STATUS_RESOURCES;
         goto Cleanup;
     }

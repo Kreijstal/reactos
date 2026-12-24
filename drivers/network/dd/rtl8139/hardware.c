@@ -93,6 +93,15 @@ NICRemoveReceiveBuffer (
     return NDIS_STATUS_SUCCESS;
 }
 
+VOID
+NTAPI
+NICDisableTxRx (
+    IN PRTL_ADAPTER Adapter
+    )
+{
+    NdisRawWritePortUchar(Adapter->IoBase + R_CMD, 0);
+}
+
 NDIS_STATUS
 NTAPI
 NICEnableTxRx (
