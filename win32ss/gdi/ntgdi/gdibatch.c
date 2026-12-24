@@ -138,7 +138,7 @@ GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr, ULONG cjMax)
         }
         // Save current attributes and flags
         crColor         = dc->pdcattr->crForegroundClr;
-        crBkColor       = dc->pdcattr->ulBackgroundClr;
+        crBkColor       = dc->pdcattr->crBackgroundClr;
         crBrushClr      = dc->pdcattr->crBrushClr;
         ulForegroundClr = dc->pdcattr->ulForegroundClr;
         ulBackgroundClr = dc->pdcattr->ulBackgroundClr;
@@ -205,7 +205,7 @@ GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr, ULONG cjMax)
         }
         // Save current attributes and flags
         crColor         = dc->pdcattr->crForegroundClr;
-        crBkColor       = dc->pdcattr->ulBackgroundClr;
+        crBkColor       = dc->pdcattr->crBackgroundClr;
         crBrushClr      = dc->pdcattr->crBrushClr;
         ulForegroundClr = dc->pdcattr->ulForegroundClr;
         ulBackgroundClr = dc->pdcattr->ulBackgroundClr;
@@ -303,7 +303,7 @@ GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr, ULONG cjMax)
         }
         if (dc->pdcattr->crBackgroundClr != pgO->crBackgroundClr)
         {
-            crBkColor = dc->pdcattr->ulBackgroundClr;
+            crBkColor = dc->pdcattr->crBackgroundClr;
             dc->pdcattr->crBackgroundClr = pgO->crBackgroundClr;
             ulBackgroundClr = dc->pdcattr->ulBackgroundClr;
             dc->pdcattr->ulBackgroundClr = pgO->ulBackgroundClr;
