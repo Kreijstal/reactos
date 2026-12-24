@@ -206,6 +206,7 @@ HANDLE NTAPI DxDdCreateSurfaceObject(HANDLE hDirectDrawLocal, HANDLE hSurface, P
 
 
 /* Internal functions */
+DWORD FASTCALL intDdCanCreateSurfaceOrBuffer(HANDLE DdHandle, PDD_CANCREATESURFACEDATA puSurfaceData, BOOL D3DBuffer);
 BOOL FASTCALL VerifyObjectOwner(PDD_ENTRY pEntry);
 BOOL FASTCALL DdHmgCreate(VOID);
 BOOL FASTCALL DdHmgDestroy(VOID);
