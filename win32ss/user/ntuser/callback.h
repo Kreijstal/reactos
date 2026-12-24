@@ -86,3 +86,10 @@ APIENTRY
 co_ClientImmLoadLayout(
     _In_ HKL hKL,
     _Inout_ PIMEINFOEX pImeInfoEx);
+
+NTSTATUS
+IntUserModeCallback(ULONG RoutineIndex, PVOID Argument, ULONG ArgumentLength,
+                    PVOID *Result, PULONG ResultLength);
+
+NTSTATUS
+IntCopyCallbackResult(PVOID pvDest, ULONG cbDest, PVOID ResultPointer, ULONG ResultLength);

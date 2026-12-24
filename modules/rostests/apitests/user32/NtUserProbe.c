@@ -17,9 +17,11 @@
 #include <ddk/immdev.h>
 #include <imm32_undoc.h>
 #include <ndk/exfuncs.h>
+#include <ndk/kefuncs.h>
 #include <ndk/rtlfuncs.h>
 #include <undocuser.h>
 #include <ntuser.h>
+#include <callback.h>
 
 /* The top page of the address space is never mapped, on 32 and 64 bit */
 #define KERNEL_ADDRESS ((PVOID)(LONG_PTR)-0x1000)
@@ -853,6 +855,67 @@ static void Test_FindExistingCursorIcon(void)
     ok_long(GetLastError(), ERROR_NOACCESS);
 }
 
+static void Test_SecuredTeb(void)
+{
+    PVOID Teb = NtCurrentTeb();
+    DWORD dwOld;
+
+    /* win32k writes to the TEB of all threads that have a queue, without SEH */
+    ok_int(VirtualProtect(Teb, 0x1000, PAGE_READONLY, &dwOld), FALSE);
+    ok_int(VirtualFree(Teb, 0x1000, MEM_DECOMMIT), FALSE);
+    ok_int(VirtualFree(Teb, 0, MEM_RELEASE), FALSE);
+}
+
+typedef NTSTATUS (NTAPI *PCALLBACK)(PVOID, ULONG);
+
+static PVOID s_pResult;
+static ULONG s_cbResult;
+static LONG s_cCalls;
+
+static NTSTATUS NTAPI BadCallback(PVOID Arguments, ULONG ArgumentLength)
+{
+    ++s_cCalls;
+    return NtCallbackReturn(s_pResult, s_cbResult, STATUS_SUCCESS);
+}
+
+/* The program can replace these functions, so it chooses the address of the result */
+static void Test_CallbackResult(void)
+{
+    PVOID *ppTable = (PVOID *)&NtCurrentPeb()->KernelCallbackTable, pOldTable = *ppTable;
+    PCALLBACK Table[USER32_CALLBACK_COUNT];
+    WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, L"NoMenu", L"NtUserProbeMenu" };
+    HWND hwnd, hwndOther;
+    UINT i;
+
+    ok(RegisterClassW(&wc) != 0, "No class\n");
+    hwndOther = CreateTestWindow(WS_POPUP);
+
+    for (i = 0; i < 4; ++i)
+    {
+        s_pResult = (i == 0) ? NULL : (i == 1) ? s_pReserved : (i == 2) ? KERNEL_ADDRESS : (PVOID)Table;
+        s_cbResult = (i == 3) ? 0 : 0x1000;
+        s_cCalls = 0;
+
+        CopyMemory(Table, pOldTable, USER32_CALLBACK_COUNT * sizeof(PVOID));
+        Table[USER32_CALLBACK_LOADMENU] = BadCallback;
+        Table[USER32_CALLBACK_COPYIMAGE] = BadCallback;
+        *ppTable = Table;
+        hwnd = CreateWindowW(wc.lpszClassName, L"Test", WS_OVERLAPPEDWINDOW, 0, 0, 200, 200, NULL, NULL, wc.hInstance, NULL);
+        /* This one makes the small icon */
+        SetClassLongPtrW(hwndOther, GCLP_HICONSM, 0);
+        SetClassLongPtrW(hwndOther, GCLP_HICON, (LONG_PTR)LoadIconW(NULL, MAKEINTRESOURCEW(32512)));
+        *ppTable = pOldTable;
+
+        ok(s_cCalls > 0, "%u: no callback\n", i);
+        ok(hwnd != NULL, "%u: no window\n", i);
+        ok(GetMenu(hwnd) == NULL, "%u: there is a menu\n", i);
+        DestroyWindow(hwnd);
+        SetClassLongPtrW(hwndOther, GCLP_HICON, 0);
+    }
+    DestroyWindow(hwndOther);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -901,6 +964,8 @@ START_TEST(NtUserProbe)
         Test_EnumDisplayDevices,
         Test_SetSystemCursor,
         Test_FindExistingCursorIcon,
+        Test_SecuredTeb,
+        Test_CallbackResult,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
