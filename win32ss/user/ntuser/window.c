@@ -1818,7 +1818,8 @@ IntFixWindowCoordinates(CREATESTRUCTW* Cs, PWND ParentWindow, DWORD* dwShowMode)
 #undef IS_DEFAULT
 }
 
-/* Allocates and initializes a window */
+/* Allocates and initializes a window. The window takes over the reference to the class.
+   When this fails, the reference is released, too. */
 PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
                               PLARGE_STRING WindowName,
                               PCLS Class,
@@ -1886,7 +1887,9 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
 
    if (!pWnd)
    {
-      goto AllocError;
+      /* UserCreateObject has set the last error */
+      IntDereferenceClass(Class, pti->pDeskInfo, pti->ppi);
+      return NULL;
    }
 
    TRACE("Created window object with handle %p\n", hWnd);
@@ -2152,8 +2155,9 @@ AllocError:
    ERR("IntCreateWindow Allocation Error.\n");
    SetLastNtError(STATUS_INSUFFICIENT_RESOURCES);
 Error:
-   if(pWnd)
-      UserDereferenceObject(pWnd);
+   /* The window already has a handle and the reference to the class */
+   co_UserFreeWindow(pWnd, pti->ppi, pti, FALSE);
+   UserDereferenceObject(pWnd);
    return NULL;
 }
 
@@ -2170,7 +2174,6 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    ULONG style;
    PWND Window = NULL, ParentWindow = NULL, OwnerWindow;
    HWND hWnd, hWndParent, hWndOwner, hwndInsertAfter;
-   PWINSTATION_OBJECT WinSta;
    PCLS Class = NULL;
    SIZE Size;
    POINT MaxSize, MaxPos, MinTrack, MaxTrack;
@@ -2190,9 +2193,6 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
       ERR("Thread is not attached to a desktop! Cannot create window (%wZ)\n", ClassName);
       return NULL; // There is nothing to cleanup.
    }
-   WinSta = pti->rpdesk->rpwinstaParent;
-   ObReferenceObjectByPointer(WinSta, KernelMode, ExWindowStationObjectType, 0);
-
    pCsw = NULL;
    pCbtCreate = NULL;
 
@@ -2287,6 +2287,7 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
    if(!Window)
    {
        ERR("IntCreateWindow(%wZ) failed\n", ClassName);
+       Class = NULL; /* Released by IntCreateWindow */
        goto cleanup;
    }
 
@@ -2295,7 +2296,6 @@ co_UserCreateWindowEx(CREATESTRUCTW* Cs,
 
    UserRefObjectCo(Window, &Ref);
    UserDereferenceObject(Window);
-   ObDereferenceObject(WinSta);
 
    /* NCCREATE, WM_NCCALCSIZE and Hooks need the original values */
    Cs->lpszName = (LPCWSTR) WindowName;

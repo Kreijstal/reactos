@@ -780,7 +780,7 @@ IntCloneMenuItems(PMENU Destination, PMENU Source)
    UINT i;
 
    if(!Source->cItems)
-      return FALSE;
+      return TRUE;
 
    NewMenuItem = DesktopHeapAlloc(Destination->head.rpdesk, Source->cItems * sizeof(ITEM));
    if(!NewMenuItem) return FALSE;
@@ -792,10 +792,13 @@ IntCloneMenuItems(PMENU Destination, PMENU Source)
    MenuItem = Source->rgItems;
    for (i = 0; i < Source->cItems; i++, MenuItem++, NewMenuItem++)
    {
+      Destination->cItems = i + 1;
       NewMenuItem->fType = MenuItem->fType;
       NewMenuItem->fState = MenuItem->fState;
       NewMenuItem->wID = MenuItem->wID;
       NewMenuItem->spSubMenu = MenuItem->spSubMenu;
+      if (NewMenuItem->spSubMenu)
+         UserReferenceObject(NewMenuItem->spSubMenu);
       NewMenuItem->hbmpChecked = MenuItem->hbmpChecked;
       NewMenuItem->hbmpUnchecked = MenuItem->hbmpUnchecked;
       NewMenuItem->dwItemData = MenuItem->dwItemData;
@@ -806,8 +809,9 @@ IntCloneMenuItems(PMENU Destination, PMENU Source)
          NewMenuItem->lpstr.Buffer = DesktopHeapAlloc(Destination->head.rpdesk, MenuItem->lpstr.MaximumLength);
          if (!NewMenuItem->lpstr.Buffer)
          {
-             DesktopHeapFree(Destination->head.rpdesk, NewMenuItem);
-             break;
+             /* The items belong to the menu, the caller destroys it */
+             RtlInitUnicodeString(&NewMenuItem->lpstr, NULL);
+             return FALSE;
          }
          RtlCopyUnicodeString(&NewMenuItem->lpstr, &MenuItem->lpstr);
          NewMenuItem->lpstr.Buffer[MenuItem->lpstr.Length / sizeof(WCHAR)] = 0;
@@ -819,7 +823,6 @@ IntCloneMenuItems(PMENU Destination, PMENU Source)
          NewMenuItem->Xlpstr = NewMenuItem->lpstr.Buffer;
       }
       NewMenuItem->hbmp = MenuItem->hbmp;
-      Destination->cItems = i + 1;
    }
    return TRUE;
 }
@@ -861,7 +864,13 @@ IntCloneMenu(PMENU Source)
    Menu->hWnd = NULL;
    Menu->TimeToHide = FALSE;
 
-   IntCloneMenuItems(Menu, Source);
+   if (!IntCloneMenuItems(Menu, Source))
+   {
+      EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+      IntReleaseMenuObject(Menu);
+      IntDestroyMenuObject(Menu, FALSE);
+      return NULL;
+   }
 
    return Menu;
 }
@@ -5215,7 +5224,13 @@ PMENU FASTCALL MENU_GetSystemMenu(PWND Window, PMENU Popup)
       ItemInfo.dwTypeData = NULL;
       ItemInfo.cch = 0;
       ItemInfo.hSubMenu = UserHMGetHandle(NewMenu);
-      IntInsertMenuItem(SysMenu, (UINT) -1, TRUE, &ItemInfo, NULL);
+      if (!IntInsertMenuItem(SysMenu, (UINT) -1, TRUE, &ItemInfo, NULL))
+      {
+         if (!Popup)
+            IntDestroyMenuObject(NewMenu, FALSE);
+         IntDestroyMenuObject(SysMenu, FALSE);
+         return NULL;
+      }
 
       return SysMenu;
    }

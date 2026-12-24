@@ -79,6 +79,7 @@ list(APPEND SOURCE
     TrackMouseEvent.c
     TrackPopupMenuEx.c
     UserHandleGrantAccess.c
+    UserHandleLimit.c
     VirtualKey.c
     WndProc.c
     wsprintf.c)
