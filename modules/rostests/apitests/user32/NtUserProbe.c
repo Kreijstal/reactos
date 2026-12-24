@@ -469,6 +469,9 @@ static void Test_WindowStationName(void)
     UNICODE_STRING us;
     HWINSTA hwinsta;
 
+    ok(NtUserOpenWindowStation(s_pReserved, 0) == NULL, "There is a window station\n");
+    ok(NtUserCreateWindowStation(s_pReserved, 0, 0, 0, 0, 0, 0) == NULL, "There is a window station\n");
+
     /* The object attributes are valid but the name is not */
     InitializeObjectAttributes(&oa, s_pReserved, OBJ_CASE_INSENSITIVE, NULL, NULL);
     ok(NtUserOpenWindowStation(&oa, 0) == NULL, "There is a window station\n");
@@ -574,6 +577,28 @@ static void Test_ComboBoxInfo(void)
     UnregisterClassW(L"NtUserProbeCombo", wc.hInstance);
 }
 
+/* Destroys the window in the first message about its position */
+static LRESULT CALLBACK DestroyWndProc(HWND hwnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    if (GetWindowLongPtrW(hwnd, GWLP_USERDATA) &&
+        (Msg == WM_SHOWWINDOW || Msg == WM_WINDOWPOSCHANGING || Msg == WM_NCCALCSIZE))
+    {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, Msg, wParam, lParam);
+}
+
+static HWND CreateDestroyWindow(DWORD Style)
+{
+    HWND hwnd = CreateTestWindow(Style);
+
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)DestroyWndProc);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1);
+    return hwnd;
+}
+
 static void Test_MinMaximize(void)
 {
     HWND hwnd = CreateTestWindow(WS_OVERLAPPEDWINDOW);
@@ -581,6 +606,10 @@ static void Test_MinMaximize(void)
     NtUserMinMaximize(hwnd, SW_SHOWNORMAL, FALSE);
     ok_int(IsWindowVisible(hwnd), TRUE);
     DestroyWindow(hwnd);
+
+    hwnd = CreateDestroyWindow(WS_OVERLAPPEDWINDOW);
+    NtUserMinMaximize(hwnd, SW_SHOWNORMAL, FALSE);
+    ok(!IsWindow(hwnd), "There is a window\n");
 }
 
 static void Test_SetWindowRgn(void)
@@ -589,6 +618,10 @@ static void Test_SetWindowRgn(void)
 
     ok_int(NtUserSetWindowRgn(hwnd, CreateRectRgn(0, 0, 50, 50), TRUE), 1);
     DestroyWindow(hwnd);
+
+    hwnd = CreateDestroyWindow(WS_POPUP | WS_VISIBLE);
+    NtUserSetWindowRgn(hwnd, CreateRectRgn(0, 0, 50, 50), TRUE);
+    ok(!IsWindow(hwnd), "There is a window\n");
 }
 
 static void Test_DesktopWindowProc(void)
@@ -599,6 +632,10 @@ static void Test_DesktopWindowProc(void)
     NtUserMessageCall(hwnd, WM_DISPLAYCHANGE, 0, 0, (ULONG_PTR)&lResult, FNID_DESKTOP, FALSE);
     ok(IsWindow(hwnd), "No window\n");
     DestroyWindow(hwnd);
+
+    hwnd = CreateDestroyWindow(WS_POPUP | WS_VISIBLE);
+    NtUserMessageCall(hwnd, WM_DISPLAYCHANGE, 0, 0, (ULONG_PTR)&lResult, FNID_DESKTOP, FALSE);
+    ok(!IsWindow(hwnd), "There is a window\n");
 }
 
 static void Test_ToUnicodeEx(void)
