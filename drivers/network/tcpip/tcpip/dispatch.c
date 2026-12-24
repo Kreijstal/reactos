@@ -1822,46 +1822,21 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
     NTSTATUS Status = STATUS_DEVICE_DOES_NOT_EXIST;
     PIP_SET_ADDRESS IpAddrChange =
         (PIP_SET_ADDRESS)Irp->AssociatedIrp.SystemBuffer;
+    PIP_INTERFACE Interface = NULL;
+    KIRQL OldIrql;
     IF_LIST_ITER(IF);
 
     TI_DbgPrint(MID_TRACE,("Setting IP Address for adapter %d\n",
 			   IpAddrChange->NteIndex));
 
+    TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
+
     ForEachInterface(IF) {
 	TI_DbgPrint(MID_TRACE,("Looking at adapter %d\n", IF->Index));
 
         if( IF->Index == IpAddrChange->NteIndex ) {
-            if ((IF->Unicast.Address.IPv4Address == IpAddrChange->Address) &&
-                (IF->Netmask.Address.IPv4Address == IpAddrChange->Netmask)) {
-                IpAddrChange->Address = IF->Index;
-                Irp->IoStatus.Information = IF->Index;
-                Status = STATUS_SUCCESS;
-                break;
-            }
-
-            IPRemoveInterfaceRoute( IF );
-
-            IF->Unicast.Type = IP_ADDRESS_V4;
-            IF->Unicast.Address.IPv4Address = IpAddrChange->Address;
-
-            IF->Netmask.Type = IP_ADDRESS_V4;
-            IF->Netmask.Address.IPv4Address = IpAddrChange->Netmask;
-
-            IF->Broadcast.Type = IP_ADDRESS_V4;
-	    IF->Broadcast.Address.IPv4Address =
-		IF->Unicast.Address.IPv4Address |
-		~IF->Netmask.Address.IPv4Address;
-
-            TI_DbgPrint(MID_TRACE,("New Unicast Address: %x\n",
-                                   IF->Unicast.Address.IPv4Address));
-            TI_DbgPrint(MID_TRACE,("New Netmask        : %x\n",
-                                   IF->Netmask.Address.IPv4Address));
-
-            IPAddInterfaceRoute( IF );
-
-            IpAddrChange->Address = IF->Index;
-            Status = STATUS_SUCCESS;
-            Irp->IoStatus.Information = IF->Index;
+            if (ExAcquireRundownProtection(&IF->Rundown))
+                Interface = IF;
             break;
         }
         if( IF->Unicast.Address.IPv4Address == IpAddrChange->Address ) {
@@ -1870,6 +1845,46 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
         }
     } EndFor(IF);
 
+    TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
+
+    IF = Interface;
+    if (IF) {
+        if ((IF->Unicast.Address.IPv4Address == IpAddrChange->Address) &&
+            (IF->Netmask.Address.IPv4Address == IpAddrChange->Netmask)) {
+            IpAddrChange->Address = IF->Index;
+            Irp->IoStatus.Information = IF->Index;
+            ReleaseInterface(IF);
+            Status = STATUS_SUCCESS;
+            Irp->IoStatus.Status = Status;
+            return Status;
+        }
+
+        IPRemoveInterfaceRoute( IF );
+
+        IF->Unicast.Type = IP_ADDRESS_V4;
+        IF->Unicast.Address.IPv4Address = IpAddrChange->Address;
+
+        IF->Netmask.Type = IP_ADDRESS_V4;
+        IF->Netmask.Address.IPv4Address = IpAddrChange->Netmask;
+
+        IF->Broadcast.Type = IP_ADDRESS_V4;
+        IF->Broadcast.Address.IPv4Address =
+            IF->Unicast.Address.IPv4Address |
+            ~IF->Netmask.Address.IPv4Address;
+
+        TI_DbgPrint(MID_TRACE,("New Unicast Address: %x\n",
+                               IF->Unicast.Address.IPv4Address));
+        TI_DbgPrint(MID_TRACE,("New Netmask        : %x\n",
+                               IF->Netmask.Address.IPv4Address));
+
+        IPAddInterfaceRoute( IF );
+
+        IpAddrChange->Address = IF->Index;
+        Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = IF->Index;
+        ReleaseInterface(IF);
+    }
+
     Irp->IoStatus.Status = Status;
     return Status;
 }
@@ -1877,23 +1892,37 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
 NTSTATUS DispTdiDeleteIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
     PULONG NteIndex = Irp->AssociatedIrp.SystemBuffer;
+    PIP_INTERFACE Interface = NULL;
+    KIRQL OldIrql;
     IF_LIST_ITER(IF);
+
+    TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
 
     ForEachInterface(IF) {
         if( IF->Index == *NteIndex ) {
-            IPRemoveInterfaceRoute( IF );
-            IF->Unicast.Type = IP_ADDRESS_V4;
-            IF->Unicast.Address.IPv4Address = 0;
-
-            IF->Netmask.Type = IP_ADDRESS_V4;
-            IF->Netmask.Address.IPv4Address = 0;
-
-            IF->Broadcast.Type = IP_ADDRESS_V4;
-            IF->Broadcast.Address.IPv4Address = 0;
-
-            Status = STATUS_SUCCESS;
+            if (ExAcquireRundownProtection(&IF->Rundown))
+                Interface = IF;
+            break;
         }
     } EndFor(IF);
+
+    TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
+
+    IF = Interface;
+    if (IF) {
+        IPRemoveInterfaceRoute( IF );
+        IF->Unicast.Type = IP_ADDRESS_V4;
+        IF->Unicast.Address.IPv4Address = 0;
+
+        IF->Netmask.Type = IP_ADDRESS_V4;
+        IF->Netmask.Address.IPv4Address = 0;
+
+        IF->Broadcast.Type = IP_ADDRESS_V4;
+        IF->Broadcast.Address.IPv4Address = 0;
+
+        ReleaseInterface(IF);
+        Status = STATUS_SUCCESS;
+    }
 
     Irp->IoStatus.Status = Status;
     return Status;
@@ -1919,6 +1948,8 @@ WaitForHwAddress ( PDEVICE_OBJECT DeviceObject, PVOID Context) {
             break;
         }
 
+        if (NCE)
+            NBReleaseNeighbor(NCE);
         NCE = NULL;
         Wait.QuadPart = -10000;
         KeDelayExecutionThread(KernelMode, FALSE, &Wait);
@@ -1936,8 +1967,10 @@ WaitForHwAddress ( PDEVICE_OBJECT DeviceObject, PVOID Context) {
             Irp->IoStatus.Information = NCE->LinkAddressLength;
             Status = STATUS_SUCCESS;
         }
+        NBReleaseNeighbor(NCE);
     }
 
+    ReleaseInterface(WorkItem->Interface);
     ExFreePoolWithTag(WorkItem, QUERY_CONTEXT_TAG);
     if (Irp->Flags & IRP_SYNCHRONOUS_API) {
         Irp->IoStatus.Status = Status;
@@ -1951,7 +1984,7 @@ NTSTATUS DispTdiQueryIpHwAddress( PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STA
     PULONG IPs;
     IP_ADDRESS Remote, Local;
     PNEIGHBOR_CACHE_ENTRY NCE;
-    PIP_INTERFACE Interface;
+    PIP_INTERFACE Interface = NULL;
     PQUERY_HW_WORK_ITEM WorkItem;
 
     Irp->IoStatus.Information = 0;
@@ -1994,7 +2027,9 @@ NTSTATUS DispTdiQueryIpHwAddress( PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STA
             goto Exit;
         }
 
+        /* Its memory is not needed anymore: the interface is, until the end */
         Interface = NCE->Interface;
+        NBDereferenceNeighbor(NCE);
     }
     else {
         Interface = AddrLocateInterface(&Local);
@@ -2029,6 +2064,7 @@ NTSTATUS DispTdiQueryIpHwAddress( PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STA
     NCE = NBLocateNeighbor(&Remote, Interface);
     if (NCE != NULL) {
         if (NCE->LinkAddressLength > IrpSp->Parameters.DeviceIoControl.OutputBufferLength) {
+            NBReleaseNeighbor(NCE);
             IoFreeWorkItem(WorkItem->WorkItem);
             ExFreePoolWithTag(WorkItem, QUERY_CONTEXT_TAG);
             Status = STATUS_UNSUCCESSFUL;
@@ -2038,6 +2074,7 @@ NTSTATUS DispTdiQueryIpHwAddress( PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STA
         if (!(NCE->State & NUD_INCOMPLETE)) {
             PVOID LinkAddress = ExAllocatePoolWithTag(PagedPool, NCE->LinkAddressLength, QUERY_CONTEXT_TAG);
             if (LinkAddress == NULL) {
+                NBReleaseNeighbor(NCE);
                 IoFreeWorkItem(WorkItem->WorkItem);
                 ExFreePoolWithTag(WorkItem, QUERY_CONTEXT_TAG);
                 Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -2047,6 +2084,7 @@ NTSTATUS DispTdiQueryIpHwAddress( PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STA
             NBUpdateNeighbor(NCE, LinkAddress, NUD_INCOMPLETE);
             ExFreePoolWithTag(LinkAddress, QUERY_CONTEXT_TAG);
         }
+        NBReleaseNeighbor(NCE);
     }
 
     if (!ARPTransmit(&Remote, NULL, Interface)) {
@@ -2055,6 +2093,9 @@ NTSTATUS DispTdiQueryIpHwAddress( PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STA
         Status = STATUS_UNSUCCESSFUL;
         goto Exit;
     }
+
+    /* WaitForHwAddress releases the interface */
+    Interface = NULL;
 
     if (Irp->Flags & IRP_SYNCHRONOUS_API) {
         WaitForHwAddress(DeviceObject, WorkItem);
@@ -2066,6 +2107,8 @@ NTSTATUS DispTdiQueryIpHwAddress( PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STA
     }
 
 Exit:
+    if (Interface)
+        ReleaseInterface(Interface);
     return Status;
 }
 

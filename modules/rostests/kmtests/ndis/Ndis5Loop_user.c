@@ -18,7 +18,8 @@
  * - it is halted if its start fails after it was initialized.
  *
  * At last tcpip binds to the device as well: it must not use the interface of
- * the device any more once the device is removed.
+ * the device any more once the device is removed, neither for a query nor for a
+ * datagram that is being sent.
  */
 
 #include <kmt_test.h>
@@ -48,6 +49,10 @@ static const NDIS_TEST_DEVICE LoopDevice =
 
 #define QUERY_THREADS       2
 
+#define TEST_ADDRESS        "10.77.5.1"
+#define TEST_BROADCAST      "10.77.5.255"
+#define DATAGRAM_SIZE       3000    /* Three fragments */
+
 static volatile LONG StopQueries;
 static volatile LONG TablesRead;
 static volatile LONG AdapterSeen;
@@ -74,13 +79,21 @@ SetServiceValue(
 
 static
 DWORD
+GetServiceValue(
+    _In_ PCWSTR Name)
+{
+    DWORD Value = 0, Size = sizeof(Value);
+    LONG Error = RegGetValueW(HKEY_LOCAL_MACHINE, SERVICE_KEY, Name, RRF_RT_REG_DWORD,
+                              NULL, &Value, &Size);
+    ok_eq_int(Error, ERROR_SUCCESS);
+    return Value;
+}
+
+static
+DWORD
 GetHalts(VOID)
 {
-    DWORD Halts = 0, Size = sizeof(Halts);
-    LONG Error = RegGetValueW(HKEY_LOCAL_MACHINE, SERVICE_KEY, NDIS5LOOP_HALTS, RRF_RT_REG_DWORD,
-                              NULL, &Halts, &Size);
-    ok_eq_int(Error, ERROR_SUCCESS);
-    return Halts;
+    return GetServiceValue(NDIS5LOOP_HALTS);
 }
 
 static
@@ -198,9 +211,12 @@ WaitForQueries(
 static
 BOOLEAN
 BindTcpip(
-    _In_ BOOLEAN Bind)
+    _In_ BOOLEAN Bind,
+    _In_ BOOLEAN HasAddress)
 {
     static const WCHAR NoAddress[] = L"0.0.0.0\0";
+    static const WCHAR Address[] = L"10.77.5.1\0";
+    static const WCHAR Mask[] = L"255.255.255.0\0";
     WCHAR List[1024], *End;
     DWORD Size = sizeof(List) - sizeof(ADAPTER_EXPORT) - sizeof(WCHAR), Type = 0, Zero = 0;
     HKEY Key;
@@ -249,8 +265,12 @@ BindTcpip(
     if (Error != ERROR_SUCCESS)
         return FALSE;
     RegSetValueExW(Key, L"EnableDHCP", 0, REG_DWORD, (const BYTE *)&Zero, sizeof(Zero));
-    RegSetValueExW(Key, L"IPAddress", 0, REG_MULTI_SZ, (const BYTE *)NoAddress, sizeof(NoAddress));
-    RegSetValueExW(Key, L"SubnetMask", 0, REG_MULTI_SZ, (const BYTE *)NoAddress, sizeof(NoAddress));
+    RegSetValueExW(Key, L"IPAddress", 0, REG_MULTI_SZ,
+                   (const BYTE *)(HasAddress ? Address : NoAddress),
+                   HasAddress ? sizeof(Address) : sizeof(NoAddress));
+    RegSetValueExW(Key, L"SubnetMask", 0, REG_MULTI_SZ,
+                   (const BYTE *)(HasAddress ? Mask : NoAddress),
+                   HasAddress ? sizeof(Mask) : sizeof(NoAddress));
     RegCloseKey(Key);
     return TRUE;
 }
@@ -273,11 +293,11 @@ TestQueriedRemoval(
     BOOL Ok;
 
     trace("Removal during interface queries\n");
-    if (!BindTcpip(TRUE))
+    if (!BindTcpip(TRUE, FALSE))
         return;
     if (!InstallNdisDevice(&LoopDevice, FALSE, &DevInst, InstanceId))
     {
-        BindTcpip(FALSE);
+        BindTcpip(FALSE, FALSE);
         return;
     }
 
@@ -315,7 +335,221 @@ TestQueriedRemoval(
         ok_eq_ulong(Wait, (ULONG)WAIT_OBJECT_0);
         CloseHandle(Threads[i]);
     }
-    BindTcpip(FALSE);
+    BindTcpip(FALSE, FALSE);
+}
+
+typedef struct _REMOVAL
+{
+    DEVINST DevInst;
+    PWSTR InstanceId;
+    SC_HANDLE *Service;
+} REMOVAL, *PREMOVAL;
+
+static
+DWORD
+WINAPI
+RemovalThread(
+    _In_ PVOID Context)
+{
+    PREMOVAL Removal = Context;
+
+    RemoveNdisDevice(FALSE, Removal->DevInst, Removal->InstanceId, Removal->Service);
+    return 0;
+}
+
+static
+DWORD
+WINAPI
+SendThread(
+    _In_ PVOID Context)
+{
+    static CHAR Data[DATAGRAM_SIZE];
+    struct sockaddr_in Address = { 0 };
+
+    Address.sin_family = AF_INET;
+    Address.sin_port = htons(9);
+    Address.sin_addr.s_addr = inet_addr(TEST_BROADCAST);
+    if (sendto(*(SOCKET *)Context, Data, sizeof(Data), 0, (struct sockaddr *)&Address,
+               sizeof(Address)) != sizeof(Data))
+        return WSAGetLastError();
+    return ERROR_SUCCESS;
+}
+
+/* A socket with the address of the device. INVALID_SOCKET if tcpip does not have
+ * that address, or not anymore */
+static
+SOCKET
+OpenTestSocket(VOID)
+{
+    struct sockaddr_in Address = { 0 };
+    BOOL Broadcast = TRUE;
+    SOCKET Socket;
+
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = inet_addr(TEST_ADDRESS);
+    Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (Socket == INVALID_SOCKET)
+        return INVALID_SOCKET;
+    if (bind(Socket, (struct sockaddr *)&Address, sizeof(Address)) ||
+        setsockopt(Socket, SOL_SOCKET, SO_BROADCAST, (const char *)&Broadcast, sizeof(Broadcast)))
+    {
+        closesocket(Socket);
+        return INVALID_SOCKET;
+    }
+    return Socket;
+}
+
+static
+BOOLEAN
+FragmentControl(
+    _In_ HANDLE Device,
+    _In_ ULONG Mode,
+    _Out_ PNDIS5LOOP_RESULTS Results)
+{
+    DWORD Returned;
+    BOOL Ok;
+
+    RtlZeroMemory(Results, sizeof(*Results));
+    Ok = DeviceIoControl(Device, IOCTL_NDIS5LOOP_HOLD_FRAGMENT, &Mode, sizeof(Mode),
+                         Results, sizeof(*Results), &Returned, NULL);
+    ok(Ok, "IOCTL failed with %lu\n", GetLastError());
+    return !!Ok;
+}
+
+/* Installs the device with an address, and opens it and a socket with that address */
+static
+BOOLEAN
+OpenSendTest(
+    _Out_ DEVINST *DevInst,
+    _Out_writes_(MAX_DEVICE_ID_LEN) PWSTR InstanceId,
+    _Out_ PHANDLE Device,
+    _Out_ SOCKET *Socket)
+{
+    WSADATA WsaData;
+    INT Error;
+    ULONG i;
+
+    *Socket = INVALID_SOCKET;
+    SetServiceValue(NDIS5LOOP_FRAGMENTS, 0);
+    if (!BindTcpip(TRUE, TRUE))
+        return FALSE;
+    if (!InstallNdisDevice(&LoopDevice, FALSE, DevInst, InstanceId))
+    {
+        BindTcpip(FALSE, FALSE);
+        return FALSE;
+    }
+
+    Error = WSAStartup(MAKEWORD(2, 2), &WsaData);
+    ok_eq_int(Error, 0);
+    *Device = CreateFileW(NDIS5LOOP_DOS_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(*Device != INVALID_HANDLE_VALUE, "Opening the device failed with %lu\n", GetLastError());
+    if (*Device != INVALID_HANDLE_VALUE)
+    {
+        for (i = 0; i < 200 && *Socket == INVALID_SOCKET; i++)
+        {
+            *Socket = OpenTestSocket();
+            if (*Socket == INVALID_SOCKET)
+                Sleep(100);
+        }
+        ok(*Socket != INVALID_SOCKET, "No socket with the address of the device\n");
+    }
+    return TRUE;
+}
+
+static
+VOID
+CloseSendTest(
+    _In_ SOCKET Socket)
+{
+    if (Socket != INVALID_SOCKET)
+        closesocket(Socket);
+    BindTcpip(FALSE, FALSE);
+    WSACleanup();
+}
+
+/* Removes the device while the miniport is called with the first fragment of a
+ * datagram: the sender needs the interface and the neighbor for the others
+ * still. It keeps a processor busy */
+static
+VOID
+TestSendingRemoval(
+    _In_ DWORD Processors,
+    _Inout_ SC_HANDLE *Service)
+{
+    WCHAR InstanceId[MAX_DEVICE_ID_LEN];
+    HANDLE Device, Sender = NULL, Remover = NULL;
+    SOCKET Socket;
+    NDIS5LOOP_RESULTS Results;
+    SOCKET Probe = 0;
+    REMOVAL Removal;
+    DWORD Wait, Error;
+    ULONG i;
+
+    trace("Removal while a datagram is sent\n");
+    if (!OpenSendTest(&Removal.DevInst, InstanceId, &Device, &Socket))
+        return;
+    Removal.InstanceId = InstanceId;
+    Removal.Service = Service;
+
+    if (Socket != INVALID_SOCKET && FragmentControl(Device, NDIS5LOOP_FRAGMENT_HOLD, &Results))
+    {
+        Sender = CreateThread(NULL, 0, SendThread, &Socket, CREATE_SUSPENDED, NULL);
+        ok(Sender != NULL, "CreateThread failed with %lu\n", GetLastError());
+        /* The first processor may be the one that wakes the others */
+        ok(SetThreadAffinityMask(Sender, (DWORD_PTR)1 << (Processors - 1)) != 0,
+           "SetThreadAffinityMask failed with %lu\n", GetLastError());
+        ResumeThread(Sender);
+        for (i = 0; i < 100 && !Results.FragmentHeld; i++)
+        {
+            Sleep(10);
+            if (!FragmentControl(Device, NDIS5LOOP_FRAGMENT_QUERY, &Results))
+                break;
+        }
+        ok_eq_long(Results.FragmentHeld, 1L);
+    }
+
+    Remover = CreateThread(NULL, 0, RemovalThread, &Removal, 0, NULL);
+    ok(Remover != NULL, "CreateThread failed with %lu\n", GetLastError());
+    if (Sender != NULL)
+    {
+        /* tcpip has begun to remove the interface when its address is not valid
+         * anymore. This does not call the miniport, as a query would */
+        for (i = 0; i < 100 && Probe != INVALID_SOCKET; i++)
+        {
+            Probe = OpenTestSocket();
+            if (Probe != INVALID_SOCKET)
+                closesocket(Probe);
+            Sleep(10);
+        }
+        ok(Probe == INVALID_SOCKET, "The interface is not removed\n");
+        /* It cannot be done while the miniport is called */
+        Wait = WaitForSingleObject(Remover, 500);
+        ok_eq_ulong(Wait, (ULONG)WAIT_TIMEOUT);
+
+        FragmentControl(Device, NDIS5LOOP_FRAGMENT_RELEASE, &Results);
+        ok_eq_long(Results.TimedOut, 0L);
+    }
+    if (Device != INVALID_HANDLE_VALUE)
+        CloseHandle(Device);
+    if (Sender != NULL)
+    {
+        Wait = WaitForSingleObject(Sender, 20000);
+        ok_eq_ulong(Wait, (ULONG)WAIT_OBJECT_0);
+        Error = ERROR_IO_PENDING;
+        GetExitCodeThread(Sender, &Error);
+        ok_eq_ulong(Error, (ULONG)ERROR_SUCCESS);
+        CloseHandle(Sender);
+    }
+    if (Remover != NULL)
+    {
+        Wait = WaitForSingleObject(Remover, 40000);
+        ok_eq_ulong(Wait, (ULONG)WAIT_OBJECT_0);
+        CloseHandle(Remover);
+    }
+    if (Sender != NULL)
+        ok_eq_ulong(GetServiceValue(NDIS5LOOP_FRAGMENTS), 3UL);
+
+    CloseSendTest(Socket);
 }
 
 START_TEST(Ndis5Loop)
@@ -416,6 +650,8 @@ START_TEST(Ndis5Loop)
     TestFailedStart(OID_802_3_CURRENT_ADDRESS, &Service);
     TestFailedStart(OID_802_3_MAXIMUM_LIST_SIZE, &Service);
 
+    if (SystemInfo.dwNumberOfProcessors > 1)
+        TestSendingRemoval(SystemInfo.dwNumberOfProcessors, &Service);
     TestQueriedRemoval(&Service);
 
     if (Service)

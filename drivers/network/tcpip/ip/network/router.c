@@ -99,6 +99,8 @@ VOID DestroyFIBE(
     /* Unlink the FIB entry from the list */
     RemoveEntryList(&FIBE->ListEntry);
 
+    NBDereferenceNeighbor(FIBE->Router);
+
     /* And free the FIB entry */
     FreeFIB(FIBE);
 }
@@ -129,10 +131,13 @@ VOID DestroyFIBEs(
 
 
 UINT CountFIBs(PIP_INTERFACE IF) {
+    KIRQL OldIrql;
     UINT FibCount = 0;
     PLIST_ENTRY CurrentEntry;
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
+
+    TcpipAcquireSpinLock(&FIBLock, &OldIrql);
 
     CurrentEntry = FIBListHead.Flink;
     while (CurrentEntry != &FIBListHead) {
@@ -143,27 +148,36 @@ UINT CountFIBs(PIP_INTERFACE IF) {
         CurrentEntry = NextEntry;
     }
 
+    TcpipReleaseSpinLock(&FIBLock, OldIrql);
+
     return FibCount;
 }
 
 
-UINT CopyFIBs( PIP_INTERFACE IF, PFIB_ENTRY Target ) {
+/* The caller has to dereference the routers of the copies */
+UINT CopyFIBs( PIP_INTERFACE IF, PFIB_ENTRY Target, UINT MaxCount ) {
+    KIRQL OldIrql;
     UINT FibCount = 0;
     PLIST_ENTRY CurrentEntry;
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
 
+    TcpipAcquireSpinLock(&FIBLock, &OldIrql);
+
     CurrentEntry = FIBListHead.Flink;
-    while (CurrentEntry != &FIBListHead) {
+    while (CurrentEntry != &FIBListHead && FibCount < MaxCount) {
         NextEntry = CurrentEntry->Flink;
 	Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
         if (Current->Router->Interface == IF)
         {
 	    Target[FibCount] = *Current;
+	    NBReferenceNeighbor(Current->Router);
 	    FibCount++;
         }
         CurrentEntry = NextEntry;
     }
+
+    TcpipReleaseSpinLock(&FIBLock, OldIrql);
 
     return FibCount;
 }
@@ -231,9 +245,8 @@ PFIB_ENTRY RouterAddRoute(
  * RETURNS:
  *     Pointer to FIB entry if the route was added, NULL if not
  * NOTES:
- *     The FIB entry references the NetworkAddress, Netmask and
- *     the NCE of the router. The caller is responsible for providing
- *     these references
+ *     The FIB entry takes a reference to the NCE of the router. The
+ *     caller has acquired the NCE, and has to release it still
  */
 {
     PFIB_ENTRY FIBE;
@@ -256,6 +269,7 @@ PFIB_ENTRY RouterAddRoute(
 		   sizeof(FIBE->NetworkAddress) );
     RtlCopyMemory( &FIBE->Netmask, Netmask,
 		   sizeof(FIBE->Netmask) );
+    NBReferenceNeighbor(Router);
     FIBE->Router         = Router;
     FIBE->Metric         = Metric;
 
@@ -263,6 +277,38 @@ PFIB_ENTRY RouterAddRoute(
     TcpipInterlockedInsertTailList(&FIBListHead, &FIBE->ListEntry, &FIBLock);
 
     return FIBE;
+}
+
+
+static VOID RouterReplaceNeighbor(
+    PNEIGHBOR_CACHE_ENTRY Old,
+    PNEIGHBOR_CACHE_ENTRY New)
+/*
+ * FUNCTION: Lets all routes over one NCE use another one
+ * NOTES:
+ *     The caller has acquired both
+ */
+{
+    KIRQL OldIrql;
+    PLIST_ENTRY CurrentEntry;
+    PFIB_ENTRY Current;
+
+    TcpipAcquireSpinLock(&FIBLock, &OldIrql);
+
+    for (CurrentEntry = FIBListHead.Flink;
+         CurrentEntry != &FIBListHead;
+         CurrentEntry = CurrentEntry->Flink)
+    {
+        Current = CONTAINING_RECORD(CurrentEntry, FIB_ENTRY, ListEntry);
+        if (Current->Router == Old)
+        {
+            NBReferenceNeighbor(New);
+            Current->Router = New;
+            NBDereferenceNeighbor(Old);
+        }
+    }
+
+    TcpipReleaseSpinLock(&FIBLock, OldIrql);
 }
 
 
@@ -275,7 +321,7 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Inte
  * RETURNS:
  *     Pointer to NCE for router, NULL if none was found
  * NOTES:
- *     If found the NCE is referenced
+ *     If found the NCE is acquired
  */
 {
     KIRQL OldIrql;
@@ -312,8 +358,11 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Inte
 				  A2S(&NCE->Address), Length));
 
 	if(Length >= MaskLength && (Length > BestLength || !BestNCE) &&
-           ((!(State & NUD_STALE) && !(State & NUD_INCOMPLETE)) || !BestNCE)) {
+           ((!(State & NUD_STALE) && !(State & NUD_INCOMPLETE)) || !BestNCE) &&
+           NBAcquireNeighbor(NCE)) {
 	    /* This seems to be a better router */
+	    if (BestNCE)
+	        NBReleaseNeighbor(BestNCE);
 	    BestNCE    = NCE;
 	    BestLength = Length;
 	    TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
@@ -323,6 +372,17 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Inte
     }
 
     TcpipReleaseSpinLock(&FIBLock, OldIrql);
+
+    if (BestNCE && BestNCE->Removed)
+    {
+        /* The router timed out, or its ARP entry was deleted. The route is
+         * there still: look for the router again */
+        NCE = NBFindOrCreateNeighbor(BestNCE->Interface, &BestNCE->Address, TRUE);
+        if (NCE)
+            RouterReplaceNeighbor(BestNCE, NCE);
+        NBReleaseNeighbor(BestNCE);
+        BestNCE = NCE;
+    }
 
     if( BestNCE ) {
 	TI_DbgPrint(DEBUG_ROUTER,("Routing to %s\n", A2S(&BestNCE->Address)));
@@ -342,8 +402,8 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination)
  * RETURNS:
  *     Status of operation
  * NOTES:
- *     The RCN is referenced for the caller. The caller is responsible
- *     for dereferencing it after use
+ *     The NCE is acquired for the caller. The caller is responsible
+ *     for releasing it after use
  */
 {
     PNEIGHBOR_CACHE_ENTRY NCE = NULL;
@@ -363,6 +423,7 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestination(PIP_ADDRESS Destination)
     if (Interface) {
 	/* The destination address is on-link. Check our neighbor cache */
 	NCE = NBFindOrCreateNeighbor(Interface, Destination, FALSE);
+	ReleaseInterface(Interface);
     } else {
 	/* Destination is not on any subnets we're on. Find a router to use */
 	NCE = RouterGetRoute(Destination, NULL);
@@ -386,8 +447,8 @@ PNEIGHBOR_CACHE_ENTRY RouteGetRouteToDestinationOnInterface(PIP_ADDRESS Destinat
  *     Pointer to NCE for the next hop, NULL if the destination cannot be
  *     reached over this interface
  * NOTES:
- *     The NCE is referenced for the caller. The caller is responsible
- *     for dereferencing it after use
+ *     The NCE is acquired for the caller. The caller is responsible
+ *     for releasing it after use
  */
 {
     ASSERT(Interface != NULL);
@@ -524,6 +585,7 @@ PFIB_ENTRY RouterCreateRoute(
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
     PNEIGHBOR_CACHE_ENTRY NCE;
+    PFIB_ENTRY FIBE;
 
     TcpipAcquireSpinLock(&FIBLock, &OldIrql);
 
@@ -548,7 +610,7 @@ PFIB_ENTRY RouterCreateRoute(
 
     TcpipReleaseSpinLock(&FIBLock, OldIrql);
 
-    /* The NCE references RouterAddress. The NCE is referenced for us */
+    /* The NCE is acquired for us */
     NCE = NBFindOrCreateNeighbor(Interface, RouterAddress, TRUE);
 
     if (!NCE) {
@@ -556,7 +618,10 @@ PFIB_ENTRY RouterCreateRoute(
         return NULL;
     }
 
-    return RouterAddRoute(NetworkAddress, Netmask, NCE, ProcessAutoMetric(Interface));
+    FIBE = RouterAddRoute(NetworkAddress, Netmask, NCE, ProcessAutoMetric(Interface));
+    NBReleaseNeighbor(NCE);
+
+    return FIBE;
 }
 
 

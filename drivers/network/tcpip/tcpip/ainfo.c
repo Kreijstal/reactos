@@ -87,8 +87,14 @@ TDI_STATUS SetAddressOption(TDIObjectID *ID,
          /* An index of zero clears the binding; anything else must name an
           * interface that exists right now, exactly like Windows which fails
           * the option instead of silently sending out of another adapter */
-         if ((IfIndex != 0) && (GetInterfaceByIndex(IfIndex) == NULL))
-             return TDI_INVALID_PARAMETER;
+         if (IfIndex != 0)
+         {
+             PIP_INTERFACE Interface = GetInterfaceByIndex(IfIndex);
+
+             if (Interface == NULL)
+                 return TDI_INVALID_PARAMETER;
+             ReleaseInterface(Interface);
+         }
 
          Options->UnicastIfIndex = IfIndex;
          return TDI_SUCCESS;

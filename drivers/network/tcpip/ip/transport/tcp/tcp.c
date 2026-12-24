@@ -391,6 +391,7 @@ NTSTATUS TCPConnect
         }
 
         bindaddr.addr = NCE->Interface->Unicast.Address.IPv4Address;
+        NBReleaseNeighbor(NCE);
     }
     else
     {

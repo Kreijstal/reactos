@@ -170,7 +170,8 @@ typedef struct _IP_INTERFACE {
     LL_TRANSMIT_ROUTINE Transmit; /* Pointer to transmit function */
     PVOID TCPContext;             /* TCP Content for this interface */
     SEND_RECV_STATS Stats;        /* Send/Receive statistics */
-    EX_RUNDOWN_REF Rundown;       /* Held by information requests, see GetInterfaceContext */
+    BOOLEAN Removing;             /* No packet may wait for a neighbor's address anymore */
+    EX_RUNDOWN_REF Rundown;       /* Held by everybody who uses the interface */
 } IP_INTERFACE, *PIP_INTERFACE;
 
 typedef struct _IP_SET_ADDRESS {

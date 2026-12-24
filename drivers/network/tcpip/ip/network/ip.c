@@ -264,18 +264,20 @@ static
 VOID RundownInterface(
     PIP_INTERFACE IF)
 /*
- * FUNCTION: Waits for the information requests that use an interface, and
- *           lets no new one find it
+ * FUNCTION: Waits for the senders and the information requests that use an
+ *           interface, and lets no new one find it
  * ARGUMENTS:
  *     IF = Pointer to interface that goes away
  * NOTES:
- *     The requests use the link layer adapter and send NDIS requests to it:
- *     both have to be there still. May be called again.
+ *     They use the link layer adapter, and send packets and NDIS requests to
+ *     it: both have to be there still. A sender does not wait for the miniport
+ *     to complete its packet (see LANTransmit). May be called again.
  */
 {
     PAGED_CODE();
 
     RemoveTDIInterfaceEntity(IF);
+    NBAbortPacketsForInterface(IF);
     ExWaitForRundownProtectionRelease(&IF->Rundown);
     /* Without this a second call would wait for the wait block of the first */
     ExRundownCompleted(&IF->Rundown);
@@ -318,6 +320,7 @@ VOID IPAddInterfaceRoute( PIP_INTERFACE IF ) {
     if (!RouterAddRoute(&NetworkAddress, &IF->Netmask, NCE, 1)) {
 	TI_DbgPrint(MIN_TRACE, ("Could not add route due to insufficient resources.\n"));
     }
+    NBReleaseNeighbor(NCE);
 
     /* Send a gratuitous ARP packet to update the route caches of
      * other computers */
@@ -382,6 +385,7 @@ VOID IPRemoveInterfaceRoute( PIP_INTERFACE IF ) {
        RouterRemoveRoute(&GeneralRoute, &IF->Netmask, &IF->Unicast, IF);
 
        NBRemoveNeighbor(NCE);
+       NBReleaseNeighbor(NCE);
     }
 }
 

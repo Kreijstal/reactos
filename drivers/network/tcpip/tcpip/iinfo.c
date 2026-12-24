@@ -241,6 +241,7 @@ TDI_STATUS InfoTdiSetArptableMIB(PIP_INTERFACE IF, PVOID Buffer, UINT BufferSize
     PIPARP_ENTRY ArpEntry = Buffer;
     IP_ADDRESS Address;
     PNEIGHBOR_CACHE_ENTRY NCE;
+    BOOLEAN Found = FALSE;
 
     if (!Buffer || BufferSize < sizeof(IPARP_ENTRY))
         return TDI_INVALID_PARAMETER;
@@ -256,21 +257,27 @@ TDI_STATUS InfoTdiSetArptableMIB(PIP_INTERFACE IF, PVOID Buffer, UINT BufferSize
 
     NCE = NBLocateNeighbor(&Address, IF);
     if (NCE)
+    {
+        Found = TRUE;
         NBRemoveNeighbor(NCE);
+        NBReleaseNeighbor(NCE);
+    }
 
     /* An entry is deleted by making it invalid */
     if (ArpEntry->Type == ARP_ENTRY_INVALID)
-        return NCE ? TDI_SUCCESS : TDI_INVALID_PARAMETER;
+        return Found ? TDI_SUCCESS : TDI_INVALID_PARAMETER;
 
-    if (NBAddNeighbor(IF,
-                      &Address,
-                      ArpEntry->PhysAddr,
-                      ArpEntry->AddrSize,
-                      NUD_PERMANENT,
-                      0))
-        return TDI_SUCCESS;
-    else
+    NCE = NBAddNeighbor(IF,
+                        &Address,
+                        ArpEntry->PhysAddr,
+                        ArpEntry->AddrSize,
+                        NUD_PERMANENT,
+                        0);
+    if (!NCE)
         return TDI_INVALID_PARAMETER;
+
+    NBReleaseNeighbor(NCE);
+    return TDI_SUCCESS;
 }
 
 VOID InsertTDIInterfaceEntity( PIP_INTERFACE Interface ) {

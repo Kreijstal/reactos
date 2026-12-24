@@ -17,10 +17,12 @@
 /*
  * Values of the service key. FailOid: the miniport fails the queries of this
  * OID, so that its start fails after MiniportInitialize. Halts: the miniport
- * counts its MiniportHalt calls.
+ * counts its MiniportHalt calls. Fragments: how many IP fragments it was
+ * given, written there too.
  */
 #define NDIS5LOOP_FAIL_OID  L"FailOid"
 #define NDIS5LOOP_HALTS     L"Halts"
+#define NDIS5LOOP_FRAGMENTS L"Fragments"
 
 /* Out: NDIS5LOOP_RESULTS */
 #define IOCTL_NDIS5LOOP_TIMERS \
@@ -38,6 +40,16 @@
 #define IOCTL_NDIS5LOOP_SLOW_QUERIES \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x904, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define NDIS5LOOP_QUERY_TIME            100     /* Milliseconds */
+
+/* In: ULONG, NDIS5LOOP_FRAGMENT_* */
+#define IOCTL_NDIS5LOOP_HOLD_FRAGMENT \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x905, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+/* The miniport shall stay in MiniportSend with the next fragment of an UDP datagram */
+#define NDIS5LOOP_FRAGMENT_HOLD         0
+/* Only get the results */
+#define NDIS5LOOP_FRAGMENT_QUERY        1
+/* It shall go on */
+#define NDIS5LOOP_FRAGMENT_RELEASE      2
 
 #define NDIS5LOOP_ADDRESS   { 0x02, 0x4B, 0x4D, 0x54, 0x4E, 0x35 }
 
@@ -75,6 +87,7 @@ typedef struct _NDIS5LOOP_RESULTS
     LONG RunsAfterCancel;
     LONG RunsAfterReplace;      /* One per replaced timer */
     LONG Resets;
+    LONG FragmentHeld;
 
     /* Protocol */
     LONG Received;

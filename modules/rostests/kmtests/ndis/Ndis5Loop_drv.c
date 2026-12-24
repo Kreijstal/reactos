@@ -88,6 +88,9 @@ static volatile LONG InRefusal;
 static PNDIS_PACKET HeldPacket;
 static ULONG PacketFilter;
 static BOOLEAN SlowQueries;
+static volatile LONG HoldFragment;  /* Stay in MiniportSend with the next fragment */
+static volatile LONG StallFragment; /* until this is 0 */
+static ULONG Fragments;
 
 /* Protocol */
 static NDIS_HANDLE ProtocolHandle;
@@ -299,6 +302,20 @@ CopyFromPacket(
     return Copied;
 }
 
+/* A part of an UDP datagram that tcpip sends */
+static
+BOOLEAN
+IsFragment(
+    _In_ PNDIS_PACKET Packet)
+{
+    UCHAR Header[34];   /* Ethernet and IPv4 */
+
+    return CopyFromPacket(Packet, Header, sizeof(Header)) == sizeof(Header) &&
+           Header[12] == 0x08 && Header[13] == 0x00 &&
+           Header[23] == 17 &&
+           ((Header[20] & 0x3F) != 0 || Header[21] != 0);
+}
+
 static
 NDIS_STATUS
 NTAPI
@@ -334,6 +351,20 @@ LoopSend(
         }
         LeaveMiniport();
         return Held ? NDIS_STATUS_PENDING : NDIS_STATUS_RESOURCES;
+    }
+    if (IsFragment(Packet))
+    {
+        Fragments++;
+        if (InterlockedExchange(&HoldFragment, 0))
+        {
+            ULONG i;
+
+            InterlockedExchange(&Results.FragmentHeld, 1);
+            for (i = 0; StallFragment && i < 5000 * 20; i++)
+                KeStallExecutionProcessor(50);
+            if (StallFragment)
+                InterlockedIncrement(&Results.TimedOut);
+        }
     }
     ListEntry = ExInterlockedRemoveHeadList(&FreeList, &QueueLock);
     if (ListEntry == NULL)
@@ -609,6 +640,8 @@ LoopHalt(
     Halts++;
     RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"KmtNdis5Loop", NDIS5LOOP_HALTS,
                           REG_DWORD, &Halts, sizeof(Halts));
+    RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"KmtNdis5Loop", NDIS5LOOP_FRAGMENTS,
+                          REG_DWORD, &Fragments, sizeof(Fragments));
 }
 
 static NTSTATUS NTAPI ControlOpenClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
@@ -1505,6 +1538,19 @@ ControlDeviceControl(
     {
         RtlZeroMemory(&Results, sizeof(Results));
         SlowQueries = TRUE;
+    }
+    else if (Code == IOCTL_NDIS5LOOP_HOLD_FRAGMENT)
+    {
+        if (Mode == NDIS5LOOP_FRAGMENT_HOLD)
+        {
+            RtlZeroMemory(&Results, sizeof(Results));
+            InterlockedExchange(&StallFragment, 1);
+            InterlockedExchange(&HoldFragment, 1);
+        }
+        else if (Mode == NDIS5LOOP_FRAGMENT_RELEASE)
+        {
+            InterlockedExchange(&StallFragment, 0);
+        }
     }
     else
         Status = STATUS_INVALID_DEVICE_REQUEST;

@@ -43,7 +43,7 @@ TDI_STATUS InfoTdiQueryGetRouteTable( PIP_INTERFACE IF, PNDIS_BUFFER Buffer, PUI
 
     RtlZeroMemory( RouteEntries, Size );
 
-    RtCount = CopyFIBs( IF, RCache );
+    RtCount = CopyFIBs( IF, RCache, RtCount );
 
     while( RtCurrent < RouteEntries + RtCount ) {
 	ASSERT(RCacheCur->Router);
@@ -57,6 +57,7 @@ TDI_STATUS InfoTdiQueryGetRouteTable( PIP_INTERFACE IF, PNDIS_BUFFER Buffer, PUI
 	RtlCopyMemory( &RtCurrent->Gw,
 		       &RCacheCur->Router->Address.Address,
 		       sizeof(RtCurrent->Gw) );
+	NBDereferenceNeighbor( RCacheCur->Router );
 
 	RtCurrent->Metric1 = RCacheCur->Metric;
 	RtCurrent->Type = TDI_ADDRESS_TYPE_IP;
