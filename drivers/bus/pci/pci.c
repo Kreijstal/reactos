@@ -32,6 +32,10 @@ PPCI_DRIVER_EXTENSION DriverExtension = NULL;
 BOOLEAN HasDebuggingDevice = FALSE;
 PCI_TYPE1_CFG_CYCLE_BITS PciDebuggingDevice[2] = {0};
 
+/* The sizes of the BARs of these devices, as the HAL found them */
+static ULONG PciDebuggingBarMasks[2][PCI_TYPE0_ADDRESSES];
+static BOOLEAN PciDebuggingBarMasksValid[2];
+
 /*** PRIVATE *****************************************************************/
 
 static NTSTATUS
@@ -197,6 +201,42 @@ PciUnload(
     UNREFERENCED_PARAMETER(DriverObject);
 }
 
+/**
+ * @brief
+ * Tells what a BAR of a debugging device reads back after all ones were written
+ * to it. The debugger can need the device at any time, so nobody may do that
+ * now: the HAL did before the debugger started.
+ */
+BOOLEAN
+PciGetDebuggingBarMask(
+    _In_ ULONG Bus,
+    _In_ ULONG Slot,
+    _In_ ULONG Offset,
+    _Out_ PULONG Mask)
+{
+    PCI_SLOT_NUMBER PciSlot;
+    ULONG i, Bar;
+
+    PciSlot.u.AsULONG = Slot;
+    Bar = (Offset - FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.BaseAddresses)) / sizeof(ULONG);
+    if (Bar >= PCI_TYPE0_ADDRESSES)
+        return FALSE;
+
+    for (i = 0; i < RTL_NUMBER_OF(PciDebuggingDevice); ++i)
+    {
+        if (PciDebuggingBarMasksValid[i] &&
+            PciDebuggingDevice[i].BusNumber == Bus &&
+            PciDebuggingDevice[i].DeviceNumber == PciSlot.u.bits.DeviceNumber &&
+            PciDebuggingDevice[i].FunctionNumber == PciSlot.u.bits.FunctionNumber)
+        {
+            *Mask = PciDebuggingBarMasks[i][Bar];
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 static
 CODE_SEG("INIT")
 VOID
@@ -206,7 +246,13 @@ PciLocateKdDevices(VOID)
     NTSTATUS Status;
     WCHAR KeyNameBuffer[16];
     ULONG BusNumber, SlotNumber;
-    RTL_QUERY_REGISTRY_TABLE QueryTable[3];
+    RTL_QUERY_REGISTRY_TABLE QueryTable[3], MasksTable[2];
+    ULONG Masks[PCI_TYPE0_ADDRESSES];
+
+    RtlZeroMemory(MasksTable, sizeof(MasksTable));
+    MasksTable[0].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_REQUIRED;
+    MasksTable[0].Name = L"BarMasks";
+    MasksTable[0].EntryContext = Masks;
 
     RtlZeroMemory(QueryTable, sizeof(QueryTable));
     QueryTable[0].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_REQUIRED;
@@ -237,6 +283,24 @@ PciLocateKdDevices(VOID)
         PciDebuggingDevice[i].FunctionNumber = PciSlot.u.bits.FunctionNumber;
         PciDebuggingDevice[i].BusNumber = BusNumber;
         PciDebuggingDevice[i].InUse = TRUE;
+
+        /* The negated size of the buffer goes in, the data alone comes out */
+        RtlZeroMemory(Masks, sizeof(Masks));
+        Masks[0] = (ULONG)-(LONG)sizeof(Masks);
+        Status = RtlQueryRegistryValues(RTL_REGISTRY_SERVICES,
+                                        KeyNameBuffer,
+                                        MasksTable,
+                                        NULL,
+                                        NULL);
+        if (NT_SUCCESS(Status))
+        {
+            RtlCopyMemory(PciDebuggingBarMasks[i], Masks, sizeof(Masks));
+            PciDebuggingBarMasksValid[i] = TRUE;
+        }
+        else
+        {
+            DPRINT1("The sizes of its BARs are not known (%lx)\n", Status);
+        }
 
         DPRINT1("PCI debugging device %02x:%02x.%x\n",
                 BusNumber,

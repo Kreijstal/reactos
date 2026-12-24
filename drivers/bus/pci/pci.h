@@ -192,6 +192,13 @@ extern PPCI_DRIVER_EXTENSION DriverExtension;
 extern BOOLEAN HasDebuggingDevice;
 extern PCI_TYPE1_CFG_CYCLE_BITS PciDebuggingDevice[2];
 
+BOOLEAN
+PciGetDebuggingBarMask(
+    _In_ ULONG Bus,
+    _In_ ULONG Slot,
+    _In_ ULONG Offset,
+    _Out_ PULONG Mask);
+
 /* fdo.c */
 
 NTSTATUS

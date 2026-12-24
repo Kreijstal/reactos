@@ -30,6 +30,11 @@ ULONG (*DPRINT0)(_In_ _Printf_format_string_ PCSTR Format, ...);
 
 PCI_TYPE1_CFG_CYCLE_BITS HalpPciDebuggingDevice[2] = {0};
 
+/* What the BARs of these devices read back after all ones were written to them,
+ * and the same for the device that is being set up */
+static ULONG HalpPciDebuggingBarMasks[2][PCI_TYPE0_ADDRESSES];
+static ULONG HalpPciBarMasks[PCI_TYPE0_ADDRESSES];
+
 /* FUNCTIONS ******************************************************************/
 
 static
@@ -68,6 +73,38 @@ HalpPciBarLength(
 
 static
 CODE_SEG("INIT")
+ULONG
+HalpPhase0SizePciBar(
+    _In_ ULONG PciBus,
+    _In_ PCI_SLOT_NUMBER PciSlot,
+    _In_ PPCI_COMMON_HEADER PciConfig,
+    _In_ ULONG Bar)
+{
+    ULONG Register = 0xFFFFFFFF;
+
+    HalpPhase0SetPciDataByOffset(PciBus,
+                                 PciSlot,
+                                 &Register,
+                                 FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.BaseAddresses[Bar]),
+                                 sizeof(ULONG));
+    HalpPhase0GetPciDataByOffset(PciBus,
+                                 PciSlot,
+                                 &Register,
+                                 FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.BaseAddresses[Bar]),
+                                 sizeof(ULONG));
+    HalpPhase0SetPciDataByOffset(PciBus,
+                                 PciSlot,
+                                 &PciConfig->u.type0.BaseAddresses[Bar],
+                                 FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.BaseAddresses[Bar]),
+                                 sizeof(ULONG));
+
+    /* The PCI driver must not do this again while the debugger uses the device */
+    HalpPciBarMasks[Bar] = Register;
+    return Register;
+}
+
+static
+CODE_SEG("INIT")
 BOOLEAN
 HalpConfigureDebuggingDevice(
     _In_ PDEBUG_DEVICE_DESCRIPTOR PciDevice,
@@ -94,22 +131,7 @@ HalpConfigureDebuggingDevice(
         DeviceAddress = &PciDevice->BaseAddress[i];
         DeviceAddress->Valid = FALSE;
 
-        Register = 0xFFFFFFFF;
-        HalpPhase0SetPciDataByOffset(PciBus,
-                                     PciSlot,
-                                     &Register,
-                                     FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.BaseAddresses[i]),
-                                     sizeof(ULONG));
-        HalpPhase0GetPciDataByOffset(PciBus,
-                                     PciSlot,
-                                     &Register,
-                                     FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.BaseAddresses[i]),
-                                     sizeof(ULONG));
-        HalpPhase0SetPciDataByOffset(PciBus,
-                                     PciSlot,
-                                     &PciConfig->u.type0.BaseAddresses[i],
-                                     FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.BaseAddresses[i]),
-                                     sizeof(ULONG));
+        Register = HalpPhase0SizePciBar(PciBus, PciSlot, PciConfig, i);
 
         if (i < MAXIMUM_DEBUG_BARS - 1)
             NextBar = PciConfig->u.type0.BaseAddresses[i + 1];
@@ -164,6 +186,8 @@ HalpConfigureDebuggingDevice(
 
             if (SkipBar)
             {
+                if (i < MAXIMUM_DEBUG_BARS - 1)
+                    HalpPhase0SizePciBar(PciBus, PciSlot, PciConfig, i + 1);
                 ++i;
             }
 
@@ -398,6 +422,14 @@ HalpRegisterPciDebuggingDeviceInfo(VOID)
                       &Value,
                       sizeof(Value));
 
+        RtlInitUnicodeString(&KeyName, L"BarMasks");
+        ZwSetValueKey(KeyHandle,
+                      &KeyName,
+                      0,
+                      REG_BINARY,
+                      HalpPciDebuggingBarMasks[i],
+                      sizeof(HalpPciDebuggingBarMasks[i]));
+
         ZwClose(KeyHandle);
     }
 
@@ -539,6 +571,9 @@ HalpSetupPciDeviceForDebugging(
             DebuggingDevice->FunctionNumber = PciSlot.u.bits.FunctionNumber;
             DebuggingDevice->BusNumber = PciDevice->Bus;
             DebuggingDevice->InUse = TRUE;
+            RtlCopyMemory(HalpPciDebuggingBarMasks[i],
+                          HalpPciBarMasks,
+                          sizeof(HalpPciBarMasks));
 
             PciDevice->Initialized = TRUE;
             break;
