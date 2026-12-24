@@ -508,6 +508,7 @@ UserDeleteW32Thread(PTHREADINFO pti)
    {
       MsqDestroyMessageQueue(pti);
    }
+   UserFreeOldQueues(pti);
 
    MsqCleanupThreadMsgs(pti);
 
