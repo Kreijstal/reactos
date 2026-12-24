@@ -441,6 +441,59 @@ InstallSoftwareBusPnpEnumerator(LPCWSTR InfPath, LPCWSTR HardwareIdList)
     return Result;
 }
 
+/* Adds wdmaud.drv to the list of wave drivers that winmm loads */
+static VOID
+RegisterWaveDriver(
+    _In_ REGSAM RegistryView)
+{
+    WCHAR szDriver[MAX_PATH], szEntry[MAX_PATH], WaveName[20];
+    DWORD BufferSize;
+    ULONG Index;
+    UINT Length;
+    LONG Error;
+    HKEY hKey;
+
+    Length = GetSystemDirectoryW(szDriver, _countof(szDriver));
+    if (!Length || Length >= _countof(szDriver) - CONST_STR_LEN(L"\\wdmaud.drv"))
+        return;
+
+    StringCchCatW(szDriver, _countof(szDriver), L"\\wdmaud.drv");
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32",
+                          0,
+                          KEY_READ | KEY_WRITE | RegistryView,
+                          &hKey);
+    if (Error != ERROR_SUCCESS)
+        return;
+
+    for (Index = 1; Index <= 4; Index++)
+    {
+        StringCchPrintfW(WaveName, _countof(WaveName), L"wave%lu", Index);
+
+        BufferSize = sizeof(szEntry);
+        Error = RegQueryValueExW(hKey, WaveName, NULL, NULL, (LPBYTE)szEntry, &BufferSize);
+        if (Error == ERROR_FILE_NOT_FOUND)
+        {
+            /* Store new audio driver entry */
+            RegSetValueExW(hKey, WaveName, 0, REG_SZ, (LPBYTE)szDriver, (wcslen(szDriver) + 1) * sizeof(WCHAR));
+            break;
+        }
+
+        if (Error == ERROR_SUCCESS)
+        {
+            /* Make sure the buffer is zero terminated */
+            szEntry[_countof(szEntry) - 1] = UNICODE_NULL;
+
+            /* An entry already exists */
+            if (!_wcsicmp(szEntry, szDriver))
+                break;
+        }
+    }
+
+    RegCloseKey(hKey);
+}
+
 DWORD
 MMSYS_InstallDevice(HDEVINFO hDevInfo, PSP_DEVINFO_DATA pspDevInfoData)
 {
@@ -450,10 +503,6 @@ MMSYS_InstallDevice(HDEVINFO hDevInfo, PSP_DEVINFO_DATA pspDevInfoData)
     PVOID Context;
     BOOL Result;
     SC_HANDLE hSCManager, hService;
-    WCHAR WaveName[20];
-    HKEY hKey;
-    DWORD BufferSize;
-    ULONG Index;
 
     if (!IsEqualIID(&pspDevInfoData->ClassGuid, &GUID_DEVCLASS_SOUND) &&
         !IsEqualIID(&pspDevInfoData->ClassGuid, &GUID_DEVCLASS_MEDIA))
@@ -538,47 +587,11 @@ MMSYS_InstallDevice(HDEVINFO hDevInfo, PSP_DEVINFO_DATA pspDevInfoData)
     }
     CloseServiceHandle(hSCManager);
 
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32", 0, KEY_READ | KEY_WRITE, &hKey) == ERROR_SUCCESS)
-    {
-        Length = GetSystemDirectoryW(szBuffer, _countof(szBuffer));
-        if (!Length || Length >= _countof(szBuffer) - CONST_STR_LEN(L"\\wdmaud.drv"))
-        {
-            RegCloseKey(hKey);
-            return ERROR_DI_DO_DEFAULT;
-        }
-
-        //PathCchAppend(szBuffer, _countof(szBuffer), L"wdmaud.drv");
-        StringCchCatW(szBuffer, _countof(szBuffer), L"\\wdmaud.drv");
-
-        for (Index = 1; Index <= 4; Index++)
-        {
-            StringCchPrintfW(WaveName, _countof(WaveName), L"wave%u", Index);
-            if (RegQueryValueExW(hKey, WaveName, 0, NULL, NULL, &BufferSize) != ERROR_MORE_DATA)
-            {
-                /* Store new audio driver entry */
-                RegSetValueExW(hKey, WaveName, 0, REG_SZ, (LPBYTE)szBuffer, (wcslen(szBuffer) + 1) * sizeof(WCHAR));
-                break;
-            }
-            else
-            {
-                WCHAR Buffer[MAX_PATH];
-                BufferSize = sizeof(Buffer);
-
-                if (RegQueryValueExW(hKey, WaveName, 0, NULL, (LPBYTE)Buffer, &BufferSize) == ERROR_SUCCESS)
-                {
-                    /* Make sure the buffer is zero terminated */
-                    Buffer[_countof(Buffer) - 1] = UNICODE_NULL;
-
-                    if (!_wcsicmp(Buffer, szBuffer))
-                    {
-                        /* An entry already exists */
-                        break;
-                    }
-                }
-            }
-        }
-        RegCloseKey(hKey);
-    }
+    RegisterWaveDriver(0);
+#ifdef _WIN64
+    /* 32-bit programs have their own list */
+    RegisterWaveDriver(KEY_WOW64_32KEY);
+#endif
     InstallSystemSoundScheme();
 
     return ERROR_DI_DO_DEFAULT;
