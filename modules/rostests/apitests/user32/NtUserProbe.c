@@ -549,6 +549,31 @@ static void Test_MenuWindow(void)
     UnregisterClassW(L"NtUserProbeMenu", wc.hInstance);
 }
 
+static void Test_ComboBoxInfo(void)
+{
+    WNDCLASSW wc = { 0, DefWindowProcW, 0, 64, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbeCombo" };
+    COMBOBOXINFO cbi = { sizeof(cbi) };
+    HWND hwnd;
+
+    RegisterClassW(&wc);
+    hwnd = CreateWindowW(L"NtUserProbeCombo", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    ok_int(NtUserSetWindowFNID(hwnd, FNID_COMBOBOX), TRUE);
+    SetWindowLongPtrW(hwnd, 0, (LONG_PTR)KERNEL_ADDRESS);
+    ok_int(NtUserGetComboBoxInfo(hwnd, &cbi), FALSE);
+    SetWindowLongPtrW(hwnd, 0, (LONG_PTR)KERNEL_MEMORY);
+    ok_int(NtUserGetComboBoxInfo(hwnd, &cbi), FALSE);
+    DestroyWindow(hwnd);
+
+    hwnd = CreateWindowW(L"NtUserProbeCombo", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    ok_int(NtUserSetWindowFNID(hwnd, FNID_LISTBOX), TRUE);
+    SetWindowLongPtrW(hwnd, 0, (LONG_PTR)KERNEL_MEMORY);
+    SetLastError(0xdeadbeef);
+    ok_int(NtUserGetListBoxInfo(hwnd), 0);
+    ok_long(GetLastError(), ERROR_NOACCESS);
+    DestroyWindow(hwnd);
+    UnregisterClassW(L"NtUserProbeCombo", wc.hInstance);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -584,6 +609,7 @@ START_TEST(NtUserProbe)
         Test_GetMenuItemRect,
         Test_ThunkedMenuItemInfo,
         Test_MenuWindow, /* 31 */
+        Test_ComboBoxInfo,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
