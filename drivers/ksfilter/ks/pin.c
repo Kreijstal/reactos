@@ -1329,7 +1329,7 @@ IKsPin_PrepareStreamHeader(
     ULONG Length;
 
     /* grab new irp */
-    StreamPointer->Irp = KsRemoveIrpFromCancelableQueue(&This->IrpList, &This->IrpListLock, KsListEntryHead, KsAcquireAndRemoveOnlySingleItem);
+    StreamPointer->Irp = KsRemoveIrpFromCancelableQueue(&This->IrpList, &This->IrpListLock, KsListEntryHead, KsAcquireAndRemove);
     if (!StreamPointer->Irp)
     {
         /* run out of mappings */

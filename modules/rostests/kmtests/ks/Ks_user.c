@@ -8,7 +8,10 @@
 #include <kmt_test.h>
 #include "KsTest.h"
 
-START_TEST(KsDeviceHeader)
+static
+VOID
+RunKsTest(
+    _In_ DWORD ControlCode)
 {
     DWORD Error;
 
@@ -17,9 +20,19 @@ START_TEST(KsDeviceHeader)
     if (Error)
         return;
 
-    Error = KmtSendToDriver(IOCTL_TEST_DEVICE_HEADER);
+    Error = KmtSendToDriver(ControlCode);
     ok_eq_ulong(Error, (ULONG)ERROR_SUCCESS);
 
     KmtCloseDriver();
     KmtUnloadDriver();
+}
+
+START_TEST(KsDeviceHeader)
+{
+    RunKsTest(IOCTL_TEST_DEVICE_HEADER);
+}
+
+START_TEST(KsCancelableQueue)
+{
+    RunKsTest(IOCTL_TEST_CANCELABLE_QUEUE);
 }

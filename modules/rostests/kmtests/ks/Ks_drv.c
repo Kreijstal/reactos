@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Test the locks in the device header of ks.sys
+ * PURPOSE:     Test the device header and the irp queues of ks.sys
  * COPYRIGHT:   Copyright 2026 The ReactOS Project
  */
 
@@ -17,6 +17,7 @@ typedef struct _LOCK_CONTEXT
 } LOCK_CONTEXT, *PLOCK_CONTEXT;
 
 static KMT_MESSAGE_HANDLER TestDeviceHeader;
+static KMT_MESSAGE_HANDLER TestCancelableQueue;
 
 static
 VOID
@@ -79,6 +80,77 @@ TestDeviceHeader(
     return STATUS_SUCCESS;
 }
 
+static
+NTSTATUS
+TestCancelableQueue(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG ControlCode,
+    _In_opt_ PVOID Buffer,
+    _In_ SIZE_T InLength,
+    _Inout_ PSIZE_T OutLength)
+{
+    LIST_ENTRY Queue;
+    KSPIN_LOCK Lock;
+    PDRIVER_CANCEL CancelRoutine;
+    PIRP Irps[4], Irp;
+    ULONG i;
+
+    InitializeListHead(&Queue);
+    KeInitializeSpinLock(&Lock);
+
+    RtlZeroMemory(Irps, sizeof(Irps));
+    for (i = 0; i < RTL_NUMBER_OF(Irps); i++)
+    {
+        Irps[i] = IoAllocateIrp(1, FALSE);
+        if (skip(Irps[i] != NULL, "Out of memory\n"))
+            goto Exit;
+        IoSetNextIrpStackLocation(Irps[i]);
+        IoGetCurrentIrpStackLocation(Irps[i])->MajorFunction = IRP_MJ_DEVICE_CONTROL;
+        IoGetCurrentIrpStackLocation(Irps[i])->DeviceObject = DeviceObject;
+        KsAddIrpToCancelableQueue(&Queue, &Lock, Irps[i], KsListEntryTail, NULL);
+    }
+
+    /* What IoCancelIrp does before it calls the cancel routine, which then
+     * waits for the lock of the queue: this one is not ours to take */
+    Irps[0]->Cancel = TRUE;
+    CancelRoutine = IoSetCancelRoutine(Irps[0], NULL);
+    ok(CancelRoutine != NULL, "No cancel routine\n");
+
+    Irp = KsRemoveIrpFromCancelableQueue(&Queue, &Lock, KsListEntryHead, KsAcquireAndRemoveOnlySingleItem);
+    ok_eq_pointer(Irp, NULL);
+
+    /* One irp at a time */
+    Irp = KsRemoveIrpFromCancelableQueue(&Queue, &Lock, KsListEntryHead, KsAcquireAndRemove);
+    ok_eq_pointer(Irp, Irps[1]);
+    ok(!IsListEmpty(&Queue) && Queue.Blink == &Irps[3]->Tail.Overlay.ListEntry, "The other irps are gone\n");
+
+    /* An acquired irp stays in the queue */
+    Irp = KsRemoveIrpFromCancelableQueue(&Queue, &Lock, KsListEntryTail, KsAcquireOnly);
+    ok_eq_pointer(Irp, Irps[3]);
+    ok(Queue.Blink == &Irps[3]->Tail.Overlay.ListEntry, "The irp was removed\n");
+
+    Irp = KsRemoveIrpFromCancelableQueue(&Queue, &Lock, KsListEntryTail, KsAcquireAndRemove);
+    ok_eq_pointer(Irp, Irps[2]);
+    Irp = KsRemoveIrpFromCancelableQueue(&Queue, &Lock, KsListEntryTail, KsAcquireAndRemove);
+    ok_eq_pointer(Irp, NULL);
+
+    /* The canceled one and the acquired one are left */
+    ok_eq_pointer(Queue.Flink, &Irps[0]->Tail.Overlay.ListEntry);
+    ok_eq_pointer(Queue.Blink, &Irps[3]->Tail.Overlay.ListEntry);
+
+Exit:
+    for (i = 0; i < RTL_NUMBER_OF(Irps); i++)
+    {
+        if (Irps[i])
+        {
+            IoSetCancelRoutine(Irps[i], NULL);
+            IoFreeIrp(Irps[i]);
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 TestEntry(
     _In_ PDRIVER_OBJECT DriverObject,
@@ -94,6 +166,7 @@ TestEntry(
     *Flags = TESTENTRY_NO_EXCLUSIVE_DEVICE;
 
     KmtRegisterMessageHandler(IOCTL_TEST_DEVICE_HEADER, NULL, TestDeviceHeader);
+    KmtRegisterMessageHandler(IOCTL_TEST_CANCELABLE_QUEUE, NULL, TestCancelableQueue);
 
     return STATUS_SUCCESS;
 }
