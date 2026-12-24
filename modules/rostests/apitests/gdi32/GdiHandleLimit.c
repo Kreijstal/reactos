@@ -10,6 +10,7 @@
  */
 
 #include "precomp.h"
+#include <winreg.h>
 
 static HDC s_hdc;
 static HGDIOBJ s_Objects[65536];
@@ -131,7 +132,8 @@ static void Test_SaveDC(void)
     UINT Free;
     INT Level;
 
-    /* One handle is for the saved DC, and one for its path */
+    /* The saved DC and its path need a handle each. The DC does not
+     * belong to the process afterwards, so it does not count then. */
     MakePath();
     Before = GetHandleCount();
     for (Free = 0; Free < 2; ++Free)
@@ -139,7 +141,9 @@ static void Test_SaveDC(void)
         UseUpHandles(Free);
         Level = SaveDC(s_hdc);
         FreeHandles();
-        ok(Level == 0, "%u handles: Level is %d\n", Free, Level);
+        ok(Level == (INT)Free, "%u handles: Level is %d\n", Free, Level);
+        if (Level)
+            ok_int(RestoreDC(s_hdc, Level), TRUE);
         After = GetHandleCount();
         ok(After == Before, "%u handles: there were %lu objects, now %lu\n", Free, Before, After);
     }
@@ -212,6 +216,36 @@ static void Test_Polyline(void) { Test_WideLine(1); }
 static void Test_Polygon(void) { Test_WideLine(2); }
 static void Test_Rectangle(void) { Test_WideLine(3); }
 
+/* One process cannot use up all handles of the system */
+static void Test_Quota(void)
+{
+    DWORD Quota = 10000, Size = sizeof(Quota);
+    HKEY hKey;
+    HDC hdc;
+
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows",
+                       0, KEY_QUERY_VALUE, &hKey))
+    {
+        RegQueryValueExW(hKey, L"GDIProcessHandleQuota", NULL, NULL, (PBYTE)&Quota, &Size);
+        RegCloseKey(hKey);
+    }
+
+    UseUpHandles(0);
+    ok_long(GetHandleCount(), Quota);
+    hdc = CreateCompatibleDC(NULL);
+    ok(hdc == NULL, "There is a DC\n");
+    ok_long(GetHandleCount(), Quota);
+
+    /* After one object is deleted there is one handle */
+    DeleteObject(s_Objects[--s_Count]);
+    ok_long(GetHandleCount(), Quota - 1);
+    hdc = CreateCompatibleDC(NULL);
+    ok(hdc != NULL, "There is no DC\n");
+    DeleteDC(hdc);
+    FreeHandles();
+    CheckDC();
+}
+
 START_TEST(GdiHandleLimit)
 {
     static void (* const s_Tests[])(void) =
@@ -230,6 +264,7 @@ START_TEST(GdiHandleLimit)
         Test_Polyline,
         Test_Polygon,
         Test_Rectangle,
+        Test_Quota,
     };
     LOGBRUSH lb = { BS_SOLID, RGB(255, 0, 0), 0 };
     HBITMAP hbm;
