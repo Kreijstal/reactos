@@ -67,6 +67,7 @@ extern void func_SetScrollInfo(void);
 extern void func_SetScrollRange(void);
 extern void func_SetTimer(void);
 extern void func_SetWindowPlacement(void);
+extern void func_ShellHookWindow(void);
 extern void func_ShowWindow(void);
 extern void func_SwitchToThisWindow(void);
 extern void func_SystemParametersInfo(void);
@@ -146,6 +147,7 @@ const struct test winetest_testlist[] =
     { "SetScrollRange", func_SetScrollRange },
     { "SetTimer", func_SetTimer },
     { "SetWindowPlacement", func_SetWindowPlacement },
+    { "ShellHookWindow", func_ShellHookWindow },
     { "ShowWindow", func_ShowWindow },
     { "SwitchToThisWindow", func_SwitchToThisWindow },
     { "SystemMenu", func_SystemMenu },

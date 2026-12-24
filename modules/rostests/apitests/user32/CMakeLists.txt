@@ -67,6 +67,7 @@ list(APPEND SOURCE
     SetScrollRange.c
     SetTimer.c
     SetWindowPlacement.c
+    ShellHookWindow.c
     ShowWindow.c
     SwitchToThisWindow.c
     SystemMenu.c
