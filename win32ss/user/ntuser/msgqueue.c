@@ -132,18 +132,20 @@ UserSetCursor(
             return NULL;
         }
 
-        if (NewCursor)
+        PCURICON_OBJECT CursorFrame = NewCursor;
+        if (NewCursor && (NewCursor->CURSORF_flags & CURSORF_ACON))
+        {
+            /* There are no frames before NtUserSetCursorIconData was called */
+            FIXME("Should animate the cursor, using only the first frame now.\n");
+            CursorFrame = ((PACON)NewCursor)->aspcur ? ((PACON)NewCursor)->aspcur[0] : NULL;
+        }
+
+        if (CursorFrame)
         {
             /* Call GDI to set the new screen cursor */
-            PCURICON_OBJECT CursorFrame = NewCursor;
-            if(NewCursor->CURSORF_flags & CURSORF_ACON)
-            {
-                FIXME("Should animate the cursor, using only the first frame now.\n");
-                CursorFrame = ((PACON)NewCursor)->aspcur[0];
-            }
             GreSetPointerShape(hdcScreen,
-                               CursorFrame->hbmAlpha ? NULL : NewCursor->hbmMask,
-                               CursorFrame->hbmAlpha ? NewCursor->hbmAlpha : NewCursor->hbmColor,
+                               CursorFrame->hbmAlpha ? NULL : CursorFrame->hbmMask,
+                               CursorFrame->hbmAlpha ? CursorFrame->hbmAlpha : CursorFrame->hbmColor,
                                CursorFrame->xHotspot,
                                CursorFrame->yHotspot,
                                gpsi->ptCursor.x,
