@@ -400,6 +400,7 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
 
                 /* A view can still page through this FCB once the runs are
                  * gone; it must look them up again (NtfsReadFcbFileRecord) */
+                NtfsReleasePagingFile(Fcb);
                 NtfsInvalidateCachedDataContext(Fcb);
 
                 if (Fcb->Stream[0] != UNICODE_NULL)

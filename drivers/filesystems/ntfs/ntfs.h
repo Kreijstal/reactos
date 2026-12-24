@@ -889,6 +889,10 @@ typedef struct _FCB
      * exclusive or in NtfsDestroyFCB. */
     PNTFS_ATTR_CONTEXT CachedDataContext;
 
+    /* $DATA of a paging file, from when Mm has set its size. The clusters it
+     * maps stay as they are until the FCB goes; see NtfsPagingFileIo(). */
+    PNTFS_ATTR_CONTEXT PagingFileContext;
+
     /* USN_REASON_* the change journal recorded since the last close; Vcb->UsnResource */
     ULONG UsnReasons;
 
@@ -1703,7 +1707,11 @@ VOID
 NtfsDestroyFCB(PNTFS_FCB Fcb);
 
 VOID
+NtfsReleasePagingFile(PNTFS_FCB Fcb);
+
+VOID
 NtfsInvalidateCachedDataContext(PNTFS_FCB Fcb);
+
 
 BOOLEAN
 NtfsFCBIsDirectory(PNTFS_FCB Fcb);
@@ -2722,6 +2730,11 @@ NtfsRemoveReparsePoint(PDEVICE_EXTENSION DeviceExt,
 
 
 /* rw.c */
+
+NTSTATUS
+NtfsPreparePagingFile(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _Inout_ PNTFS_FCB Fcb);
 
 NTSTATUS
 NtfsRead(PNTFS_IRP_CONTEXT IrpContext);

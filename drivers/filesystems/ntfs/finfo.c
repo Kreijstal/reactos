@@ -1139,6 +1139,10 @@ NtfsSetEndOfFile(PNTFS_FCB Fcb,
     NTSTATUS Status = STATUS_SUCCESS;
     LONGLONG ValidDataLength = Fcb->RFCB.ValidDataLength.QuadPart;
 
+    /* Mm does I/O to the clusters a paging file has */
+    if (Fcb->PagingFileContext != NULL)
+        return STATUS_ACCESS_DENIED;
+
     /* A non-sparse stream's allocation is represented by ULONG cluster
      * counts. Reject an unrepresentable size before touching its data. */
     if (NewFileSize->QuadPart < 0 ||
@@ -1282,8 +1286,9 @@ NtfsSetEndOfFile(PNTFS_FCB Fcb,
     }
 
     /* Extending EOF does not mean that the caller initialized the new tail.
-     * Resident attributes, however, contain their entire value. */
-    if (!DataContext->pRecord->IsNonResident)
+     * Resident attributes, however, contain their entire value, and Mm writes
+     * every page of a paging file before it reads one back. */
+    if (!DataContext->pRecord->IsNonResident || (Fcb->Flags & FCB_IS_PAGING_FILE))
         ValidDataLength = NewFileSize->QuadPart;
     else
         ValidDataLength = min(ValidDataLength, NewFileSize->QuadPart);
@@ -1305,6 +1310,10 @@ NtfsSetEndOfFile(PNTFS_FCB Fcb,
     ReleaseAttributeContext(DataContext);
     NtfsReleaseAttributeHolder(DeviceExt, FileRecord, Holder);
     ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+
+    /* The paging file has its size now, and Mm starts to use it */
+    if (NT_SUCCESS(Status) && (Fcb->Flags & FCB_IS_PAGING_FILE))
+        Status = NtfsPreparePagingFile(DeviceExt, Fcb);
 
     return Status;
 }

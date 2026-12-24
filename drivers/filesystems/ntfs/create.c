@@ -650,6 +650,15 @@ NtfsGrantShareAccess(
         return STATUS_DELETE_PENDING;
     }
 
+    /* Mm shares its paging files for writing, but only with itself */
+    if (Fcb->PagingFileContext != NULL &&
+        !(Stack->Flags & SL_OPEN_PAGING_FILE) &&
+        (DesiredAccess & (FILE_READ_DATA | FILE_WRITE_DATA | FILE_APPEND_DATA)))
+    {
+        ExReleaseResourceLite(&Fcb->MainResource);
+        return STATUS_SHARING_VIOLATION;
+    }
+
     if (Fcb->OpenHandleCount > 0)
     {
         Status = IoCheckShareAccess(DesiredAccess,
@@ -1283,6 +1292,12 @@ NtfsOpenExistingFile(
 
     if (NtfsDispositionOverwrites(Disposition))
     {
+        if (Fcb->PagingFileContext != NULL)
+        {
+            NtfsCloseFile(DeviceExt, FileObject);
+            return STATUS_SHARING_VIOLATION;
+        }
+
         /* Check the final granted rights before any destructive operation.
          * DirResource keeps the share state fixed until FinishOpen commits it. */
         ACCESS_MASK OverwriteAccess = DesiredAccess |

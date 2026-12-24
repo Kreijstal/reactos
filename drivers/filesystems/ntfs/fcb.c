@@ -435,6 +435,18 @@ NtfsCreateFCB(PCWSTR FileName,
 }
 
 
+/* Mm has closed its paging file and does no more I/O to it */
+VOID
+NtfsReleasePagingFile(PNTFS_FCB Fcb)
+{
+    if (Fcb->PagingFileContext != NULL)
+    {
+        ReleaseAttributeContext(Fcb->PagingFileContext);
+        Fcb->PagingFileContext = NULL;
+    }
+}
+
+
 VOID
 NtfsInvalidateCachedDataContext(PNTFS_FCB Fcb)
 {
@@ -442,6 +454,9 @@ NtfsInvalidateCachedDataContext(PNTFS_FCB Fcb)
 
     if (Fcb == NULL)
         return;
+
+    /* The stream is about to change, which a paging file in use must not */
+    ASSERT(Fcb->PagingFileContext == NULL);
 
     Context = InterlockedExchangePointer((PVOID *)&Fcb->CachedDataContext, NULL);
     if (Context != NULL)
@@ -455,6 +470,7 @@ NtfsDestroyFCB(PNTFS_FCB Fcb)
     ASSERT(Fcb);
     ASSERT(Fcb->Identifier.Type == NTFS_TYPE_FCB);
 
+    NtfsReleasePagingFile(Fcb);
     NtfsInvalidateCachedDataContext(Fcb);
 
     MmFlushImageSection(&Fcb->SectionObjectPointers, MmFlushForWrite);
