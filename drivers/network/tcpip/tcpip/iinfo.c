@@ -245,10 +245,22 @@ TDI_STATUS InfoTdiSetArptableMIB(PIP_INTERFACE IF, PVOID Buffer, UINT BufferSize
     if (!Buffer || BufferSize < sizeof(IPARP_ENTRY))
         return TDI_INVALID_PARAMETER;
 
+    if (ArpEntry->AddrSize > sizeof(ArpEntry->PhysAddr))
+        return TDI_INVALID_PARAMETER;
+
     AddrInitIPv4(&Address, ArpEntry->LogAddr);
 
-    if ((NCE = NBLocateNeighbor(&Address, IF)))
+    /* The own address of the interface is in the cache too, but it is not an ARP entry */
+    if (AddrIsEqual(&Address, &IF->Unicast))
+        return TDI_INVALID_PARAMETER;
+
+    NCE = NBLocateNeighbor(&Address, IF);
+    if (NCE)
         NBRemoveNeighbor(NCE);
+
+    /* An entry is deleted by making it invalid */
+    if (ArpEntry->Type == ARP_ENTRY_INVALID)
+        return NCE ? TDI_SUCCESS : TDI_INVALID_PARAMETER;
 
     if (NBAddNeighbor(IF,
                       &Address,

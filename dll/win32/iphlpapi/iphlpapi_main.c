@@ -1057,9 +1057,7 @@ DWORD WINAPI CreateIpForwardEntry(PMIB_IPFORWARDROW pRoute)
 DWORD WINAPI CreateIpNetEntry(PMIB_IPNETROW pArpEntry)
 {
   TRACE("pArpEntry %p\n", pArpEntry);
-  /* could use SIOCSARP on systems that support it, not sure I want to */
-  FIXME(":stub\n");
-  return (DWORD) 0;
+  return SetIpNetEntry(pArpEntry);
 }
 
 
@@ -1126,10 +1124,19 @@ DWORD WINAPI DeleteIpForwardEntry(PMIB_IPFORWARDROW pRoute)
  */
 DWORD WINAPI DeleteIpNetEntry(PMIB_IPNETROW pArpEntry)
 {
+  MIB_IPNETROW row;
+
   TRACE("pArpEntry %p\n", pArpEntry);
-  /* could use SIOCDARP on systems that support it, not sure I want to */
-  FIXME(":stub\n");
-  return (DWORD) 0;
+
+  if (!pArpEntry)
+    return ERROR_INVALID_PARAMETER;
+
+  /* Only the interface and the address count */
+  ZeroMemory(&row, sizeof(row));
+  row.dwIndex = pArpEntry->dwIndex;
+  row.dwAddr = pArpEntry->dwAddr;
+  row.dwType = MIB_IPNET_TYPE_INVALID;
+  return SetIpNetEntry(&row);
 }
 
 
@@ -1185,11 +1192,44 @@ DWORD WINAPI EnableRouter(HANDLE * pHandle, OVERLAPPED * pOverlapped)
  */
 DWORD WINAPI FlushIpNetTable(DWORD dwIfIndex)
 {
+  PMIB_IPNETTABLE table = NULL;
+  MIB_IFROW ifRow;
+  DWORD size = 0, ret, i;
+
   TRACE("dwIfIndex 0x%08lx\n", dwIfIndex);
-  FIXME(":stub\n");
-  /* this flushes the arp cache of the given index
-     marking Win2K+ functions not supported */
-  return ERROR_NOT_SUPPORTED;
+
+  ZeroMemory(&ifRow, sizeof(ifRow));
+  ifRow.dwIndex = dwIfIndex;
+  ret = GetIfEntry(&ifRow);
+  if (ret != NO_ERROR)
+    return ERROR_INVALID_PARAMETER;
+
+  while ((ret = GetIpNetTable(table, &size, FALSE)) == ERROR_INSUFFICIENT_BUFFER)
+  {
+    if (table)
+      HeapFree(GetProcessHeap(), 0, table);
+    table = HeapAlloc(GetProcessHeap(), 0, size);
+    if (!table)
+      return ERROR_NOT_ENOUGH_MEMORY;
+  }
+
+  if (ret == NO_ERROR && table)
+  {
+    /* An entry that timed out in the meantime is no error */
+    for (i = 0; i < table->dwNumEntries; i++)
+    {
+      if (table->table[i].dwIndex == dwIfIndex)
+        DeleteIpNetEntry(&table->table[i]);
+    }
+  }
+  else if (ret == ERROR_NO_DATA)
+  {
+    ret = NO_ERROR;
+  }
+
+  if (table)
+    HeapFree(GetProcessHeap(), 0, table);
+  return ret;
 }
 
 
