@@ -254,7 +254,6 @@ NtUserCreateAcceleratorTable(
 
     if (Accel == NULL)
     {
-        SetLastNtError(STATUS_NO_MEMORY);
         goto Exit; // Return NULL
     }
 

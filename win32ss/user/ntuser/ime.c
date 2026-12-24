@@ -1542,9 +1542,16 @@ AllocInputContextObject(
     if (!pDesk)
         pDesk = pti->rpdesk;
 
+    if (!IntChargeUserHandle(pti->ppi))
+        return NULL;
+
     ObjHead = DesktopHeapAlloc(pDesk, Size);
     if (!ObjHead)
+    {
+        pti->ppi->UserHandleCount--;
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
+    }
 
     RtlZeroMemory(ObjHead, Size);
 
@@ -1553,7 +1560,6 @@ AllocInputContextObject(
     ObjHead->pti = pti;
     IntReferenceThreadInfo(pti);
     *HandleOwner = pti;
-    pti->ppi->UserHandleCount++;
 
     return ObjHead;
 }

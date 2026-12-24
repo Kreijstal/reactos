@@ -78,6 +78,7 @@ extern void func_SystemMenu(void);
 extern void func_TrackMouseEvent(void);
 extern void func_TrackPopupMenuEx(void);
 extern void func_UserHandleGrantAccess(void);
+extern void func_UserHandleLimit(void);
 extern void func_VirtualKey(void);
 extern void func_WndProc(void);
 extern void func_wsprintfApi(void);
@@ -160,6 +161,7 @@ const struct test winetest_testlist[] =
     { "TrackMouseEvent", func_TrackMouseEvent },
     { "TrackPopupMenuEx", func_TrackPopupMenuEx },
     { "UserHandleGrantAccess", func_UserHandleGrantAccess },
+    { "UserHandleLimit", func_UserHandleLimit },
     { "VirtualKey", func_VirtualKey },
     { "WndProc", func_WndProc },
     { "wsprintfApi", func_wsprintfApi },

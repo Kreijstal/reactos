@@ -12,7 +12,28 @@ DBG_DEFAULT_CHANNEL(UserObj);
 //int usedHandles=0;
 PUSER_HANDLE_TABLE gHandleTable = NULL;
 
-/* Forward declarations */
+/* How many handles a process may have */
+static LONG gcMaxProcessUserHandles = 10000;
+
+/*
+ * Counts a new handle of the process. Fails when the process already has as many as it may have.
+ */
+BOOL
+FASTCALL
+IntChargeUserHandle(
+    _Inout_ PPROCESSINFO ppi)
+{
+    if (ppi->UserHandleCount >= gcMaxProcessUserHandles)
+    {
+        WARN("Process %p has %ld handles\n", ppi, ppi->UserHandleCount);
+        EngSetLastError(ERROR_NO_MORE_USER_HANDLES);
+        return FALSE;
+    }
+
+    ppi->UserHandleCount++;
+    return TRUE;
+}
+
 _Success_(return!=NULL)
 static PVOID AllocThreadObject(
     _In_ PDESKTOP pDesk,
@@ -27,17 +48,23 @@ static PVOID AllocThreadObject(
     ASSERT(Size > sizeof(*ObjHead));
     ASSERT(pti != NULL);
 
+    /* A thread object counts as one for the process, too */
+    if (!IntChargeUserHandle(pti->ppi))
+        return NULL;
+
     ObjHead = UserHeapAlloc(Size);
     if (!ObjHead)
+    {
+        pti->ppi->UserHandleCount--;
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
+    }
 
     RtlZeroMemory(ObjHead, Size);
 
     ObjHead->pti = pti;
     IntReferenceThreadInfo(pti);
     *HandleOwner = pti;
-    /* It's a thread object, but it still count as one for the process */
-    pti->ppi->UserHandleCount++;
 
     return ObjHead;
 }
@@ -69,9 +96,17 @@ static PVOID AllocDeskThreadObject(
     if (!pDesk)
         pDesk = pti->rpdesk;
 
+    /* A thread object counts as one for the process, too */
+    if (!IntChargeUserHandle(pti->ppi))
+        return NULL;
+
     ObjHead = DesktopHeapAlloc(pDesk, Size);
     if (!ObjHead)
+    {
+        pti->ppi->UserHandleCount--;
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
+    }
 
     RtlZeroMemory(ObjHead, Size);
 
@@ -80,8 +115,6 @@ static PVOID AllocDeskThreadObject(
     ObjHead->pti = pti;
     IntReferenceThreadInfo(pti);
     *HandleOwner = pti;
-    /* It's a thread object, but it still count as one for the process */
-    pti->ppi->UserHandleCount++;
 
     return ObjHead;
 }
@@ -113,9 +146,16 @@ static PVOID AllocDeskProcObject(
     ASSERT(pDesk != NULL);
     ASSERT(pti != NULL);
 
+    if (!IntChargeUserHandle(pti->ppi))
+        return NULL;
+
     ObjHead = DesktopHeapAlloc(pDesk, Size);
     if (!ObjHead)
+    {
+        pti->ppi->UserHandleCount--;
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
+    }
 
     RtlZeroMemory(ObjHead, Size);
 
@@ -124,7 +164,6 @@ static PVOID AllocDeskProcObject(
     ObjHead->pSelf = ObjHead;
     ObjHead->rpdesk = pDesk;
     ObjHead->hTaskWow = (DWORD_PTR)ppi;
-    ppi->UserHandleCount++;
     IntReferenceProcessInfo(ppi);
     *HandleOwner = ppi;
 
@@ -158,16 +197,22 @@ static PVOID AllocProcMarkObject(
 
     ASSERT(Size > sizeof(*ObjHead));
 
+    if (!IntChargeUserHandle(ppi))
+        return NULL;
+
     ObjHead = UserHeapAlloc(Size);
     if (!ObjHead)
+    {
+        ppi->UserHandleCount--;
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
+    }
 
     RtlZeroMemory(ObjHead, Size);
 
     ObjHead->ppi = ppi;
     IntReferenceProcessInfo(ppi);
     *HandleOwner = ppi;
-    ppi->UserHandleCount++;
 
     return ObjHead;
 }
@@ -179,8 +224,12 @@ void FreeProcMarkObject(
 
     UserHeapFree(Object);
 
-    ppi->UserHandleCount--;
-    IntDereferenceProcessInfo(ppi);
+    /* An object of the system has no owner */
+    if (ppi)
+    {
+        ppi->UserHandleCount--;
+        IntDereferenceProcessInfo(ppi);
+    }
 }
 
 _Success_(return!=NULL)
@@ -199,7 +248,10 @@ static PVOID AllocSysObject(
 
     Object = UserHeapAlloc(Size);
     if (!Object)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
+    }
 
     *ObjectOwner = NULL;
 
@@ -227,6 +279,7 @@ static PVOID AllocSysObjectCB(
     if (!Object)
     {
         ERR("ExAllocatePoolZero failed. No object created.\n");
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
     }
 
@@ -525,12 +578,32 @@ void *get_user_object_handle(PUSER_HANDLE_TABLE ht,  HANDLE* handle, HANDLE_TYPE
 
 
 
+/* Reads how many handles a process may have */
+static VOID InitUserHandleQuota(VOID)
+{
+    DWORD dwQuota;
+    HKEY hKey;
+
+    if (!NT_SUCCESS(RegOpenKey(L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows",
+                               &hKey)))
+    {
+        return;
+    }
+
+    if (RegReadDWORD(hKey, L"USERProcessHandleQuota", &dwQuota))
+        gcMaxProcessUserHandles = min(max(dwQuota, 200), 18000);
+
+    ZwClose(hKey);
+}
+
 BOOL FASTCALL UserCreateHandleTable(VOID)
 {
    PVOID mem;
    /* All handles whose index fits into the low word. user32 has the address of
       the table, so it can't be moved to grow later. */
    INT HandleCount = (LAST_USER_HANDLE - FIRST_USER_HANDLE + 1) >> 1;
+
+   InitUserHandleQuota();
 
    mem = (PVOID)((ULONG_PTR)GlobalUserHeap + GLOBAL_USER_HEAP_SIZE);
 
@@ -572,7 +645,8 @@ UserCreateObject( PUSER_HANDLE_TABLE ht,
    Object = ObjectCallbacks[type].ObjectAlloc(pDesktop, pti, size, &ObjectOwner);
    if (!Object)
    {
-       ERR("User object allocation failed. Out of memory!\n");
+       /* The allocator has set the last error */
+       WARN("User object allocation failed. Out of memory or quota!\n");
        return NULL;
    }
 
@@ -581,6 +655,7 @@ UserCreateObject( PUSER_HANDLE_TABLE ht,
    {
        ERR("Out of user handles!\n");
        ObjectCallbacks[type].ObjectFree(Object);
+       EngSetLastError(ERROR_NO_MORE_USER_HANDLES);
        return NULL;
    }
 
