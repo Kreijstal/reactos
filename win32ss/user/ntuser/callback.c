@@ -128,6 +128,34 @@ IntRestoreTebWndCallback (HWND hWnd, PWND pWnd, PVOID pActCtx)
   ClientInfo->CallbackWnd.pActCtx = pActCtx;
 }
 
+/* All callbacks go through here, so that a thread knows whether it is in one */
+NTSTATUS
+IntUserModeCallback(ULONG RoutineIndex, PVOID Argument, ULONG ArgumentLength,
+                    PVOID *Result, PULONG ResultLength)
+{
+   PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+   NTSTATUS Status;
+
+   pti->cCallbacks++;
+   Status = KeUserModeCallback(RoutineIndex, Argument, ArgumentLength, Result, ResultLength);
+   pti->cCallbacks--;
+
+   return Status;
+}
+
+/*
+ * Copies the result of a callback. The program chooses the address and the length,
+ * so the address doesn't have to be one of the program or to exist.
+ */
+NTSTATUS
+IntCopyCallbackResult(PVOID pvDest, ULONG cbDest, PVOID ResultPointer, ULONG ResultLength)
+{
+   if (ResultLength < cbDest)
+      return STATUS_INFO_LENGTH_MISMATCH;
+
+   return MmCopyFromCaller(pvDest, ResultPointer, cbDest);
+}
+
 /* FUNCTIONS *****************************************************************/
 
 /* Calls ClientLoadLibrary in user32 */
@@ -203,7 +231,7 @@ co_IntClientLoadLibrary(PUNICODE_STRING pstrLibName,
    /* Do the callback */
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_CLIENTLOADLIBRARY,
+   Status = IntUserModeCallback(USER32_CALLBACK_CLIENTLOADLIBRARY,
                                pArguments,
                                ArgumentLength,
                                &ResultPointer,
@@ -219,17 +247,8 @@ co_IntClientLoadLibrary(PUNICODE_STRING pstrLibName,
        return FALSE;
    }
 
-   _SEH2_TRY
-   {
-       /* Probe and copy the usermode result data */
-       ProbeForRead(ResultPointer, sizeof(HMODULE), 1);
-       bResult = *(BOOL*)ResultPointer;
-   }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-   {
-       bResult = FALSE;
-   }
-   _SEH2_END;
+   if (!NT_SUCCESS(IntCopyCallbackResult(&bResult, sizeof(bResult), ResultPointer, ResultLength)))
+       return FALSE;
 
    return bResult;
 }
@@ -260,7 +279,7 @@ co_IntCallSentMessageCallback(SENDASYNCPROC CompletionCallback,
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_SENDASYNCPROC,
+   Status = IntUserModeCallback(USER32_CALLBACK_SENDASYNCPROC,
                                &Arguments,
                                sizeof(SENDASYNCPROC_CALLBACK_ARGUMENTS),
                                &ResultPointer,
@@ -333,7 +352,7 @@ co_IntCallWindowProc(WNDPROC Proc,
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_WINDOWPROC,
+   Status = IntUserModeCallback(USER32_CALLBACK_WINDOWPROC,
                                Arguments,
                                ArgumentLength,
                                &ResultPointer,
@@ -342,20 +361,16 @@ co_IntCallWindowProc(WNDPROC Proc,
    {
       ERR("Error Callback to User space Status %lx Message %d\n",Status,Message);
       UserEnterCo();
+      IntRestoreTebWndCallback (Wnd, pWnd, pActCtx);
+      if (lParamBufferSize != -1)
+         IntCbFreeMemory(Arguments);
       return 0;
    }
 
-   _SEH2_TRY
-   {
-      /* Simulate old behaviour: copy into our local buffer */
-      RtlMoveMemory(Arguments, ResultPointer, ArgumentLength);
-   }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-   {
+   /* Simulate old behaviour: copy into our local buffer */
+   Status = IntCopyCallbackResult(Arguments, ArgumentLength, ResultPointer, ResultLength);
+   if (!NT_SUCCESS(Status))
       ERR("Failed to copy result from user mode, Message %u lParam size %d!\n", Message, lParamBufferSize);
-      Status = _SEH2_GetExceptionCode();
-   }
-   _SEH2_END;
 
    UserEnterCo();
 
@@ -440,7 +455,7 @@ co_IntLoadSysMenuTemplate(VOID)
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_LOADSYSMENUTEMPLATE,
+   Status = IntUserModeCallback(USER32_CALLBACK_LOADSYSMENUTEMPLATE,
                                &ResultPointer,
                                0,
                                &ResultPointer,
@@ -448,16 +463,8 @@ co_IntLoadSysMenuTemplate(VOID)
    if (NT_SUCCESS(Status))
    {
       /* Simulate old behaviour: copy into our local buffer */
-      _SEH2_TRY
-      {
-        ProbeForRead(ResultPointer, sizeof(LRESULT), 1);
-        Result = *(LRESULT*)ResultPointer;
-      }
-      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-      {
+      if (!NT_SUCCESS(IntCopyCallbackResult(&Result, sizeof(Result), ResultPointer, ResultLength)))
         Result = 0;
-      }
-      _SEH2_END;
    }
 
    UserEnterCo();
@@ -474,6 +481,7 @@ co_IntLoadDefaultCursors(VOID)
    PVOID ResultPointer;
    ULONG ResultLength;
    BOOL DefaultCursor = TRUE;
+   HCURSOR hCursor;
 
    /* Do not allow the desktop thread to do callback to user mode */
    ASSERT(PsGetCurrentThreadWin32Thread() != gptiDesktopThread);
@@ -483,7 +491,7 @@ co_IntLoadDefaultCursors(VOID)
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_LOADDEFAULTCURSORS,
+   Status = IntUserModeCallback(USER32_CALLBACK_LOADDEFAULTCURSORS,
                                &DefaultCursor,
                                sizeof(BOOL),
                                &ResultPointer,
@@ -497,7 +505,10 @@ co_IntLoadDefaultCursors(VOID)
    }
 
    /* HACK: The desktop class doen't have a proper cursor yet, so set it here */
-    gDesktopCursor = *((HCURSOR*)ResultPointer);
+   Status = IntCopyCallbackResult(&hCursor, sizeof(hCursor), ResultPointer, ResultLength);
+   if (!NT_SUCCESS(Status))
+      return FALSE;
+   gDesktopCursor = hCursor;
 
    return TRUE;
 }
@@ -745,7 +756,7 @@ co_IntCallHookProc(INT HookId,
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_HOOKPROC,
+   Status = IntUserModeCallback(USER32_CALLBACK_HOOKPROC,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -765,18 +776,17 @@ co_IntCallHookProc(INT HookId,
 
    if (ResultPointer)
    {
-      _SEH2_TRY
+      /* Simulate old behaviour: copy into our local buffer */
+      Status = IntCopyCallbackResult(Argument, ArgumentLength, ResultPointer, ResultLength);
+      if (NT_SUCCESS(Status))
       {
-         /* Simulate old behaviour: copy into our local buffer */
-         RtlMoveMemory(Argument, ResultPointer, ArgumentLength);
          Result = Common->Result;
       }
-      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+      else
       {
          Result = 0;
          Hit = TRUE;
       }
-      _SEH2_END;
    }
    else
    {
@@ -877,7 +887,7 @@ co_IntCallEventProc(HWINEVENTHOOK hook,
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_EVENTPROC,
+   Status = IntUserModeCallback(USER32_CALLBACK_EVENTPROC,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -932,7 +942,7 @@ co_IntCallLoadMenu( HINSTANCE hModule,
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_LOADMENU,
+   Status = IntUserModeCallback(USER32_CALLBACK_LOADMENU,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -940,11 +950,8 @@ co_IntCallLoadMenu( HINSTANCE hModule,
 
    UserEnterCo();
 
-   if (NT_SUCCESS(Status))
-   {
-      Result = *(LRESULT*)ResultPointer;
-   }
-   else
+   if (!NT_SUCCESS(Status) ||
+       !NT_SUCCESS(IntCopyCallbackResult(&Result, sizeof(Result), ResultPointer, ResultLength)))
    {
       Result = 0;
    }
@@ -970,7 +977,7 @@ co_IntClientThreadSetup(VOID)
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_CLIENTTHREADSTARTUP,
+   Status = IntUserModeCallback(USER32_CALLBACK_CLIENTTHREADSTARTUP,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -1011,7 +1018,7 @@ co_IntCopyImage(HANDLE hnd, UINT type, INT desiredx, INT desiredy, UINT flags)
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_COPYIMAGE,
+   Status = IntUserModeCallback(USER32_CALLBACK_COPYIMAGE,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -1020,11 +1027,8 @@ co_IntCopyImage(HANDLE hnd, UINT type, INT desiredx, INT desiredy, UINT flags)
 
    UserEnterCo();
 
-   if (NT_SUCCESS(Status))
-   {
-      Handle = *(HANDLE*)ResultPointer;
-   }
-   else
+   if (!NT_SUCCESS(Status) ||
+       !NT_SUCCESS(IntCopyCallbackResult(&Handle, sizeof(Handle), ResultPointer, ResultLength)))
    {
       ERR("CopyImage callback failed!\n");
       Handle = NULL;
@@ -1061,7 +1065,7 @@ co_IntGetCharsetInfo(LCID Locale, PCHARSETINFO pCs)
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_GETCHARSETINFO,
+   Status = IntUserModeCallback(USER32_CALLBACK_GETCHARSETINFO,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -1069,17 +1073,8 @@ co_IntGetCharsetInfo(LCID Locale, PCHARSETINFO pCs)
 
    if (NT_SUCCESS(Status))
    {
-      _SEH2_TRY
-      {
-         /* Need to copy into our local buffer */
-         RtlMoveMemory(Argument, ResultPointer, ArgumentLength);
-      }
-      _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-      {
-         ERR("Failed to copy result from user mode!\n");
-         Status = _SEH2_GetExceptionCode();
-      }
-      _SEH2_END;
+      /* Need to copy into our local buffer */
+      Status = IntCopyCallbackResult(Argument, ArgumentLength, ResultPointer, ResultLength);
    }
 
    UserEnterCo();
@@ -1118,7 +1113,7 @@ co_IntSetWndIcons(VOID)
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_SETWNDICONS,
+   Status = IntUserModeCallback(USER32_CALLBACK_SETWNDICONS,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -1127,6 +1122,9 @@ co_IntSetWndIcons(VOID)
 
    UserEnterCo();
 
+   if (NT_SUCCESS(Status))
+      Status = IntCopyCallbackResult(Common, ArgumentLength, ResultPointer, ResultLength);
+
    if (!NT_SUCCESS(Status))
    {
       ERR("Set Window Icons callback failed!\n");
@@ -1134,7 +1132,6 @@ co_IntSetWndIcons(VOID)
       return FALSE;
    }
 
-   RtlMoveMemory(Common, ResultPointer, ArgumentLength);
    gpsi->hIconSmWindows = Common->hIconSmWindows;
    gpsi->hIconWindows   = Common->hIconWindows;
 
@@ -1161,7 +1158,7 @@ co_IntDeliverUserAPC(VOID)
    NTSTATUS Status;
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_DELIVERUSERAPC,
+   Status = IntUserModeCallback(USER32_CALLBACK_DELIVERUSERAPC,
                                0,
                                0,
                                &ResultPointer,
@@ -1197,7 +1194,7 @@ co_IntSetupOBM(VOID)
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_SETOBM,
+   Status = IntUserModeCallback(USER32_CALLBACK_SETOBM,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -1206,6 +1203,9 @@ co_IntSetupOBM(VOID)
 
    UserEnterCo();
 
+   if (NT_SUCCESS(Status))
+      Status = IntCopyCallbackResult(Common, ArgumentLength, ResultPointer, ResultLength);
+
    if (!NT_SUCCESS(Status))
    {
       ERR("Set Window Icons callback failed!\n");
@@ -1213,7 +1213,6 @@ co_IntSetupOBM(VOID)
       return;
    }
 
-   RtlMoveMemory(Common, ResultPointer, ArgumentLength);
    RtlCopyMemory(gpsi->oembmi, Common->oembmi, sizeof(gpsi->oembmi));
 
    IntCbFreeMemory(Argument);
@@ -1227,22 +1226,24 @@ APIENTRY
 co_UserCBClientPrinterThunk( PVOID pkt, INT InSize, PVOID pvOutData, INT OutSize )
 {
    NTSTATUS Status;
-   PVOID ResultPointer;
+   PVOID ResultPointer = NULL;
+   ULONG ResultLength = 0;
 
-   Status = KeUserModeCallback( USER32_CALLBACK_UMPD,
+   Status = IntUserModeCallback( USER32_CALLBACK_UMPD,
                                 pkt,
                                 InSize,
                                &ResultPointer,
-                               (PULONG)&OutSize );
+                               &ResultLength );
 
+   /* pvOutData has the size that our caller gave, not what the program returns */
+   if (NT_SUCCESS(Status) && OutSize)
+      Status = IntCopyCallbackResult(pvOutData, OutSize, ResultPointer, ResultLength);
 
    if (!NT_SUCCESS(Status))
    {
       ERR("User UMPD callback failed!\n");
       return 1;
    }
-
-   if (OutSize) RtlMoveMemory( pvOutData, ResultPointer, OutSize );
 
    return 0;
 }
@@ -1258,15 +1259,18 @@ co_IntImmProcessKey(HWND hWnd, HKL hKL, UINT vKey, LPARAM lParam, DWORD dwHotKey
     IMMPROCESSKEY_CALLBACK_ARGUMENTS Common = { hWnd, hKL, vKey, lParam, dwHotKeyID };
 
     UserLeaveCo();
-    Status = KeUserModeCallback(USER32_CALLBACK_IMMPROCESSKEY,
+    Status = IntUserModeCallback(USER32_CALLBACK_IMMPROCESSKEY,
                                 &Common,
                                 sizeof(Common),
                                 &ResultPointer,
                                 &ResultLength);
     UserEnterCo();
 
-    if (NT_SUCCESS(Status))
-        ret = *(LPDWORD)ResultPointer;
+    if (!NT_SUCCESS(Status) ||
+        !NT_SUCCESS(IntCopyCallbackResult(&ret, sizeof(ret), ResultPointer, ResultLength)))
+    {
+        ret = 0;
+    }
 
     return ret;
 }
@@ -1281,15 +1285,16 @@ co_ClientImmLoadLayout(
     NTSTATUS Status;
     IMMLOADLAYOUT_CALLBACK_ARGUMENTS Common = { hKL };
     ULONG ResultLength = sizeof(IMMLOADLAYOUT_CALLBACK_OUTPUT);
-    PIMMLOADLAYOUT_CALLBACK_OUTPUT ResultPointer = NULL;
+    PVOID ResultPointer = NULL;
+    IMMLOADLAYOUT_CALLBACK_OUTPUT Output;
 
     RtlZeroMemory(pImeInfoEx, sizeof(IMEINFOEX));
 
     UserLeaveCo();
-    Status = KeUserModeCallback(USER32_CALLBACK_IMMLOADLAYOUT,
+    Status = IntUserModeCallback(USER32_CALLBACK_IMMLOADLAYOUT,
                                 &Common,
                                 sizeof(Common),
-                                (PVOID*)&ResultPointer,
+                                &ResultPointer,
                                 &ResultLength);
     UserEnterCo();
 
@@ -1300,18 +1305,12 @@ co_ClientImmLoadLayout(
         return FALSE;
     }
 
-    _SEH2_TRY
-    {
-        ProbeForRead(ResultPointer, ResultLength, 1);
-        ret = ResultPointer->ret;
-        if (ret)
-            RtlCopyMemory(pImeInfoEx, &ResultPointer->iiex, sizeof(IMEINFOEX));
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        ret = FALSE;
-    }
-    _SEH2_END;
+    if (!NT_SUCCESS(IntCopyCallbackResult(&Output, sizeof(Output), ResultPointer, ResultLength)))
+        return FALSE;
+
+    ret = Output.ret;
+    if (ret)
+        RtlCopyMemory(pImeInfoEx, &Output.iiex, sizeof(IMEINFOEX));
 
     return ret;
 }

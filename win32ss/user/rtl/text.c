@@ -1019,7 +1019,7 @@ BOOL UserExtTextOutW(HDC hdc,
 
     UserLeaveCo();
 
-    Status = KeUserModeCallback(USER32_CALLBACK_LPK,
+    Status = IntUserModeCallback(USER32_CALLBACK_LPK,
                                 Argument,
                                 ArgumentLength,
                                 &ResultPointer,
@@ -1031,17 +1031,7 @@ BOOL UserExtTextOutW(HDC hdc,
 
     if (NT_SUCCESS(Status))
     {
-        _SEH2_TRY
-        {
-            ProbeForRead(ResultPointer, sizeof(BOOL), 1);
-            bResult = *(LPBOOL)ResultPointer;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            ERR("Failed to copy result from user mode!\n");
-            Status = _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
+        Status = IntCopyCallbackResult(&bResult, sizeof(bResult), ResultPointer, ResultLength);
     }
 
     if (!NT_SUCCESS(Status))

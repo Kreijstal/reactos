@@ -77,7 +77,7 @@ IntDDEPostCallback(
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_DDEPOST,
+   Status = IntUserModeCallback(USER32_CALLBACK_DDEPOST,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -85,14 +85,15 @@ IntDDEPostCallback(
 
    UserEnterCo();
 
-   if (!NT_SUCCESS(Status) || ResultPointer == NULL )
+   if (NT_SUCCESS(Status))
+      Status = IntCopyCallbackResult(Common, ArgumentLength, ResultPointer, ResultLength);
+
+   if (!NT_SUCCESS(Status))
    {
       ERR("DDE Post callback failed!\n");
       IntCbFreeMemory(Argument);
       return 0;
    }
-
-   RtlCopyMemory(Common, ResultPointer, ArgumentLength);
 
    size    = Common->size;
    *lParam = Common->lParam;
@@ -140,7 +141,7 @@ IntDDEGetCallback(
 
    UserLeaveCo();
 
-   Status = KeUserModeCallback(USER32_CALLBACK_DDEGET,
+   Status = IntUserModeCallback(USER32_CALLBACK_DDEGET,
                                Argument,
                                ArgumentLength,
                                &ResultPointer,
@@ -148,14 +149,15 @@ IntDDEGetCallback(
 
    UserEnterCo();
 
-   if (!NT_SUCCESS(Status) || ResultPointer == NULL )
+   if (NT_SUCCESS(Status))
+      Status = IntCopyCallbackResult(Common, ArgumentLength, ResultPointer, ResultLength);
+
+   if (!NT_SUCCESS(Status))
    {
       ERR("DDE Get callback failed!\n");
       IntCbFreeMemory(Argument);
       return FALSE;
    }
-
-   RtlMoveMemory(Common, ResultPointer, ArgumentLength);
 
    pMsg->lParam = Common->lParam;
 
