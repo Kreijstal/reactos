@@ -16,6 +16,7 @@ list(APPEND SOURCE
     IpHelperV2.c
     NotifyIpInterfaceChange.c
     PersistentRoutes.c
+    RenewAddress.c
     RouteTool.c
     SendARP.c
     testlist.c)

@@ -236,6 +236,7 @@ got_one(struct protocol *l)
             adapter = AdapterFindInfo(ip);
             if (adapter) {
                 cancel_timeouts_for(ip);
+                ApiCompleteAcquire(ip, ERROR_FILE_NOT_FOUND);
                 RemoveEntryList(&adapter->ListEntry);
                 free(adapter);
             }

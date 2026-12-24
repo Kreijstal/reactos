@@ -15,6 +15,19 @@ static CRITICAL_SECTION ApiCriticalSection;
 
 extern HANDLE hAdapterStateChangedEvent;
 
+/* A call of Server_AcquireParameters that waits for the outcome */
+typedef struct _ACQUIRE_WAITER
+{
+    LIST_ENTRY ListEntry;
+    struct interface_info *Interface;
+    HANDLE Event;
+    DWORD Result;
+} ACQUIRE_WAITER, *PACQUIRE_WAITER;
+
+/* Both are protected by the API lock */
+static LIST_ENTRY AcquireWaiters;
+static BOOL Stopped;
+
 static
 PDHCP_ADAPTER
 FindAdapterNameWithDiscovery(
@@ -40,6 +53,8 @@ FindAdapterNameWithDiscovery(
 
 VOID ApiInit() {
     InitializeCriticalSection( &ApiCriticalSection );
+    InitializeListHead( &AcquireWaiters );
+    Stopped = FALSE;
 }
 
 VOID ApiLock() {
@@ -52,6 +67,41 @@ VOID ApiUnlock() {
 
 VOID ApiFree() {
     DeleteCriticalSection( &ApiCriticalSection );
+}
+
+/* Ends the calls that wait for a lease on an interface, or on every interface
+ * if ip is NULL. The API lock must be held. */
+VOID
+ApiCompleteAcquire(
+    struct interface_info *ip,
+    DWORD Result)
+{
+    PLIST_ENTRY ListEntry, NextEntry;
+    PACQUIRE_WAITER Waiter;
+
+    for (ListEntry = AcquireWaiters.Flink; ListEntry != &AcquireWaiters; ListEntry = NextEntry)
+    {
+        NextEntry = ListEntry->Flink;
+        Waiter = CONTAINING_RECORD(ListEntry, ACQUIRE_WAITER, ListEntry);
+
+        if (ip == NULL || Waiter->Interface == ip)
+        {
+            /* The waiter is gone as soon as it can take the lock */
+            RemoveEntryList(&Waiter->ListEntry);
+            Waiter->Result = Result;
+            SetEvent(Waiter->Event);
+        }
+    }
+}
+
+/* Nothing answers a request once the dispatch thread has ended */
+VOID
+ApiStop(VOID)
+{
+    ApiLock();
+    Stopped = TRUE;
+    ApiCompleteAcquire(NULL, ERROR_SERVICE_NOT_ACTIVE);
+    ApiUnlock();
 }
 
 DWORD
@@ -184,6 +234,7 @@ Server_EnableDhcp(
         proto = find_protocol_by_adapter(&Adapter->DhclientInfo);
         if (proto)
             remove_protocol(proto);
+        ApiCompleteAcquire(&Adapter->DhclientInfo, ERROR_CANCELLED);
     }
 
     if (hAdapterStateChangedEvent != NULL)
@@ -204,11 +255,22 @@ Server_AcquireParameters(
 {
     PDHCP_ADAPTER Adapter;
     struct protocol* proto;
+    ACQUIRE_WAITER Waiter;
     DWORD ret = ERROR_SUCCESS;
 
     DPRINT("Server_AcquireParameters(%S)\n", AdapterName);
 
+    Waiter.Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Waiter.Event == NULL)
+        return GetLastError();
+
     ApiLock();
+
+    if (Stopped)
+    {
+        ret = ERROR_SERVICE_NOT_ACTIVE;
+        goto done;
+    }
 
     Adapter = AdapterFindName(AdapterName);
     if (Adapter == NULL || Adapter->DhclientState.state == S_STATIC)
@@ -227,14 +289,25 @@ Server_AcquireParameters(
                  Adapter->DhclientInfo.rfdesc, got_one,
                  &Adapter->DhclientInfo);
 
+    Waiter.Interface = &Adapter->DhclientInfo;
+    InsertTailList(&AcquireWaiters, &Waiter.ListEntry);
+
     Adapter->DhclientInfo.client->state = S_INIT;
     state_reboot(&Adapter->DhclientInfo);
 
     if (hAdapterStateChangedEvent != NULL)
         SetEvent(hAdapterStateChangedEvent);
 
+    /* Return when there is a lease, or when the state machine gives up. The
+     * adapter may be gone by then */
+    ApiUnlock();
+    WaitForSingleObject(Waiter.Event, INFINITE);
+    ApiLock();
+    ret = Waiter.Result;
+
 done:
     ApiUnlock();
+    CloseHandle(Waiter.Event);
 
     return ret;
 }
@@ -266,7 +339,7 @@ Server_ReleaseParameters(
     ApiLock();
 
     Adapter = AdapterFindName(AdapterName);
-    if (Adapter == NULL)
+    if (Adapter == NULL || Adapter->DhclientState.state == S_STATIC)
     {
         ret = ERROR_FILE_NOT_FOUND;
         goto done;
@@ -275,6 +348,7 @@ Server_ReleaseParameters(
     DPRINT("Adapter: %p\n", Adapter);
 
     state_release(&Adapter->DhclientInfo);
+    ApiCompleteAcquire(&Adapter->DhclientInfo, ERROR_CANCELLED);
 
     proto = find_protocol_by_adapter(&Adapter->DhclientInfo);
     if (proto)
@@ -374,6 +448,7 @@ Server_StaticRefreshParams(
     proto = find_protocol_by_adapter(&Adapter->DhclientInfo);
     if (proto)
         remove_protocol(proto);
+    ApiCompleteAcquire(&Adapter->DhclientInfo, ERROR_CANCELLED);
 
     ret = AddIPAddress(Address,
                        Netmask,

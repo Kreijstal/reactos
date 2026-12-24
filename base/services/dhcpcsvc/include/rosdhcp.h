@@ -115,6 +115,8 @@ extern VOID ApiInit(VOID);
 extern VOID ApiFree(VOID);
 extern VOID ApiLock(VOID);
 extern VOID ApiUnlock(VOID);
+extern VOID ApiCompleteAcquire(struct interface_info *ip, DWORD Result);
+extern VOID ApiStop(VOID);
 extern int inet_aton(const char *s, struct in_addr *addr);
 int warn( char *format, ... );
 
