@@ -1316,6 +1316,13 @@ UserSetClipboardData(UINT fmt, HANDLE hData, PSETCLIPBDATA scd)
         goto cleanup;
     }
 
+    /* These values are reserved for the formats that we synthesize */
+    if (hData == DATA_SYNTH_USER || hData == DATA_SYNTH_KRNL)
+    {
+        EngSetLastError(ERROR_INVALID_HANDLE);
+        goto cleanup;
+    }
+
     if (scd->fIncSerialNumber)
         pWinStaObj->iClipSerialNumber++;
 
