@@ -557,7 +557,6 @@ IKsFilter_fnRemoveProcessPin(
 
     /* sanity check */
     ASSERT(ProcessPin->Pin);
-    ASSERT(ProcessPin->Pin->Id);
 
     Count = This->ProcessPinIndex[ProcessPin->Pin->Id].Count;
     Pins =  This->ProcessPinIndex[ProcessPin->Pin->Id].Pins;
