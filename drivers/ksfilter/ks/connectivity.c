@@ -39,14 +39,8 @@ KsCreatePin(
     IN  ACCESS_MASK DesiredAccess,
     OUT PHANDLE ConnectionHandle)
 {
-    UINT ConnectSize = sizeof(KSPIN_CONNECT);
-
-    PKSDATAFORMAT_WAVEFORMATEX Format = (PKSDATAFORMAT_WAVEFORMATEX)(Connect + 1);
-    if (Format->DataFormat.FormatSize == sizeof(KSDATAFORMAT) ||
-        Format->DataFormat.FormatSize == sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEX) + Format->WaveFormatEx.cbSize)
-    {
-        ConnectSize += Format->DataFormat.FormatSize;
-    }
+    PKSDATAFORMAT Format = (PKSDATAFORMAT)(Connect + 1);
+    UINT ConnectSize = sizeof(KSPIN_CONNECT) + Format->FormatSize;
 
     return KspCreateObjectType(FilterHandle,
                                KSSTRING_Pin,
@@ -67,6 +61,7 @@ KspValidateConnectRequest(
     PKSPIN_CONNECT ConnectDetails;
     PKSPIN_INTERFACE Interface;
     PKSPIN_MEDIUM Medium;
+    PKSDATAFORMAT DataFormat;
     ULONG Size;
     NTSTATUS Status;
     ULONG Index;
@@ -80,7 +75,7 @@ KspValidateConnectRequest(
         return STATUS_INVALID_PARAMETER;
 
     /* set create param  size */
-    Size = sizeof(KSPIN_CONNECT);
+    Size = sizeof(KSPIN_CONNECT) + sizeof(KSDATAFORMAT);
 
     /* fetch create parameters */
     Status = KspCopyCreateRequest(Irp,
@@ -91,6 +86,15 @@ KspValidateConnectRequest(
     /* check for success */
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /* the format has to be part of the request */
+    DataFormat = (PKSDATAFORMAT)(ConnectDetails + 1);
+    if (DataFormat->FormatSize < sizeof(KSDATAFORMAT) ||
+        DataFormat->FormatSize > Size - sizeof(KSPIN_CONNECT))
+    {
+        FreeItem(ConnectDetails);
+        return STATUS_INVALID_BUFFER_SIZE;
+    }
 
     /* is pin id out of bounds */
     if (ConnectDetails->PinId >= DescriptorsCount)
