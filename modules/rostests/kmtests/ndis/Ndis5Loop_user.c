@@ -19,7 +19,7 @@
  *
  * At last tcpip binds to the device as well: it must not use the interface of
  * the device any more once the device is removed, neither for a query nor for a
- * datagram that is being sent.
+ * datagram that is being sent, and it returns the packets that it received.
  */
 
 #include <kmt_test.h>
@@ -552,6 +552,47 @@ TestSendingRemoval(
     CloseSendTest(Socket);
 }
 
+/* Removes the device while tcpip waits for a lost fragment: the miniport has to
+ * have the packets of the others back before it is halted */
+static
+VOID
+TestLostFragment(
+    _Inout_ SC_HANDLE *Service)
+{
+    WCHAR InstanceId[MAX_DEVICE_ID_LEN];
+    NDIS5LOOP_RESULTS Results = { 0 };
+    DEVINST DevInst;
+    HANDLE Device;
+    SOCKET Socket;
+    DWORD Error;
+    ULONG i;
+
+    trace("Removal after a lost fragment\n");
+    SetServiceValue(NDIS5LOOP_MISSING, MAXDWORD);
+    if (!OpenSendTest(&DevInst, InstanceId, &Device, &Socket))
+        return;
+
+    if (Socket != INVALID_SOCKET && FragmentControl(Device, NDIS5LOOP_FRAGMENT_LOSE, &Results))
+    {
+        Error = SendThread(&Socket);
+        ok_eq_ulong(Error, (ULONG)ERROR_SUCCESS);
+        for (i = 0; i < 100 && Results.FragmentsIndicated < 2; i++)
+        {
+            Sleep(10);
+            if (!FragmentControl(Device, NDIS5LOOP_FRAGMENT_QUERY, &Results))
+                break;
+        }
+        ok_eq_long(Results.FragmentLost, 1L);
+        ok_eq_long(Results.FragmentsIndicated, 2L);
+    }
+    if (Device != INVALID_HANDLE_VALUE)
+        CloseHandle(Device);
+
+    RemoveNdisDevice(FALSE, DevInst, InstanceId, Service);
+    ok_eq_ulong(GetServiceValue(NDIS5LOOP_MISSING), 0UL);
+    CloseSendTest(Socket);
+}
+
 START_TEST(Ndis5Loop)
 {
     WCHAR InstanceId[MAX_DEVICE_ID_LEN];
@@ -652,6 +693,7 @@ START_TEST(Ndis5Loop)
 
     if (SystemInfo.dwNumberOfProcessors > 1)
         TestSendingRemoval(SystemInfo.dwNumberOfProcessors, &Service);
+    TestLostFragment(&Service);
     TestQueriedRemoval(&Service);
 
     if (Service)

@@ -463,6 +463,7 @@ VOID ProcessFragment(
     Fragment->Size = FragmentSize;
     Fragment->Packet = IPPacket->NdisPacket;
     Fragment->ReturnPacket = IPPacket->ReturnPacket;
+    Fragment->IF = IF;
     Fragment->PacketOffset = IPPacket->Position + IPPacket->HeaderSize;
     Fragment->Offset = FragFirst;
 
@@ -544,6 +545,55 @@ VOID IPFreeReassemblyList(
   TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
 
   FreeIPDRList(&FreeList);
+}
+
+
+VOID IPFreeReassembliesForInterface(
+  PIP_INTERFACE IF)
+/*
+ * FUNCTION: Discards the datagrams with fragments received on an interface
+ * ARGUMENTS:
+ *     IF = Pointer to interface that goes away. Nothing is received on it anymore
+ * NOTES:
+ *     The packets belong to its miniport, which has to have them all back
+ *     before the binding is closed
+ */
+{
+  PLIST_ENTRY CurrentEntry, NextEntry, FragmentEntry;
+  PIPDATAGRAM_REASSEMBLY IPDR;
+  LIST_ENTRY FreeList;
+  KIRQL OldIrql;
+
+  PAGED_CODE();
+
+  InitializeListHead(&FreeList);
+
+  TcpipAcquireSpinLock(&ReassemblyListLock, &OldIrql);
+  for (CurrentEntry = ReassemblyListHead.Flink;
+       CurrentEntry != &ReassemblyListHead;
+       CurrentEntry = NextEntry)
+  {
+    NextEntry = CurrentEntry->Flink;
+    IPDR = CONTAINING_RECORD(CurrentEntry, IPDATAGRAM_REASSEMBLY, ListEntry);
+
+    for (FragmentEntry = IPDR->FragmentListHead.Flink;
+         FragmentEntry != &IPDR->FragmentListHead;
+         FragmentEntry = FragmentEntry->Flink)
+    {
+      if (CONTAINING_RECORD(FragmentEntry, IP_FRAGMENT, ListEntry)->IF == IF)
+      {
+        RemoveEntryList(CurrentEntry);
+        InsertTailList(&FreeList, CurrentEntry);
+        break;
+      }
+    }
+  }
+  TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
+
+  FreeIPDRList(&FreeList);
+
+  /* The timeout may have taken others off the list, and return their packets now */
+  KeFlushQueuedDpcs();
 }
 
 
