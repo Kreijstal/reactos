@@ -583,14 +583,42 @@ SharedFace_Release(PSHARED_FACE Ptr, BOOL bDoLock)
 }
 
 
+/*
+ * The font lists and every realized TEXTOBJ hold a reference. A font that is
+ * removed from the lists stays until the last HFONT that uses it is gone.
+ */
+static VOID
+IntReleaseFontGdi(PFONTGDI FontGDI)
+{
+    PSHARED_FACE SharedFace;
+
+    IntLockFreeType();
+    ASSERT(FontGDI->RefCount > 0);
+    if (--FontGDI->RefCount == 0)
+    {
+        SharedFace = FontGDI->SharedFace;
+        if (FontGDI->Filename)
+            ExFreePoolWithTag(FontGDI->Filename, GDITAG_PFF);
+        EngFreeMem(FontGDI);
+        SharedFace_Release(SharedFace, FALSE);
+    }
+    IntUnLockFreeType();
+}
+
+VOID
+NTAPI
+LFONT_vCleanup(PVOID ObjectBody)
+{
+    PLFONT plfnt = ObjectBody;
+
+    if (plfnt->Font)
+        IntReleaseFontGdi(ObjToGDI(plfnt->Font, FONT));
+}
+
 static VOID FASTCALL
 CleanupFontEntryEx(PFONT_ENTRY FontEntry, PFONTGDI FontGDI)
 {
     // PFONTGDI FontGDI = FontEntry->Font;
-    PSHARED_FACE SharedFace = FontGDI->SharedFace;
-
-    if (FontGDI->Filename)
-        ExFreePoolWithTag(FontGDI->Filename, GDITAG_PFF);
 
     if (FontEntry->StyleName.Buffer)
         RtlFreeUnicodeString(&FontEntry->StyleName);
@@ -598,8 +626,7 @@ CleanupFontEntryEx(PFONT_ENTRY FontEntry, PFONTGDI FontGDI)
     if (FontEntry->FaceName.Buffer)
         RtlFreeUnicodeString(&FontEntry->FaceName);
 
-    EngFreeMem(FontGDI);
-    SharedFace_Release(SharedFace, TRUE);
+    IntReleaseFontGdi(FontGDI);
     ExFreePoolWithTag(FontEntry, TAG_FONT);
 }
 
@@ -1930,6 +1957,7 @@ IntGdiLoadFontsFromMemory(PGDI_LOAD_FONT pLoadFont,
     DPRINT("CharSet: %d\n", FontGDI->CharSet);
 
     /* Add this font resource to the font table */
+    FontGDI->RefCount = 1;
     Entry->Font = FontGDI;
     Entry->NotEnum = (Characteristics & FR_NOT_ENUM);
 
@@ -6443,6 +6471,10 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     /* Search system fonts */
     FindBestFontFromList(&TextObj->Font, &MatchPenalty, &SubstitutedLogFont,
                          &g_FontListHead);
+
+    /* The font can be removed at any time, see LFONT_vCleanup */
+    if (TextObj->Font)
+        (ObjToGDI(TextObj->Font, FONT))->RefCount++;
     IntUnLockFreeType();
 
     if (NULL == TextObj->Font)
