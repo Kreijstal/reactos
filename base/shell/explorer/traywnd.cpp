@@ -458,7 +458,9 @@ public:
         if (SHRestricted(REST_NOSAVESET))
             return;
 
-        SendMessage(m_DesktopWnd, WM_PROGMAN_SAVESTATE, 0, 0);
+        /* The RunOnce commands run before the desktop is created, and they can end the session */
+        if (m_DesktopWnd)
+            SendMessage(m_DesktopWnd, WM_PROGMAN_SAVESTATE, 0, 0);
 
         if (SHRestricted(REST_CLEARRECENTDOCSONEXIT))
             ClearRecentAndMru();
