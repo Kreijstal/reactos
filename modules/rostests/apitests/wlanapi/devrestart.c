@@ -9,7 +9,9 @@
  *     unloaded once its last device is gone;
  *   - enabled again, the driver is loaded anew and the adapter works: nwifi
  *     rebinds and its upper miniport comes back, so a connection brings the
- *     IP interface up.
+ *     IP interface up;
+ *   - its profiles are still there, also when they can not be saved (a LiveCD),
+ *     so it connects to an auto-connect network on its own.
  * Uses the vwifi test miniport (ROOT\VWIFI), or the device whose hardware ID
  * WLANAPI_TEST_DEVICE names.  Skipped without one.
  */
@@ -194,12 +196,10 @@ CountWirelessInterfaces(PULONG Count, PULONG Up)
 }
 
 static BOOL
-ConnectOpen(HANDLE Client, const GUID *Interface, DWORD Seconds)
+SetOpenProfile(HANDLE Client, const GUID *Interface, PCWSTR Mode)
 {
     WCHAR Xml[1024];
-    WLAN_CONNECTION_PARAMETERS Params;
-    PWLAN_CONNECTION_ATTRIBUTES Attributes;
-    DWORD Reason = 0, Size, i;
+    DWORD Reason = 0;
 
     _snwprintf(Xml, ARRAYSIZE(Xml),
         L"<?xml version=\"1.0\"?>"
@@ -207,23 +207,22 @@ ConnectOpen(HANDLE Client, const GUID *Interface, DWORD Seconds)
         L"<name>%s</name>"
         L"<SSIDConfig><SSID><name>%s</name></SSID></SSIDConfig>"
         L"<connectionType>ESS</connectionType>"
-        L"<connectionMode>manual</connectionMode>"
+        L"<connectionMode>%s</connectionMode>"
         L"<MSM><security><authEncryption>"
         L"<authentication>open</authentication><encryption>none</encryption>"
         L"<useOneX>false</useOneX>"
         L"</authEncryption></security></MSM>"
         L"</WLANProfile>",
-        ProfileName, OPEN_SSID);
+        ProfileName, OPEN_SSID, Mode);
     Xml[ARRAYSIZE(Xml) - 1] = UNICODE_NULL;
-    if (WlanSetProfile(Client, Interface, 0, Xml, NULL, TRUE, NULL, &Reason) != ERROR_SUCCESS)
-        return FALSE;
+    return WlanSetProfile(Client, Interface, 0, Xml, NULL, TRUE, NULL, &Reason) == ERROR_SUCCESS;
+}
 
-    ZeroMemory(&Params, sizeof(Params));
-    Params.wlanConnectionMode = wlan_connection_mode_profile;
-    Params.strProfile = ProfileName;
-    Params.dot11BssType = dot11_BSS_type_infrastructure;
-    if (WlanConnect(Client, Interface, &Params, NULL) != ERROR_SUCCESS)
-        return FALSE;
+static BOOL
+WaitForConnection(HANDLE Client, const GUID *Interface, DWORD Seconds)
+{
+    PWLAN_CONNECTION_ATTRIBUTES Attributes;
+    DWORD Size, i;
 
     for (i = 0; i < Seconds; i++)
     {
@@ -242,6 +241,24 @@ ConnectOpen(HANDLE Client, const GUID *Interface, DWORD Seconds)
     return FALSE;
 }
 
+static BOOL
+ConnectOpen(HANDLE Client, const GUID *Interface, DWORD Seconds)
+{
+    WLAN_CONNECTION_PARAMETERS Params;
+
+    if (!SetOpenProfile(Client, Interface, L"manual"))
+        return FALSE;
+
+    ZeroMemory(&Params, sizeof(Params));
+    Params.wlanConnectionMode = wlan_connection_mode_profile;
+    Params.strProfile = ProfileName;
+    Params.dot11BssType = dot11_BSS_type_infrastructure;
+    if (WlanConnect(Client, Interface, &Params, NULL) != ERROR_SUCCESS)
+        return FALSE;
+
+    return WaitForConnection(Client, Interface, Seconds);
+}
+
 START_TEST(devrestart)
 {
     WCHAR HardwareId[200] = L"ROOT\\VWIFI";
@@ -251,7 +268,8 @@ START_TEST(devrestart)
     HANDLE Client;
     DWORD Negotiated, i;
     GUID Interface;
-    BOOL Connected = FALSE;
+    BOOL Connected = FALSE, HaveProfile = FALSE;
+    LPWSTR Xml;
 
     GetEnvironmentVariableW(L"WLANAPI_TEST_DEVICE", HardwareId, ARRAYSIZE(HardwareId));
     if (!FindDevice(HardwareId, &DevInst, Service, sizeof(Service)))
@@ -264,6 +282,16 @@ START_TEST(devrestart)
     {
         skip("%ls is not running\n", HardwareId);
         return;
+    }
+
+    if (WlanOpenHandle(2, NULL, &Negotiated, &Client) == ERROR_SUCCESS)
+    {
+        if (FirstInterface(Client, &Interface))
+        {
+            HaveProfile = SetOpenProfile(Client, &Interface, L"auto");
+            ok(HaveProfile, "No profile set\n");
+        }
+        WlanCloseHandle(Client, NULL);
     }
 
     /* Disabled: a problem of its own, and no driver left in memory. */
@@ -293,6 +321,15 @@ START_TEST(devrestart)
     ok(i < 100, "No wireless interface after the enable\n");
     if (i < 100)
     {
+        if (HaveProfile)
+        {
+            Xml = NULL;
+            ok(WlanGetProfile(Client, &Interface, ProfileName, NULL, &Xml, NULL, NULL) == ERROR_SUCCESS,
+               "The profile is gone after the enable\n");
+            if (Xml != NULL)
+                WlanFreeMemory(Xml);
+            ok(WaitForConnection(Client, &Interface, 40), "No automatic connection after the enable\n");
+        }
         Connected = ConnectOpen(Client, &Interface, 30);
         ok(Connected, "No connection to %ls after the enable\n", OPEN_SSID);
     }

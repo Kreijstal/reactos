@@ -192,11 +192,7 @@ WlanSvcPopulateInterfacesLocked(VOID)
             SetEvent(iface->ScanCompleteEvent);
             CloseHandle(iface->ScanCompleteEvent);
             WlanSvcFlushBssList(iface);
-            while (!IsListEmpty(&iface->ProfileListHead))
-            {
-                PLIST_ENTRY pe = RemoveHeadList(&iface->ProfileListHead);
-                WlanSvcFreeProfile(CONTAINING_RECORD(pe, WLANSVC_PROFILE, ListEntry));
-            }
+            WlanSvcStoreReleaseProfiles(iface);
             HeapFree(GetProcessHeap(), 0, iface);
         }
     }
@@ -263,17 +259,12 @@ WlanSvcCleanup(VOID)
 
         WlanSvcFlushBssList(iface);
 
-        while (!IsListEmpty(&iface->ProfileListHead))
-        {
-            PWLANSVC_PROFILE prof;
-            entry = RemoveHeadList(&iface->ProfileListHead);
-            prof = CONTAINING_RECORD(entry, WLANSVC_PROFILE, ListEntry);
-            WlanSvcFreeProfile(prof);
-        }
+        WlanSvcStoreReleaseProfiles(iface);
 
         CloseHandle(iface->ScanCompleteEvent);
         HeapFree(GetProcessHeap(), 0, iface);
     }
+    WlanSvcStoreCleanup();
     LeaveCriticalSection(&WlanSvcLock);
 
 #ifdef WLANSVC_NATIVE

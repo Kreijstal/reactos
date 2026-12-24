@@ -18,7 +18,10 @@
  * files carry the protected form.
  *
  * All routines run with WlanSvcLock held by the caller.  A failure to write
- * is reported and otherwise ignored: the profile stays usable for this run.
+ * is reported, and the profile stays usable for this run: the profiles of an
+ * interface that goes away are then kept in memory until it comes back.  That
+ * is the normal case on read-only live media, where disabling and enabling an
+ * adapter must not lose its networks.
  */
 
 #include "precomp.h"
@@ -34,6 +37,17 @@
 #define STORE_ENTROPY   "WlanSvc profile key"
 
 static const GUID StoreNoGuid = { 0 };
+
+/* The profiles of an interface that is away, when its files lack something */
+typedef struct _STORE_KEPT_PROFILES
+{
+    LIST_ENTRY ListEntry;
+    GUID       InterfaceGuid;
+    LIST_ENTRY ProfileListHead;
+    ULONG      ProfileCount;
+} STORE_KEPT_PROFILES, *PSTORE_KEPT_PROFILES;
+
+static LIST_ENTRY StoreKeptListHead = { &StoreKeptListHead, &StoreKeptListHead };
 
 static VOID
 StoreGuidToString(const GUID *Guid, PWCHAR Buffer)
@@ -451,41 +465,51 @@ StoreUnprotectXml(PCWSTR Xml)
     return StoreSetProtected(Result, L"false");
 }
 
-VOID
-WlanSvcStoreSaveProfile(PWLANSVC_INTERFACE Iface, PWLANSVC_PROFILE Profile)
+static BOOL
+StoreSaveProfile(PWLANSVC_INTERFACE Iface, PWLANSVC_PROFILE Profile)
 {
     WCHAR Path[MAX_PATH];
     LPWSTR Disk;
     PCHAR Utf8;
     INT Size;
+    BOOL Ok = FALSE;
 
     if (Profile->Xml == NULL)
-        return;
+        return FALSE;
     /* Read the store first if it is not yet: the profile may have a file. */
     if (!StoreGetInterfaceDir(Iface, Path, ARRAYSIZE(Path), TRUE))
-        return;
+        return FALSE;
     if (IsEqualGUID(&Profile->FileGuid, &StoreNoGuid) &&
         UuidCreate(&Profile->FileGuid) != RPC_S_OK)
-        return;
+        return FALSE;
     if (!StoreProfilePath(Iface, &Profile->FileGuid, Path, ARRAYSIZE(Path), TRUE))
-        return;
+        return FALSE;
 
     Disk = StoreProtectXml(Profile->Xml);
     if (Disk == NULL)
-    {
-        DPRINT1("WLANSVC: profile '%S' not saved\n", Profile->Name);
-        return;
-    }
+        return FALSE;
 
     Size = WideCharToMultiByte(CP_UTF8, 0, Disk, -1, NULL, 0, NULL, NULL);
     Utf8 = (Size > 0) ? HeapAlloc(GetProcessHeap(), 0, Size) : NULL;
     if (Utf8 != NULL)
     {
         WideCharToMultiByte(CP_UTF8, 0, Disk, -1, Utf8, Size, NULL, NULL);
-        StoreWriteFile(Path, Utf8, (DWORD)(Size - 1));
+        Ok = StoreWriteFile(Path, Utf8, (DWORD)(Size - 1));
         HeapFree(GetProcessHeap(), 0, Utf8);
     }
     StoreFreeSecret(Disk);
+    return Ok;
+}
+
+VOID
+WlanSvcStoreSaveProfile(PWLANSVC_INTERFACE Iface, PWLANSVC_PROFILE Profile)
+{
+    if (!StoreSaveProfile(Iface, Profile))
+    {
+        DPRINT1("WLANSVC: profile '%S' can not be saved, it is lost when the service ends\n",
+                Profile->Name);
+        Iface->StoreFailed = TRUE;
+    }
 }
 
 VOID
@@ -502,6 +526,7 @@ WlanSvcStoreDeleteProfile(PWLANSVC_INTERFACE Iface, PWLANSVC_PROFILE Profile)
         !DeleteFileW(Path) && GetLastError() != ERROR_FILE_NOT_FOUND)
     {
         DPRINT1("WLANSVC: cannot delete %S: %lu\n", Path, GetLastError());
+        Iface->StoreFailed = TRUE;
     }
 }
 
@@ -514,13 +539,19 @@ WlanSvcStoreSaveOrder(PWLANSVC_INTERFACE Iface)
     ULONG i;
 
     if (!StoreGetInterfaceDir(Iface, Path, ARRAYSIZE(Path) - 16, TRUE))
+    {
+        Iface->StoreFailed = TRUE;
         return;
+    }
     wcscat(Path, L"\\" STORE_ORDER);
 
     /* 38 characters and CR LF per profile. */
     Text = HeapAlloc(GetProcessHeap(), 0, (Iface->ProfileCount + 1) * 40);
     if (Text == NULL)
+    {
+        Iface->StoreFailed = TRUE;
         return;
+    }
     p = Text;
     for (entry = Iface->ProfileListHead.Flink;
          entry != &Iface->ProfileListHead;
@@ -536,7 +567,8 @@ WlanSvcStoreSaveOrder(PWLANSVC_INTERFACE Iface)
         *p++ = '\r';
         *p++ = '\n';
     }
-    StoreWriteFile(Path, Text, (DWORD)(p - Text));
+    if (!StoreWriteFile(Path, Text, (DWORD)(p - Text)))
+        Iface->StoreFailed = TRUE;
     HeapFree(GetProcessHeap(), 0, Text);
 }
 
@@ -682,8 +714,94 @@ StoreLoadProfiles(PWLANSVC_INTERFACE Iface)
     DPRINT1("WLANSVC: %lu profiles loaded from %S\n", Iface->ProfileCount, Dir);
 }
 
+static VOID
+StoreMoveProfiles(PLIST_ENTRY To, PLIST_ENTRY From)
+{
+    while (!IsListEmpty(From))
+    {
+        PLIST_ENTRY Entry = RemoveHeadList(From);
+        InsertTailList(To, Entry);
+    }
+}
+
+static VOID
+StoreFreeProfiles(PLIST_ENTRY Head)
+{
+    while (!IsListEmpty(Head))
+    {
+        PLIST_ENTRY Entry = RemoveHeadList(Head);
+        WlanSvcFreeProfile(CONTAINING_RECORD(Entry, WLANSVC_PROFILE, ListEntry));
+    }
+}
+
 VOID
 WlanSvcStoreLoadProfiles(PWLANSVC_INTERFACE Iface)
 {
+    PLIST_ENTRY Entry;
+
+    for (Entry = StoreKeptListHead.Flink;
+         Entry != &StoreKeptListHead;
+         Entry = Entry->Flink)
+    {
+        PSTORE_KEPT_PROFILES Kept = CONTAINING_RECORD(Entry, STORE_KEPT_PROFILES, ListEntry);
+
+        if (!IsEqualGUID(&Kept->InterfaceGuid, &Iface->InterfaceGuid))
+            continue;
+
+        /* They include those that have a file. */
+        StoreFindInterfaceDir(Iface);
+        StoreMoveProfiles(&Iface->ProfileListHead, &Kept->ProfileListHead);
+        Iface->ProfileCount = Kept->ProfileCount;
+        Iface->StoreFailed = TRUE;
+        RemoveEntryList(&Kept->ListEntry);
+        HeapFree(GetProcessHeap(), 0, Kept);
+        return;
+    }
+
     StoreLoadProfiles(Iface);
+}
+
+/* The interface goes away: free its profiles, or keep them if the files do
+ * not have them all. */
+VOID
+WlanSvcStoreReleaseProfiles(PWLANSVC_INTERFACE Iface)
+{
+    PSTORE_KEPT_PROFILES Kept = NULL;
+    PLIST_ENTRY Entry;
+
+    if (Iface->StoreFailed)
+        Kept = HeapAlloc(GetProcessHeap(), 0, sizeof(*Kept));
+
+    if (Kept != NULL)
+    {
+        Kept->InterfaceGuid = Iface->InterfaceGuid;
+        Kept->ProfileCount = Iface->ProfileCount;
+        InitializeListHead(&Kept->ProfileListHead);
+        StoreMoveProfiles(&Kept->ProfileListHead, &Iface->ProfileListHead);
+        for (Entry = Kept->ProfileListHead.Flink;
+             Entry != &Kept->ProfileListHead;
+             Entry = Entry->Flink)
+        {
+            CONTAINING_RECORD(Entry, WLANSVC_PROFILE, ListEntry)->AcmFailed = FALSE;
+        }
+        InsertTailList(&StoreKeptListHead, &Kept->ListEntry);
+    }
+    else
+    {
+        StoreFreeProfiles(&Iface->ProfileListHead);
+    }
+    Iface->ProfileCount = 0;
+}
+
+VOID
+WlanSvcStoreCleanup(VOID)
+{
+    while (!IsListEmpty(&StoreKeptListHead))
+    {
+        PLIST_ENTRY Entry = RemoveHeadList(&StoreKeptListHead);
+        PSTORE_KEPT_PROFILES Kept = CONTAINING_RECORD(Entry, STORE_KEPT_PROFILES, ListEntry);
+
+        StoreFreeProfiles(&Kept->ProfileListHead);
+        HeapFree(GetProcessHeap(), 0, Kept);
+    }
 }
