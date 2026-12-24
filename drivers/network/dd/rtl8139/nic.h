@@ -25,6 +25,9 @@
 #define MINIMUM_FRAME_SIZE 60
 #define MAXIMUM_FRAME_SIZE 1514
 
+// One per transmit descriptor. The NIC wants them aligned on 4 bytes
+#define TX_BUFFER_SIZE 1536
+
 #define DRIVER_VERSION 1
 
 // 1/2 packet early RX, 512 byte FIFO threshold, 32K RX buffer, unlimited DMA bursts, WRAP
@@ -72,8 +75,9 @@ typedef struct _RTL_ADAPTER {
     UCHAR DirtyTxDesc;
     UCHAR CurrentTxDesc;
     BOOLEAN TxFull;
-    PUCHAR RuntTxBuffers;
-    NDIS_PHYSICAL_ADDRESS RuntTxBuffersPa;
+    PUCHAR TxBuffers;
+    NDIS_PHYSICAL_ADDRESS TxBuffersPa;
+    BOOLEAN MapRegistersAllocated;
 
     ULONG ReceiveOk;
     ULONG TransmitOk;
@@ -108,6 +112,12 @@ NICRegisterReceiveBuffer (
 NDIS_STATUS
 NTAPI
 NICRemoveReceiveBuffer (
+    IN PRTL_ADAPTER Adapter
+    );
+
+VOID
+NTAPI
+NICDisableTxRx (
     IN PRTL_ADAPTER Adapter
     );
 
