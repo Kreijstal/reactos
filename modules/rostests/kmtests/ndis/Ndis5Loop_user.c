@@ -13,7 +13,8 @@
  * - its timers never run while another of its handlers does;
  * - a protocol may send, request, transfer data and close its binding from
  *   inside its receive handler;
- * - a binding is not used any more once its close is complete;
+ * - a binding is not used any more once its close is complete, and the close
+ *   completes after the sends;
  * - it is halted if its start fails after it was initialized.
  */
 
@@ -342,6 +343,22 @@ START_TEST(Ndis5Loop)
                 ok_eq_long(Results.Opens, NDIS5LOOP_OPENS + 2L);
                 ok(Results.InlineSends > 0, "No traffic\n");
                 trace("%ld frames, %ld closes pending\n", Results.Received, Results.PendingCloses);
+            }
+        }
+
+        for (Mode = 0; Mode < NDIS5LOOP_HELD_MODES; Mode++)
+        {
+            trace("Close with sends outstanding, mode %lu\n", Mode);
+            if (RunTest(Device, IOCTL_NDIS5LOOP_CLOSE_SENDING, Mode, &Results))
+            {
+                ok_eq_hex(Results.CloseStatus, STATUS_PENDING);
+                /* NDIS completes those that it did not give to the miniport */
+                ok_eq_long(Results.SendsAtClose, 1L);
+                ok_eq_long(Results.ClosingSends, NDIS5LOOP_SENDS - 1L);
+                ok_eq_long(Results.EarlyClose, 0L);
+                ok_eq_long(Results.CloseCompletes, 1L);
+                ok_eq_long(Results.CloseCompleteIrql, 0L);
+                ok_eq_long(Results.Resets, (LONG)(Mode == NDIS5LOOP_HELD_HANG));
             }
         }
         CloseHandle(Device);

@@ -134,6 +134,7 @@ typedef struct _LOGICAL_ADAPTER
     PIO_WORKITEM                WorkerItem;
     BOOLEAN                     WorkerQueued;           /* Queued or running */
     BOOLEAN                     WorkerRerun;            /* Kicked while queued or running */
+    KEVENT                      WorkerIdleEvent;        /* Set while !WorkerQueued */
 
     /* Requests waiting for the one in progress (PendingRequest) to finish,
      * oldest first. Protected by NdisMiniportBlock.Lock */
@@ -270,6 +271,13 @@ MiniQueueSendIfBusy(
     PLOGICAL_ADAPTER Adapter,
     PNDIS_PACKET     Packet,
     PNDIS_STATUS     Status);
+
+struct _ADAPTER_BINDING;
+
+PNDIS_PACKET
+MiniDequeueSendOfBinding(
+    PLOGICAL_ADAPTER         Adapter,
+    struct _ADAPTER_BINDING *Binding);
 
 NDIS_STATUS
 MiniReset(

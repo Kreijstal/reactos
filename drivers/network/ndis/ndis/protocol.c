@@ -240,6 +240,9 @@ NdisCompleteUnbindAdapter(
   ExInterlockedRemoveEntryList(&Protocol->ListEntry, &ProtocolListLock);
 }
 
+/* A closed binding whose sends the miniport still has is checked this often */
+#define CLOSE_CHECK_SECONDS 4
+
 static
 BOOLEAN
 ProDereferenceBinding(
@@ -258,6 +261,8 @@ ProDereferenceBinding(
 
     /* The open's own reference goes with the close */
     ASSERT(Binding->Closing);
+    ASSERT(Binding->PendingSends == 0);
+    KeCancelTimer(&Binding->CloseTimer);
     RemoveEntryList(&Binding->AdapterListEntry);
 
     /* The protocol still has the handle of an abandoned binding */
@@ -277,9 +282,132 @@ ProCloseWorker(
     CLOSE_ADAPTER_COMPLETE_HANDLER Handler = Binding->ProtocolBinding->Chars.CloseAdapterCompleteHandler;
     NDIS_HANDLE ProtocolBindingContext = Binding->NdisOpenBlock.ProtocolBindingContext;
 
+    /* ProCloseDpc may still run */
+    KeFlushQueuedDpcs();
     ExFreePool(Binding);
 
     Handler(ProtocolBindingContext, NDIS_STATUS_SUCCESS);
+}
+
+static
+VOID
+ProFinishClose(
+    PADAPTER_BINDING Binding)
+/*
+ * FUNCTION: Finishes the pending close of a binding that lost its last
+ *           reference
+ */
+{
+    if (Binding->ClosedEvent)
+        KeSetEvent(Binding->ClosedEvent, IO_NO_INCREMENT, FALSE);
+    else
+        ExQueueWorkItem(&Binding->CloseWorkItem, CriticalWorkQueue);
+}
+
+static
+BOOLEAN
+ProReferenceSends(
+    PADAPTER_BINDING Binding,
+    LONG             Count)
+/*
+ * FUNCTION: References a binding for packets that its protocol sends
+ * RETURNS:
+ *     FALSE if the binding is closed: the packets must not be sent
+ */
+{
+    PLOGICAL_ADAPTER Adapter = Binding->Adapter;
+    BOOLEAN Open;
+    KIRQL OldIrql;
+
+    /* The adapter of an abandoned binding is gone */
+    if (Binding->Closing)
+        return FALSE;
+
+    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+    Open = !Binding->Closing;
+    if (Open)
+    {
+        Binding->References += Count;
+        Binding->PendingSends += Count;
+    }
+    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+    return Open;
+}
+
+VOID
+ProSendDone(
+    PADAPTER_BINDING Binding)
+/*
+ * FUNCTION: Drops the reference of a packet that is sent, once the protocol
+ *           knows. The caller must not use the binding any more.
+ */
+{
+    PLOGICAL_ADAPTER Adapter = Binding->Adapter;
+    BOOLEAN Closed;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+    ASSERT(Binding->PendingSends > 0);
+    Binding->PendingSends--;
+    Closed = ProDereferenceBinding(Binding);
+    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+    if (Closed)
+        ProFinishClose(Binding);
+}
+
+static
+VOID
+ProAbortQueuedSends(
+    PLOGICAL_ADAPTER Adapter,
+    PADAPTER_BINDING Binding)
+/*
+ * FUNCTION: Completes the packets of a closed binding that NDIS has not
+ *           given to the miniport
+ */
+{
+    PNDIS_PACKET Packet;
+
+    while ((Packet = MiniDequeueSendOfBinding(Adapter, Binding)) != NULL)
+        MiniSendComplete(Adapter, Packet, NDIS_STATUS_CLOSING);
+}
+
+static
+VOID
+NTAPI
+ProCloseDpc(
+    PKDPC Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2)
+/*
+ * FUNCTION: Checks a closed binding that is still in use. The miniport has
+ *           to complete the sends that it was given: if it does not, it is
+ *           reset, like by the check for hang.
+ * NOTES:
+ *     The binding and its adapter are freed after KeFlushQueuedDpcs only
+ */
+{
+    PADAPTER_BINDING Binding = DeferredContext;
+    PLOGICAL_ADAPTER Adapter = Binding->Adapter;
+    LONG PendingSends;
+
+    /* A packet that the worker had when the binding was closed may have
+     * come back to the queue */
+    ProAbortQueuedSends(Adapter, Binding);
+
+    KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+    PendingSends = Binding->PendingSends;
+    KeReleaseSpinLockFromDpcLevel(&Adapter->NdisMiniportBlock.Lock);
+    if (PendingSends == 0)
+        return;
+
+    DbgPrint("NDIS: %wZ does not complete %ld sends of a closed binding%s\n",
+             &Adapter->NdisMiniportBlock.MiniportName, PendingSends,
+             Adapter->IsNdis6 ? "" : ", resetting it");
+    if (!Adapter->IsNdis6)
+        MiniReset(Adapter);
 }
 
 PADAPTER_BINDING
@@ -328,14 +456,39 @@ ProNextBinding(
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
     if (Closed)
-    {
-        if (Current->ClosedEvent)
-            KeSetEvent(Current->ClosedEvent, IO_NO_INCREMENT, FALSE);
-        else
-            ExQueueWorkItem(&Current->CloseWorkItem, CriticalWorkQueue);
-    }
+        ProFinishClose(Current);
 
     return Next;
+}
+
+static
+BOOLEAN
+ProFinishClosing(
+    PLOGICAL_ADAPTER Adapter,
+    PADAPTER_BINDING Binding)
+/*
+ * FUNCTION: Drops the open's reference of a binding that is marked as
+ *           closing
+ * RETURNS:
+ *     See ProDereferenceBinding
+ */
+{
+    LARGE_INTEGER DueTime;
+    BOOLEAN Closed;
+    KIRQL OldIrql;
+
+    ProAbortQueuedSends(Adapter, Binding);
+
+    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+    if (Binding->References > 1)
+    {
+        DueTime.QuadPart = Int32x32To64(CLOSE_CHECK_SECONDS, -10000000);
+        KeSetTimerEx(&Binding->CloseTimer, DueTime, CLOSE_CHECK_SECONDS * 1000, &Binding->CloseDpc);
+    }
+    Closed = ProDereferenceBinding(Binding);
+    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+    return Closed;
 }
 
 static
@@ -347,24 +500,23 @@ ProCloseBinding(
  * FUNCTION: Closes a binding: no walk finds it any more
  * ARGUMENTS:
  *     Binding     = Binding to close
- *     ClosedEvent = Event to set once no handler of the binding runs, or
- *                   NULL to call the protocol's CloseAdapterComplete then
+ *     ClosedEvent = Event to set once no handler of the binding runs and
+ *                   its sends are complete, or NULL to call the protocol's
+ *                   CloseAdapterComplete then
  * RETURNS:
- *     TRUE if no handler runs: the caller frees the binding now
+ *     TRUE if that is the case already: the caller frees the binding now
  */
 {
     PLOGICAL_ADAPTER Adapter = Binding->Adapter;
-    BOOLEAN Closed;
     KIRQL OldIrql;
 
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
     ASSERT(!Binding->Closing);
     Binding->Closing = TRUE;
     Binding->ClosedEvent = ClosedEvent;
-    Closed = ProDereferenceBinding(Binding);
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
-    return Closed;
+    return ProFinishClosing(Adapter, Binding);
 }
 
 VOID
@@ -379,10 +531,11 @@ ProAbandonBinding(
  *     Entry   = AdapterListEntry of the binding. The protocol may have
  *               closed it: it is only used if it is still on the list
  * NOTES:
- *     The binding leaves the list once no handler of it runs. It is freed
- *     if the protocol closes it after all.
+ *     The binding leaves the list once no handler of it runs and its sends
+ *     are complete. It is freed if the protocol closes it after all.
  */
 {
+    PADAPTER_BINDING Abandoned = NULL;
     PLIST_ENTRY Current;
     KIRQL OldIrql;
 
@@ -400,11 +553,14 @@ ProAbandonBinding(
         {
             Binding->Closing = TRUE;
             Binding->Abandoned = TRUE;
-            ProDereferenceBinding(Binding);
+            Abandoned = Binding;
         }
         break;
     }
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+    if (Abandoned)
+        ProFinishClosing(Adapter, Abandoned);
 }
 
 NDIS_STATUS
@@ -594,15 +750,17 @@ proSendPacketToMiniport(PLOGICAL_ADAPTER Adapter, PNDIS_PACKET Packet)
 #endif
 }
 
-NDIS_STATUS NTAPI
-ProSend(
+static
+NDIS_STATUS
+ProSendPacket(
     IN  NDIS_HANDLE     MacBindingHandle,
     IN  PNDIS_PACKET    Packet)
 /*
  * FUNCTION: Forwards a request to send a packet to an NDIS miniport
  * ARGUMENTS:
  *     MacBindingHandle = Adapter binding handle
- *     Packet           = Pointer to NDIS packet descriptor
+ *     Packet           = Pointer to NDIS packet descriptor, for which the
+ *                        binding is referenced (ProReferenceSends)
  * RETURNS:
  *     NDIS_STATUS_SUCCESS if the packet was successfully sent
  *     NDIS_STATUS_PENDING if the miniport was busy or a serialized miniport returned NDIS_STATUS_RESOURCES
@@ -708,6 +866,30 @@ ProSend(
     }
 }
 
+NDIS_STATUS NTAPI
+ProSend(
+    IN  NDIS_HANDLE     MacBindingHandle,
+    IN  PNDIS_PACKET    Packet)
+/*
+ * FUNCTION: NdisSend
+ * NOTES:
+ *     The binding is referenced until the packet is complete: here, or in
+ *     MiniSendComplete if it is pending
+ */
+{
+    PADAPTER_BINDING AdapterBinding = GET_ADAPTER_BINDING(MacBindingHandle);
+    NDIS_STATUS NdisStatus;
+
+    if (!ProReferenceSends(AdapterBinding, 1))
+        return NDIS_STATUS_CLOSING;
+
+    NdisStatus = ProSendPacket(MacBindingHandle, Packet);
+    if (NdisStatus != NDIS_STATUS_PENDING)
+        ProSendDone(AdapterBinding);
+
+    return NdisStatus;
+}
+
 VOID NTAPI
 ProSendPackets(
     IN  NDIS_HANDLE     NdisBindingHandle,
@@ -717,7 +899,29 @@ ProSendPackets(
     PADAPTER_BINDING AdapterBinding = NdisBindingHandle;
     PLOGICAL_ADAPTER Adapter = AdapterBinding->Adapter;
     NDIS_STATUS NdisStatus;
+    LONG Count = 0;
+    KIRQL OldIrql;
     UINT i;
+
+    for (i = 0; i < NumberOfPackets; i++)
+    {
+        if (PacketArray[i] != NULL)
+            Count++;
+    }
+    if (!ProReferenceSends(AdapterBinding, Count))
+    {
+        KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+        for (i = 0; i < NumberOfPackets; i++)
+        {
+            if (PacketArray[i] != NULL)
+                (*AdapterBinding->ProtocolBinding->Chars.SendCompleteHandler)(
+                    AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
+                    PacketArray[i],
+                    NDIS_STATUS_CLOSING);
+        }
+        KeLowerIrql(OldIrql);
+        return;
+    }
 
     /* dev-nt6-1: NDIS 6 adapters get the Phase 3 TX thunk. B1: use the
      * batched Ndis6TxSendPackets entry which wraps each NDIS_PACKET in
@@ -756,7 +960,7 @@ ProSendPackets(
      * has no return status: every packet is completed */
     for (i = 0; i < NumberOfPackets; i++)
     {
-        NdisStatus = ProSend(NdisBindingHandle, PacketArray[i]);
+        NdisStatus = ProSendPacket(NdisBindingHandle, PacketArray[i]);
         if (NdisStatus != NDIS_STATUS_PENDING)
             MiniSendComplete(Adapter, PacketArray[i], NdisStatus);
     }
@@ -854,8 +1058,10 @@ NdisCloseAdapter(
  * NOTES:
  *     Like Windows, the close is pending while NDIS calls a handler of the
  *     protocol for this binding, on another processor or because the
- *     protocol closes it from inside that handler. Once the handler has
- *     returned, the protocol's CloseAdapterComplete handler is called.
+ *     protocol closes it from inside that handler, and while the miniport
+ *     has packets that the protocol sent on it. Packets that NDIS did not
+ *     give to the miniport yet are completed here. Afterwards the protocol's
+ *     CloseAdapterComplete handler is called.
  */
 {
     PADAPTER_BINDING AdapterBinding = GET_ADAPTER_BINDING(NdisBindingHandle);
@@ -866,7 +1072,8 @@ NdisCloseAdapter(
     ExInterlockedRemoveEntryList(&AdapterBinding->ProtocolListEntry, &AdapterBinding->ProtocolBinding->Lock);
 
     /* Remove protocol from adapter's bound protocols list. The adapter of an
-     * abandoned binding is gone */
+     * abandoned binding is gone, and so is its ProCloseDpc
+     * (Ndis6UnbindProtocolsFromAdapter) */
     if (!AdapterBinding->Abandoned && !ProCloseBinding(AdapterBinding, NULL))
     {
         *Status = NDIS_STATUS_PENDING;
@@ -1023,6 +1230,8 @@ NdisOpenAdapter(
   AdapterBinding->NdisOpenBlock.ProtocolBindingContext = ProtocolBindingContext;
   AdapterBinding->References             = 1;
   ExInitializeWorkItem(&AdapterBinding->CloseWorkItem, ProCloseWorker, AdapterBinding);
+  KeInitializeTimer(&AdapterBinding->CloseTimer);
+  KeInitializeDpc(&AdapterBinding->CloseDpc, ProCloseDpc, AdapterBinding);
 
   /* Set fields required by some NDIS macros */
   AdapterBinding->NdisOpenBlock.BindingHandle = (NDIS_HANDLE)AdapterBinding;
@@ -1061,6 +1270,7 @@ NdisOpenAdapter(
           KeInitializeEvent(&ClosedEvent, NotificationEvent, FALSE);
           if (!ProCloseBinding(AdapterBinding, &ClosedEvent))
               KeWaitForSingleObject(&ClosedEvent, Executive, KernelMode, FALSE, NULL);
+          KeFlushQueuedDpcs();
           ExFreePool(AdapterBinding);
           *Status = RestartStatus;
           return;

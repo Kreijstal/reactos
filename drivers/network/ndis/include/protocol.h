@@ -32,15 +32,19 @@ typedef struct _ADAPTER_BINDING {
      * NDIS calls the protocol's handlers without holding a lock: they may
      * send, issue requests or close the binding. A reference (one for the
      * open, one for each walk of the adapter's list that is at the binding,
-     * see ProNextBinding) keeps the binding on the adapter's list, and
+     * see ProNextBinding, and one for each packet that the protocol sent and
+     * that is not complete) keeps the binding on the adapter's list, and
      * NdisCloseAdapter from completing. Protected by the adapter's
      * NdisMiniportBlock.Lock
      */
     LONG              References;
+    LONG              PendingSends;             /* Packets among the references */
     BOOLEAN           Closing;                  /* Closed: no more calls */
     BOOLEAN           Abandoned;                /* Its adapter is gone, but the protocol did not close it */
     PKEVENT           ClosedEvent;              /* Set by the last reference, instead of CloseWorkItem */
     WORK_QUEUE_ITEM   CloseWorkItem;            /* Completes a pending NdisCloseAdapter */
+    KTIMER            CloseTimer;               /* Runs while the close is pending */
+    KDPC              CloseDpc;
 } ADAPTER_BINDING, *PADAPTER_BINDING;
 
 typedef struct _NDIS_REQUEST_MAC_BLOCK {
@@ -66,6 +70,10 @@ VOID
 ProAbandonBinding(
     PLOGICAL_ADAPTER Adapter,
     PLIST_ENTRY      Entry);
+
+VOID
+ProSendDone(
+    PADAPTER_BINDING Binding);
 
 NDIS_STATUS
 ProIndicatePacket(
