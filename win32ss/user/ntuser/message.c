@@ -2618,7 +2618,9 @@ NtUserMessageCall( HWND hWnd,
            if (Window)
            {
               //ERR("FNID_DESKTOP IN\n");
+              UserRefObjectCo(Window, &Ref);
               Ret = DesktopWindowProc(Window, Msg, wParam, lParam, &lResult);
+              UserDerefObjectCo(Window);
               //ERR("FNID_DESKTOP OUT\n");
            }
            break;
@@ -2628,7 +2630,9 @@ NtUserMessageCall( HWND hWnd,
           Window = UserGetWindowObject(hWnd);
           if (Window)
           {
+              UserRefObjectCo(Window, &Ref);
               Ret = PopupMenuWndProc( Window, Msg, wParam, lParam, &lResult);
+              UserDerefObjectCo(Window);
           }
           break;
        }
@@ -2637,7 +2641,9 @@ NtUserMessageCall( HWND hWnd,
            Window = UserGetWindowObject(hWnd);
            if (Window)
            {
+                UserRefObjectCo(Window, &Ref);
                 Ret = !UserMessageWindowProc(Window, Msg, wParam, lParam, &lResult);
+                UserDerefObjectCo(Window);
            }
            break;
        }

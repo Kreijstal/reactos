@@ -591,6 +591,16 @@ static void Test_SetWindowRgn(void)
     DestroyWindow(hwnd);
 }
 
+static void Test_DesktopWindowProc(void)
+{
+    HWND hwnd = CreateTestWindow(WS_POPUP | WS_VISIBLE);
+    LRESULT lResult;
+
+    NtUserMessageCall(hwnd, WM_DISPLAYCHANGE, 0, 0, (ULONG_PTR)&lResult, FNID_DESKTOP, FALSE);
+    ok(IsWindow(hwnd), "No window\n");
+    DestroyWindow(hwnd);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -629,6 +639,7 @@ START_TEST(NtUserProbe)
         Test_ComboBoxInfo,
         Test_MinMaximize,
         Test_SetWindowRgn,
+        Test_DesktopWindowProc,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
