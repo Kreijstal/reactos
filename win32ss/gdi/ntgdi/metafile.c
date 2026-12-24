@@ -59,9 +59,11 @@ NtGdiCreateServerMetaFile(
 {
     BOOL Pass = TRUE;
     PMETATYPEOBJ pmto;
+    HANDLE hmo;
 
     if ( ( iType == GDITAG_TYPE_EMF || iType == GDITAG_TYPE_MFP ) &&
         cjData &&
+        cjData <= MAXULONG - sizeof(METATYPEOBJ) &&
         pjData )
     {
         pmto = (PMETATYPEOBJ)GDIOBJ_AllocObjWithHandle(GDILoObjType_LO_META_TYPE, sizeof(METATYPEOBJ) + cjData);
@@ -86,9 +88,11 @@ NtGdiCreateServerMetaFile(
 
             if (Pass)
             {
+               /* Another thread can delete the object once it is unlocked */
+               hmo = pmto->BaseObject.hHmgr;
                GDIOBJ_vSetObjectOwner(&pmto->BaseObject, GDI_OBJ_HMGR_PUBLIC);
                GDIOBJ_vUnlockObject(&pmto->BaseObject);
-               return pmto->BaseObject.hHmgr;
+               return hmo;
             }
             else
             {
