@@ -237,8 +237,16 @@ TestRemovedChild(
     }
     ok(Cr == CR_NO_SUCH_DEVINST, "The removed leaf device is still there: %lu (status 0x%lx, problem %lu)\n",
        Cr, Cr == CR_SUCCESS ? Status : 0, Cr == CR_SUCCESS ? Problem : 0);
-    Cr = CM_Get_DevNode_Status(&Status, &Problem, Mid, 0);
-    trace("The removed mid device: %lu (status 0x%lx, problem %lu)\n", Cr, Status, Problem);
+    /* So is that of the mid device, whose parent, the bus, is still there */
+    for (i = 0; i < 30; i++)
+    {
+        Cr = CM_Get_DevNode_Status(&Status, &Problem, Mid, 0);
+        if (Cr != CR_SUCCESS)
+            break;
+        Sleep(100);
+    }
+    ok(Cr == CR_NO_SUCH_DEVINST, "The removed mid device is still there: %lu (status 0x%lx, problem %lu)\n",
+       Cr, Cr == CR_SUCCESS ? Status : 0, Cr == CR_SUCCESS ? Problem : 0);
 
     /* The PDOs go now, the parent's first */
     ok_eq_int(SetFlag(IOREMOVEDCHILD_VALUE_RELEASE), ERROR_SUCCESS);

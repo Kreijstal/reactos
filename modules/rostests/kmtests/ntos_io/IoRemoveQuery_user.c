@@ -11,6 +11,9 @@
  * go meanwhile. A query must find the device or fail, but it must not bring a
  * device back that is just being deleted: the kernel deleted it twice then
  * (bug #2149, a bugcheck in ObfDereferenceObject after a failed start).
+ *
+ * Such a reference may outlive the removal. The device is gone for everybody
+ * nevertheless once its removal has succeeded, and can be created again.
  */
 
 #include <kmt_test.h>
@@ -20,6 +23,8 @@
 #include "../kmtest/kmtest.h"
 
 #define DEVICE_ID           L"KmtRemoveQuery"
+/* As in IoRemoveQuery.c */
+#define HARDWARE_ID         L"KmtRemoveQueryHeld"
 #define QUERY_THREADS       4
 #define ROUNDS              500
 
@@ -80,6 +85,74 @@ SiblingThread(
     return 0;
 }
 
+/* Whether a walk over the devices on the root bus finds the device */
+static
+BOOLEAN
+IsOnRootBus(
+    _In_ DEVINST Root,
+    _In_ PCWSTR InstanceId)
+{
+    WCHAR Id[MAX_DEVICE_ID_LEN];
+    DEVINST DevInst, Next = 0;
+    CONFIGRET Cr;
+
+    for (Cr = CM_Get_Child(&DevInst, Root, 0); Cr == CR_SUCCESS; DevInst = Next)
+    {
+        if (CM_Get_Device_IDW(DevInst, Id, RTL_NUMBER_OF(Id), 0) == CR_SUCCESS &&
+            !_wcsicmp(Id, InstanceId))
+        {
+            return TRUE;
+        }
+        Cr = CM_Get_Sibling(&Next, DevInst, 0);
+    }
+    return FALSE;
+}
+
+/* Removes the device while the kernel references its PDO, and creates it again */
+static
+VOID
+TestReferencedDevice(
+    _In_ DEVINST Root,
+    _In_ PWSTR InstanceId)
+{
+    static const WCHAR HardwareId[] = HARDWARE_ID L"\0";
+    PNP_VETO_TYPE VetoType = PNP_VetoTypeUnknown;
+    WCHAR VetoName[MAX_PATH] = L"";
+    ULONG Status, Problem, i;
+    DEVINST DevInst;
+    CONFIGRET Cr;
+
+    Cr = CM_Set_DevNode_Registry_PropertyW(TestDevInst, CM_DRP_HARDWAREID, HardwareId,
+                                           sizeof(HardwareId), 0);
+    ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
+
+    /* The second time next to the object of the first one */
+    for (i = 0; i < 2; i++)
+    {
+        Cr = CM_Create_DevNodeW(&DevInst, InstanceId, Root, 0);
+        ok(Cr == CR_SUCCESS, "Creation %lu failed with %lu\n", i, Cr);
+        Cr = CM_Get_DevNode_Status(&Status, &Problem, TestDevInst, 0);
+        ok(Cr == CR_SUCCESS, "Status %lu failed with %lu\n", i, Cr);
+        ok(IsOnRootBus(Root, InstanceId), "Device %lu is not on the root bus\n", i);
+
+        if (i == 0)
+            KmtRunKernelTest("IoRemoveQueryHold");
+
+        Cr = CM_Query_And_Remove_SubTreeW(TestDevInst, &VetoType, VetoName, RTL_NUMBER_OF(VetoName),
+                                          CM_REMOVE_NO_RESTART);
+        ok(Cr == CR_SUCCESS, "Removal %lu failed with %lu\n", i, Cr);
+        Cr = CM_Get_DevNode_Status(&Status, &Problem, TestDevInst, 0);
+        ok(Cr == CR_NO_SUCH_DEVNODE, "Status after removal %lu: %lu\n", i, Cr);
+        Cr = CM_Locate_DevNodeW(&DevInst, InstanceId, CM_LOCATE_DEVNODE_NORMAL);
+        ok(Cr == CR_NO_SUCH_DEVNODE, "Locate after removal %lu: %lu\n", i, Cr);
+        ok(!IsOnRootBus(Root, InstanceId), "Removed device %lu is on the root bus\n", i);
+    }
+
+    KmtRunKernelTest("IoRemoveQueryRelease");
+    Cr = CM_Get_DevNode_Status(&Status, &Problem, TestDevInst, 0);
+    ok_eq_ulong(Cr, (ULONG)CR_NO_SUCH_DEVNODE);
+}
+
 START_TEST(IoRemoveQuery)
 {
     HANDLE Threads[QUERY_THREADS];
@@ -107,6 +180,8 @@ START_TEST(IoRemoveQuery)
     Cr = CM_Set_DevNode_Registry_PropertyW(TestDevInst, CM_DRP_CONFIGFLAGS, &ConfigFlags,
                                            sizeof(ConfigFlags), 0);
     ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
+
+    TestReferencedDevice(Root, InstanceId);
 
     for (i = 0; i < QUERY_THREADS; i++)
     {
