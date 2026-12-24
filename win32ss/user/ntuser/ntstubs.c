@@ -757,6 +757,13 @@ NtUserSetInformationThread(IN HANDLE ThreadHandle,
                 break;
             }
 
+            /* A hard error can come before the first desktop */
+            if (!gpdeskInputDesktop)
+            {
+                Status = STATUS_UNSUCCESSFUL;
+                break;
+            }
+
             hdesk = IntGetDesktopObjectHandle(gpdeskInputDesktop);
             IntSetThreadDesktop(hdesk, FALSE);
 
