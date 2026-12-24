@@ -1791,6 +1791,11 @@ IopGetSetSecurityObject(IN PVOID ObjectBody,
         return STATUS_SUCCESS;
     }
 
+    /* An error of the driver leaves the status block as it is, but the caller
+     * gets the length from it: do not return what is on the stack */
+    IoStatusBlock.Status = STATUS_SUCCESS;
+    IoStatusBlock.Information = 0;
+
     /* At this point, we know we're a file. Reference it */
     ObReferenceObject(FileObject);
 

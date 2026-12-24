@@ -76,3 +76,18 @@ add_importlibs(ioreadwrite_drv ntoskrnl hal)
 target_compile_definitions(ioreadwrite_drv PRIVATE KMT_STANDALONE_DRIVER)
 #add_pch(ioreadwrite_drv ../include/kmt_test.h)
 add_rostests_file(TARGET ioreadwrite_drv)
+
+#
+# IoSecurity
+#
+list(APPEND IOSECURITY_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    IoSecurity_drv.c)
+
+add_library(iosecurity_drv MODULE ${IOSECURITY_DRV_SOURCE})
+set_module_type(iosecurity_drv kernelmodedriver)
+target_link_libraries(iosecurity_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(iosecurity_drv ntoskrnl hal)
+target_compile_definitions(iosecurity_drv PRIVATE KMT_STANDALONE_DRIVER)
+#add_pch(iosecurity_drv ../include/kmt_test.h)
+add_rostests_file(TARGET iosecurity_drv)
