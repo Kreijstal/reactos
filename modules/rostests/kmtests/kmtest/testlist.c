@@ -64,6 +64,7 @@ KMT_TESTFUNC Test_MmMapLockedPagesSpecifyCache;
 KMT_TESTFUNC Test_MmLockedExit;
 KMT_TESTFUNC Test_MmPageoutSysView;
 KMT_TESTFUNC Test_MmDeleteSection;
+KMT_TESTFUNC Test_MmPageOutSection;
 KMT_TESTFUNC Test_MmProcessChurnStress;
 KMT_TESTFUNC Test_Ndis5Loop;
 KMT_TESTFUNC Test_Ndis6Reset;
@@ -176,6 +177,7 @@ const KMT_TEST TestList[] =
     { "MmLockedExit",                 Test_MmLockedExit },
     { "MmPageoutSysView",             Test_MmPageoutSysView },
     { "MmDeleteSection",              Test_MmDeleteSection },
+    { "MmPageOutSection",             Test_MmPageOutSection },
     { "MmProcessChurnStress",         Test_MmProcessChurnStress },
     { "NtCreateSection",              Test_NtCreateSection },
     { "NtfsDirIndex",                 Test_NtfsDirIndex },

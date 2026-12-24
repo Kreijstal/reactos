@@ -348,6 +348,7 @@ list(APPEND KMTEST_SOURCE
     ntos_mm/MmLockedExit_user.c
     ntos_mm/MmPageoutSysView_user.c
     ntos_mm/MmDeleteSection_user.c
+    ntos_mm/MmPageOutSection_user.c
     ntos_mm/MmProcessChurnStress_user.c
     ntos_mm/NtCreateSection_user.c
     ntos_po/PoBattery_user.c

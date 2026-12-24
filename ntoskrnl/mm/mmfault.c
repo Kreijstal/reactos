@@ -18,113 +18,16 @@
 
 extern MM_AVL_TABLE MiRosKernelVadRoot;
 
-typedef enum _MI_FAULT_WS_TYPE
-{
-    MiFaultWsNone,
-    MiFaultWsProcess,
-    MiFaultWsSystem,
-    MiFaultWsSession
-} MI_FAULT_WS_TYPE;
-
-typedef struct _MI_FAULT_WS_STATE
-{
-    MI_FAULT_WS_TYPE Type;
-    PEPROCESS Process;
-    PMMSUPPORT WorkingSet;
-    BOOLEAN Safe;
-    BOOLEAN Shared;
-} MI_FAULT_WS_STATE, *PMI_FAULT_WS_STATE;
-
+/* Only needed where the legacy fault path can be entered with the lock held */
 FORCEINLINE
 VOID
 MiUnlockWorkingSetForFault(
     _Out_ PMI_FAULT_WS_STATE State)
 {
 #if defined(_M_ARM64) || defined(_M_AMD64)
-    PETHREAD Thread = PsGetCurrentThread();
-#endif
-
-    State->Type = MiFaultWsNone;
-    State->Process = NULL;
-    State->WorkingSet = NULL;
-    State->Safe = FALSE;
-    State->Shared = FALSE;
-
-#if defined(_M_ARM64) || defined(_M_AMD64)
-    if (!MM_ANY_WS_LOCK_HELD(Thread))
-        return;
-
-    if (Thread->OwnsProcessWorkingSetExclusive ||
-        Thread->OwnsProcessWorkingSetShared)
-    {
-        State->Type = MiFaultWsProcess;
-        State->Process = PsGetCurrentProcess();
-        MiUnlockProcessWorkingSetForFault(State->Process,
-                                          Thread,
-                                          &State->Safe,
-                                          &State->Shared);
-        return;
-    }
-
-    if (Thread->OwnsSystemWorkingSetExclusive ||
-        Thread->OwnsSystemWorkingSetShared)
-    {
-        State->Type = MiFaultWsSystem;
-        State->WorkingSet = &MmSystemCacheWs;
-        State->Shared = Thread->OwnsSystemWorkingSetShared;
-    }
-    else if (Thread->OwnsSessionWorkingSetExclusive ||
-             Thread->OwnsSessionWorkingSetShared)
-    {
-        State->Type = MiFaultWsSession;
-        State->WorkingSet = &MmSessionSpace->GlobalVirtualAddress->Vm;
-        State->Shared = Thread->OwnsSessionWorkingSetShared;
-    }
-    else
-    {
-        ASSERT(FALSE);
-        return;
-    }
-
-    if (State->Shared)
-        MiUnlockWorkingSetShared(Thread, State->WorkingSet);
-    else
-        MiUnlockWorkingSet(Thread, State->WorkingSet);
-#endif
-}
-
-FORCEINLINE
-VOID
-MiRelockWorkingSetForFault(
-    _In_ PMI_FAULT_WS_STATE State)
-{
-#if defined(_M_ARM64) || defined(_M_AMD64)
-    PETHREAD Thread = PsGetCurrentThread();
-
-    switch (State->Type)
-    {
-        case MiFaultWsNone:
-            return;
-
-        case MiFaultWsProcess:
-            MiLockProcessWorkingSetForFault(State->Process,
-                                            Thread,
-                                            State->Safe,
-                                            State->Shared);
-            return;
-
-        case MiFaultWsSystem:
-        case MiFaultWsSession:
-            if (State->Shared)
-                MiLockWorkingSetShared(Thread, State->WorkingSet);
-            else
-                MiLockWorkingSet(Thread, State->WorkingSet);
-            return;
-    }
-
-    ASSERT(FALSE);
+    MiDropWorkingSetLock(State);
 #else
-    UNREFERENCED_PARAMETER(State);
+    State->Type = MiFaultWsNone;
 #endif
 }
 
@@ -472,7 +375,7 @@ Retry:
     }
 
 Exit:
-    MiRelockWorkingSetForFault(&FaultWsState);
+    MiRetakeWorkingSetLock(&FaultWsState);
     return Status;
 }
 
