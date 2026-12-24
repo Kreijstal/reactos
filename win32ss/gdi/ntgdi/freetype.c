@@ -2119,6 +2119,9 @@ IntGdiLoadFontByIndexFromMemory(PGDI_LOAD_FONT pLoadFont, FT_Long FontIndex)
     }
 
     FaceCount += IntGdiLoadFontsFromMemory(pLoadFont, SharedFace, FontIndex, -1);
+
+    /* Every FONTGDI has its own reference now */
+    SharedFace_Release(SharedFace, TRUE);
     return FaceCount;
 }
 
