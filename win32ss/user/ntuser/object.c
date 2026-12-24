@@ -749,6 +749,16 @@ UserObjectInDestroy(HANDLE h)
   return (entry->flags & HANDLEENTRY_INDESTROY);
 }
 
+/* The object was destroyed when it still had other references, see UserMarkObjectDestroy */
+BOOL
+FASTCALL
+UserObjectMarkedDestroy(PVOID Object)
+{
+  PUSER_HANDLE_ENTRY entry = handle_to_entry(gHandleTable, ((PHEAD)Object)->h);
+
+  return entry && (entry->flags & HANDLEENTRY_DESTROY);
+}
+
 /*
  * Validates a USER handle that is about to be granted to a job, and marks it
  * so that freeing it withdraws the grant again. The mark is not cleared on
