@@ -457,6 +457,83 @@ static void Test_MirrorWindowOrg(void)
     DestroyWindow(hwnd);
 }
 
+static HDC CreateSourceDC(HBITMAP *phbmOld, LONG Width, LONG Height)
+{
+    HDC hdc = CreateCompatibleDC(s_hdc);
+
+    *phbmOld = SelectObject(hdc, CreateCompatibleBitmap(s_hdc, Width, Height));
+    PatBlt(hdc, 0, 0, Width, Height, WHITENESS);
+    return hdc;
+}
+
+static void DeleteSourceDC(HDC hdc, HBITMAP hbmOld)
+{
+    DeleteObject(SelectObject(hdc, hbmOld));
+    DeleteDC(hdc);
+}
+
+/* Stretches one line of 2000 white pixels to 4000000 pixels. 100 pixels before the
+ * middle are black, their end is in the middle of the destination bitmap. */
+static void Test_Stretch_Large(UINT Function)
+{
+    static const BLENDFUNCTION s_Blend = { AC_SRC_OVER, 0, 255, 0 };
+    const LONG Src = 2000, Dst = 4000000, Org = 50 - Dst / 2;
+    HBITMAP hbmOld;
+    BOOL Ret = FALSE;
+    HDC hdcSrc;
+    UINT i;
+
+    IntersectClipRect(s_hdc, 0, 0, 90, 90);
+    for (i = 0; i < 4; ++i)
+    {
+        BOOL Tall = i & 1;
+        LONG x = Tall ? 0 : Org, y = Tall ? Org : 0;
+        LONG cx = Tall ? 100 : Dst, cy = Tall ? Dst : 100;
+        LONG cxSrc = Tall ? 1 : Src, cySrc = Tall ? Src : 1;
+
+        /* The first time with one clip rectangle, then with more */
+        if (i == 2)
+            ExcludeClipRect(s_hdc, 40, 40, 60, 60);
+
+        hdcSrc = CreateSourceDC(&hbmOld, cxSrc, cySrc);
+        PatBlt(hdcSrc, Tall ? 0 : Src / 2 - 100, Tall ? Src / 2 - 100 : 0, Tall ? 1 : 100, Tall ? 100 : 1, BLACKNESS);
+        PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+        PatBlt(s_hdc, 0, 0, Tall ? 100 : 50, Tall ? 50 : 100, WHITENESS);
+        switch (Function)
+        {
+            case 0:
+                Ret = NtGdiStretchBlt(s_hdc, x, y, cx, cy, hdcSrc, 0, 0, cxSrc, cySrc, SRCCOPY, 0);
+                break;
+            case 1:
+                Ret = NtGdiTransparentBlt(s_hdc, x, y, cx, cy, hdcSrc, 0, 0, cxSrc, cySrc, RGB(255, 0, 0));
+                break;
+            case 2:
+                Ret = NtGdiAlphaBlend(s_hdc, x, y, cx, cy, hdcSrc, 0, 0, cxSrc, cySrc, s_Blend, NULL);
+                break;
+        }
+        ok(Ret == TRUE, "%u: failed\n", i);
+        ok(GetPixel(s_hdc, 20, 20) == 0, "%u: 0x%lx\n", i, GetPixel(s_hdc, 20, 20));
+        ok(GetPixel(s_hdc, 80, 80) == 0xFFFFFF, "%u: 0x%lx\n", i, GetPixel(s_hdc, 80, 80));
+        DeleteSourceDC(hdcSrc, hbmOld);
+    }
+    SelectClipRgn(s_hdc, NULL);
+}
+
+static void Test_StretchBlt_Large(void)
+{
+    Test_Stretch_Large(0);
+}
+
+static void Test_TransparentBlt_Large(void)
+{
+    Test_Stretch_Large(1);
+}
+
+static void Test_AlphaBlend_Large(void)
+{
+    Test_Stretch_Large(2);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -480,6 +557,9 @@ START_TEST(NtGdiProbe)
         Test_ScaleViewportExt,
         Test_ScaleWindowExt,
         Test_MirrorWindowOrg,
+        Test_StretchBlt_Large,
+        Test_TransparentBlt_Large, /* 21 */
+        Test_AlphaBlend_Large,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;

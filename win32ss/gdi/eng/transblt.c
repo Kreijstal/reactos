@@ -30,10 +30,10 @@ EngTransparentBlt(
     RECTL OutputRect, InputRect;
     POINTL Translate;
 
-    LONG DstHeight;
-    LONG DstWidth;
-    LONG SrcHeight;
-    LONG SrcWidth;
+    LONGLONG DstHeight;
+    LONGLONG DstWidth;
+    LONGLONG SrcHeight;
+    LONGLONG SrcWidth;
 
     InputRect = *SourceRect;
 
@@ -103,10 +103,10 @@ EngTransparentBlt(
 
     ClippingType = (Clip ? Clip->iDComplexity : DC_TRIVIAL);
 
-    DstHeight = OutputRect.bottom - OutputRect.top;
-    DstWidth = OutputRect.right - OutputRect.left;
-    SrcHeight = InputRect.bottom - InputRect.top;
-    SrcWidth = InputRect.right - InputRect.left;
+    DstHeight = (LONGLONG)OutputRect.bottom - OutputRect.top;
+    DstWidth = (LONGLONG)OutputRect.right - OutputRect.left;
+    SrcHeight = (LONGLONG)InputRect.bottom - InputRect.top;
+    SrcWidth = (LONGLONG)InputRect.right - InputRect.left;
     switch (ClippingType)
     {
         case DC_TRIVIAL:
@@ -126,10 +126,10 @@ EngTransparentBlt(
             ClipRect.bottom = Clip->rclBounds.bottom + Translate.y;
             if (RECTL_bIntersectRect(&CombinedRect, &OutputRect, &ClipRect))
             {
-                InputToCombinedRect.top = InputRect.top + (CombinedRect.top - OutputRect.top) * SrcHeight / DstHeight;
-                InputToCombinedRect.bottom = InputRect.top + (CombinedRect.bottom - OutputRect.top) * SrcHeight / DstHeight;
-                InputToCombinedRect.left = InputRect.left + (CombinedRect.left - OutputRect.left) * SrcWidth / DstWidth;
-                InputToCombinedRect.right = InputRect.left + (CombinedRect.right - OutputRect.left) * SrcWidth / DstWidth;
+                InputToCombinedRect.top = InputRect.top + (LONG)(((LONGLONG)CombinedRect.top - OutputRect.top) * SrcHeight / DstHeight);
+                InputToCombinedRect.bottom = InputRect.top + (LONG)(((LONGLONG)CombinedRect.bottom - OutputRect.top) * SrcHeight / DstHeight);
+                InputToCombinedRect.left = InputRect.left + (LONG)(((LONGLONG)CombinedRect.left - OutputRect.left) * SrcWidth / DstWidth);
+                InputToCombinedRect.right = InputRect.left + (LONG)(((LONGLONG)CombinedRect.right - OutputRect.left) * SrcWidth / DstWidth);
                 Ret = DibFunctionsForBitmapFormat[psoDest->iBitmapFormat].DIB_TransparentBlt(
                           OutputObj, InputObj, &CombinedRect, &InputToCombinedRect, ColorTranslation, iTransColor);
             }
@@ -172,10 +172,10 @@ EngTransparentBlt(
                     ClipRect.bottom = RectEnum.arcl[i].bottom + Translate.y;
                     if (RECTL_bIntersectRect(&CombinedRect, &OutputRect, &ClipRect))
                     {
-                        InputToCombinedRect.top = InputRect.top + (CombinedRect.top - OutputRect.top) * SrcHeight / DstHeight;
-                        InputToCombinedRect.bottom = InputRect.top + (CombinedRect.bottom - OutputRect.top) * SrcHeight / DstHeight;
-                        InputToCombinedRect.left = InputRect.left + (CombinedRect.left - OutputRect.left) * SrcWidth / DstWidth;
-                        InputToCombinedRect.right = InputRect.left + (CombinedRect.right - OutputRect.left) * SrcWidth / DstWidth;
+                        InputToCombinedRect.top = InputRect.top + (LONG)(((LONGLONG)CombinedRect.top - OutputRect.top) * SrcHeight / DstHeight);
+                        InputToCombinedRect.bottom = InputRect.top + (LONG)(((LONGLONG)CombinedRect.bottom - OutputRect.top) * SrcHeight / DstHeight);
+                        InputToCombinedRect.left = InputRect.left + (LONG)(((LONGLONG)CombinedRect.left - OutputRect.left) * SrcWidth / DstWidth);
+                        InputToCombinedRect.right = InputRect.left + (LONG)(((LONGLONG)CombinedRect.right - OutputRect.left) * SrcWidth / DstWidth);
 
                         Ret = DibFunctionsForBitmapFormat[psoDest->iBitmapFormat].DIB_TransparentBlt(
                                   OutputObj, InputObj, &CombinedRect, &InputToCombinedRect, ColorTranslation, iTransColor);
@@ -219,7 +219,7 @@ IntEngTransparentBlt(
     SURFACE *psurfDest;
     SURFACE *psurfSource;
     RECTL InputRect;
-    LONG InputClWidth, InputClHeight, InputWidth, InputHeight;
+    LONGLONG InputClWidth, InputClHeight, InputWidth, InputHeight;
 
     ASSERT(psoDest);
     ASSERT(psoSource);
@@ -256,15 +256,15 @@ IntEngTransparentBlt(
             return TRUE;
         }
         /* Update source rect */
-        InputClWidth = InputClippedRect.right - InputClippedRect.left;
-        InputClHeight = InputClippedRect.bottom - InputClippedRect.top;
-        InputWidth = InputRect.right - InputRect.left;
-        InputHeight = InputRect.bottom - InputRect.top;
+        InputClWidth = (LONGLONG)InputClippedRect.right - InputClippedRect.left;
+        InputClHeight = (LONGLONG)InputClippedRect.bottom - InputClippedRect.top;
+        InputWidth = (LONGLONG)InputRect.right - InputRect.left;
+        InputHeight = (LONGLONG)InputRect.bottom - InputRect.top;
 
-        InputRect.left += (InputWidth * (OutputRect.left - InputClippedRect.left)) / InputClWidth;
-        InputRect.right -= (InputWidth * (InputClippedRect.right - OutputRect.right)) / InputClWidth;
-        InputRect.top += (InputHeight * (OutputRect.top - InputClippedRect.top)) / InputClHeight;
-        InputRect.bottom -= (InputHeight * (InputClippedRect.bottom - OutputRect.bottom)) / InputClHeight;
+        InputRect.left += (LONG)(InputWidth * ((LONGLONG)OutputRect.left - InputClippedRect.left) / InputClWidth);
+        InputRect.right -= (LONG)(InputWidth * ((LONGLONG)InputClippedRect.right - OutputRect.right) / InputClWidth);
+        InputRect.top += (LONG)(InputHeight * ((LONGLONG)OutputRect.top - InputClippedRect.top) / InputClHeight);
+        InputRect.bottom -= (LONG)(InputHeight * ((LONGLONG)InputClippedRect.bottom - OutputRect.bottom) / InputClHeight);
     }
     else
     {
