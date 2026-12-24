@@ -574,6 +574,23 @@ static void Test_ComboBoxInfo(void)
     UnregisterClassW(L"NtUserProbeCombo", wc.hInstance);
 }
 
+static void Test_MinMaximize(void)
+{
+    HWND hwnd = CreateTestWindow(WS_OVERLAPPEDWINDOW);
+
+    NtUserMinMaximize(hwnd, SW_SHOWNORMAL, FALSE);
+    ok_int(IsWindowVisible(hwnd), TRUE);
+    DestroyWindow(hwnd);
+}
+
+static void Test_SetWindowRgn(void)
+{
+    HWND hwnd = CreateTestWindow(WS_POPUP | WS_VISIBLE);
+
+    ok_int(NtUserSetWindowRgn(hwnd, CreateRectRgn(0, 0, 50, 50), TRUE), 1);
+    DestroyWindow(hwnd);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -610,6 +627,8 @@ START_TEST(NtUserProbe)
         Test_ThunkedMenuItemInfo,
         Test_MenuWindow, /* 31 */
         Test_ComboBoxInfo,
+        Test_MinMaximize,
+        Test_SetWindowRgn,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
