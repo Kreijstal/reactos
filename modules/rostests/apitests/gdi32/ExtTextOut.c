@@ -576,6 +576,42 @@ static void Test_RotatedDx(void)
     DeleteObject(hFont);
 }
 
+/* The two functions for the metrics return the same logical units with any scale */
+static void Test_OutlineTextMetrics(void)
+{
+    static const SIZE s_Viewports[] = { { 1, 1 }, { 2, 2 }, { 1, 2 }, { 2, 1 }, { 3, -3 } };
+    HFONT hFont = MakeFont(60, DEFAULT_QUALITY, 0, FALSE);
+    HGDIOBJ hFontOld = SelectObject(s_hdc, hFont);
+    OUTLINETEXTMETRICW otm, otmUnscaled;
+    TEXTMETRICW tm;
+    UINT i, Mode;
+
+    ok(GetOutlineTextMetricsW(s_hdc, sizeof(otmUnscaled), &otmUnscaled) != 0, "GetOutlineTextMetricsW failed\n");
+    for (i = 0; i < _countof(s_Viewports) * 2; ++i)
+    {
+        Mode = (i & 1) ? GM_ADVANCED : GM_COMPATIBLE;
+        SetGraphicsMode(s_hdc, Mode);
+        SetMapMode(s_hdc, MM_ANISOTROPIC);
+        SetViewportExtEx(s_hdc, s_Viewports[i / 2].cx, s_Viewports[i / 2].cy, NULL);
+
+        ok(GetTextMetricsW(s_hdc, &tm), "GetTextMetricsW failed\n");
+        ok(GetOutlineTextMetricsW(s_hdc, sizeof(otm), &otm) != 0, "GetOutlineTextMetricsW failed\n");
+        ok(tm.tmHeight == otm.otmTextMetrics.tmHeight && tm.tmAscent == otm.otmTextMetrics.tmAscent &&
+           tm.tmDescent == otm.otmTextMetrics.tmDescent,
+           "%u: Height is %ld, expected %ld\n", i, otm.otmTextMetrics.tmHeight, tm.tmHeight);
+        ok(tm.tmAveCharWidth == otm.otmTextMetrics.tmAveCharWidth && tm.tmMaxCharWidth == otm.otmTextMetrics.tmMaxCharWidth,
+           "%u: Average width is %ld, expected %ld\n", i, otm.otmTextMetrics.tmAveCharWidth, tm.tmAveCharWidth);
+        ok(otm.otmAscent == otmUnscaled.otmAscent && otm.otmsUnderscoreSize == otmUnscaled.otmsUnderscoreSize &&
+           otm.otmptSubscriptSize.y == otmUnscaled.otmptSubscriptSize.y,
+           "%u: Ascent is %d, expected %d\n", i, otm.otmAscent, otmUnscaled.otmAscent);
+    }
+
+    SetMapMode(s_hdc, MM_TEXT);
+    SetGraphicsMode(s_hdc, GM_COMPATIBLE);
+    SelectObject(s_hdc, hFontOld);
+    DeleteObject(hFont);
+}
+
 /* In GM_COMPATIBLE the size of the text follows the scale of the vertical axis, and it is always upright */
 static void Test_MapMode(void)
 {
@@ -746,6 +782,7 @@ START_TEST(ExtTextOut)
     Test_SmallRotated();
     Test_RotatedKerning();
     Test_RotatedDx();
+    Test_OutlineTextMetrics();
     Test_MapMode();
     Test_UpdateCP_Position();
         Test_UpdateCP_AfterSpace();
