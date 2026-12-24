@@ -101,6 +101,7 @@ WlanGetProfile(IN HANDLE hClientHandle,
                PDWORD pdwGrantedAccess)
 {
     DWORD dwResult = ERROR_SUCCESS;
+    DWORD dwFlags = 0;
 
     if ((pReserved != NULL) || (hClientHandle == NULL) || (pInterfaceGuid == NULL) || (pstrProfileXml  == NULL) || (strProfileName == NULL))
         return ERROR_INVALID_PARAMETER;
@@ -116,7 +117,7 @@ WlanGetProfile(IN HANDLE hClientHandle,
                                   pInterfaceGuid,
                                   (LPWSTR)strProfileName,
                                   pstrProfileXml,
-                                  pdwFlags,
+                                  &dwFlags,
                                   pdwGrantedAccess);
     }
     RpcExcept(EXCEPTION_EXECUTE_HANDLER)
@@ -124,6 +125,10 @@ WlanGetProfile(IN HANDLE hClientHandle,
         dwResult = RpcExceptionCode();
     }
     RpcEndExcept;
+
+    /* The caller need not want the flags, but the call always returns them */
+    if (dwResult == ERROR_SUCCESS && pdwFlags != NULL)
+        *pdwFlags = dwFlags;
 
     return dwResult;
 }

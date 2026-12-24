@@ -250,6 +250,14 @@ TestRename(HANDLE Client, const GUID *Interface)
            "Profile XML lost its SSID\n");
         WlanFreeMemory(Xml);
     }
+
+    /* The flags and the access are optional */
+    Xml = NULL;
+    Ret = WlanGetProfile(Client, Interface, Renamed, NULL, &Xml, NULL, NULL);
+    ok(Ret == ERROR_SUCCESS, "WlanGetProfile without flags returned %lu\n", Ret);
+    ok(Xml != NULL, "No profile XML\n");
+    if (Xml != NULL)
+        WlanFreeMemory(Xml);
 }
 
 START_TEST(profileedit)

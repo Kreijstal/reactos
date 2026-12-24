@@ -266,7 +266,7 @@ START_TEST(devrestart)
     DEVINST DevInst;
     ULONG Status, Problem, Count, Up;
     HANDLE Client;
-    DWORD Negotiated, i;
+    DWORD Negotiated, Ret, i;
     GUID Interface;
     BOOL Connected = FALSE, HaveProfile = FALSE;
     LPWSTR Xml;
@@ -324,8 +324,8 @@ START_TEST(devrestart)
         if (HaveProfile)
         {
             Xml = NULL;
-            ok(WlanGetProfile(Client, &Interface, ProfileName, NULL, &Xml, NULL, NULL) == ERROR_SUCCESS,
-               "The profile is gone after the enable\n");
+            Ret = WlanGetProfile(Client, &Interface, ProfileName, NULL, &Xml, NULL, NULL);
+            ok(Ret == ERROR_SUCCESS, "The profile is gone after the enable, error %lu\n", Ret);
             if (Xml != NULL)
                 WlanFreeMemory(Xml);
             ok(WaitForConnection(Client, &Interface, 40), "No automatic connection after the enable\n");
