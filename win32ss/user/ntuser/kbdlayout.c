@@ -2170,9 +2170,10 @@ NtUserLoadKeyboardLayoutEx(
     /* Read from paramters */
     _SEH2_TRY
     {
-        ProbeForRead(puszKLID, sizeof(*puszKLID), 1);
-        ProbeForRead(puszKLID->Buffer, sizeof(puszKLID->Length), 1); /* FIXME */
-        RtlCopyUnicodeString(&uszSafeKLID, puszKLID);
+        /* Read the UNICODE_STRING only once, the program can change it */
+        UNICODE_STRING uszUnsafeKLID = ProbeForReadUnicodeString(puszKLID);
+        ProbeForRead(uszUnsafeKLID.Buffer, uszUnsafeKLID.Length, 1);
+        RtlCopyUnicodeString(&uszSafeKLID, &uszUnsafeKLID);
         if (pMulti)
         {
             ProbeForRead(pMulti, sizeof(*pMulti), 1);
