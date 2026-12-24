@@ -984,10 +984,17 @@ Wow64DispatchSystemService(ULONG syscallNum,
             if (!hThread || hThread == NtCurrentThread())
             {
                 PVOID Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
+                PVOID EntryContext;
 
                 NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED] = NULL;
                 if (Cpu)
                     RtlFreeHeap(RtlGetProcessHeap(), 0, Cpu);
+
+                /* Still there when the 32-bit loader has not finished */
+                EntryContext = NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO];
+                NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO] = NULL;
+                if (EntryContext)
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, EntryContext);
                 LdrShutdownThread();
             }
 #endif
