@@ -1042,8 +1042,9 @@ PdoWindowTemplate(
  * the BARs of a device: the current window is preferred, and the window may
  * move anywhere in the parent's ranges, at its granularity, with room for
  * everything behind the bridge. A window the firmware did not program is
- * sized for the devices behind the bridge, as Windows' pci.sys does. With
- * Descriptor NULL, only counts.
+ * sized for the devices behind the bridge, as Windows' pci.sys does. The BARs of
+ * a debugging device do not move, so a window in front of one may not either.
+ * With Descriptor NULL, only counts.
  */
 static ULONG
 PdoAddBridgeWindows(
@@ -1056,6 +1057,7 @@ PdoAddBridgeWindows(
     IO_RESOURCE_DESCRIPTOR Template;
     ULONGLONG Length;
     ULONG Count = 0, Window, Added;
+    BOOLEAN OnDebugPath = PciIsBridgeOnDebugPath(Config);
 
     PciGetBridgeWindows(DeviceExtension->PciDevice->BusNumber,
                         DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
@@ -1086,10 +1088,13 @@ PdoAddBridgeWindows(
             if (Descriptor != NULL)
             {
                 PdoWindowTemplate(&Template, Window, Length, 1);
-                PdoFillRange(&Descriptor[Count], &Template, IO_RESOURCE_PREFERRED,
+                PdoFillRange(&Descriptor[Count], &Template,
+                             OnDebugPath ? 0 : IO_RESOURCE_PREFERRED,
                              Windows.Start[Window], Windows.End[Window]);
             }
             Count++;
+            if (OnDebugPath)
+                continue;
             Length = max(Length, Needs.Length[Window]);
         }
         else if (Needs.Length[Window] != 0)
@@ -2400,7 +2405,9 @@ PdoAssignBars(
 /*
  * Programs the windows of a bridge with what the PnP manager assigned, and
  * closes the ones it was given nothing for (base above limit). The windows
- * are closed while they move, as Windows' pci.sys does.
+ * are closed while they move, as Windows' pci.sys does. The debugger can need a
+ * device behind the bridge at any time: then only what is assigned is written,
+ * and the bridge goes on. PdoAddBridgeWindows keeps its open windows in place.
  */
 static VOID
 PdoProgramBridgeWindows(
@@ -2416,10 +2423,12 @@ PdoProgramBridgeWindows(
     ULONGLONG Start[PCI_WINDOW_COUNT], End[PCI_WINDOW_COUNT];
     ULONG i, ii, Window;
     USHORT Command;
+    BOOLEAN OnDebugPath;
 
     if (HalGetBusData(PCIConfiguration, Bus, Slot, &Config, PCI_COMMON_HDR_LENGTH) != PCI_COMMON_HDR_LENGTH)
         return;
     Old = Config;
+    OnDebugPath = PciIsBridgeOnDebugPath(&Config);
 
     FullDesc = &RawResList->List[0];
     for (i = 0; i < RawResList->Count; i++, FullDesc = CmiGetNextResourceDescriptor(FullDesc))
@@ -2451,7 +2460,7 @@ PdoProgramBridgeWindows(
         Config.u.type1.IOLimitUpper16 = (USHORT)(End[PCI_WINDOW_IO] >> 16);
         DeviceExtension->PciDevice->EnableIoSpace = TRUE;
     }
-    else
+    else if (!OnDebugPath)
     {
         Config.u.type1.IOBase = (Config.u.type1.IOBase & 0x0F) | 0xF0;
         Config.u.type1.IOLimit &= 0x0F;
@@ -2465,7 +2474,7 @@ PdoProgramBridgeWindows(
         Config.u.type1.MemoryLimit = (USHORT)(End[PCI_WINDOW_MEMORY] >> 16) & 0xFFF0;
         DeviceExtension->PciDevice->EnableMemorySpace = TRUE;
     }
-    else
+    else if (!OnDebugPath)
     {
         Config.u.type1.MemoryBase = 0xFFF0;
         Config.u.type1.MemoryLimit = 0;
@@ -2481,7 +2490,7 @@ PdoProgramBridgeWindows(
         Config.u.type1.PrefetchLimitUpper32 = (ULONG)(End[PCI_WINDOW_PREFETCHABLE] >> 32);
         DeviceExtension->PciDevice->EnableMemorySpace = TRUE;
     }
-    else
+    else if (!OnDebugPath)
     {
         Config.u.type1.PrefetchBase = (Config.u.type1.PrefetchBase & 0x0F) | 0xFFF0;
         Config.u.type1.PrefetchLimit &= 0x0F;
@@ -2512,9 +2521,12 @@ PdoProgramBridgeWindows(
             Assigned[2] ? "" : "closed ", Assigned[2] ? Start[2] : 0, Assigned[2] ? End[2] : 0);
 
     /* Stop forwarding while the windows move */
-    Command = Old.Command & ~(PCI_ENABLE_IO_SPACE | PCI_ENABLE_MEMORY_SPACE);
-    HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Command,
-                          FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+    if (!OnDebugPath)
+    {
+        Command = Old.Command & ~(PCI_ENABLE_IO_SPACE | PCI_ENABLE_MEMORY_SPACE);
+        HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Command,
+                              FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+    }
     HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Config.u.type1.IOBase,
                           FIELD_OFFSET(PCI_COMMON_CONFIG, u.type1.IOBase), 2 * sizeof(UCHAR));
     HalSetBusDataByOffset(PCIConfiguration, Bus, Slot, &Config.u.type1.MemoryBase,

@@ -237,6 +237,32 @@ PciGetDebuggingBarMask(
     return FALSE;
 }
 
+/**
+ * @brief
+ * Checks if a debugging device is behind the bridge with this configuration.
+ */
+BOOLEAN
+PciIsBridgeOnDebugPath(
+    _In_ PPCI_COMMON_CONFIG Config)
+{
+    ULONG i;
+
+    if (Config->u.type1.SecondaryBus == 0)
+        return FALSE;
+
+    for (i = 0; i < RTL_NUMBER_OF(PciDebuggingDevice); ++i)
+    {
+        if (PciDebuggingDevice[i].InUse &&
+            PciDebuggingDevice[i].BusNumber >= Config->u.type1.SecondaryBus &&
+            PciDebuggingDevice[i].BusNumber <= Config->u.type1.SubordinateBus)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 static
 CODE_SEG("INIT")
 VOID
