@@ -345,7 +345,7 @@ NtUserGetThreadState(
          FIXME("stub\n");
          break;
       case THREADSTATE_CHECKCONIME:
-         ret = (IntTID2PTI(UlongToHandle(pti->rpdesk->dwConsoleThreadId)) == pti);
+         ret = (pti->rpdesk && IntTID2PTI(UlongToHandle(pti->rpdesk->dwConsoleThreadId)) == pti);
          break;
    }
 
