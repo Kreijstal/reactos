@@ -185,6 +185,15 @@ typedef enum _HDA_DIRECTION
     HdaDirectionCount
 } HDA_DIRECTION;
 
+/* the amplifiers that the topology filter has controls for */
+typedef enum _HDA_CONTROL
+{
+    HdaRenderVolume,
+    HdaCaptureVolume,
+    HdaMicBoost,            /* the amplifier of the input pin */
+    HdaControlCount
+} HDA_CONTROL;
+
 /*****************************************************************************
  * IHDACodec
  *****************************************************************************
@@ -220,24 +229,24 @@ DECLARE_INTERFACE_(IHDACodec, IUnknown)
     STDMETHOD_(BOOLEAN, HasPath)( THIS_
         IN HDA_DIRECTION Direction) PURE;
 
-    /* does the path have a controllable amplifier? */
+    /* does the path have this amplifier? */
     STDMETHOD_(BOOLEAN, HasVolumeControl)( THIS_
-        IN HDA_DIRECTION Direction) PURE;
+        IN HDA_CONTROL Control) PURE;
 
     /* volume range in 16.16 fixed point dB */
     STDMETHOD_(void, GetVolumeRange)( THIS_
-        IN HDA_DIRECTION Direction,
+        IN HDA_CONTROL Control,
         OUT PLONG Minimum,
         OUT PLONG Maximum,
         OUT PLONG Step) PURE;
 
     STDMETHOD_(NTSTATUS, SetVolume)( THIS_
-        IN HDA_DIRECTION Direction,
+        IN HDA_CONTROL Control,
         IN ULONG Channel,
         IN LONG Level) PURE;
 
     STDMETHOD_(NTSTATUS, SetMute)( THIS_
-        IN HDA_DIRECTION Direction,
+        IN HDA_CONTROL Control,
         IN BOOL Mute) PURE;
 };
 
