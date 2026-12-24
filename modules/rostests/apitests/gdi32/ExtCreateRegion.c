@@ -121,6 +121,66 @@ void Test_ExtCreateRegion_Transform()
 
 }
 
+/* Transform a region that is not a rectangle */
+static void Test_ExtCreateRegion_Complex(void)
+{
+    struct
+    {
+        RGNDATAHEADER rdh;
+        RECT rc[2];
+    } Data = { { sizeof(RGNDATAHEADER), RDH_RECTANGLES, 2, 2 * sizeof(RECT), { 0, 0, 30, 20 } },
+               { { 0, 0, 10, 10 }, { 0, 10, 30, 20 } } };
+    static const struct { FLOAT eM11, eM22; RECT rcBox, rc[2]; } s_Tests[] =
+    {
+        { 2., 2., { 0, 0, 60, 40 }, { { 0, 0, 20, 20 }, { 0, 20, 60, 40 } } },
+        { 1., -1., { 0, -20, 30, 0 }, { { 0, -20, 30, -10 }, { 0, -10, 10, 0 } } },
+        { -1., 1., { -30, 0, 0, 20 }, { { -10, 0, 0, 10 }, { -30, 10, 0, 20 } } },
+        { -2., -2., { -60, -40, 0, 0 }, { { -60, -40, 0, -20 }, { -20, -20, 0, 0 } } },
+    };
+    XFORM xform;
+    HRGN hrgn, hrgn1, hrgn2;
+    RECT rc;
+    UINT i;
+
+    for (i = 0; i < _countof(s_Tests); ++i)
+    {
+        InitXFORM(&xform, s_Tests[i].eM11, 0., 0., s_Tests[i].eM22, 0., 0.);
+        hrgn = ExtCreateRegion(&xform, sizeof(Data), (const RGNDATA *)&Data);
+        ok(hrgn != NULL, "%u: there is no region\n", i);
+        ok(GetRgnBox(hrgn, &rc) == COMPLEXREGION, "%u: not a complex region\n", i);
+        CheckRect(&rc, s_Tests[i].rcBox.left, s_Tests[i].rcBox.top, s_Tests[i].rcBox.right, s_Tests[i].rcBox.bottom);
+
+        hrgn1 = CreateRectRgnIndirect(&s_Tests[i].rc[0]);
+        hrgn2 = CreateRectRgnIndirect(&s_Tests[i].rc[1]);
+        CombineRgn(hrgn1, hrgn1, hrgn2, RGN_OR);
+        ok(EqualRgn(hrgn, hrgn1), "%u: the region does not match\n", i);
+        /* PtInRegion needs the right order of the rectangles */
+        ok(PtInRegion(hrgn, s_Tests[i].rc[0].left, s_Tests[i].rc[0].top), "%u: no point\n", i);
+        ok(PtInRegion(hrgn, s_Tests[i].rc[1].left, s_Tests[i].rc[1].top), "%u: no point\n", i);
+        DeleteObject(hrgn);
+        DeleteObject(hrgn1);
+        DeleteObject(hrgn2);
+    }
+
+    /* Two rectangles next to each other */
+    SetRect(&Data.rc[0], 0, 0, 10, 20);
+    SetRect(&Data.rc[1], 20, 0, 50, 20);
+    for (i = 0; i < 4; ++i)
+    {
+        InitXFORM(&xform, (i & 1) ? -1. : 1., 0., 0., (i & 2) ? -1. : 1., 0., 0.);
+        hrgn = ExtCreateRegion(&xform, sizeof(Data), (const RGNDATA *)&Data);
+        SetRect(&rc, (i & 1) ? -10 : 0, (i & 2) ? -20 : 0, (i & 1) ? 0 : 10, (i & 2) ? 0 : 20);
+        hrgn1 = CreateRectRgnIndirect(&rc);
+        SetRect(&rc, (i & 1) ? -50 : 20, (i & 2) ? -20 : 0, (i & 1) ? -20 : 50, (i & 2) ? 0 : 20);
+        hrgn2 = CreateRectRgnIndirect(&rc);
+        CombineRgn(hrgn1, hrgn1, hrgn2, RGN_OR);
+        ok(EqualRgn(hrgn, hrgn1), "%u: the region does not match\n", i);
+        DeleteObject(hrgn);
+        DeleteObject(hrgn1);
+        DeleteObject(hrgn2);
+    }
+}
+
 /* Use a region in a DC where y goes up */
 static void Test_FillRgn_Mirrored(void)
 {
@@ -153,6 +213,7 @@ static void Test_FillRgn_Mirrored(void)
 START_TEST(ExtCreateRegion)
 {
     Test_ExtCreateRegion_Transform();
+    Test_ExtCreateRegion_Complex();
     Test_FillRgn_Mirrored();
 }
 
