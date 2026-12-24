@@ -951,6 +951,11 @@ NTSTATUS
 IopTraverseDeviceTree(
     PDEVICETREE_TRAVERSE_CONTEXT Context);
 
+PDEVICE_NODE
+PiReferenceRelatedDevNode(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ ULONG Relation);
+
 NTSTATUS
 NTAPI
 IopCreateDeviceKeyPath(
