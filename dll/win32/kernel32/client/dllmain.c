@@ -113,7 +113,7 @@ DllMain(HANDLE hDll,
             GlobalTopLevelExceptionFilter = RtlEncodePointer(NULL);
 
             /* Threads that ntdll starts take their unhandled exceptions here */
-            RtlSetUnhandledExceptionFilter(UnhandledExceptionFilter);
+            RtlSetUnhandledExceptionFilter((PRTLP_UNHANDLED_EXCEPTION_FILTER)UnhandledExceptionFilter);
 
             /* Enable the Rtl thread pool and timer queue to use proper Win32 thread */
             RtlSetThreadPoolStartFunc(BaseCreateThreadPoolThread, BaseExitThreadPoolThread);
