@@ -1105,6 +1105,62 @@ KdbpSetEnterCondition(
     return TRUE;
 }
 
+/**
+ * @brief   Finds a process by its id, NULL if there is none.
+ *
+ * PsLookupProcessByProcessId is pageable code and waits for locks, and the
+ * debugger runs at raised IRQL with the other processors frozen. For the same
+ * reason the list does not change, and the result needs no reference.
+ **/
+PEPROCESS
+KdbpFindProcess(
+    _In_ HANDLE ProcessId)
+{
+    PLIST_ENTRY Entry;
+    PEPROCESS Process;
+
+    for (Entry = PsActiveProcessHead.Flink;
+         Entry && Entry != &PsActiveProcessHead;
+         Entry = Entry->Flink)
+    {
+        Process = CONTAINING_RECORD(Entry, EPROCESS, ActiveProcessLinks);
+        if (Process->UniqueProcessId == ProcessId)
+            return Process;
+    }
+
+    return NULL;
+}
+
+/**
+ * @brief   Finds a thread by its id, NULL if there is none.
+ * @see     KdbpFindProcess
+ **/
+PETHREAD
+KdbpFindThread(
+    _In_ HANDLE ThreadId)
+{
+    PLIST_ENTRY ProcessEntry, Entry;
+    PEPROCESS Process;
+    PETHREAD Thread;
+
+    for (ProcessEntry = PsActiveProcessHead.Flink;
+         ProcessEntry && ProcessEntry != &PsActiveProcessHead;
+         ProcessEntry = ProcessEntry->Flink)
+    {
+        Process = CONTAINING_RECORD(ProcessEntry, EPROCESS, ActiveProcessLinks);
+        for (Entry = Process->ThreadListHead.Flink;
+             Entry && Entry != &Process->ThreadListHead;
+             Entry = Entry->Flink)
+        {
+            Thread = CONTAINING_RECORD(Entry, ETHREAD, ThreadListEntry);
+            if (Thread->Cid.UniqueThread == ThreadId)
+                return Thread;
+        }
+    }
+
+    return NULL;
+}
+
 /*!\brief Switches to another thread context
  *
  * \param ThreadId  Id of the thread to switch to.
@@ -1116,11 +1172,12 @@ BOOLEAN
 KdbpAttachToThread(
     PVOID ThreadId)
 {
-    PETHREAD Thread = NULL;
+    PETHREAD Thread;
     PEPROCESS Process;
 
     /* Get a pointer to the thread */
-    if (!NT_SUCCESS(PsLookupThreadByThreadId(ThreadId, &Thread)))
+    Thread = KdbpFindThread(ThreadId);
+    if (!Thread)
     {
         KdbpPrint("Invalid thread id: 0x%08x\n", (ULONG_PTR)ThreadId);
         return FALSE;
@@ -1130,7 +1187,6 @@ KdbpAttachToThread(
     if (KeIsExecutingDpc() && Process != KdbCurrentProcess)
     {
         KdbpPrint("Cannot attach to thread within another process while executing a DPC.\n");
-        ObDereferenceObject(Thread);
         return FALSE;
     }
 
@@ -1180,7 +1236,6 @@ KdbpAttachToThread(
         KdbCurrentProcess = Process;
     }
 
-    ObDereferenceObject(Thread);
     return TRUE;
 }
 
@@ -1197,20 +1252,20 @@ BOOLEAN
 KdbpAttachToProcess(
     PVOID ProcessId)
 {
-    PEPROCESS Process = NULL;
+    PEPROCESS Process;
     PETHREAD Thread;
     PLIST_ENTRY Entry;
 
     /* Get a pointer to the process */
-    if (!NT_SUCCESS(PsLookupProcessByProcessId(ProcessId, &Process)))
+    Process = KdbpFindProcess(ProcessId);
+    if (!Process)
     {
         KdbpPrint("Invalid process id: 0x%08x\n", (ULONG_PTR)ProcessId);
         return FALSE;
     }
 
     Entry = Process->ThreadListHead.Flink;
-    ObDereferenceObject(Process);
-    if (Entry == &KdbCurrentProcess->ThreadListHead)
+    if (Entry == &Process->ThreadListHead)
     {
         KdbpPrint("No threads in process 0x%p, cannot attach to process!\n", ProcessId);
         return FALSE;

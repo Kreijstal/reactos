@@ -246,6 +246,14 @@ KdbpSetEnterCondition(
    IN BOOLEAN FirstChance,
    IN KDB_ENTER_CONDITION Condition);
 
+PEPROCESS
+KdbpFindProcess(
+    _In_ HANDLE ProcessId);
+
+PETHREAD
+KdbpFindThread(
+    _In_ HANDLE ThreadId);
+
 BOOLEAN
 KdbpAttachToThread(
    PVOID ThreadId);
