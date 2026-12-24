@@ -250,10 +250,11 @@ NtGdiEllipse(
     RECTL RectBounds;
     PBRUSH pbrush;
     BOOL ret = TRUE;
-    LONG PenWidth, PenOrigWidth;
+    LONG PenWidth;
     LONG RadiusX, RadiusY, CenterX, CenterY;
     PBRUSH pFillBrushObj;
     BRUSH tmpFillBrushObj;
+    BRUSH tmpPenObj;
 
     dc = DC_LockDc(hDC);
     if (dc == NULL)
@@ -305,7 +306,7 @@ NtGdiEllipse(
         return FALSE;
     }
 
-    PenOrigWidth = PenWidth = pbrush->lWidth;
+    PenWidth = pbrush->lWidth;
     if (pbrush->ulPenStyle == PS_NULL) PenWidth = 0;
 
     if (pbrush->ulPenStyle == PS_INSIDEFRAME)
@@ -319,7 +320,10 @@ NtGdiEllipse(
     }
 
     if (!PenWidth) PenWidth = 1;
-    pbrush->lWidth = PenWidth;
+
+    /* Other DCs use the same pen, so only change a copy */
+    RtlCopyMemory(&tmpPenObj, pbrush, sizeof(tmpPenObj));
+    tmpPenObj.lWidth = PenWidth;
 
     RectBounds.left   = Left;
     RectBounds.right  = Right;
@@ -377,13 +381,12 @@ NtGdiEllipse(
                                  CenterY - RadiusY,
                                  RadiusX*2, // Width
                                  RadiusY*2, // Height
-                                 pbrush);
+                                 &tmpPenObj);
         }
 
         DC_vFinishBlit(dc, NULL);
     }
 
-    pbrush->lWidth = PenOrigWidth;
     PEN_ShareUnlockPen(pbrush);
     DC_UnlockDc(dc);
     DPRINT("Ellipse Exit.\n");
