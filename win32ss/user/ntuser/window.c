@@ -463,12 +463,16 @@ static void IntSendDestroyMsg(HWND hWnd)
 {
    PTHREADINFO ti;
    PWND Window;
+   USER_REFERENCE_ENTRY Ref;
 
    ti = PsGetCurrentThreadWin32Thread();
    Window = UserGetWindowObject(hWnd);
 
    if (Window)
    {
+      /* The calls below send messages, and the window can be destroyed in any of them */
+      UserRefObjectCo(Window, &Ref);
+
       /*
        * Look whether the focus is within the tree of windows
        * we will be destroying.
@@ -506,7 +510,8 @@ static void IntSendDestroyMsg(HWND hWnd)
    }
 
    /* If the window being destroyed is the current clipboard owner, make it release the clipboard */
-   UserClipboardRelease(Window);
+   if (Window && !(Window->state & WNDS_DESTROYED))
+      UserClipboardRelease(Window);
 
    /* Send the WM_DESTROY to the window */
    co_IntSendMessage(hWnd, WM_DESTROY, 0, 0);
@@ -520,18 +525,23 @@ static void IntSendDestroyMsg(HWND hWnd)
       HWND* pWndArray;
       int i;
 
-      if (!(pWndArray = IntWinListChildren( Window ))) return;
-
-      for (i = 0; pWndArray[i]; i++)
+      pWndArray = IntWinListChildren(Window);
+      if (pWndArray)
       {
-         if (IntIsWindow( pWndArray[i] )) IntSendDestroyMsg( pWndArray[i] );
+         for (i = 0; pWndArray[i]; i++)
+         {
+            if (IntIsWindow( pWndArray[i] )) IntSendDestroyMsg( pWndArray[i] );
+         }
+         ExFreePoolWithTag(pWndArray, USERTAG_WINDOWLIST);
       }
-      ExFreePoolWithTag(pWndArray, USERTAG_WINDOWLIST);
    }
    else
    {
       TRACE("destroyed itself while in WM_DESTROY!\n");
    }
+
+   if (Window)
+      UserDerefObjectCo(Window);
 }
 
 static VOID

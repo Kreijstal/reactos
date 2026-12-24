@@ -16,6 +16,7 @@ list(APPEND SOURCE
     CreateWindowEx.c
     DeferWindowPos.c
     DestroyCursorIcon.c
+    DestroyWindow.c
     DM_REPOSITION.c
     DrawIconEx.c
     DrawText.c
