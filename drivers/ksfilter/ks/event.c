@@ -104,7 +104,6 @@ KspEnableEvent(
     ULONG Index, SubIndex, Size;
     PVOID Object;
     KSEVENT_CTX Ctx;
-    LPGUID Guid;
     PKSEVENTDATA Captured = NULL;
     ULONG DataLength;
 
@@ -152,23 +151,7 @@ KspEnableEvent(
 
     if (IsEqualGUIDAligned(&Event.Set, &GUID_NULL) && Event.Id == 0 && Event.Flags == KSEVENT_TYPE_SETSUPPORT)
     {
-        // store output size
-        Irp->IoStatus.Information = sizeof(GUID) * EventSetsCount;
-        if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(GUID) * EventSetsCount)
-        {
-            // buffer too small
-            return STATUS_MORE_ENTRIES;
-        }
-
-        // get output buffer
-        Guid = (LPGUID)Irp->UserBuffer;
-
-       // copy property guids from property sets
-       for(Index = 0; Index < EventSetsCount; Index++)
-       {
-           RtlMoveMemory(&Guid[Index], EventSet[Index].Set, sizeof(GUID));
-       }
-       return STATUS_SUCCESS;
+        return KspReturnSetList(Irp, Irp->UserBuffer, EventSet, EventSetsCount, sizeof(KSEVENT_SET));
     }
 
     /* now try to find event set */
@@ -233,9 +216,6 @@ KspEnableEvent(
 
     /* get event data */
     EventData = Irp->UserBuffer;
-
-    /* sanity check */
-    ASSERT(EventData);
 
     if (Irp->RequestorMode == UserMode)
     {
@@ -312,6 +292,9 @@ KspEnableEvent(
     }
     else
     {
+        /* sanity check */
+        ASSERT(EventData);
+
         if (EventData->NotificationType != KSEVENTF_EVENT_OBJECT &&
             EventData->NotificationType != KSEVENTF_SEMAPHORE_OBJECT &&
             EventData->NotificationType != KSEVENTF_DPC &&

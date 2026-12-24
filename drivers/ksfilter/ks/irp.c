@@ -46,8 +46,17 @@ KsDispatchQuerySecurity(
     /* get input length */
     Length = IoStack->Parameters.QuerySecurity.Length;
 
-    /* clone the security descriptor */
-    Status = SeQuerySecurityDescriptorInfo(&IoStack->Parameters.QuerySecurity.SecurityInformation, (PSECURITY_DESCRIPTOR)Irp->UserBuffer, &Length, &CreateItem->SecurityDescriptor);
+    /* clone the security descriptor, the buffer is the one of the program */
+    _SEH2_TRY
+    {
+        Status = SeQuerySecurityDescriptorInfo(&IoStack->Parameters.QuerySecurity.SecurityInformation, (PSECURITY_DESCRIPTOR)Irp->UserBuffer, &Length, &CreateItem->SecurityDescriptor);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+        Length = 0;
+    }
+    _SEH2_END;
 
     DPRINT("SeQuerySecurityDescriptorInfo Status %x\n", Status);
     /* store result */
@@ -119,7 +128,7 @@ KsDispatchSetSecurity(
 }
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 NTSTATUS
@@ -128,8 +137,14 @@ KsDispatchSpecificMethod(
     IN  PIRP Irp,
     IN  PFNKSHANDLER Handler)
 {
-    UNIMPLEMENTED;
-    return STATUS_UNSUCCESSFUL;
+    PVOID Data = NULL;
+
+    /* KsMethodHandler has captured the request before */
+    ASSERT(Irp->AssociatedIrp.SystemBuffer);
+    if (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength)
+        Data = (KSMETHOD_TYPE_IRP_STORAGE(Irp) & KSMETHOD_TYPE_SOURCE) ? Irp->UserBuffer : Irp->AssociatedIrp.SystemBuffer;
+
+    return Handler(Irp, KspGetCapturedRequest(Irp), Data);
 }
 
 
@@ -671,6 +686,87 @@ KsStreamIo(
     return Status;
 }
 
+/* Checks the headers of a stream request and describes their buffers */
+static
+NTSTATUS
+KspCheckStreamHeaders(
+    IN PIRP Irp,
+    IN ULONG ProbeFlags,
+    IN ULONG HeaderSize)
+{
+    ULONG Length = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    PKSSTREAM_HEADER StreamHeader = (PKSSTREAM_HEADER)Irp->AssociatedIrp.SystemBuffer;
+    BOOLEAN TypeChanged;
+
+    ASSERT(StreamHeader);
+    do
+    {
+        if (Length < sizeof(KSSTREAM_HEADER))
+        {
+            /* not even one header */
+            return STATUS_INVALID_BUFFER_SIZE;
+        }
+
+        TypeChanged = (StreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_TYPECHANGED) != 0;
+
+        if (HeaderSize)
+        {
+            /* does the supplied header size match stream header size and no type changed */
+            if (StreamHeader->Size != HeaderSize && !TypeChanged)
+                return STATUS_INVALID_BUFFER_SIZE;
+        }
+        else if (StreamHeader->Size & 7)
+        {
+            /* size must be 8-byte block aligned */
+            return STATUS_INVALID_BUFFER_SIZE;
+        }
+
+        if (StreamHeader->Size < sizeof(KSSTREAM_HEADER) || StreamHeader->Size > Length)
+            return STATUS_INVALID_BUFFER_SIZE;
+
+        if (ProbeFlags & KSPROBE_STREAMWRITE)
+        {
+            /* frame extend can never be smaller */
+            if (StreamHeader->DataUsed > StreamHeader->FrameExtent)
+                return STATUS_INVALID_BUFFER_SIZE;
+
+            if (TypeChanged)
+            {
+                /* stream changed - must be send in a single packet */
+                if (Length != sizeof(KSSTREAM_HEADER) || (PVOID)StreamHeader != Irp->AssociatedIrp.SystemBuffer)
+                    return STATUS_INVALID_BUFFER_SIZE;
+
+                /* caller does not permit format changes */
+                if (!(ProbeFlags & KSPROBE_ALLOWFORMATCHANGE))
+                    return STATUS_INVALID_PARAMETER;
+            }
+        }
+        else
+        {
+            /* DataUsed must be zero for stream read operation */
+            if (StreamHeader->DataUsed)
+                return STATUS_INVALID_BUFFER_SIZE;
+
+            /* no flags supported for reading */
+            if (StreamHeader->OptionsFlags)
+                return STATUS_INVALID_PARAMETER;
+        }
+
+        /* one mdl for each buffer, in a chain */
+        if ((ProbeFlags & KSPROBE_ALLOCATEMDL) && StreamHeader->FrameExtent &&
+            !IoAllocateMdl(StreamHeader->Data, StreamHeader->FrameExtent, Irp->MdlAddress != NULL, TRUE, Irp))
+        {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        /* move to next stream header */
+        Length -= StreamHeader->Size;
+        StreamHeader = (PKSSTREAM_HEADER)((ULONG_PTR)StreamHeader + StreamHeader->Size);
+    } while (Length);
+
+    return STATUS_SUCCESS;
+}
+
 /*
     @implemented
 */
@@ -683,266 +779,31 @@ KsProbeStreamIrp(
     IN  ULONG HeaderSize)
 {
     PMDL Mdl;
-    PVOID Buffer;
     LOCK_OPERATION Operation;
     NTSTATUS Status = STATUS_SUCCESS;
-    PKSSTREAM_HEADER StreamHeader;
     PIO_STACK_LOCATION IoStack;
     ULONG Length;
-    //BOOLEAN AllocateMdl = FALSE;
+    BOOLEAN CheckHeaders = (ProbeFlags & KSPROBE_ALLOCATEMDL) && !Irp->MdlAddress;
+    BOOLEAN OwnMdls = CheckHeaders;
 
     /* get current irp stack */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
     Length = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
 
-    if (Irp->RequestorMode == KernelMode || Irp->AssociatedIrp.SystemBuffer)
+    if (Irp->RequestorMode == KernelMode)
     {
-        if (Irp->RequestorMode == KernelMode)
-        {
-            /* no need to allocate stream header */
-            Irp->AssociatedIrp.SystemBuffer = Irp->UserBuffer;
-        }
-AllocMdl:
-        /* check if alloc mdl flag is passed */
-        if (!(ProbeFlags & KSPROBE_ALLOCATEMDL))
-        {
-            /* nothing more to do */
-            return STATUS_SUCCESS;
-        }
-        if (Irp->MdlAddress)
-        {
-ProbeMdl:
-            if (ProbeFlags & KSPROBE_PROBEANDLOCK)
-            {
-                if (Irp->MdlAddress->MdlFlags & (MDL_PAGES_LOCKED | MDL_SOURCE_IS_NONPAGED_POOL))
-                {
-                    if (ProbeFlags & KSPROBE_SYSTEMADDRESS)
-                    {
-                        _SEH2_TRY
-                        {
-                            /* loop through all mdls and probe them */
-                            Mdl = Irp->MdlAddress;
-                            do
-                            {
-                                /* the mapping can fail */
-                                Mdl->MdlFlags |= MDL_MAPPING_CAN_FAIL;
-
-                                if (Mdl->MdlFlags & (MDL_MAPPED_TO_SYSTEM_VA | MDL_SOURCE_IS_NONPAGED_POOL))
-                                {
-                                    /* no need to probe these pages */
-                                    Buffer = Mdl->MappedSystemVa;
-                                }
-                                else
-                                {
-                                    /* probe that mdl */
-                                    Buffer = MmMapLockedPages(Mdl, KernelMode);
-                                }
-
-                                /* check if the mapping succeeded */
-                                if (!Buffer)
-                                {
-                                    /* raise exception we'll catch */
-                                    ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
-                                }
-
-                                /* iterate to next mdl */
-                                Mdl = Mdl->Next;
-
-                            }while(Mdl);
-                        }
-                        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                        {
-                            /* Exception, get the error code */
-                            Status = _SEH2_GetExceptionCode();
-                        } _SEH2_END;
-                    }
-                }
-                else
-                {
-                    _SEH2_TRY
-                    {
-                        /* loop through all mdls and probe them */
-                        Mdl = Irp->MdlAddress;
-
-                        /* determine operation */
-                        if (!(ProbeFlags & KSPROBE_STREAMWRITE) || (ProbeFlags & KSPROBE_MODIFY))
-                        {
-                            /* operation is read / modify stream, need write access */
-                            Operation = IoWriteAccess;
-                        }
-                        else
-                        {
-                            /* operation is write to device, so we need read access */
-                            Operation = IoReadAccess;
-                        }
-
-                        do
-                        {
-                            /* probe the pages */
-                            MmProbeAndLockPages(Mdl, Irp->RequestorMode, Operation);
-
-                            if (ProbeFlags & KSPROBE_SYSTEMADDRESS)
-                            {
-                                /* the mapping can fail */
-                                Mdl->MdlFlags |= MDL_MAPPING_CAN_FAIL;
-
-                                if (Mdl->MdlFlags & (MDL_MAPPED_TO_SYSTEM_VA | MDL_SOURCE_IS_NONPAGED_POOL))
-                                {
-                                    /* no need to probe these pages */
-                                    Buffer = Mdl->MappedSystemVa;
-                                }
-                                else
-                                {
-                                    /* probe that mdl */
-                                    Buffer = MmMapLockedPages(Mdl, KernelMode);
-                                }
-
-                                /* check if the mapping succeeded */
-                                if (!Buffer)
-                                {
-                                    /* raise exception we'll catch */
-                                    ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
-                                }
-                            }
-
-                            /* iterate to next mdl */
-                            Mdl = Mdl->Next;
-
-                        }while(Mdl);
-                    }
-                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-                    {
-                        /* Exception, get the error code */
-                        Status = _SEH2_GetExceptionCode();
-                    } _SEH2_END;
-                }
-            }
-            return Status;
-        }
-
-        /* check all stream headers */
-        StreamHeader = (PKSSTREAM_HEADER)Irp->AssociatedIrp.SystemBuffer;
-        ASSERT(StreamHeader);
-        _SEH2_TRY
-        {
-            do
-            {
-                if (HeaderSize)
-                {
-                    /* does the supplied header size match stream header size and no type changed */
-                    if (StreamHeader->Size != HeaderSize && !(StreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_TYPECHANGED))
-                    {
-                        /* invalid stream header */
-                        ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                    }
-                }
-                else
-                {
-                    /* stream must be at least of size KSSTREAM_HEADER and size must be 8-byte block aligned */
-                    if (StreamHeader->Size < sizeof(KSSTREAM_HEADER) || (StreamHeader->Size & 7))
-                    {
-                        /* invalid stream header */
-                        ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                    }
-                }
-
-                if (Length < StreamHeader->Size)
-                {
-                    /* length is too short */
-                    ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                }
-
-                if (ProbeFlags & KSPROBE_STREAMWRITE)
-                {
-                    if (StreamHeader->DataUsed > StreamHeader->FrameExtent)
-                    {
-                        /* frame extend can never be smaller */
-                        ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                    }
-
-                    /* is this stream change packet */
-                    if (StreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_TYPECHANGED)
-                    {
-                        if (Length != sizeof(KSSTREAM_HEADER) || (PVOID)StreamHeader != Irp->AssociatedIrp.SystemBuffer)
-                        {
-                            /* stream changed - must be send in a single packet */
-                            ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                        }
-
-                        if (!(ProbeFlags & KSPROBE_ALLOWFORMATCHANGE))
-                        {
-                            /* caller does not permit format changes */
-                            ExRaiseStatus(STATUS_INVALID_PARAMETER);
-                        }
-
-                        if (StreamHeader->FrameExtent)
-                        {
-                            /* allocate an mdl */
-                            Mdl = IoAllocateMdl(StreamHeader->Data, StreamHeader->FrameExtent, FALSE, TRUE, Irp);
-
-                            if (!Mdl)
-                            {
-                                /* not enough memory */
-                                ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
-                            }
-
-                            /* break-out to probe for the irp */
-                            break;
-                        }
-                    }
-                }
-                else
-                {
-                    if (StreamHeader->DataUsed)
-                    {
-                        /* DataUsed must be zero for stream read operation */
-                        ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                    }
-
-                    if (StreamHeader->OptionsFlags)
-                    {
-                        /* no flags supported for reading */
-                        ExRaiseStatus(STATUS_INVALID_PARAMETER);
-                    }
-                }
-
-                if (StreamHeader->FrameExtent)
-                {
-                    /* allocate an mdl */
-                    ASSERT(Irp->MdlAddress == NULL);
-                    Mdl = IoAllocateMdl(StreamHeader->Data, StreamHeader->FrameExtent, FALSE, TRUE, Irp);
-                    if (!Mdl)
-                    {
-                        /* not enough memory */
-                        ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
-                    }
-                }
-
-                /* move to next stream header */
-                Length -= StreamHeader->Size;
-                StreamHeader = (PKSSTREAM_HEADER)((ULONG_PTR)StreamHeader + StreamHeader->Size);
-            }while(Length);
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            /* Exception, get the error code */
-            Status = _SEH2_GetExceptionCode();
-        }_SEH2_END;
-
-        /* now probe the allocated mdl's */
-        if (!NT_SUCCESS(Status))
-        {
-            DPRINT("Status %x\n", Status);
-            return Status;
-        }
-        else
-            goto ProbeMdl;
+        /* no need to allocate stream header */
+        Irp->AssociatedIrp.SystemBuffer = Irp->UserBuffer;
     }
-
-    /* probe user mode buffers */
-    if (Length && ( (!HeaderSize) || (Length % HeaderSize == 0) || ((ProbeFlags & KSPROBE_ALLOWFORMATCHANGE) && (Length == sizeof(KSSTREAM_HEADER))) ) )
+    else if (!Irp->AssociatedIrp.SystemBuffer)
     {
+        if (!Length || (HeaderSize && Length % HeaderSize != 0 &&
+                        !((ProbeFlags & KSPROBE_ALLOWFORMATCHANGE) && Length == sizeof(KSSTREAM_HEADER))))
+        {
+            return STATUS_INVALID_BUFFER_SIZE;
+        }
+
         /* allocate stream header buffer */
         Irp->AssociatedIrp.SystemBuffer = AllocateItem(NonPagedPool, Length);
 
@@ -988,118 +849,62 @@ ProbeMdl:
             return Status;
         }
 
-        if (ProbeFlags & KSPROBE_ALLOCATEMDL)
-        {
-            /* alloc mdls */
-            goto AllocMdl;
-        }
+        CheckHeaders = TRUE;
+    }
 
-        /* check all stream headers */
-        StreamHeader = (PKSSTREAM_HEADER)Irp->AssociatedIrp.SystemBuffer;
+    if (CheckHeaders)
+        Status = KspCheckStreamHeaders(Irp, ProbeFlags, HeaderSize);
+
+    if (NT_SUCCESS(Status) && (ProbeFlags & KSPROBE_ALLOCATEMDL) && (ProbeFlags & KSPROBE_PROBEANDLOCK))
+    {
+        /* determine operation */
+        if (!(ProbeFlags & KSPROBE_STREAMWRITE) || (ProbeFlags & KSPROBE_MODIFY))
+        {
+            /* operation is read / modify stream, need write access */
+            Operation = IoWriteAccess;
+        }
+        else
+        {
+            /* operation is write to device, so we need read access */
+            Operation = IoReadAccess;
+        }
 
         _SEH2_TRY
         {
-            do
+            /* loop through all mdls and probe them */
+            for (Mdl = Irp->MdlAddress; Mdl; Mdl = Mdl->Next)
             {
-                if (HeaderSize)
+                if (!(Mdl->MdlFlags & (MDL_PAGES_LOCKED | MDL_SOURCE_IS_NONPAGED_POOL)))
+                    MmProbeAndLockPages(Mdl, Irp->RequestorMode, Operation);
+
+                if ((ProbeFlags & KSPROBE_SYSTEMADDRESS) && !MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority))
                 {
-                    /* does the supplied header size match stream header size and no type changed */
-                    if (StreamHeader->Size != HeaderSize && !(StreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_TYPECHANGED))
-                    {
-                        /* invalid stream header */
-                        ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                    }
+                    /* raise exception we'll catch */
+                    ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
                 }
-                else
-                {
-                    /* stream must be at least of size KSSTREAM_HEADER and size must be 8-byte block aligned */
-                    if (StreamHeader->Size < sizeof(KSSTREAM_HEADER) || (StreamHeader->Size & 7))
-                    {
-                        /* invalid stream header */
-                        ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                    }
-                }
-
-                if (Length < StreamHeader->Size)
-                {
-                    /* length is too short */
-                    ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                }
-
-                if (ProbeFlags & KSPROBE_STREAMWRITE)
-                {
-                    if (StreamHeader->DataUsed > StreamHeader->FrameExtent)
-                    {
-                        /* frame extend can never be smaller */
-                        ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                    }
-
-                    /* is this stream change packet */
-                    if (StreamHeader->OptionsFlags & KSSTREAM_HEADER_OPTIONSF_TYPECHANGED)
-                    {
-                        if (Length != sizeof(KSSTREAM_HEADER) || (PVOID)StreamHeader != Irp->AssociatedIrp.SystemBuffer)
-                        {
-                            /* stream changed - must be send in a single packet */
-                            ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                        }
-
-                        if (!(ProbeFlags & KSPROBE_ALLOWFORMATCHANGE))
-                        {
-                            /* caller does not permit format changes */
-                            ExRaiseStatus(STATUS_INVALID_PARAMETER);
-                        }
-
-                        if (StreamHeader->FrameExtent)
-                        {
-                            /* allocate an mdl */
-                            Mdl = IoAllocateMdl(StreamHeader->Data, StreamHeader->FrameExtent, FALSE, TRUE, Irp);
-
-                            if (!Mdl)
-                            {
-                                /* not enough memory */
-                                ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
-                            }
-
-                            /* break out to probe for the irp */
-                            //AllocateMdl = TRUE;
-                            break;
-                        }
-                    }
-                }
-                else
-                {
-                    if (StreamHeader->DataUsed)
-                    {
-                        /* DataUsed must be zero for stream read operation */
-                        ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
-                    }
-
-                    if (StreamHeader->OptionsFlags)
-                    {
-                        /* no flags supported for reading */
-                        ExRaiseStatus(STATUS_INVALID_PARAMETER);
-                    }
-                }
-
-                /* move to next stream header */
-                Length -= StreamHeader->Size;
-                StreamHeader = (PKSSTREAM_HEADER)((ULONG_PTR)StreamHeader + StreamHeader->Size);
-            }while(Length);
-
-        }_SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
             /* Exception, get the error code */
             Status = _SEH2_GetExceptionCode();
-        }_SEH2_END;
-
-        /* now probe the allocated mdl's */
-        if (NT_SUCCESS(Status))
-            goto AllocMdl;
-        else
-            return Status;
+        } _SEH2_END;
     }
 
-    return STATUS_INVALID_BUFFER_SIZE;
+    if (!NT_SUCCESS(Status) && OwnMdls)
+    {
+        /* The completion of the request unlocks each mdl it finds, not all of them are locked */
+        while ((Mdl = Irp->MdlAddress) != NULL)
+        {
+            Irp->MdlAddress = Mdl->Next;
+            if (Mdl->MdlFlags & MDL_PAGES_LOCKED)
+                MmUnlockPages(Mdl);
+            IoFreeMdl(Mdl);
+        }
+    }
+
+    DPRINT("Status %x\n", Status);
+    return Status;
 }
 
 /*
@@ -1114,58 +919,37 @@ KsAllocateExtraData(
     OUT PVOID* ExtraBuffer)
 {
     PIO_STACK_LOCATION IoStack;
-    ULONG Count, Index;
-    PUCHAR Buffer, BufferOrg;
+    ULONG Count, Index, Length;
+    PUCHAR Buffer;
     PKSSTREAM_HEADER Header;
-    NTSTATUS Status = STATUS_SUCCESS;
 
     /* get current irp stack */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
-    /* sanity check */
-    ASSERT(IoStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(KSSTREAM_HEADER));
+    /* the headers that KsProbeStreamIrp has captured */
+    Header = (PKSSTREAM_HEADER)Irp->AssociatedIrp.SystemBuffer;
+    Length = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+    if (!Header || !Length || Length % sizeof(KSSTREAM_HEADER))
+        return STATUS_INVALID_PARAMETER;
+    Count = Length / sizeof(KSSTREAM_HEADER);
 
-    /* get total length */
-    Count = IoStack->Parameters.DeviceIoControl.InputBufferLength / sizeof(KSSTREAM_HEADER);
+    if (ExtraSize > MAXULONG - sizeof(KSSTREAM_HEADER) ||
+        Count > MAXULONG / (sizeof(KSSTREAM_HEADER) + ExtraSize))
+    {
+        return STATUS_INTEGER_OVERFLOW;
+    }
 
     /* allocate buffer */
-    Buffer = BufferOrg = AllocateItem(NonPagedPool, Count * (sizeof(KSSTREAM_HEADER) + ExtraSize));
+    Buffer = AllocateItem(NonPagedPool, Count * (sizeof(KSSTREAM_HEADER) + ExtraSize));
     if (!Buffer)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    _SEH2_TRY
-    {
-        /* get input buffer */
-        Header = (PKSSTREAM_HEADER)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
-        for(Index = 0; Index < Count; Index++)
-        {
-            /* copy stream header */
-            RtlMoveMemory(Buffer, Header, sizeof(KSSTREAM_HEADER));
-
-            /* move to next header */
-            Header++;
-            /* increment output buffer offset */
-            Buffer += sizeof(KSSTREAM_HEADER) + ExtraSize;
-        }
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        /* Exception, get the error code */
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
-
-    if (!NT_SUCCESS(Status))
-    {
-        /* free buffer on exception */
-        FreeItem(Buffer);
-        return Status;
-    }
+    /* the extra data is behind each header */
+    for (Index = 0; Index < Count; Index++)
+        RtlCopyMemory(Buffer + Index * (sizeof(KSSTREAM_HEADER) + ExtraSize), &Header[Index], sizeof(KSSTREAM_HEADER));
 
     /* store result */
-    *ExtraBuffer = BufferOrg;
-
-    /* done */
+    *ExtraBuffer = Buffer;
     return STATUS_SUCCESS;
 }
 

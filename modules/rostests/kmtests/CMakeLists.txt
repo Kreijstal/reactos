@@ -302,6 +302,7 @@ list(APPEND KMTEST_SOURCE
     kernel32/FindFile_user.c
     kernel32/SystemDllLayout_user.c
     ks/Ks_user.c
+    ks/KsRequest_user.c
     rtl/RtlCriticalSection_user.c
     kmdf/Kmdf133_user.c
     kmdf/KmdfIdle_user.c

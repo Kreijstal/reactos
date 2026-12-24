@@ -11,87 +11,89 @@
 #define NDEBUG
 #include <debug.h>
 
-NTSTATUS
-FindMethodHandler(
-    IN PIO_STATUS_BLOCK IoStatus,
-    IN  const KSMETHOD_SET* MethodSet,
+static
+const KSMETHOD_ITEM *
+KspFindMethodItem(
+    IN const KSMETHOD_SET *MethodSet,
     IN ULONG MethodSetCount,
-    IN PKSMETHOD Method,
-    IN ULONG InputBufferLength,
-    IN ULONG OutputBufferLength,
-    OUT PVOID OutputBuffer,
-    OUT PFNKSHANDLER *MethodHandler,
-    OUT PKSMETHOD_SET * Set)
+    IN const KSMETHOD *Method,
+    OUT const KSMETHOD_SET **Set)
 {
     ULONG Index, ItemIndex;
 
-    for(Index = 0; Index < MethodSetCount; Index++)
+    *Set = NULL;
+    for (Index = 0; Index < MethodSetCount; Index++)
     {
         ASSERT(MethodSet[Index].Set);
 
-        if (IsEqualGUIDAligned(&Method->Set, MethodSet[Index].Set))
+        if (!IsEqualGUIDAligned(&Method->Set, MethodSet[Index].Set))
+            continue;
+
+        *Set = &MethodSet[Index];
+        for (ItemIndex = 0; ItemIndex < MethodSet[Index].MethodsCount; ItemIndex++)
         {
-            for(ItemIndex = 0; ItemIndex < MethodSet[Index].MethodsCount; ItemIndex++)
-            {
-                if (MethodSet[Index].MethodItem[ItemIndex].MethodId == Method->Id)
-                {
-                    if (MethodSet[Index].MethodItem[ItemIndex].MinMethod > InputBufferLength)
-                    {
-                        /* too small input buffer */
-                        IoStatus->Information = MethodSet[Index].MethodItem[ItemIndex].MinMethod;
-                        return STATUS_INVALID_PARAMETER;
-                    }
-
-                    if (MethodSet[Index].MethodItem[ItemIndex].MinData > OutputBufferLength)
-                    {
-                        /* too small output buffer */
-                        IoStatus->Information = MethodSet[Index].MethodItem[ItemIndex].MinData;
-                        return STATUS_MORE_ENTRIES;
-                    }
-                    if (Method->Flags & KSMETHOD_TYPE_BASICSUPPORT)
-                    {
-                        PULONG Flags;
-                        PKSPROPERTY_DESCRIPTION Description;
-
-                        if (sizeof(ULONG) > OutputBufferLength)
-                        {
-                            /* too small buffer */
-                            return STATUS_INVALID_PARAMETER;
-                        }
-
-                        /* get output buffer */
-                        Flags = (PULONG)OutputBuffer;
-
-                        /* set flags flags */
-                        *Flags = MethodSet[Index].MethodItem[ItemIndex].Flags;
-
-                        IoStatus->Information = sizeof(ULONG);
-
-                        if (OutputBufferLength >= sizeof(KSPROPERTY_DESCRIPTION))
-                        {
-                            /* get output buffer */
-                            Description = (PKSPROPERTY_DESCRIPTION)OutputBuffer;
-
-                            /* store result */
-                            Description->DescriptionSize = sizeof(KSPROPERTY_DESCRIPTION);
-                            Description->PropTypeSet.Set = KSPROPTYPESETID_General;
-                            Description->PropTypeSet.Id = 0;
-                            Description->PropTypeSet.Flags = 0;
-                            Description->MembersListCount = 0;
-                            Description->Reserved = 0;
-
-                            IoStatus->Information = sizeof(KSPROPERTY_DESCRIPTION);
-                        }
-                        return STATUS_SUCCESS;
-                    }
-                    *MethodHandler = MethodSet[Index].MethodItem[ItemIndex].MethodHandler;
-                    *Set = (PKSMETHOD_SET)&MethodSet[Index];
-                    return STATUS_SUCCESS;
-                }
-            }
+            if (MethodSet[Index].MethodItem[ItemIndex].MethodId == Method->Id)
+                return &MethodSet[Index].MethodItem[ItemIndex];
         }
     }
-    return STATUS_NOT_FOUND;
+    return NULL;
+}
+
+/* A method with KSMETHOD_TYPE_SOURCE works on the buffer of the caller itself, locked when it says for what */
+static
+NTSTATUS
+KspLockMethodBuffer(
+    IN PIRP Irp,
+    IN ULONG Flags)
+{
+    ULONG Length = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    LOCK_OPERATION Operation;
+    NTSTATUS Status = STATUS_SUCCESS;
+    PMDL Mdl;
+
+    if (!Length || !(Flags & KSMETHOD_TYPE_MODIFY) || Irp->MdlAddress)
+        return STATUS_SUCCESS;
+
+    if ((Flags & KSMETHOD_TYPE_MODIFY) == KSMETHOD_TYPE_MODIFY)
+        Operation = IoModifyAccess;
+    else
+        Operation = (Flags & KSMETHOD_TYPE_WRITE) ? IoWriteAccess : IoReadAccess;
+
+    Mdl = IoAllocateMdl(Irp->UserBuffer, Length, FALSE, TRUE, Irp);
+    if (!Mdl)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    _SEH2_TRY
+    {
+        MmProbeAndLockPages(Mdl, Irp->RequestorMode, Operation);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        /* completion would unlock the pages */
+        Irp->MdlAddress = NULL;
+        IoFreeMdl(Mdl);
+        return Status;
+    }
+
+    /* freed by the completion */
+    return MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority) ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+}
+
+static
+PVOID
+KspGetMethodData(
+    IN PIRP Irp,
+    IN ULONG Flags)
+{
+    if (!IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength)
+        return NULL;
+    return (Flags & KSMETHOD_TYPE_SOURCE) ? Irp->UserBuffer : Irp->AssociatedIrp.SystemBuffer;
 }
 
 NTSTATUS
@@ -103,87 +105,135 @@ KspMethodHandlerWithAllocator(
     IN  PFNKSALLOCATOR Allocator OPTIONAL,
     IN  ULONG MethodItemSize OPTIONAL)
 {
+    KSMETHOD Identifier;
     PKSMETHOD Method;
-    PKSMETHOD_SET Set;
+    const KSMETHOD_SET *Set;
+    const KSMETHOD_ITEM *Item;
     PIO_STACK_LOCATION IoStack;
     NTSTATUS Status;
-    PFNKSHANDLER MethodHandler = NULL;
-    ULONG Index;
-    LPGUID Guid;
+    PFNKSHANDLER MethodHandler;
+    ULONG ItemFlags;
+    BOOLEAN Support, Read, Write;
 
     /* get current irp stack */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
     /* check if inputbuffer at least holds KSMETHOD item */
     if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(KSMETHOD))
-    {
-        /* invalid parameter */
-        Irp->IoStatus.Information = sizeof(KSPROPERTY);
         return STATUS_INVALID_BUFFER_SIZE;
-    }
-
-    /* FIXME probe the input / output buffer if from user mode */
-
-    /* get input property request */
-    Method = (PKSMETHOD)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
-
-//    DPRINT("KspMethodHandlerWithAllocator Irp %p PropertySetsCount %u PropertySet %p Allocator %p PropertyItemSize %u ExpectedPropertyItemSize %u\n", Irp, PropertySetsCount, PropertySet, Allocator, PropertyItemSize, sizeof(KSPROPERTY_ITEM));
 
     /* sanity check */
     ASSERT(MethodItemSize == 0 || MethodItemSize == sizeof(KSMETHOD_ITEM));
 
-    /* find the method handler */
-    Status = FindMethodHandler(&Irp->IoStatus, MethodSet, MethodSetsCount, Method, IoStack->Parameters.DeviceIoControl.InputBufferLength, IoStack->Parameters.DeviceIoControl.OutputBufferLength, Irp->UserBuffer, &MethodHandler, &Set);
+    if (Irp->AssociatedIrp.SystemBuffer)
+    {
+        /* captured by an earlier call */
+        Identifier = *KspGetCapturedRequest(Irp);
+    }
+    else
+    {
+        Status = KspCaptureIdentifier(Irp, &Identifier);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
 
-    if (NT_SUCCESS(Status) && MethodHandler)
+    Support = (Identifier.Flags & (KSMETHOD_TYPE_BASICSUPPORT | KSMETHOD_TYPE_SETSUPPORT)) != 0;
+    Item = KspFindMethodItem(MethodSet, MethodSetsCount, &Identifier, &Set);
+    if (Identifier.Flags & KSMETHOD_TYPE_SETSUPPORT)
+    {
+        if (!Set && !(IsEqualGUIDAligned(&Identifier.Set, &GUID_NULL) && Identifier.Id == 0))
+            return STATUS_NOT_FOUND;
+    }
+    else if (!Item)
+    {
+        return STATUS_NOT_FOUND;
+    }
+
+    /* what the method does with the value */
+    ItemFlags = Support ? KSMETHOD_TYPE_WRITE : Item->Flags;
+    if (!Support &&
+        (Item->MinMethod > IoStack->Parameters.DeviceIoControl.InputBufferLength ||
+         Item->MinData > IoStack->Parameters.DeviceIoControl.OutputBufferLength))
+    {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    if (!Irp->AssociatedIrp.SystemBuffer)
+    {
+        Read = (ItemFlags & (KSMETHOD_TYPE_READ | KSMETHOD_TYPE_SOURCE)) == KSMETHOD_TYPE_READ;
+        Write = (ItemFlags & (KSMETHOD_TYPE_WRITE | KSMETHOD_TYPE_SOURCE)) == KSMETHOD_TYPE_WRITE;
+        Status = KspCaptureRequest(Irp, &Identifier, Read, Write, Support ? NULL : Allocator, Write);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    Method = KspGetCapturedRequest(Irp);
+
+    if (Identifier.Flags & KSMETHOD_TYPE_SETSUPPORT)
+    {
+        /* one set, which we have, or all of them */
+        if (Set)
+            return STATUS_SUCCESS;
+        return KspReturnSetList(Irp, Irp->AssociatedIrp.SystemBuffer, MethodSet, MethodSetsCount, sizeof(KSMETHOD_SET));
+    }
+
+    KSMETHOD_SET_IRP_STORAGE(Irp) = Set;
+    KSMETHOD_TYPE_IRP_STORAGE(Irp) = ItemFlags;
+    if (MethodItemSize)
+        KSMETHOD_ITEM_IRP_STORAGE(Irp) = Item;
+
+    if (Support)
+    {
+        if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(ULONG))
+            return STATUS_BUFFER_TOO_SMALL;
+
+        if (!Item->SupportHandler)
+        {
+            *(PULONG)Irp->AssociatedIrp.SystemBuffer = Item->Flags;
+            Irp->IoStatus.Information = sizeof(ULONG);
+            return STATUS_SUCCESS;
+        }
+        MethodHandler = Item->SupportHandler;
+    }
+    else
+    {
+        MethodHandler = Item->MethodHandler;
+        if (!MethodHandler)
+            return STATUS_NOT_FOUND;
+
+        if (ItemFlags & KSMETHOD_TYPE_SOURCE)
+        {
+            Status = KspLockMethodBuffer(Irp, ItemFlags);
+            if (!NT_SUCCESS(Status))
+                return Status;
+        }
+    }
+
+    _SEH2_TRY
     {
         /* call method handler */
-        KSMETHOD_SET_IRP_STORAGE(Irp) = Set;
-        Status = MethodHandler(Irp, Method, Irp->UserBuffer);
+        Status = MethodHandler(Irp, Method, KspGetMethodData(Irp, ItemFlags));
 
-        if (Status == STATUS_BUFFER_TOO_SMALL)
+        /* output buffer is too small */
+        if (Status == STATUS_BUFFER_TOO_SMALL && Allocator && !Support)
         {
-            /* output buffer is too small */
-            if (Allocator)
-            {
-                /* allocate the requested amount */
-                Status = Allocator(Irp, (ULONG)Irp->IoStatus.Information, FALSE);
+            /* allocate the requested amount */
+            Status = Allocator(Irp, (ULONG)Irp->IoStatus.Information, FALSE);
 
-                /* check if the block was allocated */
-                if (!NT_SUCCESS(Status))
-                {
-                    /* no memory */
-                    return STATUS_INSUFFICIENT_RESOURCES;
-                }
-
-                /* re-call method handler */
-                Status = MethodHandler(Irp, Method, Irp->UserBuffer);
-            }
+            /* re-call method handler */
+            if (NT_SUCCESS(Status))
+                Status = MethodHandler(Irp, Method, KspGetMethodData(Irp, ItemFlags));
+            else
+                Status = STATUS_INSUFFICIENT_RESOURCES;
         }
     }
-    else if (IsEqualGUIDAligned(&Method->Set, &GUID_NULL) && Method->Id == 0 && Method->Flags == KSMETHOD_TYPE_SETSUPPORT)
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
-        // store output size
-        Irp->IoStatus.Information = sizeof(GUID) * MethodSetsCount;
-        if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(GUID) * MethodSetsCount)
-        {
-            // buffer too small
-            return STATUS_MORE_ENTRIES;
-        }
-
-        // get output buffer
-        Guid = (LPGUID)Irp->UserBuffer;
-
-       // copy property guids from property sets
-       for(Index = 0; Index < MethodSetsCount; Index++)
-       {
-           RtlMoveMemory(&Guid[Index], MethodSet[Index].Set, sizeof(GUID));
-       }
-       return STATUS_SUCCESS;
+        Status = _SEH2_GetExceptionCode();
     }
+    _SEH2_END;
 
     /* done */
-    return Status;
+    return KspLimitInformation(Irp, Status);
 }
 
 /*
@@ -263,67 +313,35 @@ KsFastMethodHandler(
     IN  const KSMETHOD_SET* MethodSet)
 {
     KSMETHOD MethodRequest;
-    KPROCESSOR_MODE Mode;
-    NTSTATUS Status = STATUS_SUCCESS;
+    const KSMETHOD_SET *Set;
+    const KSMETHOD_ITEM *Item;
     ULONG Index;
     PFNKSFASTHANDLER FastMethodHandler;
 
-    if (MethodLength < sizeof(KSPROPERTY))
+    if (MethodLength < sizeof(KSMETHOD))
     {
         /* invalid request */
         return FALSE;
     }
 
-    /* get previous mode */
-    Mode = ExGetPreviousMode();
+    if (!KspCaptureFastRequest(Method, MethodLength, &MethodRequest))
+        return FALSE;
 
-    if (Mode == KernelMode)
+    /* iterate through all method sets */
+    for (Index = 0; Index < MethodSetsCount; Index++)
     {
-        /* just copy it */
-        RtlMoveMemory(&MethodRequest, Method, sizeof(KSMETHOD));
-    }
-    else
-    {
-        /* need to probe the buffer */
-        _SEH2_TRY
+        /* does the method id match */
+        if (IsEqualGUIDAligned(MethodSet[Index].Set, &MethodRequest.Set) &&
+            NT_SUCCESS(FindFastMethodHandler(MethodSet[Index].FastIoCount, MethodSet[Index].FastIoTable, &MethodRequest, &FastMethodHandler)))
         {
-            ProbeForRead(Method, sizeof(KSPROPERTY), sizeof(UCHAR));
-            RtlMoveMemory(&MethodRequest, Method, sizeof(KSMETHOD));
+            /* the item knows what the method does with the value */
+            Item = KspFindMethodItem(&MethodSet[Index], 1, &MethodRequest, &Set);
+            if (!KspProbeFastValue(Data, DataLength, !Item || (Item->Flags & KSMETHOD_TYPE_WRITE)))
+                return FALSE;
+
+            /* call fast method handler */
+            return FastMethodHandler(FileObject, Method, MethodLength, Data, DataLength, IoStatus);
         }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            /* Exception, get the error code */
-            Status = _SEH2_GetExceptionCode();
-        }_SEH2_END;
-
-        if (!NT_SUCCESS(Status))
-            return FALSE;
-    }
-
-    /* are there any property sets provided */
-    if (MethodSetsCount)
-    {
-        /* iterate through all property sets count */
-        Index = 0;
-        do
-        {
-            /* does the property id match */
-            if (IsEqualGUIDAligned(MethodSet[Index].Set, &MethodRequest.Set))
-            {
-                /* try to find a fast property handler */
-                Status = FindFastMethodHandler(MethodSet[Index].FastIoCount, MethodSet[Index].FastIoTable, &MethodRequest, &FastMethodHandler);
-
-                if (NT_SUCCESS(Status))
-                {
-                    /* call fast property handler */
-                    ASSERT(MethodLength == sizeof(KSMETHOD)); /* FIXME check if property length is bigger -> copy params */
-                    ASSERT(Mode == KernelMode); /* FIXME need to probe usermode output buffer */
-                    return FastMethodHandler(FileObject, &MethodRequest, sizeof(KSMETHOD), Data, DataLength, IoStatus);
-                }
-            }
-            /* move to next item */
-            Index++;
-        }while(Index < MethodSetsCount);
     }
     return FALSE;
 }

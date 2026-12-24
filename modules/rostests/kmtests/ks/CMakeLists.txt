@@ -6,7 +6,8 @@ include_directories(../include)
 list(APPEND KS_DRV_SOURCE
     ../kmtest_drv/kmtest_standalone.c
     Ks_drv.c
-    KsPin_drv.c)
+    KsPin_drv.c
+    KsRequest_drv.c)
 
 add_library(ks_drv MODULE ${KS_DRV_SOURCE})
 set_module_type(ks_drv kernelmodedriver)

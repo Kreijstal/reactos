@@ -423,7 +423,7 @@ KspPinPropertyHandler(
 
             if (IoStack->Parameters.DeviceIoControl.OutputBufferLength == 0)
             {
-                /* buffer too small */
+                /* the caller wants to know the size */
                 Irp->IoStatus.Information = Size;
                 Status = STATUS_BUFFER_OVERFLOW;
                 break;
@@ -437,6 +437,14 @@ KspPinPropertyHandler(
                 Item->Size = Size;
                 Irp->IoStatus.Information = sizeof(ULONG);
                 Status = STATUS_SUCCESS;
+                break;
+            }
+
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < Size &&
+                IoStack->Parameters.DeviceIoControl.OutputBufferLength != sizeof(KSMULTIPLE_ITEM))
+            {
+                /* the ranges do not fit */
+                Status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
 
@@ -459,18 +467,6 @@ KspPinPropertyHandler(
 
             for (Index = 0; Index < Count; Index++)
             {
-                UNICODE_STRING GuidString;
-                /* convert the guid to string */
-                RtlStringFromGUID(&DataRanges[Index]->MajorFormat, &GuidString);
-                DPRINT("Index %lu MajorFormat %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->SubFormat, &GuidString);
-                DPRINT("Index %lu SubFormat %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->Specifier, &GuidString);
-                DPRINT("Index %lu Specifier %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->Specifier, &GuidString);
-                DPRINT("Index %lu FormatSize %lu Flags %lu SampleSize %lu Reserved %lu KSDATAFORMAT %lu\n", Index,
-                       DataRanges[Index]->FormatSize, DataRanges[Index]->Flags, DataRanges[Index]->SampleSize, DataRanges[Index]->Reserved, sizeof(KSDATAFORMAT));
-
                 RtlMoveMemory(Data, DataRanges[Index], DataRanges[Index]->FormatSize);
                 Data = ((PUCHAR)Data + DataRanges[Index]->FormatSize);
                 /* alignment assert */
@@ -585,8 +581,8 @@ KspPinPropertyHandler(
             /* check if buffer is too small */
             if (KeyInfo->DataLength + sizeof(WCHAR) > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
             {
-                /* buffer too small */
-                Status = STATUS_BUFFER_OVERFLOW;
+                /* buffer too small, or no buffer when the caller wants to know the size */
+                Status = IoStack->Parameters.DeviceIoControl.OutputBufferLength ? STATUS_BUFFER_TOO_SMALL : STATUS_BUFFER_OVERFLOW;
                 FreeItem(KeyInfo);
                 break;
             }
@@ -712,7 +708,7 @@ KsPinDataIntersection(
     KSMULTIPLE_ITEM * Item;
     KSDATARANGE * DataRange;
     PIO_STACK_LOCATION IoStack;
-    ULONG Size;
+    ULONG Size, Remaining;
     ULONG Index;
     NTSTATUS Status;
 
@@ -737,30 +733,33 @@ KsPinDataIntersection(
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* get start item */
+    /* the caller chose the count and the sizes, all has to be part of the request */
     Item = (KSMULTIPLE_ITEM*)(Pin + 1);
+    Remaining = IoStack->Parameters.DeviceIoControl.InputBufferLength - sizeof(KSP_PIN);
+    if (Item->Size < sizeof(KSMULTIPLE_ITEM) || Item->Size > Remaining)
+        return STATUS_INVALID_BUFFER_SIZE;
+    Remaining = Item->Size - sizeof(KSMULTIPLE_ITEM);
+
     /* get first data range */
     DataRange = (KSDATARANGE*)(Item + 1);
     /* iterate through all data ranges */
-    for(Index = 0; Index < Item->Count; Index++, DataRange++)
+    for (Index = 0; Index < Item->Count; Index++)
     {
-        /* call intersect handler */
+        if (Remaining < sizeof(KSDATARANGE) || DataRange->FormatSize < sizeof(KSDATARANGE) || DataRange->FormatSize > Remaining)
+            return STATUS_INVALID_BUFFER_SIZE;
+
+        /* the intersect handler stores the result */
         Status = IntersectHandler(Irp, Pin, DataRange, Data);
-        if (NT_SUCCESS(Status))
+        if (Status != STATUS_NO_MATCH)
         {
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < DataRange->FormatSize)
-            {
-                /* buffer is too small */
-                Irp->IoStatus.Information = DataRange->FormatSize;
-                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
-                return STATUS_BUFFER_TOO_SMALL;
-            }
-            RtlMoveMemory(Irp->UserBuffer, DataRange, sizeof(KSDATARANGE));
-            Irp->IoStatus.Information = sizeof(KSDATARANGE);
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-            return STATUS_SUCCESS;
+            Irp->IoStatus.Status = Status;
+            return Status;
         }
 
+        /* the next one starts aligned */
+        Size = min(Remaining, ALIGN_UP_BY((ULONG_PTR)DataRange->FormatSize, 8));
+        Remaining -= Size;
+        DataRange = (KSDATARANGE*)((PUCHAR)DataRange + Size);
     }
 
     Irp->IoStatus.Information = 0;
@@ -819,7 +818,7 @@ KsHandleSizedListQuery(
     }
 
     Item->Count = DataItemsCount;
-    Item->Size = DataItemSize;
+    Item->Size = Size;
 
     if (IoStack->Parameters.DeviceIoControl.OutputBufferLength == sizeof(KSMULTIPLE_ITEM))
     {

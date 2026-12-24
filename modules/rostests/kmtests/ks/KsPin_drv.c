@@ -10,8 +10,8 @@
 #include <ks.h>
 #include "KsTest.h"
 
-#define PDO_NAME L"\\Device\\KmtestKsPdo"
-#define FILTER_NAME PDO_NAME L"\\{5E0C5A3D-1C62-4B0F-9E57-8A3F7D2B6C11}"
+#define PDO_NAME KSTEST_PDO
+#define FILTER_NAME KSTEST_FILTER
 
 typedef NTSTATUS (NTAPI *PFN_IO_CREATE_DRIVER)(PUNICODE_STRING, PDRIVER_INITIALIZE);
 typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
@@ -19,6 +19,7 @@ typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
 KMT_MESSAGE_HANDLER TestPinClose;
 KMT_MESSAGE_HANDLER TestPinRemoval;
 KMT_MESSAGE_HANDLER TestPinCreate;
+KMT_MESSAGE_HANDLER TestFilterDevice;
 KMT_MESSAGE_HANDLER TestPinObjects;
 KMT_MESSAGE_HANDLER TestPropertySize;
 
@@ -613,6 +614,22 @@ TestPropertySize(
         }
     }
     DeleteTestDevice();
+    return STATUS_SUCCESS;
+}
+
+/* For the requests that the program sends itself */
+NTSTATUS
+TestFilterDevice(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG ControlCode,
+    _In_opt_ PVOID Buffer,
+    _In_ SIZE_T InLength,
+    _Inout_ PSIZE_T OutLength)
+{
+    if (Pdo)
+        DeleteTestDevice();
+    else if (!CreateTestDevice(DeviceObject->DriverObject))
+        DeleteTestDevice();
     return STATUS_SUCCESS;
 }
 

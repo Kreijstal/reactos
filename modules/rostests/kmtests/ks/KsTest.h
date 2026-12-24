@@ -15,3 +15,22 @@
 #define IOCTL_TEST_PIN_CREATE 6
 #define IOCTL_TEST_PIN_OBJECTS 7
 #define IOCTL_TEST_PROPERTY_SIZE 8
+#define IOCTL_TEST_REQUEST_DEVICE 9     /* creates the device, or deletes it */
+#define IOCTL_TEST_FILTER_DEVICE 10     /* the same with the AVStream device */
+
+#define KSTEST_REQUEST_DEVICE L"\\Device\\KmtestKsRequest"
+#define KSTEST_PDO L"\\Device\\KmtestKsPdo"
+#define KSTEST_FILTER KSTEST_PDO L"\\{5E0C5A3D-1C62-4B0F-9E57-8A3F7D2B6C11}"
+
+#define STATIC_KSTEST_SET \
+    0x2f0c8a10, 0x5d6b, 0x4c0e, { 0x9a, 0x11, 0x3d, 0x52, 0x60, 0x7e, 0x01, 0x01 }
+#define STATIC_KSTEST_OTHER_SET \
+    0x2f0c8a10, 0x5d6b, 0x4c0e, { 0x9a, 0x11, 0x3d, 0x52, 0x60, 0x7e, 0x01, 0x02 }
+
+#define KSTEST_PROPERTY_VALUE 0
+#define KSTEST_METHOD_READ 0
+#define KSTEST_METHOD_WRITE 1
+#define KSTEST_METHOD_MODIFY 2
+#define KSTEST_METHOD_SOURCE 3
+#define KSTEST_METHOD_SIZE 4            /* reports more bytes than the buffer has */
+#define KSTEST_SAMPLE_SIZE 7            /* the data range that intersects */

@@ -23,6 +23,8 @@ KMT_MESSAGE_HANDLER TestPinRemoval;
 KMT_MESSAGE_HANDLER TestPinCreate;
 KMT_MESSAGE_HANDLER TestPinObjects;
 KMT_MESSAGE_HANDLER TestPropertySize;
+KMT_MESSAGE_HANDLER TestFilterDevice;
+KMT_MESSAGE_HANDLER TestRequestDevice;
 
 static
 VOID
@@ -178,6 +180,8 @@ TestEntry(
     KmtRegisterMessageHandler(IOCTL_TEST_PIN_OBJECTS, NULL, TestPinObjects);
     KmtRegisterMessageHandler(IOCTL_TEST_PROPERTY_SIZE, NULL, TestPropertySize);
     KmtRegisterMessageHandler(IOCTL_TEST_PIN_REMOVAL, NULL, TestPinRemoval);
+    KmtRegisterMessageHandler(IOCTL_TEST_REQUEST_DEVICE, NULL, TestRequestDevice);
+    KmtRegisterMessageHandler(IOCTL_TEST_FILTER_DEVICE, NULL, TestFilterDevice);
 
     return STATUS_SUCCESS;
 }

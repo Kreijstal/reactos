@@ -129,17 +129,70 @@ IKsAllocator_fnRelease(
 {
     PALLOCATOR This = (PALLOCATOR)CONTAINING_RECORD(iface, ALLOCATOR, lpVtbl);
 
-    InterlockedDecrement(&This->ref);
+    LONG Ref = InterlockedDecrement(&This->ref);
 
-    if (This->ref == 0)
-    {
+    if (Ref == 0)
         FreeItem(This);
-        return 0;
-    }
+
     /* Return new reference count */
-    return This->ref;
+    return Ref;
 }
 
+static
+NTSTATUS
+NTAPI
+IKsAllocator_FunctionTableHandler(
+    IN PIRP Irp,
+    IN PKSIDENTIFIER Request,
+    IN OUT PVOID Data)
+{
+    PKSSTREAMALLOCATOR_FUNCTIONTABLE FunctionTable = Data;
+
+    FunctionTable->AllocateFrame = IKsAllocator_Allocate;
+    FunctionTable->FreeFrame = IKsAllocator_FreeFrame;
+
+    Irp->IoStatus.Information = sizeof(KSSTREAMALLOCATOR_FUNCTIONTABLE);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+NTAPI
+IKsAllocator_StatusHandler(
+    IN PIRP Irp,
+    IN PKSIDENTIFIER Request,
+    IN OUT PVOID Data)
+{
+    /* see IKsAllocator_fnDeviceIoControl */
+    PALLOCATOR This = (PALLOCATOR)KSPROPERTY_ITEM_IRP_STORAGE(Irp);
+
+    /* copy allocator status */
+    RtlCopyMemory(Data, &This->Status, sizeof(KSSTREAMALLOCATOR_STATUS));
+
+    Irp->IoStatus.Information = sizeof(KSSTREAMALLOCATOR_STATUS);
+    return STATUS_SUCCESS;
+}
+
+static DEFINE_KSPROPERTY_TABLE(AllocatorPropertyTable)
+{
+    DEFINE_KSPROPERTY_ITEM(KSPROPERTY_STREAMALLOCATOR_FUNCTIONTABLE, IKsAllocator_FunctionTableHandler,
+                           sizeof(KSPROPERTY), sizeof(KSSTREAMALLOCATOR_FUNCTIONTABLE), NULL, NULL, 0, NULL, NULL, 0),
+    DEFINE_KSPROPERTY_ITEM(KSPROPERTY_STREAMALLOCATOR_STATUS, IKsAllocator_StatusHandler,
+                           sizeof(KSPROPERTY), sizeof(KSSTREAMALLOCATOR_STATUS), NULL, NULL, 0, NULL, NULL, 0)
+};
+
+static const KSPROPERTY_SET AllocatorPropertySet[] =
+{
+    {
+        &KSPROPSETID_StreamAllocator,
+        RTL_NUMBER_OF(AllocatorPropertyTable),
+        AllocatorPropertyTable,
+        0,
+        NULL
+    }
+};
+
+/* IKsAllocator_DispatchDeviceIoControl completes the request */
 NTSTATUS
 NTAPI
 IKsAllocator_fnDeviceIoControl(
@@ -148,116 +201,16 @@ IKsAllocator_fnDeviceIoControl(
     IN PIRP Irp)
 {
     PALLOCATOR This = (PALLOCATOR)CONTAINING_RECORD(iface, ALLOCATOR, lpVtbl);
-    PIO_STACK_LOCATION IoStack;
-    PKSSTREAMALLOCATOR_FUNCTIONTABLE FunctionTable;
-    PKSSTREAMALLOCATOR_STATUS State;
-    PKSPROPERTY Property;
 
     /* FIXME locks */
 
-    /* get current irp stack */
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-
-    if (IoStack->Parameters.DeviceIoControl.IoControlCode  != IOCTL_KS_PROPERTY)
-    {
-        /* only KSPROPERTY requests are supported */
-        UNIMPLEMENTED;
-
-        /* complete and forget irps */
-        Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-        CompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_NOT_IMPLEMENTED;
-   }
-
-    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(KSPROPERTY))
-    {
-        /* invalid request */
-        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
-        CompleteRequest(Irp, IO_NO_INCREMENT);
-
+    /* only KSPROPERTY requests are supported */
+    if (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_PROPERTY)
         return STATUS_INVALID_DEVICE_REQUEST;
-    }
 
-    /* check the request */
-    Property = (PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
-
-    if (IsEqualGUIDAligned(&Property->Set, &KSPROPSETID_StreamAllocator))
-    {
-        if (Property->Id == KSPROPERTY_STREAMALLOCATOR_FUNCTIONTABLE)
-        {
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(KSSTREAMALLOCATOR_FUNCTIONTABLE))
-            {
-                /* buffer too small */
-                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
-                Irp->IoStatus.Information = sizeof(KSSTREAMALLOCATOR_FUNCTIONTABLE);
-                /* complete and forget irp */
-                CompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_BUFFER_TOO_SMALL;
-            }
-            if (!(Property->Flags & KSPROPERTY_TYPE_GET))
-            {
-                /* only support retrieving the property */
-                Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
-                /* complete and forget irp */
-                CompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_UNSUCCESSFUL;
-            }
-
-            /* get output buffer */
-            FunctionTable = (PKSSTREAMALLOCATOR_FUNCTIONTABLE)Irp->UserBuffer;
-
-            FunctionTable->AllocateFrame = IKsAllocator_Allocate;
-            FunctionTable->FreeFrame = IKsAllocator_FreeFrame;
-
-            /* save result */
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-            Irp->IoStatus.Information = sizeof(KSSTREAMALLOCATOR_FUNCTIONTABLE);
-            /* complete request */
-            CompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_SUCCESS;
-        }
-        else if (Property->Id == KSPROPERTY_STREAMALLOCATOR_STATUS)
-        {
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(KSPROPERTY_STREAMALLOCATOR_STATUS))
-            {
-                /* buffer too small */
-                Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
-                Irp->IoStatus.Information = sizeof(KSPROPERTY_STREAMALLOCATOR_STATUS);
-                /* complete and forget irp */
-                CompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_BUFFER_TOO_SMALL;
-            }
-            if (!(Property->Flags & KSPROPERTY_TYPE_GET))
-            {
-                /* only support retrieving the property */
-                Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
-                /* complete and forget irp */
-                CompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_UNSUCCESSFUL;
-            }
-
-            /* get output buffer */
-            State = (PKSSTREAMALLOCATOR_STATUS)Irp->UserBuffer;
-
-            /* copy allocator status */
-            RtlMoveMemory(State, &This->Status, sizeof(KSSTREAMALLOCATOR_STATUS));
-
-            /* save result */
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-            Irp->IoStatus.Information = sizeof(KSSTREAMALLOCATOR_STATUS);
-
-            /* complete request */
-            CompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_SUCCESS;
-        }
-    }
-
-    /* unhandled request */
-    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
-    CompleteRequest(Irp, IO_NO_INCREMENT);
-
-    return STATUS_NOT_SUPPORTED;
+    /* for our handlers */
+    KSPROPERTY_ITEM_IRP_STORAGE(Irp) = (const KSPROPERTY_ITEM *)This;
+    return KsPropertyHandler(Irp, RTL_NUMBER_OF(AllocatorPropertySet), AllocatorPropertySet);
 }
 
 NTSTATUS
@@ -284,7 +237,7 @@ IKsAllocator_fnClose(
     }
 
     /* free object header */
-    KsFreeObjectHeader(&This->Header);
+    KsFreeObjectHeader(This->Header);
 
     return STATUS_SUCCESS;
 }
@@ -591,8 +544,9 @@ KsCreateDefaultAllocatorEx(
     if (!NT_SUCCESS(Status))
         return STATUS_INVALID_PARAMETER;
 
-    /* check the valid file alignment */
-    if (AllocatorFraming->FileAlignment > (PAGE_SIZE-1))
+    /* check the valid file alignment, and the pool when it is ours to allocate */
+    if (AllocatorFraming->FileAlignment > (PAGE_SIZE-1) ||
+        (!DefaultAllocate && AllocatorFraming->PoolType != NonPagedPool && AllocatorFraming->PoolType != PagedPool))
     {
         FreeItem(AllocatorFraming);
         return STATUS_INVALID_PARAMETER;
@@ -632,9 +586,10 @@ KsCreateDefaultAllocatorEx(
         /* check for success */
         if (!Ctx)
         {
+            /* this releases the allocator as well */
             KsFreeObjectHeader(Allocator->Header);
-            FreeItem(Allocator);
-            return Status;
+            FreeItem(AllocatorFraming);
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
     }
     else if (AllocatorFraming->PoolType == NonPagedPool)

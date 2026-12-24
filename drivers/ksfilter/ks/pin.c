@@ -471,6 +471,13 @@ IKsPin_PinDataFormatPropertyHandler(
             /* format cannot be changed */
             Status = STATUS_INVALID_DEVICE_REQUEST;
         }
+        else if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(KSDATAFORMAT) ||
+                 ((PKSDATAFORMAT)Data)->FormatSize < sizeof(KSDATAFORMAT) ||
+                 ((PKSDATAFORMAT)Data)->FormatSize > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
+        {
+            /* we rely on the size later */
+            Status = STATUS_INVALID_BUFFER_SIZE;
+        }
         else
         {
             /* FIXME check if the format is supported */
@@ -2094,8 +2101,6 @@ IKsPin_DispatchDeviceIoControl(
     PKSIOBJECT_HEADER ObjectHeader;
     IKsPinImpl * This;
     NTSTATUS Status;
-    UNICODE_STRING GuidString;
-    PKSPROPERTY Property;
     ULONG SetCount = 0;
 
     /* get current irp stack */
@@ -2121,17 +2126,8 @@ IKsPin_DispatchDeviceIoControl(
         return IKsPin_DispatchKsStream(DeviceObject, Irp, This);
     }
 
-    /* get property from input buffer */
-    Property = (PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
-
     /* sanity check */
-    ASSERT(IoStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(KSIDENTIFIER));
     ASSERT(This->Pin.Descriptor->AutomationTable);
-
-    RtlStringFromGUID(&Property->Set, &GuidString);
-    DPRINT("IKsPin_DispatchDeviceIoControl property Set |%S| Id %u Flags %x\n", GuidString.Buffer, Property->Id, Property->Flags);
-    RtlFreeUnicodeString(&GuidString);
-
 
     if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_METHOD)
     {
@@ -2168,34 +2164,29 @@ IKsPin_DispatchDeviceIoControl(
         /* call property handler */
         Status = KspPropertyHandler(Irp, SetCount, PropertySet, NULL, PropertyItemSize);
     }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT)
+    {
+        /* call enable event handlers */
+        Status = KspEnableEvent(Irp,
+                                This->Pin.Descriptor->AutomationTable->EventSetsCount,
+                                (PKSEVENT_SET)This->Pin.Descriptor->AutomationTable->EventSets,
+                                &This->BasicHeader.EventList,
+                                KSEVENTS_SPINLOCK,
+                                (PVOID)&This->BasicHeader.EventListLock,
+                                NULL,
+                                This->Pin.Descriptor->AutomationTable->EventItemSize);
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_DISABLE_EVENT)
+    {
+        /* disable event handler */
+        Status = KsDisableEvent(Irp, &This->BasicHeader.EventList, KSEVENTS_SPINLOCK, &This->BasicHeader.EventListLock);
+    }
     else
     {
-        /* sanity check */
-        ASSERT(IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT ||
-               IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_DISABLE_EVENT);
-
-        if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT)
-        {
-            /* call enable event handlers */
-            Status = KspEnableEvent(Irp,
-                                    This->Pin.Descriptor->AutomationTable->EventSetsCount,
-                                    (PKSEVENT_SET)This->Pin.Descriptor->AutomationTable->EventSets,
-                                    &This->BasicHeader.EventList,
-                                    KSEVENTS_SPINLOCK,
-                                    (PVOID)&This->BasicHeader.EventListLock,
-                                    NULL,
-                                    This->Pin.Descriptor->AutomationTable->EventItemSize);
-        }
-        else
-        {
-            /* disable event handler */
-            Status = KsDisableEvent(Irp, &This->BasicHeader.EventList, KSEVENTS_SPINLOCK, &This->BasicHeader.EventListLock);
-        }
+        Status = STATUS_INVALID_DEVICE_REQUEST;
     }
 
-    RtlStringFromGUID(&Property->Set, &GuidString);
-    DPRINT("IKsPin_DispatchDeviceIoControl property Set |%S| Id %u Flags %x Status %lx ResultLength %lu\n", GuidString.Buffer, Property->Id, Property->Flags, Status, Irp->IoStatus.Information);
-    RtlFreeUnicodeString(&GuidString);
+    DPRINT("IKsPin_DispatchDeviceIoControl Status %lx ResultLength %lu\n", Status, Irp->IoStatus.Information);
 
     if (Status != STATUS_PENDING)
     {

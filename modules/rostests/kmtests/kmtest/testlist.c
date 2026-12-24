@@ -29,12 +29,19 @@ KMT_TESTFUNC Test_FltMgrReg;
 KMT_TESTFUNC Test_HidPDescription;
 KMT_TESTFUNC Test_KsCancelableQueue;
 KMT_TESTFUNC Test_KsDeviceHeader;
+KMT_TESTFUNC Test_KsEventRequest;
+KMT_TESTFUNC Test_KsFilterRequest;
+KMT_TESTFUNC Test_KsMethodRequest;
+KMT_TESTFUNC Test_KsObjectRequest;
 KMT_TESTFUNC Test_KsPinClose;
 KMT_TESTFUNC Test_KsPinCreate;
 KMT_TESTFUNC Test_KsPinNoDispatch;
 KMT_TESTFUNC Test_KsPinObjects;
 KMT_TESTFUNC Test_KsPinRemoval;
+KMT_TESTFUNC Test_KsPinRequest;
+KMT_TESTFUNC Test_KsPropertyRequest;
 KMT_TESTFUNC Test_KsPropertySize;
+KMT_TESTFUNC Test_KsStreamRequest;
 KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoDeviceFailedAdd;
 KMT_TESTFUNC Test_IoDeviceObject;
@@ -131,12 +138,19 @@ const KMT_TEST TestList[] =
     { "HidPDescription",              Test_HidPDescription },
     { "KsCancelableQueue",            Test_KsCancelableQueue },
     { "KsDeviceHeader",               Test_KsDeviceHeader },
+    { "KsEventRequest",               Test_KsEventRequest },
+    { "KsFilterRequest",              Test_KsFilterRequest },
+    { "KsMethodRequest",              Test_KsMethodRequest },
+    { "KsObjectRequest",              Test_KsObjectRequest },
     { "KsPinClose",                   Test_KsPinClose },
     { "KsPinCreate",                  Test_KsPinCreate },
     { "KsPinNoDispatch",              Test_KsPinNoDispatch },
     { "KsPinObjects",                 Test_KsPinObjects },
     { "KsPinRemoval",                 Test_KsPinRemoval },
+    { "KsPinRequest",                 Test_KsPinRequest },
+    { "KsPropertyRequest",            Test_KsPropertyRequest },
     { "KsPropertySize",               Test_KsPropertySize },
+    { "KsStreamRequest",              Test_KsStreamRequest },
     { "IoCreateFile",                 Test_IoCreateFile },
     { "IoDeviceFailedAdd",            Test_IoDeviceFailedAdd },
     { "IoDeviceObject",               Test_IoDeviceObject },
