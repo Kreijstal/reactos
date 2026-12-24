@@ -21,6 +21,7 @@
 #include <ndk/rtlfuncs.h>
 #include <undocuser.h>
 #include <ntuser.h>
+#include <dde.h>
 #include <callback.h>
 
 /* The top page of the address space is never mapped, on 32 and 64 bit */
@@ -916,6 +917,69 @@ static void Test_CallbackResult(void)
     UnregisterClassW(wc.lpszClassName, wc.hInstance);
 }
 
+static LRESULT CALLBACK DdeWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (uMsg == WM_DDE_DATA)
+    {
+        UINT_PTR uLo = 1, uHi = 1;
+
+        UnpackDDElParam(uMsg, lParam, &uLo, &uHi);
+        PostQuitMessage(uLo == 0 && uHi == 0 ? 123 : 124);
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+/* A process that receives one DDE message and exits with 123 */
+static void DdeProcess(void)
+{
+    WNDCLASSW wc = { 0, DdeWindowProc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbeDde" };
+    MSG msg;
+
+    RegisterClassW(&wc);
+    CreateWindowW(wc.lpszClassName, L"Dde", WS_POPUP, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    SetTimer(NULL, 0, 20000, NULL);
+    while (GetMessageW(&msg, NULL, 0, 0))
+    {
+        if (msg.message == WM_TIMER && !msg.hwnd)
+            ExitProcess(1);
+        DispatchMessageW(&msg);
+    }
+    ExitProcess((UINT)msg.wParam);
+}
+
+/* A server that has no data answers WM_DDE_DATA without a memory block */
+static void Test_DdeDataWithoutBlock(void)
+{
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    HWND hwnd, hwndDde = NULL;
+    char **argv, CommandLine[MAX_PATH + 32];
+    DWORD dwExit = 0;
+    UINT i;
+
+    winetest_get_mainargs(&argv);
+    sprintf(CommandLine, "\"%s\" NtUserProbe dde", argv[0]);
+    if (!CreateProcessA(NULL, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    {
+        ok(FALSE, "No process, error %lu\n", GetLastError());
+        return;
+    }
+    for (i = 0; i < 100 && !hwndDde; ++i)
+    {
+        Sleep(100);
+        hwndDde = FindWindowW(L"NtUserProbeDde", NULL);
+    }
+    ok(hwndDde != NULL, "No window\n");
+    hwnd = CreateTestWindow(WS_POPUP);
+    ok_int(PostMessageW(hwndDde, WM_DDE_DATA, (WPARAM)hwnd, PackDDElParam(WM_DDE_DATA, 0, 0)), TRUE);
+    ok_long(WaitForSingleObject(pi.hProcess, 30000), WAIT_OBJECT_0);
+    GetExitCodeProcess(pi.hProcess, &dwExit);
+    ok_long(dwExit, 123);
+    DestroyWindow(hwnd);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -966,13 +1030,18 @@ START_TEST(NtUserProbe)
         Test_FindExistingCursorIcon,
         Test_SecuredTeb,
         Test_CallbackResult,
+        Test_DdeDataWithoutBlock,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
     UINT i, Only = 0;
 
     if (winetest_get_mainargs(&argv) >= 3)
+    {
+        if (!strcmp(argv[2], "dde"))
+            DdeProcess();
         Only = atoi(argv[2]);
+    }
 
     s_pReserved = VirtualAlloc(NULL, 65536, MEM_RESERVE, PAGE_NOACCESS);
     RegisterClassW(&wc);

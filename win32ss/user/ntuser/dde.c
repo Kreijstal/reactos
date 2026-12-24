@@ -184,6 +184,7 @@ IntDdePostMessageHook(
    HGDIOBJ Object = NULL;
    PVOID userBuf = NULL;
    PVOID Buffer = NULL;
+   HWND hWnd = UserHMGetHandle(pWnd);
    LPARAM lp = *lParam;
 
    if (pWnd->head.pti->ppi != gptiCurrent->ppi)
@@ -236,6 +237,13 @@ IntDdePostMessageHook(
          return FALSE;
       }
 
+      // The window can be gone after the callback.
+      if (UserGetWindowObject(hWnd) != pWnd)
+      {
+         TRACE("The DDE window was destroyed\n");
+         return FALSE;
+      }
+
       // No error HACK.
       if (size == -1)
       {
@@ -250,8 +258,13 @@ IntDdePostMessageHook(
              ERR("Failed to allocate %i bytes.\n", size);
              return FALSE;
          }
-         // No SEH? Yes, the user memory is freed after the Acknowledgment or at Termination.
-         RtlCopyMemory(Buffer, userBuf, size);
+         // The program chooses the address and the size.
+         if (!NT_SUCCESS(MmCopyFromCaller(Buffer, userBuf, size)))
+         {
+             ERR("Bad DDE data %p of %i bytes\n", userBuf, size);
+             ExFreePoolWithTag(Buffer, USERTAG_DDE);
+             return FALSE;
+         }
       }
 
       TRACE("DDE Post size %d 0x%x\n",size, Msg);
@@ -261,7 +274,8 @@ IntDdePostMessageHook(
           case WM_DDE_POKE:
           {
               DDEPOKE *pddePoke = Buffer;
-              NT_ASSERT(pddePoke != NULL);
+              if (size < FIELD_OFFSET(DDEPOKE, Value) + sizeof(HGDIOBJ))
+                 break;
               switch(pddePoke->cfFormat)
               {
                  case CF_BITMAP:
@@ -277,7 +291,8 @@ IntDdePostMessageHook(
           case WM_DDE_DATA:
           {
               DDEDATA *pddeData2 = Buffer;
-              NT_ASSERT(pddeData2 != NULL);
+              if (size < FIELD_OFFSET(DDEDATA, Value) + sizeof(HGDIOBJ))
+                 break;
               switch(pddeData2->cfFormat)
               {
                  case CF_BITMAP:
@@ -304,7 +319,7 @@ IntDdePostMessageHook(
       if (pddeData == NULL)
       {
          ERR("Failed to allocate DDE_DATA\n");
-         ExFreePoolWithTag(Buffer, USERTAG_DDE);
+         if (Buffer) ExFreePoolWithTag(Buffer, USERTAG_DDE);
          return FALSE;
       }
 
