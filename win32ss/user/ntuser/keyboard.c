@@ -1128,6 +1128,26 @@ IntHandleAltNumpad(
     return FALSE; /* More key processing has to be done */
 }
 
+/* Sends WM_INPUT for a key. A key that comes from a program has no device. */
+static VOID
+UserPostRawKeyboardInput(
+    _In_opt_ PINPUT_DEVICE_INFO pDeviceInfo,
+    _In_ WORD wScanCode,
+    _In_ WORD wVk,
+    _In_ USHORT Flags,
+    _In_ ULONG ExtraInformation)
+{
+    RAWKEYBOARD kb = {0};
+
+    kb.MakeCode = wScanCode;
+    kb.Flags = Flags;
+    kb.VKey = IntSimplifyVk(wVk & 0xFF);
+    kb.Message = (Flags & RI_KEY_BREAK) ? WM_KEYUP : WM_KEYDOWN;
+    kb.ExtraInformation = ExtraInformation;
+
+    UserPostRawInput(RIM_TYPEKEYBOARD, pDeviceInfo, &kb, sizeof(kb));
+}
+
 /*
  * UserSendKeyboardInput
  *
@@ -1424,6 +1444,17 @@ UserSendKeyboardInput(KEYBDINPUT *pKbdInput, BOOL bInjected)
         dwTime = EngGetTickCount32();
     }
 
+    /* There is no raw input for a character */
+    if (bInjected && RawInputEnabled && !(pKbdInput->dwFlags & KEYEVENTF_UNICODE))
+    {
+        USHORT RawFlags = (pKbdInput->dwFlags & KEYEVENTF_KEYUP) ? RI_KEY_BREAK : RI_KEY_MAKE;
+
+        if (bExt)
+            RawFlags |= RI_KEY_E0;
+
+        UserPostRawKeyboardInput(NULL, wScanCode, wVk, RawFlags, (ULONG)pKbdInput->dwExtraInfo);
+    }
+
     if (wVk == VK_RMENU && (pKbdTbl->fLocaleFlags & KLLF_ALTGR))
     {
         /* For AltGr keyboards RALT generates CTRL events */
@@ -1432,66 +1463,6 @@ UserSendKeyboardInput(KEYBDINPUT *pKbdInput, BOOL bInjected)
 
     /* Finally process this key */
     return ProcessKeyEvent(wVk, wScanCode, pKbdInput->dwFlags, bInjected, dwTime, pKbdInput->dwExtraInfo);
-}
-
-VOID
-WINAPI
-UserRawInputProcessKeyboardInput(
-    PINPUT_DEVICE_INFO pDeviceInfo,
-    PKEYBOARD_INPUT_DATA pKbdInputData,
-    WORD wScanCode, WORD wVk)
-{
-    PTHREADINFO pti;
-    HWND hwndTarget;
-    WPARAM wParam;
-    HRAWINPUT hRawInput;
-    RAWKEYBOARD kb = {0};
-    MSG Msg = {0};
-    BOOL bIsDown = (pKbdInputData->Flags & KEY_BREAK) ? FALSE : TRUE;
-
-    if (!UserGetRawInputTarget(RIM_TYPEKEYBOARD, &pti, &hwndTarget, &wParam))
-        return;
-
-    kb.MakeCode = wScanCode & 0x7F;
-
-    if (bIsDown)
-        kb.Flags = RI_KEY_MAKE;
-    else
-        kb.Flags = RI_KEY_BREAK;
-    kb.VKey = wVk & 0xFF; // Note: wVk is simplified by msg queue
-
-    if (bIsDown)
-        kb.Message = WM_KEYDOWN;
-    else
-        kb.Message = WM_KEYUP;
-    if (pKbdInputData->Flags & KEY_E1)
-    {
-        kb.Flags |= RI_KEY_E1;
-    }
-    if (pKbdInputData->Flags & KEY_E0)
-    {
-        kb.Flags |= RI_KEY_E0;
-    }
-
-    kb.ExtraInformation = pKbdInputData->ExtraInformation;
-    hRawInput = UserCreateRawInput(pti,
-                                   RIM_TYPEKEYBOARD,
-                                   (HANDLE)pDeviceInfo,
-                                   wParam,
-                                   &kb,
-                                   sizeof(kb));
-    if (!hRawInput)
-        return;
-
-    Msg.hwnd = hwndTarget;
-    Msg.message = WM_INPUT;
-    Msg.wParam = wParam;
-    Msg.lParam = (LPARAM)hRawInput;
-    Msg.time = EngGetTickCount32();
-    Msg.pt = gpsi->ptCursor;
-
-    if (!MsqPostMessage(pti, &Msg, TRUE, QS_RAWINPUT, 0, 0))
-        UserFreeRawInput(pti->MessageQueue, hRawInput);
 }
 
 /*
@@ -1538,8 +1509,17 @@ UserProcessKeyboardInput(
     TRACE("UserProcessKeyboardInput: %x (break: %u) -> %x\n",
           wScanCode, (pKbdInputData->Flags & KEY_BREAK) ? 1u : 0, wVk);
 
-    if (RawInputEnabled == TRUE)
-        UserRawInputProcessKeyboardInput(pDeviceInfo, pKbdInputData, wScanCode, wVk);
+    if (RawInputEnabled)
+    {
+        USHORT RawFlags = (pKbdInputData->Flags & KEY_BREAK) ? RI_KEY_BREAK : RI_KEY_MAKE;
+
+        if (pKbdInputData->Flags & KEY_E0)
+            RawFlags |= RI_KEY_E0;
+        if (pKbdInputData->Flags & KEY_E1)
+            RawFlags |= RI_KEY_E1;
+
+        UserPostRawKeyboardInput(pDeviceInfo, wScanCode & 0x7F, wVk, RawFlags, pKbdInputData->ExtraInformation);
+    }
 
     if (wVk)
     {

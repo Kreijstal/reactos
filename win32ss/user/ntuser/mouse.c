@@ -31,68 +31,75 @@ UserGetMouseButtonsState(VOID)
     return wRet;
 }
 
-VOID NTAPI
+/* Sends WM_INPUT for the input of a mouse */
+static VOID
 UserRawInputMouseProcess(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA mid)
 {
-    PTHREADINFO pti;
-    HWND hwndTarget;
-    WPARAM wParam;
-    HRAWINPUT hRawInput;
     RAWMOUSE rm = {0};
-    MSG Msg = {0};
 
-    if (!UserGetRawInputTarget(RIM_TYPEMOUSE, &pti, &hwndTarget, &wParam))
-        return;
+    /* The flags of the driver are also those of the raw input */
+    rm.usFlags = mid->Flags;
+    rm.usButtonFlags = mid->ButtonFlags;
+    rm.usButtonData = mid->ButtonData;
+    rm.ulRawButtons = mid->RawButtons;
+    rm.lLastX = mid->LastX;
+    rm.lLastY = mid->LastY;
+    rm.ulExtraInformation = mid->ExtraInformation;
 
-    if (mid->LastX != 0 || mid->LastY != 0)
+    UserPostRawInput(RIM_TYPEMOUSE, pDeviceInfo, &rm, sizeof(rm));
+}
+
+/* Sends WM_INPUT for the mouse input of a program, which has no device */
+static VOID
+UserRawInputInjectedMouse(const MOUSEINPUT *pmi)
+{
+    RAWMOUSE rm = {0};
+
+    if (pmi->dwFlags & MOUSEEVENTF_MOVE)
     {
-        rm.usFlags |= MOUSE_MOVE_RELATIVE;
+        rm.lLastX = pmi->dx;
+        rm.lLastY = pmi->dy;
+        if (pmi->dwFlags & MOUSEEVENTF_ABSOLUTE)
+            rm.usFlags |= MOUSE_MOVE_ABSOLUTE;
+        if (pmi->dwFlags & MOUSEEVENTF_VIRTUALDESK)
+            rm.usFlags |= MOUSE_VIRTUAL_DESKTOP;
     }
 
-    /* Flags for absolute move */
-    if (mid->Flags & MOUSE_MOVE_ABSOLUTE)
-        rm.usFlags |= MOUSE_MOVE_ABSOLUTE;
-    if (mid->Flags & MOUSE_VIRTUAL_DESKTOP)
-        rm.usFlags |= MOUSE_VIRTUAL_DESKTOP;
-
-    /* Left button */
-    if (mid->ButtonFlags & MOUSE_LEFT_BUTTON_DOWN)
+    if (pmi->dwFlags & MOUSEEVENTF_LEFTDOWN)
         rm.usButtonFlags |= RI_MOUSE_LEFT_BUTTON_DOWN;
-    if (mid->ButtonFlags & MOUSE_LEFT_BUTTON_UP)
+    if (pmi->dwFlags & MOUSEEVENTF_LEFTUP)
         rm.usButtonFlags |= RI_MOUSE_LEFT_BUTTON_UP;
-
-    /* Middle button */
-    if (mid->ButtonFlags & MOUSE_MIDDLE_BUTTON_DOWN)
+    if (pmi->dwFlags & MOUSEEVENTF_RIGHTDOWN)
+        rm.usButtonFlags |= RI_MOUSE_RIGHT_BUTTON_DOWN;
+    if (pmi->dwFlags & MOUSEEVENTF_RIGHTUP)
+        rm.usButtonFlags |= RI_MOUSE_RIGHT_BUTTON_UP;
+    if (pmi->dwFlags & MOUSEEVENTF_MIDDLEDOWN)
         rm.usButtonFlags |= RI_MOUSE_MIDDLE_BUTTON_DOWN;
-    if (mid->ButtonFlags & MOUSE_MIDDLE_BUTTON_UP)
+    if (pmi->dwFlags & MOUSEEVENTF_MIDDLEUP)
         rm.usButtonFlags |= RI_MOUSE_MIDDLE_BUTTON_UP;
 
-    /* Right button */
-    if (mid->ButtonFlags & MOUSE_RIGHT_BUTTON_DOWN)
-        rm.usButtonFlags |= RI_MOUSE_RIGHT_BUTTON_DOWN;
-    if (mid->ButtonFlags & MOUSE_RIGHT_BUTTON_UP)
-        rm.usButtonFlags |= RI_MOUSE_RIGHT_BUTTON_UP;
-    rm.lLastX   = mid->LastX;
-    rm.lLastY   = mid->LastY;
+    if (pmi->dwFlags & MOUSEEVENTF_XDOWN)
+    {
+        if (pmi->mouseData & XBUTTON1)
+            rm.usButtonFlags |= RI_MOUSE_BUTTON_4_DOWN;
+        if (pmi->mouseData & XBUTTON2)
+            rm.usButtonFlags |= RI_MOUSE_BUTTON_5_DOWN;
+    }
+    if (pmi->dwFlags & MOUSEEVENTF_XUP)
+    {
+        if (pmi->mouseData & XBUTTON1)
+            rm.usButtonFlags |= RI_MOUSE_BUTTON_4_UP;
+        if (pmi->mouseData & XBUTTON2)
+            rm.usButtonFlags |= RI_MOUSE_BUTTON_5_UP;
+    }
+    if (pmi->dwFlags & MOUSEEVENTF_WHEEL)
+    {
+        rm.usButtonFlags |= RI_MOUSE_WHEEL;
+        rm.usButtonData = (USHORT)pmi->mouseData;
+    }
+    rm.ulExtraInformation = (ULONG)pmi->dwExtraInfo;
 
-    hRawInput = UserCreateRawInput(pti,
-                                   RIM_TYPEMOUSE,
-                                   (HANDLE)pDeviceInfo,
-                                   wParam,
-                                   &rm,
-                                   sizeof(rm));
-    if (!hRawInput)
-        return;
-
-    Msg.hwnd = hwndTarget;
-    Msg.message = WM_INPUT;
-    Msg.wParam = wParam;
-    Msg.lParam = (LPARAM)hRawInput;
-    Msg.time = EngGetTickCount32();
-    Msg.pt = gpsi->ptCursor;
-
-    if (!MsqPostMessage(pti, &Msg, TRUE, QS_RAWINPUT, 0, 0))
-        UserFreeRawInput(pti->MessageQueue, hRawInput);
+    UserPostRawInput(RIM_TYPEMOUSE, NULL, &rm, sizeof(rm));
 }
 
 /*
@@ -246,6 +253,9 @@ UserSendMouseInput(MOUSEINPUT *pmi, BOOL bInjected)
     dwFlags = IntFixMouseInputButtons(pmi->dwFlags);
 
     gppiInputProvider = ((PTHREADINFO)PsGetCurrentThreadWin32Thread())->ppi;
+
+    if (bInjected && RawInputEnabled)
+        UserRawInputInjectedMouse(pmi);
 
     if (pmi->dwFlags & MOUSEEVENTF_MOVE)
     {

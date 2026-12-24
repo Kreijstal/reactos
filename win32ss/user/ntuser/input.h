@@ -112,16 +112,7 @@ BOOL NTAPI UserSendMouseInput(MOUSEINPUT *pMouseInput, BOOL bInjected);
 
 /* Raw input */
 extern BOOLEAN RawInputEnabled;
-HRAWINPUT FASTCALL UserCreateRawInput(PTHREADINFO pti,
-                                      DWORD dwType,
-                                      HANDLE hDevice,
-                                      WPARAM wParam,
-                                      CONST VOID *pData,
-                                      UINT cbData);
-BOOL FASTCALL UserGetRawInputTarget(DWORD dwType,
-                                    PTHREADINFO *ppti,
-                                    HWND *phwndTarget,
-                                    WPARAM *pwParam);
+VOID FASTCALL UserPostRawInput(DWORD dwType, HANDLE hDevice, CONST VOID *pData, UINT cbData);
 BOOL FASTCALL UserFreeRawInput(PUSER_MESSAGE_QUEUE MessageQueue, HRAWINPUT hRawInput);
 VOID FASTCALL UserUpdatePrevRawInput(PTHREADINFO pti, CONST MSG *pMsg);
 VOID FASTCALL UserCleanupRawInput(PUSER_MESSAGE_QUEUE MessageQueue);
