@@ -68,12 +68,26 @@ static void Test_SetClassLong_WndExtra(void)
     UnregisterClassW(L"NtUserProbeExtra", wc.hInstance);
 }
 
+static void Test_GetClassName(void)
+{
+    HWND hwnd = CreateTestWindow(WS_POPUP);
+    UNICODE_STRING us;
+
+    /* The length on input does not matter */
+    us.Length = 0;
+    us.MaximumLength = 64;
+    us.Buffer = KERNEL_ADDRESS;
+    ok_int(NtUserGetClassName(hwnd, FALSE, &us), 0);
+    DestroyWindow(hwnd);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
     {
         Test_SetWindowWord,
         Test_SetClassLong_WndExtra,
+        Test_GetClassName,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
