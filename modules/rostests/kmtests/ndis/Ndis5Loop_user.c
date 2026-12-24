@@ -390,12 +390,16 @@ START_TEST(Ndis5Loop)
 
         for (Mode = 0; Mode < NDIS5LOOP_HELD_MODES; Mode++)
         {
+            /* It keeps a processor busy during the close */
+            if (Mode == NDIS5LOOP_HELD_REFUSE && SystemInfo.dwNumberOfProcessors < 2)
+                continue;
+
             trace("Close with sends outstanding, mode %lu\n", Mode);
             if (RunTest(Device, IOCTL_NDIS5LOOP_CLOSE_SENDING, Mode, &Results))
             {
                 ok_eq_hex(Results.CloseStatus, STATUS_PENDING);
                 /* NDIS completes those that it did not give to the miniport */
-                ok_eq_long(Results.SendsAtClose, 1L);
+                ok_eq_long(Results.SendsAtClose, 1L + (Mode == NDIS5LOOP_HELD_REFUSE));
                 ok_eq_long(Results.ClosingSends, NDIS5LOOP_SENDS - 1L);
                 ok_eq_long(Results.EarlyClose, 0L);
                 ok_eq_long(Results.CloseCompletes, 1L);

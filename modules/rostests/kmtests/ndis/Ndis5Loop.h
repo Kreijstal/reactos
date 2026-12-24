@@ -45,7 +45,9 @@
 #define NDIS5LOOP_HELD_COMPLETE         0
 /* It hangs until it is reset */
 #define NDIS5LOOP_HELD_HANG             1
-#define NDIS5LOOP_HELD_MODES            2
+/* It completes it, and refuses the next packet only after the close */
+#define NDIS5LOOP_HELD_REFUSE           2
+#define NDIS5LOOP_HELD_MODES            3
 
 /* NdisMIndicateReceivePacket: the protocol may keep the packet */
 #define NDIS5LOOP_INDICATE_PACKET       0

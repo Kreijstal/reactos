@@ -364,13 +364,20 @@ ProAbortQueuedSends(
     PADAPTER_BINDING Binding)
 /*
  * FUNCTION: Completes the packets of a closed binding that NDIS has not
- *           given to the miniport
+ *           given to the miniport. A packet that the worker has just now is
+ *           completed when it would go back to the queue.
  */
 {
     PNDIS_PACKET Packet;
 
     while ((Packet = MiniDequeueSendOfBinding(Adapter, Binding)) != NULL)
-        MiniSendComplete(Adapter, Packet, NDIS_STATUS_CLOSING);
+    {
+        /* The worker would give the miniport the next one */
+        MiniEndSend(Adapter, Packet, NDIS_STATUS_CLOSING, FALSE);
+    }
+
+    /* Those of other bindings may wait still */
+    MiniKickWorker(Adapter);
 }
 
 static
@@ -392,10 +399,6 @@ ProCloseDpc(
     PADAPTER_BINDING Binding = DeferredContext;
     PLOGICAL_ADAPTER Adapter = Binding->Adapter;
     LONG PendingSends;
-
-    /* A packet that the worker had when the binding was closed may have
-     * come back to the queue */
-    ProAbortQueuedSends(Adapter, Binding);
 
     KeAcquireSpinLockAtDpcLevel(&Adapter->NdisMiniportBlock.Lock);
     PendingSends = Binding->PendingSends;
