@@ -524,11 +524,15 @@ NtGdiSelectClipPath(
     }
 
     pNewPath = PATH_FlattenPath(pPath);
+    if (pNewPath)
+    {
+        HPATH hNewPath = pNewPath->BaseObject.hHmgr;
 
-    success = PATH_PathToRegion(pNewPath, pdcattr->jFillMode, RgnPath);
+        success = PATH_PathToRegion(pNewPath, pdcattr->jFillMode, RgnPath);
 
-    PATH_UnlockPath(pNewPath);
-    PATH_Delete(pNewPath->BaseObject.hHmgr);
+        PATH_UnlockPath(pNewPath);
+        PATH_Delete(hNewPath);
+    }
 
     if (success) success = IntGdiExtSelectClipRgn(pdc, RgnPath, Mode) != ERROR;
 

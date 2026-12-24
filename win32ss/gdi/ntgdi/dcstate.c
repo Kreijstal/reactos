@@ -305,7 +305,15 @@ NtGdiSaveDC(
     /* Copy path */
     if (pdc->dclevel.hPath)
     {
-       PATH_SavePath( pdcSave, pdc );
+       if (!PATH_SavePath( pdcSave, pdc ))
+       {
+          DPRINT("Could not save the path\n");
+          DC_UnlockDc(pdcSave);
+          GreSetObjectOwner(hdcSave, GDI_OBJ_HMGR_POWNED);
+          GreDeleteObject(hdcSave);
+          DC_UnlockDc(pdc);
+          return 0;
+       }
     }
     pdcSave->dclevel.flPath = pdc->dclevel.flPath | DCPATH_SAVESTATE;
 

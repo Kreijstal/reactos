@@ -38,6 +38,7 @@ list(APPEND SOURCE
     GdiConvertRegion.c
     GdiDeleteLocalDC.c
     GdiGetCharDimensions.c
+    GdiHandleLimit.c
     GdiGetLocalBrush.c
     GdiHandleChurn.c
     GdiGetLocalDC.c
