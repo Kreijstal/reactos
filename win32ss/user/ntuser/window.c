@@ -3932,6 +3932,8 @@ co_IntSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULO
             Style.styleNew = NewValue;
 
             co_IntSendMessage(hWnd, WM_STYLECHANGING, GWL_EXSTYLE, (LPARAM) &Style);
+            if (UserGetWindowObject(hWnd) != Window)
+               return 0; /* It was destroyed */
 
             /*
              * Remove extended window style bit WS_EX_TOPMOST for shell windows.
@@ -3964,7 +3966,11 @@ co_IntSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULO
             Style.styleNew = NewValue;
 
             if (!bAlter)
+            {
                 co_IntSendMessage(hWnd, WM_STYLECHANGING, GWL_STYLE, (LPARAM) &Style);
+                if (UserGetWindowObject(hWnd) != Window)
+                    return 0; /* It was destroyed */
+            }
 
             /* WS_CLIPSIBLINGS can't be reset on top-level windows */
             if (UserIsDesktopWindow(Window->spwndParent)) Style.styleNew |= WS_CLIPSIBLINGS;

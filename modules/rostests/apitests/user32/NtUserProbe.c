@@ -1044,6 +1044,29 @@ static void Test_DdeDataWithoutBlock(void)
     CloseHandle(pi.hProcess);
 }
 
+static LRESULT CALLBACK StyleWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (uMsg == WM_STYLECHANGING)
+        DestroyWindow(hwnd);
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+static void Test_DestroyInStyleChanging(void)
+{
+    static const INT s_Index[] = { GWL_EXSTYLE, GWL_STYLE };
+    HWND hwnd;
+    UINT i;
+
+    for (i = 0; i < _countof(s_Index); ++i)
+    {
+        hwnd = CreateTestWindow(WS_POPUP);
+        ok(hwnd != NULL, "No window\n");
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)StyleWindowProc);
+        ok_long(SetWindowLongW(hwnd, s_Index[i], WS_POPUP), 0);
+        ok_int(IsWindow(hwnd), FALSE);
+    }
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -1097,6 +1120,7 @@ START_TEST(NtUserProbe)
         Test_DestroySubMenu,
         Test_CallbackResult,
         Test_DdeDataWithoutBlock,
+        Test_DestroyInStyleChanging, /* 50 */
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
