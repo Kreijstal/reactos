@@ -55,8 +55,15 @@ PATH_CreatePath(int count)
     pPath->numEntriesAllocated = count;
 
     pPath->pPoints = (POINT *)ExAllocatePoolWithTag(PagedPool, count * sizeof(POINT), TAG_PATH);
-    RtlZeroMemory( pPath->pPoints, count * sizeof(POINT));
     pPath->pFlags  =  (BYTE *)ExAllocatePoolWithTag(PagedPool, count * sizeof(BYTE),  TAG_PATH);
+    if (!pPath->pPoints || !pPath->pFlags)
+    {
+        PATH_DestroyGdiPath(pPath);
+        GDIOBJ_vDeleteObject(&pPath->BaseObject);
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    RtlZeroMemory( pPath->pPoints, count * sizeof(POINT));
     RtlZeroMemory( pPath->pFlags, count * sizeof(BYTE));
 
     /* Initialize variables for new path */
@@ -186,6 +193,7 @@ PATH_AssignGdiPath(
 
 BOOL PATH_SavePath( DC *dst, DC *src )
 {
+    BOOL ret = TRUE;
     PPATH pdstPath, psrcPath = PATH_LockPath(src->dclevel.hPath);
     TRACE("PATH_SavePath\n");
     if (psrcPath)
@@ -193,48 +201,74 @@ BOOL PATH_SavePath( DC *dst, DC *src )
        TRACE("PATH_SavePath 1\n");
 
        pdstPath = PATH_CreatePath(psrcPath->numEntriesAllocated);
+       if (!pdstPath)
+       {
+          PATH_UnlockPath(psrcPath);
+          return FALSE;
+       }
 
        dst->dclevel.flPath = src->dclevel.flPath;
 
        dst->dclevel.hPath = pdstPath->BaseObject.hHmgr;
 
-       PATH_AssignGdiPath(pdstPath, psrcPath);
+       ret = PATH_AssignGdiPath(pdstPath, psrcPath);
 
        PATH_UnlockPath(pdstPath);
        PATH_UnlockPath(psrcPath);
     }
-    return TRUE;
+    return ret;
 }
 
 BOOL PATH_RestorePath( DC *dst, DC *src )
 {
+    PPATH pdstPath, psrcPath;
+    BOOL ret;
+
     TRACE("PATH_RestorePath\n");
+
+    psrcPath = PATH_LockPath(src->dclevel.hPath);
+    if (!psrcPath)
+       return FALSE;
 
     if (dst->dclevel.hPath == NULL)
     {
-       PPATH pdstPath, psrcPath = PATH_LockPath(src->dclevel.hPath);
        TRACE("PATH_RestorePath 1\n");
        pdstPath = PATH_CreatePath(psrcPath->numEntriesAllocated);
+       if (!pdstPath)
+       {
+          /* The DC has no path then */
+          dst->dclevel.flPath &= ~DCPATH_ACTIVE;
+          PATH_UnlockPath(psrcPath);
+          return FALSE;
+       }
        dst->dclevel.flPath = src->dclevel.flPath;
        dst->dclevel.hPath = pdstPath->BaseObject.hHmgr;
-
-       PATH_AssignGdiPath(pdstPath, psrcPath);
-
-       PATH_UnlockPath(pdstPath);
-       PATH_UnlockPath(psrcPath);
     }
     else
     {
-       PPATH pdstPath, psrcPath = PATH_LockPath(src->dclevel.hPath);
-       pdstPath = PATH_LockPath(dst->dclevel.hPath);
        TRACE("PATH_RestorePath 2\n");
+       pdstPath = PATH_LockPath(dst->dclevel.hPath);
+       if (!pdstPath)
+       {
+          PATH_UnlockPath(psrcPath);
+          return FALSE;
+       }
        dst->dclevel.flPath = src->dclevel.flPath & (DCPATH_CLOCKWISE|DCPATH_ACTIVE);
-       PATH_AssignGdiPath(pdstPath, psrcPath);
-
-       PATH_UnlockPath(pdstPath);
-       PATH_UnlockPath(psrcPath);
     }
-    return TRUE;
+
+    ret = PATH_AssignGdiPath(pdstPath, psrcPath);
+
+    PATH_UnlockPath(pdstPath);
+    PATH_UnlockPath(psrcPath);
+
+    if (!ret)
+    {
+       /* Do not keep the points of another path */
+       PATH_Delete(dst->dclevel.hPath);
+       dst->dclevel.hPath = NULL;
+       dst->dclevel.flPath &= ~DCPATH_ACTIVE;
+    }
+    return ret;
 }
 
 /* PATH_EmptyPath
@@ -1793,7 +1827,8 @@ PPATH FASTCALL
 IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
 {
     INT i, j, numStrokes, numOldStrokes, penWidthIn, penWidthOut;
-    PPATH flat_path, pNewPath = NULL, *pStrokes = NULL, *pOldStrokes, pUpPath, pDownPath;
+    PPATH flat_path, pNewPath = NULL, *pStrokes = NULL, *pOldStrokes, pUpPath = NULL, pDownPath = NULL;
+    BOOL bSuccess = FALSE, bFloatSaved = FALSE;
     BYTE *type;
     DWORD joint, endcap;
     KFLOATING_SAVE fpsave;
@@ -1843,7 +1878,9 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                     pStrokes = ExAllocatePoolWithTag(PagedPool, numStrokes * sizeof(*pStrokes), TAG_PATH);
                     if (!pStrokes)
                     {
-                       ExFreePoolWithTag(pOldStrokes, TAG_PATH);
+                       /* The strokes so far still have to be freed */
+                       pStrokes = pOldStrokes;
+                       numStrokes = numOldStrokes;
                        goto Exit;
                     }
                     RtlCopyMemory(pStrokes, pOldStrokes, numOldStrokes * sizeof(PPATH));
@@ -1851,12 +1888,13 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                 }
                 if (!pStrokes)
                 {
+                   numStrokes = 0;
                    goto Exit;
                 }
                 pStrokes[numStrokes - 1] = ExAllocatePoolWithTag(PagedPool, sizeof(PATH), TAG_PATH);
                 if (!pStrokes[numStrokes - 1])
                 {
-                    ASSERT(FALSE); // FIXME
+                    goto Exit;
                 }
                 PATH_InitGdiPath(pStrokes[numStrokes - 1]);
                 pStrokes[numStrokes - 1]->state = PATH_Open;
@@ -1864,7 +1902,8 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
             case (PT_LINETO | PT_CLOSEFIGURE):
                 point.x = flat_path->pPoints[i].x;
                 point.y = flat_path->pPoints[i].y;
-                PATH_AddEntry(pStrokes[numStrokes - 1], &point, flat_path->pFlags[i]);
+                if (!PATH_AddEntry(pStrokes[numStrokes - 1], &point, flat_path->pFlags[i]))
+                    goto Exit;
                 break;
             case PT_BEZIERTO:
                 /* Should never happen because of the FlattenPath call */
@@ -1883,14 +1922,20 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
         goto Exit;
     }
 
-    KeSaveFloatingPointState(&fpsave);
+    bFloatSaved = NT_SUCCESS(KeSaveFloatingPointState(&fpsave));
+    if (!bFloatSaved)
+        goto Exit;
 
     for (i = 0; i < numStrokes; i++)
     {
         pUpPath = ExAllocatePoolWithTag(PagedPool, sizeof(PATH), TAG_PATH);
+        if (!pUpPath)
+            goto Exit;
         PATH_InitGdiPath(pUpPath);
         pUpPath->state = PATH_Open;
         pDownPath = ExAllocatePoolWithTag(PagedPool, sizeof(PATH), TAG_PATH);
+        if (!pDownPath)
+            goto Exit;
         PATH_InitGdiPath(pDownPath);
         pDownPath->state = PATH_Open;
 
@@ -2090,27 +2135,66 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                 }
             }
         }
+        /* There is no point if there was no memory */
+        if (!pUpPath->numEntriesUsed)
+            goto Exit;
         type = add_points( pNewPath, pUpPath->pPoints, pUpPath->numEntriesUsed, PT_LINETO );
+        if (!type)
+            goto Exit;
         type[0] = PT_MOVETO;
         reverse_points( pDownPath->pPoints, pDownPath->numEntriesUsed );
         type = add_points( pNewPath, pDownPath->pPoints, pDownPath->numEntriesUsed, PT_LINETO );
-        if (pStrokes[i]->pFlags[pStrokes[i]->numEntriesUsed - 1] & PT_CLOSEFIGURE) type[0] = PT_MOVETO;
+        if (!type)
+            goto Exit;
+        if (pStrokes[i]->pFlags[pStrokes[i]->numEntriesUsed - 1] & PT_CLOSEFIGURE)
+        {
+            if (!pDownPath->numEntriesUsed)
+                goto Exit;
+            type[0] = PT_MOVETO;
+        }
 
-        PATH_DestroyGdiPath(pStrokes[i]);
-        ExFreePoolWithTag(pStrokes[i], TAG_PATH);
         PATH_DestroyGdiPath(pUpPath);
         ExFreePoolWithTag(pUpPath, TAG_PATH);
+        pUpPath = NULL;
         PATH_DestroyGdiPath(pDownPath);
         ExFreePoolWithTag(pDownPath, TAG_PATH);
+        pDownPath = NULL;
     }
 
     pNewPath->state = PATH_Closed;
-    PATH_UnlockPath(pNewPath);
-
-    KeRestoreFloatingPointState(&fpsave);
+    bSuccess = TRUE;
 
 Exit:
+    if (bFloatSaved) KeRestoreFloatingPointState(&fpsave);
+
+    if (pUpPath)
+    {
+        PATH_DestroyGdiPath(pUpPath);
+        ExFreePoolWithTag(pUpPath, TAG_PATH);
+    }
+    if (pDownPath)
+    {
+        PATH_DestroyGdiPath(pDownPath);
+        ExFreePoolWithTag(pDownPath, TAG_PATH);
+    }
+    for (i = 0; i < numStrokes; i++)
+    {
+        if (!pStrokes[i]) continue;
+        PATH_DestroyGdiPath(pStrokes[i]);
+        ExFreePoolWithTag(pStrokes[i], TAG_PATH);
+    }
     if (pStrokes) ExFreePoolWithTag(pStrokes, TAG_PATH);
+    if (pNewPath)
+    {
+        HPATH hNewPath = pNewPath->BaseObject.hHmgr;
+
+        PATH_UnlockPath(pNewPath);
+        if (!bSuccess)
+        {
+            PATH_Delete(hNewPath);
+            pNewPath = NULL;
+        }
+    }
     HPATH hpathToDelete = flat_path->BaseObject.hHmgr;
     PATH_UnlockPath(flat_path);
     PATH_Delete(hpathToDelete);
@@ -2535,7 +2619,16 @@ NtGdiBeginPath(HDC  hDC)
             dc->dclevel.hPath = NULL;
         }
     }
+    /* The old path is gone, also if there is no new one */
+    dc->dclevel.flPath &= ~DCPATH_ACTIVE;
+    dc->dclevel.hPath = NULL;
+
     pPath = PATH_CreatePath(NUM_ENTRIES_INITIAL);
+    if (!pPath)
+    {
+        DC_UnlockDc(dc);
+        return FALSE;
+    }
     dc->dclevel.flPath |= DCPATH_ACTIVE; // Set active ASAP!
     dc->dclevel.hPath = pPath->BaseObject.hHmgr;
     IntGetCurrentPositionEx(dc, &pPath->pos);
@@ -2543,11 +2636,6 @@ NtGdiBeginPath(HDC  hDC)
     TRACE("BP : Current pos X %d Y %d\n",pPath->pos.x, pPath->pos.y);
     PATH_UnlockPath(pPath);
     DC_UnlockDc(dc);
-
-    if (!pPath)
-    {
-        return FALSE;
-    }
     return TRUE;
 }
 
@@ -2667,7 +2755,11 @@ NtGdiFillPath(HDC  hDC)
 
     pNewPath = PATH_FlattenPath(pPath);
 
-    if (pNewPath->state != PATH_Closed)
+    if (!pNewPath)
+    {
+        ERR("Failed to flatten path %p\n", pPath);
+    }
+    else if (pNewPath->state != PATH_Closed)
     {
         EngSetLastError(ERROR_CAN_NOT_COMPLETE);
     }
@@ -2677,8 +2769,13 @@ NtGdiFillPath(HDC  hDC)
     }
     else ret = TRUE;
 
-    PATH_UnlockPath(pNewPath);
-    PATH_Delete(pNewPath->BaseObject.hHmgr);
+    if (pNewPath)
+    {
+        HPATH hNewPath = pNewPath->BaseObject.hHmgr;
+
+        PATH_UnlockPath(pNewPath);
+        PATH_Delete(hNewPath);
+    }
 
     PATH_UnlockPath(pPath);
     PATH_Delete(pPath->BaseObject.hHmgr);
@@ -3011,7 +3108,11 @@ NtGdiStrokeAndFillPath(HDC hDC)
 
     pNewPath = PATH_FlattenPath(pPath);
 
-    if (pNewPath->state != PATH_Closed)
+    if (!pNewPath)
+    {
+        ERR("Failed to flatten path %p\n", pPath);
+    }
+    else if (pNewPath->state != PATH_Closed)
     {
         EngSetLastError(ERROR_CAN_NOT_COMPLETE);
     }
@@ -3022,8 +3123,13 @@ NtGdiStrokeAndFillPath(HDC hDC)
     }
     else bRet = TRUE;
 
-    PATH_UnlockPath(pNewPath);
-    PATH_Delete(pNewPath->BaseObject.hHmgr);
+    if (pNewPath)
+    {
+        HPATH hNewPath = pNewPath->BaseObject.hHmgr;
+
+        PATH_UnlockPath(pNewPath);
+        PATH_Delete(hNewPath);
+    }
 
     PATH_UnlockPath(pPath);
     PATH_Delete(pPath->BaseObject.hHmgr);
@@ -3068,14 +3174,23 @@ NtGdiStrokePath(HDC hDC)
 
     pNewPath = PATH_FlattenPath(pPath);
 
-    if (pNewPath->state != PATH_Closed)
+    if (!pNewPath)
+    {
+        ERR("Failed to flatten path %p\n", pPath);
+    }
+    else if (pNewPath->state != PATH_Closed)
     {
         EngSetLastError(ERROR_CAN_NOT_COMPLETE);
     }
     else bRet = PATH_StrokePath(pDc, pNewPath);
 
-    PATH_UnlockPath(pNewPath);
-    PATH_Delete(pNewPath->BaseObject.hHmgr);
+    if (pNewPath)
+    {
+        HPATH hNewPath = pNewPath->BaseObject.hHmgr;
+
+        PATH_UnlockPath(pNewPath);
+        PATH_Delete(hNewPath);
+    }
 
     DC_vFinishBlit(pDc, NULL);
 

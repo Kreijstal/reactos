@@ -37,6 +37,7 @@ extern void func_GdiConvertPalette(void);
 extern void func_GdiConvertRegion(void);
 extern void func_GdiDeleteLocalDC(void);
 extern void func_GdiGetCharDimensions(void);
+extern void func_GdiHandleLimit(void);
 extern void func_GdiGetLocalBrush(void);
 extern void func_GdiHandleChurn(void);
 extern void func_GdiGetLocalDC(void);
@@ -124,6 +125,7 @@ const struct test winetest_testlist[] =
     { "GdiConvertRegion", func_GdiConvertRegion },
     { "GdiDeleteLocalDC", func_GdiDeleteLocalDC },
     { "GdiGetCharDimensions", func_GdiGetCharDimensions },
+    { "GdiHandleLimit", func_GdiHandleLimit },
     { "GdiGetLocalBrush", func_GdiGetLocalBrush },
     { "GdiHandleChurn", func_GdiHandleChurn },
     { "GdiGetLocalDC", func_GdiGetLocalDC },
