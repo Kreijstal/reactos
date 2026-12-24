@@ -684,6 +684,24 @@ static void Test_Polygon_Edge(void)
     SelectObject(s_hdc, hbrOld);
 }
 
+static void Test_Polygon_Tall(void)
+{
+    POINT pt[3] = { { 0, -0x3FFFFFFF }, { 10, 0x3FFFFFFF }, { 20, 0 } };
+    HGDIOBJ hbrOld = SelectObject(s_hdc, GetStockObject(WHITE_BRUSH));
+    HGDIOBJ hpenOld = SelectObject(s_hdc, GetStockObject(NULL_PEN));
+    DWORD Time = GetTickCount();
+
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    ok_int(Polygon(s_hdc, pt, 3), TRUE);
+    ok_long(GetPixel(s_hdc, 12, 0), 0xFFFFFF);
+    ok_long(GetPixel(s_hdc, 2, 0), 0);
+    ok_long(GetPixel(s_hdc, 25, 0), 0);
+    Time = GetTickCount() - Time;
+    ok(Time < 5000, "It took %lu ms\n", Time);
+    SelectObject(s_hdc, hpenOld);
+    SelectObject(s_hdc, hbrOld);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -715,6 +733,7 @@ START_TEST(NtGdiProbe)
         Test_Pie_Side,
         Test_PenStyle_Sum, /* 26 */
         Test_Polygon_Edge,
+        Test_Polygon_Tall,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
