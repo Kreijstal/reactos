@@ -37,6 +37,7 @@ DWORD createIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
     IPRouteEntry *rte;
     TDIEntityID   id;
     DWORD         returnSize = 0;
+    DWORD         ret = ERROR_INVALID_PARAMETER; /* Of an unknown interface */
 
     TRACE("Called.\n");
 
@@ -70,25 +71,27 @@ DWORD createIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
             rte->ire_metric4 = pRoute->dwForwardMetric4;
             rte->ire_metric5 = pRoute->dwForwardMetric5;
 
-            status = DeviceIoControl( tcpFile,
-                                      IOCTL_TCP_SET_INFORMATION_EX,
-                                      &req,
-                                      sizeof(req),
-                                      NULL,
-                                      0,
-                                      &returnSize,
-                                      NULL );
+            if( DeviceIoControl( tcpFile,
+                                 IOCTL_TCP_SET_INFORMATION_EX,
+                                 &req,
+                                 sizeof(req),
+                                 NULL,
+                                 0,
+                                 &returnSize,
+                                 NULL ) )
+                ret = NO_ERROR;
+            else
+                ret = GetLastError();
         }
 
         closeTcpFile( tcpFile );
     }
-
-    TRACE("Returning: %08x (IOCTL was %08x)\n", status, IOCTL_TCP_SET_INFORMATION_EX);
-
-    if( NT_SUCCESS(status) )
-	return NO_ERROR;
     else
-	return status;
+        ret = RtlNtStatusToDosError( status );
+
+    TRACE("Returning: %lu (IOCTL was %08x)\n", ret, IOCTL_TCP_SET_INFORMATION_EX);
+
+    return ret;
 }
 
 DWORD setIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
@@ -104,6 +107,7 @@ DWORD deleteIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
     IPRouteEntry *rte;
     TDIEntityID   id;
     DWORD         returnSize = 0;
+    DWORD         ret = ERROR_INVALID_PARAMETER; /* Of an unknown interface */
 
     TRACE("Called.\n");
 
@@ -137,23 +141,25 @@ DWORD deleteIpForwardEntry( PMIB_IPFORWARDROW pRoute ) {
             rte->ire_metric4 = INADDR_NONE;
             rte->ire_metric5 = INADDR_NONE;
 
-            status = DeviceIoControl( tcpFile,
-                                      IOCTL_TCP_SET_INFORMATION_EX,
-                                      &req,
-                                      sizeof(req),
-                                      NULL,
-                                      0,
-                                      &returnSize,
-                                      NULL );
+            if( DeviceIoControl( tcpFile,
+                                 IOCTL_TCP_SET_INFORMATION_EX,
+                                 &req,
+                                 sizeof(req),
+                                 NULL,
+                                 0,
+                                 &returnSize,
+                                 NULL ) )
+                ret = NO_ERROR;
+            else
+                ret = GetLastError();
         }
 
         closeTcpFile( tcpFile );
     }
-
-    TRACE("Returning: %08x (IOCTL was %08x)\n", status, IOCTL_TCP_SET_INFORMATION_EX);
-
-    if( NT_SUCCESS(status) )
-	return NO_ERROR;
     else
-	return status;
+        ret = RtlNtStatusToDosError( status );
+
+    TRACE("Returning: %lu (IOCTL was %08x)\n", ret, IOCTL_TCP_SET_INFORMATION_EX);
+
+    return ret;
 }
