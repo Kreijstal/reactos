@@ -75,6 +75,7 @@ list(APPEND SOURCE
     TerminateProcess.c
     ThreadProcessor.c
     ThreadStackFree.c
+    ThreadpoolCallback.c
     Toolhelp.c
     TrapExitApc.c
     FileRecordRace.c

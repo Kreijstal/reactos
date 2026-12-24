@@ -74,6 +74,7 @@ static LONG ThreadPoolWorkerThreadsLongRequests;
 static LONG ThreadPoolIOWorkerThreads;
 static LONG ThreadPoolIOWorkerThreadsRequests;
 static LONG ThreadPoolIOWorkerThreadsLongRequests;
+static HANDLE PersistentThreadHandle;
 
 #define IsThreadPoolInitialized() (*((volatile LONG*)&ThreadPoolInitialized) == 1)
 
@@ -225,6 +226,48 @@ RtlpExecuteWorkItem(IN OUT PVOID NormalContext,
 }
 
 
+/* Executes the work items for a persistent thread as APCs, and never ends */
+static ULONG
+NTAPI
+RtlpPersistentThreadProc(IN PVOID Parameter)
+{
+    LARGE_INTEGER Timeout;
+
+    UNREFERENCED_PARAMETER(Parameter);
+
+    Timeout.QuadPart = -0x7FFFFFFFFFFFFFFFLL;
+    for (;;)
+        NtDelayExecution(TRUE, &Timeout);
+
+    return 0;
+}
+
+/* Called with ThreadPoolLock held */
+static NTSTATUS
+RtlpInitializePersistentThread(VOID)
+{
+    HANDLE ThreadHandle;
+    NTSTATUS Status;
+
+    if (PersistentThreadHandle)
+        return STATUS_SUCCESS;
+
+    Status = RtlpStartThreadFunc(RtlpPersistentThreadProc, NULL, &ThreadHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtResumeThread(ThreadHandle, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        NtTerminateThread(ThreadHandle, Status);
+        NtClose(ThreadHandle);
+        return Status;
+    }
+
+    PersistentThreadHandle = ThreadHandle;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS
 RtlpQueueWorkerThread(IN OUT PRTLP_WORKITEM WorkItem)
 {
@@ -239,12 +282,12 @@ RtlpQueueWorkerThread(IN OUT PRTLP_WORKITEM WorkItem)
 
     if (WorkItem->Flags & WT_EXECUTEINPERSISTENTTHREAD)
     {
-        Status = RtlpInitializeTimerThread();
+        Status = RtlpInitializePersistentThread();
 
         if (NT_SUCCESS(Status))
         {
-            /* Queue an APC in the timer thread */
-            Status = NtQueueApcThread(TimerThreadHandle,
+            /* Queue an APC in the persistent thread */
+            Status = NtQueueApcThread(PersistentThreadHandle,
                                       RtlpExecuteWorkItem,
                                       NULL,
                                       NULL,

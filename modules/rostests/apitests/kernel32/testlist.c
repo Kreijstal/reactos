@@ -75,6 +75,7 @@ extern void func_SystemFirmware(void);
 extern void func_TerminateProcess(void);
 extern void func_ThreadProcessor(void);
 extern void func_ThreadStackFree(void);
+extern void func_ThreadpoolCallback(void);
 extern void func_Toolhelp(void);
 extern void func_TrapExitApc(void);
 extern void func_FileRecordRace(void);
@@ -166,6 +167,7 @@ const struct test winetest_testlist[] =
     { "TerminateProcess",            func_TerminateProcess },
     { "ThreadProcessor",             func_ThreadProcessor },
     { "ThreadStackFree",             func_ThreadStackFree },
+    { "ThreadpoolCallback",          func_ThreadpoolCallback },
     { "Toolhelp",                    func_Toolhelp },
     { "TrapExitApc",                 func_TrapExitApc },
     { "FileRecordRace",              func_FileRecordRace },

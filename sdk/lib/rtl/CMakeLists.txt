@@ -102,7 +102,6 @@ list(APPEND SOURCE
     unicodeprefix.c
     vectoreh.c
     version.c
-    wait.c
     workitem.c
     rtl.h)
 
@@ -181,7 +180,7 @@ endif()
 
 add_asm_files(rtl_asm ${ASM_SOURCE})
 add_library(rtl ${SOURCE} ${rtl_asm})
-target_compile_definitions(rtl PRIVATE _WIN32_WINNT=0x502)
+target_compile_definitions(rtl PRIVATE _WIN32_WINNT=0x502 TP_HAVE_START_HOOK)
 target_link_libraries(rtl PRIVATE pseh)
 add_pch(rtl rtl.h SOURCE)
 add_dependencies(rtl psdk asm)
