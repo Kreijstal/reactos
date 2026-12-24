@@ -103,7 +103,10 @@ FONT_TextMetricWToA(const TEXTMETRICW *ptmW, LPTEXTMETRICA ptmA )
         ptmA->tmFirstChar = ptmW->tmDefaultChar - 1;
         ptmA->tmLastChar = min(ptmW->tmLastChar, 0xff);
     }
-    ptmA->tmDefaultChar = (CHAR)ptmW->tmDefaultChar;
+    if (ptmW->tmCharSet == SHIFTJIS_CHARSET)
+        ptmA->tmDefaultChar = 0xA5; /* The halfwidth katakana middle dot */
+    else
+        ptmA->tmDefaultChar = (CHAR)ptmW->tmDefaultChar;
     ptmA->tmBreakChar = (CHAR)ptmW->tmBreakChar;
     ptmA->tmItalic = ptmW->tmItalic;
     ptmA->tmUnderlined = ptmW->tmUnderlined;
