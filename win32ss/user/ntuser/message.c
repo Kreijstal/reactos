@@ -2395,6 +2395,7 @@ NtUserGetMessage(PMSG pMsg,
     }
 
     UserEnterExclusive();
+    UserReleaseOldQueues();
 
     RtlZeroMemory(&Msg, sizeof(MSG));
 
@@ -2440,6 +2441,7 @@ NtUserPeekMessage( PMSG pMsg,
     }
 
     UserEnterExclusive();
+    UserReleaseOldQueues();
 
     RtlZeroMemory(&Msg, sizeof(MSG));
 

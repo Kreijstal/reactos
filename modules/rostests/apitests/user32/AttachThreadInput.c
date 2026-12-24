@@ -651,8 +651,234 @@ void Test_SendInput()
     }
 }
 
+/* A thread that runs functions for the test */
+typedef struct
+{
+    HANDLE hThread, hCall, hDone;
+    DWORD tid;
+    HWND hwnd;
+    void (*Function)(HWND);
+} WORKER;
+
+static DWORD WINAPI WorkerProc(LPVOID lpParameter)
+{
+    WORKER *Worker = lpParameter;
+    MSG msg;
+
+    Worker->hwnd = CreateWindowW(L"static", L"Worker", WS_POPUP | WS_VISIBLE, 0, 0, 100, 100, NULL, NULL, 0, NULL);
+    SetEvent(Worker->hDone);
+    for (;;)
+    {
+        if (MsgWaitForMultipleObjects(1, &Worker->hCall, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0)
+        {
+            if (!Worker->Function)
+                break;
+            Worker->Function(Worker->hwnd);
+            SetEvent(Worker->hDone);
+        }
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+    }
+    return 0;
+}
+
+static void StartWorker(WORKER *Worker)
+{
+    Worker->hCall = CreateEventW(NULL, FALSE, FALSE, NULL);
+    Worker->hDone = CreateEventW(NULL, FALSE, FALSE, NULL);
+    Worker->hThread = CreateThread(NULL, 0, WorkerProc, Worker, 0, &Worker->tid);
+    ok_long(WaitForSingleObject(Worker->hDone, 10000), WAIT_OBJECT_0);
+}
+
+static void CallWorker(WORKER *Worker, void (*Function)(HWND))
+{
+    Worker->Function = Function;
+    SetEvent(Worker->hCall);
+    if (Function)
+        ok_long(WaitForSingleObject(Worker->hDone, 10000), WAIT_OBJECT_0);
+}
+
+static void EndWorker(WORKER *Worker)
+{
+    CallWorker(Worker, NULL);
+    ok_long(WaitForSingleObject(Worker->hThread, 10000), WAIT_OBJECT_0);
+    CloseHandle(Worker->hThread);
+    CloseHandle(Worker->hCall);
+    CloseHandle(Worker->hDone);
+}
+
+static HWND s_hwndResult;
+
+static void DoSetCapture(HWND hwnd) { SetCapture(hwnd); }
+static void DoGetCapture(HWND hwnd) { s_hwndResult = GetCapture(); }
+static void DoDestroyWindow(HWND hwnd) { DestroyWindow(hwnd); }
+static void DoSetFocus(HWND hwnd) { SetForegroundWindow(hwnd); SetFocus(hwnd); }
+static void DoGetFocus(HWND hwnd) { s_hwndResult = GetFocus(); }
+
+/* The windows of a thread leave the queue together with it */
+static void Test_CaptureAfterDetach(void)
+{
+    WORKER Worker = { 0 };
+    MSG msg;
+
+    StartWorker(&Worker);
+    ok_int(AttachThreadInput(Worker.tid, GetCurrentThreadId(), TRUE), TRUE);
+    CallWorker(&Worker, DoSetCapture);
+    ok(GetCapture() == Worker.hwnd, "The capture is not shared\n");
+    ok_int(AttachThreadInput(Worker.tid, GetCurrentThreadId(), FALSE), TRUE);
+    ok(GetCapture() == NULL, "We have the capture window of another thread\n");
+    CallWorker(&Worker, DoGetCapture);
+    ok(s_hwndResult == Worker.hwnd, "The capture is lost\n");
+
+    CallWorker(&Worker, DoDestroyWindow);
+    ok(GetCapture() == NULL, "We have a destroyed capture window\n");
+    /* These look at the capture window */
+    mouse_event(MOUSEEVENTF_MOVE, 1, 1, 0, 0);
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&msg);
+    ReleaseCapture();
+    EndWorker(&Worker);
+}
+
+/* All threads that are attached to each other share a queue */
+static void Test_ThreeThreads(void)
+{
+    WORKER A = { 0 }, B = { 0 }, C = { 0 };
+    UINT i;
+
+    StartWorker(&A);
+    StartWorker(&B);
+    StartWorker(&C);
+    ok_int(AttachThreadInput(B.tid, A.tid, TRUE), TRUE);
+    ok_int(AttachThreadInput(A.tid, C.tid, TRUE), TRUE);
+    CallWorker(&B, DoSetFocus);
+    CallWorker(&B, DoGetFocus);
+    ok(s_hwndResult == B.hwnd, "B has no focus\n");
+    CallWorker(&A, DoGetFocus);
+    ok(s_hwndResult == B.hwnd, "A does not share the queue with B\n");
+    CallWorker(&C, DoGetFocus);
+    ok(s_hwndResult == B.hwnd, "C does not share the queue with B\n");
+
+    /* This separates B and C */
+    EndWorker(&A);
+    CallWorker(&C, DoGetFocus);
+    ok(s_hwndResult != B.hwnd, "C shares the queue with B\n");
+    CallWorker(&B, DoSetFocus);
+    ok(GetForegroundWindow() == B.hwnd, "B is not in the foreground\n");
+    CallWorker(&B, DoGetFocus);
+    ok(s_hwndResult == B.hwnd, "B has no focus\n");
+
+    /* Keys go to the thread of the foreground queue */
+    for (i = 0; i < 20; ++i)
+    {
+        keybd_event(VK_F24, 0, 0, 0);
+        keybd_event(VK_F24, 0, KEYEVENTF_KEYUP, 0);
+    }
+    CallWorker(&B, DoGetFocus);
+    EndWorker(&B);
+    EndWorker(&C);
+}
+
+static DWORD s_dwAttachTo;
+static BOOL s_bAttached;
+
+/* The queue goes away while the system uses it to activate the window */
+static LRESULT CALLBACK AttachInProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (s_dwAttachTo && (uMsg == WM_ACTIVATE || uMsg == WM_SETFOCUS || uMsg == WM_NCACTIVATE ||
+                         uMsg == WM_WINDOWPOSCHANGING || uMsg == WM_MOUSEACTIVATE))
+    {
+        s_bAttached = !s_bAttached;
+        AttachThreadInput(GetCurrentThreadId(), s_dwAttachTo, s_bAttached);
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+static void Test_AttachInMessage(void)
+{
+    WORKER Worker = { 0 };
+    HWND ahwnd[2];
+    POINT pt;
+    MSG msg;
+    UINT i, cMessages;
+
+    StartWorker(&Worker);
+    for (i = 0; i < 2; ++i)
+    {
+        ahwnd[i] = CreateWindowW(L"static", L"Test", WS_POPUP | WS_VISIBLE, i * 100, 200, 100, 100, NULL, NULL, 0, NULL);
+        SetWindowLongPtrW(ahwnd[i], GWLP_WNDPROC, (LONG_PTR)AttachInProc);
+    }
+    GetCursorPos(&pt);
+    s_bAttached = FALSE;
+    s_dwAttachTo = Worker.tid;
+    for (i = 0; i < 60; ++i)
+    {
+        HWND hwnd = ahwnd[i & 1];
+
+        if (i < 20)
+            SetForegroundWindow(hwnd);
+        else if (i < 40)
+            SetFocus(hwnd);
+        else
+        {
+            SetCursorPos((i & 1) * 100 + 50, 250);
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        }
+        /* The attachment gives a mouse message */
+        for (cMessages = 0; cMessages < 100 && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE); ++cMessages)
+            DispatchMessageW(&msg);
+    }
+    s_dwAttachTo = 0;
+    if (s_bAttached)
+        ok_int(AttachThreadInput(GetCurrentThreadId(), Worker.tid, FALSE), TRUE);
+    SetCursorPos(pt.x, pt.y);
+    DestroyWindow(ahwnd[0]);
+    DestroyWindow(ahwnd[1]);
+    EndWorker(&Worker);
+}
+
+/* The level of a queue is the sum of the levels of its threads */
+static void DoHideCursor(HWND hwnd) { ShowCursor(FALSE); ShowCursor(FALSE); }
+static int s_Level;
+static void DoGetLevel(HWND hwnd) { ShowCursor(FALSE); s_Level = ShowCursor(TRUE); }
+
+static void Test_CursorLevel(void)
+{
+    WORKER A = { 0 }, B = { 0 };
+
+    StartWorker(&A);
+    StartWorker(&B);
+    CallWorker(&A, DoHideCursor);
+    ok_int(AttachThreadInput(A.tid, B.tid, TRUE), TRUE);
+    CallWorker(&B, DoGetLevel);
+    ok_int(s_Level, -2);
+    ok_int(AttachThreadInput(A.tid, B.tid, FALSE), TRUE);
+    CallWorker(&B, DoGetLevel);
+    ok_int(s_Level, 0);
+    CallWorker(&A, DoGetLevel);
+    ok_int(s_Level, -2);
+    EndWorker(&A);
+    EndWorker(&B);
+}
+
 START_TEST(AttachThreadInput)
 {
+    static void (* const s_Tests[])(void) =
+        { Test_CaptureAfterDetach, Test_ThreeThreads, Test_AttachInMessage, Test_CursorLevel };
+    char **argv;
+    UINT iTest;
+
+    if (winetest_get_mainargs(&argv) >= 3)
+    {
+        iTest = atoi(argv[2]);
+        if (iTest >= 1 && iTest <= _countof(s_Tests))
+            s_Tests[iTest - 1]();
+        return;
+    }
+    for (iTest = 0; iTest < _countof(s_Tests); ++iTest)
+        s_Tests[iTest]();
+
     if(!InitThreads())
         return;
 

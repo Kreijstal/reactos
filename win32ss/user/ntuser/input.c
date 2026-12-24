@@ -766,10 +766,11 @@ IsRemoveAttachThread(PTHREADINFO pti)
     NTSTATUS Status;
     PATTACHINFO pai;
     BOOL Ret = TRUE;
-    PTHREADINFO ptiFrom = NULL, ptiTo = NULL;
+    PTHREADINFO ptiFrom, ptiTo;
 
     do
     {
+       ptiFrom = ptiTo = NULL;
        if (!gpai) return TRUE;
 
        pai = gpai; // Bottom of the list.
@@ -792,7 +793,7 @@ IsRemoveAttachThread(PTHREADINFO pti)
 
        } while (pai);
 
-       if (!pai && !ptiFrom && !ptiTo) break;
+       if (!pai) break;
 
        Status = UserAttachThreadInput(ptiFrom, ptiTo, FALSE);
        if (!NT_SUCCESS(Status)) Ret = FALSE;
@@ -802,172 +803,286 @@ IsRemoveAttachThread(PTHREADINFO pti)
     return Ret;
 }
 
+/*
+ * A thread that leaves a queue can still use it in a function that waits for a callback.
+ * So it keeps its reference until it calls the system again without being in a callback.
+ */
+typedef struct _OLDQUEUE
+{
+    SINGLE_LIST_ENTRY ListEntry;
+    PUSER_MESSAGE_QUEUE MessageQueue;
+} OLDQUEUE, *POLDQUEUE;
+
+VOID FASTCALL
+UserFreeOldQueues(PTHREADINFO pti)
+{
+    while (pti->OldQueuesList.Next)
+    {
+        POLDQUEUE OldQueue = CONTAINING_RECORD(PopEntryList(&pti->OldQueuesList), OLDQUEUE, ListEntry);
+
+        IntDereferenceMessageQueue(OldQueue->MessageQueue);
+        ExFreePoolWithTag(OldQueue, USERTAG_ATTACHINFO);
+    }
+}
+
+/* For the start of a system call */
+VOID FASTCALL
+UserReleaseOldQueues(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (pti->OldQueuesList.Next && !pti->cCallbacks)
+        UserFreeOldQueues(pti);
+}
+
+/* Moves a window of the thread from a member of the old queue to the same one of the new queue */
+static VOID
+IntMoveQueueWindow(PTHREADINFO pti, PWND *ppwndOld, PWND *ppwndNew)
+{
+    if (*ppwndOld && (*ppwndOld)->head.pti == pti)
+    {
+        if (!*ppwndNew)
+            *ppwndNew = *ppwndOld;
+        *ppwndOld = NULL;
+    }
+}
+
+/*
+ * Gives a thread another queue. The old queue must not keep pointers to the thread or to
+ * its windows, because nobody removes them there when they are destroyed.
+ */
+static VOID
+IntMoveThreadToQueue(PTHREADINFO pti, PUSER_MESSAGE_QUEUE NewQueue)
+{
+    PUSER_MESSAGE_QUEUE Queue = pti->MessageQueue;
+    POLDQUEUE OldQueue;
+
+    ASSERT(Queue != NewQueue);
+
+    if (Queue->spwndCapture && Queue->spwndCapture->head.pti == pti && !NewQueue->spwndCapture)
+    {
+        NewQueue->QF_flags |= Queue->QF_flags & QF_CAPTURELOCKED;
+        Queue->QF_flags &= ~QF_CAPTURELOCKED;
+    }
+    IntMoveQueueWindow(pti, &Queue->spwndCapture, &NewQueue->spwndCapture);
+    IntMoveQueueWindow(pti, &Queue->spwndActive, &NewQueue->spwndActive);
+    IntMoveQueueWindow(pti, &Queue->spwndFocus, &NewQueue->spwndFocus);
+    IntMoveQueueWindow(pti, &Queue->spwndActivePrev, &NewQueue->spwndActivePrev);
+    if (pti->hPrevRawInput)
+    {
+        UserFreeRawInput(Queue, pti->hPrevRawInput);
+        pti->hPrevRawInput = NULL;
+    }
+    if (Queue->ptiSysLock == pti)
+        Queue->ptiSysLock = NULL;
+
+    /* The level of a queue is the sum of the levels of its threads */
+    Queue->iCursorLevel -= pti->iCursorLevel;
+    NewQueue->iCursorLevel += pti->iCursorLevel;
+
+    IntReferenceMessageQueue(NewQueue);
+    NewQueue->cThreads++;
+
+    OldQueue = ExAllocatePoolWithTag(PagedPool, sizeof(*OldQueue), USERTAG_ATTACHINFO);
+    if (OldQueue)
+    {
+        IntReferenceMessageQueue(Queue);
+        OldQueue->MessageQueue = Queue;
+        PushEntryList(&pti->OldQueuesList, &OldQueue->ListEntry);
+    }
+
+    if (Queue->cThreads == 1)
+    {
+        MsqDestroyMessageQueue(pti);
+        /* The queue has given up its reference to the cursor */
+        if (OldQueue)
+            Queue->CursorObject = NULL;
+    }
+    else
+    {
+        Queue->cThreads--;
+        IntDereferenceMessageQueue(Queue);
+    }
+    pti->MessageQueue = NewQueue;
+}
+
+static NTSTATUS
+IntAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo)
+{
+    PUSER_MESSAGE_QUEUE OldQueue = ptiFrom->MessageQueue, NewQueue = ptiTo->MessageQueue;
+    PCURICON_OBJECT CurIcon;
+    PATTACHINFO pai;
+
+    pai = ExAllocatePoolWithTag(PagedPool, sizeof(ATTACHINFO), USERTAG_ATTACHINFO);
+    if (!pai) return STATUS_NO_MEMORY;
+
+    pai->paiNext = gpai;
+    pai->pti1 = ptiFrom;
+    pai->pti2 = ptiTo;
+    gpai = pai;
+    paiCount++;
+    TRACE("Attach Allocated! ptiFrom 0x%p  ptiTo 0x%p paiCount %d\n",ptiFrom,ptiTo,paiCount);
+
+    if (OldQueue == NewQueue)
+    {
+        TRACE("Attach Threads are already associated!\n");
+        return STATUS_SUCCESS;
+    }
+
+    if (OldQueue == gpqForeground)
+    {
+        /* The windows of the foreground queue win */
+        NewQueue->spwndActive = NULL;
+        NewQueue->spwndFocus = NULL;
+        NewQueue->spwndCapture = NULL;
+        NewQueue->QF_flags &= ~QF_CAPTURELOCKED;
+        NewQueue->CaretInfo = OldQueue->CaretInfo;
+        IntSetFocusMessageQueue(NULL);
+        IntSetFocusMessageQueue(NewQueue);
+        gptiForeground = ptiTo;
+    }
+
+    // Pass cursor From if To is null. Pass test_SetCursor parent_id == current pti ID.
+    CurIcon = OldQueue->CursorObject;
+    if (CurIcon && !NewQueue->CursorObject && !UserObjectInDestroy(UserHMGetHandle(CurIcon)))
+    {
+        UserReferenceObject(CurIcon);
+        NewQueue->CursorObject = CurIcon;
+    }
+
+    /* All threads that share the queue come along */
+    for (pai = gpai; pai; pai = pai->paiNext)
+    {
+        if (pai->pti1->MessageQueue == OldQueue)
+            IntMoveThreadToQueue(pai->pti1, NewQueue);
+        if (pai->pti2->MessageQueue == OldQueue)
+            IntMoveThreadToQueue(pai->pti2, NewQueue);
+    }
+    ASSERT(ptiFrom->MessageQueue == NewQueue);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+IntDetachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo)
+{
+    PUSER_MESSAGE_QUEUE Queue = ptiTo->MessageQueue, NewQueue = NULL;
+    /* Stands for the new queue while we look for the threads that go there */
+    PUSER_MESSAGE_QUEUE Marker = (PUSER_MESSAGE_QUEUE)&gpai;
+    PATTACHINFO pai, *ppai;
+    BOOL bAgain, bConnected;
+    UINT i;
+
+    /* Search list and remove if found or return false. */
+    for (ppai = &gpai; *ppai != NULL; ppai = &(*ppai)->paiNext)
+    {
+        if ((*ppai)->pti2 == ptiTo && (*ppai)->pti1 == ptiFrom)
+            break;
+    }
+    pai = *ppai;
+    if (!pai) return STATUS_INVALID_PARAMETER;
+
+    ASSERT(ptiFrom->MessageQueue == Queue);
+    *ppai = pai->paiNext;
+
+    /* The threads that are still attached to ptiFrom go with it, unless ptiTo is one of them */
+    ptiFrom->MessageQueue = Marker;
+    do
+    {
+        PATTACHINFO paiOther;
+
+        bAgain = FALSE;
+        for (paiOther = gpai; paiOther; paiOther = paiOther->paiNext)
+        {
+            if ((paiOther->pti1->MessageQueue == Marker) != (paiOther->pti2->MessageQueue == Marker))
+            {
+                paiOther->pti1->MessageQueue = paiOther->pti2->MessageQueue = Marker;
+                bAgain = TRUE;
+            }
+        }
+    } while (bAgain);
+
+    bConnected = (ptiTo->MessageQueue == Marker);
+    if (!bConnected)
+        NewQueue = MsqCreateMessageQueue(ptiFrom);
+
+    for (ppai = &gpai, i = 0; ; ++i)
+    {
+        PTHREADINFO pti;
+
+        if (i == 0)
+        {
+            pti = ptiFrom;
+        }
+        else
+        {
+            if (!*ppai)
+                break;
+            pti = (i & 1) ? (*ppai)->pti1 : (*ppai)->pti2;
+            if (!(i & 1))
+                ppai = &(*ppai)->paiNext;
+        }
+        if (pti->MessageQueue != Marker)
+            continue;
+        pti->MessageQueue = Queue;
+        if (NewQueue)
+            IntMoveThreadToQueue(pti, NewQueue);
+    }
+
+    if (!bConnected && !NewQueue)
+    {
+        /* They stay attached */
+        pai->paiNext = gpai;
+        gpai = pai;
+        return STATUS_NO_MEMORY;
+    }
+
+    ExFreePoolWithTag(pai, USERTAG_ATTACHINFO);
+    paiCount--;
+    TRACE("Attach Free! ptiFrom 0x%p  ptiTo 0x%p paiCount %d\n",ptiFrom,ptiTo,paiCount);
+
+    if (bConnected)
+        return STATUS_SUCCESS;
+
+    /* The new queue was created with ptiFrom as its thread, who was then counted again */
+    NewQueue->cThreads--;
+    IntDereferenceMessageQueue(NewQueue);
+
+    if (Queue->ptiMouse->MessageQueue != Queue)
+        Queue->ptiMouse = ptiTo;
+    if (Queue->ptiKeyboard->MessageQueue != Queue)
+        Queue->ptiKeyboard = ptiTo;
+    if (gptiForeground && gptiForeground->MessageQueue == NewQueue && gpqForeground == Queue)
+    {
+        // MessageQueue foreground is set so switch threads.
+        gptiForeground = ptiTo;
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS FASTCALL
 UserAttachThreadInput(PTHREADINFO ptiFrom, PTHREADINFO ptiTo, BOOL fAttach)
 {
     MSG msg;
-    PATTACHINFO pai;
-    PCURICON_OBJECT CurIcon;
+    NTSTATUS Status;
 
     /* Can not be the same thread. */
     if (ptiFrom == ptiTo) return STATUS_INVALID_PARAMETER;
 
     /* Do not attach to system threads or between different desktops. */
-    if (ptiFrom->TIF_flags & TIF_DONTATTACHQUEUE ||
-        ptiTo->TIF_flags & TIF_DONTATTACHQUEUE ||
-        ptiFrom->rpdesk != ptiTo->rpdesk)
+    if (fAttach &&
+        (ptiFrom->TIF_flags & TIF_DONTATTACHQUEUE ||
+         ptiTo->TIF_flags & TIF_DONTATTACHQUEUE ||
+         ptiFrom->rpdesk != ptiTo->rpdesk))
         return STATUS_ACCESS_DENIED;
 
     /* MSDN Note:
        Keyboard and mouse events received by both threads are processed by the thread specified by the idAttachTo.
      */
 
-    /* If Attach set, allocate and link. */
-    if (fAttach)
-    {
-        pai = ExAllocatePoolWithTag(PagedPool, sizeof(ATTACHINFO), USERTAG_ATTACHINFO);
-        if (!pai) return STATUS_NO_MEMORY;
+    Status = fAttach ? IntAttachThreadInput(ptiFrom, ptiTo) : IntDetachThreadInput(ptiFrom, ptiTo);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-        pai->paiNext = gpai;
-        pai->pti1 = ptiFrom;
-        pai->pti2 = ptiTo;
-        gpai = pai;
-        paiCount++;
-        ERR("Attach Allocated! ptiFrom 0x%p  ptiTo 0x%p paiCount %d\n",ptiFrom,ptiTo,paiCount);
-
-        if (ptiTo->MessageQueue != ptiFrom->MessageQueue)
-        {
-
-           ptiTo->MessageQueue->iCursorLevel -= ptiFrom->iCursorLevel;
-
-           if (ptiFrom->MessageQueue == gpqForeground)
-           {
-              ERR("ptiFrom is Foreground\n");
-              ptiTo->MessageQueue->spwndActive  = ptiFrom->MessageQueue->spwndActive;
-              ptiTo->MessageQueue->spwndFocus   = ptiFrom->MessageQueue->spwndFocus;
-              ptiTo->MessageQueue->spwndCapture = ptiFrom->MessageQueue->spwndCapture;
-              ptiTo->MessageQueue->QF_flags    ^= ((ptiTo->MessageQueue->QF_flags ^ ptiFrom->MessageQueue->QF_flags) & QF_CAPTURELOCKED);
-              RtlCopyMemory(&ptiTo->MessageQueue->CaretInfo,
-                            &ptiFrom->MessageQueue->CaretInfo,
-                            sizeof(ptiTo->MessageQueue->CaretInfo));
-              IntSetFocusMessageQueue(NULL);
-              IntSetFocusMessageQueue(ptiTo->MessageQueue);
-              gptiForeground = ptiTo;
-           }
-           else
-           {
-              ERR("ptiFrom NOT Foreground\n");
-              if ( ptiTo->MessageQueue->spwndActive == 0 )
-                  ptiTo->MessageQueue->spwndActive = ptiFrom->MessageQueue->spwndActive;
-              if ( ptiTo->MessageQueue->spwndFocus == 0 )
-                  ptiTo->MessageQueue->spwndFocus  = ptiFrom->MessageQueue->spwndFocus;
-           }
-
-           CurIcon = ptiFrom->MessageQueue->CursorObject;
-
-           MsqDestroyMessageQueue(ptiFrom);
-
-           if (CurIcon)
-           {
-              // Could be global. Keep it above the water line!
-              UserReferenceObject(CurIcon);
-           }
-
-           if (CurIcon && UserObjectInDestroy(UserHMGetHandle(CurIcon)))
-           {
-              UserDereferenceObject(CurIcon);
-              CurIcon = NULL;
-           }
-
-           ptiFrom->MessageQueue = ptiTo->MessageQueue;
-
-           // Pass cursor From if To is null. Pass test_SetCursor parent_id == current pti ID.
-           if (CurIcon && ptiTo->MessageQueue->CursorObject == NULL)
-           {
-              ERR("ptiTo receiving ptiFrom Cursor\n");
-              ptiTo->MessageQueue->CursorObject = CurIcon;
-           }
-
-           ptiFrom->MessageQueue->cThreads++;
-           ERR("ptiTo S Share count %u\n", ptiFrom->MessageQueue->cThreads);
-
-           IntReferenceMessageQueue(ptiTo->MessageQueue);
-        }
-        else
-        {
-           ERR("Attach Threads are already associated!\n");
-        }
-    }
-    else /* If clear, unlink and free it. */
-    {
-        BOOL Hit = FALSE;
-        PATTACHINFO *ppai;
-
-        if (!gpai) return STATUS_INVALID_PARAMETER;
-
-        /* Search list and free if found or return false. */
-        ppai = &gpai;
-        while (*ppai != NULL)
-        {
-           if ( (*ppai)->pti2 == ptiTo && (*ppai)->pti1 == ptiFrom )
-           {
-              pai = *ppai;
-              /* Remove it from the list */
-              *ppai = (*ppai)->paiNext;
-              ExFreePoolWithTag(pai, USERTAG_ATTACHINFO);
-              paiCount--;
-              Hit = TRUE;
-              break;
-           }
-           ppai = &((*ppai)->paiNext);
-        }
-
-        if (!Hit) return STATUS_INVALID_PARAMETER;
-
-        ERR("Attach Free! ptiFrom 0x%p  ptiTo 0x%p paiCount %d\n",ptiFrom,ptiTo,paiCount);
-
-        if (ptiTo->MessageQueue == ptiFrom->MessageQueue)
-        {
-           PWND spwndActive = ptiTo->MessageQueue->spwndActive;
-           PWND spwndFocus  = ptiTo->MessageQueue->spwndFocus;
-
-           if (gptiForeground == ptiFrom)
-           {
-              ERR("ptiTo is now pti FG.\n");
-              // MessageQueue foreground is set so switch threads.
-              gptiForeground = ptiTo;
-           }
-           ptiTo->MessageQueue->cThreads--;
-           ERR("ptiTo E Share count %u\n", ptiTo->MessageQueue->cThreads);
-           ASSERT(ptiTo->MessageQueue->cThreads >= 1);
-
-           IntDereferenceMessageQueue(ptiTo->MessageQueue);
-
-           ptiFrom->MessageQueue = MsqCreateMessageQueue(ptiFrom);
-
-           if (spwndActive)
-           {
-              if (spwndActive->head.pti == ptiFrom)
-              {
-                 ptiFrom->MessageQueue->spwndActive = spwndActive;
-                 ptiTo->MessageQueue->spwndActive = 0;
-              }
-           }
-           if (spwndFocus)
-           {
-              if (spwndFocus->head.pti == ptiFrom)
-              {
-                 ptiFrom->MessageQueue->spwndFocus = spwndFocus;
-                 ptiTo->MessageQueue->spwndFocus = 0;
-              }
-           }
-           ptiTo->MessageQueue->iCursorLevel -= ptiFrom->iCursorLevel;
-        }
-        else
-        {
-           ERR("Detaching Threads are not associated!\n");
-        }
-    }
     /* Note that key state, which can be ascertained by calls to the GetKeyState
        or GetKeyboardState function, is reset after a call to AttachThreadInput.
        ATM which one?
@@ -999,6 +1114,7 @@ NtUserAttachThreadInput(
 
   UserEnterExclusive();
   TRACE("Enter NtUserAttachThreadInput %s\n",(fAttach ? "TRUE" : "FALSE" ));
+  UserReleaseOldQueues();
 
   pti = IntTID2PTI(UlongToHandle(idAttach));
   ptiTo = IntTID2PTI(UlongToHandle(idAttachTo));
