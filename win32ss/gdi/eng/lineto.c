@@ -64,22 +64,28 @@ HandleStyles(
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
     PULONG pulStyles = pebo->pbrush->pStyle;
     ULONG iStyle, cStyles = pebo->pbrush->dwStyleCount;
-    LONG diStyle, offStyle, lStyleMax;
+    LONG diStyle, lStyleMax;
+    LONGLONG offStyle;
 
     if (cStyles > 0)
     {
         if (deltax > deltay)
         {
-            offStyle = (- Translate->x) % pebo->pbrush->ulStyleSize;
+            offStyle = -(LONGLONG)Translate->x;
             diStyle = dx;
             lStyleMax = x;
         }
         else
         {
-            offStyle = (- Translate->y) % pebo->pbrush->ulStyleSize;
+            offStyle = -(LONGLONG)Translate->y;
             diStyle = dy;
             lStyleMax = y;
         }
+
+        /* The size of the pattern can be larger than 32 bits */
+        offStyle %= (LONGLONG)pebo->pbrush->ulStyleSize;
+        if (offStyle < 0)
+            offStyle += pebo->pbrush->ulStyleSize;
 
         /* Now loop until we have found the style index */
         for (iStyle = 0; offStyle >= pulStyles[iStyle]; iStyle++)
@@ -89,11 +95,11 @@ HandleStyles(
 
         if (diStyle > 0)
         {
-            lStyleMax += pulStyles[iStyle] - offStyle;
+            lStyleMax += pulStyles[iStyle] - (LONG)offStyle;
         }
         else
         {
-            lStyleMax -= offStyle + 1;
+            lStyleMax -= (LONG)offStyle + 1;
         }
     }
     else

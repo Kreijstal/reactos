@@ -44,7 +44,7 @@ typedef struct _BRUSHBODY
     //PREGION prgn;           // 0x074
     //DWORD unk078;         // 0x078
     //DWORD unk07c;           // 0x07c
-    ULONG ulStyleSize;
+    ULONGLONG ulStyleSize;
     LIST_ENTRY ListHead;    // 0x080
 } BRUSHBODY;
 

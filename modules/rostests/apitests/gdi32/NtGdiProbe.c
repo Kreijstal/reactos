@@ -640,6 +640,26 @@ static void Test_Pie_Side(void)
     SelectObject(s_hdc, hbrOld);
 }
 
+static void Test_PenStyle_Sum(void)
+{
+    static const DWORD s_Zero[] = { 0x40000000, 0x40000000, 0x40000000, 0x40000000 };
+    LOGBRUSH lb = { BS_SOLID, RGB(255, 0, 0), 0 };
+    HGDIOBJ hpenOld;
+    HPEN hpen;
+
+    /* The sum of the lengths does not fit in 32 bits, it would be 0 */
+    hpen = ExtCreatePen(PS_COSMETIC | PS_USERSTYLE, 1, &lb, _countof(s_Zero), s_Zero);
+    ok(hpen != NULL, "No pen\n");
+    hpenOld = SelectObject(s_hdc, hpen);
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    MoveToEx(s_hdc, 0, 5, NULL);
+    ok_int(LineTo(s_hdc, 50, 5), TRUE);
+    ok_long(GetPixel(s_hdc, 10, 5), RGB(255, 0, 0));
+    MoveToEx(s_hdc, 50, 6, NULL);
+    ok_int(LineTo(s_hdc, 0, 7), TRUE);
+    DeleteObject(SelectObject(s_hdc, hpenOld));
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -669,6 +689,7 @@ START_TEST(NtGdiProbe)
         Test_Ellipse_Size,
         Test_Chord_Overflow,
         Test_Pie_Side,
+        Test_PenStyle_Sum, /* 26 */
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
