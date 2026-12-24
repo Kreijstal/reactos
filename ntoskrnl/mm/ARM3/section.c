@@ -3459,13 +3459,15 @@ MiDeleteARM3Section(PVOID ObjectBody)
         KeReleaseGuardedMutex(&MmSectionBasedMutex);
     }
 
-    /* Lock the PFN database */
-    OldIrql = MiAcquirePfnLock();
-
+    /* The segment is in paged pool, and can be paged out: read it before the
+     * PFN lock raises the IRQL. The reference of the section keeps it. */
     ASSERT(SectionObject->Segment);
     ASSERT(SectionObject->Segment->ControlArea);
 
     ControlArea = SectionObject->Segment->ControlArea;
+
+    /* Lock the PFN database */
+    OldIrql = MiAcquirePfnLock();
 
     /* Dereference */
     ControlArea->NumberOfSectionReferences--;
