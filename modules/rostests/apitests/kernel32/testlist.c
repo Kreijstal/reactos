@@ -6,6 +6,7 @@ extern void func_ActCtxWithXmlNamespaces(void);
 extern void func_CdRomMedia(void);
 extern void func_ConditionVariable(void);
 extern void func_ConsoleCP(void);
+extern void func_ConsoleFont(void);
 extern void func_ConsoleCtrlHandler(void);
 #if DLL_EXPORT_VERSION >= 0x0A00
 extern void func_PseudoConsole(void);
@@ -99,6 +100,7 @@ const struct test winetest_testlist[] =
     { "CdRomMedia",                  func_CdRomMedia },
     { "ConditionVariable",           func_ConditionVariable },
     { "ConsoleCP",                   func_ConsoleCP },
+    { "ConsoleFont",                  func_ConsoleFont },
     { "ConsoleCtrlHandler",          func_ConsoleCtrlHandler },
 #if DLL_EXPORT_VERSION >= 0x0A00
     { "PseudoConsole",               func_PseudoConsole },
