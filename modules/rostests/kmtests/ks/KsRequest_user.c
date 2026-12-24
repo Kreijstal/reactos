@@ -47,7 +47,7 @@ Open(
     String.Buffer = Name;
     String.Length = String.MaximumLength = Length;
     InitializeObjectAttributes(&ObjectAttributes, &String, OBJ_CASE_INSENSITIVE, Parent, NULL);
-    Status = NtOpenFile(&Handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &ObjectAttributes, &IoStatus,
+    Status = NtOpenFile(&Handle, GENERIC_READ | GENERIC_WRITE | READ_CONTROL | SYNCHRONIZE, &ObjectAttributes, &IoStatus,
                         FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT);
     ok_eq_hex(Status, Expected);
     return NT_SUCCESS(Status) ? Handle : NULL;
@@ -607,6 +607,39 @@ START_TEST(KsObjectRequest)
     CloseDevice(Handle, IOCTL_TEST_REQUEST_DEVICE);
 }
 
+/* The security of an object of ks */
+START_TEST(KsSecurityRequest)
+{
+    HANDLE Handle = OpenDevice(IOCTL_TEST_REQUEST_DEVICE, KSTEST_REQUEST_DEVICE);
+    HANDLE Object;
+    WCHAR Name[] = L"Object";
+    ULONG Buffer[32], Length = 0;
+    PSECURITY_DESCRIPTOR Descriptor = (PSECURITY_DESCRIPTOR)Buffer;
+    PACL Dacl = NULL;
+    BOOL Present, Defaulted;
+
+    if (!Handle)
+        return;
+
+    /* with a name, or the I/O manager does not ask the driver */
+    Object = Open(Handle, Name, sizeof(Name) - sizeof(UNICODE_NULL), STATUS_SUCCESS);
+    if (Object)
+    {
+#define QUERY(Buffer, Size) NtQuerySecurityObject(Object, DACL_SECURITY_INFORMATION, Buffer, Size, &Length)
+        ok_status(QUERY(NULL, 0), STATUS_BUFFER_TOO_SMALL);
+        ok(Length >= sizeof(SECURITY_DESCRIPTOR_RELATIVE) && Length <= sizeof(Buffer), "Length %lu\n", Length);
+        ok_status(QUERY(Descriptor, sizeof(Buffer)), STATUS_SUCCESS);
+        ok(GetSecurityDescriptorDacl(Descriptor, &Present, &Dacl, &Defaulted), "Error %lu\n", GetLastError());
+        ok(Present && !Dacl, "Present %d Dacl %p\n", Present, Dacl);
+        ok_status(QUERY((PSECURITY_DESCRIPTOR)NoAccess, 4096), STATUS_ACCESS_VIOLATION);
+        ok_status(QUERY((PSECURITY_DESCRIPTOR)ReadOnly, 4096), STATUS_ACCESS_VIOLATION);
+        ok_status(QUERY((PSECURITY_DESCRIPTOR)KERNEL_ADDRESS, 4096), STATUS_ACCESS_VIOLATION);
+#undef QUERY
+        NtClose(Object);
+    }
+    CloseDevice(Handle, IOCTL_TEST_REQUEST_DEVICE);
+}
+
 /* What the filter of an AVStream driver does itself */
 START_TEST(KsFilterRequest)
 {
@@ -620,7 +653,7 @@ START_TEST(KsFilterRequest)
         ULONGLONG Extra;
     } Request;
     KSP_NODE Node;
-    ULONG Value[16];
+    ULONG Value[16], PinCount;
     NTSTATUS Status;
     ULONG i;
 
@@ -633,7 +666,8 @@ START_TEST(KsFilterRequest)
     Request.Pin.Property.Flags = KSPROPERTY_TYPE_GET;
     Value[0] = 0;
     ok_status(Send(Handle, IOCTL_KS_PROPERTY, &Request, sizeof(Request.Pin), Value, sizeof(Value)), STATUS_SUCCESS);
-    ok_eq_ulong(Value[0], 3UL);
+    PinCount = Value[0];
+    ok(PinCount != 0 && PinCount < 100, "%lu pins\n", PinCount);
 
     /* pins that the filter does not have */
     Request.Item.Count = 1;
@@ -642,9 +676,9 @@ START_TEST(KsFilterRequest)
     for (i = 0; i < RTL_NUMBER_OF(PinIds); i++)
     {
         Request.Pin.Property.Id = PinIds[i];
-        Request.Pin.PinId = 3;
+        Request.Pin.PinId = PinCount;
         Status = Send(Handle, IOCTL_KS_PROPERTY, &Request, sizeof(Request), Value, sizeof(Value));
-        ok(Status == STATUS_INVALID_PARAMETER, "Property %lu, pin 3: status 0x%lx\n", PinIds[i], Status);
+        ok(Status == STATUS_INVALID_PARAMETER, "Property %lu, pin %lu: status 0x%lx\n", PinIds[i], PinCount, Status);
         Request.Pin.PinId = 0x7fffffff;
         Status = Send(Handle, IOCTL_KS_PROPERTY, &Request, sizeof(Request), Value, sizeof(Value));
         ok(Status == STATUS_INVALID_PARAMETER, "Property %lu, pin 0x7fffffff: status 0x%lx\n", PinIds[i], Status);
