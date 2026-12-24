@@ -232,6 +232,9 @@ typedef struct _MM_SECTION_SEGMENT
 	LONG SystemMapCount;
 	LONG UserMapCount;
 
+    /* For MM_DATAFILE_SEGMENT_DELETE_ON_CLOSE */
+    WORK_QUEUE_ITEM DiscardItem;
+
     ULONGLONG LastPage;
 
 	RTL_GENERIC_TABLE PageTable;
@@ -278,6 +281,9 @@ ImageSectionObjectFromSegment(
 #define MM_DATAFILE_SEGMENT_FILE_REF        (0x20)
 /* Only the cache manager writes the pages (MmDisableModifiedWriteOfSection) */
 #define MM_DATAFILE_SEGMENT_NO_MODIFIED_WRITE (0x40)
+/* The pages go with the last section and view (MmForceSectionClosed) */
+#define MM_DATAFILE_SEGMENT_DELETE_ON_CLOSE (0x80)
+#define MM_DATAFILE_SEGMENT_DISCARD_QUEUED  (0x100)
 
 
 #define MA_GetStartingAddress(_MemoryArea) ((_MemoryArea)->VadNode.StartingVpn << PAGE_SHIFT)

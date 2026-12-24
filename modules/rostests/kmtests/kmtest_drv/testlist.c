@@ -139,6 +139,7 @@ KMT_TESTFUNC Test_NpfsCreate;
 KMT_TESTFUNC Test_NpfsFileInfo;
 KMT_TESTFUNC Test_NpfsReadWrite;
 KMT_TESTFUNC Test_NpfsVolumeInfo;
+KMT_TESTFUNC Test_NtfsDeletedView;
 KMT_TESTFUNC Test_NtfsDirIndex;
 KMT_TESTFUNC Test_NtfsCompression;
 KMT_TESTFUNC Test_NtfsCreateSemantics;
@@ -365,6 +366,7 @@ const KMT_TEST TestList[] =
     { "NpfsFileInfo",                       Test_NpfsFileInfo },
     { "NpfsReadWrite",                      Test_NpfsReadWrite },
     { "NpfsVolumeInfo",                     Test_NpfsVolumeInfo },
+    { "NtfsDeletedView",                    Test_NtfsDeletedView },
     { "NtfsDirIndex",                       Test_NtfsDirIndex },
     { "NtfsCompression",                     Test_NtfsCompression },
     { "NtfsCreateSemantics",                 Test_NtfsCreateSemantics },

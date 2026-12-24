@@ -149,6 +149,76 @@ MiGrabDataSection(PSECTION_OBJECT_POINTERS SectionObjectPointer)
     return Segment;
 }
 
+static
+BOOLEAN
+MiIsDataSegmentUnused(
+    _In_ PMM_SECTION_SEGMENT Segment)
+{
+    MI_ASSERT_PFN_LOCK_HELD();
+    return Segment->SectionCount == 0 && Segment->UserMapCount == 0 && Segment->SystemMapCount == 0;
+}
+
+static WORKER_THREAD_ROUTINE MiDiscardSegmentWorker;
+
+static
+VOID
+NTAPI
+MiDiscardSegmentWorker(
+    _In_ PVOID Context)
+{
+    PMM_SECTION_SEGMENT Segment = Context;
+    PSECTION_OBJECT_POINTERS SectionObjectPointer = Segment->FileObject->SectionObjectPointer;
+    IO_STATUS_BLOCK IoStatus;
+    BOOLEAN Unused;
+    KIRQL OldIrql;
+
+    OldIrql = MiAcquirePfnLock();
+    Segment->SegFlags &= ~MM_DATAFILE_SEGMENT_DISCARD_QUEUED;
+    Unused = MiIsDataSegmentUnused(Segment);
+    MiReleasePfnLock(OldIrql);
+
+    /* What was written through the views is not lost: a deleted file has no
+     * place for it and its file system ignores the write, any other gets it.
+     * Whoever maps the file from now on keeps the pages, MmPurgeSegment stops
+     * at the first that is in use. */
+    if (Unused)
+    {
+        MmFlushSegment(SectionObjectPointer, NULL, 0, &IoStatus);
+        if (NT_SUCCESS(IoStatus.Status))
+            MmPurgeSegment(SectionObjectPointer, NULL, 0);
+    }
+
+    MmDereferenceSegment(Segment);
+}
+
+/*
+ * Every page in memory holds a reference to its segment, so the pages of a
+ * file outlive its last section and view until the pager wants them. After
+ * MmForceSectionClosed(DelayClose) they are not to: let them go. A worker does
+ * it, the caller may hold the address space, and the write needs the file
+ * system. The caller holds the PFN lock and a reference.
+ */
+static
+VOID
+MiQueueSegmentDiscard(
+    _In_ PMM_SECTION_SEGMENT Segment)
+{
+    MI_ASSERT_PFN_LOCK_HELD();
+
+    if (!(*Segment->Flags & MM_DATAFILE_SEGMENT) ||
+        !(Segment->SegFlags & MM_DATAFILE_SEGMENT_DELETE_ON_CLOSE) ||
+        (Segment->SegFlags & (MM_SEGMENT_INDELETE | MM_DATAFILE_SEGMENT_DISCARD_QUEUED)) ||
+        !MiIsDataSegmentUnused(Segment))
+    {
+        return;
+    }
+
+    Segment->SegFlags |= MM_DATAFILE_SEGMENT_DISCARD_QUEUED;
+    InterlockedIncrement64(Segment->ReferenceCount);
+    ExInitializeWorkItem(&Segment->DiscardItem, MiDiscardSegmentWorker, Segment);
+    ExQueueWorkItem(&Segment->DiscardItem, DelayedWorkQueue);
+}
+
 #ifdef _WIN64
 static VOID MiReleaseImageRange(_Inout_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject);
 static VOID MiRelocateImagePage(_In_ PMM_IMAGE_SECTION_OBJECT ImageSectionObject, _In_ ULONG Rva, _In_ PFN_NUMBER Page);
@@ -2594,6 +2664,7 @@ MmpDeleteSection(PVOID ObjectBody)
 
         KIRQL OldIrql = MiAcquirePfnLock();
         Segment->SectionCount--;
+        MiQueueSegmentDiscard(Segment);
 
         /* MmDereferenceSegmentWithLock releases PFN lock */
         MmDereferenceSegmentWithLock(Segment, OldIrql);
@@ -4494,6 +4565,13 @@ MmUnmapViewOfSegment(PMMSUPPORT AddressSpace,
     else
         InterlockedDecrement(&Segment->UserMapCount);
 
+    if (*Segment->Flags & MM_DATAFILE_SEGMENT_DELETE_ON_CLOSE)
+    {
+        KIRQL OldIrql = MiAcquirePfnLock();
+        MiQueueSegmentDiscard(Segment);
+        MiReleasePfnLock(OldIrql);
+    }
+
     MmDereferenceSegment(Segment);
     return Status;
 }
@@ -5684,8 +5762,17 @@ MmForceSectionClosed(IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
         {
             BOOLEAN CanPurge;
 
+            /* Whoever still uses it does not keep the pages for good: they go
+             * with the last section and view. */
+            if (DelayClose)
+            {
+                KIRQL OldIrql = MiAcquirePfnLock();
+                Segment->SegFlags |= MM_DATAFILE_SEGMENT_DELETE_ON_CLOSE;
+                MiReleasePfnLock(OldIrql);
+            }
+
             MmLockSectionSegment(Segment);
-            if (Segment->SectionCount != 0 || SectionObjectPointer->SharedCacheMap != NULL)
+            if (Segment->SectionCount != 0 || Segment->UserMapCount != 0 || SectionObjectPointer->SharedCacheMap != NULL)
             {
                 DataOk = DelayClose;
                 CanPurge = FALSE;
