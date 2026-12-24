@@ -1176,6 +1176,132 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
     return Status;
 }
 
+/*
+ * Brings the page of a prototype PTE back into memory if it is in the page
+ * file, or waits for the thread that is doing it.
+ *
+ * Returns FALSE if there was nothing to do, with the PFN lock still held.
+ * Otherwise the PFN lock is released and the working set lock was dropped in
+ * between: nothing the caller knew about the address is certain anymore, the
+ * section itself may be gone. The page is left in transition, mapped by
+ * nobody, and the access has to fault again.
+ */
+static
+BOOLEAN
+MiPageInPrototypePte(
+    _In_ PMMPTE PointerProtoPte,
+    _In_ KIRQL OldIrql,
+    _Out_ PNTSTATUS Status)
+{
+    MI_FAULT_WS_STATE WsState;
+    MMPTE TempPte = *PointerProtoPte;
+    PFN_NUMBER Page;
+    PMMPFN Pfn1;
+    ULONG Protection;
+    SWAPENTRY SwapEntry;
+
+    MI_ASSERT_PFN_LOCK_HELD();
+    *Status = STATUS_SUCCESS;
+
+    if (TempPte.u.Hard.Valid || TempPte.u.Soft.Prototype)
+        return FALSE;
+
+    if (TempPte.u.Soft.Transition)
+    {
+        KEVENT Event;
+        PKEVENT PreviousEvent;
+
+        Pfn1 = MiGetPfnEntry(TempPte.u.Trans.PageFrameNumber);
+        if (!Pfn1->u3.e1.ReadInProgress)
+            return FALSE;
+
+        /* Another thread is reading it. It wakes us, we wake the one before. */
+        KeInitializeEvent(&Event, NotificationEvent, FALSE);
+        PreviousEvent = Pfn1->u1.Event;
+        Pfn1->u1.Event = &Event;
+        MiReleasePfnLock(OldIrql);
+
+        MiDropWorkingSetLock(&WsState);
+        KeWaitForSingleObject(&Event, WrPageIn, KernelMode, FALSE, NULL);
+        if (PreviousEvent != NULL)
+            KeSetEvent(PreviousEvent, IO_NO_INCREMENT, FALSE);
+        MiRetakeWorkingSetLock(&WsState);
+        return TRUE;
+    }
+
+    if (TempPte.u.Soft.PageFileHigh == 0)
+        return FALSE;
+
+    Protection = TempPte.u.Soft.Protection;
+    SwapEntry = ENTRY_FROM_FILE_OFFSET(TempPte.u.Soft.PageFileLow, TempPte.u.Soft.PageFileHigh);
+
+    MI_SET_USAGE(MI_USAGE_PAGE_FILE);
+    MI_SET_PROCESS2("Section");
+    Page = MiRemoveAnyPage(MI_GET_NEXT_COLOR());
+    if (Page == 0)
+    {
+        MiReleasePfnLock(OldIrql);
+        *Status = STATUS_NO_MEMORY;
+        return TRUE;
+    }
+
+    /* This keeps a share on the page of prototype PTEs, which stays resident
+     * for as long as this one is in transition. The only reference is the one
+     * of the read. */
+    MiInitializePfn(Page, PointerProtoPte, TRUE);
+    Pfn1 = MI_PFN_ELEMENT(Page);
+    ASSERT(Pfn1->u1.Event == NULL);
+    Pfn1->u3.e1.PrototypePte = 1;
+    Pfn1->u3.e1.ReadInProgress = 1;
+    Pfn1->u3.e1.PageLocation = TransitionPage;
+    Pfn1->u2.ShareCount = 0;
+    MI_MAKE_TRANSITION_PTE(&TempPte, Page, Protection);
+    MI_WRITE_INVALID_PTE(PointerProtoPte, TempPte);
+    MiReleasePfnLock(OldIrql);
+
+    /* For the reasons see MiResolvePageFileFault */
+    MiDropWorkingSetLock(&WsState);
+    *Status = MiReadPageFile(Page, FILE_FROM_ENTRY(SwapEntry), OFFSET_FROM_ENTRY(SwapEntry));
+    MiRetakeWorkingSetLock(&WsState);
+
+    OldIrql = MiAcquirePfnLock();
+    ASSERT(Pfn1->u3.e1.ReadInProgress == 1);
+    ASSERT(Pfn1->u2.ShareCount == 0);
+    Pfn1->u3.e1.ReadInProgress = 0;
+    if (Pfn1->u1.Event != NULL)
+    {
+        KeSetEvent(Pfn1->u1.Event, IO_NO_INCREMENT, FALSE);
+        Pfn1->u1.Event = NULL;
+    }
+
+    if (MI_IS_PFN_DELETED(Pfn1))
+    {
+        /* The section went away meanwhile, see MiSegmentDelete. That did not
+         * know about the slot. */
+        MmFreeSwapPage(SwapEntry);
+        *Status = STATUS_SUCCESS;
+    }
+    else if (NT_SUCCESS(*Status))
+    {
+        /* The page can change from now on, so the copy is worth nothing */
+        MmFreeSwapPage(SwapEntry);
+        MI_MAKE_SOFTWARE_PTE(&Pfn1->OriginalPte, Protection);
+    }
+    else
+    {
+        /* The page file has the only copy: leave things as they were */
+        DPRINT1("Page file read failed with %lx for prototype PTE %p\n", *Status, PointerProtoPte);
+        MI_WRITE_INVALID_PTE(PointerProtoPte, Pfn1->OriginalPte);
+        MiDecrementShareCount(MiGetPfnEntry(Pfn1->u4.PteFrame), Pfn1->u4.PteFrame);
+        MI_SET_PFN_DELETED(Pfn1);
+    }
+
+    /* To the modified list, or freed if it is marked as deleted */
+    MiDecrementReferenceCount(Pfn1, Page);
+    MiReleasePfnLock(OldIrql);
+    return TRUE;
+}
+
 static
 NTSTATUS
 NTAPI
@@ -1262,6 +1388,11 @@ MiResolveTransitionFault(IN BOOLEAN StoreInstruction,
         DPRINT("Transition page being written out\n");
         ASSERT(Pfn1->u3.e1.PageLocation == TransitionPage);
         MiReferenceUnusedPageAndBumpLockCount(Pfn1);
+
+        /* It can change now, and the copy is no good then. The write of a
+         * private page ends with it mapped, but a shared one can be unmapped
+         * again before that. */
+        Pfn1->u3.e1.Modified = 1;
     }
     else
     {
@@ -1530,7 +1661,7 @@ MiResolveProtoPteFault(IN BOOLEAN StoreInstruction,
     }
     else
     {
-        /* We also don't support paged out pages */
+        /* MiDispatchFault has paged it in */
         ASSERT(TempPte.u.Soft.PageFileHigh == 0);
 
         /* Resolve the demand zero fault */
@@ -1622,6 +1753,11 @@ MiDispatchFault(IN ULONG FaultCode,
                 return STATUS_SUCCESS;
             }
 
+            /* The view shares the page with those of processes, and it may
+             * have been paged out there. */
+            if (MiPageInPrototypePte(PointerProtoPte, LockIrql, &Status))
+                return Status;
+
             /* Resolve the fault -- this will release the PFN lock */
             Status = MiResolveProtoPteFault(!MI_IS_NOT_PRESENT_FAULT(FaultCode),
                                             Address,
@@ -1673,6 +1809,10 @@ MiDispatchFault(IN ULONG FaultCode,
                 return STATUS_SUCCESS;
             }
 
+            /* If it is in the page file, get it and have the access fault again */
+            if (MiPageInPrototypePte(PointerProtoPte, LockIrql, &Status))
+                return Status;
+
             /* Capture the PTE */
             TempPte = *PointerProtoPte;
 
@@ -1700,8 +1840,15 @@ MiDispatchFault(IN ULONG FaultCode,
                     ASSERT(Pfn1->u3.e1.ReadInProgress == 0);
                     ASSERT(Pfn1->u4.InPageError == 0);
 
-                    /* Get the page */
-                    MiUnlinkPageFromList(Pfn1);
+                    /* Get the page. It is on no list while it is being written
+                     * out or locked for I/O, as in MiResolveTransitionFault. */
+                    if (Pfn1->u3.e2.ReferenceCount == 0)
+                        MiUnlinkPageFromList(Pfn1);
+                    else
+                        ASSERT(Pfn1->u3.e1.PageLocation == TransitionPage);
+
+                    /* It can change now: a copy being written is no good */
+                    Pfn1->u3.e1.Modified = 1;
 
                     /* Bump its reference count */
                     ASSERT(Pfn1->u2.ShareCount == 0);
@@ -1991,6 +2138,10 @@ MiAddPrivatePageToWorkingSet(
     PMMPFN Pfn1;
 
     if (Address > MM_HIGHEST_USER_ADDRESS) return;
+
+    /* Reading a page back in drops the working set lock. The address range can
+     * have been freed meanwhile, along with its page table. */
+    if (!MiHasPageTable(Address)) return;
 
     PointerPte = MiAddressToPte(Address);
     if (PointerPte->u.Hard.Valid == 0) return;

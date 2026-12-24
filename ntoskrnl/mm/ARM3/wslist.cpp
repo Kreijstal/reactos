@@ -603,7 +603,210 @@ TrimWsList(PMMWSL WsList, PFN_NUMBER *Victims, ULONG MaxVictims, BOOLEAN Aggress
 }
 
 /*
- * Ends the pager's ownership of a page taken by TrimWsList.
+ * The pages of sections backed by the page file have no working set entries:
+ * an entry is found through its page, and these can be in many working sets.
+ * They are found through the views instead.
+ */
+static
+BOOLEAN
+IsPageFileView(PMMVAD Vad)
+{
+    return !MI_IS_MEMORY_AREA_VAD(Vad) &&
+           !Vad->u.VadFlags.PrivateMemory &&
+           (Vad->u.VadFlags.VadType == VadNone) &&
+           (Vad->FirstPrototypePte != NULL) &&
+           (Vad->ControlArea != NULL) &&
+           !Vad->ControlArea->u.Flags.File &&
+           !Vad->ControlArea->u.Flags.Image &&
+           !Vad->ControlArea->u.Flags.PhysicalMemory;
+}
+
+static
+PMMADDRESS_NODE
+FirstVadNode(PEPROCESS Process)
+{
+    PMMADDRESS_NODE Node = Process->VadRoot.BalancedRoot.RightChild;
+
+    while ((Node != NULL) && (Node->LeftChild != NULL))
+        Node = Node->LeftChild;
+    return Node;
+}
+
+/*
+ * Returns about how many pages of such sections the process has mapped. Every
+ * pass of the pager needs this, with the working set lock held that the
+ * process needs for its faults, so do not look at every page: a page table
+ * has a share for each page it maps. Pages of others in the same page table
+ * and private copies count, too. The process must be attached, with its
+ * working set lock held.
+ */
+static
+SIZE_T
+CountSectionViewPages(PEPROCESS Process)
+{
+    SIZE_T Ret = 0;
+
+    for (PMMADDRESS_NODE Node = FirstVadNode(Process); Node != NULL; Node = MiGetNextNode(Node))
+    {
+        PMMVAD Vad = (PMMVAD)Node;
+
+        if (!IsPageFileView(Vad))
+            continue;
+
+        ULONG_PTR Last;
+        for (ULONG_PTR Vpn = Vad->StartingVpn; Vpn <= Vad->EndingVpn; Vpn = Last + 1)
+        {
+            PVOID Address = (PVOID)(Vpn << PAGE_SHIFT);
+
+            Last = min(Vpn | (PTE_PER_PAGE - 1), Vad->EndingVpn);
+            if (!MiHasPageTable(Address))
+                continue;
+
+            PMMPFN Pfn = MiGetPfnEntry(PFN_FROM_PTE(MiAddressToPte(MiAddressToPte(Address))));
+            SIZE_T Mapped = Pfn->u2.ShareCount;
+
+            /* One share is that of the page table itself */
+            if (Mapped > 1)
+                Ret += min(Mapped - 1, Last - Vpn + 1);
+        }
+    }
+
+    return Ret;
+}
+
+/*
+ * Takes pages between two page numbers that were not accessed since the last
+ * visit out of the process, and returns how many. Stops after examining *Limit
+ * pages, and lowers *Limit by those examined; *Next is where to go on.
+ *
+ * A page nobody maps anymore goes to the modified list, from where
+ * WriteModifiedSectionPages gets it. The process must be attached, with its
+ * working set lock held exclusively.
+ */
+static
+SIZE_T
+WalkSectionViews(PEPROCESS Process, ULONG_PTR First, ULONG_PTR Last, PULONG Limit, PULONG_PTR Next)
+{
+    SIZE_T Ret = 0;
+
+    *Next = 0;
+
+    for (PMMADDRESS_NODE Node = FirstVadNode(Process); Node != NULL; Node = MiGetNextNode(Node))
+    {
+        PMMVAD Vad = (PMMVAD)Node;
+
+        if ((Vad->EndingVpn < First) || (Vad->StartingVpn > Last) || !IsPageFileView(Vad))
+            continue;
+
+        ULONG_PTR End = min(Vad->EndingVpn, Last);
+        BOOLEAN Checked = FALSE;
+        for (ULONG_PTR Vpn = max(Vad->StartingVpn, First); Vpn <= End; Vpn++)
+        {
+            PVOID Address = (PVOID)(Vpn << PAGE_SHIFT);
+            PMMPTE PointerPte = MiAddressToPte(Address);
+
+            if (!Checked || MiIsPteOnPdeBoundary(PointerPte))
+            {
+                Checked = TRUE;
+                if (!MiHasPageTable(Address))
+                {
+                    /* On to the next page table */
+                    Checked = FALSE;
+                    Vpn |= PTE_PER_PAGE - 1;
+                    continue;
+                }
+            }
+
+            if (!PointerPte->u.Hard.Valid)
+                continue;
+
+            /* A private copy of a page is in the working set */
+            PFN_NUMBER Page = PFN_FROM_PTE(PointerPte);
+            PMMPFN Pfn = MiGetPfnEntry(Page);
+            if ((Pfn == NULL) || MI_IS_ROS_PFN(Pfn) || !Pfn->u3.e1.PrototypePte)
+                continue;
+
+            if (*Limit == 0)
+            {
+                *Next = Vpn;
+                return Ret;
+            }
+            --*Limit;
+
+            /* As in TrimWsList */
+            if (PointerPte->u.Hard.Accessed)
+            {
+                PointerPte->u.Hard.Accessed = 0;
+                KeInvalidateTlbEntry(Address);
+                continue;
+            }
+
+            /* The view goes back to finding the page through its prototype
+             * PTE. The protection can be another one than that of the view. */
+            MMPTE TempPte = *PointerPte;
+            ULONG Protection = MM_READONLY;
+            if (MI_IS_PAGE_COPY_ON_WRITE(&TempPte))
+                Protection = MM_WRITECOPY;
+            else if (MI_IS_PAGE_WRITEABLE(&TempPte))
+                Protection = MM_READWRITE;
+#if _MI_HAS_NO_EXECUTE
+            if (MI_IS_PAGE_EXECUTABLE(&TempPte))
+                Protection |= MM_EXECUTE;
+#endif
+            TempPte = PrototypePte;
+            TempPte.u.Soft.Protection = Protection;
+
+            {
+                ntoskrnl::MiPfnLockGuard PfnLock;
+
+                /* Locked for I/O: taking it away gains nothing */
+                if (Pfn->u3.e2.ReferenceCount != 1)
+                    continue;
+
+                /* There is no copy of it in the page file */
+                Pfn->u3.e1.Modified = 1;
+                MI_WRITE_INVALID_PTE(PointerPte, TempPte);
+
+                /* What MiCompleteProtoPteFault took */
+                PFN_NUMBER TablePage = PFN_FROM_PTE(MiAddressToPte(PointerPte));
+                MiDecrementShareCount(MiGetPfnEntry(TablePage), TablePage);
+                MiDecrementShareCount(Pfn, Page);
+            }
+
+            /* The page is not reused before that: it has to be written first,
+             * and only this thread does that */
+            MiInvalidateTlbEntryAllProcessors(Address);
+            Ret++;
+        }
+    }
+
+    return Ret;
+}
+
+/* Takes section pages out of a process, going on where the last visit ended */
+static
+SIZE_T
+TrimSectionViews(PEPROCESS Process, PMMWSL WsList, PULONG ScannedOut)
+{
+    ULONG Limit = MI_TRIM_MAX_SCAN;
+    ULONG_PTR Next;
+
+    /* There is no hash table, as there are no entries for shared pages. Its
+     * address is where the sweep over the views goes on. */
+    ULONG_PTR Start = (ULONG_PTR)WsList->HashTableStart >> PAGE_SHIFT;
+
+    SIZE_T Ret = WalkSectionViews(Process, Start, MAXULONG_PTR, &Limit, &Next);
+    if ((Next == 0) && (Start != 0) && (Limit != 0))
+        Ret += WalkSectionViews(Process, 0, Start - 1, &Limit, &Next);
+
+    WsList->HashTableStart = (PVOID)(Next << PAGE_SHIFT);
+    *ScannedOut = MI_TRIM_MAX_SCAN - Limit;
+    return Ret;
+}
+
+/*
+ * Ends the pager's ownership of a page taken by TrimWsList or
+ * WriteModifiedSectionPages.
  *
  * WrittenOut says whether SwapEntry now holds a good copy of the page. If it
  * does, the mapping becomes a page-file PTE and the page is freed; if it does
@@ -622,6 +825,20 @@ MiReleaseTrimmedPage(PFN_NUMBER Page, SWAPENTRY SwapEntry, BOOLEAN WrittenOut)
     ASSERT(Pfn->u3.e2.ReferenceCount >= 1);
 
     Pfn->u3.e1.WriteInProgress = 0;
+
+    /* A shared page can have been mapped, changed and unmapped again while it
+     * was written. Being mapped set the flag again. */
+    if (Pfn->u3.e1.PrototypePte &&
+        (!WrittenOut || Pfn->u3.e1.Modified || MI_IS_PFN_DELETED(Pfn)))
+    {
+        if (SwapEntry != 0)
+            MmFreeSwapPage(SwapEntry);
+        Pfn->u3.e1.Modified = 1;
+
+        /* If nobody has it, back to the modified list, or freed */
+        MiDecrementReferenceCount(Pfn, Page);
+        return;
+    }
 
     if (Pfn->u2.ShareCount != 0)
     {
@@ -797,6 +1014,65 @@ WriteTrimmedPages(PFN_NUMBER *Victims, ULONG Count)
     }
 
     return Written;
+}
+
+/*
+ * Writes pages of sections that nobody maps from the modified list to the page
+ * file and frees them. The private pages on the list were put there because
+ * there was no room in the page file; their PTEs can only be reached from
+ * their process, which gets them back when it needs them.
+ */
+static
+ULONG
+WriteModifiedSectionPages(VOID)
+{
+    ULONG Total = 0;
+
+    for (ULONG Batch = 0; Batch < MI_TRIM_CLUSTER_SIZE; Batch++)
+    {
+        PFN_NUMBER Pages[MI_PAGEFILE_WRITE_CLUSTER];
+        ULONG Count = 0;
+
+        if (MmAvailablePages >= MiTrimGoalPages())
+            break;
+
+        {
+            ntoskrnl::MiPfnLockGuard PfnLock;
+            PFN_NUMBER Page = MmModifiedPageListByColor[0].Flink;
+
+            for (ULONG Scanned = 0;
+                 (Page != LIST_HEAD) && (Scanned < MI_TRIM_MAX_SCAN) && (Count < MI_PAGEFILE_WRITE_CLUSTER);
+                 Scanned++)
+            {
+                PMMPFN Pfn = MiGetPfnEntry(Page);
+                PFN_NUMBER Next = Pfn->u1.Flink;
+
+                if (Pfn->u3.e1.PrototypePte)
+                {
+                    /* The write holds the only reference. A fault takes the
+                     * page back meanwhile, see MiDispatchFault. */
+                    MiUnlinkPageFromList(Pfn);
+                    Pfn->u3.e2.ReferenceCount = 1;
+                    Pfn->u3.e1.PageLocation = TransitionPage;
+                    Pfn->u3.e1.WriteInProgress = 1;
+                    Pfn->u3.e1.Modified = 0;
+                    Pages[Count++] = Page;
+                }
+
+                Page = Next;
+            }
+        }
+
+        if (Count == 0)
+            break;
+
+        ULONG Written = WriteTrimmedPages(Pages, Count);
+        Total += Written;
+        if (Written < Count)
+            break;
+    }
+
+    return Total;
 }
 
 /* GLOBAL FUNCTIONS ***********************************************************/
@@ -1111,13 +1387,6 @@ MiTrimWorkingSetsPass(PULONG ScannedOut, SIZE_T *LargestWs)
          * mark the ordinary age-based choice reclaims idle pages gently. */
         BOOLEAN Aggressive = MmAvailablePages < (MiTrimGoalPages() / 2);
 
-        /* Taking pages regardless of their age strips a process of what it is
-         * using. Do that to the processes that hold the memory, not to all of
-         * them alike: a small process gives next to nothing, and would then
-         * have to wait for its few pages behind the one that uses up memory. */
-        if (WsPages > *LargestWs) *LargestWs = WsPages;
-        BOOLEAN Spare = Aggressive && (WsPages < Threshold);
-
         /* Every page taken costs one synchronous page file write, so take few
          * of them per visit while the shortage is mild and the whole cluster
          * once the reserve is genuinely running out. */
@@ -1130,13 +1399,24 @@ MiTrimWorkingSetsPass(PULONG ScannedOut, SIZE_T *LargestWs)
         /* Share-lock for now, we're only reading */
         MiLockWorkingSetShared(PsGetCurrentThread(), Vm);
 
+        /* Pages of sections are not in the size of the working set */
+        SIZE_T ViewPages = Process ? CountSectionViewPages(Process) : 0;
+        SIZE_T HeldPages = WsPages + ViewPages;
+
+        /* Taking pages regardless of their age strips a process of what it is
+         * using. Do that to the processes that hold the memory, not to all of
+         * them alike: a small process gives next to nothing, and would then
+         * have to wait for its few pages behind the one that uses up memory. */
+        if (HeldPages > *LargestWs) *LargestWs = HeldPages;
+        BOOLEAN Spare = Aggressive && (HeldPages < Threshold);
+
         /* Reaching this point already means the system is short of pages -- the
          * loop breaks out otherwise -- so a process may be trimmed back toward
          * its minimum working set. Waiting for it to exceed its *maximum*
          * first would mean never trimming at all: the default maximum is very
          * nearly the whole of RAM, so no single process reaches it before the
          * free list runs dry. */
-        if (!Spare && (WsPages > MinimumWs) &&
+        if (!Spare && (HeldPages > MinimumWs) &&
             MiConvertSharedWorkingSetLockToExclusive(PsGetCurrentThread(), Vm))
         {
             /* We're done */
@@ -1144,9 +1424,25 @@ MiTrimWorkingSetsPass(PULONG ScannedOut, SIZE_T *LargestWs)
 
             ULONG Scanned = 0;
 
-            Trimmed = TrimWsList(Vm->VmWorkingSetList, Victims, ClusterSize,
-                                 Aggressive, &Scanned);
-            TotalScanned += Scanned;
+            if (WsPages > MinimumWs)
+            {
+                Trimmed = TrimWsList(Vm->VmWorkingSetList, Victims, ClusterSize,
+                                     Aggressive, &Scanned);
+                TotalScanned += Scanned;
+            }
+
+            /* Those that hold the memory give section pages in a mild shortage,
+             * too. If nobody does, the pager only gets the code pages of
+             * everybody, over and over. The first pass finds out who it is. */
+            if ((ViewPages != 0) && !Aggressive && (Threshold == 0))
+            {
+                TotalScanned++;
+            }
+            else if ((ViewPages != 0) && (HeldPages >= Threshold))
+            {
+                TrimSectionViews(Process, Vm->VmWorkingSetList, &Scanned);
+                TotalScanned += Scanned;
+            }
 
             /* We're done */
             Vm->WorkingSetSize -= Trimmed * PAGE_SIZE;
@@ -1218,6 +1514,7 @@ MmWorkingSetManager(VOID)
 
         ULONG Scanned = 0;
         ULONG Written = MiTrimWorkingSetsPass(&Scanned, &LargestWs);
+        Written += WriteModifiedSectionPages();
 
         /* A pass that wrote nothing has not necessarily failed: the first
          * sweep over a large working set finds every page freshly accessed

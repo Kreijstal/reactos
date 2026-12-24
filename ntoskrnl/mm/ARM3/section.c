@@ -824,13 +824,22 @@ MiSegmentDelete(IN PSEGMENT Segment)
             PteForProto = MiAddressToPte(PointerPte);
             if (!PteForProto->u.Hard.Valid)
             {
-                /* A page of prototype PTEs that is not resident holds nothing
-                 * to clean up: either nobody ever wrote it, or it was paged
-                 * out, which it only can be while none of its prototype PTEs
-                 * is valid or in transition (the page each of those maps
-                 * keeps a share on it, see MiInitializePfn, and the trimmer
-                 * only takes unshared pages). Freeing the segment releases
-                 * whatever the page file holds of it. */
+                /* A page of prototype PTEs that nobody ever wrote holds
+                 * nothing to clean up. If it was paged out itself, there can be
+                 * prototype PTEs in it whose pages are in the page file, too,
+                 * and have to be given back there. (None is valid or in
+                 * transition: the page each of those maps keeps a share on it,
+                 * see MiInitializePfn, and the trimmer only takes unshared
+                 * pages.) Bring it in, and look again: it can be gone by then. */
+                if (PteForProto->u.Soft.Transition || (PteForProto->u.Soft.PageFileHigh != 0))
+                {
+                    MiReleasePfnLock(OldIrql);
+                    ASSERT(!MM_ANY_WS_LOCK_HELD(PsGetCurrentThread()));
+                    (VOID)*(volatile ULONG_PTR *)PointerPte;
+                    OldIrql = MiAcquirePfnLock();
+                    continue;
+                }
+
                 PointerPte = (PMMPTE)PAGE_ALIGN((PUCHAR)PointerPte + PAGE_SIZE);
                 continue;
             }
@@ -881,8 +890,9 @@ MiSegmentDelete(IN PSEGMENT Segment)
             }
             else if (TempPte.u.Soft.PageFileHigh != 0)
             {
-                /* Should not happen for now */
-                ASSERT(FALSE);
+                /* Nothing else refers to the slot */
+                MmFreeSwapPage(ENTRY_FROM_FILE_OFFSET(TempPte.u.Soft.PageFileLow,
+                                                      TempPte.u.Soft.PageFileHigh));
             }
         }
         else
