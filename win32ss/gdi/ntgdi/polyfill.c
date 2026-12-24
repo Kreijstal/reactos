@@ -353,6 +353,39 @@ POLYGONFILL_UpdateScanline(FILL_EDGE* pEdge, int Scanline)
 }
 
 /*
+** Moves an edge to the scanline Scanline, with the same result as calling
+** POLYGONFILL_UpdateScanline for all the scanlines before.
+*/
+static
+void
+FASTCALL
+POLYGONFILL_SkipToScanline(FILL_EDGE* pEdge, int Scanline)
+{
+    ULONGLONG Lines, Steps;
+
+    /* An edge outside of the scanline is not used, or starts later */
+    if (pEdge->FromY >= Scanline || pEdge->ToY <= Scanline)
+        return;
+
+    /* Lines < absdy, so no product here is larger than 64 bits */
+    Lines = (LONGLONG)Scanline - pEdge->FromY;
+    if (pEdge->xmajor)
+    {
+        /* The number of steps until the error is large enough for all lines */
+        Steps = (Lines * pEdge->absdx - pEdge->Error + pEdge->absdy - 1) / pEdge->absdy;
+        pEdge->Error += Steps * pEdge->absdy - Lines * pEdge->absdx;
+    }
+    else
+    {
+        Steps = (Lines * pEdge->absdx + pEdge->Error) / pEdge->ErrorMax;
+        pEdge->Error += Lines * pEdge->absdx - Steps * pEdge->ErrorMax;
+    }
+
+    pEdge->x = (int)(pEdge->x + pEdge->XDirection * (LONGLONG)Steps);
+    pEdge->y = Scanline;
+}
+
+/*
  * This method updates the Active edge collection for the scanline Scanline.
  */
 static
@@ -599,15 +632,29 @@ IntFillPolygon(
     FILL_EDGE_LIST *list = 0;
     FILL_EDGE *ActiveHead = 0;
     FILL_EDGE *pLeft, *pRight;
-    int ScanLine;
+    int ScanLine, i;
 
     //DPRINT("IntFillPolygon\n");
+
+    /* There can be billions of lines, but only these are visible */
+    DestRect.top = max(DestRect.top, 0);
+    DestRect.bottom = min(DestRect.bottom, psurf->SurfObj.sizlBitmap.cy);
+    if (pco)
+    {
+        DestRect.top = max(DestRect.top, pco->rclBounds.top);
+        DestRect.bottom = min(DestRect.bottom, pco->rclBounds.bottom);
+    }
+    if (DestRect.top >= DestRect.bottom)
+        return TRUE;
 
     /* Create Edge List. */
     list = POLYGONFILL_MakeEdgeList(Points, Count);
     /* DEBUG_PRINT_EDGELIST(list); */
     if (NULL == list)
         return FALSE;
+
+    for (i = 0; i < list->Count; i++)
+        POLYGONFILL_SkipToScanline(list->Edges[i], DestRect.top);
 
     /* For each Scanline from DestRect.top to DestRect.bottom, determine line segments to draw */
     for (ScanLine = DestRect.top; ScanLine < DestRect.bottom; ++ScanLine)
