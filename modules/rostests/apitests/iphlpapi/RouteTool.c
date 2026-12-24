@@ -87,6 +87,46 @@ InterfaceReaches(PMIB_IPADDRTABLE Table, DWORD IfIndex, DWORD Gateway)
     return FALSE;
 }
 
+/* A gateway that no interface has a network for is refused */
+static
+void
+TestUnreachable(PMIB_IPADDRTABLE Table, PMIB_IPFORWARDROW Route)
+{
+    static const PCSTR Gateways[] = { "10.9.9.9", "172.30.9.9", "198.51.100.9" };
+    MIB_IPFORWARDROW Row;
+    CHAR Arguments[96];
+    DWORD Gateway, Error, i, k;
+
+    for (i = 0; i < ARRAYSIZE(Gateways); i++)
+    {
+        Gateway = inet_addr(Gateways[i]);
+        for (k = 0; k < Table->dwNumEntries; k++)
+        {
+            if (InterfaceReaches(Table, Table->table[k].dwIndex, Gateway))
+                break;
+        }
+        if (k == Table->dwNumEntries)
+            break;
+    }
+    if (i == ARRAYSIZE(Gateways))
+    {
+        skip("All gateways can be reached\n");
+        return;
+    }
+
+    Route->dwForwardNextHop = Gateway;
+    Error = CreateIpForwardEntry(Route);
+    ok_eq_ulong(Error, (ULONG)ERROR_INVALID_PARAMETER);
+    ok(!FindRoute(Route->dwForwardDest, &Row), "The route was added\n");
+    if (Error == NO_ERROR)
+        DeleteIpForwardEntry(Route);
+
+    sprintf(Arguments, "add %s mask %s %s", TEST_NET, TEST_MASK, Gateways[i]);
+    ok(RunRoute(Arguments) != 0, "The tool reports no error\n");
+    ok(!FindRoute(Route->dwForwardDest, &Row), "The tool added the route\n");
+    RunRoute("delete " TEST_NET);
+}
+
 static
 void
 TestGateway(PMIB_IPADDRTABLE Table, DWORD Gateway)
@@ -180,6 +220,7 @@ START_TEST(RouteTool)
         ok(!FindRoute(Route.dwForwardDest, &Row), "There is a route\n");
 
         TestGateway(Table, Address.s_addr);
+        TestUnreachable(Table, &Route);
     }
     if (Count == 0)
         skip("No interface with an address\n");
