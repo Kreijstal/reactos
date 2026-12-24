@@ -1186,7 +1186,11 @@ VOID LANTransmit(
 	TI_DbgPrint(MID_TRACE, ("NdisSend\n"));
 	DPRINT("TCPIP-LAN: NdisSend XmitPacket=%p Size=%u Handle=%p\n",
 	         XmitPacket, Size, Adapter->NdisHandle);
-	NdisSend(&NdisStatus, Adapter->NdisHandle, XmitPacket);
+	/* LANUnregisterAdapter takes the handle away before it closes it */
+	if (Adapter->NdisHandle)
+	    NdisSend(&NdisStatus, Adapter->NdisHandle, XmitPacket);
+	else
+	    NdisStatus = NDIS_STATUS_CLOSING;
 	TI_DbgPrint(MID_TRACE, ("NdisSend %s\n",
 				NdisStatus == NDIS_STATUS_PENDING ?
 				"Pending" : "Complete"));
