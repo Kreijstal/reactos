@@ -27,6 +27,8 @@ typedef struct NEIGHBOR_CACHE_TABLE {
 /* Information about a neighbor */
 typedef struct NEIGHBOR_CACHE_ENTRY {
     struct NEIGHBOR_CACHE_ENTRY *Next;  /* Pointer to next entry */
+    LONG RefCount;                      /* The cache, each route and each user have one */
+    BOOLEAN Removed;                    /* Not in the cache anymore */
     UCHAR State;                        /* State of NCE */
     UINT EventTimer;                    /* Ticks since last event */
     UINT EventCount;                    /* Number of events */
@@ -56,6 +58,24 @@ typedef struct NEIGHBOR_CACHE_ENTRY {
 
 extern NEIGHBOR_CACHE_TABLE NeighborCache[NB_HASHMASK + 1];
 
+
+/*
+ * The functions that return an NCE return it acquired: the caller has to give
+ * it back with NBReleaseNeighbor. Until then the NCE is not freed, and its
+ * interface is not removed. No NCE of an interface that goes away is returned.
+ */
+BOOLEAN NBAcquireNeighbor(
+    PNEIGHBOR_CACHE_ENTRY NCE);
+
+VOID NBReleaseNeighbor(
+    PNEIGHBOR_CACHE_ENTRY NCE);
+
+/* These keep the memory only, not the interface */
+VOID NBReferenceNeighbor(
+    PNEIGHBOR_CACHE_ENTRY NCE);
+
+VOID NBDereferenceNeighbor(
+    PNEIGHBOR_CACHE_ENTRY NCE);
 
 VOID NBTimeout(
     VOID);
@@ -106,6 +126,8 @@ ULONG NBCopyNeighbors(
 
 VOID NBResetNeighborTimeout(
     PIP_ADDRESS Address);
+
+VOID NBAbortPacketsForInterface(PIP_INTERFACE Interface);
 
 VOID NBDestroyNeighborsForInterface(PIP_INTERFACE Interface);
 

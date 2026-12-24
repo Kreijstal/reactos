@@ -20,6 +20,46 @@
 
 NEIGHBOR_CACHE_TABLE NeighborCache[NB_HASHMASK + 1];
 
+VOID NBReferenceNeighbor(PNEIGHBOR_CACHE_ENTRY NCE)
+{
+    ASSERT(NCE->RefCount > 0);
+    InterlockedIncrement(&NCE->RefCount);
+}
+
+VOID NBDereferenceNeighbor(PNEIGHBOR_CACHE_ENTRY NCE)
+{
+    ASSERT(NCE->RefCount > 0);
+    if (InterlockedDecrement(&NCE->RefCount) == 0)
+    {
+        ASSERT(NCE->Removed);
+        ASSERT(IsListEmpty(&NCE->PacketQueue));
+        ExFreePoolWithTag(NCE, NCE_TAG);
+    }
+}
+
+BOOLEAN NBAcquireNeighbor(PNEIGHBOR_CACHE_ENTRY NCE)
+/*
+ * FUNCTION: Acquires an NCE that the caller's lock keeps in the cache or in a route
+ * RETURNS:
+ *     FALSE if its interface goes away
+ */
+{
+    if (!ExAcquireRundownProtection(&NCE->Interface->Rundown))
+        return FALSE;
+
+    NBReferenceNeighbor(NCE);
+    return TRUE;
+}
+
+VOID NBReleaseNeighbor(PNEIGHBOR_CACHE_ENTRY NCE)
+{
+    PIP_INTERFACE Interface = NCE->Interface;
+
+    NBDereferenceNeighbor(NCE);
+    /* The interface may be freed now */
+    ExReleaseRundownProtection(&Interface->Rundown);
+}
+
 VOID NBCompleteSend( PVOID Context,
 		     PNDIS_PACKET NdisPacket,
 		     NDIS_STATUS Status ) {
@@ -104,6 +144,15 @@ VOID NBFlushPacketQueue( PNEIGHBOR_CACHE_ENTRY NCE,
     }
 }
 
+/* Must be called with table lock acquired. The caller has unlinked the NCE */
+static VOID NBDiscardNeighbor( PNEIGHBOR_CACHE_ENTRY NCE,
+                               NTSTATUS ErrorCode )
+{
+    NCE->Removed = TRUE;
+    NBFlushPacketQueue(NCE, ErrorCode);
+    NBDereferenceNeighbor(NCE);
+}
+
 VOID NBTimeout(VOID)
 /*
  * FUNCTION: Neighbor address cache timeout handler
@@ -168,9 +217,7 @@ VOID NBTimeout(VOID)
                         Status = NDIS_STATUS_REQUEST_ABORTED;
                     }
 
-                    NBFlushPacketQueue(NCE, Status);
-
-                    ExFreePoolWithTag(NCE, NCE_TAG);
+                    NBDiscardNeighbor(NCE, Status);
 
                     continue;
                 }
@@ -218,10 +265,7 @@ VOID NBShutdown(VOID)
       while (CurNCE) {
           NextNCE = CurNCE->Next;
 
-          /* Flush wait queue */
-	  NBFlushPacketQueue( CurNCE, NDIS_STATUS_NOT_ACCEPTED );
-
-          ExFreePoolWithTag(CurNCE, NCE_TAG);
+          NBDiscardNeighbor( CurNCE, NDIS_STATUS_NOT_ACCEPTED );
 
 	  CurNCE = NextNCE;
       }
@@ -250,6 +294,35 @@ VOID NBSendSolicit(PNEIGHBOR_CACHE_ENTRY NCE)
                 NCE->Interface);
 }
 
+VOID NBAbortPacketsForInterface(PIP_INTERFACE Interface)
+/*
+ * FUNCTION: Completes the packets that wait for the address of a neighbor, and
+ *           lets no other one wait
+ * ARGUMENTS:
+ *     Interface = Pointer to interface that goes away
+ */
+{
+    KIRQL OldIrql;
+    PNEIGHBOR_CACHE_ENTRY NCE;
+    ULONG i;
+
+    /* NBQueuePacket looks at this with the lock of the table held */
+    Interface->Removing = TRUE;
+
+    for (i = 0; i <= NB_HASHMASK; i++)
+    {
+        TcpipAcquireSpinLock(&NeighborCache[i].Lock, &OldIrql);
+
+        for (NCE = NeighborCache[i].Cache; NCE != NULL; NCE = NCE->Next)
+        {
+            if (NCE->Interface == Interface)
+                NBFlushPacketQueue(NCE, NDIS_STATUS_REQUEST_ABORTED);
+        }
+
+        TcpipReleaseSpinLock(&NeighborCache[i].Lock, OldIrql);
+    }
+}
+
 VOID NBDestroyNeighborsForInterface(PIP_INTERFACE Interface)
 {
     KIRQL OldIrql;
@@ -270,8 +343,7 @@ VOID NBDestroyNeighborsForInterface(PIP_INTERFACE Interface)
                 /* Unlink and destroy the NCE */
                 *PrevNCE = NCE->Next;
 
-                NBFlushPacketQueue(NCE, NDIS_STATUS_REQUEST_ABORTED);
-                ExFreePoolWithTag(NCE, NCE_TAG);
+                NBDiscardNeighbor(NCE, NDIS_STATUS_REQUEST_ABORTED);
 
                 continue;
             }
@@ -302,9 +374,10 @@ PNEIGHBOR_CACHE_ENTRY NBAddNeighbor(
  *   LinkAddressLength = Length of link address
  *   State             = State of NCE
  * RETURNS:
- *   Pointer to NCE, NULL there is not enough free resources
+ *   Pointer to NCE, NULL if there is not enough free resources or the
+ *   interface goes away
  * NOTES:
- *   The NCE if referenced for the caller if created. The NCE retains
+ *   The NCE is acquired for the caller if created. The NCE retains
  *   a reference to the IP address if it is created, the caller is
  *   responsible for providing this reference
  */
@@ -320,11 +393,16 @@ PNEIGHBOR_CACHE_ENTRY NBAddNeighbor(
 	"LinkAddress (0x%X)  LinkAddressLength (%d)  State (0x%X)\n",
 	Interface, Address, LinkAddress, LinkAddressLength, State));
 
+  /* This is the caller's: it is given back with NBReleaseNeighbor */
+  if (!ExAcquireRundownProtection(&Interface->Rundown))
+      return NULL;
+
   NCE = ExAllocatePoolWithTag
       (NonPagedPool, sizeof(NEIGHBOR_CACHE_ENTRY) + LinkAddressLength,
        NCE_TAG);
   if (NCE == NULL)
     {
+      ExReleaseRundownProtection(&Interface->Rundown);
       TI_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
       return NULL;
     }
@@ -335,6 +413,9 @@ PNEIGHBOR_CACHE_ENTRY NBAddNeighbor(
   if ((InternalAddress.Address.IPv4Address & LOOPBACK_ADDRMASK_IPv4) == (LOOPBACK_ADDRESS_IPv4 & LOOPBACK_ADDRMASK_IPv4))
     InternalAddress.Address.IPv4Address = LOOPBACK_ADDRESS_IPv4;
 
+  /* The cache and the caller */
+  NCE->RefCount = 2;
+  NCE->Removed = FALSE;
   NCE->Interface = Interface;
   NCE->Address = InternalAddress;
   NCE->LinkAddressLength = LinkAddressLength;
@@ -377,7 +458,8 @@ VOID NBUpdateNeighbor(
  *   LinkAddress = Pointer to link address
  *   State       = State of NCE
  * NOTES:
- *   The link address and state is updated. Any waiting packets are sent
+ *   The link address and state is updated. Any waiting packets are sent.
+ *   An NCE that was removed from the cache stays as it is: nothing waits on it
  */
 {
     KIRQL OldIrql;
@@ -394,6 +476,12 @@ VOID NBUpdateNeighbor(
     HashValue &= NB_HASHMASK;
 
     TcpipAcquireSpinLock(&NeighborCache[HashValue].Lock, &OldIrql);
+
+    if (NCE->Removed)
+    {
+        TcpipReleaseSpinLock(&NeighborCache[HashValue].Lock, OldIrql);
+        return;
+    }
 
     RtlCopyMemory(NCE->LinkAddress, LinkAddress, NCE->LinkAddressLength);
     NCE->State = State;
@@ -451,14 +539,13 @@ PNEIGHBOR_CACHE_ENTRY NBLocateNeighbor(
  * RETURNS:
  *   Pointer to NCE, NULL if not found
  * NOTES:
- *   If the NCE is found, it is referenced. The caller is
- *   responsible for dereferencing it again after use
+ *   If the NCE is found, it is acquired. The caller is
+ *   responsible for releasing it again after use
  */
 {
   PNEIGHBOR_CACHE_ENTRY NCE;
   UINT HashValue;
   KIRQL OldIrql;
-  PIP_INTERFACE FirstInterface;
   IP_ADDRESS InternalAddress;
 
   TI_DbgPrint(DEBUG_NCACHE, ("Called. Address (0x%X).\n", Address));
@@ -477,50 +564,14 @@ PNEIGHBOR_CACHE_ENTRY NBLocateNeighbor(
 
   TcpipAcquireSpinLock(&NeighborCache[HashValue].Lock, &OldIrql);
 
-  /* If there's no adapter specified, we'll look for a match on
-   * each one. */
-  if (Interface == NULL)
+  for (NCE = NeighborCache[HashValue].Cache; NCE != NULL; NCE = NCE->Next)
   {
-      FirstInterface = GetDefaultInterface();
-      Interface = FirstInterface;
-  }
-  else
-  {
-      FirstInterface = NULL;
-  }
-
-  do
-  {
-      NCE = NeighborCache[HashValue].Cache;
-      while (NCE != NULL)
+      if (NCE->Interface == Interface &&
+          AddrIsEqual(&InternalAddress, &NCE->Address))
       {
-         if (NCE->Interface == Interface &&
-             AddrIsEqual(&InternalAddress, &NCE->Address))
-         {
-             break;
-         }
-
-         NCE = NCE->Next;
-      }
-
-      if (NCE != NULL)
+          if (!NBAcquireNeighbor(NCE))
+              NCE = NULL;
           break;
-  }
-  while ((FirstInterface != NULL) &&
-         ((Interface = GetDefaultInterface()) != FirstInterface));
-
-  if ((NCE == NULL) && (FirstInterface != NULL))
-  {
-      /* This time we'll even match loopback NCEs */
-      NCE = NeighborCache[HashValue].Cache;
-      while (NCE != NULL)
-      {
-         if (AddrIsEqual(&InternalAddress, &NCE->Address))
-         {
-             break;
-         }
-
-         NCE = NCE->Next;
       }
   }
 
@@ -543,8 +594,8 @@ PNEIGHBOR_CACHE_ENTRY NBFindOrCreateNeighbor(
  * RETURNS:
  *   Pointer to NCE, NULL if there is not enough free resources
  * NOTES:
- *   The NCE is referenced if found or created. The caller is
- *   responsible for dereferencing it again after use
+ *   The NCE is acquired if found or created. The caller is
+ *   responsible for releasing it again after use
  */
 {
   PNEIGHBOR_CACHE_ENTRY NCE;
@@ -596,6 +647,8 @@ BOOLEAN NBQueuePacket(
  *   NdisPacket = Pointer to NDIS packet to queue
  * RETURNS:
  *   TRUE if the packet was successfully queued, FALSE if not
+ * NOTES:
+ *   The caller has acquired the NCE, and keeps it until PacketComplete is called
  */
 {
   KIRQL OldIrql;
@@ -622,6 +675,15 @@ BOOLEAN NBQueuePacket(
 
   TcpipAcquireSpinLock(&NeighborCache[HashValue].Lock, &OldIrql);
 
+  if ((NCE->State & NUD_INCOMPLETE) && (NCE->Removed || NCE->Interface->Removing))
+  {
+      /* It was removed since the caller looked it up, or its interface goes
+       * away: nobody would ever resolve the address and send the packet */
+      TcpipReleaseSpinLock(&NeighborCache[HashValue].Lock, OldIrql);
+      ExFreePoolWithTag( Packet, NEIGHBOR_PACKET_TAG );
+      return FALSE;
+  }
+
   Packet->Complete = PacketComplete;
   Packet->Context = PacketContext;
   Packet->Packet = NdisPacket;
@@ -646,7 +708,7 @@ VOID NBRemoveNeighbor(
  * ARGUMENTS:
  *   NCE = Pointer to NCE to remove from cache
  * NOTES:
- *   The NCE must be in a safe state
+ *   The caller has acquired the NCE, and has to release it still
  */
 {
   PNEIGHBOR_CACHE_ENTRY *PrevNCE;
@@ -674,8 +736,7 @@ VOID NBRemoveNeighbor(
           /* Found it, now unlink it from the list */
           *PrevNCE = CurNCE->Next;
 
-	  NBFlushPacketQueue( CurNCE, NDIS_STATUS_REQUEST_ABORTED );
-          ExFreePoolWithTag(CurNCE, NCE_TAG);
+          NBDiscardNeighbor( CurNCE, NDIS_STATUS_REQUEST_ABORTED );
 
 	  break;
         }

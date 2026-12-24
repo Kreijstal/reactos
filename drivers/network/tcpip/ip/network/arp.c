@@ -293,14 +293,17 @@ VOID ARPReceive(
            and state in our neighbor address cache */
         DPRINT("TCPIP-ARP:   updating existing NCE=%p\n", NCE);
         NBUpdateNeighbor(NCE, SenderHWAddress, 0);
+        NBReleaseNeighbor(NCE);
     } else {
         /* The packet had our protocol address as target. The sender
            may want to communicate with us soon, so add his address
            to our address cache */
         DPRINT("TCPIP-ARP:   adding new NCE for 0x%08x\n",
                  SrcAddress.Address.IPv4Address);
-        NBAddNeighbor(Interface, &SrcAddress, SenderHWAddress,
-                      Header->HWAddrLen, 0, ARP_COMPLETE_TIMEOUT);
+        NCE = NBAddNeighbor(Interface, &SrcAddress, SenderHWAddress,
+                            Header->HWAddrLen, 0, ARP_COMPLETE_TIMEOUT);
+        if (NCE)
+            NBReleaseNeighbor(NCE);
     }
 
     if (Header->Opcode != ARP_OPCODE_REQUEST)

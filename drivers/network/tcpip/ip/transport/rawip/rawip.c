@@ -298,6 +298,7 @@ NTSTATUS RawIPSendDatagram(
         }
 
         NCE = RouteGetRouteToDestinationOnInterface( &RemoteAddress, Interface );
+        ReleaseInterface(Interface);
         if (!NCE) {
             UnlockObject(AddrFile);
             return STATUS_NETWORK_UNREACHABLE;
@@ -306,7 +307,7 @@ NTSTATUS RawIPSendDatagram(
         if (AddrIsUnspecified(&LocalAddress))
         {
             /* Use the address of the interface we were told to send from */
-            LocalAddress = Interface->Unicast;
+            LocalAddress = NCE->Interface->Unicast;
         }
     }
     else if (AddrIsUnspecified(&LocalAddress))
@@ -340,6 +341,7 @@ NTSTATUS RawIPSendDatagram(
         }
 
         NCE = RouteGetRouteToDestinationOnInterface( &RemoteAddress, Interface );
+        ReleaseInterface(Interface);
         if (!NCE) {
             UnlockObject(AddrFile);
             return STATUS_NETWORK_UNREACHABLE;
@@ -359,11 +361,15 @@ NTSTATUS RawIPSendDatagram(
     UnlockObject(AddrFile);
 
     if( !NT_SUCCESS(Status) )
+    {
+        NBReleaseNeighbor(NCE);
         return Status;
+    }
 
     TI_DbgPrint(MID_TRACE,("About to send datagram\n"));
 
     Status = IPSendDatagram(&Packet, NCE);
+    NBReleaseNeighbor(NCE);
     DPRINT("TCPIP-RAWIP: IPSendDatagram -> 0x%08x\n", Status);
     if (!NT_SUCCESS(Status))
         return Status;

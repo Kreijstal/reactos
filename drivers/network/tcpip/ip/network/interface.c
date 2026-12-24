@@ -86,6 +86,12 @@ NTSTATUS GetInterfaceName( PIP_INTERFACE Interface,
     return Status;
 }
 
+VOID ReleaseInterface(
+    PIP_INTERFACE Interface)
+{
+    ExReleaseRundownProtection(&Interface->Rundown);
+}
+
 PIP_INTERFACE AddrLocateInterface(
     PIP_ADDRESS MatchAddress)
 {
@@ -96,8 +102,9 @@ PIP_INTERFACE AddrLocateInterface(
     TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
 
     ForEachInterface(CurrentIF) {
-	if( AddrIsEqual( &CurrentIF->Unicast, MatchAddress ) ||
-            AddrIsEqual( &CurrentIF->Broadcast, MatchAddress ) ) {
+	if( (AddrIsEqual( &CurrentIF->Unicast, MatchAddress ) ||
+             AddrIsEqual( &CurrentIF->Broadcast, MatchAddress )) &&
+            ExAcquireRundownProtection(&CurrentIF->Rundown) ) {
             RetIF = CurrentIF;
             break;
 	}
@@ -127,7 +134,8 @@ PIP_INTERFACE GetInterfaceByIndex(
     TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
 
     ForEachInterface(CurrentIF) {
-        if (CurrentIF->Index == Index) {
+        if (CurrentIF->Index == Index &&
+            ExAcquireRundownProtection(&CurrentIF->Rundown)) {
             RetIF = CurrentIF;
             break;
         }
@@ -196,7 +204,8 @@ PIP_INTERFACE GetDefaultInterface(VOID)
    ForEachInterface(CurrentIF) {
       if (CurrentIF->Context && AddrIsUnspecified(&CurrentIF->Unicast)) {
           GetInterfaceConnectionStatus(CurrentIF, &IfStatus);
-          if (IfStatus == MIB_IF_OPER_STATUS_OPERATIONAL) {
+          if (IfStatus == MIB_IF_OPER_STATUS_OPERATIONAL &&
+              ExAcquireRundownProtection(&CurrentIF->Rundown)) {
               TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
               return CurrentIF;
           }
@@ -207,7 +216,8 @@ PIP_INTERFACE GetDefaultInterface(VOID)
    ForEachInterface(CurrentIF) {
       if (CurrentIF->Context && (Index++ == NextDefaultAdapter)) {
           GetInterfaceConnectionStatus(CurrentIF, &IfStatus);
-          if (IfStatus == MIB_IF_OPER_STATUS_OPERATIONAL) {
+          if (IfStatus == MIB_IF_OPER_STATUS_OPERATIONAL &&
+              ExAcquireRundownProtection(&CurrentIF->Rundown)) {
               NextDefaultAdapter++;
               TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
               return CurrentIF;
@@ -221,7 +231,8 @@ PIP_INTERFACE GetDefaultInterface(VOID)
       if (CurrentIF->Context) {
           Index++;
           GetInterfaceConnectionStatus(CurrentIF, &IfStatus);
-          if (IfStatus == MIB_IF_OPER_STATUS_OPERATIONAL) {
+          if (IfStatus == MIB_IF_OPER_STATUS_OPERATIONAL &&
+              ExAcquireRundownProtection(&CurrentIF->Rundown)) {
               NextDefaultAdapter = Index;
               TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
               return CurrentIF;
@@ -235,6 +246,9 @@ PIP_INTERFACE GetDefaultInterface(VOID)
 
    /* There are no physical interfaces on the system
     * so we must pick the loopback interface */
+
+   if (Loopback == NULL || !ExAcquireRundownProtection(&Loopback->Rundown))
+       return NULL;
 
    return Loopback;
 }
@@ -289,7 +303,8 @@ PIP_INTERFACE FindOnLinkInterface(PIP_ADDRESS Address)
     TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
 
     ForEachInterface(CurrentIF) {
-        if (IsOnLinkInterface(Address, CurrentIF))
+        if (IsOnLinkInterface(Address, CurrentIF) &&
+            ExAcquireRundownProtection(&CurrentIF->Rundown))
         {
             TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
             return CurrentIF;

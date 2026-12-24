@@ -250,7 +250,9 @@ NTSTATUS UDPSendDatagram(
             return STATUS_INVALID_PARAMETER;
         }
 
-        if(!(NCE = RouteGetRouteToDestinationOnInterface( &RemoteAddress, Interface ))) {
+        NCE = RouteGetRouteToDestinationOnInterface( &RemoteAddress, Interface );
+        ReleaseInterface(Interface);
+        if (!NCE) {
             UnlockObject(AddrFile);
             return STATUS_NETWORK_UNREACHABLE;
         }
@@ -260,7 +262,7 @@ NTSTATUS UDPSendDatagram(
             /* Use the address of the interface we were told to send from.
              * This is still 0.0.0.0 while the interface is unconfigured,
              * which is exactly what a DHCP DISCOVER has to carry */
-            LocalAddress = Interface->Unicast;
+            LocalAddress = NCE->Interface->Unicast;
         }
     }
     else if (AddrIsUnspecified(&LocalAddress))
@@ -288,6 +290,7 @@ NTSTATUS UDPSendDatagram(
         }
 
         NCE = RouteGetRouteToDestinationOnInterface( &RemoteAddress, Interface );
+        ReleaseInterface(Interface);
         if (!NCE) {
             UnlockObject(AddrFile);
             return STATUS_NETWORK_UNREACHABLE;
@@ -306,6 +309,7 @@ NTSTATUS UDPSendDatagram(
     if (!NT_SUCCESS(Status))
     {
         UnlockObject(AddrFile);
+        NBReleaseNeighbor(NCE);
         return Status;
     }
 
@@ -325,6 +329,7 @@ NTSTATUS UDPSendDatagram(
                                        BufferData,
                                        DataSize)))
         {
+            NBReleaseNeighbor(LoopNCE);
             LoopNCE = NULL;
         }
     }
@@ -332,9 +337,13 @@ NTSTATUS UDPSendDatagram(
     UnlockObject(AddrFile);
 
     Status = IPSendDatagram(&Packet, NCE);
+    NBReleaseNeighbor(NCE);
 
     if (LoopNCE != NULL)
+    {
         IPSendDatagram(&LoopPacket, LoopNCE);
+        NBReleaseNeighbor(LoopNCE);
+    }
 
     if (!NT_SUCCESS(Status))
         return Status;

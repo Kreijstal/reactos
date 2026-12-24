@@ -69,6 +69,7 @@ ICMPFragmentationNeeded(
     PIPv4_HEADER Original = (PIPv4_HEADER)(ICMPHeader + 1);
     PUSHORT Ports;
     IP_ADDRESS Source;
+    PIP_INTERFACE Interface;
     ULONG HeaderSize, Mtu, i;
 
     if (!IPPathMtuDiscovery)
@@ -87,8 +88,10 @@ ICMPFragmentationNeeded(
     /* Sent from one of our addresses */
     Source.Type = IP_ADDRESS_V4;
     Source.Address.IPv4Address = Original->SrcAddr;
-    if (!AddrLocateInterface(&Source))
+    Interface = AddrLocateInterface(&Source);
+    if (!Interface)
         return;
+    ReleaseInterface(Interface);
 
     /* The MTU of the next hop is the low 16 bits of the second word */
     Mtu = WN2H(ICMPHeader->Seq);
@@ -211,6 +214,7 @@ VOID ICMPReply(
     if (!NT_SUCCESS(BuildRawIpPacket(
         &FakeAddrFile, &NewPacket, &IPPacket->SrcAddr, 0, &Interface->Unicast, 0, IPPacket->Data, DataSize)))
     {
+        NBReleaseNeighbor(NCE);
         return;
     }
 
@@ -220,6 +224,7 @@ VOID ICMPReply(
     ((PICMP_HEADER)NewPacket.Data)->Checksum = (USHORT)IPv4Checksum(NewPacket.Data, DataSize, 0);
 
     IPSendDatagram(&NewPacket, NCE);
+    NBReleaseNeighbor(NCE);
 }
 
 /* EOF */
