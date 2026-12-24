@@ -1968,6 +1968,13 @@ UserSetClassLongPtr(IN PCLS Class,
     switch (Index)
     {
         case GCL_CBWNDEXTRA:
+            /* The size of new windows is calculated with this */
+            if ((INT)NewLong < 0)
+            {
+                EngSetLastError(ERROR_INVALID_PARAMETER);
+                break;
+            }
+
             Ret = (ULONG_PTR)Class->cbwndExtra;
             Class->cbwndExtra = (INT)NewLong;
 

@@ -47,11 +47,33 @@ static void Test_SetWindowWord(void)
     DestroyWindow(hwnd);
 }
 
+static void Test_SetClassLong_WndExtra(void)
+{
+    WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbeExtra" };
+    HWND hwnd, hwnd2;
+
+    RegisterClassW(&wc);
+    hwnd = CreateWindowW(L"NtUserProbeExtra", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    ok(hwnd != NULL, "No window\n");
+    SetLastError(0xdeadbeef);
+    ok_long(SetClassLongW(hwnd, GCL_CBWNDEXTRA, -64), 0);
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    ok_long(GetClassLongW(hwnd, GCL_CBWNDEXTRA), 0);
+    SetClassLongW(hwnd, GCL_CBWNDEXTRA, 8);
+    ok_long(GetClassLongW(hwnd, GCL_CBWNDEXTRA), 8);
+    hwnd2 = CreateWindowW(L"NtUserProbeExtra", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    ok(hwnd2 != NULL, "No window\n");
+    DestroyWindow(hwnd2);
+    DestroyWindow(hwnd);
+    UnregisterClassW(L"NtUserProbeExtra", wc.hInstance);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
     {
         Test_SetWindowWord,
+        Test_SetClassLong_WndExtra,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
