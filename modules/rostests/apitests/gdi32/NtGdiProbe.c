@@ -236,6 +236,24 @@ static void Test_GradientFill(void)
     ok_int(NtGdiGradientFill(s_hdc, Vertex, 2, Rect, 0x20000001, GRADIENT_FILL_RECT_H), FALSE);
 }
 
+static void Test_CreateServerMetaFile(void)
+{
+    DWORD Data[4] = { 1, 2, 3, 4 }, Copy[4] = { 0 }, Type, mm, x, y;
+    HANDLE hmf;
+
+    hmf = NtGdiCreateServerMetaFile(GDITAG_TYPE_MFP, sizeof(Data), (PBYTE)Data, 5, 6, 7);
+    ok(hmf != NULL, "No metafile\n");
+    ok_long(NtGdiGetServerMetaFileBits(hmf, sizeof(Copy), (PBYTE)Copy, &Type, &mm, &x, &y), sizeof(Copy));
+    ok(memcmp(Data, Copy, sizeof(Data)) == 0, "The data differs\n");
+    ok_long(Type, GDITAG_TYPE_MFP);
+
+    /* There is no room for the header in 32 bits */
+    hmf = NtGdiCreateServerMetaFile(GDITAG_TYPE_MFP, 0xFFFFFFF0, s_pPages, 5, 6, 7);
+    ok(hmf == NULL, "hmf is %p\n", hmf);
+    hmf = NtGdiCreateServerMetaFile(GDITAG_TYPE_MFP, 100, s_pReserved, 5, 6, 7);
+    ok(hmf == NULL, "hmf is %p\n", hmf);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -257,6 +275,7 @@ START_TEST(NtGdiProbe)
         Test_TransformPoints,
         Test_PolyPolyDraw,
         Test_GradientFill,
+        Test_CreateServerMetaFile, /* 11 */
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
