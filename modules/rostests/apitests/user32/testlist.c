@@ -50,6 +50,7 @@ extern void func_NcPaintRgn(void);
 extern void func_NextDlgItem(void);
 extern void func_NtUserProbe(void);
 extern void func_PrivateExtractIcons(void);
+extern void func_RawInput(void);
 extern void func_RealGetWindowClass(void);
 extern void func_RedrawWindow(void);
 extern void func_RegisterHotKey(void);
@@ -133,6 +134,7 @@ const struct test winetest_testlist[] =
     { "NextDlgItem", func_NextDlgItem },
     { "NtUserProbe", func_NtUserProbe },
     { "PrivateExtractIcons", func_PrivateExtractIcons },
+    { "RawInput", func_RawInput },
     { "RealGetWindowClass", func_RealGetWindowClass },
     { "RedrawWindow", func_RedrawWindow },
     { "RegisterHotKey", func_RegisterHotKey },

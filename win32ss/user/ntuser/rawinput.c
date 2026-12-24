@@ -318,6 +318,7 @@ InitRawInputImpl(VOID)
     return STATUS_SUCCESS;
 }
 
+static
 HRAWINPUT
 FASTCALL
 UserCreateRawInput(
@@ -408,6 +409,7 @@ UserCleanupRawInput(
     }
 }
 
+static
 BOOL
 FASTCALL
 UserGetRawInputTarget(
@@ -477,6 +479,39 @@ UserGetRawInputTarget(
     *phwndTarget = UserHMGetHandle(pWnd);
     *ppti = pti;
     return TRUE;
+}
+
+/* Sends WM_INPUT to the window that is registered for this type of device, if there is one */
+VOID
+FASTCALL
+UserPostRawInput(
+    DWORD dwType,
+    HANDLE hDevice,
+    CONST VOID *pData,
+    UINT cbData)
+{
+    PTHREADINFO pti;
+    HWND hwndTarget;
+    WPARAM wParam;
+    HRAWINPUT hRawInput;
+    MSG Msg = {0};
+
+    if (!UserGetRawInputTarget(dwType, &pti, &hwndTarget, &wParam))
+        return;
+
+    hRawInput = UserCreateRawInput(pti, dwType, hDevice, wParam, pData, cbData);
+    if (!hRawInput)
+        return;
+
+    Msg.hwnd = hwndTarget;
+    Msg.message = WM_INPUT;
+    Msg.wParam = wParam;
+    Msg.lParam = (LPARAM)hRawInput;
+    Msg.time = EngGetTickCount32();
+    Msg.pt = gpsi->ptCursor;
+
+    if (!MsqPostMessage(pti, &Msg, TRUE, QS_RAWINPUT, 0, 0))
+        UserFreeRawInput(pti->MessageQueue, hRawInput);
 }
 
 /* Copies to the caller of a system call, sets the last error if that fails */

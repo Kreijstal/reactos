@@ -236,9 +236,7 @@ static void Test_GetRawInputData(void)
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
             DispatchMessageW(&msg);
     }
-    /* ReactOS only sends WM_INPUT for real devices, not for mouse_event */
-    if (GetPropW(hwnd, L"Input") == NULL)
-        skip("There was no WM_INPUT\n");
+    ok(GetPropW(hwnd, L"Input") != NULL, "There was no WM_INPUT\n");
     rid.hwndTarget = NULL;
     rid.dwFlags = RIDEV_REMOVE;
     ok_int(RegisterRawInputDevices(&rid, 1, sizeof(rid)), TRUE);
