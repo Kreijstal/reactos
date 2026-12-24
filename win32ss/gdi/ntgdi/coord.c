@@ -690,6 +690,21 @@ NtGdiOffsetWindowOrgEx(
     return TRUE;
 }
 
+/* Returns FALSE if the new extent is 0 or does not fit */
+static
+BOOL
+IntScaleExtent(
+    _In_ LONG Extent,
+    _In_ LONG Num,
+    _In_ LONG Denom,
+    _Out_ PLONG pResult)
+{
+    LONGLONG Result = (LONGLONG)Extent * Num / Denom;
+
+    *pResult = (LONG)Result;
+    return (Result != 0) && (Result == *pResult);
+}
+
 BOOL
 APIENTRY
 NtGdiScaleViewportExtEx(
@@ -718,11 +733,9 @@ NtGdiScaleViewportExtEx(
         if (Xdenom && Ydenom)
         {
             DC_pszlViewportExt(pDC);
-            X = Xnum * pdcattr->szlViewportExt.cx / Xdenom;
-            if (X)
+            if (IntScaleExtent(pdcattr->szlViewportExt.cx, Xnum, Xdenom, &X))
             {
-                Y = Ynum * pdcattr->szlViewportExt.cy / Ydenom;
-                if (Y)
+                if (IntScaleExtent(pdcattr->szlViewportExt.cy, Ynum, Ydenom, &Y))
                 {
                     pdcattr->szlViewportExt.cx = X;
                     pdcattr->szlViewportExt.cy = Y;
@@ -823,11 +836,9 @@ NtGdiScaleWindowExtEx(
     {
         if (Xdenom && Ydenom)
         {
-            X = Xnum * pdcattr->szlWindowExt.cx / Xdenom;
-            if (X)
+            if (IntScaleExtent(pdcattr->szlWindowExt.cx, Xnum, Xdenom, &X))
             {
-                Y = Ynum * pdcattr->szlWindowExt.cy / Ydenom;
-                if (Y)
+                if (IntScaleExtent(pdcattr->szlWindowExt.cy, Ynum, Ydenom, &Y))
                 {
                     pdcattr->szlWindowExt.cx = X;
                     pdcattr->szlWindowExt.cy = Y;

@@ -393,6 +393,49 @@ static void Test_OpenDC(void)
     ok_ptr(NtGdiOpenDCW(&Device, NULL, NULL, 0, TRUE, NULL, NULL), NULL);
 }
 
+static void Test_ScaleViewportExt(void)
+{
+    SIZE size;
+
+    SetMapMode(s_hdc, MM_ANISOTROPIC);
+    ok_int(SetWindowExtEx(s_hdc, 100, 100, NULL), TRUE);
+    ok_int(SetViewportExtEx(s_hdc, 100, 100, NULL), TRUE);
+    ok_int(NtGdiScaleViewportExtEx(s_hdc, 3, 2, 1, 2, &size), TRUE);
+    ok(size.cx == 150 && size.cy == 50, "The size is %ld, %ld\n", size.cx, size.cy);
+    ok_int(NtGdiScaleViewportExtEx(s_hdc, 1, 0, 1, 1, NULL), FALSE);
+
+    /* The result does not fit */
+    ok_int(SetViewportExtEx(s_hdc, INT_MIN, 100, NULL), TRUE);
+    ok_int(NtGdiScaleViewportExtEx(s_hdc, 1, -1, 1, 1, &size), FALSE);
+    ok(size.cx == INT_MIN && size.cy == 100, "The size is %ld, %ld\n", size.cx, size.cy);
+    ok_int(SetViewportExtEx(s_hdc, 100, INT_MIN, NULL), TRUE);
+    ok_int(NtGdiScaleViewportExtEx(s_hdc, 1, 1, 1, -1, &size), FALSE);
+    ok(size.cx == 100 && size.cy == INT_MIN, "The size is %ld, %ld\n", size.cx, size.cy);
+    SetMapMode(s_hdc, MM_TEXT);
+}
+
+static void Test_ScaleWindowExt(void)
+{
+    SIZE size;
+
+    SetMapMode(s_hdc, MM_ANISOTROPIC);
+    ok_int(SetViewportExtEx(s_hdc, 100, 100, NULL), TRUE);
+    ok_int(SetWindowExtEx(s_hdc, 100, 100, NULL), TRUE);
+    ok_int(NtGdiScaleWindowExtEx(s_hdc, 3, 2, 1, 2, NULL), TRUE);
+    GetWindowExtEx(s_hdc, &size);
+    ok(size.cx == 150 && size.cy == 50, "The size is %ld, %ld\n", size.cx, size.cy);
+    ok_int(NtGdiScaleWindowExtEx(s_hdc, 1, 0, 1, 1, NULL), FALSE);
+
+    /* The result does not fit */
+    ok_int(SetWindowExtEx(s_hdc, INT_MIN, 100, NULL), TRUE);
+    ok_int(NtGdiScaleWindowExtEx(s_hdc, 1, -1, 1, 1, NULL), FALSE);
+    ok_int(SetWindowExtEx(s_hdc, 100, INT_MIN, NULL), TRUE);
+    ok_int(NtGdiScaleWindowExtEx(s_hdc, 1, 1, 1, -1, NULL), FALSE);
+    GetWindowExtEx(s_hdc, &size);
+    ok(size.cx == 100 && size.cy == INT_MIN, "The size is %ld, %ld\n", size.cx, size.cy);
+    SetMapMode(s_hdc, MM_TEXT);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -413,6 +456,8 @@ START_TEST(NtGdiProbe)
         Test_SetBitmapBits,
         Test_FlushUserBatch,
         Test_OpenDC, /* 16 */
+        Test_ScaleViewportExt,
+        Test_ScaleWindowExt,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
