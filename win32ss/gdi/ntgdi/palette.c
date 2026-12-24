@@ -1305,6 +1305,11 @@ NtGdiEngCreatePalette(
     else
     {
         pulcSafe = ExAllocatePoolWithTag(PagedPool, cColors * sizeof(ULONG), GDITAG_UMPD );
+        if (!pulcSafe)
+        {
+            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return NULL;
+        }
     }
 
         _SEH2_TRY
