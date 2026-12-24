@@ -137,6 +137,19 @@ DefWndHandleSysCommand(PWND pWnd, WPARAM wParam, LPARAM lParam)
    {
       case SC_MOVE:
       case SC_SIZE:
+      case SC_MINIMIZE:
+      case SC_MAXIMIZE:
+      case SC_RESTORE:
+         /* Like NtUserShowWindow and NtUserSetWindowPos: these windows do not move */
+         if (UserIsDesktopWindow(pWnd) || UserIsMessageWindow(pWnd))
+            return(Hook ? 1 : 0);
+         break;
+   }
+
+   switch (wParam & 0xfff0)
+   {
+      case SC_MOVE:
+      case SC_SIZE:
         DefWndDoSizeMove(pWnd, wParam);
         break;
 
@@ -561,6 +574,10 @@ DWP_GetEnabledPopup(PWND pWnd)
     PTHREADINFO pti = pWnd->head.pti, ptiNode;
     BOOL bFoundNullNode = FALSE;
 
+    /* The desktop window has no parent and no siblings */
+    if (!pWnd->spwndParent)
+        return NULL;
+
     for (pwndNode1 = pWnd->spwndNext; pwndNode1 != pWnd; )
     {
         if (!pwndNode1) /* NULL detected? */
@@ -690,6 +707,17 @@ co_UserTrackSystemMenu(_In_ PWND pWnd, _In_ LONG nClickPos, _In_opt_ PUINT puCmd
     return TRUE;
 }
 
+/* Sends a message to the parent or owner. The desktop window and an unowned popup have none. */
+static LRESULT
+co_IntSendMessageToParent(_In_ PWND pWnd, _In_ UINT Msg, _In_ WPARAM wParam, _In_ LPARAM lParam)
+{
+    PWND pwndParent = IntGetParent(pWnd);
+
+    if (!pwndParent)
+        return 0;
+    return co_IntSendMessage(UserHMGetHandle(pwndParent), Msg, wParam, lParam);
+}
+
 /*
    Win32k counterpart of User DefWindowProc
  */
@@ -805,6 +833,8 @@ IntDefWindowProc(
             break;
          }
          Parent = Wnd->spwndParent;
+         if (!Parent)
+            break; /* The desktop window */
          UserRefObjectCo(Parent, &Ref);
          lResult = co_IntSendMessage(UserHMGetHandle(Parent), WM_APPCOMMAND, wParam, lParam);
          UserDerefObjectCo(Parent);
@@ -844,11 +874,8 @@ IntDefWindowProc(
       }
 
       case WM_HELP:
-      {
-         PWND Parent = IntGetParent(Wnd);
-         co_IntSendMessage(UserHMGetHandle(Parent), Msg, wParam, lParam);
+         co_IntSendMessageToParent(Wnd, Msg, wParam, lParam);
          break;
-      }
 
       case WM_LBUTTONDOWN:
       case WM_RBUTTONDOWN:
@@ -904,7 +931,7 @@ IntDefWindowProc(
       {
             if (Wnd->style & WS_CHILD)
             {
-                co_IntSendMessage(UserHMGetHandle(IntGetParent(Wnd)), Msg, (WPARAM)UserHMGetHandle(Wnd), lParam);
+                co_IntSendMessageToParent(Wnd, Msg, (WPARAM)UserHMGetHandle(Wnd), lParam);
             }
             else
             {
@@ -1045,7 +1072,7 @@ IntDefWindowProc(
                 if (wParam == VK_F4) /* Try to close the window */
                 {
                    PWND top = UserGetAncestor(Wnd, GA_ROOT);
-                   if (!(top->pcls->style & CS_NOCLOSE))
+                   if (top && !(top->pcls->style & CS_NOCLOSE))
                       UserPostMessage(UserHMGetHandle(top), WM_SYSCOMMAND, SC_CLOSE, 0);
                 }
                 else if (wParam == VK_SNAPSHOT) // Alt-VK_SNAPSHOT?
@@ -1089,7 +1116,11 @@ IntDefWindowProc(
             if (((wParam == VK_MENU || wParam == VK_LMENU || wParam == VK_RMENU)
                  && (pti->MessageQueue->QF_flags & (QF_FMENUSTATUS|QF_FMENUSTATUSBREAK)) == QF_FMENUSTATUS /*iMenuSysKey*/) ||
                  ((wParam == VK_F10) && pti->MessageQueue->QF_flags & QF_FF10STATUS /*iF10Key*/))
-                co_IntSendMessage( UserHMGetHandle(UserGetAncestor( Wnd, GA_ROOT )), WM_SYSCOMMAND, SC_KEYMENU, 0L );
+            {
+                PWND top = UserGetAncestor(Wnd, GA_ROOT);
+                if (top)
+                    co_IntSendMessage(UserHMGetHandle(top), WM_SYSCOMMAND, SC_KEYMENU, 0L);
+            }
             pti->MessageQueue->QF_flags &= ~(QF_FMENUSTATUS|QF_FMENUSTATUSBREAK|QF_FF10STATUS); //iMenuSysKey = iF10Key = 0;
             break;
       }
@@ -1106,7 +1137,7 @@ IntDefWindowProc(
             {
                 if (wParam == VK_TAB || wParam == VK_ESCAPE) break;
                 if (wParam == VK_SPACE && Wnd->style & WS_CHILD)
-                    co_IntSendMessage( UserHMGetHandle(IntGetParent(Wnd)), Msg, wParam, lParam );
+                    co_IntSendMessageToParent(Wnd, Msg, wParam, lParam);
                 else
                     co_IntSendMessage( UserHMGetHandle(Wnd), WM_SYSCOMMAND, SC_KEYMENU, wParam );
             }
@@ -1152,7 +1183,7 @@ IntDefWindowProc(
              if (LOWORD(lParam) < HTLEFT || LOWORD(lParam) > HTBOTTOMRIGHT)
              {
                  PWND parent = Wnd->spwndParent;//IntGetParent( Wnd );
-                 if (parent != UserGetDesktopWindow() &&
+                 if (parent && parent != UserGetDesktopWindow() &&
                      co_IntSendMessage( UserHMGetHandle(parent), WM_SETCURSOR, wParam, lParam))
                     return TRUE;
              }

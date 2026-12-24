@@ -15,6 +15,7 @@ list(APPEND SOURCE
     CreateIconFromResourceEx.c
     CreateWindowEx.c
     DeferWindowPos.c
+    DesktopWindowMessages.c
     DestroyCursorIcon.c
     DestroyWindow.c
     DM_REPOSITION.c
