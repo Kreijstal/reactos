@@ -13,6 +13,9 @@ typedef struct
     ULONG Length;
     ULONG Function;
     PFILE_OBJECT FileObject;
+#ifdef _WIN64
+    PVOID ProgramInfo;              /* of a 32-bit program that reads */
+#endif
 }WDMAUD_COMPLETION_CONTEXT, *PWDMAUD_COMPLETION_CONTEXT;
 
 
@@ -169,6 +172,29 @@ SetIrpIoStatus(
     IN PIRP Irp,
     IN NTSTATUS Status,
     IN ULONG Length);
+
+#ifdef _WIN64
+NTSTATUS
+WdmAudThunkControlIn(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp);
+
+ULONG
+WdmAudThunkControlOut(
+    IN PIRP Irp,
+    IN ULONG Length);
+
+NTSTATUS
+WdmAudThunkStreamIn(
+    IN PIRP Irp,
+    IN ULONG Length,
+    OUT PVOID *Result);
+
+VOID
+WdmAudThunkReadOut(
+    IN PKSSTREAM_HEADER Header,
+    IN PVOID ProgramInfo);
+#endif
 
 NTSTATUS
 WdmAudOpenSysAudioDevice(

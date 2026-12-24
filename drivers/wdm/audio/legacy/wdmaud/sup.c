@@ -61,6 +61,9 @@ SetIrpIoStatus(
     IN NTSTATUS Status,
     IN ULONG Length)
 {
+#ifdef _WIN64
+    Length = WdmAudThunkControlOut(Irp, Length);
+#endif
     Irp->IoStatus.Information = Length;
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
