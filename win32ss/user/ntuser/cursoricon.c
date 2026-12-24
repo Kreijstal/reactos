@@ -1168,6 +1168,23 @@ IntSetCursorData(
         return FALSE;
     }
 
+    /* Without a color bitmap the mask has two images, one below the other */
+    if (pcursordata->hbmColor == NULL)
+    {
+        PSURFACE psurfMask = SURFACE_ShareLockSurface(pcursordata->hbmMask);
+        BOOL bValid = (psurfMask != NULL) &&
+                      ((ULONG)psurfMask->SurfObj.sizlBitmap.cy / 2 == pcursordata->cy);
+
+        if (psurfMask)
+            SURFACE_ShareUnlockSurface(psurfMask);
+        if (!bValid)
+        {
+            ERR("The mask %p does not have two images.\n", pcursordata->hbmMask);
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+    }
+
     /* Take ownership of the mask bitmap */
     if (!GreSetBitmapOwner(pcursordata->hbmMask, GDI_OBJ_HMGR_PUBLIC))
     {
@@ -1755,7 +1772,7 @@ UserDrawIconEx(
     if (hbmColor == NULL)
     {
         /* But then the mask bitmap must have the information in it's bottom half */
-        ASSERT(psurfMask->SurfObj.sizlBitmap.cy == 2*pIcon->cy);
+        ASSERT(psurfMask->SurfObj.sizlBitmap.cy / 2 == pIcon->cy);
         psurfColor = NULL;
     }
     else if ((psurfColor = SURFACE_ShareLockSurface(hbmColor)) == NULL)
