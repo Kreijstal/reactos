@@ -917,14 +917,26 @@ NtUserCallHwndParam(
         case HWNDPARAM_ROUTINE_ROS_NOTIFYWINEVENT:
         {
             PWND pWnd;
-            PNOTIFYEVENT pne;
+            NOTIFYEVENT ne;
+
+            _SEH2_TRY
+            {
+                ProbeForRead((PVOID)Param, sizeof(ne), 1);
+                ne = *(PNOTIFYEVENT)Param;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                SetLastNtError(_SEH2_GetExceptionCode());
+                _SEH2_YIELD(return 0);
+            }
+            _SEH2_END;
+
             UserEnterExclusive();
-            pne = (PNOTIFYEVENT)Param;
             if (hWnd)
                 pWnd = UserGetWindowObject(hWnd);
             else
                 pWnd = NULL;
-            IntNotifyWinEvent(pne->event, pWnd, pne->idObject, pne->idChild, pne->flags);
+            IntNotifyWinEvent(ne.event, pWnd, ne.idObject, ne.idChild, ne.flags);
             UserLeave();
             return 0;
         }
