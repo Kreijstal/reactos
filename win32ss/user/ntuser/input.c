@@ -279,9 +279,21 @@ VOID
 CloseInputDevice(
     _In_ PINPUT_DEVICE_INFO DeviceInfo)
 {
-    ASSERT(DeviceInfo->Handle);
-    (void)ZwCancelIoFile(DeviceInfo->Handle, &DeviceInfo->Iosb);
-    ObCloseHandle(DeviceInfo->Handle, KernelMode);
+    HANDLE Handle = DeviceInfo->Handle;
+    IO_STATUS_BLOCK Iosb; /* Not the one of the read, which would look successful */
+
+    /* The device could not be opened */
+    if (!Handle)
+        return;
+
+    /* The cancelled read still calls RITReadApc, which needs DeviceInfo. The call
+     * comes before ZwCancelIoFile returns, unless this thread disabled its APCs. */
+    ASSERT(!KeAreApcsDisabled());
+    DeviceInfo->Handle = NULL; /* No new read */
+    (void)ZwCancelIoFile(Handle, &Iosb);
+    ASSERT(!DeviceInfo->ReadActive);
+
+    ObCloseHandle(Handle, KernelMode);
 }
 
 static
@@ -308,6 +320,7 @@ StartReadInputDevice(
     else
         return;
 
+    DeviceInfo->ReadActive = TRUE;
     DeviceInfo->Status = ZwReadFile(
         DeviceInfo->Handle,
         NULL,
@@ -318,6 +331,8 @@ StartReadInputDevice(
         BufferSize,
         &ByteOffset,
         NULL);
+    if (!NT_SUCCESS(DeviceInfo->Status))
+        DeviceInfo->ReadActive = FALSE;
 }
 
 static
@@ -329,7 +344,13 @@ RITReadApc(
 {
     PINPUT_DEVICE_INFO DeviceInfo = ApcContext;
 
-    if (DeviceInfo->Handle && NT_SUCCESS(IoStatusBlock->Status))
+    DeviceInfo->ReadActive = FALSE;
+
+    /* The device is being closed */
+    if (!DeviceInfo->Handle)
+        return;
+
+    if (NT_SUCCESS(IoStatusBlock->Status))
     {
         if (DeviceInfo->DeviceType == RIM_TYPEKEYBOARD)
         {
@@ -657,16 +678,21 @@ RawInputThreadMain(VOID)
         }
     }
 
-    AcquireDeviceInfoListMutex();
-    while (gpInputDeviceInfo)
+    for (;;)
     {
+        AcquireDeviceInfoListMutex();
         DeviceInfo = gpInputDeviceInfo;
-        gpInputDeviceInfo = DeviceInfo->pNextDeviceInfo;
+        if (DeviceInfo)
+            gpInputDeviceInfo = DeviceInfo->pNextDeviceInfo;
+        ReleaseDeviceInfoListMutex();
+
+        if (!DeviceInfo)
+            break;
+
+        /* Not under the mutex, because that disables the APC of the read */
         CloseInputDevice(DeviceInfo);
         ExFreePoolWithTag(DeviceInfo, USERTAG_PNP);
     }
-    gpInputDeviceInfo = NULL;
-    ReleaseDeviceInfoListMutex();
 
     ExDeleteResourceLite(gpDeviceInfoListMutex);
     ExFreePoolWithTag(gpDeviceInfoListMutex, USERTAG_SYSTEM);

@@ -65,6 +65,7 @@ typedef struct _INPUT_DEVICE_INFO
     HANDLE Handle;
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
+    BOOLEAN ReadActive; /* RITReadApc will be called */
     ULONG DeviceType;
     union
     {
