@@ -1284,8 +1284,14 @@ MmUnsharePageEntrySectionSegment(PMEMORY_AREA MemoryArea,
          * Reclaiming the page synchronously when CcRosTrimCache drops the
          * last view restores the prompt page-recycle behaviour that the
          * balancer expects.
+         *
+         * That has to begin above the levels at which faults wait for the
+         * pager (MmThrottleForPager). What the pager writes to a mapped file
+         * goes through the cache, page for page. Kept, these pages are behind
+         * all others on the LRU list: the pager gains nothing until it has
+         * been through the whole list, and everybody waits for that long.
          */
-        if (MmAvailablePages < MmLowMemoryThreshold &&
+        if (MmAvailablePages < max(MmLowMemoryThreshold, 3 * MmPagerHardReserve) &&
             !IS_DIRTY_SSE(Entry) &&
             MmGetSavedSwapEntryPage(Page) == 0)
         {
