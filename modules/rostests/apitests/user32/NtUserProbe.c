@@ -453,6 +453,16 @@ static void Test_BroadcastSystemMessage(void)
     }
 }
 
+static void Test_BuildHwndList(void)
+{
+    HWND ahwnd[4];
+    ULONG cHwnd;
+
+    ok(!NT_SUCCESS(NtUserBuildHwndList(NULL, NULL, FALSE, 0, _countof(ahwnd), ahwnd, KERNEL_MEMORY)), "It worked\n");
+    ok(!NT_SUCCESS(NtUserBuildHwndList(NULL, NULL, FALSE, 0, _countof(ahwnd), s_pReserved, &cHwnd)), "It worked\n");
+    ok(!NT_SUCCESS(NtUserBuildHwndList(NULL, NULL, FALSE, 0, _countof(ahwnd), ahwnd, s_pReserved)), "It worked\n");
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -482,6 +492,7 @@ START_TEST(NtUserProbe)
         Test_SetWindowsHookEx,
         Test_SystemParametersInfo,
         Test_BroadcastSystemMessage,
+        Test_BuildHwndList, /* 26 */
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
