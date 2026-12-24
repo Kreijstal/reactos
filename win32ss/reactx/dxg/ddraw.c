@@ -357,6 +357,21 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
     DWORD dwInfoSize = 0;
     BYTE callbackStruct[1024];
     DWORD RetVal = FALSE;
+    DD_GETDRIVERINFODATA infoData;
+    BOOL Success = TRUE;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(drvInfoData, sizeof(*drvInfoData), 1);
+        infoData = *drvInfoData;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Success = FALSE;
+    }
+    _SEH2_END;
+    if (!Success)
+        return RetVal;
 
     peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgLock(DdHandle, ObjType_DDLOCAL_TYPE, FALSE);
     if (!peDdL)
@@ -367,17 +382,17 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
     // check VideoPort related callbacks
     if (peDdGl->dwCallbackFlags & EDDDGBL_VIDEOPORTCALLBACKS)
     {
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_VideoPortCallbacks))
+        if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_VideoPortCallbacks))
         {
             dwInfoSize = sizeof(DD_VIDEOPORTCALLBACKS);
             pInfo = (VOID*)&peDdGl->ddVideoPortCallback;
         }
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_VideoPortCaps))
+        if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_VideoPortCaps))
         {
             pInfo = (VOID*)peDdGl->lpDDVideoPortCaps;
             dwInfoSize = 72 * peDdGl->ddHalInfo.ddCaps.dwMaxVideoPorts;
         }
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_D3DCallbacks3))
+        if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_D3DCallbacks3))
         {
             dwInfoSize = sizeof(D3DNTHAL_CALLBACKS3);
             pInfo = (VOID*)&peDdGl->d3dNtHalCallbacks3;
@@ -387,12 +402,12 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
     // check ColorControl related callbacks
     if (peDdGl->dwCallbackFlags & EDDDGBL_COLORCONTROLCALLBACKS)
     {
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_ColorControlCallbacks))
+        if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_ColorControlCallbacks))
         {
             dwInfoSize = sizeof(DD_COLORCONTROLCALLBACKS);
             pInfo = (VOID*)&peDdGl->ddColorControlCallbacks;
         }
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_NTCallbacks))
+        if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_NTCallbacks))
         {
             dwInfoSize = sizeof(DD_NTCALLBACKS);
             pInfo = (VOID*)&peDdGl->ddNtCallbacks;
@@ -402,12 +417,12 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
     // check Miscellaneous callbacks
     if (peDdGl->dwCallbackFlags & EDDDGBL_MISCCALLBACKS)
     {
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_MiscellaneousCallbacks))
+        if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_MiscellaneousCallbacks))
         {
             dwInfoSize = sizeof(DD_MISCELLANEOUSCALLBACKS);
             pInfo = (VOID*)&peDdGl->ddMiscellanousCallbacks;
         }
-        if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_DDMoreCaps))
+        if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_DDMoreCaps))
         {
             dwInfoSize = sizeof(DD_MORECAPS);
             pInfo = &peDdGl->ddMoreCaps;
@@ -415,26 +430,26 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
     }
 
     if (peDdGl->dwCallbackFlags & EDDDGBL_MISC2CALLBACKS && 
-        InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_Miscellaneous2Callbacks))
+        InlineIsEqualGUID(&infoData.guidInfo, &GUID_Miscellaneous2Callbacks))
     {
         dwInfoSize = sizeof(DD_MISCELLANEOUS2CALLBACKS);
         pInfo = (VOID*)&peDdGl->ddMiscellanous2Callbacks;
     }
 
     if (peDdGl->dwCallbackFlags & EDDDGBL_MOTIONCOMPCALLBACKS && 
-        InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_MotionCompCallbacks))
+        InlineIsEqualGUID(&infoData.guidInfo, &GUID_MotionCompCallbacks))
     {
         dwInfoSize = sizeof(DD_MOTIONCOMPCALLBACKS);
         pInfo = (VOID*)&peDdGl->ddMotionCompCallbacks;
     }
 
-    if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_KernelCaps) )
+    if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_KernelCaps) )
     {
         dwInfoSize = sizeof(DD_KERNELCALLBACKS);
         pInfo = &peDdGl->ddKernelCaps;
     }
 
-    if (InlineIsEqualGUID(&drvInfoData->guidInfo, &GUID_DDMoreSurfaceCaps))
+    if (InlineIsEqualGUID(&infoData.guidInfo, &GUID_DDMoreSurfaceCaps))
     {
         dwInfoSize = sizeof(DDMORESURFACECAPS);
         pInfo = &peDdGl->ddMoreSurfaceCaps;
@@ -442,15 +457,41 @@ DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData)
 
     if (dwInfoSize && pInfo)
     {
+        /* The driver writes what it wants, but not more than this */
+        dwInfoSize = min(dwInfoSize, sizeof(callbackStruct));
+        RtlZeroMemory(callbackStruct, sizeof(callbackStruct));
         gpEngFuncs.DxEngLockHdev(peDdGl->hDev);
-        intDdGetDriverInfo(peDdGl, drvInfoData->guidInfo, &callbackStruct, dwInfoSize, &dwInfoSize);
+        Success = intDdGetDriverInfo(peDdGl, infoData.guidInfo, callbackStruct, dwInfoSize, &dwInfoSize);
         gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
-        memcpy(drvInfoData->lpvData, callbackStruct, dwInfoSize);
+        dwInfoSize = min(dwInfoSize, sizeof(callbackStruct));
+    }
+    else
+    {
+        dwInfoSize = 0;
+        Success = FALSE;
     }
 
     InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
 
-    return TRUE;
+    RetVal = TRUE;
+    _SEH2_TRY
+    {
+        if (Success)
+        {
+            infoData.dwExpectedSize = min(infoData.dwExpectedSize, dwInfoSize);
+            ProbeForWrite(infoData.lpvData, infoData.dwExpectedSize, 1);
+            RtlCopyMemory(infoData.lpvData, callbackStruct, infoData.dwExpectedSize);
+        }
+        drvInfoData->dwActualSize = dwInfoSize;
+        drvInfoData->ddRVal = Success ? DD_OK : DDERR_CURRENTLYNOTAVAIL;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        RetVal = FALSE;
+    }
+    _SEH2_END;
+
+    return RetVal;
 }
 
 /*++
@@ -479,6 +520,8 @@ DxDdQueryDirectDrawObject(
 {
     PEDD_DIRECTDRAW_LOCAL peDdL;
     PEDD_DIRECTDRAW_GLOBAL peDdGl;
+    DWORD CallBackFlags[3];
+    SIZE_T TexturesSize, FourCCSize;
     BOOL RetVal = FALSE;
 
     if (!DdHandle)
@@ -496,34 +539,66 @@ DxDdQueryDirectDrawObject(
         peDdGl = peDdL->peDirectDrawGlobal2;
         gpEngFuncs.DxEngLockHdev(peDdGl->hDev);
 
-        memcpy(pDdHalInfo, &peDdGl->ddHalInfo, sizeof(DD_HALINFO));
+        CallBackFlags[0] = peDdGl->ddCallbacks.dwFlags;
+        CallBackFlags[1] = peDdGl->ddSurfaceCallbacks.dwFlags;
+        CallBackFlags[2] = peDdGl->ddPaletteCallbacks.dwFlags;
+        TexturesSize = peDdGl->d3dNtGlobalDriverData.dwNumTextureFormats * sizeof(DDSURFACEDESC);
+        FourCCSize = peDdGl->dwNumFourCC * sizeof(DWORD);
 
-        if (pCallBackFlags)
+        _SEH2_TRY
         {
-            *(DWORD*)pCallBackFlags = peDdGl->ddCallbacks.dwFlags;
-            *(DWORD*)((ULONG_PTR)pCallBackFlags + 4) = peDdGl->ddSurfaceCallbacks.dwFlags;
-            *(DWORD*)((ULONG_PTR)pCallBackFlags + 8) = peDdGl->ddPaletteCallbacks.dwFlags;
+            ProbeForWrite(pDdHalInfo, sizeof(DD_HALINFO), 1);
+            RtlCopyMemory(pDdHalInfo, &peDdGl->ddHalInfo, sizeof(DD_HALINFO));
+
+            if (pCallBackFlags)
+            {
+                ProbeForWrite(pCallBackFlags, sizeof(CallBackFlags), 1);
+                RtlCopyMemory(pCallBackFlags, CallBackFlags, sizeof(CallBackFlags));
+            }
+
+            if (pd3dNtHalCallbacks)
+            {
+                ProbeForWrite(pd3dNtHalCallbacks, sizeof(peDdGl->d3dNtHalCallbacks), 1);
+                RtlCopyMemory(pd3dNtHalCallbacks, &peDdGl->d3dNtHalCallbacks, sizeof(peDdGl->d3dNtHalCallbacks));
+            }
+
+            if (pd3dNtGlobalDriverData)
+            {
+                ProbeForWrite(pd3dNtGlobalDriverData, sizeof(peDdGl->d3dNtGlobalDriverData), 1);
+                RtlCopyMemory(pd3dNtGlobalDriverData, &peDdGl->d3dNtGlobalDriverData, sizeof(peDdGl->d3dNtGlobalDriverData));
+            }
+
+            if (pd3dBufCallbacks)
+            {
+                ProbeForWrite(pd3dBufCallbacks, sizeof(peDdGl->d3dBufCallbacks), 1);
+                RtlCopyMemory(pd3dBufCallbacks, &peDdGl->d3dBufCallbacks, sizeof(peDdGl->d3dBufCallbacks));
+            }
+
+            if (pTextureFormats && TexturesSize && peDdGl->d3dNtGlobalDriverData.lpTextureFormats)
+            {
+                ProbeForWrite(pTextureFormats, TexturesSize, 1);
+                RtlCopyMemory(pTextureFormats, peDdGl->d3dNtGlobalDriverData.lpTextureFormats, TexturesSize);
+            }
+
+            if (pdwNumFourCC)
+            {
+                ProbeForWrite(pdwNumFourCC, sizeof(DWORD), 1);
+                RtlCopyMemory(pdwNumFourCC, &peDdGl->dwNumFourCC, sizeof(DWORD));
+            }
+
+            if (pdwFourCC && FourCCSize && peDdGl->pdwFourCC)
+            {
+                ProbeForWrite(pdwFourCC, FourCCSize, 1);
+                RtlCopyMemory(pdwFourCC, peDdGl->pdwFourCC, FourCCSize);
+            }
+
+            RetVal = TRUE;
         }
-
-        if (pd3dNtHalCallbacks)
-            memcpy(pd3dNtHalCallbacks, &peDdGl->d3dNtHalCallbacks, sizeof(peDdGl->d3dNtHalCallbacks));
-
-        if (pd3dNtGlobalDriverData)
-            memcpy(pd3dNtGlobalDriverData, &peDdGl->d3dNtGlobalDriverData, sizeof(peDdGl->d3dNtGlobalDriverData));
-
-        if (pd3dBufCallbacks)
-            memcpy(pd3dBufCallbacks, &peDdGl->d3dBufCallbacks, sizeof(peDdGl->d3dBufCallbacks));
-
-        if (pTextureFormats)
-            memcpy(pTextureFormats, &peDdGl->d3dNtGlobalDriverData.lpTextureFormats, peDdGl->d3dNtGlobalDriverData.dwNumTextureFormats * sizeof(DDSURFACEDESC2));
-
-        if (pdwNumFourCC)
-            *pdwNumFourCC = peDdGl->dwNumFourCC;
-
-        if (pdwFourCC)
-            memcpy(pdwFourCC, &peDdGl->pdwFourCC, 4 * peDdGl->dwNumFourCC);
-
-        RetVal = TRUE;
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            RetVal = FALSE;
+        }
+        _SEH2_END;
 
         gpEngFuncs.DxEngUnlockHdev(peDdGl->hDev);
   
