@@ -199,6 +199,10 @@ PciGetDebuggingBarMask(
     _In_ ULONG Offset,
     _Out_ PULONG Mask);
 
+BOOLEAN
+PciIsBridgeOnDebugPath(
+    _In_ PPCI_COMMON_CONFIG Config);
+
 /* fdo.c */
 
 NTSTATUS
