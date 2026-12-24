@@ -519,6 +519,7 @@ NtGdiSelectClipPath(
     if (!RgnPath)
     {
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        PATH_UnlockPath(pPath);
         DC_UnlockDc(pdc);
         return FALSE;
     }
