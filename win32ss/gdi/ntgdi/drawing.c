@@ -107,6 +107,82 @@ rect(int x, int y, int width, int height)
 #define app_fill_rect( dc, r, BrushObj, Pen) \
         IntFillRect(dc, r.x, r.y, r.width, r.height, BrushObj, Pen)
 
+static
+int
+FASTCALL
+app_fill_arc_rect(DC *g,
+                  Rect r,
+                  POINT p0,
+                  POINT p1,
+                  POINT p2,
+                  int start_angle,
+                  int end_angle,
+                  PBRUSH pbrush,
+                  BOOL Pen);
+
+/*
+ *  The functions below walk along the whole curve. A program can ask for an
+ *  ellipse that is much larger than any surface, that takes too long and the
+ *  numbers do not fit. Calculate only the visible lines in this case.
+ *
+ *  The width w is zero for a filled ellipse. For an arc, p points to the center,
+ *  the start and the end.
+ */
+#define APP_MAX_RADIUS 0xFFFF
+#define app_is_large(r) (((r).width / 2 > APP_MAX_RADIUS) || ((r).height / 2 > APP_MAX_RADIUS))
+
+static
+int
+app_large_ellipse(DC *g, Rect r, PBRUSH pbrush, int w, BOOL Pen,
+                  const POINT *p, int start_angle, int end_angle)
+{
+    const RECTL *prclClip = &((CLIPOBJ *)&g->co)->rclBounds;
+    double a = r.width / 2.0, b = r.height / 2.0;
+    double A = a - w, B = b - w, dy, d;
+    int y, bottom, i, parts, outer, inner;
+    Rect part[2];
+    int result = 1;
+
+    bottom = min(r.y + r.height, prclClip->bottom);
+    for (y = max(r.y, prclClip->top); y < bottom; y++)
+    {
+        dy = y + 0.5 - (r.y + b);
+
+        /* The distance from the left side to the curve is the same on the right */
+        d = 1.0 - (dy * dy) / (b * b);
+        outer = (int)(a - a * sqrt(max(d, 0.0)) + 0.5);
+        part[0] = rect(r.x + outer, y, r.width - 2 * outer, 1);
+        parts = 1;
+
+        if ((w > 0) && (A > 0) && (dy > -B) && (dy < B))
+        {
+            d = 1.0 - (dy * dy) / (B * B);
+            inner = (int)(a - A * sqrt(max(d, 0.0)) + 0.5);
+            inner = max(inner, outer + w);
+            if (inner < r.width - inner)
+            {
+                part[0].width = inner - outer;
+                part[1] = rect(r.x + r.width - inner, y, inner - outer, 1);
+                parts = 2;
+            }
+        }
+
+        for (i = 0; i < parts; i++)
+        {
+            if (part[i].width <= 0)
+                continue;
+
+            if (p)
+                result &= app_fill_arc_rect(g, part[i], p[0], p[1], p[2],
+                                            start_angle, end_angle, pbrush, Pen);
+            else
+                result &= app_fill_rect(g, part[i], pbrush, Pen);
+        }
+    }
+
+    return result;
+}
+
 /*
  *  Drawing an ellipse with a certain line thickness.
  *  Use an inner and and outer ellipse and fill the spaces between.
@@ -129,15 +205,15 @@ app_draw_ellipse(DC *g, Rect r, PBRUSH pbrush)
     int b = r.height / 2;
     int x = 0;
     int y = b;
-    long a2 = a*a;
-    long b2 = b*b;
-    long xcrit = (3 * a2 / 4) + 1;
-    long ycrit = (3 * b2 / 4) + 1;
-    long t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
-    long dxt = b2*(3+x+x);
-    long dyt = a2*(3-y-y);
-    int d2xt = b2+b2;
-    int d2yt = a2+a2;
+    LONGLONG a2 = (LONGLONG)a*a;
+    LONGLONG b2 = (LONGLONG)b*b;
+    LONGLONG xcrit = (3 * a2 / 4) + 1;
+    LONGLONG ycrit = (3 * b2 / 4) + 1;
+    LONGLONG t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
+    LONGLONG dxt = b2*(3+x+x);
+    LONGLONG dyt = a2*(3-y-y);
+    LONGLONG d2xt = b2+b2;
+    LONGLONG d2yt = a2+a2;
 
     int w = pbrush->lWidth;
 
@@ -147,15 +223,15 @@ app_draw_ellipse(DC *g, Rect r, PBRUSH pbrush)
     int B = b-w > 0 ? b-w : 0;
     int X = 0;
     int Y = B;
-    long A2 = A*A;
-    long B2 = B*B;
-    long XCRIT = (3 * A2 / 4) + 1;
-    long YCRIT = (3 * B2 / 4) + 1;
-    long T = B2 + A2 - 2*A2*B;	/* T = E(X+1,Y-1) */
-    long DXT = B2*(3+X+X);
-    long DYT = A2*(3-Y-Y);
-    int D2XT = B2+B2;
-    int D2YT = A2+A2;
+    LONGLONG A2 = (LONGLONG)A*A;
+    LONGLONG B2 = (LONGLONG)B*B;
+    LONGLONG XCRIT = (3 * A2 / 4) + 1;
+    LONGLONG YCRIT = (3 * B2 / 4) + 1;
+    LONGLONG T = B2 + A2 - 2*A2*B;	/* T = E(X+1,Y-1) */
+    LONGLONG DXT = B2*(3+X+X);
+    LONGLONG DYT = A2*(3-Y-Y);
+    LONGLONG D2XT = B2+B2;
+    LONGLONG D2YT = A2+A2;
 
     int movedown, moveout;
     int innerX = 0, prevx, prevy, W;
@@ -164,6 +240,9 @@ app_draw_ellipse(DC *g, Rect r, PBRUSH pbrush)
 
     if ((r.width <= 2) || (r.height <= 2))
         return app_fill_rect(g, r, pbrush, TRUE);
+
+    if (app_is_large(r))
+        return app_large_ellipse(g, r, pbrush, max(w, 1), TRUE, NULL, 0, 0);
 
     r1.x = r.x + a;
     r1.y = r.y;
@@ -622,20 +701,23 @@ app_fill_ellipse(DC *g, Rect r, PBRUSH pbrush)
     int b = r.height / 2;
     int x = 0;
     int y = b;
-    long a2 = a*a;
-    long b2 = b*b;
-    long xcrit = (3 * a2 / 4) + 1;
-    long ycrit = (3 * b2 / 4) + 1;
-    long t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
-    long dxt = b2*(3+x+x);
-    long dyt = a2*(3-y-y);
-    int d2xt = b2+b2;
-    int d2yt = a2+a2;
+    LONGLONG a2 = (LONGLONG)a*a;
+    LONGLONG b2 = (LONGLONG)b*b;
+    LONGLONG xcrit = (3 * a2 / 4) + 1;
+    LONGLONG ycrit = (3 * b2 / 4) + 1;
+    LONGLONG t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
+    LONGLONG dxt = b2*(3+x+x);
+    LONGLONG dyt = a2*(3-y-y);
+    LONGLONG d2xt = b2+b2;
+    LONGLONG d2yt = a2+a2;
     Rect r1, r2;
     int result = 1;
 
     if ((r.width <= 2) || (r.height <= 2))
         return app_fill_rect(g, r, pbrush, FALSE);
+
+    if (app_is_large(r))
+        return app_large_ellipse(g, r, pbrush, 0, FALSE, NULL, 0, 0);
 
     r1.x = r.x + a;
     r1.y = r.y;
@@ -790,15 +872,15 @@ app_fill_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrush, BOOL 
     int b = r.height / 2;
     int x = 0;
     int y = b;
-    long a2 = a*a;
-    long b2 = b*b;
-    long xcrit = (3 * a2 / 4) + 1;
-    long ycrit = (3 * b2 / 4) + 1;
-    long t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
-    long dxt = b2*(3+x+x);
-    long dyt = a2*(3-y-y);
-    int d2xt = b2+b2;
-    int d2yt = a2+a2;
+    LONGLONG a2 = (LONGLONG)a*a;
+    LONGLONG b2 = (LONGLONG)b*b;
+    LONGLONG xcrit = (3 * a2 / 4) + 1;
+    LONGLONG ycrit = (3 * b2 / 4) + 1;
+    LONGLONG t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
+    LONGLONG dxt = b2*(3+x+x);
+    LONGLONG dyt = a2*(3-y-y);
+    LONGLONG d2xt = b2+b2;
+    LONGLONG d2yt = a2+a2;
     Rect r1, r2;
     int movedown, moveout;
     int result = 1;
@@ -834,6 +916,12 @@ app_fill_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrush, BOOL 
         p0 = pt((p1.x+p2.x)/2,(p1.y+p2.y)/2);
     else
         p0 = pt(r.x + r.width/2, r.y + r.height/2);
+
+    if (app_is_large(r))
+    {
+        POINT p[3] = { p0, p1, p2 };
+        return app_large_ellipse(g, r, pbrush, 0, FALSE, p, start_angle, end_angle);
+    }
 
     /* Initialise rectangles to be drawn */
     r1.x = r.x + a;
@@ -967,15 +1055,15 @@ int app_draw_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrushPen
     int b = r.height / 2;
     int x = 0;
     int y = b;
-    long a2 = a*a;
-    long b2 = b*b;
-    long xcrit = (3 * a2 / 4) + 1;
-    long ycrit = (3 * b2 / 4) + 1;
-    long t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
-    long dxt = b2*(3+x+x);
-    long dyt = a2*(3-y-y);
-    int d2xt = b2+b2;
-    int d2yt = a2+a2;
+    LONGLONG a2 = (LONGLONG)a*a;
+    LONGLONG b2 = (LONGLONG)b*b;
+    LONGLONG xcrit = (3 * a2 / 4) + 1;
+    LONGLONG ycrit = (3 * b2 / 4) + 1;
+    LONGLONG t = b2 + a2 - 2*a2*b;	/* t = e(x+1,y-1) */
+    LONGLONG dxt = b2*(3+x+x);
+    LONGLONG dyt = a2*(3-y-y);
+    LONGLONG d2xt = b2+b2;
+    LONGLONG d2yt = a2+a2;
 
     int w = pbrushPen->lWidth;
 
@@ -985,15 +1073,15 @@ int app_draw_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrushPen
     int B = b-w > 0 ? b-w : 0;
     int X = 0;
     int Y = B;
-    long A2 = A*A;
-    long B2 = B*B;
-    long XCRIT = (3 * A2 / 4) + 1;
-    long YCRIT = (3 * B2 / 4) + 1;
-    long T = B2 + A2 - 2*A2*B;	/* T = E(X+1,Y-1) */
-    long DXT = B2*(3+X+X);
-    long DYT = A2*(3-Y-Y);
-    int D2XT = B2+B2;
-    int D2YT = A2+A2;
+    LONGLONG A2 = (LONGLONG)A*A;
+    LONGLONG B2 = (LONGLONG)B*B;
+    LONGLONG XCRIT = (3 * A2 / 4) + 1;
+    LONGLONG YCRIT = (3 * B2 / 4) + 1;
+    LONGLONG T = B2 + A2 - 2*A2*B;	/* T = E(X+1,Y-1) */
+    LONGLONG DXT = B2*(3+X+X);
+    LONGLONG DYT = A2*(3-Y-Y);
+    LONGLONG D2XT = B2+B2;
+    LONGLONG D2YT = A2+A2;
 
     /* Arc rectangle calculations */
     int movedown, moveout;
@@ -1032,6 +1120,12 @@ int app_draw_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrushPen
         p0 = pt((p1.x+p2.x)/2,(p1.y+p2.y)/2);
     else
         p0 = pt(r.x + r.width/2, r.y + r.height/2);
+
+    if (app_is_large(r))
+    {
+        POINT p[3] = { p0, p1, p2 };
+        return app_large_ellipse(g, r, pbrushPen, max(w, 1), TRUE, p, start_angle, end_angle);
+    }
 
     /* Determine ellipse rectangles */
     r1.x = r.x + a;

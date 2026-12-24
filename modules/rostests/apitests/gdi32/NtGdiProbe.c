@@ -534,6 +534,92 @@ static void Test_AlphaBlend_Large(void)
     Test_Stretch_Large(2);
 }
 
+static void Test_Chord_Overflow(void)
+{
+    static const LONG s_Radius[] = { 16, 256, 0x10000 };
+    HGDIOBJ hbrOld = SelectObject(s_hdc, GetStockObject(GRAY_BRUSH));
+    LONG Center = 0x40000000, r, d;
+    UINT i;
+
+    for (i = 0; i < _countof(s_Radius); ++i)
+    {
+        r = s_Radius[i];
+        for (d = 1; d < 8; ++d)
+        {
+            Chord(s_hdc, Center - r, -r, Center + r, r, Center + 8 * r, d, Center + 8 * r, -d);
+            Chord(s_hdc, Center - r, -r, Center + r, r, Center + 8 * r, -d, Center + 8 * r, d);
+            Chord(s_hdc, Center - r, -r, Center + r, r, Center + r, d * r / 16, Center + r, -d * r / 16);
+            Chord(s_hdc, -r, Center - r, r, Center + r, d, Center + 8 * r, -d, Center + 8 * r);
+            Chord(s_hdc, -r, Center - r, r, Center + r, -d, Center + 8 * r, d, Center + 8 * r);
+        }
+    }
+    SelectObject(s_hdc, hbrOld);
+    ok(TRUE, "\n");
+}
+
+static void Test_Ellipse_Size(void)
+{
+    /* The radius and the distance of the point at 45 degrees */
+    static const LONG s_Size[][2] = { { 1000, 707 }, { 3000, 2121 }, { 100000, 70711 }, { 0x4000000, 47453133 } };
+    HGDIOBJ hbrOld, hpenOld;
+    DWORD Time = GetTickCount();
+    LONG c, r;
+    UINT i, k, n;
+
+    /* A shape that is much taller than wide */
+    hbrOld = SelectObject(s_hdc, GetStockObject(WHITE_BRUSH));
+    hpenOld = SelectObject(s_hdc, GetStockObject(NULL_PEN));
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    ok_int(Ellipse(s_hdc, 0, 50 - 32768, 100, 50 + 32768), TRUE);
+    ok_long(GetPixel(s_hdc, 3, 50), 0xFFFFFF);
+    ok_long(GetPixel(s_hdc, 96, 50), 0xFFFFFF);
+
+    /* The curve crosses the bitmap at (50, 50) */
+    for (i = 0; i < _countof(s_Size); ++i)
+    {
+        r = s_Size[i][0];
+        c = 50 + s_Size[i][1];
+
+        SelectObject(s_hdc, GetStockObject(WHITE_BRUSH));
+        SelectObject(s_hdc, GetStockObject(NULL_PEN));
+        for (k = 0; k < 2; ++k)
+        {
+            PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+            if (k == 0)
+                ok_int(Ellipse(s_hdc, c - r, c - r, c + r, c + r), TRUE);
+            else
+                ok_int(Pie(s_hdc, c - r, c - r, c + r, c + r, c, c - r, c - r, c), TRUE);
+            ok(GetPixel(s_hdc, 45, 45) == 0, "%u, %u: outside is filled\n", i, k);
+            ok(GetPixel(s_hdc, 55, 55) == 0xFFFFFF, "%u, %u: inside is not filled\n", i, k);
+            ok(GetPixel(s_hdc, 95, 95) == 0xFFFFFF, "%u, %u: inside is not filled\n", i, k);
+        }
+
+        SelectObject(s_hdc, GetStockObject(WHITE_PEN));
+        for (k = 0; k < 2; ++k)
+        {
+            SelectObject(s_hdc, GetStockObject(WHITE_BRUSH));
+            PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+            SelectObject(s_hdc, GetStockObject(NULL_BRUSH));
+            if (k == 0)
+                ok_int(Ellipse(s_hdc, c - r, c - r, c + r, c + r), TRUE);
+            else
+                ok_int(Arc(s_hdc, c - r, c - r, c + r, c + r, c, c - r, c - r, c), TRUE);
+            for (n = 0; n < 11; ++n)
+            {
+                if (GetPixel(s_hdc, 45 + n, 50) != 0)
+                    break;
+            }
+            ok(n < 11, "%u, %u: no line\n", i, k);
+            ok(GetPixel(s_hdc, 40, 40) == 0, "%u, %u: outside is filled\n", i, k);
+            ok(GetPixel(s_hdc, 60, 60) == 0, "%u, %u: inside is filled\n", i, k);
+        }
+    }
+    Time = GetTickCount() - Time;
+    ok(Time < 5000, "It took %lu ms\n", Time);
+    SelectObject(s_hdc, hpenOld);
+    SelectObject(s_hdc, hbrOld);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -560,6 +646,8 @@ START_TEST(NtGdiProbe)
         Test_StretchBlt_Large,
         Test_TransparentBlt_Large, /* 21 */
         Test_AlphaBlend_Large,
+        Test_Ellipse_Size,
+        Test_Chord_Overflow,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
