@@ -94,8 +94,18 @@ SetServiceValue(
     _In_ PCWSTR Name,
     _In_ DWORD Value)
 {
-    LONG Error = RegSetKeyValueW(HKEY_LOCAL_MACHINE, SERVICE_KEY, Name, REG_DWORD, &Value, sizeof(Value));
+    HKEY Key;
+    LONG Error;
+
+    /* RegSetKeyValueW does not exist in NT 5.2 */
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, SERVICE_KEY, 0, KEY_SET_VALUE, &Key);
     ok_eq_int(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        return;
+
+    Error = RegSetValueExW(Key, Name, 0, REG_DWORD, (const BYTE *)&Value, sizeof(Value));
+    ok_eq_int(Error, ERROR_SUCCESS);
+    RegCloseKey(Key);
 }
 
 static
