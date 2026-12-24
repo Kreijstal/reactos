@@ -696,6 +696,27 @@ UserDereferenceObject(PVOID Object)
     return FALSE;
 }
 
+/* The object belongs to the system from now on. It is not destroyed when the process ends. */
+VOID
+FASTCALL
+UserRemoveProcMarkObjectOwner(PVOID Object)
+{
+    PPROCMARKHEAD ObjHead = Object;
+    PUSER_HANDLE_ENTRY entry = handle_to_entry(gHandleTable, ObjHead->h);
+    PPROCESSINFO ppi = ObjHead->ppi;
+
+    ASSERT(entry != NULL);
+    ASSERT(entry->pi == ppi);
+
+#if DBG
+    ppi->DbgHandleCount[entry->type]--;
+#endif
+    entry->pi = NULL;
+    ObjHead->ppi = NULL;
+    ppi->UserHandleCount--;
+    IntDereferenceProcessInfo(ppi);
+}
+
 BOOL
 FASTCALL
 UserFreeHandle(PUSER_HANDLE_TABLE ht,  HANDLE handle )
