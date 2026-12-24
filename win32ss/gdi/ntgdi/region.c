@@ -3986,12 +3986,8 @@ NtGdiExtCreateRegion(
             /* Check for error */
             if (ret != DDI_ERROR)
             {
-                /* Apply the coordinate transformation on the rects */
-                if (XFORMOBJ_bApplyXform(&xo,
-                                         XF_LTOL,
-                                         Region->rdh.nCount * 2,
-                                         Region->Buffer,
-                                         Region->Buffer))
+                /* Apply the coordinate transformation on the region */
+                if (Region->rdh.nCount == 0 || REGION_bXformRgn(Region, &matrix))
                 {
                     Status = STATUS_SUCCESS;
                 }
