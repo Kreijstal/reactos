@@ -1361,10 +1361,10 @@ IntSetAconData(
         NT_ASSERT(aspcur[i] != NULL);
 
         /* Check if the flags are valid */
-        if (pcdFrame->CURSORF_flags & ~(CURSORF_USER_MASK|CURSORF_ACONFRAME))
+        if (pcdFrame[i].CURSORF_flags & ~(CURSORF_USER_MASK|CURSORF_ACONFRAME))
         {
             ERR("Invalid flags for acon frame %u: 0x%08lx\n",
-                i, pcdFrame->CURSORF_flags);
+                i, pcdFrame[i].CURSORF_flags);
             goto Cleanup;
         }
 
