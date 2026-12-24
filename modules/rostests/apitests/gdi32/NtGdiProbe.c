@@ -1027,6 +1027,31 @@ static void Test_DdCreateSurfaceObject(void)
     ok(hSurface != NULL, "No surface\n");
 }
 
+static void Test_DdManyObjects(void)
+{
+    DWORD Flags[3], NumHeaps = 0, NumFourCC = 0;
+    HANDLE hdd = CreateDirectDraw(), hddNew = NULL;
+    static DD_HALINFO Info;
+    HDC hdc;
+    UINT i;
+
+    if (!hdd)
+        return;
+
+    /* There is space for 1024 objects at first */
+    hdc = CreateDCW(L"DISPLAY", NULL, NULL, NULL);
+    for (i = 0; i < 1100; ++i)
+    {
+        hddNew = NtGdiDdCreateDirectDrawObject(hdc);
+        if (!hddNew)
+            break;
+    }
+    ok_long(i, 1100);
+    ok_int(NtGdiDdQueryDirectDrawObject(hdd, &Info, Flags, NULL, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, NULL), TRUE);
+    ok_int(NtGdiDdQueryDirectDrawObject(hddNew, &Info, Flags, NULL, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, NULL), TRUE);
+    DeleteDC(hdc);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -1077,6 +1102,7 @@ START_TEST(NtGdiProbe)
         Test_DdCanCreateD3DBuffer,
         Test_DdCreateSurface,
         Test_DdCreateSurfaceObject, /* 46 */
+        Test_DdManyObjects,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
