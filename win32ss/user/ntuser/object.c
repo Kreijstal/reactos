@@ -372,7 +372,7 @@ __inline static PUSER_HANDLE_ENTRY alloc_user_entry(PUSER_HANDLE_TABLE ht)
       return entry;
    }
 
-   if (ht->nb_handles >= ht->allocated_handles)  /* Need to grow the array */
+   if (ht->nb_handles >= ht->allocated_handles)
    {
        ERR("Out of user handles! Used -> %lu, NM_Handle -> %d\n", gpsi->cHandleEntries, ht->nb_handles);
 
@@ -381,18 +381,6 @@ __inline static PUSER_HANDLE_ENTRY alloc_user_entry(PUSER_HANDLE_TABLE ht)
 #endif
 
       return NULL;
-#if 0
-      PUSER_HANDLE_ENTRY new_handles;
-      /* Grow array by 50% (but at minimum 32 entries) */
-      int growth = max( 32, ht->allocated_handles / 2 );
-      int new_size = min( ht->allocated_handles + growth, (LAST_USER_HANDLE-FIRST_USER_HANDLE+1) >> 1 );
-      if (new_size <= ht->allocated_handles)
-         return NULL;
-      if (!(new_handles = UserHeapReAlloc( ht->handles, new_size * sizeof(*ht->handles) )))
-         return NULL;
-      ht->handles = new_handles;
-      ht->allocated_handles = new_size;
-#endif
    }
 
    entry = &ht->handles[ht->nb_handles++];
@@ -540,25 +528,19 @@ void *get_user_object_handle(PUSER_HANDLE_TABLE ht,  HANDLE* handle, HANDLE_TYPE
 BOOL FASTCALL UserCreateHandleTable(VOID)
 {
    PVOID mem;
-   INT HandleCount = 1024 * 4;
+   /* All handles whose index fits into the low word. user32 has the address of
+      the table, so it can't be moved to grow later. */
+   INT HandleCount = (LAST_USER_HANDLE - FIRST_USER_HANDLE + 1) >> 1;
 
-   // FIXME: Don't alloc all at once! Must be mapped into umode also...
-   mem = UserHeapAlloc(sizeof(USER_HANDLE_ENTRY) * HandleCount);
-   if (!mem)
-   {
-      ERR("Failed creating handle table\n");
-      return FALSE;
-   }
+   mem = (PVOID)((ULONG_PTR)GlobalUserHeap + GLOBAL_USER_HEAP_SIZE);
 
    gHandleTable = UserHeapAlloc(sizeof(USER_HANDLE_TABLE));
    if (gHandleTable == NULL)
    {
-       UserHeapFree(mem);
        ERR("Failed creating handle table\n");
        return FALSE;
    }
 
-   // FIXME: Make auto growable
    UserInitHandleTable(gHandleTable, mem, sizeof(USER_HANDLE_ENTRY) * HandleCount);
 
    return TRUE;
@@ -823,8 +805,8 @@ UserDestroyObjectsForOwner(PUSER_HANDLE_TABLE Table, PVOID Owner)
     PUSER_HANDLE_ENTRY Entry;
     BOOLEAN Ret = TRUE;
 
-    /* Sweep the whole handle table */
-    for (i = 0; i < Table->allocated_handles; i++)
+    /* Sweep all handles that were ever used */
+    for (i = 0; i < Table->nb_handles; i++)
     {
         Entry = &Table->handles[i];
 

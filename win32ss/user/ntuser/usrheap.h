@@ -14,13 +14,25 @@ typedef struct _W32HEAP_USER_MAPPING
 */
 
 /* User heap */
+/* The heap for the objects that are not in the heap of a desktop. Only what is used gets memory. */
+#ifdef _WIN64
+#define GLOBAL_USER_HEAP_SIZE (16 * 1024 * 1024)
+#else
+#define GLOBAL_USER_HEAP_SIZE (4 * 1024 * 1024)
+#endif
+
+/* The handle table is behind the heap in the same section. It is too large for a block of a heap. */
+#define USER_HANDLE_TABLE_SIZE \
+    ROUND_TO_PAGES(sizeof(USER_HANDLE_ENTRY) * ((LAST_USER_HANDLE - FIRST_USER_HANDLE + 1) >> 1))
+
 extern HANDLE GlobalUserHeap;
 extern PVOID GlobalUserHeapSection;
 
 PWIN32HEAP
 UserCreateHeap(OUT PVOID *SectionObject,
                IN OUT PVOID *SystemBase,
-               IN SIZE_T HeapSize);
+               IN SIZE_T HeapSize,
+               IN SIZE_T ExtraSize);
 
 NTSTATUS
 UnmapGlobalUserHeap(IN PEPROCESS Process);
