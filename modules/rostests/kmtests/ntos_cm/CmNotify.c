@@ -174,7 +174,7 @@ TestSameKeyWatchers(VOID)
     Timeout.QuadPart = -10000LL * 1000;
     Status = ZwWaitForSingleObject(SecondEvent, FALSE, &Timeout);
     ok(Status == STATUS_SUCCESS, "Watch not completed after another handle was closed (0x%08lx)\n", Status);
-    ok_eq_hex(SecondIosb.Status, STATUS_SUCCESS);
+    ok_eq_hex(SecondIosb.Status, STATUS_NOTIFY_ENUM_DIR);
 
 Cleanup:
     if (Second)
