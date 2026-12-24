@@ -13,6 +13,9 @@
  *                   for network logons (LimitBlankPasswordUse), an account
  *                   with a blank password cannot log on: set one first, on
  *                   the serial console for instance
+ *                   publickey, ssh-ed25519 and ecdsa-sha2-nistp256 (NT 6+):
+ *                   the keys are where OpenSSH for Windows has them, see
+ *                   GetAuthorizedKeysPath
  *   channels        one "session" channel per connection, "shell" or "exec"
  * The shell is cmd.exe on pipes.  There is no pseudo terminal: a pty request
  * is refused, so the client keeps its own line editing and echo.  This works
@@ -30,6 +33,7 @@
 #include <ntsecapi.h>
 #include <userenv.h>
 #include <sddl.h>
+#include <aclapi.h>
 #include <strsafe.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +44,8 @@
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/bignum.h>
+
+#include "ed25519.h"
 
 #define SSHD_PORT 22
 #define SSHD_IDENT "SSH-2.0-ReactOS_sshd_1.0"
@@ -57,6 +63,7 @@
 #define MSG_USERAUTH_REQUEST        50
 #define MSG_USERAUTH_FAILURE        51
 #define MSG_USERAUTH_SUCCESS        52
+#define MSG_USERAUTH_PK_OK          60
 #define MSG_GLOBAL_REQUEST          80
 #define MSG_REQUEST_FAILURE         82
 #define MSG_CHANNEL_OPEN            90
@@ -941,6 +948,34 @@ HandleChannelRequest(CONN *c)
 }
 
 /* ----------------------------------------------------------------------- */
+/* Settings                                                                */
+
+/* The path of a file: the value ValueName (REG_SZ or REG_EXPAND_SZ) of the
+ * key Services\sshd\Parameters, or else Default */
+static BOOL
+GetFilePath(PCWSTR ValueName, PCWSTR Default, WCHAR *Path, DWORD cchPath)
+{
+    WCHAR Value[MAX_PATH];
+    DWORD Size = sizeof(Value) - sizeof(WCHAR), Type, Length;
+    HKEY Key;
+    LONG Error;
+
+    ZeroMemory(Value, sizeof(Value));
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SYSTEM\\CurrentControlSet\\Services\\sshd\\Parameters",
+                          0, KEY_QUERY_VALUE, &Key);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = RegQueryValueExW(Key, ValueName, NULL, &Type, (LPBYTE)Value, &Size);
+        if (Error == ERROR_SUCCESS && Type != REG_SZ && Type != REG_EXPAND_SZ)
+            Error = ERROR_INVALID_DATA;
+        RegCloseKey(Key);
+    }
+    Length = ExpandEnvironmentStringsW(Error == ERROR_SUCCESS ? Value : Default, Path, cchPath);
+    return Length != 0 && Length <= cchPath;
+}
+
+/* ----------------------------------------------------------------------- */
 /* Authentication                                                          */
 
 static BOOL
@@ -959,6 +994,431 @@ Utf8ToWide(const BYTE *p, DWORD n, WCHAR *Out, DWORD cchOut)
     return TRUE;
 }
 
+#if (_WIN32_WINNT >= 0x0600)
+
+#define MAX_AUTHORIZED_KEYS (256 * 1024)
+
+/* Logs a user on without a password (S4U), like OpenSSH for Windows does once
+ * a key has proven who the client is.  Returns a primary token. */
+static HANDLE
+LogonWithoutPassword(PCWSTR Name, PCWSTR Domain)
+{
+    LSA_STRING ProcessName = { 4, 5, "sshd" };
+    LSA_STRING PackageName = { sizeof(MSV1_0_PACKAGE_NAME) - 1, sizeof(MSV1_0_PACKAGE_NAME),
+                               MSV1_0_PACKAGE_NAME };
+    TOKEN_SOURCE Source = { "sshd" };
+    WCHAR Computer[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD ComputerLength = ARRAYSIZE(Computer);
+    LSA_OPERATIONAL_MODE Mode;
+    PMSV1_0_S4U_LOGON Logon;
+    DWORD NameSize, DomainSize;
+    HANDLE Lsa, Token = NULL, Primary = NULL;
+    PVOID Profile = NULL;
+    ULONG Package, ProfileLength;
+    QUOTA_LIMITS Quotas;
+    LUID LogonId;
+    NTSTATUS Status, SubStatus;
+
+    /* The domain of a local account is the computer */
+    if (wcscmp(Domain, L".") == 0)
+    {
+        if (!GetComputerNameW(Computer, &ComputerLength))
+            return NULL;
+        Domain = Computer;
+    }
+
+    Status = LsaRegisterLogonProcess(&ProcessName, &Lsa, &Mode);
+    if (Status != 0)
+    {
+        Log("sshd: LsaRegisterLogonProcess failed (0x%lx)\n", Status);
+        return NULL;
+    }
+
+    NameSize = (DWORD)wcslen(Name) * sizeof(WCHAR);
+    DomainSize = (DWORD)wcslen(Domain) * sizeof(WCHAR);
+    Logon = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Logon) + NameSize + DomainSize);
+    Status = Logon ? LsaLookupAuthenticationPackage(Lsa, &PackageName, &Package) : -1;
+    if (Status == 0)
+    {
+        Logon->MessageType = MsV1_0S4ULogon;
+        Logon->UserPrincipalName.Buffer = (PWSTR)(Logon + 1);
+        Logon->UserPrincipalName.Length = Logon->UserPrincipalName.MaximumLength = (USHORT)NameSize;
+        memcpy(Logon->UserPrincipalName.Buffer, Name, NameSize);
+        Logon->DomainName.Buffer = (PWSTR)((PBYTE)(Logon + 1) + NameSize);
+        Logon->DomainName.Length = Logon->DomainName.MaximumLength = (USHORT)DomainSize;
+        memcpy(Logon->DomainName.Buffer, Domain, DomainSize);
+        AllocateLocallyUniqueId(&Source.SourceIdentifier);
+
+        Status = LsaLogonUser(Lsa, &ProcessName, Network, Package, Logon,
+                              sizeof(*Logon) + NameSize + DomainSize, NULL, &Source,
+                              &Profile, &ProfileLength, &LogonId, &Token, &Quotas, &SubStatus);
+        if (Profile)
+            LsaFreeReturnBuffer(Profile);
+    }
+    if (Logon)
+        HeapFree(GetProcessHeap(), 0, Logon);
+    LsaDeregisterLogonProcess(Lsa);
+    if (Status != 0)
+    {
+        Log("sshd: S4U logon of %S failed (0x%lx)\n", Name, Status);
+        return NULL;
+    }
+
+    if (!DuplicateTokenEx(Token, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation,
+                          TokenPrimary, &Primary))
+    {
+        Log("sshd: DuplicateTokenEx failed (%lu)\n", GetLastError());
+        Primary = NULL;
+    }
+    CloseHandle(Token);
+    return Primary;
+}
+
+static BOOL
+IsAdministrator(HANDLE Token)
+{
+    BYTE Admins[SECURITY_MAX_SID_SIZE];
+    DWORD Size = sizeof(Admins);
+    HANDLE Impersonation;
+    BOOL Member = FALSE;
+
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, Admins, &Size) ||
+        !DuplicateToken(Token, SecurityIdentification, &Impersonation))
+    {
+        return FALSE;
+    }
+    if (!CheckTokenMembership(Impersonation, Admins, &Member))
+        Member = FALSE;
+    CloseHandle(Impersonation);
+    return Member;
+}
+
+/* Where the keys of the user are; as with OpenSSH for Windows:
+ *   administrators  %ProgramData%\ssh\administrators_authorized_keys
+ *   other users     .ssh\authorized_keys in their profile
+ * An administrator can put those of the administrators elsewhere, which a
+ * LiveCD needs, with the setting AdministratorsAuthorizedKeysFile. */
+static BOOL
+GetAuthorizedKeysPath(HANDLE Token, WCHAR *Path, DWORD cchPath)
+{
+    DWORD Length = cchPath;
+
+    if (IsAdministrator(Token))
+    {
+        return GetFilePath(L"AdministratorsAuthorizedKeysFile",
+                           L"%ProgramData%\\ssh\\administrators_authorized_keys", Path, cchPath);
+    }
+    return GetUserProfileDirectoryW(Token, Path, &Length) &&
+           SUCCEEDED(StringCchCatW(Path, cchPath, L"\\.ssh\\authorized_keys"));
+}
+
+/* Whether only the user, the administrators and the system can change the
+ * file: anyone else who can could let themselves in */
+static BOOL
+IsFileProtected(HANDLE File, PCWSTR Path, HANDLE Token)
+{
+    BYTE Admins[SECURITY_MAX_SID_SIZE], System[SECURITY_MAX_SID_SIZE];
+    BYTE UserBuffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    PSID User = NULL, Owner;
+    PSECURITY_DESCRIPTOR Descriptor;
+    WCHAR Volume[MAX_PATH];
+    DWORD Size, Flags, i;
+    PACL Dacl;
+    BOOL Ok;
+
+    /* On a volume without security, FAT for instance, there is nothing to
+     * check; whoever can write there needs no key */
+    if (GetVolumePathNameW(Path, Volume, ARRAYSIZE(Volume)) &&
+        GetVolumeInformationW(Volume, NULL, 0, NULL, NULL, &Flags, NULL, 0) &&
+        !(Flags & FILE_PERSISTENT_ACLS))
+    {
+        return TRUE;
+    }
+
+    Size = sizeof(Admins);
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, Admins, &Size))
+        return FALSE;
+    Size = sizeof(System);
+    if (!CreateWellKnownSid(WinLocalSystemSid, NULL, System, &Size))
+        return FALSE;
+    if (!GetTokenInformation(Token, TokenUser, UserBuffer, sizeof(UserBuffer), &Size))
+        return FALSE;
+    User = ((PTOKEN_USER)UserBuffer)->User.Sid;
+
+    if (GetSecurityInfo(File, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        &Owner, NULL, &Dacl, NULL, &Descriptor) != ERROR_SUCCESS)
+    {
+        return FALSE;
+    }
+
+#define TRUSTED(Sid) (EqualSid(Sid, Admins) || EqualSid(Sid, System) || EqualSid(Sid, User))
+    Ok = Owner && Dacl && TRUSTED(Owner);
+    for (i = 0; Ok && i < Dacl->AceCount; i++)
+    {
+        PACCESS_ALLOWED_ACE Ace;
+
+        if (!GetAce(Dacl, i, (PVOID *)&Ace))
+        {
+            Ok = FALSE;
+        }
+        else if (Ace->Header.AceType != ACCESS_DENIED_ACE_TYPE &&
+                 !(Ace->Header.AceFlags & INHERIT_ONLY_ACE))
+        {
+            /* Any other type of ACE is not expected on a file */
+            Ok = Ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                 (!(Ace->Mask & (FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE | WRITE_DAC |
+                                 WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL)) ||
+                  TRUSTED((PSID)&Ace->SidStart));
+        }
+    }
+#undef TRUSTED
+    LocalFree(Descriptor);
+    return Ok;
+}
+
+/* Whether the base64 text p/n is exactly the data Blob */
+static BOOL
+Base64Is(const char *p, DWORD n, const BYTE *Blob, DWORD BlobLen)
+{
+    DWORD Bits = 0, Count = 0, Out = 0, i;
+
+    while (n && p[n - 1] == '=')
+        n--;
+    for (i = 0; i < n; i++)
+    {
+        char ch = p[i];
+        DWORD v;
+
+        if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
+        else if (ch >= 'a' && ch <= 'z') v = ch - 'a' + 26;
+        else if (ch >= '0' && ch <= '9') v = ch - '0' + 52;
+        else if (ch == '+') v = 62;
+        else if (ch == '/') v = 63;
+        else return FALSE;
+
+        Bits = (Bits << 6) | v;
+        Count += 6;
+        if (Count >= 8)
+        {
+            Count -= 8;
+            if (Out >= BlobLen || Blob[Out] != (BYTE)(Bits >> Count))
+                return FALSE;
+            Out++;
+        }
+    }
+    return Out == BlobLen;
+}
+
+/* Whether the text of an authorized_keys file has the key.  A line with
+ * options in front (command="...", from="...") does not count: they restrict
+ * what the key may do, and nothing here would enforce that. */
+static BOOL
+TextHasKey(const char *Text, DWORD Length, const char *Type, const BYTE *Blob, DWORD BlobLen)
+{
+    DWORD TypeLen = (DWORD)strlen(Type), i = 0;
+
+    while (i < Length)
+    {
+        DWORD Start, End, KeyEnd;
+
+        while (i < Length && (Text[i] == ' ' || Text[i] == '\t'))
+            i++;
+        Start = i;
+        while (i < Length && Text[i] != '\n' && Text[i] != '\r')
+            i++;
+        End = i++;
+
+        if (End - Start <= TypeLen || memcmp(Text + Start, Type, TypeLen) != 0)
+            continue;
+        Start += TypeLen;
+        if (Text[Start] != ' ' && Text[Start] != '\t')
+            continue;
+        while (Start < End && (Text[Start] == ' ' || Text[Start] == '\t'))
+            Start++;
+        for (KeyEnd = Start; KeyEnd < End && Text[KeyEnd] != ' ' && Text[KeyEnd] != '\t'; KeyEnd++)
+            ;
+        if (Base64Is(Text + Start, KeyEnd - Start, Blob, BlobLen))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL
+IsKeyAuthorized(HANDLE Token, const char *Type, const BYTE *Blob, DWORD BlobLen)
+{
+    WCHAR Path[MAX_PATH];
+    HANDLE File;
+    DWORD Size, Read;
+    char *Text;
+    BOOL Found = FALSE;
+
+    if (!GetAuthorizedKeysPath(Token, Path, ARRAYSIZE(Path)))
+        return FALSE;
+    File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+    {
+        Log("sshd: cannot open %S (%lu)\n", Path, GetLastError());
+        return FALSE;
+    }
+    Size = GetFileSize(File, NULL);
+    if (!IsFileProtected(File, Path, Token))
+    {
+        Log("sshd: others can change %S, not used\n", Path);
+    }
+    else if (Size != INVALID_FILE_SIZE && Size <= MAX_AUTHORIZED_KEYS &&
+             (Text = HeapAlloc(GetProcessHeap(), 0, Size + 1)) != NULL)
+    {
+        if (ReadFile(File, Text, Size, &Read, NULL))
+            Found = TextHasKey(Text, Read, Type, Blob, BlobLen);
+        HeapFree(GetProcessHeap(), 0, Text);
+    }
+    CloseHandle(File);
+    return Found;
+}
+
+/* Checks a signature over Data; Blob is the public key, both as in RFC 4253,
+ * 6.6, RFC 5656 and RFC 8709 */
+static BOOL
+VerifySignature(const char *Type, const BYTE *Blob, DWORD BlobLen,
+                const BYTE *Signature, DWORD SignatureLen, const BUF *Data)
+{
+    BUF Key = { (BYTE *)Blob, BlobLen }, Sig = { (BYTE *)Signature, SignatureLen };
+    const BYTE *p, *Q, *S;
+    DWORD n, QLen, SLen;
+    BOOL Ok = FALSE;
+
+    if (!GetString(&Key, &p, &n) || !StrEq(p, n, Type) ||
+        !GetString(&Sig, &p, &n) || !StrEq(p, n, Type) || !GetString(&Sig, &S, &SLen))
+    {
+        return FALSE;
+    }
+
+    if (strcmp(Type, "ssh-ed25519") == 0)
+    {
+        return GetString(&Key, &Q, &QLen) && QLen == 32 && Key.Offset == Key.Length &&
+               SLen == 64 && Ed25519Verify(Q, Data->Data, Data->Length, S);
+    }
+    else /* ecdsa-sha2-nistp256 */
+    {
+        BUF Inner = { (BYTE *)S, SLen };
+        const BYTE *r, *s;
+        DWORD rLen, sLen;
+        BYTE Hash[32];
+        mbedtls_ecp_group Group;
+        mbedtls_ecp_point Point;
+        mbedtls_mpi R, SValue;
+
+        if (!GetString(&Key, &p, &n) || !StrEq(p, n, "nistp256") ||
+            !GetString(&Key, &Q, &QLen) || Key.Offset != Key.Length ||
+            !GetString(&Inner, &r, &rLen) || !GetString(&Inner, &s, &sLen) ||
+            rLen > 33 || sLen > 33)
+        {
+            return FALSE;
+        }
+        mbedtls_ecp_group_init(&Group);
+        mbedtls_ecp_point_init(&Point);
+        mbedtls_mpi_init(&R);
+        mbedtls_mpi_init(&SValue);
+        Ok = !mbedtls_sha256_ret(Data->Data, Data->Length, Hash, 0) &&
+             !mbedtls_ecp_group_load(&Group, MBEDTLS_ECP_DP_SECP256R1) &&
+             !mbedtls_ecp_point_read_binary(&Group, &Point, Q, QLen) &&
+             !mbedtls_ecp_check_pubkey(&Group, &Point) &&
+             !mbedtls_mpi_read_binary(&R, r, rLen) &&
+             !mbedtls_mpi_read_binary(&SValue, s, sLen) &&
+             !mbedtls_ecdsa_verify(&Group, Hash, sizeof(Hash), &Point, &R, &SValue);
+        mbedtls_ecp_group_free(&Group);
+        mbedtls_ecp_point_free(&Point);
+        mbedtls_mpi_free(&R);
+        mbedtls_mpi_free(&SValue);
+    }
+    return Ok;
+}
+
+/* The rest of a "publickey" request (RFC 4252, 7).  Without a signature the
+ * client only asks whether the key would do: then the answer is sent here
+ * and *Answered is set.  Returns the token of the user if they are in. */
+static HANDLE
+PublicKeyAuth(CONN *c, PCWSTR Name, PCWSTR Domain, const BYTE *User, DWORD UserLen, BOOL *Answered)
+{
+    static const char *const Types[] = { "ssh-ed25519", "ecdsa-sha2-nistp256" };
+    BUF *b = &c->Packet, r;
+    const BYTE *Algorithm, *Blob, *Signature;
+    DWORD AlgorithmLen, BlobLen, SignatureLen, i;
+    BYTE HasSignature;
+    HANDLE Token;
+    BOOL Ok = FALSE;
+
+    if (!GetByte(b, &HasSignature) || !GetString(b, &Algorithm, &AlgorithmLen) ||
+        !GetString(b, &Blob, &BlobLen) ||
+        (HasSignature && !GetString(b, &Signature, &SignatureLen)))
+    {
+        return NULL;
+    }
+    for (i = 0; i < ARRAYSIZE(Types); i++)
+    {
+        if (StrEq(Algorithm, AlgorithmLen, Types[i]))
+            break;
+    }
+    if (i == ARRAYSIZE(Types))
+        return NULL;
+
+    /* The token tells where the keys of the user are; it is not used for
+     * anything else before the signature is good */
+    Token = LogonWithoutPassword(Name, Domain);
+    if (!Token)
+        return NULL;
+
+    BufInit(&r);
+    if (IsKeyAuthorized(Token, Types[i], Blob, BlobLen))
+    {
+        if (HasSignature)
+        {
+            BufString(&r, c->SessionId, sizeof(c->SessionId));
+            BufByte(&r, MSG_USERAUTH_REQUEST);
+            BufString(&r, User, UserLen);
+            BufCString(&r, "ssh-connection");
+            BufCString(&r, "publickey");
+            BufByte(&r, 1);
+            BufString(&r, Algorithm, AlgorithmLen);
+            BufString(&r, Blob, BlobLen);
+            Ok = !r.Error && VerifySignature(Types[i], Blob, BlobLen, Signature, SignatureLen, &r);
+            if (!Ok)
+                Log("sshd: bad signature for %S\n", Name);
+        }
+        else
+        {
+            BufByte(&r, MSG_USERAUTH_PK_OK);
+            BufString(&r, Algorithm, AlgorithmLen);
+            BufString(&r, Blob, BlobLen);
+            SendPacket(c, &r);
+            *Answered = TRUE;
+        }
+    }
+    BufFree(&r);
+    if (!Ok)
+    {
+        CloseHandle(Token);
+        return NULL;
+    }
+    return Token;
+}
+
+#endif /* _WIN32_WINNT >= 0x0600 */
+
+static void
+SendAuthSuccess(CONN *c, PCWSTR Name, BOOL *Authenticated)
+{
+    BUF r;
+
+    Log("sshd: user %S logged on\n", Name);
+    StringCchCopyW(c->UserName, ARRAYSIZE(c->UserName), Name);
+    BufInit(&r);
+    BufByte(&r, MSG_USERAUTH_SUCCESS);
+    SendPacket(c, &r);
+    BufFree(&r);
+    *Authenticated = TRUE;
+}
+
 static BOOL
 HandleUserAuth(CONN *c, BOOL *Authenticated)
 {
@@ -966,7 +1426,7 @@ HandleUserAuth(CONN *c, BOOL *Authenticated)
     const BYTE *User, *Service, *Method, *Password;
     DWORD UserLen, ServiceLen, MethodLen, PasswordLen;
     BYTE Change;
-    WCHAR WUser[256], WPassword[256], *Domain = L".";
+    WCHAR WUser[256], WPassword[256], *Domain = L".", *Name = WUser;
     WCHAR *Backslash;
     BUF r;
 
@@ -976,44 +1436,63 @@ HandleUserAuth(CONN *c, BOOL *Authenticated)
         return FALSE;
     }
 
-    if (StrEq(Method, MethodLen, "password") && StrEq(Service, ServiceLen, "ssh-connection") &&
+    if (!StrEq(Service, ServiceLen, "ssh-connection") ||
+        !Utf8ToWide(User, UserLen, WUser, ARRAYSIZE(WUser)))
+    {
+        goto Failure;
+    }
+
+    /* DOMAIN\user */
+    Backslash = wcschr(WUser, L'\\');
+    if (Backslash)
+    {
+        *Backslash = UNICODE_NULL;
+        Domain = WUser;
+        Name = Backslash + 1;
+    }
+
+#if (_WIN32_WINNT >= 0x0600)
+    if (StrEq(Method, MethodLen, "publickey"))
+    {
+        BOOL Answered = FALSE;
+
+        c->Token = PublicKeyAuth(c, Name, Domain, User, UserLen, &Answered);
+        if (c->Token)
+            SendAuthSuccess(c, Name, Authenticated);
+        if (c->Token || Answered)
+            return TRUE;
+        goto Failure;
+    }
+#endif
+
+    if (StrEq(Method, MethodLen, "password") &&
         GetByte(b, &Change) && !Change && GetString(b, &Password, &PasswordLen) &&
         /* Like LimitBlankPasswordUse: blank passwords only at the console */
         PasswordLen != 0 &&
-        Utf8ToWide(User, UserLen, WUser, ARRAYSIZE(WUser)) &&
         Utf8ToWide(Password, PasswordLen, WPassword, ARRAYSIZE(WPassword)))
     {
-        WCHAR *Name = WUser;
+        BOOL Ok = LogonUserW(Name, Domain, WPassword, LOGON32_LOGON_INTERACTIVE,
+                             LOGON32_PROVIDER_DEFAULT, &c->Token);
+        DWORD Error = GetLastError();
 
-        /* DOMAIN\user */
-        Backslash = wcschr(WUser, L'\\');
-        if (Backslash)
+        SecureZeroMemory(WPassword, sizeof(WPassword));
+        if (Ok)
         {
-            *Backslash = UNICODE_NULL;
-            Domain = WUser;
-            Name = Backslash + 1;
-        }
-        if (LogonUserW(Name, Domain, WPassword, LOGON32_LOGON_INTERACTIVE,
-                       LOGON32_PROVIDER_DEFAULT, &c->Token))
-        {
-            Log("sshd: user %S logged on\n", Name);
-            StringCchCopyW(c->UserName, ARRAYSIZE(c->UserName), Name);
-            SecureZeroMemory(WPassword, sizeof(WPassword));
-            BufInit(&r);
-            BufByte(&r, MSG_USERAUTH_SUCCESS);
-            SendPacket(c, &r);
-            BufFree(&r);
-            *Authenticated = TRUE;
+            SendAuthSuccess(c, Name, Authenticated);
             return TRUE;
         }
-        Log("sshd: logon of %S failed (%lu)\n", Name, GetLastError());
-        SecureZeroMemory(WPassword, sizeof(WPassword));
+        Log("sshd: logon of %S failed (%lu)\n", Name, Error);
         Sleep(1000);
     }
 
+Failure:
     BufInit(&r);
     BufByte(&r, MSG_USERAUTH_FAILURE);
+#if (_WIN32_WINNT >= 0x0600)
+    BufCString(&r, "publickey,password");
+#else
     BufCString(&r, "password");
+#endif
     BufByte(&r, 0);
     SendPacket(c, &r);
     BufFree(&r);
@@ -1286,7 +1765,8 @@ Done:
 /* Host key                                                                */
 
 /* %SystemRoot%\System32\config\sshd_host_ecdsa_key: the private scalar,
- * readable by SYSTEM and the Administrators only */
+ * readable by SYSTEM and the Administrators only.  The setting HostKeyFile puts
+ * it elsewhere, so that a LiveCD can keep its identity. */
 static BOOL
 LoadOrCreateHostKey(void)
 {
@@ -1303,9 +1783,11 @@ LoadOrCreateHostKey(void)
     if (mbedtls_ecp_group_load(&HostGroup, MBEDTLS_ECP_DP_SECP256R1))
         return FALSE;
 
-    if (!GetSystemDirectoryW(Path, MAX_PATH - 40))
+    if (!GetFilePath(L"HostKeyFile", L"%SystemRoot%\\System32\\config\\sshd_host_ecdsa_key",
+                     Path, ARRAYSIZE(Path)))
+    {
         return FALSE;
-    StringCchCatW(Path, ARRAYSIZE(Path), L"\\config\\sshd_host_ecdsa_key");
+    }
 
     File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (File != INVALID_HANDLE_VALUE)
