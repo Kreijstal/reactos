@@ -40,10 +40,10 @@ public:
     STDMETHODIMP_(NTSTATUS) SetRenderStream(IN UCHAR StreamId, IN USHORT ConverterFormat);
     STDMETHODIMP_(NTSTATUS) SetCaptureStream(IN UCHAR StreamId, IN USHORT ConverterFormat);
     STDMETHODIMP_(BOOLEAN) HasPath(IN HDA_DIRECTION Direction);
-    STDMETHODIMP_(BOOLEAN) HasVolumeControl(IN HDA_DIRECTION Direction);
-    STDMETHODIMP_(void) GetVolumeRange(IN HDA_DIRECTION Direction, OUT PLONG Minimum, OUT PLONG Maximum, OUT PLONG Step);
-    STDMETHODIMP_(NTSTATUS) SetVolume(IN HDA_DIRECTION Direction, IN ULONG Channel, IN LONG Level);
-    STDMETHODIMP_(NTSTATUS) SetMute(IN HDA_DIRECTION Direction, IN BOOL Mute);
+    STDMETHODIMP_(BOOLEAN) HasVolumeControl(IN HDA_CONTROL Control);
+    STDMETHODIMP_(void) GetVolumeRange(IN HDA_CONTROL Control, OUT PLONG Minimum, OUT PLONG Maximum, OUT PLONG Step);
+    STDMETHODIMP_(NTSTATUS) SetVolume(IN HDA_CONTROL Control, IN ULONG Channel, IN LONG Level);
+    STDMETHODIMP_(NTSTATUS) SetMute(IN HDA_CONTROL Control, IN BOOL Mute);
 
 private:
     NTSTATUS QueryBusInterface(IN PDEVICE_OBJECT DeviceObject);
@@ -64,6 +64,7 @@ private:
     NTSTATUS SetConverterStream(UCHAR Nid, UCHAR StreamId, USHORT ConverterFormat);
     ULONG GetOutAmpCaps(PHDA_WIDGET Widget);
     ULONG GetInAmpCaps(PHDA_WIDGET Widget);
+    void SetCaptureVolume(PHDA_WIDGET Widget, ULONG AmpCaps, USHORT Select);
 
     HDAUDIO_BUS_INTERFACE m_BusInterface;
     BOOLEAN m_HaveBusInterface;
@@ -84,7 +85,7 @@ private:
     UCHAR m_CapturePath[HDA_MAX_PATH_LENGTH];
     ULONG m_CapturePathLength;
 
-    HDA_VOLUME m_Volume[HdaDirectionCount];
+    HDA_VOLUME m_Volume[HdaControlCount];
 };
 
 /*****************************************************************************
@@ -657,9 +658,9 @@ CHDACodec::EnableRenderPath(void)
                          HDA_AMP_SET_RIGHT | Gain);
 
             /* remember the amp closest to the pin for volume control */
-            m_Volume[HdaRender].Nid = Widget->Nid;
-            m_Volume[HdaRender].Caps = AmpCaps;
-            m_Volume[HdaRender].Select = HDA_AMP_SET_OUTPUT;
+            m_Volume[HdaRenderVolume].Nid = Widget->Nid;
+            m_Volume[HdaRenderVolume].Caps = AmpCaps;
+            m_Volume[HdaRenderVolume].Select = HDA_AMP_SET_OUTPUT;
         }
 
         /* route the widget to its upstream path member */
@@ -867,6 +868,28 @@ CHDACodec::SelectInputPin(void)
 }
 
 /*****************************************************************************
+ * CHDACodec::SetCaptureVolume
+ *****************************************************************************
+ * Makes an amplifier the volume control of the capture path. If the pin had
+ * that role, its amplifier becomes the microphone boost.
+ */
+void
+CHDACodec::SetCaptureVolume(
+    PHDA_WIDGET Widget,
+    ULONG AmpCaps,
+    USHORT Select)
+{
+    PHDA_VOLUME Volume = &m_Volume[HdaCaptureVolume];
+
+    if (Volume->Nid != 0 && Volume->Nid == m_CapturePath[m_CapturePathLength - 1])
+        m_Volume[HdaMicBoost] = *Volume;
+
+    Volume->Nid = Widget->Nid;
+    Volume->Caps = AmpCaps;
+    Volume->Select = Select;
+}
+
+/*****************************************************************************
  * CHDACodec::EnableCapturePath
  *****************************************************************************
  * Powers up, connects and unmutes every widget on the capture path
@@ -947,11 +970,7 @@ CHDACodec::EnableCapturePath(void)
 
             /* the amplifier closest to the ADC is the volume control */
             if (HDA_AMPCAP_NUM_STEPS(AmpCaps) != 0)
-            {
-                m_Volume[HdaCapture].Nid = Widget->Nid;
-                m_Volume[HdaCapture].Caps = AmpCaps;
-                m_Volume[HdaCapture].Select = Select;
-            }
+                SetCaptureVolume(Widget, AmpCaps, Select);
         }
 
         /* the output amplifier of a pin works on its output only */
@@ -963,11 +982,7 @@ CHDACodec::EnableCapturePath(void)
                          (USHORT)(HDA_AMP_SET_OUTPUT | Both | HDA_AMPCAP_OFFSET(AmpCaps)));
 
             if (HDA_AMPCAP_NUM_STEPS(AmpCaps) != 0)
-            {
-                m_Volume[HdaCapture].Nid = Widget->Nid;
-                m_Volume[HdaCapture].Caps = AmpCaps;
-                m_Volume[HdaCapture].Select = HDA_AMP_SET_OUTPUT;
-            }
+                SetCaptureVolume(Widget, AmpCaps, HDA_AMP_SET_OUTPUT);
         }
     }
 
@@ -1070,10 +1085,10 @@ CHDACodec::HasPath(
 
 STDMETHODIMP_(BOOLEAN)
 CHDACodec::HasVolumeControl(
-    IN HDA_DIRECTION Direction)
+    IN HDA_CONTROL Control)
 {
-    return m_Volume[Direction].Nid != 0 &&
-           HDA_AMPCAP_NUM_STEPS(m_Volume[Direction].Caps) != 0;
+    return m_Volume[Control].Nid != 0 &&
+           HDA_AMPCAP_NUM_STEPS(m_Volume[Control].Caps) != 0;
 }
 
 /*****************************************************************************
@@ -1083,12 +1098,12 @@ CHDACodec::HasVolumeControl(
  */
 STDMETHODIMP_(void)
 CHDACodec::GetVolumeRange(
-    IN HDA_DIRECTION Direction,
+    IN HDA_CONTROL Control,
     OUT PLONG Minimum,
     OUT PLONG Maximum,
     OUT PLONG Step)
 {
-    ULONG Caps = m_Volume[Direction].Caps;
+    ULONG Caps = m_Volume[Control].Caps;
     LONG StepSizeDb;    /* 16.16 dB per step */
     LONG Offset = (LONG)HDA_AMPCAP_OFFSET(Caps);
     LONG NumSteps = (LONG)HDA_AMPCAP_NUM_STEPS(Caps);
@@ -1102,21 +1117,21 @@ CHDACodec::GetVolumeRange(
 
 STDMETHODIMP_(NTSTATUS)
 CHDACodec::SetVolume(
-    IN HDA_DIRECTION Direction,
+    IN HDA_CONTROL Control,
     IN ULONG Channel,
     IN LONG Level)
 {
-    PHDA_VOLUME Volume = &m_Volume[Direction];
+    PHDA_VOLUME Volume = &m_Volume[Control];
     LONG Minimum, Maximum, Step;
     LONG StepValue;
     USHORT Flags;
 
     PAGED_CODE();
 
-    if (!HasVolumeControl(Direction))
+    if (!HasVolumeControl(Control))
         return STATUS_NOT_SUPPORTED;
 
-    GetVolumeRange(Direction, &Minimum, &Maximum, &Step);
+    GetVolumeRange(Control, &Minimum, &Maximum, &Step);
 
     if (Level == HDA_PROP_MOST_NEGATIVE || Level < Minimum)
         Level = Minimum;
@@ -1152,23 +1167,23 @@ CHDACodec::SetVolume(
 
 STDMETHODIMP_(NTSTATUS)
 CHDACodec::SetMute(
-    IN HDA_DIRECTION Direction,
+    IN HDA_CONTROL Control,
     IN BOOL Mute)
 {
-    PHDA_VOLUME Volume = &m_Volume[Direction];
+    PHDA_VOLUME Volume = &m_Volume[Control];
     NTSTATUS Status;
 
     PAGED_CODE();
 
-    if (!HasVolumeControl(Direction) || !(Volume->Caps & HDA_AMPCAP_MUTE))
+    if (!HasVolumeControl(Control) || !(Volume->Caps & HDA_AMPCAP_MUTE))
         return STATUS_NOT_SUPPORTED;
 
     Volume->Muted = Mute;
 
     /* reprogram both channels with the cached gain and the new mute state */
-    Status = SetVolume(Direction, 0, Volume->Level[0]);
+    Status = SetVolume(Control, 0, Volume->Level[0]);
     if (NT_SUCCESS(Status))
-        Status = SetVolume(Direction, 1, Volume->Level[1]);
+        Status = SetVolume(Control, 1, Volume->Level[1]);
 
     return Status;
 }

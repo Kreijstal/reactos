@@ -10,10 +10,12 @@
 #define NDEBUG
 #include <debug.h>
 
-/* topology filter nodes, the same two in each direction */
+/* the kinds of nodes */
 #define TOPO_NODE_VOLUME        0
 #define TOPO_NODE_MUTE          1
-#define TOPO_NODES              2
+
+/* volume and mute in each direction, and the microphone boost */
+#define TOPO_MAX_NODES          5
 
 /* fallback volume range when the codec path has no amplifier: -96..0 dB */
 #define TOPO_FALLBACK_MIN_DB    (-96 << 16)
@@ -47,18 +49,28 @@ public:
     static NTSTATUS NTAPI PropertyHandler_CpuResources(IN PPCPROPERTY_REQUEST PropertyRequest);
 
 private:
-    NTSTATUS BasicSupportVolume(IN HDA_DIRECTION Direction, IN PPCPROPERTY_REQUEST PropertyRequest);
-    BOOLEAN ParseNode(IN ULONG Node, IN ULONG Kind, OUT HDA_DIRECTION *Direction);
-    void GetRange(IN HDA_DIRECTION Direction, OUT PLONG Minimum, OUT PLONG Maximum, OUT PLONG Step);
+    NTSTATUS BasicSupportVolume(IN HDA_CONTROL Control, IN PPCPROPERTY_REQUEST PropertyRequest);
+    BOOLEAN ParseNode(IN ULONG Node, IN ULONG Kind, OUT HDA_CONTROL *Control);
+    void AddNode(IN HDA_CONTROL Control, IN ULONG Kind, IN const GUID *Name);
+    void AddPath(IN ULONG SourcePin, IN ULONG DestPin, IN ULONG FirstNode);
+    void GetRange(IN HDA_CONTROL Control, OUT PLONG Minimum, OUT PLONG Maximum, OUT PLONG Step);
 
     PHDACODEC m_Codec;
 
     /* cached state (also used when the path has no amplifier) */
-    LONG m_VolumeLevel[HdaDirectionCount][2];
-    BOOL m_Muted[HdaDirectionCount];
+    LONG m_VolumeLevel[HdaControlCount][2];
+    BOOL m_Muted[HdaControlCount];
 
     /* the parts of the filter that this codec has */
     PCFILTER_DESCRIPTOR m_Description;
+    PCNODE_DESCRIPTOR m_Nodes[TOPO_MAX_NODES];
+    struct
+    {
+        HDA_CONTROL Control;
+        ULONG Kind;
+    } m_NodeInfo[TOPO_MAX_NODES];
+    /* a path has one connection more than it has nodes */
+    PCCONNECTION_DESCRIPTOR m_Connections[TOPO_MAX_NODES + HdaDirectionCount];
 };
 
 /*****************************************************************************
@@ -196,35 +208,6 @@ static PCPIN_DESCRIPTOR TopoPins[] =
 };
 C_ASSERT(SIZEOF_ARRAY(TopoPins) == HDA_RENDER_PIN_COUNT + HDA_CAPTURE_PIN_COUNT);
 
-static PCNODE_DESCRIPTOR TopoNodes[] =
-{
-    /* TOPO_NODE_VOLUME */
-    { 0, &AutomationVolume, &KSNODETYPE_VOLUME, &KSAUDFNAME_MASTER_VOLUME },
-    /* TOPO_NODE_MUTE */
-    { 0, &AutomationMute, &KSNODETYPE_MUTE, &KSAUDFNAME_MASTER_MUTE },
-    /* TOPO_NODES + TOPO_NODE_VOLUME */
-    { 0, &AutomationVolume, &KSNODETYPE_VOLUME, &KSAUDFNAME_MIC_VOLUME },
-    /* TOPO_NODES + TOPO_NODE_MUTE */
-    { 0, &AutomationMute, &KSNODETYPE_MUTE, &KSAUDFNAME_MIC_MUTE }
-};
-
-static PCCONNECTION_DESCRIPTOR TopoConnections[] =
-{
-    { PCFILTER_NODE, TOPO_PIN_WAVEOUT_SOURCE, TOPO_NODE_VOLUME, 1 },
-    { TOPO_NODE_VOLUME, 0, TOPO_NODE_MUTE, 1 },
-    { TOPO_NODE_MUTE, 0, PCFILTER_NODE, TOPO_PIN_LINEOUT_DEST },
-    { PCFILTER_NODE, HDA_RENDER_PIN_COUNT + TOPO_PIN_INPUT_SOURCE, TOPO_NODES + TOPO_NODE_VOLUME, 1 },
-    { TOPO_NODES + TOPO_NODE_VOLUME, 0, TOPO_NODES + TOPO_NODE_MUTE, 1 },
-    { TOPO_NODES + TOPO_NODE_MUTE, 0, PCFILTER_NODE, HDA_RENDER_PIN_COUNT + TOPO_PIN_WAVEIN_DEST }
-};
-
-static PCCONNECTION_DESCRIPTOR TopoCaptureOnlyConnections[] =
-{
-    { PCFILTER_NODE, TOPO_PIN_INPUT_SOURCE, TOPO_NODE_VOLUME, 1 },
-    { TOPO_NODE_VOLUME, 0, TOPO_NODE_MUTE, 1 },
-    { TOPO_NODE_MUTE, 0, PCFILTER_NODE, TOPO_PIN_WAVEIN_DEST }
-};
-
 static GUID TopoCategories[] =
 {
     {STATICGUIDOF(KSCATEGORY_AUDIO)},
@@ -236,13 +219,13 @@ static PCFILTER_DESCRIPTOR TopoFilterDescriptor =
     0,                                  /* Version */
     NULL,                               /* AutomationTable */
     sizeof(PCPIN_DESCRIPTOR),
-    SIZEOF_ARRAY(TopoPins),
-    TopoPins,
+    0,                                  /* Pins, nodes and connections are */
+    NULL,                               /* what the codec has, see Init */
     sizeof(PCNODE_DESCRIPTOR),
-    SIZEOF_ARRAY(TopoNodes),
-    TopoNodes,
-    SIZEOF_ARRAY(TopoConnections),
-    TopoConnections,
+    0,
+    NULL,
+    0,
+    NULL,
     SIZEOF_ARRAY(TopoCategories),
     TopoCategories
 };
@@ -305,6 +288,54 @@ CMiniportTopologyHDA::NonDelegatingQueryInterface(
     return STATUS_SUCCESS;
 }
 
+void
+CMiniportTopologyHDA::AddNode(
+    IN HDA_CONTROL Control,
+    IN ULONG Kind,
+    IN const GUID *Name)
+{
+    ULONG Node = m_Description.NodeCount++;
+
+    ASSERT(Node < TOPO_MAX_NODES);
+
+    m_NodeInfo[Node].Control = Control;
+    m_NodeInfo[Node].Kind = Kind;
+
+    m_Nodes[Node].Flags = 0;
+    m_Nodes[Node].AutomationTable = (Kind == TOPO_NODE_VOLUME) ? &AutomationVolume : &AutomationMute;
+    m_Nodes[Node].Type = (Kind == TOPO_NODE_VOLUME) ? &KSNODETYPE_VOLUME : &KSNODETYPE_MUTE;
+    m_Nodes[Node].Name = Name;
+}
+
+/* Connects a pin, the nodes from FirstNode on, and another pin in a row */
+void
+CMiniportTopologyHDA::AddPath(
+    IN ULONG SourcePin,
+    IN ULONG DestPin,
+    IN ULONG FirstNode)
+{
+    PPCCONNECTION_DESCRIPTOR Connection = &m_Connections[m_Description.ConnectionCount];
+    ULONG FromNode = PCFILTER_NODE, FromPin = SourcePin, Node;
+
+    for (Node = FirstNode; Node < m_Description.NodeCount; Node++, Connection++)
+    {
+        /* pin 1 of a node is its input, pin 0 its output */
+        Connection->FromNode = FromNode;
+        Connection->FromNodePin = FromPin;
+        Connection->ToNode = Node;
+        Connection->ToNodePin = 1;
+        FromNode = Node;
+        FromPin = 0;
+    }
+
+    Connection->FromNode = FromNode;
+    Connection->FromNodePin = FromPin;
+    Connection->ToNode = PCFILTER_NODE;
+    Connection->ToNodePin = DestPin;
+
+    m_Description.ConnectionCount += m_Description.NodeCount - FirstNode + 1;
+}
+
 STDMETHODIMP_(NTSTATUS)
 CMiniportTopologyHDA::Init(
     IN PUNKNOWN UnknownAdapter,
@@ -332,21 +363,33 @@ CMiniportTopologyHDA::Init(
     RtlZeroMemory(m_Muted, sizeof(m_Muted));
 
     m_Description = TopoFilterDescriptor;
+    m_Description.Nodes = m_Nodes;
+    m_Description.Connections = m_Connections;
+    m_Description.Pins = TopoPins;
 
-    if (!m_Codec->HasPath(HdaCapture))
+    if (m_Codec->HasPath(HdaRender))
     {
+        AddNode(HdaRenderVolume, TOPO_NODE_VOLUME, &KSAUDFNAME_MASTER_VOLUME);
+        AddNode(HdaRenderVolume, TOPO_NODE_MUTE, &KSAUDFNAME_MASTER_MUTE);
+        AddPath(TOPO_PIN_WAVEOUT_SOURCE, TOPO_PIN_LINEOUT_DEST, 0);
         m_Description.PinCount = HDA_RENDER_PIN_COUNT;
-        m_Description.NodeCount = TOPO_NODES;
-        m_Description.ConnectionCount = 3;
     }
-    else if (!m_Codec->HasPath(HdaRender))
+    else
     {
-        m_Description.PinCount = HDA_CAPTURE_PIN_COUNT;
         m_Description.Pins = &TopoPins[HDA_RENDER_PIN_COUNT];
-        m_Description.NodeCount = TOPO_NODES;
-        m_Description.Nodes = &TopoNodes[TOPO_NODES];
-        m_Description.ConnectionCount = SIZEOF_ARRAY(TopoCaptureOnlyConnections);
-        m_Description.Connections = TopoCaptureOnlyConnections;
+    }
+
+    if (m_Codec->HasPath(HdaCapture))
+    {
+        ULONG FirstNode = m_Description.NodeCount;
+
+        if (m_Codec->HasVolumeControl(HdaMicBoost))
+            AddNode(HdaMicBoost, TOPO_NODE_VOLUME, &KSAUDFNAME_MICROPHONE_BOOST);
+        AddNode(HdaCaptureVolume, TOPO_NODE_VOLUME, &KSAUDFNAME_MIC_VOLUME);
+        AddNode(HdaCaptureVolume, TOPO_NODE_MUTE, &KSAUDFNAME_MIC_MUTE);
+        AddPath(m_Description.PinCount + TOPO_PIN_INPUT_SOURCE,
+                m_Description.PinCount + TOPO_PIN_WAVEIN_DEST, FirstNode);
+        m_Description.PinCount += HDA_CAPTURE_PIN_COUNT;
     }
 
     return STATUS_SUCCESS;
@@ -382,31 +425,30 @@ CMiniportTopologyHDA::DataRangeIntersection(
     return STATUS_NOT_IMPLEMENTED;
 }
 
-/* Tells which direction a node belongs to, if it is of the wanted kind */
+/* Tells which control a node belongs to, if it is of the wanted kind */
 BOOLEAN
 CMiniportTopologyHDA::ParseNode(
     IN ULONG Node,
     IN ULONG Kind,
-    OUT HDA_DIRECTION *Direction)
+    OUT HDA_CONTROL *Control)
 {
-    if (Node >= m_Description.NodeCount || Node % TOPO_NODES != Kind)
+    if (Node >= m_Description.NodeCount || m_NodeInfo[Node].Kind != Kind)
         return FALSE;
 
-    *Direction = (Node >= TOPO_NODES || !m_Codec->HasPath(HdaRender)) ?
-                 HdaCapture : HdaRender;
+    *Control = m_NodeInfo[Node].Control;
     return TRUE;
 }
 
 void
 CMiniportTopologyHDA::GetRange(
-    IN HDA_DIRECTION Direction,
+    IN HDA_CONTROL Control,
     OUT PLONG Minimum,
     OUT PLONG Maximum,
     OUT PLONG Step)
 {
-    if (m_Codec->HasVolumeControl(Direction))
+    if (m_Codec->HasVolumeControl(Control))
     {
-        m_Codec->GetVolumeRange(Direction, Minimum, Maximum, Step);
+        m_Codec->GetVolumeRange(Control, Minimum, Maximum, Step);
     }
     else
     {
@@ -424,7 +466,7 @@ CMiniportTopologyHDA::GetRange(
  */
 NTSTATUS
 CMiniportTopologyHDA::BasicSupportVolume(
-    IN HDA_DIRECTION Direction,
+    IN HDA_CONTROL Control,
     IN PPCPROPERTY_REQUEST PropertyRequest)
 {
     PAGED_CODE();
@@ -459,7 +501,7 @@ CMiniportTopologyHDA::BasicSupportVolume(
 
             Range = (PKSPROPERTY_STEPPING_LONG)(Members + 1);
 
-            GetRange(Direction, &Minimum, &Maximum, &Step);
+            GetRange(Control, &Minimum, &Maximum, &Step);
 
             Range->Bounds.SignedMinimum = Minimum;
             Range->Bounds.SignedMaximum = Maximum;
@@ -502,18 +544,18 @@ CMiniportTopologyHDA::PropertyHandler_Volume(
     IN PPCPROPERTY_REQUEST PropertyRequest)
 {
     CMiniportTopologyHDA *That;
-    HDA_DIRECTION Direction;
+    HDA_CONTROL Control;
     ULONG Channel = MAXULONG;
 
     PAGED_CODE();
 
     That = (CMiniportTopologyHDA *)(PMINIPORTTOPOLOGY)PropertyRequest->MajorTarget;
 
-    if (!That->ParseNode(PropertyRequest->Node, TOPO_NODE_VOLUME, &Direction))
+    if (!That->ParseNode(PropertyRequest->Node, TOPO_NODE_VOLUME, &Control))
         return STATUS_INVALID_PARAMETER;
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
-        return That->BasicSupportVolume(Direction, PropertyRequest);
+        return That->BasicSupportVolume(Control, PropertyRequest);
 
     /* the channel number follows the KSNODEPROPERTY structure */
     if (PropertyRequest->InstanceSize >= sizeof(ULONG))
@@ -528,7 +570,7 @@ CMiniportTopologyHDA::PropertyHandler_Volume(
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
     {
         *(PLONG)PropertyRequest->Value =
-            That->m_VolumeLevel[Direction][(Channel == 1) ? 1 : 0];
+            That->m_VolumeLevel[Control][(Channel == 1) ? 1 : 0];
         PropertyRequest->ValueSize = sizeof(LONG);
         return STATUS_SUCCESS;
     }
@@ -538,7 +580,7 @@ CMiniportTopologyHDA::PropertyHandler_Volume(
         LONG Level = *(PLONG)PropertyRequest->Value;
         LONG Minimum, Maximum, Step;
 
-        That->GetRange(Direction, &Minimum, &Maximum, &Step);
+        That->GetRange(Control, &Minimum, &Maximum, &Step);
 
         if (Level == HDA_PROP_MOST_NEGATIVE || Level < Minimum)
             Level = Minimum;
@@ -546,13 +588,13 @@ CMiniportTopologyHDA::PropertyHandler_Volume(
             Level = Maximum;
 
         if (Channel == 0 || Channel == MAXULONG)
-            That->m_VolumeLevel[Direction][0] = Level;
+            That->m_VolumeLevel[Control][0] = Level;
         if (Channel == 1 || Channel == MAXULONG)
-            That->m_VolumeLevel[Direction][1] = Level;
+            That->m_VolumeLevel[Control][1] = Level;
 
         /* push to the codec amplifier when the path has one */
-        if (That->m_Codec->HasVolumeControl(Direction))
-            That->m_Codec->SetVolume(Direction, Channel, Level);
+        if (That->m_Codec->HasVolumeControl(Control))
+            That->m_Codec->SetVolume(Control, Channel, Level);
 
         return STATUS_SUCCESS;
     }
@@ -566,13 +608,13 @@ CMiniportTopologyHDA::PropertyHandler_Mute(
     IN PPCPROPERTY_REQUEST PropertyRequest)
 {
     CMiniportTopologyHDA *That;
-    HDA_DIRECTION Direction;
+    HDA_CONTROL Control;
 
     PAGED_CODE();
 
     That = (CMiniportTopologyHDA *)(PMINIPORTTOPOLOGY)PropertyRequest->MajorTarget;
 
-    if (!That->ParseNode(PropertyRequest->Node, TOPO_NODE_MUTE, &Direction))
+    if (!That->ParseNode(PropertyRequest->Node, TOPO_NODE_MUTE, &Control))
         return STATUS_INVALID_PARAMETER;
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_BASICSUPPORT)
@@ -592,17 +634,17 @@ CMiniportTopologyHDA::PropertyHandler_Mute(
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_GET)
     {
-        *(PBOOL)PropertyRequest->Value = That->m_Muted[Direction];
+        *(PBOOL)PropertyRequest->Value = That->m_Muted[Control];
         PropertyRequest->ValueSize = sizeof(BOOL);
         return STATUS_SUCCESS;
     }
 
     if (PropertyRequest->Verb & KSPROPERTY_TYPE_SET)
     {
-        That->m_Muted[Direction] = *(PBOOL)PropertyRequest->Value;
+        That->m_Muted[Control] = *(PBOOL)PropertyRequest->Value;
 
-        if (That->m_Codec->HasVolumeControl(Direction))
-            That->m_Codec->SetMute(Direction, That->m_Muted[Direction]);
+        if (That->m_Codec->HasVolumeControl(Control))
+            That->m_Codec->SetMute(Control, That->m_Muted[Control]);
 
         return STATUS_SUCCESS;
     }
