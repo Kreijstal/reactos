@@ -1052,7 +1052,10 @@ static BOOL CURSORICON_GetCursorDataFromIconInfo(
     }
     pCursorData->hbmMask = CopyImage(pIconInfo->hbmMask, IMAGE_BITMAP, 0, 0, LR_MONOCHROME);
     if(!pCursorData->hbmMask)
+    {
+        if (pCursorData->hbmColor) DeleteObject(pCursorData->hbmColor);
         return FALSE;
+    }
 
     /* Now, fill some information */
     pCursorData->rt = (USHORT)((ULONG_PTR)(pIconInfo->fIcon ? RT_ICON : RT_CURSOR));
@@ -2364,13 +2367,18 @@ CURSORICON_CopyImage(
         CursorData.CURSORF_flags |= CURSORF_LRSHARED;
 
     ret = NtUserxCreateEmptyCurObject(FALSE);
-    if (!ret)
-        goto Leave;
-
-    if (!NtUserSetCursorIconData(ret, NULL, NULL, &CursorData))
+    if (ret && !NtUserSetCursorIconData(ret, NULL, NULL, &CursorData))
     {
         NtUserDestroyCursor(ret, TRUE);
-        goto Leave;
+        ret = NULL;
+    }
+
+    if (!ret)
+    {
+        /* Nobody owns the bitmaps of the copy */
+        DeleteObject(CursorData.hbmMask);
+        if (CursorData.hbmColor) DeleteObject(CursorData.hbmColor);
+        if (CursorData.hbmAlpha) DeleteObject(CursorData.hbmAlpha);
     }
 
 Leave:

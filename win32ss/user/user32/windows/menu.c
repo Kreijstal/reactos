@@ -435,7 +435,11 @@ static LPCSTR MENU_ParseResource( LPCSTR res, HMENU hMenu)
         {
             hSubMenu = CreatePopupMenu();
             if(!hSubMenu) return NULL;
-            if(!(res = MENU_ParseResource(res, hSubMenu))) return NULL;
+            if(!(res = MENU_ParseResource(res, hSubMenu)))
+            {
+                DestroyMenu(hSubMenu);
+                return NULL;
+            }
             AppendMenuW(hMenu, flags, (UINT_PTR)hSubMenu, (LPCWSTR)str);
         }
         else  /* Not a popup */
