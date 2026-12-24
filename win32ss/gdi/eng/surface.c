@@ -618,15 +618,6 @@ EngEraseSurface(
     return FillSolid(pso, prcl, iColor);
 }
 
-/*
- * @implemented
- */
-SURFOBJ * APIENTRY
-NtGdiEngLockSurface(IN HSURF hsurf)
-{
-    return EngLockSurface(hsurf);
-}
-
 
 SURFOBJ *
 APIENTRY
@@ -636,17 +627,6 @@ EngLockSurface(
     SURFACE *psurf = SURFACE_ShareLockSurface(hsurf);
 
     return psurf ? &psurf->SurfObj : NULL;
-}
-
-__kernel_entry
-NTSTATUS
-APIENTRY
-NtGdiEngUnlockSurface(
-    _In_ SURFOBJ *pso)
-{
-    UNIMPLEMENTED;
-    ASSERT(FALSE);
-    return STATUS_NOT_IMPLEMENTED;
 }
 
 VOID

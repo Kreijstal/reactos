@@ -733,10 +733,84 @@ NtGdiXLATEOBJ_hGetColorTransform(
     return 0;
 }
 
+/*
+ * The objects below exist only while a user mode printer driver is called. Other
+ * programs can also call these functions, so the pointers must never be used as
+ * addresses of kernel objects.
+ */
 
-//NtGdiEngAlphaBlend
-//NtGdiEngUnlockSurface
-//NtGdiEngLockSurface
-//NtGdiEngBitBlt
-//NtGdiEngStretchBlt
+__kernel_entry
+BOOL
+APIENTRY
+NtGdiEngAlphaBlend(
+    _In_ SURFOBJ *psoDest,
+    _In_ SURFOBJ *psoSrc,
+    _In_ CLIPOBJ *pco,
+    _In_ XLATEOBJ *pxlo,
+    _In_ RECTL *prclDest,
+    _In_ RECTL *prclSrc,
+    _In_ BLENDOBJ *pBlendObj)
+{
+    UNIMPLEMENTED;
+    return FALSE;
+}
 
+__kernel_entry
+BOOL
+APIENTRY
+NtGdiEngBitBlt(
+    _In_ SURFOBJ *psoTrg,
+    _In_opt_ SURFOBJ *psoSrc,
+    _In_opt_ SURFOBJ *psoMask,
+    _In_opt_ CLIPOBJ *pco,
+    _In_opt_ XLATEOBJ *pxlo,
+    _In_ RECTL *prclTrg,
+    _In_opt_ POINTL *pptlSrc,
+    _In_opt_ POINTL *pptlMask,
+    _In_opt_ BRUSHOBJ *pbo,
+    _In_opt_ POINTL *pptlBrush,
+    _In_ ROP4 rop4)
+{
+    UNIMPLEMENTED;
+    return FALSE;
+}
+
+__kernel_entry
+BOOL
+APIENTRY
+NtGdiEngStretchBlt(
+    _In_ SURFOBJ *psoDest,
+    _In_ SURFOBJ *psoSrc,
+    _In_opt_ SURFOBJ *psoMask,
+    _In_opt_ CLIPOBJ *pco,
+    _In_opt_ XLATEOBJ *pxlo,
+    _In_opt_ COLORADJUSTMENT *pca,
+    _In_ POINTL *pptlHTOrg,
+    _In_ RECTL *prclDest,
+    _In_ RECTL *prclSrc,
+    _In_opt_ POINTL *pptlMask,
+    _In_ ULONG iMode)
+{
+    UNIMPLEMENTED;
+    return FALSE;
+}
+
+__kernel_entry
+SURFOBJ *
+APIENTRY
+NtGdiEngLockSurface(
+    _In_ HSURF hsurf)
+{
+    UNIMPLEMENTED;
+    return NULL;
+}
+
+__kernel_entry
+NTSTATUS
+APIENTRY
+NtGdiEngUnlockSurface(
+    _In_ SURFOBJ *pso)
+{
+    UNIMPLEMENTED;
+    return STATUS_NOT_IMPLEMENTED;
+}
