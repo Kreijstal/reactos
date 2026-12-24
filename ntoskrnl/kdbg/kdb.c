@@ -160,6 +160,21 @@ KdbpKdbTrapFrameFromKernelStack(
     KdbTrapFrame->SegDs = KGDT_R0_DATA;
     KdbTrapFrame->SegEs = KGDT_R0_DATA;
     KdbTrapFrame->SegGs = KGDT_R0_DATA;
+#elif defined(_M_AMD64)
+    {
+        KSWITCH_FRAME SwitchFrame;
+
+        /* The rest is in the exception frame of KiSwapContext, which is where
+         * this returns to: unwinding restores it. The stack can be paged out. */
+        if (NT_SUCCESS(KdbpSafeReadMemory(&SwitchFrame, KernelStack, sizeof(SwitchFrame))))
+        {
+            KdbTrapFrame->Rbp = SwitchFrame.Rbp;
+            KdbTrapFrame->Rip = SwitchFrame.Return;
+            KdbTrapFrame->Rsp = (ULONG_PTR)KernelStack + sizeof(SwitchFrame);
+        }
+        KdbTrapFrame->SegCs = KGDT64_R0_CODE;
+        KdbTrapFrame->SegSs = KGDT64_R0_DATA;
+    }
 #elif defined(_M_ARM64)
     {
         PKSWITCH_FRAME SwitchFrame = (PKSWITCH_FRAME)KernelStack;
