@@ -1526,7 +1526,7 @@ NtUserBuildHwndList(
    HWND* phwndList,
    ULONG* pcHwndNeeded)
 {
-   NTSTATUS Status;
+   NTSTATUS Status = STATUS_SUCCESS;
    ULONG dwCount = 0;
 
    if (pcHwndNeeded == NULL)
@@ -1682,8 +1682,8 @@ NtUserBuildHwndList(
       ObDereferenceObject(Thread);
    }
 
-   *pcHwndNeeded = dwCount;
-   Status = STATUS_SUCCESS;
+   if (NT_SUCCESS(Status))
+      Status = MmCopyToCaller(pcHwndNeeded, &dwCount, sizeof(dwCount));
 
 Quit:
    /* Like Windows, a successful call leaves the last error alone */
