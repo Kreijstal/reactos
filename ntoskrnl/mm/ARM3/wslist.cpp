@@ -58,6 +58,56 @@ static ULONG GetNextPageColorForWsList(PMMWSL WsList)
     return (WsList == MmSystemCacheWorkingSetList) ? MI_GET_NEXT_COLOR() : MI_GET_NEXT_PROCESS_COLOR(PsGetCurrentProcess());
 }
 
+/*
+ * The free entries of the WSLE array.
+ *
+ * With 64 bits per entry they are on a list linked both ways, in no order, so
+ * that adding and removing one takes the same time however many there are. A
+ * link is an index plus one, zero ends the list. A list sorted by index, which
+ * has to be walked for every entry freed, made a process with a working set of
+ * some gigabytes take minutes to exit, all under the PFN lock.
+ *
+ * With 32 bits there is no room for two whole links: there the list is sorted,
+ * and the links are distances.
+ */
+#ifdef _WIN64
+static void InsertFreeWsle(PMMWSL WsList, ULONG Index)
+{
+    MMWSLE_FREE_ENTRY& Free = WsList->Wsle[Index].u1.Free;
+
+    Free.MustBeZero = 0;
+    Free.PreviousFree = 0;
+    Free.NextFree = 0;
+    if (WsList->FirstFree != ULONG_MAX)
+    {
+        Free.NextFree = WsList->FirstFree + 1;
+        ASSERT(WsList->Wsle[WsList->FirstFree].u1.Free.PreviousFree == 0);
+        WsList->Wsle[WsList->FirstFree].u1.Free.PreviousFree = Index + 1;
+    }
+    WsList->FirstFree = Index;
+}
+
+static void RemoveFreeWsle(PMMWSL WsList, ULONG Index)
+{
+    MMWSLE_FREE_ENTRY& Free = WsList->Wsle[Index].u1.Free;
+
+    ASSERT(Free.MustBeZero == 0);
+    if (Free.PreviousFree != 0)
+    {
+        ASSERT((ULONG)WsList->Wsle[Free.PreviousFree - 1].u1.Free.NextFree == Index + 1);
+        WsList->Wsle[Free.PreviousFree - 1].u1.Free.NextFree = Free.NextFree;
+    }
+    else
+    {
+        ASSERT(WsList->FirstFree == Index);
+        WsList->FirstFree = (Free.NextFree != 0) ? (ULONG)Free.NextFree - 1 : ULONG_MAX;
+    }
+
+    if (Free.NextFree != 0)
+        WsList->Wsle[Free.NextFree - 1].u1.Free.PreviousFree = Free.PreviousFree;
+}
+#endif
+
 /* Releasing the tail of the WSLE array takes the PFN lock. Callers that
  * already hold it (the page-deletion path) must pass CanShrink = FALSE;
  * the array is then simply left at its current size and shrinks on the
@@ -66,7 +116,9 @@ static void FreeWsleIndex(PMMWSL WsList, ULONG Index, BOOLEAN CanShrink)
 {
     PMMWSLE Wsle = WsList->Wsle;
     ULONG& LastEntry = WsList->LastEntry;
+#ifndef _WIN64
     ULONG& FirstFree = WsList->FirstFree;
+#endif
     ULONG& LastInitializedWsle = WsList->LastInitializedWsle;
 
     /* Erase it now */
@@ -75,6 +127,11 @@ static void FreeWsleIndex(PMMWSL WsList, ULONG Index, BOOLEAN CanShrink)
     if (Index == (LastEntry - 1))
     {
         /* We're freeing the last index of our list. */
+#ifdef _WIN64
+        /* The free entries before it are not needed anymore either */
+        while (Wsle[--Index].u1.e1.Valid == 0)
+            RemoveFreeWsle(WsList, Index);
+#else
         while (Wsle[Index].u1.e1.Valid == 0)
             Index--;
 
@@ -103,6 +160,7 @@ static void FreeWsleIndex(PMMWSL WsList, ULONG Index, BOOLEAN CanShrink)
             /* No more free entries in our array */
             FirstFree = ULONG_MAX;
         }
+#endif
         /* This is the new size of our array */
         LastEntry = Index + 1;
         /* Should we shrink the alloc? */
@@ -142,6 +200,9 @@ static void FreeWsleIndex(PMMWSL WsList, ULONG Index, BOOLEAN CanShrink)
         return;
     }
 
+#ifdef _WIN64
+    InsertFreeWsle(WsList, Index);
+#else
     if (FirstFree == ULONG_MAX)
     {
         /* We're the first one. */
@@ -186,6 +247,7 @@ static void FreeWsleIndex(PMMWSL WsList, ULONG Index, BOOLEAN CanShrink)
     Wsle[Index].u1.Free.PreviousFree = (Index - PreviousFree) & MMWSLE_PREVIOUS_FREE_MASK;
     Wsle[Index].u1.Free.NextFree = NextFree - Index;
     Wsle[NextFree].u1.Free.PreviousFree = (NextFree - Index) & MMWSLE_PREVIOUS_FREE_MASK;
+#endif
 }
 
 /*
@@ -276,6 +338,9 @@ static ULONG GetFreeWsleIndex(PMMWSL WsList)
     {
         Index = WsList->FirstFree;
         ASSERT(Index < WsList->LastInitializedWsle);
+#ifdef _WIN64
+        RemoveFreeWsle(WsList, Index);
+#else
         MMWSLE_FREE_ENTRY& FreeWsle = WsList->Wsle[Index].u1.Free;
         ASSERT(FreeWsle.MustBeZero == 0);
         if (FreeWsle.NextFree != 0)
@@ -287,6 +352,7 @@ static ULONG GetFreeWsleIndex(PMMWSL WsList)
         {
             WsList->FirstFree = ULONG_MAX;
         }
+#endif
     }
     else
     {
