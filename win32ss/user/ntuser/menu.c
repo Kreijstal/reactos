@@ -1166,15 +1166,13 @@ IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, PROSMENUITEMINFO lpmii, PUN
 
       if(lpmii->dwTypeData && lpmii->cch && lpstr && lpstr->Buffer)
       {
-         UNICODE_STRING Source;
+         UNICODE_STRING Source = *lpstr;
 
-         if (!NT_VERIFY(lpmii->cch <= UNICODE_STRING_MAX_CHARS))
-         {
-             return FALSE;
-         }
-
-         Source.Length = Source.MaximumLength = (USHORT)(lpmii->cch * sizeof(WCHAR));
-         Source.Buffer = lpmii->dwTypeData;
+         /* dwTypeData is an address of the program, lpstr is our copy of the text */
+         if (lpmii->cch < Source.Length / sizeof(WCHAR))
+            Source.Length = (USHORT)(lpmii->cch * sizeof(WCHAR));
+         if (Source.Length > UNICODE_STRING_MAX_BYTES - sizeof(WCHAR))
+            Source.Length = UNICODE_STRING_MAX_BYTES - sizeof(WCHAR);
 
          MenuItem->lpstr.Buffer = DesktopHeapAlloc( MenuObject->head.rpdesk, Source.Length + sizeof(WCHAR));
          if(MenuItem->lpstr.Buffer != NULL)

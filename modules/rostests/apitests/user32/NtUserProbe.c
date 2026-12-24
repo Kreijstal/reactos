@@ -686,6 +686,42 @@ static void Test_CursorFrame(void)
     ok(NtUserGetCursorFrameInfo(hcurFrame, 0, &Rate, &Steps) == NULL, "There is still a frame\n");
 }
 
+static void Test_ThunkedMenuItemInfo_Text(void)
+{
+    static const UINT s_cch[] = { 4, 0x7FFF, 0x10000, 0x7FFFFFFF };
+    MENUITEMINFOW mii = { sizeof(mii), MIIM_STRING };
+    HMENU hmenu = CreateMenu();
+    UNICODE_STRING us;
+    WCHAR Buffer[16];
+    UINT i;
+
+    AppendMenuW(hmenu, MF_STRING, 1, L"Old");
+    RtlInitUnicodeString(&us, L"Test");
+    for (i = 0; i < _countof(s_cch); ++i)
+    {
+        /* The text comes from the string */
+        mii.dwTypeData = KERNEL_ADDRESS;
+        mii.cch = s_cch[i];
+        ok(NtUserThunkedMenuItemInfo(hmenu, 0, TRUE, FALSE, &mii, &us) == TRUE, "%x: failed\n", s_cch[i]);
+        Buffer[0] = UNICODE_NULL;
+        ok_int(GetMenuStringW(hmenu, 0, Buffer, _countof(Buffer), MF_BYPOSITION), 4);
+        ok_wstr(Buffer, L"Test");
+        ok(NtUserThunkedMenuItemInfo(hmenu, 0, TRUE, TRUE, &mii, &us) == TRUE, "%x: failed\n", s_cch[i]);
+    }
+    DestroyMenu(hmenu);
+}
+
+static void TestTail(LPCWSTR Name, LPCWSTR String, UINT cch)
+{
+    UINT i = 0;
+
+    while (i < cch && String[i])
+        ++i;
+    while (i < cch && !String[i])
+        ++i;
+    ok(i == cch, "%s: %x at %u\n", wine_dbgstr_w(Name), i < cch ? String[i] : 0, i);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -727,6 +763,7 @@ START_TEST(NtUserProbe)
         Test_DesktopWindowProc,
         Test_ToUnicodeEx, /* 36 */
         Test_CursorFrame,
+        Test_ThunkedMenuItemInfo_Text,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
