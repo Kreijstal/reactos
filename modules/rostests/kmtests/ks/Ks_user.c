@@ -42,6 +42,11 @@ START_TEST(KsPinClose)
     RunKsTest(IOCTL_TEST_PIN_CLOSE);
 }
 
+START_TEST(KsPinCreate)
+{
+    RunKsTest(IOCTL_TEST_PIN_CREATE);
+}
+
 START_TEST(KsPinNoDispatch)
 {
     RunKsTest(IOCTL_TEST_PIN_NO_DISPATCH);

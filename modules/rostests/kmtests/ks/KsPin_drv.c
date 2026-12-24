@@ -18,6 +18,7 @@ typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
 
 KMT_MESSAGE_HANDLER TestPinClose;
 KMT_MESSAGE_HANDLER TestPinRemoval;
+KMT_MESSAGE_HANDLER TestPinCreate;
 
 static const GUID FilterGuid =
     { 0x5e0c5a3d, 0x1c62, 0x4b0f, { 0x9e, 0x57, 0x8a, 0x3f, 0x7d, 0x2b, 0x6c, 0x11 } };
@@ -29,6 +30,16 @@ static PDRIVER_OBJECT AvDriver;
 static PDEVICE_OBJECT Pdo;
 static KEVENT Processed;
 static LONG RemovalCalls;
+
+static
+NTSTATUS
+NTAPI
+PinCreateNoMatch(
+    _In_ PKSPIN Pin,
+    _In_ PIRP Irp)
+{
+    return STATUS_NO_MATCH;
+}
 
 static
 NTSTATUS
@@ -72,6 +83,13 @@ static const KSPIN_DISPATCH PinDispatch =
     PinProcess
 };
 
+static const KSPIN_DISPATCH FailingPinDispatch =
+{
+    PinCreateNoMatch,
+    NULL,       /* Close */
+    PinProcess
+};
+
 static const KSPIN_DESCRIPTOR_EX Pins[] =
 {
     {
@@ -81,6 +99,11 @@ static const KSPIN_DESCRIPTOR_EX Pins[] =
     },
     {
         NULL, NULL,
+        { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
+        0, 1, 0, NULL, NULL
+    },
+    {
+        &FailingPinDispatch, NULL,
         { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
         0, 1, 0, NULL, NULL
     }
@@ -172,6 +195,52 @@ OpenFilter(
     InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     return ZwCreateFile(Handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &ObjectAttributes, &IoStatus,
                         NULL, 0, 0, FILE_OPEN, 0, NULL, 0);
+}
+
+/* Does what KsCreatePin does, but with any format size */
+static
+NTSTATUS
+OpenPinEx(
+    _In_ HANDLE Filter,
+    _In_ ULONG PinId,
+    _In_ ULONG FormatSize,
+    _Out_ PHANDLE Handle)
+{
+    static const WCHAR Class[] = KSSTRING_Pin L"\\";
+    WCHAR Buffer[(sizeof(Class) + sizeof(KSPIN_CONNECT) + sizeof(KSDATAFORMAT)) / sizeof(WCHAR)];
+    KSPIN_CONNECT Connect;
+    KSDATAFORMAT Format;
+    PUCHAR Data;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+
+    RtlZeroMemory(&Connect, sizeof(Connect));
+    Connect.Interface.Set = StandardInterface;
+    Connect.Medium.Set = StandardMedium;
+    Connect.PinId = PinId;
+    Connect.Priority.PriorityClass = KSPRIORITY_NORMAL;
+    Connect.Priority.PrioritySubClass = 1;
+
+    RtlZeroMemory(&Format, sizeof(Format));
+    Format.FormatSize = FormatSize;
+    Format.MajorFormat = TypeWildcard;
+    Format.SubFormat = TypeWildcard;
+    Format.Specifier = TypeWildcard;
+
+    /* The request follows the class name as binary data */
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    RtlCopyMemory(Buffer, Class, sizeof(Class));
+    Data = (PUCHAR)Buffer + sizeof(Class) - sizeof(UNICODE_NULL);
+    RtlCopyMemory(Data, &Connect, sizeof(Connect));
+    RtlCopyMemory(Data + sizeof(Connect), &Format, sizeof(Format));
+
+    Name.Buffer = Buffer;
+    Name.MaximumLength = sizeof(Buffer);
+    Name.Length = sizeof(Buffer) - sizeof(UNICODE_NULL);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, Filter, NULL);
+    return IoCreateFile(Handle, GENERIC_READ, &ObjectAttributes, &IoStatus, NULL, 0, 0, FILE_OPEN, 0, NULL, 0,
+                        CreateFileTypeNone, NULL, IO_NO_PARAMETER_CHECKING);
 }
 
 static
@@ -293,6 +362,60 @@ TestPinClose(
                     ok_eq_hex(Status, STATUS_SUCCESS);
                 }
             }
+            ZwClose(Filter);
+        }
+    }
+    DeleteTestDevice();
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+TestPinCreate(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG ControlCode,
+    _In_opt_ PVOID Buffer,
+    _In_ SIZE_T InLength,
+    _Inout_ PSIZE_T OutLength)
+{
+    HANDLE Filter, Pin;
+    ULONG i;
+    NTSTATUS Status;
+
+    if (CreateTestDevice(DeviceObject->DriverObject))
+    {
+        Status = OpenFilter(&Filter);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            /* A pin that its driver refuses leaves nothing behind */
+            for (i = 0; i < 3; i++)
+            {
+                Status = OpenPin(Filter, 2, &Pin);
+                ok(Status == STATUS_NO_MATCH, "Round %lu: status 0x%lx\n", i, Status);
+                if (NT_SUCCESS(Status))
+                    ZwClose(Pin);
+            }
+
+            /* The format has to fit into the request */
+            Status = OpenPinEx(Filter, 0, 0, &Pin);
+            ok_eq_hex(Status, STATUS_INVALID_BUFFER_SIZE);
+            if (NT_SUCCESS(Status))
+                ZwClose(Pin);
+
+            Status = OpenPinEx(Filter, 0, 0x100000, &Pin);
+            ok_eq_hex(Status, STATUS_INVALID_BUFFER_SIZE);
+            if (NT_SUCCESS(Status))
+                ZwClose(Pin);
+
+            /* The pin does not exist */
+            Status = OpenPin(Filter, RTL_NUMBER_OF(Pins), &Pin);
+            ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+
+            Status = OpenPin(Filter, 0, &Pin);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            if (NT_SUCCESS(Status))
+                ZwClose(Pin);
+
             ZwClose(Filter);
         }
     }

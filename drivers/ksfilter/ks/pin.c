@@ -2399,6 +2399,26 @@ static KSDISPATCH_TABLE PinDispatchTable =
     KsDispatchFastReadFailure
 };
 
+/* Frees a pin that has an object header already, but no file object yet */
+static
+VOID
+KspFreeRefusedPin(
+    IN IKsPinImpl *This,
+    IN PKSOBJECT_CREATE_ITEM CreateItem)
+{
+    if (This->PinWorker)
+        KsUnregisterWorker(This->PinWorker);
+
+    KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
+    FreeItem((PVOID)This->Pin.Descriptor);
+
+    /* This releases the reference of the header, the last one, and with it
+     * the pin */
+    KsFreeObjectHeader(This->ObjectHeader);
+
+    FreeItem(CreateItem);
+}
+
 NTSTATUS
 KspCreatePin(
     IN PDEVICE_OBJECT DeviceObject,
@@ -2690,11 +2710,7 @@ KspCreatePin(
         if (!NT_SUCCESS(Status))
         {
             /* failed to add process pin */
-            KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
-            KsFreeObjectHeader(&This->ObjectHeader);
-            FreeItem(This);
-            FreeItem(CreateItem);
-            /* return failure code */
+            KspFreeRefusedPin(This, CreateItem);
             return Status;
         }
     }
@@ -2711,10 +2727,7 @@ KspCreatePin(
         if (!NT_SUCCESS(Status))
         {
             DPRINT("Failed to register Worker %lx\n", Status);
-            KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
-            KsFreeObjectHeader(&This->ObjectHeader);
-            FreeItem(This);
-            FreeItem(CreateItem);
+            KspFreeRefusedPin(This, CreateItem);
             return Status;
         }
 
@@ -2753,9 +2766,9 @@ KspCreatePin(
     {
         /* failed to create pin, release resources */
         IKsFilter_RemovePin(Filter->lpVtbl->GetStruct(Filter), &This->Pin);
-        KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
-        KsFreeObjectHeader((KSOBJECT_HEADER)This->ObjectHeader);
-        FreeItem(This);
+        if (!This->PinWorker)
+            Filter->lpVtbl->RemoveProcessPin(Filter, &This->ProcessPin);
+        KspFreeRefusedPin(This, CreateItem);
 
         /* return failure code */
         return Status;
