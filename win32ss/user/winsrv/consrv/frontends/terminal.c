@@ -959,6 +959,14 @@ ConSrvTermGetLargestConsoleWindowSize(IN OUT PTERMINAL This,
                                  PCOORD pSize)
 {
     PFRONTEND FrontEnd = This->Context;
+    PCONSRV_CONSOLE Console = (PCONSRV_CONSOLE)This->Console;
+
+    /* The window of a pseudo console is hidden, its size does not depend on the display */
+    if (Console && Console->PtyHost)
+    {
+        pSize->X = pSize->Y = MAXSHORT;
+        return;
+    }
     FrontEnd->Vtbl->GetLargestConsoleWindowSize(FrontEnd, pSize);
 }
 

@@ -172,6 +172,10 @@ CON_API(SrvGetLargestConsoleWindowSize,
      */
     TermGetLargestConsoleWindowSize(Console, &GetLargestWindowSizeRequest->Size);
 
+    /* A client of a pseudo console can not get more than its terminal has */
+    if (Console->PtyHost && Console->PtyHost != ProcessData)
+        GetLargestWindowSizeRequest->Size = Console->ActiveBuffer->ViewSize;
+
     ConSrvReleaseScreenBuffer(Buff, TRUE);
     return STATUS_SUCCESS;
 }

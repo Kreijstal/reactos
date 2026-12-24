@@ -218,6 +218,73 @@ IsSameFile(PCWSTR Path1, PCWSTR Path2)
            Info[0].nFileIndexLow == Info[1].nFileIndexLow;
 }
 
+/* Larger than any screen we test on */
+static const COORD LargeSize = {600, 300};
+
+static DWORD
+SizeChild(VOID)
+{
+    HANDLE Out = GetStdHandle(STD_OUTPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO Info;
+    COORD Largest = GetLargestConsoleWindowSize(Out);
+    WCHAR Text[64];
+    DWORD Written;
+
+    if (!GetConsoleScreenBufferInfo(Out, &Info)) return 1;
+    StringCchPrintfW(Text, ARRAYSIZE(Text), L"PTY_SIZE_%dx%d_%dx%d\r\n",
+                     Info.srWindow.Right - Info.srWindow.Left + 1,
+                     Info.srWindow.Bottom - Info.srWindow.Top + 1, Largest.X, Largest.Y);
+    return !WriteConsoleW(Out, Text, lstrlenW(Text), &Written, NULL);
+}
+
+/* The window of a pseudo console can be larger than the display of the computer */
+static VOID
+TestLargeSize(HRESULT (WINAPI *CreatePty)(COORD, HANDLE, HANDLE, DWORD, PVOID *),
+              VOID (WINAPI *ClosePty)(PVOID))
+{
+    HANDLE In = NULL, Out = NULL, Writer = NULL, Reader = NULL;
+    BYTE Attributes[128];
+    STARTUPINFOEXW Startup = {0};
+    PROCESS_INFORMATION Process;
+    WCHAR Path[MAX_PATH], Command[MAX_PATH + 48];
+    SIZE_T Bytes = sizeof(Attributes);
+    PVOID Pty = NULL;
+    BOOL Success;
+    HRESULT hr;
+
+    Success = CreatePipe(&In, &Writer, NULL, 0) && CreatePipe(&Reader, &Out, NULL, 0);
+    ok(Success, "CreatePipe error %lu\n", GetLastError());
+    if (!Success) return;
+    hr = CreatePty(LargeSize, In, Out, 0, &Pty);
+    ok_hex(hr, S_OK);
+    CloseHandle(In);
+    CloseHandle(Out);
+    if (SUCCEEDED(hr))
+    {
+        Startup.StartupInfo.cb = sizeof(Startup);
+        Startup.lpAttributeList = (PVOID)Attributes;
+        Success = InitializeProcThreadAttributeList(Startup.lpAttributeList, 1, 0, &Bytes) &&
+                  UpdateProcThreadAttribute(Startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                            Pty, sizeof(Pty), NULL, NULL);
+        ok(Success, "Attribute list error %lu\n", GetLastError());
+        GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+        StringCchPrintfW(Command, ARRAYSIZE(Command), L"\"%ls\" PseudoConsole size", Path);
+        Success = CreateProcessW(Path, Command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
+                                 NULL, NULL, &Startup.StartupInfo, &Process);
+        ok(Success, "CreateProcess error %lu\n", GetLastError());
+        if (Success)
+        {
+            Success = WaitForText(Reader, "PTY_SIZE_600x300_600x300");
+            ok(Success, "The client does not have the size of the terminal\n");
+            CloseHandle(Process.hThread);
+            CloseHandle(Process.hProcess);
+        }
+        ClosePty(Pty);
+    }
+    CloseHandle(Writer);
+    CloseHandle(Reader);
+}
+
 START_TEST(PseudoConsole)
 {
     HMODULE Kernel = GetModuleHandleW(L"kernel32.dll");
@@ -243,6 +310,8 @@ START_TEST(PseudoConsole)
             ExitProcess(Argv[3] ? PtyChild(strtoul(Argv[3], NULL, 10)) : 18);
         if (!strcmp(Argv[2], "flood"))
             ExitProcess(FloodChild());
+        if (!strcmp(Argv[2], "size"))
+            ExitProcess(SizeChild());
         if (!strcmp(Argv[2], "idle"))
         {
             if (!WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), L"PTY_IDLE\r\n", 10, &Written, NULL))
@@ -260,6 +329,8 @@ START_TEST(PseudoConsole)
         win_skip("ConPTY is unavailable\n");
         return;
     }
+    TestLargeSize(CreatePty, ClosePty);
+
     Success = CreatePipe(&In, &Writer, NULL, 0) && CreatePipe(&Reader, &Out, NULL, 0);
     ok(Success, "CreatePipe error %lu\n", GetLastError());
     if (!Success) goto Done;
