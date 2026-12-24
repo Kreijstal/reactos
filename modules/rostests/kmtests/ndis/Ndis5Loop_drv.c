@@ -57,7 +57,7 @@ typedef struct _TEST_BINDING
     KEVENT CloseEvent;
 } TEST_BINDING, *PTEST_BINDING;
 
-static const UCHAR AdapterAddress[6] = { 0x02, 0x4B, 0x4D, 0x54, 0x4E, 0x35 };
+static const UCHAR AdapterAddress[6] = NDIS5LOOP_ADDRESS;
 static const UCHAR BroadcastAddress[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 static NDIS_HANDLE WrapperHandle;
@@ -74,7 +74,7 @@ static NDIS_HANDLE RxPacketPool, RxBufferPool;
 static PLOOP_ENTRY Entries;
 static KSPIN_LOCK QueueLock;
 static LIST_ENTRY FreeList, RxList;
-static NDIS_MINIPORT_TIMER RxTimer, PeriodicTimer, TestTimer;
+static NDIS_MINIPORT_TIMER RxTimer, PeriodicTimer, TestTimer, QueryTimer;
 static ULONG FailOid;
 static ULONG Halts;
 static volatile LONG InMiniport;
@@ -84,6 +84,7 @@ static volatile LONG HoldSends;     /* Keep one packet, refuse the others */
 static volatile LONG CompleteHeld;
 static PNDIS_PACKET HeldPacket;
 static ULONG PacketFilter;
+static BOOLEAN SlowQueries;
 
 /* Protocol */
 static NDIS_HANDLE ProtocolHandle;
@@ -243,6 +244,20 @@ LoopTestTimer(
 static
 VOID
 NTAPI
+LoopQueryTimer(
+    _In_ PVOID SystemSpecific1,
+    _In_ PVOID FunctionContext,
+    _In_ PVOID SystemSpecific2,
+    _In_ PVOID SystemSpecific3)
+{
+    EnterMiniport();
+    NdisMQueryInformationComplete(MiniportHandle, NDIS_STATUS_SUCCESS);
+    LeaveMiniport();
+}
+
+static
+VOID
+NTAPI
 LoopReturnPacket(
     _In_ NDIS_HANDLE MiniportAdapterContext,
     _In_ PNDIS_PACKET Packet)
@@ -387,11 +402,13 @@ LoopQueryInformation(
         OID_GEN_LINK_SPEED, OID_GEN_CURRENT_PACKET_FILTER, OID_GEN_CURRENT_LOOKAHEAD,
         OID_GEN_MAXIMUM_TOTAL_SIZE, OID_GEN_MAC_OPTIONS, OID_GEN_MEDIA_CONNECT_STATUS,
         OID_GEN_MAXIMUM_SEND_PACKETS, OID_802_3_PERMANENT_ADDRESS,
-        OID_802_3_CURRENT_ADDRESS, OID_802_3_MAXIMUM_LIST_SIZE
+        OID_802_3_CURRENT_ADDRESS, OID_802_3_MAXIMUM_LIST_SIZE,
+        OID_GEN_XMIT_ERROR, OID_GEN_RCV_ERROR
     };
     const VOID *Data;
     ULONG Length = sizeof(ULONG);
     ULONG Value = 0;
+    BOOLEAN Pend = FALSE;
     NDIS_STATUS Status = NDIS_STATUS_SUCCESS;
 
     EnterMiniport();
@@ -443,6 +460,10 @@ LoopQueryInformation(
         case OID_802_3_MAXIMUM_LIST_SIZE:
             Value = 1;
             break;
+        case OID_GEN_XMIT_ERROR:
+        case OID_GEN_RCV_ERROR:
+            Pend = SlowQueries;
+            break;
         case OID_802_3_PERMANENT_ADDRESS:
         case OID_802_3_CURRENT_ADDRESS:
             Data = AdapterAddress;
@@ -466,6 +487,11 @@ LoopQueryInformation(
         {
             RtlCopyMemory(InformationBuffer, Data, Length);
             *BytesWritten = Length;
+            if (Pend)
+            {
+                Status = NDIS_STATUS_PENDING;
+                NdisMSetTimer(&QueryTimer, NDIS5LOOP_QUERY_TIME);
+            }
         }
     }
     LeaveMiniport();
@@ -558,6 +584,7 @@ LoopHalt(
     NdisMCancelTimer(&PeriodicTimer, &Cancelled);
     NdisMCancelTimer(&TestTimer, &Cancelled);
     NdisMCancelTimer(&RxTimer, &Cancelled);
+    NdisMCancelTimer(&QueryTimer, &Cancelled);
     /* A timer function that runs already */
     Sleep(50);
     LoopFreeResources();
@@ -643,6 +670,7 @@ LoopInitialize(
     NdisMInitializeTimer(&RxTimer, MiniportAdapterHandle, LoopRxTimer, NULL);
     NdisMInitializeTimer(&PeriodicTimer, MiniportAdapterHandle, LoopPeriodicTimer, NULL);
     NdisMInitializeTimer(&TestTimer, MiniportAdapterHandle, LoopTestTimer, NULL);
+    NdisMInitializeTimer(&QueryTimer, MiniportAdapterHandle, LoopQueryTimer, NULL);
     return NDIS_STATUS_SUCCESS;
 }
 
@@ -1417,6 +1445,11 @@ ControlDeviceControl(
         TestClose(Mode);
     else if (Code == IOCTL_NDIS5LOOP_CLOSE_SENDING && Mode < NDIS5LOOP_HELD_MODES)
         TestCloseSending(Mode);
+    else if (Code == IOCTL_NDIS5LOOP_SLOW_QUERIES)
+    {
+        RtlZeroMemory(&Results, sizeof(Results));
+        SlowQueries = TRUE;
+    }
     else
         Status = STATUS_INVALID_DEVICE_REQUEST;
 

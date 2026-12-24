@@ -243,6 +243,7 @@ PIP_INTERFACE IPCreateInterface(
 	IF->Broadcast.Type = IP_ADDRESS_V4;
 
     TcpipInitializeSpinLock(&IF->Lock);
+    ExInitializeRundownProtection(&IF->Rundown);
 
     IF->TCPContext = ExAllocatePool
 	( NonPagedPool, sizeof(struct netif));
@@ -259,6 +260,27 @@ PIP_INTERFACE IPCreateInterface(
 }
 
 
+static
+VOID RundownInterface(
+    PIP_INTERFACE IF)
+/*
+ * FUNCTION: Waits for the information requests that use an interface, and
+ *           lets no new one find it
+ * ARGUMENTS:
+ *     IF = Pointer to interface that goes away
+ * NOTES:
+ *     The requests use the link layer adapter and send NDIS requests to it:
+ *     both have to be there still. May be called again.
+ */
+{
+    PAGED_CODE();
+
+    RemoveTDIInterfaceEntity(IF);
+    ExWaitForRundownProtectionRelease(&IF->Rundown);
+    /* Without this a second call would wait for the wait block of the first */
+    ExRundownCompleted(&IF->Rundown);
+}
+
 VOID IPDestroyInterface(
     PIP_INTERFACE IF)
 /*
@@ -269,7 +291,8 @@ VOID IPDestroyInterface(
 {
     TI_DbgPrint(DEBUG_IP, ("Called. IF (0x%X).\n", IF));
 
-    RemoveTDIInterfaceEntity( IF );
+    /* An interface that was not registered has its entities still */
+    RundownInterface(IF);
 
     TCPUnregisterInterface(IF);
 
@@ -373,6 +396,8 @@ VOID IPUnregisterInterface(
     KIRQL OldIrql3;
 
     TI_DbgPrint(DEBUG_IP, ("Called. IF (0x%X).\n", IF));
+
+    RundownInterface(IF);
 
     IPRemoveInterfaceRoute( IF );
     RouterRemoveRoutesForInterface( IF );

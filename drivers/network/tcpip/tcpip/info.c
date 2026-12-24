@@ -99,6 +99,36 @@ PVOID GetContext(TDIEntityID ID)
     return Context;
 }
 
+/* Finds the interface of an IF_ENTITY, AT_ENTITY or CL_NL_ENTITY. The caller
+ * has to release its Rundown protection: until then it is not removed */
+static
+PIP_INTERFACE
+GetInterfaceContext(TDIEntityID ID)
+{
+    PIP_INTERFACE Interface = NULL;
+    KIRQL OldIrql;
+    UINT i;
+
+    TcpipAcquireSpinLock(&EntityListLock, &OldIrql);
+
+    for (i = 0; i < EntityCount; i++)
+    {
+        if (EntityList[i].tei_entity == ID.tei_entity &&
+            EntityList[i].tei_instance == ID.tei_instance)
+        {
+            /* Its entities are removed before it is run down */
+            Interface = EntityList[i].context;
+            if (!ExAcquireRundownProtection(&Interface->Rundown))
+                Interface = NULL;
+            break;
+        }
+    }
+
+    TcpipReleaseSpinLock(&EntityListLock, OldIrql);
+
+    return Interface;
+}
+
 TDI_STATUS InfoCopyOut( PCHAR DataOut, UINT SizeOut,
 			PNDIS_BUFFER ClientBuf, PUINT ClientBufSize ) {
     UINT RememberedCBSize = *ClientBufSize;
@@ -268,6 +298,8 @@ TDI_STATUS InfoTdiQueryInformationEx(
  */
 {
     PVOID EntityListContext;
+    PIP_INTERFACE Interface;
+    TDI_STATUS Status;
 
     TI_DbgPrint(DEBUG_INFO,
 		("InfoEx Req: %x %x %x!%04x:%d\n",
@@ -317,21 +349,33 @@ TDI_STATUS InfoTdiQueryInformationEx(
                      return TDI_INVALID_PARAMETER;
 
                  if (ID->toi_entity.tei_entity == IF_ENTITY)
-                     if ((EntityListContext = GetContext(ID->toi_entity)))
-                         return InfoTdiQueryGetInterfaceMIB(ID->toi_entity, EntityListContext, Buffer, BufferSize);
-                     else
+                 {
+                     Interface = GetInterfaceContext(ID->toi_entity);
+                     if (!Interface)
                          return TDI_INVALID_PARAMETER;
+                     Status = InfoTdiQueryGetInterfaceMIB(ID->toi_entity, Interface, Buffer, BufferSize);
+                     ExReleaseRundownProtection(&Interface->Rundown);
+                     return Status;
+                 }
                  else if (ID->toi_entity.tei_entity == CL_NL_ENTITY ||
                           ID->toi_entity.tei_entity == CO_NL_ENTITY)
-                     if ((EntityListContext = GetContext(ID->toi_entity)))
-                         return InfoTdiQueryGetIPSnmpInfo(ID->toi_entity, EntityListContext, Buffer, BufferSize);
-                     else
+                 {
+                     Interface = GetInterfaceContext(ID->toi_entity);
+                     if (!Interface)
                          return TDI_INVALID_PARAMETER;
+                     Status = InfoTdiQueryGetIPSnmpInfo(ID->toi_entity, Interface, Buffer, BufferSize);
+                     ExReleaseRundownProtection(&Interface->Rundown);
+                     return Status;
+                 }
                  else if (ID->toi_entity.tei_entity == AT_ENTITY)
-                     if ((EntityListContext = GetContext(ID->toi_entity)))
-                         return InfoTdiQueryGetATInfo(ID->toi_entity, EntityListContext, Buffer, BufferSize);
-                     else
+                 {
+                     Interface = GetInterfaceContext(ID->toi_entity);
+                     if (!Interface)
                          return TDI_INVALID_PARAMETER;
+                     Status = InfoTdiQueryGetATInfo(ID->toi_entity, Interface, Buffer, BufferSize);
+                     ExReleaseRundownProtection(&Interface->Rundown);
+                     return Status;
+                 }
                  else
                      return TDI_INVALID_PARAMETER;
 
@@ -360,17 +404,24 @@ TDI_STATUS InfoTdiQueryInformationEx(
                      return TDI_INVALID_PARAMETER;
 
                  if (ID->toi_entity.tei_entity == AT_ENTITY)
-                     if ((EntityListContext = GetContext(ID->toi_entity)))
-                         return InfoTdiQueryGetArptableMIB(ID->toi_entity, EntityListContext,
-                                                           Buffer, BufferSize);
-                     else
+                 {
+                     Interface = GetInterfaceContext(ID->toi_entity);
+                     if (!Interface)
                          return TDI_INVALID_PARAMETER;
+                     Status = InfoTdiQueryGetArptableMIB(ID->toi_entity, Interface, Buffer, BufferSize);
+                     ExReleaseRundownProtection(&Interface->Rundown);
+                     return Status;
+                 }
                  else if (ID->toi_entity.tei_entity == CO_NL_ENTITY ||
                           ID->toi_entity.tei_entity == CL_NL_ENTITY)
-                     if ((EntityListContext = GetContext(ID->toi_entity)))
-                         return InfoTdiQueryGetRouteTable(EntityListContext, Buffer, BufferSize);
-                     else
+                 {
+                     Interface = GetInterfaceContext(ID->toi_entity);
+                     if (!Interface)
                          return TDI_INVALID_PARAMETER;
+                     Status = InfoTdiQueryGetRouteTable(Interface, Buffer, BufferSize);
+                     ExReleaseRundownProtection(&Interface->Rundown);
+                     return Status;
+                 }
                  else if (ID->toi_entity.tei_entity == CO_TL_ENTITY)
                      if ((EntityListContext = GetContext(ID->toi_entity)))
                          return InfoTdiQueryGetConnectionTcpTable(EntityListContext, Buffer, BufferSize, TcpUdpClassBasic);
@@ -437,6 +488,8 @@ TDI_STATUS InfoTdiSetInformationEx
  */
 {
     PVOID EntityListContext;
+    PIP_INTERFACE Interface;
+    TDI_STATUS Status;
 
     switch (ID->toi_class)
     {
@@ -472,17 +525,24 @@ TDI_STATUS InfoTdiSetInformationEx
                                 return TDI_INVALID_PARAMETER;
 
                             if (ID->toi_entity.tei_entity == AT_ENTITY)
-                                if ((EntityListContext = GetContext(ID->toi_entity)))
-                                    return InfoTdiSetArptableMIB(EntityListContext, Buffer,
-                                        BufferSize);
-                                else
+                            {
+                                Interface = GetInterfaceContext(ID->toi_entity);
+                                if (!Interface)
                                     return TDI_INVALID_PARAMETER;
+                                Status = InfoTdiSetArptableMIB(Interface, Buffer, BufferSize);
+                                ExReleaseRundownProtection(&Interface->Rundown);
+                                return Status;
+                            }
                             else if (ID->toi_entity.tei_entity == CL_NL_ENTITY
                                 || ID->toi_entity.tei_entity == CO_NL_ENTITY)
-                                if ((EntityListContext = GetContext(ID->toi_entity)))
-                                    return InfoTdiSetRoute(EntityListContext, Buffer, BufferSize);
-                                else
+                            {
+                                Interface = GetInterfaceContext(ID->toi_entity);
+                                if (!Interface)
                                     return TDI_INVALID_PARAMETER;
+                                Status = InfoTdiSetRoute(Interface, Buffer, BufferSize);
+                                ExReleaseRundownProtection(&Interface->Rundown);
+                                return Status;
+                            }
                             else
                                 return TDI_INVALID_PARAMETER;
 
