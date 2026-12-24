@@ -34,7 +34,8 @@ typedef struct
     KSPIN Pin;
     PKSIOBJECT_HEADER ObjectHeader;
     KSPROCESSPIN ProcessPin;
-    LIST_ENTRY Entry;
+    LIST_ENTRY Entry;               /* in the pin list of the device */
+    volatile LONG DeviceRemoved;
 
     LONG ref;
 
@@ -1001,7 +1002,7 @@ static VOID
 KspProcessPin(IKsPinImpl *This)
 {
     KsPinAcquireProcessingMutex(&This->Pin);
-    if (!This->Closing &&
+    if (!This->Closing && !This->DeviceRemoved &&
         (!(This->Pin.Descriptor->Flags & KSPIN_FLAG_PROCESS_IN_RUN_STATE_ONLY) ||
          This->Pin.DeviceState == KSSTATE_RUN))
     {
@@ -1018,7 +1019,7 @@ KsPinAttemptProcessing(
 {
     IKsPinImpl *This = CONTAINING_RECORD(Pin, IKsPinImpl, Pin);
 
-    if (!This->PinWorker || This->Closing)
+    if (!This->PinWorker || This->Closing || This->DeviceRemoved)
         return;
     if (Asynchronous || KeGetCurrentIrql() != PASSIVE_LEVEL)
         KsIncrementCountedWorker(This->PinWorker);
@@ -1495,6 +1496,69 @@ KspFinishStreamPointer(PKSISTREAM_POINTER Frame, NTSTATUS Status)
     CompleteRequest(Irp, IO_NO_INCREMENT);
 }
 
+/* Complete everything the client has queued to a pin. The driver does not get
+ * these buffers any more. */
+static VOID
+KspFailStreamIrps(IKsPinImpl *This, NTSTATUS Status)
+{
+    PIRP Irp;
+
+    KsPinAcquireProcessingMutex(&This->Pin);
+    if (This->LeadingEdgeStreamPointer.Irp)
+        KspFinishStreamPointer(&This->LeadingEdgeStreamPointer, Status);
+
+    while ((Irp = KsRemoveIrpFromCancelableQueue(&This->IrpList, &This->IrpListLock,
+                                                 KsListEntryHead, KsAcquireAndRemove)) != NULL)
+    {
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
+        CompleteRequest(Irp, IO_NO_INCREMENT);
+    }
+    KsPinReleaseProcessingMutex(&This->Pin);
+}
+
+/* The hardware of a device is gone, but its pins stay until their handles are
+ * closed: fail the requests that wait on them, and those still to come. */
+VOID
+KspRemoveDevicePins(PKSIDEVICE_HEADER DeviceHeader)
+{
+    PLIST_ENTRY Entry;
+    IKsPinImpl *This;
+
+    KeWaitForSingleObject(&DeviceHeader->PinListMutex, Executive, KernelMode, FALSE, NULL);
+    DeviceHeader->Removed = TRUE;
+    for (Entry = DeviceHeader->PinList.Flink; Entry != &DeviceHeader->PinList; Entry = Entry->Flink)
+    {
+        This = CONTAINING_RECORD(Entry, IKsPinImpl, Entry);
+
+        /* IKsPin_DispatchKsStream reads this after it has queued its request */
+        InterlockedExchange(&This->DeviceRemoved, TRUE);
+        KspFailStreamIrps(This, STATUS_DEVICE_REMOVED);
+    }
+    KeReleaseMutex(&DeviceHeader->PinListMutex, FALSE);
+}
+
+static VOID
+KspAddDevicePin(IKsPinImpl *This)
+{
+    PKSIDEVICE_HEADER DeviceHeader = CONTAINING_RECORD(This->BasicHeader.KsDevice, KSIDEVICE_HEADER, KsDevice);
+
+    KeWaitForSingleObject(&DeviceHeader->PinListMutex, Executive, KernelMode, FALSE, NULL);
+    This->DeviceRemoved = DeviceHeader->Removed;
+    InsertTailList(&DeviceHeader->PinList, &This->Entry);
+    KeReleaseMutex(&DeviceHeader->PinListMutex, FALSE);
+}
+
+static VOID
+KspRemoveDevicePin(IKsPinImpl *This)
+{
+    PKSIDEVICE_HEADER DeviceHeader = CONTAINING_RECORD(This->BasicHeader.KsDevice, KSIDEVICE_HEADER, KsDevice);
+
+    KeWaitForSingleObject(&DeviceHeader->PinListMutex, Executive, KernelMode, FALSE, NULL);
+    RemoveEntryList(&This->Entry);
+    KeReleaseMutex(&DeviceHeader->PinListMutex, FALSE);
+}
+
 KSDDKAPI
 VOID
 NTAPI
@@ -1968,7 +2032,10 @@ IKsPin_DispatchKsStream(
         ASSERT(!(This->Pin.Descriptor->Flags & KSPIN_FLAG_DISPATCH_LEVEL_PROCESSING));
         ASSERT(This->PinWorker);
 
-        KsPinAttemptProcessing(&This->Pin, TRUE);
+        if (This->DeviceRemoved)
+            KspFailStreamIrps(This, STATUS_DEVICE_REMOVED);
+        else
+            KsPinAttemptProcessing(&This->Pin, TRUE);
         Status = STATUS_PENDING;
     }
     else
@@ -1998,6 +2065,12 @@ IKsPin_DispatchKsStream(
 
         /* add irp to cancelable queue */
         KsAddIrpToCancelableQueue(&This->IrpList, &This->IrpListLock, Irp, KsListEntryTail, NULL /* FIXME */);
+
+        if (This->DeviceRemoved)
+        {
+            KspFailStreamIrps(This, STATUS_DEVICE_REMOVED);
+            return STATUS_PENDING;
+        }
 
         Status = Filter->Descriptor->Dispatch->Process(Filter, ProcessPinIndex);
 
@@ -2175,6 +2248,9 @@ IKsPin_Close(
             return Status;
         }
     }
+
+    /* a surprise removal does not look at this pin any more */
+    KspRemoveDevicePin(This);
 
     if (Status != STATUS_PENDING && This->PinWorker)
     {
@@ -2684,6 +2760,8 @@ KspCreatePin(
         /* return failure code */
         return Status;
     }
+
+    KspAddDevicePin(This);
 
     return Status;
 }

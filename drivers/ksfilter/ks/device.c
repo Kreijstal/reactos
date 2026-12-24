@@ -503,6 +503,9 @@ IKsDevice_Pnp(
                     Dispatch->Stop(&DeviceHeader->KsDevice, Irp);
                 }
             }
+            /* The driver has stopped using the buffers of its clients */
+            if (IoStack->MinorFunction == IRP_MN_SURPRISE_REMOVAL)
+                KspRemoveDevicePins(DeviceHeader);
             DeviceHeader->KsDevice.Started = FALSE;
             Irp->IoStatus.Status = STATUS_SUCCESS;
             IoSkipCurrentIrpStackLocation(Irp);

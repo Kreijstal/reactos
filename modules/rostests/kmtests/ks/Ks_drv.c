@@ -18,6 +18,8 @@ typedef struct _LOCK_CONTEXT
 
 static KMT_MESSAGE_HANDLER TestDeviceHeader;
 static KMT_MESSAGE_HANDLER TestCancelableQueue;
+KMT_MESSAGE_HANDLER TestPinClose;
+KMT_MESSAGE_HANDLER TestPinRemoval;
 
 static
 VOID
@@ -167,6 +169,9 @@ TestEntry(
 
     KmtRegisterMessageHandler(IOCTL_TEST_DEVICE_HEADER, NULL, TestDeviceHeader);
     KmtRegisterMessageHandler(IOCTL_TEST_CANCELABLE_QUEUE, NULL, TestCancelableQueue);
+    KmtRegisterMessageHandler(IOCTL_TEST_PIN_CLOSE, NULL, TestPinClose);
+    KmtRegisterMessageHandler(IOCTL_TEST_PIN_NO_DISPATCH, NULL, TestPinClose);
+    KmtRegisterMessageHandler(IOCTL_TEST_PIN_REMOVAL, NULL, TestPinRemoval);
 
     return STATUS_SUCCESS;
 }

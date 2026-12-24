@@ -103,6 +103,10 @@ typedef struct
     KMUTEX DeviceMutex;
     KMUTEX BagMutex;
 
+    KMUTEX PinListMutex;            /* PinList and Removed */
+    LIST_ENTRY PinList;
+    BOOLEAN Removed;
+
     LIST_ENTRY PowerDispatchList;
     LIST_ENTRY ObjectBags;
 

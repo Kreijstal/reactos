@@ -549,6 +549,8 @@ KsAllocateDeviceHeader(
     }
     KeInitializeMutex(&Header->DeviceMutex, 0);
     KeInitializeMutex(&Header->BagMutex, 0);
+    KeInitializeMutex(&Header->PinListMutex, 0);
+    InitializeListHead(&Header->PinList);
 
     /* initialize target device list */
     InitializeListHead(&Header->TargetDeviceList);
