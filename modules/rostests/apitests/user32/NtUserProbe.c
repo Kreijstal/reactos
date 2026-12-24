@@ -283,6 +283,12 @@ static void Test_SetWinEventHook_Thread(void)
         ok_int(NtUserUnhookWinEvent(hhk), TRUE);
 }
 
+static void Test_RedrawTitle(void)
+{
+    ok_int((int)NtUserCallTwoParam(0, DC_TEXT, TWOPARAM_ROUTINE_REDRAWTITLE), 0);
+    ok_int((int)NtUserCallTwoParam(0x12345678, DC_TEXT, TWOPARAM_ROUTINE_REDRAWTITLE), 0);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -301,6 +307,7 @@ START_TEST(NtUserProbe)
         Test_GetRawInputData,
         Test_SetWinEventHook_Range,
         Test_SetWinEventHook_Thread,
+        Test_RedrawTitle,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;

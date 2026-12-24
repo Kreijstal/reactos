@@ -488,7 +488,7 @@ NtUserCallTwoParam(
         case TWOPARAM_ROUTINE_REDRAWTITLE:
         {
             Window = UserGetWindowObject((HWND)Param1);
-            Ret = (DWORD_PTR)UserPaintCaption(Window, (INT)Param2);
+            Ret = Window ? (DWORD_PTR)UserPaintCaption(Window, (INT)Param2) : 0;
             break;
         }
 
