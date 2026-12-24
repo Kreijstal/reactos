@@ -137,6 +137,38 @@ static void Test_SetClipboardData_Private(void)
     CloseClipboard();
 }
 
+static void Test_ClipboardOwner(void)
+{
+    HWINSTA hwinsta = GetProcessWindowStation(), hwinsta2;
+    HWND hwnd = CreateTestWindow(WS_POPUP);
+
+    ok_int(OpenClipboard(hwnd), TRUE);
+    ok_int(EmptyClipboard(), TRUE);
+    CloseClipboard();
+    ok(GetClipboardOwner() == hwnd, "Wrong owner\n");
+
+    /* The window belongs to its own window station, not to the current one of the process */
+    hwinsta2 = CreateWindowStationW(NULL, 0, WINSTA_ALL_ACCESS, NULL);
+    ok(hwinsta2 != NULL, "error %lu\n", GetLastError());
+    ok_int(SetProcessWindowStation(hwinsta2), TRUE);
+    DestroyWindow(hwnd);
+    ok_int(SetProcessWindowStation(hwinsta), TRUE);
+    ok(GetClipboardOwner() == NULL, "The window is still the owner\n");
+
+    /* And the other way round */
+    hwnd = CreateTestWindow(WS_POPUP);
+    ok_int(SetProcessWindowStation(hwinsta2), TRUE);
+    if (OpenClipboard(hwnd))
+    {
+        EmptyClipboard();
+        CloseClipboard();
+    }
+    DestroyWindow(hwnd);
+    ok(GetClipboardOwner() == NULL, "The window is still the owner\n");
+    ok_int(SetProcessWindowStation(hwinsta), TRUE);
+    CloseWindowStation(hwinsta2);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -149,6 +181,7 @@ START_TEST(NtUserProbe)
         Test_ConvertMemHandle, /* 6 */
         Test_SetClipboardData_Text,
         Test_SetClipboardData_Private,
+        Test_ClipboardOwner,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;

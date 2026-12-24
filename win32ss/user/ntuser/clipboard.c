@@ -490,6 +490,27 @@ UserEmptyClipboardData(PWINSTATION_OBJECT pWinSta)
     pWinSta->cNumClipFormats = 0;
 }
 
+/* The window station that a window belongs to. It can differ from the current one of the process. */
+static PWINSTATION_OBJECT FASTCALL
+IntGetWinStaOfWindow(PWND pWindow)
+{
+    return pWindow->head.rpdesk ? pWindow->head.rpdesk->rpwinstaParent : NULL;
+}
+
+/* Get a window that is stored in the window station, until UserClipboardFreeWindow is called for it */
+static PWND FASTCALL
+IntGetClipboardWindow(PWINSTATION_OBJECT pWinStaObj, HWND hWnd)
+{
+    PWND pWindow = UserGetWindowObject(hWnd);
+
+    if (pWindow && IntGetWinStaOfWindow(pWindow) != pWinStaObj)
+    {
+        EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return NULL;
+    }
+    return pWindow;
+}
+
 /* UserClipboardRelease is called from IntSendDestroyMsg in window.c */
 VOID FASTCALL
 UserClipboardRelease(PWND pWindow)
@@ -499,9 +520,11 @@ UserClipboardRelease(PWND pWindow)
     if (!pWindow)
         return;
 
-    pWinStaObj = IntGetWinStaForCbAccess();
-    if (!pWinStaObj)
+    pWinStaObj = IntGetWinStaOfWindow(pWindow);
+    if (!pWinStaObj || pWindow != pWinStaObj->spwndClipOwner)
         return;
+
+    ObReferenceObject(pWinStaObj);
 
     co_IntSendMessage(UserHMGetHandle(pWinStaObj->spwndClipOwner), WM_RENDERALLFORMATS, 0, 0);
 
@@ -531,7 +554,7 @@ UserClipboardFreeWindow(PWND pWindow)
 {
     PWINSTATION_OBJECT pWinStaObj;
 
-    pWinStaObj = IntGetWinStaForCbAccess();
+    pWinStaObj = IntGetWinStaOfWindow(pWindow);
     if (!pWinStaObj)
         return;
 
@@ -554,8 +577,6 @@ UserClipboardFreeWindow(PWND pWindow)
 
     if (pWindow == pWinStaObj->spwndClipboardListener)
         pWinStaObj->spwndClipboardListener = NULL;
-
-    ObDereferenceObject(pWinStaObj);
 }
 
 UINT APIENTRY
@@ -610,16 +631,16 @@ UserOpenClipboard(HWND hWnd)
     BOOL bRet = FALSE;
     PWINSTATION_OBJECT pWinStaObj = NULL;
 
-    if (hWnd)
-    {
-        pWindow = UserGetWindowObject(hWnd);
-        if (!pWindow)
-            goto cleanup;
-    }
-
     pWinStaObj = IntGetWinStaForCbAccess();
     if (!pWinStaObj)
         goto cleanup;
+
+    if (hWnd)
+    {
+        pWindow = IntGetClipboardWindow(pWinStaObj, hWnd);
+        if (!pWindow)
+            goto cleanup;
+    }
 
     /* Check if we already opened the clipboard */
     if ((pWindow == pWinStaObj->spwndClipOpen) && IntIsClipboardOpenByMe(pWinStaObj))
@@ -754,7 +775,7 @@ NtUserChangeClipboardChain(HWND hWndRemove, HWND hWndNewNext)
     if (pWindowRemove && pWinStaObj->spwndClipViewer)
     {
         if (pWindowRemove == pWinStaObj->spwndClipViewer)
-            pWinStaObj->spwndClipViewer = UserGetWindowObject(hWndNewNext);
+            pWinStaObj->spwndClipViewer = IntGetClipboardWindow(pWinStaObj, hWndNewNext);
 
         if (pWinStaObj->spwndClipViewer)
             bRet = (BOOL)co_IntSendMessage(UserHMGetHandle(pWinStaObj->spwndClipViewer), WM_CHANGECBCHAIN, (WPARAM)hWndRemove, (LPARAM)hWndNewNext);
@@ -995,7 +1016,7 @@ NtUserAddClipboardFormatListener(HWND hWnd)
     if (!pWinStaObj)
         goto cleanup;
 
-    pWindow = UserGetWindowObject(hWnd);
+    pWindow = IntGetClipboardWindow(pWinStaObj, hWnd);
     if (!pWindow)
     {
         EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
@@ -1410,7 +1431,7 @@ NtUserSetClipboardViewer(HWND hWndNewViewer)
     if (!pWinStaObj)
         goto cleanup;
 
-    pWindow = UserGetWindowObject(hWndNewViewer);
+    pWindow = IntGetClipboardWindow(pWinStaObj, hWndNewViewer);
     if (!pWindow)
     {
         EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
