@@ -170,7 +170,8 @@ static VOID TestUM(IPAddr * Source, IPAddr * Gateway)
             continue;
 
         Status = RtlIpv4StringToAddressA(CurrentA->GatewayList.IpAddress.String, TRUE, &Terminator, (struct in_addr *)&IpAddr);
-        if (NT_SUCCESS(Status))
+        /* Without a gateway the string is 0.0.0.0 */
+        if (NT_SUCCESS(Status) && IpAddr != 0)
         {
             trace("Gateway found: %lu.%lu.%lu.%lu\n", IpAddr & 0xFF, (IpAddr >> 8) & 0xFF, (IpAddr >> 16) & 0xFF, (IpAddr >> 24) & 0xFF);
             Tested = TRUE;

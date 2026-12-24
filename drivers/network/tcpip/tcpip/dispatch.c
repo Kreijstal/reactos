@@ -1929,7 +1929,7 @@ WaitForHwAddress ( PDEVICE_OBJECT DeviceObject, PVOID Context) {
         PVOID OutputBuffer;
 
         if (NCE->LinkAddressLength > WorkItem->IrpSp->Parameters.DeviceIoControl.OutputBufferLength) {
-            Status = STATUS_INSUFFICIENT_RESOURCES;
+            Status = STATUS_UNSUCCESSFUL;
         } else {
             OutputBuffer = Irp->AssociatedIrp.SystemBuffer;
             RtlCopyMemory(OutputBuffer, NCE->LinkAddress, NCE->LinkAddressLength);
@@ -2031,7 +2031,7 @@ NTSTATUS DispTdiQueryIpHwAddress( PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STA
         if (NCE->LinkAddressLength > IrpSp->Parameters.DeviceIoControl.OutputBufferLength) {
             IoFreeWorkItem(WorkItem->WorkItem);
             ExFreePoolWithTag(WorkItem, QUERY_CONTEXT_TAG);
-            Status = STATUS_INVALID_BUFFER_SIZE;
+            Status = STATUS_UNSUCCESSFUL;
             goto Exit;
         }
 
