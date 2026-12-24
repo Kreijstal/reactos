@@ -148,7 +148,7 @@ KspPropertyHandler(
     PIO_STACK_LOCATION IoStack;
     NTSTATUS Status;
     PFNKSHANDLER PropertyHandler = NULL;
-    ULONG Index, InputBufferLength, OutputBufferLength, TotalSize;
+    ULONG Index, InputBufferLength, OutputBufferLength, OutputLength, TotalSize;
     LPGUID Guid;
     //UNICODE_STRING GuidBuffer;
 
@@ -156,7 +156,8 @@ KspPropertyHandler(
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
     /* get parameters */
-    OutputBufferLength = (IoStack->Parameters.DeviceIoControl.OutputBufferLength + 7) & ~7;
+    OutputLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+    OutputBufferLength = (OutputLength + 7) & ~7;
     InputBufferLength = IoStack->Parameters.DeviceIoControl.InputBufferLength;
 
     /* check for invalid buffer length size */
@@ -335,18 +336,33 @@ KspPropertyHandler(
         if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(GUID) * PropertySetsCount)
         {
             // buffer too small
-            return STATUS_MORE_ENTRIES;
+            Status = STATUS_MORE_ENTRIES;
         }
+        else
+        {
+            // get output buffer
+            Guid = (LPGUID)Irp->AssociatedIrp.SystemBuffer;
 
-        // get output buffer
-        Guid = (LPGUID)Irp->AssociatedIrp.SystemBuffer;
+            // copy property guids from property sets
+            for(Index = 0; Index < PropertySetsCount; Index++)
+            {
+                RtlMoveMemory(&Guid[Index], PropertySet[Index].Set, sizeof(GUID));
+            }
+            Status = STATUS_SUCCESS;
+        }
+    }
 
-       // copy property guids from property sets
-       for(Index = 0; Index < PropertySetsCount; Index++)
-       {
-           RtlMoveMemory(&Guid[Index], PropertySet[Index].Set, sizeof(GUID));
-       }
-       Status = STATUS_SUCCESS;
+    /*
+     * The I/O manager copies as many bytes to the caller as we report, unless
+     * the request fails. Only a query without a buffer is told the size.
+     */
+    if (Status != STATUS_PENDING && !NT_ERROR(Status) && OutputLength != 0 &&
+        Irp->IoStatus.Information > OutputLength)
+    {
+        if (Status == STATUS_SUCCESS)
+            Irp->IoStatus.Information = OutputLength;
+        else
+            Status = STATUS_BUFFER_TOO_SMALL;
     }
 
     /* done */

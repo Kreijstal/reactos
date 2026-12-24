@@ -42,6 +42,9 @@ typedef struct
     IKsFilter * Filter;
     KMUTEX ProcessingMutex;
     PFILE_OBJECT FileObject;
+    PFILE_OBJECT FilterFileObject;  /* referenced, the filter stays as long as the pin */
+    PKSOBJECT_CREATE_ITEM CreateItems;
+    PKSPIN_DESCRIPTOR_EX Descriptor;    /* ours, the driver can put another into the pin */
 
     PKSGATE AttachedGate;
     BOOL OrGate;
@@ -2204,6 +2207,31 @@ IKsPin_DispatchDeviceIoControl(
     return Status;
 }
 
+/* Frees a pin that has an object header, and is in no list any more */
+static
+VOID
+KspFreePin(
+    IN IKsPinImpl *This)
+{
+    PKSOBJECT_CREATE_ITEM CreateItems = This->CreateItems;
+
+    if (This->PinWorker)
+        KsUnregisterWorker(This->PinWorker);
+
+    /* An open clock keeps it */
+    if (This->DefaultClock)
+        KsFreeDefaultClock(This->DefaultClock);
+
+    KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
+    FreeItem(This->Descriptor);
+
+    /* This releases the reference of the header, the last one, and with it
+     * the pin */
+    KsFreeObjectHeader(This->ObjectHeader);
+
+    FreeItem(CreateItems);
+}
+
 NTSTATUS
 NTAPI
 IKsPin_Close(
@@ -2213,6 +2241,7 @@ IKsPin_Close(
     PIO_STACK_LOCATION IoStack;
     PKSIOBJECT_HEADER ObjectHeader;
     IKsPinImpl * This;
+    PFILE_OBJECT FilterFileObject;
     NTSTATUS Status = STATUS_SUCCESS;
 
     /* get current irp stack */
@@ -2269,6 +2298,16 @@ IKsPin_Close(
 
     if (Status != STATUS_PENDING)
     {
+        if (!This->Pin.Descriptor->Dispatch || !This->Pin.Descriptor->Dispatch->Process)
+            This->Filter->lpVtbl->RemoveProcessPin(This->Filter, &This->ProcessPin);
+
+        FilterFileObject = This->FilterFileObject;
+        KspFreePin(This);
+        IoStack->FileObject->FsContext2 = NULL;
+
+        /* This closes the filter if the program has done so already */
+        ObDereferenceObject(FilterFileObject);
+
         Irp->IoStatus.Status = Status;
         CompleteRequest(Irp, IO_NO_INCREMENT);
     }
@@ -2398,26 +2437,6 @@ static KSDISPATCH_TABLE PinDispatchTable =
     KsDispatchFastReadFailure,
     KsDispatchFastReadFailure
 };
-
-/* Frees a pin that has an object header already, but no file object yet */
-static
-VOID
-KspFreeRefusedPin(
-    IN IKsPinImpl *This,
-    IN PKSOBJECT_CREATE_ITEM CreateItem)
-{
-    if (This->PinWorker)
-        KsUnregisterWorker(This->PinWorker);
-
-    KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
-    FreeItem((PVOID)This->Pin.Descriptor);
-
-    /* This releases the reference of the header, the last one, and with it
-     * the pin */
-    KsFreeObjectHeader(This->ObjectHeader);
-
-    FreeItem(CreateItem);
-}
 
 NTSTATUS
 KspCreatePin(
@@ -2567,6 +2586,7 @@ KspCreatePin(
     This->lpVtblReferenceClock = &vt_ReferenceClock;
     This->ref = 1;
     This->FileObject = IoStack->FileObject;
+    This->CreateItems = CreateItem;
     This->Filter = Filter;
     KeInitializeMutex(&This->ProcessingMutex, 0);
     InitializeListHead(&This->IrpList);
@@ -2587,6 +2607,7 @@ KspCreatePin(
 
     /* allocate pin descriptor */
     This->Pin.Descriptor = AllocateItem(NonPagedPool, sizeof(KSPIN_DESCRIPTOR_EX));
+    This->Descriptor = (PKSPIN_DESCRIPTOR_EX)This->Pin.Descriptor;
     if (!This->Pin.Descriptor)
     {
         /* not enough memory */
@@ -2613,6 +2634,7 @@ KspCreatePin(
     {
         /* not enough memory */
         KsFreeObjectBag(This->Pin.Bag);
+        FreeItem(This->Descriptor);
         FreeItem(This);
         FreeItem(CreateItem);
         return Status;
@@ -2636,6 +2658,7 @@ KspCreatePin(
     {
         /* failed to allocate format */
         KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
+        FreeItem(This->Descriptor);
         FreeItem(This);
         FreeItem(CreateItem);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -2676,6 +2699,7 @@ KspCreatePin(
         /* failed to create object header */
         DPRINT("KspCreatePin KsAllocateObjectHeader failed %lx\n", Status);
         KsFreeObjectBag((KSOBJECT_BAG)This->Pin.Bag);
+        FreeItem(This->Descriptor);
         FreeItem(This);
         FreeItem(CreateItem);
 
@@ -2710,7 +2734,7 @@ KspCreatePin(
         if (!NT_SUCCESS(Status))
         {
             /* failed to add process pin */
-            KspFreeRefusedPin(This, CreateItem);
+            KspFreePin(This);
             return Status;
         }
     }
@@ -2727,7 +2751,7 @@ KspCreatePin(
         if (!NT_SUCCESS(Status))
         {
             DPRINT("Failed to register Worker %lx\n", Status);
-            KspFreeRefusedPin(This, CreateItem);
+            KspFreePin(This);
             return Status;
         }
 
@@ -2768,13 +2792,17 @@ KspCreatePin(
         IKsFilter_RemovePin(Filter->lpVtbl->GetStruct(Filter), &This->Pin);
         if (!This->PinWorker)
             Filter->lpVtbl->RemoveProcessPin(Filter, &This->ProcessPin);
-        KspFreeRefusedPin(This, CreateItem);
+        KspFreePin(This);
 
         /* return failure code */
         return Status;
     }
 
     KspAddDevicePin(This);
+
+    /* The program can close its handle of the filter before the one of the pin */
+    This->FilterFileObject = IoStack->FileObject->RelatedFileObject;
+    ObReferenceObject(This->FilterFileObject);
 
     return Status;
 }

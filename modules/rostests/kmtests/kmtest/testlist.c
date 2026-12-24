@@ -32,7 +32,9 @@ KMT_TESTFUNC Test_KsDeviceHeader;
 KMT_TESTFUNC Test_KsPinClose;
 KMT_TESTFUNC Test_KsPinCreate;
 KMT_TESTFUNC Test_KsPinNoDispatch;
+KMT_TESTFUNC Test_KsPinObjects;
 KMT_TESTFUNC Test_KsPinRemoval;
+KMT_TESTFUNC Test_KsPropertySize;
 KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoDeviceFailedAdd;
 KMT_TESTFUNC Test_IoDeviceObject;
@@ -132,7 +134,9 @@ const KMT_TEST TestList[] =
     { "KsPinClose",                   Test_KsPinClose },
     { "KsPinCreate",                  Test_KsPinCreate },
     { "KsPinNoDispatch",              Test_KsPinNoDispatch },
+    { "KsPinObjects",                 Test_KsPinObjects },
     { "KsPinRemoval",                 Test_KsPinRemoval },
+    { "KsPropertySize",               Test_KsPropertySize },
     { "IoCreateFile",                 Test_IoCreateFile },
     { "IoDeviceFailedAdd",            Test_IoDeviceFailedAdd },
     { "IoDeviceObject",               Test_IoDeviceObject },

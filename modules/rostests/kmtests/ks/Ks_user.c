@@ -52,7 +52,17 @@ START_TEST(KsPinNoDispatch)
     RunKsTest(IOCTL_TEST_PIN_NO_DISPATCH);
 }
 
+START_TEST(KsPinObjects)
+{
+    RunKsTest(IOCTL_TEST_PIN_OBJECTS);
+}
+
 START_TEST(KsPinRemoval)
 {
     RunKsTest(IOCTL_TEST_PIN_REMOVAL);
+}
+
+START_TEST(KsPropertySize)
+{
+    RunKsTest(IOCTL_TEST_PROPERTY_SIZE);
 }
