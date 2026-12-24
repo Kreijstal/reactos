@@ -228,6 +228,7 @@ SendClientShutdown(LPVOID Parameter)
 {
     PMESSAGE_CONTEXT Context = (PMESSAGE_CONTEXT)Parameter;
     DWORD_PTR Result;
+    DWORD Error;
 
     /* If the shutdown is aborted, just notify the process, there is no need to wait */
     if ((Context->wParam & (MCS_QUERYENDSESSION | MCS_ENDSESSION)) == 0)
@@ -270,10 +271,11 @@ SendClientShutdown(LPVOID Parameter)
         return Ret;
     }
 
-    DPRINT1("SendClientShutdown -- Error == %s\n",
-              GetLastError() == 0 ? "Timeout" : "error");
+    Error = GetLastError();
+    DPRINT1("SendClientShutdown -- %s (error %lu)\n",
+            Error == ERROR_TIMEOUT ? "Timeout" : "Error", Error);
 
-    return (GetLastError() == 0 ? QUERY_RESULT_TIMEOUT : QUERY_RESULT_ERROR);
+    return (Error == ERROR_TIMEOUT ? QUERY_RESULT_TIMEOUT : QUERY_RESULT_ERROR);
 }
 
 static BOOL
