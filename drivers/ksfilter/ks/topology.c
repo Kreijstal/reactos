@@ -26,6 +26,10 @@ KspCreateObjectType(
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING Name;
 
+    /* the parameters are part of a name */
+    if (CreateParametersSize > UNICODE_STRING_MAX_BYTES - (wcslen(ObjectType) + 2) * sizeof(WCHAR))
+        return STATUS_INVALID_PARAMETER;
+
     /* calculate request length */
     Name.Length = 0;
     Name.MaximumLength = (USHORT)(wcslen(ObjectType) * sizeof(WCHAR) + CreateParametersSize +  1 * sizeof(WCHAR));
@@ -213,8 +217,8 @@ KsTopologyPropertyHandler(
             /* check for buffer overflow */
             if (KeyInfo->DataLength + sizeof(WCHAR) > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
             {
-                /* buffer too small */
-                Status = STATUS_BUFFER_OVERFLOW;
+                /* buffer too small, or no buffer when the caller wants to know the size */
+                Status = IoStack->Parameters.DeviceIoControl.OutputBufferLength ? STATUS_BUFFER_TOO_SMALL : STATUS_BUFFER_OVERFLOW;
                 FreeItem(KeyInfo);
                 break;
             }

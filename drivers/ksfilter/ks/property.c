@@ -54,7 +54,7 @@ FindPropertyHandler(
                         if (sizeof(ULONG) > OutputBufferLength)
                         {
                             /* too small buffer */
-                            return STATUS_INVALID_PARAMETER;
+                            return STATUS_BUFFER_TOO_SMALL;
                         }
 
                         /* get output buffer */
@@ -99,15 +99,13 @@ FindPropertyHandler(
                     if (PropertySet[Index].PropertyItem[ItemIndex].MinProperty > InputBufferLength)
                     {
                         /* too small input buffer */
-                        IoStatus->Information = PropertySet[Index].PropertyItem[ItemIndex].MinProperty;
-                        return STATUS_INVALID_PARAMETER;
+                        return STATUS_BUFFER_TOO_SMALL;
                     }
 
                     if (PropertySet[Index].PropertyItem[ItemIndex].MinData > OutputBufferLength)
                     {
                         /* too small output buffer */
-                        IoStatus->Information = PropertySet[Index].PropertyItem[ItemIndex].MinData;
-                        return STATUS_MORE_ENTRIES;
+                        return STATUS_BUFFER_TOO_SMALL;
                     }
 
 
@@ -135,6 +133,38 @@ FindPropertyHandler(
 
 
 NTSTATUS
+KspCaptureProperty(
+    IN PIRP Irp,
+    IN PFNKSALLOCATOR Allocator OPTIONAL,
+    OUT PKSPROPERTY *Property)
+{
+    KSPROPERTY Identifier;
+    BOOLEAN Get, Set;
+    NTSTATUS Status;
+
+    /* check if inputbuffer at least holds KSPROPERTY item */
+    if (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength < sizeof(KSPROPERTY))
+        return STATUS_INVALID_BUFFER_SIZE;
+
+    /* have the parameters been checked yet */
+    if (!Irp->AssociatedIrp.SystemBuffer)
+    {
+        Status = KspCaptureIdentifier(Irp, &Identifier);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Get = (Identifier.Flags & KSPROPERTY_TYPE_GET) != 0;
+        Set = (Identifier.Flags & KSPROPERTY_TYPE_SET) != 0;
+        Status = KspCaptureRequest(Irp, &Identifier, Set, Get || !Set, Get || Set ? Allocator : NULL, Get);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    *Property = KspGetCapturedRequest(Irp);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
 KspPropertyHandler(
     IN PIRP Irp,
     IN  ULONG PropertySetsCount,
@@ -148,123 +178,24 @@ KspPropertyHandler(
     PIO_STACK_LOCATION IoStack;
     NTSTATUS Status;
     PFNKSHANDLER PropertyHandler = NULL;
-    ULONG Index, InputBufferLength, OutputBufferLength, OutputLength, TotalSize;
-    LPGUID Guid;
+    ULONG InputBufferLength, OutputBufferLength;
     //UNICODE_STRING GuidBuffer;
 
     /* get current irp stack */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
+    Status = KspCaptureProperty(Irp, Allocator, &Property);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     /* get parameters */
-    OutputLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
-    OutputBufferLength = (OutputLength + 7) & ~7;
     InputBufferLength = IoStack->Parameters.DeviceIoControl.InputBufferLength;
-
-    /* check for invalid buffer length size */
-    if (OutputBufferLength < IoStack->Parameters.DeviceIoControl.OutputBufferLength)
-    {
-        /* unsigned overflow */
-        return STATUS_INVALID_BUFFER_SIZE;
-    }
-
-    /* check for integer overflow */
-    if (InputBufferLength + OutputBufferLength < IoStack->Parameters.DeviceIoControl.OutputBufferLength)
-    {
-        /* overflow */
-        return STATUS_INVALID_BUFFER_SIZE;
-    }
-
-    /* check if inputbuffer at least holds KSPROPERTY item */
-    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(KSPROPERTY))
-    {
-        /* invalid parameter */
-        return STATUS_INVALID_BUFFER_SIZE;
-    }
-
-    /* get total size */
-    TotalSize = InputBufferLength + OutputBufferLength;
-
-    /* get input property request */
-    Property = (PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
-
-    /* have the parameters been checked yet */
-    if (!Irp->AssociatedIrp.SystemBuffer)
-    {
-        /* is it from user mode */
-        if (Irp->RequestorMode == UserMode)
-        {
-            /* probe user buffer */
-            ProbeForRead(IoStack->Parameters.DeviceIoControl.Type3InputBuffer, InputBufferLength, 1);
-        }
-
-        /* do we have an allocator */
-        if ((Allocator) && (Property->Flags & (KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET)))
-        {
-            /* call allocator */
-            Status = Allocator(Irp, TotalSize, (Property->Flags & KSPROPERTY_TYPE_GET));
-
-            /* check for success */
-            if (!NT_SUCCESS(Status))
-                return Status;
-        }
-        else
-        {
-            /* allocate buffer */
-            Irp->AssociatedIrp.SystemBuffer = AllocateItem(NonPagedPool, TotalSize);
-
-            /* sanity check */
-            ASSERT(Irp->AssociatedIrp.SystemBuffer != NULL);
-
-            /* mark irp as buffered so that changes the stream headers are propagated back */
-            Irp->Flags |= IRP_DEALLOCATE_BUFFER | IRP_BUFFERED_IO;
-        }
-
-        /* now copy the buffer */
-        RtlCopyMemory((PVOID)((ULONG_PTR)Irp->AssociatedIrp.SystemBuffer + OutputBufferLength), IoStack->Parameters.DeviceIoControl.Type3InputBuffer, InputBufferLength);
-
-        /* use new property buffer */
-        Property = (PKSPROPERTY)((ULONG_PTR)Irp->AssociatedIrp.SystemBuffer + OutputBufferLength);
-
-        /* is it a set operation */
-        if (Property->Flags & KSPROPERTY_TYPE_SET)
-        {
-            /* for set operations, the output parameters need to be copied */
-            if (Irp->RequestorMode == UserMode)
-            {
-                /* probe user parameter */
-                ProbeForRead(Irp->UserBuffer, IoStack->Parameters.DeviceIoControl.OutputBufferLength, 1);
-            }
-
-            /* copy parameters, needs un-aligned parameter length */
-            RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, Irp->UserBuffer, IoStack->Parameters.DeviceIoControl.OutputBufferLength);
-
-            /* a handler can read the whole aligned value: a handle of a 32-bit program is half of ours */
-            RtlZeroMemory((PUCHAR)Irp->AssociatedIrp.SystemBuffer + IoStack->Parameters.DeviceIoControl.OutputBufferLength,
-                          OutputBufferLength - IoStack->Parameters.DeviceIoControl.OutputBufferLength);
-        }
-
-        /* is there an output buffer */
-        if (IoStack->Parameters.DeviceIoControl.OutputBufferLength)
-        {
-            /* is it from user mode */
-            if (Irp->RequestorMode == UserMode)
-            {
-                /* probe buffer for writing */
-                ProbeForWrite(Irp->UserBuffer, IoStack->Parameters.DeviceIoControl.OutputBufferLength, 1);
-            }
-
-            if (!Allocator || !(Property->Flags & KSPROPERTY_TYPE_GET))
-            {
-                /* it is an input operation */
-                Irp->Flags |= IRP_INPUT_OPERATION;
-            }
-        }
-    }
-    else
-    {
-        /* use new property buffer */
-        Property = (PKSPROPERTY)((ULONG_PTR)Irp->AssociatedIrp.SystemBuffer + OutputBufferLength);
-    }
+    OutputBufferLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+#ifdef _WIN64
+    /* the handles of a 32-bit program are half of what the handlers ask for */
+    if (IoIs32bitProcess(Irp))
+        OutputBufferLength = ALIGN_UP_BY(OutputBufferLength, sizeof(HANDLE));
+#endif
 
     //RtlStringFromGUID(&Property->Set, &GuidBuffer);
 
@@ -331,42 +262,11 @@ KspPropertyHandler(
     }
     else if (IsEqualGUIDAligned(&Property->Set, &GUID_NULL) && Property->Id == 0 && (Property->Flags & KSPROPERTY_TYPE_SETSUPPORT) == KSPROPERTY_TYPE_SETSUPPORT)
     {
-        // store output size
-        Irp->IoStatus.Information = sizeof(GUID) * PropertySetsCount;
-        if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(GUID) * PropertySetsCount)
-        {
-            // buffer too small
-            Status = STATUS_MORE_ENTRIES;
-        }
-        else
-        {
-            // get output buffer
-            Guid = (LPGUID)Irp->AssociatedIrp.SystemBuffer;
-
-            // copy property guids from property sets
-            for(Index = 0; Index < PropertySetsCount; Index++)
-            {
-                RtlMoveMemory(&Guid[Index], PropertySet[Index].Set, sizeof(GUID));
-            }
-            Status = STATUS_SUCCESS;
-        }
-    }
-
-    /*
-     * The I/O manager copies as many bytes to the caller as we report, unless
-     * the request fails. Only a query without a buffer is told the size.
-     */
-    if (Status != STATUS_PENDING && !NT_ERROR(Status) && OutputLength != 0 &&
-        Irp->IoStatus.Information > OutputLength)
-    {
-        if (Status == STATUS_SUCCESS)
-            Irp->IoStatus.Information = OutputLength;
-        else
-            Status = STATUS_BUFFER_TOO_SMALL;
+        Status = KspReturnSetList(Irp, Irp->AssociatedIrp.SystemBuffer, PropertySet, PropertySetsCount, sizeof(KSPROPERTY_SET));
     }
 
     /* done */
-    return Status;
+    return KspLimitInformation(Irp, Status);
 }
 
 /*
@@ -457,8 +357,6 @@ KsFastPropertyHandler(
     IN  const KSPROPERTY_SET* PropertySet)
 {
     KSPROPERTY PropRequest;
-    KPROCESSOR_MODE Mode;
-    NTSTATUS Status = STATUS_SUCCESS;
     ULONG Index;
     PFNKSFASTHANDLER FastPropertyHandler;
 
@@ -468,56 +366,22 @@ KsFastPropertyHandler(
         return FALSE;
     }
 
-    /* get previous mode */
-    Mode = ExGetPreviousMode();
+    if (!KspCaptureFastRequest(Property, PropertyLength, &PropRequest))
+        return FALSE;
 
-    if (Mode == KernelMode)
+    /* iterate through all property sets count */
+    for (Index = 0; Index < PropertySetsCount; Index++)
     {
-        /* just copy it */
-        RtlMoveMemory(&PropRequest, Property, sizeof(KSPROPERTY));
-    }
-    else
-    {
-        /* need to probe the buffer */
-        _SEH2_TRY
+        /* does the property id match */
+        if (IsEqualGUIDAligned(PropertySet[Index].Set, &PropRequest.Set) &&
+            NT_SUCCESS(FindFastPropertyHandler(PropertySet[Index].FastIoCount, PropertySet[Index].FastIoTable, &PropRequest, &FastPropertyHandler)))
         {
-            ProbeForRead(Property, sizeof(KSPROPERTY), sizeof(UCHAR));
-            RtlMoveMemory(&PropRequest, Property, sizeof(KSPROPERTY));
+            if (!KspProbeFastValue(Data, DataLength, !(PropRequest.Flags & KSPROPERTY_TYPE_SET)))
+                return FALSE;
+
+            /* call fast property handler */
+            return FastPropertyHandler(FileObject, Property, PropertyLength, Data, DataLength, IoStatus);
         }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            /* Exception, get the error code */
-            Status = _SEH2_GetExceptionCode();
-        }_SEH2_END;
-
-        if (!NT_SUCCESS(Status))
-            return FALSE;
-    }
-
-    /* are there any property sets provided */
-    if (PropertySetsCount)
-    {
-        /* iterate through all property sets count */
-        Index = 0;
-        do
-        {
-            /* does the property id match */
-            if (IsEqualGUIDAligned(PropertySet[Index].Set, &PropRequest.Set))
-            {
-                /* try to find a fast property handler */
-                Status = FindFastPropertyHandler(PropertySet[Index].FastIoCount, PropertySet[Index].FastIoTable, &PropRequest, &FastPropertyHandler);
-
-                if (NT_SUCCESS(Status))
-                {
-                    /* call fast property handler */
-                    ASSERT(PropertyLength == sizeof(KSPROPERTY)); /* FIXME check if property length is bigger -> copy params */
-                    ASSERT(Mode == KernelMode); /* FIXME need to probe usermode output buffer */
-                    return FastPropertyHandler(FileObject, &PropRequest, sizeof(KSPROPERTY), Data, DataLength, IoStatus);
-                }
-            }
-            /* move to next item */
-            Index++;
-        }while(Index < PropertySetsCount);
     }
     return FALSE;
 }
@@ -537,6 +401,10 @@ KsDispatchSpecificProperty(
     /* get current irp stack location */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
-    return Handler(Irp, IoStack->Parameters.DeviceIoControl.Type3InputBuffer, Irp->UserBuffer);
+    /* KsPropertyHandler has captured the request before */
+    ASSERT(Irp->AssociatedIrp.SystemBuffer);
+    return Handler(Irp,
+                   KspGetCapturedRequest(Irp),
+                   IoStack->Parameters.DeviceIoControl.OutputBufferLength ? Irp->AssociatedIrp.SystemBuffer : NULL);
 }
 

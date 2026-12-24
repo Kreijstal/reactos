@@ -102,6 +102,55 @@ FindMatchingCreateItem(
     OUT PCREATE_ITEM_ENTRY *OutCreateItem);
 
 NTSTATUS
+KspCaptureIdentifier(
+    IN PIRP Irp,
+    OUT PKSIDENTIFIER Identifier);
+
+PKSIDENTIFIER
+KspGetCapturedRequest(
+    IN PIRP Irp);
+
+NTSTATUS
+KspCaptureRequest(
+    IN PIRP Irp,
+    IN const KSIDENTIFIER *Identifier,
+    IN BOOLEAN CopyIn,
+    IN BOOLEAN CopyOut,
+    IN PFNKSALLOCATOR Allocator OPTIONAL,
+    IN BOOLEAN InputOperation);
+
+NTSTATUS
+KspCaptureProperty(
+    IN PIRP Irp,
+    IN PFNKSALLOCATOR Allocator OPTIONAL,
+    OUT PKSPROPERTY *Property);
+
+BOOLEAN
+KspCaptureFastRequest(
+    IN const VOID *Request,
+    IN ULONG Length,
+    OUT PKSIDENTIFIER Identifier);
+
+BOOLEAN
+KspProbeFastValue(
+    IN PVOID Data,
+    IN ULONG Length,
+    IN BOOLEAN Write);
+
+NTSTATUS
+KspLimitInformation(
+    IN PIRP Irp,
+    IN NTSTATUS Status);
+
+NTSTATUS
+KspReturnSetList(
+    IN PIRP Irp,
+    OUT PVOID Buffer,
+    IN const VOID *Sets,
+    IN ULONG SetsCount,
+    IN ULONG SetSize);
+
+NTSTATUS
 KspCopyCreateRequest(
     IN PIRP Irp,
     IN LPWSTR ObjectClass,
