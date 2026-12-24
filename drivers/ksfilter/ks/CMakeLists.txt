@@ -26,6 +26,7 @@ list(APPEND SOURCE
     topology.c
     unknown.c
     worker.c
+    wow64.c
     kcom.c
     swenum.c
     precomp.h)

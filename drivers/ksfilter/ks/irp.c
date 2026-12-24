@@ -1863,6 +1863,17 @@ KspCreate(
         return STATUS_SUCCESS;
     }
 
+#ifdef _WIN64
+    Status = KspThunkCreateRequest(Irp);
+    if (!NT_SUCCESS(Status))
+    {
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = Status;
+        CompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+#endif
+
     if (IoStack->FileObject->RelatedFileObject != NULL)
     {
         /* request is to instantiate a pin / node / clock / allocator */
@@ -1942,6 +1953,11 @@ KspDispatchIrp(
         CompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_SUCCESS;
     }
+
+#ifdef _WIN64
+    if (KspThunkDeviceControl(DeviceObject, Irp, &Status))
+        return Status;
+#endif
 
     /* sanity check */
     ASSERT(ObjectHeader);

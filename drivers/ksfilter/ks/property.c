@@ -236,6 +236,10 @@ KspPropertyHandler(
 
             /* copy parameters, needs un-aligned parameter length */
             RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, Irp->UserBuffer, IoStack->Parameters.DeviceIoControl.OutputBufferLength);
+
+            /* a handler can read the whole aligned value: a handle of a 32-bit program is half of ours */
+            RtlZeroMemory((PUCHAR)Irp->AssociatedIrp.SystemBuffer + IoStack->Parameters.DeviceIoControl.OutputBufferLength,
+                          OutputBufferLength - IoStack->Parameters.DeviceIoControl.OutputBufferLength);
         }
 
         /* is there an output buffer */

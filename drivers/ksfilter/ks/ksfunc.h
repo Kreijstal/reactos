@@ -122,6 +122,26 @@ VOID
 KspRemoveDevicePins(
     IN PKSIDEVICE_HEADER DeviceHeader);
 
+#ifdef _WIN64
+/* wow64.c */
+typedef struct
+{
+    ULONG NotificationType;
+    ULONG Handle;
+    ULONG Reserved[2];
+} KSEVENTDATA32;
+
+NTSTATUS
+KspThunkCreateRequest(
+    IN PIRP Irp);
+
+BOOLEAN
+KspThunkDeviceControl(
+    IN PDEVICE_OBJECT DeviceObject,
+    IN PIRP Irp,
+    OUT PNTSTATUS Status);
+#endif
+
 NTSTATUS
 KspAddCreateItemToList(
     OUT PLIST_ENTRY ListHead,
