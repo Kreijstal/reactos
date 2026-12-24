@@ -194,6 +194,30 @@ CheckFlood(HANDLE Pipe)
     ok(Next == FLOOD_LINES, "Only %lu of %u lines came\n", Next, FLOOD_LINES);
 }
 
+/* A volume can have several drive letters (the live CD has), so do not compare the paths */
+static BOOL
+IsSameFile(PCWSTR Path1, PCWSTR Path2)
+{
+    PCWSTR Paths[2] = { Path1, Path2 };
+    BY_HANDLE_FILE_INFORMATION Info[2];
+    HANDLE File;
+    BOOL Success;
+    DWORD i;
+
+    for (i = 0; i < 2; ++i)
+    {
+        File = CreateFileW(Paths[i], FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+        if (File == INVALID_HANDLE_VALUE) return FALSE;
+        Success = GetFileInformationByHandle(File, &Info[i]);
+        CloseHandle(File);
+        if (!Success) return FALSE;
+    }
+    return Info[0].dwVolumeSerialNumber == Info[1].dwVolumeSerialNumber &&
+           Info[0].nFileIndexHigh == Info[1].nFileIndexHigh &&
+           Info[0].nFileIndexLow == Info[1].nFileIndexLow;
+}
+
 START_TEST(PseudoConsole)
 {
     HMODULE Kernel = GetModuleHandleW(L"kernel32.dll");
@@ -305,8 +329,9 @@ START_TEST(PseudoConsole)
     if (GetImagePath)
     {
         DWORD Length = GetImagePath(Process.hProcess, NULL, ChildPath, ARRAYSIZE(ChildPath));
-        ok(Length && !lstrcmpiW(Path, ChildPath), "Cannot query suspended client name, error %lu\n",
-           GetLastError());
+        ok(Length != 0, "Cannot query suspended client name, error %lu\n", GetLastError());
+        if (Length)
+            ok(IsSameFile(Path, ChildPath), "Suspended client is %ls, expected %ls\n", ChildPath, Path);
         Length = GetImagePath(Process.hProcess, NULL, ChildPath, 4);
         ok(Length == 4 && ChildPath[3] == 0, "Incorrect truncated process name, length %lu\n", Length);
     }
