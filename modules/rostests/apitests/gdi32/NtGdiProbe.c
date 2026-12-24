@@ -293,6 +293,43 @@ static DWORD WINAPI SaveDCThread(PVOID pvParam)
     return Level && RestoreDC(pvParam, Level);
 }
 
+static void Test_SetColorSpace(void)
+{
+    LOGCOLORSPACEEXW lcs;
+    HCOLORSPACE hcs;
+    HANDLE hThread;
+    DWORD Result = 0;
+    UINT i;
+
+    /* The DC must not stay locked by this thread */
+    ok_int(NtGdiSetColorSpace(s_hdc, (HCOLORSPACE)s_hbm), FALSE);
+    hThread = CreateThread(NULL, 0, SaveDCThread, s_hdc, 0, NULL);
+    ok_long(WaitForSingleObject(hThread, 5000), WAIT_OBJECT_0);
+    GetExitCodeThread(hThread, &Result);
+    ok_long(Result, TRUE);
+    CloseHandle(hThread);
+
+    /* The DC keeps a deleted color space until it gets another one */
+    ZeroMemory(&lcs, sizeof(lcs));
+    lcs.lcsColorSpace.lcsSignature = LCS_SIGNATURE;
+    lcs.lcsColorSpace.lcsVersion = 0x400;
+    lcs.lcsColorSpace.lcsSize = sizeof(LOGCOLORSPACEW);
+    lcs.lcsColorSpace.lcsCSType = LCS_CALIBRATED_RGB;
+    for (i = 0; i < 20; ++i)
+    {
+        hcs = NtGdiCreateColorSpace(&lcs);
+        ok(hcs != NULL, "No color space\n");
+        ok_int(NtGdiSetColorSpace(s_hdc, hcs), TRUE);
+        if (i & 1)
+        {
+            ok_int(SaveDC(s_hdc), 1);
+            ok_int(RestoreDC(s_hdc, 1), TRUE);
+        }
+        NtGdiDeleteColorSpace(hcs);
+    }
+    ok_int(NtGdiSetColorSpace(s_hdc, GetStockObject(20)), TRUE);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -309,6 +346,7 @@ START_TEST(NtGdiProbe)
         Test_GradientFill,
         Test_CreateServerMetaFile, /* 11 */
         Test_ExtCreateRegion,
+        Test_SetColorSpace,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
