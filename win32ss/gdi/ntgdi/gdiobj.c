@@ -152,6 +152,7 @@ PULONG gpaulRefCount;
 volatile ULONG gulFirstFree;
 volatile ULONG gulFirstUnused;
 static PPAGED_LOOKASIDE_LIST gpaLookasideList;
+static LONG gcMaxProcessGdiHandles = 10000;
 
 static VOID NTAPI GDIOBJ_vCleanup(PVOID ObjectBody);
 
@@ -241,6 +242,26 @@ GDIOBJ_vCleanup(PVOID ObjectBody)
     /* Nothing to do */
 }
 
+/* Reads how many handles a process may have */
+static
+VOID
+InitGdiHandleQuota(VOID)
+{
+    DWORD dwQuota;
+    HKEY hKey;
+
+    if (!NT_SUCCESS(RegOpenKey(L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows",
+                               &hKey)))
+    {
+        return;
+    }
+
+    if (RegReadDWORD(hKey, L"GDIProcessHandleQuota", &dwQuota))
+        gcMaxProcessGdiHandles = min(max(dwQuota, 256), GDI_HANDLE_COUNT);
+
+    ZwClose(hKey);
+}
+
 static
 VOID
 InitLookasideList(UCHAR objt, ULONG cjSize)
@@ -308,6 +329,8 @@ InitGdiHandleTable(void)
 
     GdiHandleTable = (PVOID)gpentHmgr;
 
+    InitGdiHandleQuota();
+
     /* Initialize the lookaside lists */
     gpaLookasideList = ExAllocatePoolWithTag(NonPagedPool,
                            GDIObjTypeTotal * sizeof(PAGED_LOOKASIDE_LIST),
@@ -328,12 +351,20 @@ InitGdiHandleTable(void)
     return STATUS_SUCCESS;
 }
 
-FORCEINLINE
-VOID
+/* Returns FALSE when the process already has as many handles as it may have */
+static inline
+BOOL
 IncrementCurrentProcessGdiHandleCount(void)
 {
     PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
-    if (ppi) InterlockedIncrement((LONG*)&ppi->GDIHandleCount);
+
+    if (ppi && InterlockedIncrement((LONG*)&ppi->GDIHandleCount) > gcMaxProcessGdiHandles)
+    {
+        InterlockedDecrement((LONG*)&ppi->GDIHandleCount);
+        return FALSE;
+    }
+
+    return TRUE;
 }
 
 FORCEINLINE
@@ -922,11 +953,20 @@ GDIOBJ_hInsertObject(
     ASSERT(pobj->cExclusiveLock == 0);
     ASSERT(pobj->ulShareCount == 1);
 
+    /* Increment the process handle count, if the process will be the owner */
+    if (ulOwner == GDI_OBJ_HMGR_POWNED && !IncrementCurrentProcessGdiHandleCount())
+    {
+        DPRINT("GDIOBJ: The process has too many handles.\n");
+        return NULL;
+    }
+
     /* Get a free handle entry */
     pentry = ENTRY_pentPopFreeEntry();
     if (!pentry)
     {
         DPRINT1("GDIOBJ: Could not get a free entry.\n");
+        if (ulOwner == GDI_OBJ_HMGR_POWNED)
+            DecrementCurrentProcessGdiHandleCount();
         return NULL;
     }
 
@@ -945,9 +985,6 @@ GDIOBJ_hInsertObject(
     /* Check if current process is requested owner */
     if (ulOwner == GDI_OBJ_HMGR_POWNED)
     {
-        /* Increment the process handle count */
-        IncrementCurrentProcessGdiHandleCount();
-
         /* Use Process id */
         ulOwner = HandleToUlong(PsGetCurrentProcessId());
     }
