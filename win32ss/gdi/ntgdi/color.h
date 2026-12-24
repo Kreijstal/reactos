@@ -16,7 +16,8 @@ typedef struct _COLORSPACE
 
 #define  COLORSPACEOBJ_AllocCS() ((PCOLORSPACE) GDIOBJ_AllocObj(GDIObjType_ICMLCS_TYPE))
 #define  COLORSPACEOBJ_AllocCSWithHandle() ((PCOLORSPACE) GDIOBJ_AllocObjWithHandle(GDI_OBJECT_TYPE_COLORSPACE, sizeof(COLORSPACE)))
-#define  COLORSPACEOBJ_LockCS(hCS) ((PCOLORSPACE)GDIOBJ_LockObject((HGDIOBJ)hCS, GDIObjType_ICMLCS_TYPE))
+#define  COLORSPACEOBJ_ShareLockCS(hCS) ((PCOLORSPACE)GDIOBJ_ReferenceObjectByHandle((HGDIOBJ)hCS, GDIObjType_ICMLCS_TYPE))
+#define  COLORSPACEOBJ_ShareUnlockCS(pCS) GDIOBJ_vDereferenceObject((POBJ)pCS)
 #define  COLORSPACEOBJ_UnlockCS(pCS) GDIOBJ_vUnlockObject((POBJ)pCS)
 
 typedef struct _COLORTRANSFORMOBJ

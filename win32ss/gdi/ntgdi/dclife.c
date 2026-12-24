@@ -393,6 +393,10 @@ DC_vCleanup(PVOID ObjectBody)
     if (pdc->dclevel.plfnt)
         LFONT_ShareUnlockFont(pdc->dclevel.plfnt);
 
+    /* Release the color space */
+    if (pdc->dclevel.pColorSpace)
+        COLORSPACEOBJ_ShareUnlockCS(pdc->dclevel.pColorSpace);
+
     /*  Free regions */
     if (pdc->dclevel.prgnClip)
         REGION_Delete(pdc->dclevel.prgnClip);

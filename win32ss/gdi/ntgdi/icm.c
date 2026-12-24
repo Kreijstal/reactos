@@ -202,22 +202,23 @@ NtGdiSetColorSpace(IN HDC hdc,
         return TRUE;
     }
 
-    pCS = COLORSPACEOBJ_LockCS(hColorSpace);
+    /* The DC keeps this reference until it gets another color space */
+    pCS = COLORSPACEOBJ_ShareLockCS(hColorSpace);
     if (!pCS)
     {
+        DC_UnlockDc(pDC);
         EngSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
 
     if (pDC->dclevel.pColorSpace)
     {
-        GDIOBJ_vDereferenceObject((POBJ) pDC->dclevel.pColorSpace);
+        COLORSPACEOBJ_ShareUnlockCS(pDC->dclevel.pColorSpace);
     }
 
     pDC->dclevel.pColorSpace = pCS;
     pdcattr->hColorSpace = hColorSpace;
 
-    COLORSPACEOBJ_UnlockCS(pCS);
     DC_UnlockDc(pDC);
     return TRUE;
 }
