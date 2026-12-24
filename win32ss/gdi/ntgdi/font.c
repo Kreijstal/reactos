@@ -1051,7 +1051,6 @@ NtGdiGetOutlineTextMetricsInternalW(
      TEXTOBJ_UnlockText(TextObj);
      return 0;
   }
-  TextIntUpdateSize(TextObj, FontGDI, TRUE);
   Size = IntGetOutlineTextMetrics(FontGDI, 0, NULL, FALSE);
   if (!otm)
   {
@@ -1072,8 +1071,14 @@ NtGdiGetOutlineTextMetricsInternalW(
       return 0;
   }
   RtlZeroMemory(potm, Size);
-  IntGetOutlineTextMetrics(FontGDI, Size, potm, FALSE);
+  Size = ftGdiGetOutlineTextMetrics(TextObj, Size, potm);
   TEXTOBJ_UnlockText(TextObj);
+  if (!Size)
+  {
+      ExFreePoolWithTag(potm, GDITAG_TEXT);
+      EngSetLastError(ERROR_GEN_FAILURE);
+      return 0;
+  }
   IntScaleTextMetricWidths(&potm->otmTextMetrics, &Scale);
   potm->otmrcFontBox.left = IntScaleTextWidth(potm->otmrcFontBox.left, &Scale);
   potm->otmrcFontBox.right = IntScaleTextWidth(potm->otmrcFontBox.right, &Scale);

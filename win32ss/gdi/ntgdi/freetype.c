@@ -4675,6 +4675,28 @@ FontLink_Chain_FindGlyph(
 }
 
 /*
+ * Gets the metrics of the font in its own size. The face is shared by all the
+ * sizes of a font, so the size has to be set under the same lock.
+ */
+UINT
+FASTCALL
+ftGdiGetOutlineTextMetrics(
+    _In_ PTEXTOBJ TextObj,
+    _In_ UINT Size,
+    _Out_writes_bytes_(Size) OUTLINETEXTMETRICW *Otm)
+{
+    PFONTGDI FontGDI = ObjToGDI(TextObj->Font, FONT);
+    UINT Ret = 0;
+
+    IntLockFreeType();
+    if (TextIntUpdateSize(TextObj, FontGDI, FALSE))
+        Ret = IntGetOutlineTextMetrics(FontGDI, Size, Otm, TRUE);
+    IntUnLockFreeType();
+
+    return Ret;
+}
+
+/*
  * Based on WineEngGetGlyphOutline
  */
 ULONG
@@ -4760,18 +4782,12 @@ ftGdiGetGlyphOutline(
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return GDI_ERROR;
     }
-    ASSERT_FREETYPE_LOCK_NOT_HELD();
-    Size = IntGetOutlineTextMetrics(FontGDI, Size, potm, FALSE);
-    if (!Size)
-    {
-        ExFreePoolWithTag(potm, GDITAG_TEXT);
-        TEXTOBJ_UnlockText(TextObj);
-        EngSetLastError(ERROR_GEN_FAILURE);
-        return GDI_ERROR;
-    }
 
+    /* The face is shared: the metrics are only those of this font after its
+       size is set, and until the lock is released */
     IntLockFreeType();
-    if (!TextIntUpdateSize(TextObj, FontGDI, FALSE))
+    if (!TextIntUpdateSize(TextObj, FontGDI, FALSE) ||
+        !IntGetOutlineTextMetrics(FontGDI, Size, potm, TRUE))
     {
         IntUnLockFreeType();
         ExFreePoolWithTag(potm, GDITAG_TEXT);

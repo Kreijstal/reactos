@@ -124,6 +124,117 @@ static void Test_RemovedFont_Leak(HDC hdc)
     ok((LONG)Kb < 5000, "The paged pool grew by %ld KB\n", (LONG)Kb);
 }
 
+/* The metrics of a glyph do not depend on the font that was used before */
+static void Test_GlyphOutline_Size(HDC hdc)
+{
+    static const MAT2 mat2 = { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 1 } };
+    static const LONG s_Heights[] = { -8, -40, -200, -1000 };
+    GLYPHMETRICS gm, gmFirst = { 0 };
+    TEXTMETRICW tm;
+    HFONT hFont, hOther;
+    HGDIOBJ hOld;
+    UINT i;
+
+    hFont = CreateFontW(-40, 80, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, L"Tahoma");
+    hOld = SelectObject(hdc, hFont);
+    for (i = 0; i < _countof(s_Heights); ++i)
+    {
+        hOther = CreateFontW(s_Heights[i], 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, L"Tahoma");
+        SelectObject(hdc, hFont);
+        GetTextMetricsW(hdc, &tm);
+        ok_long(tm.tmAveCharWidth, 80);
+        ok(GetGlyphOutlineW(hdc, L'M', GGO_METRICS, &gmFirst, 0, NULL, &mat2) != GDI_ERROR, "failed\n");
+
+        SelectObject(hdc, hOther);
+        GetTextMetricsW(hdc, &tm);
+
+        SelectObject(hdc, hFont);
+        ok(GetGlyphOutlineW(hdc, L'M', GGO_METRICS, &gm, 0, NULL, &mat2) != GDI_ERROR, "failed\n");
+        ok(memcmp(&gm, &gmFirst, sizeof(gm)) == 0,
+           "Height %ld: box %u x %u, origin %ld,%ld, advance %d; expected %u x %u, %ld,%ld, %d\n", s_Heights[i],
+           gm.gmBlackBoxX, gm.gmBlackBoxY, gm.gmptGlyphOrigin.x, gm.gmptGlyphOrigin.y, gm.gmCellIncX,
+           gmFirst.gmBlackBoxX, gmFirst.gmBlackBoxY, gmFirst.gmptGlyphOrigin.x, gmFirst.gmptGlyphOrigin.y,
+           gmFirst.gmCellIncX);
+
+        SelectObject(hdc, hOld);
+        DeleteObject(hOther);
+    }
+    DeleteObject(hFont);
+}
+
+typedef struct _THREADDATA
+{
+    LONG Height;
+    LONG cCalls;
+    LONG cWrong;
+    LONG Wrong;
+} THREADDATA;
+
+static volatile LONG s_bStop;
+
+static DWORD WINAPI MetricsThread(LPVOID pParam)
+{
+    THREADDATA *pData = pParam;
+    BYTE First[4096], Buffer[4096];
+    LPOUTLINETEXTMETRICW potm = (LPOUTLINETEXTMETRICW)Buffer;
+    HDC hdc = CreateCompatibleDC(NULL);
+    HFONT hFont;
+    HGDIOBJ hOld;
+    UINT cb, cTries = 0;
+
+    hFont = CreateFontW(pData->Height, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, L"Tahoma");
+    hOld = SelectObject(hdc, hFont);
+
+    /* The height of the em square is known, the rest is compared with a good call */
+    do
+    {
+        cb = GetOutlineTextMetricsW(hdc, sizeof(First), (LPOUTLINETEXTMETRICW)First);
+        potm = (LPOUTLINETEXTMETRICW)First;
+    } while (cb && ++cTries < 10000 && potm->otmTextMetrics.tmHeight - potm->otmTextMetrics.tmInternalLeading != -pData->Height);
+    potm = (LPOUTLINETEXTMETRICW)Buffer;
+
+    while (!s_bStop)
+    {
+        memset(Buffer, 0, sizeof(Buffer));
+        cb = GetOutlineTextMetricsW(hdc, sizeof(Buffer), potm);
+        pData->cCalls++;
+        if (potm->otmrcFontBox.right != ((LPOUTLINETEXTMETRICW)First)->otmrcFontBox.right ||
+            potm->otmTextMetrics.tmHeight != ((LPOUTLINETEXTMETRICW)First)->otmTextMetrics.tmHeight ||
+            potm->otmTextMetrics.tmAveCharWidth != ((LPOUTLINETEXTMETRICW)First)->otmTextMetrics.tmAveCharWidth)
+        {
+            pData->cWrong++;
+            pData->Wrong = potm->otmTextMetrics.tmAveCharWidth;
+        }
+    }
+
+    SelectObject(hdc, hOld);
+    DeleteObject(hFont);
+    DeleteDC(hdc);
+    return 0;
+}
+
+/* Threads that use the same font at other sizes do not see each other */
+static void Test_Metrics_Threads(void)
+{
+    static THREADDATA s_Data[] = { { -20 }, { -100 }, { -300 }, { -1000 } };
+    HANDLE hThreads[_countof(s_Data)];
+    UINT i;
+
+    s_bStop = FALSE;
+    for (i = 0; i < _countof(s_Data); ++i)
+        hThreads[i] = CreateThread(NULL, 0, MetricsThread, &s_Data[i], 0, NULL);
+    Sleep(5000);
+    s_bStop = TRUE;
+    ok_long(WaitForMultipleObjects(_countof(hThreads), hThreads, TRUE, 20000), WAIT_OBJECT_0);
+    for (i = 0; i < _countof(s_Data); ++i)
+    {
+        CloseHandle(hThreads[i]);
+        ok(s_Data[i].cCalls > 100, "Only %ld calls\n", s_Data[i].cCalls);
+        ok(s_Data[i].cWrong == 0, "Height %ld: %ld of %ld calls got wrong metrics, last tmAveCharWidth %ld\n",
+           s_Data[i].Height, s_Data[i].cWrong, s_Data[i].cCalls, s_Data[i].Wrong);
+    }
+}
+
 START_TEST(FontLifetime)
 {
     HDC hdcScreen = GetDC(NULL);
@@ -138,6 +249,8 @@ START_TEST(FontLifetime)
 
     if (!Only || Only == 1) Test_RemovedFont(hdc);
     if (!Only || Only == 2) Test_RemovedFont_Leak(hdc);
+    if (!Only || Only == 3) Test_GlyphOutline_Size(hdc);
+    if (!Only || Only == 4) Test_Metrics_Threads();
 
     SelectObject(hdc, hbmOld);
     DeleteObject(hbm);
