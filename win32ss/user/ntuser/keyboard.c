@@ -165,6 +165,7 @@ IntKeyboardGetIndicatorTrans(HANDLE hKeyboardDevice,
                                        IOCTL_KEYBOARD_QUERY_INDICATOR_TRANSLATION,
                                        NULL, 0,
                                        pRet, dwSize);
+        Status = IntWaitForInputDevice(hKeyboardDevice, &Block, Status);
 
         if (Status != STATUS_BUFFER_TOO_SMALL)
             break;

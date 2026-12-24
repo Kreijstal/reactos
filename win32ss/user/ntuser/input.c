@@ -181,6 +181,26 @@ CreateInputDevice(
 }
 
 /*
+ * IntWaitForInputDevice
+ *
+ * The devices are opened for asynchronous access, so a request can be pending. No read
+ * may be active, because it would use the same event.
+ */
+NTSTATUS
+IntWaitForInputDevice(
+    _In_ HANDLE Handle,
+    _In_ PIO_STATUS_BLOCK Iosb,
+    _In_ NTSTATUS Status)
+{
+    if (Status == STATUS_PENDING)
+    {
+        ZwWaitForSingleObject(Handle, FALSE, NULL);
+        Status = Iosb->Status;
+    }
+    return Status;
+}
+
+/*
  * OpenInputDevice
  *
  * Opens input device for asynchronous access
@@ -224,6 +244,7 @@ OpenInputDevice(
                                        NULL, 0,
                                        &DeviceInfo->Keyboard.Attributes,
                                        sizeof(DeviceInfo->Keyboard.Attributes));
+        Status = IntWaitForInputDevice(DeviceInfo->Handle, &DeviceInfo->Iosb, Status);
         if (!NT_SUCCESS(Status))
         {
             ERR("ZwDeviceIoControlFile('%wZ', IOCTL_KEYBOARD_QUERY_ATTRIBUTES) failed with status 0x%08x\n", &DeviceInfo->DeviceName, Status);
@@ -243,6 +264,7 @@ OpenInputDevice(
                                        NULL, 0,
                                        &DeviceInfo->Mouse.Attributes,
                                        sizeof(DeviceInfo->Mouse.Attributes));
+        Status = IntWaitForInputDevice(DeviceInfo->Handle, &DeviceInfo->Iosb, Status);
         if (!NT_SUCCESS(Status))
         {
             ERR("ZwDeviceIoControlFile('%wZ', IOCTL_MOUSE_QUERY_ATTRIBUTES) failed with status 0x%08x\n", &DeviceInfo->DeviceName, Status);
@@ -469,7 +491,8 @@ ProcessKeyboardUpdates(
 {
     PINPUT_DEVICE_INFO DeviceInfo;
     KEYBOARD_TYPEMATIC_PARAMETERS GlobalTypematic, LocalTypematic;
-    IO_STATUS_BLOCK Iosb;
+    /* Nobody waits for these requests, so they can end after we return */
+    static IO_STATUS_BLOCK Iosb;
     DWORD Updates;
 
     Updates = InterlockedExchange(&gKeyboardFlags, 0);
