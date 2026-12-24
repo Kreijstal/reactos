@@ -423,7 +423,7 @@ NtGdiCreateCompatibleBitmap(
     PDC Dc;
 
     /* Check parameters */
-    if ((Width <= 0) || (Height <= 0) || ((Width * Height) > 0x3FFFFFFF))
+    if ((Width <= 0) || (Height <= 0) || (((LONGLONG)Width * Height) > 0x3FFFFFFF))
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return NULL;
