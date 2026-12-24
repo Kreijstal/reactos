@@ -798,6 +798,30 @@ static void TestTail(LPCWSTR Name, LPCWSTR String, UINT cch)
     ok(i == cch, "%s: %x at %u\n", wine_dbgstr_w(Name), i < cch ? String[i] : 0, i);
 }
 
+static void Test_EnumDisplayDevices(void)
+{
+    DISPLAY_DEVICEW dd;
+    UNICODE_STRING us;
+    UINT i;
+
+    /* The rest of the strings is not memory of the kernel */
+    for (i = 0; i < 2; ++i)
+    {
+        memset(&dd, 0, sizeof(dd));
+        dd.cb = sizeof(dd);
+        RtlInitUnicodeString(&us, L"\\\\.\\DISPLAY1");
+        ok_int(NtUserEnumDisplayDevices(i ? &us : NULL, 0, &dd, 0), TRUE);
+        TestTail(L"DeviceName", dd.DeviceName, _countof(dd.DeviceName));
+        TestTail(L"DeviceString", dd.DeviceString, _countof(dd.DeviceString));
+        TestTail(L"DeviceID", dd.DeviceID, _countof(dd.DeviceID));
+        TestTail(L"DeviceKey", dd.DeviceKey, _countof(dd.DeviceKey));
+    }
+    ok_int(NtUserEnumDisplayDevices(KERNEL_ADDRESS, 0, &dd, 0), FALSE);
+    us.Buffer = KERNEL_ADDRESS;
+    ok_int(NtUserEnumDisplayDevices(&us, 0, &dd, 0), FALSE);
+    ok_int(NtUserEnumDisplayDevices(NULL, 0, KERNEL_ADDRESS, 0), FALSE);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -843,6 +867,7 @@ START_TEST(NtUserProbe)
         Test_ThunkedMenuItemInfo_Text,
         Test_MenuItemData,
         Test_EnumDisplayMonitors, /* 41 */
+        Test_EnumDisplayDevices,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
