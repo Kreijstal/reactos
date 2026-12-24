@@ -169,6 +169,72 @@ static void Test_ClipboardOwner(void)
     CloseWindowStation(hwinsta2);
 }
 
+static void Test_RegisterRawInputDevices(void)
+{
+    SetLastError(0xdeadbeef);
+    ok_int(NtUserRegisterRawInputDevices(s_pReserved, 1, sizeof(RAWINPUTDEVICE)), FALSE);
+    ok_long(GetLastError(), ERROR_NOACCESS);
+    ok_int(NtUserRegisterRawInputDevices(KERNEL_ADDRESS, 1, sizeof(RAWINPUTDEVICE)), FALSE);
+}
+
+static void Test_GetRawInputBuffer(void)
+{
+    SetLastError(0xdeadbeef);
+    ok_int(NtUserGetRawInputBuffer(NULL, s_pReserved, sizeof(RAWINPUTHEADER)), -1);
+    ok_long(GetLastError(), ERROR_NOACCESS);
+    ok_int(NtUserGetRawInputBuffer(NULL, KERNEL_ADDRESS, sizeof(RAWINPUTHEADER)), -1);
+}
+
+static LRESULT CALLBACK RawInputProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    RAWINPUT ri;
+    UINT cb;
+
+    if (msg == WM_INPUT)
+    {
+        ok_int(NtUserGetRawInputData((HRAWINPUT)lParam, RID_INPUT, NULL, s_pReserved, sizeof(RAWINPUTHEADER)), -1);
+        ok_int(NtUserGetRawInputData((HRAWINPUT)lParam, RID_INPUT, &ri, s_pReserved, sizeof(RAWINPUTHEADER)), -1);
+        cb = sizeof(ri);
+        ok_int(NtUserGetRawInputData((HRAWINPUT)lParam, RID_INPUT, s_pReserved, &cb, sizeof(RAWINPUTHEADER)), -1);
+        cb = sizeof(ri);
+        ok_int(NtUserGetRawInputData((HRAWINPUT)lParam, RID_INPUT, KERNEL_ADDRESS, &cb, sizeof(RAWINPUTHEADER)), -1);
+        cb = sizeof(ri);
+        ok(NtUserGetRawInputData((HRAWINPUT)lParam, RID_INPUT, &ri, &cb, sizeof(RAWINPUTHEADER)) != -1, "No data\n");
+        ok_long(ri.header.dwType, RIM_TYPEMOUSE);
+        SetPropW(hwnd, L"Input", (HANDLE)1);
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void Test_GetRawInputData(void)
+{
+    RAWINPUTDEVICE rid = { 1, 2, 0, NULL };
+    HWND hwnd = CreateTestWindow(WS_POPUP | WS_VISIBLE);
+    UINT i;
+    MSG msg;
+
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)RawInputProc);
+    SetForegroundWindow(hwnd);
+    rid.hwndTarget = hwnd;
+    rid.dwFlags = RIDEV_INPUTSINK;
+    ok_int(RegisterRawInputDevices(&rid, 1, sizeof(rid)), TRUE);
+    for (i = 0; i < 150 && !GetPropW(hwnd, L"Input"); ++i)
+    {
+        mouse_event(MOUSEEVENTF_MOVE, (i & 1) ? 5 : -5, 1, 0, 0);
+        Sleep(20);
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+    }
+    /* ReactOS only sends WM_INPUT for real devices, not for mouse_event */
+    if (GetPropW(hwnd, L"Input") == NULL)
+        skip("There was no WM_INPUT\n");
+    rid.hwndTarget = NULL;
+    rid.dwFlags = RIDEV_REMOVE;
+    ok_int(RegisterRawInputDevices(&rid, 1, sizeof(rid)), TRUE);
+    RemovePropW(hwnd, L"Input");
+    DestroyWindow(hwnd);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -182,6 +248,9 @@ START_TEST(NtUserProbe)
         Test_SetClipboardData_Text,
         Test_SetClipboardData_Private,
         Test_ClipboardOwner,
+        Test_RegisterRawInputDevices,
+        Test_GetRawInputBuffer, /* 11 */
+        Test_GetRawInputData,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
