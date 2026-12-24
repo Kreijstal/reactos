@@ -686,6 +686,36 @@ static void Test_CursorFrame(void)
     ok(NtUserGetCursorFrameInfo(hcurFrame, 0, &Rate, &Steps) == NULL, "There is still a frame\n");
 }
 
+static void Test_ThunkedMenuInfo(void)
+{
+    HWND hwnd = CreateTestWindow(WS_OVERLAPPEDWINDOW);
+    HMENU hmenu = GetSystemMenu(hwnd, FALSE);
+    PVOID Buffer[32];
+    LPMENUINFO pmi = (LPMENUINFO)Buffer;
+    UINT i;
+
+    ok(hmenu != NULL, "No menu\n");
+    /* There are no fields after dwMenuData. They must not change the menu, which has pointers. */
+    for (i = 0; i <= sizeof(Buffer); ++i)
+    {
+        UINT j;
+
+        if (i == sizeof(MENUINFO))
+            continue;
+        for (j = 0; j < _countof(Buffer); ++j)
+            Buffer[j] = KERNEL_ADDRESS;
+        pmi->cbSize = i;
+        pmi->fMask = 0;
+        SetLastError(0xdeadbeef);
+        ok(NtUserThunkedMenuInfo(hmenu, pmi) == FALSE, "%u: no failure\n", i);
+        ok(GetLastError() == ERROR_INVALID_PARAMETER, "%u: error %lu\n", i, GetLastError());
+    }
+    /* This paints the buttons of the window of the menu */
+    EnableMenuItem(hmenu, SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
+    EnableMenuItem(hmenu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
+    DestroyWindow(hwnd);
+}
+
 static void Test_ThunkedMenuItemInfo_Text(void)
 {
     static const UINT s_cch[] = { 4, 0x7FFF, 0x10000, 0x7FFFFFFF };
@@ -708,6 +738,26 @@ static void Test_ThunkedMenuItemInfo_Text(void)
         ok_wstr(Buffer, L"Test");
         ok(NtUserThunkedMenuItemInfo(hmenu, 0, TRUE, TRUE, &mii, &us) == TRUE, "%x: failed\n", s_cch[i]);
     }
+    DestroyMenu(hmenu);
+}
+
+static void Test_MenuItemData(void)
+{
+    /* A pointer fits */
+    const ULONG_PTR Data = (ULONG_PTR)0x123456789ABCDEF0ULL;
+    MENUITEMINFOW mii = { sizeof(mii), MIIM_DATA | MIIM_ID };
+    HMENU hmenu = CreateMenu();
+
+    mii.dwItemData = Data;
+    ok_int(InsertMenuItemW(hmenu, 0, TRUE, &mii), TRUE);
+    mii.dwItemData = 0;
+    ok_int(GetMenuItemInfoW(hmenu, 0, TRUE, &mii), TRUE);
+    ok(mii.dwItemData == Data, "Got %p\n", (PVOID)mii.dwItemData);
+    mii.dwItemData = ~Data;
+    ok_int(SetMenuItemInfoW(hmenu, 0, TRUE, &mii), TRUE);
+    mii.dwItemData = 0;
+    ok_int(GetMenuItemInfoW(hmenu, 0, TRUE, &mii), TRUE);
+    ok(mii.dwItemData == ~Data, "Got %p\n", (PVOID)mii.dwItemData);
     DestroyMenu(hmenu);
 }
 
@@ -763,7 +813,9 @@ START_TEST(NtUserProbe)
         Test_DesktopWindowProc,
         Test_ToUnicodeEx, /* 36 */
         Test_CursorFrame,
+        Test_ThunkedMenuInfo,
         Test_ThunkedMenuItemInfo_Text,
+        Test_MenuItemData,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
