@@ -161,6 +161,16 @@ DWORD FASTCALL ftGetFontUnicodeRanges(PFONTGDI, PGLYPHSET);
 DWORD FASTCALL ftGdiGetFontData(PFONTGDI,DWORD,DWORD,PVOID,DWORD);
 BOOL FASTCALL IntGdiGetFontResourceInfo(PUNICODE_STRING,PVOID,DWORD*,DWORD);
 BOOL FASTCALL ftGdiRealizationInfo(PFONTGDI,PREALIZATION_INFO);
+/* A glyph of a text in a path */
+typedef struct _PATHGLYPH
+{
+    WORD Index;
+    POINT ptOrigin;     /* in device units */
+} PATHGLYPH, *PPATHGLYPH;
+
+INT FASTCALL ftGdiGetTextPathGlyphs(_In_ PDC dc, _In_ INT XStart, _In_ INT YStart, _In_ UINT fuOptions,
+    _In_reads_(Count) PCWCH String, _In_ INT Count, _In_opt_ const INT *Dx,
+    _Out_writes_(Count) PPATHGLYPH pGlyphs, _Out_ PPOINT pptEnd);
 DWORD FASTCALL ftGdiGetKerningPairs(_In_ PTEXTOBJ TextObj, _In_ const TEXTWIDTHSCALE *pScale, _In_ DWORD cPairs, _Out_writes_opt_(cPairs) LPKERNINGPAIR pKerningPair);
 BOOL
 APIENTRY

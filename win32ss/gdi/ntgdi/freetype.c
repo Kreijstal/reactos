@@ -7348,6 +7348,181 @@ IntInitTextClip(
     return (cRects <= 1 || pcoText->RectCount == cRects);
 }
 
+/*
+ * Finds the glyphs of a text and their positions, in the same way as
+ * IntExtTextOutW does. Returns the number of glyphs, or -1. *pptEnd is the new
+ * current position for TA_UPDATECP, in logical units.
+ */
+INT
+FASTCALL
+ftGdiGetTextPathGlyphs(
+    _In_ PDC dc,
+    _In_ INT XStart,
+    _In_ INT YStart,
+    _In_ UINT fuOptions,
+    _In_reads_(Count) PCWCH String,
+    _In_ INT Count,
+    _In_opt_ const INT *Dx,
+    _Out_writes_(Count) PPATHGLYPH pGlyphs,
+    _Out_ PPOINT pptEnd)
+{
+    PDC_ATTR pdcattr = dc->pdcattr;
+    const BOOL bIndices = (fuOptions & ETO_GLYPH_INDEX) != 0;
+    PTEXTOBJ TextObj;
+    PFONTGDI FontGDI;
+    LOGFONTW *plf;
+    FT_Face face, DefFace;
+    FT_Matrix mat, matDx;
+    FT_Vector vecAlign, delta, vec;
+    FONT_CACHE_ENTRY Cache;
+    PFONT_CACHE_ENTRY Entry;
+    FONTLINK_CHAIN Chain;
+    LONGLONG X64, Y64, DeltaX64, DeltaY64;
+    POINT Start;
+    BOOL use_kerning;
+    INT i, cch, glyph_index, previous = 0, cGlyphs = -1;
+    DWORD ch0;
+
+    if (pdcattr->flTextAlign & TA_UPDATECP)
+    {
+        Start.x = pdcattr->ptlCurrent.x;
+        Start.y = pdcattr->ptlCurrent.y;
+    }
+    else
+    {
+        Start.x = XStart;
+        Start.y = YStart;
+    }
+    IntLPtoDP(dc, &Start, 1);
+
+    TextObj = RealizeFontInit(pdcattr->hlfntNew);
+    if (!TextObj)
+        return -1;
+
+    FontGDI = ObjToGDI(TextObj->Font, FONT);
+    plf = &TextObj->logfont.elfEnumLogfontEx.elfLogFont;
+
+    IntLockFreeType();
+    Cache.Hashed.Face = face = DefFace = FontGDI->SharedFace->Face;
+    Cache.Hashed.lfHeight = plf->lfHeight;
+    Cache.Hashed.lfWidth = plf->lfWidth;
+    Cache.Hashed.Aspect.Emu.Bold = EMUBOLD_NEEDED(FontGDI->OriginalWeight, plf->lfWeight);
+    Cache.Hashed.Aspect.Emu.Italic = (plf->lfItalic && !FontGDI->OriginalItalic);
+    if (IntIsFontRenderingEnabled())
+        Cache.Hashed.Aspect.RenderMode = (BYTE)IntGetFontRenderMode(plf);
+    else
+        Cache.Hashed.Aspect.RenderMode = (BYTE)FT_RENDER_MODE_MONO;
+
+    if (!TextIntUpdateSize(TextObj, FontGDI, FALSE))
+        goto Exit;
+
+    FontLink_Chain_Init(&Chain, TextObj, face);
+
+    if (FT_IS_SCALABLE(face) && plf->lfEscapement != 0)
+        IntEscapeMatrix(&Cache.Hashed.matTransform, plf->lfEscapement);
+    else
+        Cache.Hashed.matTransform = identityMat;
+
+    IntGetTextTransform(dc, face, &mat, &matDx);
+    if (pdcattr->iGraphicsMode == GM_ADVANCED)
+    {
+        FT_Matrix_Multiply(&mat, &Cache.Hashed.matTransform);
+        matDx = Cache.Hashed.matTransform;
+    }
+    else
+    {
+        FT_Matrix_Multiply(&Cache.Hashed.matTransform, &matDx);
+        FT_Matrix_Multiply(&mat, &Cache.Hashed.matTransform);
+    }
+    FT_Set_Transform(face, &Cache.Hashed.matTransform, NULL);
+
+    /* Move the start to the base line, and to the left end of the text */
+    vecAlign.x = vecAlign.y = 0;
+    if ((pdcattr->flTextAlign & TA_BASELINE) == TA_BASELINE)
+        NOTHING;
+    else if (pdcattr->flTextAlign & TA_BOTTOM)
+        vecAlign.y = -(FontGDI->tmDescent << 6);
+    else
+        vecAlign.y = FontGDI->tmAscent << 6;
+    FT_Vector_Transform(&vecAlign, &Cache.Hashed.matTransform);
+    X64 = ((LONGLONG)Start.x << 6) - vecAlign.x;
+    Y64 = ((LONGLONG)Start.y << 6) + vecAlign.y;
+
+    if (!IntGetTextDisposition(&DeltaX64, &DeltaY64, String, Count, Dx, &matDx, &Cache,
+                               fuOptions, &Chain))
+    {
+        goto Exit;
+    }
+    if ((pdcattr->flTextAlign & TA_CENTER) == TA_CENTER)
+    {
+        X64 -= DeltaX64 / 2;
+        Y64 -= DeltaY64 / 2;
+    }
+    else if (pdcattr->flTextAlign & TA_RIGHT)
+    {
+        X64 -= DeltaX64;
+        Y64 -= DeltaY64;
+        Start.x -= (INT)((DeltaX64 + 32) >> 6);
+        Start.y -= (INT)((DeltaY64 + 32) >> 6);
+    }
+    else
+    {
+        Start.x += (INT)((DeltaX64 + 32) >> 6);
+        Start.y += (INT)((DeltaY64 + 32) >> 6);
+    }
+
+    use_kerning = FT_HAS_KERNING(face);
+    cGlyphs = 0;
+    for (i = 0; i < Count; i += cch)
+    {
+        cch = IntGetNextChar(&String[i], Count - i, bIndices, &ch0);
+        glyph_index = FontLink_Chain_FindGlyph(&Chain, &Cache, &face, ch0, bIndices);
+        Cache.Hashed.GlyphIndex = glyph_index;
+
+        Entry = IntGetRealGlyph(&Cache, FALSE);
+        if (!Entry)
+        {
+            cGlyphs = -1;
+            break;
+        }
+
+        if (use_kerning && previous && glyph_index && !Dx)
+        {
+            FT_Get_Kerning(face, previous, glyph_index, 0, &delta);
+            FT_Vector_Transform(&delta, &Cache.Hashed.matTransform);
+            X64 += delta.x;
+            Y64 -= delta.y;
+        }
+
+        /* FIXME: ftGdiGetGlyphOutline cannot use a linked font */
+        pGlyphs[cGlyphs].Index = (face == DefFace) ? (WORD)glyph_index : 0;
+        pGlyphs[cGlyphs].ptOrigin.x = (LONG)((X64 + 32) >> 6);
+        pGlyphs[cGlyphs].ptOrigin.y = (LONG)((Y64 + 32) >> 6);
+        cGlyphs++;
+
+        if (Dx)
+        {
+            IntGetDxVector(Dx, i, cch, fuOptions, &vec);
+            FT_Vector_Transform(&vec, &matDx);
+        }
+        else
+        {
+            vec = Entry->Advance;
+        }
+        X64 += vec.x;
+        Y64 -= vec.y;
+        previous = glyph_index;
+    }
+
+    IntDPtoLP(dc, &Start, 1);
+    *pptEnd = Start;
+
+Exit:
+    IntUnLockFreeType();
+    TEXTOBJ_UnlockText(TextObj);
+    return cGlyphs;
+}
+
 BOOL
 APIENTRY
 IntExtTextOutW(

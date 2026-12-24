@@ -75,6 +75,7 @@ list(APPEND SOURCE
     OffsetRgn.c
     PaintRgn.c
     PatBlt.c
+    PathExtTextOut.c
     Rectangle.c
     RealizePalette.c
     SelectObject.c
