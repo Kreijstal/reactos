@@ -133,6 +133,22 @@ IntRemoveCursorFromList(
     NT_ASSERT(FALSE);
 }
 
+/* The cursor belongs to the system from now on and stays when the process ends */
+static
+VOID
+IntMakeCursorGlobal(
+    _Inout_ PCURICON_OBJECT pcur)
+{
+    NT_ASSERT((pcur->CURSORF_flags & CURSORF_GLOBAL) == 0);
+
+    /* The list of the process does not have it anymore */
+    if (pcur->CURSORF_flags & CURSORF_LINKED)
+        IntRemoveCursorFromList(pcur);
+
+    UserRemoveProcMarkObjectOwner(pcur);
+    pcur->CURSORF_flags |= CURSORF_GLOBAL;
+}
+
 VOID
 IntLoadSystenIcons(HICON hcur, DWORD id)
 {
@@ -152,15 +168,16 @@ IntLoadSystenIcons(HICON hcur, DWORD id)
         ppi = PsGetCurrentProcessWin32Process();
 
         if (!(ppi->W32PF_flags & W32PF_CREATEDWINORDC))
-           return;
+        {
+            UserDereferenceObject(pcur);
+            return;
+        }
 
         // Set Small Window Icon and do not link.
         if ( id == OIC_INTERNAL_WINSMALL )
         {
-            pcur->CURSORF_flags |= CURSORF_GLOBAL;
-            UserReferenceObject(pcur);
-            pcur->head.ppi = NULL;
-            return;
+            IntMakeCursorGlobal(pcur);
+            return; // Keep the reference
         }
 
         for (i = 0 ; i < 6; i++)
@@ -168,18 +185,17 @@ IntLoadSystenIcons(HICON hcur, DWORD id)
             if (gasysico[i].type == id)
             {
                 gasysico[i].handle = pcur;
-                pcur->CURSORF_flags |= CURSORF_GLOBAL;
 
                 //
                 //  The active switch between LR shared and Global public.
                 //  This is hacked around to support this while at the initial system start up.
                 //
-                pcur->head.ppi = NULL;
-
+                IntMakeCursorGlobal(pcur);
                 IntInsertCursorIntoList(pcur);
-                return;
+                break;
             }
         }
+        UserDereferenceObject(pcur);
     }
 }
 
@@ -2281,11 +2297,11 @@ NtUserSetSystemCursor(
 
               if (pcurOrig) break;
 
-              if (ppi->W32PF_flags & W32PF_CREATEDWINORDC)
+              /* The cursor of another process and one that already belongs to the system stay as they are */
+              if ((ppi->W32PF_flags & W32PF_CREATEDWINORDC) && pcur->head.ppi == ppi)
               {
                  gasyscur[i].handle = pcur;
-                 pcur->CURSORF_flags |= CURSORF_GLOBAL;
-                 pcur->head.ppi = NULL;
+                 IntMakeCursorGlobal(pcur);
                  IntInsertCursorIntoList(pcur);
                  Ret = TRUE;
               }
@@ -2296,6 +2312,7 @@ NtUserSetSystemCursor(
         {
            FIXME("Need to copy cursor data or do something! pcurOrig %p new pcur %p\n",pcurOrig,pcur);
         }
+        UserDereferenceObject(pcur);
     }
 Exit:
     UserLeave();

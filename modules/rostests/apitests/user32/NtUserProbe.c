@@ -822,6 +822,22 @@ static void Test_EnumDisplayDevices(void)
     ok_int(NtUserEnumDisplayDevices(NULL, 0, KERNEL_ADDRESS, 0), FALSE);
 }
 
+static void Test_SetSystemCursor(void)
+{
+    HWND hwnd = CreateTestWindow(WS_POPUP);
+    HCURSOR hcur = LoadCursorW(NULL, MAKEINTRESOURCEW(32515)); /* IDC_CROSS */
+
+    /* This one is in the list of shared cursors of the process */
+    ok(hcur != NULL, "No cursor\n");
+    SetSystemCursor(hcur, 32515); /* OCR_CROSS */
+    SetSystemCursor(hcur, 32513); /* OCR_IBEAM */
+    hcur = LoadCursorW(NULL, MAKEINTRESOURCEW(32515));
+    ok(hcur != NULL, "No cursor\n");
+    SetCursor(hcur);
+    ok(SetCursor(NULL) == hcur, "Wrong cursor\n");
+    DestroyWindow(hwnd);
+}
+
 static void Test_FindExistingCursorIcon(void)
 {
     HCURSOR hcur = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
@@ -883,6 +899,7 @@ START_TEST(NtUserProbe)
         Test_MenuItemData,
         Test_EnumDisplayMonitors, /* 41 */
         Test_EnumDisplayDevices,
+        Test_SetSystemCursor,
         Test_FindExistingCursorIcon,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
