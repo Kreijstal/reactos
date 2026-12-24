@@ -374,6 +374,25 @@ static void Test_FlushUserBatch(void)
     ok(pTeb->GdiTebBatch.HDC == NULL, "HDC is %p\n", pTeb->GdiTebBatch.HDC);
 }
 
+static void Test_OpenDC(void)
+{
+    UNICODE_STRING Device = RTL_CONSTANT_STRING(L"DISPLAY");
+    static DEVMODEW dm;
+    UINT i;
+    HDC hdc;
+
+    /* The size fields are written to the copy, also if it is smaller */
+    for (i = 0; i < 5000; ++i)
+    {
+        hdc = NtGdiOpenDCW(&Device, &dm, NULL, 0, TRUE, NULL, NULL);
+        if (hdc)
+            DeleteDC(hdc);
+    }
+    ok(hdc != NULL, "NtGdiOpenDCW failed\n");
+    Device.Buffer = s_pReserved;
+    ok_ptr(NtGdiOpenDCW(&Device, NULL, NULL, 0, TRUE, NULL, NULL), NULL);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -393,6 +412,7 @@ START_TEST(NtGdiProbe)
         Test_SetColorSpace,
         Test_SetBitmapBits,
         Test_FlushUserBatch,
+        Test_OpenDC, /* 16 */
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;

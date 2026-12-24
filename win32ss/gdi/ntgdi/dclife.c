@@ -751,7 +751,7 @@ NtGdiOpenDCW(
     /*_In_opt_ DRIVER_INFO2W *pdDriverInfo2, Need this soon!!!! */
     _At_((PUMDHPDEV*)pUMdhpdev, _Out_) PVOID pUMdhpdev)
 {
-    UNICODE_STRING ustrDevice;
+    UNICODE_STRING ustrDevice, ustrUnsafe;
     WCHAR awcDevice[CCHDEVICENAME];
     PVOID dhpdev;
     HDC hdc;
@@ -769,10 +769,11 @@ NtGdiOpenDCW(
         {
             /* Probe the UNICODE_STRING and the buffer */
             ProbeForRead(pustrDevice, sizeof(UNICODE_STRING), 1);
-            ProbeForRead(pustrDevice->Buffer, pustrDevice->Length, 1);
+            ustrUnsafe = *(volatile UNICODE_STRING *)pustrDevice;
+            ProbeForRead(ustrUnsafe.Buffer, ustrUnsafe.Length, 1);
 
             /* Copy the string */
-            RtlCopyUnicodeString(&ustrDevice, pustrDevice);
+            RtlCopyUnicodeString(&ustrDevice, &ustrUnsafe);
 
             /* Allocate and store pdmAllocated if pdmInit is not NULL */
             if (pdmInit)
@@ -784,9 +785,11 @@ NtGdiOpenDCW(
                 Size = dmSize + dmDriverExtra;
                 ProbeForRead(pdmInit, Size, 1);
 
+                /* The caller can say that its structure is smaller */
                 pdmAllocated = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE,
-                                                     Size,
+                                                     max(Size, sizeof(DEVMODEW)),
                                                      TAG_DC);
+                RtlZeroMemory(pdmAllocated, sizeof(DEVMODEW));
                 RtlCopyMemory(pdmAllocated, pdmInit, Size);
                 pdmAllocated->dmSize = dmSize;
                 pdmAllocated->dmDriverExtra = dmDriverExtra;
