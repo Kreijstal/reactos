@@ -69,7 +69,8 @@ HandleStyles(
 
     if (cStyles > 0)
     {
-        if (deltax > deltay)
+        /* The same axis as in the functions below */
+        if (deltax >= deltay)
         {
             offStyle = -(LONGLONG)Translate->x;
             diStyle = dx;
@@ -259,7 +260,7 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 if (y == lStyleMax)
                 {
                     ASSERT(cStyles);
-                    iStyle = (iStyle - 1) % cStyles;
+                    iStyle = (iStyle + cStyles - 1) % cStyles;
                     lStyleMax = y - pulStyles[iStyle];
                 }
                 error = error + deltax;
@@ -362,7 +363,7 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 if (x == lStyleMax)
                 {
                     ASSERT(cStyles);
-                    iStyle = (iStyle - 1) % cStyles;
+                    iStyle = (iStyle + cStyles - 1) % cStyles;
                     lStyleMax = x - pulStyles[iStyle];
                 }
                 error = error + deltay;
@@ -433,7 +434,7 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 if (y == lStyleMax)
                 {
                     ASSERT(cStyles);
-                    iStyle = (iStyle - 1) % cStyles;
+                    iStyle = (iStyle + cStyles - 1) % cStyles;
                     lStyleMax = y - pulStyles[iStyle];
                 }
                 error = error + deltax;
@@ -449,7 +450,7 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
                 if (x == lStyleMax)
                 {
                     ASSERT(cStyles);
-                    iStyle = (iStyle - 1) % cStyles;
+                    iStyle = (iStyle + cStyles - 1) % cStyles;
                     lStyleMax = x - pulStyles[iStyle];
                 }
                 error = error + deltay;
