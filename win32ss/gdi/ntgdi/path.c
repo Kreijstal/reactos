@@ -2229,7 +2229,8 @@ PATH_WidenPathEx(DC *dc, PPATH pPath)
     UINT penWidth, penStyle;
     DWORD obj_type;
     LPEXTLOGPEN elp;
-    PDC_ATTR pdcattr = dc->pdcattr;
+    /* User mode can change the attributes at any time */
+    HPEN hpen = *(HPEN volatile *)&dc->pdcattr->hpen;
 
     if (pPath->state != PATH_Closed)
     {
@@ -2238,7 +2239,7 @@ PATH_WidenPathEx(DC *dc, PPATH pPath)
         return NULL;
     }
 
-    size = GreGetObject(pdcattr->hpen, 0, NULL);
+    size = GreGetObject(hpen, 0, NULL);
     if (!size)
     {
         TRACE("PWP 2\n");
@@ -2254,9 +2255,15 @@ PATH_WidenPathEx(DC *dc, PPATH pPath)
         return NULL;
     }
 
-    GreGetObject(pdcattr->hpen, size, elp);
+    if (GreGetObject(hpen, size, elp) != size)
+    {
+        /* The pen was deleted */
+        EngSetLastError(ERROR_CAN_NOT_COMPLETE);
+        ExFreePoolWithTag(elp, TAG_PATH);
+        return NULL;
+    }
 
-    obj_type = GDI_HANDLE_GET_TYPE(pdcattr->hpen);
+    obj_type = GDI_HANDLE_GET_TYPE(hpen);
     if (obj_type == GDI_OBJECT_TYPE_PEN)
     {
         penStyle = ((LOGPEN*)elp)->lopnStyle;
