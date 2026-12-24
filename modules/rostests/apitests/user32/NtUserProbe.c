@@ -463,6 +463,28 @@ static void Test_BuildHwndList(void)
     ok(!NT_SUCCESS(NtUserBuildHwndList(NULL, NULL, FALSE, 0, _countof(ahwnd), ahwnd, s_pReserved)), "It worked\n");
 }
 
+static void Test_WindowStationName(void)
+{
+    OBJECT_ATTRIBUTES oa;
+    UNICODE_STRING us;
+    HWINSTA hwinsta;
+
+    /* The object attributes are valid but the name is not */
+    InitializeObjectAttributes(&oa, s_pReserved, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    ok(NtUserOpenWindowStation(&oa, 0) == NULL, "There is a window station\n");
+    ok(NtUserCreateWindowStation(&oa, 0, 0, 0, 0, 0, 0) == NULL, "There is a window station\n");
+    oa.ObjectName = KERNEL_ADDRESS;
+    hwinsta = NtUserOpenWindowStation(&oa, 0);
+    ok(hwinsta == NULL, "There is a window station\n");
+    ok(NtUserCreateWindowStation(&oa, 0, 0, 0, 0, 0, 0) == NULL, "There is a window station\n");
+
+    us.Length = us.MaximumLength = 8;
+    us.Buffer = KERNEL_ADDRESS;
+    oa.ObjectName = &us;
+    ok(NtUserOpenWindowStation(&oa, 0) == NULL, "There is a window station\n");
+    ok(NtUserCreateWindowStation(&oa, 0, 0, 0, 0, 0, 0) == NULL, "There is a window station\n");
+}
+
 static void Test_WindowStationTeb(void)
 {
     PTEB Teb = NtCurrentTeb();
@@ -510,6 +532,7 @@ START_TEST(NtUserProbe)
         Test_SystemParametersInfo,
         Test_BroadcastSystemMessage,
         Test_BuildHwndList, /* 26 */
+        Test_WindowStationName,
         Test_WindowStationTeb,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
