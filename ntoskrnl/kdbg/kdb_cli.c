@@ -1472,6 +1472,15 @@ GetNextFrame(
     PRUNTIME_FUNCTION FunctionEntry;
     ULONG64 ImageBase, EstablisherFrame;
     PVOID HandlerData;
+    ULONG_PTR ReturnAddress;
+
+    /* A page fault at this IRQL is a bug check, not an exception */
+    if (!NT_SUCCESS(KdbpSafeReadMemory(&ReturnAddress,
+                                       (PVOID)Context->Rsp,
+                                       sizeof(ReturnAddress))))
+    {
+        return FALSE;
+    }
 
     _SEH2_TRY
     {
@@ -1481,7 +1490,7 @@ GetNextFrame(
         {
             /* No function entry, so this must be a leaf function. Pop the return address from the stack.
             Note: this can happen after the first frame as the result of an exception */
-            Context->Rip = *(DWORD64*)Context->Rsp;
+            Context->Rip = ReturnAddress;
             Context->Rsp += sizeof(DWORD64);
             return TRUE;
         }
