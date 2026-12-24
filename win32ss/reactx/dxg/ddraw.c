@@ -254,15 +254,12 @@ intDdCreateDirectDrawLocal(HDEV hDev)
 {
     PEDD_DIRECTDRAW_GLOBAL peDdGl = NULL;
     PEDD_DIRECTDRAW_LOCAL peDdL = NULL;
-    PDD_ENTRY AllocRet;
 
     peDdGl = (PEDD_DIRECTDRAW_GLOBAL)gpEngFuncs.DxEngGetHdevData(hDev, DxEGShDevData_eddg);
 
-    AllocRet = DdHmgAlloc(sizeof(EDD_DIRECTDRAW_LOCAL), ObjType_DDLOCAL_TYPE, TRUE);
-    if (!AllocRet) 
+    peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgAlloc(sizeof(EDD_DIRECTDRAW_LOCAL), ObjType_DDLOCAL_TYPE, TRUE);
+    if (!peDdL)
         return NULL;
-
-    peDdL = (PEDD_DIRECTDRAW_LOCAL)AllocRet->pobj;
 
     /* initialize DIRECTDRAW_LOCAL */
     peDdL->peDirectDrawLocal_prev = peDdGl->peDirectDrawLocalList;
@@ -714,7 +711,7 @@ intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal
         // check if surface is locked and belongs to correct DirectDrawLocal
         if ((pSurface)&&((pSurface->peDirectDrawLocal != peDdL)||(!pSurface->hSecure)))
         {
-            InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+            InterlockedDecrement((VOID*)&pSurface->pobj.cExclusiveLock);
             return NULL;
         }
     }
@@ -772,13 +769,34 @@ DxDdCreateSurfaceObject(HANDLE hDirectDrawLocal,
     HANDLE RetVal = FALSE;
     PEDD_DIRECTDRAW_LOCAL peDdL = NULL;
     PEDD_SURFACE pDdSurface = NULL;
+    DD_SURFACE_LOCAL SurfaceLocal;
+    DD_SURFACE_MORE SurfaceMore;
+    DD_SURFACE_GLOBAL SurfaceGlobal;
+    BOOL Captured = TRUE;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(puSurfaceLocal, sizeof(*puSurfaceLocal), 1);
+        SurfaceLocal = *puSurfaceLocal;
+        ProbeForRead(puSurfaceMore, sizeof(*puSurfaceMore), 1);
+        SurfaceMore = *puSurfaceMore;
+        ProbeForRead(puSurfaceGlobal, sizeof(*puSurfaceGlobal), 1);
+        SurfaceGlobal = *puSurfaceGlobal;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Captured = FALSE;
+    }
+    _SEH2_END;
+    if (!Captured)
+        return RetVal;
 
     peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgLock(hDirectDrawLocal, ObjType_DDLOCAL_TYPE, FALSE);
 
     if (!peDdL)
         return RetVal;
 
-    pDdSurface = intDdCreateNewSurfaceObject(peDdL, hSurface, puSurfaceGlobal, puSurfaceLocal, puSurfaceMore);
+    pDdSurface = intDdCreateNewSurfaceObject(peDdL, hSurface, &SurfaceGlobal, &SurfaceLocal, &SurfaceMore);
     if (!pDdSurface)
     {
         InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);

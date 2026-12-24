@@ -978,6 +978,55 @@ static void Test_DdCanCreateD3DBuffer(void)
     ok_ptr(Data.lpDD, NULL);
 }
 
+static void Test_DdCreateSurface(void)
+{
+    HANDLE hdd = CreateDirectDraw(), hSurface = NULL, hNew = NULL;
+    DD_CREATESURFACEDATA Data;
+    DD_SURFACE_GLOBAL Global;
+    DD_SURFACE_LOCAL Local;
+    DD_SURFACE_MORE More;
+    DDSURFACEDESC2 Desc;
+
+    if (!hdd)
+        return;
+
+    ZeroMemory(&Desc, sizeof(Desc));
+    ZeroMemory(&Global, sizeof(Global));
+    ZeroMemory(&Local, sizeof(Local));
+    ZeroMemory(&More, sizeof(More));
+    NtGdiDdCreateSurface(hdd, &hSurface, (DDSURFACEDESC *)&Desc, &Global, &Local, &More, s_pReserved, &hNew);
+    NtGdiDdCreateSurface(hdd, &hSurface, (DDSURFACEDESC *)&Desc, &Global, &Local, &More, KERNEL_ADDRESS, &hNew);
+    ZeroMemory(&Data, sizeof(Data));
+    Data.dwSCnt = 1;
+    NtGdiDdCreateSurface(hdd, &hSurface, (DDSURFACEDESC *)&Desc, &Global, s_pReserved, &More, &Data, &hNew);
+    NtGdiDdCreateSurface(hdd, &hSurface, (DDSURFACEDESC *)&Desc, &Global, KERNEL_ADDRESS, &More, &Data, &hNew);
+    /* The size of the arrays does not fit in 32 bits */
+    Data.dwSCnt = 0x80000000;
+    Local.ddsCaps.dwCaps = DDSCAPS_VISIBLE;
+    NtGdiDdCreateSurface(hdd, &hSurface, (DDSURFACEDESC *)&Desc, &Global, &Local, &More, &Data, &hNew);
+    ok(TRUE, "\n");
+}
+
+static void Test_DdCreateSurfaceObject(void)
+{
+    HANDLE hdd = CreateDirectDraw(), hSurface;
+    DD_SURFACE_GLOBAL Global;
+    DD_SURFACE_LOCAL Local;
+    DD_SURFACE_MORE More;
+
+    if (!hdd)
+        return;
+
+    ZeroMemory(&Global, sizeof(Global));
+    ZeroMemory(&Local, sizeof(Local));
+    ZeroMemory(&More, sizeof(More));
+    ok_ptr(NtGdiDdCreateSurfaceObject(hdd, NULL, s_pReserved, &More, &Global, TRUE), NULL);
+    ok_ptr(NtGdiDdCreateSurfaceObject(hdd, NULL, &Local, KERNEL_ADDRESS, &Global, TRUE), NULL);
+    ok_ptr(NtGdiDdCreateSurfaceObject(hdd, NULL, &Local, &More, KERNEL_ADDRESS, TRUE), NULL);
+    hSurface = NtGdiDdCreateSurfaceObject(hdd, NULL, &Local, &More, &Global, TRUE);
+    ok(hSurface != NULL, "No surface\n");
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -1026,6 +1075,8 @@ START_TEST(NtGdiProbe)
         Test_DdGetDriverInfo,
         Test_DdCanCreateSurface,
         Test_DdCanCreateD3DBuffer,
+        Test_DdCreateSurface,
+        Test_DdCreateSurfaceObject, /* 46 */
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
