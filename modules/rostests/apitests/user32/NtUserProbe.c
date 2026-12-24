@@ -235,6 +235,29 @@ static void Test_GetRawInputData(void)
     DestroyWindow(hwnd);
 }
 
+static VOID CALLBACK WinEventProc(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object, LONG child, DWORD thread, DWORD time)
+{
+}
+
+static void Test_SetWinEventHook_Range(void)
+{
+    HWINEVENTHOOK hhk;
+    DWORD dwTime = GetTickCount();
+
+    /* All events after EVENT_MAX. win32k must not count through them, this blocks all other threads. */
+    hhk = NtUserSetWinEventHook(0x80000000, 0xFFFFFFFF, NULL, NULL, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    if (hhk)
+        ok_int(NtUserUnhookWinEvent(hhk), TRUE);
+    hhk = NtUserSetWinEventHook(EVENT_MIN, 0xFFFFFFFF, NULL, NULL, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    if (hhk)
+        ok_int(NtUserUnhookWinEvent(hhk), TRUE);
+    dwTime = GetTickCount() - dwTime;
+    ok(dwTime < 500, "It took %lu ms\n", dwTime);
+    hhk = NtUserSetWinEventHook(EVENT_MIN, EVENT_MAX, NULL, NULL, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    ok(hhk != NULL, "No hook\n");
+    ok_int(NtUserUnhookWinEvent(hhk), TRUE);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -251,6 +274,7 @@ START_TEST(NtUserProbe)
         Test_RegisterRawInputDevices,
         Test_GetRawInputBuffer, /* 11 */
         Test_GetRawInputData,
+        Test_SetWinEventHook_Range,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
