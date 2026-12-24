@@ -32,6 +32,18 @@ static HWND CreateTestWindow(DWORD style)
                            NULL, NULL, GetModuleHandleW(NULL), NULL);
 }
 
+static void Test_SetScrollInfo(void)
+{
+    SCROLLINFO si = { sizeof(si), SIF_RANGE, 0, 100 };
+
+    ok_int(NtUserSetScrollInfo(GetDesktopWindow(), SB_VERT, &si, FALSE), 0);
+}
+
+static void Test_EnableScrollBar(void)
+{
+    ok_int(NtUserEnableScrollBar(GetDesktopWindow(), SB_VERT, ESB_ENABLE_BOTH), FALSE);
+}
+
 static void Test_SetWindowWord(void)
 {
     static const INT s_Index[] = { 0, 2, 0x10000, 0x7FFFFFF0 };
@@ -85,6 +97,8 @@ START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
     {
+        Test_SetScrollInfo, /* 1 */
+        Test_EnableScrollBar,
         Test_SetWindowWord,
         Test_SetClassLong_WndExtra,
         Test_GetClassName,
