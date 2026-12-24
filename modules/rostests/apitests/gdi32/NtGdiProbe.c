@@ -12,6 +12,7 @@
 #include "precomp.h"
 #include <prntfont.h>
 #include <ndk/exfuncs.h>
+#include <d3dkmthk.h>
 #include <ntgdi.h>
 
 /* The top page of the address space is never mapped, on 32 and 64 bit */
@@ -748,6 +749,85 @@ static void Test_StretchBlt_Time(void)
     DeleteDC(hdcSrc);
 }
 
+static void InitMemoryDesc(D3DKMT_CREATEDCFROMMEMORY *pDesc, PVOID pMemory)
+{
+    ZeroMemory(pDesc, sizeof(*pDesc));
+    pDesc->pMemory = pMemory;
+    pDesc->Format = D3DDDIFMT_X8R8G8B8;
+    pDesc->Width = 16;
+    pDesc->Height = 16;
+    pDesc->Pitch = 16 * 4;
+    pDesc->hDeviceDc = s_hdc;
+}
+
+static void Test_CreateDCFromMemory(void)
+{
+    D3DKMT_CREATEDCFROMMEMORY Desc;
+    D3DKMT_DESTROYDCFROMMEMORY Destroy;
+    DWORD Before = GetHandleCount(), After;
+    PDWORD pdw = (PDWORD)s_pPages;
+
+    InitMemoryDesc(&Desc, s_pPages);
+    ok_ntstatus(NtGdiDdDDICreateDCFromMemory(&Desc), STATUS_SUCCESS);
+    ok_long(SetPixel(Desc.hDc, 1, 1, RGB(1, 2, 3)), RGB(1, 2, 3));
+    GdiFlush();
+    ok_long(pdw[17], 0x010203);
+    Destroy.hDc = Desc.hDc;
+    Destroy.hBitmap = Desc.hBitmap;
+    ok_ntstatus(NtGdiDdDDIDestroyDCFromMemory(&Destroy), STATUS_SUCCESS);
+
+    ok_ntstatus(NtGdiDdDDICreateDCFromMemory(NULL), STATUS_INVALID_PARAMETER);
+    ok_ntstatus(NtGdiDdDDICreateDCFromMemory(s_pReserved), STATUS_INVALID_PARAMETER);
+    ok_ntstatus(NtGdiDdDDICreateDCFromMemory(KERNEL_ADDRESS), STATUS_INVALID_PARAMETER);
+
+    After = GetHandleCount();
+    ok(After == Before, "There were %lu objects, now %lu\n", Before, After);
+}
+
+static void Test_DestroyDCFromMemory(void)
+{
+    ok_ntstatus(NtGdiDdDDIDestroyDCFromMemory(NULL), STATUS_INVALID_PARAMETER);
+    ok_ntstatus(NtGdiDdDDIDestroyDCFromMemory(s_pReserved), STATUS_INVALID_PARAMETER);
+    ok_ntstatus(NtGdiDdDDIDestroyDCFromMemory(KERNEL_ADDRESS), STATUS_INVALID_PARAMETER);
+}
+
+static void Test_CreateDCFromMemory_Bits(void)
+{
+    D3DKMT_CREATEDCFROMMEMORY Desc;
+    DWORD Before = GetHandleCount(), After;
+
+    /* The bits must be memory of the program, all of them */
+    InitMemoryDesc(&Desc, KERNEL_ADDRESS);
+    ok(!NT_SUCCESS(NtGdiDdDDICreateDCFromMemory(&Desc)), "It worked with an address of the kernel\n");
+    if (Desc.hDc)
+        PatBlt(Desc.hDc, 0, 0, 16, 16, BLACKNESS);
+    InitMemoryDesc(&Desc, s_pReserved);
+    ok(!NT_SUCCESS(NtGdiDdDDICreateDCFromMemory(&Desc)), "It worked without memory\n");
+    InitMemoryDesc(&Desc, s_pPages);
+    Desc.Height = 1000;
+    ok(!NT_SUCCESS(NtGdiDdDDICreateDCFromMemory(&Desc)), "It worked with too little memory\n");
+
+    After = GetHandleCount();
+    ok(After == Before, "There were %lu objects, now %lu\n", Before, After);
+}
+
+static void Test_CreateDCFromMemory_Size(void)
+{
+    D3DKMT_CREATEDCFROMMEMORY Desc;
+    DWORD Before = GetHandleCount(), After;
+
+    /* No bitmap can be this wide */
+    InitMemoryDesc(&Desc, s_pPages);
+    Desc.Format = D3DDDIFMT_P8;
+    Desc.Width = 0x80000000;
+    Desc.Pitch = 0x80000000;
+    Desc.Height = 1;
+    ok(!NT_SUCCESS(NtGdiDdDDICreateDCFromMemory(&Desc)), "It worked with a negative width\n");
+
+    After = GetHandleCount();
+    ok(After == Before, "There were %lu objects, now %lu\n", Before, After);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -782,6 +862,10 @@ START_TEST(NtGdiProbe)
         Test_Polygon_Tall,
         Test_PolyBezier_Many,
         Test_StretchBlt_Time,
+        Test_CreateDCFromMemory, /* 31 */
+        Test_DestroyDCFromMemory,
+        Test_CreateDCFromMemory_Bits,
+        Test_CreateDCFromMemory_Size,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
