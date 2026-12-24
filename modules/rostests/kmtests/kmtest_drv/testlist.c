@@ -79,6 +79,8 @@ KMT_TESTFUNC Test_IoFilesystemStress;
 KMT_TESTFUNC Test_IoInterrupt;
 KMT_TESTFUNC Test_IoScsiTaggedInquiry;
 KMT_TESTFUNC Test_IoIrp;
+KMT_TESTFUNC Test_IoRemoveQueryHold;
+KMT_TESTFUNC Test_IoRemoveQueryRelease;
 KMT_TESTFUNC Test_IoResource;
 KMT_TESTFUNC Test_IoMdl;
 KMT_TESTFUNC Test_IoPciBridgeBarCheck;
@@ -302,6 +304,8 @@ const KMT_TEST TestList[] =
     { "IoInterrupt",                        Test_IoInterrupt },
     { "IoScsiTaggedInquiry",                Test_IoScsiTaggedInquiry },
     { "IoIrp",                              Test_IoIrp },
+    { "-IoRemoveQueryHold",                 Test_IoRemoveQueryHold },
+    { "-IoRemoveQueryRelease",              Test_IoRemoveQueryRelease },
     { "IoResource",                         Test_IoResource },
     { "IoMdl",                              Test_IoMdl },
     { "-IoPciBridgeBarCheck",               Test_IoPciBridgeBarCheck },

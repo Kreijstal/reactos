@@ -457,11 +457,38 @@ PiGetNextDevNode(
 }
 
 /**
+ * @brief      References the PDO of a device node, unless its device is gone
+ *
+ * IopDeviceTreeLock must be held. The node of a removed device whose bus driver
+ * deleted the PDO stays in the tree until the last reference to the PDO is gone
+ * (IopFreeDeviceNode). The device does not exist any more, whoever holds these
+ * references, and there may be a new one with the same instance path. When there
+ * are none left, the PDO must not be referenced again, it would be deleted twice.
+ *
+ * The PDO of a disabled or ejected device is not deleted: that device is found.
+ *
+ * @return     FALSE if the device is gone
+ */
+static
+BOOLEAN
+PiReferenceDevNode(
+    _In_ PDEVICE_NODE DeviceNode)
+{
+    PDEVICE_OBJECT DeviceObject = DeviceNode->PhysicalDeviceObject;
+
+    if (DeviceNode->State == DeviceNodeRemoved &&
+        (IoGetDevObjExtension(DeviceObject)->ExtensionFlags & DOE_DELETE_PENDING))
+    {
+        return FALSE;
+    }
+
+    return ObReferenceObjectSafe(DeviceObject);
+}
+
+/**
  * @brief      References the device node that is related to another one
  *
- * A device node stays in the tree until the last reference to its PDO is gone
- * and the PDO is being deleted (IopFreeDeviceNode). Such a PDO must not be
- * referenced again, it would be deleted twice: the device is gone already.
+ * A device that is gone is skipped, see PiReferenceDevNode.
  *
  * @param[in]  DeviceNode  A device node whose PDO is referenced
  * @param[in]  Relation    PNP_GET_PARENT_DEVICE, PNP_GET_CHILD_DEVICE or PNP_GET_SIBLING_DEVICE
@@ -482,13 +509,13 @@ PiReferenceRelatedDevNode(
     if (Relation == PNP_GET_PARENT_DEVICE)
     {
         Node = DeviceNode->Parent;
-        if (Node != NULL && !ObReferenceObjectSafe(Node->PhysicalDeviceObject))
+        if (Node != NULL && !PiReferenceDevNode(Node))
             Node = NULL;
     }
     else
     {
         Node = (Relation == PNP_GET_CHILD_DEVICE) ? DeviceNode->Child : DeviceNode->Sibling;
-        while (Node != NULL && !ObReferenceObjectSafe(Node->PhysicalDeviceObject))
+        while (Node != NULL && !PiReferenceDevNode(Node))
             Node = Node->Sibling;
     }
 
@@ -538,10 +565,9 @@ IopTraverseDeviceTree(
             }
             else
             {
-                /* See PiReferenceRelatedDevNode */
+                /* Skip the devices that are gone */
                 NextDeviceNode = PiGetNextDevNode(DeviceNode, Context->FirstDeviceNode);
-                while (NextDeviceNode != NULL &&
-                       !ObReferenceObjectSafe(NextDeviceNode->PhysicalDeviceObject))
+                while (NextDeviceNode != NULL && !PiReferenceDevNode(NextDeviceNode))
                 {
                     NextDeviceNode = PiGetNextDevNode(NextDeviceNode, Context->FirstDeviceNode);
                 }
