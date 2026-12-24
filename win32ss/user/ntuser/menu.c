@@ -266,6 +266,18 @@ PMENU get_win_sys_menu( HWND hwnd )
    return ret;
 }
 
+/*
+ * Releases the reference of a menu item or a menu window. A menu that the program
+ * destroyed before was only marked because of this reference, so it goes away now.
+ */
+static VOID
+IntReleaseUsedMenu(PMENU Menu, BOOL bDestroy)
+{
+    IntReleaseMenuObject(Menu);
+    if (bDestroy || UserObjectMarkedDestroy(Menu))
+        IntDestroyMenuObject(Menu, TRUE);
+}
+
 BOOL IntDestroyMenu( PMENU pMenu, BOOL bRecurse)
 {
     PMENU SubMenu;
@@ -291,12 +303,8 @@ BOOL IntDestroyMenu( PMENU pMenu, BOOL bRecurse)
            }
 
            /* Remove Item submenu */
-           if (bRecurse && SubMenu)//VerifyMenu(SubMenu))
-           {
-              /* Release submenu since it was referenced when inserted */
-              IntReleaseMenuObject(SubMenu);
-              IntDestroyMenuObject(SubMenu, bRecurse);
-           }
+           if (SubMenu)
+              IntReleaseUsedMenu(SubMenu, bRecurse);
        }
        /* Free the Item */
        DesktopHeapFree(pMenu->head.rpdesk, pMenu->rgItems );
@@ -604,10 +612,8 @@ IntRemoveMenuItem( PMENU pMenu, UINT nPos, UINT wFlags, BOOL bRecurse )
     /* Remove item */
 
     FreeMenuText(pMenu,item);
-    if (bRecurse && item->spSubMenu)
-    {
-       IntDestroyMenuObject(item->spSubMenu, bRecurse);
-    }
+    if (item->spSubMenu)
+       IntReleaseUsedMenu(item->spSubMenu, bRecurse);
     ////// Use cAlloced with inc's of 8's....
     if (--pMenu->cItems == 0)
     {
@@ -1019,9 +1025,9 @@ IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, LPMENUITEMINFOW lpmii, PUNI
             /* Make sure the submenu is marked as a popup menu */
             SubMenuObject->fFlags |= MNF_POPUP;
             // Now fix the test_subpopup_locked_by_menu tests....
-            if (MenuItem->spSubMenu) IntReleaseMenuObject(MenuItem->spSubMenu);
-            MenuItem->spSubMenu = SubMenuObject;
             UserReferenceObject(SubMenuObject);
+            if (MenuItem->spSubMenu) IntReleaseUsedMenu(MenuItem->spSubMenu, FALSE);
+            MenuItem->spSubMenu = SubMenuObject;
          }
          else
          {
@@ -1031,7 +1037,7 @@ IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, LPMENUITEMINFOW lpmii, PUNI
       }
       else
       {  // If submenu just dereference it.
-         if (MenuItem->spSubMenu) IntReleaseMenuObject(MenuItem->spSubMenu);
+         if (MenuItem->spSubMenu) IntReleaseUsedMenu(MenuItem->spSubMenu, FALSE);
          MenuItem->spSubMenu = NULL;
       }
    }
@@ -4626,7 +4632,7 @@ PopupMenuWndProc(
       {
          if (pPopupMenu->spmenu)
          {
-            IntReleaseMenuObject(pPopupMenu->spmenu);
+            IntReleaseUsedMenu(pPopupMenu->spmenu, FALSE);
          }
          DesktopHeapFree(Wnd->head.rpdesk, pPopupMenu );
          ((PMENUWND)Wnd)->ppopupmenu = 0;
@@ -4646,7 +4652,7 @@ PopupMenuWndProc(
         UserReferenceObject(pmenu);
         if (pPopupMenu->spmenu)
         {
-           IntReleaseMenuObject(pPopupMenu->spmenu);
+           IntReleaseUsedMenu(pPopupMenu->spmenu, FALSE);
         }
         pPopupMenu->spmenu = pmenu;
         break;
@@ -5339,6 +5345,7 @@ IntSetMenu(
       if (NULL != NewMenu->hWnd)
       {
          /* Can't use the same menu for two windows */
+         IntReleaseMenuObject(NewMenu);
          if (NULL != OldMenu)
          {
             IntReleaseMenuObject(OldMenu);
@@ -5545,10 +5552,8 @@ NtUserSetSystemMenu(HWND hWnd, HMENU hMenu)
 
    if (hMenu)
    {
-      /*
-       * Assign new menu handle and Up the Lock Count.
-       */
-      if (!(Menu = IntGetMenuObject(hMenu)))
+      /* The menu gets its reference when it becomes the submenu of the system menu */
+      if (!(Menu = UserGetMenuObject(hMenu)))
       {
          goto Exit; // Return FALSE
       }

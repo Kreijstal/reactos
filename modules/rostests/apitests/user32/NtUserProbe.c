@@ -885,6 +885,54 @@ static void Test_AcceleratorAlignment(void)
     DestroyAcceleratorTable(haccel);
 }
 
+static void Test_DestroySubMenu(void)
+{
+    HMENU hmenu, hmenuSub, hmenuSub2;
+    MENUITEMINFOW mii = { sizeof(mii), MIIM_SUBMENU };
+    DWORD Before, After;
+    UINT i, iCase;
+
+    for (iCase = 0; iCase < 5; ++iCase)
+    {
+        Before = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        for (i = 0; i < 50; ++i)
+        {
+            hmenu = CreateMenu();
+            hmenuSub = CreatePopupMenu();
+            ok_int(AppendMenuW(hmenuSub, MF_STRING, 1, L"Item"), TRUE);
+            ok_int(AppendMenuW(hmenu, MF_POPUP, (UINT_PTR)hmenuSub, L"Menu"), TRUE);
+            switch (iCase)
+            {
+                case 0: /* Destroyed while it is a submenu */
+                    ok_int(DestroyMenu(hmenuSub), TRUE);
+                    break;
+                case 1: /* DeleteMenu destroys the submenu */
+                    ok_int(DeleteMenu(hmenu, 0, MF_BYPOSITION), TRUE);
+                    break;
+                case 2: /* RemoveMenu doesn't */
+                    ok_int(RemoveMenu(hmenu, 0, MF_BYPOSITION), TRUE);
+                    ok_int(IsMenu(hmenuSub), TRUE);
+                    ok_int(DestroyMenu(hmenuSub), TRUE);
+                    break;
+                case 3: /* Destroyed before another submenu takes its place */
+                    ok_int(DestroyMenu(hmenuSub), TRUE);
+                    hmenuSub2 = mii.hSubMenu = CreatePopupMenu();
+                    ok_int(SetMenuItemInfoW(hmenu, 0, TRUE, &mii), TRUE);
+                    ok(GetSubMenu(hmenu, 0) == hmenuSub2, "Wrong submenu\n");
+                    break;
+                case 4: /* Destroyed with its menu */
+                    break;
+            }
+            ok_int(IsMenu(hmenuSub), iCase == 4);
+            ok_int(DestroyMenu(hmenu), TRUE);
+            ok_int(IsMenu(hmenu), FALSE);
+            ok_int(IsMenu(hmenuSub), FALSE);
+        }
+        After = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        ok(After == Before, "Case %u: there were %lu objects, now %lu\n", iCase, Before, After);
+    }
+}
+
 typedef NTSTATUS (NTAPI *PCALLBACK)(PVOID, ULONG);
 
 static PVOID s_pResult;
@@ -1048,6 +1096,7 @@ START_TEST(NtUserProbe)
         Test_FindExistingCursorIcon,
         Test_SecuredTeb,
         Test_AcceleratorAlignment,
+        Test_DestroySubMenu,
         Test_CallbackResult,
         Test_DdeDataWithoutBlock,
     };
