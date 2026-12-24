@@ -1807,7 +1807,7 @@ NtUserToUnicodeEx(
 {
     PTHREADINFO pti;
     BYTE afKeyState[256 * 2 / 8] = {0};
-    PWCHAR pwszBuff = NULL;
+    WCHAR awcBuff[4] = {0}; /* There are not more than two characters */
     INT i, iRet = 0;
     PKL pKl = NULL;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -1841,13 +1841,12 @@ NtUserToUnicodeEx(
     }
     _SEH2_END;
 
-    pwszBuff = ExAllocatePoolWithTag(NonPagedPool, sizeof(WCHAR) * cchBuff, TAG_STRING);
-    if (!pwszBuff)
+    if (cchBuff < 0)
     {
-        ERR("ExAllocatePoolWithTag(%u) failed\n", sizeof(WCHAR) * cchBuff);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
-    RtlZeroMemory(pwszBuff, sizeof(WCHAR) * cchBuff);
+    cchBuff = min(cchBuff, _countof(awcBuff));
 
     UserEnterExclusive(); // Note: We modify wchDead static variable
 
@@ -1865,14 +1864,14 @@ NtUserToUnicodeEx(
         iRet = IntToUnicodeEx(wVirtKey,
                             wScanCode,
                             afKeyState,
-                            pwszBuff,
+                            awcBuff,
                             cchBuff,
                             wFlags,
                             pKl->spkf->pKbdTbl);
 
         if (iRet)
         {
-            Status = MmCopyToCaller(pwszBuffUnsafe, pwszBuff, cchBuff * sizeof(WCHAR));
+            Status = MmCopyToCaller(pwszBuffUnsafe, awcBuff, cchBuff * sizeof(WCHAR));
         }
     }
     else
@@ -1880,8 +1879,6 @@ NtUserToUnicodeEx(
         ERR("No keyboard layout ?!\n");
         Status = STATUS_INVALID_HANDLE;
     }
-
-    ExFreePoolWithTag(pwszBuff, TAG_STRING);
 
     if (!NT_SUCCESS(Status))
     {
