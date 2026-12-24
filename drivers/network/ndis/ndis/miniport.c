@@ -138,6 +138,19 @@ MiniGetFirstWorkItem(
     return NULL;
 }
 
+static
+BOOLEAN
+MiniIsPacketClosing(
+    PNDIS_PACKET Packet)
+/*
+ * FUNCTION: Tells whether the binding that sent a packet is closed: the
+ *           packet must not wait in the work queue then, nothing takes it out
+ *           any more (ProAbortQueuedSends). The adapter's lock must be held.
+ */
+{
+    return ((PADAPTER_BINDING)Packet->Reserved[1])->Closing;
+}
+
 BOOLEAN
 MiniQueueSendIfBusy(
     PLOGICAL_ADAPTER Adapter,
@@ -170,6 +183,13 @@ MiniQueueSendIfBusy(
     {
         KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
         return FALSE;
+    }
+
+    if (MiniIsPacketClosing(Packet))
+    {
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        *Status = NDIS_STATUS_CLOSING;
+        return TRUE;
     }
 
     WorkItem = ExAllocatePool(NonPagedPool, sizeof(NDIS_MINIPORT_WORK_ITEM));
@@ -782,21 +802,21 @@ MiniRequestComplete(
     KeLowerIrql(OldIrql);
 }
 
-VOID NTAPI
-MiniSendComplete(
-    IN  NDIS_HANDLE     MiniportAdapterHandle,
-    IN  PNDIS_PACKET    Packet,
-    IN  NDIS_STATUS     Status)
+VOID
+MiniEndSend(
+    PLOGICAL_ADAPTER Adapter,
+    PNDIS_PACKET     Packet,
+    NDIS_STATUS      Status,
+    BOOLEAN          KickWorker)
 /*
- * FUNCTION: Forwards a message to the initiating protocol saying
- *           that a packet was handled
+ * FUNCTION: Tells the protocol that a packet it sent is complete
  * ARGUMENTS:
- *     NdisAdapterHandle = Handle input to MiniportInitialize
- *     Packet            = Pointer to NDIS packet that was sent
- *     Status            = Status of send operation
+ *     Adapter    = Adapter the packet was sent on
+ *     Packet     = The packet
+ *     Status     = Status of the send
+ *     KickWorker = Whether a send waiting for the miniport may go now
  */
 {
-    PLOGICAL_ADAPTER Adapter = MiniportAdapterHandle;
     PADAPTER_BINDING AdapterBinding;
     KIRQL OldIrql;
     PSCATTER_GATHER_LIST SGList;
@@ -836,12 +856,29 @@ MiniSendComplete(
 
     KeLowerIrql(OldIrql);
 
-    /* A send waiting for the miniport may go now */
-    MiniKickWorker(Adapter);
+    if (KickWorker)
+        MiniKickWorker(Adapter);
 
     /* The protocol may have closed the binding: it can go now, and the
      * adapter after it */
     ProSendDone(AdapterBinding);
+}
+
+VOID NTAPI
+MiniSendComplete(
+    IN  NDIS_HANDLE     MiniportAdapterHandle,
+    IN  PNDIS_PACKET    Packet,
+    IN  NDIS_STATUS     Status)
+/*
+ * FUNCTION: Forwards a message to the initiating protocol saying
+ *           that a packet was handled
+ * ARGUMENTS:
+ *     NdisAdapterHandle = Handle input to MiniportInitialize
+ *     Packet            = Pointer to NDIS packet that was sent
+ *     Status            = Status of send operation
+ */
+{
+    MiniEndSend(MiniportAdapterHandle, Packet, Status, TRUE);
 }
 
 
@@ -1549,7 +1586,7 @@ MiniReleaseSerialization(
 }
 
 static
-VOID
+BOOLEAN
 MiniInsertSendWorkItem(
     PLOGICAL_ADAPTER         Adapter,
     PNDIS_MINIPORT_WORK_ITEM WorkItem,
@@ -1562,6 +1599,13 @@ MiniInsertSendWorkItem(
     WorkItem->WorkItemContext = Packet;
 
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+    if (MiniIsPacketClosing(Packet))
+    {
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        ExFreePool(WorkItem);
+        return FALSE;
+    }
+
     if (Head)
     {
         WorkItem->Link.Next = (PSINGLE_LIST_ENTRY)Adapter->WorkQueueHead;
@@ -1579,6 +1623,8 @@ MiniInsertSendWorkItem(
         Adapter->WorkQueueTail = WorkItem;
     }
     KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+    return TRUE;
 }
 
 NDIS_STATUS
@@ -1627,11 +1673,11 @@ MiniSendSerialized(
     if (!MiniTakeSerialization(Adapter))
     {
         /* The owner starts the worker when it releases the miniport */
-        MiniInsertSendWorkItem(Adapter, WorkItem, Packet, Requeue);
-        Adapter->SerialSendDeferred = TRUE;
+        *Queued = MiniInsertSendWorkItem(Adapter, WorkItem, Packet, Requeue);
+        if (*Queued)
+            Adapter->SerialSendDeferred = TRUE;
         KeReleaseSpinLockFromDpcLevel(&Adapter->SerialLock);
-        *Queued = TRUE;
-        return NDIS_STATUS_PENDING;
+        return *Queued ? NDIS_STATUS_PENDING : NDIS_STATUS_CLOSING;
     }
     KeReleaseSpinLockFromDpcLevel(&Adapter->SerialLock);
 
@@ -1643,9 +1689,8 @@ MiniSendSerialized(
 
     if (Wait)
     {
-        MiniInsertSendWorkItem(Adapter, WorkItem, Packet, Requeue);
-        NdisStatus = NDIS_STATUS_PENDING;
-        *Queued = TRUE;
+        *Queued = MiniInsertSendWorkItem(Adapter, WorkItem, Packet, Requeue);
+        NdisStatus = *Queued ? NDIS_STATUS_PENDING : NDIS_STATUS_CLOSING;
     }
     else
     {
@@ -1669,9 +1714,12 @@ MiniSendSerialized(
         {
             /* Requeuing at the top takes no allocation */
             NdisStatus = MiniQueueWorkItem(Adapter, NdisWorkItemSend, Packet, TRUE);
-            ASSERT(NdisStatus == NDIS_STATUS_SUCCESS);
-            NdisStatus = NDIS_STATUS_PENDING;
-            *Queued = TRUE;
+            ASSERT(NdisStatus == NDIS_STATUS_SUCCESS || NdisStatus == NDIS_STATUS_CLOSING);
+            if (NdisStatus == NDIS_STATUS_SUCCESS)
+            {
+                NdisStatus = NDIS_STATUS_PENDING;
+                *Queued = TRUE;
+            }
         }
     }
 
@@ -1695,7 +1743,8 @@ MiniQueueWorkItem(
  *     WorkItemContext = Pointer to context information for work item
  *     Top             = Requeue a send the miniport refused, ahead of the others
  * RETURNS:
- *     NDIS_STATUS_SUCCESS if queued; NDIS_STATUS_RESOURCES if not, and the
+ *     NDIS_STATUS_SUCCESS if queued; NDIS_STATUS_RESOURCES, or
+ *     NDIS_STATUS_CLOSING for a packet of a closed binding, if not, and the
  *     caller still owns the work (it must fail it)
  */
 {
@@ -1707,6 +1756,13 @@ MiniQueueWorkItem(
     ASSERT(Adapter);
 
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+    if ((WorkItemType == NdisWorkItemSend || WorkItemType == NdisWorkItemSendLoopback) &&
+        MiniIsPacketClosing(WorkItemContext))
+    {
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        return NDIS_STATUS_CLOSING;
+    }
+
     if (Top)
     {
         if (WorkItemType == NdisWorkItemSend)

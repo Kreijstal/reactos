@@ -82,6 +82,9 @@ static volatile LONG TestTimerRuns;
 static ULONG IndicateMode;
 static volatile LONG HoldSends;     /* Keep one packet, refuse the others */
 static volatile LONG CompleteHeld;
+static volatile LONG ResourcesWanted;
+static volatile LONG StallRefusal;  /* Stay in MiniportSend until this is 0 */
+static volatile LONG InRefusal;
 static PNDIS_PACKET HeldPacket;
 static ULONG PacketFilter;
 static BOOLEAN SlowQueries;
@@ -177,6 +180,9 @@ LoopRxTimer(
     EnterMiniport();
     if (InterlockedExchange(&CompleteHeld, 0))
         EndHeldSend(NDIS_STATUS_SUCCESS);
+    /* NDIS tries to send what we refused */
+    if (InterlockedExchange(&ResourcesWanted, 0))
+        NdisMSendResourcesAvailable(MiniportHandle);
     while ((ListEntry = ExInterlockedRemoveHeadList(&RxList, &QueueLock)) != NULL)
     {
         Entry = CONTAINING_RECORD(ListEntry, LOOP_ENTRY, ListEntry);
@@ -313,7 +319,19 @@ LoopSend(
         BOOLEAN Held = (HeldPacket == NULL);
 
         if (Held)
+        {
             HeldPacket = Packet;
+        }
+        else if (StallRefusal)
+        {
+            ULONG i;
+
+            InterlockedExchange(&InRefusal, 1);
+            for (i = 0; StallRefusal && i < 2000 * 20; i++)
+                KeStallExecutionProcessor(50);
+            if (StallRefusal)
+                InterlockedIncrement(&Results.TimedOut);
+        }
         LeaveMiniport();
         return Held ? NDIS_STATUS_PENDING : NDIS_STATUS_RESOURCES;
     }
@@ -1272,9 +1290,26 @@ TestCloseSending(
     for (i = 0; i < NDIS5LOOP_SENDS; i++)
         SendFrame(i, 0, 0);
 
+    if (Mode == NDIS5LOOP_HELD_REFUSE)
+    {
+        /* NDIS has the second one, and it is not in the queue at the close */
+        InRefusal = 0;
+        InterlockedExchange(&StallRefusal, 1);
+        InterlockedExchange(&ResourcesWanted, 1);
+        NdisMSetTimer(&RxTimer, 1);
+        WaitForLong(&InRefusal, 1, 1000);
+    }
+
     NdisCloseAdapter(&Status, Primary->Handle);
     Results.CloseStatus = Status;
     Results.SendsAtClose = SendsOutstanding;
+    if (Mode == NDIS5LOOP_HELD_REFUSE)
+    {
+        /* Refused now, it is complete, whatever the miniport does with the
+         * first one */
+        InterlockedExchange(&StallRefusal, 0);
+        WaitForLong(&SendsOutstanding, 1, 1000);
+    }
     /* NDIS lost the binding of the sends */
     if (Status != NDIS_STATUS_PENDING)
         return;
@@ -1283,7 +1318,7 @@ TestCloseSending(
     if (Primary->Closed)
         InterlockedIncrement(&Results.EarlyClose);
 
-    if (Mode == NDIS5LOOP_HELD_COMPLETE)
+    if (Mode != NDIS5LOOP_HELD_HANG)
     {
         CompleteHeld = 1;
         NdisMSetTimer(&RxTimer, 1);

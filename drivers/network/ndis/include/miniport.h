@@ -279,6 +279,13 @@ MiniDequeueSendOfBinding(
     PLOGICAL_ADAPTER         Adapter,
     struct _ADAPTER_BINDING *Binding);
 
+VOID
+MiniEndSend(
+    PLOGICAL_ADAPTER Adapter,
+    PNDIS_PACKET     Packet,
+    NDIS_STATUS      Status,
+    BOOLEAN          KickWorker);
+
 NDIS_STATUS
 MiniReset(
     PLOGICAL_ADAPTER Adapter);
