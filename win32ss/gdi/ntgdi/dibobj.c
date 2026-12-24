@@ -2056,14 +2056,41 @@ NtGdiCreateDIBSection(
     DC *dc;
     BOOL bDesktopDC = FALSE;
     NTSTATUS Status = STATUS_SUCCESS;
+    PBITMAPINFO pbmiSafe;
+    PVOID pvBits = NULL;
+    UINT cjInfo;
 
     if (!bmi) return hbitmap; // Make sure.
 
     _SEH2_TRY
     {
         ProbeForRead(&bmi->bmiHeader.biSize, sizeof(DWORD), 1);
-        ProbeForRead(bmi, bmi->bmiHeader.biSize, 1);
-        ProbeForRead(bmi, DIB_BitmapInfoSize(bmi, (WORD)Usage), 1);
+        cjInfo = bmi->bmiHeader.biSize;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        SetLastNtError(_SEH2_GetExceptionCode());
+        _SEH2_YIELD(return NULL);
+    }
+    _SEH2_END;
+
+    /* The header tells how much follows it */
+    pbmiSafe = CaptureBitmapInfo(bmi, cjInfo);
+    if (!pbmiSafe)
+    {
+        return NULL;
+    }
+    cjInfo = pbmiSafe->bmiHeader.biSize;
+
+    _SEH2_TRY
+    {
+        UINT cjFull = min((UINT)DIB_BitmapInfoSize(pbmiSafe, (WORD)Usage), MAX_BITMAPINFO_SIZE);
+
+        if (cjFull > cjInfo)
+        {
+            ProbeForRead(bmi, cjFull, 1);
+            RtlCopyMemory((PBYTE)pbmiSafe + cjInfo, (PBYTE)bmi + cjInfo, cjFull - cjInfo);
+        }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -2074,6 +2101,7 @@ NtGdiCreateDIBSection(
     if(!NT_SUCCESS(Status))
     {
         SetLastNtError(Status);
+        ExFreePoolWithTag(pbmiSafe, 'imBG');
         return NULL;
     }
 
@@ -2087,9 +2115,9 @@ NtGdiCreateDIBSection(
     if ((dc = DC_LockDc(hDC)))
     {
         hbitmap = DIB_CreateDIBSection(dc,
-                                       bmi,
+                                       pbmiSafe,
                                        Usage,
-                                       Bits,
+                                       &pvBits,
                                        hSection,
                                        dwOffset,
                                        0);
@@ -2102,6 +2130,29 @@ NtGdiCreateDIBSection(
 
     if (bDesktopDC)
         NtGdiDeleteObjectApp(hDC);
+
+    ExFreePoolWithTag(pbmiSafe, 'imBG');
+
+    if (hbitmap && Bits)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWrite(Bits, sizeof(*Bits), 1);
+            *Bits = pvBits;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        if (!NT_SUCCESS(Status))
+        {
+            SetLastNtError(Status);
+            GreDeleteObject(hbitmap);
+            return NULL;
+        }
+    }
 
     return hbitmap;
 }
