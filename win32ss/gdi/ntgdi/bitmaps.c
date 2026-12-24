@@ -651,7 +651,7 @@ NtGdiSetBitmapBits(
     _SEH2_TRY
     {
         /* NOTE: Win2k3 doesn't check WORD alignment here. */
-        ProbeForWrite(pUnsafeBits, Bytes, 1);
+        ProbeForRead(pUnsafeBits, Bytes, 1);
         ret = UnsafeSetBitmapBits(psurf, Bytes, pUnsafeBits);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
