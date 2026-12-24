@@ -124,6 +124,7 @@ KMT_TESTFUNC Test_MmCygwinSectionStress;
 KMT_TESTFUNC Test_MmFaultAtDispatch;
 KMT_TESTFUNC Test_MmFaultHoldingPfnLock;
 KMT_TESTFUNC Test_MmFaultPreempt;
+KMT_TESTFUNC Test_MmPageOutLocked;
 KMT_TESTFUNC Test_MmPagedPoolCommit;
 KMT_TESTFUNC Test_MmPagedPoolPageOut;
 KMT_TESTFUNC Test_MmMdl;
@@ -344,6 +345,7 @@ const KMT_TEST TestList[] =
     { "-MmFaultAtDispatch",                 Test_MmFaultAtDispatch },     // Bugchecks 0xD1 by design
     { "-MmFaultHoldingPfnLock",             Test_MmFaultHoldingPfnLock }, // Bugchecks 0xD1 by design
     { "MmFaultPreempt",                     Test_MmFaultPreempt },
+    { "MmPageOutLocked",                    Test_MmPageOutLocked },
     { "MmPagedPoolCommit",                  Test_MmPagedPoolCommit },
     { "-MmPagedPoolPageOut",                Test_MmPagedPoolPageOut },   // Fills more paged pool than RAM
     { "MmMdl",                              Test_MmMdl },

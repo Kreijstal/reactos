@@ -673,7 +673,8 @@ MmReferencePage(PFN_NUMBER Pfn)
     ASSERT_IS_ROS_PFN(Pfn1);
 
     ASSERT(Pfn1->u3.e2.ReferenceCount != 0);
-    Pfn1->u3.e2.ReferenceCount++;
+    /* MmProbeAndLockPages changes the count without the PFN lock */
+    InterlockedIncrement16((PSHORT)&Pfn1->u3.e2.ReferenceCount);
 }
 
 ULONG
@@ -717,8 +718,7 @@ MmDereferencePage(PFN_NUMBER Pfn)
     ASSERT_IS_ROS_PFN(Pfn1);
 
     ASSERT(Pfn1->u3.e2.ReferenceCount != 0);
-    Pfn1->u3.e2.ReferenceCount--;
-    if (Pfn1->u3.e2.ReferenceCount == 0)
+    if (InterlockedDecrement16((PSHORT)&Pfn1->u3.e2.ReferenceCount) == 0)
     {
         /*
          * Producer-side invariant for the family of "stale page reuse"

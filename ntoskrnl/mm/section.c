@@ -6887,6 +6887,31 @@ MmDisableModifiedWriteOfSection(
 }
 
 /*
+ * Test support for kmtests: pages out one user page as the balancer does. The
+ * caller runs in the System process and knows that the page is in use.
+ */
+NTSTATUS
+NTAPI
+MmTestPageOutPage(
+    IN PFN_NUMBER Page)
+{
+    NTSTATUS Status;
+    KIRQL OldIrql;
+
+    OldIrql = MiAcquirePfnLock();
+    MmReferencePage(Page);
+    MiReleasePfnLock(OldIrql);
+
+    Status = MmPageOutPhysicalAddress(Page);
+
+    OldIrql = MiAcquirePfnLock();
+    MmDereferencePage(Page);
+    MiReleasePfnLock(OldIrql);
+
+    return Status;
+}
+
+/*
  * Regression-test support for the MmPageoutSysView kmtest (ntos_mm). Pages out
  * exactly the data segment's page at Offset - the working-set-trimmer producer
  * path (MmPageOutPhysicalAddress -> WriteSegment -> MmCheckDirtySegment with
@@ -6927,7 +6952,7 @@ MmTestPageOutSegmentOffset(
     Page = PFN_FROM_SSE(Entry);
 
     KeStackAttachProcess(&PsInitialSystemProcess->Pcb, &ApcState);
-    MmPageOutPhysicalAddress(Page);
+    MmTestPageOutPage(Page);
     KeUnstackDetachProcess(&ApcState);
 
     MmLockSectionSegment(Segment);
