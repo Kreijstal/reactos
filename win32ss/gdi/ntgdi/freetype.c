@@ -3103,8 +3103,8 @@ FillTM(TEXTMETRICW *TM, PFONTGDI FontGDI,
     if (TM->tmAveCharWidth == 0)
         TM->tmAveCharWidth = 1;
 
-    /* Correct forumla to get the maxcharwidth from unicode and ansi font */
-    TM->tmMaxCharWidth = (FT_MulFix(Face->max_advance_width, XScale) + 32) >> 6;
+    /* Windows reports the width of the font's bounding box here, not the largest advance width */
+    TM->tmMaxCharWidth = (FT_MulFix(Face->bbox.xMax - Face->bbox.xMin, XScale) + 32) >> 6;
 
     if (FontGDI->OriginalWeight != FW_DONTCARE &&
         FontGDI->OriginalWeight > FontGDI->RequestWeight)
