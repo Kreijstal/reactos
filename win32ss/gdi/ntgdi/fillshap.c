@@ -421,12 +421,12 @@ NtGdiPolyPolyDraw( IN HDC hDC,
                    IN INT iFunc )
 {
     DC *dc;
-    PVOID pTemp;
     LPPOINT SafePoints;
     PULONG SafeCounts;
     NTSTATUS Status = STATUS_SUCCESS;
     BOOL Ret = TRUE;
-    ULONG nPoints = 0, nMaxPoints = 0, nInvalid = 0, i;
+    ULONG cjCounts, cjPoints, nInvalid = 0, i;
+    ULONGLONG nPoints = 0;
 
     if (!UnsafePoints || !UnsafeCounts ||
         Count == 0 || iFunc == 0 || iFunc > GdiPolyPolyRgn)
@@ -435,22 +435,23 @@ NtGdiPolyPolyDraw( IN HDC hDC,
         return FALSE;
     }
 
+    if (!NT_SUCCESS(RtlULongMult(Count, sizeof(ULONG), &cjCounts)))
+    {
+        return FALSE;
+    }
+
+    /* Copy the counts first, the caller could change them after the check */
+    SafeCounts = ExAllocatePoolWithTag(PagedPool, cjCounts, TAG_SHAPE);
+    if (!SafeCounts)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+
     _SEH2_TRY
     {
-        ProbeForRead(UnsafePoints, Count * sizeof(POINT), 1);
-        ProbeForRead(UnsafeCounts, Count * sizeof(ULONG), 1);
-
-        /* Count points and validate polygons */
-        for (i = 0; i < Count; i++)
-        {
-            /* The "To" functions start at the current position */
-            if (UnsafeCounts[i] < (((iFunc == GdiPolyLineTo) || (iFunc == GdiPolyBezierTo)) ? 1 : 2))
-            {
-                nInvalid++;
-            }
-            nPoints += UnsafeCounts[i];
-            nMaxPoints = max(nMaxPoints, UnsafeCounts[i]);
-        }
+        ProbeForRead(UnsafeCounts, cjCounts, 1);
+        RtlCopyMemory(SafeCounts, UnsafeCounts, cjCounts);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -461,41 +462,50 @@ NtGdiPolyPolyDraw( IN HDC hDC,
     if (!NT_SUCCESS(Status))
     {
         /* Windows doesn't set last error */
+        ExFreePoolWithTag(SafeCounts, TAG_SHAPE);
         return FALSE;
     }
 
-    if (nPoints == 0 || nPoints < nMaxPoints)
+    /* Count points and validate polygons */
+    for (i = 0; i < Count; i++)
+    {
+        /* The "To" functions start at the current position */
+        if (SafeCounts[i] < (((iFunc == GdiPolyLineTo) || (iFunc == GdiPolyBezierTo)) ? 1 : 2))
+        {
+            nInvalid++;
+        }
+        nPoints += SafeCounts[i];
+    }
+
+    if (nPoints == 0 || nPoints > MAXULONG / sizeof(POINT))
     {
         /* If all polygon counts are zero, or we have overflow,
            return without setting a last error code. */
+        ExFreePoolWithTag(SafeCounts, TAG_SHAPE);
         return FALSE;
     }
+    cjPoints = (ULONG)nPoints * sizeof(POINT);
 
     if (nInvalid != 0)
     {
         /* If at least one poly count is 0 or 1, fail */
+        ExFreePoolWithTag(SafeCounts, TAG_SHAPE);
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
 
-    /* Allocate one buffer for both counts and points */
-    pTemp = ExAllocatePoolWithTag(PagedPool,
-                                  Count * sizeof(ULONG) + nPoints * sizeof(POINT),
-                                  TAG_SHAPE);
-    if (!pTemp)
+    SafePoints = ExAllocatePoolWithTag(PagedPool, cjPoints, TAG_SHAPE);
+    if (!SafePoints)
     {
+        ExFreePoolWithTag(SafeCounts, TAG_SHAPE);
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return FALSE;
     }
 
-    SafeCounts = pTemp;
-    SafePoints = (PVOID)(SafeCounts + Count);
-
     _SEH2_TRY
     {
-        /* Pointers already probed! */
-        RtlCopyMemory(SafeCounts, UnsafeCounts, Count * sizeof(ULONG));
-        RtlCopyMemory(SafePoints, UnsafePoints, nPoints * sizeof(POINT));
+        ProbeForRead(UnsafePoints, cjPoints, 1);
+        RtlCopyMemory(SafePoints, UnsafePoints, cjPoints);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -505,7 +515,8 @@ NtGdiPolyPolyDraw( IN HDC hDC,
 
     if (!NT_SUCCESS(Status))
     {
-        ExFreePoolWithTag(pTemp, TAG_SHAPE);
+        ExFreePoolWithTag(SafePoints, TAG_SHAPE);
+        ExFreePoolWithTag(SafeCounts, TAG_SHAPE);
         return FALSE;
     }
 
@@ -517,7 +528,8 @@ NtGdiPolyPolyDraw( IN HDC hDC,
 
         hrgn = GreCreatePolyPolygonRgn(SafePoints, SafeCounts, Count, iMode);
 
-        ExFreePoolWithTag(pTemp, TAG_SHAPE);
+        ExFreePoolWithTag(SafePoints, TAG_SHAPE);
+        ExFreePoolWithTag(SafeCounts, TAG_SHAPE);
         return (ULONG_PTR)hrgn;
     }
 
@@ -525,7 +537,8 @@ NtGdiPolyPolyDraw( IN HDC hDC,
     if (!dc)
     {
         EngSetLastError(ERROR_INVALID_HANDLE);
-        ExFreePoolWithTag(pTemp, TAG_SHAPE);
+        ExFreePoolWithTag(SafePoints, TAG_SHAPE);
+        ExFreePoolWithTag(SafeCounts, TAG_SHAPE);
         return FALSE;
     }
 
@@ -563,7 +576,8 @@ NtGdiPolyPolyDraw( IN HDC hDC,
 
     /* Cleanup and return */
     DC_UnlockDc(dc);
-    ExFreePoolWithTag(pTemp, TAG_SHAPE);
+    ExFreePoolWithTag(SafePoints, TAG_SHAPE);
+    ExFreePoolWithTag(SafeCounts, TAG_SHAPE);
 
     return (ULONG_PTR)Ret;
 }
