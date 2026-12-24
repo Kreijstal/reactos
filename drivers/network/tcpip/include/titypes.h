@@ -242,12 +242,25 @@ typedef struct _TCP_SEGMENT {
   ULONG BytesDelivered;       /* Number of bytes already delivered to the client */
 } TCP_SEGMENT, *PTCP_SEGMENT;
 
+/* The two ends of a TCP connection, see CompleteConnect() */
+typedef struct _TCP_ENDS {
+    ULONG LocalAddress;
+    ULONG RemoteAddress;
+    USHORT LocalPort;
+    USHORT RemotePort;
+} TCP_ENDS, *PTCP_ENDS;
+
 typedef struct _TDI_BUCKET {
     LIST_ENTRY Entry;
     struct _CONNECTION_ENDPOINT *AssociatedEndpoint;
     TDI_REQUEST Request;
     NTSTATUS Status;
     ULONG Information;
+
+    /* Only for a connect that is being completed */
+    LIST_ENTRY ConnectEntry;
+    LIST_ENTRY WaitingAccepts;
+    TCP_ENDS Ends;
 } TDI_BUCKET, *PTDI_BUCKET;
 
 struct tcp_pcb;

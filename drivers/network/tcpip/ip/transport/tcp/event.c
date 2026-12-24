@@ -49,6 +49,112 @@ CompleteBucket(PCONNECTION_ENDPOINT Connection, PTDI_BUCKET Bucket, const BOOLEA
     }
 }
 
+/*
+ * The work items of ChewCreate() run in any order. If both ends of a connection
+ * are on this system, the accept must not be completed before the connect: who
+ * gets the accepted socket can rely on the other end being connected. lwIP
+ * reports the connect first, both in the tcpip thread. An accept whose connect
+ * is still being completed waits for just that one, so that a completion which
+ * blocks does not hold up other connections.
+ *
+ * Nothing else needs an order: AFD sends, receives and disconnects only after
+ * its connect or accept is completed.
+ */
+static LIST_ENTRY CompletingConnects = { &CompletingConnects, &CompletingConnects };
+static KSPIN_LOCK CompletingConnectsLock;
+
+static
+VOID
+ConnectCompletionWorker(PVOID Context)
+{
+    PTDI_BUCKET Bucket = (PTDI_BUCKET)Context;
+    PTDI_BUCKET Accept;
+    PTCP_COMPLETION_ROUTINE Complete;
+    KIRQL OldIrql;
+
+    Complete = (PTCP_COMPLETION_ROUTINE)Bucket->Request.RequestNotifyObject;
+
+    Complete(Bucket->Request.RequestContext, Bucket->Status, Bucket->Information);
+
+    /* From now on, no accept finds this connect */
+    KeAcquireSpinLock(&CompletingConnectsLock, &OldIrql);
+    RemoveEntryList(&Bucket->ConnectEntry);
+    KeReleaseSpinLock(&CompletingConnectsLock, OldIrql);
+
+    while (!IsListEmpty(&Bucket->WaitingAccepts))
+    {
+        Accept = CONTAINING_RECORD(RemoveHeadList(&Bucket->WaitingAccepts), TDI_BUCKET, Entry);
+        ChewCreate(BucketCompletionWorker, Accept);
+    }
+
+    DereferenceObject(Bucket->AssociatedEndpoint);
+
+    ExFreeToNPagedLookasideList(&TdiBucketLookasideList, Bucket);
+}
+
+static
+VOID
+CompleteConnect(PCONNECTION_ENDPOINT Connection, PTDI_BUCKET Bucket)
+{
+    PTCP_PCB Pcb = Connection->SocketContext;
+    KIRQL OldIrql;
+
+    ReferenceObject(Connection);
+    Bucket->AssociatedEndpoint = Connection;
+
+    Bucket->Ends.LocalAddress = ip4_addr_get_u32(ip_2_ip4(&Pcb->local_ip));
+    Bucket->Ends.RemoteAddress = ip4_addr_get_u32(ip_2_ip4(&Pcb->remote_ip));
+    Bucket->Ends.LocalPort = Pcb->local_port;
+    Bucket->Ends.RemotePort = Pcb->remote_port;
+    InitializeListHead(&Bucket->WaitingAccepts);
+
+    KeAcquireSpinLock(&CompletingConnectsLock, &OldIrql);
+    InsertTailList(&CompletingConnects, &Bucket->ConnectEntry);
+    KeReleaseSpinLock(&CompletingConnectsLock, OldIrql);
+
+    if (!ChewCreate(ConnectCompletionWorker, Bucket))
+    {
+        /* As in CompleteBucket(), but nobody may wait for it */
+        KeAcquireSpinLock(&CompletingConnectsLock, &OldIrql);
+        RemoveEntryList(&Bucket->ConnectEntry);
+        KeReleaseSpinLock(&CompletingConnectsLock, OldIrql);
+    }
+}
+
+static
+VOID
+CompleteAccept(PCONNECTION_ENDPOINT Connection, PTDI_BUCKET Bucket, PTCP_PCB Pcb)
+{
+    PLIST_ENTRY Entry;
+    PTDI_BUCKET Connect;
+    BOOLEAN Waits = FALSE;
+    KIRQL OldIrql;
+
+    ReferenceObject(Connection);
+    Bucket->AssociatedEndpoint = Connection;
+
+    KeAcquireSpinLock(&CompletingConnectsLock, &OldIrql);
+    for (Entry = CompletingConnects.Flink; Entry != &CompletingConnects; Entry = Entry->Flink)
+    {
+        Connect = CONTAINING_RECORD(Entry, TDI_BUCKET, ConnectEntry);
+
+        /* Our local end is the remote end of the connect */
+        if (Connect->Ends.LocalPort == Pcb->remote_port &&
+            Connect->Ends.RemotePort == Pcb->local_port &&
+            Connect->Ends.LocalAddress == ip4_addr_get_u32(ip_2_ip4(&Pcb->remote_ip)) &&
+            Connect->Ends.RemoteAddress == ip4_addr_get_u32(ip_2_ip4(&Pcb->local_ip)))
+        {
+            InsertTailList(&Connect->WaitingAccepts, &Bucket->Entry);
+            Waits = TRUE;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&CompletingConnectsLock, OldIrql);
+
+    if (!Waits)
+        ChewCreate(BucketCompletionWorker, Bucket);
+}
+
 VOID
 FlushReceiveQueue(PCONNECTION_ENDPOINT Connection, const NTSTATUS Status)
 {
@@ -296,7 +402,7 @@ TCPAcceptEventHandler(void *arg, PTCP_PCB newpcb)
 
         DereferenceObject(Bucket->AssociatedEndpoint);
 
-        CompleteBucket(Connection, Bucket, FALSE);
+        CompleteAccept(Connection, Bucket, newpcb);
 
         if (Status == STATUS_SUCCESS)
         {
@@ -479,7 +585,7 @@ TCPConnectEventHandler(void *arg, const err_t err)
         Bucket->Status = TCPTranslateError(err);
         Bucket->Information = 0;
 
-        CompleteBucket(Connection, Bucket, FALSE);
+        CompleteConnect(Connection, Bucket);
     }
 
     UnlockObject(Connection);
