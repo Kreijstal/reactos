@@ -346,9 +346,13 @@ PinWavePciDataFormat(
 
         if (Pin->m_Format->FormatSize > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
         {
-            // buffer too small
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength)
+                return STATUS_BUFFER_TOO_SMALL;
+
+            // the caller asks for the size. With a success status the I/O manager
+            // would copy that many bytes to a buffer that is too small
             Irp->IoStatus.Information = Pin->m_Format->FormatSize;
-            return STATUS_MORE_ENTRIES;
+            return STATUS_BUFFER_OVERFLOW;
         }
         // copy data format
         RtlMoveMemory(Data, Pin->m_Format, Pin->m_Format->FormatSize);

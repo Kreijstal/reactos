@@ -188,8 +188,8 @@ HandlePhysicalConnection(
 
             if (!DataLength)
             {
-                IoStatus->Information = ConEntry->Connection.Size;
-                return STATUS_MORE_ENTRIES;
+                // the caller asks for the size
+                return STATUS_BUFFER_OVERFLOW;
             }
 
             if (DataLength < ConEntry->Connection.Size)
