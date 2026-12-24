@@ -156,6 +156,9 @@ struct threadpool
     int                     num_busy_workers;
     HANDLE                  compl_port;
     TP_POOL_STACK_INFORMATION stack_info;
+#ifdef __REACTOS__
+    BOOL                    custom_stack;
+#endif
 };
 
 enum threadpool_objtype
@@ -235,6 +238,10 @@ struct threadpool_object
             HANDLE          handle;
             DWORD           flags;
             RTL_WAITORTIMERCALLBACKFUNC rtl_callback;
+#ifdef __REACTOS__
+            HANDLE          rtl_token;
+            struct rtl_wait_call *rtl_calls; /* locked via .pool->cs */
+#endif
         } wait;
         struct
         {
@@ -437,6 +444,46 @@ static void tp_object_execute( struct threadpool_object *object, BOOL wait_threa
 static void tp_object_prepare_shutdown( struct threadpool_object *object );
 static BOOL tp_object_release( struct threadpool_object *object );
 static struct threadpool *default_threadpool = NULL;
+
+#ifdef __REACTOS__
+/* Not defined in rtl_vista, which is also linked into DLLs without the rest of rtl */
+#ifdef TP_HAVE_START_HOOK
+extern PRTL_START_POOL_THREAD RtlpStartThreadFunc;
+#endif
+
+/***********************************************************************
+ *           tp_start_thread    (internal)
+ *
+ * Creates a thread of the pool. In a Win32 process kernel32 does it, which
+ * makes the thread known to csrss. Otherwise callbacks could not create a
+ * process or use the console.
+ */
+static NTSTATUS tp_start_thread( PTHREAD_START_ROUTINE proc, void *param, HANDLE *thread )
+{
+#ifdef TP_HAVE_START_HOOK
+    ULONG_PTR cookie;
+    NTSTATUS status;
+
+    /* The thread serves the whole process, it must not take over the
+     * activation context of the caller. */
+    status = RtlActivateActivationContext( 0, NULL, &cookie );
+    if (status) return status;
+    status = RtlpStartThreadFunc( proc, param, thread );
+    RtlDeactivateActivationContext( 0, cookie );
+    if (status) return status;
+
+    status = NtResumeThread( *thread, NULL );
+    if (status)
+    {
+        NtTerminateThread( *thread, status );
+        NtClose( *thread );
+    }
+    return status;
+#else
+    return RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0, 0, 0, proc, param, thread, NULL );
+#endif
+}
+#endif
 
 static BOOL array_reserve(void **elements, unsigned int *capacity, unsigned int count, unsigned int size)
 {
@@ -1244,6 +1291,12 @@ static NTSTATUS tp_new_worker_thread( struct threadpool *pool )
     HANDLE thread;
     NTSTATUS status;
 
+#ifdef __REACTOS__
+    /* The start function has no stack sizes, it takes those of the image */
+    if (!pool->custom_stack)
+        status = tp_start_thread( threadpool_worker_proc, pool, &thread );
+    else
+#endif
     status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0,
                                   pool->stack_info.StackReserve, pool->stack_info.StackCommit,
                                   threadpool_worker_proc, pool, &thread, NULL );
@@ -1280,8 +1333,12 @@ static NTSTATUS tp_timerqueue_lock( struct threadpool_object *timer )
     if (!timerqueue.thread_running)
     {
         HANDLE thread;
+#ifdef __REACTOS__
+        status = tp_start_thread( timerqueue_thread_proc, NULL, &thread );
+#else
         status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0, 0, 0,
                                       timerqueue_thread_proc, NULL, &thread, NULL );
+#endif
         if (status == STATUS_SUCCESS)
         {
             timerqueue.thread_running = TRUE;
@@ -1329,6 +1386,47 @@ static void tp_timerqueue_unlock( struct threadpool_object *timer )
     }
     RtlLeaveCriticalSection( &timerqueue.cs );
 }
+
+#ifdef __REACTOS__
+/***********************************************************************
+ *           waitqueue_drop_bad_handles    (internal)
+ *
+ * A handle that was closed too early makes the wait for all handles of the
+ * thread fail. Stop to wait for such handles, the others go on. Called with
+ * waitqueue.cs held.
+ */
+static void waitqueue_drop_bad_handles( struct waitqueue_bucket *bucket, struct threadpool_object **objects,
+                                        HANDLE *handles, DWORD count )
+{
+    LARGE_INTEGER zero;
+    HANDLE pair[2];
+    NTSTATUS status;
+    DWORD i;
+
+    if (NtCreateEvent( &pair[0], EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE )) return;
+    zero.QuadPart = 0;
+
+    for (i = 0; i < count; i++)
+    {
+        struct threadpool_object *wait = objects[i];
+
+        /* Changed in the meantime, or gone */
+        if (wait->u.wait.bucket != bucket || !wait->u.wait.wait_pending || wait->u.wait.handle != handles[i])
+            continue;
+
+        /* The first event is never signaled: this does not take the signal of the object */
+        pair[1] = handles[i];
+        status = NtWaitForMultipleObjects( 2, pair, FALSE, FALSE, &zero );
+        if (NT_SUCCESS( status )) continue;
+
+        ERR( "Wait for handle %p failed with status %lx\n", handles[i], status );
+        list_remove( &wait->u.wait.wait_entry );
+        list_add_tail( &bucket->reserved, &wait->u.wait.wait_entry );
+        wait->u.wait.wait_pending = FALSE;
+    }
+    NtClose( pair[0] );
+}
+#endif
 
 /***********************************************************************
  *           waitqueue_thread_proc    (internal)
@@ -1440,6 +1538,11 @@ static void CALLBACK waitqueue_thread_proc( void *param )
                 else
                     WARN("wait object %p triggered while object was destroyed\n", wait);
             }
+
+#ifdef __REACTOS__
+            if (NT_ERROR( status ))
+                waitqueue_drop_bad_handles( bucket, objects, handles, num_handles );
+#endif
 
             /* Release temporary references to wait objects. */
             while (num_handles)
@@ -1563,8 +1666,12 @@ static NTSTATUS tp_waitqueue_lock( struct threadpool_object *wait )
         goto out;
     }
 
+#ifdef __REACTOS__
+    status = tp_start_thread( (PTHREAD_START_ROUTINE)waitqueue_thread_proc, bucket, &thread );
+#else
     status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE, 0, 0, 0,
                                   (PTHREAD_START_ROUTINE)waitqueue_thread_proc, bucket, &thread, NULL );
+#endif
     if (status == STATUS_SUCCESS)
     {
         list_add_tail( &waitqueue.buckets, &bucket->bucket_entry );
@@ -1740,8 +1847,12 @@ static NTSTATUS tp_ioqueue_lock( struct threadpool_object *io, HANDLE file )
     {
         HANDLE thread;
 
+#ifdef __REACTOS__
+        if (!(status = tp_start_thread( ioqueue_thread_proc, NULL, &thread )))
+#else
         if (!(status = RtlCreateUserThread( GetCurrentProcess(), NULL, FALSE,
                                             0, 0, 0, ioqueue_thread_proc, NULL, &thread, NULL )))
+#endif
         {
             ioqueue.thread_running = TRUE;
             NtClose( thread );
@@ -1815,6 +1926,9 @@ static NTSTATUS tp_threadpool_alloc( struct threadpool **out )
     pool->num_busy_workers        = 0;
     pool->stack_info.StackReserve = nt->OptionalHeader.SizeOfStackReserve;
     pool->stack_info.StackCommit  = nt->OptionalHeader.SizeOfStackCommit;
+#ifdef __REACTOS__
+    pool->custom_stack            = FALSE;
+#endif
 
     TRACE( "allocated threadpool %p\n", pool );
 
@@ -2282,6 +2396,11 @@ static BOOL tp_object_release( struct threadpool_object *object )
     if (object->race_dll)
         LdrUnloadDll( object->race_dll );
 
+#ifdef __REACTOS__
+    if (object->type == TP_OBJECT_TYPE_WAIT && object->u.wait.rtl_token)
+        NtClose( object->u.wait.rtl_token );
+#endif
+
     if (object->completed_event && object->completed_event != INVALID_HANDLE_VALUE)
         NtSetEvent( object->completed_event, NULL );
 
@@ -2657,6 +2776,11 @@ static NTSTATUS tp_alloc_wait( TP_WAIT **out, PTP_WAIT_CALLBACK callback, PVOID 
     object->type = TP_OBJECT_TYPE_WAIT;
     object->u.wait.callback = callback;
     object->u.wait.flags = flags;
+#ifdef __REACTOS__
+    object->u.wait.rtl_callback = NULL;
+    object->u.wait.rtl_token = NULL;
+    object->u.wait.rtl_calls = NULL;
+#endif
 
     status = tp_waitqueue_lock( object );
     if (status)
@@ -3354,6 +3478,9 @@ NTSTATUS WINAPI TpSetPoolStackInformation( TP_POOL *pool, TP_POOL_STACK_INFORMAT
 
     RtlEnterCriticalSection( &this->cs );
     this->stack_info = *stack_info;
+#ifdef __REACTOS__
+    this->custom_stack = TRUE;
+#endif
     RtlLeaveCriticalSection( &this->cs );
 
     return STATUS_SUCCESS;
@@ -3378,11 +3505,44 @@ NTSTATUS WINAPI TpQueryPoolStackInformation( TP_POOL *pool, TP_POOL_STACK_INFORM
     return STATUS_SUCCESS;
 }
 
-#ifndef __REACTOS__
+#if !defined(__REACTOS__) || defined(TP_HAVE_START_HOOK)
+#ifdef __REACTOS__
+/* A running callback, on the stack of its thread */
+struct rtl_wait_call
+{
+    struct rtl_wait_call *next;
+    DWORD                 threadid;
+};
+#endif
+
 static void CALLBACK rtl_wait_callback( TP_CALLBACK_INSTANCE *instance, void *userdata, TP_WAIT *wait, TP_WAIT_RESULT result )
 {
     struct threadpool_object *object = impl_from_TP_WAIT(wait);
+#ifdef __REACTOS__
+    struct rtl_wait_call call, **link;
+    HANDLE token = object->u.wait.rtl_token;
+
+    call.threadid = GetCurrentThreadId();
+    RtlEnterCriticalSection( &object->pool->cs );
+    call.next = object->u.wait.rtl_calls;
+    object->u.wait.rtl_calls = &call;
+    RtlLeaveCriticalSection( &object->pool->cs );
+
+    if (token) NtSetInformationThread( GetCurrentThread(), ThreadImpersonationToken, &token, sizeof(token) );
+#endif
     object->u.wait.rtl_callback( userdata, result != STATUS_WAIT_0 );
+#ifdef __REACTOS__
+    if (token)
+    {
+        token = NULL;
+        NtSetInformationThread( GetCurrentThread(), ThreadImpersonationToken, &token, sizeof(token) );
+    }
+
+    RtlEnterCriticalSection( &object->pool->cs );
+    for (link = &object->u.wait.rtl_calls; *link != &call; link = &(*link)->next);
+    *link = call.next;
+    RtlLeaveCriticalSection( &object->pool->cs );
+#endif
 }
 
 /***********************************************************************
@@ -3418,6 +3578,9 @@ NTSTATUS WINAPI RtlRegisterWait( HANDLE *out, HANDLE handle, RTL_WAITORTIMERCALL
     LARGE_INTEGER timeout;
     NTSTATUS status;
     TP_WAIT *wait;
+#ifdef __REACTOS__
+    HANDLE token = NULL;
+#endif
 
     TRACE( "out %p, handle %p, callback %p, context %p, milliseconds %lu, flags %lx\n",
             out, handle, callback, context, milliseconds, flags );
@@ -3427,12 +3590,31 @@ NTSTATUS WINAPI RtlRegisterWait( HANDLE *out, HANDLE handle, RTL_WAITORTIMERCALL
     environment.u.s.LongFunction = (flags & WT_EXECUTELONGFUNCTION) != 0;
     environment.u.s.Persistent   = (flags & WT_EXECUTEINPERSISTENTTHREAD) != 0;
 
+#ifdef __REACTOS__
+    if (flags & WT_TRANSFER_IMPERSONATION)
+    {
+        status = NtOpenThreadToken( GetCurrentThread(), TOKEN_IMPERSONATE, TRUE, &token );
+        if (status == STATUS_NO_TOKEN || status == STATUS_CANT_OPEN_ANONYMOUS) token = NULL;
+        else if (status) return status;
+    }
+#endif
+
     flags &= (WT_EXECUTEONLYONCE | WT_EXECUTEINWAITTHREAD | WT_EXECUTEINIOTHREAD);
     if ((status = tp_alloc_wait( &wait, rtl_wait_callback, context, &environment, flags )))
+#ifdef __REACTOS__
+    {
+        if (token) NtClose( token );
         return status;
+    }
+#else
+        return status;
+#endif
 
     object = impl_from_TP_WAIT(wait);
     object->u.wait.rtl_callback = callback;
+#ifdef __REACTOS__
+    object->u.wait.rtl_token = token;
+#endif
 
     RtlEnterCriticalSection( &waitqueue.cs );
     TpSetWait( (TP_WAIT *)object, handle, get_nt_timeout( &timeout, milliseconds ) );
@@ -3460,12 +3642,26 @@ NTSTATUS WINAPI RtlDeregisterWaitEx( HANDLE handle, HANDLE event )
 {
     struct threadpool_object *object = handle;
     NTSTATUS status;
+#ifdef __REACTOS__
+    struct rtl_wait_call *call;
+    LONG own_callbacks = 0;
+#endif
 
     TRACE( "handle %p, event %p\n", handle, event );
 
     if (!object) return STATUS_INVALID_HANDLE;
 
     TpSetWait( (TP_WAIT *)object, NULL, NULL );
+
+#ifdef __REACTOS__
+    /* The callback which the call comes from is not one to wait for */
+    RtlEnterCriticalSection( &object->pool->cs );
+    for (call = object->u.wait.rtl_calls; call; call = call->next)
+        if (call->threadid == GetCurrentThreadId()) own_callbacks++;
+    RtlLeaveCriticalSection( &object->pool->cs );
+
+    if (event == INVALID_HANDLE_VALUE && own_callbacks) event = NULL;
+#endif
 
     if (event == INVALID_HANDLE_VALUE) TpWaitForWait( (TP_WAIT *)object, TRUE );
     else
@@ -3475,8 +3671,12 @@ NTSTATUS WINAPI RtlDeregisterWaitEx( HANDLE handle, HANDLE event )
     }
 
     RtlEnterCriticalSection( &object->pool->cs );
+#ifdef __REACTOS__
+    if (object->num_pending_callbacks || object->num_running_callbacks > own_callbacks) status = STATUS_PENDING;
+#else
     if (object->num_pending_callbacks + object->num_running_callbacks
         + object->num_associated_callbacks) status = STATUS_PENDING;
+#endif
     else status = STATUS_SUCCESS;
     RtlLeaveCriticalSection( &object->pool->cs );
 
