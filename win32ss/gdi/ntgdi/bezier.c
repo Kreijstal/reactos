@@ -117,19 +117,24 @@ static BOOL BezierCheck( int level, POINT *Points)
 
 /* Helper for GDI_Bezier.
  * Just handles one Bezier, so Points should point to four POINTs
+ * Returns FALSE if there is no memory, the points so far are still there
  */
-static void GDI_InternalBezier( POINT *Points, POINT **PtsOut, INT *dwOut,
+static BOOL GDI_InternalBezier( POINT *Points, POINT **PtsOut, INT *dwOut,
 				INT *nPtsOut, INT level )
 {
     if(*nPtsOut == *dwOut) {
+        POINT *NewOut;
+
+        if (*dwOut > MAXLONG / 2 / sizeof(POINT))
+            return FALSE;
+        NewOut = ExAllocatePoolWithTag(PagedPool, *dwOut * 2 * sizeof(POINT), TAG_BEZIER);
+        if (NewOut == NULL)
+            return FALSE;
+
+        RtlCopyMemory(NewOut, *PtsOut, *nPtsOut * sizeof(POINT));
+        ExFreePoolWithTag(*PtsOut, TAG_BEZIER);
+        *PtsOut = NewOut;
         *dwOut *= 2;
-        *PtsOut = ExAllocatePoolWithTag(PagedPool, *dwOut * sizeof(POINT), TAG_BEZIER);
-        if (*PtsOut == NULL)
-        {
-            /// \todo FIXME!
-            NT_ASSERT(FALSE);
-            return;
-        }
     }
 
     if(!level || BezierCheck(level, Points)) {
@@ -155,9 +160,14 @@ static void GDI_InternalBezier( POINT *Points, POINT **PtsOut, INT *dwOut,
         Points2[0]=Points[3];
 
         /* do the two halves */
-        GDI_InternalBezier(Points, PtsOut, dwOut, nPtsOut, level-1);
-        GDI_InternalBezier(Points2, PtsOut, dwOut, nPtsOut, level-1);
+        if (!GDI_InternalBezier(Points, PtsOut, dwOut, nPtsOut, level-1) ||
+            !GDI_InternalBezier(Points2, PtsOut, dwOut, nPtsOut, level-1))
+        {
+            return FALSE;
+        }
     }
+
+    return TRUE;
 }
 
 
@@ -207,7 +217,13 @@ POINT *GDI_Bezier( const POINT *Points, INT count, INT *nPtsOut )
 	    ptBuf[i].x = BEZIERSHIFTUP(ptBuf[i].x);
 	    ptBuf[i].y = BEZIERSHIFTUP(ptBuf[i].y);
 	}
-        GDI_InternalBezier( ptBuf, &out, &dwOut, nPtsOut, BEZIERMAXDEPTH );
+        if (!GDI_InternalBezier( ptBuf, &out, &dwOut, nPtsOut, BEZIERMAXDEPTH ))
+        {
+            DPRINT1("No memory for the points\n");
+            ExFreePoolWithTag(out, TAG_BEZIER);
+            *nPtsOut = 0;
+            return NULL;
+        }
     }
     DPRINT("Produced %d points\n", *nPtsOut);
     return out;
