@@ -3854,6 +3854,8 @@ NtGdiExtCreateRegion(
     DWORD dwSize = 0;
     UINT i;
     RECT* rects;
+    RECTL rcl;
+    XFORML xformSafe;
     NTSTATUS Status = STATUS_SUCCESS;
     MATRIX matrix;
     XFORMOBJ xo;
@@ -3880,7 +3882,8 @@ NtGdiExtCreateRegion(
     }
 
     /* Check parameters, but don't set last error here */
-    if ((Count < sizeof(RGNDATAHEADER) + nCount * sizeof(RECT)) ||
+    if ((Count < sizeof(RGNDATAHEADER)) ||
+        (nCount > (Count - sizeof(RGNDATAHEADER)) / sizeof(RECT)) ||
         (iType != RDH_RECTANGLES) ||
         (dwSize != sizeof(RGNDATAHEADER)))
     {
@@ -3901,9 +3904,11 @@ NtGdiExtCreateRegion(
         /* Insert the rectangles one by one */
         for(i=0; i<nCount; i++)
         {
-            if ( rects[i].left < rects[i].right && rects[i].top < rects[i].bottom )
+            /* The caller can change the rectangle at any time */
+            rcl = *(volatile RECTL*)&rects[i];
+            if ( rcl.left < rcl.right && rcl.top < rcl.bottom )
             {
-                if (!REGION_UnionRectWithRgn(Region, &rects[i]))
+                if (!REGION_UnionRectWithRgn(Region, &rcl))
                 {
                    REGION_UnlockRgn(Region);
                    GreDeleteObject(hRgn);
@@ -3919,8 +3924,10 @@ NtGdiExtCreateRegion(
 
             /* Init the XFORMOBJ from the Xform struct */
             Status = STATUS_INVALID_PARAMETER;
+            ProbeForRead(Xform, sizeof(XFORML), 1);
+            RtlCopyMemory(&xformSafe, Xform, sizeof(XFORML));
             XFORMOBJ_vInit(&xo, &matrix);
-            ret = XFORMOBJ_iSetXform(&xo, (XFORML*)Xform);
+            ret = XFORMOBJ_iSetXform(&xo, &xformSafe);
 
             /* Check for error */
             if (ret != DDI_ERROR)
