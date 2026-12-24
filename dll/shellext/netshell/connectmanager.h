@@ -9,16 +9,30 @@ typedef struct tagINetConnectionItem
 class CNetConnectionManager:
     public CComCoClass<CNetConnectionManager, &CLSID_ConnectionManager>,
     public CComObjectRootEx<CComMultiThreadModelNoCS>,
-    public INetConnectionManager,
+    public INetConnectionManager
+{
+    public:
+        // INetConnectionManager
+        STDMETHOD(EnumConnections)(NETCONMGR_ENUM_FLAGS Flags, IEnumNetConnection **ppEnum) override;
+
+        DECLARE_NO_REGISTRY()
+        DECLARE_NOT_AGGREGATABLE(CNetConnectionManager)
+        DECLARE_PROTECT_FINAL_CONSTRUCT()
+
+        BEGIN_COM_MAP(CNetConnectionManager)
+            COM_INTERFACE_ENTRY_IID(IID_INetConnectionManager, INetConnectionManager)
+        END_COM_MAP()
+};
+
+class CNetConnectionEnum:
+    public CComObjectRootEx<CComMultiThreadModelNoCS>,
     public IEnumNetConnection
 {
     public:
-        CNetConnectionManager();
+        CNetConnectionEnum();
+        ~CNetConnectionEnum();
         HRESULT Initialize();
-        HRESULT EnumerateINetConnections();
-
-        // INetConnectionManager
-        STDMETHOD(EnumConnections)(NETCONMGR_ENUM_FLAGS Flags, IEnumNetConnection **ppEnum) override;
+        HRESULT Initialize(CNetConnectionEnum *pSource);
 
         // IEnumNetConnection
         STDMETHOD(Next)(ULONG celt, INetConnection **rgelt, ULONG *pceltFetched) override;
@@ -30,13 +44,14 @@ class CNetConnectionManager:
         PINetConnectionItem m_pHead;
         PINetConnectionItem m_pCurrent;
 
+        HRESULT EnumerateINetConnections();
+        VOID FreeItems();
+
     public:
-        DECLARE_NO_REGISTRY()
-        DECLARE_NOT_AGGREGATABLE(CNetConnectionManager)
+        DECLARE_NOT_AGGREGATABLE(CNetConnectionEnum)
         DECLARE_PROTECT_FINAL_CONSTRUCT()
 
-        BEGIN_COM_MAP(CNetConnectionManager)
-            COM_INTERFACE_ENTRY_IID(IID_INetConnectionManager, INetConnectionManager)
+        BEGIN_COM_MAP(CNetConnectionEnum)
             COM_INTERFACE_ENTRY_IID(IID_IEnumNetConnection, IEnumNetConnection)
         END_COM_MAP()
 };

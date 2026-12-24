@@ -571,10 +571,30 @@ HRESULT WINAPI CNetConnection_CreateInstance(PINetConnectionItem pItem, REFIID r
 
 
 
-CNetConnectionManager::CNetConnectionManager() :
-    m_pHead(NULL),
-    m_pCurrent(NULL)
+static VOID
+FreeConnectionItem(PINetConnectionItem pItem)
 {
+    CoTaskMemFree(pItem->Props.pszwName);
+    CoTaskMemFree(pItem->Props.pszwDeviceName);
+    CoTaskMemFree(pItem);
+}
+
+static HRESULT
+CopyString(PCWSTR pszSource, PWSTR *ppszCopy)
+{
+    SIZE_T cbSize;
+
+    *ppszCopy = NULL;
+    if (!pszSource)
+        return S_OK;
+
+    cbSize = (wcslen(pszSource) + 1) * sizeof(WCHAR);
+    *ppszCopy = static_cast<PWSTR>(CoTaskMemAlloc(cbSize));
+    if (!*ppszCopy)
+        return E_OUTOFMEMORY;
+
+    CopyMemory(*ppszCopy, pszSource, cbSize);
+    return S_OK;
 }
 
 HRESULT
@@ -588,59 +608,93 @@ CNetConnectionManager::EnumConnections(
     if (!ppEnum)
         return E_POINTER;
 
+    *ppEnum = NULL;
     if (Flags != NCME_DEFAULT)
         return E_FAIL;
 
-    *ppEnum = static_cast<IEnumNetConnection*>(this);
-    AddRef();
-    return S_OK;
+    /* Every enumerator has the connections of the time it was made */
+    return ShellObjectCreatorInit<CNetConnectionEnum>(IID_PPV_ARG(IEnumNetConnection, ppEnum));
 }
 
 /***************************************************************
  * IEnumNetConnection Interface
  */
 
+CNetConnectionEnum::CNetConnectionEnum() :
+    m_pHead(NULL),
+    m_pCurrent(NULL)
+{
+}
+
+CNetConnectionEnum::~CNetConnectionEnum()
+{
+    FreeItems();
+}
+
+VOID
+CNetConnectionEnum::FreeItems()
+{
+    PINetConnectionItem pNext;
+
+    while (m_pHead)
+    {
+        pNext = m_pHead->Next;
+        FreeConnectionItem(m_pHead);
+        m_pHead = pNext;
+    }
+    m_pCurrent = NULL;
+}
+
 HRESULT
 WINAPI
-CNetConnectionManager::Next(
+CNetConnectionEnum::Next(
     ULONG celt,
     INetConnection **rgelt,
     ULONG *pceltFetched)
 {
     HRESULT hr;
+    ULONG Fetched = 0;
 
-    if (!pceltFetched || !rgelt)
+    if (pceltFetched)
+        *pceltFetched = 0;
+
+    if (!rgelt || (!pceltFetched && celt != 1))
         return E_POINTER;
 
-    if (celt != 1)
-        return E_FAIL;
-
-    if (!m_pCurrent)
-        return S_FALSE;
-
-    hr = CNetConnection_CreateInstance(m_pCurrent, IID_PPV_ARG(INetConnection, rgelt));
-    m_pCurrent = m_pCurrent->Next;
-
-    return hr;
-}
-
-HRESULT
-WINAPI
-CNetConnectionManager::Skip(ULONG celt)
-{
-    while (m_pCurrent && celt-- > 0)
+    while (Fetched < celt && m_pCurrent)
+    {
+        hr = CNetConnection_CreateInstance(m_pCurrent, IID_PPV_ARG(INetConnection, &rgelt[Fetched]));
+        if (FAILED_UNEXPECTEDLY(hr))
+        {
+            while (Fetched > 0)
+                rgelt[--Fetched]->Release();
+            return hr;
+        }
         m_pCurrent = m_pCurrent->Next;
+        Fetched++;
+    }
 
-    if (celt)
-       return S_FALSE;
-    else
-       return S_OK;
-
+    if (pceltFetched)
+        *pceltFetched = Fetched;
+    return Fetched == celt ? S_OK : S_FALSE;
 }
 
 HRESULT
 WINAPI
-CNetConnectionManager::Reset()
+CNetConnectionEnum::Skip(ULONG celt)
+{
+    while (m_pCurrent && celt > 0)
+    {
+        m_pCurrent = m_pCurrent->Next;
+        celt--;
+    }
+
+    return celt == 0 ? S_OK : S_FALSE;
+}
+
+HRESULT
+WINAPI
+CNetConnectionEnum::Reset()
 {
     m_pCurrent = m_pHead;
     return S_OK;
@@ -648,9 +702,43 @@ CNetConnectionManager::Reset()
 
 HRESULT
 WINAPI
-CNetConnectionManager::Clone(IEnumNetConnection **ppenum)
+CNetConnectionEnum::Clone(IEnumNetConnection **ppenum)
 {
-    return E_NOTIMPL;
+    if (!ppenum)
+        return E_POINTER;
+
+    *ppenum = NULL;
+    return ShellObjectCreatorInit<CNetConnectionEnum>(this, IID_PPV_ARG(IEnumNetConnection, ppenum));
+}
+
+HRESULT
+CNetConnectionEnum::Initialize(CNetConnectionEnum *pSource)
+{
+    PINetConnectionItem pItem, pNew, *ppLink = &m_pHead;
+
+    for (pItem = pSource->m_pHead; pItem; pItem = pItem->Next)
+    {
+        pNew = static_cast<PINetConnectionItem>(CoTaskMemAlloc(sizeof(*pNew)));
+        if (!pNew)
+            return E_OUTOFMEMORY;
+
+        *pNew = *pItem;
+        pNew->Next = NULL;
+        pNew->Props.pszwDeviceName = NULL;
+        *ppLink = pNew;
+        ppLink = &pNew->Next;
+
+        if (FAILED(CopyString(pItem->Props.pszwName, &pNew->Props.pszwName)) ||
+            FAILED(CopyString(pItem->Props.pszwDeviceName, &pNew->Props.pszwDeviceName)))
+        {
+            return E_OUTOFMEMORY;
+        }
+
+        if (pItem == pSource->m_pCurrent)
+            m_pCurrent = pNew;
+    }
+
+    return S_OK;
 }
 
 BOOL
@@ -708,7 +796,7 @@ NormalizeOperStatus(
 }
 
 HRESULT
-CNetConnectionManager::EnumerateINetConnections()
+CNetConnectionEnum::EnumerateINetConnections()
 {
     DWORD dwSize, dwResult, dwIndex, dwAdapterIndex, dwShowIcon, dwNotifyDisconnect;
     MIB_IFTABLE *pIfTable;
@@ -780,20 +868,23 @@ CNetConnectionManager::EnumerateINetConnections()
         if (!SetupDiEnumDeviceInfo(hInfo, dwIndex++, &DevInfo))
             break;
 
+        /* A device without a driver, or one that is on its way out, has no
+         * connection. Go on with the others. */
+
         /* get device software registry path */
         if (!SetupDiGetDeviceRegistryPropertyW(hInfo, &DevInfo, SPDRP_DRIVER, NULL, (LPBYTE)&szDetail[39], sizeof(szDetail)/sizeof(WCHAR) - 40, &dwSize))
-            break;
+            continue;
 
         /* open device registry key */
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, szDetail, 0, KEY_READ, &hSubKey) != ERROR_SUCCESS)
-            break;
+            continue;
 
         /* query NetCfgInstanceId for current device */
         dwSize = sizeof(szNetCfg);
         if (RegQueryValueExW(hSubKey, L"NetCfgInstanceId", NULL, NULL, (LPBYTE)szNetCfg, &dwSize) != ERROR_SUCCESS)
         {
             RegCloseKey(hSubKey);
-            break;
+            continue;
         }
         RegCloseKey(hSubKey);
 
@@ -805,7 +896,7 @@ CNetConnectionManager::EnumerateINetConnections()
         ZeroMemory(&IfEntry, sizeof(IfEntry));
         IfEntry.dwIndex = dwAdapterIndex;
         if (GetIfEntry(&IfEntry) != NO_ERROR)
-            break;
+            continue;
 
         /* allocate new INetConnectionItem */
         PINetConnectionItem pNew = static_cast<PINetConnectionItem>(CoTaskMemAlloc(sizeof(INetConnectionItem)));
@@ -886,13 +977,13 @@ CNetConnectionManager::EnumerateINetConnections()
     return (m_pHead != NULL ? S_OK : S_FALSE);
 }
 
-HRESULT CNetConnectionManager::Initialize()
+HRESULT CNetConnectionEnum::Initialize()
 {
     HRESULT hr = EnumerateINetConnections();
     if (FAILED_UNEXPECTEDLY(hr))
     {
         /* If something went wrong during the enumeration print an error don't enumerate anything */
-        m_pCurrent = m_pHead = NULL;
+        FreeItems();
         return S_FALSE;
     }
     return S_OK;
@@ -901,7 +992,7 @@ HRESULT CNetConnectionManager::Initialize()
 HRESULT WINAPI CNetConnectionManager_CreateInstance(REFIID riid, LPVOID * ppv)
 {
 #if USE_CUSTOM_CONMGR
-    return ShellObjectCreatorInit<CNetConnectionManager>(riid, ppv);
+    return ShellObjectCreator<CNetConnectionManager>(riid, ppv);
 #else
     return CoCreateInstance(CLSID_ConnectionManager, NULL, CLSCTX_ALL, riid, ppv);
 #endif
