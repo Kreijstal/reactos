@@ -258,6 +258,31 @@ static void Test_SetWinEventHook_Range(void)
     ok_int(NtUserUnhookWinEvent(hhk), TRUE);
 }
 
+static DWORD WINAPI WaitThread(PVOID pv)
+{
+    return WaitForSingleObject(pv, INFINITE);
+}
+
+static void Test_SetWinEventHook_Thread(void)
+{
+    HANDLE hEvent = CreateEventW(NULL, FALSE, FALSE, NULL), hThread;
+    HWINEVENTHOOK hhk;
+    DWORD id;
+
+    /* This thread never calls USER, so win32k does not know it */
+    hThread = CreateThread(NULL, 0, WaitThread, hEvent, 0, &id);
+    hhk = NtUserSetWinEventHook(EVENT_MIN, EVENT_MAX, NULL, NULL, WinEventProc, GetCurrentProcessId(), id, WINEVENT_OUTOFCONTEXT);
+    ok(hhk != NULL, "error %lu\n", GetLastError());
+    NotifyWinEvent(EVENT_SYSTEM_ALERT, GetDesktopWindow(), OBJID_CLIENT, CHILDID_SELF);
+    SetEvent(hEvent);
+    WaitForSingleObject(hThread, INFINITE);
+    CloseHandle(hThread);
+    CloseHandle(hEvent);
+    /* The hook belongs to the thread that made it */
+    if (hhk)
+        ok_int(NtUserUnhookWinEvent(hhk), TRUE);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -275,6 +300,7 @@ START_TEST(NtUserProbe)
         Test_GetRawInputBuffer, /* 11 */
         Test_GetRawInputData,
         Test_SetWinEventHook_Range,
+        Test_SetWinEventHook_Thread,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
