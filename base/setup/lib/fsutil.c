@@ -746,7 +746,36 @@ InstallNtfsBootCode(
         goto Quit;
     }
 
+    /*
+     * The boot code is copied to a file only when DstPath != RootPartition.
+     * On a disk, the backup in the last sector of the volume, right behind the
+     * sectors that SectorCount counts, is a copy of the first sector.
+     */
+    if (DstPath == RootPartition)
+    {
+        PNTFS_BOOTSECTOR BootSector = (PNTFS_BOOTSECTOR)NewBootSector.BootCode;
+
+        FileOffset.QuadPart = BootSector->SectorCount * BootSector->BytesPerSector;
+        Status = NtWriteFile(DstPath,
+                             NULL,
+                             NULL,
+                             NULL,
+                             &IoStatusBlock,
+                             NewBootSector.BootCode,
+                             BootSector->BytesPerSector,
+                             &FileOffset,
+                             NULL);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("NtWriteFile() failed (Status %lx)\n", Status);
+            goto Quit;
+        }
+    }
+
 Quit:
+    /* Free the original bootsector */
+    FreeBootCode(&OrigBootSector);
+
     /* Free the new bootsector */
     FreeBootCode(&NewBootSector);
 
