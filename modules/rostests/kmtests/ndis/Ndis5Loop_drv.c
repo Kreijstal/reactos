@@ -1196,6 +1196,27 @@ WaitForLong(
     return FALSE;
 }
 
+/* The same without a timer: the miniport may keep the processor busy that expires
+ * them, until this returns */
+static
+BOOLEAN
+SpinForLong(
+    _In_ volatile LONG *Value,
+    _In_ LONG Wanted,
+    _In_ ULONG Milliseconds)
+{
+    ULONG i;
+
+    for (i = 0; i < Milliseconds * 20; i++)
+    {
+        if (*Value == Wanted)
+            return TRUE;
+        KeStallExecutionProcessor(50);
+    }
+    Results.TimedOut++;
+    return FALSE;
+}
+
 /* ---------------------------------- Tests --------------------------------- */
 
 static
@@ -1297,7 +1318,7 @@ TestCloseSending(
         InterlockedExchange(&StallRefusal, 1);
         InterlockedExchange(&ResourcesWanted, 1);
         NdisMSetTimer(&RxTimer, 1);
-        WaitForLong(&InRefusal, 1, 1000);
+        SpinForLong(&InRefusal, 1, 1000);
     }
 
     NdisCloseAdapter(&Status, Primary->Handle);
