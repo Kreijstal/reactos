@@ -6,6 +6,7 @@
  */
 
 #include "precomp.h"
+#include <wingdi.h>
 #include <winuser.h>
 
 #define CONSOLE_TITLE L"RosTestConsoleFont"
