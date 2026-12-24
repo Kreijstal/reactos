@@ -828,6 +828,45 @@ static void Test_CreateDCFromMemory_Size(void)
     ok(After == Before, "There were %lu objects, now %lu\n", Before, After);
 }
 
+static void Test_EngBitBlt(void)
+{
+    static BYTE Object[1024];
+    RECTL rcl = { 0, 0, 10, 10 };
+    POINTL ptl = { 0, 0 };
+
+    /* These are for user mode printer drivers, they do not work in a program */
+    ok_int(NtGdiEngBitBlt((SURFOBJ *)Object, (SURFOBJ *)Object, NULL, NULL, NULL, &rcl, &ptl, &ptl, NULL, &ptl, 0xCCCC), FALSE);
+    ok_int(NtGdiEngBitBlt(KERNEL_ADDRESS, NULL, NULL, NULL, NULL, &rcl, &ptl, &ptl, NULL, &ptl, 0), FALSE);
+}
+
+static void Test_EngAlphaBlend(void)
+{
+    static BYTE Object[1024];
+    BLENDOBJ bo = { { AC_SRC_OVER, 0, 128, 0 } };
+    RECTL rcl = { 0, 0, 10, 10 };
+
+    ok_int(NtGdiEngAlphaBlend((SURFOBJ *)Object, (SURFOBJ *)Object, NULL, NULL, &rcl, &rcl, &bo), FALSE);
+    ok_int(NtGdiEngAlphaBlend(KERNEL_ADDRESS, KERNEL_ADDRESS, NULL, NULL, &rcl, &rcl, &bo), FALSE);
+}
+
+static void Test_EngStretchBlt(void)
+{
+    static BYTE Object[1024];
+    RECTL rcl = { 0, 0, 10, 10 };
+    POINTL ptl = { 0, 0 };
+
+    ok_int(NtGdiEngStretchBlt((SURFOBJ *)Object, (SURFOBJ *)Object, NULL, NULL, NULL, NULL, &ptl, &rcl, &rcl, &ptl, COLORONCOLOR), FALSE);
+    ok_int(NtGdiEngStretchBlt(KERNEL_ADDRESS, KERNEL_ADDRESS, NULL, NULL, NULL, NULL, &ptl, &rcl, &rcl, &ptl, COLORONCOLOR), FALSE);
+}
+
+static void Test_EngLockSurface(void)
+{
+    ok_ptr(NtGdiEngLockSurface((HSURF)s_hbm), NULL);
+    ok_ptr(NtGdiEngLockSurface(NULL), NULL);
+    NtGdiEngUnlockSurface(NULL);
+    NtGdiEngUnlockSurface(KERNEL_ADDRESS);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -866,6 +905,10 @@ START_TEST(NtGdiProbe)
         Test_DestroyDCFromMemory,
         Test_CreateDCFromMemory_Bits,
         Test_CreateDCFromMemory_Size,
+        Test_EngBitBlt,
+        Test_EngAlphaBlend, /* 36 */
+        Test_EngStretchBlt,
+        Test_EngLockSurface,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
