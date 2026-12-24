@@ -147,6 +147,19 @@ static void Test_GetDIBits_Header(void)
     ok(TRUE, "\n");
 }
 
+static void Test_BitmapSize(void)
+{
+    HBITMAP hbm;
+
+    /* The number of bytes does not fit into 32 bits */
+    hbm = NtGdiCreateCompatibleBitmap(s_hdc, 65536, 65537);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+    DeleteObject(hbm);
+    hbm = NtGdiCreateBitmap(1, 0x40000001, 1, 1, NULL);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+    DeleteObject(hbm);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -163,6 +176,7 @@ START_TEST(NtGdiProbe)
         Test_SetDIBitsToDevice,
         Test_GetDIBits_Bits,
         Test_GetDIBits_Header,
+        Test_BitmapSize, /* 6 */
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;

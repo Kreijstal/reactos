@@ -150,6 +150,15 @@ SURFACE_AllocSurface(
     }
     else
     {
+        /* The size of a line has to fit into 32 bits. Bits without a size come
+           from a driver, see below. */
+        if ((!pvBits || cjBufSize) && cBitsPixel &&
+            (cx > (MAXULONG - 31) / cBitsPixel))
+        {
+            DPRINT1("Overflow calculating the line size: cx %lu, bpp %lu\n", cx, cBitsPixel);
+            return NULL;
+        }
+
         /* Calculate width from the bitmap width in pixels */
         cjWidth = WIDTH_BYTES_ALIGN32(cx, cBitsPixel);
     }
@@ -173,6 +182,16 @@ SURFACE_AllocSurface(
             {
                 DPRINT1("Buffer is too small, required: %lu, got %lu\n",
                         cjBits, cjBufSize);
+                return NULL;
+            }
+        }
+        else if (pvBits == NULL)
+        {
+            /* The buffer is allocated below, it has to hold all of the lines */
+            if (!NT_SUCCESS(RtlULongMult(cjWidth, cy, &cjBits)))
+            {
+                DPRINT1("Overflow calculating size: cjWidth %lu, cy %lu\n",
+                        cjWidth, cy);
                 return NULL;
             }
         }
