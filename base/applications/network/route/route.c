@@ -523,6 +523,8 @@ ConvertAddCmdLine(
     int i;
     char addr[16];
 
+    RowToAdd->dwForwardMask = INADDR_NONE;
+
     if (argc > start)
     {
         wcstombs(addr, argv[start], 16);
@@ -669,7 +671,12 @@ AddRoute(
     if (flags & PERSISTENT_FLAG)
         Error = CreatePersistentIpForwardEntry(&RowToAdd);
     else
-        Error = CreateIpForwardEntry(&RowToAdd);
+    {
+        /* The interface is the one that the gateway is reached through */
+        Error = GetBestInterface(RowToAdd.dwForwardNextHop, &RowToAdd.dwForwardIfIndex);
+        if (Error == ERROR_SUCCESS)
+            Error = CreateIpForwardEntry(&RowToAdd);
+    }
     if (Error != ERROR_SUCCESS)
     {
         ConResPrintf(StdErr, IDS_ROUTE_ADD_ERROR);
