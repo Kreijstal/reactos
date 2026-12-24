@@ -18,6 +18,7 @@ extern void func_IpForwardEntry(void);
 extern void func_IpHelperV2(void);
 extern void func_NotifyIpInterfaceChange(void);
 extern void func_PersistentRoutes(void);
+extern void func_RenewAddress(void);
 extern void func_RouteTool(void);
 extern void func_SendARP(void);
 
@@ -39,6 +40,7 @@ const struct test winetest_testlist[] =
     { "IpHelperV2",                 func_IpHelperV2 },
     { "NotifyIpInterfaceChange",    func_NotifyIpInterfaceChange },
     { "PersistentRoutes",           func_PersistentRoutes },
+    { "RenewAddress",               func_RenewAddress },
     { "RouteTool",                  func_RouteTool },
     { "SendARP",                    func_SendARP },
 

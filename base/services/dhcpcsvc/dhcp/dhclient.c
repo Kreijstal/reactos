@@ -128,6 +128,7 @@ init_client(void)
 void
 stop_client(void)
 {
+    ApiStop();
     // AdapterStop();
     // ApiFree();
     /* FIXME: Close pipe and kill pipe thread */
@@ -233,17 +234,22 @@ state_release(void *ipp)
 	struct interface_info *ip = ipp;
 	ULONG foo = (ULONG) GetTickCount();
 
-	ASSERT_STATE(state, S_BOUND);
+	/* Neither renew the lease nor go on looking for one. */
+	cancel_timeouts_for(ip);
 
-	/* Make a DHCPRELEASE packet, and set appropriate per-interface
-	   flags. */
-	make_release(ip, ip->client->active);
+	/* Without a lease (no server answered, or it is released already)
+	   there is only the address of our own to give up. */
+	if (ip->client->active) {
+		/* Make a DHCPRELEASE packet, and set appropriate per-interface
+		   flags. */
+		make_release(ip, ip->client->active);
 
-	/* make_request doesn't initialize xid because it normally comes
-	   from the DHCPDISCOVER, but we haven't sent a DHCPDISCOVER,
-	   so pick an xid now. */
-	ip->client->xid = RtlRandom(&foo);
-	send_release(ip);
+		/* make_request doesn't initialize xid because it normally comes
+		   from the DHCPDISCOVER, but we haven't sent a DHCPDISCOVER,
+		   so pick an xid now. */
+		ip->client->xid = RtlRandom(&foo);
+		send_release(ip);
+	}
 
 	ip->client->state = S_RELEASED;
     unbind_lease(ip);
@@ -745,6 +751,7 @@ bind_lease(struct interface_info *ip)
     }
     set_name_servers( Adapter, new_lease );
     set_domain( Adapter, new_lease );
+    ApiCompleteAcquire(ip, ERROR_SUCCESS);
 }
 
 void
@@ -1129,6 +1136,7 @@ send_discover(void *ipp)
 	   we haven't found anything for this interface yet. */
 	if (interval > ip->client->config->timeout) {
 		state_panic(ip);
+		ApiCompleteAcquire(ip, ERROR_SEM_TIMEOUT);
         ip->client->first_sending = cur_time;
 	}
 
@@ -1434,6 +1442,9 @@ send_request(void *ipp)
 	if ((ip->client->state == S_REBOOTING ||
 	    ip->client->state == S_REQUESTING) &&
 	    interval > ip->client->config->reboot_timeout) {
+		/* The server made an offer, but does not confirm it */
+		if (ip->client->state == S_REQUESTING)
+			ApiCompleteAcquire(ip, ERROR_SEM_TIMEOUT);
 		ip->client->state = S_INIT;
 		cancel_timeout(send_request, ip);
 		state_init(ip);

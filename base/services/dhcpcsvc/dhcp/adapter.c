@@ -406,6 +406,7 @@ RemoveAdapter(
         remove_protocol(proto);
 
     cancel_timeouts_for(&Adapter->DhclientInfo);
+    ApiCompleteAcquire(&Adapter->DhclientInfo, ERROR_FILE_NOT_FOUND);
     RemoveEntryList(&Adapter->ListEntry);
     FreeAdapter(Adapter);
 }

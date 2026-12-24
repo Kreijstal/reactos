@@ -74,6 +74,32 @@ FindAdapter(
     return Found;
 }
 
+static
+BOOL
+IsDhcpEnabled(
+    _In_ DWORD Index)
+{
+    PIP_ADAPTER_INFO Info, Current;
+    ULONG Size = 0;
+    BOOL Enabled = FALSE;
+
+    if (GetAdaptersInfo(NULL, &Size) != ERROR_BUFFER_OVERFLOW)
+        return FALSE;
+    Info = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (!Info)
+        return FALSE;
+    if (GetAdaptersInfo(Info, &Size) == NO_ERROR)
+    {
+        for (Current = Info; Current; Current = Current->Next)
+        {
+            if (Current->Index == Index)
+                Enabled = Current->DhcpEnabled;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Info);
+    return Enabled;
+}
+
 START_TEST(PersistentRoutes)
 {
     static const PCSTR Bad[] =
@@ -96,6 +122,11 @@ START_TEST(PersistentRoutes)
     if (GetBestRoute(inet_addr("8.8.8.8"), 0, &Default) != NO_ERROR || Default.dwForwardDest != 0)
     {
         skip("No default route\n");
+        return;
+    }
+    if (!IsDhcpEnabled(Default.dwForwardIfIndex))
+    {
+        skip("The address is not from DHCP\n");
         return;
     }
     if (!FindAdapter(Default.dwForwardIfIndex, &Adapter))
@@ -129,15 +160,15 @@ START_TEST(PersistentRoutes)
 
     /* the address goes and comes back, as at the start of the system */
     Error = IpReleaseAddress(&Adapter);
-    if (Error != NO_ERROR)
-    {
-        skip("The address is not from DHCP: %lu\n", Error);
-    }
-    else
+    ok(Error == NO_ERROR, "IpReleaseAddress returned %lu\n", Error);
+    if (Error == NO_ERROR)
     {
         ok(!FindRoute("203.0.113.0", &Route), "There is a route without an address\n");
         Error = IpRenewAddress(&Adapter);
         ok(Error == NO_ERROR, "IpRenewAddress returned %lu\n", Error);
+
+        /* IpRenewAddress returns when the lease is there */
+        ok(FindRoute("0.0.0.0", &Route), "The default route did not come back\n");
 
         ok(FindRoute("203.0.113.0", &Route), "The persistent route is missing\n");
         if (FindRoute("203.0.113.0", &Route))
@@ -153,9 +184,6 @@ START_TEST(PersistentRoutes)
         ok(!FindRoute("198.51.100.0", &Route), "A route without a reachable gateway\n");
         ok(!FindRoute("198.51.100.128", &Route), "A route without a metric\n");
         ok(!FindRoute("198.51.100.64", &Route), "A route with a bad metric\n");
-
-        ok(GetBestRoute(inet_addr("8.8.8.8"), 0, &Route) == NO_ERROR && Route.dwForwardDest == 0,
-           "The default route did not come back\n");
     }
 
     for (i = 0; i < RTL_NUMBER_OF(Names); i++)
