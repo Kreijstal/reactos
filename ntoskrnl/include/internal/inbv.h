@@ -42,6 +42,10 @@ InbvAcquireLock(VOID);
 
 VOID
 NTAPI
+InbvBreakLock(VOID);
+
+VOID
+NTAPI
 InbvReleaseLock(VOID);
 
 PUCHAR

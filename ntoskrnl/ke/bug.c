@@ -1096,6 +1096,11 @@ KeBugCheckWithTf(IN ULONG BugCheckCode,
 
         /* Freeze the other CPUs */
         KxFreezeExecution();
+
+#ifndef _M_IX86 // KxFreezeExecution is not implemented there, the others run on
+        /* One of them, or this one, can have been drawing on the screen */
+        InbvBreakLock();
+#endif
 #endif
 
         /* Display the BSOD */
