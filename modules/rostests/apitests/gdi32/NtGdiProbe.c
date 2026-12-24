@@ -702,6 +702,27 @@ static void Test_Polygon_Tall(void)
     SelectObject(s_hdc, hbrOld);
 }
 
+static void Test_PolyBezier_Many(void)
+{
+    static POINT pt[3 * 300 + 1];
+    HGDIOBJ hpenOld = SelectObject(s_hdc, GetStockObject(WHITE_PEN));
+    UINT i;
+
+    /* Waves on lines 10 to 20, each with several points */
+    for (i = 0; i < _countof(pt); ++i)
+    {
+        pt[i].x = i * 99 / (_countof(pt) - 1);
+        pt[i].y = 10 + 10 * (i % 3 == 1);
+    }
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    ok_int(PolyBezier(s_hdc, pt, _countof(pt)), TRUE);
+    ok_long(GetPixel(s_hdc, 1, 12), 0xFFFFFF);
+    ok_long(GetPixel(s_hdc, 50, 12), 0xFFFFFF);
+    ok_long(GetPixel(s_hdc, 97, 12), 0xFFFFFF);
+    ok_long(GetPixel(s_hdc, 50, 5), 0);
+    SelectObject(s_hdc, hpenOld);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -734,6 +755,7 @@ START_TEST(NtGdiProbe)
         Test_PenStyle_Sum, /* 26 */
         Test_Polygon_Edge,
         Test_Polygon_Tall,
+        Test_PolyBezier_Many,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
