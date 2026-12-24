@@ -406,6 +406,7 @@ VOID IPUnregisterInterface(
     IPRemoveInterfaceRoute( IF );
     RouterRemoveRoutesForInterface( IF );
     NBDestroyNeighborsForInterface( IF );
+    IPFreeReassembliesForInterface( IF );
 
     TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql3);
     RemoveEntryList(&IF->ListEntry);

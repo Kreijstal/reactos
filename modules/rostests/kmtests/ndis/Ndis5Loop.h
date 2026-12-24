@@ -18,11 +18,13 @@
  * Values of the service key. FailOid: the miniport fails the queries of this
  * OID, so that its start fails after MiniportInitialize. Halts: the miniport
  * counts its MiniportHalt calls. Fragments: how many IP fragments it was
- * given, written there too.
+ * given, written there too. Missing: how many received packets were not
+ * returned to it before MiniportHalt.
  */
 #define NDIS5LOOP_FAIL_OID  L"FailOid"
 #define NDIS5LOOP_HALTS     L"Halts"
 #define NDIS5LOOP_FRAGMENTS L"Fragments"
+#define NDIS5LOOP_MISSING   L"Missing"
 
 /* Out: NDIS5LOOP_RESULTS */
 #define IOCTL_NDIS5LOOP_TIMERS \
@@ -50,6 +52,9 @@
 #define NDIS5LOOP_FRAGMENT_QUERY        1
 /* It shall go on */
 #define NDIS5LOOP_FRAGMENT_RELEASE      2
+/* It shall lose the next one, and receive the others */
+#define NDIS5LOOP_FRAGMENT_LOSE         3
+#define NDIS5LOOP_FRAGMENT_MODES        4
 
 #define NDIS5LOOP_ADDRESS   { 0x02, 0x4B, 0x4D, 0x54, 0x4E, 0x35 }
 
@@ -88,6 +93,8 @@ typedef struct _NDIS5LOOP_RESULTS
     LONG RunsAfterReplace;      /* One per replaced timer */
     LONG Resets;
     LONG FragmentHeld;
+    LONG FragmentLost;
+    LONG FragmentsIndicated;
 
     /* Protocol */
     LONG Received;

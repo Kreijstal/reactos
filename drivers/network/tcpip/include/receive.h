@@ -16,6 +16,7 @@
 typedef struct IP_FRAGMENT {
     LIST_ENTRY ListEntry; /* Entry on list */
     PNDIS_PACKET Packet;  /* NDIS packet containing fragment data */
+    PIP_INTERFACE IF;     /* The packet may belong to its adapter */
     BOOLEAN ReturnPacket; /* States whether to call NdisReturnPackets */
     UINT PacketOffset;    /* Offset into NDIS packet where data is */
     UINT Offset;          /* Offset into datagram where this fragment is */
@@ -54,6 +55,9 @@ extern NPAGED_LOOKASIDE_LIST IPHoleList;
 
 VOID IPFreeReassemblyList(
     VOID);
+
+VOID IPFreeReassembliesForInterface(
+    PIP_INTERFACE IF);
 
 VOID IPDatagramReassemblyTimeout(
     VOID);

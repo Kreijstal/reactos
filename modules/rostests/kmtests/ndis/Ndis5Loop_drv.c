@@ -90,6 +90,7 @@ static ULONG PacketFilter;
 static BOOLEAN SlowQueries;
 static volatile LONG HoldFragment;  /* Stay in MiniportSend with the next fragment */
 static volatile LONG StallFragment; /* until this is 0 */
+static volatile LONG LoseFragment;
 static ULONG Fragments;
 
 /* Protocol */
@@ -166,6 +167,46 @@ EndHeldSend(
         NdisMSendComplete(MiniportHandle, Packet, Status);
 }
 
+static
+ULONG
+CopyFromPacket(
+    _In_ PNDIS_PACKET Packet,
+    _Out_ PUCHAR Data,
+    _In_ ULONG Size)
+{
+    PNDIS_BUFFER Buffer;
+    UINT Length, Total;
+    ULONG Copied = 0;
+    PVOID Va;
+
+    NdisQueryPacket(Packet, NULL, NULL, &Buffer, &Total);
+    while (Buffer != NULL && Copied < Size)
+    {
+        NdisQueryBufferSafe(Buffer, &Va, &Length, NormalPagePriority);
+        if (Va == NULL)
+            break;
+        Length = min(Length, Size - Copied);
+        RtlCopyMemory(Data + Copied, Va, Length);
+        Copied += Length;
+        NdisGetNextBuffer(Buffer, &Buffer);
+    }
+    return Copied;
+}
+
+/* A part of an UDP datagram that tcpip sends */
+static
+BOOLEAN
+IsFragment(
+    _In_ PNDIS_PACKET Packet)
+{
+    UCHAR Header[34];   /* Ethernet and IPv4 */
+
+    return CopyFromPacket(Packet, Header, sizeof(Header)) == sizeof(Header) &&
+           Header[12] == 0x08 && Header[13] == 0x00 &&
+           Header[23] == 17 &&
+           ((Header[20] & 0x3F) != 0 || Header[21] != 0);
+}
+
 /* The "hardware" received what was sent */
 static
 VOID
@@ -179,6 +220,7 @@ LoopRxTimer(
     PLIST_ENTRY ListEntry;
     PLOOP_ENTRY Entry;
     PNDIS_BUFFER Buffer;
+    BOOLEAN Fragment;
 
     EnterMiniport();
     if (InterlockedExchange(&CompleteHeld, 0))
@@ -214,7 +256,10 @@ LoopRxTimer(
         else
         {
             NDIS_SET_PACKET_STATUS(Entry->Packet, NDIS_STATUS_SUCCESS);
+            Fragment = IsFragment(Entry->Packet);
             NdisMIndicateReceivePacket(MiniportHandle, &Entry->Packet, 1);
+            if (Fragment)
+                InterlockedIncrement(&Results.FragmentsIndicated);
             if (NDIS_GET_PACKET_STATUS(Entry->Packet) != NDIS_STATUS_PENDING)
                 FreeEntry(Entry);
         }
@@ -277,46 +322,6 @@ LoopReturnPacket(
 }
 
 static
-ULONG
-CopyFromPacket(
-    _In_ PNDIS_PACKET Packet,
-    _Out_ PUCHAR Data,
-    _In_ ULONG Size)
-{
-    PNDIS_BUFFER Buffer;
-    UINT Length, Total;
-    ULONG Copied = 0;
-    PVOID Va;
-
-    NdisQueryPacket(Packet, NULL, NULL, &Buffer, &Total);
-    while (Buffer != NULL && Copied < Size)
-    {
-        NdisQueryBufferSafe(Buffer, &Va, &Length, NormalPagePriority);
-        if (Va == NULL)
-            break;
-        Length = min(Length, Size - Copied);
-        RtlCopyMemory(Data + Copied, Va, Length);
-        Copied += Length;
-        NdisGetNextBuffer(Buffer, &Buffer);
-    }
-    return Copied;
-}
-
-/* A part of an UDP datagram that tcpip sends */
-static
-BOOLEAN
-IsFragment(
-    _In_ PNDIS_PACKET Packet)
-{
-    UCHAR Header[34];   /* Ethernet and IPv4 */
-
-    return CopyFromPacket(Packet, Header, sizeof(Header)) == sizeof(Header) &&
-           Header[12] == 0x08 && Header[13] == 0x00 &&
-           Header[23] == 17 &&
-           ((Header[20] & 0x3F) != 0 || Header[21] != 0);
-}
-
-static
 NDIS_STATUS
 NTAPI
 LoopSend(
@@ -364,6 +369,12 @@ LoopSend(
                 KeStallExecutionProcessor(50);
             if (StallFragment)
                 InterlockedIncrement(&Results.TimedOut);
+        }
+        if (InterlockedExchange(&LoseFragment, 0))
+        {
+            InterlockedExchange(&Results.FragmentLost, 1);
+            LeaveMiniport();
+            return NDIS_STATUS_SUCCESS;
         }
     }
     ListEntry = ExInterlockedRemoveHeadList(&FreeList, &QueueLock);
@@ -628,6 +639,7 @@ LoopHalt(
     _In_ NDIS_HANDLE MiniportAdapterContext)
 {
     BOOLEAN Cancelled;
+    ULONG Missing = QUEUE_FRAMES;
 
     NdisMDeregisterDevice(DeviceHandle);
     NdisMCancelTimer(&PeriodicTimer, &Cancelled);
@@ -636,12 +648,19 @@ LoopHalt(
     NdisMCancelTimer(&QueryTimer, &Cancelled);
     /* A timer function that runs already */
     Sleep(50);
+    while (ExInterlockedRemoveHeadList(&FreeList, &QueueLock) != NULL ||
+           ExInterlockedRemoveHeadList(&RxList, &QueueLock) != NULL)
+    {
+        Missing--;
+    }
     LoopFreeResources();
     Halts++;
     RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"KmtNdis5Loop", NDIS5LOOP_HALTS,
                           REG_DWORD, &Halts, sizeof(Halts));
     RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"KmtNdis5Loop", NDIS5LOOP_FRAGMENTS,
                           REG_DWORD, &Fragments, sizeof(Fragments));
+    RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"KmtNdis5Loop", NDIS5LOOP_MISSING,
+                          REG_DWORD, &Missing, sizeof(Missing));
 }
 
 static NTSTATUS NTAPI ControlOpenClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
@@ -1524,7 +1543,8 @@ ControlDeviceControl(
     if (InLength >= sizeof(Mode))
         Mode = *(PULONG)Buffer;
 
-    if (OutLength < sizeof(Results) || Mode >= NDIS5LOOP_INDICATE_MODES)
+    if (OutLength < sizeof(Results) ||
+        Mode >= (Code == IOCTL_NDIS5LOOP_HOLD_FRAGMENT ? NDIS5LOOP_FRAGMENT_MODES : NDIS5LOOP_INDICATE_MODES))
         Status = STATUS_INVALID_PARAMETER;
     else if (Code == IOCTL_NDIS5LOOP_TIMERS)
         TestTimers();
@@ -1550,6 +1570,11 @@ ControlDeviceControl(
         else if (Mode == NDIS5LOOP_FRAGMENT_RELEASE)
         {
             InterlockedExchange(&StallFragment, 0);
+        }
+        else if (Mode == NDIS5LOOP_FRAGMENT_LOSE)
+        {
+            RtlZeroMemory(&Results, sizeof(Results));
+            InterlockedExchange(&LoseFragment, 1);
         }
     }
     else
