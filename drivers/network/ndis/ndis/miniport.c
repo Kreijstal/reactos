@@ -597,6 +597,26 @@ MiniIndicateReceivePacket(
     }
 }
 
+static
+VOID
+MiniIndicateReset(
+    PLOGICAL_ADAPTER Adapter,
+    NDIS_STATUS      StatusCode)
+/*
+ * FUNCTION: Tells the protocols that a reset starts (NDIS_STATUS_RESET_START)
+ *           or ended (NDIS_STATUS_RESET_END)
+ */
+{
+    if (Adapter->IsNdis6)
+    {
+        Ndis6IndicateReset(Adapter, StatusCode);
+        return;
+    }
+
+    NdisMIndicateStatus(Adapter, StatusCode, NULL, 0);
+    NdisMIndicateStatusComplete(Adapter);
+}
+
 VOID NTAPI
 MiniResetComplete(
     IN  NDIS_HANDLE MiniportAdapterHandle,
@@ -610,8 +630,7 @@ MiniResetComplete(
     if (AddressingReset)
         MiniDoAddressingReset(Adapter);
 
-    NdisMIndicateStatus(Adapter, NDIS_STATUS_RESET_END, NULL, 0);
-    NdisMIndicateStatusComplete(Adapter);
+    MiniIndicateReset(Adapter, NDIS_STATUS_RESET_END);
 
     KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
 
@@ -1200,6 +1219,15 @@ MiniDoAddressingReset(PLOGICAL_ADAPTER Adapter)
 {
    PNDIS_REQUEST NdisRequest;
 
+   if (Adapter->IsNdis6)
+   {
+       /* FIXME: Restore the packet filter and the multicast addresses. The
+        * requests to an NDIS 6 miniport are waited for: use a worker thread */
+       DbgPrint("NDIS: %wZ lost its addressing information in a reset\n",
+                &Adapter->NdisMiniportBlock.MiniportName);
+       return;
+   }
+
    NdisRequest = ExAllocatePool(NonPagedPool, sizeof(NDIS_REQUEST));
    if (!NdisRequest)
    {
@@ -1234,6 +1262,9 @@ MiniCallResetHandler(
     ASSERT(!MiniIsSerialized(Adapter) || Adapter->SerialOwned);
     ASSERT(Adapter->NdisMiniportBlock.ResetStatus == NDIS_STATUS_PENDING);
 
+    if (Adapter->IsNdis6)
+        return Ndis6CallResetHandlerEx(Adapter, AddressingReset);
+
     *AddressingReset = TRUE;
     return (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.ResetHandler)(
             AddressingReset,
@@ -1261,14 +1292,9 @@ MiniReset(
    KIRQL OldIrql;
    BOOLEAN AddressingReset = TRUE;
 
-   /* dev-nt6-1: NDIS 6 adapters use ResetHandlerEx via the bridge helper.
-    * Returns NOT_SUPPORTED if the driver didn't register one — legacy
-    * protocols tolerate this. Pause/Restart-based reset is Phase 6. */
-   if (Adapter->IsNdis6)
-   {
-       extern NDIS_STATUS Ndis6CallResetHandlerEx(PLOGICAL_ADAPTER, BOOLEAN*);
-       return Ndis6CallResetHandlerEx(Adapter, &AddressingReset);
-   }
+   /* MiniportResetEx is optional */
+   if (Adapter->IsNdis6 && !Ndis6HasResetHandlerEx(Adapter))
+       return NDIS_STATUS_NOT_SUPPORTED;
 
    /* One reset at a time. ResetStatus is pending before the miniport is
     * called: it may complete the reset (MiniResetComplete) at once */
@@ -1281,8 +1307,7 @@ MiniReset(
    Adapter->NdisMiniportBlock.ResetStatus = NDIS_STATUS_PENDING;
    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
-   NdisMIndicateStatus(Adapter, NDIS_STATUS_RESET_START, NULL, 0);
-   NdisMIndicateStatusComplete(Adapter);
+   MiniIndicateReset(Adapter, NDIS_STATUS_RESET_START);
 
    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
    if (MiniIsSerialized(Adapter))
@@ -1318,8 +1343,7 @@ MiniReset(
        if (AddressingReset)
            MiniDoAddressingReset(Adapter);
 
-       NdisMIndicateStatus(Adapter, NDIS_STATUS_RESET_END, NULL, 0);
-       NdisMIndicateStatusComplete(Adapter);
+       MiniIndicateReset(Adapter, NDIS_STATUS_RESET_END);
 
        /* A send that the miniport refused before may go now */
        MiniKickWorker(Adapter);

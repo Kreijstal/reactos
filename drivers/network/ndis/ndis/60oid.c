@@ -30,6 +30,10 @@
 
 #include "ndis6_internal.h"
 
+#ifdef ENABLE_WDI
+VOID NTAPI Ndis6RawIndicateStatusEx(NDIS_HANDLE, PNDIS_STATUS_INDICATION);
+#endif
+
 /* ETH_HEADER_SIZE — fixed Ethernet II header length. Used to derive
  * OID_GEN_MAXIMUM_TOTAL_SIZE from the MTU the driver reported. */
 #define NDIS6_ETH_HEADER_SIZE   14
@@ -179,6 +183,40 @@ Ndis6OidForward(
  *  PNDIS6_ADAPTER_EXT, so it forward-declares these prototypes and calls
  *  them via extern.
  * ============================================================================ */
+
+BOOLEAN
+Ndis6HasResetHandlerEx(
+    _In_ PLOGICAL_ADAPTER Adapter)
+{
+    PNDIS6_ADAPTER_EXT Ext = NDIS6_EXT(Adapter);
+
+    /* A halted adapter has no context to call its miniport with */
+    return Ext != NULL && Ext->DriverBlock != NULL &&
+           Ext->DriverBlock->Characteristics.ResetHandlerEx != NULL &&
+           Ext->Initialized && Ext->MiniportAdapterContext != NULL;
+}
+
+/* Tells the protocols, the NDIS 5 ones as well, that a reset starts
+ * (NDIS_STATUS_RESET_START) or ended (NDIS_STATUS_RESET_END) */
+VOID
+Ndis6IndicateReset(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_ NDIS_STATUS      StatusCode)
+{
+    NDIS_STATUS_INDICATION Indication;
+
+    RtlZeroMemory(&Indication, sizeof(Indication));
+    Indication.Header.Type     = NDIS_OBJECT_TYPE_STATUS_INDICATION;
+    Indication.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
+    Indication.Header.Size     = sizeof(Indication);
+    Indication.SourceHandle    = Adapter;
+    Indication.StatusCode      = StatusCode;
+#ifdef ENABLE_WDI
+    Ndis6RawIndicateStatusEx(Adapter, &Indication);
+#else
+    NdisMIndicateStatusEx(Adapter, &Indication);
+#endif
+}
 
 NDIS_STATUS
 Ndis6CallResetHandlerEx(

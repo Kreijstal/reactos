@@ -284,6 +284,28 @@ MiniReset(
     PLOGICAL_ADAPTER Adapter);
 
 VOID
+NTAPI
+MiniResetComplete(
+    IN  NDIS_HANDLE MiniportAdapterHandle,
+    IN  NDIS_STATUS Status,
+    IN  BOOLEAN     AddressingReset);
+
+/* 60oid.c */
+BOOLEAN
+Ndis6HasResetHandlerEx(
+    PLOGICAL_ADAPTER Adapter);
+
+NDIS_STATUS
+Ndis6CallResetHandlerEx(
+    PLOGICAL_ADAPTER Adapter,
+    PBOOLEAN         AddressingReset);
+
+VOID
+Ndis6IndicateReset(
+    PLOGICAL_ADAPTER Adapter,
+    NDIS_STATUS      StatusCode);
+
+VOID
 MiniDoAddressingReset(
     PLOGICAL_ADAPTER Adapter);
 
