@@ -523,6 +523,32 @@ static void Test_ThunkedMenuItemInfo(void)
     DestroyMenu(hmenu);
 }
 
+static void Test_MenuWindow(void)
+{
+    WNDCLASSW wc = { 0, DefWindowProcW, 0, 64, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbeMenu" };
+    HWND hwnd;
+    LRESULT lResult;
+
+    /* The pointer to the menu is in the extra memory of the window. A program must not set it. */
+    RegisterClassW(&wc);
+    hwnd = CreateWindowW(L"NtUserProbeMenu", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    SetWindowLongPtrW(hwnd, 0, (LONG_PTR)KERNEL_ADDRESS);
+    ok_int(NtUserSetWindowFNID(hwnd, FNID_MENU), FALSE);
+    NtUserMessageCall(hwnd, MN_GETHMENU, 0, 0, (ULONG_PTR)&lResult, FNID_MENU, FALSE);
+    DestroyWindow(hwnd);
+
+    /* Now win32k sets it */
+    hwnd = CreateWindowW(L"NtUserProbeMenu", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    NtUserMessageCall(hwnd, WM_NCCREATE, 0, 0, (ULONG_PTR)&lResult, FNID_MENU, FALSE);
+    SetLastError(0xdeadbeef);
+    ok(SetWindowLongPtrW(hwnd, 0, (LONG_PTR)KERNEL_ADDRESS) == 0, "The pointer was returned\n");
+    ok_long(GetLastError(), ERROR_INVALID_INDEX);
+    ok_int(NtUserSetWindowWord(hwnd, 2, 0), 0);
+    NtUserMessageCall(hwnd, MN_GETHMENU, 0, 0, (ULONG_PTR)&lResult, FNID_MENU, FALSE);
+    DestroyWindow(hwnd);
+    UnregisterClassW(L"NtUserProbeMenu", wc.hInstance);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -557,6 +583,7 @@ START_TEST(NtUserProbe)
         Test_WindowStationTeb,
         Test_GetMenuItemRect,
         Test_ThunkedMenuItemInfo,
+        Test_MenuWindow, /* 31 */
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;

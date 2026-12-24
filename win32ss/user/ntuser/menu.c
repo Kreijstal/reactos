@@ -4674,7 +4674,8 @@ PopupMenuWndProc(
   {
      if (!Wnd->fnid)
      {
-        if (Message != WM_NCCREATE)
+        if (Message != WM_NCCREATE ||
+            Wnd->cbwndExtra < sizeof(MENUWND) - sizeof(WND))
         {
            *lResult = IntDefWindowProc(Wnd, Message, wParam, lParam, FALSE);
            return TRUE;
@@ -5973,7 +5974,7 @@ NtUserGetMenuBarInfo(
         }
         // Windows does this! Wine checks for Atom and uses GetWindowLongPtrW.
         hMenu = (HMENU)co_IntSendMessage(hwnd, MN_GETHMENU, 0, 0);
-        pPopupMenu = ((PMENUWND)pWnd)->ppopupmenu;
+        pPopupMenu = (pWnd->fnid == FNID_MENU) ? ((PMENUWND)pWnd)->ppopupmenu : NULL;
         if (pPopupMenu && pPopupMenu->spmenu)
         {
            if (UserHMGetHandle(pPopupMenu->spmenu) != hMenu)
