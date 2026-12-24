@@ -842,6 +842,24 @@ FreeUserModeWindowStationName(
     }
 }
 
+/* Returns TRUE when there is no name. To be called with SEH. */
+static BOOL
+ProbeForReadObjectName(
+    IN PUNICODE_STRING UnsafeName OPTIONAL,
+    OUT PUNICODE_STRING ObjectName)
+{
+    RtlInitEmptyUnicodeString(ObjectName, NULL, 0);
+    if (UnsafeName == NULL)
+        return TRUE;
+
+    *ObjectName = ProbeForReadUnicodeString(UnsafeName);
+    if (ObjectName->Buffer == NULL || ObjectName->Length == 0)
+        return TRUE;
+
+    ProbeForRead(ObjectName->Buffer, ObjectName->Length, sizeof(WCHAR));
+    return (ObjectName->Buffer[0] == UNICODE_NULL);
+}
+
 static NTSTATUS
 BuildUserModeWindowStationName(
     IN OUT POBJECT_ATTRIBUTES UserModeObjectAttributes,
@@ -987,6 +1005,7 @@ NtUserCreateWindowStation(
     PUNICODE_STRING WindowStationName = NULL;
     PUNICODE_STRING TebStaticUnicodeString = NULL;
     KPROCESSOR_MODE OwnerMode = UserMode;
+    UNICODE_STRING ObjectName;
 
     TRACE("NtUserCreateWindowStation called\n");
 
@@ -1012,10 +1031,7 @@ NtUserCreateWindowStation(
          * already is, so that the validation performed by the Object Manager
          * can be done adequately.
          */
-        if ((LocalObjectAttributes.ObjectName == NULL ||
-             LocalObjectAttributes.ObjectName->Buffer == NULL ||
-             LocalObjectAttributes.ObjectName->Length == 0 ||
-             LocalObjectAttributes.ObjectName->Buffer[0] == UNICODE_NULL)
+        if (ProbeForReadObjectName(LocalObjectAttributes.ObjectName, &ObjectName)
             /* &&
             LocalObjectAttributes.RootDirectory == NULL */)
         {
@@ -1062,14 +1078,12 @@ NtUserCreateWindowStation(
 
     if (NT_SUCCESS(Status))
     {
-        TRACE("NtUserCreateWindowStation created window station '%wZ' with handle 0x%p\n",
-              ObjectAttributes->ObjectName, hWinSta);
+        TRACE("NtUserCreateWindowStation created window station with handle 0x%p\n", hWinSta);
     }
     else
     {
         ASSERT(hWinSta == NULL);
-        ERR("NtUserCreateWindowStation failed to create window station '%wZ', Status 0x%08lx\n",
-            ObjectAttributes->ObjectName, Status);
+        ERR("NtUserCreateWindowStation failed to create window station, Status 0x%08lx\n", Status);
     }
 
     /* Try to restore the user's ObjectAttributes and release the window station name */
@@ -1122,6 +1136,7 @@ NtUserOpenWindowStation(
     PUNICODE_STRING WindowStationName = NULL;
     PUNICODE_STRING TebStaticUnicodeString = NULL;
     KPROCESSOR_MODE OwnerMode = UserMode;
+    UNICODE_STRING ObjectName;
 
     TRACE("NtUserOpenWindowStation called\n");
 
@@ -1145,10 +1160,7 @@ NtUserOpenWindowStation(
          * is used instead of an empty name (observed when API-monitoring
          * OpenWindowStation() called with an empty window station name).
          */
-        if ((LocalObjectAttributes.ObjectName == NULL ||
-             LocalObjectAttributes.ObjectName->Buffer == NULL ||
-             LocalObjectAttributes.ObjectName->Length == 0 ||
-             LocalObjectAttributes.ObjectName->Buffer[0] == UNICODE_NULL)
+        if (ProbeForReadObjectName(LocalObjectAttributes.ObjectName, &ObjectName)
             /* &&
             LocalObjectAttributes.RootDirectory == NULL */)
         {
@@ -1156,11 +1168,11 @@ NtUserOpenWindowStation(
             LocalObjectAttributes.ObjectName = NULL;
         }
         if (LocalObjectAttributes.ObjectName &&
-            LocalObjectAttributes.ObjectName->Length ==
+            ObjectName.Length ==
                 sizeof(L"Service-0x00000000-00000000$") - sizeof(UNICODE_NULL) &&
-            _wcsnicmp(LocalObjectAttributes.ObjectName->Buffer,
+            _wcsnicmp(ObjectName.Buffer,
                       L"Service-0x00000000-00000000$",
-                      LocalObjectAttributes.ObjectName->Length / sizeof(WCHAR)) == 0)
+                      ObjectName.Length / sizeof(WCHAR)) == 0)
         {
             /* No, remember that for later */
             LocalObjectAttributes.ObjectName = NULL;
@@ -1211,14 +1223,12 @@ NtUserOpenWindowStation(
                                 (PVOID*)&hWinSta);
     if (NT_SUCCESS(Status))
     {
-        TRACE("NtUserOpenWindowStation opened window station '%wZ' with handle 0x%p\n",
-              ObjectAttributes->ObjectName, hWinSta);
+        TRACE("NtUserOpenWindowStation opened window station with handle 0x%p\n", hWinSta);
     }
     else
     {
         ASSERT(hWinSta == NULL);
-        ERR("NtUserOpenWindowStation failed to open window station '%wZ', Status 0x%08lx\n",
-            ObjectAttributes->ObjectName, Status);
+        ERR("NtUserOpenWindowStation failed to open window station, Status 0x%08lx\n", Status);
     }
 
     /* Try to restore the user's ObjectAttributes and release the window station name */
