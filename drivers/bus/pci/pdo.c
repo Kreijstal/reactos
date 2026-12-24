@@ -403,6 +403,13 @@ PciReadBar(
     ULONG Size;
     ULONG AllOnes;
 
+    /* The debugger's device has to answer at any time */
+    if (PciGetDebuggingBarMask(Bus, Slot, Offset, NewValue))
+    {
+        Size = HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, OriginalValue, Offset, sizeof(ULONG));
+        return (Size == sizeof(ULONG));
+    }
+
     /*
      * The register holds no valid address while it is sized, and half of a
      * 64-bit one is sized at a time: the device must not decode what comes out,
