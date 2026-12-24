@@ -35,7 +35,8 @@ PFIB_ENTRY RouterCreateRoute(
     PIP_ADDRESS NetworkAddress,
     PIP_ADDRESS Netmask,
     PIP_ADDRESS RouterAddress,
-    PIP_INTERFACE Interface);
+    PIP_INTERFACE Interface,
+    UINT Metric);
 
 NTSTATUS RouterStartup(
     VOID);

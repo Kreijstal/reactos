@@ -100,6 +100,9 @@ NTSTATUS LANRegisterProtocol(
 VOID NTAPI
 LANUnregisterProtocol(VOID);
 
+VOID AddPersistentRoutes(
+    PIP_INTERFACE Interface);
+
 VOID LANStartup(VOID);
 VOID LANShutdown(VOID);
 

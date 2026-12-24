@@ -1878,6 +1878,7 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
                                IF->Netmask.Address.IPv4Address));
 
         IPAddInterfaceRoute( IF );
+        AddPersistentRoutes( IF );
 
         IpAddrChange->Address = IF->Index;
         Status = STATUS_SUCCESS;

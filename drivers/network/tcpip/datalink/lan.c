@@ -671,6 +671,123 @@ VOID NTAPI ProtocolReceiveComplete(
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 }
 
+static BOOLEAN ReadNumber(PCWSTR *String, WCHAR End, ULONG Maximum, PULONG Number)
+/*
+ * FUNCTION: Reads a decimal number and the character behind it
+ */
+{
+    PCWSTR Current = *String;
+
+    if (*Current < L'0' || *Current > L'9')
+        return FALSE;
+
+    for (*Number = 0; *Current >= L'0' && *Current <= L'9'; Current++)
+    {
+        *Number = *Number * 10 + (*Current - L'0');
+        if (*Number > Maximum)
+            return FALSE;
+    }
+
+    if (*Current != End)
+        return FALSE;
+
+    *String = Current + 1;
+    return TRUE;
+}
+
+static BOOLEAN ReadAddress(PCWSTR *String, PULONG Address)
+/*
+ * FUNCTION: Reads an IPv4 address and the comma behind it
+ */
+{
+    PUCHAR Bytes = (PUCHAR)Address;
+    ULONG i, Number;
+
+    for (i = 0; i < 4; i++)
+    {
+        if (!ReadNumber(String, i < 3 ? L'.' : L',', 255, &Number))
+            return FALSE;
+        Bytes[i] = (UCHAR)Number;
+    }
+
+    return TRUE;
+}
+
+VOID AddPersistentRoutes(PIP_INTERFACE Interface)
+/*
+ * FUNCTION: Adds the routes of the registry whose gateway an interface can reach now
+ * ARGUMENTS:
+ *     Interface = Pointer to an interface that got an address
+ * NOTES:
+ *     The name of each value is a route: destination,netmask,gateway,metric.
+ *     Called at PASSIVE_LEVEL
+ */
+{
+    UNICODE_STRING KeyName = RTL_CONSTANT_STRING(CCS_ROOT L"\\Services\\Tcpip\\Parameters\\PersistentRoutes");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE KeyHandle;
+    union
+    {
+        KEY_VALUE_BASIC_INFORMATION Info;
+        /* three addresses and a metric of up to ten digits, with a separator or the end behind each */
+        UCHAR Buffer[FIELD_OFFSET(KEY_VALUE_BASIC_INFORMATION, Name) + (3 * 16 + 11) * sizeof(WCHAR)];
+    } Value;
+    ULONG Index, Length, Destination, Netmask, Gateway, Metric;
+    IP_ADDRESS NetworkAddress, RouteMask, Router;
+    PCWSTR Name;
+    NTSTATUS Status;
+
+    if (AddrIsUnspecified(&Interface->Unicast) || AddrIsUnspecified(&Interface->Netmask))
+        return;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &KeyName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    Status = ZwOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    for (Index = 0; ; Index++)
+    {
+        Status = ZwEnumerateValueKey(KeyHandle,
+                                     Index,
+                                     KeyValueBasicInformation,
+                                     &Value,
+                                     sizeof(Value) - sizeof(UNICODE_NULL),
+                                     &Length);
+        if (Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL)
+            continue; /* too long for a route */
+        if (!NT_SUCCESS(Status))
+            break;
+
+        Value.Info.Name[Value.Info.NameLength / sizeof(WCHAR)] = UNICODE_NULL;
+        Name = Value.Info.Name;
+        if (!ReadAddress(&Name, &Destination) ||
+            !ReadAddress(&Name, &Netmask) ||
+            !ReadAddress(&Name, &Gateway) ||
+            !ReadNumber(&Name, UNICODE_NULL, 9999, &Metric) ||
+            (Destination & ~Netmask))
+        {
+            DPRINT1("Not a route: %S\n", Value.Info.Name);
+            continue;
+        }
+
+        if ((Gateway ^ Interface->Unicast.Address.IPv4Address) & Interface->Netmask.Address.IPv4Address)
+            continue; /* the gateway is not in the network of this interface */
+
+        AddrInitIPv4(&NetworkAddress, Destination);
+        AddrInitIPv4(&RouteMask, Netmask);
+        AddrInitIPv4(&Router, Gateway);
+
+        /* NULL is also the answer when the route is there already */
+        RouterCreateRoute(&NetworkAddress, &RouteMask, &Router, Interface, Metric);
+    }
+
+    ZwClose(KeyHandle);
+}
+
 BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -822,11 +939,13 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
                     AddrInitIPv4(&Router, inet_addr(RegistryDataA.Buffer));
 
                     if (!AddrIsUnspecified(&Router))
-                        RouterCreateRoute(&DefaultMask, &DefaultMask, &Router, Interface);
+                        RouterCreateRoute(&DefaultMask, &DefaultMask, &Router, Interface, 0);
 
                     RtlFreeAnsiString(&RegistryDataA);
                 }
             }
+
+            AddPersistentRoutes(Interface);
         }
 
         ExFreePoolWithTag(KeyValueInfo, KEY_VALUE_TAG);

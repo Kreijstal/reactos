@@ -566,7 +566,8 @@ PFIB_ENTRY RouterCreateRoute(
     PIP_ADDRESS NetworkAddress,
     PIP_ADDRESS Netmask,
     PIP_ADDRESS RouterAddress,
-    PIP_INTERFACE Interface)
+    PIP_INTERFACE Interface,
+    UINT Metric)
 /*
  * FUNCTION: Creates a route with IPv4 addresses as parameters
  * ARGUMENTS:
@@ -574,6 +575,7 @@ PFIB_ENTRY RouterCreateRoute(
  *     Netmask        = Netmask of network
  *     RouterAddress  = Address of router to use
  *     Interface      = Network interface
+ *     Metric         = Cost of this route, 0 for the metric of the interface
  * RETURNS:
  *     Pointer to FIB entry if the route was created, NULL if not.
  *     The FIB entry references the NTE. The caller is responsible
@@ -618,7 +620,7 @@ PFIB_ENTRY RouterCreateRoute(
         return NULL;
     }
 
-    FIBE = RouterAddRoute(NetworkAddress, Netmask, NCE, ProcessAutoMetric(Interface));
+    FIBE = RouterAddRoute(NetworkAddress, Netmask, NCE, Metric ? Metric : ProcessAutoMetric(Interface));
     NBReleaseNeighbor(NCE);
 
     return FIBE;
