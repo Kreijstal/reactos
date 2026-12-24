@@ -22,18 +22,32 @@ VOID NTAPI PspDumpThreads(BOOLEAN SystemThreads);
 
 /* PRIVATE FUNCTIONS *********************************************************/
 
-#if defined(_M_ARM64)
-static volatile LONG KdpArm64DebuggerNestedDepth;
+/* How often the debugger was entered again from inside */
+static volatile LONG KdpDebuggerNestedDepth;
 
+/**
+ * @brief
+ * Checks if the code that wants to enter the debugger is part of it already:
+ * something it called printed, or ran into an exception. The processors are
+ * frozen and the port is ours, and both must stay so until the first entry ends.
+ */
 static
 BOOLEAN
-KdpArm64DebuggerLockOwnedByCurrentThread(VOID)
+KdpIsInsideDebugger(VOID)
 {
-    return (((KSPIN_LOCK)KeGetCurrentThread() | 1) == KdpDebuggerLock);
-}
+#if defined(_M_ARM64)
+    return KdEnteredDebugger ||
+           (((KSPIN_LOCK)KeGetCurrentThread() | 1) == KdpDebuggerLock);
+#elif defined(_M_AMD64) && defined(CONFIG_SMP)
+    /* A processor that comes online now is not frozen, and runs on */
+    return KdEnteredDebugger && KiIsActiveInFreeze();
+#elif defined(CONFIG_SMP)
+    /* The other processors are not frozen there, it can be any of them */
+    return FALSE;
 #else
-#define KdpArm64DebuggerLockOwnedByCurrentThread() FALSE
+    return KdEnteredDebugger;
 #endif
+}
 
 VOID
 NTAPI
@@ -1913,13 +1927,12 @@ KdEnterDebugger(IN PKTRAP_FRAME TrapFrame,
 {
     BOOLEAN Enable;
 
-#if defined(_M_ARM64)
-    if (KdEnteredDebugger || KdpArm64DebuggerLockOwnedByCurrentThread())
+    /* The first entry holds all we need, and its state must survive this one */
+    if (KdpIsInsideDebugger())
     {
-        InterlockedIncrement(&KdpArm64DebuggerNestedDepth);
+        InterlockedIncrement(&KdpDebuggerNestedDepth);
         return FALSE;
     }
-#endif
 
     /* Check if we have a trap frame */
     if (TrapFrame)
@@ -1973,13 +1986,12 @@ KdExitDebugger(IN BOOLEAN Enable)
 {
     ULONG TimeSlip;
 
-#if defined(_M_ARM64)
-    if (KdpArm64DebuggerNestedDepth > 0)
+    /* Only the end of the first entry leaves the debugger */
+    if (KdpDebuggerNestedDepth > 0)
     {
-        InterlockedDecrement(&KdpArm64DebuggerNestedDepth);
+        InterlockedDecrement(&KdpDebuggerNestedDepth);
         return;
     }
-#endif
 
     /* Reset the debugger entered flag, restore the port state and unlock it */
     KdEnteredDebugger = FALSE;

@@ -1743,6 +1743,11 @@ KdbEnterDebuggerException(
         }
     }
 
+    /* Exception inside the debugger? Game over. The state below belongs to
+     * the entry that is still active, and it has to be able to return. */
+    if (KdbEntryCount > 0)
+        return kdHandleException;
+
     /* If we stopped on one of our breakpoints then let the user know */
     KdbLastBreakPointNr = -1;
     KdbEnteredOnSingleStep = FALSE;
@@ -2053,14 +2058,8 @@ EnterKdbg:;
     if (OldIrql > DISPATCH_LEVEL)
         KeLowerIrql(DISPATCH_LEVEL);
 
-    /* Exception inside the debugger? Game over. */
-    if (InterlockedIncrement(&KdbEntryCount) > 1)
-    {
-#if !defined(_M_ARM64)
-        __writeeflags(OldEflags);
-#endif
-        return kdHandleException;
-    }
+    /* From here on, exceptions are ones inside the debugger */
+    InterlockedIncrement(&KdbEntryCount);
 
     /* Enter KDBG proper and run either the main loop or the KDBinit file */
     KdbpInternalEnter(EntryPoint);

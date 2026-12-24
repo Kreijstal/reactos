@@ -70,6 +70,13 @@ static PKPRCB KiFreezeOwner;
  */
 static KAFFINITY KiFrozenProcessors;
 
+/*
+ * How often the owner has frozen the others again. A bug check freezes them
+ * for good and then enters the debugger, which freezes and thaws in turn: only
+ * the thaw that matches the first freeze may let the others run.
+ */
+static ULONG KiFreezeNesting;
+
 BOOLEAN
 KiProcessorFreezeHandler(
     _In_ PKTRAP_FRAME TrapFrame,
@@ -257,6 +264,7 @@ KxFreezeExecution(
 
     if (CurrentPrcb == KiFreezeOwner)
     {
+        KiFreezeNesting++;
         return;
     }
 
@@ -319,6 +327,13 @@ KxThawExecution(
     PKPRCB CurrentPrcb = KeGetCurrentPrcb();
     if ((CurrentPrcb == NULL) || !(CurrentPrcb->IpiFrozen & IPI_FROZEN_FLAG_ACTIVE))
     {
+        return;
+    }
+
+    /* The others stay frozen until the first freeze ends */
+    if (KiFreezeNesting != 0)
+    {
+        KiFreezeNesting--;
         return;
     }
 
