@@ -927,3 +927,110 @@ START_TEST(allocdestroy2)
     Lock2_BadHandle();
     Unlock2_BadHandle();
 }
+
+/* =====================================================================
+ * The arrays of the second versions: D3DDDI_ALLOCATIONINFO2 for
+ * CreateAllocation2, D3DDDI_OPENALLOCATIONINFO2 for OpenResource2
+ * ===================================================================== */
+
+START_TEST(allocinfo2)
+{
+    D3DKMT_HANDLE hAdapter, hDevice;
+    D3DKMT_CREATEALLOCATION ca;
+    D3DDDI_ALLOCATIONINFO2 ai[3];
+    D3DKMT_QUERYRESOURCEINFO qri;
+    D3DKMT_OPENRESOURCE or;
+    D3DDDI_OPENALLOCATIONINFO2 oi[4];
+    D3DKMT_HANDLE handles[3];
+    UINT sizeblob[3] = { 0x1000, 0x2000, 0x4000 };
+    BYTE PrivateData[256], ResourceData[256], RuntimeData[256];
+    NTSTATUS st;
+    BOOL faulted;
+    UINT i;
+
+    LOADFN(PFND3DKMT_CREATEALLOCATION2, pCreate, "D3DKMTCreateAllocation2");
+    LOADFN(PFND3DKMT_QUERYRESOURCEINFO, pQuery, "D3DKMTQueryResourceInfo");
+    LOADFN(PFND3DKMT_OPENRESOURCE2, pOpen, "D3DKMTOpenResource2");
+
+    if (!OpenAdapterAndDevice(&hAdapter, &hDevice))
+        return;
+
+    memset(ai, 0, sizeof(ai));
+    for (i = 0; i < 3; i++)
+    {
+        ai[i].pPrivateDriverData = &sizeblob[i];
+        ai[i].PrivateDriverDataSize = sizeof(sizeblob[i]);
+    }
+    memset(&ca, 0, sizeof(ca));
+    ca.hDevice = hDevice;
+    ca.NumAllocations = 3;
+    ca.pAllocationInfo2 = ai;
+    ca.Flags = MakeAllocFlags(CAF_CREATERESOURCE | CAF_CREATESHARED);
+    SafeCallPtr((FARPROC)pCreate, &ca, &st, &faulted);
+    if (faulted || !NT_SUCCESS(st))
+    {
+        skip("CreateAllocation2 needs UMD-private data on this KMD (0x%08lX%s)\n",
+             (long)st, faulted ? " faulted" : "");
+        goto cleanup;
+    }
+
+    for (i = 0; i < 3; i++)
+    {
+        handles[i] = ai[i].hAllocation;
+        ok(handles[i] != 0, "Allocation %u has no handle\n", i);
+        ok(ai[i].pPrivateDriverData == &sizeblob[i],
+           "Private data of allocation %u changed to %p\n", i, ai[i].pPrivateDriverData);
+        ok(ai[i].PrivateDriverDataSize == sizeof(sizeblob[i]),
+           "Private data size of allocation %u changed to %u\n",
+           i, ai[i].PrivateDriverDataSize);
+        ok(ai[i].pSystemMem == NULL, "System memory of allocation %u changed to %p\n",
+           i, ai[i].pSystemMem);
+    }
+    ok(handles[0] != handles[1] && handles[1] != handles[2] && handles[0] != handles[2],
+       "Handles are not distinct: 0x%x 0x%x 0x%x\n", handles[0], handles[1], handles[2]);
+    ok(ca.hGlobalShare != 0, "No global share handle\n");
+
+    memset(&qri, 0, sizeof(qri));
+    qri.hDevice = hDevice;
+    qri.hGlobalShare = ca.hGlobalShare;
+    SafeCallPtr((FARPROC)pQuery, &qri, &st, &faulted);
+    ok(!faulted && NT_SUCCESS(st), "QueryResourceInfo returned 0x%08lX\n", (long)st);
+    if (!faulted && NT_SUCCESS(st) &&
+        qri.NumAllocations >= 1 && qri.NumAllocations <= 3 &&
+        qri.TotalPrivateDriverDataSize <= sizeof(PrivateData) &&
+        qri.ResourcePrivateDriverDataSize <= sizeof(ResourceData) &&
+        qri.PrivateRuntimeDataSize <= sizeof(RuntimeData))
+    {
+        memset(oi, 0xCC, sizeof(oi));
+        memset(&or, 0, sizeof(or));
+        or.hDevice = hDevice;
+        or.hGlobalShare = ca.hGlobalShare;
+        or.NumAllocations = qri.NumAllocations;
+        or.pOpenAllocationInfo2 = oi;
+        or.pPrivateRuntimeData = RuntimeData;
+        or.PrivateRuntimeDataSize = qri.PrivateRuntimeDataSize;
+        or.pResourcePrivateDriverData = ResourceData;
+        or.ResourcePrivateDriverDataSize = qri.ResourcePrivateDriverDataSize;
+        or.pTotalPrivateDriverDataBuffer = PrivateData;
+        or.TotalPrivateDriverDataBufferSize = qri.TotalPrivateDriverDataSize;
+        SafeCallPtr((FARPROC)pOpen, &or, &st, &faulted);
+        ok(!faulted && NT_SUCCESS(st), "OpenResource2 returned 0x%08lX\n", (long)st);
+        if (!faulted && NT_SUCCESS(st))
+        {
+            for (i = 0; i < qri.NumAllocations; i++)
+            {
+                ok(oi[i].hAllocation != 0 && oi[i].hAllocation != 0xCCCCCCCC,
+                   "Opened allocation %u has handle 0x%x\n", i, oi[i].hAllocation);
+                ok(oi[i].GpuVirtualAddress != 0xCCCCCCCCCCCCCCCCULL,
+                   "GPU virtual address of allocation %u is not set\n", i);
+            }
+            ok(oi[i].hAllocation == 0xCCCCCCCC, "Wrote behind the array\n");
+        }
+    }
+
+    DestroyByList(hDevice, ca.hResource, handles, 3);
+
+cleanup:
+    DestroyTestDevice(hDevice);
+    CloseAdapter(hAdapter);
+}

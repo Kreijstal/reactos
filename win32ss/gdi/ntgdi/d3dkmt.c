@@ -943,7 +943,7 @@ D3dkmtDdiCreateAllocation2(_Inout_ D3DKMT_CREATEALLOCATION* unnamedParam1)
                                     unnamedParam1->NumAllocations);
     D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->pPrivateDriverData,
                                     unnamedParam1->PrivateDriverDataSize);
-    D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateAllocation, unnamedParam1);
+    D3DKMT_CALL_CALLBACK(RxgkIntPfnCreateAllocation2, unnamedParam1);
 }
 
 D3DKMT_CAPTURED_ENTRY(CreateAllocation2, D3DKMT_CREATEALLOCATION)
@@ -956,7 +956,7 @@ D3dkmtDdiOpenResource2(_Inout_ D3DKMT_OPENRESOURCE* unnamedParam1)
     D3DKMT_REQUIRE_HANDLE(unnamedParam1->hGlobalShare);
     D3DKMT_REQUIRE_POINTER_OR_EMPTY(unnamedParam1->pOpenAllocationInfo,
                                     unnamedParam1->NumAllocations);
-    D3DKMT_CALL_CALLBACK(RxgkIntPfnOpenResource, unnamedParam1);
+    D3DKMT_CALL_CALLBACK(RxgkIntPfnOpenResource2, unnamedParam1);
 }
 
 D3DKMT_CAPTURED_ENTRY(OpenResource2, D3DKMT_OPENRESOURCE)

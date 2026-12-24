@@ -1436,6 +1436,11 @@ DxgkCreateAllocation(
 
 NTSTATUS
 NTAPI
+DxgkCreateAllocation2(
+    _Inout_ D3DKMT_CREATEALLOCATION *pCreateAllocation);
+
+NTSTATUS
+NTAPI
 DxgkDestroyAllocation(
     _In_ CONST D3DKMT_DESTROYALLOCATION *pDestroyAllocation);
 
@@ -1808,6 +1813,11 @@ DxgkQueryResourceInfo(
 NTSTATUS
 NTAPI
 DxgkOpenResource(
+    _Inout_ D3DKMT_OPENRESOURCE *pOpenResource);
+
+NTSTATUS
+NTAPI
+DxgkOpenResource2(
     _Inout_ D3DKMT_OPENRESOURCE *pOpenResource);
 
 VOID

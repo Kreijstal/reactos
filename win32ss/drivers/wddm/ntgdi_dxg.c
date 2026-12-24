@@ -100,6 +100,8 @@ NTSTATUS APIENTRY D3DKMTCloseAdapter(CONST D3DKMT_CLOSEADAPTER *pData);
 NTSTATUS APIENTRY D3DKMTCreateDevice(D3DKMT_CREATEDEVICE *pData);
 NTSTATUS APIENTRY D3DKMTDestroyDevice(CONST D3DKMT_DESTROYDEVICE *pData);
 NTSTATUS APIENTRY D3DKMTCreateAllocation(D3DKMT_CREATEALLOCATION *pData);
+NTSTATUS APIENTRY D3DKMTCreateAllocation2(D3DKMT_CREATEALLOCATION *pData);
+NTSTATUS APIENTRY D3DKMTOpenResource2(D3DKMT_OPENRESOURCE *pData);
 NTSTATUS APIENTRY D3DKMTDestroyAllocation(CONST D3DKMT_DESTROYALLOCATION *pData);
 NTSTATUS APIENTRY D3DKMTLock(D3DKMT_LOCK *pData);
 NTSTATUS APIENTRY D3DKMTUnlock(CONST D3DKMT_UNLOCK *pData);
@@ -666,6 +668,16 @@ DEFINE_DXG_BRIDGE_FORWARDER(DxgBridgeOpenResource,
                             _Inout_,
                             D3DKMT_OPENRESOURCE)
 
+/* The same calls with the version 2 allocation arrays */
+DEFINE_DXG_BRIDGE_FORWARDER(DxgBridgeCreateAllocation2,
+                            D3DKMTCreateAllocation2,
+                            _Inout_,
+                            D3DKMT_CREATEALLOCATION)
+DEFINE_DXG_BRIDGE_FORWARDER(DxgBridgeOpenResource2,
+                            D3DKMTOpenResource2,
+                            _Inout_,
+                            D3DKMT_OPENRESOURCE)
+
 /*
  * WddmBridgeInitCallbacks
  *
@@ -769,4 +781,6 @@ WddmBridgeInitCallbacks(
     Interface->RxgkIntPfnWaitForSynchronizationObjectFromCpu = DxgBridgeWaitForSynchronizationObjectFromCpu;
     Interface->RxgkIntPfnSignalSynchronizationObjectFromCpu = DxgBridgeSignalSynchronizationObjectFromCpu;
     Interface->RxgkIntPfnWaitForSynchronizationObjectFromGpu = DxgBridgeWaitForSynchronizationObjectFromGpu;
+    Interface->RxgkIntPfnCreateAllocation2 = DxgBridgeCreateAllocation2;
+    Interface->RxgkIntPfnOpenResource2 = DxgBridgeOpenResource2;
 }

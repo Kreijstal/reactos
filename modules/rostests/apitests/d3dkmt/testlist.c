@@ -26,6 +26,7 @@ extern void func_syncext(void);
 extern void func_keyedmutexlife(void);
 extern void func_allocstandard(void);
 extern void func_allocflags(void);
+extern void func_allocinfo2(void);
 extern void func_allocpriority(void);
 extern void func_allocresidency(void);
 extern void func_allocreserve(void);
@@ -74,6 +75,7 @@ const struct test winetest_testlist[] =
     { "keyedmutexlife", func_keyedmutexlife },
     { "allocstandard", func_allocstandard },
     { "allocflags",    func_allocflags },
+    { "allocinfo2",    func_allocinfo2 },
     { "allocpriority", func_allocpriority },
     { "allocresidency", func_allocresidency },
     { "allocreserve",  func_allocreserve },

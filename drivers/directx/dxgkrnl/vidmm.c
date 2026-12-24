@@ -1506,12 +1506,15 @@ DxgkVidMmDestroyAllocation(
  * DxgkpCaptureAllocationInfo
  *
  * Copy the caller's allocation descriptions and their private driver data.
+ * The caller passes an array of D3DDDI_ALLOCATIONINFO, or with Version2 of
+ * D3DDDI_ALLOCATIONINFO2; the copies are D3DDDI_ALLOCATIONINFO in both cases.
  * pPrivateDriverData of the copies points into *PrivateData; hAllocation is 0.
  * The caller frees both buffers with DxgkFreeCapture, also after a failure.
  */
 static NTSTATUS
 DxgkpCaptureAllocationInfo(
     _In_ CONST D3DKMT_CREATEALLOCATION *pCreateAllocation,
+    _In_ BOOLEAN Version2,
     _In_ SIZE_T TotalPrivateSize,
     _Outptr_result_maybenull_ D3DDDI_ALLOCATIONINFO **AllocationInfo,
     _Outptr_result_maybenull_ PVOID *PrivateData)
@@ -1523,13 +1526,48 @@ DxgkpCaptureAllocationInfo(
     UINT i;
 
     *PrivateData = NULL;
-    Status = DxgkCaptureFromCaller((PVOID *)AllocationInfo,
-                                   pCreateAllocation->pAllocationInfo,
-                                   pCreateAllocation->NumAllocations,
-                                   sizeof(*Info));
-    if (!NT_SUCCESS(Status))
-        return Status;
-    Info = *AllocationInfo;
+    if (Version2)
+    {
+        D3DDDI_ALLOCATIONINFO2 *Info2;
+
+        *AllocationInfo = NULL;
+        Status = DxgkCaptureFromCaller((PVOID *)&Info2,
+                                       pCreateAllocation->pAllocationInfo2,
+                                       pCreateAllocation->NumAllocations,
+                                       sizeof(*Info2));
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Info = ExAllocatePoolWithTag(PagedPool,
+                                     pCreateAllocation->NumAllocations * sizeof(*Info),
+                                     TAG_DXGK_CAPTURE);
+        if (Info == NULL)
+        {
+            DxgkFreeCapture(Info2);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        for (i = 0; i < pCreateAllocation->NumAllocations; ++i)
+        {
+            Info[i].pSystemMem = Info2[i].pSystemMem;
+            Info[i].pPrivateDriverData = Info2[i].pPrivateDriverData;
+            Info[i].PrivateDriverDataSize = Info2[i].PrivateDriverDataSize;
+            Info[i].VidPnSourceId = Info2[i].VidPnSourceId;
+            Info[i].Flags.Value = Info2[i].Flags.Value;
+        }
+        DxgkFreeCapture(Info2);
+        *AllocationInfo = Info;
+    }
+    else
+    {
+        Status = DxgkCaptureFromCaller((PVOID *)AllocationInfo,
+                                       pCreateAllocation->pAllocationInfo,
+                                       pCreateAllocation->NumAllocations,
+                                       sizeof(*Info));
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Info = *AllocationInfo;
+    }
 
     for (i = 0; i < pCreateAllocation->NumAllocations; ++i)
     {
@@ -1581,10 +1619,10 @@ DxgkpCaptureAllocationInfo(
     return STATUS_SUCCESS;
 }
 
-NTSTATUS
-NTAPI
-DxgkCreateAllocation(
-    _Inout_ D3DKMT_CREATEALLOCATION *pCreateAllocation)
+static NTSTATUS
+DxgkpCreateAllocation(
+    _Inout_ D3DKMT_CREATEALLOCATION *pCreateAllocation,
+    _In_ BOOLEAN Version2)
 {
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE Device;
@@ -1706,6 +1744,7 @@ DxgkCreateAllocation(
         return Status;
 
     Status = DxgkpCaptureAllocationInfo(pCreateAllocation,
+                                        Version2,
                                         (SIZE_T)pCreateAllocation->PrivateDriverDataSize +
                                             pCreateAllocation->PrivateRuntimeDataSize,
                                         &AllocationInfos,
@@ -1856,11 +1895,17 @@ DxgkCreateAllocation(
     if (NT_SUCCESS(Status))
     {
         UINT Written;
+        D3DKMT_HANDLE *Handle;
 
         for (Written = 0; Written < i && NT_SUCCESS(Status); ++Written)
         {
+            if (Version2)
+                Handle = &pCreateAllocation->pAllocationInfo2[Written].hAllocation;
+            else
+                Handle = &pCreateAllocation->pAllocationInfo[Written].hAllocation;
+
             Status = DxgkCopyToCaller(
-                         &pCreateAllocation->pAllocationInfo[Written].hAllocation,
+                         Handle,
                          &AllocationInfos[Written].hAllocation,
                          1,
                          sizeof(AllocationInfos[Written].hAllocation));
@@ -1887,6 +1932,27 @@ Cleanup:
     DxgkFreeCapture(AllocationInfos);
     DxgkFreeCapture(PrivateDriverData);
     return Status;
+}
+
+NTSTATUS
+NTAPI
+DxgkCreateAllocation(
+    _Inout_ D3DKMT_CREATEALLOCATION *pCreateAllocation)
+{
+    PAGED_CODE();
+
+    return DxgkpCreateAllocation(pCreateAllocation, FALSE);
+}
+
+/* The same with an array of D3DDDI_ALLOCATIONINFO2 */
+NTSTATUS
+NTAPI
+DxgkCreateAllocation2(
+    _Inout_ D3DKMT_CREATEALLOCATION *pCreateAllocation)
+{
+    PAGED_CODE();
+
+    return DxgkpCreateAllocation(pCreateAllocation, TRUE);
 }
 
 NTSTATUS
