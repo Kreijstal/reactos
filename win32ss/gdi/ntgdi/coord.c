@@ -1112,7 +1112,7 @@ IntMirrorWindowOrg(PDC dc)
     //
     X = (dc->erclWindow.right - dc->erclWindow.left) - 1; // Get device width - 1
 
-    X = (X * pdcattr->szlWindowExt.cx) / cx;
+    X = (LONG)(((LONGLONG)X * pdcattr->szlWindowExt.cx) / cx);
 
     pdcattr->ptlWindowOrg.x = pdcattr->lWindowOrgx - X; // Now set the inverted win origion.
     pdcattr->flXform |= PAGE_XLATE_CHANGED | WORLD_XFORM_CHANGED | DEVICE_TO_WORLD_INVALID;

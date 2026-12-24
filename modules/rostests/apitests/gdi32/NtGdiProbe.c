@@ -436,6 +436,27 @@ static void Test_ScaleWindowExt(void)
     SetMapMode(s_hdc, MM_TEXT);
 }
 
+static void Test_MirrorWindowOrg(void)
+{
+    HWND hwnd;
+    HDC hdc;
+
+    /* The width of the window minus 1 is odd */
+    hwnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP | WS_VISIBLE, 100, 100, 100, 100, NULL, NULL, NULL, NULL);
+    ok(hwnd != NULL, "No window\n");
+    hdc = GetDC(hwnd);
+    ok_int(SaveDC(hdc), 1);
+    SetMapMode(hdc, MM_ANISOTROPIC);
+    SetWindowExtEx(hdc, INT_MIN, 100, NULL);
+    SetLayout(hdc, LAYOUT_RTL);
+    SetViewportExtEx(hdc, -1, 100, NULL);
+    ok_int(NtGdiMirrorWindowOrg(hdc), TRUE);
+    SetLayout(hdc, 0);
+    ok_int(RestoreDC(hdc, 1), TRUE);
+    ReleaseDC(hwnd, hdc);
+    DestroyWindow(hwnd);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -458,6 +479,7 @@ START_TEST(NtGdiProbe)
         Test_OpenDC, /* 16 */
         Test_ScaleViewportExt,
         Test_ScaleWindowExt,
+        Test_MirrorWindowOrg,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
