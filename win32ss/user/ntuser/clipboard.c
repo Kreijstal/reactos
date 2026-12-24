@@ -1472,6 +1472,12 @@ NtUserConvertMemHandle(
     PCLIPBOARDDATA pMemObj;
     NTSTATUS Status = STATUS_SUCCESS;
 
+    if (cbData > MAXULONG - sizeof(CLIPBOARDDATA))
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+
     UserEnterExclusive();
 
     /* Create Clipboard data object */
