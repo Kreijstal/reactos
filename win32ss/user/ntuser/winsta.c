@@ -2177,8 +2177,16 @@ NtUserBuildNameList(
 {
     /* The WindowStation name list and desktop name list are build in completely
        different ways. Call the appropriate function */
-    return NULL == hWindowStation ? BuildWindowStationNameList(dwSize, lpBuffer, pRequiredSize) :
-           BuildDesktopNameList(hWindowStation, dwSize, lpBuffer, pRequiredSize);
+    NTSTATUS Status;
+
+    if (hWindowStation == NULL)
+        return BuildWindowStationNameList(dwSize, lpBuffer, pRequiredSize);
+
+    /* The list of desktops changes under this lock */
+    UserEnterShared();
+    Status = BuildDesktopNameList(hWindowStation, dwSize, lpBuffer, pRequiredSize);
+    UserLeave();
+    return Status;
 }
 
 /*
