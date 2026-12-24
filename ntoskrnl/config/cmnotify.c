@@ -54,7 +54,9 @@ CmpUnlinkPost(IN PCM_POST_BLOCK PostBlock)
 {
     ASSERT(PostBlock->Master == NULL);
     RemoveEntryList(&PostBlock->PostList);
-    RemoveEntryList(&PostBlock->ThreadList);
+    /* A watch with a work item belongs to no thread */
+    if (PostBlock->Thread)
+        RemoveEntryList(&PostBlock->ThreadList);
     if (PostBlock->Slave)
     {
         RemoveEntryList(&PostBlock->Slave->PostList);
@@ -188,6 +190,16 @@ CmpCompletePost(IN PCM_POST_BLOCK PostBlock,
     {
         /* The waiter writes the status and frees the watch */
         KeSetEvent(&PostBlock->SyncEvent, IO_NO_INCREMENT, FALSE);
+        return;
+    }
+
+    if (PostBlock->WorkItem)
+    {
+        /* The caller's status block can be gone by now, so it is not written */
+        if (PostBlock->Event)
+            KeSetEvent(PostBlock->Event, IO_NO_INCREMENT, FALSE);
+        ExQueueWorkItem(PostBlock->WorkItem, PostBlock->WorkQueueType);
+        CmpFreePostBlock(PostBlock);
         return;
     }
 

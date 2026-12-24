@@ -349,6 +349,9 @@ typedef struct _CM_POST_BLOCK
     PIO_STATUS_BLOCK32 IoStatusBlock32;
 #endif
     KAPC Apc;
+    /* A kernel caller's work item: it is queued instead of the APC */
+    PWORK_QUEUE_ITEM WorkItem;
+    WORK_QUEUE_TYPE WorkQueueType;
     KEVENT SyncEvent;
     NTSTATUS Status;
     BOOLEAN Synchronous;
