@@ -1,5 +1,7 @@
 #include <precomp.h>
 
+#include <strsafe.h>
+
 /* LoadLPK global variables */
 HINSTANCE hLpk = NULL;
 LPKETO LpkExtTextOut = NULL;
@@ -391,7 +393,10 @@ LogFontW2A(LPLOGFONTA pA, CONST LOGFONTW *pW)
     COPYN(lfQuality);
     COPYN(lfPitchAndFamily);
     COPYS(lfFaceName,LF_FACESIZE);
-    pA->lfFaceName[LF_FACESIZE - 1] = '\0';
+
+    /* Windows does not terminate a name that uses the whole buffer */
+    if (SUCCEEDED(StringCchLengthW(pW->lfFaceName, LF_FACESIZE, NULL)))
+        pA->lfFaceName[LF_FACESIZE - 1] = '\0';
 
 #undef COPYN
 #undef COPYS
