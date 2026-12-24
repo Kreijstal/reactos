@@ -385,6 +385,28 @@ static void Test_DrawCaptionTemp_String(void)
     ReleaseDC(NULL, hdc);
 }
 
+static LRESULT CALLBACK HookProc(int code, WPARAM wParam, LPARAM lParam)
+{
+    return CallNextHookEx(NULL, code, wParam, lParam);
+}
+
+static void Test_SetWindowsHookEx(void)
+{
+    UNICODE_STRING us;
+    HHOOK hhk;
+
+    /* The length is larger than the buffer */
+    us.Buffer = L"x";
+    us.MaximumLength = 4;
+    us.Length = 0xFFFE;
+    SetLastError(0xdeadbeef);
+    hhk = NtUserSetWindowsHookEx(GetModuleHandleW(NULL), &us, GetCurrentThreadId(), WH_GETMESSAGE, HookProc, FALSE);
+    ok(hhk == NULL, "There is a hook\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    if (hhk)
+        NtUserUnhookWindowsHookEx(hhk);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -411,6 +433,7 @@ START_TEST(NtUserProbe)
         Test_DrawIconEx_Size,
         Test_DrawCaptionTemp_NoWindow, /* 21 */
         Test_DrawCaptionTemp_String,
+        Test_SetWindowsHookEx,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
