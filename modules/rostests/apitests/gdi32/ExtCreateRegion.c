@@ -121,8 +121,38 @@ void Test_ExtCreateRegion_Transform()
 
 }
 
+/* Use a region in a DC where y goes up */
+static void Test_FillRgn_Mirrored(void)
+{
+    HDC hdc = CreateCompatibleDC(NULL);
+    HBITMAP hbm = CreateBitmap(40, 40, 1, 32, NULL);
+    HGDIOBJ hbmOld = SelectObject(hdc, hbm);
+    HRGN hrgn = CreateRectRgn(0, 0, 10, 10), hrgn2 = CreateRectRgn(0, 10, 30, 20);
+
+    CombineRgn(hrgn, hrgn, hrgn2, RGN_OR);
+    PatBlt(hdc, 0, 0, 40, 40, WHITENESS);
+    SetMapMode(hdc, MM_ANISOTROPIC);
+    SetWindowExtEx(hdc, 1, 1, NULL);
+    SetViewportExtEx(hdc, 1, -1, NULL);
+    SetViewportOrgEx(hdc, 0, 30, NULL);
+    ok_int(FillRgn(hdc, hrgn, GetStockObject(BLACK_BRUSH)), TRUE);
+    SetViewportOrgEx(hdc, 0, 0, NULL);
+    SetMapMode(hdc, MM_TEXT);
+    ok_long(GetPixel(hdc, 20, 15), RGB(0, 0, 0));
+    ok_long(GetPixel(hdc, 5, 25), RGB(0, 0, 0));
+    ok_long(GetPixel(hdc, 20, 25), RGB(255, 255, 255));
+    ok_long(GetPixel(hdc, 5, 5), RGB(255, 255, 255));
+
+    DeleteObject(hrgn);
+    DeleteObject(hrgn2);
+    SelectObject(hdc, hbmOld);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+}
+
 START_TEST(ExtCreateRegion)
 {
     Test_ExtCreateRegion_Transform();
+    Test_FillRgn_Mirrored();
 }
 
