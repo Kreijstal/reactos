@@ -6581,7 +6581,7 @@ NtUserThunkedMenuItemInfo(
    }
 
    /* Check if we got a Caption */
-   if (lpszCaption && lpszCaption->Buffer)
+   if (lpszCaption)
    {
       /* Copy the string to kernel mode */
       Status = ProbeAndCaptureUnicodeString( &lstrCaption,
