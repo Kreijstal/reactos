@@ -524,6 +524,7 @@ ConvertAddCmdLine(
     char addr[16];
 
     RowToAdd->dwForwardMask = INADDR_NONE;
+    RowToAdd->dwForwardProto = MIB_IPPROTO_NETMGMT;
 
     if (argc > start)
     {

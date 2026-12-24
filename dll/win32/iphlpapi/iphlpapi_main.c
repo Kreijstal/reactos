@@ -1030,6 +1030,34 @@ DWORD WINAPI AllocateAndGetUdpExTable2FromStack(PVOID *ppUdpTable,
 }
 
 
+/* Whether the interface has an address in the network of the gateway */
+static BOOL isGatewayOnLink(DWORD Gateway, DWORD IfIndex)
+{
+    PMIB_IPADDRTABLE Table = NULL;
+    ULONG Size = 0;
+    DWORD ret, i;
+    BOOL OnLink = FALSE;
+
+    while ((ret = GetIpAddrTable(Table, &Size, FALSE)) == ERROR_INSUFFICIENT_BUFFER)
+    {
+        HeapFree(GetProcessHeap(), 0, Table);
+        Table = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (!Table)
+            return FALSE;
+    }
+
+    if (ret == NO_ERROR && Table)
+    {
+        for (i = 0; i < Table->dwNumEntries && !OnLink; i++)
+        {
+            OnLink = Table->table[i].dwIndex == IfIndex && Table->table[i].dwAddr != 0 &&
+                     ((Table->table[i].dwAddr ^ Gateway) & Table->table[i].dwMask) == 0;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Table);
+    return OnLink;
+}
+
 /******************************************************************
  *    CreateIpForwardEntry (IPHLPAPI.@)
  *
@@ -1041,6 +1069,18 @@ DWORD WINAPI AllocateAndGetUdpExTable2FromStack(PVOID *ppUdpTable,
  */
 DWORD WINAPI CreateIpForwardEntry(PMIB_IPFORWARDROW pRoute)
 {
+    if (!pRoute)
+        return ERROR_INVALID_PARAMETER;
+
+    /* The configuration of an address (DHCP, for example) names no protocol.
+     * It can have a gateway outside of the network: some networks give every
+     * computer an address with the mask 255.255.255.255. */
+    if (pRoute->dwForwardProto == MIB_IPPROTO_NETMGMT && pRoute->dwForwardNextHop != 0 &&
+        !isGatewayOnLink(pRoute->dwForwardNextHop, pRoute->dwForwardIfIndex))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
     return createIpForwardEntry( pRoute );
 }
 
@@ -4355,7 +4395,7 @@ DWORD WINAPI CreateIpForwardEntry2(const MIB_IPFORWARD_ROW2 *Row)
     if (findForwardRow(&Route, &Existing) == NO_ERROR)
         return ERROR_OBJECT_ALREADY_EXISTS;
 
-    return CreateIpForwardEntry(&Route);
+    return createIpForwardEntry(&Route);
 }
 
 /******************************************************************
