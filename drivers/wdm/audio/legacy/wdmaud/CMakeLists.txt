@@ -9,6 +9,7 @@ list(APPEND SOURCE
     entry.c
     mmixer.c
     sup.c
+    wow64.c
     wdmaud.h)
 
 add_library(wdmaud MODULE ${SOURCE} wdmaud.rc)

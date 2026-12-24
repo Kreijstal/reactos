@@ -66,6 +66,12 @@ typedef struct
 
 }WDMAUD_DEVICE_INFO, *PWDMAUD_DEVICE_INFO;
 
+/* What 32-bit programs pass; the 64-bit driver converts it (wow64.c) */
+#define WDMAUD_DEVICE_INFO32_SIZE 352
+#ifndef _WIN64
+C_ASSERT(sizeof(WDMAUD_DEVICE_INFO) == WDMAUD_DEVICE_INFO32_SIZE);
+#endif
+
 
 
 /// IOCTL_OPEN_WDMAUD

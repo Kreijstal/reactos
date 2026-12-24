@@ -331,6 +331,15 @@ WdmAudDeviceControl(
 
     DPRINT("WdmAudDeviceControl entered\n");
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        NTSTATUS Status = WdmAudThunkControlIn(DeviceObject, Irp);
+        if (!NT_SUCCESS(Status))
+            return SetIrpIoStatus(Irp, Status, 0);
+    }
+    else
+#endif
     if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(WDMAUD_DEVICE_INFO))
     {
         /* invalid parameter */
@@ -438,6 +447,15 @@ IoCompletion (
 
     DPRINT("IoCompletion Irp %p IoStatus %lx Information %lx\n", Irp, Irp->IoStatus.Status, Irp->IoStatus.Information);
 
+#ifdef _WIN64
+    if (Context->ProgramInfo)
+    {
+        /* the buffer of this request is not the program's */
+        WdmAudThunkReadOut(Header, Context->ProgramInfo);
+        Irp->IoStatus.Information = min(Irp->IoStatus.Information, WDMAUD_DEVICE_INFO32_SIZE);
+    }
+#endif
+
     if (!NT_SUCCESS(Irp->IoStatus.Status))
     {
         /* failed */
@@ -492,6 +510,23 @@ WdmAudReadWrite(
 
     /* get the length of the request length */
     Length = IoStack->Parameters.Write.Length;
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        Status = WdmAudThunkStreamIn(Irp, Length, &Context->ProgramInfo);
+        if (!NT_SUCCESS(Status))
+        {
+            FreeItem(Context);
+            return SetIrpIoStatus(Irp, Status, 0);
+        }
+        Length = sizeof(WDMAUD_DEVICE_INFO);
+
+        /* only a read has a result, and the buffer of a write is not writable */
+        if (IoStack->MajorFunction == IRP_MJ_WRITE)
+            Context->ProgramInfo = NULL;
+    }
+#endif
 
     /* store outputbuffer length */
     IoStack->Parameters.DeviceIoControl.OutputBufferLength = Length;
