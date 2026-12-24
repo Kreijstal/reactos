@@ -2400,16 +2400,6 @@ NtUserDrawCaptionTemp(
    {
       ProbeForRead(lpRc, sizeof(RECTL), sizeof(ULONG));
       RtlCopyMemory(&SafeRect, lpRc, sizeof(RECTL));
-      if (str != NULL)
-      {
-         SafeStr = ProbeForReadUnicodeString(str);
-         if (SafeStr.Length != 0)
-         {
-             ProbeForRead( SafeStr.Buffer,
-                           SafeStr.Length,
-                            sizeof(WCHAR));
-         }
-      }
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
@@ -2417,7 +2407,10 @@ NtUserDrawCaptionTemp(
    }
    _SEH2_END;
 
-   if (Status != STATUS_SUCCESS)
+   if (NT_SUCCESS(Status) && str != NULL)
+      Status = ProbeAndCaptureUnicodeString(&SafeStr, UserMode, str);
+
+   if (!NT_SUCCESS(Status))
    {
       SetLastNtError(Status);
       UserLeave();
@@ -2425,7 +2418,10 @@ NtUserDrawCaptionTemp(
    }
 
    if (str != NULL)
+   {
       Ret = UserDrawCaption(pWnd, hDC, &SafeRect, hFont, hIcon, &SafeStr, uFlags);
+      ReleaseCapturedUnicodeString(&SafeStr, UserMode);
+   }
    else
    {
       if ( RECTL_bIsEmptyRect(&SafeRect) && hFont == 0 && hIcon == 0 )
