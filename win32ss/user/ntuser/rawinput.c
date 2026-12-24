@@ -479,6 +479,21 @@ UserGetRawInputTarget(
     return TRUE;
 }
 
+/* Copies to the caller of a system call, sets the last error if that fails */
+static
+BOOL
+RawInputCopyToUser(
+    PVOID pUnsafe,
+    const VOID *pSafe,
+    SIZE_T Size)
+{
+    NTSTATUS Status = MmCopyToCaller(pUnsafe, pSafe, Size);
+
+    if (!NT_SUCCESS(Status))
+        SetLastNtError(Status);
+    return NT_SUCCESS(Status);
+}
+
 static
 DWORD
 RawInputCopyData(
@@ -488,7 +503,8 @@ RawInputCopyData(
     PUINT pcbSize,
     UINT cbSizeHeader)
 {
-    UINT OutputDataSize;
+    UINT OutputDataSize, BufferSize;
+    NTSTATUS Status;
 
     if (cbSizeHeader != sizeof(RAWINPUTHEADER) || !pcbSize)
     {
@@ -513,53 +529,51 @@ RawInputCopyData(
 
     if (!pData)
     {
-        *pcbSize = OutputDataSize;
+        if (!RawInputCopyToUser(pcbSize, &OutputDataSize, sizeof(*pcbSize)))
+            return ~0u;
         EngSetLastError(ERROR_SUCCESS);
         return 0;
     }
 
-    if (*pcbSize < OutputDataSize)
+    Status = MmCopyFromCaller(&BufferSize, pcbSize, sizeof(BufferSize));
+    if (!NT_SUCCESS(Status))
     {
-        *pcbSize = OutputDataSize;
-        EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
+        SetLastNtError(Status);
         return ~0u;
     }
 
-    if (uiCommand == RID_HEADER)
-        RtlCopyMemory(pData, &RawInput->header, OutputDataSize);
-    else
-        RtlCopyMemory(pData, RawInput, OutputDataSize);
+    if (BufferSize < OutputDataSize)
+    {
+        if (RawInputCopyToUser(pcbSize, &OutputDataSize, sizeof(*pcbSize)))
+            EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return ~0u;
+    }
+
+    /* The header is at the start of the structure */
+    if (!RawInputCopyToUser(pData, RawInput, OutputDataSize))
+        return ~0u;
 
     return OutputDataSize;
 }
 
 /* This file is pretty deeply inspired by how wine seems to do it, but wine can't be DIRECTLY used. */
+static
 DWORD
-APIENTRY
-NtUserGetRawInputBuffer(
+UserGetRawInputBuffer(
     PRAWINPUT pData,
-    PUINT pcbSize,
-    UINT cbSizeHeader)
+    PUINT pcbSize)
 {
     PTHREADINFO pti;
     PUSER_MESSAGE_QUEUE MessageQueue;
     PUSER_RAWINPUT RawEntry;
     PLIST_ENTRY Entry, NextEntry;
-    UINT BufferSize, UsedSize = 0, Count = 0;
-
-    if (cbSizeHeader != sizeof(RAWINPUTHEADER) || !pcbSize)
-    {
-        EngSetLastError(ERROR_INVALID_PARAMETER);
-        return ~0u;
-    }
+    UINT BufferSize = 0, UsedSize = 0, Count = 0;
+    NTSTATUS Status;
 
     pti = PsGetCurrentThreadWin32Thread();
     MessageQueue = pti ? pti->MessageQueue : NULL;
     if (!MessageQueue)
-    {
-        *pcbSize = 0;
-        return 0;
-    }
+        return RawInputCopyToUser(pcbSize, &BufferSize, sizeof(*pcbSize)) ? 0 : ~0u;
 
     Entry = MessageQueue->HardwareMessagesListHead.Flink;
     if (!pData)
@@ -570,18 +584,25 @@ NtUserGetRawInputBuffer(
             if (Message->Msg.message == WM_INPUT)
             {
                 RawEntry = RawInputEntryFromHandle(MessageQueue, (HRAWINPUT)Message->Msg.lParam);
-                *pcbSize = RawEntry ? RawEntry->RawInput.header.dwSize : 0;
+                BufferSize = RawEntry ? RawEntry->RawInput.header.dwSize : 0;
+                if (!RawInputCopyToUser(pcbSize, &BufferSize, sizeof(*pcbSize)))
+                    return ~0u;
                 EngSetLastError(ERROR_SUCCESS);
                 return 0;
             }
             Entry = Entry->Flink;
         }
 
-        *pcbSize = 0;
-        return 0;
+        return RawInputCopyToUser(pcbSize, &BufferSize, sizeof(*pcbSize)) ? 0 : ~0u;
     }
 
-    BufferSize = *pcbSize;
+    Status = MmCopyFromCaller(&BufferSize, pcbSize, sizeof(BufferSize));
+    if (!NT_SUCCESS(Status))
+    {
+        SetLastNtError(Status);
+        return ~0u;
+    }
+
     while (Entry != &MessageQueue->HardwareMessagesListHead)
     {
         PUSER_MESSAGE Message;
@@ -603,18 +624,19 @@ NtUserGetRawInputBuffer(
             continue;
 
         RawSize = RawEntry->RawInput.header.dwSize;
-        if (UsedSize + RawSize > BufferSize)
+        if (RawSize > BufferSize - UsedSize)
         {
             if (Count == 0)
             {
-                *pcbSize = RawSize;
-                EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
+                if (RawInputCopyToUser(pcbSize, &RawSize, sizeof(*pcbSize)))
+                    EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
                 return ~0u;
             }
             break;
         }
 
-        RtlCopyMemory((PBYTE)pData + UsedSize, &RawEntry->RawInput, RawSize);
+        if (!RawInputCopyToUser((PBYTE)pData + UsedSize, &RawEntry->RawInput, RawSize))
+            return Count ? Count : ~0u;
         UsedSize += RawSize;
         Count++;
 
@@ -624,6 +646,27 @@ NtUserGetRawInputBuffer(
     }
 
     return Count;
+}
+
+DWORD
+APIENTRY
+NtUserGetRawInputBuffer(
+    PRAWINPUT pData,
+    PUINT pcbSize,
+    UINT cbSizeHeader)
+{
+    DWORD Ret;
+
+    if (cbSizeHeader != sizeof(RAWINPUTHEADER) || !pcbSize)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return ~0u;
+    }
+
+    UserEnterExclusive();
+    Ret = UserGetRawInputBuffer(pData, pcbSize);
+    UserLeave();
+    return Ret;
 }
 
 DWORD
@@ -698,6 +741,7 @@ NtUserGetRawInputData(
     PTHREADINFO pti;
     PUSER_MESSAGE_QUEUE MessageQueue;
     PUSER_RAWINPUT RawEntry;
+    DWORD Ret;
 
     if (cbSizeHeader != sizeof(RAWINPUTHEADER) || !pcbSize)
     {
@@ -711,16 +755,23 @@ NtUserGetRawInputData(
         return ~0u;
     }
 
+    UserEnterExclusive();
+
     pti = PsGetCurrentThreadWin32Thread();
     MessageQueue = pti ? pti->MessageQueue : NULL;
     RawEntry = RawInputEntryFromHandle(MessageQueue, hRawInput);
-    if (!RawEntry)
+    if (RawEntry)
+    {
+        Ret = RawInputCopyData(&RawEntry->RawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+    }
+    else
     {
         EngSetLastError(ERROR_INVALID_HANDLE);
-        return ~0u;
+        Ret = ~0u;
     }
 
-    return RawInputCopyData(&RawEntry->RawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+    UserLeave();
+    return Ret;
 }
 
 
@@ -799,20 +850,13 @@ NtUserGetRegisteredRawInputDevices(
     return Ret;
 }
 
+static
 BOOL
-APIENTRY
-NtUserRegisterRawInputDevices(
+UserRegisterRawInputDevices(
     IN PCRAWINPUTDEVICE pRawInputDevices,
-    IN UINT uiNumDevices,
-    IN UINT cbSize)
+    IN UINT uiNumDevices)
 {
     UINT i;
-
-    if (!pRawInputDevices || !uiNumDevices || cbSize != sizeof(RAWINPUTDEVICE))
-    {
-        EngSetLastError(ERROR_INVALID_PARAMETER);
-        return FALSE;
-    }
 
     if (!global_pRawInputDevices)
     {
@@ -831,7 +875,16 @@ NtUserRegisterRawInputDevices(
     for (i = 0; i < uiNumDevices; ++i)
     {
         INT Index;
-        const RAWINPUTDEVICE *Device = &pRawInputDevices[i];
+        RAWINPUTDEVICE SafeDevice;
+        const RAWINPUTDEVICE *Device = &SafeDevice;
+        NTSTATUS Status;
+
+        Status = MmCopyFromCaller(&SafeDevice, &pRawInputDevices[i], sizeof(SafeDevice));
+        if (!NT_SUCCESS(Status))
+        {
+            SetLastNtError(Status);
+            return FALSE;
+        }
 
         if ((Device->dwFlags & RIDEV_INPUTSINK) && !Device->hwndTarget)
         {
@@ -868,4 +921,25 @@ NtUserRegisterRawInputDevices(
         (global_pRawInputDevices[1].usUsage != 0);
 
     return TRUE;
+}
+
+BOOL
+APIENTRY
+NtUserRegisterRawInputDevices(
+    IN PCRAWINPUTDEVICE pRawInputDevices,
+    IN UINT uiNumDevices,
+    IN UINT cbSize)
+{
+    BOOL Ret;
+
+    if (!pRawInputDevices || !uiNumDevices || cbSize != sizeof(RAWINPUTDEVICE))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    UserEnterExclusive();
+    Ret = UserRegisterRawInputDevices(pRawInputDevices, uiNumDevices);
+    UserLeave();
+    return Ret;
 }
