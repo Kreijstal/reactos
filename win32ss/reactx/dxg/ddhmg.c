@@ -296,7 +296,7 @@ DdGetFreeHandle(UCHAR objType)
         if (!mAllocMem)
             return 0;
 
-        memmove(&mAllocMem, gpentDdHmgr, sizeof(DD_ENTRY) * gcSizeDdHmgr);
+        memmove(mAllocMem, gpentDdHmgr, sizeof(DD_ENTRY) * gcSizeDdHmgr);
         gcSizeDdHmgr = mAllocEntries;
         gpentDdHmgrLast = gpentDdHmgr;
         EngFreeMem(gpentDdHmgr);
