@@ -335,6 +335,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/NtfsChkdsk_user.c
     ntos_kd/NtSystemDebugControl.c
     ntos_mm/MmMapLockedPagesSpecifyCache_user.c
+    ntos_mm/MmLockedExit_user.c
     ntos_mm/MmPageoutSysView_user.c
     ntos_mm/MmProcessChurnStress_user.c
     ntos_mm/NtCreateSection_user.c
@@ -382,6 +383,7 @@ add_dependencies(kmtest_drivers
     netcxtun21_drv
     netcxproto_drv
     mmmaplockedpagesspecifycache_drv
+    mmlockedexit_drv
     mmpageoutsysview_drv
     ntcreatesection_drv
     poidle_drv

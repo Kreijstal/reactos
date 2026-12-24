@@ -44,6 +44,7 @@ KMT_TESTFUNC Test_KmdfNetCxRawIp;
 KMT_TESTFUNC Test_KmdfRemove;
 KMT_TESTFUNC Test_KmdfUcx;
 KMT_TESTFUNC Test_MmMapLockedPagesSpecifyCache;
+KMT_TESTFUNC Test_MmLockedExit;
 KMT_TESTFUNC Test_MmPageoutSysView;
 KMT_TESTFUNC Test_MmProcessChurnStress;
 KMT_TESTFUNC Test_Ndis5Loop;
@@ -134,6 +135,7 @@ const KMT_TEST TestList[] =
     { "KmdfRemove",                   Test_KmdfRemove },
     { "KmdfUcx",                      Test_KmdfUcx },
     { "MmMapLockedPagesSpecifyCache", Test_MmMapLockedPagesSpecifyCache },
+    { "MmLockedExit",                 Test_MmLockedExit },
     { "MmPageoutSysView",             Test_MmPageoutSysView },
     { "MmProcessChurnStress",         Test_MmProcessChurnStress },
     { "NtCreateSection",              Test_NtCreateSection },
