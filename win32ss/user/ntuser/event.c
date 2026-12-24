@@ -108,6 +108,13 @@ IntSetSrvEventMask( UINT EventMin, UINT EventMax)
 {
    UINT event;
    TRACE("SetSrvEventMask 1\n");
+   if (EventMax >= EVENT_MAX)
+   {
+      /* There are no known events here, and the loop below would never end */
+      gpsi->dwInstalledEventHooks |= GetMaskFromEvent(EventMax);
+      EventMax = EVENT_MAX - 1;
+   }
+
    for ( event = EventMin; event <= EventMax; event++)
    {
       if ((event >= EVENT_SYSTEM_SOUND && event <= EVENT_SYSTEM_MINIMIZEEND) ||
