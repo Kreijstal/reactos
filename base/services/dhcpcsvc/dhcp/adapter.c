@@ -394,6 +394,65 @@ FreeAdapter(
     free(Adapter);
 }
 
+/* Stops DHCP on an adapter and forgets it. The API lock must be held. */
+static
+VOID
+RemoveAdapter(
+    PDHCP_ADAPTER Adapter)
+{
+    struct protocol *proto = find_protocol_by_adapter(&Adapter->DhclientInfo);
+
+    if (proto)
+        remove_protocol(proto);
+
+    cancel_timeouts_for(&Adapter->DhclientInfo);
+    RemoveEntryList(&Adapter->ListEntry);
+    FreeAdapter(Adapter);
+}
+
+/*
+ * Forgets the adapters that are not there any more. An interface index is only
+ * valid as long as its interface exists: when adapters are disabled and enabled,
+ * one can get the index that another one had, and must not take over the name
+ * and the hardware address that the DHCP client knows for that index.
+ */
+static
+VOID
+RemoveStaleAdapters(
+    const MIB_IFTABLE *Table)
+{
+    PLIST_ENTRY ListEntry, NextEntry;
+    PDHCP_ADAPTER Adapter;
+    const MIB_IFROW *Row;
+    DWORD i;
+
+    ApiLock();
+    for (ListEntry = AdapterList.Flink; ListEntry != &AdapterList; ListEntry = NextEntry)
+    {
+        NextEntry = ListEntry->Flink;
+        Adapter = CONTAINING_RECORD(ListEntry, DHCP_ADAPTER, ListEntry);
+
+        for (i = 0; i < Table->dwNumEntries; i++)
+        {
+            Row = &Table->table[i];
+            if (Row->dwIndex == Adapter->IfMib.dwIndex &&
+                Row->dwDescrLen == Adapter->IfMib.dwDescrLen &&
+                !memcmp(Row->bDescr, Adapter->IfMib.bDescr, Row->dwDescrLen))
+            {
+                break;
+            }
+        }
+
+        if (i == Table->dwNumEntries)
+        {
+            DPRINT1("Adapter %s with index %lu is gone\n",
+                    Adapter->DhclientInfo.name, Adapter->IfMib.dwIndex);
+            RemoveAdapter(Adapter);
+        }
+    }
+    ApiUnlock();
+}
+
 /*
  * XXX Figure out the way to bind a specific adapter to a socket.
  */
@@ -431,6 +490,8 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
 
        DH_DbgPrint(MID_TRACE,("Got Adapter List (%d entries)\n", Table->dwNumEntries));
 
+       RemoveStaleAdapters(Table);
+
        for( i = Table->dwNumEntries - 1; i >= 0; i-- ) {
             DH_DbgPrint(MID_TRACE,("Getting adapter %d attributes\n",
                                    Table->table[i].dwIndex));
@@ -439,8 +500,8 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
 
             /* A layered miniport and its lower physical miniport can expose
              * the same hardware address.  They are distinct IP interfaces,
-             * so track discovery state by the stable interface index rather
-             * than deleting one when the other changes media state. */
+             * so track discovery state by the interface index rather than
+             * deleting one when the other changes media state. */
             if ((Adapter = AdapterFindIndex(Table->table[i].dwIndex)))
             {
                 proto = find_protocol_by_adapter(&Adapter->DhclientInfo);
@@ -472,13 +533,8 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
                     }
 
                 } else {
-                    if (proto)
-                        remove_protocol(proto);
-
                     /* We've lost our link so out we go */
-                    cancel_timeouts_for(&Adapter->DhclientInfo);
-                    RemoveEntryList(&Adapter->ListEntry);
-                    free(Adapter);
+                    RemoveAdapter(Adapter);
                 }
 
                 ApiUnlock();

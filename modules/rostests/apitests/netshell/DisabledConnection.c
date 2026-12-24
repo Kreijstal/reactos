@@ -15,6 +15,7 @@ typedef struct _TEST_CONNECTION
     INetConnection *Connection;
     GUID Guid;
     DEVINST DevInst;
+    BOOL HadLease;
 } TEST_CONNECTION;
 
 VOID
@@ -60,6 +61,59 @@ QueryAdapters(const GUID *Guid)
     }
     free(Infos);
     return Result;
+}
+
+/* Whether the adapter has an address from a DHCP server */
+static
+BOOL
+HasLease(const GUID *Guid)
+{
+    PIP_ADAPTER_INFO Infos = NULL, Info;
+    WCHAR GuidString[40];
+    CHAR Name[40];
+    ULONG Size = 0;
+    BOOL Result = FALSE;
+
+    StringFromGUID2(Guid, GuidString, _countof(GuidString));
+    WideCharToMultiByte(CP_ACP, 0, GuidString, -1, Name, sizeof(Name), NULL, NULL);
+
+    while (GetAdaptersInfo(Infos, &Size) == ERROR_BUFFER_OVERFLOW)
+    {
+        free(Infos);
+        Infos = calloc(1, Size);
+        if (!Infos)
+            return FALSE;
+    }
+    for (Info = (Size != 0) ? Infos : NULL; Info; Info = Info->Next)
+    {
+        if (!_stricmp(Info->AdapterName, Name))
+        {
+            Result = Info->DhcpEnabled &&
+                     strcmp(Info->IpAddressList.IpAddress.String, "0.0.0.0") &&
+                     Info->IpAddressList.IpAddress.String[0];
+        }
+    }
+    free(Infos);
+    return Result;
+}
+
+/* Every adapter that had an address gets one again, also if another adapter
+ * has the interface index now that it had */
+static
+VOID
+CheckLeases(TEST_CONNECTION *Tests, ULONG Count, const char *When)
+{
+    ULONG i, j;
+
+    for (i = 0; i < Count; i++)
+    {
+        if (!Tests[i].HadLease)
+            continue;
+        for (j = 0; j < 400 && !HasLease(&Tests[i].Guid); j++)
+            Sleep(100);
+        ok(j < 400, "%s: adapter %lu (index %lu) has no address after 40 s\n",
+           When, i, QueryAdapters(&Tests[i].Guid));
+    }
 }
 
 ULONG
@@ -266,6 +320,9 @@ START_TEST(DisabledConnection)
             if (Properties->Status == NCS_CONNECTED && Tests[Count].DevInst &&
                 QueryAdapters(&Properties->guidId))
             {
+                Tests[Count].HadLease = HasLease(&Properties->guidId);
+                trace("Adapter %lu %s an address from a DHCP server\n", Count,
+                      Tests[Count].HadLease ? "has" : "does not have");
                 Count++;
                 FreeProperties(Properties);
                 continue;
@@ -319,6 +376,8 @@ START_TEST(DisabledConnection)
     ok(WaitForAdapter(&Tests[0].Guid, TRUE) != 0, "The adapter did not come back\n");
     ok_int(WaitForStatus(&Tests[0], NCS_CONNECTED), NCS_CONNECTED);
 
+    CheckLeases(Tests, Count, "One adapter");
+
     if (Count < 2)
     {
         skip("Only one connected adapter\n");
@@ -353,6 +412,7 @@ START_TEST(DisabledConnection)
     ok(WaitForAdapter(&Tests[0].Guid, TRUE) != 0, "The adapter did not come back\n");
     ok_int(WaitForStatus(&Tests[0], NCS_CONNECTED), NCS_CONNECTED);
     ok_int(GetStatus(&Tests[1]), NCS_CONNECTED);
+    CheckLeases(Tests, Count, "Two adapters");
 
 Cleanup:
     if (hThread)
