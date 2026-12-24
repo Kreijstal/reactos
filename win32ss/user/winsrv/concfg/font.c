@@ -75,6 +75,11 @@ typedef struct _FIND_SUITABLE_FONT_PROC_PARAM
 } FIND_SUITABLE_FONT_PROC_PARAM, *PFIND_SUITABLE_FONT_PROC_PARAM;
 
 #define TM_IS_TT_FONT(x)    (((x) & TMPF_TRUETYPE) == TMPF_TRUETYPE)
+/* The lower bits are the pitch: TMPF_* values here, but *_PITCH values in a LOGFONT */
+#define FAMILY_MATCH(f1, f2)    (((f1) & 0xF0) == ((f2) & 0xF0))
+/* DEFAULT_CHARSET asks for the fonts of all character sets */
+#define CHARSET_MATCH(CharSet, SearchCharSet) \
+    (((SearchCharSet) == DEFAULT_CHARSET) || ((CharSet) == (SearchCharSet)))
 #define SIZE_EQUAL(s1, s2)  (((s1).X == (s2).X) && ((s1).Y == (s2).Y))
 
 /**
@@ -126,7 +131,7 @@ FindSuitableFontProc(
 
         /* If looking for a particular family, skip non-matches */
         if ((SearchFont->Family != 0) &&
-            ((BYTE)SearchFont->Family != (lplf->lfPitchAndFamily & 0xF0)))
+            !FAMILY_MATCH(lplf->lfPitchAndFamily, SearchFont->Family))
         {
             /* Continue enumeration */
             return TRUE;
@@ -154,11 +159,12 @@ FindSuitableFontProc(
         }
 
         /* NOTE: We are making the font enumeration at fixed CharSet,
-         * with the one specified in the parameter block. */
-        ASSERT(lplf->lfCharSet == SearchFont->CharSet);
+         * with the one specified in the parameter block. This is
+         * DEFAULT_CHARSET for a code page without a character set. */
+        ASSERT(CHARSET_MATCH(lplf->lfCharSet, SearchFont->CharSet));
 
         if ((FontType != TRUETYPE_FONTTYPE) && // !TM_IS_TT_FONT(lpntm->tmPitchAndFamily)
-            (lplf->lfCharSet != SearchFont->CharSet) &&
+            !CHARSET_MATCH(lplf->lfCharSet, SearchFont->CharSet) &&
             !(lplf->lfCharSet == OEM_CHARSET && IsCJKCodePage(Param->CodePage))) // g_fEastAsianSystem
         {
             /* Continue enumeration */
@@ -231,14 +237,14 @@ FindSuitableFontProc(
         if (IsCJKCodePage(Param->CodePage)) // g_fEastAsianSystem
         {
             if ((SearchFont->Family != 0) &&
-                ((BYTE)SearchFont->Family != (lplf->lfPitchAndFamily & 0xF0)))
+                !FAMILY_MATCH(lplf->lfPitchAndFamily, SearchFont->Family))
             {
                 /* Continue enumeration */
                 return TRUE;
             }
 
             if ((FontType != TRUETYPE_FONTTYPE) && // !TM_IS_TT_FONT(lpntm->tmPitchAndFamily)
-                (lplf->lfCharSet != SearchFont->CharSet))
+                !CHARSET_MATCH(lplf->lfCharSet, SearchFont->CharSet))
             {
                 /* Continue enumeration */
                 return TRUE;
@@ -247,7 +253,7 @@ FindSuitableFontProc(
         else
         {
             if (// (SearchFont->Family != 0) &&
-                ((BYTE)SearchFont->Family != (lplf->lfPitchAndFamily & 0xF0)))
+                !FAMILY_MATCH(lplf->lfPitchAndFamily, SearchFont->Family))
             {
                 /* Continue enumeration */
                 return TRUE;
