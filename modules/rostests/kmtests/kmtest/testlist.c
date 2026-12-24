@@ -42,6 +42,7 @@ KMT_TESTFUNC Test_IoPciHotplug;
 KMT_TESTFUNC Test_IoReadWrite;
 KMT_TESTFUNC Test_IoRemovedChild;
 KMT_TESTFUNC Test_IoRemoveQuery;
+KMT_TESTFUNC Test_IoSecurity;
 KMT_TESTFUNC Test_Kmdf133;
 KMT_TESTFUNC Test_KmdfIdle;
 KMT_TESTFUNC Test_KmdfNetCx;
@@ -141,6 +142,7 @@ const KMT_TEST TestList[] =
     { "IoReadWrite",                  Test_IoReadWrite },
     { "IoRemovedChild",               Test_IoRemovedChild },
     { "IoRemoveQuery",                Test_IoRemoveQuery },
+    { "IoSecurity",                   Test_IoSecurity },
     { "Kmdf133",                      Test_Kmdf133 },
     { "KmdfIdle",                     Test_KmdfIdle },
     { "KmdfNetCx",                    Test_KmdfNetCx },
