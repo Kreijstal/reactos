@@ -437,6 +437,22 @@ static void Test_SystemParametersInfo(void)
     }
 }
 
+static void Test_BroadcastSystemMessage(void)
+{
+    static const LPARAM s_Param[] = { 5, 0x10000 };
+    BROADCASTPARM parm;
+    UINT i;
+
+    /* lParam is not a pointer for this message */
+    for (i = 0; i <= _countof(s_Param); ++i)
+    {
+        ZeroMemory(&parm, sizeof(parm));
+        parm.recipients = BSM_ALLDESKTOPS;
+        ok_int(NtUserMessageCall(GetDesktopWindow(), WM_APP + 100, 0, i < _countof(s_Param) ? s_Param[i] : (LPARAM)KERNEL_ADDRESS,
+                                 (ULONG_PTR)&parm, FNID_BROADCASTSYSTEMMESSAGE, FALSE), TRUE);
+    }
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -465,6 +481,7 @@ START_TEST(NtUserProbe)
         Test_DrawCaptionTemp_String,
         Test_SetWindowsHookEx,
         Test_SystemParametersInfo,
+        Test_BroadcastSystemMessage,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
