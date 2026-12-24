@@ -21,6 +21,24 @@ ULONG KiFreezeFlag;
 
 /* FUNCTIONS ******************************************************************/
 
+/**
+ * @brief
+ * Checks if the current processor is the one that runs while the others are
+ * frozen. They stopped wherever they were, maybe with a spin lock held, so this
+ * one must not wait for a lock. What the lock protects does not change either.
+ */
+BOOLEAN
+NTAPI
+KiIsActiveInFreeze(VOID)
+{
+#if defined(CONFIG_SMP) && (defined(_M_AMD64) || defined(_M_ARM64))
+    return (KeGetCurrentPrcb()->IpiFrozen & IPI_FROZEN_FLAG_ACTIVE) != 0;
+#else
+    /* The others are not frozen there */
+    return FALSE;
+#endif
+}
+
 BOOLEAN
 NTAPI
 KeFreezeExecution(IN PKTRAP_FRAME TrapFrame,

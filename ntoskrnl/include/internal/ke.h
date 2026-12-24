@@ -1040,6 +1040,11 @@ VOID
 NTAPI
 KiInitMachineDependent(VOID);
 
+BOOLEAN
+NTAPI
+KiIsActiveInFreeze(
+    VOID);
+
 VOID
 NTAPI
 KxFreezeExecution(
