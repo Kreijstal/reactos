@@ -187,6 +187,9 @@ typedef struct _WLANSVC_INTERFACE
      * for as long as the interface is known (store.c); empty until it was
      * found. */
     WCHAR                 StoreDir[MAX_PATH];
+    /* The files do not hold what the list does: something could not be
+     * written. The list must outlive the interface then (store.c). */
+    BOOL                  StoreFailed;
 
     /* Current connection (valid when State == connected/associating). */
     BOOL                  Connected;
@@ -314,6 +317,8 @@ VOID  WlanSvcStoreLoadProfiles(PWLANSVC_INTERFACE Iface);
 VOID  WlanSvcStoreSaveProfile(PWLANSVC_INTERFACE Iface, PWLANSVC_PROFILE Profile);
 VOID  WlanSvcStoreDeleteProfile(PWLANSVC_INTERFACE Iface, PWLANSVC_PROFILE Profile);
 VOID  WlanSvcStoreSaveOrder(PWLANSVC_INTERFACE Iface);
+VOID  WlanSvcStoreReleaseProfiles(PWLANSVC_INTERFACE Iface);
+VOID  WlanSvcStoreCleanup(VOID);
 
 /* notify.c */
 VOID WlanSvcIndicateAcm(PWLANSVC_INTERFACE Iface, DWORD NotificationCode);

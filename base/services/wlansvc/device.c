@@ -1263,11 +1263,7 @@ WlanRefreshDevices(VOID)
             continue;
         RemoveEntryList(Entry);
         WlanSvcFlushBssList(Iface);
-        while (!IsListEmpty(&Iface->ProfileListHead))
-        {
-            PLIST_ENTRY Profile = RemoveHeadList(&Iface->ProfileListHead);
-            WlanSvcFreeProfile(CONTAINING_RECORD(Profile, WLANSVC_PROFILE, ListEntry));
-        }
+        WlanSvcStoreReleaseProfiles(Iface);
         CloseHandle(Iface->ScanCompleteEvent);
         HeapFree(GetProcessHeap(), 0, Iface);
     }
