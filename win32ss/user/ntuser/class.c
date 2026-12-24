@@ -2946,11 +2946,11 @@ NtUserGetClassName (IN HWND hWnd,
         {
             ProbeForWriteUnicodeString(ClassName);
             CapturedClassName = *ClassName;
-            if (CapturedClassName.Length != 0)
+            if (CapturedClassName.MaximumLength != 0)
             {
-                ProbeForRead(CapturedClassName.Buffer,
-                             CapturedClassName.Length,
-                             sizeof(WCHAR));
+                ProbeForWrite(CapturedClassName.Buffer,
+                              CapturedClassName.MaximumLength,
+                              sizeof(WCHAR));
             }
 
             /* Get the class name */
