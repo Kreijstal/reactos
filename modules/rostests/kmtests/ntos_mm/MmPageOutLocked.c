@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test that a page that is locked for I/O is not paged out
+ * PURPOSE:     Test that a page that is locked for I/O is not paged out, and stays when its view goes away
  */
 
 #include <kmt_test.h>
@@ -133,6 +133,122 @@ TestLockedPage(
     }
 }
 
+typedef enum _VIEW_TYPE
+{
+    ViewData,           /* a page of the file */
+    ViewDataPrivate,    /* the copy of the process */
+    ViewImage,
+    ViewImagePrivate,
+    ViewPageFile,       /* a section without a file */
+    ViewMemory,         /* no section at all */
+    ViewMax
+} VIEW_TYPE;
+
+/* A program can unmap a view, or exit, while a device still works on one of
+ * its pages. The page is the device's until it is unlocked. */
+static
+VOID
+TestUnmapLocked(
+    _In_ HANDLE File,
+    _In_ VIEW_TYPE Type)
+{
+    static const PCSTR Names[ViewMax] = { "data", "private data", "image", "private image", "page file", "memory" };
+    BOOLEAN Image = (Type == ViewImage || Type == ViewImagePrivate);
+    BOOLEAN Write = (Type != ViewData && Type != ViewImage);
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    LARGE_INTEGER MaximumSize;
+    HANDLE Section;
+    PVOID Base = NULL, ProtectBase;
+    SIZE_T ViewSize = 0, Same;
+    ULONG OldProtect;
+    PUCHAR View, Device;
+    PMDL Mdl;
+    NTSTATUS Status;
+
+    trace("Unmap with a locked page: %s\n", Names[Type]);
+    if (Type == ViewMemory)
+    {
+        ViewSize = 4 * PAGE_SIZE;
+        Status = ZwAllocateVirtualMemory(ZwCurrentProcess(), &Base, 0, &ViewSize, MEM_COMMIT | MEM_RESERVE,
+                                         PAGE_READWRITE);
+    }
+    else
+    {
+        InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+        MaximumSize.QuadPart = 4 * PAGE_SIZE;
+        if (Type == ViewPageFile)
+            Status = ZwCreateSection(&Section, SECTION_ALL_ACCESS, &ObjectAttributes, &MaximumSize, PAGE_READWRITE,
+                                     SEC_COMMIT, NULL);
+        else
+            Status = ZwCreateSection(&Section, SECTION_MAP_READ | SECTION_MAP_EXECUTE, &ObjectAttributes, NULL,
+                                     Image ? PAGE_EXECUTE : PAGE_WRITECOPY, Image ? SEC_IMAGE : SEC_COMMIT, File);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (!NT_SUCCESS(Status))
+            return;
+        Status = ZwMapViewOfSection(Section, ZwCurrentProcess(), &Base, 0, 0, NULL, &ViewSize, ViewUnmap, 0,
+                                    Image ? PAGE_EXECUTE_READ : Type == ViewPageFile ? PAGE_READWRITE : PAGE_WRITECOPY);
+        ZwClose(Section);
+    }
+    ok(NT_SUCCESS(Status), "%s: 0x%08lx\n", Names[Type], Status);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    View = (PUCHAR)Base + PAGE_SIZE;
+    if (Type == ViewImagePrivate)
+    {
+        ProtectBase = View;
+        ViewSize = PAGE_SIZE;
+        Status = ZwProtectVirtualMemory(ZwCurrentProcess(), &ProtectBase, &ViewSize, PAGE_EXECUTE_WRITECOPY,
+                                        &OldProtect);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+    }
+    Mdl = NT_SUCCESS(Status) ? IoAllocateMdl(View, PAGE_SIZE, FALSE, FALSE, NULL) : NULL;
+    if (!skip(Mdl != NULL, "No MDL\n"))
+    {
+        Status = STATUS_SUCCESS;
+        _SEH2_TRY
+        {
+            if (Write)
+                RtlFillMemory(View, PAGE_SIZE, 0xAA);
+            MmProbeAndLockPages(Mdl, KernelMode, Write ? IoWriteAccess : IoReadAccess);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (!NT_SUCCESS(Status))
+        {
+            IoFreeMdl(Mdl);
+            Mdl = NULL;
+        }
+    }
+
+    if (Type == ViewMemory)
+    {
+        ViewSize = 0;
+        Status = ZwFreeVirtualMemory(ZwCurrentProcess(), &Base, &ViewSize, MEM_RELEASE);
+    }
+    else
+    {
+        Status = ZwUnmapViewOfSection(ZwCurrentProcess(), Base);
+    }
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (Mdl == NULL)
+        return;
+
+    Device = MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority);
+    if (!skip(Device != NULL, "No system address\n") && Write)
+    {
+        Same = CountBytes(Device, 0xAA);
+        ok(Same == PAGE_SIZE, "%s: only %Iu bytes left\n", Names[Type], Same);
+        RtlFillMemory(Device, PAGE_SIZE, 0x55);
+    }
+    MmUnlockPages(Mdl);
+    IoFreeMdl(Mdl);
+}
+
 START_TEST(MmPageOutLocked)
 {
     UNICODE_STRING Name = RTL_CONSTANT_STRING(L"MmTestPageOutPage");
@@ -142,6 +258,7 @@ START_TEST(MmPageOutLocked)
     HANDLE File, Section;
     PVOID Base = NULL;
     SIZE_T ViewSize = 0;
+    VIEW_TYPE Type;
     NTSTATUS Status;
 
     PageOutPage = (FN_MM_TEST_PAGE_OUT_PAGE *)(ULONG_PTR)MmGetSystemRoutineAddress(&Name);
@@ -149,7 +266,7 @@ START_TEST(MmPageOutLocked)
         return;
 
     InitializeObjectAttributes(&ObjectAttributes, &FileName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    Status = ZwOpenFile(&File, FILE_READ_DATA | SYNCHRONIZE, &ObjectAttributes, &IoStatus,
+    Status = ZwOpenFile(&File, FILE_READ_DATA | FILE_EXECUTE | SYNCHRONIZE, &ObjectAttributes, &IoStatus,
                         FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_SYNCHRONOUS_IO_NONALERT);
     ok_eq_hex(Status, STATUS_SUCCESS);
     if (!NT_SUCCESS(Status))
@@ -157,18 +274,27 @@ START_TEST(MmPageOutLocked)
     InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
     Status = ZwCreateSection(&Section, SECTION_MAP_READ, &ObjectAttributes, NULL, PAGE_WRITECOPY, SEC_COMMIT, File);
     ok_eq_hex(Status, STATUS_SUCCESS);
-    ZwClose(File);
     if (!NT_SUCCESS(Status))
+    {
+        ZwClose(File);
         return;
+    }
     Status = ZwMapViewOfSection(Section, ZwCurrentProcess(), &Base, 0, 0, NULL, &ViewSize, ViewUnmap, 0,
                                 PAGE_WRITECOPY);
     ok_eq_hex(Status, STATUS_SUCCESS);
     ZwClose(Section);
     if (!NT_SUCCESS(Status))
+    {
+        ZwClose(File);
         return;
+    }
 
     TestLockedPage((PUCHAR)Base + PAGE_SIZE, TRUE);
     TestLockedPage((PUCHAR)Base + 2 * PAGE_SIZE, FALSE);
 
     ZwUnmapViewOfSection(ZwCurrentProcess(), Base);
+
+    for (Type = 0; Type < ViewMax; Type++)
+        TestUnmapLocked(File, Type);
+    ZwClose(File);
 }
