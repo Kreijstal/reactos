@@ -388,7 +388,7 @@ IntGdiCreateMaskFromRLE(
     x = 0;
     y = Height - 1;
 
-    while (i < BitsSize)
+    while (i + 1 < BitsSize)
     {
         NumPixels = Bits[i];
         Data = Bits[i + 1];
@@ -550,26 +550,15 @@ NtGdiSetDIBitsToDeviceInternal(
     EXLATEOBJ exlo;
     PPALETTE ppalDIB = NULL;
     LPBITMAPINFO pbmiSafe;
-    BOOL bResult;
+    PBYTE pjSafe = NULL;
+    ULONG iFormat, cjBits;
+    BOOL bResult, bRle;
 
     if (!Bits) return 0;
 
-    pbmiSafe = ExAllocatePoolWithTag(PagedPool, cjMaxInfo, 'pmTG');
+    pbmiSafe = CaptureBitmapInfo(bmi, cjMaxInfo);
     if (!pbmiSafe) return 0;
-
-    _SEH2_TRY
-    {
-        ProbeForRead(bmi, cjMaxInfo, 1);
-        ProbeForRead(Bits, cjMaxBits, 1);
-        RtlCopyMemory(pbmiSafe, bmi, cjMaxInfo);
-        bmi = pbmiSafe;
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        ret = 0;
-        goto Exit;
-    }
-    _SEH2_END;
+    bmi = pbmiSafe;
 
     DPRINT("StartScan %d ScanLines %d Bits %p bmi %p ColorUse %d\n"
            "    Height %d Width %d biSizeImage %d\n"
@@ -703,14 +692,58 @@ NtGdiSetDIBitsToDeviceInternal(
 
     //DIBWidth = WIDTH_BYTES_ALIGN32(SourceSize.cx, bmi->bmiHeader.biBitCount);
 
+    iFormat = BitmapFormat(bmi->bmiHeader.biBitCount,
+                           bmi->bmiHeader.biCompression);
+    bRle = (iFormat == BMF_4RLE) || (iFormat == BMF_8RLE);
+    if (bRle)
+    {
+        cjBits = min(bmi->bmiHeader.biSizeImage, cjMaxBits);
+    }
+    else if ((iFormat < BMF_1BPP) || (iFormat > BMF_32BPP) ||
+             (cjSourceWidth > (MAXULONG - 31) / gajBitsPerFormat[iFormat]) ||
+             !NT_SUCCESS(RtlULongMult(WIDTH_BYTES_ALIGN32(cjSourceWidth, gajBitsPerFormat[iFormat]),
+                                      cjSourceHeight,
+                                      &cjBits)) ||
+             (cjBits > cjMaxBits))
+    {
+        /* These are not all the bits of the lines */
+        cjBits = 0;
+    }
+    if (cjBits == 0)
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        ret = 0;
+        goto Exit;
+    }
+
+    /* The caller can free or change its memory at any time */
+    pjSafe = ExAllocatePoolWithTag(PagedPool, cjBits, TAG_DIB);
+    if (!pjSafe)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        ret = 0;
+        goto Exit;
+    }
+    ret = 1;
+    _SEH2_TRY
+    {
+        ProbeForRead(Bits, cjBits, 1);
+        RtlCopyMemory(pjSafe, Bits, cjBits);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ret = 0;
+    }
+    _SEH2_END;
+    if (!ret) goto Exit;
+
     hSourceBitmap = GreCreateBitmapEx(cjSourceWidth,
                                       cjSourceHeight,
                                       0,
-                                      BitmapFormat(bmi->bmiHeader.biBitCount,
-                                                   bmi->bmiHeader.biCompression),
+                                      iFormat,
                                       bTopDown ? BMF_TOPDOWN : 0,
-                                      bmi->bmiHeader.biSizeImage,
-                                      Bits,
+                                      cjBits,
+                                      pjSafe,
                                       0);
 
     if (!hSourceBitmap)
@@ -728,13 +761,13 @@ NtGdiSetDIBitsToDeviceInternal(
     }
 
     /* HACK: If this is a RLE bitmap, only the relevant pixels must be set. */
-    if ((bmi->bmiHeader.biCompression == BI_RLE8) || (bmi->bmiHeader.biCompression == BI_RLE4))
+    if (bRle)
     {
         hMaskBitmap = IntGdiCreateMaskFromRLE(cjSourceWidth,
             cjSourceHeight,
             bmi->bmiHeader.biCompression,
-            Bits,
-            cjMaxBits);
+            pjSafe,
+            cjBits);
         if (!hMaskBitmap)
         {
             EngSetLastError(ERROR_NO_SYSTEM_RESOURCES);
@@ -820,7 +853,8 @@ Exit:
     if (pMaskSurf) EngUnlockSurface(pMaskSurf);
     if (hMaskBitmap) EngDeleteSurface((HSURF)hMaskBitmap);
     if (pDC) DC_UnlockDc(pDC);
-    ExFreePoolWithTag(pbmiSafe, 'pmTG');
+    if (pjSafe) ExFreePoolWithTag(pjSafe, TAG_DIB);
+    ExFreePoolWithTag(pbmiSafe, 'imBG');
 
     return ret;
 }
