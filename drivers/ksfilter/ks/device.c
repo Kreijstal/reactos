@@ -657,7 +657,13 @@ IKsDevice_Create(
     ASSERT(IoStack->FileObject);
 
     /* check if the request is relative */
-    if (IoStack->FileObject->RelatedFileObject != NULL)
+    if (DeviceHeader->Removed)
+    {
+        /* nothing can be opened after a surprise removal */
+        Status = STATUS_DEVICE_REMOVED;
+        CreateItemEntry = NULL;
+    }
+    else if (IoStack->FileObject->RelatedFileObject != NULL)
     {
         /* request is to instantiate a pin / node / clock / allocator */
         ObjectHeader = (PKSIOBJECT_HEADER)IoStack->FileObject->RelatedFileObject->FsContext2;
@@ -691,6 +697,13 @@ IKsDevice_Create(
             /* increment create item reference count */
             InterlockedIncrement(&CreateItemEntry->ReferenceCount);
         }
+    }
+    else
+    {
+        /* there is no create routine that completes the request */
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = Status;
+        CompleteRequest(Irp, IO_NO_INCREMENT);
     }
 
     /* release list lock */

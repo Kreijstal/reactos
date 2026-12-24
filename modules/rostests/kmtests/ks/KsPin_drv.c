@@ -19,6 +19,8 @@ typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
 KMT_MESSAGE_HANDLER TestPinClose;
 KMT_MESSAGE_HANDLER TestPinRemoval;
 KMT_MESSAGE_HANDLER TestPinCreate;
+KMT_MESSAGE_HANDLER TestPinObjects;
+KMT_MESSAGE_HANDLER TestPropertySize;
 
 static const GUID FilterGuid =
     { 0x5e0c5a3d, 0x1c62, 0x4b0f, { 0x9e, 0x57, 0x8a, 0x3f, 0x7d, 0x2b, 0x6c, 0x11 } };
@@ -30,6 +32,8 @@ static PDRIVER_OBJECT AvDriver;
 static PDEVICE_OBJECT Pdo;
 static KEVENT Processed;
 static LONG RemovalCalls;
+static LONG ItemsFreed;
+static LONG FiltersClosed;
 
 static
 NTSTATUS
@@ -39,6 +43,51 @@ PinCreateNoMatch(
     _In_ PIRP Irp)
 {
     return STATUS_NO_MATCH;
+}
+
+static
+VOID
+NTAPI
+FreeBagItem(
+    _In_ PVOID Item)
+{
+    InterlockedIncrement(&ItemsFreed);
+    ExFreePoolWithTag(Item, 'tseT');
+}
+
+static
+NTSTATUS
+NTAPI
+PinCreateBagItem(
+    _In_ PKSPIN Pin,
+    _In_ PIRP Irp)
+{
+    PVOID Item = ExAllocatePoolWithTag(NonPagedPool, 16, 'tseT');
+    NTSTATUS Status;
+
+    if (!Item)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Status = KsAddItemToObjectBag(Pin->Bag, Item, FreeBagItem);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(Item, 'tseT');
+        return Status;
+    }
+
+    /* A driver that wants to change its descriptor gets a copy in the bag */
+    return _KsEdit(Pin->Bag, (PVOID *)&Pin->Descriptor, sizeof(KSPIN_DESCRIPTOR_EX),
+                   sizeof(KSPIN_DESCRIPTOR_EX), 'tseT');
+}
+
+static
+NTSTATUS
+NTAPI
+FilterClose(
+    _In_ PKSFILTER Filter,
+    _In_ PIRP Irp)
+{
+    InterlockedIncrement(&FiltersClosed);
+    return STATUS_SUCCESS;
 }
 
 static
@@ -90,6 +139,19 @@ static const KSPIN_DISPATCH FailingPinDispatch =
     PinProcess
 };
 
+static const KSPIN_DISPATCH BagPinDispatch =
+{
+    PinCreateBagItem,
+    NULL,       /* Close */
+    PinProcess
+};
+
+static const KSFILTER_DISPATCH FilterDispatch =
+{
+    NULL,       /* Create */
+    FilterClose
+};
+
 static const KSPIN_DESCRIPTOR_EX Pins[] =
 {
     {
@@ -106,12 +168,17 @@ static const KSPIN_DESCRIPTOR_EX Pins[] =
         &FailingPinDispatch, NULL,
         { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
         0, 1, 0, NULL, NULL
+    },
+    {
+        &BagPinDispatch, NULL,
+        { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
+        0, 1, 0, NULL, NULL
     }
 };
 
 static const KSFILTER_DESCRIPTOR FilterDescriptor =
 {
-    NULL, NULL, KSFILTER_DESCRIPTOR_VERSION, 0, &FilterGuid,
+    &FilterDispatch, NULL, KSFILTER_DESCRIPTOR_VERSION, 0, &FilterGuid,
     RTL_NUMBER_OF(Pins), sizeof(KSPIN_DESCRIPTOR_EX), Pins,
     0, NULL, 0, sizeof(KSNODE_DESCRIPTOR), NULL, 0, NULL, NULL
 };
@@ -284,7 +351,7 @@ CreateTestDevice(
         return FALSE;
 
     KeInitializeEvent(&Processed, SynchronizationEvent, FALSE);
-    RemovalCalls = 0;
+    RemovalCalls = ItemsFreed = FiltersClosed = 0;
 
     Status = pIoCreateDriver(&DriverName, AvDriverEntry);
     ok_eq_hex(Status, STATUS_SUCCESS);
@@ -423,6 +490,132 @@ TestPinCreate(
     return STATUS_SUCCESS;
 }
 
+NTSTATUS
+TestPinObjects(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG ControlCode,
+    _In_opt_ PVOID Buffer,
+    _In_ SIZE_T InLength,
+    _Inout_ PSIZE_T OutLength)
+{
+    HANDLE Filter, Pin;
+    NTSTATUS Status;
+
+    if (CreateTestDevice(DeviceObject->DriverObject))
+    {
+        Status = OpenFilter(&Filter);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            /* What the driver put into the bag of the pin goes with the pin */
+            Status = OpenPin(Filter, 3, &Pin);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            if (NT_SUCCESS(Status))
+            {
+                ok_eq_long(ItemsFreed, 0);
+                ZwClose(Pin);
+                ok_eq_long(ItemsFreed, 1);
+            }
+
+            /* The filter stays as long as it has a pin */
+            Status = OpenPin(Filter, 3, &Pin);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            ZwClose(Filter);
+            if (NT_SUCCESS(Status))
+            {
+                ok_eq_long(FiltersClosed, 0);
+                ZwClose(Pin);
+                ok_eq_long(ItemsFreed, 2);
+            }
+            ok_eq_long(FiltersClosed, 1);
+        }
+    }
+    DeleteTestDevice();
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+GetPropertySets(
+    _In_ HANDLE Filter,
+    _Out_writes_bytes_opt_(Length) PVOID Output,
+    _In_ ULONG Length,
+    _Out_ PULONG_PTR Information)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    KSPROPERTY Property;
+    HANDLE Event;
+    NTSTATUS Status;
+
+    *Information = 0;
+    InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateEvent(&Event, EVENT_ALL_ACCESS, &ObjectAttributes, NotificationEvent, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    RtlZeroMemory(&Property, sizeof(Property));
+    Property.Flags = KSPROPERTY_TYPE_SETSUPPORT;
+    RtlFillMemory(&IoStatus, sizeof(IoStatus), 0x55);
+    Status = ZwDeviceIoControlFile(Filter, Event, NULL, NULL, &IoStatus, IOCTL_KS_PROPERTY,
+                                   &Property, sizeof(Property), Output, Length);
+    if (Status == STATUS_PENDING)
+    {
+        ZwWaitForSingleObject(Event, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+    if (!NT_ERROR(Status))
+        *Information = IoStatus.Information;
+    ZwClose(Event);
+    return Status;
+}
+
+NTSTATUS
+TestPropertySize(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG ControlCode,
+    _In_opt_ PVOID Buffer,
+    _In_ SIZE_T InLength,
+    _Inout_ PSIZE_T OutLength)
+{
+    HANDLE Filter;
+    GUID Sets[16];
+    ULONG_PTR Size, Information;
+    ULONG i;
+    NTSTATUS Status;
+
+    if (CreateTestDevice(DeviceObject->DriverObject))
+    {
+        Status = OpenFilter(&Filter);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            /* Without a buffer the size is reported */
+            Status = GetPropertySets(Filter, NULL, 0, &Size);
+            ok(!NT_ERROR(Status), "Status 0x%lx\n", Status);
+            ok(Size > sizeof(GUID) && Size <= sizeof(Sets) - sizeof(GUID), "Size %Iu\n", Size);
+
+            /* A buffer that is too small stays as it is, and so does what is behind it */
+            RtlFillMemory(Sets, sizeof(Sets), 0xCC);
+            Status = GetPropertySets(Filter, Sets, sizeof(GUID), &Information);
+            ok_eq_hex(Status, STATUS_BUFFER_TOO_SMALL);
+            for (i = sizeof(GUID); i < sizeof(Sets); i++)
+            {
+                if (((PUCHAR)Sets)[i] != 0xCC)
+                    break;
+            }
+            ok_eq_ulong(i, (ULONG)sizeof(Sets));
+
+            Status = GetPropertySets(Filter, Sets, sizeof(Sets), &Information);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            ok(Information == Size, "%Iu bytes instead of %Iu\n", Information, Size);
+            ZwClose(Filter);
+        }
+    }
+    DeleteTestDevice();
+    return STATUS_SUCCESS;
+}
+
 typedef struct _READ
 {
     KSSTREAM_HEADER Header;
@@ -482,7 +675,7 @@ TestPinRemoval(
     _In_ SIZE_T InLength,
     _Inout_ PSIZE_T OutLength)
 {
-    HANDLE Filter = NULL, Pin = NULL;
+    HANDLE Filter = NULL, Pin = NULL, SecondPin;
     PREAD Reads;
     LARGE_INTEGER Timeout;
     NTSTATUS Status;
@@ -532,6 +725,12 @@ TestPinRemoval(
         StartRead(Pin, &Reads[3]);
         Status = WaitRead(&Reads[3], 2000);
         ok_eq_hex(Status, STATUS_DEVICE_REMOVED);
+
+        /* and nothing can be opened */
+        Status = OpenPin(Filter, 1, &SecondPin);
+        ok(!NT_SUCCESS(Status), "Status 0x%lx\n", Status);
+        if (NT_SUCCESS(Status))
+            ZwClose(SecondPin);
 
         /* Do not leave requests behind that use our buffers */
         for (i = 0; i < 4; i++)

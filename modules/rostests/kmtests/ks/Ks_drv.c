@@ -21,6 +21,8 @@ static KMT_MESSAGE_HANDLER TestCancelableQueue;
 KMT_MESSAGE_HANDLER TestPinClose;
 KMT_MESSAGE_HANDLER TestPinRemoval;
 KMT_MESSAGE_HANDLER TestPinCreate;
+KMT_MESSAGE_HANDLER TestPinObjects;
+KMT_MESSAGE_HANDLER TestPropertySize;
 
 static
 VOID
@@ -173,6 +175,8 @@ TestEntry(
     KmtRegisterMessageHandler(IOCTL_TEST_PIN_CLOSE, NULL, TestPinClose);
     KmtRegisterMessageHandler(IOCTL_TEST_PIN_NO_DISPATCH, NULL, TestPinClose);
     KmtRegisterMessageHandler(IOCTL_TEST_PIN_CREATE, NULL, TestPinCreate);
+    KmtRegisterMessageHandler(IOCTL_TEST_PIN_OBJECTS, NULL, TestPinObjects);
+    KmtRegisterMessageHandler(IOCTL_TEST_PROPERTY_SIZE, NULL, TestPropertySize);
     KmtRegisterMessageHandler(IOCTL_TEST_PIN_REMOVAL, NULL, TestPinRemoval);
 
     return STATUS_SUCCESS;

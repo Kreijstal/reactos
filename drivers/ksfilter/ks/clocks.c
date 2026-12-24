@@ -352,7 +352,15 @@ IKsClock_DispatchClose(
     IN PDEVICE_OBJECT DeviceObject,
     IN  PIRP Irp)
 {
-    UNIMPLEMENTED;
+    PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+    PKSIOBJECT_HEADER ObjectHeader = (PKSIOBJECT_HEADER)FileObject->FsContext2;
+    PKSICLOCK Clock = (PKSICLOCK)ObjectHeader->ObjectType;
+
+    KsFreeDefaultClock((PKSDEFAULTCLOCK)Clock->DefaultClock);
+    FreeItem(Clock->ClockCreate);
+    FreeItem(Clock);
+    KsFreeObjectHeader(ObjectHeader);
+    FileObject->FsContext2 = NULL;
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     CompleteRequest(Irp, IO_NO_INCREMENT);
@@ -500,9 +508,7 @@ KsFreeDefaultClock(
 {
     PKSIDEFAULTCLOCK Clock = (PKSIDEFAULTCLOCK)DefaultClock;
 
-    InterlockedDecrement(&Clock->ReferenceCount);
-
-    if (Clock->ReferenceCount == 0)
+    if (InterlockedDecrement(&Clock->ReferenceCount) == 0)
     {
         /* free default clock */
         FreeItem(Clock);
