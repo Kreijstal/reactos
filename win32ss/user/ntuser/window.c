@@ -3481,6 +3481,8 @@ NtUserGetComboBoxInfo(
    PCOMBOBOXINFO pcbi)
 {
    PWND Wnd;
+   COMBOBOXINFO cbi;
+   NTSTATUS Status;
    PPROCESSINFO ppi;
    BOOL NotSameppi = FALSE;
    BOOL Ret = TRUE;
@@ -3493,19 +3495,15 @@ NtUserGetComboBoxInfo(
       Ret = FALSE;
       goto Exit;
    }
-   _SEH2_TRY
+   Status = MmCopyFromCaller(&cbi, pcbi, sizeof(cbi));
+   if (!NT_SUCCESS(Status))
    {
-        ProbeForWrite(pcbi, sizeof(COMBOBOXINFO), 1);
-   }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-   {
-       SetLastNtError(_SEH2_GetExceptionCode());
+       SetLastNtError(Status);
        Ret = FALSE;
-       _SEH2_YIELD(goto Exit);
+       goto Exit;
    }
-   _SEH2_END;
 
-   if (pcbi->cbSize < sizeof(COMBOBOXINFO))
+   if (cbi.cbSize < sizeof(COMBOBOXINFO))
    {
       EngSetLastError(ERROR_INVALID_PARAMETER);
       Ret = FALSE;
@@ -3526,19 +3524,21 @@ NtUserGetComboBoxInfo(
       KeAttachProcess(&Wnd->head.pti->ppi->peProcess->Pcb);
    }
 
+   /* The structure belongs to the program that made the window */
    _SEH2_TRY
    {
-      LPHEADCOMBO lphc = ((PWND2CBOX)Wnd)->pCBox;
-      pcbi->rcItem = lphc->textRect;
-      pcbi->rcButton = lphc->buttonRect;
-      pcbi->stateButton = 0;
+      LPHEADCOMBO lphc = (Wnd->cbwndExtra >= sizeof(PVOID)) ? ((PWND2CBOX)Wnd)->pCBox : NULL;
+      ProbeForRead(lphc, sizeof(*lphc), 1);
+      cbi.rcItem = lphc->textRect;
+      cbi.rcButton = lphc->buttonRect;
+      cbi.stateButton = 0;
       if (lphc->wState & CBF_BUTTONDOWN)
-         pcbi->stateButton |= STATE_SYSTEM_PRESSED;
+         cbi.stateButton |= STATE_SYSTEM_PRESSED;
       if (RECTL_bIsEmptyRect(&lphc->buttonRect))
-         pcbi->stateButton |= STATE_SYSTEM_INVISIBLE;
-      pcbi->hwndCombo = lphc->self;
-      pcbi->hwndItem = lphc->hWndEdit;
-      pcbi->hwndList = lphc->hWndLBox;
+         cbi.stateButton |= STATE_SYSTEM_INVISIBLE;
+      cbi.hwndCombo = lphc->self;
+      cbi.hwndItem = lphc->hWndEdit;
+      cbi.hwndList = lphc->hWndLBox;
    }
    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
    {
@@ -3547,8 +3547,19 @@ NtUserGetComboBoxInfo(
    }
    _SEH2_END;
 
-Exit:
    if (NotSameppi) KeDetachProcess();
+
+   if (Ret)
+   {
+      Status = MmCopyToCaller(pcbi, &cbi, sizeof(cbi));
+      if (!NT_SUCCESS(Status))
+      {
+         SetLastNtError(Status);
+         Ret = FALSE;
+      }
+   }
+
+Exit:
    TRACE("Leave NtUserGetComboBoxInfo, ret=%i\n", Ret);
    UserLeave();
    return Ret;
@@ -3619,7 +3630,8 @@ NtUserGetListBoxInfo(
 
    _SEH2_TRY
    {
-      LB_DESCR *descr = ((PWND2LB)Wnd)->pLBiv;
+      LB_DESCR *descr = (Wnd->cbwndExtra >= sizeof(PVOID)) ? ((PWND2LB)Wnd)->pLBiv : NULL;
+      ProbeForRead(descr, sizeof(*descr), 1);
       // See Controls ListBox.c:LB_GETLISTBOXINFO must match...
       Ret = descr->page_size;
    }
