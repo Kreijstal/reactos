@@ -391,6 +391,12 @@ NtGdiTransformPoints(
     if (Count <= 0)
         return TRUE;
 
+    if (!NT_SUCCESS(RtlULongMult(Count, sizeof(POINT), &Size)))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     if (!UnsafePtsIn || !UnsafePtOut)
     {
         return FALSE;
@@ -401,8 +407,6 @@ NtGdiTransformPoints(
     {
         return FALSE;
     }
-
-    Size = Count * sizeof(POINT);
 
     // FIXME: It would be wise to have a small stack buffer as optimization
     Points = ExAllocatePoolWithTag(PagedPool, Size, GDITAG_TEMP);
@@ -422,6 +426,7 @@ NtGdiTransformPoints(
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
         /* Do not set last error */
+        ret = FALSE;
         _SEH2_YIELD(goto leave;)
     }
     _SEH2_END;

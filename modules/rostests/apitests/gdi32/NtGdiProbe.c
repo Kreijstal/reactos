@@ -184,6 +184,24 @@ static void Test_StretchDIBits(void)
     ok(After == Before, "There were %lu objects, now %lu\n", Before, After);
 }
 
+static void Test_TransformPoints(void)
+{
+    POINT In[64], Out[64];
+    POINT ptOld;
+
+    ZeroMemory(In, sizeof(In));
+    SetViewportOrgEx(s_hdc, 3, 4, &ptOld);
+    ok_int(NtGdiTransformPoints(s_hdc, In, Out, 1, GdiLpToDp), TRUE);
+    ok_long(Out[0].x, 3);
+    ok_long(Out[0].y, 4);
+
+    /* On 32 bits, the points would have 8 bytes */
+    ok_int(NtGdiTransformPoints(s_hdc, In, Out, 0x20000001, GdiLpToDp), FALSE);
+    ok_int(NtGdiTransformPoints(s_hdc, s_pReserved, Out, 1, GdiLpToDp), FALSE);
+    ok_int(NtGdiTransformPoints(s_hdc, In, s_pReserved, 1, GdiLpToDp), FALSE);
+    SetViewportOrgEx(s_hdc, ptOld.x, ptOld.y, NULL);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -202,6 +220,7 @@ START_TEST(NtGdiProbe)
         Test_GetDIBits_Header,
         Test_BitmapSize, /* 6 */
         Test_StretchDIBits,
+        Test_TransformPoints,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
