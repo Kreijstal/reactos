@@ -63,11 +63,34 @@ SynchronizeDriver(FLONG Flags)
 }
 
 //
-// Process the batch.
+// The size of the fixed part of an entry.
+//
+static
+ULONG
+GdiBatchEntrySize(ULONG Cmd)
+{
+  switch (Cmd)
+  {
+     case GdiBCPatBlt:        return sizeof(GDIBSPATBLT);
+     case GdiBCPolyPatBlt:    return FIELD_OFFSET(GDIBSPPATBLT, pRect);
+     case GdiBCTextOut:       return sizeof(GDIBSTEXTOUT);
+     case GdiBCExtTextOut:    return sizeof(GDIBSEXTTEXTOUT);
+     case GdiBCSetBrushOrg:   return sizeof(GDIBSSETBRHORG);
+     case GdiBCExtSelClipRgn: return sizeof(GDIBSEXTSELCLPRGN);
+     case GdiBCSelObj:
+     case GdiBCDelRgn:
+     case GdiBCDelObj:        return sizeof(GDIBSOBJECT);
+     default:                 return sizeof(GDIBATCHHDR);
+  }
+}
+
+//
+// Process the batch. The entry is in kernel memory, but it was written by the
+// user: cjMax bytes of the buffer are left.
 //
 ULONG
 FASTCALL
-GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr)
+GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr, ULONG cjMax)
 {
   ULONG Cmd = 0, Size = 0;
   PDC_ATTR pdcattr = NULL;
@@ -77,17 +100,15 @@ GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr)
      pdcattr = dc->pdcattr;
   }
 
-  _SEH2_TRY
+  if (cjMax < sizeof(GDIBATCHHDR)) return 0;
+
+  Cmd = (USHORT)pHdr->Cmd;
+  Size = (USHORT)pHdr->Size; // Return the full size of the structure.
+  if ((Size > cjMax) || (Size < GdiBatchEntrySize(Cmd)))
   {
-     Cmd = pHdr->Cmd;
-     Size = pHdr->Size; // Return the full size of the structure.
+     DPRINT1("WARNING! Invalid GdiBatch entry: Cmd %lu, Size %lu\n", Cmd, Size);
+     return 0;
   }
-  _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-  {
-     DPRINT1("WARNING! GdiBatch Fault!\n");
-     _SEH2_YIELD(return 0;)
-  }
-  _SEH2_END;
 
   switch(Cmd)
   {
@@ -165,6 +186,8 @@ GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr)
         ULONG ulForegroundClr, ulBackgroundClr, ulBrushClr;
         if (!dc) break;
         pgDPB = (PGDIBSPPATBLT) pHdr;
+        /* All rectangles must be in the entry */
+        if (pgDPB->Count > (Size - FIELD_OFFSET(GDIBSPPATBLT, pRect)) / sizeof(PATRECT)) break;
         /* Convert the ROP3 to a ROP4 */
         dwRop = pgDPB->rop4;
         dwRop = MAKEROP4(dwRop & 0xFF0000, dwRop);
@@ -253,8 +276,18 @@ GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr)
         USHORT jBkMode;
         LONG lBkMode;
         POINTL ptlViewportOrg;
+        ULONG cjText;
         if (!dc) break;
         pgO = (PGDIBSTEXTOUT) pHdr;
+
+        // The Dx values and the string after them must be in the entry.
+        cjText = Size - FIELD_OFFSET(GDIBSTEXTOUT, String);
+        if ((pgO->Size > cjText) ||
+            (pgO->cbCount > (cjText - pgO->Size) / sizeof(WCHAR)) ||
+            (pgO->Size && (pgO->Size / sizeof(INT) < pgO->cbCount * ((pgO->Options & ETO_PDY) ? 2 : 1))))
+        {
+            break;
+        }
 
         // Save current attributes, flags and Set the attribute snapshots
         saveflags = dc->pdcattr->ulDirty_ & (DIRTY_BACKGROUND|DIRTY_LINE|DIRTY_TEXT|DIRTY_FILL|DC_BRUSH_DIRTY|DIRTY_CHARSET);
@@ -363,6 +396,7 @@ GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr)
         DWORD flags = 0, flXform = 0, saveflags, saveflXform = 0;
         if (!dc) break;
         pgO = (PGDIBSEXTTEXTOUT) pHdr;
+        if (pgO->Count) break; // There is no string.
 
         saveflags = dc->pdcattr->ulDirty_ & (DIRTY_BACKGROUND|DIRTY_TEXT|DIRTY_FILL|DC_BRUSH_DIRTY|DIRTY_CHARSET);
 
@@ -487,46 +521,76 @@ APIENTRY
 NtGdiFlushUserBatch(VOID)
 {
   PTEB pTeb = NtCurrentTeb();
-  ULONG GdiBatchCount = pTeb->GdiBatchCount;
+  PBYTE pBuffer;
+  ULONG GdiBatchCount, Offset = 0;
+  HDC hDC = NULL;
+  PDC pDC = NULL;
 
-  if( (GdiBatchCount > 0) && (GdiBatchCount <= (GDIBATCHBUFSIZE/4)))
+  /* The entries are user memory: work with a copy */
+  pBuffer = ExAllocatePoolWithTag(PagedPool, GDIBATCHBUFSIZE, GDITAG_TEMP);
+
+  _SEH2_TRY
   {
-    HDC hDC = (HDC) pTeb->GdiTebBatch.HDC;
+    GdiBatchCount = pTeb->GdiBatchCount;
+    if (pBuffer)
+    {
+      hDC = (HDC)pTeb->GdiTebBatch.HDC;
+      RtlCopyMemory(pBuffer, pTeb->GdiTebBatch.Buffer, GDIBATCHBUFSIZE);
+    }
 
+    /* Clear out for the next round */
+    if ((GdiBatchCount > 0) && (GdiBatchCount <= (GDIBATCHBUFSIZE/4)))
+    {
+      pTeb->GdiTebBatch.Offset = 0;
+      pTeb->GdiBatchCount = 0;
+      pTeb->GdiTebBatch.HDC = 0;
+    }
+    else
+    {
+      GdiBatchCount = 0;
+    }
+  }
+  _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+  {
+    DPRINT1("WARNING! GdiBatch Fault!\n");
+    GdiBatchCount = 0;
+  }
+  _SEH2_END;
+
+  if (!pBuffer)
+  {
+    /* The buffer in the TEB must not overflow, so the batch is lost */
+    DPRINT1("No memory for a batch of %lu entries\n", GdiBatchCount);
+    return STATUS_SUCCESS;
+  }
+
+  if (GdiBatchCount > 0)
+  {
     /*  If hDC is zero and the buffer fills up with delete objects we need
         to run anyway.
      */
-    if (hDC || GdiBatchCount)
+    if (GDI_HANDLE_GET_TYPE(hDC) == GDILoObjType_LO_DC_TYPE && GreIsHandleValid(hDC))
     {
-      PCHAR pHdr = (PCHAR)&pTeb->GdiTebBatch.Buffer[0];
-      PDC pDC = NULL;
+      pDC = DC_LockDc(hDC);
+    }
 
-      if (GDI_HANDLE_GET_TYPE(hDC) == GDILoObjType_LO_DC_TYPE && GreIsHandleValid(hDC))
-      {
-          pDC = DC_LockDc(hDC);
-      }
+    // No need to init anything, just go!
+    for (; GdiBatchCount > 0; GdiBatchCount--)
+    {
+      ULONG Size;
+      // Process Gdi Batch!
+      Size = GdiFlushUserBatch(pDC, (PGDIBATCHHDR)(pBuffer + Offset), GDIBATCHBUFSIZE - Offset);
+      if (!Size) break;
+      Offset += Size;
+    }
 
-       // No need to init anything, just go!
-       for (; GdiBatchCount > 0; GdiBatchCount--)
-       {
-           ULONG Size;
-           // Process Gdi Batch!
-           Size = GdiFlushUserBatch(pDC, (PGDIBATCHHDR) pHdr);
-           if (!Size) break;
-           pHdr += Size;
-       }
-
-       if (pDC)
-       {
-           DC_UnlockDc(pDC);
-       }
-
-       // Exit and clear out for the next round.
-       pTeb->GdiTebBatch.Offset = 0;
-       pTeb->GdiBatchCount = 0;
-       pTeb->GdiTebBatch.HDC = 0;
+    if (pDC)
+    {
+      DC_UnlockDc(pDC);
     }
   }
+
+  ExFreePoolWithTag(pBuffer, GDITAG_TEMP);
 
   // FIXME: On Windows XP the function returns &pTeb->RealClientId, maybe VOID?
   return STATUS_SUCCESS;
