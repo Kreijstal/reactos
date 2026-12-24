@@ -27,6 +27,8 @@ IntGdiPolygon(PDC    dc,
     PDC_ATTR pdcattr;
     POINTL BrushOrigin;
     PPATH pPath;
+    HPATH hOldPath;
+    FLONG flOldPath;
 //    int Left;
 //    int Top;
 
@@ -108,15 +110,14 @@ IntGdiPolygon(PDC    dc,
         {
             if (IntIsEffectiveWidePen(pbrLine))
             {
-                /* Clear the path */
-                PATH_Delete(dc->dclevel.hPath);
-                dc->dclevel.hPath = NULL;
+                /* The program can still use the path of the DC later */
+                hOldPath = dc->dclevel.hPath;
+                flOldPath = dc->dclevel.flPath;
 
                 /* Begin a path */
                 pPath = PATH_CreatePath(Count + 1);
                 if (!pPath)
                 {
-                    dc->dclevel.flPath &= ~DCPATH_ACTIVE;
                     DC_vFinishBlit(dc, NULL);
                     return FALSE;
                 }
@@ -139,10 +140,11 @@ IntGdiPolygon(PDC    dc,
                 /* Actually stroke a path */
                 ret = PATH_StrokePath(dc, pPath);
 
-                /* Clear the path */
+                /* Delete the path and restore the old one */
                 PATH_UnlockPath(pPath);
                 PATH_Delete(dc->dclevel.hPath);
-                dc->dclevel.hPath = NULL;
+                dc->dclevel.hPath = hOldPath;
+                dc->dclevel.flPath = flOldPath;
             }
             else
             {
@@ -602,6 +604,8 @@ IntRectangle(PDC dc,
     PDC_ATTR pdcattr;
     POINTL BrushOrigin;
     PPATH pPath;
+    HPATH hOldPath;
+    FLONG flOldPath;
 
     ASSERT ( dc ); // Caller's responsibility to set this up
 
@@ -692,15 +696,14 @@ IntRectangle(PDC dc,
     {
         if (IntIsEffectiveWidePen(pbrLine))
         {
-            /* Clear the path */
-            PATH_Delete(dc->dclevel.hPath);
-            dc->dclevel.hPath = NULL;
+            /* The program can still use the path of the DC later */
+            hOldPath = dc->dclevel.hPath;
+            flOldPath = dc->dclevel.flPath;
 
             /* Begin a path */
             pPath = PATH_CreatePath(5);
             if (!pPath)
             {
-                dc->dclevel.flPath &= ~DCPATH_ACTIVE;
                 ret = FALSE;
                 goto cleanup;
             }
@@ -723,10 +726,11 @@ IntRectangle(PDC dc,
             /* Actually stroke a path */
             ret = PATH_StrokePath(dc, pPath);
 
-            /* Clear the path */
+            /* Delete the path and restore the old one */
             PATH_UnlockPath(pPath);
             PATH_Delete(dc->dclevel.hPath);
-            dc->dclevel.hPath = NULL;
+            dc->dclevel.hPath = hOldPath;
+            dc->dclevel.flPath = flOldPath;
         }
         else
         {

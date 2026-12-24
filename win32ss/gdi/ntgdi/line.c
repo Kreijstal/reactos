@@ -156,6 +156,8 @@ IntGdiLineTo(DC  *dc,
     POINT     Points[2];
     PDC_ATTR  pdcattr;
     PPATH     pPath;
+    HPATH     hOldPath;
+    FLONG     flOldPath;
 
     ASSERT_DC_PREPARED(dc);
 
@@ -207,15 +209,14 @@ IntGdiLineTo(DC  *dc,
         {
             if (IntIsEffectiveWidePen(pbrLine))
             {
-                /* Clear the path */
-                PATH_Delete(dc->dclevel.hPath);
-                dc->dclevel.hPath = NULL;
+                /* The program can still use the path of the DC later */
+                hOldPath = dc->dclevel.hPath;
+                flOldPath = dc->dclevel.flPath;
 
                 /* Begin a path */
                 pPath = PATH_CreatePath(2);
                 if (!pPath)
                 {
-                    dc->dclevel.flPath &= ~DCPATH_ACTIVE;
                     return FALSE;
                 }
                 dc->dclevel.flPath |= DCPATH_ACTIVE;
@@ -233,10 +234,11 @@ IntGdiLineTo(DC  *dc,
                 /* Actually stroke a path */
                 Ret = PATH_StrokePath(dc, pPath);
 
-                /* Clear the path */
+                /* Delete the path and restore the old one */
                 PATH_UnlockPath(pPath);
                 PATH_Delete(dc->dclevel.hPath);
-                dc->dclevel.hPath = NULL;
+                dc->dclevel.hPath = hOldPath;
+                dc->dclevel.flPath = flOldPath;
             }
             else
             {
@@ -340,6 +342,8 @@ IntGdiPolyline(DC      *dc,
     LONG i;
     PDC_ATTR pdcattr = dc->pdcattr;
     PPATH pPath;
+    HPATH hOldPath;
+    FLONG flOldPath;
 
     if (!dc->dclevel.pSurface)
     {
@@ -375,15 +379,14 @@ IntGdiPolyline(DC      *dc,
 
             if (IntIsEffectiveWidePen(pbrLine))
             {
-                /* Clear the path */
-                PATH_Delete(dc->dclevel.hPath);
-                dc->dclevel.hPath = NULL;
+                /* The program can still use the path of the DC later */
+                hOldPath = dc->dclevel.hPath;
+                flOldPath = dc->dclevel.flPath;
 
                 /* Begin a path */
                 pPath = PATH_CreatePath(Count);
                 if (!pPath)
                 {
-                    dc->dclevel.flPath &= ~DCPATH_ACTIVE;
                     EngFreeMem(Points);
                     DC_vFinishBlit(dc, NULL);
                     return FALSE;
@@ -406,10 +409,11 @@ IntGdiPolyline(DC      *dc,
                 /* Actually stroke a path */
                 Ret = PATH_StrokePath(dc, pPath);
 
-                /* Clear the path */
+                /* Delete the path and restore the old one */
                 PATH_UnlockPath(pPath);
                 PATH_Delete(dc->dclevel.hPath);
-                dc->dclevel.hPath = NULL;
+                dc->dclevel.hPath = hOldPath;
+                dc->dclevel.flPath = flOldPath;
             }
             else
             {
