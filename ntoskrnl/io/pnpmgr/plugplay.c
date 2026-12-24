@@ -885,15 +885,8 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
     switch (Relation)
     {
         case PNP_GET_PARENT_DEVICE:
-            RelatedDeviceNode = DeviceNode->Parent;
-            break;
-
         case PNP_GET_CHILD_DEVICE:
-            RelatedDeviceNode = DeviceNode->Child;
-            break;
-
         case PNP_GET_SIBLING_DEVICE:
-            RelatedDeviceNode = DeviceNode->Sibling;
             break;
 
         default:
@@ -905,23 +898,21 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
             return STATUS_INVALID_PARAMETER;
     }
 
+    /* The device may be removed meanwhile */
+    RelatedDeviceNode = PiReferenceRelatedDevNode(DeviceNode, Relation);
+    if (DeviceObject != NULL)
+    {
+        ObDereferenceObject(DeviceObject);
+    }
+
     if (RelatedDeviceNode == NULL)
     {
-        if (DeviceObject)
-        {
-            ObDereferenceObject(DeviceObject);
-        }
-
         return STATUS_NO_SUCH_DEVICE;
     }
 
     if (RelatedDeviceNode->InstancePath.Length > MaximumLength)
     {
-        if (DeviceObject)
-        {
-            ObDereferenceObject(DeviceObject);
-        }
-
+        ObDereferenceObject(RelatedDeviceNode->PhysicalDeviceObject);
         return STATUS_BUFFER_TOO_SMALL;
     }
 
@@ -939,10 +930,7 @@ IopGetRelatedDevice(PPLUGPLAY_CONTROL_RELATED_DEVICE_DATA RelatedDeviceData)
     }
     _SEH2_END;
 
-    if (DeviceObject != NULL)
-    {
-        ObDereferenceObject(DeviceObject);
-    }
+    ObDereferenceObject(RelatedDeviceNode->PhysicalDeviceObject);
 
     DPRINT("IopGetRelatedDevice() done\n");
 

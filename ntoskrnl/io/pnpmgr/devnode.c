@@ -417,80 +417,141 @@ IopFreeDeviceNode(
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief      Finds the device node that follows another one in the device tree
+ *
+ * IopDeviceTreeLock must be held. The children of a node follow it, then its
+ * siblings, then those of its parent.
+ *
+ * @return     The next device node, NULL after the last one below FirstDeviceNode
+ */
 static
-NTSTATUS
-IopFindNextDeviceNodeForTraversal(
-    _In_ PDEVICETREE_TRAVERSE_CONTEXT Context)
+PDEVICE_NODE
+PiGetNextDevNode(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ PDEVICE_NODE FirstDeviceNode)
 {
     /* If we have a child, simply go down the tree */
-    if (Context->DeviceNode->Child != NULL)
+    if (DeviceNode->Child != NULL)
     {
-        ASSERT(Context->DeviceNode->Child->Parent == Context->DeviceNode);
-        Context->DeviceNode = Context->DeviceNode->Child;
-        return STATUS_SUCCESS;
+        ASSERT(DeviceNode->Child->Parent == DeviceNode);
+        return DeviceNode->Child;
     }
 
-    while (Context->DeviceNode != Context->FirstDeviceNode)
+    while (DeviceNode != FirstDeviceNode)
     {
         /* All children processed -- go sideways */
-        if (Context->DeviceNode->Sibling != NULL)
+        if (DeviceNode->Sibling != NULL)
         {
-            ASSERT(Context->DeviceNode->Sibling->Parent == Context->DeviceNode->Parent);
-            Context->DeviceNode = Context->DeviceNode->Sibling;
-            return STATUS_SUCCESS;
+            ASSERT(DeviceNode->Sibling->Parent == DeviceNode->Parent);
+            return DeviceNode->Sibling;
         }
 
-        /* We're the last sibling -- go back up */
-        ASSERT(Context->DeviceNode->Parent->LastChild == Context->DeviceNode);
-        Context->DeviceNode = Context->DeviceNode->Parent;
-
-        /* We already visited the parent and all its children, so keep looking */
+        /* We're the last sibling -- go back up. We already visited the parent
+         * and all its children, so keep looking */
+        ASSERT(DeviceNode->Parent->LastChild == DeviceNode);
+        DeviceNode = DeviceNode->Parent;
     }
 
-    /* Done with all children of the start node -- stop enumeration */
-    return STATUS_UNSUCCESSFUL;
+    return NULL;
 }
 
+/**
+ * @brief      References the device node that is related to another one
+ *
+ * A device node stays in the tree until the last reference to its PDO is gone
+ * and the PDO is being deleted (IopFreeDeviceNode). Such a PDO must not be
+ * referenced again, it would be deleted twice: the device is gone already.
+ *
+ * @param[in]  DeviceNode  A device node whose PDO is referenced
+ * @param[in]  Relation    PNP_GET_PARENT_DEVICE, PNP_GET_CHILD_DEVICE or PNP_GET_SIBLING_DEVICE
+ *
+ * @return     The related device node, NULL if there is none. The caller must
+ *             dereference its PDO
+ */
+PDEVICE_NODE
+PiReferenceRelatedDevNode(
+    _In_ PDEVICE_NODE DeviceNode,
+    _In_ ULONG Relation)
+{
+    PDEVICE_NODE Node;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+
+    if (Relation == PNP_GET_PARENT_DEVICE)
+    {
+        Node = DeviceNode->Parent;
+        if (Node != NULL && !ObReferenceObjectSafe(Node->PhysicalDeviceObject))
+            Node = NULL;
+    }
+    else
+    {
+        Node = (Relation == PNP_GET_CHILD_DEVICE) ? DeviceNode->Child : DeviceNode->Sibling;
+        while (Node != NULL && !ObReferenceObjectSafe(Node->PhysicalDeviceObject))
+            Node = Node->Sibling;
+    }
+
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+
+    return Node;
+}
+
+/**
+ * @brief      Calls Context->Action for the first device node and all below it
+ *
+ * The PDO of the current node is referenced, so that the action may do anything
+ * with the node. A device that is removed and deleted meanwhile is skipped.
+ */
 NTSTATUS
 IopTraverseDeviceTree(
     _In_ PDEVICETREE_TRAVERSE_CONTEXT Context)
 {
     NTSTATUS Status;
-    PDEVICE_NODE DeviceNode;
+    PDEVICE_NODE DeviceNode, NextDeviceNode;
+    KIRQL OldIrql;
 
-    DPRINT("Context 0x%p\n", Context);
+    DPRINT("IopTraverseDeviceTree(FirstDeviceNode 0x%p  Action %p  Context 0x%p)\n",
+           Context->FirstDeviceNode, Context->Action, Context->Context);
 
-    DPRINT("IopTraverseDeviceTree(DeviceNode 0x%p  FirstDeviceNode 0x%p  Action %p  Context 0x%p)\n",
-           Context->DeviceNode, Context->FirstDeviceNode, Context->Action, Context->Context);
-
-    /* Start from the specified device node */
-    Context->DeviceNode = Context->FirstDeviceNode;
+    /* Start from the specified device node, the caller keeps it */
+    DeviceNode = Context->FirstDeviceNode;
+    ObReferenceObject(DeviceNode->PhysicalDeviceObject);
 
     /* Traverse the device tree */
     do
     {
-        DeviceNode = Context->DeviceNode;
-
-        /* HACK: Keep a reference to the PDO so we can keep traversing the tree
-         * if the device is deleted. In a perfect world, children would have to be
-         * deleted before their parents, and we'd restart the traversal after
-         * deleting a device node. */
-        ObReferenceObject(DeviceNode->PhysicalDeviceObject);
+        Context->DeviceNode = DeviceNode;
 
         /* Call the action routine */
         Status = (Context->Action)(DeviceNode, Context->Context);
+        NextDeviceNode = NULL;
         if (NT_SUCCESS(Status))
         {
-            /* Find next device node */
-            ASSERT(Context->DeviceNode == DeviceNode);
-            Status = IopFindNextDeviceNodeForTraversal(Context);
+            KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+            if (DeviceNode != Context->FirstDeviceNode && DeviceNode->Parent == NULL)
+            {
+                /* It was removed from the tree (PiUnlinkRemovedChildren), and
+                 * its place is lost: start again */
+                NextDeviceNode = Context->FirstDeviceNode;
+                ObReferenceObject(NextDeviceNode->PhysicalDeviceObject);
+            }
+            else
+            {
+                /* See PiReferenceRelatedDevNode */
+                NextDeviceNode = PiGetNextDevNode(DeviceNode, Context->FirstDeviceNode);
+                while (NextDeviceNode != NULL &&
+                       !ObReferenceObjectSafe(NextDeviceNode->PhysicalDeviceObject))
+                {
+                    NextDeviceNode = PiGetNextDevNode(NextDeviceNode, Context->FirstDeviceNode);
+                }
+            }
+            KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
         }
 
-        /* We need to either abort or make progress */
-        ASSERT(!NT_SUCCESS(Status) || Context->DeviceNode != DeviceNode);
-
         ObDereferenceObject(DeviceNode->PhysicalDeviceObject);
-    } while (NT_SUCCESS(Status));
+        DeviceNode = NextDeviceNode;
+    } while (DeviceNode != NULL);
 
     if (Status == STATUS_UNSUCCESSFUL)
     {
