@@ -425,10 +425,12 @@ NtUserEnumDisplayDevices(
     WCHAR awcDevice[CCHDEVICENAME];
     DISPLAY_DEVICEW dispdev;
     NTSTATUS Status;
+    DWORD cb;
 
-    TRACE("Enter NtUserEnumDisplayDevices(%wZ, %lu)\n",
+    TRACE("Enter NtUserEnumDisplayDevices(%p, %lu)\n",
           pustrDevice, iDevNum);
 
+    RtlZeroMemory(&dispdev, sizeof(dispdev));
     dispdev.cb = sizeof(dispdev);
 
     if (pustrDevice)
@@ -438,12 +440,12 @@ NtUserEnumDisplayDevices(
 
         _SEH2_TRY
         {
-            /* Probe the UNICODE_STRING and the buffer */
-            ProbeForRead(pustrDevice, sizeof(UNICODE_STRING), 1);
-            ProbeForRead(pustrDevice->Buffer, pustrDevice->Length, 1);
+            /* Read the UNICODE_STRING only once, the program can change it */
+            UNICODE_STRING ustrUnsafe = ProbeForReadUnicodeString(pustrDevice);
+            ProbeForRead(ustrUnsafe.Buffer, ustrUnsafe.Length, 1);
 
             /* Copy the string */
-            RtlCopyUnicodeString(&ustrDevice, pustrDevice);
+            RtlCopyUnicodeString(&ustrDevice, &ustrUnsafe);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -476,15 +478,16 @@ NtUserEnumDisplayDevices(
             /* First probe the cb field */
             ProbeForWrite(&pDisplayDevice->cb, sizeof(DWORD), 1);
 
-            /* Check the buffer size */
-            if (pDisplayDevice->cb)
+            /* Check the buffer size. Read it only once, the program can change it. */
+            cb = min(*(volatile DWORD *)&pDisplayDevice->cb, sizeof(dispdev));
+            if (cb)
             {
                 /* Probe the output buffer */
-                pDisplayDevice->cb = min(pDisplayDevice->cb, sizeof(dispdev));
-                ProbeForWrite(pDisplayDevice, pDisplayDevice->cb, 1);
+                ProbeForWrite(pDisplayDevice, cb, 1);
 
                 /* Copy as much as the given buffer allows */
-                RtlCopyMemory(pDisplayDevice, &dispdev, pDisplayDevice->cb);
+                dispdev.cb = cb;
+                RtlCopyMemory(pDisplayDevice, &dispdev, cb);
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -1420,6 +1423,7 @@ NtUserChangeDisplaySettings(
     WCHAR awcDevice[CCHDEVICENAME];
     UNICODE_STRING ustrDevice;
     DEVMODEW dmLocal;
+    WORD dmSize;
     LONG lRet;
 
     /* Check arguments */
@@ -1448,12 +1452,12 @@ NtUserChangeDisplaySettings(
 
         _SEH2_TRY
         {
-            /* Probe the UNICODE_STRING and the buffer */
-            ProbeForRead(pustrDevice, sizeof(UNICODE_STRING), 1);
-            ProbeForRead(pustrDevice->Buffer, pustrDevice->Length, 1);
+            /* Read the UNICODE_STRING only once, the program can change it */
+            UNICODE_STRING ustrUnsafe = ProbeForReadUnicodeString(pustrDevice);
+            ProbeForRead(ustrUnsafe.Buffer, ustrUnsafe.Length, 1);
 
             /* Copy the string */
-            RtlCopyUnicodeString(&ustrDevice, pustrDevice);
+            RtlCopyUnicodeString(&ustrDevice, &ustrUnsafe);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -1472,14 +1476,16 @@ NtUserChangeDisplaySettings(
         _SEH2_TRY
         {
             /* Probe the size field of the structure */
-            ProbeForRead(lpDevMode, sizeof(dmLocal.dmSize), 1);
+            ProbeForRead(lpDevMode, RTL_SIZEOF_THROUGH_FIELD(DEVMODEW, dmSize), 1);
 
             /* Calculate usable size */
-            dmLocal.dmSize = min(sizeof(dmLocal), lpDevMode->dmSize);
+            dmSize = min(sizeof(dmLocal), *(volatile WORD *)&lpDevMode->dmSize);
 
-            /* Probe and copy the full DEVMODE */
-            ProbeForRead(lpDevMode, dmLocal.dmSize, 1);
-            RtlCopyMemory(&dmLocal, lpDevMode, dmLocal.dmSize);
+            /* Probe and copy the full DEVMODE. What a smaller one does not have is zero. */
+            RtlZeroMemory(&dmLocal, sizeof(dmLocal));
+            ProbeForRead(lpDevMode, dmSize, 1);
+            RtlCopyMemory(&dmLocal, lpDevMode, dmSize);
+            dmLocal.dmSize = dmSize;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -1488,6 +1494,10 @@ NtUserChangeDisplaySettings(
             _SEH2_YIELD(return DISP_CHANGE_BADPARAM);
         }
         _SEH2_END
+
+        /* Windows needs all members up to this one */
+        if (dmSize < FIELD_OFFSET(DEVMODEW, dmICMMethod))
+            return DISP_CHANGE_BADMODE;
 
         /* Check for extra parameters */
         if (dmLocal.dmDriverExtra > 0)
