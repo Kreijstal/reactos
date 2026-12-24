@@ -822,6 +822,21 @@ static void Test_EnumDisplayDevices(void)
     ok_int(NtUserEnumDisplayDevices(NULL, 0, KERNEL_ADDRESS, 0), FALSE);
 }
 
+static void Test_FindExistingCursorIcon(void)
+{
+    HCURSOR hcur = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
+    FINDEXISTINGCURICONPARAM param = { FALSE, 0, 0 };
+    UNICODE_STRING usModule, usResource = { 0, 0, MAKEINTRESOURCEW(32512) };
+    WCHAR Module[MAX_PATH];
+
+    GetModuleFileNameW(GetModuleHandleW(L"user32.dll"), Module, _countof(Module));
+    RtlInitUnicodeString(&usModule, Module);
+    ok(NtUserFindExistingCursorIcon(&usModule, &usResource, &param) == hcur, "Not found\n");
+    SetLastError(0xdeadbeef);
+    ok(NtUserFindExistingCursorIcon(&usModule, &usResource, s_pReserved) == NULL, "Found\n");
+    ok_long(GetLastError(), ERROR_NOACCESS);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -868,6 +883,7 @@ START_TEST(NtUserProbe)
         Test_MenuItemData,
         Test_EnumDisplayMonitors, /* 41 */
         Test_EnumDisplayDevices,
+        Test_FindExistingCursorIcon,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
