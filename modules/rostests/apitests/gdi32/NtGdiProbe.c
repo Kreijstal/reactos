@@ -330,6 +330,29 @@ static void Test_SetColorSpace(void)
     ok_int(NtGdiSetColorSpace(s_hdc, GetStockObject(20)), TRUE);
 }
 
+static void Test_SetBitmapBits(void)
+{
+    HBITMAP hbm;
+    PDWORD pdw;
+    DWORD Copy[4] = { 0 }, OldProtect;
+
+    pdw = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+    pdw[0] = 0x112233;
+    pdw[3] = 0x445566;
+    VirtualProtect(pdw, 4096, PAGE_READONLY, &OldProtect);
+
+    /* The bits are only read */
+    hbm = CreateBitmap(2, 2, 1, 32, NULL);
+    ok_long(NtGdiSetBitmapBits(hbm, 16, (PBYTE)pdw), 16);
+    ok_long(NtGdiGetBitmapBits(hbm, 16, (PBYTE)Copy), 16);
+    ok_long(Copy[0], 0x112233);
+    ok_long(Copy[3], 0x445566);
+    ok_long(NtGdiSetBitmapBits(hbm, 16, s_pReserved), 0);
+    ok_long(NtGdiSetBitmapBits(hbm, 16, KERNEL_ADDRESS), 0);
+    DeleteObject(hbm);
+    VirtualFree(pdw, 0, MEM_RELEASE);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -347,6 +370,7 @@ START_TEST(NtGdiProbe)
         Test_CreateServerMetaFile, /* 11 */
         Test_ExtCreateRegion,
         Test_SetColorSpace,
+        Test_SetBitmapBits,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
