@@ -68,9 +68,28 @@ FindRoute(DWORD Dest, PMIB_IPFORWARDROW Row)
     return Found;
 }
 
+/* Whether the interface has an address in the network of the gateway. Two
+ * interfaces can be in the same network, and either is right then. */
+static
+BOOL
+InterfaceReaches(PMIB_IPADDRTABLE Table, DWORD IfIndex, DWORD Gateway)
+{
+    DWORD i;
+
+    for (i = 0; i < Table->dwNumEntries; i++)
+    {
+        if (Table->table[i].dwIndex == IfIndex && Table->table[i].dwAddr != 0 &&
+            ((Table->table[i].dwAddr ^ Gateway) & Table->table[i].dwMask) == 0)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static
 void
-TestGateway(DWORD IfIndex, DWORD Gateway)
+TestGateway(PMIB_IPADDRTABLE Table, DWORD Gateway)
 {
     MIB_IPFORWARDROW Row;
     struct in_addr Address;
@@ -87,7 +106,8 @@ TestGateway(DWORD IfIndex, DWORD Gateway)
     {
         ok_eq_hex(Row.dwForwardMask, inet_addr(TEST_MASK));
         ok_eq_hex(Row.dwForwardNextHop, Gateway);
-        ok_eq_ulong(Row.dwForwardIfIndex, IfIndex);
+        ok(InterfaceReaches(Table, Row.dwForwardIfIndex, Gateway),
+           "Interface %lu does not reach %s\n", Row.dwForwardIfIndex, GatewayString);
     }
     else
     {
@@ -103,7 +123,8 @@ TestGateway(DWORD IfIndex, DWORD Gateway)
     if (FindRoute(inet_addr(TEST_HOST), &Row))
     {
         ok_eq_hex(Row.dwForwardMask, 0xFFFFFFFF);
-        ok_eq_ulong(Row.dwForwardIfIndex, IfIndex);
+        ok(InterfaceReaches(Table, Row.dwForwardIfIndex, Gateway),
+           "Interface %lu does not reach %s\n", Row.dwForwardIfIndex, GatewayString);
     }
     else
     {
@@ -158,7 +179,7 @@ START_TEST(RouteTool)
         ok(Error != NO_ERROR, "A missing route was deleted\n");
         ok(!FindRoute(Route.dwForwardDest, &Row), "There is a route\n");
 
-        TestGateway(Table->table[i].dwIndex, Address.s_addr);
+        TestGateway(Table, Address.s_addr);
     }
     if (Count == 0)
         skip("No interface with an address\n");
