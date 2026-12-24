@@ -24,6 +24,14 @@
 /* The top page of the address space is never mapped, on 32 and 64 bit */
 #define KERNEL_ADDRESS ((PVOID)(LONG_PTR)-0x1000)
 
+/* Unused memory at the end of the page that the kernel shares with all processes.
+ * Only the kernel can write to it at this address. */
+#ifdef _WIN64
+#define KERNEL_MEMORY ((PVOID)0xFFFFF78000000F00ULL)
+#else
+#define KERNEL_MEMORY ((PVOID)0xFFDF0F00)
+#endif
+
 static PVOID s_pReserved;   /* no memory */
 
 static HWND CreateTestWindow(DWORD style)
@@ -296,6 +304,16 @@ static void Test_NotifyWinEvent(void)
     ok(TRUE, "\n");
 }
 
+static void Test_GetProcessDefaultLayout(void)
+{
+    DWORD dwLayout = 0xdeadbeef;
+
+    ok_int((int)NtUserCallOneParam((DWORD_PTR)KERNEL_ADDRESS, ONEPARAM_ROUTINE_GETPROCDEFLAYOUT), FALSE);
+    ok_int((int)NtUserCallOneParam((DWORD_PTR)KERNEL_MEMORY, ONEPARAM_ROUTINE_GETPROCDEFLAYOUT), FALSE);
+    ok_int((int)NtUserCallOneParam((DWORD_PTR)&dwLayout, ONEPARAM_ROUTINE_GETPROCDEFLAYOUT), TRUE);
+    ok_long(dwLayout, 0);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -316,6 +334,7 @@ START_TEST(NtUserProbe)
         Test_SetWinEventHook_Thread,
         Test_RedrawTitle,
         Test_NotifyWinEvent, /* 16 */
+        Test_GetProcessDefaultLayout,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;

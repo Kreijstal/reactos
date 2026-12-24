@@ -416,6 +416,7 @@ NtUserCallOneParam(
             ppi = PsGetCurrentProcessWin32Process();
             _SEH2_TRY
             {
+               ProbeForWrite((PVOID)Param, sizeof(DWORD), 1);
                pdwLayout = (PDWORD)Param;
                *pdwLayout = ppi->dwLayout;
             }
