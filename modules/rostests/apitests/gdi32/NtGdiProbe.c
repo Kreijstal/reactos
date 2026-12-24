@@ -254,6 +254,38 @@ static void Test_CreateServerMetaFile(void)
     ok(hmf == NULL, "hmf is %p\n", hmf);
 }
 
+static void Test_ExtCreateRegion(void)
+{
+    struct { RGNDATAHEADER rdh; RECT rc[2]; } Data;
+    XFORM xform = { 1, 0, 0, 1, 10, 20 };
+    HRGN hrgn;
+    RECT rc;
+
+    ZeroMemory(&Data, sizeof(Data));
+    Data.rdh.dwSize = sizeof(Data.rdh);
+    Data.rdh.iType = RDH_RECTANGLES;
+    Data.rdh.nCount = 1;
+    SetRect(&Data.rc[0], 1, 2, 3, 4);
+    hrgn = NtGdiExtCreateRegion(NULL, sizeof(Data), (LPRGNDATA)&Data);
+    ok(hrgn != NULL, "No region\n");
+    ok_int(GetRgnBox(hrgn, &rc), SIMPLEREGION);
+    ok_int(rc.right, 3);
+    DeleteObject(hrgn);
+    hrgn = NtGdiExtCreateRegion(&xform, sizeof(Data), (LPRGNDATA)&Data);
+    ok(hrgn != NULL, "No region\n");
+    DeleteObject(hrgn);
+
+    hrgn = NtGdiExtCreateRegion(s_pReserved, sizeof(Data), (LPRGNDATA)&Data);
+    ok(hrgn == NULL, "hrgn is %p\n", hrgn);
+    hrgn = NtGdiExtCreateRegion(KERNEL_ADDRESS, sizeof(Data), (LPRGNDATA)&Data);
+    ok(hrgn == NULL, "hrgn is %p\n", hrgn);
+
+    /* On 32 bits, the rectangles would have no bytes */
+    Data.rdh.nCount = 0x10000000;
+    hrgn = NtGdiExtCreateRegion(NULL, sizeof(Data), (LPRGNDATA)&Data);
+    ok(hrgn == NULL, "hrgn is %p\n", hrgn);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -276,6 +308,7 @@ START_TEST(NtGdiProbe)
         Test_PolyPolyDraw,
         Test_GradientFill,
         Test_CreateServerMetaFile, /* 11 */
+        Test_ExtCreateRegion,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
