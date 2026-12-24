@@ -1,0 +1,439 @@
+/*
+ * PROJECT:     ReactOS kernel-mode tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Test the pins of an AVStream device
+ * COPYRIGHT:   Copyright 2026 The ReactOS Project
+ */
+
+#include <kmt_test.h>
+#include <windef.h>
+#include <ks.h>
+#include "KsTest.h"
+
+#define PDO_NAME L"\\Device\\KmtestKsPdo"
+#define FILTER_NAME PDO_NAME L"\\{5E0C5A3D-1C62-4B0F-9E57-8A3F7D2B6C11}"
+
+typedef NTSTATUS (NTAPI *PFN_IO_CREATE_DRIVER)(PUNICODE_STRING, PDRIVER_INITIALIZE);
+typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
+
+KMT_MESSAGE_HANDLER TestPinClose;
+KMT_MESSAGE_HANDLER TestPinRemoval;
+
+static const GUID FilterGuid =
+    { 0x5e0c5a3d, 0x1c62, 0x4b0f, { 0x9e, 0x57, 0x8a, 0x3f, 0x7d, 0x2b, 0x6c, 0x11 } };
+static const GUID StandardInterface = { STATIC_KSINTERFACESETID_Standard };
+static const GUID StandardMedium = { STATIC_KSMEDIUMSETID_Standard };
+static const GUID TypeWildcard = { STATIC_KSDATAFORMAT_TYPE_WILDCARD };
+
+static PDRIVER_OBJECT AvDriver;
+static PDEVICE_OBJECT Pdo;
+static KEVENT Processed;
+static LONG RemovalCalls;
+
+static
+NTSTATUS
+NTAPI
+PinProcess(
+    _In_ PKSPIN Pin)
+{
+    /* Keep the first buffer, as a driver does that waits for its hardware */
+    KsPinGetLeadingEdgeStreamPointer(Pin, KSSTREAM_POINTER_STATE_LOCKED);
+    KeSetEvent(&Processed, IO_NO_INCREMENT, FALSE);
+    return STATUS_PENDING;
+}
+
+static
+NTSTATUS
+NTAPI
+DeviceStart(
+    _In_ PKSDEVICE Device,
+    _In_ PIRP Irp,
+    _In_opt_ PCM_RESOURCE_LIST TranslatedResourceList,
+    _In_opt_ PCM_RESOURCE_LIST UntranslatedResourceList)
+{
+    return STATUS_SUCCESS;
+}
+
+static
+VOID
+NTAPI
+DeviceSurpriseRemoval(
+    _In_ PKSDEVICE Device,
+    _In_ PIRP Irp)
+{
+    InterlockedIncrement(&RemovalCalls);
+}
+
+/* Every routine of a pin is optional, and so is the whole table */
+static const KSPIN_DISPATCH PinDispatch =
+{
+    NULL,       /* Create */
+    NULL,       /* Close */
+    PinProcess
+};
+
+static const KSPIN_DESCRIPTOR_EX Pins[] =
+{
+    {
+        &PinDispatch, NULL,
+        { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
+        0, 1, 0, NULL, NULL
+    },
+    {
+        NULL, NULL,
+        { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
+        0, 1, 0, NULL, NULL
+    }
+};
+
+static const KSFILTER_DESCRIPTOR FilterDescriptor =
+{
+    NULL, NULL, KSFILTER_DESCRIPTOR_VERSION, 0, &FilterGuid,
+    RTL_NUMBER_OF(Pins), sizeof(KSPIN_DESCRIPTOR_EX), Pins,
+    0, NULL, 0, sizeof(KSNODE_DESCRIPTOR), NULL, 0, NULL, NULL
+};
+
+static const KSFILTER_DESCRIPTOR * const FilterDescriptors[] = { &FilterDescriptor };
+
+static const KSDEVICE_DISPATCH DeviceDispatch =
+{
+    NULL, DeviceStart, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, DeviceSurpriseRemoval
+};
+
+static const KSDEVICE_DESCRIPTOR DeviceDescriptor =
+{
+    &DeviceDispatch, RTL_NUMBER_OF(FilterDescriptors), FilterDescriptors
+};
+
+static
+NTSTATUS
+NTAPI
+AvDriverEntry(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PUNICODE_STRING RegistryPath)
+{
+    AvDriver = DriverObject;
+    return KsInitializeDriver(DriverObject, RegistryPath, &DeviceDescriptor);
+}
+
+/* The bus driver at the bottom of the stack */
+static
+NTSTATUS
+PdoPnp(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IoStackLocation)
+{
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+SendPnp(
+    _In_ UCHAR MinorFunction)
+{
+    KEVENT Event;
+    IO_STATUS_BLOCK IoStatus;
+    PDEVICE_OBJECT Target;
+    PIRP Irp;
+    NTSTATUS Status;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Target = IoGetAttachedDeviceReference(Pdo);
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_PNP, Target, NULL, 0, NULL, &Event, &IoStatus);
+    if (!Irp)
+    {
+        ObDereferenceObject(Target);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    IoGetNextIrpStackLocation(Irp)->MinorFunction = MinorFunction;
+    Status = IoCallDriver(Target, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+    ObDereferenceObject(Target);
+    return Status;
+}
+
+static
+NTSTATUS
+OpenFilter(
+    _Out_ PHANDLE Handle)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(FILTER_NAME);
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    return ZwCreateFile(Handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &ObjectAttributes, &IoStatus,
+                        NULL, 0, 0, FILE_OPEN, 0, NULL, 0);
+}
+
+static
+NTSTATUS
+OpenPin(
+    _In_ HANDLE Filter,
+    _In_ ULONG PinId,
+    _Out_ PHANDLE Handle)
+{
+    struct
+    {
+        KSPIN_CONNECT Connect;
+        KSDATAFORMAT Format;
+    } Request;
+
+    RtlZeroMemory(&Request, sizeof(Request));
+    Request.Connect.Interface.Set = StandardInterface;
+    Request.Connect.Medium.Set = StandardMedium;
+    Request.Connect.PinId = PinId;
+    Request.Connect.Priority.PriorityClass = KSPRIORITY_NORMAL;
+    Request.Connect.Priority.PrioritySubClass = 1;
+    Request.Format.FormatSize = sizeof(Request.Format);
+    Request.Format.MajorFormat = TypeWildcard;
+    Request.Format.SubFormat = TypeWildcard;
+    Request.Format.Specifier = TypeWildcard;
+    return KsCreatePin(Filter, &Request.Connect, GENERIC_READ, Handle);
+}
+
+static
+BOOLEAN
+CreateTestDevice(
+    _In_ PDRIVER_OBJECT DriverObject)
+{
+    PFN_IO_CREATE_DRIVER pIoCreateDriver;
+    UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"\\Driver\\KmtestKsAv");
+    UNICODE_STRING PdoName = RTL_CONSTANT_STRING(PDO_NAME);
+    NTSTATUS Status;
+
+    pIoCreateDriver = (PFN_IO_CREATE_DRIVER)KmtGetSystemRoutineAddress(L"IoCreateDriver");
+    if (skip(pIoCreateDriver != NULL, "IoCreateDriver is not exported\n"))
+        return FALSE;
+
+    KeInitializeEvent(&Processed, SynchronizationEvent, FALSE);
+    RemovalCalls = 0;
+
+    Status = pIoCreateDriver(&DriverName, AvDriverEntry);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = IoCreateDevice(DriverObject, 0, &PdoName, FILE_DEVICE_UNKNOWN, 0, FALSE, &Pdo);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+    KmtRegisterIrpHandler(IRP_MJ_PNP, Pdo, PdoPnp);
+    Pdo->Flags &= ~DO_DEVICE_INITIALIZING;
+
+    Status = AvDriver->DriverExtension->AddDevice(AvDriver, Pdo);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = SendPnp(IRP_MN_START_DEVICE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    return NT_SUCCESS(Status);
+}
+
+static
+VOID
+DeleteTestDevice(VOID)
+{
+    PFN_IO_DELETE_DRIVER pIoDeleteDriver;
+    NTSTATUS Status;
+
+    if (Pdo)
+    {
+        if (Pdo->AttachedDevice)
+        {
+            Status = SendPnp(IRP_MN_REMOVE_DEVICE);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+        }
+        KmtUnregisterIrpHandler(IRP_MJ_PNP, Pdo, PdoPnp);
+        IoDeleteDevice(Pdo);
+        Pdo = NULL;
+    }
+
+    pIoDeleteDriver = (PFN_IO_DELETE_DRIVER)KmtGetSystemRoutineAddress(L"IoDeleteDriver");
+    if (AvDriver && pIoDeleteDriver)
+        pIoDeleteDriver(AvDriver);
+    AvDriver = NULL;
+}
+
+NTSTATUS
+TestPinClose(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG ControlCode,
+    _In_opt_ PVOID Buffer,
+    _In_ SIZE_T InLength,
+    _Inout_ PSIZE_T OutLength)
+{
+    HANDLE Filter, Pin;
+    ULONG i;
+    NTSTATUS Status;
+
+    if (CreateTestDevice(DeviceObject->DriverObject))
+    {
+        Status = OpenFilter(&Filter);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            /* A closed pin gives its only instance back */
+            for (i = 0; i < 3; i++)
+            {
+                Status = OpenPin(Filter, ControlCode == IOCTL_TEST_PIN_CLOSE ? 0 : 1, &Pin);
+                ok(Status == STATUS_SUCCESS, "Round %lu: status 0x%lx\n", i, Status);
+                if (NT_SUCCESS(Status))
+                {
+                    Status = ZwClose(Pin);
+                    ok_eq_hex(Status, STATUS_SUCCESS);
+                }
+            }
+            ZwClose(Filter);
+        }
+    }
+    DeleteTestDevice();
+    return STATUS_SUCCESS;
+}
+
+typedef struct _READ
+{
+    KSSTREAM_HEADER Header;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Event;
+    NTSTATUS Status;
+    UCHAR Data[256];
+} READ, *PREAD;
+
+static
+VOID
+StartRead(
+    _In_ HANDLE Pin,
+    _Inout_ PREAD Read)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+
+    InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    Read->Status = ZwCreateEvent(&Read->Event, EVENT_ALL_ACCESS, &ObjectAttributes, NotificationEvent, FALSE);
+    ok_eq_hex(Read->Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Read->Status))
+    {
+        Read->Event = NULL;
+        return;
+    }
+
+    Read->Header.Size = sizeof(Read->Header);
+    Read->Header.PresentationTime.Numerator = 1;
+    Read->Header.PresentationTime.Denominator = 1;
+    Read->Header.FrameExtent = sizeof(Read->Data);
+    Read->Header.Data = Read->Data;
+    Read->Status = ZwDeviceIoControlFile(Pin, Read->Event, NULL, NULL, &Read->IoStatus, IOCTL_KS_READ_STREAM,
+                                         NULL, 0, &Read->Header, sizeof(Read->Header));
+}
+
+static
+NTSTATUS
+WaitRead(
+    _In_ PREAD Read,
+    _In_ LONG Milliseconds)
+{
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+
+    if (Read->Status != STATUS_PENDING)
+        return Read->Status;
+    Timeout.QuadPart = Milliseconds * -10000LL;
+    Status = ZwWaitForSingleObject(Read->Event, FALSE, &Timeout);
+    return Status == STATUS_SUCCESS ? Read->IoStatus.Status : Status;
+}
+
+NTSTATUS
+TestPinRemoval(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG ControlCode,
+    _In_opt_ PVOID Buffer,
+    _In_ SIZE_T InLength,
+    _Inout_ PSIZE_T OutLength)
+{
+    HANDLE Filter = NULL, Pin = NULL;
+    PREAD Reads;
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+    ULONG i;
+
+    Reads = ExAllocatePoolWithTag(NonPagedPool, 4 * sizeof(*Reads), 'tseT');
+    if (skip(Reads != NULL, "Out of memory\n"))
+        return STATUS_SUCCESS;
+    RtlZeroMemory(Reads, 4 * sizeof(*Reads));
+
+    if (CreateTestDevice(DeviceObject->DriverObject))
+    {
+        Status = OpenFilter(&Filter);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            Status = OpenPin(Filter, 0, &Pin);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+        }
+    }
+
+    if (Pin)
+    {
+        /* The driver takes the first buffer, the others stay queued */
+        for (i = 0; i < 3; i++)
+            StartRead(Pin, &Reads[i]);
+        Timeout.QuadPart = -5 * 1000 * 10000LL;
+        Status = KeWaitForSingleObject(&Processed, Executive, KernelMode, FALSE, &Timeout);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        for (i = 0; i < 3; i++)
+        {
+            Status = WaitRead(&Reads[i], 50);
+            ok(Status == STATUS_TIMEOUT, "Read %lu: status 0x%lx\n", i, Status);
+        }
+
+        /* Nobody will fill them after the device is gone */
+        Status = SendPnp(IRP_MN_SURPRISE_REMOVAL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok_eq_long(RemovalCalls, 1);
+        for (i = 0; i < 3; i++)
+        {
+            Status = WaitRead(&Reads[i], 2000);
+            ok(Status == STATUS_DEVICE_REMOVED, "Read %lu: status 0x%lx\n", i, Status);
+        }
+
+        /* and later requests do not wait either */
+        StartRead(Pin, &Reads[3]);
+        Status = WaitRead(&Reads[3], 2000);
+        ok_eq_hex(Status, STATUS_DEVICE_REMOVED);
+
+        /* Do not leave requests behind that use our buffers */
+        for (i = 0; i < 4; i++)
+        {
+            if (Reads[i].Status == STATUS_PENDING && WaitRead(&Reads[i], 0) == STATUS_TIMEOUT)
+            {
+                trace("Read %lu is stuck\n", i);
+                Reads = NULL;
+                break;
+            }
+        }
+        for (i = 0; Reads && i < 4; i++)
+        {
+            if (Reads[i].Event)
+                ZwClose(Reads[i].Event);
+        }
+        ZwClose(Pin);
+    }
+    if (Filter)
+        ZwClose(Filter);
+
+    if (Reads)
+    {
+        DeleteTestDevice();
+        ExFreePoolWithTag(Reads, 'tseT');
+    }
+    return STATUS_SUCCESS;
+}

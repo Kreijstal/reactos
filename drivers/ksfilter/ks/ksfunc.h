@@ -118,6 +118,10 @@ KspCreatePin(
     IN PKSPIN_CONNECT Connect,
     IN KSPIN_DESCRIPTOR_EX* Descriptor);
 
+VOID
+KspRemoveDevicePins(
+    IN PKSIDEVICE_HEADER DeviceHeader);
+
 NTSTATUS
 KspAddCreateItemToList(
     OUT PLIST_ENTRY ListHead,

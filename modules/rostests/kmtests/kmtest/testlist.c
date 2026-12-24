@@ -29,6 +29,9 @@ KMT_TESTFUNC Test_FltMgrReg;
 KMT_TESTFUNC Test_HidPDescription;
 KMT_TESTFUNC Test_KsCancelableQueue;
 KMT_TESTFUNC Test_KsDeviceHeader;
+KMT_TESTFUNC Test_KsPinClose;
+KMT_TESTFUNC Test_KsPinNoDispatch;
+KMT_TESTFUNC Test_KsPinRemoval;
 KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoDeviceFailedAdd;
 KMT_TESTFUNC Test_IoDeviceObject;
@@ -123,6 +126,9 @@ const KMT_TEST TestList[] =
     { "HidPDescription",              Test_HidPDescription },
     { "KsCancelableQueue",            Test_KsCancelableQueue },
     { "KsDeviceHeader",               Test_KsDeviceHeader },
+    { "KsPinClose",                   Test_KsPinClose },
+    { "KsPinNoDispatch",              Test_KsPinNoDispatch },
+    { "KsPinRemoval",                 Test_KsPinRemoval },
     { "IoCreateFile",                 Test_IoCreateFile },
     { "IoDeviceFailedAdd",            Test_IoDeviceFailedAdd },
     { "IoDeviceObject",               Test_IoDeviceObject },

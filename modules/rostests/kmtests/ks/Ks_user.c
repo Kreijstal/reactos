@@ -36,3 +36,18 @@ START_TEST(KsCancelableQueue)
 {
     RunKsTest(IOCTL_TEST_CANCELABLE_QUEUE);
 }
+
+START_TEST(KsPinClose)
+{
+    RunKsTest(IOCTL_TEST_PIN_CLOSE);
+}
+
+START_TEST(KsPinNoDispatch)
+{
+    RunKsTest(IOCTL_TEST_PIN_NO_DISPATCH);
+}
+
+START_TEST(KsPinRemoval)
+{
+    RunKsTest(IOCTL_TEST_PIN_REMOVAL);
+}
