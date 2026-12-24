@@ -476,7 +476,7 @@ app_fill_arc_rect(DC *g,
             if (rise1 == 0)
                 x1 = p1.x;
             else
-                x1 = p0.x + (r.y-p0.y)*run1/rise1;
+                x1 = p0.x + (int)((LONGLONG)(r.y-p0.y)*run1/rise1);
             start_above = 1;
         }
         else if ((start_angle >= 0) && (start_angle <= 180))
@@ -503,7 +503,7 @@ app_fill_arc_rect(DC *g,
             if (rise2 == 0)
                 x2 = p2.x;
             else
-                x2 = p0.x + (r.y-p0.y)*run2/rise2;
+                x2 = p0.x + (int)((LONGLONG)(r.y-p0.y)*run2/rise2);
             end_above = 1;
         }
         else if ((end_angle >= 0) && (end_angle <= 180))
@@ -574,7 +574,7 @@ app_fill_arc_rect(DC *g,
             if (rise1 == 0)
                 x1 = p1.x;
             else
-                x1 = p0.x + (r.y-p0.y)*run1/rise1;
+                x1 = p0.x + (int)((LONGLONG)(r.y-p0.y)*run1/rise1);
             start_above = 0;
         }
         else if ((start_angle >= 180) && (start_angle <= 360))
@@ -601,7 +601,7 @@ app_fill_arc_rect(DC *g,
             if (rise2 == 0)
                 x2 = p2.x;
             else
-                x2 = p0.x + (r.y-p0.y)*run2/rise2;
+                x2 = p0.x + (int)((LONGLONG)(r.y-p0.y)*run2/rise2);
             end_above = 0;
         }
         else if ((end_angle >= 180) && (end_angle <= 360))
@@ -913,7 +913,7 @@ app_fill_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrush, BOOL 
     p1 = app_boundary_point(r, start_angle);
     p2 = app_boundary_point(r, end_angle);
     if (Chord)
-        p0 = pt((p1.x+p2.x)/2,(p1.y+p2.y)/2);
+        p0 = pt((int)(((LONGLONG)p1.x+p2.x)/2),(int)(((LONGLONG)p1.y+p2.y)/2));
     else
         p0 = pt(r.x + r.width/2, r.y + r.height/2);
 
@@ -1117,7 +1117,7 @@ int app_draw_arc(DC *g, Rect r, int start_angle, int end_angle, PBRUSH pbrushPen
     p1 = app_boundary_point(r, start_angle);
     p2 = app_boundary_point(r, end_angle);
     if (Chord)
-        p0 = pt((p1.x+p2.x)/2,(p1.y+p2.y)/2);
+        p0 = pt((int)(((LONGLONG)p1.x+p2.x)/2),(int)(((LONGLONG)p1.y+p2.y)/2));
     else
         p0 = pt(r.x + r.width/2, r.y + r.height/2);
 

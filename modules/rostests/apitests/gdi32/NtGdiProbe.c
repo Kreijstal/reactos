@@ -620,6 +620,26 @@ static void Test_Ellipse_Size(void)
     SelectObject(s_hdc, hbrOld);
 }
 
+static void Test_Pie_Side(void)
+{
+    HGDIOBJ hbrOld, hpenOld;
+    LONG c = 50 + 70000, r = 100000;
+
+    /* One side is a diagonal through (50, 50), the other goes to the left */
+    hbrOld = SelectObject(s_hdc, GetStockObject(WHITE_BRUSH));
+    hpenOld = SelectObject(s_hdc, GetStockObject(NULL_PEN));
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    ok_int(Pie(s_hdc, c - r, c - r, c + r, c + r, c - r, c - r, c - r, c), TRUE);
+    ok_long(GetPixel(s_hdc, 20, 80), 0xFFFFFF);
+    ok_long(GetPixel(s_hdc, 80, 20), 0);
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    ok_int(Pie(s_hdc, c - r, c - r, c + r, c + r, c, c - r, c - r, c - r), TRUE);
+    ok_long(GetPixel(s_hdc, 20, 80), 0);
+    ok_long(GetPixel(s_hdc, 80, 20), 0xFFFFFF);
+    SelectObject(s_hdc, hpenOld);
+    SelectObject(s_hdc, hbrOld);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -648,6 +668,7 @@ START_TEST(NtGdiProbe)
         Test_AlphaBlend_Large,
         Test_Ellipse_Size,
         Test_Chord_Overflow,
+        Test_Pie_Side,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
