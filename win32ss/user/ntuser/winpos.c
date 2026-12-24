@@ -3730,6 +3730,7 @@ NtUserMinMaximize(
     BOOL Hide)
 {
   PWND pWnd;
+  USER_REFERENCE_ENTRY Ref;
 
   TRACE("Enter NtUserMinMaximize\n");
   UserEnterExclusive();
@@ -3748,7 +3749,9 @@ NtUserMinMaximize(
 
   cmd |= Hide ? SW_HIDE : 0;
 
+  UserRefObjectCo(pWnd, &Ref);
   co_WinPosShowWindow(pWnd, cmd);
+  UserDerefObjectCo(pWnd);
 
 Exit:
   TRACE("Leave NtUserMinMaximize\n");
@@ -3870,6 +3873,7 @@ NtUserSetWindowRgn(
 {
    HRGN hrgnCopy = NULL;
    PWND Window;
+   USER_REFERENCE_ENTRY Ref;
    INT flags = (SWP_NOCLIENTSIZE|SWP_NOCLIENTMOVE|SWP_NOACTIVATE|SWP_FRAMECHANGED|SWP_NOSIZE|SWP_NOMOVE);
    INT Ret = 0;
 
@@ -3905,7 +3909,9 @@ NtUserSetWindowRgn(
        Window->hrgnNewFrame = HRGN_WINDOW;
    }
    //// HACK 2
+   UserRefObjectCo(Window, &Ref);
    Ret = (INT)co_WinPosSetWindowPos(Window, HWND_TOP, 0, 0, 0, 0, bRedraw ? flags : (flags | SWP_NOREDRAW));
+   UserDerefObjectCo(Window);
 
 Exit:
    TRACE("Leave NtUserSetWindowRgn, ret=%i\n", Ret);
