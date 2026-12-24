@@ -1,5 +1,7 @@
 add_subdirectory(makeimg)
 
+include_directories(${REACTOS_SOURCE_DIR}/win32ss/include)
+
 list(APPEND SOURCE
     AttachThreadInput.c
     ../include/msgtrace.c
@@ -81,6 +83,7 @@ list(APPEND SOURCE
     wsprintf.c)
 
 list(APPEND PCH_SKIP_SOURCE
+    NtUserProbe.c
     testlist.c)
 
 add_executable(user32_apitest
@@ -89,7 +92,7 @@ add_executable(user32_apitest
     user32_apitest.rc
     user32_apitest_1bpp.rc)
 
-target_link_libraries(user32_apitest wine ${PSEH_LIB})
+target_link_libraries(user32_apitest wine ${PSEH_LIB} win32ksys)
 set_module_type(user32_apitest win32cui)
 add_importlibs(user32_apitest advapi32 imm32 gdi32 user32 msvcrt kernel32 ntdll)
 add_pch(user32_apitest precomp.h "${PCH_SKIP_SOURCE}")

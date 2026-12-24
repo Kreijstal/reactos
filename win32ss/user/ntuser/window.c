@@ -4163,7 +4163,7 @@ NtUserSetWindowWord(HWND hWnd, INT Index, WORD NewValue)
          }
    }
 
-   if ((ULONG)Index > (Window->cbwndExtra - sizeof(WORD)))
+   if ((ULONGLONG)Index + sizeof(WORD) > Window->cbwndExtra)
    {
       EngSetLastError(ERROR_INVALID_INDEX);
       goto Exit; // Return 0
