@@ -37,6 +37,7 @@ EngAlphaBlend(
     SURFOBJ*           InputObj;
     SURFOBJ*           OutputObj;
     LONG               ClippingType;
+    LONGLONG           DstHeight, DstWidth, SrcHeight, SrcWidth;
     RECT_ENUM          RectEnum;
     BOOL               EnumMore;
     ULONG              i;
@@ -140,6 +141,11 @@ EngAlphaBlend(
 
     ASSERT(InputRect.left <= InputRect.right && InputRect.top <= InputRect.bottom);
 
+    DstHeight = (LONGLONG)OutputRect.bottom - OutputRect.top;
+    DstWidth = (LONGLONG)OutputRect.right - OutputRect.left;
+    SrcHeight = (LONGLONG)InputRect.bottom - InputRect.top;
+    SrcWidth = (LONGLONG)InputRect.right - InputRect.left;
+
     Ret = FALSE;
     ClippingType = (ClipRegion == NULL) ? DC_TRIVIAL : ClipRegion->iDComplexity;
     switch (ClippingType)
@@ -158,10 +164,10 @@ EngAlphaBlend(
             if (RECTL_bIntersectRect(&CombinedRect, &OutputRect, &ClipRect))
             {
                 /* take into acount clipping results when calculating new input rect (scaled to input rect size) */
-                Rect.left = InputRect.left + (CombinedRect.left - OutputRect.left) * (InputRect.right - InputRect.left) / (OutputRect.right - OutputRect.left);
-                Rect.right = InputRect.right + (CombinedRect.right - OutputRect.right) * (InputRect.right - InputRect.left) / (OutputRect.right - OutputRect.left);
-                Rect.top = InputRect.top + (CombinedRect.top - OutputRect.top) * (InputRect.bottom - InputRect.top) / (OutputRect.bottom - OutputRect.top);
-                Rect.bottom = InputRect.bottom + (CombinedRect.bottom - OutputRect.bottom) * (InputRect.bottom - InputRect.top) / (OutputRect.bottom - OutputRect.top);
+                Rect.left = InputRect.left + (LONG)(((LONGLONG)CombinedRect.left - OutputRect.left) * SrcWidth / DstWidth);
+                Rect.right = InputRect.right + (LONG)(((LONGLONG)CombinedRect.right - OutputRect.right) * SrcWidth / DstWidth);
+                Rect.top = InputRect.top + (LONG)(((LONGLONG)CombinedRect.top - OutputRect.top) * SrcHeight / DstHeight);
+                Rect.bottom = InputRect.bottom + (LONG)(((LONGLONG)CombinedRect.bottom - OutputRect.bottom) * SrcHeight / DstHeight);
 
                 /* Aplha blend one rect */
                 Ret = DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_AlphaBlend(
@@ -186,10 +192,10 @@ EngAlphaBlend(
                     if (RECTL_bIntersectRect(&CombinedRect, &OutputRect, &ClipRect))
                     {
                         /* take into acount clipping results when calculating new input rect (scaled to input rect size) */
-                        Rect.left = InputRect.left + (CombinedRect.left - OutputRect.left) * (InputRect.right - InputRect.left) / (OutputRect.right - OutputRect.left);
-                        Rect.right = InputRect.right + (CombinedRect.right - OutputRect.right) * (InputRect.right - InputRect.left) / (OutputRect.right - OutputRect.left);
-                        Rect.top = InputRect.top + (CombinedRect.top - OutputRect.top) * (InputRect.bottom - InputRect.top) / (OutputRect.bottom - OutputRect.top);
-                        Rect.bottom = InputRect.bottom + (CombinedRect.bottom - OutputRect.bottom) * (InputRect.bottom - InputRect.top) / (OutputRect.bottom - OutputRect.top);
+                        Rect.left = InputRect.left + (LONG)(((LONGLONG)CombinedRect.left - OutputRect.left) * SrcWidth / DstWidth);
+                        Rect.right = InputRect.right + (LONG)(((LONGLONG)CombinedRect.right - OutputRect.right) * SrcWidth / DstWidth);
+                        Rect.top = InputRect.top + (LONG)(((LONGLONG)CombinedRect.top - OutputRect.top) * SrcHeight / DstHeight);
+                        Rect.bottom = InputRect.bottom + (LONG)(((LONGLONG)CombinedRect.bottom - OutputRect.bottom) * SrcHeight / DstHeight);
 
                         /* Alpha blend one rect */
                         Ret = DibFunctionsForBitmapFormat[OutputObj->iBitmapFormat].DIB_AlphaBlend(
