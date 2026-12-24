@@ -275,6 +275,8 @@ CreateDIBSection(
             if (pConvertedInfo->bmiHeader.biCompression == BI_JPEG ||
                 pConvertedInfo->bmiHeader.biCompression == BI_PNG)
             {
+                if (BitmapInfo != pConvertedInfo)
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, pConvertedInfo);
                 SetLastError(ERROR_INVALID_PARAMETER);
                 return NULL;
             }
