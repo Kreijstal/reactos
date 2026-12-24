@@ -106,7 +106,7 @@ MiDecrementAvailablePages(
 
     /* One less page */
     MmAvailablePages--;
-    if (MmAvailablePages < MmPagerReserve)
+    if (MmAvailablePages < MmPagerGoal())
     {
         /* Wake the pager while there is still a reserve for it to work with.
          * Waiting for MmMinimumFreePages -- 81 pages, a third of a megabyte --

@@ -2747,9 +2747,16 @@ MmArmInitSystem(IN ULONG Phase,
         /* Initialize the system cache */
         //MiInitializeSystemCache(MmSystemCacheWsMinimum, MmAvailablePages);
 
-        /* Update the commit limit */
+        /* Update the commit limit. The reserve the pager works towards cannot
+         * back anything promised here. Once the paging files are full, what is
+         * committed stays in memory, and the rest is all there is for the code
+         * of every process, the file cache and the kernel. With the reserve in
+         * the limit, a process filling memory left them nothing, and starved
+         * in the throttle (MmThrottleForPager) before anything refused it. */
+        ASSERT(MmPagerReserve != 0);
         MmTotalCommitLimit = MmAvailablePages;
         if (MmTotalCommitLimit > 1024) MmTotalCommitLimit -= 1024;
+        if (MmTotalCommitLimit > MmPagerReserve) MmTotalCommitLimit -= MmPagerReserve;
         MmTotalCommitLimitMaximum = MmTotalCommitLimit;
 
         /* Size up paged pool and build the shadow system page directory */
