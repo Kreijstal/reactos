@@ -89,7 +89,9 @@ KdbpSymFindModule(
      * system. Walk the list without it then, like the kernel debugger does: it
      * only changes under the lock, and the lock's owner is not running.
      */
-    if (KdEnteredDebugger)
+    if (KiIsActiveInFreeze())
+        Locked = FALSE;
+    else if (KdEnteredDebugger)
         Locked = KeTryToAcquireSpinLockAtDpcLevel(&PsLoadedModuleSpinLock);
     else
         KeAcquireSpinLockAtDpcLevel(&PsLoadedModuleSpinLock);
