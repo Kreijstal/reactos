@@ -47,7 +47,6 @@ class CNetConnection:
 {
     private:
         NETCON_PROPERTIES m_Props;
-        DWORD m_dwAdapterIndex;
 
     public:
        ~CNetConnection();
