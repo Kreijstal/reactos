@@ -483,6 +483,7 @@ ConioNextLine(PTEXTMODE_SCREEN_BUFFER Buff, PSMALL_RECT UpdateRect, PUINT Scroll
     if (++Buff->CursorPosition.Y == Buff->ScreenBufferSize.Y)
     {
         Buff->CursorPosition.Y--;
+        ConioPtyKeepRow((PCONSRV_CONSOLE)Buff->Header.Console, Buff);
         if (++Buff->VirtualY == Buff->ScreenBufferSize.Y)
         {
             Buff->VirtualY = 0;

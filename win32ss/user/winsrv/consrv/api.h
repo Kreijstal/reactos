@@ -146,6 +146,9 @@ CSR_API(SrvGetConsoleNlsMode);
 CSR_API(SrvSetConsoleNlsMode);
 CSR_API(SrvGetConsoleLangId);
 
+/* pty.c */
+CSR_API(SrvGetPtyOutput);
+
 /* frontendctl.c */
 CSR_API(SrvGetConsoleHardwareState);
 CSR_API(SrvSetConsoleHardwareState);

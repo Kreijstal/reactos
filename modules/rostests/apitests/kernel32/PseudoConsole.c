@@ -137,6 +137,63 @@ WaitForText(HANDLE Pipe, const char *Text)
     return FALSE;
 }
 
+#define FLOOD_LINES 3000
+
+/* Writes much faster than anyone can look at the screen */
+static DWORD
+FloodChild(VOID)
+{
+    WCHAR Line[16];
+    DWORD i, Written;
+
+    for (i = 0; i < FLOOD_LINES; ++i)
+    {
+        StringCchPrintfW(Line, ARRAYSIZE(Line), L"#%05lu#\r\n", i);
+        if (!WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), Line, lstrlenW(Line), &Written, NULL))
+            return 1;
+    }
+    return 0;
+}
+
+/* Every line has to come through the pipe once, and in order */
+static VOID
+CheckFlood(HANDLE Pipe)
+{
+    char Buffer[4096], Token[8] = "";
+    DWORD Start, Available, Count, i, Next = 0, Length = 0, Wrong = 0, Number;
+
+    /* Let the pipe and the host fill up first */
+    Sleep(500);
+    Start = GetTickCount();
+    while (Next < FLOOD_LINES && !Wrong && GetTickCount() - Start < 20000)
+    {
+        if (!PeekNamedPipe(Pipe, NULL, 0, NULL, &Available, NULL)) break;
+        if (!Available) { Sleep(10); continue; }
+        if (!ReadFile(Pipe, Buffer, min(Available, sizeof(Buffer)), &Count, NULL)) break;
+        for (i = 0; i < Count && !Wrong; ++i)
+        {
+            /* A token is #, five digits and # */
+            if (Length == 0 ? Buffer[i] == '#' : Length < 6 ? Buffer[i] >= '0' && Buffer[i] <= '9'
+                                                           : Buffer[i] == '#')
+            {
+                Token[Length++] = Buffer[i];
+            }
+            else
+            {
+                Length = 0;
+                if (Buffer[i] == '#') Token[Length++] = '#';
+            }
+            if (Length < 7) continue;
+            Length = 0;
+            Number = strtoul(Token + 1, NULL, 10);
+            if (Number == Next) ++Next;
+            else Wrong = Number + 1;
+        }
+    }
+    ok(!Wrong, "Line %lu came instead of line %lu\n", Wrong - 1, Next);
+    ok(Next == FLOOD_LINES, "Only %lu of %u lines came\n", Next, FLOOD_LINES);
+}
+
 START_TEST(PseudoConsole)
 {
     HMODULE Kernel = GetModuleHandleW(L"kernel32.dll");
@@ -160,6 +217,8 @@ START_TEST(PseudoConsole)
     {
         if (!strcmp(Argv[2], "child"))
             ExitProcess(Argv[3] ? PtyChild(strtoul(Argv[3], NULL, 10)) : 18);
+        if (!strcmp(Argv[2], "flood"))
+            ExitProcess(FloodChild());
         if (!strcmp(Argv[2], "idle"))
         {
             if (!WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), L"PTY_IDLE\r\n", 10, &Written, NULL))
@@ -216,6 +275,23 @@ START_TEST(PseudoConsole)
     CloseHandle(Idle.hThread);
     Success = WaitForText(Reader, "PTY_IDLE");
     ok(Success, "The idle client did not attach\n");
+
+    /* Lines which scroll off at once must not get lost */
+    StringCchPrintfW(Command, ARRAYSIZE(Command), L"\"%ls\" PseudoConsole flood", Path);
+    Success = CreateProcessW(Path, Command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
+                             NULL, NULL, &Startup.StartupInfo, &Process);
+    ok(Success, "Cannot start the flooding client, error %lu\n", GetLastError());
+    if (Success)
+    {
+        CloseHandle(Process.hThread);
+        CheckFlood(Reader);
+        Wait = WaitForSingleObject(Process.hProcess, 5000);
+        ok_hex(Wait, WAIT_OBJECT_0);
+        GetExitCodeProcess(Process.hProcess, &ExitCode);
+        ok_int(ExitCode, 0);
+        if (Wait == WAIT_TIMEOUT) TerminateProcess(Process.hProcess, 9);
+        CloseHandle(Process.hProcess);
+    }
 
     StringCchPrintfW(Command, ARRAYSIZE(Command), L"\"%ls\" PseudoConsole child %lu", Path, GetCurrentProcessId());
     Success = CreateProcessW(Path, Command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
