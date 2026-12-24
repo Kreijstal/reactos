@@ -47,6 +47,7 @@ extern void func_MultiDisplayChange(void);
 extern void func_MultiMonitorWindows(void);
 extern void func_NcPaintRgn(void);
 extern void func_NextDlgItem(void);
+extern void func_NtUserProbe(void);
 extern void func_PrivateExtractIcons(void);
 extern void func_RealGetWindowClass(void);
 extern void func_RedrawWindow(void);
@@ -127,6 +128,7 @@ const struct test winetest_testlist[] =
     { "MultiMonitorWindows", func_MultiMonitorWindows },
     { "NcPaintRgn", func_NcPaintRgn },
     { "NextDlgItem", func_NextDlgItem },
+    { "NtUserProbe", func_NtUserProbe },
     { "PrivateExtractIcons", func_PrivateExtractIcons },
     { "RealGetWindowClass", func_RealGetWindowClass },
     { "RedrawWindow", func_RedrawWindow },
