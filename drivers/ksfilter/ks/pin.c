@@ -303,7 +303,7 @@ IKsPin_PinStatePropertyHandler(
     }
     else if (Request->Flags & KSPROPERTY_TYPE_SET)
     {
-        if (This->Pin.Descriptor->Dispatch->SetDeviceState)
+        if (This->Pin.Descriptor->Dispatch && This->Pin.Descriptor->Dispatch->SetDeviceState)
         {
             /* backup old state */
             OldState = This->Pin.ClientState;
@@ -1955,11 +1955,11 @@ IKsPin_DispatchKsStream(
             CompleteRequest(Irp, IO_NO_INCREMENT);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
-        if (!This->Pin.Descriptor->Dispatch->Process)
+        if (!This->PinWorker)
             Header->Data = Data;
     }
 
-    if (This->Pin.Descriptor->Dispatch->Process)
+    if (This->PinWorker)
     {
         IoMarkIrpPending(Irp);
         KsAddIrpToCancelableQueue(&This->IrpList, &This->IrpListLock, Irp, KsListEntryTail, NULL);
@@ -2155,14 +2155,15 @@ IKsPin_Close(
     /* locate ks pin implementation fro KSPIN offset */
     This = (IKsPinImpl*)CONTAINING_RECORD(ObjectHeader->ObjectType, IKsPinImpl, Pin);
 
-    if (This->Pin.Descriptor->Dispatch->Close)
+    /* Stop new processing and wait for any active callback. The driver's
+     * close routine then quiesces its producers before worker teardown. */
+    InterlockedExchange(&This->Closing, TRUE);
+    KsPinAcquireProcessingMutex(&This->Pin);
+    KsPinReleaseProcessingMutex(&This->Pin);
+
+    /* the close routine is optional */
+    if (This->Pin.Descriptor->Dispatch && This->Pin.Descriptor->Dispatch->Close)
     {
-        /* Stop new processing and wait for any active callback. The driver's
-         * close routine then quiesces its producers before worker teardown. */
-        InterlockedExchange(&This->Closing, TRUE);
-        KsPinAcquireProcessingMutex(&This->Pin);
-        KsPinReleaseProcessingMutex(&This->Pin);
-        /* call pin close routine */
         Status = This->Pin.Descriptor->Dispatch->Close(&This->Pin, Irp);
 
         if (!NT_SUCCESS(Status))
@@ -2173,28 +2174,27 @@ IKsPin_Close(
             CompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
         }
+    }
 
-        if (Status != STATUS_PENDING && This->PinWorker)
-        {
-            KsUnregisterWorker(This->PinWorker);
-            This->PinWorker = NULL;
-            if (This->LeadingEdgeStreamPointer.Irp)
-                KspFinishStreamPointer(&This->LeadingEdgeStreamPointer, STATUS_CANCELLED);
-            KsCancelIo(&This->IrpList, &This->IrpListLock);
-        }
+    if (Status != STATUS_PENDING && This->PinWorker)
+    {
+        KsUnregisterWorker(This->PinWorker);
+        This->PinWorker = NULL;
+        if (This->LeadingEdgeStreamPointer.Irp)
+            KspFinishStreamPointer(&This->LeadingEdgeStreamPointer, STATUS_CANCELLED);
+        KsCancelIo(&This->IrpList, &This->IrpListLock);
+    }
 
-        /* the driver is done with the clock */
-        IKsPin_ReleaseMasterClock(This);
+    /* the driver is done with the clock */
+    IKsPin_ReleaseMasterClock(This);
 
-        /* remove pin from filter pin list and decrement reference count */
-        IKsFilter_RemovePin(This->Filter->lpVtbl->GetStruct(This->Filter), &This->Pin);
+    /* remove pin from filter pin list and decrement reference count */
+    IKsFilter_RemovePin(This->Filter->lpVtbl->GetStruct(This->Filter), &This->Pin);
 
-        if (Status != STATUS_PENDING)
-        {
-            Irp->IoStatus.Status = Status;
-            CompleteRequest(Irp, IO_NO_INCREMENT);
-            return Status;
-        }
+    if (Status != STATUS_PENDING)
+    {
+        Irp->IoStatus.Status = Status;
+        CompleteRequest(Irp, IO_NO_INCREMENT);
     }
 
     return Status;
@@ -2345,9 +2345,6 @@ KspCreatePin(
     ULONG FrameSize = 0;
     ULONG NumFrames = 0;
     KSAUTOMATION_TABLE AutomationTable;
-
-    /* sanity checks */
-    ASSERT(Descriptor->Dispatch);
 
     DPRINT("KspCreatePin PinId %lu Flags %x\n", Connect->PinId, Descriptor->Flags);
 
