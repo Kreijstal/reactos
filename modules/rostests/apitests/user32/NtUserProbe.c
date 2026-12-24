@@ -867,6 +867,24 @@ static void Test_SecuredTeb(void)
     ok_int(VirtualFree(Teb, 0, MEM_RELEASE), FALSE);
 }
 
+static void Test_AcceleratorAlignment(void)
+{
+    struct { DWORD Align; WORD Pad; ACCEL Accel[2]; } In = { 0, 0, { { FVIRTKEY, 'A', 1 }, { FVIRTKEY, 'B', 2 } } }, Out;
+    HACCEL haccel;
+
+    /* The members of ACCEL are not larger than a WORD */
+    ok_int((ULONG_PTR)In.Accel & 3, 2);
+    haccel = CreateAcceleratorTableW(In.Accel, 2);
+    ok(haccel != NULL, "No table, error %lu\n", GetLastError());
+    if (!haccel)
+        return;
+    ZeroMemory(&Out, sizeof(Out));
+    ok_int(CopyAcceleratorTableW(haccel, Out.Accel, 2), 2);
+    ok_int(Out.Accel[1].key, 'B');
+    ok_int(Out.Accel[1].cmd, 2);
+    DestroyAcceleratorTable(haccel);
+}
+
 typedef NTSTATUS (NTAPI *PCALLBACK)(PVOID, ULONG);
 
 static PVOID s_pResult;
@@ -1029,6 +1047,7 @@ START_TEST(NtUserProbe)
         Test_SetSystemCursor,
         Test_FindExistingCursorIcon,
         Test_SecuredTeb,
+        Test_AcceleratorAlignment,
         Test_CallbackResult,
         Test_DdeDataWithoutBlock,
     };
