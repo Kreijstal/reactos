@@ -1027,6 +1027,16 @@ Return Value:
 
             CcUninitializeCacheMap( FileObject, TruncateSize, NULL );
 
+            //
+            //  The pages of a view of a deleted file go with the last view.
+            //
+
+            if (FlagOn( Fcb->FcbState, FCB_STATE_DELETE_ON_CLOSE ) &&
+                (Fcb->UncleanCount == 0)) {
+
+                MmForceSectionClosed( &Fcb->NonPaged->SectionObjectPointers, TRUE );
+            }
+
             break;
 
         default:

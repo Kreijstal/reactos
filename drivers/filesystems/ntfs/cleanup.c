@@ -372,6 +372,9 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
 
             MmFlushImageSection(&Fcb->SectionObjectPointers, MmFlushForDelete);
 
+            /* The pages of a view that is still there go with it */
+            MmForceSectionClosed(&Fcb->SectionObjectPointers, TRUE);
+
             /* Something may have been created in the directory since the delete
              * was requested; freeing it now would orphan that child */
             Status = STATUS_SUCCESS;
