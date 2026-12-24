@@ -601,6 +601,19 @@ static void Test_DesktopWindowProc(void)
     DestroyWindow(hwnd);
 }
 
+static void Test_ToUnicodeEx(void)
+{
+    BYTE KeyState[256] = {0};
+    WCHAR awc[8];
+
+    ok_int(NtUserToUnicodeEx('A', 0, KeyState, awc, 0, 0, NULL), 0);
+    ok_int(NtUserToUnicodeEx('A', 0, KeyState, awc, -1, 0, NULL), 0);
+    ok_int(NtUserToUnicodeEx('A', 0, KeyState, awc, 0x80000000, 0, NULL), 0);
+    ok_int(NtUserToUnicodeEx('A', 0, KeyState, awc, _countof(awc), 0, NULL), 1);
+    ok_int(awc[0], 'a');
+    ok_int(awc[1], 0);
+}
+
 static void Test_CursorFrame(void)
 {
     HCURSOR hcur = CreateEmptyCursor(TRUE), hcurFrame;
@@ -675,6 +688,7 @@ START_TEST(NtUserProbe)
         Test_MinMaximize,
         Test_SetWindowRgn,
         Test_DesktopWindowProc,
+        Test_ToUnicodeEx, /* 36 */
         Test_CursorFrame,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
