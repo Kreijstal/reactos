@@ -88,7 +88,6 @@ GreGetKerningPairs(
   }
 
   FontGDI = ObjToGDI(TextObj->Font, FONT);
-  TEXTOBJ_UnlockText(TextObj);
 
   Count = ftGdiGetKerningPairs(FontGDI,0,NULL);
 
@@ -96,12 +95,14 @@ GreGetKerningPairs(
   {
      if (Count > NumPairs)
      {
+        TEXTOBJ_UnlockText(TextObj);
         EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
         return 0;
      }
      pKP = ExAllocatePoolWithTag(PagedPool, Count * sizeof(KERNINGPAIR), GDITAG_TEXT);
      if (!pKP)
      {
+        TEXTOBJ_UnlockText(TextObj);
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return 0;
      }
@@ -111,6 +112,7 @@ GreGetKerningPairs(
 
      ExFreePoolWithTag(pKP,GDITAG_TEXT);
   }
+  TEXTOBJ_UnlockText(TextObj);
   return Count;
 }
 
@@ -964,7 +966,6 @@ NtGdiGetKerningPairs(
   }
 
   FontGDI = ObjToGDI(TextObj->Font, FONT);
-  TEXTOBJ_UnlockText(TextObj);
 
   Count = ftGdiGetKerningPairs(FontGDI,0,NULL);
 
@@ -972,12 +973,14 @@ NtGdiGetKerningPairs(
   {
      if (Count > NumPairs)
      {
+        TEXTOBJ_UnlockText(TextObj);
         EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
         return 0;
      }
      pKP = ExAllocatePoolWithTag(PagedPool, Count * sizeof(KERNINGPAIR), GDITAG_TEXT);
      if (!pKP)
      {
+        TEXTOBJ_UnlockText(TextObj);
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return 0;
      }
@@ -999,6 +1002,7 @@ NtGdiGetKerningPairs(
      }
      ExFreePoolWithTag(pKP,GDITAG_TEXT);
   }
+  TEXTOBJ_UnlockText(TextObj);
   return Count;
 }
 
@@ -1048,22 +1052,28 @@ NtGdiGetOutlineTextMetricsInternalW(
      return 0;
   }
   TextIntUpdateSize(TextObj, FontGDI, TRUE);
-  TEXTOBJ_UnlockText(TextObj);
   Size = IntGetOutlineTextMetrics(FontGDI, 0, NULL, FALSE);
-  if (!otm) return Size;
+  if (!otm)
+  {
+      TEXTOBJ_UnlockText(TextObj);
+      return Size;
+  }
   if (Size > Data)
   {
+      TEXTOBJ_UnlockText(TextObj);
       EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
       return 0;
   }
   potm = ExAllocatePoolWithTag(PagedPool, Size, GDITAG_TEXT);
   if (!potm)
   {
+      TEXTOBJ_UnlockText(TextObj);
       EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
       return 0;
   }
   RtlZeroMemory(potm, Size);
   IntGetOutlineTextMetrics(FontGDI, Size, potm, FALSE);
+  TEXTOBJ_UnlockText(TextObj);
   IntScaleTextMetricWidths(&potm->otmTextMetrics, &Scale);
   potm->otmrcFontBox.left = IntScaleTextWidth(potm->otmrcFontBox.left, &Scale);
   potm->otmrcFontBox.right = IntScaleTextWidth(potm->otmrcFontBox.right, &Scale);
@@ -1255,10 +1265,10 @@ NtGdiGetRealizationInfo(
      return FALSE;
   }
   pFontGdi = ObjToGDI(pTextObj->Font, FONT);
+  Ret = ftGdiRealizationInfo(pFontGdi, &ri);
   TEXTOBJ_UnlockText(pTextObj);
   DC_UnlockDc(pDc);
 
-  Ret = ftGdiRealizationInfo(pFontGdi, &ri);
   if (Ret)
   {
      if (pri)
