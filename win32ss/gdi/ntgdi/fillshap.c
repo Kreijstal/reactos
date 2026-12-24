@@ -1124,7 +1124,8 @@ NtGdiGradientFill(
     BOOL bRet;
     PTRIVERTEX SafeVertex;
     PVOID SafeMesh;
-    ULONG cbVertex, cbMesh;
+    ULONG cbVertex, cbMesh, cbTotal;
+    NTSTATUS Status;
 
     /* Validate parameters */
     if (!pVertex || !nVertex || !pMesh || !nMesh)
@@ -1137,25 +1138,26 @@ NtGdiGradientFill(
     {
         case GRADIENT_FILL_RECT_H:
         case GRADIENT_FILL_RECT_V:
-            cbMesh = nMesh * sizeof(GRADIENT_RECT);
+            Status = RtlULongMult(nMesh, sizeof(GRADIENT_RECT), &cbMesh);
             break;
         case GRADIENT_FILL_TRIANGLE:
-            cbMesh = nMesh * sizeof(GRADIENT_TRIANGLE);
+            Status = RtlULongMult(nMesh, sizeof(GRADIENT_TRIANGLE), &cbMesh);
             break;
         default:
             EngSetLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
     }
 
-    cbVertex = nVertex * sizeof(TRIVERTEX) ;
-    if(cbVertex + cbMesh <= cbVertex)
+    if (!NT_SUCCESS(Status) ||
+        !NT_SUCCESS(RtlULongMult(nVertex, sizeof(TRIVERTEX), &cbVertex)) ||
+        !NT_SUCCESS(RtlULongAdd(cbVertex, cbMesh, &cbTotal)))
     {
         /* Overflow */
         return FALSE ;
     }
 
     /* Allocate a kernel mode buffer */
-    SafeVertex = ExAllocatePoolWithTag(PagedPool, cbVertex + cbMesh, TAG_SHAPE);
+    SafeVertex = ExAllocatePoolWithTag(PagedPool, cbTotal, TAG_SHAPE);
     if(!SafeVertex)
     {
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);

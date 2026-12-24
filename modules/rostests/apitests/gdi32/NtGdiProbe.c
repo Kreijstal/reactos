@@ -224,6 +224,18 @@ static void Test_PolyPolyDraw(void)
     VirtualFree(pCounts, 0, MEM_RELEASE);
 }
 
+static void Test_GradientFill(void)
+{
+    TRIVERTEX Vertex[4] = { { 0, 0 }, { 50, 50 } };
+    GRADIENT_RECT Rect[4] = { { 0, 1 } };
+
+    ok_int(NtGdiGradientFill(s_hdc, Vertex, 2, Rect, 1, GRADIENT_FILL_RECT_H), TRUE);
+
+    /* On 32 bits, the vertices would have 16 bytes, and the rectangles 8 */
+    ok_int(NtGdiGradientFill(s_hdc, Vertex, 0x10000001, Rect, 1, GRADIENT_FILL_RECT_H), FALSE);
+    ok_int(NtGdiGradientFill(s_hdc, Vertex, 2, Rect, 0x20000001, GRADIENT_FILL_RECT_H), FALSE);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -244,6 +256,7 @@ START_TEST(NtGdiProbe)
         Test_StretchDIBits,
         Test_TransformPoints,
         Test_PolyPolyDraw,
+        Test_GradientFill,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
