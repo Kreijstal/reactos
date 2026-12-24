@@ -448,6 +448,7 @@ NtGdiArcInternal(
   status = KeSaveFloatingPointState(&FloatSave);
   if (!NT_SUCCESS(status))
   {
+      DC_vFinishBlit(dc, NULL);
       DC_UnlockDc( dc );
       return FALSE;
   }
