@@ -639,6 +639,17 @@ IKsDevice_Create(
         return STATUS_SUCCESS;
     }
 
+#ifdef _WIN64
+    Status = KspThunkCreateRequest(Irp);
+    if (!NT_SUCCESS(Status))
+    {
+        Irp->IoStatus.Information = 0;
+        Irp->IoStatus.Status = Status;
+        CompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
+#endif
+
     /* acquire list lock */
     IKsDevice_fnAcquireDevice((IKsDevice*)&DeviceHeader->BasicHeader.OuterUnknown);
 

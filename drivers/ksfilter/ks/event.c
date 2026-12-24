@@ -105,6 +105,8 @@ KspEnableEvent(
     PVOID Object;
     KSEVENT_CTX Ctx;
     LPGUID Guid;
+    PKSEVENTDATA Captured = NULL;
+    ULONG DataLength;
 
     /* get current stack location */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
@@ -210,11 +212,17 @@ KspEnableEvent(
 
     }
 
-    if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < FoundEventItem->DataInput)
+    /* the size of the event data, as the handlers see it */
+    DataLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
+#ifdef _WIN64
+    if (DataLength >= sizeof(KSEVENTDATA32) && DataLength <= MAXLONG && IoIs32bitProcess(Irp))
+        DataLength += sizeof(KSEVENTDATA) - sizeof(KSEVENTDATA32);
+#endif
+
+    if (DataLength < sizeof(KSEVENTDATA) || DataLength < FoundEventItem->DataInput)
     {
-        /* buffer too small */
-        DPRINT1("Got %u expected %u\n", IoStack->Parameters.DeviceIoControl.OutputBufferLength, FoundEventItem->DataInput);
-        return STATUS_SUCCESS;
+        DPRINT1("Got %u expected %u\n", DataLength, FoundEventItem->DataInput);
+        return STATUS_BUFFER_TOO_SMALL;
     }
 
     if (!FoundEventItem->AddHandler && !EventsList)
@@ -231,6 +239,46 @@ KspEnableEvent(
 
     if (Irp->RequestorMode == UserMode)
     {
+        Captured = AllocateItem(NonPagedPool, DataLength);
+        if (!Captured)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        Status = STATUS_SUCCESS;
+        _SEH2_TRY
+        {
+#ifdef _WIN64
+            if (DataLength != IoStack->Parameters.DeviceIoControl.OutputBufferLength)
+            {
+                KSEVENTDATA32 EventData32 = *(KSEVENTDATA32 *)EventData;
+
+                Captured->NotificationType = EventData32.NotificationType;
+                Captured->EventHandle.Event = ULongToHandle(EventData32.Handle);
+                Captured->EventHandle.Reserved[0] = 0;
+                Captured->EventHandle.Reserved[1] = 0;
+                if (EventData32.NotificationType == KSEVENTF_SEMAPHORE_HANDLE)
+                {
+                    Captured->SemaphoreHandle.Reserved = EventData32.Reserved[0];
+                    Captured->SemaphoreHandle.Adjustment = (LONG)EventData32.Reserved[1];
+                }
+                RtlCopyMemory(Captured + 1, (KSEVENTDATA32 *)EventData + 1, DataLength - sizeof(KSEVENTDATA));
+            }
+            else
+#endif
+            {
+                RtlCopyMemory(Captured, EventData, DataLength);
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+        if (!NT_SUCCESS(Status))
+            goto Exit;
+
+        /* the program can change its copy at any time */
+        EventData = Captured;
+
         if (EventData->NotificationType == KSEVENTF_SEMAPHORE_HANDLE)
         {
             /* get semaphore object handle */
@@ -239,7 +287,8 @@ KspEnableEvent(
             if (!NT_SUCCESS(Status))
             {
                 /* invalid semaphore handle */
-                return STATUS_INVALID_PARAMETER;
+                Status = STATUS_INVALID_PARAMETER;
+                goto Exit;
             }
         }
         else if (EventData->NotificationType == KSEVENTF_EVENT_HANDLE)
@@ -250,13 +299,15 @@ KspEnableEvent(
             if (!NT_SUCCESS(Status))
             {
                 /* invalid event handle */
-                return STATUS_INVALID_PARAMETER;
+                Status = STATUS_INVALID_PARAMETER;
+                goto Exit;
             }
         }
         else
         {
             /* user mode client can only pass an event or semaphore handle */
-            return STATUS_INVALID_PARAMETER;
+            Status = STATUS_INVALID_PARAMETER;
+            goto Exit;
         }
     }
     else
@@ -285,7 +336,7 @@ KspEnableEvent(
         if (!NT_SUCCESS(Status))
         {
             /* failed */
-            return Status;
+            goto Release;
         }
 
         /* assume the caller put it there */
@@ -301,14 +352,15 @@ KspEnableEvent(
     if (!EventEntry)
     {
         /* not enough memory */
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Release;
     }
 
     /* zero event entry */
     RtlZeroMemory(EventEntry, Size);
 
     /* initialize event entry */
-    EventEntry->EventData = EventData;
+    EventEntry->EventData = Irp->UserBuffer; /* what names the event when it is disabled */
     EventEntry->NotificationType = EventData->NotificationType;
     EventEntry->EventItem = FoundEventItem;
     EventEntry->EventSet = FoundEventSet;
@@ -373,8 +425,14 @@ KspEnableEvent(
 
         Status = STATUS_SUCCESS;
     }
+    goto Exit;
 
-    /* done */
+Release:
+    if (Captured)
+        ObDereferenceObject(Object);
+Exit:
+    if (Captured)
+        FreeItem(Captured);
     return Status;
 }
 
@@ -474,12 +532,18 @@ KsDisableEvent(
 {
     PIO_STACK_LOCATION IoStack;
     KSEVENT_CTX Ctx;
+    ULONG MinLength = sizeof(KSEVENTDATA);
 
     /* get current irp stack location */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+        MinLength = sizeof(KSEVENTDATA32);
+#endif
+
     /* is there a event entry */
-    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(KSEVENTDATA))
+    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < MinLength)
     {
         if (IoStack->Parameters.DeviceIoControl.InputBufferLength == 0)
         {
