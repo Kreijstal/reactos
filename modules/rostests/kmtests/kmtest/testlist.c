@@ -79,6 +79,7 @@ KMT_TESTFUNC Test_NtfsFsctl;
 KMT_TESTFUNC Test_NtfsInfoClasses;
 KMT_TESTFUNC Test_NtfsLinks;
 KMT_TESTFUNC Test_NtfsObjectId;
+KMT_TESTFUNC Test_NtfsPagingFile;
 KMT_TESTFUNC Test_NtfsQuota;
 KMT_TESTFUNC Test_NtfsReparse;
 KMT_TESTFUNC Test_NtfsSecurity;
@@ -186,6 +187,7 @@ const KMT_TEST TestList[] =
     { "NtfsInfoClasses",               Test_NtfsInfoClasses },
     { "NtfsLinks",                     Test_NtfsLinks },
     { "NtfsObjectId",                  Test_NtfsObjectId },
+    { "NtfsPagingFile",                Test_NtfsPagingFile },
     { "NtfsQuota",                     Test_NtfsQuota },
     { "NtfsReparse",                   Test_NtfsReparse },
     { "NtfsSecurity",                  Test_NtfsSecurity },

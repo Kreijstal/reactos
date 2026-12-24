@@ -171,6 +171,94 @@ NtfsReadFcbFileRecord(
     return Status;
 }
 
+/**
+* @name NtfsPreparePagingFile
+*
+* Looks up the clusters of a paging file whose size has been set, for
+* NtfsPagingFileIo().
+*/
+NTSTATUS
+NtfsPreparePagingFile(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _Inout_ PNTFS_FCB Fcb)
+{
+    PFILE_RECORD_HEADER FileRecord;
+    PNTFS_ATTR_CONTEXT Context;
+    NTSTATUS Status;
+
+    ASSERT(Fcb->PagingFileContext == NULL);
+
+    FileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+    if (FileRecord == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = NtfsReadFcbFileRecord(DeviceExt, Fcb, FileRecord);
+    if (NT_SUCCESS(Status))
+        Status = FindAttribute(DeviceExt, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &Context, NULL);
+    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* Only whole clusters of its own can be read and written directly */
+    if (!Context->pRecord->IsNonResident ||
+        (Context->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE)))
+    {
+        ReleaseAttributeContext(Context);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    Context->DirectIo = TRUE;
+    Fcb->PagingFileContext = Context;
+    return STATUS_SUCCESS;
+}
+
+/**
+* @name NtfsPagingFileIo
+*
+* Reads or writes a paging file for Mm.
+*
+* @remarks Mm resolves faults with this, the pager's and those of the file
+* system itself among them, and makes memory free with it. So it must neither
+* touch memory that can be paged out nor wait for anyone who does: it takes no
+* file resource, and does not look at the file record, which is read through
+* the cache.
+*/
+static
+NTSTATUS
+NtfsPagingFileIo(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PNTFS_FCB Fcb,
+    _In_ PIRP Irp,
+    _In_ BOOLEAN Write,
+    _In_ LONGLONG Offset,
+    _In_ ULONG Length)
+{
+    PNTFS_ATTR_CONTEXT Context = Fcb->PagingFileContext;
+    PUCHAR Buffer = NtfsGetUserBuffer(Irp, TRUE);
+    ULONG Transferred = 0;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    Irp->IoStatus.Information = 0;
+    if (Buffer == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    if (Offset < 0 || (ULONGLONG)Offset + Length > AttributeDataLength(Context->pRecord))
+        return STATUS_END_OF_FILE;
+
+    if (Write)
+    {
+        Status = WriteAttributeFromIrp(DeviceExt, Context, Offset, Buffer, Length, &Transferred, NULL, Irp);
+    }
+    else
+    {
+        Transferred = ReadAttributeToIrp(DeviceExt, Context, Offset, (PCHAR)Buffer, Length, Irp);
+    }
+    if (NT_SUCCESS(Status) && Transferred != Length)
+        Status = STATUS_UNEXPECTED_IO_ERROR;
+    if (NT_SUCCESS(Status))
+        Irp->IoStatus.Information = Length;
+    return Status;
+}
+
 /*
  * FUNCTION: Reads data from a file
  */
@@ -290,8 +378,6 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
         ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
         FileRecord = NULL;
 
-        DataContext->DirectIo = BooleanFlagOn(Fcb->Flags, FCB_IS_PAGING_FILE);
-
         if (CanCacheDataContext &&
             InterlockedCompareExchangePointer((PVOID *)&Fcb->CachedDataContext, DataContext, NULL) == NULL)
         {
@@ -328,10 +414,9 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
     }
 
     /* Past the valid data length the stream reads as zeros, whatever its
-     * clusters hold: extending a file doesn't write them (NtfsSetEndOfFile).
-     * The paging file is written before it is read and keeps its clusters. */
+     * clusters hold: extending a file doesn't write them (NtfsSetEndOfFile). */
     Valid = ToRead;
-    if (DataContext->pRecord->IsNonResident && !(Fcb->Flags & FCB_IS_PAGING_FILE))
+    if (DataContext->pRecord->IsNonResident)
     {
         ULONGLONG Initialized = DataContext->pRecord->NonResident.InitializedSize;
 
@@ -360,7 +445,7 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
     RealReadOffset = ReadOffset;
     RealLength = Valid;
 
-    if ((DeviceExt->StreamFileObject == NULL || DataContext->DirectIo) &&
+    if (DeviceExt->StreamFileObject == NULL &&
         DataContext->pRecord->IsNonResident &&
         ((ReadOffset % DeviceExt->NtfsInfo.BytesPerSector) != 0 || (Valid % DeviceExt->NtfsInfo.BytesPerSector) != 0))
     {
@@ -692,18 +777,8 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
                               &Fcb->PagingIoResource : &Fcb->MainResource;
         IO_STATUS_BLOCK IoStatus;
 
-        /* Mm reads the paging file to resolve faults, the pager's own among
-         * them, and only Mm does I/O to it. Like Windows, take no file
-         * resource for it: a paging-file write holding one while it waits for
-         * memory would keep every page-in waiting on it, and the pager with
-         * them. */
-        if ((Irp->Flags & IRP_PAGING_IO) && (Fcb->Flags & FCB_IS_PAGING_FILE))
-        {
-            Status = NtfsReadFile(DeviceExt, FileObject, Buffer, ReadLength,
-                                  ReadOffset.QuadPart, Irp->Flags, Irp, &ReturnedReadLength);
-            Irp->IoStatus.Information = NT_SUCCESS(Status) ? ReturnedReadLength : 0;
-            return Status;
-        }
+        if ((Irp->Flags & IRP_PAGING_IO) && Fcb->PagingFileContext != NULL)
+            return NtfsPagingFileIo(DeviceExt, Fcb, Irp, FALSE, ReadOffset.QuadPart, ReadLength);
 
         /* Like Windows, reading nothing succeeds, even at or past the end
          * of the file, and has no buffer to lock */
@@ -1025,26 +1100,21 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
         return Status;
     }
 
-    DataContext->DirectIo = BooleanFlagOn(Fcb->Flags, FCB_IS_PAGING_FILE);
-
     // Get the size of the stream on disk
     StreamSize = AttributeDataLength(DataContext->pRecord);
 
     /* Where the stream's valid data ends before this write. A compressed
      * stream is zeroed unit by unit as it grows, so it is valid to its end. */
     Initialized = StreamSize;
-    if (DataContext->pRecord->IsNonResident && !NtfsAttributeIsCompressed(DataContext) &&
-        !(Fcb->Flags & FCB_IS_PAGING_FILE))
+    if (DataContext->pRecord->IsNonResident && !NtfsAttributeIsCompressed(DataContext))
     {
         Initialized = min(DataContext->pRecord->NonResident.InitializedSize, StreamSize);
     }
 
     /* Everything that changes the file record holds the paging resource
      * exclusive. Only the modified page writer may hold it shared, for a
-     * write that doesn't (see NtfsAcquireForModWrite), and Mm holds none
-     * for the paging file, whose allocation it fixes (see NtfsWrite). */
+     * write that doesn't (see NtfsAcquireForModWrite). */
     ASSERT(ExIsResourceAcquiredExclusiveLite(&Fcb->PagingIoResource) ||
-           ((IrpFlags & IRP_PAGING_IO) && (Fcb->Flags & FCB_IS_PAGING_FILE)) ||
            ((IrpFlags & IRP_PAGING_IO) &&
             DataContext->pRecord->IsNonResident &&
             !(DataContext->pRecord->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE)) &&
@@ -1545,19 +1615,8 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
         Resource = &Fcb->MainResource;
     }
 
-    /* Mm writes the paging file from the pager and the modified page writer,
-     * within its allocation. Like Windows, take no file resource: see
-     * NtfsRead(). */
-    if ((Irp->Flags & IRP_PAGING_IO) && (Fcb->Flags & FCB_IS_PAGING_FILE))
-    {
-        Buffer = NtfsGetUserBuffer(Irp, TRUE);
-        Status = NtfsWriteFile(DeviceExt, FileObject, Buffer, Length,
-                               ByteOffset.QuadPart, Irp->Flags,
-                               BooleanFlagOn(IrpContext->Stack->Flags, SL_CASE_SENSITIVE),
-                               Irp, &ReturnedWriteLength);
-        Irp->IoStatus.Information = NT_SUCCESS(Status) ? ReturnedWriteLength : 0;
-        return Status;
-    }
+    if ((Irp->Flags & IRP_PAGING_IO) && Fcb->PagingFileContext != NULL)
+        return NtfsPagingFileIo(DeviceExt, Fcb, Irp, TRUE, ByteOffset.QuadPart, Length);
 
     /* A paging write issued by the modified page writer, the lazy writer or
      * a flush runs under the paging resource its issuer already holds;

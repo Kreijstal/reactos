@@ -2046,7 +2046,7 @@ NtfsMoveFileRequest(PDEVICE_EXTENSION DeviceExt,
 
     Fcb = FileObject->FsContext;
     if (IoGetRelatedDeviceObject(FileObject) != IoGetRelatedDeviceObject(Stack->FileObject) ||
-        Fcb == NULL || (Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM)))
+        Fcb == NULL || (Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM | FCB_IS_PAGING_FILE)))
     {
         Status = STATUS_INVALID_PARAMETER;
     }
