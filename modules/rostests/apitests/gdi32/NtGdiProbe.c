@@ -1086,6 +1086,40 @@ static void Test_LineTo_Dashes(void)
     DeleteObject(SelectObject(s_hdc, hpenOld));
 }
 
+static void Test_LineTo_Long(void)
+{
+    static const DWORD s_Dash[] = { 3, 5, 7, 9 };
+    static POINT pt[100];
+    LOGBRUSH lb = { BS_SOLID, RGB(255, 255, 255), 0 };
+    HGDIOBJ hpenOld;
+    DWORD Time;
+    UINT i, k;
+
+    /* All lines go through (50, 50), and end far away from the bitmap */
+    for (i = 0; i < _countof(pt); ++i)
+    {
+        LONG d = (i & 1) ? -0x3FFFFFF : 0x3FFFFFF;
+        LONG e = d / 100 * (LONG)((i / 2) % 100);
+
+        pt[i].x = 50 + ((i & 2) ? d : e);
+        pt[i].y = 50 + ((i & 2) ? e : d);
+    }
+
+    for (k = 0; k < 2; ++k)
+    {
+        hpenOld = SelectObject(s_hdc, k ? ExtCreatePen(PS_COSMETIC | PS_USERSTYLE, 1, &lb, _countof(s_Dash), s_Dash)
+                                        : CreatePen(PS_SOLID, 1, RGB(255, 255, 255)));
+        PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+        Time = GetTickCount();
+        ok_int(Polyline(s_hdc, pt, _countof(pt)), TRUE);
+        GdiFlush();
+        Time = GetTickCount() - Time;
+        ok(Time < 5000, "It took %lu ms\n", Time);
+        ok(CountPixels() > 100, "There are no lines\n");
+        DeleteObject(SelectObject(s_hdc, hpenOld));
+    }
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -1138,6 +1172,7 @@ START_TEST(NtGdiProbe)
         Test_DdCreateSurfaceObject, /* 46 */
         Test_DdManyObjects,
         Test_LineTo_Dashes,
+        Test_LineTo_Long,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;

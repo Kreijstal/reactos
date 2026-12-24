@@ -114,6 +114,88 @@ HandleStyles(
 }
 
 /*
+ * Moves the start of a line to the first point that can be visible, with the same result
+ * as walking there, and returns the number of the last point that can be visible plus 1.
+ * A program can draw lines that are much longer than any surface.
+ */
+static LONG
+SkipInvisiblePoints(
+    _In_ SURFOBJ *OutputObj,
+    _In_ CLIPOBJ *Clip,
+    _In_ BRUSHOBJ *pbo,
+    _In_ POINTL *Translate,
+    _In_ LONG deltax,
+    _In_ LONG deltay,
+    _In_ LONG dx,
+    _In_ LONG dy,
+    _Inout_ PLONG px,
+    _Inout_ PLONG py,
+    _Inout_ int *perror,
+    _Inout_ PULONG piStyle,
+    _Inout_ PLONG plStyleMax)
+{
+    PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
+    PULONG pulStyles = pebo->pbrush->pStyle;
+    ULONG cStyles = pebo->pbrush->dwStyleCount;
+    BOOL bVertical = (deltax < deltay);
+    LONG lMajor = bVertical ? deltay : deltax;
+    LONG lMinor = bVertical ? deltax : deltay;
+    LONG d = bVertical ? dy : dx;
+    PLONG pl = bVertical ? py : px;
+    LONGLONG Low, High, First, Last, Sum, Rest;
+
+    /* The part of the longer axis that is in the clip region and on the surface */
+    if (bVertical)
+    {
+        Low = max((LONGLONG)Clip->rclBounds.top + Translate->y, 0);
+        High = min((LONGLONG)Clip->rclBounds.bottom + Translate->y, OutputObj->sizlBitmap.cy);
+    }
+    else
+    {
+        Low = max((LONGLONG)Clip->rclBounds.left + Translate->x, 0);
+        High = min((LONGLONG)Clip->rclBounds.right + Translate->x, OutputObj->sizlBitmap.cx);
+    }
+
+    First = (d > 0) ? (Low - *pl) : (*pl - High + 1);
+    Last = (d > 0) ? (High - *pl) : (*pl - Low + 1);
+    First = max(First, 0);
+    Last = min(Last, lMajor);
+    if (First >= Last)
+        return 0;
+    if (First == 0)
+        return (LONG)Last;
+
+    if (cStyles > 0)
+    {
+        /* The number of points until the end of this dash */
+        Rest = (d > 0) ? ((LONGLONG)*plStyleMax - *pl) : ((LONGLONG)*pl - *plStyleMax);
+        if (First >= Rest)
+        {
+            Rest = (First - Rest) % (LONGLONG)pebo->pbrush->ulStyleSize;
+            for (;;)
+            {
+                *piStyle = (*piStyle + ((d > 0) ? 1 : cStyles - 1)) % cStyles;
+                if (Rest < pulStyles[*piStyle])
+                    break;
+                Rest -= pulStyles[*piStyle];
+            }
+            *plStyleMax = (LONG)(*pl + d * (First + pulStyles[*piStyle] - Rest));
+        }
+    }
+
+    /* The error stays below lMajor, so the shorter axis moves once for every overflow */
+    Sum = *perror + First * lMinor;
+    *perror = (int)(Sum % lMajor);
+    *pl += (LONG)(d * First);
+    if (bVertical)
+        *px += (LONG)(dx * (Sum / lMajor));
+    else
+        *py += (LONG)(dy * (Sum / lMajor));
+
+    return (LONG)(Last - First);
+}
+
+/*
  * Draw a line from top-left to bottom-right
  */
 void FASTCALL
@@ -142,6 +224,8 @@ NWtoSE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     delta = max(deltax, deltay);
     i = 0;
     error = delta >> 1;
+    delta = SkipInvisiblePoints(OutputObj, Clip, pbo, Translate, deltax, deltay, 1, 1,
+                                &x, &y, &error, &iStyle, &lStyleMax);
     while (i < delta && (ClipRect < RectEnum.arcl + RectEnum.c || EnumMore))
     {
         while ((ClipRect < RectEnum.arcl + RectEnum.c /* there's still a current clip rect */
@@ -230,6 +314,8 @@ SWtoNE(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     delta = max(deltax, deltay);
     i = 0;
     error = delta >> 1;
+    delta = SkipInvisiblePoints(OutputObj, Clip, pbo, Translate, deltax, deltay, 1, -1,
+                                &x, &y, &error, &iStyle, &lStyleMax);
     while (i < delta && (ClipRect < RectEnum.arcl + RectEnum.c || EnumMore))
     {
         while ((ClipRect < RectEnum.arcl + RectEnum.c
@@ -317,6 +403,8 @@ NEtoSW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     delta = max(deltax, deltay);
     i = 0;
     error = delta >> 1;
+    delta = SkipInvisiblePoints(OutputObj, Clip, pbo, Translate, deltax, deltay, -1, 1,
+                                &x, &y, &error, &iStyle, &lStyleMax);
     while (i < delta && (ClipRect < RectEnum.arcl + RectEnum.c || EnumMore))
     {
         while ((ClipRect < RectEnum.arcl + RectEnum.c
@@ -404,6 +492,8 @@ SEtoNW(SURFOBJ* OutputObj, CLIPOBJ* Clip,
     delta = max(deltax, deltay);
     i = 0;
     error = delta >> 1;
+    delta = SkipInvisiblePoints(OutputObj, Clip, pbo, Translate, deltax, deltay, -1, -1,
+                                &x, &y, &error, &iStyle, &lStyleMax);
     while (i < delta && (ClipRect < RectEnum.arcl + RectEnum.c || EnumMore))
     {
         while ((ClipRect < RectEnum.arcl + RectEnum.c
