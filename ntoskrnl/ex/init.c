@@ -1440,6 +1440,7 @@ Phase1InitializationDiscard(IN PVOID Context)
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE KeyHandle, OptionHandle;
     PRTL_USER_PROCESS_PARAMETERS ProcessParameters = NULL;
+    KIRQL OldIrql;
 
     /* Allocate the initialization buffer */
     InitBuffer = ExAllocatePoolWithTag(NonPagedPool,
@@ -2139,8 +2140,11 @@ Phase1InitializationDiscard(IN PVOID Context)
     /* Initialize the Process Manager at Phase 1 */
     if (!PsInitSystem(LoaderBlock)) KeBugCheck(PROCESS1_INITIALIZATION_FAILED);
 
-    /* Make sure nobody touches the loader block again */
+    /* Make sure nobody touches the loader block again. RtlPcToFileHeader can be
+     * walking its module list on another processor, under this lock. */
+    KeAcquireSpinLock(&PsLoadedModuleSpinLock, &OldIrql);
     if (LoaderBlock == KeLoaderBlock) KeLoaderBlock = NULL;
+    KeReleaseSpinLock(&PsLoadedModuleSpinLock, OldIrql);
     MmFreeLoaderBlock(LoaderBlock);
     LoaderBlock = Context = NULL;
 
