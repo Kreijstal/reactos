@@ -54,8 +54,47 @@ void Test_EmptyText(void)
     DeleteDC(hdc);
 }
 
+/* Lines with a wide pen do not change the path of the DC */
+static void Test_WidePen(void)
+{
+    LOGBRUSH lb = { BS_SOLID, RGB(255, 0, 0), 0 };
+    POINT pt[3] = { { 10, 10 }, { 20, 30 }, { 30, 10 } };
+    HDC hdc = CreateCompatibleDC(NULL);
+    HBITMAP hbm = CreateBitmap(50, 50, 1, 32, NULL);
+    HGDIOBJ hbmOld = SelectObject(hdc, hbm), hPenOld;
+    HPEN hPen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID, 6, &lb, 0, NULL);
+    UINT i;
+
+    hPenOld = SelectObject(hdc, hPen);
+    for (i = 0; i < 4; ++i)
+    {
+        BeginPath(hdc);
+        MoveToEx(hdc, 1, 1, NULL);
+        LineTo(hdc, 40, 1);
+        LineTo(hdc, 40, 40);
+        EndPath(hdc);
+        ok_int(GetPath(hdc, NULL, NULL, 0), 3);
+        switch (i)
+        {
+            case 0: LineTo(hdc, 5, 5); break;
+            case 1: Polyline(hdc, pt, 3); break;
+            case 2: Polygon(hdc, pt, 3); break;
+            default: Rectangle(hdc, 5, 5, 30, 30); break;
+        }
+        ok(GetPath(hdc, NULL, NULL, 0) == 3, "%u: the path is gone\n", i);
+        AbortPath(hdc);
+    }
+
+    SelectObject(hdc, hPenOld);
+    SelectObject(hdc, hbmOld);
+    DeleteObject(hPen);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+}
+
 START_TEST(BeginPath)
 {
+    Test_WidePen();
     Test_BeginPath();
     Test_EmptyText();
 }
