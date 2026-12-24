@@ -3827,6 +3827,14 @@ IntCheckFrameEdge(ULONG Style, ULONG ExStyle)
       return FALSE;
 }
 
+/* The extra memory of a menu window starts with a pointer to a kernel structure */
+static BOOL
+IntIsReservedWindowExtra(PWND Window, DWORD Index)
+{
+   return (Window->fnid & ~(FNID_DESTROY | FNID_FREED)) == FNID_MENU &&
+          Index < sizeof(MENUWND) - sizeof(WND);
+}
+
 static LONG_PTR
 co_IntSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULONG Size, BOOL bAlter)
 {
@@ -3842,7 +3850,8 @@ co_IntSetWindowLongPtr(HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULO
 
    if ((INT)Index >= 0)
    {
-      if ((Index + Size) > Window->cbwndExtra)
+      if ((Index + Size) > Window->cbwndExtra ||
+          IntIsReservedWindowExtra(Window, Index))
       {
          EngSetLastError(ERROR_INVALID_INDEX);
          return 0;
@@ -4159,7 +4168,8 @@ NtUserSetWindowWord(HWND hWnd, INT Index, WORD NewValue)
          }
    }
 
-   if ((ULONGLONG)Index + sizeof(WORD) > Window->cbwndExtra)
+   if ((ULONGLONG)Index + sizeof(WORD) > Window->cbwndExtra ||
+       IntIsReservedWindowExtra(Window, Index))
    {
       EngSetLastError(ERROR_INVALID_INDEX);
       goto Exit; // Return 0
@@ -4359,7 +4369,8 @@ NtUserSetWindowFNID(HWND hWnd,
    if (fnID != FNID_DESTROY)
    {
       /* HACK: The minimum should be FNID_BUTTON, but menu code relies on this */
-      if (fnID < FNID_FIRST || fnID > FNID_GHOST ||
+      /* The extra memory of a menu window has a pointer that only we set */
+      if (fnID < FNID_FIRST || fnID > FNID_GHOST || fnID == FNID_MENU ||
           Wnd->fnid != 0)
       {
          EngSetLastError(ERROR_INVALID_PARAMETER);
