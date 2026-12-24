@@ -660,6 +660,30 @@ static void Test_PenStyle_Sum(void)
     DeleteObject(SelectObject(s_hdc, hpenOld));
 }
 
+static void Test_Polygon_Edge(void)
+{
+    POINT pt[3] = { { 0, -0x40000000 }, { 10, 0x40000000 }, { 20, 0 } };
+    POINT ptWide[3] = { { -0x40000000, 0 }, { 0x40000000, 10 }, { 0, 20 } };
+    HGDIOBJ hbrOld = SelectObject(s_hdc, GetStockObject(WHITE_BRUSH));
+    HGDIOBJ hpenOld = SelectObject(s_hdc, GetStockObject(NULL_PEN));
+    DWORD Time = GetTickCount();
+
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    ok_int(Polygon(s_hdc, pt, 3), TRUE);
+    ok_long(GetPixel(s_hdc, 12, 0), 0xFFFFFF);
+    ok_long(GetPixel(s_hdc, 2, 0), 0);
+    ok_long(GetPixel(s_hdc, 25, 0), 0);
+    PatBlt(s_hdc, 0, 0, 100, 100, BLACKNESS);
+    ok_int(Polygon(s_hdc, ptWide, 3), TRUE);
+    ok_long(GetPixel(s_hdc, 0, 12), 0xFFFFFF);
+    ok_long(GetPixel(s_hdc, 0, 2), 0);
+    ok_long(GetPixel(s_hdc, 0, 25), 0);
+    Time = GetTickCount() - Time;
+    ok(Time < 5000, "It took %lu ms\n", Time);
+    SelectObject(s_hdc, hpenOld);
+    SelectObject(s_hdc, hbrOld);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -690,6 +714,7 @@ START_TEST(NtGdiProbe)
         Test_Chord_Overflow,
         Test_Pie_Side,
         Test_PenStyle_Sum, /* 26 */
+        Test_Polygon_Edge,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;

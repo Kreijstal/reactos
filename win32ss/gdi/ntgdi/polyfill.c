@@ -23,16 +23,16 @@ typedef struct _tagFILL_EDGE
     int FromY;
     int ToX;
     int ToY;
-    int dx;
-    int dy;
-    int absdx, absdy;
+    LONGLONG dx;    /* These do not always fit in 32 bits */
+    LONGLONG dy;
+    LONGLONG absdx, absdy;
     int x, y;
     int xmajor;
 
     /* Active Edge List information */
     int XIntercept[2];
-    int Error;
-    int ErrorMax;
+    LONGLONG Error;
+    LONGLONG ErrorMax;
     int XDirection, YDirection;
 
     /* The next edge in the active Edge List */
@@ -136,10 +136,10 @@ POLYGONFILL_MakeEdge(POINT From, POINT To)
 
     rc->x = rc->FromX;
     rc->y = rc->FromY;
-    rc->dx   = rc->ToX - rc->FromX;
-    rc->dy   = rc->ToY - rc->FromY;
-    rc->absdx = abs(rc->dx);
-    rc->absdy = abs(rc->dy);
+    rc->dx   = (LONGLONG)rc->ToX - rc->FromX;
+    rc->dy   = (LONGLONG)rc->ToY - rc->FromY;
+    rc->absdx = (rc->dx < 0) ? -rc->dx : rc->dx;
+    rc->absdy = rc->dy;
 
     rc->xmajor = rc->absdx > rc->absdy;
 
@@ -175,10 +175,10 @@ INT
 FASTCALL
 FILL_EDGE_Compare(FILL_EDGE* Edge1, FILL_EDGE* Edge2)
 {
-    int e1 = Edge1->XIntercept[0] + Edge1->XIntercept[1];
-    int e2 = Edge2->XIntercept[0] + Edge2->XIntercept[1];
+    LONGLONG e1 = (LONGLONG)Edge1->XIntercept[0] + Edge1->XIntercept[1];
+    LONGLONG e2 = (LONGLONG)Edge2->XIntercept[0] + Edge2->XIntercept[1];
 
-    return e1 - e2;
+    return (e1 > e2) - (e1 < e2);
 }
 
 
@@ -305,13 +305,13 @@ POLYGONFILL_UpdateScanline(FILL_EDGE* pEdge, int Scanline)
         ASSERT(pEdge->y == Scanline);
 
         // Now shoot to end of scanline collision
-        steps = (pEdge->ErrorMax-pEdge->Error-1)/pEdge->absdy;
+        steps = (int)((pEdge->ErrorMax-pEdge->Error-1)/pEdge->absdy);
         if (steps)
         {
             // Record first collision with scanline
             int x1 = pEdge->x;
             pEdge->x += steps * pEdge->XDirection;
-            pEdge->Error += steps * pEdge->absdy;
+            pEdge->Error += (LONGLONG)steps * pEdge->absdy;
             ASSERT ( pEdge->Error < pEdge->ErrorMax );
             pEdge->XIntercept[0] = min(x1,pEdge->x);
             pEdge->XIntercept[1] = max(x1,pEdge->x);
