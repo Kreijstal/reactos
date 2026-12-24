@@ -505,12 +505,8 @@ static void IntSendDestroyMsg(HWND hWnd)
       }
    }
 
-   /* If the window being destroyed is the current clipboard owner... */
-   if (ti->ppi->prpwinsta != NULL && Window == ti->ppi->prpwinsta->spwndClipOwner)
-   {
-       /* ... make it release the clipboard */
-       UserClipboardRelease(Window);
-   }
+   /* If the window being destroyed is the current clipboard owner, make it release the clipboard */
+   UserClipboardRelease(Window);
 
    /* Send the WM_DESTROY to the window */
    co_IntSendMessage(hWnd, WM_DESTROY, 0, 0);
