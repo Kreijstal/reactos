@@ -1453,7 +1453,6 @@ NtGdiStretchDIBitsInternal(
     PBYTE pvBits;
 
     LPBITMAPINFO pbmiSafe;
-    UINT cjAlloc;
     HBITMAP hBitmap, hOldBitmap = NULL;
     HDC hdcMem;
     HPALETTE hPal = NULL;
@@ -1480,43 +1479,18 @@ NtGdiStretchDIBitsInternal(
     /* Use maximum size */
     cjMaxInfo = min(cjMaxInfo, sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD));
 
-    // HACK: the underlying code sucks and doesn't care for the size, so we
-    // give it the maximum ever needed
-    cjAlloc = sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD);
-
-    /* Allocate a buffer the bitmapinfo */
-    pbmiSafe = ExAllocatePoolWithTag(PagedPool, cjAlloc, 'imBG');
+    /* The code below does not care for the size, and gets the maximum */
+    pbmiSafe = CaptureBitmapInfo(pbmi, cjMaxInfo);
     if (!pbmiSafe)
     {
         /* Fail */
         return 0;
     }
 
-    /* Use SEH */
-    _SEH2_TRY
-    {
-        /* Probe and copy the BITMAPINFO */
-        ProbeForRead(pbmi, cjMaxInfo, 1);
-        RtlCopyMemory(pbmiSafe, pbmi, cjMaxInfo);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        ExFreePoolWithTag(pbmiSafe, 'imBG');
-        return 0;
-    }
-    _SEH2_END;
-
-    /* Check if the header size is large enough */
-    if ((pbmiSafe->bmiHeader.biSize < sizeof(BITMAPCOREHEADER)) ||
-        (pbmiSafe->bmiHeader.biSize > cjMaxInfo))
-    {
-        ExFreePoolWithTag(pbmiSafe, 'imBG');
-        return 0;
-    }
-
     if (!(pdc = DC_LockDc(hdc)))
     {
         EngSetLastError(ERROR_INVALID_HANDLE);
+        ExFreePoolWithTag(pbmiSafe, 'imBG');
         return 0;
     }
 
@@ -1524,6 +1498,7 @@ NtGdiStretchDIBitsInternal(
     if (!pdc->dclevel.pSurface)
     {
         DC_UnlockDc(pdc);
+        ExFreePoolWithTag(pbmiSafe, 'imBG');
         // CHECKME
         return TRUE;
     }
@@ -1539,6 +1514,7 @@ NtGdiStretchDIBitsInternal(
         pvBits = ExAllocatePoolWithTag(PagedPool, cjMaxBits, TAG_DIB);
         if (!pvBits)
         {
+            ExFreePoolWithTag(pbmiSafe, 'imBG');
             return 0;
         }
 
@@ -1550,7 +1526,8 @@ NtGdiStretchDIBitsInternal(
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
             ExFreePoolWithTag(pvBits, TAG_DIB);
-            return 0;
+            ExFreePoolWithTag(pbmiSafe, 'imBG');
+            _SEH2_YIELD(return 0);
         }
         _SEH2_END;
     }
@@ -1567,6 +1544,8 @@ NtGdiStretchDIBitsInternal(
         {
             DPRINT1("NtGdiCreateCompatibleDC failed to create hdc.\n");
             EngSetLastError(ERROR_NO_SYSTEM_RESOURCES);
+            if (pvBits) ExFreePoolWithTag(pvBits, TAG_DIB);
+            ExFreePoolWithTag(pbmiSafe, 'imBG');
             return 0;
         }
 
@@ -1580,6 +1559,9 @@ NtGdiStretchDIBitsInternal(
             DPRINT1("width : 0x%08x \n", pbmiSafe->bmiHeader.biWidth);
             DPRINT1("height : 0x%08x \n", pbmiSafe->bmiHeader.biHeight);
             EngSetLastError(ERROR_NO_SYSTEM_RESOURCES);
+            NtGdiDeleteObjectApp(hdcMem);
+            if (pvBits) ExFreePoolWithTag(pvBits, TAG_DIB);
+            ExFreePoolWithTag(pbmiSafe, 'imBG');
             return 0;
         }
 
@@ -1692,6 +1674,12 @@ NtGdiStretchDIBitsInternal(
         DC_vPrepareDCsForBlit(pdc, &rcDst, NULL, NULL);
 
         psurfDst = pdc->dclevel.pSurface;
+        if (!psurfDst)
+        {
+            /* The bitmap was deselected since the check above */
+            DC_vFinishBlit(pdc, NULL);
+            goto cleanup;
+        }
 
         /* Initialize XLATEOBJ */
         EXLATEOBJ_vInitialize(&exlo,

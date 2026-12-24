@@ -160,6 +160,30 @@ static void Test_BitmapSize(void)
     DeleteObject(hbm);
 }
 
+static void Test_StretchDIBits(void)
+{
+    BYTE Buffer[sizeof(BITMAPINFOHEADER) + 256 * sizeof(RGBQUAD)];
+    DWORD Bits[16] = { 0 };
+    DWORD Before, After;
+    UINT i;
+
+    /* One line of this width would have 4 bytes in 32 bits */
+    InitBitmapInfo(Buffer, 0x40000001, 1, 32);
+    NtGdiStretchDIBitsInternal(s_hdc, 0, 0, 50, 50, 0x3F000000, 0, 10, 1, (PBYTE)Bits, (PBITMAPINFO)Buffer,
+                               DIB_RGB_COLORS, SRCPAINT, sizeof(BITMAPINFOHEADER), sizeof(Bits), NULL);
+
+    /* No bitmap of this size can be created */
+    Before = GetHandleCount();
+    for (i = 0; i < 20; ++i)
+    {
+        InitBitmapInfo(Buffer, 0x7FFFFFFF, 0x7FFFFFFF, 32);
+        NtGdiStretchDIBitsInternal(s_hdc, 0, 0, 50, 50, 0, 0, 10, 1, (PBYTE)Bits, (PBITMAPINFO)Buffer,
+                                   DIB_RGB_COLORS, SRCCOPY, sizeof(BITMAPINFOHEADER), sizeof(Bits), NULL);
+    }
+    After = GetHandleCount();
+    ok(After == Before, "There were %lu objects, now %lu\n", Before, After);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -177,6 +201,7 @@ START_TEST(NtGdiProbe)
         Test_GetDIBits_Bits,
         Test_GetDIBits_Header,
         Test_BitmapSize, /* 6 */
+        Test_StretchDIBits,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
