@@ -2064,6 +2064,50 @@ GreCreateFrameRgn(
     return hrgnFrame;
 }
 
+static
+VOID
+REGION_vReverseRects(
+    _Inout_updates_(cRects) PRECTL prcl,
+    _In_ ULONG cRects)
+{
+    RECTL rclTemp;
+    ULONG i;
+
+    for (i = 0; i < cRects / 2; i++)
+    {
+        rclTemp = prcl[i];
+        prcl[i] = prcl[cRects - 1 - i];
+        prcl[cRects - 1 - i] = rclTemp;
+    }
+}
+
+static
+VOID
+REGION_vSortMirroredRects(
+    _Inout_ PREGION prgn,
+    _In_ BOOL bMirrorX,
+    _In_ BOOL bMirrorY)
+{
+    ULONG iBand, iEnd;
+
+    /* This also reverses the rects in each band */
+    if (bMirrorY)
+        REGION_vReverseRects(prgn->Buffer, prgn->rdh.nCount);
+
+    if (bMirrorX == bMirrorY)
+        return;
+
+    for (iBand = 0; iBand < prgn->rdh.nCount; iBand = iEnd)
+    {
+        for (iEnd = iBand + 1; iEnd < prgn->rdh.nCount; iEnd++)
+        {
+            if (prgn->Buffer[iEnd].top != prgn->Buffer[iBand].top)
+                break;
+        }
+        REGION_vReverseRects(&prgn->Buffer[iBand], iEnd - iBand);
+    }
+}
+
 BOOL
 FASTCALL
 REGION_bXformRgn(
@@ -2071,7 +2115,7 @@ REGION_bXformRgn(
     _In_ PMATRIX pmx)
 {
     XFORMOBJ xo;
-    ULONG i, cjSize;
+    ULONG i, cRects, cjSize;
     PPOINT ppt;
     PULONG pcPoints;
     RECT rect;
@@ -2114,27 +2158,35 @@ REGION_bXformRgn(
                 NT_ASSERT(FALSE);
             }
 
-            /* Reset bounds */
-            RECTL_vSetEmptyRect(&prgn->rdh.rcBound);
+            /* The buffer of a region with one rect is rcBound, so only set it at the end */
+            RECTL_vSetEmptyRect(&rect);
 
-            /* Loop all rects in the region */
-            for (i = 0; i < prgn->rdh.nCount; i++)
+            /* Loop all rects in the region and remove those that are empty now */
+            for (i = 0, cRects = 0; i < prgn->rdh.nCount; i++)
             {
                 /* Make sure the rect is well-ordered after the xform */
                 RECTL_vMakeWellOrdered(&prgn->Buffer[i]);
+                if (RECTL_bIsEmptyRect(&prgn->Buffer[i]))
+                    continue;
+
+                prgn->Buffer[cRects] = prgn->Buffer[i];
 
                 /* Update bounds */
-                if (!RECTL_bUnionRect(&prgn->rdh.rcBound,
-                                 &prgn->rdh.rcBound,
-                                 &prgn->Buffer[i]))
-                {
-                    DPRINT1("NULL Set in Union Rects\n");
-                    return FALSE;
-                }
+                RECTL_bUnionRect(&rect, &rect, &prgn->Buffer[cRects]);
+                cRects++;
             }
 
+            prgn->rdh.nCount = cRects;
+            prgn->rdh.nRgnSize = cRects * sizeof(RECT);
+            prgn->rdh.rcBound = rect;
+
+            /* The rects are sorted by top and then by left, mirroring changes that */
+            REGION_vSortMirroredRects(prgn,
+                                      FLOATOBJ_LessThanLong(&pmx->efM11, 0),
+                                      FLOATOBJ_LessThanLong(&pmx->efM22, 0));
+
             /* Loop all rects in the region */
-            for (i = 0; i < prgn->rdh.nCount - 1; i++)
+            for (i = 0; i + 1 < prgn->rdh.nCount; i++)
             {
                 NT_ASSERT(prgn->Buffer[i].top <= prgn->Buffer[i].bottom);
                 NT_ASSERT(prgn->Buffer[i + 1].top >= prgn->Buffer[i].top);
