@@ -867,6 +867,17 @@ static void Test_EngLockSurface(void)
     NtGdiEngUnlockSurface(KERNEL_ADDRESS);
 }
 
+static HANDLE CreateDirectDraw(void)
+{
+    HDC hdc = CreateDCW(L"DISPLAY", NULL, NULL, NULL);
+    HANDLE hdd = NtGdiDdCreateDirectDrawObject(hdc);
+
+    if (!hdd)
+        skip("No DirectDraw object\n");
+    DeleteDC(hdc);
+    return hdd;
+}
+
 static void Test_DdLock(void)
 {
     DD_LOCKDATA Lock;
@@ -881,6 +892,54 @@ static void Test_DdUnlock(void)
 {
     ok_long(NtGdiDdUnlock(NULL, s_pReserved), DDHAL_DRIVER_NOTHANDLED);
     ok_long(NtGdiDdUnlock(NULL, KERNEL_ADDRESS), DDHAL_DRIVER_NOTHANDLED);
+}
+
+static void Test_DdQueryDirectDrawObject(void)
+{
+    static BYTE Texture[256 * sizeof(DDSURFACEDESC2)];
+    static DWORD FourCC[1024];
+    static DD_HALINFO Info;
+    DWORD Flags[3], NumHeaps = 0, NumFourCC = 0;
+    HANDLE hdd = CreateDirectDraw();
+
+    if (!hdd)
+        return;
+
+    ok_int(NtGdiDdQueryDirectDrawObject(hdd, &Info, Flags, NULL, NULL, NULL, (LPDDSURFACEDESC)Texture,
+                                        &NumHeaps, NULL, &NumFourCC, FourCC), TRUE);
+    ok_int(NtGdiDdQueryDirectDrawObject(hdd, s_pReserved, Flags, NULL, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, NULL), FALSE);
+    ok_int(NtGdiDdQueryDirectDrawObject(hdd, KERNEL_ADDRESS, Flags, NULL, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, NULL), FALSE);
+    ok_int(NtGdiDdQueryDirectDrawObject(hdd, &Info, KERNEL_ADDRESS, NULL, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, NULL), FALSE);
+    ok_int(NtGdiDdQueryDirectDrawObject(hdd, &Info, Flags, KERNEL_ADDRESS, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, NULL), FALSE);
+    ok_int(NtGdiDdQueryDirectDrawObject(hdd, &Info, Flags, NULL, NULL, NULL, NULL, &NumHeaps, NULL, KERNEL_ADDRESS, NULL), FALSE);
+    /* The object still works, it is not locked */
+    ok_int(NtGdiDdQueryDirectDrawObject(hdd, &Info, Flags, NULL, NULL, NULL, NULL, &NumHeaps, NULL, &NumFourCC, NULL), TRUE);
+}
+
+static void Test_DdGetDriverInfo(void)
+{
+    /* GUID_KernelCaps */
+    static const GUID s_KernelCaps = { 0xFFAA7540, 0x7AA8, 0x11D0, { 0x9B, 0x06, 0x00, 0xA0, 0xC9, 0x03, 0xA3, 0xB8 } };
+    HANDLE hdd = CreateDirectDraw();
+    DD_GETDRIVERINFODATA Data;
+    static BYTE Buffer[1024];
+
+    if (!hdd)
+        return;
+
+    ZeroMemory(&Data, sizeof(Data));
+    Data.dwSize = sizeof(Data);
+    Data.guidInfo = s_KernelCaps;
+    Data.dwExpectedSize = sizeof(Buffer);
+    Data.lpvData = Buffer;
+    NtGdiDdGetDriverInfo(hdd, &Data);
+    Data.lpvData = s_pReserved;
+    NtGdiDdGetDriverInfo(hdd, &Data);
+    Data.lpvData = KERNEL_ADDRESS;
+    NtGdiDdGetDriverInfo(hdd, &Data);
+    NtGdiDdGetDriverInfo(hdd, s_pReserved);
+    NtGdiDdGetDriverInfo(hdd, KERNEL_ADDRESS);
+    ok(TRUE, "\n");
 }
 
 START_TEST(NtGdiProbe)
@@ -927,6 +986,8 @@ START_TEST(NtGdiProbe)
         Test_EngLockSurface,
         Test_DdLock,
         Test_DdUnlock,
+        Test_DdQueryDirectDrawObject, /* 41 */
+        Test_DdGetDriverInfo,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
