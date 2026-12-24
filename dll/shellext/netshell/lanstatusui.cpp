@@ -1267,6 +1267,13 @@ CLanStatus::InitializeNetTaskbarNotifications()
         if (FAILED(hr))
             continue;
 
+        /* A disabled adapter gets no icon before it is enabled */
+        if (pCandidateProps->Status == NCS_DISCONNECTED)
+        {
+            NcFreeNetconProperties(pCandidateProps);
+            continue;
+        }
+
         BOOL bKnown = FALSE;
         for (pItem = m_pHead; pItem; pItem = pItem->pNext)
         {
