@@ -62,6 +62,7 @@ list(APPEND SOURCE
     ScrollBarWndExtra.c
     ScrollDC.c
     ScrollWindowEx.c
+    SendMessageDestroy.c
     SendMessageTimeout.c
     SetActiveWindow.c
     SetCursorPos.c
