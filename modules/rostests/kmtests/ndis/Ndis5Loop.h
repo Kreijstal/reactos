@@ -30,6 +30,15 @@
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x901, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 #define IOCTL_NDIS5LOOP_CLOSE \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x902, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+/* In: ULONG, how the miniport ends the send that it holds */
+#define IOCTL_NDIS5LOOP_CLOSE_SENDING \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x903, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+
+/* It completes the send */
+#define NDIS5LOOP_HELD_COMPLETE         0
+/* It hangs until it is reset */
+#define NDIS5LOOP_HELD_HANG             1
+#define NDIS5LOOP_HELD_MODES            2
 
 /* NdisMIndicateReceivePacket: the protocol may keep the packet */
 #define NDIS5LOOP_INDICATE_PACKET       0
@@ -41,6 +50,7 @@
 
 #define NDIS5LOOP_HOPS      64
 #define NDIS5LOOP_OPENS     100
+#define NDIS5LOOP_SENDS     5           /* Before the close: one held, the others queued */
 
 typedef struct _NDIS5LOOP_RESULTS
 {
@@ -55,6 +65,7 @@ typedef struct _NDIS5LOOP_RESULTS
     LONG NotCancelled;          /* NdisMCancelTimer did not cancel in time */
     LONG RunsAfterCancel;
     LONG RunsAfterReplace;      /* One per replaced timer */
+    LONG Resets;
 
     /* Protocol */
     LONG Received;
@@ -71,4 +82,7 @@ typedef struct _NDIS5LOOP_RESULTS
     LONG CloseCompleteIrql;
     LONG Opens;
     LONG PendingCloses;
+    LONG SendsAtClose;          /* Outstanding when NdisCloseAdapter returned */
+    LONG ClosingSends;          /* Completed with NDIS_STATUS_CLOSING */
+    LONG EarlyClose;            /* Closed while the miniport had a send */
 } NDIS5LOOP_RESULTS, *PNDIS5LOOP_RESULTS;

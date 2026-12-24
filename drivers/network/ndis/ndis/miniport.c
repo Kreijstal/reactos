@@ -195,6 +195,59 @@ MiniQueueSendIfBusy(
     return TRUE;
 }
 
+PNDIS_PACKET
+MiniDequeueSendOfBinding(
+    PLOGICAL_ADAPTER Adapter,
+    PADAPTER_BINDING Binding)
+/*
+ * FUNCTION: Takes a packet that a binding sent, and that waits for the
+ *           miniport, off the work queue
+ * RETURNS:
+ *     The packet, which the caller has to complete, or NULL if none waits
+ */
+{
+    PNDIS_MINIPORT_WORK_ITEM WorkItem, Previous = NULL;
+    PNDIS_PACKET Packet;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+
+    Packet = Adapter->NdisMiniportBlock.FirstPendingPacket;
+    if (Packet && (PADAPTER_BINDING)Packet->Reserved[1] == Binding)
+    {
+        Adapter->NdisMiniportBlock.FirstPendingPacket = NULL;
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        return Packet;
+    }
+
+    for (WorkItem = Adapter->WorkQueueHead;
+         WorkItem != NULL;
+         Previous = WorkItem, WorkItem = (PNDIS_MINIPORT_WORK_ITEM)WorkItem->Link.Next)
+    {
+        if (WorkItem->WorkItemType != NdisWorkItemSend &&
+            WorkItem->WorkItemType != NdisWorkItemSendLoopback)
+            continue;
+
+        Packet = WorkItem->WorkItemContext;
+        if ((PADAPTER_BINDING)Packet->Reserved[1] != Binding)
+            continue;
+
+        if (Previous)
+            Previous->Link.Next = WorkItem->Link.Next;
+        else
+            Adapter->WorkQueueHead = (PNDIS_MINIPORT_WORK_ITEM)WorkItem->Link.Next;
+        if (Adapter->WorkQueueTail == WorkItem)
+            Adapter->WorkQueueTail = Previous;
+
+        KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+        ExFreePool(WorkItem);
+        return Packet;
+    }
+
+    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    return NULL;
+}
+
 VOID
 MiniIndicateData(
     PLOGICAL_ADAPTER    Adapter,
@@ -585,6 +638,9 @@ MiniResetComplete(
                Status);
     }
     KeLowerIrql(OldIrql);
+
+    /* A send that the miniport refused before may go now */
+    MiniKickWorker(Adapter);
 }
 
 static
@@ -763,6 +819,10 @@ MiniSendComplete(
 
     /* A send waiting for the miniport may go now */
     MiniKickWorker(Adapter);
+
+    /* The protocol may have closed the binding: it can go now, and the
+     * adapter after it */
+    ProSendDone(AdapterBinding);
 }
 
 
@@ -1260,6 +1320,9 @@ MiniReset(
 
        NdisMIndicateStatus(Adapter, NDIS_STATUS_RESET_END, NULL, 0);
        NdisMIndicateStatusComplete(Adapter);
+
+       /* A send that the miniport refused before may go now */
+       MiniKickWorker(Adapter);
    }
 
    return Status;
@@ -1308,6 +1371,7 @@ MiniKickWorker(
         else
         {
             Adapter->WorkerQueued = TRUE;
+            KeClearEvent(&Adapter->WorkerIdleEvent);
             Queue = TRUE;
         }
     }
@@ -2082,6 +2146,7 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
       if (NdisStatus != NDIS_STATUS_SUCCESS)
         {
           Adapter->WorkerQueued = FALSE;
+          KeSetEvent(&Adapter->WorkerIdleEvent, IO_NO_INCREMENT, FALSE);
           KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
           return;
         }
@@ -2096,6 +2161,7 @@ MiniportWorker(IN PDEVICE_OBJECT DeviceObject, IN PVOID Context)
       if (!Adapter->WorkerRerun)
         {
           Adapter->WorkerQueued = FALSE;
+          KeSetEvent(&Adapter->WorkerIdleEvent, IO_NO_INCREMENT, FALSE);
           KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
           return;
         }
@@ -2598,16 +2664,27 @@ VOID
 MiniHalt(
     PLOGICAL_ADAPTER Adapter)
 /*
- * FUNCTION: Halts an initialized NDIS 5 miniport. Afterwards nothing calls
- *           it any more.
+ * FUNCTION: Halts an initialized NDIS 5 miniport that no protocol is bound
+ *           to. Afterwards nothing calls it any more.
  */
 {
+    KIRQL OldIrql;
+
     PAGED_CODE();
 
     /* MiniportHalt is not serialized with the check for hang: let one that
      * runs already finish */
     KeCancelTimer(&Adapter->NdisMiniportBlock.WakeUpDpcTimer.Timer);
     KeFlushQueuedDpcs();
+
+    /* The sends are complete with the last binding, but the worker may be on
+     * its way out still. It sets the event with the lock held */
+    KeWaitForSingleObject(&Adapter->WorkerIdleEvent, Executive, KernelMode, FALSE, NULL);
+    KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+    ASSERT(!Adapter->WorkerQueued);
+    ASSERT(!Adapter->WorkQueueHead);
+    ASSERT(!Adapter->NdisMiniportBlock.FirstPendingPacket);
+    KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
     /* Set this here so MiniportISR will be forced to run for interrupts generated in MiniportHalt */
     Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
@@ -2982,6 +3059,7 @@ NdisIPnPStopDevice(
  */
 {
   PLOGICAL_ADAPTER Adapter = (PLOGICAL_ADAPTER)DeviceObject->DeviceExtension;
+  extern VOID Ndis6UnbindProtocolsFromAdapter(PLOGICAL_ADAPTER);
 
   /* dev-nt6-1: Ndis6DispatchPnp handles IRP_MN_STOP_DEVICE with a
    * pass-through; this legacy path must never run for NDIS 6 adapters. */
@@ -2992,6 +3070,9 @@ NdisIPnPStopDevice(
 
   /* Remove adapter from global adapter list */
   ExInterlockedRemoveEntryList(&Adapter->ListEntry, &AdapterListLock);
+
+  /* They are bound again by the next start */
+  Ndis6UnbindProtocolsFromAdapter(Adapter);
 
   MiniHalt(Adapter);
 
@@ -3175,8 +3256,7 @@ NdisIPnPRemoveDevice(
         Adapter->NdisMiniportBlock.AllocatedResourcesTranslated = NULL;
     }
 
-    /* The halted miniport completed all its sends: nothing kicks the
-     * worker any more */
+    /* No sends without bindings: nothing kicks the worker any more */
     ASSERT(!Adapter->WorkerQueued);
     IoFreeWorkItem(Adapter->WorkerItem);
 
@@ -3399,6 +3479,7 @@ NdisIAddDevice(
   InitializeListHead(&Adapter->ProtocolListHead);
 
   /* One MiniportWorker run at a time (MiniKickWorker) */
+  KeInitializeEvent(&Adapter->WorkerIdleEvent, NotificationEvent, TRUE);
   Adapter->WorkerItem = IoAllocateWorkItem(DeviceObject);
   if (!Adapter->WorkerItem)
   {

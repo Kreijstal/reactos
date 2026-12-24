@@ -939,6 +939,9 @@ Ndis6UnbindProtocolsFromAdapter(
         while (!Ndis6WaitForBindingClose(&Adapter->ProtocolListHead, &Adapter->NdisMiniportBlock.Lock, Entry))
             ProAbandonBinding(Adapter, Entry);
     }
+
+    /* The check of a binding that was closing (ProCloseDpc) uses the adapter */
+    KeFlushQueuedDpcs();
 }
 
 /* ============================================================================

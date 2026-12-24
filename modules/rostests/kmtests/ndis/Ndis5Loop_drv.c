@@ -80,6 +80,9 @@ static ULONG Halts;
 static volatile LONG InMiniport;
 static volatile LONG TestTimerRuns;
 static ULONG IndicateMode;
+static volatile LONG HoldSends;     /* Keep one packet, refuse the others */
+static volatile LONG CompleteHeld;
+static PNDIS_PACKET HeldPacket;
 static ULONG PacketFilter;
 
 /* Protocol */
@@ -143,6 +146,19 @@ FreeEntry(
     ExInterlockedInsertTailList(&FreeList, &Entry->ListEntry, &QueueLock);
 }
 
+static
+VOID
+EndHeldSend(
+    _In_ NDIS_STATUS Status)
+{
+    PNDIS_PACKET Packet = HeldPacket;
+
+    HeldPacket = NULL;
+    HoldSends = 0;
+    if (Packet != NULL)
+        NdisMSendComplete(MiniportHandle, Packet, Status);
+}
+
 /* The "hardware" received what was sent */
 static
 VOID
@@ -158,6 +174,8 @@ LoopRxTimer(
     PNDIS_BUFFER Buffer;
 
     EnterMiniport();
+    if (InterlockedExchange(&CompleteHeld, 0))
+        EndHeldSend(NDIS_STATUS_SUCCESS);
     while ((ListEntry = ExInterlockedRemoveHeadList(&RxList, &QueueLock)) != NULL)
     {
         Entry = CONTAINING_RECORD(ListEntry, LOOP_ENTRY, ListEntry);
@@ -275,6 +293,15 @@ LoopSend(
     LONG Runs;
 
     EnterMiniport();
+    if (HoldSends)
+    {
+        BOOLEAN Held = (HeldPacket == NULL);
+
+        if (Held)
+            HeldPacket = Packet;
+        LeaveMiniport();
+        return Held ? NDIS_STATUS_PENDING : NDIS_STATUS_RESOURCES;
+    }
     ListEntry = ExInterlockedRemoveHeadList(&FreeList, &QueueLock);
     if (ListEntry == NULL)
     {
@@ -485,6 +512,10 @@ LoopReset(
     _Out_ PBOOLEAN AddressingReset,
     _In_ NDIS_HANDLE MiniportAdapterContext)
 {
+    EnterMiniport();
+    InterlockedIncrement(&Results.Resets);
+    EndHeldSend(NDIS_STATUS_REQUEST_ABORTED);
+    LeaveMiniport();
     *AddressingReset = FALSE;
     return NDIS_STATUS_SUCCESS;
 }
@@ -712,6 +743,8 @@ ProtoSendComplete(
     _In_ PNDIS_PACKET Packet,
     _In_ NDIS_STATUS Status)
 {
+    if (Status == NDIS_STATUS_CLOSING)
+        InterlockedIncrement(&Results.ClosingSends);
     FreeSendPacket(Packet);
     InterlockedDecrement(&SendsOutstanding);
 }
@@ -959,6 +992,8 @@ ProtoCloseAdapterComplete(
 {
     PTEST_BINDING Binding = ProtocolBindingContext;
 
+    if (Binding->Primary && SendsOutstanding != 0)
+        InterlockedIncrement(&Results.EarlyClose);
     Results.CloseCompleteIrql = KeGetCurrentIrql();
     InterlockedIncrement(&Results.CloseCompletes);
     InterlockedExchange(&Binding->Closed, 1);
@@ -1065,11 +1100,12 @@ OpenBinding(
 static
 BOOLEAN
 WaitForClose(
-    _In_ PTEST_BINDING Binding)
+    _In_ PTEST_BINDING Binding,
+    _In_ ULONG Seconds)
 {
     LARGE_INTEGER Timeout;
 
-    Timeout.QuadPart = -10000LL * 5000;
+    Timeout.QuadPart = -10000000LL * Seconds;
     if (KeWaitForSingleObject(&Binding->CloseEvent, Executive, KernelMode, FALSE, &Timeout) == STATUS_SUCCESS)
         return TRUE;
     Results.TimedOut++;
@@ -1088,7 +1124,7 @@ CloseBinding(
     {
         Results.PendingCloses++;
         /* NDIS still owns it if this fails */
-        if (!WaitForClose(Binding))
+        if (!WaitForClose(Binding, 5))
             return;
     }
     Binding->Magic = 0;
@@ -1190,6 +1226,50 @@ FinishTest(VOID)
     NdisFreePacketPool(TxPacketPool);
 }
 
+/* Closes a binding whose sends are not complete */
+static
+VOID
+TestCloseSending(
+    _In_ ULONG Mode)
+{
+    NDIS_STATUS Status;
+    ULONG i;
+
+    if (!StartTest(NDIS5LOOP_INDICATE_PACKET))
+        return;
+
+    /* The miniport takes the first one and refuses the second one, and the
+     * others wait behind that */
+    HoldSends = 1;
+    for (i = 0; i < NDIS5LOOP_SENDS; i++)
+        SendFrame(i, 0, 0);
+
+    NdisCloseAdapter(&Status, Primary->Handle);
+    Results.CloseStatus = Status;
+    Results.SendsAtClose = SendsOutstanding;
+    /* NDIS lost the binding of the sends */
+    if (Status != NDIS_STATUS_PENDING)
+        return;
+
+    Sleep(100);
+    if (Primary->Closed)
+        InterlockedIncrement(&Results.EarlyClose);
+
+    if (Mode == NDIS5LOOP_HELD_COMPLETE)
+    {
+        CompleteHeld = 1;
+        NdisMSetTimer(&RxTimer, 1);
+    }
+    if (!WaitForClose(Primary, 20))
+        return;
+
+    ExFreePoolWithTag(Primary, TAG_LOOP);
+    Primary = NULL;
+    NdisDeregisterProtocol(&Status, ProtocolHandle);
+    NdisFreeBufferPool(TxBufferPool);
+    NdisFreePacketPool(TxPacketPool);
+}
+
 static
 VOID
 TestTimers(VOID)
@@ -1272,7 +1352,7 @@ TestClose(
     if (Binding != NULL)
     {
         SendFrame(1, 0, 0);
-        if (WaitForClose(Binding))
+        if (WaitForClose(Binding, 5))
         {
             /* NDIS does not know it any more */
             SendFrame(2, 0, 0);
@@ -1335,6 +1415,8 @@ ControlDeviceControl(
         TestReceive(Mode);
     else if (Code == IOCTL_NDIS5LOOP_CLOSE)
         TestClose(Mode);
+    else if (Code == IOCTL_NDIS5LOOP_CLOSE_SENDING && Mode < NDIS5LOOP_HELD_MODES)
+        TestCloseSending(Mode);
     else
         Status = STATUS_INVALID_DEVICE_REQUEST;
 
