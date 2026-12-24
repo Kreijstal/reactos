@@ -194,8 +194,45 @@ ListConnection(INetConnectionManager *Manager, const GUID *Guid, NETCON_STATUS *
     return Found;
 }
 
+/* Send all the time, also while an adapter is being bound */
+static volatile LONG StopSender;
+
+static
+DWORD
+WINAPI
+SenderThread(PVOID Parameter)
+{
+    struct sockaddr_in Address = { AF_INET };
+    BOOL Broadcast = TRUE;
+    WSADATA WsaData;
+    ULONG Sent = 0;
+    SOCKET Socket;
+
+    if (WSAStartup(MAKEWORD(2, 2), &WsaData))
+        return 0;
+    Socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (Socket != INVALID_SOCKET)
+    {
+        setsockopt(Socket, SOL_SOCKET, SO_BROADCAST, (const char *)&Broadcast, sizeof(Broadcast));
+        Address.sin_port = htons(9);
+        Address.sin_addr.s_addr = INADDR_BROADCAST;
+        while (!StopSender)
+        {
+            if (sendto(Socket, "test", 4, 0, (struct sockaddr *)&Address, sizeof(Address)) == 4)
+                Sent++;
+            if (Sent % 16 == 0)
+                Sleep(1);
+        }
+        closesocket(Socket);
+    }
+    WSACleanup();
+    return Sent;
+}
+
 START_TEST(DisabledConnection)
 {
+    HANDLE hThread = NULL;
+    DWORD Sent = 0;
     TEST_CONNECTION Tests[MAX_CONNECTIONS];
     INetConnectionManager *Manager = NULL;
     IEnumNetConnection *Enum = NULL;
@@ -243,6 +280,9 @@ START_TEST(DisabledConnection)
         skip("No connected adapter\n");
         goto Cleanup;
     }
+
+    hThread = CreateThread(NULL, 0, SenderThread, NULL, 0, NULL);
+    ok(hThread != NULL, "No thread\n");
 
     /* One adapter goes and comes back */
     if (CM_Disable_DevNode(Tests[0].DevInst, 0) != CR_SUCCESS)
@@ -315,6 +355,14 @@ START_TEST(DisabledConnection)
     ok_int(GetStatus(&Tests[1]), NCS_CONNECTED);
 
 Cleanup:
+    if (hThread)
+    {
+        InterlockedExchange(&StopSender, 1);
+        ok_long(WaitForSingleObject(hThread, 30000), WAIT_OBJECT_0);
+        GetExitCodeThread(hThread, &Sent);
+        ok(Sent != 0, "Nothing was sent\n");
+        CloseHandle(hThread);
+    }
     for (i = 0; i < Count; i++)
         INetConnection_Release(Tests[i].Connection);
     if (Enum)

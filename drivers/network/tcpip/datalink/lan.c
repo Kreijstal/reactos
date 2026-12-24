@@ -836,6 +836,33 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
     return TRUE;
 }
 
+static VOID QueryPacketSizes(PLAN_ADAPTER Adapter)
+/*
+ * FUNCTION: Gets the sizes of the packets that an adapter can send
+ * ARGUMENTS:
+ *     Adapter = Pointer to LAN_ADAPTER structure
+ */
+{
+    NDIS_STATUS NdisStatus;
+    UINT Size;
+
+    /* Get maximum frame size */
+    NdisStatus = NDISCall(Adapter,
+                          NdisRequestQueryInformation,
+                          OID_GEN_MAXIMUM_FRAME_SIZE,
+                          &Size,
+                          sizeof(Size));
+    Adapter->MTU = (NdisStatus == NDIS_STATUS_SUCCESS) ? Size : 1500;
+
+    /* Get maximum packet size */
+    NdisStatus = NDISCall(Adapter,
+                          NdisRequestQueryInformation,
+                          OID_GEN_MAXIMUM_TOTAL_SIZE,
+                          &Size,
+                          sizeof(Size));
+    Adapter->MaxPacketSize = (NdisStatus == NDIS_STATUS_SUCCESS) ? Size : Adapter->MTU + Adapter->HeaderSize;
+}
+
 BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
 {
     PLAN_ADAPTER Adapter = Context->Adapter;
@@ -884,25 +911,8 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
 
         Adapter->Speed = Interface->Speed * 100L;
 
-        /* Get maximum frame size */
-        NdisStatus = NDISCall(Adapter,
-                              NdisRequestQueryInformation,
-                              OID_GEN_MAXIMUM_FRAME_SIZE,
-                              &Adapter->MTU,
-                              sizeof(Adapter->MTU));
-        if (NdisStatus != NDIS_STATUS_SUCCESS)
-            Adapter->MTU = 1500;
-
+        QueryPacketSizes(Adapter);
         Interface->MTU = Adapter->MTU;
-
-        /* Get maximum packet size */
-        NdisStatus = NDISCall(Adapter,
-                              NdisRequestQueryInformation,
-                              OID_GEN_MAXIMUM_TOTAL_SIZE,
-                              &Adapter->MaxPacketSize,
-                              sizeof(Adapter->MaxPacketSize));
-        if (NdisStatus != NDIS_STATUS_SUCCESS)
-            Adapter->MaxPacketSize = Adapter->MTU + Adapter->HeaderSize;
     }
 
     Adapter->State = Context->State;
@@ -1503,11 +1513,16 @@ BOOLEAN BindAdapter(
     TI_DbgPrint(DEBUG_DATALINK,("Adapter Description: %wZ\n",
                 &IF->Description));
 
-    /* Register interface with IP layer */
-    IPRegisterInterface(IF);
+    /* Datagrams can be sent as soon as the interface is registered, and the link
+     * may come up much later */
+    QueryPacketSizes(Adapter);
+    IF->MTU = Adapter->MTU;
 
     /* Store adapter context */
     Adapter->Context = IF;
+
+    /* Register interface with IP layer */
+    IPRegisterInterface(IF);
 
     /* Get the media state */
     NdisStatus = NDISCall(Adapter,
