@@ -345,6 +345,24 @@ static void Test_SetEmptyCursor(void)
     DestroyWindow(hwnd);
 }
 
+static void Test_DrawIconEx_Size(void)
+{
+    HCURSOR hcur = CreateEmptyCursor(FALSE);
+    CURSORDATA cd;
+    HDC hdc = GetDC(NULL);
+
+    /* Without a color bitmap the mask has both images, so it must be twice as high */
+    ZeroMemory(&cd, sizeof(cd));
+    cd.rt = (USHORT)(ULONG_PTR)RT_ICON;
+    cd.hbmMask = CreateBitmap(32, 32, 1, 1, NULL);
+    cd.bpp = 1;
+    cd.cx = cd.cy = 32;
+    ok(!NtUserSetCursorIconData(hcur, NULL, NULL, &cd), "The mask is too small\n");
+    NtUserDrawIconEx(hdc, 0, 0, hcur, 32, 32, 0, NULL, DI_NORMAL, FALSE, NULL);
+    ReleaseDC(NULL, hdc);
+    NtUserDestroyCursor(hcur, FALSE);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -368,6 +386,7 @@ START_TEST(NtUserProbe)
         Test_GetProcessDefaultLayout,
         Test_DestroyEmptyCursor,
         Test_SetEmptyCursor,
+        Test_DrawIconEx_Size,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
