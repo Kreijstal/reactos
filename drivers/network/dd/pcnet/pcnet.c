@@ -49,6 +49,59 @@ DriverEntry(
     IN PDRIVER_OBJECT DriverObject,
     IN PUNICODE_STRING RegistryPath);
 
+/*
+ * RAP selects the register that RDP and BDP access. Both accesses have to be
+ * made with the interrupt's lock held (NdisMSynchronizeWithInterrupt):
+ * MiniportISR uses RAP too, and restores the value that it found.
+ */
+typedef struct _INTERRUPT_STATUS
+{
+  PADAPTER Adapter;
+  USHORT Csr0;
+} INTERRUPT_STATUS, *PINTERRUPT_STATUS;
+
+static BOOLEAN
+NTAPI
+MiSyncAcknowledgeInterrupt(
+    IN PVOID SynchronizeContext)
+/*
+ * FUNCTION: Read the interrupt flags and clear them
+ * ARGUMENTS:
+ *     SynchronizeContext: INTERRUPT_STATUS
+ * RETURNS:
+ *     TRUE if the chip has an interrupt
+ */
+{
+  PINTERRUPT_STATUS Status = SynchronizeContext;
+  PADAPTER Adapter = Status->Adapter;
+
+  NdisRawWritePortUshort(Adapter->PortOffset + RAP, CSR0);
+  NdisRawReadPortUshort(Adapter->PortOffset + RDP, &Status->Csr0);
+  if (!(Status->Csr0 & CSR0_INTR))
+    return FALSE;
+
+  /* Clear interrupt flags early to avoid race conditions. */
+  NdisRawWritePortUshort(Adapter->PortOffset + RDP, Status->Csr0);
+  return TRUE;
+}
+
+static BOOLEAN
+NTAPI
+MiSyncEnableInterrupt(
+    IN PVOID SynchronizeContext)
+/*
+ * FUNCTION: Let the chip interrupt again
+ * ARGUMENTS:
+ *     SynchronizeContext: Adapter context
+ */
+{
+  PADAPTER Adapter = (PADAPTER)SynchronizeContext;
+
+  NdisRawWritePortUshort(Adapter->PortOffset + RAP, CSR0);
+  NdisRawWritePortUshort(Adapter->PortOffset + RDP, CSR0_IENA);
+  return TRUE;
+}
+
 static VOID
 NTAPI
 MiniportHandleInterrupt(
@@ -62,6 +115,7 @@ MiniportHandleInterrupt(
  */
 {
   PADAPTER Adapter = (PADAPTER)MiniportAdapterContext;
+  INTERRUPT_STATUS Status;
   USHORT Data;
   UINT i = 0;
 
@@ -71,15 +125,12 @@ MiniportHandleInterrupt(
 
   NdisDprAcquireSpinLock(&Adapter->Lock);
 
-  NdisRawWritePortUshort(Adapter->PortOffset + RAP, CSR0);
-  NdisRawReadPortUshort(Adapter->PortOffset + RDP, &Data);
-
-  DPRINT("CSR0 is 0x%x\n", Data);
-
-  while((Data & CSR0_INTR) && i++ < INTERRUPT_LIMIT)
+  Status.Adapter = Adapter;
+  while(i++ < INTERRUPT_LIMIT &&
+        NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject, MiSyncAcknowledgeInterrupt, &Status))
     {
-      /* Clear interrupt flags early to avoid race conditions. */
-      NdisRawWritePortUshort(Adapter->PortOffset + RDP, Data);
+      Data = Status.Csr0;
+      DPRINT("CSR0 is 0x%x\n", Data);
 
       if(Data & CSR0_ERR)
         {
@@ -211,15 +262,10 @@ MiniportHandleInterrupt(
         {
           DPRINT("UNHANDLED INTERRUPT CSR0 0x%x\n", Data);
         }
-
-      NdisRawReadPortUshort(Adapter->PortOffset + RDP, &Data);
     }
 
   /* re-enable interrupts */
-  NdisRawWritePortUshort(Adapter->PortOffset + RDP, CSR0_IENA);
-
-  NdisRawReadPortUshort(Adapter->PortOffset + RDP, &Data);
-  DPRINT("CSR0 is now 0x%x\n", Data);
+  NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject, MiSyncEnableInterrupt, Adapter);
 
   NdisDprReleaseSpinLock(&Adapter->Lock);
 }
@@ -671,18 +717,20 @@ MiniportMediaDetectionTimer(
     }
 }
 
-static VOID
-MiInitChip(
-    PADAPTER Adapter)
+static BOOLEAN
+NTAPI
+MiSyncInitChip(
+    IN PVOID SynchronizeContext)
 /*
  * FUNCTION: Initialize and start the PCNET chip
  * ARGUMENTS:
- *     Adapter: pointer to the miniport's adapter struct
+ *     SynchronizeContext: Adapter context
  * NOTES:
  *     - should be coded to detect failure and return an error
  *     - the vmware virtual lance chip doesn't support 32-bit i/o so don't do that.
  */
 {
+  PADAPTER Adapter = (PADAPTER)SynchronizeContext;
   USHORT Data = 0;
 
   DPRINT("Called\n");
@@ -770,16 +818,18 @@ MiInitChip(
   DPRINT("card started\n");
 
   Adapter->Flags &= ~RESET_IN_PROGRESS;
+  return TRUE;
 }
 
 #if DBG
 static BOOLEAN
-MiTestCard(
-    PADAPTER Adapter)
+NTAPI
+MiSyncTestCard(
+    IN PVOID SynchronizeContext)
 /*
  * FUNCTION: Test the NIC
  * ARGUMENTS:
- *     Adapter: pointer to the miniport's adapter struct
+ *     SynchronizeContext: Adapter context
  * RETURNS:
  *     TRUE if the test succeeds
  *     FALSE otherwise
@@ -788,6 +838,7 @@ MiTestCard(
  *       at the very end of initialization.
  */
 {
+  PADAPTER Adapter = (PADAPTER)SynchronizeContext;
   int i = 0;
   UCHAR address[6];
   USHORT Data = 0;
@@ -875,7 +926,7 @@ MiniportInitialize(
  *     NDIS_STATUS_ADAPTER_NOT_FOUND on not finding the adapter
  * NOTES:
  *     - Called by NDIS at PASSIVE_LEVEL, once per detected card
- *     - Will int 3 on failure of MiTestCard if DBG=1
+ *     - Will int 3 on failure of MiSyncTestCard if DBG=1
  */
 {
   UINT i = 0;
@@ -999,7 +1050,7 @@ MiniportInitialize(
       DPRINT("Interrupt registered successfully\n");
 
       /* Initialize and start the chip */
-      MiInitChip(Adapter);
+      NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject, MiSyncInitChip, Adapter);
 
       Status = NDIS_STATUS_SUCCESS;
     }
@@ -1039,7 +1090,7 @@ MiniportInitialize(
                                           MiniportShutdown);
 
 #if DBG
-      if(!MiTestCard(Adapter))
+      if(!NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject, MiSyncTestCard, Adapter))
         ASSERT(0);
 #endif
     }
