@@ -6388,6 +6388,7 @@ MiFlushDirtySegmentRun(
     LARGE_INTEGER RunStart = *Offset;
     LARGE_INTEGER Cursor = *Offset;
     PFN_NUMBER Pages[MM_FLUSH_BATCH_PAGES];
+    BOOLEAN Held[MM_FLUSH_BATCH_PAGES];
     ULONG Count = 0;
     ULONG i;
     KIRQL PfnIrql;
@@ -6438,6 +6439,12 @@ MiFlushDirtySegmentRun(
             break;
         }
         MmReferencePage(Page);
+
+        /* Somebody else holds it, maybe a device that writes to it later than
+         * we do. Nothing tells us when that is done (MmUnlockPages can't get at
+         * the segment), so what we write now may not be the last of it. A lock
+         * taken from now on needs a mapping, whose dirty bit remains. */
+        Held[Count] = (MmGetReferenceCountPage(Page) > 2);
         MiReleasePfnLock(PfnIrql);
 
         /* Mark write-in-progress, bump share count, clear dirty. */
@@ -6495,7 +6502,7 @@ MiFlushDirtySegmentRun(
         Entry = MmGetPageEntrySectionSegment(Segment, &PageOff);
         ASSERT(PFN_FROM_SSE(Entry) == Pages[i]);
 
-        if (!NT_SUCCESS(Status))
+        if (!NT_SUCCESS(Status) || Held[i])
             DirtyAgain = TRUE;
         else
             DirtyAgain = IS_DIRTY_SSE(Entry);
