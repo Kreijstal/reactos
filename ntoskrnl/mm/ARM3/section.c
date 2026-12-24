@@ -857,20 +857,27 @@ MiSegmentDelete(IN PSEGMENT Segment)
                 PageFrameIndex = PFN_FROM_PTE(&TempPte);
                 Pfn1 = MI_PFN_ELEMENT(PageFrameIndex);
 
-                /* As this is a paged-backed section, nobody should reference it anymore (no cache or whatever) */
-                ASSERT(Pfn1->u3.ReferenceCount == 0);
+                if (Pfn1->u3.e2.ReferenceCount != 0)
+                {
+                    /* Still locked for I/O, so it is on no list. Nobody else can
+                     * get at it: it is freed when it is unlocked. */
+                    ASSERT(Pfn1->u3.e1.PageLocation == TransitionPage);
+                    MI_SET_PFN_DELETED(Pfn1);
+                }
+                else
+                {
+                    /* It should be in standby or modified list */
+                    ASSERT((Pfn1->u3.e1.PageLocation == ModifiedPageList) || (Pfn1->u3.e1.PageLocation == StandbyPageList));
 
-                /* And it should be in standby or modified list */
-                ASSERT((Pfn1->u3.e1.PageLocation == ModifiedPageList) || (Pfn1->u3.e1.PageLocation == StandbyPageList));
+                    /* Unlink it and put it back in free list */
+                    MiUnlinkPageFromList(Pfn1);
 
-                /* Unlink it and put it back in free list */
-                MiUnlinkPageFromList(Pfn1);
+                    /* Temporarily mark this as active and make it free again */
+                    Pfn1->u3.e1.PageLocation = ActiveAndValid;
+                    MI_SET_PFN_DELETED(Pfn1);
 
-                /* Temporarily mark this as active and make it free again */
-                Pfn1->u3.e1.PageLocation = ActiveAndValid;
-                MI_SET_PFN_DELETED(Pfn1);
-
-                MiInsertPageInFreeList(PageFrameIndex);
+                    MiInsertPageInFreeList(PageFrameIndex);
+                }
             }
             else if (TempPte.u.Soft.PageFileHigh != 0)
             {
