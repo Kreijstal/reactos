@@ -58,6 +58,10 @@ KsDispatchQuerySecurity(
     }
     _SEH2_END;
 
+    /* the I/O manager gets the length only when the request does not fail, and makes it an error again */
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+        Status = STATUS_BUFFER_OVERFLOW;
+
     DPRINT("SeQuerySecurityDescriptorInfo Status %x\n", Status);
     /* store result */
     Irp->IoStatus.Status = Status;

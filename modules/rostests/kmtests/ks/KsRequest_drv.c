@@ -17,6 +17,8 @@ typedef struct _REQUEST_EXTENSION
     KSPIN_LOCK EventLock;
     PKSDEFAULTCLOCK Clock;
     ULONGLONG Value;
+    KSOBJECT_CREATE_ITEM CreateItem;
+    SECURITY_DESCRIPTOR SecurityDescriptor;
 } REQUEST_EXTENSION, *PREQUEST_EXTENSION;
 
 static const GUID TestSet = { STATIC_KSTEST_SET };
@@ -282,6 +284,12 @@ RequestDispatch(
         return KsDispatchIrp(DeviceObject, Irp);
 
     Irp->IoStatus.Information = 0;
+    if (IoStack->MajorFunction == IRP_MJ_QUERY_SECURITY)
+    {
+        KSCREATE_ITEM_IRP_STORAGE(Irp) = &Extension->CreateItem;
+        return KsDispatchQuerySecurity(DeviceObject, Irp);
+    }
+
     if (IoStack->MajorFunction == IRP_MJ_CREATE)
     {
         if (IsClass(&IoStack->FileObject->FileName, AllocatorClass, sizeof(AllocatorClass) - sizeof(UNICODE_NULL)))
@@ -356,6 +364,12 @@ TestRequestDevice(
         Status = KsAllocateDefaultClock(&Extension->Clock);
         ok_eq_hex(Status, STATUS_SUCCESS);
 
+        /* a descriptor without a dacl */
+        RtlCreateSecurityDescriptor(&Extension->SecurityDescriptor, SECURITY_DESCRIPTOR_REVISION);
+        RtlSetDaclSecurityDescriptor(&Extension->SecurityDescriptor, TRUE, NULL, FALSE);
+        Extension->CreateItem.SecurityDescriptor = &Extension->SecurityDescriptor;
+
+        KmtRegisterIrpHandler(IRP_MJ_QUERY_SECURITY, RequestDevice, RequestDispatch);
         KmtRegisterIrpHandler(IRP_MJ_CREATE, RequestDevice, RequestDispatch);
         KmtRegisterIrpHandler(IRP_MJ_CLOSE, RequestDevice, RequestDispatch);
         KmtRegisterIrpHandler(IRP_MJ_DEVICE_CONTROL, RequestDevice, RequestDispatch);
@@ -363,6 +377,7 @@ TestRequestDevice(
     }
     else
     {
+        KmtUnregisterIrpHandler(IRP_MJ_QUERY_SECURITY, RequestDevice, RequestDispatch);
         KmtUnregisterIrpHandler(IRP_MJ_CREATE, RequestDevice, RequestDispatch);
         KmtUnregisterIrpHandler(IRP_MJ_CLOSE, RequestDevice, RequestDispatch);
         KmtUnregisterIrpHandler(IRP_MJ_DEVICE_CONTROL, RequestDevice, RequestDispatch);
