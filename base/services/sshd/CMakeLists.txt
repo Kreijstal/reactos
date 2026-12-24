@@ -38,7 +38,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
 endif()
 add_dependencies(sshd_mbedtls psdk)
 
-add_executable(sshd sshd.c ed25519.c sshd.rc)
+add_executable(sshd sshd.c ed25519.c rsaverify.c sshd.rc)
 target_link_libraries(sshd sshd_mbedtls)
 set_module_type(sshd win32cui UNICODE)
 add_importlibs(sshd advapi32 secur32 userenv ws2_32 msvcrt kernel32 ntdll)

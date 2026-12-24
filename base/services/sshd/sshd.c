@@ -13,8 +13,9 @@
  *                   for network logons (LimitBlankPasswordUse), an account
  *                   with a blank password cannot log on: set one first, on
  *                   the serial console for instance
- *                   publickey, ssh-ed25519 and ecdsa-sha2-nistp256 (NT 6+):
- *                   the keys are where OpenSSH for Windows has them, see
+ *                   publickey (NT 6+), with ssh-ed25519, ecdsa-sha2-nistp256
+ *                   and RSA keys (rsa-sha2-512, rsa-sha2-256; no SHA-1): the
+ *                   keys are where OpenSSH for Windows has them, see
  *                   GetAuthorizedKeysPath
  *   channels        one "session" channel per connection, "shell" or "exec"
  * The shell is cmd.exe on pipes.  There is no pseudo terminal: a pty request
@@ -46,6 +47,7 @@
 #include <mbedtls/bignum.h>
 
 #include "ed25519.h"
+#include "rsaverify.h"
 
 #define SSHD_PORT 22
 #define SSHD_IDENT "SSH-2.0-ReactOS_sshd_1.0"
@@ -56,6 +58,7 @@
 #define MSG_DEBUG                   4
 #define MSG_SERVICE_REQUEST         5
 #define MSG_SERVICE_ACCEPT          6
+#define MSG_EXT_INFO                7
 #define MSG_KEXINIT                 20
 #define MSG_NEWKEYS                 21
 #define MSG_KEX_ECDH_INIT           30
@@ -79,6 +82,9 @@
 #define MSG_CHANNEL_FAILURE         100
 
 #define MAX_PACKET   (35000 + 2048)
+
+/* Signatures taken from clients */
+#define PUBLIC_KEY_ALGORITHMS "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256"
 #define OUR_WINDOW   (1024 * 1024)
 #define OUR_MAXPKT   32768
 
@@ -327,6 +333,7 @@ typedef struct _CONN
     DWORD CipherKeyLen;
     BYTE SessionId[32];
     BOOL HaveSessionId;
+    BOOL ClientTakesExtInfo;
     char ClientIdent[256];
     BUF ClientKexInit, ServerKexInit;
     BUF Packet;         /* last received payload */
@@ -561,6 +568,7 @@ CheckKexInit(CONN *c)
     b->Offset = 17;
     if (!GetString(b, &p, &n) || !NameListHas(p, n, "ecdh-sha2-nistp256"))
         return FALSE;
+    c->ClientTakesExtInfo = NameListHas(p, n, "ext-info-c");
     if (!GetString(b, &p, &n) || !NameListHas(p, n, "ecdsa-sha2-nistp256"))
         return FALSE;
     if (!GetString(b, &CipherList[0], &CipherLen[0]) || !GetString(b, &CipherList[1], &CipherLen[1]))
@@ -671,7 +679,7 @@ DoEcdh(CONN *c)
     BYTE Qs[65], H[32], Hash[32];
     size_t QsLen;
     BUF Ex, Reply, Sig, KeyBlob;
-    BOOL Ok = FALSE;
+    BOOL First = !c->HaveSessionId, Ok = FALSE;
 
     c->Packet.Offset = 1;
     if (!GetString(&c->Packet, &Qc, &QcLen))
@@ -753,6 +761,22 @@ DoEcdh(CONN *c)
     ActivateKeys(&c->Out, &c->PendingOut, c->CipherKeyLen);
     LeaveCriticalSection(&c->SendLock);
     Ok = TRUE;
+
+#if (_WIN32_WINNT >= 0x0600)
+    /* Right after our first NEWKEYS (RFC 8308): without this list a client
+     * does not know that it may use an RSA key with SHA-2 */
+    if (First && c->ClientTakesExtInfo)
+    {
+        BufReset(&Reply);
+        BufByte(&Reply, MSG_EXT_INFO);
+        BufU32(&Reply, 1);
+        BufCString(&Reply, "server-sig-algs");
+        BufCString(&Reply, PUBLIC_KEY_ALGORITHMS);
+        Ok = SendPacket(c, &Reply);
+    }
+#else
+    DBG_UNREFERENCED_LOCAL_VARIABLE(First);
+#endif
 
 Done:
     mbedtls_ecp_group_free(&Grp);
@@ -1277,9 +1301,9 @@ IsKeyAuthorized(HANDLE Token, const char *Type, const BYTE *Blob, DWORD BlobLen)
 }
 
 /* Checks a signature over Data; Blob is the public key, both as in RFC 4253,
- * 6.6, RFC 5656 and RFC 8709 */
+ * 6.6, RFC 5656, RFC 8332 and RFC 8709 */
 static BOOL
-VerifySignature(const char *Type, const BYTE *Blob, DWORD BlobLen,
+VerifySignature(const char *Algorithm, const char *Type, const BYTE *Blob, DWORD BlobLen,
                 const BYTE *Signature, DWORD SignatureLen, const BUF *Data)
 {
     BUF Key = { (BYTE *)Blob, BlobLen }, Sig = { (BYTE *)Signature, SignatureLen };
@@ -1288,7 +1312,7 @@ VerifySignature(const char *Type, const BYTE *Blob, DWORD BlobLen,
     BOOL Ok = FALSE;
 
     if (!GetString(&Key, &p, &n) || !StrEq(p, n, Type) ||
-        !GetString(&Sig, &p, &n) || !StrEq(p, n, Type) || !GetString(&Sig, &S, &SLen))
+        !GetString(&Sig, &p, &n) || !StrEq(p, n, Algorithm) || !GetString(&Sig, &S, &SLen))
     {
         return FALSE;
     }
@@ -1297,6 +1321,16 @@ VerifySignature(const char *Type, const BYTE *Blob, DWORD BlobLen,
     {
         return GetString(&Key, &Q, &QLen) && QLen == 32 && Key.Offset == Key.Length &&
                SLen == 64 && Ed25519Verify(Q, Data->Data, Data->Length, S);
+    }
+    else if (strcmp(Type, "ssh-rsa") == 0)
+    {
+        const BYTE *E, *N;
+        DWORD ELen, NLen;
+
+        return GetString(&Key, &E, &ELen) && GetString(&Key, &N, &NLen) &&
+               Key.Offset == Key.Length &&
+               RsaVerify(N, NLen, E, ELen, strcmp(Algorithm, "rsa-sha2-512") == 0,
+                         Data->Data, Data->Length, S, SLen);
     }
     else /* ecdsa-sha2-nistp256 */
     {
@@ -1340,7 +1374,14 @@ VerifySignature(const char *Type, const BYTE *Blob, DWORD BlobLen,
 static HANDLE
 PublicKeyAuth(CONN *c, PCWSTR Name, PCWSTR Domain, const BYTE *User, DWORD UserLen, BOOL *Answered)
 {
-    static const char *const Types[] = { "ssh-ed25519", "ecdsa-sha2-nistp256" };
+    /* The algorithm and the type of its keys */
+    static const char *const Types[][2] =
+    {
+        { "ssh-ed25519", "ssh-ed25519" },
+        { "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp256" },
+        { "rsa-sha2-512", "ssh-rsa" },
+        { "rsa-sha2-256", "ssh-rsa" },
+    };
     BUF *b = &c->Packet, r;
     const BYTE *Algorithm, *Blob, *Signature;
     DWORD AlgorithmLen, BlobLen, SignatureLen, i;
@@ -1356,7 +1397,7 @@ PublicKeyAuth(CONN *c, PCWSTR Name, PCWSTR Domain, const BYTE *User, DWORD UserL
     }
     for (i = 0; i < ARRAYSIZE(Types); i++)
     {
-        if (StrEq(Algorithm, AlgorithmLen, Types[i]))
+        if (StrEq(Algorithm, AlgorithmLen, Types[i][0]))
             break;
     }
     if (i == ARRAYSIZE(Types))
@@ -1369,7 +1410,7 @@ PublicKeyAuth(CONN *c, PCWSTR Name, PCWSTR Domain, const BYTE *User, DWORD UserL
         return NULL;
 
     BufInit(&r);
-    if (IsKeyAuthorized(Token, Types[i], Blob, BlobLen))
+    if (IsKeyAuthorized(Token, Types[i][1], Blob, BlobLen))
     {
         if (HasSignature)
         {
@@ -1381,7 +1422,8 @@ PublicKeyAuth(CONN *c, PCWSTR Name, PCWSTR Domain, const BYTE *User, DWORD UserL
             BufByte(&r, 1);
             BufString(&r, Algorithm, AlgorithmLen);
             BufString(&r, Blob, BlobLen);
-            Ok = !r.Error && VerifySignature(Types[i], Blob, BlobLen, Signature, SignatureLen, &r);
+            Ok = !r.Error && VerifySignature(Types[i][0], Types[i][1], Blob, BlobLen,
+                                             Signature, SignatureLen, &r);
             if (!Ok)
                 Log("sshd: bad signature for %S\n", Name);
         }
