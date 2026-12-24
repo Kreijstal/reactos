@@ -68,6 +68,7 @@ list(APPEND SOURCE
     MultiDisplayDC.c
     NtGdiAddFontResource.c
     NtGdiFontProbe.c
+    NtGdiProbe.c
     OffsetClipRgn.c
     OffsetRgn.c
     PaintRgn.c
