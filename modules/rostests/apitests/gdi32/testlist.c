@@ -53,6 +53,7 @@ extern void func_GetDIBits(void);
 extern void func_GetFontResourceInfoW(void);
 extern void func_GetGlyphIndices(void);
 extern void func_GetGlyphOutline(void);
+extern void func_GetKerningPairs(void);
 extern void func_GetObject(void);
 extern void func_GetObjectType(void);
 extern void func_GetPixel(void);
@@ -145,6 +146,7 @@ const struct test winetest_testlist[] =
     { "GetGlyphOutline", func_GetGlyphOutline },
     { "GetObjectType", func_GetObjectType },
     { "GetPixel", func_GetPixel },
+    { "GetKerningPairs", func_GetKerningPairs },
     { "GetObject", func_GetObject },
     { "GetRandomRgn", func_GetRandomRgn },
     { "GetStockObject", func_GetStockObject },
