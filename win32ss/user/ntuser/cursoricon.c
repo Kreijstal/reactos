@@ -382,7 +382,9 @@ FreeCurIconObject(
             UserDereferenceObject(AniCurIcon->aspcur[i]);
             NT_VERIFY(IntDestroyCurIconObject(AniCurIcon->aspcur[i]) == TRUE);
         }
-        ExFreePoolWithTag(AniCurIcon->aspcur, USERTAG_CURSOR);
+        /* There are no frames before NtUserSetCursorIconData was called */
+        if (AniCurIcon->aspcur)
+            ExFreePoolWithTag(AniCurIcon->aspcur, USERTAG_CURSOR);
     }
 
     if (CurIcon->CURSORF_flags & CURSORF_LRSHARED)

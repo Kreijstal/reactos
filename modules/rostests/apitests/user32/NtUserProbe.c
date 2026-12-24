@@ -314,6 +314,37 @@ static void Test_GetProcessDefaultLayout(void)
     ok_long(dwLayout, 0);
 }
 
+static HCURSOR CreateEmptyCursor(BOOL Animated)
+{
+    return (HCURSOR)NtUserCallOneParam(Animated, ONEPARAM_ROUTINE_CREATEEMPTYCUROBJECT);
+}
+
+static void Test_DestroyEmptyCursor(void)
+{
+    HCURSOR hcur = CreateEmptyCursor(TRUE);
+
+    ok(hcur != NULL, "No cursor\n");
+    ok_int(NtUserDestroyCursor(hcur, FALSE), TRUE);
+}
+
+static void Test_SetEmptyCursor(void)
+{
+    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, L"NtUserProbe", NULL, WS_POPUP | WS_VISIBLE, 0, 0,
+                                GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+                                NULL, NULL, GetModuleHandleW(NULL), NULL);
+    HCURSOR hcur = CreateEmptyCursor(TRUE), hcurOld;
+
+    /* The shape of the pointer only changes when it is above a window of the thread */
+    SetForegroundWindow(hwnd);
+    SetCursorPos(50, 50);
+    hcurOld = SetCursor(NULL);
+    NtUserSetCursor(hcur);
+    ok(TRUE, "\n");
+    NtUserSetCursor(hcurOld);
+    NtUserDestroyCursor(hcur, FALSE);
+    DestroyWindow(hwnd);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -335,6 +366,8 @@ START_TEST(NtUserProbe)
         Test_RedrawTitle,
         Test_NotifyWinEvent, /* 16 */
         Test_GetProcessDefaultLayout,
+        Test_DestroyEmptyCursor,
+        Test_SetEmptyCursor,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
