@@ -4788,8 +4788,6 @@ ftGdiGetGlyphOutline(
     }
     FT_Set_Transform(ft_face, &mat, NULL);
 
-    TEXTOBJ_UnlockText(TextObj);
-
     glyph_index = get_glyph_index_flagged(ft_face, wch, (iFormat & GGO_GLYPH_INDEX));
     iFormat &= ~GGO_GLYPH_INDEX;
 
@@ -4814,6 +4812,7 @@ ftGdiGetGlyphOutline(
         DPRINT1("WARNING: Failed to load and render glyph! [index: %u]\n", glyph_index);
         IntUnLockFreeType();
         ExFreePoolWithTag(potm, GDITAG_TEXT);
+        TEXTOBJ_UnlockText(TextObj);
         return GDI_ERROR;
     }
 
@@ -5199,10 +5198,12 @@ ftGdiGetGlyphOutline(
 
 Exit:
     IntUnLockFreeType();
+    TEXTOBJ_UnlockText(TextObj);
     return needed;
 
 Error:
     IntUnLockFreeType();
+    TEXTOBJ_UnlockText(TextObj);
     return GDI_ERROR;
 }
 
@@ -5548,7 +5549,6 @@ ftGdiGetTextCharsetInfo(
     }
     FontGdi = ObjToGDI(TextObj->Font, FONT);
     Face = FontGdi->SharedFace->Face;
-    TEXTOBJ_UnlockText(TextObj);
 
     memset(&fs, 0, sizeof(FONTSIGNATURE));
     IntLockFreeType();
@@ -5572,7 +5572,6 @@ ftGdiGetTextCharsetInfo(
         }
     }
     pOS2 = NULL;
-    IntUnLockFreeType();
     DPRINT("Csb 1=%x  0=%x\n", fs.fsCsb[1],fs.fsCsb[0]);
     if (fs.fsCsb[0] == 0)
     { /* Let's see if we can find any interesting cmaps */
@@ -5592,6 +5591,8 @@ ftGdiGetTextCharsetInfo(
             }
         }
     }
+    IntUnLockFreeType();
+    TEXTOBJ_UnlockText(TextObj);
     if (lpSig)
     {
         RtlCopyMemory(lpSig, &fs, sizeof(FONTSIGNATURE));
@@ -6834,6 +6835,7 @@ ftGdiGetKerningPairs( PFONTGDI Font,
     INT i = 0;
     FT_Face face = Font->SharedFace->Face;
 
+    IntLockFreeType();
     if (FT_HAS_KERNING(face) && face->charmap->encoding == FT_ENCODING_UNICODE)
     {
         FT_UInt previous_index = 0, glyph_index = 0;
@@ -6841,8 +6843,6 @@ ftGdiGetKerningPairs( PFONTGDI Font,
         FT_Vector delta;
 
         char_previous = char_code = FT_Get_First_Char(face, &glyph_index);
-
-        IntLockFreeType();
 
         while (glyph_index)
         {
@@ -6864,8 +6864,8 @@ ftGdiGetKerningPairs( PFONTGDI Font,
             char_previous = char_code;
             char_code = FT_Get_Next_Char(face, char_code, &glyph_index);
         }
-        IntUnLockFreeType();
     }
+    IntUnLockFreeType();
     return Count;
 }
 
@@ -8252,14 +8252,17 @@ GreGetGlyphIndicesW(
 
     PFONTGDI FontGDI = ObjToGDI(TextObj->Font, FONT);
     FT_Face Face = FontGDI->SharedFace->Face;
-    TEXTOBJ_UnlockText(TextObj);
 
     if (cwc == 0)
     {
+        DWORD cGlyphs = Face->num_glyphs;
+
+        TEXTOBJ_UnlockText(TextObj);
+
         // Only the exceptional query case (pwc == NULL && pgi == NULL && iMode == 0)
         // should return the number of glyphs. All other cwc == 0 cases must fail.
         if (!pwc && !pgi && !iMode)
-            return Face->num_glyphs; // Returns number of glyphs
+            return cGlyphs; // Returns number of glyphs
 
         return GDI_ERROR;
     }
@@ -8283,6 +8286,7 @@ GreGetGlyphIndicesW(
             pgi[i] = DefChar;
     }
     IntUnLockFreeType();
+    TEXTOBJ_UnlockText(TextObj);
 
     return cwc;
 }
