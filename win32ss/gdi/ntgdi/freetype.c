@@ -4725,25 +4725,19 @@ ftGdiGetGlyphOutline(
     FT_Glyph_Metrics metrics;
     INT left, right, top = 0, bottom = 0;
     FT_Int load_flags = FT_LOAD_DEFAULT;
-    FLOATOBJ eM11, widthRatio, eTemp;
+    FLOATOBJ widthRatio, eTemp;
     FT_Matrix mat, transMat = identityMat;
     BOOL needsTransform = FALSE;
     INT orientation;
     LONG aveWidth;
     INT adv, lsb, bbx; /* These three hold to widths of the unrotated chars */
     OUTLINETEXTMETRICW *potm;
-    XFORMOBJ xo;
-    XFORML xform;
     LOGFONTW *plf;
 
     DPRINT("%u, %08x, %p, %08lx, %p, %p\n", wch, iFormat, pgm,
            cjBuf, pvBuf, pmat2);
 
     pdcattr = dc->pdcattr;
-
-    XFORMOBJ_vInit(&xo, &dc->pdcattr->mxWorldToDevice);
-    XFORMOBJ_iGetXform(&xo, &xform);
-    FLOATOBJ_SetFloat(&eM11, xform.eM11);
 
     hFont = pdcattr->hlfntNew;
     TextObj = RealizeFontInit(hFont);
@@ -4796,13 +4790,9 @@ ftGdiGetGlyphOutline(
         return GDI_ERROR;
     }
     IntGetTextTransform(dc, ft_face, &mat, NULL);
-    if (pdcattr->iGraphicsMode != GM_ADVANCED)
-    {
-        /* The width follows the scale of the height */
-        FLOATOBJ_SetLong(&eM11, mat.xx);
-        FLOATOBJ_DivLong(&eM11, 0x00010000);
-    }
-    FT_Set_Transform(ft_face, &mat, NULL);
+
+    /* The matrix becomes a part of transMat below, FreeType must not apply it too */
+    FT_Set_Transform(ft_face, NULL, NULL);
 
     glyph_index = get_glyph_index_flagged(ft_face, wch, (iFormat & GGO_GLYPH_INDEX));
     iFormat &= ~GGO_GLYPH_INDEX;
@@ -4855,9 +4845,8 @@ ftGdiGetGlyphOutline(
     FLOATOBJ_Set1(&widthRatio);
     if (aveWidth && potm)
     {
-        // widthRatio = aveWidth * eM11 / potm->otmTextMetrics.tmAveCharWidth
+        // widthRatio = aveWidth / potm->otmTextMetrics.tmAveCharWidth
         FLOATOBJ_SetLong(&widthRatio, aveWidth);
-        FLOATOBJ_Mul(&widthRatio, &eM11);
         FLOATOBJ_DivLong(&widthRatio, potm->otmTextMetrics.tmAveCharWidth);
     }
 
