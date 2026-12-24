@@ -1525,7 +1525,15 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
     {
         ExAcquireResourceSharedLite(Resource, TRUE);
     }
-    else if (!ExAcquireResourceExclusiveLite(Resource, BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT)))
+    /* The modified page writer must not wait for a file, as in
+     * NtfsAcquireForModWrite: who has it may be waiting for a page, and there
+     * are none until the writer goes on. It comes back for this one later.
+     * The volume stream is another matter: what is written to it from here is
+     * part of writing the file, which already began. */
+    else if (!ExAcquireResourceExclusiveLite(Resource,
+                                             BooleanFlagOn(IrpContext->Flags, IRPCONTEXT_CANWAIT) &&
+                                             !((Irp->Flags & IRP_PAGING_IO) && !(Fcb->Flags & FCB_IS_VOLUME_STREAM) &&
+                                               IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP)))
     {
         return STATUS_CANT_WAIT;
     }
