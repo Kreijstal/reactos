@@ -149,6 +149,63 @@ static void TestThreadBlocks(void)
     ok(After < Before + 512 * 1024, "2000 ended threads left %Iu KB behind\n", (After - Before) / 1024);
 }
 
+static LONG EndDuringAttach;
+
+/* Ends a thread before the loader is done with it. The thread owns the loader
+ * lock here, which nobody could get again without the release. */
+static VOID NTAPI AttachCallback(PVOID Module, DWORD Reason, PVOID Reserved)
+{
+    PRTL_CRITICAL_SECTION LoaderLock;
+
+    if (Reason != DLL_THREAD_ATTACH || !EndDuringAttach)
+        return;
+
+    LoaderLock = NtCurrentTeb()->ProcessEnvironmentBlock->LoaderLock;
+    while (LoaderLock->OwningThread == NtCurrentTeb()->ClientId.UniqueThread)
+        RtlLeaveCriticalSection(LoaderLock);
+    ExitThread(5);
+}
+
+#ifdef _MSC_VER
+#pragma section(".CRT$XLB", long, read)
+__declspec(allocate(".CRT$XLB"))
+#else
+__attribute__((section(".CRT$XLB"), used))
+#endif
+PIMAGE_TLS_CALLBACK ThreadStackFreeTlsCallback = AttachCallback;
+
+static void TestEndDuringAttach(void)
+{
+    SIZE_T Before = 0, After;
+    HANDLE Thread;
+    DWORD ExitCode = 0;
+    int i;
+
+    EndDuringAttach = TRUE;
+    for (i = 0; i < 2500; i++)
+    {
+        if (i == 500)
+            Before = GetCommittedMemory();
+        Thread = CreateThread(NULL, 0, EmptyThread, NULL, 0, NULL);
+        if (!Thread)
+            break;
+        if (WaitForSingleObject(Thread, 10000) != WAIT_OBJECT_0)
+        {
+            CloseHandle(Thread);
+            break;
+        }
+        GetExitCodeThread(Thread, &ExitCode);
+        CloseHandle(Thread);
+        if (ExitCode != 5)
+            break;
+    }
+    EndDuringAttach = FALSE;
+    ok(i == 2500, "Thread %d did not end in the callback, exit code %lu, error %lu\n",
+       i, ExitCode, GetLastError());
+    After = GetCommittedMemory();
+    ok(After < Before + 512 * 1024, "2000 threads left %Iu KB behind\n", (After - Before) / 1024);
+}
+
 static PVOID FirstFiber, FirstStack, SecondStack;
 
 static PVOID GetStackAllocation(void)
@@ -216,4 +273,5 @@ START_TEST(ThreadStackFree)
     TestFiber();
     TestManyThreads();
     TestThreadBlocks();
+    TestEndDuringAttach();
 }
