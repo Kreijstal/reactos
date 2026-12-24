@@ -66,6 +66,29 @@ static void Test_CreateDIBitmap(void)
     ok(hbm == NULL, "hbm is %p\n", hbm);
 }
 
+static void Test_CreateDIBSection(void)
+{
+    BYTE Buffer[sizeof(BITMAPINFOHEADER) + 256 * sizeof(RGBQUAD)];
+    DWORD Before = GetHandleCount(), After;
+    PVOID pvBits = NULL;
+    HBITMAP hbm;
+
+    InitBitmapInfo(Buffer, 10, 10, 24);
+    hbm = NtGdiCreateDIBSection(s_hdc, NULL, 0, (PBITMAPINFO)Buffer, DIB_RGB_COLORS, sizeof(BITMAPINFOHEADER), 0, 0, &pvBits);
+    ok(hbm != NULL && pvBits != NULL, "hbm is %p, pvBits is %p\n", hbm, pvBits);
+    DeleteObject(hbm);
+
+    hbm = NtGdiCreateDIBSection(s_hdc, NULL, 0, (PBITMAPINFO)Buffer, DIB_RGB_COLORS, sizeof(BITMAPINFOHEADER), 0, 0, s_pReserved);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+    hbm = NtGdiCreateDIBSection(s_hdc, NULL, 0, (PBITMAPINFO)Buffer, DIB_RGB_COLORS, sizeof(BITMAPINFOHEADER), 0, 0, KERNEL_ADDRESS);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+    hbm = NtGdiCreateDIBSection(s_hdc, NULL, 0, s_pReserved, DIB_RGB_COLORS, sizeof(BITMAPINFOHEADER), 0, 0, &pvBits);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+
+    After = GetHandleCount();
+    ok(After == Before, "There were %lu objects, now %lu\n", Before, After);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -78,6 +101,7 @@ START_TEST(NtGdiProbe)
     static void (* const s_Tests[])(void) =
     {
         Test_CreateDIBitmap, /* 1 */
+        Test_CreateDIBSection,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
