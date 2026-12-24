@@ -2563,6 +2563,32 @@ NtUserTranslateMessage(LPMSG lpMsg, UINT flags)
 
 LRESULT APIENTRY ScrollBarWndProc(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 
+/* Is this the lParam of a WM_SETTINGCHANGE message for the environment? */
+static BOOL
+IntIsEnvironmentString(LPARAM lParam)
+{
+    static const WCHAR szEnvironment[] = L"Environment";
+    PCWSTR pwsz = (PCWSTR)lParam;
+    BOOL Ret = TRUE;
+    UINT i;
+
+    _SEH2_TRY
+    {
+        for (i = 0; Ret && i < _countof(szEnvironment); ++i)
+        {
+            ProbeForRead(&pwsz[i], sizeof(WCHAR), 1);
+            Ret = (RtlUpcaseUnicodeChar(pwsz[i]) == RtlUpcaseUnicodeChar(szEnvironment[i]));
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Ret = FALSE;
+    }
+    _SEH2_END;
+
+    return Ret;
+}
+
 BOOL APIENTRY
 NtUserMessageCall( HWND hWnd,
                    UINT Msg,
@@ -2798,7 +2824,7 @@ NtUserMessageCall( HWND hWnd,
                         }
                         ExFreePoolWithTag(List, USERTAG_WINDOWLIST);
                      }
-                     if (lParam && !wParam && _wcsicmp((WCHAR*)lParam, L"Environment") == 0)
+                     if (Msg == WM_SETTINGCHANGE && lParam && !wParam && IntIsEnvironmentString(lParam))
                      {
                          /* Handle Broadcast of WM_SETTINGCHAGE for Environment */
                          co_IntDoSendMessage(HWND_BROADCAST, WM_SETTINGCHANGE,
