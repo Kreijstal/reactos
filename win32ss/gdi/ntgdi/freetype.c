@@ -6841,47 +6841,132 @@ ftGdiRealizationInfo(PFONTGDI Font, PREALIZATION_INFO Info)
 }
 
 
+/* Maps the glyphs to the first character that shows them */
+static VOID
+IntGetGlyphToChar(
+    _In_ FT_Face face,
+    _Out_writes_(face->num_glyphs) PWCHAR pwcGlyphs)
+{
+    FT_UInt glyph_index;
+    FT_ULong ch;
+
+    RtlZeroMemory(pwcGlyphs, face->num_glyphs * sizeof(WCHAR));
+    for (ch = FT_Get_First_Char(face, &glyph_index);
+         glyph_index != 0 && ch <= 0xFFFF;
+         ch = FT_Get_Next_Char(face, ch, &glyph_index))
+    {
+        if (glyph_index >= face->num_glyphs || pwcGlyphs[glyph_index] != 0)
+            continue;
+
+        /* See get_glyph_index_symbol */
+        if (face_has_symbol_charmap(face) && ch >= 0xF000 && ch < 0xF100)
+            pwcGlyphs[glyph_index] = (WCHAR)(ch - 0xF000);
+        else
+            pwcGlyphs[glyph_index] = (WCHAR)ch;
+    }
+}
+
+#define KERN_WORD(pb) ((USHORT)(((pb)[0] << 8) | (pb)[1]))
+
+/*
+ * Returns the pairs of the horizontal format 0 tables, which are also those
+ * that FT_Get_Kerning uses. Without a buffer, returns the number of all pairs.
+ */
 DWORD
 FASTCALL
-ftGdiGetKerningPairs( PFONTGDI Font,
-                      DWORD cPairs,
-                      LPKERNINGPAIR pKerningPair)
+ftGdiGetKerningPairs(
+    _In_ PTEXTOBJ TextObj,
+    _In_ const TEXTWIDTHSCALE *pScale,
+    _In_ DWORD cPairs,
+    _Out_writes_opt_(cPairs) LPKERNINGPAIR pKerningPair)
 {
+    PFONTGDI FontGDI = ObjToGDI(TextObj->Font, FONT);
+    FT_Face face = FontGDI->SharedFace->Face;
+    FT_ULong cjKern = 0, offTable, offPair;
+    PWCHAR pwcGlyphs = NULL;
+    PBYTE pbKern = NULL;
     DWORD Count = 0;
-    INT i = 0;
-    FT_Face face = Font->SharedFace->Face;
+    UINT i, cTables, nPairs, left, right;
+    SHORT sValue;
+    LONG Amount;
 
     IntLockFreeType();
-    if (FT_HAS_KERNING(face) && face->charmap->encoding == FT_ENCODING_UNICODE)
+
+    /* The amounts depend on the size of the font */
+    if (!FT_IS_SFNT(face) || !face->charmap || face->num_glyphs <= 0 ||
+        !TextIntUpdateSize(TextObj, FontGDI, FALSE))
     {
-        FT_UInt previous_index = 0, glyph_index = 0;
-        FT_ULong char_code, char_previous;
-        FT_Vector delta;
+        goto Exit;
+    }
 
-        char_previous = char_code = FT_Get_First_Char(face, &glyph_index);
+    if (FT_Load_Sfnt_Table(face, TTAG_kern, 0, NULL, &cjKern) || cjKern < 4)
+        goto Exit;
 
-        while (glyph_index)
+    pbKern = ExAllocatePoolWithTag(PagedPool, cjKern, GDITAG_TEXT);
+    pwcGlyphs = ExAllocatePoolWithTag(PagedPool, face->num_glyphs * sizeof(WCHAR), GDITAG_TEXT);
+    if (!pbKern || !pwcGlyphs)
+    {
+        EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        goto Exit;
+    }
+
+    /* Only version 0 is for Windows */
+    if (FT_Load_Sfnt_Table(face, TTAG_kern, 0, pbKern, &cjKern) || KERN_WORD(pbKern) != 0)
+        goto Exit;
+
+    IntGetGlyphToChar(face, pwcGlyphs);
+
+    cTables = KERN_WORD(pbKern + 2);
+    for (offTable = 4;
+         cTables > 0 && offTable <= cjKern && cjKern - offTable >= 14;
+         --cTables, offTable += KERN_WORD(pbKern + offTable + 2))
+    {
+        /* Format 0, horizontal, and neither minimum values nor cross-stream.
+           The override bit does not matter. */
+        if ((KERN_WORD(pbKern + offTable + 4) & ~8) == 1)
         {
-            if (previous_index && glyph_index)
+            /* The length of a large table does not fit into its field */
+            nPairs = min(KERN_WORD(pbKern + offTable + 6), (cjKern - offTable - 14) / 6);
+            for (i = 0, offPair = offTable + 14; i < nPairs; i++, offPair += 6)
             {
-                FT_Get_Kerning(face, previous_index, glyph_index, FT_KERNING_DEFAULT, &delta);
-
-                if (pKerningPair && cPairs)
+                left = KERN_WORD(pbKern + offPair);
+                right = KERN_WORD(pbKern + offPair + 2);
+                if (left >= face->num_glyphs || right >= face->num_glyphs ||
+                    !pwcGlyphs[left] || !pwcGlyphs[right])
                 {
-                    pKerningPair[i].wFirst      = char_previous;
-                    pKerningPair[i].wSecond     = char_code;
-                    pKerningPair[i].iKernAmount = delta.x;
-                    i++;
-                    if (i == cPairs) break;
+                    continue;
+                }
+
+                if (pKerningPair)
+                {
+                    if (Count >= cPairs)
+                        goto Exit;
+
+                    /* Round to pixels, away from zero */
+                    sValue = (SHORT)KERN_WORD(pbKern + offPair + 4);
+                    Amount = (FT_MulFix(abs(sValue), face->size->metrics.x_scale) + 32) >> 6;
+                    if (sValue < 0)
+                        Amount = -Amount;
+
+                    pKerningPair[Count].wFirst = pwcGlyphs[left];
+                    pKerningPair[Count].wSecond = pwcGlyphs[right];
+                    pKerningPair[Count].iKernAmount = IntScaleTextWidth(Amount, pScale);
                 }
                 Count++;
             }
-            previous_index = glyph_index;
-            char_previous = char_code;
-            char_code = FT_Get_Next_Char(face, char_code, &glyph_index);
         }
+
+        /* This would be an endless loop */
+        if (KERN_WORD(pbKern + offTable + 2) == 0)
+            break;
     }
+
+Exit:
     IntUnLockFreeType();
+    if (pwcGlyphs)
+        ExFreePoolWithTag(pwcGlyphs, GDITAG_TEXT);
+    if (pbKern)
+        ExFreePoolWithTag(pbKern, GDITAG_TEXT);
     return Count;
 }
 

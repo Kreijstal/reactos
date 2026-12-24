@@ -54,6 +54,7 @@ list(APPEND SOURCE
     GetFontResourceInfoW.c
     GetGlyphIndices.c
     GetGlyphOutline.c
+    GetKerningPairs.c
     GetObject.c
     GetRandomRgn.c
     GetObjectType.c
