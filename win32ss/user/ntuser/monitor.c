@@ -972,8 +972,11 @@ NtUserEnumDisplayMonitors(
         goto cleanup;
     }
 
+    /* Only the entries of monitors are written. This also limits the size of the buffers. */
+    dwListSize = min(dwListSize, cMonitors);
+
     /* Allocate safe buffers */
-    if (phUnsafeMonitorList != NULL && dwListSize != 0)
+    if (phUnsafeMonitorList != NULL)
     {
         phMonitorList = ExAllocatePoolWithTag(PagedPool, sizeof (HMONITOR) * dwListSize, USERTAG_MONITORRECTS);
         if (phMonitorList == NULL)
@@ -982,7 +985,7 @@ NtUserEnumDisplayMonitors(
             goto cleanup;
         }
     }
-    if (prcUnsafeMonitorList != NULL && dwListSize != 0)
+    if (prcUnsafeMonitorList != NULL)
     {
         prcMonitorList = ExAllocatePoolWithTag(PagedPool, sizeof(RECT) * dwListSize,USERTAG_MONITORRECTS);
         if (prcMonitorList == NULL)
@@ -1009,7 +1012,7 @@ NtUserEnumDisplayMonitors(
     }
 
     /* Output result */
-    if (phUnsafeMonitorList != NULL && dwListSize != 0)
+    if (phUnsafeMonitorList != NULL)
     {
         Status = MmCopyToCaller(phUnsafeMonitorList, phMonitorList, sizeof(HMONITOR) * dwListSize);
         if (!NT_SUCCESS(Status))
@@ -1018,7 +1021,7 @@ NtUserEnumDisplayMonitors(
             goto cleanup;
         }
     }
-    if (prcUnsafeMonitorList != NULL && dwListSize != 0)
+    if (prcUnsafeMonitorList != NULL)
     {
         Status = MmCopyToCaller(prcUnsafeMonitorList, prcMonitorList, sizeof(RECT) * dwListSize);
         if (!NT_SUCCESS(Status))

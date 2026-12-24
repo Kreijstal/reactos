@@ -761,6 +761,32 @@ static void Test_MenuItemData(void)
     DestroyMenu(hmenu);
 }
 
+static void Test_EnumDisplayMonitors(void)
+{
+    HMONITOR ahMonitor[64];
+    RECTL arc[64];
+    PBYTE pb;
+    INT i, iCount;
+
+    memset(ahMonitor, 0xAA, sizeof(ahMonitor));
+    memset(arc, 0xAA, sizeof(arc));
+    iCount = NtUserEnumDisplayMonitors(NULL, NULL, ahMonitor, (PRECT)arc, 64);
+    ok(iCount > 0 && iCount < 64, "Got %d\n", iCount);
+    if (iCount <= 0 || iCount >= 64)
+        return;
+
+    /* Nothing is written behind the last monitor */
+    pb = (PBYTE)&ahMonitor[iCount];
+    for (i = 0; pb + i < (PBYTE)(ahMonitor + 64) && pb[i] == 0xAA; ++i) ;
+    ok(pb + i == (PBYTE)(ahMonitor + 64), "Handles: %x at %d\n", pb[i], i);
+    pb = (PBYTE)&arc[iCount];
+    for (i = 0; pb + i < (PBYTE)(arc + 64) && pb[i] == 0xAA; ++i) ;
+    ok(pb + i == (PBYTE)(arc + 64), "Rectangles: %x at %d\n", pb[i], i);
+
+    /* The sizes of the buffers overflow 32 bits */
+    ok_int(NtUserEnumDisplayMonitors(NULL, NULL, ahMonitor, (PRECT)arc, 0x40000001), iCount);
+}
+
 static void TestTail(LPCWSTR Name, LPCWSTR String, UINT cch)
 {
     UINT i = 0;
@@ -816,6 +842,7 @@ START_TEST(NtUserProbe)
         Test_ThunkedMenuInfo,
         Test_ThunkedMenuItemInfo_Text,
         Test_MenuItemData,
+        Test_EnumDisplayMonitors, /* 41 */
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
