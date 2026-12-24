@@ -349,15 +349,25 @@ typedef struct _FileName
     TCHAR Name[MAX_PATH];
 } FileName;
 
+/* Finds the last name in a path: it starts after the last backslash, slash or colon */
+static LPTSTR FindNameStart(LPTSTR szPath)
+{
+    LPTSTR szName;
+
+    for (szName = szPath; *szPath; szPath++)
+    {
+        if (*szPath == _T('\\') || *szPath == _T('/') || *szPath == _T(':'))
+            szName = szPath + 1;
+    }
+    return szName;
+}
+
 VOID FindPrefixAndSuffix(LPTSTR strIN, LPTSTR szPrefix, LPTSTR szSuffix)
 {
     /* String that is to be examined */
     TCHAR str[MAX_PATH];
     /* temp pointers to used to find needed parts */
     TCHAR * szSearch;
-    TCHAR * szSearch1;
-    TCHAR * szSearch2;
-    TCHAR * szSearch3;
     /* number of quotes in the string */
     INT nQuotes = 0;
     /* used in for loops */
@@ -391,18 +401,7 @@ VOID FindPrefixAndSuffix(LPTSTR strIN, LPTSTR szPrefix, LPTSTR szSuffix)
         /* Move to the next char past the " */
         szSearch++;
         _tcscpy(szSuffix,szSearch);
-        /* Find the one closest to end */
-        szSearch1 = _tcsrchr(str, _T('\"'));
-        szSearch2 = _tcsrchr(str, _T('\\'));
-        szSearch3 = _tcsrchr(str, _T('/'));
-        if ((szSearch2 != NULL) && (szSearch1 < szSearch2))
-            szSearch = szSearch2;
-        else if ((szSearch3 != NULL) && (szSearch1 < szSearch3))
-            szSearch = szSearch3;
-        else
-            szSearch = szSearch1;
-        /* Move one char past */
-        szSearch++;
+        szSearch = FindNameStart(szSearch);
         szSearch[0] = _T('\0');
         _tcscpy(szPrefix,str);
         return;
@@ -414,10 +413,9 @@ VOID FindPrefixAndSuffix(LPTSTR strIN, LPTSTR szPrefix, LPTSTR szSuffix)
         /* No spaces, everything goes to Suffix */
         _tcscpy(szSuffix,str);
         /* look for a slash just in case */
-        szSearch = _tcsrchr(str, _T('\\'));
-        if (szSearch)
+        szSearch = FindNameStart(str);
+        if (szSearch != str)
         {
-            szSearch++;
             szSearch[0] = _T('\0');
             _tcscpy(szPrefix,str);
         }
@@ -435,18 +433,7 @@ VOID FindPrefixAndSuffix(LPTSTR strIN, LPTSTR szPrefix, LPTSTR szSuffix)
         szSearch = _tcsrchr(str, _T(' '));
         szSearch++;
         _tcscpy(szSuffix,szSearch);
-        /* Find the closest to the end space or \ */
-        _tcscpy(str,strIN);
-        szSearch1 = _tcsrchr(str, _T(' '));
-        szSearch2 = _tcsrchr(str, _T('\\'));
-        szSearch3 = _tcsrchr(str, _T('/'));
-        if ((szSearch2 != NULL) && (szSearch1 < szSearch2))
-            szSearch = szSearch2;
-        else if ((szSearch3 != NULL) && (szSearch1 < szSearch3))
-            szSearch = szSearch3;
-        else
-            szSearch = szSearch1;
-        szSearch++;
+        szSearch = FindNameStart(szSearch);
         szSearch[0] = _T('\0');
         _tcscpy(szPrefix,str);
         return;
@@ -461,7 +448,7 @@ VOID FindPrefixAndSuffix(LPTSTR strIN, LPTSTR szPrefix, LPTSTR szSuffix)
             bInside = !bInside;
         if (str[i] == _T(' ') && !bInside)
             SBreak = i;
-        if ((str[i] == _T(' ') || str[i] == _T('\\')) && !bInside)
+        if ((str[i] == _T(' ') || str[i] == _T('\\') || str[i] == _T(':')) && !bInside)
             PBreak = i;
     }
     SBreak++;
@@ -638,6 +625,13 @@ VOID CompleteFilename (LPTSTR strIN, BOOL bNext, LPTSTR strOut, UINT cusor)
 
         if (StartLength > 0)
         {
+            /* Only a drive: search in its current directory */
+            i = _tcslen(szBaseWord);
+            if (i > 0 && szBaseWord[i - 1] == _T(':') &&
+                szSearchPath[0] && szSearchPath[_tcslen(szSearchPath) - 1] != _T('\\'))
+            {
+                _tcscat(szSearchPath, _T("\\"));
+            }
             _tcscat(szSearchPath,_T("*"));
         }
         _tcscpy(LastSearch,szSearchPath);
