@@ -29,6 +29,7 @@ list(APPEND SOURCE
     ExtCreateRegion.c
     ExtFloodFill.c
     ExtTextOut.c
+    FontLifetime.c
     FrameRgn.c
     GdiConvertBitmap.c
     GdiConvertBrush.c

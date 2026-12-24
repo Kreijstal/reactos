@@ -28,6 +28,7 @@ extern void func_ExtCreatePen(void);
 extern void func_ExtCreateRegion(void);
 extern void func_ExtFloodFill(void);
 extern void func_ExtTextOut(void);
+extern void func_FontLifetime(void);
 extern void func_FrameRgn(void);
 extern void func_GdiConvertBitmap(void);
 extern void func_GdiConvertBrush(void);
@@ -117,6 +118,7 @@ const struct test winetest_testlist[] =
     { "ExtCreateRegion", func_ExtCreateRegion },
     { "ExtFloodFill", func_ExtFloodFill },
     { "ExtTextOut", func_ExtTextOut },
+    { "FontLifetime", func_FontLifetime },
     { "FrameRgn", func_FrameRgn },
     { "GdiConvertBitmap", func_GdiConvertBitmap },
     { "GdiConvertBrush", func_GdiConvertBrush },

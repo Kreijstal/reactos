@@ -148,6 +148,7 @@ typedef struct _FONTGDI {
   FONTOBJ       FontObj;
   ULONG         iUnique;
   FLONG         flType;
+  LONG          RefCount;   /* guarded by the FreeType lock */
 
   DHPDEV        dhpdev;
   PSHARED_FACE  SharedFace;
