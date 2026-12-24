@@ -1933,6 +1933,10 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
 
     for (i = 0; i < numStrokes; i++)
     {
+        /* A stroke with one point has no segment and so no angle */
+        if (pStrokes[i]->numEntriesUsed < 2)
+            continue;
+
         pUpPath = ExAllocatePoolWithTag(PagedPool, sizeof(PATH), TAG_PATH);
         if (!pUpPath)
             goto Exit;
