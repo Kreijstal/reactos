@@ -170,12 +170,38 @@ NcIsWirelessAdapter(REFGUID guidId)
  * INetConnection Interface
  */
 
+/* An adapter gets another interface index when it is disabled and enabled
+ * again, and its old one can go to another adapter. Only the GUID stays. */
+static BOOL
+GetAdapterIndexFromGuid(REFGUID guidId, PDWORD pIndex)
+{
+    WCHAR szGuid[50];
+    PIP_ADAPTER_INFO pAdapterInfo;
+    DWORD dwSize = 0;
+    BOOL bFound = FALSE;
+
+    if (!StringFromGUID2(guidId, szGuid, _countof(szGuid)))
+        return FALSE;
+
+    if (GetAdaptersInfo(NULL, &dwSize) != ERROR_BUFFER_OVERFLOW)
+        return FALSE;
+
+    pAdapterInfo = static_cast<PIP_ADAPTER_INFO>(CoTaskMemAlloc(dwSize));
+    if (!pAdapterInfo)
+        return FALSE;
+
+    if (GetAdaptersInfo(pAdapterInfo, &dwSize) == NO_ERROR)
+        bFound = GetAdapterIndexFromNetCfgInstanceId(pAdapterInfo, szGuid, pIndex);
+
+    CoTaskMemFree(pAdapterInfo);
+    return bFound;
+}
+
 HRESULT
 WINAPI
 CNetConnection::Initialize(PINetConnectionItem pItem)
 {
     m_Props = pItem->Props;
-    m_dwAdapterIndex = pItem->dwAdapterIndex;
 
     if (pItem->Props.pszwName)
     {
@@ -403,9 +429,13 @@ CNetConnection::GetProperties(NETCON_PROPERTIES **ppProps)
 
     /* get updated adapter characteristics */
     ZeroMemory(&IfEntry, sizeof(IfEntry));
-    IfEntry.dwIndex = m_dwAdapterIndex;
-    if (GetIfEntry(&IfEntry) != NO_ERROR)
+    if (!GetAdapterIndexFromGuid(m_Props.guidId, &IfEntry.dwIndex) ||
+        GetIfEntry(&IfEntry) != NO_ERROR)
+    {
+        /* The adapter is disabled or gone */
+        pProperties->Status = NCS_DISCONNECTED;
         return NOERROR;
+    }
 
     NormalizeOperStatus(&IfEntry, pProperties);
 
