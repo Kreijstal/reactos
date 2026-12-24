@@ -6,7 +6,9 @@
  *
  * The extended configuration space can only be reached through memory (MCFG).
  * With such a window the HAL transfers what is there. Without one it transfers
- * no bytes, and it must not show or change the first 256 bytes instead.
+ * no bytes, and it must not show or change the first 256 bytes instead. That
+ * is also true for functions which ignore the upper bits of the offset, so that
+ * their first 256 bytes are all over the window.
  */
 
 #include <kmt_test.h>
@@ -61,6 +63,55 @@ static ULONGLONG GetBus0Window(VOID)
     return Base;
 }
 
+static BOOLEAN IsAliased(PUCHAR View, ULONG Id)
+{
+    ULONG Offset;
+
+    for (Offset = EXTENDED_OFFSET; Offset < PAGE_SIZE; Offset += EXTENDED_OFFSET)
+    {
+        if (READ_REGISTER_ULONG((PULONG)(View + Offset)) != Id)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* There is no extended space, whatever the window shows */
+static VOID TestAliased(ULONG SlotNumber)
+{
+    PCI_COMMON_HEADER Header;
+    ULONG Offset, Read, Value;
+    UCHAR Line, Changed, Back;
+
+    HalGetBusDataByOffset(PCIConfiguration, 0, SlotNumber, &Header, 0, PCI_COMMON_HDR_LENGTH);
+    Line = Header.u.type0.InterruptLine;
+
+    for (Offset = EXTENDED_OFFSET; Offset < PAGE_SIZE; Offset += EXTENDED_OFFSET)
+    {
+        Value = 0x55555555;
+        Read = HalGetBusDataByOffset(PCIConfiguration, 0, SlotNumber, &Value, Offset, sizeof(Value));
+        ok_eq_ulong(Read, 0UL);
+        ok_eq_hex(Value, 0xFFFFFFFF);
+
+        if ((Header.HeaderType & ~PCI_MULTIFUNCTION) != PCI_DEVICE_TYPE)
+            continue;
+
+        Changed = Line ^ 0x5A;
+        Read = HalSetBusDataByOffset(PCIConfiguration, 0, SlotNumber, &Changed,
+                                     Offset + FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine),
+                                     sizeof(Changed));
+        ok_eq_ulong(Read, 0UL);
+        HalGetBusDataByOffset(PCIConfiguration, 0, SlotNumber, &Back,
+                              FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine), sizeof(Back));
+        ok(Back == Line, "Slot 0x%lx: a write to 0x%lx changed the interrupt line from 0x%x to 0x%x\n",
+           SlotNumber, Offset + FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine), Line, Back);
+        if (Back != Line)
+        {
+            HalSetBusDataByOffset(PCIConfiguration, 0, SlotNumber, &Line,
+                                  FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.InterruptLine), sizeof(Line));
+        }
+    }
+}
+
 /* What the HAL transfers is what the window in memory shows */
 static VOID TestWindow(ULONG SlotNumber, ULONGLONG Base)
 {
@@ -83,6 +134,14 @@ static VOID TestWindow(ULONG SlotNumber, ULONGLONG Base)
     {
         trace("Slot 0x%lx: the chipset does not decode this function\n", SlotNumber);
         MmUnmapIoSpace(View, PAGE_SIZE);
+        return;
+    }
+
+    if (IsAliased(View, Id))
+    {
+        trace("Slot 0x%lx ignores the upper bits of the offset\n", SlotNumber);
+        MmUnmapIoSpace(View, PAGE_SIZE);
+        TestAliased(SlotNumber);
         return;
     }
 

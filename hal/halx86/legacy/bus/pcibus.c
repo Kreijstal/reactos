@@ -359,6 +359,31 @@ HalpMmConfigWrite(
 
 /**
  * @brief
+ * Tells whether the function in HalpMmConfigPage ignores the upper bits of the
+ * register offset, as those of some AMD chipsets do. It has no extended space,
+ * its first 256 bytes show up again and again instead. A capability at 0x100
+ * can look like the ID by chance, so all copies have to be there. Linux detects
+ * it the same way (pci_ext_cfg_is_aliased). Usually the first read decides.
+ */
+static
+BOOLEAN
+HalpIsExtendedPciConfigAliased(
+    _In_ ULONG Id)
+{
+    ULONG Offset;
+
+    for (Offset = sizeof(PCI_COMMON_CONFIG);
+         Offset < PCI_EXTENDED_CONFIG_LENGTH;
+         Offset += sizeof(PCI_COMMON_CONFIG))
+    {
+        if (HalpMmConfigRead((PUCHAR)HalpMmConfigPage + Offset, sizeof(ULONG)) != Id)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/**
+ * @brief
  * Reads or writes configuration registers from offset 0x100 on, which only the
  * memory windows of the MCFG table reach.
  *
@@ -414,7 +439,8 @@ HalpAccessExtendedPciConfig(
     __invlpg(HalpMmConfigPage);
 
     /* Some chipsets do not decode every function, and tables can be wrong */
-    if (HalpMmConfigRead(HalpMmConfigPage, sizeof(ULONG)) == Id)
+    if (HalpMmConfigRead(HalpMmConfigPage, sizeof(ULONG)) == Id &&
+        !HalpIsExtendedPciConfigAliased(Id))
     {
         while (Done < Length)
         {
