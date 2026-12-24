@@ -89,6 +89,28 @@ static void Test_CreateDIBSection(void)
     ok(After == Before, "There were %lu objects, now %lu\n", Before, After);
 }
 
+static void Test_SetDIBitsToDevice(void)
+{
+    BYTE Buffer[sizeof(BITMAPINFOHEADER) + 256 * sizeof(RGBQUAD)];
+    static DWORD Bits[100 * 100];
+
+    InitBitmapInfo(Buffer, 100, 100, 32);
+    FillMemory(Bits, sizeof(Bits), 0x55);
+    ok_int(NtGdiSetDIBitsToDeviceInternal(s_hdc, 0, 0, 100, 100, 0, 0, 0, 100, (PBYTE)Bits, (PBITMAPINFO)Buffer,
+                                          DIB_RGB_COLORS, sizeof(Bits), sizeof(BITMAPINFOHEADER), TRUE, NULL), 100);
+    ok_long(GetPixel(s_hdc, 99, 99), 0x555555);
+
+    /* The bits end long before the last line */
+    ok_int(NtGdiSetDIBitsToDeviceInternal(s_hdc, 0, 0, 100, 100, 0, 0, 0, 100, s_pPages + PAGES_SIZE - 16, (PBITMAPINFO)Buffer,
+                                          DIB_RGB_COLORS, 16, sizeof(BITMAPINFOHEADER), TRUE, NULL), 0);
+    ok_int(NtGdiSetDIBitsToDeviceInternal(s_hdc, 0, 0, 100, 100, 0, 0, 0, 100, s_pReserved, (PBITMAPINFO)Buffer,
+                                          DIB_RGB_COLORS, sizeof(Bits), sizeof(BITMAPINFOHEADER), TRUE, NULL), 0);
+    ok_int(NtGdiSetDIBitsToDeviceInternal(s_hdc, 0, 0, 100, 100, 0, 0, 0, 100, s_pReserved, (PBITMAPINFO)Buffer,
+                                          DIB_RGB_COLORS, 0, sizeof(BITMAPINFOHEADER), TRUE, NULL), 0);
+    ok_int(NtGdiSetDIBitsToDeviceInternal(s_hdc, 0, 0, 100, 100, 0, 0, 0, 100, (PBYTE)Bits, (PBITMAPINFO)Buffer,
+                                          DIB_RGB_COLORS, sizeof(Bits), 4, TRUE, NULL), 0);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -102,6 +124,7 @@ START_TEST(NtGdiProbe)
     {
         Test_CreateDIBitmap, /* 1 */
         Test_CreateDIBSection,
+        Test_SetDIBitsToDevice,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
