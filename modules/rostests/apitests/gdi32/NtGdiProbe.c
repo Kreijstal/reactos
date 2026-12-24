@@ -942,6 +942,42 @@ static void Test_DdGetDriverInfo(void)
     ok(TRUE, "\n");
 }
 
+static void Test_DdCanCreateSurface(void)
+{
+    HANDLE hdd = CreateDirectDraw();
+    DD_CANCREATESURFACEDATA Data;
+    DDSURFACEDESC2 Desc;
+
+    if (!hdd)
+        return;
+
+    ok_long(NtGdiDdCanCreateSurface(hdd, s_pReserved), DDHAL_DRIVER_NOTHANDLED);
+    ok_long(NtGdiDdCanCreateSurface(hdd, KERNEL_ADDRESS), DDHAL_DRIVER_NOTHANDLED);
+
+    /* The program must not get an address of the kernel */
+    ZeroMemory(&Desc, sizeof(Desc));
+    Desc.dwSize = sizeof(Desc);
+    ZeroMemory(&Data, sizeof(Data));
+    Data.lpDDSurfaceDesc = (DDSURFACEDESC *)&Desc;
+    NtGdiDdCanCreateSurface(hdd, &Data);
+    ok_ptr(Data.lpDD, NULL);
+}
+
+static void Test_DdCanCreateD3DBuffer(void)
+{
+    HANDLE hdd = CreateDirectDraw();
+    DD_CANCREATESURFACEDATA Data;
+
+    if (!hdd)
+        return;
+
+    ok_long(NtGdiDdCanCreateD3DBuffer(hdd, s_pReserved), DDHAL_DRIVER_NOTHANDLED);
+    ok_long(NtGdiDdCanCreateD3DBuffer(hdd, KERNEL_ADDRESS), DDHAL_DRIVER_NOTHANDLED);
+    ZeroMemory(&Data, sizeof(Data));
+    NtGdiDdCanCreateD3DBuffer(hdd, &Data);
+    ok_ptr(Data.lpDD, NULL);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -988,6 +1024,8 @@ START_TEST(NtGdiProbe)
         Test_DdUnlock,
         Test_DdQueryDirectDrawObject, /* 41 */
         Test_DdGetDriverInfo,
+        Test_DdCanCreateSurface,
+        Test_DdCanCreateD3DBuffer,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
