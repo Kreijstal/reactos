@@ -92,9 +92,19 @@ KdbpAcquireLock(
         /* Spinlock is free, raise IRQL to high level */
         KeRaiseIrql(HIGH_LEVEL, &OldIrql);
 
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+        /* The freeze is an NMI and comes at any IRQL. The processor that
+         * freezes us goes on to print, and would wait for our lock forever. */
+        KiDeferFreeze();
+#endif
+
         /* Try to get the spinlock */
         if (KeTryToAcquireSpinLockAtDpcLevel(SpinLock))
             break;
+
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+        KiAllowFreeze();
+#endif
 
         /* Someone else got the spinlock, lower IRQL back */
         KeLowerIrql(OldIrql);
@@ -112,6 +122,11 @@ KdbpReleaseLock(
     /* Release the spinlock */
     KiReleaseSpinLock(SpinLock);
     // KeReleaseSpinLockFromDpcLevel(SpinLock);
+
+#if defined(_M_AMD64) && defined(CONFIG_SMP)
+    /* If we were to be frozen meanwhile, this is where it happens */
+    KiAllowFreeze();
+#endif
 
     /* Restore the old IRQL */
     KeLowerIrql(OldIrql);
@@ -509,10 +524,12 @@ KdpPrintToLogFile(
     /* Release the spinlock */
     KdbpReleaseLock(&KdpDebugLogSpinLock, OldIrql);
 
-    /* Signal the logger thread, through a DPC above DISPATCH_LEVEL */
+    /* Signal the logger thread, through a DPC above DISPATCH_LEVEL. KDBG
+     * prints at DISPATCH_LEVEL while the other processors are frozen, and one
+     * of them may hold the dispatcher lock: it needs the DPC as well. */
     if (KdpLoggingEnabled)
     {
-        if (OldIrql <= DISPATCH_LEVEL)
+        if (OldIrql <= DISPATCH_LEVEL && !KdEnteredDebugger)
             KeSetEvent(&KdpLoggerThreadEvent, IO_NO_INCREMENT, FALSE);
         else
             KeInsertQueueDpc(&KdpLoggerDpc, NULL, NULL);
