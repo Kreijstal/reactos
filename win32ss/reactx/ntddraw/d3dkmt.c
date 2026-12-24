@@ -10,9 +10,12 @@
 
 DWORD
 APIENTRY
-NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *desc)
+NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *pUserDesc)
 {
+    D3DKMT_CREATEDCFROMMEMORY CapturedDesc, *desc = &CapturedDesc;
+    NTSTATUS Status = STATUS_SUCCESS;
     PSURFACE psurf;
+    SIZE_T LineSize;
     HDC hDC;
 
     const struct d3dddi_format_info
@@ -38,8 +41,21 @@ NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *desc)
         { D3DDDIFMT_P8,       8,  BI_RGB,       256, 0x00000000, 0x00000000, 0x00000000 },
     };
 
-    if (!desc)
+    if (!pUserDesc)
         return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProbeForWrite(pUserDesc, sizeof(*pUserDesc), 1);
+        *desc = *pUserDesc;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     if (!desc->pMemory)
         return STATUS_INVALID_PARAMETER;
@@ -58,10 +74,26 @@ NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *desc)
 
     if (desc->Width > (UINT_MAX & ~3) / (format->bit_count / 8) ||
         !desc->Pitch || desc->Pitch < (((desc->Width * format->bit_count + 31) >> 3) & ~3) ||
-        !desc->Height || desc->Height > UINT_MAX / desc->Pitch)
+        !desc->Height || desc->Height > UINT_MAX / desc->Pitch ||
+        desc->Width > MAXLONG || desc->Height > MAXLONG)
     {
         return STATUS_INVALID_PARAMETER;
     }
+
+    /* The bitmap uses the memory of the program directly, it must have all of it.
+     * FIXME: The memory is not secured, the program can still free it */
+    LineSize = ((SIZE_T)desc->Width * format->bit_count + 7) / 8;
+    _SEH2_TRY
+    {
+        ProbeForWrite(desc->pMemory, (SIZE_T)(desc->Height - 1) * desc->Pitch + LineSize, 1);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     if (!desc->hDeviceDc || !(hDC = NtGdiCreateCompatibleDC(desc->hDeviceDc)))
     {
@@ -77,6 +109,11 @@ NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *desc)
                                  desc->Pitch,
                                  0,
                                  desc->pMemory);
+    if (!psurf)
+    {
+        NtGdiDeleteObjectApp(hDC);
+        return STATUS_NO_MEMORY;
+    }
 
     /* Mark as API bitmap */
     psurf->flags |= (DDB_SURFACE | API_BITMAP);
@@ -101,15 +138,48 @@ NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *desc)
 
     NtGdiSelectBitmap(desc->hDc, desc->hBitmap);
 
-    return STATUS_SUCCESS;
+    _SEH2_TRY
+    {
+        pUserDesc->hDc = desc->hDc;
+        pUserDesc->hBitmap = desc->hBitmap;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        NtGdiDeleteObjectApp(desc->hBitmap);
+        NtGdiDeleteObjectApp(desc->hDc);
+    }
+
+    return Status;
 }
 
 DWORD
 APIENTRY
-NtGdiDdDDIDestroyDCFromMemory(const D3DKMT_DESTROYDCFROMMEMORY *desc)
+NtGdiDdDDIDestroyDCFromMemory(const D3DKMT_DESTROYDCFROMMEMORY *pUserDesc)
 {
-    if (!desc)
+    D3DKMT_DESTROYDCFROMMEMORY CapturedDesc, *desc = &CapturedDesc;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!pUserDesc)
         return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pUserDesc, sizeof(*pUserDesc), 1);
+        *desc = *pUserDesc;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     if (GDI_HANDLE_GET_TYPE(desc->hDc) != GDI_OBJECT_TYPE_DC ||
         GDI_HANDLE_GET_TYPE(desc->hBitmap) != GDI_OBJECT_TYPE_BITMAP)
