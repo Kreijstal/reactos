@@ -204,23 +204,18 @@ BOOLEAN DIB_XXBPP_StretchBlt(SURFOBJ *DestSurf, SURFOBJ *SourceSurf, SURFOBJ *Ma
           {
             LONG SrcX1, SrcX2, SrcY1, SrcY2, SrcX, SrcY;
 
-            SrcX1 = SourceRect->left;
-            SrcX2 = SourceRect->right - 1;
-            SrcY1 = SourceRect->top;
-            SrcY2 = SourceRect->bottom - 1;
+            /* The source can be much larger than the surface */
+            SrcX1 = max(SourceRect->left, 0);
+            SrcX2 = min(SourceRect->right, SourceSurf->sizlBitmap.cx) - 1;
+            SrcY1 = max(SourceRect->top, 0);
+            SrcY2 = min(SourceRect->bottom, SourceCy) - 1;
 
             Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
             for (SrcY = SrcY1; SrcY <= SrcY2; SrcY++)
             {
-              if (SrcY < 0 || SourceCy <= SrcY)
-                continue;
-
               for (SrcX = SrcX1; SrcX <= SrcX2; SrcX++)
               {
                 ULONG Pixel;
-
-                if (SrcX < 0 || SourceSurf->sizlBitmap.cx <= SrcX)
-                  continue;
 
                 Pixel = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, SrcX, SrcY));
                 if (Mode == BLACKONWHITE)
@@ -241,14 +236,13 @@ BOOLEAN DIB_XXBPP_StretchBlt(SURFOBJ *DestSurf, SURFOBJ *SourceSurf, SURFOBJ *Ma
             SrcX2 = SourceRect->left + (DesX + 1 - DestRect->left) * SrcWidth / DstWidth - 1;
             if (DstWidth == 1)
               SrcX2--;
+            SrcX1 = max(SrcX1, 0);
+            SrcX2 = min(SrcX2, SourceSurf->sizlBitmap.cx - 1);
 
             Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
             for (SrcX = SrcX1; SrcX <= SrcX2; SrcX++)
             {
               ULONG Pixel;
-
-              if (SrcX < 0 || SourceSurf->sizlBitmap.cx <= SrcX)
-                continue;
 
               Pixel = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, SrcX, sy));
               if (Mode == BLACKONWHITE)
@@ -265,16 +259,13 @@ BOOLEAN DIB_XXBPP_StretchBlt(SURFOBJ *DestSurf, SURFOBJ *SourceSurf, SURFOBJ *Ma
           {
             LONG SrcX1, SrcX2, SrcX;
 
-            SrcX1 = sx - SrcWidth + 1;
+            SrcX1 = max(sx - SrcWidth + 1, 0);
             SrcX2 = sx;
 
             Source = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, sx, sy));
             for (SrcX = SrcX1; SrcX <= SrcX2; SrcX++)
             {
               ULONG Pixel;
-
-              if (SrcX < 0 || SourceSurf->sizlBitmap.cx <= SrcX)
-                continue;
 
               Pixel = XLATEOBJ_iXlate(ColorTranslation, fnSource_GetPixel(SourceSurf, SrcX, sy));
               if (Mode == BLACKONWHITE)

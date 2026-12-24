@@ -723,6 +723,31 @@ static void Test_PolyBezier_Many(void)
     SelectObject(s_hdc, hpenOld);
 }
 
+static void Test_StretchBlt_Time(void)
+{
+    static const INT s_Modes[] = { BLACKONWHITE, WHITEONBLACK };
+    DWORD Time = GetTickCount();
+    HDC hdcSrc = CreateCompatibleDC(s_hdc);
+    HGDIOBJ hbmOld;
+    BITMAPINFO bmi;
+    PVOID pvBits;
+    UINT i;
+
+    /* The source is much larger than the bitmap, which starts with the last line */
+    InitBitmapInfo(&bmi, 10, 1000, 32);
+    hbmOld = SelectObject(hdcSrc, CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &pvBits, NULL, 0));
+    ok(hbmOld != NULL, "No bitmap\n");
+    for (i = 0; i < _countof(s_Modes); ++i)
+    {
+        SetStretchBltMode(s_hdc, s_Modes[i]);
+        NtGdiStretchBlt(s_hdc, 0, 0, 1, 1, hdcSrc, 0, 0, 0x4000000, 0x4000000, SRCCOPY, 0);
+    }
+    Time = GetTickCount() - Time;
+    ok(Time < 5000, "It took %lu ms\n", Time);
+    DeleteObject(SelectObject(hdcSrc, hbmOld));
+    DeleteDC(hdcSrc);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -756,6 +781,7 @@ START_TEST(NtGdiProbe)
         Test_Polygon_Edge,
         Test_Polygon_Tall,
         Test_PolyBezier_Many,
+        Test_StretchBlt_Time,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
