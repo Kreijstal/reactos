@@ -93,6 +93,23 @@ static void Test_GetClassName(void)
     DestroyWindow(hwnd);
 }
 
+static void Test_ConvertMemHandle(void)
+{
+    PBYTE pb = VirtualAlloc(NULL, 0x100000, MEM_COMMIT, PAGE_READWRITE);
+    HANDLE hMem;
+    UINT i;
+
+    /* The size of the object overflows 32 bits */
+    for (i = 1; i <= 0x40; ++i)
+    {
+        hMem = NtUserConvertMemHandle(pb, 0 - i);
+        ok(hMem == NULL, "%x: %p\n", 0 - i, hMem);
+    }
+    hMem = NtUserConvertMemHandle(pb, 0x100000);
+    ok(hMem != NULL, "No memory\n");
+    VirtualFree(pb, 0, MEM_RELEASE);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -102,6 +119,7 @@ START_TEST(NtUserProbe)
         Test_SetWindowWord,
         Test_SetClassLong_WndExtra,
         Test_GetClassName,
+        Test_ConvertMemHandle, /* 6 */
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
