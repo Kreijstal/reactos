@@ -8,3 +8,4 @@
 #pragma once
 
 #define IOCTL_TEST_DEVICE_HEADER 1
+#define IOCTL_TEST_CANCELABLE_QUEUE 2

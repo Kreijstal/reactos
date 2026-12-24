@@ -27,6 +27,7 @@ KMT_TESTFUNC Test_FindFile;
 KMT_TESTFUNC Test_FltMgrLoad;
 KMT_TESTFUNC Test_FltMgrReg;
 KMT_TESTFUNC Test_HidPDescription;
+KMT_TESTFUNC Test_KsCancelableQueue;
 KMT_TESTFUNC Test_KsDeviceHeader;
 KMT_TESTFUNC Test_IoCreateFile;
 KMT_TESTFUNC Test_IoDeviceFailedAdd;
@@ -120,6 +121,7 @@ const KMT_TEST TestList[] =
     { "Ndis6Reset",                   Test_Ndis6Reset },
     { "NetioWsk",                     Test_NetioWsk },
     { "HidPDescription",              Test_HidPDescription },
+    { "KsCancelableQueue",            Test_KsCancelableQueue },
     { "KsDeviceHeader",               Test_KsDeviceHeader },
     { "IoCreateFile",                 Test_IoCreateFile },
     { "IoDeviceFailedAdd",            Test_IoDeviceFailedAdd },
