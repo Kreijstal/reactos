@@ -2251,6 +2251,8 @@ REGION_AllocRgnWithHandle(
     /* Finally insert the region into the handle table */
     if (!GDIOBJ_hInsertObject(&pReg->BaseObject, GDI_OBJ_HMGR_POWNED))
     {
+        if (pReg->Buffer != &pReg->rdh.rcBound)
+            ExFreePoolWithTag(pReg->Buffer, TAG_REGION);
         DPRINT1("Could not insert palette into handle table.\n");
         GDIOBJ_vFreeObject(&pReg->BaseObject);
         return NULL;
