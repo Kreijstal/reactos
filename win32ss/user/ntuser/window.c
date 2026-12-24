@@ -2710,8 +2710,13 @@ NtUserCreateWindowEx(
 
     if ( (dwStyle & (WS_POPUP|WS_CHILD)) != WS_CHILD)
     {
+        BOOL bValidMenu;
+
         /* check hMenu is valid handle */
-        if (hMenu && !UserGetMenuObject(hMenu))
+        UserEnterShared();
+        bValidMenu = !hMenu || UserGetMenuObject(hMenu);
+        UserLeave();
+        if (!bValidMenu)
         {
             ERR("NtUserCreateWindowEx: Got an invalid menu handle!\n");
             EngSetLastError(ERROR_INVALID_MENU_HANDLE);
