@@ -202,6 +202,28 @@ static void Test_TransformPoints(void)
     SetViewportOrgEx(s_hdc, ptOld.x, ptOld.y, NULL);
 }
 
+static void Test_PolyPolyDraw(void)
+{
+    const ULONG Count = 65537, Points = 65536;
+    PPOINT ppt;
+    PULONG pCounts;
+    ULONG i;
+
+    /* The sum of the counts has 33 bits, and the lower ones are enough for each of them */
+    ppt = VirtualAlloc(NULL, Count * sizeof(POINT), MEM_COMMIT, PAGE_READWRITE);
+    pCounts = VirtualAlloc(NULL, Count * sizeof(ULONG), MEM_COMMIT, PAGE_READWRITE);
+    if (!ppt || !pCounts)
+    {
+        skip("No memory\n");
+        return;
+    }
+    for (i = 0; i < Count; ++i)
+        pCounts[i] = Points;
+    ok_int(NtGdiPolyPolyDraw(s_hdc, ppt, pCounts, Count, GdiPolyPolygon), FALSE);
+    VirtualFree(ppt, 0, MEM_RELEASE);
+    VirtualFree(pCounts, 0, MEM_RELEASE);
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -221,6 +243,7 @@ START_TEST(NtGdiProbe)
         Test_BitmapSize, /* 6 */
         Test_StretchDIBits,
         Test_TransformPoints,
+        Test_PolyPolyDraw,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
