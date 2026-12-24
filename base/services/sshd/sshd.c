@@ -18,10 +18,10 @@
  *                   keys are where OpenSSH for Windows has them, see
  *                   GetAuthorizedKeysPath
  *   channels        one "session" channel per connection, "shell" or "exec"
- * The shell is cmd.exe on pipes.  There is no pseudo terminal: a pty request
- * is refused, so the client keeps its own line editing and echo.  This works
- * also on a system without the Windows GUI subsystem and without a console
- * server.
+ * The shell is cmd.exe.  A client that asks for a terminal gets a pseudo
+ * console, where the system has them (NT 10).  Otherwise the shell is on pipes
+ * and the client keeps its own line editing and echo, which works also on a
+ * system without the Windows GUI subsystem and without a console server.
  */
 
 #include <stdarg.h>
@@ -45,6 +45,10 @@
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/bignum.h>
+
+#ifndef PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+#define PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
+#endif
 
 #include "ed25519.h"
 #include "rsaverify.h"
@@ -351,6 +355,9 @@ typedef struct _CONN
     HANDLE StdinWrite;
     HANDLE StdoutRead;
     HANDLE OutputThread;
+    PVOID Pty;                  /* pseudo console, under PtyLock */
+    CRITICAL_SECTION PtyLock;
+    HANDLE PtyThread;
     HANDLE Token;
     HANDLE Profile;
     WCHAR UserName[256];
@@ -803,7 +810,8 @@ SendChannelData(CONN *c, const BYTE *p, DWORD n)
         /* Wait for the peer to have room */
         while ((Window = InterlockedCompareExchange(&c->PeerWindow, 0, 0)) <= 0)
         {
-            if (WaitForSingleObject(c->WindowEvent, 30000) != WAIT_OBJECT_0 && c->SentClose)
+            WaitForSingleObject(c->WindowEvent, 30000);
+            if (c->SentClose)
                 return FALSE;
         }
         Chunk = min(Chunk, (DWORD)Window);
@@ -859,14 +867,125 @@ OutputThread(LPVOID Param)
     return 0;
 }
 
-/* Starts cmd.exe, as the logged-on user, with pipes for its standard handles */
+/* The functions for pseudo consoles, NULL before NT 10 */
+static HRESULT (WINAPI *pCreatePseudoConsole)(COORD, HANDLE, HANDLE, DWORD, PVOID *);
+static HRESULT (WINAPI *pResizePseudoConsole)(PVOID, COORD);
+static VOID (WINAPI *pClosePseudoConsole)(PVOID);
+
+static void
+LoadPseudoConsole(void)
+{
+    HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
+
+    pResizePseudoConsole = (PVOID)GetProcAddress(Kernel32, "ResizePseudoConsole");
+    pClosePseudoConsole = (PVOID)GetProcAddress(Kernel32, "ClosePseudoConsole");
+    if (pResizePseudoConsole && pClosePseudoConsole)
+        pCreatePseudoConsole = (PVOID)GetProcAddress(Kernel32, "CreatePseudoConsole");
+}
+
+/* Reads a terminal size: columns, rows and both in pixels, which are ignored */
+static BOOL
+GetTerminalSize(BUF *b, COORD *Size)
+{
+    DWORD Columns, Rows, Width, Height;
+
+    if (!GetU32(b, &Columns) || !GetU32(b, &Rows) || !GetU32(b, &Width) || !GetU32(b, &Height))
+        return FALSE;
+    /* 0 means unknown */
+    Size->X = Columns ? (SHORT)min(Columns, 1000) : 80;
+    Size->Y = Rows ? (SHORT)min(Rows, 1000) : 25;
+    return TRUE;
+}
+
+/* "pty-req" (RFC 4254, 6.2): makes the console that the shell will get */
+static BOOL
+OpenPty(CONN *c)
+{
+    const BYTE *Term;
+    DWORD TermLen;
+    HANDLE InRead = NULL, OutWrite = NULL;
+    COORD Size;
+    HRESULT hr = E_FAIL;
+
+    if (!pCreatePseudoConsole || c->Pty || c->Process ||
+        !GetString(&c->Packet, &Term, &TermLen) || !GetTerminalSize(&c->Packet, &Size))
+    {
+        return FALSE;
+    }
+    if (CreatePipe(&InRead, &c->StdinWrite, NULL, 0) &&
+        CreatePipe(&c->StdoutRead, &OutWrite, NULL, 0))
+    {
+        hr = pCreatePseudoConsole(Size, InRead, OutWrite, 0, &c->Pty);
+    }
+    if (InRead)
+        CloseHandle(InRead);
+    if (OutWrite)
+        CloseHandle(OutWrite);
+    if (FAILED(hr))
+    {
+        Log("sshd: no pseudo console (0x%lx)\n", hr);
+        c->Pty = NULL;
+        if (c->StdinWrite)
+            CloseHandle(c->StdinWrite);
+        if (c->StdoutRead)
+            CloseHandle(c->StdoutRead);
+        c->StdinWrite = c->StdoutRead = NULL;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* "window-change" (RFC 4254, 6.7) */
+static BOOL
+ResizePty(CONN *c)
+{
+    COORD Size;
+    BOOL Ok;
+
+    if (!GetTerminalSize(&c->Packet, &Size))
+        return FALSE;
+    EnterCriticalSection(&c->PtyLock);
+    Ok = c->Pty && SUCCEEDED(pResizePseudoConsole(c->Pty, Size));
+    LeaveCriticalSection(&c->PtyLock);
+    return Ok;
+}
+
+static void
+ClosePty(CONN *c)
+{
+    PVOID Pty;
+
+    EnterCriticalSection(&c->PtyLock);
+    Pty = c->Pty;
+    c->Pty = NULL;
+    LeaveCriticalSection(&c->PtyLock);
+    if (Pty)
+        pClosePseudoConsole(Pty);
+}
+
+/* The pseudo console outlives the shell.  Closing it sends what is left of
+ * the output and then ends the pipe, on which OutputThread waits. */
+static DWORD WINAPI
+PtyThread(LPVOID Param)
+{
+    CONN *c = Param;
+
+    WaitForSingleObject(c->Process, INFINITE);
+    ClosePty(c);
+    return 0;
+}
+
+/* Starts cmd.exe, as the logged-on user, in the pseudo console or with pipes
+ * for its standard handles */
 static BOOL
 StartShell(CONN *c, const BYTE *Command, DWORD CommandLen)
 {
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
     HANDLE InRead = NULL, OutWrite = NULL;
-    STARTUPINFOW si;
+    STARTUPINFOEXW si;
     PROCESS_INFORMATION pi;
+    SIZE_T AttributesSize = 0;
+    DWORD Flags = CREATE_UNICODE_ENVIRONMENT;
     WCHAR CmdPath[MAX_PATH], CmdLine[4096], ProfileDir[MAX_PATH];
     DWORD ProfileDirLen = ARRAYSIZE(ProfileDir);
     PVOID Environment = NULL;
@@ -895,13 +1014,44 @@ StartShell(CONN *c, const BYTE *Command, DWORD CommandLen)
         StringCchCopyW(CmdLine, ARRAYSIZE(CmdLine), L"cmd.exe");
     }
 
-    if (!CreatePipe(&InRead, &c->StdinWrite, &sa, 0) ||
-        !CreatePipe(&c->StdoutRead, &OutWrite, &sa, 0))
+    ZeroMemory(&si, sizeof(si));
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    if (c->Pty)
     {
-        return FALSE;
+#if (_WIN32_WINNT >= 0x0600)
+        /* Without standard handles it takes those of the console.  It is in
+         * no process group of its own, as Ctrl+C is ignored in a new one. */
+        Flags |= EXTENDED_STARTUPINFO_PRESENT;
+        si.StartupInfo.cb = sizeof(si);
+        InitializeProcThreadAttributeList(NULL, 1, 0, &AttributesSize);
+        si.lpAttributeList = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, AttributesSize);
+        if (!si.lpAttributeList)
+            return FALSE;
+        if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &AttributesSize) ||
+            !UpdateProcThreadAttribute(si.lpAttributeList, 0,
+                                       PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                       c->Pty, sizeof(c->Pty), NULL, NULL))
+        {
+            HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+            return FALSE;
+        }
+#endif
     }
-    SetHandleInformation(c->StdinWrite, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(c->StdoutRead, HANDLE_FLAG_INHERIT, 0);
+    else
+    {
+        Flags |= CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+        si.StartupInfo.cb = sizeof(si.StartupInfo);
+        if (!CreatePipe(&InRead, &c->StdinWrite, &sa, 0) ||
+            !CreatePipe(&c->StdoutRead, &OutWrite, &sa, 0))
+        {
+            return FALSE;
+        }
+        SetHandleInformation(c->StdinWrite, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(c->StdoutRead, HANDLE_FLAG_INHERIT, 0);
+        si.StartupInfo.hStdInput = InRead;
+        si.StartupInfo.hStdOutput = OutWrite;
+        si.StartupInfo.hStdError = OutWrite;
+    }
 
     ZeroMemory(&Profile, sizeof(Profile));
     Profile.dwSize = sizeof(Profile);
@@ -913,29 +1063,37 @@ StartShell(CONN *c, const BYTE *Command, DWORD CommandLen)
         GetSystemDirectoryW(ProfileDir, ARRAYSIZE(ProfileDir));
     CreateEnvironmentBlock(&Environment, c->Token, FALSE);
 
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = InRead;
-    si.hStdOutput = OutWrite;
-    si.hStdError = OutWrite;
-
-    Ok = CreateProcessAsUserW(c->Token, CmdPath, CmdLine, NULL, NULL, TRUE,
-                              CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP |
-                              CREATE_UNICODE_ENVIRONMENT,
-                              Environment, ProfileDir, &si, &pi);
+    Ok = CreateProcessAsUserW(c->Token, CmdPath, CmdLine, NULL, NULL, !c->Pty, Flags,
+                              Environment, ProfileDir, &si.StartupInfo, &pi);
     if (!Ok)
         Log("sshd: CreateProcessAsUserW failed (%lu)\n", GetLastError());
     if (Environment)
         DestroyEnvironmentBlock(Environment);
-    CloseHandle(InRead);
-    CloseHandle(OutWrite);
+    if (InRead)
+        CloseHandle(InRead);
+    if (OutWrite)
+        CloseHandle(OutWrite);
+#if (_WIN32_WINNT >= 0x0600)
+    if (si.lpAttributeList)
+    {
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+        HeapFree(GetProcessHeap(), 0, si.lpAttributeList);
+    }
+#else
+    UNREFERENCED_PARAMETER(AttributesSize);
+#endif
     if (!Ok)
         return FALSE;
 
     CloseHandle(pi.hThread);
     c->Process = pi.hProcess;
     Log("sshd: started %S (pid %lu)\n", CmdLine, pi.dwProcessId);
+    if (c->Pty)
+    {
+        c->PtyThread = CreateThread(NULL, 0, PtyThread, c, 0, NULL);
+        if (!c->PtyThread)
+            return FALSE;
+    }
     c->OutputThread = CreateThread(NULL, 0, OutputThread, c, 0, NULL);
     return c->OutputThread != NULL;
 }
@@ -959,7 +1117,11 @@ HandleChannelRequest(CONN *c)
         Ok = StartShell(c, Command, CommandLen);
     else if (StrEq(Type, TypeLen, "env"))
         Ok = TRUE; /* ignored */
-    /* "pty-req" and the rest are refused: there is no pseudo terminal */
+    else if (StrEq(Type, TypeLen, "pty-req"))
+        Ok = OpenPty(c);
+    else if (StrEq(Type, TypeLen, "window-change"))
+        Ok = ResizePty(c);
+    /* the rest is refused */
 
     if (WantReply)
     {
@@ -1584,6 +1746,7 @@ ConnectionThread(LPVOID Param)
     BYTE Type;
 
     InitializeCriticalSection(&c->SendLock);
+    InitializeCriticalSection(&c->PtyLock);
     c->WindowEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
     BufInit(&c->Packet);
     BufInit(&c->ClientKexInit);
@@ -1777,6 +1940,12 @@ Done:
         CloseHandle(c->StdinWrite);
     c->SentClose = TRUE;
     SetEvent(c->WindowEvent);
+    if (c->PtyThread)
+    {
+        WaitForSingleObject(c->PtyThread, INFINITE);
+        CloseHandle(c->PtyThread);
+    }
+    ClosePty(c);
     if (c->OutputThread)
     {
         WaitForSingleObject(c->OutputThread, INFINITE);
@@ -1798,6 +1967,7 @@ Done:
     BufFree(&c->ClientKexInit);
     BufFree(&c->ServerKexInit);
     DeleteCriticalSection(&c->SendLock);
+    DeleteCriticalSection(&c->PtyLock);
     SecureZeroMemory(c, sizeof(*c));
     HeapFree(GetProcessHeap(), 0, c);
     return 0;
@@ -1920,6 +2090,7 @@ StartServer(void)
 
     if (WSAStartup(MAKEWORD(2, 2), &wsa))
         return FALSE;
+    LoadPseudoConsole();
     if (!LoadOrCreateHostKey())
     {
         Log("sshd: no host key\n");
