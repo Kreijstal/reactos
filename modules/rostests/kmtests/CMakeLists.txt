@@ -307,6 +307,8 @@ list(APPEND KMTEST_SOURCE
     kmdf/KmdfRemove_user.c
     kmdf/KmdfUcx_user.c
     ndis/Ndis5Loop_user.c
+    ndis/Ndis6Reset_user.c
+    ndis/NdisDevice_user.c
     netio/NetioWsk_user.c
     ntos_ex/ExTimerResolution_user.c
     ntos_cc/CcCopyRead_user.c

@@ -406,6 +406,8 @@ Ndis6CreateLogicalAdapter(
     }
 
     Adapter->Ndis6Context = Ext;
+    /* The NdisMResetComplete macro calls it */
+    Adapter->NdisMiniportBlock.ResetCompleteHandler = MiniResetComplete;
 
     /* Initialize the protocol list and the lock that legacy receive code
      * walks. The mininport_block lock is used by MiniIndicateData(). */
@@ -1181,6 +1183,8 @@ Ndis6CreateImInstance(
     }
 
     Adapter->Ndis6Context = Ext;
+    /* The NdisMResetComplete macro calls it */
+    Adapter->NdisMiniportBlock.ResetCompleteHandler = MiniResetComplete;
     InitializeListHead(&Adapter->ProtocolListHead);
     KeInitializeSpinLock(&Adapter->NdisMiniportBlock.Lock);
     Adapter->NdisMiniportBlock.MiniportName          = AdapterName;
@@ -1365,6 +1369,8 @@ Ndis6CreateNetCxAdapter(
     Ext->WdfDeviceObject = WdfDeviceObject;
 
     Adapter->Ndis6Context = Ext;
+    /* The NdisMResetComplete macro calls it */
+    Adapter->NdisMiniportBlock.ResetCompleteHandler = MiniResetComplete;
     InitializeListHead(&Adapter->ProtocolListHead);
     KeInitializeSpinLock(&Adapter->NdisMiniportBlock.Lock);
     Adapter->NdisMiniportBlock.MiniportName          = AdapterName;

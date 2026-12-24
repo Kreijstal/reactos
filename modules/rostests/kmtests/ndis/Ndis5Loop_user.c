@@ -19,74 +19,24 @@
  */
 
 #include <kmt_test.h>
-#include <cfgmgr32.h>
 #include <ntddndis.h>
 
 #include "../kmtest/kmtest.h"
+#include "NdisDevice.h"
 #include "Ndis5Loop.h"
 
-#define NET_CLASS_GUID      L"{4d36e972-e325-11ce-bfc1-08002be10318}"
-#define CLASS_INSTANCE      L"0950"
-#define CLASS_KEY           L"SYSTEM\\CurrentControlSet\\Control\\Class\\" NET_CLASS_GUID L"\\" CLASS_INSTANCE
-#define ADAPTER_GUID        L"{6E4E4358-0000-4000-8000-000000000500}"
 #define SERVICE_NAME        L"KmtNdis5Loop"
 #define SERVICE_KEY         L"SYSTEM\\CurrentControlSet\\Services\\" SERVICE_NAME
-#define DEVICE_ID           L"KmtNdis5Loop"
-#define DESCRIPTION         L"NDIS 5 loopback test adapter"
 
-static
-VOID
-SetString(
-    _In_ HKEY Key,
-    _In_ PCWSTR Name,
-    _In_ PCWSTR Value)
+#define ADAPTER_GUID        L"{6E4E4358-0000-4000-8000-000000000500}"
+
+static const NDIS_TEST_DEVICE LoopDevice =
 {
-    LONG Error = RegSetValueExW(Key, Name, 0, REG_SZ, (const BYTE *)Value,
-                                (DWORD)((wcslen(Value) + 1) * sizeof(WCHAR)));
-    ok_eq_int(Error, ERROR_SUCCESS);
-}
-
-/* What the network class installer writes for an adapter */
-static
-BOOLEAN
-WriteClassKey(VOID)
-{
-    HKEY Key, Linkage;
-    DWORD One = 1;
-    LONG Error;
-
-    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, CLASS_KEY, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL);
-    ok_eq_int(Error, ERROR_SUCCESS);
-    if (Error != ERROR_SUCCESS)
-        return FALSE;
-    SetString(Key, L"DriverDesc", DESCRIPTION);
-    SetString(Key, L"NetCfgInstanceId", ADAPTER_GUID);
-    RegSetValueExW(Key, L"Characteristics", 0, REG_DWORD, (const BYTE *)&One, sizeof(One));
-
-    Error = RegCreateKeyExW(Key, L"Linkage", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Linkage, NULL);
-    ok_eq_int(Error, ERROR_SUCCESS);
-    if (Error == ERROR_SUCCESS)
-    {
-        SetString(Linkage, L"Export", L"\\Device\\" ADAPTER_GUID);
-        SetString(Linkage, L"RootDevice", ADAPTER_GUID);
-        RegCloseKey(Linkage);
-    }
-    RegCloseKey(Key);
-    return Error == ERROR_SUCCESS;
-}
-
-static
-VOID
-SetProperty(
-    _In_ DEVINST DevInst,
-    _In_ ULONG Property,
-    _In_ PCWSTR Value,
-    _In_ ULONG Length)
-{
-    CONFIGRET Cr = CM_Set_DevNode_Registry_PropertyW(DevInst, Property, Value, Length, 0);
-
-    ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
-}
+    SERVICE_NAME,
+    L"0950",
+    ADAPTER_GUID,
+    L"NDIS 5 loopback test adapter"
+};
 
 static
 VOID
@@ -117,115 +67,6 @@ GetHalts(VOID)
                               NULL, &Halts, &Size);
     ok_eq_int(Error, ERROR_SUCCESS);
     return Halts;
-}
-
-/* FailStart: the start of the device must fail. The PnP manager then keeps the
- * device with a problem, or removes it */
-static
-BOOLEAN
-InstallDevice(
-    _In_ BOOLEAN FailStart,
-    _Out_ DEVINST *DevInst,
-    _Out_writes_(MAX_DEVICE_ID_LEN) PWSTR InstanceId)
-{
-    static const WCHAR HardwareId[] = DEVICE_ID L"\0";
-    ULONG Status = 0, Problem = 0, i;
-    DEVINST Root;
-    CONFIGRET Cr;
-
-    if (!WriteClassKey())
-        return FALSE;
-
-    Cr = CM_Locate_DevNodeW(&Root, NULL, CM_LOCATE_DEVNODE_NORMAL);
-    ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
-    if (Cr != CR_SUCCESS)
-        return FALSE;
-
-    /* Registry first, as a phantom: nothing must try to install it */
-    Cr = CM_Create_DevNodeW(DevInst, (DEVINSTID_W)DEVICE_ID, Root,
-                            CM_CREATE_DEVNODE_GENERATE_ID | CM_CREATE_DEVNODE_PHANTOM);
-    ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
-    if (Cr != CR_SUCCESS)
-        return FALSE;
-    Cr = CM_Get_Device_IDW(*DevInst, InstanceId, MAX_DEVICE_ID_LEN, 0);
-    ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
-
-    SetProperty(*DevInst, CM_DRP_CLASS, L"Net", sizeof(L"Net"));
-    SetProperty(*DevInst, CM_DRP_CLASSGUID, NET_CLASS_GUID, sizeof(NET_CLASS_GUID));
-    SetProperty(*DevInst, CM_DRP_HARDWAREID, HardwareId, sizeof(HardwareId));
-    SetProperty(*DevInst, CM_DRP_DEVICEDESC, DESCRIPTION, sizeof(DESCRIPTION));
-    SetProperty(*DevInst, CM_DRP_SERVICE, SERVICE_NAME, sizeof(SERVICE_NAME));
-    SetProperty(*DevInst, CM_DRP_DRIVER, NET_CLASS_GUID L"\\" CLASS_INSTANCE,
-                sizeof(NET_CLASS_GUID L"\\" CLASS_INSTANCE));
-
-    /* Now make it a device and start it */
-    Cr = CM_Create_DevNodeW(DevInst, InstanceId, Root, 0);
-    ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
-    if (Cr != CR_SUCCESS)
-        return FALSE;
-    Cr = CM_Setup_DevNode(*DevInst, CM_SETUP_DEVNODE_READY);
-    ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
-
-    for (i = 0; i < 100; i++)
-    {
-        Cr = CM_Get_DevNode_Status(&Status, &Problem, *DevInst, 0);
-        if (!FailStart && Cr == CR_SUCCESS && (Status & DN_STARTED))
-            return TRUE;
-        if (FailStart && Cr == CR_SUCCESS && (Status & DN_HAS_PROBLEM) && Problem == CM_PROB_FAILED_START)
-            return TRUE;
-        if (FailStart && Cr == CR_NO_SUCH_DEVNODE)
-            return TRUE;
-        Sleep(100);
-    }
-    ok(FALSE, "Start of the device: cr %lu, status 0x%lx, problem %lu\n", Cr, Status, Problem);
-    return FALSE;
-}
-
-static
-VOID
-RemoveDevice(
-    _In_ BOOLEAN StartFailed,
-    _In_ DEVINST DevInst,
-    _In_ PWSTR InstanceId,
-    _Inout_ SC_HANDLE *Service)
-{
-    PNP_VETO_TYPE VetoType = PNP_VetoTypeUnknown;
-    SERVICE_STATUS ServiceStatus = { 0 };
-    WCHAR VetoName[MAX_PATH] = L"";
-    ULONG Status, Problem, i;
-    CONFIGRET Cr;
-
-    Cr = CM_Query_And_Remove_SubTreeW(DevInst, &VetoType, VetoName, RTL_NUMBER_OF(VetoName),
-                                      CM_REMOVE_NO_RESTART);
-    if (StartFailed && Cr == CR_NO_SUCH_DEVNODE)
-        Cr = CR_SUCCESS; /* The PnP manager removed it */
-    ok(Cr == CR_SUCCESS, "Removal failed with %lu, veto %d %S\n", Cr, VetoType, VetoName);
-    if (Cr != CR_SUCCESS)
-        return;
-
-    for (i = 0; i < 50; i++)
-    {
-        if (CM_Get_DevNode_Status(&Status, &Problem, DevInst, 0) != CR_SUCCESS)
-            break;
-        Sleep(100);
-    }
-    Cr = CM_Locate_DevNodeW(&DevInst, InstanceId, CM_LOCATE_DEVNODE_PHANTOM);
-    ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
-    if (Cr == CR_SUCCESS)
-    {
-        Cr = CM_Uninstall_DevNode(DevInst, 0);
-        ok_eq_ulong(Cr, (ULONG)CR_SUCCESS);
-    }
-
-    for (i = 0; i < 50; i++)
-    {
-        if (QueryServiceStatus(*Service, &ServiceStatus) &&
-            ServiceStatus.dwCurrentState == SERVICE_STOPPED)
-            break;
-        Sleep(100);
-    }
-    ok(ServiceStatus.dwCurrentState == SERVICE_STOPPED, "Driver not unloaded, state %lu\n",
-       ServiceStatus.dwCurrentState);
 }
 
 static
@@ -272,7 +113,7 @@ TestFailedStart(
     trace("Failed start, OID 0x%lx\n", Oid);
     SetServiceValue(NDIS5LOOP_FAIL_OID, Oid);
     SetServiceValue(NDIS5LOOP_HALTS, 0);
-    if (InstallDevice(TRUE, &DevInst, InstanceId))
+    if (InstallNdisDevice(&LoopDevice, TRUE, &DevInst, InstanceId))
     {
         ok_eq_ulong(GetHalts(), 1UL);
         /* MiniportHalt deletes it */
@@ -280,7 +121,7 @@ TestFailedStart(
         ok(Device == INVALID_HANDLE_VALUE, "The miniport still runs\n");
         if (Device != INVALID_HANDLE_VALUE)
             CloseHandle(Device);
-        RemoveDevice(TRUE, DevInst, InstanceId, Service);
+        RemoveNdisDevice(TRUE, DevInst, InstanceId, Service);
         ok_eq_ulong(GetHalts(), 1UL);
     }
     SetServiceValue(NDIS5LOOP_FAIL_OID, 0);
@@ -306,7 +147,7 @@ START_TEST(Ndis5Loop)
 
     SetServiceValue(NDIS5LOOP_FAIL_OID, 0);
     SetServiceValue(NDIS5LOOP_HALTS, 0);
-    if (!InstallDevice(FALSE, &DevInst, InstanceId))
+    if (!InstallNdisDevice(&LoopDevice, FALSE, &DevInst, InstanceId))
     {
         skip(FALSE, "No test device\n");
         return;
@@ -374,7 +215,7 @@ START_TEST(Ndis5Loop)
         CloseHandle(Device);
     }
 
-    RemoveDevice(FALSE, DevInst, InstanceId, &Service);
+    RemoveNdisDevice(FALSE, DevInst, InstanceId, &Service);
     ok_eq_ulong(GetHalts(), 1UL);
 
     TestFailedStart(OID_802_3_CURRENT_ADDRESS, &Service);

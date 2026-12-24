@@ -48,6 +48,7 @@ KMT_TESTFUNC Test_MmLockedExit;
 KMT_TESTFUNC Test_MmPageoutSysView;
 KMT_TESTFUNC Test_MmProcessChurnStress;
 KMT_TESTFUNC Test_Ndis5Loop;
+KMT_TESTFUNC Test_Ndis6Reset;
 KMT_TESTFUNC Test_NetioWsk;
 KMT_TESTFUNC Test_NtCreateSection;
 KMT_TESTFUNC Test_NtfsDirIndex;
@@ -116,6 +117,7 @@ const KMT_TEST TestList[] =
     { "-FltMgrLoad",                  Test_FltMgrLoad }, // TODO: WIP/untested/crashes.
     { "-FltMgrReg",                   Test_FltMgrReg }, // TODO: WIP/untested/crashes.
     { "Ndis5Loop",                    Test_Ndis5Loop },
+    { "Ndis6Reset",                   Test_Ndis6Reset },
     { "NetioWsk",                     Test_NetioWsk },
     { "HidPDescription",              Test_HidPDescription },
     { "KsDeviceHeader",               Test_KsDeviceHeader },
