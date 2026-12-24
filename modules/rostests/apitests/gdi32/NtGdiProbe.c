@@ -353,6 +353,27 @@ static void Test_SetBitmapBits(void)
     VirtualFree(pdw, 0, MEM_RELEASE);
 }
 
+static void Test_FlushUserBatch(void)
+{
+    PTEB pTeb = NtCurrentTeb();
+    PGDIBSPPATBLT pEntry = (PGDIBSPPATBLT)&pTeb->GdiTebBatch.Buffer[0];
+
+    /* The rectangles go on far behind the entry, the buffer and the TEB */
+    GdiFlush();
+    ZeroMemory(pEntry, sizeof(*pEntry));
+    pEntry->gbHdr.Cmd = GdiBCPolyPatBlt;
+    pEntry->gbHdr.Size = sizeof(*pEntry);
+    pEntry->rop4 = PATCOPY;
+    pEntry->Count = 0x100000;
+    pTeb->GdiTebBatch.HDC = s_hdc;
+    pTeb->GdiTebBatch.Offset = sizeof(*pEntry);
+    pTeb->GdiBatchCount = 1;
+    NtGdiFlush();
+    ok_long(pTeb->GdiBatchCount, 0);
+    ok_long(pTeb->GdiTebBatch.Offset, 0);
+    ok(pTeb->GdiTebBatch.HDC == NULL, "HDC is %p\n", pTeb->GdiTebBatch.HDC);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -371,6 +392,7 @@ START_TEST(NtGdiProbe)
         Test_ExtCreateRegion,
         Test_SetColorSpace,
         Test_SetBitmapBits,
+        Test_FlushUserBatch,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
