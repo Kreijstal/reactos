@@ -3310,10 +3310,10 @@ DxgkQueryResourceInfo(
     return STATUS_SUCCESS;
 }
 
-NTSTATUS
-NTAPI
-DxgkOpenResource(
-    _Inout_ D3DKMT_OPENRESOURCE *pOpenResource)
+static NTSTATUS
+DxgkpOpenResource(
+    _Inout_ D3DKMT_OPENRESOURCE *pOpenResource,
+    _In_ BOOLEAN Version2)
 {
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE Device;
@@ -3389,8 +3389,22 @@ DxgkOpenResource(
         OpenInfo.PrivateDriverDataSize = Allocation->PrivateDriverDataSize;
     }
 
-    Status = DxgkCopyToCaller(pOpenResource->pOpenAllocationInfo,
-                              &OpenInfo, 1, sizeof(OpenInfo));
+    if (Version2)
+    {
+        D3DDDI_OPENALLOCATIONINFO2 OpenInfo2;
+
+        RtlZeroMemory(&OpenInfo2, sizeof(OpenInfo2));
+        OpenInfo2.hAllocation = OpenInfo.hAllocation;
+        OpenInfo2.pPrivateDriverData = OpenInfo.pPrivateDriverData;
+        OpenInfo2.PrivateDriverDataSize = OpenInfo.PrivateDriverDataSize;
+        Status = DxgkCopyToCaller(pOpenResource->pOpenAllocationInfo2,
+                                  &OpenInfo2, 1, sizeof(OpenInfo2));
+    }
+    else
+    {
+        Status = DxgkCopyToCaller(pOpenResource->pOpenAllocationInfo,
+                                  &OpenInfo, 1, sizeof(OpenInfo));
+    }
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -3403,6 +3417,27 @@ DxgkOpenResource(
         Allocation->PrivateDriverDataSize;
 
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+DxgkOpenResource(
+    _Inout_ D3DKMT_OPENRESOURCE *pOpenResource)
+{
+    PAGED_CODE();
+
+    return DxgkpOpenResource(pOpenResource, FALSE);
+}
+
+/* The same with an array of D3DDDI_OPENALLOCATIONINFO2 */
+NTSTATUS
+NTAPI
+DxgkOpenResource2(
+    _Inout_ D3DKMT_OPENRESOURCE *pOpenResource)
+{
+    PAGED_CODE();
+
+    return DxgkpOpenResource(pOpenResource, TRUE);
 }
 
 typedef struct _DXGKP_DEFAULT_DISPLAY_MODE

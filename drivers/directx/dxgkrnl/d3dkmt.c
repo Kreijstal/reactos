@@ -3531,6 +3531,17 @@ DxgkpHandleBufferedIoctl(
             return Status;
         }
 
+        case IOCTL_D3DKMT_CREATEALLOCATION2:
+        {
+            if (InputLength < sizeof(D3DKMT_CREATEALLOCATION) || SystemBuffer == NULL)
+                return STATUS_BUFFER_TOO_SMALL;
+
+            Status = DxgkCreateAllocation2((D3DKMT_CREATEALLOCATION *)SystemBuffer);
+            if (NT_SUCCESS(Status))
+                Irp->IoStatus.Information = sizeof(D3DKMT_CREATEALLOCATION);
+            return Status;
+        }
+
         case IOCTL_D3DKMT_DESTROYALLOCATION:
         {
             if (InputLength < sizeof(D3DKMT_DESTROYALLOCATION) || SystemBuffer == NULL)
@@ -3750,6 +3761,18 @@ DxgkpHandleBufferedIoctl(
                 return STATUS_BUFFER_TOO_SMALL;
 
             Status = DxgkOpenResource(
+                         (D3DKMT_OPENRESOURCE *)SystemBuffer);
+            if (NT_SUCCESS(Status))
+                Irp->IoStatus.Information = sizeof(D3DKMT_OPENRESOURCE);
+            return Status;
+        }
+
+        case IOCTL_D3DKMT_OPENRESOURCE2:
+        {
+            if (InputLength < sizeof(D3DKMT_OPENRESOURCE) || SystemBuffer == NULL)
+                return STATUS_BUFFER_TOO_SMALL;
+
+            Status = DxgkOpenResource2(
                          (D3DKMT_OPENRESOURCE *)SystemBuffer);
             if (NT_SUCCESS(Status))
                 Irp->IoStatus.Information = sizeof(D3DKMT_OPENRESOURCE);
@@ -4679,6 +4702,7 @@ DxgkpHandleBufferedIoctl(
             pInterface->RxgkIntPfnQueryAdapterInfo    = DxgkQueryAdapterInfo;
             pInterface->RxgkIntPfnRender              = DxgkRender;
             pInterface->RxgkIntPfnCreateAllocation    = DxgkCreateAllocation;
+            pInterface->RxgkIntPfnCreateAllocation2   = DxgkCreateAllocation2;
             pInterface->RxgkIntPfnCloseAdapter        = DxgkCloseAdapter;
             pInterface->RxgkIntPfnCreateContext        = DxgkCreateContext;
             pInterface->RxgkIntPfnCreateDevice         = DxgkCreateDevice;
@@ -4691,6 +4715,7 @@ DxgkpHandleBufferedIoctl(
             pInterface->RxgkIntPfnGetSharedPrimaryHandle = DxgkGetSharedPrimaryHandle;
             pInterface->RxgkIntPfnQueryResourceInfo    = DxgkQueryResourceInfo;
             pInterface->RxgkIntPfnOpenResource         = DxgkOpenResource;
+            pInterface->RxgkIntPfnOpenResource2        = DxgkOpenResource2;
             pInterface->RxgkIntPfnEscape               = DxgkEscape;
             pInterface->RxgkIntPfnCreateSynchronizationObject = DxgkCreateSynchronizationObject;
             pInterface->RxgkIntPfnDestroySynchronizationObject = (PDXGADAPTER_DESTROYSYNCHRONIZATIONOBJECT)DxgkDestroySynchronizationObject;
@@ -4861,6 +4886,7 @@ DxgkDispatchDeviceControl(
         case IOCTL_D3DKMT_CREATEDEVICE:
         case IOCTL_D3DKMT_DESTROYDEVICE:
         case IOCTL_D3DKMT_CREATEALLOCATION:
+        case IOCTL_D3DKMT_CREATEALLOCATION2:
         case IOCTL_D3DKMT_DESTROYALLOCATION:
         case IOCTL_D3DKMT_LOCK:
         case IOCTL_D3DKMT_UNLOCK:
@@ -4878,6 +4904,7 @@ DxgkDispatchDeviceControl(
         case IOCTL_D3DKMT_GETSHADOWSURFACE:
         case IOCTL_D3DKMT_QUERYRESOURCEINFO:
         case IOCTL_D3DKMT_OPENRESOURCE:
+        case IOCTL_D3DKMT_OPENRESOURCE2:
         case IOCTL_D3DKMT_SETVIDPNSOURCEOWNER:
         case IOCTL_D3DKMT_GETDEVICESTATE:
         case IOCTL_D3DKMT_MAPGPUVIRTUALADDRESS:

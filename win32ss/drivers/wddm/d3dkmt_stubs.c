@@ -62,6 +62,10 @@
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x134, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_D3DKMT_OPENRESOURCE \
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x135, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_D3DKMT_CREATEALLOCATION2 \
+    CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x1B7, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_D3DKMT_OPENRESOURCE2 \
+    CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x1B8, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_D3DKMT_GETSHAREDPRIMARYHANDLE \
     CTL_CODE(DXGKRNL_DEVICE_TYPE, 0x136, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_D3DKMT_RENDER \
@@ -204,6 +208,19 @@ D3DKMTCreateAllocation(
 
 NTSTATUS
 APIENTRY
+D3DKMTCreateAllocation2(
+    _Inout_ D3DKMT_CREATEALLOCATION *pData)
+{
+    if (!pData)
+        return STATUS_INVALID_PARAMETER;
+
+    return WddmBridgeSendIoctl(IOCTL_D3DKMT_CREATEALLOCATION2,
+                               pData, sizeof(*pData),
+                               pData, sizeof(*pData));
+}
+
+NTSTATUS
+APIENTRY
 D3DKMTDestroyAllocation(
     _In_ CONST D3DKMT_DESTROYALLOCATION *pData)
 {
@@ -237,6 +254,19 @@ D3DKMTOpenResource(
         return STATUS_INVALID_PARAMETER;
 
     return WddmBridgeSendIoctl(IOCTL_D3DKMT_OPENRESOURCE,
+                               pData, sizeof(*pData),
+                               pData, sizeof(*pData));
+}
+
+NTSTATUS
+APIENTRY
+D3DKMTOpenResource2(
+    _Inout_ D3DKMT_OPENRESOURCE *pData)
+{
+    if (!pData)
+        return STATUS_INVALID_PARAMETER;
+
+    return WddmBridgeSendIoctl(IOCTL_D3DKMT_OPENRESOURCE2,
                                pData, sizeof(*pData),
                                pData, sizeof(*pData));
 }
