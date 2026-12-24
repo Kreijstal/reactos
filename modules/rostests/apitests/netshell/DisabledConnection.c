@@ -1,0 +1,263 @@
+/*
+ * PROJECT:     ReactOS API Tests
+ * LICENSE:     MIT (https://spdx.org/licenses/MIT)
+ * PURPOSE:     Test that a connection gives the state of its own adapter
+ * COPYRIGHT:   Copyright 2026 Kreijstal <rainb@tfwno.gf>
+ * NOTE:        This takes the network down for some seconds
+ */
+
+#include "precomp.h"
+
+#define MAX_CONNECTIONS 8
+
+typedef struct _TEST_CONNECTION
+{
+    INetConnection *Connection;
+    GUID Guid;
+    DEVINST DevInst;
+} TEST_CONNECTION;
+
+VOID
+FreeProperties(NETCON_PROPERTIES *Properties)
+{
+    CoTaskMemFree(Properties->pszwName);
+    CoTaskMemFree(Properties->pszwDeviceName);
+    CoTaskMemFree(Properties);
+}
+
+/* The index of the adapter, 0 without one. Pass NULL to count the adapters. */
+static
+ULONG
+QueryAdapters(const GUID *Guid)
+{
+    PIP_ADAPTER_INFO Infos = NULL, Info;
+    ULONG Size = 0, Result = 0;
+    WCHAR GuidString[40];
+    CHAR Name[40];
+
+    if (Guid)
+    {
+        StringFromGUID2(Guid, GuidString, _countof(GuidString));
+        WideCharToMultiByte(CP_ACP, 0, GuidString, -1, Name, sizeof(Name), NULL, NULL);
+    }
+
+    while (GetAdaptersInfo(Infos, &Size) == ERROR_BUFFER_OVERFLOW)
+    {
+        free(Infos);
+        Infos = calloc(1, Size);
+        if (!Infos)
+            return 0;
+    }
+    if (Size == 0)
+        return 0;
+
+    for (Info = Infos; Info; Info = Info->Next)
+    {
+        if (!Guid)
+            Result += (Info->Type == MIB_IF_TYPE_ETHERNET);
+        else if (!_stricmp(Info->AdapterName, Name))
+            Result = Info->Index;
+    }
+    free(Infos);
+    return Result;
+}
+
+ULONG
+CountEthernetAdapters(VOID)
+{
+    return QueryAdapters(NULL);
+}
+
+static
+DEVINST
+FindDevice(const GUID *Guid)
+{
+    SP_DEVINFO_DATA Device = { sizeof(Device) };
+    WCHAR GuidString[40], Value[64];
+    DEVINST DevInst = 0;
+    HDEVINFO Set;
+    DWORD i, Size;
+    HKEY Key;
+
+    StringFromGUID2(Guid, GuidString, _countof(GuidString));
+    Set = SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, NULL, NULL, DIGCF_PRESENT);
+    if (Set == INVALID_HANDLE_VALUE)
+        return 0;
+
+    for (i = 0; !DevInst && SetupDiEnumDeviceInfo(Set, i, &Device); i++)
+    {
+        Key = SetupDiOpenDevRegKey(Set, &Device, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_READ);
+        if (Key == INVALID_HANDLE_VALUE)
+            continue;
+        Size = sizeof(Value) - sizeof(WCHAR);
+        ZeroMemory(Value, sizeof(Value));
+        if (RegQueryValueExW(Key, L"NetCfgInstanceId", NULL, NULL, (PBYTE)Value, &Size) == ERROR_SUCCESS &&
+            !_wcsicmp(Value, GuidString))
+        {
+            DevInst = Device.DevInst;
+        }
+        RegCloseKey(Key);
+    }
+    SetupDiDestroyDeviceInfoList(Set);
+    return DevInst;
+}
+
+static
+NETCON_STATUS
+GetStatus(TEST_CONNECTION *Test)
+{
+    NETCON_PROPERTIES *Properties = NULL;
+    NETCON_STATUS Status;
+    HRESULT hr;
+
+    hr = INetConnection_GetProperties(Test->Connection, &Properties);
+    if (FAILED(hr))
+    {
+        ok_hex(hr, S_OK);
+        return (NETCON_STATUS)-1;
+    }
+    ok(IsEqualGUID(&Properties->guidId, &Test->Guid), "Another GUID\n");
+    Status = Properties->Status;
+    FreeProperties(Properties);
+    return Status;
+}
+
+/* Windows and ReactOS need some time after a device change */
+static
+NETCON_STATUS
+WaitForStatus(TEST_CONNECTION *Test, NETCON_STATUS Expected)
+{
+    NETCON_STATUS Status;
+    ULONG i;
+
+    for (i = 0; i < 100; i++)
+    {
+        Status = GetStatus(Test);
+        if (Status == Expected)
+            break;
+        Sleep(100);
+    }
+    return Status;
+}
+
+static
+ULONG
+WaitForAdapter(const GUID *Guid, BOOL Present)
+{
+    ULONG Index, i;
+
+    for (i = 0; i < 100; i++)
+    {
+        Index = QueryAdapters(Guid);
+        if ((Index != 0) == Present)
+            break;
+        Sleep(100);
+    }
+    return Index;
+}
+
+START_TEST(DisabledConnection)
+{
+    TEST_CONNECTION Tests[MAX_CONNECTIONS];
+    INetConnectionManager *Manager = NULL;
+    IEnumNetConnection *Enum = NULL;
+    NETCON_PROPERTIES *Properties;
+    ULONG Count = 0, Index[2], i, Fetched;
+    HRESULT hr;
+
+    CoInitialize(NULL);
+
+    hr = CoCreateInstance(&CLSID_ConnectionManager, NULL, CLSCTX_ALL,
+                          &IID_INetConnectionManager, (void **)&Manager);
+    ok_hex(hr, S_OK);
+    if (FAILED(hr))
+    {
+        skip("No connection manager\n");
+        CoUninitialize();
+        return;
+    }
+    hr = INetConnectionManager_EnumConnections(Manager, NCME_DEFAULT, &Enum);
+    ok_hex(hr, S_OK);
+    while (SUCCEEDED(hr) && Count < MAX_CONNECTIONS &&
+           IEnumNetConnection_Next(Enum, 1, &Tests[Count].Connection, &Fetched) == S_OK)
+    {
+        Properties = NULL;
+        if (SUCCEEDED(INetConnection_GetProperties(Tests[Count].Connection, &Properties)))
+        {
+            Tests[Count].Guid = Properties->guidId;
+            Tests[Count].DevInst = FindDevice(&Properties->guidId);
+            if (Properties->Status == NCS_CONNECTED && Tests[Count].DevInst &&
+                QueryAdapters(&Properties->guidId))
+            {
+                Count++;
+                FreeProperties(Properties);
+                continue;
+            }
+            FreeProperties(Properties);
+        }
+        INetConnection_Release(Tests[Count].Connection);
+    }
+
+    if (Count == 0)
+    {
+        skip("No connected adapter\n");
+        goto Cleanup;
+    }
+
+    /* One adapter goes and comes back */
+    if (CM_Disable_DevNode(Tests[0].DevInst, 0) != CR_SUCCESS)
+    {
+        skip("Can not disable the adapter\n");
+        goto Cleanup;
+    }
+    ok_long(WaitForAdapter(&Tests[0].Guid, FALSE), 0);
+    ok_int(WaitForStatus(&Tests[0], NCS_DISCONNECTED), NCS_DISCONNECTED);
+    for (i = 1; i < Count; i++)
+        ok_int(GetStatus(&Tests[i]), NCS_CONNECTED);
+    ok_long(CM_Enable_DevNode(Tests[0].DevInst, 0), CR_SUCCESS);
+    ok(WaitForAdapter(&Tests[0].Guid, TRUE) != 0, "The adapter did not come back\n");
+    ok_int(WaitForStatus(&Tests[0], NCS_CONNECTED), NCS_CONNECTED);
+
+    if (Count < 2)
+    {
+        skip("Only one connected adapter\n");
+        goto Cleanup;
+    }
+
+    /* Two adapters go. The one with the higher index comes back first, and
+     * can get the index that the other one had. */
+    Index[0] = QueryAdapters(&Tests[0].Guid);
+    Index[1] = QueryAdapters(&Tests[1].Guid);
+    if (Index[0] > Index[1])
+    {
+        TEST_CONNECTION Swap = Tests[0];
+        Tests[0] = Tests[1];
+        Tests[1] = Swap;
+    }
+    for (i = 0; i < 2; i++)
+    {
+        ok_long(CM_Disable_DevNode(Tests[i].DevInst, 0), CR_SUCCESS);
+        ok_long(WaitForAdapter(&Tests[i].Guid, FALSE), 0);
+    }
+    ok_int(WaitForStatus(&Tests[0], NCS_DISCONNECTED), NCS_DISCONNECTED);
+    ok_int(WaitForStatus(&Tests[1], NCS_DISCONNECTED), NCS_DISCONNECTED);
+
+    ok_long(CM_Enable_DevNode(Tests[1].DevInst, 0), CR_SUCCESS);
+    trace("Indices %lu and %lu, the second is now %lu\n", min(Index[0], Index[1]),
+          max(Index[0], Index[1]), WaitForAdapter(&Tests[1].Guid, TRUE));
+    ok_int(WaitForStatus(&Tests[1], NCS_CONNECTED), NCS_CONNECTED);
+    ok_int(GetStatus(&Tests[0]), NCS_DISCONNECTED);
+
+    ok_long(CM_Enable_DevNode(Tests[0].DevInst, 0), CR_SUCCESS);
+    ok(WaitForAdapter(&Tests[0].Guid, TRUE) != 0, "The adapter did not come back\n");
+    ok_int(WaitForStatus(&Tests[0], NCS_CONNECTED), NCS_CONNECTED);
+    ok_int(GetStatus(&Tests[1]), NCS_CONNECTED);
+
+Cleanup:
+    for (i = 0; i < Count; i++)
+        INetConnection_Release(Tests[i].Connection);
+    if (Enum)
+        IEnumNetConnection_Release(Enum);
+    INetConnectionManager_Release(Manager);
+    CoUninitialize();
+}

@@ -15,6 +15,13 @@ HKCR
             }
             val LocalizedString = s '@%MODULE%,-10000'
         }
+        ForceRemove {BA126AD1-2166-11D1-B1D0-00805FC1270E} = s 'Network Connection Manager Class'
+        {
+            InprocServer32 = s '%MODULE%'
+            {
+                val ThreadingModel = s 'Both'
+            }
+        }
         ForceRemove {7007ACC5-3202-11D1-AAD2-00805FC1270E} = s 'LAN Connection UI'
         {
             InprocServer32 = s '%MODULE%'
