@@ -692,7 +692,7 @@ IntInsertMenuItem(
     _In_ PMENU MenuObject,
     UINT uItem,
     BOOL fByPosition,
-    PROSMENUITEMINFO ItemInfo,
+    LPMENUITEMINFOW ItemInfo,
     PUNICODE_STRING lpstr)
 {
    PITEM MenuItem;
@@ -876,42 +876,7 @@ IntSetMenuContextHelpId(PMENU Menu, DWORD dwContextHelpId)
 }
 
 BOOL FASTCALL
-IntGetMenuInfo(PMENU Menu, PROSMENUINFO lpmi)
-{
-   if(lpmi->fMask & MIM_BACKGROUND)
-      lpmi->hbrBack = Menu->hbrBack;
-   if(lpmi->fMask & MIM_HELPID)
-      lpmi->dwContextHelpID = Menu->dwContextHelpId;
-   if(lpmi->fMask & MIM_MAXHEIGHT)
-      lpmi->cyMax = Menu->cyMax;
-   if(lpmi->fMask & MIM_MENUDATA)
-      lpmi->dwMenuData = Menu->dwMenuData;
-   if(lpmi->fMask & MIM_STYLE)
-      lpmi->dwStyle = Menu->fFlags & MNS_STYLE_MASK;
-
-   if (sizeof(MENUINFO) < lpmi->cbSize)
-   {
-     lpmi->cItems = Menu->cItems;
-
-     lpmi->iItem = Menu->iItem;
-     lpmi->cxMenu = Menu->cxMenu;
-     lpmi->cyMenu = Menu->cyMenu;
-     lpmi->spwndNotify = Menu->spwndNotify;
-     lpmi->cxTextAlign = Menu->cxTextAlign;
-     lpmi->iTop = Menu->iTop;
-     lpmi->iMaxTop = Menu->iMaxTop;
-     lpmi->dwArrowsOn = Menu->dwArrowsOn;
-
-     lpmi->fFlags = Menu->fFlags;
-     lpmi->Self = UserHMGetHandle(Menu);
-     lpmi->TimeToHide = Menu->TimeToHide;
-     lpmi->Wnd = Menu->hWnd;
-   }
-   return TRUE;
-}
-
-BOOL FASTCALL
-IntSetMenuInfo(PMENU Menu, PROSMENUINFO lpmi)
+IntSetMenuInfo(PMENU Menu, const MENUINFO *lpmi)
 {
    if(lpmi->fMask & MIM_BACKGROUND)
       Menu->hbrBack = lpmi->hbrBack;
@@ -935,20 +900,6 @@ IntSetMenuInfo(PMENU Menu, PROSMENUINFO lpmi)
          }
       }
    }
-   if (sizeof(MENUINFO) < lpmi->cbSize)
-   {
-      Menu->iItem = lpmi->iItem;
-      Menu->cyMenu = lpmi->cyMenu;
-      Menu->cxMenu = lpmi->cxMenu;
-      Menu->spwndNotify = lpmi->spwndNotify;
-      Menu->cxTextAlign = lpmi->cxTextAlign;
-      Menu->iTop = lpmi->iTop;
-      Menu->iMaxTop = lpmi->iMaxTop;
-      Menu->dwArrowsOn = lpmi->dwArrowsOn;
-
-      Menu->TimeToHide = lpmi->TimeToHide;
-      Menu->hWnd = lpmi->Wnd;
-   }
    if ( lpmi->fMask & MIM_STYLE)
    {
       if (lpmi->dwStyle & MNS_AUTODISMISS) FIXME("MNS_AUTODISMISS unimplemented wine\n");
@@ -959,78 +910,7 @@ IntSetMenuInfo(PMENU Menu, PROSMENUINFO lpmi)
 }
 
 BOOL FASTCALL
-IntGetMenuItemInfo(PMENU Menu, /* UNUSED PARAM!! */
-                   PITEM MenuItem, PROSMENUITEMINFO lpmii)
-{
-   NTSTATUS Status;
-
-   if(lpmii->fMask & (MIIM_FTYPE | MIIM_TYPE))
-   {
-      lpmii->fType = MenuItem->fType;
-   }
-   if(lpmii->fMask & MIIM_BITMAP)
-   {
-      lpmii->hbmpItem = MenuItem->hbmp;
-   }
-   if(lpmii->fMask & MIIM_CHECKMARKS)
-   {
-      lpmii->hbmpChecked = MenuItem->hbmpChecked;
-      lpmii->hbmpUnchecked = MenuItem->hbmpUnchecked;
-   }
-   if(lpmii->fMask & MIIM_DATA)
-   {
-      lpmii->dwItemData = MenuItem->dwItemData;
-   }
-   if(lpmii->fMask & MIIM_ID)
-   {
-      lpmii->wID = MenuItem->wID;
-   }
-   if(lpmii->fMask & MIIM_STATE)
-   {
-      lpmii->fState = MenuItem->fState;
-   }
-   if(lpmii->fMask & MIIM_SUBMENU)
-   {
-      lpmii->hSubMenu = (MenuItem->spSubMenu ? UserHMGetHandle(MenuItem->spSubMenu) : NULL);
-   }
-
-   if ((lpmii->fMask & MIIM_STRING) ||
-      ((lpmii->fMask & MIIM_TYPE) && (MENU_ITEM_TYPE(lpmii->fType) == MF_STRING)))
-   {
-      if (lpmii->dwTypeData == NULL)
-      {
-         lpmii->cch = MenuItem->lpstr.Length / sizeof(WCHAR);
-      }
-      else
-      {  //// lpmii->lpstr can be read in user mode!!!!
-         Status = MmCopyToCaller(lpmii->dwTypeData, MenuItem->lpstr.Buffer,
-                                 min(lpmii->cch * sizeof(WCHAR),
-                                     MenuItem->lpstr.MaximumLength));
-         if (! NT_SUCCESS(Status))
-         {
-            SetLastNtError(Status);
-            return FALSE;
-         }
-      }
-   }
-
-   if (sizeof(ROSMENUITEMINFO) == lpmii->cbSize)
-   {
-      lpmii->Rect.left   = MenuItem->xItem;
-      lpmii->Rect.top    = MenuItem->yItem;
-      lpmii->Rect.right  = MenuItem->cxItem; // Do this for now......
-      lpmii->Rect.bottom = MenuItem->cyItem;
-      lpmii->dxTab = MenuItem->dxTab;
-      lpmii->lpstr = MenuItem->lpstr.Buffer;
-      lpmii->maxBmpSize.cx = MenuItem->cxBmp;
-      lpmii->maxBmpSize.cy = MenuItem->cyBmp;
-   }
-
-   return TRUE;
-}
-
-BOOL FASTCALL
-IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, PROSMENUITEMINFO lpmii, PUNICODE_STRING lpstr)
+IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, LPMENUITEMINFOW lpmii, PUNICODE_STRING lpstr)
 {
    PMENU SubMenuObject;
    BOOL circref = FALSE;
@@ -1194,18 +1074,6 @@ IntSetMenuItemInfo(PMENU MenuObject, PITEM MenuItem, PROSMENUITEMINFO lpmii, PUN
        !(MenuItem->fType & MFT_OWNERDRAW) &&
        !MenuItem->hbmp)
       MenuItem->fType |= MFT_SEPARATOR;
-
-   if (sizeof(ROSMENUITEMINFO) == lpmii->cbSize)
-   {
-      MenuItem->xItem  = lpmii->Rect.left;
-      MenuItem->yItem  = lpmii->Rect.top;
-      MenuItem->cxItem = lpmii->Rect.right; // Do this for now......
-      MenuItem->cyItem = lpmii->Rect.bottom;
-      MenuItem->dxTab = lpmii->dxTab;
-      lpmii->lpstr = MenuItem->lpstr.Buffer; /* Send back new allocated string or zero */
-      MenuItem->cxBmp = lpmii->maxBmpSize.cx;
-      MenuItem->cyBmp = lpmii->maxBmpSize.cy;
-   }
 
    return TRUE;
 }
@@ -4968,7 +4836,7 @@ UserInsertMenuItem(
    PUNICODE_STRING lpstr)
 {
    NTSTATUS Status;
-   ROSMENUITEMINFO ItemInfo;
+   MENUITEMINFOW ItemInfo;
 
    /* Try to copy the whole MENUITEMINFOW structure */
    Status = MmCopyFromCaller(&ItemInfo, UnsafeItemInfo, sizeof(MENUITEMINFOW));
@@ -5105,27 +4973,17 @@ IntMenuItemInfo(
    PMENU Menu,
    UINT Item,
    BOOL ByPosition,
-   PROSMENUITEMINFO ItemInfo,
-   BOOL SetOrGet,
+   LPMENUITEMINFOW ItemInfo,
    PUNICODE_STRING lpstr)
 {
    PITEM MenuItem;
-   BOOL Ret;
 
    if (!(MenuItem = MENU_FindItem( &Menu, &Item, (ByPosition ? MF_BYPOSITION : MF_BYCOMMAND) )))
    {
       EngSetLastError(ERROR_MENU_ITEM_NOT_FOUND);
       return FALSE;
    }
-   if (SetOrGet)
-   {
-      Ret = IntSetMenuItemInfo(Menu, MenuItem, ItemInfo, lpstr);
-   }
-   else
-   {
-      Ret = IntGetMenuItemInfo(Menu, MenuItem, ItemInfo);
-   }
-   return Ret;
+   return IntSetMenuItemInfo(Menu, MenuItem, ItemInfo, lpstr);
 }
 
 BOOL FASTCALL
@@ -5133,15 +4991,13 @@ UserMenuItemInfo(
    PMENU Menu,
    UINT Item,
    BOOL ByPosition,
-   PROSMENUITEMINFO UnsafeItemInfo,
-   BOOL SetOrGet,
+   LPCMENUITEMINFOW UnsafeItemInfo,
    PUNICODE_STRING lpstr)
 {
    PITEM MenuItem;
-   ROSMENUITEMINFO ItemInfo;
+   MENUITEMINFOW ItemInfo = { 0 };
    NTSTATUS Status;
    UINT Size;
-   BOOL Ret;
 
    Status = MmCopyFromCaller(&Size, &UnsafeItemInfo->cbSize, sizeof(UINT));
    if (! NT_SUCCESS(Status))
@@ -5149,9 +5005,8 @@ UserMenuItemInfo(
       SetLastNtError(Status);
       return FALSE;
    }
-   if ( Size != sizeof(MENUITEMINFOW) && 
-        Size != FIELD_OFFSET(MENUITEMINFOW, hbmpItem) &&
-        Size != sizeof(ROSMENUITEMINFO) )
+   if ( Size != sizeof(MENUITEMINFOW) &&
+        Size != FIELD_OFFSET(MENUITEMINFOW, hbmpItem) )
    {
       EngSetLastError(ERROR_INVALID_PARAMETER);
       return FALSE;
@@ -5162,6 +5017,8 @@ UserMenuItemInfo(
       SetLastNtError(Status);
       return FALSE;
    }
+   ItemInfo.cbSize = Size; /* The program can change it between the two copies */
+
    /* If this is a pre-0x0500 _WIN32_WINNT MENUITEMINFOW, you can't
       set/get hbmpItem */
    if (FIELD_OFFSET(MENUITEMINFOW, hbmpItem) == Size
@@ -5174,84 +5031,37 @@ UserMenuItemInfo(
    if (!(MenuItem = MENU_FindItem( &Menu, &Item, (ByPosition ? MF_BYPOSITION : MF_BYCOMMAND) )))
    {
       /* workaround for Word 95: pretend that SC_TASKLIST item exists. */
-      if ( SetOrGet && Item == SC_TASKLIST && !ByPosition )
+      if ( Item == SC_TASKLIST && !ByPosition )
          return TRUE;
 
       EngSetLastError(ERROR_MENU_ITEM_NOT_FOUND);
       return FALSE;
    }
 
-   if (SetOrGet)
-   {
-      Ret = IntSetMenuItemInfo(Menu, MenuItem, &ItemInfo, lpstr);
-   }
-   else
-   {
-      Ret = IntGetMenuItemInfo(Menu, MenuItem, &ItemInfo);
-      if (Ret)
-      {
-         Status = MmCopyToCaller(UnsafeItemInfo, &ItemInfo, Size);
-         if (! NT_SUCCESS(Status))
-         {
-            SetLastNtError(Status);
-            return FALSE;
-         }
-      }
-   }
-
-   return Ret;
+   return IntSetMenuItemInfo(Menu, MenuItem, &ItemInfo, lpstr);
 }
 
 BOOL FASTCALL
 UserMenuInfo(
    PMENU Menu,
-   PROSMENUINFO UnsafeMenuInfo,
-   BOOL SetOrGet)
+   LPCMENUINFO UnsafeMenuInfo)
 {
-   BOOL Res;
-   DWORD Size;
    NTSTATUS Status;
-   ROSMENUINFO MenuInfo;
+   MENUINFO MenuInfo;
 
-   Status = MmCopyFromCaller(&Size, &UnsafeMenuInfo->cbSize, sizeof(DWORD));
+   Status = MmCopyFromCaller(&MenuInfo, UnsafeMenuInfo, sizeof(MenuInfo));
    if (! NT_SUCCESS(Status))
    {
       SetLastNtError(Status);
       return FALSE;
    }
-   if ( Size < sizeof(MENUINFO) || Size > sizeof(ROSMENUINFO) )
+   if (MenuInfo.cbSize != sizeof(MENUINFO))
    {
       EngSetLastError(ERROR_INVALID_PARAMETER);
       return FALSE;
    }
-   Status = MmCopyFromCaller(&MenuInfo, UnsafeMenuInfo, Size);
-   if (! NT_SUCCESS(Status))
-   {
-      SetLastNtError(Status);
-      return FALSE;
-   }
 
-   if(SetOrGet)
-   {
-      /* Set MenuInfo */
-      Res = IntSetMenuInfo(Menu, &MenuInfo);
-   }
-   else
-   {
-      /* Get MenuInfo */
-      Res = IntGetMenuInfo(Menu, &MenuInfo);
-      if (Res)
-      {
-         Status = MmCopyToCaller(UnsafeMenuInfo, &MenuInfo, Size);
-         if (! NT_SUCCESS(Status))
-         {
-            SetLastNtError(Status);
-            return FALSE;
-         }
-      }
-   }
-
-   return Res;
+   return IntSetMenuInfo(Menu, &MenuInfo);
 }
 
 BOOL FASTCALL
@@ -5307,8 +5117,8 @@ PMENU FASTCALL MENU_GetSystemMenu(PWND Window, PMENU Popup)
 {
    PMENU Menu, NewMenu = NULL, SysMenu = NULL;
    HMENU hSysMenu, hNewMenu = NULL;
-   ROSMENUITEMINFO ItemInfoSet = {0};
-   ROSMENUITEMINFO ItemInfo = {0};
+   MENUITEMINFOW ItemInfoSet = {0};
+   MENUITEMINFOW ItemInfo = {0};
    UNICODE_STRING MenuName;
 
    hSysMenu = UserCreateMenu(Window->head.rpdesk, FALSE);
@@ -5360,13 +5170,13 @@ PMENU FASTCALL MENU_GetSystemMenu(PWND Window, PMENU Popup)
       ItemInfoSet.cbSize = sizeof( MENUITEMINFOW);
       ItemInfoSet.fMask = MIIM_BITMAP;
       ItemInfoSet.hbmpItem = HBMMENU_POPUP_CLOSE;
-      IntMenuItemInfo(Menu, SC_CLOSE, FALSE, &ItemInfoSet, TRUE, NULL);
+      IntMenuItemInfo(Menu, SC_CLOSE, FALSE, &ItemInfoSet, NULL);
       ItemInfoSet.hbmpItem = HBMMENU_POPUP_RESTORE;
-      IntMenuItemInfo(Menu, SC_RESTORE, FALSE, &ItemInfoSet, TRUE, NULL);
+      IntMenuItemInfo(Menu, SC_RESTORE, FALSE, &ItemInfoSet, NULL);
       ItemInfoSet.hbmpItem = HBMMENU_POPUP_MAXIMIZE;
-      IntMenuItemInfo(Menu, SC_MAXIMIZE, FALSE, &ItemInfoSet, TRUE, NULL);
+      IntMenuItemInfo(Menu, SC_MAXIMIZE, FALSE, &ItemInfoSet, NULL);
       ItemInfoSet.hbmpItem = HBMMENU_POPUP_MINIMIZE;
-      IntMenuItemInfo(Menu, SC_MINIMIZE, FALSE, &ItemInfoSet, TRUE, NULL);
+      IntMenuItemInfo(Menu, SC_MINIMIZE, FALSE, &ItemInfoSet, NULL);
 
       NewMenu = IntCloneMenu(Menu);
       if (NewMenu == NULL)
@@ -6545,7 +6355,7 @@ NtUserThunkedMenuInfo(
    Menu = UserGetMenuObject(hMenu);
    if (Menu)
    {
-      Ret = UserMenuInfo(Menu, (PROSMENUINFO)lpcmi, TRUE);
+      Ret = UserMenuInfo(Menu, lpcmi);
    }
 
    UserLeave();
@@ -6600,7 +6410,7 @@ NtUserThunkedMenuItemInfo(
    }
    else
    {
-      Ret = UserMenuItemInfo(Menu, uItem, fByPosition, (PROSMENUITEMINFO)lpmii, TRUE, &lstrCaption);
+      Ret = UserMenuItemInfo(Menu, uItem, fByPosition, lpmii, &lstrCaption);
    }
 
 Cleanup:
