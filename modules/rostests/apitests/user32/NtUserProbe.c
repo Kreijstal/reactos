@@ -514,6 +514,15 @@ static void Test_GetMenuItemRect(void)
     DestroyWindow(hwnd);
 }
 
+static void Test_ThunkedMenuItemInfo(void)
+{
+    MENUITEMINFOW mii = { sizeof(mii), MIIM_ID };
+    HMENU hmenu = CreateMenu();
+
+    ok_int(NtUserThunkedMenuItemInfo(hmenu, 0, TRUE, TRUE, &mii, s_pReserved), FALSE);
+    DestroyMenu(hmenu);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -547,6 +556,7 @@ START_TEST(NtUserProbe)
         Test_WindowStationName,
         Test_WindowStationTeb,
         Test_GetMenuItemRect,
+        Test_ThunkedMenuItemInfo,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
