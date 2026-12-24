@@ -363,6 +363,16 @@ static void Test_DrawIconEx_Size(void)
     NtUserDestroyCursor(hcur, FALSE);
 }
 
+static void Test_DrawCaptionTemp_NoWindow(void)
+{
+    HDC hdc = GetDC(NULL);
+    RECT rc = { 0, 0, 0, 0 };
+
+    ok_int(NtUserDrawCaptionTemp(NULL, hdc, &rc, NULL, NULL, NULL, DC_DRAWCAPTIONMD), FALSE);
+    ok_int(NtUserDrawCaptionTemp(NULL, hdc, &rc, NULL, NULL, NULL, DC_DRAWFRAMEMD), FALSE);
+    ReleaseDC(NULL, hdc);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -387,6 +397,7 @@ START_TEST(NtUserProbe)
         Test_DestroyEmptyCursor,
         Test_SetEmptyCursor,
         Test_DrawIconEx_Size,
+        Test_DrawCaptionTemp_NoWindow, /* 21 */
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
