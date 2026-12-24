@@ -118,18 +118,21 @@ IntUserHeapCommitRoutine(
 static PWIN32HEAP
 IntUserHeapCreate(IN PVOID SectionObject,
                   IN PVOID *SystemMappedBase,
-                  IN ULONG HeapSize)
+                  IN SIZE_T HeapSize,
+                  IN SIZE_T ExtraSize)
 {
     PVOID MappedView = NULL;
+    PVOID CommitBase;
     LARGE_INTEGER Offset;
-    SIZE_T ViewSize = PAGE_SIZE;
+    SIZE_T ViewSize = 0;
+    SIZE_T CommitSize = PAGE_SIZE;
     RTL_HEAP_PARAMETERS Parameters = {0};
     PVOID pHeap;
     NTSTATUS Status;
 
     Offset.QuadPart = 0;
 
-    /* Commit the first page before creating the heap! */
+    /* Commit the first page before creating the heap, and the part behind the heap! */
     Status = MmMapViewOfSection(SectionObject,
                                 PsGetCurrentProcess(),
                                 &MappedView,
@@ -143,12 +146,23 @@ IntUserHeapCreate(IN PVOID SectionObject,
     if (!NT_SUCCESS(Status))
         return NULL;
 
+    CommitBase = MappedView;
     Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
-                                     &MappedView,
+                                     &CommitBase,
                                      0,
-                                     &ViewSize,
+                                     &CommitSize,
                                      MEM_COMMIT,
                                      PAGE_READONLY);
+    if (NT_SUCCESS(Status) && ExtraSize != 0)
+    {
+        CommitBase = (PVOID)((ULONG_PTR)MappedView + HeapSize);
+        Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                         &CommitBase,
+                                         0,
+                                         &ExtraSize,
+                                         MEM_COMMIT,
+                                         PAGE_READONLY);
+    }
 
     MmUnmapViewOfSection(PsGetCurrentProcess(),
                          MappedView);
@@ -159,8 +173,8 @@ IntUserHeapCreate(IN PVOID SectionObject,
     /* Create the heap, don't serialize in kmode! The caller is responsible
        to synchronize the heap! */
     Parameters.Length = sizeof(Parameters);
-    Parameters.InitialCommit = ViewSize;
-    Parameters.InitialReserve = (SIZE_T)HeapSize;
+    Parameters.InitialCommit = CommitSize;
+    Parameters.InitialReserve = HeapSize;
     Parameters.CommitRoutine = IntUserHeapCommitRoutine;
 
     pHeap = RtlCreateHeap(
@@ -169,24 +183,32 @@ IntUserHeapCreate(IN PVOID SectionObject,
 #endif
                           HEAP_ZERO_MEMORY | HEAP_NO_SERIALIZE,
                           *SystemMappedBase,
-                          (SIZE_T)HeapSize,
-                          ViewSize,
+                          HeapSize,
+                          CommitSize,
                           NULL,
                           &Parameters);
 
     return pHeap;
 }
 
+/*
+ * Creates a section with a heap at its start. The last ExtraSize bytes of the section
+ * don't belong to the heap, they are committed and zero.
+ */
 PWIN32HEAP
 UserCreateHeap(OUT PVOID *SectionObject,
                IN OUT PVOID *SystemBase,
-               IN SIZE_T HeapSize)
+               IN SIZE_T HeapSize,
+               IN SIZE_T ExtraSize)
 {
     LARGE_INTEGER SizeHeap;
+    SIZE_T ViewSize = 0;
     PWIN32HEAP pHeap = NULL;
     NTSTATUS Status;
 
-    SizeHeap.QuadPart = HeapSize;
+    HeapSize = ROUND_TO_PAGES(HeapSize);
+    ExtraSize = ROUND_TO_PAGES(ExtraSize);
+    SizeHeap.QuadPart = HeapSize + ExtraSize;
 
     /* Create the section and map it into session space */
     Status = MmCreateSection((PVOID*)SectionObject,
@@ -206,7 +228,7 @@ UserCreateHeap(OUT PVOID *SectionObject,
 
     Status = MmMapViewInSessionSpace(*SectionObject,
                                      SystemBase,
-                                     &HeapSize);
+                                     &ViewSize);
     if (!NT_SUCCESS(Status))
     {
         ObDereferenceObject(*SectionObject);
@@ -219,7 +241,8 @@ UserCreateHeap(OUT PVOID *SectionObject,
     /* Create the heap */
     pHeap = IntUserHeapCreate(*SectionObject,
                               SystemBase,
-                              HeapSize);
+                              HeapSize,
+                              ExtraSize);
 
     if (pHeap == NULL)
     {
