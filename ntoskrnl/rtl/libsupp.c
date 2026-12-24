@@ -33,20 +33,24 @@ RtlPcToFileHeader(
     OUT PVOID *BaseOfImage)
 {
     PLDR_DATA_TABLE_ENTRY LdrEntry;
-    BOOLEAN InSystem;
+    BOOLEAN InSystem, Lock;
     KIRQL OldIrql;
 
     /* Get the base for this file */
     if ((ULONG_PTR)PcValue > (ULONG_PTR)MmHighestUserAddress)
     {
-        /* Acquire the loaded module spinlock */
-        KeAcquireSpinLock(&PsLoadedModuleSpinLock, &OldIrql);
+        /* Acquire the loaded module spinlock. The debugger and the bug check
+         * unwind stacks while its owner may be frozen: they go without it. */
+        Lock = !KiIsActiveInFreeze();
+        if (Lock)
+            KeAcquireSpinLock(&PsLoadedModuleSpinLock, &OldIrql);
 
         /* We are in kernel */
         *BaseOfImage = KiPcToFileHeader(PcValue, &LdrEntry, FALSE, &InSystem);
 
         /* Release lock */
-        KeReleaseSpinLock(&PsLoadedModuleSpinLock, OldIrql);
+        if (Lock)
+            KeReleaseSpinLock(&PsLoadedModuleSpinLock, OldIrql);
     }
     else
     {
