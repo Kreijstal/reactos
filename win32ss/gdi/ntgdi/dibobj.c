@@ -465,6 +465,53 @@ done:
     return Mask;
 }
 
+/* The largest header that is accepted, with a full color table */
+#define MAX_BITMAPINFO_SIZE (sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD))
+
+/*
+ * Copies a BITMAPINFO from user mode. The color table can begin anywhere in
+ * the copied part, therefore the buffer always has room for another one.
+ */
+static
+PBITMAPINFO
+CaptureBitmapInfo(
+    _In_reads_bytes_(cjMaxInfo) const BITMAPINFO *pbmiUnsafe,
+    _In_ UINT cjMaxInfo)
+{
+    PBITMAPINFO pbmi;
+
+    if (cjMaxInfo < sizeof(BITMAPCOREHEADER))
+        return NULL;
+
+    cjMaxInfo = min(cjMaxInfo, MAX_BITMAPINFO_SIZE);
+    pbmi = ExAllocatePoolZero(PagedPool, MAX_BITMAPINFO_SIZE + 256 * sizeof(RGBQUAD), 'imBG');
+    if (!pbmi)
+        return NULL;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pbmiUnsafe, cjMaxInfo, 1);
+        RtlCopyMemory(pbmi, pbmiUnsafe, cjMaxInfo);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        SetLastNtError(_SEH2_GetExceptionCode());
+        ExFreePoolWithTag(pbmi, 'imBG');
+        _SEH2_YIELD(return NULL);
+    }
+    _SEH2_END;
+
+    /* The header has to be in the part that was copied */
+    if ((pbmi->bmiHeader.biSize < sizeof(BITMAPCOREHEADER)) ||
+        (pbmi->bmiHeader.biSize > cjMaxInfo))
+    {
+        ExFreePoolWithTag(pbmi, 'imBG');
+        return NULL;
+    }
+
+    return pbmi;
+}
+
 W32KAPI
 INT
 APIENTRY
@@ -1791,6 +1838,7 @@ NtGdiCreateDIBitmapInternal(
 {
     NTSTATUS Status = STATUS_SUCCESS;
     PBYTE safeBits = NULL;
+    PBITMAPINFO pbmiSafe = NULL;
     HBITMAP hbmResult = NULL;
 
     if (pjInit == NULL)
@@ -1798,21 +1846,36 @@ NtGdiCreateDIBitmapInternal(
         fInit &= ~CBM_INIT;
     }
 
+    if (pbmi)
+    {
+        pbmiSafe = CaptureBitmapInfo(pbmi, cjMaxInitInfo);
+        if (!pbmiSafe)
+        {
+            DPRINT1("Invalid BITMAPINFO %p, size %u\n", pbmi, cjMaxInitInfo);
+            return NULL;
+        }
+    }
+    else if (fInit & CBM_CREATDIB)
+    {
+        /* The header tells the format */
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
     if(pjInit && (fInit & CBM_INIT))
     {
-        if (cjMaxBits == 0) return NULL;
+        if (cjMaxBits == 0) goto cleanup;
         safeBits = ExAllocatePoolWithTag(PagedPool, cjMaxBits, TAG_DIB);
         if(!safeBits)
         {
             DPRINT1("Failed to allocate %lu bytes\n", cjMaxBits);
             EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return NULL;
+            goto cleanup;
         }
     }
 
     _SEH2_TRY
     {
-        if(pbmi) ProbeForRead(pbmi, cjMaxInitInfo, 1);
         if(pjInit && (fInit & CBM_INIT))
         {
             ProbeForRead(pjInit, cjMaxBits, 1);
@@ -1837,7 +1900,7 @@ NtGdiCreateDIBitmapInternal(
                                            cy,
                                            fInit,
                                            safeBits,
-                                           pbmi,
+                                           pbmiSafe,
                                            iUsage,
                                            fl,
                                            cjMaxBits,
@@ -1845,6 +1908,7 @@ NtGdiCreateDIBitmapInternal(
 
 cleanup:
     if (safeBits) ExFreePoolWithTag(safeBits, TAG_DIB);
+    if (pbmiSafe) ExFreePoolWithTag(pbmiSafe, 'imBG');
     return hbmResult;
 }
 

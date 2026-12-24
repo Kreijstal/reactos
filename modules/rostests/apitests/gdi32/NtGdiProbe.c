@@ -1,0 +1,110 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Test for the pointers and sizes passed to GDI system calls
+ * COPYRIGHT:   Copyright 2026 Kreijstal <rainb@tfwno.gf>
+ *
+ * None of these calls may stop the system or access memory that the caller
+ * did not pass. A number can be given on the command line to run only one of
+ * the subtests. NtGdiFontProbe does the same for the font functions.
+ */
+
+#include "precomp.h"
+#include <prntfont.h>
+#include <ndk/exfuncs.h>
+#include <ntgdi.h>
+
+/* The top page of the address space is never mapped, on 32 and 64 bit */
+#define KERNEL_ADDRESS ((PVOID)(LONG_PTR)-0x1000)
+
+static HDC s_hdc;
+static HBITMAP s_hbm;
+static PVOID s_pReserved;   /* no memory */
+static PBYTE s_pPages;      /* two pages, there is no memory after them */
+#define PAGES_SIZE (2 * 4096)
+
+static DWORD GetHandleCount(void)
+{
+    return GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+}
+
+static void InitBitmapInfo(PVOID pbmi, LONG Width, LONG Height, WORD BitCount)
+{
+    BITMAPINFOHEADER *pbmih = pbmi;
+
+    ZeroMemory(pbmih, sizeof(*pbmih));
+    pbmih->biSize = sizeof(*pbmih);
+    pbmih->biWidth = Width;
+    pbmih->biHeight = Height;
+    pbmih->biPlanes = 1;
+    pbmih->biBitCount = BitCount;
+}
+
+static void Test_CreateDIBitmap(void)
+{
+    BYTE Buffer[sizeof(BITMAPINFOHEADER) + 256 * sizeof(RGBQUAD)];
+    PBYTE pShort = s_pPages + PAGES_SIZE - 8;
+    HBITMAP hbm;
+
+    InitBitmapInfo(Buffer, 10, 10, 24);
+    hbm = NtGdiCreateDIBitmapInternal(s_hdc, 10, 10, CBM_CREATDIB, NULL, (PBITMAPINFO)Buffer,
+                                      DIB_RGB_COLORS, sizeof(BITMAPINFOHEADER), 0, 0, NULL);
+    ok(hbm != NULL, "No bitmap\n");
+    DeleteObject(hbm);
+
+    /* The size is too small for the header */
+    hbm = NtGdiCreateDIBitmapInternal(s_hdc, 10, 10, CBM_CREATDIB, NULL, s_pReserved, DIB_RGB_COLORS, 0, 0, 0, NULL);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+    hbm = NtGdiCreateDIBitmapInternal(s_hdc, 10, 10, CBM_CREATDIB, NULL, KERNEL_ADDRESS, DIB_RGB_COLORS, 0, 0, 0, NULL);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+    CopyMemory(pShort, Buffer, 8);
+    hbm = NtGdiCreateDIBitmapInternal(s_hdc, 10, 10, CBM_CREATDIB, NULL, (PBITMAPINFO)pShort, DIB_RGB_COLORS, 8, 0, 0, NULL);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+
+    hbm = NtGdiCreateDIBitmapInternal(s_hdc, 10, 10, CBM_CREATDIB, NULL, s_pReserved, DIB_RGB_COLORS,
+                                      sizeof(BITMAPINFOHEADER), 0, 0, NULL);
+    ok(hbm == NULL, "hbm is %p\n", hbm);
+}
+
+static DWORD WINAPI SaveDCThread(PVOID pvParam)
+{
+    INT Level = SaveDC(pvParam);
+
+    return Level && RestoreDC(pvParam, Level);
+}
+
+START_TEST(NtGdiProbe)
+{
+    static void (* const s_Tests[])(void) =
+    {
+        Test_CreateDIBitmap, /* 1 */
+    };
+    HGDIOBJ hbmOld;
+    HDC hdcScreen;
+    char **argv;
+    UINT i, Only = 0;
+
+    if (winetest_get_mainargs(&argv) >= 3)
+        Only = atoi(argv[2]);
+
+    s_pReserved = VirtualAlloc(NULL, 65536, MEM_RESERVE, PAGE_NOACCESS);
+    s_pPages = VirtualAlloc(NULL, 65536, MEM_RESERVE, PAGE_NOACCESS);
+    VirtualAlloc(s_pPages, PAGES_SIZE, MEM_COMMIT, PAGE_READWRITE);
+    hdcScreen = GetDC(NULL);
+    s_hdc = CreateCompatibleDC(hdcScreen);
+    s_hbm = CreateCompatibleBitmap(hdcScreen, 100, 100);
+    ReleaseDC(NULL, hdcScreen);
+    hbmOld = SelectObject(s_hdc, s_hbm);
+
+    for (i = 0; i < _countof(s_Tests); ++i)
+    {
+        if (Only == 0 || Only == i + 1)
+            s_Tests[i]();
+    }
+
+    SelectObject(s_hdc, hbmOld);
+    DeleteObject(s_hbm);
+    DeleteDC(s_hdc);
+    VirtualFree(s_pPages, 0, MEM_RELEASE);
+    VirtualFree(s_pReserved, 0, MEM_RELEASE);
+}
