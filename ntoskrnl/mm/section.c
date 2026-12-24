@@ -6177,19 +6177,9 @@ MmPurgeSegment(
 
     if (!Length || !Offset)
     {
-        /* We must calculate the length for ourselves */
-        /* FIXME: All of this is suboptimal */
-        ULONG ElemCount = RtlNumberGenericTableElements(&Segment->PageTable);
-        if (!ElemCount)
-        {
-            /* No page. Nothing to purge */
-            MmUnlockSectionSegment(Segment);
-            MmDereferenceSegment(Segment);
-            return TRUE;
-        }
-
-        PCACHE_SECTION_PAGE_TABLE PageTable = RtlGetElementGenericTable(&Segment->PageTable, ElemCount - 1);
-        PurgeEnd.QuadPart = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        /* To the last page there is. The table finds its elements by offset,
+         * but numbers them in the order they were added. */
+        PurgeEnd.QuadPart = MAXLONGLONG;
     }
 
     /* Find byte offset of the page to start */
@@ -6197,7 +6187,16 @@ MmPurgeSegment(
 
     while (PurgeStart.QuadPart < PurgeEnd.QuadPart)
     {
-        ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &PurgeStart);
+        ULONG_PTR Entry;
+        PCACHE_SECTION_PAGE_TABLE PageTable = MiSectionPageTableGetNext(&Segment->PageTable, &PurgeStart);
+
+        /* Skip ranges that no page table covers: there are no pages */
+        if (PageTable == NULL || PageTable->FileOffset.QuadPart >= PurgeEnd.QuadPart)
+            break;
+        if (PageTable->FileOffset.QuadPart > PurgeStart.QuadPart)
+            PurgeStart.QuadPart = PageTable->FileOffset.QuadPart;
+
+        Entry = MmGetPageEntrySectionSegment(Segment, &PurgeStart);
 
         if (Entry == 0)
         {
@@ -6557,20 +6556,10 @@ MmFlushSegment(
 
     if (!Offset)
     {
+        /* To the last page there is. The table finds its elements by offset,
+         * but numbers them in the order they were added. */
         FlushStart.QuadPart = 0;
-
-        /* FIXME: All of this is suboptimal */
-        ULONG ElemCount = RtlNumberGenericTableElements(&Segment->PageTable);
-        if (!ElemCount)
-        {
-            /* No page. Nothing to flush */
-            MmUnlockSectionSegment(Segment);
-            MmDereferenceSegment(Segment);
-            goto Quit;
-        }
-
-        PCACHE_SECTION_PAGE_TABLE PageTable = RtlGetElementGenericTable(&Segment->PageTable, ElemCount - 1);
-        FlushEnd.QuadPart = PageTable->FileOffset.QuadPart + _countof(PageTable->PageEntries) * PAGE_SIZE;
+        FlushEnd.QuadPart = MAXLONGLONG;
     }
 
     /* Find byte offset of the page to start */
