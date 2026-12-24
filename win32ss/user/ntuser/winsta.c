@@ -855,6 +855,7 @@ BuildUserModeWindowStationName(
     LUID CallerLuid;
     PTEB Teb;
     USHORT StrSize;
+    PWSTR Name, Buffer;
 
     *WindowStationName = NULL;
     *TebStaticUnicodeString = NULL;
@@ -880,6 +881,23 @@ BuildUserModeWindowStationName(
     }
     StrSize = (USHORT)MemSize;
 
+    /* Build a valid window station name from the LUID */
+    Name = ExAllocatePoolWithTag(PagedPool, StrSize, TAG_WINSTA);
+    if (Name == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = RtlStringCbPrintfW(Name,
+                                StrSize,
+                                L"%wZ\\Service-0x%x-%x$",
+                                &gustrWindowStationsDir,
+                                CallerLuid.HighPart,
+                                CallerLuid.LowPart);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("Impossible to build a valid window station name, Status 0x%08lx\n", Status);
+        goto Quit;
+    }
+
     /*
      * Check whether it's short enough so that we can use the static buffer
      * in the TEB. Otherwise continue with virtual memory allocation.
@@ -887,20 +905,16 @@ BuildUserModeWindowStationName(
     Teb = NtCurrentTeb();
     if (Teb && (StrSize <= sizeof(Teb->StaticUnicodeBuffer)))
     {
-        /* We can use the TEB's static unicode string */
-        ASSERT(Teb->StaticUnicodeString.Buffer == Teb->StaticUnicodeBuffer);
-        ASSERT(Teb->StaticUnicodeString.MaximumLength == sizeof(Teb->StaticUnicodeBuffer));
-
-        /* Remember the TEB's static unicode string address for later */
+        /* We can use the TEB's static unicode string. Remember its address for later. */
         *TebStaticUnicodeString = &Teb->StaticUnicodeString;
-
         *WindowStationName = *TebStaticUnicodeString;
-        (*WindowStationName)->Length = 0;
+        Buffer = Teb->StaticUnicodeBuffer;
+        MemSize = sizeof(Teb->StaticUnicodeBuffer);
     }
     else
     {
         /* The TEB's static unicode string is too small, allocate some user-mode virtual memory */
-        MemSize += ALIGN_UP(sizeof(UNICODE_STRING), sizeof(PVOID));
+        MemSize = StrSize + ALIGN_UP(sizeof(UNICODE_STRING), sizeof(PVOID));
 
         /* Allocate the memory in user-mode */
         Status = ZwAllocateVirtualMemory(ZwCurrentProcess(),
@@ -912,32 +926,23 @@ BuildUserModeWindowStationName(
         if (!NT_SUCCESS(Status))
         {
             ERR("ZwAllocateVirtualMemory() failed, Status 0x%08lx\n", Status);
-            return Status;
+            goto Quit;
         }
 
-        RtlInitEmptyUnicodeString(*WindowStationName,
-                                  (PWCHAR)((ULONG_PTR)*WindowStationName +
-                                      ALIGN_UP(sizeof(UNICODE_STRING), sizeof(PVOID))),
-                                  StrSize);
+        Buffer = (PWCHAR)((ULONG_PTR)*WindowStationName +
+                          ALIGN_UP(sizeof(UNICODE_STRING), sizeof(PVOID)));
+        MemSize = StrSize;
     }
 
-    /* Build a valid window station name from the LUID */
-    Status = RtlStringCbPrintfW((*WindowStationName)->Buffer,
-                                (*WindowStationName)->MaximumLength,
-                                L"%wZ\\Service-0x%x-%x$",
-                                &gustrWindowStationsDir,
-                                CallerLuid.HighPart,
-                                CallerLuid.LowPart);
-    if (!NT_SUCCESS(Status))
-    {
-        ERR("Impossible to build a valid window station name, Status 0x%08lx\n", Status);
-        goto Quit;
-    }
-    (*WindowStationName)->Length = (USHORT)(wcslen((*WindowStationName)->Buffer) * sizeof(WCHAR));
-
-    /* Try to update the user's UserModeObjectAttributes */
+    /* The program can change all of this memory, so do not read it back */
     _SEH2_TRY
     {
+        RtlCopyMemory(Buffer, Name, StrSize);
+        (*WindowStationName)->Buffer = Buffer;
+        (*WindowStationName)->Length = StrSize - sizeof(UNICODE_NULL);
+        (*WindowStationName)->MaximumLength = (USHORT)MemSize;
+
+        /* Try to update the user's UserModeObjectAttributes */
         ProbeForWrite(UserModeObjectAttributes, sizeof(OBJECT_ATTRIBUTES), sizeof(ULONG));
         *LocalObjectAttributes = *UserModeObjectAttributes;
 
@@ -953,6 +958,7 @@ BuildUserModeWindowStationName(
     _SEH2_END;
 
 Quit:
+    ExFreePoolWithTag(Name, TAG_WINSTA);
     if (!NT_SUCCESS(Status))
     {
         /* Release the window station name */

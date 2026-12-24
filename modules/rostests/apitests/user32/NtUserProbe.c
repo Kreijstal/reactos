@@ -463,6 +463,23 @@ static void Test_BuildHwndList(void)
     ok(!NT_SUCCESS(NtUserBuildHwndList(NULL, NULL, FALSE, 0, _countof(ahwnd), ahwnd, s_pReserved)), "It worked\n");
 }
 
+static void Test_WindowStationTeb(void)
+{
+    PTEB Teb = NtCurrentTeb();
+    UNICODE_STRING Old = Teb->StaticUnicodeString;
+    HWINSTA hwinsta;
+
+    /* win32k makes a name for the new window station in this string, but it must not use this address */
+    Teb->StaticUnicodeString.Buffer = KERNEL_MEMORY;
+    Teb->StaticUnicodeString.MaximumLength = 0x100;
+    hwinsta = CreateWindowStationW(NULL, 0, WINSTA_ALL_ACCESS, NULL);
+    ok(hwinsta != NULL, "error %lu\n", GetLastError());
+    ok(Teb->StaticUnicodeString.Buffer == Teb->StaticUnicodeBuffer, "Wrong buffer\n");
+    ok(((PWCHAR)0x7FFE0F00)[0] == 0, "win32k wrote to the address\n");
+    CloseWindowStation(hwinsta);
+    Teb->StaticUnicodeString = Old;
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -493,6 +510,7 @@ START_TEST(NtUserProbe)
         Test_SystemParametersInfo,
         Test_BroadcastSystemMessage,
         Test_BuildHwndList, /* 26 */
+        Test_WindowStationTeb,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
