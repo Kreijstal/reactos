@@ -1207,6 +1207,15 @@ MmWorkingSetManager(VOID)
         if (MmAvailablePages >= MiTrimGoalPages())
             break;
 
+        /* The pages of mapped files and images can hold more memory than any
+         * working set. The pager may have taken them out of all of them
+         * already, and they only wait to be written. Processes that are small
+         * next to that are to be left alone just the same: their pages would
+         * come straight back, and the writes of the file wait for the disk
+         * meanwhile. Not so if the pager gets nothing out of the consumers. */
+        if (MmPagerFreesConsumers)
+            LargestWs = max(LargestWs, (SIZE_T)MiMemoryConsumers[MC_USER].PagesUsed);
+
         ULONG Scanned = 0;
         ULONG Written = MiTrimWorkingSetsPass(&Scanned, &LargestWs);
 

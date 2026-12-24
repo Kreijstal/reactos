@@ -53,6 +53,9 @@ static LONG PageOutThreadActive;
 static volatile ULONG MiBalancerPasses;
 static volatile ULONG MiBalancerFreedPages;
 
+/* Did the last pass get pages out of the consumers? See MmWorkingSetManager. */
+BOOLEAN MmPagerFreesConsumers = TRUE;
+
 /* Set once the balancer is running, so that a page request failing inside the
  * balancer's own page-out path can tell that it must not wait for itself. */
 static PKTHREAD MiBalancerThreadObject;
@@ -284,10 +287,12 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
     CurrentPage = FirstPage;
     while (CurrentPage != 0 && Target > 0)
     {
-        /* A write can take cache pages and still not free its page. Stop
-         * before that uses up the reserve: only CcRosTrimCache, after this
-         * pass, gives them back. */
-        if (Priority && MmAvailablePages + MmPagerHardReserve / 4 < AvailableAtStart)
+        /* A write can take cache pages and still not free its page: writing a
+         * page far behind the valid data of a file zeroes up to 1 MB before it.
+         * Stop before that uses up the memory: only CcRosTrimCache, after this
+         * pass, gives those pages back. This goes for aging pages as well,
+         * which writes the old ones and can start with much memory free. */
+        if (MmAvailablePages + MmPagerHardReserve / 4 < AvailableAtStart)
             break;
 
         if (Priority)
@@ -512,10 +517,11 @@ MmRebalanceMemoryConsumersAndWait(VOID)
 
 VOID
 NTAPI
-MmThrottleForPager(VOID)
+MmThrottleForPager(_In_ BOOLEAN DirtiesFile)
 {
     ULONG Rounds, Passes, FreedPages;
     PFN_NUMBER Floor = MmPagerHardReserve;
+    PEPROCESS Process;
 
     /*
      * Keeps a floor of free pages that only the pager may go below.
@@ -536,11 +542,34 @@ MmThrottleForPager(VOID)
     if (MmAvailablePages >= 2 * Floor)
         return;
 
-    /* A process that already holds a good part of the memory waits earlier. It
+    /* A process that already holds much of the memory waits earlier. It
      * is most likely the one that is using it up, and what is left between the
-     * two levels lets the others go on. */
-    if (PsGetCurrentProcess()->Vm.WorkingSetSize / PAGE_SIZE > MmNumberOfPhysicalPages / 4)
+     * two levels lets the others go on.
+     *
+     * The working set alone does not tell that: the pager takes pages out of
+     * it, and the more of the memory others hold, the smaller it stays. So
+     * count what the process has committed as well. The pages of a file view
+     * are not in that, and they stay in memory until they are written: whoever
+     * makes such pages waits earlier in any case, as CcCanIWrite makes a cached
+     * write wait for the dirty pages of everybody.
+     *
+     * But a thread that keeps APCs out holds a resource, of the file system
+     * most likely, and the pager may need that to write a page: a read of a
+     * file record faults in the cache with the resource of the MFT held, and
+     * the pager updates a file record. Both would wait until this gives up. So
+     * such a thread may use half of the reserve. Those who fill the memory do
+     * not get here that way, cached writes wait in CcCanIWrite before. */
+    Process = PsGetCurrentProcess();
+    if (KeAreApcsDisabled())
+    {
+        Floor /= 2;
+    }
+    else if (DirtiesFile ||
+             max(Process->Vm.WorkingSetSize / PAGE_SIZE, Process->CommitCharge) >
+                 MmNumberOfPhysicalPages / MI_THROTTLE_LARGE_RATIO)
+    {
         Floor *= 2;
+    }
 
     if (MmAvailablePages >= Floor)
         return;
@@ -550,6 +579,12 @@ MmThrottleForPager(VOID)
     if (KeGetCurrentThread() == MiBalancerThreadObject)
         return;
     if (KeGetCurrentIrql() >= DISPATCH_LEVEL)
+        return;
+
+    /* Like the pager, the lazy writer makes memory free: until it has written
+     * a dirty page of the cache, nobody can have that page. While it waited
+     * here, the pager could not write the same file either (CcRosTrimCache). */
+    if (PsGetCurrentThread()->MemoryMaker)
         return;
 
     /* A page is read in at APC_LEVEL. A fault on the way, in the file system
@@ -696,10 +731,12 @@ MiBalancerThread(PVOID Unused)
                 }
 
                 /* Trim each consumer */
+                NrFreedPages = MiBalancerFreedPages;
                 for (ULONG i = 0; i < MC_MAXIMUM; i++)
                 {
                     InitialTarget = MiTrimMemoryConsumer(i, InitialTarget);
                 }
+                MmPagerFreesConsumers = (MiBalancerFreedPages != NrFreedPages);
 
                 /* Trim ARM3 working sets. The consumers above only ever see
                  * legacy section-view pages; every private page -- which is

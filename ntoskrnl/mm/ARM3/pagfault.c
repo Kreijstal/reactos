@@ -2321,7 +2321,7 @@ _WARN("Session space stuff is not implemented yet!")
         /* About to consume a page for paged pool, which is as pageable as
          * process memory now: like the user fault path, leave the pager the
          * reserve it needs to write pages out, before taking any lock. */
-        if (MI_IS_PAGED_POOL_ADDRESS(Address)) MmThrottleForPager();
+        if (MI_IS_PAGED_POOL_ADDRESS(Address)) MmThrottleForPager(FALSE);
 
 RetryKernel:
         /* Acquire the working set lock */
@@ -2592,7 +2592,7 @@ UserFault:
      * dirties memory faster than it can be written out has to be made to
      * wait somewhere, and this is the only place where waiting is free of
      * consequence. */
-    MmThrottleForPager();
+    MmThrottleForPager(FALSE);
 
     /* Lock the working set */
     MiLockProcessWorkingSet(CurrentProcess, CurrentThread);

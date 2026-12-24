@@ -325,6 +325,28 @@ VOID
 NTAPI
 MmRebalanceMemoryConsumersAndWait(VOID);
 
+/* Does what is written to this view end up in a file? The caller holds the
+ * working set lock, so the view stays. */
+static
+BOOLEAN
+MiIsWritableFileView(_In_ PMEMORY_AREA MemoryArea)
+{
+    PMM_SECTION_SEGMENT Segment;
+    ULONG Protection;
+
+    if (MemoryArea->Type != MEMORY_AREA_SECTION_VIEW)
+        return FALSE;
+
+    /* Without the bits for guard pages and caching */
+    Protection = MemoryArea->VadNode.u.VadFlags.Protection & MM_PROTECT_ACCESS;
+    if (Protection != MM_READWRITE && Protection != MM_EXECUTE_READWRITE)
+        return FALSE;
+
+    /* Not there yet while the view is being made */
+    Segment = MemoryArea->SectionData.Segment;
+    return Segment != NULL && FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT);
+}
+
 NTSTATUS
 NTAPI
 MmAccessFaultEx(IN ULONG FaultCode,
@@ -336,6 +358,7 @@ MmAccessFaultEx(IN ULONG FaultCode,
     PMMVAD Vad = NULL;
     NTSTATUS Status;
     BOOLEAN IsArm3Fault = FALSE;
+    BOOLEAN DirtiesFile = FALSE;
     MI_FAULT_WS_STATE FaultWsState;
 
     /* Cute little hack for ROS */
@@ -400,6 +423,10 @@ MmAccessFaultEx(IN ULONG FaultCode,
             {
                 IsArm3Fault = TRUE;
             }
+            else if (Vad != NULL)
+            {
+                DirtiesFile = MiIsWritableFileView((PMEMORY_AREA)Vad);
+            }
 
             MiUnlockProcessWorkingSetShared(PsGetCurrentProcess(), PsGetCurrentThread());
         }
@@ -424,7 +451,7 @@ Retry:
      * before any lock is taken, unless the caller already holds the address
      * space, which the pager may need to page out of it. */
     if (!AddressSpaceLocked)
-        MmThrottleForPager();
+        MmThrottleForPager(DirtiesFile);
 
     /* Keep same old ReactOS Behaviour */
     if (!MI_IS_NOT_PRESENT_FAULT(FaultCode))
