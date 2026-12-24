@@ -111,6 +111,42 @@ static void Test_SetDIBitsToDevice(void)
                                           DIB_RGB_COLORS, sizeof(Bits), 4, TRUE, NULL), 0);
 }
 
+static void Test_GetDIBits_Bits(void)
+{
+    BYTE Buffer[sizeof(BITMAPINFOHEADER) + 256 * sizeof(RGBQUAD)];
+    static BYTE Bits[100 * 300];
+    PBYTE pGuard = Bits + 16;
+
+    InitBitmapInfo(Buffer, 100, 100, 24);
+    ok_int(NtGdiGetDIBitsInternal(s_hdc, s_hbm, 0, 100, Bits, (PBITMAPINFO)Buffer, DIB_RGB_COLORS, sizeof(Bits), sizeof(Buffer)), 100);
+
+    /* The buffer is too small, with and without memory after it */
+    FillMemory(Bits, sizeof(Bits), 0xAB);
+    ok_int(NtGdiGetDIBitsInternal(s_hdc, s_hbm, 0, 100, Bits, (PBITMAPINFO)Buffer, DIB_RGB_COLORS, 16, sizeof(Buffer)), 0);
+    ok(pGuard[0] == 0xAB && pGuard[1000] == 0xAB, "The memory after the buffer was changed\n");
+    ok_int(NtGdiGetDIBitsInternal(s_hdc, s_hbm, 0, 100, s_pPages + PAGES_SIZE - 16, (PBITMAPINFO)Buffer,
+                                  DIB_RGB_COLORS, 16, sizeof(Buffer)), 0);
+}
+
+static void Test_GetDIBits_Header(void)
+{
+    static BYTE Buffer[8192];
+    PBITMAPINFO pbmi = (PBITMAPINFO)Buffer;
+    HBITMAP hbm;
+    UINT i;
+
+    /* The color table follows a header of any size */
+    hbm = CreateBitmap(10, 10, 1, 1, NULL);
+    for (i = 0; i < 2000; ++i)
+    {
+        InitBitmapInfo(Buffer, 10, 10, 8);
+        pbmi->bmiHeader.biSize = sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD);
+        NtGdiGetDIBitsInternal(s_hdc, hbm, 0, 10, NULL, pbmi, DIB_RGB_COLORS, 0, sizeof(Buffer));
+    }
+    DeleteObject(hbm);
+    ok(TRUE, "\n");
+}
+
 static DWORD WINAPI SaveDCThread(PVOID pvParam)
 {
     INT Level = SaveDC(pvParam);
@@ -125,6 +161,8 @@ START_TEST(NtGdiProbe)
         Test_CreateDIBitmap, /* 1 */
         Test_CreateDIBSection,
         Test_SetDIBitsToDevice,
+        Test_GetDIBits_Bits,
+        Test_GetDIBits_Header,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;
