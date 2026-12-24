@@ -326,9 +326,104 @@ Cleanup:
         ZwClose(Event);
 }
 
+/*
+ * A driver that gives no event passes a work item and its queue in place of the
+ * APC routine and its context. The watch stays when the thread that asked for it
+ * ends, and the status block, often on the stack of that thread, is not written.
+ */
+#define IOSB_MARKER 0x12345678
+
+typedef struct _WORK_WATCH
+{
+    HANDLE Key;
+    IO_STATUS_BLOCK Iosb;
+    WORK_QUEUE_ITEM WorkItem;
+    KEVENT Event;
+    volatile LONG Runs;
+    KIRQL Irql;
+} WORK_WATCH, *PWORK_WATCH;
+
+static
+VOID
+NTAPI
+WatchWorker(
+    _In_ PVOID Context)
+{
+    PWORK_WATCH Watch = Context;
+
+    Watch->Irql = KeGetCurrentIrql();
+    InterlockedIncrement(&Watch->Runs);
+    KeSetEvent(&Watch->Event, IO_NO_INCREMENT, FALSE);
+}
+
+static
+VOID
+NTAPI
+WatchThread(
+    _In_ PVOID Context)
+{
+    PWORK_WATCH Watch = Context;
+    NTSTATUS Status;
+
+    Status = ZwNotifyChangeKey(Watch->Key, NULL, (PIO_APC_ROUTINE)(ULONG_PTR)&Watch->WorkItem,
+                               (PVOID)(ULONG_PTR)DelayedWorkQueue, &Watch->Iosb,
+                               REG_NOTIFY_CHANGE_LAST_SET, TRUE, NULL, 0, TRUE);
+    ok_eq_hex(Status, STATUS_PENDING);
+}
+
+static
+VOID
+TestWorkItem(VOID)
+{
+    PWORK_WATCH Watch;
+    PKTHREAD Thread;
+    UNICODE_STRING ValueName;
+    LARGE_INTEGER Timeout;
+    ULONG Value;
+    NTSTATUS Status;
+
+    Watch = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Watch), 'wNmC');
+    if (skip(Watch != NULL, "Out of memory\n"))
+        return;
+    RtlZeroMemory(Watch, sizeof(*Watch));
+    KeInitializeEvent(&Watch->Event, SynchronizationEvent, FALSE);
+    ExInitializeWorkItem(&Watch->WorkItem, WatchWorker, Watch);
+    RtlInitUnicodeString(&ValueName, L"Value");
+    Timeout.QuadPart = -10000LL * 5000;
+
+    Status = CreateVolatileKey(&Watch->Key, NULL, TEST_KEY);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    /* Twice, as the driver watches again from its worker */
+    for (Value = 1; Value <= 2; Value++)
+    {
+        Thread = KmtStartThread(WatchThread, Watch);
+        KmtFinishThread(Thread, NULL);
+        ok_eq_long(Watch->Runs, (LONG)Value - 1);
+
+        Watch->Iosb.Status = IOSB_MARKER;
+        Status = ZwSetValueKey(Watch->Key, &ValueName, 0, REG_DWORD, &Value, sizeof(Value));
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        Status = KeWaitForSingleObject(&Watch->Event, Executive, KernelMode, FALSE, &Timeout);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok_eq_long(Watch->Runs, (LONG)Value);
+        ok_eq_uint(Watch->Irql, PASSIVE_LEVEL);
+        ok_eq_hex(Watch->Iosb.Status, IOSB_MARKER);
+    }
+
+    ZwDeleteKey(Watch->Key);
+    ZwClose(Watch->Key);
+
+Cleanup:
+    ExFreePoolWithTag(Watch, 'wNmC');
+}
+
 START_TEST(CmNotify)
 {
     TestNestedWatchers();
     TestSameKeyWatchers();
+    TestWorkItem();
     TestConcurrentReports();
 }

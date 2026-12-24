@@ -1793,13 +1793,24 @@ NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
     PostBlock->WatchTree = WatchTree;
     PostBlock->Synchronous = !Asynchronous;
     PostBlock->SlaveKeyBody = SlaveKeyBody;
-    PostBlock->Thread = PsGetCurrentThread();
-    ObReferenceObject(PostBlock->Thread);
+    if (Asynchronous && PreviousMode == KernelMode && ApcRoutine)
+    {
+        /* A driver passes a work item and the queue for it, not an APC routine
+         * and its context. The watch does not depend on the calling thread. */
+        PostBlock->WorkItem = (PWORK_QUEUE_ITEM)(ULONG_PTR)ApcRoutine;
+        PostBlock->WorkQueueType = (WORK_QUEUE_TYPE)(ULONG_PTR)ApcContext;
+    }
+    else
+    {
+        PostBlock->Thread = PsGetCurrentThread();
+        ObReferenceObject(PostBlock->Thread);
+    }
+
     if (PostBlock->Synchronous)
     {
         KeInitializeEvent(&PostBlock->SyncEvent, NotificationEvent, FALSE);
     }
-    else
+    else if (!PostBlock->WorkItem)
     {
         /* The completion writes the status block in the requester's
          * context, then runs its APC routine if it gave one */
@@ -1839,7 +1850,8 @@ NtNotifyChangeMultipleKeys(IN HANDLE MasterKeyHandle,
     CmpLockRegistryExclusive();
     KeAcquireGuardedMutex(&CmpPostLock);
     /* Like NT, the watch ends with the thread that asked for it */
-    InsertTailList(&PostBlock->Thread->PostBlockList, &PostBlock->ThreadList);
+    if (PostBlock->Thread)
+        InsertTailList(&PostBlock->Thread->PostBlockList, &PostBlock->ThreadList);
     CmpInsertPostBlock(KeyBody, PostBlock, CompletionFilter, WatchTree, &NewNotifyBlock);
     if (SlavePostBlock)
     {
