@@ -2459,9 +2459,12 @@ PATH_ExtTextOut(
     UINT count,
     const INT *dx)
 {
+    static const MAT2 identity = { {0, 1}, {0, 0}, {0, 0}, {0, 1} };
     PPATH pPath;
-    unsigned int idx, ggo_flags = GGO_NATIVE;
-    POINT offset = {0, 0};
+    PPATHGLYPH pGlyphs;
+    POINT ptEnd;
+    INT i, cGlyphs;
+    BOOL bResult = FALSE;
 
     pPath = PATH_LockPath(dc->dclevel.hPath);
     if (!pPath)
@@ -2481,74 +2484,67 @@ PATH_ExtTextOut(
         PATH_UnlockPath(pPath);
         return TRUE;
     }
-    if (flags & ETO_GLYPH_INDEX) ggo_flags |= GGO_GLYPH_INDEX;
 
-    for (idx = 0; idx < count; idx++)
+    pGlyphs = ExAllocatePoolWithTag(PagedPool, count * sizeof(*pGlyphs), TAG_PATH);
+    if (!pGlyphs)
     {
-        MAT2 identity = { {0, 1}, {0, 0}, {0, 0}, {0, 1} };
+        PATH_UnlockPath(pPath);
+        return FALSE;
+    }
+
+    /* The glyphs have the same places as those that are drawn */
+    cGlyphs = ftGdiGetTextPathGlyphs(dc, x, y, flags, str, count, dx, pGlyphs, &ptEnd);
+
+    for (i = 0; i < cGlyphs; i++)
+    {
         GLYPHMETRICS gm;
         DWORD dwSize;
         void *outline;
 
         dwSize = ftGdiGetGlyphOutline(dc,
-                                      str[idx],
-                                      ggo_flags,
+                                      pGlyphs[i].Index,
+                                      GGO_NATIVE | GGO_GLYPH_INDEX,
                                       &gm,
                                       0,
                                       NULL,
                                       &identity,
                                       TRUE);
-        if (dwSize == GDI_ERROR)
-        {
-           // With default DC font,,, bitmap font?
-           // ExtTextOut on a path with bitmap font selected shouldn't fail.
-           // This just leads to empty path generated.
-           // Ref : test_emf_ExtTextOut_on_path
-           continue;
-        }
 
-        /* Add outline only if char is printable */
-        if (dwSize)
-        {
-            outline = ExAllocatePoolWithTag(PagedPool, dwSize, TAG_PATH);
-            if (!outline)
-            {
-               PATH_UnlockPath(pPath);
-               return FALSE;
-            }
+        /* Nothing to add for a space, or without an outline */
+        if (dwSize == GDI_ERROR || dwSize == 0)
+            continue;
 
-            ftGdiGetGlyphOutline(dc,
-                                 str[idx],
-                                 ggo_flags,
+        outline = ExAllocatePoolWithTag(PagedPool, dwSize, TAG_PATH);
+        if (!outline)
+            goto Exit;
+
+        if (ftGdiGetGlyphOutline(dc,
+                                 pGlyphs[i].Index,
+                                 GGO_NATIVE | GGO_GLYPH_INDEX,
                                  &gm,
                                  dwSize,
                                  outline,
                                  &identity,
-                                 TRUE);
-
-            PATH_add_outline(dc, pPath, x + offset.x, y + offset.y, outline, dwSize);
-
-            ExFreePoolWithTag(outline, TAG_PATH);
-        }
-
-        if (dx)
+                                 TRUE) == dwSize)
         {
-            if (flags & ETO_PDY)
-            {
-                offset.x += dx[idx * 2];
-                offset.y += dx[idx * 2 + 1];
-            }
-            else
-                offset.x += dx[idx];
+            PATH_add_outline(dc, pPath, pGlyphs[i].ptOrigin.x, pGlyphs[i].ptOrigin.y, outline, dwSize);
         }
-        else
-        {
-            offset.x += gm.gmCellIncX;
-            offset.y += gm.gmCellIncY;
-        }
+
+        ExFreePoolWithTag(outline, TAG_PATH);
     }
+
+    bResult = (cGlyphs >= 0);
+
+    if (bResult && (dc->pdcattr->flTextAlign & TA_UPDATECP) &&
+        (dc->pdcattr->flTextAlign & TA_CENTER) != TA_CENTER)
+    {
+        IntGdiMoveToEx(dc, ptEnd.x, ptEnd.y, NULL);
+    }
+
+Exit:
+    ExFreePoolWithTag(pGlyphs, TAG_PATH);
     PATH_UnlockPath(pPath);
-    return TRUE;
+    return bResult;
 }
 
 
