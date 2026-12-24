@@ -46,6 +46,22 @@ MmInitializeRmapList(VOID)
                                      50);
 }
 
+/*
+ * Whether somebody besides its owner and the caller of MmPageOutPhysicalAddress
+ * holds the page: it is locked for I/O (MmProbeAndLockPages), or being written.
+ */
+static
+BOOLEAN
+MiIsPageHeld(PFN_NUMBER Page)
+{
+    KIRQL OldIrql = MiAcquirePfnLock();
+    ULONG RefCount = MmGetReferenceCountPage(Page);
+    MiReleasePfnLock(OldIrql);
+
+    return RefCount > 2;
+}
+
+/* The caller holds a reference to the page */
 NTSTATUS
 NTAPI
 MmPageOutPhysicalAddress(PFN_NUMBER Page)
@@ -157,6 +173,19 @@ GetEntry:
             return(STATUS_UNSUCCESSFUL);
         }
 
+        /* A page locked for I/O has to stay where it is: what a device reads
+         * into it later would be missing in the copy in the page file */
+        if (MiIsPageHeld(Page))
+        {
+            MmUnlockSectionSegment(Segment);
+            if (Process != PsInitialSystemProcess)
+                KeDetachProcess();
+            MmUnlockAddressSpace(AddressSpace);
+            ExReleaseRundownProtection(&Process->RundownProtect);
+            ObDereferenceObject(Process);
+            return STATUS_UNSUCCESSFUL;
+        }
+
         /* Delete this virtual mapping in the process */
         MmDeleteRmap(Page, Process, Address);
         Unmapped = MmDeleteVirtualMapping(Process, Address, &Dirty, &MapPage);
@@ -171,6 +200,30 @@ GetEntry:
                          (ULONG_PTR)Address,
                          (ULONG_PTR)__FILE__,
                          __LINE__);
+        }
+
+        /* MmProbeAndLockPages does not take the address space lock, so it can
+         * have locked the page until now. Without a mapping it can not. */
+        if (MiIsPageHeld(Page))
+        {
+            PMM_REGION Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
+                    &MemoryArea->SectionData.RegionListHead,
+                    Address, NULL);
+
+            Status = MmCreateVirtualMapping(Process, Address, Region->Protect, Page);
+            if (!NT_SUCCESS(Status))
+                KeBugCheckEx(MEMORY_MANAGEMENT, Status, (ULONG_PTR)Address, (ULONG_PTR)__FILE__, __LINE__);
+            MmInsertRmap(Page, Process, Address);
+            if (Dirty)
+                MmSetDirtyPage(Process, Address);
+
+            MmUnlockSectionSegment(Segment);
+            if (Process != PsInitialSystemProcess)
+                KeDetachProcess();
+            MmUnlockAddressSpace(AddressSpace);
+            ExReleaseRundownProtection(&Process->RundownProtect);
+            ObDereferenceObject(Process);
+            return STATUS_UNSUCCESSFUL;
         }
 
         if (Page != PFN_FROM_SSE(Entry))
@@ -309,8 +362,9 @@ WriteSegment:
 
         /* A dirty page of a metadata stream is for the cache manager to write:
          * a file system thread may be in the middle of changing it */
-        if (!FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT_NO_MODIFIED_WRITE) ||
-            !IS_DIRTY_SSE(MmGetPageEntrySectionSegment(Segment, &SegmentOffset)))
+        if (!MiIsPageHeld(Page) &&
+            (!FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT_NO_MODIFIED_WRITE) ||
+             !IS_DIRTY_SSE(MmGetPageEntrySectionSegment(Segment, &SegmentOffset))))
         {
             Released = MmCheckDirtySegment(Segment, &SegmentOffset, FALSE, TRUE, NULL);
         }
