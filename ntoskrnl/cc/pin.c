@@ -128,7 +128,9 @@ CcRosGateVacbForFlush(
     if (!SharedCacheMap->PinAccess)
         return FALSE;
 
-    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    /* A page-out write comes here at APC_LEVEL when the file system has to flush
+     * its metadata. No wait below needs an APC to be delivered. */
+    ASSERT(KeGetCurrentIrql() <= APC_LEVEL);
 
     KeAcquireSpinLock(&SharedCacheMap->BcbSpinLock, &OldIrql);
     for (;;)

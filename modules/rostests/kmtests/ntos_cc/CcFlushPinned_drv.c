@@ -19,6 +19,10 @@
  * flag and marks the BCB dirty, then has another thread run CcFlushCache
  * before it changes byte 0 and unpins. Both FAT copies must end up with the
  * change.
+ *
+ * The same again with the flusher at APC_LEVEL: the memory manager pages out
+ * at that IRQL, and a file system can have to flush its metadata then. The
+ * paging write also reads a part of the file that is not in memory yet.
  */
 
 #include <kmt_test.h>
@@ -45,6 +49,23 @@ static volatile BOOLEAN SectorDirty = FALSE;
 static UCHAR Fat1Byte = OLD_BYTE;
 static UCHAR Fat2Byte = OLD_BYTE;
 static volatile LONG DiskWrites = 0;
+
+/* What the paging write of page 0 saw */
+static volatile KIRQL WriteIrql;
+static volatile LONG ReadsInWrite = 0;
+static LONGLONG ReadInWriteOffset = 0;
+static UCHAR ReadInWriteByte;
+
+/* Views of the file: the first one has page 0, each flush reads another one */
+#define VIEW_COUNT 3
+
+typedef struct _FLUSHER
+{
+    PTEST_FCB Fcb;
+    KIRQL Irql;
+    KIRQL IrqlAfter;
+    IO_STATUS_BLOCK IoStatus;
+} FLUSHER, *PFLUSHER;
 
 static
 BOOLEAN
@@ -165,10 +186,13 @@ NTAPI
 FlusherRoutine(
     _In_ PVOID Context)
 {
-    PTEST_FCB Fcb = Context;
-    IO_STATUS_BLOCK IoStatus;
+    PFLUSHER Flusher = Context;
+    KIRQL OldIrql;
 
-    CcFlushCache(&Fcb->SectionObjectPointers, NULL, 0, &IoStatus);
+    KeRaiseIrql(Flusher->Irql, &OldIrql);
+    CcFlushCache(&Flusher->Fcb->SectionObjectPointers, NULL, 0, &Flusher->IoStatus);
+    Flusher->IrqlAfter = KeGetCurrentIrql();
+    KeLowerIrql(OldIrql);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
@@ -204,9 +228,13 @@ PinForChange(
 static
 VOID
 TestFlushWhilePinned(
-    _In_ PFILE_OBJECT FileObject)
+    _In_ PFILE_OBJECT FileObject,
+    _In_ KIRQL Irql,
+    _In_ UCHAR OldByte,
+    _In_ UCHAR NewByte)
 {
     PTEST_FCB Fcb = FileObject->FsContext;
+    FLUSHER Context = { Fcb, Irql, 0xFF };
     LARGE_INTEGER Timeout;
     IO_STATUS_BLOCK IoStatus;
     PKTHREAD Flusher;
@@ -214,10 +242,17 @@ TestFlushWhilePinned(
     PUCHAR Buffer;
     BOOLEAN FlushedWhilePinned;
 
+    trace("Flush at IRQL %u\n", Irql);
+    DiskWrites = 0;
+    WriteIrql = 0xFF;
+    ReadsInWrite = 0;
+    ReadInWriteByte = 0;
+    ReadInWriteOffset += VACB_MAPPING_GRANULARITY;
+
     /* An earlier change leaves the page dirty */
     if (!PinForChange(FileObject, &Bcb, &Buffer))
         return;
-    ok_eq_hex(Buffer[0], OLD_BYTE);
+    ok_eq_hex(Buffer[0], OldByte);
     Buffer[1] = FIRST_BYTE;
     CcUnpinData(Bcb);
 
@@ -228,7 +263,7 @@ TestFlushWhilePinned(
     /* The flusher runs this driver's code: wait for its thread object (the
        driver may be unloaded as soon as this test returns). Windows holds the
        flush off until the unpin: do not wait for it forever. */
-    Flusher = KmtStartThread(FlusherRoutine, Fcb);
+    Flusher = KmtStartThread(FlusherRoutine, &Context);
     if (!Flusher)
     {
         CcUnpinData(Bcb);
@@ -240,10 +275,15 @@ TestFlushWhilePinned(
     ok(!FlushedWhilePinned, "CcFlushCache wrote the page while a BCB in it was pinned\n");
     trace("disk writes while pinned: %ld\n", DiskWrites);
 
-    Buffer[0] = NEW_BYTE;
+    Buffer[0] = NewByte;
     CcUnpinData(Bcb);
 
     KmtFinishThread(Flusher, NULL);
+    ok_eq_hex(Context.IoStatus.Status, STATUS_SUCCESS);
+    ok_eq_uint(Context.IrqlAfter, Irql);
+    ok_eq_uint(WriteIrql, Irql);
+    ok(ReadsInWrite > 0, "The paging write did not read from the disk\n");
+    ok_eq_hex(ReadInWriteByte, OLD_BYTE);
 
     /* Write back what is still dirty */
     CcFlushCache(&Fcb->SectionObjectPointers, NULL, 0, &IoStatus);
@@ -251,10 +291,10 @@ TestFlushWhilePinned(
 
     ok(DiskWrites > 0, "No write-back at all\n");
     ok(!SectorDirty, "The DirtyFatMcb run was never written\n");
-    ok(Fat1Byte == NEW_BYTE, "First FAT copy has 0x%x, expected 0x%x: the change was lost\n",
-       Fat1Byte, NEW_BYTE);
-    ok(Fat2Byte == NEW_BYTE, "Second FAT copy has 0x%x, expected 0x%x: the change was lost\n",
-       Fat2Byte, NEW_BYTE);
+    ok(Fat1Byte == NewByte, "First FAT copy has 0x%x, expected 0x%x: the change was lost\n",
+       Fat1Byte, NewByte);
+    ok(Fat2Byte == NewByte, "Second FAT copy has 0x%x, expected 0x%x: the change was lost\n",
+       Fat2Byte, NewByte);
 }
 
 static
@@ -317,9 +357,9 @@ TestIrpHandler(
         ExInitializeFastMutex(&Fcb->HeaderMutex);
         FsRtlSetupAdvancedHeader(&Fcb->Header, &Fcb->HeaderMutex);
 
-        Fcb->Header.AllocationSize.QuadPart = PAGE_SIZE;
-        Fcb->Header.FileSize.QuadPart = PAGE_SIZE;
-        Fcb->Header.ValidDataLength.QuadPart = PAGE_SIZE;
+        Fcb->Header.AllocationSize.QuadPart = VIEW_COUNT * VACB_MAPPING_GRANULARITY;
+        Fcb->Header.FileSize.QuadPart = VIEW_COUNT * VACB_MAPPING_GRANULARITY;
+        Fcb->Header.ValidDataLength.QuadPart = VIEW_COUNT * VACB_MAPPING_GRANULARITY;
         Fcb->Header.IsFastIoPossible = FastIoIsNotPossible;
         IoStack->FileObject->FsContext = Fcb;
         IoStack->FileObject->SectionObjectPointer = &Fcb->SectionObjectPointers;
@@ -343,6 +383,8 @@ TestIrpHandler(
         ok(Buffer != NULL, "Null pointer!\n");
         if (Buffer != NULL)
             RtlFillMemory(Buffer, Length, OLD_BYTE);
+        if (IoStack->Parameters.Read.ByteOffset.QuadPart == ReadInWriteOffset)
+            InterlockedIncrement(&ReadsInWrite);
 
         Status = STATUS_SUCCESS;
         Irp->IoStatus.Information = Length;
@@ -361,7 +403,8 @@ TestIrpHandler(
              * region (BCBs are resources). */
             ok_irql(PASSIVE_LEVEL);
             FsRtlEnterFileSystem();
-            TestFlushWhilePinned(IoStack->FileObject);
+            TestFlushWhilePinned(IoStack->FileObject, PASSIVE_LEVEL, OLD_BYTE, NEW_BYTE);
+            TestFlushWhilePinned(IoStack->FileObject, APC_LEVEL, NEW_BYTE, NEW_BYTE + 1);
             FsRtlExitFileSystem();
             Irp->IoStatus.Information = Length;
             Status = STATUS_SUCCESS;
@@ -377,7 +420,17 @@ TestIrpHandler(
                 InterlockedIncrement(&DiskWrites);
                 if (SectorDirty)
                 {
-                    LARGE_INTEGER Pause;
+                    LARGE_INTEGER Pause, Offset;
+                    PVOID Bcb;
+                    PUCHAR Data;
+
+                    WriteIrql = KeGetCurrentIrql();
+                    Offset.QuadPart = ReadInWriteOffset;
+                    if (CcMapData(IoStack->FileObject, &Offset, PAGE_SIZE, MAP_WAIT, &Bcb, (PVOID *)&Data))
+                    {
+                        ReadInWriteByte = Data[0];
+                        CcUnpinData(Bcb);
+                    }
 
                     Fat1Byte = Buffer[0];
                     Pause.QuadPart = -50 * 1000 * 10LL;
