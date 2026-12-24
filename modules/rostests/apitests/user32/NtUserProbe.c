@@ -110,6 +110,33 @@ static void Test_ConvertMemHandle(void)
     VirtualFree(pb, 0, MEM_RELEASE);
 }
 
+static void Test_SetClipboardData_Text(void)
+{
+    SETCLIPBDATA scd = { FALSE, FALSE };
+    GETCLIPBDATA gcd;
+
+    /* win32k uses the values 1 and 2 for formats that it has to synthesize */
+    ok_int(OpenClipboard(NULL), TRUE);
+    ok_int(EmptyClipboard(), TRUE);
+    NtUserSetClipboardData(CF_TEXT, (HANDLE)1, &scd);
+    ok(NtUserGetClipboardData(CF_TEXT, &gcd) == NULL, "There is data\n");
+    ok_int(EmptyClipboard(), TRUE);
+    CloseClipboard();
+}
+
+static void Test_SetClipboardData_Private(void)
+{
+    SETCLIPBDATA scd = { FALSE, FALSE };
+    GETCLIPBDATA gcd;
+
+    ok_int(OpenClipboard(NULL), TRUE);
+    ok_int(EmptyClipboard(), TRUE);
+    NtUserSetClipboardData(CF_PRIVATEFIRST, (HANDLE)2, &scd);
+    ok(NtUserGetClipboardData(CF_PRIVATEFIRST, &gcd) == NULL, "There is data\n");
+    ok_int(EmptyClipboard(), TRUE);
+    CloseClipboard();
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -120,6 +147,8 @@ START_TEST(NtUserProbe)
         Test_SetClassLong_WndExtra,
         Test_GetClassName,
         Test_ConvertMemHandle, /* 6 */
+        Test_SetClipboardData_Text,
+        Test_SetClipboardData_Private,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
