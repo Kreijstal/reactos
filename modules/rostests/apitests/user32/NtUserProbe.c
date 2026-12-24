@@ -502,6 +502,18 @@ static void Test_WindowStationTeb(void)
     Teb->StaticUnicodeString = Old;
 }
 
+static void Test_GetMenuItemRect(void)
+{
+    HWND hwnd = CreateTestWindow(WS_OVERLAPPEDWINDOW);
+    HMENU hmenu = CreateMenu();
+
+    AppendMenuW(hmenu, MF_STRING, 1, L"Test");
+    SetMenu(hwnd, hmenu);
+    ok_int(NtUserGetMenuItemRect(hwnd, hmenu, 0, KERNEL_MEMORY), FALSE);
+    ok_int(NtUserGetMenuItemRect(hwnd, hmenu, 0, KERNEL_ADDRESS), FALSE);
+    DestroyWindow(hwnd);
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -534,6 +546,7 @@ START_TEST(NtUserProbe)
         Test_BuildHwndList, /* 26 */
         Test_WindowStationName,
         Test_WindowStationTeb,
+        Test_GetMenuItemRect,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;

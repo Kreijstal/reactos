@@ -6183,16 +6183,7 @@ NtUserGetMenuItemRect(
    Rect.right  += XMove;
    Rect.bottom += YMove;
 
-   _SEH2_TRY
-   {
-      RtlCopyMemory(lprcItem, &Rect, sizeof(RECTL));
-   }
-   _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-   {
-      Status = _SEH2_GetExceptionCode();
-   }
-   _SEH2_END
-
+   Status = MmCopyToCaller(lprcItem, &Rect, sizeof(RECTL));
    if (!NT_SUCCESS(Status))
    {
       SetLastNtError(Status);
