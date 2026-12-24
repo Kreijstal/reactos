@@ -76,7 +76,8 @@ MiShutdownSystem(VOID)
                         IO_STATUS_BLOCK Iosb;
 
                         MmCheckDirtySegment(Segment, &SegmentOffset, FALSE, TRUE, &Iosb);
-                        if (NT_SUCCESS(Iosb.Status))
+                        /* STATUS_RETRY: the file system got a step closer */
+                        if (NT_SUCCESS(Iosb.Status) || Iosb.Status == STATUS_RETRY)
                             Written = TRUE;
                     }
 
