@@ -4359,8 +4359,11 @@ IntRequestFontSizeEx(
         }
     }
 
+    /* Windows does not make fonts smaller than two pixels */
     if (lfHeight == -1)
         lfHeight = -2;
+    else if (lfHeight == 1)
+        lfHeight = 2;
 
     ASSERT_FREETYPE_LOCK_HELD();
     pOS2 = (TT_OS2 *)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
