@@ -6804,8 +6804,9 @@ MmCheckDirtySegment(
         {
             /* Damn, this failed. Consider this page as still dirty. The file
              * system refusing the page writer its file for now is no failure:
-             * the page is written on a later pass. */
-            if (Status != STATUS_CANT_WAIT)
+             * the page is written on a later pass. STATUS_RETRY: it did a part
+             * of the work. */
+            if (Status != STATUS_CANT_WAIT && Status != STATUS_RETRY)
                 DPRINT1("MiWritePage FAILED: Status 0x%08x!\n", Status);
             if (Iosb)
             {

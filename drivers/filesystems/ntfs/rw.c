@@ -819,6 +819,38 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
     return Status;
 }
 
+/* How much of the gap up to a page the modified page writer zeroes at once */
+#define NTFS_PAGER_ZERO_LENGTH (1024 * 1024)
+
+/* Writes the valid data length of a nonresident stream to its record. If
+ * BaseIsWritten, the caller writes the base record itself later. */
+static
+NTSTATUS
+NtfsSetInitializedSize(PDEVICE_EXTENSION Vcb,
+                       PNTFS_ATTR_CONTEXT Context,
+                       PFILE_RECORD_HEADER BaseRecord,
+                       PFILE_RECORD_HEADER Holder,
+                       PULONG AttributeOffset,
+                       ULONGLONG Size,
+                       BOOLEAN BaseIsWritten)
+{
+    PNTFS_ATTR_RECORD Attribute;
+    PFILE_RECORD_HEADER Record = NULL;
+    NTSTATUS Status;
+
+    Status = NtfsResolveAttributeHolder(Vcb, Context, Holder, &Record, AttributeOffset);
+    if (NT_SUCCESS(Status))
+    {
+        Attribute = (PNTFS_ATTR_RECORD)((PUCHAR)Record + *AttributeOffset);
+        Attribute->NonResident.InitializedSize = max(Attribute->NonResident.InitializedSize, Size);
+        if (!BaseIsWritten || Record != BaseRecord)
+            Status = UpdateFileRecord(Vcb, Record->MFTRecordNumber, Record);
+    }
+    NtfsReleaseAttributeHolder(Vcb, Holder, Record);
+
+    return Status;
+}
+
 /**
 * @name NtfsWriteFile
 * @implemented
@@ -1112,7 +1144,30 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
      * same way, which is what SetFileValidData skips). */
     if (WriteOffset > Initialized && !(Fcb->Flags & FCB_IS_VOLUME))
     {
-        Status = NtfsZeroStreamRange(DeviceExt, DataContext, AttributeOffset, Holder, Initialized, WriteOffset);
+        ULONGLONG ZeroEnd = WriteOffset;
+
+        /* The zeros go through the cache of the volume stream, and the
+         * modified page writer lives on the last free pages: a large gap would
+         * use them up. It gets there step by step, and the cache can be
+         * trimmed in between. By then the pages in the gap may be written too. */
+        if (IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP &&
+            WriteOffset - Initialized > NTFS_PAGER_ZERO_LENGTH)
+        {
+            ASSERT(IrpFlags & IRP_PAGING_IO);
+            ZeroEnd = Initialized + NTFS_PAGER_ZERO_LENGTH;
+        }
+
+        Status = NtfsZeroStreamRange(DeviceExt, DataContext, AttributeOffset, Holder, Initialized, ZeroEnd);
+        if (NT_SUCCESS(Status) && ZeroEnd != WriteOffset)
+        {
+            Status = NtfsSetInitializedSize(DeviceExt, DataContext, FileRecord, Holder, &AttributeOffset,
+                                            ZeroEnd, FALSE);
+            if (NT_SUCCESS(Status))
+            {
+                Fcb->RFCB.ValidDataLength.QuadPart = ZeroEnd;
+                Status = STATUS_RETRY;
+            }
+        }
         if (!NT_SUCCESS(Status))
         {
             if (NeedDuplicatedSizeUpdate)
@@ -1185,21 +1240,8 @@ NTSTATUS NtfsWriteFile(PDEVICE_EXTENSION DeviceExt,
     {
         if (DataContext->pRecord->IsNonResident)
         {
-            PNTFS_ATTR_RECORD Attribute;
-            PFILE_RECORD_HEADER InitializedRecord = NULL;
-            Status = NtfsResolveAttributeHolder(DeviceExt, DataContext, Holder,
-                                                 &InitializedRecord, &AttributeOffset);
-            if (NT_SUCCESS(Status))
-            {
-                Attribute = (PNTFS_ATTR_RECORD)((PUCHAR)InitializedRecord + AttributeOffset);
-                Attribute->NonResident.InitializedSize = max(Attribute->NonResident.InitializedSize,
-                                                              WriteOffset + Length);
-                if (!NeedDuplicatedSizeUpdate || InitializedRecord != FileRecord)
-                {
-                    Status = UpdateFileRecord(DeviceExt, InitializedRecord->MFTRecordNumber, InitializedRecord);
-                }
-            }
-            NtfsReleaseAttributeHolder(DeviceExt, Holder, InitializedRecord);
+            Status = NtfsSetInitializedSize(DeviceExt, DataContext, FileRecord, Holder, &AttributeOffset,
+                                            WriteOffset + Length, NeedDuplicatedSizeUpdate);
         }
         if (NT_SUCCESS(Status))
         {
@@ -1697,7 +1739,8 @@ WriteDone:
     }
     else
     {
-        DPRINT1("Write not Succesful!\tReturned length: %lu\n", ReturnedWriteLength);
+        if (Status != STATUS_RETRY)
+            DPRINT1("Write not Succesful!\tReturned length: %lu\n", ReturnedWriteLength);
     }
 
     Irp->IoStatus.Information = ReturnedWriteLength;

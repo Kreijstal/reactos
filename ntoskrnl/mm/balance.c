@@ -273,7 +273,7 @@ MiDropLRUReference(PFN_NUMBER Page)
 NTSTATUS
 MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
 {
-    PFN_NUMBER FirstPage, CurrentPage;
+    PFN_NUMBER FirstPage, CurrentPage, AvailableAtStart = MmAvailablePages;
     NTSTATUS Status;
 
     (*NrFreedPages) = 0;
@@ -284,6 +284,12 @@ MmTrimUserMemory(ULONG Target, ULONG Priority, PULONG NrFreedPages)
     CurrentPage = FirstPage;
     while (CurrentPage != 0 && Target > 0)
     {
+        /* A write can take cache pages and still not free its page. Stop
+         * before that uses up the reserve: only CcRosTrimCache, after this
+         * pass, gives them back. */
+        if (Priority && MmAvailablePages + MmPagerHardReserve / 4 < AvailableAtStart)
+            break;
+
         if (Priority)
         {
             Status = MmPageOutPhysicalAddress(CurrentPage);
