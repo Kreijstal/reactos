@@ -88,6 +88,7 @@ list(APPEND SOURCE
     UsbDiskRemoval.c
     UsbDiskVerify.c
     VirtualAlloc2.c
+    VirtualFreeHoles.c
     WideCharToMultiByte.c
     Wow64Services.c
     WriteFile.c
