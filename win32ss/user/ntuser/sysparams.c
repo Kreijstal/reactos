@@ -725,10 +725,19 @@ SpiSetWallpaper(PVOID pvParam, FLONG fl)
     }
 
     /* Copy the string buffer name */
-    bResult = SpiMemCopy(gspv.awcWallpaper, ustr.Buffer, ustr.Length, fl & SPIF_PROTECT);
-    if (!bResult)
+    if (fl & SPIF_PROTECT)
     {
-        return 0;
+        NTSTATUS Status = MmCopyFromCaller(awc, ustr.Buffer, ustr.Length);
+        if (!NT_SUCCESS(Status))
+        {
+            SetLastNtError(Status);
+            return 0;
+        }
+        RtlCopyMemory(gspv.awcWallpaper, awc, ustr.Length);
+    }
+    else
+    {
+        RtlCopyMemory(gspv.awcWallpaper, ustr.Buffer, ustr.Length);
     }
 
     /* Update the UNICODE_STRING */
@@ -1932,8 +1941,9 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
     return 0;
 }
 
-static BOOL
-SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
+/* Get the size of the buffer that pvParam points to, 0 if it is not a pointer */
+static ULONG
+SpiGetBufferSize(UINT uiAction, UINT uiParam, PVOID pvParam, PBOOL pbToUser)
 {
     BOOL bToUser = TRUE;
     ULONG cbSize = 0;
@@ -2011,6 +2021,8 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
         case SPI_GETFOCUSBORDERWIDTH:
         case SPI_GETFOCUSBORDERHEIGHT:
         case SPI_GETFONTSMOOTHINGORIENTATION:
+        case SPI_GETWINARRANGING:
+        case SPI_GETDOCKMOVING:
             cbSize = sizeof(INT);
             break;
 
@@ -2173,33 +2185,14 @@ SpiGetSetProbeBuffer(UINT uiAction, UINT uiParam, PVOID pvParam)
             bToUser = FALSE;
             break;
 
-        case SPI_SETMOUSESPEED:
-            cbSize = sizeof(INT);
+        case SPI_SETDESKWALLPAPER:
+            if (pvParam) cbSize = sizeof(UNICODE_STRING);
             bToUser = FALSE;
             break;
     }
 
-    if (cbSize)
-    {
-        _SEH2_TRY
-        {
-            if (bToUser)
-            {
-                ProbeForWrite(pvParam, cbSize, sizeof(UCHAR));
-            }
-            else
-            {
-                ProbeForRead(pvParam, cbSize, sizeof(UCHAR));
-            }
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            _SEH2_YIELD(return FALSE);
-        }
-        _SEH2_END;
-    }
-
-    return TRUE;
+    *pbToUser = bToUser;
+    return cbSize;
 }
 
 BOOL
@@ -2212,6 +2205,10 @@ UserSystemParametersInfo(
 {
     ULONG_PTR ulResult;
     PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
+    PVOID pvUser = NULL, pvBuffer = NULL;
+    ULONG cbBuffer = 0;
+    BOOL bToUser = FALSE;
+    NTSTATUS Status;
 
     ASSERT(ppi);
 
@@ -2230,14 +2227,42 @@ UserSystemParametersInfo(
         //return FALSE;
     }
 
-    if ((fWinIni & SPIF_PROTECT) && !SpiGetSetProbeBuffer(uiAction, uiParam, pvParam))
+    if (fWinIni & SPIF_PROTECT)
+        cbBuffer = SpiGetBufferSize(uiAction, uiParam, pvParam, &bToUser);
+
+    if (cbBuffer)
     {
-        EngSetLastError(ERROR_NOACCESS);
-        return FALSE;
+        /* Work on a copy. The input is also needed for the queries: some check cbSize. */
+        pvBuffer = ExAllocatePoolWithTag(PagedPool, cbBuffer, USERTAG_TEXT);
+        if (!pvBuffer)
+        {
+            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+
+        Status = MmCopyFromCaller(pvBuffer, pvParam, cbBuffer);
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(pvBuffer, USERTAG_TEXT);
+            EngSetLastError(ERROR_NOACCESS);
+            return FALSE;
+        }
+        pvUser = pvParam;
+        pvParam = pvBuffer;
     }
 
     /* Do the actual operation */
     ulResult = SpiGetSet(uiAction, uiParam, pvParam, fWinIni);
+
+    if (pvBuffer)
+    {
+        if (ulResult && bToUser && !NT_SUCCESS(MmCopyToCaller(pvUser, pvBuffer, cbBuffer)))
+        {
+            EngSetLastError(ERROR_NOACCESS);
+            ulResult = 0;
+        }
+        ExFreePoolWithTag(pvBuffer, USERTAG_TEXT);
+    }
 
     /* Did we change something? */
     if (ulResult > 1)

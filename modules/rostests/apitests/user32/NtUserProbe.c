@@ -407,6 +407,36 @@ static void Test_SetWindowsHookEx(void)
         NtUserUnhookWindowsHookEx(hhk);
 }
 
+static void Test_SystemParametersInfo(void)
+{
+    static const UINT s_Set[] =
+    {
+        SPI_SETWORKAREA, SPI_SETNONCLIENTMETRICS, SPI_SETMINIMIZEDMETRICS, SPI_SETICONMETRICS, SPI_SETFILTERKEYS,
+        SPI_SETTOGGLEKEYS, SPI_SETMOUSEKEYS, SPI_SETSTICKYKEYS, SPI_SETACCESSTIMEOUT, SPI_SETSERIALKEYS,
+        SPI_SETSOUNDSENTRY, SPI_SETHIGHCONTRAST, SPI_SETANIMATION, SPI_SETMOUSE, SPI_SETICONTITLELOGFONT,
+        SPI_SETDESKWALLPAPER
+    };
+    UNICODE_STRING us;
+    UINT i;
+
+    /* These were written to without a check of the address */
+    ok_int(NtUserSystemParametersInfo(SPI_GETWINARRANGING, 0, KERNEL_MEMORY, 0), FALSE);
+    ok_int(NtUserSystemParametersInfo(SPI_GETDOCKMOVING, 0, KERNEL_MEMORY, 0), FALSE);
+
+    /* This would copy kernel memory to the name of the wallpaper */
+    us.Length = us.MaximumLength = 8;
+    us.Buffer = KERNEL_MEMORY;
+    ok_int(NtUserSystemParametersInfo(SPI_SETDESKWALLPAPER, 0, &us, 0), FALSE);
+
+    for (i = 0; i < _countof(s_Set); ++i)
+    {
+        ok(!NtUserSystemParametersInfo(s_Set[i], 0, KERNEL_ADDRESS, 0), "%u: It worked\n", s_Set[i]);
+        SetLastError(0xdeadbeef);
+        ok(!NtUserSystemParametersInfo(s_Set[i], 0, s_pReserved, 0), "%u: It worked\n", s_Set[i]);
+        ok(GetLastError() == ERROR_NOACCESS, "%u: error %lu\n", s_Set[i], GetLastError());
+    }
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -434,6 +464,7 @@ START_TEST(NtUserProbe)
         Test_DrawCaptionTemp_NoWindow, /* 21 */
         Test_DrawCaptionTemp_String,
         Test_SetWindowsHookEx,
+        Test_SystemParametersInfo,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;
