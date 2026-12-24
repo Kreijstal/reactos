@@ -65,6 +65,7 @@ list(APPEND SOURCE
     SHLimitInputEdit.cpp
     SHSetUnreadMailCountW.cpp
     SystemImageList.cpp
+    TrayEndSession.cpp
     StrRStr.cpp
     menu.cpp
     shelltest.cpp)
