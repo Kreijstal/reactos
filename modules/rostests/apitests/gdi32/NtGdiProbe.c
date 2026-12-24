@@ -867,6 +867,22 @@ static void Test_EngLockSurface(void)
     NtGdiEngUnlockSurface(KERNEL_ADDRESS);
 }
 
+static void Test_DdLock(void)
+{
+    DD_LOCKDATA Lock;
+
+    ZeroMemory(&Lock, sizeof(Lock));
+    ok_long(NtGdiDdLock(NULL, &Lock, NULL), DDHAL_DRIVER_NOTHANDLED);
+    ok_long(NtGdiDdLock((HANDLE)(ULONG_PTR)0x12345678, &Lock, NULL), DDHAL_DRIVER_NOTHANDLED);
+    ok_long(NtGdiDdLock(NULL, s_pReserved, NULL), DDHAL_DRIVER_NOTHANDLED);
+}
+
+static void Test_DdUnlock(void)
+{
+    ok_long(NtGdiDdUnlock(NULL, s_pReserved), DDHAL_DRIVER_NOTHANDLED);
+    ok_long(NtGdiDdUnlock(NULL, KERNEL_ADDRESS), DDHAL_DRIVER_NOTHANDLED);
+}
+
 START_TEST(NtGdiProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -909,6 +925,8 @@ START_TEST(NtGdiProbe)
         Test_EngAlphaBlend, /* 36 */
         Test_EngStretchBlt,
         Test_EngLockSurface,
+        Test_DdLock,
+        Test_DdUnlock,
     };
     HGDIOBJ hbmOld;
     HDC hdcScreen;

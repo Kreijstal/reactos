@@ -41,8 +41,12 @@ DxDdLock(HANDLE hSurface,
     PEDD_DIRECTDRAW_LOCAL peDdL;
     PEDD_DIRECTDRAW_GLOBAL peDdGl;
     DD_MAPMEMORYDATA mapMemoryData;
+    DWORD RetVal = DDHAL_DRIVER_HANDLED;
 
-    pSurface = (PEDD_SURFACE)DdHmgLock(hSurface, ObjType_DDSURFACE_TYPE, TRUE);
+    pSurface = (PEDD_SURFACE)DdHmgLock(hSurface, ObjType_DDSURFACE_TYPE, FALSE);
+    if (!pSurface)
+        return DDHAL_DRIVER_NOTHANDLED;
+
     peDdL = pSurface->peDirectDrawLocal;
     peDdGl = peDdL->peDirectDrawGlobal2;
 
@@ -63,14 +67,20 @@ DxDdLock(HANDLE hSurface,
         }
     }
 
-    if (pSurface)
+    InterlockedDecrement((VOID*)&pSurface->pobj.cExclusiveLock);
+
+    _SEH2_TRY
     {
-        InterlockedExchangeAdd((LONG*)&pSurface->pobj.cExclusiveLock, 0xFFFFFFFF);
+        ProbeForWrite(puLockData, sizeof(*puLockData), 1);
+        puLockData->ddRVal = DD_OK;
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        RetVal = DDHAL_DRIVER_NOTHANDLED;
+    }
+    _SEH2_END;
 
-    puLockData->ddRVal = DD_OK;
-
-    return DDHAL_DRIVER_HANDLED;
+    return RetVal;
 }
 
 /*++
@@ -96,7 +106,18 @@ NTAPI
 DxDdUnlock(HANDLE hSurface,
            PDD_UNLOCKDATA puUnlockData)
 {
-    puUnlockData->ddRVal = DD_OK;
+    DWORD RetVal = DDHAL_DRIVER_HANDLED;
 
-    return DDHAL_DRIVER_HANDLED;
+    _SEH2_TRY
+    {
+        ProbeForWrite(puUnlockData, sizeof(*puUnlockData), 1);
+        puUnlockData->ddRVal = DD_OK;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        RetVal = DDHAL_DRIVER_NOTHANDLED;
+    }
+    _SEH2_END;
+
+    return RetVal;
 }
