@@ -25,11 +25,14 @@ same screen buffer used by Win32 console APIs. Each buffer retains its own
 parser state across writes. RGB and indexed colors use the nearest console
 palette entry. Applications can turn processing off with SetConsoleMode.
 
-The current host samples the screen buffer. Output which scrolls off between
-samples can be lost. Alternate screens, terminal queries, mouse reporting,
-full VT key handling and terminal scrollback are incomplete.
+The host samples the screen buffer. CSRSS keeps the rows that scroll off in
+between and hands them over together with the screen (`ConsolepGetPtyOutput`).
+The host scrolls them through the terminal, so they reach its history. When the
+host falls behind because nobody reads its output, programs wait in their
+writes. Alternate screens, terminal queries, mouse reporting and full VT key
+handling are incomplete.
 
 Run `kernel32_apitest.exe PseudoConsole` on a Windows 10 target to exercise
 client attachment, standard handles, suspended process image queries, input,
-UTF-8 output, split VT sequences, delayed line wrapping, resizing and shutdown
+UTF-8 output, split VT sequences, delayed line wrapping, fast scrolling output, resizing and shutdown
 with a live client.

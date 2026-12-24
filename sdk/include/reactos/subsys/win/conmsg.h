@@ -111,6 +111,8 @@ typedef enum _CONSRV_API_NUMBER
     // ConsolepSetScreenBufferInfo,            // Added in Vista+
     // ConsolepClientConnect,                  // Added in Win7
 
+    ConsolepGetPtyOutput,                   // ReactOS only, for the host of a pseudo console
+
     ConsolepMaxApiNumber
 } CONSRV_API_NUMBER, *PCONSRV_API_NUMBER;
 
@@ -211,6 +213,23 @@ C_ASSERT(sizeof(CONSRV_API_CONNECTINFO) == 0x638);
 #elif defined(_M_IX86) || defined(_M_AMD64)
 C_ASSERT(sizeof(CONSRV_API_CONNECTINFO) == 0x680);
 #endif
+
+/*
+ * What a pseudo console shows: first the rows that have scrolled off its top
+ * since the last call, then the rows of the window, all Size.X cells wide.
+ * CSR writes them with NtWriteVirtualMemory. If CellCount is too small, it
+ * returns STATUS_BUFFER_TOO_SMALL with the count that is needed.
+ */
+typedef struct _CONSOLE_GETPTYOUTPUT
+{
+    LPC_HANDLE ConsoleHandle;
+    LPC_PTR(CHAR_INFO) Cells;
+    ULONG   CellCount;
+    ULONG   ScrolledRows;
+    COORD   Size;
+    COORD   CursorPosition;
+    BOOLEAN CursorVisible;
+} CONSOLE_GETPTYOUTPUT, *PCONSOLE_GETPTYOUTPUT;
 
 typedef struct _CONSOLE_GETPROCESSLIST
 {
@@ -943,6 +962,7 @@ typedef struct _CONSOLE_API_MESSAGE
 
         /* Processes */
         CONSOLE_GETPROCESSLIST GetProcessListRequest;
+        CONSOLE_GETPTYOUTPUT GetPtyOutputRequest;
         CONSOLE_GENERATECTRLEVENT GenerateCtrlEventRequest;
         CONSOLE_NOTIFYLASTCLOSE NotifyLastCloseRequest;
 

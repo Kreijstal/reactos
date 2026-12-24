@@ -726,6 +726,9 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     // InitProcessSupport(Console);
     InitializeListHead(&Console->ProcessList);
     Console->PtyHost = NULL;
+    InitializeListHead(&Console->PtyRows);
+    Console->PtyRowCount = 0;
+    Console->PtyKeepRows = FALSE;
     Console->NotifiedLastCloseProcess = NULL;
     Console->NotifyLastClose = FALSE;
     Console->HasFocus = FALSE;
@@ -1266,7 +1269,7 @@ ConSrvRemoveConsole(
     /* Remove the process from the console's list of processes */
     RemoveEntryList(&ProcessData->ConsoleLink);
     if (Console->PtyHost == ProcessData)
-        Console->PtyHost = NULL;
+        ConioPtyRemoveHost(Console);
 
     /* Check whether the console should send a last close notification */
     if (Console->NotifyLastClose)

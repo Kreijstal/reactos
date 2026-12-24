@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <wchar.h>
+#include "ptyout.h"
 
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
@@ -61,6 +62,16 @@ Resize(COORD Size)
         return FALSE;
     EnterCriticalSection(&ScreenLock);
     if (!GetConsoleScreenBufferInfo(ConsoleOut, &Info)) goto Done;
+    /* The rows at the bottom go: move the cursor out of them, with its text */
+    if (Info.dwCursorPosition.Y >= Size.Y)
+    {
+        SMALL_RECT All = {0, 0, Info.dwSize.X - 1, Info.dwSize.Y - 1};
+        COORD To = {0, Size.Y - 1 - Info.dwCursorPosition.Y};
+        CHAR_INFO Fill = {{L' '}, Info.wAttributes};
+        ScrollConsoleScreenBufferW(ConsoleOut, &All, NULL, To, &Fill);
+        Info.dwCursorPosition.Y = Size.Y - 1;
+        SetConsoleCursorPosition(ConsoleOut, Info.dwCursorPosition);
+    }
     /* The window must fit both the old and new backing buffer. */
     Small = Rect;
     Small.Right = min(Small.Right, Info.dwSize.X - 1);
@@ -218,9 +229,9 @@ wWinMain(HINSTANCE Instance, HINSTANCE Previous, PWSTR CmdLine, int Show)
     }
     CloseHandle(Control);
     /* A short-lived client may exit between screen samples. Request one
-     * last snapshot, but bound the wait if the pipe is already full. */
+     * last snapshot, but bound the wait if nobody reads the pipe. */
     SetEvent(FinishOutput);
-    WaitForSingleObject(Writer, 500);
+    WaitForSingleObject(Writer, 4000);
     CloseHandle(Writer);
     /* Use the console's normal CTRL_CLOSE_EVENT dispatch. */
     if (GetConsoleProcessList(Pids, ARRAYSIZE(Pids)) > 1)
@@ -377,67 +388,90 @@ Color(WORD Attr, int Base)
     return Base + ((Attr & 8) ? 60 : 0) + ((Attr & 4) >> 2) + (Attr & 2) + ((Attr & 1) << 2);
 }
 
-/* Snapshot in bounded chunks (CSRSS capture buffers have a size limit).
- * Never block a resize or shutdown on a slow output reader. */
+/* Text for the terminal, sent when there is enough of it */
+static char *Text;
+static DWORD TextLength, TextSize;
+
+static BOOL
+Flush(void)
+{
+    BOOL Success = !TextLength || WriteAll(Text, TextLength);
+    TextLength = 0;
+    return Success;
+}
+
+/* Makes room for Size more bytes */
+static BOOL
+Reserve(DWORD Size)
+{
+    if (TextLength + Size <= TextSize) return TRUE;
+    if (!Flush()) return FALSE;
+    if (Size <= TextSize) return TRUE;
+    free(Text);
+    TextSize = max(Size, 16384);
+    Text = malloc(TextSize);
+    if (!Text) TextSize = 0;
+    return Text != NULL;
+}
+
+static BOOL
+DrawRow(int y, const CHAR_INFO *Row, int Width)
+{
+    int x, End = Width, Attr = -1;
+
+    if (!Reserve(Width * 24 + 64)) return FALSE;
+    while (End && Row[End-1].Char.UnicodeChar == L' ' && Row[End-1].Attributes == 7) --End;
+    TextLength += sprintf(Text + TextLength, "\033[%d;1H", y + 1);
+    for (x = 0; x < End; ++x)
+    {
+        WCHAR Ch[2] = { Row[x].Char.UnicodeChar };
+        int Units = 1;
+        if (Attr != Row[x].Attributes)
+        {
+            Attr = Row[x].Attributes;
+            TextLength += sprintf(Text + TextLength, "\033[%d;%dm", Color(Attr, 30), Color(Attr >> 4, 40));
+        }
+        if (Ch[0] < 0x20 || Ch[0] == 0x7f) Ch[0] = L' ';
+        if (Ch[0] >= 0xd800 && Ch[0] <= 0xdbff && x + 1 < End &&
+            Row[x + 1].Char.UnicodeChar >= 0xdc00 && Row[x + 1].Char.UnicodeChar <= 0xdfff)
+        {
+            Ch[1] = Row[++x].Char.UnicodeChar;
+            Units = 2;
+        }
+        TextLength += WideCharToMultiByte(CP_UTF8, 0, Ch, Units, Text + TextLength, 4, NULL, NULL);
+    }
+    if (End < Width) TextLength += sprintf(Text + TextLength, "\033[0m\033[K");
+    else TextLength += sprintf(Text + TextLength, "\033[0m");
+    return TRUE;
+}
+
+/* Keeps the terminal in step with the screen. Rows that scrolled off since
+ * the last time also scroll through the terminal, one by one, so that they
+ * end up in its history. Never block a resize or shutdown on a slow output
+ * reader. */
 static DWORD WINAPI
 OutputThread(void *Param)
 {
-    CONSOLE_SCREEN_BUFFER_INFO Info;
-    CONSOLE_CURSOR_INFO Cursor;
-    CHAR_INFO *Cells = NULL, *Last = NULL, *Swap;
-    COORD Size = {0}, OldPos = {-1, -1}, Origin = {0};
-    BOOL Visible = TRUE, Refresh;
+    PTY_OUTPUT New = {0};
+    CHAR_INFO *Shown = NULL;    /* what the terminal shows */
+    COORD Size = {0}, OldPos = {-1, -1};
+    BOOL Visible = TRUE, Refresh, Success, Final;
     LONG LastGeneration = -1;
-    char *Line = NULL;
-    int x, y, End, Length, Rows, Attr;
-    DWORD Count;
+    DWORD i, Count, Rows;
+    int y;
 
     if (InterlockedCompareExchange(&InheritCursor, 0, 0) && !WriteAll("\033[6n", 4))
         return 1;
     for (;;)
     {
-        BOOL Final = WaitForSingleObject(FinishOutput, 0) == WAIT_OBJECT_0;
+        Final = WaitForSingleObject(FinishOutput, 0) == WAIT_OBJECT_0;
         EnterCriticalSection(&ScreenLock);
-        if (!GetConsoleScreenBufferInfo(ConsoleOut, &Info) ||
-            !GetConsoleCursorInfo(ConsoleOut, &Cursor))
-        {
-            LeaveCriticalSection(&ScreenLock);
-            return 1;
-        }
+        Success = GetPtyOutput(&New);
         Refresh = LastGeneration != Generation ||
-                  Size.X != Info.dwSize.X || Size.Y != Info.dwSize.Y;
+                  Size.X != New.Size.X || Size.Y != New.Size.Y;
         LastGeneration = Generation;
-        if (Refresh)
-        {
-            Size = Info.dwSize;
-            Count = (DWORD)Size.X * Size.Y;
-            if (!Count || Count > PTY_MAX_CELLS || Size.X > PTY_MAX_COLUMNS)
-            {
-                LeaveCriticalSection(&ScreenLock);
-                return 1;
-            }
-            free(Cells);
-            free(Last);
-            free(Line);
-            Cells = malloc(Count * sizeof(*Cells));
-            Last = calloc(Count, sizeof(*Last));
-            Line = malloc(Size.X * 24 + 128);
-            if (!Cells || !Last || !Line)
-            {
-                LeaveCriticalSection(&ScreenLock);
-                return 1;
-            }
-        }
-        Rows = max(1, 2048 / Size.X);
-        for (y = 0; y < Size.Y; y += Rows)
-        {
-            COORD Block = {Size.X, min(Rows, Size.Y - y)};
-            SMALL_RECT Rect = {0, y, Size.X - 1, y + Block.Y - 1};
-            if (!ReadConsoleOutputW(ConsoleOut, Cells + y * Size.X, Block, Origin, &Rect))
-                break;
-        }
         LeaveCriticalSection(&ScreenLock);
-        if (y < Size.Y)
+        if (!Success)
         {
             if (Final) return 1;
             LastGeneration = -1;
@@ -445,51 +479,53 @@ OutputThread(void *Param)
             continue;
         }
 
-        if (Refresh && !WriteAll("\033[0m\033[2J", 8)) return 1;
+        if (Refresh)
+        {
+            Size = New.Size;
+            Count = (DWORD)Size.X * Size.Y;
+            free(Shown);
+            Shown = malloc(Count * sizeof(*Shown));
+            if (!Shown) return 1;
+            for (i = 0; i < Count; ++i)
+            {
+                Shown[i].Char.UnicodeChar = L' ';
+                Shown[i].Attributes = 7;
+            }
+            if (!Reserve(16)) return 1;
+            TextLength += sprintf(Text + TextLength, "\033[0m\033[2J");
+        }
+
+        /* First as if nothing had scrolled yet... */
         for (y = 0; y < Size.Y; ++y)
         {
-            CHAR_INFO *Row = Cells + y * Size.X;
-            CHAR_INFO *Old = Last + y * Size.X;
-            if (!Refresh && !memcmp(Row, Old, Size.X * sizeof(*Row))) continue;
-            End = Size.X;
-            while (End && Row[End-1].Char.UnicodeChar == L' ' && Row[End-1].Attributes == 7) --End;
-            if (Refresh && !End) continue;
-            Length = sprintf(Line, "\033[%d;1H", y + 1);
-            Attr = -1;
-            for (x = 0; x < End; ++x)
-            {
-                WCHAR Ch[2] = { Row[x].Char.UnicodeChar };
-                int Units = 1;
-                if (Attr != Row[x].Attributes)
-                {
-                    Attr = Row[x].Attributes;
-                    Length += sprintf(Line + Length, "\033[%d;%dm", Color(Attr, 30), Color(Attr >> 4, 40));
-                }
-                if (Ch[0] < 0x20 || Ch[0] == 0x7f) Ch[0] = L' ';
-                if (Ch[0] >= 0xd800 && Ch[0] <= 0xdbff && x + 1 < End &&
-                    Row[x + 1].Char.UnicodeChar >= 0xdc00 && Row[x + 1].Char.UnicodeChar <= 0xdfff)
-                {
-                    Ch[1] = Row[++x].Char.UnicodeChar;
-                    Units = 2;
-                }
-                Length += WideCharToMultiByte(CP_UTF8, 0, Ch, Units, Line + Length, 4, NULL, NULL);
-            }
-            if (End < Size.X) Length += sprintf(Line + Length, "\033[0m\033[K");
-            if (!WriteAll(Line, Length)) return 1;
+            CHAR_INFO *Row = New.Cells + y * Size.X;
+            if (!memcmp(Row, Shown + y * Size.X, Size.X * sizeof(*Row))) continue;
+            if (!DrawRow(y, Row, Size.X)) return 1;
             OldPos.X = -1;
         }
-        if (Refresh || OldPos.X != Info.dwCursorPosition.X ||
-            OldPos.Y != Info.dwCursorPosition.Y || Visible != Cursor.bVisible)
+        /* ... then the other rows come in at the bottom */
+        Rows = New.ScrolledRows + Size.Y;
+        for (i = Size.Y; i < Rows; ++i)
         {
-            OldPos = Info.dwCursorPosition;
-            Visible = Cursor.bVisible;
-            Length = sprintf(Line, "\033[%d;%dH\033[?25%c", OldPos.Y + 1, OldPos.X + 1, Visible ? 'h' : 'l');
-            if (!WriteAll(Line, Length)) return 1;
+            if (!Reserve(32)) return 1;
+            TextLength += sprintf(Text + TextLength, "\033[%d;1H\n", Size.Y);
+            if (!DrawRow(Size.Y - 1, New.Cells + i * Size.X, Size.X)) return 1;
+            OldPos.X = -1;
         }
+        memcpy(Shown, New.Cells + New.ScrolledRows * Size.X, (DWORD)Size.X * Size.Y * sizeof(*Shown));
+
+        if (Refresh || OldPos.X != New.Cursor.X || OldPos.Y != New.Cursor.Y ||
+            Visible != New.CursorVisible)
+        {
+            OldPos = New.Cursor;
+            Visible = New.CursorVisible;
+            if (!Reserve(32)) return 1;
+            TextLength += sprintf(Text + TextLength, "\033[%d;%dH\033[?25%c",
+                                  OldPos.Y + 1, OldPos.X + 1, Visible ? 'h' : 'l');
+        }
+        if (!Flush()) return 1;
         if (Final) return 0;
-        Swap = Last;
-        Last = Cells;
-        Cells = Swap;
-        WaitForSingleObject(FinishOutput, 30);
+        /* Look again soon while there is much to show */
+        WaitForSingleObject(FinishOutput, New.ScrolledRows ? 5 : 30);
     }
 }

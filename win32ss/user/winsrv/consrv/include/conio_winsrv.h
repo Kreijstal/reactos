@@ -109,6 +109,7 @@ struct _FRONTEND
 #define PAUSED_FROM_KEYBOARD  0x1
 #define PAUSED_FROM_SCROLLBAR 0x2
 #define PAUSED_FROM_SELECTION 0x4
+#define PAUSED_FROM_PTY       0x8
 
 typedef struct _CONSRV_CONSOLE
 {
@@ -132,6 +133,9 @@ typedef struct _CONSRV_CONSOLE
 /******************************* Process support ******************************/
     LIST_ENTRY ProcessList;         /* List of processes owning the console. The first one is the so-called "Console Leader Process" */
     PCONSOLE_PROCESS_DATA PtyHost;  /* Headless host, excluded from its clients' process lists */
+    LIST_ENTRY PtyRows;             /* Rows that scrolled off the screen, for the headless host to fetch */
+    ULONG PtyRowCount;
+    BOOLEAN PtyKeepRows;            /* The headless host fetches them */
     PCONSOLE_PROCESS_DATA NotifiedLastCloseProcess; /* Pointer to the unique process that needs to be notified when the console leader process is killed */
     BOOLEAN NotifyLastClose;        /* TRUE if the console should send a control event when the console leader process is killed */
     BOOLEAN HasFocus;               /* TRUE if the console has focus (is in the foreground) */
@@ -184,6 +188,10 @@ typedef struct _CONSRV_CONSOLE
 /* console.c */
 VOID ConioPause(PCONSRV_CONSOLE Console, UCHAR Flags);
 VOID ConioUnpause(PCONSRV_CONSOLE Console, UCHAR Flags);
+
+/* pty.c */
+VOID ConioPtyKeepRow(PCONSRV_CONSOLE Console, PTEXTMODE_SCREEN_BUFFER Buff);
+VOID ConioPtyRemoveHost(PCONSRV_CONSOLE Console);
 
 PCONSOLE_PROCESS_DATA NTAPI
 ConSrvGetConsoleLeaderProcess(IN PCONSRV_CONSOLE Console);
