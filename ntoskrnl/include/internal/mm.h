@@ -2104,6 +2104,12 @@ extern PFN_NUMBER MmPagerReserve;
 /* The pages nobody but the pager may take. See MmThrottleForPager. */
 extern PFN_NUMBER MmPagerHardReserve;
 
+/* How many available pages the pager can work towards now: MmPagerReserve, or
+ * less if the paging files have no room for that. */
+PFN_NUMBER
+NTAPI
+MmPagerGoal(VOID);
+
 #define MI_PAGER_HARD_RESERVE_RATIO     64
 #define MI_PAGER_HARD_RESERVE_MIN_PAGES 1024  /*   4 MB */
 #define MI_PAGER_HARD_RESERVE_MAX_PAGES 8192  /*  32 MB */

@@ -1349,7 +1349,9 @@ GlobalMemoryStatusEx(LPMEMORYSTATUSEX lpBuffer)
     lpBuffer->ullTotalPageFile *= PageSize;
 
     /* Calculate how many pages are left */
-    PageFile = PerformanceInfo.CommitLimit - PerformanceInfo.CommittedPages;
+    /* The kernel can charge a few pages past the limit */
+    PageFile = (PerformanceInfo.CommitLimit > PerformanceInfo.CommittedPages) ?
+               (PerformanceInfo.CommitLimit - PerformanceInfo.CommittedPages) : 0;
 
     /* Save the total */
     lpBuffer->ullAvailPageFile = min(PageFile,

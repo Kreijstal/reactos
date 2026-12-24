@@ -6215,8 +6215,17 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     // Charge the newly committed pages against the system-wide commit limit
     // before promising them to the caller.
     //
+    // The stack of a critical process is not refused: this is a fault on a
+    // guard page (MiCheckForUserStackOverflow), nobody is there to handle the
+    // failure, and csrss without room to dispatch an exception takes the
+    // system down. The limit leaves out the pager's reserve, which can hold
+    // these few pages.
+    //
     CommitCharge = 1 + LastPte - PointerPte;
-    if (!MiChargeCommitment(CommitCharge, FALSE))
+    if (!MiChargeCommitment(CommitCharge,
+                            (PreviousMode == KernelMode) &&
+                            (Protect & PAGE_GUARD) &&
+                            Process->BreakOnTermination))
     {
         DPRINT1("Committing %Iu pages would exceed the commit limit "
                 "(%Iu of %Iu charged)\n",
