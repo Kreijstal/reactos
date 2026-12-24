@@ -16,9 +16,14 @@
  * - a binding is not used any more once its close is complete, and the close
  *   completes after the sends;
  * - it is halted if its start fails after it was initialized.
+ *
+ * At last tcpip binds to the device as well: it must not use the interface of
+ * the device any more once the device is removed.
  */
 
 #include <kmt_test.h>
+#include <winsock2.h>
+#include <iphlpapi.h>
 #include <ntddndis.h>
 
 #include "../kmtest/kmtest.h"
@@ -29,6 +34,9 @@
 #define SERVICE_KEY         L"SYSTEM\\CurrentControlSet\\Services\\" SERVICE_NAME
 
 #define ADAPTER_GUID        L"{6E4E4358-0000-4000-8000-000000000500}"
+#define ADAPTER_EXPORT      L"\\Device\\" ADAPTER_GUID
+#define TCPIP_LINKAGE       L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Linkage"
+#define TCPIP_INTERFACE     L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\" ADAPTER_GUID
 
 static const NDIS_TEST_DEVICE LoopDevice =
 {
@@ -37,6 +45,12 @@ static const NDIS_TEST_DEVICE LoopDevice =
     ADAPTER_GUID,
     L"NDIS 5 loopback test adapter"
 };
+
+#define QUERY_THREADS       2
+
+static volatile LONG StopQueries;
+static volatile LONG TablesRead;
+static volatile LONG AdapterSeen;
 
 static
 VOID
@@ -125,6 +139,183 @@ TestFailedStart(
         ok_eq_ulong(GetHalts(), 1UL);
     }
     SetServiceValue(NDIS5LOOP_FAIL_OID, 0);
+}
+
+/* Queries the interfaces all the time */
+static
+DWORD
+WINAPI
+QueryThread(
+    _In_ PVOID Context)
+{
+    static const UCHAR Address[] = NDIS5LOOP_ADDRESS;
+    PMIB_IFTABLE Table;
+    ULONG Size, i;
+    DWORD Error;
+
+    while (!StopQueries)
+    {
+        Size = 0;
+        Error = GetIfTable(NULL, &Size, FALSE);
+        if (Error != ERROR_INSUFFICIENT_BUFFER)
+            continue;
+        /* One may be added meanwhile */
+        Size += sizeof(MIB_IFROW);
+        Table = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
+        if (Table == NULL)
+            break;
+        if (GetIfTable(Table, &Size, FALSE) == ERROR_SUCCESS)
+        {
+            InterlockedIncrement(&TablesRead);
+            for (i = 0; i < Table->dwNumEntries; i++)
+            {
+                if (Table->table[i].dwPhysAddrLen == sizeof(Address) &&
+                    !memcmp(Table->table[i].bPhysAddr, Address, sizeof(Address)))
+                {
+                    InterlockedIncrement(&AdapterSeen);
+                }
+            }
+        }
+        HeapFree(GetProcessHeap(), 0, Table);
+    }
+    return 0;
+}
+
+static
+BOOLEAN
+WaitForQueries(
+    _In_ volatile LONG *Counter,
+    _In_ LONG Wanted)
+{
+    ULONG i;
+
+    for (i = 0; i < 200 && *Counter < Wanted; i++)
+        Sleep(100);
+    return *Counter >= Wanted;
+}
+
+/* What the network class installer writes to bind tcpip to the adapter */
+static
+BOOLEAN
+BindTcpip(
+    _In_ BOOLEAN Bind)
+{
+    static const WCHAR NoAddress[] = L"0.0.0.0\0";
+    WCHAR List[1024], *End;
+    DWORD Size = sizeof(List) - sizeof(ADAPTER_EXPORT) - sizeof(WCHAR), Type = 0, Zero = 0;
+    HKEY Key;
+    LONG Error;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, TCPIP_LINKAGE, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &Key);
+    ok_eq_int(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+
+    RtlZeroMemory(List, sizeof(List));
+    Error = RegQueryValueExW(Key, L"Bind", NULL, &Type, (PBYTE)List, &Size);
+    ok_eq_int(Error, ERROR_SUCCESS);
+    ok_eq_ulong(Type, (ULONG)REG_MULTI_SZ);
+    if (Error == ERROR_SUCCESS && Type == REG_MULTI_SZ)
+    {
+        for (End = List; *End != UNICODE_NULL; End += wcslen(End) + 1)
+        {
+            if (!_wcsicmp(End, ADAPTER_EXPORT))
+                break;
+        }
+        /* It is the last one */
+        RtlZeroMemory(End, sizeof(ADAPTER_EXPORT));
+        if (Bind)
+        {
+            wcscpy(End, ADAPTER_EXPORT);
+            End += RTL_NUMBER_OF(ADAPTER_EXPORT);
+        }
+        Error = RegSetValueExW(Key, L"Bind", 0, REG_MULTI_SZ, (const BYTE *)List,
+                               (DWORD)((End + 1 - List) * sizeof(WCHAR)));
+        ok_eq_int(Error, ERROR_SUCCESS);
+    }
+    RegCloseKey(Key);
+    if (Error != ERROR_SUCCESS || Type != REG_MULTI_SZ)
+        return FALSE;
+
+    if (!Bind)
+    {
+        Error = RegDeleteKeyW(HKEY_LOCAL_MACHINE, TCPIP_INTERFACE);
+        ok_eq_int(Error, ERROR_SUCCESS);
+        return Error == ERROR_SUCCESS;
+    }
+
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, TCPIP_INTERFACE, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &Key, NULL);
+    ok_eq_int(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+    RegSetValueExW(Key, L"EnableDHCP", 0, REG_DWORD, (const BYTE *)&Zero, sizeof(Zero));
+    RegSetValueExW(Key, L"IPAddress", 0, REG_MULTI_SZ, (const BYTE *)NoAddress, sizeof(NoAddress));
+    RegSetValueExW(Key, L"SubnetMask", 0, REG_MULTI_SZ, (const BYTE *)NoAddress, sizeof(NoAddress));
+    RegCloseKey(Key);
+    return TRUE;
+}
+
+/* Removes the device while tcpip queries it. A query takes so long that the
+ * removal comes in between */
+static
+VOID
+TestQueriedRemoval(
+    _Inout_ SC_HANDLE *Service)
+{
+    WCHAR InstanceId[MAX_DEVICE_ID_LEN];
+    HANDLE Threads[QUERY_THREADS];
+    NDIS5LOOP_RESULTS Results;
+    DWORD Wait, Returned;
+    DEVINST DevInst;
+    HANDLE Device;
+    LONG Seen;
+    ULONG i;
+    BOOL Ok;
+
+    trace("Removal during interface queries\n");
+    if (!BindTcpip(TRUE))
+        return;
+    if (!InstallNdisDevice(&LoopDevice, FALSE, &DevInst, InstanceId))
+    {
+        BindTcpip(FALSE);
+        return;
+    }
+
+    Device = CreateFileW(NDIS5LOOP_DOS_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Device != INVALID_HANDLE_VALUE, "Opening the device failed with %lu\n", GetLastError());
+    if (Device != INVALID_HANDLE_VALUE)
+    {
+        Ok = DeviceIoControl(Device, IOCTL_NDIS5LOOP_SLOW_QUERIES, NULL, 0, &Results, sizeof(Results),
+                             &Returned, NULL);
+        ok(Ok, "IOCTL failed with %lu\n", GetLastError());
+        CloseHandle(Device);
+    }
+
+    for (i = 0; i < QUERY_THREADS; i++)
+    {
+        Threads[i] = CreateThread(NULL, 0, QueryThread, NULL, 0, NULL);
+        ok(Threads[i] != NULL, "CreateThread failed with %lu\n", GetLastError());
+    }
+    ok(WaitForQueries(&AdapterSeen, 1), "tcpip does not know the adapter\n");
+
+    RemoveNdisDevice(FALSE, DevInst, InstanceId, Service);
+
+    /* The other interfaces can be queried still, and it is gone. A query that
+     * began before the removal may end after it */
+    ok(WaitForQueries(&TablesRead, TablesRead + QUERY_THREADS), "No queries after the removal\n");
+    Seen = AdapterSeen;
+    ok(WaitForQueries(&TablesRead, TablesRead + QUERY_THREADS), "No queries after the removal\n");
+    ok_eq_long(AdapterSeen, Seen);
+    StopQueries = 1;
+    for (i = 0; i < QUERY_THREADS; i++)
+    {
+        if (Threads[i] == NULL)
+            continue;
+        Wait = WaitForSingleObject(Threads[i], 20000);
+        ok_eq_ulong(Wait, (ULONG)WAIT_OBJECT_0);
+        CloseHandle(Threads[i]);
+    }
+    BindTcpip(FALSE);
 }
 
 START_TEST(Ndis5Loop)
@@ -220,6 +411,8 @@ START_TEST(Ndis5Loop)
 
     TestFailedStart(OID_802_3_CURRENT_ADDRESS, &Service);
     TestFailedStart(OID_802_3_MAXIMUM_LIST_SIZE, &Service);
+
+    TestQueriedRemoval(&Service);
 
     if (Service)
         KmtDeleteService(SERVICE_NAME, &Service);

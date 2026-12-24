@@ -34,6 +34,13 @@
 #define IOCTL_NDIS5LOOP_CLOSE_SENDING \
     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x903, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
+/* The miniport takes NDIS5LOOP_QUERY_TIME for the queries of its error counters */
+#define IOCTL_NDIS5LOOP_SLOW_QUERIES \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x904, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+#define NDIS5LOOP_QUERY_TIME            100     /* Milliseconds */
+
+#define NDIS5LOOP_ADDRESS   { 0x02, 0x4B, 0x4D, 0x54, 0x4E, 0x35 }
+
 /* It completes the send */
 #define NDIS5LOOP_HELD_COMPLETE         0
 /* It hangs until it is reset */
