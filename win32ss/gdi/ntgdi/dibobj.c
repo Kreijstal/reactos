@@ -1008,7 +1008,7 @@ GreGetDIBitsInternal(
         {
             if(Usage == DIB_RGB_COLORS)
             {
-                ULONG colors = min(psurf->ppal->NumColors, 256);
+                ULONG colors = min(psurf->ppal->NumColors, 1 << bpp);
                 if(colors != 256) Info->bmiHeader.biClrUsed = colors;
                 for(i = 0; i < colors; i++)
                 {
@@ -1020,7 +1020,7 @@ GreGetDIBitsInternal(
             }
             else
             {
-                for(i = 0; i < 256; i++)
+                for(i = 0; i < (1 << bpp); i++)
                     ((WORD*)rgbQuads)[i] = i;
             }
         }
@@ -1028,7 +1028,7 @@ GreGetDIBitsInternal(
         {
             if(Usage == DIB_PAL_COLORS)
             {
-                for(i = 0; i < 256; i++)
+                for(i = 0; i < (1 << bpp); i++)
                 {
                     ((WORD*)rgbQuads)[i] = i;
                 }
@@ -1044,7 +1044,7 @@ GreGetDIBitsInternal(
                     ScanLines = 0 ;
                     goto done ;
                 }
-                for (i = 0; i < pDcPal->NumColors; i++)
+                for (i = 0; i < min(pDcPal->NumColors, 1 << bpp); i++)
                 {
                     rgbQuads[i].rgbRed      = pDcPal->IndexedColors[i].peRed;
                     rgbQuads[i].rgbGreen    = pDcPal->IndexedColors[i].peGreen;
@@ -1216,6 +1216,15 @@ GreGetDIBitsInternal(
             ScanLines = min(ScanLines, abs(Info->bmiHeader.biHeight) - StartScan);
         }
 
+        /* All of these lines are written */
+        if ((ULONG)DIB_GetDIBImageBytes(width, ScanLines, bpp) > MaxBits)
+        {
+            DPRINT1("The buffer is too small: %u\n", MaxBits);
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            ScanLines = 0;
+            goto done;
+        }
+
         if (abs(Info->bmiHeader.biHeight) < psurf->SurfObj.sizlBitmap.cy)
         {
             StartScan += psurf->SurfObj.sizlBitmap.cy - abs(Info->bmiHeader.biHeight);
@@ -1282,7 +1291,18 @@ GreGetDIBitsInternal(
             ScanLines = 0;
         else
         {
-            RtlCopyMemory(Bits, pDIBits, DIB_GetDIBImageBytes (width, ScanLines, bpp));
+            /* The buffer can be user memory, which can be gone by now */
+            _SEH2_TRY
+            {
+                RtlCopyMemory(Bits, pDIBits, DIB_GetDIBImageBytes (width, ScanLines, bpp));
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                SetLastNtError(_SEH2_GetExceptionCode());
+                ScanLines = 0;
+                newLines = -1;
+            }
+            _SEH2_END;
         }
         /* Update if line count has changed */
         if (newLines != -1)
@@ -1333,7 +1353,6 @@ NtGdiGetDIBitsInternal(
     PBITMAPINFO pbmiSafe;
     HANDLE hSecure = NULL;
     INT iResult = 0;
-    UINT cjAlloc;
 
     /* Check for bad iUsage */
     if (iUsage > 2) return 0;
@@ -1347,36 +1366,12 @@ NtGdiGetDIBitsInternal(
     /* Use maximum size */
     cjMaxInfo = min(cjMaxInfo, sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD));
 
-    // HACK: the underlying code sucks and doesn't care for the size, so we
-    // give it the maximum ever needed
-    cjAlloc = sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD);
-
-    /* Allocate a buffer the bitmapinfo */
-    pbmiSafe = ExAllocatePoolWithTag(PagedPool, cjAlloc, 'imBG');
+    /* The code below does not care for the size, and gets the maximum */
+    pbmiSafe = CaptureBitmapInfo(pbmi, cjMaxInfo);
     if (!pbmiSafe)
     {
         /* Fail */
         return 0;
-    }
-
-    /* Use SEH */
-    _SEH2_TRY
-    {
-        /* Probe and copy the BITMAPINFO */
-        ProbeForRead(pbmi, cjMaxInfo, 1);
-        RtlCopyMemory(pbmiSafe, pbmi, cjMaxInfo);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        goto cleanup;
-    }
-    _SEH2_END;
-
-    /* Check if the header size is large enough */
-    if ((pbmiSafe->bmiHeader.biSize < sizeof(BITMAPCOREHEADER)) ||
-        (pbmiSafe->bmiHeader.biSize > cjMaxInfo))
-    {
-        goto cleanup;
     }
 
     /* Check if the caller provided bitmap bits */
