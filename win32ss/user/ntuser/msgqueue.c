@@ -14,7 +14,7 @@ DBG_DEFAULT_CHANNEL(UserMsgQ);
 /* GLOBALS *******************************************************************/
 
 static PPAGED_LOOKASIDE_LIST pgMessageLookasideList;
-static PPAGED_LOOKASIDE_LIST pgSendMsgLookasideList;
+static PNPAGED_LOOKASIDE_LIST pgSendMsgLookasideList;
 INT PostMsgCount = 0;
 INT SendMsgCount = 0;
 PUSER_MESSAGE_QUEUE gpqCursor;
@@ -41,10 +41,12 @@ MsqInitializeImpl(VOID)
                                   TAG_USRMSG,
                                   256);
    // Setup Send Messages
-   pgSendMsgLookasideList = ExAllocatePoolWithTag(NonPagedPool, sizeof(PAGED_LOOKASIDE_LIST), TAG_USRMSG);
+   pgSendMsgLookasideList = ExAllocatePoolWithTag(NonPagedPool, sizeof(NPAGED_LOOKASIDE_LIST), TAG_USRMSG);
    if (!pgSendMsgLookasideList)
       return STATUS_NO_MEMORY;
-   ExInitializePagedLookasideList(pgSendMsgLookasideList,
+   /* The sender waits for the event in the message, which the dispatcher
+    * touches at DISPATCH_LEVEL */
+   ExInitializeNPagedLookasideList(pgSendMsgLookasideList,
                                   NULL,
                                   NULL,
                                   0,
@@ -773,7 +775,7 @@ AllocateUserMessage(BOOL KEvent)
 {
    PUSER_SENT_MESSAGE Message;
 
-   if(!(Message = ExAllocateFromPagedLookasideList(pgSendMsgLookasideList)))
+   if(!(Message = ExAllocateFromNPagedLookasideList(pgSendMsgLookasideList)))
    {
        ERR("AllocateUserMessage(): Not enough memory to allocate a message\n");
        return NULL;
@@ -799,7 +801,7 @@ FreeUserMessage(PUSER_SENT_MESSAGE Message)
    /* Remove it from the list */
    RemoveEntryList(&Message->ListEntry);
 
-   ExFreeToPagedLookasideList(pgSendMsgLookasideList, Message);
+   ExFreeToNPagedLookasideList(pgSendMsgLookasideList, Message);
    SendMsgCount--;
 }
 
