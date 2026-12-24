@@ -601,6 +601,41 @@ static void Test_DesktopWindowProc(void)
     DestroyWindow(hwnd);
 }
 
+static void Test_CursorFrame(void)
+{
+    HCURSOR hcur = CreateEmptyCursor(TRUE), hcurFrame;
+    CURSORDATA cd, cdFrame[2];
+    DWORD aicur[2] = { 0, 1 }, Steps;
+    INT ajifRate[2] = { 10, 10 }, Rate;
+    UINT i;
+
+    ZeroMemory(&cdFrame, sizeof(cdFrame));
+    for (i = 0; i < 2; ++i)
+    {
+        cdFrame[i].rt = (USHORT)(ULONG_PTR)RT_CURSOR;
+        cdFrame[i].hbmMask = CreateBitmap(32, 64, 1, 1, NULL);
+        cdFrame[i].bpp = 1;
+        cdFrame[i].cx = cdFrame[i].cy = 32;
+    }
+    ZeroMemory(&cd, sizeof(cd));
+    cd.rt = (USHORT)(ULONG_PTR)RT_CURSOR;
+    cd.CURSORF_flags = CURSORF_ACON;
+    cd.cpcur = cd.cicur = 2;
+    cd.aspcur = cdFrame;
+    cd.aicur = aicur;
+    cd.ajifRate = ajifRate;
+    ok_int(NtUserSetCursorIconData(hcur, NULL, NULL, &cd), TRUE);
+
+    /* The frames belong to the cursor */
+    hcurFrame = NtUserGetCursorFrameInfo(hcur, 1, &Rate, &Steps);
+    ok(hcurFrame != NULL && hcurFrame != hcur, "The frame is %p\n", hcurFrame);
+    ok_int(NtUserDestroyCursor(hcurFrame, FALSE), FALSE);
+    ok_int(NtUserDestroyCursor(hcurFrame, TRUE), FALSE);
+    ok(NtUserGetCursorFrameInfo(hcurFrame, 0, &Rate, &Steps) == hcurFrame, "The frame is gone\n");
+    ok_int(NtUserDestroyCursor(hcur, FALSE), TRUE);
+    ok(NtUserGetCursorFrameInfo(hcurFrame, 0, &Rate, &Steps) == NULL, "There is still a frame\n");
+}
+
 START_TEST(NtUserProbe)
 {
     static void (* const s_Tests[])(void) =
@@ -640,6 +675,7 @@ START_TEST(NtUserProbe)
         Test_MinMaximize,
         Test_SetWindowRgn,
         Test_DesktopWindowProc,
+        Test_CursorFrame,
     };
     WNDCLASSW wc = { 0, DefWindowProcW, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"NtUserProbe" };
     char **argv;

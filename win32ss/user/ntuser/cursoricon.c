@@ -340,6 +340,17 @@ IntDestroyCurIconObject(
     return TRUE;
 }
 
+/* The animated cursor has a reference to the frame, but its handle can already be
+ * destroyed: this happens in the order of the handle table when a process ends */
+static VOID
+IntDestroyAconFrame(
+    _In_ PCURICON_OBJECT pcurFrame)
+{
+    if (!UserObjectInDestroy(UserHMGetHandle(pcurFrame)))
+        NT_VERIFY(IntDestroyCurIconObject(pcurFrame) == TRUE);
+    UserDereferenceObject(pcurFrame);
+}
+
 VOID
 FreeCurIconObject(
     _In_ PVOID Object)
@@ -379,8 +390,7 @@ FreeCurIconObject(
 
         for (i = 0; i < AniCurIcon->cpcur; i++)
         {
-            UserDereferenceObject(AniCurIcon->aspcur[i]);
-            NT_VERIFY(IntDestroyCurIconObject(AniCurIcon->aspcur[i]) == TRUE);
+            IntDestroyAconFrame(AniCurIcon->aspcur[i]);
         }
         /* There are no frames before NtUserSetCursorIconData was called */
         if (AniCurIcon->aspcur)
@@ -815,6 +825,14 @@ NtUserDestroyCursor(
     CurIcon = UserGetCurIconObject(hCurIcon);
     if (!CurIcon)
     {
+        ret = FALSE;
+        goto leave;
+    }
+
+    if (CurIcon->CURSORF_flags & CURSORF_ACONFRAME)
+    {
+        /* Only the animated cursor destroys its frames */
+        WARN("Trying to delete a frame of an animated cursor!\n");
         ret = FALSE;
         goto leave;
     }
@@ -1401,8 +1419,7 @@ IntSetAconData(
     {
         for (i = 0; i < pacon->cpcur; i++)
         {
-            UserDereferenceObject(pacon->aspcur[i]);
-            NT_VERIFY(IntDestroyCurIconObject(pacon->aspcur[i]) == TRUE);
+            IntDestroyAconFrame(pacon->aspcur[i]);
         }
         ExFreePoolWithTag(pacon->aspcur, USERTAG_CURSOR);
     }
@@ -1433,8 +1450,7 @@ Cleanup:
             break;
 
         /* Destroy this cursor */
-        UserDereferenceObject(aspcur[i]);
-        NT_VERIFY(IntDestroyCurIconObject(aspcur[i]) == TRUE);
+        IntDestroyAconFrame(aspcur[i]);
     }
 
     /* Delete the allocated structure */
