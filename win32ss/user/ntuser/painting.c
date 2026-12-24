@@ -2010,7 +2010,7 @@ NtUserRedrawWindow(
    BOOL Ret = FALSE;
    USER_REFERENCE_ENTRY Ref;
    NTSTATUS Status = STATUS_SUCCESS;
-   PREGION RgnUpdate = NULL;
+   PREGION RgnUpdate = NULL, RgnSrc;
 
    TRACE("Enter NtUserRedrawWindow\n");
    UserEnterExclusive();
@@ -2053,13 +2053,22 @@ NtUserRedrawWindow(
     */
    if (hrgnUpdate > HRGN_WINDOW)
    {
-       RgnUpdate = REGION_LockRgn(hrgnUpdate);
+       RgnSrc = REGION_LockRgn(hrgnUpdate);
+       if (RgnSrc)
+       {
+           RgnUpdate = IntSysCreateRectpRgn(0, 0, 0, 0);
+           if (RgnUpdate && IntGdiCombineRgn(RgnUpdate, RgnSrc, NULL, RGN_COPY) == ERROR)
+           {
+               REGION_Delete(RgnUpdate);
+               RgnUpdate = NULL;
+           }
+           REGION_UnlockRgn(RgnSrc);
+       }
        if (!RgnUpdate)
        {
            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
            goto Exit; // Return FALSE
        }
-       REGION_UnlockRgn(RgnUpdate);
    }
    else if (hrgnUpdate == HRGN_WINDOW) // Trap it out.
    {
@@ -2074,6 +2083,9 @@ NtUserRedrawWindow(
                               flags);
 
    UserDerefObjectCo(Wnd);
+
+   if (RgnUpdate)
+       REGION_Delete(RgnUpdate);
 
 Exit:
    TRACE("Leave NtUserRedrawWindow, ret=%i\n", Ret);
