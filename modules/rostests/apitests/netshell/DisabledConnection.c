@@ -156,12 +156,52 @@ WaitForAdapter(const GUID *Guid, BOOL Present)
     return Index;
 }
 
+/* Find the connection in a new list */
+static
+INetConnection *
+ListConnection(INetConnectionManager *Manager, const GUID *Guid, NETCON_STATUS *Status)
+{
+    IEnumNetConnection *Enum = NULL;
+    INetConnection *Connection, *Found = NULL;
+    NETCON_PROPERTIES *Properties;
+    ULONG Fetched;
+    HRESULT hr;
+
+    hr = INetConnectionManager_EnumConnections(Manager, NCME_DEFAULT, &Enum);
+    ok_hex(hr, S_OK);
+    if (FAILED(hr))
+        return NULL;
+
+    while (!Found && IEnumNetConnection_Next(Enum, 1, &Connection, &Fetched) == S_OK)
+    {
+        Properties = NULL;
+        if (SUCCEEDED(INetConnection_GetProperties(Connection, &Properties)))
+        {
+            if (IsEqualGUID(&Properties->guidId, Guid))
+            {
+                Found = Connection;
+                *Status = Properties->Status;
+                ok(Properties->pszwName && Properties->pszwName[0], "No name\n");
+                ok(Properties->pszwDeviceName && Properties->pszwDeviceName[0], "No device name\n");
+                ok_int(Properties->MediaType, NCM_LAN);
+            }
+            FreeProperties(Properties);
+        }
+        if (!Found)
+            INetConnection_Release(Connection);
+    }
+    IEnumNetConnection_Release(Enum);
+    return Found;
+}
+
 START_TEST(DisabledConnection)
 {
     TEST_CONNECTION Tests[MAX_CONNECTIONS];
     INetConnectionManager *Manager = NULL;
     IEnumNetConnection *Enum = NULL;
+    INetConnection *Listed;
     NETCON_PROPERTIES *Properties;
+    NETCON_STATUS Status;
     ULONG Count = 0, Index[2], i, Fetched;
     HRESULT hr;
 
@@ -215,6 +255,27 @@ START_TEST(DisabledConnection)
     for (i = 1; i < Count; i++)
         ok_int(GetStatus(&Tests[i]), NCS_CONNECTED);
     ok_long(CM_Enable_DevNode(Tests[0].DevInst, 0), CR_SUCCESS);
+    ok(WaitForAdapter(&Tests[0].Guid, TRUE) != 0, "The adapter did not come back\n");
+    ok_int(WaitForStatus(&Tests[0], NCS_CONNECTED), NCS_CONNECTED);
+
+    /* Disconnect disables the adapter. It stays in the list, and Connect
+     * enables it again. */
+    hr = INetConnection_Disconnect(Tests[0].Connection);
+    ok_hex(hr, S_OK);
+    ok_long(WaitForAdapter(&Tests[0].Guid, FALSE), 0);
+    ok_int(WaitForStatus(&Tests[0], NCS_DISCONNECTED), NCS_DISCONNECTED);
+    Status = (NETCON_STATUS)-1;
+    Listed = ListConnection(Manager, &Tests[0].Guid, &Status);
+    ok(Listed != NULL, "The disabled adapter is not listed\n");
+    if (Listed)
+    {
+        ok_int(Status, NCS_DISCONNECTED);
+        hr = INetConnection_Connect(Listed);
+        ok_hex(hr, S_OK);
+        INetConnection_Release(Listed);
+    }
+    if (!Listed || FAILED(hr))
+        CM_Enable_DevNode(Tests[0].DevInst, 0);
     ok(WaitForAdapter(&Tests[0].Guid, TRUE) != 0, "The adapter did not come back\n");
     ok_int(WaitForStatus(&Tests[0], NCS_CONNECTED), NCS_CONNECTED);
 
