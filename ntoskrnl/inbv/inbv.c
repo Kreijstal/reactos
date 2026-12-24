@@ -381,6 +381,18 @@ InbvAcquireLock(VOID)
     InbvOldIrql = OldIrql;
 }
 
+/**
+ * @brief
+ * Takes the lock away from its owner, for the bug check: the other processors
+ * are frozen for good, and an owner among them will never release it.
+ */
+VOID
+NTAPI
+InbvBreakLock(VOID)
+{
+    KeInitializeSpinLock(&BootDriverLock);
+}
+
 VOID
 NTAPI
 InbvReleaseLock(VOID)
