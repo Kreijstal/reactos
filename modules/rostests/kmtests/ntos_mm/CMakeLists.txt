@@ -32,6 +32,20 @@ target_compile_definitions(mmmaplockedpagesspecifycache_drv PRIVATE KMT_STANDALO
 add_rostests_file(TARGET mmmaplockedpagesspecifycache_drv)
 
 #
+# MmLockedExit
+#
+list(APPEND MMLOCKEDEXIT_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    MmLockedExit_drv.c)
+
+add_library(mmlockedexit_drv MODULE ${MMLOCKEDEXIT_DRV_SOURCE})
+set_module_type(mmlockedexit_drv kernelmodedriver)
+target_link_libraries(mmlockedexit_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(mmlockedexit_drv ntoskrnl hal)
+target_compile_definitions(mmlockedexit_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET mmlockedexit_drv)
+
+#
 # MmPageoutSysView
 #
 list(APPEND MMPAGEOUTSYSVIEW_DRV_SOURCE
