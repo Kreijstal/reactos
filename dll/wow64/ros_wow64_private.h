@@ -194,11 +194,6 @@ CallOrJump32(ULONG Address, ULONG nArgc, PULONG Args, BOOL bJump)
 #undef MAX_ARGS
 }
 
-static inline int Call32(ULONG Addr, ULONG nArgc, PULONG Args)
-{
-    return CallOrJump32(Addr, nArgc, Args, FALSE);
-}
-
 static inline int Jump32(ULONG Addr, ULONG nArgc, PULONG Args)
 {
     return CallOrJump32(Addr, nArgc, Args, TRUE);
