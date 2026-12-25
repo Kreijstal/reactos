@@ -1211,15 +1211,24 @@ AfdDisconnect(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         FCB->SendClosed = TRUE;
         FCB->PollState &= ~AFD_EVENT_SEND;
 
+        if (Flags & TDI_DISCONNECT_RELEASE)
+        {
+            /* shutdown() does not wait for the data that is still to be sent.
+             * If there is some, SendComplete() disconnects after it. */
+            if (IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]) && !FCB->SendIrp.InFlightRequest)
+                Status = DoDisconnect(FCB);
+
+            if (Status == STATUS_PENDING)
+                Status = STATUS_SUCCESS;
+
+            return UnlockAndMaybeComplete(FCB, Status, Irp, 0);
+        }
+
         Status = QueueUserModeIrp(FCB, Irp, FUNCTION_DISCONNECT);
         if (Status == STATUS_PENDING)
         {
-            if ((IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]) && !FCB->SendIrp.InFlightRequest) ||
-                (FCB->DisconnectFlags & TDI_DISCONNECT_ABORT))
-            {
-                /* Go ahead and execute the disconnect because we're ready for it */
-                Status = DoDisconnect(FCB);
-            }
+            /* This does not wait for the sends */
+            Status = DoDisconnect(FCB);
 
             if (Status != STATUS_PENDING)
                 RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
@@ -1818,18 +1827,6 @@ AfdCancelHandler(PDEVICE_OBJECT DeviceObject,
 
         if (CurrentIrp == Irp)
         {
-            /* A buffered stream send owns bytes in FCB->Send.Window that the
-             * transport is still going to transmit and still going to report.
-             * Hand that ownership on before the IRP leaves the list, or
-             * SendComplete() will drain the queue empty with those bytes
-             * unaccounted for.  Sends that own no window bytes -- datagrams,
-             * and stream sends still waiting for space -- fall straight back
-             * out of it. */
-            if (Function == FUNCTION_SEND)
-            {
-                AfdReleaseSendWindowOwnership(FCB, Irp);
-            }
-
             RemoveEntryList(CurrentEntry);
             CleanupPendingIrp(FCB, Irp, IrpSp);
             /* Unlock the acceptor socket so that it can be reused */
