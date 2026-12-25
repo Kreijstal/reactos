@@ -1055,6 +1055,16 @@ KiInitializeSystem(_Inout_ PLOADER_PARAMETER_BLOCK LoaderBlock)
         ARM64_CPU_FEATURES LocalFeatures;
         ULONG64 Cpacr;
 
+        /*
+         * The HAL's trampoline came here on an identity map in TTBR0. Go to the
+         * page table of the idle process now: KiSwapProcess loads TTBR0 only
+         * when the root changes, and the idle and the system process have the
+         * same one. System threads would map their user pages in the identity
+         * map here, and the other processors would neither see nor free them.
+         */
+        KiArm64WriteUserTtbr(InitialProcess->DirectoryTableBase[0],
+                             InitialProcess->DirectoryTableBase[1]);
+
         LocalFeatures = KiArm64ReadCpuFeatures();
         KiArm64ValidateProcessorFeatures(ProcessorNumber, LocalFeatures);
 

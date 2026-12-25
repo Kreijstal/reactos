@@ -115,6 +115,7 @@ KMT_TESTFUNC Test_KeIpi;
 KMT_TESTFUNC Test_KeMutex;
 KMT_TESTFUNC Test_KeProcessor;
 KMT_TESTFUNC Test_KeProcessorGroup;
+KMT_TESTFUNC Test_KeProcessorSwitch;
 KMT_TESTFUNC Test_KeRunTime;
 KMT_TESTFUNC Test_KeSpinLock;
 KMT_TESTFUNC Test_KeStallExecution;
@@ -343,6 +344,7 @@ const KMT_TEST TestList[] =
     { "KeMutex",                            Test_KeMutex },
     { "-KeProcessor",                       Test_KeProcessor },
     { "KeProcessorGroup",                   Test_KeProcessorGroup },
+    { "KeProcessorSwitch",                  Test_KeProcessorSwitch },
     { "KeRunTime",                          Test_KeRunTime },
     { "KeSpinLock",                         Test_KeSpinLock },
     { "KeStallExecution",                   Test_KeStallExecution },
