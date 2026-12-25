@@ -1486,7 +1486,37 @@ NTAPI
 EHCI_StopController(IN PVOID ehciExtension,
                     IN BOOLEAN DisableInterrupts)
 {
-    DPRINT1("EHCI_StopController: UNIMPLEMENTED. FIXME\n");
+    PEHCI_EXTENSION EhciExtension = ehciExtension;
+    PEHCI_HW_REGISTERS OperationalRegs;
+    EHCI_USB_COMMAND Command;
+    EHCI_USB_STATUS Status;
+    ULONG ix;
+
+    DPRINT("EHCI_StopController: ... \n");
+
+    OperationalRegs = EhciExtension->OperationalRegs;
+
+    if (DisableInterrupts)
+        WRITE_REGISTER_ULONG(&OperationalRegs->HcInterruptEnable.AsULONG, 0);
+
+    /* USBPORT frees the memory of the schedules after this */
+    Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
+    Command.Run = 0;
+    Command.InterruptAdvanceDoorbell = 0;
+    WRITE_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG, Command.AsULONG);
+
+    /* The controller halts within 16 micro-frames (EHCI 1.0, 2.3.1) */
+    for (ix = 0; ix < 10; ix++)
+    {
+        Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
+
+        if (Status.HCHalted)
+            return;
+
+        RegPacket.UsbPortWait(EhciExtension, 1);
+    }
+
+    DPRINT1("EHCI_StopController: the controller does not halt, status %x\n", Status.AsULONG);
 }
 
 VOID
@@ -4217,10 +4247,6 @@ VOID
 NTAPI
 EHCI_Unload(IN PDRIVER_OBJECT DriverObject)
 {
-#if DBG
-    DPRINT1("EHCI_Unload: Not supported\n");
-#endif
-
     EHCI_AmdUninitialize();
 }
 
