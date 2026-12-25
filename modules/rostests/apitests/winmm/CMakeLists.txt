@@ -7,6 +7,7 @@ list(APPEND SOURCE
     MixerLibrary.c
     MixerNotify.c
     SysAudio.c
+    UsbAudioPin.c
     WdmaudWrite.c
     waveInRecord.c
     waveOutVolume.c)
