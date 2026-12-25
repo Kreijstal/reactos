@@ -26,6 +26,7 @@
 
 #include <services/services.h>
 #include <svcctl_s.h>
+#include <services/scmwire.h>
 
 #include "resource.h"
 

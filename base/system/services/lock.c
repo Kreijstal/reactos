@@ -185,6 +185,7 @@ ScmQueryServiceLockStatusW(OUT LPQUERY_SERVICE_LOCK_STATUSW lpLockStatus,
     lpLockStatus->fIsLocked = (pServiceStartLock != NULL);
     lpLockStatus->dwLockDuration = pServiceStartLock ?
         (DWORD)time(NULL) - pServiceStartLock->TimeWhenLocked : 0;
+    ScmPackLockStatus(lpLockStatus);
 
 done:
     /* Unlock the service database */
@@ -220,6 +221,7 @@ ScmQueryServiceLockStatusA(OUT LPQUERY_SERVICE_LOCK_STATUSA lpLockStatus,
     lpLockStatus->fIsLocked = (pServiceStartLock != NULL);
     lpLockStatus->dwLockDuration = pServiceStartLock ?
         (DWORD)time(NULL) - pServiceStartLock->TimeWhenLocked : 0;
+    ScmPackLockStatus(lpLockStatus);
 
 done:
     /* Unlock the service database */
