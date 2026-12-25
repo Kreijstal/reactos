@@ -545,10 +545,19 @@ PinWaveCyclicDataFormat(
     if (Request->Flags & KSPROPERTY_TYPE_SET)
     {
         // try to change data format
-        PKSDATAFORMAT NewDataFormat, DataFormat = (PKSDATAFORMAT)Irp->UserBuffer;
-        ULONG Size = min(Pin->m_Format->FormatSize, DataFormat->FormatSize);
+        PKSDATAFORMAT NewDataFormat, DataFormat = (PKSDATAFORMAT)Data;
+        ULONG DataLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
 
-        if (RtlCompareMemory(DataFormat, Pin->m_Format, Size) == Size)
+        if (DataLength < sizeof(KSDATAFORMAT) ||
+            DataFormat->FormatSize < sizeof(KSDATAFORMAT) ||
+            DataFormat->FormatSize > DataLength)
+        {
+            // the format is not in the buffer
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        if (DataFormat->FormatSize == Pin->m_Format->FormatSize &&
+            RtlEqualMemory(DataFormat, Pin->m_Format, DataFormat->FormatSize))
         {
             // format is identical
             Irp->IoStatus.Information = DataFormat->FormatSize;
@@ -556,7 +565,8 @@ PinWaveCyclicDataFormat(
         }
 
         // new change request
-        PC_ASSERT(Pin->m_State != KSSTATE_RUN);
+        if (Pin->m_State == KSSTATE_RUN)
+            return STATUS_INVALID_DEVICE_STATE;
         // FIXME queue a work item when Irql != PASSIVE_LEVEL
         PC_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
