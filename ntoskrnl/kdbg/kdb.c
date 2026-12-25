@@ -61,7 +61,6 @@ PETHREAD KdbOriginalThread = NULL; /* The thread in whichs context KDB was enter
 PKDB_KTRAP_FRAME KdbCurrentTrapFrame = NULL; /* Pointer to the current trapframe */
 static KDB_KTRAP_FRAME KdbTrapFrame = { 0 };  /* The trapframe which was passed to KdbEnterDebuggerException */
 static KDB_KTRAP_FRAME KdbThreadTrapFrame = { 0 }; /* The trapframe of the current thread (KdbCurrentThread) */
-static KAPC_STATE KdbApcState;
 extern BOOLEAN KdbpBugCheckRequested;
 
 /* Automatic mode */
@@ -217,74 +216,31 @@ KdbpOverwriteInstruction(
     IN  KD_BREAKPOINT_TYPE NewInst,
     OUT KD_BREAKPOINT_TYPE *OldInst  OPTIONAL)
 {
-    NTSTATUS Status;
-    ULONG Protect;
-    PEPROCESS CurrentProcess = PsGetCurrentProcess();
-    KAPC_STATE ApcState;
+    NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN Enable;
 
-    /* Get the protection for the address. */
-    Protect = MmGetPageProtect(Process, (PVOID)PAGE_ROUND_DOWN(Address));
-
-    /* Return if that page isn't present. */
-    if (Protect & PAGE_NOACCESS)
-    {
-        return STATUS_MEMORY_NOT_ALLOCATED;
-    }
-
-    /* Attach to the process */
-    if (CurrentProcess != Process)
-    {
-        KeStackAttachProcess(&Process->Pcb, &ApcState);
-    }
-
-    /* Make the page writeable if it is read only. */
-    if (Protect & (PAGE_READONLY|PAGE_EXECUTE|PAGE_EXECUTE_READ))
-    {
-        MmSetPageProtect(Process, (PVOID)PAGE_ROUND_DOWN(Address),
-                         (Protect & ~(PAGE_READONLY|PAGE_EXECUTE|PAGE_EXECUTE_READ)) | PAGE_READWRITE);
-    }
+    /* The memory manager and the scheduler can't be used here, the owners of
+     * their locks may be frozen. Reading and writing works without them, also
+     * if the page is read-only. */
+    Enable = KeDisableInterrupts();
+    if (Process != KdbCurrentProcess)
+        KiSwapProcess(&Process->Pcb, &KdbCurrentProcess->Pcb);
 
     /* Copy the old instruction back to the caller. */
     if (OldInst)
-    {
         Status = KdbpSafeReadMemory(OldInst, (PVOID)Address, sizeof(*OldInst));
-        if (!NT_SUCCESS(Status))
-        {
-            if (Protect & (PAGE_READONLY|PAGE_EXECUTE|PAGE_EXECUTE_READ))
-            {
-                MmSetPageProtect(Process, (PVOID)PAGE_ROUND_DOWN(Address), Protect);
-            }
-
-            /* Detach from process */
-            if (CurrentProcess != Process)
-            {
-                KeUnstackDetachProcess(&ApcState);
-            }
-
-            return Status;
-        }
-    }
 
     /* Copy the new instruction in its place. */
-    Status = KdbpSafeWriteMemory((PVOID)Address, &NewInst, sizeof(NewInst));
+    if (NT_SUCCESS(Status))
+        Status = KdbpSafeWriteMemory((PVOID)Address, &NewInst, sizeof(NewInst));
 #if defined(_M_ARM64)
     if (NT_SUCCESS(Status))
-    {
         HalSweepIcache();
-    }
 #endif
 
-    /* Restore the page protection. */
-    if (Protect & (PAGE_READONLY|PAGE_EXECUTE|PAGE_EXECUTE_READ))
-    {
-        MmSetPageProtect(Process, (PVOID)PAGE_ROUND_DOWN(Address), Protect);
-    }
-
-    /* Detach from process */
-    if (CurrentProcess != Process)
-    {
-        KeUnstackDetachProcess(&ApcState);
-    }
+    if (Process != KdbCurrentProcess)
+        KiSwapProcess(&KdbCurrentProcess->Pcb, &Process->Pcb);
+    KeRestoreInterrupts(Enable);
 
     return Status;
 }
@@ -730,11 +686,9 @@ KdbpIsBreakPointOurs(
 
     if (ExceptionCode == STATUS_BREAKPOINT) /* Software interrupt */
     {
-#if defined(_M_ARM64)
+        /* The exception dispatcher made this the address of the breakpoint instruction */
         ULONG_PTR BpPc = KeGetContextPc(Context);
-#else
-        ULONG_PTR BpPc = KeGetContextPc(Context) - 1; /* Get EIP of INT3 instruction */
-#endif
+
         for (i = 0; i < KdbSwBreakPointCount; i++)
         {
             ASSERT((KdbSwBreakPoints[i]->Type == KdbBreakPointSoftware ||
@@ -1199,12 +1153,6 @@ KdbpAttachToThread(
     }
     Process = (PEPROCESS)Thread->ThreadsProcess;
 
-    if (KeIsExecutingDpc() && Process != KdbCurrentProcess)
-    {
-        KdbpPrint("Cannot attach to thread within another process while executing a DPC.\n");
-        return FALSE;
-    }
-
     /* Save the current thread's context (if we previously attached to a thread) */
     if (KdbCurrentThread != KdbOriginalThread)
     {
@@ -1234,20 +1182,11 @@ KdbpAttachToThread(
     }
     KdbCurrentThread = Thread;
 
-    /* Attach to the thread's process */
-    ASSERT(KdbCurrentProcess == PsGetCurrentProcess());
+    /* Switch to the address space of the thread's process. Do not attach to it:
+     * that takes locks, and their owners may be on a frozen processor. */
     if (KdbCurrentProcess != Process)
     {
-        if (KdbCurrentProcess != KdbOriginalProcess) /* detach from previously attached process */
-        {
-            KeUnstackDetachProcess(&KdbApcState);
-        }
-
-        if (KdbOriginalProcess != Process)
-        {
-            KeStackAttachProcess(&Process->Pcb, &KdbApcState);
-        }
-
+        KiSwapProcess(&Process->Pcb, &KdbCurrentProcess->Pcb);
         KdbCurrentProcess = Process;
     }
 
@@ -1737,7 +1676,9 @@ KdbEnterDebuggerException(
 
     ExceptionCode = (ExceptionRecord ? ExceptionRecord->ExceptionCode : STATUS_BREAKPOINT);
 
-    KdbCurrentProcess = PsGetCurrentProcess();
+    /* For an exception inside the debugger, keep the process it is attached to */
+    if (KdbEntryCount == 0)
+        KdbCurrentProcess = KdbOriginalProcess = PsGetCurrentProcess();
 
     /* Set continue type to kdContinue for single steps and breakpoints */
     if (ExceptionCode == STATUS_SINGLE_STEP ||
@@ -1836,17 +1777,6 @@ KdbEnterDebuggerException(
                 KdbPuts("Couldn't restore original instruction after breakpoint! Cannot continue execution.\n");
                 KeBugCheck(0); // FIXME: Proper bugcode!
             }
-
-#if !defined(_M_ARM64)
-            /* Also since we are past the int3 now, decrement EIP in the
-               TrapFrame. This is only needed because KDBG insists on working
-               with the TrapFrame instead of with the Context, as it is supposed
-               to do. The context has already EIP point to the int3, since
-               KiDispatchException accounts for that. Whatever we do here with
-               the TrapFrame does not matter anyway, since KiDispatchException
-               will overwrite it with the values from the Context! */
-            KeSetContextPc(Context, KeGetContextPc(Context) - 1);
-#endif
         }
 
         if ((BreakPoint->Type == KdbBreakPointHardware) &&
@@ -1957,14 +1887,15 @@ KdbEnterDebuggerException(
             /* FIXME: Make sure that the breakpoint was really hit (check bp->Address vs. tf->Eip) */
             BreakPoint = KdbBreakPointToReenable;
             KdbBreakPointToReenable = NULL;
-            ASSERT(BreakPoint->Type == KdbBreakPointSoftware ||
-                   BreakPoint->Type == KdbBreakPointTemporary);
 
             /*
              * Reenable the breakpoint we disabled to execute the breakpointed
-             * instruction.
+             * instruction, unless it was deleted or disabled at the prompt.
              */
-            if (!NT_SUCCESS(KdbpOverwriteInstruction(KdbCurrentProcess, BreakPoint->Address, 0xCC,
+            if ((BreakPoint->Type == KdbBreakPointSoftware ||
+                 BreakPoint->Type == KdbBreakPointTemporary) &&
+                BreakPoint->Enabled &&
+                !NT_SUCCESS(KdbpOverwriteInstruction(KdbCurrentProcess, BreakPoint->Address, 0xCC,
                                                      &BreakPoint->Data.SavedInstruction)))
             {
                 KdbPrintf("Warning: Couldn't reenable breakpoint %d\n",
@@ -2156,10 +2087,11 @@ EnterKdbg:;
 
     /* We can't update the current thread's trapframe 'cause it might not have one */
 
-    /* Detach from attached process */
+    /* Go back to the address space of the interrupted thread */
     if (KdbCurrentProcess != KdbOriginalProcess)
     {
-        KeUnstackDetachProcess(&KdbApcState);
+        KiSwapProcess(&KdbOriginalProcess->Pcb, &KdbCurrentProcess->Pcb);
+        KdbCurrentProcess = KdbOriginalProcess;
     }
 
     /* Update the exception Context */
@@ -2209,18 +2141,14 @@ continue_execution:
 
         /* Clear dr6 status flags. */
         Context->Dr6 &= ~0x0000e00f;
+#endif
 
-        if (!(KdbEnteredOnSingleStep && KdbSingleStepOver))
-        {
-            /* Skip the current instruction */
-            KeSetContextPc(Context, KeGetContextPc(Context) + KD_BREAKPOINT_SIZE);
-        }
-#else
+        /* Skip a breakpoint instruction in the code. One of our own breakpoints
+         * has been replaced by the original instruction, which must run. */
         if (KdbLastBreakPointNr < 0)
         {
             KeSetContextPc(Context, KeGetContextPc(Context) + KD_BREAKPOINT_SIZE);
         }
-#endif
     }
 
     return ContinueType;
