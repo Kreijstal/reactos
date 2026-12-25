@@ -149,6 +149,9 @@ typedef struct {
     UINT flags;
 } TDIEntityInfo;
 
+/* The list grows when it is full */
+#define INITIAL_TDI_ENTITIES 256
+
 #ifndef htons
 #define htons(x) WH2N(x)
 #define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS

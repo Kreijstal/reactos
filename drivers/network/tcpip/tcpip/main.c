@@ -933,7 +933,7 @@ DriverEntry(
     /* Setup network layer and transport layer entities */
     KeInitializeSpinLock(&EntityListLock);
     EntityList = ExAllocatePoolWithTag(NonPagedPool,
-                                       sizeof(TDIEntityID) * MAX_TDI_ENTITIES,
+                                       sizeof(*EntityList) * INITIAL_TDI_ENTITIES,
                                        TDI_ENTITY_TAG );
     if (!EntityList) {
         TI_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
@@ -942,7 +942,7 @@ DriverEntry(
     }
 
     EntityCount = 0;
-    EntityMax   = MAX_TDI_ENTITIES;
+    EntityMax   = INITIAL_TDI_ENTITIES;
 
     /* Allocate NDIS packet descriptors */
     NdisAllocatePacketPoolEx(&NdisStatus, &GlobalPacketPool, 500, 1500, sizeof(PACKET_CONTEXT));
