@@ -549,8 +549,17 @@ FORCEINLINE struct _TEB * NtCurrentTeb(VOID)
     // return (struct _TEB *)KeGetPcr()->Used_Self;
     return (struct _TEB *)(ULONG_PTR)_MoveFromCoprocessor(CP15_TPIDRURW);
 #elif defined (_M_ARM64)
-    /* x18 is the PCR here, the context switch keeps its NtTib.Self on the TEB */
+    /* x18 is the PCR here, the context switch keeps its NtTib.Self on the TEB.
+     * It has to be one load, see KeGetCurrentThread. */
+#if defined(__GNUC__) || defined(__clang__)
+    struct _TEB *Teb;
+    __asm__ __volatile__("ldr %0, [x18, #%c1]"
+                         : "=r"(Teb)
+                         : "i"(FIELD_OFFSET(NT_TIB, Self)));
+    return Teb;
+#else
     return (struct _TEB *)__readx18qword(FIELD_OFFSET(NT_TIB, Self));
+#endif
 // #elif defined(_M_PPC)
 //     return (struct _TEB *)_read_teb_dword(0x18);
 #else
