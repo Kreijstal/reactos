@@ -861,6 +861,9 @@ StorPortExtendedFunction(
                 break;
             }
 
+            /* A negative due time is relative; a positive one would be an absolute time long past */
+            TimerDueTime.QuadPart = -TimerDueTime.QuadPart;
+
             /* Initialize the DPC, context and set timer accordingly */
             TimerEntry->HwDeviceExtension = HwDeviceExtension;
             TimerEntry->TimerCallback = TimerCallback;
@@ -1754,6 +1757,9 @@ StorPortNotification(
                 if (!NT_SUCCESS(MultiplyResult)) {
                     break;
                 }
+
+                /* A negative due time is relative; a positive one would be an absolute time long past */
+                TimerDueTime.QuadPart = -TimerDueTime.QuadPart;
 
                 FdoExtension->TimerCallback = TimerRoutine;
                 KeSetTimer(&FdoExtension->Timer, TimerDueTime, &FdoExtension->TimerDpc);
