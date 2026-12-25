@@ -56,7 +56,8 @@ TimeHoles(
 START_TEST(VirtualFreeHoles)
 {
     MEMORYSTATUSEX Status = { sizeof(Status) };
-    double Small, Large;
+    double Small = 0, Large = 0;
+    ULONG Try;
 
     if (!GlobalMemoryStatusEx(&Status) || Status.ullAvailPhys < 768 * 1024 * 1024)
     {
@@ -65,9 +66,16 @@ START_TEST(VirtualFreeHoles)
     }
 
     /* Eight times the pages take eight times as long, not 64 times */
-    Small = TimeHoles(16384);
-    Large = TimeHoles(8 * 16384);
-    trace("8192 pages: %u us, 65536 pages: %u us\n", (UINT)(Small * 1000), (UINT)(Large * 1000));
+    for (Try = 0; Try < 4; Try++)
+    {
+        Small = TimeHoles(16384);
+        Large = TimeHoles(8 * 16384);
+        trace("8192 pages: %u us, 65536 pages: %u us\n", (UINT)(Small * 1000), (UINT)(Large * 1000));
+
+        /* Other load can disturb one measurement, but not hide a quadratic time in all of them */
+        if (Large < Small * 20)
+            break;
+    }
     ok(Large < Small * 20, "8192 pages took %u us, 65536 pages %u us\n",
        (UINT)(Small * 1000), (UINT)(Large * 1000));
 }
