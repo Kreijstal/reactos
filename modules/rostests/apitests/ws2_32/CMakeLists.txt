@@ -26,6 +26,7 @@ list(APPEND SOURCE
     open_osfhandle.c
     recv.c
     recvtimeout.c
+    recvwait.c
     selectclose.c
     send.c
     sendbound.c
