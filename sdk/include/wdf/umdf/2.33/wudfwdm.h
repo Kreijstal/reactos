@@ -1475,7 +1475,7 @@ extern "C" {
 //
 
 #define ARM64_PREVENT_REGISTER_WRITEBACK(_type, _variable) \
-    _variable = (volatile _type *)ReadPointerNoFence((PVOID const volatile *)&##_variable);
+    _variable = (volatile _type *)ReadPointerNoFence((PVOID const volatile *)&_variable);
 
 __forceinline
 UCHAR
