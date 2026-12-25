@@ -32,9 +32,26 @@ typedef enum
     RO_ERROR_REPORTING_SUPPRESSSETERRORINFO = 0x8,
 } RO_ERROR_REPORTING_FLAGS;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 HRESULT WINAPI GetRestrictedErrorInfo(IRestrictedErrorInfo **info);
+HRESULT WINAPI RoCaptureErrorContext(HRESULT hr);
+void    WINAPI RoClearError(void);
+HRESULT WINAPI RoGetErrorReportingFlags(UINT32 *flags);
+HRESULT WINAPI RoGetMatchingRestrictedErrorInfo(HRESULT hr, IRestrictedErrorInfo **info);
 BOOL    WINAPI RoOriginateError(HRESULT error, HSTRING message);
+BOOL    WINAPI RoOriginateErrorW(HRESULT error, UINT max_len, const WCHAR *message);
 BOOL    WINAPI RoOriginateLanguageException(HRESULT error, HSTRING message, IUnknown *language_exception);
+HRESULT WINAPI RoReportUnhandledError(IRestrictedErrorInfo *info);
 HRESULT WINAPI RoSetErrorReportingFlags(UINT32 flags);
+BOOL    WINAPI RoTransformError(HRESULT old_error, HRESULT new_error, HSTRING message);
+BOOL    WINAPI RoTransformErrorW(HRESULT old_error, HRESULT new_error, UINT max_len, const WCHAR *message);
+HRESULT WINAPI SetRestrictedErrorInfo(IRestrictedErrorInfo *info);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* _ROERROR_H */
