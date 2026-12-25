@@ -2,6 +2,7 @@
 #define _SYSAUDIO_PCH_
 
 #include <portcls.h>
+#include <pseh/pseh2.h>
 
 typedef struct
 {

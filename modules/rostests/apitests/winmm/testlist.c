@@ -14,6 +14,7 @@ extern void func_AudioFirstOpen(void);
 extern void func_AudioMixing(void);
 extern void func_MixerLibrary(void);
 extern void func_MixerNotify(void);
+extern void func_SysAudio(void);
 extern void func_WdmaudWrite(void);
 extern void func_waveInRecord(void);
 extern void func_waveOutVolume(void);
@@ -26,6 +27,7 @@ const struct test winetest_testlist[] =
     { "AudioMixing", func_AudioMixing },
     { "MixerLibrary", func_MixerLibrary },
     { "MixerNotify", func_MixerNotify },
+    { "SysAudio", func_SysAudio },
     { "WdmaudWrite", func_WdmaudWrite },
     { "waveInRecord", func_waveInRecord },
     { "waveOutVolume", func_waveOutVolume },
