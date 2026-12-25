@@ -155,7 +155,7 @@ BOOL ReadCommand(LPTSTR str, INT maxlen)
     BOOL bReturn = FALSE;
     BOOL bCharInput;
 #ifdef FEATURE_4NT_FILENAME_COMPLETION
-    TCHAR szPath[MAX_PATH];
+    TCHAR szPath[CMDLINE_LENGTH];
 #endif
 #ifdef FEATURE_HISTORY
     //BOOL bContinue=FALSE;/*is TRUE the second case will not be executed*/
@@ -197,6 +197,65 @@ BOOL ReadCommand(LPTSTR str, INT maxlen)
         ConInKey (&ir);
 
         dwControlKeyState = ir.Event.KeyEvent.dwControlKeyState;
+
+#ifdef FEATURE_4NT_FILENAME_COMPLETION
+        /* The completion keys come first, they can be any control character */
+#ifdef _UNICODE
+        ch = ir.Event.KeyEvent.uChar.UnicodeChar;
+#else
+        ch = ir.Event.KeyEvent.uChar.AsciiChar;
+#endif
+        if (!IS_COMPLETION_DISABLED(ch) &&
+            (ch == AutoCompletionChar || ch == PathCompletionChar))
+        {
+            /* used to later see if we went down to the next line */
+            tempscreen = charcount;
+            szPath[0]=_T('\0');
+
+            /* str is the whole things that is on the current line
+               that is and and out.  arg 2 is weather it goes back
+                one file or forward one file.  If both keys are the
+                same, it completes files, too */
+            CompleteFilename(str,
+                             !(dwControlKeyState & SHIFT_PRESSED),
+                             ch != AutoCompletionChar,
+                             szPath,
+                             current);
+            /* Attempt to clear the line */
+            ClearCommandLine (str, maxlen, orgx, orgy);
+            curx = orgx;
+            cury = orgy;
+            current = charcount = 0;
+
+            /* Everything is deleted, lets add it back in */
+            _tcscpy(str,szPath);
+
+            /* Figure out where cusor is going to be after we print it */
+            charcount = _tcslen(str);
+            current = charcount;
+
+            SetCursorXY(orgx, orgy);
+            /* Print out what we have now */
+            ConOutPrintf(_T("%s"), str);
+
+            /* Move cursor accordingly */
+            if (tempscreen > charcount)
+            {
+                GetCursorXY(&curx, &cury);
+                for(count = tempscreen - charcount; count--; )
+                    ConOutChar(_T(' '));
+                SetCursorXY(curx, cury);
+            }
+            else
+            {
+                if (((charcount + orgx) / maxx) + orgy > maxy - 1)
+                    orgy += maxy - ((charcount + orgx) / maxx + orgy + 1);
+            }
+            SetCursorXY((short)(((int)orgx + current) % maxx), (short)((int)orgy + ((int)orgx + current) / maxx));
+            GetCursorXY(&curx, &cury);
+            continue;
+        }
+#endif
 
         if (dwControlKeyState &
             (RIGHT_ALT_PRESSED |LEFT_ALT_PRESSED|
@@ -413,48 +472,6 @@ BOOL ReadCommand(LPTSTR str, INT maxlen)
                 {
                     MessageBeep(-1);
                 }
-#endif
-#ifdef FEATURE_4NT_FILENAME_COMPLETION
-                /* used to later see if we went down to the next line */
-                tempscreen = charcount;
-                szPath[0]=_T('\0');
-
-                /* str is the whole things that is on the current line
-                   that is and and out.  arg 2 is weather it goes back
-                    one file or forward one file */
-                CompleteFilename(str, !(ir.Event.KeyEvent.dwControlKeyState & SHIFT_PRESSED), szPath, current);
-                /* Attempt to clear the line */
-                ClearCommandLine (str, maxlen, orgx, orgy);
-                curx = orgx;
-                cury = orgy;
-                current = charcount = 0;
-
-                /* Everything is deleted, lets add it back in */
-                _tcscpy(str,szPath);
-
-                /* Figure out where cusor is going to be after we print it */
-                charcount = _tcslen(str);
-                current = charcount;
-
-                SetCursorXY(orgx, orgy);
-                /* Print out what we have now */
-                ConOutPrintf(_T("%s"), str);
-
-                /* Move cursor accordingly */
-                if (tempscreen > charcount)
-                {
-                    GetCursorXY(&curx, &cury);
-                    for(count = tempscreen - charcount; count--; )
-                        ConOutChar(_T(' '));
-                    SetCursorXY(curx, cury);
-                }
-                else
-                {
-                    if (((charcount + orgx) / maxx) + orgy > maxy - 1)
-                        orgy += maxy - ((charcount + orgx) / maxx + orgy + 1);
-                }
-                SetCursorXY((short)(((int)orgx + current) % maxx), (short)((int)orgy + ((int)orgx + current) / maxx));
-                GetCursorXY(&curx, &cury);
 #endif
                 break;
 

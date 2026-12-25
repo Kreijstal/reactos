@@ -365,7 +365,7 @@ static LPTSTR FindNameStart(LPTSTR szPath)
 VOID FindPrefixAndSuffix(LPTSTR strIN, LPTSTR szPrefix, LPTSTR szSuffix)
 {
     /* String that is to be examined */
-    TCHAR str[MAX_PATH];
+    TCHAR str[CMDLINE_LENGTH];
     /* temp pointers to used to find needed parts */
     TCHAR * szSearch;
     /* number of quotes in the string */
@@ -456,7 +456,8 @@ VOID FindPrefixAndSuffix(LPTSTR strIN, LPTSTR szPrefix, LPTSTR szSuffix)
     _tcscpy(szSuffix,&strIN[SBreak]);
     strIN[PBreak] = _T('\0');
     _tcscpy(szPrefix,strIN);
-    if (szPrefix[_tcslen(szPrefix) - 2] == _T('\"') &&
+    if (_tcslen(szPrefix) >= 2 &&
+        szPrefix[_tcslen(szPrefix) - 2] == _T('\"') &&
         szPrefix[_tcslen(szPrefix) - 1] != _T(' '))
     {
         /* need to remove the " right before a \ at the end to
@@ -529,7 +530,8 @@ FileNameContainsSpecialCharacters(LPTSTR pszFileName)
 }
 
 
-VOID CompleteFilename (LPTSTR strIN, BOOL bNext, LPTSTR strOut, UINT cusor)
+/* strIN and strOut have room for CMDLINE_LENGTH characters */
+VOID CompleteFilename (LPTSTR strIN, BOOL bNext, BOOL bDirsOnly, LPTSTR strOut, UINT cusor)
 {
     /* Length of string before we complete it */
     INT_PTR StartLength;
@@ -538,14 +540,14 @@ VOID CompleteFilename (LPTSTR strIN, BOOL bNext, LPTSTR strOut, UINT cusor)
     /* The number of chars added too it */
     //static INT DiffLength = 0;
     /* Used to find and assemble the string that is returned */
-    TCHAR szBaseWord[MAX_PATH];
-    TCHAR szPrefix[MAX_PATH];
-    TCHAR szOriginal[MAX_PATH];
-    TCHAR szSearchPath[MAX_PATH];
+    TCHAR szBaseWord[CMDLINE_LENGTH];
+    TCHAR szPrefix[CMDLINE_LENGTH];
+    TCHAR szOriginal[CMDLINE_LENGTH];
+    TCHAR szSearchPath[CMDLINE_LENGTH];
     /* Save the strings used last time, so if they hit tab again */
-    static TCHAR LastReturned[MAX_PATH];
-    static TCHAR LastSearch[MAX_PATH];
-    static TCHAR LastPrefix[MAX_PATH];
+    static TCHAR LastReturned[CMDLINE_LENGTH];
+    static TCHAR LastSearch[CMDLINE_LENGTH];
+    static TCHAR LastPrefix[CMDLINE_LENGTH];
     /* Used to search for files */
     HANDLE hFile;
     WIN32_FIND_DATA file;
@@ -556,11 +558,12 @@ VOID CompleteFilename (LPTSTR strIN, BOOL bNext, LPTSTR strOut, UINT cusor)
     /* Used for loops */
     UINT i;
     /* Editable string of what was passed in */
-    TCHAR str[MAX_PATH];
+    TCHAR str[CMDLINE_LENGTH];
+    DWORD Length;
     /* Keeps track of what element was last selected */
     static INT Sel;
     BOOL NeededQuote = FALSE;
-    BOOL ShowAll = TRUE;
+    BOOL ShowAll = !bDirsOnly;
     TCHAR * line = strIN;
 
     strOut[0] = _T('\0');
@@ -612,13 +615,24 @@ VOID CompleteFilename (LPTSTR strIN, BOOL bNext, LPTSTR strOut, UINT cusor)
         memset(szSearchPath, 0, sizeof(szSearchPath));
 
         /* Start the search for all the files */
-        GetFullPathName(szBaseWord, MAX_PATH, szSearchPath, NULL);
+        Length = GetFullPathName(szBaseWord, ARRAYSIZE(szSearchPath) - 2, szSearchPath, NULL);
+        if (Length >= ARRAYSIZE(szSearchPath) - 2)
+        {
+            /* Too long for a path */
+            _tcscpy(strOut, szOriginal);
+            return;
+        }
 
         /* Got a device path? Fallback to the the current dir plus the short path */
         if (szSearchPath[0] == _T('\\') && szSearchPath[1] == _T('\\') &&
             szSearchPath[2] == _T('.') && szSearchPath[3] == _T('\\'))
         {
-            GetCurrentDirectory(MAX_PATH, szSearchPath);
+            Length = GetCurrentDirectory(ARRAYSIZE(szSearchPath), szSearchPath);
+            if (Length + _tcslen(szBaseWord) + 4 > ARRAYSIZE(szSearchPath))
+            {
+                _tcscpy(strOut, szOriginal);
+                return;
+            }
             _tcscat(szSearchPath, _T("\\"));
             _tcscat(szSearchPath, szBaseWord);
         }
@@ -722,6 +736,18 @@ VOID CompleteFilename (LPTSTR strIN, BOOL bNext, LPTSTR strOut, UINT cusor)
     else
     {
         Sel = 0;
+    }
+
+    /* The list can be shorter than last time */
+    if (Sel >= FileListSize)
+        Sel = 0;
+
+    /* The name may need two quotes, and the line a newline */
+    if (_tcslen(szPrefix) + _tcslen(FileList[Sel].Name) + 5 > CMDLINE_LENGTH)
+    {
+        _tcscpy(strOut, szOriginal);
+        cmd_free(FileList);
+        return;
     }
 
     /* nothing found that matched last time so return the first thing in the list */
