@@ -641,12 +641,28 @@ KiArm64DispatchChain(_In_ ULONG IntId,
             goto Done;
         }
 
-        /* Single ISR */
+        /* Single ISR, at the level its lock is taken at everywhere */
+        if (Head->SynchronizeIrql > Head->Irql)
+            KfRaiseIrql(Head->SynchronizeIrql);
+
+        /* Interrupts are enabled in device ISRs, see below */
+        _enable();
         KxAcquireSpinLock(Head->ActualLock);
         (VOID)Head->ServiceRoutine(Head, Head->ServiceContext);
         KxReleaseSpinLock(Head->ActualLock);
+        _disable();
+
+        /* HalEndSystemInterrupt lowers the IRQL */
         goto Done;
     }
+
+    /*
+     * As on x64, the IRQL alone keeps other interrupts out while a device ISR
+     * runs or waits for its lock. With PSTATE.I set the IPI could not come in
+     * either: when the lock is held by a processor that is a target of
+     * KeIpiGenericCall by now, and so waits for this one, both wait for ever.
+     */
+    _enable();
 
     /* Chained ISR list (parity with i386 path) */
     NextEntry = ListHead; /* head is an entry */
@@ -682,6 +698,8 @@ KiArm64DispatchChain(_In_ ULONG IntId,
 
         Interrupt = CONTAINING_RECORD(NextEntry, KINTERRUPT, InterruptListEntry);
     }
+
+    _disable();
 
 Done:
     /* End the interrupt through HAL */

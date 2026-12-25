@@ -241,6 +241,118 @@ TestConnectInterruptEx(VOID)
 }
 
 #ifdef _M_ARM64
+typedef struct _MESSAGE_TEST
+{
+    PKINTERRUPT Interrupt;
+    PULONG Register;
+    ULONG Spi;
+    volatile LONG Isrs;
+    volatile LONG Masked;
+    volatile LONG IpiCalls;
+} MESSAGE_TEST, *PMESSAGE_TEST;
+
+static
+BOOLEAN
+NTAPI
+MessageIsr(
+    _In_ PKINTERRUPT Interrupt,
+    _In_ PVOID Context)
+{
+    PMESSAGE_TEST Test = Context;
+
+    UNREFERENCED_PARAMETER(Interrupt);
+
+    if (!KmtAreInterruptsEnabled())
+        InterlockedIncrement(&Test->Masked);
+    InterlockedIncrement(&Test->Isrs);
+    return TRUE;
+}
+
+static
+ULONG_PTR
+NTAPI
+MessageIpiWorker(
+    _In_ ULONG_PTR Argument)
+{
+    InterlockedIncrement(&((PMESSAGE_TEST)Argument)->IpiCalls);
+    return 0;
+}
+
+/* Holds the lock of the interrupt while processor 0 tries to take it */
+static
+BOOLEAN
+NTAPI
+MessageSynchronize(
+    _In_ PVOID Context)
+{
+    PMESSAGE_TEST Test = Context;
+
+    WRITE_REGISTER_ULONG(Test->Register, Test->Spi);
+    KeStallExecutionProcessor(1000);
+    ok_eq_long(Test->Isrs, 1L);
+    KeIpiGenericCall(MessageIpiWorker, (ULONG_PTR)Test);
+    ok_eq_long(Test->IpiCalls, (LONG)KeNumberProcessors);
+    return TRUE;
+}
+
+/* An ISR runs with interrupts enabled, and so does the wait for its lock */
+static
+VOID
+TestMessageInterrupt(
+    _In_ PHYSICAL_ADDRESS Address,
+    _In_ ULONG Spi)
+{
+    MESSAGE_TEST Test;
+    PVOID Base;
+    NTSTATUS Status;
+    ULONG i;
+
+    RtlZeroMemory(&Test, sizeof(Test));
+    Test.Spi = Spi;
+    Base = MmMapIoSpace(Address, sizeof(ULONG), MmNonCached);
+    if (skip(Base != NULL, "No mapping\n"))
+        return;
+    Test.Register = Base;
+
+    Status = IoConnectInterrupt(&Test.Interrupt,
+                                MessageIsr,
+                                &Test,
+                                NULL,
+                                Spi,
+                                DISPATCH_LEVEL + 3,
+                                DISPATCH_LEVEL + 3,
+                                Latched,
+                                FALSE,
+                                AFFINITY_MASK(0),
+                                FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+    {
+        MmUnmapIoSpace(Base, sizeof(ULONG));
+        return;
+    }
+
+    WRITE_REGISTER_ULONG(Test.Register, Spi);
+    for (i = 0; i < 1000 && Test.Isrs == 0; i++)
+        KeStallExecutionProcessor(100);
+    ok_eq_long(Test.Isrs, 1L);
+    ok_eq_long(Test.Masked, 0L);
+
+    if (!skip(KeNumberProcessors >= 2 && Test.Isrs == 1, "Needs two processors\n"))
+    {
+        KeSetSystemAffinityThread(AFFINITY_MASK(1));
+        ok_bool_true(KeSynchronizeExecution(Test.Interrupt, MessageSynchronize, &Test),
+                     "KeSynchronizeExecution returned");
+        for (i = 0; i < 1000 && Test.Isrs == 1; i++)
+            KeStallExecutionProcessor(100);
+        ok_eq_long(Test.Isrs, 2L);
+        KeRevertToUserAffinityThread();
+    }
+
+    IoDisconnectInterrupt(Test.Interrupt);
+    MmUnmapIoSpace(Base, sizeof(ULONG));
+}
+
 /* The HAL side of IoConnectInterruptEx, on an SPI that no device uses */
 static
 VOID
@@ -249,6 +361,7 @@ TestHalInterrupt(VOID)
     INTERRUPT_CONNECTION_DATA Data;
     HAL_MESSAGE_SIGNAL_TARGET_REQUEST Request;
     PINTERRUPT_VECTOR_DATA Vector = &Data.Vectors[0];
+    PHYSICAL_ADDRESS Address;
     ULONG Spi;
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
 
@@ -302,6 +415,15 @@ TestHalInterrupt(VOID)
     ok_eq_hex(Vector->XapicMessage.Address.LowPart & 0xFFF, 0x40);
     ok_eq_hex(HalEnableInterrupt(&Data), STATUS_SUCCESS);
     ok_eq_hex(HalDisableInterrupt(&Data), STATUS_SUCCESS);
+
+    /* Devices get the first SPIs of the frame, so take the last one */
+    do
+    {
+        Address = Vector->XapicMessage.Address;
+        Request.ApicTarget.InterruptVector = ++Spi;
+        Status = HalGetMessageRoutingInfo(&Request, &Data);
+    } while (NT_SUCCESS(Status) && Spi < 1020);
+    TestMessageInterrupt(Address, Spi - 1);
 }
 #endif
 
