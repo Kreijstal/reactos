@@ -548,21 +548,6 @@ KiSwapContextResume(
     __asm__ __volatile__("msr daifclr, #0xb" ::: "memory");
     __asm__ __volatile__("isb" ::: "memory");
 
-    /* Old thread is no longer busy; release the swap-busy flag the switch-to
-       spin waits on, now that its KernelStack has been saved. Win7+ dropped the
-       dedicated SwapBusy byte and reuses Running (see KiSetThreadSwapBusy). */
-#if (NTDDI_VERSION < NTDDI_WIN7)
-    OldThread->SwapBusy = FALSE;
-#else
-    OldThread->Running = FALSE;
-#endif
-#ifdef _M_ARM64
-    /* ARM64 has weak ordering: publish the KernelStack store before the flag
-       release, and wake any processor parked (WFE) on the flag. */
-    __asm__ __volatile__("dmb ishst" ::: "memory");
-    __asm__ __volatile__("sev" ::: "memory");
-#endif
-
     /*
      * ARM64: Switch address space (TTBR0) when moving to a different process.
      * This is critical for user-mode execution - without this, user-mode code
@@ -590,6 +575,24 @@ KiSwapContextResume(
                        "[arm64][CTX] Resume after KiSwapProcess\n");
         }
     }
+
+    /*
+     * The last use of the old thread, as on amd64: let go of it. A processor
+     * that waits to run it goes on now, and the reaper can free a terminated
+     * one, and its process. Win7+ dropped the dedicated SwapBusy byte and
+     * reuses Running (see KiSetThreadSwapBusy).
+     *
+     * The saved KernelStack has to be visible before the flag is. Wake the
+     * processors that wait (WFE) for the flag.
+     */
+    __asm__ __volatile__("dmb ish" ::: "memory");
+#if (NTDDI_VERSION < NTDDI_WIN7)
+    OldThread->SwapBusy = FALSE;
+#else
+    OldThread->Running = FALSE;
+#endif
+    __asm__ __volatile__("dsb ishst" ::: "memory");
+    __asm__ __volatile__("sev" ::: "memory");
 
     /*
      * FP/SIMD trap-on-first-use remains deferred until the ARM64 context-switch
