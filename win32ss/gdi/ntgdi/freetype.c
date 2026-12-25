@@ -3653,13 +3653,11 @@ FontFamilyFillInfo(PFONTFAMILYINFO Info, LPCWSTR FaceName,
     UNICODE_STRING StyleW;
     TT_OS2 *pOS2;
     FONTSIGNATURE fs;
-    CHARSETINFO CharSetInfo;
     unsigned i, Size;
     OUTLINETEXTMETRICW *Otm;
     LOGFONTW *Lf;
     TEXTMETRICW *TM;
     NEWTEXTMETRICW *Ntm;
-    DWORD fs0;
     NTSTATUS status;
     PSHARED_FACE SharedFace = FontGDI->SharedFace;
     FT_Face Face = SharedFace->Face;
@@ -3805,27 +3803,49 @@ FontFamilyFillInfo(PFONTFAMILYINFO Info, LPCWSTR FaceName,
         }
     }
 
+    /* The script is the one of this character set, a font can have several */
     for (i = 0; i < MAXTCIINDEX; i++)
     {
-        fs0 = 1L << i;
-        if (fs.fsCsb[0] & fs0)
+        if (g_ElfScripts[i] && g_FontTci[i].ciCharset == Lf->lfCharSet)
         {
-            if (!IntTranslateCharsetInfo(&fs0, &CharSetInfo, TCI_SRCFONTSIG))
-            {
-                CharSetInfo.ciCharset = DEFAULT_CHARSET;
-            }
-            if (DEFAULT_CHARSET != CharSetInfo.ciCharset)
-            {
-                if (g_ElfScripts[i])
-                    wcscpy(Info->EnumLogFontEx.elfScript, g_ElfScripts[i]);
-                else
-                {
-                    DPRINT1("Unknown elfscript for bit %u\n", i);
-                }
-            }
+            RtlStringCbCopyW(Info->EnumLogFontEx.elfScript,
+                             sizeof(Info->EnumLogFontEx.elfScript),
+                             g_ElfScripts[i]);
+            break;
         }
     }
     Info->NewTextMetricEx.ntmFontSig = fs;
+}
+
+/* Does the font have this family name or full name? This only needs the cached
+ * names, so it is much faster than getting all information about the font. */
+static BOOL
+FontHasName(PFONTGDI FontGDI, LPCWSTR Name)
+{
+    static const FT_UShort NameIDs[] = { TT_NAME_ID_FONT_FAMILY, TT_NAME_ID_FULL_NAME };
+    WCHAR Buffer[LF_FACESIZE];
+    UNICODE_STRING FontName;
+    BOOL Found = FALSE;
+    ULONG i;
+
+    ASSERT_FREETYPE_LOCK_HELD();
+
+    for (i = 0; i < RTL_NUMBER_OF(NameIDs) && !Found; i++)
+    {
+        RtlInitUnicodeString(&FontName, NULL);
+        if (!NT_SUCCESS(IntGetFontLocalizedName(&FontName, FontGDI->SharedFace,
+                                                NameIDs[i], gusLanguageID)))
+        {
+            continue;
+        }
+
+        /* Longer names are cut off */
+        IntUnicodeStringToBuffer(Buffer, sizeof(Buffer), &FontName);
+        Found = (_wcsnicmp(Name, Buffer, RTL_NUMBER_OF(Buffer) - 1) == 0);
+        RtlFreeUnicodeString(&FontName);
+    }
+
+    return Found;
 }
 
 static BOOLEAN FASTCALL
@@ -3854,22 +3874,16 @@ GetFontFamilyInfoForList(const LOGFONTW *LogFont,
             continue;   /* charset mismatch */
         }
 
+        if (LogFont->lfFaceName[0] != UNICODE_NULL &&
+            !FontHasName(FontGDI, LogFont->lfFaceName))
+        {
+            continue;   /* name mismatch */
+        }
+
         /* get one info entry */
         FontFamilyFillInfo(&InfoEntry, NULL, NULL, FontGDI);
-
-        if (LogFont->lfFaceName[0] != UNICODE_NULL)
-        {
-            /* check name */
-            if (_wcsnicmp(LogFont->lfFaceName,
-                          InfoEntry.EnumLogFontEx.elfLogFont.lfFaceName,
-                          RTL_NUMBER_OF(LogFont->lfFaceName) - 1) != 0 &&
-                _wcsnicmp(LogFont->lfFaceName,
-                          InfoEntry.EnumLogFontEx.elfFullName,
-                          RTL_NUMBER_OF(LogFont->lfFaceName) - 1) != 0)
-            {
-                continue;
-            }
-        }
+        if (InfoEntry.EnumLogFontEx.elfLogFont.lfFaceName[0] == UNICODE_NULL)
+            continue;   /* failure */
 
         if (NominalName)
         {
@@ -3927,6 +3941,7 @@ GetFontFamilyInfoForSubstitutes(const LOGFONTW *LogFont,
 
         /* substitute and get the real name */
         IntUnicodeStringToBuffer(lf.lfFaceName, sizeof(lf.lfFaceName), pFromW);
+        lf.lfCharSet = LogFont->lfCharSet; /* the previous entry may have changed it */
         SubstituteFontRecurse(&lf);
         if (LogFont->lfCharSet != DEFAULT_CHARSET && LogFont->lfCharSet != lf.lfCharSet)
             continue;

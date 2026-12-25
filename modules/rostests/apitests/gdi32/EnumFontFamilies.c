@@ -184,6 +184,130 @@ TestEnumFontFamilies(
     }
 }
 
+typedef struct
+{
+    WCHAR Face[LF_FACESIZE];
+    WCHAR Script[LF_FACESIZE];
+    BYTE CharSet;
+    DWORD Type;
+} FOUND_FONT;
+
+typedef struct
+{
+    ULONG Count, Max;
+    FOUND_FONT *Fonts;
+} FOUND_FONTS;
+
+static
+int
+CALLBACK
+CollectProc(
+    _In_ const LOGFONTW *elf,
+    _In_ const TEXTMETRICW *ntm,
+    _In_ DWORD FontType,
+    _In_ LPARAM lParam)
+{
+    const ENUMLOGFONTEXW *Font = (const ENUMLOGFONTEXW *)elf;
+    FOUND_FONTS *Found = (FOUND_FONTS *)lParam;
+
+    if (Found->Count < Found->Max)
+    {
+        StringCbCopyW(Found->Fonts[Found->Count].Face, sizeof(Found->Fonts[0].Face), elf->lfFaceName);
+        StringCbCopyW(Found->Fonts[Found->Count].Script, sizeof(Found->Fonts[0].Script), Font->elfScript);
+        Found->Fonts[Found->Count].CharSet = elf->lfCharSet;
+        Found->Fonts[Found->Count].Type = FontType;
+    }
+    Found->Count++;
+    return 1;
+}
+
+static
+BOOL
+CollectFonts(
+    _In_ HDC hdc,
+    _In_ BYTE CharSet,
+    _Out_ FOUND_FONTS *Found)
+{
+    LOGFONTW lf;
+
+    ZeroMemory(&lf, sizeof(lf));
+    lf.lfCharSet = CharSet;
+    Found->Count = 0;
+    Found->Max = 5000;
+    Found->Fonts = malloc(Found->Max * sizeof(*Found->Fonts));
+    if (!Found->Fonts)
+        return FALSE;
+    EnumFontFamiliesExW(hdc, &lf, (FONTENUMPROCW)CollectProc, (LPARAM)Found, 0);
+    ok(Found->Count <= Found->Max, "%lu fonts\n", Found->Count);
+    Found->Count = min(Found->Count, Found->Max);
+    return TRUE;
+}
+
+/* The fonts of one character set are those that the list of all fonts has with it */
+static
+void
+TestCharSets(
+    _In_ HDC hdc)
+{
+    FOUND_FONTS All, One;
+    BOOL Seen[256] = { FALSE };
+    ULONG i, j, Pairs = 0;
+    BYTE CharSet;
+
+    if (!CollectFonts(hdc, DEFAULT_CHARSET, &All))
+    {
+        skip("No memory\n");
+        return;
+    }
+    ok(All.Count != 0, "No fonts\n");
+
+    for (i = 0; i < All.Count; i++)
+    {
+        /* Each character set of a font has its own script */
+        for (j = 0; j < i; j++)
+        {
+            if (!(All.Fonts[i].Type & All.Fonts[j].Type & TRUETYPE_FONTTYPE) ||
+                All.Fonts[i].CharSet == All.Fonts[j].CharSet ||
+                _wcsicmp(All.Fonts[i].Face, All.Fonts[j].Face) != 0)
+            {
+                continue;
+            }
+            Pairs++;
+            ok(wcscmp(All.Fonts[i].Script, All.Fonts[j].Script) != 0,
+               "'%ls': character sets %u and %u are both '%ls'\n", All.Fonts[i].Face,
+               All.Fonts[i].CharSet, All.Fonts[j].CharSet, All.Fonts[i].Script);
+        }
+
+        CharSet = All.Fonts[i].CharSet;
+        if (CharSet == DEFAULT_CHARSET || Seen[CharSet])
+            continue;
+        Seen[CharSet] = TRUE;
+        if (!CollectFonts(hdc, CharSet, &One))
+            break;
+        for (j = 0; j < One.Count; j++)
+        {
+            ok(One.Fonts[j].CharSet == CharSet, "'%ls' has character set %u, expected %u\n",
+               One.Fonts[j].Face, One.Fonts[j].CharSet, CharSet);
+        }
+        for (j = i; j < All.Count; j++)
+        {
+            ULONG k;
+
+            if (All.Fonts[j].CharSet != CharSet)
+                continue;
+            for (k = 0; k < One.Count; k++)
+            {
+                if (_wcsicmp(One.Fonts[k].Face, All.Fonts[j].Face) == 0)
+                    break;
+            }
+            ok(k < One.Count, "'%ls' is missing for character set %u\n", All.Fonts[j].Face, CharSet);
+        }
+        free(One.Fonts);
+    }
+    trace("%lu fonts, %lu pairs of character sets\n", All.Count, Pairs);
+    free(All.Fonts);
+}
+
 START_TEST(EnumFontFamilies)
 {
     HDC hdc;
@@ -206,6 +330,8 @@ START_TEST(EnumFontFamilies)
     TestEnumFontFamilies(hdc, L"Marlett", TRUE);
     TestEnumFontFamilies(hdc, L"Symbol", TRUE);
     TestEnumFontFamilies(hdc, L"VGA", FALSE);
+
+    TestCharSets(hdc);
 
     DeleteDC(hdc);
 }
