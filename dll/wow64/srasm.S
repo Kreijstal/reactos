@@ -223,7 +223,11 @@ KiWow64ScBack32:
 
 KiWow64ScReset:
     /* 64-bit, rsp = the 32-bit stack pointer, r11 = the CPU area */
-    and word ptr [r11], HEX(0FFFE)
+    test word ptr [r11], 2              /* were the integer registers set? */
+    jnz KiWow64ScResetEax
+    mov dword ptr [r11 + 4 + HEX(B0)], eax      /* no: Eax is the result of the call */
+KiWow64ScResetEax:
+    and word ptr [r11], HEX(0FFFC)
     test dword ptr [r11 + 4], HEX(20)   /* CONTEXT_EXTENDED_REGISTERS */
     jz KiWow64ScResetInteger
     and dword ptr [r11 + 4], HEX(0FFFFFFDF)

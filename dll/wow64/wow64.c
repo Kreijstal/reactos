@@ -32,7 +32,6 @@ static PCPTABLEINFO32 AnsiCpTable;
 static PCPTABLEINFO32 OemCpTable;
 #endif
 
-static UNICODE_STRING NtDll32Str;
 static ANSI_STRING ImportLdrInitializeThunkStr = RTL_CONSTANT_STRING("LdrInitializeThunk");
 static ANSI_STRING ImportUserExceptionDispatcherStr = RTL_CONSTANT_STRING("KiUserExceptionDispatcher");
 static PVOID NtDll32 = NULL;
@@ -538,7 +537,7 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
             }
             return status;
         }
-        if (retlen) *retlen = sizeof(VM_COUNTERS_EX32);
+        if (retlen) *retlen = sizeof(VM_COUNTERS32);
         return STATUS_INFO_LENGTH_MISMATCH;
 
     case ProcessDebugPort:  /* ULONG_PTR */
@@ -684,7 +683,13 @@ Wow64WinHandler(ULONG syscallNum,
 #endif
     
     Service = (PVOID)HandlerTable[syscallNum];
-    return Service(pArgs);
+
+    /* Win32k reports errors in the last error value of the native TEB, the
+       32-bit code looks for them in its own one */
+    NtCurrentTeb()->LastErrorValue = NtCurrentTeb32()->LastErrorValue;
+    Status = Service(pArgs);
+    NtCurrentTeb32()->LastErrorValue = NtCurrentTeb()->LastErrorValue;
+    return Status;
 }
 
 static
@@ -928,6 +933,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         
         /* virtual.c */
         WINE_WOW_IMPL_CASE(AllocateVirtualMemory);
+#if (NTDDI_VERSION >= 0x0A000000) /* in sysfuncs.h only for Win10 */
+        WINE_WOW_IMPL_CASE(AllocateVirtualMemoryEx);
+#endif
         WINE_WOW_IMPL_CASE(AreMappedFilesTheSame);
         WINE_WOW_IMPL_CASE(FlushInstructionCache);
         WINE_WOW_IMPL_CASE(FlushProcessWriteBuffers);
@@ -968,6 +976,48 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(SuspendThread);
         WINE_WOW_IMPL_CASE(GetContextThread);
         WINE_WOW_IMPL_CASE(SetContextThread);
+
+        /* thunks.c */
+        WINE_WOW_IMPL_CASE(AcceptConnectPort);
+        WINE_WOW_IMPL_CASE(ConnectPort);
+        WINE_WOW_IMPL_CASE(CreateWaitablePort);
+        WINE_WOW_IMPL_CASE(ListenPort);
+        WINE_WOW_IMPL_CASE(ReplyPort);
+        WINE_WOW_IMPL_CASE(ReplyWaitReplyPort);
+        WINE_WOW_IMPL_CASE(ReplyWaitReceivePortEx);
+        WINE_WOW_IMPL_CASE(RequestPort);
+        WINE_WOW_IMPL_CASE(ImpersonateClientOfPort);
+        WINE_WOW_IMPL_CASE(ReadRequestData);
+        WINE_WOW_IMPL_CASE(WriteRequestData);
+        WINE_WOW_IMPL_CASE(SetDefaultHardErrorPort);
+        WINE_WOW_IMPL_CASE(AccessCheckByType);
+        WINE_WOW_IMPL_CASE(AccessCheckByTypeResultList);
+        WINE_WOW_IMPL_CASE(AccessCheckAndAuditAlarm);
+        WINE_WOW_IMPL_CASE(OpenObjectAuditAlarm);
+        WINE_WOW_IMPL_CASE(PrivilegeObjectAuditAlarm);
+        WINE_WOW_IMPL_CASE(PrivilegedServiceAuditAlarm);
+        WINE_WOW_IMPL_CASE(CloseObjectAuditAlarm);
+        WINE_WOW_IMPL_CASE(DeleteObjectAuditAlarm);
+        WINE_WOW_IMPL_CASE(QueryMultipleValueKey);
+        WINE_WOW_IMPL_CASE(SaveKeyEx);
+        WINE_WOW_IMPL_CASE(SaveMergedKeys);
+        WINE_WOW_IMPL_CASE(UnloadKey2);
+        WINE_WOW_IMPL_CASE(UnloadKeyEx);
+        WINE_WOW_IMPL_CASE(QueryOpenSubKeys);
+        WINE_WOW_IMPL_CASE(GetDevicePowerState);
+        WINE_WOW_IMPL_CASE(IsSystemResumeAutomatic);
+        WINE_WOW_IMPL_CASE(RequestWakeupLatency);
+        WINE_WOW_IMPL_CASE(SetSystemPowerState);
+        WINE_WOW_IMPL_CASE(ExtendSection);
+        WINE_WOW_IMPL_CASE(SetSystemEnvironmentValue);
+        WINE_WOW_IMPL_CASE(SetSystemEnvironmentValueEx);
+        WINE_WOW_IMPL_CASE(QueryIntervalProfile);
+        WINE_WOW_IMPL_CASE(SetUuidSeed);
+#if (NTDDI_VERSION >= 0x06000000) /* in sysfuncs.h only from Vista */
+        WINE_WOW_IMPL_CASE(CreatePrivateNamespace);
+        WINE_WOW_IMPL_CASE(OpenPrivateNamespace);
+        WINE_WOW_IMPL_CASE(DeletePrivateNamespace);
+#endif
 
         case NumTerminateThread:
         {
@@ -1473,6 +1523,46 @@ wow64_NtSetInformationProcess(UINT* pArgs)
             return NtSetInformationProcess(Handle, Class, &Limits, sizeof(Limits));
         }
 
+        case ProcessThreadStackAllocation:  /* PROCESS_STACK_ALLOCATION_INFORMATION(_EX) */
+        {
+            PROCESS_STACK_ALLOCATION_INFORMATION32 *Stack32;
+            struct
+            {
+                ULONG PreferredNode;
+                ULONG Reserved[3];
+                SIZE_T ReserveSize;
+                SIZE_T ZeroBits;
+                PVOID StackBase;
+            } Stack;
+
+            RtlZeroMemory(&Stack, sizeof(Stack));
+            if (Length == sizeof(PROCESS_STACK_ALLOCATION_INFORMATION32))
+            {
+                Stack32 = Information;
+            }
+            else if (Length == sizeof(PROCESS_STACK_ALLOCATION_INFORMATION_EX32))
+            {
+                PROCESS_STACK_ALLOCATION_INFORMATION_EX32 *StackEx32 = Information;
+
+                Stack.PreferredNode = StackEx32->PreferredNode;
+                Stack.Reserved[0] = StackEx32->Reserved0;
+                Stack.Reserved[1] = StackEx32->Reserved1;
+                Stack.Reserved[2] = StackEx32->Reserved2;
+                Stack32 = &StackEx32->AllocInfo;
+            }
+            else
+            {
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+
+            Stack.ReserveSize = Stack32->ReserveSize;
+            Stack.ZeroBits = get_zero_bits(Stack32->ZeroBits);
+            Status = NtSetInformationProcess(Handle, Class, &Stack, sizeof(Stack));
+            if (NT_SUCCESS(Status))
+                Stack32->StackBase = PtrToUlong(Stack.StackBase);
+            return Status;
+        }
+
         default:
             DPRINT1("WOW64: NtSetInformationProcess class %lu is not thunked\n", Class);
             return STATUS_INVALID_INFO_CLASS;
@@ -1498,6 +1588,47 @@ wow64_NtApphelpCacheControl(UINT* pArgs)
     unicode_str_32to64(&ServiceData.ImageName, &ServiceData32->ImageName);
     
     return NtApphelpCacheControl(Service, &ServiceData);
+}
+
+typedef struct _THREAD_DESCRIPTOR_INFORMATION32
+{
+    ULONG Selector;
+    ULONG Descriptor[2]; /* LDT_ENTRY */
+} THREAD_DESCRIPTOR_INFORMATION32, *PTHREAD_DESCRIPTOR_INFORMATION32;
+
+/* The address of the 32-bit TEB, which follows the native one, or 0 if the
+   thread belongs to a 64-bit process */
+static
+ULONG
+Wow64GetTeb32(PTHREAD_BASIC_INFORMATION BasicInfo)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    CLIENT_ID ClientId;
+    HANDLE Process;
+    BOOL IsWow64;
+
+    if (BasicInfo->TebBaseAddress == NULL)
+        return 0;
+
+    if (BasicInfo->ClientId.UniqueProcess != NtCurrentTeb()->ClientId.UniqueProcess)
+    {
+        ClientId.UniqueProcess = BasicInfo->ClientId.UniqueProcess;
+        ClientId.UniqueThread = NULL;
+        InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+        if (!NT_SUCCESS(NtOpenProcess(&Process,
+                                      PROCESS_QUERY_LIMITED_INFORMATION,
+                                      &ObjectAttributes,
+                                      &ClientId)))
+        {
+            return 0;
+        }
+        IsWow64 = is_process_wow64(Process);
+        NtClose(Process);
+        if (!IsWow64)
+            return 0;
+    }
+
+    return (ULONG)ROUND_TO_PAGES((ULONG_PTR)((PTEB)BasicInfo->TebBaseAddress + 1));
 }
 
 NTSTATUS
@@ -1543,9 +1674,7 @@ wow64_NtQueryInformationThread(UINT* pArgs)
                 HandleToUlong(BasicInfo.ClientId.UniqueThread);
             pBasicInfo32->ExitStatus = BasicInfo.ExitStatus;
             pBasicInfo32->Priority = BasicInfo.Priority;
-            /* The 32-bit TEB follows the native one (TEB64 + 0x2000) */
-            pBasicInfo32->TebBaseAddress = BasicInfo.TebBaseAddress ?
-                ROUND_TO_PAGES((ULONG_PTR)((PTEB)BasicInfo.TebBaseAddress + 1)) : 0;
+            pBasicInfo32->TebBaseAddress = Wow64GetTeb32(&BasicInfo);
 
             if (pRetLen32 != NULL)
                 *pRetLen32 = sizeof(*pBasicInfo32);
@@ -1576,6 +1705,57 @@ wow64_NtQueryInformationThread(UINT* pArgs)
                                             pThreadInfo32,
                                             uInfoLength32,
                                             pRetLen32);
+
+        /* THREAD_DESCRIPTOR_INFORMATION: the selectors of 32-bit code */
+        case ThreadDescriptorTableEntry:
+        {
+            PTHREAD_DESCRIPTOR_INFORMATION32 pDescriptor = pThreadInfo32;
+            THREAD_BASIC_INFORMATION BasicInfo;
+            ULONG Base = 0, Limit = 0, Flags = 0;
+
+            if (uInfoLength32 != sizeof(*pDescriptor))
+                return STATUS_INFO_LENGTH_MISMATCH;
+
+            Status = NtQueryInformationThread(hThread,
+                                              ThreadBasicInformation,
+                                              &BasicInfo,
+                                              sizeof(BasicInfo),
+                                              NULL);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
+            switch (pDescriptor->Selector & ~3)
+            {
+                case 0:
+                    break;
+
+                case 0x20: /* 32-bit code, 4 GB */
+                    Limit = 0xFFFFF;
+                    Flags = 0x00C0FB00;
+                    break;
+
+                case 0x28: /* 32-bit data, 4 GB */
+                    Limit = 0xFFFFF;
+                    Flags = 0x00C0F300;
+                    break;
+
+                case 0x50: /* 32-bit data, the TEB */
+                    Base = Wow64GetTeb32(&BasicInfo);
+                    Limit = 0xFFF;
+                    Flags = 0x0040F300;
+                    break;
+
+                default:
+                    return STATUS_UNSUCCESSFUL;
+            }
+
+            pDescriptor->Descriptor[0] = (Limit & 0xFFFF) | (Base << 16);
+            pDescriptor->Descriptor[1] = ((Base >> 16) & 0xFF) | Flags |
+                                         (Limit & 0xF0000) | (Base & 0xFF000000);
+            if (pRetLen32 != NULL)
+                *pRetLen32 = sizeof(pDescriptor->Descriptor);
+            return STATUS_SUCCESS;
+        }
 
         /* A pointer-sized value */
         case ThreadQuerySetWin32StartAddress:
@@ -1778,8 +1958,11 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
     frame.temp_list  = NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST];
     frame.ret_ptr    = ppReturn;
     frame.ret_len    = pnRetLen;
-    frame.temp_list  = NULL;
-    
+
+    /* What a callback leaves that returns without NtCallbackReturn */
+    *ppReturn = NULL;
+    *pnRetLen = 0;
+
     NtCurrentTeb()->TlsSlots[WOW64_TLS_USERCALLBACKDATA] = &frame;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = NULL;
     
@@ -1801,9 +1984,12 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
          * __wine_setjmpex with a NULL frame for exactly this reason.
          */
         ((_JUMP_BUFFER *)(void *)frame.jmpbuf)->Frame = 0;
-        Call32(GetKernelCallbackTable32()[nCallback], 2, Args64);
+        NtCurrentTeb32()->LastErrorValue = NtCurrentTeb()->LastErrorValue;
+        frame.status = Call32(GetKernelCallbackTable32()[nCallback], 2, Args64);
     }
    
+    /* The callback can have changed it, see Wow64WinHandler */
+    NtCurrentTeb()->LastErrorValue = NtCurrentTeb32()->LastErrorValue;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_USERCALLBACKDATA] = frame.prev_frame;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = frame.temp_list;
     Wow64RestoreCpuContext(&Saved32);
@@ -1894,7 +2080,7 @@ Wow64CheckSystemCallNumbers(PVOID NtDll32Base)
         Code = RtlFindExportedRoutineByName(NtDll32Base, Stubs[i].Name.Buffer);
         Status = Code ? STATUS_SUCCESS : STATUS_ENTRYPOINT_NOT_FOUND;
 #else
-        Status = LdrGetProcedureAddress(NtDll32Base, (PANSI_STRING)&Stubs[i].Name, 0, (PVOID*)&Code);
+        Status = Wow64FindDllExport(NtDll32Base, Stubs[i].Name.Buffer, (PVOID*)&Code);
 #endif
         if (!NT_SUCCESS(Status))
         {
@@ -1930,10 +2116,125 @@ Wow64InitSysWow64Paths(VOID)
     RtlExpandEnvironmentStrings_U(NULL, &UnexpandedSysRoot, &SystemRootString, NULL);
 
     _snwprintf(NtDll32Path, MAX_PATH, L"%ls\\SysWOW64\\ntdll.dll", Buffer);
-    RtlInitUnicodeString(&NtDll32Str, NtDll32Path);
 
     _snwprintf(Kernel32Path, MAX_PATH, L"%ls\\SysWOW64\\kernel32.dll", Buffer);
     RtlInitUnicodeString(&Kernel32Str, Kernel32Path);
+}
+
+/* Fix up a 32-bit image that is not at its preferred address */
+static
+NTSTATUS
+Wow64RelocateImage32(PVOID Base, PIMAGE_NT_HEADERS32 NtHeaders)
+{
+    LONG_PTR Delta = (LONG_PTR)Base - NtHeaders->OptionalHeader.ImageBase;
+    PIMAGE_SECTION_HEADER Section = IMAGE_FIRST_SECTION(NtHeaders);
+    PIMAGE_BASE_RELOCATION Block, End;
+    ULONG Protect[96], Size, i;
+    NTSTATUS Status;
+
+    Block = RtlImageDirectoryEntryToData(Base, TRUE, IMAGE_DIRECTORY_ENTRY_BASERELOC, &Size);
+    if (Block == NULL || NtHeaders->FileHeader.NumberOfSections > _countof(Protect))
+        return STATUS_CONFLICTING_ADDRESSES;
+
+    for (i = 0; i < NtHeaders->FileHeader.NumberOfSections; i++)
+    {
+        PVOID Address = (PUCHAR)Base + Section[i].VirtualAddress;
+        SIZE_T Length = max(Section[i].Misc.VirtualSize, Section[i].SizeOfRawData);
+
+        Status = NtProtectVirtualMemory(NtCurrentProcess(), &Address, &Length,
+                                        PAGE_READWRITE, &Protect[i]);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    End = (PIMAGE_BASE_RELOCATION)((PUCHAR)Block + Size);
+    while (Block < End && Block->SizeOfBlock > sizeof(*Block))
+    {
+        Block = LdrProcessRelocationBlock((ULONG_PTR)Base + Block->VirtualAddress,
+                                          (Block->SizeOfBlock - sizeof(*Block)) / sizeof(USHORT),
+                                          (PUSHORT)(Block + 1),
+                                          Delta);
+        if (Block == NULL)
+            return STATUS_INVALID_IMAGE_FORMAT;
+    }
+
+    for (i = 0; i < NtHeaders->FileHeader.NumberOfSections; i++)
+    {
+        PVOID Address = (PUCHAR)Base + Section[i].VirtualAddress;
+        SIZE_T Length = max(Section[i].Misc.VirtualSize, Section[i].SizeOfRawData);
+        ULONG OldProtect;
+
+        Status = NtProtectVirtualMemory(NtCurrentProcess(), &Address, &Length,
+                                        Protect[i], &OldProtect);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    return NtFlushInstructionCache(NtCurrentProcess(), NULL, 0);
+}
+
+/*
+ * Map the 32-bit ntdll. The 64-bit loader must not know it: its module list
+ * would name two modules "ntdll.dll", and a search by name could give either.
+ */
+static
+NTSTATUS
+Wow64MapNtDll32(VOID)
+{
+    PTEB Teb = NtCurrentTeb();
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING NtPath;
+    HANDLE FileHandle, SectionHandle;
+    PVOID UserPointer;
+    SIZE_T ViewSize = 0;
+    NTSTATUS Status;
+
+    if (!RtlDosPathNameToNtPathName_U(NtDll32Path, &NtPath, NULL, NULL))
+        return STATUS_OBJECT_PATH_SYNTAX_BAD;
+
+    InitializeObjectAttributes(&ObjectAttributes, &NtPath, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&FileHandle,
+                        SYNCHRONIZE | FILE_EXECUTE | FILE_READ_DATA,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_DELETE,
+                        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    RtlFreeUnicodeString(&NtPath);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtCreateSection(&SectionHandle,
+                             SECTION_MAP_READ | SECTION_MAP_EXECUTE |
+                                 SECTION_MAP_WRITE | SECTION_QUERY,
+                             NULL,
+                             NULL,
+                             PAGE_EXECUTE,
+                             SEC_IMAGE,
+                             FileHandle);
+    NtClose(FileHandle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* A debugger finds the name of the image here, as for any other DLL */
+    UserPointer = Teb->NtTib.ArbitraryUserPointer;
+    Teb->NtTib.ArbitraryUserPointer = NtDll32Path;
+    Status = NtMapViewOfSection(SectionHandle,
+                                NtCurrentProcess(),
+                                &NtDll32,
+                                get_zero_bits(0),
+                                0,
+                                NULL,
+                                &ViewSize,
+                                ViewShare,
+                                0,
+                                PAGE_READWRITE);
+    Teb->NtTib.ArbitraryUserPointer = UserPointer;
+    NtClose(SectionHandle);
+
+    if (Status == STATUS_IMAGE_NOT_AT_BASE)
+        Status = Wow64RelocateImage32(NtDll32, (PIMAGE_NT_HEADERS32)RtlImageNtHeader(NtDll32));
+    return Status;
 }
 
 #endif
@@ -1972,7 +2273,7 @@ Wow64InitProcess(PCONTEXT pContext)
         highest_user_address = 0x7FFEFFFF;
     default_zero_bits = highest_user_address | 0x7FFFFFFF;
 
-    Status = LdrLoadDll(NULL, 0, &NtDll32Str, &NtDll32);
+    Status = Wow64MapNtDll32();
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("WOW64: 32-bit ntdll.dll could not be loaded: 0x%08lx\n", Status);
@@ -2055,10 +2356,9 @@ Wow64InitProcess(PCONTEXT pContext)
     if (!NtDll32LdrpRoutine || !NtDll32KiUserExceptionDispatcher)
         return STATUS_ENTRYPOINT_NOT_FOUND;
 #else
-    Status = LdrGetProcedureAddress(NtDll32, 
-                                    &ImportLdrInitializeThunkStr, 
-                                    0, 
-                                    &NtDll32LdrpRoutine);
+    Status = Wow64FindDllExport(NtDll32,
+                                ImportLdrInitializeThunkStr.Buffer,
+                                &NtDll32LdrpRoutine);
     if (!NT_SUCCESS(Status)) 
     {
         DPRINT1("WOW64: couldn't find LdrInitializeThunk in 32-bit ntdll.dll: 0x%08lx\n",
@@ -2066,10 +2366,9 @@ Wow64InitProcess(PCONTEXT pContext)
         return Status;
     }
     
-    Status = LdrGetProcedureAddress(NtDll32,
-                                    &ImportUserExceptionDispatcherStr,
-                                    0,
-                                    &NtDll32KiUserExceptionDispatcher);
+    Status = Wow64FindDllExport(NtDll32,
+                                ImportUserExceptionDispatcherStr.Buffer,
+                                &NtDll32KiUserExceptionDispatcher);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("WOW64: couldn't find KiUserExceptionDispatcher in 32-bit ntdll.dll: 0x%08lx\n",

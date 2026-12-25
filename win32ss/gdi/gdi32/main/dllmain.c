@@ -100,8 +100,10 @@ GdiDllInitialize(
 
         case DLL_THREAD_ATTACH:
         {
+#if !defined(BUILD_WOW6432) /* Without batches: the count holds the address of the 64-bit TEB */
             NtCurrentTeb()->GdiTebBatch.Offset = 0;
             NtCurrentTeb()->GdiBatchCount = 0;
+#endif
             break;
         }
 

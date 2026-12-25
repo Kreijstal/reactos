@@ -84,7 +84,9 @@ static MEMORY_RANGE_ENTRY *memory_range_entry_array_32to64( const MEMORY_RANGE_E
 
     return addresses;
 }
+#endif
 
+#if !defined(__REACTOS__) || (NTDDI_VERSION >= 0x0A000000)
 static NTSTATUS mem_extended_parameters_32to64( MEM_EXTENDED_PARAMETER **ret_params,
                                                 const MEM_EXTENDED_PARAMETER32 *params32, ULONG *count,
                                                 BOOL set_limit )
@@ -191,7 +193,7 @@ NTSTATUS WINAPI wow64_NtAllocateVirtualMemory( UINT *args )
     return status;
 }
 
-#ifndef __REACTOS__
+#if !defined(__REACTOS__) || (NTDDI_VERSION >= 0x0A000000)
 /**********************************************************************
  *           wow64_NtAllocateVirtualMemoryEx
  */
@@ -209,22 +211,34 @@ NTSTATUS WINAPI wow64_NtAllocateVirtualMemoryEx( UINT *args )
     SIZE_T size = *size32;
     NTSTATUS status;
     MEM_EXTENDED_PARAMETER *params64;
+#ifdef __REACTOS__
+    BOOL is_current = (process == NtCurrentProcess());
+#else
     BOOL is_current = RtlIsCurrentProcess( process );
+#endif
     BOOL set_limit = (!*addr32 && is_current);
 
     if (!addr) type |= MEM_RESERVE;
 
     if ((status = mem_extended_parameters_32to64( &params64, params32, &count, set_limit ))) return status;
 
+#ifndef __REACTOS__
     if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualAlloc,
                                                       addr, size, 3, type, protect, 0 );
     else if (pBTCpuNotifyMemoryAlloc) pBTCpuNotifyMemoryAlloc( addr, size, type, protect, FALSE, 0 );
+#elif defined(_M_ARM64)
+    if (is_current) Fex.NotifyMemoryAlloc(addr, size, type, protect, FALSE, 0);
+#endif
 
     status = NtAllocateVirtualMemoryEx( process, &addr, &size, type, protect, params64, count );
 
+#ifndef __REACTOS__
     if (!is_current) send_cross_process_notification( process, CrossProcessPostVirtualAlloc,
                                                       addr, size, 3, type, protect, status );
     else if (pBTCpuNotifyMemoryAlloc) pBTCpuNotifyMemoryAlloc( addr, size, type, protect, TRUE, status );
+#elif defined(_M_ARM64)
+    if (is_current) Fex.NotifyMemoryAlloc(addr, size, type, protect, TRUE, status);
+#endif
 
     if (!status)
     {
@@ -681,6 +695,9 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
         
 #ifndef __REACTOS__
     case MemoryMappedFilenameInformation:  /* MEMORY_SECTION_NAME */
+#else
+    case MemorySectionName:  /* MEMORY_SECTION_NAME */
+#endif
     {
         MEMORY_SECTION_NAME *info;
         MEMORY_SECTION_NAME32 *info32 = ptr;
@@ -726,6 +743,7 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
         break;
     }
 
+#ifndef __REACTOS__ /* unknown to the kernel */
     case MemoryWorkingSetExInformation:  /* MEMORY_WORKING_SET_EX_INFORMATION */
     {
         MEMORY_WORKING_SET_EX_INFORMATION32 *info32 = ptr;
@@ -744,6 +762,7 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
         }
         break;
     }
+#endif
 
     case MemoryImageInformation: /* MEMORY_IMAGE_INFORMATION */
     {
@@ -766,6 +785,7 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
         break;
     }
 
+#ifndef __REACTOS__
     case MemoryWineUnixWow64Funcs:
         return STATUS_INVALID_INFO_CLASS;
 
@@ -778,7 +798,7 @@ NTSTATUS WINAPI wow64_NtQueryVirtualMemory( UINT *args )
         FIXME( "unsupported class %u\n", class );
         return STATUS_INVALID_INFO_CLASS;
     }
-    if (!status || status == STATUS_INFO_LENGTH_MISMATCH) put_size( retlen, res_len );
+    if (!status || status == STATUS_INFO_LENGTH_MISMATCH || status == STATUS_BUFFER_OVERFLOW) put_size( retlen, res_len );
     return status;
 }
 

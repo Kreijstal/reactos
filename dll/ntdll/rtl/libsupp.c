@@ -1227,13 +1227,22 @@ RtlWow64EnableFsRedirectionEx(IN PVOID Wow64FsEnableRedirection,
 {
 #ifdef BUILD_WOW6432
     LONG Offset = TEB64_TLS_OFFSET + sizeof(UINT64) * WOW64_TLS_FILESYSREDIR;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     /* TODO: Refactor */
-    if (OldFsRedirectionLevel != NULL)
+    _SEH2_TRY
     {
         *OldFsRedirectionLevel = (PVOID)__readgsdword(Offset);
     }
-    
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* The pointer is not optional: like Windows, fail and change nothing */
+        Status = STATUS_ACCESS_VIOLATION;
+    }
+    _SEH2_END;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     DPRINT("Setting offset %X (prev: %X) to %X\n", Offset, __readgsdword(Offset), Wow64FsEnableRedirection);
     
     __writegsdword(Offset, (ULONG)Wow64FsEnableRedirection);
