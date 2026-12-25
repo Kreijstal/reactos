@@ -112,6 +112,7 @@ struct d2d_brush_cb
             float _11, _21, _31, pad;
             float _12, _22, _32;
             BOOL ignore_alpha;
+            D2D1_COLOR_F colour;
         } bitmap;
     } u;
 };
@@ -353,6 +354,7 @@ struct d2d_brush
             D2D1_EXTEND_MODE extend_mode_x;
             D2D1_EXTEND_MODE extend_mode_y;
             D2D1_INTERPOLATION_MODE interpolation_mode;
+            D2D1_COLOR_F colour;    /* Multiplied with the pixels, for sprites */
         } bitmap;
         struct
         {
@@ -467,6 +469,7 @@ struct d2d_sprite_batch
 };
 
 HRESULT d2d_sprite_batch_create(ID2D1Factory *factory, struct d2d_sprite_batch **batch);
+struct d2d_sprite_batch *unsafe_impl_from_ID2D1SpriteBatch(ID2D1SpriteBatch *iface);
 
 struct d2d_state_block
 {
