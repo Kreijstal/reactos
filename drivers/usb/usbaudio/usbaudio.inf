@@ -1,0 +1,76 @@
+; USBAUDIO.INF
+
+; Installation of the USB audio class driver (usbaudio.sys).
+
+[Version]
+Signature  = "$Windows NT$"
+;Signature  = "$ReactOS$"
+LayoutFile = layout.inf
+Class      = MEDIA
+ClassGUID  = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider   = %ReactOS%
+DriverVer  = 12/24/2026,1.00.0.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%GenericMfg% = GenericMfg
+
+[GenericMfg]
+%USBAudio.DeviceDesc% = USBAudio, USB\Class_01
+
+;------------------------- USB AUDIO CLASS DRIVER -----------------------
+
+[USBAudio.NT]
+Include = ks.inf, wdmaudio.inf
+Needs = KS.Registration, WDMAUDIO.Registration.NT
+AddReg = USBAudio_AddReg
+CopyFiles = USBAudio_CopyFiles.NT
+
+[USBAudio_AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,usbaudio.sys
+HKR,Drivers,SubClasses,,"wave,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%USBAudio.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%USBAudio.DeviceDesc%
+
+[USBAudio_CopyFiles.NT]
+usbaudio.sys
+
+[USBAudio.NT.Interfaces]
+AddInterface = %KSCATEGORY_AUDIO%, GLOBAL, USBAudio_Interface
+AddInterface = %KSCATEGORY_RENDER%, GLOBAL, USBAudio_Interface
+AddInterface = %KSCATEGORY_CAPTURE%, GLOBAL, USBAudio_Interface
+
+[USBAudio_Interface]
+AddReg = USBAudio_Interface_AddReg
+
+[USBAudio_Interface_AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%USBAudio.DeviceDesc%
+
+[USBAudio.NT.Services]
+AddService = usbaudio, 0x00000002, USBAudio_Service_Inst
+
+[USBAudio_Service_Inst]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\usbaudio.sys
+
+;-------------------------------- STRINGS -------------------------------
+
+[Strings]
+; Non-localizable
+ReactOS = "ReactOS Project"
+KSCATEGORY_AUDIO = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+Proxy.CLSID = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+
+; Localizable
+GenericMfg          = "(Generic USB Audio)"
+USBAudio.DeviceDesc = "USB Audio Device"

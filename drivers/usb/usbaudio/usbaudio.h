@@ -13,6 +13,10 @@
 #define USBAUDIO_TAG 'AbsU'
 #define USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE (0x24)
 
+#define USB_AUDIO_SUBCLASS_CONTROL   (0x01)
+#define USB_AUDIO_SUBCLASS_STREAMING (0x02)
+#define USB_AUDIO_SUBCLASS_MIDI      (0x03)
+
 /* Universal Serial Bus Device Class Definition for Terminal Types Section 2.2 */
 #define USB_AUDIO_STREAMING_TERMINAL_TYPE (0x0101)
 
@@ -166,11 +170,14 @@ typedef struct
 
 #include <poppack.h>
 
+#define NODE_CONTEXT_NODES 20
+
 typedef struct
 {
     PUSB_COMMON_DESCRIPTOR Descriptor;
+    UCHAR InterfaceNumber;                                       /* the control interface of the unit */
     ULONG NodeCount;
-    ULONG Nodes[20];
+    ULONG Nodes[NODE_CONTEXT_NODES];
 }NODE_CONTEXT, *PNODE_CONTEXT;
 
 typedef struct __DEVICE_EXTENSION__
@@ -178,10 +185,12 @@ typedef struct __DEVICE_EXTENSION__
     PDEVICE_OBJECT LowerDevice;                                  /* lower device*/
     PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor;       /* usb configuration descriptor */
     PUSB_DEVICE_DESCRIPTOR DeviceDescriptor;                     /* usb device descriptor */
-    PUSBD_INTERFACE_INFORMATION InterfaceInfo;                   /* interface information */
     USBD_CONFIGURATION_HANDLE ConfigurationHandle;               /* configuration handle */
     PNODE_CONTEXT NodeContext;                                   /* node context */
     ULONG NodeContextCount;                                      /* node context count */
+    LIST_ENTRY PinList;                                          /* open pins */
+    KMUTEX PinListMutex;                                         /* pin list lock */
+    BOOLEAN Removed;                                             /* the device is gone */
 }DEVICE_EXTENSION, *PDEVICE_EXTENSION;
 
 typedef struct
@@ -191,22 +200,53 @@ typedef struct
 
 }FILTER_CONTEXT, *PFILTER_CONTEXT;
 
+/* A transfer has one packet for each of 10 milliseconds. A client that stops a
+ * pin at the end of its data waits until all of them are played */
+#define PACKET_COUNT   10
+#define TRANSFER_COUNT 6
+
 typedef struct
 {
+    LIST_ENTRY ListEntry;                                        /* entry of the ready or the done list */
+    struct __PIN_CONTEXT__ *PinContext;                          /* pin */
+    PIRP Irp;
+    PURB Urb;
+    PUCHAR Buffer;                                               /* the samples */
+    ULONG Used;                                                  /* bytes in the buffer */
+    ULONG Offset;                                                /* bytes the client has got already */
+}PIN_TRANSFER, *PPIN_TRANSFER;
+
+typedef struct __PIN_CONTEXT__
+{
+    PKSPIN Pin;
+    LIST_ENTRY DeviceListEntry;                                  /* entry of the pin list */
     PDEVICE_EXTENSION DeviceExtension;                           /* device extension */
     PDEVICE_OBJECT LowerDevice;                                  /* lower device*/
-    LIST_ENTRY IrpListHead;                                      /* irp list*/
-    LIST_ENTRY DoneIrpListHead;                                  /* irp done list head */
-    KSPIN_LOCK IrpListLock;                                      /* irp list lock*/
-    PUCHAR Buffer;                                               /* iso buffer*/
-    ULONG BufferSize;                                            /* iso buffer size */
-    ULONG BufferOffset;                                          /* buffer offset */
-    ULONG BufferLength;                                          /* remaining render bytes */
+
     PUSB_INTERFACE_DESCRIPTOR InterfaceDescriptor;               /* interface descriptor */
-    WORK_QUEUE_ITEM  CaptureWorkItem;                            /* work item */
-    PKSWORKER        CaptureWorker;                              /* capture worker */
-    WORK_QUEUE_ITEM  StarvationWorkItem;                            /* work item */
-    PKSWORKER        StarvationWorker;                              /* capture worker */
+    BOOLEAN InterfaceSelected;                                   /* the interface has bandwidth */
+    UCHAR InterfaceNumber;
+    UCHAR EndpointAddress;
+    USBD_PIPE_HANDLE PipeHandle;
+    ULONG MaxPacketSize;
+    ULONG SampleRate;
+    ULONG BlockAlign;                                            /* size of a sample of all channels */
+
+    KSPIN_LOCK Lock;                                             /* protects the members up to Errors */
+    LIST_ENTRY ReadyList;                                        /* transfers without data */
+    LIST_ENTRY DoneList;                                         /* recorded transfers */
+    BOOLEAN Streaming;                                           /* transfers can be started */
+    ULONG PendingTransfers;                                      /* transfers at the lower device */
+    KEVENT TransfersDone;                                        /* set while there are none */
+    ULONG Errors;                                                /* failed transfers in a row */
+
+    /* these belong to the owner of the processing mutex */
+    PPIN_TRANSFER Current;                                       /* transfer that is filled or read */
+    PUCHAR Carry;                                                /* less than a packet, for the next transfer */
+    ULONG CarryLength;
+    ULONG Remainder;                                             /* thousandths of a sample not played yet */
+
+    PIN_TRANSFER Transfers[TRANSFER_COUNT];
 }PIN_CONTEXT, *PPIN_CONTEXT;
 
 /* filter.c */
@@ -221,6 +261,45 @@ UsbAudioGetStreamingTerminalDescriptorByIndex(
     IN PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor,
     IN ULONG Index);
 
+/* descriptor.c */
+
+PUSB_INTERFACE_DESCRIPTOR
+UsbAudioNextInterface(
+    IN PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor,
+    IN PVOID Previous,
+    IN UCHAR SubClass);
+
+PUSB_AUDIO_CONTROL_INTERFACE_HEADER_DESCRIPTOR
+UsbAudioGetControlHeader(
+    IN PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor,
+    IN PUSB_INTERFACE_DESCRIPTOR Interface);
+
+UCHAR
+UsbAudioGetFeatureControls(
+    IN PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR FeatureUnit);
+
+BOOLEAN
+UsbAudioCheckConfiguration(
+    IN PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor,
+    IN ULONG Length);
+
+BOOLEAN
+UsbAudioGetStreamingFormat(
+    IN PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor,
+    IN PUSB_INTERFACE_DESCRIPTOR Interface,
+    OUT PUCHAR TerminalId,
+    OUT PUSB_AUDIO_STREAMING_FORMAT_TYPE_DESCRIPTOR *OutFormat);
+
+ULONG
+UsbAudioGetSampleRate(
+    IN PUSB_AUDIO_STREAMING_FORMAT_TYPE_DESCRIPTOR Format,
+    IN ULONG Index);
+
+BOOLEAN
+UsbAudioHasSampleRate(
+    IN PUSB_AUDIO_STREAMING_FORMAT_TYPE_DESCRIPTOR Format,
+    IN ULONG SampleRate);
+
 /* pool.c */
 PVOID
 NTAPI
@@ -231,6 +310,11 @@ VOID
 NTAPI
 FreeFunction(
     IN PVOID Item);
+
+PVOID
+AllocDeviceItem(
+    IN PKSDEVICE Device,
+    IN ULONG ItemSize);
 
 VOID
 NTAPI
@@ -353,19 +437,9 @@ UsbAudioPinDataIntersect(
     _Out_ PVOID        Data,
     _Out_ PULONG       DataSize);
 
-NTSTATUS
-NTAPI
-UsbAudioCaptureComplete(
-	IN PDEVICE_OBJECT DeviceObject,
-	IN PIRP Irp,
-	IN PVOID Context);
-
-NTSTATUS
-NTAPI
-UsbAudioRenderComplete(
-	IN PDEVICE_OBJECT DeviceObject,
-	IN PIRP Irp,
-	IN PVOID Context);
+VOID
+USBAudioStopPins(
+    IN PDEVICE_EXTENSION DeviceExtension);
 
 NTSTATUS
 NTAPI
@@ -382,11 +456,6 @@ USBAudioPinClose(
 NTSTATUS
 NTAPI
 USBAudioPinProcess(
-    _In_ PKSPIN Pin);
-
-VOID
-NTAPI
-USBAudioPinReset(
     _In_ PKSPIN Pin);
 
 NTSTATUS

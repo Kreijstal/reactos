@@ -22,6 +22,7 @@ GUID NodeTypeDesktopSpeaker = { STATIC_KSNODETYPE_DESKTOP_SPEAKER };
 GUID NodeTypeRoomSpeaker = { STATIC_KSNODETYPE_ROOM_SPEAKER };
 GUID NodeTypeCommunicationSpeaker = { STATIC_KSNODETYPE_COMMUNICATION_SPEAKER };
 GUID NodeTypeSubwoofer = { STATIC_KSNODETYPE_LOW_FREQUENCY_EFFECTS_SPEAKER };
+GUID NodeTypeLineConnector = { STATIC_KSNODETYPE_LINE_CONNECTOR };
 GUID NodeTypeCapture = { STATIC_PINNAME_CAPTURE };
 GUID NodeTypePlayback = { STATIC_KSCATEGORY_AUDIO };
 GUID GUID_KSCATEGORY_AUDIO = { STATIC_KSCATEGORY_AUDIO };
@@ -81,7 +82,7 @@ static KSPIN_DISPATCH UsbAudioPinDispatch =
     USBAudioPinCreate,
     USBAudioPinClose,
     USBAudioPinProcess,
-    USBAudioPinReset,
+    NULL,
     USBAudioPinSetDataFormat,
     USBAudioPinSetDeviceState,
     NULL,
@@ -182,6 +183,157 @@ FindNodeContextWithNode(
 }
 
 
+/* Requests of the class, and the controls of a feature unit */
+#define USB_AUDIO_SET_CUR 0x01
+#define USB_AUDIO_GET_CUR 0x81
+#define USB_AUDIO_GET_MIN 0x82
+#define USB_AUDIO_GET_MAX 0x83
+
+#define USB_AUDIO_MUTE_CONTROL   0x01
+#define USB_AUDIO_VOLUME_CONTROL 0x02
+
+static
+BOOLEAN
+FeatureUnitHasControl(
+    IN PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR FeatureUnit,
+    IN ULONG Channel,
+    IN UCHAR Control)
+{
+    ULONG Offset = 6 + Channel * FeatureUnit->bControlSize;
+
+    /* the last byte of the descriptor is the name */
+    return Offset + FeatureUnit->bControlSize < FeatureUnit->bLength &&
+           (((PUCHAR)FeatureUnit)[Offset] & (1 << (Control - 1))) != 0;
+}
+
+/* Reads or writes a value of one or two bytes. Channel 0 is the master channel */
+static
+NTSTATUS
+FeatureUnitRequest(
+    IN PFILTER_CONTEXT FilterContext,
+    IN PNODE_CONTEXT NodeContext,
+    IN UCHAR Request,
+    IN UCHAR Control,
+    IN ULONG Channel,
+    IN OUT PSHORT Value)
+{
+    PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR FeatureUnit = (PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR)NodeContext->Descriptor;
+    ULONG Length = (Control == USB_AUDIO_MUTE_CONTROL) ? sizeof(UCHAR) : sizeof(SHORT);
+    PSHORT TransferBuffer;
+    NTSTATUS Status;
+
+    TransferBuffer = AllocFunction(sizeof(SHORT));
+    if (!TransferBuffer)
+    {
+        /* no memory */
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    *TransferBuffer = *Value;
+    Status = UsbAudioGetSetProperty(FilterContext->DeviceExtension->LowerDevice,
+                                    Request,
+                                    (USHORT)((Control << 8) | Channel),
+                                    (USHORT)((FeatureUnit->bUnitID << 8) | NodeContext->InterfaceNumber),
+                                    TransferBuffer,
+                                    Length,
+                                    (Request & 0x80) ? USBD_TRANSFER_DIRECTION_IN : USBD_TRANSFER_DIRECTION_OUT);
+    if (NT_SUCCESS(Status))
+        *Value = *TransferBuffer;
+
+    FreeFunction(TransferBuffer);
+    return Status;
+}
+
+/* Handles a property of a node of a feature unit. The value of the property is
+ * the one of the device times Scale */
+static
+NTSTATUS
+FilterAudioFeatureHandler(
+    IN PIRP Irp,
+    IN PKSNODEPROPERTY_AUDIO_CHANNEL Property,
+    IN UCHAR Control,
+    IN LONG Scale,
+    IN OUT PLONG Data)
+{
+    PKSFILTER Filter = KsGetFilterFromIrp(Irp);
+    PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR FeatureUnit;
+    PFILTER_CONTEXT FilterContext;
+    PNODE_CONTEXT NodeContext;
+    NTSTATUS Status = STATUS_INVALID_PARAMETER;
+    ULONG Channel, First, Last;
+    SHORT Value, Limit = 0;
+
+    if (!Filter)
+        return STATUS_INVALID_PARAMETER;
+
+    /* search for node context */
+    FilterContext = Filter->Context;
+    NodeContext = FindNodeContextWithNode(FilterContext->DeviceExtension->NodeContext, FilterContext->DeviceExtension->NodeContextCount, Property->NodeProperty.NodeId);
+    if (!NodeContext)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Channel 0 of the device is the master channel. Fail for a channel that the
+     * device does not have: clients count the channels until a request fails */
+    FeatureUnit = (PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR)NodeContext->Descriptor;
+    if (Property->Channel >= 0 && Property->Channel < MAXUCHAR && FeatureUnitHasControl(FeatureUnit, Property->Channel + 1, Control))
+    {
+        First = Last = Property->Channel + 1;
+    }
+    else if ((Property->Channel == 0 || Property->Channel == -1) && FeatureUnitHasControl(FeatureUnit, 0, Control))
+    {
+        First = Last = 0;
+    }
+    else if (Property->Channel == -1)
+    {
+        /* all channels */
+        First = 1;
+        Last = MAXUCHAR;
+    }
+    else
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    for (Channel = First; Channel <= Last; Channel++)
+    {
+        if (!FeatureUnitHasControl(FeatureUnit, Channel, Control))
+            continue;
+
+        if (Property->NodeProperty.Property.Flags & KSPROPERTY_TYPE_GET)
+        {
+            Value = 0;
+            Status = FeatureUnitRequest(FilterContext, NodeContext, USB_AUDIO_GET_CUR, Control, Channel, &Value);
+            if (NT_SUCCESS(Status))
+            {
+                *Data = (LONG)Value * Scale;
+                Irp->IoStatus.Information = sizeof(LONG);
+            }
+            return Status;
+        }
+
+        if (Control == USB_AUDIO_MUTE_CONTROL)
+        {
+            Value = (*Data != 0);
+        }
+        else
+        {
+            /* Stay in the range of the device. MINSHORT is a positive number */
+            Value = (SHORT)max(min(*Data / Scale, 32767), -32768);
+            if (NT_SUCCESS(FeatureUnitRequest(FilterContext, NodeContext, USB_AUDIO_GET_MIN, Control, Channel, &Limit)))
+                Value = max(Value, Limit);
+            if (NT_SUCCESS(FeatureUnitRequest(FilterContext, NodeContext, USB_AUDIO_GET_MAX, Control, Channel, &Limit)))
+                Value = min(Value, Limit);
+        }
+
+        Status = FeatureUnitRequest(FilterContext, NodeContext, USB_AUDIO_SET_CUR, Control, Channel, &Value);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Irp->IoStatus.Information = sizeof(LONG);
+    }
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 FilterAudioMuteHandler(
@@ -189,41 +341,7 @@ FilterAudioMuteHandler(
     IN PKSIDENTIFIER  Request,
     IN OUT PVOID  Data)
 {
-    PKSNODEPROPERTY_AUDIO_CHANNEL Property;
-    PKSFILTER Filter;
-    PFILTER_CONTEXT FilterContext;
-    PNODE_CONTEXT NodeContext;
-    PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR FeatureUnitDescriptor;
-    NTSTATUS Status = STATUS_INVALID_PARAMETER;
-
-    /* get filter from irp */
-    Filter = KsGetFilterFromIrp(Irp);
-
-    if (Filter)
-    {
-        /* get property */
-        Property = (PKSNODEPROPERTY_AUDIO_CHANNEL)Request;
-
-        /* get filter context */
-        FilterContext = (PFILTER_CONTEXT)Filter->Context;
-
-        /* search for node context */
-        NodeContext = FindNodeContextWithNode(FilterContext->DeviceExtension->NodeContext, FilterContext->DeviceExtension->NodeContextCount, Property->NodeProperty.NodeId);
-        if (NodeContext)
-        {
-            FeatureUnitDescriptor = (PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR)NodeContext->Descriptor;
-            if (Property->NodeProperty.Property.Flags & KSPROPERTY_TYPE_GET)
-            {
-                Status = UsbAudioGetSetProperty(FilterContext->DeviceExtension->LowerDevice, 0x81, 0x1 << 8, FeatureUnitDescriptor->bUnitID << 8, Data, 1, USBD_TRANSFER_DIRECTION_IN);
-                Irp->IoStatus.Information = sizeof(BOOL);
-            }
-            else
-            {
-                Status = UsbAudioGetSetProperty(FilterContext->DeviceExtension->LowerDevice, 0x01, 0x1 << 8, FeatureUnitDescriptor->bUnitID << 8, Data, 1, USBD_TRANSFER_DIRECTION_OUT);
-            }
-        }
-    }
-    return Status;
+    return FilterAudioFeatureHandler(Irp, (PKSNODEPROPERTY_AUDIO_CHANNEL)Request, USB_AUDIO_MUTE_CONTROL, 1, Data);
 }
 
 NTSTATUS
@@ -233,85 +351,8 @@ FilterAudioVolumeHandler(
     IN PKSIDENTIFIER  Request,
     IN OUT PVOID  Data)
 {
-    PKSNODEPROPERTY_AUDIO_CHANNEL Property;
-    PKSFILTER Filter;
-    PFILTER_CONTEXT FilterContext;
-    PNODE_CONTEXT NodeContext;
-    PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR FeatureUnitDescriptor;
-    PSHORT TransferBuffer;
-    LONG Value;
-    NTSTATUS Status = STATUS_INVALID_PARAMETER;
-
-
-    /* get filter from irp */
-    Filter = KsGetFilterFromIrp(Irp);
-
-    if (Filter)
-    {
-        /* get property */
-        Property = (PKSNODEPROPERTY_AUDIO_CHANNEL)Request;
-
-        /* get filter context */
-        FilterContext = (PFILTER_CONTEXT)Filter->Context;
-
-        TransferBuffer = AllocFunction(sizeof(USHORT) * 3);
-        ASSERT(TransferBuffer);
-
-        Value = *(PLONG)Data;
-
-        /* search for node context */
-        NodeContext = FindNodeContextWithNode(FilterContext->DeviceExtension->NodeContext, FilterContext->DeviceExtension->NodeContextCount, Property->NodeProperty.NodeId);
-        if (NodeContext)
-        {
-            FeatureUnitDescriptor = (PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR)NodeContext->Descriptor;
-            if (Property->NodeProperty.Property.Flags & KSPROPERTY_TYPE_GET)
-            {
-                Status = UsbAudioGetSetProperty(FilterContext->DeviceExtension->LowerDevice, 0x81, 0x2 << 8, FeatureUnitDescriptor->bUnitID << 8, &TransferBuffer[0], sizeof(USHORT), USBD_TRANSFER_DIRECTION_IN);
-                Value = (LONG)TransferBuffer[0] * 256;
-
-                *(PLONG)Data = Value;
-                Irp->IoStatus.Information = sizeof(BOOL);
-            }
-            else
-            {
-                /* downscale value */
-                Value /= 256;
-
-                /* get minimum value */
-                UsbAudioGetSetProperty(FilterContext->DeviceExtension->LowerDevice, 0x82, 0x2 << 8, FeatureUnitDescriptor->bUnitID << 8, &TransferBuffer[0], sizeof(USHORT), USBD_TRANSFER_DIRECTION_IN);
-
-                /* get maximum value */
-                UsbAudioGetSetProperty(FilterContext->DeviceExtension->LowerDevice, 0x83, 0x2 << 8, FeatureUnitDescriptor->bUnitID << 8, &TransferBuffer[1], sizeof(USHORT), USBD_TRANSFER_DIRECTION_IN);
-
-                if (TransferBuffer[0] > Value)
-                {
-                    /* use minimum value */
-                    Value = TransferBuffer[0];
-                }
-
-                if (TransferBuffer[1] < Value)
-                {
-                    /* use maximum value */
-                    Value = TransferBuffer[1];
-                }
-
-                /* store value */
-                TransferBuffer[2] = Value;
-
-                /* set volume request */
-                Status = UsbAudioGetSetProperty(FilterContext->DeviceExtension->LowerDevice, 0x01, 0x2 << 8, FeatureUnitDescriptor->bUnitID << 8, &TransferBuffer[2], sizeof(USHORT), USBD_TRANSFER_DIRECTION_OUT);
-                if (NT_SUCCESS(Status))
-                {
-                    /* store number of bytes transferred*/
-                    Irp->IoStatus.Information = sizeof(LONG);
-                }
-            }
-        }
-
-        /* free transfer buffer */
-        FreeFunction(TransferBuffer);
-    }
-    return Status;
+    /* the device counts in 1/256 dB, the property in 1/65536 dB */
+    return FilterAudioFeatureHandler(Irp, (PKSNODEPROPERTY_AUDIO_CHANNEL)Request, USB_AUDIO_VOLUME_CONTROL, 256, Data);
 }
 
 
@@ -326,7 +367,7 @@ CountTopologyComponents(
     PUSB_AUDIO_CONTROL_INPUT_TERMINAL_DESCRIPTOR InputTerminalDescriptor;
     PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR FeatureUnitDescriptor;
     PUSB_AUDIO_CONTROL_MIXER_UNIT_DESCRIPTOR MixerUnitDescriptor;
-    ULONG NodeCount = 0, Length, Index;
+    ULONG NodeCount = 0;
     ULONG DescriptorCount = 0;
     UCHAR Value;
 
@@ -336,7 +377,7 @@ CountTopologyComponents(
     {
         if (Descriptor->bInterfaceSubClass == 0x01) /* AUDIO_CONTROL */
         {
-            InterfaceHeaderDescriptor = (PUSB_AUDIO_CONTROL_INTERFACE_HEADER_DESCRIPTOR)USBD_ParseDescriptors(ConfigurationDescriptor, ConfigurationDescriptor->wTotalLength, Descriptor, USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
+            InterfaceHeaderDescriptor = UsbAudioGetControlHeader(ConfigurationDescriptor, Descriptor);
             if (InterfaceHeaderDescriptor != NULL)
             {
                 CommonDescriptor = USBD_ParseDescriptors(InterfaceHeaderDescriptor, InterfaceHeaderDescriptor->wTotalLength, (PVOID)((ULONG_PTR)InterfaceHeaderDescriptor + InterfaceHeaderDescriptor->bLength), USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
@@ -354,12 +395,7 @@ CountTopologyComponents(
                         DescriptorCount++;
 
                         /* get controls from all channels*/
-                        Value = 0;
-                        Length = FeatureUnitDescriptor->bLength - 7;
-                        for (Index = 0; Index < Length; Index++)
-                        {
-                            Value |= FeatureUnitDescriptor->bmaControls[Index];
-                        }
+                        Value = UsbAudioGetFeatureControls(FeatureUnitDescriptor);
 
                         if (Value & 0x01) /* MUTE*/
                             NodeCount++;
@@ -422,13 +458,43 @@ FindNodeContextWithId(
     return NULL;
 }
 
+/* The last node of a unit. A feature unit without controls has none: what is
+ * connected to it is connected to its source */
+static
+BOOLEAN
+FindSourceNode(
+    IN PNODE_CONTEXT NodeContext,
+    IN ULONG NodeContextCount,
+    IN UCHAR UnitId,
+    OUT PULONG Node)
+{
+    PNODE_CONTEXT Source;
+    ULONG Steps;
+
+    for (Steps = 0; Steps < NodeContextCount; Steps++)
+    {
+        Source = FindNodeContextWithId(NodeContext, NodeContextCount, UnitId);
+        if (!Source)
+            return FALSE;
+
+        if (Source->NodeCount != 0)
+        {
+            *Node = Source->Nodes[Source->NodeCount - 1];
+            return TRUE;
+        }
+        UnitId = ((PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR)Source->Descriptor)->bSourceID;
+    }
+
+    return FALSE;
+}
+
 NTSTATUS
 BuildUSBAudioFilterTopology(
     PKSDEVICE Device,
     PKSFILTER_DESCRIPTOR FilterDescriptor)
 {
     PDEVICE_EXTENSION DeviceExtension;
-    ULONG NodeCount, Index, DescriptorCount, StreamingTerminalIndex, NonStreamingTerminalDescriptorCount, TotalTerminalDescriptorCount, StreamingTerminalPinOffset, ControlDescriptorCount, Length;
+    ULONG NodeCount, Index, DescriptorCount, StreamingTerminalIndex, NonStreamingTerminalDescriptorCount, TotalTerminalDescriptorCount, StreamingTerminalPinOffset, ControlDescriptorCount, SourceNode;
     UCHAR Value;
     PUSB_INTERFACE_DESCRIPTOR Descriptor;
     PUSB_AUDIO_CONTROL_INTERFACE_HEADER_DESCRIPTOR InterfaceHeaderDescriptor;
@@ -439,7 +505,7 @@ BuildUSBAudioFilterTopology(
     PUSB_AUDIO_CONTROL_OUTPUT_TERMINAL_DESCRIPTOR OutputTerminalDescriptor;
     PUSB_AUDIO_CONTROL_SELECTOR_UNIT_DESCRIPTOR SelectorUnitDescriptor;
     PKSNODE_DESCRIPTOR NodeDescriptors;
-    PNODE_CONTEXT NodeContext, PreviousNodeContext;
+    PNODE_CONTEXT NodeContext;
     PKSTOPOLOGY_CONNECTION Connections;
     PKSAUTOMATION_TABLE AutomationTable;
 
@@ -450,7 +516,7 @@ BuildUSBAudioFilterTopology(
     NodeCount = CountTopologyComponents(DeviceExtension->ConfigurationDescriptor, &ControlDescriptorCount);
 
     /* init node descriptors*/
-    FilterDescriptor->NodeDescriptors = NodeDescriptors = AllocFunction(NodeCount * sizeof(KSNODE_DESCRIPTOR));
+    FilterDescriptor->NodeDescriptors = NodeDescriptors = AllocDeviceItem(Device, NodeCount * sizeof(KSNODE_DESCRIPTOR));
     if (FilterDescriptor->NodeDescriptors == NULL)
     {
         /* no memory */
@@ -458,7 +524,7 @@ BuildUSBAudioFilterTopology(
     }
     FilterDescriptor->NodeDescriptorSize = sizeof(KSNODE_DESCRIPTOR);
 
-    DeviceExtension->NodeContext = NodeContext = AllocFunction(sizeof(NODE_CONTEXT) * ControlDescriptorCount);
+    DeviceExtension->NodeContext = NodeContext = AllocDeviceItem(Device, sizeof(NODE_CONTEXT) * ControlDescriptorCount);
     if (!NodeContext)
     {
         /* no memory */
@@ -474,7 +540,7 @@ BuildUSBAudioFilterTopology(
     {
         if (Descriptor->bInterfaceSubClass == 0x01) /* AUDIO_CONTROL */
         {
-            InterfaceHeaderDescriptor = (PUSB_AUDIO_CONTROL_INTERFACE_HEADER_DESCRIPTOR)USBD_ParseDescriptors(DeviceExtension->ConfigurationDescriptor, DeviceExtension->ConfigurationDescriptor->wTotalLength, Descriptor, USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
+            InterfaceHeaderDescriptor = UsbAudioGetControlHeader(DeviceExtension->ConfigurationDescriptor, Descriptor);
             if (InterfaceHeaderDescriptor != NULL)
             {
                 CommonDescriptor = USBD_ParseDescriptors(InterfaceHeaderDescriptor, InterfaceHeaderDescriptor->wTotalLength, (PVOID)((ULONG_PTR)InterfaceHeaderDescriptor + InterfaceHeaderDescriptor->bLength), USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
@@ -487,36 +553,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_SRC;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_SRC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
-
-                            /* insert into node context*/
-                            NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
-                            NodeContext[DescriptorCount].NodeCount = 1;
-                            NodeContext[DescriptorCount].Nodes[0] = FilterDescriptor->NodeDescriptorsCount;
-                            DescriptorCount++;
-
-                            FilterDescriptor->NodeDescriptorsCount++;
-                        }
-                        else if ((InputTerminalDescriptor->wTerminalType & 0xFF00) == 0x200)
-                        {
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_ADC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_ADC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
-
-                            /* insert into node context*/
-                            NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
-                            NodeContext[DescriptorCount].NodeCount = 1;
-                            NodeContext[DescriptorCount].Nodes[0] = FilterDescriptor->NodeDescriptorsCount;
-                            DescriptorCount++;
-
-
-                            FilterDescriptor->NodeDescriptorsCount++;
-                        }
-                        else if ((InputTerminalDescriptor->wTerminalType & 0xFF00) == 0x300)
-                        {
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_DAC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_DAC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
@@ -528,7 +565,19 @@ BuildUSBAudioFilterTopology(
                         }
                         else
                         {
-                            DPRINT1("Unexpected input terminal type %x\n", InputTerminalDescriptor->wTerminalType);
+                            /* a microphone, or any other source outside of the bus */
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_ADC;
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_ADC;
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
+
+                            /* insert into node context*/
+                            NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
+                            NodeContext[DescriptorCount].NodeCount = 1;
+                            NodeContext[DescriptorCount].Nodes[0] = FilterDescriptor->NodeDescriptorsCount;
+                            DescriptorCount++;
+
+
+                            FilterDescriptor->NodeDescriptorsCount++;
                         }
                     }
                     else if (InputTerminalDescriptor->bDescriptorSubtype == 0x03 /* OUTPUT_TERMINAL*/)
@@ -537,21 +586,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_SRC;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_SRC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
-
-                            /* insert into node context*/
-                            NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
-                            NodeContext[DescriptorCount].NodeCount = 1;
-                            NodeContext[DescriptorCount].Nodes[0] = FilterDescriptor->NodeDescriptorsCount;
-                            DescriptorCount++;
-
-                            FilterDescriptor->NodeDescriptorsCount++;
-                        }
-                        else if ((InputTerminalDescriptor->wTerminalType & 0xFF00) == 0x300)
-                        {
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_DAC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_DAC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
@@ -563,28 +598,33 @@ BuildUSBAudioFilterTopology(
                         }
                         else
                         {
-                            DPRINT1("Unexpected output terminal type %x\n", InputTerminalDescriptor->wTerminalType);
+                            /* a speaker, or any other destination outside of the bus */
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_DAC;
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_DAC;
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
+
+                            /* insert into node context*/
+                            NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
+                            NodeContext[DescriptorCount].NodeCount = 1;
+                            NodeContext[DescriptorCount].Nodes[0] = FilterDescriptor->NodeDescriptorsCount;
+                            DescriptorCount++;
+
+                            FilterDescriptor->NodeDescriptorsCount++;
                         }
                     }
-
                     else if (InputTerminalDescriptor->bDescriptorSubtype == 0x06 /* FEATURE_UNIT*/)
                     {
                         FeatureUnitDescriptor = (PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR)CommonDescriptor;
 
                         /* get controls from all channels*/
-                        Value = 0;
-                        Length = FeatureUnitDescriptor->bLength - 7;
-                        for (Index = 0; Index < Length; Index++)
-                        {
-                            Value |= FeatureUnitDescriptor->bmaControls[Index];
-                        }
+                        Value = UsbAudioGetFeatureControls(FeatureUnitDescriptor);
 
 
                         if (Value & 0x01) /* MUTE*/
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_MUTE;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_MUTE;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
                             if (AutomationTable)
                             {
                                 AutomationTable->PropertySets = FilterAudioMutePropertySetArray;
@@ -602,7 +642,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_VOLUME;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_VOLUME;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
                             if (AutomationTable)
                             {
                                 AutomationTable->PropertySets = FilterAudioVolumePropertySetArray;
@@ -621,7 +661,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_TONE;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_TONE;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Nodes[NodeContext[DescriptorCount].NodeCount] = FilterDescriptor->NodeDescriptorsCount;
@@ -634,7 +674,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_TONE;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_TONE;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Nodes[NodeContext[DescriptorCount].NodeCount] = FilterDescriptor->NodeDescriptorsCount;
@@ -647,7 +687,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_TONE;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_TONE;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Nodes[NodeContext[DescriptorCount].NodeCount] = FilterDescriptor->NodeDescriptorsCount;
@@ -661,7 +701,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_TONE;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_TONE;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Nodes[NodeContext[DescriptorCount].NodeCount] = FilterDescriptor->NodeDescriptorsCount;
@@ -674,7 +714,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_AGC;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_AGC;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Nodes[NodeContext[DescriptorCount].NodeCount] = FilterDescriptor->NodeDescriptorsCount;
@@ -688,7 +728,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_TONE;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_TONE;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Nodes[NodeContext[DescriptorCount].NodeCount] = FilterDescriptor->NodeDescriptorsCount;
@@ -697,6 +737,7 @@ BuildUSBAudioFilterTopology(
                             FilterDescriptor->NodeDescriptorsCount++;
                         }
                         NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
+                        NodeContext[DescriptorCount].InterfaceNumber = Descriptor->bInterfaceNumber;
                         DescriptorCount++;
 
                     }
@@ -707,7 +748,7 @@ BuildUSBAudioFilterTopology(
                         {
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_SUPERMIX;
                             NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_SUPERMIX;
-                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                            NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                             /* insert into node context*/
                             NodeContext[DescriptorCount].Nodes[NodeContext[DescriptorCount].NodeCount] = FilterDescriptor->NodeDescriptorsCount;
@@ -718,7 +759,7 @@ BuildUSBAudioFilterTopology(
 
                         NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_SUM;
                         NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_SUM;
-                        NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                        NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                         /* insert into node context*/
                         NodeContext[DescriptorCount].Nodes[NodeContext[DescriptorCount].NodeCount] = FilterDescriptor->NodeDescriptorsCount;
@@ -732,7 +773,7 @@ BuildUSBAudioFilterTopology(
                     {
                         NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Type = &KSNODETYPE_MUX;
                         NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].Name = &KSNODETYPE_MUX;
-                        NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocFunction(sizeof(KSAUTOMATION_TABLE));
+                        NodeDescriptors[FilterDescriptor->NodeDescriptorsCount].AutomationTable = AllocDeviceItem(Device, sizeof(KSAUTOMATION_TABLE));
 
                         /* insert into node context*/
                         NodeContext[DescriptorCount].Descriptor = CommonDescriptor;
@@ -753,8 +794,16 @@ BuildUSBAudioFilterTopology(
         }
     }
 
-    /* FIXME determine connections count*/
-    FilterDescriptor->Connections = Connections = AllocFunction(sizeof(KSTOPOLOGY_CONNECTION) * FilterDescriptor->NodeDescriptorsCount * 2);
+    /* A node has a connection to it, or one to it and one from it. Only a selector
+     * can have more */
+    NodeCount = FilterDescriptor->NodeDescriptorsCount * 2;
+    for (Index = 0; Index < DescriptorCount; Index++)
+    {
+        SelectorUnitDescriptor = (PUSB_AUDIO_CONTROL_SELECTOR_UNIT_DESCRIPTOR)NodeContext[Index].Descriptor;
+        if (SelectorUnitDescriptor->bDescriptorSubtype == 0x05 /* SELECTOR_UNIT */)
+            NodeCount += SelectorUnitDescriptor->bNrInPins;
+    }
+    FilterDescriptor->Connections = Connections = AllocDeviceItem(Device, sizeof(KSTOPOLOGY_CONNECTION) * NodeCount);
     if (!FilterDescriptor->Connections)
     {
         /* no memory */
@@ -765,7 +814,6 @@ BuildUSBAudioFilterTopology(
     /* now build connections array */
     DescriptorCount = 0;
     StreamingTerminalIndex = 0;
-    NodeCount = 0;
 
     CountTerminalUnits(DeviceExtension->ConfigurationDescriptor, &NonStreamingTerminalDescriptorCount, &TotalTerminalDescriptorCount);
     StreamingTerminalPinOffset = TotalTerminalDescriptorCount - NonStreamingTerminalDescriptorCount;
@@ -776,7 +824,7 @@ BuildUSBAudioFilterTopology(
     {
         if (Descriptor->bInterfaceSubClass == 0x01) /* AUDIO_CONTROL */
         {
-            InterfaceHeaderDescriptor = (PUSB_AUDIO_CONTROL_INTERFACE_HEADER_DESCRIPTOR)USBD_ParseDescriptors(DeviceExtension->ConfigurationDescriptor, DeviceExtension->ConfigurationDescriptor->wTotalLength, Descriptor, USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
+            InterfaceHeaderDescriptor = UsbAudioGetControlHeader(DeviceExtension->ConfigurationDescriptor, Descriptor);
             if (InterfaceHeaderDescriptor != NULL)
             {
                 CommonDescriptor = USBD_ParseDescriptors(InterfaceHeaderDescriptor, InterfaceHeaderDescriptor->wTotalLength, (PVOID)((ULONG_PTR)InterfaceHeaderDescriptor + InterfaceHeaderDescriptor->bLength), USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
@@ -809,10 +857,9 @@ BuildUSBAudioFilterTopology(
                     else if (InputTerminalDescriptor->bDescriptorSubtype == 0x03 /* OUTPUT_TERMINAL*/)
                     {
                         OutputTerminalDescriptor = (PUSB_AUDIO_CONTROL_OUTPUT_TERMINAL_DESCRIPTOR)CommonDescriptor;
-                        PreviousNodeContext = FindNodeContextWithId(NodeContext, ControlDescriptorCount, OutputTerminalDescriptor->bSourceID);
-                        if (PreviousNodeContext)
+                        if (FindSourceNode(NodeContext, ControlDescriptorCount, OutputTerminalDescriptor->bSourceID, &SourceNode))
                         {
-                            Connections[FilterDescriptor->ConnectionsCount].FromNode = PreviousNodeContext->Nodes[PreviousNodeContext->NodeCount - 1];
+                            Connections[FilterDescriptor->ConnectionsCount].FromNode = SourceNode;
                             Connections[FilterDescriptor->ConnectionsCount].FromNodePin = 0;
                             Connections[FilterDescriptor->ConnectionsCount].ToNodePin = 1;
                             Connections[FilterDescriptor->ConnectionsCount].ToNode = NodeContext[DescriptorCount].Nodes[0];
@@ -843,10 +890,10 @@ BuildUSBAudioFilterTopology(
                     else if (InputTerminalDescriptor->bDescriptorSubtype == 0x06 /* FEATURE_UNIT*/)
                     {
                         FeatureUnitDescriptor = (PUSB_AUDIO_CONTROL_FEATURE_UNIT_DESCRIPTOR)InputTerminalDescriptor;
-                        PreviousNodeContext = FindNodeContextWithId(NodeContext, ControlDescriptorCount, FeatureUnitDescriptor->bSourceID);
-                        if (PreviousNodeContext)
+                        if (NodeContext[DescriptorCount].NodeCount != 0 &&
+                            FindSourceNode(NodeContext, ControlDescriptorCount, FeatureUnitDescriptor->bSourceID, &SourceNode))
                         {
-                            Connections[FilterDescriptor->ConnectionsCount].FromNode = PreviousNodeContext->Nodes[PreviousNodeContext->NodeCount-1];
+                            Connections[FilterDescriptor->ConnectionsCount].FromNode = SourceNode;
                             Connections[FilterDescriptor->ConnectionsCount].FromNodePin = 0;
                             Connections[FilterDescriptor->ConnectionsCount].ToNodePin = 1;
                             Connections[FilterDescriptor->ConnectionsCount].ToNode = NodeContext[DescriptorCount].Nodes[0];
@@ -869,10 +916,9 @@ BuildUSBAudioFilterTopology(
                         for (Index = 0; Index < MixerUnitDescriptor->bNrInPins; Index++)
                         {
                             Value = MixerUnitDescriptor->baSourceID[Index];
-                            PreviousNodeContext = FindNodeContextWithId(NodeContext, ControlDescriptorCount, Value);
-                            if (PreviousNodeContext)
+                            if (FindSourceNode(NodeContext, ControlDescriptorCount, Value, &SourceNode))
                             {
-                                Connections[FilterDescriptor->ConnectionsCount].FromNode = PreviousNodeContext->Nodes[PreviousNodeContext->NodeCount - 1];
+                                Connections[FilterDescriptor->ConnectionsCount].FromNode = SourceNode;
                                 Connections[FilterDescriptor->ConnectionsCount].FromNodePin = 0;
                                 Connections[FilterDescriptor->ConnectionsCount].ToNodePin = 1;
                                 Connections[FilterDescriptor->ConnectionsCount].ToNode = NodeContext[DescriptorCount].Nodes[Index];
@@ -893,10 +939,9 @@ BuildUSBAudioFilterTopology(
                         for (Index = 0; Index < SelectorUnitDescriptor->bNrInPins; Index++)
                         {
                             Value = SelectorUnitDescriptor->baSourceID[Index];
-                            PreviousNodeContext = FindNodeContextWithId(NodeContext, ControlDescriptorCount, Value);
-                            if (PreviousNodeContext)
+                            if (FindSourceNode(NodeContext, ControlDescriptorCount, Value, &SourceNode))
                             {
-                                Connections[FilterDescriptor->ConnectionsCount].FromNode = PreviousNodeContext->Nodes[PreviousNodeContext->NodeCount - 1];
+                                Connections[FilterDescriptor->ConnectionsCount].FromNode = SourceNode;
                                 Connections[FilterDescriptor->ConnectionsCount].FromNodePin = 0;
                                 Connections[FilterDescriptor->ConnectionsCount].ToNodePin = 1;
                                 Connections[FilterDescriptor->ConnectionsCount].ToNode = NodeContext[DescriptorCount].Nodes[0];
@@ -985,7 +1030,7 @@ CountTerminalUnits(
     {
         if (Descriptor->bInterfaceSubClass == 0x01) /* AUDIO_CONTROL */
         {
-            InterfaceHeaderDescriptor = (PUSB_AUDIO_CONTROL_INTERFACE_HEADER_DESCRIPTOR)USBD_ParseDescriptors(ConfigurationDescriptor, ConfigurationDescriptor->wTotalLength, Descriptor, USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
+            InterfaceHeaderDescriptor = UsbAudioGetControlHeader(ConfigurationDescriptor, Descriptor);
             if (InterfaceHeaderDescriptor != NULL)
             {
                 CommonDescriptor = USBD_ParseDescriptors(InterfaceHeaderDescriptor, InterfaceHeaderDescriptor->wTotalLength, (PVOID)((ULONG_PTR)InterfaceHeaderDescriptor + InterfaceHeaderDescriptor->bLength), USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
@@ -1056,7 +1101,8 @@ UsbAudioGetPinCategoryFromTerminalDescriptor(
             return &NodeTypePlayback;
 
     }
-    return NULL;
+    /* any other connector of the device */
+    return &NodeTypeLineConnector;
 }
 
 PUSB_AUDIO_CONTROL_INPUT_TERMINAL_DESCRIPTOR
@@ -1076,7 +1122,7 @@ UsbAudioGetStreamingTerminalDescriptorByIndex(
     {
         if (Descriptor->bInterfaceSubClass == 0x01) /* AUDIO_CONTROL */
         {
-            InterfaceHeaderDescriptor = (PUSB_AUDIO_CONTROL_INTERFACE_HEADER_DESCRIPTOR)USBD_ParseDescriptors(ConfigurationDescriptor, ConfigurationDescriptor->wTotalLength, Descriptor, USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
+            InterfaceHeaderDescriptor = UsbAudioGetControlHeader(ConfigurationDescriptor, Descriptor);
             if (InterfaceHeaderDescriptor != NULL)
             {
                 CommonDescriptor = USBD_ParseDescriptors(InterfaceHeaderDescriptor, InterfaceHeaderDescriptor->wTotalLength, (PVOID)((ULONG_PTR)InterfaceHeaderDescriptor + InterfaceHeaderDescriptor->bLength), USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
@@ -1122,7 +1168,7 @@ UsbAudioGetNonStreamingTerminalDescriptorByIndex(
     {
         if (Descriptor->bInterfaceSubClass == 0x01) /* AUDIO_CONTROL */
         {
-            InterfaceHeaderDescriptor = (PUSB_AUDIO_CONTROL_INTERFACE_HEADER_DESCRIPTOR)USBD_ParseDescriptors(ConfigurationDescriptor, ConfigurationDescriptor->wTotalLength, Descriptor, USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
+            InterfaceHeaderDescriptor = UsbAudioGetControlHeader(ConfigurationDescriptor, Descriptor);
             if (InterfaceHeaderDescriptor != NULL)
             {
                 CommonDescriptor = USBD_ParseDescriptors(InterfaceHeaderDescriptor, InterfaceHeaderDescriptor->wTotalLength, (PVOID)((ULONG_PTR)InterfaceHeaderDescriptor + InterfaceHeaderDescriptor->bLength), USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
@@ -1150,101 +1196,77 @@ UsbAudioGetNonStreamingTerminalDescriptorByIndex(
     return NULL;
 }
 
-VOID
+static
+NTSTATUS
 UsbAudioGetDataRanges(
-    IN PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor,
+    IN PKSDEVICE Device,
     IN UCHAR bTerminalID,
     OUT PKSDATARANGE** OutDataRanges,
     OUT PULONG OutDataRangesCount)
 {
-    PUSB_AUDIO_STREAMING_INTERFACE_DESCRIPTOR StreamingInterfaceDescriptor;
-    PUSB_AUDIO_STREAMING_FORMAT_TYPE_DESCRIPTOR StreamingFormatDescriptor;
-    PUSB_INTERFACE_DESCRIPTOR Descriptor;
+    PDEVICE_EXTENSION DeviceExtension = Device->Context;
+    PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor = DeviceExtension->ConfigurationDescriptor;
+    PUSB_AUDIO_STREAMING_FORMAT_TYPE_DESCRIPTOR Format;
+    PUSB_INTERFACE_DESCRIPTOR Interface;
     PKSDATARANGE_AUDIO DataRangeAudio;
     PKSDATARANGE *DataRangeAudioArray;
-    ULONG NumFrequency, DataRangeCount, DataRangeIndex, Index;
+    ULONG DataRangeCount = 0, DataRangeIndex = 0, Index, SampleRate;
+    UCHAR TerminalId;
 
     /* count all data ranges */
-    DataRangeCount = 0;
-    for (Descriptor = USBD_ParseConfigurationDescriptorEx(ConfigurationDescriptor, ConfigurationDescriptor, -1, -1, USB_DEVICE_CLASS_AUDIO, -1, -1);
-    Descriptor != NULL;
-        Descriptor = USBD_ParseConfigurationDescriptorEx(ConfigurationDescriptor, (PVOID)((ULONG_PTR)Descriptor + Descriptor->bLength), -1, -1, USB_DEVICE_CLASS_AUDIO, -1, -1))
+    for (Interface = UsbAudioNextInterface(ConfigurationDescriptor, ConfigurationDescriptor, USB_AUDIO_SUBCLASS_STREAMING);
+         Interface != NULL;
+         Interface = UsbAudioNextInterface(ConfigurationDescriptor, Interface, USB_AUDIO_SUBCLASS_STREAMING))
     {
-        if (Descriptor->bInterfaceSubClass == 0x02) /* AUDIO_STREAMING */
-        {
-            StreamingInterfaceDescriptor = (PUSB_AUDIO_STREAMING_INTERFACE_DESCRIPTOR)USBD_ParseDescriptors(ConfigurationDescriptor, ConfigurationDescriptor->wTotalLength, Descriptor, USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
-            if (StreamingInterfaceDescriptor != NULL)
-            {
-                ASSERT(StreamingInterfaceDescriptor->bDescriptorSubtype == 0x01);
-                ASSERT(StreamingInterfaceDescriptor->wFormatTag == WAVE_FORMAT_PCM);
-                if (StreamingInterfaceDescriptor->bTerminalLink == bTerminalID)
-                {
-                    DataRangeCount++;
-                    DPRINT1("StreamingInterfaceDescriptor %p TerminalID %x\n", StreamingInterfaceDescriptor, bTerminalID);
-                }
-            }
-            Descriptor = (PUSB_INTERFACE_DESCRIPTOR)StreamingInterfaceDescriptor;
-        }
+        if (UsbAudioGetStreamingFormat(ConfigurationDescriptor, Interface, &TerminalId, &Format) && TerminalId == bTerminalID)
+            DataRangeCount++;
     }
 
-    DataRangeAudioArray = AllocFunction(sizeof(PVOID) * DataRangeCount);
+    if (DataRangeCount == 0)
+        return STATUS_SUCCESS;
+
+    DataRangeAudioArray = AllocDeviceItem(Device, sizeof(PVOID) * DataRangeCount);
     if (DataRangeAudioArray == NULL)
     {
         /* no memory */
-        return;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    DataRangeIndex = 0;
-    for (Descriptor = USBD_ParseConfigurationDescriptorEx(ConfigurationDescriptor, ConfigurationDescriptor, -1, -1, USB_DEVICE_CLASS_AUDIO, -1, -1);
-    Descriptor != NULL;
-        Descriptor = USBD_ParseConfigurationDescriptorEx(ConfigurationDescriptor, (PVOID)((ULONG_PTR)Descriptor + Descriptor->bLength), -1, -1, USB_DEVICE_CLASS_AUDIO, -1, -1))
+    for (Interface = UsbAudioNextInterface(ConfigurationDescriptor, ConfigurationDescriptor, USB_AUDIO_SUBCLASS_STREAMING);
+         Interface != NULL;
+         Interface = UsbAudioNextInterface(ConfigurationDescriptor, Interface, USB_AUDIO_SUBCLASS_STREAMING))
     {
-        if (Descriptor->bInterfaceSubClass == 0x02) /* AUDIO_STREAMING */
+        if (!UsbAudioGetStreamingFormat(ConfigurationDescriptor, Interface, &TerminalId, &Format) || TerminalId != bTerminalID)
+            continue;
+
+        DataRangeAudio = AllocDeviceItem(Device, sizeof(KSDATARANGE_AUDIO));
+        if (DataRangeAudio == NULL)
         {
-            StreamingInterfaceDescriptor = (PUSB_AUDIO_STREAMING_INTERFACE_DESCRIPTOR)USBD_ParseDescriptors(ConfigurationDescriptor, ConfigurationDescriptor->wTotalLength, Descriptor, USB_AUDIO_CONTROL_TERMINAL_DESCRIPTOR_TYPE);
-            if (StreamingInterfaceDescriptor != NULL)
-            {
-                ASSERT(StreamingInterfaceDescriptor->bDescriptorSubtype == 0x01);
-                ASSERT(StreamingInterfaceDescriptor->wFormatTag == WAVE_FORMAT_PCM);
-                if (StreamingInterfaceDescriptor->bTerminalLink == bTerminalID)
-                {
-                    StreamingFormatDescriptor = (PUSB_AUDIO_STREAMING_FORMAT_TYPE_DESCRIPTOR)((ULONG_PTR)StreamingInterfaceDescriptor + StreamingInterfaceDescriptor->bLength);
-                    ASSERT(StreamingFormatDescriptor->bDescriptorType == 0x24);
-                    ASSERT(StreamingFormatDescriptor->bDescriptorSubtype == 0x02);
-                    ASSERT(StreamingFormatDescriptor->bFormatType == 0x01);
-
-                    DataRangeAudio = AllocFunction(sizeof(KSDATARANGE_AUDIO));
-                    if (DataRangeAudio == NULL)
-                    {
-                        /* no memory*/
-                        return;
-                    }
-
-                    DataRangeAudio->DataRange.FormatSize = sizeof(KSDATARANGE_AUDIO);
-                    DataRangeAudio->DataRange.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
-                    DataRangeAudio->DataRange.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
-                    DataRangeAudio->DataRange.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
-                    DataRangeAudio->MaximumChannels = StreamingFormatDescriptor->bNrChannels;
-                    DataRangeAudio->MinimumBitsPerSample = StreamingFormatDescriptor->bBitResolution;
-                    DataRangeAudio->MaximumBitsPerSample = StreamingFormatDescriptor->bBitResolution;
-                    NumFrequency = StreamingFormatDescriptor->bSamFreqType;
-                    DataRangeAudio->MinimumSampleFrequency = MAXULONG;
-                    DataRangeAudio->MaximumSampleFrequency = 0;
-                    for (Index = 0; Index < NumFrequency; Index++)
-                    {
-                        DataRangeAudio->MinimumSampleFrequency = min(StreamingFormatDescriptor->tSamFreq[Index * 3] | StreamingFormatDescriptor->tSamFreq[(Index * 3) + 1] << 8 | StreamingFormatDescriptor->tSamFreq[(Index * 3) + 2] << 16, DataRangeAudio->MinimumSampleFrequency);
-                        DataRangeAudio->MaximumSampleFrequency = max(StreamingFormatDescriptor->tSamFreq[Index * 3] | StreamingFormatDescriptor->tSamFreq[(Index * 3) + 1] << 8 | StreamingFormatDescriptor->tSamFreq[(Index * 3) + 2] << 16, DataRangeAudio->MaximumSampleFrequency);
-                    }
-                    DataRangeAudioArray[DataRangeIndex] = (PKSDATARANGE)DataRangeAudio;
-                    DataRangeIndex++;
-                }
-            }
-            Descriptor = (PUSB_INTERFACE_DESCRIPTOR)StreamingInterfaceDescriptor;
+            /* no memory*/
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
+
+        DataRangeAudio->DataRange.FormatSize = sizeof(KSDATARANGE_AUDIO);
+        DataRangeAudio->DataRange.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+        DataRangeAudio->DataRange.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+        DataRangeAudio->DataRange.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+        DataRangeAudio->MaximumChannels = Format->bNrChannels;
+        DataRangeAudio->MinimumBitsPerSample = Format->bBitResolution;
+        DataRangeAudio->MaximumBitsPerSample = Format->bBitResolution;
+        DataRangeAudio->MinimumSampleFrequency = MAXULONG;
+        DataRangeAudio->MaximumSampleFrequency = 0;
+        for (Index = 0; Index < (Format->bSamFreqType ? Format->bSamFreqType : 2); Index++)
+        {
+            SampleRate = UsbAudioGetSampleRate(Format, Index);
+            DataRangeAudio->MinimumSampleFrequency = min(SampleRate, DataRangeAudio->MinimumSampleFrequency);
+            DataRangeAudio->MaximumSampleFrequency = max(SampleRate, DataRangeAudio->MaximumSampleFrequency);
+        }
+        DataRangeAudioArray[DataRangeIndex++] = (PKSDATARANGE)DataRangeAudio;
     }
 
     *OutDataRanges = DataRangeAudioArray;
     *OutDataRangesCount = DataRangeCount;
+    return STATUS_SUCCESS;
 }
 
 
@@ -1261,6 +1283,7 @@ USBAudioPinBuildDescriptors(
     ULONG NonStreamingTerminalDescriptorCount = 0;
     ULONG Index = 0;
     PUSB_AUDIO_CONTROL_INPUT_TERMINAL_DESCRIPTOR TerminalDescriptor = NULL;
+    NTSTATUS Status;
 
     /* get device extension */
     DeviceExtension = Device->Context;
@@ -1269,7 +1292,7 @@ USBAudioPinBuildDescriptors(
     DPRINT("TotalTerminalDescriptorCount %lu NonStreamingTerminalDescriptorCount %lu\n", TotalTerminalDescriptorCount, NonStreamingTerminalDescriptorCount);
 
     /* allocate pins */
-    Pins = AllocFunction(sizeof(KSPIN_DESCRIPTOR_EX) * TotalTerminalDescriptorCount);
+    Pins = AllocDeviceItem(Device, sizeof(KSPIN_DESCRIPTOR_EX) * TotalTerminalDescriptorCount);
     if (!Pins)
     {
         /* no memory*/
@@ -1282,7 +1305,8 @@ USBAudioPinBuildDescriptors(
         {
             /* irp sink pins*/
             TerminalDescriptor = UsbAudioGetStreamingTerminalDescriptorByIndex(DeviceExtension->ConfigurationDescriptor, Index);
-            ASSERT(TerminalDescriptor != NULL);
+            if (!TerminalDescriptor)
+                return STATUS_DEVICE_CONFIGURATION_ERROR;
 
             Pins[Index].Dispatch = &UsbAudioPinDispatch;
             Pins[Index].PinDescriptor.InterfacesCount = 1;
@@ -1290,7 +1314,9 @@ USBAudioPinBuildDescriptors(
             Pins[Index].PinDescriptor.MediumsCount = 1;
             Pins[Index].PinDescriptor.Mediums = &StandardPinMedium;
             Pins[Index].PinDescriptor.Category = UsbAudioGetPinCategoryFromTerminalDescriptor(TerminalDescriptor);
-            UsbAudioGetDataRanges(DeviceExtension->ConfigurationDescriptor, TerminalDescriptor->bTerminalID, (PKSDATARANGE**)&Pins[Index].PinDescriptor.DataRanges, &Pins[Index].PinDescriptor.DataRangesCount);
+            Status = UsbAudioGetDataRanges(Device, TerminalDescriptor->bTerminalID, (PKSDATARANGE**)&Pins[Index].PinDescriptor.DataRanges, &Pins[Index].PinDescriptor.DataRangesCount);
+            if (!NT_SUCCESS(Status))
+                return Status;
 
             if (TerminalDescriptor->bDescriptorSubtype == USB_AUDIO_OUTPUT_TERMINAL)
             {
@@ -1298,7 +1324,7 @@ USBAudioPinBuildDescriptors(
                 Pins[Index].PinDescriptor.DataFlow = KSPIN_DATAFLOW_OUT;
 
                 /* pin flags */
-                Pins[Index].Flags = KSPIN_FLAG_PROCESS_IN_RUN_STATE_ONLY | KSFILTER_FLAG_CRITICAL_PROCESSING;
+                Pins[Index].Flags = KSPIN_FLAG_PROCESS_IN_RUN_STATE_ONLY | KSPIN_FLAG_CRITICAL_PROCESSING;
             }
             else if (TerminalDescriptor->bDescriptorSubtype == USB_AUDIO_INPUT_TERMINAL)
             {
@@ -1536,11 +1562,11 @@ USBAudioCreateFilterContext(
     NTSTATUS Status;
 
     /* allocate descriptor */
-    FilterDescriptor = AllocFunction(sizeof(KSFILTER_DESCRIPTOR));
+    FilterDescriptor = AllocDeviceItem(Device, sizeof(KSFILTER_DESCRIPTOR));
     if (!FilterDescriptor)
     {
         /* no memory */
-        return USBD_STATUS_INSUFFICIENT_RESOURCES;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     /* init filter descriptor*/
@@ -1552,7 +1578,7 @@ USBAudioCreateFilterContext(
     FilterDescriptor->Categories = &GUID_KSCATEGORY_AUDIO;
 
     /* init component id*/
-    ComponentId = AllocFunction(sizeof(KSCOMPONENTID));
+    ComponentId = AllocDeviceItem(Device, sizeof(KSCOMPONENTID));
     if (!ComponentId)
     {
         /* no memory */
@@ -1562,7 +1588,6 @@ USBAudioCreateFilterContext(
     if (!NT_SUCCESS(Status))
     {
         /* failed*/
-        FreeFunction(ComponentId);
         return Status;
     }
     FilterDescriptor->ComponentId = ComponentId;
@@ -1572,7 +1597,6 @@ USBAudioCreateFilterContext(
     if (!NT_SUCCESS(Status))
     {
         /* failed*/
-        FreeFunction(ComponentId);
         return Status;
     }
 
@@ -1581,7 +1605,6 @@ USBAudioCreateFilterContext(
     if (!NT_SUCCESS(Status))
     {
         /* failed*/
-        FreeFunction(ComponentId);
         return Status;
     }
 

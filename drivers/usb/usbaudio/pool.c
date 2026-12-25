@@ -33,3 +33,19 @@ FreeFunction(
     ExFreePoolWithTag(Item, USBAUDIO_TAG);
 }
 
+/* An item that exists as long as the device */
+PVOID
+AllocDeviceItem(
+    IN PKSDEVICE Device,
+    IN ULONG ItemSize)
+{
+    PVOID Item = AllocFunction(ItemSize);
+
+    if (Item && !NT_SUCCESS(KsAddItemToObjectBag(Device->Bag, Item, ExFreePool)))
+    {
+        FreeFunction(Item);
+        Item = NULL;
+    }
+
+    return Item;
+}

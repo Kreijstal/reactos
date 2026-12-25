@@ -86,102 +86,82 @@ SubmitUrbSync(
     return Status;
 }
 
+static
 NTSTATUS
-NTAPI
 USBAudioSelectConfiguration(
     IN PKSDEVICE Device,
     IN PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor)
 {
-    PDEVICE_EXTENSION DeviceExtension;
+    PDEVICE_EXTENSION DeviceExtension = Device->Context;
     PUSB_INTERFACE_DESCRIPTOR InterfaceDescriptor;
     PUSBD_INTERFACE_LIST_ENTRY InterfaceList;
     PURB Urb;
     NTSTATUS Status;
-    ULONG InterfaceDescriptorCount;
+    ULONG Count = 0;
+    UCHAR SubClass;
 
-    /* alloc item for configuration request */
+    /* alloc item for configuration request, the last entry stays empty */
     InterfaceList = AllocFunction(sizeof(USBD_INTERFACE_LIST_ENTRY) * (ConfigurationDescriptor->bNumInterfaces + 1));
     if (!InterfaceList)
     {
         /* insufficient resources*/
-        return USBD_STATUS_INSUFFICIENT_RESOURCES;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* grab interface descriptor */
-    InterfaceDescriptor = USBD_ParseConfigurationDescriptorEx(ConfigurationDescriptor, ConfigurationDescriptor, -1, -1, USB_DEVICE_CLASS_AUDIO, -1, -1);
-    if (!InterfaceDescriptor)
+    /* the first setting of a streaming interface has no bandwidth */
+    for (SubClass = USB_AUDIO_SUBCLASS_CONTROL; SubClass <= USB_AUDIO_SUBCLASS_MIDI; SubClass++)
     {
-        /* no such interface */
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    /* lets enumerate the interfaces */
-    InterfaceDescriptorCount = 0;
-    while (InterfaceDescriptor != NULL)
-    {
-        if (InterfaceDescriptor->bInterfaceSubClass == 0x01) /* AUDIO_CONTROL*/
+        for (InterfaceDescriptor = UsbAudioNextInterface(ConfigurationDescriptor, ConfigurationDescriptor, SubClass);
+             InterfaceDescriptor != NULL && Count < ConfigurationDescriptor->bNumInterfaces;
+             InterfaceDescriptor = UsbAudioNextInterface(ConfigurationDescriptor, InterfaceDescriptor, SubClass))
         {
-            InterfaceList[InterfaceDescriptorCount++].InterfaceDescriptor = InterfaceDescriptor;
+            if (InterfaceDescriptor->bAlternateSetting == 0)
+                InterfaceList[Count++].InterfaceDescriptor = InterfaceDescriptor;
         }
-        else if (InterfaceDescriptor->bInterfaceSubClass == 0x03) /* MIDI_STREAMING*/
-        {
-            InterfaceList[InterfaceDescriptorCount++].InterfaceDescriptor = InterfaceDescriptor;
-        }
-
-        InterfaceDescriptor = USBD_ParseConfigurationDescriptorEx(ConfigurationDescriptor, (PVOID)((ULONG_PTR)InterfaceDescriptor + InterfaceDescriptor->bLength), -1, -1, USB_DEVICE_CLASS_AUDIO, -1, -1);
     }
 
     /* build urb */
     Urb = USBD_CreateConfigurationRequestEx(ConfigurationDescriptor, InterfaceList);
+    FreeFunction(InterfaceList);
     if (!Urb)
     {
         /* no memory */
-        FreeFunction(InterfaceList);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* device extension */
-    DeviceExtension = Device->Context;
-
     /* submit configuration urb */
     Status = SubmitUrbSync(DeviceExtension->LowerDevice, Urb);
-    if (!NT_SUCCESS(Status))
+    if (NT_SUCCESS(Status))
     {
-        /* free resources */
-        ExFreePool(Urb);
-        FreeFunction(InterfaceList);
-        return Status;
+        /* store configuration handle */
+        DeviceExtension->ConfigurationHandle = Urb->UrbSelectConfiguration.ConfigurationHandle;
     }
 
-    /* store configuration handle */
-    DeviceExtension->ConfigurationHandle = Urb->UrbSelectConfiguration.ConfigurationHandle;
-
-    /* alloc interface info */
-    DeviceExtension->InterfaceInfo = AllocFunction(Urb->UrbSelectConfiguration.Interface.Length);
-    if (DeviceExtension->InterfaceInfo)
-    {
-        /* copy interface info */
-        RtlCopyMemory(DeviceExtension->InterfaceInfo, &Urb->UrbSelectConfiguration.Interface, Urb->UrbSelectConfiguration.Interface.Length);
-    }
-    return STATUS_SUCCESS;
+    ExFreePool(Urb);
+    return Status;
 }
 
+/* Reads a descriptor that exists as long as the device */
+static
 NTSTATUS
-NTAPI
-USBAudioStartDevice(
-    IN PKSDEVICE Device)
+USBAudioReadDescriptor(
+    IN PKSDEVICE Device,
+    IN UCHAR DescriptorType,
+    IN ULONG Length,
+    OUT PVOID *OutDescriptor)
 {
-    PURB Urb;
-    PUSB_DEVICE_DESCRIPTOR DeviceDescriptor;
-    PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor;
-    PDEVICE_EXTENSION DeviceExtension;
+    PDEVICE_EXTENSION DeviceExtension = Device->Context;
+    PVOID Descriptor;
     NTSTATUS Status;
-    ULONG Length;
+    PURB Urb;
 
-    /* get device extension */
-    DeviceExtension = Device->Context;
+    Descriptor = AllocDeviceItem(Device, Length);
+    if (!Descriptor)
+    {
+        /* no memory */
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
-    /* allocate urb */
     Urb = AllocFunction(sizeof(struct _URB_CONTROL_DESCRIPTOR_REQUEST));
     if (!Urb)
     {
@@ -189,96 +169,54 @@ USBAudioStartDevice(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* alloc buffer for device descriptor */
-    DeviceDescriptor = AllocFunction(sizeof(USB_DEVICE_DESCRIPTOR));
-    if (!DeviceDescriptor)
-    {
-        /* insufficient resources */
-        FreeFunction(Urb);
-       return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
     /* build descriptor request */
-    UsbBuildGetDescriptorRequest(Urb, sizeof(struct _URB_CONTROL_DESCRIPTOR_REQUEST), USB_DEVICE_DESCRIPTOR_TYPE, 0, 0, DeviceDescriptor, NULL, sizeof(USB_DEVICE_DESCRIPTOR), NULL);
+    UsbBuildGetDescriptorRequest(Urb, sizeof(struct _URB_CONTROL_DESCRIPTOR_REQUEST), DescriptorType, 0, 0, Descriptor, NULL, Length, NULL);
 
     /* submit urb */
     Status = SubmitUrbSync(DeviceExtension->LowerDevice, Urb);
-    if (!NT_SUCCESS(Status))
-    {
-        /* free resources */
-        FreeFunction(Urb);
-        FreeFunction(DeviceDescriptor);
-        return Status;
-    }
+    if (NT_SUCCESS(Status) && Urb->UrbControlDescriptorRequest.TransferBufferLength < Length)
+        Status = STATUS_DEVICE_DATA_ERROR;
 
-    /* now allocate some space for partial configuration descriptor */
-    ConfigurationDescriptor = AllocFunction(sizeof(USB_CONFIGURATION_DESCRIPTOR));
-    if (!ConfigurationDescriptor)
-    {
-        /* free resources */
-        FreeFunction(Urb);
-        FreeFunction(DeviceDescriptor);
-        return Status;
-    }
-
-    /* build descriptor request */
-    UsbBuildGetDescriptorRequest(Urb, sizeof(struct _URB_CONTROL_DESCRIPTOR_REQUEST), USB_CONFIGURATION_DESCRIPTOR_TYPE, 0, 0, ConfigurationDescriptor, NULL, sizeof(USB_CONFIGURATION_DESCRIPTOR), NULL);
-
-    /* submit urb */
-    Status = SubmitUrbSync(DeviceExtension->LowerDevice, Urb);
-    if (!NT_SUCCESS(Status))
-    {
-        /* free resources */
-        FreeFunction(Urb);
-        FreeFunction(DeviceDescriptor);
-        FreeFunction(ConfigurationDescriptor);
-        return Status;
-    }
-
-    /* backup length */
-    Length = ConfigurationDescriptor->wTotalLength;
-
-    /* free old descriptor */
-    FreeFunction(ConfigurationDescriptor);
-
-    /* now allocate some space for full configuration descriptor */
-    ConfigurationDescriptor = AllocFunction(Length);
-    if (!ConfigurationDescriptor)
-    {
-        /* free resources */
-        FreeFunction(Urb);
-        FreeFunction(DeviceDescriptor);
-        return Status;
-    }
-
-    /* build descriptor request */
-    UsbBuildGetDescriptorRequest(Urb, sizeof(struct _URB_CONTROL_DESCRIPTOR_REQUEST), USB_CONFIGURATION_DESCRIPTOR_TYPE, 0, 0, ConfigurationDescriptor, NULL, Length, NULL);
-
-    /* submit urb */
-    Status = SubmitUrbSync(DeviceExtension->LowerDevice, Urb);
-
-    /* free urb */
     FreeFunction(Urb);
-    if (!NT_SUCCESS(Status))
-    {
-        /* free resources */
-        FreeFunction(DeviceDescriptor);
-        FreeFunction(ConfigurationDescriptor);
-        return Status;
-    }
-
-    /* lets add to object bag */
-    KsAddItemToObjectBag(Device->Bag, DeviceDescriptor, ExFreePool);
-    KsAddItemToObjectBag(Device->Bag, ConfigurationDescriptor, ExFreePool);
-
-    Status = USBAudioSelectConfiguration(Device, ConfigurationDescriptor);
-    if (NT_SUCCESS(Status))
-    {
-
-        DeviceExtension->ConfigurationDescriptor = ConfigurationDescriptor;
-        DeviceExtension->DeviceDescriptor = DeviceDescriptor;
-    }
+    *OutDescriptor = Descriptor;
     return Status;
+}
+
+NTSTATUS
+NTAPI
+USBAudioStartDevice(
+    IN PKSDEVICE Device)
+{
+    PDEVICE_EXTENSION DeviceExtension = Device->Context;
+    PUSB_CONFIGURATION_DESCRIPTOR ConfigurationDescriptor;
+    NTSTATUS Status;
+    ULONG Length;
+
+    Status = USBAudioReadDescriptor(Device, USB_DEVICE_DESCRIPTOR_TYPE, sizeof(USB_DEVICE_DESCRIPTOR), (PVOID*)&DeviceExtension->DeviceDescriptor);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The first part of the configuration has the length of all of it */
+    Status = USBAudioReadDescriptor(Device, USB_CONFIGURATION_DESCRIPTOR_TYPE, sizeof(USB_CONFIGURATION_DESCRIPTOR), (PVOID*)&ConfigurationDescriptor);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Length = ConfigurationDescriptor->wTotalLength;
+    if (Length < sizeof(USB_CONFIGURATION_DESCRIPTOR))
+        return STATUS_DEVICE_DATA_ERROR;
+
+    Status = USBAudioReadDescriptor(Device, USB_CONFIGURATION_DESCRIPTOR_TYPE, Length, (PVOID*)&ConfigurationDescriptor);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (!UsbAudioCheckConfiguration(ConfigurationDescriptor, Length))
+    {
+        DPRINT1("The descriptors of the device are not those of a USB audio 1.0 device\n");
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    DeviceExtension->ConfigurationDescriptor = ConfigurationDescriptor;
+    return USBAudioSelectConfiguration(Device, ConfigurationDescriptor);
 }
 
 
@@ -306,7 +244,7 @@ USBAudioPnPStart(
     if (!Device->Started)
     {
         /* alloc context  */
-        DeviceExtension = AllocFunction(sizeof(DEVICE_EXTENSION));
+        DeviceExtension = AllocDeviceItem(Device, sizeof(DEVICE_EXTENSION));
         if (DeviceExtension == NULL)
         {
              /* insufficient resources */
@@ -317,8 +255,8 @@ USBAudioPnPStart(
         Device->Context = DeviceExtension;
         DeviceExtension->LowerDevice = Device->NextDeviceObject;
 
-        /* add to object bag*/
-        KsAddItemToObjectBag(Device->Bag, Device->Context, ExFreePool);
+        InitializeListHead(&DeviceExtension->PinList);
+        KeInitializeMutex(&DeviceExtension->PinListMutex, 0);
 
         /* init device*/
         Status = USBAudioStartDevice(Device);
@@ -357,8 +295,9 @@ USBAudioPnPStop(
   _In_ PKSDEVICE Device,
   _In_ PIRP      Irp)
 {
-    /* TODO: stop device */
-	UNIMPLEMENTED;
+    /* this ends the transfers of a pin whose client did not stop it */
+    if (Device->Context)
+        USBAudioStopPins(Device->Context);
 }
 
 NTSTATUS
@@ -387,8 +326,9 @@ USBAudioPnPRemove(
   _In_ PKSDEVICE Device,
   _In_ PIRP      Irp)
 {
-    /* TODO: stop device */
-	UNIMPLEMENTED;
+    /* this ends the transfers of a pin whose client did not stop it */
+    if (Device->Context)
+        USBAudioStopPins(Device->Context);
 }
 
 NTSTATUS
@@ -398,9 +338,9 @@ USBAudioPnPQueryCapabilities(
   _In_    PIRP                 Irp,
   _Inout_ PDEVICE_CAPABILITIES Capabilities)
 {
-    /* TODO: set caps */
-	UNIMPLEMENTED;
-	return STATUS_SUCCESS;
+    /* there is nothing to write back before the device is unplugged */
+    Capabilities->SurpriseRemovalOK = TRUE;
+    return STATUS_SUCCESS;
 }
 
 VOID
@@ -409,8 +349,13 @@ USBAudioPnPSurpriseRemoval(
   _In_ PKSDEVICE Device,
   _In_ PIRP      Irp)
 {
-    /* TODO: stop streams */
-	UNIMPLEMENTED;
+    PDEVICE_EXTENSION DeviceExtension = Device->Context;
+
+    if (DeviceExtension)
+    {
+        DeviceExtension->Removed = TRUE;
+        USBAudioStopPins(DeviceExtension);
+    }
 }
 
 NTSTATUS
@@ -436,8 +381,7 @@ USBAudioPnPSetPower(
   _In_ DEVICE_POWER_STATE To,
   _In_ DEVICE_POWER_STATE From)
 {
-    /* TODO: stop streams */
-	UNIMPLEMENTED;
+    /* TODO: select the interfaces of the open pins again when power returns */
 }
 
 NTSTATUS
