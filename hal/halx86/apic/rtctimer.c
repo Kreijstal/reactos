@@ -191,6 +191,29 @@ HalpInitializeClock(VOID)
     DPRINT1("Clock initialized\n");
 }
 
+/*
+ * The interrupt line stays active until register C has been read, and the
+ * I/O APIC input is edge triggered: if that read gets lost, there is never
+ * another clock interrupt. The firmware can select another register between
+ * our two port accesses, from an SMI. So check that this was register C, and
+ * that it is clear at the end.
+ */
+static
+VOID
+HalpAcknowledgeRtcInterrupt(VOID)
+{
+    BOOLEAN Acknowledged = FALSE;
+    ULONG i;
+
+    for (i = 0; i < 10; i++)
+    {
+        if (HalpReadCmos(RTC_REGISTER_C) & RTC_REG_C_IRQ)
+            Acknowledged = TRUE;
+        else if (Acknowledged || (i >= 2))
+            break;
+    }
+}
+
 VOID
 FASTCALL
 HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
@@ -224,7 +247,7 @@ HalpClockInterruptHandler(IN PKTRAP_FRAME TrapFrame)
     if (!HalpClockUsesApicTimer)
     {
         HalpAcquireCmosSpinLock();
-        HalpReadCmos(RTC_REGISTER_C);
+        HalpAcknowledgeRtcInterrupt();
         HalpReleaseCmosSpinLock();
     }
 
