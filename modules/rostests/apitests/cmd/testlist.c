@@ -3,6 +3,7 @@
 
 extern void func_attrib(void);
 extern void func_attrib_link(void);
+extern void func_cacls(void);
 extern void func_cd(void);
 extern void func_certutil(void);
 extern void func_completion(void);
@@ -23,6 +24,7 @@ const struct test winetest_testlist[] =
 {
     { "attrib", func_attrib },
     { "attrib_link", func_attrib_link },
+    { "cacls", func_cacls },
     { "cd", func_cd },
     { "certutil", func_certutil },
     { "completion", func_completion },

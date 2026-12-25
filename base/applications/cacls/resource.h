@@ -39,3 +39,7 @@
 #define IDS_READ_CONTROL             137
 #define IDS_DELETE                   138
 #define IDS_STANDARD_RIGHTS_ALL      139
+
+#define IDS_ARE_YOU_SURE             140
+#define IDS_PROCESSED_FILE           141
+#define IDS_PROCESSED_DIR            142
