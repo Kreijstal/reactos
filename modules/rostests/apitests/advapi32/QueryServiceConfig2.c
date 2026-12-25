@@ -7,6 +7,16 @@
 
 #include "precomp.h"
 
+/* The registry value has 32-bit fields on 64-bit Windows as well */
+typedef struct _STORED_FAILURE_ACTIONS
+{
+    DWORD dwResetPeriod;
+    DWORD RebootMsg;
+    DWORD Command;
+    DWORD cActions;
+    DWORD Actions;
+} STORED_FAILURE_ACTIONS, *PSTORED_FAILURE_ACTIONS;
+
 #define TESTING_SERVICEW     L"Spooler"
 #define TESTING_SERVICEA      "Spooler"
 
@@ -187,7 +197,7 @@ static int QueryConfig2W(SC_HANDLE hService, LPCWSTR serviceName, DWORD dwInfoLe
         case SERVICE_CONFIG_FAILURE_ACTIONS:
         {
             LPSERVICE_FAILURE_ACTIONSW lpFailureActions1 = (LPSERVICE_FAILURE_ACTIONSW)lpBuffer;
-            LPSERVICE_FAILURE_ACTIONSW lpFailureActions2 = NULL;
+            PSTORED_FAILURE_ACTIONS lpFailureActions2 = NULL;
             LPWSTR lpRebootMessage  = NULL;
             LPWSTR lpFailureCommand = NULL;
             DWORD  i = 0;
@@ -225,21 +235,19 @@ static int QueryConfig2W(SC_HANDLE hService, LPCWSTR serviceName, DWORD dwInfoLe
 
             /* Check the values */
             ok(lpFailureActions1->dwResetPeriod == lpFailureActions2->dwResetPeriod, "lpFailureActions1->dwResetPeriod != lpFailureActions2->dwResetPeriod\n");
-#ifndef _M_AMD64 // Fails on Win 2003 x64
             ok(lpFailureActions1->cActions == lpFailureActions2->cActions, "lpFailureActions1->cActions != lpFailureActions2->cActions\n");
-#endif
             /* Compare the actions */
             if (lpFailureActions1->cActions == lpFailureActions2->cActions)
             {
-                lpFailureActions2->lpsaActions = (lpFailureActions2->cActions > 0 ? (LPSC_ACTION)(lpFailureActions2 + 1) : NULL);
+                LPSC_ACTION lpActions2 = (LPSC_ACTION)(lpFailureActions2 + 1);
 
                 if (lpFailureActions1->cActions > 0 &&
                     lpFailureActions1->lpsaActions != NULL)
                 {
                     for (i = 0; i < lpFailureActions1->cActions; ++i)
                     {
-                        ok(lpFailureActions1->lpsaActions[i].Type  == lpFailureActions2->lpsaActions[i].Type , "lpFailureActions1->lpsaActions[%lu].Type  != lpFailureActions2->lpsaActions[%lu].Type\n" , i, i);
-                        ok(lpFailureActions1->lpsaActions[i].Delay == lpFailureActions2->lpsaActions[i].Delay, "lpFailureActions1->lpsaActions[%lu].Delay != lpFailureActions2->lpsaActions[%lu].Delay\n", i, i);
+                        ok(lpFailureActions1->lpsaActions[i].Type  == lpActions2[i].Type , "lpFailureActions1->lpsaActions[%lu].Type  != lpFailureActions2->lpsaActions[%lu].Type\n" , i, i);
+                        ok(lpFailureActions1->lpsaActions[i].Delay == lpActions2[i].Delay, "lpFailureActions1->lpsaActions[%lu].Delay != lpFailureActions2->lpsaActions[%lu].Delay\n", i, i);
                     }
                 }
             }
@@ -380,7 +388,7 @@ static int QueryConfig2A(SC_HANDLE hService, LPCSTR serviceName, DWORD dwInfoLev
         case SERVICE_CONFIG_FAILURE_ACTIONS:
         {
             LPSERVICE_FAILURE_ACTIONSA lpFailureActions1 = (LPSERVICE_FAILURE_ACTIONSA)lpBuffer;
-            LPSERVICE_FAILURE_ACTIONSA lpFailureActions2 = NULL;
+            PSTORED_FAILURE_ACTIONS lpFailureActions2 = NULL;
             LPSTR lpRebootMessage  = NULL;
             LPSTR lpFailureCommand = NULL;
             DWORD i = 0;
@@ -418,22 +426,20 @@ static int QueryConfig2A(SC_HANDLE hService, LPCSTR serviceName, DWORD dwInfoLev
 
             /* Check the values */
             ok(lpFailureActions1->dwResetPeriod == lpFailureActions2->dwResetPeriod, "lpFailureActions1->dwResetPeriod != lpFailureActions2->dwResetPeriod\n");
-#ifndef _M_AMD64 // Fails on Win 2003 x64
             ok(lpFailureActions1->cActions == lpFailureActions2->cActions, "lpFailureActions1->cActions != lpFailureActions2->cActions\n");
-#endif
 
             /* Compare the actions */
             if (lpFailureActions1->cActions == lpFailureActions2->cActions)
             {
-                lpFailureActions2->lpsaActions = (lpFailureActions2->cActions > 0 ? (LPSC_ACTION)(lpFailureActions2 + 1) : NULL);
+                LPSC_ACTION lpActions2 = (LPSC_ACTION)(lpFailureActions2 + 1);
 
                 if (lpFailureActions1->cActions > 0 &&
                     lpFailureActions1->lpsaActions != NULL)
                 {
                     for (i = 0; i < lpFailureActions1->cActions; ++i)
                     {
-                        ok(lpFailureActions1->lpsaActions[i].Type  == lpFailureActions2->lpsaActions[i].Type , "lpFailureActions1->lpsaActions[%lu].Type  != lpFailureActions2->lpsaActions[%lu].Type\n" , i, i);
-                        ok(lpFailureActions1->lpsaActions[i].Delay == lpFailureActions2->lpsaActions[i].Delay, "lpFailureActions1->lpsaActions[%lu].Delay != lpFailureActions2->lpsaActions[%lu].Delay\n", i, i);
+                        ok(lpFailureActions1->lpsaActions[i].Type  == lpActions2[i].Type , "lpFailureActions1->lpsaActions[%lu].Type  != lpFailureActions2->lpsaActions[%lu].Type\n" , i, i);
+                        ok(lpFailureActions1->lpsaActions[i].Delay == lpActions2[i].Delay, "lpFailureActions1->lpsaActions[%lu].Delay != lpFailureActions2->lpsaActions[%lu].Delay\n", i, i);
                     }
                 }
             }

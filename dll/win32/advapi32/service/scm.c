@@ -11,6 +11,7 @@
 /* INCLUDES ******************************************************************/
 
 #include <advapi32.h>
+#include <services/scmwire.h>
 WINE_DEFAULT_DEBUG_CHANNEL(advapi);
 
 NTSTATUS
@@ -963,7 +964,6 @@ EnumDependentServicesA(SC_HANDLE hService,
     LPENUM_SERVICE_STATUSA lpStatusPtr;
     DWORD dwBufferSize;
     DWORD dwError;
-    DWORD dwCount;
 
     TRACE("EnumDependentServicesA(%p %lu %p %lu %p %p)\n",
           hService, dwServiceState, lpServices, cbBufSize,
@@ -997,18 +997,7 @@ EnumDependentServicesA(SC_HANDLE hService,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
-        for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
-        {
-            if (lpStatusPtr->lpServiceName)
-                lpStatusPtr->lpServiceName =
-                    (LPSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpServiceName);
-
-            if (lpStatusPtr->lpDisplayName)
-                lpStatusPtr->lpDisplayName =
-                    (LPSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpDisplayName);
-
-            lpStatusPtr++;
-        }
+        ScmUnpackEnumStatus(lpStatusPtr, *lpServicesReturned);
     }
 
     if (dwError != ERROR_SUCCESS)
@@ -1041,7 +1030,6 @@ EnumDependentServicesW(SC_HANDLE hService,
     LPENUM_SERVICE_STATUSW lpStatusPtr;
     DWORD dwBufferSize;
     DWORD dwError;
-    DWORD dwCount;
 
     TRACE("EnumDependentServicesW(%p %lu %p %lu %p %p)\n",
           hService, dwServiceState, lpServices, cbBufSize,
@@ -1075,18 +1063,7 @@ EnumDependentServicesW(SC_HANDLE hService,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
-        for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
-        {
-            if (lpStatusPtr->lpServiceName)
-                lpStatusPtr->lpServiceName =
-                    (LPWSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpServiceName);
-
-            if (lpStatusPtr->lpDisplayName)
-                lpStatusPtr->lpDisplayName =
-                    (LPWSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpDisplayName);
-
-            lpStatusPtr++;
-        }
+        ScmUnpackEnumStatus(lpStatusPtr, *lpServicesReturned);
     }
 
     if (dwError != ERROR_SUCCESS)
@@ -1122,7 +1099,6 @@ EnumServiceGroupW(SC_HANDLE hSCManager,
     LPENUM_SERVICE_STATUSW lpStatusPtr;
     DWORD dwBufferSize;
     DWORD dwError;
-    DWORD dwCount;
 
     TRACE("EnumServiceGroupW(%p %lu %lu %p %lu %p %p %p %s)\n",
           hSCManager, dwServiceType, dwServiceState, lpServices,
@@ -1186,18 +1162,7 @@ EnumServiceGroupW(SC_HANDLE hSCManager,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
-        for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
-        {
-            if (lpStatusPtr->lpServiceName)
-                lpStatusPtr->lpServiceName =
-                    (LPWSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpServiceName);
-
-            if (lpStatusPtr->lpDisplayName)
-                lpStatusPtr->lpDisplayName =
-                    (LPWSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpDisplayName);
-
-            lpStatusPtr++;
-        }
+        ScmUnpackEnumStatus(lpStatusPtr, *lpServicesReturned);
     }
 
     if (dwError != ERROR_SUCCESS)
@@ -1232,7 +1197,6 @@ EnumServicesStatusA(SC_HANDLE hSCManager,
     LPENUM_SERVICE_STATUSA lpStatusPtr;
     DWORD dwBufferSize;
     DWORD dwError;
-    DWORD dwCount;
 
     TRACE("EnumServicesStatusA(%p %lu %lu %p %lu %p %p %p)\n",
           hSCManager, dwServiceType, dwServiceState, lpServices,
@@ -1280,18 +1244,7 @@ EnumServicesStatusA(SC_HANDLE hSCManager,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
-        for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
-        {
-            if (lpStatusPtr->lpServiceName)
-                lpStatusPtr->lpServiceName =
-                    (LPSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpServiceName);
-
-            if (lpStatusPtr->lpDisplayName)
-                lpStatusPtr->lpDisplayName =
-                    (LPSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpDisplayName);
-
-            lpStatusPtr++;
-        }
+        ScmUnpackEnumStatus(lpStatusPtr, *lpServicesReturned);
     }
 
     if (dwError != ERROR_SUCCESS)
@@ -1326,7 +1279,6 @@ EnumServicesStatusW(SC_HANDLE hSCManager,
     LPENUM_SERVICE_STATUSW lpStatusPtr;
     DWORD dwBufferSize;
     DWORD dwError;
-    DWORD dwCount;
 
     TRACE("EnumServicesStatusW(%p %lu %lu %p %lu %p %p %p)\n",
           hSCManager, dwServiceType, dwServiceState, lpServices,
@@ -1374,18 +1326,7 @@ EnumServicesStatusW(SC_HANDLE hSCManager,
 
     if (dwError == ERROR_SUCCESS || dwError == ERROR_MORE_DATA)
     {
-        for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
-        {
-            if (lpStatusPtr->lpServiceName)
-                lpStatusPtr->lpServiceName =
-                    (LPWSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpServiceName);
-
-            if (lpStatusPtr->lpDisplayName)
-                lpStatusPtr->lpDisplayName =
-                    (LPWSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpDisplayName);
-
-            lpStatusPtr++;
-        }
+        ScmUnpackEnumStatus(lpStatusPtr, *lpServicesReturned);
     }
 
     if (dwError != ERROR_SUCCESS)
@@ -1422,7 +1363,6 @@ EnumServicesStatusExA(SC_HANDLE hSCManager,
     LPENUM_SERVICE_STATUS_PROCESSA lpStatusPtr;
     DWORD dwBufferSize;
     DWORD dwError;
-    DWORD dwCount;
 
     TRACE("EnumServicesStatusExA(%p %lu %lu %p %lu %p %p %p %s)\n",
           hSCManager, dwServiceType, dwServiceState, lpServices,
@@ -1481,18 +1421,7 @@ EnumServicesStatusExA(SC_HANDLE hSCManager,
     {
         if (InfoLevel == SC_ENUM_PROCESS_INFO)
         {
-            for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
-            {
-                if (lpStatusPtr->lpServiceName)
-                    lpStatusPtr->lpServiceName =
-                        (LPSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpServiceName);
-
-                if (lpStatusPtr->lpDisplayName)
-                    lpStatusPtr->lpDisplayName =
-                        (LPSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpDisplayName);
-
-                lpStatusPtr++;
-            }
+            ScmUnpackEnumStatusProcess(lpStatusPtr, *lpServicesReturned);
         }
     }
 
@@ -1530,7 +1459,6 @@ EnumServicesStatusExW(SC_HANDLE hSCManager,
     LPENUM_SERVICE_STATUS_PROCESSW lpStatusPtr;
     DWORD dwBufferSize;
     DWORD dwError;
-    DWORD dwCount;
 
     TRACE("EnumServicesStatusExW(%p %lu %lu %p %lu %p %p %p %s)\n",
           hSCManager, dwServiceType, dwServiceState, lpServices,
@@ -1589,18 +1517,7 @@ EnumServicesStatusExW(SC_HANDLE hSCManager,
     {
         if (InfoLevel == SC_ENUM_PROCESS_INFO)
         {
-            for (dwCount = 0; dwCount < *lpServicesReturned; dwCount++)
-            {
-                if (lpStatusPtr->lpServiceName)
-                    lpStatusPtr->lpServiceName =
-                        (LPWSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpServiceName);
-
-                if (lpStatusPtr->lpDisplayName)
-                    lpStatusPtr->lpDisplayName =
-                        (LPWSTR)((ULONG_PTR)lpServices + (ULONG_PTR)lpStatusPtr->lpDisplayName);
-
-                lpStatusPtr++;
-            }
+            ScmUnpackEnumStatusProcess(lpStatusPtr, *lpServicesReturned);
         }
     }
 
@@ -2290,31 +2207,7 @@ QueryServiceConfigA(SC_HANDLE hService,
         return FALSE;
     }
 
-    /* Adjust the pointers */
-    if (lpConfigPtr->lpBinaryPathName)
-        lpConfigPtr->lpBinaryPathName =
-            (LPSTR)((ULONG_PTR)lpConfigPtr +
-                    (ULONG_PTR)lpConfigPtr->lpBinaryPathName);
-
-    if (lpConfigPtr->lpLoadOrderGroup)
-        lpConfigPtr->lpLoadOrderGroup =
-            (LPSTR)((ULONG_PTR)lpConfigPtr +
-                    (ULONG_PTR)lpConfigPtr->lpLoadOrderGroup);
-
-    if (lpConfigPtr->lpDependencies)
-        lpConfigPtr->lpDependencies =
-            (LPSTR)((ULONG_PTR)lpConfigPtr +
-                    (ULONG_PTR)lpConfigPtr->lpDependencies);
-
-    if (lpConfigPtr->lpServiceStartName)
-        lpConfigPtr->lpServiceStartName =
-            (LPSTR)((ULONG_PTR)lpConfigPtr +
-                    (ULONG_PTR)lpConfigPtr->lpServiceStartName);
-
-    if (lpConfigPtr->lpDisplayName)
-        lpConfigPtr->lpDisplayName =
-           (LPSTR)((ULONG_PTR)lpConfigPtr +
-                   (ULONG_PTR)lpConfigPtr->lpDisplayName);
+    ScmUnpackConfig(lpConfigPtr);
 
     TRACE("QueryServiceConfigA() done\n");
 
@@ -2373,31 +2266,7 @@ QueryServiceConfigW(SC_HANDLE hService,
         return FALSE;
     }
 
-    /* Adjust the pointers */
-    if (lpConfigPtr->lpBinaryPathName)
-        lpConfigPtr->lpBinaryPathName =
-            (LPWSTR)((ULONG_PTR)lpConfigPtr +
-                     (ULONG_PTR)lpConfigPtr->lpBinaryPathName);
-
-    if (lpConfigPtr->lpLoadOrderGroup)
-        lpConfigPtr->lpLoadOrderGroup =
-            (LPWSTR)((ULONG_PTR)lpConfigPtr +
-                     (ULONG_PTR)lpConfigPtr->lpLoadOrderGroup);
-
-    if (lpConfigPtr->lpDependencies)
-        lpConfigPtr->lpDependencies =
-            (LPWSTR)((ULONG_PTR)lpConfigPtr +
-                     (ULONG_PTR)lpConfigPtr->lpDependencies);
-
-    if (lpConfigPtr->lpServiceStartName)
-        lpConfigPtr->lpServiceStartName =
-            (LPWSTR)((ULONG_PTR)lpConfigPtr +
-                     (ULONG_PTR)lpConfigPtr->lpServiceStartName);
-
-    if (lpConfigPtr->lpDisplayName)
-        lpConfigPtr->lpDisplayName =
-           (LPWSTR)((ULONG_PTR)lpConfigPtr +
-                    (ULONG_PTR)lpConfigPtr->lpDisplayName);
+    ScmUnpackConfig(lpConfigPtr);
 
     TRACE("QueryServiceConfigW() done\n");
 
@@ -2488,31 +2357,11 @@ QueryServiceConfig2A(SC_HANDLE hService,
     switch (dwInfoLevel)
     {
         case SERVICE_CONFIG_DESCRIPTION:
-            {
-                LPSERVICE_DESCRIPTIONA lpPtr = (LPSERVICE_DESCRIPTIONA)lpTempBuffer;
-
-                if (lpPtr->lpDescription != NULL)
-                    lpPtr->lpDescription =
-                        (LPSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpDescription);
-            }
+            ScmUnpackDescription(lpTempBuffer);
             break;
 
         case SERVICE_CONFIG_FAILURE_ACTIONS:
-            {
-                LPSERVICE_FAILURE_ACTIONSA lpPtr = (LPSERVICE_FAILURE_ACTIONSA)lpTempBuffer;
-
-                if (lpPtr->lpRebootMsg != NULL)
-                    lpPtr->lpRebootMsg =
-                        (LPSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpRebootMsg);
-
-                if (lpPtr->lpCommand != NULL)
-                    lpPtr->lpCommand =
-                        (LPSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpCommand);
-
-                if (lpPtr->lpsaActions != NULL)
-                    lpPtr->lpsaActions =
-                        (LPSC_ACTION)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpsaActions);
-            }
+            ScmUnpackFailureActions(lpTempBuffer);
             break;
     }
 
@@ -2605,31 +2454,11 @@ QueryServiceConfig2W(SC_HANDLE hService,
     switch (dwInfoLevel)
     {
         case SERVICE_CONFIG_DESCRIPTION:
-            {
-                LPSERVICE_DESCRIPTIONW lpPtr = (LPSERVICE_DESCRIPTIONW)lpTempBuffer;
-
-                if (lpPtr->lpDescription != NULL)
-                    lpPtr->lpDescription =
-                        (LPWSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpDescription);
-            }
+            ScmUnpackDescription(lpTempBuffer);
             break;
 
         case SERVICE_CONFIG_FAILURE_ACTIONS:
-            {
-                LPSERVICE_FAILURE_ACTIONSW lpPtr = (LPSERVICE_FAILURE_ACTIONSW)lpTempBuffer;
-
-                if (lpPtr->lpRebootMsg != NULL)
-                    lpPtr->lpRebootMsg =
-                        (LPWSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpRebootMsg);
-
-                if (lpPtr->lpCommand != NULL)
-                    lpPtr->lpCommand =
-                        (LPWSTR)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpCommand);
-
-                if (lpPtr->lpsaActions != NULL)
-                    lpPtr->lpsaActions =
-                        (LPSC_ACTION)((ULONG_PTR)lpPtr + (ULONG_PTR)lpPtr->lpsaActions);
-            }
+            ScmUnpackFailureActions(lpTempBuffer);
             break;
     }
 
@@ -2689,11 +2518,7 @@ QueryServiceLockStatusA(SC_HANDLE hSCManager,
         return FALSE;
     }
 
-    if (lpStatusPtr->lpLockOwner != NULL)
-    {
-        lpStatusPtr->lpLockOwner =
-            (LPSTR)((ULONG_PTR)lpStatusPtr + (ULONG_PTR)lpStatusPtr->lpLockOwner);
-    }
+    ScmUnpackLockStatus(lpStatusPtr);
 
     TRACE("QueryServiceLockStatusA() done\n");
 
@@ -2751,11 +2576,7 @@ QueryServiceLockStatusW(SC_HANDLE hSCManager,
         return FALSE;
     }
 
-    if (lpStatusPtr->lpLockOwner != NULL)
-    {
-        lpStatusPtr->lpLockOwner =
-            (LPWSTR)((ULONG_PTR)lpStatusPtr + (ULONG_PTR)lpStatusPtr->lpLockOwner);
-    }
+    ScmUnpackLockStatus(lpStatusPtr);
 
     TRACE("QueryServiceLockStatusW() done\n");
 

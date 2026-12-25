@@ -2858,6 +2858,7 @@ REnumDependentServicesW(
         lpServicesPtr++;
     }
 
+    ScmPackEnumStatus(lpServices, dwServicesReturned);
     *lpServicesReturned = dwServicesReturned;
 
 Done:
@@ -3214,6 +3215,7 @@ RQueryServiceConfigW(
         }
 
         lpServiceConfig->lpDisplayName = (LPWSTR)((ULONG_PTR)lpStr - (ULONG_PTR)lpServiceConfig);
+        ScmPackConfig(lpServiceConfig);
     }
 
     if (pcbBytesNeeded != NULL)
@@ -3905,6 +3907,7 @@ REnumDependentServicesA(
         lpServicesPtr++;
     }
 
+    ScmPackEnumStatus(lpServices, dwServicesReturned);
     *lpServicesReturned = dwServicesReturned;
 
 Done:
@@ -3933,7 +3936,7 @@ REnumServicesStatusA(
     LPBOUNDED_DWORD_256K lpResumeHandle)
 {
     LPENUM_SERVICE_STATUSW lpStatusPtrW = NULL;
-    LPENUM_SERVICE_STATUSW lpStatusPtrIncrW;
+    PSCM_WIRE_ENUM_STATUS lpStatusPtrIncrW;
     LPENUM_SERVICE_STATUSA lpStatusPtrA = NULL;
     LPWSTR lpStringPtrW;
     LPSTR lpStringPtrA;
@@ -3970,7 +3973,7 @@ REnumServicesStatusA(
     if (*lpServicesReturned == 0)
         goto Done;
 
-    lpStatusPtrIncrW = lpStatusPtrW;
+    lpStatusPtrIncrW = (PVOID)lpStatusPtrW;
     lpStatusPtrA = (LPENUM_SERVICE_STATUSA)lpBuffer;
     lpStringPtrA = (LPSTR)((ULONG_PTR)lpBuffer +
                   *lpServicesReturned * sizeof(ENUM_SERVICE_STATUSA));
@@ -4015,6 +4018,8 @@ REnumServicesStatusA(
         lpStatusPtrIncrW++;
         lpStatusPtrA++;
     }
+
+    ScmPackEnumStatus(lpBuffer, *lpServicesReturned);
 
 Done:
     if (lpStatusPtrW)
@@ -4308,6 +4313,7 @@ RQueryServiceConfigA(
         }
 
         lpServiceConfig->lpDisplayName = (LPSTR)((ULONG_PTR)lpStr - (ULONG_PTR)lpServiceConfig);
+        ScmPackConfig(lpServiceConfig);
     }
 
     if (pcbBytesNeeded != NULL)
@@ -5023,6 +5029,8 @@ REnumServiceGroupW(
         dwRequiredSize += dwSize;
     }
 
+    ScmPackEnumStatus(lpBuffer, dwServiceCount);
+
     if (dwError == ERROR_SUCCESS)
     {
         *pcbBytesNeeded = 0;
@@ -5218,113 +5226,103 @@ RChangeServiceConfig2A(
 }
 
 
+/*
+ * Reads the failure actions of a service. The record, which is empty if the
+ * service has none, is followed by its actions; the caller frees it.
+ */
+static DWORD
+ScmReadFailureActions(HKEY hServiceKey,
+                      PSCM_WIRE_FAILURE_ACTIONS *ppActions)
+{
+    PSCM_WIRE_FAILURE_ACTIONS pActions;
+    DWORD dwType, dwSize = 0;
+    DWORD dwError;
+
+    *ppActions = NULL;
+
+    dwError = RegQueryValueExW(hServiceKey,
+                               L"FailureActions",
+                               NULL,
+                               &dwType,
+                               NULL,
+                               &dwSize);
+    if (dwError == ERROR_FILE_NOT_FOUND)
+        dwSize = 0;
+    else if (dwError != ERROR_SUCCESS)
+        return dwError;
+    else if (dwType != REG_BINARY)
+        dwSize = 0;
+
+    pActions = HeapAlloc(GetProcessHeap(),
+                         HEAP_ZERO_MEMORY,
+                         max(dwSize, sizeof(*pActions)));
+    if (pActions == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    if (dwSize != 0)
+    {
+        dwError = RegQueryValueExW(hServiceKey,
+                                   L"FailureActions",
+                                   NULL,
+                                   NULL,
+                                   (LPBYTE)pActions,
+                                   &dwSize);
+        if (dwError != ERROR_SUCCESS)
+        {
+            HeapFree(GetProcessHeap(), 0, pActions);
+            return dwError;
+        }
+    }
+
+    /* Do not trust the number of actions */
+    dwSize = max(dwSize, sizeof(*pActions));
+    pActions->cActions = min(pActions->cActions,
+                             (dwSize - sizeof(*pActions)) / sizeof(SC_ACTION));
+
+    *ppActions = pActions;
+    return ERROR_SUCCESS;
+}
+
+
 static DWORD
 ScmSetFailureActions(HKEY hServiceKey,
                      LPSERVICE_FAILURE_ACTIONSW lpFailureActions)
 {
-    LPSERVICE_FAILURE_ACTIONSW lpReadBuffer = NULL;
-    LPSERVICE_FAILURE_ACTIONSW lpWriteBuffer = NULL;
-    DWORD dwRequiredSize = 0;
-    DWORD dwType = 0;
+    PSCM_WIRE_FAILURE_ACTIONS lpReadBuffer = NULL;
+    PSCM_WIRE_FAILURE_ACTIONS lpWriteBuffer = NULL;
+    const VOID *lpActions;
+    DWORD dwRequiredSize;
+    DWORD dwResetPeriod;
+    DWORD cActions;
     DWORD dwError;
 
     /* There is nothing to be done if we have no failure actions */
     if (lpFailureActions == NULL)
         return ERROR_SUCCESS;
 
-    /*
-     * 1- Retrieve the original value of FailureActions.
-     */
-
-    /* Query value length */
-    dwError = RegQueryValueExW(hServiceKey,
-                               L"FailureActions",
-                               NULL,
-                               &dwType,
-                               NULL,
-                               &dwRequiredSize);
-    if (dwError != ERROR_SUCCESS &&
-        dwError != ERROR_MORE_DATA &&
-        dwError != ERROR_FILE_NOT_FOUND)
-    {
-        return dwError;
-    }
-
-    dwRequiredSize = (dwType == REG_BINARY) ? max(sizeof(SERVICE_FAILURE_ACTIONSW), dwRequiredSize)
-                                            : sizeof(SERVICE_FAILURE_ACTIONSW);
-
-    /* Initialize the read buffer */
-    lpReadBuffer = HeapAlloc(GetProcessHeap(),
-                             HEAP_ZERO_MEMORY,
-                             dwRequiredSize);
-    if (lpReadBuffer == NULL)
-        return ERROR_NOT_ENOUGH_MEMORY;
-
-    /* Now we can fill the read buffer */
-    if (dwError != ERROR_FILE_NOT_FOUND &&
-        dwType == REG_BINARY)
-    {
-        dwError = RegQueryValueExW(hServiceKey,
-                                   L"FailureActions",
-                                   NULL,
-                                   NULL,
-                                   (LPBYTE)lpReadBuffer,
-                                   &dwRequiredSize);
-        if (dwError != ERROR_SUCCESS &&
-            dwError != ERROR_FILE_NOT_FOUND)
-            goto done;
-
-        if (dwRequiredSize < sizeof(SERVICE_FAILURE_ACTIONSW))
-            dwRequiredSize = sizeof(SERVICE_FAILURE_ACTIONSW);
-    }
-    else
-    {
-        /*
-         * The value of the error doesn't really matter, the only
-         * important thing is that it must be != ERROR_SUCCESS.
-         */
-        dwError = ERROR_INVALID_DATA;
-    }
-
-    if (dwError == ERROR_SUCCESS)
-    {
-        lpReadBuffer->cActions = min(lpReadBuffer->cActions, (dwRequiredSize - sizeof(SERVICE_FAILURE_ACTIONSW)) / sizeof(SC_ACTION));
-        lpReadBuffer->lpsaActions = (lpReadBuffer->cActions > 0 ? (LPSC_ACTION)(lpReadBuffer + 1) : NULL);
-    }
-    else
-    {
-        lpReadBuffer->dwResetPeriod = 0;
-        lpReadBuffer->cActions = 0;
-        lpReadBuffer->lpsaActions = NULL;
-    }
-
-    lpReadBuffer->lpRebootMsg = NULL;
-    lpReadBuffer->lpCommand = NULL;
-
-    /*
-     * 2- Initialize the new value to set.
-     */
-
-    dwRequiredSize = sizeof(SERVICE_FAILURE_ACTIONSW);
-
     if (lpFailureActions->lpsaActions == NULL)
     {
         /*
-         * lpFailureActions->cActions is ignored.
-         * Therefore we use the original values
-         * of cActions and lpsaActions.
+         * lpFailureActions->dwResetPeriod and lpFailureActions->cActions
+         * are ignored, the stored values remain.
          */
-        dwRequiredSize += lpReadBuffer->cActions * sizeof(SC_ACTION);
+        dwError = ScmReadFailureActions(hServiceKey, &lpReadBuffer);
+        if (dwError != ERROR_SUCCESS)
+            return dwError;
+
+        dwResetPeriod = lpReadBuffer->dwResetPeriod;
+        cActions = lpReadBuffer->cActions;
+        lpActions = lpReadBuffer + 1;
     }
     else
     {
-        /*
-         * The reset period and array of failure actions
-         * are deleted if lpFailureActions->cActions == 0 .
-         */
-        dwRequiredSize += lpFailureActions->cActions * sizeof(SC_ACTION);
+        /* Without actions, the reset period is deleted as well */
+        cActions = lpFailureActions->cActions;
+        dwResetPeriod = (cActions > 0) ? lpFailureActions->dwResetPeriod : 0;
+        lpActions = lpFailureActions->lpsaActions;
     }
 
+    dwRequiredSize = sizeof(*lpWriteBuffer) + cActions * sizeof(SC_ACTION);
     lpWriteBuffer = HeapAlloc(GetProcessHeap(),
                               HEAP_ZERO_MEMORY,
                               dwRequiredSize);
@@ -5334,45 +5332,13 @@ ScmSetFailureActions(HKEY hServiceKey,
         goto done;
     }
 
-    /* Clean the pointers as they have no meaning when the structure is stored in the registry */
-    lpWriteBuffer->lpRebootMsg = NULL;
-    lpWriteBuffer->lpCommand = NULL;
-    lpWriteBuffer->lpsaActions = NULL;
-
-    /* Set the members */
-    if (lpFailureActions->lpsaActions == NULL)
+    /* The strings have values of their own */
+    lpWriteBuffer->dwResetPeriod = dwResetPeriod;
+    lpWriteBuffer->cActions = cActions;
+    if (cActions > 0)
     {
-        /*
-         * lpFailureActions->dwResetPeriod and lpFailureActions->cActions are ignored.
-         * Therefore we use the original values of dwResetPeriod, cActions and lpsaActions.
-         */
-        lpWriteBuffer->dwResetPeriod = lpReadBuffer->dwResetPeriod;
-        lpWriteBuffer->cActions = lpReadBuffer->cActions;
-
-        if (lpReadBuffer->lpsaActions != NULL)
-        {
-            memmove(lpWriteBuffer + 1,
-                    lpReadBuffer->lpsaActions,
-                    lpReadBuffer->cActions * sizeof(SC_ACTION));
-        }
-    }
-    else
-    {
-        if (lpFailureActions->cActions > 0)
-        {
-            lpWriteBuffer->dwResetPeriod = lpFailureActions->dwResetPeriod;
-            lpWriteBuffer->cActions = lpFailureActions->cActions;
-
-            memmove(lpWriteBuffer + 1,
-                    lpFailureActions->lpsaActions,
-                    lpFailureActions->cActions * sizeof(SC_ACTION));
-        }
-        else
-        {
-            /* The reset period and array of failure actions are deleted */
-            lpWriteBuffer->dwResetPeriod = 0;
-            lpWriteBuffer->cActions = 0;
-        }
+        lpWriteBuffer->Actions = sizeof(*lpWriteBuffer);
+        memcpy(lpWriteBuffer + 1, lpActions, cActions * sizeof(SC_ACTION));
     }
 
     /* Save the new failure actions into the registry */
@@ -5587,7 +5553,7 @@ RQueryServiceConfig2A(
     PSERVICE lpService = NULL;
     HKEY hServiceKey = NULL;
     DWORD dwRequiredSize = 0;
-    DWORD dwType = 0;
+    PSCM_WIRE_FAILURE_ACTIONS lpStoredActions = NULL;
     LPWSTR lpDescriptionW = NULL;
     LPWSTR lpRebootMessageW = NULL;
     LPWSTR lpFailureCommandW = NULL;
@@ -5677,28 +5643,21 @@ RQueryServiceConfig2A(
             lpServiceDescription->lpDescription = NULL;
             dwError = ERROR_SUCCESS;
         }
+
+        ScmPackDescription(lpServiceDescription);
     }
     else if (dwInfoLevel == SERVICE_CONFIG_FAILURE_ACTIONS)
     {
         LPSERVICE_FAILURE_ACTIONSA lpFailureActions = (LPSERVICE_FAILURE_ACTIONSA)lpBuffer;
-        LPSTR lpStr = NULL;
+        LPSTR lpStr;
+        DWORD dwActionsSize;
 
-        /* Query value length */
-        dwError = RegQueryValueExW(hServiceKey,
-                                   L"FailureActions",
-                                   NULL,
-                                   &dwType,
-                                   NULL,
-                                   &dwRequiredSize);
-        if (dwError != ERROR_SUCCESS &&
-            dwError != ERROR_MORE_DATA &&
-            dwError != ERROR_FILE_NOT_FOUND)
-        {
+        dwError = ScmReadFailureActions(hServiceKey, &lpStoredActions);
+        if (dwError != ERROR_SUCCESS)
             goto done;
-        }
 
-        dwRequiredSize = (dwType == REG_BINARY) ? max(sizeof(SERVICE_FAILURE_ACTIONSA), dwRequiredSize)
-                                                : sizeof(SERVICE_FAILURE_ACTIONSA);
+        dwActionsSize = lpStoredActions->cActions * sizeof(SC_ACTION);
+        dwRequiredSize = sizeof(SERVICE_FAILURE_ACTIONSA) + dwActionsSize;
 
         /* Get the strings */
         ScmReadString(hServiceKey,
@@ -5722,46 +5681,16 @@ RQueryServiceConfig2A(
             goto done;
         }
 
-        /* Now we can fill the buffer */
-        if (dwError != ERROR_FILE_NOT_FOUND && dwType == REG_BINARY)
+        /* Now we can fill the buffer. The pointers are offsets, see scmwire.h. */
+        lpFailureActions->dwResetPeriod = lpStoredActions->dwResetPeriod;
+        lpFailureActions->cActions = lpStoredActions->cActions;
+        lpFailureActions->lpsaActions = NULL;
+        if (dwActionsSize != 0)
         {
-            dwError = RegQueryValueExW(hServiceKey,
-                                       L"FailureActions",
-                                       NULL,
-                                       NULL,
-                                       (LPBYTE)lpFailureActions,
-                                       &dwRequiredSize);
-            if (dwError != ERROR_SUCCESS && dwError != ERROR_FILE_NOT_FOUND)
-                goto done;
-
-            if (dwRequiredSize < sizeof(SERVICE_FAILURE_ACTIONSA))
-                dwRequiredSize = sizeof(SERVICE_FAILURE_ACTIONSA);
+            lpFailureActions->lpsaActions = (LPSC_ACTION)(ULONG_PTR)sizeof(SERVICE_FAILURE_ACTIONSA);
+            memcpy(lpFailureActions + 1, lpStoredActions + 1, dwActionsSize);
         }
-        else
-        {
-            /*
-             * The value of the error doesn't really matter, the only
-             * important thing is that it must be != ERROR_SUCCESS .
-             */
-            dwError = ERROR_INVALID_DATA;
-        }
-
-        if (dwError == ERROR_SUCCESS)
-        {
-            lpFailureActions->cActions = min(lpFailureActions->cActions, (dwRequiredSize - sizeof(SERVICE_FAILURE_ACTIONSA)) / sizeof(SC_ACTION));
-
-            /* Here lpFailureActions->lpsaActions contains an offset. The conversion is done by the caller. */
-            lpFailureActions->lpsaActions = (lpFailureActions->cActions > 0 ? (LPSC_ACTION)(ULONG_PTR)sizeof(SERVICE_FAILURE_ACTIONSA) : NULL);
-
-            lpStr = (LPSTR)((ULONG_PTR)(lpFailureActions + 1) + lpFailureActions->cActions * sizeof(SC_ACTION));
-        }
-        else
-        {
-            lpFailureActions->dwResetPeriod = 0;
-            lpFailureActions->cActions = 0;
-            lpFailureActions->lpsaActions = NULL;
-            lpStr = (LPSTR)(lpFailureActions + 1);
-        }
+        lpStr = (LPSTR)((ULONG_PTR)(lpFailureActions + 1) + dwActionsSize);
 
         lpFailureActions->lpRebootMsg = NULL;
         lpFailureActions->lpCommand = NULL;
@@ -5794,6 +5723,7 @@ RQueryServiceConfig2A(
             /* lpStr += strlen(lpStr) + 1; */
         }
 
+        ScmPackFailureActions(lpFailureActions);
         dwError = ERROR_SUCCESS;
     }
 
@@ -5809,6 +5739,9 @@ done:
 
     if (lpFailureCommandW != NULL)
         HeapFree(GetProcessHeap(), 0, lpFailureCommandW);
+
+    if (lpStoredActions != NULL)
+        HeapFree(GetProcessHeap(), 0, lpStoredActions);
 
     if (hServiceKey != NULL)
         RegCloseKey(hServiceKey);
@@ -5834,7 +5767,7 @@ RQueryServiceConfig2W(
     PSERVICE lpService = NULL;
     HKEY hServiceKey = NULL;
     DWORD dwRequiredSize = 0;
-    DWORD dwType = 0;
+    PSCM_WIRE_FAILURE_ACTIONS lpStoredActions = NULL;
     LPWSTR lpDescription = NULL;
     LPWSTR lpRebootMessage = NULL;
     LPWSTR lpFailureCommand = NULL;
@@ -5915,28 +5848,21 @@ RQueryServiceConfig2W(
             lpServiceDescription->lpDescription = NULL;
             dwError = ERROR_SUCCESS;
         }
+
+        ScmPackDescription(lpServiceDescription);
     }
     else if (dwInfoLevel == SERVICE_CONFIG_FAILURE_ACTIONS)
     {
         LPSERVICE_FAILURE_ACTIONSW lpFailureActions = (LPSERVICE_FAILURE_ACTIONSW)lpBuffer;
-        LPWSTR lpStr = NULL;
+        LPWSTR lpStr;
+        DWORD dwActionsSize;
 
-        /* Query value length */
-        dwError = RegQueryValueExW(hServiceKey,
-                                   L"FailureActions",
-                                   NULL,
-                                   &dwType,
-                                   NULL,
-                                   &dwRequiredSize);
-        if (dwError != ERROR_SUCCESS &&
-            dwError != ERROR_MORE_DATA &&
-            dwError != ERROR_FILE_NOT_FOUND)
-        {
+        dwError = ScmReadFailureActions(hServiceKey, &lpStoredActions);
+        if (dwError != ERROR_SUCCESS)
             goto done;
-        }
 
-        dwRequiredSize = (dwType == REG_BINARY) ? max(sizeof(SERVICE_FAILURE_ACTIONSW), dwRequiredSize)
-                                                : sizeof(SERVICE_FAILURE_ACTIONSW);
+        dwActionsSize = lpStoredActions->cActions * sizeof(SC_ACTION);
+        dwRequiredSize = sizeof(SERVICE_FAILURE_ACTIONSW) + dwActionsSize;
 
         /* Get the strings */
         ScmReadString(hServiceKey,
@@ -5960,46 +5886,16 @@ RQueryServiceConfig2W(
             goto done;
         }
 
-        /* Now we can fill the buffer */
-        if (dwError != ERROR_FILE_NOT_FOUND && dwType == REG_BINARY)
+        /* Now we can fill the buffer. The pointers are offsets, see scmwire.h. */
+        lpFailureActions->dwResetPeriod = lpStoredActions->dwResetPeriod;
+        lpFailureActions->cActions = lpStoredActions->cActions;
+        lpFailureActions->lpsaActions = NULL;
+        if (dwActionsSize != 0)
         {
-            dwError = RegQueryValueExW(hServiceKey,
-                                       L"FailureActions",
-                                       NULL,
-                                       NULL,
-                                       (LPBYTE)lpFailureActions,
-                                       &dwRequiredSize);
-            if (dwError != ERROR_SUCCESS && dwError != ERROR_FILE_NOT_FOUND)
-                goto done;
-
-            if (dwRequiredSize < sizeof(SERVICE_FAILURE_ACTIONSW))
-                dwRequiredSize = sizeof(SERVICE_FAILURE_ACTIONSW);
+            lpFailureActions->lpsaActions = (LPSC_ACTION)(ULONG_PTR)sizeof(SERVICE_FAILURE_ACTIONSW);
+            memcpy(lpFailureActions + 1, lpStoredActions + 1, dwActionsSize);
         }
-        else
-        {
-            /*
-             * The value of the error doesn't really matter, the only
-             * important thing is that it must be != ERROR_SUCCESS .
-             */
-            dwError = ERROR_INVALID_DATA;
-        }
-
-        if (dwError == ERROR_SUCCESS)
-        {
-            lpFailureActions->cActions = min(lpFailureActions->cActions, (dwRequiredSize - sizeof(SERVICE_FAILURE_ACTIONSW)) / sizeof(SC_ACTION));
-
-            /* Here lpFailureActions->lpsaActions contains an offset. The conversion is done by the caller. */
-            lpFailureActions->lpsaActions = (lpFailureActions->cActions > 0 ? (LPSC_ACTION)(ULONG_PTR)sizeof(SERVICE_FAILURE_ACTIONSW) : NULL);
-
-            lpStr = (LPWSTR)((ULONG_PTR)(lpFailureActions + 1) + lpFailureActions->cActions * sizeof(SC_ACTION));
-        }
-        else
-        {
-            lpFailureActions->dwResetPeriod = 0;
-            lpFailureActions->cActions = 0;
-            lpFailureActions->lpsaActions = NULL;
-            lpStr = (LPWSTR)(lpFailureActions + 1);
-        }
+        lpStr = (LPWSTR)((ULONG_PTR)(lpFailureActions + 1) + dwActionsSize);
 
         lpFailureActions->lpRebootMsg = NULL;
         lpFailureActions->lpCommand   = NULL;
@@ -6018,6 +5914,7 @@ RQueryServiceConfig2W(
             /* lpStr += wcslen(lpStr) + 1; */
         }
 
+        ScmPackFailureActions(lpFailureActions);
         dwError = ERROR_SUCCESS;
     }
 
@@ -6033,6 +5930,9 @@ done:
 
     if (lpFailureCommand != NULL)
         HeapFree(GetProcessHeap(), 0, lpFailureCommand);
+
+    if (lpStoredActions != NULL)
+        HeapFree(GetProcessHeap(), 0, lpStoredActions);
 
     if (hServiceKey != NULL)
         RegCloseKey(hServiceKey);
@@ -6134,7 +6034,7 @@ REnumServicesStatusExA(
     LPCSTR pszGroupName)
 {
     LPENUM_SERVICE_STATUS_PROCESSW lpStatusPtrW = NULL;
-    LPENUM_SERVICE_STATUS_PROCESSW lpStatusPtrIncrW;
+    PSCM_WIRE_ENUM_STATUS_PROCESS lpStatusPtrIncrW;
     LPENUM_SERVICE_STATUS_PROCESSA lpStatusPtrA = NULL;
     LPWSTR lpStringPtrW;
     LPSTR lpStringPtrA;
@@ -6193,7 +6093,7 @@ REnumServicesStatusExA(
     if (*lpServicesReturned == 0)
         goto Done;
 
-    lpStatusPtrIncrW = lpStatusPtrW;
+    lpStatusPtrIncrW = (PVOID)lpStatusPtrW;
     lpStatusPtrA = (LPENUM_SERVICE_STATUS_PROCESSA)lpBuffer;
     lpStringPtrA = (LPSTR)((ULONG_PTR)lpBuffer +
                   *lpServicesReturned * sizeof(ENUM_SERVICE_STATUS_PROCESSA));
@@ -6243,6 +6143,8 @@ REnumServicesStatusExA(
         lpStatusPtrIncrW++;
         lpStatusPtrA++;
     }
+
+    ScmPackEnumStatusProcess(lpBuffer, *lpServicesReturned);
 
 Done:
     if (pszGroupNameW)
@@ -6544,6 +6446,8 @@ REnumServicesStatusExW(
             break;
         }
     }
+
+    ScmPackEnumStatusProcess(lpBuffer, dwServiceCount);
 
     if (dwError == 0)
     {
