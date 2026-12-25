@@ -86,6 +86,7 @@ list(APPEND SOURCE
     UserHandleGrantAccess.c
     UserHandleLimit.c
     VirtualKey.c
+    NoRedirectionBitmap.c
     UpdateLayeredWindow.c
     WndProc.c
     wsprintf.c)

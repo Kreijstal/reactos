@@ -9,6 +9,26 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserWinpos);
 
+/*
+ * Since Windows 8 a layered child window has a surface of its own, and with
+ * WS_EX_NOREDIRECTIONBITMAP it has none: it gets input, but what is drawn into it
+ * is never shown and it covers nothing.
+ * Other windows with this style show what Direct3D and DirectComposition draw into
+ * them. Here that goes through their DCs, so these windows keep their visible region.
+ */
+static BOOLEAN
+VIS_HasNoSurface(PWND Wnd)
+{
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+   const DWORD ExStyle = WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
+
+   return (Wnd->style & (WS_CHILD | WS_POPUP)) == WS_CHILD &&
+          (Wnd->ExStyle & ExStyle) == ExStyle;
+#else
+   return FALSE;
+#endif
+}
+
 PREGION FASTCALL
 VIS_ComputeVisibleRegion(
    PWND Wnd,
@@ -19,7 +39,7 @@ VIS_ComputeVisibleRegion(
    PREGION VisRgn, ClipRgn;
    PWND PreviousWindow, CurrentWindow, CurrentSibling;
 
-   if (!Wnd || !(Wnd->style & WS_VISIBLE))
+   if (!Wnd || !(Wnd->style & WS_VISIBLE) || VIS_HasNoSurface(Wnd))
    {
       return NULL;
    }
@@ -53,7 +73,7 @@ VIS_ComputeVisibleRegion(
          return NULL;
       }
 
-      if (!(CurrentWindow->style & WS_VISIBLE))
+      if (!(CurrentWindow->style & WS_VISIBLE) || VIS_HasNoSurface(CurrentWindow))
       {
          if (VisRgn)
              REGION_Delete(VisRgn);
@@ -72,7 +92,8 @@ VIS_ComputeVisibleRegion(
                  CurrentSibling != PreviousWindow )
          {
             if ((CurrentSibling->style & WS_VISIBLE) &&
-                !(CurrentSibling->ExStyle & WS_EX_TRANSPARENT))
+                !(CurrentSibling->ExStyle & WS_EX_TRANSPARENT) &&
+                !VIS_HasNoSurface(CurrentSibling))
             {
                ClipRgn = IntSysCreateRectpRgnIndirect(&CurrentSibling->rcWindow);
                /* Combine it with the window region if available */
@@ -104,7 +125,8 @@ VIS_ComputeVisibleRegion(
       while (CurrentWindow)
       {
          if ((CurrentWindow->style & WS_VISIBLE) &&
-             !(CurrentWindow->ExStyle & WS_EX_TRANSPARENT))
+             !(CurrentWindow->ExStyle & WS_EX_TRANSPARENT) &&
+             !VIS_HasNoSurface(CurrentWindow))
          {
             ClipRgn = IntSysCreateRectpRgnIndirect(&CurrentWindow->rcWindow);
             /* Combine it with the window region if available */
