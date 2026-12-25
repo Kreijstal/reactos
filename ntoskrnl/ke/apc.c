@@ -358,6 +358,16 @@ KiDeliverApc(IN KPROCESSOR_MODE DeliveryMode,
     /* Clear Kernel APC Pending */
     Thread->ApcState.KernelApcPending = FALSE;
 
+    /*
+     * The checks below run without the APC lock, and a processor may read the
+     * list before the store above is visible to the others. Another processor
+     * could then queue an APC and set the flag in between: we would see the
+     * list still empty, and our store would wipe out the flag. If this thread
+     * goes on to wait before the APC interrupt arrives, nothing would deliver
+     * that APC any more.
+     */
+    KeMemoryBarrier();
+
     /* Check if Special APCs are disabled */
     if (Thread->SpecialApcDisable) goto Quickie;
 
