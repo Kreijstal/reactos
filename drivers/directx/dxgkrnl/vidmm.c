@@ -459,6 +459,123 @@ DxgkVidMmHandleToGlobalShare(
     return Resource;
 }
 
+/* An allocation of the display belongs to its resource only by the handle there */
+static
+BOOLEAN
+DxgkpVidMmIsAllocationOfResource(
+    _In_ PDXGKVMM_ALLOCATION Alloc,
+    _In_ PDXGKVMM_RESOURCE Resource)
+{
+    if (Alloc->Resource != NULL)
+        return Alloc->Resource == Resource;
+
+    return Resource->AllocationHandle != NULL &&
+           Alloc->Handle == (D3DKMT_HANDLE)(ULONG_PTR)Resource->AllocationHandle;
+}
+
+/* Copies all of a shared resource with both lists locked, so that nothing of it
+ * can be destroyed meanwhile */
+NTSTATUS
+DxgkVidMmCaptureSharedResource(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DKMT_HANDLE GlobalShareHandle,
+    _Out_ PDXGKVMM_SHARED_RESOURCE *SharedResource)
+{
+    PDXGKVMM_SHARED_RESOURCE Shared;
+    PDXGKVMM_RESOURCE Resource;
+    PDXGKVMM_ALLOCATION Alloc;
+    PLIST_ENTRY Entry;
+    ULONGLONG DataSize = 0, Size;
+    UINT Count = 0, i = 0;
+    PUCHAR Data;
+    NTSTATUS Status = STATUS_INVALID_HANDLE;
+
+    *SharedResource = NULL;
+    if (GlobalShareHandle == 0)
+        return STATUS_INVALID_HANDLE;
+
+    DxgkpVidMmEnsureGlobalsInitialized();
+
+    ExAcquireFastMutex(&DxgkVidMmResourceListLock);
+    ExAcquireFastMutex(&DxgkVidMmAllocationListLock);
+
+    Resource = DxgkpVidMmLookupGlobalShareLocked(GlobalShareHandle);
+    if (Resource == NULL)
+        goto Done;
+
+    for (Entry = DxgkVidMmAllocationListHead.Flink;
+         Entry != &DxgkVidMmAllocationListHead;
+         Entry = Entry->Flink)
+    {
+        Alloc = CONTAINING_RECORD(Entry, DXGKVMM_ALLOCATION, GlobalAllocationEntry);
+        if (!DxgkpVidMmIsAllocationOfResource(Alloc, Resource))
+            continue;
+        if (Alloc->Adapter != Adapter)
+            goto Done;
+        Count++;
+        DataSize += Alloc->PrivateDriverDataSize;
+    }
+    if (Count == 0)
+        goto Done;
+
+    Size = FIELD_OFFSET(DXGKVMM_SHARED_RESOURCE, Allocations) +
+           (ULONGLONG)Count * sizeof(Shared->Allocations[0]) +
+           Resource->ResourcePrivateDriverDataSize + DataSize;
+    if (DataSize > MAXULONG || Size > MAXLONG)
+    {
+        Status = STATUS_INTEGER_OVERFLOW;
+        goto Done;
+    }
+    Shared = ExAllocatePoolWithTag(NonPagedPool, (SIZE_T)Size, TAG_VIDMM_RESOURCE);
+    if (Shared == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Done;
+    }
+
+    Data = (PUCHAR)&Shared->Allocations[Count];
+    Shared->Handle = Resource->Handle;
+    Shared->ResourcePrivateDriverData = Data;
+    Shared->ResourcePrivateDriverDataSize = Resource->ResourcePrivateDriverDataSize;
+    if (Resource->ResourcePrivateDriverDataSize != 0)
+        RtlCopyMemory(Data, Resource->ResourcePrivateDriverData, Resource->ResourcePrivateDriverDataSize);
+    Data += Resource->ResourcePrivateDriverDataSize;
+
+    Shared->TotalPrivateDriverData = Data;
+    Shared->TotalPrivateDriverDataSize = (UINT)DataSize;
+    Shared->NumAllocations = Count;
+    for (Entry = DxgkVidMmAllocationListHead.Flink;
+         Entry != &DxgkVidMmAllocationListHead;
+         Entry = Entry->Flink)
+    {
+        Alloc = CONTAINING_RECORD(Entry, DXGKVMM_ALLOCATION, GlobalAllocationEntry);
+        if (!DxgkpVidMmIsAllocationOfResource(Alloc, Resource))
+            continue;
+        ASSERT(i < Count);
+        Shared->Allocations[i].Handle = Alloc->Handle;
+        Shared->Allocations[i].PrivateDriverDataSize = Alloc->PrivateDriverDataSize;
+        if (Alloc->PrivateDriverDataSize != 0)
+            RtlCopyMemory(Data, Alloc->PrivateDriverData, Alloc->PrivateDriverDataSize);
+        Data += Alloc->PrivateDriverDataSize;
+        i++;
+    }
+
+    *SharedResource = Shared;
+    Status = STATUS_SUCCESS;
+
+Done:
+    ExReleaseFastMutex(&DxgkVidMmAllocationListLock);
+    ExReleaseFastMutex(&DxgkVidMmResourceListLock);
+    return Status;
+}
+
+VOID
+DxgkVidMmFreeSharedResource(
+    _In_ PDXGKVMM_SHARED_RESOURCE SharedResource)
+{
+    ExFreePoolWithTag(SharedResource, TAG_VIDMM_RESOURCE);
+}
+
 PVOID
 DxgkVidMmGetHandleData(
     _In_ DXGK_HANDLE_TYPE Type,
@@ -1882,10 +1999,9 @@ DxgkpCreateAllocation(
         if (Resource != NULL)
         {
             ExAcquireFastMutex(&DxgkVidMmResourceListLock);
-            Resource->AllocationHandle = AllocationHandle;
             Resource->AllocationCount++;
-            ExReleaseFastMutex(&DxgkVidMmResourceListLock);
             TrackedAlloc->Resource = Resource;
+            ExReleaseFastMutex(&DxgkVidMmResourceListLock);
         }
 
         AllocationInfos[i].hAllocation = (D3DKMT_HANDLE)(ULONG_PTR)AllocationHandle;
