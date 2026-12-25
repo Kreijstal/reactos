@@ -160,7 +160,7 @@ IntSynthesizeMultiByte(PVOID pwStr, DWORD cbStr, BOOL bOem)
     cbGlobal = WideCharToMultiByte(bOem ? CP_OEMCP : CP_ACP,
                                 0, pwStr, cbStr / sizeof(WCHAR),
                                 NULL, 0, NULL, NULL);
-    hGlobal = GlobalAlloc(GMEM_DDESHARE | GMEM_MOVEABLE, cbGlobal);
+    hGlobal = GlobalAlloc(GMEM_DDESHARE | GMEM_FIXED, cbGlobal);
     if (!hGlobal)
         return NULL;
 
@@ -180,13 +180,13 @@ IntSynthesizeWideChar(PVOID pwStr, DWORD cbStr, BOOL bOem)
 
     cbGlobal = MultiByteToWideChar(bOem ? CP_OEMCP : CP_ACP,
                                    0, pwStr, cbStr, NULL, 0) * sizeof(WCHAR);
-    hGlobal = GlobalAlloc(GMEM_DDESHARE | GMEM_MOVEABLE, cbGlobal);
+    hGlobal = GlobalAlloc(GMEM_DDESHARE | GMEM_FIXED, cbGlobal);
     if (!hGlobal)
         return NULL;
 
     pGlobal = GlobalLock(hGlobal);
     MultiByteToWideChar(bOem ? CP_OEMCP : CP_ACP,
-                        0, pwStr, cbStr, pGlobal, cbGlobal);
+                        0, pwStr, cbStr, pGlobal, cbGlobal / sizeof(WCHAR));
     return pGlobal;
 }
 
@@ -221,7 +221,8 @@ GetClipboardData(UINT uFormat)
         HANDLE hGlobal;
 
         NtUserCreateLocalMemHandle(hData, NULL, 0, &cbData);
-        hGlobal = GlobalAlloc(GMEM_DDESHARE | GMEM_MOVEABLE, cbData);
+        /* Programs use the handle as a pointer, too */
+        hGlobal = GlobalAlloc(GMEM_DDESHARE | GMEM_FIXED, cbData);
         pData = GlobalLock(hGlobal);
         NtUserCreateLocalMemHandle(hData, pData, cbData, NULL);
         hData = hGlobal;
@@ -337,8 +338,20 @@ SetClipboardData(UINT uFormat, HANDLE hMem)
             uFormat == CF_OEMTEXT || uFormat == CF_TEXT ||
             uFormat == CF_UNICODETEXT)
         {
-            if (pMem)
+            if (pMem && uFormat == CF_UNICODETEXT && dwSize < sizeof(WCHAR))
             {
+                /* No room for the end of the string */
+                GlobalUnlock(hMem);
+                SetLastError(ERROR_INVALID_PARAMETER);
+            }
+            else if (pMem)
+            {
+                /* A text always ends with a null character, whatever was there */
+                if (uFormat == CF_UNICODETEXT)
+                    *(UNALIGNED WCHAR *)((PBYTE)pMem + dwSize - sizeof(WCHAR)) = UNICODE_NULL;
+                else if ((uFormat == CF_TEXT || uFormat == CF_OEMTEXT) && dwSize)
+                    *((PCHAR)pMem + dwSize - 1) = ANSI_NULL;
+
                 /* This is a local memory. Make global memory object */
                 hGlobal = NtUserConvertMemHandle(pMem, dwSize);
 
