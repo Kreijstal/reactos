@@ -27,18 +27,18 @@ ProcessAutoMetric(
     if (Interface->Metric != 0)
         return Interface->Metric;
 
-    /* Auto metric */
-    if (Interface->Speed > 2000000000)
+    /* Auto metric. The speed is in units of 100 bit/s */
+    if (Interface->Speed > 20000000)
         return 5;
-    else if (Interface->Speed > 200000000)
+    else if (Interface->Speed > 2000000)
         return 10;
-    else if (Interface->Speed > 80000000)
+    else if (Interface->Speed > 800000)
         return 20;
-    else if (Interface->Speed > 20000000)
+    else if (Interface->Speed > 200000)
         return 25;
-    else if (Interface->Speed > 4000000)
+    else if (Interface->Speed > 40000)
         return 30;
-    else if (Interface->Speed > 500000)
+    else if (Interface->Speed > 5000)
         return 40;
     else
         return 50;
