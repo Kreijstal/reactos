@@ -17,6 +17,7 @@
 #define IOCTL_TEST_PROPERTY_SIZE 8
 #define IOCTL_TEST_REQUEST_DEVICE 9     /* creates the device, or deletes it */
 #define IOCTL_TEST_FILTER_DEVICE 10     /* the same with the AVStream device */
+#define IOCTL_TEST_STREAM_POINTERS 11
 
 #define KSTEST_REQUEST_DEVICE L"\\Device\\KmtestKsRequest"
 #define KSTEST_PDO L"\\Device\\KmtestKsPdo"

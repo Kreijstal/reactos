@@ -41,6 +41,7 @@ KMT_TESTFUNC Test_KsPinRemoval;
 KMT_TESTFUNC Test_KsPinRequest;
 KMT_TESTFUNC Test_KsPropertyRequest;
 KMT_TESTFUNC Test_KsPropertySize;
+KMT_TESTFUNC Test_KsStreamPointers;
 KMT_TESTFUNC Test_KsSecurityRequest;
 KMT_TESTFUNC Test_KsStreamRequest;
 KMT_TESTFUNC Test_IoCreateFile;
@@ -154,6 +155,7 @@ const KMT_TEST TestList[] =
     { "KsPinRequest",                 Test_KsPinRequest },
     { "KsPropertyRequest",            Test_KsPropertyRequest },
     { "KsPropertySize",               Test_KsPropertySize },
+    { "KsStreamPointers",             Test_KsStreamPointers },
     { "KsSecurityRequest",            Test_KsSecurityRequest },
     { "KsStreamRequest",              Test_KsStreamRequest },
     { "IoCreateFile",                 Test_IoCreateFile },

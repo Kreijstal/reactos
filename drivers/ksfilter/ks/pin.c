@@ -15,18 +15,45 @@
 
 typedef struct _KSISTREAM_POINTER
 {
-    PFNKSSTREAMPOINTER Callback;
-    PIRP Irp;
+    PFNKSSTREAMPOINTER CancelCallback;
+    PFNKSSTREAMPOINTER TimeoutCallback;
     KTIMER Timer;
     KDPC TimerDpc;
+    LONG References;                    /* the driver, and a pending timer */
+    BOOLEAN Deleted;
+    BOOLEAN Canceled;                   /* CancelCallback was called for the frame */
+    BOOLEAN Locked;
     struct _KSISTREAM_POINTER *Next;
+    PIRP Irp;                           /* the frame, NULL if there is none yet */
+    ULONG Number;                       /* of the frame, or of the one it waits for */
     PKSPIN Pin;
     PVOID Data;
     ULONG Offset;
     ULONG Length;
-    KSSTREAM_POINTER StreamPointer;
-    KSPIN_LOCK Lock;
+    KSSTREAM_POINTER StreamPointer;     /* last, the context of the driver follows */
 }KSISTREAM_POINTER, *PKSISTREAM_POINTER;
+
+/* A frame is a stream request that a stream pointer has reached. It is in the
+ * frame list of the pin until the leading edge and all clones have left it.
+ * All of this is protected by the frame lock of the pin. */
+typedef struct
+{
+    USHORT Clones;
+    BOOLEAN Leading;                    /* the leading edge has not left it */
+    UCHAR Cancel;
+} KSPFRAME_STATE, *PKSPFRAME_STATE;
+
+C_ASSERT(sizeof(KSPFRAME_STATE) <= sizeof(PVOID));
+
+#define FRAME_CANCEL_NONE 0
+#define FRAME_CANCEL_ROUTINE 1          /* its cancel routine is about to run */
+#define FRAME_CANCEL_REQUESTED 2        /* the clones have to be told */
+#define FRAME_CANCEL_DONE 3
+
+/* KSQUEUE_SPINLOCK_IRP_STORAGE is DriverContext[1] */
+#define FRAME_STATE(Irp) ((PKSPFRAME_STATE)&(Irp)->Tail.Overlay.DriverContext[0])
+#define FRAME_LOCKS(Irp) (*(PLONG)&(Irp)->Tail.Overlay.DriverContext[2])
+#define FRAME_NUMBER(Irp) (*(PULONG)&(Irp)->Tail.Overlay.DriverContext[3])
 
 typedef struct
 {
@@ -52,6 +79,11 @@ typedef struct
     LIST_ENTRY IrpList;
     KSPIN_LOCK IrpListLock;
     volatile LONG Closing;
+
+    KSPIN_LOCK FrameLock;           /* taken before IrpListLock */
+    LIST_ENTRY FrameList;
+    LIST_ENTRY FinishedList;
+    ULONG NextFrame;
 
     PKSISTREAM_POINTER ClonedStreamPointer;
     KSISTREAM_POINTER LeadingEdgeStreamPointer;
@@ -1331,91 +1363,399 @@ KsProcessPinUpdate(
     return FALSE;
 }
 
-NTSTATUS
-IKsPin_PrepareStreamHeader(
-    IN IKsPinImpl * This,
-    IN PKSISTREAM_POINTER StreamPointer)
+static
+PKSSTREAM_HEADER
+KspGetStreamHeader(
+    _In_ PIRP Irp)
 {
-    PKSSTREAM_HEADER Header;
-    ULONG Length;
+    if (Irp->RequestorMode == UserMode)
+        return Irp->AssociatedIrp.SystemBuffer;
+    return Irp->UserBuffer;
+}
 
-    /* grab new irp */
-    StreamPointer->Irp = KsRemoveIrpFromCancelableQueue(&This->IrpList, &This->IrpListLock, KsListEntryHead, KsAcquireAndRemove);
-    if (!StreamPointer->Irp)
-    {
-        /* run out of mappings */
-        DPRINT("OutOfMappings\n");
-        return STATUS_DEVICE_NOT_READY;
-    }
+static
+VOID
+KspAddPointerReference(
+    _Inout_ PKSISTREAM_POINTER Pointer)
+{
+    InterlockedIncrement(&Pointer->References);
+}
 
-    /* get stream header */
-    if (StreamPointer->Irp->RequestorMode == UserMode)
-        Header = (PKSSTREAM_HEADER)StreamPointer->Irp->AssociatedIrp.SystemBuffer;
+static
+VOID
+KspReleasePointer(
+    _Inout_ PKSISTREAM_POINTER Pointer)
+{
+    /* The leading edge is a part of the pin, its last reference stays */
+    if (InterlockedDecrement(&Pointer->References) == 0)
+        FreeItem(Pointer);
+}
+
+static KDEFERRED_ROUTINE KspStreamPointerTimeout;
+
+static
+VOID
+NTAPI
+KspStreamPointerTimeout(
+    _In_ PKDPC Dpc,
+    _In_opt_ PVOID DeferredContext,
+    _In_opt_ PVOID SystemArgument1,
+    _In_opt_ PVOID SystemArgument2)
+{
+    PKSISTREAM_POINTER Pointer = DeferredContext;
+
+    /* This can delete the stream pointer */
+    if (!Pointer->Deleted)
+        Pointer->TimeoutCallback(&Pointer->StreamPointer);
+    KspReleasePointer(Pointer);
+}
+
+static
+VOID
+KspInitializePointer(
+    _In_ IKsPinImpl *This,
+    _Out_ PKSISTREAM_POINTER Pointer)
+{
+    RtlZeroMemory(Pointer, sizeof(*Pointer));
+    KeInitializeTimer(&Pointer->Timer);
+    KeInitializeDpc(&Pointer->TimerDpc, KspStreamPointerTimeout, Pointer);
+    Pointer->References = 1;
+    Pointer->Pin = &This->Pin;
+    Pointer->StreamPointer.Pin = &This->Pin;
+    if (This->Pin.Descriptor->PinDescriptor.DataFlow == KSPIN_DATAFLOW_IN)
+        Pointer->StreamPointer.Offset = &Pointer->StreamPointer.OffsetIn;
     else
-        Header = (PKSSTREAM_HEADER)StreamPointer->Irp->UserBuffer;
+        Pointer->StreamPointer.Offset = &Pointer->StreamPointer.OffsetOut;
+}
 
-    /* initialize stream pointer */
-    StreamPointer->Callback = NULL;
-    StreamPointer->Length = max(Header->DataUsed, Header->FrameExtent);
-    StreamPointer->Next = NULL;
-    StreamPointer->Offset = 0;
-    StreamPointer->Pin = &This->Pin;
+/* Move a frame that nobody uses any more to the finished ones */
+static
+VOID
+KspCheckFrame(
+    _In_ IKsPinImpl *This,
+    _In_ PIRP Irp)
+{
+    PKSPFRAME_STATE State = FRAME_STATE(Irp);
+
+    if (State->Clones || State->Leading)
+        return;
+
+    if (State->Cancel == FRAME_CANCEL_NONE && !IoSetCancelRoutine(Irp, NULL))
+        State->Cancel = FRAME_CANCEL_ROUTINE;
+
+    /* Otherwise the cancellation comes back to it */
+    if (State->Cancel == FRAME_CANCEL_NONE || State->Cancel == FRAME_CANCEL_DONE)
+    {
+        RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
+        InsertTailList(&This->FinishedList, &Irp->Tail.Overlay.ListEntry);
+    }
+}
+
+/* Every use of the frames ends here: tell the clones about canceled frames,
+ * release the lock, and complete the finished requests. The pin can be gone
+ * when the last request is completed. */
+static
+VOID
+KspReleaseFrameLock(
+    _In_ IKsPinImpl *This,
+    _In_ KIRQL OldIrql);
+
+static
+VOID
+NTAPI
+KspCancelStreamIrp(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp)
+{
+    PKSIOBJECT_HEADER ObjectHeader = IoGetCurrentIrpStackLocation(Irp)->FileObject->FsContext2;
+    IKsPinImpl *This = CONTAINING_RECORD(ObjectHeader->ObjectType, IKsPinImpl, Pin);
+    KIRQL OldIrql;
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    Irp->IoStatus.Status = STATUS_CANCELLED;
+    FRAME_STATE(Irp)->Cancel = FRAME_CANCEL_REQUESTED;
+    KspReleaseFrameLock(This, OldIrql);
+}
+
+/* The frame has no locked stream pointer */
+static
+VOID
+KspMakeFrameCancelable(
+    _In_ PIRP Irp)
+{
+    if (FRAME_STATE(Irp)->Cancel != FRAME_CANCEL_NONE)
+        return;
+
+    IoSetCancelRoutine(Irp, KspCancelStreamIrp);
+    if (Irp->Cancel)
+    {
+        if (IoSetCancelRoutine(Irp, NULL))
+        {
+            Irp->IoStatus.Status = STATUS_CANCELLED;
+            FRAME_STATE(Irp)->Cancel = FRAME_CANCEL_REQUESTED;
+        }
+        else
+        {
+            FRAME_STATE(Irp)->Cancel = FRAME_CANCEL_ROUTINE;
+        }
+    }
+}
+
+static
+VOID
+KspUnlockPointer(
+    _Inout_ PKSISTREAM_POINTER Pointer)
+{
+    if (!Pointer->Locked)
+        return;
+    Pointer->Locked = FALSE;
+    if (--FRAME_LOCKS(Pointer->Irp) == 0)
+        KspMakeFrameCancelable(Pointer->Irp);
+}
+
+static
+VOID
+KspLeaveFrame(
+    _In_ IKsPinImpl *This,
+    _Inout_ PKSISTREAM_POINTER Pointer)
+{
+    PIRP Irp = Pointer->Irp;
+
+    if (!Irp)
+        return;
+
+    KspUnlockPointer(Pointer);
+    if (Pointer == &This->LeadingEdgeStreamPointer)
+        FRAME_STATE(Irp)->Leading = FALSE;
+    else
+        FRAME_STATE(Irp)->Clones--;
+    Pointer->Number = FRAME_NUMBER(Irp) + 1;
+    Pointer->Irp = NULL;
+    Pointer->Canceled = FALSE;
+    Pointer->Offset = Pointer->Length = 0;
+    Pointer->StreamPointer.StreamHeader = NULL;
+    Pointer->StreamPointer.Offset->Data = NULL;
+    Pointer->StreamPointer.Offset->Count = 0;
+    Pointer->StreamPointer.Offset->Remaining = 0;
+    KspCheckFrame(This, Irp);
+}
+
+static
+VOID
+KspEnterFrame(
+    _In_ IKsPinImpl *This,
+    _Inout_ PKSISTREAM_POINTER Pointer,
+    _In_ PIRP Irp)
+{
+    PKSSTREAM_HEADER Header = KspGetStreamHeader(Irp);
+
+    if (Pointer != &This->LeadingEdgeStreamPointer)
+        FRAME_STATE(Irp)->Clones++;
+    Pointer->Irp = Irp;
+    Pointer->Number = FRAME_NUMBER(Irp);
+    Pointer->Offset = 0;
+
+    /* The data to play, or the space to fill */
+    if (Pointer->StreamPointer.Offset == &Pointer->StreamPointer.OffsetIn)
+        Pointer->Length = Header->DataUsed;
+    else
+        Pointer->Length = Header->FrameExtent;
+
     /* The probed MDL is mapped in system space. Leave the user address in
      * the header that buffered I/O will copy back on completion. */
-    StreamPointer->Data = StreamPointer->Irp->RequestorMode == UserMode
-                         ? MmGetSystemAddressForMdlSafe(StreamPointer->Irp->MdlAddress, NormalPagePriority)
-                         : Header->Data;
+    Pointer->Data = Irp->RequestorMode == UserMode
+                    ? MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority)
+                    : Header->Data;
 
-    StreamPointer->StreamPointer.Context = NULL;
-    StreamPointer->StreamPointer.Pin = &This->Pin;
-    StreamPointer->StreamPointer.StreamHeader = Header;
+    Pointer->StreamPointer.StreamHeader = Header;
+    Pointer->StreamPointer.Offset->Data = Pointer->Data;
+    Pointer->StreamPointer.Offset->Count = Pointer->Length;
+    Pointer->StreamPointer.Offset->Remaining = Pointer->Length;
+}
 
-    if (This->Pin.Descriptor->PinDescriptor.DataFlow == KSPIN_DATAFLOW_IN)
-        StreamPointer->StreamPointer.Offset = &StreamPointer->StreamPointer.OffsetIn;
-    else
-    StreamPointer->StreamPointer.Offset = &StreamPointer->StreamPointer.OffsetOut;
+/* Find the frame that a stream pointer without one waits for */
+static
+BOOLEAN
+KspFindFrame(
+    _In_ IKsPinImpl *This,
+    _Inout_ PKSISTREAM_POINTER Pointer)
+{
+    PLIST_ENTRY Entry;
+    PKSISTREAM_POINTER Clone;
+    PIRP Irp;
 
-#ifndef _WIN64
-    StreamPointer->StreamPointer.Offset->Alignment = 0;
-#endif
-    StreamPointer->StreamPointer.Offset->Count = 0;
-    StreamPointer->StreamPointer.Offset->Data = NULL;
-    StreamPointer->StreamPointer.Offset->Remaining = 0;
+    for (Entry = This->FrameList.Flink; Entry != &This->FrameList; Entry = Entry->Flink)
+    {
+        Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        if (FRAME_STATE(Irp)->Cancel == FRAME_CANCEL_NONE &&
+            (FRAME_STATE(Irp)->Leading || Pointer != &This->LeadingEdgeStreamPointer) &&
+            (LONG)(FRAME_NUMBER(Irp) - Pointer->Number) >= 0)
+        {
+            KspEnterFrame(This, Pointer, Irp);
+            return TRUE;
+        }
+    }
 
-    ASSERT(StreamPointer->StreamPointer.Offset->Remaining == 0);
+    for (;;)
+    {
+        Irp = KsRemoveIrpFromCancelableQueue(&This->IrpList, &This->IrpListLock,
+                                             KsListEntryHead, KsAcquireAndRemove);
+        if (!Irp)
+            return FALSE;
 
-    //StreamPointer->Offset += StreamPointer->StreamPointer.Offset->Count;
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        FRAME_STATE(Irp)->Clones = 0;
+        FRAME_STATE(Irp)->Leading = TRUE;
+        FRAME_STATE(Irp)->Cancel = FRAME_CANCEL_NONE;
+        FRAME_LOCKS(Irp) = 0;
+        FRAME_NUMBER(Irp) = This->NextFrame++;
+        InsertTailList(&This->FrameList, &Irp->Tail.Overlay.ListEntry);
+        KspMakeFrameCancelable(Irp);
+        if (FRAME_STATE(Irp)->Cancel != FRAME_CANCEL_NONE)
+            continue;
 
-    ASSERT(StreamPointer->Length > StreamPointer->Offset);
-    ASSERT(StreamPointer->StreamPointer.StreamHeader);
-    ASSERT(This->FrameSize);
+        /* The leading edge can be faster than clones that wait for it too */
+        for (Clone = This->ClonedStreamPointer; Clone; Clone = Clone->Next)
+        {
+            if (!Clone->Irp)
+                KspEnterFrame(This, Clone, Irp);
+        }
+        if (!Pointer->Irp)
+            KspEnterFrame(This, Pointer, Irp);
+        return TRUE;
+    }
+}
 
-    /* calculate length */
-    /* TODO split into frames */
-    Length = StreamPointer->Length;
+static
+BOOLEAN
+KspLockPointer(
+    _In_ IKsPinImpl *This,
+    _Inout_ PKSISTREAM_POINTER Pointer)
+{
+    PIRP Irp;
 
-    /* FIXME */
-    ASSERT(Length);
+    if (Pointer->Locked)
+        return TRUE;
 
-#ifndef _WIN64
-    StreamPointer->StreamPointer.Offset->Alignment = 0;
-#endif
-    StreamPointer->StreamPointer.Context = NULL;
-    StreamPointer->StreamPointer.Pin = &This->Pin;
-    StreamPointer->StreamPointer.Offset->Count = Length;
-    StreamPointer->StreamPointer.Offset->Remaining = Length;
-    StreamPointer->StreamPointer.Offset->Data = (PVOID)((ULONG_PTR)StreamPointer->Data + StreamPointer->Offset);
-    StreamPointer->StreamPointer.StreamHeader->FrameExtent = Length;
-    if (StreamPointer->StreamPointer.StreamHeader->DataUsed)
-        StreamPointer->StreamPointer.StreamHeader->DataUsed = Length;
+    while (Pointer->Irp || KspFindFrame(This, Pointer))
+    {
+        Irp = Pointer->Irp;
+        if (FRAME_STATE(Irp)->Cancel == FRAME_CANCEL_NONE &&
+            FRAME_LOCKS(Irp) == 0 && !IoSetCancelRoutine(Irp, NULL))
+        {
+            FRAME_STATE(Irp)->Cancel = FRAME_CANCEL_ROUTINE;
+        }
+        if (FRAME_STATE(Irp)->Cancel == FRAME_CANCEL_NONE)
+        {
+            FRAME_LOCKS(Irp)++;
+            Pointer->Locked = TRUE;
+            return TRUE;
+        }
 
+        /* A clone is told that its frame was canceled, the leading edge goes on */
+        if (Pointer != &This->LeadingEdgeStreamPointer)
+            break;
+        KspLeaveFrame(This, Pointer);
+    }
+    return FALSE;
+}
 
+static
+VOID
+KspReleaseFrameLock(
+    _In_ IKsPinImpl *This,
+    _In_ KIRQL OldIrql)
+{
+    LIST_ENTRY Finished;
+    PLIST_ENTRY Entry;
+    PKSISTREAM_POINTER Clone;
+    PIRP Irp;
+
+    Entry = This->FrameList.Flink;
+    while (Entry != &This->FrameList)
+    {
+        Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        Entry = Entry->Flink;
+        if (FRAME_STATE(Irp)->Cancel != FRAME_CANCEL_REQUESTED)
+            continue;
+
+        /* The frame has to stay while the lock is released */
+        FRAME_STATE(Irp)->Cancel = FRAME_CANCEL_DONE;
+        FRAME_STATE(Irp)->Clones++;
+        Clone = This->ClonedStreamPointer;
+        while (Clone)
+        {
+            if (Clone->Irp != Irp || !Clone->CancelCallback || Clone->Canceled)
+            {
+                Clone = Clone->Next;
+                continue;
+            }
+
+            /* This normally deletes the clone */
+            Clone->Canceled = TRUE;
+            KeReleaseSpinLock(&This->FrameLock, OldIrql);
+            Clone->CancelCallback(&Clone->StreamPointer);
+            KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+            Clone = This->ClonedStreamPointer;
+        }
+
+        if (This->LeadingEdgeStreamPointer.Irp == Irp)
+            KspLeaveFrame(This, &This->LeadingEdgeStreamPointer);
+        FRAME_STATE(Irp)->Leading = FALSE;
+        FRAME_STATE(Irp)->Clones--;
+        KspCheckFrame(This, Irp);
+
+        /* The list can be another one now */
+        Entry = This->FrameList.Flink;
+    }
+
+    InitializeListHead(&Finished);
+    while (!IsListEmpty(&This->FinishedList))
+        InsertTailList(&Finished, RemoveHeadList(&This->FinishedList));
+    KeReleaseSpinLock(&This->FrameLock, OldIrql);
+
+    while (!IsListEmpty(&Finished))
+    {
+        Irp = CONTAINING_RECORD(RemoveHeadList(&Finished), IRP, Tail.Overlay.ListEntry);
+        Irp->IoStatus.Information = NT_SUCCESS(Irp->IoStatus.Status) ? KspGetStreamHeader(Irp)->Size : 0;
+        CompleteRequest(Irp, IO_NO_INCREMENT);
+    }
+}
+
+/* Go on in the frame, and leave it at its end */
+static
+NTSTATUS
+KspAdvanceOffsets(
+    _In_ IKsPinImpl *This,
+    _Inout_ PKSISTREAM_POINTER Pointer,
+    _In_ ULONG InUsed,
+    _In_ ULONG OutUsed,
+    _In_ BOOLEAN Eject)
+{
+    PKSSTREAM_POINTER_OFFSET Offset = Pointer->StreamPointer.Offset;
+    BOOLEAN Output = Offset == &Pointer->StreamPointer.OffsetOut;
+    ULONG Used = Output ? OutUsed : InUsed;
+
+    if (!Pointer->Locked)
+        return STATUS_DEVICE_NOT_READY;
+    if (Used > Offset->Remaining || (Output ? InUsed : OutUsed))
+        return STATUS_INVALID_BUFFER_SIZE;
+
+    Pointer->Offset += Used;
+    Offset->Remaining -= Used;
+    Offset->Data = (PUCHAR)Pointer->Data + Pointer->Offset;
+    if (Output && Used)
+        Pointer->StreamPointer.StreamHeader->DataUsed = Pointer->Offset;
+    if (Eject || !Offset->Remaining)
+        KspLeaveFrame(This, Pointer);
     return STATUS_SUCCESS;
 }
 
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 PKSSTREAM_POINTER
@@ -1424,31 +1764,18 @@ KsPinGetLeadingEdgeStreamPointer(
     IN PKSPIN Pin,
     IN KSSTREAM_POINTER_STATE State)
 {
-    IKsPinImpl * This;
-    NTSTATUS Status;
-
-    This = (IKsPinImpl*)CONTAINING_RECORD(Pin, IKsPinImpl, Pin);
-
-    DPRINT("KsPinGetLeadingEdgeStreamPointer Pin %p State %x Count %lu Remaining %lu\n", Pin, State,
-           This->LeadingEdgeStreamPointer.Length,
-           This->LeadingEdgeStreamPointer.Offset);
-
-    /* sanity check */
-    ASSERT(State == KSSTREAM_POINTER_STATE_LOCKED);
+    IKsPinImpl *This = CONTAINING_RECORD(Pin, IKsPinImpl, Pin);
+    PKSSTREAM_POINTER StreamPointer = &This->LeadingEdgeStreamPointer.StreamPointer;
+    KIRQL OldIrql;
 
     if (State == KSSTREAM_POINTER_STATE_LOCKED)
     {
-        if (!This->LeadingEdgeStreamPointer.Irp || This->LeadingEdgeStreamPointer.StreamPointer.Offset->Remaining == 0)
-        {
-            Status = IKsPin_PrepareStreamHeader(This, &This->LeadingEdgeStreamPointer);
-            if (!NT_SUCCESS(Status))
-                return NULL;
-        }
-
-        DPRINT("KsPinGetLeadingEdgeStreamPointer NewOffset %lu TotalLength %lu\n", This->LeadingEdgeStreamPointer.Offset, This->LeadingEdgeStreamPointer.Length);
+        KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+        if (!KspLockPointer(This, &This->LeadingEdgeStreamPointer))
+            StreamPointer = NULL;
+        KspReleaseFrameLock(This, OldIrql);
     }
-
-     return &This->LeadingEdgeStreamPointer.StreamPointer;
+    return StreamPointer;
 }
 
 /*
@@ -1466,7 +1793,7 @@ KsPinGetTrailingEdgeStreamPointer(
 }
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 NTSTATUS
@@ -1475,12 +1802,24 @@ KsStreamPointerSetStatusCode(
     IN PKSSTREAM_POINTER StreamPointer,
     IN NTSTATUS Status)
 {
-    UNIMPLEMENTED;
-    return STATUS_UNSUCCESSFUL;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
+    NTSTATUS Result = STATUS_DEVICE_NOT_READY;
+    KIRQL OldIrql;
+
+    /* The request is completed with it when the frame is */
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    if (Pointer->Irp && FRAME_STATE(Pointer->Irp)->Cancel == FRAME_CANCEL_NONE)
+    {
+        Pointer->Irp->IoStatus.Status = Status;
+        Result = STATUS_SUCCESS;
+    }
+    KspReleaseFrameLock(This, OldIrql);
+    return Result;
 }
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 NTSTATUS
@@ -1488,22 +1827,56 @@ NTAPI
 KsStreamPointerLock(
     IN PKSSTREAM_POINTER StreamPointer)
 {
-    UNIMPLEMENTED;
-    return STATUS_UNSUCCESSFUL;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
+    BOOLEAN Locked;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    Locked = KspLockPointer(This, Pointer);
+    KspReleaseFrameLock(This, OldIrql);
+    return Locked ? STATUS_SUCCESS : STATUS_DEVICE_NOT_READY;
 }
 
-/* Finish one pin-centric stream IRP. Clear the leading edge before
- * completion because completion may immediately submit another buffer. */
+/* Take the frames away from the driver. Only a clone that is locked keeps its
+ * frame, until the driver deletes it. */
 static VOID
-KspFinishStreamPointer(PKSISTREAM_POINTER Frame, NTSTATUS Status)
+KspFailFrames(IKsPinImpl *This, NTSTATUS Status)
 {
-    PIRP Irp = Frame->Irp;
+    PLIST_ENTRY Entry;
+    PIRP Irp;
+    KIRQL OldIrql;
 
-    Frame->Irp = NULL;
-    Irp->IoStatus.Status = Status;
-    Irp->IoStatus.Information = NT_SUCCESS(Status) ? Frame->StreamPointer.StreamHeader->Size : 0;
-    Frame->StreamPointer.StreamHeader = NULL;
-    CompleteRequest(Irp, IO_NO_INCREMENT);
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    for (Entry = This->FrameList.Flink; Entry != &This->FrameList; Entry = Entry->Flink)
+    {
+        Irp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        if (FRAME_STATE(Irp)->Cancel != FRAME_CANCEL_NONE)
+            continue;
+
+        if (This->LeadingEdgeStreamPointer.Irp == Irp)
+            KspUnlockPointer(&This->LeadingEdgeStreamPointer);
+        if (FRAME_STATE(Irp)->Cancel != FRAME_CANCEL_NONE)
+            continue;
+
+        if (FRAME_LOCKS(Irp) == 0)
+        {
+            if (!IoSetCancelRoutine(Irp, NULL))
+            {
+                FRAME_STATE(Irp)->Cancel = FRAME_CANCEL_ROUTINE;
+                continue;
+            }
+            FRAME_STATE(Irp)->Cancel = FRAME_CANCEL_REQUESTED;
+        }
+        else
+        {
+            if (This->LeadingEdgeStreamPointer.Irp == Irp)
+                KspLeaveFrame(This, &This->LeadingEdgeStreamPointer);
+            FRAME_STATE(Irp)->Leading = FALSE;
+        }
+        Irp->IoStatus.Status = Status;
+    }
+    KspReleaseFrameLock(This, OldIrql);
 }
 
 /* Complete everything the client has queued to a pin. The driver does not get
@@ -1514,8 +1887,7 @@ KspFailStreamIrps(IKsPinImpl *This, NTSTATUS Status)
     PIRP Irp;
 
     KsPinAcquireProcessingMutex(&This->Pin);
-    if (This->LeadingEdgeStreamPointer.Irp)
-        KspFinishStreamPointer(&This->LeadingEdgeStreamPointer, Status);
+    KspFailFrames(This, Status);
 
     while ((Irp = KsRemoveIrpFromCancelableQueue(&This->IrpList, &This->IrpListLock,
                                                  KsListEntryHead, KsAcquireAndRemove)) != NULL)
@@ -1569,6 +1941,9 @@ KspRemoveDevicePin(IKsPinImpl *This)
     KeReleaseMutex(&DeviceHeader->PinListMutex, FALSE);
 }
 
+/*
+    @implemented
+*/
 KSDDKAPI
 VOID
 NTAPI
@@ -1576,22 +1951,21 @@ KsStreamPointerUnlock(
     IN PKSSTREAM_POINTER StreamPointer,
     IN BOOLEAN Eject)
 {
-    PKSISTREAM_POINTER Frame = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
-    IKsPinImpl *This = CONTAINING_RECORD(Frame->Pin, IKsPinImpl, Pin);
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
+    KIRQL OldIrql;
 
-    if (!Frame->Irp)
-        return;
-    if (Eject || !StreamPointer->Offset->Remaining)
-        KspFinishStreamPointer(Frame, STATUS_SUCCESS);
-    else if (!Frame->Offset)
-    {
-        /* No frame was available. Return ownership to the cancelable queue. */
-        PIRP Irp = Frame->Irp;
-        Frame->Irp = NULL;
-        KsAddIrpToCancelableQueue(&This->IrpList, &This->IrpListLock, Irp, KsListEntryHead, NULL);
-    }
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    if (Eject)
+        KspLeaveFrame(This, Pointer);
+    else
+        KspUnlockPointer(Pointer);
+    KspReleaseFrameLock(This, OldIrql);
 }
 
+/*
+    @implemented
+*/
 KSDDKAPI
 VOID
 NTAPI
@@ -1601,23 +1975,18 @@ KsStreamPointerAdvanceOffsetsAndUnlock(
     IN ULONG OutUsed,
     IN BOOLEAN Eject)
 {
-    PKSISTREAM_POINTER Frame = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
-    BOOLEAN Output = StreamPointer->Offset == &StreamPointer->OffsetOut;
-    ULONG Used = Output ? OutUsed : InUsed;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
+    KIRQL OldIrql;
 
-    if (!Frame->Irp)
-        return;
-    if (Used > StreamPointer->Offset->Remaining || (Output ? InUsed : OutUsed))
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    if (KspAdvanceOffsets(This, Pointer, InUsed, OutUsed, Eject) == STATUS_INVALID_BUFFER_SIZE)
     {
-        KspFinishStreamPointer(Frame, STATUS_INVALID_BUFFER_SIZE);
-        return;
+        Pointer->Irp->IoStatus.Status = STATUS_INVALID_BUFFER_SIZE;
+        KspLeaveFrame(This, Pointer);
     }
-    Frame->Offset += Used;
-    StreamPointer->Offset->Remaining -= Used;
-    StreamPointer->Offset->Data = (PUCHAR)Frame->Data + Frame->Offset;
-    if (Output)
-        StreamPointer->StreamHeader->DataUsed = Frame->Offset;
-    KsStreamPointerUnlock(StreamPointer, Eject);
+    KspUnlockPointer(Pointer);
+    KspReleaseFrameLock(This, OldIrql);
 }
 
 /*
@@ -1629,43 +1998,27 @@ NTAPI
 KsStreamPointerDelete(
     IN PKSSTREAM_POINTER StreamPointer)
 {
-    IKsPinImpl * This;
-    PKSISTREAM_POINTER Cur, Last;
-    PKSISTREAM_POINTER Pointer = (PKSISTREAM_POINTER)CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
+    PKSISTREAM_POINTER *Link;
+    KIRQL OldIrql;
 
-    DPRINT("KsStreamPointerDelete %p\n", Pointer);
-DbgBreakPoint();
-    This = (IKsPinImpl*)CONTAINING_RECORD(Pointer->StreamPointer.Pin, IKsPinImpl, Pin);
-
-    /* point to first stream pointer */
-    Last = NULL;
-    Cur = This->ClonedStreamPointer;
-
-    while(Cur != Pointer && Cur)
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    for (Link = &This->ClonedStreamPointer; *Link && *Link != Pointer; Link = &(*Link)->Next)
+        NOTHING;
+    if (!*Link)
     {
-        Last = Cur;
-        /* iterate to next cloned pointer */
-        Cur = Cur->Next;
-    }
-
-    if (!Cur)
-    {
-        /* you naughty driver */
+        /* Only clones can be deleted */
+        KspReleaseFrameLock(This, OldIrql);
         return;
     }
+    *Link = Pointer->Next;
+    Pointer->Deleted = TRUE;
+    KspLeaveFrame(This, Pointer);
+    KspReleaseFrameLock(This, OldIrql);
 
-    if (!Last)
-    {
-        /* remove first cloned pointer */
-        This->ClonedStreamPointer = Pointer->Next;
-    }
-    else
-    {
-        Last->Next = Pointer->Next;
-    }
-
-    /* FIXME make sure no timeouts are pending */
-    FreeItem(Pointer);
+    KsStreamPointerCancelTimeout(StreamPointer);
+    KspReleasePointer(Pointer);
 }
 
 /*
@@ -1680,74 +2033,46 @@ KsStreamPointerClone(
     IN ULONG ContextSize,
     OUT PKSSTREAM_POINTER* CloneStreamPointer)
 {
-    IKsPinImpl * This;
-    PKSISTREAM_POINTER CurFrame;
-    PKSISTREAM_POINTER NewFrame;
-    ULONG_PTR RefCount;
-    NTSTATUS Status;
-    ULONG Size;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
+    PKSISTREAM_POINTER Clone, *Link;
+    KIRQL OldIrql;
 
-    DPRINT("KsStreamPointerClone StreamPointer %p CancelCallback %p ContextSize %p CloneStreamPointer %p\n", StreamPointer, CancelCallback, ContextSize, CloneStreamPointer);
-
-    /* get stream pointer */
-    CurFrame = (PKSISTREAM_POINTER)CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
-
-    /* calculate context size */
-    Size = sizeof(KSISTREAM_POINTER) + ContextSize;
-
-    /* allocate new stream pointer */
-    NewFrame = (PKSISTREAM_POINTER)AllocateItem(NonPagedPool, Size);
-
-    if (!NewFrame)
+    if (ContextSize > MAXLONG)
         return STATUS_INSUFFICIENT_RESOURCES;
+    Clone = AllocateItem(NonPagedPool, sizeof(*Clone) + ContextSize);
+    if (!Clone)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    KspInitializePointer(This, Clone);
+    Clone->CancelCallback = CancelCallback;
+    if (ContextSize)
+        Clone->StreamPointer.Context = Clone + 1;
 
-    /* get current irp stack location */
-    RefCount = (ULONG_PTR)CurFrame->Irp->Tail.Overlay.DriverContext[0];
-
-    /* increment reference count */
-    RefCount++;
-    CurFrame->Irp->Tail.Overlay.DriverContext[0] = (PVOID)RefCount;
-
-    /* copy stream pointer */
-    RtlMoveMemory(NewFrame, CurFrame, sizeof(KSISTREAM_POINTER));
-
-    /* locate pin */
-    This = (IKsPinImpl*)CONTAINING_RECORD(CurFrame->Pin, IKsPinImpl, Pin);
-
-    /* prepare stream header in case required */
-    if (CurFrame->StreamPointer.Offset->Remaining == 0)
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    if (!Pointer->Irp || FRAME_STATE(Pointer->Irp)->Cancel != FRAME_CANCEL_NONE)
     {
-        Status = IKsPin_PrepareStreamHeader(This, NewFrame);
-        if (!NT_SUCCESS(Status))
-        {
-            FreeItem(NewFrame);
-            return STATUS_DEVICE_NOT_READY;
-        }
+        KspReleaseFrameLock(This, OldIrql);
+        FreeItem(Clone);
+        return STATUS_DEVICE_NOT_READY;
     }
 
-    if (ContextSize)
-        NewFrame->StreamPointer.Context = (NewFrame + 1);
+    /* The same place in the same frame, and locked if the original is */
+    KspEnterFrame(This, Clone, Pointer->Irp);
+    Clone->Offset = Pointer->Offset;
+    Clone->Length = Pointer->Length;
+    *Clone->StreamPointer.Offset = *Pointer->StreamPointer.Offset;
+    if (Pointer->Locked)
+    {
+        FRAME_LOCKS(Clone->Irp)++;
+        Clone->Locked = TRUE;
+    }
 
-
-    if (This->Pin.Descriptor->PinDescriptor.DataFlow == KSPIN_DATAFLOW_IN)
-        NewFrame->StreamPointer.Offset = &NewFrame->StreamPointer.OffsetIn;
-    else
-        NewFrame->StreamPointer.Offset = &NewFrame->StreamPointer.OffsetOut;
-
-
-
-    NewFrame->StreamPointer.Pin = &This->Pin;
-
-    ASSERT(NewFrame->StreamPointer.Pin);
-    ASSERT(NewFrame->StreamPointer.Context);
-    ASSERT(NewFrame->StreamPointer.Offset);
-    ASSERT(NewFrame->StreamPointer.StreamHeader);
-
-    /* store result */
-    *CloneStreamPointer = &NewFrame->StreamPointer;
-
-    DPRINT("KsStreamPointerClone CloneStreamPointer %p\n", *CloneStreamPointer);
-
+    /* The oldest clone is the first */
+    for (Link = &This->ClonedStreamPointer; *Link; Link = &(*Link)->Next)
+        NOTHING;
+    *Link = Clone;
+    *CloneStreamPointer = &Clone->StreamPointer;
+    KspReleaseFrameLock(This, OldIrql);
     return STATUS_SUCCESS;
 }
 
@@ -1763,56 +2088,21 @@ KsStreamPointerAdvanceOffsets(
     IN ULONG OutUsed,
     IN BOOLEAN Eject)
 {
-    PKSISTREAM_POINTER CurFrame;
-    IKsPinImpl * This;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
     NTSTATUS Status;
+    KIRQL OldIrql;
 
-    DPRINT("KsStreamPointerAdvanceOffsets StreamPointer %p InUsed %lu OutUsed %lu Eject %lu\n", StreamPointer, InUsed, OutUsed, Eject);
-
-    /* get stream pointer */
-    CurFrame = (PKSISTREAM_POINTER)CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
-
-    /* locate pin */
-    This = (IKsPinImpl*)CONTAINING_RECORD(CurFrame->Pin, IKsPinImpl, Pin);
-
-    /* TODO */
-    ASSERT(InUsed == 0);
-    ASSERT(Eject == 0);
-    ASSERT(OutUsed);
-
-    DPRINT("KsStreamPointerAdvanceOffsets Offset %lu Length %lu NewOffset %lu Remaining %lu LeadingEdge %p DataUsed %lu\n", CurFrame->Offset, CurFrame->Length, CurFrame->Offset + OutUsed,
-CurFrame->StreamPointer.OffsetOut.Remaining, &This->LeadingEdgeStreamPointer.StreamPointer, CurFrame->StreamPointer.StreamHeader->DataUsed);
-DbgBreakPoint();
-
-    if (This->Pin.Descriptor->PinDescriptor.DataFlow == KSPIN_DATAFLOW_IN)
-    {
-        ASSERT(CurFrame->StreamPointer.OffsetIn.Remaining >= InUsed);
-        CurFrame->StreamPointer.OffsetIn.Remaining -= InUsed;
-        CurFrame->StreamPointer.OffsetIn.Data = (PVOID)((ULONG_PTR)CurFrame->StreamPointer.OffsetIn.Data + InUsed);
-    }
-    else
-    {
-        if (!CurFrame->StreamPointer.OffsetOut.Remaining)
-        {
-            Status = IKsPin_PrepareStreamHeader(This, CurFrame);
-            if (!NT_SUCCESS(Status))
-            {
-                return STATUS_DEVICE_NOT_READY;
-            }
-        }
-        else
-        {
-            ASSERT(CurFrame->StreamPointer.OffsetOut.Remaining >= OutUsed);
-            CurFrame->StreamPointer.OffsetOut.Remaining -= OutUsed;
-            CurFrame->StreamPointer.OffsetOut.Data = (PVOID)((ULONG_PTR)CurFrame->StreamPointer.OffsetOut.Data + OutUsed);
-        }
-    }
-
-    return STATUS_SUCCESS;
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    Status = KspAdvanceOffsets(This, Pointer, InUsed, OutUsed, Eject);
+    if (NT_SUCCESS(Status) && !KspLockPointer(This, Pointer))
+        Status = STATUS_DEVICE_NOT_READY;
+    KspReleaseFrameLock(This, OldIrql);
+    return Status;
 }
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 NTSTATUS
@@ -1820,13 +2110,31 @@ NTAPI
 KsStreamPointerAdvance(
     IN PKSSTREAM_POINTER StreamPointer)
 {
-    UNIMPLEMENTED;
-    DbgBreakPoint();
-    return STATUS_NOT_IMPLEMENTED;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
+    NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN Locked;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    Locked = Pointer->Locked;
+    KspLeaveFrame(This, Pointer);
+    if (Locked)
+    {
+        if (!KspLockPointer(This, Pointer))
+            Status = STATUS_DEVICE_NOT_READY;
+    }
+    else
+    {
+        /* Without a lock it can wait for a frame that does not exist yet */
+        KspFindFrame(This, Pointer);
+    }
+    KspReleaseFrameLock(This, OldIrql);
+    return Status;
 }
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 PMDL
@@ -1834,12 +2142,13 @@ NTAPI
 KsStreamPointerGetMdl(
     IN PKSSTREAM_POINTER StreamPointer)
 {
-    UNIMPLEMENTED;
-    return NULL;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+
+    return Pointer->Locked ? Pointer->Irp->MdlAddress : NULL;
 }
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 PIRP
@@ -1849,8 +2158,14 @@ KsStreamPointerGetIrp(
     OUT PBOOLEAN FirstFrameInIrp OPTIONAL,
     OUT PBOOLEAN LastFrameInIrp OPTIONAL)
 {
-    UNIMPLEMENTED;
-    return NULL;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+
+    /* A request has exactly one frame */
+    if (FirstFrameInIrp)
+        *FirstFrameInIrp = Pointer->Irp != NULL;
+    if (LastFrameInIrp)
+        *LastFrameInIrp = Pointer->Irp != NULL;
+    return Pointer->Irp;
 }
 
 /*
@@ -1864,21 +2179,16 @@ KsStreamPointerScheduleTimeout(
     IN PFNKSSTREAMPOINTER Callback,
     IN ULONGLONG Interval)
 {
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
     LARGE_INTEGER DueTime;
-    PKSISTREAM_POINTER Pointer;
 
-    /* get stream pointer */
-    Pointer = (PKSISTREAM_POINTER)CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    Pointer->TimeoutCallback = Callback;
+    DueTime.QuadPart = -(LONGLONG)Interval;
 
-    /* setup timer callback */
-    Pointer->Callback = Callback;
-
-    /* setup expiration */
-    DueTime.QuadPart = (LONGLONG)Interval;
-
-    /* setup the timer */
-    KeSetTimer(&Pointer->Timer, DueTime, &Pointer->TimerDpc);
-
+    /* The timer keeps the stream pointer */
+    KspAddPointerReference(Pointer);
+    if (KeSetTimer(&Pointer->Timer, DueTime, &Pointer->TimerDpc))
+        KspReleasePointer(Pointer);
 }
 
 /*
@@ -1890,13 +2200,10 @@ NTAPI
 KsStreamPointerCancelTimeout(
     IN PKSSTREAM_POINTER StreamPointer)
 {
-    PKSISTREAM_POINTER Pointer;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
 
-    /* get stream pointer */
-    Pointer = (PKSISTREAM_POINTER)CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
-
-    KeCancelTimer(&Pointer->Timer);
-
+    if (KeCancelTimer(&Pointer->Timer))
+        KspReleasePointer(Pointer);
 }
 
 /*
@@ -1908,17 +2215,14 @@ NTAPI
 KsPinGetFirstCloneStreamPointer(
     IN PKSPIN Pin)
 {
-    IKsPinImpl * This;
+    IKsPinImpl *This = CONTAINING_RECORD(Pin, IKsPinImpl, Pin);
+    PKSISTREAM_POINTER Clone;
+    KIRQL OldIrql;
 
-    DPRINT("KsPinGetFirstCloneStreamPointer %p\n", Pin);
-
-    This = (IKsPinImpl*)CONTAINING_RECORD(Pin, IKsPinImpl, Pin);
-
-    if (!This->ClonedStreamPointer)
-        return NULL;
-
-    /* return first cloned stream pointer */
-    return &This->ClonedStreamPointer->StreamPointer;
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    Clone = This->ClonedStreamPointer;
+    KspReleaseFrameLock(This, OldIrql);
+    return Clone ? &Clone->StreamPointer : NULL;
 }
 
 /*
@@ -1930,19 +2234,15 @@ NTAPI
 KsStreamPointerGetNextClone(
     IN PKSSTREAM_POINTER StreamPointer)
 {
-    PKSISTREAM_POINTER Pointer;
+    PKSISTREAM_POINTER Pointer = CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
+    IKsPinImpl *This = CONTAINING_RECORD(Pointer->Pin, IKsPinImpl, Pin);
+    PKSISTREAM_POINTER Clone;
+    KIRQL OldIrql;
 
-    DPRINT("KsStreamPointerGetNextClone\n");
-DbgBreakPoint();
-    /* get stream pointer */
-    Pointer = (PKSISTREAM_POINTER)CONTAINING_RECORD(StreamPointer, KSISTREAM_POINTER, StreamPointer);
-
-    /* is there a another cloned stream pointer */
-    if (!Pointer->Next)
-        return NULL;
-
-    /* return next stream pointer */
-    return &Pointer->Next->StreamPointer;
+    KeAcquireSpinLock(&This->FrameLock, &OldIrql);
+    Clone = Pointer->Next;
+    KspReleaseFrameLock(This, OldIrql);
+    return Clone ? &Clone->StreamPointer : NULL;
 }
 
 VOID
@@ -2205,9 +2505,16 @@ KspFreePin(
     IN IKsPinImpl *This)
 {
     PKSOBJECT_CREATE_ITEM CreateItems = This->CreateItems;
+    PKSISTREAM_POINTER Clone;
 
     if (This->PinWorker)
         KsUnregisterWorker(This->PinWorker);
+
+    /* Without frames, clones that the driver has forgotten are only memory */
+    while ((Clone = This->ClonedStreamPointer) != NULL)
+        KsStreamPointerDelete(&Clone->StreamPointer);
+    KsStreamPointerCancelTimeout(&This->LeadingEdgeStreamPointer.StreamPointer);
+    KeFlushQueuedDpcs();
 
     /* An open clock keeps it */
     if (This->DefaultClock)
@@ -2276,8 +2583,7 @@ IKsPin_Close(
     {
         KsUnregisterWorker(This->PinWorker);
         This->PinWorker = NULL;
-        if (This->LeadingEdgeStreamPointer.Irp)
-            KspFinishStreamPointer(&This->LeadingEdgeStreamPointer, STATUS_CANCELLED);
+        KspFailFrames(This, STATUS_CANCELLED);
         KsCancelIo(&This->IrpList, &This->IrpListLock);
     }
 
@@ -2582,6 +2888,9 @@ KspCreatePin(
     KeInitializeMutex(&This->ProcessingMutex, 0);
     InitializeListHead(&This->IrpList);
     KeInitializeSpinLock(&This->IrpListLock);
+    KeInitializeSpinLock(&This->FrameLock);
+    InitializeListHead(&This->FrameList);
+    InitializeListHead(&This->FinishedList);
 
     /* allocate object bag */
     This->Pin.Bag = AllocateItem(NonPagedPool, sizeof(KSIOBJECT_BAG));
@@ -2610,6 +2919,8 @@ KspCreatePin(
 
     /* copy pin descriptor */
     RtlMoveMemory((PVOID)This->Pin.Descriptor, Descriptor, sizeof(KSPIN_DESCRIPTOR_EX));
+
+    KspInitializePointer(This, &This->LeadingEdgeStreamPointer);
 
     /* initialize automation table */
     RtlZeroMemory(&AutomationTable, sizeof(KSAUTOMATION_TABLE));
@@ -2745,13 +3056,6 @@ KspCreatePin(
             KspFreePin(This);
             return Status;
         }
-
-        if (This->Pin.Descriptor->PinDescriptor.DataFlow == KSPIN_DATAFLOW_IN)
-            This->LeadingEdgeStreamPointer.StreamPointer.Offset = &This->LeadingEdgeStreamPointer.StreamPointer.OffsetIn;
-        else
-            This->LeadingEdgeStreamPointer.StreamPointer.Offset = &This->LeadingEdgeStreamPointer.StreamPointer.OffsetOut;
-
-
         KeInitializeEvent(&This->FrameComplete, NotificationEvent, FALSE);
 
     }

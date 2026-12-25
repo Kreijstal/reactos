@@ -22,6 +22,7 @@ KMT_MESSAGE_HANDLER TestPinCreate;
 KMT_MESSAGE_HANDLER TestFilterDevice;
 KMT_MESSAGE_HANDLER TestPinObjects;
 KMT_MESSAGE_HANDLER TestPropertySize;
+KMT_MESSAGE_HANDLER TestStreamPointers;
 
 static const GUID FilterGuid =
     { 0x5e0c5a3d, 0x1c62, 0x4b0f, { 0x9e, 0x57, 0x8a, 0x3f, 0x7d, 0x2b, 0x6c, 0x11 } };
@@ -35,6 +36,8 @@ static KEVENT Processed;
 static LONG RemovalCalls;
 static LONG ItemsFreed;
 static LONG FiltersClosed;
+static PKSPIN StreamPin;
+static LONG ClonesCanceled;
 
 static
 NTSTATUS
@@ -103,6 +106,18 @@ PinProcess(
     return STATUS_PENDING;
 }
 
+/* TestStreamPointers takes the buffers itself */
+static
+NTSTATUS
+NTAPI
+StreamPinProcess(
+    _In_ PKSPIN Pin)
+{
+    StreamPin = Pin;
+    KeSetEvent(&Processed, IO_NO_INCREMENT, FALSE);
+    return STATUS_PENDING;
+}
+
 static
 NTSTATUS
 NTAPI
@@ -147,6 +162,13 @@ static const KSPIN_DISPATCH BagPinDispatch =
     PinProcess
 };
 
+static const KSPIN_DISPATCH StreamPinDispatch =
+{
+    NULL,       /* Create */
+    NULL,       /* Close */
+    StreamPinProcess
+};
+
 static const KSFILTER_DISPATCH FilterDispatch =
 {
     NULL,       /* Create */
@@ -173,6 +195,16 @@ static const KSPIN_DESCRIPTOR_EX Pins[] =
     {
         &BagPinDispatch, NULL,
         { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
+        0, 1, 0, NULL, NULL
+    },
+    {
+        &StreamPinDispatch, NULL,
+        { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
+        0, 1, 0, NULL, NULL
+    },
+    {
+        &StreamPinDispatch, NULL,
+        { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
         0, 1, 0, NULL, NULL
     }
 };
@@ -644,8 +676,10 @@ typedef struct _READ
 
 static
 VOID
-StartRead(
+StartTransfer(
     _In_ HANDLE Pin,
+    _In_ ULONG IoControlCode,
+    _In_ ULONG DataUsed,
     _Inout_ PREAD Read)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -663,9 +697,19 @@ StartRead(
     Read->Header.PresentationTime.Numerator = 1;
     Read->Header.PresentationTime.Denominator = 1;
     Read->Header.FrameExtent = sizeof(Read->Data);
+    Read->Header.DataUsed = DataUsed;
     Read->Header.Data = Read->Data;
-    Read->Status = ZwDeviceIoControlFile(Pin, Read->Event, NULL, NULL, &Read->IoStatus, IOCTL_KS_READ_STREAM,
+    Read->Status = ZwDeviceIoControlFile(Pin, Read->Event, NULL, NULL, &Read->IoStatus, IoControlCode,
                                          NULL, 0, &Read->Header, sizeof(Read->Header));
+}
+
+static
+VOID
+StartRead(
+    _In_ HANDLE Pin,
+    _Inout_ PREAD Read)
+{
+    StartTransfer(Pin, IOCTL_KS_READ_STREAM, 0, Read);
 }
 
 static
@@ -773,6 +817,327 @@ TestPinRemoval(
     {
         DeleteTestDevice();
         ExFreePoolWithTag(Reads, 'tseT');
+    }
+    return STATUS_SUCCESS;
+}
+
+static
+VOID
+NTAPI
+CancelClone(
+    _In_ PKSSTREAM_POINTER StreamPointer)
+{
+    InterlockedIncrement(&ClonesCanceled);
+    KsStreamPointerDelete(StreamPointer);
+}
+
+static
+VOID
+NTAPI
+CloneTimeout(
+    _In_ PKSSTREAM_POINTER StreamPointer)
+{
+    PKEVENT Event = *(PKEVENT *)StreamPointer->Context;
+
+    KsStreamPointerDelete(StreamPointer);
+    KeSetEvent(Event, IO_NO_INCREMENT, FALSE);
+}
+
+#define ok_pending(Read) ok_eq_hex(WaitRead(Read, 50), STATUS_TIMEOUT)
+#define ok_done(Read, Expected) ok_eq_hex(WaitRead(Read, 2000), Expected)
+
+static
+VOID
+TestReadPointers(
+    _In_ HANDLE Pin,
+    _Inout_updates_(8) PREAD Reads)
+{
+    PKSSTREAM_POINTER Leading, Clone, Second;
+    LARGE_INTEGER Timeout;
+    BOOLEAN First, Last;
+    KEVENT Event;
+    PIRP Irp;
+    ULONG i;
+    NTSTATUS Status;
+
+    for (i = 0; i < 4; i++)
+        StartRead(Pin, &Reads[i]);
+    Timeout.QuadPart = -5 * 1000 * 10000LL;
+    Status = KeWaitForSingleObject(&Processed, Executive, KernelMode, FALSE, &Timeout);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(Status == STATUS_SUCCESS, "The pin does not process\n"))
+        return;
+
+    Leading = KsPinGetLeadingEdgeStreamPointer(StreamPin, KSSTREAM_POINTER_STATE_LOCKED);
+    ok(Leading != NULL, "No leading edge\n");
+    if (!Leading)
+        return;
+    ok_eq_pointer(Leading->StreamHeader, &Reads[0].Header);
+    ok_eq_ulong(Leading->OffsetOut.Remaining, 256UL);
+
+    /* A clone is another pointer to the same place */
+    ok_eq_pointer(KsPinGetFirstCloneStreamPointer(StreamPin), NULL);
+    Status = KsStreamPointerClone(Leading, NULL, 16, &Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    ok(Clone->Context != NULL, "No context\n");
+    ok_eq_pointer(Clone->Pin, StreamPin);
+    ok_eq_pointer(Clone->StreamHeader, &Reads[0].Header);
+    ok_eq_pointer(Clone->Offset, &Clone->OffsetOut);
+    ok_eq_pointer(Clone->OffsetOut.Data, Reads[0].Data);
+    ok_eq_ulong(Clone->OffsetOut.Remaining, 256UL);
+    ok_eq_pointer(KsPinGetFirstCloneStreamPointer(StreamPin), Clone);
+
+    /* Without a context there is none */
+    Status = KsStreamPointerClone(Leading, NULL, 0, &Second);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok_eq_pointer(Second->Context, NULL);
+        ok_eq_pointer(KsStreamPointerGetNextClone(Clone), Second);
+        ok_eq_pointer(KsStreamPointerGetNextClone(Second), NULL);
+        KsStreamPointerDelete(Second);
+        ok_eq_pointer(KsStreamPointerGetNextClone(Clone), NULL);
+    }
+
+    /* At the end of the frame the leading edge goes on, the clone keeps it */
+    Status = KsStreamPointerAdvanceOffsets(Leading, 0, 256, FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_pointer(Leading->StreamHeader, &Reads[1].Header);
+    ok_eq_pointer(Clone->StreamHeader, &Reads[0].Header);
+    ok_pending(&Reads[0]);
+    KsStreamPointerDelete(Clone);
+    ok_done(&Reads[0], STATUS_SUCCESS);
+    ok_eq_ulong(Reads[0].Header.DataUsed, 256UL);
+    ok_eq_ulongptr(Reads[0].IoStatus.Information, sizeof(KSSTREAM_HEADER));
+    ok_eq_pointer(KsPinGetFirstCloneStreamPointer(StreamPin), NULL);
+
+    ok_pending(&Reads[1]);
+    Status = KsStreamPointerAdvance(Leading);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_done(&Reads[1], STATUS_SUCCESS);
+    ok_eq_pointer(Leading->StreamHeader, &Reads[2].Header);
+
+    /* A part of a frame */
+    Status = KsStreamPointerAdvanceOffsets(Leading, 0, 100, FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_pointer(Leading->StreamHeader, &Reads[2].Header);
+    ok_eq_pointer(Leading->OffsetOut.Data, Reads[2].Data + 100);
+    ok_eq_ulong(Leading->OffsetOut.Remaining, 156UL);
+    Status = KsStreamPointerClone(Leading, NULL, 0, &Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = KsStreamPointerAdvanceOffsets(Leading, 0, 0, TRUE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_pointer(Leading->StreamHeader, &Reads[3].Header);
+    ok_eq_pointer(Clone->OffsetOut.Data, Reads[2].Data + 100);
+    ok_eq_ulong(Clone->OffsetOut.Remaining, 156UL);
+    ok_pending(&Reads[2]);
+
+    /* A clone can go on as well, and the status is the one of its frame */
+    Status = KsStreamPointerSetStatusCode(Clone, STATUS_DATA_ERROR);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = KsStreamPointerAdvance(Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_done(&Reads[2], STATUS_DATA_ERROR);
+    ok_eq_pointer(Clone->StreamHeader, &Reads[3].Header);
+    ok_eq_ulong(Clone->OffsetOut.Remaining, 256UL);
+
+    /* This is the last frame */
+    Status = KsStreamPointerAdvance(Leading);
+    ok_eq_hex(Status, STATUS_DEVICE_NOT_READY);
+    ok_pending(&Reads[3]);
+    KsStreamPointerDelete(Clone);
+    ok_done(&Reads[3], STATUS_SUCCESS);
+    ok_eq_hex(KsStreamPointerLock(Leading), STATUS_DEVICE_NOT_READY);
+    ok_eq_pointer(KsPinGetLeadingEdgeStreamPointer(StreamPin, KSSTREAM_POINTER_STATE_LOCKED), NULL);
+    ok_eq_pointer(KsPinGetLeadingEdgeStreamPointer(StreamPin, KSSTREAM_POINTER_STATE_UNLOCKED), Leading);
+
+    /* A frame can be canceled if no stream pointer is locked */
+    StartRead(Pin, &Reads[4]);
+    ok_eq_hex(KsStreamPointerLock(Leading), STATUS_SUCCESS);
+    Status = KsStreamPointerClone(Leading, CancelClone, 0, &Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Irp = KsStreamPointerGetIrp(Clone, &First, &Last);
+    ok(Irp != NULL, "No IRP\n");
+    ok(First && Last, "First %u, last %u\n", First, Last);
+    KsStreamPointerUnlock(Leading, FALSE);
+    if (Irp)
+        IoCancelIrp(Irp);
+    ok_pending(&Reads[4]);
+    ok_eq_long(ClonesCanceled, 0);
+    KsStreamPointerUnlock(Clone, FALSE);
+    ok_eq_long(ClonesCanceled, 1);
+    ok_done(&Reads[4], STATUS_CANCELLED);
+    ok_eq_pointer(KsPinGetFirstCloneStreamPointer(StreamPin), NULL);
+
+    StartRead(Pin, &Reads[5]);
+    ok_eq_hex(KsStreamPointerLock(Leading), STATUS_SUCCESS);
+    Status = KsStreamPointerClone(Leading, CancelClone, 0, &Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Irp = KsStreamPointerGetIrp(Clone, NULL, NULL);
+    KsStreamPointerUnlock(Leading, TRUE);
+    KsStreamPointerUnlock(Clone, FALSE);
+    ok_pending(&Reads[5]);
+    if (Irp)
+        IoCancelIrp(Irp);
+    ok_eq_long(ClonesCanceled, 2);
+    ok_done(&Reads[5], STATUS_CANCELLED);
+
+    /* The timeout of a clone can delete it */
+    StartRead(Pin, &Reads[6]);
+    ok_eq_hex(KsStreamPointerLock(Leading), STATUS_SUCCESS);
+    Status = KsStreamPointerClone(Leading, NULL, sizeof(PKEVENT), &Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    KsStreamPointerUnlock(Leading, TRUE);
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    *(PKEVENT *)Clone->Context = &Event;
+    KsStreamPointerScheduleTimeout(Clone, CloneTimeout, 200 * 10000);
+    ok_pending(&Reads[6]);
+    KsStreamPointerCancelTimeout(Clone);
+    Timeout.QuadPart = -400 * 10000LL;
+    Status = KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, &Timeout);
+    ok_eq_hex(Status, STATUS_TIMEOUT);
+    if (Status == STATUS_TIMEOUT)
+    {
+        KsStreamPointerScheduleTimeout(Clone, CloneTimeout, 10 * 10000);
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    }
+    ok_done(&Reads[6], STATUS_SUCCESS);
+
+    /* When the device goes, a locked clone still has its frame */
+    StartRead(Pin, &Reads[7]);
+    ok_eq_hex(KsStreamPointerLock(Leading), STATUS_SUCCESS);
+    Status = KsStreamPointerClone(Leading, CancelClone, 0, &Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = SendPnp(IRP_MN_SURPRISE_REMOVAL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_pointer(Clone->StreamHeader, &Reads[7].Header);
+    ok_pending(&Reads[7]);
+    KsStreamPointerUnlock(Clone, FALSE);
+    KsStreamPointerDelete(Clone);
+    ok_done(&Reads[7], STATUS_DEVICE_REMOVED);
+}
+
+static
+VOID
+TestWritePointers(
+    _In_ HANDLE Pin,
+    _Inout_updates_(3) PREAD Writes)
+{
+    PKSSTREAM_POINTER Leading, Clone;
+    LARGE_INTEGER Timeout;
+    ULONG i;
+    NTSTATUS Status;
+
+    for (i = 0; i < 3; i++)
+        StartTransfer(Pin, IOCTL_KS_WRITE_STREAM, 100, &Writes[i]);
+    Timeout.QuadPart = -5 * 1000 * 10000LL;
+    Status = KeWaitForSingleObject(&Processed, Executive, KernelMode, FALSE, &Timeout);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(Status == STATUS_SUCCESS, "The pin does not process\n"))
+        return;
+
+    /* Only the used part of the buffer is there to play */
+    Leading = KsPinGetLeadingEdgeStreamPointer(StreamPin, KSSTREAM_POINTER_STATE_LOCKED);
+    ok(Leading != NULL, "No leading edge\n");
+    if (!Leading)
+        return;
+    ok_eq_pointer(Leading->Offset, &Leading->OffsetIn);
+    ok_eq_ulong(Leading->OffsetIn.Remaining, 100UL);
+    Status = KsStreamPointerAdvanceOffsets(Leading, 40, 0, FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Leading->OffsetIn.Remaining, 60UL);
+    ok_eq_pointer(Leading->OffsetIn.Data, Writes[0].Data + 40);
+    ok_pending(&Writes[0]);
+    Status = KsStreamPointerAdvanceOffsets(Leading, 60, 0, FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_done(&Writes[0], STATUS_SUCCESS);
+    ok_eq_ulong(Writes[0].Header.DataUsed, 100UL);
+    ok_eq_ulong(Writes[0].Header.FrameExtent, 256UL);
+    ok_eq_pointer(Leading->StreamHeader, &Writes[1].Header);
+
+    Status = KsStreamPointerClone(Leading, NULL, 0, &Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    KsStreamPointerAdvanceOffsetsAndUnlock(Leading, 100, 0, FALSE);
+    ok_pending(&Writes[1]);
+    KsStreamPointerDelete(Clone);
+    ok_done(&Writes[1], STATUS_SUCCESS);
+
+    Leading = KsPinGetLeadingEdgeStreamPointer(StreamPin, KSSTREAM_POINTER_STATE_LOCKED);
+    ok(Leading != NULL, "No leading edge\n");
+    if (!Leading)
+        return;
+    ok_eq_pointer(Leading->StreamHeader, &Writes[2].Header);
+    KsStreamPointerUnlock(Leading, TRUE);
+    ok_done(&Writes[2], STATUS_SUCCESS);
+}
+
+NTSTATUS
+TestStreamPointers(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ ULONG ControlCode,
+    _In_opt_ PVOID Buffer,
+    _In_ SIZE_T InLength,
+    _Inout_ PSIZE_T OutLength)
+{
+    HANDLE Filter, Pin;
+    PREAD Requests;
+    BOOLEAN Stuck = FALSE;
+    ULONG i;
+    NTSTATUS Status;
+
+    Requests = ExAllocatePoolWithTag(NonPagedPool, 11 * sizeof(*Requests), 'tseT');
+    if (skip(Requests != NULL, "Out of memory\n"))
+        return STATUS_SUCCESS;
+    RtlZeroMemory(Requests, 11 * sizeof(*Requests));
+    ClonesCanceled = 0;
+
+    if (CreateTestDevice(DeviceObject->DriverObject))
+    {
+        Status = OpenFilter(&Filter);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (NT_SUCCESS(Status))
+        {
+            Status = OpenPin(Filter, 5, &Pin);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            if (NT_SUCCESS(Status))
+            {
+                TestWritePointers(Pin, Requests);
+                ZwClose(Pin);
+            }
+            KeClearEvent(&Processed);
+
+            Status = OpenPin(Filter, 4, &Pin);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            if (NT_SUCCESS(Status))
+            {
+                TestReadPointers(Pin, Requests + 3);
+                ZwClose(Pin);
+            }
+            ZwClose(Filter);
+        }
+    }
+
+    /* Do not leave requests behind that use our buffers */
+    for (i = 0; i < 11; i++)
+    {
+        if (!Requests[i].Event)
+            continue;
+        if (Requests[i].Status == STATUS_PENDING && WaitRead(&Requests[i], 0) == STATUS_TIMEOUT)
+        {
+            ok(FALSE, "Request %lu is stuck\n", i);
+            Stuck = TRUE;
+        }
+        else
+        {
+            ZwClose(Requests[i].Event);
+        }
+    }
+    if (!Stuck)
+    {
+        DeleteTestDevice();
+        ExFreePoolWithTag(Requests, 'tseT');
     }
     return STATUS_SUCCESS;
 }
