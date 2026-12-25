@@ -555,6 +555,9 @@ MiniIndicateReceivePacket(
                                         LookAheadSize);
 
                 NDIS_DbgPrint(MID_TRACE, ("Indicating packet to protocol's legacy Receive handler\n"));
+                /* NdisTransferData copies from it: the miniport does not
+                 * have to have a TransferDataHandler */
+                *IndicatedPacket = PacketArray[i];
                 (*AdapterBinding->ProtocolBinding->Chars.ReceiveHandler)(
                      AdapterBinding->NdisOpenBlock.ProtocolBindingContext,
                      AdapterBinding->NdisOpenBlock.MacHandle,
@@ -563,6 +566,7 @@ MiniIndicateReceivePacket(
                      LookAheadBuffer,
                      LookAheadSize,
                      TotalBufferLength - HeaderSize);
+                *IndicatedPacket = NULL;
 
                 ExFreePool(LookAheadBuffer);
             }
