@@ -9,6 +9,7 @@ else()
 endif()
 add_library(wow64 MODULE
     ${wow64_cpu_sources}
+    thunks.c
     wow64.c
     wine/registry.c
     wine/struct32.h

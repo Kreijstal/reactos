@@ -140,7 +140,6 @@ Wow64MapSelectedTranslationDll(IN LPCWSTR Name,
     return STATUS_SUCCESS;
 }
 
-static
 NTSTATUS
 Wow64FindDllExport(PVOID DllBase,
                    LPCSTR ImportName,

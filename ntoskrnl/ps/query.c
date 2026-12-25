@@ -3380,6 +3380,8 @@ PspGetWow64SavedContext(
 
 /* WOW64_CPURESERVED.Flags: the 32-bit context in the CPU area was changed */
 #define PSP_WOW64_CPURESERVED_FLAG_RESET_STATE 1
+/* ... and its integer registers too: Eax is not the result of the call */
+#define PSP_WOW64_CPURESERVED_FLAG_RESET_INTEGER 2
 
 /*
  * Set the 32-bit state of a WoW64 thread that is in 64-bit code (a system
@@ -3437,6 +3439,7 @@ PspSetWow64SavedContext(
                     CpuArea->Context.Esi = Wow64Context->Esi;
                     CpuArea->Context.Edi = Wow64Context->Edi;
                     CpuArea->Context.Ebp = Wow64Context->Ebp;
+                    CpuArea->Flags |= PSP_WOW64_CPURESERVED_FLAG_RESET_INTEGER;
                 }
 
                 /* The selectors of 32-bit code are fixed (CS 0x23, FS 0x53...) */
@@ -3447,7 +3450,9 @@ PspSetWow64SavedContext(
                     CpuArea->Context.ContextFlags |= WOW64_CONTEXT_EXTENDED_REGISTERS;
                 }
 
-                CpuArea->Flags |= PSP_WOW64_CPURESERVED_FLAG_RESET_STATE;
+                /* The debug registers are not in the CPU area */
+                if ((Flags & (WOW64_CONTEXT_CONTROL | WOW64_CONTEXT_INTEGER) & 0xffff) || FxSave)
+                    CpuArea->Flags |= PSP_WOW64_CPURESERVED_FLAG_RESET_STATE;
                 Done = TRUE;
             }
         }

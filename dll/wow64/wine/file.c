@@ -883,28 +883,39 @@ NTSTATUS WINAPI wow64_NtCancelIoFileEx(UINT *args)
     IO_STATUS_BLOCK32 *io32 = get_ptr(&args);
 
     PWOW64_IOSB_STORAGE IosbStorage, Request;
-    PIO_STATUS_BLOCK Request64 = NULL;
+    BOOLEAN Found = FALSE;
     NTSTATUS status;
 
-    /* The request is known by the 64-bit block that stands for its 32-bit
-     * one, if it is still in flight. */
-    if (io_ptr)
+    if (!io_ptr)
     {
-        for (Request = &IosbStorageHead; Request; Request = Request->Next)
-        {
-            if (Request->State != IOSB_FREE &&
-                Request->StatusBlock64.Pointer == io_ptr)
-            {
-                Request64 = &Request->StatusBlock64;
-                break;
-            }
-        }
-        if (!Request64)
-            return STATUS_NOT_FOUND;
+        status = NtCancelIoFileEx(handle, NULL, AllocIosbStorage(io32, &IosbStorage));
+        FreeIosbStorage(IosbStorage, io32, status);
+        return status;
     }
 
-    status = NtCancelIoFileEx(handle, Request64, AllocIosbStorage(io32, &IosbStorage));
-    FreeIosbStorage(IosbStorage, io32, status);
+    /* A request in flight is known by the 64-bit block that stands for its
+     * 32-bit one. Several requests can name the same 32-bit block, and all
+     * of them are cancelled. */
+    for (Request = &IosbStorageHead; Request; Request = Request->Next)
+    {
+        if (Request->State == IOSB_FREE ||
+            Request->StatusBlock64.Pointer != io_ptr)
+        {
+            continue;
+        }
+
+        status = NtCancelIoFileEx(handle, &Request->StatusBlock64,
+                                  AllocIosbStorage(io32, &IosbStorage));
+        FreeIosbStorage(IosbStorage, io32, status);
+        if (NT_SUCCESS(status))
+            Found = TRUE;
+        else if (status != STATUS_NOT_FOUND)
+            return status;
+    }
+
+    status = Found ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+    io32->Status = status;
+    io32->Information = 0;
     return status;
 }
 

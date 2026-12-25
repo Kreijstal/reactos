@@ -155,6 +155,7 @@ void put_section_image_info( SECTION_IMAGE_INFORMATION32 *info32, const SECTION_
 }
 
 
+#ifndef __REACTOS__ /* see thunks.c */
 /**********************************************************************
  *           wow64_NtAcceptConnectPort
  */
@@ -170,6 +171,7 @@ NTSTATUS WINAPI wow64_NtAcceptConnectPort( UINT *args )
     FIXME( "%p %lu %p %u %p %p: stub\n", handle_ptr, id, msg, accept, write, read );
     return STATUS_NOT_IMPLEMENTED;
 }
+#endif
 
 
 /**********************************************************************
@@ -1323,6 +1325,7 @@ NTSTATUS WINAPI wow64_NtReleaseSemaphore( UINT *args )
 }
 
 
+#ifndef __REACTOS__ /* see thunks.c */
 /**********************************************************************
  *           wow64_NtReplyWaitReceivePort
  */
@@ -1330,24 +1333,13 @@ NTSTATUS WINAPI wow64_NtReplyWaitReceivePort( UINT *args )
 {
     HANDLE handle = get_handle( &args );
     ULONG *id = get_ptr( &args );
-#ifndef __REACTOS__
     LPC_MESSAGE *reply = get_ptr( &args );
     LPC_MESSAGE *msg = get_ptr( &args );
 
     FIXME( "%p %p %p %p: stub\n", handle, id, reply, msg );
     return STATUS_NOT_IMPLEMENTED;
-#else
-    PVOID reply = get_ptr( &args );
-    PVOID msg = get_ptr( &args );
-    
-    PVOID id64 = ULongToPtr(*id);
-    NTSTATUS status;
-    
-    status = NtReplyWaitReceivePort(handle, &id64, reply, msg);
-    *id = PtrToUlong(id64);
-    return status;
-#endif
 }
+#endif
 
 
 /**********************************************************************
@@ -1426,7 +1418,7 @@ NTSTATUS WINAPI wow64_NtSecureConnectPort( UINT *args )
     
     NTSTATUS status;
     
-    HANDLE result;
+    HANDLE result = NULL;
     WCHAR buffer[MAX_PATH];
     UNICODE_STRING portName;
     portName.MaximumLength = sizeof(buffer);

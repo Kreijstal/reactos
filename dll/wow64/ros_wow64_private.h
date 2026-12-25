@@ -32,34 +32,6 @@
 
 #include <debug.h>
 
-/*
- * Wine's sync.c refers to the legacy LPC type names.  ReactOS's NDK exposes the
- * modern PORT_MESSAGE name instead and has no PORT_SECTION_READ/WRITE at all,
- * and <wine/winternl.h> (which does declare them) is not part of this module's
- * include set.  Provide the legacy aliases here rather than diverging the Wine
- * source.  They appear only in wow64_NtAcceptConnectPort, which is an
- * unimplemented stub that merely prints the pointers, so these names exist to
- * satisfy the declarations.  Layouts match <wine/winternl.h>.
- */
-typedef PORT_MESSAGE LPC_MESSAGE, *PLPC_MESSAGE;
-
-typedef struct _LPC_SECTION_WRITE
-{
-    ULONG Length;
-    HANDLE SectionHandle;
-    ULONG SectionOffset;
-    ULONG ViewSize;
-    PVOID ViewBase;
-    PVOID TargetViewBase;
-} LPC_SECTION_WRITE, *PLPC_SECTION_WRITE;
-
-typedef struct _LPC_SECTION_READ
-{
-    ULONG Length;
-    ULONG ViewSize;
-    PVOID ViewBase;
-} LPC_SECTION_READ, *PLPC_SECTION_READ;
-
 #define WOW64_TLS_CPURESERVED      1
 #define WOW64_TLS_TEMPLIST         3
 #define WOW64_TLS_USERCALLBACKDATA 5
@@ -670,6 +642,12 @@ static inline SIZE_T *size_32to64( SIZE_T *size, ULONG *size32 )
     return size;
 }
 
+typedef struct _SYSTEM_PROCESS_ID_INFORMATION
+{
+    HANDLE ProcessId;
+    UNICODE_STRING ImageName;
+} SYSTEM_PROCESS_ID_INFORMATION, *PSYSTEM_PROCESS_ID_INFORMATION;
+
 static inline UNICODE_STRING *unicode_str_32to64( UNICODE_STRING *str, const UNICODE_STRING32 *str32 )
 {
     if (!str32) return NULL;
@@ -717,9 +695,10 @@ static inline OBJECT_ATTRIBUTES *objattr_32to64( struct object_attr64 *out, cons
 {
     memset( out, 0, sizeof(*out) );
     if (!in) return NULL;
-    if (in->Length != sizeof(*in)) return &out->attr;
+    if (in->Length < sizeof(*in)) return &out->attr;
 
-    out->attr.Length = sizeof(out->attr);
+    /* The native call refuses a wrong length, but may look at the name first */
+    if (in->Length == sizeof(*in)) out->attr.Length = sizeof(out->attr);
     out->attr.RootDirectory = LongToHandle( in->RootDirectory );
     out->attr.Attributes = in->Attributes;
     out->attr.ObjectName = unicode_str_32to64( &out->str, ULongToPtr( in->ObjectName ));

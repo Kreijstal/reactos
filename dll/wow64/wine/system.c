@@ -130,24 +130,19 @@ static NTSTATUS put_system_proc_info( SYSTEM_PROCESS_INFORMATION32 *info32,
 {
     ULONG inpos = 0, outpos = 0, i;
     SYSTEM_PROCESS_INFORMATION32 *prev = NULL;
-#ifndef __REACTOS__
     ULONG ti_size = (ext_info ? sizeof(SYSTEM_EXTENDED_THREAD_INFORMATION) : sizeof(SYSTEM_THREAD_INFORMATION));
     ULONG ti_size32 = (ext_info ? sizeof(SYSTEM_EXTENDED_THREAD_INFORMATION32) : sizeof(SYSTEM_THREAD_INFORMATION32));
-#endif
 
     for (;;)
     {
-#ifndef __REACTOS__
         SYSTEM_EXTENDED_THREAD_INFORMATION *ti;
         SYSTEM_EXTENDED_THREAD_INFORMATION32 *ti32;
-#endif
         SYSTEM_PROCESS_INFORMATION *proc = (SYSTEM_PROCESS_INFORMATION *)((char *)info + inpos);
         SYSTEM_PROCESS_INFORMATION32 *proc32 = (SYSTEM_PROCESS_INFORMATION32 *)((char *)info32 + outpos);
 #ifndef __REACTOS__
         ULONG proc_len = offsetof( SYSTEM_PROCESS_INFORMATION32, ti ) + proc->dwThreadCount * ti_size32;
 #else
-        (VOID) i;
-        ULONG proc_len = offsetof(SYSTEM_PROCESS_INFORMATION32, ti);
+        ULONG proc_len = offsetof( SYSTEM_PROCESS_INFORMATION32, ti ) + proc->NumberOfThreads * ti_size32;
 #endif
 
 #ifndef __REACTOS__
@@ -198,6 +193,38 @@ static NTSTATUS put_system_proc_info( SYSTEM_PROCESS_INFORMATION32 *info32,
             proc32->UniqueProcessKey             = proc->UniqueProcessKey;
             proc32->ioCounters                   = proc->ioCounters;
             put_vm_counters( &proc32->vmCounters, &proc->vmCounters, sizeof(proc32->vmCounters) );
+#else
+            proc32->UniqueProcessKey             = proc->PageDirectoryBase;
+            C_ASSERT(sizeof(*proc) - FIELD_OFFSET(SYSTEM_PROCESS_INFORMATION, ReadOperationCount) == sizeof(proc32->ioCounters));
+            memcpy( &proc32->ioCounters, &proc->ReadOperationCount, sizeof(proc32->ioCounters) );
+
+            /* The threads follow the process */
+            for (i = 0; i < proc->NumberOfThreads; i++)
+            {
+                ti = (SYSTEM_EXTENDED_THREAD_INFORMATION *)((char *)(proc + 1) + i * ti_size);
+                ti32 = (SYSTEM_EXTENDED_THREAD_INFORMATION32 *)((char *)proc32->ti + i * ti_size32);
+                ti32->ThreadInfo.KernelTime        = ti->ThreadInfo.KernelTime;
+                ti32->ThreadInfo.UserTime          = ti->ThreadInfo.UserTime;
+                ti32->ThreadInfo.CreateTime        = ti->ThreadInfo.CreateTime;
+                ti32->ThreadInfo.dwTickCount       = ti->ThreadInfo.WaitTime;
+                ti32->ThreadInfo.StartAddress      = PtrToUlong( ti->ThreadInfo.StartAddress );
+                ti32->ThreadInfo.dwCurrentPriority = ti->ThreadInfo.Priority;
+                ti32->ThreadInfo.dwBasePriority    = ti->ThreadInfo.BasePriority;
+                ti32->ThreadInfo.dwContextSwitches = ti->ThreadInfo.ContextSwitches;
+                ti32->ThreadInfo.dwThreadState     = ti->ThreadInfo.ThreadState;
+                ti32->ThreadInfo.dwWaitReason      = ti->ThreadInfo.WaitReason;
+                put_client_id( &ti32->ThreadInfo.ClientId, &ti->ThreadInfo.ClientId );
+                if (ext_info)
+                {
+                    ti32->StackBase         = PtrToUlong( ti->StackBase );
+                    ti32->StackLimit        = PtrToUlong( ti->StackLimit );
+                    ti32->Win32StartAddress = PtrToUlong( ti->Win32StartAddress );
+                    ti32->TebBase           = PtrToUlong( ti->TebBase );
+                    ti32->Reserved2         = ti->Reserved2;
+                    ti32->Reserved3         = ti->Reserved3;
+                    ti32->Reserved4         = ti->Reserved4;
+                }
+            }
 #endif
 #ifndef __REACTOS__
             for (i = 0; i < proc->dwThreadCount; i++)
@@ -251,6 +278,24 @@ static NTSTATUS put_system_proc_info( SYSTEM_PROCESS_INFORMATION32 *info32,
     if (outpos <= len) return STATUS_SUCCESS;
     else return STATUS_INFO_LENGTH_MISMATCH;
 }
+
+#ifdef __REACTOS__
+/* SYSTEM_PROCESSOR_INFORMATION of a 32-bit system: the beginning of the native one */
+#define PROCESSOR_INFORMATION32_SIZE (4 * sizeof(USHORT) + sizeof(ULONG))
+
+static NTSTATUS query_processor_info( SYSTEM_INFORMATION_CLASS class, void *ptr, ULONG len, ULONG *retlen )
+{
+    SYSTEM_PROCESSOR_INFORMATION info;
+    NTSTATUS status;
+
+    if (len < PROCESSOR_INFORMATION32_SIZE)
+        status = STATUS_INFO_LENGTH_MISMATCH;
+    else if (!(status = NtQuerySystemInformation( class, &info, sizeof(info), NULL )))
+        memcpy( ptr, &info, PROCESSOR_INFORMATION32_SIZE );
+    if (retlen) *retlen = PROCESSOR_INFORMATION32_SIZE;
+    return status;
+}
+#endif
 
 /**********************************************************************
  *           wow64_NtDisplayString
@@ -393,13 +438,13 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
     case SystemRecommendedSharedDataAlignment:  /* ULONG */
     case SystemFirmwareTableInformation:  /* SYSTEM_FIRMWARE_TABLE_INFORMATION */
     case SystemProcessorIdleCycleTimeInformation:  /* ULONG64[] */
-#ifndef __REACTOS__
     case SystemDynamicTimeZoneInformation:  /* RTL_DYNAMIC_TIME_ZONE_INFORMATION */
     case SystemCodeIntegrityInformation:  /* SYSTEM_CODEINTEGRITY_INFORMATION */
     case SystemKernelDebuggerInformationEx:  /* SYSTEM_KERNEL_DEBUGGER_INFORMATION_EX */
-    case SystemCpuSetInformation:  /* SYSTEM_CPU_SET_INFORMATION */
     case SystemProcessorBrandString:  /* char[] */
     case SystemProcessorFeaturesInformation:  /* SYSTEM_PROCESSOR_FEATURES_INFORMATION */
+#ifndef __REACTOS__
+    case SystemCpuSetInformation:  /* SYSTEM_CPU_SET_INFORMATION */
     case SystemWineVersionInformation:  /* char[] */
 #endif
         return NtQuerySystemInformation( class, ptr, len, retlen );
@@ -454,6 +499,7 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
     }
 
     case SystemProcessorInformation:  /* SYSTEM_PROCESSOR_INFORMATION */
+    case SystemEmulationProcessorInformation:  /* SYSTEM_PROCESSOR_INFORMATION */
     {
         /* Report the emulated x86 processor to the 32-bit caller, matching the
          * way SystemBasicInformation is answered from SystemEmulationBasicInformation
@@ -466,15 +512,8 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
          * smaller than its own struct (STATUS_INFO_LENGTH_MISMATCH), which
          * would make GetSystemInfo() fail and leave its output uninitialized.
          * The record has no embedded pointers and a common leading layout, so
-         * query the native-sized record and copy back only as many bytes as
-         * the 32-bit caller requested. */
-        SYSTEM_PROCESSOR_INFORMATION info;
-        ULONG copy = min( len, (ULONG)sizeof(info) );
-
-        status = NtQuerySystemInformation( SystemEmulationProcessorInformation, &info, sizeof(info), NULL );
-        if (!status) memcpy( ptr, &info, copy );
-        if (retlen) *retlen = copy;
-        return status;
+         * query the native-sized record and copy back its 32-bit part. */
+        return query_processor_info( SystemEmulationProcessorInformation, ptr, len, retlen );
     }
 #endif
 
@@ -517,7 +556,6 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
         return put_system_proc_info( ptr, info, class == SystemExtendedProcessInformation, len, retlen );
     }
 
-#ifndef __REACTOS__
     case SystemModuleInformation:  /* RTL_PROCESS_MODULES */
         if (len >= sizeof(RTL_PROCESS_MODULES32))
         {
@@ -529,10 +567,17 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
             info = Wow64AllocateTemp( size );
             if (!(status = NtQuerySystemInformation( class, info, size, retlen )))
             {
+#ifndef __REACTOS__
                 info32->ModulesCount = info->ModulesCount;
                 for (i = 0; i < info->ModulesCount; i++)
                 {
                     info32->Modules[i].Section           = HandleToULong( info->Modules[i].Section );
+#else
+                info32->ModulesCount = info->NumberOfModules;
+                for (i = 0; i < info->NumberOfModules; i++)
+                {
+                    info32->Modules[i].Section           = info->Modules[i].Section;
+#endif
                     info32->Modules[i].MappedBaseAddress = 0;
                     info32->Modules[i].ImageBaseAddress  = 0;
                     info32->Modules[i].ImageSize         = info->Modules[i].ImageSize;
@@ -540,8 +585,13 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
                     info32->Modules[i].LoadOrderIndex    = info->Modules[i].LoadOrderIndex;
                     info32->Modules[i].InitOrderIndex    = info->Modules[i].InitOrderIndex;
                     info32->Modules[i].LoadCount         = info->Modules[i].LoadCount;
+#ifndef __REACTOS__
                     info32->Modules[i].NameOffset        = info->Modules[i].NameOffset;
                     strcpy( (char *)info32->Modules[i].Name, (char *)info->Modules[i].Name );
+#else
+                    info32->Modules[i].NameOffset        = info->Modules[i].OffsetToFileName;
+                    strcpy( (char *)info32->Modules[i].Name, info->Modules[i].FullPathName );
+#endif
                 }
             }
         }
@@ -549,7 +599,7 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
 
         if (retlen)
         {
-            ULONG count = (*retlen - offsetof(RTL_PROCESS_MODULES, Modules)) / sizeof(RTL_PROCESS_MODULE_INFORMATION32);
+            ULONG count = (*retlen - offsetof(RTL_PROCESS_MODULES, Modules)) / sizeof(RTL_PROCESS_MODULE_INFORMATION);
             *retlen = offsetof( RTL_PROCESS_MODULES32, Modules[count] );
         }
         return status;
@@ -562,7 +612,11 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
         if (retlen) *retlen = sizeof(*info32);
         if (len < sizeof(*info32)) return STATUS_INFO_LENGTH_MISMATCH;
 
+#ifndef __REACTOS__
         info.ProcessId = info32->ProcessId;
+#else
+        info.ProcessId = ULongToHandle( info32->ProcessId );
+#endif
         unicode_str_32to64( &info.ImageName, &info32->ImageName );
         if (!(status = NtQuerySystemInformation( class, &info, sizeof(info), NULL )))
         {
@@ -571,7 +625,6 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
         }
         return status;
     }
-#endif
     case SystemHandleInformation:  /* SYSTEM_HANDLE_INFORMATION */
         if (len >= sizeof(SYSTEM_HANDLE_INFORMATION32))
         {
@@ -745,7 +798,11 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
             if (!(status = NtQuerySystemInformation( class, info, size, retlen )))
             {
                 RTL_PROCESS_MODULE_INFORMATION_EX *mod = info;
+#ifdef __REACTOS__ /* only 16 bits of the last offset are there */
+                for (i = 0; *(USHORT *)&mod->NextOffset; i++)
+#else
                 for (i = 0; mod->NextOffset; i++)
+#endif
                 {
                     info32[i].NextOffset                 = sizeof(*info32);
 #ifndef __REACTOS__
@@ -787,10 +844,8 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
         }
         return status;
 
-#ifndef __REACTOS__
     case SystemNativeBasicInformation:
         return STATUS_INVALID_INFO_CLASS;
-#endif
 
 #ifdef __REACTOS__
     case SystemRangeStartInformation:
@@ -1095,7 +1150,12 @@ NTSTATUS WINAPI wow64_NtWow64GetNativeSystemInformation( UINT *args )
             SYSTEM_BASIC_INFORMATION32 *info32 = ptr;
 
             if (!(status = NtQuerySystemInformation( class, &info, sizeof(info), NULL )))
+            {
                 put_system_basic_information( info32, &info );
+#ifdef __REACTOS__ /* the native limit, not the one of 32-bit programs */
+                info32->HighestUserAddress = (ULONG)info.MaximumUserModeAddress;
+#endif
+            }
         }
         else status = STATUS_INFO_LENGTH_MISMATCH;
         if (retlen) *retlen = sizeof(SYSTEM_BASIC_INFORMATION32);
@@ -1106,13 +1166,7 @@ NTSTATUS WINAPI wow64_NtWow64GetNativeSystemInformation( UINT *args )
     {
         /* The native record is longer than the 32-bit one, see
          * wow64_NtQuerySystemInformation; it has no pointers. */
-        SYSTEM_PROCESSOR_INFORMATION info;
-        ULONG copy = min( len, (ULONG)sizeof(info) );
-
-        status = NtQuerySystemInformation( class, &info, sizeof(info), NULL );
-        if (!status) memcpy( ptr, &info, copy );
-        if (retlen) *retlen = copy;
-        return status;
+        return query_processor_info( class, ptr, len, retlen );
     }
 #else
     case SystemCpuInformation:

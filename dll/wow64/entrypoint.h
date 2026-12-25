@@ -6,6 +6,11 @@ NTSTATUS
 Wow64InitEntrypointTranslation(VOID);
 
 NTSTATUS
+Wow64FindDllExport(PVOID DllBase,
+                   LPCSTR ImportName,
+                   PVOID* Result);
+
+NTSTATUS
 Wow64TranslateEntrypoint32To64(IN  HANDLE hProcess,
                                OUT PCONTEXT pContext, 
                                IN  PI386_CONTEXT pContext32);

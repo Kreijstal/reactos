@@ -321,7 +321,7 @@ typedef struct
 /* FIXME: this does not compile */
     BYTE   Name[MAXIMUM_FILENAME_LENGTH];
 #else
-    BYTE   Name[MAX_PATH /* ??? */ ];
+    BYTE   Name[256];
 #endif
 } RTL_PROCESS_MODULE_INFORMATION32;
 
@@ -742,8 +742,10 @@ typedef struct
     ULONG Alignment;
 } MEM_ADDRESS_REQUIREMENTS32;
 
-#ifndef __REACTOS__
-/* FIXME: this does not compile */
+#ifndef MEM_EXTENDED_PARAMETER_TYPE_BITS
+#define MEM_EXTENDED_PARAMETER_TYPE_BITS 8
+#endif
+
 typedef struct DECLSPEC_ALIGN(8)
 {
     struct
@@ -760,7 +762,6 @@ typedef struct DECLSPEC_ALIGN(8)
         ULONG   ULong;
     };
 } MEM_EXTENDED_PARAMETER32;
-#endif
 
 typedef struct
 {
