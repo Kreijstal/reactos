@@ -3085,9 +3085,10 @@ void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
     }
     else if (dst_bo && !src_bo)
     {
-        if ((map_flags & WINED3D_MAP_DISCARD) && (dst_bo->flags & GL_MAP_WRITE_BIT))
+        /* Mapping fails when the driver is out of memory. */
+        if ((map_flags & WINED3D_MAP_DISCARD) && (dst_bo->flags & GL_MAP_WRITE_BIT)
+                && (dst_ptr = wined3d_context_gl_map_bo_address(context_gl, dst, dst_bo->size, map_flags)))
         {
-            dst_ptr = wined3d_context_gl_map_bo_address(context_gl, dst, dst_bo->size, map_flags);
             memcpy(dst_ptr, src->addr, dst_bo->size);
             wined3d_context_gl_unmap_bo_address(context_gl, dst, range_count, ranges);
         }
