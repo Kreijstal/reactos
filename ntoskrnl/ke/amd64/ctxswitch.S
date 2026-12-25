@@ -206,6 +206,18 @@ PUBLIC KiUserThreadStartupExit
     /* Reload APC bypass */
     mov cl, [rsp + SwApcBypass]
 
+    /* An interrupt from user mode loads SS with a NULL selector. The SYSRET of
+       AMD processors only sets the selector and keeps the attributes of a NULL
+       segment, so if this processor goes on with a thread that is in a system
+       call, that one gets a stack segment that faults as soon as it is used in
+       32-bit code. Load a valid one, like SYSCALL does. */
+    mov eax, ss
+    cmp ax, KGDT64_R0_DATA
+    je .StackSegmentValid
+    mov eax, KGDT64_R0_DATA
+    mov ss, ax
+.StackSegmentValid:
+
     call KiSwapContextResume
     
     /* Force reloading of FS */
