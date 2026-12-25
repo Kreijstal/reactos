@@ -12,4 +12,5 @@ typedef struct _PTY_OUTPUT
 } PTY_OUTPUT;
 
 /* Takes the rows that have scrolled off since the last call and the screen */
+BOOL AllocHeadlessConsole(void);
 BOOL GetPtyOutput(PTY_OUTPUT *Output);

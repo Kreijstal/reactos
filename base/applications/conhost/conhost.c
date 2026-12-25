@@ -193,8 +193,7 @@ wWinMain(HINSTANCE Instance, HINSTANCE Previous, PWSTR CmdLine, int Show)
     Output = GetStdHandle(STD_OUTPUT_HANDLE);
     if (GetFileType(Signal) != FILE_TYPE_PIPE) return ERROR_INVALID_HANDLE;
 
-    if (!AllocConsole()) return GetLastError();
-    ShowWindow(GetConsoleWindow(), SW_HIDE);
+    if (!AllocHeadlessConsole()) return GetLastError();
     SetConsoleCtrlHandler(NULL, TRUE);
     ConsoleIn = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                             NULL, OPEN_EXISTING, 0, NULL);
