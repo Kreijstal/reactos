@@ -141,6 +141,87 @@ MmIsFileObjectAPagingFile(PFILE_OBJECT FileObject)
     return FALSE;
 }
 
+/*
+ * Describes every paging file, in the format of SystemPageFileInformation. Each
+ * name follows the structure that points to it. The buffer can belong to the
+ * caller of a system service: it must have been probed, and an exception is for
+ * the caller of this function to handle. If the buffer is too small, its content
+ * is undefined and the returned length is the one that is needed.
+ */
+NTSTATUS
+NTAPI
+MmQueryPagingFiles(
+    _Out_writes_bytes_to_(Length, *ReturnLength) PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG ReturnLength)
+{
+    PSYSTEM_PAGEFILE_INFORMATION Info, Previous = NULL;
+    PMMPAGING_FILE PagingFile;
+    ULONG i, NameLength, EntrySize, Offset = 0;
+    PWSTR Name;
+
+    PAGED_CODE();
+
+    KeAcquireGuardedMutex(&MmPageFileCreationLock);
+    _SEH2_TRY
+    {
+        for (i = 0; i < MmNumberOfPagingFiles; i++)
+        {
+            PagingFile = MmPagingFile[i];
+            NameLength = PagingFile->PageFileName.Length;
+            EntrySize = ALIGN_UP_BY(sizeof(*Info) + NameLength + sizeof(UNICODE_NULL),
+                                    sizeof(PVOID));
+
+            if (Offset + EntrySize <= Length)
+            {
+                Info = (PSYSTEM_PAGEFILE_INFORMATION)((PUCHAR)Buffer + Offset);
+                Name = (PWSTR)(Info + 1);
+
+                Info->NextEntryOffset = 0;
+                Info->TotalSize = (ULONG)PagingFile->Size;
+                Info->TotalInUse = (ULONG)PagingFile->CurrentUsage;
+                Info->PeakUsage = (ULONG)PagingFile->PeakUsage;
+                Info->PageFileName.Length = (USHORT)NameLength;
+                Info->PageFileName.MaximumLength = (USHORT)(NameLength + sizeof(UNICODE_NULL));
+                Info->PageFileName.Buffer = Name;
+                RtlCopyMemory(Name, PagingFile->PageFileName.Buffer, NameLength);
+                Name[NameLength / sizeof(WCHAR)] = UNICODE_NULL;
+
+                if (Previous != NULL)
+                    Previous->NextEntryOffset = (ULONG)((PUCHAR)Info - (PUCHAR)Previous);
+                Previous = Info;
+            }
+
+            Offset += EntrySize;
+        }
+    }
+    _SEH2_FINALLY
+    {
+        KeReleaseGuardedMutex(&MmPageFileCreationLock);
+    }
+    _SEH2_END;
+
+    *ReturnLength = Offset;
+    return (Offset <= Length) ? STATUS_SUCCESS : STATUS_INFO_LENGTH_MISMATCH;
+}
+
+/* The files are still in use after this, but they have no name any more */
+VOID
+NTAPI
+MmFreePagingFileNames(VOID)
+{
+    ULONG i;
+
+    KeAcquireGuardedMutex(&MmPageFileCreationLock);
+    for (i = 0; i < MmNumberOfPagingFiles; i++)
+    {
+        ASSERT(MmPagingFile[i]->PageFileName.Buffer != NULL);
+        ExFreePoolWithTag(MmPagingFile[i]->PageFileName.Buffer, TAG_MM);
+        RtlInitEmptyUnicodeString(&MmPagingFile[i]->PageFileName, NULL, 0);
+    }
+    KeReleaseGuardedMutex(&MmPageFileCreationLock);
+}
+
 VOID
 NTAPI
 MmShowOutOfSpaceMessagePagingFile(VOID)
@@ -420,6 +501,8 @@ MmAllocSwapPage(VOID)
              * drift upwards by one for every allocate/free cycle. */
             MmPagingFile[i]->FreeSpace--;
             MmPagingFile[i]->CurrentUsage++;
+            MmPagingFile[i]->PeakUsage = max(MmPagingFile[i]->PeakUsage,
+                                             MmPagingFile[i]->CurrentUsage);
 
             MiUsedSwapPages++;
             MiFreeSwapPages--;
@@ -496,6 +579,7 @@ MiAllocSwapPageRun(
 
             PagingFile->FreeSpace -= Want;
             PagingFile->CurrentUsage += Want;
+            PagingFile->PeakUsage = max(PagingFile->PeakUsage, PagingFile->CurrentUsage);
 
             MiUsedSwapPages += Want;
             MiFreeSwapPages -= Want;
