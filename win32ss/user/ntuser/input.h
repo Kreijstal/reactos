@@ -62,6 +62,7 @@ typedef struct _HID_DEVICE_INFO
 typedef struct _INPUT_DEVICE_INFO
 {
     struct _INPUT_DEVICE_INFO *pNextDeviceInfo;
+    HANDLE hDevice; /* What the programs know it by */
     UNICODE_STRING DeviceName;
     HANDLE Handle;
     IO_STATUS_BLOCK Iosb;
@@ -118,6 +119,7 @@ BOOL NTAPI UserSendMouseInput(MOUSEINPUT *pMouseInput, BOOL bInjected);
 /* Raw input */
 extern BOOLEAN RawInputEnabled;
 VOID FASTCALL UserPostRawInput(DWORD dwType, HANDLE hDevice, CONST VOID *pData, UINT cbData);
+HANDLE FASTCALL UserNewRawInputHandle(VOID);
 BOOL FASTCALL UserFreeRawInput(PUSER_MESSAGE_QUEUE MessageQueue, HRAWINPUT hRawInput);
 VOID FASTCALL UserUpdatePrevRawInput(PTHREADINFO pti, CONST MSG *pMsg);
 VOID FASTCALL UserCleanupRawInput(PUSER_MESSAGE_QUEUE MessageQueue);

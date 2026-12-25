@@ -46,7 +46,7 @@ UserRawInputMouseProcess(PINPUT_DEVICE_INFO pDeviceInfo, PMOUSE_INPUT_DATA mid)
     rm.lLastY = mid->LastY;
     rm.ulExtraInformation = mid->ExtraInformation;
 
-    UserPostRawInput(RIM_TYPEMOUSE, pDeviceInfo, &rm, sizeof(rm));
+    UserPostRawInput(RIM_TYPEMOUSE, pDeviceInfo ? pDeviceInfo->hDevice : NULL, &rm, sizeof(rm));
 }
 
 /* Sends WM_INPUT for the mouse input of a program, which has no device */
