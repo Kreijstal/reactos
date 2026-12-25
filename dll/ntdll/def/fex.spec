@@ -7,7 +7,6 @@
 @ stdcall RtlWow64SuspendThread(ptr ptr)
 @ stdcall LdrGetDllFullName(ptr ptr)
 @ stdcall ProcessPendingCrossProcessEmulatorWork()
-@ stdcall RtlGetCurrentDirectory_U(long ptr)
 @ stdcall RtlIsEcCode(ptr)
 @ cdecl -private _errno()
 @ cdecl atan2(double double)
