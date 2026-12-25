@@ -493,27 +493,29 @@ MiPdeToPxe(PMMPDE PointerPde)
 #define MiIsPteOnPxeBoundary(PointerPte) \
     ((((ULONG_PTR)PointerPte) & (PPE_PER_PAGE * PDE_PER_PAGE * PAGE_SIZE - 1)) == 0)
 
-/* Check whether the TTBR1 hierarchy for a kernel VA has a valid PDE. */
+/* Check whether an address has a valid PDE, in the hierarchy it belongs to:
+ * TTBR0 for a user address of the current process, TTBR1 for a kernel one. */
 FORCEINLINE
 BOOLEAN
 MiIsPdeForAddressValid(PVOID Address)
 {
-    UINT64 Ttbr1;
+    UINT64 Ttbr;
     UINT64 RootPa;
     volatile UINT64 *L0, *L1, *L2;
     UINT64 E0, E1, E2;
     ULONG L0Index, L1Index, L2Index;
 
-    ASSERT(Address >= MmSystemRangeStart);
-
     /* Mask for extracting physical address from page table entry (bits 47:12) */
     #define ARM64_PTE_ADDR_MASK_LOCAL 0x0000FFFFFFFFF000ULL
 
-    /* Read TTBR1_EL1 to get the root page table physical address */
-    __asm__ __volatile__("mrs %0, ttbr1_el1" : "=r"(Ttbr1));
+    /* Read the root page table physical address */
+    if (Address >= MmSystemRangeStart)
+        __asm__ __volatile__("mrs %0, ttbr1_el1" : "=r"(Ttbr));
+    else
+        __asm__ __volatile__("mrs %0, ttbr0_el1" : "=r"(Ttbr));
 
-    /* Extract physical address from TTBR1 (mask out ASID bits) */
-    RootPa = Ttbr1 & ARM64_PTE_ADDR_MASK_LOCAL;
+    /* Extract physical address from it (mask out ASID bits) */
+    RootPa = Ttbr & ARM64_PTE_ADDR_MASK_LOCAL;
 
     /* Map root table via KSEG0 (identity-mapped physical memory) */
     L0 = (volatile UINT64 *)MI_ARM64_PHYS_TO_VA(RootPa);
