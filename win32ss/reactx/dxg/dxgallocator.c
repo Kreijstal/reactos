@@ -18,7 +18,7 @@ DdrawMemAlloc(
     _Out_opt_ LPDWORD ResolvedPitch)
 {
     FLATPTR MemPtr;
-    DWORD RequiredBytes;
+    ULONGLONG RequiredBytes;
     DWORD CurrentPos;
 
     if (!pvmh)
@@ -52,11 +52,12 @@ DdrawMemAlloc(
     {
         /* Handle rectangular memory allocation */
         Width = pvmh->stride ? pvmh->stride : Width;
-        RequiredBytes = Width * Height;
+        RequiredBytes = (ULONGLONG)Width * Height;
     }
     MemPtr = MemBase + CurrentPos;
 
-    if (MemPtr + RequiredBytes > MemLimit)
+    if (MemPtr > MemLimit || RequiredBytes > MemLimit - MemPtr ||
+        RequiredBytes > MAXULONG - CurrentPos)
     {
         DbgPrint("Out of memory\n");
         if (AllocSize)
@@ -64,12 +65,12 @@ DdrawMemAlloc(
         return (FLATPTR)NULL;
     }
 
-    pvmh->dwCommitedSize = CurrentPos + RequiredBytes;
+    pvmh->dwCommitedSize = CurrentPos + (DWORD)RequiredBytes;
 
     if (ResolvedPitch)
         *ResolvedPitch = (LONG)Width;
     if (AllocSize)
-        *AllocSize = RequiredBytes;
+        *AllocSize = (DWORD)RequiredBytes;
 
     return MemPtr;
 }
@@ -115,7 +116,7 @@ DxDdHeapDdrawMemAlloc(
     }
     else if (DdrawVidMem->dwFlags & VIDMEM_ISRECTANGULAR)
     {
-        MemEnd = MemBegin + (DdrawVidMem->dwWidth * DdrawVidMem->dwHeight);
+        MemEnd = MemBegin + (FLATPTR)DdrawVidMem->dwWidth * DdrawVidMem->dwHeight;
     }
     else
     {
@@ -161,15 +162,15 @@ DxDdHeapDdrawMemAlloc(
     Result = DdrawMemAlloc(DdrawVidMem->lpHeap, Width, Height, &ActualSize,
                            Alignment, ResolvedPitch);
 
+    DdrawVidMem->lpHeap->freeList = (LPVOID)SavedBegin;
+    DdrawVidMem->lpHeap->allocList = (LPVOID)SavedEnd;
+
     if (!Result)
     {
         if (AllocSize)
             *AllocSize = 0;
         return Result;
     }
-
-    DdrawVidMem->lpHeap->freeList = (LPVOID)SavedBegin;
-    DdrawVidMem->lpHeap->allocList = (LPVOID)SavedEnd;
 
     if (AllocSize)
         *AllocSize = ActualSize;
