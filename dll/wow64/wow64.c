@@ -1974,7 +1974,7 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
          * SEH stack unwind (RtlUnwind) whenever the jump buffer carries a frame
          * pointer.  The stack between the longjmp() site and this setjmp()
          * crosses the hand-written 32<->64 transition trampolines (the
-         * "heaven's gate" in srasm.S and the Call32 thunk), which carry no
+         * "heaven's gate" and Wow64CallFunction32 in srasm.S), which carry no
          * unwind information, so that unwind walks off into garbage and wedges
          * the thread (observed when a window-proc callback creates a second GUI
          * thread, e.g. Task Manager's page-refresh worker).  A callback return
@@ -1985,7 +1985,8 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
          */
         ((_JUMP_BUFFER *)(void *)frame.jmpbuf)->Frame = 0;
         NtCurrentTeb32()->LastErrorValue = NtCurrentTeb()->LastErrorValue;
-        frame.status = Call32(GetKernelCallbackTable32()[nCallback], 2, Args64);
+        /* Most callbacks leave with NtCallbackReturn, but some just return */
+        frame.status = Wow64CallFunction32(GetKernelCallbackTable32()[nCallback], Args64, 2);
     }
    
     /* The callback can have changed it, see Wow64WinHandler */
