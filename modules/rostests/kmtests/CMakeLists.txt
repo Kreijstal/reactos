@@ -174,6 +174,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeMutex.c
     ntos_ke/KeProcessor.c
     ntos_ke/KeProcessorGroup.c
+    ntos_ke/KeProcessorSwitch.c
     ntos_ke/KeRunTime.c
     ntos_ke/KeSpinLock.c
     ntos_ke/KeStallExecution.c
