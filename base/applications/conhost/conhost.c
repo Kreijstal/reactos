@@ -232,9 +232,7 @@ wWinMain(HINSTANCE Instance, HINSTANCE Previous, PWSTR CmdLine, int Show)
     SetEvent(FinishOutput);
     WaitForSingleObject(Writer, 4000);
     CloseHandle(Writer);
-    /* Use the console's normal CTRL_CLOSE_EVENT dispatch. */
-    if (GetConsoleProcessList(Pids, ARRAYSIZE(Pids)) > 1)
-        PostMessageW(GetConsoleWindow(), WM_CLOSE, 0, 0);
+    /* The console server closes the remaining clients when we are gone */
     return 0;
 }
 

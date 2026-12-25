@@ -61,7 +61,11 @@ ConioPtyRemoveHost(PCONSRV_CONSOLE Console)
 {
     Console->PtyHost = NULL;
     Console->PtyKeepRows = FALSE;
+    Console->PtyHostGone = TRUE;
     ConioPtyFreeRows(Console);
+
+    /* Nobody can see or use this console any more, however the host ended */
+    ConSrvCloseConsoleProcesses(Console);
 }
 
 /* API_NUMBER: ConsolepGetPtyOutput */

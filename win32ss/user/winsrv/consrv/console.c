@@ -729,6 +729,7 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     InitializeListHead(&Console->PtyRows);
     Console->PtyRowCount = 0;
     Console->PtyKeepRows = FALSE;
+    Console->PtyHostGone = FALSE;
     Console->NotifiedLastCloseProcess = NULL;
     Console->NotifyLastClose = FALSE;
     Console->HasFocus = FALSE;
@@ -1124,6 +1125,13 @@ ConSrvInheritConsole(
         return STATUS_UNSUCCESSFUL;
     }
 
+    /* The programs of this console are being closed */
+    if (Console->PtyHostGone)
+    {
+        Status = STATUS_INVALID_HANDLE;
+        goto Quit;
+    }
+
     /* Inherit the console */
     ProcessData->ConsoleHandle = ConsoleHandle;
 
@@ -1451,6 +1459,113 @@ ConSrvConsoleProcessCtrlEvent(IN PCONSRV_CONSOLE Console,
     }
 
     return Status;
+}
+
+/* The processes of a console that is being closed */
+typedef struct _CONSOLE_CLOSE_LIST
+{
+    ULONG Count;
+    struct
+    {
+        HANDLE Process;
+        LPTHREAD_START_ROUTINE CtrlRoutine;
+    } Entries[ANYSIZE_ARRAY];
+} CONSOLE_CLOSE_LIST, *PCONSOLE_CLOSE_LIST;
+
+/*
+ * Tell the processes one after the other. Closing a console always ends them:
+ * a handler that returns TRUE only gets the time to clean up, and one that
+ * does not return is not waited for any longer than a hung application.
+ */
+static DWORD
+WINAPI
+ConSrvCloseProcessesThread(IN LPVOID Parameter)
+{
+    PCONSOLE_CLOSE_LIST List = Parameter;
+    HANDLE Handles[2];
+    ULONG i;
+
+    for (i = 0; i < List->Count; ++i)
+    {
+        Handles[0] = List->Entries[i].Process;
+        Handles[1] = NULL;
+
+        /* This fails for a process that has already ended */
+        if (List->Entries[i].CtrlRoutine)
+        {
+            Handles[1] = CreateRemoteThread(Handles[0], NULL, 0,
+                                            List->Entries[i].CtrlRoutine,
+                                            UlongToPtr(CTRL_CLOSE_EVENT), 0, NULL);
+        }
+        if (Handles[1])
+        {
+            WaitForMultipleObjects(ARRAYSIZE(Handles), Handles, FALSE,
+                                   ShutdownSettings.HungAppTimeout);
+            CloseHandle(Handles[1]);
+        }
+        NtTerminateProcess(Handles[0], STATUS_CONTROL_C_EXIT);
+        CloseHandle(Handles[0]);
+    }
+
+    ConsoleFreeHeap(List);
+    return 0;
+}
+
+/*
+ * End all the processes of a console, which is locked. This does not wait:
+ * their handlers may use the console.
+ */
+NTSTATUS
+ConSrvCloseConsoleProcesses(IN PCONSRV_CONSOLE Console)
+{
+    PCONSOLE_PROCESS_DATA ProcessData;
+    PCONSOLE_CLOSE_LIST List;
+    PLIST_ENTRY Entry;
+    ULONG Count = 0;
+    HANDLE Thread;
+
+    for (Entry = Console->ProcessList.Flink; Entry != &Console->ProcessList; Entry = Entry->Flink)
+        ++Count;
+    if (Count == 0)
+        return STATUS_SUCCESS;
+
+    List = ConsoleAllocHeap(0, FIELD_OFFSET(CONSOLE_CLOSE_LIST, Entries[Count]));
+    if (!List)
+        return STATUS_NO_MEMORY;
+
+    /* The most recent process comes first */
+    List->Count = 0;
+    for (Entry = Console->ProcessList.Flink; Entry != &Console->ProcessList; Entry = Entry->Flink)
+    {
+        ProcessData = CONTAINING_RECORD(Entry, CONSOLE_PROCESS_DATA, ConsoleLink);
+
+        /* The headless host ends by itself */
+        if (ProcessData == Console->PtyHost)
+            continue;
+        if (!DuplicateHandle(GetCurrentProcess(), ProcessData->Process->ProcessHandle,
+                             GetCurrentProcess(), &List->Entries[List->Count].Process,
+                             0, FALSE, DUPLICATE_SAME_ACCESS))
+        {
+            DPRINT1("Cannot close process %p, error %lu\n",
+                    ProcessData->Process->ClientId.UniqueProcess, GetLastError());
+            continue;
+        }
+        List->Entries[List->Count++].CtrlRoutine = ProcessData->CtrlRoutine;
+    }
+
+    Thread = CreateThread(NULL, 0, ConSrvCloseProcessesThread, List, 0, NULL);
+    if (!Thread)
+    {
+        NTSTATUS Status = RtlGetLastNtStatus();
+
+        DPRINT1("Cannot close the processes of the console, Status = 0x%08lx\n", Status);
+        while (List->Count)
+            CloseHandle(List->Entries[--List->Count].Process);
+        ConsoleFreeHeap(List);
+        return Status;
+    }
+    CloseHandle(Thread);
+    return STATUS_SUCCESS;
 }
 
 VOID
