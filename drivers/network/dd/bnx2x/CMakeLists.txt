@@ -59,3 +59,9 @@ add_driver_inf(bnx2x netbnx2x.inf)
 # from linux-firmware (firmware/README.md)
 add_cd_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/firmware/bnx2x-e2-7.13.21.0.fw
             DESTINATION reactos/system32/drivers FOR all)
+
+# A test protocol for the offloads, which the stock TCP/IP stack does not use
+# (tool/vfio/README.md). Built with the driver, not put on the CD.
+add_library(bnx2xtst MODULE tool/ndistest/bnx2xtst.c)
+set_module_type(bnx2xtst kernelmodedriver)
+add_importlibs(bnx2xtst ndis ntoskrnl hal)

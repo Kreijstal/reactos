@@ -24,15 +24,29 @@
  *     firmware does.
  *   - Transmit reads the Tx BD ring from the doorbell in BAR2: start BD,
  *     parsing BD, data BDs, next-page BDs, and reports the packet consumer in
- *     the queue's status block.
+ *     the queue's status block. It does what the BD flags ask: IP and
+ *     TCP/UDP checksums (v4 and v6, from the seed in the checksum field, as
+ *     the chip does), 802.1Q tag insertion, and large sends (SW_LSO: the
+ *     IP length, ID and checksum, the sequence numbers and flags of each
+ *     segment), and checks the BDs against the rules Linux keeps (at most
+ *     MAX_FETCH_BD, headers alone in the first BD of a large send, the
+ *     lengths in the parsing BD and total_pkt_bytes).
  *   - Receive fills the posted Rx BDs (from the USTORM producers) and writes
- *     fast path CQEs, honouring the MAC and Rx mode rules it was given.
+ *     fast path CQEs, honouring the MAC and Rx mode rules it was given: it
+ *     strips the tag if the client asked, and reports the parsing flags, the
+ *     tag, and the checksums it checked.
  *   - The Warpcore PHY behind the EMAC MDIO interface is a register file
  *     whose status registers report a 10G XFI link once the driver has set
  *     the PHY up and unmasked the NIG link interrupt; the link comes as a
  *     NIG attention through the attention status block.
- *   - Behind the port is a host at 10.93.0.1: it answers ARP, DHCP (gives
- *     10.93.0.50/24) and ping, and pings the guest once it has an address.
+ *   - Behind the port is a host at 10.93.0.1, 10.93.100.1 on VLAN 100 and
+ *     fd00::1: it answers ARP, DHCP (gives 10.93.0.50/24 and 10.93.100.50/24),
+ *     IPv6 neighbour solicitations and ping of any size, and pings the guest
+ *     once it has an address. Its UDP port 7 echoes; port 9 (UDP or TCP)
+ *     answers every frame with a receipt of what arrived; TCP port 5001 is a
+ *     sink that checks the stream; UDP port 9998 injects test frames (good
+ *     and bad checksums, tags, edge sizes). It checks the checksums of every
+ *     frame the guest sends.
  *
  * Guest RAM must be shared with this process (memory-backend-memfd,
  * share=on). Build: build.sh beside this file. Usage:
@@ -107,6 +121,7 @@ static struct { struct iro *iro_arr; } bp_s, *bp = &bp_s;
 #define EQ_DESC_CNT         (BCM_PAGE / sizeof(union event_ring_elem))
 #define SP_DESC_CNT         (BCM_PAGE / sizeof(struct eth_spe))
 #define MAX_PAGES           64
+#define MAX_FETCH_BD        13          /* Linux bnx2x.h: BDs the firmware fetches of a packet */
 
 /* Where the bootcode keeps its shared memory, in the MCP scratchpad */
 #define SHMEM_BASE          0xa1000
@@ -239,9 +254,12 @@ static bool link_up, link_signalled, cable = true;
 static uint64_t link_due;
 
 /* The network behind the port */
-#define PENDING_MAX 64
+static uint16_t client_mtu = 1500;     /* Of the client setup ramrod */
+static bool client_vlan_removal;
+#define PENDING_MAX 256
+#define PENDING_FRAME 9800
 static struct pending {
-    uint8_t data[1600];
+    uint8_t data[PENDING_FRAME];
     size_t len;
     uint64_t due;
 } pending[PENDING_MAX];
@@ -499,6 +517,8 @@ client_setup(uint32_t cid, uint64_t data)
     q.rx_sb_index = d.rx.rx_sb_index_number;
     q.tx_sb_index = d.tx.tx_sb_index_number;
     q.max_bytes_on_bd = d.rx.max_bytes_on_bd;
+    client_mtu = d.general.mtu;
+    client_vlan_removal = d.rx.inner_vlan_removal_enable_flg;
     q.igu_sb = ((uint8_t *)regs)[BAR_CSTRORM_INTMEM + CSTORM_STATUS_BLOCK_DATA_OFFSET(q.fw_sb) +
                                  offsetof(struct hc_status_block_data_e2,
                                           common.state_machine[0].igu_sb_id)];
@@ -511,10 +531,10 @@ client_setup(uint32_t cid, uint64_t data)
     q.active = true;
     LOG("client setup: cid %u, client %u, qzone %u, fw SB %u (IGU SB %u), Rx index %u, Tx index %u, "
         "%u Rx BD page(s), %u RCQ page(s), %u Tx BD page(s), %u bytes per BD, MTU %u, "
-        "Tx SB %u, TPA %u\n",
+        "Tx SB %u, TPA %u, VLAN removal %u\n",
         cid, q.cl_id, q.qzone, q.fw_sb, q.igu_sb, q.rx_sb_index, q.tx_sb_index,
         q.rx_npages, q.rcq_npages, q.tx_npages, q.max_bytes_on_bd, d.general.mtu,
-        d.tx.tx_status_block_id, d.rx.tpa_en);
+        d.tx.tx_status_block_id, d.rx.tpa_en, d.rx.inner_vlan_removal_enable_flg);
 }
 
 static void
@@ -911,63 +931,244 @@ dmae(unsigned idx)
 
 /* THE NETWORK ****************************************************************/
 
-static bool
-rx_accept(const uint8_t *f)
-{
-    unsigned i;
+/*
+ * Behind the port: a host on two networks, untagged 10.93.0.0/24 and VLAN 100
+ * 10.93.100.0/24, at .1 on both and fd00::1 (IPv6, untagged). It gives the
+ * guest .50 by DHCP and answers ARP, neighbour solicitations and pings of any
+ * size. Its services:
+ *   UDP 7       echo
+ *   UDP/TCP 9   "receipts": every frame is checked and answered with a UDP
+ *               receipt (struct receipt) to the sender's port
+ *   TCP 5001    a sink: takes a stream, checks it against the pattern
+ *   UDP 9998    injects test frames to the guest (good and bad checksums,
+ *               tags, sizes; struct inject)
+ * Every frame from the guest has its IP, TCP, UDP and ICMP checksums checked.
+ */
 
-    if (!memcmp(f, Broadcast, 6))
-        return rx_state & ETH_FILTER_RULES_CMD_BCAST_ACCEPT_ALL;
-    if (f[0] & 1)
-        return rx_state & ETH_FILTER_RULES_CMD_MCAST_ACCEPT_ALL;
-    if (rx_state & ETH_FILTER_RULES_CMD_UCAST_ACCEPT_ALL)
-        return true;
-    if (rx_state & ETH_FILTER_RULES_CMD_UCAST_DROP_ALL)
-        return false;
-    for (i = 0; i < ucast_count; i++)
-        if (!memcmp(f, ucast[i], 6))
-            return true;
-    return rx_state & ETH_FILTER_RULES_CMD_UCAST_ACCEPT_UNMATCHED;
+#define NET_VLAN            100
+#define PATTERN(k)          ((uint8_t)((k) * 7 + ((k) >> 8) + 0x41))
+#define RECEIPT_MAGIC       0x54504352  /* "RCPT" */
+#define INJECT_MAGIC        0x4a4e4921  /* "!INJ" */
+
+static const uint8_t HostIp100[4] = { 10, 93, NET_VLAN, 1 };
+static const uint8_t GuestIp100[4] = { 10, 93, NET_VLAN, 50 };
+static const uint8_t HostIp6[16] = { 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+
+/* The receipt for a frame to port 9 */
+struct receipt {
+    uint32_t magic;
+    uint32_t id;            /* UDP: the first 4 bytes of the payload; TCP: the sequence number */
+    uint16_t wire_len;      /* Of the frame, with its tag */
+    uint16_t tci;           /* Its 802.1Q tag, or 0 */
+    uint8_t ip_version;
+    uint8_t protocol;
+    uint8_t ip_ok;          /* 1 good, 0 bad, 2 none (IPv6) */
+    uint8_t l4_ok;
+    uint16_t payload_len;
+    uint16_t ip_id;
+    uint8_t tcp_flags;
+    uint8_t pattern_ok;
+    uint16_t reserved;
+} __attribute__((packed));
+
+/* A request to inject: what to send back to the sender */
+struct inject {
+    uint32_t magic;
+    uint16_t mtu;           /* The guest's, for the frames of edge sizes */
+    uint16_t reserved;
+} __attribute__((packed));
+
+static unsigned long st_bad_ip, st_bad_l4, st_jumbo, st_tagged, st_oversize, st_lso, st_lso_segments,
+                     st_csum_offload, st_receipts, st_sink_bytes, st_lso_violations;
+static size_t st_max_frame;
+static bool guest_has_ip100;
+static uint8_t guest_mac[6];
+
+/* The TCP sink, one connection at a time */
+static struct {
+    bool open;
+    bool ipv6;
+    uint8_t peer_ip[16];
+    uint16_t peer_port;
+    uint16_t tci;
+    uint32_t isn, next, my_seq;
+    uint64_t bytes, bad_at;
+    bool bad;
+    unsigned long segments, max_segment;
+} sink;
+
+static uint32_t
+sum16(const uint8_t *p, size_t n, uint32_t s)
+{
+    for (size_t i = 0; i + 1 < n; i += 2)
+        s += (uint32_t)(p[i] << 8 | p[i + 1]);
+    if (n & 1)
+        s += (uint32_t)p[n - 1] << 8;
+    while (s >> 16)
+        s = (s & 0xffff) + (s >> 16);
+    return s;
 }
 
-/* Puts a frame into the next posted buffer. Returns false if there is none. */
-static bool
-rx_frame(const uint8_t *f, size_t len)
+static uint16_t
+csum(const uint8_t *p, size_t n, uint32_t s)
 {
-    struct ustorm_eth_rx_producers prods;
-    struct eth_rx_bd bd;
-    union eth_rx_cqe cqe;
-    uint64_t buf;
+    return (uint16_t)~sum16(p, n, s);
+}
 
-    if (!q.active || q.halted || !func_started)
+static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void put32(uint8_t *p, uint32_t v) { put16(p, (uint16_t)(v >> 16)); put16(p + 2, (uint16_t)v); }
+
+/* Where the headers of a frame (without a tag) are */
+struct hdrs {
+    unsigned l3, l4;
+    unsigned version;           /* 4, 6, or 0 if not IP */
+    uint8_t proto;
+    size_t l4_len;              /* From the IP header */
+    bool fragment;
+};
+
+static bool
+parse(const uint8_t *f, size_t len, struct hdrs *h)
+{
+    uint16_t type;
+
+    memset(h, 0, sizeof(*h));
+    if (len < 14)
         return false;
-    memcpy(&prods, (uint8_t *)regs + BAR_USTRORM_INTMEM + USTORM_RX_PRODS_E2_OFFSET(q.qzone),
-           sizeof(prods));
-    if (q.rx_bd_cons == prods.bd_prod || q.rcq_prod == prods.cqe_prod)
-        return false;
-    if (len + RX_PAD > q.max_bytes_on_bd) {
-        LOG("frame of %zu bytes does not fit a BD of %u\n", len, q.max_bytes_on_bd);
+    type = get16(f + 12);
+    h->l3 = 14;
+    if (type == 0x0800 && len >= 34 && (f[14] >> 4) == 4) {
+        unsigned ihl = (f[14] & 15) * 4;
+        size_t tot = get16(f + 16);
+        if (ihl < 20 || tot < ihl || 14 + tot > len)
+            return false;
+        h->version = 4;
+        h->proto = f[23];
+        h->l4 = 14 + ihl;
+        h->l4_len = tot - ihl;
+        h->fragment = (f[20] & 0x3f) || f[21];
         return true;
     }
+    if (type == 0x86dd && len >= 54 && (f[14] >> 4) == 6) {
+        size_t pl = get16(f + 18);
+        if (54 + pl > len)
+            return false;
+        h->version = 6;
+        h->proto = f[20];
+        h->l4 = 54;
+        h->l4_len = pl;
+        return true;
+    }
+    return false;
+}
 
-    dma(ring_addr(q.rx_pages, q.rx_npages, RX_DESC_CNT, sizeof(bd), q.rx_bd_cons), &bd, sizeof(bd), false);
-    buf = (uint64_t)bd.addr_hi << 32 | bd.addr_lo;
-    dma(buf + RX_PAD, (void *)f, len, true);
-    q.rx_bd_cons++;
-    if (q.rx_bd_cons % RX_DESC_CNT >= RX_DESC_CNT - 2)
-        q.rx_bd_cons += 2;
+static uint32_t
+pseudo(const uint8_t *f, const struct hdrs *h, size_t l4_len, bool with_len)
+{
+    uint32_t s = h->version == 6 ? sum16(f + 22, 32, 0) : sum16(f + 26, 8, 0);
+    s += h->proto;
+    if (with_len)
+        s += (uint32_t)(l4_len >> 16) + (uint32_t)(l4_len & 0xffff);
+    while (s >> 16)
+        s = (s & 0xffff) + (s >> 16);
+    return s;
+}
 
-    memset(&cqe, 0, sizeof(cqe));
-    cqe.fast_path_cqe.type_error_flags = RX_ETH_CQE_TYPE_ETH_FASTPATH;
-    cqe.fast_path_cqe.status_flags = ETH_FAST_PATH_RX_CQE_RSS_HASH_FLG * 0;
-    cqe.fast_path_cqe.placement_offset = RX_PAD;
-    cqe.fast_path_cqe.pkt_len_or_gro_seg_len = (uint16_t)len;
-    cqe.fast_path_cqe.len_on_bd = (uint16_t)len;
-    cqe.fast_path_cqe.marker = 0;
-    rcq_post(&cqe);
-    fsb_update(q.rx_sb_index, q.rcq_prod);
-    st_rx++;
-    return true;
+static unsigned
+csum_offset(uint8_t proto)
+{
+    return proto == 6 ? 16 : proto == 17 ? 6 : 2;     /* TCP, UDP, ICMP/ICMPv6 */
+}
+
+/* Is the IPv4 header checksum right? */
+static bool
+ip_ok(const uint8_t *f, const struct hdrs *h)
+{
+    return h->version != 4 || sum16(f + 14, h->l4 - 14, 0) == 0xffff;
+}
+
+/* Is the TCP, UDP or ICMP checksum right? -1 if there is none to check. */
+static int
+l4_ok(const uint8_t *f, const struct hdrs *h)
+{
+    uint32_t s;
+
+    if (!h->version || h->fragment)
+        return -1;
+    if (h->proto == 1 && h->version == 4)
+        return sum16(f + h->l4, h->l4_len, 0) == 0xffff;
+    if (h->proto != 6 && h->proto != 17 && !(h->proto == 58 && h->version == 6))
+        return -1;
+    if (h->proto == 17 && h->l4_len >= 8 && get16(f + h->l4 + 6) == 0)
+        return h->version == 4 ? -1 : 0;        /* IPv6 must have one */
+    s = sum16(f + h->l4, h->l4_len, pseudo(f, h, h->l4_len, true));
+    return s == 0xffff;
+}
+
+/* Fills in the checksums of a frame the host makes */
+static void
+finish(uint8_t *f, size_t len)
+{
+    struct hdrs h;
+    uint16_t c;
+
+    if (!parse(f, len, &h))
+        return;
+    if (h.version == 4) {
+        put16(f + 24, 0);
+        put16(f + 24, csum(f + 14, h.l4 - 14, 0));
+    }
+    if (h.fragment || (h.proto != 1 && h.proto != 6 && h.proto != 17 && h.proto != 58))
+        return;
+    put16(f + h.l4 + csum_offset(h.proto), 0);
+    if (h.proto == 1)
+        c = csum(f + h.l4, h.l4_len, 0);
+    else
+        c = csum(f + h.l4, h.l4_len, pseudo(f, &h, h.l4_len, true));
+    if (c == 0 && h.proto == 17)
+        c = 0xffff;
+    put16(f + h.l4 + csum_offset(h.proto), c);
+}
+
+/* An IPv4 frame from the host: Ethernet and IP header; returns its length */
+static size_t
+eth_ip(uint8_t *f, const uint8_t *dmac, const uint8_t *sip, const uint8_t *dip, uint8_t proto, size_t payload)
+{
+    static uint16_t id;
+    uint8_t *ip = f + 14;
+    size_t total = 20 + payload;
+
+    memcpy(f, dmac, 6);
+    memcpy(f + 6, HostMac, 6);
+    f[12] = 0x08; f[13] = 0x00;
+    memset(ip, 0, 20);
+    ip[0] = 0x45;
+    put16(ip + 2, (uint16_t)total);
+    put16(ip + 4, id++);
+    ip[8] = 64;
+    ip[9] = proto;
+    memcpy(ip + 12, sip, 4);
+    memcpy(ip + 16, dip, 4);
+    return 14 + total;
+}
+
+/* An IPv6 frame from the host */
+static size_t
+eth_ip6(uint8_t *f, const uint8_t *dmac, const uint8_t *sip, const uint8_t *dip, uint8_t proto, size_t payload)
+{
+    memcpy(f, dmac, 6);
+    memcpy(f + 6, HostMac, 6);
+    f[12] = 0x86; f[13] = 0xdd;
+    memset(f + 14, 0, 40);
+    f[14] = 0x60;
+    put16(f + 18, (uint16_t)payload);
+    f[20] = proto;
+    f[21] = 64;
+    memcpy(f + 22, sip, 16);
+    memcpy(f + 38, dip, 16);
+    return 54 + payload;
 }
 
 static void
@@ -985,6 +1186,129 @@ queue_frame(const uint8_t *f, size_t len, unsigned delay_us)
     pending[pending_count].len = len;
     pending[pending_count].due = now_us() + delay_us;
     pending_count++;
+}
+
+/* Sends a frame of the host, with a tag if tci is not 0 */
+static void
+send_tagged(const uint8_t *f, size_t len, uint16_t tci, unsigned delay_us)
+{
+    static uint8_t t[PENDING_FRAME];
+
+    if (!tci) {
+        queue_frame(f, len, delay_us);
+        return;
+    }
+    if (len + 4 > sizeof(t))
+        return;
+    memcpy(t, f, 12);
+    put16(t + 12, 0x8100);
+    put16(t + 14, tci);
+    memcpy(t + 16, f + 12, len - 12);
+    queue_frame(t, len + 4, delay_us);
+}
+
+/* The CQE of a frame to the guest: tag stripped as configured, checksums checked */
+static size_t
+rx_parse(uint8_t *f, size_t len, struct eth_fast_path_rx_cqe *c)
+{
+    struct hdrs h;
+    uint16_t flags = 0;
+    int l4;
+
+    c->status_flags = ETH_FAST_PATH_RX_CQE_IP_XSUM_NO_VALIDATION_FLG |
+                      ETH_FAST_PATH_RX_CQE_L4_XSUM_NO_VALIDATION_FLG;
+    if (len >= 18 && get16(f + 12) == 0x8100 && client_vlan_removal) {
+        c->vlan_tag = get16(f + 14);
+        memmove(f + 12, f + 16, len - 16);
+        len -= 4;
+        flags |= PARSING_FLAGS_VLAN;
+    }
+    if (parse(f, len, &h)) {
+        flags |= (h.version == 4 ? PRS_FLAG_OVERETH_IPV4 : PRS_FLAG_OVERETH_IPV6)
+                 << PARSING_FLAGS_OVER_ETHERNET_PROTOCOL_SHIFT;
+        if (h.version == 4) {
+            c->status_flags &= ~ETH_FAST_PATH_RX_CQE_IP_XSUM_NO_VALIDATION_FLG;
+            if (!ip_ok(f, &h))
+                c->type_error_flags |= ETH_FAST_PATH_RX_CQE_IP_BAD_XSUM_FLG;
+        }
+        if (h.proto == 6 || h.proto == 17) {
+            flags |= (h.proto == 6 ? PRS_FLAG_OVERIP_TCP : PRS_FLAG_OVERIP_UDP)
+                     << PARSING_FLAGS_OVER_IP_PROTOCOL_SHIFT;
+            l4 = l4_ok(f, &h);
+            if (l4 >= 0) {
+                c->status_flags &= ~ETH_FAST_PATH_RX_CQE_L4_XSUM_NO_VALIDATION_FLG;
+                if (!l4)
+                    c->type_error_flags |= ETH_FAST_PATH_RX_CQE_L4_BAD_XSUM_FLG;
+            }
+        }
+        if (h.fragment)
+            flags |= PARSING_FLAGS_FRAGMENTATION_STATUS;
+    }
+    c->pars_flags.flags = flags;
+    return len;
+}
+
+/* Puts a frame into the next posted buffer. Returns false if there is none. */
+static bool
+rx_frame(const uint8_t *frame, size_t len)
+{
+    static uint8_t f[PENDING_FRAME];
+    struct ustorm_eth_rx_producers prods;
+    struct eth_rx_bd bd;
+    union eth_rx_cqe cqe;
+    uint64_t buf;
+
+    if (!q.active || q.halted || !func_started)
+        return false;
+    memcpy(&prods, (uint8_t *)regs + BAR_USTRORM_INTMEM + USTORM_RX_PRODS_E2_OFFSET(q.qzone),
+           sizeof(prods));
+    if (q.rx_bd_cons == prods.bd_prod || q.rcq_prod == prods.cqe_prod)
+        return false;
+
+    memset(&cqe, 0, sizeof(cqe));
+    memcpy(f, frame, len);
+    len = rx_parse(f, len, &cqe.fast_path_cqe);
+    if (len + RX_PAD > q.max_bytes_on_bd) {
+        LOG("frame of %zu bytes does not fit a BD of %u\n", len, q.max_bytes_on_bd);
+        st_rx_drop++;
+        return true;
+    }
+
+    dma(ring_addr(q.rx_pages, q.rx_npages, RX_DESC_CNT, sizeof(bd), q.rx_bd_cons), &bd, sizeof(bd), false);
+    buf = (uint64_t)bd.addr_hi << 32 | bd.addr_lo;
+    dma(buf + RX_PAD, f, len, true);
+    q.rx_bd_cons++;
+    if (q.rx_bd_cons % RX_DESC_CNT >= RX_DESC_CNT - 2)
+        q.rx_bd_cons += 2;
+
+    cqe.fast_path_cqe.type_error_flags |= RX_ETH_CQE_TYPE_ETH_FASTPATH;
+    cqe.fast_path_cqe.placement_offset = RX_PAD;
+    cqe.fast_path_cqe.pkt_len_or_gro_seg_len = (uint16_t)len;
+    cqe.fast_path_cqe.len_on_bd = (uint16_t)len;
+    cqe.fast_path_cqe.marker = 0;
+    rcq_post(&cqe);
+    fsb_update(q.rx_sb_index, q.rcq_prod);
+    st_rx++;
+    return true;
+}
+
+static bool
+rx_accept(const uint8_t *f)
+{
+    unsigned i;
+
+    if (!memcmp(f, Broadcast, 6))
+        return rx_state & ETH_FILTER_RULES_CMD_BCAST_ACCEPT_ALL;
+    if (f[0] & 1)
+        return rx_state & ETH_FILTER_RULES_CMD_MCAST_ACCEPT_ALL;
+    if (rx_state & ETH_FILTER_RULES_CMD_UCAST_ACCEPT_ALL)
+        return true;
+    if (rx_state & ETH_FILTER_RULES_CMD_UCAST_DROP_ALL)
+        return false;
+    for (i = 0; i < ucast_count; i++)
+        if (!memcmp(f, ucast[i], 6))
+            return true;
+    return rx_state & ETH_FILTER_RULES_CMD_UCAST_ACCEPT_UNMATCHED;
 }
 
 static void
@@ -1007,50 +1331,12 @@ flush_pending(void)
     }
 }
 
-static uint16_t
-csum(const uint8_t *p, size_t n, uint32_t s)
-{
-    for (size_t i = 0; i + 1 < n; i += 2)
-        s += (uint32_t)(p[i] << 8 | p[i + 1]);
-    if (n & 1)
-        s += (uint32_t)p[n - 1] << 8;
-    while (s >> 16)
-        s = (s & 0xffff) + (s >> 16);
-    return (uint16_t)~s;
-}
-
-static size_t
-eth_ip(uint8_t *f, const uint8_t *dmac, const uint8_t *dip, uint8_t proto, size_t payload)
-{
-    static uint16_t id;
-    uint8_t *ip = f + 14;
-    size_t total = 20 + payload;
-    uint16_t c;
-
-    memcpy(f, dmac, 6);
-    memcpy(f + 6, HostMac, 6);
-    f[12] = 0x08; f[13] = 0x00;
-    memset(ip, 0, 20);
-    ip[0] = 0x45;
-    ip[2] = (uint8_t)(total >> 8);
-    ip[3] = (uint8_t)total;
-    ip[4] = (uint8_t)(id >> 8);
-    ip[5] = (uint8_t)id++;
-    ip[8] = 64;
-    ip[9] = proto;
-    memcpy(ip + 12, HostIp, 4);
-    memcpy(ip + 16, dip, 4);
-    c = csum(ip, 20, 0);
-    ip[10] = (uint8_t)(c >> 8);
-    ip[11] = (uint8_t)c;
-    return 14 + total;
-}
-
 static void
-handle_dhcp(const uint8_t *bootp, size_t len)
+handle_dhcp(const uint8_t *bootp, size_t len, uint16_t tci)
 {
     uint8_t out[600], *b;
     const uint8_t *opt;
+    const uint8_t *hip = tci ? HostIp100 : HostIp, *gip = tci ? GuestIp100 : GuestIp;
     uint8_t type = 0;
     size_t n;
 
@@ -1064,9 +1350,9 @@ handle_dhcp(const uint8_t *bootp, size_t len)
     }
     if (type != 1 && type != 3)
         return;
-    LOG("network: DHCP %s from %02x:%02x:%02x:%02x:%02x:%02x\n",
+    LOG("network: DHCP %s from %02x:%02x:%02x:%02x:%02x:%02x%s\n",
         type == 1 ? "DISCOVER" : "REQUEST",
-        bootp[28], bootp[29], bootp[30], bootp[31], bootp[32], bootp[33]);
+        bootp[28], bootp[29], bootp[30], bootp[31], bootp[32], bootp[33], tci ? " on VLAN 100" : "");
 
     b = out + 14 + 28;
     memset(b, 0, 300);
@@ -1075,124 +1361,679 @@ handle_dhcp(const uint8_t *bootp, size_t len)
     b[2] = 6;
     memcpy(b + 4, bootp + 4, 4);
     memcpy(b + 10, bootp + 10, 2);
-    memcpy(b + 16, GuestIp, 4);
-    memcpy(b + 20, HostIp, 4);
+    memcpy(b + 16, gip, 4);
+    memcpy(b + 20, hip, 4);
     memcpy(b + 28, bootp + 28, 16);
     memcpy(b + 236, "\x63\x82\x53\x63", 4);
     n = 240;
     b[n++] = 53; b[n++] = 1; b[n++] = type == 1 ? 2 : 5;
-    b[n++] = 54; b[n++] = 4; memcpy(b + n, HostIp, 4); n += 4;
+    b[n++] = 54; b[n++] = 4; memcpy(b + n, hip, 4); n += 4;
     b[n++] = 51; b[n++] = 4; memcpy(b + n, "\x00\x00\x0e\x10", 4); n += 4;
     b[n++] = 1;  b[n++] = 4; memcpy(b + n, "\xff\xff\xff\x00", 4); n += 4;
-    b[n++] = 3;  b[n++] = 4; memcpy(b + n, HostIp, 4); n += 4;
-    b[n++] = 6;  b[n++] = 4; memcpy(b + n, HostIp, 4); n += 4;
+    b[n++] = 3;  b[n++] = 4; memcpy(b + n, hip, 4); n += 4;
+    b[n++] = 6;  b[n++] = 4; memcpy(b + n, hip, 4); n += 4;
     b[n++] = 255;
     if (n < 300) n = 300;
     {
         uint8_t *u = out + 14 + 20;
-        size_t ulen = 8 + n;
+        size_t ulen = 8 + n, flen;
         u[0] = 0; u[1] = 67; u[2] = 0; u[3] = 68;
-        u[4] = (uint8_t)(ulen >> 8); u[5] = (uint8_t)ulen;
+        put16(u + 4, (uint16_t)ulen);
         u[6] = u[7] = 0;
-        queue_frame(out, eth_ip(out, Broadcast, (const uint8_t *)"\xff\xff\xff\xff", 17, ulen), 2000);
+        flen = eth_ip(out, Broadcast, hip, (const uint8_t *)"\xff\xff\xff\xff", 17, ulen);
+        finish(out, flen);
+        send_tagged(out, flen, tci, 2000);
     }
     if (type == 3) {
-        LOG("network: DHCP ACK, 10.93.0.50/24, router 10.93.0.1\n");
-        guest_has_ip = true;
-        next_ping = now_us() + 3000000;
+        LOG("network: DHCP ACK, %u.%u.%u.50/24, router %u.%u.%u.1%s\n", gip[0], gip[1], gip[2],
+            hip[0], hip[1], hip[2], tci ? ", VLAN 100" : "");
+        if (tci) {
+            guest_has_ip100 = true;
+        } else {
+            guest_has_ip = true;
+            next_ping = now_us() + 3000000;
+        }
     }
 }
 
 static void
 ping_guest(void)
 {
-    static uint8_t guest_mac[6];
     uint8_t f[128], *icmp = f + 34;
-    uint16_t c;
+    size_t len;
 
     memcpy(guest_mac, ucast_count ? ucast[0] : PortMac, 6);
     memset(icmp, 0, 40);
     icmp[0] = 8;
     icmp[4] = 0xbe; icmp[5] = 0xef;
-    icmp[6] = (uint8_t)(ping_seq >> 8); icmp[7] = (uint8_t)ping_seq;
+    put16(icmp + 6, ping_seq);
     memcpy(icmp + 8, "bnx2xemu ping to the guest......", 32);
-    c = csum(icmp, 40, 0);
-    icmp[2] = (uint8_t)(c >> 8); icmp[3] = (uint8_t)c;
     LOG("network: ping 10.93.0.50 seq %u\n", ping_seq);
     ping_seq++;
-    queue_frame(f, eth_ip(f, guest_mac, GuestIp, 1, 40), 0);
+    len = eth_ip(f, guest_mac, HostIp, GuestIp, 1, 40);
+    finish(f, len);
+    queue_frame(f, len, 0);
 }
 
-/* A frame the guest sent */
-static void
-network(const uint8_t *f, size_t len)
+/* A reply from the host to the sender of f: addresses swapped; payload of n bytes at l4 */
+static size_t
+reply_to(uint8_t *out, const uint8_t *f, const struct hdrs *h, uint8_t proto, size_t n)
 {
-    uint8_t out[1600];
-    uint16_t type;
+    if (h->version == 6)
+        return eth_ip6(out, f + 6, f + 38, f + 22, proto, n);
+    return eth_ip(out, f + 6, f + 30, f + 26, proto, n);
+}
 
-    if (len < 14)
+static void
+send_receipt(const uint8_t *f, const struct hdrs *h, struct receipt *r, uint16_t tci)
+{
+    uint8_t out[200];
+    unsigned l4 = h->version == 6 ? 54 : 34;
+    size_t len;
+
+    memset(out, 0, sizeof(out));
+    len = reply_to(out, f, h, 17, 8 + sizeof(*r));
+    put16(out + l4, 9);
+    memcpy(out + l4 + 2, f + h->l4, 2);         /* to the sender's port */
+    put16(out + l4 + 4, (uint16_t)(8 + sizeof(*r)));
+    memcpy(out + l4 + 8, r, sizeof(*r));
+    finish(out, len);
+    send_tagged(out, len, tci, 0);
+    st_receipts++;
+}
+
+static void
+tcp_send(const uint8_t *f, const struct hdrs *h, uint16_t tci, uint32_t seq, uint32_t ack, uint8_t flags,
+         uint16_t mss)
+{
+    uint8_t out[200];
+    unsigned l4 = h->version == 6 ? 54 : 34, thl = mss ? 24 : 20;
+    size_t len;
+
+    memset(out, 0, sizeof(out));
+    len = reply_to(out, f, h, 6, thl);
+    memcpy(out + l4, f + h->l4 + 2, 2);
+    memcpy(out + l4 + 2, f + h->l4, 2);
+    put32(out + l4 + 4, seq);
+    put32(out + l4 + 8, ack);
+    out[l4 + 12] = (uint8_t)((thl / 4) << 4);
+    out[l4 + 13] = flags;
+    put16(out + l4 + 14, 65535);
+    if (mss) {
+        out[l4 + 20] = 2; out[l4 + 21] = 4;
+        put16(out + l4 + 22, mss);
+    }
+    finish(out, len);
+    send_tagged(out, len, tci, 0);
+}
+
+/* TCP to port 5001: one stream at a time, checked against PATTERN */
+static void
+tcp_sink(const uint8_t *f, const struct hdrs *h, uint16_t tci)
+{
+    const uint8_t *t = f + h->l4;
+    unsigned thl = (t[12] >> 4) * 4;
+    uint8_t flags = t[13];
+    uint32_t seq = get32(t + 4);
+    size_t n = h->l4_len - thl, i;
+    const uint8_t *ip = h->version == 6 ? f + 22 : f + 26;
+
+    if (flags & 0x02) {                                 /* SYN */
+        memset(&sink, 0, sizeof(sink));
+        sink.open = true;
+        sink.ipv6 = h->version == 6;
+        memcpy(sink.peer_ip, ip, h->version == 6 ? 16 : 4);
+        sink.peer_port = get16(t);
+        sink.tci = tci;
+        sink.isn = seq;
+        sink.next = seq + 1;
+        sink.my_seq = 0x1000;
+        LOG("TCP sink: connection from port %u%s%s\n", sink.peer_port, sink.ipv6 ? ", IPv6" : "",
+            tci ? ", tagged" : "");
+        tcp_send(f, h, tci, sink.my_seq++, sink.next, 0x12, (uint16_t)(client_mtu - (sink.ipv6 ? 60 : 40)));
         return;
-    type = (uint16_t)(f[12] << 8 | f[13]);
+    }
+    if (!sink.open || get16(t) != sink.peer_port)
+        return;
+    if (n && seq == sink.next) {
+        uint64_t off = seq - sink.isn - 1;
+        for (i = 0; i < n; i++) {
+            if (!sink.bad && t[thl + i] != PATTERN(off + i)) {
+                sink.bad = true;
+                sink.bad_at = off + i;
+            }
+        }
+        sink.next += (uint32_t)n;
+        sink.bytes += n;
+        sink.segments++;
+        if (n > sink.max_segment)
+            sink.max_segment = n;
+        st_sink_bytes += n;
+    }
+    if (flags & 0x01 && seq + n == sink.next) {         /* FIN */
+        sink.next++;
+        LOG("TCP sink: %llu bytes in %lu segments (largest %lu), pattern %s",
+            (unsigned long long)sink.bytes, sink.segments, sink.max_segment, sink.bad ? "BAD" : "OK");
+        if (sink.bad)
+            printf(" at byte %llu", (unsigned long long)sink.bad_at);
+        printf("\n");
+        tcp_send(f, h, tci, sink.my_seq++, sink.next, 0x11, 0);
+        sink.open = false;
+        return;
+    }
+    if (n || (flags & 0x01))
+        tcp_send(f, h, tci, sink.my_seq, sink.next, 0x10, 0);
+}
+
+/* UDP or TCP to port 9: a receipt for the frame */
+static void
+receipt(const uint8_t *f, size_t len, const struct hdrs *h, uint16_t tci, size_t wire_len, int ipv, int l4v)
+{
+    struct receipt r;
+    const uint8_t *t = f + h->l4;
+    size_t i, hl = h->proto == 6 ? (size_t)(t[12] >> 4) * 4 : 8, n = h->l4_len - hl;
+
+    (void)len;
+    memset(&r, 0, sizeof(r));
+    r.magic = RECEIPT_MAGIC;
+    r.wire_len = (uint16_t)wire_len;
+    r.tci = tci;
+    r.ip_version = (uint8_t)h->version;
+    r.protocol = h->proto;
+    r.ip_ok = h->version == 6 ? 2 : (uint8_t)ipv;
+    r.l4_ok = (uint8_t)l4v;
+    r.payload_len = (uint16_t)n;
+    r.ip_id = h->version == 4 ? get16(f + 18) : 0;
+    r.pattern_ok = 1;
+    if (h->proto == 6) {
+        uint32_t seq = get32(t + 4);
+        r.id = seq;
+        r.tcp_flags = t[13];
+        for (i = 0; i < n; i++)
+            if (t[hl + i] != PATTERN(seq + i))
+                r.pattern_ok = 0;
+    } else {
+        if (n >= 4)
+            memcpy(&r.id, t + 8, 4);
+        for (i = 4; i < n; i++)
+            if (t[hl + i] != PATTERN(i))
+                r.pattern_ok = 0;
+    }
+    send_receipt(f, h, &r, tci);
+}
+
+/* A test frame of the host to the guest: UDP to the port the request came from */
+static size_t
+inject_udp(uint8_t *out, const uint8_t *f, const struct hdrs *h, bool v6, uint32_t id, size_t payload)
+{
+    unsigned l4 = v6 ? 54 : 34;
+    size_t len, i;
+    static const uint8_t guest6[16] = { 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x50 };
+
+    if (v6)
+        len = eth_ip6(out, f + 6, HostIp6, guest6, 17, 8 + payload);
+    else
+        len = eth_ip(out, f + 6, HostIp, f + 26, 17, 8 + payload);
+    put16(out + l4, 9998);
+    memcpy(out + l4 + 2, f + h->l4, 2);
+    put16(out + l4 + 4, (uint16_t)(8 + payload));
+    put32(out + l4 + 8, INJECT_MAGIC);
+    put32(out + l4 + 12, id);
+    for (i = 8; i < payload; i++)
+        out[l4 + 8 + i] = PATTERN(i);
+    finish(out, len);
+    return len;
+}
+
+/*
+ * The test frames, by id:
+ *   1 UDP good          2 UDP bad L4        3 IP header bad      4 TCP good
+ *   5 TCP bad           6 UDP no checksum   7 UDPv6 good         8 UDPv6 bad
+ *   9 TCPv6 good        10 VLAN 100 prio 5  11 VLAN 200          12 priority 6, VLAN 0
+ *   13 IPv4 fragment    14 MTU + 1 (too big) 15 MTU exactly      16 VLAN 100, MTU exactly
+ */
+static void
+inject(const uint8_t *f, const struct hdrs *h, uint16_t mtu)
+{
+    static uint8_t out[PENDING_FRAME];
+    uint32_t id;
+    size_t len;
+    unsigned l4;
+
+    LOG("network: injecting test frames, MTU %u\n", mtu);
+    for (id = 1; id <= 16; id++) {
+        bool v6 = id >= 7 && id <= 9;
+        uint16_t tci = 0;
+        size_t payload = 64;
+
+        if (id == 14 || id == 15 || id == 16)
+            payload = (size_t)mtu - 20 - 8 + (id == 14);
+        len = inject_udp(out, f, h, v6, id, payload);
+        l4 = v6 ? 54 : 34;
+        switch (id) {
+        case 2: case 8:
+            out[l4 + 6] ^= 0x5a;
+            break;
+        case 3:
+            out[24] ^= 0x5a;
+            break;
+        case 4: case 5: case 9: {
+            /* TCP: a header of 20 bytes where UDP's 8 were, the rest as payload */
+            uint8_t *t = out + l4;
+            uint8_t save[12];
+            memcpy(save, t + 8, 8);
+            put32(t + 4, 0x2000);
+            put32(t + 8, 0);
+            t[12] = 0x50;
+            t[13] = 0x18;
+            put16(t + 14, 8192);
+            put16(t + 16, 0);
+            put16(t + 18, 0);
+            memcpy(t + 20, save, 8);
+            if (v6)
+                out[20] = 6;
+            else
+                out[23] = 6;
+            finish(out, len);
+            if (id == 5)
+                t[16] ^= 0x5a;
+            break;
+        }
+        case 6:
+            put16(out + l4 + 6, 0);
+            break;
+        case 10: case 16:
+            tci = 5 << 13 | NET_VLAN;
+            break;
+        case 11:
+            tci = 200;
+            break;
+        case 12:
+            tci = 6 << 13;
+            break;
+        case 13:
+            out[20] = 0x20;                     /* more fragments */
+            finish(out, len);
+            break;
+        }
+        send_tagged(out, len, tci, 0);
+    }
+}
+
+/* LOG a bad checksum of a frame from the guest, the first few times */
+static void
+bad_frame(const char *what, const uint8_t *f, const struct hdrs *h, size_t len)
+{
+    static unsigned logged;
+
+    if (logged++ < 20)
+        LOG("network: bad %s checksum: IPv%u protocol %u, %zu bytes, from port %u\n", what, h->version,
+            h->proto, len, h->l4 && h->proto != 1 ? get16(f + h->l4) : 0);
+}
+
+/* A frame the guest sent, as on the wire */
+static void
+network(const uint8_t *wire, size_t wire_len)
+{
+    static uint8_t f[70000], out[PENDING_FRAME];
+    uint16_t tci = 0, type;
+    size_t len = wire_len;
+    struct hdrs h;
+    int ipv = 1, l4v = -1;
+    const uint8_t *hip;
+
+    if (wire_len < 14 || wire_len > sizeof(f))
+        return;
+    if (get16(wire + 12) == 0x8100 && wire_len >= 18) {
+        tci = get16(wire + 14);
+        memcpy(f, wire, 12);
+        memcpy(f + 12, wire + 16, wire_len - 16);
+        len -= 4;
+        st_tagged++;
+    } else {
+        memcpy(f, wire, wire_len);
+    }
+    if (len > 1514)
+        st_jumbo++;
+    if (len > st_max_frame)
+        st_max_frame = len;
+    if (len > (size_t)client_mtu + 14) {
+        st_oversize++;
+        LOG("network: frame of %zu bytes is over the MTU of %u\n", len, client_mtu);
+    }
+    if ((tci & 0xfff) != 0 && (tci & 0xfff) != NET_VLAN) {
+        LOG("network: frame on VLAN %u\n", tci & 0xfff);
+        return;
+    }
+    hip = (tci & 0xfff) ? HostIp100 : HostIp;
+
+    type = get16(f + 12);
     if (type == 0x0806 && len >= 42) {
         const uint8_t *a = f + 14;
-        if (a[7] == 1 && !memcmp(a + 24, HostIp, 4)) {
+        if (a[7] == 1 && !memcmp(a + 24, hip, 4)) {
             uint8_t *r = out + 14;
-            LOG("network: ARP who-has 10.93.0.1 from %u.%u.%u.%u\n", a[14], a[15], a[16], a[17]);
+            LOG("network: ARP who-has %u.%u.%u.1 from %u.%u.%u.%u%s\n", hip[0], hip[1], hip[2],
+                a[14], a[15], a[16], a[17], tci ? " (tagged)" : "");
             memcpy(out, f + 6, 6);
             memcpy(out + 6, HostMac, 6);
             out[12] = 0x08; out[13] = 0x06;
             memcpy(r, a, 8);
             r[7] = 2;
             memcpy(r + 8, HostMac, 6);
-            memcpy(r + 14, HostIp, 4);
+            memcpy(r + 14, hip, 4);
             memcpy(r + 18, a + 8, 10);
-            queue_frame(out, 42, 1000);
-        } else if (a[7] == 2) {
-            VLOG("network: ARP reply from the guest\n");
+            send_tagged(out, 42, tci, 1000);
         }
         return;
     }
-    if (type != 0x0800 || len < 34)
-        return;
-    {
-        const uint8_t *ip = f + 14;
-        size_t ihl = (ip[0] & 15) * 4, tot = (size_t)(ip[2] << 8 | ip[3]);
-        const uint8_t *l4 = ip + ihl;
 
-        if (tot > len - 14 || ihl < 20)
-            return;
-        if (ip[9] == 17 && l4[2] == 0 && l4[3] == 67) {
-            handle_dhcp(l4 + 8, tot - ihl - 8);
+    if (!parse(f, len, &h))
+        return;
+    if (!ip_ok(f, &h)) {
+        st_bad_ip++;
+        ipv = 0;
+        bad_frame("IP header", f, &h, len);
+    }
+    l4v = l4_ok(f, &h);
+    if (l4v == 0) {
+        st_bad_l4++;
+        bad_frame(h.proto == 6 ? "TCP" : h.proto == 17 ? "UDP" : "ICMP", f, &h, len);
+    }
+    if (h.version == 4)
+        memcpy(guest_mac, f + 6, 6);
+
+    if (h.version == 4 && h.proto == 17 && h.l4_len >= 8) {
+        const uint8_t *u = f + h.l4;
+        uint16_t dport = get16(u + 2);
+        if (dport == 67) {
+            handle_dhcp(u + 8, h.l4_len - 8, tci);
             return;
         }
-        if (ip[9] == 1 && l4[0] == 8 && !memcmp(ip + 16, HostIp, 4)) {
-            size_t ilen = tot - ihl;
-            uint16_t c;
+    }
+
+    if (h.version == 6) {
+        const uint8_t *t = f + h.l4;
+        /* Neighbour solicitation for the host: advertise */
+        if (h.proto == 58 && h.l4_len >= 24 && t[0] == 135 && !memcmp(t + 8, HostIp6, 16)) {
+            size_t n = 32, flen;
+            uint8_t *a = out + 54;
+            flen = eth_ip6(out, f + 6, HostIp6, f + 22, 58, n);
+            out[21] = 255;
+            memset(a, 0, n);
+            a[0] = 136;
+            a[4] = 0x60;                        /* solicited, override */
+            memcpy(a + 8, HostIp6, 16);
+            a[24] = 2; a[25] = 1;
+            memcpy(a + 26, HostMac, 6);
+            finish(out, flen);
+            send_tagged(out, flen, tci, 500);
+            return;
+        }
+        if (memcmp(f + 38, HostIp6, 16))
+            return;
+        if (h.proto == 58 && h.l4_len >= 8 && t[0] == 128) {
+            size_t flen = reply_to(out, f, &h, 58, h.l4_len);
+            memcpy(out + 54, t, h.l4_len);
+            out[54] = 129;
+            finish(out, flen);
             st_ping_in++;
-            LOG("network: echo request from %u.%u.%u.%u to 10.93.0.1, id %u seq %u, %zu bytes\n",
-                ip[12], ip[13], ip[14], ip[15], l4[4] << 8 | l4[5], l4[6] << 8 | l4[7], ilen - 8);
-            memcpy(out + 34, l4, ilen);
-            out[34] = 0;
-            out[36] = out[37] = 0;
-            c = csum(out + 34, ilen, 0);
-            out[36] = (uint8_t)(c >> 8); out[37] = (uint8_t)c;
-            queue_frame(out, eth_ip(out, f + 6, ip + 12, 1, ilen), 500);
+            LOG("network: IPv6 echo request, %zu bytes\n", h.l4_len - 8);
+            send_tagged(out, flen, tci, 500);
             return;
         }
-        if (ip[9] == 1 && l4[0] == 0 && !memcmp(ip + 12, GuestIp, 4)) {
+    } else if (memcmp(f + 30, hip, 4)) {
+        if (h.proto == 1 && f[h.l4] == 0 && !memcmp(f + 26, GuestIp, 4)) {
             st_ping_out_reply++;
-            LOG("network: echo reply from 10.93.0.50, seq %u\n", l4[6] << 8 | l4[7]);
-            return;
+            LOG("network: echo reply from 10.93.0.50, seq %u\n", get16(f + h.l4 + 6));
         }
+        return;
+    }
+
+    if (h.version == 4 && h.proto == 1 && f[h.l4] == 8) {
+        size_t flen = reply_to(out, f, &h, 1, h.l4_len);
+        memcpy(out + 34, f + h.l4, h.l4_len);
+        out[34] = 0;
+        finish(out, flen);
+        st_ping_in++;
+        LOG("network: echo request from %u.%u.%u.%u to %u.%u.%u.1, id %u seq %u, %zu bytes%s\n",
+            f[26], f[27], f[28], f[29], hip[0], hip[1], hip[2], get16(f + h.l4 + 4), get16(f + h.l4 + 6),
+            h.l4_len - 8, tci ? ", tagged" : "");
+        send_tagged(out, flen, tci, 500);
+        return;
+    }
+    if (h.proto == 17 && h.l4_len >= 8) {
+        const uint8_t *u = f + h.l4;
+        uint16_t dport = get16(u + 2);
+        unsigned l4 = h.version == 6 ? 54 : 34;
+        if (dport == 7) {
+            size_t flen = reply_to(out, f, &h, 17, h.l4_len);
+            memcpy(out + l4, u + 2, 2);
+            memcpy(out + l4 + 2, u, 2);
+            memcpy(out + l4 + 4, u + 4, h.l4_len - 4);
+            finish(out, flen);
+            VLOG("network: UDP echo of %zu bytes\n", h.l4_len - 8);
+            send_tagged(out, flen, tci, 0);
+        } else if (dport == 9) {
+            receipt(f, len, &h, tci, wire_len, ipv, l4v);
+        } else if (dport == 9998 && h.l4_len >= 8 + sizeof(struct inject)) {
+            struct inject in;
+            memcpy(&in, u + 8, sizeof(in));
+            if (in.magic == INJECT_MAGIC)
+                inject(f, &h, in.mtu);
+        }
+        return;
+    }
+    if (h.proto == 6 && h.l4_len >= 20) {
+        uint16_t dport = get16(f + h.l4 + 2);
+        if (dport == 5001)
+            tcp_sink(f, &h, tci);
+        else if (dport == 9)
+            receipt(f, len, &h, tci, wire_len, ipv, l4v);
+        return;
     }
 }
 
 /* TRANSMIT *******************************************************************/
 
+/* What a sender left in the checksum field, the first time of each kind */
+static void
+note_seed(const char *kind, const uint8_t *f, const struct hdrs *h, size_t l4_len)
+{
+    static char seen[16][48];
+    static unsigned nseen;
+    char key[48];
+    uint16_t v = get16(f + h->l4 + csum_offset(h->proto));
+    const char *what;
+    unsigned i;
+
+    if (v == (uint16_t)pseudo(f, h, l4_len, true))
+        what = "the pseudo header sum with the length";
+    else if (v == (uint16_t)pseudo(f, h, l4_len, false))
+        what = "the pseudo header sum without the length";
+    else if (v == 0)
+        what = "0";
+    else
+        what = "something else";
+    snprintf(key, sizeof(key), "%s/%s", kind, what);
+    for (i = 0; i < nseen; i++)
+        if (!strcmp(seen[i], key))
+            return;
+    if (nseen < 16)
+        strcpy(seen[nseen++], key);
+    LOG("Tx: %s: the checksum field holds %s (%#06x)\n", kind, what, v);
+}
+
+/* The checksum of TCP or UDP from scratch, as the firmware computes it */
+static void
+fill_l4(uint8_t *f, const struct hdrs *h)
+{
+    uint16_t c;
+
+    put16(f + h->l4 + csum_offset(h->proto), 0);
+    c = csum(f + h->l4, h->l4_len, pseudo(f, h, h->l4_len, true));
+    if (c == 0 && h->proto == 17)
+        c = 0xffff;
+    put16(f + h->l4 + csum_offset(h->proto), c);
+}
+
+static void
+fill_ip(uint8_t *f, const struct hdrs *h)
+{
+    put16(f + 24, 0);
+    put16(f + 24, csum(f + 14, h->l4 - 14, 0));
+}
+
+/* Hands a frame to the network, with the start BD's tag */
+static void
+transmit(uint8_t *f, size_t len, uint16_t tci, bool tagged)
+{
+    static uint8_t w[70004];
+
+    if (!tagged) {
+        network(f, len);
+        return;
+    }
+    memcpy(w, f, 12);
+    put16(w + 12, 0x8100);
+    put16(w + 14, tci);
+    memcpy(w + 16, f + 12, len - 12);
+    network(w, len + 4);
+}
+
+/* One packet of the Tx ring: the offloads of its start and parsing BDs */
+static void
+tx_packet(uint8_t *f, size_t len, uint8_t flags, uint16_t vlan, uint32_t pd, unsigned first_len,
+          unsigned nbd, const unsigned *bd_len, unsigned ndata)
+{
+    bool tagged = ((flags & ETH_TX_BD_FLAGS_VLAN_MODE) >> ETH_TX_BD_FLAGS_VLAN_MODE_SHIFT) == X_ETH_OUTBAND_VLAN;
+    unsigned l4off = ((pd & ETH_TX_PARSE_BD_E2_L4_HDR_START_OFFSET_W) >>
+                      ETH_TX_PARSE_BD_E2_L4_HDR_START_OFFSET_W_SHIFT) * 2;
+    unsigned thl = ((pd & ETH_TX_PARSE_BD_E2_TCP_HDR_LENGTH_DW) >> ETH_TX_PARSE_BD_E2_TCP_HDR_LENGTH_DW_SHIFT) * 4;
+    unsigned mss = (pd & ETH_TX_PARSE_BD_E2_LSO_MSS) >> ETH_TX_PARSE_BD_E2_LSO_MSS_SHIFT;
+    bool v6 = flags & ETH_TX_BD_FLAGS_IPV6, udp = flags & ETH_TX_BD_FLAGS_IS_UDP;
+    struct hdrs h;
+
+    if (nbd > MAX_FETCH_BD) {
+        st_lso_violations++;
+        LOG("Tx: a packet of %u BDs, more than the %u the firmware fetches\n", nbd, MAX_FETCH_BD);
+    }
+
+    if (!(flags & ETH_TX_BD_FLAGS_SW_LSO)) {
+        if (flags & (ETH_TX_BD_FLAGS_L4_CSUM | ETH_TX_BD_FLAGS_IP_CSUM)) {
+            bool ok = parse(f, len, &h);
+            st_csum_offload++;
+            if (!ok) {
+                LOG("Tx: checksum offload of a frame that is not IP\n");
+            } else {
+                if ((flags & ETH_TX_BD_FLAGS_IP_CSUM) && h.version == 4)
+                    fill_ip(f, &h);
+                if (flags & ETH_TX_BD_FLAGS_L4_CSUM) {
+                    if (h.l4 != l4off || (h.version == 6) != v6 || h.proto != (udp ? 17 : 6) ||
+                        (!udp && thl != (unsigned)(f[h.l4 + 12] >> 4) * 4))
+                        LOG("Tx: the parsing BD does not match the frame: L4 at %u (BD %u), IPv%u (BD %s), "
+                            "protocol %u (BD %s), TCP header %u (BD %u)\n", h.l4, l4off, h.version,
+                            v6 ? "6" : "4", h.proto, udp ? "UDP" : "TCP",
+                            h.proto == 6 ? (f[h.l4 + 12] >> 4) * 4 : 0, thl);
+                    note_seed(udp ? (v6 ? "UDPv6 checksum" : "UDPv4 checksum") :
+                                    (v6 ? "TCPv6 checksum" : "TCPv4 checksum"), f, &h, h.l4_len);
+                    fill_l4(f, &h);
+                }
+            }
+        }
+        transmit(f, len, vlan, tagged);
+        return;
+    }
+
+    /* A large send: cut into pieces of the MSS */
+    {
+        static uint8_t seg[PENDING_FRAME + 64];
+        unsigned hlen, i, n;
+        size_t payload, off;
+        uint32_t seq;
+        uint16_t id;
+        uint8_t tflags;
+        size_t l4_total;
+
+        st_lso++;
+        if (!parse(f, len, &h)) {
+            /* The IP lengths of a large send may be the whole or 0 */
+            memset(&h, 0, sizeof(h));
+            h.l3 = 14;
+            h.version = v6 ? 6 : 4;
+            h.l4 = l4off;
+            h.proto = 6;
+        }
+        hlen = l4off + thl;
+        if (h.l4 != l4off || h.proto != 6 || (h.version == 6) != v6 || thl < 20 ||
+            thl != (unsigned)(f[l4off + 12] >> 4) * 4 || hlen > len || mss == 0) {
+            st_lso_violations++;
+            LOG("Tx: bad large send: L4 at %u (BD %u), protocol %u, IPv%u (BD %s), TCP header %u (BD %u), "
+                "MSS %u, %zu bytes\n", h.l4, l4off, h.proto, h.version, v6 ? "6" : "4",
+                (f[l4off + 12] >> 4) * 4, thl, mss, len);
+            return;
+        }
+        if (first_len != hlen) {
+            st_lso_violations++;
+            LOG("Tx: large send with %u bytes in its first BD, its headers are %u\n", first_len, hlen);
+        }
+        /* Linux bnx2x_pkt_req_lin: each window of BDs carries an MSS at least */
+        if (ndata >= MAX_FETCH_BD - 3) {
+            unsigned wnd = MAX_FETCH_BD - 3, j, sum;
+            for (i = 0; i + wnd <= ndata; i++) {
+                for (sum = 0, j = i; j < i + wnd; j++)
+                    sum += bd_len[j];
+                if (sum < mss) {
+                    st_lso_violations++;
+                    LOG("Tx: large send: BDs %u..%u carry %u bytes, less than the MSS %u\n", i, i + wnd - 1,
+                        sum, mss);
+                    break;
+                }
+            }
+        }
+        l4_total = len - l4off;
+        note_seed(v6 ? "TCPv6 large send" : "TCPv4 large send", f, &h, l4_total);
+
+        payload = len - hlen;
+        seq = get32(f + l4off + 4);
+        tflags = f[l4off + 13];
+        id = h.version == 4 ? get16(f + 18) : 0;
+        for (off = 0, n = 0; off < payload || (payload == 0 && n == 0); off += mss, n++) {
+            size_t chunk = payload - off < mss ? payload - off : mss;
+            bool last = off + chunk >= payload;
+            struct hdrs sh;
+
+            memcpy(seg, f, hlen);
+            memcpy(seg + hlen, f + hlen + off, chunk);
+            if (h.version == 4) {
+                put16(seg + 16, (uint16_t)(hlen - 14 + chunk));
+                put16(seg + 18, (uint16_t)(id + n));
+            } else {
+                put16(seg + 18, (uint16_t)(hlen - 54 + chunk));
+            }
+            put32(seg + l4off + 4, seq + (uint32_t)off);
+            seg[l4off + 13] = tflags;
+            if (!last)
+                seg[l4off + 13] &= (uint8_t)~0x09;              /* FIN, PSH */
+            if (n)
+                seg[l4off + 13] &= (uint8_t)~0x80;              /* CWR */
+            parse(seg, hlen + chunk, &sh);
+            if (h.version == 4)
+                fill_ip(seg, &sh);
+            fill_l4(seg, &sh);
+            st_lso_segments++;
+            transmit(seg, hlen + chunk, vlan, tagged);
+            if (payload == 0)
+                break;
+        }
+        VLOG("Tx: large send of %zu bytes, MSS %u: %u segments\n", payload, mss, n);
+    }
+}
+
 static void
 tx_doorbell(uint32_t cid, uint16_t prod)
 {
     unsigned packets = 0;
+    static uint8_t frame[70000];
 
     if (!q.active || cid != q.cid) {
         LOG("doorbell for cid %u, producer %u, no such queue\n", cid, prod);
@@ -1200,9 +2041,12 @@ tx_doorbell(uint32_t cid, uint16_t prod)
     }
     while (q.tx_bd_cons != prod) {
         union eth_tx_bd_types bd;
-        uint8_t frame[9800];
         size_t len = 0;
-        unsigned nbd, i;
+        unsigned nbd, i, first_len = 0, ndata = 0, bd_len[256];
+        uint8_t flags;
+        uint16_t vlan;
+        uint32_t pd = 0;
+        uint16_t total = 0;
 
         if (q.tx_bd_cons % TX_DESC_CNT == TX_DESC_CNT - 1) {
             q.tx_bd_cons++;
@@ -1211,9 +2055,10 @@ tx_doorbell(uint32_t cid, uint16_t prod)
         dma(ring_addr(q.tx_pages, q.tx_npages, TX_DESC_CNT, sizeof(bd), q.tx_bd_cons),
             &bd, sizeof(bd), false);
         nbd = bd.start_bd.nbd;
-        if (!(bd.start_bd.bd_flags.as_bitfield & ETH_TX_BD_FLAGS_START_BD) || nbd < 2) {
-            LOG("Tx BD %u is not a start BD (flags %#x, nbd %u)\n", q.tx_bd_cons,
-                bd.start_bd.bd_flags.as_bitfield, nbd);
+        flags = bd.start_bd.bd_flags.as_bitfield;
+        vlan = bd.start_bd.vlan_or_ethertype;
+        if (!(flags & ETH_TX_BD_FLAGS_START_BD) || nbd < 2) {
+            LOG("Tx BD %u is not a start BD (flags %#x, nbd %u)\n", q.tx_bd_cons, flags, nbd);
             q.tx_bd_cons = prod;
             break;
         }
@@ -1231,10 +2076,16 @@ tx_doorbell(uint32_t cid, uint16_t prod)
                 if (len + n <= sizeof(frame))
                     dma(a, frame + len, n, false);
                 len += n;
+                if (i == 0)
+                    first_len = n;
+                else {
+                    if (i == 2)
+                        total = bd.reg_bd.total_pkt_bytes;
+                    if (ndata < 256)
+                        bd_len[ndata++] = n;
+                }
             } else if (i == 1) {
-                uint32_t pd = bd.parse_bd_e2.parsing_data;
-                VLOG("parse BD: address type %u\n",
-                     (pd & ETH_TX_PARSE_BD_E2_ETH_ADDR_TYPE) >> ETH_TX_PARSE_BD_E2_ETH_ADDR_TYPE_SHIFT);
+                pd = bd.parse_bd_e2.parsing_data;
             }
             q.tx_bd_cons++;
             i++;
@@ -1242,10 +2093,13 @@ tx_doorbell(uint32_t cid, uint16_t prod)
         packets++;
         st_tx++;
         q.tx_pkt_cons++;
+        if (ndata && total && total != len)
+            LOG("Tx: total_pkt_bytes %u, the packet has %zu\n", total, len);
         if (len >= 14 && len <= sizeof(frame)) {
-            VLOG("Tx %zu bytes to %02x:%02x:%02x:%02x:%02x:%02x type %02x%02x\n", len,
-                 frame[0], frame[1], frame[2], frame[3], frame[4], frame[5], frame[12], frame[13]);
-            network(frame, len);
+            VLOG("Tx %zu bytes to %02x:%02x:%02x:%02x:%02x:%02x type %02x%02x, flags %#x, parsing %#x\n",
+                 len, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5], frame[12], frame[13],
+                 flags, pd);
+            tx_packet(frame, len, flags, vlan, pd, first_len, nbd, bd_len, ndata);
         }
     }
     if (packets)
@@ -1608,6 +2462,8 @@ reset_state(void)
     link_up = link_signalled = false;
     link_due = 0;
     pending_count = 0;
+    guest_has_ip100 = false;
+    memset(&sink, 0, sizeof(sink));
 
     /* BCM57810 B0, two-port mode */
     R(MISC_REG_CHIP_NUM) = 0x168e;
@@ -1690,6 +2546,12 @@ timer_thread(void *arg)
                     "%lu replies from the guest, %lu interrupts, %lu DMAE commands (%lu dwords), "
                     "link %s\n", st_tx, st_rx, st_rx_drop, st_ping_in, st_ping_out_reply, irqs_sent,
                     dmae_count, dmae_dwords, link_up ? "up" : "down");
+            if (next_stats)
+                LOG("stats: %lu tagged, %lu jumbo (largest %zu), %lu over the MTU, %lu bad IP and %lu bad "
+                    "TCP/UDP/ICMP checksums, %lu checksum offloads, %lu large sends in %lu segments, "
+                    "%lu Tx rule violations, %lu receipts, %lu bytes to the TCP sink\n",
+                    st_tagged, st_jumbo, st_max_frame, st_oversize, st_bad_ip, st_bad_l4, st_csum_offload,
+                    st_lso, st_lso_segments, st_lso_violations, st_receipts, st_sink_bytes);
             next_stats = t + 20000000;
         }
         pthread_mutex_unlock(&lock);

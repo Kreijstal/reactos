@@ -5,7 +5,10 @@
  *              the driver unloads the chip, is halted, and loads it again
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  *
- * Usage: devtoggle [seconds]   (time to stay disabled, default 5)
+ * Usage: devtoggle [seconds] [keyword=value ...]
+ *   seconds: time to stay disabled, default 5. Each keyword=value is set in
+ *   the adapter's driver key (an advanced property, as REG_SZ) while it is
+ *   disabled; keyword= deletes it.
  * Build: x86_64-w64-mingw32-gcc -O2 -o devtoggle.exe devtoggle.c -lsetupapi -lcfgmgr32
  */
 
@@ -15,6 +18,37 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static void
+SetKeywords(HDEVINFO Set, SP_DEVINFO_DATA *Dev, int argc, char **argv)
+{
+    HKEY Key;
+    int i;
+
+    if (argc < 3)
+        return;
+    Key = SetupDiOpenDevRegKey(Set, Dev, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_SET_VALUE);
+    if (Key == INVALID_HANDLE_VALUE) {
+        printf("devtoggle: cannot open the driver key, %lu\n", GetLastError());
+        return;
+    }
+    for (i = 2; i < argc; i++) {
+        char Name[128], *Value = strchr(argv[i], '=');
+        LONG Error;
+
+        if (!Value || Value - argv[i] >= (int)sizeof(Name))
+            continue;
+        memcpy(Name, argv[i], Value - argv[i]);
+        Name[Value - argv[i]] = 0;
+        Value++;
+        if (*Value)
+            Error = RegSetValueExA(Key, Name, 0, REG_SZ, (const BYTE *)Value, (DWORD)strlen(Value) + 1);
+        else
+            Error = RegDeleteValueA(Key, Name);
+        printf("devtoggle: %s = \"%s\": %ld\n", Name, Value, Error);
+    }
+    RegCloseKey(Key);
+}
 
 static BOOL
 Change(HDEVINFO Set, SP_DEVINFO_DATA *Dev, DWORD State)
@@ -70,12 +104,14 @@ main(int argc, char **argv)
             }
             Cr = CM_Disable_DevNode(Inst, 0);
             printf("devtoggle: CM_Disable_DevNode: %lu\n", Cr);
+            SetKeywords(Set, &Dev, argc, argv);
             fflush(stdout);
             Sleep(Seconds * 1000);
             Cr = CM_Enable_DevNode(Inst, 0);
             printf("devtoggle: CM_Enable_DevNode: %lu\n", Cr);
         } else {
             printf("devtoggle: disabled\n");
+            SetKeywords(Set, &Dev, argc, argv);
             fflush(stdout);
             Sleep(Seconds * 1000);
             if (!Change(Set, &Dev, DICS_ENABLE))
