@@ -21,6 +21,7 @@ extern void func_PersistentRoutes(void);
 extern void func_RenewAddress(void);
 extern void func_RouteTool(void);
 extern void func_SendARP(void);
+extern void func_TcpQuery(void);
 
 const struct test winetest_testlist[] =
 {
@@ -43,6 +44,7 @@ const struct test winetest_testlist[] =
     { "RenewAddress",               func_RenewAddress },
     { "RouteTool",                  func_RouteTool },
     { "SendARP",                    func_SendARP },
+    { "TcpQuery",                   func_TcpQuery },
 
     { 0, 0 }
 };

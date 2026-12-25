@@ -213,7 +213,7 @@ TDI_STATUS InfoTdiQueryGetArptableMIB(TDIEntityID ID,
 				      PNDIS_BUFFER Buffer,
 				      PUINT BufferSize) {
     NTSTATUS Status;
-    ULONG NumNeighbors = NBCopyNeighbors( Interface, NULL );
+    ULONG NumNeighbors = NBCopyNeighbors( Interface, NULL, 0 );
     ULONG MemSize = NumNeighbors * sizeof(IPARP_ENTRY);
     PIPARP_ENTRY ArpEntries;
 
@@ -222,7 +222,7 @@ TDI_STATUS InfoTdiQueryGetArptableMIB(TDIEntityID ID,
         ArpEntries = ExAllocatePoolWithTag( NonPagedPool, MemSize, ARP_ENTRY_TAG );
         if( !ArpEntries ) return STATUS_NO_MEMORY;
 
-        NBCopyNeighbors( Interface, ArpEntries );
+        MemSize = NBCopyNeighbors( Interface, ArpEntries, NumNeighbors ) * sizeof(IPARP_ENTRY);
 
         Status = InfoCopyOut( (PVOID)ArpEntries, MemSize, Buffer, BufferSize );
 

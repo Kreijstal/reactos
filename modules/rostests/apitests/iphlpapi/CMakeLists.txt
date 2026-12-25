@@ -19,6 +19,7 @@ list(APPEND SOURCE
     RenewAddress.c
     RouteTool.c
     SendARP.c
+    TcpQuery.c
     testlist.c)
 
 add_executable(iphlpapi_apitest ${SOURCE})

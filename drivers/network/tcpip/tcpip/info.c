@@ -12,13 +12,33 @@
 
 #include <debug.h>
 
+/* Without memory the entity is not listed, but it works */
 VOID AddEntity(ULONG EntityType, PVOID Context, ULONG Flags)
 {
     KIRQL OldIrql;
     ULONG i, Instance = 0;
     BOOLEAN ChoseIndex = FALSE;
+    TDIEntityInfo *NewList;
 
     TcpipAcquireSpinLock(&EntityListLock, &OldIrql);
+
+    if (EntityCount == EntityMax)
+    {
+        NewList = ExAllocatePoolWithTag(NonPagedPool,
+                                        2 * EntityMax * sizeof(*NewList),
+                                        TDI_ENTITY_TAG);
+        if (!NewList)
+        {
+            TcpipReleaseSpinLock(&EntityListLock, OldIrql);
+            TI_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
+            return;
+        }
+
+        RtlCopyMemory(NewList, EntityList, EntityCount * sizeof(*NewList));
+        ExFreePoolWithTag(EntityList, TDI_ENTITY_TAG);
+        EntityList = NewList;
+        EntityMax *= 2;
+    }
 
     while (!ChoseIndex)
     {

@@ -1438,16 +1438,16 @@ VOID DispTdiQueryInformationExComplete(
                 CONTEXT_SIZE);
         }
 
-        /* Copy the kernel output buffer back to the user output buffer. */
-        if (QueryContext->KernelOutputBuffer && QueryContext->UserOutputBuffer)
+        /* Copy the kernel output buffer back to the user output buffer. If the
+         * result does not fit, nothing was written to it: ByteCount is the
+         * length that is needed then. */
+        if (QueryContext->KernelOutputBuffer && QueryContext->UserOutputBuffer &&
+            ByteCount <= QueryContext->UserOutputLength)
         {
-            ULONG CopyLen = (ByteCount < QueryContext->UserOutputLength)
-                ? ByteCount
-                : QueryContext->UserOutputLength;
             _SEH2_TRY {
                 RtlCopyMemory(QueryContext->UserOutputBuffer,
                               QueryContext->KernelOutputBuffer,
-                              CopyLen);
+                              ByteCount);
             } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
                 /* User buffer went away - keep going. */
             } _SEH2_END;
@@ -1577,6 +1577,12 @@ NTSTATUS DispTdiQueryInformationEx(
             }
 
             _SEH2_TRY {
+                /* The request is METHOD_NEITHER: nobody has checked the addresses */
+                if (Irp->RequestorMode != KernelMode)
+                {
+                    ProbeForRead(InputBuffer, ValidInputLength, sizeof(ULONG));
+                    ProbeForWrite(OutputBuffer, OutputBufferLength, sizeof(UCHAR));
+                }
                 RtlCopyMemory(QueryContext->KernelInputBuffer,
                               InputBuffer,
                               ValidInputLength);
@@ -1687,6 +1693,8 @@ NTSTATUS DispTdiQueryInformationEx(
 	    return STATUS_INSUFFICIENT_RESOURCES;
 	}
 	_SEH2_TRY {
+	    if (Irp->RequestorMode != KernelMode)
+	        ProbeForRead(InputBuffer, ValidInputLength, sizeof(ULONG));
 	    RtlCopyMemory(QueryContext->KernelInputBuffer,
 	                  InputBuffer,
 	                  ValidInputLength);
