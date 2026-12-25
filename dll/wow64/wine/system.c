@@ -405,6 +405,54 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
         return NtQuerySystemInformation( class, ptr, len, retlen );
 
 #ifdef __REACTOS__
+    case SystemPageFileInformation:  /* SYSTEM_PAGEFILE_INFORMATION */
+    {
+        typedef struct
+        {
+            ULONG            NextEntryOffset;
+            ULONG            TotalSize;
+            ULONG            TotalInUse;
+            ULONG            PeakUsage;
+            UNICODE_STRING32 PageFileName;
+        } PAGEFILE_INFORMATION32;
+        PAGEFILE_INFORMATION32 *info32, *prev = NULL;
+        SYSTEM_PAGEFILE_INFORMATION *info, *entry;
+        ULONG size = 1024, native = 0, needed = 0, entry_size;
+
+        /* a page file can be added between two calls */
+        for (;;)
+        {
+            info = Wow64AllocateTemp( size );
+            status = NtQuerySystemInformation( class, info, size, &native );
+            if (status != STATUS_INFO_LENGTH_MISMATCH || native <= size) break;
+            size = native;
+        }
+        if (status) return status;
+
+        for (entry = info; native; entry = (SYSTEM_PAGEFILE_INFORMATION *)((char *)entry + entry->NextEntryOffset))
+        {
+            entry_size = (sizeof(*info32) + entry->PageFileName.MaximumLength + 3) & ~3;
+            if (needed + entry_size <= len)
+            {
+                info32 = (PAGEFILE_INFORMATION32 *)((char *)ptr + needed);
+                info32->NextEntryOffset = 0;
+                info32->TotalSize = entry->TotalSize;
+                info32->TotalInUse = entry->TotalInUse;
+                info32->PeakUsage = entry->PeakUsage;
+                info32->PageFileName.Length = entry->PageFileName.Length;
+                info32->PageFileName.MaximumLength = entry->PageFileName.MaximumLength;
+                info32->PageFileName.Buffer = PtrToUlong( info32 + 1 );
+                memcpy( info32 + 1, entry->PageFileName.Buffer, entry->PageFileName.MaximumLength );
+                if (prev) prev->NextEntryOffset = (char *)info32 - (char *)prev;
+                prev = info32;
+            }
+            needed += entry_size;
+            if (!entry->NextEntryOffset) break;
+        }
+        if (retlen) *retlen = needed;
+        return needed <= len ? STATUS_SUCCESS : STATUS_INFO_LENGTH_MISMATCH;
+    }
+
     case SystemProcessorInformation:  /* SYSTEM_PROCESSOR_INFORMATION */
     {
         /* Report the emulated x86 processor to the 32-bit caller, matching the

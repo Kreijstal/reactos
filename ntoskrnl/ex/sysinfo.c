@@ -1520,28 +1520,10 @@ QSI_DEF(SystemObjectInformation)
     return STATUS_NOT_IMPLEMENTED;
 }
 
-/* Class 18 -  Information */
+/* Class 18 - Page File Information */
 QSI_DEF(SystemPageFileInformation)
 {
-    UNICODE_STRING FileName; /* FIXME */
-    SYSTEM_PAGEFILE_INFORMATION *Spfi = (SYSTEM_PAGEFILE_INFORMATION *) Buffer;
-
-    if (Size < sizeof(SYSTEM_PAGEFILE_INFORMATION))
-    {
-        * ReqSize = sizeof(SYSTEM_PAGEFILE_INFORMATION);
-        return STATUS_INFO_LENGTH_MISMATCH;
-    }
-
-    RtlInitUnicodeString(&FileName, NULL); /* FIXME */
-
-    /* FIXME */
-    Spfi->NextEntryOffset = 0;
-
-    Spfi->TotalSize = MiFreeSwapPages + MiUsedSwapPages;
-    Spfi->TotalInUse = MiUsedSwapPages;
-    Spfi->PeakUsage = MiUsedSwapPages; /* FIXME */
-    Spfi->PageFileName = FileName;
-    return STATUS_SUCCESS;
+    return MmQueryPagingFiles(Buffer, Size, ReqSize);
 }
 
 /* Class 19 - Vdm Instemul Information */

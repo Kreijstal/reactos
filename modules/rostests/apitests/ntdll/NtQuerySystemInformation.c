@@ -155,6 +155,85 @@ TestSmssThreadStartAddresses(VOID)
     RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
 }
 
+/* Every paging file has an entry of its own, with its size and its name */
+static
+VOID
+TestPageFiles(VOID)
+{
+    PSYSTEM_PAGEFILE_INFORMATION Buffer, Info;
+    ULONG Needed = 0, Length = 0, Size, Count = 0;
+    PUCHAR End;
+    NTSTATUS Status;
+
+    Status = NtQuerySystemInformation(SystemPageFileInformation, NULL, 0, &Needed);
+    if (Status == STATUS_SUCCESS)
+    {
+        ok(Needed == 0, "Success without a buffer, but the length is %lu\n", Needed);
+        skip("No paging file\n");
+        return;
+    }
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+
+    Size = Needed + 1024;
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
+    if (!Buffer)
+    {
+        skip("Out of memory\n");
+        return;
+    }
+    RtlFillMemory(Buffer, Size, 0xCC);
+
+    Status = NtQuerySystemInformation(SystemPageFileInformation, Buffer, Size, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok(Length > sizeof(*Buffer) && Length <= Size, "Length is %lu\n", Length);
+    if (!NT_SUCCESS(Status) || Length < sizeof(*Buffer) || Length > Size)
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+        return;
+    }
+    End = (PUCHAR)Buffer + Length;
+
+    for (Info = Buffer;; Info = (PSYSTEM_PAGEFILE_INFORMATION)((PUCHAR)Info + Info->NextEntryOffset))
+    {
+        Count++;
+        ok(Info->TotalSize != 0, "%lu: the size is 0\n", Count);
+        ok(Info->TotalInUse <= Info->PeakUsage && Info->PeakUsage <= Info->TotalSize,
+           "%lu: %lu pages in use, peak %lu, size %lu\n",
+           Count, Info->TotalInUse, Info->PeakUsage, Info->TotalSize);
+        ok(Info->PageFileName.Buffer == (PWSTR)(Info + 1),
+           "%lu: the name is at %p, the entry at %p\n", Count, Info->PageFileName.Buffer, Info);
+        ok(Info->PageFileName.Length != 0, "%lu: no name\n", Count);
+        if (Info->PageFileName.Buffer == (PWSTR)(Info + 1) &&
+            (PUCHAR)(Info + 1) + Info->PageFileName.Length + sizeof(WCHAR) <= End)
+        {
+            trace("%ls: %lu pages, %lu in use, peak %lu\n",
+                  Info->PageFileName.Buffer, Info->TotalSize, Info->TotalInUse, Info->PeakUsage);
+            ok(Info->PageFileName.Buffer[Info->PageFileName.Length / sizeof(WCHAR)] == UNICODE_NULL,
+               "%lu: the name is not terminated\n", Count);
+            ok(wcschr(Info->PageFileName.Buffer, L'\\') != NULL, "%lu: '%ls' is no path\n",
+               Count, Info->PageFileName.Buffer);
+        }
+        else
+        {
+            ok(FALSE, "%lu: the name is not in the buffer\n", Count);
+        }
+
+        if (Info->NextEntryOffset == 0)
+            break;
+        if ((PUCHAR)Info + Info->NextEntryOffset + sizeof(*Info) > End)
+        {
+            ok(FALSE, "%lu: the next entry is not in the buffer\n", Count);
+            break;
+        }
+    }
+
+    /* Without room for the last name */
+    Status = NtQuerySystemInformation(SystemPageFileInformation, Buffer, Count * sizeof(*Buffer), &Length);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+}
+
 START_TEST(NtQuerySystemInformation)
 {
     NTSTATUS Status;
@@ -167,4 +246,5 @@ START_TEST(NtQuerySystemInformation)
 
     TestBootDriverModuleNames();
     TestSmssThreadStartAddresses();
+    TestPageFiles();
 }
