@@ -1116,7 +1116,8 @@ DxgkVidMmCreateAllocation(
         }
     }
 
-    if (AllocInfo->Size == 0 &&
+    if (Adapter->MiniportContext->InitData.s.DxgkDdiCreateAllocation == NULL &&
+        AllocInfo->Size == 0 &&
         AllocInfo->pPrivateDriverData != NULL &&
         AllocInfo->PrivateDriverDataSize >= sizeof(UINT))
     {
@@ -1898,10 +1899,13 @@ DxgkpCreateAllocation(
             DxgkAllocInfo.Size = PAGE_SIZE;
             UseSystemAllocation = TRUE;
         }
-        else if (DxgkAllocInfo.PrivateDriverDataSize >= sizeof(UINT) &&
+        else if (Adapter->MiniportContext->InitData.s.DxgkDdiCreateAllocation == NULL &&
+                 DxgkAllocInfo.PrivateDriverDataSize >= sizeof(UINT) &&
                  DxgkAllocInfo.PrivateDriverDataSize < 32 &&
                  DxgkAllocInfo.pPrivateDriverData != NULL)
         {
+            /* A display-only driver does not know allocations. Only the miniport
+             * understands its private data, so if it can be asked, it is */
             if (DxgkAllocInfo.PrivateDriverDataSize >= (3 * sizeof(UINT)))
             {
                 UINT Dimensions[3];

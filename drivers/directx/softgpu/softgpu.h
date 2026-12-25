@@ -282,6 +282,9 @@ typedef struct _SOFTGPU_ALLOC
 /*
  * Allocation private driver data: what GetStandardAllocationDriverData
  * hands dxgkrnl and CreateAllocation reads back.
+ *
+ * The tests use two shorter forms: one ULONG is the size in bytes, and three or
+ * four are width, height and bits per pixel. Anything else gets one page.
  */
 #define SOFTGPU_ALLOC_PRIVATE_MAGIC 0x56504753UL    /* 'SGPV' */
 
