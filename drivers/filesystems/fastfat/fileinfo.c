@@ -1008,13 +1008,6 @@ Return Value:
             Status = STATUS_INVALID_DEVICE_REQUEST;
             break;
 
-#if (NTDDI_VERSION >= NTDDI_WIN8)
-        case FileDispositionInformationEx:
-
-            Status = STATUS_INVALID_INFO_CLASS;
-            break;
-#endif
-
         case FileAllocationInformation:
 
             Status = FatSetAllocationInfo( IrpContext, Irp, Fcb, FileObject );
