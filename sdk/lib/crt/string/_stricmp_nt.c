@@ -14,9 +14,9 @@ _stricmp(
     _In_z_ char const* _String1,
     _In_z_ char const* _String2)
 {
-    char const* p1 = _String1;
-    char const* p2 = _String2;
-    char chr1, chr2;
+    unsigned char const* p1 = (unsigned char const*)_String1;
+    unsigned char const* p2 = (unsigned char const*)_String2;
+    unsigned char chr1, chr2;
 
     while (1)
     {

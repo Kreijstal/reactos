@@ -15,10 +15,10 @@ _strnicmp(
     _In_reads_or_z_(_MaxCount) char const* _String2,
     _In_ size_t _MaxCount)
 {
-    char const* p1 = _String1;
-    char const* p2 = _String2;
+    unsigned char const* p1 = (unsigned char const*)_String1;
+    unsigned char const* p2 = (unsigned char const*)_String2;
     size_t remaining = _MaxCount;
-    char chr1, chr2;
+    unsigned char chr1, chr2;
 
     while (remaining-- != 0)
     {
@@ -33,7 +33,14 @@ _strnicmp(
                 chr2 += ('a' - 'A');
 
             if (chr1 != chr2)
+            {
+#ifdef _M_IX86
+                /* The x86 version returns the sign only */
+                return (chr1 < chr2) ? -1 : 1;
+#else
                 return chr1 - chr2;
+#endif
+            }
         }
         else if (chr1 == 0)
         {
