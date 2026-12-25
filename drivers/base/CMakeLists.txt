@@ -37,7 +37,6 @@ if(_WINKD_ AND (ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64" OR
 endif()
 
 if(NOT ARCH STREQUAL "arm")
-add_subdirectory(nmidebug)
 endif()
 add_subdirectory(null)
 

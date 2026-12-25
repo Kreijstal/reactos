@@ -11,7 +11,7 @@ import tempfile
 DRIVERS = """
 acpi atapi battc beep blue buslogic cdfs cdrom classpnp cng disk fastfat
 fltmgr fs_rec hidclass hidparse hidusb isapnp kbdclass kbdhid ks ksecdd
-mouclass mouhid mountmgr msfs npfs mup ndis netio nmidebug ntfs null partmgr pci
+mouclass mouhid mountmgr msfs npfs mup ndis netio ntfs null partmgr pci
 pciide pciidex ramdisk rp1 rp1gem sacdrv scsiport sdbus sdport serial
 storahci stornvme storport swenum ucx01000 uniata usbccgp usbd usbehci
 usbhub usbhub3 usbohci usbport usbstor usbuhci usbxhci vga videoprt
