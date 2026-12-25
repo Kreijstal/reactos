@@ -232,9 +232,13 @@ KiExitDispatcher(IN KIRQL OldIrql)
     NextThread = Prcb->NextThread;
     Thread = Prcb->CurrentThread;
 
-    /* Only this processor takes its next thread; others may replace it,
-     * never clear it, so the unlocked check above still holds */
-    ASSERT(NextThread != NULL);
+    /* Another processor may have taken it since the unlocked check above
+     * (KiStealStandbyThread) */
+    if (NextThread == NULL)
+    {
+        KiReleasePrcbLock(Prcb);
+        goto Quickie;
+    }
 
     /* Set current thread's swap busy to true */
     KiSetThreadSwapBusy(Thread);
