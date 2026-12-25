@@ -157,6 +157,7 @@ list(APPEND SOURCE
     RtlQueryTimeZoneInfo.c
     RtlQueueWorkItem.c
     RtlReAllocateHeap.c
+    RtlHeapTailCheck.c
     RtlRemovePrivileges.c
     RtlRetrieveNtUserPfn.c
     RtlUnhandledExceptionFilter.c
