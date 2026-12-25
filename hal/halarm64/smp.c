@@ -45,13 +45,6 @@
 extern HALP_ARM64_GIC_INFO HalpArm64GicInfo;
 extern HALP_ARM64_PSCI_INFO HalpArm64PsciInfo;
 
-extern ULONG64 NTAPI
-HalpAllocPhysicalMemory(
-    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock,
-    _In_ ULONG64 MaxAddress,
-    _In_ PFN_NUMBER PageCount,
-    _In_ BOOLEAN Aligned);
-
 extern ULONG_PTR
 HalpArm64FindGicrForMpidr(_In_ ULONGLONG Mpidr);
 
@@ -154,7 +147,8 @@ static PHAL_ARM64_AP_TRAMPOLINE_DATA HalpApDataVa = NULL;
 static PHYSICAL_ADDRESS HalpApDataPa = {0};
 static volatile UINT32 HalpApSyncFlag = 0;
 
-/* Identity-map page table for AP trampoline TTBR0 */
+/* Identity-map page table for AP trampoline TTBR0: one L0, one L1, one L2 */
+#define HAL_ARM64_IDMAP_PAGES 3
 static UINT64 HalpApIdmapTtbr0Pa = 0;
 
 /* SMP processor startup tracking - exported for halarm64.c */
@@ -246,37 +240,28 @@ HalpArm64ReadVbarEl1(VOID)
  * after enabling the MMU (the kernel's TTBR0 no longer has the
  * identity map by the time APs start).
  *
+ * The tables take HAL_ARM64_IDMAP_PAGES pages at TablesVa/TablesPa.
+ *
  * Returns the physical address of the L0 table (for use as TTBR0).
  */
 static UINT64
 HalpArm64BuildIdmapPageTable(
-    _In_ PLOADER_PARAMETER_BLOCK LoaderBlock,
+    _Out_writes_bytes_(HAL_ARM64_IDMAP_PAGES * PAGE_SIZE) PVOID TablesVa,
+    _In_ UINT64 TablesPa,
     _In_ UINT64 TrampolinePa)
 {
-    PHYSICAL_ADDRESS AllocPa;
     PUINT64 L0Va, L1Va, L2Va;
     UINT64 L0Pa, L1Pa, L2Pa;
     ULONG L0Idx, L1Idx, L2Idx;
     UINT64 BlockPa;
 
-    /* Allocate 3 contiguous pages for L0, L1, L2 tables */
-    AllocPa.QuadPart = HalpAllocPhysicalMemory(LoaderBlock,
-                                                0xFFFFFFFFFFFFFFFFULL,
-                                                3, TRUE);
-    if (AllocPa.QuadPart == 0)
-    {
-        DPRINT1("[arm64][HAL] Failed to allocate identity-map page tables\n");
-        return 0;
-    }
-
-    L0Pa = AllocPa.QuadPart;
+    L0Pa = TablesPa;
     L1Pa = L0Pa + PAGE_SIZE;
     L2Pa = L1Pa + PAGE_SIZE;
 
-    /* Map via the private physical alias for BSP access. */
-    L0Va = (PUINT64)(ULONG_PTR)(L0Pa + HAL_ARM64_PHYS_MAP_BASE);
-    L1Va = (PUINT64)(ULONG_PTR)(L1Pa + HAL_ARM64_PHYS_MAP_BASE);
-    L2Va = (PUINT64)(ULONG_PTR)(L2Pa + HAL_ARM64_PHYS_MAP_BASE);
+    L0Va = (PUINT64)TablesVa;
+    L1Va = (PUINT64)((ULONG_PTR)TablesVa + PAGE_SIZE);
+    L2Va = (PUINT64)((ULONG_PTR)TablesVa + 2 * PAGE_SIZE);
 
     /* Zero all tables */
     RtlZeroMemory(L0Va, PAGE_SIZE);
@@ -325,9 +310,10 @@ HalpArm64InitApTrampoline(
     _In_ PLOADER_PARAMETER_BLOCK LoaderBlock)
 {
     ULONG TrampolineSize;
-    ULONG TotalSize;
-    PHYSICAL_ADDRESS AllocPa;
+    PHYSICAL_ADDRESS AllocPa, Lowest, Highest, Boundary;
     PVOID AllocVa;
+
+    UNREFERENCED_PARAMETER(LoaderBlock);
 
     if (HalpApTrampolineInitialized)
         return TRUE;
@@ -344,29 +330,27 @@ HalpArm64InitApTrampoline(
         return FALSE;
     }
 
-    /* Allocate 2 pages: one for trampoline code, one for data */
-    TotalSize = 2 * PAGE_SIZE;
-
     /*
-     * Allocate contiguous physical memory.
-     * The trampoline runs with MMU disabled initially, so it must be
-     * at a physical address that can be identity-mapped.
+     * One page for the trampoline code, one for its data, then the tables of
+     * the identity map. This runs in phase 1, so the pages have to come from
+     * the memory manager: it has taken over all memory of the loader's list,
+     * and a page HalpAllocPhysicalMemory finds there can belong to anybody.
+     * The identity map covers one 2 MB block, so do not cross into the next.
      */
-    AllocPa.QuadPart = HalpAllocPhysicalMemory(LoaderBlock,
-                                                0xFFFFFFFFFFFFFFFFULL,
-                                                TotalSize >> PAGE_SHIFT,
-                                                TRUE);
-    if (AllocPa.QuadPart == 0)
+    Lowest.QuadPart = 0;
+    Highest.QuadPart = 0xFFFFFFFFFFFFLL;
+    Boundary.QuadPart = 0x200000;
+    AllocVa = MmAllocateContiguousMemorySpecifyCache((2 + HAL_ARM64_IDMAP_PAGES) * PAGE_SIZE,
+                                                     Lowest,
+                                                     Highest,
+                                                     Boundary,
+                                                     MmCached);
+    if (AllocVa == NULL)
     {
         DPRINT1("[arm64][HAL] Failed to allocate AP trampoline memory\n");
         return FALSE;
     }
-
-    /*
-     * Map the allocated pages.
-     * Use the private physical alias; FFFF8000... is not a direct map.
-     */
-    AllocVa = (PVOID)(ULONG_PTR)(AllocPa.QuadPart + HAL_ARM64_PHYS_MAP_BASE);
+    AllocPa = MmGetPhysicalAddress(AllocVa);
 
     /* Set up trampoline page */
     HalpApTrampolinePa.QuadPart = AllocPa.QuadPart;
@@ -399,13 +383,10 @@ HalpArm64InitApTrampoline(
     __asm__ __volatile__("ic iallu\n\tdsb sy\n\tisb" ::: "memory");
 
     /* Build identity-map page table for AP's TTBR0 */
-    HalpApIdmapTtbr0Pa = HalpArm64BuildIdmapPageTable(LoaderBlock,
-                                                       HalpApTrampolinePa.QuadPart);
-    if (HalpApIdmapTtbr0Pa == 0)
-    {
-        DPRINT1("[arm64][HAL] Failed to build identity-map page table for AP trampoline\n");
-        return FALSE;
-    }
+    HalpApIdmapTtbr0Pa =
+        HalpArm64BuildIdmapPageTable((PVOID)((ULONG_PTR)AllocVa + 2 * PAGE_SIZE),
+                                     AllocPa.QuadPart + 2 * PAGE_SIZE,
+                                     HalpApTrampolinePa.QuadPart);
 
     DPRINT1("[arm64][HAL] AP trampoline initialized at PA=0x%llx VA=%p size=%lu idmap_ttbr0=0x%llx\n",
             HalpApTrampolinePa.QuadPart, HalpApTrampolineVa, TrampolineSize, HalpApIdmapTtbr0Pa);
