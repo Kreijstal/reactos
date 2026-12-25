@@ -1446,6 +1446,45 @@ HalpQueryPciRegistryInfo(VOID)
 #endif
 }
 
+/*
+ * The xHCI controller of the AMD Bolton chipset cannot switch the power of its
+ * ports. A USB 3 stick can hang in a normal reset, and then stays invisible
+ * until its power is cut (seen on the ASUS X550DP). The chipset can do that as
+ * part of a reset.
+ */
+static
+CODE_SEG("INIT")
+VOID
+HalpCheckResetWithPowerCycle(VOID)
+{
+    PCI_SLOT_NUMBER Slot;
+    ULONG Device, Function, Id;
+
+    for (Device = 0; Device < PCI_MAX_DEVICES; Device++)
+    {
+        for (Function = 0; Function < PCI_MAX_FUNCTION; Function++)
+        {
+            Slot.u.AsULONG = 0;
+            Slot.u.bits.DeviceNumber = Device;
+            Slot.u.bits.FunctionNumber = Function;
+
+            /* The chipset is on bus 0 */
+            if (HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG,
+                                      &Id, 0, sizeof(Id)) != sizeof(Id))
+            {
+                continue;
+            }
+
+            if (Id == 0x78141022)
+            {
+                DPRINT1("HAL: a restart cuts the power, for the USB 3 ports\n");
+                HalpResetWithPowerCycle = TRUE;
+                return;
+            }
+        }
+    }
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI
@@ -1559,6 +1598,9 @@ HalpInitializePciStubs(VOID)
 
     /* We're done */
     HalpPCIConfigInitialized = TRUE;
+
+    /* Now the devices can be read */
+    HalpCheckResetWithPowerCycle();
 }
 
 /* EOF */
