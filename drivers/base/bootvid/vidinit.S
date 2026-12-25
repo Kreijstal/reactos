@@ -236,10 +236,10 @@
 
     TEXTAREA
 
-    EXTERN init_VidInitialize ;;[CODE]
-    EXTERN VidInitialize_Stub ;;[DATA]
+    EXTERN init_VidInitialize // [CODE]
+    EXTERN VidInitialize_Stub // [DATA]
 #ifdef _CONTROL_FLOW_GUARD
-    EXTERN __guard_check_icall_fptr ;;[CODE]
+    EXTERN __guard_check_icall_fptr // [CODE]
 #endif
 
     NESTED_ENTRY VidInitialize_Trampoline //, |.text$$mn|
@@ -277,11 +277,11 @@
             // PROLOG_SAVE_REG_PAIR  fp, lr, #-16! // mov fp, sp is covered automatically in this case.
 
         adrp x15, VidInitialize_Stub
-        ldr  x15, [x15, VidInitialize_Stub]
+        ldr  x15, [x15, PAGEOFFSET(VidInitialize_Stub)]
             //ldr x15, =VidInitialize_Stub
             //ldr x15, [x15]
         adrp x16, __guard_check_icall_fptr
-        ldr  x16, [x16, __guard_check_icall_fptr]
+        ldr  x16, [x16, PAGEOFFSET(__guard_check_icall_fptr)]
             //ldr x16, =__guard_check_icall_fptr
             //ldr x16, [x16]
         blr x16
@@ -291,7 +291,7 @@
         EPILOG_BRANCH_REG x15 // Tail-call the validated stub.
     #else
         adrp x16, VidInitialize_Stub
-        ldr  x16, [x16, VidInitialize_Stub]
+        ldr  x16, [x16, PAGEOFFSET(VidInitialize_Stub)]
             //ldr x16, =VidInitialize_Stub
             //ldr x16, [x16]
         br  x16 // Tail-call the stub.
