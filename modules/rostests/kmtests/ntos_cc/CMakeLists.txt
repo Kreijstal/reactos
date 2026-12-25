@@ -150,6 +150,20 @@ target_compile_definitions(ccsetfilesizes_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET ccsetfilesizes_drv)
 
 #
+# CcPurgeSparse
+#
+list(APPEND CCPURGESPARSE_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    CcPurgeSparse_drv.c)
+
+add_library(ccpurgesparse_drv MODULE ${CCPURGESPARSE_DRV_SOURCE})
+set_module_type(ccpurgesparse_drv kernelmodedriver)
+target_link_libraries(ccpurgesparse_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(ccpurgesparse_drv ntoskrnl hal)
+target_compile_definitions(ccpurgesparse_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET ccpurgesparse_drv)
+
+#
 # CcTrimPinned
 #
 list(APPEND CCTRIMPINNED_DRV_SOURCE
