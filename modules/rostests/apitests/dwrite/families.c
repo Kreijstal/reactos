@@ -12,22 +12,38 @@
 
 START_TEST(families)
 {
-    /* The user interface font since Windows Vista, and a family that never exists */
+    /* The user interface font since Windows Vista, the icon fonts of Windows 10 and 11
+     * (0xe710 is the plus sign), and a family that never exists */
     static const struct
     {
         const WCHAR *name;
         BOOL exists;
+        BOOL icons;
+        UINT32 ch;
     }
-    families[] = {{L"Segoe UI", TRUE}, {L"No Such Family", FALSE}};
+    families[] =
+    {
+        {L"Segoe UI", TRUE, FALSE, 'A'},
+        {L"Segoe MDL2 Assets", TRUE, TRUE, 0xe710},
+        {L"Segoe Fluent Icons", TRUE, TRUE, 0xe710},
+        {L"No Such Family", FALSE, FALSE, 0},
+    };
+    WCHAR path[MAX_PATH];
+    BOOL have_icons;
     IDWriteFontCollection *collection;
     IDWriteFactory *factory;
     IDWriteFontFamily *family;
     IDWriteFontFace *face;
     IDWriteFont *font;
-    UINT32 index, i, ch = 'A';
+    UINT32 index, i;
     UINT16 glyph;
     BOOL exists;
     HRESULT hr;
+
+    /* ReactOS downloads its icon font when it is built */
+    GetWindowsDirectoryW(path, ARRAYSIZE(path));
+    lstrcatW(path, L"\\Fonts\\uno-fluentui-assets.ttf");
+    have_icons = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 
     hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory, (IUnknown **)&factory);
     ok(hr == S_OK, "DWriteCreateFactory failed, hr 0x%08lx\n", hr);
@@ -36,6 +52,12 @@ START_TEST(families)
 
     for (i = 0; i < ARRAYSIZE(families); ++i)
     {
+        if (families[i].icons && !have_icons)
+        {
+            skip("No icon font for %S\n", families[i].name);
+            continue;
+        }
+
         exists = !families[i].exists;
         hr = IDWriteFontCollection_FindFamilyName(collection, families[i].name, &index, &exists);
         ok(hr == S_OK, "FindFamilyName failed, hr 0x%08lx\n", hr);
@@ -51,9 +73,9 @@ START_TEST(families)
         hr = IDWriteFont_CreateFontFace(font, &face);
         ok(hr == S_OK, "CreateFontFace failed, hr 0x%08lx\n", hr);
         glyph = 0;
-        hr = IDWriteFontFace_GetGlyphIndices(face, &ch, 1, &glyph);
+        hr = IDWriteFontFace_GetGlyphIndices(face, &families[i].ch, 1, &glyph);
         ok(hr == S_OK, "GetGlyphIndices failed, hr 0x%08lx\n", hr);
-        ok(glyph != 0, "%S has no glyph for 'A'\n", families[i].name);
+        ok(glyph != 0, "%S has no glyph for 0x%x\n", families[i].name, families[i].ch);
         IDWriteFontFace_Release(face);
         IDWriteFont_Release(font);
         IDWriteFontFamily_Release(family);
