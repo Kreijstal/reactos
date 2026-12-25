@@ -5134,6 +5134,193 @@ HalGetInterruptVector(
     return Vector;
 }
 
+/* The one vector of a connection data block, if this HAL can connect it */
+static
+PINTERRUPT_VECTOR_DATA
+HalpGetConnectionVector(
+    _In_ PINTERRUPT_CONNECTION_DATA ConnectionData)
+{
+    PINTERRUPT_VECTOR_DATA VectorData;
+    ULONG MsiBase, MsiCount;
+
+    if (!ConnectionData || ConnectionData->Count != 1)
+        return NULL;
+
+    VectorData = &ConnectionData->Vectors[0];
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    if (VectorData->TargetProcessors.Group != 0)
+        return NULL;
+#endif
+
+    switch (VectorData->Type)
+    {
+        case InterruptTypeControllerInput:
+            /* The PPIs and the SPIs */
+            if (VectorData->Vector < 16 || VectorData->Vector >= 1020)
+                return NULL;
+            return VectorData;
+
+        case InterruptTypeXapicMessage:
+        case InterruptTypeMessageRequest:
+            if (!HalGetMsiVectorRange(&MsiBase, &MsiCount) ||
+                VectorData->Vector < MsiBase ||
+                VectorData->Vector - MsiBase >= MsiCount)
+            {
+                return NULL;
+            }
+            return VectorData;
+
+        default:
+            return NULL;
+    }
+}
+
+/**
+ * @brief
+ * Sets up the interrupt a connection data block describes. Only blocks holding
+ * a single vector are accepted.
+ *
+ * @remarks
+ * A level line that is already asserted would fire for ever without a service
+ * routine, so the GIC forwards the interrupt only when KeConnectInterrupt()
+ * connects the first one.
+ */
+NTSTATUS
+NTAPI
+HalEnableInterrupt(
+    _In_ PINTERRUPT_CONNECTION_DATA ConnectionData)
+{
+    PINTERRUPT_VECTOR_DATA VectorData;
+    KAFFINITY Targets;
+    ULONG Processor;
+
+    VectorData = HalpGetConnectionVector(ConnectionData);
+    if (!VectorData)
+        return STATUS_INVALID_PARAMETER;
+
+    /* The device sends a message to its vector, there is no line to set up */
+    if (VectorData->Type != InterruptTypeControllerInput)
+        return STATUS_SUCCESS;
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    Targets = VectorData->TargetProcessors.Mask;
+#else
+    Targets = VectorData->TargetProcessors;
+#endif
+
+    HalpArm64ProgramGicTrigger(VectorData->Vector, VectorData->Mode == Latched);
+    HalpGicSetInterruptPriority(VectorData->Vector, HalpIrqlToGicPriority(VectorData->Irql));
+
+    /* Move an SPI only if it goes to a processor outside of the set */
+    if (VectorData->Vector >= HAL_ARM64_SPI_BASE && HalpGicUseSysRegs && Targets != 0)
+    {
+        Processor = HalpGetInterruptAffinity(VectorData->Vector);
+        if (Processor >= MAXIMUM_PROCESSORS || !(Targets & ((KAFFINITY)1 << Processor)))
+        {
+            for (Processor = 0; !(Targets & ((KAFFINITY)1 << Processor)); Processor++)
+                NOTHING;
+            return HalpSetInterruptAffinity(VectorData->Vector, Processor);
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Turns off an interrupt set up through HalEnableInterrupt.
+ */
+NTSTATUS
+NTAPI
+HalDisableInterrupt(
+    _In_ PINTERRUPT_CONNECTION_DATA ConnectionData)
+{
+    PINTERRUPT_VECTOR_DATA VectorData;
+
+    VectorData = HalpGetConnectionVector(ConnectionData);
+    if (!VectorData)
+        return STATUS_INVALID_PARAMETER;
+
+    if (VectorData->Type == InterruptTypeControllerInput)
+        HalDisableSystemInterrupt(VectorData->Vector, VectorData->Irql);
+
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Builds the address and data a device writes to raise a vector.
+ *
+ * @remarks
+ * This works for the SPIs of a GICv2m frame. An ITS translates a message by the
+ * device that sends it, which the request does not tell: the address and data
+ * for an LPI come from HalGetMsiMessageAddressEx().
+ */
+NTSTATUS
+NTAPI
+HalGetMessageRoutingInfo(
+    _In_ PHAL_MESSAGE_SIGNAL_TARGET_REQUEST Request,
+    _Out_ PINTERRUPT_CONNECTION_DATA ConnectionData)
+{
+    PINTERRUPT_VECTOR_DATA VectorData;
+    KAFFINITY Targets;
+    ULONG Vector, AddressLow, AddressHigh;
+    USHORT Data;
+
+    if (Request->InterruptTargetType != TargetApic &&
+        Request->InterruptTargetType != TargetApicRequest)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    if (Request->ApicTarget.TargetProcessors.Group != 0)
+        return STATUS_INVALID_PARAMETER;
+
+    Targets = Request->ApicTarget.TargetProcessors.Mask;
+#else
+    Targets = Request->ApicTarget.TargetProcessors;
+#endif
+    if (Targets == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    Vector = Request->ApicTarget.InterruptVector;
+    if (Vector >= HAL_ARM64_LPI_BASE)
+        return STATUS_NOT_SUPPORTED;
+
+    if (!HalGetMsiMessageAddress(Vector, Targets, &AddressLow, &AddressHigh, &Data))
+        return STATUS_INVALID_PARAMETER;
+
+    RtlZeroMemory(ConnectionData, FIELD_OFFSET(INTERRUPT_CONNECTION_DATA, Vectors[1]));
+    ConnectionData->Count = 1;
+
+    VectorData = &ConnectionData->Vectors[0];
+    VectorData->Vector = Vector;
+    VectorData->Irql = HAL_ARM64_DEVICE_IRQL_MIN +
+                       ((Vector - HalpGicMsiSpiBase) % HAL_ARM64_DEVICE_IRQL_COUNT);
+    VectorData->Polarity = InterruptActiveHigh;
+    VectorData->Mode = Latched;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    VectorData->TargetProcessors.Mask = Targets;
+#else
+    VectorData->TargetProcessors = Targets;
+#endif
+
+    if (Request->InterruptTargetType == TargetApicRequest)
+    {
+        VectorData->Type = InterruptTypeMessageRequest;
+        VectorData->MessageRequest.DestinationMode = Request->ApicTarget.ApicDestinationMode;
+        return STATUS_SUCCESS;
+    }
+
+    VectorData->Type = InterruptTypeXapicMessage;
+    VectorData->XapicMessage.Address.LowPart = AddressLow;
+    VectorData->XapicMessage.Address.HighPart = AddressHigh;
+    VectorData->XapicMessage.DataPayload = Data;
+    return STATUS_SUCCESS;
+}
+
 ULONG
 FASTCALL
 HalGetInterruptSource(VOID)
