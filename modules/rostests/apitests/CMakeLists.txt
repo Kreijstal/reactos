@@ -30,7 +30,11 @@ add_subdirectory(dciman32)
 add_subdirectory(devenum)
 add_subdirectory(dnsapi)
 add_subdirectory(dwmapi)
-# d3d11 and dxgi are only built for NT6+ exports
+# dcomp is only built for NT6.3+ exports
+if(DLL_EXPORT_VERSION GREATER_EQUAL 0x603)
+    add_subdirectory(dcomp)
+endif()
+# d2d1, d3d11 and dxgi are only built for NT6+ exports
 if(DLL_EXPORT_VERSION GREATER_EQUAL 0x600)
     add_subdirectory(d2d1)
     add_subdirectory(dxgi)
