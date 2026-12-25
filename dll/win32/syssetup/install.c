@@ -83,6 +83,19 @@ CreateLiveUserProfile(VOID)
     if (Error != ERROR_SUCCESS)
         return FALSE;
 
+    /* The desktop of the live system runs as LocalSystem, whose own profile
+     * is on the read-only medium */
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-18",
+                          0, KEY_SET_VALUE, &Key);
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+    Error = RegSetValueExW(Key, L"ProfileImagePath", 0, REG_EXPAND_SZ,
+                           (const BYTE *)ProfilePath, sizeof(ProfilePath));
+    RegCloseKey(Key);
+    if (Error != ERROR_SUCCESS)
+        return FALSE;
+
     SetEnvironmentVariableW(L"USERPROFILE", ProfilePath);
     if (RegOpenKeyExW(HKEY_CURRENT_USER,
                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
