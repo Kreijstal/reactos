@@ -65,6 +65,65 @@ static NTSTATUS TdiCall(
 }
 
 
+static IO_COMPLETION_ROUTINE TdiIrpComplete;
+static NTSTATUS NTAPI TdiIrpComplete(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp,
+    PVOID Context)
+/*!
+ * @brief Calls the completion routine of the caller, and frees the request
+ */
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PIO_COMPLETION_ROUTINE CompletionRoutine = IrpSp->Parameters.Others.Argument1;
+    PMDL Mdl;
+
+    /* First, as the caller can free the buffer when it knows that the request is done */
+    while ((Mdl = Irp->MdlAddress) != NULL) {
+        Irp->MdlAddress = Mdl->Next;
+        MmUnlockPages(Mdl);
+        IoFreeMdl(Mdl);
+    }
+
+    /* What it returns does not matter: nobody but us has the request */
+    CompletionRoutine(DeviceObject, Irp, Context);
+
+    IoFreeIrp(Irp);
+    return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+static PIRP TdiAllocateIrp(
+    PDEVICE_OBJECT DeviceObject,
+    PIO_COMPLETION_ROUTINE *CompletionRoutine)
+/*!
+ * @brief Allocates a request that is not waited for
+ *
+ * @param    DeviceObject      = Device object of the transport
+ * @param    CompletionRoutine = The routine of the caller, which must not free the request.
+ *                               Replaced by the one to build the request with.
+ *
+ * A request of TdiBuildInternalDeviceControlIrp is in the list of the thread that made it,
+ * and is cancelled when that thread exits. But it works for a socket, which can stay open:
+ * a thread may bind a socket, or send data, and exit.
+ *
+ * The request has one more stack location, which keeps CompletionRoutine.
+ *
+ * @return   The request or NULL
+ */
+{
+    PIRP Irp;
+
+    Irp = IoAllocateIrp(DeviceObject->StackSize + 1, FALSE);
+    if (Irp == NULL)
+        return NULL;
+
+    IoSetNextIrpStackLocation(Irp);
+    IoGetCurrentIrpStackLocation(Irp)->DeviceObject = DeviceObject;
+    IoGetCurrentIrpStackLocation(Irp)->Parameters.Others.Argument1 = *CompletionRoutine;
+    *CompletionRoutine = TdiIrpComplete;
+    return Irp;
+}
+
 static NTSTATUS TdiOpenDevice(
     PUNICODE_STRING DeviceName,
     ULONG EaLength,
@@ -343,11 +402,7 @@ NTSTATUS TdiConnect(
         return STATUS_INVALID_PARAMETER;
     }
 
-    *Irp = TdiBuildInternalDeviceControlIrp(TDI_CONNECT,
-                                            DeviceObject,
-                                            ConnectionObject,
-                                            NULL,
-                                            NULL);
+    *Irp = TdiAllocateIrp(DeviceObject, &CompletionRoutine);
     if (!*Irp) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -558,11 +613,7 @@ NTSTATUS TdiAccept(
         return STATUS_INVALID_PARAMETER;
     }
 
-    *Irp = TdiBuildInternalDeviceControlIrp(TDI_LISTEN,
-                                            DeviceObject,
-                                            AcceptConnectionObject,
-                                            NULL,
-                                            NULL);
+    *Irp = TdiAllocateIrp(DeviceObject, &CompletionRoutine);
     if (*Irp == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
@@ -981,11 +1032,7 @@ NTSTATUS TdiSend(
         return STATUS_INVALID_PARAMETER;
     }
 
-    *Irp = TdiBuildInternalDeviceControlIrp(TDI_SEND,
-                                            DeviceObject,
-                                            TransportObject,
-                                            NULL,
-                                            NULL);
+    *Irp = TdiAllocateIrp(DeviceObject, &CompletionRoutine);
 
     if (!*Irp) {
         DPRINT("Insufficient resources.\n");
@@ -1001,17 +1048,17 @@ NTSTATUS TdiSend(
                         NULL);          /* Don't use IRP */
     if (!Mdl) {
         DPRINT("Insufficient resources.\n");
-        IoCompleteRequest(*Irp, IO_NO_INCREMENT);
+        IoFreeIrp(*Irp);
         *Irp = NULL;
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     _SEH2_TRY {
-        MmProbeAndLockPages(Mdl, (*Irp)->RequestorMode, IoReadAccess);
+        MmProbeAndLockPages(Mdl, KernelMode, IoReadAccess);
     } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
         DPRINT("MmProbeAndLockPages() failed.\n");
         IoFreeMdl(Mdl);
-        IoCompleteRequest(*Irp, IO_NO_INCREMENT);
+        IoFreeIrp(*Irp);
         *Irp = NULL;
         _SEH2_YIELD(return STATUS_INSUFFICIENT_RESOURCES);
     } _SEH2_END;
@@ -1027,8 +1074,7 @@ NTSTATUS TdiSend(
                  Flags,
                  BufferLength);
 
-    /* Does not block...  The MDL is deleted in the receive completion
-       routine. */
+    /* Does not block...  TdiIrpComplete frees the MDL. */
     return TdiCall(*Irp, DeviceObject, NULL, NULL);
 }
 
@@ -1164,11 +1210,7 @@ NTSTATUS TdiReceiveDatagram(
         return STATUS_INVALID_PARAMETER;
     }
 
-    *Irp = TdiBuildInternalDeviceControlIrp(TDI_RECEIVE_DATAGRAM,
-                                            DeviceObject,
-                                            TransportObject,
-                                            NULL,
-                                            NULL);
+    *Irp = TdiAllocateIrp(DeviceObject, &CompletionRoutine);
 
     if (!*Irp) {
         DPRINT("Insufficient resources.\n");
@@ -1184,17 +1226,17 @@ NTSTATUS TdiReceiveDatagram(
                         NULL);          /* Don't use IRP */
     if (!Mdl) {
         DPRINT("Insufficient resources.\n");
-        IoCompleteRequest(*Irp, IO_NO_INCREMENT);
+        IoFreeIrp(*Irp);
         *Irp = NULL;
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     _SEH2_TRY {
-        MmProbeAndLockPages(Mdl, (*Irp)->RequestorMode, IoModifyAccess);
+        MmProbeAndLockPages(Mdl, KernelMode, IoModifyAccess);
     } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
         DPRINT("MmProbeAndLockPages() failed.\n");
         IoFreeMdl(Mdl);
-        IoCompleteRequest(*Irp, IO_NO_INCREMENT);
+        IoFreeIrp(*Irp);
         *Irp = NULL;
         _SEH2_YIELD(return STATUS_INSUFFICIENT_RESOURCES);
     } _SEH2_END;
@@ -1213,8 +1255,7 @@ NTSTATUS TdiReceiveDatagram(
                             Flags);
 
     TdiCall(*Irp, DeviceObject, NULL, NULL);
-    /* Does not block...  The MDL is deleted in the receive completion
-       routine. */
+    /* Does not block...  TdiIrpComplete frees the MDL. */
 
     return STATUS_PENDING;
 }
@@ -1256,11 +1297,7 @@ NTSTATUS TdiSendDatagram(
         return STATUS_INVALID_PARAMETER;
     }
 
-    *Irp = TdiBuildInternalDeviceControlIrp(TDI_SEND_DATAGRAM,
-                                            DeviceObject,
-                                            TransportObject,
-                                            NULL,
-                                            NULL);
+    *Irp = TdiAllocateIrp(DeviceObject, &CompletionRoutine);
 
     if (!*Irp) {
         DPRINT("Insufficient resources.\n");
@@ -1280,17 +1317,17 @@ NTSTATUS TdiSendDatagram(
 
         if (!Mdl) {
             DPRINT("Insufficient resources.\n");
-            IoCompleteRequest(*Irp, IO_NO_INCREMENT);
+            IoFreeIrp(*Irp);
             *Irp = NULL;
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
         _SEH2_TRY {
-            MmProbeAndLockPages(Mdl, (*Irp)->RequestorMode, IoReadAccess);
+            MmProbeAndLockPages(Mdl, KernelMode, IoReadAccess);
         } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
             DPRINT("MmProbeAndLockPages() failed.\n");
             IoFreeMdl(Mdl);
-            IoCompleteRequest(*Irp, IO_NO_INCREMENT);
+            IoFreeIrp(*Irp);
             *Irp = NULL;
             _SEH2_YIELD(return STATUS_INSUFFICIENT_RESOURCES);
         } _SEH2_END;
@@ -1307,8 +1344,7 @@ NTSTATUS TdiSendDatagram(
                          BufferLength,
                          Addr);
 
-    /* Does not block...  The MDL is deleted in the send completion
-       routine. */
+    /* Does not block...  TdiIrpComplete frees the MDL. */
     return TdiCall(*Irp, DeviceObject, NULL, NULL);
 }
 
@@ -1336,11 +1372,7 @@ NTSTATUS TdiDisconnect(
         return STATUS_INVALID_PARAMETER;
     }
 
-    *Irp = TdiBuildInternalDeviceControlIrp(TDI_DISCONNECT,
-                                            DeviceObject,
-                                            TransportObject,
-                                            NULL,
-                                            NULL);
+    *Irp = TdiAllocateIrp(DeviceObject, &CompletionRoutine);
 
     if (!*Irp) {
         DPRINT("Insufficient resources.\n");
