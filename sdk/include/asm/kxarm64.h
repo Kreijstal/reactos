@@ -16,6 +16,9 @@
     /* armasm64 labels start in the first column and take no colon */
     #define LABEL(Name) Name
 
+    /* The offset of a symbol in its page, for a load or an add after adrp */
+    #define PAGEOFFSET(Name) Name
+
     GBLA __ComdatAlignment
 __ComdatAlignment SETA 2
 
@@ -105,6 +108,7 @@ $Name
 #else
 
     #define LABEL(Name) Name:
+    #define PAGEOFFSET(Name) :lo12:Name
     #define EQU =
 
 .macro TEXTAREA
@@ -137,6 +141,10 @@ $Name
 /* The armasm [FUNC] attribute has no GAS counterpart */
 .macro EXPORT Name, Attribute
     .global \Name
+.endm
+
+/* Undefined symbols are external to GAS anyway */
+.macro EXTERN Name, Attribute
 .endm
 
 /* Only weak aliases need anything, plain imports resolve at link time */
