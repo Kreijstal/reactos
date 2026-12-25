@@ -20,6 +20,7 @@ list(APPEND SOURCE
     ServiceStartDelete.c
     StorageControllers.c
     SwDevice.c
+    UsbControllerRestart.c
     testlist.c)
 
 add_executable(setupapi_apitest ${SOURCE})

@@ -2482,10 +2482,7 @@ VOID
 NTAPI
 OHCI_Unload(IN PDRIVER_OBJECT DriverObject)
 {
-#if DBG
-    DPRINT1("OHCI_Unload: Not supported\n");
-#endif
-    return;
+    /* Nothing to free */
 }
 
 VOID

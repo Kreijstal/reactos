@@ -2522,8 +2522,9 @@ NTAPI
 USBPORT_Unload(IN PDRIVER_OBJECT DriverObject)
 {
     PUSBPORT_MINIPORT_INTERFACE MiniPortInterface;
+    KIRQL OldIrql;
 
-    DPRINT1("USBPORT_Unload: FIXME!\n");
+    DPRINT("USBPORT_Unload: DriverObject - %p\n", DriverObject);
 
     MiniPortInterface = USBPORT_FindMiniPort(DriverObject);
 
@@ -2533,8 +2534,15 @@ USBPORT_Unload(IN PDRIVER_OBJECT DriverObject)
         KeBugCheckEx(BUGCODE_USB_DRIVER, 1, 0, 0, 0);
     }
 
-    DPRINT1("USBPORT_Unload: UNIMPLEMENTED. FIXME.\n");
-    //MiniPortInterface->DriverUnload(DriverObject); // Call MiniPort _HCI_Unload
+    /* This driver can stay loaded, and the miniport can come back at another address */
+    KeAcquireSpinLock(&USBPORT_SpinLock, &OldIrql);
+    RemoveEntryList(&MiniPortInterface->DriverLink);
+    KeReleaseSpinLock(&USBPORT_SpinLock, OldIrql);
+
+    if (MiniPortInterface->DriverUnload)
+        MiniPortInterface->DriverUnload(DriverObject);
+
+    ExFreePoolWithTag(MiniPortInterface, USB_PORT_TAG);
 }
 
 VOID
