@@ -275,6 +275,121 @@ TestMmAllocatePagesForMdlReserve(VOID)
 }
 
 static
+ULONG
+GetAvailablePages(VOID)
+{
+    SYSTEM_PERFORMANCE_INFORMATION PerfInfo;
+    NTSTATUS Status;
+
+    Status = ZwQuerySystemInformation(SystemPerformanceInformation,
+                                      &PerfInfo,
+                                      sizeof(PerfInfo),
+                                      NULL);
+    return NT_SUCCESS(Status) ? PerfInfo.AvailablePages : 0;
+}
+
+/*
+ * Bring memory down to less than a tenth of RAM. A large file copy keeps it
+ * there, too, and a driver must still get the pages it needs.
+ */
+static
+VOID
+TestMmAllocatePagesForMdlLowMemory(VOID)
+{
+    const ULONG SmallSize = 1024 * 1024;
+    NTSTATUS Status;
+    SYSTEM_BASIC_INFORMATION BasicInfo;
+    PHYSICAL_ADDRESS LowAddress;
+    PHYSICAL_ADDRESS HighAddress;
+    PHYSICAL_ADDRESS SkipBytes;
+    PMDL LargeMdl;
+    PMDL SmallMdls[8];
+    PVOID Base = NULL;
+    SIZE_T Size, Offset;
+    ULONG Target, Before, Low, After, i;
+
+    LowAddress.QuadPart = 0;
+    HighAddress.QuadPart = -1;
+    SkipBytes.QuadPart = 0;
+
+    Status = ZwQuerySystemInformation(SystemBasicInformation,
+                                      &BasicInfo,
+                                      sizeof(BasicInfo),
+                                      NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(NT_SUCCESS(Status), "No basic information\n"))
+        return;
+    if (skip(BasicInfo.NumberOfPhysicalPages <= 0x100000000ULL / PAGE_SIZE, "Too much RAM to fill\n"))
+        return;
+    Target = BasicInfo.NumberOfPhysicalPages / 11;
+
+    /* One half goes to an MDL, because the commit limit keeps private memory
+     * from filling all of RAM, and the rest to private memory */
+    Before = GetAvailablePages();
+    LargeMdl = MmAllocatePagesForMdl(LowAddress, HighAddress, SkipBytes, (SIZE_T)(Before / 2) * PAGE_SIZE);
+    ok(LargeMdl != NULL, "No large MDL\n");
+
+    Low = GetAvailablePages();
+    Size = (Low > Target) ? (SIZE_T)(Low - Target) * PAGE_SIZE : PAGE_SIZE;
+    Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                     &Base,
+                                     0,
+                                     &Size,
+                                     MEM_RESERVE | MEM_COMMIT,
+                                     PAGE_READWRITE);
+    if (NT_SUCCESS(Status))
+    {
+        _SEH2_TRY
+        {
+            for (Offset = 0; Offset < Size; Offset += PAGE_SIZE)
+                *(volatile UCHAR *)((PUCHAR)Base + Offset) = 1;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+    }
+    Low = GetAvailablePages();
+
+    for (i = 0; i < RTL_NUMBER_OF(SmallMdls); i++)
+    {
+        SmallMdls[i] = MmAllocatePagesForMdlEx(LowAddress, HighAddress, SkipBytes, SmallSize, MmCached, 0);
+    }
+    After = GetAvailablePages();
+
+    /* Give the memory back before reporting, which needs some itself */
+    if (Base != NULL)
+    {
+        Size = 0;
+        ZwFreeVirtualMemory(NtCurrentProcess(), &Base, &Size, MEM_RELEASE);
+    }
+    if (LargeMdl != NULL)
+    {
+        MmFreePagesFromMdl(LargeMdl);
+        ExFreePoolWithTag(LargeMdl, 0);
+    }
+
+    trace("%lu pages of RAM, available: %lu, %lu when low, %lu after the small requests\n",
+          BasicInfo.NumberOfPhysicalPages, Before, Low, After);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(After >= 128, "Only %lu pages left available\n", After);
+
+    /* With a paging file, the pager may have made room meanwhile. The requests
+     * must succeed either way. */
+    for (i = 0; i < RTL_NUMBER_OF(SmallMdls); i++)
+    {
+        ok(SmallMdls[i] != NULL, "Small request %lu failed\n", i);
+        if (SmallMdls[i] == NULL)
+            continue;
+        ok(MmGetMdlByteCount(SmallMdls[i]) == SmallSize, "Small request %lu got only %lu bytes\n",
+           i, MmGetMdlByteCount(SmallMdls[i]));
+        MmFreePagesFromMdl(SmallMdls[i]);
+        ExFreePoolWithTag(SmallMdls[i], 0);
+    }
+}
+
+static
 VOID
 TestMmBuildMdlForNonPagedPool(VOID)
 {
@@ -525,5 +640,6 @@ START_TEST(MmMdl)
 #endif
     TestMmAllocatePagesForMdl();
     TestMmAllocatePagesForMdlReserve();
+    TestMmAllocatePagesForMdlLowMemory();
     TestMmBuildMdlForNonPagedPool();
 }
