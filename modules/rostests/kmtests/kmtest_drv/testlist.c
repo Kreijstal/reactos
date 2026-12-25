@@ -96,6 +96,7 @@ KMT_TESTFUNC Test_KdSystemDebugControl;
 KMT_TESTFUNC Test_KseDeviceFlags;
 KMT_TESTFUNC Test_KeApc;
 KMT_TESTFUNC Test_KeApcAffinityStress;
+KMT_TESTFUNC Test_KeApcWaitRace;
 KMT_TESTFUNC Test_KeIdleDispatch;
 KMT_TESTFUNC Test_KeIdleStandby;
 KMT_TESTFUNC Test_KeDeviceQueue;
@@ -323,6 +324,7 @@ const KMT_TEST TestList[] =
     { "KseDeviceFlags",                     Test_KseDeviceFlags },
     { "KeApc",                              Test_KeApc },
     { "KeApcAffinityStress",                Test_KeApcAffinityStress },
+    { "KeApcWaitRace",                      Test_KeApcWaitRace },
     { "KeIdleDispatch",                     Test_KeIdleDispatch },
     { "KeIdleStandby",                      Test_KeIdleStandby },
     { "KeDeviceQueue",                      Test_KeDeviceQueue },

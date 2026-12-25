@@ -156,6 +156,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_kse/KseDeviceFlags.c
     ntos_ke/KeApc.c
     ntos_ke/KeApcAffinityStress.c
+    ntos_ke/KeApcWaitRace.c
     ntos_ke/KeIdleDispatch.c
     ntos_ke/KeIdleStandby.c
     ntos_ke/KeDevQueue.c
