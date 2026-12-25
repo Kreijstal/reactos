@@ -132,12 +132,23 @@ KeRaiseIrqlToSynchLevel(VOID)
 #endif
 }
 
-/* KPRCB::CurrentThread */
+/*
+ * KPRCB::CurrentThread. This must be one load: the thread may move to another
+ * processor between two of them, and x18 with it. The __readx18qword builtin of
+ * clang is an unaligned load, which -mstrict-align splits into single bytes, so
+ * the pointer could be put together from the threads of two processors.
+ */
 FORCEINLINE
 struct _KTHREAD *
 KeGetCurrentThread(VOID)
 {
+#if defined(__GNUC__) || defined(__clang__)
+    struct _KTHREAD *Thread;
+    __asm__ __volatile__("ldr %0, [x18, #0x988]" : "=r"(Thread));
+    return Thread;
+#else
     return (struct _KTHREAD *)__readx18qword(0x988);
+#endif
 }
 
 #if (NTDDI_VERSION >= NTDDI_WIN7)
