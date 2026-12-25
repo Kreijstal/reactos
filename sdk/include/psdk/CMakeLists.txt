@@ -67,6 +67,9 @@ list(APPEND SOURCE
 #   dbprop.idl
 #   dbs.idl
     dcommon.idl
+    dcomp.idl
+    dcompanimation.idl
+    dcomptypes.idl
     devenum.idl
     devicetopology.idl
     dimm.idl
