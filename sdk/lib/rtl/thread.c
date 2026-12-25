@@ -18,6 +18,23 @@
 
 /* PRIVATE FUNCTIONS *******************************************************/
 
+VOID
+NTAPI
+RtlpFreeUserStack(IN HANDLE ProcessHandle,
+                  IN PINITIAL_TEB InitialTeb)
+{
+    SIZE_T Dummy = 0;
+
+    /* Free the Stack */
+    ZwFreeVirtualMemory(ProcessHandle,
+                        &InitialTeb->AllocatedStackBase,
+                        &Dummy,
+                        MEM_RELEASE);
+
+    /* Clear the initial TEB */
+    RtlZeroMemory(InitialTeb, sizeof(*InitialTeb));
+}
+
 NTSTATUS
 NTAPI
 RtlpCreateUserStack(IN HANDLE ProcessHandle,
@@ -140,8 +157,8 @@ RtlpCreateUserStack(IN HANDLE ProcessHandle,
                                      PAGE_READWRITE);
     if (!NT_SUCCESS(Status))
     {
-        GuardPageSize = 0;
-        ZwFreeVirtualMemory(ProcessHandle, (PVOID*)&Stack, &GuardPageSize, MEM_RELEASE);
+        /* The commit moved Stack, so free the reservation by its base */
+        RtlpFreeUserStack(ProcessHandle, InitialTeb);
         return Status;
     }
 
@@ -156,7 +173,11 @@ RtlpCreateUserStack(IN HANDLE ProcessHandle,
                                         &GuardPageSize,
                                         PAGE_GUARD | PAGE_READWRITE,
                                         &Dummy);
-        if (!NT_SUCCESS(Status)) return Status;
+        if (!NT_SUCCESS(Status))
+        {
+            RtlpFreeUserStack(ProcessHandle, InitialTeb);
+            return Status;
+        }
 
         /* Update the Stack Limit keeping in mind the Guard Page */
         InitialTeb->StackLimit = (PVOID)((ULONG_PTR)InitialTeb->StackLimit +
@@ -165,23 +186,6 @@ RtlpCreateUserStack(IN HANDLE ProcessHandle,
 
     /* We are done! */
     return STATUS_SUCCESS;
-}
-
-VOID
-NTAPI
-RtlpFreeUserStack(IN HANDLE ProcessHandle,
-                  IN PINITIAL_TEB InitialTeb)
-{
-    SIZE_T Dummy = 0;
-
-    /* Free the Stack */
-    ZwFreeVirtualMemory(ProcessHandle,
-                        &InitialTeb->AllocatedStackBase,
-                        &Dummy,
-                        MEM_RELEASE);
-
-    /* Clear the initial TEB */
-    RtlZeroMemory(InitialTeb, sizeof(*InitialTeb));
 }
 
 NTSTATUS

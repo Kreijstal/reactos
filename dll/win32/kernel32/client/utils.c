@@ -522,8 +522,8 @@ BaseCreateStack(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failure to allocate stack\n");
-        GuardPageSize = 0;
-        NtFreeVirtualMemory(hProcess, (PVOID*)&Stack, &GuardPageSize, MEM_RELEASE);
+        /* The commit moved Stack, so free the reservation by its base */
+        BaseFreeThreadStack(hProcess, InitialTeb);
         return Status;
     }
 
@@ -541,6 +541,7 @@ BaseCreateStack(
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Failure to set guard page\n");
+            BaseFreeThreadStack(hProcess, InitialTeb);
             return Status;
         }
 
