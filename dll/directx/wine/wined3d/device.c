@@ -1365,6 +1365,11 @@ bool wined3d_device_gl_create_bo(struct wined3d_device_gl *device_gl, struct win
                     buffer_offset = memory->offset;
                 else if (!context_gl)
                     WARN_(d3d_perf)("Failed to suballocate buffer from the client thread.\n");
+#ifdef __REACTOS__
+                /* No room for another chunk, but maybe for the buffer alone. */
+                else if (!id)
+                    id = wined3d_context_gl_allocate_vram_chunk_buffer(context_gl, memory_type_idx, size);
+#endif
             }
             else if (context_gl)
             {

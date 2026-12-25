@@ -666,6 +666,14 @@ static HRESULT buffer_resource_sub_resource_map(struct wined3d_resource *resourc
     }
 
     base = buffer->map_ptr ? buffer->map_ptr : resource->heap_memory;
+#ifdef __REACTOS__
+    if (!base)
+    {
+        WARN("No memory to map buffer %p.\n", buffer);
+        --resource->map_count;
+        return E_OUTOFMEMORY;
+    }
+#endif
     *map_ptr = base + offset;
 
     TRACE("Returning memory at %p (base %p, offset %u).\n", *map_ptr, base, offset);
