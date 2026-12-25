@@ -82,6 +82,66 @@ AddressSpaceThread(
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+static
+LONG
+MoveInFilter(
+    _In_ ULONG Processor)
+{
+    KeSetSystemAffinityThread(AFFINITY_MASK(Processor));
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/* A thread that changes the processor while an exception is handled stays there */
+static
+VOID
+TestException(VOID)
+{
+    ULONG Count = KeNumberProcessors, From, Filter, Unwind, Handled = 0;
+
+    for (From = 0; From < Count; From++)
+    {
+        Filter = (From + 1) % Count;
+        Unwind = (From + 2) % Count;
+
+        KeSetSystemAffinityThread(AFFINITY_MASK(From));
+        _SEH2_TRY
+        {
+            ExRaiseStatus(STATUS_ACCESS_VIOLATION);
+        }
+        _SEH2_EXCEPT(MoveInFilter(Filter))
+        {
+            Handled++;
+        }
+        _SEH2_END;
+        ok(KeGetCurrentProcessorNumber() == Filter,
+           "On processor %lu, expected %lu\n", KeGetCurrentProcessorNumber(), Filter);
+
+        KeSetSystemAffinityThread(AFFINITY_MASK(Filter));
+        _SEH2_TRY
+        {
+            _SEH2_TRY
+            {
+                ExRaiseStatus(STATUS_ACCESS_VIOLATION);
+            }
+            _SEH2_FINALLY
+            {
+                KeSetSystemAffinityThread(AFFINITY_MASK(Unwind));
+            }
+            _SEH2_END;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Handled++;
+        }
+        _SEH2_END;
+        ok(KeGetCurrentProcessorNumber() == Unwind,
+           "On processor %lu, expected %lu\n", KeGetCurrentProcessorNumber(), Unwind);
+    }
+
+    KeRevertToUserAffinityThread();
+    ok_eq_ulong(Handled, 2 * Count);
+}
+
 /* More threads than processors, so they move around while they ask who they are */
 static
 VOID
@@ -124,6 +184,8 @@ START_TEST(KeProcessorSwitch)
 
     Thread = KmtStartThread(AddressSpaceThread, NULL);
     KmtFinishThread(Thread, NULL);
+
+    TestException();
 
     WrongThread = 0;
     Switches = 0;

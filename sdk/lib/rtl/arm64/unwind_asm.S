@@ -113,6 +113,10 @@ __C_ExecuteExceptionFilter:
      * Restores the full register state from a CONTEXT and transfers control
      * to Context->Pc. Does not return. x16/x17 are clobbered (they are
      * intra-procedure-call scratch registers, legal at a control transfer).
+     *
+     * x18 stays as it is. It belongs to the thread in user mode (the TEB), but
+     * to the processor in kernel mode (the PCR), and the thread may have moved
+     * to another processor since the context was captured.
      */
     .global RtlpRestoreContextInternal
     .seh_proc RtlpRestoreContextInternal
@@ -154,7 +158,6 @@ RtlpRestoreContextInternal:
     ldp x10, x11, [x0, #CxX10]
     ldp x12, x13, [x0, #CxX12]
     ldp x14, x15, [x0, #CxX14]
-    ldr x18,      [x0, #CxX18]
     ldp x19, x20, [x0, #CxX19]
     ldp x21, x22, [x0, #CxX21]
     ldp x23, x24, [x0, #CxX23]
