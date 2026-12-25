@@ -354,7 +354,7 @@ static INT ImeWnd_OnCreate(PIMEUI pimeui, LPCREATESTRUCT lpCS)
     pimeui->fActivate = FALSE;
     pimeui->fDestroy = FALSE;
     pimeui->hwndIMC = NULL;
-    pimeui->hKL = GetWin32ClientInfo()->hKL;
+    pimeui->hKL = WOW64_CAST_TO_HANDLE(GetWin32ClientInfo()->hKL);
     pimeui->fCtrlShowStatus = TRUE;
     pimeui->dwLastStatus = 0;
 
@@ -564,7 +564,7 @@ static VOID FASTCALL User32SetImeActivenessOfWindow(HWND hWnd, BOOL bActive)
 VOID FASTCALL CtfLoadThreadLayout(PIMEUI pimeui)
 {
     IMM_FN(CtfImmTIMActivate)(pimeui->hKL);
-    pimeui->hKL = GetWin32ClientInfo()->hKL;
+    pimeui->hKL = WOW64_CAST_TO_HANDLE(GetWin32ClientInfo()->hKL);
     IMM_FN(ImmLoadIME)(pimeui->hKL);
     pimeui->hwndUI = NULL;
 }

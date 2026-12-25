@@ -427,7 +427,8 @@ ValidateCallProc(HANDLE hCallProc)
 #if !defined(BUILD_WOW6432)
   if (CallProc != NULL && pEntry->ppi == g_ppi)
 #else
-  if (CallProc != NULL && WOW64_READ_PTR_FIELD(pEntry, USER_HANDLE_ENTRY, ppi) == (ULONG_PTR)g_ppi)
+  /* g_ppi is the lower half of the address, from the 32-bit TEB */
+  if (CallProc != NULL && (ULONG)WOW64_READ_PTR_FIELD(pEntry, USER_HANDLE_ENTRY, ppi) == (ULONG)g_ppi)
 #endif
      return CallProc;
 
@@ -446,8 +447,8 @@ ValidateHwnd(HWND hwnd)
     ASSERT(ClientInfo != NULL);
 
     /* See if the window is cached */
-    if (hwnd && hwnd == ClientInfo->CallbackWnd.hWnd)
-        return ClientInfo->CallbackWnd.pWnd;
+    if (hwnd && hwnd == WOW64_CAST_TO_HANDLE(ClientInfo->CallbackWnd.hWnd))
+        return WOW64_CAST_TO_PTR(ClientInfo->CallbackWnd.pWnd);
 
     return ValidateHandle((HANDLE)hwnd, TYPE_WINDOW);
 }
@@ -464,8 +465,8 @@ ValidateHwndNoErr(HWND hwnd)
     ASSERT(ClientInfo != NULL);
 
     /* See if the window is cached */
-    if (hwnd == ClientInfo->CallbackWnd.hWnd)
-        return ClientInfo->CallbackWnd.pWnd;
+    if (hwnd == WOW64_CAST_TO_HANDLE(ClientInfo->CallbackWnd.hWnd))
+        return WOW64_CAST_TO_PTR(ClientInfo->CallbackWnd.pWnd);
 
     Wnd = ValidateHandleNoErr((HANDLE)hwnd, TYPE_WINDOW);
     if (Wnd != NULL)

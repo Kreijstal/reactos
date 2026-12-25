@@ -51,6 +51,7 @@
 
 extern NTSTATUS WINAPI (*UserCallbacks[])(PVOID Arguments, ULONG ArgumentLength);
 NTSTATUS WINAPI wow64_NtUserCallWinProc( void *arg, ULONG size );
+NTSTATUS WINAPI wow64_NtUserCallHookProc( void *arg, ULONG size );
 
 #define DEFINE_USER32_CALLBACK(id, value, fn) static const ULONG Num ## fn = value;
 #include "u32cb.h"  
@@ -501,38 +502,8 @@ typedef struct
     ULONG  hIconSm;
 } WNDCLASSEXW32;
 
-typedef struct _CLIENTINFO32
-{
-    ULONG  CI_flags;
-    ULONG  cSpins;
-    DWORD  dwExpWinVer;
-    DWORD  dwCompatFlags;
-    DWORD  dwCompatFlags2;
-    DWORD  dwTIFlags;
-    ULONG  pDeskInfo;
-    ULONG  ulClientDelta;
-    ULONG  phkCurrent;
-    ULONG  fsHooks;
-    ULONG  CallbackWnd[3];
-    DWORD  dwHookCurrent;
-    INT    cInDDEMLCallback;
-    ULONG  pClientThreadInfo;
-    ULONG  dwHookData;
-    DWORD  dwKeyCache;
-    BYTE   afKeyState[8];
-    DWORD  dwAsyncKeyCache;
-    BYTE   afAsyncKeyState[8];
-    BYTE   afAsyncKeyStateRecentDow[8];
-    ULONG  hKL;
-    USHORT CodePage;
-    UCHAR  achDbcsCF[2];
-    MSG32  msgDbcsCB;
-    ULONG  lpdwRegisteredClasses;
-    ULONG  Win32ClientInfo3[25];
-    ULONG  ppi;
-} CLIENTINFO32, *PCLIENTINFO32;
-
-C_ASSERT(sizeof(CLIENTINFO32) == 61 * sizeof(ULONG));
+ULONG WndProc64To32(WNDPROC WndProc);
+WNDPROC WndProc32To64(ULONG WndProc);
 
 typedef struct _CURSORDATA32
 {
@@ -622,6 +593,8 @@ DriverInfo2W64To32(const DRIVER_INFO_2W* pDriverInfo64,
 
 static inline void set_last_error32(DWORD err)
 {
+    /* wow64.dll copies the value from the native TEB after the call */
+    NtCurrentTeb()->LastErrorValue = err;
     NtCurrentTeb32()->LastErrorValue = err;
 }
 

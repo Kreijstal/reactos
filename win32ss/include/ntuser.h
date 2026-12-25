@@ -389,12 +389,24 @@ typedef struct tagCLIPBOARDDATA
 #define TIF_DISABLEHOOKS            0x20000000
 #define TIF_JOBRESTRICTED           0x40000000
 
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
 typedef struct _CALLBACKWND
 {
     HWND hWnd;
     struct _WND *pWnd;
     PVOID pActCtx;
 } CALLBACKWND, *PCALLBACKWND;
+#else
+typedef struct _CALLBACKWND
+{
+    UINT64 hWnd;
+    UINT64 pWnd;
+    UINT64 pActCtx;
+} CALLBACKWND, *PCALLBACKWND;
+#endif
+
+/* Last Win32ClientInfo slot, past CLIENTINFO: CoreMessaging's per thread entry */
+#define USER_CLIENTINFO_COREMESSAGING_SLOT 61
 
 #define CI_TRANSACTION       0x00000001
 #define CI_QUEUEMSG          0x00000002
@@ -413,6 +425,7 @@ typedef struct _CALLBACKWND
  * CLIENTINFO structure.
  * See also: https://reactos.org/wiki/Techwiki:Win32k/CLIENTINFO
  */
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86))
 typedef struct _CLIENTINFO
 {
     ULONG_PTR CI_flags;
@@ -453,11 +466,64 @@ typedef struct _CLIENTINFO
 /* Make sure it fits into the TEB */
 C_ASSERT(sizeof(CLIENTINFO) <= sizeof(((PTEB)0)->Win32ClientInfo));
 
-/* Last Win32ClientInfo slot, past CLIENTINFO: CoreMessaging's per thread entry */
-#define USER_CLIENTINFO_COREMESSAGING_SLOT 61
 C_ASSERT(sizeof(CLIENTINFO) <= USER_CLIENTINFO_COREMESSAGING_SLOT * sizeof(ULONG_PTR));
 
 #define GetWin32ClientInfo() ((PCLIENTINFO)(NtCurrentTeb()->Win32ClientInfo))
+#else
+/*
+ * 32-bit code on a 64-bit system uses the one that win32k keeps, in the 64-bit
+ * TEB of the thread. Its address is in the 32-bit TEB. All user mode addresses
+ * in there are below 4 GB.
+ */
+typedef struct _CLIENTINFO
+{
+    UINT64 CI_flags;
+    UINT64 cSpins;
+    DWORD dwExpWinVer;
+    DWORD dwCompatFlags;
+    DWORD dwCompatFlags2;
+    DWORD dwTIFlags;
+    UINT64 pDeskInfo;
+    UINT64 ulClientDelta;
+    UINT64 phkCurrent;
+    ULONG fsHooks;
+    CALLBACKWND CallbackWnd;
+    DWORD dwHookCurrent;
+    INT cInDDEMLCallback;
+    UINT64 pClientThreadInfo;
+    UINT64 dwHookData;
+    DWORD dwKeyCache;
+    BYTE afKeyState[8];
+    DWORD dwAsyncKeyCache;
+    BYTE afAsyncKeyState[8];
+    BYTE afAsyncKeyStateRecentDow[8];
+    UINT64 hKL;
+    USHORT CodePage;
+    UCHAR achDbcsCF[2];
+    struct
+    {
+        UINT64 hwnd;
+        UINT message;
+        UINT64 wParam;
+        UINT64 lParam;
+        DWORD time;
+        POINT pt;
+    } msgDbcsCB;
+    UINT64 lpdwRegisteredClasses;
+    ULONG Win32ClientInfo3[26];
+    UINT64 ppi;
+} CLIENTINFO, *PCLIENTINFO;
+
+/* The offsets of wow64win's 64-bit CLIENTINFO */
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, CallbackWnd) == 0x40);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, dwHookData) == 0x68);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, hKL) == 0x90);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, ppi) == 0x140);
+
+#define TEB64_WIN32CLIENTINFO_OFFSET 0x800
+#define GetWin32ClientInfo() \
+    ((PCLIENTINFO)(ULONG_PTR)(NtCurrentTeb()->GdiBatchCount + TEB64_WIN32CLIENTINFO_OFFSET))
+#endif
 
 typedef struct tagDDEPACK
 {
@@ -695,8 +761,13 @@ typedef enum _GETCPD
 typedef struct _CALLPROCDATA
 {
     PROCDESKHEAD head;
+#if !((defined(BUILD_WOW6432) && !defined(_WIN32K_)))
     struct _CALLPROCDATA *spcpdNext;
     WNDPROC pfnClientPrevious;
+#else
+    UINT64 spcpdNext;
+    UINT64 pfnClientPrevious;
+#endif
     GETCPD wType;
 } CALLPROCDATA, *PCALLPROCDATA;
 
@@ -4162,12 +4233,18 @@ RtlGetExpWinVer(_In_ PVOID BaseAddress);
 
 WNDPROC GETPFNCLIENTA(int fnid);
 WNDPROC GETPFNCLIENTW(int fnid);
+/* The client side of a window procedure stored by win32k */
+WNDPROC CLIENT_WNDPROC(UINT64 WndProc);
 
 #if (defined(BUILD_WOW6432) && !defined(_WIN32K_)) && defined(_M_IX86)
 #define GETPFNSERVER(fnid) (WNDPROC)WOW64_READ_ULONG_FIELD(gpsi, SERVERINFO, aStoCidPfn[fnid - FNID_FIRST])
 #else
 #define GETPFNSERVER(fnid) gpsi->aStoCidPfn[fnid - FNID_FIRST]
 #endif
+
+#else
+
+#define CLIENT_WNDPROC(WndProc) (WndProc)
 
 #endif
 

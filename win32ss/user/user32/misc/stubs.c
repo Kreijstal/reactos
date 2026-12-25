@@ -308,7 +308,7 @@ GetRawInputBuffer(
     _Inout_ PUINT pcbSize,
     _In_ UINT cbSizeHeader)
 {
-    PCLIENTTHREADINFO pcti = GetWin32ClientInfo()->pClientThreadInfo;
+    PCLIENTTHREADINFO pcti = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->pClientThreadInfo);
 
     if (!pcbSize || cbSizeHeader != sizeof(RAWINPUTHEADER))
     {

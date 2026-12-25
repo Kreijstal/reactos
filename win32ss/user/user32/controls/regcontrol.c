@@ -142,6 +142,32 @@ DialogWndProc_common( HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL u
   return DefDlgProcA( hwnd, uMsg, wParam, lParam);
 }
 
+#if defined(BUILD_WOW6432)
+/*
+ * ntdll's procedures for a native program are all different. wow64win needs
+ * different ones too, to tell the class.
+ */
+static volatile ULONG ComboListBoxCallsA, ComboListBoxCallsW;
+
+static
+LRESULT
+WINAPI
+ComboListBoxWndProcA(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    ComboListBoxCallsA++; /* Not the same code, so the linker cannot merge them */
+    return ListBoxWndProcA(hwnd, uMsg, wParam, lParam);
+}
+
+static
+LRESULT
+WINAPI
+ComboListBoxWndProcW(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    ComboListBoxCallsW++;
+    return ListBoxWndProcW(hwnd, uMsg, wParam, lParam);
+}
+#endif
+
 BOOL WINAPI RegisterClientPFN(VOID)
 {
   NTSTATUS Status;
@@ -164,8 +190,13 @@ BOOL WINAPI RegisterClientPFN(VOID)
   pfnClientW.pfnButtonWndProc         = ButtonWndProcW;
   pfnClientA.pfnComboBoxWndProc       = ComboWndProcA;
   pfnClientW.pfnComboBoxWndProc       = ComboWndProcW;
+#if defined(BUILD_WOW6432)
+  pfnClientA.pfnComboListBoxProc      = ComboListBoxWndProcA;
+  pfnClientW.pfnComboListBoxProc      = ComboListBoxWndProcW;
+#else
   pfnClientA.pfnComboListBoxProc      = ListBoxWndProcA;
   pfnClientW.pfnComboListBoxProc      = ListBoxWndProcW;
+#endif
   pfnClientA.pfnDialogWndProc         = DefDlgProcA;
   pfnClientW.pfnDialogWndProc         = DefDlgProcW;
   pfnClientA.pfnEditWndProc           = EditWndProcA;
@@ -257,5 +288,29 @@ WNDPROC GETPFNCLIENTA(int fnid)
 WNDPROC GETPFNCLIENTW(int fnid)
 {
     return WOW64_CAST_TO_PTR(((UINT64*)&pfnClientW)[fnid - FNID_FIRST]);
+}
+
+/*
+ * win32k has the 64-bit user32's window procedures for the system classes.
+ * wow64win translates them for the calls, this is for what is read from the
+ * shared memory.
+ */
+WNDPROC CLIENT_WNDPROC(UINT64 WndProc)
+{
+    const UINT64 *ServerA = (const UINT64*)&((PSERVERINFO)WOW64_CAST_TO_PTR(gpsi))->apfnClientA;
+    const UINT64 *ServerW = (const UINT64*)&((PSERVERINFO)WOW64_CAST_TO_PTR(gpsi))->apfnClientW;
+    const UINT64 *ClientA = (const UINT64*)&pfnClientA;
+    const UINT64 *ClientW = (const UINT64*)&pfnClientW;
+    ULONG i;
+
+    if (WndProc)
+    {
+        for (i = 0; i < sizeof(pfnClientW) / sizeof(UINT64); i++)
+        {
+            if (ServerW[i] == WndProc && ClientW[i]) return WOW64_CAST_TO_PTR(ClientW[i]);
+            if (ServerA[i] == WndProc && ClientA[i]) return WOW64_CAST_TO_PTR(ClientA[i]);
+        }
+    }
+    return WOW64_CAST_TO_PTR(WndProc);
 }
 #endif
