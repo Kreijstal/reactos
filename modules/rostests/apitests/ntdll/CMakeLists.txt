@@ -158,6 +158,7 @@ list(APPEND SOURCE
     RtlQueueWorkItem.c
     RtlReAllocateHeap.c
     RtlHeapTailCheck.c
+    RtlHeapUncommit.c
     RtlRemovePrivileges.c
     RtlRetrieveNtUserPfn.c
     RtlUnhandledExceptionFilter.c

@@ -143,6 +143,7 @@ extern void func_RtlQueryEnvironmentVariable_U(void);
 extern void func_RtlQueryTimeZoneInformation(void);
 extern void func_RtlQueueWorkItem(void);
 extern void func_RtlHeapTailCheck(void);
+extern void func_RtlHeapUncommit(void);
 extern void func_RtlReAllocateHeap(void);
 extern void func_RtlRemovePrivileges(void);
 extern void func_RtlUnhandledExceptionFilter(void);
@@ -307,6 +308,7 @@ const struct test winetest_testlist[] =
     { "RtlQueryTimeZoneInformation",    func_RtlQueryTimeZoneInformation },
     { "RtlQueueWorkItem",               func_RtlQueueWorkItem },
     { "RtlHeapTailCheck",              func_RtlHeapTailCheck },
+    { "RtlHeapUncommit",              func_RtlHeapUncommit },
     { "RtlReAllocateHeap",              func_RtlReAllocateHeap },
     { "RtlRemovePrivileges",            func_RtlRemovePrivileges },
     { "RtlUnhandledExceptionFilter",    func_RtlUnhandledExceptionFilter },

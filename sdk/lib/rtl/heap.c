@@ -3560,6 +3560,16 @@ RtlpValidateHeapSegment(
             {
                 CurrentEntry = (PHEAP_ENTRY)((PCHAR)CurrentEntry + Size);
 
+                /* There are two guard entries if there was no room for a free entry */
+                if (UcrDescriptor &&
+                    (PreviousSize == 1) &&
+                    ((PVOID)(CurrentEntry + 1) == UcrDescriptor->Address) &&
+                    (CurrentEntry->Flags == (HEAP_ENTRY_BUSY | HEAP_ENTRY_LAST_ENTRY)) &&
+                    (CurrentEntry->Size == 1))
+                {
+                    continue;
+                }
+
                 if (!UcrDescriptor)
                 {
                     /* Check if it's not really the last one */
