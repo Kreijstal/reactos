@@ -264,6 +264,55 @@ static void TestFiber(void)
     }
 }
 
+#ifdef _WIN64
+static VOID WINAPI EmptyFiber(LPVOID Parameter)
+{
+}
+
+/* A stack that can not be committed does not stay reserved */
+static void TestFailedCommit(void)
+{
+    static const struct { SIZE_T Commit, Reserve; } Sizes[] =
+    {
+        { 0xE0000000, 0xF0000000 },
+        { (SIZE_T)1 << 36, (SIZE_T)1 << 37 },
+    };
+    NTSTATUS (NTAPI *pRtlCreateUserStack)(SIZE_T, SIZE_T, ULONG, SIZE_T, SIZE_T, PINITIAL_TEB);
+    INITIAL_TEB InitialTeb;
+    SIZE_T Before, After;
+    LPVOID Fiber;
+    NTSTATUS Status;
+    int i;
+
+    for (i = 0; i < _countof(Sizes); i++)
+    {
+        Before = GetPrivateMemory();
+        Fiber = CreateFiberEx(Sizes[i].Commit, Sizes[i].Reserve, 0, EmptyFiber, NULL);
+        /* A big computer can commit the smaller one */
+        ok(Fiber == NULL || i == 0, "There is a fiber with a committed stack of 64 GB\n");
+        if (Fiber)
+            DeleteFiber(Fiber);
+        else
+            ok_long(GetLastError(), ERROR_COMMITMENT_LIMIT);
+        After = GetPrivateMemory();
+        ok(After < Before + 16 * 1024 * 1024, "Size %d: CreateFiberEx left %Iu MB behind\n",
+           i, (After - Before) >> 20);
+    }
+
+    pRtlCreateUserStack = (PVOID)GetProcAddress(GetModuleHandleW(L"ntdll"), "RtlCreateUserStack");
+    if (!pRtlCreateUserStack)
+    {
+        skip("No RtlCreateUserStack\n");
+        return;
+    }
+    Before = GetPrivateMemory();
+    Status = pRtlCreateUserStack(Sizes[1].Commit, Sizes[1].Reserve, 0, 0x1000, 0x10000, &InitialTeb);
+    ok(!NT_SUCCESS(Status), "There is a committed stack of 64 GB\n");
+    After = GetPrivateMemory();
+    ok(After < Before + 16 * 1024 * 1024, "RtlCreateUserStack left %Iu MB behind\n", (After - Before) >> 20);
+}
+#endif
+
 START_TEST(ThreadStackFree)
 {
     TestStackIsFreed(EndByReturn, TRUE);
@@ -273,5 +322,8 @@ START_TEST(ThreadStackFree)
     TestFiber();
     TestManyThreads();
     TestThreadBlocks();
+#ifdef _WIN64
+    TestFailedCommit();
+#endif
     TestEndDuringAttach();
 }

@@ -45,10 +45,10 @@
 #define ROUNDDOWN(a,b)  (((a)/(b))*(b))
 
 #define ROUND_DOWN(n, align) \
-    (((ULONG)n) & ~((align) - 1l))
+    (((SIZE_T)(n)) & ~((SIZE_T)(align) - 1))
 
 #define ROUND_UP(n, align) \
-    ROUND_DOWN(((ULONG)n) + (align) - 1, (align))
+    ROUND_DOWN(((SIZE_T)(n)) + (align) - 1, (align))
 
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 
