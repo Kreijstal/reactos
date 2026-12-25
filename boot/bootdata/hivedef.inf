@@ -1997,6 +1997,9 @@ HKCU,"SOFTWARE\ReactOS\Debug","SpyInclude",0x00020000,"INCLUDEALL"
 HKCU,"SOFTWARE\Wine\MSHTML","GeckoUrl",,"http://source.winehq.org/winegecko.php"
 HKCU,"SOFTWARE\Wine\MSHTML","GeckoCabDir",0x00020000,"%SystemRoot%\"
 
+; Families for DirectWrite, which does not read FontSubstitutes
+HKCU,"SOFTWARE\Wine\Fonts\Replacements","Segoe UI",0x00000000,"Source Sans Pro"
+
 ; Sound Schemes
 HKCU,"AppEvents",,0x00000012
 HKCU,"AppEvents\Schemes","",0x00000000,".Default"
