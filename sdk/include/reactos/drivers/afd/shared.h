@@ -114,7 +114,7 @@ typedef struct STRUCT(_AFD_POLL_INFO)
 {
     LARGE_INTEGER      Timeout;
     ULONG              HandleCount;
-    PTR(ULONG_PTR)     Exclusive;
+    ULONG              Exclusive; /* 32 bits on every platform: programs have their own copy of this */
     STRUCT(AFD_HANDLE) Handles[1];
 } STRUCT(AFD_POLL_INFO), *STRUCT(PAFD_POLL_INFO);
 

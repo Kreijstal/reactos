@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test for IOCTL_AFD_SELECT completion when a polled socket is closed
+ * PURPOSE:     Test for IOCTL_AFD_SELECT
  */
 
 #include "precomp.h"
@@ -173,6 +173,114 @@ TestPollTimeout(ULONG Count)
     NtClose(Event);
 }
 
+/* What Windows takes, as programs that poll sockets through AFD themselves
+ * declare it (libuv, wepoll, mio) */
+typedef struct _WINDOWS_POLL_INFO
+{
+    LARGE_INTEGER Timeout;
+    ULONG NumberOfHandles;
+    ULONG Exclusive;
+    struct
+    {
+        HANDLE Handle;
+        ULONG PollEvents;
+        NTSTATUS Status;
+    } Handles[1];
+} WINDOWS_POLL_INFO;
+
+/* Returns the events of a poll that a program with its own declaration makes */
+static
+ULONG
+PollLikeWindows(SOCKET Socket, ULONG Events, LONG Milliseconds, NTSTATUS *PollStatus)
+{
+    WINDOWS_POLL_INFO In, Out;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Event;
+    NTSTATUS Status;
+
+    Status = NtCreateEvent(&Event, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE);
+    ok(Status == STATUS_SUCCESS, "NtCreateEvent failed with %lx\n", Status);
+
+    In.Timeout.QuadPart = Milliseconds * -10000LL;
+    In.NumberOfHandles = 1;
+    In.Exclusive = 0;
+    In.Handles[0].Handle = (HANDLE)Socket;
+    In.Handles[0].PollEvents = Events;
+    In.Handles[0].Status = 0;
+    RtlFillMemory(&Out, sizeof(Out), 0xcc);
+
+    Status = NtDeviceIoControlFile((HANDLE)Socket, Event, NULL, NULL, &IoStatus, IOCTL_AFD_SELECT,
+                                   &In, sizeof(In), &Out, sizeof(Out));
+    if (Status == STATUS_PENDING)
+    {
+        NtWaitForSingleObject(Event, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+    NtClose(Event);
+
+    *PollStatus = Status;
+    if (Status != STATUS_SUCCESS)
+        return 0;
+    ok(Out.NumberOfHandles == 1, "NumberOfHandles = %lu\n", Out.NumberOfHandles);
+    ok(Out.Handles[0].Handle == (HANDLE)Socket, "Handle = %p\n", Out.Handles[0].Handle);
+    return Out.Handles[0].PollEvents;
+}
+
+/* Connects without blocking, waits for the end of it and asks the socket how it went */
+static
+void
+TestPollConnect(BOOLEAN Listening)
+{
+    struct sockaddr_in Address;
+    int Length = sizeof(Address), Ret, Error;
+    SOCKET Listener, Socket;
+    u_long NonBlocking = 1;
+    NTSTATUS Status;
+    ULONG Events;
+
+    Listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    ok(Listener != INVALID_SOCKET, "socket failed: %d\n", WSAGetLastError());
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Address.sin_port = 0;
+    ok(bind(Listener, (struct sockaddr *)&Address, sizeof(Address)) == 0, "bind failed: %d\n", WSAGetLastError());
+    ok(getsockname(Listener, (struct sockaddr *)&Address, &Length) == 0, "getsockname failed: %d\n", WSAGetLastError());
+    if (Listening)
+        ok(listen(Listener, 5) == 0, "listen failed: %d\n", WSAGetLastError());
+
+    Socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    ok(Socket != INVALID_SOCKET, "socket failed: %d\n", WSAGetLastError());
+    ok(ioctlsocket(Socket, FIONBIO, &NonBlocking) == 0, "ioctlsocket failed: %d\n", WSAGetLastError());
+
+    Ret = recv(Socket, NULL, 0, 0);
+    Error = WSAGetLastError();
+    ok(Ret == SOCKET_ERROR && Error == WSAENOTCONN, "[%d] recv returned %d, %d\n", Listening, Ret, Error);
+
+    Ret = connect(Socket, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Ret == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK, "connect returned %d, %d\n", Ret, WSAGetLastError());
+
+    Events = PollLikeWindows(Socket, AFD_EVENT_SEND | AFD_EVENT_CONNECT_FAIL, 10000, &Status);
+    ok(Status == STATUS_SUCCESS, "[%d] The poll returned %lx\n", Listening, Status);
+    ok(Events == (Listening ? AFD_EVENT_SEND : AFD_EVENT_CONNECT_FAIL), "[%d] Events = %lx\n", Listening, Events);
+
+    Ret = recv(Socket, NULL, 0, 0);
+    Error = WSAGetLastError();
+    if (Listening)
+        ok(Ret == 0 || Error == WSAEWOULDBLOCK, "recv returned %d, %d\n", Ret, Error);
+    else
+        ok(Ret == SOCKET_ERROR && Error == WSAENOTCONN, "recv returned %d, %d\n", Ret, Error);
+
+    if (Listening)
+    {
+        /* Nothing to read: the poll times out */
+        Events = PollLikeWindows(Socket, AFD_EVENT_RECEIVE, 100, &Status);
+        ok(Status == STATUS_TIMEOUT, "The poll returned %lx, events %lx\n", Status, Events);
+    }
+
+    closesocket(Socket);
+    closesocket(Listener);
+}
+
 START_TEST(select)
 {
     WSADATA WsaData;
@@ -185,6 +293,9 @@ START_TEST(select)
         TestPollTimeout(Count);
         TestCloseWakesPoll(Count);
     }
+
+    TestPollConnect(TRUE);
+    TestPollConnect(FALSE);
 
     WSACleanup();
 }

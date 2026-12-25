@@ -287,8 +287,11 @@ NullInputStatus(
     if ((Request->IoControlCode & 3) == METHOD_BUFFERED)
         return Request->ShortStatus;
 
-    if (Request->IoControlCode == IOCTL_AFD_RECV ||
-        Request->IoControlCode == IOCTL_AFD_RECV_DATAGRAM)
+    /* The socket is not connected */
+    if (Request->IoControlCode == IOCTL_AFD_RECV)
+        return STATUS_INVALID_CONNECTION;
+
+    if (Request->IoControlCode == IOCTL_AFD_RECV_DATAGRAM)
     {
         return STATUS_INVALID_PARAMETER;
     }
