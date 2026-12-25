@@ -22,6 +22,7 @@ extern void func_SetupInstallServicesFromInfSectionEx(void);
 extern void func_ServiceStartDelete(void);
 extern void func_StorageControllers(void);
 extern void func_SwDevice(void);
+extern void func_UsbControllerRestart(void);
 
 const struct test winetest_testlist[] =
 {
@@ -45,5 +46,6 @@ const struct test winetest_testlist[] =
     { "ServiceStartDelete", func_ServiceStartDelete },
     { "StorageControllers", func_StorageControllers },
     { "SwDevice", func_SwDevice },
+    { "UsbControllerRestart", func_UsbControllerRestart },
     { 0, 0 }
 };
