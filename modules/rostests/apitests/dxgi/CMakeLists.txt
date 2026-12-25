@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     context.c
     multisample.c
+    nomemory.c
     present.c
     warp.c)
 

@@ -846,6 +846,10 @@ BOOL wined3d_texture_load_location(struct wined3d_texture *texture,
                         WINED3D_MAP_WRITE | WINED3D_MAP_DISCARD);
             else
                 map.data = destination.addr;
+#ifdef __REACTOS__
+            if (!map.data)
+                return FALSE;
+#endif
 
             wined3d_texture_get_level_box(texture, level_idx, &box);
             wined3d_resource_memory_colour_fill(&texture->resource, &map, &c, &box, true);
@@ -3087,7 +3091,11 @@ static BOOL wined3d_texture_gl_prepare_location(struct wined3d_texture *texture,
 
         case WINED3D_LOCATION_BUFFER:
             wined3d_texture_gl_prepare_buffer_object(texture_gl, sub_resource_idx, context_gl);
+#ifdef __REACTOS__
+            return texture->sub_resources[sub_resource_idx].bo != NULL;
+#else
             return TRUE;
+#endif
 
         case WINED3D_LOCATION_TEXTURE_RGB:
             wined3d_texture_gl_prepare_texture(texture_gl, context_gl, FALSE);
@@ -3541,6 +3549,11 @@ static HRESULT texture_resource_sub_resource_map(struct wined3d_resource *resour
     TRACE("Base memory pointer %p.\n", base_memory);
 
     context_release(context);
+
+#ifdef __REACTOS__
+    if (!base_memory)
+        return E_OUTOFMEMORY;
+#endif
 
     *map_ptr = resource_offset_map_pointer(resource, sub_resource_idx, base_memory, box);
 

@@ -2710,6 +2710,9 @@ GLuint wined3d_context_gl_allocate_vram_chunk_buffer(struct wined3d_context_gl *
     const struct wined3d_gl_info *gl_info = context_gl->gl_info;
     GLbitfield flags;
     GLuint id = 0;
+#ifdef __REACTOS__
+    GLenum err;
+#endif
 
     TRACE("context_gl %p, pool %u, size %Iu.\n", context_gl, pool, size);
 
@@ -2724,9 +2727,22 @@ GLuint wined3d_context_gl_allocate_vram_chunk_buffer(struct wined3d_context_gl *
     flags = wined3d_device_gl_get_memory_type_flags(pool) | GL_DYNAMIC_STORAGE_BIT;
     if (flags & (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT))
         flags |= GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+#ifdef __REACTOS__
+    /* A buffer without storage is of no use, and the caller can do with less. */
+    checkGLcall("buffer object creation");
+    GL_EXTCALL(glBufferStorage(GL_PIXEL_UNPACK_BUFFER, size, NULL, flags));
+    if ((err = gl_info->gl_ops.gl.p_glGetError()) != GL_NO_ERROR)
+    {
+        WARN("Failed to allocate %Iu bytes, error %#x.\n", size, err);
+        wined3d_context_gl_bind_bo(context_gl, GL_PIXEL_UNPACK_BUFFER, 0);
+        GL_EXTCALL(glDeleteBuffers(1, &id));
+        return 0;
+    }
+#else
     GL_EXTCALL(glBufferStorage(GL_PIXEL_UNPACK_BUFFER, size, NULL, flags));
 
     checkGLcall("buffer object creation");
+#endif
 
     TRACE("Created buffer object %u.\n", id);
 
