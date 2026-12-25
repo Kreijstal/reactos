@@ -65,6 +65,7 @@ extern void func_ScrollWindowEx(void);
 extern void func_SendMessageDestroy(void);
 extern void func_SendMessageTimeout(void);
 extern void func_SetActiveWindow(void);
+extern void func_SetClassLongPtr(void);
 extern void func_SetCursorPos(void);
 extern void func_SetFocus(void);
 extern void func_SetParent(void);
@@ -152,6 +153,7 @@ const struct test winetest_testlist[] =
     { "SendMessageDestroy", func_SendMessageDestroy },
     { "SendMessageTimeout", func_SendMessageTimeout },
     { "SetActiveWindow", func_SetActiveWindow },
+    { "SetClassLongPtr", func_SetClassLongPtr },
     { "SetCursorPos", func_SetCursorPos },
     { "SetFocus", func_SetFocus },
     { "SetParent", func_SetParent },

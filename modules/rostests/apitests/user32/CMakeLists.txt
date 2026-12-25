@@ -66,6 +66,7 @@ list(APPEND SOURCE
     SendMessageDestroy.c
     SendMessageTimeout.c
     SetActiveWindow.c
+    SetClassLongPtr.c
     SetCursorPos.c
     SetFocus.c
     SetParent.c

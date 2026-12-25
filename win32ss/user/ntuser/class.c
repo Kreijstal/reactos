@@ -2171,7 +2171,8 @@ UserSetClassLongPtr(IN PCLS Class,
             {
                 /* Create the new small icon from the large one */
                 HICON SmallIconHandle = NULL;
-                if((Class->spicn->CURSORF_flags & (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
+                if (Class->spicn &&
+                    (Class->spicn->CURSORF_flags & (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
                         == (CURSORF_LRSHARED | CURSORF_FROMRESOURCE))
                 {
                     SmallIconHandle = co_IntCopyImage(
@@ -2181,7 +2182,7 @@ UserSetClassLongPtr(IN PCLS Class,
                         UserGetSystemMetrics( SM_CYSMICON ),
                         LR_COPYFROMRESOURCE);
                 }
-                if (!SmallIconHandle)
+                if (Class->spicn && !SmallIconHandle)
                 {
                     /* Retry without copying from resource */
                     SmallIconHandle = co_IntCopyImage(
@@ -2197,7 +2198,7 @@ UserSetClassLongPtr(IN PCLS Class,
                     NewSmallIcon = UserGetCurIconObject(SmallIconHandle);
                     NewIconFromCache = TRUE;
                 }
-                else
+                else if (Class->spicn)
                 {
                     ERR("Failed getting a small icon for the class.\n");
                 }
