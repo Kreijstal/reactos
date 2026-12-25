@@ -32,7 +32,7 @@ dll/directx/wine/d2d1           # Synced to wine-10.1-dev (b00c7619f1b), plus ID
 dll/directx/wine/d3d10          # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/d3d10_1        # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/d3d10core      # Synced to wine-10.1-dev (b00c7619f1b)
-dll/directx/wine/d3d11          # Synced to wine-10.1-dev (b00c7619f1b)
+dll/directx/wine/d3d11          # Synced to wine-10.1-dev (b00c7619f1b), plus the ID3D11DeviceContext2-4 stubs of Wine-10.10
 dll/directx/wine/d3d12          # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/d3d12core      # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/d3d8           # Synced to wine-10.1-dev (b00c7619f1b)
@@ -72,7 +72,7 @@ dll/directx/wine/dwrite         # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/dx8vb          # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/dxcore         # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/dxdiagn        # Synced to wine-10.1-dev (b00c7619f1b)
-dll/directx/wine/dxgi           # Synced to wine-10.1-dev (b00c7619f1b)
+dll/directx/wine/dxgi           # Synced to wine-10.1-dev (b00c7619f1b), composition_swapchain.c is forked
 dll/directx/wine/dxtrans        # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/dxva2          # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/msdmo          # Synced to wine-10.1-dev (b00c7619f1b)

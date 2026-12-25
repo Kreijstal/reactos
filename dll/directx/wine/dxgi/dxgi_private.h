@@ -32,6 +32,7 @@
 
 #include "dxgi1_6.h"
 #include "d3d10_1.h"
+#include "d3d11.h"
 #include "d3d12.h"
 #ifdef DXGI_INIT_GUID
 #include "initguid.h"
@@ -112,6 +113,7 @@ HRESULT dxgi_set_private_data_interface(struct wined3d_private_store *store,
 struct dxgi_factory
 {
     IWineDXGIFactory IWineDXGIFactory_iface;
+    IDXGIFactoryMedia IDXGIFactoryMedia_iface;
     LONG refcount;
     struct wined3d_private_store private_store;
     struct wined3d *wined3d;
@@ -190,6 +192,12 @@ HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_devi
 
 HRESULT d3d12_swapchain_create(IWineDXGIFactory *factory, ID3D12CommandQueue *queue, HWND window,
         const DXGI_SWAP_CHAIN_DESC1 *swapchain_desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *fullscreen_desc,
+        IDXGISwapChain1 **swapchain);
+
+/* composition_swapchain.c */
+HRESULT composition_surface_open(HANDLE handle, DWORD access, IWineDXGICompositionSurface **surface);
+HRESULT composition_swapchain_create(IWineDXGIFactory *factory, IUnknown *device, HANDLE surface,
+        const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *restrict_to_output,
         IDXGISwapChain1 **swapchain);
 
 BOOL dxgi_validate_swapchain_desc(const DXGI_SWAP_CHAIN_DESC1 *desc);

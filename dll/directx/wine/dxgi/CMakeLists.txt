@@ -13,6 +13,7 @@ spec2def(dxgi.dll dxgi.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
     adapter.c
+    composition_swapchain.c
     device.c
     dxgi_main.c
     factory.c
