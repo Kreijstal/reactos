@@ -1966,7 +1966,7 @@ co_IntSendMessageWithCallBack(HWND hWnd,
     Message->QS_Flags = 0;
     Message->ptiReceiver = ptiSendTo;
     Message->ptiSender = NULL;
-    Message->ptiCallBackSender = Win32Thread;
+    MsqSetCallBackSender(Message, Win32Thread);
     Message->CompletionCallback = CompletionCallback;
     Message->CompletionCallbackContext = CompletionCallbackContext;
     Message->HookMessage = MSQ_NORMAL;

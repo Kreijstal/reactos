@@ -21,6 +21,8 @@ PUSER_MESSAGE_QUEUE gpqCursor;
 ULONG_PTR gdwMouseMoveExtraInfo = 0;
 DWORD gdwMouseMoveTimeStamp = 0;
 LIST_ENTRY usmList;
+/* All messages whose result goes to ptiCallBackSender, whatever queue they are in */
+static LIST_ENTRY gCallBackMsgList;
 
 /* FUNCTIONS *****************************************************************/
 
@@ -55,6 +57,7 @@ MsqInitializeImpl(VOID)
                                   16);
 
    InitializeListHead(&usmList);
+   InitializeListHead(&gCallBackMsgList);
 
    return(STATUS_SUCCESS);
 }
@@ -798,11 +801,42 @@ FreeUserMessage(PUSER_SENT_MESSAGE Message)
 {
    Message->pkCompletionEvent = NULL;
 
-   /* Remove it from the list */
+   /* Remove it from the lists */
    RemoveEntryList(&Message->ListEntry);
+   if (Message->ptiCallBackSender)
+      RemoveEntryList(&Message->CallBackEntry);
 
    ExFreeToNPagedLookasideList(pgSendMsgLookasideList, Message);
    SendMsgCount--;
+}
+
+/* Let the result of a message go to a thread */
+VOID FASTCALL
+MsqSetCallBackSender(PUSER_SENT_MESSAGE Message, PTHREADINFO pti)
+{
+   ASSERT(Message->ptiCallBackSender == NULL);
+   Message->ptiCallBackSender = pti;
+   InsertTailList(&gCallBackMsgList, &Message->CallBackEntry);
+}
+
+/* The thread exits: its messages are still received, but nobody wants the results */
+VOID FASTCALL
+MsqForgetCallBackSender(PTHREADINFO pti)
+{
+   PLIST_ENTRY Entry = gCallBackMsgList.Flink;
+
+   while (Entry != &gCallBackMsgList)
+   {
+      PUSER_SENT_MESSAGE Message = CONTAINING_RECORD(Entry, USER_SENT_MESSAGE, CallBackEntry);
+
+      Entry = Entry->Flink;
+      if (Message->ptiCallBackSender == pti)
+      {
+         RemoveEntryList(&Message->CallBackEntry);
+         Message->ptiCallBackSender = NULL;
+         Message->CompletionCallback = NULL;
+      }
+   }
 }
 
 /*
@@ -995,6 +1029,9 @@ co_MsqDispatchOneSentMessage(
       {
          Message->lResult = Result;
          Message->QS_Flags |= QS_SMRESULT;
+         /* From now on the message belongs to the sender. This thread may be gone
+          * before the callback returns. */
+         Message->ptiReceiver = Message->ptiCallBackSender;
 
          /* insert it in the callers message queue */
          RemoveEntryList(&Message->ListEntry);
@@ -1073,7 +1110,7 @@ co_MsqSendMessageAsync(PTHREADINFO ptiReceiver,
     Message->Msg.lParam = lParam;
     Message->pkCompletionEvent = NULL; // No event needed.
     Message->ptiReceiver = ptiReceiver;
-    Message->ptiCallBackSender = ptiSender;
+    MsqSetCallBackSender(Message, ptiSender);
     Message->CompletionCallback = CompletionCallback;
     Message->CompletionCallbackContext = CompletionCallbackContext;
     Message->HookMessage = HookMessage;

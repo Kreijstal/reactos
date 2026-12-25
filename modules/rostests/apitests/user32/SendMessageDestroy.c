@@ -168,6 +168,121 @@ static void Test_ThreadExit(UINT fuFlags)
     CloseHandle(Receiver.hReady);
 }
 
+typedef enum { SENDER_EXITS_BEFORE, SENDER_EXITS_DURING, RECEIVER_EXITS } EXIT_KIND;
+
+static struct
+{
+    EXIT_KIND Kind;
+    HWND hwnd;
+    HANDLE hThread;
+    HANDLE hReady;
+    HANDLE hGo;
+    LONG cReceived;
+    LONG cCallbacks;
+} s_Exit;
+
+static LRESULT CALLBACK ExitProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (uMsg != WM_APP)
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+
+    ++s_Exit.cReceived;
+    if (s_Exit.Kind == SENDER_EXITS_DURING)
+    {
+        /* The answer has nowhere to go when this returns */
+        SetEvent(s_Exit.hGo);
+        ok_long(WaitForSingleObject(s_Exit.hThread, 10000), WAIT_OBJECT_0);
+    }
+    return 123;
+}
+
+static VOID CALLBACK ExitCallback(HWND hwnd, UINT uMsg, ULONG_PTR dwData, LRESULT lResult)
+{
+    ++s_Exit.cCallbacks;
+    ok(dwData == 456, "dwData was %Iu\n", dwData);
+    ok(lResult == 123, "lResult was %Id\n", lResult);
+    if (s_Exit.Kind == RECEIVER_EXITS)
+    {
+        SetEvent(s_Exit.hGo);
+        ok_long(WaitForSingleObject(s_Exit.hThread, 10000), WAIT_OBJECT_0);
+    }
+}
+
+static DWORD WINAPI ExitSenderThread(LPVOID lpParameter)
+{
+    ok(SendMessageCallbackW(s_Exit.hwnd, WM_APP, 0, 0, ExitCallback, 456), "It was not sent\n");
+    if (s_Exit.Kind == SENDER_EXITS_DURING)
+        ok_long(WaitForSingleObject(s_Exit.hGo, 10000), WAIT_OBJECT_0);
+    return 0;
+}
+
+static DWORD WINAPI ExitReceiverThread(LPVOID lpParameter)
+{
+    DWORD dwStart;
+    MSG msg;
+
+    s_Exit.hwnd = CreateWindowW(L"SendMessageExit", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    SetEvent(s_Exit.hReady);
+
+    dwStart = GetTickCount();
+    while (!s_Exit.cReceived && GetTickCount() - dwStart < 10000)
+    {
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT);
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+    }
+    ok_long(WaitForSingleObject(s_Exit.hGo, 10000), WAIT_OBJECT_0);
+    return 0;
+}
+
+/* One of the two threads exits before the message is done with */
+static void Test_CallbackExit(EXIT_KIND Kind)
+{
+    DWORD dwStart;
+    MSG msg;
+
+    winetest_push_context("Exit %u", Kind);
+    ZeroMemory(&s_Exit, sizeof(s_Exit));
+    s_Exit.Kind = Kind;
+    s_Exit.hReady = CreateEventW(NULL, FALSE, FALSE, NULL);
+    s_Exit.hGo = CreateEventW(NULL, FALSE, FALSE, NULL);
+
+    if (Kind == RECEIVER_EXITS)
+    {
+        s_Exit.hThread = CreateThread(NULL, 0, ExitReceiverThread, NULL, 0, NULL);
+        ok_long(WaitForSingleObject(s_Exit.hReady, 10000), WAIT_OBJECT_0);
+        ok(SendMessageCallbackW(s_Exit.hwnd, WM_APP, 0, 0, ExitCallback, 456), "It was not sent\n");
+    }
+    else
+    {
+        s_Exit.hwnd = CreateWindowW(L"SendMessageExit", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+        s_Exit.hThread = CreateThread(NULL, 0, ExitSenderThread, NULL, CREATE_SUSPENDED, NULL);
+        ResumeThread(s_Exit.hThread);
+        if (Kind == SENDER_EXITS_BEFORE)
+            ok_long(WaitForSingleObject(s_Exit.hThread, 10000), WAIT_OBJECT_0);
+    }
+
+    dwStart = GetTickCount();
+    while (!(Kind == RECEIVER_EXITS ? s_Exit.cCallbacks : s_Exit.cReceived) &&
+           GetTickCount() - dwStart < 10000)
+    {
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT);
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+    }
+
+    ok_long(s_Exit.cReceived, 1);
+    ok_long(s_Exit.cCallbacks, Kind == RECEIVER_EXITS ? 1 : 0);
+
+    ok_long(WaitForSingleObject(s_Exit.hThread, 10000), WAIT_OBJECT_0);
+    if (Kind != RECEIVER_EXITS)
+        DestroyWindow(s_Exit.hwnd);
+    CloseHandle(s_Exit.hThread);
+    CloseHandle(s_Exit.hReady);
+    CloseHandle(s_Exit.hGo);
+    winetest_pop_context();
+}
+
 START_TEST(SendMessageDestroy)
 {
     WNDCLASSW wc = { 0 };
@@ -175,6 +290,9 @@ START_TEST(SendMessageDestroy)
 
     wc.lpfnWndProc = TestProc;
     wc.lpszClassName = L"SendMessageDestroy";
+    ok(RegisterClassW(&wc) != 0, "No class\n");
+    wc.lpfnWndProc = ExitProc;
+    wc.lpszClassName = L"SendMessageExit";
     ok(RegisterClassW(&wc) != 0, "No class\n");
 
     /* More than once, because the messages are used again */
@@ -189,5 +307,11 @@ START_TEST(SendMessageDestroy)
     {
         Test_ThreadExit(SMTO_NORMAL);
         Test_ThreadExit(SMTO_BLOCK);
+    }
+    for (i = 0; i < 50; ++i)
+    {
+        Test_CallbackExit(SENDER_EXITS_BEFORE);
+        Test_CallbackExit(SENDER_EXITS_DURING);
+        Test_CallbackExit(RECEIVER_EXITS);
     }
 }

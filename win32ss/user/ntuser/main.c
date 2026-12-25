@@ -987,6 +987,9 @@ ExitThreadCallback(PETHREAD Thread)
 
     IntSetThreadDesktop(NULL, TRUE);
 
+    /* Nobody may answer to this thread any more, or wake it up */
+    MsqForgetCallBackSender(ptiCurrent);
+
     if (ptiCurrent->hEventQueueClient != NULL)
     {
        ObCloseHandle(ptiCurrent->hEventQueueClient, UserMode);
