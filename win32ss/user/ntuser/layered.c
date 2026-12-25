@@ -119,8 +119,9 @@ IntUpdateLayeredWindowI( PWND pWnd,
 
    if (info->pptDst)
    {
-      Offset.cx = info->pptDst->x - Window.left;
-      Offset.cy = info->pptDst->y - Window.top;
+      /* This is a screen position, for a child window, too */
+      Offset.cx = info->pptDst->x - pWnd->rcWindow.left;
+      Offset.cy = info->pptDst->y - pWnd->rcWindow.top;
       RECTL_vOffsetRect( &Client, Offset.cx, Offset.cy );
       RECTL_vOffsetRect( &Window, Offset.cx, Offset.cy );
       flags &= ~SWP_NOMOVE;
