@@ -496,7 +496,7 @@ EnumObjects(HDC hdc,
     ULONG ObjectsCount;
     ULONG Size;
     PVOID Buffer = NULL;
-    DWORD_PTR EndOfBuffer;
+    PBYTE Object;
     int Result = 0;
 
     switch (nObjectType)
@@ -530,12 +530,11 @@ EnumObjects(HDC hdc,
         return 0;
     }
 
-    EndOfBuffer = (DWORD_PTR)Buffer + (ObjectsCount * Size);
-    while ((DWORD_PTR)Buffer < EndOfBuffer)
+    for (Object = Buffer; ObjectsCount != 0; ObjectsCount--)
     {
-        Result = lpObjectFunc(Buffer, lParam);
+        Result = lpObjectFunc(Object, lParam);
         if (!Result) break;
-        Buffer = (PVOID)((DWORD_PTR)Buffer + Size);
+        Object += Size;
     }
 
     HeapFree(GetProcessHeap(), 0, Buffer);
