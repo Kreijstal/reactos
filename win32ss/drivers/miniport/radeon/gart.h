@@ -5,7 +5,7 @@
  * VM context 0 translates one flat range of GPU addresses through a table
  * of 64-bit entries in VRAM; VRAM itself stays in the system aperture and
  * passes through. */
-#define RADEON_GART_BYTES (256u << 20)
+#define RADEON_GART_BYTES (1024u << 20) /* radeon_gart_size_auto */
 #define RADEON_GART_PAGES (RADEON_GART_BYTES >> 12)
 #define RADEON_GART_TABLE_BYTES (RADEON_GART_PAGES * 8u)
 /* The VRAM the GART takes: the table, then the page that faults and

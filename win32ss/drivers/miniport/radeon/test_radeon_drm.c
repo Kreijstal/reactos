@@ -725,7 +725,7 @@ GartTests(void)
     Setup.Gart = 1;
     Flushed = Flushes;
     Drm = RadeonDrmCreate(&Setup);
-    CHECK(Drm && RadeonDrmGart(Drm) && strstr(KernelLog, "GTT 256M"));
+    CHECK(Drm && RadeonDrmGart(Drm) && strstr(KernelLog, "GTT 1024M"));
     CHECK(Regs[0x2064 / 4] == 0x55b && Regs[0x1400 / 4] == 0x0005c603 && Regs[0x1404 / 4] == 3 &&
           Regs[0x1408 / 4] == 0x00130006 && Regs[0x1410 / 4] == 0x11 && !Regs[0x1430 / 4]);
     CHECK(Regs[0x155c / 4] == Gtt >> 12 && Regs[0x157c / 4] == (VRAM_VA - 1) >> 12 &&
