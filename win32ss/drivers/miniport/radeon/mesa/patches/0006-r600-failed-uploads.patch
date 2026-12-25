@@ -1,0 +1,32 @@
+r600: survive failed uploads of constants and indices
+
+u_upload_data returns no buffer when the winsys has no memory left.
+r600_set_constant_buffer enabled the constant buffer all the same, and
+evergreen_emit_constant_buffers then read the address of buffer NULL; a draw
+with user indices did the same with its index buffer. Leave the constant
+buffer unbound, and skip the draw, as is done for 8-bit indices.
+
+--- a/src/gallium/drivers/r600/r600_state_common.c	2026-12-25 21:04:29.021946540 +0100
++++ b/src/gallium/drivers/r600/r600_state_common.c	2026-12-25 21:04:29.065947382 +0100
+@@ -1298,6 +1298,12 @@
+                                       input->buffer_size, 256, ptr,
+                                       &cb->buffer_offset, &cb->buffer);
+ 		}
++		if (unlikely(!cb->buffer)) {
++			/* Out of memory: there is nothing to bind. */
++			state->enabled_mask &= ~(1 << index);
++			state->dirty_mask &= ~(1 << index);
++			return;
++		}
+ 		/* account it in gtt */
+ 		rctx->b.gtt += input->buffer_size;
+ 	} else {
+@@ -2286,6 +2292,8 @@
+                                       draws[0].count * index_size, 256,
+ 				      (char*)info->index.user + start_offset,
+ 				      &index_offset, &indexbuf);
++			if (unlikely(!indexbuf))
++				return;
+ 			index_offset -= start_offset;
+ 			has_user_indices = false;
+ 		}
