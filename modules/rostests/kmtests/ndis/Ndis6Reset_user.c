@@ -12,6 +12,7 @@
  * NDIS 6 protocols on the same device are deregistered while one of their
  * handlers runs or the miniport still has their packet: NDIS unbinds them, and
  * the close ends only when nothing uses the protocol any more.
+ * Protocols that register while the adapter starts are bound to it afterwards.
  */
 
 #include <kmt_test.h>
@@ -110,6 +111,35 @@ TestClose(
     ok_eq_long(Results.SendCompletes, (LONG)(Mode == NDIS6CLOSE_SEND));
 }
 
+static
+VOID
+TestBind(
+    _In_ HANDLE Device)
+{
+    NDIS6BIND_RESULTS Results;
+    DWORD Returned = 0;
+    ULONG i;
+    BOOL Ok;
+
+    RtlZeroMemory(&Results, sizeof(Results));
+    Ok = DeviceIoControl(Device, IOCTL_NDIS6RESET_BIND, NULL, 0, &Results, sizeof(Results), &Returned, NULL);
+    ok(Ok, "IOCTL failed with %lu\n", GetLastError());
+    ok_eq_ulong(Returned, (ULONG)sizeof(Results));
+    if (!Ok || Returned != sizeof(Results))
+        return;
+
+    /* An adapter is offered to every protocol, once, and not before it runs */
+    ok_eq_long(Results.Registered, (LONG)NDIS6BIND_PROTOCOLS);
+    ok_eq_long(Results.EarlyBinds, 0L);
+    for (i = 0; i < NDIS6BIND_PROTOCOLS; i++)
+        ok(Results.Binds[i] == 1, "Protocol %lu: %ld binds\n", i, Results.Binds[i]);
+
+    /* A protocol does not go away while it binds */
+    ok_eq_hex(Results.Status, NDIS_STATUS_SUCCESS);
+    ok_eq_long(Results.LateBinds, 1L);
+    ok_eq_long(Results.GoneInHandler, 0L);
+}
+
 START_TEST(Ndis6Reset)
 {
     WCHAR InstanceId[MAX_DEVICE_ID_LEN];
@@ -134,6 +164,7 @@ START_TEST(Ndis6Reset)
     ok(Device != INVALID_HANDLE_VALUE, "Opening the device failed with %lu\n", GetLastError());
     if (Device != INVALID_HANDLE_VALUE)
     {
+        TestBind(Device);
         for (Mode = 0; Mode < NDIS6RESET_MODES; Mode++)
             TestReset(Device, Mode);
         /* Nothing is left of the pending ones */

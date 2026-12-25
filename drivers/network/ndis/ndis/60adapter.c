@@ -884,6 +884,13 @@ Ndis6UnbindProtocolsFromAdapter(
 
     /* NDIS 6 protocols (NdisOpenAdapterEx) */
     Ext = Adapter->IsNdis6 ? NDIS6_EXT(Adapter) : NULL;
+    if (Ext != NULL)
+    {
+        /* No protocol is offered this adapter any more */
+        Ndis6LockBindings();
+        Ext->Bindable = FALSE;
+        Ndis6UnlockBindings();
+    }
     while (Ext != NULL)
     {
         PNDIS6_PROTOCOL_BINDING Binding = NULL;
@@ -995,6 +1002,7 @@ Ndis6DestroyLogicalAdapter(
 
     /* Remove from the global adapter list so no new bind requests
      * can find this adapter. */
+    Ndis6LockBindings();
     KeAcquireSpinLock(&AdapterListLock, &OldIrql);
     if (Adapter->ListEntry.Flink && Adapter->ListEntry.Blink &&
         Adapter->ListEntry.Flink != &Adapter->ListEntry)
@@ -1004,6 +1012,7 @@ Ndis6DestroyLogicalAdapter(
         Adapter->ListEntry.Blink = NULL;
     }
     KeReleaseSpinLock(&AdapterListLock, OldIrql);
+    Ndis6UnlockBindings();
 
     /* Free DMA, interrupt, and other resources we may have set up
      * during MiniportInitializeEx. */
