@@ -281,6 +281,11 @@ float __cdecl nearbyintf(float x)
     return x;
 }
 
+#ifdef __clang__
+/* An inline function of <fenv.h>, that clang calls: this makes it exist here */
+extern int __cdecl feraiseexcept(int Excepts);
+#endif
+
 /* Windows long is 32 bits even on Win64. Check the rounded value in
  * double precision since (float)LONG_MAX rounds up to 2^31. */
 static long rounded_to_long(double value)
