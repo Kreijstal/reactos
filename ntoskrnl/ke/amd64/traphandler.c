@@ -64,18 +64,17 @@ KiDpcInterruptHandler(VOID)
         OldThread = Prcb->CurrentThread;
         NewThread = Prcb->NextThread;
 
-        /* Only this processor takes its next thread; others may replace it,
-         * never clear it, so the unlocked check above still holds */
-        ASSERT(NewThread != NULL);
-
         /*
          * If a reschedule IPI broke the idle halt (see KiIdleLoop, which now
          * idles at APC_LEVEL so this DISPATCH_VECTOR interrupt can be
          * delivered), don't swap here: KxQueueReadyThread would put the idle
          * thread onto the ready list. Leave NextThread set and return so the
          * idle loop performs its idle-aware switch instead.
+         *
+         * Another processor may also have taken the next thread since the
+         * unlocked check above (KiStealStandbyThread).
          */
-        if (OldThread == Prcb->IdleThread)
+        if ((OldThread == Prcb->IdleThread) || (NewThread == NULL))
         {
             KiReleasePrcbLock(Prcb);
         }

@@ -186,6 +186,80 @@ KiIsThreadSwapBusy(
 #endif
 }
 
+/*
+ * Take the thread that is on standby on another processor, with the locks of
+ * both held. It normally runs there at once. But when that processor stays at
+ * DISPATCH_LEVEL or above (in a long DPC, or a driver that holds a spin lock or
+ * stalls), the thread would wait for all of that time with other processors
+ * idle. Leave it alone within the clock tick it was readied in, for the usual
+ * case.
+ */
+static
+PKTHREAD
+KiStealStandbyThread(
+    _In_ PKPRCB Prcb,
+    _In_ PKPRCB Other)
+{
+    PKTHREAD Thread = Other->NextThread;
+    PKTHREAD Current = Other->CurrentThread;
+    PKTHREAD Replacement = NULL;
+    KPRIORITY MinimumPriority;
+
+    if ((Thread == NULL) || (Thread == Other->IdleThread))
+        return NULL;
+    ASSERT(Thread->State == Standby);
+    ASSERT(Thread->NextProcessor == Other->Number);
+
+    if (Thread->WaitTime == KeTickCount.LowPart)
+        return NULL;
+
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    if (!(Thread->Affinity.Mask & Prcb->SetMember))
+#else
+    if (!(Thread->Affinity & Prcb->SetMember))
+#endif
+        return NULL;
+
+    /* A thread that may no longer run on its processor needs a next thread to
+     * leave it for (KiUpdateEffectiveAffinityThread) */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    if ((Current != Other->IdleThread) && !(Current->Affinity.Mask & Other->SetMember))
+#else
+    if ((Current != Other->IdleThread) && !(Current->Affinity & Other->SetMember))
+#endif
+        return NULL;
+
+    if (KiIsThreadSwapBusy(Thread))
+    {
+        KiStealSkippedBusy[Prcb->Number] = TRUE;
+        return NULL;
+    }
+
+    /* The thread may have displaced another one that also is to preempt the
+     * current thread */
+    MinimumPriority = (Current == Other->IdleThread) ? 0 : Current->Priority + 1;
+    if (MinimumPriority <= HIGH_PRIORITY)
+        Replacement = KiSelectReadyThread(MinimumPriority, Other);
+
+    Other->NextThread = Replacement;
+    if (Replacement != NULL)
+    {
+        Replacement->State = Standby;
+    }
+    else if (Current == Other->IdleThread)
+    {
+        /* It stays idle */
+        InterlockedOrSetMember(&KiIdleSummary, Other->SetMember);
+    }
+    else
+    {
+        Current->Preempted = FALSE;
+    }
+
+    Thread->NextProcessor = Prcb->Number;
+    return Thread;
+}
+
 static
 PKTHREAD
 KiStealReadyThread(
@@ -200,8 +274,11 @@ KiStealReadyThread(
     for (Index = 0; Index < (ULONG)KeNumberProcessors; Index++)
     {
         Other = KiProcessorBlock[Index];
-        if ((Other == NULL) || (Other == Prcb) || (Other->ReadySummary == 0))
+        if ((Other == NULL) || (Other == Prcb) ||
+            ((Other->ReadySummary == 0) && (Other->NextThread == NULL)))
+        {
             continue;
+        }
 
         if (!KiTryToAcquirePrcbLock(Other))
             continue;
@@ -244,7 +321,10 @@ KiStealReadyThread(
             }
         }
 
+        Thread = KiStealStandbyThread(Prcb, Other);
         KiReleasePrcbLock(Other);
+        if (Thread != NULL)
+            return Thread;
     }
 
     return NULL;
@@ -281,8 +361,12 @@ KiIsThreadReadyElsewhere(
     for (Index = 0; Index < (ULONG)KeNumberProcessors; Index++)
     {
         Other = KiProcessorBlock[Index];
-        if ((Other != NULL) && (Other != Prcb) && (Other->ReadySummary != 0))
+        if ((Other != NULL) && (Other != Prcb) &&
+            ((Other->ReadySummary != 0) ||
+             ((Other->NextThread != NULL) && (Other->NextThread != Other->IdleThread))))
+        {
             return TRUE;
+        }
     }
 
     return FALSE;
@@ -497,6 +581,7 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
 
         /* Set the thread on standby and as the next thread */
         Thread->State = Standby;
+        Thread->WaitTime = KeTickCount.LowPart;
         Prcb->NextThread = Thread;
 
         /* Release the locks */
@@ -531,6 +616,7 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
 
             /* Put this one as the next one */
             Thread->State = Standby;
+            Thread->WaitTime = KeTickCount.LowPart;
             Prcb->NextThread = Thread;
 
             /* Put the displaced standby thread back on this PRCB's ready list. */
@@ -568,6 +654,7 @@ KiDeferredReadyThread(IN PKTHREAD Thread)
 
             /* Set the thread on standby and as the next thread */
             Thread->State = Standby;
+            Thread->WaitTime = KeTickCount.LowPart;
             Prcb->NextThread = Thread;
 
             /* Release the locks */
