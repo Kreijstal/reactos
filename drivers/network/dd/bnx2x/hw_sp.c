@@ -969,7 +969,7 @@ static int bnx2x_func_stop(struct bnx2x *bp)
 }
 
 /* Linux bnx2x_setup_queue for the leading queue: INIT (no ramrod), then SETUP.
- * No TPA, no VLAN stripping, Linux's flags otherwise. */
+ * No TPA; VLAN stripping as configured (Linux always strips). */
 static int bnx2x_setup_queue(struct bnx2x *bp)
 {
 	struct bnx2x_fastpath *fp = &bp->fp;
@@ -1003,7 +1003,7 @@ static int bnx2x_setup_queue(struct bnx2x *bp)
 	data->general.is_fcoe_flg = 0;
 	data->general.activate_flg = 1;
 	data->general.sp_client_id = fp->cl_id;
-	data->general.mtu = cpu_to_le16(ETH_DATA_LEN);
+	data->general.mtu = cpu_to_le16(bp->mtu);
 	data->general.func_id = BP_FUNC(bp);
 	data->general.cos = FIRST_TX_COS_INDEX;
 	data->general.traffic_type = LLFC_TRAFFIC_TYPE_NW;
@@ -1024,6 +1024,7 @@ static int bnx2x_setup_queue(struct bnx2x *bp)
 	data->rx.enable_dynamic_hc = 0;
 	data->rx.max_sges_for_packet = 0;
 	data->rx.client_qzone_id = fp->cl_qzone_id;
+	data->rx.inner_vlan_removal_enable_flg = bp->vlan_removal;
 	data->rx.max_agg_size = 0;
 	/* Always start in DROP_ALL mode */
 	data->rx.state = cpu_to_le16(CLIENT_INIT_RX_DATA_UCAST_DROP_ALL |

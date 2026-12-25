@@ -30,7 +30,8 @@ list(APPEND SOURCE
     oid.c
     bnx2x.h
     hw_internal.h
-    nic.h)
+    nic.h
+    offload.h)
 
 add_library(bnx2x MODULE ${SOURCE} ${BNX2X_LINUX_SOURCE} bnx2x.rc)
 set_module_type(bnx2x kernelmodedriver)

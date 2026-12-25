@@ -593,11 +593,107 @@ Bnx2xMapRegisters(
     return NDIS_STATUS_SUCCESS;
 }
 
+static ULONG
+Bnx2xReadInteger(
+    _In_ NDIS_HANDLE Configuration,
+    _In_ PCWSTR Name,
+    _In_ ULONG Default,
+    _In_ ULONG Minimum,
+    _In_ ULONG Maximum)
+{
+    PNDIS_CONFIGURATION_PARAMETER Parameter;
+    NDIS_STRING Keyword;
+    NDIS_STATUS Status;
+
+    NdisInitUnicodeString(&Keyword, Name);
+    NdisReadConfiguration(&Status, &Parameter, Configuration, &Keyword, NdisParameterInteger);
+    if (Status != NDIS_STATUS_SUCCESS || Parameter->ParameterType != NdisParameterInteger ||
+        Parameter->ParameterData.IntegerData < Minimum || Parameter->ParameterData.IntegerData > Maximum)
+    {
+        return Default;
+    }
+    return Parameter->ParameterData.IntegerData;
+}
+
+/* The standard keywords of the advanced properties */
+static VOID
+Bnx2xReadConfiguration(
+    _In_ PBNX2X_ADAPTER Adapter)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        ULONG Transmit;
+        ULONG Receive;
+    } Checksums[] =
+    {
+        { L"*IPChecksumOffloadIPv4", BNX2X_TX_IP4, BNX2X_RX_IP4 },
+        { L"*TCPChecksumOffloadIPv4", BNX2X_TX_TCP4, BNX2X_RX_TCP4 },
+        { L"*UDPChecksumOffloadIPv4", BNX2X_TX_UDP4, BNX2X_RX_UDP4 },
+        { L"*TCPChecksumOffloadIPv6", BNX2X_TX_TCP6, BNX2X_RX_TCP6 },
+        { L"*UDPChecksumOffloadIPv6", BNX2X_TX_UDP6, BNX2X_RX_UDP6 },
+    };
+    static const struct
+    {
+        PCWSTR Name;
+        ULONG Offload;
+    } LargeSends[] =
+    {
+        { L"*LsoV1IPv4", BNX2X_LSO1 },
+        { L"*LsoV2IPv4", BNX2X_LSO2_4 },
+        { L"*LsoV2IPv6", BNX2X_LSO2_6 },
+    };
+    NDIS_CONFIGURATION_OBJECT Object;
+    NDIS_HANDLE Configuration;
+    ULONG Offloads = 0, Value, i;
+
+    Adapter->Mtu = BNX2X_MTU;
+    Adapter->PriorityVlan = BNX2X_PRIORITY | BNX2X_VLAN;
+    Adapter->VlanId = 0;
+    Adapter->Offloads = BNX2X_ALL_OFFLOADS;
+
+    RtlZeroMemory(&Object, sizeof(Object));
+    Object.Header.Type = NDIS_OBJECT_TYPE_CONFIGURATION_OBJECT;
+    Object.Header.Revision = NDIS_CONFIGURATION_OBJECT_REVISION_1;
+    Object.Header.Size = NDIS_SIZEOF_CONFIGURATION_OBJECT_REVISION_1;
+    Object.NdisHandle = Adapter->MiniportHandle;
+    if (NdisOpenConfigurationEx(&Object, &Configuration) != NDIS_STATUS_SUCCESS)
+    {
+        DbgPrint("bnx2x: no configuration, the defaults are used\n");
+        return;
+    }
+
+    Adapter->Mtu = Bnx2xReadInteger(Configuration, L"*JumboPacket", BNX2X_MTU + ETH_HLEN,
+                                    BNX2X_MTU + ETH_HLEN, BNX2X_MAX_MTU + ETH_HLEN) - ETH_HLEN;
+    Adapter->PriorityVlan = Bnx2xReadInteger(Configuration, L"*PriorityVLANTag",
+                                             BNX2X_PRIORITY | BNX2X_VLAN, 0, BNX2X_PRIORITY | BNX2X_VLAN);
+    Adapter->VlanId = Bnx2xReadInteger(Configuration, L"VlanID", 0, 0, 4094);
+    for (i = 0; i < RTL_NUMBER_OF(Checksums); i++)
+    {
+        /* 0 disabled, 1 transmit, 2 receive, 3 both */
+        Value = Bnx2xReadInteger(Configuration, Checksums[i].Name, 3, 0, 3);
+        if (Value & 1)
+            Offloads |= Checksums[i].Transmit;
+        if (Value & 2)
+            Offloads |= Checksums[i].Receive;
+    }
+    for (i = 0; i < RTL_NUMBER_OF(LargeSends); i++)
+    {
+        if (Bnx2xReadInteger(Configuration, LargeSends[i].Name, 1, 0, 1))
+            Offloads |= LargeSends[i].Offload;
+    }
+    Adapter->Offloads = Offloads;
+    NdisCloseConfiguration(Configuration);
+}
+
 static NDIS_STATUS
 Bnx2xSetAttributes(
     _In_ PBNX2X_ADAPTER Adapter)
 {
     NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES General;
+    NDIS_MINIPORT_ADAPTER_OFFLOAD_ATTRIBUTES Offload;
+    NDIS_OFFLOAD DefaultOffloads, HardwareOffloads;
+    NDIS_STATUS Status;
 
     RtlZeroMemory(&General, sizeof(General));
     General.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES;
@@ -605,15 +701,15 @@ Bnx2xSetAttributes(
     General.Header.Size = sizeof(General);
     General.MediaType = NdisMedium802_3;
     General.PhysicalMediumType = NdisPhysicalMedium802_3;
-    General.MtuSize = BNX2X_MTU;
+    General.MtuSize = Adapter->Mtu;
     General.MaxXmitLinkSpeed = BNX2X_MAX_LINK_SPEED;
     General.MaxRcvLinkSpeed = BNX2X_MAX_LINK_SPEED;
     General.XmitLinkSpeed = NDIS_LINK_SPEED_UNKNOWN;
     General.RcvLinkSpeed = NDIS_LINK_SPEED_UNKNOWN;
     General.MediaConnectState = MediaConnectStateDisconnected;
     General.MediaDuplexState = MediaDuplexStateUnknown;
-    General.LookaheadSize = BNX2X_MTU;
-    General.MacOptions = BNX2X_MAC_OPTIONS;
+    General.LookaheadSize = Adapter->Mtu;
+    General.MacOptions = Bnx2xMacOptions(Adapter);
     General.SupportedPacketFilters = BNX2X_SUPPORTED_FILTERS;
     General.MaxMulticastListSize = BNX2X_MAX_MULTICAST;
     General.MacAddressLength = ETH_ALEN;
@@ -634,8 +730,21 @@ Bnx2xSetAttributes(
     General.SupportedOidList = (PNDIS_OID)Bnx2xSupportedOids;
     General.SupportedOidListLength = Bnx2xSupportedOidsLength;
 
+    Status = NdisMSetMiniportAttributes(Adapter->MiniportHandle,
+                                        (PNDIS_MINIPORT_ADAPTER_ATTRIBUTES)&General);
+    if (Status != NDIS_STATUS_SUCCESS)
+        return Status;
+
+    Bnx2xFillOffload(Adapter, &DefaultOffloads, Adapter->Offloads);
+    Bnx2xFillOffload(Adapter, &HardwareOffloads, BNX2X_ALL_OFFLOADS);
+    RtlZeroMemory(&Offload, sizeof(Offload));
+    Offload.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_OFFLOAD_ATTRIBUTES;
+    Offload.Header.Revision = NDIS_MINIPORT_ADAPTER_OFFLOAD_ATTRIBUTES_REVISION_1;
+    Offload.Header.Size = NDIS_SIZEOF_MINIPORT_ADAPTER_OFFLOAD_ATTRIBUTES_REVISION_1;
+    Offload.DefaultOffloadConfiguration = &DefaultOffloads;
+    Offload.HardwareOffloadCapabilities = &HardwareOffloads;
     return NdisMSetMiniportAttributes(Adapter->MiniportHandle,
-                                      (PNDIS_MINIPORT_ADAPTER_ATTRIBUTES)&General);
+                                      (PNDIS_MINIPORT_ADAPTER_ATTRIBUTES)&Offload);
 }
 
 /* Undoes as much of Bnx2xInitializeEx as was done */
@@ -693,7 +802,6 @@ Bnx2xInitializeEx(
     Adapter->Bp.context_os = Adapter;
     Adapter->Bp.ilt = &Adapter->Ilt;
     Adapter->Bp.ilt_lines = Adapter->IltLines;
-    Adapter->Lookahead = BNX2X_MTU;
     KeInitializeSpinLock(&Adapter->TxLock);
     KeInitializeSpinLock(&Adapter->RxLock);
     KeInitializeEvent(&Adapter->HwMutex, SynchronizationEvent, TRUE);
@@ -716,6 +824,14 @@ Bnx2xInitializeEx(
     Status = Bnx2xMapRegisters(Adapter, MiniportInitParameters->AllocatedResources);
     if (Status != NDIS_STATUS_SUCCESS)
         goto Failure;
+
+    Bnx2xReadConfiguration(Adapter);
+    Adapter->Lookahead = Adapter->Mtu;
+    Adapter->Bp.mtu = (u16)Adapter->Mtu;
+    Adapter->Bp.vlan_removal = Adapter->PriorityVlan != 0;
+    Bnx2xSizeBuffers(Adapter);
+    DbgPrint("bnx2x: MTU %lu, %lu byte buffers, 802.1p/Q %lu, VLAN ID %lu, offloads 0x%04lx\n",
+             Adapter->Mtu, Adapter->BufferSize, Adapter->PriorityVlan, Adapter->VlanId, Adapter->Offloads);
 
     Status = Bnx2xAllocateMemory(Adapter);
     if (Status != NDIS_STATUS_SUCCESS)

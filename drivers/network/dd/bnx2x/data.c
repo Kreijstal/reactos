@@ -5,10 +5,15 @@
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  *
  * Frames to send are copied into buffers of the driver, one BD each, after the
- * parsing BD the firmware wants. Received ones are handed to NDIS in the
- * buffer the firmware placed them in, and another one takes its place in the
- * BD ring. Ring handling follows Linux bnx2x_start_xmit, bnx2x_tx_int and
- * bnx2x_rx_int.
+ * parsing BD the firmware wants; a large send has its headers alone in the
+ * first BD and the rest in a second one, as Linux bnx2x_tx_split does, from a
+ * buffer of its own. Checksums, large sends and 802.1Q tags are set up in the
+ * start and parsing BDs as Linux bnx2x_start_xmit and FreeBSD bxe_tx_encap
+ * do. As the frame is copied, any layout of MDLs fits in these few BDs.
+ * Received ones are handed to NDIS in the buffer the firmware placed them in,
+ * and another one takes its place in the BD ring, with the checksum results
+ * and the stripped tag of the CQE. Ring handling follows Linux
+ * bnx2x_start_xmit, bnx2x_tx_int and bnx2x_rx_int.
  */
 
 #include "nic.h"
@@ -81,13 +86,34 @@ Bnx2xInitializeBuffer(
     _Out_ PBNX2X_BUFFER Buffer,
     _In_ ULONG Index)
 {
-    PBNX2X_DMA Block = &Adapter->Blocks[Index / BNX2X_BLOCK_BUFFERS];
-    ULONG Offset = (Index % BNX2X_BLOCK_BUFFERS) * BNX2X_BUFFER_SIZE;
+    ULONG PerBlock = BNX2X_BLOCK_SIZE / Adapter->BufferSize;
+    PBNX2X_DMA Block = &Adapter->Blocks[Index / PerBlock];
+    ULONG Offset = (Index % PerBlock) * Adapter->BufferSize;
 
     Buffer->Data = (PUCHAR)Block->Data + Offset;
     Buffer->Address.QuadPart = Block->Address.QuadPart + Offset;
-    Buffer->Mdl = NdisAllocateMdl(Adapter->MiniportHandle, Buffer->Data, BNX2X_BUFFER_SIZE);
+    Buffer->Mdl = NdisAllocateMdl(Adapter->MiniportHandle, Buffer->Data, Adapter->BufferSize);
     return Buffer->Mdl != NULL;
+}
+
+/**
+ * @brief
+ * Sizes the buffers for the MTU, as Linux bnx2x_set_rx_buf_size does: room for
+ * the firmware's alignment, the IP header padding, the Ethernet header with
+ * two tags and the frame check sequence.
+ */
+VOID
+Bnx2xSizeBuffers(
+    _In_ PBNX2X_ADAPTER Adapter)
+{
+    ULONG PerBlock;
+
+    Adapter->BufferSize = max(BNX2X_ALIGN(Adapter->Mtu + BNX2X_BUFFER_OVERHEAD, 64), BNX2X_BUFFER_SIZE);
+    Adapter->RxBufferCount = Adapter->BufferSize > BNX2X_BUFFER_SIZE ? BNX2X_RX_BUFFERS_JUMBO : BNX2X_RX_BUFFERS;
+    Adapter->RxPosted = Adapter->RxBufferCount / 2;
+    PerBlock = BNX2X_BLOCK_SIZE / Adapter->BufferSize;
+    Adapter->BlockCount = (BNX2X_TX_COUNT + Adapter->RxBufferCount + PerBlock - 1) / PerBlock;
+    ASSERT(Adapter->BlockCount <= BNX2X_MAX_BLOCKS);
 }
 
 /* All memory of the device: what the chip and the firmware use, and the buffers */
@@ -103,9 +129,9 @@ Bnx2xAllocateMemory(
     C_ASSERT(sizeof(struct bnx2x_slowpath) <= PAGE_SIZE);
     C_ASSERT(sizeof(struct host_sp_status_block) <= PAGE_SIZE);
     C_ASSERT(sizeof(struct host_hc_status_block_e2) <= PAGE_SIZE);
-    C_ASSERT(BNX2X_TX_COUNT * 2 <= MAX_TX_DESC_CNT * NUM_TX_RINGS + 1);
-    C_ASSERT(BNX2X_RX_POSTED <= MAX_RX_DESC_CNT * NUM_RX_RINGS - 2);
-    C_ASSERT(BNX2X_RX_POSTED <= MAX_RCQ_DESC_CNT * NUM_RCQ_RINGS - 2);
+    C_ASSERT(BNX2X_RX_BUFFERS / 2 <= MAX_RX_DESC_CNT * NUM_RX_RINGS - 2);
+    C_ASSERT(BNX2X_RX_BUFFERS / 2 <= MAX_RCQ_DESC_CNT * NUM_RCQ_RINGS - 2);
+    C_ASSERT(BNX2X_MAX_MTU + ETH_HLEN + BNX2X_VLAN_SIZE <= BNX2X_MAX_BUFFER_SIZE);
 
     if (!Bnx2xAllocateDma(Adapter, &Adapter->Slowpath, PAGE_SIZE, FALSE) ||
         !Bnx2xAllocateDma(Adapter, &Adapter->DefaultStatusBlock, PAGE_SIZE, FALSE) ||
@@ -142,7 +168,7 @@ Bnx2xAllocateMemory(
     bp->fp.rx_comp_mapping = Adapter->RcqRing.Address.QuadPart;
     bp->fp.tx_desc_ring = Adapter->TxRing.Data;
     bp->fp.tx_desc_mapping = Adapter->TxRing.Address.QuadPart;
-    bp->fp.rx_buf_size = BNX2X_BUFFER_SIZE;
+    bp->fp.rx_buf_size = Adapter->BufferSize;
 
     /* The ILT: the CDU line is the context page, the QM ones its pages */
     bp->ilt_lines[0].page = bp->context;
@@ -159,10 +185,24 @@ Bnx2xAllocateMemory(
     if (bp->strm == NULL)
         return NDIS_STATUS_RESOURCES;
 
-    for (i = 0; i < BNX2X_BLOCKS; i++)
+    for (i = 0; i < Adapter->BlockCount; i++)
     {
         if (!Bnx2xAllocateDma(Adapter, &Adapter->Blocks[i], BNX2X_BLOCK_SIZE, TRUE))
             return NDIS_STATUS_RESOURCES;
+    }
+
+    for (i = 0; i < BNX2X_LSO_BUFFERS; i++)
+    {
+        Buffer = &Adapter->LargeBuffers[i];
+        if (!Bnx2xAllocateDma(Adapter, &Adapter->LargeBlocks[i], BNX2X_LSO_SIZE, TRUE))
+            return NDIS_STATUS_RESOURCES;
+        Buffer->Data = Adapter->LargeBlocks[i].Data;
+        Buffer->Address = Adapter->LargeBlocks[i].Address;
+        Buffer->Mdl = NdisAllocateMdl(Adapter->MiniportHandle, Buffer->Data, BNX2X_LSO_SIZE);
+        if (Buffer->Mdl == NULL)
+            return NDIS_STATUS_RESOURCES;
+        Buffer->Next = Adapter->LargeFree;
+        Adapter->LargeFree = Buffer;
     }
 
     RtlZeroMemory(&Pool, sizeof(Pool));
@@ -182,7 +222,7 @@ Bnx2xAllocateMemory(
             return NDIS_STATUS_RESOURCES;
     }
 
-    for (i = 0; i < BNX2X_RX_BUFFERS; i++)
+    for (i = 0; i < Adapter->RxBufferCount; i++)
     {
         Buffer = &Adapter->RxBuffers[i];
         if (!Bnx2xInitializeBuffer(Adapter, Buffer, BNX2X_TX_COUNT + i))
@@ -226,10 +266,16 @@ Bnx2xFreeMemory(
         if (Adapter->TxBuffers[i].Mdl != NULL)
             NdisFreeMdl(Adapter->TxBuffers[i].Mdl);
     }
+    for (i = 0; i < BNX2X_LSO_BUFFERS; i++)
+    {
+        if (Adapter->LargeBuffers[i].Mdl != NULL)
+            NdisFreeMdl(Adapter->LargeBuffers[i].Mdl);
+        Bnx2xFreeDma(Adapter, &Adapter->LargeBlocks[i], TRUE);
+    }
     if (Adapter->RxPool != NULL)
         NdisFreeNetBufferListPool(Adapter->RxPool);
 
-    for (i = 0; i < BNX2X_BLOCKS; i++)
+    for (i = 0; i < BNX2X_MAX_BLOCKS; i++)
         Bnx2xFreeDma(Adapter, &Adapter->Blocks[i], TRUE);
 
     if (Adapter->Bp.strm != NULL)
@@ -248,42 +294,400 @@ Bnx2xFreeMemory(
     Bnx2xFreeDma(Adapter, &Adapter->Slowpath, FALSE);
 }
 
+/* CHECKSUMS ******************************************************************/
+
+#define BNX2X_ETHERTYPE_IPV4    0x0800
+#define BNX2X_ETHERTYPE_IPV6    0x86DD
+#define BNX2X_ETHERTYPE_VLAN    0x8100
+#define BNX2X_PROTOCOL_TCP      6
+#define BNX2X_PROTOCOL_UDP      17
+
+/* Where the headers of a frame are */
+typedef struct _BNX2X_HEADERS
+{
+    ULONG L3;               /* The IP header */
+    ULONG L4;               /* The TCP or UDP header */
+    ULONG L4Length;         /* With the payload */
+    UCHAR Protocol;
+    BOOLEAN Ipv6;
+    BOOLEAN Fragment;       /* An IPv4 fragment: no checksum of TCP or UDP */
+} BNX2X_HEADERS, *PBNX2X_HEADERS;
+
+static USHORT
+Bnx2xGet16(
+    _In_reads_(2) const UCHAR *Data)
+{
+    return (USHORT)(Data[0] << 8 | Data[1]);
+}
+
+static VOID
+Bnx2xPut16(
+    _Out_writes_(2) PUCHAR Data,
+    _In_ USHORT Value)
+{
+    Data[0] = (UCHAR)(Value >> 8);
+    Data[1] = (UCHAR)Value;
+}
+
+/* The one's complement sum of big-endian 16-bit words, not folded */
+static ULONG
+Bnx2xSum(
+    _In_reads_(Length) const UCHAR *Data,
+    _In_ ULONG Length,
+    _In_ ULONG Sum)
+{
+    ULONG i;
+
+    for (i = 0; i + 1 < Length; i += 2)
+        Sum += Bnx2xGet16(Data + i);
+    if (Length & 1)
+        Sum += (ULONG)Data[Length - 1] << 8;
+    /* Keep it from overflowing on 64 KB */
+    return (Sum & 0xFFFF) + (Sum >> 16);
+}
+
+static USHORT
+Bnx2xFold(
+    _In_ ULONG Sum)
+{
+    while (Sum >> 16)
+        Sum = (Sum & 0xFFFF) + (Sum >> 16);
+    return (USHORT)Sum;
+}
+
+/* The TCP or UDP pseudo header of L4Length bytes */
+static ULONG
+Bnx2xPseudoHeader(
+    _In_ const UCHAR *Data,
+    _In_ PBNX2X_HEADERS Headers,
+    _In_ ULONG L4Length)
+{
+    ULONG Sum;
+
+    if (Headers->Ipv6)
+        Sum = Bnx2xSum(Data + Headers->L3 + 8, 32, 0);
+    else
+        Sum = Bnx2xSum(Data + Headers->L3 + 12, 8, 0);
+    return Sum + Headers->Protocol + (L4Length >> 16) + (L4Length & 0xFFFF);
+}
+
+static ULONG
+Bnx2xChecksumOffset(
+    _In_ UCHAR Protocol)
+{
+    return Protocol == BNX2X_PROTOCOL_TCP ? 16 : 6;
+}
+
+/**
+ * @brief
+ * Finds the IP and the TCP or UDP header. With Large, the lengths in the IP
+ * header do not count: NDIS leaves them 0 for a large send.
+ */
+static BOOLEAN
+Bnx2xParseHeaders(
+    _In_reads_(Length) const UCHAR *Data,
+    _In_ ULONG Length,
+    _In_ BOOLEAN Large,
+    _Out_ PBNX2X_HEADERS Headers)
+{
+    ULONG Offset = ETH_HLEN, HeaderLength, Total;
+    USHORT Type;
+
+    RtlZeroMemory(Headers, sizeof(*Headers));
+    if (Length < ETH_HLEN)
+        return FALSE;
+    Type = Bnx2xGet16(Data + 12);
+    if (Type == BNX2X_ETHERTYPE_VLAN && Length >= ETH_HLEN + BNX2X_VLAN_SIZE)
+    {
+        Type = Bnx2xGet16(Data + 16);
+        Offset += BNX2X_VLAN_SIZE;
+    }
+    Headers->L3 = Offset;
+
+    if (Type == BNX2X_ETHERTYPE_IPV4)
+    {
+        if (Length < Offset + 20 || (Data[Offset] >> 4) != 4)
+            return FALSE;
+        HeaderLength = (Data[Offset] & 0xF) * 4;
+        Total = Large ? Length - Offset : Bnx2xGet16(Data + Offset + 2);
+        if (HeaderLength < 20 || Total < HeaderLength || Offset + Total > Length)
+            return FALSE;
+        Headers->Protocol = Data[Offset + 9];
+        Headers->Fragment = (Data[Offset + 6] & 0x3F) != 0 || Data[Offset + 7] != 0;
+        Headers->L4 = Offset + HeaderLength;
+        Headers->L4Length = Total - HeaderLength;
+        return TRUE;
+    }
+
+    if (Type == BNX2X_ETHERTYPE_IPV6)
+    {
+        if (Length < Offset + 40 || (Data[Offset] >> 4) != 6)
+            return FALSE;
+        Total = Large ? Length - Offset - 40 : Bnx2xGet16(Data + Offset + 4);
+        if (Offset + 40 + Total > Length)
+            return FALSE;
+        /* Extension headers are not offloaded: the next header must be it */
+        Headers->Protocol = Data[Offset + 6];
+        Headers->Ipv6 = TRUE;
+        Headers->L4 = Offset + 40;
+        Headers->L4Length = Total;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+/* What the device needs to know of a frame to send */
+typedef struct _BNX2X_TX_FRAME
+{
+    UCHAR BdFlags;
+    USHORT Tag;             /* With ETH_TX_BD_FLAGS_VLAN_MODE set */
+    ULONG ParsingData;
+    ULONG HeaderLength;     /* A large send: the headers, alone in the first BD */
+    ULONG Payload;          /* A large send: its TCP payload */
+} BNX2X_TX_FRAME, *PBNX2X_TX_FRAME;
+
+/* The checksums the device does not do: an IPv4 header behind a tag */
+static VOID
+Bnx2xSoftwareChecksums(
+    _Inout_ PUCHAR Data,
+    _In_ PBNX2X_HEADERS Headers,
+    _In_ BOOLEAN IpHeader,
+    _In_ BOOLEAN Transport)
+{
+    PUCHAR Field;
+    USHORT Checksum;
+
+    if (IpHeader)
+    {
+        Field = Data + Headers->L3 + 10;
+        Bnx2xPut16(Field, 0);
+        Bnx2xPut16(Field, (USHORT)~Bnx2xFold(Bnx2xSum(Data + Headers->L3, Headers->L4 - Headers->L3, 0)));
+    }
+    if (Transport)
+    {
+        Field = Data + Headers->L4 + Bnx2xChecksumOffset(Headers->Protocol);
+        Bnx2xPut16(Field, 0);
+        Checksum = (USHORT)~Bnx2xFold(Bnx2xSum(Data + Headers->L4, Headers->L4Length,
+                                               Bnx2xPseudoHeader(Data, Headers, Headers->L4Length)));
+        if (Checksum == 0 && Headers->Protocol == BNX2X_PROTOCOL_UDP)
+            Checksum = 0xFFFF;
+        Bnx2xPut16(Field, Checksum);
+    }
+}
+
+/**
+ * @brief
+ * Has the device compute the TCP or UDP checksum. As Linux does for
+ * CHECKSUM_PARTIAL, the checksum field holds the sum of the pseudo header.
+ */
+static VOID
+Bnx2xOffloadTransport(
+    _Inout_ PUCHAR Data,
+    _In_ PBNX2X_HEADERS Headers,
+    _In_ ULONG L4Length,
+    _Inout_ PBNX2X_TX_FRAME Frame)
+{
+    Bnx2xPut16(Data + Headers->L4 + Bnx2xChecksumOffset(Headers->Protocol),
+               Bnx2xFold(Bnx2xPseudoHeader(Data, Headers, L4Length)));
+
+    Frame->BdFlags |= ETH_TX_BD_FLAGS_L4_CSUM;
+    if (Headers->Ipv6)
+        Frame->BdFlags |= ETH_TX_BD_FLAGS_IPV6;
+    if (Headers->Protocol == BNX2X_PROTOCOL_UDP)
+        Frame->BdFlags |= ETH_TX_BD_FLAGS_IS_UDP;
+
+    Frame->ParsingData |= ((Headers->L4 >> 1) << ETH_TX_PARSE_BD_E2_L4_HDR_START_OFFSET_W_SHIFT) &
+                          ETH_TX_PARSE_BD_E2_L4_HDR_START_OFFSET_W;
+    if (Headers->Protocol == BNX2X_PROTOCOL_TCP)
+    {
+        Frame->ParsingData |= ((Data[Headers->L4 + 12] >> 4) << ETH_TX_PARSE_BD_E2_TCP_HDR_LENGTH_DW_SHIFT) &
+                              ETH_TX_PARSE_BD_E2_TCP_HDR_LENGTH_DW;
+    }
+}
+
+/* The checksums of NDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO that are enabled */
+static VOID
+Bnx2xChecksumFrame(
+    _In_ PBNX2X_ADAPTER Adapter,
+    _In_ PNET_BUFFER_LIST Nbl,
+    _Inout_ PUCHAR Data,
+    _In_ ULONG Length,
+    _Inout_ PBNX2X_TX_FRAME Frame)
+{
+    NDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO Info;
+    ULONG Offloads = Adapter->Offloads;
+    BNX2X_HEADERS Headers;
+    BOOLEAN IpHeader = FALSE, Transport = FALSE;
+
+    Info.Value = NET_BUFFER_LIST_INFO(Nbl, TcpIpChecksumNetBufferListInfo);
+    if (!Info.Transmit.IsIPv4 && !Info.Transmit.IsIPv6)
+        return;
+    if (!Bnx2xParseHeaders(Data, Length, FALSE, &Headers) || Headers.Ipv6 != !!Info.Transmit.IsIPv6)
+        return;
+
+    if (!Headers.Ipv6 && Info.Transmit.IpHeaderChecksum && (Offloads & BNX2X_TX_IP4))
+        IpHeader = TRUE;
+
+    if (!Headers.Fragment &&
+        ((Info.Transmit.TcpChecksum && Headers.Protocol == BNX2X_PROTOCOL_TCP &&
+          Headers.L4Length >= 20 &&
+          (Offloads & (Headers.Ipv6 ? BNX2X_TX_TCP6 : BNX2X_TX_TCP4))) ||
+         (Info.Transmit.UdpChecksum && Headers.Protocol == BNX2X_PROTOCOL_UDP &&
+          Headers.L4Length >= 8 &&
+          (Offloads & (Headers.Ipv6 ? BNX2X_TX_UDP6 : BNX2X_TX_UDP4)))))
+    {
+        Transport = TRUE;
+    }
+
+    /* The device finds the IP header after a tag it inserts, not one in the frame */
+    if (Headers.L3 != ETH_HLEN)
+    {
+        Bnx2xSoftwareChecksums(Data, &Headers, IpHeader, Transport);
+        return;
+    }
+
+    if (IpHeader)
+    {
+        Bnx2xPut16(Data + Headers.L3 + 10, 0);
+        Frame->BdFlags |= ETH_TX_BD_FLAGS_IP_CSUM;
+    }
+    if (Transport)
+        Bnx2xOffloadTransport(Data, &Headers, Headers.L4Length, Frame);
+}
+
+/**
+ * @brief
+ * Sets up a large send of NDIS_TCP_LARGE_SEND_OFFLOAD_NET_BUFFER_LIST_INFO:
+ * the device cuts the TCP payload in pieces of the MSS and fixes the length,
+ * the ID and the checksum of each IP header, and the sequence number, the flags
+ * and the checksum of each TCP header. Returns FALSE if it can't be sent.
+ */
+static BOOLEAN
+Bnx2xLargeSend(
+    _In_ PBNX2X_ADAPTER Adapter,
+    _In_ PNET_BUFFER_LIST Nbl,
+    _Inout_ PUCHAR Data,
+    _In_ ULONG Length,
+    _Inout_ PBNX2X_TX_FRAME Frame)
+{
+    NDIS_TCP_LARGE_SEND_OFFLOAD_NET_BUFFER_LIST_INFO Info;
+    ULONG Offloads = Adapter->Offloads, Mss, TcpLength;
+    BNX2X_HEADERS Headers;
+    BOOLEAN Ipv6;
+
+    Info.Value = NET_BUFFER_LIST_INFO(Nbl, TcpLargeSendNetBufferListInfo);
+    Mss = Info.LsoV1Transmit.MSS;
+    if (Info.Transmit.Type == NDIS_TCP_LARGE_SEND_OFFLOAD_V1_TYPE)
+    {
+        Ipv6 = FALSE;
+        if (!(Offloads & BNX2X_LSO1))
+            return FALSE;
+    }
+    else
+    {
+        Ipv6 = Info.LsoV2Transmit.IPVersion == NDIS_TCP_LARGE_SEND_OFFLOAD_IPv6;
+        if (!(Offloads & (Ipv6 ? BNX2X_LSO2_6 : BNX2X_LSO2_4)))
+            return FALSE;
+    }
+
+    /* No tag in the frame, TCP where NDIS says */
+    if (!Bnx2xParseHeaders(Data, Length, TRUE, &Headers) || Headers.Ipv6 != Ipv6 ||
+        Headers.L3 != ETH_HLEN || Headers.Protocol != BNX2X_PROTOCOL_TCP || Headers.Fragment ||
+        Headers.L4 != Info.LsoV1Transmit.TcpHeaderOffset || Headers.L4Length < 20)
+    {
+        return FALSE;
+    }
+    TcpLength = (Data[Headers.L4 + 12] >> 4) * 4;
+    if (TcpLength < 20 || TcpLength > Headers.L4Length)
+        return FALSE;
+
+    Frame->HeaderLength = Headers.L4 + TcpLength;
+    Frame->Payload = Length - Frame->HeaderLength;
+    if (Mss == 0 || Mss > Adapter->Mtu - (Frame->HeaderLength - ETH_HLEN) ||
+        Frame->Payload > BNX2X_LSO_MAX_OFFLOAD)
+    {
+        return FALSE;
+    }
+
+    /* The lengths of the whole, as Linux has them */
+    if (Ipv6)
+    {
+        Bnx2xPut16(Data + Headers.L3 + 4, (USHORT)Headers.L4Length);
+    }
+    else
+    {
+        Bnx2xPut16(Data + Headers.L3 + 2, (USHORT)(Length - Headers.L3));
+        Bnx2xPut16(Data + Headers.L3 + 10, 0);
+        Frame->BdFlags |= ETH_TX_BD_FLAGS_IP_CSUM;
+    }
+
+    Bnx2xOffloadTransport(Data, &Headers, Headers.L4Length, Frame);
+    Frame->BdFlags |= ETH_TX_BD_FLAGS_SW_LSO;
+    Frame->ParsingData |= (Mss << ETH_TX_PARSE_BD_E2_LSO_MSS_SHIFT) & ETH_TX_PARSE_BD_E2_LSO_MSS;
+    Adapter->TxLargeSends++;
+    return TRUE;
+}
+
+/**
+ * @brief
+ * The 802.1Q tag of NDIS_NET_BUFFER_LIST_8021Q_INFO, or of the VLAN ID that
+ * is set. Returns FALSE for a VLAN the adapter is not in.
+ */
+static BOOLEAN
+Bnx2xTagFrame(
+    _In_ PBNX2X_ADAPTER Adapter,
+    _In_ PNET_BUFFER_LIST Nbl,
+    _Inout_ PBNX2X_TX_FRAME Frame)
+{
+    NDIS_NET_BUFFER_LIST_8021Q_INFO Info;
+    ULONG VlanId = Adapter->VlanId, Priority, Tag;
+
+    Info.Value = NET_BUFFER_LIST_INFO(Nbl, Ieee8021QNetBufferListInfo);
+    Priority = (Adapter->PriorityVlan & BNX2X_PRIORITY) ? Info.TagHeader.UserPriority : 0;
+    if (Info.TagHeader.VlanId != 0)
+    {
+        if (!(Adapter->PriorityVlan & BNX2X_VLAN) || (VlanId != 0 && VlanId != Info.TagHeader.VlanId))
+            return FALSE;
+        VlanId = Info.TagHeader.VlanId;
+    }
+
+    Tag = Priority << 13 | Info.TagHeader.CanonicalFormatId << 12 | VlanId;
+    if (Tag != 0)
+    {
+        Frame->Tag = (USHORT)Tag;
+        Frame->BdFlags |= X_ETH_OUTBAND_VLAN << ETH_TX_BD_FLAGS_VLAN_MODE_SHIFT;
+    }
+    return TRUE;
+}
+
 /* TRANSMIT *******************************************************************/
 
-/* Copies a frame and returns its length, or 0 if it can't be sent */
-static ULONG
+/* Copies a frame of Length bytes */
+static BOOLEAN
 Bnx2xCopyFrame(
     _In_ PNET_BUFFER NetBuffer,
-    _Out_writes_(BNX2X_BUFFER_SIZE) PUCHAR Data)
+    _Out_writes_(Length) PUCHAR Data,
+    _In_ ULONG Length)
 {
     PMDL Mdl = NET_BUFFER_CURRENT_MDL(NetBuffer);
     ULONG Offset = NET_BUFFER_CURRENT_MDL_OFFSET(NetBuffer);
-    ULONG Length = NET_BUFFER_DATA_LENGTH(NetBuffer);
     ULONG Copied, Part;
     PUCHAR Source;
-
-    if (Length < BNX2X_HEADER_SIZE || Length > BNX2X_MTU + BNX2X_HEADER_SIZE + BNX2X_VLAN_SIZE)
-        return 0;
 
     for (Copied = 0; Copied < Length; Copied += Part, Mdl = Mdl->Next, Offset = 0)
     {
         if (Mdl == NULL)
-            return 0;
+            return FALSE;
         Part = min(MmGetMdlByteCount(Mdl) - Offset, Length - Copied);
         if (Part == 0)
             continue;
         Source = MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority);
         if (Source == NULL)
-            return 0;
+            return FALSE;
         RtlCopyMemory(Data + Copied, Source + Offset, Part);
     }
-
-    if (Length < BNX2X_MIN_FRAME)
-    {
-        RtlZeroMemory(Data + Length, BNX2X_MIN_FRAME - Length);
-        Length = BNX2X_MIN_FRAME;
-    }
-    return Length;
+    return TRUE;
 }
 
 /* One NET_BUFFER of the list is done. Moves the list to Done after its last one. */
@@ -305,6 +709,80 @@ Bnx2xTxUsed(
     return (USHORT)(fp->tx_bd_prod - fp->tx_bd_cons);
 }
 
+/* A large send wants this, the TCP payload it sent */
+#define BNX2X_NB_PAYLOAD(Nb)  (*(ULONG_PTR *)&NET_BUFFER_MINIPORT_RESERVED(Nb)[0])
+
+static BOOLEAN
+Bnx2xIsLargeSend(
+    _In_ PNET_BUFFER_LIST Nbl)
+{
+    NDIS_TCP_LARGE_SEND_OFFLOAD_NET_BUFFER_LIST_INFO Info;
+
+    Info.Value = NET_BUFFER_LIST_INFO(Nbl, TcpLargeSendNetBufferListInfo);
+    return Info.LsoV1Transmit.MSS != 0;
+}
+
+/* After the last NET_BUFFER of a large send: what NDIS wants to know of it */
+static VOID
+Bnx2xLargeSendDone(
+    _In_ PNET_BUFFER_LIST Nbl)
+{
+    NDIS_TCP_LARGE_SEND_OFFLOAD_NET_BUFFER_LIST_INFO Info;
+    ULONG Type;
+
+    Info.Value = NET_BUFFER_LIST_INFO(Nbl, TcpLargeSendNetBufferListInfo);
+    Type = Info.Transmit.Type;
+    Info.Value = NULL;
+    Info.Transmit.Type = Type;
+    if (Type == NDIS_TCP_LARGE_SEND_OFFLOAD_V1_TYPE && NET_BUFFER_LIST_STATUS(Nbl) == NDIS_STATUS_SUCCESS)
+        Info.LsoV1TransmitComplete.TcpPayload = (ULONG)BNX2X_NB_PAYLOAD(NET_BUFFER_LIST_FIRST_NB(Nbl));
+    NET_BUFFER_LIST_INFO(Nbl, TcpLargeSendNetBufferListInfo) = Info.Value;
+}
+
+/**
+ * @brief
+ * Copies a frame to send into Buffer and works out its BDs. Returns its length,
+ * or 0 if it can't be sent.
+ */
+static ULONG
+Bnx2xPrepareFrame(
+    _In_ PBNX2X_ADAPTER Adapter,
+    _In_ PNET_BUFFER_LIST Nbl,
+    _In_ PNET_BUFFER NetBuffer,
+    _In_ BOOLEAN Large,
+    _Out_ PUCHAR Data,
+    _Out_ PBNX2X_TX_FRAME Frame)
+{
+    ULONG Length = NET_BUFFER_DATA_LENGTH(NetBuffer);
+
+    RtlZeroMemory(Frame, sizeof(*Frame));
+    if (Length < BNX2X_HEADER_SIZE ||
+        Length > (Large ? BNX2X_LSO_SIZE : Adapter->Mtu + BNX2X_HEADER_SIZE + BNX2X_VLAN_SIZE) ||
+        !Bnx2xCopyFrame(NetBuffer, Data, Length) ||
+        !Bnx2xTagFrame(Adapter, Nbl, Frame))
+    {
+        return 0;
+    }
+
+    if (Large)
+    {
+        if (!Bnx2xLargeSend(Adapter, Nbl, Data, Length, Frame))
+            return 0;
+        BNX2X_NB_PAYLOAD(NET_BUFFER_LIST_FIRST_NB(Nbl)) += Frame->Payload;
+    }
+    else
+    {
+        Bnx2xChecksumFrame(Adapter, Nbl, Data, Length, Frame);
+    }
+
+    if (Length < BNX2X_MIN_FRAME)
+    {
+        RtlZeroMemory(Data + Length, BNX2X_MIN_FRAME - Length);
+        Length = BNX2X_MIN_FRAME;
+    }
+    return Length;
+}
+
 /* Gives waiting frames to the device while there is room. Called with TxLock held. */
 static VOID
 Bnx2xTransmitPending(
@@ -315,61 +793,103 @@ Bnx2xTransmitPending(
     struct bnx2x_fastpath *fp = &bp->fp;
     struct eth_tx_start_bd *tx_start_bd;
     struct eth_tx_parse_bd_e2 *pbd_e2;
+    struct eth_tx_bd *tx_data_bd;
+    BNX2X_TX_FRAME Frame;
     PNET_BUFFER_LIST Nbl;
     PNET_BUFFER NetBuffer;
-    PBNX2X_BUFFER Buffer;
-    ULONG Length, Kind;
-    u32 parsing_data;
+    PBNX2X_BUFFER Slot, Buffer;
+    ULONG Length, Kind, FirstLength;
     u16 bd_prod, nbd;
-    BOOLEAN Kick = FALSE;
+    BOOLEAN Large, Kick = FALSE;
 
     while ((Nbl = Adapter->TxPending.Head) != NULL &&
            (USHORT)(fp->tx_pkt_prod - fp->tx_pkt_cons) < BNX2X_TX_COUNT &&
-           Bnx2xTxUsed(fp) + 3 <= BNX2X_TX_MAX_USED)
+           Bnx2xTxUsed(fp) + BNX2X_TX_MAX_BDS <= BNX2X_TX_MAX_USED)
     {
-        /* Take it off the queue with its last frame: it can be completed then */
         NetBuffer = BNX2X_NBL_NEXT(Nbl);
+        Slot = &Adapter->TxBuffers[fp->tx_pkt_prod % BNX2X_TX_COUNT];
+
+        /* A large send that does not fit a buffer waits for a large one */
+        Large = Bnx2xIsLargeSend(Nbl);
+        Buffer = Slot;
+        if (Large && NET_BUFFER_DATA_LENGTH(NetBuffer) > Adapter->BufferSize)
+        {
+            if (Adapter->LargeFree == NULL)
+                break;
+            Buffer = Adapter->LargeFree;
+        }
+
+        /* Take it off the queue with its last frame: it can be completed then */
+        if (NetBuffer == NET_BUFFER_LIST_FIRST_NB(Nbl))
+            BNX2X_NB_PAYLOAD(NetBuffer) = 0;
         BNX2X_NBL_NEXT(Nbl) = NET_BUFFER_NEXT_NB(NetBuffer);
         if (BNX2X_NBL_NEXT(Nbl) == NULL)
             Adapter->TxPending.Head = NET_BUFFER_LIST_NEXT_NBL(Nbl);
 
-        Buffer = &Adapter->TxBuffers[fp->tx_pkt_prod % BNX2X_TX_COUNT];
-        Length = Bnx2xCopyFrame(NetBuffer, Buffer->Data);
+        Length = Bnx2xPrepareFrame(Adapter, Nbl, NetBuffer, Large, Buffer->Data, &Frame);
         if (Length == 0)
         {
             NET_BUFFER_LIST_STATUS(Nbl) = NDIS_STATUS_INVALID_PACKET;
             Adapter->TxErrors++;
+        }
+        if (Large && BNX2X_NBL_NEXT(Nbl) == NULL)
+            Bnx2xLargeSendDone(Nbl);
+        if (Length == 0)
+        {
             Bnx2xCompleteNetBuffer(Nbl, Done);
             continue;
+        }
+
+        if (Buffer != Slot)
+        {
+            Adapter->LargeFree = Buffer->Next;
+            Slot->Large = Buffer;
         }
 
         Kind = Bnx2xFrameKind(Buffer->Data);
         Adapter->TxFrames[Kind]++;
         Adapter->TxBytes[Kind] += Length;
         KeFlushIoBuffers(Buffer->Mdl, FALSE, TRUE);
-        Buffer->NetBufferList = Nbl;
+        Slot->NetBufferList = Nbl;
 
-        /* The start BD, with the frame */
+        /* The start BD, with the frame or its headers */
+        FirstLength = (Frame.BdFlags & ETH_TX_BD_FLAGS_SW_LSO) && Length > Frame.HeaderLength ?
+                      Frame.HeaderLength : Length;
         bd_prod = TX_BD(fp->tx_bd_prod);
         tx_start_bd = &fp->tx_desc_ring[bd_prod].start_bd;
         RtlZeroMemory(tx_start_bd, sizeof(*tx_start_bd));
-        tx_start_bd->bd_flags.as_bitfield = ETH_TX_BD_FLAGS_START_BD;
+        tx_start_bd->bd_flags.as_bitfield = ETH_TX_BD_FLAGS_START_BD | Frame.BdFlags;
         tx_start_bd->general_data = 1 << ETH_TX_START_BD_HDR_NBDS_SHIFT;
-        tx_start_bd->vlan_or_ethertype = cpu_to_le16(fp->tx_pkt_prod);
+        if (Frame.BdFlags & ETH_TX_BD_FLAGS_VLAN_MODE)
+            tx_start_bd->vlan_or_ethertype = cpu_to_le16(Frame.Tag);
+        else
+            tx_start_bd->vlan_or_ethertype = cpu_to_le16(fp->tx_pkt_prod);
         tx_start_bd->addr_hi = cpu_to_le32(U64_HI(Buffer->Address.QuadPart));
         tx_start_bd->addr_lo = cpu_to_le32(U64_LO(Buffer->Address.QuadPart));
-        tx_start_bd->nbytes = cpu_to_le16((u16)Length);
+        tx_start_bd->nbytes = cpu_to_le16((u16)FirstLength);
         nbd = 2;
 
-        /* The parsing BD: no offloads, the kind of destination */
+        /* The parsing BD: the offloads, the kind of destination */
         bd_prod = TX_BD(NEXT_TX_IDX(bd_prod));
         pbd_e2 = &fp->tx_desc_ring[bd_prod].parse_bd_e2;
         RtlZeroMemory(pbd_e2, sizeof(*pbd_e2));
-        parsing_data = 0;
-        SET_FLAG(parsing_data, ETH_TX_PARSE_BD_E2_ETH_ADDR_TYPE,
+        SET_FLAG(Frame.ParsingData, ETH_TX_PARSE_BD_E2_ETH_ADDR_TYPE,
                  Kind == BNX2X_DIRECTED ? UNICAST_ADDRESS :
                  Kind == BNX2X_BROADCAST ? BROADCAST_ADDRESS : MULTICAST_ADDRESS);
-        pbd_e2->parsing_data = cpu_to_le32(parsing_data);
+        pbd_e2->parsing_data = cpu_to_le32(Frame.ParsingData);
+
+        /* The payload of a large send, as Linux bnx2x_tx_split puts it */
+        if (FirstLength != Length)
+        {
+            bd_prod = TX_BD(NEXT_TX_IDX(bd_prod));
+            tx_data_bd = &fp->tx_desc_ring[bd_prod].reg_bd;
+            RtlZeroMemory(tx_data_bd, sizeof(*tx_data_bd));
+            tx_data_bd->addr_hi = cpu_to_le32(U64_HI(Buffer->Address.QuadPart + FirstLength));
+            tx_data_bd->addr_lo = cpu_to_le32(U64_LO(Buffer->Address.QuadPart + FirstLength));
+            tx_data_bd->nbytes = cpu_to_le16((u16)(Length - FirstLength));
+            tx_data_bd->total_pkt_bytes = cpu_to_le16((u16)Length);
+            nbd++;
+        }
 
         tx_start_bd->nbd = cpu_to_le16(nbd);
         bd_prod = TX_BD(NEXT_TX_IDX(bd_prod));
@@ -379,7 +899,7 @@ Bnx2xTransmitPending(
         fp->tx_pkt_prod++;
         fp->tx_db.data.prod += nbd;
         fp->tx_bd_prod += nbd;
-        Buffer->BdAfter = fp->tx_bd_prod;
+        Slot->BdAfter = fp->tx_bd_prod;
         Kick = TRUE;
     }
 
@@ -389,6 +909,21 @@ Bnx2xTransmitPending(
         KeMemoryBarrier();
         DOORBELL_RELAXED(bp, fp->cid, fp->tx_db.raw);
     }
+}
+
+/* A frame is sent, or will never be: its slot is free again */
+static VOID
+Bnx2xFreeTransmit(
+    _In_ PBNX2X_ADAPTER Adapter,
+    _Inout_ PBNX2X_BUFFER Slot)
+{
+    if (Slot->Large != NULL)
+    {
+        Slot->Large->Next = Adapter->LargeFree;
+        Adapter->LargeFree = Slot->Large;
+        Slot->Large = NULL;
+    }
+    Slot->NetBufferList = NULL;
 }
 
 /* Takes back the frames that the device has sent. Called with TxLock held. */
@@ -408,7 +943,7 @@ Bnx2xReclaimTransmits(
     {
         Buffer = &Adapter->TxBuffers[fp->tx_pkt_cons % BNX2X_TX_COUNT];
         Bnx2xCompleteNetBuffer(Buffer->NetBufferList, Done);
-        Buffer->NetBufferList = NULL;
+        Bnx2xFreeTransmit(Adapter, Buffer);
         fp->tx_bd_cons = Buffer->BdAfter;
         fp->tx_pkt_cons++;
     }
@@ -438,7 +973,7 @@ Bnx2xFlushTransmits(
         NET_BUFFER_LIST_STATUS(Buffer->NetBufferList) = Status;
         Adapter->TxErrors++;
         Bnx2xCompleteNetBuffer(Buffer->NetBufferList, &Done);
-        Buffer->NetBufferList = NULL;
+        Bnx2xFreeTransmit(Adapter, Buffer);
         fp->tx_bd_cons = Buffer->BdAfter;
         fp->tx_pkt_cons++;
     }
@@ -568,7 +1103,7 @@ Bnx2xPrepareRings(
     }
 
     RtlZeroMemory(fp->rx_desc_ring, BCM_PAGE_SIZE * NUM_RX_RINGS);
-    for (i = 0; i < BNX2X_RX_POSTED && Adapter->RxFree != NULL; i++)
+    for (i = 0; i < Adapter->RxPosted && Adapter->RxFree != NULL; i++)
     {
         Buffer = Adapter->RxFree;
         Adapter->RxFree = Buffer->Next;
@@ -585,6 +1120,76 @@ Bnx2xPrepareRings(
     KeAcquireSpinLock(&Adapter->TxLock, &OldIrql);
     RtlZeroMemory(fp->tx_desc_ring, BCM_PAGE_SIZE * NUM_TX_RINGS);
     KeReleaseSpinLock(&Adapter->TxLock, OldIrql);
+}
+
+/**
+ * @brief
+ * What the CQE says of a received frame: its checksums, as Linux
+ * bnx2x_csum_validate and FreeBSD bxe_rxeof read them, and its stripped tag.
+ * Returns FALSE for a VLAN the adapter is not in.
+ */
+static BOOLEAN
+Bnx2xReceiveInfo(
+    _In_ PBNX2X_ADAPTER Adapter,
+    _In_ struct eth_fast_path_rx_cqe *cqe_fp,
+    _Out_ PNDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO Checksum,
+    _Out_ PNDIS_NET_BUFFER_LIST_8021Q_INFO Ieee8021Q)
+{
+    ULONG Offloads = Adapter->Offloads, VlanId;
+    u16 pars_flags = le16_to_cpu(cqe_fp->pars_flags.flags), Tag;
+    ULONG OverEthernet = (pars_flags & PARSING_FLAGS_OVER_ETHERNET_PROTOCOL) >>
+                         PARSING_FLAGS_OVER_ETHERNET_PROTOCOL_SHIFT;
+    ULONG OverIp = (pars_flags & PARSING_FLAGS_OVER_IP_PROTOCOL) >> PARSING_FLAGS_OVER_IP_PROTOCOL_SHIFT;
+    BOOLEAN Ipv6 = OverEthernet == PRS_FLAG_OVERETH_IPV6, Bad;
+
+    Checksum->Value = NULL;
+    Ieee8021Q->Value = NULL;
+
+    if (pars_flags & PARSING_FLAGS_VLAN)
+    {
+        Tag = le16_to_cpu(cqe_fp->vlan_tag);
+        VlanId = Tag & 0xFFF;
+        if (VlanId != 0 &&
+            (!(Adapter->PriorityVlan & BNX2X_VLAN) || (Adapter->VlanId != 0 && Adapter->VlanId != VlanId)))
+        {
+            return FALSE;
+        }
+        Ieee8021Q->TagHeader.VlanId = VlanId;
+        Ieee8021Q->TagHeader.CanonicalFormatId = (Tag >> 12) & 1;
+        if (Adapter->PriorityVlan & BNX2X_PRIORITY)
+            Ieee8021Q->TagHeader.UserPriority = Tag >> 13;
+    }
+
+    if (OverEthernet == PRS_FLAG_OVERETH_IPV4 && (Offloads & BNX2X_RX_IP4) &&
+        !(cqe_fp->status_flags & ETH_FAST_PATH_RX_CQE_IP_XSUM_NO_VALIDATION_FLG))
+    {
+        Bad = !!(cqe_fp->type_error_flags & ETH_FAST_PATH_RX_CQE_IP_BAD_XSUM_FLG);
+        Checksum->Receive.IpChecksumFailed = Bad;
+        Checksum->Receive.IpChecksumSucceeded = !Bad;
+        if (Bad)
+            Adapter->RxChecksumErrors++;
+    }
+
+    if ((OverEthernet == PRS_FLAG_OVERETH_IPV4 || Ipv6) &&
+        !(cqe_fp->status_flags & ETH_FAST_PATH_RX_CQE_L4_XSUM_NO_VALIDATION_FLG))
+    {
+        Bad = !!(cqe_fp->type_error_flags & ETH_FAST_PATH_RX_CQE_L4_BAD_XSUM_FLG);
+        if (OverIp == PRS_FLAG_OVERIP_TCP && (Offloads & (Ipv6 ? BNX2X_RX_TCP6 : BNX2X_RX_TCP4)))
+        {
+            Checksum->Receive.TcpChecksumFailed = Bad;
+            Checksum->Receive.TcpChecksumSucceeded = !Bad;
+            if (Bad)
+                Adapter->RxChecksumErrors++;
+        }
+        else if (OverIp == PRS_FLAG_OVERIP_UDP && (Offloads & (Ipv6 ? BNX2X_RX_UDP6 : BNX2X_RX_UDP4)))
+        {
+            Checksum->Receive.UdpChecksumFailed = Bad;
+            Checksum->Receive.UdpChecksumSucceeded = !Bad;
+            if (Bad)
+                Adapter->RxChecksumErrors++;
+        }
+    }
+    return TRUE;
 }
 
 /**
@@ -610,7 +1215,9 @@ Bnx2xReceiveCompletions(
     PNET_BUFFER_LIST Nbl;
     PNET_BUFFER NetBuffer;
     PBNX2X_BUFFER Buffer;
-    ULONG Length, Pad, Kind, Done = 0;
+    NDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO Checksum;
+    NDIS_NET_BUFFER_LIST_8021Q_INFO Ieee8021Q;
+    ULONG Length, Pad, Kind, MaxLength, Done = 0;
     u8 cqe_fp_flags;
 
     for (;;)
@@ -634,11 +1241,26 @@ Bnx2xReceiveCompletions(
         Buffer = Adapter->RxSlots[RX_BD(bd_cons)];
         Length = le16_to_cpu(cqe_fp->pkt_len_or_gro_seg_len);
         Pad = cqe_fp->placement_offset;
+        /* A tag the chip left in the frame does not count */
+        KeFlushIoBuffers(Buffer->Mdl, TRUE, TRUE);
+        MaxLength = Adapter->Mtu + BNX2X_HEADER_SIZE;
+        if (!(le16_to_cpu(cqe_fp->pars_flags.flags) & PARSING_FLAGS_VLAN) &&
+            Length >= BNX2X_HEADER_SIZE && Pad + BNX2X_HEADER_SIZE <= Adapter->BufferSize &&
+            Buffer->Data[Pad + 12] == 0x81 && Buffer->Data[Pad + 13] == 0x00)
+        {
+            MaxLength += BNX2X_VLAN_SIZE;
+        }
 
         if (!CQE_TYPE_FAST(CQE_TYPE(cqe_fp_flags)) || (cqe_fp_flags & BNX2X_RX_ERROR_FLAGS) ||
-            Length < BNX2X_HEADER_SIZE || Pad + Length > BNX2X_BUFFER_SIZE)
+            Length < BNX2X_HEADER_SIZE || Length > MaxLength || Pad + Length > Adapter->BufferSize)
         {
             Adapter->RxErrors++;
+            Bnx2xPostBuffer(Adapter, bd_prod, Buffer);
+        }
+        else if (!Bnx2xReceiveInfo(Adapter, cqe_fp, &Checksum, &Ieee8021Q))
+        {
+            /* Another VLAN's */
+            Adapter->RxVlanDropped++;
             Bnx2xPostBuffer(Adapter, bd_prod, Buffer);
         }
         else if (Received == NULL || Adapter->PacketFilter == 0)
@@ -658,7 +1280,6 @@ Bnx2xReceiveCompletions(
             Adapter->RxFree = Adapter->RxFree->Next;
             Adapter->RxIndicated++;
 
-            KeFlushIoBuffers(Buffer->Mdl, TRUE, TRUE);
             Kind = Bnx2xFrameKind(Buffer->Data + Pad);
             Adapter->RxFrames[Kind]++;
             Adapter->RxBytes[Kind] += Length;
@@ -671,6 +1292,8 @@ Bnx2xReceiveCompletions(
             NET_BUFFER_DATA_LENGTH(NetBuffer) = Length;
             NdisAdjustMdlLength(Buffer->Mdl, Pad + Length);
             RtlZeroMemory(Nbl->NetBufferListInfo, sizeof(Nbl->NetBufferListInfo));
+            NET_BUFFER_LIST_INFO(Nbl, TcpIpChecksumNetBufferListInfo) = Checksum.Value;
+            NET_BUFFER_LIST_INFO(Nbl, Ieee8021QNetBufferListInfo) = Ieee8021Q.Value;
             NET_BUFFER_LIST_STATUS(Nbl) = NDIS_STATUS_SUCCESS;
             Bnx2xQueueNbl(Received, Nbl);
             (*Count)++;
@@ -762,7 +1385,7 @@ Bnx2xReturnNetBufferLists(
         NET_BUFFER_LIST_NEXT_NBL(Nbl) = NULL;
 
         Buffer = NET_BUFFER_LIST_MINIPORT_RESERVED(Nbl)[0];
-        NdisAdjustMdlLength(Buffer->Mdl, BNX2X_BUFFER_SIZE);
+        NdisAdjustMdlLength(Buffer->Mdl, Adapter->BufferSize);
         Buffer->Next = Adapter->RxFree;
         Adapter->RxFree = Buffer;
         ASSERT(Adapter->RxIndicated != 0);
