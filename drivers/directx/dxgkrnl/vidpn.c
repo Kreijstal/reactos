@@ -3281,8 +3281,8 @@ DxgkQueryResourceInfo(
 {
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE Device;
-    PDXGKVMM_RESOURCE Resource;
-    PDXGKVMM_ALLOCATION Allocation;
+    PDXGKVMM_SHARED_RESOURCE Shared;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
@@ -3293,21 +3293,51 @@ DxgkQueryResourceInfo(
     if (Device == NULL || Adapter == NULL)
         return STATUS_INVALID_HANDLE;
 
-    Resource = DxgkVidMmHandleToGlobalShare(pQueryResourceInfo->hGlobalShare);
-    if (Resource == NULL)
-        return STATUS_INVALID_HANDLE;
-
-    Allocation = DxgkVidMmHandleToAllocation(Resource->AllocationHandle);
-    if (Allocation == NULL || Allocation->Adapter != Adapter)
-        return STATUS_INVALID_HANDLE;
+    Status = DxgkVidMmCaptureSharedResource(Adapter, pQueryResourceInfo->hGlobalShare, &Shared);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     pQueryResourceInfo->PrivateRuntimeDataSize = 0;
-    pQueryResourceInfo->TotalPrivateDriverDataSize =
-        Allocation->PrivateDriverDataSize;
-    pQueryResourceInfo->ResourcePrivateDriverDataSize =
-        Resource->ResourcePrivateDriverDataSize;
-    pQueryResourceInfo->NumAllocations = 1;
+    pQueryResourceInfo->TotalPrivateDriverDataSize = Shared->TotalPrivateDriverDataSize;
+    pQueryResourceInfo->ResourcePrivateDriverDataSize = Shared->ResourcePrivateDriverDataSize;
+    pQueryResourceInfo->NumAllocations = Shared->NumAllocations;
+
+    DxgkVidMmFreeSharedResource(Shared);
     return STATUS_SUCCESS;
+}
+
+/* Gives the caller the description of one allocation */
+static NTSTATUS
+DxgkpReturnOpenAllocationInfo(
+    _In_ CONST D3DKMT_OPENRESOURCE *pOpenResource,
+    _In_ BOOLEAN Version2,
+    _In_ UINT Index,
+    _In_ D3DKMT_HANDLE hAllocation,
+    _In_opt_ PVOID pPrivateDriverData,
+    _In_ UINT PrivateDriverDataSize)
+{
+    if (Version2)
+    {
+        D3DDDI_OPENALLOCATIONINFO2 OpenInfo2;
+
+        RtlZeroMemory(&OpenInfo2, sizeof(OpenInfo2));
+        OpenInfo2.hAllocation = hAllocation;
+        OpenInfo2.pPrivateDriverData = pPrivateDriverData;
+        OpenInfo2.PrivateDriverDataSize = PrivateDriverDataSize;
+        return DxgkCopyToCaller(&pOpenResource->pOpenAllocationInfo2[Index],
+                                &OpenInfo2, 1, sizeof(OpenInfo2));
+    }
+    else
+    {
+        D3DDDI_OPENALLOCATIONINFO OpenInfo;
+
+        RtlZeroMemory(&OpenInfo, sizeof(OpenInfo));
+        OpenInfo.hAllocation = hAllocation;
+        OpenInfo.pPrivateDriverData = pPrivateDriverData;
+        OpenInfo.PrivateDriverDataSize = PrivateDriverDataSize;
+        return DxgkCopyToCaller(&pOpenResource->pOpenAllocationInfo[Index],
+                                &OpenInfo, 1, sizeof(OpenInfo));
+    }
 }
 
 static NTSTATUS
@@ -3317,10 +3347,9 @@ DxgkpOpenResource(
 {
     PDXGKRNL_ADAPTER Adapter;
     PDXGKRNL_DEVICE Device;
-    PDXGKVMM_RESOURCE Resource;
-    PDXGKVMM_ALLOCATION Allocation;
-    D3DDDI_OPENALLOCATIONINFO OpenInfo;
+    PDXGKVMM_SHARED_RESOURCE Shared;
     NTSTATUS Status;
+    UINT i, Offset;
 
     PAGED_CODE();
 
@@ -3331,92 +3360,80 @@ DxgkpOpenResource(
     if (Device == NULL || Adapter == NULL)
         return STATUS_INVALID_HANDLE;
 
-    Resource = DxgkVidMmHandleToGlobalShare(pOpenResource->hGlobalShare);
-    if (Resource == NULL)
-        return STATUS_INVALID_HANDLE;
-
-    Allocation = DxgkVidMmHandleToAllocation(Resource->AllocationHandle);
-    if (Allocation == NULL || Allocation->Adapter != Adapter)
-        return STATUS_INVALID_HANDLE;
-
-    if (pOpenResource->NumAllocations < 1 || pOpenResource->pOpenAllocationInfo == NULL)
-    {
-        pOpenResource->NumAllocations = 1;
-        return STATUS_BUFFER_TOO_SMALL;
-    }
-
-    if (Resource->ResourcePrivateDriverDataSize != 0)
-    {
-        if (pOpenResource->pResourcePrivateDriverData == NULL ||
-            pOpenResource->ResourcePrivateDriverDataSize <
-                Resource->ResourcePrivateDriverDataSize)
-        {
-            pOpenResource->ResourcePrivateDriverDataSize =
-                Resource->ResourcePrivateDriverDataSize;
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-
-        Status = DxgkCopyToCaller(pOpenResource->pResourcePrivateDriverData,
-                                  Resource->ResourcePrivateDriverData,
-                                  Resource->ResourcePrivateDriverDataSize,
-                                  1);
-        if (!NT_SUCCESS(Status))
-            return Status;
-    }
-
-    RtlZeroMemory(&OpenInfo, sizeof(OpenInfo));
-    OpenInfo.hAllocation = (D3DKMT_HANDLE)(ULONG_PTR)Resource->AllocationHandle;
-
-    if (Allocation->PrivateDriverDataSize != 0)
-    {
-        if (pOpenResource->pTotalPrivateDriverDataBuffer == NULL ||
-            pOpenResource->TotalPrivateDriverDataBufferSize <
-                Allocation->PrivateDriverDataSize)
-        {
-            pOpenResource->TotalPrivateDriverDataBufferSize =
-                Allocation->PrivateDriverDataSize;
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-
-        Status = DxgkCopyToCaller(pOpenResource->pTotalPrivateDriverDataBuffer,
-                                  Allocation->PrivateDriverData,
-                                  Allocation->PrivateDriverDataSize,
-                                  1);
-        if (!NT_SUCCESS(Status))
-            return Status;
-
-        OpenInfo.pPrivateDriverData = pOpenResource->pTotalPrivateDriverDataBuffer;
-        OpenInfo.PrivateDriverDataSize = Allocation->PrivateDriverDataSize;
-    }
-
-    if (Version2)
-    {
-        D3DDDI_OPENALLOCATIONINFO2 OpenInfo2;
-
-        RtlZeroMemory(&OpenInfo2, sizeof(OpenInfo2));
-        OpenInfo2.hAllocation = OpenInfo.hAllocation;
-        OpenInfo2.pPrivateDriverData = OpenInfo.pPrivateDriverData;
-        OpenInfo2.PrivateDriverDataSize = OpenInfo.PrivateDriverDataSize;
-        Status = DxgkCopyToCaller(pOpenResource->pOpenAllocationInfo2,
-                                  &OpenInfo2, 1, sizeof(OpenInfo2));
-    }
-    else
-    {
-        Status = DxgkCopyToCaller(pOpenResource->pOpenAllocationInfo,
-                                  &OpenInfo, 1, sizeof(OpenInfo));
-    }
+    Status = DxgkVidMmCaptureSharedResource(Adapter, pOpenResource->hGlobalShare, &Shared);
     if (!NT_SUCCESS(Status))
         return Status;
 
-    pOpenResource->NumAllocations = 1;
-    pOpenResource->hResource = Resource->Handle;
-    pOpenResource->PrivateRuntimeDataSize = 0;
-    pOpenResource->ResourcePrivateDriverDataSize =
-        Resource->ResourcePrivateDriverDataSize;
-    pOpenResource->TotalPrivateDriverDataBufferSize =
-        Allocation->PrivateDriverDataSize;
+    if (pOpenResource->NumAllocations < Shared->NumAllocations ||
+        pOpenResource->pOpenAllocationInfo == NULL)
+    {
+        pOpenResource->NumAllocations = Shared->NumAllocations;
+        Status = STATUS_BUFFER_TOO_SMALL;
+        goto Cleanup;
+    }
 
-    return STATUS_SUCCESS;
+    if (Shared->ResourcePrivateDriverDataSize != 0)
+    {
+        if (pOpenResource->pResourcePrivateDriverData == NULL ||
+            pOpenResource->ResourcePrivateDriverDataSize < Shared->ResourcePrivateDriverDataSize)
+        {
+            pOpenResource->ResourcePrivateDriverDataSize = Shared->ResourcePrivateDriverDataSize;
+            Status = STATUS_BUFFER_TOO_SMALL;
+            goto Cleanup;
+        }
+
+        Status = DxgkCopyToCaller(pOpenResource->pResourcePrivateDriverData,
+                                  Shared->ResourcePrivateDriverData,
+                                  Shared->ResourcePrivateDriverDataSize,
+                                  1);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+    }
+
+    if (Shared->TotalPrivateDriverDataSize != 0)
+    {
+        if (pOpenResource->pTotalPrivateDriverDataBuffer == NULL ||
+            pOpenResource->TotalPrivateDriverDataBufferSize < Shared->TotalPrivateDriverDataSize)
+        {
+            pOpenResource->TotalPrivateDriverDataBufferSize = Shared->TotalPrivateDriverDataSize;
+            Status = STATUS_BUFFER_TOO_SMALL;
+            goto Cleanup;
+        }
+
+        Status = DxgkCopyToCaller(pOpenResource->pTotalPrivateDriverDataBuffer,
+                                  Shared->TotalPrivateDriverData,
+                                  Shared->TotalPrivateDriverDataSize,
+                                  1);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+    }
+
+    /* Each allocation has its part of the buffer */
+    for (i = 0, Offset = 0; i < Shared->NumAllocations; i++)
+    {
+        UINT Size = Shared->Allocations[i].PrivateDriverDataSize;
+
+        Status = DxgkpReturnOpenAllocationInfo(
+                     pOpenResource,
+                     Version2,
+                     i,
+                     Shared->Allocations[i].Handle,
+                     Size ? (PUCHAR)pOpenResource->pTotalPrivateDriverDataBuffer + Offset : NULL,
+                     Size);
+        if (!NT_SUCCESS(Status))
+            goto Cleanup;
+        Offset += Size;
+    }
+
+    pOpenResource->NumAllocations = Shared->NumAllocations;
+    pOpenResource->hResource = Shared->Handle;
+    pOpenResource->PrivateRuntimeDataSize = 0;
+    pOpenResource->ResourcePrivateDriverDataSize = Shared->ResourcePrivateDriverDataSize;
+    pOpenResource->TotalPrivateDriverDataBufferSize = Shared->TotalPrivateDriverDataSize;
+
+Cleanup:
+    DxgkVidMmFreeSharedResource(Shared);
+    return Status;
 }
 
 NTSTATUS

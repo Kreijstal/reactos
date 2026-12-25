@@ -123,6 +123,27 @@ typedef struct _DXGKVMM_RESOURCE
     LIST_ENTRY         GlobalResourceEntry;
 } DXGKVMM_RESOURCE, *PDXGKVMM_RESOURCE;
 
+/* What a program gets to know about a shared resource: a copy, made by
+ * DxgkVidMmCaptureSharedResource and freed with DxgkVidMmFreeSharedResource */
+typedef struct _DXGKVMM_SHARED_RESOURCE
+{
+    D3DKMT_HANDLE      Handle;
+    PUCHAR             ResourcePrivateDriverData;
+    UINT               ResourcePrivateDriverDataSize;
+
+    /* The data of all allocations, one after the other */
+    PUCHAR             TotalPrivateDriverData;
+    UINT               TotalPrivateDriverDataSize;
+
+    /* In the order of their creation */
+    UINT               NumAllocations;
+    struct
+    {
+        D3DKMT_HANDLE  Handle;
+        UINT           PrivateDriverDataSize;
+    } Allocations[ANYSIZE_ARRAY];
+} DXGKVMM_SHARED_RESOURCE, *PDXGKVMM_SHARED_RESOURCE;
+
 /* =========================================================================
  * DXGKVMM_ALLOCATION
  *
@@ -343,6 +364,16 @@ DxgkVidMmHandleToResource(
 PDXGKVMM_RESOURCE
 DxgkVidMmHandleToGlobalShare(
     _In_ D3DKMT_HANDLE Handle);
+
+NTSTATUS
+DxgkVidMmCaptureSharedResource(
+    _In_ PDXGKRNL_ADAPTER Adapter,
+    _In_ D3DKMT_HANDLE GlobalShareHandle,
+    _Out_ PDXGKVMM_SHARED_RESOURCE *SharedResource);
+
+VOID
+DxgkVidMmFreeSharedResource(
+    _In_ PDXGKVMM_SHARED_RESOURCE SharedResource);
 
 PDXGKVMM_RESOURCE
 DxgkVidMmCreateResourceWrapper(

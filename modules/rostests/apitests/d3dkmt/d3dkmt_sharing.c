@@ -405,6 +405,126 @@ static void Test_GetSharedPrimaryHandle_Positive(void)
     CloseAdapter(hAdapter);
 }
 
+/* ------------------------------------------------------------------ */
+/* A shared resource with several allocations: all of them are reported */
+/* and opened, each with its own private data.                          */
+/* ------------------------------------------------------------------ */
+#define SHARED_ALLOCATIONS 3
+
+static void Test_OpenResource_Allocations(void)
+{
+    static const UINT Sizes[SHARED_ALLOCATIONS] = { 32, 48, 40 };
+    UCHAR Private[SHARED_ALLOCATIONS][48], Data[32 + 48 + 40];
+    D3DKMT_HANDLE hAdapter, hDevice;
+    D3DKMT_CREATEALLOCATION Create;
+    D3DDDI_ALLOCATIONINFO Info[SHARED_ALLOCATIONS];
+    D3DKMT_QUERYRESOURCEINFO Query;
+    D3DKMT_OPENRESOURCE Open;
+    D3DDDI_OPENALLOCATIONINFO OpenInfo[SHARED_ALLOCATIONS + 1];
+    D3DKMT_DESTROYALLOCATION Destroy;
+    NTSTATUS Status;
+    UINT i, Offset;
+
+    LOADFN(PFN_D3DKMTCreateAllocation, pCreate, "D3DKMTCreateAllocation");
+    LOADFN(PFN_D3DKMTDestroyAllocation, pDestroy, "D3DKMTDestroyAllocation");
+    LOADFN(PFN_D3DKMTQueryResourceInfo, pQuery, "D3DKMTQueryResourceInfo");
+    LOADFN(PFN_D3DKMTOpenResource, pOpen, "D3DKMTOpenResource");
+
+    hAdapter = OpenAdapterFromDisplay1();
+    if (!hAdapter)
+    {
+        skip("No adapter on \\\\.\\DISPLAY1\n");
+        return;
+    }
+    hDevice = CreateTestDevice(hAdapter);
+    if (!hDevice)
+    {
+        skip("CreateDevice failed\n");
+        CloseAdapter(hAdapter);
+        return;
+    }
+
+    memset(Info, 0, sizeof(Info));
+    for (i = 0; i < SHARED_ALLOCATIONS; i++)
+    {
+        memset(Private[i], 0x11 * (i + 1), sizeof(Private[i]));
+        Info[i].pPrivateDriverData = Private[i];
+        Info[i].PrivateDriverDataSize = Sizes[i];
+    }
+    memset(&Create, 0, sizeof(Create));
+    Create.hDevice = hDevice;
+    Create.NumAllocations = SHARED_ALLOCATIONS;
+    Create.pAllocationInfo = Info;
+    Create.Flags.CreateResource = 1;
+    Create.Flags.CreateShared = 1;
+    Status = pCreate(&Create);
+    if (!NT_SUCCESS(Status))
+    {
+        /* The miniport decides about the private data */
+        skip("CreateAllocation returned 0x%08lx\n", (long)Status);
+        goto Cleanup;
+    }
+
+    memset(&Query, 0, sizeof(Query));
+    Query.hDevice = hDevice;
+    Query.hGlobalShare = Create.hGlobalShare;
+    Status = pQuery(&Query);
+    ok(Status == STATUS_SUCCESS, "QueryResourceInfo returned 0x%08lx\n", (long)Status);
+    ok(Query.NumAllocations == SHARED_ALLOCATIONS, "%u allocations\n", Query.NumAllocations);
+    ok(Query.TotalPrivateDriverDataSize == sizeof(Data), "%u bytes of private data\n",
+       Query.TotalPrivateDriverDataSize);
+
+    /* Too few elements: nothing is written */
+    memset(OpenInfo, 0xcc, sizeof(OpenInfo));
+    memset(Data, 0xcc, sizeof(Data));
+    memset(&Open, 0, sizeof(Open));
+    Open.hDevice = hDevice;
+    Open.hGlobalShare = Create.hGlobalShare;
+    Open.NumAllocations = SHARED_ALLOCATIONS - 1;
+    Open.pOpenAllocationInfo = OpenInfo;
+    Open.pTotalPrivateDriverDataBuffer = Data;
+    Open.TotalPrivateDriverDataBufferSize = sizeof(Data);
+    Status = pOpen(&Open);
+    ok(!NT_SUCCESS(Status), "OpenResource with too few elements returned 0x%08lx\n", (long)Status);
+    ok(OpenInfo[0].hAllocation == 0xcccccccc, "Handle 0x%x\n", OpenInfo[0].hAllocation);
+
+    Open.NumAllocations = SHARED_ALLOCATIONS;
+    Open.TotalPrivateDriverDataBufferSize = sizeof(Data);
+    Status = pOpen(&Open);
+    ok(Status == STATUS_SUCCESS, "OpenResource returned 0x%08lx\n", (long)Status);
+    ok(Open.NumAllocations == SHARED_ALLOCATIONS, "%u allocations\n", Open.NumAllocations);
+    ok(Open.hResource != 0, "No resource\n");
+    for (i = 0, Offset = 0; i < SHARED_ALLOCATIONS; Offset += Sizes[i], i++)
+    {
+        ok(OpenInfo[i].hAllocation != 0 && OpenInfo[i].hAllocation != 0xcccccccc,
+           "Allocation %u: handle 0x%x\n", i, OpenInfo[i].hAllocation);
+        ok(OpenInfo[i].PrivateDriverDataSize == Sizes[i], "Allocation %u: %u bytes\n",
+           i, OpenInfo[i].PrivateDriverDataSize);
+        ok(OpenInfo[i].pPrivateDriverData == Data + Offset, "Allocation %u: data at %p, buffer %p\n",
+           i, OpenInfo[i].pPrivateDriverData, Data);
+        ok(!memcmp(Data + Offset, Private[i], Sizes[i]), "Allocation %u: wrong data\n", i);
+        if (i > 0)
+            ok(OpenInfo[i].hAllocation != OpenInfo[i - 1].hAllocation, "Allocation %u twice\n", i);
+    }
+    ok(OpenInfo[SHARED_ALLOCATIONS].hAllocation == 0xcccccccc, "Written past the array\n");
+
+    memset(&Destroy, 0, sizeof(Destroy));
+    Destroy.hDevice = hDevice;
+    Destroy.hResource = Create.hResource;
+    Status = pDestroy(&Destroy);
+    ok(Status == STATUS_SUCCESS, "DestroyAllocation returned 0x%08lx\n", (long)Status);
+
+    memset(&Query, 0, sizeof(Query));
+    Query.hDevice = hDevice;
+    Query.hGlobalShare = Create.hGlobalShare;
+    Status = pQuery(&Query);
+    ok(!NT_SUCCESS(Status), "QueryResourceInfo of a destroyed resource returned 0x%08lx\n", (long)Status);
+
+Cleanup:
+    DestroyTestDevice(hDevice);
+    CloseAdapter(hAdapter);
+}
+
 START_TEST(sharing)
 {
     Test_Sharing_NullContract();
@@ -415,4 +535,5 @@ START_TEST(sharing)
     Test_CheckSharedResourceAccess_BadHandle();
     Test_OpenQuery_RealDevice_BadHandles();
     Test_GetSharedPrimaryHandle_Positive();
+    Test_OpenResource_Allocations();
 }
