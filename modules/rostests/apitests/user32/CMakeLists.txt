@@ -51,6 +51,7 @@ list(APPEND SOURCE
     MultiMonitorWindows.c
     NcPaintRgn.c
     NextDlgItem.c
+    PngIcon.c
     PrivateExtractIcons.c
     RawInput.c
     RealGetWindowClass.c

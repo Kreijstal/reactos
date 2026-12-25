@@ -9,6 +9,7 @@
 
 #include <user32.h>
 #include <png.h>
+#include <delayimp.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(cursor);
 WINE_DECLARE_DEBUG_CHANNEL(icon);
@@ -54,6 +55,42 @@ typedef struct _PNG_READER_STATE
     size_t currentPos;
 } PNG_READER_STATE;
 
+/* Raised when libpng fails: it must not return from its error function */
+#define EXCEPTION_PNG_ERROR 0xE0504E47
+
+static VOID
+PngErrorHandler(
+    _In_ png_structp png_ptr,
+    _In_ png_const_charp error_message)
+{
+    ERR("libpng error: %s\n", error_message);
+    RaiseException(EXCEPTION_PNG_ERROR, EXCEPTION_NONCONTINUABLE, 0, NULL);
+}
+
+static VOID
+PngWarningHandler(
+    _In_ png_structp png_ptr,
+    _In_ png_const_charp warning_message)
+{
+    WARN("libpng warning: %s\n", warning_message);
+}
+
+/* libpng.dll is delay-loaded, and that raises an exception if the DLL does not
+ * exist or can not be loaded now, for example because memory is short */
+static LONG
+PngExceptionFilter(
+    _In_ DWORD ExceptionCode)
+{
+    if (ExceptionCode == EXCEPTION_PNG_ERROR ||
+        ExceptionCode == VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND) ||
+        ExceptionCode == VcppException(ERROR_SEVERITY_ERROR, ERROR_PROC_NOT_FOUND))
+    {
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 /* This function is used for reading png data from memory */
 static VOID
 ReadMemoryPng(
@@ -62,28 +99,11 @@ ReadMemoryPng(
     _In_ size_t length)
 {
     PNG_READER_STATE *state = png_get_io_ptr(png_ptr);
-    if ((state->currentPos + length) > state->bufSize)
-    {
-        ERR("png read error\n");
+    if (length > state->bufSize - state->currentPos)
         png_error(png_ptr, "read error in ReadMemoryPng");
-        return;
-    }
+
     RtlCopyMemory(data, state->buffer + state->currentPos, length);
     state->currentPos += length;
-}
-
-/* libpng.dll is delay-loaded. If no libpng.dll exists, we have to avoid exception */
-static BOOL
-LibPngExists(VOID)
-{
-    static BOOL bLibPngFound = -1;
-    if (bLibPngFound == -1)
-    {
-        HINSTANCE hLibPng = LoadLibraryExW(L"libpng.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
-        bLibPngFound  = !!hLibPng;
-        FreeLibrary(hLibPng);
-    }
-    return bLibPngFound;
 }
 
 static int get_dib_image_size(int width, int height, int depth);
@@ -95,169 +115,155 @@ CURSORICON_ConvertPngToBmpIcon(
     _In_ DWORD fileSize,
     _Out_ PDWORD pBmpIconSize)
 {
+    static const BYTE pngSignature[PNG_CHECK_SIG_SIZE] =
+        { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+    PNG_READER_STATE readerState = { pngBits, fileSize, PNG_CHECK_SIG_SIZE };
+    const DWORD headerSize = sizeof(CURSORICONFILEDIR) + sizeof(BITMAPINFOHEADER);
+    /* These are used after an exception */
+    png_structp volatile png_ptr = NULL;
+    png_infop volatile info_ptr = NULL;
+    png_bytepp volatile rows = NULL;
+    PBYTE volatile pbBmpIcon = NULL;
+    volatile BOOL success = FALSE;
+
     TRACE("pngBits %p fileSize %d\n", pngBits, fileSize);
 
-    if (!LibPngExists())
+    /* Do not load libpng.dll for anything else */
+    if (!pngBits || fileSize < PNG_CHECK_SIG_SIZE ||
+        !RtlEqualMemory(pngBits, pngSignature, PNG_CHECK_SIG_SIZE))
     {
-        ERR("No libpng.dll\n");
         return NULL;
     }
 
-    if (!pngBits || fileSize < PNG_CHECK_SIG_SIZE || !png_check_sig(pngBits, PNG_CHECK_SIG_SIZE))
-        return NULL;
-
-    png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-    if (!png_ptr)
+    _SEH2_TRY
     {
-        ERR("png_create_read_struct error\n");
-        return NULL;
-    }
+        png_structp png;
+        png_infop pngInfo;
+        png_uint_32 width, height, i;
+        int bitDepth, colorType, channels;
+        DWORD stride, imageSize, maskSize;
+        CURSORICONFILEDIR cifd = { 0, 1, 1 };
+        BITMAPINFOHEADER info = { sizeof(info) };
+        PBYTE pbImage;
+        WORD bpp;
 
-    png_infop info_ptr = png_create_info_struct(png_ptr);
-    if (!info_ptr)
-    {
-        ERR("png_create_info_struct error\n");
-        png_destroy_read_struct(&png_ptr, NULL, NULL);
-        return NULL;
-    }
-
-    /* Set our own read_function */
-    PNG_READER_STATE readerState = { pngBits, fileSize, PNG_CHECK_SIG_SIZE };
-    png_set_read_fn(png_ptr, &readerState, ReadMemoryPng);
-    png_set_sig_bytes(png_ptr, PNG_CHECK_SIG_SIZE);
-
-    /* Read png info */
-    png_read_info(png_ptr, info_ptr);
-
-    /* Add translation of some PNG formats and update info */
-    int colorType = png_get_color_type(png_ptr, info_ptr);
-    if (colorType == PNG_COLOR_TYPE_PALETTE)
-        png_set_palette_to_rgb(png_ptr);
-    else if (colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_GRAY_ALPHA)
-        png_set_gray_to_rgb(png_ptr);
-    png_set_scale_16(png_ptr); /* Convert 16-bit channels to 8-bit */
-    png_read_update_info(png_ptr, info_ptr);
-
-    /* Get updated png info */
-    png_uint_32 width, height;
-    int bitDepth;
-    png_get_IHDR(png_ptr, info_ptr, &width, &height, &bitDepth, &colorType, NULL, NULL, NULL);
-    TRACE("width %d, height %d, bitDepth %d, colorType %d\n",
-          width, height, bitDepth, colorType);
-
-    int channels = png_get_channels(png_ptr, info_ptr);
-    int rowbytes = png_get_rowbytes(png_ptr, info_ptr);
-    int imageSize = height * rowbytes;
-    TRACE("rowbytes %d, channels %d, imageSize %d\n", rowbytes, channels, imageSize);
-
-    /* Allocate rows data */
-    png_bytepp rows = png_malloc(png_ptr, sizeof(png_bytep) * height);
-    if (!rows)
-    {
-        ERR("png_malloc failed\n");
-        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-        return NULL;
-    }
-
-    for (int i = 0; i < (int)height; i++)
-    {
-        rows[i] = png_malloc(png_ptr, rowbytes);
-        if (!rows[i])
+        png_ptr = png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL,
+                                               PngErrorHandler, PngWarningHandler);
+        if (!png)
         {
-            ERR("png_malloc failed\n");
-
-            /* Clean up */
-            while (--i >= 0)
-                png_free(png_ptr, rows[i]);
-            png_free(png_ptr, rows);
-            png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-
-            return NULL;
+            ERR("png_create_read_struct error\n");
+            _SEH2_LEAVE;
         }
-    }
 
-    /* Read png image data */
-    png_set_rows(png_ptr, info_ptr, rows);
-    png_read_image(png_ptr, rows);
-    png_read_end(png_ptr, info_ptr);
-
-    /* After reading the image, you can deal with row pointers */
-    PBYTE imageBytes = HeapAlloc(GetProcessHeap(), 0, imageSize);
-    if (imageBytes)
-    {
-        PBYTE pb = imageBytes;
-        for (int i = height - 1; i >= 0; i--)
+        info_ptr = pngInfo = png_create_info_struct(png);
+        if (!pngInfo)
         {
-            png_bytep row = rows[i];
-            for (int j = 0; j < channels * width; j += channels)
-            {
-                *pb++ = row[j + 2]; /* Red */
-                *pb++ = row[j + 1]; /* Green */
-                *pb++ = row[j + 0]; /* Blue */
-                if (channels == 4)
-                    *pb++ = row[j + 3]; /* Alpha */
-            }
-            pb += (channels * width) % 4;
+            ERR("png_create_info_struct error\n");
+            _SEH2_LEAVE;
         }
+
+        /* Set our own read_function */
+        png_set_read_fn(png, &readerState, ReadMemoryPng);
+        png_set_sig_bytes(png, PNG_CHECK_SIG_SIZE);
+
+        /* Read png info */
+        png_read_info(png, pngInfo);
+
+        /* Add translation of some PNG formats and update info */
+        colorType = png_get_color_type(png, pngInfo);
+        if (colorType == PNG_COLOR_TYPE_PALETTE)
+            png_set_palette_to_rgb(png);
+        else if (colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_GRAY_ALPHA)
+            png_set_gray_to_rgb(png);
+        png_set_scale_16(png); /* Convert 16-bit channels to 8-bit */
+        png_set_bgr(png); /* The order of the colors in a DIB */
+        png_read_update_info(png, pngInfo);
+
+        /* Get updated png info */
+        png_get_IHDR(png, pngInfo, &width, &height, &bitDepth, &colorType, NULL, NULL, NULL);
+        channels = png_get_channels(png, pngInfo);
+        TRACE("width %d, height %d, bitDepth %d, colorType %d, channels %d\n",
+              width, height, bitDepth, colorType, channels);
+        if (bitDepth != 8 || (channels != 3 && channels != 4))
+        {
+            ERR("Unexpected format: bitDepth %d, channels %d\n", bitDepth, channels);
+            _SEH2_LEAVE;
+        }
+
+        /* All the sizes below must fit. The mask is smaller than the image. */
+        if (width > MAXSHORT || height > MAXSHORT ||
+            (ULONGLONG)(width + 1) * 4 * height > (MAXLONG - headerSize) / 2)
+        {
+            ERR("Too large: width %d, height %d\n", width, height);
+            _SEH2_LEAVE;
+        }
+
+        /* BPP (Bits Per Pixel) */
+        bpp = (WORD)(bitDepth * channels);
+        stride = get_dib_image_size(width, 1, bpp);
+        imageSize = stride * height;
+        maskSize = get_dib_image_size(width, height, 1);
+
+        /* Allocate BMP icon data */
+        *pBmpIconSize = headerSize + imageSize + maskSize;
+        pbBmpIcon = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, *pBmpIconSize);
+        rows = HeapAlloc(GetProcessHeap(), 0, height * sizeof(png_bytep));
+        if (!pbBmpIcon || !rows)
+        {
+            ERR("HeapAlloc failed\n");
+            _SEH2_LEAVE;
+        }
+
+        /* Build CURSORICONFILEDIR */
+        cifd.idEntries[0].bWidth = (BYTE)width;
+        cifd.idEntries[0].bHeight = (BYTE)height;
+        cifd.idEntries[0].bColorCount = 0; /* No color palette */
+        cifd.idEntries[0].wPlanes = 1; /* Must be 1 */
+        cifd.idEntries[0].wBitCount = bpp;
+        cifd.idEntries[0].dwDIBSize = (DWORD)(sizeof(info) + imageSize + maskSize);
+        cifd.idEntries[0].dwDIBOffset = (DWORD)sizeof(cifd);
+        RtlCopyMemory(pbBmpIcon, &cifd, sizeof(cifd));
+
+        /* Build BITMAPINFOHEADER */
+        info.biWidth = width;
+        info.biHeight = 2 * height;
+        info.biPlanes = 1;
+        info.biBitCount = bpp;
+        info.biCompression = BI_RGB;
+        RtlCopyMemory(pbBmpIcon + sizeof(cifd), &info, sizeof(info));
+
+        /* Read png image data. The rows of the DIB are stored bottom-up. */
+        pbImage = pbBmpIcon + headerSize;
+        for (i = 0; i < height; i++)
+            rows[i] = pbImage + (height - 1 - i) * stride;
+        png_read_image(png, rows);
+        png_read_end(png, pngInfo);
+
+        /* Mask bits for AND operation */
+        RtlFillMemory(pbImage + imageSize, maskSize, 0xFF);
+        success = TRUE;
     }
+    _SEH2_EXCEPT(PngExceptionFilter(_SEH2_GetExceptionCode()))
+    {
+        ERR("Exception 0x%08lx, no PNG icon\n", _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
 
     /* Clean up */
-    for (int i = 0; i < (int)height; i++)
-        png_free(png_ptr, rows[i]);
-    png_free(png_ptr, rows);
-    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-
-    if (!imageBytes)
+    if (png_ptr)
     {
-        ERR("HeapAlloc failed\n");
+        png_structp png = png_ptr;
+        png_infop pngInfo = info_ptr;
+        png_destroy_read_struct(&png, &pngInfo, NULL);
+    }
+    if (rows)
+        HeapFree(GetProcessHeap(), 0, rows);
+    if (pbBmpIcon && !success)
+    {
+        HeapFree(GetProcessHeap(), 0, pbBmpIcon);
         return NULL;
     }
 
-    /* BPP (Bits Per Pixel) */
-    WORD bpp = (WORD)(bitDepth * channels);
-
-    /* The byte size of mask bits */
-    DWORD maskSize = get_dib_image_size(width, height, 1);
-
-    /* Build BITMAPINFOHEADER */
-    BITMAPINFOHEADER info = { sizeof(info) };
-    info.biWidth = width;
-    info.biHeight = 2 * height;
-    info.biPlanes = 1;
-    info.biBitCount = bpp;
-    info.biCompression = BI_RGB;
-
-    /* Build CURSORICONFILEDIR */
-    CURSORICONFILEDIR cifd = { 0, 1, 1 };
-    cifd.idEntries[0].bWidth = (BYTE)width;
-    cifd.idEntries[0].bHeight = (BYTE)height;
-    cifd.idEntries[0].bColorCount = 0; /* No color palette */
-    cifd.idEntries[0].wPlanes = 1; /* Must be 1 */
-    cifd.idEntries[0].wBitCount = bpp;
-    cifd.idEntries[0].dwDIBSize = (DWORD)(sizeof(info) + imageSize + maskSize);
-    cifd.idEntries[0].dwDIBOffset = (DWORD)sizeof(cifd);
-
-    /* Allocate BMP icon data */
-    *pBmpIconSize = (DWORD)(sizeof(cifd) + sizeof(info) + imageSize + maskSize);
-    PBYTE pbBmpIcon = HeapAlloc(GetProcessHeap(), 0, *pBmpIconSize);
-    if (!pbBmpIcon)
-    {
-        ERR("HeapAlloc failed\n");
-        HeapFree(GetProcessHeap(), 0, imageBytes);
-        return NULL;
-    }
-
-    /* Store data to pbBmpIcon */
-    PBYTE pb = pbBmpIcon;
-    RtlCopyMemory(pb, &cifd, sizeof(cifd));
-    pb += sizeof(cifd);
-    RtlCopyMemory(pb, &info, sizeof(info));
-    pb += sizeof(info);
-    RtlCopyMemory(pb, imageBytes, imageSize);
-    pb += imageSize;
-    RtlFillMemory(pb, maskSize, 0xFF); /* Mask bits for AND operation */
-
-    HeapFree(GetProcessHeap(), 0, imageBytes);
     return pbBmpIcon;
 }
 
@@ -1685,7 +1691,7 @@ CURSORICON_LoadFromFileW(
     {
         /* Convert PNG raw data to BMP icon if the icon was PNG icon */
         PBYTE pngBits = &bits[entry->dwDIBOffset];
-        pbBmpIcon = CURSORICON_ConvertPngToBmpIcon(pngBits, filesize, &BmpIconSize);
+        pbBmpIcon = CURSORICON_ConvertPngToBmpIcon(pngBits, filesize - entry->dwDIBOffset, &BmpIconSize);
         if (!pbBmpIcon)
             goto end; /* Not PNG icon or failed */
 
