@@ -98,6 +98,7 @@ int  init_client(void);
 void stop_client(void);
 
 void AdapterInit(VOID);
+VOID FreeAdapter(PDHCP_ADAPTER Adapter);
 HANDLE StartAdapterDiscovery(HANDLE hStopEvent);
 BOOL AdapterRequestDiscovery(VOID);
 void AdapterStop(VOID);
