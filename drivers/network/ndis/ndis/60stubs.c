@@ -472,6 +472,7 @@ NdisRegisterProtocolDriver(
 
     RtlZeroMemory(Block, sizeof(*Block));
     Block->ProtocolDriverContext = ProtocolDriverContext;
+    InitializeListHead(&Block->BindingList);
     /* Copy only Header.Size bytes — a REV_1 (NDIS 6.0) caller's struct ends
      * at SendNetBufferListsCompleteHandler; the REV_2 direct-OID completion
      * handler stays NULL from the zero-fill. */
@@ -503,6 +504,7 @@ NdisDeregisterProtocolDriver(
     _In_ NDIS_HANDLE NdisProtocolHandle)
 {
     PNDIS6_PROTOCOL_DRIVER_BLOCK Block = (PNDIS6_PROTOCOL_DRIVER_BLOCK)NdisProtocolHandle;
+    LARGE_INTEGER Delay;
     KIRQL OldIrql;
 
     if (Block == NULL)
@@ -511,6 +513,35 @@ NdisDeregisterProtocolDriver(
     KeAcquireSpinLock(&g_Ndis6ProtocolDriverListLock, &OldIrql);
     if (Block->ListEntry.Flink != NULL && Block->ListEntry.Blink != NULL)
         RemoveEntryList(&Block->ListEntry);
+
+    /* Its bindings go away with the protocol */
+    Delay.QuadPart = -10 * 1000 * 10; /* 10 ms */
+    while (!IsListEmpty(&Block->BindingList))
+    {
+        PNDIS6_PROTOCOL_BINDING Binding = NULL;
+        NDIS_HANDLE BindingContext = NULL;
+        PLIST_ENTRY Entry;
+
+        for (Entry = Block->BindingList.Flink; Entry != &Block->BindingList; Entry = Entry->Flink)
+        {
+            Binding = CONTAINING_RECORD(Entry, NDIS6_PROTOCOL_BINDING, ListEntry);
+            if (InterlockedExchange(&Binding->Unbinding, TRUE) == FALSE)
+            {
+                BindingContext = Binding->ProtocolBindingContext;
+                break;
+            }
+            Binding = NULL;
+        }
+        KeReleaseSpinLock(&g_Ndis6ProtocolDriverListLock, OldIrql);
+
+        /* The close can come later, and from another thread */
+        if (Binding != NULL && Block->Characteristics.UnbindAdapterHandlerEx != NULL)
+            Block->Characteristics.UnbindAdapterHandlerEx((NDIS_HANDLE)Binding, BindingContext);
+        else
+            KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+
+        KeAcquireSpinLock(&g_Ndis6ProtocolDriverListLock, &OldIrql);
+    }
     KeReleaseSpinLock(&g_Ndis6ProtocolDriverListLock, OldIrql);
 
     ExFreePoolWithTag(Block, NDIS6_PROTOCOL_DRIVER_TAG);
@@ -536,6 +567,49 @@ NdisDeregisterProtocolDriver(
  * ============================================================================ */
 
 #define NDIS6_PROTOCOL_BINDING_TAG  'bPNn'  /* "nNPb" */
+
+/**
+ * @brief
+ * Goes to the next native binding of an adapter that is not being closed.
+ *
+ * @param[in] Current
+ * The binding the last call returned, its reference is dropped. NULL to start.
+ *
+ * @return
+ * The binding with a reference, NULL at the end. To stop earlier, release the
+ * run-down protection of the binding.
+ */
+PNDIS6_PROTOCOL_BINDING
+Ndis6NextProtocolBinding(
+    _In_ PNDIS6_ADAPTER_EXT Ext,
+    _In_opt_ PNDIS6_PROTOCOL_BINDING Current)
+{
+    PNDIS6_PROTOCOL_BINDING Binding, Next = NULL;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    /* The reference keeps the current one in the list */
+    KeAcquireSpinLock(&Ext->ProtocolBindingListLock, &OldIrql);
+    Entry = Current ? &Current->AdapterLink : &Ext->ProtocolBindingList;
+    /* Except when Ndis6UnbindProtocolsFromAdapter has dropped it */
+    if (Current == NULL || !IsListEmpty(Entry))
+    {
+        for (Entry = Entry->Flink; Entry != &Ext->ProtocolBindingList; Entry = Entry->Flink)
+        {
+            Binding = CONTAINING_RECORD(Entry, NDIS6_PROTOCOL_BINDING, AdapterLink);
+            if (ExAcquireRundownProtection(&Binding->Rundown))
+            {
+                Next = Binding;
+                break;
+            }
+        }
+    }
+    KeReleaseSpinLock(&Ext->ProtocolBindingListLock, OldIrql);
+
+    if (Current != NULL)
+        ExReleaseRundownProtection(&Current->Rundown);
+    return Next;
+}
 
 NDIS_STATUS
 NTAPI
@@ -579,6 +653,7 @@ NdisOpenAdapterEx(
     /* D4: initialize per-binding pending-OID list. */
     InitializeListHead(&Binding->PendingOidRequests);
     KeInitializeSpinLock(&Binding->PendingOidRequestsLock);
+    ExInitializeRundownProtection(&Binding->Rundown);
 
     /* D6: parse NDIS_OPEN_PARAMETERS and pick a medium. Walk the
      * MediumArray looking for NdisMedium802_3 (the only medium the
@@ -631,6 +706,8 @@ NdisOpenAdapterEx(
         }
     }
 
+    ExInterlockedInsertTailList(&Block->BindingList, &Binding->ListEntry, &g_Ndis6ProtocolDriverListLock);
+
     *NdisBindingHandle = (NDIS_HANDLE)Binding;
 
     /* Synchronous open complete — call the protocol's
@@ -651,6 +728,7 @@ NdisCloseAdapterEx(
 {
     PNDIS6_PROTOCOL_BINDING Binding = (PNDIS6_PROTOCOL_BINDING)NdisBindingHandle;
     PNDIS6_PROTOCOL_DRIVER_BLOCK Block;
+    KIRQL ListIrql;
 
     if (Binding == NULL)
         return NDIS_STATUS_INVALID_PARAMETER;
@@ -665,6 +743,13 @@ NdisCloseAdapterEx(
         if (Ext != NULL)
         {
             KIRQL OldIrql;
+
+            /* Wait for the running callbacks, the sends and the OID requests.
+             * They need the link, so only then remove it. Nothing comes any
+             * more for a binding Ndis6UnbindProtocolsFromAdapter has dropped. */
+            if (!IsListEmpty(&Binding->AdapterLink))
+                ExWaitForRundownProtectionRelease(&Binding->Rundown);
+
             KeAcquireSpinLock(&Ext->ProtocolBindingListLock, &OldIrql);
             if (Binding->AdapterLink.Flink != NULL &&
                 Binding->AdapterLink.Blink != NULL)
@@ -684,6 +769,11 @@ NdisCloseAdapterEx(
         Block->Characteristics.CloseAdapterCompleteHandlerEx(
             Binding->ProtocolBindingContext);
     }
+
+    /* NdisDeregisterProtocolDriver frees the driver block after this */
+    KeAcquireSpinLock(&g_Ndis6ProtocolDriverListLock, &ListIrql);
+    RemoveEntryList(&Binding->ListEntry);
+    KeReleaseSpinLock(&g_Ndis6ProtocolDriverListLock, ListIrql);
 
     ExFreePoolWithTag(Binding, NDIS6_PROTOCOL_BINDING_TAG);
     return NDIS_STATUS_SUCCESS;
@@ -728,6 +818,18 @@ NdisSendNetBufferLists(
 
         CurrentNbl->SourceHandle      = (NDIS_HANDLE)Binding;
         CurrentNbl->NdisReserved[1]   = NULL;
+
+        /* Ndis6FilterTerminalSendComplete drops this reference */
+        if (!ExAcquireRundownProtection(&Binding->Rundown))
+        {
+            NET_BUFFER_LIST_STATUS(CurrentNbl) = NDIS_STATUS_CLOSING;
+            if (Binding->DriverBlock->Characteristics.SendNetBufferListsCompleteHandler != NULL)
+            {
+                Binding->DriverBlock->Characteristics.SendNetBufferListsCompleteHandler(
+                    Binding->ProtocolBindingContext, CurrentNbl, 0);
+            }
+            continue;
+        }
 
         Ndis6FilterDispatchSend(Adapter, CurrentNbl);
     }
@@ -823,6 +925,12 @@ NdisOidRequest(
         if (Pending == NULL)
             return NDIS_STATUS_RESOURCES;
 
+        if (!ExAcquireRundownProtection(&Binding->Rundown))
+        {
+            ExFreePoolWithTag(Pending, NDIS6_PROTOCOL_PENDING_OID_TAG);
+            return NDIS_STATUS_CLOSING;
+        }
+
         Pending->Binding           = Binding;
         Pending->OriginalRequestId = OidRequest->RequestId;
         Pending->OidRequest        = OidRequest;
@@ -855,6 +963,7 @@ NdisOidRequest(
         KeAcquireSpinLock(&Binding->PendingOidRequestsLock, &OldIrql);
         RemoveEntryList(&Pending->ListEntry);
         KeReleaseSpinLock(&Binding->PendingOidRequestsLock, OldIrql);
+        ExReleaseRundownProtection(&Binding->Rundown);
         ExFreePoolWithTag(Pending, NDIS6_PROTOCOL_PENDING_OID_TAG);
     }
     return Status;
@@ -907,6 +1016,12 @@ NdisDirectOidRequest(
         if (Pending == NULL)
             return NDIS_STATUS_RESOURCES;
 
+        if (!ExAcquireRundownProtection(&Binding->Rundown))
+        {
+            ExFreePoolWithTag(Pending, NDIS6_PROTOCOL_PENDING_OID_TAG);
+            return NDIS_STATUS_CLOSING;
+        }
+
         Pending->Binding           = Binding;
         Pending->OriginalRequestId = OidRequest->RequestId;
         Pending->OidRequest        = OidRequest;
@@ -929,6 +1044,7 @@ NdisDirectOidRequest(
         KeAcquireSpinLock(&Binding->PendingOidRequestsLock, &OldIrql);
         RemoveEntryList(&Pending->ListEntry);
         KeReleaseSpinLock(&Binding->PendingOidRequestsLock, OldIrql);
+        ExReleaseRundownProtection(&Binding->Rundown);
         ExFreePoolWithTag(Pending, NDIS6_PROTOCOL_PENDING_OID_TAG);
     }
     return Status;
@@ -1003,6 +1119,7 @@ NdisMDirectOidRequestComplete(
     OidRequest->RequestId = Pending->OriginalRequestId;
     if (Binding->DriverBlock->Characteristics.DirectOidRequestCompleteHandler != NULL)
         Binding->DriverBlock->Characteristics.DirectOidRequestCompleteHandler(Binding->ProtocolBindingContext, OidRequest, Status);
+    ExReleaseRundownProtection(&Binding->Rundown);
     ExFreePoolWithTag(Pending, NDIS6_PROTOCOL_PENDING_OID_TAG);
 }
 

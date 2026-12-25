@@ -364,55 +364,28 @@ Ndis6FilterTerminalReceive(
     /* If a native NDIS 6 protocol is bound, deliver the NBLs (still
      * miniport-owned) straight to its ReceiveNetBufferListsHandler instead of
      * the legacy NDIS_PACKET wrap. Indicate outside the lock since the handler
-     * may re-enter NDIS (e.g. NdisReturnNetBufferLists); only a single native
-     * binding is supported — multi-binding fan-out would need NBL clones. */
+     * may re-enter NDIS (e.g. NdisReturnNetBufferLists). Every binding gets
+     * the same NBLs; only one of them may keep them, more would need clones. */
     {
-#define NDIS6_RX_BINDING_SNAPSHOT_MAX 8
-        struct
-        {
-            PNDIS6_PROTOCOL_BINDING                   Binding;
-            PROTOCOL_RECEIVE_NET_BUFFER_LISTS_HANDLER ReceiveHandler;
-            NDIS_HANDLE                               Context;
-        } Snapshot[NDIS6_RX_BINDING_SNAPSHOT_MAX];
-        UINT  SnapCount = 0;
-        UINT  i;
-        KIRQL OldIrql;
+        PNDIS6_PROTOCOL_BINDING NativeBinding = NULL;
+        BOOLEAN Delivered = FALSE;
 
-        KeAcquireSpinLock(&Ext->ProtocolBindingListLock, &OldIrql);
+        while ((NativeBinding = Ndis6NextProtocolBinding(Ext, NativeBinding)) != NULL)
         {
-            PLIST_ENTRY entry;
-            for (entry = Ext->ProtocolBindingList.Flink;
-                 entry != &Ext->ProtocolBindingList &&
-                     SnapCount < NDIS6_RX_BINDING_SNAPSHOT_MAX;
-                 entry = entry->Flink)
-            {
-                PNDIS6_PROTOCOL_BINDING Binding =
-                    CONTAINING_RECORD(entry, NDIS6_PROTOCOL_BINDING, AdapterLink);
-                if (Binding->DriverBlock != NULL &&
-                    Binding->DriverBlock->Characteristics.ReceiveNetBufferListsHandler != NULL)
-                {
-                    Snapshot[SnapCount].Binding        = Binding;
-                    Snapshot[SnapCount].ReceiveHandler =
-                        Binding->DriverBlock->Characteristics.ReceiveNetBufferListsHandler;
-                    Snapshot[SnapCount].Context        = Binding->ProtocolBindingContext;
-                    SnapCount++;
-                }
-            }
+            if (NativeBinding->DriverBlock->Characteristics.ReceiveNetBufferListsHandler == NULL)
+                continue;
+
+            NativeBinding->DriverBlock->Characteristics.ReceiveNetBufferListsHandler(
+                NativeBinding->ProtocolBindingContext,
+                NetBufferLists,
+                PortNumber,
+                NumberOfNetBufferLists,
+                ReceiveFlags);
+            Delivered = TRUE;
         }
-        KeReleaseSpinLock(&Ext->ProtocolBindingListLock, OldIrql);
 
-        if (SnapCount > 0)
+        if (Delivered)
         {
-            for (i = 0; i < SnapCount; i++)
-            {
-                Snapshot[i].ReceiveHandler(
-                    Snapshot[i].Context,
-                    NetBufferLists,
-                    PortNumber,
-                    NumberOfNetBufferLists,
-                    ReceiveFlags);
-            }
-
             /* A resources indication only lends the NBLs to protocols for
              * the duration of their receive callbacks.  Protocols must not
              * retain or return them, so return ownership to the miniport
@@ -567,44 +540,16 @@ NdisMIndicateStatusEx(
      * several codes (all NDIS_STATUS_DOT11_*) and returns early. Call the
      * handlers outside the lock so they can re-enter NDIS. */
     {
-#define NDIS6_STATUSEX_SNAPSHOT_MAX 8
-        struct
-        {
-            NDIS_HANDLE                Context;
-            PROTOCOL_STATUS_EX_HANDLER StatusHandlerEx;
-        } Snapshot[NDIS6_STATUSEX_SNAPSHOT_MAX];
-        UINT  SnapCount = 0;
-        UINT  i;
-        KIRQL NativeIrql;
+        PNDIS6_PROTOCOL_BINDING NativeBinding = NULL;
 
-        KeAcquireSpinLock(&Ext->ProtocolBindingListLock, &NativeIrql);
+        while ((NativeBinding = Ndis6NextProtocolBinding(Ext, NativeBinding)) != NULL)
         {
-            PLIST_ENTRY entry;
-            for (entry = Ext->ProtocolBindingList.Flink;
-                 entry != &Ext->ProtocolBindingList &&
-                     SnapCount < NDIS6_STATUSEX_SNAPSHOT_MAX;
-                 entry = entry->Flink)
+            if (NativeBinding->DriverBlock->Characteristics.StatusHandlerEx != NULL)
             {
-                PNDIS6_PROTOCOL_BINDING Binding =
-                    CONTAINING_RECORD(entry, NDIS6_PROTOCOL_BINDING, AdapterLink);
-                if (Binding->DriverBlock != NULL &&
-                    Binding->DriverBlock->Characteristics.StatusHandlerEx != NULL)
-                {
-                    Snapshot[SnapCount].Context =
-                        Binding->ProtocolBindingContext;
-                    Snapshot[SnapCount].StatusHandlerEx =
-                        Binding->DriverBlock->Characteristics.StatusHandlerEx;
-                    SnapCount++;
-                }
+                NativeBinding->DriverBlock->Characteristics.StatusHandlerEx(
+                    NativeBinding->ProtocolBindingContext,
+                    StatusIndication);
             }
-        }
-        KeReleaseSpinLock(&Ext->ProtocolBindingListLock, NativeIrql);
-
-        for (i = 0; i < SnapCount; i++)
-        {
-            Snapshot[i].StatusHandlerEx(
-                Snapshot[i].Context,
-                StatusIndication);
         }
     }
 

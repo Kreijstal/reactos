@@ -9,7 +9,8 @@
 
 /*
  * ndis6reset_drv is an NDIS 6 miniport for a root-enumerated device that can
- * only be reset, and an NDIS 5 protocol that opens it and resets it.
+ * only be reset, and an NDIS 5 protocol that opens it and resets it. It also
+ * has NDIS 6 protocols that go away while the adapter still uses them.
  * Ndis6Reset_user.c installs the device and runs the tests.
  */
 #define NDIS6RESET_DOS_NAME     L"\\\\.\\KmtNdis6Reset"
@@ -45,3 +46,31 @@ typedef struct _NDIS6RESET_RESULTS
     LONG Completes;
     LONG CompleteStatus;
 } NDIS6RESET_RESULTS, *PNDIS6RESET_RESULTS;
+
+/* In: ULONG, what one of the NDIS 6 protocols does while it is deregistered.
+ * Out: NDIS6CLOSE_RESULTS */
+#define IOCTL_NDIS6RESET_CLOSE \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x901, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+
+/* Its status handler runs */
+#define NDIS6CLOSE_STATUS       0
+/* Its receive handler runs */
+#define NDIS6CLOSE_RECEIVE      1
+/* The miniport still has a packet of it */
+#define NDIS6CLOSE_SEND         2
+#define NDIS6CLOSE_MODES        3
+
+#define NDIS6CLOSE_PROTOCOLS    10
+
+typedef struct _NDIS6CLOSE_RESULTS
+{
+    LONG Status;                /* Of the preparations */
+    LONG Opened;                /* Bindings */
+    LONG TimedOut;
+    LONG Unbinds;               /* Calls of ProtocolUnbindAdapterEx */
+    LONG Closed;                /* Bindings when all protocols are gone */
+    LONG Handled;               /* Protocols that got the indication */
+    LONG ClosedInHandler;       /* Closed although the handler was running */
+    LONG ClosedBeforeSend;      /* Closed although the packet was not complete */
+    LONG SendCompletes;
+} NDIS6CLOSE_RESULTS, *PNDIS6CLOSE_RESULTS;

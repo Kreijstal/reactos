@@ -886,19 +886,28 @@ Ndis6UnbindProtocolsFromAdapter(
     Ext = Adapter->IsNdis6 ? NDIS6_EXT(Adapter) : NULL;
     while (Ext != NULL)
     {
-        PNDIS6_PROTOCOL_BINDING Binding;
-        PROTOCOL_UNBIND_ADAPTER_EX_HANDLER Unbind;
+        PNDIS6_PROTOCOL_BINDING Binding = NULL;
+        PROTOCOL_UNBIND_ADAPTER_EX_HANDLER Unbind = NULL;
+        NDIS_HANDLE BindingContext = NULL;
 
         KeAcquireSpinLock(&Ext->ProtocolBindingListLock, &OldIrql);
         Entry = IsListEmpty(&Ext->ProtocolBindingList) ? NULL : Ext->ProtocolBindingList.Flink;
+        if (Entry != NULL)
+        {
+            /* One that NdisDeregisterProtocolDriver unbinds already is only waited for */
+            Binding = CONTAINING_RECORD(Entry, NDIS6_PROTOCOL_BINDING, AdapterLink);
+            if (InterlockedExchange(&Binding->Unbinding, TRUE) == FALSE)
+            {
+                Unbind = Binding->DriverBlock->Characteristics.UnbindAdapterHandlerEx;
+                BindingContext = Binding->ProtocolBindingContext;
+            }
+        }
         KeReleaseSpinLock(&Ext->ProtocolBindingListLock, OldIrql);
         if (Entry == NULL)
             break;
 
-        Binding = CONTAINING_RECORD(Entry, NDIS6_PROTOCOL_BINDING, AdapterLink);
-        Unbind = Binding->DriverBlock ? Binding->DriverBlock->Characteristics.UnbindAdapterHandlerEx : NULL;
         if (Unbind != NULL)
-            Unbind((NDIS_HANDLE)Binding, Binding->ProtocolBindingContext);
+            Unbind((NDIS_HANDLE)Binding, BindingContext);
 
         if (!Ndis6WaitForBindingClose(&Ext->ProtocolBindingList, &Ext->ProtocolBindingListLock, Entry))
         {

@@ -352,6 +352,7 @@ NdisMOidRequestComplete(
             Binding->DriverBlock->Characteristics.OidRequestCompleteHandler(
                 Binding->ProtocolBindingContext, OidRequest, Status);
         }
+        ExReleaseRundownProtection(&Binding->Rundown);
         ExFreePoolWithTag(Pending, 'dOPn');
     }
 }

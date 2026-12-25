@@ -629,6 +629,8 @@ typedef struct _NDIS6_PROTOCOL_DRIVER_BLOCK
     LIST_ENTRY                              ListEntry;
     NDIS_HANDLE                             ProtocolDriverContext;
     NDIS_PROTOCOL_DRIVER_CHARACTERISTICS    Characteristics;
+    /* Of NDIS6_PROTOCOL_BINDING.ListEntry, under g_Ndis6ProtocolDriverListLock */
+    LIST_ENTRY                              BindingList;
 } NDIS6_PROTOCOL_DRIVER_BLOCK, *PNDIS6_PROTOCOL_DRIVER_BLOCK;
 
 /* ============================================================================
@@ -652,7 +654,19 @@ typedef struct _NDIS6_PROTOCOL_BINDING
      * NdisMOidRequestComplete walks it to find the binding to notify. */
     LIST_ENTRY                              PendingOidRequests;
     KSPIN_LOCK                              PendingOidRequestsLock;
+    /* Held by the callbacks that run, by the sends until they are complete and
+     * by the pending OID requests. NdisCloseAdapterEx waits for them. */
+    EX_RUNDOWN_REF                          Rundown;
+    /* The unbind handler was called, by the removal of the adapter or of the protocol */
+    LONG                                    Unbinding;
 } NDIS6_PROTOCOL_BINDING, *PNDIS6_PROTOCOL_BINDING;
+
+/* Walks the bindings of an adapter with a reference on the current one, so that
+ * their handlers can be called without a lock. */
+PNDIS6_PROTOCOL_BINDING
+Ndis6NextProtocolBinding(
+    _In_ PNDIS6_ADAPTER_EXT Ext,
+    _In_opt_ PNDIS6_PROTOCOL_BINDING Current);
 
 /* D4: per-async-OID context. Stashed in OidRequest->RequestId by
  * NdisOidRequest so NdisMOidRequestComplete can find the binding +
