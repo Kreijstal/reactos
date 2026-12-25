@@ -29,6 +29,7 @@ static const GUID FilterGuid =
 static const GUID StandardInterface = { STATIC_KSINTERFACESETID_Standard };
 static const GUID StandardMedium = { STATIC_KSMEDIUMSETID_Standard };
 static const GUID TypeWildcard = { STATIC_KSDATAFORMAT_TYPE_WILDCARD };
+static const GUID ConnectionSet = { STATIC_KSPROPSETID_Connection };
 
 static PDRIVER_OBJECT AvDriver;
 static PDEVICE_OBJECT Pdo;
@@ -1073,6 +1074,93 @@ TestWritePointers(
     ok_done(&Writes[2], STATUS_SUCCESS);
 }
 
+static
+NTSTATUS
+SetPinState(
+    _In_ HANDLE Pin,
+    _In_ KSSTATE State)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    KSPROPERTY Property;
+    HANDLE Event;
+    NTSTATUS Status;
+
+    InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwCreateEvent(&Event, EVENT_ALL_ACCESS, &ObjectAttributes, NotificationEvent, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Property.Set = ConnectionSet;
+    Property.Id = KSPROPERTY_CONNECTION_STATE;
+    Property.Flags = KSPROPERTY_TYPE_SET;
+    Status = ZwDeviceIoControlFile(Pin, Event, NULL, NULL, &IoStatus, IOCTL_KS_PROPERTY,
+                                   &Property, sizeof(Property), &State, sizeof(State));
+    if (Status == STATUS_PENDING)
+    {
+        ZwWaitForSingleObject(Event, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+    ZwClose(Event);
+    return Status;
+}
+
+/* A pin that stops gives the requests of its client back */
+static
+VOID
+TestStopPin(
+    _In_ HANDLE Pin,
+    _Inout_updates_(4) PREAD Writes)
+{
+    PKSSTREAM_POINTER Leading, Clone;
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+
+    KeClearEvent(&Processed);
+    ok_eq_hex(SetPinState(Pin, KSSTATE_RUN), STATUS_SUCCESS);
+    StartTransfer(Pin, IOCTL_KS_WRITE_STREAM, 100, &Writes[0]);
+    StartTransfer(Pin, IOCTL_KS_WRITE_STREAM, 100, &Writes[1]);
+    StartTransfer(Pin, IOCTL_KS_WRITE_STREAM, 100, &Writes[2]);
+    Timeout.QuadPart = -5 * 1000 * 10000LL;
+    Status = KeWaitForSingleObject(&Processed, Executive, KernelMode, FALSE, &Timeout);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(Status == STATUS_SUCCESS, "The pin does not process\n"))
+        return;
+
+    /* The driver uses the first frame, and has looked at the second one */
+    Leading = KsPinGetLeadingEdgeStreamPointer(StreamPin, KSSTREAM_POINTER_STATE_LOCKED);
+    ok(Leading != NULL, "No leading edge\n");
+    if (!Leading)
+        return;
+    Status = KsStreamPointerClone(Leading, NULL, 0, &Clone);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    KsStreamPointerUnlock(Leading, TRUE);
+    Leading = KsPinGetLeadingEdgeStreamPointer(StreamPin, KSSTREAM_POINTER_STATE_UNLOCKED);
+    ok(Leading != NULL, "No leading edge\n");
+
+    ok_eq_hex(SetPinState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    ok_pending(&Writes[1]);
+    ok_eq_hex(SetPinState(Pin, KSSTATE_STOP), STATUS_SUCCESS);
+    ok_done(&Writes[1], STATUS_CANCELLED);
+    ok_done(&Writes[2], STATUS_CANCELLED);
+    ok_pending(&Writes[0]);
+    if (NT_SUCCESS(Status))
+        KsStreamPointerDelete(Clone);
+    ok_done(&Writes[0], STATUS_CANCELLED);
+
+    /* The next stream starts with its own first frame */
+    ok_eq_hex(SetPinState(Pin, KSSTATE_RUN), STATUS_SUCCESS);
+    StartTransfer(Pin, IOCTL_KS_WRITE_STREAM, 100, &Writes[3]);
+    Leading = KsPinGetLeadingEdgeStreamPointer(StreamPin, KSSTREAM_POINTER_STATE_LOCKED);
+    ok(Leading != NULL, "No leading edge\n");
+    if (!Leading)
+        return;
+    ok_eq_pointer(Leading->StreamHeader, &Writes[3].Header);
+    KsStreamPointerUnlock(Leading, TRUE);
+    ok_done(&Writes[3], STATUS_SUCCESS);
+    ok_eq_hex(SetPinState(Pin, KSSTATE_STOP), STATUS_SUCCESS);
+}
+
 NTSTATUS
 TestStreamPointers(
     _In_ PDEVICE_OBJECT DeviceObject,
@@ -1087,10 +1175,10 @@ TestStreamPointers(
     ULONG i;
     NTSTATUS Status;
 
-    Requests = ExAllocatePoolWithTag(NonPagedPool, 11 * sizeof(*Requests), 'tseT');
+    Requests = ExAllocatePoolWithTag(NonPagedPool, 15 * sizeof(*Requests), 'tseT');
     if (skip(Requests != NULL, "Out of memory\n"))
         return STATUS_SUCCESS;
-    RtlZeroMemory(Requests, 11 * sizeof(*Requests));
+    RtlZeroMemory(Requests, 15 * sizeof(*Requests));
     ClonesCanceled = 0;
 
     if (CreateTestDevice(DeviceObject->DriverObject))
@@ -1104,6 +1192,7 @@ TestStreamPointers(
             if (NT_SUCCESS(Status))
             {
                 TestWritePointers(Pin, Requests);
+                TestStopPin(Pin, Requests + 11);
                 ZwClose(Pin);
             }
             KeClearEvent(&Processed);
@@ -1120,7 +1209,7 @@ TestStreamPointers(
     }
 
     /* Do not leave requests behind that use our buffers */
-    for (i = 0; i < 11; i++)
+    for (i = 0; i < 15; i++)
     {
         if (!Requests[i].Event)
             continue;

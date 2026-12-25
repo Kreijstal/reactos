@@ -110,6 +110,7 @@ typedef struct
 
 }IKsPinImpl;
 
+static VOID KspFailStreamIrps(IKsPinImpl *This, NTSTATUS Status);
 NTSTATUS NTAPI IKsPin_PinStatePropertyHandler(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
 NTSTATUS NTAPI IKsPin_PinDataFormatPropertyHandler(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
 NTSTATUS NTAPI IKsPin_PinAllocatorFramingPropertyHandler(IN PIRP Irp, IN PKSIDENTIFIER Request, IN OUT PVOID Data);
@@ -372,6 +373,10 @@ IKsPin_PinStatePropertyHandler(
             This->Pin.DeviceState = *NewState;
             This->Pin.ClientState = *NewState;
         }
+
+        /* A stopped pin keeps no frames. Clients wait for them to come back */
+        if (NT_SUCCESS(Status) && *NewState == KSSTATE_STOP)
+            KspFailStreamIrps(This, STATUS_CANCELLED);
     }
 
     /* release processing mutex */
