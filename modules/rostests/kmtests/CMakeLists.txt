@@ -169,6 +169,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeFlushDpcsAffinity.c
     ntos_ke/KeFlushRunningDpc.c
     ntos_ke/KeInterruptAffinity.c
+    ntos_ke/KeNmi.c
     ntos_ke/KeIrql.c
     ntos_ke/KeMutex.c
     ntos_ke/KeProcessor.c
