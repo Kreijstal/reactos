@@ -37,7 +37,7 @@ E1000InitializeRss(
     NdisZeroMemory(&Adapter->RssConfig, sizeof(E1000_RSS_CONFIG));
 
     Adapter->RssConfig.Enabled = FALSE;  /* Will be enabled via OID */
-    Adapter->RssConfig.QueueCount = 2;   /* 82574L supports 2 RX queues */
+    Adapter->RssConfig.QueueCount = E1000_MAX_RX_QUEUES;
     Adapter->RssConfig.HashTypes = NDIS_HASH_TYPE_TCP_IPV4;
     Adapter->RssConfig.HashFunction = NDIS_HASH_FUNCTION_TOEPLITZ;
 
