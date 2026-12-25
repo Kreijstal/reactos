@@ -564,10 +564,10 @@ AfdConnectedSocketReadData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         AFD_DbgPrint(MIN_TRACE,("Called recv on wrong kind of socket (s%x)\n",
                                 FCB->SharedData.State));
         SocketStateUnlock(FCB);
-        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        Irp->IoStatus.Status = STATUS_INVALID_CONNECTION;
         Irp->IoStatus.Information = 0;
         IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
-        return STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_CONNECTION;
     }
 
     if( !(RecvReq = LockRequest( Irp, IrpSp, FALSE, &LockMode, &LockStatus )) )
