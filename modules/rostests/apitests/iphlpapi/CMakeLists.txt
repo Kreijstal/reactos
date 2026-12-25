@@ -19,6 +19,7 @@ list(APPEND SOURCE
     PersistentRoutes.c
     RenewAddress.c
     RouteChange.c
+    RenewCancel.c
     RouteMetric.c
     RouteTool.c
     SendARP.c
@@ -28,5 +29,5 @@ list(APPEND SOURCE
 add_executable(iphlpapi_apitest ${SOURCE})
 target_link_libraries(iphlpapi_apitest wine ${PSEH_LIB})
 set_module_type(iphlpapi_apitest win32cui)
-add_importlibs(iphlpapi_apitest iphlpapi setupapi ws2_32 advapi32 user32 msvcrt kernel32 ntdll)
+add_importlibs(iphlpapi_apitest iphlpapi dhcpcsvc setupapi ws2_32 advapi32 user32 msvcrt kernel32 ntdll)
 add_rostests_file(TARGET iphlpapi_apitest)

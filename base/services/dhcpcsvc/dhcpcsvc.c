@@ -990,6 +990,11 @@ ServiceMain(DWORD argc, LPWSTR* argv)
     DH_DbgPrint(MID_TRACE,("DHCPCSVC: DHCP service is shutting down\n"));
 
     ShutdownRpc();
+    ApiStop();
+
+    /* This thread uses the adapters until it ends */
+    DPRINT("Wait for discovery thread to close! %p\n", hDiscoveryThread);
+    WaitForSingleObject(hDiscoveryThread, INFINITE);
     stop_client();
 
     DPRINT("Wait for pipe thread to close! %p\n", hPipeThread);
@@ -1000,21 +1005,14 @@ ServiceMain(DWORD argc, LPWSTR* argv)
         DPRINT("Done %lx\n", ret);
     }
 
-    DPRINT("Wait for discovery thread to close! %p\n", hDiscoveryThread);
-    if (hDiscoveryThread != INVALID_HANDLE_VALUE)
-    {
-        DPRINT("Waiting for discovery thread\n");
-        ret = WaitForSingleObject(hDiscoveryThread, 5000);
-        DPRINT("Done %lx\n", ret);
-    }
-
     DPRINT("Closing events!\n");
+    ApiLock();
     CloseHandle(hAdapterDiscoveryEvent);
+    hAdapterDiscoveryEvent = NULL;
     CloseHandle(hAdapterStateChangedEvent);
+    hAdapterStateChangedEvent = NULL;
+    ApiUnlock();
     CloseHandle(hStopEvent);
-
-    if (DhcpSocket != INVALID_SOCKET)
-        closesocket(DhcpSocket);
 
     CloseHandle(hDiscoveryThread);
     CloseHandle(hPipeThread);

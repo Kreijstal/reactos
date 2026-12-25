@@ -681,15 +681,16 @@ BOOL AdapterRequestDiscovery(VOID)
     return SetEvent(hAdapterDiscoveryEvent);
 }
 
+/* The process stays when the service stops: nothing may be left of the adapters
+ * when it starts again. The discovery thread must have ended. */
 void AdapterStop() {
-    PLIST_ENTRY ListEntry;
-    PDHCP_ADAPTER Adapter;
     ApiLock();
-    while( !IsListEmpty( &AdapterList ) ) {
-        ListEntry = (PLIST_ENTRY)RemoveHeadList( &AdapterList );
-        Adapter = CONTAINING_RECORD( ListEntry, DHCP_ADAPTER, ListEntry );
-        cancel_timeouts_for( &Adapter->DhclientInfo );
-        FreeAdapter( Adapter );
+    while( !IsListEmpty( &AdapterList ) )
+        RemoveAdapter( CONTAINING_RECORD( AdapterList.Flink, DHCP_ADAPTER, ListEntry ) );
+
+    if( DhcpSocket != INVALID_SOCKET ) {
+        closesocket( DhcpSocket );
+        DhcpSocket = INVALID_SOCKET;
     }
     ApiUnlock();
     WSACleanup();

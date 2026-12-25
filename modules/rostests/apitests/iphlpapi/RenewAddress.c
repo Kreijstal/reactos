@@ -5,6 +5,7 @@
  */
 
 #include <apitest.h>
+#include <ntstatus.h>
 #include <winsock2.h>
 #include <iphlpapi.h>
 
@@ -90,7 +91,7 @@ START_TEST(RenewAddress)
 
     /* There is nothing to release now. This must not harm the DHCP client */
     Error = IpReleaseAddress(&Adapter);
-    ok(Error != ERROR_NOACCESS, "The DHCP client crashed\n");
+    ok(Error != ERROR_NOACCESS && Error != EXCEPTION_ACCESS_VIOLATION, "The DHCP client crashed\n");
     trace("The second IpReleaseAddress returned %lu\n", Error);
 
     /* The address is there when the function returns */

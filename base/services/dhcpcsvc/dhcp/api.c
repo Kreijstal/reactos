@@ -52,9 +52,20 @@ FindAdapterNameWithDiscovery(
 }
 
 VOID ApiInit() {
-    InitializeCriticalSection( &ApiCriticalSection );
-    InitializeListHead( &AcquireWaiters );
+    static BOOL Initialized;
+
+    /* A call can still end after the service has stopped, so the lock stays
+     * when the service starts again */
+    if (!Initialized)
+    {
+        InitializeCriticalSection( &ApiCriticalSection );
+        InitializeListHead( &AcquireWaiters );
+        Initialized = TRUE;
+    }
+
+    ApiLock();
     Stopped = FALSE;
+    ApiUnlock();
 }
 
 VOID ApiLock() {
