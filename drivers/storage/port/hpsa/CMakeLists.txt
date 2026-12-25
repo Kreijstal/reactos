@@ -12,6 +12,7 @@ list(APPEND SOURCE
 add_library(hpsa MODULE ${SOURCE} hpsa.rc)
 
 set_module_type(hpsa kernelmodedriver)
+target_link_libraries(hpsa libcntpr)
 add_importlibs(hpsa storport ntoskrnl hal)
 add_cd_file(TARGET hpsa DESTINATION reactos/system32/drivers NO_CAB FOR all)
 add_registry_inf(hpsa_reg.inf)
