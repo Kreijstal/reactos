@@ -76,4 +76,7 @@ Förkortningar:\n\
     IDS_READ_CONTROL "LÄSKONTROLL"
     IDS_DELETE "RADERA"
     IDS_STANDARD_RIGHTS_ALL "STANDARD_RÄTTIGHETER_ALLT"
+    IDS_ARE_YOU_SURE "Are you sure (Y/N)? "
+    IDS_PROCESSED_FILE "processed file: %s\n"
+    IDS_PROCESSED_DIR "processed dir: %s\n"
 END

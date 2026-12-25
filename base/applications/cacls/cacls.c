@@ -20,9 +20,12 @@
 #include "precomp.h"
 
 /* command line options */
-BOOL OptionT = FALSE, OptionE = FALSE, OptionC = FALSE;
-BOOL OptionG = FALSE, OptionR = FALSE, OptionP = FALSE, OptionD = FALSE;
-LPCTSTR GUser, GPerm, RUser, PUser, PPerm, DUser;
+static BOOL OptionT = FALSE, OptionE = FALSE, OptionC = FALSE;
+
+/* the last error, it does not end the program with /C */
+static DWORD ExitCode = ERROR_SUCCESS;
+
+#define MAX_PATH_LENGTH (2 * MAX_PATH)
 
 static GENERIC_MAPPING FileGenericMapping =
 {
@@ -44,25 +47,19 @@ PrintError(DWORD dwError)
 }
 
 static BOOL
-PrintFileDacl(IN LPTSTR FilePath,
-              IN LPTSTR FileName)
+PrintFileDacl(IN LPCTSTR FileName)
 {
-    SIZE_T Length;
     PSECURITY_DESCRIPTOR SecurityDescriptor;
     DWORD SDSize = 0;
-    TCHAR FullFileName[MAX_PATH + 1];
+    TCHAR FullFileName[MAX_PATH_LENGTH];
     BOOL Error = FALSE, Ret = FALSE;
 
-    Length = _tcslen(FilePath) + _tcslen(FileName);
-    if (Length > MAX_PATH)
+    if (FAILED(StringCchCopy(FullFileName, ARRAYSIZE(FullFileName), FileName)))
     {
         /* file name too long */
-        SetLastError(ERROR_FILE_NOT_FOUND);
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
         return FALSE;
     }
-
-    _tcscpy(FullFileName, FilePath);
-    _tcscat(FullFileName, FileName);
 
     /* find out how much memory we need */
     if (!GetFileSecurity(FullFileName,
@@ -354,405 +351,488 @@ PrintSpecialAccess:
     return Ret;
 }
 
-/* Add a backslash at the end of a path string if necessary */
-static VOID
-AddBackslash(LPTSTR FilePath)
+/* What /G, /P, /R and /D want for one user */
+typedef struct _ACCESS_CHANGE
 {
-    /* Find the last backslash. If there is none, or if it doesn't
-     * terminate the string, then append a backslash. */
-    LPTSTR pch = _tcsrchr(FilePath, _T('\\'));
-    if (!pch || *(pch+1))
-        _tcscat(FilePath, _T("\\"));
+    PSID Sid;
+    DWORD Mask;
+    TCHAR Option;
+    BOOL Deny;
+} ACCESS_CHANGE, *PACCESS_CHANGE;
+
+static PACCESS_CHANGE Changes;
+static DWORD ChangeCount;
+
+static PSID
+GetAccountSid(LPCTSTR Name)
+{
+    DWORD SidSize = 0, DomainSize = 0, Error;
+    SID_NAME_USE Use;
+    LPTSTR Domain;
+    PSID Sid;
+
+    LookupAccountName(NULL, Name, NULL, &SidSize, NULL, &DomainSize, &Use);
+    Error = GetLastError();
+    if (Error != ERROR_INSUFFICIENT_BUFFER)
+    {
+        /* cacls also shows users without a name */
+        if (ConvertStringSidToSid(Name, &Sid))
+            return Sid;
+        SetLastError(Error);
+        return NULL;
+    }
+
+    Sid = LocalAlloc(LMEM_FIXED, SidSize);
+    Domain = LocalAlloc(LMEM_FIXED, max(DomainSize, 1) * sizeof(TCHAR));
+    if (Sid == NULL || Domain == NULL)
+        Error = ERROR_NOT_ENOUGH_MEMORY;
+    else if (!LookupAccountName(NULL, Name, Sid, &SidSize, Domain, &DomainSize, &Use))
+        Error = GetLastError();
+    else
+        Error = ERROR_SUCCESS;
+
+    LocalFree(Domain);
+    if (Error != ERROR_SUCCESS)
+    {
+        LocalFree(Sid);
+        SetLastError(Error);
+        return NULL;
+    }
+    return Sid;
 }
 
 static BOOL
-GetPathOfFile(LPTSTR FilePath, LPCTSTR pszFiles)
+GetAccessMask(LPCTSTR Perm, TCHAR Option, PACCESS_CHANGE Change)
 {
-    TCHAR FullPath[MAX_PATH];
-    LPTSTR pch;
-    DWORD attrs;
+    if (Perm[0] == _T('\0') || Perm[1] != _T('\0'))
+        return FALSE;
 
-    _tcsncpy(FilePath, pszFiles, MAX_PATH);
-    pch = _tcsrchr(FilePath, _T('\\'));
-    if (pch != NULL)
+    switch (Perm[0])
     {
-        *pch = 0;
-        if (!GetFullPathName(FilePath, MAX_PATH, FullPath, NULL))
-        {
-            PrintError(GetLastError());
-            return FALSE;
-        }
-        _tcsncpy(FilePath, FullPath, MAX_PATH);
+        case _T('N'): case _T('n'):
+            /* No access is only possible with /P */
+            if (Option != _T('P'))
+                return FALSE;
+            Change->Mask = FILE_ALL_ACCESS;
+            Change->Deny = TRUE;
+            return TRUE;
+        case _T('R'): case _T('r'):
+            Change->Mask = FILE_GENERIC_READ | FILE_EXECUTE;
+            return TRUE;
+        case _T('W'): case _T('w'):
+            Change->Mask = FILE_GENERIC_WRITE;
+            return TRUE;
+        case _T('C'): case _T('c'):
+            Change->Mask = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_EXECUTE | DELETE;
+            return TRUE;
+        case _T('F'): case _T('f'):
+            Change->Mask = FILE_ALL_ACCESS;
+            return TRUE;
+    }
+    return FALSE;
+}
 
-        attrs = GetFileAttributes(FilePath);
-        if (attrs == 0xFFFFFFFF || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+/* Reads the users behind an option, up to the next option */
+static DWORD
+ParseUsers(int argc, LPTSTR argv[], int *Index, TCHAR Option)
+{
+    PACCESS_CHANGE Change;
+    LPTSTR User, Perm;
+    int First = *Index + 1, i;
+
+    for (i = First; i < argc && argv[i][0] != _T('/'); i++)
+    {
+        User = argv[i];
+        Change = &Changes[ChangeCount];
+        ZeroMemory(Change, sizeof(*Change));
+        Change->Option = Option;
+
+        if (Option == _T('D'))
         {
-            PrintError(ERROR_DIRECTORY);
-            return FALSE;
+            Change->Mask = FILE_ALL_ACCESS;
+            Change->Deny = TRUE;
         }
+        else if (Option != _T('R'))
+        {
+            Perm = _tcsrchr(User, _T(':'));
+            if (Perm == NULL || !GetAccessMask(Perm + 1, Option, Change))
+                return ERROR_INVALID_PARAMETER;
+            *Perm = _T('\0');
+        }
+
+        Change->Sid = GetAccountSid(User);
+        if (Change->Sid == NULL)
+            return GetLastError();
+        ChangeCount++;
+    }
+
+    *Index = i - 1;
+    return (i == First) ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
+}
+
+/*
+ * Whether an entry of the old list does not belong into the new one. /P, /R and
+ * /D take all entries of the user away. /G adds the new rights to an entry.
+ */
+static BOOL
+IsAceReplaced(PACCESS_ALLOWED_ACE Ace, BYTE NewFlags, PDWORD GrantMasks)
+{
+    BOOL Replaced = FALSE;
+    DWORD i;
+
+    if (Ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE &&
+        Ace->Header.AceType != ACCESS_DENIED_ACE_TYPE)
+    {
+        return FALSE;
+    }
+
+    for (i = 0; i < ChangeCount; i++)
+    {
+        if (!EqualSid(Changes[i].Sid, (PSID)&Ace->SidStart))
+            continue;
+
+        if (Changes[i].Option != _T('G'))
+        {
+            Replaced = TRUE;
+        }
+        else if (Ace->Header.AceFlags == NewFlags)
+        {
+            if (Ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE)
+                GrantMasks[i] |= Ace->Mask;
+            Replaced = TRUE;
+        }
+    }
+    return Replaced;
+}
+
+static DWORD
+CopyAces(PACL NewDacl, PACL OldDacl, BOOL Inherited, BYTE NewFlags, PDWORD GrantMasks)
+{
+    PACCESS_ALLOWED_ACE Ace;
+    DWORD i;
+
+    for (i = 0; OldDacl != NULL && i < OldDacl->AceCount; i++)
+    {
+        if (!GetAce(OldDacl, i, (PVOID*)&Ace))
+            return GetLastError();
+        if (((Ace->Header.AceFlags & INHERITED_ACE) != 0) != Inherited)
+            continue;
+        if (IsAceReplaced(Ace, NewFlags, GrantMasks))
+            continue;
+        if (!AddAce(NewDacl, NewDacl->AclRevision, MAXDWORD, Ace, Ace->Header.AceSize))
+            return GetLastError();
+    }
+    return ERROR_SUCCESS;
+}
+
+/* Makes the new list. OldDacl is NULL if the old list is not to be edited. */
+static DWORD
+BuildDacl(PACL OldDacl, BOOL IsDirectory, PACL *Dacl)
+{
+    BYTE Flags = IsDirectory ? (CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE) : 0;
+    DWORD Size = sizeof(ACL), Revision = ACL_REVISION, Error = ERROR_SUCCESS, i;
+    PDWORD GrantMasks;
+    PACL NewDacl;
+
+    if (OldDacl != NULL)
+    {
+        Size += OldDacl->AclSize;
+        Revision = OldDacl->AclRevision;
+    }
+    for (i = 0; i < ChangeCount; i++)
+        Size += FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + GetLengthSid(Changes[i].Sid);
+    Size = (Size + sizeof(DWORD) - 1) & ~(sizeof(DWORD) - 1);
+    if (Size > MAXWORD)
+        return ERROR_INVALID_ACL;
+
+    NewDacl = LocalAlloc(LMEM_FIXED, Size);
+    GrantMasks = LocalAlloc(LPTR, ChangeCount * sizeof(DWORD));
+    if (NewDacl == NULL || GrantMasks == NULL)
+        Error = ERROR_NOT_ENOUGH_MEMORY;
+    else if (!InitializeAcl(NewDacl, Size, Revision))
+        Error = GetLastError();
+
+    /* First what is denied, then what is allowed, then what is inherited */
+    for (i = 0; Error == ERROR_SUCCESS && i < ChangeCount; i++)
+    {
+        if (Changes[i].Deny &&
+            !AddAccessDeniedAceEx(NewDacl, Revision, Flags, Changes[i].Mask, Changes[i].Sid))
+        {
+            Error = GetLastError();
+        }
+    }
+    if (Error == ERROR_SUCCESS)
+        Error = CopyAces(NewDacl, OldDacl, FALSE, Flags, GrantMasks);
+    for (i = 0; Error == ERROR_SUCCESS && i < ChangeCount; i++)
+    {
+        if (!Changes[i].Deny && Changes[i].Option != _T('R') &&
+            !AddAccessAllowedAceEx(NewDacl, Revision, Flags,
+                                   Changes[i].Mask | GrantMasks[i], Changes[i].Sid))
+        {
+            Error = GetLastError();
+        }
+    }
+    if (Error == ERROR_SUCCESS)
+        Error = CopyAces(NewDacl, OldDacl, TRUE, Flags, GrantMasks);
+
+    LocalFree(GrantMasks);
+    if (Error != ERROR_SUCCESS)
+    {
+        LocalFree(NewDacl);
+        NewDacl = NULL;
+    }
+    *Dacl = NewDacl;
+    return Error;
+}
+
+static DWORD
+ChangeFileDacl(LPTSTR FileName, BOOL IsDirectory)
+{
+    PSECURITY_DESCRIPTOR OldDescriptor = NULL;
+    SECURITY_DESCRIPTOR Descriptor;
+    PACL OldDacl = NULL, NewDacl = NULL;
+    BOOL Present, Defaulted;
+    DWORD Size = 0, Error = ERROR_SUCCESS;
+
+    if (OptionE)
+    {
+        if (!GetFileSecurity(FileName, DACL_SECURITY_INFORMATION, NULL, 0, &Size) &&
+            GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        {
+            return GetLastError();
+        }
+
+        OldDescriptor = LocalAlloc(LMEM_FIXED, Size);
+        if (OldDescriptor == NULL)
+            return ERROR_NOT_ENOUGH_MEMORY;
+
+        if (!GetFileSecurity(FileName, DACL_SECURITY_INFORMATION, OldDescriptor, Size, &Size) ||
+            !GetSecurityDescriptorDacl(OldDescriptor, &Present, &OldDacl, &Defaulted))
+        {
+            Error = GetLastError();
+        }
+        else if (!Present)
+        {
+            OldDacl = NULL;
+        }
+    }
+
+    if (Error == ERROR_SUCCESS)
+        Error = BuildDacl(OldDacl, IsDirectory, &NewDacl);
+
+    if (Error == ERROR_SUCCESS &&
+        (!InitializeSecurityDescriptor(&Descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+         !SetSecurityDescriptorDacl(&Descriptor, TRUE, NewDacl, FALSE) ||
+         !SetFileSecurity(FileName, DACL_SECURITY_INFORMATION, &Descriptor)))
+    {
+        Error = GetLastError();
+    }
+
+    LocalFree(NewDacl);
+    LocalFree(OldDescriptor);
+    return Error;
+}
+
+/* Shows or changes the list of one file. Returns an error if cacls is to stop. */
+static DWORD
+ProcessFile(LPTSTR FileName, BOOL IsDirectory)
+{
+    DWORD Error = ERROR_SUCCESS;
+
+    if (ChangeCount != 0)
+    {
+        Error = ChangeFileDacl(FileName, IsDirectory);
+        if (Error == ERROR_SUCCESS)
+            ConResPrintf(StdOut, IsDirectory ? IDS_PROCESSED_DIR : IDS_PROCESSED_FILE, FileName);
+    }
+    else if (PrintFileDacl(FileName))
+    {
+        ConPuts(StdOut, L"\n");
     }
     else
-        GetCurrentDirectory(MAX_PATH, FilePath);
+    {
+        Error = GetLastError();
+    }
 
-    AddBackslash(FilePath);
-    return TRUE;
+    if (Error != ERROR_SUCCESS)
+    {
+        ConPrintf(StdErr, L"%s: ", FileName);
+        PrintError(Error);
+        ExitCode = Error;
+        if (Error == ERROR_ACCESS_DENIED && OptionC)
+            Error = ERROR_SUCCESS;
+    }
+    return Error;
 }
 
-static BOOL
-PrintDaclsOfFiles(LPCTSTR pszFiles)
+/*
+ * Directory ends with a backslash, or is empty for the current directory. With
+ * /T, the files are also searched for in all directories below.
+ */
+static DWORD
+ProcessDirectory(LPCTSTR Directory, LPCTSTR Pattern, PBOOL Found)
 {
-    TCHAR FilePath[MAX_PATH];
     WIN32_FIND_DATA FindData;
+    LPTSTR Path;
     HANDLE hFind;
-    DWORD LastError;
+    DWORD Error = ERROR_SUCCESS;
+    BOOL IsDirectory;
+    int Pass;
 
-    /*
-     * get the file path
-     */
-    if (!GetPathOfFile(FilePath, pszFiles))
-        return FALSE;
+    Path = LocalAlloc(LMEM_FIXED, MAX_PATH_LENGTH * sizeof(TCHAR));
+    if (Path == NULL)
+        return ERROR_NOT_ENOUGH_MEMORY;
 
-    /*
-     * search for the files
-     */
-    hFind = FindFirstFile(pszFiles, &FindData);
-    if (hFind == INVALID_HANDLE_VALUE)
-        return FALSE;
-    do
+    /* The matching files first, then the directories */
+    for (Pass = 0; Error == ERROR_SUCCESS && Pass < (OptionT ? 2 : 1); Pass++)
     {
-        if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            continue;
-
-        if (!PrintFileDacl(FilePath, FindData.cFileName))
+        if (FAILED(StringCchPrintf(Path, MAX_PATH_LENGTH, _T("%s%s"),
+                                   Directory, Pass == 0 ? Pattern : _T("*"))))
         {
-            LastError = GetLastError();
-            if (LastError == ERROR_ACCESS_DENIED)
+            Error = ERROR_FILENAME_EXCED_RANGE;
+            break;
+        }
+
+        hFind = FindFirstFile(Path, &FindData);
+        if (hFind == INVALID_HANDLE_VALUE)
+        {
+            Error = GetLastError();
+            if (Error == ERROR_FILE_NOT_FOUND ||
+                (Error == ERROR_ACCESS_DENIED && OptionC))
             {
-                PrintError(LastError);
-                if (!OptionC)
-                {
-                    FindClose(hFind);
-                    return FALSE;
-                }
+                Error = ERROR_SUCCESS;
+            }
+            continue;
+        }
+
+        do
+        {
+            if (_tcscmp(FindData.cFileName, _T(".")) == 0 ||
+                _tcscmp(FindData.cFileName, _T("..")) == 0)
+            {
+                continue;
+            }
+
+            IsDirectory = (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (Pass == 1 &&
+                (!IsDirectory || (FindData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)))
+            {
+                continue;
+            }
+
+            if (FAILED(StringCchPrintf(Path, MAX_PATH_LENGTH, _T("%s%s%s"), Directory,
+                                       FindData.cFileName, Pass == 0 ? _T("") : _T("\\"))))
+            {
+                Error = ERROR_FILENAME_EXCED_RANGE;
+            }
+            else if (Pass == 0)
+            {
+                *Found = TRUE;
+                Error = ProcessFile(Path, IsDirectory);
             }
             else
             {
-                break;
+                Error = ProcessDirectory(Path, Pattern, Found);
             }
-        }
-        else
+        } while (Error == ERROR_SUCCESS && FindNextFile(hFind, &FindData));
+
+        if (Error == ERROR_SUCCESS && GetLastError() != ERROR_NO_MORE_FILES)
+            Error = GetLastError();
+        FindClose(hFind);
+    }
+
+    LocalFree(Path);
+    return Error;
+}
+
+static DWORD
+ProcessFiles(LPCTSTR Files)
+{
+    TCHAR FullPath[MAX_PATH], Directory[MAX_PATH + 1];
+    LPTSTR Pattern;
+    DWORD Attributes, Error;
+    SIZE_T Length;
+    BOOL Found = FALSE;
+
+    Length = GetFullPathName(Files, ARRAYSIZE(FullPath), FullPath, &Pattern);
+    if (Length == 0)
+        return GetLastError();
+    if (Length >= ARRAYSIZE(FullPath))
+        return ERROR_FILENAME_EXCED_RANGE;
+
+    if (_tcspbrk(Files, _T("*?")) == NULL)
+    {
+        Attributes = GetFileAttributes(FullPath);
+        if (Attributes != INVALID_FILE_ATTRIBUTES &&
+            (!OptionT || (Attributes & FILE_ATTRIBUTE_DIRECTORY)))
         {
-            ConPuts(StdOut, L"\n");
+            Error = ProcessFile(FullPath, (Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+            if (Error != ERROR_SUCCESS || !OptionT)
+                return Error;
+
+            /* All that is in this directory */
+            _tcscpy(Directory, FullPath);
+            if (Directory[Length - 1] != _T('\\'))
+                _tcscat(Directory, _T("\\"));
+            return ProcessDirectory(Directory, _T("*"), &Found);
         }
-    } while (FindNextFile(hFind, &FindData));
-    LastError = GetLastError();
-    FindClose(hFind);
-
-    if (LastError != ERROR_NO_MORE_FILES)
-    {
-        PrintError(LastError);
-        return FALSE;
-    }
-
-    return TRUE;
-}
-
-static BOOL
-GrantUserAccessRights(LPCTSTR FilePath, LPCTSTR File, LPCTSTR User, TCHAR Perm)
-{
-    /* TODO & FIXME */
-    switch(Perm)
-    {
-        case _T('R'): // Read
-            break;
-        case _T('W'): // Write
-            break;
-        case _T('C'): // Change (write)
-            break;
-        case _T('F'): // Full control
-            break;
-        default:
-            break;
-    }
-    return FALSE;
-}
-
-static BOOL
-ReplaceUserAccessRights(
-    LPCTSTR FilePath,
-    LPCTSTR File,
-    LPCTSTR User,
-    TCHAR Perm)
-{
-    /* TODO & FIXME */
-    switch(Perm)
-    {
-        case _T('N'): // None
-            break;
-        case _T('R'): // Read
-            break;
-        case _T('W'): // Write
-            break;
-        case _T('C'): // Change (write)
-            break;
-        case _T('F'): // Full control
-            break;
-        default:
-            break;
-    }
-    return FALSE;
-}
-
-static BOOL
-EditUserAccessRights(
-    LPCTSTR FilePath,
-    LPCTSTR File,
-    LPCTSTR User,
-    TCHAR Perm)
-{
-    /* TODO & FIXME */
-    switch(Perm)
-    {
-        case _T('N'): // None
-            break;
-        case _T('R'): // Read
-            break;
-        case _T('W'): // Write
-            break;
-        case _T('C'): // Change (write)
-            break;
-        case _T('F'): // Full control
-            break;
-        default:
-            break;
-    }
-    return FALSE;
-}
-
-static BOOL
-DenyUserAccess(LPCTSTR FilePath, LPCTSTR File, LPCTSTR User)
-{
-    /* TODO & FIXME */
-    return FALSE;
-}
-
-static BOOL
-RevokeUserAccessRights(LPCTSTR FilePath, LPCTSTR File, LPCTSTR User)
-{
-    /* TODO & FIXME */
-    return FALSE;
-}
-
-static BOOL
-ChangeFileACL(LPCTSTR FilePath, LPCTSTR File)
-{
-    if (OptionG)
-    {
-        /* Grant specified user access rights. */
-        GrantUserAccessRights(FilePath, File, GUser, *GPerm);
-    }
-
-    if (OptionP)
-    {
-        if (!OptionE)
+        if (Attributes == INVALID_FILE_ATTRIBUTES && !OptionT)
         {
-            /* Replace specified user's access rights. */
-            ReplaceUserAccessRights(FilePath, File, PUser, *PPerm);
-        }
-        else
-        {
-            /* Edit ACL instead of replacing it. */
-            EditUserAccessRights(FilePath, File, PUser, *PPerm);
+            return GetLastError();
         }
     }
 
-    if (OptionD)
-    {
-        /* Deny specified user access. */
-        DenyUserAccess(FilePath, File, DUser);
-    }
+    if (Pattern == NULL)
+        return ERROR_INVALID_NAME;
+    Length = Pattern - FullPath;
+    CopyMemory(Directory, FullPath, Length * sizeof(TCHAR));
+    Directory[Length] = _T('\0');
 
-    if (OptionR)
-    {
-        /* Revoke specified user's access rights. */
-        RevokeUserAccessRights(FilePath, File, RUser);
-    }
-
-    return TRUE;
+    Error = ProcessDirectory(Directory, Pattern, &Found);
+    if (Error == ERROR_SUCCESS && !Found)
+        Error = ERROR_FILE_NOT_FOUND;
+    return Error;
 }
 
-static BOOL
-ChangeACLsOfFiles(LPCTSTR pszFiles)
+int _tmain(int argc, TCHAR *argv[])
 {
-    TCHAR FilePath[MAX_PATH];
-    HANDLE hFind;
-    WIN32_FIND_DATA FindData;
-    DWORD LastError;
-
-    /*
-     * get the file path
-     */
-    if (!GetPathOfFile(FilePath, pszFiles))
-        return FALSE;
-
-    /*
-     * search for files in current directory
-     */
-    hFind = FindFirstFile(pszFiles, &FindData);
-    if (hFind == INVALID_HANDLE_VALUE)
-        return FALSE;
-    do
+    static const struct
     {
-        if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            continue;
-
-        if (!ChangeFileACL(FilePath, FindData.cFileName))
-        {
-            LastError = GetLastError();
-            if (LastError == ERROR_ACCESS_DENIED)
-            {
-                PrintError(LastError);
-                if (!OptionC)
-                {
-                    FindClose(hFind);
-                    return FALSE;
-                }
-            }
-            else
-                break;
-        }
-    } while (FindNextFile(hFind, &FindData));
-    LastError = GetLastError();
-    FindClose(hFind);
-
-    if (LastError != ERROR_NO_MORE_FILES)
-    {
-        PrintError(LastError);
-        return FALSE;
+        LPCTSTR Name;
+        TCHAR Option;
     }
-
-    return TRUE;
-}
-
-static BOOL
-ChangeACLsOfFilesInCurDir(LPCTSTR pszFiles)
-{
-    HANDLE hFind;
-    WIN32_FIND_DATA FindData;
-    TCHAR szCurDir[MAX_PATH];
-    DWORD LastError;
-
-    /*
-     * get the file path (current directory)
-     */
-    GetCurrentDirectory(MAX_PATH, szCurDir);
-    AddBackslash(szCurDir);
-
-    /*
-     * search for files in current directory
-     */
-    hFind = FindFirstFile(pszFiles, &FindData);
-    if (hFind == INVALID_HANDLE_VALUE)
-        return FALSE;
-    do
+    UserOptions[] =
     {
-        if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            continue;
-
-        if (!ChangeFileACL(szCurDir, FindData.cFileName))
-        {
-            LastError = GetLastError();
-            if (LastError == ERROR_ACCESS_DENIED)
-            {
-                PrintError(LastError);
-                if (!OptionC)
-                {
-                    FindClose(hFind);
-                    return FALSE;
-                }
-            }
-            else
-                break;
-        }
-    } while (FindNextFile(hFind, &FindData));
-    LastError = GetLastError();
-    FindClose(hFind);
-
-    if (LastError != ERROR_NO_MORE_FILES)
-    {
-        PrintError(LastError);
-        return FALSE;
-    }
-
-    /*
-     * search for subdirectory in current directory
-     */
-    hFind = FindFirstFile(_T("*"), &FindData);
-    if (hFind == INVALID_HANDLE_VALUE)
-        return FALSE;
-    do
-    {
-        if (_tcscmp(FindData.cFileName, _T(".")) == 0 ||
-            _tcscmp(FindData.cFileName, _T("..")) == 0)
-            continue;
-
-        if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-        {
-            GetCurrentDirectory(MAX_PATH, szCurDir);
-            if (SetCurrentDirectory(FindData.cFileName))
-            {
-                ChangeACLsOfFilesInCurDir(pszFiles);
-                SetCurrentDirectory(szCurDir);
-            }
-            else
-            {
-                LastError = GetLastError();
-                if (LastError == ERROR_ACCESS_DENIED)
-                {
-                    PrintError(LastError);
-                    if (!OptionC)
-                    {
-                        FindClose(hFind);
-                        return FALSE;
-                    }
-                }
-                else
-                    break;
-            }
-        }
-    } while (FindNextFile(hFind, &FindData));
-    LastError = GetLastError();
-    FindClose(hFind);
-
-    if (LastError != ERROR_NO_MORE_FILES)
-    {
-        PrintError(LastError);
-        return FALSE;
-    }
-    return TRUE;
-}
-
-int _tmain(int argc, const TCHAR *argv[])
-{
+        { _T("/G"), _T('G') },
+        { _T("/R"), _T('R') },
+        { _T("/P"), _T('P') },
+        { _T("/D"), _T('D') },
+    };
+    TCHAR Answer[16];
+    DWORD Error = ERROR_SUCCESS;
+    ULONG n;
     INT i;
-    LPTSTR pch;
-    BOOL InvalidParameter = FALSE;
 
     /* Initialize the Console Standard Streams */
     ConInitStdStreams();
 
-    if (argc <= 1)
+    if (argc <= 1 || _tcscmp(argv[1], _T("/?")) == 0)
     {
         ConResPuts(StdOut, IDS_HELP);
         return 0;
     }
 
-    // FIXME: Convert to proper parsing, with support for /?
+    Changes = LocalAlloc(LMEM_FIXED, argc * sizeof(*Changes));
+    if (Changes == NULL)
+    {
+        PrintError(ERROR_NOT_ENOUGH_MEMORY);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
 
     /*
      * parse command line options
      */
-    for (i = 2; i < argc; i++)
+    for (i = 2; i < argc && Error == ERROR_SUCCESS; i++)
     {
         if (_tcsicmp(argv[i], _T("/T")) == 0)
         {
@@ -766,92 +846,53 @@ int _tmain(int argc, const TCHAR *argv[])
         {
             OptionC = TRUE;
         }
-        else if (_tcsicmp(argv[i], _T("/G")) == 0)
-        {
-            if (i + 1 < argc)
-            {
-                pch = _tcschr(argv[++i], _T(':'));
-                if (pch != NULL)
-                {
-                    OptionG = TRUE;
-                    *pch = 0;
-                    GUser = argv[i];
-                    GPerm = pch + 1;
-                    continue;
-                }
-            }
-            InvalidParameter = TRUE;
-            break;
-        }
-        else if (_tcsicmp(argv[i], _T("/R")) == 0)
-        {
-            if (i + 1 < argc)
-            {
-                RUser = argv[++i];
-                OptionR = TRUE;
-                continue;
-            }
-            InvalidParameter = TRUE;
-            break;
-        }
-        else if (_tcsicmp(argv[i], _T("/P")) == 0)
-        {
-            if (i + 1 < argc)
-            {
-                pch = _tcschr(argv[++i], _T(':'));
-                if (pch != NULL)
-                {
-                    OptionP = TRUE;
-                    *pch = 0;
-                    PUser = argv[i];
-                    PPerm = pch + 1;
-                    continue;
-                }
-            }
-            InvalidParameter = TRUE;
-            break;
-        }
-        else if (_tcsicmp(argv[i], _T("/D")) == 0)
-        {
-            if (i + 1 < argc)
-            {
-                OptionD = TRUE;
-                DUser = argv[++i];
-                continue;
-            }
-            InvalidParameter = TRUE;
-            break;
-        }
         else
         {
-            InvalidParameter = TRUE;
-            break;
+            for (n = 0; n < ARRAYSIZE(UserOptions); n++)
+            {
+                if (_tcsicmp(argv[i], UserOptions[n].Name) == 0)
+                    break;
+            }
+            if (n < ARRAYSIZE(UserOptions))
+                Error = ParseUsers(argc, argv, &i, UserOptions[n].Option);
+            else
+                Error = ERROR_INVALID_PARAMETER;
         }
-    }
-
-    if (InvalidParameter)
-    {
-        PrintError(ERROR_INVALID_PARAMETER);
-        ConResPuts(StdOut, IDS_HELP);
-        return 1;
     }
 
     /* /R is only valid with /E */
-    if (OptionR && !OptionE)
+    for (n = 0; n < ChangeCount && !OptionE; n++)
     {
-        OptionR = FALSE;
+        if (Changes[n].Option == _T('R'))
+            Error = ERROR_INVALID_PARAMETER;
     }
 
-    PrintDaclsOfFiles(argv[1]);
-
-    if (OptionT)
+    if (Error != ERROR_SUCCESS)
     {
-        ChangeACLsOfFilesInCurDir(argv[1]);
-    }
-    else
-    {
-        ChangeACLsOfFiles(argv[1]);
+        PrintError(Error);
+        if (Error == ERROR_INVALID_PARAMETER)
+            ConResPuts(StdOut, IDS_HELP);
+        return Error;
     }
 
-    return 0;
+    /* Without /E, the old list is lost */
+    if (ChangeCount != 0 && !OptionE)
+    {
+        ConResPuts(StdOut, IDS_ARE_YOU_SURE);
+        if (_fgetts(Answer, ARRAYSIZE(Answer), stdin) == NULL ||
+            (Answer[0] != _T('Y') && Answer[0] != _T('y')))
+        {
+            return ERROR_CANCELLED;
+        }
+    }
+
+    Error = ProcessFiles(argv[1]);
+    if (Error != ERROR_SUCCESS)
+    {
+        /* ProcessFile has already shown its own */
+        if (ExitCode != Error)
+            PrintError(Error);
+        ExitCode = Error;
+    }
+    return ExitCode;
 }

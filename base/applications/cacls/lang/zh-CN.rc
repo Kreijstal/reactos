@@ -77,4 +77,7 @@ CACLS filename [/T] [/E] [/C] [/G user:perm [...]] [/R user [...]]\n\
     IDS_READ_CONTROL "READ_CONTROL"
     IDS_DELETE "DELETE"
     IDS_STANDARD_RIGHTS_ALL "STANDARD_RIGHTS_ALL"
+    IDS_ARE_YOU_SURE "Are you sure (Y/N)? "
+    IDS_PROCESSED_FILE "processed file: %s\n"
+    IDS_PROCESSED_DIR "processed dir: %s\n"
 END

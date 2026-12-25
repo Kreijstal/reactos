@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     attrib_link.c
+    cacls.c
     certutil.c
     cmd.c
     completion.c
