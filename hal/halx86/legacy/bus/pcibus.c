@@ -18,6 +18,7 @@ extern BOOLEAN HalpPciLockSettings;
 ULONG HalpBusType;
 
 BOOLEAN HalpPCIConfigInitialized;
+BOOLEAN HalpResetWithPowerCycle;
 ULONG HalpMinPciBus, HalpMaxPciBus;
 KSPIN_LOCK HalpPCIConfigLock;
 PCI_CONFIG_HANDLER PCIConfigHandler;

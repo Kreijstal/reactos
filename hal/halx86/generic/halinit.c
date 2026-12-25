@@ -21,7 +21,6 @@ BOOLEAN HalpPciLockSettings;
 BOOLEAN HalBootViaEfi;
 PHALP_EFI_RESET_SYSTEM HalpEfiResetSystem;
 BOOLEAN HalpResetViaCf9;
-BOOLEAN HalpResetWithPowerCycle;
 ULONG HalpInterruptControllerType;
 
 /* PRIVATE FUNCTIONS *********************************************************/
