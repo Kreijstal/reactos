@@ -1146,7 +1146,7 @@ UserPostRawKeyboardInput(
     kb.Message = (Flags & RI_KEY_BREAK) ? WM_KEYUP : WM_KEYDOWN;
     kb.ExtraInformation = ExtraInformation;
 
-    UserPostRawInput(RIM_TYPEKEYBOARD, pDeviceInfo, &kb, sizeof(kb));
+    UserPostRawInput(RIM_TYPEKEYBOARD, pDeviceInfo ? pDeviceInfo->hDevice : NULL, &kb, sizeof(kb));
 }
 
 /*

@@ -166,6 +166,7 @@ CreateInputDevice(
     }
 
     RtlZeroMemory(DeviceInfo, sizeof(*DeviceInfo));
+    DeviceInfo->hDevice = UserNewRawInputHandle();
     DeviceInfo->DeviceType = DeviceType;
     DeviceInfo->DeviceName.Buffer = (PWCH)(DeviceInfo + 1);
     DeviceInfo->DeviceName.MaximumLength = DeviceName->Length + sizeof(UNICODE_NULL);

@@ -24,6 +24,7 @@
 typedef struct _USER_RAWINPUT
 {
     LIST_ENTRY ListEntry;
+    HRAWINPUT hRawInput;
     RAWINPUT RawInput;
 } USER_RAWINPUT, *PUSER_RAWINPUT;
 
@@ -36,6 +37,25 @@ C_ASSERT(sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD) <= sizeof(RAWINPUT));
 static PAGED_LOOKASIDE_LIST gRawInputLookasideList;
 PRAWINPUTDEVICE global_pRawInputDevices = NULL;
 BOOLEAN RawInputEnabled = FALSE;
+
+/*
+ * The handles of input devices and raw input are plain numbers, which also
+ * fit into a handle of a 32-bit program.
+ */
+HANDLE
+FASTCALL
+UserNewRawInputHandle(VOID)
+{
+    static LONG LastHandle = 0x10000;
+    LONG Handle;
+
+    do
+    {
+        Handle = InterlockedIncrement(&LastHandle) & MAXLONG;
+    } while (Handle == 0);
+
+    return LongToHandle(Handle);
+}
 
 DWORD
 APIENTRY
@@ -62,8 +82,11 @@ NtUserGetRawInputDeviceInfo(
     _SEH2_END;
 
     AcquireDeviceInfoListMutex();
-    for (DeviceInfo = gpInputDeviceInfo; DeviceInfo && DeviceInfo != hDevice; DeviceInfo = DeviceInfo->pNextDeviceInfo)
-        ;
+    for (DeviceInfo = gpInputDeviceInfo; DeviceInfo; DeviceInfo = DeviceInfo->pNextDeviceInfo)
+    {
+        if (DeviceInfo->hDevice == hDevice)
+            break;
+    }
     if (!DeviceInfo)
     {
         ReleaseDeviceInfoListMutex();
@@ -284,7 +307,7 @@ RawInputEntryFromHandle(
          Entry = Entry->Flink)
     {
         PUSER_RAWINPUT RawEntry = CONTAINING_RECORD(Entry, USER_RAWINPUT, ListEntry);
-        if ((HRAWINPUT)&RawEntry->RawInput == hRawInput)
+        if (RawEntry->hRawInput == hRawInput)
             return RawEntry;
     }
 
@@ -349,6 +372,7 @@ UserCreateRawInput(
         return NULL;
 
     RtlZeroMemory(RawEntry, sizeof(*RawEntry));
+    RawEntry->hRawInput = (HRAWINPUT)UserNewRawInputHandle();
     RawEntry->RawInput.header.dwType = dwType;
     RawEntry->RawInput.header.dwSize = sizeof(RAWINPUTHEADER) + cbData;
     RawEntry->RawInput.header.hDevice = hDevice;
@@ -357,7 +381,7 @@ UserCreateRawInput(
 
     InsertTailList(&pti->MessageQueue->RawInputListHead, &RawEntry->ListEntry);
     pti->MessageQueue->cRawInput++;
-    return (HRAWINPUT)&RawEntry->RawInput;
+    return RawEntry->hRawInput;
 }
 
 BOOL
@@ -748,7 +772,7 @@ NtUserGetRawInputDeviceList(
         ProbeForWrite(pRawInputDeviceList, cDevices * sizeof(*pRawInputDeviceList), sizeof(PVOID));
         for (DeviceInfo = gpInputDeviceInfo, i = 0; DeviceInfo && i < cDevices; DeviceInfo = DeviceInfo->pNextDeviceInfo, i++)
         {
-            pRawInputDeviceList[i].hDevice = DeviceInfo;
+            pRawInputDeviceList[i].hDevice = DeviceInfo->hDevice;
             pRawInputDeviceList[i].dwType = DeviceInfo->DeviceType;
         }
         Ret = cDevices;
