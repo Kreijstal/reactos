@@ -17,6 +17,7 @@ list(APPEND SOURCE
     NotifyIpInterfaceChange.c
     PersistentRoutes.c
     RenewAddress.c
+    RouteChange.c
     RouteTool.c
     SendARP.c
     TcpQuery.c
