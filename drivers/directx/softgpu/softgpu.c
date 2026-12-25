@@ -965,13 +965,31 @@ SoftGpuDdiCreateAllocation(
         RtlZeroMemory(Alloc, sizeof(SOFTGPU_ALLOC));
         Alloc->Magic = SOFTGPU_ALLOC_MAGIC;
 
-        /*
-         * Infer surface geometry from private driver data if provided by the
-         * user-mode driver.  For now treat every allocation as an opaque blob
-         * with the size given by the pInfo fields.  dxgkrnl will have filled
-         * in pPrivateDriverData / PrivateDriverDataSize before the call.
-         */
+        /* The size of the private data tells what is in it, see softgpu.h */
         Alloc->Size   = (pInfo->Size != 0) ? pInfo->Size : PAGE_SIZE;
+        if (pInfo->pPrivateDriverData != NULL && pInfo->PrivateDriverDataSize == sizeof(ULONG))
+        {
+            Alloc->Size = *(const ULONG *)pInfo->pPrivateDriverData;
+        }
+        else if (pInfo->pPrivateDriverData != NULL &&
+                 (pInfo->PrivateDriverDataSize == 3 * sizeof(ULONG) ||
+                  pInfo->PrivateDriverDataSize == 4 * sizeof(ULONG)))
+        {
+            const ULONG *Surface = pInfo->pPrivateDriverData;
+
+            if (Surface[0] > SOFTGPU_FB_SIZE || Surface[1] > SOFTGPU_FB_SIZE || Surface[2] > 128 ||
+                (ULONGLONG)Surface[0] * Surface[1] * ((Surface[2] + 7) / 8) > SOFTGPU_FB_SIZE)
+            {
+                ExFreePoolWithTag(Alloc, SOFTGPU_POOL_TAG);
+                return STATUS_GRAPHICS_NO_VIDEO_MEMORY;
+            }
+            Alloc->Size = (SIZE_T)Surface[0] * Surface[1] * ((Surface[2] + 7) / 8);
+        }
+        if (Alloc->Size == 0)
+        {
+            ExFreePoolWithTag(Alloc, SOFTGPU_POOL_TAG);
+            return STATUS_INVALID_PARAMETER;
+        }
         if (Alloc->Size > SOFTGPU_FB_SIZE)
         {
             ExFreePoolWithTag(Alloc, SOFTGPU_POOL_TAG);

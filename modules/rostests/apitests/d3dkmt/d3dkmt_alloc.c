@@ -188,6 +188,63 @@ static void Test_CreateDestroyAllocation(void)
     CloseAdapter(hAdapter);
 }
 
+/* Only the miniport knows what the private data means, so its length changes
+ * nothing for dxgkrnl: the same data must be refused or accepted both times. */
+static void Test_CreateAllocation_PrivateDataLength(void)
+{
+    static const UINT Lengths[2] = { 64, 20 };
+    D3DKMT_HANDLE hAdapter, hDevice;
+    D3DKMT_CREATEALLOCATION CreateData;
+    D3DKMT_DESTROYALLOCATION DestroyData;
+    D3DDDI_ALLOCATIONINFO AllocationInfo;
+    UCHAR Private[64];
+    NTSTATUS Status[2];
+    UINT i;
+
+    LOAD_D3DKMT(D3DKMTCreateAllocation);
+    LOAD_D3DKMT(D3DKMTDestroyAllocation);
+
+    hAdapter = OpenAdapterFromDisplay1();
+    if (!hAdapter)
+    {
+        skip("No adapter\n");
+        return;
+    }
+    hDevice = CreateTestDevice(hAdapter);
+    if (!hDevice)
+    {
+        skip("CreateDevice failed\n");
+        CloseAdapter(hAdapter);
+        return;
+    }
+
+    memset(Private, 0x22, sizeof(Private));
+    for (i = 0; i < 2; i++)
+    {
+        memset(&AllocationInfo, 0, sizeof(AllocationInfo));
+        AllocationInfo.pPrivateDriverData = Private;
+        AllocationInfo.PrivateDriverDataSize = Lengths[i];
+        memset(&CreateData, 0, sizeof(CreateData));
+        CreateData.hDevice = hDevice;
+        CreateData.NumAllocations = 1;
+        CreateData.pAllocationInfo = &AllocationInfo;
+        Status[i] = pfnD3DKMTCreateAllocation(&CreateData);
+        if (NT_SUCCESS(Status[i]))
+        {
+            memset(&DestroyData, 0, sizeof(DestroyData));
+            DestroyData.hDevice = hDevice;
+            DestroyData.phAllocationList = &AllocationInfo.hAllocation;
+            DestroyData.AllocationCount = 1;
+            pfnD3DKMTDestroyAllocation(&DestroyData);
+        }
+    }
+    ok(Status[1] == Status[0], "%u bytes returned 0x%lx, %u bytes 0x%lx\n",
+       Lengths[1], Status[1], Lengths[0], Status[0]);
+
+    DestroyTestDevice(hDevice);
+    CloseAdapter(hAdapter);
+}
+
 static void Test_Lock_NullParam(void)
 {
     LOAD_D3DKMT(D3DKMTLock);
@@ -304,6 +361,7 @@ START_TEST(D3dkmtAlloc)
     Test_DestroyAllocation_NullParam();
     Test_DestroyAllocation_InvalidHandle();
     Test_CreateDestroyAllocation();
+    Test_CreateAllocation_PrivateDataLength();
     Test_Lock_NullParam();
     Test_Unlock_NullParam();
     Test_Lock_InvalidHandle();
