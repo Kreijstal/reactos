@@ -101,6 +101,11 @@ typedef struct _NDIS6_ADAPTER_EXT
      * invoked — this flag gates that. */
     BOOLEAN                                         Initialized;
 
+    /* Protocols can bind. Set after the start, cleared before they are unbound,
+     * both with Ndis6LockBindings */
+    BOOLEAN                                         Bindable;
+    ULONG                                           BindSequence;
+
     /* PnP devnode this adapter is bound to. */
     PDEVICE_OBJECT                  PhysicalDeviceObject;
     /* PCI configuration of the device, queried on first use (60io.c) */
@@ -321,6 +326,15 @@ Ndis6CreateLogicalAdapter(
 VOID
 Ndis6UnbindProtocolsFromAdapter(
     _In_ PLOGICAL_ADAPTER Adapter);
+
+VOID
+Ndis6InitializeBindings(VOID);
+
+VOID
+Ndis6LockBindings(VOID);
+
+VOID
+Ndis6UnlockBindings(VOID);
 
 VOID
 Ndis6DestroyLogicalAdapter(
@@ -631,6 +645,7 @@ typedef struct _NDIS6_PROTOCOL_DRIVER_BLOCK
     NDIS_PROTOCOL_DRIVER_CHARACTERISTICS    Characteristics;
     /* Of NDIS6_PROTOCOL_BINDING.ListEntry, under g_Ndis6ProtocolDriverListLock */
     LIST_ENTRY                              BindingList;
+    ULONG                                   BindSequence;
 } NDIS6_PROTOCOL_DRIVER_BLOCK, *PNDIS6_PROTOCOL_DRIVER_BLOCK;
 
 /* ============================================================================

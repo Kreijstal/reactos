@@ -32,12 +32,67 @@
 #define EXPORT NTAPI
 #endif
 
-/* Bounded snapshot size used by the protocol-bind and filter-attach
- * fan-outs. Adapters with more than 16 protocol drivers / filter
- * drivers are unheard of in the consumer ReactOS use case; we silently
- * truncate. Each register/create cycle is independent, so a future
- * register call still gets the chance to bind. */
-#define NDIS6_BIND_SNAPSHOT_MAX 16
+/* Protocols and filters are bound to adapters one after another. An adapter, a
+ * protocol or a filter driver goes away only while nobody does that, so that
+ * the handlers can be called without any lock. It is recursive: the handler of
+ * an intermediate driver creates an adapter. */
+static KMUTEX g_Ndis6BindMutex;
+/* Of what was added last, see Ndis6BindProtocolToAllAdapters */
+static ULONG g_Ndis6BindSequence;
+
+VOID
+Ndis6LockBindings(VOID)
+{
+    KeWaitForSingleObject(&g_Ndis6BindMutex, Executive, KernelMode, FALSE, NULL);
+}
+
+VOID
+Ndis6UnlockBindings(VOID)
+{
+    KeReleaseMutex(&g_Ndis6BindMutex, FALSE);
+}
+
+static
+PLIST_ENTRY
+Ndis6NextEntry(
+    _In_ PLIST_ENTRY Head,
+    _In_ PKSPIN_LOCK Lock,
+    _In_ PLIST_ENTRY Current)
+{
+    PLIST_ENTRY Next;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(Lock, &OldIrql);
+    Next = Current->Flink;
+    KeReleaseSpinLock(Lock, OldIrql);
+    return (Next == Head) ? NULL : Next;
+}
+
+/* Only NDIS 6 adapters stay in the list while the bindings are locked */
+static
+PLOGICAL_ADAPTER
+Ndis6NextAdapter(
+    _In_opt_ PLOGICAL_ADAPTER Current)
+{
+    extern LIST_ENTRY AdapterListHead;
+    extern KSPIN_LOCK AdapterListLock;
+    PLOGICAL_ADAPTER Adapter = NULL;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&AdapterListLock, &OldIrql);
+    for (Entry = Current ? Current->ListEntry.Flink : AdapterListHead.Flink;
+         Entry != &AdapterListHead;
+         Entry = Entry->Flink)
+    {
+        Adapter = CONTAINING_RECORD(Entry, LOGICAL_ADAPTER, ListEntry);
+        if (Adapter->IsNdis6 && NDIS6_EXT(Adapter) != NULL)
+            break;
+        Adapter = NULL;
+    }
+    KeReleaseSpinLock(&AdapterListLock, OldIrql);
+    return Adapter;
+}
 
 /* ------------------------------------------------------------------ */
 /*  Filter driver registration                                        */
@@ -52,20 +107,8 @@
 
 LIST_ENTRY  g_Ndis6FilterDriverList;
 KSPIN_LOCK  g_Ndis6FilterDriverListLock;
-static BOOLEAN g_Ndis6FilterDriverListReady = FALSE;
 
 #define NDIS6_FILTER_DRIVER_TAG  'fDNn'  /* "nNDf" */
-
-static VOID
-Ndis6FilterDriverListInit(VOID)
-{
-    if (!g_Ndis6FilterDriverListReady)
-    {
-        InitializeListHead(&g_Ndis6FilterDriverList);
-        KeInitializeSpinLock(&g_Ndis6FilterDriverListLock);
-        g_Ndis6FilterDriverListReady = TRUE;
-    }
-}
 
 NDIS_STATUS
 EXPORT
@@ -89,8 +132,6 @@ NdisFRegisterFilterDriver(
     {
         return NDIS_STATUS_INVALID_PARAMETER;
     }
-
-    Ndis6FilterDriverListInit();
 
     Block = (PNDIS6_FILTER_DRIVER_BLOCK)ExAllocatePoolWithTag(
         NonPagedPool, sizeof(NDIS6_FILTER_DRIVER_BLOCK),
@@ -118,21 +159,35 @@ NdisFRegisterFilterDriver(
     return NDIS_STATUS_SUCCESS;
 }
 
+static
+VOID
+Ndis6DetachFilters(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_opt_ PNDIS6_FILTER_DRIVER_BLOCK Block);
+
 VOID
 EXPORT
 NdisFDeregisterFilterDriver(
     _In_ NDIS_HANDLE NdisFilterDriverHandle)
 {
     PNDIS6_FILTER_DRIVER_BLOCK Block = (PNDIS6_FILTER_DRIVER_BLOCK)NdisFilterDriverHandle;
+    PLOGICAL_ADAPTER Adapter;
     KIRQL OldIrql;
 
     if (Block == NULL)
         return;
 
+    Ndis6LockBindings();
+
     KeAcquireSpinLock(&g_Ndis6FilterDriverListLock, &OldIrql);
     if (Block->ListEntry.Flink != NULL && Block->ListEntry.Blink != NULL)
         RemoveEntryList(&Block->ListEntry);
     KeReleaseSpinLock(&g_Ndis6FilterDriverListLock, OldIrql);
+
+    /* Its modules go away with the driver */
+    for (Adapter = Ndis6NextAdapter(NULL); Adapter != NULL; Adapter = Ndis6NextAdapter(Adapter))
+        Ndis6DetachFilters(Adapter, Block);
+    Ndis6UnlockBindings();
 
     ExFreePoolWithTag(Block, NDIS6_FILTER_DRIVER_TAG);
 }
@@ -161,36 +216,27 @@ Ndis6AttachFiltersToAdapter(
     _In_ PLOGICAL_ADAPTER Adapter)
 {
     PNDIS6_ADAPTER_EXT Ext;
-    PLIST_ENTRY        entry;
+    PLIST_ENTRY        entry = &g_Ndis6FilterDriverList;
     KIRQL              OldIrql;
-    PNDIS6_FILTER_DRIVER_BLOCK Snapshot[NDIS6_BIND_SNAPSHOT_MAX];
-    UINT               SnapCount = 0;
-    UINT               i;
 
-    if (!g_Ndis6FilterDriverListReady || Adapter == NULL || !Adapter->IsNdis6)
+    if (Adapter == NULL || !Adapter->IsNdis6)
         return;
 
     Ext = NDIS6_EXT(Adapter);
     if (Ext == NULL)
         return;
 
-    KeAcquireSpinLock(&g_Ndis6FilterDriverListLock, &OldIrql);
-    for (entry = g_Ndis6FilterDriverList.Flink;
-         entry != &g_Ndis6FilterDriverList && SnapCount < NDIS6_BIND_SNAPSHOT_MAX;
-         entry = entry->Flink)
+    Ndis6LockBindings();
+    while ((entry = Ndis6NextEntry(&g_Ndis6FilterDriverList, &g_Ndis6FilterDriverListLock, entry)) != NULL)
     {
-        PNDIS6_FILTER_DRIVER_BLOCK Block =
+        PNDIS6_FILTER_DRIVER_BLOCK    Block =
             CONTAINING_RECORD(entry, NDIS6_FILTER_DRIVER_BLOCK, ListEntry);
-        if (Block->Characteristics.AttachHandler != NULL)
-            Snapshot[SnapCount++] = Block;
-    }
-    KeReleaseSpinLock(&g_Ndis6FilterDriverListLock, OldIrql);
-
-    for (i = 0; i < SnapCount; i++)
-    {
         NDIS_FILTER_ATTACH_PARAMETERS Params;
         PNDIS6_FILTER_MODULE          Module;
         NDIS_STATUS                   Status;
+
+        if (Block->Characteristics.AttachHandler == NULL)
+            continue;
 
         Module = (PNDIS6_FILTER_MODULE)ExAllocatePoolWithTag(
             NonPagedPool, sizeof(NDIS6_FILTER_MODULE), NDIS6_FILTER_MODULE_TAG);
@@ -198,7 +244,7 @@ Ndis6AttachFiltersToAdapter(
             continue;
 
         RtlZeroMemory(Module, sizeof(*Module));
-        Module->DriverBlock = Snapshot[i];
+        Module->DriverBlock = Block;
         Module->Adapter     = Adapter;
 
         RtlZeroMemory(&Params, sizeof(Params));
@@ -217,9 +263,9 @@ Ndis6AttachFiltersToAdapter(
          * NdisFSetAttributes, but we don't yet implement that API.
          * Filters that absolutely require it will fail attach gracefully;
          * passive monitoring filters will be fine. */
-        Status = Snapshot[i]->Characteristics.AttachHandler(
+        Status = Block->Characteristics.AttachHandler(
             (NDIS_HANDLE)Module,                /* NdisFilterHandle */
-            Snapshot[i]->FilterDriverContext,
+            Block->FilterDriverContext,
             &Params);
 
         if (Status == NDIS_STATUS_SUCCESS)
@@ -233,14 +279,19 @@ Ndis6AttachFiltersToAdapter(
             ExFreePoolWithTag(Module, NDIS6_FILTER_MODULE_TAG);
         }
     }
+    Ndis6UnlockBindings();
 }
 
+/* Detach the filters of one driver, or all of them */
+static
 VOID
-Ndis6DetachFiltersFromAdapter(
-    _In_ PLOGICAL_ADAPTER Adapter)
+Ndis6DetachFilters(
+    _In_ PLOGICAL_ADAPTER Adapter,
+    _In_opt_ PNDIS6_FILTER_DRIVER_BLOCK Block)
 {
     PNDIS6_ADAPTER_EXT Ext;
     LIST_ENTRY         LocalList;
+    PLIST_ENTRY        Entry, Next;
     KIRQL              OldIrql;
 
     if (Adapter == NULL || !Adapter->IsNdis6)
@@ -255,10 +306,14 @@ Ndis6DetachFiltersFromAdapter(
     /* Move the filter modules off the adapter's list under the lock so
      * we can walk them and call DetachHandler outside the lock. */
     KeAcquireSpinLock(&Ext->FilterModuleListLock, &OldIrql);
-    while (!IsListEmpty(&Ext->FilterModuleList))
+    for (Entry = Ext->FilterModuleList.Flink; Entry != &Ext->FilterModuleList; Entry = Next)
     {
-        PLIST_ENTRY entry = RemoveHeadList(&Ext->FilterModuleList);
-        InsertTailList(&LocalList, entry);
+        Next = Entry->Flink;
+        if (Block == NULL || CONTAINING_RECORD(Entry, NDIS6_FILTER_MODULE, ListEntry)->DriverBlock == Block)
+        {
+            RemoveEntryList(Entry);
+            InsertTailList(&LocalList, Entry);
+        }
     }
     KeReleaseSpinLock(&Ext->FilterModuleListLock, OldIrql);
 
@@ -278,6 +333,15 @@ Ndis6DetachFiltersFromAdapter(
     }
 }
 
+VOID
+Ndis6DetachFiltersFromAdapter(
+    _In_ PLOGICAL_ADAPTER Adapter)
+{
+    Ndis6LockBindings();
+    Ndis6DetachFilters(Adapter, NULL);
+    Ndis6UnlockBindings();
+}
+
 /* ------------------------------------------------------------------ */
 /*  Protocol driver registration                                      */
 /*                                                                    */
@@ -291,19 +355,18 @@ Ndis6DetachFiltersFromAdapter(
 
 LIST_ENTRY  g_Ndis6ProtocolDriverList;
 KSPIN_LOCK  g_Ndis6ProtocolDriverListLock;
-static BOOLEAN g_Ndis6ProtocolDriverListReady = FALSE;
 
 #define NDIS6_PROTOCOL_DRIVER_TAG  'pDNn'  /* "nNDp" */
 
-static VOID
-Ndis6ProtocolDriverListInit(VOID)
+/* Called once, by DriverEntry */
+VOID
+Ndis6InitializeBindings(VOID)
 {
-    if (!g_Ndis6ProtocolDriverListReady)
-    {
-        InitializeListHead(&g_Ndis6ProtocolDriverList);
-        KeInitializeSpinLock(&g_Ndis6ProtocolDriverListLock);
-        g_Ndis6ProtocolDriverListReady = TRUE;
-    }
+    KeInitializeMutex(&g_Ndis6BindMutex, 0);
+    InitializeListHead(&g_Ndis6FilterDriverList);
+    KeInitializeSpinLock(&g_Ndis6FilterDriverListLock);
+    InitializeListHead(&g_Ndis6ProtocolDriverList);
+    KeInitializeSpinLock(&g_Ndis6ProtocolDriverListLock);
 }
 
 /* ============================================================================
@@ -351,96 +414,85 @@ Ndis6BuildBindParameters(
 }
 
 /* ============================================================================
- *  Ndis6BindProtocolToAllAdapters — when a protocol registers, walk the
- *  global LOGICAL_ADAPTER list and call its BindAdapterHandlerEx for every
- *  NDIS 6 adapter.
+ *  Ndis6BindProtocolToAllAdapters - when a protocol registers, offer it every
+ *  NDIS 6 adapter that runs. The others follow when they are started. The
+ *  bindings are locked.
  * ============================================================================ */
 
 static VOID
 Ndis6BindProtocolToAllAdapters(
     _In_ PNDIS6_PROTOCOL_DRIVER_BLOCK Block)
 {
-    extern LIST_ENTRY AdapterListHead;
-    extern KSPIN_LOCK AdapterListLock;
-    PLIST_ENTRY entry;
-    KIRQL OldIrql;
-    /* Snapshot adapter pointers under the lock; call BindAdapterHandlerEx
-     * outside the lock to avoid holding it across protocol code. */
-    PLOGICAL_ADAPTER Snapshot[NDIS6_BIND_SNAPSHOT_MAX];
-    UINT SnapCount = 0;
-    UINT i;
+    PLOGICAL_ADAPTER Adapter;
+    NDIS_BIND_PARAMETERS Params;
+    ULONG Sequence = g_Ndis6BindSequence;
 
     if (Block->Characteristics.BindAdapterHandlerEx == NULL)
         return;
 
-    KeAcquireSpinLock(&AdapterListLock, &OldIrql);
-    for (entry = AdapterListHead.Flink;
-         entry != &AdapterListHead && SnapCount < NDIS6_BIND_SNAPSHOT_MAX;
-         entry = entry->Flink)
+    for (Adapter = Ndis6NextAdapter(NULL); Adapter != NULL; Adapter = Ndis6NextAdapter(Adapter))
     {
-        PLOGICAL_ADAPTER Adapter =
-            CONTAINING_RECORD(entry, LOGICAL_ADAPTER, ListEntry);
-        if (Adapter->IsNdis6)
-            Snapshot[SnapCount++] = Adapter;
-    }
-    KeReleaseSpinLock(&AdapterListLock, OldIrql);
+        /* A bind handler can create an adapter, which is then bound already */
+        if (!NDIS6_EXT(Adapter)->Bindable ||
+            (LONG)(NDIS6_EXT(Adapter)->BindSequence - Sequence) > 0)
+        {
+            continue;
+        }
 
-    for (i = 0; i < SnapCount; i++)
-    {
-        NDIS_BIND_PARAMETERS Params;
-        Ndis6BuildBindParameters(Snapshot[i], &Params);
+        Ndis6BuildBindParameters(Adapter, &Params);
         Block->Characteristics.BindAdapterHandlerEx(
             Block->ProtocolDriverContext,
-            (NDIS_HANDLE)Snapshot[i],  /* BindContext = adapter handle (see NdisOpenAdapterEx) */
+            (NDIS_HANDLE)Adapter,       /* BindContext = adapter handle (see NdisOpenAdapterEx) */
             &Params);
     }
 }
 
 /* ============================================================================
- *  Ndis6BindAllProtocolsToAdapter — when a new adapter is created, walk
- *  the registered protocol list and call each one's BindAdapterHandlerEx.
- *  Called from Ndis6CreateLogicalAdapter (60adapter.c) at the end of adapter
- *  setup, after GeneralAttrs are populated.
+ *  Ndis6BindAllProtocolsToAdapter - when an adapter has been started, offer it
+ *  to every registered protocol.
  * ============================================================================ */
 
 VOID
 Ndis6BindAllProtocolsToAdapter(
     _In_ PLOGICAL_ADAPTER Adapter)
 {
-    PLIST_ENTRY entry;
-    KIRQL OldIrql;
-    PNDIS6_PROTOCOL_DRIVER_BLOCK Snapshot[NDIS6_BIND_SNAPSHOT_MAX];
-    UINT SnapCount = 0;
-    UINT i;
+    PLIST_ENTRY entry = &g_Ndis6ProtocolDriverList;
+    PNDIS6_ADAPTER_EXT Ext;
     NDIS_BIND_PARAMETERS Params;
+    ULONG Sequence;
 
-    if (!g_Ndis6ProtocolDriverListReady || Adapter == NULL || !Adapter->IsNdis6)
+    if (Adapter == NULL || !Adapter->IsNdis6 || (Ext = NDIS6_EXT(Adapter)) == NULL)
         return;
 
-    KeAcquireSpinLock(&g_Ndis6ProtocolDriverListLock, &OldIrql);
-    for (entry = g_Ndis6ProtocolDriverList.Flink;
-         entry != &g_Ndis6ProtocolDriverList && SnapCount < NDIS6_BIND_SNAPSHOT_MAX;
-         entry = entry->Flink)
+    Ndis6LockBindings();
+    if (Ext->Bindable)
+    {
+        /* The protocols keep their bindings while an adapter is stopped */
+        Ndis6UnlockBindings();
+        return;
+    }
+    Ext->Bindable = TRUE;
+    Ext->BindSequence = Sequence = ++g_Ndis6BindSequence;
+
+    Ndis6BuildBindParameters(Adapter, &Params);
+    while ((entry = Ndis6NextEntry(&g_Ndis6ProtocolDriverList, &g_Ndis6ProtocolDriverListLock, entry)) != NULL)
     {
         PNDIS6_PROTOCOL_DRIVER_BLOCK Block =
             CONTAINING_RECORD(entry, NDIS6_PROTOCOL_DRIVER_BLOCK, ListEntry);
-        if (Block->Characteristics.BindAdapterHandlerEx != NULL)
-            Snapshot[SnapCount++] = Block;
-    }
-    KeReleaseSpinLock(&g_Ndis6ProtocolDriverListLock, OldIrql);
 
-    if (SnapCount == 0)
-        return;
+        /* One that a bind handler registers has got this adapter already */
+        if (Block->Characteristics.BindAdapterHandlerEx == NULL ||
+            (LONG)(Block->BindSequence - Sequence) > 0)
+        {
+            continue;
+        }
 
-    Ndis6BuildBindParameters(Adapter, &Params);
-
-    for (i = 0; i < SnapCount; i++)
-    {
-        Snapshot[i]->Characteristics.BindAdapterHandlerEx(
-            Snapshot[i]->ProtocolDriverContext,
+        Block->Characteristics.BindAdapterHandlerEx(
+            Block->ProtocolDriverContext,
             (NDIS_HANDLE)Adapter,       /* BindContext = adapter handle (see NdisOpenAdapterEx) */
             &Params);
     }
+    Ndis6UnlockBindings();
 }
 
 NDIS_STATUS
@@ -462,8 +514,6 @@ NdisRegisterProtocolDriver(
         return NDIS_STATUS_INVALID_PARAMETER;
     }
 
-    Ndis6ProtocolDriverListInit();
-
     Block = (PNDIS6_PROTOCOL_DRIVER_BLOCK)ExAllocatePoolWithTag(
         NonPagedPool, sizeof(NDIS6_PROTOCOL_DRIVER_BLOCK),
         NDIS6_PROTOCOL_DRIVER_TAG);
@@ -483,6 +533,8 @@ NdisRegisterProtocolDriver(
         RtlCopyMemory(&Block->Characteristics, ProtocolDriverCharacteristics, CharSize);
     }
 
+    Ndis6LockBindings();
+    Block->BindSequence = ++g_Ndis6BindSequence;
     KeAcquireSpinLock(&g_Ndis6ProtocolDriverListLock, &OldIrql);
     InsertTailList(&g_Ndis6ProtocolDriverList, &Block->ListEntry);
     KeReleaseSpinLock(&g_Ndis6ProtocolDriverListLock, OldIrql);
@@ -494,6 +546,7 @@ NdisRegisterProtocolDriver(
      * to call NdisOpenAdapterEx synchronously to actually take the
      * binding — without that API the bind is informational only. */
     Ndis6BindProtocolToAllAdapters(Block);
+    Ndis6UnlockBindings();
 
     return NDIS_STATUS_SUCCESS;
 }
@@ -510,9 +563,14 @@ NdisDeregisterProtocolDriver(
     if (Block == NULL)
         return;
 
+    /* Not while its bind handler runs, and it gets no adapters after this */
+    Ndis6LockBindings();
     KeAcquireSpinLock(&g_Ndis6ProtocolDriverListLock, &OldIrql);
     if (Block->ListEntry.Flink != NULL && Block->ListEntry.Blink != NULL)
         RemoveEntryList(&Block->ListEntry);
+    KeReleaseSpinLock(&g_Ndis6ProtocolDriverListLock, OldIrql);
+    Ndis6UnlockBindings();
+    KeAcquireSpinLock(&g_Ndis6ProtocolDriverListLock, &OldIrql);
 
     /* Its bindings go away with the protocol */
     Delay.QuadPart = -10 * 1000 * 10; /* 10 ms */

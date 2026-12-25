@@ -61,6 +61,9 @@ static NDIS6RESET_RESULTS Results;
 static PNET_BUFFER_LIST HoldNbl;
 static PNET_BUFFER_LIST HeldNbl;
 
+static VOID RegisterEarlyProtocols(VOID);
+static volatile BOOLEAN Initializing;
+
 /* ------------------------------- Miniport ------------------------------- */
 
 static
@@ -277,7 +280,10 @@ ResetInitialize(
     DeviceAttributes.DeviceName = &DeviceName;
     DeviceAttributes.SymbolicName = &SymbolicName;
     DeviceAttributes.MajorFunctions = Dispatch;
-    return NdisRegisterDeviceEx(DriverHandle, &DeviceAttributes, &ControlDevice, &DeviceHandle);
+    Status = NdisRegisterDeviceEx(DriverHandle, &DeviceAttributes, &ControlDevice, &DeviceHandle);
+    if (Status == NDIS_STATUS_SUCCESS)
+        RegisterEarlyProtocols();
+    return Status;
 }
 
 static
@@ -855,6 +861,163 @@ Cleanup:
         NdisFreeNetBufferListPool(Pool);
 }
 
+/* --------------------------------- Bind --------------------------------- */
+
+static NDIS6BIND_RESULTS BindResults;
+static NDIS_HANDLE EarlyProtocols[NDIS6BIND_PROTOCOLS];
+static NDIS_HANDLE LateProtocol;
+static PVOID LateThread;
+
+static
+VOID
+NTAPI
+LateDeregisterThread(
+    _In_ PVOID Context)
+{
+    NdisDeregisterProtocolDriver(LateProtocol);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* None of these protocols wants the adapter */
+static
+NDIS_STATUS
+NTAPI
+EarlyBindAdapter(
+    _In_ NDIS_HANDLE ProtocolDriverContext,
+    _In_ NDIS_HANDLE BindContext,
+    _In_ PNDIS_BIND_PARAMETERS BindParameters)
+{
+    if (BindParameters->MiniportHandle != MiniportHandle && BindContext != MiniportHandle)
+        return NDIS_STATUS_NOT_RECOGNIZED;
+    InterlockedIncrement((PLONG)ProtocolDriverContext);
+    if (Initializing)
+        InterlockedIncrement(&BindResults.EarlyBinds);
+    return NDIS_STATUS_NOT_RECOGNIZED;
+}
+
+static
+NDIS_STATUS
+NTAPI
+LateBindAdapter(
+    _In_ NDIS_HANDLE ProtocolDriverContext,
+    _In_ NDIS_HANDLE BindContext,
+    _In_ PNDIS_BIND_PARAMETERS BindParameters)
+{
+    LARGE_INTEGER Timeout;
+    HANDLE Thread;
+    NTSTATUS Status;
+
+    if (BindParameters->MiniportHandle != MiniportHandle && BindContext != MiniportHandle)
+        return NDIS_STATUS_NOT_RECOGNIZED;
+    if (InterlockedIncrement(&BindResults.LateBinds) != 1)
+        return NDIS_STATUS_NOT_RECOGNIZED;
+
+    /* The protocol has to stay as long as this handler runs */
+    Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, LateDeregisterThread, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        BindResults.Status = Status;
+        return NDIS_STATUS_NOT_RECOGNIZED;
+    }
+    Status = ObReferenceObjectByHandle(Thread, SYNCHRONIZE, NULL, KernelMode, &LateThread, NULL);
+    ZwClose(Thread);
+    if (!NT_SUCCESS(Status))
+    {
+        BindResults.Status = Status;
+        return NDIS_STATUS_NOT_RECOGNIZED;
+    }
+    Timeout.QuadPart = -500 * 10000;
+    if (KeWaitForSingleObject(LateThread, Executive, KernelMode, FALSE, &Timeout) == STATUS_SUCCESS)
+        BindResults.GoneInHandler++;
+    return NDIS_STATUS_NOT_RECOGNIZED;
+}
+
+static
+VOID
+InitializeBindCharacteristics(
+    _Out_ PNDIS_PROTOCOL_DRIVER_CHARACTERISTICS Characteristics)
+{
+    static NDIS_STRING Name = RTL_CONSTANT_STRING(L"KmtBind");
+
+    RtlZeroMemory(Characteristics, sizeof(*Characteristics));
+    Characteristics->Header.Type = NDIS_OBJECT_TYPE_PROTOCOL_DRIVER_CHARACTERISTICS;
+    Characteristics->Header.Revision = NDIS_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_1;
+    Characteristics->Header.Size = NDIS_SIZEOF_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_1;
+    Characteristics->MajorNdisVersion = 6;
+    Characteristics->MajorDriverVersion = 1;
+    Characteristics->Name = Name;
+    Characteristics->BindAdapterHandlerEx = EarlyBindAdapter;
+    Characteristics->UnbindAdapterHandlerEx = CloseUnbindAdapter;
+    Characteristics->OpenAdapterCompleteHandlerEx = CloseOpenComplete;
+    Characteristics->CloseAdapterCompleteHandlerEx = CloseCloseComplete;
+    Characteristics->NetPnPEventHandler = CloseNetPnPEvent;
+    Characteristics->OidRequestCompleteHandler = CloseOidRequestComplete;
+    Characteristics->StatusHandlerEx = CloseStatus;
+    Characteristics->ReceiveNetBufferListsHandler = CloseReceive;
+    Characteristics->SendNetBufferListsCompleteHandler = CloseSendComplete;
+}
+
+static
+VOID
+RegisterEarlyProtocols(VOID)
+{
+    NDIS_PROTOCOL_DRIVER_CHARACTERISTICS Characteristics;
+    ULONG i;
+
+    if (BindResults.Registered)
+        return;
+    Initializing = TRUE;
+    InitializeBindCharacteristics(&Characteristics);
+    for (i = 0; i < NDIS6BIND_PROTOCOLS; i++)
+    {
+        if (NdisRegisterProtocolDriver(&BindResults.Binds[i], &Characteristics,
+                                       &EarlyProtocols[i]) != NDIS_STATUS_SUCCESS)
+        {
+            EarlyProtocols[i] = NULL;
+            break;
+        }
+        BindResults.Registered++;
+    }
+    Initializing = FALSE;
+}
+
+static
+VOID
+DeregisterEarlyProtocols(VOID)
+{
+    ULONG i;
+
+    for (i = 0; i < NDIS6BIND_PROTOCOLS; i++)
+    {
+        if (EarlyProtocols[i])
+            NdisDeregisterProtocolDriver(EarlyProtocols[i]);
+        EarlyProtocols[i] = NULL;
+    }
+}
+
+static
+VOID
+TestBind(VOID)
+{
+    NDIS_PROTOCOL_DRIVER_CHARACTERISTICS Characteristics;
+
+    DeregisterEarlyProtocols();
+
+    InitializeBindCharacteristics(&Characteristics);
+    Characteristics.BindAdapterHandlerEx = LateBindAdapter;
+    BindResults.Status = NdisRegisterProtocolDriver(NULL, &Characteristics, &LateProtocol);
+    if (LateThread)
+    {
+        KeWaitForSingleObject(LateThread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(LateThread);
+        LateThread = NULL;
+    }
+    else if (BindResults.Status == NDIS_STATUS_SUCCESS)
+    {
+        NdisDeregisterProtocolDriver(LateProtocol);
+    }
+}
+
 /* -------------------------------- Driver -------------------------------- */
 
 static
@@ -897,6 +1060,19 @@ ControlDeviceControl(
             Irp->IoStatus.Information = sizeof(CloseResults);
         }
     }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_NDIS6RESET_BIND)
+    {
+        if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(BindResults))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
+        else
+        {
+            TestBind();
+            RtlCopyMemory(Buffer, &BindResults, sizeof(BindResults));
+            Irp->IoStatus.Information = sizeof(BindResults);
+        }
+    }
     else if (IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_NDIS6RESET_RESET)
     {
         Status = STATUS_INVALID_DEVICE_REQUEST;
@@ -924,6 +1100,7 @@ NTAPI
 ResetUnload(
     _In_ PDRIVER_OBJECT DriverObject)
 {
+    DeregisterEarlyProtocols();
     NdisMDeregisterMiniportDriver(DriverHandle);
 }
 

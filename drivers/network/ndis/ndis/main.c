@@ -12,6 +12,7 @@
  */
 
 #include "ndissys.h"
+#include "ndis6_internal.h"
 
 #if DBG
 
@@ -111,6 +112,8 @@ DriverEntry(
 
   InitializeListHead(&AdapterListHead);
   KeInitializeSpinLock(&AdapterListLock);
+
+  Ndis6InitializeBindings();
 
   DriverObject->DriverUnload = MainUnload;
 
