@@ -506,6 +506,8 @@ LogfBackupFile(PLOGFILE LogFile,
 
     DPRINT("LogfBackupFile(%p, %wZ)\n", LogFile, BackupFileName);
 
+    BackupLogFile.FileHandle = NULL;
+
     /* Lock the log file shared */
     RtlAcquireResourceShared(&LogFile->Lock, TRUE);
 
@@ -691,7 +693,8 @@ ReadRecord(IN  PEVTLOGFILE LogFile,
     DstPtr = (PVOID)((ULONG_PTR)DstPtr + Src->DataLength);
 
     /* Add the padding */
-    dwPadding = sizeof(ULONG) - (((ULONG_PTR)DstPtr - (ULONG_PTR)Dst) % sizeof(ULONG));
+    dwRecordLength = (DWORD)((ULONG_PTR)DstPtr - (ULONG_PTR)Dst);
+    dwPadding = ROUND_UP(dwRecordLength, sizeof(ULONG)) - dwRecordLength;
     RtlZeroMemory(DstPtr, dwPadding);
 
     /* Set the record length at the beginning and the end of the record */

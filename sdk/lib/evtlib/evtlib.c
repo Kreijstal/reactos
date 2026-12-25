@@ -308,6 +308,9 @@ ElfpInitNewFile(
     EVENTLOGEOF EofRec;
     ULONG InitialSize;
 
+    /* The new log has no record: forget those of a log being cleared */
+    LogFile->OffsetInfoNext = 0;
+
     /* Initialize the event log header */
     RtlZeroMemory(&LogFile->Header, sizeof(EVENTLOGHEADER));
 
