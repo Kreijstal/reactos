@@ -83,6 +83,44 @@ TestMode(DWORD OpenFlags)
     DeleteFileW(Name);
 }
 
+/* A file system without POSIX deletes says so with STATUS_INVALID_PARAMETER.
+ * Programs that would like one then fall back to a normal delete. */
+static
+void
+TestDispositionEx(void)
+{
+    WCHAR Path[MAX_PATH], Name[MAX_PATH], FileSystem[32] = L"";
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    ULONG Flags = 1; /* FILE_DISPOSITION_DELETE */
+    HANDLE File;
+
+    if (GetNTVersion() < _WIN32_WINNT_WIN10)
+    {
+        skip("FileDispositionInformationEx is new in Windows 10\n");
+        return;
+    }
+
+    GetTempPathW(_countof(Path), Path);
+    GetTempFileNameW(Path, L"dsp", 0, Name);
+    File = CreateFileW(Name, DELETE | SYNCHRONIZE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "CreateFile failed with %lu\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+
+    Path[3] = UNICODE_NULL;
+    GetVolumeInformationW(Path, NULL, 0, NULL, NULL, NULL, FileSystem, _countof(FileSystem));
+    Status = NtSetInformationFile(File, &Iosb, &Flags, sizeof(Flags), 64 /* FileDispositionInformationEx */);
+    trace("%ls: %lx\n", FileSystem, Status);
+    if (!_wcsnicmp(FileSystem, L"FAT", 3))
+        ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    else if (!_wcsicmp(FileSystem, L"NTFS"))
+        ok_ntstatus(Status, STATUS_SUCCESS);
+
+    CloseHandle(File);
+    DeleteFileW(Name);
+}
+
 START_TEST(NtSetInformationFile)
 {
     NTSTATUS Status;
@@ -95,4 +133,5 @@ START_TEST(NtSetInformationFile)
 
     TestMode(0);
     TestMode(FILE_FLAG_OVERLAPPED);
+    TestDispositionEx();
 }
