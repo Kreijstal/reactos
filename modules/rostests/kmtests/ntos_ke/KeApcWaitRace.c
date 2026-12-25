@@ -29,6 +29,7 @@ typedef struct _TARGET
     KEVENT Start;
     KEVENT Done;
     volatile LONG Delivered;
+    volatile LONG Finished;
     volatile LONG Stop;
     ULONG Spin;
 } TARGET, *PTARGET;
@@ -95,6 +96,7 @@ TargetThread(
         /* The APCs arrive now */
         Spin(Target->Spin);
         KeWaitForSingleObject(&Target->Done, Executive, KernelMode, FALSE, NULL);
+        InterlockedIncrement(&Target->Finished);
     }
 
     KeRevertToUserAffinityThread();
@@ -103,15 +105,16 @@ TargetThread(
 
 static
 BOOLEAN
-WaitForDelivery(
-    _In_ PTARGET Target)
+WaitForValue(
+    _In_ volatile LONG *Address,
+    _In_ LONG Value)
 {
     ULONGLONG End = KeQueryInterruptTime() + LOST_SECONDS * 10000000ULL;
 
-    while (Target->Delivered != APCS_PER_ROUND)
+    while (*Address != Value)
     {
         if (KeQueryInterruptTime() >= End)
-            return Target->Delivered == APCS_PER_ROUND;
+            return *Address == Value;
         YieldProcessor();
     }
 
@@ -172,7 +175,7 @@ START_TEST(KeApcWaitRace)
             }
         }
 
-        if (!WaitForDelivery(Target))
+        if (!WaitForValue(&Target->Delivered, APCS_PER_ROUND))
         {
             Lost++;
             Delivered = Target->Delivered;
@@ -190,7 +193,18 @@ START_TEST(KeApcWaitRace)
                             KernelMode,
                             NULL);
             KeInsertQueueApc(&Flush, Target, NULL, IO_NO_INCREMENT);
-            ok(WaitForDelivery(Target), "The thread takes no APCs any more\n");
+            ok(WaitForValue(&Target->Delivered, APCS_PER_ROUND),
+               "The thread takes no APCs any more\n");
+        }
+
+        /*
+         * All APCs can be delivered before the thread waits for Done. Let it
+         * finish the round, or this Done and the next one become the same.
+         */
+        if (!WaitForValue(&Target->Finished, Rounds))
+        {
+            Lost++;
+            ok(FALSE, "Round %lu: the thread did not wake up\n", Rounds);
         }
     }
 
