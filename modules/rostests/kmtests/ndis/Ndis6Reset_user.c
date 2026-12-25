@@ -9,6 +9,9 @@
  * Installs a root-enumerated network device with an NDIS 6 miniport, and has
  * a protocol reset it (NdisReset). The miniport may end the reset at once or
  * later (NdisMResetComplete); there is one reset at a time.
+ * NDIS 6 protocols on the same device are deregistered while one of their
+ * handlers runs or the miniport still has their packet: NDIS unbinds them, and
+ * the close ends only when nothing uses the protocol any more.
  */
 
 #include <kmt_test.h>
@@ -77,6 +80,36 @@ TestReset(
     ok_eq_hex(Results.CompleteStatus, NDIS_STATUS_SUCCESS);
 }
 
+static
+VOID
+TestClose(
+    _In_ HANDLE Device,
+    _In_ ULONG Mode)
+{
+    NDIS6CLOSE_RESULTS Results;
+    DWORD Returned = 0;
+    BOOL Ok;
+
+    trace("Close, mode %lu\n", Mode);
+    RtlZeroMemory(&Results, sizeof(Results));
+    Ok = DeviceIoControl(Device, IOCTL_NDIS6RESET_CLOSE, &Mode, sizeof(Mode),
+                         &Results, sizeof(Results), &Returned, NULL);
+    ok(Ok, "IOCTL failed with %lu\n", GetLastError());
+    ok_eq_ulong(Returned, (ULONG)sizeof(Results));
+    if (!Ok || Returned != sizeof(Results))
+        return;
+
+    ok_eq_hex(Results.Status, NDIS_STATUS_SUCCESS);
+    ok_eq_long(Results.Opened, (LONG)NDIS6CLOSE_PROTOCOLS);
+    ok_eq_long(Results.TimedOut, 0L);
+    ok_eq_long(Results.Unbinds, (LONG)NDIS6CLOSE_PROTOCOLS);
+    ok_eq_long(Results.Closed, (LONG)NDIS6CLOSE_PROTOCOLS);
+    ok_eq_long(Results.Handled, (LONG)(Mode == NDIS6CLOSE_SEND ? 0 : NDIS6CLOSE_PROTOCOLS));
+    ok_eq_long(Results.ClosedInHandler, 0L);
+    ok_eq_long(Results.ClosedBeforeSend, 0L);
+    ok_eq_long(Results.SendCompletes, (LONG)(Mode == NDIS6CLOSE_SEND));
+}
+
 START_TEST(Ndis6Reset)
 {
     WCHAR InstanceId[MAX_DEVICE_ID_LEN];
@@ -105,6 +138,8 @@ START_TEST(Ndis6Reset)
             TestReset(Device, Mode);
         /* Nothing is left of the pending ones */
         TestReset(Device, NDIS6RESET_AT_ONCE);
+        for (Mode = 0; Mode < NDIS6CLOSE_MODES; Mode++)
+            TestClose(Device, Mode);
         CloseHandle(Device);
     }
 

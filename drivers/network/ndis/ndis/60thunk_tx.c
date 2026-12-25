@@ -238,6 +238,9 @@ Ndis6FilterTerminalSend(
     if (Ext == NULL || Ext->DriverBlock == NULL ||
         Ext->DriverBlock->Characteristics.SendNetBufferListsHandler == NULL)
     {
+        /* Its owner waits for the completion */
+        NET_BUFFER_LIST_STATUS(NetBufferList) = NDIS_STATUS_FAILURE;
+        NdisMSendNetBufferListsComplete((NDIS_HANDLE)Adapter, NetBufferList, 0);
         return;
     }
 
@@ -330,21 +333,24 @@ Ndis6FilterTerminalSendComplete(
     /* Native-protocol send completion: an NBL from NdisSendNetBufferLists has
      * NdisReserved[1] == NULL (no legacy TX wrapper) and SourceHandle = the
      * sending PNDIS6_PROTOCOL_BINDING. Validate the handle before use; the
-     * protocol owns the NBL, so hand it back rather than freeing it. */
+     * protocol owns the NBL, so hand it back rather than freeing it. The
+     * reference NdisSendNetBufferLists took keeps the binding. */
     if (NetBufferList->NdisReserved[1] == NULL)
     {
         PNDIS6_PROTOCOL_BINDING Binding =
             (PNDIS6_PROTOCOL_BINDING)NetBufferList->SourceHandle;
 
-        if (Ndis6IsNativeBinding(Ext, Binding) &&
-            Binding->DriverBlock != NULL &&
-            Binding->DriverBlock->Characteristics.SendNetBufferListsCompleteHandler != NULL)
+        if (Ndis6IsNativeBinding(Ext, Binding))
         {
             NET_BUFFER_LIST_NEXT_NBL(NetBufferList) = NULL;
-            Binding->DriverBlock->Characteristics.SendNetBufferListsCompleteHandler(
-                Binding->ProtocolBindingContext,
-                NetBufferList,
-                SendCompleteFlags);
+            if (Binding->DriverBlock->Characteristics.SendNetBufferListsCompleteHandler != NULL)
+            {
+                Binding->DriverBlock->Characteristics.SendNetBufferListsCompleteHandler(
+                    Binding->ProtocolBindingContext,
+                    NetBufferList,
+                    SendCompleteFlags);
+            }
+            ExReleaseRundownProtection(&Binding->Rundown);
             return;
         }
     }

@@ -5,7 +5,7 @@
  * COPYRIGHT:   Copyright 2026 Kreijstal <rainb@tfwno.gf>
  */
 
-#include <ntddk.h>
+#include <ntifs.h>
 #include <ndis.h>
 
 #include "Ndis6Reset.h"
@@ -19,6 +19,23 @@ NdisMResetComplete(
     _In_ NDIS_HANDLE MiniportAdapterHandle,
     _In_ NDIS_STATUS Status,
     _In_ BOOLEAN AddressingReset);
+
+/* Not in ndis.h */
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisOpenAdapterEx(
+    _In_ NDIS_HANDLE NdisProtocolHandle,
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNDIS_OPEN_PARAMETERS OpenParameters,
+    _In_ NDIS_HANDLE BindContext,
+    _Out_ PNDIS_HANDLE NdisBindingHandle);
+
+NDISAPI
+NDIS_STATUS
+NTAPI
+NdisCloseAdapterEx(
+    _In_ NDIS_HANDLE NdisBindingHandle);
 
 #define RESET_MTU       1500
 #define RESET_HEADER    14
@@ -40,6 +57,9 @@ static ULONG ResetMode;
 static volatile LONG ResetPending;
 static KEVENT CloseEvent;
 static NDIS6RESET_RESULTS Results;
+/* The packet the miniport keeps when it gets it, and then has */
+static PNET_BUFFER_LIST HoldNbl;
+static PNET_BUFFER_LIST HeldNbl;
 
 /* ------------------------------- Miniport ------------------------------- */
 
@@ -73,6 +93,12 @@ ResetSend(
     _In_ ULONG SendFlags)
 {
     PNET_BUFFER_LIST Nbl;
+
+    if (HoldNbl != NULL && NetBufferLists == HoldNbl)
+    {
+        HeldNbl = NetBufferLists;
+        return;
+    }
 
     /* Dropped on the wire */
     for (Nbl = NetBufferLists; Nbl != NULL; Nbl = NET_BUFFER_LIST_NEXT_NBL(Nbl))
@@ -473,6 +499,362 @@ TestReset(
     NdisDeregisterProtocol(&Status, ProtocolHandle);
 }
 
+/* ---------------------------- NDIS 6 protocols --------------------------- */
+
+typedef struct _CLOSE_PROTOCOL
+{
+    NDIS_HANDLE Driver;
+    NDIS_HANDLE Binding;
+    KEVENT CloseComplete;
+    volatile LONG IsClosed;
+    volatile LONG InHandler;
+    LONG Calls;
+} CLOSE_PROTOCOL, *PCLOSE_PROTOCOL;
+
+static CLOSE_PROTOCOL CloseProtocols[NDIS6CLOSE_PROTOCOLS];
+static NDIS6CLOSE_RESULTS CloseResults;
+static ULONG CloseMode;
+static KEVENT HandlerRuns;
+static UCHAR ClosePacket[60];
+
+static
+NDIS_STATUS
+NTAPI
+CloseBindAdapter(
+    _In_ NDIS_HANDLE ProtocolDriverContext,
+    _In_ NDIS_HANDLE BindContext,
+    _In_ PNDIS_BIND_PARAMETERS BindParameters)
+{
+    PCLOSE_PROTOCOL Protocol = ProtocolDriverContext;
+    NDIS_MEDIUM Medium = NdisMedium802_3;
+    NDIS_OPEN_PARAMETERS OpenParameters;
+    NDIS_STATUS Status;
+    UINT Selected;
+
+    if (!RtlEqualUnicodeString(BindParameters->AdapterName, &AdapterName, TRUE))
+        return NDIS_STATUS_NOT_SUPPORTED;
+
+    RtlZeroMemory(&OpenParameters, sizeof(OpenParameters));
+    OpenParameters.Header.Type = NDIS_OBJECT_TYPE_OPEN_PARAMETERS;
+    OpenParameters.Header.Revision = 1;
+    OpenParameters.Header.Size = sizeof(OpenParameters);
+    OpenParameters.AdapterName = BindParameters->AdapterName;
+    OpenParameters.MediumArray = &Medium;
+    OpenParameters.MediumArraySize = 1;
+    OpenParameters.SelectedMediumIndex = &Selected;
+    Status = NdisOpenAdapterEx(Protocol->Driver, Protocol, &OpenParameters, BindContext, &Protocol->Binding);
+    if (Status == NDIS_STATUS_SUCCESS)
+        InterlockedIncrement(&CloseResults.Opened);
+    return Status;
+}
+
+static
+VOID
+NTAPI
+CloseOpenComplete(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ NDIS_STATUS Status)
+{
+}
+
+static
+VOID
+NTAPI
+CloseCloseComplete(
+    _In_ NDIS_HANDLE ProtocolBindingContext)
+{
+    PCLOSE_PROTOCOL Protocol = ProtocolBindingContext;
+
+    KeSetEvent(&Protocol->CloseComplete, IO_NO_INCREMENT, FALSE);
+}
+
+static
+NDIS_STATUS
+NTAPI
+CloseUnbindAdapter(
+    _In_ NDIS_HANDLE UnbindContext,
+    _In_ NDIS_HANDLE ProtocolBindingContext)
+{
+    PCLOSE_PROTOCOL Protocol = ProtocolBindingContext;
+
+    InterlockedIncrement(&CloseResults.Unbinds);
+    if (NdisCloseAdapterEx(Protocol->Binding) == NDIS_STATUS_PENDING)
+        KeWaitForSingleObject(&Protocol->CloseComplete, Executive, KernelMode, FALSE, NULL);
+
+    /* From here on nobody may use the protocol */
+    if (Protocol->InHandler)
+        InterlockedIncrement(&CloseResults.ClosedInHandler);
+    Protocol->IsClosed = TRUE;
+    InterlockedIncrement(&CloseResults.Closed);
+    return NDIS_STATUS_SUCCESS;
+}
+
+/* The first protocol is slow */
+static
+VOID
+CloseHandler(
+    _In_ PCLOSE_PROTOCOL Protocol)
+{
+    LARGE_INTEGER Delay;
+
+    if (InterlockedIncrement(&Protocol->Calls) == 1)
+        InterlockedIncrement(&CloseResults.Handled);
+    if (Protocol != &CloseProtocols[0])
+        return;
+
+    Protocol->InHandler = TRUE;
+    KeSetEvent(&HandlerRuns, IO_NO_INCREMENT, FALSE);
+    Delay.QuadPart = -5000000;
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    Protocol->InHandler = FALSE;
+}
+
+static
+VOID
+NTAPI
+CloseStatus(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNDIS_STATUS_INDICATION StatusIndication)
+{
+    if (CloseMode == NDIS6CLOSE_STATUS &&
+        StatusIndication->StatusCode == NDIS_STATUS_MEDIA_SPECIFIC_INDICATION)
+    {
+        CloseHandler(ProtocolBindingContext);
+    }
+}
+
+static
+VOID
+NTAPI
+CloseReceive(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNET_BUFFER_LIST NetBufferLists,
+    _In_ NDIS_PORT_NUMBER PortNumber,
+    _In_ ULONG NumberOfNetBufferLists,
+    _In_ ULONG ReceiveFlags)
+{
+    /* The miniport keeps the packet, so there is nothing to return */
+    if (CloseMode == NDIS6CLOSE_RECEIVE)
+        CloseHandler(ProtocolBindingContext);
+}
+
+static
+VOID
+NTAPI
+CloseSendComplete(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNET_BUFFER_LIST NetBufferLists,
+    _In_ ULONG SendCompleteFlags)
+{
+    InterlockedIncrement(&CloseResults.SendCompletes);
+}
+
+static
+VOID
+NTAPI
+CloseOidRequestComplete(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNDIS_OID_REQUEST OidRequest,
+    _In_ NDIS_STATUS Status)
+{
+}
+
+static
+NDIS_STATUS
+NTAPI
+CloseNetPnPEvent(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PVOID NetPnPEventNotification)
+{
+    return NDIS_STATUS_SUCCESS;
+}
+
+static
+VOID
+NTAPI
+IndicateThread(
+    _In_ PVOID Context)
+{
+    NDIS_STATUS_INDICATION Indication;
+
+    if (CloseMode == NDIS6CLOSE_RECEIVE)
+    {
+        NdisMIndicateReceiveNetBufferLists(MiniportHandle, Context, NDIS_DEFAULT_PORT_NUMBER, 1,
+                                           NDIS_RECEIVE_FLAGS_RESOURCES);
+    }
+    else
+    {
+        RtlZeroMemory(&Indication, sizeof(Indication));
+        Indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
+        Indication.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
+        Indication.Header.Size = sizeof(Indication);
+        Indication.SourceHandle = MiniportHandle;
+        Indication.StatusCode = NDIS_STATUS_MEDIA_SPECIFIC_INDICATION;
+        NdisMIndicateStatusEx(MiniportHandle, &Indication);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static
+VOID
+NTAPI
+DeregisterThread(
+    _In_ PVOID Context)
+{
+    PCLOSE_PROTOCOL Protocol = Context;
+
+    NdisDeregisterProtocolDriver(Protocol->Driver);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static
+BOOLEAN
+WaitForThread(
+    _In_ HANDLE Handle)
+{
+    LARGE_INTEGER Timeout;
+    NTSTATUS Status;
+
+    Timeout.QuadPart = -10LL * 10000000;
+    Status = ZwWaitForSingleObject(Handle, FALSE, &Timeout);
+    ZwClose(Handle);
+    if (Status == STATUS_SUCCESS)
+        return TRUE;
+    CloseResults.TimedOut++;
+    return FALSE;
+}
+
+static
+VOID
+TestClose(
+    _In_ ULONG Mode)
+{
+    static NDIS_STRING Names[NDIS6CLOSE_PROTOCOLS] =
+    {
+        RTL_CONSTANT_STRING(L"KmtClose0"), RTL_CONSTANT_STRING(L"KmtClose1"),
+        RTL_CONSTANT_STRING(L"KmtClose2"), RTL_CONSTANT_STRING(L"KmtClose3"),
+        RTL_CONSTANT_STRING(L"KmtClose4"), RTL_CONSTANT_STRING(L"KmtClose5"),
+        RTL_CONSTANT_STRING(L"KmtClose6"), RTL_CONSTANT_STRING(L"KmtClose7"),
+        RTL_CONSTANT_STRING(L"KmtClose8"), RTL_CONSTANT_STRING(L"KmtClose9")
+    };
+    NDIS_PROTOCOL_DRIVER_CHARACTERISTICS Characteristics;
+    NET_BUFFER_LIST_POOL_PARAMETERS PoolParameters;
+    PNET_BUFFER_LIST Nbl = NULL;
+    NDIS_HANDLE Pool = NULL;
+    LARGE_INTEGER Timeout;
+    PMDL Mdl = NULL;
+    HANDLE Thread;
+    ULONG i, Registered = 0, First = 0;
+
+    RtlZeroMemory(&CloseResults, sizeof(CloseResults));
+    RtlZeroMemory(CloseProtocols, sizeof(CloseProtocols));
+    CloseMode = Mode;
+    HeldNbl = NULL;
+    KeInitializeEvent(&HandlerRuns, NotificationEvent, FALSE);
+
+    /* A broadcast of a protocol nobody knows */
+    RtlFillMemory(ClosePacket, 6, 0xFF);
+    RtlCopyMemory(&ClosePacket[6], AdapterAddress, sizeof(AdapterAddress));
+    ClosePacket[12] = 0x88;
+    ClosePacket[13] = 0xB5;
+
+    RtlZeroMemory(&PoolParameters, sizeof(PoolParameters));
+    PoolParameters.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    PoolParameters.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+    PoolParameters.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+    PoolParameters.fAllocateNetBuffer = TRUE;
+    PoolParameters.PoolTag = 'CtmK';
+    Pool = NdisAllocateNetBufferListPool(MiniportHandle, &PoolParameters);
+    Mdl = IoAllocateMdl(ClosePacket, sizeof(ClosePacket), FALSE, FALSE, NULL);
+    if (Mdl)
+        MmBuildMdlForNonPagedPool(Mdl);
+    if (Pool && Mdl)
+        Nbl = NdisAllocateNetBufferAndNetBufferList(Pool, 0, 0, Mdl, 0, sizeof(ClosePacket));
+    if (!Nbl)
+    {
+        CloseResults.Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+
+    RtlZeroMemory(&Characteristics, sizeof(Characteristics));
+    Characteristics.Header.Type = NDIS_OBJECT_TYPE_PROTOCOL_DRIVER_CHARACTERISTICS;
+    Characteristics.Header.Revision = NDIS_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_1;
+    Characteristics.Header.Size = NDIS_SIZEOF_PROTOCOL_DRIVER_CHARACTERISTICS_REVISION_1;
+    Characteristics.MajorNdisVersion = 6;
+    Characteristics.MajorDriverVersion = 1;
+    Characteristics.BindAdapterHandlerEx = CloseBindAdapter;
+    Characteristics.UnbindAdapterHandlerEx = CloseUnbindAdapter;
+    Characteristics.OpenAdapterCompleteHandlerEx = CloseOpenComplete;
+    Characteristics.CloseAdapterCompleteHandlerEx = CloseCloseComplete;
+    Characteristics.NetPnPEventHandler = CloseNetPnPEvent;
+    Characteristics.OidRequestCompleteHandler = CloseOidRequestComplete;
+    Characteristics.StatusHandlerEx = CloseStatus;
+    Characteristics.ReceiveNetBufferListsHandler = CloseReceive;
+    Characteristics.SendNetBufferListsCompleteHandler = CloseSendComplete;
+    for (; Registered < NDIS6CLOSE_PROTOCOLS; Registered++)
+    {
+        KeInitializeEvent(&CloseProtocols[Registered].CloseComplete, NotificationEvent, FALSE);
+        Characteristics.Name = Names[Registered];
+        CloseResults.Status = NdisRegisterProtocolDriver(&CloseProtocols[Registered], &Characteristics,
+                                                         &CloseProtocols[Registered].Driver);
+        if (CloseResults.Status != NDIS_STATUS_SUCCESS)
+            goto Cleanup;
+    }
+
+    /* The binds can come later */
+    Timeout.QuadPart = -100 * 10000;
+    for (i = 0; i < 50 && CloseResults.Opened < NDIS6CLOSE_PROTOCOLS; i++)
+        KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
+    if (CloseResults.Opened < NDIS6CLOSE_PROTOCOLS)
+        goto Cleanup;
+
+    First = 1;
+    if (Mode == NDIS6CLOSE_SEND)
+    {
+        HoldNbl = Nbl;
+        NdisSendNetBufferLists(CloseProtocols[0].Binding, Nbl, NDIS_DEFAULT_PORT_NUMBER, 0);
+        HoldNbl = NULL;
+        CloseResults.Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                                   DeregisterThread, &CloseProtocols[0]);
+        if (!NT_SUCCESS(CloseResults.Status))
+            goto Cleanup;
+        Timeout.QuadPart = -5000000;
+        KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
+        CloseResults.ClosedBeforeSend = CloseProtocols[0].IsClosed;
+        if (HeldNbl)
+        {
+            NET_BUFFER_LIST_STATUS(HeldNbl) = NDIS_STATUS_SUCCESS;
+            NdisMSendNetBufferListsComplete(MiniportHandle, HeldNbl, 0);
+        }
+    }
+    else
+    {
+        CloseResults.Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                                   IndicateThread, Nbl);
+        if (!NT_SUCCESS(CloseResults.Status))
+        {
+            First = 0;
+            goto Cleanup;
+        }
+        Timeout.QuadPart = -5LL * 10000000;
+        if (KeWaitForSingleObject(&HandlerRuns, Executive, KernelMode, FALSE, &Timeout) != STATUS_SUCCESS)
+            CloseResults.TimedOut++;
+        NdisDeregisterProtocolDriver(CloseProtocols[0].Driver);
+    }
+    if (!WaitForThread(Thread))
+        return;
+
+Cleanup:
+    for (i = First; i < Registered; i++)
+        NdisDeregisterProtocolDriver(CloseProtocols[i].Driver);
+    if (Nbl)
+        NdisFreeNetBufferList(Nbl);
+    if (Mdl)
+        IoFreeMdl(Mdl);
+    if (Pool)
+        NdisFreeNetBufferListPool(Pool);
+}
+
 /* -------------------------------- Driver -------------------------------- */
 
 static
@@ -500,7 +882,22 @@ ControlDeviceControl(
     NTSTATUS Status = STATUS_SUCCESS;
 
     Irp->IoStatus.Information = 0;
-    if (IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_NDIS6RESET_RESET)
+    if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_NDIS6RESET_CLOSE)
+    {
+        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(ULONG) ||
+            IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(CloseResults) ||
+            *(PULONG)Buffer >= NDIS6CLOSE_MODES)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+        else
+        {
+            TestClose(*(PULONG)Buffer);
+            RtlCopyMemory(Buffer, &CloseResults, sizeof(CloseResults));
+            Irp->IoStatus.Information = sizeof(CloseResults);
+        }
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_NDIS6RESET_RESET)
     {
         Status = STATUS_INVALID_DEVICE_REQUEST;
     }
