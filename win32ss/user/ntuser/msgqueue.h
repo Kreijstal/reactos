@@ -28,7 +28,8 @@ typedef struct _USER_SENT_MESSAGE
   PTHREADINFO ptiSender;
   PTHREADINFO ptiReceiver;
   SENDASYNCPROC CompletionCallback;
-  PTHREADINFO ptiCallBackSender;
+  PTHREADINFO ptiCallBackSender; // Set with MsqSetCallBackSender, NULL when it is gone
+  LIST_ENTRY CallBackEntry;      // In gCallBackMsgList, while ptiCallBackSender is set
   ULONG_PTR CompletionCallbackContext;
   INT HookMessage;
   BOOL HasPackedLParam;
@@ -162,6 +163,8 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 BOOLEAN FASTCALL MsqInitializeMessageQueue(PTHREADINFO, PUSER_MESSAGE_QUEUE);
 PUSER_MESSAGE_QUEUE FASTCALL MsqCreateMessageQueue(PTHREADINFO);
 VOID FASTCALL MsqCleanupThreadMsgs(PTHREADINFO);
+VOID FASTCALL MsqSetCallBackSender(PUSER_SENT_MESSAGE Message, PTHREADINFO pti);
+VOID FASTCALL MsqForgetCallBackSender(PTHREADINFO pti);
 VOID FASTCALL MsqDestroyMessageQueue(_In_ PTHREADINFO pti);
 CODE_SEG("INIT") NTSTATUS NTAPI MsqInitializeImpl(VOID);
 BOOLEAN FASTCALL co_MsqDispatchOneSentMessage(_In_ PTHREADINFO pti);
