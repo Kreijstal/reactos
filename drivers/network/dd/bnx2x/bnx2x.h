@@ -791,6 +791,8 @@ struct bnx2x {
 	u16 fw_drv_pulse_wr_seq;
 	u16 rx_ticks;
 	u16 tx_ticks;
+	u16 mtu;		/* of the client, as Linux dev->mtu */
+	bool vlan_removal;	/* the chip strips 802.1Q tags it receives */
 	int qm_cid_count;
 
 	/* Interrupt block */

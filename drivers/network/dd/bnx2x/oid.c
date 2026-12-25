@@ -55,8 +55,189 @@ const NDIS_OID Bnx2xSupportedOids[] =
     OID_802_3_CURRENT_ADDRESS,
     OID_802_3_MULTICAST_LIST,
     OID_802_3_MAXIMUM_LIST_SIZE,
+    OID_GEN_VLAN_ID,
+    OID_TCP_OFFLOAD_PARAMETERS,
+    OID_TCP_OFFLOAD_CURRENT_CONFIG,
+    OID_TCP_OFFLOAD_HARDWARE_CAPABILITIES,
 };
 const ULONG Bnx2xSupportedOidsLength = sizeof(Bnx2xSupportedOids);
+
+ULONG
+Bnx2xMacOptions(
+    _In_ PBNX2X_ADAPTER Adapter)
+{
+    ULONG Options = BNX2X_MAC_OPTIONS;
+
+    if (Adapter->PriorityVlan & BNX2X_PRIORITY)
+        Options |= NDIS_MAC_OPTION_8021P_PRIORITY;
+    if (Adapter->PriorityVlan & BNX2X_VLAN)
+        Options |= NDIS_MAC_OPTION_8021Q_VLAN;
+    return Options;
+}
+
+/* The offloads of Offloads (BNX2X_TX_IP4 and so on) as NDIS describes them */
+VOID
+Bnx2xFillOffload(
+    _In_ PBNX2X_ADAPTER Adapter,
+    _Out_ PNDIS_OFFLOAD Offload,
+    _In_ ULONG Offloads)
+{
+#define BNX2X_ON(Bits) ((Offloads & (Bits)) ? NDIS_OFFLOAD_SUPPORTED : NDIS_OFFLOAD_NOT_SUPPORTED)
+#define BNX2X_ENCAPSULATION(Bits) \
+    ((Offloads & (Bits)) ? NDIS_ENCAPSULATION_IEEE_802_3 : NDIS_ENCAPSULATION_NOT_SUPPORTED)
+    UNREFERENCED_PARAMETER(Adapter);
+
+    RtlZeroMemory(Offload, sizeof(*Offload));
+    Offload->Header.Type = NDIS_OBJECT_TYPE_OFFLOAD;
+    Offload->Header.Revision = NDIS_OFFLOAD_REVISION_1;
+    Offload->Header.Size = NDIS_SIZEOF_NDIS_OFFLOAD_REVISION_1;
+
+    Offload->Checksum.IPv4Transmit.Encapsulation = BNX2X_ENCAPSULATION(BNX2X_TX_IP4 | BNX2X_TX_TCP4 | BNX2X_TX_UDP4);
+    Offload->Checksum.IPv4Transmit.IpOptionsSupported = BNX2X_ON(BNX2X_TX_IP4 | BNX2X_TX_TCP4 | BNX2X_TX_UDP4);
+    Offload->Checksum.IPv4Transmit.TcpOptionsSupported = BNX2X_ON(BNX2X_TX_TCP4);
+    Offload->Checksum.IPv4Transmit.TcpChecksum = BNX2X_ON(BNX2X_TX_TCP4);
+    Offload->Checksum.IPv4Transmit.UdpChecksum = BNX2X_ON(BNX2X_TX_UDP4);
+    Offload->Checksum.IPv4Transmit.IpChecksum = BNX2X_ON(BNX2X_TX_IP4);
+
+    Offload->Checksum.IPv4Receive.Encapsulation = BNX2X_ENCAPSULATION(BNX2X_RX_IP4 | BNX2X_RX_TCP4 | BNX2X_RX_UDP4);
+    Offload->Checksum.IPv4Receive.IpOptionsSupported = BNX2X_ON(BNX2X_RX_IP4 | BNX2X_RX_TCP4 | BNX2X_RX_UDP4);
+    Offload->Checksum.IPv4Receive.TcpOptionsSupported = BNX2X_ON(BNX2X_RX_TCP4);
+    Offload->Checksum.IPv4Receive.TcpChecksum = BNX2X_ON(BNX2X_RX_TCP4);
+    Offload->Checksum.IPv4Receive.UdpChecksum = BNX2X_ON(BNX2X_RX_UDP4);
+    Offload->Checksum.IPv4Receive.IpChecksum = BNX2X_ON(BNX2X_RX_IP4);
+
+    /* Extension headers are not offloaded */
+    Offload->Checksum.IPv6Transmit.Encapsulation = BNX2X_ENCAPSULATION(BNX2X_TX_TCP6 | BNX2X_TX_UDP6);
+    Offload->Checksum.IPv6Transmit.TcpOptionsSupported = BNX2X_ON(BNX2X_TX_TCP6);
+    Offload->Checksum.IPv6Transmit.TcpChecksum = BNX2X_ON(BNX2X_TX_TCP6);
+    Offload->Checksum.IPv6Transmit.UdpChecksum = BNX2X_ON(BNX2X_TX_UDP6);
+
+    Offload->Checksum.IPv6Receive.Encapsulation = BNX2X_ENCAPSULATION(BNX2X_RX_TCP6 | BNX2X_RX_UDP6);
+    Offload->Checksum.IPv6Receive.TcpOptionsSupported = BNX2X_ON(BNX2X_RX_TCP6);
+    Offload->Checksum.IPv6Receive.TcpChecksum = BNX2X_ON(BNX2X_RX_TCP6);
+    Offload->Checksum.IPv6Receive.UdpChecksum = BNX2X_ON(BNX2X_RX_UDP6);
+
+    if (Offloads & BNX2X_LSO1)
+    {
+        Offload->LsoV1.IPv4.Encapsulation = NDIS_ENCAPSULATION_IEEE_802_3;
+        Offload->LsoV1.IPv4.MaxOffLoadSize = BNX2X_LSO_MAX_OFFLOAD;
+        Offload->LsoV1.IPv4.MinSegmentCount = BNX2X_LSO_MIN_SEGMENTS;
+        Offload->LsoV1.IPv4.TcpOptions = NDIS_OFFLOAD_SUPPORTED;
+        Offload->LsoV1.IPv4.IpOptions = NDIS_OFFLOAD_SUPPORTED;
+    }
+    if (Offloads & BNX2X_LSO2_4)
+    {
+        Offload->LsoV2.IPv4.Encapsulation = NDIS_ENCAPSULATION_IEEE_802_3;
+        Offload->LsoV2.IPv4.MaxOffLoadSize = BNX2X_LSO_MAX_OFFLOAD;
+        Offload->LsoV2.IPv4.MinSegmentCount = BNX2X_LSO_MIN_SEGMENTS;
+    }
+    if (Offloads & BNX2X_LSO2_6)
+    {
+        Offload->LsoV2.IPv6.Encapsulation = NDIS_ENCAPSULATION_IEEE_802_3;
+        Offload->LsoV2.IPv6.MaxOffLoadSize = BNX2X_LSO_MAX_OFFLOAD;
+        Offload->LsoV2.IPv6.MinSegmentCount = BNX2X_LSO_MIN_SEGMENTS;
+        Offload->LsoV2.IPv6.TcpOptionsSupported = NDIS_OFFLOAD_SUPPORTED;
+    }
+#undef BNX2X_ON
+#undef BNX2X_ENCAPSULATION
+}
+
+/* Tells the protocols of the offloads now enabled */
+static VOID
+Bnx2xIndicateOffloads(
+    _In_ PBNX2X_ADAPTER Adapter)
+{
+    NDIS_STATUS_INDICATION Indication;
+    NDIS_OFFLOAD Offload;
+
+    Bnx2xFillOffload(Adapter, &Offload, Adapter->Offloads);
+    RtlZeroMemory(&Indication, sizeof(Indication));
+    Indication.Header.Type = NDIS_OBJECT_TYPE_STATUS_INDICATION;
+    Indication.Header.Revision = NDIS_STATUS_INDICATION_REVISION_1;
+    Indication.Header.Size = sizeof(Indication);
+    Indication.SourceHandle = Adapter->MiniportHandle;
+    Indication.StatusCode = NDIS_STATUS_TASK_OFFLOAD_CURRENT_CONFIG;
+    Indication.StatusBuffer = &Offload;
+    Indication.StatusBufferSize = sizeof(Offload);
+    NdisMIndicateStatusEx(Adapter->MiniportHandle, &Indication);
+}
+
+/* One setting of NDIS_OFFLOAD_PARAMETERS for a checksum */
+static ULONG
+Bnx2xChecksumParameter(
+    _In_ ULONG Offloads,
+    _In_ UCHAR Parameter,
+    _In_ ULONG Transmit,
+    _In_ ULONG Receive)
+{
+    switch (Parameter)
+    {
+        case NDIS_OFFLOAD_PARAMETERS_TX_RX_DISABLED:
+            return Offloads & ~(Transmit | Receive);
+        case NDIS_OFFLOAD_PARAMETERS_TX_ENABLED_RX_DISABLED:
+            return (Offloads & ~Receive) | Transmit;
+        case NDIS_OFFLOAD_PARAMETERS_RX_ENABLED_TX_DISABLED:
+            return (Offloads & ~Transmit) | Receive;
+        case NDIS_OFFLOAD_PARAMETERS_TX_RX_ENABLED:
+            return Offloads | Transmit | Receive;
+        default:
+            return Offloads;
+    }
+}
+
+/* One setting of NDIS_OFFLOAD_PARAMETERS for a large send */
+static ULONG
+Bnx2xLargeSendParameter(
+    _In_ ULONG Offloads,
+    _In_ UCHAR Parameter,
+    _In_ ULONG Offload)
+{
+    if (Parameter == NDIS_OFFLOAD_PARAMETERS_LSOV1_DISABLED)
+        return Offloads & ~Offload;
+    if (Parameter == NDIS_OFFLOAD_PARAMETERS_LSOV1_ENABLED)
+        return Offloads | Offload;
+    return Offloads;
+}
+
+static NDIS_STATUS
+Bnx2xSetOffloadParameters(
+    _In_ PBNX2X_ADAPTER Adapter,
+    _In_ PNDIS_OFFLOAD_PARAMETERS Parameters)
+{
+    ULONG Offloads = Adapter->Offloads;
+
+    if (Parameters->Header.Type != NDIS_OBJECT_TYPE_DEFAULT ||
+        Parameters->Header.Revision < NDIS_OFFLOAD_PARAMETERS_REVISION_1 ||
+        Parameters->Header.Size < NDIS_SIZEOF_OFFLOAD_PARAMETERS_REVISION_1)
+    {
+        return NDIS_STATUS_INVALID_DATA;
+    }
+
+    /* Neither IPsec nor TCP chimney */
+    if ((Parameters->IPsecV1 != NDIS_OFFLOAD_PARAMETERS_NO_CHANGE &&
+         Parameters->IPsecV1 != NDIS_OFFLOAD_PARAMETERS_TX_RX_DISABLED) ||
+        (Parameters->TcpConnectionIPv4 != NDIS_OFFLOAD_PARAMETERS_NO_CHANGE &&
+         Parameters->TcpConnectionIPv4 != NDIS_OFFLOAD_PARAMETERS_TX_RX_DISABLED) ||
+        (Parameters->TcpConnectionIPv6 != NDIS_OFFLOAD_PARAMETERS_NO_CHANGE &&
+         Parameters->TcpConnectionIPv6 != NDIS_OFFLOAD_PARAMETERS_TX_RX_DISABLED))
+    {
+        return NDIS_STATUS_NOT_SUPPORTED;
+    }
+
+    Offloads = Bnx2xChecksumParameter(Offloads, Parameters->IPv4Checksum, BNX2X_TX_IP4, BNX2X_RX_IP4);
+    Offloads = Bnx2xChecksumParameter(Offloads, Parameters->TCPIPv4Checksum, BNX2X_TX_TCP4, BNX2X_RX_TCP4);
+    Offloads = Bnx2xChecksumParameter(Offloads, Parameters->UDPIPv4Checksum, BNX2X_TX_UDP4, BNX2X_RX_UDP4);
+    Offloads = Bnx2xChecksumParameter(Offloads, Parameters->TCPIPv6Checksum, BNX2X_TX_TCP6, BNX2X_RX_TCP6);
+    Offloads = Bnx2xChecksumParameter(Offloads, Parameters->UDPIPv6Checksum, BNX2X_TX_UDP6, BNX2X_RX_UDP6);
+    Offloads = Bnx2xLargeSendParameter(Offloads, Parameters->LsoV1, BNX2X_LSO1);
+    Offloads = Bnx2xLargeSendParameter(Offloads, Parameters->LsoV2IPv4, BNX2X_LSO2_4);
+    Offloads = Bnx2xLargeSendParameter(Offloads, Parameters->LsoV2IPv6, BNX2X_LSO2_6);
+
+    DbgPrint("bnx2x: offloads 0x%04lx, were 0x%04lx\n", Offloads, Adapter->Offloads);
+    InterlockedExchange((PLONG)&Adapter->Offloads, (LONG)Offloads);
+    Bnx2xIndicateOffloads(Adapter);
+    return NDIS_STATUS_SUCCESS;
+}
 
 static ULONG64
 Bnx2xSum(
@@ -121,6 +302,7 @@ Bnx2xQueryInformation(
     PVOID Buffer = Request->DATA.QUERY_INFORMATION.InformationBuffer;
     ULONG BufferLength = Request->DATA.QUERY_INFORMATION.InformationBufferLength;
     NDIS_STATISTICS_INFO Statistics;
+    NDIS_OFFLOAD Offload;
     ULONG64 Counter = 0;
     ULONG Value = 0;
     USHORT Version;
@@ -152,7 +334,7 @@ Bnx2xQueryInformation(
 
         case OID_GEN_MAXIMUM_LOOKAHEAD:
         case OID_GEN_MAXIMUM_FRAME_SIZE:
-            Value = BNX2X_MTU;
+            Value = Adapter->Mtu;
             break;
 
         case OID_GEN_CURRENT_LOOKAHEAD:
@@ -162,15 +344,30 @@ Bnx2xQueryInformation(
         case OID_GEN_MAXIMUM_TOTAL_SIZE:
         case OID_GEN_TRANSMIT_BLOCK_SIZE:
         case OID_GEN_RECEIVE_BLOCK_SIZE:
-            Value = BNX2X_MTU + BNX2X_HEADER_SIZE;
+            Value = Adapter->Mtu + BNX2X_HEADER_SIZE;
             break;
 
         case OID_GEN_TRANSMIT_BUFFER_SPACE:
-            Value = BNX2X_TX_COUNT * BNX2X_BUFFER_SIZE;
+            Value = BNX2X_TX_COUNT * Adapter->BufferSize;
             break;
 
         case OID_GEN_RECEIVE_BUFFER_SPACE:
-            Value = BNX2X_RX_POSTED * BNX2X_BUFFER_SIZE;
+            Value = Adapter->RxPosted * Adapter->BufferSize;
+            break;
+
+        case OID_GEN_VLAN_ID:
+            if (!(Adapter->PriorityVlan & BNX2X_VLAN))
+                return NDIS_STATUS_NOT_SUPPORTED;
+            Value = Adapter->VlanId;
+            break;
+
+        case OID_TCP_OFFLOAD_CURRENT_CONFIG:
+        case OID_TCP_OFFLOAD_HARDWARE_CAPABILITIES:
+            Bnx2xFillOffload(Adapter, &Offload,
+                             Request->DATA.QUERY_INFORMATION.Oid == OID_TCP_OFFLOAD_CURRENT_CONFIG ?
+                                 Adapter->Offloads : BNX2X_ALL_OFFLOADS);
+            Source = &Offload;
+            Length = sizeof(Offload);
             break;
 
         case OID_GEN_LINK_SPEED:
@@ -207,7 +404,7 @@ Bnx2xQueryInformation(
             break;
 
         case OID_GEN_MAC_OPTIONS:
-            Value = BNX2X_MAC_OPTIONS;
+            Value = Bnx2xMacOptions(Adapter);
             break;
 
         case OID_802_3_PERMANENT_ADDRESS:
@@ -329,7 +526,7 @@ Bnx2xSetInformation(
             if (Request->DATA.SET_INFORMATION.Oid == OID_GEN_CURRENT_LOOKAHEAD)
             {
                 /* The whole frame is always there */
-                if (Value > BNX2X_MTU)
+                if (Value > Adapter->Mtu)
                     return NDIS_STATUS_INVALID_DATA;
                 Adapter->Lookahead = Value;
                 break;
@@ -362,6 +559,38 @@ Bnx2xSetInformation(
             Adapter->MulticastCount = Length / ETH_ALEN;
             KeReleaseSpinLock(&Adapter->RxLock, OldIrql);
             break;
+
+        case OID_GEN_VLAN_ID:
+            if (!(Adapter->PriorityVlan & BNX2X_VLAN))
+                return NDIS_STATUS_NOT_SUPPORTED;
+            if (Length < sizeof(ULONG))
+            {
+                Request->DATA.SET_INFORMATION.BytesNeeded = sizeof(ULONG);
+                return NDIS_STATUS_INVALID_LENGTH;
+            }
+            RtlCopyMemory(&Value, Buffer, sizeof(Value));
+            Length = sizeof(Value);
+            if (Value > 4094)
+                return NDIS_STATUS_INVALID_DATA;
+            /* Frames of other VLANs are dropped from now on */
+            DbgPrint("bnx2x: VLAN ID %lu\n", Value);
+            InterlockedExchange((PLONG)&Adapter->VlanId, (LONG)Value);
+            break;
+
+        case OID_TCP_OFFLOAD_PARAMETERS:
+        {
+            NDIS_STATUS Status;
+
+            if (Length < NDIS_SIZEOF_OFFLOAD_PARAMETERS_REVISION_1)
+            {
+                Request->DATA.SET_INFORMATION.BytesNeeded = NDIS_SIZEOF_OFFLOAD_PARAMETERS_REVISION_1;
+                return NDIS_STATUS_INVALID_LENGTH;
+            }
+            Status = Bnx2xSetOffloadParameters(Adapter, Buffer);
+            if (Status != NDIS_STATUS_SUCCESS)
+                return Status;
+            break;
+        }
 
         default:
             return NDIS_STATUS_NOT_SUPPORTED;
