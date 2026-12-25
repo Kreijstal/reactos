@@ -76,6 +76,7 @@ extern void func_SuspendThread(void);
 extern void func_SystemFirmware(void);
 extern void func_TerminateProcess(void);
 extern void func_ThreadProcessor(void);
+extern void func_SyscallStackSegment(void);
 extern void func_ThreadStackFree(void);
 extern void func_ThreadpoolCallback(void);
 extern void func_Toolhelp(void);
@@ -171,6 +172,7 @@ const struct test winetest_testlist[] =
     { "SystemFirmware",              func_SystemFirmware },
     { "TerminateProcess",            func_TerminateProcess },
     { "ThreadProcessor",             func_ThreadProcessor },
+    { "SyscallStackSegment", func_SyscallStackSegment },
     { "ThreadStackFree",             func_ThreadStackFree },
     { "ThreadpoolCallback",          func_ThreadpoolCallback },
     { "Toolhelp",                    func_Toolhelp },

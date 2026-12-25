@@ -76,6 +76,7 @@ list(APPEND SOURCE
     SystemFirmware.c
     TerminateProcess.c
     ThreadProcessor.c
+    SyscallStackSegment.c
     ThreadStackFree.c
     ThreadpoolCallback.c
     Toolhelp.c
