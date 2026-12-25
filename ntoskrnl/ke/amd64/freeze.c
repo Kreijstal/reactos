@@ -84,6 +84,7 @@ static volatile LONG KiFreezeDeferral[MAXIMUM_PROCESSORS];
  * them in between.
  */
 VOID
+NTAPI
 KiDeferFreeze(
     VOID)
 {
@@ -129,6 +130,7 @@ KiWaitForThaw(
 }
 
 VOID
+NTAPI
 KiAllowFreeze(
     VOID)
 {

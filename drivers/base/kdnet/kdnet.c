@@ -870,6 +870,21 @@ KdNetCurrentProcessor(VOID)
 #pragma GCC diagnostic pop
 }
 
+/*
+ * The freeze of the other processors is an NMI on amd64, so HIGH_LEVEL does
+ * not keep it out. The kernel can put it off for a processor; the caller runs
+ * at HIGH_LEVEL and may not wait for another processor in between.
+ */
+#ifdef _M_AMD64
+NTKERNELAPI VOID NTAPI KiDeferFreeze(VOID);
+NTKERNELAPI VOID NTAPI KiAllowFreeze(VOID);
+#define KdNetDeferFreeze()  KiDeferFreeze()
+#define KdNetAllowFreeze()  KiAllowFreeze()
+#else
+#define KdNetDeferFreeze()  ((VOID)0)
+#define KdNetAllowFreeze()  ((VOID)0)
+#endif
+
 /* The ring lock, defined with the rest of the sharing code further down; the
  * hardware paths below are its first users. */
 static BOOLEAN KdNetRingAcquireDebugger(_Out_ PKIRQL OldIrql, _Out_ PLONG Generation);
@@ -2070,7 +2085,18 @@ KdNetRingAcquireDebugger(_Out_ PKIRQL OldIrql, _Out_ PLONG Generation)
 static BOOLEAN
 KdNetRingTryAcquire(_Out_ PKIRQL OldIrql, _Out_ PLONG Generation)
 {
-    return KdNetRingAcquireInternal(FALSE, 0, OldIrql, Generation);
+    KIRQL HighIrql;
+
+    /* A freeze waits until the section is over (KdNetShareLeave). The module
+     * may be half way through its own ring indexes, which nobody can repair
+     * after a theft: the adapter then stops for good. */
+    KeRaiseIrql(HIGH_LEVEL, OldIrql);
+    KdNetDeferFreeze();
+    if (KdNetRingAcquireInternal(FALSE, 0, &HighIrql, Generation))
+        return TRUE;
+    KdNetAllowFreeze();
+    KeLowerIrql(*OldIrql);
+    return FALSE;
 }
 
 static VOID
@@ -2104,14 +2130,16 @@ KdNetRingStolen(_In_ LONG Generation)
 static VOID
 KdNetShareEnter(_Out_ PKIRQL OldIrql, _Out_ PLONG Generation)
 {
-    while (!KdNetRingAcquireInternal(FALSE, KDNET_RING_LIVE_SPIN, OldIrql, Generation))
+    while (!KdNetRingTryAcquire(OldIrql, Generation))
         YieldProcessor();
 }
 
 static VOID
 KdNetShareLeave(_In_ KIRQL OldIrql, _In_ LONG Generation)
 {
-    KdNetRingRelease(OldIrql, Generation);
+    KdNetRingRelease(HIGH_LEVEL, Generation);
+    KdNetAllowFreeze();
+    KeLowerIrql(OldIrql);
 }
 
 static BOOLEAN

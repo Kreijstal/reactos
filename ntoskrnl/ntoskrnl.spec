@@ -820,10 +820,12 @@
 @ fastcall -arch=i386 KiEoiHelper(ptr) #ReactOS-Specific
 @ fastcall -arch=i386,arm,arm64 KiAcquireSpinLock(ptr)
 @ extern KiBugCheckData
+@ stdcall -arch=x86_64 KiAllowFreeze() #ReactOS-Specific
 @ stdcall KiCheckForKernelApcDelivery()
 @ fastcall -arch=i386 KiCheckForSListAddress(ptr)
 @ stdcall -arch=i386 KiCoprocessorError()
 ;@ cdecl -arch=x86_64,arm64 KiCpuId()
+@ stdcall -arch=x86_64 KiDeferFreeze() #ReactOS-Specific
 @ stdcall -arch=i386,arm,arm64 KiDeliverApc(long ptr ptr)
 @ stdcall -arch=i386 KiDispatchInterrupt()
 @ extern -arch=i386,arm,arm64 KiEnableTimerWatchdog
