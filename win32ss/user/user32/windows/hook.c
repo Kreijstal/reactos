@@ -215,7 +215,7 @@ CallNextHookEx(
 
   if (!ClientInfo->phkCurrent) return 0;
 
-  pHook = DesktopPtrToUser(ClientInfo->phkCurrent);
+  pHook = DesktopPtrToUser(WOW64_CAST_TO_PTR(ClientInfo->phkCurrent));
 
   if (!pHook->phkNext) return 0; // Nothing to do....
 

@@ -1,6 +1,6 @@
 add_definitions(-D_DLL -D__USE_CRTIMP)
 include_directories(${REACTOS_SOURCE_DIR}/win32ss/include)
-add_library(wow64win MODULE d3dkmt.c gdi.c syscall.c user_ros.c user.c)
+add_library(wow64win MODULE d3dkmt.c gdi.c services_ros.c syscall.c user_ros.c user.c)
 
 set_module_type(wow64win win32dll UNICODE ENTRYPOINT DllMain 12)
 #############################################

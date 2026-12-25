@@ -279,7 +279,7 @@ ClientThreadSetupHelper(BOOL IsCallback)
         if (!NT_SUCCESS(Status)) return FALSE;
 
         /* Retrieve data */
-        g_ppi = ClientInfo->ppi; // Snapshot PI, used as pointer only!
+        g_ppi = WOW64_CAST_TO_PTR(ClientInfo->ppi); // Snapshot PI, used as pointer only!
         gSharedInfo = UserCon.siClient;
         gpsi = gSharedInfo.psi;
         gHandleTable = gSharedInfo.aheList;
@@ -437,7 +437,7 @@ Init(PUSERCONNECT UserCon /*PUSERSRV_API_CONNECTINFO*/)
         //
 
         /* Retrieve data */
-        g_ppi = GetWin32ClientInfo()->ppi; // Snapshot PI, used as pointer only!
+        g_ppi = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->ppi); // Snapshot PI, used as pointer only!
         gSharedInfo = UserCon->siClient;
         gpsi = gSharedInfo.psi;
         gHandleTable = gSharedInfo.aheList;

@@ -553,23 +553,23 @@ IntGetClsWndProc(PWND pWnd, PCLS Class, BOOL Ansi)
          return Ret;
     }
     // Set return proc.
-    Ret = (ULONG_PTR)Class->lpfnWndProc;
+    Ret = (ULONG_PTR)CLIENT_WNDPROC(Class->lpfnWndProc);
     // Return the proc if one of the FnId default class type.
     if (Class->fnid <= FNID_GHOST && Class->fnid >= FNID_BUTTON)
     {
         if (Ansi)
         { // If match return the right proc by type.
-            if (GETPFNCLIENTW(Class->fnid) == WOW64_CAST_TO_PTR(Class->lpfnWndProc))
+            if (GETPFNCLIENTW(Class->fnid) == CLIENT_WNDPROC(Class->lpfnWndProc))
                 Ret = (ULONG_PTR)GETPFNCLIENTA(Class->fnid);
         }
         else
         {
-            if (GETPFNCLIENTA(Class->fnid) == WOW64_CAST_TO_PTR(Class->lpfnWndProc))
+            if (GETPFNCLIENTA(Class->fnid) == CLIENT_WNDPROC(Class->lpfnWndProc))
                Ret = (ULONG_PTR)GETPFNCLIENTW(Class->fnid);
         }
     }
     // Return on change or Ansi/Unicode proc equal.
-    if ( Ret != (ULONG_PTR)Class->lpfnWndProc ||
+    if ( Ret != (ULONG_PTR)CLIENT_WNDPROC(Class->lpfnWndProc) ||
          Ansi == !!(Class->CSF_flags & CSF_ANSIPROC) )
         return Ret;
 
@@ -615,27 +615,27 @@ IntGetWndProc(PWND pWnd, BOOL Ansi)
         is treated specially.
      */
     if (Class->fnid == FNID_EDIT)
-        Ret = WOW64_CAST_TO_PTR(pWnd->lpfnWndProc);
+        Ret = CLIENT_WNDPROC(pWnd->lpfnWndProc);
     else
     {
         // Set return proc.
-        Ret = WOW64_CAST_TO_PTR(pWnd->lpfnWndProc);
+        Ret = CLIENT_WNDPROC(pWnd->lpfnWndProc);
 
         if (Class->fnid <= FNID_GHOST && Class->fnid >= FNID_BUTTON)
         {
             if (Ansi)
             {
-                if (GETPFNCLIENTW(Class->fnid) == WOW64_CAST_TO_PTR(pWnd->lpfnWndProc))
+                if (GETPFNCLIENTW(Class->fnid) == CLIENT_WNDPROC(pWnd->lpfnWndProc))
                     Ret = GETPFNCLIENTA(Class->fnid);
             }
             else
             {
-                if (GETPFNCLIENTA(Class->fnid) == WOW64_CAST_TO_PTR(pWnd->lpfnWndProc))
+                if (GETPFNCLIENTA(Class->fnid) == CLIENT_WNDPROC(pWnd->lpfnWndProc))
                     Ret = GETPFNCLIENTW(Class->fnid);
             }
         }
         // Return on the change.
-        if ( Ret != WOW64_CAST_TO_PTR(pWnd->lpfnWndProc))
+        if ( Ret != CLIENT_WNDPROC(pWnd->lpfnWndProc))
             return Ret;
     }
 
@@ -647,6 +647,33 @@ IntGetWndProc(PWND pWnd, BOOL Ansi)
                                   (ULONG_PTR)Ret);
 
     return (gcpd ? gcpd : Ret);
+}
+
+/* The handle of a cursor or icon in the shared memory */
+#if defined(BUILD_WOW6432)
+static ULONG_PTR
+IntSharedObjectToHandle(UINT64 Object)
+{
+    /* The handle is the first member */
+    return Object ? *(PULONG)(ULONG_PTR)SharedPtrToUser(Object) : 0;
+}
+#else
+static ULONG_PTR
+IntSharedObjectToHandle(PVOID Object)
+{
+    return Object ? (ULONG_PTR)((PPROCMARKHEAD)SharedPtrToUser(Object))->h : 0;
+}
+#endif
+
+static ULONG_PTR
+IntGetClassModule(PCLS Class)
+{
+#if defined(BUILD_WOW6432)
+    /* Classes of win32k have the 64-bit user32, a 32-bit program sees this one */
+    if (Class->hModule >> 32)
+        return (ULONG_PTR)User32Instance;
+#endif
+    return (ULONG_PTR)Class->hModule;
 }
 
 static ULONG_PTR FASTCALL
@@ -687,7 +714,7 @@ IntGetClassLongA(PWND Wnd, PCLS Class, int nIndex, ULONG Size)
 
             case GCL_HMODULE:
                 //ERR("Cls 0x%x GCL_HMODULE 0x%x\n", Wnd->pcls, Class->hModule);
-                Ret = (ULONG_PTR)Class->hModule;
+                Ret = IntGetClassModule(Class);
                 break;
 
             case GCL_MENUNAME:
@@ -702,31 +729,17 @@ IntGetClassLongA(PWND Wnd, PCLS Class, int nIndex, ULONG Size)
                 Ret = (ULONG_PTR)Class->atomNVClassName;
                 break;
 
-#if !defined(BUILD_WOW6432)
             case GCLP_HCURSOR:
-                Ret = Class->spcur ? (ULONG_PTR)((PPROCMARKHEAD)SharedPtrToUser(Class->spcur))->h : 0;
+                Ret = IntSharedObjectToHandle(Class->spcur);
                 break;
 
             case GCLP_HICON:
-                Ret = Class->spicn ? (ULONG_PTR)((PPROCMARKHEAD)SharedPtrToUser(Class->spicn))->h : 0;
+                Ret = IntSharedObjectToHandle(Class->spicn);
                 break;
 
             case GCLP_HICONSM:
-                Ret = Class->spicnSm ? (ULONG_PTR)((PPROCMARKHEAD)SharedPtrToUser(Class->spicnSm))->h : 0;
+                Ret = IntSharedObjectToHandle(Class->spicnSm);
                 break;
-#else
-            case GCLP_HCURSOR:
-                /* FIXME */
-                break;
-
-            case GCLP_HICON:
-                /* FIXME */
-                break;
-
-            case GCLP_HICONSM:
-                /* FIXME */
-                break;
-#endif
 
             case GCLP_WNDPROC:
                 Ret = IntGetClsWndProc(Wnd, Class, TRUE);
@@ -778,7 +791,7 @@ IntGetClassLongW(PWND Wnd, PCLS Class, int nIndex, ULONG Size)
                 break;
 
             case GCL_HMODULE:
-                Ret = (ULONG_PTR)Class->hModule;
+                Ret = IntGetClassModule(Class);
                 break;
 
             case GCLP_MENUNAME:
@@ -793,21 +806,17 @@ IntGetClassLongW(PWND Wnd, PCLS Class, int nIndex, ULONG Size)
                 Ret = (ULONG_PTR)Class->atomNVClassName;
                 break;
 
-#if !defined(BUILD_WOW6432)
             case GCLP_HCURSOR:
-                Ret = Class->spcur ? (ULONG_PTR)((PPROCMARKHEAD)SharedPtrToUser(Class->spcur))->h : 0;
+                Ret = IntSharedObjectToHandle(Class->spcur);
                 break;
 
             case GCLP_HICON:
-                Ret = Class->spicn ? (ULONG_PTR)((PPROCMARKHEAD)SharedPtrToUser(Class->spicn))->h : 0;
+                Ret = IntSharedObjectToHandle(Class->spicn);
                 break;
 
             case GCLP_HICONSM:
-                Ret = Class->spicnSm ? (ULONG_PTR)((PPROCMARKHEAD)SharedPtrToUser(Class->spicnSm))->h : 0;
+                Ret = IntSharedObjectToHandle(Class->spicnSm);
                 break;
-#else
-            /* TODO */
-#endif
 
             case GCLP_WNDPROC:
                 Ret = IntGetClsWndProc(Wnd, Class, FALSE);

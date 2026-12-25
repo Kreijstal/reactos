@@ -70,46 +70,62 @@ NTSTATUS WINAPI wow64_NtUserProcessConnect(UINT* pArgs)
     return Status;
 }
 
-/* FIXME: HACK: It is very unlikely that this is how Windows implements this.
-   Maybe Windows loads 64-bit user32.dll, so it can run native WndProcs? 
-   
-   Is there even a guarantee, that we can't get a 64 bit WndProc from places
-   other than PFNCLIENT tables? */
-static
+/*
+ * win32k knows the window procedures of the system classes by their addresses
+ * in the 64-bit user32. For a 32-bit program they stand for the ones in the
+ * 32-bit user32, wherever a window procedure goes in or out.
+ */
 ULONG
-Translate64WndProc(WNDPROC WndProc, BOOLEAN bIsAnsi)
+WndProc64To32(WNDPROC WndProc)
 {
-    const WNDPROC* ClientA = (WNDPROC*)&g_ServerInfo->apfnClientA;
-    const WNDPROC* ClientW = (WNDPROC*)&g_ServerInfo->apfnClientW;
-    const WNDPROC* ClientA32 = (WNDPROC*)&apfnClientProcs32A;
-    const WNDPROC* ClientW32 = (WNDPROC*)&apfnClientProcs32W;
-    const WNDPROC* Client32 = bIsAnsi ? ((WNDPROC*)&apfnClientProcs32A) : ((WNDPROC*)&apfnClientProcs32W);
-    
-    const size_t nWndProcsInClient = sizeof(PFNCLIENT) / sizeof(WNDPROC);
-    int i;
-    
-    for (i = 0; i < nWndProcsInClient; i++)
+    const WNDPROC* ClientA = (const WNDPROC*)&g_ServerInfo->apfnClientA;
+    const WNDPROC* ClientW = (const WNDPROC*)&g_ServerInfo->apfnClientW;
+    const WNDPROC* ClientA32 = (const WNDPROC*)&apfnClientProcs32A;
+    const WNDPROC* ClientW32 = (const WNDPROC*)&apfnClientProcs32W;
+    ULONG i;
+
+    if (WndProc && g_ServerInfo)
     {
-        if (ClientA[i] == WndProc || ClientW[i] == WndProc)
+        for (i = 0; i < sizeof(PFNCLIENT) / sizeof(WNDPROC); i++)
         {
-            return PtrToUlong(Client32[i]);
-        }
-        
-        if (ClientA32[i] == WndProc || ClientW32[i] == WndProc)
-        {
-            return PtrToUlong(Client32[i]);
+            if (ClientW[i] == WndProc && ClientW32[i]) return PtrToUlong(ClientW32[i]);
+            if (ClientA[i] == WndProc && ClientA32[i]) return PtrToUlong(ClientA32[i]);
         }
     }
-    
-    /* No mapping found - return as is. */
     return PtrToUlong(WndProc);
+}
+
+WNDPROC
+WndProc32To64(ULONG WndProc)
+{
+    const WNDPROC* ClientA = (const WNDPROC*)&g_ServerInfo->apfnClientA;
+    const WNDPROC* ClientW = (const WNDPROC*)&g_ServerInfo->apfnClientW;
+    const WNDPROC* ClientA32 = (const WNDPROC*)&apfnClientProcs32A;
+    const WNDPROC* ClientW32 = (const WNDPROC*)&apfnClientProcs32W;
+    ULONG i;
+
+    if (WndProc && g_ServerInfo)
+    {
+        /* Some other entries are only DefWindowProc, too */
+        if (PtrToUlong(apfnClientProcs32W.pfnDefWindowProc) == WndProc)
+            return g_ServerInfo->apfnClientW.pfnDefWindowProc;
+        if (PtrToUlong(apfnClientProcs32A.pfnDefWindowProc) == WndProc)
+            return g_ServerInfo->apfnClientA.pfnDefWindowProc;
+
+        for (i = 0; i < sizeof(PFNCLIENT) / sizeof(WNDPROC); i++)
+        {
+            if (PtrToUlong(ClientW32[i]) == WndProc && ClientW[i]) return ClientW[i];
+            if (PtrToUlong(ClientA32[i]) == WndProc && ClientA[i]) return ClientA[i];
+        }
+    }
+    return UlongToPtr(WndProc);
 }
 
 VOID
 WndProcParams64To32(PWINDOWPROC_CALLBACK_ARGUMENTS CallbackArgs, 
                     PWINDOWPROC_CALLBACK_ARGUMENTS32 Arguments32)
 {   
-    Arguments32->Proc = Translate64WndProc(CallbackArgs->Proc, CallbackArgs->IsAnsiProc);
+    Arguments32->Proc = WndProc64To32(CallbackArgs->Proc);
     Arguments32->IsAnsiProc = CallbackArgs->IsAnsiProc;
     Arguments32->Wnd = HandleToUlong(CallbackArgs->Wnd);
     Arguments32->Msg = CallbackArgs->Msg;
@@ -119,22 +135,35 @@ WndProcParams64To32(PWINDOWPROC_CALLBACK_ARGUMENTS CallbackArgs,
     Arguments32->Result = CallbackArgs->Result;
 }
  
-VOID
-WndProcParams32To64(PWINDOWPROC_CALLBACK_ARGUMENTS OutArguments, 
-                    PWINDOWPROC_CALLBACK_ARGUMENTS32 CallbackArgs)
+/* A callback with the same arguments and results in 32 and 64 bits */
+static
+NTSTATUS
+PassUserCallback(ULONG Callback, PVOID Arguments, ULONG ArgumentLength)
 {
-    WINDOWPROC_CALLBACK_ARGUMENTS Data = { 0 }, *Arguments = &Data;
-    
-    Arguments->Proc = UlongToPtr(CallbackArgs->Proc);
-    Arguments->IsAnsiProc = CallbackArgs->IsAnsiProc;
-    Arguments->Wnd = UlongToHandle(CallbackArgs->Wnd);
-    Arguments->Msg = CallbackArgs->Msg;
-    Arguments->wParam = CallbackArgs->wParam;
-    Arguments->lParam = CallbackArgs->lParam;
-    Arguments->lParamBufferSize = CallbackArgs->lParamBufferSize;
-    Arguments->Result = CallbackArgs->Result;
-    
-    *OutArguments = *Arguments;
+    PVOID Result = NULL;
+    ULONG ResultLength = 0;
+    NTSTATUS Status;
+
+    Status = Wow64KiUserCallbackDispatcher(Callback, Arguments, ArgumentLength,
+                                           &Result, &ResultLength);
+    return NtCallbackReturn(Result, ResultLength, Status);
+}
+
+/* A callback that returns one handle or LRESULT */
+static
+NTSTATUS
+HandleUserCallback(ULONG Callback, PVOID Arguments, ULONG ArgumentLength)
+{
+    PVOID Result = NULL;
+    ULONG ResultLength = 0;
+    LONG_PTR Value = 0;
+    NTSTATUS Status;
+
+    Status = Wow64KiUserCallbackDispatcher(Callback, Arguments, ArgumentLength,
+                                           &Result, &ResultLength);
+    if (Result && ResultLength >= sizeof(LONG))
+        Value = *(PLONG)Result;
+    return NtCallbackReturn(&Value, sizeof(Value), Status);
 }
 
 NTSTATUS
@@ -148,40 +177,62 @@ NTSTATUS
 WINAPI
 wow64win_NtUser32CallSendAsyncProcForKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    PSENDASYNCPROC_CALLBACK_ARGUMENTS Arguments64 = Arguments;
+    SENDASYNCPROC_CALLBACK_ARGUMENTS32 Arguments32;
+
+    if (ArgumentLength != sizeof(*Arguments64))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    Arguments32.Callback = PtrToUlong(Arguments64->Callback);
+    Arguments32.Wnd = HandleToUlong(Arguments64->Wnd);
+    Arguments32.Msg = Arguments64->Msg;
+    Arguments32.Context = (ULONG)Arguments64->Context;
+    Arguments32.Result = (LONG)Arguments64->Result;
+    return PassUserCallback(NumUser32CallSendAsyncProcForKernel, &Arguments32, sizeof(Arguments32));
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32LoadSysMenuTemplateForKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    return HandleUserCallback(NumUser32LoadSysMenuTemplateForKernel, Arguments, ArgumentLength);
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32SetupDefaultCursors(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    return HandleUserCallback(NumUser32SetupDefaultCursors, Arguments, ArgumentLength);
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32CallHookProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    return wow64_NtUserCallHookProc(Arguments, ArgumentLength);
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32CallEventProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    PEVENTPROC_CALLBACK_ARGUMENTS Arguments64 = Arguments;
+    EVENTPROC_CALLBACK_ARGUMENTS32 Arguments32;
+
+    if (ArgumentLength != sizeof(*Arguments64))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    Arguments32.hook = HandleToUlong(Arguments64->hook);
+    Arguments32.event = Arguments64->event;
+    Arguments32.hwnd = HandleToUlong(Arguments64->hwnd);
+    Arguments32.idObject = Arguments64->idObject;
+    Arguments32.idChild = Arguments64->idChild;
+    Arguments32.dwEventThread = Arguments64->dwEventThread;
+    Arguments32.dwmsEventTime = Arguments64->dwmsEventTime;
+    Arguments32.Proc = PtrToUlong(Arguments64->Proc);
+    Arguments32.Mod = (INT)Arguments64->Mod;
+    Arguments32.offPfn = (ULONG)Arguments64->offPfn;
+    return PassUserCallback(NumUser32CallEventProcFromKernel, &Arguments32, sizeof(Arguments32));
 }
 
 NTSTATUS
@@ -190,10 +241,7 @@ wow64win_NtUser32CallLoadMenuFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
     PLOADMENU_CALLBACK_ARGUMENTS pLoadMenu;
     PLOADMENU_CALLBACK_ARGUMENTS32 pLoadMenu32;
-    NTSTATUS Status;
-    PVOID pResult;
-    ULONG nRetLen = 0;
-    
+
     pLoadMenu = Arguments;
     pLoadMenu32 = Arguments;
     
@@ -215,19 +263,22 @@ wow64win_NtUser32CallLoadMenuFromKernel(PVOID Arguments, ULONG ArgumentLength)
     }
     
     pLoadMenu32->InterSource = PtrToUlong(pLoadMenu->InterSource);
-    memcpy(pLoadMenu32->MenuName, 
+    RtlMoveMemory(pLoadMenu32->MenuName, 
            pLoadMenu->MenuName, ArgumentLength 
             - sizeof(pLoadMenu->InterSource) 
             - sizeof(pLoadMenu->hModule));
     
-    Status = Wow64KiUserCallbackDispatcher(NumUser32CallLoadMenuFromKernel,
-                                           pLoadMenu32,
-                                           ArgumentLength - (sizeof(*pLoadMenu) - sizeof(*pLoadMenu32)),
-                                           &pResult,
-                                           &nRetLen);
-    
-    return NtCallbackReturn(pResult, nRetLen, Status);
+    return HandleUserCallback(NumUser32CallLoadMenuFromKernel,
+                              pLoadMenu32,
+                              ArgumentLength - (sizeof(*pLoadMenu) - sizeof(*pLoadMenu32)));
 }
+
+/* 32-bit user32 reads the CLIENTINFO in the native TEB, see ntuser.h */
+C_ASSERT(FIELD_OFFSET(TEB, Win32ClientInfo) == 0x800);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, CallbackWnd) == 0x40);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, dwHookData) == 0x68);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, hKL) == 0x90);
+C_ASSERT(FIELD_OFFSET(CLIENTINFO, ppi) == 0x140);
 
 NTSTATUS
 WINAPI
@@ -236,8 +287,6 @@ wow64win_NtUser32CallClientThreadSetupFromKernel(PVOID Arguments, ULONG Argument
     ULONG nRetLen = 0;
     PVOID pResult;
     NTSTATUS Status;
-    struct _CLIENTINFO32* pClientInfo32;
-    PCLIENTINFO pClientInfo;
     
     Status = Wow64KiUserCallbackDispatcher(NumUser32CallClientThreadSetupFromKernel,
                                            Arguments,
@@ -248,53 +297,7 @@ wow64win_NtUser32CallClientThreadSetupFromKernel(PVOID Arguments, ULONG Argument
     
     NtCurrentPeb32()->GdiSharedHandleTable = PtrToUlong(NtCurrentPeb()->GdiSharedHandleTable);
     NtCurrentPeb32()->GdiDCAttributeList = NtCurrentPeb()->GdiDCAttributeList;
-    
-    pClientInfo = (PCLIENTINFO) &NtCurrentTeb()->Win32ClientInfo;
-    pClientInfo32 = (PCLIENTINFO32) &NtCurrentTeb32()->Win32ClientInfo;
-    
-    pClientInfo32->CI_flags = pClientInfo->CI_flags;
-    pClientInfo32->cSpins = pClientInfo->cSpins;
-    pClientInfo32->dwExpWinVer = pClientInfo->dwExpWinVer;
-    pClientInfo32->dwCompatFlags = pClientInfo->dwCompatFlags;
-    pClientInfo32->dwCompatFlags2 = pClientInfo->dwCompatFlags2;
-    pClientInfo32->dwTIFlags = pClientInfo->dwTIFlags;
-    pClientInfo32->pDeskInfo = PtrToUlong(pClientInfo->pDeskInfo);
-    pClientInfo32->ulClientDelta = pClientInfo->ulClientDelta;
-    pClientInfo32->phkCurrent = PtrToUlong(pClientInfo->phkCurrent);
-    pClientInfo32->fsHooks = pClientInfo->fsHooks;
-    pClientInfo32->CallbackWnd[0] = HandleToUlong(pClientInfo->CallbackWnd.hWnd);
-    pClientInfo32->CallbackWnd[1] = PtrToUlong(pClientInfo->CallbackWnd.pWnd);
-    pClientInfo32->CallbackWnd[2] = PtrToUlong(pClientInfo->CallbackWnd.pActCtx);
-    pClientInfo32->dwHookCurrent = pClientInfo->dwHookCurrent;
-    pClientInfo32->cInDDEMLCallback = pClientInfo->cInDDEMLCallback;
-    pClientInfo32->pClientThreadInfo = PtrToUlong(pClientInfo->pClientThreadInfo);
-    pClientInfo32->dwHookData = pClientInfo->dwHookData;
-    pClientInfo32->dwKeyCache = pClientInfo->dwKeyCache;
-    
-    RtlCopyMemory(pClientInfo32->afKeyState, 
-                  pClientInfo->afKeyState, 
-                  sizeof(pClientInfo32->afKeyState));
-    
-    pClientInfo32->dwAsyncKeyCache = pClientInfo->dwAsyncKeyCache;
-    
-    RtlCopyMemory(pClientInfo32->afAsyncKeyState, 
-                  pClientInfo->afAsyncKeyState, 
-                  sizeof(pClientInfo32->afAsyncKeyState));
-    
-    RtlCopyMemory(pClientInfo32->afAsyncKeyStateRecentDow, 
-                  pClientInfo->afAsyncKeyStateRecentDow, 
-                  sizeof(pClientInfo32->afAsyncKeyStateRecentDow));
-                  
-    pClientInfo32->hKL = HandleToUlong(pClientInfo->hKL);
-    pClientInfo32->CodePage = pClientInfo->CodePage;
-    pClientInfo32->achDbcsCF[0] = pClientInfo->achDbcsCF[0];
-    pClientInfo32->achDbcsCF[1] = pClientInfo->achDbcsCF[1];
-    
-    msg_64to32(&pClientInfo->msgDbcsCB, &pClientInfo32->msgDbcsCB);
-    
-    pClientInfo32->lpdwRegisteredClasses = PtrToUlong(pClientInfo->lpdwRegisteredClasses);
-    pClientInfo32->ppi = PtrToUlong(pClientInfo->ppi);
-    
+
     return Status;
 }
 
@@ -309,74 +312,120 @@ NTSTATUS
 WINAPI
 wow64win_NtUser32CallGetCharsetInfo(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    /* Same layout in 32 and 64 bits */
+    return PassUserCallback(NumUser32CallGetCharsetInfo, Arguments, ArgumentLength);
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32CallCopyImageFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    PCOPYIMAGE_CALLBACK_ARGUMENTS32 pCommon32 = Arguments;
-    COPYIMAGE_CALLBACK_ARGUMENTS Common;
-    
-    NTSTATUS Status;
-    ULONG nRetLen = 0;
-    PVOID pResult;
-    
-    Common.hImage = UlongToHandle(pCommon32->hImage);
-    Common.uType = pCommon32->uType;
-    Common.cxDesired = pCommon32->cxDesired;
-    Common.cyDesired = pCommon32->cyDesired;
-    Common.fuFlags = pCommon32->fuFlags;
-    
-    Status = Wow64KiUserCallbackDispatcher(NumUser32CallCopyImageFromKernel,
-                                           &Common,
-                                           sizeof(Common),
-                                           &pResult,
-                                           &nRetLen);
-    
-    return NtCallbackReturn(pResult, nRetLen, Status);
+    PCOPYIMAGE_CALLBACK_ARGUMENTS Arguments64 = Arguments;
+    COPYIMAGE_CALLBACK_ARGUMENTS32 Arguments32;
+
+    if (ArgumentLength != sizeof(*Arguments64))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    Arguments32.hImage = HandleToUlong(Arguments64->hImage);
+    Arguments32.uType = Arguments64->uType;
+    Arguments32.cxDesired = Arguments64->cxDesired;
+    Arguments32.cyDesired = Arguments64->cyDesired;
+    Arguments32.fuFlags = Arguments64->fuFlags;
+    return HandleUserCallback(NumUser32CallCopyImageFromKernel, &Arguments32, sizeof(Arguments32));
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32CallSetWndIconsFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    HICON Icons64[RTL_NUMBER_OF(((PSETWNDICONS_CALLBACK_ARGUMENTS32)0)->hIcon)];
+    SETWNDICONS_CALLBACK_ARGUMENTS32 Icons32;
+    PSETWNDICONS_CALLBACK_ARGUMENTS32 Result = NULL;
+    ULONG ResultLength = 0, i;
+    NTSTATUS Status;
+
+    C_ASSERT(sizeof(Icons64) == sizeof(SETWNDICONS_CALLBACK_ARGUMENTS));
+
+    RtlZeroMemory(&Icons32, sizeof(Icons32));
+    Status = Wow64KiUserCallbackDispatcher(NumUser32CallSetWndIconsFromKernel,
+                                           &Icons32, sizeof(Icons32),
+                                           (PVOID*)&Result, &ResultLength);
+    if (!Result || ResultLength != sizeof(*Result))
+        return NtCallbackReturn(NULL, 0, NT_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status);
+
+    for (i = 0; i < RTL_NUMBER_OF(Icons64); i++)
+        Icons64[i] = LongToHandle(Result->hIcon[i]);
+    return NtCallbackReturn(Icons64, sizeof(Icons64), Status);
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32DeliverUserAPC(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    /* Same layout in 32 and 64 bits */
+    return PassUserCallback(NumUser32DeliverUserAPC, Arguments, ArgumentLength);
+}
+
+static
+NTSTATUS
+DdeUserCallback(ULONG Callback, PVOID Arguments, ULONG ArgumentLength)
+{
+    PDDEPOSTGET_CALLBACK_ARGUMENTS Arguments64 = Arguments;
+    PDDEPOSTGET_CALLBACK_ARGUMENTS32 Arguments32, Result = NULL;
+    ULONG DataLength, Length32, ResultLength = 0;
+    NTSTATUS Status;
+
+    if (ArgumentLength < sizeof(*Arguments64))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    /* The data of the message follows the arguments */
+    DataLength = ArgumentLength - FIELD_OFFSET(DDEPOSTGET_CALLBACK_ARGUMENTS, buffer);
+    Length32 = FIELD_OFFSET(DDEPOSTGET_CALLBACK_ARGUMENTS32, buffer) + DataLength;
+    Arguments32 = _alloca(Length32); /* the stack is below 4 GB */
+
+    Arguments32->Type = Arguments64->Type;
+    Arguments32->Msg.hwnd = HandleToUlong(Arguments64->hwnd);
+    Arguments32->Msg.message = Arguments64->message;
+    Arguments32->Msg.wParam = (ULONG)Arguments64->wParam;
+    Arguments32->Msg.lParam = (LONG)Arguments64->lParam;
+    Arguments32->Msg.time = Arguments64->time;
+    Arguments32->Msg.pt = Arguments64->pt;
+    Arguments32->size = Arguments64->size;
+    Arguments32->pvData = PtrToUlong(Arguments64->pvData);
+    RtlCopyMemory(Arguments32->buffer, Arguments64->buffer, DataLength);
+
+    Status = Wow64KiUserCallbackDispatcher(Callback, Arguments32, Length32,
+                                           (PVOID*)&Result, &ResultLength);
+    if (!Result || ResultLength != Length32)
+        return NtCallbackReturn(NULL, 0, NT_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status);
+
+    /* The handlers change these */
+    Arguments64->lParam = Result->Msg.lParam;
+    Arguments64->size = Result->size;
+    Arguments64->pvData = UlongToPtr(Result->pvData);
+    return NtCallbackReturn(Arguments64, ArgumentLength, Status);
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32CallDDEPostFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    return DdeUserCallback(NumUser32CallDDEPostFromKernel, Arguments, ArgumentLength);
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32CallDDEGetFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    return DdeUserCallback(NumUser32CallDDEGetFromKernel, Arguments, ArgumentLength);
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32CallOBMFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    /* Same layout in 32 and 64 bits */
+    return PassUserCallback(NumUser32CallOBMFromKernel, Arguments, ArgumentLength);
 }
 
 NTSTATUS
@@ -423,16 +472,46 @@ NTSTATUS
 WINAPI
 wow64win_NtUser32CallImmProcessKeyFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    PIMMPROCESSKEY_CALLBACK_ARGUMENTS Arguments64 = Arguments;
+    IMMPROCESSKEY_CALLBACK_ARGUMENTS32 Arguments32;
+
+    if (ArgumentLength != sizeof(*Arguments64))
+        return STATUS_INFO_LENGTH_MISMATCH;
+
+    Arguments32.hWnd = HandleToUlong(Arguments64->hWnd);
+    Arguments32.hKL = HandleToUlong(Arguments64->hKL);
+    Arguments32.vKey = Arguments64->vKey;
+    Arguments32.lParam = (LONG)Arguments64->lParam;
+    Arguments32.dwHotKeyID = Arguments64->dwHotKeyID;
+    return PassUserCallback(NumUser32CallImmProcessKeyFromKernel, &Arguments32, sizeof(Arguments32));
 }
 
 NTSTATUS
 WINAPI
 wow64win_NtUser32CallImmLoadLayoutFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    DPRINT1("UNHANDLED USER CALLBACK " __FILE__ ":%d\n", __LINE__);
-    return STATUS_NOT_IMPLEMENTED;
+    PIMMLOADLAYOUT_CALLBACK_ARGUMENTS Arguments64 = Arguments;
+    IMMLOADLAYOUT_CALLBACK_OUTPUT Output;
+    ULONG hKL = HandleToUlong(Arguments64->hKL);
+    PULONG Result = NULL;
+    ULONG ResultLength = 0;
+    NTSTATUS Status;
+
+    /* IMEINFOEX: a handle, then members without pointers */
+    const ULONG Rest = ALIGN_UP_BY(RTL_SIZEOF_THROUGH_FIELD(IMEINFOEX, wszImeFile), sizeof(ULONG)) +
+                       sizeof(ULONG) - FIELD_OFFSET(IMEINFOEX, ImeInfo);
+
+    Status = Wow64KiUserCallbackDispatcher(NumUser32CallImmLoadLayoutFromKernel,
+                                           &hKL, sizeof(hKL),
+                                           (PVOID*)&Result, &ResultLength);
+    if (!Result || ResultLength < 2 * sizeof(ULONG) + Rest)
+        return NtCallbackReturn(NULL, 0, NT_SUCCESS(Status) ? STATUS_UNSUCCESSFUL : Status);
+
+    RtlZeroMemory(&Output, sizeof(Output));
+    Output.ret = Result[0];
+    Output.iiex.hkl = LongToHandle(Result[1]);
+    RtlCopyMemory(&Output.iiex.ImeInfo, &Result[2], Rest);
+    return NtCallbackReturn(&Output, sizeof(Output), Status);
 }
 
 ATOM
@@ -453,18 +532,21 @@ wow64_NtUserGetClassInfo(UINT* pArgs)
 
     wndClassEx.cbSize = sizeof(wndClassEx);
     
-    Atom = NtUserGetClassInfo(hInstance,
-                              unicode_str_32to64( &ClassName, ClassName32 ), 
-                              &wndClassEx,
-                              &pszMenuName,
-                              bAnsi);
+    unicode_str_32to64(&ClassName, ClassName32);
+    Atom = NtUserGetClassInfo(hInstance, &ClassName, &wndClassEx, &pszMenuName, bAnsi);
+    if (Atom == 0 && hInstance && PtrToUlong(hInstance) == hUser32)
+    {
+        /* win32k knows the 64-bit user32, and takes no instance for it */
+        wndClassEx.cbSize = sizeof(wndClassEx);
+        Atom = NtUserGetClassInfo(NULL, &ClassName, &wndClassEx, &pszMenuName, bAnsi);
+    }
     if (Atom == 0)
     {
         return Atom;
     }
 
     lpWndClassEx32->style = wndClassEx.style;
-    lpWndClassEx32->lpfnWndProc = PtrToUlong(wndClassEx.lpfnWndProc);
+    lpWndClassEx32->lpfnWndProc = WndProc64To32(wndClassEx.lpfnWndProc);
     lpWndClassEx32->cbClsExtra = wndClassEx.cbClsExtra;
     lpWndClassEx32->cbWndExtra = wndClassEx.cbWndExtra;
     lpWndClassEx32->hInstance = PtrToUlong(wndClassEx.hInstance);
@@ -634,43 +716,68 @@ wow64_NtUserAlterWindowStyle(UINT *pArgs)
     return NtUserAlterWindowStyle(hWnd, Index, NewValue);
 }
 
-NTSTATUS 
-WINAPI 
+static
+VOID
+CursorData32To64(PCURSORDATA CursorData, const CURSORDATA32* CursorData32)
+{
+    CursorData->lpName = UlongToPtr(CursorData32->lpName);
+    CursorData->lpModName = UlongToPtr(CursorData32->lpModName);
+    CursorData->rt = CursorData32->rt;
+    CursorData->dummy = CursorData32->dummy;
+    CursorData->CURSORF_flags = CursorData32->CURSORF_flags;
+    CursorData->xHotspot = CursorData32->xHotspot;
+    CursorData->yHotspot = CursorData32->yHotspot;
+    CursorData->hbmMask = UlongToHandle(CursorData32->hbmMask);
+    CursorData->hbmColor = UlongToHandle(CursorData32->hbmColor);
+    CursorData->hbmAlpha = UlongToHandle(CursorData32->hbmAlpha);
+    CursorData->rcBounds = CursorData32->rcBounds;
+    CursorData->hbmUserAlpha = UlongToHandle(CursorData32->hbmUserAlpha);
+    CursorData->bpp = CursorData32->bpp;
+    CursorData->cx = CursorData32->cx;
+    CursorData->cy = CursorData32->cy;
+    CursorData->cpcur = CursorData32->cpcur;
+    CursorData->cicur = CursorData32->cicur;
+    CursorData->aspcur = UlongToPtr(CursorData32->aspcur);
+    CursorData->aicur = UlongToPtr(CursorData32->aicur);
+    CursorData->ajifRate = UlongToPtr(CursorData32->ajifRate);
+    CursorData->iicur = CursorData32->iicur;
+}
+
+NTSTATUS
+WINAPI
 wow64_NtUserSetCursorIconData(UINT *pArgs)
 {
     HCURSOR hCursor = get_handle(&pArgs);
     PUNICODE_STRING32 pusModule32 = get_ptr(&pArgs);
     PUNICODE_STRING32 pusResName32 = get_ptr(&pArgs);
     PCURSORDATA32 pCursorData32 = get_ptr(&pArgs);
-
     UNICODE_STRING usModule, usResName;
     CURSORDATA CursorData;
+    UINT i;
 
-    CursorData.lpName = UlongToPtr(pCursorData32->lpName);
-    CursorData.lpModName = UlongToPtr(pCursorData32->lpModName);
-    CursorData.rt = pCursorData32->rt;
-    CursorData.dummy = pCursorData32->dummy;
-    CursorData.CURSORF_flags = pCursorData32->CURSORF_flags;
-    CursorData.xHotspot = pCursorData32->xHotspot;
-    CursorData.yHotspot = pCursorData32->yHotspot;
-    CursorData.hbmMask = UlongToHandle(pCursorData32->hbmMask);
-    CursorData.hbmColor = UlongToHandle(pCursorData32->hbmColor);
-    CursorData.hbmAlpha = UlongToHandle(pCursorData32->hbmAlpha);
-    CursorData.rcBounds = pCursorData32->rcBounds;
-    CursorData.hbmUserAlpha = UlongToHandle(pCursorData32->hbmUserAlpha);
-    CursorData.bpp = pCursorData32->bpp;
-    CursorData.cx = pCursorData32->cx;
-    CursorData.cy = pCursorData32->cy;
-    CursorData.cpcur = pCursorData32->cpcur;
-    CursorData.cicur = pCursorData32->cicur;
-    CursorData.aspcur = UlongToPtr(pCursorData32->aspcur);
-    CursorData.aicur = UlongToPtr(pCursorData32->aicur);
-    CursorData.ajifRate = UlongToPtr(pCursorData32->ajifRate);
-    CursorData.iicur = pCursorData32->iicur;
+    CursorData32To64(&CursorData, pCursorData32);
+
+    /* The frames of an animated cursor. Their number is checked by win32k. */
+    if ((CursorData.CURSORF_flags & CURSORF_ACON) && CursorData.aspcur)
+    {
+        const CURSORDATA32* Frames32 = UlongToPtr(pCursorData32->aspcur);
+        PCURSORDATA Frames;
+
+        if (CursorData.cpcur > MAXLONG / sizeof(*Frames))
+        {
+            set_last_error32(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+
+        Frames = Wow64AllocateTemp(CursorData.cpcur * sizeof(*Frames));
+        for (i = 0; i < CursorData.cpcur; i++)
+            CursorData32To64(&Frames[i], &Frames32[i]);
+        CursorData.aspcur = Frames;
+    }
 
     return NtUserSetCursorIconData(hCursor,
                                    unicode_str_32to64(&usModule, pusModule32),
-                                   unicode_str_32to64(&usResName, pusResName32), 
+                                   unicode_str_32to64(&usResName, pusResName32),
                                    &CursorData);
 }
 
@@ -954,56 +1061,11 @@ wow64_NtUserGetCaretBlinkTime(UINT* pArgs)
 
 BOOL
 NTAPI
-wow64_NtUserGetGUIThreadInfo(UINT* pArgs)
-{
-    DWORD idThread = get_ulong(&pArgs);
-    PGUITHREADINFO32 lpGui32 = get_ptr(&pArgs);
-    GUITHREADINFO Gui;
-    
-    Gui.cbSize = sizeof(Gui);
-    Gui.flags = lpGui32->flags;
-    
-    if (!NtUserGetGUIThreadInfo(idThread, &Gui))
-    {
-        return FALSE;
-    }
-    
-    lpGui32->cbSize = Gui.cbSize;
-    lpGui32->flags = Gui.flags;
-    lpGui32->hwndActive = HandleToUlong(Gui.hwndActive);
-    lpGui32->hwndFocus = HandleToUlong(Gui.hwndFocus);
-    lpGui32->hwndCapture = HandleToUlong(Gui.hwndCapture);
-    lpGui32->hwndMenuOwner = HandleToUlong(Gui.hwndMenuOwner);
-    lpGui32->hwndMoveSize = HandleToUlong(Gui.hwndMoveSize);
-    lpGui32->hwndCaret = HandleToUlong(Gui.hwndCaret);
-    lpGui32->rcCaret = Gui.rcCaret;
-    
-    return TRUE;
-}
-
-BOOL
-NTAPI
 wow64_NtUserSetKeyboardState(UINT* pArgs)
 {
     LPBYTE lpKeyState = get_ptr(&pArgs);
     
     return NtUserSetKeyboardState(lpKeyState);
-}
-
-BOOL
-NTAPI
-wow64_NtUserFlashWindowEx(UINT* pArgs)
-{
-    PFLASHWINFO32 pFlashInfo32 = get_ptr(&pArgs);
-    FLASHWINFO FlashInfo;
-    
-    FlashInfo.cbSize = sizeof(FlashInfo);
-    FlashInfo.hwnd = UlongToHandle(pFlashInfo32->hwnd);
-    FlashInfo.dwFlags = pFlashInfo32->dwFlags;
-    FlashInfo.uCount = pFlashInfo32->uCount;
-    FlashInfo.dwTimeout = pFlashInfo32->dwTimeout;
-
-    return NtUserFlashWindowEx(&FlashInfo);
 }
 
 BOOL

@@ -762,7 +762,7 @@ LONG_PTR DIALOG_SetDlgProc(HWND hWnd, LONG_PTR Proc, BOOL Unicode, BOOL Ptr)
     if (Proc && IsCallProcHandle((WNDPROC)Proc) &&
         (CallProc = ValidateCallProc((HANDLE)Proc)))
     {
-        Proc = (LONG_PTR)CallProc->pfnClientPrevious;
+        Proc = (LONG_PTR)CLIENT_WNDPROC(CallProc->pfnClientPrevious);
         Unicode = !!(CallProc->wType & UserGetCPDA2U);
     }
 

@@ -188,12 +188,12 @@ VOID LogFontWideToAnsi(const LOGFONTW *plfW, LPLOGFONTA plfA)
 static PVOID FASTCALL DesktopPtrToUser(PVOID ptr)
 {
     PCLIENTINFO pci = GetWin32ClientInfo();
-    PDESKTOPINFO pdi = pci->pDeskInfo;
+    PDESKTOPINFO pdi = WOW64_CAST_TO_PTR(pci->pDeskInfo);
 
     ASSERT(ptr != NULL);
     ASSERT(pdi != NULL);
     if (WOW64_CAST_TO_PTR(pdi->pvDesktopBase) <= ptr && ptr < WOW64_CAST_TO_PTR(pdi->pvDesktopLimit))
-        return (PVOID)((ULONG_PTR)ptr - pci->ulClientDelta);
+        return (PVOID)((ULONG_PTR)ptr - (ULONG_PTR)pci->ulClientDelta);
     else
         return (PVOID)NtUserCallOneParam((DWORD_PTR)ptr, ONEPARAM_ROUTINE_GETDESKTOPMAPPING);
 }

@@ -1406,7 +1406,7 @@ BOOL
 WINAPI
 InSendMessage(VOID)
 {
-  PCLIENTTHREADINFO pcti = GetWin32ClientInfo()->pClientThreadInfo;
+  PCLIENTTHREADINFO pcti = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->pClientThreadInfo);
   if ( pcti )
   {
     if (pcti->CTI_flags & CTI_INSENDMESSAGE)
@@ -1426,7 +1426,7 @@ WINAPI
 InSendMessageEx(
   LPVOID lpReserved)
 {
-  PCLIENTTHREADINFO pcti = GetWin32ClientInfo()->pClientThreadInfo;
+  PCLIENTTHREADINFO pcti = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->pClientThreadInfo);
   if (pcti && !(pcti->CTI_flags & CTI_INSENDMESSAGE))
      return ISMEX_NOSEND;
   else
@@ -1805,12 +1805,12 @@ IntCallMessageProc(IN PWND Wnd, IN HWND hWnd, IN UINT Msg, IN WPARAM wParam, IN 
     {
        if (Ansi)
        {
-          if (GETPFNCLIENTW(Class->fnid) == WOW64_CAST_TO_PTR(Wnd->lpfnWndProc))
+          if (GETPFNCLIENTW(Class->fnid) == CLIENT_WNDPROC(Wnd->lpfnWndProc))
              WndProc = GETPFNCLIENTA(Class->fnid);
        }
        else
        {
-          if (GETPFNCLIENTA(Class->fnid) == WOW64_CAST_TO_PTR(Wnd->lpfnWndProc))
+          if (GETPFNCLIENTA(Class->fnid) == CLIENT_WNDPROC(Wnd->lpfnWndProc))
              WndProc = GETPFNCLIENTW(Class->fnid);
        }
 
@@ -1819,25 +1819,13 @@ IntCallMessageProc(IN PWND Wnd, IN HWND hWnd, IN UINT Msg, IN WPARAM wParam, IN 
        if (!WndProc)
        {
           IsAnsi = !Wnd->Unicode;
-#if defined(BUILD_WOW6432)
-          if (Wnd->lpfnWndProc & 0xFFFFFFFF00000000)
-          {
-              __debugbreak();
-          }
-#endif
-          WndProc = WOW64_CAST_TO_PTR(Wnd->lpfnWndProc);
+          WndProc = CLIENT_WNDPROC(Wnd->lpfnWndProc);
        }
     }
     else
     {
        IsAnsi = !Wnd->Unicode;
-#if defined(BUILD_WOW6432)
-       if (Wnd->lpfnWndProc & 0xFFFFFFFF00000000)
-       {
-           __debugbreak();
-       }
-#endif
-       WndProc = WOW64_CAST_TO_PTR(Wnd->lpfnWndProc);
+       WndProc = CLIENT_WNDPROC(Wnd->lpfnWndProc);
     }
 /*
    Message caller can be Ansi/Unicode and the receiver can be Unicode/Ansi or
@@ -1879,7 +1867,7 @@ CallWindowProcA(WNDPROC lpPrevWndFunc,
         if (CallProc != NULL)
         {
             return IntCallWindowProcA(!(CallProc->wType & UserGetCPDA2U),
-                                        CallProc->pfnClientPrevious,
+                                        CLIENT_WNDPROC(CallProc->pfnClientPrevious),
                                         pWnd,
                                         hWnd,
                                         Msg,
@@ -1925,7 +1913,7 @@ CallWindowProcW(WNDPROC lpPrevWndFunc,
         if (CallProc != NULL)
         {
             return IntCallWindowProcW(!(CallProc->wType & UserGetCPDA2U),
-                                        CallProc->pfnClientPrevious,
+                                        CLIENT_WNDPROC(CallProc->pfnClientPrevious),
                                         pWnd,
                                         hWnd,
                                         Msg,
@@ -2200,7 +2188,7 @@ PeekMessageWorker( PMSG pMsg,
   PCLIENTINFO pci;
   PCLIENTTHREADINFO pcti;
   pci = GetWin32ClientInfo();
-  pcti = pci->pClientThreadInfo;
+  pcti = WOW64_CAST_TO_PTR(pci->pClientThreadInfo);
 
   if (!hWnd && pci && pcti)
   {
@@ -2969,7 +2957,7 @@ RealGetQueueStatus(UINT flags)
  */
 BOOL WINAPI GetInputState(VOID)
 {
-   PCLIENTTHREADINFO pcti = GetWin32ClientInfo()->pClientThreadInfo;
+   PCLIENTTHREADINFO pcti = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->pClientThreadInfo);
 
    if ((!pcti) || (pcti->fsChangeBits & (QS_KEY|QS_MOUSEBUTTON)))
       return (BOOL)NtUserGetThreadState(THREADSTATE_GETINPUTSTATE);
@@ -3054,8 +3042,8 @@ User32CallWindowProcFromKernel(PVOID Arguments, ULONG ArgumentLength)
     {
     }
 
-  if (pci->CallbackWnd.hWnd == UMMsg.hwnd)
-     pWnd = pci->CallbackWnd.pWnd;
+  if (WOW64_CAST_TO_HANDLE(pci->CallbackWnd.hWnd) == UMMsg.hwnd)
+     pWnd = WOW64_CAST_TO_PTR(pci->CallbackWnd.pWnd);
 
   CallbackArgs->Result = IntCallWindowProcW( CallbackArgs->IsAnsiProc,
                                              CallbackArgs->Proc,
@@ -3132,7 +3120,7 @@ DWORD gfMessagePumpHook = 0;
 
 BOOL WINAPI IsInsideMessagePumpHook()
 {  // FF uses this and polls it when Min/Max
-   PCLIENTTHREADINFO pcti = GetWin32ClientInfo()->pClientThreadInfo;
+   PCLIENTTHREADINFO pcti = WOW64_CAST_TO_PTR(GetWin32ClientInfo()->pClientThreadInfo);
    return (gfMessagePumpHook && pcti && (pcti->dwcPumpHook > 0));
 }
 
@@ -3247,7 +3235,7 @@ RealMsgWaitForMultipleObjectsEx(
    pci = GetWin32ClientInfo();
    if (!pci) return WAIT_FAILED;
 
-   pcti = pci->pClientThreadInfo;
+   pcti = WOW64_CAST_TO_PTR(pci->pClientThreadInfo);
    if (pcti && ( !nCount || !(dwFlags & MWMO_WAITALL) ))
    {
       if ( (pcti->fsChangeBits & LOWORD(dwWakeMask)) ||
