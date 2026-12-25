@@ -59,6 +59,7 @@ extern void func_MailslotRead(void);
 extern void func_MultiByteToWideChar(void);
 extern void func_NewThreadContext(void);
 extern void func_ObjectLabel(void);
+extern void func_PagerIdle(void);
 extern void func_CrashHelperPipe(void);
 extern void func_Pipes(void);
 extern void func_PrivateNamespace(void);
@@ -155,6 +156,7 @@ const struct test winetest_testlist[] =
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
     { "NewThreadContext",            func_NewThreadContext },
     { "ObjectLabel",                 func_ObjectLabel },
+    { "PagerIdle",                   func_PagerIdle },
     { "CrashHelperPipe",             func_CrashHelperPipe },
     { "Pipes",                       func_Pipes },
     { "PrivateNamespace",            func_PrivateNamespace },

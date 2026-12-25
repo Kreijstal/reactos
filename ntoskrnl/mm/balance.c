@@ -219,8 +219,14 @@ MiTrimMemoryConsumer(ULONG Consumer, ULONG InitialTarget)
      * comes after this. So do not go for all of a large shortage at once, or
      * the pager eats up the reserve that is there for it (MmThrottleForPager).
      * What is left is owed, and the balancer comes back for it. */
-    if (Shortage != 0)
-        Target = min(Target, (ULONG)(MmPagerHardReserve / 4));
+    /* The same goes for a consumer that is above its own target. Nobody waits
+     * for these pages, and the pages of the file cache cannot even go while
+     * a view maps them: after a large copy the pager looked at each of some
+     * hundred thousand such pages, every two seconds, at a priority that keeps
+     * nearly everybody else off the processor. A part at a time is enough: the
+     * pages that stay go to the end of the list, so the next pass continues
+     * with others. */
+    Target = min(Target, (ULONG)(MmPagerHardReserve / 4));
 
     if (Target)
     {
@@ -719,6 +725,8 @@ MiBalancerThread(PVOID Unused)
             do
             {
                 ULONG OldTarget = InitialTarget;
+                PFN_NUMBER AvailableAtStart = MmAvailablePages;
+                ULONGLONG PassStart = KeQueryInterruptTime();
 
                 /* When it is urgent, start with the processes that hold the
                  * most private memory. What the consumers have are mostly the
@@ -761,6 +769,26 @@ MiBalancerThread(PVOID Unused)
                     InitialTarget -= min(NrFreedPages, InitialTarget);
                 }
                 MiBalancerPasses++;
+
+                /* The shortage is over: nothing is owed any more */
+                if (MmAvailablePages >= MmPagerGoal())
+                    break;
+
+                /* What a pass has freed can be in use again already, and then
+                 * the next one achieves no more. This thread runs before nearly
+                 * all others, so without a pause none of them could end that:
+                 * a shutdown waited forever for a worker thread of the same
+                 * processor. While it is not urgent, leave them as much time
+                 * as the pass took. */
+                if (MmAvailablePages <= AvailableAtStart &&
+                    MmAvailablePages >= MmPagerHardReserve)
+                {
+                    LARGE_INTEGER Delay;
+
+                    Delay.QuadPart = KeQueryInterruptTime() - PassStart;
+                    Delay.QuadPart = -max(Delay.QuadPart, 10 * 1000 * 10); /* 10ms */
+                    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                }
 
                 /* No pages left to swap! */
                 if (InitialTarget != 0 &&
