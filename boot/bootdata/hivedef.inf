@@ -1999,6 +1999,8 @@ HKCU,"SOFTWARE\Wine\MSHTML","GeckoCabDir",0x00020000,"%SystemRoot%\"
 
 ; Families for DirectWrite, which does not read FontSubstitutes
 HKCU,"SOFTWARE\Wine\Fonts\Replacements","Segoe UI",0x00000000,"Source Sans Pro"
+HKCU,"SOFTWARE\Wine\Fonts\Replacements","Segoe MDL2 Assets",0x00000000,"Symbols"
+HKCU,"SOFTWARE\Wine\Fonts\Replacements","Segoe Fluent Icons",0x00000000,"Symbols"
 
 ; Sound Schemes
 HKCU,"AppEvents",,0x00000012
