@@ -11,6 +11,9 @@
 
 #include <hal.h>
 
+#define NDEBUG
+#include <debug.h>
+
 /* GLOBALS *******************************************************************/
 
 /* Microseconds the reset path waits on the CMOS lock before going on without it */
@@ -118,7 +121,20 @@ HalpReboot(VOID)
         WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x06);
         KeStallExecutionProcessor(500000);
     }
-    else if (HalpEfiResetSystem)
+    else if (HalpResetWithPowerCycle)
+    {
+        /* Full reset: the chipset goes to S5 for some seconds, and comes back
+         * by itself. Go on with the other ways if it does not do that. */
+        DPRINT1("HAL: reset with a power cycle\n");
+        _disable();
+        __wbinvd();
+        WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x0A);
+        KeStallExecutionProcessor(50);
+        WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x0E);
+        KeStallExecutionProcessor(500000);
+    }
+
+    if (HalpEfiResetSystem && !HalpResetViaCf9)
     {
         _disable();
         HalpEfiResetSystem(HALP_EFI_RESET_COLD, 0, 0, NULL);
