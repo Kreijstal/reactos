@@ -1251,11 +1251,14 @@ state_panic(void *ipp)
 
     time(&cur_time);
 
+    if (!Adapter)
+        return;
+
     strcat(szKeyNameBuffer, Adapter->DhclientInfo.name);
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, szKeyNameBuffer, 0, KEY_WRITE, &hKey) != ERROR_SUCCESS)
         hKey = NULL;
 
-    if (Adapter && !Adapter->NteContext)
+    if (!Adapter->NteContext)
     {
         DH_DbgPrint(MID_TRACE,("DHCPCSVC: Failed to receive a response from a DHCP server\n"));
         if ((Adapter->AlternateConfiguration != NULL) &&

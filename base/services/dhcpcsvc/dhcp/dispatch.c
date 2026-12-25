@@ -70,7 +70,7 @@ void
 dispatch(HANDLE hStopEvent)
 {
     int count, to_msec;
-    struct protocol *l;
+    struct protocol *l, *next;
     time_t howlong, cur_time;
     HANDLE Events[3];
     int EventCount = 2;
@@ -177,8 +177,10 @@ dispatch(HANDLE hStopEvent)
             continue;
         }
 
-        for (l = protocols; l; l = l->next) {
+        /* A handler can remove its protocol */
+        for (l = protocols; l; l = next) {
             struct interface_info *ip;
+            next = l->next;
             ip = l->local;
             if (ip && (l->handler != got_one ||
                         !ip->dead)) {
@@ -238,7 +240,7 @@ got_one(struct protocol *l)
                 cancel_timeouts_for(ip);
                 ApiCompleteAcquire(ip, ERROR_FILE_NOT_FOUND);
                 RemoveEntryList(&adapter->ListEntry);
-                free(adapter);
+                FreeAdapter(adapter);
             }
         }
         return;

@@ -11,7 +11,7 @@ static LIST_ENTRY AdapterList;
 static WSADATA wsd;
 
 PCHAR *GetSubkeyNames( PCHAR MainKeyName, PCHAR Append ) {
-    int i = 0;
+    DWORD i = 0;
     DWORD Error;
     HKEY MainKey;
     PCHAR *Out, OutKeyName;
@@ -44,6 +44,9 @@ PCHAR *GetSubkeyNames( PCHAR MainKeyName, PCHAR Append ) {
 
     i = 0;
     do {
+        /* A key can have been added since the memory was allocated */
+        if( i == MaxSubKeys ) { Out[i] = 0; break; }
+
         Out[i] = OutKeyName;
         Error = RegEnumKey( MainKey, i, OutKeyName, MaxSubKeyLen );
         if( !Error ) {
