@@ -6,6 +6,9 @@
  */
 
 #include <kmt_test.h>
+#ifdef _M_ARM64
+#include <ndk/halfuncs.h>
+#endif
 
 #define NDEBUG
 #include <debug.h>
@@ -237,9 +240,77 @@ TestConnectInterruptEx(VOID)
     ObDereferenceObject(Pdo);
 }
 
+#ifdef _M_ARM64
+/* The HAL side of IoConnectInterruptEx, on an SPI that no device uses */
+static
+VOID
+TestHalInterrupt(VOID)
+{
+    INTERRUPT_CONNECTION_DATA Data;
+    HAL_MESSAGE_SIGNAL_TARGET_REQUEST Request;
+    PINTERRUPT_VECTOR_DATA Vector = &Data.Vectors[0];
+    ULONG Spi;
+    NTSTATUS Status = STATUS_UNSUCCESSFUL;
+
+    RtlZeroMemory(&Data, sizeof(Data));
+    Data.Count = 1;
+    Vector->Type = InterruptTypeControllerInput;
+    Vector->Vector = 250;
+    Vector->Irql = DISPATCH_LEVEL + 1;
+    Vector->Polarity = InterruptActiveHigh;
+    Vector->Mode = LevelSensitive;
+    Vector->ControllerInput.Gsiv = 250;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    Vector->TargetProcessors.Mask = 1;
+#else
+    Vector->TargetProcessors = 1;
+#endif
+    ok_eq_hex(HalEnableInterrupt(&Data), STATUS_SUCCESS);
+    ok_eq_hex(HalDisableInterrupt(&Data), STATUS_SUCCESS);
+
+    /* A software generated interrupt is no controller input */
+    Vector->Vector = 1;
+    ok_eq_hex(HalEnableInterrupt(&Data), STATUS_INVALID_PARAMETER);
+    Data.Count = 2;
+    Vector->Vector = 250;
+    ok_eq_hex(HalEnableInterrupt(&Data), STATUS_INVALID_PARAMETER);
+
+    /* The first SPI that a GICv2m frame raises */
+    RtlZeroMemory(&Request, sizeof(Request));
+    Request.InterruptTargetType = TargetApic;
+    Request.ApicTarget.ApicDestinationMode = ApicDestinationModePhysical;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+    Request.ApicTarget.TargetProcessors.Mask = 1;
+#else
+    Request.ApicTarget.TargetProcessors = 1;
+#endif
+    for (Spi = 32; Spi < 1020 && !NT_SUCCESS(Status); Spi++)
+    {
+        Request.ApicTarget.InterruptVector = Spi;
+        Status = HalGetMessageRoutingInfo(&Request, &Data);
+    }
+    if (skip(NT_SUCCESS(Status), "No GICv2m frame\n"))
+        return;
+    Spi--;
+
+    ok_eq_ulong(Data.Count, 1);
+    ok_eq_int(Vector->Type, InterruptTypeXapicMessage);
+    ok_eq_ulong(Vector->Vector, Spi);
+    ok_eq_int(Vector->Mode, Latched);
+    ok_eq_ulong(Vector->XapicMessage.DataPayload, Spi);
+    /* The register MSI_SETSPI_NS of the frame */
+    ok_eq_hex(Vector->XapicMessage.Address.LowPart & 0xFFF, 0x40);
+    ok_eq_hex(HalEnableInterrupt(&Data), STATUS_SUCCESS);
+    ok_eq_hex(HalDisableInterrupt(&Data), STATUS_SUCCESS);
+}
+#endif
+
 START_TEST(IoInterrupt)
 {
     TestSynchronizeExecution();
     TestConnectInterrupt();
     TestConnectInterruptEx();
+#ifdef _M_ARM64
+    TestHalInterrupt();
+#endif
 }

@@ -208,26 +208,6 @@ HalGetDmaAlignment(
 
 NTSTATUS
 NTAPI
-HalEnableInterrupt(
-    _In_ PINTERRUPT_CONNECTION_DATA ConnectionData)
-{
-    DPRINT1("HalEnableInterrupt: STUB (Win7+ API)\n");
-    UNREFERENCED_PARAMETER(ConnectionData);
-    return STATUS_NOT_SUPPORTED;
-}
-
-NTSTATUS
-NTAPI
-HalDisableInterrupt(
-    _In_ PINTERRUPT_CONNECTION_DATA ConnectionData)
-{
-    DPRINT1("HalDisableInterrupt: STUB (Win7+ API)\n");
-    UNREFERENCED_PARAMETER(ConnectionData);
-    return STATUS_NOT_SUPPORTED;
-}
-
-NTSTATUS
-NTAPI
 HalpGetVectorInput(
     _In_ ULONG Vector,
     _In_ PGROUP_AFFINITY Affinity,
