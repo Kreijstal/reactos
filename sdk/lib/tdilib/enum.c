@@ -37,6 +37,9 @@ NTSTATUS tdiGetSetOfThings( HANDLE tcpFile,
     DWORD allocationSizeForEntityArray = entrySize * MAX_TDI_ENTITIES;
     IO_STATUS_BLOCK Iosb;
 
+    *tdiEntitySet = NULL;
+    *numEntries = 0;
+
     req.ID.toi_class                = toiClass;
     req.ID.toi_type                 = toiType;
     req.ID.toi_id                   = toiId;
@@ -98,13 +101,14 @@ NTSTATUS tdiGetSetOfThings( HANDLE tcpFile,
         }
 
         /* This is why we have the loop -- we might have added an adapter */
-        if( Iosb.Information == allocationSizeForEntityArray )
+        if( NT_SUCCESS(status) && Iosb.Information == allocationSizeForEntityArray )
             break;
 
         HeapFree( GetProcessHeap(), 0, entitySet );
         entitySet = 0;
 
-        if(!NT_SUCCESS(status))
+        /* If it does not fit any more, ask for the size again */
+        if(!NT_SUCCESS(status) && status != STATUS_BUFFER_TOO_SMALL)
             return status;
     } while( TRUE ); /* We break if the array we received was the size we
                       * expected.  Therefore, we got here because it wasn't */
