@@ -66,3 +66,8 @@ START_TEST(KsPropertySize)
 {
     RunKsTest(IOCTL_TEST_PROPERTY_SIZE);
 }
+
+START_TEST(KsStreamPointers)
+{
+    RunKsTest(IOCTL_TEST_STREAM_POINTERS);
+}
