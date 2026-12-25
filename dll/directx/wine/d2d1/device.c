@@ -1142,7 +1142,7 @@ static void STDMETHODCALLTYPE d2d_device_context_FillOpacityMask(ID2D1DeviceCont
 static void d2d_device_context_draw_bitmap(struct d2d_device_context *context, ID2D1Bitmap *bitmap,
         const D2D1_RECT_F *dst_rect, float opacity, D2D1_INTERPOLATION_MODE interpolation_mode,
         const D2D1_RECT_F *src_rect, const D2D1_POINT_2F *offset,
-        const D2D1_MATRIX_4X4_F *perspective_transform)
+        const D2D1_MATRIX_4X4_F *perspective_transform, const D2D1_COLOR_F *colour)
 {
     D2D1_BITMAP_BRUSH_PROPERTIES1 bitmap_brush_desc;
     D2D1_BRUSH_PROPERTIES brush_desc;
@@ -1202,6 +1202,8 @@ static void d2d_device_context_draw_bitmap(struct d2d_device_context *context, I
         ERR("Failed to create bitmap brush, hr %#lx.\n", hr);
         return;
     }
+    if (colour)
+        brush->u.bitmap.colour = *colour;
 
     d2d_device_context_FillRectangle(&context->ID2D1DeviceContext6_iface, &d, &brush->ID2D1Brush_iface);
     ID2D1Brush_Release(&brush->ID2D1Brush_iface);
@@ -1231,7 +1233,7 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawBitmap(ID2D1DeviceContext6 
     else
     {
         d2d_device_context_draw_bitmap(context, bitmap, dst_rect, opacity,
-                d2d1_1_interp_mode_from_d2d1(interpolation_mode), src_rect, NULL, NULL);
+                d2d1_1_interp_mode_from_d2d1(interpolation_mode), src_rect, NULL, NULL, NULL);
     }
 }
 
@@ -2652,12 +2654,31 @@ static void STDMETHODCALLTYPE d2d_device_context_ID2D1DeviceContext_DrawGlyphRun
     d2d_device_context_draw_glyph_run(context, baseline_origin, glyph_run, glyph_run_desc, brush, measuring_mode);
 }
 
+/* O = (1 - D) * S + (1 - SA) * D, the alpha of the target does not change. */
+static HRESULT d2d_device_context_create_mask_invert_state(struct d2d_device_context *context,
+        ID3D11BlendState **state)
+{
+    D3D11_BLEND_DESC desc;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.RenderTarget[0].BlendEnable = TRUE;
+    desc.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+    desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+    desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    return ID3D11Device1_CreateBlendState(context->d3d_device, &desc, state);
+}
+
 static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *iface, ID2D1Image *image,
         const D2D1_POINT_2F *target_offset, const D2D1_RECT_F *image_rect, D2D1_INTERPOLATION_MODE interpolation_mode,
         D2D1_COMPOSITE_MODE composite_mode)
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
     ID2D1Bitmap *bitmap;
+    HRESULT hr;
 
     TRACE("iface %p, image %p, target_offset %s, image_rect %s, interpolation_mode %#x, composite_mode %#x.\n",
             iface, image, debug_d2d_point_2f(target_offset), debug_d2d_rect_f(image_rect),
@@ -2670,13 +2691,31 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *
         return;
     }
 
-    if (composite_mode != D2D1_COMPOSITE_MODE_SOURCE_OVER)
+    if (composite_mode != D2D1_COMPOSITE_MODE_SOURCE_OVER && composite_mode != D2D1_COMPOSITE_MODE_MASK_INVERT)
         FIXME("Unhandled composite mode %#x.\n", composite_mode);
 
     if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1Bitmap, (void **)&bitmap)))
     {
-        d2d_device_context_draw_bitmap(context, bitmap, NULL, 1.0f, interpolation_mode, image_rect, target_offset, NULL);
+        ID3D11BlendState *blend_state = context->bs, *invert_state = NULL;
 
+        if (composite_mode == D2D1_COMPOSITE_MODE_MASK_INVERT)
+        {
+            if (FAILED(hr = d2d_device_context_create_mask_invert_state(context, &invert_state)))
+            {
+                WARN("Failed to create blend state, hr %#lx.\n", hr);
+                ID2D1Bitmap_Release(bitmap);
+                d2d_device_context_set_error(context, hr);
+                return;
+            }
+            context->bs = invert_state;
+        }
+
+        d2d_device_context_draw_bitmap(context, bitmap, NULL, 1.0f, interpolation_mode,
+                image_rect, target_offset, NULL, NULL);
+
+        context->bs = blend_state;
+        if (invert_state)
+            ID3D11BlendState_Release(invert_state);
         ID2D1Bitmap_Release(bitmap);
         return;
     }
@@ -2710,7 +2749,7 @@ static void STDMETHODCALLTYPE d2d_device_context_ID2D1DeviceContext_DrawBitmap(I
     else
     {
         d2d_device_context_draw_bitmap(context, bitmap, dst_rect, opacity, interpolation_mode, src_rect,
-                NULL, perspective_transform);
+                NULL, perspective_transform, NULL);
     }
 }
 
@@ -2921,9 +2960,58 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawSpriteBatch(ID2D1DeviceCont
         ID2D1SpriteBatch *sprite_batch, UINT32 start_index, UINT32 sprite_count, ID2D1Bitmap *bitmap,
         D2D1_BITMAP_INTERPOLATION_MODE interpolation_mode, D2D1_SPRITE_OPTIONS sprite_options)
 {
-    FIXME("iface %p, sprite_batch %p, start_index %u, sprite_count %u, bitmap %p, interpolation_mode %u,"
-            "sprite_options %u stub!\n", iface, sprite_batch, start_index, sprite_count, bitmap,
+    struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+    struct d2d_sprite_batch *batch = unsafe_impl_from_ID2D1SpriteBatch(sprite_batch);
+    struct d2d_bitmap *bitmap_impl = unsafe_impl_from_ID2D1Bitmap(bitmap);
+    D2D1_MATRIX_3X2_F transform, sprite_transform;
+    const struct d2d_sprite *sprite;
+    D2D1_RECT_F source;
+    UINT32 i;
+
+    TRACE("iface %p, sprite_batch %p, start_index %u, sprite_count %u, bitmap %p, interpolation_mode %u, "
+            "sprite_options %u.\n", iface, sprite_batch, start_index, sprite_count, bitmap,
             interpolation_mode, sprite_options);
+
+    if (context->drawing_state.antialiasMode != D2D1_ANTIALIAS_MODE_ALIASED)
+    {
+        d2d_device_context_set_error(context, D2DERR_WRONG_STATE);
+        return;
+    }
+
+    if (start_index >= batch->sprite_count || sprite_count > batch->sprite_count - start_index)
+    {
+        d2d_device_context_set_error(context, E_INVALIDARG);
+        return;
+    }
+
+    if (context->target.type == D2D_TARGET_COMMAND_LIST)
+    {
+        FIXME("Unimplemented for command list targets.\n");
+        return;
+    }
+
+    if ((sprite_options & D2D1_SPRITE_OPTIONS_CLAMP_TO_SOURCE_RECTANGLE)
+            && interpolation_mode != D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)
+        FIXME("Ignoring D2D1_SPRITE_OPTIONS_CLAMP_TO_SOURCE_RECTANGLE.\n");
+
+    transform = context->drawing_state.transform;
+    for (i = 0; i < sprite_count; ++i)
+    {
+        sprite = &batch->sprites[start_index + i];
+
+        /* The source rectangle is in pixels. */
+        d2d_rect_set(&source, sprite->source.left * (96.0f / bitmap_impl->dpi_x),
+                sprite->source.top * (96.0f / bitmap_impl->dpi_y),
+                sprite->source.right * (96.0f / bitmap_impl->dpi_x),
+                sprite->source.bottom * (96.0f / bitmap_impl->dpi_y));
+
+        sprite_transform = sprite->transform;
+        d2d_matrix_multiply(&sprite_transform, &transform);
+        context->drawing_state.transform = sprite_transform;
+        d2d_device_context_draw_bitmap(context, bitmap, &sprite->dest, 1.0f,
+                d2d1_1_interp_mode_from_d2d1(interpolation_mode), &source, NULL, NULL, &sprite->color);
+    }
+    context->drawing_state.transform = transform;
 }
 
 static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateSvgGlyphStyle(ID2D1DeviceContext6 *iface,
@@ -3975,7 +4063,7 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
         "    colour = t.Sample(s, texcoord);\n"
         "    if (ignore_alpha)\n"
         "        colour.a = 1.0;\n"
-        "    return colour;\n"
+        "    return colour * brush.data[2];\n"
         "}\n"
         "\n"
         "float4 sample_brush(struct brush brush, Texture2D t, SamplerState s, Buffer<float4> b, float2 position)\n"

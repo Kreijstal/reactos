@@ -259,6 +259,14 @@ static const struct ID2D1SpriteBatchVtbl d2d_sprite_batch_vtbl =
     d2d_sprite_batch_Clear,
 };
 
+struct d2d_sprite_batch *unsafe_impl_from_ID2D1SpriteBatch(ID2D1SpriteBatch *iface)
+{
+    if (!iface)
+        return NULL;
+    assert(iface->lpVtbl == &d2d_sprite_batch_vtbl);
+    return impl_from_ID2D1SpriteBatch(iface);
+}
+
 HRESULT d2d_sprite_batch_create(ID2D1Factory *factory, struct d2d_sprite_batch **batch)
 {
     if (!(*batch = calloc(1, sizeof(**batch))))

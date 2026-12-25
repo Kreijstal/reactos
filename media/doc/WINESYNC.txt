@@ -28,7 +28,7 @@ sdk/include/psdk/netioapi.h     # Synced to Wine-10.0 (mirrors sdk/include/wine/
 The following libraries are shared with Wine.
 
 dll/directx/wine/amstream       # Synced to wine-10.1-dev (b00c7619f1b)
-dll/directx/wine/d2d1           # Synced to wine-10.1-dev (b00c7619f1b)
+dll/directx/wine/d2d1           # Synced to wine-10.1-dev (b00c7619f1b), plus ID2D1SpriteBatch and GetGlyphRunWorldBounds() of Wine-11; drawing of sprites and D2D1_COMPOSITE_MODE_MASK_INVERT are ours
 dll/directx/wine/d3d10          # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/d3d10_1        # Synced to wine-10.1-dev (b00c7619f1b)
 dll/directx/wine/d3d10core      # Synced to wine-10.1-dev (b00c7619f1b)

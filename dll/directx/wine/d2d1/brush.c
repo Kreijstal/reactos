@@ -1073,6 +1073,14 @@ static const struct ID2D1BitmapBrush1Vtbl d2d_bitmap_brush_vtbl =
     d2d_bitmap_brush_GetInterpolationMode1,
 };
 
+static void d2d_colour_set(D2D1_COLOR_F *colour, float r, float g, float b, float a)
+{
+    colour->r = r;
+    colour->g = g;
+    colour->b = b;
+    colour->a = a;
+}
+
 HRESULT d2d_bitmap_brush_create(ID2D1Factory *factory, ID2D1Bitmap *bitmap,
         const D2D1_BITMAP_BRUSH_PROPERTIES1 *bitmap_brush_desc, const D2D1_BRUSH_PROPERTIES *brush_desc,
         struct d2d_brush **brush)
@@ -1096,6 +1104,8 @@ HRESULT d2d_bitmap_brush_create(ID2D1Factory *factory, ID2D1Bitmap *bitmap,
         (*brush)->u.bitmap.extend_mode_y = D2D1_EXTEND_MODE_CLAMP;
         (*brush)->u.bitmap.interpolation_mode = D2D1_INTERPOLATION_MODE_LINEAR;
     }
+
+    d2d_colour_set(&(*brush)->u.bitmap.colour, 1.0f, 1.0f, 1.0f, 1.0f);
 
     TRACE("Created brush %p.\n", *brush);
     return S_OK;
@@ -1492,6 +1502,15 @@ BOOL d2d_brush_fill_cb(const struct d2d_brush *brush, struct d2d_brush_cb *cb)
             }
 
             cb->u.bitmap.ignore_alpha = bitmap->format.alphaMode == D2D1_ALPHA_MODE_IGNORE;
+
+            colour = &cb->u.bitmap.colour;
+            if (brush->type == D2D_BRUSH_TYPE_BITMAP)
+                *colour = brush->u.bitmap.colour;
+            else
+                d2d_colour_set(colour, 1.0f, 1.0f, 1.0f, 1.0f);
+            colour->r *= colour->a;
+            colour->g *= colour->a;
+            colour->b *= colour->a;
 
             if (image_bitmap)
                 ID2D1Bitmap_Release(image_bitmap);
