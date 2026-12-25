@@ -2586,6 +2586,9 @@ static void test_system_fontcollection(void)
         IDWriteFontSet *fontset, *fontset2;
         IDWriteFontFamily1 *family1;
         IDWriteFactory3 *factory3;
+        IDWriteFontCollection1 *setcollection;
+        IDWriteFontSetBuilder *builder;
+        UINT32 count;
 
         hr = IDWriteFontCollection1_QueryInterface(collection1, &IID_IDWriteFontCollection, (void**)&coll2);
         ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
@@ -2605,7 +2608,6 @@ static void test_system_fontcollection(void)
         EXPECT_REF(collection1, 2);
         EXPECT_REF(factory, 2);
         hr = IDWriteFontCollection1_GetFontSet(collection1, &fontset);
-        todo_wine
         ok(hr == S_OK, "Failed to get fontset, hr %#lx.\n", hr);
     if (hr == S_OK) {
         EXPECT_REF(collection1, 2);
@@ -2629,7 +2631,28 @@ static void test_system_fontcollection(void)
         EXPECT_REF(factory, 4);
 
         IDWriteFontSet_Release(fontset2);
+
+        /* A set with the fonts of another one */
+        hr = IDWriteFactory3_CreateFontSetBuilder(factory3, &builder);
+        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+        count = IDWriteFontSet_GetFontCount(fontset);
+        ok(count > 0, "Unexpected count %u.\n", count);
+        hr = IDWriteFontSetBuilder_AddFontSet(builder, fontset);
+        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+        EXPECT_REF(fontset, 1);
+        hr = IDWriteFontSetBuilder_CreateFontSet(builder, &fontset2);
+        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+        ok(IDWriteFontSet_GetFontCount(fontset2) == count, "Unexpected count %u, expected %u.\n",
+                IDWriteFontSet_GetFontCount(fontset2), count);
+        IDWriteFontSetBuilder_Release(builder);
         IDWriteFontSet_Release(fontset);
+
+        /* The new set does not need the old one */
+        hr = IDWriteFactory3_CreateFontCollectionFromFontSet(factory3, fontset2, &setcollection);
+        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+        ok(IDWriteFontCollection1_GetFontFamilyCount(setcollection) > 0, "Unexpected family count.\n");
+        IDWriteFontCollection1_Release(setcollection);
+        IDWriteFontSet_Release(fontset2);
 
         IDWriteFactory3_Release(factory3);
     }
