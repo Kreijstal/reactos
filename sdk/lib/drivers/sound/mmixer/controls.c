@@ -1298,8 +1298,13 @@ MMixerHandleTopologyFilter(
         */
         MMixerApplyOutputFilterHack(MixerContext, MixerData, MixerData->hDevice, &PinsCount, Pins);
 
-        /* sanity checks */
-        ASSERT(PinsCount != 0);
+        if (PinsCount == 0)
+        {
+            /* The path ends at this pin, so it is the destination. The filter
+             * of a USB device is like this */
+            Pins[0] = Pin;
+            PinsCount = 1;
+        }
         if (PinsCount != 1)
         {
             DPRINT1("MMixerHandlePhysicalConnection Expected 1 pin but got %lu\n", PinsCount);
