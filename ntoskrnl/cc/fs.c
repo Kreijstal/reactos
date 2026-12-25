@@ -272,7 +272,7 @@ CcPurgeCacheSection (
         }
         ViewEnd = min(Vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY,
                       SharedCacheMap->SectionSize.QuadPart);
-        if (ViewEnd >= EndOffset)
+        if (ViewEnd > EndOffset)
         {
             break;
         }
