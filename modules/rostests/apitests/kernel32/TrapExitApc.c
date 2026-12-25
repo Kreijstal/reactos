@@ -32,6 +32,23 @@ typedef struct _TRAP_SHARED
 } TRAP_SHARED, *PTRAP_SHARED;
 
 static PTRAP_SHARED ChildShared;
+
+/* The size of the breakpoint and of the undefined instruction */
+#if defined(_M_ARM64)
+#define BREAKPOINT_SIZE 4
+#define UNDEFINED_SIZE 4
+#ifdef _MSC_VER
+#define RAISE_UNDEFINED() __udf(0)
+#else
+#define RAISE_UNDEFINED() __asm__ __volatile__("udf #0")
+#endif
+#else
+#define BREAKPOINT_SIZE 1
+#define UNDEFINED_SIZE 2
+#define RAISE_UNDEFINED() __ud2()
+#endif
+
+/* What the handler skips */
 static ULONG_PTR ChildSkip;
 
 static
@@ -52,8 +69,10 @@ ChildVectoredHandler(PEXCEPTION_POINTERS ExceptionInfo)
     for (Spin = 0; Spin < 200000000; Spin++)
         ;
 
-#ifdef _M_AMD64
+#if defined(_M_AMD64)
     ExceptionInfo->ContextRecord->Rip = (ULONG_PTR)ExceptionInfo->ExceptionRecord->ExceptionAddress + ChildSkip;
+#elif defined(_M_ARM64)
+    ExceptionInfo->ContextRecord->Pc = (ULONG_PTR)ExceptionInfo->ExceptionRecord->ExceptionAddress + ChildSkip;
 #else
     ExceptionInfo->ContextRecord->Eip = (ULONG_PTR)ExceptionInfo->ExceptionRecord->ExceptionAddress + ChildSkip;
 #endif
@@ -81,13 +100,13 @@ RunChild(PCSTR Mode, PCSTR SharedHandle)
 
     if (!strcmp(Mode, "int3"))
     {
-        ChildSkip = 1;
+        ChildSkip = BREAKPOINT_SIZE;
         __debugbreak();
     }
     else
     {
-        ChildSkip = 2;
-        __ud2();
+        ChildSkip = UNDEFINED_SIZE;
+        RAISE_UNDEFINED();
     }
 
     ChildShared->AfterTrap = 1;
