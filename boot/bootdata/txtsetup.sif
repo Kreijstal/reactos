@@ -88,7 +88,6 @@ FreeSysPartDiskSpace = 450
 ; "MouseDrivers.Load" sections.
 ;
 [SourceDisksFiles]
-nmidebug.sys = 1,,,,,,x,4,,,,1,4
 sacdrv.sys   = 1,,,,,,x,4,,,,1,4
 ;uniata.sys   = 1,,,,,,x,4,,,,1,4
 atapi.sys    = 1,,,,,,x,4,,,,1,4
