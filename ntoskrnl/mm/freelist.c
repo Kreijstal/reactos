@@ -232,20 +232,68 @@ MiIsPfnInUse(IN PMMPFN Pfn1)
  * last of memory; it stops short and hands back a partial MDL (or none)
  * instead.
  *
- * The floor is the pager's reserve, the level of available pages it works
- * towards (see MmInitializeBalancer). Below it every allocation wakes the
- * pager, and since pages taken here are the one kind it can never get back,
- * all it could do is evict everybody else's: with no paging file there is
- * nowhere to put them, and the balancer ends in NO_PAGES_AVAILABLE.
+ * The pager's reserve (see MmInitializeBalancer) is left alone while there are
+ * enough pages above it. But the pager does not work for more than that, and
+ * without a paging file for much less (see MmPagerGoal), so a system whose
+ * memory is full of file cache stays below the reserve. That is not a lack of
+ * memory: nearly all of the cache can be dropped. So a request may take up to
+ * half of what there is above the level at which faults are throttled (see
+ * MmThrottleForPager). The pager makes up for the pages. No request, however
+ * large, gets all of the reserve, and repeated ones get less and less.
  */
 static
 PFN_NUMBER
-MiMdlAvailablePagesFloor(VOID)
+MiMdlAvailablePagesFloor(
+    _In_ PFN_NUMBER Available)
 {
+    PFN_NUMBER Low;
+
     /* The balancer sets the reserve; until it has, use its smallest value */
     if (MmPagerReserve < MI_PAGER_RESERVE_MIN_PAGES)
         return MI_PAGER_RESERVE_MIN_PAGES;
-    return MmPagerReserve;
+
+    /* The hard reserve is at most half of the reserve */
+    Low = 2 * MmPagerHardReserve;
+    if (Available <= Low)
+        return Low;
+    return min(MmPagerReserve, Low + (Available - Low) / 2);
+}
+
+/*
+ * Gives the pager a moment to make room for an MDL allocation, if the pages are
+ * not there now but will be once it has reached its goal. Drivers often ask for
+ * many buffers in a row, faster than the pager drops the file cache.
+ */
+static
+VOID
+MiWaitForMdlPages(
+    _In_ PFN_NUMBER PageCount)
+{
+    PFN_NUMBER Goal = MmPagerGoal();
+    PFN_NUMBER Available;
+    LARGE_INTEGER Delay;
+    ULONG Rounds;
+
+    /* More than the pager works for: the caller gets a partial MDL */
+    if (Goal < PageCount + MiMdlAvailablePagesFloor(Goal))
+        return;
+
+    /* The pager needs the working set locks */
+    if (MM_ANY_WS_LOCK_HELD(PsGetCurrentThread()))
+        return;
+
+    /* The caller may hold something the pager waits for, so do not insist */
+    for (Rounds = 0; Rounds < MI_MDL_WAIT_MAX_ROUNDS; Rounds++)
+    {
+        Available = MmAvailablePages;
+        if (Available >= PageCount + MiMdlAvailablePagesFloor(Available))
+            return;
+
+        MmRebalanceMemoryConsumers();
+
+        Delay.QuadPart = -10 * 1000 * 10; /* 10ms */
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
 }
 
 PMDL
@@ -260,6 +308,7 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
     PMDL Mdl;
     PFN_NUMBER PageCount, MdlPageCount, LowPage, HighPage, SkipPages, PagesFound = 0, Page;
     PFN_NUMBER Floor;
+    PFN_NUMBER Available;
     SPFN_NUMBER Allowed;
     PPFN_NUMBER MdlPage, LastMdlPage;
     KIRQL OldIrql;
@@ -302,9 +351,16 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
     // Don't size the MDL for pages we will not hand out anyway. This is only
     // an estimate, the real limit is applied under the PFN lock below.
     //
-    Floor = MiMdlAvailablePagesFloor();
-    Allowed = (SPFN_NUMBER)MmAvailablePages - (SPFN_NUMBER)Floor;
-    if (Allowed <= 0) return NULL;
+    MiWaitForMdlPages(PageCount);
+    Available = MmAvailablePages;
+    Floor = MiMdlAvailablePagesFloor(Available);
+    Allowed = (SPFN_NUMBER)Available - (SPFN_NUMBER)Floor;
+    if (Allowed <= 0)
+    {
+        /* Let the pager make room for the next try */
+        MmRebalanceMemoryConsumers();
+        return NULL;
+    }
     if (PageCount > (PFN_NUMBER)Allowed) PageCount = (PFN_NUMBER)Allowed;
 
     do
@@ -339,6 +395,7 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
     // Lock the PFN database
     //
     OldIrql = MiAcquirePfnLock();
+    Floor = MiMdlAvailablePagesFloor(MmAvailablePages);
 
     //
     // The pages are nonpageable for as long as the caller holds them, so

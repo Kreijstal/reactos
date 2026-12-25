@@ -2138,6 +2138,9 @@ MmPagerGoal(VOID);
 /* Resident available pages MmAllocatePagesForMdl(Ex) never charges */
 #define MI_MDL_RESIDENT_AVAILABLE_RESERVE 256
 
+/* How often 10 ms an MDL allocation waits for the pager to make room */
+#define MI_MDL_WAIT_MAX_ROUNDS 20
+
 /* A process that holds more than this fraction of RAM waits at the raised level.
  * It has to be small: the pages of others leave only that much to use up before
  * the lower level is reached, where everybody waits alike. */
