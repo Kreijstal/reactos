@@ -633,8 +633,6 @@ IncreaseMftSize(PDEVICE_EXTENSION Vcb, BOOLEAN CanWait)
         }
     }
 
-    NtfsDumpFileAttributes(Vcb, Vcb->MasterFileTable);
-
     // Update the file record with the new attribute sizes
     Status = UpdateFileRecord(Vcb, Vcb->VolumeFcb->MFTIndex, Vcb->MasterFileTable);
     if (!NT_SUCCESS(Status))
@@ -3651,7 +3649,7 @@ AddNewMftEntryInternal(PFILE_RECORD_HEADER FileRecord,
     MftIndex = RtlFindClearBitsAndSet(&Bitmap, 1, 24);
     if ((LONG)MftIndex == -1)
     {
-        DPRINT1("Couldn't find free space in MFT for file record, increasing MFT size.\n");
+        DPRINT("Couldn't find free space in MFT for file record, increasing MFT size.\n");
 
         ExFreePoolWithTag(BitmapBuffer, TAG_NTFS);
         ReleaseAttributeContext(BitmapContext);
