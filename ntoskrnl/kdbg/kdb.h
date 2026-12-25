@@ -64,6 +64,7 @@ typedef enum _KD_CONTINUE_TYPE
 extern volatile PCHAR KdbInitFileBuffer;
 
 extern PEPROCESS KdbCurrentProcess;
+extern PEPROCESS KdbOriginalProcess;
 extern PETHREAD KdbCurrentThread;
 extern LONG KdbLastBreakPointNr;
 extern ULONG KdbNumSingleSteps;

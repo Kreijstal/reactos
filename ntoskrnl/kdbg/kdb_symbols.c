@@ -48,6 +48,10 @@ KdbpSymSearchModuleList(
     {
         *pLdrEntry = CONTAINING_RECORD(current_entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
 
+        /* The list of a process can be paged out or damaged */
+        if (!MmIsAddressValid(*pLdrEntry) || !MmIsAddressValid((PUCHAR)(*pLdrEntry + 1) - 1))
+            return FALSE;
+
         if ((Address && Address >= (PVOID)(*pLdrEntry)->DllBase && Address < (PVOID)((ULONG_PTR)(*pLdrEntry)->DllBase + (*pLdrEntry)->SizeOfImage)) ||
             (Index >= 0 && (*Count)++ == Index))
         {
@@ -110,9 +114,16 @@ KdbpSymFindModule(
 
     /* That didn't succeed. Try the module list of the current process now. */
     CurrentProcess = PsGetCurrentProcess();
+    if (KdbCurrentProcess != KdbOriginalProcess)
+        CurrentProcess = KdbCurrentProcess; /* KDB shows another process */
 
-    if(!CurrentProcess || !CurrentProcess->Peb || !CurrentProcess->Peb->Ldr)
+    if (!CurrentProcess || !CurrentProcess->Peb ||
+        !MmIsAddressValid(&CurrentProcess->Peb->Ldr) ||
+        !CurrentProcess->Peb->Ldr ||
+        !MmIsAddressValid(&CurrentProcess->Peb->Ldr->InLoadOrderModuleList))
+    {
         return FALSE;
+    }
 
     return KdbpSymSearchModuleList(CurrentProcess->Peb->Ldr->InLoadOrderModuleList.Flink,
                                    &CurrentProcess->Peb->Ldr->InLoadOrderModuleList,
