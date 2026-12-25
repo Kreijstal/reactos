@@ -518,15 +518,10 @@ static void Test_ThreadContext(void)
     CONTEXT Context;
     HANDLE Thread;
     ULONG_PTR Pc;
-    DWORD Cs;
-
 #if defined(_M_IX86)
-    Cs = IsWow64 ? 0x23 : 0x1b;
+    DWORD Cs = IsWow64 ? 0x23 : 0x1b;
 #elif defined(_M_AMD64)
-    Cs = 0x33;
-#else
-    skip("No segment registers\n");
-    return;
+    DWORD Cs = 0x33;
 #endif
 
     ContextEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -542,10 +537,14 @@ static void Test_ThreadContext(void)
     ok_int(GetThreadContext(Thread, &Context), TRUE);
 #if defined(_M_IX86)
     Pc = Context.Eip;
-#else
+#elif defined(_M_AMD64)
     Pc = Context.Rip;
+#else
+    Pc = Context.Pc;
 #endif
+#if defined(_M_IX86) || defined(_M_AMD64)
     ok(Context.SegCs == Cs, "waiting: SegCs 0x%lx, expected 0x%lx\n", (ULONG)Context.SegCs, Cs);
+#endif
     ok(InModule(Ntdll, Pc), "waiting: pc %p is not in ntdll %p\n", (PVOID)Pc, Ntdll);
     ResumeThread(Thread);
     SetEvent(ContextEvent);
@@ -565,10 +564,14 @@ static void Test_ThreadContext(void)
     ok_int(GetThreadContext(Thread, &Context), TRUE);
 #if defined(_M_IX86)
     Pc = Context.Eip;
-#else
+#elif defined(_M_AMD64)
     Pc = Context.Rip;
+#else
+    Pc = Context.Pc;
 #endif
+#if defined(_M_IX86) || defined(_M_AMD64)
     ok(Context.SegCs == Cs, "spinning: SegCs 0x%lx, expected 0x%lx\n", (ULONG)Context.SegCs, Cs);
+#endif
     ok(InModule(Exe, Pc), "spinning: pc %p is not in the test %p\n", (PVOID)Pc, Exe);
     SpinStop = 1;
     ResumeThread(Thread);
@@ -578,7 +581,7 @@ static void Test_ThreadContext(void)
 
 static volatile ULONG_PTR SetContextValue;
 
-/* The new Eip of a thread: the value comes in ecx (rcx on amd64) */
+/* The new Eip of a thread: the value comes in ecx (rcx on amd64, x0 on arm64) */
 static void __fastcall SetContextTarget(ULONG_PTR Value)
 {
     SetContextValue = Value;
@@ -601,6 +604,10 @@ static void SetContextToTarget(HANDLE Thread, ULONG_PTR Value, PCSTR What)
     Context.Rip = (ULONG_PTR)SetContextTarget;
     Context.Rcx = Value;
     Context.Rsp = ((Context.Rsp - 0x400) & ~15) - sizeof(PVOID);
+#elif defined(_M_ARM64)
+    Context.Pc = (ULONG_PTR)SetContextTarget;
+    Context.X0 = Value;
+    Context.Sp = (Context.Sp - 0x400) & ~15;
 #endif
     ok(SetThreadContext(Thread, &Context), "%s: SetThreadContext failed: %lu\n", What, GetLastError());
 }
@@ -612,8 +619,8 @@ static void Test_SetThreadContext(void)
     HANDLE Thread;
     DWORD Code;
 
-#if !defined(_M_IX86) && !defined(_M_AMD64)
-    skip("No x86 context\n");
+#if !defined(_M_IX86) && !defined(_M_AMD64) && !defined(_M_ARM64)
+    skip("Not implemented for this processor\n");
     return;
 #endif
 
@@ -638,6 +645,9 @@ static void Test_SetThreadContext(void)
 #elif defined(_M_AMD64)
     ok(Context.Rip == (ULONG_PTR)SetContextTarget, "waiting: Rip %p\n", (PVOID)Context.Rip);
     ok(Context.Rcx == 0x1234, "waiting: Rcx %p\n", (PVOID)Context.Rcx);
+#elif defined(_M_ARM64)
+    ok(Context.Pc == (ULONG_PTR)SetContextTarget, "waiting: Pc %p\n", (PVOID)Context.Pc);
+    ok(Context.X0 == 0x1234, "waiting: X0 %p\n", (PVOID)Context.X0);
 #endif
     ResumeThread(Thread);
     SetEvent(ContextEvent);

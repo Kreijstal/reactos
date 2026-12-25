@@ -7,6 +7,8 @@
 
 #include "precomp.h"
 
+#if defined(_M_IX86) || defined(_M_AMD64)
+
 static
 VOID
 NTAPI
@@ -75,7 +77,13 @@ Test_DebugRegisters(void)
     CloseHandle(Thread);
 }
 
+#endif /* _M_IX86 || _M_AMD64 */
+
 START_TEST(NtSetContextThread)
 {
+#if defined(_M_IX86) || defined(_M_AMD64)
     Test_DebugRegisters();
+#else
+    skip("DR6 and DR7 are x86 registers\n");
+#endif
 }

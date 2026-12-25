@@ -147,7 +147,7 @@ GetLoopFunctionRange(
     _Out_ PULONG_PTR Begin,
     _Out_ PULONG_PTR End)
 {
-#ifdef _WIN64
+#ifdef _M_AMD64
     PRUNTIME_FUNCTION Function;
     ULONG64 ImageBase;
 
