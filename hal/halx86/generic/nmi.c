@@ -28,7 +28,9 @@ HalHandleNMI(
     IN PVOID NmiInfo)
 {
     UNREFERENCED_PARAMETER(NmiInfo);
-#ifndef _MINIHAL_
+#if !defined(_MINIHAL_) && defined(_M_AMD64)
+    KeBugCheckEx(NMI_HARDWARE_FAILURE, 0x4F4454, 0, 0, 0);
+#elif !defined(_MINIHAL_)
     SYSTEM_CONTROL_PORT_B_REGISTER SystemControl;
 
     /* Don't recurse */

@@ -107,6 +107,9 @@ KiDpcInterruptHandler(VOID)
     KeLowerIrql(OldIrql);
 }
 
+/* The processor that crashes the system because of an NMI, plus 1 */
+static volatile LONG KiNmiCrashOwner;
+
 VOID
 KiNmiInterruptHandler(
     _In_ PKTRAP_FRAME TrapFrame,
@@ -135,8 +138,23 @@ KiNmiInterruptHandler(
         goto Exit;
     }
 
-    /* Handle the NMI */
-    KiHandleNmi();
+    /* Call the registered callbacks */
+    if (!KiHandleNmi())
+    {
+        /* Nobody knows what it is about, so the HAL crashes the system. An NMI
+         * can come to all processors at once. Then only one of them may do so:
+         * it freezes the others with an NMI, which they can't get in here. */
+        while (InterlockedCompareExchange(&KiNmiCrashOwner,
+                                          KeGetCurrentPrcb()->Number + 1,
+                                          0) != 0)
+        {
+            if (KiProcessorFreezeHandler(TrapFrame, ExceptionFrame))
+                goto Exit;
+            YieldProcessor();
+        }
+
+        HalHandleNMI(NULL);
+    }
 
 Exit:
     /* Check if we need to swap GS back */
