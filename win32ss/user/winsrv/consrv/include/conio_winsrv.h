@@ -136,6 +136,7 @@ typedef struct _CONSRV_CONSOLE
     LIST_ENTRY PtyRows;             /* Rows that scrolled off the screen, for the headless host to fetch */
     ULONG PtyRowCount;
     BOOLEAN PtyKeepRows;            /* The headless host fetches them */
+    BOOLEAN PtyHostGone;            /* The headless host has gone: no more processes can attach */
     PCONSOLE_PROCESS_DATA NotifiedLastCloseProcess; /* Pointer to the unique process that needs to be notified when the console leader process is killed */
     BOOLEAN NotifyLastClose;        /* TRUE if the console should send a control event when the console leader process is killed */
     BOOLEAN HasFocus;               /* TRUE if the console has focus (is in the foreground) */
@@ -203,6 +204,8 @@ NTSTATUS NTAPI
 ConSrvConsoleProcessCtrlEvent(IN PCONSRV_CONSOLE Console,
                               IN ULONG ProcessGroupId,
                               IN ULONG CtrlEvent);
+NTSTATUS
+ConSrvCloseConsoleProcesses(IN PCONSRV_CONSOLE Console);
 VOID
 ConSrvSetProcessFocus(IN PCSR_PROCESS CsrProcess,
                       IN BOOLEAN SetForeground);

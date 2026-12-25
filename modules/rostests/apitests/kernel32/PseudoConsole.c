@@ -384,6 +384,108 @@ OwnClosePty(PVOID Handle)
     CloseHandle(Pty->Process);
 }
 
+static HANDLE CloseEvent;
+static BOOL StayInHandler;
+
+static BOOL WINAPI
+StayHandler(DWORD Event)
+{
+    if (Event != CTRL_CLOSE_EVENT) return FALSE;
+    SetEvent(CloseEvent);
+    if (StayInHandler) Sleep(60000);
+    /* "I have dealt with it" does not keep a program alive */
+    return TRUE;
+}
+
+/* A program that does not want to end */
+static DWORD
+StayChild(BOOL Hang)
+{
+    DWORD Written;
+
+    StayInHandler = Hang;
+    CloseEvent = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"PseudoConsoleClose");
+    if (!CloseEvent || !SetConsoleCtrlHandler(StayHandler, TRUE)) return 1;
+    if (!WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), L"PTY_STAY\r\n", 10, &Written, NULL)) return 2;
+    Sleep(60000);
+    return 3;
+}
+
+/* When a terminal is closed or crashes, its programs must not go on */
+static VOID
+TestStay(BOOL KillHost, BOOL Hang)
+{
+    HANDLE In = NULL, Out = NULL, Writer = NULL, Reader = NULL;
+    COORD Size = {80, 25};
+    BYTE Attributes[128];
+    STARTUPINFOEXW Startup = {0};
+    PROCESS_INFORMATION Process[2];
+    WCHAR Path[MAX_PATH], Command[MAX_PATH + 48];
+    SIZE_T Bytes = sizeof(Attributes);
+    PVOID Handle = NULL;
+    OWN_PTY *Pty;
+    DWORD Wait, Start, Time;
+    BOOL Success;
+    HRESULT hr;
+    UINT i, Count = 0;
+
+    CloseEvent = CreateEventW(NULL, TRUE, FALSE, L"PseudoConsoleClose");
+    ok(CloseEvent != NULL, "CreateEvent error %lu\n", GetLastError());
+    Success = CreatePipe(&In, &Writer, NULL, 0) && CreatePipe(&Reader, &Out, NULL, 0);
+    ok(Success, "CreatePipe error %lu\n", GetLastError());
+    if (!Success) return;
+    hr = OwnCreatePty(Size, In, Out, 0, &Handle);
+    ok_hex(hr, S_OK);
+    CloseHandle(In);
+    CloseHandle(Out);
+    if (FAILED(hr)) goto Done;
+    Pty = Handle;
+
+    Startup.StartupInfo.cb = sizeof(Startup);
+    Startup.lpAttributeList = (PVOID)Attributes;
+    Success = InitializeProcThreadAttributeList(Startup.lpAttributeList, 1, 0, &Bytes) &&
+              UpdateProcThreadAttribute(Startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                        Pty, sizeof(Pty), NULL, NULL);
+    ok(Success, "Attribute list error %lu\n", GetLastError());
+    GetModuleFileNameW(NULL, Path, ARRAYSIZE(Path));
+    StringCchPrintfW(Command, ARRAYSIZE(Command), L"\"%ls\" PseudoConsole %ls", Path, Hang ? L"hang" : L"stay");
+    /* A handler that hangs costs the time of a hung application each time */
+    for (i = 0; i < (Hang ? 1u : 2u); ++i)
+    {
+        Success = CreateProcessW(Path, Command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
+                                 NULL, NULL, &Startup.StartupInfo, &Process[Count]);
+        ok(Success, "CreateProcess error %lu\n", GetLastError());
+        if (!Success) continue;
+        CloseHandle(Process[Count++].hThread);
+        Success = WaitForText(Reader, "PTY_STAY");
+        ok(Success, "Client %u did not start\n", i);
+    }
+
+    Start = GetTickCount();
+    if (KillHost) TerminateProcess(Pty->Process, 1);
+    CloseHandle(Pty->Reference);
+    CloseHandle(Pty->Signal);
+    ok_hex(WaitForSingleObject(Pty->Process, 10000), WAIT_OBJECT_0);
+    CloseHandle(Pty->Process);
+    for (i = 0; i < Count; ++i)
+    {
+        Wait = WaitForSingleObject(Process[i].hProcess, 15000);
+        ok(Wait == WAIT_OBJECT_0, "Client %u goes on without a terminal\n", i);
+        if (Wait != WAIT_OBJECT_0) TerminateProcess(Process[i].hProcess, 9);
+        CloseHandle(Process[i].hProcess);
+    }
+    Time = GetTickCount() - Start;
+    trace("The clients ended after %lu ms\n", Time);
+    if (Hang)
+        ok(Time >= 3000, "The handler only had %lu ms\n", Time);
+    ok(WaitForSingleObject(CloseEvent, 0) == WAIT_OBJECT_0, "The clients were not told\n");
+
+Done:
+    CloseHandle(Writer);
+    CloseHandle(Reader);
+    CloseHandle(CloseEvent);
+}
+
 START_TEST(PseudoConsole)
 {
     HMODULE Kernel = GetModuleHandleW(L"kernel32.dll");
@@ -411,6 +513,8 @@ START_TEST(PseudoConsole)
             ExitProcess(FloodChild());
         if (!strcmp(Argv[2], "size"))
             ExitProcess(SizeChild());
+        if (!strcmp(Argv[2], "stay") || !strcmp(Argv[2], "hang"))
+            ExitProcess(StayChild(Argv[2][0] == 'h'));
         if (!strcmp(Argv[2], "idle"))
         {
             if (!WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), L"PTY_IDLE\r\n", 10, &Written, NULL))
@@ -431,6 +535,9 @@ START_TEST(PseudoConsole)
     TestLargeSize(CreatePty, ClosePty);
     EnumWindows(CountConsoles, (LPARAM)&ConsolesBefore);
     TestLargeSize(OwnCreatePty, OwnClosePty);
+    TestStay(FALSE, FALSE);
+    TestStay(TRUE, FALSE);
+    TestStay(FALSE, TRUE);
 
     Success = CreatePipe(&In, &Writer, NULL, 0) && CreatePipe(&Reader, &Out, NULL, 0);
     ok(Success, "CreatePipe error %lu\n", GetLastError());
