@@ -57,6 +57,7 @@ list(APPEND SOURCE
     MultiByteToWideChar.c
     NewThreadContext.c
     ObjectLabel.c
+    PagerIdle.c
     CrashHelperPipe.c
     Pipes.c
     PrivateNamespace.c
