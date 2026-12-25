@@ -57,7 +57,7 @@ typedef struct _FEEDER
 } FEEDER, *PFEEDER;
 
 static PFN_CANCELIOEX pCancelIoEx;
-static ULONG g_Hung, g_BadStatus, g_IssueErrors;
+static ULONG g_Hung, g_HungThreads, g_BadStatus, g_IssueErrors;
 static ULONG g_Completed, g_Cancelled, g_Closed, g_Other;
 
 static
@@ -311,7 +311,14 @@ RunIteration(ULONG Iteration, BOOL Accept, LPFN_ACCEPTEX AcceptEx)
     if (Wait >= WAIT_OBJECT_0 + PENDING)
     {
         /* Leave everything alone; the process exit cleans up */
-        g_Hung++;
+        for (i = 0; i < PENDING; i++)
+        {
+            if (WaitForSingleObject(Events[i], 0) == WAIT_OBJECT_0)
+                continue;
+            trace("iteration %lu, mode %d: request %lu is pending, status 0x%08lx\n",
+                  Iteration, Issuer->Mode, i, (NTSTATUS)Issuer->Overlapped[i].Internal);
+            g_Hung++;
+        }
         return FALSE;
     }
     for (i = 0; i < PENDING; i++)
@@ -322,7 +329,14 @@ RunIteration(ULONG Iteration, BOOL Accept, LPFN_ACCEPTEX AcceptEx)
     Wait = WaitForMultipleObjects(_countof(Threads), Threads, TRUE, HANG_MS);
     if (Wait >= WAIT_OBJECT_0 + _countof(Threads))
     {
-        g_Hung++;
+        for (i = 0; i < _countof(Threads); i++)
+        {
+            if (WaitForSingleObject(Threads[i], 0) == WAIT_OBJECT_0)
+                continue;
+            trace("iteration %lu, mode %d: the %s thread hangs\n",
+                  Iteration, Issuer->Mode, i == 0 ? "issuing" : "feeding");
+            g_HungThreads++;
+        }
         return FALSE;
     }
 
@@ -353,7 +367,7 @@ Test_CancelRace(BOOL Accept)
     DWORD Bytes;
     ULONG Iteration;
 
-    g_Hung = g_BadStatus = g_IssueErrors = 0;
+    g_Hung = g_HungThreads = g_BadStatus = g_IssueErrors = 0;
     g_Completed = g_Cancelled = g_Closed = g_Other = 0;
 
     if (Accept)
@@ -389,6 +403,7 @@ Test_CancelRace(BOOL Accept)
     ok(Iteration == ITERATIONS, "%s: stopped after %lu iterations\n",
        Accept ? "accept" : "recv", Iteration);
     ok(g_Hung == 0, "%s: %lu requests never completed\n", Accept ? "accept" : "recv", g_Hung);
+    ok(g_HungThreads == 0, "%s: %lu threads never ended\n", Accept ? "accept" : "recv", g_HungThreads);
     ok(g_BadStatus == 0, "%s: %lu requests completed as pending\n",
        Accept ? "accept" : "recv", g_BadStatus);
     ok(g_IssueErrors == 0, "%s: %lu requests failed to start\n",
