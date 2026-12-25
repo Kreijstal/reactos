@@ -29,6 +29,10 @@ DefaultDestDir = 12
 %GEN_SCSIADAPTER.DeviceDesc% = NO_DRV,,GEN_SCSIADAPTER
 %PCI\VEN_104B&CC_0100.DeviceDesc% = BusLogic_Inst,PCI\VEN_104B&CC_0100
 %PCI\CC_010802.DeviceDesc% = StorNvme_Inst,PCI\CC_010802
+%PCI\VEN_103C&DEV_323A.DeviceDesc% = Hpsa_Inst,PCI\VEN_103C&DEV_323A
+%PCI\VEN_103C&DEV_323B.DeviceDesc% = Hpsa_Inst,PCI\VEN_103C&DEV_323B
+%PCI\VEN_103C&DEV_323C.DeviceDesc% = Hpsa_Inst,PCI\VEN_103C&DEV_323C
+%PCI\VEN_103C&DEV_3239.DeviceDesc% = Hpsa_Inst,PCI\VEN_103C&DEV_3239
 
 ;--------------------------- SCSIPORT DRIVER ----------------------------
 
@@ -88,6 +92,25 @@ ErrorControl   = 1
 ServiceBinary  = %12%\stornvme.sys
 LoadOrderGroup = SCSI Miniport
 
+;------------------------ HP SMART ARRAY (CISS) DRIVER ------------------------
+
+[Hpsa_Inst.NT]
+CopyFiles = Hpsa_CopyFiles.NT, Storport_CopyFiles.NT
+
+[Hpsa_CopyFiles.NT]
+hpsa.sys
+
+[Hpsa_Inst.NT.Services]
+AddService = hpsa, 0x00000002, Hpsa_Service_Inst
+AddService = storport, , Storport_Service_Inst
+
+[Hpsa_Service_Inst]
+ServiceType    = 1
+StartType      = 0
+ErrorControl   = 1
+ServiceBinary  = %12%\hpsa.sys
+LoadOrderGroup = SCSI Miniport
+
 ;--------------------------- BUSLOGIC DRIVER ----------------------------
 
 [BusLogic_Inst.NT]
@@ -121,6 +144,10 @@ GEN_SCSIADAPTER.DeviceDesc = "SCSI/RAID Host Controller"
 
 PCI\VEN_104B&CC_0100.DeviceDesc = "BusLogic SCSI Controller"
 PCI\CC_010802.DeviceDesc = "Standard NVM Express Controller"
+PCI\VEN_103C&DEV_323A.DeviceDesc = "HP Smart Array Gen6/Gen7 Controller (P410, P411, P812)"
+PCI\VEN_103C&DEV_323B.DeviceDesc = "HP Smart Array Gen8 Controller (P420i, P420, P822)"
+PCI\VEN_103C&DEV_323C.DeviceDesc = "HP Smart Array Gen8 Controller (P430i, P430, P830)"
+PCI\VEN_103C&DEV_3239.DeviceDesc = "HP Smart Array Gen9 Controller (P440ar, P840, H240)"
 
 [Strings.0404]
 SCSIClassName = "SCSI / RAID 控制器"
