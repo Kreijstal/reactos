@@ -5540,8 +5540,13 @@ NtQueryVirtualMemory(IN HANDLE ProcessHandle,
                                                    ReturnLength);
             break;
         case MemoryWorkingSetList:
+            DPRINT1("Unhandled memory information class %d\n", MemoryInformationClass);
+            Status = STATUS_NOT_IMPLEMENTED;
+            break;
+
         default:
             DPRINT1("Unhandled memory information class %d\n", MemoryInformationClass);
+            Status = STATUS_INVALID_INFO_CLASS;
             break;
     }
 
