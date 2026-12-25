@@ -6087,7 +6087,13 @@ NTSTATUS WINAPI RtlActivateActivationContextEx( ULONG flags, TEB *teb, HANDLE ha
     frame = RtlAllocateHeap( GetProcessHeap(), HEAP_GENERATE_EXCEPTIONS, sizeof(*frame) );
     frame->Previous = actctx_stack->ActiveFrame;
     frame->ActivationContext = handle;
+#ifdef __REACTOS__
+    frame->Flags = RTL_ACTIVATION_CONTEXT_STACK_FRAME_FLAG_ACTIVATED |
+                   RTL_ACTIVATION_CONTEXT_STACK_FRAME_FLAG_HEAP_ALLOCATED |
+                   RTL_ACTIVATION_CONTEXT_STACK_FRAME_FLAG_RELEASE_ON_DEACTIVATION;
+#else
     frame->Flags = 0;
+#endif
 
     DPRINT("ActiveSP %p: ACTIVATE (ActiveFrame %p -> NewFrame %p, Context %p)\n",
         teb->ActivationContextStackPointer, teb->ActivationContextStackPointer->ActiveFrame,
@@ -6100,6 +6106,18 @@ NTSTATUS WINAPI RtlActivateActivationContextEx( ULONG flags, TEB *teb, HANDLE ha
     TRACE( "%p cookie=%Ix\n", handle, *cookie );
     return STATUS_SUCCESS;
 }
+
+#ifdef __REACTOS__
+/* The frames of RtlActivateActivationContextUnsafeFast belong to its caller, usually
+ * they are on the stack, and they have no reference to their activation context */
+static void free_actctx_frame( RTL_ACTIVATION_CONTEXT_STACK_FRAME *frame )
+{
+    if (frame->Flags & RTL_ACTIVATION_CONTEXT_STACK_FRAME_FLAG_RELEASE_ON_DEACTIVATION)
+        RtlReleaseActivationContext( frame->ActivationContext );
+    if (frame->Flags & RTL_ACTIVATION_CONTEXT_STACK_FRAME_FLAG_HEAP_ALLOCATED)
+        RtlFreeHeap( GetProcessHeap(), 0, frame );
+}
+#endif
 
 /***********************************************************************
  *		RtlDeactivateActivationContext (NTDLL.@)
@@ -6133,8 +6151,12 @@ NTSTATUS WINAPI RtlDeactivateActivationContext( ULONG flags, ULONG_PTR cookie )
     while (top != actctx_stack->ActiveFrame)
     {
         frame = top->Previous;
+#ifdef __REACTOS__
+        free_actctx_frame( top );
+#else
         RtlReleaseActivationContext( top->ActivationContext );
         RtlFreeHeap( GetProcessHeap(), 0, top );
+#endif
         top = frame;
     }
 
@@ -6169,8 +6191,12 @@ void WINAPI RtlFreeActivationContextStack( ACTIVATION_CONTEXT_STACK *actctx_stac
     while (frame)
     {
         RTL_ACTIVATION_CONTEXT_STACK_FRAME *prev = frame->Previous;
+#ifdef __REACTOS__
+        free_actctx_frame( frame );
+#else
         RtlReleaseActivationContext( frame->ActivationContext );
         RtlFreeHeap( GetProcessHeap(), 0, frame );
+#endif
         frame = prev;
     }
     actctx_stack->ActiveFrame = NULL;
