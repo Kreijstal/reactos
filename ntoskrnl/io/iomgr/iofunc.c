@@ -1028,6 +1028,45 @@ IopGetFileMode(IN PFILE_OBJECT FileObject)
     return Mode;
 }
 
+/* The counterpart of the above, for a change of the mode after the open.
+ * The rules are those [MS-FSA] gives for FileModeInformation. */
+static
+NTSTATUS
+IopSetFileMode(IN PFILE_OBJECT FileObject,
+               IN ULONG Mode)
+{
+    const ULONG SyncModes = FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT;
+    ULONG Set = 0, Clear = 0;
+
+    /* The other modes are fixed when the file is opened */
+    if (Mode & ~(FILE_WRITE_THROUGH | FILE_SEQUENTIAL_ONLY | SyncModes))
+        return STATUS_INVALID_PARAMETER;
+
+    /* So is whether I/O is synchronous, only its alertability can change */
+    if ((Mode & SyncModes) == SyncModes)
+        return STATUS_INVALID_PARAMETER;
+    if (!(Mode & SyncModes) != !(FileObject->Flags & FO_SYNCHRONOUS_IO))
+        return STATUS_INVALID_PARAMETER;
+
+    if (Mode & FILE_WRITE_THROUGH)
+        Set |= FO_WRITE_THROUGH;
+    else
+        Clear |= FO_WRITE_THROUGH;
+
+    if (Mode & FILE_SEQUENTIAL_ONLY)
+        Set |= FO_SEQUENTIAL_ONLY;
+    else
+        Clear |= FO_SEQUENTIAL_ONLY;
+
+    if (Mode & FILE_SYNCHRONOUS_IO_ALERT)
+        Set |= FO_ALERTABLE_IO;
+    else
+        Clear |= FO_ALERTABLE_IO;
+
+    FileObject->Flags = (FileObject->Flags & ~Clear) | Set;
+    return STATUS_SUCCESS;
+}
+
 static
 BOOLEAN
 IopGetMountFlag(IN PDEVICE_OBJECT DeviceObject)
@@ -4040,6 +4079,14 @@ NtSetInformationFile(IN HANDLE FileHandle,
         }
 
         /* Set the IRP Status */
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
+    }
+    else if (FileInformationClass == FileModeInformation)
+    {
+        /* The mode is kept in the file object, the driver never sees this */
+        Status = IopSetFileMode(FileObject,
+                                ((PFILE_MODE_INFORMATION)Irp->AssociatedIrp.SystemBuffer)->Mode);
         Irp->IoStatus.Status = Status;
         Irp->IoStatus.Information = 0;
     }
