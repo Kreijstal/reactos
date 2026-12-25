@@ -758,6 +758,14 @@ FreeSendPacket(
     NdisUnchainBufferAtFront(Packet, &Buffer);
     NdisQueryBufferSafe(Buffer, &Va, &Length, NormalPagePriority);
     NdisFreeBuffer(Buffer);
+    /* There can be more, see SplitPacket */
+    for (;;)
+    {
+        NdisUnchainBufferAtFront(Packet, &Buffer);
+        if (Buffer == NULL)
+            break;
+        NdisFreeBuffer(Buffer);
+    }
     NdisFreePacket(Packet);
     ExFreePoolWithTag(Va, TAG_LOOP);
 }
@@ -784,6 +792,41 @@ MakePacket(
     }
     NdisChainBufferAtFront(Packet, Buffer);
     return Packet;
+}
+
+/* Describes the Length bytes at Data with buffers of First, 1 and the other bytes */
+static
+VOID
+SplitPacket(
+    _In_ PNDIS_PACKET Packet,
+    _In_ PUCHAR Data,
+    _In_ ULONG Length,
+    _In_ ULONG First)
+{
+    PNDIS_BUFFER Old, Parts[3];
+    NDIS_STATUS Status;
+
+    NdisAllocateBuffer(&Status, &Parts[0], TxBufferPool, Data, First);
+    if (Status != NDIS_STATUS_SUCCESS)
+        return;
+    NdisAllocateBuffer(&Status, &Parts[1], TxBufferPool, Data + First, 1);
+    if (Status != NDIS_STATUS_SUCCESS)
+    {
+        NdisFreeBuffer(Parts[0]);
+        return;
+    }
+    NdisAllocateBuffer(&Status, &Parts[2], TxBufferPool, Data + First + 1, Length - First - 1);
+    if (Status != NDIS_STATUS_SUCCESS)
+    {
+        NdisFreeBuffer(Parts[1]);
+        NdisFreeBuffer(Parts[0]);
+        return;
+    }
+    NdisUnchainBufferAtFront(Packet, &Old);
+    NdisFreeBuffer(Old);
+    NdisChainBufferAtBack(Packet, Parts[0]);
+    NdisChainBufferAtBack(Packet, Parts[1]);
+    NdisChainBufferAtBack(Packet, Parts[2]);
 }
 
 static
@@ -822,6 +865,8 @@ SendFrame(
         ExFreePoolWithTag(Frame, TAG_LOOP);
         return FALSE;
     }
+
+    SplitPacket(Packet, (PUCHAR)Frame, Length, 40);
 
     InterlockedIncrement(&SendsOutstanding);
     NdisSend(&Status, Primary->Handle, Packet);
@@ -992,6 +1037,51 @@ ProtoReceivePacket(
     return 0;
 }
 
+/* Fetches a part of a frame that we have all PacketSize bytes of, at Expected */
+static
+VOID
+CheckTransfer(
+    _In_ PTEST_BINDING Binding,
+    _In_ NDIS_HANDLE MacReceiveContext,
+    _In_ PUCHAR Expected,
+    _In_ UINT PacketSize)
+{
+    const UINT Offset = 11, Length = PacketSize - Offset;
+    UINT BytesTransferred = 0;
+    PNDIS_PACKET Packet;
+    PNDIS_BUFFER Buffer;
+    NDIS_STATUS Status;
+    PUCHAR Data;
+
+    Data = ExAllocatePoolWithTag(NonPagedPool, FRAME_MAX, TAG_LOOP);
+    if (Data == NULL)
+        return;
+    RtlFillMemory(Data, FRAME_MAX, 0xCC);
+    Packet = MakePacket(Data, Length);
+    if (Packet != NULL)
+    {
+        /* The buffers end elsewhere than those of the sender */
+        SplitPacket(Packet, Data, Length, 23);
+        NdisTransferData(&Status, Binding->Handle, MacReceiveContext, Offset, Length,
+                         Packet, &BytesTransferred);
+        InterlockedIncrement(&Results.Transfers);
+        if (Status != NDIS_STATUS_SUCCESS || BytesTransferred != Length)
+            InterlockedIncrement(&Results.TransferFailures);
+        else if (RtlCompareMemory(Data, Expected + Offset, Length) != Length || Data[Length] != 0xCC)
+            InterlockedIncrement(&Results.WrongTransfers);
+
+        for (;;)
+        {
+            NdisUnchainBufferAtFront(Packet, &Buffer);
+            if (Buffer == NULL)
+                break;
+            NdisFreeBuffer(Buffer);
+        }
+        NdisFreePacket(Packet);
+    }
+    ExFreePoolWithTag(Data, TAG_LOOP);
+}
+
 static
 NDIS_STATUS
 NTAPI
@@ -1047,6 +1137,10 @@ ProtoReceive(
             NdisFreeBuffer(Buffer);
             NdisFreePacket(Packet);
         }
+    }
+    else if (Binding->Primary && !Closing)
+    {
+        CheckTransfer(Binding, MacReceiveContext, Data + FRAME_HEADER, PacketSize);
     }
     if (!Closing && !FrameIntact(Data, PacketSize + FRAME_HEADER))
         InterlockedIncrement(&Results.Damaged);

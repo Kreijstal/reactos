@@ -104,7 +104,9 @@ typedef struct _NDIS5LOOP_RESULTS
     LONG InlineRequests;
     LONG RequestFailures;
     LONG CompleteSends;         /* From the receive complete handler */
+    LONG Transfers;             /* Of a part of a frame that NDIS has */
     LONG TransferFailures;
+    LONG WrongTransfers;
     LONG StaleCalls;            /* For a binding that is closed */
     LONG CloseStatus;           /* NdisCloseAdapter in the receive handler */
     LONG CloseCompletes;

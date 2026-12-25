@@ -282,6 +282,7 @@ UINT CopyPacketToBufferChain(
         if (Length == 0)
             break;
 
+        DstData += Count;
         DstSize -= Count;
         if (DstSize == 0) {
             /* No more bytes in destination buffer. Proceed to
@@ -293,6 +294,7 @@ UINT CopyPacketToBufferChain(
             NdisQueryBuffer(DstBuffer, (PVOID)&DstData, &DstSize);
         }
 
+        SrcData += Count;
         SrcSize -= Count;
         if (SrcSize == 0) {
             /* No more bytes in source buffer. Proceed to

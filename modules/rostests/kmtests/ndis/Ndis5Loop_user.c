@@ -122,6 +122,7 @@ RunTest(
     ok_eq_long(Results->StaleCalls, 0L);
     ok_eq_long(Results->RequestFailures, 0L);
     ok_eq_long(Results->TransferFailures, 0L);
+    ok_eq_long(Results->WrongTransfers, 0L);
     return Results->OpenStatus == STATUS_SUCCESS;
 }
 
@@ -648,6 +649,7 @@ START_TEST(Ndis5Loop)
                 ok_eq_long(Results.CompleteSends, Lookahead);
                 ok_eq_long(Results.Received, NDIS5LOOP_HOPS + 1 + Lookahead);
                 ok(Results.InlineRequests > 0, "No request from the receive handler\n");
+                ok(Results.Transfers > 0, "No transfer\n");
             }
 
             trace("Close, mode %lu\n", Mode);

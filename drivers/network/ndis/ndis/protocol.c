@@ -982,7 +982,7 @@ ProTransferData(
  * ARGUMENTS:
  *     MacBindingHandle  = Adapter binding handle
  *     MacReceiveContext = MAC receive context
- *     ByteOffset        = Offset in packet to place data
+ *     ByteOffset        = Offset in the received data, after the header, to copy from
  *     BytesToTransfer   = Number of bytes to copy into packet
  *     Packet            = Pointer to NDIS packet descriptor
  *     BytesTransferred  = Address of buffer to place number of bytes copied
@@ -1010,12 +1010,14 @@ ProTransferData(
 
     if (Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()]) {
 	NDIS_DbgPrint(MAX_TRACE, ("LoopPacket\n"));
-        /* NDIS is responsible for looping this packet */
+        /* We indicate this packet ourselves: it is looped back, or the miniport
+         * indicated it as a packet. The offset counts from the end of the header,
+         * and the protocol wants the data at the start of its own packet. */
         NdisCopyFromPacketToPacket(Packet,
-                                   ByteOffset + Adapter->MediumHeaderSize,
-                                   BytesToTransfer + Adapter->MediumHeaderSize,
-                                   Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()],
                                    0,
+                                   BytesToTransfer,
+                                   Adapter->NdisMiniportBlock.IndicatedPacket[NdisCurrentProcessorIndex()],
+                                   Adapter->MediumHeaderSize + ByteOffset,
                                    BytesTransferred);
         return NDIS_STATUS_SUCCESS;
     }
@@ -1729,7 +1731,7 @@ NdisTransferData(
  *     Status            = Address of buffer for status information
  *     NdisBindingHandle = Adapter binding handle
  *     MacReceiveContext = MAC receive context
- *     ByteOffset        = Offset in packet to place data
+ *     ByteOffset        = Offset in the received data, after the header, to copy from
  *     BytesToTransfer   = Number of bytes to copy into packet
  *     Packet            = Pointer to NDIS packet descriptor
  *     BytesTransferred  = Address of buffer to place number of bytes copied
