@@ -32,6 +32,7 @@ list(APPEND SOURCE
     sendflood.c
     sockopt.c
     streamclose.c
+    threadexit.c
     udpburst.c
     udplength.c
     udporder.c

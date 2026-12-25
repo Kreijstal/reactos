@@ -221,12 +221,9 @@ typedef struct _AFD_FCB {
     AFD_IN_FLIGHT_REQUEST ConnectIrp, ListenIrp, ReceiveIrp, SendIrp, DisconnectIrp;
     PIRP AcceptIrp;
     AFD_DATA_WINDOW Send, Recv;
-    /* Bytes sitting at the tail of Send.Window whose send IRP was
-     * cancelled after the payload had already been buffered.  Nobody is
-     * waiting for them any more, but the transport still transmits them
-     * and still counts them, so SendComplete() has to be able to balance
-     * them against what it is told was sent. */
-    UINT SendOrphanedBytes;
+    /* Why the transport could not send data that a send had already put into
+     * the window.  Every later send fails with it. */
+    NTSTATUS SendStatus;
     /* The handle is closed, but the data still in the send window is being
      * sent before the connection is released; the FCB is freed once that
      * finishes and the file object is gone.  See AfdCleanupSocket(). */
@@ -432,7 +429,4 @@ AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 NTSTATUS NTAPI
 AfdPacketSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 			 PIO_STACK_LOCATION IrpSp);
-VOID
-AfdReleaseSendWindowOwnership(PAFD_FCB FCB, PIRP Irp);
-
 #endif /* _AFD_H */
