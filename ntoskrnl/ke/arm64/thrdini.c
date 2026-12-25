@@ -668,37 +668,20 @@ KiDispatchInterrupt(VOID)
     KIRQL OldIrql;
 
     /*
-     * ARM64 DPC/Dispatch Interrupt Handler
+     * The dispatch software interrupt: run the DPCs and expired timers, then
+     * end the quantum or switch to the next thread. Called by whoever lowers
+     * the IRQL below DISPATCH_LEVEL, see KiDeliverSoftwareInterrupts. The work
+     * runs at DISPATCH_LEVEL with interrupts enabled.
      *
-     * This function processes pending DPCs and handles thread scheduling.
-     * It follows the same pattern as AMD64's KiDpcInterruptHandler:
-     *
-     * 1. Save current IRQL and raise to DISPATCH_LEVEL
-     * 2. Process DPCs (retire DPC list)
-     * 3. Handle quantum end or thread switch if needed
-     * 4. Restore original IRQL at the END
-     *
-     * CRITICAL: The IRQL restoration MUST happen at the very end of this
-     * function, AFTER any KiQuantumEnd() or context switch operations.
-     * This is because:
-     * - KiQuantumEnd() raises IRQL to SYNCH_LEVEL then lowers to DISPATCH_LEVEL
-     * - KiSwapContext may change threads and IRQL state
-     *
-     * If we restore IRQL before these operations, the function will return
-     * with IRQL stuck at DISPATCH_LEVEL instead of the original IRQL,
-     * causing PAGED_CODE assertions to fail in subsequent code.
-     *
-     * This function is called from two contexts:
-     * 1. Hardware IRQ handler (interrupt.c) - already at elevated IRQL
-     * 2. KfLowerIrql (irql.c) - at the newly lowered IRQL
-     *
-     * We use direct IRQL manipulation (KiSetCurrentIrql/KiApplyIrqMaskForIrqlTransition)
-     * instead of KfLowerIrql() to avoid infinite recursion, since KfLowerIrql()
-     * calls this function when DpcInterruptRequested is set.
+     * Returns at the IRQL of the call and with interrupts disabled. What has
+     * been requested in the meantime is left to the caller, which looks again:
+     * KeLowerIrql here would call this function from inside itself, once more
+     * for each request.
      */
 
     /* Save current IRQL and raise to DISPATCH_LEVEL for DPC processing */
     OldIrql = KeGetCurrentIrql();
+    ASSERT(OldIrql <= DISPATCH_LEVEL);
     if (OldIrql < DISPATCH_LEVEL)
     {
         KfRaiseIrql(DISPATCH_LEVEL);
@@ -750,29 +733,8 @@ KiDispatchInterrupt(VOID)
         KiSwapContext(APC_LEVEL, OldThread);
     }
 
-    /*
-     * CRITICAL: Restore original IRQL at the END, after all dispatch work.
-     *
-     * Following the AMD64 KiDpcInterruptHandler pattern:
-     * 1. Disable interrupts to prevent new hardware interrupts during lowering
-     * 2. Call KeLowerIrql to restore original IRQL
-     * 3. Re-enable interrupts (ARM64-specific: DAIF.I must be explicitly cleared)
-     *
-     * Note: KeLowerIrql may check for DpcInterruptRequested and call back into
-     * KiDispatchInterrupt, but this is safe because:
-     * - DpcInterruptRequested is cleared BEFORE calling KiDispatchInterrupt in irql.c
-     * - So we won't get infinite recursion, just one level of "retry" if new DPCs
-     *   were queued during our dispatch processing
-     *
-     * If no new DPCs were queued, KeLowerIrql simply lowers the IRQL.
-     *
-     * ARM64 CRITICAL: Unlike x86/AMD64 where IRET restores RFLAGS.IF automatically,
-     * ARM64's DAIF.I bit persists after function return. We must explicitly call
-     * _enable() to unmask interrupts after KeLowerIrql() completes. Without this,
-     * the timer interrupt (PPI 27) would remain masked and never fire, causing
-     * massive delays in timer expiration (100+ second gaps between timer ticks).
-     */
+    /* PASSIVE_LEVEL to DISPATCH_LEVEL have the same interrupt mask */
     _disable();
-    KeLowerIrql(OldIrql);
-    _enable();
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+    KiSetCurrentIrql(OldIrql);
 }

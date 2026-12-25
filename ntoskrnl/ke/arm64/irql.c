@@ -412,42 +412,55 @@ KiDeliverSoftwareInterrupts(
     if (__getReg(18) == 0)
         return;
 
-    /* Pin the thread to this processor before looking at its PRCB */
     InterruptsWereEnabled = KeDisableInterrupts();
-    Prcb = KeGetCurrentPrcb();
 
-    if ((NewIrql < DISPATCH_LEVEL) &&
-        (Prcb->DpcInterruptRequested ||
-         Prcb->TimerRequest ||
-         (Prcb->DpcData[0].DpcQueueDepth > 0) ||
-         Prcb->QuantumEnd ||
-         Prcb->NextThread))
+    /*
+     * A software interrupt that is requested while another one is handled is
+     * taken when that handler has returned, on the same stack frame. So look
+     * again after each of them, instead of handling the next one from inside
+     * the last one: a thread that is preempted again each time it gets to run
+     * would use up its stack that way.
+     */
+    for (;;)
     {
-        /*
-         * Consume the request before running it; a DPC queued while the
-         * dispatcher runs sets it again and the dispatcher's own lowering
-         * delivers it. KiDispatchInterrupt raises to DISPATCH_LEVEL, enables
-         * interrupts around its work and restores NewIrql when done. It may
-         * switch threads, so nothing PRCB-derived is reused after it.
-         */
-        Prcb->DpcInterruptRequested = FALSE;
-        KiDispatchInterrupt();
-        _disable();
-    }
+        /* Interrupts are disabled, the thread stays on this processor. It can
+         * be another one than in the last round. */
+        Prcb = KeGetCurrentPrcb();
 
-    if ((NewIrql < APC_LEVEL) && (OldIrql >= APC_LEVEL))
-    {
-        Thread = KeGetCurrentThread();
-        if ((Thread != NULL) &&
-            Thread->ApcState.KernelApcPending &&
-            !Thread->SpecialApcDisable)
+        if ((NewIrql < DISPATCH_LEVEL) &&
+            (Prcb->DpcInterruptRequested ||
+             Prcb->TimerRequest ||
+             (Prcb->DpcData[0].DpcQueueDepth > 0) ||
+             Prcb->QuantumEnd ||
+             Prcb->NextThread))
         {
-            KiSetCurrentIrql(APC_LEVEL);
-            _enable();
-            KiDeliverApc(KernelMode, NULL, NULL);
-            _disable();
-            KiSetCurrentIrql(NewIrql);
+            /*
+             * Consume the request before running it. KiDispatchInterrupt
+             * works at DISPATCH_LEVEL with interrupts enabled, and comes back
+             * at NewIrql with interrupts disabled.
+             */
+            Prcb->DpcInterruptRequested = FALSE;
+            KiDispatchInterrupt();
+            continue;
         }
+
+        if ((NewIrql < APC_LEVEL) && (OldIrql >= APC_LEVEL))
+        {
+            Thread = KeGetCurrentThread();
+            if ((Thread != NULL) &&
+                Thread->ApcState.KernelApcPending &&
+                !Thread->SpecialApcDisable)
+            {
+                KiSetCurrentIrql(APC_LEVEL);
+                _enable();
+                KiDeliverApc(KernelMode, NULL, NULL);
+                _disable();
+                KiSetCurrentIrql(NewIrql);
+                continue;
+            }
+        }
+
+        break;
     }
 
     KeRestoreInterrupts(InterruptsWereEnabled);
