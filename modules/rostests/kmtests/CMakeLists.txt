@@ -330,6 +330,7 @@ list(APPEND KMTEST_SOURCE
     ntos_cc/CcPinnedDirty_user.c
     ntos_cc/CcPinRead_user.c
     ntos_cc/CcSetFileSizes_user.c
+    ntos_cc/CcPurgeSparse_user.c
     ntos_cc/CcTrimPinned_user.c
     ntos_io/FatFormatLabel_user.c
     ntos_io/FatMirrorWindows_user.c

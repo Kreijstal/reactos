@@ -280,9 +280,6 @@ _MmSetPageEntrySectionSegment(PMM_SECTION_SEGMENT Segment,
              */
             PageTable->PageEntries[PageIndex] = Entry;
             MmSetSectionAssociation(PFN_FROM_SSE(Entry), Segment, Offset);
-
-            if (Offset->QuadPart >= (Segment->LastPage << PAGE_SHIFT))
-                Segment->LastPage = (Offset->QuadPart >> PAGE_SHIFT) + 1;
         }
     }
     else if (OldEntry && !IS_SWAP_FROM_SSE(OldEntry))
@@ -290,19 +287,6 @@ _MmSetPageEntrySectionSegment(PMM_SECTION_SEGMENT Segment,
         /* We're switching to an invalid entry from a valid one */
         MmDeleteSectionAssociation(PFN_FROM_SSE(OldEntry));
         PageTable->PageEntries[PageIndex] = Entry;
-
-        if (Offset->QuadPart == ((Segment->LastPage - 1ULL) << PAGE_SHIFT))
-        {
-            /* We are unsetting the last page */
-            while (--Segment->LastPage)
-            {
-                LARGE_INTEGER CheckOffset;
-                CheckOffset.QuadPart = (Segment->LastPage - 1) << PAGE_SHIFT;
-                ULONG_PTR Entry = MmGetPageEntrySectionSegment(Segment, &CheckOffset);
-                if ((Entry != 0) && !IS_SWAP_FROM_SSE(Entry))
-                    break;
-            }
-        }
     }
     else
     {
