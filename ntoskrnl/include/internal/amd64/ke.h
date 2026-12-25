@@ -507,10 +507,12 @@ KiExceptionExit(
     _In_ PKEXCEPTION_FRAME ExceptionFrame);
 
 VOID
+NTAPI
 KiDeferFreeze(
     VOID);
 
 VOID
+NTAPI
 KiAllowFreeze(
     VOID);
 
