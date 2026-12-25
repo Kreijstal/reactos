@@ -185,7 +185,7 @@ typedef ULONG_PTR SWAPENTRY;
 #error Unsupported architecture!
 #endif
 
-#ifdef _M_AMD64
+#ifdef _WIN64
 #define InterlockedCompareExchangePte(PointerPte, Exchange, Comperand) \
     InterlockedCompareExchange64((PLONG64)(PointerPte), Exchange, Comperand)
 
