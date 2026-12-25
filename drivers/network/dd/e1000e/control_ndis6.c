@@ -13,232 +13,126 @@
 
 #include "e1000.h"
 
-/* ============================================================================
- * E1000MiniportPause - Pause the miniport adapter
- *
- * Called by NDIS when the data path needs to be temporarily stopped.
- * Must complete all pending sends and stop indicating receives.
- * ============================================================================ */
+/**
+ * @brief
+ * Waits for those that looked at the flags of the adapter before they were changed,
+ * and still use the rings.
+ */
+VOID
+E1000WaitForQueueUsers(
+    _In_ PE1000_ADAPTER Adapter)
+{
+    NdisAcquireSpinLock(&Adapter->TxQueues[0].Lock);
+    NdisReleaseSpinLock(&Adapter->TxQueues[0].Lock);
+    NdisAcquireSpinLock(&Adapter->RxQueues[0].Lock);
+    NdisReleaseSpinLock(&Adapter->RxQueues[0].Lock);
+}
+
+/**
+ * @brief
+ * Resets the device and gives it all of its settings again. Nobody may use the
+ * rings, see E1000WaitForQueueUsers. The interrupts are off afterwards.
+ */
+NDIS_STATUS
+E1000RestartHardware(
+    _In_ PE1000_ADAPTER Adapter)
+{
+    NDIS_STATUS Status;
+
+    Status = E1000ResetHardware(Adapter);
+    if (Status != NDIS_STATUS_SUCCESS)
+    {
+        DPRINT1("E1000: The reset failed, 0x%08x\n", Status);
+        return Status;
+    }
+
+    E1000StartTxQueue(&Adapter->TxQueues[0]);
+    E1000StartRxQueue(&Adapter->RxQueues[0]);
+    E1000RestoreInterruptSetup(Adapter);
+
+    /* This turns the transmitter and the receiver on */
+    E1000SetupLink(Adapter);
+    E1000SetPacketFilter(Adapter, Adapter->PacketFilter);
+    E1000SetMulticastList(Adapter, Adapter->MulticastList[0], Adapter->MulticastCount);
+    return NDIS_STATUS_SUCCESS;
+}
 
 NDIS_STATUS
 NTAPI
 E1000MiniportPause(
     _In_ NDIS_HANDLE MiniportAdapterContext,
-    _In_ PNDIS_MINIPORT_PAUSE_PARAMETERS PauseParameters
-    )
+    _In_ PNDIS_MINIPORT_PAUSE_PARAMETERS PauseParameters)
 {
-    PE1000_ADAPTER Adapter = (PE1000_ADAPTER)MiniportAdapterContext;
+    PE1000_ADAPTER Adapter = MiniportAdapterContext;
     ULONG i;
 
     UNREFERENCED_PARAMETER(PauseParameters);
 
-    DPRINT1("E1000: MiniportPause\n");
-
-    /* Set pausing flag */
-    InterlockedOr(&Adapter->Flags, E1000_FLAG_ADAPTER_PAUSING);
-
-    /* Disable interrupts to stop new work */
-    E1000DisableInterrupts(Adapter);
-
-    /* Process any pending TX completions */
-    for (i = 0; i < Adapter->TxQueueCount; i++)
-    {
-        E1000ProcessTxCompletions(&Adapter->TxQueues[i]);
-    }
-
-    /* Wait for pending operations to complete */
-    /* In a real implementation, we would wait for in-flight operations */
-
-    /* Stop transmit engine */
-    if (Adapter->IoBase != NULL)
-    {
-        E1000_WRITE_REG(Adapter, E1000_REG_TCTL, 0);
-    }
-
-    /* Clear pausing, set paused */
-    InterlockedAnd(&Adapter->Flags, ~E1000_FLAG_ADAPTER_PAUSING);
+    /* No new frames from now on, in both directions */
     InterlockedOr(&Adapter->Flags, E1000_FLAG_ADAPTER_PAUSED);
+    E1000WaitForQueueUsers(Adapter);
 
-    DPRINT1("E1000: MiniportPause complete\n");
+    /* Let the device send what it has */
+    for (i = 0; i < 50 && E1000IsAdapterStarted(Adapter) &&
+                Adapter->MediaState == MediaConnectStateConnected &&
+                !E1000IsTxQueueIdle(&Adapter->TxQueues[0]); i++)
+    {
+        NdisMSleep(10 * 1000);
+    }
+    E1000FlushTxQueue(&Adapter->TxQueues[0], NDIS_STATUS_PAUSED);
 
+    /* The pause is only complete when all frames are back */
+    while (!E1000IsRxQueueIdle(&Adapter->RxQueues[0]))
+        NdisMSleep(1000);
+
+    DPRINT("E1000: Paused\n");
     return NDIS_STATUS_SUCCESS;
 }
-
-
-/* ============================================================================
- * E1000MiniportRestart - Restart the miniport adapter
- *
- * Called by NDIS to resume the data path after a pause.
- * ============================================================================ */
 
 NDIS_STATUS
 NTAPI
 E1000MiniportRestart(
     _In_ NDIS_HANDLE MiniportAdapterContext,
-    _In_ PNDIS_MINIPORT_RESTART_PARAMETERS RestartParameters
-    )
+    _In_ PNDIS_MINIPORT_RESTART_PARAMETERS RestartParameters)
 {
-    PE1000_ADAPTER Adapter = (PE1000_ADAPTER)MiniportAdapterContext;
-    ULONG TctlValue;
+    PE1000_ADAPTER Adapter = MiniportAdapterContext;
 
     UNREFERENCED_PARAMETER(RestartParameters);
 
-    DPRINT1("E1000: MiniportRestart\n");
-
-    /* Check that we were paused */
-    if (!(InterlockedCompareExchange(&Adapter->Flags, 0, 0) & E1000_FLAG_ADAPTER_PAUSED))
-    {
-        DPRINT("E1000: MiniportRestart called but not paused\n");
-        return NDIS_STATUS_FAILURE;
-    }
-
-    /* Re-enable transmit engine */
-    if (Adapter->IoBase != NULL)
-    {
-        TctlValue = E1000_TCTL_EN |          /* Enable TX */
-                    E1000_TCTL_PSP |         /* Pad short packets */
-                    E1000_TCTL_CT_IEEE |     /* Collision threshold */
-                    E1000_TCTL_COLD_FD;      /* Collision distance (full duplex) */
-
-        E1000_WRITE_REG(Adapter, E1000_REG_TCTL, TctlValue);
-    }
-
-    /* Clear paused flag */
     InterlockedAnd(&Adapter->Flags, ~E1000_FLAG_ADAPTER_PAUSED);
 
-    /* Re-enable interrupts */
-    E1000EnableInterrupts(Adapter);
+    /* For the frames that have arrived in the meantime */
+    E1000TriggerInterrupt(Adapter);
 
-    DPRINT1("E1000: MiniportRestart complete\n");
-
+    DPRINT("E1000: Restarted\n");
     return NDIS_STATUS_SUCCESS;
 }
-
-
-/* ============================================================================
- * E1000MiniportResetEx - Reset the miniport adapter
- *
- * Called by NDIS when the adapter needs to be reset (usually due to error).
- * ============================================================================ */
 
 NDIS_STATUS
 NTAPI
 E1000MiniportResetEx(
     _In_ NDIS_HANDLE MiniportAdapterContext,
-    _Out_ PBOOLEAN AddressingReset
-    )
+    _Out_ PBOOLEAN AddressingReset)
 {
-    PE1000_ADAPTER Adapter = (PE1000_ADAPTER)MiniportAdapterContext;
+    PE1000_ADAPTER Adapter = MiniportAdapterContext;
     NDIS_STATUS Status;
-    ULONG i;
 
-    DPRINT1("E1000: MiniportResetEx\n");
+    DPRINT1("E1000: Resetting\n");
 
-    /* Set reset flag */
-    InterlockedOr(&Adapter->Flags, E1000_FLAG_ADAPTER_RESET);
-
-    /* Disable interrupts */
-    E1000DisableInterrupts(Adapter);
-
-    /* Complete pending sends with error */
-    for (i = 0; i < Adapter->TxQueueCount; i++)
-    {
-        PE1000_TX_QUEUE TxQueue = &Adapter->TxQueues[i];
-        ULONG j;
-
-        NdisAcquireSpinLock(&TxQueue->Lock);
-
-        for (j = 0; j < TxQueue->Count; j++)
-        {
-            PE1000_TX_BUFFER TxBuffer = &TxQueue->Buffers[j];
-
-            if (TxBuffer->NetBufferList != NULL)
-            {
-                NET_BUFFER_LIST_STATUS(TxBuffer->NetBufferList) = NDIS_STATUS_RESET_IN_PROGRESS;
-                NdisMSendNetBufferListsComplete(
-                    Adapter->MiniportAdapterHandle,
-                    TxBuffer->NetBufferList,
-                    0
-                    );
-                TxBuffer->NetBufferList = NULL;
-                TxBuffer->Flags = 0;
-            }
-        }
-
-        /* Reset queue state */
-        TxQueue->Head = 0;
-        TxQueue->Tail = 0;
-        TxQueue->Available = TxQueue->Count;
-
-        NdisReleaseSpinLock(&TxQueue->Lock);
-    }
-
-    /* Reset hardware */
-    Status = E1000ResetHardware(Adapter);
-    if (Status != NDIS_STATUS_SUCCESS)
-    {
-        DPRINT1("E1000: MiniportResetEx - Hardware reset failed 0x%08x\n", Status);
-        InterlockedAnd(&Adapter->Flags, ~E1000_FLAG_ADAPTER_RESET);
-        return Status;
-    }
-
-    /* Restore link */
-    E1000SetupLink(Adapter);
-
-    /* Restore packet filter */
-    E1000SetPacketFilter(Adapter, Adapter->PacketFilter);
-
-    /* Restore multicast list */
-    E1000SetMulticastList(Adapter, Adapter->MulticastList[0], Adapter->MulticastCount);
-
-    /* Reinitialize descriptor rings */
-    for (i = 0; i < Adapter->TxQueueCount; i++)
-    {
-        PE1000_TX_QUEUE TxQueue = &Adapter->TxQueues[i];
-
-        /* Clear and reprogram TX descriptors */
-        NdisZeroMemory((PVOID)TxQueue->Descriptors,
-                       sizeof(E1000_TRANSMIT_DESCRIPTOR) * TxQueue->Count);
-
-        if (i == 0)
-        {
-            E1000_WRITE_REG(Adapter, E1000_REG_TDBAL, (ULONG)TxQueue->DescriptorsPa.LowPart);
-            E1000_WRITE_REG(Adapter, E1000_REG_TDBAH, (ULONG)TxQueue->DescriptorsPa.HighPart);
-            E1000_WRITE_REG(Adapter, E1000_REG_TDLEN,
-                            sizeof(E1000_TRANSMIT_DESCRIPTOR) * TxQueue->Count);
-            E1000_WRITE_REG(Adapter, E1000_REG_TDH, 0);
-            E1000_WRITE_REG(Adapter, E1000_REG_TDT, 0);
-        }
-    }
-
-    for (i = 0; i < Adapter->RxQueueCount; i++)
-    {
-        PE1000_RX_QUEUE RxQueue = &Adapter->RxQueues[i];
-
-        /* Reprogram RX descriptors */
-        if (i == 0)
-        {
-            E1000_WRITE_REG(Adapter, E1000_REG_RDBAL, (ULONG)RxQueue->DescriptorsPa.LowPart);
-            E1000_WRITE_REG(Adapter, E1000_REG_RDBAH, (ULONG)RxQueue->DescriptorsPa.HighPart);
-            E1000_WRITE_REG(Adapter, E1000_REG_RDLEN,
-                            sizeof(E1000_RECEIVE_DESCRIPTOR) * RxQueue->Count);
-            E1000_WRITE_REG(Adapter, E1000_REG_RDH, 0);
-            E1000_WRITE_REG(Adapter, E1000_REG_RDT, RxQueue->Count - 1);
-        }
-    }
-
-    /* Clear reset flag */
-    InterlockedAnd(&Adapter->Flags, ~E1000_FLAG_ADAPTER_RESET);
-
-    /* Re-enable interrupts */
-    E1000EnableInterrupts(Adapter);
-
-    /* MAC address will be preserved */
+    /* E1000RestartHardware restores the filter and the multicast list */
     *AddressingReset = FALSE;
 
-    DPRINT1("E1000: MiniportResetEx complete\n");
+    InterlockedOr(&Adapter->Flags, E1000_FLAG_ADAPTER_RESET);
+    E1000DisableInterrupts(Adapter);
+    E1000WaitForQueueUsers(Adapter);
+    E1000FlushTxQueue(&Adapter->TxQueues[0], NDIS_STATUS_RESET_IN_PROGRESS);
 
-    return NDIS_STATUS_SUCCESS;
+    Status = E1000RestartHardware(Adapter);
+
+    InterlockedAnd(&Adapter->Flags, ~E1000_FLAG_ADAPTER_RESET);
+    if (Status == NDIS_STATUS_SUCCESS)
+        E1000EnableInterrupts(Adapter);
+    return Status;
 }
 
 
@@ -271,7 +165,7 @@ E1000MiniportCheckForHangEx(
     /* Check for TX stuck condition */
     TxQueue = &Adapter->TxQueues[0];
 
-    if (TxQueue->Head != TxQueue->Tail)
+    if (TxQueue->Head != TxQueue->Tail && Adapter->MediaState == MediaConnectStateConnected)
     {
         /* There are pending transmits - check if too old */
         KeQuerySystemTime(&CurrentTime);

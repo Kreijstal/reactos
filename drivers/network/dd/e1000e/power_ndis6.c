@@ -85,33 +85,14 @@ E1000PowerUp(
 
     DPRINT("E1000: PowerUp - Restoring to D0\n");
 
-    /* Reset and reinitialize hardware */
-    Status = E1000ResetHardware(Adapter);
+    /* The device has lost its state */
+    Status = E1000RestartHardware(Adapter);
     if (Status != NDIS_STATUS_SUCCESS)
-    {
-        DPRINT1("E1000: PowerUp failed - Hardware reset error 0x%08x\n", Status);
         return Status;
-    }
 
-    /* Restore link */
-    Status = E1000SetupLink(Adapter);
-    if (Status != NDIS_STATUS_SUCCESS)
-    {
-        DPRINT1("E1000: PowerUp warning - Link setup returned 0x%08x\n", Status);
-        /* Non-fatal - link may come up later */
-    }
-
-    /* Restore packet filter */
-    E1000SetPacketFilter(Adapter, Adapter->PacketFilter);
-
-    /* Restore multicast list */
-    E1000SetMulticastList(Adapter, Adapter->MulticastList[0], Adapter->MulticastCount);
-
-    /* Re-enable interrupts */
-    E1000EnableInterrupts(Adapter);
-
-    /* Mark as started */
     InterlockedOr(&Adapter->Flags, E1000_FLAG_ADAPTER_STARTED);
+    E1000EnableInterrupts(Adapter);
+    E1000TriggerInterrupt(Adapter);
 
     DPRINT1("E1000: PowerUp complete\n");
 
@@ -133,6 +114,8 @@ E1000PowerDown(
 
     /* Mark as not started */
     InterlockedAnd(&Adapter->Flags, ~E1000_FLAG_ADAPTER_STARTED);
+    E1000WaitForQueueUsers(Adapter);
+    E1000FlushTxQueue(&Adapter->TxQueues[0], NDIS_STATUS_LOW_POWER_STATE);
 
     /* Disable interrupts */
     E1000DisableInterrupts(Adapter);

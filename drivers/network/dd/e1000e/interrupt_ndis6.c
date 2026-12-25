@@ -41,6 +41,9 @@ E1000WriteItr(
     _In_ ULONG ItrValue
     );
 
+/* The registers have the time between two interrupts, in units of 256 ns */
+#define E1000_ITR_FROM_RATE(PerSecond) (1000000000 / ((PerSecond) * 256))
+
 /* ============================================================================
  * E1000RegisterInterrupt - Register interrupt handler with NDIS
  *
@@ -271,6 +274,7 @@ E1000RegisterInterrupt(
                     Ivar |= (E1000_IVAR_INT_ALLOC_VALID | 0) << E1000_IVAR_OTHER_SHIFT;   /* Other -> Vector 0 */
                     Ivar |= E1000_IVAR_TX_WB_ON_EITR;                                     /* Tx WB on EITR */
 
+                    Adapter->Ivar = Ivar;
                     E1000_WRITE_REG(Adapter, E1000_REG_IVAR, Ivar);
 
                     DPRINT1("E1000: IVAR=0x%08x (single vector mode)\n", Ivar);
@@ -391,6 +395,7 @@ E1000ConfigureIvarRegisters(
     }
 
     /* Write single IVAR register at 0xE4 */
+    Adapter->Ivar = Ivar;
     E1000_WRITE_REG(Adapter, E1000_REG_IVAR, Ivar);
 
     DPRINT1("E1000: IVAR=0x%08x, TxQueues=%u, RxQueues=%u\n",
@@ -412,22 +417,6 @@ E1000ConfigureInterruptThrottling(
 {
     ULONG ItrValue;
 
-    /*
-     * Configure interrupt throttle rate (ITR)
-     * ITR register value = 1000000000 / (desired_int_per_sec * 256)
-     *
-     * Common values:
-     *   20000 = ~195 int/sec (bulk latency - high throughput)
-     *   8000  = ~488 int/sec (low latency)
-     *   2000  = ~1953 int/sec (lowest latency)
-     *
-     * Note: Hardware interprets ITR value differently on different models.
-     * 82574L uses 256ns units, so ITR=20000 means 20000*256ns = 5.12ms between
-     * interrupts, which is ~195 int/sec.
-     *
-     * For initial configuration, use a balanced value and enable dynamic mode.
-     */
-
     /* Initialize adaptive ITR state */
     Adapter->ItrSetting = E1000_ITR_SETTING_DYNAMIC;
     Adapter->TotalRxPackets = 0;
@@ -436,8 +425,7 @@ E1000ConfigureInterruptThrottling(
     Adapter->TotalTxBytes = 0;
     KeQuerySystemTime(&Adapter->LastItrUpdateTime);
 
-    /* Start with medium latency value */
-    ItrValue = 8000;  /* ~488 int/sec - balanced starting point */
+    ItrValue = E1000_ITR_FROM_RATE(20000);
     Adapter->CurrentItr = ItrValue;
 
     /* Set global ITR */
@@ -528,22 +516,11 @@ E1000UpdateAdaptiveItr(
     ULONG NewItrValue;
     ULONG CurrentSetting;
 
-    /*
-     * ITR values following Linux e1000e semantics.
-     * These are in 256ns units for the hardware register.
-     *
-     * Linux values from netdev.c e1000_update_itr():
-     *   lowest_latency = 70000 (very aggressive coalescing, low int rate)
-     *   low_latency    = 20000 (balanced)
-     *   bulk_latency   = 4000  (minimal coalescing, high int rate for throughput)
-     *
-     * IMPORTANT: In e1000e, LOWER values mean HIGHER interrupt rates.
-     * This is counter-intuitive but matches the hardware behavior.
-     */
+    /* The rates of e1000_set_itr() in the e1000e driver of Linux */
     static const ULONG ItrValues[] = {
-        5000,   /* lowest_latency: ~780 int/sec - responsive for small packets */
-        10000,  /* low_latency: ~390 int/sec - balanced */
-        20000   /* bulk_latency: ~195 int/sec - throughput optimized */
+        E1000_ITR_FROM_RATE(70000),     /* E1000_ITR_SETTING_LOWEST_LATENCY */
+        E1000_ITR_FROM_RATE(20000),     /* E1000_ITR_SETTING_LOW_LATENCY */
+        E1000_ITR_FROM_RATE(4000)       /* E1000_ITR_SETTING_BULK_LATENCY */
     };
 
     /* Only adjust if in dynamic mode */
@@ -649,17 +626,8 @@ E1000DisableInterrupts(
         return;
     }
 
-    /* Disable all interrupt causes */
+    /* What is pending stays so, for E1000EnableInterrupts */
     E1000_WRITE_REG(Adapter, E1000_REG_IMC, 0xFFFFFFFF);
-
-    /* For 82574L, also disable extended interrupts */
-    if (Adapter->IsPCIe)
-    {
-        E1000_WRITE_REG(Adapter, E1000_REG_EIMC, 0xFFFFFFFF);
-    }
-
-    /* Clear any pending interrupts */
-    E1000_READ_REG(Adapter, E1000_REG_ICR);
 
     InterlockedAnd(&Adapter->Flags, ~E1000_FLAG_INTERRUPT_ENABLED);
 }
@@ -681,73 +649,56 @@ E1000EnableInterrupts(
         return;
     }
 
-    /*
-     * Build interrupt mask for causes we care about:
-     *   - TXDW:   Transmit descriptor written back
-     *   - TXQE:   Transmit queue empty
-     *   - LSC:    Link status change
-     *   - RXDMT0: Receive descriptor minimum threshold
-     *   - RXO:    Receive overrun
-     *   - RXT0:   Receive timer (coalescing)
-     */
-    InterruptMask = E1000_IMS_TXDW |
-                    E1000_IMS_LSC |
-                    E1000_IMS_RXDMT0 |
-                    E1000_IMS_RXO |
-                    E1000_IMS_RXT0;
+    /* With MSI-X only the causes that IVAR gives a vector to send a message */
+    if (Adapter->InterruptMode == E1000InterruptModeMsix)
+    {
+        InterruptMask = E1000_IMS_RXQ0 | E1000_IMS_TXQ0 | E1000_IMS_OTHER | E1000_IMS_LSC;
+    }
+    else
+    {
+        InterruptMask = E1000_IMS_TXDW | E1000_IMS_LSC | E1000_IMS_RXDMT0 |
+                        E1000_IMS_RXO | E1000_IMS_RXT0;
+        if (Adapter->InterruptMode == E1000InterruptModeMsi && Adapter->IsPCIe)
+            InterruptMask |= E1000_IMS_RXQ0 | E1000_IMS_TXQ0 | E1000_IMS_OTHER;
+    }
 
-    /* Store mask for later reference */
     Adapter->InterruptMask = InterruptMask;
 
-    /* Clear pending interrupts first */
-    E1000_READ_REG(Adapter, E1000_REG_ICR);
-
-    /* Enable interrupts */
+    /* Do not clear ICR: something can have arrived since the DPC looked, and it
+     * has to raise an interrupt now */
     E1000_WRITE_REG(Adapter, E1000_REG_IMS, InterruptMask);
-
-    /*
-     * For 82574L (PCIe) with MSI or MSI-X, enable extended interrupts.
-     * The 82574L uses the Extended Interrupt Mask Set (EIMS) register
-     * in addition to the standard IMS register for MSI/MSI-X mode.
-     */
-    if (Adapter->IsPCIe &&
-        (Adapter->InterruptMode == E1000InterruptModeMsix ||
-         Adapter->InterruptMode == E1000InterruptModeMsi))
-    {
-        ULONG Eims;
-
-        /*
-         * Enable extended interrupt causes.
-         * For single-vector mode, all causes route to vector 0.
-         */
-        Eims = E1000_EIMS_RXQ0 | E1000_EIMS_TXQ0 | E1000_EIMS_OTHER;
-
-        if (Adapter->InterruptMode == E1000InterruptModeMsix &&
-            Adapter->RxQueueCount > 1)
-        {
-            Eims |= E1000_EIMS_RXQ1 | E1000_EIMS_TXQ1;
-        }
-
-        E1000_WRITE_REG(Adapter, E1000_REG_EIMS, Eims);
-
-        /*
-         * Configure Extended Interrupt Auto Clear (EIAC).
-         * This register controls automatic clearing of extended interrupt
-         * causes when ICR is read. For MSI-X mode, this allows the hardware
-         * to auto-clear the interrupt causes.
-         */
-        E1000_WRITE_REG(Adapter, E1000_REG_EIAC, Eims);
-    }
 
     InterlockedOr(&Adapter->Flags, E1000_FLAG_INTERRUPT_ENABLED);
 }
 
 
+/* Makes the device raise an interrupt, so that the DPC looks at the rings */
+VOID
+E1000TriggerInterrupt(
+    _In_ PE1000_ADAPTER Adapter)
+{
+    if (Adapter->IoBase == NULL)
+        return;
+
+    E1000_WRITE_REG(Adapter,
+                    E1000_REG_ICS,
+                    Adapter->InterruptMode == E1000InterruptModeLegacy ?
+                        E1000_IMS_RXT0 : (E1000_IMS_RXT0 | E1000_IMS_RXQ0));
+}
+
+/* Restores what a reset has cleared */
+VOID
+E1000RestoreInterruptSetup(
+    _In_ PE1000_ADAPTER Adapter)
+{
+    if (Adapter->Ivar != 0)
+        E1000_WRITE_REG(Adapter, E1000_REG_IVAR, Adapter->Ivar);
+    E1000WriteItr(Adapter, Adapter->CurrentItr);
+}
+
+
 /* ============================================================================
  * E1000MiniportInterrupt - Interrupt Service Routine (ISR)
- *
- * Called at DIRQL when an interrupt fires.
- * Must quickly determine if interrupt is ours and queue DPC.
  * ============================================================================ */
 
 BOOLEAN
@@ -759,105 +710,43 @@ E1000MiniportInterrupt(
     )
 {
     PE1000_ADAPTER Adapter = (PE1000_ADAPTER)MiniportInterruptContext;
-    ULONG IcrRaw, Icr;
+    ULONG Icr;
 
-    /* Default: don't queue DPC and target no processors */
     *QueueDefaultInterruptDpc = FALSE;
     *TargetProcessors = 0;
 
     if (Adapter == NULL || Adapter->IoBase == NULL)
-    {
-        return FALSE;  /* Not our interrupt */
-    }
+        return FALSE;
 
-    /* Read and clear the Interrupt Cause Register */
-    IcrRaw = E1000_READ_REG(Adapter, E1000_REG_ICR);
-
-    /* Check if this is our interrupt */
-    if (IcrRaw == 0 || IcrRaw == 0xFFFFFFFF)
+    if (Adapter->InterruptMode == E1000InterruptModeLegacy)
     {
-        return FALSE;  /* Not our interrupt or hardware not responding */
-    }
-
-    /*
-     * Mask any causes we don't care about.
-     * For MSI-X mode, we need to check BOTH legacy bits AND queue bits.
-     *
-     * 82574L ICR bit layout:
-     *   Bits 0-7:   Legacy interrupt causes (TXDW, TXQE, LSC, RXT0, etc.)
-     *   Bits 20-24: Queue interrupt causes (RXQ0, RXQ1, TXQ0, TXQ1, OTHER)
-     *   Bit 31:     INT_ASSERTED (any interrupt asserted)
-     *
-     * The MSI-X queue bits (20-24) are set when the corresponding queue
-     * has work, but the legacy bits may also be set simultaneously.
-     */
-    if (Adapter->InterruptMode == E1000InterruptModeMsi ||
-        Adapter->InterruptMode == E1000InterruptModeMsix)
-    {
-        /*
-         * For MSI-X/MSI mode, accept interrupt if:
-         * - Any legacy bit we care about is set, OR
-         * - Any queue bit is set (RXQ0, TXQ0, OTHER)
-         */
-        ULONG QueueMask = E1000_IMS_RXQ0 | E1000_IMS_TXQ0 | E1000_IMS_OTHER |
-                          E1000_IMS_RXQ1 | E1000_IMS_TXQ1;
-        Icr = IcrRaw & (Adapter->InterruptMask | QueueMask);
+        /* This read clears the register, and lowers the line */
+        Icr = E1000_READ_REG(Adapter, E1000_REG_ICR);
+        if (Icr == 0xFFFFFFFF || !(Icr & Adapter->InterruptMask))
+            return FALSE;
+        E1000_WRITE_REG(Adapter, E1000_REG_IMC, 0xFFFFFFFF);
     }
     else
     {
-        /* Legacy mode: only check legacy bits */
-        Icr = IcrRaw & Adapter->InterruptMask;
+        /* With MSI-X the read only clears the register if everything is masked.
+         * A message is always ours. If another one was faster to read the causes,
+         * the DPC still has to unmask them. */
+        E1000_WRITE_REG(Adapter, E1000_REG_IMC, 0xFFFFFFFF);
+        Icr = E1000_READ_REG(Adapter, E1000_REG_ICR);
+        if (Icr == 0xFFFFFFFF)
+            return TRUE;
     }
 
-    if (Icr == 0)
-    {
-        /*
-         * If INT_ASSERTED is set but no cause bits we recognize,
-         * this might be a valid interrupt with an unhandled cause.
-         * In MSI-X mode, always claim the interrupt if INT_ASSERTED.
-         */
-        if ((IcrRaw & E1000_IMS_INT_ASSERTED) &&
-            (Adapter->InterruptMode == E1000InterruptModeMsi ||
-             Adapter->InterruptMode == E1000InterruptModeMsix))
-        {
-            /* Claim it anyway for MSI-X to prevent re-assertion */
-            Icr = IcrRaw & ~E1000_IMS_INT_ASSERTED;
-            if (Icr == 0)
-            {
-                Icr = E1000_IMS_TXDW;  /* Assume TX completion */
-            }
-        }
-        else
-        {
-            return FALSE;  /* Interrupt not for causes we're monitoring */
-        }
-    }
-
-    /* Disable interrupts immediately to prevent storm */
-    E1000_WRITE_REG(Adapter, E1000_REG_IMC, 0xFFFFFFFF);
-
-    /* Store ICR value for DPC to process */
-    InterlockedExchange((LONG*)&Adapter->InterruptPending, Icr);
-
-    /* Queue the DPC */
+    InterlockedOr(&Adapter->InterruptPending, Icr);
     *QueueDefaultInterruptDpc = TRUE;
-    *TargetProcessors = 1;  /* Target processor 0 */
-
-    return TRUE;  /* Interrupt was ours */
+    return TRUE;
 }
 
 
 /* ============================================================================
  * E1000MiniportInterruptDpc - Deferred Procedure Call for interrupt processing
  *
- * Called at DISPATCH_LEVEL to process the interrupt.
- *
- * Implements NAPI-style budget-based processing:
- *   - TX completion is always processed fully (cheap operation)
- *   - RX processing is limited by budget to prevent monopolizing CPU
- *   - If budget is exhausted, interrupts are NOT re-enabled to allow
- *     NDIS to reschedule the DPC
- *   - Adaptive ITR is updated based on traffic patterns
+ * All causes are masked until the end of it.
  * ============================================================================ */
 
 VOID
@@ -870,173 +759,38 @@ E1000MiniportInterruptDpc(
     )
 {
     PE1000_ADAPTER Adapter = (PE1000_ADAPTER)MiniportInterruptContext;
-    ULONG Icr;
-    BOOLEAN ProcessRx = FALSE;
-    BOOLEAN ProcessTx = FALSE;
-    BOOLEAN LinkChange = FALSE;
-    ULONG RxBudget;
-    ULONG RxWorkDone = 0;
-    ULONG TxCompleted = 0;
-    ULONG TotalRxBytes = 0;
-    ULONG TotalTxBytes = 0;
-    BOOLEAN BudgetExhausted = FALSE;
+    ULONG64 TxBytes, RxBytes;
+    ULONG Icr, TxCount, RxCount;
 
     UNREFERENCED_PARAMETER(MiniportDpcContext);
+    UNREFERENCED_PARAMETER(ReceiveThrottleParameters);
     UNREFERENCED_PARAMETER(NdisReserved2);
 
     if (Adapter == NULL)
-    {
         return;
-    }
 
-    /*
-     * Determine RX budget from NDIS throttle parameters if available.
-     * NDIS 6.20+ provides NDIS_RECEIVE_THROTTLE_PARAMETERS to limit
-     * how many packets we should indicate per DPC.
-     *
-     * If not available or no limit, use default budget.
-     */
-    RxBudget = E1000_RX_DEFAULT_BUDGET;
+    Icr = InterlockedExchange(&Adapter->InterruptPending, 0);
 
-    /*
-     * Check for NDIS receive throttle parameters (NDIS 6.20+).
-     *
-     * If NDIS provides throttle parameters, honor the MaxNblsToIndicate limit.
-     * This allows NDIS to control how many packets we process per DPC,
-     * implementing fair scheduling across multiple adapters.
-     */
-#ifdef NDIS_SUPPORT_NDIS620
-    if (ReceiveThrottleParameters != NULL)
-    {
-        PNDIS_RECEIVE_THROTTLE_PARAMETERS ThrottleParams =
-            (PNDIS_RECEIVE_THROTTLE_PARAMETERS)ReceiveThrottleParameters;
+    TxBytes = Adapter->Statistics.TxBytes;
+    RxBytes = Adapter->Statistics.RxBytes;
+    TxCount = E1000ProcessTxCompletions(&Adapter->TxQueues[0]);
+    RxCount = E1000IndicateReceive(&Adapter->RxQueues[0], E1000_RX_DEFAULT_BUDGET);
 
-        if (ThrottleParams->MaxNblsToIndicate != NDIS_INDICATE_ALL_NBLS)
-        {
-            RxBudget = ThrottleParams->MaxNblsToIndicate;
-            if (RxBudget == 0)
-            {
-                RxBudget = 1;  /* Ensure at least 1 packet processed */
-            }
-        }
-    }
-#else
-    UNREFERENCED_PARAMETER(ReceiveThrottleParameters);
-#endif
-
-    /* Get the interrupt cause that was saved in ISR */
-    Icr = (ULONG)InterlockedExchange((LONG*)&Adapter->InterruptPending, 0);
-
-    if (Icr == 0)
-    {
-        /* Re-enable interrupts and return */
-        E1000EnableInterrupts(Adapter);
-        return;
-    }
-
-    /* Determine which types of work to process based on ICR bits */
-    if (Icr & (E1000_IMS_TXDW | E1000_IMS_TXQE | E1000_IMS_TXQ0 | E1000_IMS_TXQ1))
-    {
-        ProcessTx = TRUE;
-    }
-
-    if (Icr & (E1000_IMS_RXT0 | E1000_IMS_RXDMT0 | E1000_IMS_RXO | E1000_IMS_RXQ0 | E1000_IMS_RXQ1))
-    {
-        ProcessRx = TRUE;
-    }
-
-    if (Icr & E1000_IMS_LSC)
-    {
-        LinkChange = TRUE;
-    }
-
-    /* Handle receive overrun - log this as it indicates a problem */
-    if (Icr & E1000_IMS_RXO)
-    {
-        InterlockedIncrement64((LONG64*)&Adapter->Statistics.RxNoBuffer);
-    }
-
-    /*
-     * Process TX completions unconditionally and fully.
-     * Linux e1000e always calls e1000_clean_tx_irq() in its NAPI poll handler
-     * regardless of which ICR bits triggered the interrupt. TX completion is
-     * cheap and ensures descriptors are reclaimed promptly for new sends.
-     */
-    E1000ProcessTxCompletions(&Adapter->TxQueues[0]);
-
-    /* Track TX bytes for adaptive ITR */
-    TotalTxBytes = (ULONG)Adapter->TxQueues[0].BytesSent;
-    TxCompleted += (ULONG)Adapter->TxQueues[0].PacketsSent;
-
-    if (Adapter->TxQueueCount > 1)
-    {
-        E1000ProcessTxCompletions(&Adapter->TxQueues[1]);
-        TotalTxBytes += (ULONG)Adapter->TxQueues[1].BytesSent;
-        TxCompleted += (ULONG)Adapter->TxQueues[1].PacketsSent;
-    }
-
-    /*
-     * Process received packets with budget enforcement.
-     * This is the key NAPI-style optimization - we limit how many
-     * packets we process per DPC to prevent CPU monopolization
-     * and allow fair scheduling.
-     */
-    RxWorkDone = E1000IndicateReceive(&Adapter->RxQueues[0], RxBudget);
-    TotalRxBytes += (ULONG)Adapter->RxQueues[0].BytesReceived;
-
-    if (Adapter->RxQueueCount > 1 && RxWorkDone < RxBudget)
-    {
-        ULONG RemainingBudget = RxBudget - RxWorkDone;
-        RxWorkDone += E1000IndicateReceive(&Adapter->RxQueues[1], RemainingBudget);
-        TotalRxBytes += (ULONG)Adapter->RxQueues[1].BytesReceived;
-    }
-
-    /* Check if we exhausted the RX budget */
-    if (RxWorkDone >= RxBudget)
-    {
-        BudgetExhausted = TRUE;
-        Adapter->MoreNblsPending = TRUE;
-    }
-    else
-    {
-        Adapter->MoreNblsPending = FALSE;
-    }
-
-    DBG_UNREFERENCED_LOCAL_VARIABLE(ProcessTx);
-    DBG_UNREFERENCED_LOCAL_VARIABLE(ProcessRx);
-
-    /* Handle link status change - log this event as it's important */
-    if (LinkChange)
-    {
+    if (Icr & (E1000_IMS_LSC | E1000_IMS_OTHER))
         E1000UpdateLinkStatus(Adapter);
-    }
 
-    /*
-     * Update adaptive interrupt throttling based on traffic patterns.
-     * This helps optimize latency vs throughput trade-off dynamically.
-     */
-    E1000UpdateAdaptiveItr(Adapter, RxWorkDone, TxCompleted, TotalRxBytes, TotalTxBytes);
+    E1000UpdateAdaptiveItr(Adapter,
+                           RxCount,
+                           TxCount,
+                           (ULONG)(Adapter->Statistics.RxBytes - RxBytes),
+                           (ULONG)(Adapter->Statistics.TxBytes - TxBytes));
 
-    /*
-     * Re-enable interrupts only if we did not exhaust the budget.
-     *
-     * If budget was exhausted (BudgetExhausted == TRUE), there is likely
-     * more work pending. By not re-enabling interrupts, NDIS will reschedule
-     * this DPC to continue processing without interrupt overhead.
-     *
-     * This is the key to NAPI-style efficiency - during high traffic, we
-     * process in batches without interrupt storm.
-     */
-    if (!BudgetExhausted)
-    {
-        E1000EnableInterrupts(Adapter);
-    }
-    /*
-     * If budget exhausted, interrupts stay disabled.
-     * NDIS will call us again with ReceiveThrottleParameters
-     * when it's ready for more packets. We'll re-enable interrupts
-     * when we finally process all pending work.
-     */
+    /* E1000MiniportResetEx and E1000PowerUp do it otherwise */
+    if (!E1000IsAdapterStarted(Adapter) || E1000IsAdapterResetting(Adapter))
+        return;
+    E1000EnableInterrupts(Adapter);
+    if (RxCount == E1000_RX_DEFAULT_BUDGET)
+        E1000TriggerInterrupt(Adapter);
 }
 
 

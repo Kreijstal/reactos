@@ -237,7 +237,6 @@ E1000MiniportInitializeEx(
     }
 
     /* Initialize spin locks */
-    NdisAllocateSpinLock(&Adapter->SendLock);
     NdisAllocateSpinLock(&Adapter->ResetLock);
 
     /* Initialize default queue counts */
@@ -367,8 +366,8 @@ E1000MiniportInitializeEx(
         /* Non-fatal - link may come up later */
     }
 
-    /* Mark adapter as started */
-    InterlockedOr(&Adapter->Flags, E1000_FLAG_ADAPTER_STARTED);
+    /* A miniport is paused after its initialization, until MiniportRestart */
+    InterlockedOr(&Adapter->Flags, E1000_FLAG_ADAPTER_STARTED | E1000_FLAG_ADAPTER_PAUSED);
 
     /* Enable interrupts */
     E1000EnableInterrupts(Adapter);
@@ -395,8 +394,10 @@ E1000MiniportInitializeEx(
 Cleanup:
     if (Adapter != NULL)
     {
+        E1000DeregisterInterrupt(Adapter);
+        E1000FreeTxQueue(&Adapter->TxQueues[0]);
+        E1000FreeRxQueue(&Adapter->RxQueues[0]);
         E1000FreeAdapterResources(Adapter);
-        NdisFreeSpinLock(&Adapter->SendLock);
         NdisFreeSpinLock(&Adapter->ResetLock);
         NdisFreeMemory(Adapter, sizeof(E1000_ADAPTER), 0);
     }
@@ -470,7 +471,6 @@ E1000MiniportHaltEx(
     }
 
     /* Free spin locks */
-    NdisFreeSpinLock(&Adapter->SendLock);
     NdisFreeSpinLock(&Adapter->ResetLock);
 
     /* Free adapter context */

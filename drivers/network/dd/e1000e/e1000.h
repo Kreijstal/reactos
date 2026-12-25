@@ -55,14 +55,24 @@
 /* Ring sizes - power of 2 for hardware requirements */
 #define E1000_NUM_TX_DESC          256
 #define E1000_NUM_RX_DESC          256
-#define E1000_MAX_TX_QUEUES        2
-#define E1000_MAX_RX_QUEUES        2
+#define E1000_MAX_TX_QUEUES        1
+#define E1000_MAX_RX_QUEUES        1
+/* Those in the ring, and as many that the protocols can have */
+#define E1000_NUM_RX_BUFFERS       (2 * E1000_NUM_RX_DESC)
 #define E1000_MAX_MSIX_VECTORS     5   /* 82574L supports 5 MSI-X vectors */
 
 /* Buffer sizes */
 #define E1000_RX_BUFFER_SIZE       2048
 #define E1000_MAX_FRAME_SIZE       1522    /* ETH_FRAME_LEN + VLAN tag */
 #define E1000_MIN_FRAME_SIZE       60
+#define E1000_HEADER_SIZE          14
+
+/* The buffers of the rings are allocated in blocks */
+#define E1000_BUFFER_SIZE          E1000_RX_BUFFER_SIZE
+#define E1000_BLOCK_BUFFERS        16
+#define E1000_BLOCK_SIZE           (E1000_BLOCK_BUFFERS * E1000_BUFFER_SIZE)
+#define E1000_TX_BLOCKS            (E1000_NUM_TX_DESC / E1000_BLOCK_BUFFERS)
+#define E1000_RX_BLOCKS            (E1000_NUM_RX_BUFFERS / E1000_BLOCK_BUFFERS)
 #define E1000_MAX_JUMBO_FRAME_SIZE 9014
 
 /* Multicast list */
@@ -87,76 +97,22 @@
 typedef struct _E1000_ADAPTER E1000_ADAPTER, *PE1000_ADAPTER;
 typedef struct _E1000_TX_QUEUE E1000_TX_QUEUE, *PE1000_TX_QUEUE;
 typedef struct _E1000_RX_QUEUE E1000_RX_QUEUE, *PE1000_RX_QUEUE;
-typedef struct _E1000_TX_BUFFER E1000_TX_BUFFER, *PE1000_TX_BUFFER;
 typedef struct _E1000_RX_BUFFER E1000_RX_BUFFER, *PE1000_RX_BUFFER;
 
-/* ============================================================================
- * Transmit Buffer Structure
- *
- * Tracks individual transmit buffers for completion handling
- * ============================================================================ */
-
-typedef struct _E1000_TX_BUFFER
+/* Memory for E1000_BLOCK_BUFFERS buffers of E1000_BUFFER_SIZE */
+typedef struct _E1000_BLOCK
 {
-    /* The NET_BUFFER_LIST this buffer belongs to */
-    PNET_BUFFER_LIST    NetBufferList;
-
-    /* The NET_BUFFER within the NBL */
-    PNET_BUFFER         NetBuffer;
-
-    /* Physical address of the buffer for DMA */
-    NDIS_PHYSICAL_ADDRESS PhysicalAddress;
-
-    /* Length of data in this buffer */
-    ULONG               Length;
-
-    /* Scatter-gather list (if used) */
-    PSCATTER_GATHER_LIST SgList;
-
-    /* MDL for the data */
-    PMDL                Mdl;
-
-    /* Virtual address from mapping */
-    PVOID               VirtualAddress;
-
-    /* Flags */
-    ULONG               Flags;
-#define E1000_TX_BUFFER_IN_USE       0x00000001
-#define E1000_TX_BUFFER_FIRST_SEG    0x00000002
-#define E1000_TX_BUFFER_LAST_SEG     0x00000004
-#define E1000_TX_BUFFER_CONTEXT_DESC 0x00000008
-
-} E1000_TX_BUFFER, *PE1000_TX_BUFFER;
-
-/* ============================================================================
- * Receive Buffer Structure
- *
- * Pre-allocated receive buffers with NBLs
- * ============================================================================ */
+    PVOID                   VirtualAddress;
+    NDIS_PHYSICAL_ADDRESS   PhysicalAddress;
+} E1000_BLOCK, *PE1000_BLOCK;
 
 typedef struct _E1000_RX_BUFFER
 {
-    /* Pre-allocated NET_BUFFER_LIST for this receive buffer */
-    PNET_BUFFER_LIST    NetBufferList;
-
-    /* MDL describing the receive buffer */
-    PMDL                Mdl;
-
-    /* Virtual address of the receive buffer */
-    PUCHAR              VirtualAddress;
-
-    /* Physical address for DMA */
-    NDIS_PHYSICAL_ADDRESS PhysicalAddress;
-
-    /* Length of allocated buffer */
-    ULONG               BufferLength;
-
-    /* Flags */
-    ULONG               Flags;
-#define E1000_RX_BUFFER_IN_USE       0x00000001
-#define E1000_RX_BUFFER_RETURNED     0x00000002
-
-} E1000_RX_BUFFER, *PE1000_RX_BUFFER;
+    struct _E1000_RX_BUFFER *Next;          /* In FreeBuffers */
+    PNET_BUFFER_LIST        NetBufferList;
+    PMDL                    Mdl;
+    NDIS_PHYSICAL_ADDRESS   PhysicalAddress;
+} E1000_RX_BUFFER;
 
 /* ============================================================================
  * Transmit Queue Structure
@@ -171,55 +127,32 @@ typedef struct _E1000_RX_BUFFER
 /* Cache line size for alignment - typical x86/x64 value */
 #define E1000_CACHE_LINE_SIZE       64
 
-/* TX Queue Flags */
-#define E1000_TX_QUEUE_STOPPED      0x00000001  /* Queue stopped due to no descriptors */
-
-/* TX queue wake threshold - wake queue when this many descriptors available */
-#define E1000_TX_WAKE_THRESHOLD     32
-
 typedef struct DECLSPEC_ALIGN(E1000_CACHE_LINE_SIZE) _E1000_TX_QUEUE
 {
-    /* Back-pointer to adapter */
     PE1000_ADAPTER          Adapter;
-
-    /* Queue index (0 or 1 for 82574L) */
     ULONG                   QueueIndex;
 
-    /* Descriptor ring */
-    volatile PE1000_TRANSMIT_DESCRIPTOR Descriptors;
+    volatile E1000_TRANSMIT_DESCRIPTOR *Descriptors;
     NDIS_PHYSICAL_ADDRESS   DescriptorsPa;
 
-    /* TX buffer tracking array */
-    PE1000_TX_BUFFER        Buffers;
+    /* One buffer for each descriptor */
+    E1000_BLOCK             Blocks[E1000_TX_BLOCKS];
 
-    /* Ring indices */
+    /* Protects everything below */
+    NDIS_SPIN_LOCK          Lock;
+
     ULONG                   Head;           /* Next descriptor to reclaim (completed) */
     ULONG                   Tail;           /* Next descriptor to use (submit) */
     ULONG                   Count;          /* Total descriptors in ring */
+    ULONG                   Available;      /* Descriptors that can be used */
 
-    /* Available descriptor count */
-    LONG                    Available;
+    /* What found no room in the ring, and the next NET_BUFFER of the first list */
+    PNET_BUFFER_LIST        PendingHead;
+    PNET_BUFFER_LIST        PendingTail;
+    PNET_BUFFER             PendingBuffer;
 
-    /* Spin lock for queue access */
-    NDIS_SPIN_LOCK          Lock;
-
-    /* DPC for TX completion processing */
-    KDPC                    CompletionDpc;
-
-    /* Statistics */
-    ULONG64                 PacketsSent;
-    ULONG64                 BytesSent;
-    ULONG64                 SendErrors;
-
-    /* Interrupt vector for this queue (MSI-X) */
-    ULONG                   InterruptVector;
-
-    /* Watchdog timer for stuck TX detection */
+    /* For E1000MiniportCheckForHangEx */
     LARGE_INTEGER           LastCompletionTime;
-    BOOLEAN                 Watchdog;
-
-    /* TX Queue Flow Control */
-    volatile LONG           Flags;          /* E1000_TX_QUEUE_STOPPED, etc. */
 
 } E1000_TX_QUEUE, *PE1000_TX_QUEUE;
 
@@ -233,55 +166,29 @@ typedef struct DECLSPEC_ALIGN(E1000_CACHE_LINE_SIZE) _E1000_TX_QUEUE
  * different CPUs, which is common in MSI-X configurations.
  * ============================================================================ */
 
-/* RX buffer write threshold - batch RDT updates until this many cleaned */
-#define E1000_RX_BUFFER_WRITE       16
-
 /* Default RX budget per DPC - process up to this many packets per interrupt */
 #define E1000_RX_DEFAULT_BUDGET     64
 
 typedef struct DECLSPEC_ALIGN(E1000_CACHE_LINE_SIZE) _E1000_RX_QUEUE
 {
-    /* Back-pointer to adapter */
     PE1000_ADAPTER          Adapter;
-
-    /* Queue index (0 or 1 for 82574L) */
     ULONG                   QueueIndex;
 
-    /* Descriptor ring */
-    volatile PE1000_RECEIVE_DESCRIPTOR Descriptors;
+    volatile E1000_RECEIVE_DESCRIPTOR *Descriptors;
     NDIS_PHYSICAL_ADDRESS   DescriptorsPa;
 
-    /* RX buffer pool */
-    PE1000_RX_BUFFER        Buffers;
+    E1000_BLOCK             Blocks[E1000_RX_BLOCKS];
+    E1000_RX_BUFFER         Buffers[E1000_NUM_RX_BUFFERS];
 
-    /* Ring indices */
-    ULONG                   Head;           /* Next descriptor to check */
-    ULONG                   Tail;           /* Last descriptor given to hardware */
-    ULONG                   Count;          /* Total descriptors in ring */
-
-    /* NET_BUFFER_LIST pool for this queue */
-    NDIS_HANDLE             NblPool;
-
-    /* Lookaside list for RX buffers */
-    NPAGED_LOOKASIDE_LIST   BufferLookaside;
-
-    /* Spin lock for queue access */
+    /* Protects everything below */
     NDIS_SPIN_LOCK          Lock;
 
-    /* DPC for RX indication */
-    KDPC                    IndicateDpc;
+    ULONG                   Head;           /* Next descriptor to check */
+    ULONG                   Count;          /* Total descriptors in ring */
 
-    /* Statistics */
-    ULONG64                 PacketsReceived;
-    ULONG64                 BytesReceived;
-    ULONG64                 ReceiveErrors;
-    ULONG64                 DroppedPackets;
-
-    /* Interrupt vector for this queue (MSI-X) */
-    ULONG                   InterruptVector;
-
-    /* Batched RDT update tracking */
-    ULONG                   CleanedCount;   /* Buffers cleaned since last RDT update */
+    PE1000_RX_BUFFER        Slots[E1000_NUM_RX_DESC];   /* The buffer of each descriptor */
+    PE1000_RX_BUFFER        FreeBuffers;
+    ULONG                   Indicated;      /* Buffers the protocols have */
 
 } E1000_RX_QUEUE, *PE1000_RX_QUEUE;
 
@@ -508,7 +415,8 @@ typedef struct _E1000_ADAPTER
     ULONG                   InterruptMask;
 
     /* Pending interrupt status (for DPC processing) */
-    ULONG                   InterruptPending;
+    LONG                    InterruptPending;
+    ULONG                   Ivar;               /* Lost in a reset */
 
     /* ========== Transmit Queues ========== */
 
@@ -516,9 +424,6 @@ typedef struct _E1000_ADAPTER
     ULONG                   TxQueueCount;
 
     /* Pending send NBL list */
-    PNET_BUFFER_LIST        PendingSendHead;
-    PNET_BUFFER_LIST        PendingSendTail;
-    NDIS_SPIN_LOCK          SendLock;
 
     /* ========== Receive Queues ========== */
 
@@ -725,11 +630,25 @@ E1000FreeTxQueue(
     );
 
 VOID
-E1000ProcessTxCompletions(
+E1000StartTxQueue(
     _In_ PE1000_TX_QUEUE TxQueue
     );
 
-KDEFERRED_ROUTINE E1000TxCompletionDpc;
+VOID
+E1000FlushTxQueue(
+    _In_ PE1000_TX_QUEUE TxQueue,
+    _In_ NDIS_STATUS Status
+    );
+
+BOOLEAN
+E1000IsTxQueueIdle(
+    _In_ PE1000_TX_QUEUE TxQueue
+    );
+
+ULONG
+E1000ProcessTxCompletions(
+    _In_ PE1000_TX_QUEUE TxQueue
+    );
 
 
 /* ============================================================================
@@ -755,17 +674,15 @@ E1000IndicateReceive(
     _In_ ULONG Budget
     );
 
-NDIS_STATUS
-E1000AllocateRxBuffers(
-    _In_ PE1000_RX_QUEUE RxQueue
-    );
-
 VOID
-E1000RefillRxBuffers(
+E1000StartRxQueue(
     _In_ PE1000_RX_QUEUE RxQueue
     );
 
-KDEFERRED_ROUTINE E1000RxIndicateDpc;
+BOOLEAN
+E1000IsRxQueueIdle(
+    _In_ PE1000_RX_QUEUE RxQueue
+    );
 
 
 /* ============================================================================
@@ -802,6 +719,16 @@ E1000EnableInterrupts(
     _In_ PE1000_ADAPTER Adapter
     );
 
+VOID
+E1000TriggerInterrupt(
+    _In_ PE1000_ADAPTER Adapter
+    );
+
+VOID
+E1000RestoreInterruptSetup(
+    _In_ PE1000_ADAPTER Adapter
+    );
+
 
 /* ============================================================================
  * Function Prototypes - oid.c
@@ -831,6 +758,16 @@ MINIPORT_PAUSE E1000MiniportPause;
 MINIPORT_RESTART E1000MiniportRestart;
 MINIPORT_RESET_EX E1000MiniportResetEx;
 MINIPORT_CHECK_FOR_HANG_EX E1000MiniportCheckForHangEx;
+
+NDIS_STATUS
+E1000RestartHardware(
+    _In_ PE1000_ADAPTER Adapter
+    );
+
+VOID
+E1000WaitForQueueUsers(
+    _In_ PE1000_ADAPTER Adapter
+    );
 
 
 /* ============================================================================
@@ -947,18 +884,6 @@ E1000SetMulticastList(
  * ============================================================================ */
 
 /*
- * E1000GetFreeDescriptorCount - Get number of free TX descriptors
- */
-FORCEINLINE
-ULONG
-E1000GetFreeDescriptorCount(
-    _In_ PE1000_TX_QUEUE TxQueue
-    )
-{
-    return (ULONG)InterlockedCompareExchange(&TxQueue->Available, 0, 0);
-}
-
-/*
  * E1000IsAdapterPaused - Check if adapter is paused
  */
 FORCEINLINE
@@ -982,6 +907,19 @@ E1000IsAdapterStarted(
 {
     return (InterlockedCompareExchange(&Adapter->Flags, 0, 0) &
             E1000_FLAG_ADAPTER_STARTED) != 0;
+}
+
+/*
+ * E1000IsAdapterResetting - Check if the hardware is being reset
+ */
+FORCEINLINE
+BOOLEAN
+E1000IsAdapterResetting(
+    _In_ PE1000_ADAPTER Adapter
+    )
+{
+    return (InterlockedCompareExchange(&Adapter->Flags, 0, 0) &
+            E1000_FLAG_ADAPTER_RESET) != 0;
 }
 
 /* End of e1000.h */

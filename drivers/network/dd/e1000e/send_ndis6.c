@@ -2,227 +2,438 @@
  * PROJECT:     ReactOS Intel PRO/1000 Driver
  * LICENSE:     GPL-2.0+ (https://spdx.org/licenses/GPL-2.0+)
  * PURPOSE:     NDIS 6.x NET_BUFFER_LIST transmit path
- * COPYRIGHT:       2026 Ahmed ARIF (arif.ing@outlook.com)
+ * COPYRIGHT:   Copyright 2026 Ahmed ARIF (arif.ing@outlook.com)
+ *              Copyright 2026 Kreijstal <rainb@tfwno.gf>
  *
- * This file implements the NDIS 6.x transmit path:
- *   - E1000SendNetBufferLists - Main send handler
- *   - E1000InitializeTxQueue - TX queue setup
- *   - E1000ProcessTxCompletions - Completion handling
- *   - Context descriptor setup for checksum offload
+ * Frames are copied into buffers of the driver, so a NET_BUFFER_LIST is complete
+ * when its last frame is in the ring. The lists that find no room there wait.
  */
 
 #include "e1000.h"
 
-/* ============================================================================
- * Forward declarations
- * ============================================================================ */
+/* The NET_BUFFER_LISTs that are to be completed after the lock is released */
+typedef struct _E1000_NBL_LIST
+{
+    PNET_BUFFER_LIST Head;
+    PNET_BUFFER_LIST Tail;
+} E1000_NBL_LIST, *PE1000_NBL_LIST;
 
-static NDIS_STATUS
-E1000TransmitNetBuffer(
-    _In_ PE1000_TX_QUEUE TxQueue,
-    _In_ PNET_BUFFER_LIST NetBufferList,
-    _In_ PNET_BUFFER NetBuffer
-    );
+static VOID
+E1000AppendNbl(
+    _Inout_ PE1000_NBL_LIST List,
+    _In_ PNET_BUFFER_LIST Nbl)
+{
+    NET_BUFFER_LIST_NEXT_NBL(Nbl) = NULL;
+    if (List->Head == NULL)
+        List->Head = Nbl;
+    else
+        NET_BUFFER_LIST_NEXT_NBL(List->Tail) = Nbl;
+    List->Tail = Nbl;
+}
 
+/**
+ * @brief
+ * Makes the ring empty and tells the device about it. The transmitter must be off.
+ */
+VOID
+E1000StartTxQueue(
+    _In_ PE1000_TX_QUEUE TxQueue)
+{
+    PE1000_ADAPTER Adapter = TxQueue->Adapter;
+    ULONG Size = sizeof(E1000_TRANSMIT_DESCRIPTOR) * TxQueue->Count;
 
-/* ============================================================================
- * E1000InitializeTxQueue - Initialize a transmit queue
- *
- * Allocates and initializes the TX descriptor ring and buffer tracking array.
- * ============================================================================ */
+    NdisAcquireSpinLock(&TxQueue->Lock);
+    NdisZeroMemory((PVOID)TxQueue->Descriptors, Size);
+    TxQueue->Head = 0;
+    TxQueue->Tail = 0;
+    /* A full ring would look like an empty one */
+    TxQueue->Available = TxQueue->Count - 1;
+
+    E1000_WRITE_REG(Adapter, E1000_REG_TDBAL, TxQueue->DescriptorsPa.LowPart);
+    E1000_WRITE_REG(Adapter, E1000_REG_TDBAH, TxQueue->DescriptorsPa.HighPart);
+    E1000_WRITE_REG(Adapter, E1000_REG_TDLEN, Size);
+    E1000_WRITE_REG(Adapter, E1000_REG_TDH, 0);
+    E1000_WRITE_REG(Adapter, E1000_REG_TDT, 0);
+    NdisReleaseSpinLock(&TxQueue->Lock);
+}
 
 NDIS_STATUS
 E1000InitializeTxQueue(
     _In_ PE1000_ADAPTER Adapter,
-    _In_ ULONG QueueIndex
-    )
+    _In_ ULONG QueueIndex)
 {
     PE1000_TX_QUEUE TxQueue;
-    ULONG DescriptorSize;
+    ULONG i;
 
-    if (QueueIndex >= E1000_MAX_TX_QUEUES)
-    {
-        return NDIS_STATUS_INVALID_PARAMETER;
-    }
+    /* One queue is used, see E1000_MAX_TX_QUEUES */
+    ASSERT(QueueIndex == 0);
 
     TxQueue = &Adapter->TxQueues[QueueIndex];
-    NdisZeroMemory(TxQueue, sizeof(E1000_TX_QUEUE));
-
+    NdisZeroMemory(TxQueue, sizeof(*TxQueue));
     TxQueue->Adapter = Adapter;
     TxQueue->QueueIndex = QueueIndex;
     TxQueue->Count = E1000_NUM_TX_DESC;
-
-    /* Initialize spin lock */
     NdisAllocateSpinLock(&TxQueue->Lock);
 
-    /* Allocate TX descriptor ring - must be 16-byte aligned */
-    DescriptorSize = sizeof(E1000_TRANSMIT_DESCRIPTOR) * TxQueue->Count;
-
-    NdisMAllocateSharedMemory(
-        Adapter->MiniportAdapterHandle,
-        DescriptorSize,
-        FALSE,  /* Non-cached */
-        (PVOID*)&TxQueue->Descriptors,
-        &TxQueue->DescriptorsPa
-        );
-
+    NdisMAllocateSharedMemory(Adapter->MiniportAdapterHandle,
+                              sizeof(E1000_TRANSMIT_DESCRIPTOR) * TxQueue->Count,
+                              FALSE,
+                              (PVOID *)&TxQueue->Descriptors,
+                              &TxQueue->DescriptorsPa);
     if (TxQueue->Descriptors == NULL)
+        goto Failure;
+
+    for (i = 0; i < E1000_TX_BLOCKS; i++)
     {
-        DPRINT("E1000: Failed to allocate TX descriptor ring for queue %u\n", QueueIndex);
-        NdisFreeSpinLock(&TxQueue->Lock);
-        return NDIS_STATUS_RESOURCES;
+        NdisMAllocateSharedMemory(Adapter->MiniportAdapterHandle,
+                                  E1000_BLOCK_SIZE,
+                                  TRUE,
+                                  &TxQueue->Blocks[i].VirtualAddress,
+                                  &TxQueue->Blocks[i].PhysicalAddress);
+        if (TxQueue->Blocks[i].VirtualAddress == NULL)
+            goto Failure;
     }
 
-    NdisZeroMemory((PVOID)TxQueue->Descriptors, DescriptorSize);
-
-    DPRINT("E1000: TX queue %u descriptors at VA=%p PA=0x%I64x\n",
-             QueueIndex, TxQueue->Descriptors, TxQueue->DescriptorsPa.QuadPart);
-
-    /* Allocate TX buffer tracking array */
-    TxQueue->Buffers = NdisAllocateMemoryWithTagPriority(
-                            Adapter->MiniportAdapterHandle,
-                            sizeof(E1000_TX_BUFFER) * TxQueue->Count,
-                            'E1kT',
-                            NormalPoolPriority
-                            );
-
-    if (TxQueue->Buffers == NULL)
-    {
-        DPRINT1("E1000: Failed to allocate TX buffer tracking for queue %u\n", QueueIndex);
-        NdisMFreeSharedMemory(
-            Adapter->MiniportAdapterHandle,
-            DescriptorSize,
-            FALSE,
-            (PVOID)TxQueue->Descriptors,
-            TxQueue->DescriptorsPa
-            );
-        NdisFreeSpinLock(&TxQueue->Lock);
-        return NDIS_STATUS_RESOURCES;
-    }
-
-    NdisZeroMemory(TxQueue->Buffers, sizeof(E1000_TX_BUFFER) * TxQueue->Count);
-
-    /* Initialize ring indices */
-    TxQueue->Head = 0;
-    TxQueue->Tail = 0;
-    TxQueue->Available = TxQueue->Count;
-
-    /* Initialize TX queue flow control flags */
-    TxQueue->Flags = 0;
-
-    /* Initialize completion DPC */
-    KeInitializeDpc(&TxQueue->CompletionDpc, E1000TxCompletionDpc, TxQueue);
-
-    /* Program hardware registers for this queue */
-    if (QueueIndex == 0)
-    {
-        /* TX Descriptor Base Address */
-        E1000_WRITE_REG(Adapter, E1000_REG_TDBAL, (ULONG)TxQueue->DescriptorsPa.LowPart);
-        E1000_WRITE_REG(Adapter, E1000_REG_TDBAH, (ULONG)TxQueue->DescriptorsPa.HighPart);
-
-        /* TX Descriptor Ring Length */
-        E1000_WRITE_REG(Adapter, E1000_REG_TDLEN, DescriptorSize);
-
-        /* TX Head and Tail */
-        E1000_WRITE_REG(Adapter, E1000_REG_TDH, 0);
-        E1000_WRITE_REG(Adapter, E1000_REG_TDT, 0);
-    }
-
-    DPRINT("E1000: TX queue %u initialized: %u descriptors, %u bytes\n",
-             QueueIndex, TxQueue->Count, DescriptorSize);
-
+    E1000StartTxQueue(TxQueue);
     return NDIS_STATUS_SUCCESS;
+
+Failure:
+    DPRINT1("E1000: No memory for TX queue %lu\n", QueueIndex);
+    E1000FreeTxQueue(TxQueue);
+    return NDIS_STATUS_RESOURCES;
 }
-
-
-/* ============================================================================
- * E1000FreeTxQueue - Free TX queue resources
- * ============================================================================ */
 
 VOID
 E1000FreeTxQueue(
-    _In_ PE1000_TX_QUEUE TxQueue
-    )
+    _In_ PE1000_TX_QUEUE TxQueue)
 {
-    PE1000_ADAPTER Adapter;
+    PE1000_ADAPTER Adapter = TxQueue->Adapter;
     ULONG i;
 
-    if (TxQueue == NULL || TxQueue->Adapter == NULL)
+    if (Adapter == NULL)
+        return;
+
+    E1000FlushTxQueue(TxQueue, NDIS_STATUS_PAUSED);
+
+    for (i = 0; i < E1000_TX_BLOCKS; i++)
+    {
+        if (TxQueue->Blocks[i].VirtualAddress != NULL)
+        {
+            NdisMFreeSharedMemory(Adapter->MiniportAdapterHandle,
+                                  E1000_BLOCK_SIZE,
+                                  TRUE,
+                                  TxQueue->Blocks[i].VirtualAddress,
+                                  TxQueue->Blocks[i].PhysicalAddress);
+        }
+    }
+    if (TxQueue->Descriptors != NULL)
+    {
+        NdisMFreeSharedMemory(Adapter->MiniportAdapterHandle,
+                              sizeof(E1000_TRANSMIT_DESCRIPTOR) * TxQueue->Count,
+                              FALSE,
+                              (PVOID)TxQueue->Descriptors,
+                              TxQueue->DescriptorsPa);
+    }
+    NdisFreeSpinLock(&TxQueue->Lock);
+    NdisZeroMemory(TxQueue, sizeof(*TxQueue));
+}
+
+/* CHECKSUMS ******************************************************************/
+
+static USHORT
+E1000GetWord(
+    _In_reads_(2) const UCHAR *Data)
+{
+    return (USHORT)((Data[0] << 8) | Data[1]);
+}
+
+static USHORT
+E1000Checksum(
+    _In_reads_(Length) const UCHAR *Data,
+    _In_ ULONG Length)
+{
+    ULONG Sum = 0, i;
+
+    for (i = 0; i + 1 < Length; i += 2)
+        Sum += E1000GetWord(Data + i);
+    if (Length & 1)
+        Sum += Data[Length - 1] << 8;
+    while (Sum >> 16)
+        Sum = (Sum & 0xFFFF) + (Sum >> 16);
+    return (USHORT)~Sum;
+}
+
+static VOID
+E1000PutChecksum(
+    _Out_writes_(2) PUCHAR Field,
+    _In_ USHORT Checksum)
+{
+    Field[0] = (UCHAR)(Checksum >> 8);
+    Field[1] = (UCHAR)Checksum;
+}
+
+/*
+ * Does the checksums a protocol asked for. The frame was just copied and is short,
+ * and not all of these devices can do the ones of the IP header and of TCP or UDP
+ * with one descriptor of the simple kind. For TCP and UDP the protocol has put the
+ * sum of the pseudo header into the field.
+ */
+static VOID
+E1000InsertChecksums(
+    _Inout_updates_(Length) PUCHAR Frame,
+    _In_ ULONG Length,
+    _In_ NDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO Info)
+{
+    ULONG Offset = ETH_LENGTH_OF_ADDRESS * 2;
+    ULONG HeaderLength, PacketLength, Field;
+    PUCHAR Packet;
+    USHORT Type, Checksum;
+    UCHAR Protocol;
+
+    Type = E1000GetWord(Frame + Offset);
+    if (Type == 0x8100 && Length >= Offset + 6)
+    {
+        Offset += 4;
+        Type = E1000GetWord(Frame + Offset);
+    }
+    Offset += 2;
+    Packet = Frame + Offset;
+    Length -= Offset;
+
+    if (Type == 0x0800 && Length >= 20)
+    {
+        HeaderLength = (Packet[0] & 0x0F) * 4;
+        PacketLength = E1000GetWord(Packet + 2);
+        Protocol = Packet[9];
+        if (HeaderLength < 20 || HeaderLength > Length)
+            return;
+        if (Info.Transmit.IpHeaderChecksum)
+        {
+            E1000PutChecksum(Packet + 10, 0);
+            E1000PutChecksum(Packet + 10, E1000Checksum(Packet, HeaderLength));
+        }
+    }
+    else if (Type == 0x86DD && Length >= 40)
+    {
+        HeaderLength = 40;
+        PacketLength = HeaderLength + E1000GetWord(Packet + 4);
+        Protocol = Packet[6];
+    }
+    else
     {
         return;
     }
 
-    Adapter = TxQueue->Adapter;
+    if (Protocol == 6 && Info.Transmit.TcpChecksum)
+        Field = 16;
+    else if (Protocol == 17 && Info.Transmit.UdpChecksum)
+        Field = 6;
+    else
+        return;
 
-    /* Cancel any pending DPC */
-    KeRemoveQueueDpc(&TxQueue->CompletionDpc);
+    if (PacketLength > Length || PacketLength < HeaderLength + Field + 2)
+        return;
 
-    /* Complete any pending NBLs with failure */
-    if (TxQueue->Buffers != NULL)
-    {
-        for (i = 0; i < TxQueue->Count; i++)
-        {
-            PE1000_TX_BUFFER TxBuffer = &TxQueue->Buffers[i];
-
-            if (TxBuffer->NetBufferList != NULL)
-            {
-                NET_BUFFER_LIST_STATUS(TxBuffer->NetBufferList) = NDIS_STATUS_RESET_IN_PROGRESS;
-                NdisMSendNetBufferListsComplete(
-                    Adapter->MiniportAdapterHandle,
-                    TxBuffer->NetBufferList,
-                    0  /* No dispatch level */
-                    );
-                TxBuffer->NetBufferList = NULL;
-            }
-
-            /* Free scatter-gather list if allocated */
-            if (TxBuffer->SgList != NULL && Adapter->DmaAdapterHandle != NULL)
-            {
-                NdisMFreeNetBufferSGList(
-                    Adapter->DmaAdapterHandle,
-                    TxBuffer->SgList,
-                    TxBuffer->NetBuffer
-                    );
-                TxBuffer->SgList = NULL;
-            }
-        }
-
-        NdisFreeMemory(TxQueue->Buffers, sizeof(E1000_TX_BUFFER) * TxQueue->Count, 0);
-        TxQueue->Buffers = NULL;
-    }
-
-    /* Free descriptor ring */
-    if (TxQueue->Descriptors != NULL)
-    {
-        /* Clear hardware registers first */
-        if (TxQueue->QueueIndex == 0 && Adapter->IoBase != NULL)
-        {
-            E1000_WRITE_REG(Adapter, E1000_REG_TDH, 0);
-            E1000_WRITE_REG(Adapter, E1000_REG_TDT, 0);
-        }
-
-        NdisMFreeSharedMemory(
-            Adapter->MiniportAdapterHandle,
-            sizeof(E1000_TRANSMIT_DESCRIPTOR) * TxQueue->Count,
-            FALSE,
-            (PVOID)TxQueue->Descriptors,
-            TxQueue->DescriptorsPa
-            );
-        TxQueue->Descriptors = NULL;
-    }
-
-    NdisFreeSpinLock(&TxQueue->Lock);
-
-    DPRINT1("E1000: TX queue %u freed\n", TxQueue->QueueIndex);
+    Checksum = E1000Checksum(Packet + HeaderLength, PacketLength - HeaderLength);
+    /* 0 means that there is none in UDP */
+    if (Protocol == 17 && Checksum == 0)
+        Checksum = 0xFFFF;
+    E1000PutChecksum(Packet + HeaderLength + Field, Checksum);
 }
 
+/* TRANSMIT *******************************************************************/
 
-/* ============================================================================
- * E1000SendNetBufferLists - NDIS 6.x Send handler
+/* Copies a frame and returns its length, or 0 if it can't be sent */
+static ULONG
+E1000CopyFrame(
+    _In_ PNET_BUFFER NetBuffer,
+    _Out_writes_(E1000_BUFFER_SIZE) PUCHAR Data)
+{
+    PMDL Mdl = NET_BUFFER_CURRENT_MDL(NetBuffer);
+    ULONG Offset = NET_BUFFER_CURRENT_MDL_OFFSET(NetBuffer);
+    ULONG Length = NET_BUFFER_DATA_LENGTH(NetBuffer);
+    ULONG Copied, Part;
+    PUCHAR Source;
+
+    if (Length < E1000_HEADER_SIZE || Length > E1000_MAX_FRAME_SIZE)
+        return 0;
+
+    for (Copied = 0; Copied < Length; Copied += Part, Mdl = Mdl->Next, Offset = 0)
+    {
+        if (Mdl == NULL)
+            return 0;
+        Part = min(MmGetMdlByteCount(Mdl) - Offset, Length - Copied);
+        if (Part == 0)
+            continue;
+        Source = MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority);
+        if (Source == NULL)
+            return 0;
+        NdisMoveMemory(Data + Copied, Source + Offset, Part);
+    }
+
+    if (Length < E1000_MIN_FRAME_SIZE)
+    {
+        NdisZeroMemory(Data + Length, E1000_MIN_FRAME_SIZE - Length);
+        Length = E1000_MIN_FRAME_SIZE;
+    }
+    return Length;
+}
+
+/* Gives waiting frames to the device while there is room. Called with the lock held. */
+static VOID
+E1000TransmitPending(
+    _In_ PE1000_TX_QUEUE TxQueue,
+    _Inout_ PE1000_NBL_LIST Done)
+{
+    PE1000_ADAPTER Adapter = TxQueue->Adapter;
+    volatile E1000_TRANSMIT_DESCRIPTOR *Descriptor;
+    NDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO Info;
+    PE1000_BLOCK Block;
+    PNET_BUFFER_LIST Nbl;
+    PNET_BUFFER NetBuffer;
+    ULONG Length, Offset;
+    BOOLEAN Kick = FALSE;
+
+    while ((Nbl = TxQueue->PendingHead) != NULL)
+    {
+        NetBuffer = TxQueue->PendingBuffer;
+        if (NetBuffer == NULL)
+        {
+            /* That was the last frame of the list */
+            TxQueue->PendingHead = NET_BUFFER_LIST_NEXT_NBL(Nbl);
+            if (TxQueue->PendingHead != NULL)
+                TxQueue->PendingBuffer = NET_BUFFER_LIST_FIRST_NB(TxQueue->PendingHead);
+            E1000AppendNbl(Done, Nbl);
+            continue;
+        }
+        if (TxQueue->Available == 0)
+            break;
+        TxQueue->PendingBuffer = NET_BUFFER_NEXT_NB(NetBuffer);
+
+        Block = &TxQueue->Blocks[TxQueue->Tail / E1000_BLOCK_BUFFERS];
+        Offset = (TxQueue->Tail % E1000_BLOCK_BUFFERS) * E1000_BUFFER_SIZE;
+        Length = E1000CopyFrame(NetBuffer, (PUCHAR)Block->VirtualAddress + Offset);
+        if (Length == 0)
+        {
+            NET_BUFFER_LIST_STATUS(Nbl) = NDIS_STATUS_INVALID_PACKET;
+            Adapter->Statistics.TxErrors++;
+            continue;
+        }
+
+        Info.Value = NET_BUFFER_LIST_INFO(Nbl, TcpIpChecksumNetBufferListInfo);
+        if (Info.Value != NULL)
+            E1000InsertChecksums((PUCHAR)Block->VirtualAddress + Offset, Length, Info);
+
+        /* The time a stuck transmitter is measured from */
+        if (TxQueue->Head == TxQueue->Tail)
+            KeQuerySystemTime(&TxQueue->LastCompletionTime);
+
+        Descriptor = &TxQueue->Descriptors[TxQueue->Tail];
+        Descriptor->Address = Block->PhysicalAddress.QuadPart + Offset;
+        Descriptor->Length = (USHORT)Length;
+        Descriptor->ChecksumOffset = 0;
+        Descriptor->ChecksumStartField = 0;
+        Descriptor->Special = 0;
+        Descriptor->Status = 0;
+        Descriptor->Command = E1000_TXDESC_EOP | E1000_TXDESC_IFCS | E1000_TXDESC_RS;
+
+        TxQueue->Tail = (TxQueue->Tail + 1) % TxQueue->Count;
+        TxQueue->Available--;
+        Adapter->Statistics.TxPackets++;
+        Adapter->Statistics.TxBytes += Length;
+        Kick = TRUE;
+    }
+
+    if (Kick)
+    {
+        /* The device must see the descriptors first */
+        KeMemoryBarrier();
+        E1000_WRITE_REG(Adapter, E1000_REG_TDT, TxQueue->Tail);
+    }
+}
+
+/* Takes back the descriptors the device is done with. Called with the lock held. */
+static ULONG
+E1000ReclaimDescriptors(
+    _In_ PE1000_TX_QUEUE TxQueue)
+{
+    ULONG Count = 0;
+
+    while (TxQueue->Head != TxQueue->Tail &&
+           (TxQueue->Descriptors[TxQueue->Head].Status & E1000_TXDESC_DD))
+    {
+        TxQueue->Head = (TxQueue->Head + 1) % TxQueue->Count;
+        TxQueue->Available++;
+        Count++;
+    }
+    if (Count != 0)
+        KeQuerySystemTime(&TxQueue->LastCompletionTime);
+    return Count;
+}
+
+/**
+ * @brief
+ * Makes room for the frames that wait, and sends them. For the DPC.
  *
- * Called by NDIS to transmit a chain of NET_BUFFER_LISTs.
- * Each NBL can contain multiple NET_BUFFERs.
- * ============================================================================ */
+ * @return
+ * The number of frames that the device has sent.
+ */
+ULONG
+E1000ProcessTxCompletions(
+    _In_ PE1000_TX_QUEUE TxQueue)
+{
+    PE1000_ADAPTER Adapter = TxQueue->Adapter;
+    E1000_NBL_LIST Done = { NULL, NULL };
+    ULONG Count;
+
+    NdisDprAcquireSpinLock(&TxQueue->Lock);
+    Count = E1000ReclaimDescriptors(TxQueue);
+    if (E1000IsAdapterStarted(Adapter) && !E1000IsAdapterResetting(Adapter))
+        E1000TransmitPending(TxQueue, &Done);
+    NdisDprReleaseSpinLock(&TxQueue->Lock);
+
+    if (Done.Head != NULL)
+    {
+        NdisMSendNetBufferListsComplete(Adapter->MiniportAdapterHandle,
+                                        Done.Head,
+                                        NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL);
+    }
+    return Count;
+}
+
+/* Gives the lists back that still wait */
+VOID
+E1000FlushTxQueue(
+    _In_ PE1000_TX_QUEUE TxQueue,
+    _In_ NDIS_STATUS Status)
+{
+    PNET_BUFFER_LIST Head, Nbl;
+
+    NdisAcquireSpinLock(&TxQueue->Lock);
+    Head = TxQueue->PendingHead;
+    TxQueue->PendingHead = NULL;
+    TxQueue->PendingBuffer = NULL;
+    NdisReleaseSpinLock(&TxQueue->Lock);
+
+    for (Nbl = Head; Nbl != NULL; Nbl = NET_BUFFER_LIST_NEXT_NBL(Nbl))
+        NET_BUFFER_LIST_STATUS(Nbl) = Status;
+    if (Head != NULL)
+        NdisMSendNetBufferListsComplete(TxQueue->Adapter->MiniportAdapterHandle, Head, 0);
+}
+
+/* Nothing waits, and the device has sent everything */
+BOOLEAN
+E1000IsTxQueueIdle(
+    _In_ PE1000_TX_QUEUE TxQueue)
+{
+    BOOLEAN Idle;
+
+    NdisAcquireSpinLock(&TxQueue->Lock);
+    E1000ReclaimDescriptors(TxQueue);
+    Idle = (TxQueue->Head == TxQueue->Tail && TxQueue->PendingHead == NULL);
+    NdisReleaseSpinLock(&TxQueue->Lock);
+    return Idle;
+}
 
 VOID
 NTAPI
@@ -230,540 +441,70 @@ E1000SendNetBufferLists(
     _In_ NDIS_HANDLE MiniportAdapterContext,
     _In_ PNET_BUFFER_LIST NetBufferList,
     _In_ NDIS_PORT_NUMBER PortNumber,
-    _In_ ULONG SendFlags
-    )
+    _In_ ULONG SendFlags)
 {
-    PE1000_ADAPTER Adapter = (PE1000_ADAPTER)MiniportAdapterContext;
-    PE1000_TX_QUEUE TxQueue;
-    PNET_BUFFER_LIST CurrentNbl;
-    PNET_BUFFER_LIST NextNbl;
-    PNET_BUFFER CurrentNb;
-    NDIS_STATUS Status = NDIS_STATUS_SUCCESS;
-    BOOLEAN DispatchLevel;
-    ULONG PacketsSent = 0;
+    PE1000_ADAPTER Adapter = MiniportAdapterContext;
+    PE1000_TX_QUEUE TxQueue = &Adapter->TxQueues[0];
+    E1000_NBL_LIST Done = { NULL, NULL };
+    NDIS_STATUS Refused = NDIS_STATUS_SUCCESS;
+    PNET_BUFFER_LIST Nbl, Next;
 
     UNREFERENCED_PARAMETER(PortNumber);
 
-    DispatchLevel = NDIS_TEST_SEND_AT_DISPATCH_LEVEL(SendFlags);
-
-    /* Check adapter state */
-    if (!E1000IsAdapterStarted(Adapter) || E1000IsAdapterPaused(Adapter))
-    {
-        /* Complete all NBLs with failure */
-        for (CurrentNbl = NetBufferList; CurrentNbl != NULL; CurrentNbl = NextNbl)
-        {
-            NextNbl = NET_BUFFER_LIST_NEXT_NBL(CurrentNbl);
-            NET_BUFFER_LIST_NEXT_NBL(CurrentNbl) = NULL;
-            NET_BUFFER_LIST_STATUS(CurrentNbl) = NDIS_STATUS_PAUSED;
-        }
-
-        NdisMSendNetBufferListsComplete(
-            Adapter->MiniportAdapterHandle,
-            NetBufferList,
-            DispatchLevel ? NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL : 0
-            );
-        return;
-    }
-
-    /* Use primary TX queue */
-    TxQueue = &Adapter->TxQueues[0];
-
-    /* Acquire TX queue lock */
-    if (DispatchLevel)
-    {
-        NdisDprAcquireSpinLock(&TxQueue->Lock);
-    }
-    else
-    {
-        NdisAcquireSpinLock(&TxQueue->Lock);
-    }
-
-    /* Process each NBL in the chain */
-    for (CurrentNbl = NetBufferList; CurrentNbl != NULL; CurrentNbl = NextNbl)
-    {
-        NextNbl = NET_BUFFER_LIST_NEXT_NBL(CurrentNbl);
-        NET_BUFFER_LIST_NEXT_NBL(CurrentNbl) = NULL;
-
-        /* Process each NET_BUFFER in this NBL */
-        for (CurrentNb = NET_BUFFER_LIST_FIRST_NB(CurrentNbl);
-             CurrentNb != NULL;
-             CurrentNb = NET_BUFFER_NEXT_NB(CurrentNb))
-        {
-            Status = E1000TransmitNetBuffer(TxQueue, CurrentNbl, CurrentNb);
-
-            if (Status != NDIS_STATUS_SUCCESS)
-            {
-                /* Failed to queue this packet */
-                NET_BUFFER_LIST_STATUS(CurrentNbl) = Status;
-                break;
-            }
-
-            PacketsSent++;
-        }
-
-        /* If any NB failed, complete the NBL now with error status */
-        if (Status != NDIS_STATUS_SUCCESS)
-        {
-            if (DispatchLevel)
-            {
-                NdisDprReleaseSpinLock(&TxQueue->Lock);
-            }
-            else
-            {
-                NdisReleaseSpinLock(&TxQueue->Lock);
-            }
-
-            NdisMSendNetBufferListsComplete(
-                Adapter->MiniportAdapterHandle,
-                CurrentNbl,
-                DispatchLevel ? NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL : 0
-                );
-
-            if (DispatchLevel)
-            {
-                NdisDprAcquireSpinLock(&TxQueue->Lock);
-            }
-            else
-            {
-                NdisAcquireSpinLock(&TxQueue->Lock);
-            }
-        }
-    }
-
-    /* Ring the doorbell - update TDT to notify hardware */
-    if (PacketsSent > 0)
-    {
-        /*
-         * Memory barrier before TDT write.
-         * Ensures all descriptor writes are visible to hardware before
-         * we update the tail pointer to signal new work.
-         *
-         * This is critical for correctness - without the barrier,
-         * hardware might see the updated TDT before descriptor data
-         * is fully written, causing corruption or hangs.
-         * Matches Linux's wmb() before writel(tail).
-         */
-        KeMemoryBarrier();
-
-        E1000_WRITE_REG(Adapter, E1000_REG_TDT, TxQueue->Tail);
-    }
-
-    if (DispatchLevel)
-    {
-        NdisDprReleaseSpinLock(&TxQueue->Lock);
-    }
-    else
-    {
-        NdisReleaseSpinLock(&TxQueue->Lock);
-    }
-
-    /* Update statistics */
-    InterlockedExchangeAdd64((LONG64*)&TxQueue->PacketsSent, PacketsSent);
-}
-
-
-/* ============================================================================
- * E1000TransmitNetBuffer - Queue a single NET_BUFFER for transmission
- *
- * Sets up descriptors for the NET_BUFFER and adds it to the TX ring.
- * Called with TX queue lock held.
- * ============================================================================ */
-
-static NDIS_STATUS
-E1000TransmitNetBuffer(
-    _In_ PE1000_TX_QUEUE TxQueue,
-    _In_ PNET_BUFFER_LIST NetBufferList,
-    _In_ PNET_BUFFER NetBuffer
-    )
-{
-    PE1000_ADAPTER Adapter = TxQueue->Adapter;
-    PE1000_TX_BUFFER TxBuffer;
-    volatile PE1000_TRANSMIT_DESCRIPTOR TxDesc;
-    PMDL Mdl;
-    ULONG DataLength;
-    ULONG DataOffset;
-    PVOID VirtualAddress;
-    NDIS_PHYSICAL_ADDRESS PhysicalAddress;
-    ULONG TxIndex;
-    ULONG DescriptorsNeeded = 1;  /* At minimum we need 1 descriptor */
-    NDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO ChecksumInfo;
-
-    /* Get data length */
-    DataLength = NET_BUFFER_DATA_LENGTH(NetBuffer);
-
-    if (DataLength == 0 || DataLength > E1000_MAX_FRAME_SIZE)
-    {
-        return NDIS_STATUS_INVALID_LENGTH;
-    }
-
-    /* Check if we have enough descriptors */
-    if (TxQueue->Available < (LONG)DescriptorsNeeded)
-    {
-        /*
-         * TX Queue Flow Control:
-         * Mark queue as stopped when we run out of descriptors.
-         * The TX completion path will wake the queue when descriptors
-         * become available again (see E1000ProcessTxCompletions).
-         *
-         * This is similar to Linux's netif_stop_queue() pattern.
-         */
-        InterlockedOr(&TxQueue->Flags, E1000_TX_QUEUE_STOPPED);
-        return NDIS_STATUS_RESOURCES;
-    }
-
-    /* Get the MDL and data */
-    Mdl = NET_BUFFER_CURRENT_MDL(NetBuffer);
-    DataOffset = NET_BUFFER_CURRENT_MDL_OFFSET(NetBuffer);
-
-    /* Map the MDL to get virtual address */
-    VirtualAddress = MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority);
-    if (VirtualAddress == NULL)
-    {
-        return NDIS_STATUS_RESOURCES;
-    }
-
-    VirtualAddress = (PUCHAR)VirtualAddress + DataOffset;
-
-    /* Get physical address */
-    PhysicalAddress = MmGetPhysicalAddress(VirtualAddress);
-
-    /* Get descriptor index */
-    TxIndex = TxQueue->Tail;
-
-    /* Setup TX buffer tracking */
-    TxBuffer = &TxQueue->Buffers[TxIndex];
-    TxBuffer->NetBufferList = NetBufferList;
-    TxBuffer->NetBuffer = NetBuffer;
-    TxBuffer->VirtualAddress = VirtualAddress;
-    TxBuffer->PhysicalAddress = PhysicalAddress;
-    TxBuffer->Length = DataLength;
-    TxBuffer->Flags = E1000_TX_BUFFER_IN_USE | E1000_TX_BUFFER_FIRST_SEG | E1000_TX_BUFFER_LAST_SEG;
-
-    /* Setup TX descriptor */
-    TxDesc = &TxQueue->Descriptors[TxIndex];
-    TxDesc->Address = PhysicalAddress.QuadPart;
-    TxDesc->Length = (USHORT)DataLength;
-    TxDesc->ChecksumOffset = 0;
-    TxDesc->ChecksumStartField = 0;
-    TxDesc->Status = 0;
-    TxDesc->Special = 0;
-
-    /* Set command bits */
-    TxDesc->Command = E1000_TXDESC_EOP |    /* End of Packet */
-                      E1000_TXDESC_IFCS |   /* Insert FCS */
-                      E1000_TXDESC_RS;      /* Report Status */
-
-    /* Check for checksum offload */
-    ChecksumInfo.Value = NET_BUFFER_LIST_INFO(NetBufferList, TcpIpChecksumNetBufferListInfo);
-
-    if (ChecksumInfo.Transmit.TcpChecksum || ChecksumInfo.Transmit.UdpChecksum)
-    {
-        /* Enable TCP/UDP checksum offload */
-        TxDesc->Command |= E1000_TXDESC_IDE;  /* Interrupt Delay Enable for better batching */
-
-        /* Set checksum start and offset based on protocol */
-        if (ChecksumInfo.Transmit.IsIPv4)
-        {
-            /* IPv4: Checksum starts at IP header (offset 14 for Ethernet) */
-            TxDesc->ChecksumStartField = 14;  /* After Ethernet header */
-
-            if (ChecksumInfo.Transmit.TcpChecksum)
-            {
-                /* TCP checksum offset: IP header (20) + TCP checksum field offset (16) */
-                TxDesc->ChecksumOffset = (UCHAR)(14 + 20 + 16);
-            }
-            else if (ChecksumInfo.Transmit.UdpChecksum)
-            {
-                /* UDP checksum offset: IP header (20) + UDP checksum field offset (6) */
-                TxDesc->ChecksumOffset = (UCHAR)(14 + 20 + 6);
-            }
-        }
-
-        if (ChecksumInfo.Transmit.IpHeaderChecksum && Adapter->ChecksumOffload.TxIpChecksumEnabled)
-        {
-            /* Also request IP header checksum */
-            /* Note: Legacy descriptors have limited checksum support */
-        }
-    }
-
-    /* Memory barrier before updating tail */
-    KeMemoryBarrier();
-
-    /* Advance tail pointer */
-    TxQueue->Tail = (TxIndex + 1) % TxQueue->Count;
-    InterlockedDecrement(&TxQueue->Available);
-
-    /* Update statistics */
-    InterlockedExchangeAdd64((LONG64*)&TxQueue->BytesSent, DataLength);
-
-    return NDIS_STATUS_SUCCESS;
-}
-
-
-/* ============================================================================
- * E1000ProcessTxCompletions - Process completed transmit descriptors
- *
- * Called from DPC to reclaim completed descriptors and complete NBLs.
- *
- * Implements TX queue wake mechanism:
- *   - If queue was stopped due to no descriptors, wake it when
- *     Available >= E1000_TX_WAKE_THRESHOLD (32)
- *   - This prevents TX stalls when queue fills up
- *
- * Similar to Linux's netif_wake_queue() pattern in e1000e driver.
- * ============================================================================ */
-
-VOID
-E1000ProcessTxCompletions(
-    _In_ PE1000_TX_QUEUE TxQueue
-    )
-{
-    PE1000_ADAPTER Adapter = TxQueue->Adapter;
-    PE1000_TX_BUFFER TxBuffer;
-    volatile PE1000_TRANSMIT_DESCRIPTOR TxDesc;
-    PNET_BUFFER_LIST CompletedNbls = NULL;
-    PNET_BUFFER_LIST LastNbl = NULL;
-    ULONG Completed = 0;
-    ULONG Head;
-    BOOLEAN WakeQueue = FALSE;
-    LONG OldFlags;
-
     NdisAcquireSpinLock(&TxQueue->Lock);
+    if (!E1000IsAdapterStarted(Adapter) || E1000IsAdapterPaused(Adapter))
+        Refused = NDIS_STATUS_PAUSED;
+    else if (E1000IsAdapterResetting(Adapter))
+        Refused = NDIS_STATUS_RESET_IN_PROGRESS;
+    else if (Adapter->MediaState != MediaConnectStateConnected)
+        Refused = NDIS_STATUS_MEDIA_DISCONNECTED;
 
-    Head = TxQueue->Head;
-
-    /*
-     * Memory barrier before reading descriptor status.
-     * Ensures we see the latest DD bit written by hardware.
-     */
-    KeMemoryBarrier();
-
-    /* Process completed descriptors */
-    while (Head != TxQueue->Tail)
+    for (Nbl = NetBufferList; Nbl != NULL; Nbl = Next)
     {
-        TxDesc = &TxQueue->Descriptors[Head];
-
-        /* Check if descriptor is done (DD bit set) */
-        if (!(TxDesc->Status & E1000_TXDESC_DD))
+        Next = NET_BUFFER_LIST_NEXT_NBL(Nbl);
+        NET_BUFFER_LIST_STATUS(Nbl) = Refused;
+        if (Refused != NDIS_STATUS_SUCCESS)
         {
-            break;  /* Not done yet */
+            E1000AppendNbl(&Done, Nbl);
+            continue;
         }
 
-        TxBuffer = &TxQueue->Buffers[Head];
-
-        /* Build completion list if this is the last segment of an NBL */
-        if ((TxBuffer->Flags & E1000_TX_BUFFER_LAST_SEG) && TxBuffer->NetBufferList != NULL)
+        NET_BUFFER_LIST_NEXT_NBL(Nbl) = NULL;
+        if (TxQueue->PendingHead == NULL)
         {
-            PNET_BUFFER_LIST Nbl = TxBuffer->NetBufferList;
-
-            /* Set completion status */
-            NET_BUFFER_LIST_STATUS(Nbl) = NDIS_STATUS_SUCCESS;
-            NET_BUFFER_LIST_NEXT_NBL(Nbl) = NULL;
-
-            /* Add to completion list */
-            if (CompletedNbls == NULL)
-            {
-                CompletedNbls = Nbl;
-            }
-            else
-            {
-                NET_BUFFER_LIST_NEXT_NBL(LastNbl) = Nbl;
-            }
-            LastNbl = Nbl;
+            TxQueue->PendingHead = Nbl;
+            TxQueue->PendingBuffer = NET_BUFFER_LIST_FIRST_NB(Nbl);
         }
-
-        /* Clear buffer tracking */
-        TxBuffer->NetBufferList = NULL;
-        TxBuffer->NetBuffer = NULL;
-        TxBuffer->Flags = 0;
-
-        /* Clear descriptor */
-        TxDesc->Status = 0;
-        TxDesc->Address = 0;
-
-        /* Advance head */
-        Head = (Head + 1) % TxQueue->Count;
-        Completed++;
-    }
-
-    TxQueue->Head = Head;
-    InterlockedExchangeAdd(&TxQueue->Available, Completed);
-
-    /* Record completion time for watchdog */
-    if (Completed > 0)
-    {
-        KeQuerySystemTime(&TxQueue->LastCompletionTime);
-    }
-
-    /*
-     * TX Queue Wake Mechanism:
-     *
-     * If the queue was stopped due to no descriptors, check if we now
-     * have enough free descriptors to resume sending.
-     *
-     * Use a threshold (E1000_TX_WAKE_THRESHOLD = 32) to provide hysteresis
-     * and avoid oscillating between stopped and running states.
-     *
-     * Linux e1000e e1000_clean_tx_irq() checks:
-     *   if (count && netif_carrier_ok(netdev) &&
-     *       e1000_desc_unused(tx_ring) >= TX_WAKE_THRESHOLD) {
-     *       smp_mb();
-     *       if (netif_queue_stopped(netdev) &&
-     *           !(test_bit(__E1000_DOWN, &adapter->state)))
-     *           netif_wake_queue(netdev);
-     *   }
-     *
-     * We check: completed > 0, link up, available >= threshold, queue stopped
-     */
-    if (Completed > 0 &&
-        (Adapter->MediaState == MediaConnectStateConnected) &&
-        (TxQueue->Flags & E1000_TX_QUEUE_STOPPED) &&
-        (TxQueue->Available >= E1000_TX_WAKE_THRESHOLD))
-    {
-        /*
-         * Memory barrier ensures Available increment is visible
-         * before we clear the STOPPED flag and wake the queue.
-         * This matches Linux's smp_mb() before the wake check.
-         */
-        KeMemoryBarrier();
-
-        OldFlags = InterlockedAnd(&TxQueue->Flags, ~E1000_TX_QUEUE_STOPPED);
-        if (OldFlags & E1000_TX_QUEUE_STOPPED)
+        else
         {
-            WakeQueue = TRUE;
+            NET_BUFFER_LIST_NEXT_NBL(TxQueue->PendingTail) = Nbl;
         }
+        TxQueue->PendingTail = Nbl;
     }
 
+    if (Refused == NDIS_STATUS_SUCCESS)
+    {
+        E1000ReclaimDescriptors(TxQueue);
+        E1000TransmitPending(TxQueue, &Done);
+    }
     NdisReleaseSpinLock(&TxQueue->Lock);
 
-    /* Complete NBLs outside of lock */
-    if (CompletedNbls != NULL)
+    if (Done.Head != NULL)
     {
-        NdisMSendNetBufferListsComplete(
-            Adapter->MiniportAdapterHandle,
-            CompletedNbls,
-            NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL
-            );
-    }
-
-    /*
-     * If we woke the queue, NDIS should now be able to send again.
-     *
-     * Note: In NDIS 6.x, there is no explicit NdisMRestartSend() API.
-     * NDIS will automatically retry sending when:
-     *   1. We complete pending sends (done above)
-     *   2. Interrupt fires (which happens naturally)
-     *
-     * For more aggressive wake-up, we could use NdisMIndicateStatusEx()
-     * with NDIS_STATUS_MEDIA_SPECIFIC_INDICATION, but completing sends
-     * is usually sufficient to trigger NDIS to retry.
-     */
-    UNREFERENCED_PARAMETER(WakeQueue);
-
-    /* Update adapter statistics */
-    InterlockedExchangeAdd64((LONG64*)&Adapter->Statistics.TxPackets, Completed);
-}
-
-
-/* ============================================================================
- * E1000TxCompletionDpc - DPC routine for TX completion processing
- * ============================================================================ */
-
-VOID
-NTAPI
-E1000TxCompletionDpc(
-    _In_ PKDPC Dpc,
-    _In_opt_ PVOID DeferredContext,
-    _In_opt_ PVOID SystemArgument1,
-    _In_opt_ PVOID SystemArgument2
-    )
-{
-    PE1000_TX_QUEUE TxQueue = (PE1000_TX_QUEUE)DeferredContext;
-
-    UNREFERENCED_PARAMETER(Dpc);
-    UNREFERENCED_PARAMETER(SystemArgument1);
-    UNREFERENCED_PARAMETER(SystemArgument2);
-
-    if (TxQueue != NULL)
-    {
-        E1000ProcessTxCompletions(TxQueue);
+        NdisMSendNetBufferListsComplete(Adapter->MiniportAdapterHandle,
+                                        Done.Head,
+                                        NDIS_TEST_SEND_AT_DISPATCH_LEVEL(SendFlags) ?
+                                            NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL : 0);
     }
 }
-
-
-/* ============================================================================
- * E1000CancelSend - Cancel pending sends
- *
- * Called by NDIS to cancel sends with a matching cancel ID.
- * ============================================================================ */
 
 VOID
 NTAPI
 E1000CancelSend(
     _In_ NDIS_HANDLE MiniportAdapterContext,
-    _In_ PVOID CancelId
-    )
+    _In_ PVOID CancelId)
 {
-    PE1000_ADAPTER Adapter = (PE1000_ADAPTER)MiniportAdapterContext;
-    PNET_BUFFER_LIST CancelledNbls = NULL;
-    PNET_BUFFER_LIST CurrentNbl;
-    PNET_BUFFER_LIST PrevNbl;
-    PNET_BUFFER_LIST NextNbl;
-
-    /*
-     * Check pending send list for matching cancel IDs.
-     * Note: For the E1000, once packets are in the TX ring, they cannot
-     * be cancelled. We can only cancel packets in the pending queue.
-     */
-
-    NdisAcquireSpinLock(&Adapter->SendLock);
-
-    PrevNbl = NULL;
-    CurrentNbl = Adapter->PendingSendHead;
-
-    while (CurrentNbl != NULL)
-    {
-        NextNbl = NET_BUFFER_LIST_NEXT_NBL(CurrentNbl);
-
-        if (NDIS_GET_NET_BUFFER_LIST_CANCEL_ID(CurrentNbl) == CancelId)
-        {
-            /* Remove from pending list */
-            if (PrevNbl == NULL)
-            {
-                Adapter->PendingSendHead = NextNbl;
-            }
-            else
-            {
-                NET_BUFFER_LIST_NEXT_NBL(PrevNbl) = NextNbl;
-            }
-
-            if (CurrentNbl == Adapter->PendingSendTail)
-            {
-                Adapter->PendingSendTail = PrevNbl;
-            }
-
-            /* Add to cancelled list */
-            NET_BUFFER_LIST_NEXT_NBL(CurrentNbl) = CancelledNbls;
-            NET_BUFFER_LIST_STATUS(CurrentNbl) = NDIS_STATUS_SEND_ABORTED;
-            CancelledNbls = CurrentNbl;
-        }
-        else
-        {
-            PrevNbl = CurrentNbl;
-        }
-
-        CurrentNbl = NextNbl;
-    }
-
-    NdisReleaseSpinLock(&Adapter->SendLock);
-
-    /* Complete cancelled NBLs */
-    if (CancelledNbls != NULL)
-    {
-        NdisMSendNetBufferListsComplete(
-            Adapter->MiniportAdapterHandle,
-            CancelledNbls,
-            0
-            );
-    }
+    /* What waits is sent soon, or E1000FlushTxQueue completes it */
+    UNREFERENCED_PARAMETER(MiniportAdapterContext);
+    UNREFERENCED_PARAMETER(CancelId);
 }
