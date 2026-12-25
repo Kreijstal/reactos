@@ -2104,6 +2104,13 @@ MiRemoveFromWorkingSetListPfnHeld(
     _Inout_ PMMSUPPORT Vm,
     _In_ PVOID Address);
 
+_Requires_exclusive_lock_held_(Vm->WorkingSetMutex)
+VOID
+NTAPI
+MiExpireWorkingSetPage(
+    _In_ PMMSUPPORT Vm,
+    _In_ PVOID Address);
+
 extern BOOLEAN MmPagerFreesConsumers;
 
 /* Returns the number of pages actually written out to the page file */

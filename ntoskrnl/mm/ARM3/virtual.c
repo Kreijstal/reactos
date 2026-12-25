@@ -4676,7 +4676,8 @@ MiUnlockVirtualMemory(
                 /* Check if no lock is present */
                 if (!MI_IS_LOCKED_VA(Pfn1, MAP_PROCESS | MAP_SYSTEM))
                 {
-                    DPRINT1("FIXME: Should remove the page from WS\n");
+                    /* Programs do this on purpose to give memory back early */
+                    MiExpireWorkingSetPage(&CurrentProcess->Vm, MiPteToAddress(PointerPte));
                 }
             }
         }
@@ -4915,7 +4916,7 @@ NtUnlockVirtualMemory(IN HANDLE ProcessHandle,
     //
     // Return status
     //
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 NTSTATUS

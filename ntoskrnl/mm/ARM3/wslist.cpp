@@ -1141,6 +1141,39 @@ MiRemoveFromWorkingSetList(
     Vm->WorkingSetSize -= PAGE_SIZE;
 }
 
+/*
+ * VirtualUnlock on a page that is not locked takes it out of the working set.
+ * Only the pager can write a private page to the page file, so leave it in the
+ * list, but have the next visit take it, unless it is used until then.
+ */
+_Use_decl_annotations_
+VOID
+NTAPI
+MiExpireWorkingSetPage(
+    PMMSUPPORT Vm,
+    PVOID Address)
+{
+    PMMPTE PointerPte = MiAddressToPte(Address);
+
+    ASSERT(MM_ANY_WS_LOCK_HELD_EXCLUSIVE(PsGetCurrentThread()));
+    ASSERT(PointerPte->u.Hard.Valid == 1);
+
+    /* Shared pages have no entry, and neither have those the list had no room for */
+    PMMPFN Pfn = MiGetPfnEntry(PFN_FROM_PTE(PointerPte));
+    if (MI_IS_ROS_PFN(Pfn) || Pfn->u3.e1.PrototypePte || (Pfn->u1.WsIndex == 0))
+        return;
+
+    MMWSLENTRY& Entry = Vm->VmWorkingSetList->Wsle[Pfn->u1.WsIndex].u1.e1;
+    ASSERT(Entry.Valid);
+    Entry.Age = MI_TRIM_MIN_AGE;
+
+    if (PointerPte->u.Hard.Accessed)
+    {
+        PointerPte->u.Hard.Accessed = 0;
+        KeInvalidateTlbEntry(Address);
+    }
+}
+
 _Use_decl_annotations_
 VOID
 NTAPI

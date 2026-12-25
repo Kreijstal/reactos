@@ -93,6 +93,7 @@ extern void func_UsbDiskRemoval(void);
 extern void func_UsbDiskVerify(void);
 extern void func_VirtualAlloc2(void);
 extern void func_VirtualFreeHoles(void);
+extern void func_VirtualUnlock(void);
 extern void func_WideCharToMultiByte(void);
 extern void func_Wow64Services(void);
 extern void func_XState(void);
@@ -190,6 +191,7 @@ const struct test winetest_testlist[] =
     { "UsbDiskVerify",               func_UsbDiskVerify },
     { "VirtualAlloc2",               func_VirtualAlloc2 },
     { "VirtualFreeHoles",            func_VirtualFreeHoles },
+    { "VirtualUnlock",               func_VirtualUnlock },
     { "WideCharToMultiByte",         func_WideCharToMultiByte },
     { "Wow64Services",               func_Wow64Services },
     { "XState",                      func_XState },
