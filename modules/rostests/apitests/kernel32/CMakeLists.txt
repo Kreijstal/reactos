@@ -21,6 +21,7 @@ list(APPEND SOURCE
     dosdev.c
     EnumSystemCodePages.c
     ExceptionFpuState.c
+    FiberActCtx.c
     FindActCtxSectionStringW.c
     DeleteWhileEnum.c
     FileNameInfo.c

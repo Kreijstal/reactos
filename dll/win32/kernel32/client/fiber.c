@@ -345,6 +345,9 @@ DeleteFiber(_In_ LPVOID lpFiber)
         ExitThread(1);
     }
 
+    /* Get rid of the activation context stack, its frames can be on the stack of the fiber */
+    RtlFreeActivationContextStack(Fiber->ActivationContextStackPointer);
+
     /* Not ourselves, de-allocate the stack */
     Size = 0 ;
     NtFreeVirtualMemory(NtCurrentProcess(),
@@ -354,9 +357,6 @@ DeleteFiber(_In_ LPVOID lpFiber)
 
     /* Get rid of FLS */
     if (Fiber->FlsData) BaseRundownFls(Fiber->FlsData);
-
-    /* Get rid of the activation context stack */
-    RtlFreeActivationContextStack(Fiber->ActivationContextStackPointer);
 
     /* Free the fiber data */
     RtlFreeHeap(RtlGetProcessHeap(),
