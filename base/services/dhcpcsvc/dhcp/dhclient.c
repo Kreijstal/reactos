@@ -129,9 +129,7 @@ void
 stop_client(void)
 {
     ApiStop();
-    // AdapterStop();
-    // ApiFree();
-    /* FIXME: Close pipe and kill pipe thread */
+    AdapterStop();
 }
 
 /* XXX Implement me */
