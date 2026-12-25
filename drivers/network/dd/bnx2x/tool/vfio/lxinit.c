@@ -2,7 +2,9 @@
  * PROJECT:     ReactOS Broadcom NetXtreme II 10 Gigabit Ethernet Driver
  * LICENSE:     GPL-2.0-only (https://spdx.org/licenses/GPL-2.0-only)
  * PURPOSE:     /init of a Linux test guest: loads Linux bnx2x against the
- *              bnx2xemu model, pings through it, takes the link down again
+ *              bnx2xemu model, pings through it, sends TCP streams with and
+ *              without TSO and checksum offload, at MTU 1500 and 9000, on a
+ *              VLAN and over IPv6, takes the link down again
  * COPYRIGHT:   Copyright 2026 ReactOS Team
  *
  * The initramfs holds the modules (/lib/modules/*.ko, loaded in the order of
@@ -33,6 +35,12 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include <linux/ethtool.h>
+#include <linux/if_vlan.h>
+#include <linux/sockios.h>
+
+/* The model's TCP sink checks the stream against this */
+#define PATTERN(k)  ((unsigned char)((k) * 7 + ((k) >> 8) + 0x41))
 
 static void
 say(const char *fmt, ...)
@@ -125,14 +133,16 @@ cksum(const void *d, int n)
 }
 
 static int
-ping(const char *ip, int count)
+ping_size(const char *ip, int count, int size)
 {
     struct sockaddr_in to = { .sin_family = AF_INET };
     int s = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP), got = 0;
+    int pmtu = IP_PMTUDISC_DO;
 
+    setsockopt(s, IPPROTO_IP, IP_MTU_DISCOVER, &pmtu, sizeof(pmtu));
     inet_pton(AF_INET, ip, &to.sin_addr);
     for (int i = 0; i < count; i++) {
-        unsigned char pkt[64], in[1500];
+        static unsigned char pkt[9100], in[9200];
         struct icmphdr *h = (struct icmphdr *)pkt;
         struct timespec t0, t1;
         struct pollfd pf = { s, POLLIN, 0 };
@@ -141,10 +151,12 @@ ping(const char *ip, int count)
         h->type = ICMP_ECHO;
         h->un.echo.id = htons(0x2b2);
         h->un.echo.sequence = htons((unsigned short)i);
+        for (int k = 8; k < size; k++)
+            pkt[k] = PATTERN(k);
         memcpy(pkt + 8, "linux bnx2x through bnx2xemu", 28);
-        h->checksum = cksum(pkt, sizeof(pkt));
+        h->checksum = cksum(pkt, size);
         clock_gettime(CLOCK_MONOTONIC, &t0);
-        if (sendto(s, pkt, sizeof(pkt), 0, (struct sockaddr *)&to, sizeof(to)) < 0) {
+        if (sendto(s, pkt, size, 0, (struct sockaddr *)&to, sizeof(to)) < 0) {
             say("ping %s seq %d: send: %s", ip, i, strerror(errno));
             sleep(1);
             continue;
@@ -154,19 +166,223 @@ ping(const char *ip, int count)
             struct iphdr *iph = (struct iphdr *)in;
             struct icmphdr *r = (struct icmphdr *)(in + iph->ihl * 4);
             if (n > 0 && r->type == ICMP_ECHOREPLY && r->un.echo.id == htons(0x2b2)) {
+                int same = n - iph->ihl * 4 == size && !memcmp((unsigned char *)r + 8, pkt + 8, size - 8);
                 clock_gettime(CLOCK_MONOTONIC, &t1);
-                say("reply from %s seq %d, %ld us", ip, ntohs(r->un.echo.sequence),
+                say("reply from %s seq %d, %d bytes%s, %ld us", ip, ntohs(r->un.echo.sequence),
+                    n - iph->ihl * 4, same ? "" : " DIFFERENT",
                     (t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
-                got++;
+                got += same;
                 break;
             }
         }
         sleep(1);
     }
     close(s);
-    say("ping %s: %d of %d answered", ip, got, count);
+    say("ping %s, %d bytes: %d of %d answered", ip, size, got, count);
     return got;
 }
+
+static int
+ping(const char *ip, int count)
+{
+    return ping_size(ip, count, 64);
+}
+
+/* A stream of PATTERN to the model's TCP sink, port 5001 */
+static void
+tcp_stream(const char *ip, long bytes)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl;
+    struct timeval tv = { 10, 0 };
+    struct timespec t0, t1;
+    static unsigned char buf[65536];
+    long sent = 0;
+    int s, af = strchr(ip, ':') ? AF_INET6 : AF_INET;
+    char tmp[16];
+
+    memset(&ss, 0, sizeof(ss));
+    if (af == AF_INET) {
+        struct sockaddr_in *a = (struct sockaddr_in *)&ss;
+        a->sin_family = AF_INET;
+        a->sin_port = htons(5001);
+        inet_pton(AF_INET, ip, &a->sin_addr);
+        sl = sizeof(*a);
+    } else {
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
+        a->sin6_family = AF_INET6;
+        a->sin6_port = htons(5001);
+        inet_pton(AF_INET6, ip, &a->sin6_addr);
+        sl = sizeof(*a);
+    }
+    s = socket(af, SOCK_STREAM, 0);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    if (connect(s, (struct sockaddr *)&ss, sl)) {
+        say("tcp %s: connect: %s", ip, strerror(errno));
+        close(s);
+        return;
+    }
+    while (sent < bytes) {
+        int n = bytes - sent < (long)sizeof(buf) ? (int)(bytes - sent) : (int)sizeof(buf), w;
+        for (int k = 0; k < n; k++)
+            buf[k] = PATTERN((unsigned long)(sent + k));
+        w = send(s, buf, n, 0);
+        if (w <= 0) {
+            say("tcp %s: send: %s", ip, strerror(errno));
+            break;
+        }
+        sent += w;
+    }
+    shutdown(s, SHUT_WR);
+    while (recv(s, tmp, sizeof(tmp), 0) > 0)
+        ;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    close(s);
+    say("tcp %s: %ld bytes sent in %ld ms", ip, sent,
+        (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+}
+
+/* ethtool's legacy offload switches: ETHTOOL_STSO, ETHTOOL_STXCSUM */
+static void
+offload(int s, const char *ifn, unsigned cmd, unsigned on, const char *what)
+{
+    struct ethtool_value v = { cmd, on };
+    struct ifreq r;
+
+    memset(&r, 0, sizeof(r));
+    r.ifr_data = (void *)&v;
+    if (ifreq_op(s, SIOCETHTOOL, ifn, &r))
+        say("%s %s: %s", what, on ? "on" : "off", strerror(errno));
+    else
+        say("%s %s", what, on ? "on" : "off");
+}
+
+static void
+wait_carrier(const char *ifn)
+{
+    char p[300], b[16] = "";
+    int i;
+
+    snprintf(p, sizeof(p), "/sys/class/net/%s/carrier", ifn);
+    for (i = 0; i < 300; i++) {
+        if (rdfile(p, b, sizeof(b)) > 0 && b[0] == '1')
+            break;
+        usleep(100000);
+    }
+    say("carrier %s after %d ms", b, i * 100);
+}
+
+static void
+set_ip(int s, const char *ifn, const char *ip)
+{
+    struct ifreq r;
+    struct sockaddr_in *a = (struct sockaddr_in *)&r.ifr_addr;
+
+    memset(&r, 0, sizeof(r));
+    a->sin_family = AF_INET;
+    inet_pton(AF_INET, ip, &a->sin_addr);
+    if (ifreq_op(s, SIOCSIFADDR, ifn, &r))
+        say("%s address: %s", ifn, strerror(errno));
+    inet_pton(AF_INET, "255.255.255.0", &a->sin_addr);
+    if (ifreq_op(s, SIOCSIFNETMASK, ifn, &r))
+        say("%s netmask: %s", ifn, strerror(errno));
+}
+
+static void
+set_mtu(int s, const char *ifn, int mtu)
+{
+    struct ifreq r;
+
+    memset(&r, 0, sizeof(r));
+    r.ifr_mtu = mtu;
+    if (ifreq_op(s, SIOCSIFMTU, ifn, &r))
+        say("%s MTU %d: %s", ifn, mtu, strerror(errno));
+    else
+        say("%s MTU %d", ifn, mtu);
+}
+
+static void
+write_file(const char *p, const char *v)
+{
+    int fd = open(p, O_WRONLY);
+    if (fd < 0 || write(fd, v, strlen(v)) < 0)
+        say("%s: %s", p, strerror(errno));
+    if (fd >= 0)
+        close(fd);
+}
+
+/* The offload tests: TSO and checksums, jumbo frames, a VLAN, IPv6 */
+static void
+offload_tests(int s, const char *ifn)
+{
+    char p[300], vifn[IFNAMSIZ + 8];
+
+    say("== TCP, MTU 1500, TSO and checksum offload on");
+    tcp_stream("10.93.0.1", 2 << 20);
+    offload(s, ifn, ETHTOOL_STSO, 0, "TSO");
+    say("== TCP, TSO off");
+    tcp_stream("10.93.0.1", 1 << 20);
+    offload(s, ifn, ETHTOOL_STXCSUM, 0, "Tx checksum offload");
+    say("== TCP, Tx checksums off");
+    tcp_stream("10.93.0.1", 1 << 20);
+    offload(s, ifn, ETHTOOL_STXCSUM, 1, "Tx checksum offload");
+    offload(s, ifn, ETHTOOL_STSO, 1, "TSO");
+
+    say("== MTU 9000");
+    set_mtu(s, ifn, 9000);
+    wait_carrier(ifn);
+    set_ip(s, ifn, "10.93.0.50");
+    sleep(1);
+    ping_size("10.93.0.1", 3, 8980);
+    tcp_stream("10.93.0.1", 4 << 20);
+    set_mtu(s, ifn, 1500);
+    wait_carrier(ifn);
+    set_ip(s, ifn, "10.93.0.50");
+    sleep(1);
+    ping_size("10.93.0.1", 2, 1480);
+
+    say("== VLAN 100");
+    {
+        struct vlan_ioctl_args v;
+        memset(&v, 0, sizeof(v));
+        v.cmd = ADD_VLAN_CMD;
+        snprintf(v.device1, sizeof(v.device1), "%s", ifn);
+        v.u.VID = 100;
+        if (ioctl(s, SIOCSIFVLAN, &v))
+            say("VLAN 100: %s", strerror(errno));
+    }
+    snprintf(vifn, sizeof(vifn), "%s.100", ifn);
+    set_flags(s, vifn, 1);
+    set_ip(s, vifn, "10.93.100.50");
+    sleep(1);
+    ping("10.93.100.1", 3);
+    tcp_stream("10.93.100.1", 1 << 20);
+
+    say("== IPv6");
+    snprintf(p, sizeof(p), "/proc/sys/net/ipv6/conf/%s/accept_dad", ifn);
+    write_file(p, "0");
+    {
+        struct { struct in6_addr addr; unsigned prefixlen; int ifindex; } r6;
+        int s6 = socket(AF_INET6, SOCK_DGRAM, 0);
+        memset(&r6, 0, sizeof(r6));
+        inet_pton(AF_INET6, "fd00::50", &r6.addr);
+        r6.prefixlen = 64;
+        r6.ifindex = (int)if_nametoindex(ifn);
+        if (s6 < 0 || ioctl(s6, SIOCSIFADDR, &r6))
+            say("IPv6 address: %s", strerror(errno));
+        if (s6 >= 0)
+            close(s6);
+    }
+    sleep(2);
+    tcp_stream("fd00::1", 1 << 20);
+    offload(s, ifn, ETHTOOL_STSO, 0, "TSO");
+    say("== IPv6, TSO off");
+    tcp_stream("fd00::1", 256 << 10);
+    offload(s, ifn, ETHTOOL_STSO, 1, "TSO");
+}
+
 
 static void
 show(const char *path)
@@ -237,6 +453,7 @@ main(void)
 
     ping("10.93.0.1", 4);
     sleep(3);                   /* the model pings us too */
+    offload_tests(s, ifn);
 
     snprintf(p, sizeof(p), "/sys/class/net/%s/statistics/rx_packets", ifn);
     show(p);

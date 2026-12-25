@@ -38,6 +38,9 @@ for soft in ('crc32c_generic', 'crc32c_intel'):
     if soft in byname:
         visit(soft)
 visit('bnx2x')
+for extra in ('8021q', 'ipv6'):
+    if extra in byname:
+        visit(extra)
 open(L + '/order', 'w').write('\n'.join(order) + '\n')
 open(L + '/root/lib/modules/order', 'w').write(''.join(n + '.ko\n' for n in order))
 print('modules:', ' '.join(order))
