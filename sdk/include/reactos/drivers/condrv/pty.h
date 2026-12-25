@@ -7,7 +7,7 @@
 #define IOCTL_CONDRV_GET_HOST  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x811, METHOD_BUFFERED, FILE_READ_ACCESS)
 #define IOCTL_CONDRV_HAS_REFERENCE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x812, METHOD_BUFFERED, FILE_READ_ACCESS)
 
-/* Private startup flag for the process allocating a headless console. */
+/* Private startup flag, set by conhost.exe before it allocates a headless console. */
 #define PTY_HOST_STARTUP_FLAG 0x10000000u
 
 /* Limit snapshot allocation and the size of one CSRSS transfer. */

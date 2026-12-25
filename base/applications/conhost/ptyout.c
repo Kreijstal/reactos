@@ -14,7 +14,22 @@
 #include <ndk/rtlfuncs.h>
 #include <csr/csr.h>
 #include <win/conmsg.h>
+#include <winioctl.h>
+#include <drivers/condrv/pty.h>
 #include "ptyout.h"
+
+/* The console server takes this from the process that allocates the console.
+ * Programs with their own copy of winconpty (Windows Terminal) start us with
+ * documented startup flags only, so nobody but us can set it. */
+BOOL
+AllocHeadlessConsole(void)
+{
+    PRTL_USER_PROCESS_PARAMETERS Params = NtCurrentPeb()->ProcessParameters;
+
+    Params->WindowFlags |= PTY_HOST_STARTUP_FLAG | STARTF_USESHOWWINDOW;
+    Params->ShowWindowFlags = SW_HIDE;
+    return AllocConsole();
+}
 
 BOOL
 GetPtyOutput(PTY_OUTPUT *Output)

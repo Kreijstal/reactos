@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "precomp.h"
+#include <winuser.h>
+#include <ndk/iofuncs.h>
 
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
@@ -285,6 +287,103 @@ TestLargeSize(HRESULT (WINAPI *CreatePty)(COORD, HANDLE, HANDLE, DWORD, PVOID *)
     CloseHandle(Reader);
 }
 
+typedef struct _OWN_PTY
+{
+    HANDLE Signal;
+    HANDLE Reference;
+    HANDLE Process;
+} OWN_PTY;
+
+static NTSTATUS
+OpenConDrv(HANDLE *Handle, HANDLE Root, PCWSTR Name, ACCESS_MASK Access, ULONG Attributes, ULONG Options)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    UNICODE_STRING String;
+
+    RtlInitUnicodeString(&String, Name);
+    InitializeObjectAttributes(&ObjectAttributes, &String, OBJ_CASE_INSENSITIVE | Attributes, Root, NULL);
+    return NtOpenFile(Handle, Access, &ObjectAttributes, &IoStatus,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, Options);
+}
+
+/* Programs with their own copy of winconpty, like Windows Terminal, start the
+ * host themselves */
+static HRESULT WINAPI
+OwnCreatePty(COORD Size, HANDLE In, HANDLE Out, DWORD Flags, PVOID *Handle)
+{
+    static OWN_PTY Pty;
+    STARTUPINFOW Startup = {0};
+    PROCESS_INFORMATION Process;
+    WCHAR Path[MAX_PATH], Command[MAX_PATH + 160];
+    HANDLE Server = NULL, Signal = NULL;
+    NTSTATUS Status;
+    BOOL Success;
+
+    ZeroMemory(&Pty, sizeof(Pty));
+    Status = OpenConDrv(&Server, NULL, L"\\Device\\ConDrv\\Server", GENERIC_ALL, OBJ_INHERIT, 0);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) return HRESULT_FROM_NT(Status);
+    Status = OpenConDrv(&Pty.Reference, Server, L"\\Reference", GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+                        0, FILE_SYNCHRONOUS_IO_NONALERT);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    CreatePipe(&Signal, &Pty.Signal, NULL, 0);
+    SetHandleInformation(Signal, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    SetHandleInformation(In, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    SetHandleInformation(Out, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    Startup.cb = sizeof(Startup);
+    Startup.dwFlags = STARTF_USESTDHANDLES;
+    Startup.hStdInput = In;
+    Startup.hStdOutput = Startup.hStdError = Out;
+    GetSystemDirectoryW(Path, ARRAYSIZE(Path));
+    StringCchCatW(Path, ARRAYSIZE(Path), L"\\conhost.exe");
+    StringCchPrintfW(Command, ARRAYSIZE(Command),
+                     L"\"%ls\" --headless --width %d --height %d --signal 0x%lx --server 0x%lx", Path,
+                     Size.X, Size.Y, HandleToUlong(Signal), HandleToUlong(Server));
+    Success = CreateProcessW(Path, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Process);
+    ok(Success, "Cannot start the host, error %lu\n", GetLastError());
+    CloseHandle(Signal);
+    CloseHandle(Server);
+    if (!Success)
+    {
+        CloseHandle(Pty.Reference);
+        CloseHandle(Pty.Signal);
+        return E_FAIL;
+    }
+    CloseHandle(Process.hThread);
+    Pty.Process = Process.hProcess;
+    *Handle = &Pty;
+    return S_OK;
+}
+
+static BOOL CALLBACK
+CountConsoles(HWND hWnd, LPARAM Param)
+{
+    WCHAR Class[64];
+
+    if (IsWindowVisible(hWnd) && GetClassNameW(hWnd, Class, ARRAYSIZE(Class)) &&
+        !lstrcmpiW(Class, L"ConsoleWindowClass"))
+        ++*(int *)Param;
+    return TRUE;
+}
+
+static int ConsolesBefore;
+
+static VOID WINAPI
+OwnClosePty(PVOID Handle)
+{
+    OWN_PTY *Pty = Handle;
+    int Consoles = 0;
+
+    EnumWindows(CountConsoles, (LPARAM)&Consoles);
+    ok_int(Consoles, ConsolesBefore);
+    CloseHandle(Pty->Reference);
+    CloseHandle(Pty->Signal);
+    ok_hex(WaitForSingleObject(Pty->Process, 10000), WAIT_OBJECT_0);
+    CloseHandle(Pty->Process);
+}
+
 START_TEST(PseudoConsole)
 {
     HMODULE Kernel = GetModuleHandleW(L"kernel32.dll");
@@ -330,6 +429,8 @@ START_TEST(PseudoConsole)
         return;
     }
     TestLargeSize(CreatePty, ClosePty);
+    EnumWindows(CountConsoles, (LPARAM)&ConsolesBefore);
+    TestLargeSize(OwnCreatePty, OwnClosePty);
 
     Success = CreatePipe(&In, &Writer, NULL, 0) && CreatePipe(&Reader, &Out, NULL, 0);
     ok(Success, "CreatePipe error %lu\n", GetLastError());

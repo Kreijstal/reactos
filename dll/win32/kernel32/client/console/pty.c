@@ -216,7 +216,7 @@ CreatePseudoConsole(COORD Size, HANDLE Input, HANDLE Output, DWORD Flags, PVOID 
     }
 
     Startup.StartupInfo.cb = sizeof(Startup);
-    Startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW | PTY_HOST_STARTUP_FLAG;
+    Startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     Startup.StartupInfo.hStdInput = Inherited[1];
     Startup.StartupInfo.hStdOutput = Startup.StartupInfo.hStdError = Inherited[2];
     Startup.StartupInfo.wShowWindow = SW_HIDE;
