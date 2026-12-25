@@ -1,4 +1,5 @@
 add_subdirectory(buslogic)
+add_subdirectory(hpsa)
 add_subdirectory(scsiport)
 add_subdirectory(sdport)
 add_subdirectory(storahci)

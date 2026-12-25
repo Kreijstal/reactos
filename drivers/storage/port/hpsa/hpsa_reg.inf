@@ -1,0 +1,8 @@
+; HP Smart Array (CISS) miniport driver
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\hpsa","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\hpsa","Group",0x00000000,"SCSI Miniport"
+HKLM,"SYSTEM\CurrentControlSet\Services\hpsa","ImagePath",0x00020000,"system32\drivers\hpsa.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\hpsa","Start",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\hpsa","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\hpsa","Tag",0x00010001,0x00000023
