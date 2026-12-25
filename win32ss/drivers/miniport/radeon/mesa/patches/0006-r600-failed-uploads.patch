@@ -1,4 +1,4 @@
-r600: survive failed uploads of constants and indices
+r600: survive failed uploads and mappings
 
 u_upload_data returns no buffer when the winsys has no memory left.
 r600_set_constant_buffer enabled the constant buffer all the same, and
@@ -6,6 +6,34 @@ evergreen_emit_constant_buffers then read the address of buffer NULL; a draw
 with user indices did the same with its index buffer. Leave the constant
 buffer unbound, and skip the draw, as is done for 8-bit indices.
 
+Mapping a buffer can fail, too: store_shader and r600_create_vertex_fetch_shader
+then copied the code of the shader to address 0. Report the failure. Their
+callers handle it already, as they do for a buffer that cannot be created.
+
+--- a/src/gallium/drivers/r600/r600_shader.c	2026-12-25 21:43:05.798948323 +0100
++++ b/src/gallium/drivers/r600/r600_shader.c	2026-12-25 21:43:05.941950459 +0100
+@@ -115,6 +115,10 @@
+ 		ptr = r600_buffer_map_sync_with_rings(
+ 			&rctx->b, shader->bo,
+ 			PIPE_MAP_WRITE | RADEON_MAP_TEMPORARY);
++		if (unlikely(!ptr)) {
++			r600_resource_reference(&shader->bo, NULL);
++			return -ENOMEM;
++		}
+ 		if (UTIL_ARCH_BIG_ENDIAN) {
+ 			for (i = 0; i < shader->shader.bc.ndw; ++i) {
+ 				ptr[i] = util_cpu_to_le32(shader->shader.bc.bytecode[i]);
+@@ -479,6 +483,10 @@
+ 	bytecode = r600_buffer_map_sync_with_rings
+ 		(&rctx->b, shader->buffer,
+ 		PIPE_MAP_WRITE | PIPE_MAP_UNSYNCHRONIZED | RADEON_MAP_TEMPORARY);
++	if (unlikely(!bytecode)) {
++		r600_resource_reference(&shader->buffer, NULL);
++		goto fail;
++	}
+ 	bytecode += shader->offset / 4;
+ 
+ 	if (UTIL_ARCH_BIG_ENDIAN) {
 --- a/src/gallium/drivers/r600/r600_state_common.c	2026-12-25 21:04:29.021946540 +0100
 +++ b/src/gallium/drivers/r600/r600_state_common.c	2026-12-25 21:04:29.065947382 +0100
 @@ -1298,6 +1298,12 @@
