@@ -260,44 +260,12 @@ UserSendUiUpdateMsg(HWND hwnd, LPARAM lParam)
     return TRUE;
 }
 
-/* WARNING: Redundant with /ntuser/defwnd.c!UserPaintCaption !!
-   Use TWOPARAM_ROUTINE_REDRAWTITLE/REDRAWFRAME or HWNDLOCK_ROUTINE_REDRAWFRAMEANDHOOK .
- */
+/* win32k checks the style, asks uxtheme to paint the caption when themes are
+ * enabled, and keeps the painting out of the client area. */
 static void
 UserPaintCaption(PWND pwnd, INT Flags)
 {
-  if ( pwnd->style & WS_VISIBLE && (pwnd->style & WS_CAPTION) == WS_CAPTION )
-  {
-     if (pwnd->state & WNDS_HASCAPTION && NtUserQueryWindow(UserHMGetHandle(pwnd), QUERY_WINDOW_FOREGROUND))
-        Flags |= DC_ACTIVE;
-    /* 
-     * When themes are not enabled we can go on and paint the non client area.
-     * However if we do that with themes enabled we will draw a classic frame.
-     * This is solved by sending a themes specific message to notify the themes
-     * engine that the caption needs to be redrawn 
-     */
-#if !defined(BUILD_WOW6432)
-    if(gpsi->dwSRVIFlags & SRVINFO_APIHOOK)
-#else
-    if(WOW64_READ_ULONG_FIELD(gpsi, SERVERINFO, dwSRVIFlags) & SRVINFO_APIHOOK)
-#endif
-    {
-        /* 
-         * This will cause uxtheme to either paint the themed caption or call
-         * RealUserDrawCaption in order to draw the classic caption when themes
-         * are disabled but the themes service is enabled
-         */
-        SendMessageW(UserHMGetHandle(pwnd), WM_NCUAHDRAWCAPTION, Flags, 0);
-    }
-    else
-    {
-        RECT rc = {0,0,0,0};
-        HDC hDC = GetDCEx(UserHMGetHandle(pwnd), NULL, DCX_WINDOW|DCX_USESTYLE);
-        NtUserDrawCaption(UserHMGetHandle(pwnd), hDC, &rc, DC_DRAWCAPTIONMD|Flags);
-        ReleaseDC(UserHMGetHandle(pwnd), hDC);
-    }
-  }
-  //NtUserCallTwoParam((DWORD_PTR)UserHMGetHandle(pwnd),Flags,TWOPARAM_ROUTINE_REDRAWTITLE)
+    NtUserCallTwoParam((DWORD_PTR)UserHMGetHandle(pwnd), Flags, TWOPARAM_ROUTINE_REDRAWTITLE);
 }
 
 LRESULT FASTCALL

@@ -982,6 +982,28 @@ NC_DrawFrame( HDC hDC, RECT *CurrentRect, BOOL Active, DWORD Style, DWORD ExStyl
    }
 }
 
+/*
+ * Get the DC of a window to paint its frame. A program can take the place of
+ * the caption for its client area (WM_NCCALCSIZE) and draws its own there, so
+ * the frame must not be painted over the client area.
+ */
+HDC
+NC_GetFrameDC(PWND pWnd, HRGN hRgn)
+{
+   HDC hDC = UserGetDCEx(pWnd, hRgn, DCX_WINDOW | DCX_USESTYLE);
+
+   if (hDC && !(pWnd->style & WS_MINIMIZE) && !RECTL_bIsEmptyRect(&pWnd->rcClient))
+   {
+      NtGdiExcludeClipRect(hDC,
+                           pWnd->rcClient.left - pWnd->rcWindow.left,
+                           pWnd->rcClient.top - pWnd->rcWindow.top,
+                           pWnd->rcClient.right - pWnd->rcWindow.left,
+                           pWnd->rcClient.bottom - pWnd->rcWindow.top);
+   }
+
+   return hDC;
+}
+
 VOID UserDrawCaptionBar(
    PWND pWnd,
    HDC hDC,
@@ -1498,7 +1520,7 @@ LRESULT NC_HandleNCActivate( PWND Wnd, WPARAM wParam, LPARAM lParam )
          }
       }
 
-      if ((hDC = UserGetDCEx(Wnd, hRgnTemp, DCX_WINDOW|DCX_USESTYLE)))
+      if ((hDC = NC_GetFrameDC(Wnd, hRgnTemp)))
       {
          NC_DoNCPaint(Wnd, hDC, wParam | Flags); // Redraw MENUs.
          UserReleaseDC(Wnd, hDC, FALSE);
@@ -1559,7 +1581,7 @@ NC_DoButton(PWND pWnd, WPARAM wParam, LPARAM lParam)
     */
    co_IntUpdateWindows(pWnd, RDW_ALLCHILDREN, FALSE);
 
-   WindowDC = UserGetWindowDC(pWnd);
+   WindowDC = NC_GetFrameDC(pWnd, NULL);
    UserDrawCaptionButtonWnd(pWnd, WindowDC, TRUE, ButtonType);
 
    co_UserSetCapture(UserHMGetHandle(pWnd));
