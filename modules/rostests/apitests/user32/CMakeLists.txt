@@ -49,6 +49,7 @@ list(APPEND SOURCE
     MessageStateAnalyzer.c
     MultiDisplayChange.c
     MultiMonitorWindows.c
+    NcCaptionPaint.c
     NcPaintRgn.c
     NextDlgItem.c
     PngIcon.c

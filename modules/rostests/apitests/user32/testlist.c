@@ -47,6 +47,7 @@ extern void func_MenuUI(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_MultiDisplayChange(void);
 extern void func_MultiMonitorWindows(void);
+extern void func_NcCaptionPaint(void);
 extern void func_NcPaintRgn(void);
 extern void func_NextDlgItem(void);
 extern void func_NtUserProbe(void);
@@ -137,6 +138,7 @@ const struct test winetest_testlist[] =
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "MultiDisplayChange", func_MultiDisplayChange },
     { "MultiMonitorWindows", func_MultiMonitorWindows },
+    { "NcCaptionPaint", func_NcCaptionPaint },
     { "NcPaintRgn", func_NcPaintRgn },
     { "NextDlgItem", func_NextDlgItem },
     { "NtUserProbe", func_NtUserProbe },

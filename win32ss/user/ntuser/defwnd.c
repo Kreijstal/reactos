@@ -436,7 +436,7 @@ UserPaintCaption(PWND pWnd, INT Flags)
       }
       else
       {
-         HDC hDC = UserGetDCEx(pWnd, NULL, DCX_WINDOW|DCX_USESTYLE);
+         HDC hDC = NC_GetFrameDC(pWnd, NULL);
          UserDrawCaptionBar(pWnd, hDC, Flags | DC_FRAME); // DCFRAME added as fix for CORE-10855.
          UserReleaseDC(pWnd, hDC, FALSE);
       }
@@ -1398,7 +1398,7 @@ IntDefWindowProc(
       //
       case WM_NCUAHDRAWCAPTION:
       {
-          HDC hDC = UserGetDCEx(Wnd, NULL, DCX_WINDOW|DCX_USESTYLE);
+          HDC hDC = NC_GetFrameDC(Wnd, NULL);
           TRACE("WM_NCUAHDRAWCAPTION: wParam DC_ flags %08x\n",wParam);
           UserDrawCaptionBar(Wnd, hDC, wParam | DC_FRAME); // Include DC_FRAME to comp for drawing glitch.
           UserReleaseDC(Wnd, hDC, FALSE);
