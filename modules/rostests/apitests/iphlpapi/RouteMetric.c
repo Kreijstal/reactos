@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API Tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test that adding a route does not change the metric of the interface
+ * PURPOSE:     Test the metric of routes and interfaces
  */
 
 #include <apitest.h>
@@ -43,8 +43,8 @@ FindAdapter(
         for (Current = Info; Current && !Found; Current = Current->Next)
         {
             *Gateway = inet_addr(Current->GatewayList.IpAddress.String);
-            if (Current->DhcpEnabled && *Gateway != 0 && *Gateway != INADDR_NONE &&
-                (!Name[0] || !lstrcmpiA(Current->AdapterName, Name)))
+            if (*Gateway != 0 && *Gateway != INADDR_NONE &&
+                (Name[0] ? !lstrcmpiA(Current->AdapterName, Name) : Current->DhcpEnabled))
             {
                 lstrcpynA(Name, Current->AdapterName, Size);
                 *Index = Current->Index;
@@ -133,13 +133,152 @@ AddRoute(
     ok(Error == NO_ERROR, "%s: CreateIpForwardEntry2 returned %lu\n", Destination, Error);
 }
 
+/* The metric that Windows gives an interface according to its speed */
+static
+DWORD
+GetAutomaticMetric(
+    _In_ DWORD Index)
+{
+    MIB_IFROW Row;
+    DWORD Error;
+
+    ZeroMemory(&Row, sizeof(Row));
+    Row.dwIndex = Index;
+    Error = GetIfEntry(&Row);
+    ok(Error == NO_ERROR, "GetIfEntry returned %lu\n", Error);
+    trace("Speed %lu\n", Row.dwSpeed);
+
+    if (Row.dwSpeed > 2000000000)
+        return 5;
+    if (Row.dwSpeed > 200000000)
+        return 10;
+    if (Row.dwSpeed > 80000000)
+        return 20;
+    if (Row.dwSpeed > 20000000)
+        return 25;
+    if (Row.dwSpeed > 4000000)
+        return 30;
+    if (Row.dwSpeed > 500000)
+        return 40;
+    return 50;
+}
+
+static
+VOID
+SetString(
+    _In_ HKEY Key,
+    _In_ PCSTR Name,
+    _In_ PCSTR Value)
+{
+    CHAR Buffer[32] = "";
+    LONG Error;
+
+    /* These are lists */
+    lstrcpynA(Buffer, Value, sizeof(Buffer) - 1);
+    Error = RegSetValueExA(Key, Name, 0, REG_MULTI_SZ, (PBYTE)Buffer, lstrlenA(Buffer) + 2);
+    ok(Error == ERROR_SUCCESS, "Cannot set %s: %ld\n", Name, Error);
+}
+
+static
+VOID
+TestInterfaceMetric(
+    _In_ HKEY Key,
+    _Inout_updates_(Size) PSTR Name,
+    _In_ DWORD Size)
+{
+    MIB_IPFORWARD_ROW2 First, Other, Second;
+    DWORD Index, Gateway, Metric, Value = INTERFACE_METRIC;
+    LONG Error;
+
+    Error = RegSetValueExA(Key, "InterfaceMetric", 0, REG_DWORD, (PBYTE)&Value, sizeof(Value));
+    ok(Error == ERROR_SUCCESS, "Cannot set the metric: %ld\n", Error);
+
+    if (RestartAdapter(Name, Size, &Index, &Gateway))
+    {
+        AddRoute(&First, "203.0.113.0", Index, Gateway, 0);
+        Metric = GetRouteMetric(inet_addr("203.0.113.0"));
+        ok(Metric == INTERFACE_METRIC, "First route: metric %lu\n", Metric);
+
+        AddRoute(&Other, "198.51.100.0", Index, Gateway, ROUTE_METRIC);
+        Metric = GetRouteMetric(inet_addr("198.51.100.0"));
+        ok(Metric >= ROUTE_METRIC, "Route with a metric: metric %lu\n", Metric);
+
+        /* The other route did not change the interface */
+        AddRoute(&Second, "192.0.2.0", Index, Gateway, 0);
+        Metric = GetRouteMetric(inet_addr("192.0.2.0"));
+        ok(Metric == INTERFACE_METRIC, "Second route: metric %lu\n", Metric);
+
+        pDeleteIpForwardEntry2(&First);
+        pDeleteIpForwardEntry2(&Other);
+        pDeleteIpForwardEntry2(&Second);
+    }
+    else
+    {
+        ok(FALSE, "No address after the restart of the adapter\n");
+    }
+    RegDeleteValueA(Key, "InterfaceMetric");
+}
+
+static
+VOID
+TestAutomaticMetric(
+    _In_ HKEY Key,
+    _Inout_updates_(Size) PSTR Name,
+    _In_ DWORD Size,
+    _In_ DWORD OldGateway)
+{
+    MIB_IPFORWARD_ROW2 Route;
+    DWORD Index, Gateway, Metric, Expected, Dhcp = 0;
+    struct in_addr Address;
+    CHAR AddressString[16], GatewayString[16];
+    LONG Error;
+
+    if (!RestartAdapter(Name, Size, &Index, &Gateway))
+    {
+        ok(FALSE, "No address after the restart of the adapter\n");
+        return;
+    }
+    Expected = GetAutomaticMetric(Index);
+    AddRoute(&Route, "203.0.113.0", Index, Gateway, 0);
+    Metric = GetRouteMetric(inet_addr("203.0.113.0"));
+    ok(Metric == Expected, "Route: metric %lu, expected %lu\n", Metric, Expected);
+    pDeleteIpForwardEntry2(&Route);
+
+    /* With a static address, the default route is made when the adapter starts.
+     * Any free address of the network of the gateway will do */
+    Address.s_addr = OldGateway;
+    lstrcpynA(GatewayString, inet_ntoa(Address), sizeof(GatewayString));
+    Address.S_un.S_un_b.s_b4 = (Address.S_un.S_un_b.s_b4 == 77) ? 78 : 77;
+    lstrcpynA(AddressString, inet_ntoa(Address), sizeof(AddressString));
+    SetString(Key, "IPAddress", AddressString);
+    SetString(Key, "SubnetMask", "255.255.255.0");
+    SetString(Key, "DefaultGateway", GatewayString);
+    Error = RegSetValueExA(Key, "EnableDHCP", 0, REG_DWORD, (PBYTE)&Dhcp, sizeof(Dhcp));
+    ok(Error == ERROR_SUCCESS, "Cannot disable DHCP: %ld\n", Error);
+
+    if (RestartAdapter(Name, Size, &Index, &Gateway))
+    {
+        ok(Gateway == OldGateway, "Gateway 0x%lx\n", Gateway);
+        Metric = GetRouteMetric(0);
+        ok(Metric == Expected, "Static default route: metric %lu, expected %lu\n", Metric, Expected);
+    }
+    else
+    {
+        ok(FALSE, "No gateway with a static address\n");
+    }
+
+    Dhcp = 1;
+    RegSetValueExA(Key, "EnableDHCP", 0, REG_DWORD, (PBYTE)&Dhcp, sizeof(Dhcp));
+    RegDeleteValueA(Key, "IPAddress");
+    RegDeleteValueA(Key, "SubnetMask");
+    RegDeleteValueA(Key, "DefaultGateway");
+}
+
 START_TEST(RouteMetric)
 {
     HMODULE Library = GetModuleHandleW(L"iphlpapi.dll");
-    MIB_IPFORWARD_ROW2 First, Other, Second;
     CHAR Name[MAX_ADAPTER_NAME_LENGTH + 4] = "", Path[MAX_PATH];
-    DWORD Index, Gateway, Metric, OldMetric, Size, Type, Value = INTERFACE_METRIC;
-    BOOL HadMetric;
+    DWORD Index, Gateway;
     LONG Error;
     HKEY Key;
 
@@ -161,39 +300,18 @@ START_TEST(RouteMetric)
     ok(Error == ERROR_SUCCESS, "Cannot open the key of the interface: %ld\n", Error);
     if (Error != ERROR_SUCCESS)
         return;
-    Size = sizeof(OldMetric);
-    HadMetric = RegQueryValueExA(Key, "InterfaceMetric", NULL, &Type, (PBYTE)&OldMetric, &Size) == ERROR_SUCCESS;
-    Error = RegSetValueExA(Key, "InterfaceMetric", 0, REG_DWORD, (PBYTE)&Value, sizeof(Value));
-    ok(Error == ERROR_SUCCESS, "Cannot set the metric: %ld\n", Error);
-
-    if (RestartAdapter(Name, sizeof(Name), &Index, &Gateway))
+    if (RegQueryValueExA(Key, "InterfaceMetric", NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
     {
-        AddRoute(&First, "203.0.113.0", Index, Gateway, 0);
-        Metric = GetRouteMetric(inet_addr("203.0.113.0"));
-        ok(Metric == INTERFACE_METRIC, "First route: metric %lu\n", Metric);
-
-        AddRoute(&Other, "198.51.100.0", Index, Gateway, ROUTE_METRIC);
-        Metric = GetRouteMetric(inet_addr("198.51.100.0"));
-        ok(Metric >= ROUTE_METRIC, "Route with a metric: metric %lu\n", Metric);
-
-        AddRoute(&Second, "192.0.2.0", Index, Gateway, 0);
-        Metric = GetRouteMetric(inet_addr("192.0.2.0"));
-        ok(Metric == INTERFACE_METRIC, "Second route: metric %lu\n", Metric);
-
-        pDeleteIpForwardEntry2(&First);
-        pDeleteIpForwardEntry2(&Other);
-        pDeleteIpForwardEntry2(&Second);
-    }
-    else
-    {
-        ok(FALSE, "No address after the restart of the adapter\n");
+        skip("The interface has a metric\n");
+        RegCloseKey(Key);
+        return;
     }
 
-    if (HadMetric)
-        RegSetValueExA(Key, "InterfaceMetric", 0, REG_DWORD, (PBYTE)&OldMetric, sizeof(OldMetric));
-    else
-        RegDeleteValueA(Key, "InterfaceMetric");
+    TestInterfaceMetric(Key, Name, sizeof(Name));
+    TestAutomaticMetric(Key, Name, sizeof(Name), Gateway);
     RegCloseKey(Key);
+
+    /* As it was */
     ok(RestartAdapter(Name, sizeof(Name), &Index, &Gateway), "No address at the end\n");
 }
 

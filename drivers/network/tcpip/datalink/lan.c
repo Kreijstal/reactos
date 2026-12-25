@@ -991,6 +991,24 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
 
     /* Initialize the default unspecified address (0.0.0.0) */
     AddrInitIPv4(&DefaultMask, 0);
+
+    if (Context->State == LAN_STATE_STARTED)
+    {
+        /* Get maximum link speed. The metric of the routes that are added below
+         * can depend on it */
+        NdisStatus = NDISCall(Adapter,
+                              NdisRequestQueryInformation,
+                              OID_GEN_LINK_SPEED,
+                              &Interface->Speed,
+                              sizeof(Interface->Speed));
+
+        if (!NT_SUCCESS(NdisStatus))
+            Interface->Speed = IP_DEFAULT_LINK_SPEED;
+
+        /* More than 4 GBit/s do not fit into MIB_IFROW */
+        Adapter->Speed = (Interface->Speed > MAXULONG / 100) ? MAXULONG : Interface->Speed * 100;
+    }
+
     if (Context->State == LAN_STATE_STARTED &&
         !Context->CompletingReset)
     {
@@ -1018,18 +1036,6 @@ BOOLEAN ReconfigureAdapter(PRECONFIGURE_CONTEXT Context)
 
     if (Context->State == LAN_STATE_STARTED)
     {
-        /* Get maximum link speed */
-        NdisStatus = NDISCall(Adapter,
-                              NdisRequestQueryInformation,
-                              OID_GEN_LINK_SPEED,
-                              &Interface->Speed,
-                              sizeof(Interface->Speed));
-
-        if (!NT_SUCCESS(NdisStatus))
-            Interface->Speed = IP_DEFAULT_LINK_SPEED;
-
-        Adapter->Speed = Interface->Speed * 100L;
-
         QueryPacketSizes(Adapter);
         Interface->MTU = Adapter->MTU;
     }

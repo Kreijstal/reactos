@@ -121,7 +121,7 @@ MiniportQueryInformation (
             break;
 
         case OID_GEN_LINK_SPEED:
-            genericUlong = adapter->LinkSpeedMbps * 1000;
+            genericUlong = adapter->LinkSpeedMbps * 10000;  /* In units of 100 bit/s */
             break;
 
         case OID_GEN_TRANSMIT_BUFFER_SPACE:

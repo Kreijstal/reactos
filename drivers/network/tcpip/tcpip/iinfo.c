@@ -164,7 +164,7 @@ TDI_STATUS InfoTdiQueryGetInterfaceMIB(TDIEntityID ID,
 
         GetInterfaceSpeed( Interface, (PUINT)&OutData->if_speed );
         TI_DbgPrint(DEBUG_INFO,
-            ("IF Speed = %d * 100bps\n", OutData->if_speed));
+            ("IF Speed = %u bps\n", OutData->if_speed));
         memcpy(OutData->if_physaddr, Interface->Address, Interface->AddressLength);
         TI_DbgPrint(DEBUG_INFO, ("Got HWAddr\n"));
 

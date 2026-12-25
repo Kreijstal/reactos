@@ -156,7 +156,7 @@ typedef struct _IP_INTERFACE {
     UINT  HeaderSize;             /* Size of link level header */
     UINT  MinFrameSize;           /* Minimum frame size in bytes */
     UINT  MTU;                    /* Maximum transmission unit */
-    UINT  Speed;                  /* Link speed */
+    UINT  Speed;                  /* Link speed in units of 100 bit/s */
     UINT  Metric;                 /* Interface metric */
     IP_ADDRESS Unicast;           /* Unicast address */
     IP_ADDRESS PointToPoint;      /* Point to point address */
