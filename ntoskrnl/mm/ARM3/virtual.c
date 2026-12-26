@@ -5896,7 +5896,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         if (Vad->u.VadFlags.MemCommit)
         {
             CommitCharge = PRegionSize >> PAGE_SHIFT;
-            if (!MiChargeCommitment(CommitCharge, FALSE))
+            if (!MiChargeCommitment(CommitCharge, MiCommitUser))
             {
                 DPRINT1("Committing %Iu pages would exceed the commit limit "
                         "(%Iu of %Iu charged)\n",
@@ -6135,7 +6135,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         // Charge the whole range against the commit limit up front, the pages
         // that turn out to be committed already are given back below
         //
-        if (!MiChargeCommitment(QuotaCharge, FALSE))
+        if (!MiChargeCommitment(QuotaCharge, MiCommitUser))
         {
             DPRINT1("Committing %lu section pages would exceed the commit limit "
                     "(%Iu of %Iu charged)\n",
@@ -6229,9 +6229,9 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     //
     CommitCharge = 1 + LastPte - PointerPte;
     if (!MiChargeCommitment(CommitCharge,
-                            (PreviousMode == KernelMode) &&
-                            (Protect & PAGE_GUARD) &&
-                            Process->BreakOnTermination))
+                            ((PreviousMode == KernelMode) &&
+                             (Protect & PAGE_GUARD) &&
+                             Process->BreakOnTermination) ? MiCommitForce : MiCommitUser))
     {
         DPRINT1("Committing %Iu pages would exceed the commit limit "
                 "(%Iu of %Iu charged)\n",

@@ -723,7 +723,7 @@ MiChargeSegmentForView(
             continue;
 
         Pages = MiSegmentChunkPages(Segment->TotalNumberOfPtes, Chunk);
-        if (!MiChargeCommitment(Pages, FALSE))
+        if (!MiChargeCommitment(Pages, MiCommitUser))
         {
             DPRINT1("Prototype PTEs of %lu pages for a view exceed the commit limit\n", Pages);
             return STATUS_COMMITMENT_LIMIT;
@@ -1575,7 +1575,7 @@ MiMapViewOfDataSection(
         TempPte = Segment->SegmentPteTemplate;
 
         /* Charge the pages against the commit limit, the excess is given back below */
-        if (!MiChargeCommitment(QuotaCharge, FALSE))
+        if (!MiChargeCommitment(QuotaCharge, MiCommitUser))
         {
             ExFreePoolWithTag(Vad, 'ldaV');
             MiDereferenceControlArea(ControlArea);
@@ -1736,7 +1736,7 @@ MiCreatePagingFileMap(OUT PSEGMENT *Segment,
     {
         /* For commited memory, we must have a valid protection mask */
         ASSERT(ProtectionMask != 0);
-        if (!MiChargeCommitment(PteCount, FALSE))
+        if (!MiChargeCommitment(PteCount, MiCommitUser))
         {
             return STATUS_COMMITMENT_LIMIT;
         }
@@ -3410,7 +3410,7 @@ MmCommitSessionMappedView(IN PVOID MappedBase,
     }
 
     /* Charge the pages that are about to be committed against the commit limit */
-    if (!MiChargeCommitment(QuotaCharge, FALSE))
+    if (!MiChargeCommitment(QuotaCharge, MiCommitSystem))
     {
         KeReleaseGuardedMutexUnsafe(&MmSectionCommitMutex);
         KeReleaseGuardedMutex(Session->SystemSpaceViewLockPointer);
