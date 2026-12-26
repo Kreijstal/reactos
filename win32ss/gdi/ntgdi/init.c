@@ -58,8 +58,14 @@ NTSTATUS
 GdiProcessDestroy(PEPROCESS Process)
 {
     PPROCESSINFO ppiCurrent = PsGetProcessWin32Process(Process);
+    PGD_DXDDCLOSEPROCESS pfnDdCloseProcess = (PGD_DXDDCLOSEPROCESS)gpDxFuncs[DXG_INDEX_DxDdCloseProcess].pfn;
+
     ASSERT(ppiCurrent);
     ASSERT(ppiCurrent->peProcess == Process);
+
+    /* Delete the DirectDraw objects, unless dxg.sys is not loaded */
+    if (pfnDdCloseProcess)
+        pfnDdCloseProcess(PsGetProcessId(Process));
 
     IntGdiCleanupPrivateFontsForProcess();
 

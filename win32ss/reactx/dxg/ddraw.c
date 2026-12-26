@@ -332,6 +332,224 @@ DxDdCreateDirectDrawObject(
 }
 
 
+/* Tell the driver that a program does not need the video memory anymore.
+ * This must be called in the process that the memory is mapped into. */
+static
+VOID
+intDdUnmapMemory(PEDD_DIRECTDRAW_LOCAL peDdL)
+{
+    PEDD_DIRECTDRAW_GLOBAL peDdGl = peDdL->peDirectDrawGlobal2;
+    DD_MAPMEMORYDATA mapMemoryData;
+
+    if (!peDdL->isMemoryMapped)
+        return;
+
+    if (peDdGl->ddCallbacks.dwFlags & DDHAL_CB32_MAPMEMORY)
+    {
+        RtlZeroMemory(&mapMemoryData, sizeof(mapMemoryData));
+        mapMemoryData.lpDD = (PDD_DIRECTDRAW_GLOBAL)peDdGl;
+        mapMemoryData.bMap = FALSE;
+        mapMemoryData.hProcess = (HANDLE)-1;
+        mapMemoryData.fpProcess = peDdL->fpProcess2;
+        peDdGl->ddCallbacks.MapMemory(&mapMemoryData);
+    }
+    peDdL->isMemoryMapped = 0;
+}
+
+/*++
+* @name intDdDeleteDirectDrawLocal
+* @implemented
+*
+* Deletes a DirectDraw object together with all of its surfaces
+*
+* @param HANDLE DdHandle
+* Handle to DirectDraw object
+*
+* @param BOOL ProcessExit
+* TRUE when the process ends: nobody can use the objects anymore
+*
+* @return
+* FALSE if there is no such object, or if it or one of its surfaces is in use
+*
+* @remarks.
+* Only used internally in dxg.sys
+*--*/
+static
+BOOL
+intDdDeleteDirectDrawLocal(HANDLE DdHandle, BOOL ProcessExit)
+{
+    PEDD_DIRECTDRAW_LOCAL peDdL, *ppeDdL;
+    PEDD_DIRECTDRAW_GLOBAL peDdGl;
+    PEDD_SURFACE pSurface, pSurfaces;
+    HDEV hDev;
+
+    EngAcquireSemaphore(ghsemHmgr);
+
+    if (ProcessExit)
+        gpentDdHmgr[DDHMG_HTOI(DdHandle)].pobj->cExclusiveLock = 0;
+
+    peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgLock(DdHandle, ObjType_DDLOCAL_TYPE, TRUE);
+    if (!peDdL)
+    {
+        EngReleaseSemaphore(ghsemHmgr);
+        return FALSE;
+    }
+
+    pSurfaces = peDdL->peSurface_DdList;
+    if (!ProcessExit)
+    {
+        for (pSurface = pSurfaces; pSurface; pSurface = pSurface->peSurface_DdNext)
+        {
+            if (pSurface->pobj.cExclusiveLock)
+            {
+                InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+                EngReleaseSemaphore(ghsemHmgr);
+                return FALSE;
+            }
+        }
+    }
+
+    /* From here on nobody can find the objects */
+    for (pSurface = pSurfaces; pSurface; pSurface = pSurface->peSurface_DdNext)
+        DdHmgRemove(pSurface->pobj.hHmgr);
+    DdHmgRemove(DdHandle);
+    EngReleaseSemaphore(ghsemHmgr);
+
+    while (pSurfaces)
+    {
+        pSurface = pSurfaces;
+        pSurfaces = pSurface->peSurface_DdNext;
+        DdFreeObject(pSurface);
+    }
+
+    peDdGl = peDdL->peDirectDrawGlobal2;
+    hDev = peDdGl->hDev;
+    gpEngFuncs.DxEngLockHdev(hDev);
+
+    intDdUnmapMemory(peDdL);
+
+    for (ppeDdL = &peDdGl->peDirectDrawLocalList; *ppeDdL; ppeDdL = &(*ppeDdL)->peDirectDrawLocal_prev)
+    {
+        if (*ppeDdL == peDdL)
+        {
+            *ppeDdL = peDdL->peDirectDrawLocal_prev;
+            break;
+        }
+    }
+
+    gpEngFuncs.DxEngUnlockHdev(hDev);
+    DdFreeObject(peDdL);
+
+    /* This may be the last reference, peDdGl goes away with the device */
+    gpEngFuncs.DxEngUnreferenceHdev(hDev);
+    return TRUE;
+}
+
+/*++
+* @name DxDdDeleteDirectDrawObject
+* @implemented
+*
+* Function deletes a DirectDraw object and its surfaces
+*
+* @param HANDLE DdHandle
+* Handle to DirectDraw object
+*
+* @return
+* TRUE on success
+*--*/
+DWORD
+NTAPI
+DxDdDeleteDirectDrawObject(HANDLE DdHandle)
+{
+    return intDdDeleteDirectDrawLocal(DdHandle, FALSE);
+}
+
+/*++
+* @name DxDdDeleteSurfaceObject
+* @implemented
+*
+* Function deletes a surface object
+*
+* @param HANDLE hSurface
+* Handle to DirectDraw surface
+*
+* @return
+* TRUE on success, FALSE if there is no such surface or if it is in use
+*--*/
+DWORD
+NTAPI
+DxDdDeleteSurfaceObject(HANDLE hSurface)
+{
+    PEDD_SURFACE pSurface, *ppSurface;
+
+    EngAcquireSemaphore(ghsemHmgr);
+
+    pSurface = (PEDD_SURFACE)DdHmgLock(hSurface, ObjType_DDSURFACE_TYPE, TRUE);
+    if (pSurface)
+    {
+        ppSurface = &pSurface->peDirectDrawLocal->peSurface_DdList;
+        while (*ppSurface != pSurface)
+            ppSurface = &(*ppSurface)->peSurface_DdNext;
+        *ppSurface = pSurface->peSurface_DdNext;
+
+        DdHmgRemove(hSurface);
+    }
+
+    EngReleaseSemaphore(ghsemHmgr);
+
+    if (!pSurface)
+        return FALSE;
+
+    DdFreeObject(pSurface);
+    return TRUE;
+}
+
+/*++
+* @name DxDdCloseProcess
+* @implemented
+*
+* win32k calls this function in a process that ends. It deletes all DirectDraw
+* objects that the process left behind.
+*
+* @param HANDLE ProcessId
+* The ID of the current process
+*--*/
+DWORD
+NTAPI
+DxDdCloseProcess(HANDLE ProcessId)
+{
+    ULONG_PTR Pid = (ULONG_PTR)ProcessId & 0xFFFFFFFC;
+    PDD_ENTRY pEntry;
+    HANDLE DdHandle;
+    ULONG Index = 1;
+
+    ASSERT(ProcessId == PsGetCurrentProcessId());
+
+    do
+    {
+        DdHandle = NULL;
+
+        /* The table can move when the semaphore is not held */
+        EngAcquireSemaphore(ghsemHmgr);
+        for (; Index < gcMaxDdHmgr; Index++)
+        {
+            pEntry = &gpentDdHmgr[Index];
+            if (pEntry->Objt == ObjType_DDLOCAL_TYPE &&
+                ((ULONG_PTR)pEntry->Pid & 0xFFFFFFFC) == Pid)
+            {
+                DdHandle = pEntry->pobj->hHmgr;
+                break;
+            }
+        }
+        EngReleaseSemaphore(ghsemHmgr);
+
+        if (DdHandle)
+            intDdDeleteDirectDrawLocal(DdHandle, TRUE);
+    } while (DdHandle);
+
+    return TRUE;
+}
+
 /*++
 * @name DxDdGetDriverInfo
 * @implemented
@@ -642,24 +860,25 @@ DxDdEnableDirectDraw(HANDLE hDev, BOOL arg2/*What for?*/)
 * @param HANDLE DdHandle
 * DirectDraw object handle 
 *
-* @param PVOID p2
-* ??? 
+* @param BOOL *pubNewMode
+* Receives TRUE if the display mode has changed since the last call
 *
 * @return
 * TRUE on success. 
 *
 * @remarks
-* Missing all AGP stuff and second parameter handling
+* Missing all AGP stuff
 *--*/
 DWORD
 NTAPI
 DxDdReenableDirectDrawObject(
     HANDLE DdHandle,
-    PVOID p2)
+    BOOL *pubNewMode)
 {
     PEDD_DIRECTDRAW_LOCAL peDdL;
     PEDD_DIRECTDRAW_GLOBAL peDdGl;
-    HDC hDC;                     
+    BOOL NewMode = FALSE;
+    HDC hDC;
     DWORD RetVal = FALSE;
 
     peDdL = (PEDD_DIRECTDRAW_LOCAL)DdHmgLock(DdHandle, ObjType_DDLOCAL_TYPE, FALSE);
@@ -681,7 +900,9 @@ DxDdReenableDirectDrawObject(
         !(gpEngFuncs.DxEngGetHdevData(peDdGl->hDev, DxEGShDevData_dd_locks)) &&
         gpEngFuncs.DxEngGetHdevData(peDdGl->hDev, DxEGShDevData_DitherFmt) >= BMF_8BPP)
     {
-        // reset acceleration and suspend flags
+        NewMode = (peDdGl->fl & 2) != 0;
+
+        // reset mode change and suspend flags
         peDdGl->fl &= 0xFFFFFFFD;
         peDdGl->bSuspended = 0;
         peDdGl->dhpdev = (PVOID)gpEngFuncs.DxEngGetHdevData(peDdGl->hDev, DxEGShDevData_dhpdev);
@@ -694,6 +915,23 @@ DxDdReenableDirectDrawObject(
     gpEngFuncs.DxEngUnlockShareSem();
 
     InterlockedDecrement((VOID*)&peDdL->pobj.cExclusiveLock);
+
+    if (hDC)
+        gpEngFuncs.DxEngDeleteDC(hDC, TRUE);
+
+    if (RetVal)
+    {
+        _SEH2_TRY
+        {
+            ProbeForWrite(pubNewMode, sizeof(*pubNewMode), 1);
+            *pubNewMode = NewMode;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            RetVal = FALSE;
+        }
+        _SEH2_END;
+    }
 
     return RetVal;
 }
@@ -731,6 +969,12 @@ intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal
             pSurface->ldev = gpEngFuncs.DxEngGetHdevData(pSurface->peDirectDrawGlobalNext->hDev, DxEGShDevData_ldev);
             pSurface->gdev = gpEngFuncs.DxEngGetHdevData(pSurface->peDirectDrawGlobalNext->hDev, DxEGShDevData_GDev);
             pSurface->hSecure = (VOID*)1;
+
+            /* The surface goes away with the DirectDraw object */
+            EngAcquireSemaphore(ghsemHmgr);
+            pSurface->peSurface_DdNext = peDdL->peSurface_DdList;
+            peDdL->peSurface_DdList = pSurface;
+            EngReleaseSemaphore(ghsemHmgr);
         }
     }
 
@@ -750,7 +994,6 @@ intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal
         pSurface->ddsSurfaceMore.dwSurfaceHandle = pDdSurfMore->dwSurfaceHandle;
         pSurface->hSecure = (VOID*)1;
 
-        peDdL->peSurface_DdList = pSurface;
         peDdL->hSurface = (ULONG_PTR)pSurface->pobj.hHmgr;
     }
 

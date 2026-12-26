@@ -31,12 +31,12 @@ NTAPI
 DxDdUnlockDirectDrawSurface(PDD_SURFACE_LOCAL pSurface)
 {
     BOOL retVal = FALSE;
-    //PEDD_SURFACE pEDDSurface  = NULL;
+    PEDD_SURFACE pEDDSurface;
 
     if (pSurface)
     {
-        // pEDDSurface = (PEDD_SURFACE)( ((PBYTE)pSurface) - sizeof(DD_BASEOBJECT));
-        // InterlockedDecrement(&pEDDSurface->pobj.cExclusiveLock);
+        pEDDSurface = CONTAINING_RECORD(pSurface, EDD_SURFACE, ddsSurfaceLocal);
+        InterlockedDecrement((VOID*)&pEDDSurface->pobj.cExclusiveLock);
         retVal = TRUE;
     }
 

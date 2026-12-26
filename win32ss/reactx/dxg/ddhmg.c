@@ -268,10 +268,6 @@ DdGetFreeHandle(UCHAR objType)
     if (!gpentDdHmgr)
         return 0;
 
-    // check if we reached maximum handle index
-    if (gcMaxDdHmgr == DDHMG_HANDLE_LIMIT)
-        return 0;
-
     // check if we have free handle to reuse
     if (ghFreeDdHmgr)
     {
@@ -281,11 +277,15 @@ DdGetFreeHandle(UCHAR objType)
        // put next free index to our global variable
        ghFreeDdHmgr = pEntry->NextFree;             
 
-       // build handle 
-       pEntry->FullUnique = objType | 8;
+       // build handle, the old one of this entry must not find the new object
+       pEntry->FullUnique = ((pEntry->FullUnique + DDHMG_UNIQUE_INCREMENT) & DDHMG_UNIQUE_MASK) | objType | 8;
        retVal = (pEntry->FullUnique << 21) | index;
        return (HANDLE)retVal;
     }
+
+    // check if we reached maximum handle index
+    if (gcMaxDdHmgr == DDHMG_HANDLE_LIMIT)
+        return 0;
 
     // if all pre-allocated memory is already used then allocate more
     if (gcSizeDdHmgr == gcMaxDdHmgr)
@@ -386,11 +386,12 @@ DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock)
 }
 
 /*++
-* @name DdHmgFree
+* @name DdHmgRemove
 * @implemented
 *
-* The function DdHmgFree is used internally in dxg.sys
-* It frees DX object and memory allocated to it
+* The function DdHmgRemove is used internally in dxg.sys
+* It takes a DX object out of the handle table, nobody can find it from then on.
+* The caller must own ghsemHmgr, and frees the object with DdFreeObject.
 *
 * @param HANDLE DdHandle
 * DX object handle
@@ -400,25 +401,19 @@ DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock)
 *--*/
 VOID
 FASTCALL
-DdHmgFree(HANDLE DdHandle)
+DdHmgRemove(HANDLE DdHandle)
 {
-    PDD_ENTRY pEntry = NULL;
+    ULONG Index = (ULONG)DDHMG_HTOI(DdHandle);
+    PDD_ENTRY pEntry = &gpentDdHmgr[Index];
 
-    DWORD Index = DDHMG_HTOI(DdHandle);
+    ASSERT(Index != 0 && Index < gcMaxDdHmgr);
+    ASSERT(pEntry->Objt != 0);
 
-    EngAcquireSemaphore(ghsemHmgr);
-
-    pEntry = (PDD_ENTRY)((PBYTE)gpentDdHmgr + (sizeof(DD_ENTRY) * Index));
-
-    // check if we have object that should be freed
-    if (pEntry->pobj)
-        DdFreeObject(pEntry->pobj);
-
+    pEntry->Objt = 0;
+    pEntry->pobj = NULL;
     pEntry->NextFree = ghFreeDdHmgr;
 
     // reset process ID
     pEntry->Pid = (HANDLE)((DWORD_PTR)pEntry->Pid & 1);
     ghFreeDdHmgr = Index;
-
-    EngReleaseSemaphore(ghsemHmgr);
 }

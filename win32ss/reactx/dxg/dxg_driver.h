@@ -140,23 +140,6 @@ DxDdCreateMoComp(
 
 DWORD
 NTAPI
-DxDdDeleteDirectDrawObject(
-    PVOID p1)
-{
-    return 0;
-}
-
-DWORD
-NTAPI
-DxDdDeleteSurfaceObject(
-    PVOID p1)
-{
-    TRACE();
-    return 0;
-}
-
-DWORD
-NTAPI
 DxDdDestroyMoComp(
     PVOID p1,
     PVOID p2)
@@ -686,15 +669,6 @@ DxDdDynamicModeChange(
     PVOID p1,
     PVOID p2,
     PVOID p3)
-{
-    TRACE();
-    return 0;
-}
-
-DWORD
-NTAPI
-DxDdCloseProcess(
-    PVOID p1)
 {
     TRACE();
     return 0;
