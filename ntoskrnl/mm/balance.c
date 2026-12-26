@@ -527,6 +527,7 @@ MmThrottleForPager(_In_ BOOLEAN DirtiesFile)
 {
     ULONG Rounds, Passes, FreedPages;
     PFN_NUMBER Floor = MmPagerHardReserve;
+    ULONGLONG Start;
     PEPROCESS Process;
 
     /*
@@ -609,6 +610,7 @@ MmThrottleForPager(_In_ BOOLEAN DirtiesFile)
 
     Passes = MiBalancerPasses;
     FreedPages = MiBalancerFreedPages;
+    Start = KeQueryInterruptTime();
 
     for (Rounds = 0; Rounds < MI_THROTTLE_MAX_ROUNDS; Rounds++)
     {
@@ -643,8 +645,27 @@ MmThrottleForPager(_In_ BOOLEAN DirtiesFile)
      * which case blocking here forever only hides the real failure -- or this
      * thread is itself in the way of it. Let the allocation try and fail on
      * its own terms. */
-    DPRINT1("Throttle gave up: available=%Iu reserve=%Iu\n",
-            (ULONG_PTR)MmAvailablePages, (ULONG_PTR)Floor);
+    DPRINT1("Throttle gave up: available=%Iu reserve=%Iu waited=%lu ms by %.16s\n",
+            (ULONG_PTR)MmAvailablePages, (ULONG_PTR)Floor,
+            (ULONG)((KeQueryInterruptTime() - Start) / 10000),
+            Process->ImageFileName);
+
+    /* Say who has the memory, and what the pager did meanwhile */
+    DPRINT1("pager: %lu passes freed %lu pages, state %u wait reason %u; "
+            "file pages=%lu dirty cache=%lu modified=%Iu commit=%Iu/%Iu "
+            "paged pool=%Iu nonpaged pool=%Iu swap free=%lu\n",
+            MiBalancerPasses - Passes,
+            MiBalancerFreedPages - FreedPages,
+            MiBalancerThreadObject ? MiBalancerThreadObject->State : 0,
+            MiBalancerThreadObject ? MiBalancerThreadObject->WaitReason : 0,
+            MiMemoryConsumers[MC_USER].PagesUsed,
+            CcTotalDirtyPages,
+            (ULONG_PTR)MmModifiedPageListHead.Total,
+            MmTotalCommittedPages,
+            MmTotalCommitLimit,
+            MmPagedPoolCommit,
+            (ULONG_PTR)(MmSizeOfNonPagedPoolInBytes >> PAGE_SHIFT),
+            MiFreeSwapPages);
 }
 
 NTSTATUS
