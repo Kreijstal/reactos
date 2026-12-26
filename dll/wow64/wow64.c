@@ -1877,6 +1877,42 @@ wow64_NtSetInformationThread(UINT* pArgs)
                                           sizeof(NativeValue));
         }
 
+        /* GROUP_AFFINITY with a 32-bit KAFFINITY */
+        case ThreadGroupInformation:
+        {
+            GROUP_AFFINITY32 *pAffinity32 = pThreadInfo32;
+            GROUP_AFFINITY Affinity;
+
+            if (uInfoLength32 != sizeof(*pAffinity32))
+                return STATUS_INFO_LENGTH_MISMATCH;
+
+            Affinity.Mask = pAffinity32->Mask;
+            Affinity.Group = pAffinity32->Group;
+            RtlCopyMemory(Affinity.Reserved, pAffinity32->Reserved, sizeof(Affinity.Reserved));
+            return NtSetInformationThread(hThread,
+                                          InfoClass,
+                                          &Affinity,
+                                          sizeof(Affinity));
+        }
+
+        /* THREAD_NAME_INFORMATION, a UNICODE_STRING */
+        case ThreadNameInformation:
+        {
+            PUNICODE_STRING32 pName32 = pThreadInfo32;
+            UNICODE_STRING Name;
+
+            if (uInfoLength32 != sizeof(*pName32))
+                return STATUS_INFO_LENGTH_MISMATCH;
+
+            Name.Length = pName32->Length;
+            Name.MaximumLength = pName32->MaximumLength;
+            Name.Buffer = UlongToPtr(pName32->Buffer);
+            return NtSetInformationThread(hThread,
+                                          InfoClass,
+                                          &Name,
+                                          sizeof(Name));
+        }
+
         /*
          * Remaining set classes take a LONG/ULONG/BOOLEAN scalar or no buffer at
          * all (e.g. ThreadHideFromDebugger), all of which are binary-compatible
