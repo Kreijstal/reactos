@@ -33,6 +33,7 @@ KMT_TESTFUNC Test_ExResource;
 KMT_TESTFUNC Test_ExSequencedList;
 #endif
 KMT_TESTFUNC Test_ExSingleList;
+KMT_TESTFUNC Test_ExSListFreed;
 KMT_TESTFUNC Test_ExSpinLockRw;
 KMT_TESTFUNC Test_ExTimer;
 KMT_TESTFUNC Test_ExTimerResolution;
@@ -261,6 +262,7 @@ const KMT_TEST TestList[] =
     { "ExSequencedList",                    Test_ExSequencedList },
 #endif
     { "ExSingleList",                       Test_ExSingleList },
+    { "ExSListFreed",                       Test_ExSListFreed },
     { "ExSpinLockRw",                       Test_ExSpinLockRw },
     { "-ExTimer",                           Test_ExTimer },
     { "-ExTimerResolution",                 Test_ExTimerResolution },

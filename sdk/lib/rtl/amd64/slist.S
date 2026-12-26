@@ -74,12 +74,14 @@ typedef union DECLSPEC_ALIGN(16) _SLIST_HEADER
 .code64
 
 PUBLIC ExpInterlockedPopEntrySList
+/* The labels without a suffix are the ones for 16 byte headers. The page fault
+   handler uses them, see KiCheckForSListFault. */
+PUBLIC ExpInterlockedPopEntrySListResume8
+PUBLIC ExpInterlockedPopEntrySListFault8
+PUBLIC ExpInterlockedPopEntrySListEnd8
 PUBLIC ExpInterlockedPopEntrySListResume
 PUBLIC ExpInterlockedPopEntrySListFault
 PUBLIC ExpInterlockedPopEntrySListEnd
-PUBLIC ExpInterlockedPopEntrySListResume16
-PUBLIC ExpInterlockedPopEntrySListFault16
-PUBLIC ExpInterlockedPopEntrySListEnd16
 PUBLIC ExpInterlockedPushEntrySList
 PUBLIC ExpInterlockedFlushSList
 
@@ -107,7 +109,7 @@ FUNC RtlInterlockedPopEntrySList
     jne RtlInterlockedPopEntrySList16
 
     /* Use the 8 byte header */
-GLOBAL_LABEL ExpInterlockedPopEntrySListResume
+GLOBAL_LABEL ExpInterlockedPopEntrySListResume8
 
     /* Check if ListHead->NextEntry is NULL */
     mov r9, rax
@@ -128,7 +130,7 @@ GLOBAL_LABEL ExpInterlockedPopEntrySListResume
     /* Combine to new pointer in rdx */
     or rdx, r9
 
-GLOBAL_LABEL ExpInterlockedPopEntrySListFault
+GLOBAL_LABEL ExpInterlockedPopEntrySListFault8
 
     /* Load the next NextEntry pointer to r9 */
     mov r9, [rdx]
@@ -139,13 +141,13 @@ GLOBAL_LABEL ExpInterlockedPopEntrySListFault
     /* Combine into r8 */
     or r8, r9
 
-GLOBAL_LABEL ExpInterlockedPopEntrySListEnd
+GLOBAL_LABEL ExpInterlockedPopEntrySListEnd8
 
     /* If [rcx] equals rax, exchange it with r8 */
     lock cmpxchg [rcx], r8
 
     /* If not equal, retry with rax, being the content of [rcx] now */
-    jne ExpInterlockedPopEntrySListResume
+    jne ExpInterlockedPopEntrySListResume8
 
     /* Shift the pointer bits in place */
     and rax, SLIST8A_NEXTENTRY_MASK
@@ -180,14 +182,14 @@ FUNC RtlInterlockedPopEntrySList16
     /* Copy rcx to r8, as we need rcx for the exchange */
     mov r8, rcx
 
-GLOBAL_LABEL ExpInterlockedPopEntrySListResume16
+GLOBAL_LABEL ExpInterlockedPopEntrySListResume
 
     /* Set r9 = ListHead->NextEntry and check if it is NULL */
     mov r9, rdx
     and r9, SLIST16B_NEXTENTRY_MASK
     jz RtlInterlockedPopEntrySListEmpty16
 
-GLOBAL_LABEL ExpInterlockedPopEntrySListFault16
+GLOBAL_LABEL ExpInterlockedPopEntrySListFault
 
     /* Set NewListHead.Next = ListHead->NextEntry->Next */
     mov rcx, [r9]
@@ -198,13 +200,13 @@ GLOBAL_LABEL ExpInterlockedPopEntrySListFault16
     /* Copy Depth and Sequence number and adjust Depth */
     lea rbx, [rax - SLIST16A_DEPTH_INC]
 
-GLOBAL_LABEL ExpInterlockedPopEntrySListEnd16
+GLOBAL_LABEL ExpInterlockedPopEntrySListEnd
 
     /* If [r8] equals rdx:rax, exchange it with rcx:rbx */
     lock cmpxchg16b [r8]
 
     /* If not equal, retry with rdx:rax, being the content of [r8] now */
-    jne ExpInterlockedPopEntrySListResume16
+    jne ExpInterlockedPopEntrySListResume
 
     /* Copy the old NextEntry pointer to rax */
     mov rax, rdx

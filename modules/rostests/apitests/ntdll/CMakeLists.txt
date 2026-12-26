@@ -170,6 +170,7 @@ list(APPEND SOURCE
     RtlxUnicodeStringToAnsiSize.c
     RtlxUnicodeStringToOemSize.c
     StackOverflow.c
+    SListPopFault.c
     SystemInfo.c
     UserModeException.c
     UserStackGuardPage.c
