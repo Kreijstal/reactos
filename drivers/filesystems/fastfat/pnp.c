@@ -761,6 +761,21 @@ Return Value:
 
         FatFlushAndCleanVolume( IrpContext, Irp, Vcb, NoFlush );
 
+#ifdef __REACTOS__
+        //
+        //  The files that are still open must not take any more data. Fast
+        //  I/O only looks at the Fcb: without this, cached writes go on to
+        //  succeed, and the lazy writer throws their data away.
+        //
+
+        if (Vcb->RootDcb != NULL) {
+
+            FatAcquireExclusiveVolume( IrpContext, Vcb );
+            FatMarkFcbCondition( IrpContext, Vcb->RootDcb, FcbBad, TRUE );
+            FatReleaseVolume( IrpContext, Vcb );
+        }
+#endif
+
         //
         //  Now make our dismount happen.  This may not vaporize the
         //  Vcb, of course, since there could be any number of handles
