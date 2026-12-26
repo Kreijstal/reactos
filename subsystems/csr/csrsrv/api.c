@@ -122,6 +122,47 @@ CsrCallServerFromServer(IN PCSR_API_MESSAGE ReceiveMsg,
 }
 
 /*++
+ * @name CsrpTerminateFaultingProcess
+ *
+ * The CsrpTerminateFaultingProcess routine ends the process of a thread that is
+ * not a CSR Thread and has an exception that nobody handled.
+ *
+ * @param DebugMessage
+ *        Pointer to the exception message from the kernel.
+ *
+ * @return None.
+ *
+ * @remarks None.
+ *
+ *--*/
+static
+VOID
+CsrpTerminateFaultingProcess(IN PDBGKM_MSG DebugMessage)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    CLIENT_ID ClientId;
+    HANDLE ProcessHandle;
+    NTSTATUS Status;
+
+    ClientId.UniqueProcess = DebugMessage->h.ClientId.UniqueProcess;
+    ClientId.UniqueThread = NULL;
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    Status = NtOpenProcess(&ProcessHandle, PROCESS_TERMINATE, &ObjectAttributes, &ClientId);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtTerminateProcess(ProcessHandle,
+                                    DebugMessage->Exception.ExceptionRecord.ExceptionCode);
+        NtClose(ProcessHandle);
+    }
+
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("CSRSS: Cannot end the faulting process %p, Status 0x%lx\n",
+                ClientId.UniqueProcess, Status);
+    }
+}
+
+/*++
  * @name CsrApiHandleConnectionRequest
  *
  * The CsrApiHandleConnectionRequest routine handles and accepts a new
@@ -477,9 +518,13 @@ CsrApiRequestThread(
             /* If this was an exception, handle it */
             if (MessageType == LPC_EXCEPTION)
             {
+                /* The kernel lets the thread go on after the reply, and it would
+                   only fault again: end its process, as for a CSR Thread */
+                DebugMessage = (PDBGKM_MSG)&ReceiveMsg;
+                CsrpTerminateFaultingProcess(DebugMessage);
+                DebugMessage->ReturnedStatus = DBG_CONTINUE;
                 ReplyMsg = &ReceiveMsg;
                 ReplyPort = CsrApiPort;
-                ReplyMsg->Status = DBG_CONTINUE;
             }
             else if (MessageType == LPC_PORT_CLOSED ||
                      MessageType == LPC_CLIENT_DIED)
@@ -670,14 +715,16 @@ CsrApiRequestThread(
             /* Check if this was an exception */
             if (MessageType == LPC_EXCEPTION)
             {
+                DebugMessage = (PDBGKM_MSG)&ReceiveMsg;
+                Status = DebugMessage->Exception.ExceptionRecord.ExceptionCode;
+
                 /* Kill the process */
-                NtTerminateProcess(CsrProcess->ProcessHandle, STATUS_ABANDONED);
+                NtTerminateProcess(CsrProcess->ProcessHandle, Status);
 
                 /* Destroy it from CSR */
-                CsrDestroyProcess(&ReceiveMsg.Header.ClientId, STATUS_ABANDONED);
+                CsrDestroyProcess(&ReceiveMsg.Header.ClientId, Status);
 
                 /* Return a Debug Message */
-                DebugMessage = (PDBGKM_MSG)&ReceiveMsg;
                 DebugMessage->ReturnedStatus = DBG_CONTINUE;
                 ReplyMsg = &ReceiveMsg;
                 ReplyPort = CsrApiPort;
