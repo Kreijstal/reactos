@@ -979,23 +979,180 @@ wow64_NtUserSetImeHotKey(UINT *pArgs)
     return NtUserSetImeHotKey(dwHotkeyId, uModifiers, uVirtualKey, hKl, dwAction);
 }
 
-HKL 
-WINAPI 
+typedef struct _KBDTABLE_MULTI_EX32
+{
+    KBDTABLE_MULTI Multi;
+    WCHAR szRealDllName[MAX_LAYOUT_FILENAME];
+    struct
+    {
+        ULONG hFile;
+        ULONG offTable;
+    } AuxEntries[KBDTABLE_MULTI_MAX];
+} KBDTABLE_MULTI_EX32, *PKBDTABLE_MULTI_EX32;
+
+/* Offset of what a function of a keyboard layout DLL returns, 0 if there is none */
+static
+BOOL
+GetLayoutTableOffset(
+    _In_ PVOID DllBase,
+    _In_ PCSTR FunctionName,
+    _Out_ PUSHORT Offset)
+{
+    PVOID (WINAPI *GetTable)(VOID);
+    ANSI_STRING Name;
+    ULONG_PTR Value;
+
+    *Offset = 0;
+    RtlInitAnsiString(&Name, FunctionName);
+    if (!NT_SUCCESS(LdrGetProcedureAddress(DllBase, &Name, 0, (PVOID*)&GetTable)))
+        return TRUE;
+
+    Value = (ULONG_PTR)GetTable() - (ULONG_PTR)DllBase;
+    if (Value == 0 || Value > MAXUSHORT)
+        return FALSE;
+
+    *Offset = (USHORT)Value;
+    return TRUE;
+}
+
+/*
+ * win32k needs the 64-bit file of a keyboard layout: the tables in the 32-bit
+ * one have 32-bit pointers. Open the file with the same name in system32, and
+ * get the offsets of its tables. Returns NULL on failure.
+ */
+static
+HANDLE
+OpenNativeKeyboardLayout(
+    _In_ HANDLE hFile32,
+    _Out_ PULONG poffTable)
+{
+    struct
+    {
+        FILE_NAME_INFORMATION Info;
+        WCHAR Buffer[MAX_PATH];
+    } Name;
+    WCHAR Path[MAX_PATH + 32];
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING DosPath, NtPath;
+    USHORT MainOffset, NlsOffset;
+    PWCHAR FileName, End;
+    HANDLE hFile = NULL;
+    PVOID DllBase;
+    NTSTATUS Status;
+    BOOL Success;
+
+    Status = NtQueryInformationFile(hFile32, &IoStatusBlock, &Name,
+                                    sizeof(Name) - sizeof(WCHAR), FileNameInformation);
+    if (!NT_SUCCESS(Status))
+        goto Failure;
+
+    /* The name without the directory */
+    End = &Name.Info.FileName[Name.Info.FileNameLength / sizeof(WCHAR)];
+    for (FileName = End; FileName > Name.Info.FileName && FileName[-1] != L'\\'; FileName--)
+        ;
+    if (End - FileName >= MAX_LAYOUT_FILENAME)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Failure;
+    }
+    *End = UNICODE_NULL;
+
+    wcscpy(Path, L"\\??\\");
+    wcscat(Path, SharedUserData->NtSystemRoot);
+    wcscat(Path, L"\\system32\\");
+    wcscat(Path, FileName);
+    RtlInitUnicodeString(&NtPath, Path);
+    RtlInitUnicodeString(&DosPath, Path + 4);
+
+    Status = LdrLoadDll(NULL, NULL, &DosPath, &DllBase);
+    if (!NT_SUCCESS(Status))
+        goto Failure;
+
+    Success = GetLayoutTableOffset(DllBase, "KbdLayerDescriptor", &MainOffset) &&
+              GetLayoutTableOffset(DllBase, "KbdNlsLayerDescriptor", &NlsOffset) &&
+              MainOffset != 0;
+    LdrUnloadDll(DllBase);
+    if (!Success)
+    {
+        Status = STATUS_INVALID_IMAGE_FORMAT;
+        goto Failure;
+    }
+
+    InitializeObjectAttributes(&ObjectAttributes, &NtPath, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&hFile,
+                        FILE_GENERIC_READ,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ,
+                        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+        goto Failure;
+
+    *poffTable = MAKELONG(MainOffset, NlsOffset);
+    return hFile;
+
+Failure:
+    DPRINT1("No 64-bit keyboard layout for file %p, Status 0x%lx\n", hFile32, Status);
+    RtlSetLastWin32ErrorAndNtStatusFromNtStatus(Status);
+    return NULL;
+}
+
+HKL
+WINAPI
 wow64_NtUserLoadKeyboardLayoutEx(UINT *pArgs)
 {
-    HANDLE hFile = get_handle(&pArgs);
+    HANDLE hFile32 = get_handle(&pArgs);
     DWORD offTable = get_ulong(&pArgs);
-    PVOID pTables = get_ptr(&pArgs);
+    PKBDTABLE_MULTI_EX32 pMulti32 = get_ptr(&pArgs);
     HKL hOldKl = get_handle(&pArgs);
     PUNICODE_STRING32 pusKLID32 = get_ptr(&pArgs);
     DWORD dwNewKl = get_ulong(&pArgs);
     UINT Flags = get_ulong(&pArgs);
-    
-    UNICODE_STRING usKLID;
 
-    return NtUserLoadKeyboardLayoutEx(hFile, offTable, pTables, hOldKl, 
-                                      unicode_str_32to64(&usKLID, pusKLID32),
-                                      dwNewKl, Flags);
+    UNICODE_STRING usKLID;
+    KBDTABLE_MULTI_EX Multi;
+    HANDLE hFile = NULL;
+    HKL hKl = NULL;
+    ULONG i;
+
+    RtlZeroMemory(&Multi, sizeof(Multi));
+
+    if (hFile32)
+    {
+        hFile = OpenNativeKeyboardLayout(hFile32, &offTable);
+        if (!hFile)
+            return NULL;
+    }
+
+    if (pMulti32)
+    {
+        Multi.Multi = pMulti32->Multi;
+        RtlCopyMemory(Multi.szRealDllName, pMulti32->szRealDllName, sizeof(Multi.szRealDllName));
+        for (i = 0; i < Multi.Multi.nTables && i < KBDTABLE_MULTI_MAX; i++)
+        {
+            /* user32 goes on without a file that it cannot open */
+            if (pMulti32->AuxEntries[i].hFile)
+            {
+                Multi.AuxEntries[i].hFile = OpenNativeKeyboardLayout(LongToHandle(pMulti32->AuxEntries[i].hFile),
+                                                                     &Multi.AuxEntries[i].offTable);
+            }
+        }
+    }
+
+    hKl = NtUserLoadKeyboardLayoutEx(hFile, offTable, pMulti32 ? &Multi : NULL, hOldKl,
+                                     unicode_str_32to64(&usKLID, pusKLID32),
+                                     dwNewKl, Flags);
+
+    if (hFile)
+        NtClose(hFile);
+    for (i = 0; i < KBDTABLE_MULTI_MAX; i++)
+    {
+        if (Multi.AuxEntries[i].hFile)
+            NtClose(Multi.AuxEntries[i].hFile);
+    }
+
+    return hKl;
 }
 
 LONG
